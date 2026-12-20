@@ -3,7 +3,7 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
 # The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, Wall, Protocol), the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
@@ -202,6 +202,10 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Unified.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Cone.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Wall.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Protocol.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Mode.agda

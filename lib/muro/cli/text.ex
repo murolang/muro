@@ -191,8 +191,8 @@ defmodule Muro.CLI.Text do
     line =~ ~r/\A[A-Z][A-Z ]{2,}\z/
   end
 
-  @invocation ~r/^(\s*)(muro)(\s+)(skills add|deps\.get|check|run|emit|gen|init|mutate|ui|trace|lower)(?![\w-])(.*)$/
-  @synopsis ~r/^(\s*)(skills add|deps\.get|check|run|emit|gen|init|mutate|ui|trace|lower)(?![\w-])(.*)$/
+  @invocation ~r/^(\s*)(muro)(\s+)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lower|lsp|words|ui)(?![\w-])(.*)$/
+  @synopsis ~r/^(\s*)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lower|lsp|words|ui)(?![\w-])(.*)$/
 
   defp paint_invocation(line) do
     cond do

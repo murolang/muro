@@ -16,6 +16,8 @@ defmodule Muro.CliHelpTest do
     Muro.CLI.Fill,
     Muro.CLI.Trace,
     Muro.CLI.Lower,
+    Muro.CLI.Lsp,
+    Muro.CLI.Words,
     Muro.CLI.Ui
   ]
 
@@ -32,6 +34,8 @@ defmodule Muro.CliHelpTest do
     "fill",
     "trace",
     "lower",
+    "lsp",
+    "words",
     "ui"
   ]
 
@@ -52,6 +56,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/bend",
+    "https://muro-lang.dev/docs/rattle",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
@@ -59,6 +64,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/trace",
     "https://muro-lang.dev/docs/beam",
     "https://muro-lang.dev/docs/check-json",
+    "https://muro-lang.dev/docs/lsp",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",
@@ -115,6 +121,7 @@ defmodule Muro.CliHelpTest do
           "fill",
           "trace",
           "lower",
+          "lsp",
           "ui"
         ] do
       assert text =~ command
@@ -145,6 +152,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -273,6 +281,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -311,7 +320,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:rattle`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"
@@ -361,6 +370,13 @@ defmodule Muro.CliHelpTest do
     assert lower =~ "--spec"
     assert lower =~ "--check"
     assert lower =~ "--print-muro"
+    lsp_help = Muro.CLI.Lsp.help()
+    assert lsp_help =~ "Default: #{Muro.Check.default_fuel()}."
+    assert lsp_help =~ "Default: #{Muro.Lsp.default_debounce_ms()}."
+    assert lsp_help =~ "https://muro-lang.dev/docs/lsp"
+    assert lsp_help =~ "--fuel"
+    assert lsp_help =~ "--debounce"
+    assert lsp_help =~ "out-of-fuel"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
@@ -387,6 +403,8 @@ defmodule Muro.CliHelpTest do
           {["fill", "--nope"], "--nope"},
           {["trace", "--nope"], "--nope"},
           {["lower", "--nope"], "--nope"},
+          {["lsp", "--nope"], "--nope"},
+          {["words", "--nope"], "--nope"},
           {["ui", "--nope"], "--nope"},
           {["check", "--fuel"], "--fuel"}
         ] do
@@ -403,7 +421,8 @@ defmodule Muro.CliHelpTest do
            "usage: muro init [--ci github] [--backend NAME] [--cargo-metadata]"},
           {["run"], "usage: muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]"},
           {["gen", "extra"], "usage: muro gen [--check]"},
-          {["deps.get", "extra"], "usage: muro deps.get"}
+          {["deps.get", "extra"], "usage: muro deps.get"},
+          {["words", "extra"], "usage: muro words [--json]"}
         ] do
       {out, err, code} = cli(args)
       assert code == 1

@@ -2,25 +2,25 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: ten ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: eleven ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, pq.muro, suc_bin.muro, word.muro
 ```
 
-`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
+`..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
 
 The id of a loaded book is `std:list.muro`, not a path on disk. An error inside a library book is reported at that id. `mix muro.gen` hashes an imported library book as `std/<file>`. The prelude is not in that hash. The version pin covers the checker, the emitter, the prelude, and this library. Changing a library book changes the hash of every book that imports it.
 
@@ -72,6 +72,26 @@ Evidence: `fromMaybe-nothing`, `fromMaybe-just`, `isJust-nothing`, `isJust-just`
 
 `compare-lex` is `run` on `Nat × Nat`. The first components are compared first. The second components are compared only when that ordering is `eq`. `lex-step` is evidence: the first ordering wins, unless it is `eq`, in which case the second decides. `compare-lex` inlines that match, so the second comparison is not an argument of a call. `LexAt` says what that pair result means, given the ordering of the first components, and `lex-sound` inhabits it. `LexSide` and `LexGt` are the two sides of that statement. Each of them matches the ordering already in hand.
 
+## pq.muro
+
+A proved min-priority queue, represented as a left-child right-sibling pairing heap. It imports `list.muro` and `ord.muro`. Priority keys are `Nat`, ordered by `Le` and `compare`, paired with a polymorphic payload `A`. Every `run` definition is first-order and structurally recursive, with no axioms.
+
+`Entry A` has `entry`, pairing a reusable `Nat` key with a payload `A`. `PQ A` has `pqEmpty` and `pqNode` (key, payload, child forest, right sibling). `empty`, `isEmpty`, `merge`, `insert`, `findMin`, `deleteMin`, `popMin`, `size`, `toList`, `entryKey`, and `entryVal` are `run`. `pq-append`, `linkNodes`, and `mergePairs` are `run internal`. `findMin` returns `Maybe (Entry A)` (`nothing` on an empty queue), `deleteMin` returns `PQ A` (`pqEmpty` on an empty queue), and `popMin` returns `Maybe (Entry A × PQ A)`.
+
+`AllGe`, `ForestInv`, and `PQInv` are the `spec` heap invariants: a valid queue (`PQInv`) is either `pqEmpty` or a single root tree whose right sibling is `pqEmpty`, whose child forest has every key at least the root key (`AllGe`), and whose children satisfy `ForestInv`. `Perm` is an impredicative `spec` permutation relation on `List B` (closed under `perm-nil`, `perm-skip`, `perm-swap`, and `perm-trans`) that works for any payload type `B`. `countKey` is proof-only key multiplicity on `List (Entry A)`.
+
+Evidence checked by `muro check`:
+
+- Heap invariant preservation: `empty-inv`, `linkNodes-inv`, `merge-inv`, `insert-inv`, `mergePairs-inv`, and `deleteMin-inv`.
+- Minimum property (for a queue satisfying `PQInv`): `findMin-min` (on `nothing`, `toList A q ≡ nil`; on `just minE`, `minE` is an `Elem` of `toList A q` and `Le (entryKey A minE) (entryKey A e)` for every `e` in `toList A q`), `findMin-le`, `findMin-insert-le` (after `insert`, `findMin` is `just minE` with key `Le` the inserted key and every key already in `q`), and `findMin-le-deleteMin` (every entry remaining after `deleteMin` has key at least the removed minimum).
+- Permutation and multiset preservation: `perm-refl`, `perm-sym`, `perm-elem`, `perm-length`, `perm-countKey`, `linkNodes-perm`, `merge-perm`, `insert-perm`, `mergePairs-perm`, `deleteMin-perm`, `insert-deleteMin-perm` (after `insert`, `findMin` is `just minE` and `cons minE (toList A (deleteMin A (insert A k v q)))` is a `Perm` of `cons (entry k v) (toList A q)`), `insert-deleteMin-countKey` (key-multiplicity equality for every probed key `x`), and `popMin-spec` (combining `PQInv`, `Perm`, `Elem`, and minimum `Le` for `popMin`).
+- Size and emptiness: `size-toList`, `insert-size`, `merge-size`, `deleteMin-size`, `insert-deleteMin-size`, `isEmpty-empty`, `isEmpty-insert`, `isEmpty-spec`, `entryKey-entry`, and `entryVal-entry`.
+- Closed equations on `pq-sample` (containing duplicate keys with distinct payloads): `pq-empty-findMin`, `pq-empty-deleteMin`, `pq-sample-size`, `pq-sample-countKey1`, `pq-sample-min1` through `pq-sample-min4`, `pq-sample-done`, `pq-sample-isEmpty-false`, `pq-sample-isEmpty-true`, and `pq-sample-merge`.
+
+Amortized running time is not proved; only the heap invariant, minimum, permutation, key-count, size, and emptiness properties above are proved.
+
+Check on disk with `mix muro.check lib/muro/std/pq.muro`. Import it with `import "std:pq.muro"`.
+
 ## suc_bin.muro
 
 A binary successor beside inductive `Nat`. It imports `list.muro`. Machine integers (`U8`, `U32`, `U64`, `I64`) are fixed-width residues and do not replace this book ([Machine numbers](machine.md)).
@@ -98,7 +118,7 @@ A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295
 
 `wlaw` is the evidence that wrapping `addi`, `muli`, `andi`, `ori`, and `xori` are associative, commutative, and unital at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. `std:gpu.muro` builds the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32`, and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, from it.
 
-`coffee`, `tip`, and `tax` are `U64` amounts, 100, 25, and 10. `line` is the checked sum of coffee and tip, and `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the closed word 125. `bill` adds tax under the fit, and `bill-nat` cites `addc-val-u64` again.
+`cup` and `lid` are `run internal` `U8` amounts, 200 and 50. `cup-bound` is the fit of their sum, and `cup-sum` cites `addc-some-u8`. `coffee`, `tip`, and `tax` are `run internal` `U64` amounts, 100, 25, and 10. `line` is evidence: the checked sum of coffee and tip. `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the `run internal` closed word 125. `bill` is evidence: it adds tax under the fit, and `bill-nat` cites `addc-val-u64` again. A generated module does not export these amounts. `times`, `quot`, and `rem` stay `run internal`.
 
 Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `import "std:word.muro"`. See [Machine numbers](machine.md).
 

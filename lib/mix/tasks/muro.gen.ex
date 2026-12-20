@@ -19,14 +19,14 @@ defmodule Mix.Tasks.Muro.Gen do
   `{book, module, target, opts}`. A 3-tuple emits Elixir. `opts` may
   set `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
   `kind: :csharp_test`, `kind: :fsharp_test`, `kind: :fsm`,
-  `kind: :c`, `kind: :rust`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
+  `kind: :c`, `kind: :rust`, `kind: :rattle`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
   `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :mbi`,
   `kind: :family_json`, or
   `kind: :mermaid`.
   For `:exunit`, `impl: An.Adapter` and `imports: true`. For `:pytest`,
   `impl:` is a Python module name. For `:rust_test`, `impl:` is a Rust
   path. For `:csharp_test`, `impl:` is a C# type name. For `:fsharp_test`,
-  `impl:` is an F# module name. A `:c`, `:rust`,
+  `impl:` is an F# module name. A `:c`, `:rust`, `:rattle`,
   `:zig`, `:asm`, `:otp`, `:js`, `:python`, `:go`, `:v`, `:mbi`,
   `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, or `:mermaid` entry may omit the module
   (`{book, target, [kind: :c]}`). `:c` also writes the `.h`
@@ -34,10 +34,10 @@ defmodule Mix.Tasks.Muro.Gen do
   `:python` also writes the `.pyi` beside the `.py`.
   An `:otp` target ends with `.ex` and is formatted the same way as
   an Elixir target. An `:mbi` target ends with `.mbi` and is written
-  without a gen header. Formatting is left alone for `:c`, `:rust`,
+  without a gen header. Formatting is left alone for `:c`, `:rust`, `:rattle`,
   `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`. A pytest
   target ends with `.py` and, when the book has a protocol, also carries the order checker and one order test per protocol. `checker:` on that entry writes the checker to its own `.py` path, which imports only the standard library, and the test file imports it. `mix muro.gen --check` compares that file with the test file. Without `checker:`, the checker stays in the test file. A Rust test target ends with `.rs`. A C# test
-  target ends with `.cs`. An F# test target ends with `.fs`. A Python target ends with `.py`. A Go target ends with `.go`. A V target ends with `.v`. A family JSON
+  target ends with `.cs`. An F# test target ends with `.fs`. A Python target ends with `.py`. A Go target ends with `.go`. A V target ends with `.v`. A Rattle target ends with `.rt`. A family JSON
   target ends with `.json` and is valid JSON. Provenance is a top-level
   `generated_by` object, and the body hash is the outline before that
   object is inserted. A Mermaid target ends with `.mmd`. The body after

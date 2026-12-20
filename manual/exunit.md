@@ -396,6 +396,6 @@ A candidate is only an `evidence` equation whose left-hand head is a name. Every
 
 A `run` param is a callback only at the head of a side, and only for a first-order type whose arguments are data. Library `run` definitions are not rewritten to call the adapter. An equation that reaches a param through one of them is skipped on the library, and becomes an ordinary test once an importing book has supplied that param and `imports:` is on, because the param then reduces. The name is `"<file> <def-name>"` so the line can move. `imports:` follows only the `import` lines of the book being emitted.
 
-A `run internal` the book does not call is still emitted as `defp` by the Elixir backend. The suite skips the equation and does not call that function. Compiling the emitted module then warns that the function is unused (`warning: function step/1 is unused`). A host that treats warnings as errors sees that warning from the emitted module.
+A `run internal` that no exported run reaches is not written by the Elixir backend, so the emitted module compiles without an unused function warning. The suite skips the equation and does not call that function. A book with a session or a choreography keeps every `run internal`, because its order checks call runs by name; there an unreached one still warns (`warning: function step/1 is unused`).
 
 Next: [Committed modules](gen.md).

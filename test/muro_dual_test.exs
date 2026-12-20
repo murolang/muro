@@ -38,7 +38,7 @@ defmodule Muro.DualTest do
     assert Session.dual({:sess, {:dual, "ack"}, []}) == {:sess, "ack", []}
   end
 
-  test "dual.muro checks, and emit keeps the run" do
+  test "dual.muro checks, and emit keeps the run and session order checks" do
     path = "examples/dual.muro"
     src = File.read!(path)
     assert {:ok, book} = Parser.parse(src)
@@ -47,8 +47,9 @@ defmodule Muro.DualTest do
 
     assert {:ok, out} = Muro.emit_file(path, DualRun)
     assert out =~ ~r/\bdef kept\b/
+    assert out =~ "defmodule Ping do"
+    assert out =~ "defmodule Back do"
     refute out =~ "peer"
-    refute out =~ "dual"
     refute out =~ "GenServer"
 
     assert {:ok, funs} = IR.elaborate_file(path)

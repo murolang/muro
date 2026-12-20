@@ -14,11 +14,11 @@ defmodule Muro.EmitAsmScopeTest do
 
       def early : run Unit := tt
 
-      def late : run Bytes := bytesCat b"a" b"b"
+      def late : run U64 := bytesLen (bytesCat b"a" b"b")
       """)
 
     early = "asm:scope: run early: result has layout Unit"
-    late = "asm:scope: run late: bytesCat allocates"
+    late = "asm:scope: run late: bytesCat requires a Bytes or Slice result"
 
     for mode <- [:alloc, :slots] do
       assert Muro.Emit.Asm.render(book, "p", lowering: mode) == {:error, early}
@@ -35,7 +35,7 @@ defmodule Muro.EmitAsmScopeTest do
 
       def early : run Nat := 0
 
-      def late : run Bytes := bytesCat b"a" b"b"
+      def late : run U64 := bytesLen (bytesCat b"a" b"b")
       """)
 
     for mode <- [:alloc, :slots] do
@@ -220,8 +220,8 @@ defmodule Muro.EmitAsmScopeTest do
 
   test "each body construct names the operation that has no lowering" do
     assert_both(
-      "def late : run Bytes := bytesCat b\"a\" b\"b\"\n",
-      "asm:scope: run late: bytesCat allocates"
+      "def late : run U64 := bytesLen (bytesCat b\"a\" b\"b\")\n",
+      "asm:scope: run late: bytesCat requires a Bytes or Slice result"
     )
 
     assert_both(
@@ -332,11 +332,11 @@ defmodule Muro.EmitAsmScopeTest do
     File.write!(path, """
     def counted : run Nat := 0
     def early : run Unit := tt
-    def late : run Bytes := bytesCat b"a" b"b"
+    def late : run U64 := bytesLen (bytesCat b"a" b"b")
     """)
 
     assert_raise Mix.Error,
-                 "asm:scope: run early: result has layout Unit\nasm:scope: run late: bytesCat allocates",
+                 "asm:scope: run early: result has layout Unit\nasm:scope: run late: bytesCat requires a Bytes or Slice result",
                  fn ->
                    Mix.Tasks.Muro.Emit.run([path, "--backend", "asm", "--explain"])
                  end

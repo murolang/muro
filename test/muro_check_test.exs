@@ -29,6 +29,28 @@ defmodule Muro.CheckTest do
     refute src =~ ~r/\bdef step\b/
   end
 
+  test "an internal run is written only when a kept run calls it" do
+    assert {:ok, book} =
+             Parser.parse("""
+             def spare : run internal Π (n : Nat) → Nat := λ (n : Nat) → suc n
+             def spare2 : run internal Π (n : Nat) → Nat := λ (n : Nat) → spare n
+             def inner : run internal Π (n : Nat) → Nat := λ (n : Nat) → suc n
+             def outer : run internal Π (n : Nat) → Nat := λ (n : Nat) → inner n
+             def twice : run Π (n : Nat) → Nat := λ (n : Nat) → outer (outer n)
+             """)
+
+    assert Check.check_sig(book) == :ok
+    src = Emit.emit_module(Muro.InternalCalled, book)
+    assert src =~ ~r/\bdef twice\b/
+    assert src =~ ~r/\bdefp outer\b/
+    assert src =~ ~r/\bdefp inner\b/
+    refute src =~ "spare"
+
+    {_, diagnostics} = Code.with_diagnostics(fn -> Code.eval_string(src) end)
+    assert diagnostics == []
+    assert apply(Muro.InternalCalled, :twice, [3]) == 5
+  end
+
   test "emit plus and half as def; omit spec and evidence" do
     src = Emit.emit_module(Muro.NatLive, Example.book())
     assert src =~ ~r/\bdef plus\b/

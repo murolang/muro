@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|ui> ..."
+  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|lsp|words|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -13,7 +13,7 @@ defmodule Muro.CLI do
     previous = unicode_on()
 
     try do
-      args |> dispatch() |> named() |> present() |> notified()
+      args |> dispatch() |> named() |> present() |> notified(args)
     rescue
       error in Mix.Error ->
         IO.write(:stderr, ensure_nl(executable_names(error.message)))
@@ -60,7 +60,7 @@ defmodule Muro.CLI do
           {"run path.muro DEF [ARGS...] [--decimal N] [--fuel N]",
            "Check a book, evaluate a run definition, and print its value."},
           {"emit path.muro [--backend NAME] [--node NAME] [--imports]",
-           "Emit elixir, c, rust, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, or wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
+           "Emit elixir, c, rust, rattle, zig, asm, js, python, go, v, bend, otp, fsm, exunit, mbi, wgsl. --haskell-linear emits %1 for a linear binder. --checker-only with pytest prints the order checker."},
           {"gen [--check] [--skip-check]",
            "Write the modules. --check compares. --skip-check does not type-check."},
           {"init [--ci github] [--backend NAME] [--cargo-metadata]",
@@ -80,6 +80,8 @@ defmodule Muro.CLI do
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
           {"lower --from beam FILE.beam ... --spec SPEC.exs",
            "Lower BEAM gen_server code to Muro and check interleavings."},
+          {"lsp [--fuel N] [--debounce MS]", "Start the stdio Language Server Protocol server."},
+          {"words [--json]", "List reserved and contextual words. --json writes muro.words/v1."},
           {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
         ])
       ),
@@ -155,6 +157,8 @@ defmodule Muro.CLI do
       Muro.CLI.Fill.help(),
       Muro.CLI.Trace.help(),
       Muro.CLI.Lower.help(),
+      Muro.CLI.Lsp.help(),
+      Muro.CLI.Words.help(),
       Muro.CLI.Ui.help()
     ]
   end
@@ -178,6 +182,8 @@ defmodule Muro.CLI do
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
   defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
   defp dispatch(["lower" | rest]), do: command(rest, Muro.CLI.Lower)
+  defp dispatch(["lsp" | rest]), do: command(rest, Muro.CLI.Lsp)
+  defp dispatch(["words" | rest]), do: command(rest, Muro.CLI.Words)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
 
   defp dispatch([unknown | _rest]) do
@@ -207,6 +213,8 @@ defmodule Muro.CLI do
               "fill",
               "trace",
               "lower",
+              "lsp",
+              "words",
               "ui"
             ] do
     shown(module(name).help())
@@ -227,6 +235,8 @@ defmodule Muro.CLI do
   defp module("fill"), do: Muro.CLI.Fill
   defp module("trace"), do: Muro.CLI.Trace
   defp module("lower"), do: Muro.CLI.Lower
+  defp module("lsp"), do: Muro.CLI.Lsp
+  defp module("words"), do: Muro.CLI.Words
   defp module("ui"), do: Muro.CLI.Ui
 
   defp command(args, module) do
@@ -267,7 +277,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lower)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lower|lsp|words)\b/,
       message,
       "muro \\1"
     )
@@ -278,8 +288,11 @@ defmodule Muro.CLI do
   defp version_result, do: {:ok, "Muro v#{Mix.Tasks.Muro.version()}\n", ""}
 
   # The update notice goes to stderr after the command has finished,
-  # and only in the executable. It never changes the status.
-  defp notified(status) do
+  # and only in the executable. It never changes the status. Skip it for
+  # `lsp` so server shutdown never stalls on a network request.
+  defp notified(status, ["lsp" | _]), do: status
+
+  defp notified(status, _args) do
     Muro.UpdateCheck.notify()
     status
   end

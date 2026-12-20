@@ -61,7 +61,10 @@ defmodule Muro.Gen do
   `Muro.Emit.C.prepare/2` and writes the `.c` target and the `.h`
   beside it. A `:rust` entry calls `Muro.Emit.Rust.render/3`, with the
   entry's `runtime:` path when it has one. A `:rust_runtime` entry writes
-  `Muro.Emit.Rust.runtime_source/0`. A
+  `Muro.Emit.Rust.runtime_source/0`. A `:rattle` entry calls
+  `Muro.Emit.Rattle.render/3`, with the entry's `runtime:` path when it
+  has one, and `:rattle_runtime` writes
+  `Muro.Emit.Rattle.runtime_source/0`. A
   `:zig` entry calls `Muro.Emit.Zig.render/2`. An `:asm` entry calls
   `Muro.Emit.Asm.render/2`. A `:js` entry calls `Muro.Emit.JS.render/3`
   and writes the `.mjs` target, the `.d.ts`, and the `.d.mts` beside it. A `:python`
@@ -83,12 +86,12 @@ defmodule Muro.Gen do
   and plugins from `_build/<env>/lib/*/ebin`, the files Mix reads.
   `.ex` and `.exs` are formatted even when the formatter inputs do not list the file. The
   header is comments, so formatting does not rewrite it. `:c`,
-  `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`,
+  `:rust`, `:rust_runtime`, `:rattle`, `:rattle_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:pytest`, `:rust_test`, `:csharp_test`,
   `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi` are not formatted.
   The body hash is the emitter's text. There is no timestamp and no
   absolute path.
 
-  The header comment is `#` for Elixir, Python, and pytest, `//` for C, Rust, Zig, JavaScript, Go, V,
+  The header comment is `#` for Elixir, Python, and pytest, `//` for C, Rust, Rattle, Zig, JavaScript, Go, V,
   a Rust test file, a C# test file, an F# test file,
   the C header, and the declaration files, `%%` for a Mermaid file, and `@` for Cortex-M assembly.
   A family JSON file has no comment header. The words of the comment
@@ -441,7 +444,20 @@ defmodule Muro.Gen do
 
   defp render(root, entry, version, fuel, loaded, lines) do
     case Map.get(entry, :kind, :elixir) do
-      kind when kind in [:c, :rust, :rust_runtime, :zig, :asm, :js, :python, :go, :v] ->
+      kind
+      when kind in [
+             :c,
+             :rust,
+             :rust_runtime,
+             :rattle,
+             :rattle_runtime,
+             :zig,
+             :asm,
+             :js,
+             :python,
+             :go,
+             :v
+           ] ->
         render_native(root, entry, version, loaded, lines, kind)
 
       :mbi ->
@@ -757,6 +773,17 @@ defmodule Muro.Gen do
     {:ok, [{entry.target, Muro.Emit.Rust.runtime_source()}]}
   end
 
+  defp native_parts(entry, :rattle, book, stem, _root) do
+    case Muro.Emit.Rattle.render(book, stem, runtime: Map.get(entry, :runtime)) do
+      {:ok, source} -> {:ok, [{entry.target, source}]}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp native_parts(entry, :rattle_runtime, _book, _stem, _root) do
+    {:ok, [{entry.target, Muro.Emit.Rattle.runtime_source()}]}
+  end
+
   defp native_parts(entry, :zig, book, stem, _root) do
     case Muro.Emit.Zig.render(book, stem) do
       {:ok, source} -> {:ok, [{entry.target, source}]}
@@ -962,9 +989,10 @@ defmodule Muro.Gen do
 
       _kind ->
         book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+        emit_opts = [path: path, root: root, book: entry.book]
 
-        case Muro.Emit.refuse_may_fail(book) do
-          :ok -> {:ok, Muro.Emit.emit_module(entry.module, book), []}
+        case Muro.Emit.refuse_elixir_may_fail(book, path, emit_opts) do
+          :ok -> {:ok, Muro.Emit.emit_module(entry.module, book, emit_opts), []}
           {:error, message} -> {:error, message}
         end
     end

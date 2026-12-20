@@ -9,9 +9,10 @@ defmodule Muro.LinearTest do
 
     assert {:ok, out} = Muro.emit_file(path, LinearRun)
     assert out =~ ~r/\bdef kept\b/
+    assert out =~ "defmodule Ping do"
     refute out =~ "forward"
     refute out =~ "echo"
-    refute out =~ "pass"
+    refute out =~ ~r/\bdefp? pass\b/
     refute out =~ "flags-pass"
     refute out =~ "⊸"
   end
