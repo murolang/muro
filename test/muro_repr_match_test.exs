@@ -7,96 +7,109 @@ defmodule Muro.ReprMatchTest do
     mod = elixir!(rows_book(), ReprMatchRows)
 
     assert mod.decode_nat_row(%{"x" => nil}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkNat, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, {:just, 3}, :tt}, t_nat} = mod.decode_nat_row(%{"x" => 3})
-    assert mod.encode_nat_row({:mkRow, {:just, 3}, :tt}, t_nat) == %{"x" => 3}
-    assert {:ok, {:mkRow, {:just, 3}, :tt}, _} = mod.decode_nat_row(%{"x" => 3})
+    assert {:ok, {:mkNat, {:just, 3}, :tt}, t_nat} = mod.decode_nat_row(%{"x" => 3})
+    assert mod.encode_nat_row({:mkNat, {:just, 3}, :tt}, t_nat) == %{"x" => 3}
+    assert {:ok, {:mkNat, {:just, 3}, :tt}, _} = mod.decode_nat_row(%{"x" => 3})
 
     assert mod.decode_sign_row(%{"x" => -1.5}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkSign, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, {:from_zero, 1_500_000}, :tt}, t_sign} =
+    assert {:ok, {:mkSign, {:from_zero, 1_500_000}, :tt}, t_sign} =
              mod.decode_sign_row(%{"x" => 1.5})
 
-    assert mod.encode_sign_row({:mkRow, {:from_zero, 1_500_000}, :tt}, t_sign) == %{"x" => 1.5}
+    assert mod.encode_sign_row({:mkSign, {:from_zero, 1_500_000}, :tt}, t_sign) == %{"x" => 1.5}
 
-    assert {:ok, {:mkRow, {:from_zero, 1_500_000}, :tt}, _} =
+    assert {:ok, {:mkSign, {:from_zero, 1_500_000}, :tt}, _} =
              mod.decode_sign_row(
-               mod.encode_sign_row({:mkRow, {:from_zero, 1_500_000}, :tt}, t_sign)
+               mod.encode_sign_row({:mkSign, {:from_zero, 1_500_000}, :tt}, t_sign)
              )
 
-    assert {:ok, {:mkRow, {:from_zero, 0}, :tt}, t0} = mod.decode_sign_row(%{"x" => 0})
-    assert mod.encode_sign_row({:mkRow, {:from_zero, 0}, :tt}, t0) == %{"x" => 0}
+    assert {:ok, {:mkSign, {:from_zero, 0}, :tt}, t0} = mod.decode_sign_row(%{"x" => 0})
+    assert mod.encode_sign_row({:mkSign, {:from_zero, 0}, :tt}, t0) == %{"x" => 0}
 
     # A negative value that rounds to zero keeps the non-negative constructor.
-    assert {:ok, {:mkRow, {:from_zero, 0}, :tt}, tz} =
+    assert {:ok, {:mkSign, {:from_zero, 0}, :tt}, tz} =
              mod.decode_sign_row(%{"x" => -0.0000004})
 
-    encoded_zero = mod.encode_sign_row({:mkRow, {:from_zero, 0}, :tt}, tz)
+    encoded_zero = mod.encode_sign_row({:mkSign, {:from_zero, 0}, :tt}, tz)
     assert encoded_zero == %{"x" => 0}
-    assert {:ok, {:mkRow, {:from_zero, 0}, :tt}, _} = mod.decode_sign_row(encoded_zero)
+    assert {:ok, {:mkSign, {:from_zero, 0}, :tt}, _} = mod.decode_sign_row(encoded_zero)
 
-    assert {:ok, {:mkRow, :nothing, :tt}, t_nil} = mod.decode_sign_maybe_row(%{"x" => nil})
-    assert mod.encode_sign_maybe_row({:mkRow, :nothing, :tt}, t_nil) == %{"x" => nil}
+    assert {:ok, {:mkSignMaybe, :nothing, :tt}, t_nil} = mod.decode_sign_maybe_row(%{"x" => nil})
+    assert mod.encode_sign_maybe_row({:mkSignMaybe, :nothing, :tt}, t_nil) == %{"x" => nil}
 
-    assert {:ok, {:mkRow, {:just, {:from_zero, 1_500_000}}, :tt}, t_sm} =
+    assert {:ok, {:mkSignMaybe, {:just, {:from_zero, 1_500_000}}, :tt}, t_sm} =
              mod.decode_sign_maybe_row(%{"x" => 1.5})
 
-    assert mod.encode_sign_maybe_row({:mkRow, {:just, {:from_zero, 1_500_000}}, :tt}, t_sm) ==
-             %{"x" => 1.5}
+    assert mod.encode_sign_maybe_row(
+             {:mkSignMaybe, {:just, {:from_zero, 1_500_000}}, :tt},
+             t_sm
+           ) == %{"x" => 1.5}
 
     assert mod.decode_sign_maybe_row(%{"x" => -1.5}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkSignMaybe, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, true, :tt}, t_bool} = mod.decode_bool_row(%{"x" => true})
-    assert mod.encode_bool_row({:mkRow, true, :tt}, t_bool) == %{"x" => true}
-    assert mod.decode_bool_row(%{"x" => false}) == {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+    assert {:ok, {:mkBool, true, :tt}, t_bool} = mod.decode_bool_row(%{"x" => true})
+    assert mod.encode_bool_row({:mkBool, true, :tt}, t_bool) == %{"x" => true}
+    assert mod.decode_bool_row(%{"x" => false}) == {:error, {[], {:constraint, :mkBool, 1, "ok"}}}
 
     assert mod.decode_bool_maybe_row(%{"x" => nil}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkBoolMaybe, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, {:just, true}, :tt}, tb1} = mod.decode_bool_maybe_row(%{"x" => true})
-    assert mod.encode_bool_maybe_row({:mkRow, {:just, true}, :tt}, tb1) == %{"x" => true}
-    assert {:ok, {:mkRow, {:just, false}, :tt}, tb2} = mod.decode_bool_maybe_row(%{"x" => false})
-    assert mod.encode_bool_maybe_row({:mkRow, {:just, false}, :tt}, tb2) == %{"x" => false}
+    assert {:ok, {:mkBoolMaybe, {:just, true}, :tt}, tb1} =
+             mod.decode_bool_maybe_row(%{"x" => true})
 
-    assert {:ok, {:mkRow, :red, :tt}, tc} = mod.decode_color_row(%{"x" => "RED"})
-    assert mod.encode_color_row({:mkRow, :red, :tt}, tc) == %{"x" => "RED"}
+    assert mod.encode_bool_maybe_row({:mkBoolMaybe, {:just, true}, :tt}, tb1) == %{"x" => true}
+
+    assert {:ok, {:mkBoolMaybe, {:just, false}, :tt}, tb2} =
+             mod.decode_bool_maybe_row(%{"x" => false})
+
+    assert mod.encode_bool_maybe_row({:mkBoolMaybe, {:just, false}, :tt}, tb2) == %{"x" => false}
+
+    assert {:ok, {:mkColor, :red, :tt}, tc} = mod.decode_color_row(%{"x" => "RED"})
+    assert mod.encode_color_row({:mkColor, :red, :tt}, tc) == %{"x" => "RED"}
 
     assert mod.decode_color_row(%{"x" => "BLUE"}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkColor, 1, "ok"}}}
 
     assert mod.decode_color_maybe_row(%{"x" => nil}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkColorMaybe, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, {:just, :red}, :tt}, tcr} = mod.decode_color_maybe_row(%{"x" => "RED"})
-    assert mod.encode_color_maybe_row({:mkRow, {:just, :red}, :tt}, tcr) == %{"x" => "RED"}
+    assert {:ok, {:mkColorMaybe, {:just, :red}, :tt}, tcr} =
+             mod.decode_color_maybe_row(%{"x" => "RED"})
 
-    assert {:ok, {:mkRow, {:just, :blue}, :tt}, tcb} =
+    assert mod.encode_color_maybe_row({:mkColorMaybe, {:just, :red}, :tt}, tcr) == %{"x" => "RED"}
+
+    assert {:ok, {:mkColorMaybe, {:just, :blue}, :tt}, tcb} =
              mod.decode_color_maybe_row(%{"x" => "BLUE"})
 
-    assert mod.encode_color_maybe_row({:mkRow, {:just, :blue}, :tt}, tcb) == %{"x" => "BLUE"}
+    assert mod.encode_color_maybe_row({:mkColorMaybe, {:just, :blue}, :tt}, tcb) == %{
+             "x" => "BLUE"
+           }
 
-    assert {:ok, {:mkRow, {:from_zero, 1_000_000}, :tt}, t_bound} =
+    assert {:ok, {:mkBound, {:from_zero, 1_000_000}, :tt}, t_bound} =
              mod.decode_bound_row(%{"x" => 1.0})
 
-    assert mod.encode_bound_row({:mkRow, {:from_zero, 1_000_000}, :tt}, t_bound) == %{"x" => 1.0}
+    assert mod.encode_bound_row({:mkBound, {:from_zero, 1_000_000}, :tt}, t_bound) == %{
+             "x" => 1.0
+           }
 
     assert mod.decode_bound_row(%{"x" => 1.5}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkBound, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, {:from_zero, 0}, :tt}, _} = mod.decode_bound_row(%{"x" => -0.0000004})
+    assert {:ok, {:mkBound, {:from_zero, 0}, :tt}, _} = mod.decode_bound_row(%{"x" => -0.0000004})
 
-    assert {:ok, {:mkRow, {:wrap, 5}, :tt}, tw} = mod.decode_wrap_row(%{"x" => 5})
-    assert mod.encode_wrap_row({:mkRow, {:wrap, 5}, :tt}, tw) == %{"x" => 5}
-    assert mod.decode_wrap_row(%{"x" => 11}) == {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+    assert {:ok, {:mkWrap, {:wrap, 5}, :tt}, tw} = mod.decode_wrap_row(%{"x" => 5})
+    assert mod.encode_wrap_row({:mkWrap, {:wrap, 5}, :tt}, tw) == %{"x" => 5}
+    assert mod.decode_wrap_row(%{"x" => 11}) == {:error, {[], {:constraint, :mkWrap, 1, "ok"}}}
 
-    assert {:ok, {:mkRow, true}, te} = mod.decode_erased_row(%{"x" => true})
-    assert mod.encode_erased_row({:mkRow, true}, te) == %{"x" => true}
+    assert {:ok, {:mkErased, true}, te} = mod.decode_erased_row(%{"x" => true})
+    assert mod.encode_erased_row({:mkErased, true}, te) == %{"x" => true}
 
     assert mod.decode_erased_row(%{"x" => false}) ==
-             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+             {:error, {[], {:constraint, :mkErased, 1, "ok"}}}
   end
 
   test "an unsupported match evidence field names the field" do
@@ -148,66 +161,67 @@ defmodule Muro.ReprMatchTest do
 
     File.write!(script, """
     import * as m from "./rows.mjs";
+    function show(v) { return JSON.stringify(v, (_, x) => typeof x === "bigint" ? x.toString() + "n" : x); }
     function check(cond, msg) { if (!cond) throw new Error(msg); }
-    function constraint(got, name) {
-      check(got.error && got.error.reason.k === "constraint" && got.error.reason.ctor === "mkRow" && got.error.reason.field === 1 && got.error.reason.name === name, JSON.stringify(got));
+    function constraint(got, ctor, name) {
+      check(got.error && got.error.reason.k === "constraint" && got.error.reason.ctor === ctor && got.error.reason.field === 1 && got.error.reason.name === name, show(got));
     }
 
-    constraint(m.decode_nat_row({ x: null }), "ok");
+    constraint(m.decode_nat_row({ x: null }), "mkNat", "ok");
     const nat = m.decode_nat_row({ x: 3 });
-    check(nat.ok.value.tag === "mkRow" && nat.ok.value.fields[0].tag === "just" && nat.ok.value.fields[0].fields[0] === 3n && nat.ok.value.fields[1] === null, JSON.stringify(nat));
+    check(nat.ok.value.tag === "mkNat" && nat.ok.value.fields[0].tag === "just" && nat.ok.value.fields[0].fields[0] === 3n && nat.ok.value.fields[1] === null, show(nat));
     check(m.encode_nat_row(nat.ok.value, nat.ok.table).ok.x === 3, "encode nat");
 
-    constraint(m.decode_sign_row({ x: -1.5 }), "ok");
+    constraint(m.decode_sign_row({ x: -1.5 }), "mkSign", "ok");
     const sign = m.decode_sign_row({ x: 1.5 });
-    check(sign.ok.value.fields[0].tag === "from_zero" && sign.ok.value.fields[0].fields[0] === 1500000n && sign.ok.value.fields[1] === null, JSON.stringify(sign));
+    check(sign.ok.value.fields[0].tag === "from_zero" && sign.ok.value.fields[0].fields[0] === 1500000n && sign.ok.value.fields[1] === null, show(sign));
     check(m.encode_sign_row(sign.ok.value, sign.ok.table).ok.x === 1.5, "encode sign");
     const zero = m.decode_sign_row({ x: 0 });
-    check(zero.ok.value.fields[0].tag === "from_zero" && zero.ok.value.fields[0].fields[0] === 0n, JSON.stringify(zero));
+    check(zero.ok.value.fields[0].tag === "from_zero" && zero.ok.value.fields[0].fields[0] === 0n, show(zero));
     const neg0 = m.decode_sign_row({ x: -0.0000004 });
-    check(neg0.ok.value.fields[0].tag === "from_zero" && neg0.ok.value.fields[0].fields[0] === 0n, JSON.stringify(neg0));
+    check(neg0.ok.value.fields[0].tag === "from_zero" && neg0.ok.value.fields[0].fields[0] === 0n, show(neg0));
     check(m.encode_sign_row(neg0.ok.value, neg0.ok.table).ok.x === 0, "encode rounded zero");
 
     const smNil = m.decode_sign_maybe_row({ x: null });
-    check(smNil.ok.value.fields[0].tag === "nothing" && smNil.ok.value.fields[1] === null, JSON.stringify(smNil));
+    check(smNil.ok.value.fields[0].tag === "nothing" && smNil.ok.value.fields[1] === null, show(smNil));
     const sm = m.decode_sign_maybe_row({ x: 1.5 });
-    check(sm.ok.value.fields[0].tag === "just" && sm.ok.value.fields[0].fields[0].tag === "from_zero" && sm.ok.value.fields[0].fields[0].fields[0] === 1500000n, JSON.stringify(sm));
+    check(sm.ok.value.fields[0].tag === "just" && sm.ok.value.fields[0].fields[0].tag === "from_zero" && sm.ok.value.fields[0].fields[0].fields[0] === 1500000n, show(sm));
     check(m.encode_sign_maybe_row(sm.ok.value, sm.ok.table).ok.x === 1.5, "encode maybe sign");
-    constraint(m.decode_sign_maybe_row({ x: -1.5 }), "ok");
+    constraint(m.decode_sign_maybe_row({ x: -1.5 }), "mkSignMaybe", "ok");
 
     const yes = m.decode_bool_row({ x: true });
-    check(yes.ok.value.fields[0].tag === "true" && yes.ok.value.fields[1] === null, JSON.stringify(yes));
+    check(yes.ok.value.fields[0].tag === "true" && yes.ok.value.fields[1] === null, show(yes));
     check(m.encode_bool_row(yes.ok.value, yes.ok.table).ok.x === true, "encode bool");
-    constraint(m.decode_bool_row({ x: false }), "ok");
-    constraint(m.decode_bool_maybe_row({ x: null }), "ok");
+    constraint(m.decode_bool_row({ x: false }), "mkBool", "ok");
+    constraint(m.decode_bool_maybe_row({ x: null }), "mkBoolMaybe", "ok");
     const jb = m.decode_bool_maybe_row({ x: false });
-    check(jb.ok.value.fields[0].tag === "just" && jb.ok.value.fields[0].fields[0].tag === "false", JSON.stringify(jb));
+    check(jb.ok.value.fields[0].tag === "just" && jb.ok.value.fields[0].fields[0].tag === "false", show(jb));
     check(m.encode_bool_maybe_row(jb.ok.value, jb.ok.table).ok.x === false, "encode maybe bool");
 
     const red = m.decode_color_row({ x: "RED" });
-    check(red.ok.value.fields[0].tag === "red" && red.ok.value.fields[1] === null, JSON.stringify(red));
+    check(red.ok.value.fields[0].tag === "red" && red.ok.value.fields[1] === null, show(red));
     check(m.encode_color_row(red.ok.value, red.ok.table).ok.x === "RED", "encode color");
-    constraint(m.decode_color_row({ x: "BLUE" }), "ok");
-    constraint(m.decode_color_maybe_row({ x: null }), "ok");
+    constraint(m.decode_color_row({ x: "BLUE" }), "mkColor", "ok");
+    constraint(m.decode_color_maybe_row({ x: null }), "mkColorMaybe", "ok");
     const blue = m.decode_color_maybe_row({ x: "BLUE" });
-    check(blue.ok.value.fields[0].tag === "just" && blue.ok.value.fields[0].fields[0].tag === "blue", JSON.stringify(blue));
+    check(blue.ok.value.fields[0].tag === "just" && blue.ok.value.fields[0].fields[0].tag === "blue", show(blue));
     check(m.encode_color_maybe_row(blue.ok.value, blue.ok.table).ok.x === "BLUE", "encode maybe color");
 
     const bound = m.decode_bound_row({ x: 1.0 });
-    check(bound.ok.value.fields[0].tag === "from_zero" && bound.ok.value.fields[0].fields[0] === 1000000n, JSON.stringify(bound));
-    constraint(m.decode_bound_row({ x: 1.5 }), "ok");
+    check(bound.ok.value.fields[0].tag === "from_zero" && bound.ok.value.fields[0].fields[0] === 1000000n, show(bound));
+    constraint(m.decode_bound_row({ x: 1.5 }), "mkBound", "ok");
     const bound0 = m.decode_bound_row({ x: -0.0000004 });
-    check(bound0.ok.value.fields[0].tag === "from_zero" && bound0.ok.value.fields[0].fields[0] === 0n, JSON.stringify(bound0));
+    check(bound0.ok.value.fields[0].tag === "from_zero" && bound0.ok.value.fields[0].fields[0] === 0n, show(bound0));
 
     const wrap = m.decode_wrap_row({ x: 5 });
-    check(wrap.ok.value.fields[0].tag === "wrap" && wrap.ok.value.fields[0].fields[0] === 5n && wrap.ok.value.fields[1] === null, JSON.stringify(wrap));
+    check(wrap.ok.value.fields[0].tag === "wrap" && wrap.ok.value.fields[0].fields[0] === 5n && wrap.ok.value.fields[1] === null, show(wrap));
     check(m.encode_wrap_row(wrap.ok.value, wrap.ok.table).ok.x === 5, "encode wrap");
-    constraint(m.decode_wrap_row({ x: 11 }), "ok");
+    constraint(m.decode_wrap_row({ x: 11 }), "mkWrap", "ok");
 
     const erased = m.decode_erased_row({ x: true });
-    check(erased.ok.value.fields.length === 1 && erased.ok.value.fields[0].tag === "true", JSON.stringify(erased));
+    check(erased.ok.value.fields.length === 1 && erased.ok.value.fields[0].tag === "true", show(erased));
     check(m.encode_erased_row(erased.ok.value, erased.ok.table).ok.x === true, "encode erased");
-    constraint(m.decode_erased_row({ x: false }), "ok");
+    constraint(m.decode_erased_row({ x: false }), "mkErased", "ok");
     """)
 
     {out, status} = System.cmd(executable("node"), [script], cd: dir, stderr_to_stdout: true)
@@ -226,61 +240,61 @@ defmodule Muro.ReprMatchTest do
     File.write!(script, """
     import rows as m
 
-    def constraint(got, name):
-        assert got["error"]["reason"] == {"k": "constraint", "ctor": "mkRow", "field": 1, "name": name}
+    def constraint(got, ctor, name):
+        assert got["error"]["reason"] == {"k": "constraint", "ctor": ctor, "field": 1, "name": name}
 
-    constraint(m.decode_nat_row({"x": None}), "ok")
+    constraint(m.decode_nat_row({"x": None}), "mkNat", "ok")
     nat = m.decode_nat_row({"x": 3})
-    assert nat["ok"]["value"] == ("mkRow", ("just", 3), None)
+    assert nat["ok"]["value"] == ("mkNat", ("just", 3), None)
     assert m.encode_nat_row(nat["ok"]["value"], nat["ok"]["table"]) == {"ok": {"x": 3}}
 
-    constraint(m.decode_sign_row({"x": -1.5}), "ok")
+    constraint(m.decode_sign_row({"x": -1.5}), "mkSign", "ok")
     sign = m.decode_sign_row({"x": 1.5})
-    assert sign["ok"]["value"] == ("mkRow", ("from_zero", 1500000), None)
+    assert sign["ok"]["value"] == ("mkSign", ("from_zero", 1500000), None)
     assert m.encode_sign_row(sign["ok"]["value"], sign["ok"]["table"]) == {"ok": {"x": 1.5}}
-    assert m.decode_sign_row({"x": 0})["ok"]["value"] == ("mkRow", ("from_zero", 0), None)
+    assert m.decode_sign_row({"x": 0})["ok"]["value"] == ("mkSign", ("from_zero", 0), None)
     neg0 = m.decode_sign_row({"x": -0.0000004})
-    assert neg0["ok"]["value"] == ("mkRow", ("from_zero", 0), None)
+    assert neg0["ok"]["value"] == ("mkSign", ("from_zero", 0), None)
     assert m.encode_sign_row(neg0["ok"]["value"], neg0["ok"]["table"]) == {"ok": {"x": 0}}
 
-    assert m.decode_sign_maybe_row({"x": None})["ok"]["value"] == ("mkRow", "nothing", None)
+    assert m.decode_sign_maybe_row({"x": None})["ok"]["value"] == ("mkSignMaybe", "nothing", None)
     sm = m.decode_sign_maybe_row({"x": 1.5})
-    assert sm["ok"]["value"] == ("mkRow", ("just", ("from_zero", 1500000)), None)
+    assert sm["ok"]["value"] == ("mkSignMaybe", ("just", ("from_zero", 1500000)), None)
     assert m.encode_sign_maybe_row(sm["ok"]["value"], sm["ok"]["table"]) == {"ok": {"x": 1.5}}
-    constraint(m.decode_sign_maybe_row({"x": -1.5}), "ok")
+    constraint(m.decode_sign_maybe_row({"x": -1.5}), "mkSignMaybe", "ok")
 
     yes = m.decode_bool_row({"x": True})
-    assert yes["ok"]["value"] == ("mkRow", "true", None)
+    assert yes["ok"]["value"] == ("mkBool", "true", None)
     assert m.encode_bool_row(yes["ok"]["value"], yes["ok"]["table"]) == {"ok": {"x": True}}
-    constraint(m.decode_bool_row({"x": False}), "ok")
-    constraint(m.decode_bool_maybe_row({"x": None}), "ok")
+    constraint(m.decode_bool_row({"x": False}), "mkBool", "ok")
+    constraint(m.decode_bool_maybe_row({"x": None}), "mkBoolMaybe", "ok")
     jb = m.decode_bool_maybe_row({"x": False})
-    assert jb["ok"]["value"] == ("mkRow", ("just", "false"), None)
+    assert jb["ok"]["value"] == ("mkBoolMaybe", ("just", "false"), None)
     assert m.encode_bool_maybe_row(jb["ok"]["value"], jb["ok"]["table"]) == {"ok": {"x": False}}
 
     red = m.decode_color_row({"x": "RED"})
-    assert red["ok"]["value"] == ("mkRow", "red", None)
+    assert red["ok"]["value"] == ("mkColor", "red", None)
     assert m.encode_color_row(red["ok"]["value"], red["ok"]["table"]) == {"ok": {"x": "RED"}}
-    constraint(m.decode_color_row({"x": "BLUE"}), "ok")
-    constraint(m.decode_color_maybe_row({"x": None}), "ok")
+    constraint(m.decode_color_row({"x": "BLUE"}), "mkColor", "ok")
+    constraint(m.decode_color_maybe_row({"x": None}), "mkColorMaybe", "ok")
     blue = m.decode_color_maybe_row({"x": "BLUE"})
-    assert blue["ok"]["value"] == ("mkRow", ("just", "blue"), None)
+    assert blue["ok"]["value"] == ("mkColorMaybe", ("just", "blue"), None)
     assert m.encode_color_maybe_row(blue["ok"]["value"], blue["ok"]["table"]) == {"ok": {"x": "BLUE"}}
 
     bound = m.decode_bound_row({"x": 1.0})
-    assert bound["ok"]["value"] == ("mkRow", ("from_zero", 1000000), None)
-    constraint(m.decode_bound_row({"x": 1.5}), "ok")
-    assert m.decode_bound_row({"x": -0.0000004})["ok"]["value"] == ("mkRow", ("from_zero", 0), None)
+    assert bound["ok"]["value"] == ("mkBound", ("from_zero", 1000000), None)
+    constraint(m.decode_bound_row({"x": 1.5}), "mkBound", "ok")
+    assert m.decode_bound_row({"x": -0.0000004})["ok"]["value"] == ("mkBound", ("from_zero", 0), None)
 
     wrap = m.decode_wrap_row({"x": 5})
-    assert wrap["ok"]["value"] == ("mkRow", ("wrap", 5), None)
+    assert wrap["ok"]["value"] == ("mkWrap", ("wrap", 5), None)
     assert m.encode_wrap_row(wrap["ok"]["value"], wrap["ok"]["table"]) == {"ok": {"x": 5}}
-    constraint(m.decode_wrap_row({"x": 11}), "ok")
+    constraint(m.decode_wrap_row({"x": 11}), "mkWrap", "ok")
 
     erased = m.decode_erased_row({"x": True})
-    assert erased["ok"]["value"] == ("mkRow", "true")
+    assert erased["ok"]["value"] == ("mkErased", "true")
     assert m.encode_erased_row(erased["ok"]["value"], erased["ok"]["table"]) == {"ok": {"x": True}}
-    constraint(m.decode_erased_row({"x": False}), "ok")
+    constraint(m.decode_erased_row({"x": False}), "mkErased", "ok")
     """)
 
     {out, status} = System.cmd(executable("python3"), [script], cd: dir, stderr_to_stdout: true)
@@ -304,13 +318,13 @@ defmodule Muro.ReprMatchTest do
     \t"testing"
     )
 
-    func assertConstraint(t *testing.T, err error, name string) {
+    func assertConstraint(t *testing.T, err error, ctor string, name string) {
     \tt.Helper()
     \tvar re *ReprError
     \tif !errors.As(err, &re) {
     \t\tt.Fatalf("expected ReprError, got %v", err)
     \t}
-    \tif re.Reason != "constraint" || len(re.Args) != 3 || re.Args[0] != ReprAtom("mkRow") || re.Args[1] != 1 || re.Args[2] != name {
+    \tif re.Reason != "constraint" || len(re.Args) != 3 || re.Args[0] != ReprAtom(ctor) || re.Args[1] != 1 || re.Args[2] != name {
     \t\tt.Fatalf("unexpected ReprError: %+v", re)
     \t}
     }
@@ -324,12 +338,12 @@ defmodule Muro.ReprMatchTest do
 
     func TestMatch(t *testing.T) {
     \t_, _, err := DecodeNatRow(map[string]any{"x": nil}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkNat", "ok")
     \tnat, tn, err := DecodeNatRow(map[string]any{"x": 3}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \trow := nat.(NatRowMkRow)
+    \trow := nat.(NatRowMkNat)
     \tjust := row.X.(MaybeJust[*big.Int])
     \tnatIs(t, just.F0, 3)
     \tif wire, err := EncodeNatRow(nat, tn); err != nil || wire.(map[string]any)["x"] != 3 {
@@ -337,12 +351,12 @@ defmodule Muro.ReprMatchTest do
     \t}
 
     \t_, _, err = DecodeSignRow(map[string]any{"x": -1.5}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkSign", "ok")
     \tsign, ts, err := DecodeSignRow(map[string]any{"x": 1.5}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tsf := sign.(SignRowMkRow).X.(SignFromZero)
+    \tsf := sign.(SignRowMkSign).X.(SignFromZero)
     \tnatIs(t, sf.M, 1500000)
     \tif wire, err := EncodeSignRow(sign, ts); err != nil || wire.(map[string]any)["x"] != 1.5 {
     \t\tt.Fatalf("encode sign: %v %v", wire, err)
@@ -351,12 +365,12 @@ defmodule Muro.ReprMatchTest do
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tnatIs(t, zero.(SignRowMkRow).X.(SignFromZero).M, 0)
+    \tnatIs(t, zero.(SignRowMkSign).X.(SignFromZero).M, 0)
     \tneg0, tneg, err := DecodeSignRow(map[string]any{"x": -0.0000004}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tnatIs(t, neg0.(SignRowMkRow).X.(SignFromZero).M, 0)
+    \tnatIs(t, neg0.(SignRowMkSign).X.(SignFromZero).M, 0)
     \tif wire, err := EncodeSignRow(neg0, tneg); err != nil || wire.(map[string]any)["x"] != 0 {
     \t\tt.Fatalf("encode rounded zero: %v %v", wire, err)
     \t}
@@ -365,40 +379,40 @@ defmodule Muro.ReprMatchTest do
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := smNil.(SignMaybeRowMkRow).X.(MaybeNothing[Sign]); !ok {
+    \tif _, ok := smNil.(SignMaybeRowMkSignMaybe).X.(MaybeNothing[Sign]); !ok {
     \t\tt.Fatalf("expected nothing, got %#v", smNil)
     \t}
     \tsm, tsm, err := DecodeSignMaybeRow(map[string]any{"x": 1.5}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tinner := sm.(SignMaybeRowMkRow).X.(MaybeJust[Sign]).F0.(SignFromZero)
+    \tinner := sm.(SignMaybeRowMkSignMaybe).X.(MaybeJust[Sign]).F0.(SignFromZero)
     \tnatIs(t, inner.M, 1500000)
     \tif wire, err := EncodeSignMaybeRow(sm, tsm); err != nil || wire.(map[string]any)["x"] != 1.5 {
     \t\tt.Fatalf("encode maybe sign: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeSignMaybeRow(map[string]any{"x": -1.5}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkSignMaybe", "ok")
 
     \tyes, ty, err := DecodeBoolRow(map[string]any{"x": true}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := yes.(BoolRowMkRow).X.(BoolTrue); !ok {
+    \tif _, ok := yes.(BoolRowMkBool).X.(BoolTrue); !ok {
     \t\tt.Fatalf("expected true, got %#v", yes)
     \t}
     \tif wire, err := EncodeBoolRow(yes, ty); err != nil || wire.(map[string]any)["x"] != true {
     \t\tt.Fatalf("encode bool: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeBoolRow(map[string]any{"x": false}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkBool", "ok")
     \t_, _, err = DecodeBoolMaybeRow(map[string]any{"x": nil}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkBoolMaybe", "ok")
     \tjb, tjb, err := DecodeBoolMaybeRow(map[string]any{"x": false}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := jb.(BoolMaybeRowMkRow).X.(MaybeJust[Bool]).F0.(BoolFalse); !ok {
+    \tif _, ok := jb.(BoolMaybeRowMkBoolMaybe).X.(MaybeJust[Bool]).F0.(BoolFalse); !ok {
     \t\tt.Fatalf("expected just false, got %#v", jb)
     \t}
     \tif wire, err := EncodeBoolMaybeRow(jb, tjb); err != nil || wire.(map[string]any)["x"] != false {
@@ -409,21 +423,21 @@ defmodule Muro.ReprMatchTest do
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := red.(ColorRowMkRow).X.(ColorRed); !ok {
+    \tif _, ok := red.(ColorRowMkColor).X.(ColorRed); !ok {
     \t\tt.Fatalf("expected red, got %#v", red)
     \t}
     \tif wire, err := EncodeColorRow(red, tred); err != nil || wire.(map[string]any)["x"] != "RED" {
     \t\tt.Fatalf("encode color: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeColorRow(map[string]any{"x": "BLUE"}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkColor", "ok")
     \t_, _, err = DecodeColorMaybeRow(map[string]any{"x": nil}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkColorMaybe", "ok")
     \tblue, tblue, err := DecodeColorMaybeRow(map[string]any{"x": "BLUE"}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := blue.(ColorMaybeRowMkRow).X.(MaybeJust[Color]).F0.(ColorBlue); !ok {
+    \tif _, ok := blue.(ColorMaybeRowMkColorMaybe).X.(MaybeJust[Color]).F0.(ColorBlue); !ok {
     \t\tt.Fatalf("expected just blue, got %#v", blue)
     \t}
     \tif wire, err := EncodeColorMaybeRow(blue, tblue); err != nil || wire.(map[string]any)["x"] != "BLUE" {
@@ -434,38 +448,38 @@ defmodule Muro.ReprMatchTest do
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tnatIs(t, bound.(BoundRowMkRow).X.(SignFromZero).M, 1000000)
+    \tnatIs(t, bound.(BoundRowMkBound).X.(SignFromZero).M, 1000000)
     \t_, _, err = DecodeBoundRow(map[string]any{"x": 1.5}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkBound", "ok")
     \tbound0, _, err := DecodeBoundRow(map[string]any{"x": -0.0000004}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tnatIs(t, bound0.(BoundRowMkRow).X.(SignFromZero).M, 0)
+    \tnatIs(t, bound0.(BoundRowMkBound).X.(SignFromZero).M, 0)
 
     \twrap, tw, err := DecodeWrapRow(map[string]any{"x": 5}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tnatIs(t, wrap.(WrapRowMkRow).X.(WrapWrap).N, 5)
+    \tnatIs(t, wrap.(WrapRowMkWrap).X.(WrapWrap).N, 5)
     \tif wire, err := EncodeWrapRow(wrap, tw); err != nil || wire.(map[string]any)["x"] != 5 {
     \t\tt.Fatalf("encode wrap: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeWrapRow(map[string]any{"x": 11}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkWrap", "ok")
 
     \terased, te, err := DecodeErasedRow(map[string]any{"x": true}, nil)
     \tif err != nil {
     \t\tt.Fatal(err)
     \t}
-    \tif _, ok := erased.(ErasedRowMkRow).X.(BoolTrue); !ok {
+    \tif _, ok := erased.(ErasedRowMkErased).X.(BoolTrue); !ok {
     \t\tt.Fatalf("expected erased true, got %#v", erased)
     \t}
     \tif wire, err := EncodeErasedRow(erased, te); err != nil || wire.(map[string]any)["x"] != true {
     \t\tt.Fatalf("encode erased: %v %v", wire, err)
     \t}
     \t_, _, err = DecodeErasedRow(map[string]any{"x": false}, nil)
-    \tassertConstraint(t, err, "ok")
+    \tassertConstraint(t, err, "mkErased", "ok")
     }
     """)
 

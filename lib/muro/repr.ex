@@ -3885,7 +3885,6 @@ defmodule Muro.Repr do
     """
     (case #{ref_ex(ref)} do
     #{clauses}
-    _ -> :error
     end)
     """
     |> String.trim()
