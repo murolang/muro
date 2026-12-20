@@ -1998,11 +1998,18 @@ defmodule Muro.Repr do
          fuel,
          next_id
        ) do
-    nothing_name = Atom.to_string(nothing_atom)
-    just_name = Atom.to_string(just_atom)
-
-    with {_, [], n_body} <- Enum.find(arms, fn {c, _, _} -> c == nothing_name end),
-         {_, [j_var], j_body} <- Enum.find(arms, fn {c, _, _} -> c == just_name end),
+    # Arms are found by the same name rule as `parse_ctor_arms`, so a
+    # hyphenated constructor of a custom maybe-like type, whose atom spelling
+    # differs from the source name, still finds its arm. The nothing arm binds
+    # nothing and the just arm binds exactly one name.
+    with {_, [], n_body} <-
+           Enum.find(arms, fn {c, bs, _} ->
+             arm_matches?(c, nothing_atom) and bs == []
+           end),
+         {_, [j_var], j_body} <-
+           Enum.find(arms, fn {c, bs, _} ->
+             arm_matches?(c, just_atom) and length(bs) == 1
+           end),
          {:ok, cn, id1} <- parse_constraint(n_body, env, ctx, fuel, next_id, true),
          local_id = id1,
          env_j = Map.put(env, j_var, {elem_kind, {:local, local_id}}),

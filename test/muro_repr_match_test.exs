@@ -326,6 +326,186 @@ defmodule Muro.ReprMatchTest do
     refute msg =~ "fields but the shape binds"
   end
 
+  test "a non-erased hyphenated maybe-like Nat match with constraint arms is accepted" do
+    src = """
+    import "std:le.muro"
+
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice Nat) → Type :=
+      λ (x : Choice Nat) →
+        match x motive (λ _ → Type)
+          | no-value => Unit
+          | has-value y => Le y 10
+
+    data Row : Type where
+      mkRow : Π (x : Choice Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "an erased hyphenated maybe-like Nat match with constraint arms is accepted" do
+    src = """
+    import "std:le.muro"
+
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice Nat) → Type :=
+      λ (x : Choice Nat) →
+        match x motive (λ _ → Type)
+          | no-value => Unit
+          | has-value y => Le y 10
+
+    data RowE : Type where
+      mkRowE : Π (x : Choice Nat) → Π (- ok : Ok x) → RowE
+
+    repr RowE := map open { "x" => nullable integer }
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "a non-erased hyphenated maybe-like String match with constraint arms is accepted" do
+    src = """
+    import "std:le.muro"
+
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice String) → Type :=
+      λ (x : Choice String) →
+        match x motive (λ _ → Type)
+          | no-value => Unit
+          | has-value y => Le (strLen y) 10
+
+    data Row : Type where
+      mkRow : Π (x : Choice String) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable string }
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "an erased hyphenated maybe-like String match with constraint arms is accepted" do
+    src = """
+    import "std:le.muro"
+
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice String) → Type :=
+      λ (x : Choice String) →
+        match x motive (λ _ → Type)
+          | no-value => Unit
+          | has-value y => Le (strLen y) 10
+
+    data RowE : Type where
+      mkRowE : Π (x : Choice String) → Π (- ok : Ok x) → RowE
+
+    repr RowE := map open { "x" => nullable string }
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "a non-erased hyphenated maybe-like Nat match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice Nat) → Type :=
+      λ (x : Choice Nat) →
+        match x motive (λ _ → Type)
+          | no-value => Nat
+          | has-value y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Choice Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+  end
+
+  test "an erased hyphenated maybe-like Nat match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice Nat) → Type :=
+      λ (x : Choice Nat) →
+        match x motive (λ _ → Type)
+          | no-value => Nat
+          | has-value y => Nat
+
+    data Row : Type where
+      mkRow : Π (x : Choice Nat) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+  end
+
+  test "a non-erased hyphenated maybe-like String match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice String) → Type :=
+      λ (x : Choice String) →
+        match x motive (λ _ → Type)
+          | no-value => String
+          | has-value y => String
+
+    data Row : Type where
+      mkRow : Π (x : Choice String) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable string }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+  end
+
+  test "an erased hyphenated maybe-like String match whose arms are not constraints names the unsupported evidence field" do
+    src = """
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice String) → Type :=
+      λ (x : Choice String) →
+        match x motive (λ _ → Type)
+          | no-value => String
+          | has-value y => String
+
+    data Row : Type where
+      mkRow : Π (x : Choice String) → Π (- ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable string }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+  end
+
   @node System.find_executable("node") ||
           if(File.regular?("/opt/homebrew/bin/node"), do: "/opt/homebrew/bin/node")
   @python System.find_executable("python3") ||
