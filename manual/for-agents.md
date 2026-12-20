@@ -193,14 +193,14 @@ agda/Muro/Seated.agda   a party of a description sits at a place; `seat name : p
 agda/Muro/Held.agda     a meeting at the parties' places; the same place stays; two places cross once; a `.muro` file does not write it
 agda/Muro/Arrow.agda    %1 on a Π binder must be used; both marks are the affine quantity
 agda/Muro/Grade.agda    a grade pair `(c, t)` on a binder; `ungraded-fragment` is the affine check; not a Tm
-agda/Muro/Beam.agda     erase a core term to the grade judgment; `GTm` and `decide` are unchanged; not a Tm
+agda/Muro/Beam.agda     erase (`erase`, type-directed `eraseIn` / `eraseTyped` / `eraseClosed` via `stepTy` / `whnfTy` / `viewPiTy`) a core term to the grade judgment; `GTm` and `decide` are unchanged; not a Tm
 agda/Muro/Linear.agda   multiplicity on a session endpoint; λ¹ must be used once; ⊸ accepts or returns it; the protocol is `SExp`, so `rec` and a declared data payload are endpoints; `dualS` keeps both; `--safe --without-K --guardedness`; not a Tm
 agda/Muro/Place.agda    placement coeffect; ambient by default; one boundary; run has no seat
 agda/Muro/Family.agda   keyed-family hold rule, any number of keys; a signal opens against the instances of its key that had already arrived; the generator is not this proof; `--safe --without-K`; not imported by Muro.agda
 agda/Muro/Located.agda  a session at a place; `endpoint` and `read` follow the sitting; `--node` follows a cross reading; `--backend otp` follows the process
 agda/Muro/Tower.agda    reachability implementation spans (`Span`, `_∘ₛ_`), `ReflectsReach`, `ForwardSim`, ranked `WeakSim` (`weakPath`, `weakSim-forwardSim-comp`, `RankBound`, `rankBound-comp`, `recLenBound`), `Complete`, `Observable`, `observable-comp` (requiring lower `Complete`, with `ObsCounterexample.obs-alone-not-composable`), `SpanEquiv` (`comp-idˡ`, `comp-idʳ`, `comp-assoc`), `climbUp`, `transfer-always`, `transfer-always-weak`, and `transfer-always-weak-rec`; `--safe --without-K`; not a Tm
 agda/Muro/Tower/IR.agda A-normal form pass (`anfTerm`, `anfFun`, `anfProg`, `anfLowerProg`, `anf-inTail`, `anfFun-inTail`, `anfProg-inTail`, `ev-anf`, `anf-ev-closed`) over all 14 `Muro.IR.Term` constructors (vacuous on `Stream`/`Uncons`/`Abort`; `%n` renaming, `"u"` unbound sentinel, `opaqueL`/`affineG` temporaries, lifting every non-atom operand, erased-let RHS → `Ze`; no `Muro.IR.Check`), packaged over `AnfIRSys efuel (anfLowerProg [])` as `coreToAnfSpan = anfSpan ∘ₛ elabSpan`; `--safe --without-K`; not a Tm
-agda/Muro/Tower/Wall.agda `decide ∘ erase` (`beam-decide-erase-⇒`, `beam-decide-erase-⇐`, `beam-decide-erase-closed`, plus 7 closed `BeamExamples` covering all 11 `Beam⇒`/`Beam⇐` rules and `⇒-app-era` counterexamples `ex-erased-app-refused`/`ex-erased-type-app-erase-fails`/`ex-erased-app-not-universal` showing it does not hold in general for `⇒-app-era`) and spec-field irrelevance (`erase-spec-irrelevant`, `showPure-spec-irrelevant`) on the live `Beam⇒`/`Beam⇐` `run` fragment, plus `exec0-erase`/`auth-ghost-erasure` and single-step `ownWallTower` on `Muro.Own`; `--safe --without-K`; not a Tm
+agda/Muro/Tower/Wall.agda `decide ∘ erase` (`beam-decide-erase-⇒`, `beam-decide-erase-⇐`, `beam-decide-erase-closed`, 7 closed `BeamExamples`, and `⇒-app-era` counterexamples `ex-erased-app-refused`/`ex-erased-type-app-erase-fails`/`ex-erased-app-not-universal`), `whnfTy-≈` and `decide ∘ eraseIn` (`beam-decide-eraseIn-⇒`, `beam-decide-eraseIn-⇐`, `beam-decide-eraseIn-closed`, `eraseIn-erased-arg-irrelevant`, `ex-erased-app-in`, `ex-erased-type-app-in`, `ex-poly-erased-in`, `BeamAliasExample.ex-alias-erased-in`) across all 12 `BeamEra⇒`/`BeamEra⇐` rules including `⇒-app-era`, and spec-field irrelevance (`erase-spec-irrelevant`, `showPure-spec-irrelevant`), plus `exec0-erase`/`auth-ghost-erasure` and single-step `ownWallTower` on `Muro.Own`; `--safe --without-K`; not a Tm
 agda/Muro/Tower/Protocol.agda cone re-derivation (`coneSpan`, `cone-always-via-tower`), trace-carrying session spans (`machImgSpan`, `machRawToImgSpan`), and an abstract two-phase payload-filtered refinement of `MachineImgSys` (`lowerZHTy`, `lowerZHTable`, `zhMicroSpan`) composed as `zhProtoTower = zhMicroSpan ∘ₛ machImgSpan` (`zhProto-reflectsReach`, `zhProto-complete`, `zhProto-observable`, `zhProto-weakSim`, `zhProto-rankBound`, `zhProto-transfer-always`, premise-free `zhProto-climbUp-Leg` with `pathLen pRec ≤ 1`, `zhProto-obs-climbUp`, `zhProto-complete-Leg`; does not model `asm_session.ex`); `--safe --without-K`; not imported by Muro.agda
 agda/Muro/Tag.agda      constructor tags (Check compares tags before structure)
 agda/Muro/Spine.agda    application spines (constructor / dty applications), spine views
@@ -224,7 +224,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lsp`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.19`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lsp`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.20`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lsp`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -237,7 +237,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.28.19.ez
+mix archive.install muro-0.28.20.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -337,7 +337,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.28.19
+Muro v0.28.20
 All terms check. Design rule: evidence never becomes a run.
 ```
 

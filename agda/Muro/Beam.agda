@@ -14,27 +14,35 @@
 --
 -- In this module alone there is no `decide ∘ erase` lemma; a binder
 -- used only as a type is charged one type use, and type grade 0 refuses
--- it (`type-use-refused`). `Muro.Tower.Wall` proves `decide ∘ erase` on
--- the live `Beam⇒`/`Beam⇐` `run` fragment; for erased applications
--- (`⇒-app-era`), `decide ∘ erase` does not hold in general under this
--- `erase`, because `erase` keeps the erased argument as a computational
--- `gapp` (`Muro.Tower.Wall.BeamExamples.ex-erased-app-refused`).
+-- it (`type-use-refused`). Context-free `erase` keeps every `(app f a)`
+-- argument as a computational `gapp`, so `decide ∘ erase` holds on the
+-- live `Beam⇒`/`Beam⇐` `run` fragment (`Muro.Tower.Wall`) and does not
+-- hold in general for `⇒-app-era`. Context- and signature-aware
+-- `eraseIn` (`eraseTyped`, `eraseClosed`) tracks each subterm's
+-- synthesized type, weak-head reduces the callee's type (`whnfTy`), and
+-- erases any `⇒-app-era` argument to `gze`, extending `decide ∘ eraseIn`
+-- across `⇒-app-era` while keeping `.mbi` boundary 1 unchanged.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
 
 module Muro.Beam where
 
+open import Data.Bool.Base using (Bool; true; false)
 open import Data.Fin.Base using (Fin; toℕ) renaming (zero to fzero; suc to fsuc)
 open import Data.List.Base using ([])
+open import Data.Maybe.Base using (Maybe; just; nothing)
 open import Data.Nat.Base using (ℕ; zero; suc)
 open import Data.Nat.Show using () renaming (show to showℕ)
+open import Data.Product.Base using (_×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String; _++_)
 open import Data.Vec.Base as Vec using (Vec)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
-open import Muro.Base using (Qty; affine; reuse; erased; Result; ok; fail; run; _<$>_; _⊛_)
+open import Muro.Base using (Qty; affine; reuse; erased; Result; ok; fail; run; _<$>_; _⊛_; _>>=_)
 open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32)
+open import Muro.Subst using (inst; closed)
+open import Muro.Env using (Sig; Def; mkSig; Ctx; ext; typOf; predQty; lookupDef)
 open import Muro.Grade using (Grade; Point; fin; inf; pt; iv; g0; g1; gω; aff; GTm; gvar; gtyp; glam; gpi; gapp; gze; gsu; gmatch; decide)
 
 ------------------------------------------------------------------------
@@ -100,6 +108,162 @@ erase (toi64 _) = fail "machine"
 erase (packi _ _) = fail "machine"
 erase (word _ _) = fail "word"
 erase (f32 _ _) = fail "machine"
+
+------------------------------------------------------------------------
+-- Context- and signature-aware erasure (`eraseTyped`, `eraseIn`,
+-- `eraseClosed`).
+--
+-- Synthesizes a type alongside the erased `GTm` and weak-head reduces
+-- the callee's type (`whnfTy k σ`) at every `app f a`. When the head Π
+-- has quantity `erased` (`⇒-app-era`), the unread argument `a` is
+-- replaced by `gze` without erasing `a`.
+------------------------------------------------------------------------
+
+data LamView {n} : Tm n → Set where
+  lv-lam   : ∀ q A t → LamView (lam q A t)
+  lv-other : ∀ f → LamView f
+
+lamView : ∀ {n} (f : Tm n) → LamView f
+lamView (lam q A t) = lv-lam q A t
+lamView f           = lv-other f
+
+data NatCtor {n} : Tm n → Set where
+  nc-ze    : NatCtor ze
+  nc-su    : ∀ u → NatCtor (su u)
+  nc-other : ∀ e → NatCtor e
+
+natCtor : ∀ {n} (e : Tm n) → NatCtor e
+natCtor ze     = nc-ze
+natCtor (su u) = nc-su u
+natCtor e      = nc-other e
+
+data StepTyView {n} : Tm n → Set where
+  stv-def   : ∀ i → StepTyView (def i)
+  stv-ann   : ∀ e A → StepTyView (ann e A)
+  stv-app   : ∀ f a → StepTyView (app f a)
+  stv-mNat  : ∀ e P z s → StepTyView (mNat e P z s)
+  stv-other : ∀ t → StepTyView t
+
+stepTyView : ∀ {n} (t : Tm n) → StepTyView t
+stepTyView (def i)        = stv-def i
+stepTyView (ann e A)      = stv-ann e A
+stepTyView (app f a)      = stv-app f a
+stepTyView (mNat e P z s) = stv-mNat e P z s
+stepTyView t              = stv-other t
+
+stepTy : Sig → ∀ {n} → Tm n → Maybe (Tm n)
+stepTy σ t with stepTyView t
+... | stv-def i with lookupDef σ i
+...   | ok d   = just (closed (Def.dbody d))
+...   | fail _ = nothing
+stepTy _ _ | stv-ann e _ = just e
+stepTy σ _ | stv-app f a with lamView f
+...   | lv-lam _ _ body = just (inst body a)
+...   | lv-other _ with stepTy σ f
+...     | just f′ = just (app f′ a)
+...     | nothing = nothing
+stepTy σ _ | stv-mNat e P z s with natCtor e
+...   | nc-ze      = just z
+...   | nc-su u    = just (inst s u)
+...   | nc-other _ with stepTy σ e
+...     | just e′ = just (mNat e′ P z s)
+...     | nothing = nothing
+stepTy _ _ | stv-other _ = nothing
+
+whnfTy : ℕ → Sig → ∀ {n} → Tm n → Tm n
+whnfTy zero    _ t = t
+whnfTy (suc k) σ t with stepTy σ t
+... | just t′ = whnfTy k σ t′
+... | nothing = t
+
+data PiView {n} : Tm n → Set where
+  pv-pi    : ∀ q A B → PiView (pi q A B)
+  pv-other : ∀ t → PiView t
+
+piView : ∀ {n} (t : Tm n) → PiView t
+piView (pi q A B) = pv-pi q A B
+piView t          = pv-other t
+
+viewPiOf : ∀ {n} (u : Tm n) → PiView u → Maybe (Qty × Tm n × Tm (suc n))
+viewPiOf _ (pv-pi q A B) = just (q , A , B)
+viewPiOf _ (pv-other _)  = nothing
+
+viewPiTy : ℕ → Sig → ∀ {n} → Tm n → Maybe (Qty × Tm n × Tm (suc n))
+viewPiTy k σ t = viewPiOf (whnfTy k σ t) (piView (whnfTy k σ t))
+
+eraseTyped : ℕ → Sig → ∀ {n} → Ctx n → Tm n → Result (GTm n × Tm n)
+eraseTyped _ _ Γ (var x) = ok (gvar x , typOf Γ x)
+eraseTyped k σ Γ (lam q A t) =
+  eraseTyped k σ (ext Γ q A) t >>= λ p →
+  ok (glam (compGrade q) type0 (proj₁ p) , pi q A (proj₂ p))
+eraseTyped k σ Γ (pi q A t) =
+  eraseTyped k σ (ext Γ q A) t >>= λ p →
+  ok (gpi (compGrade q) type0 (proj₁ p) , typ)
+eraseTyped k σ Γ (app f a) with eraseTyped k σ Γ f
+... | fail msg     = fail msg
+... | ok (gf , ft) with viewPiTy k σ ft
+...   | just (erased , _ , B) = ok (gapp gf gze , inst B a)
+...   | just (_      , _ , B) =
+  eraseTyped k σ Γ a >>= λ pa →
+  ok (gapp gf (proj₁ pa) , inst B a)
+...   | nothing =
+  eraseTyped k σ Γ a >>= λ pa →
+  ok (gapp gf (proj₁ pa) , ft)
+eraseTyped _ _ _ ze = ok (gze , nat)
+eraseTyped k σ Γ (su t) =
+  eraseTyped k σ Γ t >>= λ p →
+  ok (gsu (proj₁ p) , nat)
+eraseTyped k σ Γ (mNat e P z s) =
+  eraseTyped k σ Γ e >>= λ pe →
+  eraseTyped k σ Γ z >>= λ pz →
+  eraseTyped k σ (ext Γ (predQty Γ e) nat) s >>= λ ps →
+  ok (gmatch (proj₁ pe) (proj₁ pz) (proj₁ ps) , inst P e)
+eraseTyped k σ Γ (ann e A) =
+  eraseTyped k σ Γ e >>= λ p →
+  ok (proj₁ p , A)
+eraseTyped _ _ _ typ             = fail "typ"
+eraseTyped _ _ _ nat             = fail "nat"
+eraseTyped _ _ _ unit            = fail "unit"
+eraseTyped _ _ _ one             = fail "unit"
+eraseTyped _ _ _ (mUnit _ _ _)   = fail "unit"
+eraseTyped _ _ _ empty           = fail "empty"
+eraseTyped _ _ _ (mEmp _ _)      = fail "empty"
+eraseTyped _ _ _ (dty _)         = fail "data"
+eraseTyped _ _ _ (ctor _ _)      = fail "data"
+eraseTyped _ _ _ (mData _ _ _ _) = fail "data"
+eraseTyped _ _ _ (idt _ _ _)     = fail "id"
+eraseTyped _ _ _ rfl             = fail "id"
+eraseTyped _ _ _ (rwt _ _ _)     = fail "id"
+eraseTyped _ _ _ (def _)         = fail "def"
+eraseTyped _ _ _ (prod _ _)      = fail "pair"
+eraseTyped _ _ _ (pair _ _)      = fail "pair"
+eraseTyped _ _ _ (letp _ _)      = fail "pair"
+eraseTyped _ _ _ (nu _)          = fail "stream"
+eraseTyped _ _ _ (unf _ _)       = fail "stream"
+eraseTyped _ _ _ (ucons _)       = fail "stream"
+eraseTyped _ _ _ i64             = fail "machine"
+eraseTyped _ _ _ f32ty           = fail "machine"
+eraseTyped _ _ _ (tensor _ _)    = fail "machine"
+eraseTyped _ _ _ (addi _ _)      = fail "machine"
+eraseTyped _ _ _ (muli _ _)      = fail "machine"
+eraseTyped _ _ _ (addt _ _)      = fail "machine"
+eraseTyped _ _ _ (toi64 _)       = fail "machine"
+eraseTyped _ _ _ (packi _ _)     = fail "machine"
+eraseTyped _ _ _ (word _ _)      = fail "word"
+eraseTyped _ _ _ (f32 _ _)       = fail "machine"
+
+eraseIn : ℕ → Sig → ∀ {n} → Ctx n → Tm n → Result (GTm n)
+eraseIn k σ Γ t = proj₁ <$> eraseTyped k σ Γ t
+
+eraseClosed : ℕ → Sig → Tm 0 → Result (GTm 0)
+eraseClosed k σ = eraseIn k σ Vec.[]
+
+appPiOk : ℕ → Sig → ∀ {n} → Ctx n → Tm n → Bool
+appPiOk k σ Γ f with eraseTyped k σ Γ f
+... | fail _      = false
+... | ok (_ , ft) with viewPiTy k σ ft
+...   | just _  = true
+...   | nothing = false
 
 ------------------------------------------------------------------------
 -- Printer. Points are decimal, with no leading zero except 0. ω is `w`.
@@ -286,3 +450,19 @@ fail-machine = refl
 -- agree:fail-word
 fail-word : erase {zero} (word wadd []) ≡ fail "word"
 fail-word = refl
+
+-- Erased applications erase their unread argument to `gze` under
+-- `eraseClosed` and are accepted by `decide run`.
+eraseClosed-erased-app :
+  eraseClosed 0 (mkSig [] []) (lam erased nat (app (lam erased nat ze) (var fzero)))
+    ≡ ok (glam g0 g0 (gapp (glam g0 g0 gze) gze))
+eraseClosed-erased-app = refl
+
+erased-app-decides :
+  decide run Vec.[] (glam g0 g0 (gapp (glam g0 g0 gze) gze)) ≡ ok Vec.[]
+erased-app-decides = refl
+
+eraseClosed-erased-type-app :
+  eraseClosed 0 (mkSig [] []) (app (lam erased typ ze) nat)
+    ≡ ok (gapp (glam g0 g0 gze) gze)
+eraseClosed-erased-type-app = refl

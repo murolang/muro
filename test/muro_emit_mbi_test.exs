@@ -438,6 +438,130 @@ defmodule Muro.EmitMbiTest do
 
     assert {:ok, image, ""} = Mbi.render([ghost, ann])
     assert image == Mbi.show_pure(:gze) <> "\n"
+
+    assert emit_src("""
+           def ghost : run internal Nat := suc 0
+           def main : run Nat := (λ (- _ : Nat) → 0) ghost
+           """) ==
+             Mbi.show_pure({:gapp, {:glam, 0, 0, :gze}, :gze}) <> "\n"
+  end
+
+  test "erased applications replace unread arguments with gze across variables, types, data, proofs, polymorphism, aliases, and (0, 0) grades" do
+    erased_var =
+      emit_src("""
+      def main : run Π (- x : Nat) → Nat :=
+        λ (- x : Nat) → (λ (- _ : Nat) → 0) x
+      """)
+
+    assert erased_var ==
+             Mbi.show_pure({:glam, 0, 0, {:gapp, {:glam, 0, 0, :gze}, :gze}}) <> "\n"
+
+    assert check_image(erased_var) == :ok
+
+    erased_ty =
+      emit_src("""
+      def main : run Nat :=
+        (λ (- _ : Type) → 0) Nat
+      """)
+
+    assert erased_ty == Mbi.show_pure({:gapp, {:glam, 0, 0, :gze}, :gze}) <> "\n"
+    assert check_image(erased_ty) == :ok
+
+    erased_data_and_proof =
+      emit_src("""
+      data Bool : Type where
+        true : Bool
+        false : Bool
+
+      def main : run Nat :=
+        (λ (- _ : Type) →
+          (λ (- _ : Bool) →
+            (λ (- _ : {0 ≡ 0 : Nat}) →
+              (λ (- _ : Nat × Nat) → 0) (0, 0))
+            refl)
+          true)
+        Bool
+      """)
+
+    assert check_image(erased_data_and_proof) == :ok
+    refute erased_data_and_proof =~ "Bool"
+    refute erased_data_and_proof =~ "true"
+
+    poly_img =
+      emit_src("""
+      def id : run internal Π (- A : Type) → Π (v : A) → A :=
+        λ (- A : Type) → λ (v : A) → v
+
+      def drop : run internal Π (- _ : Nat) → Nat :=
+        λ (- _ : Nat) → 0
+
+      def main : run Π (- y : Nat) → Nat :=
+        λ (- y : Nat) → id (Π (- _ : Nat) → Nat) drop y
+      """)
+
+    assert poly_img ==
+             Mbi.show_image(
+               [
+                 {:glam, 0, 0, {:glam, {:iv, 0, 1}, 0, {:gvar, 0}}},
+                 {:glam, 0, 0, :gze}
+               ],
+               {:glam, 0, 0, {:gapp, {:gapp, {:gapp, {:gref, 0}, :gze}, {:gref, 1}}, :gze}}
+             ) <> "\n"
+
+    assert check_image(poly_img) == :ok
+
+    alias_src = """
+    def ErasedFn : spec Type :=
+      Π (- _ : Nat) → Nat
+
+    def Pick : spec Π (k : Nat) → Type :=
+      λ (k : Nat) →
+        match k motive (λ _ → Type)
+          | 0 => ErasedFn
+          | suc _ => ErasedFn
+
+    def use_alias : run Π (f : Pick (suc 0)) → Π (- y : Nat) → Nat :=
+      λ (f : Pick (suc 0)) → λ (- y : Nat) → f y
+    """
+
+    alias_img = emit_src(alias_src)
+
+    assert alias_img ==
+             Mbi.show_pure({:glam, {:iv, 0, 1}, 0, {:glam, 0, 0, {:gapp, {:gvar, 1}, :gze}}}) <>
+               "\n"
+
+    assert check_image(alias_img) == :ok
+
+    alias_book = [
+      %{name: "ErasedFn", mode: :spec, type: :typ, body: {:pi, :erased, :nat, "_", :nat}},
+      %{
+        name: "main",
+        mode: :run,
+        type: {:pi, :affine, {:var, "ErasedFn"}, "f", :nat},
+        body: {:lam, :affine, {:var, "ErasedFn"}, "f", {:app, {:var, "f"}, :nat}}
+      }
+    ]
+
+    assert {:ok, _, ""} = Mbi.render(alias_book, fuel: 1)
+    assert {:error, "mbi:nat in main"} = Mbi.render(alias_book, fuel: 0)
+
+    assert Mbi.erase_in(1, alias_book, [{:affine, {:def, "ErasedFn"}}], {:app, {:var, 0}, :nat}) ==
+             {:ok, {:gapp, {:gvar, 0}, :gze}}
+
+    assert Mbi.erase_in(0, alias_book, [{:affine, {:def, "ErasedFn"}}], {:app, {:var, 0}, :nat}) ==
+             {:error, "nat"}
+
+    grade_zero_img =
+      emit_src("""
+      def main : run Π (x : (0, [0, 1]) Nat) → Nat :=
+        λ (x : (0, [0, 1]) Nat) → (λ (y : ([0, 0], 0) Nat) → 0) x
+      """)
+
+    assert grade_zero_img ==
+             Mbi.show_pure({:glam, 0, {:iv, 0, 1}, {:gapp, {:glam, {:iv, 0, 0}, 0, :gze}, :gze}}) <>
+               "\n"
+
+    assert check_image(grade_zero_img) == :ok
   end
 
   test "a success renames a temporary in the same directory over the image" do

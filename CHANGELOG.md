@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.20
+
+`--backend mbi` (`Muro.emit_mbi/2`, `Muro.Emit.Mbi.render/1,2`, `Muro.Emit.Mbi.erase/1,2`, and `Muro.Emit.Mbi.erase_in/4,5`) now mirrors type-directed erasure (`Muro.Beam.eraseIn`), replacing the unread argument of an erased-`Π` application (`⇒-app-era`, including `-`, `(0, …)`, and `([0, 0], …)` after fuelled weak-head type reduction through definitions, annotations, `β`, and `Nat` matches) with `gze` (`(gapp f gze)`). Unread erased arguments no longer fail with `mbi:typ`, `mbi:nat`, `mbi:data`, `mbi:id`, or `mbi:pair`, no longer pull uncalled `run internal` definitions into `(defs …)`, and preserve `.mbi` `boundary 1` de Bruijn binder slots and all existing `examples/images/*.mbi` files byte for byte.
+
+- **Agda (`agda/Muro/Beam.agda`, `agda/Muro/Tower/Wall.agda`).** Adds fuelled call-by-name type weak-head reduction (`stepTy`, `whnfTy`, `viewPiTy`) and type-synthesizing erasure (`eraseTyped`, `eraseIn`, `eraseClosed`, `appPiOk`) alongside context-free `erase`, and proves `whnfTy-≈`, `beam-decide-eraseIn-⇒`, `beam-decide-eraseIn-⇐`, `beam-decide-eraseIn-closed`, and `eraseIn-erased-arg-irrelevant` under `--safe --without-K` across all 12 constructors of `BeamEra⇒` / `BeamEra⇐` (including `be-app-era` at arbitrary `spec` arguments and `be-clam` under domain conversion, with closed examples `ex-erased-app-in`, `ex-erased-type-app-in`, `ex-poly-erased-in`, and `BeamAliasExample.ex-alias-erased-in`).
+
 ## 0.28.19
 
 Adds a reusable `--safe --without-K` reachability span kernel (`agda/Muro/Tower.agda`) and three instantiations (`agda/Muro/Tower/IR.agda`, `agda/Muro/Tower/Wall.agda`, `agda/Muro/Tower/Protocol.agda`, no postulates, holes, `TERMINATING`, or cubical primitives), wired into `Makefile` (`agda-safe` and `scripts/agda_plan.py`), `agda/Muro.agda` (`Tower`, `Tower.IR`, `Tower.Wall`; `Tower.Protocol` stays unimported alongside `Muro.Family`), and `test/muro_agda_plan_test.exs`. New semantic results: `ev-anf`, `anf-inTail`/`anfFun-inTail`/`anfProg-inTail`, `beam-decide-erase-*`, `exec0-erase`/`auth-ghost-erasure`, and `zhMicro-complete`/`zhProto-climbUp-Leg`/`zhProto-complete-Leg`, alongside Tower-vocabulary restatements of existing theorems (`coreToAnfSpan`, `ownWallTower`, `cone-always-via-tower`, `nodePath⇒Leg`/`leg⇒nodePath`).
