@@ -1030,14 +1030,14 @@ defmodule Muro.Emit.Cobol do
       "CALL \"MURO-BITOP\" USING BY REFERENCE MK-Q MK-W MK-U MK-V MK-T"
     ]
 
-    after =
+    done =
       if k == :i64 do
         from_unsigned("MK-T", dest)
       else
         ["MOVE MK-T TO #{dest}"]
       end
 
-    emit(st, prep ++ call ++ after)
+    emit(st, prep ++ call ++ done)
   end
 
   defp shift_lines(:shl, k, src, amt, dest) do

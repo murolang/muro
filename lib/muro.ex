@@ -530,19 +530,6 @@ defmodule Muro do
   end
 
   @doc """
-  Write `<name>.v` next to `path`: one V module. Data, runs, and a
-  session stepper are emitted. `Nat` is a checked `u64`. A slice shares
-  its bytes. A run that builds bytes appends to a caller `mut []u8`.
-  `opts` may set `module:`; absent, it is the file stem. `contracts: true`
-  adds `requires` and `ensures` from proved evidence when the emitted
-  body is a straight return that `v verify` checks. A bounded search
-  keeps the requires lines only when a concrete assignment of the
-  parameters makes every one true. When it finds none, that run is
-  emitted without a contract. A `noti` of a `U8` is omitted: V promotes
-  `~` of a `u8` or a `u16` to a signed int. A choreography,
-  a keyed family, or a temporal formula is refused.
-  """
-  @doc """
   Write `<name>.cob` next to `path`: one free-format GnuCOBOL file.
   Each run is a recursive subprogram. `Nat` and machine words are
   native binary fields. A slice is a length plus a fixed buffer.
@@ -561,6 +548,19 @@ defmodule Muro do
     end
   end
 
+  @doc """
+  Write `<name>.v` next to `path`: one V module. Data, runs, and a
+  session stepper are emitted. `Nat` is a checked `u64`. A slice shares
+  its bytes. A run that builds bytes appends to a caller `mut []u8`.
+  `opts` may set `module:`; absent, it is the file stem. `contracts: true`
+  adds `requires` and `ensures` from proved evidence when the emitted
+  body is a straight return that `v verify` checks. A bounded search
+  keeps the requires lines only when a concrete assignment of the
+  parameters makes every one true. When it finds none, that run is
+  emitted without a contract. A `noti` of a `U8` is omitted: V promotes
+  `~` of a `u8` or a `u16` to a signed int. A choreography,
+  a keyed family, or a temporal formula is refused.
+  """
   def emit_v(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
     dir = Path.dirname(path)
