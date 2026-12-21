@@ -121,6 +121,8 @@ import Muro.Tower.IR
 import Muro.Tower.IR.Check
 import Muro.Tower.IR.Share
 import Muro.Tower.Wall
+import Muro.Tower.Migrate
+import Muro.Tower.Bagatelle
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither

@@ -1,0 +1,1418 @@
+defmodule Muro.IR.Session.Migrate do
+  @moduledoc """
+  Validated checkpointing and cross-implementation migration for Muro sessions.
+
+  Bridges three concrete protocol execution engines sharing one abstract
+  session semantics (`agda/Muro/Tower/Migrate.agda` and
+  `agda/Muro/Tower/Protocol.agda`):
+
+    * `:fsm` - the AST-walking protocol stepper emitted into Elixir modules
+      by `Muro.Emit` / `Muro.Emit.Fsm` (`%{k: name, p: proto, e: env, r: rec, s: step}`),
+    * `:machine` - the compiled `Muro.IR.Session.Machine` state-table
+      automaton (`%{kind: :machine, session: name, pos: pos, env: env, moves: moves}`),
+    * `:micro` - a two-phase fetch/commit automaton over `Machine` with
+      explicit non-safe `:latch` intermediate states mirroring
+      `ZeroHeapMicroSys` (`observe_micro/1` commits any pending latch in at
+      most 1 step before checkpointing).
+
+  Checkpoints (`schema: "muro.session.checkpoint/v1"`) are validated against
+  the checked `Muro.IR.Session.Machine` state table, incoming binder scopes,
+  payload types, and dependent evidence bounds on both export and resume, so
+  unreachable state ids, tampered step labels, ill-typed bindings, and
+  already-spent one-shot transitions are refused.
+  """
+
+  alias Muro.Emit.Fsm
+  alias Muro.IR.Session, as: IRSession
+  alias Muro.IR.Session.Machine
+
+  @schema "muro.session.checkpoint/v1"
+  @targets [:fsm, :machine, :micro]
+
+  defstruct path: nil,
+            sessions: %{},
+            decls: %{},
+            reprs: [],
+            safe_to_source: %{},
+            source_to_safe: %{}
+
+  @type target :: :fsm | :machine | :micro
+  @type t :: %__MODULE__{}
+
+  @doc "Portable checkpoint schema identifier."
+  def schema, do: @schema
+
+  @doc """
+  Prepare a checked migration world from a loaded `book` and its `path`.
+  """
+  def prepare(book, path, opts \\ []) when is_list(book) and is_binary(path) do
+    with {:ok, plan_st} <- Fsm.prepare(book, path, opts),
+         {:ok, ir} <- IRSession.lower(book, path, opts) do
+      templates = IRSession.protocols(ir)
+      duals = ir.duals
+      decls = ir.decls
+      {safe_to_source, source_to_safe} = safe_maps(decls)
+
+      sessions_res =
+        Enum.reduce_while(ir.sessions, {:ok, %{}}, fn sess, {:ok, acc} ->
+          opened = Map.fetch!(plan_st.opened, sess.name)
+
+          case compile_entry(sess, opened, templates, duals, plan_st) do
+            {:ok, compiled} -> {:cont, {:ok, Map.put(acc, sess.name, compiled)}}
+            {:error, _} = err -> {:halt, err}
+          end
+        end)
+
+      with {:ok, sessions} <- sessions_res do
+        {:ok,
+         %__MODULE__{
+           path: path,
+           sessions: sessions,
+           decls: decls,
+           reprs: ir.reprs,
+           safe_to_source: safe_to_source,
+           source_to_safe: source_to_safe
+         }}
+      end
+    end
+  end
+
+  @doc """
+  Prepare a checked migration world directly from a `.muro` file path.
+  """
+  def prepare_file(path, opts \\ []) when is_binary(path) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+
+    with {:ok, book} <- Muro.Load.file(path, fuel: fuel) do
+      prepare(book, path, opts)
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Engine 2: Compiled `Muro.IR.Session.Machine` automaton stepper
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  Start session `name` on the compiled `Muro.IR.Session.Machine` table.
+  """
+  def init_machine(%__MODULE__{} = world, name, args \\ [])
+      when is_binary(name) and is_list(args) do
+    with {:ok, entry} <- fetch_session(world, name),
+         :ok <- validate_nat_args(name, entry.machine.params, args) do
+      env = Map.new(Enum.zip(entry.machine.params, args))
+
+      case follow_transition(world, entry, entry.machine.entry, env) do
+        {:ok, :stuck, _env} ->
+          {:error, {:stuck, name}}
+
+        {:ok, pos, env2} ->
+          {:ok,
+           %{
+             kind: :machine,
+             session: name,
+             pos: pos,
+             env: env2,
+             moves: []
+           }}
+
+        {:error, _} = err ->
+          err
+      end
+    end
+  end
+
+  @doc "True when a `Machine` state has reached `:done`."
+  def done_machine?(%{kind: :machine, pos: :done}), do: true
+  def done_machine?(%{kind: :machine}), do: false
+
+  @doc "Expected next action on a `Machine` state, matching `:fsm` shape."
+  def expected_machine(%__MODULE__{} = world, %{kind: :machine, session: name, pos: pos, env: env}) do
+    case fetch_session(world, name) do
+      {:ok, entry} -> expected_at(world, entry, pos, env)
+      {:error, _} -> :done
+    end
+  end
+
+  @doc """
+  Execute one `:send` or `:recv` transition on a `Machine` state.
+  """
+  def step_machine(%__MODULE__{} = world, %{kind: :machine} = st, dir, value)
+      when dir in [:send, :recv] do
+    with {:ok, entry} <- fetch_session(world, st.session),
+         {:ok, next_pos, next_env, move} <-
+           compute_transition(world, entry, st.pos, st.env, dir, value) do
+      {:ok, %{st | pos: next_pos, env: next_env, moves: st.moves ++ [move]}}
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Engine 3: Two-phase micro-stepped automaton (`ZeroHeapMicroSys` mirror)
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  Start session `name` on the two-phase `:ready` / `{:latch, ...}` engine.
+  """
+  def init_micro(%__MODULE__{} = world, name, args \\ [])
+      when is_binary(name) and is_list(args) do
+    with {:ok, mach} <- init_machine(world, name, args) do
+      {:ok,
+       %{
+         kind: :micro,
+         phase: :ready,
+         session: name,
+         pos: mach.pos,
+         env: mach.env,
+         moves: []
+       }}
+    end
+  end
+
+  @doc """
+  Phase 1 (`zhFetch`): validate the transition from a `:ready` micro-state
+  and enter a non-safe `{:latch, pending}` intermediate state.
+  """
+  def fetch_micro(%__MODULE__{} = world, %{kind: :micro, phase: :ready} = st, dir, value)
+      when dir in [:send, :recv] do
+    with {:ok, entry} <- fetch_session(world, st.session),
+         {:ok, next_pos, next_env, move} <-
+           compute_transition(world, entry, st.pos, st.env, dir, value) do
+      {:ok, %{st | phase: {:latch, next_pos, next_env, move}}}
+    end
+  end
+
+  def fetch_micro(%__MODULE__{}, %{kind: :micro, phase: {:latch, _, _, _}}, _dir, _value) do
+    {:error, :already_latched}
+  end
+
+  @doc """
+  Phase 2 (`zhCommit`): commit a latched transition to its `:ready` safe point.
+  """
+  def commit_micro(%{kind: :micro, phase: {:latch, next_pos, next_env, move}} = st) do
+    {:ok,
+     %{
+       st
+       | phase: :ready,
+         pos: next_pos,
+         env: next_env,
+         moves: st.moves ++ [move]
+     }}
+  end
+
+  def commit_micro(%{kind: :micro, phase: :ready}), do: {:error, :not_latched}
+
+  @doc """
+  Full 2-step micro transition (`fetch_micro` followed by `commit_micro`).
+  """
+  def step_micro(%__MODULE__{} = world, %{kind: :micro} = st, dir, value)
+      when dir in [:send, :recv] do
+    with {:ok, latched} <- fetch_micro(world, st, dir, value) do
+      commit_micro(latched)
+    end
+  end
+
+  @doc """
+  `Observable` recovery on a `:micro` state: 0 steps if `:ready`, 1 commit
+  step if `{:latch, ...}` (`pathLen pRec <= 1`, `zhToMach-recBound`).
+  """
+  def observe_micro(%{kind: :micro, phase: :ready} = st), do: {:ok, st, 0}
+
+  def observe_micro(%{kind: :micro, phase: {:latch, _, _, _}} = st) do
+    {:ok, ready} = commit_micro(st)
+    {:ok, ready, 1}
+  end
+
+  def done_micro?(%{kind: :micro} = st) do
+    {:ok, ready, _} = observe_micro(st)
+    ready.pos == :done
+  end
+
+  # ---------------------------------------------------------------------------
+  # Portable, reachability-validated checkpointing & migration
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  Climb `source_state` (`:fsm`, `:machine`, or `:micro`) to a safe point,
+  validate its position, step label, incoming scope, and dependent bounds,
+  and export a portable checkpoint map.
+  """
+  def checkpoint(%__MODULE__{} = world, name, source_state) when is_binary(name) do
+    with {:ok, entry} <- fetch_session(world, name),
+         {:ok, pos, env_str, rec_steps} <- extract_safe_state(world, entry, name, source_state),
+         {:ok, step_str} <- validate_safe_point(world, entry, pos, env_str) do
+      {:ok,
+       %{
+         schema: @schema,
+         session: name,
+         position: encode_pos(pos),
+         step: step_str,
+         done: pos == :done,
+         env: env_str,
+         recovery_steps: rec_steps
+       }}
+    end
+  end
+
+  @doc """
+  Validate `checkpoint` against `world` and construct the coherent `:fsm`,
+  `:machine`, or `:micro` resume state.
+  """
+  def resume(%__MODULE__{} = world, checkpoint, target) when target in @targets do
+    with {:ok, name, pos, step_str, done_flag, env_str} <- read_checkpoint_shape(checkpoint),
+         {:ok, entry} <- fetch_session(world, name),
+         {:ok, expected_step} <- validate_safe_point(world, entry, pos, env_str),
+         :ok <- check_step_agreement(step_str, expected_step, done_flag, pos) do
+      instantiate_target(entry, name, pos, expected_step, env_str, target)
+    end
+  end
+
+  def resume(%__MODULE__{}, _checkpoint, target) do
+    {:error, {:unsupported_target, target}}
+  end
+
+  @doc """
+  Interrupt `source_state` (`:fsm`, `:machine`, or `:micro`), recover a
+  validated checkpoint, and seed `target` (`:fsm`, `:machine`, or `:micro`).
+  Returns `{:ok, target_state, checkpoint}`.
+  """
+  def migrate(%__MODULE__{} = world, name, source_state, target)
+      when is_binary(name) and target in @targets do
+    with {:ok, cp} <- checkpoint(world, name, source_state),
+         {:ok, resumed} <- resume(world, cp, target) do
+      {:ok, resumed, cp}
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Compilation & bidirectional AST <-> Machine node table
+  # ---------------------------------------------------------------------------
+
+  defp compile_entry(sess, opened, templates, duals, plan_st) do
+    if plan_st.results != %{} do
+      {:error, "migrate: case on a run in session #{sess.name} is not supported"}
+    else
+      opts = [
+        prefix: "migrate",
+        key: :node,
+        jumps: :templates,
+        scrut: :named,
+        templates: templates,
+        duals: duals
+      ]
+
+      with {:ok, %Machine{} = machine} <- IRSession.machine(sess, opts),
+           {:ok, scopes, bound_types, evidence_bounds} <-
+             analyze_scopes(sess, templates, duals, machine),
+           {:ok, id_to_fsm, proto_to_id} <-
+             index_fsm_nodes(opened.proto, opened.end_step, plan_st, machine) do
+        state_map = Map.new(machine.states, &{&1.id, &1})
+        known_binders = collect_known_binders(sess, templates, duals, machine)
+
+        {:ok,
+         %{
+           name: sess.name,
+           atom_params: opened.params,
+           fsm_proto: opened.proto,
+           end_step: opened.end_step,
+           machine: machine,
+           state_map: state_map,
+           scopes: scopes,
+           bound_types: bound_types,
+           evidence_bounds: evidence_bounds,
+           known_binders: known_binders,
+           id_to_fsm: id_to_fsm,
+           proto_to_id: proto_to_id
+         }}
+      end
+    end
+  end
+
+  # Walk the exact opened `Fsm` protocol alongside the lowered `Machine`
+  # transitions so every `Machine` state id has its canonical `(proto, rec_env)`
+  # pair for `:fsm` resume, and every exposed `Fsm` node maps back to its
+  # `Machine` state id for `:fsm` checkpointing.
+  defp index_fsm_nodes(root_proto, end_step, plan_st, %Machine{} = machine) do
+    fsm_templates =
+      Map.new(plan_st.sessions, fn s ->
+        e = Map.fetch!(plan_st.opened, s.name)
+        {s.name, {e.params, e.proto}}
+      end)
+
+    fsm_duals = Fsm.dual_table(plan_st)
+    state_map = Map.new(machine.states, &{&1.id, &1})
+
+    init_acc = %{
+      id_to_fsm: %{},
+      proto_to_id: %{{:end, end_step} => :done},
+      visited: MapSet.new(),
+      fsm_templates: fsm_templates,
+      fsm_duals: fsm_duals,
+      state_map: state_map
+    }
+
+    acc = walk_pair(root_proto, %{}, machine.entry, init_acc)
+
+    missing =
+      Enum.reject(machine.states, fn st -> Map.has_key?(acc.id_to_fsm, st.id) end)
+
+    if missing == [] do
+      {:ok, acc.id_to_fsm, acc.proto_to_id}
+    else
+      {:error, "migrate: unindexed machine state in #{machine.name}"}
+    end
+  end
+
+  defp walk_pair(proto, rec_env, trans, acc) do
+    case expose_fsm_proto(proto, rec_env, acc.fsm_templates, acc.fsm_duals, []) do
+      {:end, _} = end_node ->
+        %{acc | proto_to_id: Map.put(acc.proto_to_id, end_node, :done)}
+
+      {:stuck, _} ->
+        acc
+
+      {:case, _scrut, arms, rec2} ->
+        case trans do
+          {:case, _mscrut, marms, _jumps} ->
+            Enum.reduce(marms, acc, fn {tag, mdest}, acc_in ->
+              case Enum.find(arms, fn {atag, _} -> to_string(atag) == tag end) do
+                {_, arm_proto} -> walk_pair(arm_proto, rec2, mdest, acc_in)
+                nil -> acc_in
+              end
+            end)
+
+          _ ->
+            acc
+        end
+
+      {exposed_node, rec2} ->
+        case trans do
+          {:at, id, _jumps} ->
+            acc =
+              acc
+              |> Map.update!(:id_to_fsm, &Map.put_new(&1, id, {exposed_node, rec2}))
+              |> Map.update!(:proto_to_id, &Map.put_new(&1, exposed_node, {:at, id}))
+
+            if MapSet.member?(acc.visited, id) do
+              acc
+            else
+              acc = %{acc | visited: MapSet.put(acc.visited, id)}
+              st = Map.fetch!(acc.state_map, id)
+              walk_children(exposed_node, rec2, st, acc)
+            end
+
+          _ ->
+            acc
+        end
+    end
+  end
+
+  defp walk_children({tag, _step, _ty, cont}, rec, %{dest: dest}, acc)
+       when tag in [:send, :recv] do
+    walk_pair(cont, rec, dest, acc)
+  end
+
+  defp walk_children({tag, _step, _name, _arg, cont}, rec, %{dest: dest}, acc)
+       when tag in [:dsend, :drecv, :esend, :erecv] do
+    walk_pair(cont, rec, dest, acc)
+  end
+
+  defp walk_children({tag, _step, _name, l, r}, rec, %{left: ld, right: rd}, acc)
+       when tag in [:isend, :irecv] do
+    acc = walk_pair(l, rec, ld, acc)
+    walk_pair(r, rec, rd, acc)
+  end
+
+  defp walk_children({tag, _step, l, r}, rec, %{left: ld, right: rd}, acc)
+       when tag in [:choose, :branch] do
+    acc = walk_pair(l, rec, ld, acc)
+    walk_pair(r, rec, rd, acc)
+  end
+
+  defp walk_children(_, _rec, _st, acc), do: acc
+
+  defp expose_fsm_proto({:rec, name, body}, rec, tmpls, duals, seen) do
+    if {:rec, name} in seen do
+      {:stuck, ""}
+    else
+      expose_fsm_proto(body, Map.put(rec, name, body), tmpls, duals, [{:rec, name} | seen])
+    end
+  end
+
+  defp expose_fsm_proto({:svar, name}, rec, tmpls, duals, seen) do
+    if {:svar, name} in seen do
+      {:stuck, ""}
+    else
+      case Map.get(rec, name) do
+        nil -> {:stuck, ""}
+        body -> expose_fsm_proto(body, rec, tmpls, duals, [{:svar, name} | seen])
+      end
+    end
+  end
+
+  defp expose_fsm_proto({:sjump, target, _args} = node, _rec, tmpls, duals, seen) do
+    if node in seen do
+      {:stuck, ""}
+    else
+      lookup =
+        case target do
+          {:dual, n} -> Map.get(duals, to_string(n))
+          n when is_binary(n) or is_atom(n) -> Map.get(tmpls, to_string(n))
+          _ -> nil
+        end
+
+      case lookup do
+        {_params, proto} -> expose_fsm_proto(proto, %{}, tmpls, duals, [node | seen])
+        nil -> {:stuck, ""}
+      end
+    end
+  end
+
+  defp expose_fsm_proto({:end, _} = e, _rec, _tmpls, _duals, _seen), do: e
+
+  defp expose_fsm_proto({:case, scrut, arms}, rec, _tmpls, _duals, _seen),
+    do: {:case, scrut, arms, rec}
+
+  defp expose_fsm_proto(node, rec, _tmpls, _duals, _seen), do: {node, rec}
+
+  defp collect_known_binders(sess, templates, duals, %Machine{} = machine) do
+    tmpl_params =
+      Enum.flat_map(Map.values(templates) ++ Map.values(duals), fn {ps, _} -> ps end)
+
+    state_binders =
+      for st <- machine.states,
+          is_binary(st.binder) and st.binder != "_",
+          do: st.binder
+
+    (Enum.map(sess.params, &to_string/1) ++
+       Enum.map(tmpl_params, &to_string/1) ++
+       state_binders)
+    |> Enum.uniq()
+    |> Map.new(&{&1, String.to_atom(&1)})
+  end
+
+  # Compute incoming variable scopes (intersection across incoming paths,
+  # matching `Muro.IR.Session.Check`), variable payload types, and any
+  # active evidence upper bounds `var <= bound` at each resting position.
+  defp analyze_scopes(sess, _templates, _duals, %Machine{} = machine) do
+    state_map = Map.new(machine.states, &{&1.id, &1})
+    init_params = Enum.map(sess.params, &to_string/1)
+    init_scope = MapSet.new(init_params)
+    init_types = Map.new(init_params, &{&1, :nat})
+
+    {scopes, types, ebounds} =
+      propagate_transition(
+        machine.entry,
+        init_scope,
+        init_types,
+        %{},
+        state_map,
+        %{},
+        %{},
+        %{}
+      )
+
+    {:ok, scopes, types, ebounds}
+  end
+
+  defp propagate_transition(
+         {:done, jumps},
+         scope,
+         types,
+         ebounds,
+         _state_map,
+         sc_acc,
+         ty_acc,
+         eb_acc
+       ) do
+    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
+    sc_acc = merge_scope(sc_acc, :done, scope2)
+    ty_acc = merge_types(ty_acc, :done, types2, scope2)
+    eb_acc = merge_ebounds(eb_acc, :done, ebounds2, scope2)
+    {sc_acc, ty_acc, eb_acc}
+  end
+
+  defp propagate_transition(
+         {:stuck, _},
+         _scope,
+         _types,
+         _ebounds,
+         _state_map,
+         sc_acc,
+         ty_acc,
+         eb_acc
+       ) do
+    {sc_acc, ty_acc, eb_acc}
+  end
+
+  defp propagate_transition(
+         {:case, _scrut, arms, jumps},
+         scope,
+         types,
+         ebounds,
+         state_map,
+         sc_acc,
+         ty_acc,
+         eb_acc
+       ) do
+    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
+
+    Enum.reduce(arms, {sc_acc, ty_acc, eb_acc}, fn {_tag, dest}, {sc, ty, eb} ->
+      propagate_transition(dest, scope2, types2, ebounds2, state_map, sc, ty, eb)
+    end)
+  end
+
+  defp propagate_transition(
+         {:at, id, jumps},
+         scope,
+         types,
+         ebounds,
+         state_map,
+         sc_acc,
+         ty_acc,
+         eb_acc
+       ) do
+    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
+    prev_scope = Map.get(sc_acc, {:at, id})
+    sc_acc = merge_scope(sc_acc, {:at, id}, scope2)
+    new_scope = Map.fetch!(sc_acc, {:at, id})
+    ty_acc = merge_types(ty_acc, {:at, id}, types2, new_scope)
+    eb_acc = merge_ebounds(eb_acc, {:at, id}, ebounds2, new_scope)
+
+    if prev_scope != nil and MapSet.equal?(prev_scope, new_scope) do
+      {sc_acc, ty_acc, eb_acc}
+    else
+      st = Map.fetch!(state_map, id)
+      cur_types = Map.get(ty_acc, {:at, id}, %{})
+      cur_eb = Map.get(eb_acc, {:at, id}, %{})
+
+      case st.kind do
+        k when k in [:send, :recv] ->
+          propagate_transition(
+            st.dest,
+            new_scope,
+            cur_types,
+            cur_eb,
+            state_map,
+            sc_acc,
+            ty_acc,
+            eb_acc
+          )
+
+        k when k in [:dsend, :drecv] ->
+          b = st.binder
+          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, st.ty)
+          ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
+          propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+
+        k when k in [:esend, :erecv] ->
+          b = st.binder
+          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, :nat)
+
+          ne =
+            if b in [nil, "_"] do
+              cur_eb
+            else
+              cur_eb
+              |> drop_invalidated_bounds(b)
+              |> maybe_put_ebound(b, st.bound)
+            end
+
+          propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+
+        k when k in [:isend, :irecv] ->
+          b = st.binder
+          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, :bit)
+          ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
+
+          {sc1, ty1, eb1} =
+            propagate_transition(st.left, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+
+          propagate_transition(st.right, ns, nt, ne, state_map, sc1, ty1, eb1)
+
+        k when k in [:choose, :branch] ->
+          {sc1, ty1, eb1} =
+            propagate_transition(
+              st.left,
+              new_scope,
+              cur_types,
+              cur_eb,
+              state_map,
+              sc_acc,
+              ty_acc,
+              eb_acc
+            )
+
+          propagate_transition(st.right, new_scope, cur_types, cur_eb, state_map, sc1, ty1, eb1)
+      end
+    end
+  end
+
+  defp maybe_put_ebound(eb, b, bound) do
+    if bound_mentions?(bound, b), do: eb, else: Map.put(eb, b, bound)
+  end
+
+  defp drop_invalidated_bounds(eb, rebinding) do
+    eb
+    |> Map.delete(rebinding)
+    |> Map.reject(fn {_var, bound} -> bound_mentions?(bound, rebinding) end)
+  end
+
+  defp bound_mentions?({:var, v}, name), do: to_string(v) == name
+  defp bound_mentions?({:suc, inner}, name), do: bound_mentions?(inner, name)
+  defp bound_mentions?(_, _), do: false
+
+  defp apply_scope_jumps([], scope, types, ebounds), do: {scope, types, ebounds}
+
+  defp apply_scope_jumps([{params, args} | rest], _scope, _types, _ebounds)
+       when length(params) == length(args) do
+    pstrs = Enum.map(params, &to_string/1)
+    s = MapSet.new(pstrs)
+    t = Map.new(pstrs, &{&1, :nat})
+    apply_scope_jumps(rest, s, t, %{})
+  end
+
+  defp apply_scope_jumps([_ | rest], scope, types, ebounds),
+    do: apply_scope_jumps(rest, scope, types, ebounds)
+
+  defp merge_scope(acc, key, scope) do
+    case Map.fetch(acc, key) do
+      :error -> Map.put(acc, key, scope)
+      {:ok, old} -> Map.put(acc, key, MapSet.intersection(old, scope))
+    end
+  end
+
+  defp merge_types(acc, key, incoming, kept_scope) do
+    filtered = Map.take(incoming, MapSet.to_list(kept_scope))
+
+    case Map.fetch(acc, key) do
+      :error ->
+        Map.put(acc, key, filtered)
+
+      {:ok, old} ->
+        merged =
+          Enum.reduce(filtered, %{}, fn {k, v}, m ->
+            if Map.get(old, k) in [nil, v], do: Map.put(m, k, v), else: m
+          end)
+
+        Map.put(acc, key, merged)
+    end
+  end
+
+  defp merge_ebounds(acc, key, incoming, kept_scope) do
+    filtered = Map.take(incoming, MapSet.to_list(kept_scope))
+
+    case Map.fetch(acc, key) do
+      :error ->
+        Map.put(acc, key, filtered)
+
+      {:ok, old} ->
+        merged =
+          Enum.reduce(filtered, %{}, fn {k, v}, m ->
+            if Map.get(old, k) == v, do: Map.put(m, k, v), else: m
+          end)
+
+        Map.put(acc, key, merged)
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Machine transition evaluation & payload validation
+  # ---------------------------------------------------------------------------
+
+  defp compute_transition(_world, entry, :done, _env, _dir, value) do
+    {:error, {:unexpected, entry.end_step, :done, value}}
+  end
+
+  defp compute_transition(_world, entry, :stuck, _env, _dir, value) do
+    {:error, {:unexpected, entry.end_step, :done, value}}
+  end
+
+  defp compute_transition(world, entry, {:at, id}, env, dir, value) do
+    st = Map.fetch!(entry.state_map, id)
+    expected = expected_for_state(world, st, env)
+
+    cond do
+      st.dir != dir ->
+        {:error, {:unexpected, st.step, expected, value}}
+
+      st.kind in [:send, :recv, :dsend, :drecv] ->
+        case validate_payload(world, st.ty, value, env) do
+          {:ok, wire} ->
+            env2 = bind_var(env, st.binder, wire)
+
+            case follow_transition(world, entry, st.dest, env2) do
+              {:ok, next_pos, env3} -> {:ok, next_pos, env3, {dir, value}}
+              {:error, _} -> {:error, {:unexpected, st.step, expected, value}}
+            end
+
+          :error ->
+            {:error, {:unexpected, st.step, expected, value}}
+        end
+
+      st.kind in [:esend, :erecv] ->
+        with {:ok, n} <- validate_payload(world, :nat, value, env),
+             {:ok, max} <- eval_ix(st.bound, env),
+             true <- n <= max,
+             env2 = bind_var(env, st.binder, n),
+             {:ok, next_pos, env3} <- follow_transition(world, entry, st.dest, env2) do
+          {:ok, next_pos, env3, {dir, value}}
+        else
+          _ -> {:error, {:unexpected, st.step, expected, value}}
+        end
+
+      st.kind in [:isend, :irecv] ->
+        case value do
+          bit when bit in [:b0, :b1] ->
+            env2 = bind_var(env, st.binder, bit)
+            branch = if bit == :b0, do: st.left, else: st.right
+
+            case follow_transition(world, entry, branch, env2) do
+              {:ok, next_pos, env3} -> {:ok, next_pos, env3, {dir, value}}
+              {:error, _} -> {:error, {:unexpected, st.step, expected, value}}
+            end
+
+          _ ->
+            {:error, {:unexpected, st.step, expected, value}}
+        end
+
+      st.kind in [:choose, :branch] ->
+        case value do
+          {:pick, bit} when bit in [:b0, :b1] ->
+            branch = if bit == :b0, do: st.left, else: st.right
+
+            case follow_transition(world, entry, branch, env) do
+              {:ok, next_pos, env2} -> {:ok, next_pos, env2, {dir, value}}
+              {:error, _} -> {:error, {:unexpected, st.step, expected, value}}
+            end
+
+          _ ->
+            {:error, {:unexpected, st.step, expected, value}}
+        end
+    end
+  end
+
+  defp bind_var(env, nil, _val), do: env
+  defp bind_var(env, "_", _val), do: env
+  defp bind_var(env, name, val) when is_binary(name), do: Map.put(env, name, val)
+
+  defp follow_transition(_world, _entry, {:at, id, jumps}, env) do
+    case eval_jumps(jumps, env) do
+      {:ok, env2} -> {:ok, {:at, id}, env2}
+      :error -> {:ok, :stuck, env}
+    end
+  end
+
+  defp follow_transition(_world, _entry, {:done, jumps}, env) do
+    case eval_jumps(jumps, env) do
+      {:ok, env2} -> {:ok, :done, env2}
+      :error -> {:ok, :stuck, env}
+    end
+  end
+
+  defp follow_transition(_world, _entry, {:stuck, _jumps}, env), do: {:ok, :stuck, env}
+
+  defp follow_transition(world, entry, {:case, scrut_name, arms, jumps}, env)
+       when is_binary(scrut_name) do
+    with {:ok, env2} <- eval_jumps(jumps, env),
+         {:ok, scrut_val} <- Map.fetch(env2, scrut_name),
+         tag when is_binary(tag) <- result_tag(world, scrut_val),
+         {^tag, dest} <- Enum.find(arms, fn {t, _} -> t == tag end) do
+      follow_transition(world, entry, dest, env2)
+    else
+      _ -> {:error, :bad_case}
+    end
+  end
+
+  defp eval_jumps([], env), do: {:ok, env}
+
+  defp eval_jumps([{params, args} | rest], env) do
+    params_str = Enum.map(params, &to_string/1)
+
+    if length(params_str) != length(args) do
+      :error
+    else
+      vals_res =
+        Enum.reduce_while(args, {:ok, []}, fn arg, {:ok, acc} ->
+          case eval_ix(arg, env) do
+            {:ok, n} -> {:cont, {:ok, acc ++ [n]}}
+            :error -> {:halt, :error}
+          end
+        end)
+
+      case vals_res do
+        {:ok, vals} -> eval_jumps(rest, Map.new(Enum.zip(params_str, vals)))
+        :error -> :error
+      end
+    end
+  end
+
+  defp eval_ix({:lit, n}, _env) when is_integer(n) and n >= 0, do: {:ok, n}
+
+  defp eval_ix({:var, name}, env) do
+    case Map.get(env, to_string(name)) do
+      n when is_integer(n) and n >= 0 -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp eval_ix({:suc, inner}, env) do
+    with {:ok, n} <- eval_ix(inner, env), do: {:ok, n + 1}
+  end
+
+  defp eval_ix(_, _), do: :error
+
+  defp result_tag(world, val) when is_atom(val) do
+    raw = Atom.to_string(val)
+    Map.get(world.safe_to_source, raw, raw)
+  end
+
+  defp result_tag(world, val)
+       when is_tuple(val) and tuple_size(val) >= 1 and is_atom(elem(val, 0)) do
+    raw = Atom.to_string(elem(val, 0))
+    Map.get(world.safe_to_source, raw, raw)
+  end
+
+  defp result_tag(_world, val) when is_integer(val) and val >= 0, do: Integer.to_string(val)
+  defp result_tag(_world, _), do: nil
+
+  defp validate_payload(world, ty, value, env) do
+    ty2 = subst_ty(ty, env)
+
+    if payload_ok?(world, ty2, value) do
+      {:ok, value}
+    else
+      :error
+    end
+  end
+
+  defp payload_ok?(_world, :nat, v), do: is_integer(v) and v >= 0
+  defp payload_ok?(_world, {:bnat, max}, v), do: is_integer(v) and v >= 0 and v <= max
+  defp payload_ok?(_world, :bit, v), do: v in [:b0, :b1]
+  defp payload_ok?(_world, :unit, v), do: v == :tt
+
+  defp payload_ok?(world, {:pair, a, b}, {va, vb}) do
+    payload_ok?(world, a, va) and payload_ok?(world, b, vb)
+  end
+
+  defp payload_ok?(world, {:rec, fields}, map) when is_list(fields) and is_map(map) do
+    map_size(map) == length(fields) and
+      Enum.all?(fields, fn {fname, fty} ->
+        key = if is_atom(fname), do: fname, else: String.to_atom(to_string(fname))
+        Map.has_key?(map, key) and payload_ok?(world, fty, Map.fetch!(map, key))
+      end)
+  end
+
+  defp payload_ok?(world, {:vec, elem, {:lit, n}}, list)
+       when is_list(list) and is_integer(n) and n >= 0 do
+    length(list) == n and Enum.all?(list, &payload_ok?(world, elem, &1))
+  end
+
+  defp payload_ok?(world, {:dat, dname, args}, value) when is_list(args) do
+    case Map.get(world.decls, dname) do
+      %{np: np, ctors: ctors} when length(args) == np ->
+        dat_ok?(world, ctors, dname, args, value)
+
+      _ ->
+        false
+    end
+  end
+
+  defp payload_ok?(_, _, _), do: false
+
+  defp dat_ok?(world, ctors, _dname, _args, value) when is_atom(value) do
+    case wire_tag(world, ctors, value) do
+      nil -> false
+      tag -> Map.get(ctors, tag) == []
+    end
+  end
+
+  defp dat_ok?(world, ctors, dname, args, value)
+       when is_tuple(value) and tuple_size(value) >= 1 do
+    fields = value |> Tuple.to_list() |> tl()
+
+    case wire_tag(world, ctors, value) do
+      nil ->
+        false
+
+      tag ->
+        case Map.get(ctors, tag) do
+          tmpl when is_list(tmpl) and length(tmpl) == length(fields) ->
+            Enum.zip(tmpl, fields)
+            |> Enum.all?(fn {fty, fval} ->
+              payload_ok?(world, inst_field_ty(fty, dname, args), fval)
+            end)
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp dat_ok?(_, _, _, _, _), do: false
+
+  defp wire_tag(world, ctors, value) do
+    raw =
+      cond do
+        is_atom(value) ->
+          Atom.to_string(value)
+
+        is_tuple(value) and tuple_size(value) >= 1 and is_atom(elem(value, 0)) ->
+          Atom.to_string(elem(value, 0))
+
+        true ->
+          nil
+      end
+
+    case raw do
+      nil ->
+        nil
+
+      label ->
+        mapped = Map.get(world.safe_to_source, label, label)
+
+        cond do
+          Map.has_key?(ctors, label) and Map.get(world.source_to_safe, label, label) == label ->
+            label
+
+          Map.has_key?(ctors, mapped) ->
+            mapped
+
+          Map.has_key?(ctors, label) ->
+            label
+
+          true ->
+            nil
+        end
+    end
+  end
+
+  defp inst_field_ty({:par, i}, _dname, args), do: Enum.at(args, i)
+
+  defp inst_field_ty({:pair, a, b}, dname, args),
+    do: {:pair, inst_field_ty(a, dname, args), inst_field_ty(b, dname, args)}
+
+  defp inst_field_ty({:rec, fields}, dname, args),
+    do: {:rec, Enum.map(fields, fn {f, t} -> {f, inst_field_ty(t, dname, args)} end)}
+
+  defp inst_field_ty({:vec, elem, ix}, dname, args),
+    do: {:vec, inst_field_ty(elem, dname, args), ix}
+
+  defp inst_field_ty({:self, ts}, dname, args),
+    do: {:dat, dname, Enum.map(ts, &inst_field_ty(&1, dname, args))}
+
+  defp inst_field_ty({:dat, other, ts}, dname, args),
+    do: {:dat, other, Enum.map(ts, &inst_field_ty(&1, dname, args))}
+
+  defp inst_field_ty(ty, _dname, _args), do: ty
+
+  defp subst_ty({:pair, a, b}, env), do: {:pair, subst_ty(a, env), subst_ty(b, env)}
+
+  defp subst_ty({:rec, fields}, env) when is_list(fields),
+    do: {:rec, Enum.map(fields, fn {n, t} -> {n, subst_ty(t, env)} end)}
+
+  defp subst_ty({:vec, elem, ix}, env), do: {:vec, subst_ty(elem, env), subst_ix(ix, env)}
+  defp subst_ty({:dat, name, args}, env), do: {:dat, name, Enum.map(args, &subst_ty(&1, env))}
+  defp subst_ty(ty, _env), do: ty
+
+  defp subst_ix({:var, name}, env) do
+    case Map.get(env, to_string(name)) do
+      n when is_integer(n) and n >= 0 -> {:lit, n}
+      _ -> {:var, name}
+    end
+  end
+
+  defp subst_ix({:suc, inner}, env) do
+    case subst_ix(inner, env) do
+      {:lit, n} -> {:lit, n + 1}
+      other -> {:suc, other}
+    end
+  end
+
+  defp subst_ix(ix, _env), do: ix
+
+  defp expected_at(_world, _entry, :done, _env), do: :done
+  defp expected_at(_world, _entry, :stuck, _env), do: :stuck
+
+  defp expected_at(world, entry, {:at, id}, env) do
+    st = Map.fetch!(entry.state_map, id)
+    expected_for_state(world, st, env)
+  end
+
+  defp expected_for_state(world, st, env) do
+    cond do
+      st.kind in [:send, :dsend] ->
+        {:send, describe_ty(world, subst_ty(st.ty, env))}
+
+      st.kind in [:recv, :drecv] ->
+        {:recv, describe_ty(world, subst_ty(st.ty, env))}
+
+      st.kind == :esend ->
+        {:send, describe_bound(st.bound, env)}
+
+      st.kind == :erecv ->
+        {:recv, describe_bound(st.bound, env)}
+
+      st.kind == :isend ->
+        {:send, :bit}
+
+      st.kind == :irecv ->
+        {:recv, :bit}
+
+      st.kind == :choose ->
+        {:send_pick, [:b0, :b1]}
+
+      st.kind == :branch ->
+        {:recv_pick, [:b0, :b1]}
+    end
+  end
+
+  defp describe_bound(bound, env) do
+    case eval_ix(bound, env) do
+      {:ok, max} -> {:nat_at_most, max}
+      :error -> :nat
+    end
+  end
+
+  defp describe_ty(world, :nat) do
+    if "Nat" in world.reprs, do: {:repr, :nat, "Nat"}, else: :nat
+  end
+
+  defp describe_ty(_world, :bit), do: :bit
+  defp describe_ty(_world, :unit), do: :unit
+
+  defp describe_ty(world, {:pair, a, b}),
+    do: {:pair, describe_ty(world, a), describe_ty(world, b)}
+
+  defp describe_ty(world, {:rec, fields}) do
+    {:record, Enum.map(fields, fn {n, t} -> {n, describe_ty(world, t)} end)}
+  end
+
+  defp describe_ty(world, {:vec, elem, {:lit, n}}) when is_integer(n),
+    do: {:vec, describe_ty(world, elem), n}
+
+  defp describe_ty(world, {:vec, elem, _}), do: {:vec, describe_ty(world, elem), 0}
+
+  defp describe_ty(world, {:dat, name, []}) do
+    shown = {:data, name, []}
+    if name in world.reprs, do: {:repr, shown, name}, else: shown
+  end
+
+  defp describe_ty(world, {:dat, name, args}) do
+    {:data, name, Enum.map(args, &describe_ty(world, &1))}
+  end
+
+  defp describe_ty(_world, other), do: other
+
+  # ---------------------------------------------------------------------------
+  # Checkpoint extraction, validation & target instantiation
+  # ---------------------------------------------------------------------------
+
+  defp extract_safe_state(_world, _entry, name, %{kind: :machine, session: sname} = st) do
+    if sname == name do
+      with {:ok, env_str} <- normalize_env(st.env) do
+        {:ok, st.pos, env_str, 0}
+      end
+    else
+      {:error, {:session_mismatch, name, sname}}
+    end
+  end
+
+  defp extract_safe_state(_world, _entry, name, %{kind: :micro, session: sname} = st) do
+    if sname == name do
+      {:ok, ready, rec_steps} = observe_micro(st)
+
+      with {:ok, env_str} <- normalize_env(ready.env) do
+        {:ok, ready.pos, env_str, rec_steps}
+      end
+    else
+      {:error, {:session_mismatch, name, sname}}
+    end
+  end
+
+  # Emitted Elixir `:fsm` runtime state map: `%{k: key, p: proto, e: env, r: rec, s: step}`.
+  defp extract_safe_state(_world, entry, name, %{k: k, p: proto, e: env, r: rec, s: step})
+       when is_map(env) and is_map(rec) and is_binary(step) do
+    cond do
+      k != name ->
+        {:error, {:session_mismatch, name, k}}
+
+      true ->
+        case Map.fetch(entry.proto_to_id, proto) do
+          {:ok, pos} ->
+            expected_step =
+              case {pos, proto} do
+                {:done, {:end, end_s}} -> end_s
+                {:done, _} -> entry.end_step
+                {{:at, id}, _} -> Map.fetch!(entry.state_map, id).step
+              end
+
+            if step == expected_step do
+              with {:ok, env_str} <- normalize_env(env) do
+                {:ok, pos, env_str, 0}
+              end
+            else
+              {:error, {:step_mismatch, expected_step, step}}
+            end
+
+          :error ->
+            {:error, {:unrecognized_protocol_state, proto}}
+        end
+    end
+  end
+
+  defp extract_safe_state(_world, _entry, _name, other) do
+    {:error, {:invalid_state, other}}
+  end
+
+  defp normalize_env(env) when is_map(env) do
+    Enum.reduce_while(env, {:ok, %{}}, fn
+      {k, v}, {:ok, acc} when is_binary(k) ->
+        {:cont, {:ok, Map.put(acc, k, v)}}
+
+      {k, v}, {:ok, acc} when is_atom(k) ->
+        {:cont, {:ok, Map.put(acc, Atom.to_string(k), v)}}
+
+      other, _ ->
+        {:halt, {:error, {:invalid_env_entry, other}}}
+    end)
+  end
+
+  defp normalize_env(_), do: {:error, :invalid_env}
+
+  defp validate_safe_point(world, entry, :done, env_str) do
+    if Map.has_key?(entry.scopes, :done) do
+      with :ok <- validate_scope_env(world, entry, :done, env_str) do
+        {:ok, entry.end_step}
+      end
+    else
+      {:error, :unreachable_done}
+    end
+  end
+
+  defp validate_safe_point(world, entry, {:at, id} = pos, env_str)
+       when is_integer(id) and id >= 0 do
+    case Map.fetch(entry.state_map, id) do
+      {:ok, st} ->
+        if Map.has_key?(entry.scopes, pos) do
+          with :ok <- validate_scope_env(world, entry, pos, env_str) do
+            {:ok, st.step}
+          end
+        else
+          {:error, {:unreachable_state, id}}
+        end
+
+      :error ->
+        {:error, {:unknown_state_id, id}}
+    end
+  end
+
+  defp validate_safe_point(_world, _entry, pos, _env_str) do
+    {:error, {:invalid_position, pos}}
+  end
+
+  defp validate_scope_env(world, entry, pos, env_str) do
+    required = Map.get(entry.scopes, pos, MapSet.new())
+    types = Map.get(entry.bound_types, pos, %{})
+    ebounds = Map.get(entry.evidence_bounds, pos, %{})
+
+    unknown = Enum.find(Map.keys(env_str), &(not Map.has_key?(entry.known_binders, &1)))
+    missing = Enum.find(MapSet.to_list(required), &(not Map.has_key?(env_str, &1)))
+
+    cond do
+      unknown != nil ->
+        {:error, {:unknown_binding, unknown}}
+
+      missing != nil ->
+        {:error, {:missing_binding, missing}}
+
+      true ->
+        with :ok <- check_binding_types(world, types, env_str) do
+          check_evidence_bounds(ebounds, env_str)
+        end
+    end
+  end
+
+  defp check_binding_types(world, types, env_str) do
+    Enum.reduce_while(types, :ok, fn {var, ty}, :ok ->
+      val = Map.fetch!(env_str, var)
+
+      case validate_payload(world, ty, val, env_str) do
+        {:ok, _} -> {:cont, :ok}
+        :error -> {:halt, {:error, {:invalid_binding, var, ty, val}}}
+      end
+    end)
+  end
+
+  defp check_evidence_bounds(ebounds, env_str) do
+    Enum.reduce_while(ebounds, :ok, fn {var, bound}, :ok ->
+      val = Map.fetch!(env_str, var)
+
+      case eval_ix(bound, env_str) do
+        {:ok, max} when is_integer(val) and val >= 0 and val <= max ->
+          {:cont, :ok}
+
+        {:ok, max} ->
+          {:halt, {:error, {:bound_violation, var, val, max}}}
+
+        :error ->
+          {:halt, {:error, {:unresolved_bound, var, bound}}}
+      end
+    end)
+  end
+
+  defp encode_pos(:done), do: "done"
+  defp encode_pos({:at, id}) when is_integer(id), do: %{"state" => id}
+
+  defp decode_pos("done"), do: {:ok, :done}
+  defp decode_pos(:done), do: {:ok, :done}
+  defp decode_pos(%{"state" => id}) when is_integer(id) and id >= 0, do: {:ok, {:at, id}}
+  defp decode_pos(%{state: id}) when is_integer(id) and id >= 0, do: {:ok, {:at, id}}
+  defp decode_pos({:at, id}) when is_integer(id) and id >= 0, do: {:ok, {:at, id}}
+  defp decode_pos(other), do: {:error, {:invalid_position, other}}
+
+  defp read_checkpoint_shape(cp) when is_map(cp) do
+    schema = Map.get(cp, :schema) || Map.get(cp, "schema")
+    name = Map.get(cp, :session) || Map.get(cp, "session")
+    raw_pos = Map.get(cp, :position) || Map.get(cp, "position")
+    step_str = Map.get(cp, :step) || Map.get(cp, "step")
+
+    done_flag =
+      cond do
+        Map.has_key?(cp, :done) -> Map.get(cp, :done)
+        Map.has_key?(cp, "done") -> Map.get(cp, "done")
+        true -> nil
+      end
+
+    raw_env = Map.get(cp, :env) || Map.get(cp, "env")
+
+    cond do
+      schema != @schema ->
+        {:error, {:invalid_schema, schema}}
+
+      not is_binary(name) ->
+        {:error, {:invalid_session, name}}
+
+      not is_binary(step_str) ->
+        {:error, {:invalid_step, step_str}}
+
+      not is_boolean(done_flag) ->
+        {:error, {:invalid_done_flag, done_flag}}
+
+      not is_map(raw_env) ->
+        {:error, :invalid_env}
+
+      true ->
+        with {:ok, pos} <- decode_pos(raw_pos),
+             {:ok, env_str} <- normalize_env(raw_env) do
+          {:ok, name, pos, step_str, done_flag, env_str}
+        end
+    end
+  end
+
+  defp read_checkpoint_shape(_), do: {:error, :invalid_checkpoint}
+
+  defp check_step_agreement(step_str, expected_step, done_flag, pos) do
+    cond do
+      step_str != expected_step ->
+        {:error, {:step_mismatch, expected_step, step_str}}
+
+      done_flag != (pos == :done) ->
+        {:error, {:done_mismatch, pos == :done, done_flag}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp instantiate_target(_entry, name, pos, _step_str, env_str, :machine) do
+    {:ok,
+     %{
+       kind: :machine,
+       session: name,
+       pos: pos,
+       env: env_str,
+       moves: []
+     }}
+  end
+
+  defp instantiate_target(_entry, name, pos, _step_str, env_str, :micro) do
+    {:ok,
+     %{
+       kind: :micro,
+       phase: :ready,
+       session: name,
+       pos: pos,
+       env: env_str,
+       moves: []
+     }}
+  end
+
+  defp instantiate_target(entry, name, :done, step_str, env_str, :fsm) do
+    {:ok,
+     %{
+       k: name,
+       p: {:end, entry.end_step},
+       e: atomize_fsm_env(entry, env_str),
+       r: %{},
+       s: step_str
+     }}
+  end
+
+  defp instantiate_target(entry, name, {:at, id}, step_str, env_str, :fsm) do
+    {proto_node, rec_env} = Map.fetch!(entry.id_to_fsm, id)
+
+    {:ok,
+     %{
+       k: name,
+       p: proto_node,
+       e: atomize_fsm_env(entry, env_str),
+       r: rec_env,
+       s: step_str
+     }}
+  end
+
+  # `Muro.Emit.Fsm` stores session parameter and binder keys in `st.e` as atoms.
+  defp atomize_fsm_env(entry, env_str) do
+    Map.new(env_str, fn {k, v} -> {Map.fetch!(entry.known_binders, k), v} end)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Small helpers
+  # ---------------------------------------------------------------------------
+
+  defp fetch_session(%__MODULE__{sessions: sessions}, name) do
+    case Map.fetch(sessions, name) do
+      {:ok, entry} -> {:ok, entry}
+      :error -> {:error, {:unknown_session, name}}
+    end
+  end
+
+  defp validate_nat_args(name, params, args) do
+    if length(params) != length(args) do
+      {:error, "session #{name}: init requires #{length(params)} nat arguments"}
+    else
+      args
+      |> Enum.with_index(1)
+      |> Enum.reduce_while(:ok, fn {arg, idx}, :ok ->
+        if is_integer(arg) and arg >= 0 do
+          {:cont, :ok}
+        else
+          {:halt, {:error, "session #{name}: argument #{idx} is not a nat"}}
+        end
+      end)
+    end
+  end
+
+  defp safe_maps(decls) do
+    pairs =
+      for {_dname, %{ctors: ctors}} <- decls,
+          ctor_name <- Map.keys(ctors),
+          safe = Muro.Emit.elixir_atom_name(ctor_name),
+          safe != ctor_name,
+          do: {safe, ctor_name}
+
+    {Map.new(pairs), Map.new(pairs, fn {s, c} -> {c, s} end)}
+  end
+end
