@@ -2,7 +2,8 @@ defmodule Muro.Emit.Cobol do
   @moduledoc """
   GnuCOBOL image of a book.
 
-  One free-format file. Each run is a recursive subprogram. `Nat`,
+  One free-format file. Recursive runs are `IS RECURSIVE` subprograms with
+  `LOCAL-STORAGE`; non-recursive runs use `WORKING-STORAGE`. `Nat`,
   `U8`, `U32`, `U64`, `I64`, and `WBool` are native binary fields.
   A slice or a string is a length plus a fixed `PIC X` buffer.
   Spec and evidence are omitted. A session, a choreography, a keyed
@@ -140,9 +141,20 @@ defmodule Muro.Emit.Cobol do
           known =
             Map.new(funs, fn fun -> {fun.name, Map.put(fun, :id, Map.fetch!(id_of, fun.name))} end)
 
+          {recursive, tco} = analyze_recursion(funs)
+
           {texts, need} =
             Enum.reduce(funs, {[], false}, fn fun, {acc, need} ->
-              {text, need2} = emit_fun(fun, known, schema, id_of)
+              {text, need2} =
+                emit_fun(
+                  fun,
+                  known,
+                  schema,
+                  id_of,
+                  MapSet.member?(recursive, fun.name),
+                  MapSet.member?(tco, fun.name)
+                )
+
               {[text | acc], need or need2}
             end)
 
@@ -155,7 +167,101 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp emit_fun(fun, known, schema, _id_of) do
+  defp analyze_recursion(funs) do
+    info =
+      Map.new(funs, fn fun ->
+        {non_tail, has_tail_self?} = scan_calls(fun.body, true, fun.name, MapSet.new(), false)
+        {fun.name, {non_tail, has_tail_self?}}
+      end)
+
+    real_calls = Map.new(info, fn {name, {non_tail, _}} -> {name, non_tail} end)
+
+    recursive =
+      funs
+      |> Enum.filter(fn fun -> reaches_self?(fun.name, real_calls) end)
+      |> MapSet.new(& &1.name)
+
+    tco =
+      funs
+      |> Enum.filter(fn fun ->
+        {_, has_tail_self?} = Map.fetch!(info, fun.name)
+        has_tail_self? and not MapSet.member?(recursive, fun.name)
+      end)
+      |> MapSet.new(& &1.name)
+
+    {recursive, tco}
+  end
+
+  defp scan_calls({:let, _name, :erased, _g, _val, body}, tail?, self_name, acc, tself) do
+    scan_calls(body, tail?, self_name, acc, tself)
+  end
+
+  defp scan_calls({:let, _name, _lay, _g, val, body}, tail?, self_name, acc, tself) do
+    {acc, tself} = scan_calls(val, false, self_name, acc, tself)
+    scan_calls(body, tail?, self_name, acc, tself)
+  end
+
+  defp scan_calls({:letp, _a, _b, scrut, body}, tail?, self_name, acc, tself) do
+    {acc, tself} = scan_calls(scrut, false, self_name, acc, tself)
+    scan_calls(body, tail?, self_name, acc, tself)
+  end
+
+  defp scan_calls({:match, scrut, arms}, tail?, self_name, acc, tself) do
+    {acc, tself} = scan_calls(scrut, false, self_name, acc, tself)
+
+    Enum.reduce(arms, {acc, tself}, fn {:arm, _ctor, _binders, body}, {a, ts} ->
+      scan_calls(body, tail?, self_name, a, ts)
+    end)
+  end
+
+  defp scan_calls({:call, name, args}, tail?, self_name, acc, tself) when is_binary(name) do
+    {acc, tself} = scan_calls(args, false, self_name, acc, tself)
+
+    if tail? and name == self_name do
+      {acc, true}
+    else
+      {MapSet.put(acc, name), tself}
+    end
+  end
+
+  defp scan_calls(t, _tail?, self_name, acc, tself) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce({acc, tself}, fn el, {a, ts} ->
+      scan_calls(el, false, self_name, a, ts)
+    end)
+  end
+
+  defp scan_calls(t, _tail?, self_name, acc, tself) when is_list(t) do
+    Enum.reduce(t, {acc, tself}, fn el, {a, ts} ->
+      scan_calls(el, false, self_name, a, ts)
+    end)
+  end
+
+  defp scan_calls(_, _tail?, _self_name, acc, tself), do: {acc, tself}
+
+  defp reaches_self?(start, calls) do
+    next = Map.get(calls, start, MapSet.new())
+    bfs_reaches?(MapSet.to_list(next), MapSet.new(), start, calls)
+  end
+
+  defp bfs_reaches?([], _seen, _target, _calls), do: false
+
+  defp bfs_reaches?([node | rest], seen, target, calls) do
+    cond do
+      node == target ->
+        true
+
+      MapSet.member?(seen, node) ->
+        bfs_reaches?(rest, seen, target, calls)
+
+      true ->
+        next = Map.get(calls, node, MapSet.new()) |> MapSet.to_list()
+        bfs_reaches?(next ++ rest, MapSet.put(seen, node), target, calls)
+    end
+  end
+
+  defp emit_fun(fun, known, schema, _id_of, recursive?, tco?) do
     if Map.get(fun, :fold) == true or term_has?(fun.body, :bfold) do
       boom("cobol: fold in #{fun.name}")
     end
@@ -167,8 +273,10 @@ defmodule Muro.Emit.Cobol do
     id = Map.fetch!(known, fun.name).id
     params = Enum.with_index(fun.params, 1)
 
+    param_prefix = if tco?, do: "A", else: "P"
+
     env =
-      Map.new(params, fn {p, i} -> {Muro.IR.param_name(p), "P#{i}"} end)
+      Map.new(params, fn {p, i} -> {Muro.IR.param_name(p), "#{param_prefix}#{i}"} end)
 
     lays =
       Map.new(params, fn {p, i} -> {"P#{i}", Muro.IR.param_lay(p)} end)
@@ -178,25 +286,35 @@ defmodule Muro.Emit.Cobol do
 
     places =
       Enum.reduce(params, places, fn {p, i}, acc ->
-        index_places("P#{i}", Muro.IR.param_lay(p), schema, acc)
+        acc = index_places("P#{i}", Muro.IR.param_lay(p), schema, acc)
+        if tco?, do: index_places("A#{i}", Muro.IR.param_lay(p), schema, acc), else: acc
       end)
+
+    tco_locals =
+      if tco? do
+        Enum.map(params, fn {p, i} -> {"A#{i}", Muro.IR.param_lay(p)} end) |> Enum.reverse()
+      else
+        []
+      end
 
     st = %{
       env: env,
       lays: Map.new(fun.params, fn p -> {Muro.IR.param_name(p), Muro.IR.param_lay(p)} end),
       places: places,
-      locals: [],
+      locals: tco_locals,
       lines: [],
       tmp: 0,
       fun: fun.name,
       schema: schema,
       known: known,
       need_bit: false,
-      cap: @cap
+      cap: @cap,
+      tco: tco?,
+      tail: tco?
     }
 
     st = comp!(fun.body, "RET", st)
-    {program_text(id, params, fun.ret, st), st.need_bit}
+    {program_text(id, params, fun.ret, st, recursive?, tco?), st.need_bit}
   end
 
   defp refuse_term(t, name) do
@@ -220,7 +338,7 @@ defmodule Muro.Emit.Cobol do
 
   defp term_tag?(t, tag), do: term_has?(t, tag)
 
-  defp program_text(id, params, ret, st) do
+  defp program_text(id, params, ret, st, recursive?, tco?) do
     args = Enum.map(params, fn {_p, i} -> "P#{i}" end) ++ ["RET"]
 
     local_items =
@@ -231,34 +349,71 @@ defmodule Muro.Emit.Cobol do
       Enum.flat_map(params, fn {p, i} -> items("P#{i}", Muro.IR.param_lay(p), 1, st.schema) end) ++
         items("RET", ret, 1, st.schema)
 
-    init = [
-      "COMPUTE MK-HALF = 9223372036854775807 + 1",
-      "COMPUTE MK-Z = 0 - 9223372036854775807",
-      "COMPUTE MK-Z = MK-Z - 1"
-    ]
+    body = Enum.reverse(st.lines) ++ ["GOBACK."]
 
-    body = init ++ Enum.reverse(st.lines) ++ ["GOBACK."]
+    {prog_id, storage_sections} =
+      if recursive? do
+        {"PROGRAM-ID. #{id} IS RECURSIVE.",
+         [
+           "WORKING-STORAGE SECTION.",
+           Enum.map_join(const_items(), "\n", & &1),
+           "LOCAL-STORAGE SECTION.",
+           Enum.map_join(local_items, "\n", & &1)
+         ]}
+      else
+        {"PROGRAM-ID. #{id}.",
+         [
+           "WORKING-STORAGE SECTION.",
+           Enum.map_join(const_items() ++ local_items, "\n", & &1)
+         ]}
+      end
 
-    [
-      "IDENTIFICATION DIVISION.",
-      "PROGRAM-ID. #{id} IS RECURSIVE.",
-      "DATA DIVISION.",
-      "LOCAL-STORAGE SECTION.",
-      Enum.map_join(local_items, "\n", & &1),
-      "LINKAGE SECTION.",
-      Enum.map_join(link_items, "\n", & &1),
-      "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(args, " ")}.",
-      "MURO-ENTRY.",
-      Enum.map_join(body, "\n", &("    " <> &1)),
-      "MURO-TRAP.",
-      "    DISPLAY \"cobol: slice capacity\" UPON SYSERR",
-      "    STOP RUN RETURNING 1.",
-      "END PROGRAM #{id}.",
-      ""
-    ]
+    entry_lines =
+      if tco? do
+        copies =
+          Enum.flat_map(params, fn {p, i} ->
+            move_lines("P#{i}", "A#{i}", Muro.IR.param_lay(p), st.schema)
+          end)
+
+        if(copies == [],
+          do: ["    CONTINUE."],
+          else: [Enum.map_join(copies, "\n", &("    " <> &1)) <> "."]
+        ) ++
+          ["MURO-LOOP.", Enum.map_join(body, "\n", &("    " <> &1))]
+      else
+        [Enum.map_join(body, "\n", &("    " <> &1))]
+      end
+
+    ([
+       "IDENTIFICATION DIVISION.",
+       prog_id,
+       "DATA DIVISION."
+     ] ++
+       storage_sections ++
+       [
+         "LINKAGE SECTION.",
+         Enum.map_join(link_items, "\n", & &1),
+         "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(args, " ")}.",
+         "MURO-ENTRY."
+       ] ++
+       entry_lines ++
+       [
+         "MURO-TRAP.",
+         "    DISPLAY \"cobol: slice capacity\" UPON SYSERR",
+         "    STOP RUN RETURNING 1.",
+         "END PROGRAM #{id}.",
+         ""
+       ])
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n")
     |> Kernel.<>("\n")
+  end
+
+  defp const_items do
+    [
+      "01 MK-HALF USAGE BINARY-DOUBLE UNSIGNED VALUE 9223372036854775808.",
+      "01 MK-Z USAGE BINARY-DOUBLE SIGNED VALUE -9223372036854775808."
+    ]
   end
 
   defp scratch_items do
@@ -269,21 +424,13 @@ defmodule Muro.Emit.Cobol do
       "01 MK-U USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-V USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-T USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-HALF USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-A1 USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-A2 USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-B1 USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-B2 USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-LO USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-CL USAGE BINARY-DOUBLE UNSIGNED.",
-      "01 MK-CR PIC S9(22).",
+      "01 MK-S USAGE BINARY-DOUBLE SIGNED.",
       "01 MK-I USAGE BINARY-LONG UNSIGNED.",
       "01 MK-J USAGE BINARY-LONG UNSIGNED.",
       "01 MK-D PIC S9(38).",
       "01 MK-Q USAGE BINARY-CHAR UNSIGNED.",
       "01 MK-W USAGE BINARY-CHAR UNSIGNED.",
-      "01 MK-F USAGE BINARY-CHAR UNSIGNED.",
-      "01 MK-Z USAGE BINARY-DOUBLE SIGNED."
+      "01 MK-F USAGE BINARY-CHAR UNSIGNED."
     ]
   end
 
@@ -464,35 +611,39 @@ defmodule Muro.Emit.Cobol do
   defp comp({:let, name, lay, _g, val, body}, dest, st) do
     demand_lay(lay, st.schema, st.fun)
     {tmp, st} = alloc(lay, st)
-    st = comp!(val, tmp, st)
+    tail = st.tail
+    st = comp!(val, tmp, %{st | tail: false})
     outer = st
-    st = %{st | env: Map.put(st.env, name, tmp), lays: Map.put(st.lays, name, lay)}
+    st = %{st | env: Map.put(st.env, name, tmp), lays: Map.put(st.lays, name, lay), tail: tail}
     st = comp!(body, dest, st)
-    {:ok, %{st | env: outer.env, lays: outer.lays}}
+    {:ok, %{st | env: outer.env, lays: outer.lays, tail: tail}}
   end
 
   defp comp({:letp, a, b, scrut, body}, dest, st) do
     lay = lay_of(scrut, st)
     {la, lb} = pair_halves(lay)
     {tmp, st} = alloc(lay, st)
-    st = comp!(scrut, tmp, st)
+    tail = st.tail
+    st = comp!(scrut, tmp, %{st | tail: false})
     outer = st
 
     st = %{
       st
       | env: st.env |> Map.put(a, piece(tmp, "A")) |> Map.put(b, piece(tmp, "R")),
-        lays: st.lays |> Map.put(a, la) |> Map.put(b, lb)
+        lays: st.lays |> Map.put(a, la) |> Map.put(b, lb),
+        tail: tail
     }
 
     st = comp!(body, dest, st)
-    {:ok, %{st | env: outer.env, lays: outer.lays}}
+    {:ok, %{st | env: outer.env, lays: outer.lays, tail: tail}}
   end
 
   defp comp({:match, scrut, arms}, dest, st) do
     lay = lay_of(scrut, st)
     {tmp, st} = alloc(lay, st)
-    st = comp!(scrut, tmp, st)
-    {:ok, match_on(lay, tmp, arms, dest, st)}
+    tail = st.tail
+    st = comp!(scrut, tmp, %{st | tail: false})
+    {:ok, match_on(lay, tmp, arms, dest, %{st | tail: tail})}
   end
 
   defp comp({:var, name}, dest, st) do
@@ -509,25 +660,62 @@ defmodule Muro.Emit.Cobol do
       boom("cobol: unsupported in #{st.fun}")
     end
 
-    {tmps, st} =
-      Enum.zip(args, lays)
-      |> Enum.reduce({[], st}, fn {arg, lay}, {acc, st} ->
-        {tmp, st} = alloc(lay, st)
-        st = comp!(arg, tmp, st)
-        {[tmp | acc], st}
-      end)
+    if st.tco and st.tail and name == st.fun and dest == "RET" do
+      {updates, st} =
+        args
+        |> Enum.zip(lays)
+        |> Enum.with_index(1)
+        |> Enum.reduce({[], %{st | tail: false}}, fn {{arg, lay}, i}, {acc, st} ->
+          target = "A#{i}"
 
-    tmps = Enum.reverse(tmps)
-    {ret, st} = alloc(fun.ret, st)
+          case arg do
+            {:var, vname} when is_map_key(st.env, vname) ->
+              if Map.fetch!(st.env, vname) == target do
+                {acc, st}
+              else
+                {tmp, st} = alloc(lay, st)
+                st = comp!(arg, tmp, st)
+                {[{tmp, target, lay} | acc], st}
+              end
 
-    using = Enum.join(tmps ++ [ret], " ")
+            _ ->
+              {tmp, st} = alloc(lay, st)
+              st = comp!(arg, tmp, st)
+              {[{tmp, target, lay} | acc], st}
+          end
+        end)
 
-    st =
-      emit(st, [
-        "CALL \"#{fun.id}\" USING BY REFERENCE #{using}"
-      ])
+      moves =
+        updates
+        |> Enum.reverse()
+        |> Enum.flat_map(fn {tmp, target, lay} ->
+          move_lines(tmp, target, lay, st.schema)
+        end)
 
-    {:ok, emit(st, move_lines(ret, dest, fun.ret, st.schema))}
+      {:ok, emit(%{st | tail: true}, moves ++ ["GO TO MURO-LOOP"])}
+    else
+      tail = st.tail
+
+      {tmps, st} =
+        Enum.zip(args, lays)
+        |> Enum.reduce({[], %{st | tail: false}}, fn {arg, lay}, {acc, st} ->
+          {tmp, st} = alloc(lay, st)
+          st = comp!(arg, tmp, st)
+          {[tmp | acc], st}
+        end)
+
+      tmps = Enum.reverse(tmps)
+      {ret, st} = alloc(fun.ret, st)
+
+      using = Enum.join(tmps ++ [ret], " ")
+
+      st =
+        emit(%{st | tail: tail}, [
+          "CALL \"#{fun.id}\" USING BY REFERENCE #{using}"
+        ])
+
+      {:ok, emit(st, move_lines(ret, dest, fun.ret, st.schema))}
+    end
   end
 
   defp comp({:pair, a, b}, dest, st) do
@@ -582,7 +770,7 @@ defmodule Muro.Emit.Cobol do
   defp comp({:su, t}, dest, st) do
     {tmp, st} = alloc(:nat, st)
     st = comp!(t, tmp, st)
-    {:ok, emit(st, ["COMPUTE #{dest} = FUNCTION MOD(#{tmp} + 1, #{@u64})"])}
+    {:ok, emit(st, ["MOVE #{tmp} TO #{dest}", "ADD 1 TO #{dest}"])}
   end
 
   defp comp({:byt, bin}, dest, st) when is_binary(bin) do
@@ -681,7 +869,8 @@ defmodule Muro.Emit.Cobol do
         zlines ++
         [
           "ELSE",
-          "COMPUTE #{pred} = #{tmp} - 1"
+          "MOVE #{tmp} TO #{pred}",
+          "SUBTRACT 1 FROM #{pred}"
         ] ++ slines ++ ["END-IF"]
     )
   end
@@ -871,74 +1060,42 @@ defmodule Muro.Emit.Cobol do
 
   defp comp_word(_k, _op, _args, _dest, st), do: boom("cobol: unsupported in #{st.fun}")
 
-  defp arith_lines(:add, k, a, b, dest) do
-    mod = modulus_lit(k)
-
-    case k do
-      :i64 ->
-        [
-          "COMPUTE MK-D = #{a} + #{b}",
-          "COMPUTE MK-T = FUNCTION MOD(MK-D, #{mod})"
-        ] ++ from_unsigned("MK-T", dest)
-
-      _ ->
-        ["COMPUTE MK-D = #{a} + #{b}", "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{mod})"]
-    end
+  defp arith_lines(:add, _k, a, b, dest) do
+    ["MOVE #{a} TO #{dest}", "ADD #{b} TO #{dest}"]
   end
 
-  defp arith_lines(:sub, k, a, b, dest) do
-    mod = modulus_lit(k)
-
-    case k do
-      :i64 ->
-        [
-          "COMPUTE MK-D = #{a} - #{b}",
-          "COMPUTE MK-T = FUNCTION MOD(MK-D, #{mod})"
-        ] ++ from_unsigned("MK-T", dest)
-
-      _ ->
-        ["COMPUTE MK-D = #{a} - #{b}", "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{mod})"]
-    end
-  end
-
-  defp arith_lines(:mul, :i64, a, b, dest) do
-    to_unsigned(:i64, a, "MK-U") ++
-      to_unsigned(:i64, b, "MK-V") ++
-      mul_u64("MK-U", "MK-V", "MK-T") ++
-      from_unsigned("MK-T", dest)
-  end
-
-  defp arith_lines(:mul, :u64, a, b, dest), do: mul_u64(a, b, dest)
-
-  defp arith_lines(:mul, k, a, b, dest) do
-    ["COMPUTE MK-D = #{a} * #{b}", "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{modulus_lit(k)})"]
-  end
-
-  defp mul_u64(a, b, dest) do
+  defp arith_lines(:sub, :u64, a, b, dest) do
     [
-      "COMPUTE MK-A1 = FUNCTION MOD(#{a}, #{@u32})",
-      "COMPUTE MK-A2 = FUNCTION INTEGER-PART(#{a} / #{@u32})",
-      "COMPUTE MK-B1 = FUNCTION MOD(#{b}, #{@u32})",
-      "COMPUTE MK-B2 = FUNCTION INTEGER-PART(#{b} / #{@u32})",
-      "COMPUTE MK-LO = MK-A1 * MK-B1",
-      "COMPUTE MK-CR = MK-A2 * MK-B1 + MK-A1 * MK-B2",
-      "COMPUTE MK-CL = FUNCTION MOD(MK-CR, #{@u32})",
-      "COMPUTE #{dest} = FUNCTION MOD(MK-LO + MK-CL * #{@u32}, #{@u64})"
+      "IF #{a} >= #{b}",
+      "MOVE #{a} TO #{dest}",
+      "SUBTRACT #{b} FROM #{dest}",
+      "ELSE",
+      "MOVE 18446744073709551615 TO #{dest}",
+      "SUBTRACT #{b} FROM #{dest}",
+      "ADD #{a} TO #{dest}",
+      "ADD 1 TO #{dest}",
+      "END-IF"
     ]
+  end
+
+  defp arith_lines(:sub, _k, a, b, dest) do
+    ["MOVE #{a} TO #{dest}", "SUBTRACT #{b} FROM #{dest}"]
+  end
+
+  defp arith_lines(:mul, _k, a, b, dest) do
+    ["MOVE #{a} TO #{dest}", "MULTIPLY #{b} BY #{dest}"]
   end
 
   defp checked_lines(:cadd, k, a, b, dest) when k != :i64 do
     pay = piece(dest, "P")
-    mod = modulus_lit(k)
 
     [
-      "COMPUTE MK-D = #{a} + #{b}",
-      "COMPUTE MK-T = FUNCTION MOD(MK-D, #{mod})",
-      "IF MK-T < #{a}",
+      "MOVE #{a} TO #{pay}",
+      "ADD #{b} TO #{pay}",
+      "IF #{pay} < #{a}",
       "MOVE 0 TO #{piece(dest, "G")}",
       "ELSE",
       "MOVE 1 TO #{piece(dest, "G")}",
-      "MOVE MK-T TO #{pay}",
       "END-IF"
     ]
   end
@@ -969,13 +1126,11 @@ defmodule Muro.Emit.Cobol do
     calc =
       case op do
         :div ->
-          ["COMPUTE #{pay} = FUNCTION INTEGER-PART(#{a} / #{b})"]
+          ["DIVIDE #{a} BY #{b} GIVING #{pay}"]
 
         :rem ->
-          [
-            "COMPUTE MK-D = #{a} - (#{b} * FUNCTION INTEGER-PART(#{a} / #{b}))",
-            "MOVE MK-D TO #{pay}"
-          ]
+          quot = if k == :i64, do: "MK-S", else: "MK-U"
+          ["DIVIDE #{a} BY #{b} GIVING #{quot} REMAINDER #{pay}"]
       end
 
     close = List.duplicate("END-IF", 1 + length(if(k == :i64, do: [1], else: [])))
@@ -1058,14 +1213,19 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp not_lines(:i64, src, dest) do
-    ["COMPUTE MK-D = 0 - 1 - #{src}", "MOVE MK-D TO #{dest}"]
+    ["MOVE -1 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
   end
 
-  defp not_lines(k, src, dest) do
-    [
-      "COMPUTE MK-D = #{modulus_lit(k)} - 1 - #{src}",
-      "COMPUTE #{dest} = FUNCTION MOD(MK-D, #{modulus_lit(k)})"
-    ]
+  defp not_lines(:u8, src, dest) do
+    ["MOVE 255 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  end
+
+  defp not_lines(:u32, src, dest) do
+    ["MOVE 4294967295 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  end
+
+  defp not_lines(:u64, src, dest) do
+    ["MOVE 18446744073709551615 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
   end
 
   defp bit_lines(op, k, a, b, dest, st) do
@@ -1095,27 +1255,17 @@ defmodule Muro.Emit.Cobol do
 
   defp shift_lines(:shl, k, src, amt, dest) do
     width = bits(k)
-    mod = modulus_lit(if(k == :i64, do: :u64, else: k))
 
-    into =
-      if k == :i64 do
-        to_unsigned(:i64, src, "MK-T")
-      else
-        ["MOVE #{src} TO MK-T"]
-      end
-
-    loop = [
+    [
       "IF #{amt} >= #{width}",
-      "MOVE 0 TO MK-T",
+      "MOVE 0 TO #{dest}",
       "ELSE",
+      "MOVE #{src} TO #{dest}",
       "PERFORM #{amt} TIMES",
-      "COMPUTE MK-T = FUNCTION MOD(MK-T * 2, #{mod})",
+      "ADD #{dest} TO #{dest}",
       "END-PERFORM",
       "END-IF"
     ]
-
-    out = if k == :i64, do: from_unsigned("MK-T", dest), else: ["MOVE MK-T TO #{dest}"]
-    into ++ loop ++ out
   end
 
   defp shift_lines(:shr, :i64, src, amt, dest) do
@@ -1149,18 +1299,14 @@ defmodule Muro.Emit.Cobol do
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "PERFORM #{amt} TIMES",
-      "COMPUTE #{dest} = FUNCTION INTEGER-PART(#{dest} / 2)",
+      "DIVIDE #{dest} BY 2 GIVING #{dest}",
       "END-PERFORM",
       "END-IF"
     ]
   end
 
-  defp cast_from_unsigned(:i64, src, dest) do
-    ["MOVE #{src} TO MK-T"] ++ from_unsigned("MK-T", dest)
-  end
-
-  defp cast_from_unsigned(k, src, dest) do
-    ["COMPUTE #{dest} = FUNCTION MOD(#{src}, #{modulus_lit(k)})"]
+  defp cast_from_unsigned(_k, src, dest) do
+    ["MOVE #{src} TO #{dest}"]
   end
 
   defp to_unsigned(:i64, src, dest) do
@@ -1191,8 +1337,6 @@ defmodule Muro.Emit.Cobol do
   defp modulus_lit(:u8), do: "256"
   defp modulus_lit(:u32), do: Integer.to_string(@u32)
   defp modulus_lit(:u64), do: Integer.to_string(@u64)
-  defp modulus_lit(:i64), do: Integer.to_string(@u64)
-  defp modulus_lit(:nat), do: Integer.to_string(@u64)
 
   defp bits(:u8), do: 8
   defp bits(:u32), do: 32
@@ -1200,23 +1344,9 @@ defmodule Muro.Emit.Cobol do
   defp bits(:i64), do: 64
 
   defp i64_from_residue(dest, n) when n < @half, do: ["MOVE #{n} TO #{dest}"]
+  defp i64_from_residue(dest, n), do: ["MOVE -#{@u64 - n} TO #{dest}"]
 
-  defp i64_from_residue(dest, n) do
-    mag = @u64 - n
-
-    if mag == @half do
-      ["COMPUTE #{dest} = 0 - 9223372036854775807", "COMPUTE #{dest} = #{dest} - 1"]
-    else
-      ["COMPUTE #{dest} = 0 - #{mag}"]
-    end
-  end
-
-  defp u64_lines(dest, n) when n <= @i64max, do: ["MOVE #{n} TO #{dest}"]
-
-  defp u64_lines(dest, n) do
-    rest = n - @half
-    ["COMPUTE #{dest} = MK-HALF + #{rest}"]
-  end
+  defp u64_lines(dest, n), do: ["MOVE #{n} TO #{dest}"]
 
   # -- bytes and strings ---------------------------------------------------
 
@@ -1257,7 +1387,8 @@ defmodule Muro.Emit.Cobol do
     db = piece(dest, "B")
 
     lines = [
-      "COMPUTE MK-I = #{al} + #{bl}",
+      "MOVE #{al} TO MK-I",
+      "ADD #{bl} TO MK-I",
       "IF MK-I > #{@cap}",
       "PERFORM MURO-TRAP",
       "END-IF",
@@ -1266,14 +1397,19 @@ defmodule Muro.Emit.Cobol do
       "MOVE #{ab}(1:#{al}) TO #{db}(1:#{al})",
       "END-IF",
       "IF #{bl} > 0",
-      "COMPUTE MK-J = #{al} + 1",
+      "MOVE #{al} TO MK-J",
+      "ADD 1 TO MK-J",
       "MOVE #{bb}(1:#{bl}) TO #{db}(MK-J:#{bl})",
       "END-IF"
     ]
 
     lines =
       if kind == :string do
-        lines ++ ["COMPUTE #{piece(dest, "C")} = #{piece(ta, "C")} + #{piece(tb, "C")}"]
+        lines ++
+          [
+            "MOVE #{piece(ta, "C")} TO #{piece(dest, "C")}",
+            "ADD #{piece(tb, "C")} TO #{piece(dest, "C")}"
+          ]
       else
         lines
       end
@@ -1320,13 +1456,15 @@ defmodule Muro.Emit.Cobol do
       "IF #{off} > #{sl}",
       "MOVE 0 TO #{dl}",
       "ELSE",
-      "COMPUTE MK-I = #{sl} - #{off}",
+      "MOVE #{sl} TO MK-I",
+      "SUBTRACT #{off} FROM MK-I",
       "IF #{len} > MK-I",
       "MOVE 0 TO #{dl}",
       "ELSE",
       "MOVE #{len} TO #{dl}",
       "IF #{len} > 0",
-      "COMPUTE MK-J = #{off} + 1",
+      "MOVE #{off} TO MK-J",
+      "ADD 1 TO MK-J",
       "MOVE #{sb}(MK-J:#{len}) TO #{db}(1:#{len})",
       "END-IF",
       "END-IF",
@@ -1337,7 +1475,8 @@ defmodule Muro.Emit.Cobol do
   defp get_lines(src, i, dest) do
     [
       "IF #{i} < #{piece(src, "L")}",
-      "COMPUTE MK-J = #{i} + 1",
+      "MOVE #{i} TO MK-J",
+      "ADD 1 TO MK-J",
       "MOVE #{piece(src, "B")}(MK-J:1) TO MK-X",
       "MOVE 1 TO #{piece(dest, "G")}",
       "MOVE MK-N TO #{piece(dest, "P")}",
@@ -1367,7 +1506,7 @@ defmodule Muro.Emit.Cobol do
       "MOVE 1 TO MK-F",
       "MOVE MK-I TO MK-J",
       "END-IF",
-      "COMPUTE MK-I = MK-I + 1",
+      "ADD 1 TO MK-I",
       "END-PERFORM"
     ]
 
@@ -1381,7 +1520,8 @@ defmodule Muro.Emit.Cobol do
             "MOVE #{sb}(1:#{sl}) TO #{db}(1:#{sl})",
             "END-IF",
             "ELSE",
-            "COMPUTE MK-I = MK-J - 1",
+            "MOVE MK-J TO MK-I",
+            "SUBTRACT 1 FROM MK-I",
             "MOVE MK-I TO #{dl}",
             "IF MK-I > 0",
             "MOVE #{sb}(1:MK-I) TO #{db}(1:MK-I)",
@@ -1394,8 +1534,9 @@ defmodule Muro.Emit.Cobol do
             "IF MK-F = 0",
             "MOVE 0 TO #{dl}",
             "ELSE",
-            "COMPUTE MK-I = #{sl} - MK-J",
-            "COMPUTE MK-J = MK-J + 1",
+            "MOVE #{sl} TO MK-I",
+            "SUBTRACT MK-J FROM MK-I",
+            "ADD 1 TO MK-J",
             "MOVE MK-I TO #{dl}",
             "IF MK-I > 0",
             "MOVE #{sb}(MK-J:MK-I) TO #{db}(1:MK-I)",
@@ -1422,7 +1563,8 @@ defmodule Muro.Emit.Cobol do
       "MOVE 1 TO #{g}",
       "MOVE #{sb}(1:1) TO MK-X",
       "MOVE MK-N TO #{byte}",
-      "COMPUTE #{rl} = #{sl} - 1",
+      "MOVE #{sl} TO #{rl}",
+      "SUBTRACT 1 FROM #{rl}",
       "IF #{rl} > 0",
       "MOVE #{sb}(2:#{rl}) TO #{rb}(1:#{rl})",
       "END-IF",
@@ -1553,28 +1695,38 @@ defmodule Muro.Emit.Cobol do
           move_lines(piece(src, "R"), piece(dst, "R"), b, schema)
 
       {:opt, p} ->
-        ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"] ++
-          move_lines(piece(src, "P"), piece(dst, "P"), p, schema)
+        ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "IF #{piece(src, "G")} = 1"] ++
+          move_lines(piece(src, "P"), piece(dst, "P"), p, schema) ++
+          ["END-IF"]
 
       :bunc ->
-        ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"] ++
-          move_lines(piece(src, "P"), piece(dst, "P"), {:pair, :u8, :slice}, schema)
+        ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "IF #{piece(src, "G")} = 1"] ++
+          move_lines(piece(src, "P"), piece(dst, "P"), {:pair, :u8, :slice}, schema) ++
+          ["END-IF"]
 
       {:data, dname} ->
         spec = Map.fetch!(schema, dname)
 
-        fields =
+        whens =
           spec.ctors
           |> Enum.with_index()
           |> Enum.flat_map(fn {c, ci} ->
-            c.fields
-            |> Enum.with_index()
-            |> Enum.flat_map(fn {fl, fi} ->
-              move_lines(piece(src, "C#{ci}F#{fi}"), piece(dst, "C#{ci}F#{fi}"), fl, schema)
-            end)
+            lines =
+              c.fields
+              |> Enum.with_index()
+              |> Enum.flat_map(fn {fl, fi} ->
+                move_lines(piece(src, "C#{ci}F#{fi}"), piece(dst, "C#{ci}F#{fi}"), fl, schema)
+              end)
+
+            if lines == [], do: [], else: ["WHEN #{ci}"] ++ lines
           end)
 
-        ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"] ++ fields
+        if whens == [] do
+          ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"]
+        else
+          ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "EVALUATE #{piece(src, "G")}"] ++
+            whens ++ ["END-EVALUATE"]
+        end
 
       _ ->
         ["MOVE #{src} TO #{dst}"]
@@ -1738,9 +1890,9 @@ defmodule Muro.Emit.Cobol do
   defp bitop_program do
     """
     IDENTIFICATION DIVISION.
-    PROGRAM-ID. MURO-BITOP IS RECURSIVE.
+    PROGRAM-ID. MURO-BITOP.
     DATA DIVISION.
-    LOCAL-STORAGE SECTION.
+    WORKING-STORAGE SECTION.
     01 IX USAGE BINARY-CHAR UNSIGNED.
     01 POW USAGE BINARY-DOUBLE UNSIGNED.
     01 BA USAGE BINARY-CHAR UNSIGNED.
@@ -1761,10 +1913,8 @@ defmodule Muro.Emit.Cobol do
         MOVE L-A TO CA
         MOVE L-B TO CB
         PERFORM VARYING IX FROM 1 BY 1 UNTIL IX > L-WD
-            COMPUTE BA = FUNCTION MOD(CA, 2)
-            COMPUTE BB = FUNCTION MOD(CB, 2)
-            COMPUTE CA = FUNCTION INTEGER-PART(CA / 2)
-            COMPUTE CB = FUNCTION INTEGER-PART(CB / 2)
+            DIVIDE CA BY 2 GIVING CA REMAINDER BA
+            DIVIDE CB BY 2 GIVING CB REMAINDER BB
             IF L-OP = 1
                 IF BA = 1 AND BB = 1
                     MOVE 1 TO BITV
@@ -1787,10 +1937,10 @@ defmodule Muro.Emit.Cobol do
                 END-IF
             END-IF
             IF BITV = 1
-                COMPUTE L-R = L-R + POW
+                ADD POW TO L-R
             END-IF
             IF IX < L-WD
-                COMPUTE POW = POW * 2
+                ADD POW TO POW
             END-IF
         END-PERFORM
         GOBACK.
