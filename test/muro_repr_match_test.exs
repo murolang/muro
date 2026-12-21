@@ -506,6 +506,238 @@ defmodule Muro.ReprMatchTest do
     assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
   end
 
+  test "a decimal newtype field keeps its scale inside a match (#593)" do
+    wrap = fn k ->
+      """
+      import "std:le.muro"
+
+      data Wrap : Type where
+        wrap : Π (n : Nat) → Wrap
+
+      repr Wrap := decimal 2
+
+      def OkWrap : spec Π (w : Wrap) → Π (k : Nat) → Type :=
+        λ (w : Wrap) → λ (k : Nat) →
+          match w motive (λ _ → Type)
+            | wrap n => Le n k
+
+      data Row : Type where
+        mkRow : Π (x : Wrap) → Π (k : Nat) → Π (ok : OkWrap x k) → Row
+
+      repr Row := map open { "x" => Wrap, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(wrap.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+
+    assert check_src(wrap.("decimal 2")) == :ok
+    mod = elixir!(wrap.("decimal 2"), ReprMatchWrapDecimal)
+
+    assert {:ok, {:mkRow, {:wrap, 120}, 150, :tt}, table} =
+             mod.decode_row(%{"x" => 1.2, "k" => 1.5})
+
+    assert mod.encode_row({:mkRow, {:wrap, 120}, 150, :tt}, table) == %{"x" => 1.2, "k" => 1.5}
+
+    assert mod.decode_row(%{"x" => 1.5, "k" => 1.2}) ==
+             {:error, {[], {:constraint, :mkRow, 2, "ok"}}}
+  end
+
+  test "a timestamp newtype field keeps its unit inside a match (#593)" do
+    when_book = fn k ->
+      """
+      import "std:le.muro"
+
+      data When : Type where
+        at : Π (n : Nat) → When
+
+      repr When := timestamp
+
+      def OkWhen : spec Π (w : When) → Π (k : Nat) → Type :=
+        λ (w : When) → λ (k : Nat) →
+          match w motive (λ _ → Type)
+            | at n => Le n k
+
+      data Row : Type where
+        mkRow : Π (x : When) → Π (k : Nat) → Π (ok : OkWhen x k) → Row
+
+      repr Row := map open { "x" => When, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(when_book.("integer"))
+    assert msg =~ "constructor mkRow field ok compares timestamp and integer fields"
+
+    assert check_src(when_book.("timestamp")) == :ok
+  end
+
+  test "a nested newtype field keeps the inner scale inside nested matches (#593)" do
+    nested = fn k ->
+      """
+      import "std:le.muro"
+
+      data Inner : Type where
+        inner : Π (n : Nat) → Inner
+
+      repr Inner := decimal 2
+
+      data Wrap : Type where
+        wrap : Π (n : Inner) → Wrap
+
+      repr Wrap := Inner
+
+      def OkWrap : spec Π (w : Wrap) → Π (k : Nat) → Type :=
+        λ (w : Wrap) → λ (k : Nat) →
+          match w motive (λ _ → Type)
+            | wrap v =>
+                match v motive (λ _ → Type)
+                  | inner n => Le n k
+
+      data Row : Type where
+        mkRow : Π (x : Wrap) → Π (k : Nat) → Π (ok : OkWrap x k) → Row
+
+      repr Row := map open { "x" => Wrap, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(nested.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+    assert check_src(nested.("decimal 2")) == :ok
+  end
+
+  test "an integer newtype compared with a decimal field is still refused (#593)" do
+    src = """
+    import "std:le.muro"
+
+    data Wrap : Type where
+      wrap : Π (n : Nat) → Wrap
+
+    repr Wrap := integer
+
+    def OkWrap : spec Π (w : Wrap) → Π (k : Nat) → Type :=
+      λ (w : Wrap) → λ (k : Nat) →
+        match w motive (λ _ → Type)
+          | wrap n => Le n k
+
+    data Row : Type where
+      mkRow : Π (x : Wrap) → Π (k : Nat) → Π (ok : OkWrap x k) → Row
+
+    repr Row := map open { "x" => Wrap, "k" => decimal 2 }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok compares integer and decimal 2 fields"
+  end
+
+  test "a Maybe of a decimal newtype keeps the scale inside the matches (#593)" do
+    src = """
+    import "std:le.muro"
+    import "std:maybe.muro"
+
+    data Wrap : Type where
+      wrap : Π (n : Nat) → Wrap
+
+    repr Wrap := decimal 2
+
+    def OkWrap : spec Π (x : Maybe Wrap) → Π (k : Nat) → Type :=
+      λ (x : Maybe Wrap) → λ (k : Nat) →
+        match x motive (λ _ → Type)
+          | nothing => Unit
+          | just w =>
+              match w motive (λ _ → Type)
+                | wrap n => Le n k
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Wrap) → Π (k : Nat) → Π (ok : OkWrap x k) → Row
+
+    repr Row := map open { "x" => nullable Wrap, "k" => integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+  end
+
+  test "a nested Maybe Bool match checks and decodes (#593)" do
+    src = """
+    import "std:maybe.muro"
+    import "std:bool.muro"
+
+    def Ok : spec Π (x : Maybe Bool) → Type :=
+      λ (x : Maybe Bool) →
+        match x motive (λ _ → Type)
+          | nothing => Unit
+          | just b =>
+              match b motive (λ _ → Type)
+                | true => Unit
+                | false => Empty
+
+    data Row : Type where
+      mkRow : Π (x : Maybe Bool) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable boolean }
+    """
+
+    assert check_src(src) == :ok
+    mod = elixir!(src, ReprMatchNestedMaybeBool)
+
+    assert {:ok, {:mkRow, :nothing, :tt}, _} = mod.decode_row(%{"x" => nil})
+    assert {:ok, {:mkRow, {:just, true}, :tt}, _} = mod.decode_row(%{"x" => true})
+
+    assert mod.decode_row(%{"x" => false}) ==
+             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+  end
+
+  test "a hyphenated maybe-like match decodes at runtime (#593)" do
+    src = """
+    import "std:le.muro"
+
+    data Choice (A : Type) : Type where
+      no-value : Choice A
+      has-value : A → Choice A
+
+    def Ok : spec Π (x : Choice Nat) → Type :=
+      λ (x : Choice Nat) →
+        match x motive (λ _ → Type)
+          | no-value => Unit
+          | has-value y => Le y 10
+
+    data Row : Type where
+      mkRow : Π (x : Choice Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => nullable integer }
+    """
+
+    assert check_src(src) == :ok
+    mod = elixir!(src, ReprMatchHyphenChoice)
+
+    assert {:ok, {:mkRow, :no_value, :tt}, _} = mod.decode_row(%{"x" => nil})
+    assert {:ok, {:mkRow, {:has_value, 5}, :tt}, table} = mod.decode_row(%{"x" => 5})
+    assert mod.encode_row({:mkRow, {:has_value, 5}, :tt}, table) == %{"x" => 5}
+
+    assert mod.decode_row(%{"x" => 11}) ==
+             {:error, {[], {:constraint, :mkRow, 1, "ok"}}}
+  end
+
+  test "a recursive List Nat match evidence field is refused by name (#593)" do
+    src = """
+    import "std:list.muro"
+
+    def Ok : spec Π (x : List Nat) → Type :=
+      λ (x : List Nat) →
+        match x motive (λ _ → Type)
+          | nil => Unit
+          | cons h t => Unit
+
+    data Row : Type where
+      mkRow : Π (x : List Nat) → Π (ok : Ok x) → Row
+
+    repr Row := map open { "x" => list integer }
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "constructor mkRow field ok: a match evidence field is not supported"
+  end
+
   @node System.find_executable("node") ||
           if(File.regular?("/opt/homebrew/bin/node"), do: "/opt/homebrew/bin/node")
   @python System.find_executable("python3") ||

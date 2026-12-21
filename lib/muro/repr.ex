@@ -2377,7 +2377,7 @@ defmodule Muro.Repr do
   defp attach_le(other, _layout, _ctor, _ctx), do: other
 
   defp check_constraint_scales(inner_codec, layout, ctor, ctx) do
-    units = host_field_units(inner_codec)
+    units = host_field_units(inner_codec, ctx)
 
     Enum.reduce_while(layout, :ok, fn
       {:check, idx, name, _erased?, constraint}, :ok ->
@@ -2394,7 +2394,7 @@ defmodule Muro.Repr do
     end)
   end
 
-  defp host_field_units(codec) do
+  defp host_field_units(codec, ctx) do
     codecs =
       case codec do
         {:const, _, _} ->
@@ -2422,21 +2422,57 @@ defmodule Muro.Repr do
 
     codecs
     |> Enum.with_index()
-    |> Map.new(fn {c, i} -> {i, codec_unit(c)} end)
+    |> Map.new(fn {c, i} -> {i, codec_unit(c, ctx, MapSet.new())} end)
   end
 
-  defp codec_unit({:num, wire, scale, _}) when wire in [:dec, :dec_round, :dec_str],
+  defp codec_unit({:num, wire, scale, _}, _ctx, _seen) when wire in [:dec, :dec_round, :dec_str],
     do: {:decimal, scale}
 
-  defp codec_unit({:timestamp}), do: :timestamp
-  defp codec_unit({:timestamp_minutes}), do: :timestamp_minutes
-  defp codec_unit({:nat}), do: :integer
-  defp codec_unit({:integer_string}), do: :integer
-  defp codec_unit({:num, _, 0, _}), do: :integer
-  defp codec_unit({:nullable, _, _, inner}), do: codec_unit(inner)
-  defp codec_unit({:signed_num, _, _, inner}), do: codec_unit(inner)
-  defp codec_unit({:else, inner, _}), do: codec_unit(inner)
-  defp codec_unit(_), do: :other
+  defp codec_unit({:timestamp}, _ctx, _seen), do: :timestamp
+  defp codec_unit({:timestamp_minutes}, _ctx, _seen), do: :timestamp_minutes
+  defp codec_unit({:nat}, _ctx, _seen), do: :integer
+  defp codec_unit({:integer_string}, _ctx, _seen), do: :integer
+  defp codec_unit({:num, _, 0, _}, _ctx, _seen), do: :integer
+  defp codec_unit({:nullable, _, _, inner}, ctx, seen), do: codec_unit(inner, ctx, seen)
+  defp codec_unit({:signed_num, _, _, inner}, ctx, seen), do: codec_unit(inner, ctx, seen)
+  defp codec_unit({:else, inner, _}, ctx, seen), do: codec_unit(inner, ctx, seen)
+
+  # A single-constructor newtype is the value of its one field, so a match on
+  # it binds that field with the field's unit.
+  defp codec_unit({:wrap, _, inner}, ctx, seen), do: codec_unit(inner, ctx, seen)
+  defp codec_unit({:unwrap, _, inner}, ctx, seen), do: codec_unit(inner, ctx, seen)
+  defp codec_unit({:with_le, inner, _}, ctx, seen), do: codec_unit(inner, ctx, seen)
+
+  # A named type compiles to a call of its own codec. Resolve the call to that
+  # codec, and stop at a cycle such as `repr Loop := Loop`.
+  defp codec_unit({:call, fun}, ctx, seen) do
+    if MapSet.member?(seen, fun) do
+      :other
+    else
+      case named_codec(fun, ctx) do
+        {:ok, codec} -> codec_unit(codec, ctx, MapSet.put(seen, fun))
+        :error -> :other
+      end
+    end
+  end
+
+  defp codec_unit(_, _ctx, _seen), do: :other
+
+  defp named_codec(fun, ctx) do
+    found =
+      Enum.find(ctx.reprs, fn {_name, d} -> snake(Map.get(d, :name, "")) == fun end)
+
+    case found do
+      {_name, d} ->
+        case compile_repr(d, ctx.book) do
+          {:ok, codec} -> {:ok, codec}
+          _ -> :error
+        end
+
+      nil ->
+        :error
+    end
+  end
 
   defp check_scale_in({:le, a, b}, host_units, local_units) do
     ua = end_unit(a, host_units, local_units)
