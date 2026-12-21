@@ -31,6 +31,11 @@ pages:
     title: The wall
     summary: spec, evidence, and run. Promotion is forbidden.
     section: Language
+  - file: denotational-design.md
+    slug: denotational-design
+    title: Denotational Design
+    summary: spec is the denotation, run is the representation, and evidence is the checked bridge between them, erased before code generation.
+    section: Language
   - file: language.md
     slug: language
     title: Terms
@@ -201,10 +206,20 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: lower-rust.md
+    slug: lower-rust
+    title: Lowering Rust
+    summary: Lower a pure total subset of Rust into Muro source so laws about the lowered terms are checked by muro check and optionally emitted as Rust tests.
+    section: Tools
   - file: run.md
     slug: run
     title: Run
     summary: muro run checks a book, evaluates one public run definition on literal arguments, and prints its value.
+    section: Tools
+  - file: beam.md
+    slug: beam
+    title: BEAM lowering
+    summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
     section: Tools
   - file: check-json.md
     slug: check-json

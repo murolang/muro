@@ -1,0 +1,38 @@
+def set-x-keeps-y : evidence Π (+ p : Point) → Π (+ nx : I64) → {get-y (set-x p nx) ≡ get-y p : I64} :=
+  λ (+ p : Point) → λ (+ nx : I64) →
+    match p motive (λ q → {get-y (set-x q nx) ≡ get-y q : I64})
+      | mk-point x y => refl
+
+def set-x-sets-x : evidence Π (+ p : Point) → Π (+ nx : I64) → {get-x (set-x p nx) ≡ nx : I64} :=
+  λ (+ p : Point) → λ (+ nx : I64) →
+    match p motive (λ q → {get-x (set-x q nx) ≡ nx : I64})
+      | mk-point x y => refl
+
+def set-y-keeps-x : evidence Π (+ p : Point) → Π (+ ny : I64) → {get-x (set-y p ny) ≡ get-x p : I64} :=
+  λ (+ p : Point) → λ (+ ny : I64) →
+    match p motive (λ q → {get-x (set-y q ny) ≡ get-x q : I64})
+      | mk-point x y => refl
+
+def translate-example : evidence {translate (mk-point (toI64 10) (toI64 20)) (toI64 18446744073709551613) (toI64 5) ≡ mk-point (toI64 7) (toI64 25) : Point} := refl
+
+def swap-example : evidence {swap-coords (mk-point (toI64 3) (toI64 9)) ≡ (toI64 9, toI64 3) : I64 × I64} := refl
+
+def span-width-ok : evidence {span-width (mk-span (toU64 4) (toU64 10)) ≡ toU64 6 : U64} := refl
+
+def span-width-inverted : evidence {span-width (mk-span (toU64 10) (toU64 4)) ≡ toU64 0 : U64} := refl
+
+def wrap-u64-overflow : evidence {add-wrap-u64 (toU64 18446744073709551615) (toU64 1) ≡ toU64 0 : U64} := refl
+
+def neg-i64-min-wraps : evidence {neg-wrap-i64 (toI64 9223372036854775808) ≡ toI64 9223372036854775808 : I64} := refl
+
+def checked-u64-overflow : evidence {add-checked-u64 (toU64 18446744073709551615) (toU64 1) ≡ wnone : Opt U64} := refl
+
+def checked-u64-fits : evidence {add-checked-u64 (toU64 40) (toU64 2) ≡ wsome (toU64 42) : Opt U64} := refl
+
+def div-by-zero-none : evidence {safe-div-i64 (toI64 10) (toI64 0) ≡ wnone : Opt I64} := refl
+
+def div-min-by-neg1-none : evidence {safe-div-i64 (toI64 9223372036854775808) (toI64 18446744073709551615) ≡ wnone : Opt I64} := refl
+
+def tag-code-zero : evidence {tag-code (toU8 0) ≡ toU8 10 : U8} := refl
+
+def tag-code-wrap : evidence {tag-code (toU8 255) ≡ toU8 0 : U8} := refl
