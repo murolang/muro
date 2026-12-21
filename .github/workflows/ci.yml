@@ -516,8 +516,20 @@ jobs:
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
 
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The library is
+      # pinned to v2.3, so one key per Agda version is enough, and Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-2.8.0-v2.3
+
       - name: Fetch Agda standard library 2.3
-        run: git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+        run: |
+          if [ ! -d vendor/agda-stdlib/src ]; then
+            git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+          fi
 
       - uses: actions/cache@v5
         with:
@@ -550,7 +562,7 @@ jobs:
       # the self-hosted runner's 14g cgroup (Linux peaked ~13.2 GiB).
       # AGDA on the make line overrides the Makefile default.
       - name: Run make agda
-        run: make agda AGDA="agda +RTS -M12G -A64M -RTS"
+        run: make -j2 agda AGDA="agda +RTS -M12G -A64M -RTS"
 
   agda-agree:
     name: Agda agreement
@@ -589,6 +601,15 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
+
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The library is
+      # pinned to v2.3, so one key per Agda version is enough, and Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-2.8.0-v2.3
 
       - name: Fetch Agda standard library 2.3
         run: |
@@ -668,7 +689,7 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: agda/_build/agree
-          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/**/*.agda', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
+          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/Muro/**/*.agda', '!agda/Muro/Soundness.agda', '!agda/Muro/Soundness/**', '!agda/Muro/IR/Soundness.agda', '!agda/Muro/IR/Soundness/**', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
           restore-keys: |
             agda-agree-${{ runner.os }}-2.8.0-
 
