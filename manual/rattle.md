@@ -7,7 +7,7 @@ summary: Data, runs, streams, linear session steps, and linear choreography role
 
 # Rattle
 
-`muro emit path.muro --backend rattle` checks the book and writes `<stem>.rt` beside it, mirroring [`--backend rust`](emit.md#rust) while satisfying Rattle's surface rules: linear types by default unless `Drop` or `Copy` is derived, no unchecked arithmetic or shift operators, no raw slice indexing, no raw pointers, and no narrowing or reinterpreting `as` casts.
+`muro emit path.muro --backend rattle` checks the book and writes `<stem>.rt` beside it, mirroring [`--backend rust`](rust.md) while satisfying Rattle's surface rules: linear types by default unless `Drop` or `Copy` is derived, no unchecked arithmetic or shift operators, no raw slice indexing, no raw pointers, and no narrowing or reinterpreting `as` casts.
 
 ```sh
 muro emit half_ok.muro --backend rattle

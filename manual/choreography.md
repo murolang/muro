@@ -71,7 +71,7 @@ The projection is a session in the existing vocabulary, so the default Elixir em
 
 ## Rust
 
-`--backend rust` also writes each role as one typed machine in `pub mod muro__choreographies`, beside `muro__sessions`. The projection of a pair is still the session `seen` names. This is the projection of a role onto all of its peers at once, in the written order: a message is a `send` of its sender and a `recv` of its receiver, a choice is a `choose` of its chooser and a `branch` of every other role, and a role that takes no part in a message skips it. Each resting position is its own type, a step consumes the state and returns the next one, and Rust rejects a step out of order, a state used twice, and a `match` that skips an arm. The names, the `PEER` and `LABEL` of a message, the arm methods of the chooser, and the `Refused` hand-back are in [Emit](emit.md#rust).
+`--backend rust` also writes each role as one typed machine in `pub mod muro__choreographies`, beside `muro__sessions`. The projection of a pair is still the session `seen` names. This is the projection of a role onto all of its peers at once, in the written order: a message is a `send` of its sender and a `recv` of its receiver, a choice is a `choose` of its chooser and a `branch` of every other role, and a role that takes no part in a message skips it. Each resting position is its own type, a step consumes the state and returns the next one, and Rust rejects a step out of order, a state used twice, and a `match` that skips an arm. The names, the `PEER` and `LABEL` of a message, the arm methods of the chooser, and the `Refused` hand-back are in [Rust](rust.md).
 
 ```rust
 let s = TwoPhaseCommitCoordinator::start(); // Send1: prepare to alice
