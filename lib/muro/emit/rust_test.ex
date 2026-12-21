@@ -59,7 +59,11 @@ defmodule Muro.Emit.RustTest do
   """
   def print_value(term, book, prefix \\ "") when is_list(book) and is_binary(prefix) do
     gloss = Rust.glossary(Prelude.for_emit(book))
-    print_term(term, book, gloss, prefix)
+
+    case print_doc(term, book, gloss, prefix) do
+      {:ok, doc} -> {:ok, flat_doc(doc)}
+      {:error, _} = err -> err
+    end
   end
 
   @doc """
@@ -108,7 +112,7 @@ defmodule Muro.Emit.RustTest do
     gloss = Rust.glossary(Prelude.for_emit(book))
 
     Keyword.merge(opts,
-      print: fn term, scope -> print_term(term, scope, gloss, prefix) end,
+      print: fn term, scope -> print_doc(term, scope, gloss, prefix) end,
       names: fn _emit -> gloss.names end
     )
   end
@@ -253,14 +257,14 @@ defmodule Muro.Emit.RustTest do
 
   defp test_clause({:test, test}, prefix) do
     {_id, message} = Equations.label(test)
+    msg_lit = rust_str(message)
+    lhs_raw = side_doc(prefix, test.lhs)
+    rhs_raw = side_doc(prefix, test.rhs)
 
-    """
-    #[test]
-    fn #{test.rs_fun}() {
-        assert_eq!(#{side(prefix, test.lhs)}, #{side(prefix, test.rhs)}, #{rust_str(message)});
-    }
-    """
-    |> String.trim_trailing("\n")
+    {lets, lhs_doc, rhs_doc} = hoist_sides(lhs_raw, rhs_raw)
+    body_lines = lets ++ [format_assert_eq(lhs_doc, rhs_doc, msg_lit)]
+
+    "#[test]\nfn #{test.rs_fun}() {\n" <> Enum.join(body_lines, "\n") <> "\n}"
   end
 
   defp test_clause({:skip, skip}, _prefix) do
@@ -275,15 +279,224 @@ defmodule Muro.Emit.RustTest do
   end
 
   # Printed values already carry the module prefix. A call does not.
-  defp side(prefix, {:call, fun, []}), do: "#{prefix}#{fun}()"
-  defp side(prefix, {:call, fun, args}), do: "#{prefix}#{fun}(#{Enum.join(args, ", ")})"
-  defp side(_prefix, {:value, source}), do: source
+  defp side_doc(prefix, {:call, fun, args}), do: {:call, "#{prefix}#{fun}", args}
+  defp side_doc(_prefix, {:value, doc}), do: doc
+
+  # -- rustfmt-clean expression formatting ---------------------------------
+
+  # Default `rustfmt` limits (editions 2015, 2021, and 2024):
+  #   max_width = 100, fn_call_width = 60, array_width = 60.
+  # Long string literals and long byte slices inside calls are hoisted
+  # into `let` bindings so the emitted text is invariant across rustfmt
+  # editions 2015, 2021, and 2024 (which otherwise disagree on wrapping
+  # over-wide string arguments and 60..72-char inline byte arrays).
+  @max_width 100
+  @fn_call_width 60
+  @array_width 60
+  @short_lit_width 10
+
+  defp hoist_sides(lhs, rhs) do
+    {lhs, st} = hoist_doc(lhs, %{str: 0, bytes: 0, lets: []})
+    {rhs, st} = hoist_doc(rhs, st)
+    {Enum.reverse(st.lets), lhs, rhs}
+  end
+
+  defp hoist_doc({:str_call, callee, lit}, st) do
+    if String.length(lit) > 40 or String.length(callee) + 2 + String.length(lit) > 60 do
+      var = "muro__str_#{st.str}"
+      bind = "    let #{var} = #{lit};"
+      st = %{st | str: st.str + 1, lets: [bind | st.lets]}
+      {{:call, callee, [{:atom, var}]}, st}
+    else
+      {{:call, callee, [{:atom, lit}]}, st}
+    end
+  end
+
+  defp hoist_doc({:bytes_call, callee, bytes}, st) do
+    inner = Enum.join(bytes, ", ")
+
+    if bytes != [] and
+         (String.length(inner) > 40 or String.length(callee) + 4 + String.length(inner) > 60) do
+      var = "muro__bytes_#{st.bytes}"
+      bind = format_let_bytes(var, bytes, inner)
+      st = %{st | bytes: st.bytes + 1, lets: [bind | st.lets]}
+      {{:call, callee, [{:atom, var}]}, st}
+    else
+      {{:call, callee, [{:atom, "&[#{inner}]"}]}, st}
+    end
+  end
+
+  defp hoist_doc({:call, callee, args}, st) do
+    {args, st} =
+      Enum.map_reduce(args, st, fn arg, acc ->
+        hoist_doc(arg, acc)
+      end)
+
+    {{:call, callee, args}, st}
+  end
+
+  defp hoist_doc(other, st), do: {other, st}
+
+  defp format_let_bytes(var, bytes, inner) do
+    one = "    let #{var}: &[u8] = &[#{inner}];"
+
+    if String.length(inner) <= @array_width and String.length(one) <= @max_width do
+      one
+    else
+      rows = pack_lines(bytes, 8, @max_width, true)
+      "    let #{var}: &[u8] = &[\n#{rows}\n    ];"
+    end
+  end
+
+  defp format_assert_eq(lhs_doc, rhs_doc, msg_lit) do
+    args_flat = "#{flat_doc(lhs_doc)}, #{flat_doc(rhs_doc)}, #{msg_lit}"
+
+    if String.length(args_flat) <= @fn_call_width and
+         4 + 11 + String.length(args_flat) + 2 <= @max_width do
+      "    assert_eq!(#{args_flat});"
+    else
+      lhs_str = fmt_expr(lhs_doc, 8, 1)
+      rhs_str = fmt_expr(rhs_doc, 8, 1)
+      "    assert_eq!(\n        #{lhs_str},\n        #{rhs_str},\n        #{msg_lit}\n    );"
+    end
+  end
+
+  # Format an expression inside `assert_eq!(...)` (macro context: no
+  # trailing commas on multi-line calls). Returns the formatted text
+  # without leading indentation on the first line.
+  defp fmt_expr(doc, ind, trail, force_break? \\ false)
+  defp fmt_expr({:num, text}, _ind, _trail, _force?), do: text
+  defp fmt_expr({:atom, text}, _ind, _trail, _force?), do: text
+  defp fmt_expr({:call, callee, []}, _ind, _trail, _force?), do: "#{callee}()"
+
+  defp fmt_expr({:call, callee, [arg]}, ind, trail, force?) do
+    arg_flat = flat_doc(arg)
+    flat = "#{callee}(#{arg_flat})"
+
+    case arg do
+      {:call, _, inner_args} when inner_args != [] ->
+        inner_force? = force? or String.length(arg_flat) > @fn_call_width
+        over = fmt_expr(arg, ind, trail + 1, inner_force?)
+
+        if String.contains?(over, "\n") do
+          first = over |> String.split("\n", parts: 2) |> hd()
+
+          if ind + String.length(callee) + 1 + String.length(first) + 2 + 2 * trail <= @max_width do
+            "#{callee}(#{over})"
+          else
+            wrapped = fmt_expr(arg, ind + 4, 0, false)
+            "#{callee}(\n#{spaces(ind + 4)}#{wrapped}\n#{spaces(ind)})"
+          end
+        else
+          if ind + String.length(flat) + trail <= @max_width do
+            flat
+          else
+            wrapped = fmt_expr(arg, ind + 4, 0, false)
+
+            if String.contains?(wrapped, "\n") or ind + 4 + String.length(wrapped) <= @max_width do
+              "#{callee}(\n#{spaces(ind + 4)}#{wrapped}\n#{spaces(ind)})"
+            else
+              flat
+            end
+          end
+        end
+
+      _ ->
+        fmt_single_arg(callee, arg_flat, flat, ind, trail)
+    end
+  end
+
+  defp fmt_expr({:call, callee, args}, ind, trail, force?) do
+    flat_args = Enum.map(args, &flat_doc/1)
+    joined = Enum.join(flat_args, ", ")
+
+    if not force? and String.length(joined) <= @fn_call_width and
+         ind + String.length(callee) + 1 + String.length(joined) + 1 + trail <= @max_width do
+      "#{callee}(#{joined})"
+    else
+      arg_ind = ind + 4
+
+      body =
+        if Enum.all?(args, &short_num?/1) do
+          pack_lines(flat_args, arg_ind, @max_width, false)
+        else
+          last_idx = length(args) - 1
+
+          args
+          |> Enum.with_index()
+          |> Enum.map_join("\n", fn {arg, idx} ->
+            if idx == last_idx do
+              "#{spaces(arg_ind)}#{fmt_expr(arg, arg_ind, 0)}"
+            else
+              "#{spaces(arg_ind)}#{fmt_expr(arg, arg_ind, 1)},"
+            end
+          end)
+        end
+
+      "#{callee}(\n#{body}\n#{spaces(ind)})"
+    end
+  end
+
+  defp short_num?({:num, text}), do: String.length(text) <= @short_lit_width
+  defp short_num?(_), do: false
+
+  defp fmt_single_arg(callee, arg_flat, flat, ind, trail) do
+    cond do
+      ind + String.length(flat) + trail <= @max_width ->
+        flat
+
+      ind + 4 + String.length(arg_flat) <= @max_width ->
+        "#{callee}(\n#{spaces(ind + 4)}#{arg_flat}\n#{spaces(ind)})"
+
+      true ->
+        flat
+    end
+  end
+
+  defp pack_lines(items, ind, max_width, trailing_comma?) do
+    prefix = spaces(ind)
+    last_idx = length(items) - 1
+
+    {lines, cur} =
+      items
+      |> Enum.with_index()
+      |> Enum.reduce({[], nil}, fn {item, idx}, {lines, cur} ->
+        token = if idx == last_idx and not trailing_comma?, do: item, else: item <> ","
+
+        case cur do
+          nil ->
+            {lines, prefix <> token}
+
+          line ->
+            candidate = line <> " " <> token
+
+            if String.length(candidate) <= max_width do
+              {lines, candidate}
+            else
+              {[line | lines], prefix <> token}
+            end
+        end
+      end)
+
+    lines = if cur == nil, do: lines, else: [cur | lines]
+    lines |> Enum.reverse() |> Enum.join("\n")
+  end
+
+  defp spaces(n), do: String.duplicate(" ", n)
+
+  defp flat_doc({:num, text}), do: text
+  defp flat_doc({:atom, text}), do: text
+  defp flat_doc({:str_call, callee, lit}), do: "#{callee}(#{lit})"
+  defp flat_doc({:bytes_call, callee, bytes}), do: "#{callee}(&[#{Enum.join(bytes, ", ")}])"
+
+  defp flat_doc({:call, callee, args}),
+    do: "#{callee}(#{Enum.map_join(args, ", ", &flat_doc/1)})"
 
   defp one_line(text) do
     text |> to_string() |> String.replace(~r/[\r\n]/, " ")
   end
 
-  defp print_term(term, book, gloss, prefix) do
+  defp print_doc(term, book, gloss, prefix) do
     go(peel(term), book, gloss, prefix)
   end
 
@@ -301,34 +514,36 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  defp go(:one, _book, _gloss, prefix), do: {:ok, prefix <> Name.gen("Unit")}
+  defp go(:one, _book, _gloss, prefix), do: {:ok, {:atom, prefix <> Name.gen("Unit")}}
 
   defp go({:pair, a, b}, book, gloss, prefix) do
     with {:ok, x} <- go(peel(a), book, gloss, prefix),
          {:ok, y} <- go(peel(b), book, gloss, prefix) do
-      {:ok, "#{prefix}#{Name.gen("pair")}(#{x}, #{y})"}
+      {:ok, {:call, "#{prefix}#{Name.gen("pair")}", [x, y]}}
     end
   end
 
   defp go({:word, {:lit, k, n}, []}, _book, _gloss, _prefix)
        when k in [:u8, :u32, :u64, :i64] and is_integer(n) do
-    {:ok, Rust.word_lit(k, n)}
+    {:ok, word_doc(k, n)}
   end
 
   defp go({:word, {:of, k}, [term]}, _book, _gloss, _prefix) when k in [:u8, :u32, :u64, :i64] do
     case Word.nat_closed(term) do
-      {:ok, n} -> {:ok, Rust.word_lit(k, n)}
+      {:ok, n} -> {:ok, word_doc(k, n)}
       :error -> {:error, {:text, "normal form is a word that is not a literal"}}
     end
   end
 
-  defp go({:word, true, []}, _book, _gloss, _prefix), do: {:ok, "true"}
-  defp go({:word, false, []}, _book, _gloss, _prefix), do: {:ok, "false"}
-  defp go({:word, :none, []}, _book, _gloss, _prefix), do: {:ok, "::std::option::Option::None"}
+  defp go({:word, true, []}, _book, _gloss, _prefix), do: {:ok, {:atom, "true"}}
+  defp go({:word, false, []}, _book, _gloss, _prefix), do: {:ok, {:atom, "false"}}
+
+  defp go({:word, :none, []}, _book, _gloss, _prefix),
+    do: {:ok, {:atom, "::std::option::Option::None"}}
 
   defp go({:word, :some, [payload]}, book, gloss, prefix) do
     case go(peel(payload), book, gloss, prefix) do
-      {:ok, src} -> {:ok, "::std::option::Option::Some(#{src})"}
+      {:ok, doc} -> {:ok, {:call, "::std::option::Option::Some", [doc]}}
       {:error, _} = err -> err
     end
   end
@@ -344,7 +559,7 @@ defmodule Muro.Emit.RustTest do
 
   defp go({:atom, name}, _book, gloss, prefix) when is_binary(name) do
     case Map.fetch(gloss.atoms, name) do
-      {:ok, variant} -> {:ok, "#{prefix}#{Name.gen("Atom")}::#{variant}"}
+      {:ok, variant} -> {:ok, {:atom, "#{prefix}#{Name.gen("Atom")}::#{variant}"}}
       :error -> {:error, {:text, "normal form is an atom the Rust image does not declare"}}
     end
   end
@@ -388,11 +603,16 @@ defmodule Muro.Emit.RustTest do
 
   defp go(_other, _book, _gloss, _prefix), do: {:error, :shape}
 
+  defp word_doc(k, n) do
+    lit = Rust.word_lit(k, n)
+    if String.starts_with?(lit, "("), do: {:atom, lit}, else: {:num, lit}
+  end
+
   defp nat_src(n, _prefix) when n > @u64_max,
     do: {:error, {:text, "normal form is a Nat that does not fit in u64"}}
 
   defp nat_src(n, prefix) when is_integer(n) and n >= 0 do
-    {:ok, "#{prefix}#{Name.gen("from_u64")}(#{n})"}
+    {:ok, {:call, "#{prefix}#{Name.gen("from_u64")}", [{:num, Integer.to_string(n)}]}}
   end
 
   defp print_ctor(name, args, book, gloss, prefix) do
@@ -414,7 +634,7 @@ defmodule Muro.Emit.RustTest do
             case live_args(book, name, args) do
               {:ok, live} ->
                 case print_many(live, book, gloss, prefix) do
-                  {:ok, srcs} -> {:ok, "#{prefix}#{fn_name}(#{Enum.join(srcs, ", ")})"}
+                  {:ok, docs} -> {:ok, {:call, "#{prefix}#{fn_name}", docs}}
                   {:error, _} = err -> err
                 end
 
@@ -479,7 +699,7 @@ defmodule Muro.Emit.RustTest do
 
   defp text_literal(bin, prefix) do
     if String.valid?(bin) do
-      {:ok, "#{prefix}#{Name.gen("str_static")}(#{Rust.str_literal(bin)})"}
+      {:ok, {:str_call, "#{prefix}#{Name.gen("str_static")}", Rust.str_literal(bin)}}
     else
       {:error, {:text, "normal form is a string that is not valid UTF-8"}}
     end
@@ -493,9 +713,8 @@ defmodule Muro.Emit.RustTest do
   end
 
   defp bytes_literal(bin, prefix) do
-    bytes = bin |> :binary.bin_to_list() |> Enum.map_join(", ", &Integer.to_string/1)
-
-    {:ok, "#{prefix}#{Name.gen("slice_static")}(&[#{bytes}])"}
+    bytes = bin |> :binary.bin_to_list() |> Enum.map(&Integer.to_string/1)
+    {:ok, {:bytes_call, "#{prefix}#{Name.gen("slice_static")}", bytes}}
   end
 
   defp flatten_text({:slit, bin}) when is_binary(bin) do

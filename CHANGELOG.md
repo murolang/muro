@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.27
+
+- **`rustfmt`-clean Rust emission (`--backend rust-test`, `--backend rust`, and `rust-runtime`, #605).** `cargo fmt` with default settings (Rust editions 2021 and 2024) is now a no-op on generated `.rs` files, so running `cargo fmt` no longer causes `muro gen --check` to report hand-edited targets.
+  - **`Muro.Emit.RustTest` (`lib/muro/emit/rust_test.ex`).** Formats `assert_eq!` assertions and nested expressions directly to match default `rustfmt` (`max_width = 100`, `fn_call_width = 60`, `array_width = 60`, `short_array_element_width_threshold = 10`, macro calls without trailing commas, and `overflow_delimited_expr`), hoisting long string literals and long byte slices into `let` bindings so emitted test suites are identical under `rustfmt` editions 2015, 2021, and 2024 with no `#[rustfmt::skip]`.
+  - **`Muro.Emit.Rust` (`lib/muro/emit/rust.ex`).** Formats the inner `#![allow(...)]` attribute and `runtime_source/0` (shared and inline runtime) to match default `rustfmt` across editions 2021 and 2024, and attaches stable outer `#[rustfmt::skip]` to dynamically generated top-level book items (`atom_enum`, data declarations/impls, `run` functions, `pub mod muro__sessions`, and `pub mod muro__choreographies`), keeping `rustc -F unsafe_code -D warnings` clean across editions without edition-2021-vs-2024 formatting conflicts.
+  - **Verification.** Adds `test/muro_emit_rustfmt_test.exs` verifying `rustfmt --edition 2021` / `2024` (and `2015` for `rust-test`) plus `muro gen` → `rustfmt` → `muro gen --check` on the #605 `box.muro` reproduction, torture cases, and example fixtures; updates the four `test/fixtures/native-main/*/*.rs` fixtures and regenerates `test/fixtures/emit-examples.digest`.
+
 ## 0.28.26
 
 Formalizes `Muro.IR.Check` on the 14-constructor `Muro.IR.Term` / `Fun` image under `--safe --without-K`, upgrades `Muro.Tower` ANF lowering to layout- and grade-aware `anfTypedProg` with `Muro.IR.Check` preservation, adds a second verified IR pass (post-ANF within-scope pure-call common subexpression elimination, `cseProg`) composed into a 3-pass vertical lowering tower, and aligns `lib/muro/ir/check.ex` on four edge cases uncovered by the proof.
