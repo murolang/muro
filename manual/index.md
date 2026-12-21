@@ -17,6 +17,8 @@ Every definition is tagged `spec`, `evidence`, or `run`. In the inductive judgme
 
 People who want a program today: [Start](start.md), then [Marks](marks.md), [The wall](wall.md), and [Terms](language.md).
 
+How the three tags line up with a denotation, a representation, and the bridge between them: [Denotational Design](denotational-design.md).
+
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
 An editor reads [Check JSON](check-json.md) (`muro check --json`, schema `muro.check/v1`) or talks LSP over stdio with [Language server](lsp.md) (`muro lsp`).

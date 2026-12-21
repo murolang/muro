@@ -31,6 +31,11 @@ pages:
     title: The wall
     summary: spec, evidence, and run. Promotion is forbidden.
     section: Language
+  - file: denotational-design.md
+    slug: denotational-design
+    title: Denotational Design
+    summary: spec is the denotation, run is the representation, and evidence is the checked bridge between them, erased before code generation.
+    section: Language
   - file: language.md
     slug: language
     title: Terms

@@ -50,6 +50,7 @@ Current release: 0.28.24.
 
 - [Marks](https://muro-lang.dev/docs/marks): Π, λ, modes, data, atoms, and streams, one paragraph each.
 - [The wall](https://muro-lang.dev/docs/wall): spec, evidence, and run. Promotion is forbidden.
+- [Denotational Design](https://muro-lang.dev/docs/denotational-design): spec is the denotation, run is the representation, and evidence is the checked bridge between them, erased before code generation.
 - [Terms](https://muro-lang.dev/docs/language): Type, Π, λ, match, quantities, and the book.
 - [Identity](https://muro-lang.dev/docs/identity): Equations, refl, rewrite, and explicit motives.
 - [Data](https://muro-lang.dev/docs/data): Inductive types, positivity, Maybe, List, Tree.
