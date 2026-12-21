@@ -124,7 +124,37 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. V writes one module: data, runs, a checked Nat, and a session step function. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    summary: Overview of every Muro emit backend and shared cross-backend rules (Nat representation, shared calls, nodes, Family JSON, Mermaid, visibility, and value layout).
+    section: Backends
+  - file: elixir.md
+    slug: elixir
+    title: Elixir
+    summary: Elixir modules, order checks (sessions, choreographies, and keyed families), OTP GenServer processes, Mix integration via muro.exs, repr codecs, and C NIFs via elixir_make.
+    section: Backends
+  - file: rust.md
+    slug: rust
+    title: Rust
+    summary: Closed runs, typed session steps, and typed choreography role machines as one Rust file, integrated via Cargo.toml [package.metadata.muro] and muro gen. Repr codecs are not emitted.
+    section: Backends
+  - file: c.md
+    slug: c
+    title: C
+    summary: Closed runs and pure session step functions as standalone C header and source files (<name>.h and <name>.c), integrated via muro.toml and muro gen. Repr codecs are not emitted.
+    section: Backends
+  - file: cortex-m.md
+    slug: cortex-m
+    title: Cortex-M
+    summary: Zero-heap ARM Cortex-M Thumb assembly (--backend asm) for Nat runs, zero-heap protocol runs, and session steppers, with partial-book filtering, symbol prefixes, and QEMU verification.
+    section: Backends
+  - file: zig.md
+    slug: zig
+    title: Zig
+    summary: Closed run definitions as a standalone Zig file (--backend zig), integrated via muro.toml and muro gen. Repr codecs and sessions are not emitted.
+    section: Backends
+  - file: javascript.md
+    slug: javascript
+    title: JavaScript
+    summary: Closed runs, TypeScript declarations (.d.ts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
     section: Backends
   - file: go.md
     slug: go
