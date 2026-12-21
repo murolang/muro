@@ -35,9 +35,15 @@ defmodule Muro.Emit.FoldFast do
   """
   def plans(book, names) when is_list(book) and is_map(names) do
     if mentions_fold?(book) do
-      case Muro.IR.elaborate(book, refuse_f32: true) do
-        {:ok, image} -> build(book, image, names)
-        _ -> %{}
+      saved = Process.delete({Muro.Emit, :extras})
+
+      try do
+        case Muro.IR.elaborate(book, refuse_f32: true) do
+          {:ok, image} -> build(book, image, names)
+          _ -> %{}
+        end
+      after
+        if saved != nil, do: Process.put({Muro.Emit, :extras}, saved)
       end
     else
       %{}
@@ -63,13 +69,19 @@ defmodule Muro.Emit.FoldFast do
     end
   end
 
+  def render({:ieq, _plan}, [a0, a1], _names) do
+    Muro.Emit.ieq_call(a0, a1)
+  end
+
+  def render({:ieq, _plan}, _args, _names), do: nil
+
   def render({:hot, plan}, args, names) do
     with arg when arg != nil <- arg_src(plan.params, plan.param, args),
          {:ok, env} <- body_env(plan, args, names),
          {:ok, z} <- ex(plan.z, param_env(plan.params, args), names),
          {:ok, body} <- ex(plan.body, env, names),
          {:ok, stop} <- stop_ex(plan.stop, plan.acc, names) do
-      hot_src(arg, plan.ks, z, body, stop, uses?(plan.body, plan.rest))
+      hot_src(arg, plan.ks, z, args, body, stop, uses?(plan.body, plan.rest))
     else
       _ -> nil
     end
@@ -163,7 +175,81 @@ defmodule Muro.Emit.FoldFast do
       class_try(funs, names, params, placeholders, loop)
   end
 
+  defp of_fun(by, funs, _names, %{params: [{p0, :slice, _}, {p1, :slice, _}], body: body} = fun) do
+    ieq_try(by, funs, fun, p0, p1, body)
+  end
+
   defp of_fun(_, _, _, _), do: nil
+
+  defp ieq_try(by, funs, fun, p0, p1, body) do
+    with {:match, {:call, _eq, [{:blen, {:var, a}}, {:blen, {:var, b}}]},
+          [{:arm, "true", [], true_arm}, {:arm, "false", [], {:con, "Bool", "false", []}}]} <-
+           body,
+         true <- (a == p0 and b == p1) or (a == p1 and b == p0),
+         true <- ieq_true_arm?(by, true_arm, p0, p1),
+         true <- ieq_ok?(funs, fun.name, p0, p1) do
+      {:ieq, %{params: [p0, p1]}}
+    else
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp ieq_true_arm?(by, {:call, _nil_fn, [{:call, fold_fn, [{:var, x}, {:var, y}]}]}, p0, p1)
+       when (x == p0 and y == p1) or (x == p1 and y == p0) do
+    case Map.get(by, fold_fn) do
+      %{
+        body: {:loop, _caps, {_on, :u8, _}, {_rn, :slice, _}, {_an, :u64, _}, _z, {:var, _}, _, _}
+      } ->
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_true_arm?(
+         _by,
+         {:call, _nil_fn,
+          [{:loop, _, {_, :u8, _}, {_, :slice, _}, {_, :u64, _}, _, {:var, _}, _, _}]},
+         _p0,
+         _p1
+       ),
+       do: true
+
+  defp ieq_true_arm?(_, _, _, _), do: false
+
+  defp ieq_ok?(funs, name, p0, p1) do
+    call = {:call, name, [{:var, p0}, {:var, p1}]}
+
+    check = fn a, b, want ->
+      case Muro.IR.Eval.eval(funs, call, %{p0 => {:bytes, a}, p1 => {:bytes, b}}, fuel: 4_000) do
+        {:ok, {:con, "Bool", ctor, []}} -> ctor == "true" == want
+        _ -> false
+      end
+    end
+
+    check.("", "", true) and
+      check.("", "a", false) and
+      check.("a", "", false) and
+      check.("ab", "a", false) and
+      check.("Host", "host", true) and
+      check.("HOST", "host", true) and
+      check.("Host", "hosT", true) and
+      check.("Host", "hosX", false) and
+      check.("user-agent", "USER-AGENT", true) and
+      check.("user-agent", "connection", false) and
+      check.("a-b", "a_b", false) and
+      Enum.all?(0..255, fn c ->
+        b = <<c>>
+        is_letter = (c >= ?A and c <= ?Z) or (c >= ?a and c <= ?z)
+        ok_self = check.(b, b, true)
+        ok_flip1 = check.(b, <<Bitwise.bxor(c, 1)>>, false)
+        ok_flip32 = check.(b, <<Bitwise.bxor(c, 32)>>, is_letter)
+        ok_self and ok_flip1 and ok_flip32
+      end)
+  end
 
   defp needle_try(by, funs, names, params, placeholders, loop) do
     {:loop, caps, {on, _, _}, {rn, _, _}, {an, :u64, _}, z, s, _stop, body} = loop
@@ -445,14 +531,14 @@ defmodule Muro.Emit.FoldFast do
   defp stop_ex(_, _, _), do: :no
 
   defp needle_src(arg, %{bytes: bytes, delta: delta, accept: accept}) do
-    lit = Enum.join(bytes, ", ")
     len = length(bytes)
     tail = len - 1
+    pat = Muro.Emit.needle_pattern(bytes)
 
     """
     (fn muro__s ->
       muro__n = byte_size(muro__s)
-      case :binary.match(muro__s, <<#{lit}>>) do
+      case :binary.match(muro__s, #{pat}) do
         {muro__pos, #{len}} ->
           Bitwise.band(Bitwise.bor(#{accept}, Bitwise.bsl(muro__pos + #{len}, 3)), 0xFFFFFFFFFFFFFFFF)
         :nomatch ->
@@ -518,9 +604,19 @@ defmodule Muro.Emit.FoldFast do
 
   # The pattern is compiled once per module (`Muro.Emit.hot_pattern/1`),
   # not on every call.
-  defp hot_src(arg, ks, z, body, stop, bind_rest) do
+  defp hot_src(arg, ks, z, args, body, stop, bind_rest) do
     pat = Muro.Emit.hot_pattern(ks)
 
+    case Muro.Emit.lift_hot_loop(arg, pat, z, args, stop, body, bind_rest) do
+      lifted when is_binary(lifted) ->
+        lifted
+
+      nil ->
+        hot_src_inline(arg, pat, z, body, stop, bind_rest)
+    end
+  end
+
+  defp hot_src_inline(arg, pat, z, body, stop, bind_rest) do
     cond =
       if stop do
         "muro__off >= muro__n or (#{stop}) == 1"
@@ -556,16 +652,46 @@ defmodule Muro.Emit.FoldFast do
     "byte_size(#{arg})"
   end
 
-  defp class_src(arg, %{stop: stop, id: id}) do
-    """
-    (fn muro__bin ->
-      case :binary.match(muro__bin, muro_cls_pat_#{id}()) do
-        :nomatch -> byte_size(muro__bin)
-        {muro__pos, _} -> Bitwise.bor(muro__pos, #{stop})
-      end
-    end).(#{arg})
-    """
-    |> String.trim()
+  defp class_src(arg, %{stop: stop, id: id, complement: ks}) do
+    rc = class_ranges_count(ks)
+
+    if rc > 0 and rc <= 12 do
+      """
+      (fn muro__bin ->
+        if byte_size(muro__bin) <= 64 do
+          muro_cls_scan_#{id}(muro__bin, 0)
+        else
+          case :binary.match(muro__bin, muro_cls_pat_#{id}()) do
+            :nomatch -> byte_size(muro__bin)
+            {muro__pos, _} -> Bitwise.bor(muro__pos, #{stop})
+          end
+        end
+      end).(#{arg})
+      """
+      |> String.trim()
+    else
+      """
+      (fn muro__bin ->
+        case :binary.match(muro__bin, muro_cls_pat_#{id}()) do
+          :nomatch -> byte_size(muro__bin)
+          {muro__pos, _} -> Bitwise.bor(muro__pos, #{stop})
+        end
+      end).(#{arg})
+      """
+      |> String.trim()
+    end
+  end
+
+  defp class_ranges_count(ks) do
+    bad = MapSet.new(ks)
+    good = for b <- 0..255, not MapSet.member?(bad, b), do: b
+
+    good
+    |> Enum.reduce([], fn
+      b, [{lo, hi} | rest] when b == hi + 1 -> [{lo, b} | rest]
+      b, acc -> [{b, b} | acc]
+    end)
+    |> length()
   end
 
   defp class_ok?(funs, {:loop, _, _, _, _, _, {:var, param}, _, _} = loop, stop, complement) do
