@@ -74,6 +74,13 @@ defmodule Muro.CLI.Text do
 
   def option(opt) do
     flag = "--" <> (opt.name |> to_string() |> String.replace("_", "-"))
+
+    flag =
+      case Map.get(opt, :short) do
+        s when is_binary(s) and s != "" -> "-#{s}, " <> flag
+        _ -> flag
+      end
+
     value = Map.get(opt, :value)
     head = "    " <> flag <> if(is_binary(value) and value != "", do: " " <> value, else: "")
     default = "        Default: " <> ensure_period(to_string(opt.default))
