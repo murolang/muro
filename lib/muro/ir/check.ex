@@ -133,7 +133,7 @@ defmodule Muro.IR.Check do
       {:ok, gs} ->
         names
         |> Enum.zip(lays)
-        |> Enum.zip(gs)
+        |> Enum.zip(pad_grades(gs, names))
         |> Enum.reduce(env, fn {{n, lay}, g}, env ->
           Map.put(env, n, %{grade: g, lay: lay})
         end)
@@ -494,6 +494,9 @@ defmodule Muro.IR.Check do
         g not in @live_grades ->
           ["#{fun.name}: λ #{name} has invalid grade #{inspect(g)}"]
 
+        erased_in_lay?(lay) ->
+          ["#{fun.name}: λ #{name} has erased layout"]
+
         true ->
           []
       end
@@ -525,7 +528,16 @@ defmodule Muro.IR.Check do
 
   defp check_tm({:match, s, lay, arms}, env, fun, ctx) when is_list(arms) and not is_list(lay) do
     errors =
-      if ctx.closures, do: [], else: ["#{fun.name}: typed match outside the closures image"]
+      cond do
+        not ctx.closures ->
+          ["#{fun.name}: typed match outside the closures image"]
+
+        erased_in_lay?(lay) ->
+          ["#{fun.name}: typed match has erased layout"]
+
+        true ->
+          []
+      end
 
     {ps, es} = check_match(s, arms, env, fun, ctx, lay)
     {ps, errors ++ es}
@@ -550,6 +562,16 @@ defmodule Muro.IR.Check do
   defp check_tm({:con, d, c, args}, env, fun, ctx) when is_list(args) do
     {ps, es} = check_seq(args, env, fun, ctx)
     {ps, es ++ ctor_errors(fun, d, c, args, env, ctx)}
+  end
+
+  defp check_tm({:wrd, lay, _op, args}, env, fun, ctx) when is_list(args) do
+    lay_err =
+      if erased_in_lay?(lay),
+        do: ["#{fun.name}: word operation has erased layout"],
+        else: []
+
+    {ps, es} = check_seq(args, env, fun, ctx)
+    {ps, lay_err ++ es}
   end
 
   defp check_tm({:stream, seed, caps, step}, env, fun, ctx) do
@@ -689,7 +711,7 @@ defmodule Muro.IR.Check do
         {rem_paths, gerr} =
           case grades do
             {:ok, gs} ->
-              pad_gs = gs ++ List.duplicate(:unknown, max(length(names) - length(gs), 0))
+              pad_gs = pad_grades(gs, names)
 
               List.foldr(Enum.zip(names, pad_gs), {paths, []}, fn {n, g}, {ps, errs} ->
                 e =
@@ -741,6 +763,10 @@ defmodule Muro.IR.Check do
   defp pad_lays(lays, names) do
     n = length(names)
     lays ++ List.duplicate(:unknown, max(n - length(lays), 0))
+  end
+
+  defp pad_grades(gs, names) do
+    gs ++ List.duplicate(:unknown, max(length(names) - length(gs), 0))
   end
 
   # `Env.predQty`: reusable under a reusable scrutinee variable,

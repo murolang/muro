@@ -30,7 +30,7 @@
 --     field layouts and grades, and `Match` exhaustiveness.
 ------------------------------------------------------------------------
 
-{-# OPTIONS --safe #-}
+{-# OPTIONS --safe --without-K #-}
 
 module Muro.IR.Check where
 
@@ -46,7 +46,7 @@ open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong;
 open import Relation.Nullary.Decidable.Core using (Dec; yes; no)
 
 open import Muro.Syntax using
-  ( WOp; wcadd; wcsub; wcmul; wdiv; wrem; wsome; weq; wlt; wle
+  ( ku64; WOp; wlit; wadd; wcadd; wcsub; wcmul; wdiv; wrem; wsome; weq; wlt; wle
   ; wtrue; wfalse; wton; wnone
   )
 open import Muro.IR using
@@ -965,10 +965,10 @@ agree-abort-dead-arm = refl
 -- agree-ir-check:abort-after-dup
 agree-abort-after-dup :
   checkProg (just pickBook)
-    (fn "go" true (("n" , natL , linearG) ∷ []) (pairL natL natL)
+    (fn "go" true (("n" , natL , linearG) ∷ []) natL
        (Match (Con "Pick" "yes" [])
-         ( arm "yes" [] (Pair (Var "n") (Var "n"))
-         ∷ arm "no"  [] Abort
+         ( arm "yes" [] (Var "n")
+         ∷ arm "no"  [] (Let "p" (pairL natL natL) affineG (Pair (Var "n") (Var "n")) Abort)
          ∷ [] )) ∷ [])
   ≡ false
 agree-abort-after-dup = refl
@@ -1035,13 +1035,14 @@ agree-reuse-nondata-bad :
   ≡ false
 agree-reuse-nondata-bad = refl
 
--- agree-ir-check:wrd-none-opt
+-- agree-ir-check:wrd-none-opt-ok
 agree-wrd-none-opt-ok :
   checkProg nothing
     (fn "n64" true [] (optL u64L) (Wrd u8L wnone []) ∷ [])
   ≡ true
 agree-wrd-none-opt-ok = refl
 
+-- agree-ir-check:wrd-none-nat-bad
 agree-wrd-none-nat-bad :
   checkProg nothing
     (fn "bad" true [] natL (Wrd u8L wnone []) ∷ [])
@@ -1075,3 +1076,32 @@ agree-erased-ret-bad :
     (fn "bad" true [] erasedL Abort ∷ [])
   ≡ false
 agree-erased-ret-bad = refl
+
+-- agree-ir-check:wrd-erased-bool-bad
+agree-wrd-erased-bool-bad :
+  checkProg nothing
+    (fn "f1" true [] wboolL (Wrd erasedL wtrue []) ∷ [])
+  ≡ false
+agree-wrd-erased-bool-bad = refl
+
+-- agree-ir-check:wrd-erased-opt-bad
+agree-wrd-erased-opt-bad :
+  checkProg nothing
+    (fn "f2" true [] (optL opaqueL) (Wrd (optL erasedL) wnone []) ∷ [])
+  ≡ false
+agree-wrd-erased-opt-bad = refl
+
+-- agree-ir-check:wrd-erased-pair-bad
+agree-wrd-erased-pair-bad :
+  checkProg nothing
+    (fn "f3" true [] opaqueL (Wrd (pairL erasedL natL) wadd []) ∷ [])
+  ≡ false
+agree-wrd-erased-pair-bad = refl
+
+-- agree-ir-check:wrd-erased-su-bad
+agree-wrd-erased-su-bad :
+  checkProg nothing
+    (fn "f4" true [] natL
+       (Su (Wrd erasedL wadd (Wrd u64L (wlit ku64 1) [] ∷ []))) ∷ [])
+  ≡ false
+agree-wrd-erased-su-bad = refl

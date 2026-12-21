@@ -24,14 +24,25 @@ defmodule Muro.IRTowerAgreeTest do
     "pred-affine",
     "reuse-data-ok",
     "reuse-nondata-bad",
-    "wrd-none-opt",
+    "wrd-none-opt-ok",
+    "wrd-none-nat-bad",
     "dup-linear-arm-binders",
     "stream-order-abort",
-    "erased-ret-bad"
+    "erased-ret-bad",
+    "wrd-erased-bool-bad",
+    "wrd-erased-opt-bad",
+    "wrd-erased-pair-bad",
+    "wrd-erased-su-bad"
   ]
 
   test "Agda Muro.IR.Check markers match Elixir Muro.IR.Check verdicts" do
     agda = File.read!(@ir_check_agda)
+
+    found_tags =
+      Regex.scan(~r/-- agree-ir-check:([a-z0-9-]+)/, agda)
+      |> Enum.map(fn [_, tag] -> tag end)
+
+    assert found_tags == @agree_tags
 
     for tag <- @agree_tags do
       assert agda =~ "-- agree-ir-check:#{tag}",
@@ -92,22 +103,26 @@ defmodule Muro.IRTowerAgreeTest do
                book: book
              )
 
-    assert {:error, _} =
+    assert {:error, dup_dead_errors} =
              Check.check(
                [
                  fun(
                    "go",
                    [{"n", :nat, :linear}],
-                   {:pair, :nat, :nat},
+                   :nat,
                    {:match, {:con, "Pick", "yes", []},
                     [
-                      {:arm, "yes", [], {:pair, {:var, "n"}, {:var, "n"}}},
-                      {:arm, "no", [], :abort}
+                      {:arm, "yes", [], {:var, "n"}},
+                      {:arm, "no", [],
+                       {:let, "p", {:pair, :nat, :nat}, :affine,
+                        {:pair, {:var, "n"}, {:var, "n"}}, :abort}}
                     ]}
                  )
                ],
                book: book
              )
+
+    assert Enum.any?(dup_dead_errors, &(&1 =~ "linear binder n used 2"))
 
     # erased-let-ok / erased-let-used / erased-let-nonze
     assert :ok =
@@ -179,7 +194,7 @@ defmodule Muro.IRTowerAgreeTest do
                )
              ])
 
-    # wrd-none-opt (ok and nat-bad)
+    # wrd-none-opt-ok / wrd-none-nat-bad
     assert :ok = Check.check([fun("n64", [], {:opt, :u64}, {:wrd, :u8, :none, []})])
     assert {:error, _} = Check.check([fun("bad", [], :nat, {:wrd, :u8, :none, []})])
 
@@ -223,6 +238,24 @@ defmodule Muro.IRTowerAgreeTest do
     # erased-ret-bad
     assert {:error, errors} = Check.check([fun("bad", [], :erased, :abort)])
     assert Enum.any?(errors, &(&1 =~ "bad: return has erased layout"))
+
+    # wrd-erased-bool-bad / wrd-erased-opt-bad / wrd-erased-pair-bad / wrd-erased-su-bad
+    f1 = fun("f1", [], :wbool, {:wrd, :erased, true, []})
+    assert {:error, e1} = Check.check([f1])
+    assert Enum.any?(e1, &(&1 =~ "f1: word operation has erased layout"))
+
+    f2 = fun("f2", [], {:opt, :opaque}, {:wrd, {:opt, :erased}, :none, []})
+    assert {:error, e2} = Check.check([f2])
+    assert Enum.any?(e2, &(&1 =~ "f2: word operation has erased layout"))
+
+    f3 = fun("f3", [], :opaque, {:wrd, {:pair, :erased, :nat}, :add, []})
+    assert {:error, e3} = Check.check([f3])
+    assert Enum.any?(e3, &(&1 =~ "f3: word operation has erased layout"))
+
+    f4 = fun("f4", [], :nat, {:su, {:wrd, :erased, :add, [{:wrd, :u64, {:lit, :u64, 1}, []}]}})
+    assert {:error, e4} = Check.check([f4])
+    assert Enum.any?(e4, &(&1 =~ "f4: word operation has erased layout"))
+    assert {:error, _} = Check.check(Anf.funs([f4]))
   end
 
   test "structural layout_agree accepts nested :opaque/:unknown wildcards including empty-match ANF" do
@@ -319,7 +352,7 @@ defmodule Muro.IRTowerAgreeTest do
     assert Enum.any?(errors, &(&1 =~ "linear binder x used 0"))
   end
 
-  test "nested :erased inside compound layouts is rejected on parameters, returns, lets, and loops" do
+  test "nested :erased inside compound layouts is rejected on parameters, returns, lets, wrds, lams, typed matches, and loops" do
     assert {:error, e_param} =
              Check.check([fun("f", [{"p", {:pair, :erased, :nat}, :affine}], :nat, :ze)])
 
@@ -341,6 +374,60 @@ defmodule Muro.IRTowerAgreeTest do
              ])
 
     assert Enum.any?(e_let, &(&1 =~ "h: let x has erased layout"))
+
+    assert {:error, e_wrd} =
+             Check.check([
+               fun("w", [], :opaque, {:wrd, {:pair, :erased, :nat}, :add, []})
+             ])
+
+    assert Enum.any?(e_wrd, &(&1 =~ "w: word operation has erased layout"))
+
+    assert {:error, e_lam1} =
+             Check.check(
+               [fun("l1", [], {:fn, :opaque, :nat}, {:lam, "x", :erased, :affine, :ze})],
+               closures: true
+             )
+
+    assert Enum.any?(e_lam1, &(&1 =~ "l1: λ x has erased layout"))
+
+    assert {:error, e_lam2} =
+             Check.check(
+               [
+                 fun(
+                   "l2",
+                   [],
+                   {:fn, :opaque, :opaque},
+                   {:lam, "x", {:pair, :erased, :nat}, :affine, {:var, "x"}}
+                 )
+               ],
+               closures: true
+             )
+
+    assert Enum.any?(e_lam2, &(&1 =~ "l2: λ x has erased layout"))
+
+    assert {:error, e_match1} =
+             Check.check(
+               [fun("m1", [], :nat, {:match, :abort, :erased, []})],
+               closures: true
+             )
+
+    assert Enum.any?(e_match1, &(&1 =~ "m1: typed match has erased layout"))
+
+    assert {:error, e_match2} =
+             Check.check(
+               [
+                 fun(
+                   "m2",
+                   [],
+                   :nat,
+                   {:match, {:wrd, :u8, :none, []}, {:opt, :erased},
+                    [{:arm, "wsome", ["x"], :ze}, {:arm, "wnone", [], :ze}]}
+                 )
+               ],
+               closures: true
+             )
+
+    assert Enum.any?(e_match2, &(&1 =~ "m2: typed match has erased layout"))
 
     assert {:error, e_loop} =
              Check.check([

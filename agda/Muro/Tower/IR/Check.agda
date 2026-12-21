@@ -31,10 +31,11 @@
 --          first-order `+` binder from `CopyOk`), `anfReuseSafeProg`
 --          holds automatically (`allReuseData⇒anfReuseSafe`).
 --        * Two closed counterexamples (`ex-anfTyped-floated-let-in-nondata-reuse`
---          and `ex-anfTyped-floated-scrut-in-nondata-reuse`) show both
---          clauses of `noFloatedRestricted` are necessary when a
---          non-`Data` `reuseG` binding wraps a local restricted binder
---          or non-atomic `Match` scrutinee.
+--          and `ex-anfTyped-floated-scrut-in-nondata-reuse`) show that
+--          `noFloatedRestricted` (which rejects local `linearG`/`affineG`
+--          `Let`, `Letp`, and non-atomic `Match` scrutinees) is necessary
+--          when a non-`Data` `reuseG` binding wraps a local restricted
+--          `Let` or a non-atomic `Match` scrutinee.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -7586,8 +7587,10 @@ checkProg-anfTyped-dataReuse book prog okP okD =
   checkProg-anfTyped book prog okP (allReuseData⇒anfReuseSafe book prog okD)
 
 ------------------------------------------------------------------------
--- Closed sharpness counterexamples showing both clauses of
--- `noFloatedRestricted` are necessary on non-`Data` `reuseG` sites.
+-- Closed sharpness counterexamples showing that `noFloatedRestricted`
+-- (which rejects local `linearG`/`affineG` `Let`, `Letp`, and
+-- non-atomic `Match` scrutinees) is necessary on non-`Data` `reuseG`
+-- sites for local restricted `Let` and non-atomic `Match`.
 ------------------------------------------------------------------------
 
 -- 1. Floating a local restricted (`affineG`) `Let` binder out of the
