@@ -73,7 +73,13 @@ Current release: 0.28.24.
 
 ## Backends
 
-- [Emit](https://muro-lang.dev/docs/emit): What becomes Elixir, C, Rust, Rattle, Zig, JavaScript, assembly, OTP, Go, Lean, Haskell, V, Bend, WGSL, and the test backends. A book type that reuses an alias the declaration file exports is spelled with `_k`. Spec and evidence are omitted from a run.
+- [Emit](https://muro-lang.dev/docs/emit): Backend overview and shared cross-backend rules (Nat representation, shared calls, nodes, Family JSON, Mermaid, visibility, and value layout). Spec and evidence are omitted from every run backend.
+- [Elixir](https://muro-lang.dev/docs/elixir): Default Elixir emit with runs, repr codecs, and order checks (sessions, choreographies, keyed families), plus `--backend otp` GenServers, `muro.exs`, and C NIFs via `elixir_make`.
+- [Rust](https://muro-lang.dev/docs/rust): Closed runs, typed session steps (`muro__sessions`), and typed choreography role machines (`muro__choreographies`), integrated via `Cargo.toml` `[package.metadata.muro]` and `muro gen`. Repr codecs are not emitted.
+- [C](https://muro-lang.dev/docs/c): Closed runs and pure session step functions as standalone `<name>.h` and `<name>.c` files with optional `--prefix`, integrated via `muro.toml` and `muro gen`. Repr codecs are not emitted.
+- [Cortex-M](https://muro-lang.dev/docs/cortex-m): Zero-heap ARM Cortex-M Thumb assembly (`--backend asm`) for Nat runs, zero-heap protocol runs, and session steppers, with `--asm-skip-unsupported`, `--asm-prefix`, and QEMU verification.
+- [Zig](https://muro-lang.dev/docs/zig): Closed run definitions as `<name>.zig`, integrated via `muro.toml` and `muro gen`. Repr codecs and sessions are not emitted.
+- [JavaScript](https://muro-lang.dev/docs/javascript): Closed runs, TypeScript `.d.ts` and `.d.mts` declarations, repr codecs, session steppers, and `create(host)` for cross-node calls as an ES module (`--backend js`) for Node and browsers.
 - [GPU](https://muro-lang.dev/docs/gpu): `std:gpu.muro` and `--backend wgsl`. The U32 and U8 fragment, and F32 element kernels, are WGSL compute kernels and a wgpu crate. A run outside the fragment is a comment. `wlaw` supplies the U32 monoids. There is no float monoid.
 - [Go](https://muro-lang.dev/docs/go): Sessions, choreography monitors, keyed-family dispatchers (including `for every key` and unheld once steps), run functions, streams, a jump into another session, a case on a run, and a book of data alone, as one Go file.
 - [Lean](https://muro-lang.dev/docs/lean): Data types, run functions, session machines, choreography monitors, and keyed families as one Lean 4 file with no dependency beyond Lean 4 core. A step returns Except. A closed evidence equation is rfl, which the Lean kernel checks. That check is the host kernel, not a proof that Muro emit is correct. A small finite machine has a decide theorem of the same kind.
