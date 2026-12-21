@@ -2,7 +2,7 @@
 title: JavaScript
 slug: javascript
 order: 19
-summary: Closed runs, TypeScript declarations (.d.ts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
+summary: Closed runs, TypeScript declarations (.d.ts and .d.mts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
 ---
 
 # JavaScript
@@ -11,7 +11,7 @@ In brief: `muro emit path.muro --backend js` (or `mix muro.emit path.muro --back
 
 ## Quick start
 
-Emit a JavaScript ES module and TypeScript declaration file:
+Emit a JavaScript ES module and TypeScript declaration files:
 
 ```
 muro emit examples/half_ok.muro --backend js
