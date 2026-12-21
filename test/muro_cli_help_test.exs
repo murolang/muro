@@ -63,6 +63,7 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
     "https://muro-lang.dev/docs/beam",
+    "https://muro-lang.dev/docs/lower-rust",
     "https://muro-lang.dev/docs/check-json",
     "https://muro-lang.dev/docs/lsp",
     "https://muro-lang.dev/docs/explorer",
@@ -352,6 +353,11 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
 
+    lower = Muro.CLI.Lower.help()
+    assert lower =~ "https://muro-lang.dev/docs/lower-rust"
+    assert lower =~ "--from"
+    assert lower =~ "-o, --out"
+    assert lower =~ "--laws"
     run_help = Muro.CLI.Run.help()
     run_plain = String.replace(run_help, ~r/\s+/, " ")
     assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
@@ -640,6 +646,12 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, ["lower" | rest]) do
+    for path <- rest, String.ends_with?(path, ".rs") do
+      dest = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, "pub fn id(x: u64) -> u64 { x }\n")
+    end
+
     for path <- rest, String.ends_with?(path, ".beam") do
       stem = Path.basename(path, ".beam")
       erl = Path.join(dir, "#{stem}.erl")
