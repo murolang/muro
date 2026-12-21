@@ -521,6 +521,128 @@ defmodule Muro.IRTowerAgreeTest do
     assert Eval.call(cse, "twice", [{:nat, 3}]) == Eval.call(prog, "twice", [{:nat, 3}])
   end
 
+  # Recursive, so Share keeps `step` as a call instead of inlining it.
+  defp rec_step do
+    fun(
+      "step",
+      [{"n", :nat, :reuse}],
+      :nat,
+      {:match, {:var, "n"},
+       [
+         {:arm, "zero", [], {:su, :ze}},
+         {:arm, "suc", ["p"], {:su, {:call, "step", [{:var, "p"}]}}}
+       ]}
+    )
+  end
+
+  test "CSE: a shadowed binder or argument kills an available CSE entry" do
+    # `s` is rebound to 1 between the two `step` calls, so the second
+    # call is `step 1`, not `step s`, and stays a call.
+    prog = [
+      rec_step(),
+      fun(
+        "twice",
+        [{"s", :nat, :reuse}],
+        {:pair, :nat, :nat},
+        {:let, "a", :nat, :reuse, {:call, "step", [{:var, "s"}]},
+         {:let, "s", :nat, :reuse, {:su, :ze},
+          {:pair, {:var, "a"}, {:call, "step", [{:var, "s"}]}}}}
+      )
+    ]
+
+    assert :ok = Check.check(prog)
+    anf = Anf.funs(prog)
+    assert Anf.anf?(anf)
+    assert call_count(body(anf, "twice")) == 2
+
+    cse = Share.funs(anf)
+    assert Anf.anf?(cse)
+    assert :ok = Check.check(cse)
+    assert call_count(body(cse, "twice")) == 2
+    assert Eval.call(cse, "twice", [{:nat, 3}]) == {:ok, {:pair, {:nat, 4}, {:nat, 2}}}
+    assert Eval.call(cse, "twice", [{:nat, 3}]) == Eval.call(prog, "twice", [{:nat, 3}])
+  end
+
+  test "CSE: a linear or affine argument and the Elixir Share pass" do
+    # Each arm calls `step s` once, so a linear or affine `s` checks.
+    # The Agda model `cseProg` does not record a call whose arguments have
+    # restricted free variables, so it leaves both calls. Elixir
+    # `Muro.IR.Share` is the broader differential-tested pass: it hoists
+    # `step s` above the match. That stays checked and evaluates the same.
+    for grade <- [:linear, :affine] do
+      prog = [
+        rec_step(),
+        fun(
+          "twice",
+          [{"p", :nat, :reuse}, {"s", :nat, grade}],
+          :nat,
+          {:match, {:var, "p"},
+           [
+             {:arm, "zero", [], {:call, "step", [{:var, "s"}]}},
+             {:arm, "suc", ["k"], {:su, {:call, "step", [{:var, "s"}]}}}
+           ]}
+        )
+      ]
+
+      assert :ok = Check.check(prog)
+      anf = Anf.funs(prog)
+      assert Anf.anf?(anf)
+      assert call_count(body(anf, "twice")) == 2
+
+      cse = Share.funs(anf)
+      assert Anf.anf?(cse)
+      assert :ok = Check.check(cse)
+
+      assert {:let, _, :nat, :reuse, {:call, "step", [var: "s"]}, {:match, {:var, "p"}, _}} =
+               body(cse, "twice")
+
+      assert call_count(body(cse, "twice")) == 1
+
+      for {p, s} <- [{0, 3}, {1, 3}, {2, 0}] do
+        args = [{:nat, p}, {:nat, s}]
+        assert Eval.call(cse, "twice", args) == Eval.call(prog, "twice", args)
+      end
+    end
+  end
+
+  test "CSE: a match-root Call scrutinee and the Elixir Share pass" do
+    # Outside ANF the scrutinee is itself a call. The Agda model
+    # `cseScrut` rewrites inside a root `Call` scrutinee but never turns it
+    # into `Var x0`, keeping `predGrade` invariant. Elixir
+    # `Muro.IR.Share` does share it with the earlier `step s` binding and
+    # matches on the shared variable. The result stays checked and
+    # evaluates the same.
+    prog = [
+      rec_step(),
+      fun(
+        "twice",
+        [{"s", :nat, :reuse}],
+        :nat,
+        {:let, "a", :nat, :reuse, {:call, "step", [{:var, "s"}]},
+         {:match, {:call, "step", [{:var, "s"}]},
+          [{:arm, "zero", [], {:var, "a"}}, {:arm, "suc", ["k"], {:su, {:var, "k"}}}]}}
+      )
+    ]
+
+    assert :ok = Check.check(prog)
+    refute Anf.anf?(prog)
+
+    cse = Share.funs(prog)
+
+    assert {:let, shared, :nat, :reuse, {:call, "step", [var: "s"]},
+            {:let, "a", :nat, :reuse, {:var, shared}, {:match, {:var, shared}, _}}} =
+             body(cse, "twice")
+
+    assert :ok = Check.check(cse)
+
+    for s <- [0, 1, 3] do
+      assert Eval.call(cse, "twice", [{:nat, s}]) == Eval.call(prog, "twice", [{:nat, s}])
+    end
+
+    assert Eval.call(cse, "twice", [{:nat, 3}]) == {:ok, {:nat, 4}}
+    assert Eval.call(cse, "twice", [{:nat, 0}]) == {:ok, {:nat, 1}}
+  end
+
   defp fun(name, params, ret, body, export \\ true) do
     %{name: name, export: export, params: params, ret: ret, body: body}
   end
