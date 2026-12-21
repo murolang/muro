@@ -196,29 +196,519 @@ defmodule Muro.Emit.FoldFast do
     _ -> nil
   end
 
-  defp ieq_true_arm?(by, {:call, _nil_fn, [{:call, fold_fn, [{:var, x}, {:var, y}]}]}, p0, p1)
+  defp ieq_true_arm?(by, {:call, nil_fn, [folded]}, p0, p1) do
+    with true <- ieq_zero_pred?(by, nil_fn),
+         {:ok, loop, env} <- ieq_loop(by, folded, p0, p1),
+         {:loop, caps, {on, :u8, _}, {rn, :slice, _}, {an, :u64, _}, z, s, stop, step} <- loop,
+         true <- ieq_zero_word?(z),
+         {:ok, scanned} <- ieq_resolve(s, env),
+         true <- scanned in [p0, p1],
+         other = if(scanned == p0, do: p1, else: p0),
+         {:ok, ^other} <- ieq_other_capture(caps, env, scanned),
+         true <- ieq_stop_ok?(by, stop, an),
+         {:ok, body, senv, roles} <- ieq_step(by, step, caps, env, on, rn, an) do
+      ctx = %{
+        by: by,
+        env: senv,
+        scanned: scanned,
+        other: other,
+        byte: roles.byte,
+        rest: roles.rest,
+        acc: roles.acc
+      }
+
+      ieq_step_ok?(body, ctx)
+    else
+      _ -> false
+    end
+  end
+
+  defp ieq_true_arm?(_, _, _, _), do: false
+
+  # The folded term is the loop itself, or a call of a run whose body is
+  # that loop applied to the two slices.
+  defp ieq_loop(_by, {:loop, _, _, _, _, _, _, _, _} = loop, _p0, _p1), do: {:ok, loop, %{}}
+
+  defp ieq_loop(by, {:call, f, [{:var, x}, {:var, y}]}, p0, p1)
        when (x == p0 and y == p1) or (x == p1 and y == p0) do
-    case Map.get(by, fold_fn) do
-      %{
-        body: {:loop, _caps, {_on, :u8, _}, {_rn, :slice, _}, {_an, :u64, _}, _z, {:var, _}, _, _}
-      } ->
-        true
+    case Map.get(by, f) do
+      %{params: [{q0, :slice, _} | _] = ps, body: {:loop, _, _, _, _, _, _, _, _} = loop} ->
+        args = [x, y]
+
+        env =
+          ps
+          |> Enum.filter(fn {_, lay, _} -> lay == :slice end)
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.zip(args)
+          |> Map.new()
+
+        if q0 != nil, do: {:ok, loop, env}, else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp ieq_loop(_, _, _, _), do: :no
+
+  # A slice name inside the loop, resolved to the outer parameter.
+  defp ieq_resolve({:var, n}, env), do: {:ok, Map.get(env, n, n)}
+  defp ieq_resolve(_, _), do: :no
+
+  defp ieq_other_capture(caps, env, scanned) do
+    caps
+    |> Enum.filter(fn {_, lay, _, _} -> lay == :slice end)
+    |> Enum.map(fn {n, _, _, t} ->
+      case ieq_resolve(t, env) do
+        {:ok, v} -> {n, v}
+        :no -> {n, nil}
+      end
+    end)
+    |> Enum.reject(fn {_, v} -> v == scanned end)
+    |> case do
+      [{_, other}] -> {:ok, other}
+      _ -> :no
+    end
+  end
+
+  defp ieq_zero_word?({:wrd, :u64, {:lit, :u64, 0}, []}), do: true
+  defp ieq_zero_word?(_), do: false
+
+  defp ieq_lit?({:wrd, _, {:lit, _, n}, []}, n), do: true
+  defp ieq_lit?(_, _), do: false
+
+  defp ieq_def(by, name), do: Map.get(by, name)
+
+  defp ieq_params(%{params: ps}), do: Enum.map(ps, &elem(&1, 0))
+
+  # `f` returns a Bool that is true exactly when its argument is zero.
+  defp ieq_zero_pred?(by, f) do
+    with %{body: body} = d <- ieq_def(by, f),
+         [n] <- ieq_params(d) do
+      ieq_is_zero_test?(by, body, {:var, n}, 0)
+    else
+      _ -> false
+    end
+  end
+
+  # `t` is a Bool term, true exactly when `w` is zero.
+  defp ieq_is_zero_test?(by, {:call, f, args}, w, depth) when depth < 4 do
+    case {ieq_def(by, f), args} do
+      {%{body: body} = d, _} ->
+        ps = ieq_params(d)
+
+        if length(ps) == length(args) do
+          ieq_is_zero_test?(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), w, depth + 1)
+        else
+          false
+        end
 
       _ ->
         false
     end
   end
 
-  defp ieq_true_arm?(
+  defp ieq_is_zero_test?(
          _by,
-         {:call, _nil_fn,
-          [{:loop, _, {_, :u8, _}, {_, :slice, _}, {_, :u64, _}, _, {:var, _}, _, _}]},
-         _p0,
-         _p1
-       ),
-       do: true
+         {:match, {:wrd, :u64, :eq, [x, y]},
+          [
+            {:arm, "wtrue", [], {:con, "Bool", "true", []}},
+            {:arm, "wfalse", [], {:con, "Bool", "false", []}}
+          ]},
+         w,
+         _depth
+       ) do
+    (x == w and ieq_lit?(y, 0)) or (y == w and ieq_lit?(x, 0))
+  end
 
-  defp ieq_true_arm?(_, _, _, _), do: false
+  defp ieq_is_zero_test?(_, _, _, _), do: false
+
+  defp ieq_subst(t, map), do: ieq_subst_(t, map)
+
+  defp ieq_subst_({:var, x}, map), do: Map.get(map, x, {:var, x})
+
+  defp ieq_subst_(t, map) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&ieq_subst_(&1, map)) |> List.to_tuple()
+  end
+
+  defp ieq_subst_(t, map) when is_list(t), do: Enum.map(t, &ieq_subst_(&1, map))
+  defp ieq_subst_(t, _map), do: t
+
+  # The stop test ends the loop only when the accumulator is nonzero.
+  defp ieq_stop_ok?(_by, :none, _an), do: true
+
+  defp ieq_stop_ok?(by, {v, test}, an) when v == an do
+    ieq_nonzero_flag?(by, test, {:var, an}, 0)
+  end
+
+  defp ieq_stop_ok?(_, _, _), do: false
+
+  # `t` is a U64 that is 1 exactly when `w` is nonzero and 0 otherwise.
+  defp ieq_nonzero_flag?(by, {:call, f, args}, w, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{body: body} = d ->
+        ps = ieq_params(d)
+
+        length(ps) == length(args) and
+          ieq_nonzero_flag?(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), w, depth + 1)
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_nonzero_flag?(by, {:match, scrut, arms}, w, depth) when depth < 4 do
+    case ieq_arms(arms) do
+      {t_arm, f_arm} ->
+        case ieq_truth(by, scrut, w, depth) do
+          :zero -> ieq_lit?(t_arm, 0) and ieq_lit?(f_arm, 1)
+          :nonzero -> ieq_lit?(t_arm, 1) and ieq_lit?(f_arm, 0)
+          :no -> false
+        end
+
+      :no ->
+        false
+    end
+  end
+
+  defp ieq_nonzero_flag?(_, _, _, _), do: false
+
+  # Whether a Bool scrutinee tests `w == 0` or `w != 0`.
+  defp ieq_truth(by, {:call, f, args} = t, w, depth) do
+    cond do
+      ieq_is_zero_test?(by, t, w, 0) ->
+        :zero
+
+      true ->
+        case ieq_def(by, f) do
+          %{body: body} = d ->
+            ps = ieq_params(d)
+
+            if length(ps) == length(args) and depth < 4 do
+              ieq_truth(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), w, depth + 1)
+            else
+              :no
+            end
+
+          _ ->
+            :no
+        end
+    end
+  end
+
+  defp ieq_truth(
+         _by,
+         {:match, {:wrd, :u64, :eq, [x, y]},
+          [
+            {:arm, "wtrue", [], {:con, "Bool", "false", []}},
+            {:arm, "wfalse", [], {:con, "Bool", "true", []}}
+          ]},
+         w,
+         _depth
+       ) do
+    if (x == w and ieq_lit?(y, 0)) or (y == w and ieq_lit?(x, 0)), do: :nonzero, else: :no
+  end
+
+  defp ieq_truth(_, _, _, _), do: :no
+
+  defp ieq_arms([{:arm, a, [], x}, {:arm, b, [], y}]) do
+    case {a, b} do
+      {"true", "false"} -> {x, y}
+      {"false", "true"} -> {y, x}
+      _ -> :no
+    end
+  end
+
+  defp ieq_arms(_), do: :no
+
+  # The step body, with a helper call unfolded once. Slice names in the
+  # step are mapped to outer parameters through the captures. `roles`
+  # names the octet, rest, and accumulator binders as the step sees them.
+  defp ieq_step(by, {:call, f, args}, caps, env, on, rn, an) do
+    with %{body: body} = d <- ieq_def(by, f),
+         ps = ieq_params(d),
+         true <- length(ps) == length(args) do
+      pairs = Enum.zip(ps, args)
+
+      role = fn name ->
+        Enum.find_value(pairs, fn
+          {p, {:var, ^name}} -> p
+          _ -> nil
+        end)
+      end
+
+      roles = %{byte: role.(on), rest: role.(rn), acc: role.(an)}
+
+      if nil in [roles.byte, roles.rest, roles.acc] do
+        :no
+      else
+        {:ok, body, ieq_step_env(pairs, caps, env), roles}
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp ieq_step(_by, body, caps, env, on, rn, an) do
+    senv =
+      Enum.reduce(caps, %{}, fn
+        {n, :slice, _, t}, acc ->
+          case ieq_resolve(t, env) do
+            {:ok, v} -> Map.put(acc, n, v)
+            :no -> acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    {:ok, body, senv, %{byte: on, rest: rn, acc: an}}
+  end
+
+  defp ieq_step_env(pairs, caps, env) do
+    cap_map = Map.new(caps, fn {n, _, _, t} -> {n, t} end)
+
+    Enum.reduce(pairs, %{}, fn
+      {p, {:var, a}}, acc ->
+        t = Map.get(cap_map, a, {:var, a})
+
+        case ieq_resolve(t, env) do
+          {:ok, v} -> Map.put(acc, p, v)
+          :no -> acc
+        end
+
+      {p, _}, acc ->
+        Map.put(acc, p, nil)
+    end)
+  end
+
+  # Step: if acc is zero, compare this byte with the byte of the other
+  # slice at the same index, with no other guard; otherwise keep acc.
+  defp ieq_step_ok?({:match, scrut, arms}, ctx) do
+    with {t_arm, f_arm} <- ieq_arms(arms),
+         truth when truth in [:zero, :nonzero] <- ieq_truth(ctx.by, scrut, {:var, ctx.acc}, 0) do
+      {zero_arm, keep_arm} = if truth == :zero, do: {t_arm, f_arm}, else: {f_arm, t_arm}
+      keep_arm == {:var, ctx.acc} and ieq_compare_ok?(zero_arm, ctx)
+    else
+      _ -> false
+    end
+  end
+
+  defp ieq_step_ok?(_, _), do: false
+
+  defp ieq_compare_ok?({:match, scrut, arms}, ctx) do
+    with {t_arm, f_arm} <- ieq_arms(arms),
+         true <- ieq_zero_word?(t_arm),
+         true <- match?({:wrd, :u64, {:lit, :u64, n}, []} when n != 0, f_arm),
+         {:ok, [x, y]} <- ieq_byte_eq(ctx.by, scrut, 0) do
+      (ieq_cur_byte?(x, ctx) and ieq_other_byte?(y, ctx)) or
+        (ieq_cur_byte?(y, ctx) and ieq_other_byte?(x, ctx))
+    else
+      _ -> false
+    end
+  end
+
+  defp ieq_compare_ok?(_, _), do: false
+
+  defp ieq_byte_eq(_by, {:wrd, :u8, :eq, [x, y]}, _depth), do: {:ok, [x, y]}
+
+  defp ieq_byte_eq(by, {:call, f, args}, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{body: body} = d ->
+        ps = ieq_params(d)
+
+        if length(ps) == length(args),
+          do: ieq_byte_eq(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), depth + 1),
+          else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp ieq_byte_eq(
+         by,
+         {:match, {:wrd, :u8, :eq, [x, y]},
+          [
+            {:arm, "wtrue", [], {:con, "Bool", "true", []}},
+            {:arm, "wfalse", [], {:con, "Bool", "false", []}}
+          ]},
+         _depth
+       ) do
+    _ = by
+    {:ok, [x, y]}
+  end
+
+  defp ieq_byte_eq(_, _, _), do: :no
+
+  # The current octet, ASCII-lowercased.
+  defp ieq_cur_byte?({:var, b}, ctx), do: b == ctx.byte
+
+  defp ieq_cur_byte?({:call, f, [arg]}, ctx) do
+    ieq_lower?(ctx.by, f, 0) and ieq_cur_byte?(arg, ctx)
+  end
+
+  defp ieq_cur_byte?(_, _), do: false
+
+  # The byte of the other slice at len(scanned) - len(rest) - 1.
+  defp ieq_other_byte?({:call, f, [arg]}, ctx) do
+    ieq_lower?(ctx.by, f, 0) and ieq_other_byte?(arg, ctx)
+  end
+
+  defp ieq_other_byte?({:call, f, [s, i]}, ctx) do
+    ieq_byte_at?(ctx.by, f, 0) and ieq_resolve(s, ctx.env) == {:ok, ctx.other} and
+      ieq_index?(i, ctx)
+  end
+
+  defp ieq_other_byte?(_, _), do: false
+
+  defp ieq_index?({:wrd, :u64, :sub, [{:blen, a}, {:wrd, :u64, :add, [{:blen, r}, one]}]}, ctx) do
+    ieq_resolve(a, ctx.env) == {:ok, ctx.scanned} and r == {:var, ctx.rest} and ieq_lit?(one, 1)
+  end
+
+  defp ieq_index?(
+         {:wrd, :u64, :sub, [{:wrd, :u64, :sub, [{:blen, a}, {:blen, r}]}, one]},
+         ctx
+       ) do
+    ieq_resolve(a, ctx.env) == {:ok, ctx.scanned} and r == {:var, ctx.rest} and ieq_lit?(one, 1)
+  end
+
+  defp ieq_index?(_, _), do: false
+
+  defp ieq_byte_at?(by, f, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{body: {:match, {:bget, {:var, s}, {:var, i}}, arms}} = d ->
+        ieq_params(d) == [s, i] and
+          match?([{:arm, "wsome", [_], {:var, _}}, {:arm, "wnone", [], _}], arms) and
+          ieq_lit?(arms |> List.last() |> elem(3), 0)
+
+      %{body: {:call, g, _}} ->
+        ieq_byte_at?(by, g, depth + 1)
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_byte_at?(_, _, _), do: false
+
+  # ASCII lowercasing: A..Z map to a..z, every other byte stays.
+  defp ieq_lower?(by, f, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{body: body} = d ->
+        case ieq_params(d) do
+          [b] -> ieq_lower_body?(by, body, b)
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_lower?(_, _, _), do: false
+
+  defp ieq_lower_body?(
+         by,
+         {:match, scrut, [{:arm, "true", [], t}, {:arm, "false", [], {:var, b}}]},
+         b
+       ) do
+    ieq_upper_test?(by, scrut, b, 0) and
+      t in [
+        {:wrd, :u8, :add, [{:var, b}, {:wrd, :u8, {:lit, :u8, 32}, []}]},
+        {:wrd, :u8, :add, [{:wrd, :u8, {:lit, :u8, 32}, []}, {:var, b}]},
+        {:wrd, :u8, :or, [{:var, b}, {:wrd, :u8, {:lit, :u8, 32}, []}]},
+        {:wrd, :u8, :or, [{:wrd, :u8, {:lit, :u8, 32}, []}, {:var, b}]}
+      ]
+  end
+
+  defp ieq_lower_body?(_, _, _), do: false
+
+  defp ieq_upper_test?(by, {:call, f, args}, b, depth) when depth < 4 do
+    case {f, args} do
+      {"and", [x, y]} ->
+        (ieq_not_lt?(by, x, {:var, b}, {:wrd, :u8, {:lit, :u8, 65}, []}, 0) and
+           ieq_not_lt?(by, y, {:wrd, :u8, {:lit, :u8, 90}, []}, {:var, b}, 0)) or
+          (ieq_not_lt?(by, y, {:var, b}, {:wrd, :u8, {:lit, :u8, 65}, []}, 0) and
+             ieq_not_lt?(by, x, {:wrd, :u8, {:lit, :u8, 90}, []}, {:var, b}, 0))
+
+      _ ->
+        case ieq_def(by, f) do
+          %{body: body} = d ->
+            ps = ieq_params(d)
+
+            length(ps) == length(args) and
+              ieq_upper_test?(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), b, depth + 1)
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp ieq_upper_test?(_, _, _, _), do: false
+
+  # `not (x < y)`, possibly through helpers.
+  defp ieq_not_lt?(by, {:call, "not", [inner]}, x, y, depth) when depth < 4 do
+    ieq_lt_bool?(by, inner, x, y, depth)
+  end
+
+  defp ieq_not_lt?(by, {:call, f, args}, x, y, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{body: body} = d ->
+        ps = ieq_params(d)
+
+        length(ps) == length(args) and
+          ieq_not_lt?(by, ieq_subst(body, Map.new(Enum.zip(ps, args))), x, y, depth + 1)
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_not_lt?(_, _, _, _, _), do: false
+
+  defp ieq_lt_bool?(by, {:call, f, [p, q]}, x, y, depth) when depth < 4 do
+    p == x and q == y and ieq_lt_def?(by, f, depth)
+  end
+
+  defp ieq_lt_bool?(
+         _by,
+         {:match, {:wrd, :u8, :lt, [p, q]},
+          [
+            {:arm, "wtrue", [], {:con, "Bool", "true", []}},
+            {:arm, "wfalse", [], {:con, "Bool", "false", []}}
+          ]},
+         x,
+         y,
+         _depth
+       ),
+       do: p == x and q == y
+
+  defp ieq_lt_bool?(_, _, _, _, _), do: false
+
+  defp ieq_lt_def?(by, f, depth) when depth < 4 do
+    case ieq_def(by, f) do
+      %{
+        body:
+          {:match, {:wrd, :u8, :lt, [{:var, p}, {:var, q}]},
+           [
+             {:arm, "wtrue", [], {:con, "Bool", "true", []}},
+             {:arm, "wfalse", [], {:con, "Bool", "false", []}}
+           ]}
+      } =
+          d ->
+        ieq_params(d) == [p, q]
+
+      %{body: {:call, g, _}} ->
+        ieq_lt_def?(by, g, depth + 1)
+
+      _ ->
+        false
+    end
+  end
+
+  defp ieq_lt_def?(_, _, _), do: false
 
   defp ieq_ok?(funs, name, p0, p1) do
     call = {:call, name, [{:var, p0}, {:var, p1}]}
@@ -653,7 +1143,7 @@ defmodule Muro.Emit.FoldFast do
   end
 
   defp class_src(arg, %{stop: stop, id: id, complement: ks}) do
-    rc = class_ranges_count(ks)
+    rc = length(class_ranges(ks))
 
     if rc > 0 and rc <= 12 do
       """
@@ -682,7 +1172,8 @@ defmodule Muro.Emit.FoldFast do
     end
   end
 
-  defp class_ranges_count(ks) do
+  @doc false
+  def class_ranges(ks) do
     bad = MapSet.new(ks)
     good = for b <- 0..255, not MapSet.member?(bad, b), do: b
 
@@ -691,7 +1182,7 @@ defmodule Muro.Emit.FoldFast do
       b, [{lo, hi} | rest] when b == hi + 1 -> [{lo, b} | rest]
       b, acc -> [{b, b} | acc]
     end)
-    |> length()
+    |> Enum.reverse()
   end
 
   defp class_ok?(funs, {:loop, _, _, _, _, _, {:var, param}, _, _} = loop, stop, complement) do

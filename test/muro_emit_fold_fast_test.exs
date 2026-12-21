@@ -464,6 +464,112 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeUnboxedAcc, :runAcc, [""]) == {:acc, 0, 0}
   end
 
+  test "prefix-only case-insensitive compare does not emit muro_ieq and agrees with Eval" do
+    book = prefix_ieq_book()
+    src = emit!("prefix-ieq", book, ProbePrefixIeq)
+    refute src =~ "defp muro_ieq("
+    refute fun_src(src, "preEq") =~ "muro_ieq("
+    [{ProbePrefixIeq, _}] = Code.compile_string(src)
+
+    pairs = [
+      {"abcdefghijX", "abcdefghijY"},
+      {"ABCDEFGHIJx", "abcdefghijY"},
+      {"abcdefghijX", "abcdefghijX"},
+      {"abcdefghij", "abcdefghij"},
+      {"abcdefghikX", "abcdefghijY"},
+      {"a", "A"},
+      {"a", "b"}
+    ]
+
+    for {a, b} <- pairs do
+      got = call(ProbePrefixIeq, :preEq, [a, b])
+      want = eval_bool(book, "preEq", [a, b])
+
+      assert got == want,
+             "preEq(#{inspect(a)}, #{inspect(b)}): got #{inspect(got)}, want #{inspect(want)}"
+    end
+
+    assert call(ProbePrefixIeq, :preEq, ["abcdefghijX", "abcdefghijY"]) == true
+  end
+
+  test "honest ieq handles strings over 10 bytes and 33-byte literals agreeing with Eval" do
+    book = ieq_long_book()
+    src = emit!("ieq-long", book, ProbeIeqLong)
+    assert src =~ "defp muro_ieq("
+    assert fun_src(src, "nameEq") =~ "muro_ieq("
+    long_src = fun_src(src, "isLong")
+    assert long_src =~ "nameEq("
+    refute long_src =~ "Bitwise.bor("
+    [{ProbeIeqLong, _}] = Code.compile_string(src)
+
+    lit33 = "abcdefghijklmnopqrstuvwxyz0123456"
+    assert byte_size(lit33) == 33
+
+    pairs = [
+      {"abcdefghijX", "abcdefghijY"},
+      {"abcdefghijX", "ABCDEFGHIJx"},
+      {"content-length-extra", "CONTENT-LENGTH-EXTRA"},
+      {"content-length-extra", "content-length-extrB"},
+      {lit33, String.upcase(lit33, :ascii)},
+      {lit33, String.slice(lit33, 0, 32) <> "7"}
+    ]
+
+    for {a, b} <- pairs do
+      assert call(ProbeIeqLong, :nameEq, [a, b]) == eval_bool(book, "nameEq", [a, b])
+    end
+
+    assert call(ProbeIeqLong, :nameEq, ["abcdefghijX", "abcdefghijY"]) == false
+
+    inputs = [
+      "",
+      lit33,
+      String.upcase(lit33, :ascii),
+      "AbCdEfGhIjKlMnOpQrStUvWxYz0123456",
+      String.slice(lit33, 0, 32) <> "7",
+      lit33 <> "x"
+    ]
+
+    assert_eval_fun(ProbeIeqLong, :isLong, book, "isLong", inputs)
+    assert call(ProbeIeqLong, :isLong, [String.upcase(lit33, :ascii)]) == 1
+    assert call(ProbeIeqLong, :isLong, [String.slice(lit33, 0, 32) <> "7"]) == 0
+  end
+
+  test "accumulator fold with addi and noti on U64 fields works for both unboxed and ordinary data" do
+    bins = ["", "a", "a\0", "a:b\0", "\0\0", "ab:cd\0ef", :binary.copy("x", 10) <> "\0"]
+
+    unb_book = acc_word_ops_book(true)
+    unb_src = emit!("unboxed-acc-ops", unb_book, ProbeUnboxedAccOps)
+    assert fun_src(unb_src, "runAcc") =~ "muro_fold_0(muro__z0, muro__z1, "
+    [{ProbeUnboxedAccOps, _}] = Code.compile_string(unb_src)
+    assert_eval_data(ProbeUnboxedAccOps, :runAcc, unb_book, "runAcc", bins)
+
+    ord_book = acc_word_ops_book(false)
+    ord_src = emit!("ordinary-acc-ops", ord_book, ProbeOrdinaryAccOps)
+    refute fun_src(ord_src, "runAcc") =~ "muro_fold_0(muro__z0, muro__z1, "
+    [{ProbeOrdinaryAccOps, _}] = Code.compile_string(ord_src)
+    assert_eval_data(ProbeOrdinaryAccOps, :runAcc, ord_book, "runAcc", bins)
+  end
+
+  test "class scan with more than 12 disjoint ranges skips muro_cls_scan and agrees with Eval" do
+    book = many_ranges_class_book()
+    src = emit!("many-ranges", book, ProbeManyRanges)
+    assert src =~ "defp muro_cls_pat_"
+    refute src =~ "defp muro_cls_scan_"
+    [{ProbeManyRanges, _}] = Code.compile_string(src)
+
+    bins = [
+      "",
+      <<0>>,
+      <<1>>,
+      <<0, 2, 4, 6, 8>>,
+      <<0, 2, 4, 5, 6>>,
+      :binary.copy(<<0, 2, 4, 6>>, 20),
+      :binary.copy(<<0, 2, 4, 6>>, 20) <> <<7>> <> <<0, 2>>
+    ]
+
+    assert_eval(ProbeManyRanges, :evenFold, book, "evenFold", bins)
+  end
+
   defp emit!(stem, book, mod) do
     dir = Path.join(System.tmp_dir!(), "muro-fold-fast-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -1220,6 +1326,151 @@ defmodule Muro.EmitFoldFastTest do
         λ (+ s : Slice) →
           sliceFold Acc accStart
             (λ (b : U8) → λ (_r : Slice) → λ (st : Acc) → accStep st b)
+            s
+      """
+  end
+
+  defp eval_bool(book, fn_name, args) do
+    dir =
+      Path.join(System.tmp_dir!(), "muro-fold-fast-eval-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "eval.muro")
+    File.write!(path, book)
+    {:ok, loaded} = Muro.Load.file(path)
+    erased = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, image} = Muro.IR.elaborate(erased)
+    funs = image |> Muro.IR.Share.funs() |> Muro.IR.Loop.funs(book: erased)
+    params = Enum.with_index(args, fn _, i -> "p#{i}" end)
+    env = Map.new(Enum.zip(params, Enum.map(args, &{:bytes, &1})))
+    call_ir = {:call, fn_name, Enum.map(params, &{:var, &1})}
+
+    case Muro.IR.Eval.eval(funs, call_ir, env, fuel: 100_000) do
+      {:ok, {:con, "Bool", "true", []}} -> true
+      {:ok, {:con, "Bool", "false", []}} -> false
+      other -> flunk("eval failed for #{fn_name}: #{inspect(other)}")
+    end
+  end
+
+  defp prefix_ieq_book do
+    word_ops() <>
+      """
+      def u8lt : run Π (x : U8) → Π (y : U8) → Bool :=
+        λ (x : U8) → λ (y : U8) →
+          match (lti x y) motive (λ _ → Bool)
+            | wtrue => true
+            | wfalse => false
+
+      def u64lt : run Π (x : U64) → Π (y : U64) → Bool :=
+        λ (x : U64) → λ (y : U64) →
+          match (lti x y) motive (λ _ → Bool)
+            | wtrue => true
+            | wfalse => false
+
+      def lower : run Π (+ b : U8) → U8 :=
+        λ (+ b : U8) →
+          match (and (not (u8lt b (toU8 65))) (not (u8lt (toU8 90) b))) motive (λ _ → U8)
+            | true => addi b (toU8 32)
+            | false => b
+
+      def u64nil : run Π (n : U64) → Bool :=
+        λ (n : U64) → u64eq n (toU64 0)
+
+      def byteAt : run Π (+ s : Slice) → Π (i : U64) → U8 :=
+        λ (+ s : Slice) → λ (i : U64) →
+          match (sliceGet s i) motive (λ _ → U8)
+            | wsome b => b
+            | wnone => toU8 0
+
+      def preEqStep : run Π (+ a : Slice) → Π (+ target : Slice) → Π (b : U8) → Π (+ r : Slice) → Π (+ acc : U64) → U64 :=
+        λ (+ a : Slice) → λ (+ target : Slice) → λ (b : U8) → λ (+ r : Slice) → λ (+ acc : U64) →
+          match (u64nil acc) motive (λ _ → U64)
+            | true =>
+                (match (u64lt (subi (sliceLen a) (addi (sliceLen r) (toU64 1))) (toU64 10)) motive (λ _ → U64)
+                  | true =>
+                      (match (u8eq (lower b) (lower (byteAt target (subi (sliceLen a) (addi (sliceLen r) (toU64 1)))))) motive (λ _ → U64)
+                        | true => toU64 0
+                        | false => toU64 1)
+                  | false => acc)
+            | false => acc
+
+      def preEq : run Π (+ a : Slice) → Π (+ b : Slice) → Bool :=
+        λ (+ a : Slice) → λ (+ b : Slice) →
+          match (u64eq (sliceLen a) (sliceLen b)) motive (λ _ → Bool)
+            | true =>
+                u64nil
+                  (sliceFold U64 (toU64 0)
+                    (λ (c : U8) → λ (r : Slice) → λ (acc : U64) → preEqStep a b c r acc)
+                    a)
+            | false => false
+      """
+  end
+
+  defp ieq_long_book do
+    ieq_book() <>
+      """
+      def isLong : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          match (nameEq s b"abcdefghijklmnopqrstuvwxyz0123456") motive (λ _ → U64)
+            | true => toU64 1
+            | false => toU64 0
+      """
+  end
+
+  defp acc_word_ops_book(unboxed?) do
+    prefix = if unboxed?, do: "unboxed data", else: "data"
+
+    word_ops() <>
+      """
+      #{prefix} Acc : Type where
+        acc : Π (+ done : U64) → Π (+ n : U64) → Acc
+
+      def accStart : run Acc := acc (toU64 0) (toU64 0)
+
+      def accNext : run Π (n : U64) → Π (b : U8) → Acc :=
+        λ (n : U64) → λ (b : U8) →
+          match (u8eq b (toU8 58)) motive (λ _ → Acc)
+            | true => acc (toU64 1) n
+            | false => acc (toU64 0) (addi n (toU64 1))
+
+      def accStep : run Π (+ st : Acc) → Π (+ b : U8) → Acc :=
+        λ (+ st : Acc) → λ (+ b : U8) →
+          match st motive (λ _ → Acc)
+            | acc done n =>
+                (match (u8eq b (toU8 0)) motive (λ _ → Acc)
+                  | true => acc (noti done) (addi done n)
+                  | false =>
+                      (match (u64eq done (toU64 1)) motive (λ _ → Acc)
+                        | true => acc done n
+                        | false => accNext n b))
+
+      def runAcc : run Π (+ s : Slice) → Acc :=
+        λ (+ s : Slice) →
+          sliceFold Acc accStart
+            (λ (b : U8) → λ (_r : Slice) → λ (st : Acc) → accStep st b)
+            s
+      """
+  end
+
+  defp many_ranges_class_book do
+    word_ops() <>
+      """
+      def isEven : run Π (b : U8) → Bool :=
+        λ (b : U8) → u8eq (andi b (toU8 1)) (toU8 0)
+
+      def evenStep : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+        λ (+ b : U8) → λ (+ a : U64) →
+          match (u64eq (andi a (toU64 9223372036854775808)) (toU64 0)) motive (λ _ → U64)
+            | true =>
+                (match (isEven b) motive (λ _ → U64)
+                  | true => addi a (toU64 1)
+                  | false => ori a (toU64 9223372036854775808))
+            | false => a
+
+      def evenFold : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → evenStep b a)
             s
       """
   end

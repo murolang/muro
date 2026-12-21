@@ -503,18 +503,6 @@ defmodule Muro.Emit do
   # attribute cannot store. The attribute holds the octet list. The
   # first call compiles it into `:persistent_term`; later calls read
   # that term. Empty complement is `byte_size` and needs no pattern.
-  defp class_ranges(ks) do
-    bad = MapSet.new(ks)
-    good = for b <- 0..255, not MapSet.member?(bad, b), do: b
-
-    good
-    |> Enum.reduce([], fn
-      b, [{lo, hi} | rest] when b == hi + 1 -> [{lo, b} | rest]
-      b, acc -> [{b, b} | acc]
-    end)
-    |> Enum.reverse()
-  end
-
   defp class_guard(ranges) do
     Enum.map_join(ranges, " or ", fn
       {b, b} -> "muro__b == #{b}"
@@ -528,7 +516,7 @@ defmodule Muro.Emit do
     |> Enum.flat_map(fn
       {:class, %{id: id, stop: stop, complement: ks}} when is_list(ks) and ks != [] ->
         bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
-        ranges = class_ranges(ks)
+        ranges = Muro.Emit.FoldFast.class_ranges(ks)
 
         scan_fn =
           if ranges != [] and length(ranges) <= 12 do
@@ -3136,7 +3124,8 @@ defmodule Muro.Emit do
 
   defp try_unboxed_fold([acc_ty | _], body, z, s, d, book, names) do
     with {data_name, _} <- data_spine(acc_ty, book),
-         %{kind: :data, ctors: [%{name: ctor_name} = ctor]} <- data_decl(book, data_name),
+         %{kind: :data, unboxed: true, ctors: [%{name: ctor_name} = ctor]} <-
+           data_decl(book, data_name),
          {:ok, ctor_ty} <- Ast.to_db(ctor.type),
          qtys = qty_spine(ctor_ty),
          k when k >= 2 <- length(qtys),
@@ -3161,7 +3150,6 @@ defmodule Muro.Emit do
       tag = elixir_atom(ctor_name)
 
       byte_var = if acc_first?, do: "x1", else: "x0"
-      acc_slot = if acc_first?, do: "x0", else: "x1"
       field_vars = for i <- 0..(k - 1), do: "x#{2 + i}"
       field_list = Enum.join(field_vars, ", ")
 
@@ -3187,7 +3175,6 @@ defmodule Muro.Emit do
         data_name: data_name,
         k: k,
         field_vars: field_vars,
-        acc_slot: acc_slot,
         acc_var_db: acc_var_idx + k,
         book: book,
         names: names,
@@ -3195,13 +3182,16 @@ defmodule Muro.Emit do
         depth: 0
       }
 
+      {step_ks, step_tys} = pi_param_binders(step_ty, 2)
+
       tail_src =
-        with_frame(
-          List.duplicate(nil, k + 2),
-          List.duplicate(nil, k + 2),
-          List.duplicate(nil, k + 2),
-          fn -> emit_unboxed_tail(arm_body, 2 + k, ctx) end
-        )
+        with_typed(step_ks, step_tys, fn ->
+          {ctor_ks, ctor_tys} = ctor_binders(book, ctor_name, k, {:var, acc_var_idx})
+
+          with_typed(ctor_ks, ctor_tys, fn ->
+            emit_unboxed_tail(arm_body, 2 + k, ctx)
+          end)
+        end)
 
       blanks = Enum.map_join(1..k, ", ", fn _ -> "_" end)
       zvars = Enum.map_join(0..(k - 1), ", ", &"muro__z#{&1}")
@@ -3280,16 +3270,13 @@ defmodule Muro.Emit do
 ", fn {name, ar, body} ->
         pat = emit_ctor_pat(name, ar, d, body, ctx.book)
 
+        {ks, tys} = ctor_binders(ctx.book, name, ar, e)
+
         arm =
-          with_frame(
-            List.duplicate(nil, ar),
-            List.duplicate(nil, ar),
-            List.duplicate(nil, ar),
-            fn ->
-              next_ctx = %{ctx | acc_var_db: ctx.acc_var_db + ar}
-              emit_unboxed_tail(body, d + ar, next_ctx)
-            end
-          )
+          with_typed(ks, tys, fn ->
+            next_ctx = %{ctx | acc_var_db: ctx.acc_var_db + ar}
+            emit_unboxed_tail(body, d + ar, next_ctx)
+          end)
 
         "  #{pat} -> #{indent_tail(arm, 4)}"
       end)
@@ -3371,13 +3358,12 @@ defmodule Muro.Emit do
           acc_var_db: -1
       }
 
+      {helper_ks, helper_tys} = pi_param_binders(db_ty, n)
+
       body_src =
-        with_frame(
-          List.duplicate(nil, n),
-          List.duplicate(nil, n),
-          List.duplicate(nil, n),
-          fn -> emit_unboxed_tail(inner, d + n, next_ctx) end
-        )
+        with_typed(helper_ks, helper_tys, fn ->
+          emit_unboxed_tail(inner, d + n, next_ctx)
+        end)
 
       case binds do
         [] -> {:ok, body_src}
@@ -3388,6 +3374,18 @@ defmodule Muro.Emit do
     else
       _ -> :no
     end
+  end
+
+  defp pi_param_binders(t, n), do: pi_param_binders(t, n, [], [])
+  defp pi_param_binders(_t, 0, ks, tys), do: {ks, tys}
+  defp pi_param_binders({:ann, t, _}, n, ks, tys), do: pi_param_binders(t, n, ks, tys)
+
+  defp pi_param_binders({:pi, _, a, _, b}, n, ks, tys) when n > 0 do
+    pi_param_binders(b, n - 1, [kind_of_annot(a) | ks], [a | tys])
+  end
+
+  defp pi_param_binders(_, n, ks, tys) do
+    {List.duplicate(nil, n) ++ ks, List.duplicate(nil, n) ++ tys}
   end
 
   defp return_type({:pi, _, _, _, b}), do: return_type(b)
