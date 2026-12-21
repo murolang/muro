@@ -25,10 +25,12 @@ Current release: 0.28.25.
 - `muro synth path.muro` searches a version space; exit 0 is the checked homomorphism.
 - `muro fill path.muro --def name` writes one `?` body by search. The checker decides.
 - `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes valid traces. `--limit` defaults to 16 and `--max-steps` defaults to 32.
+- `muro lower --from beam FILE.beam ... --spec SPEC.exs` lowers compiled Erlang `gen_server` or Elixir `GenServer` modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics. `--print-muro` prints the checked `.muro` book.
+- `muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]` lowers a pure total subset of Rust into Muro source so laws stated about the lowered terms can be checked by `muro check` and optionally emitted as Rust tests. Bare integer arithmetic, shifts, casts, mutation, borrows, loops, closures, generics, traits, macros, and async are refused with `line:col` messages.
 - `muro lsp [--fuel N] [--debounce MS]` starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker.
 - `muro words [--json]` lists every reserved and contextual word the parser recognises from `Muro.Words` (`muro.words/v1` JSON with `--json`).
 - `muro mutate path.muro` reports which evidence fails when a `run` definition changes.
-- The archive tasks are `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
+- The archive tasks are `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get`.
 - Inside a project that depends on muro, the project's copy runs after `app.start`. Otherwise the archive's copy runs and the host is neither compiled nor started.
 - `mix muro --version` prints the copy that ran. `mix run --no-start` does not see the archive.
 - `mix muro.gen` writes the modules a manifest names. A `[[refused]]` entry is checked and not emitted. `mix muro.gen --check` fails when a committed file and its book disagree, and prints `refused as expected` for a book that fails the requirements it names.
@@ -48,6 +50,7 @@ Current release: 0.28.25.
 
 - [Marks](https://muro-lang.dev/docs/marks): Π, λ, modes, data, atoms, and streams, one paragraph each.
 - [The wall](https://muro-lang.dev/docs/wall): spec, evidence, and run. Promotion is forbidden.
+- [Denotational Design](https://muro-lang.dev/docs/denotational-design): spec is the denotation, run is the representation, and evidence is the checked bridge between them, erased before code generation.
 - [Terms](https://muro-lang.dev/docs/language): Type, Π, λ, match, quantities, and the book.
 - [Identity](https://muro-lang.dev/docs/identity): Equations, refl, rewrite, and explicit motives.
 - [Data](https://muro-lang.dev/docs/data): Inductive types, positivity, Maybe, List, Tree.
@@ -92,6 +95,8 @@ Current release: 0.28.25.
 - [Fill](https://muro-lang.dev/docs/fill): `mix muro.fill` writes one definition body by search. The checker decides.
 - [Traces](https://muro-lang.dev/docs/trace): `muro trace` checks a recorded NDJSON trace against one session or one choreography, and `muro trace --generate` writes valid traces.
 - [Run](https://muro-lang.dev/docs/run): `muro run` checks a book, evaluates one public `run` definition on literal arguments, and prints its value (`--decimal N` rounds interval bounds outward).
+- [BEAM lowering](https://muro-lang.dev/docs/beam): `muro lower --from beam` lowers compiled Erlang `gen_server` and Elixir `GenServer` modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
+- [Lowering Rust](https://muro-lang.dev/docs/lower-rust): `muro lower --from rust` lowers a pure total subset of Rust into Muro source so laws about the lowered terms are checked by `muro check` and optionally emitted as Rust tests.
 - [Check JSON](https://muro-lang.dev/docs/check-json): `muro check --json` writes one JSON document. The schema is `muro.check/v1`. Each declaration has a status `proved`, `failed`, or `unknown`, and the source range the parser recorded. A definition may include `doc`, `equation`, and `refutes`. Each file also has a `docs` list.
 - [Language server](https://muro-lang.dev/docs/lsp): `muro lsp` starts a stdio Language Server Protocol server providing diagnostics, hover, document symbols, and go to definition.
 - [Mutation](https://muro-lang.dev/docs/mutate): `mix muro.mutate` reports which evidence fails when a `run` definition changes.

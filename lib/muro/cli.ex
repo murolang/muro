@@ -1,7 +1,7 @@
 defmodule Muro.CLI do
   @moduledoc false
 
-  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lsp|words|ui> ..."
+  @usage_line "usage: muro [--version] <check|run|emit|gen|init|skills|deps.get|mutate|synth|fill|trace|lower|lsp|words|ui> ..."
 
   @doc """
   Entry point for the self-contained executable.
@@ -78,6 +78,10 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
+          {"lower --from beam FILE.beam ... --spec SPEC.exs",
+           "Lower BEAM gen_server code to Muro and check interleavings."},
+          {"lower --from rust FILE.rs [-o out.muro]",
+           "Lower pure Rust into a Muro book. Refuses out-of-subset code."},
           {"lsp [--fuel N] [--debounce MS]", "Start the stdio Language Server Protocol server."},
           {"words [--json]", "List reserved and contextual words. --json writes muro.words/v1."},
           {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
@@ -154,6 +158,7 @@ defmodule Muro.CLI do
       Muro.CLI.Synth.help(),
       Muro.CLI.Fill.help(),
       Muro.CLI.Trace.help(),
+      Muro.CLI.Lower.help(),
       Muro.CLI.Lsp.help(),
       Muro.CLI.Words.help(),
       Muro.CLI.Ui.help()
@@ -178,6 +183,7 @@ defmodule Muro.CLI do
   defp dispatch(["synth" | rest]), do: command(rest, Muro.CLI.Synth)
   defp dispatch(["fill" | rest]), do: command(rest, Muro.CLI.Fill)
   defp dispatch(["trace" | rest]), do: command(rest, Muro.CLI.Trace)
+  defp dispatch(["lower" | rest]), do: command(rest, Muro.CLI.Lower)
   defp dispatch(["lsp" | rest]), do: command(rest, Muro.CLI.Lsp)
   defp dispatch(["words" | rest]), do: command(rest, Muro.CLI.Words)
   defp dispatch(["ui" | rest]), do: command(rest, Muro.CLI.Ui)
@@ -208,6 +214,7 @@ defmodule Muro.CLI do
               "synth",
               "fill",
               "trace",
+              "lower",
               "lsp",
               "words",
               "ui"
@@ -229,6 +236,7 @@ defmodule Muro.CLI do
   defp module("synth"), do: Muro.CLI.Synth
   defp module("fill"), do: Muro.CLI.Fill
   defp module("trace"), do: Muro.CLI.Trace
+  defp module("lower"), do: Muro.CLI.Lower
   defp module("lsp"), do: Muro.CLI.Lsp
   defp module("words"), do: Muro.CLI.Words
   defp module("ui"), do: Muro.CLI.Ui
@@ -251,13 +259,21 @@ defmodule Muro.CLI do
   defp help_flag?(args), do: "--help" in args or "-h" in args
 
   defp bad_flag?(args, module) do
-    {_, _, invalid} = OptionParser.parse(args, strict: module.switches())
+    {_, _, invalid} =
+      OptionParser.parse(args, strict: module.switches(), aliases: aliases(module))
+
     invalid != []
   end
 
   defp flag_names(args, module) do
-    {_, _, invalid} = OptionParser.parse(args, strict: module.switches())
+    {_, _, invalid} =
+      OptionParser.parse(args, strict: module.switches(), aliases: aliases(module))
+
     Enum.map_join(invalid, ", ", &flag_name/1)
+  end
+
+  defp aliases(module) do
+    if function_exported?(module, :aliases, 0), do: module.aliases(), else: []
   end
 
   defp flag_name({name, _value}) when is_binary(name), do: name
@@ -271,7 +287,7 @@ defmodule Muro.CLI do
   # so it is left as written.
   def executable_names(message) do
     Regex.replace(
-      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lsp|words)\b/,
+      ~r/(?<!archive: )\bmix muro\.(deps\.get|gen|init|check|run|emit|mutate|synth|fill|trace|lower|lsp|words)\b/,
       message,
       "muro \\1"
     )
