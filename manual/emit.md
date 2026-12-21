@@ -20,7 +20,7 @@ In brief: `muro emit path.muro --backend <target>` (or `mix muro.emit`) checks a
 | `c` | [C](c.md) | `<name>.h` and `<name>.c` | closed runs and pure session steps; Mix also writes a NIF via `elixir_make`; no `repr` codecs |
 | `asm` | [Cortex-M](cortex-m.md) | `<name>.s` | zero-heap ARM Cortex-M Thumb assembly for runs and sessions in the fragment |
 | `zig` | [Zig](zig.md) | `<name>.zig` | closed runs and data types; no `repr` codecs, no sessions |
-| `js` | [JavaScript](javascript.md) | `<name>.mjs` and `<name>.d.ts` | closed runs, `repr` codecs, session steppers, and `create(host)` for crosses |
+| `js` | [JavaScript](javascript.md) | `<name>.mjs`, `<name>.d.ts`, and `<name>.d.mts` | closed runs, `repr` codecs, session steppers, and `create(host)` for crosses |
 | `go` | [Go](go.md) | `<stem>.go` | sessions, choreography monitors, keyed-family dispatchers, runs, streams, and `repr` codecs |
 | `python` | [Python](python.md) | `<stem>.py` and `<stem>.pyi` | runs, `repr` codecs, standard-library only |
 | `lean` | [Lean](lean.md) | `<stem>.lean` | data, runs, protocol machines, and closed evidence equations as `rfl` theorems |
@@ -110,7 +110,7 @@ mix muro.emit examples/located.muro --node a
 
 That writes `examples/located_node.ex`. The module is `LocatedNode`. `read cross pong-away : ping-home at away` is `LocatedNode.cross_local_at_away/1`, because `ping-home` names `local`. `pong-done` and `left-open` also read `local` at `away`, so they are `cross_local_at_away_2` and `cross_local_at_away_3`. Each one monitors `:local` on `:a` and calls with `{:muro_read, "local"}`. `read stay pong` writes no function. A reading of `poly` writes no function either: `poly` stays at `home` and at `away`.
 
-`kept` is a `run` definition in the same file. `mix muro.emit examples/place.muro` emits it. The Elixir, C, Rust, Zig, Go, and assembly emitters omit the place, the scheme, and the move. JavaScript emits `kept` and `create(host)`, and the one cross is `cross_local_at_away`. A stay writes no call. `mix muro.emit examples/located.muro` emits `kept` on those backends. JavaScript also emits the session steppers and `create`, and the three crosses are `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. See [JavaScript](#javascript).
+`kept` is a `run` definition in the same file. `mix muro.emit examples/place.muro` emits it. The Elixir, C, Rust, Zig, Go, and assembly emitters omit the place, the scheme, and the move. JavaScript emits `kept` and `create(host)`, and the one cross is `cross_local_at_away`. A stay writes no call. `mix muro.emit examples/located.muro` emits `kept` on those backends. JavaScript also emits the session steppers and `create`, and the three crosses are `cross_local_at_away`, `cross_local_at_away_2`, and `cross_local_at_away_3`. See [JavaScript](javascript.md).
 
 The BEAM runs this call. The call is trusted generated code, covered by emit tests. There is no verified compilation.
 
@@ -183,7 +183,7 @@ A run is emitted as the integer operation that definition computes only when its
 
 That replacement is trusted: the emitted body is not the checked term. `agda/Muro/NatPrim.agda` proves under `--safe --without-K` that each operation equals a clause-for-clause transcription of its library definition at every natural number. `times` is multiplication. `quot` and `rem` on a positive divisor are the natural quotient and remainder, and both are `0` when the divisor is `0`. `Muro.Emit.NatPrim` pins the de Bruijn type and body of each of those nine runs, and of the helpers `quotGo` and `remGo`. A run is that host operation only when its own pin matches and every global it reaches, including those helpers, resolves to a pinned definition. A change of a bundled definition fails the pin, names the definition, and points at `agda/Muro/NatPrim.agda`, and the transcription and the proof are updated together. Elixir arithmetic on non-negative integers, including `div` and `rem`, and the guard that admits only non-negative integers, remain the trust. `test/muro_emit_nat_test.exs` compares each operation with the emitted recursion as a regression test, and checks the pins.
 
-C, Rust, Zig, JavaScript, and Cortex-M keep their own `Nat` representation, described in each section above.
+C, Rust, Zig, JavaScript, and Cortex-M keep their own `Nat` representation, described on the [C](c.md), [Rust](rust.md), [Zig](zig.md), [JavaScript](javascript.md), and [Cortex-M](cortex-m.md) pages.
 
 ## Failing functions
 

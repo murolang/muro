@@ -154,7 +154,7 @@ pages:
   - file: javascript.md
     slug: javascript
     title: JavaScript
-    summary: Closed runs, TypeScript declarations (.d.ts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
+    summary: Closed runs, TypeScript declarations (.d.ts and .d.mts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
     section: Backends
   - file: go.md
     slug: go
