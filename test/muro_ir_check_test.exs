@@ -41,6 +41,61 @@ defmodule Muro.IRCheckTest do
     assert {:error, _} = Check.check([fun("e", [], :u8, eq)])
   end
 
+  test "word operations reject direct and nested erased layouts, preserving ANF checks" do
+    f1 = fun("f1", [], :wbool, {:wrd, :erased, true, []})
+    assert {:error, e1} = Check.check([f1])
+    assert Enum.any?(e1, &(&1 =~ "f1: word operation has erased layout"))
+
+    f2 = fun("f2", [], {:opt, :opaque}, {:wrd, {:opt, :erased}, :none, []})
+    assert {:error, e2} = Check.check([f2])
+    assert Enum.any?(e2, &(&1 =~ "f2: word operation has erased layout"))
+
+    f3 = fun("f3", [], :opaque, {:wrd, {:pair, :erased, :nat}, :add, []})
+    assert {:error, e3} = Check.check([f3])
+    assert Enum.any?(e3, &(&1 =~ "f3: word operation has erased layout"))
+
+    f4 = fun("f4", [], :nat, {:su, {:wrd, :erased, :add, [{:wrd, :u64, {:lit, :u64, 1}, []}]}})
+    assert {:error, e4} = Check.check([f4])
+    assert Enum.any?(e4, &(&1 =~ "f4: word operation has erased layout"))
+    assert {:error, _} = Check.check(Muro.IR.Anf.funs([f4]))
+
+    # Valid word operations still pass.
+    assert :ok = Check.check([fun("ok_add", [], :u64, {:wrd, :u64, :add, [wrd(1), wrd(2)]})])
+  end
+
+  test "closures lambdas and typed matches reject direct and nested erased layouts" do
+    lam_erased = fun("l1", [], {:fn, :opaque, :nat}, {:lam, "x", :erased, :affine, :ze})
+    assert {:error, e1} = Check.check([lam_erased], closures: true)
+    assert Enum.any?(e1, &(&1 =~ "l1: λ x has erased layout"))
+
+    lam_nested =
+      fun(
+        "l2",
+        [],
+        {:fn, :opaque, :opaque},
+        {:lam, "x", {:pair, :erased, :nat}, :affine, {:var, "x"}}
+      )
+
+    assert {:error, e2} = Check.check([lam_nested], closures: true)
+    assert Enum.any?(e2, &(&1 =~ "l2: λ x has erased layout"))
+
+    match_erased = fun("m1", [], :nat, {:match, :abort, :erased, []})
+    assert {:error, e3} = Check.check([match_erased], closures: true)
+    assert Enum.any?(e3, &(&1 =~ "m1: typed match has erased layout"))
+
+    match_nested =
+      fun(
+        "m2",
+        [],
+        :nat,
+        {:match, {:wrd, :u8, :none, []}, {:opt, :erased},
+         [{:arm, "wsome", ["x"], :ze}, {:arm, "wnone", [], :ze}]}
+      )
+
+    assert {:error, e4} = Check.check([match_nested], closures: true)
+    assert Enum.any?(e4, &(&1 =~ "m2: typed match has erased layout"))
+  end
+
   test "a reuse parameter may be used twice" do
     fun = fun("twice", [{"s", :slice, :reuse}], :u64, {:call, "id", [{:var, "s"}, {:var, "s"}]})
     id = fun("id", [{"a", :slice, :reuse}, {"b", :slice, :reuse}], :u64, wrd(0))
@@ -470,6 +525,20 @@ defmodule Muro.IRCheckTest do
 
     assert {:error, errors} = Check.check([many], book: book)
     assert Enum.any?(errors, &(&1 =~ "arm mk has 2 binder(s), expected 1"))
+
+    # Extra arm binders are padded with :unknown in bind_arm, so referencing
+    # an extra binder reports only the arity error, not a spurious free variable.
+    many_use_extra =
+      fun(
+        "go",
+        [{"b", {:data, "Box"}, :affine}],
+        :nat,
+        {:match, {:var, "b"}, [{:arm, "mk", ["n", "m"], {:var, "m"}}]}
+      )
+
+    assert {:error, extra_errors} = Check.check([many_use_extra], book: book)
+    assert Enum.any?(extra_errors, &(&1 =~ "arm mk has 2 binder(s), expected 1"))
+    refute Enum.any?(extra_errors, &(&1 =~ "free variable m"))
   end
 
   test "Share relaxes an unused linear parameter after inlining drops its only use" do

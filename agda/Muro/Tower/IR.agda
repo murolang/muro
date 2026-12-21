@@ -109,13 +109,13 @@ private
   just≢nothing : ∀ {A : Set} {x : A} → just x ≡ nothing → ⊥
   just≢nothing ()
 
+aName : ℕ → String
+aName n = fromList ('%' ∷ charsInBase 10 n)
+
+unboundSym : String
+unboundSym = fromList ('u' ∷ [])
+
 abstract
-  aName : ℕ → String
-  aName n = fromList ('%' ∷ charsInBase 10 n)
-
-  unboundSym : String
-  unboundSym = fromList ('u' ∷ [])
-
   aName-inj : ∀ {m n} → aName m ≡ aName n → m ≡ n
   aName-inj {m} {n} eq =
     charsInBase-injective 10 m n (cons-tail (primStringFromListInjective _ _ eq))

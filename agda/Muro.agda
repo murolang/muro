@@ -48,6 +48,7 @@ import Muro.SigWf
 import Muro.Productive
 import Muro.IR
 import Muro.IR.Soundness
+import Muro.IR.Check
 import Muro.Own.Share
 import Muro.Own.Perm
 import Muro.Own.Heap
@@ -117,6 +118,8 @@ import Muro.Place
 import Muro.Located
 import Muro.Tower
 import Muro.Tower.IR
+import Muro.Tower.IR.Check
+import Muro.Tower.IR.Share
 import Muro.Tower.Wall
 open import Muro.Example public
 open import Muro.ExampleStream public
