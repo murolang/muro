@@ -1231,6 +1231,250 @@ defmodule Muro.ReprMatchTest do
     """
   end
 
+  @tag timeout: 60_000
+  test "a self-referential named type with a constraint checks without hanging (#593)" do
+    node = fn m ->
+      """
+      import "std:le.muro"
+
+      data Node : Type where
+        node : Π (n : Nat) → Π (next : Node) → Π (m : Nat) → Π (ok : Le n m) → Node
+
+      repr Node := map open { "n" => decimal 2, "next" => Node, "m" => #{m} }
+      """
+    end
+
+    assert {:error, msg} = check_src(node.("integer"))
+    assert msg =~ "constructor node field ok compares decimal 2 and integer fields"
+    assert check_src(node.("decimal 2")) == :ok
+  end
+
+  @tag timeout: 60_000
+  test "mutually recursive named types with constraints check without hanging (#593)" do
+    src = """
+    import "std:le.muro"
+
+    data A : Type where
+      mkA : Π (k : Nat) → Π (b : B) → Π (ok : Le k k) → A
+
+    data B : Type where
+      mkB : Π (a : A) → Π (k : Nat) → Π (ok : Le k k) → B
+
+    repr A := map open { "k" => decimal 2, "b" => B }
+    repr B := map open { "a" => A, "k" => decimal 2 }
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "a tuple named type keeps each payload scale inside a match (#593)" do
+    pair = fn shape, k, body ->
+      """
+      import "std:le.muro"
+
+      data Pair : Type where
+        pair : Π (a : Nat) → Π (b : Nat) → Pair
+
+      repr Pair := tuple { #{shape} }
+
+      def OkPair : spec Π (p : Pair) → Π (k : Nat) → Type :=
+        λ (p : Pair) → λ (k : Nat) →
+          match p motive (λ _ → Type)
+            | pair n m => #{body}
+
+      data Row : Type where
+        mkRow : Π (x : Pair) → Π (k : Nat) → Π (ok : OkPair x k) → Row
+
+      repr Row := map open { "x" => Pair, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(pair.("decimal 2, decimal 2", "integer", "Le n k"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+
+    assert {:error, msg} = check_src(pair.("decimal 2, decimal 2", "integer", "Le m k"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+
+    assert check_src(pair.("decimal 2, decimal 2", "decimal 2", "Le n k")) == :ok
+    mod = elixir!(pair.("decimal 2, decimal 2", "decimal 2", "Le n k"), ReprMatchPairDecimal)
+
+    assert {:ok, {:mkRow, {:pair, 125, 100}, 150, :tt}, table} =
+             mod.decode_row(%{"x" => {1.25, 1.0}, "k" => 1.5})
+
+    assert mod.encode_row({:mkRow, {:pair, 125, 100}, 150, :tt}, table) ==
+             %{"x" => {1.25, 1.0}, "k" => 1.5}
+
+    assert mod.decode_row(%{"x" => {1.75, 1.0}, "k" => 1.5}) ==
+             {:error, {[], {:constraint, :mkRow, 2, "ok"}}}
+
+    # Mixed scales: each binder keeps the scale of its own component.
+    assert check_src(pair.("decimal 2, integer", "integer", "Le m k")) == :ok
+
+    assert {:error, msg} = check_src(pair.("decimal 2, integer", "decimal 2", "Le m k"))
+    assert msg =~ "constructor mkRow field ok compares integer and decimal 2 fields"
+
+    assert check_src(pair.("decimal 2, integer", "decimal 2", "Le n k")) == :ok
+
+    assert {:error, msg} = check_src(pair.("decimal 2, integer", "integer", "Le n k"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+
+    mixed = elixir!(pair.("decimal 2, integer", "integer", "Le m k"), ReprMatchPairMixed)
+
+    assert {:ok, {:mkRow, {:pair, 125, 3}, 4, :tt}, mt} =
+             mixed.decode_row(%{"x" => {1.25, 3}, "k" => 4})
+
+    assert mixed.encode_row({:mkRow, {:pair, 125, 3}, 4, :tt}, mt) ==
+             %{"x" => {1.25, 3}, "k" => 4}
+
+    assert mixed.decode_row(%{"x" => {1.25, 5}, "k" => 4}) ==
+             {:error, {[], {:constraint, :mkRow, 2, "ok"}}}
+  end
+
+  test "a Maybe of a tuple named type keeps the payload scales in nested matches (#593)" do
+    mp = fn k ->
+      """
+      import "std:le.muro"
+      import "std:maybe.muro"
+
+      data Pair : Type where
+        pair : Π (a : Nat) → Π (b : Nat) → Pair
+
+      repr Pair := tuple { decimal 2, integer }
+
+      def OkMP : spec Π (x : Maybe Pair) → Π (k : Nat) → Type :=
+        λ (x : Maybe Pair) → λ (k : Nat) →
+          match x motive (λ _ → Type)
+            | nothing => Unit
+            | just p =>
+                match p motive (λ _ → Type)
+                  | pair n m => Le n k
+
+      data Row : Type where
+        mkRow : Π (x : Maybe Pair) → Π (k : Nat) → Π (ok : OkMP x k) → Row
+
+      repr Row := map open { "x" => nullable Pair, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(mp.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+    assert check_src(mp.("decimal 2")) == :ok
+  end
+
+  test "a single-field map named type keeps its payload scale inside a match (#593)" do
+    box = fn k ->
+      """
+      import "std:le.muro"
+
+      data Box : Type where
+        box : Π (n : Nat) → Box
+
+      repr Box := map { "n" => decimal 2 }
+
+      def OkBox : spec Π (x : Box) → Π (k : Nat) → Type :=
+        λ (x : Box) → λ (k : Nat) →
+          match x motive (λ _ → Type)
+            | box n => Le n k
+
+      data Row : Type where
+        mkRow : Π (x : Box) → Π (k : Nat) → Π (ok : OkBox x k) → Row
+
+      repr Row := map open { "x" => Box, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(box.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+    assert check_src(box.("decimal 2")) == :ok
+
+    mod = elixir!(box.("decimal 2"), ReprMatchBoxDecimal)
+
+    assert {:ok, {:mkRow, {:box, 125}, 150, :tt}, table} =
+             mod.decode_row(%{"x" => %{"n" => 1.25}, "k" => 1.5})
+
+    assert mod.encode_row({:mkRow, {:box, 125}, 150, :tt}, table) ==
+             %{"x" => %{"n" => 1.25}, "k" => 1.5}
+
+    assert mod.decode_row(%{"x" => %{"n" => 1.75}, "k" => 1.5}) ==
+             {:error, {[], {:constraint, :mkRow, 2, "ok"}}}
+  end
+
+  test "a tagged choice named type keeps each arm payload scale inside a match (#593)" do
+    shape = fn k ->
+      """
+      import "std:le.muro"
+
+      data Shape : Type where
+        circ : Π (r : Nat) → Shape
+        square : Π (s : Nat) → Shape
+
+      repr Shape := circ => tuple { "circ", decimal 2 } | square => tuple { "square", decimal 2 }
+
+      def OkShape : spec Π (x : Shape) → Π (k : Nat) → Type :=
+        λ (x : Shape) → λ (k : Nat) →
+          match x motive (λ _ → Type)
+            | circ r => Le r k
+            | square s => Le s k
+
+      data Row : Type where
+        mkRow : Π (x : Shape) → Π (k : Nat) → Π (ok : OkShape x k) → Row
+
+      repr Row := map open { "x" => Shape, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(shape.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+    assert check_src(shape.("decimal 2")) == :ok
+
+    mod = elixir!(shape.("decimal 2"), ReprMatchShapeDecimal)
+
+    assert {:ok, {:mkRow, {:circ, 125}, 150, :tt}, table} =
+             mod.decode_row(%{"x" => {"circ", 1.25}, "k" => 1.5})
+
+    assert mod.encode_row({:mkRow, {:circ, 125}, 150, :tt}, table) ==
+             %{"x" => {"circ", 1.25}, "k" => 1.5}
+
+    assert mod.decode_row(%{"x" => {"square", 2.5}, "k" => 1.5}) ==
+             {:error, {[], {:constraint, :mkRow, 2, "ok"}}}
+  end
+
+  test "a signed alias newtype keeps its scale inside nested matches (#593)" do
+    sgn = fn k ->
+      """
+      import "std:le.muro"
+
+      data Sign : Type where
+        below-zero : Π (m : Nat) → Sign
+        from-zero : Π (m : Nat) → Sign
+
+      repr Sign := signed decimal 2
+
+      data Wrap : Type where
+        wrap : Π (s : Sign) → Wrap
+
+      repr Wrap := Sign
+
+      def OkWrap : spec Π (w : Wrap) → Π (k : Nat) → Type :=
+        λ (w : Wrap) → λ (k : Nat) →
+          match w motive (λ _ → Type)
+            | wrap s =>
+                match s motive (λ _ → Type)
+                  | below-zero m => Le m k
+                  | from-zero m => Le m k
+
+      data Row : Type where
+        mkRow : Π (x : Wrap) → Π (k : Nat) → Π (ok : OkWrap x k) → Row
+
+      repr Row := map open { "x" => Wrap, "k" => #{k} }
+      """
+    end
+
+    assert {:error, msg} = check_src(sgn.("integer"))
+    assert msg =~ "constructor mkRow field ok compares decimal 2 and integer fields"
+    assert check_src(sgn.("decimal 2")) == :ok
+  end
+
   defp check_src(src) do
     dir = tmp("chk")
     path = Path.join(dir, "book.muro")

@@ -2449,8 +2449,8 @@ defmodule Muro.Repr do
     if MapSet.member?(seen, fun) do
       :other
     else
-      case named_codec(fun, ctx) do
-        {:ok, codec} -> codec_unit(codec, ctx, MapSet.put(seen, fun))
+      case named_repr(fun, ctx) do
+        {:ok, d} -> repr_unit(d, ctx, MapSet.put(seen, fun))
         :error -> :other
       end
     end
@@ -2458,21 +2458,102 @@ defmodule Muro.Repr do
 
   defp codec_unit(_, _ctx, _seen), do: :other
 
-  defp named_codec(fun, ctx) do
+  # A named type is resolved from its parsed repr body, never by compiling it
+  # again: compiling runs the constraint scale check, which resolves named
+  # types, so a recursive type would compile itself forever. `seen` holds the
+  # named codecs already on the path, so a cycle stops at `:other`.
+  defp named_repr(fun, ctx) do
     found =
       Enum.find(ctx.reprs, fn {_name, d} -> snake(Map.get(d, :name, "")) == fun end)
 
     case found do
-      {_name, d} ->
-        case compile_repr(d, ctx.book) do
-          {:ok, codec} -> {:ok, codec}
-          _ -> :error
-        end
-
-      nil ->
-        :error
+      {_name, d} -> {:ok, d}
+      nil -> :error
     end
   end
+
+  # The unit of a named type. A bare shape is a newtype, a number, or an alias,
+  # and its unit is the shape's unit. A tuple or map is one constructor whose
+  # payloads are its binding components, and a choice gives each constructor
+  # the payloads of its arm. A choice of constants only (an enum) has no
+  # numeric payload and stays `:other`.
+  defp repr_unit(d, ctx, seen) do
+    case Map.get(d, :body) do
+      {:tuple, shapes} ->
+        single_ctor_unit(d, ctx, component_units(shapes, ctx, seen))
+
+      {:map, _, entries} ->
+        units = component_units(Enum.map(entries, fn {_key, shape} -> shape end), ctx, seen)
+        single_ctor_unit(d, ctx, units)
+
+      {:choice, variants} ->
+        ctors =
+          Map.new(variants, fn {name, shape} ->
+            {ctor_atom(name), arm_units(shape, ctx, seen)}
+          end)
+
+        if Enum.all?(ctors, fn {_ctor, units} -> units == [] end),
+          do: :other,
+          else: {:ctors, ctors}
+
+      body ->
+        shape_unit(body, ctx, seen)
+    end
+  end
+
+  defp single_ctor_unit(d, ctx, units) do
+    case find_data(ctx.book, d.name) do
+      %{ctors: [ctor]} -> {:ctors, %{ctor_atom(ctor.name) => units}}
+      _ -> :other
+    end
+  end
+
+  defp arm_units({:tuple, shapes}, ctx, seen), do: component_units(shapes, ctx, seen)
+
+  defp arm_units({:map, _, entries}, ctx, seen),
+    do: component_units(Enum.map(entries, fn {_key, shape} -> shape end), ctx, seen)
+
+  defp arm_units(shape, ctx, seen) do
+    if const_shape?(shape), do: [], else: [shape_unit(shape, ctx, seen)]
+  end
+
+  # Binding components take the constructor's fields in declaration order.
+  # Constant components are tags and bind no field.
+  defp component_units(shapes, ctx, seen) do
+    for shape <- shapes, not const_shape?(shape), do: shape_unit(shape, ctx, seen)
+  end
+
+  defp shape_unit({:decimal, scale, _}, _ctx, _seen), do: {:decimal, scale}
+  defp shape_unit({:decimal_rounded, scale, _}, _ctx, _seen), do: {:decimal, scale}
+  defp shape_unit({:decimal_string, scale, _}, _ctx, _seen), do: {:decimal, scale}
+  defp shape_unit({:integer}, _ctx, _seen), do: :integer
+  defp shape_unit({:integer, _}, _ctx, _seen), do: :integer
+  defp shape_unit({:integer_string}, _ctx, _seen), do: :integer
+  defp shape_unit({:integer_string, _}, _ctx, _seen), do: :integer
+  defp shape_unit({:timestamp}, _ctx, _seen), do: :timestamp
+  defp shape_unit({:timestamp_minutes}, _ctx, _seen), do: :timestamp_minutes
+  defp shape_unit({:signed, inner}, ctx, seen), do: shape_unit(inner, ctx, seen)
+  defp shape_unit({:nullable, inner}, ctx, seen), do: shape_unit(inner, ctx, seen)
+  defp shape_unit({:optional, inner}, ctx, seen), do: shape_unit(inner, ctx, seen)
+  defp shape_unit({:else, inner, _}, ctx, seen), do: shape_unit(inner, ctx, seen)
+  defp shape_unit({:ref, "Nat"}, _ctx, _seen), do: :integer
+
+  defp shape_unit({:ref, name}, ctx, seen) do
+    fun = snake(name)
+
+    cond do
+      MapSet.member?(seen, fun) ->
+        :other
+
+      true ->
+        case Map.fetch(ctx.reprs, name) do
+          {:ok, d} -> repr_unit(d, ctx, MapSet.put(seen, fun))
+          :error -> :other
+        end
+    end
+  end
+
+  defp shape_unit(_, _ctx, _seen), do: :other
 
   defp check_scale_in({:le, a, b}, host_units, local_units) do
     ua = end_unit(a, host_units, local_units)
@@ -2501,10 +2582,12 @@ defmodule Muro.Repr do
   defp check_scale_in({:cases, ref, arms}, host_units, local_units) do
     unit = scrut_unit(ref, host_units, local_units)
 
-    Enum.reduce_while(arms, :ok, fn {_ctor, binders, body}, :ok ->
+    Enum.reduce_while(arms, :ok, fn {ctor, binders, body}, :ok ->
       locals =
-        Enum.reduce(binders, local_units, fn {id, kind}, acc ->
-          Map.put(acc, id, binder_unit(kind, unit))
+        binders
+        |> Enum.with_index()
+        |> Enum.reduce(local_units, fn {{id, kind}, i}, acc ->
+          Map.put(acc, id, binder_unit(kind, payload_unit(unit, ctor, i)))
         end)
 
       case check_scale_in(body, host_units, locals) do
@@ -2519,11 +2602,30 @@ defmodule Muro.Repr do
   defp scrut_unit({:host, i}, host_units, _local_units), do: Map.get(host_units, i, :other)
   defp scrut_unit({:local, id}, _host_units, local_units), do: Map.get(local_units, id, :other)
 
+  # The unit of payload binder `i` of arm `ctor`. A scalar scrutinee (a signed
+  # magnitude, a newtype's one field) gives every binder its own unit. A
+  # structured scrutinee gives binder `i` the unit of field `i` of that
+  # constructor. A constructor the structured unit does not name is a wrapper
+  # around the value itself, such as `just` of `Maybe Pair` or the constructor
+  # of a newtype `repr Wrap := Pair`. Its one payload is that value, so the
+  # binder keeps the structured unit and a nested match reads it.
+  defp payload_unit({:ctors, ctors} = unit, ctor, i) do
+    case Map.fetch(ctors, ctor) do
+      {:ok, units} -> Enum.at(units, i, :other)
+      :error -> unit
+    end
+  end
+
+  defp payload_unit(unit, _ctor, _i), do: unit
+
   # The magnitude of a signed number, and the payload of a nested constructor,
   # carry the scrutinee's unit. A string or an opaque payload does not.
-  defp binder_unit(:nat, unit), do: unit
+  defp binder_unit(:nat, unit), do: scalar_unit(unit)
   defp binder_unit({:ctors, _}, unit), do: unit
   defp binder_unit(_, _), do: :other
+
+  defp scalar_unit({:ctors, _}), do: :other
+  defp scalar_unit(unit), do: unit
 
   defp end_unit({:v, {:host, i}}, host_units, _local_units), do: Map.get(host_units, i, :none)
   defp end_unit({:v, {:host, i}, _}, host_units, _local_units), do: Map.get(host_units, i, :none)
