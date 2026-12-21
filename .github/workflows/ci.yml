@@ -517,17 +517,24 @@ jobs:
           "$HOME/.local/bin/agda" --setup
 
       # The standard library checkout and the interfaces Agda writes under
-      # vendor/agda-stdlib/_build are kept between runs. The library is
-      # pinned to v2.3, so one key per Agda version is enough, and Agda
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
       # rechecks any interface whose source hash changed.
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: vendor/agda-stdlib
-          key: agda-stdlib-${{ runner.os }}-2.8.0-v2.3
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
 
       - name: Fetch Agda standard library 2.3
         run: |
           if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
             git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
           fi
 
@@ -562,7 +569,15 @@ jobs:
       # the self-hosted runner's 14g cgroup (Linux peaked ~13.2 GiB).
       # AGDA on the make line overrides the Makefile default.
       - name: Run make agda
-        run: make -j2 agda AGDA="agda +RTS -M12G -A64M -RTS"
+        run: make agda AGDA="agda +RTS -M12G -A64M -RTS"
+
+      # Saved only after `make agda` succeeds, under a key that includes
+      # the interfaces this run produced.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
 
   agda-agree:
     name: Agda agreement
@@ -603,17 +618,24 @@ jobs:
           "$HOME/.local/bin/agda" --setup
 
       # The standard library checkout and the interfaces Agda writes under
-      # vendor/agda-stdlib/_build are kept between runs. The library is
-      # pinned to v2.3, so one key per Agda version is enough, and Agda
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
       # rechecks any interface whose source hash changed.
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: vendor/agda-stdlib
-          key: agda-stdlib-${{ runner.os }}-2.8.0-v2.3
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
 
       - name: Fetch Agda standard library 2.3
         run: |
           if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
             git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
           fi
 
@@ -695,6 +717,14 @@ jobs:
 
       - run: mix deps.get
       - run: make agda-agree AGDA="agda +RTS -M8G -A64M -RTS"
+
+      # Saved only after `make agda-agree` succeeds, so the stdlib modules
+      # the agreement checker compiles are kept for later runs.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
 
   visor:
     name: muro_visor
