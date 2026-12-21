@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.28.27
+
+The Elixir backend emits faster pure-BEAM code for byte folds and case-insensitive header-name comparisons, with the same results as before.
+
+- Compiled `:binary` patterns for literal needle scans are cached in `:persistent_term` through `muro_hot_pat_N/0`, so the pattern is compiled once per module instead of on every call.
+- Hot-byte skip scans emit a named tail-recursive `muro_hot_loop_N` over sub-binaries instead of indexed reads.
+- Short character-class scans (`muro_cls_scan_N`) walk binaries of at most 64 bytes with sub-binary clauses and byte guards, and fall back to `:binary.match` for longer inputs.
+- Case-insensitive ASCII equality of two slices emits `muro_ieq/2`, and a comparison against a bytes literal is inlined as a clause with `Bitwise.bor(byte, 32)` guards.
+- A `sliceFold` whose accumulator is a single-constructor `unboxed data` value with two or more fields, and whose step matches that accumulator and calls a helper on it, passes the fields as separate arguments to `muro_fold_N`, so the tuple is not rebuilt on every byte.
+
 ## 0.28.26
 
 Formalizes `Muro.IR.Check` on the 14-constructor `Muro.IR.Term` / `Fun` image under `--safe --without-K`, upgrades `Muro.Tower` ANF lowering to layout- and grade-aware `anfTypedProg` with `Muro.IR.Check` preservation, adds a second verified IR pass (post-ANF within-scope pure-call common subexpression elimination, `cseProg`) composed into a 3-pass vertical lowering tower, and aligns `lib/muro/ir/check.ex` on four edge cases uncovered by the proof.
