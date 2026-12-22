@@ -1,34 +1,30 @@
 defmodule Muro.EmitCSharpFormatTest do
   use ExUnit.Case, async: false
 
-  @dotnet_skip if(Muro.Test.Dotnet.sdk_available?(),
-                 do: false,
-                 else: "dotnet SDK is not available"
-               )
+  # `MURO_REQUIRE_DOTNET=1` fails the suite when the SDK probe or
+  # CSharpier does not answer. Otherwise each missing tool skips.
+  @sdk_mode Muro.Test.Dotnet.sdk_gate()
+  @dotnet_skip Muro.Test.Dotnet.skip_reason(@sdk_mode, "dotnet SDK is not available")
+  @csharpier_mode Muro.Test.Dotnet.formatter_gate("MURO_CSHARPIER", "csharpier")
+  @csharpier_skip Muro.Test.Dotnet.skip_reason(@csharpier_mode, "csharpier is not available")
 
-  @csharpier_skip (
-                    path =
-                      case System.get_env("MURO_CSHARPIER") do
-                        env when is_binary(env) and env != "" ->
-                          if(File.regular?(env), do: env, else: System.find_executable(env))
+  if @sdk_mode == :fail or @csharpier_mode == :fail do
+    setup_all do
+      reasons =
+        Enum.flat_map(
+          [
+            {@sdk_mode, Muro.Test.Dotnet.require_failure(:sdk)},
+            {@csharpier_mode, Muro.Test.Dotnet.require_failure("csharpier")}
+          ],
+          fn
+            {:fail, message} -> [message]
+            _ -> []
+          end
+        )
 
-                        _ ->
-                          System.find_executable("csharpier") ||
-                            Path.join(System.user_home!(), ".dotnet/tools/csharpier")
-                      end
-
-                    ok? =
-                      is_binary(path) and File.regular?(path) and
-                        match?(
-                          {_, 0},
-                          System.cmd(path, ["--version"],
-                            stderr_to_stdout: true,
-                            env: Muro.Test.Dotnet.env()
-                          )
-                        )
-
-                    if(ok?, do: false, else: "csharpier is not available")
-                  )
+      flunk(Enum.join(reasons, "\n"))
+    end
+  end
 
   @box_book """
   data List (A : Type) : Type where
@@ -43,6 +39,15 @@ defmodule Muro.EmitCSharpFormatTest do
 
   def nums : run List Nat := cons 1 (cons 2 nil)
   def nums-ok : evidence {nums ≡ cons 1 (cons 2 nil) : List Nat} := refl
+
+  def flag-t : run WBool := wtrue
+  def flag-t-ok : evidence {flag-t ≡ wtrue : WBool} := refl
+
+  def flag-f : run WBool := wfalse
+  def flag-f-ok : evidence {flag-f ≡ wfalse : WBool} := refl
+
+  def opt-hit : run Opt U8 := wsome (toU8 5)
+  def opt-hit-ok : evidence {opt-hit ≡ wsome (toU8 5) : Opt U8} := refl
 
   ν Stream (A : Type) : Type where
     uncons : Stream A → A × Stream A
@@ -62,7 +67,7 @@ defmodule Muro.EmitCSharpFormatTest do
     File.mkdir_p!(Path.dirname(book_path))
     File.write!(book_path, @box_book)
 
-    assert {:ok, %{source: emitted, tests: 2, skips: [_]}} =
+    assert {:ok, %{source: emitted, tests: 5, skips: [_]}} =
              Muro.emit_csharp_test(book_path, root: dir, book: "muro/box.muro")
 
     assert [
@@ -134,15 +139,21 @@ defmodule Muro.EmitCSharpFormatTest do
     [[modules]]
     book = "muro/box.muro"
     target = "BoxTests.cs"
+
+    [[modules]]
+    book = "muro/box.muro"
+    target = "NamespacedBoxTests.cs"
+    namespace = "Acme.Billing"
     """)
 
     assert {:ok, manifest} = Muro.Manifest.load(dir)
     assert {:ok, _} = Muro.Gen.generate(manifest, dir, version)
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
-    target = Path.join(dir, "BoxTests.cs")
-    before = File.read!(target)
-    assert before =~ "Skip = "
+    targets = [Path.join(dir, "BoxTests.cs"), Path.join(dir, "NamespacedBoxTests.cs")]
+    before = Map.new(targets, &{&1, File.read!(&1)})
+    assert before[Path.join(dir, "BoxTests.cs")] =~ "Skip = "
+    assert before[Path.join(dir, "NamespacedBoxTests.cs")] =~ "namespace Acme.Billing;\n"
 
     csproj = Path.join(dir, "FmtProbe.csproj")
 
@@ -150,14 +161,22 @@ defmodule Muro.EmitCSharpFormatTest do
       dotnet(["format", csproj, "--severity", "info", "--verify-no-changes"])
 
     assert fmt_code == 0, fmt_out
-    assert File.read!(target) == before
+
+    for target <- targets do
+      assert File.read!(target) == before[target]
+    end
+
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
     # Also run dotnet format in place without --verify-no-changes and ensure Skip stays intact.
     {fmt2_out, fmt2_code} = dotnet(["format", csproj, "--severity", "info"])
     assert fmt2_code == 0, fmt2_out
-    assert File.read!(target) == before
-    assert File.read!(target) =~ "Skip = "
+
+    for target <- targets do
+      assert File.read!(target) == before[target]
+      assert File.read!(target) =~ "Skip = "
+    end
+
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
     # Strict Roslyn analyzer build with XML docs and warnings as errors.
@@ -181,7 +200,7 @@ defmodule Muro.EmitCSharpFormatTest do
 
     {test_out, test_code} = dotnet(["test", csproj, "--no-build", "--nologo"])
     assert test_code == 0, test_out
-    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+2,\s+Skipped:\s+1/
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+10,\s+Skipped:\s+2/
   end
 
   @tag skip: @csharpier_skip
@@ -202,6 +221,16 @@ defmodule Muro.EmitCSharpFormatTest do
     target = "BoxTests.cs"
 
     [[modules]]
+    book = "muro/box.muro"
+    target = "NamespacedBoxTests.cs"
+    namespace = "Acme.Billing"
+
+    [[modules]]
+    book = "muro/box.muro"
+    target = "BoxImplTests.cs"
+    impl = "global::Host.BoxImpl"
+
+    [[modules]]
     book = "muro/empty.muro"
     target = "EmptyTests.cs"
     """)
@@ -210,7 +239,13 @@ defmodule Muro.EmitCSharpFormatTest do
     assert {:ok, _} = Muro.Gen.generate(manifest, dir, version)
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
-    targets = [Path.join(dir, "BoxTests.cs"), Path.join(dir, "EmptyTests.cs")]
+    targets = [
+      Path.join(dir, "BoxTests.cs"),
+      Path.join(dir, "NamespacedBoxTests.cs"),
+      Path.join(dir, "BoxImplTests.cs"),
+      Path.join(dir, "EmptyTests.cs")
+    ]
+
     before = Map.new(targets, &{&1, File.read!(&1)})
 
     bin = csharpier_bin!()
@@ -233,16 +268,7 @@ defmodule Muro.EmitCSharpFormatTest do
   end
 
   defp csharpier_bin! do
-    path =
-      case System.get_env("MURO_CSHARPIER") do
-        env when is_binary(env) and env != "" ->
-          if(File.regular?(env), do: env, else: System.find_executable(env))
-
-        _ ->
-          System.find_executable("csharpier") ||
-            Path.join(System.user_home!(), ".dotnet/tools/csharpier")
-      end
-
+    path = Muro.Test.Dotnet.resolve_formatter("MURO_CSHARPIER", "csharpier")
     if is_binary(path) and File.regular?(path), do: path, else: flunk("csharpier not found")
   end
 
