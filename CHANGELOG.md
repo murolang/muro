@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.31
+
+Extends `muro lower --from beam` to accept Erlang tuple records (`-record(name, {...}).`) across field access, single- and multi-field record updates, patterns, and `erlang:is_record/2,3`, while continuing to refuse OTP 29 native records (`-record #name{...}.`) with clear record-specific diagnostics (#549).
+
+- **Tuple-record reads, updates, and `badrecord` fallbacks (`lib/muro/beam/reader.ex`).** Accepts compiler-generated `primop 'match_fail'({'badrecord', _})` fallbacks inside `case` (matching `case_clause` and `badmap`) and lowers them to `b_err "badrecord"`, while continuing to refuse non-compiler-generated `badrecord` `match_fail` primops. Field access (`S#st.stock`), record updates (`S#st{stock = V}` via `setelement`), record defaults, zero-field records, nested record reads/updates, and disjunctive record guards are lowered and checked against live BEAM execution.
+- **`erlang:is_record/2` and `erlang:is_record/3` (`lib/muro/beam/reader.ex`, `lib/muro/beam/lower.ex`, `lib/muro/beam/runtime.muro`).** Adds `{:is_record, 2}` and `{:is_record, 3}` to the pure expression and guard BIF allowlists and lowers them to `b_is_record2` / `b_is_record3` in `lib/muro/beam/runtime.muro` (strict left-to-right evaluation, non-atom tag `badarg`, size `<= 0` returning `false`, atom size matching OTP 29 native-record queries as `false` for every lowered `BVal`, and any other size yielding `badarg`).
+- **Native-record refusals (`lib/muro/beam/reader.ex`, `manual/beam.md`).** Refuses OTP 29 native-record expressions, patterns, literals, `record_field` primops (in bodies and guards), `erlang:is_record/1`, `is_native_record`, and `is_record_accessible` with messages naming Erlang native records.
+- **Verification (`test/muro_beam_test.exs`, `test/fixtures/beam/`).** Replaces the old `refuse_record_field.erl` / `refuse_record_update.erl` fixtures with `record_ops.erl`, `record_stock.erl` / `record_stock.exs`, `record_native_query.erl`, and `refuse/refuse_native_{record,field,pat,update}.erl`, verifying live BEAM agreement on tuple-record operations, faults, guards, nested updates, `--print-muro` round-trip checking, and interleaving exploration.
+
 ## 0.28.30
 
 Extends `Muro.Tower` (`--safe --without-K`) with a horizontal cross-implementation migration kernel (`agda/Muro/Tower/Migrate.agda`), cross-VM mid-application migration between two distinct call-by-value virtual machines with one-shot capability non-resurrection (`agda/Muro/Tower/Migrate/VM.agda`), bidirectional protocol migration between `ZeroHeapMicroSys` and `MachineImgSys` (`agda/Muro/Tower/Protocol.agda`), and validated Elixir session checkpointing and cross-engine migration (`lib/muro/ir/session/migrate.ex`).

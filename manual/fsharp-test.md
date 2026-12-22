@@ -172,7 +172,7 @@ An F# test entry may omit the module. The target ends with `.fs`. `impl:` is an 
 
 ```elixir
 [
-  muro: "0.28.30",
+  muro: "0.28.31",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.fs",
      [kind: :fsharp_test, impl: "Host.Rounding"]}
