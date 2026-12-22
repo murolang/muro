@@ -80,6 +80,8 @@ A constructor type is claimed the same way, against the helper names `Unit`, `Mu
 
 The test module is the file stem, folded, with `Tests` appended, then double backticks when that whole name is a keyword. `rounding.muro` is `roundingTests`. `word-kind.muro` is `word_kindTests`. `class.muro` is `classTests`. `2nd.muro` is `muro_2ndTests`.
 
+By default the file starts with `module <stem>Tests`. Pass `--namespace NAME` (or `namespace: "NAME"` in `Muro.emit_fsharp_test/2` or a manifest) to prefix the module declaration as `module NAME.<stem>Tests` (keeping the blank line after `module` so default Fantomas 6 and 7 formatting stays unchanged). Use distinct namespaces when two books in one `.fsproj` share a stem or fold to the same module name (for example `examples/list.muro` and `examples/cshrl/std/list.muro`, or `word-kind.muro` and `word_kind.muro`) to avoid `FS0247` collisions. Segments of `NAME` are split on `.` outside double backticks, and each segment is an F# identifier that is not a keyword, or a double-backticked identifier (`Acme.Billing` and double-backticked keywords are accepted; `class`, `let`, `params`, `_`, `__LINE__`, `1bad`, `.Billing`, `Billing.`, and unclosed backticks are refused with `namespace must be an F# namespace name`). `--namespace` is the same flag used by `--backend csharp-test` and `--backend lean`; other backends refuse it.
+
 ## The implementation
 
 With no `--impl`, each fact that reduces on both sides compares the two normal forms. A param equation, or a side that does not reduce to a value, is a call of the file stem. `rounding.muro` calls `global.rounding.round`. `2nd.muro` calls `global.muro_2nd`. `Values.muro` calls `global.Values`. `MuroValues.muro` calls `global.MuroValues`, so the call is not the nested helper of the same name. A keyword stem is backticked. `class.muro` and `use.muro` call the modules below. A dotted name such as `--impl Host.Rounding` is also written `global.Host.Rounding`, so a test binding or constructor cannot shadow it. There is no F# image beside the file.
@@ -172,16 +174,18 @@ A function, a stream, an open name, `F32`, `Tensor`, and a word operation that d
 
 ## Manifest
 
-An F# test entry may omit the module. The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The emitter outputs default Fantomas 6 and 7 formatting directly, so running `fantomas` with default settings leaves the target unchanged. Projects with custom `.editorconfig` Fantomas settings should exclude generated `.fs` targets via `.fantomasignore`. Commit generated `.fs` targets with LF line endings and without a UTF-8 BOM (for example, `*.fs text eol=lf` in `.gitattributes` on Windows). The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+An F# test entry omits `module` (setting `module` on an `:fsharp_test` entry is an error; use `namespace` instead). The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `namespace:` is an optional F# namespace name (`namespace = "Acme.Billing"` in `muro.toml`). `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The second provenance line reads `// Do not edit; change the .muro file and run mix muro.gen.` even in `muro.toml` projects for header compatibility across backends; projects using the standalone binary run `muro gen`. The emitter outputs default Fantomas 6 and 7 formatting directly, so running `fantomas` with default settings leaves the target unchanged. Projects with custom `.editorconfig` Fantomas settings should exclude generated `.fs` targets via `.fantomasignore`. Commit generated `.fs` targets with LF line endings and without a UTF-8 BOM (for example, `*.fs text eol=lf` in `.gitattributes` on Windows). The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
 
 ```elixir
 [
   muro: "0.28.33",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.fs",
-     [kind: :fsharp_test, impl: "Host.Rounding"]}
+     [kind: :fsharp_test, impl: "Host.Rounding", namespace: "Acme.Billing"]}
   ]
 ]
 ```
 
-In `muro.toml` the same entry is `backend = "fsharp-test"`, `impl = "Host.Rounding"`, and `target` ending in `.fs`. `module` is omitted.
+In `muro.toml` the same entry is `backend = "fsharp-test"`, `impl = "Host.Rounding"`, optional `namespace = "Acme.Billing"`, and `target` ending in `.fs`. `module` is omitted.
+
+In an F# xUnit v2 `.fsproj` that sets `<GenerateProgramFile>false</GenerateProgramFile>` (the default `dotnet new xunit -lang F#` template), place generated `.fs` files after any host `.fs` files they call and before `Program.fs`; omitting `Program.fs` while `<GenerateProgramFile>false</GenerateProgramFile>` is set fails `-warnaserror` with `FS0988`, while xUnit v3 needs no `Program.fs`. For additional editor and test-runner integration notes (such as SharpLSP `DisplayName` parsing and `muro check --json` details), see [Editor and test-runner integration notes](check-json.md#editor-and-test-runner-integration-notes).
