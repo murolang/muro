@@ -13,10 +13,15 @@ defmodule Muro.Emit.FSharpTest do
   xUnit and nothing else. A param equation, or a side that does not
   reduce to a value, still names a host module (the file stem, unless
   `impl:` names one). There is no F# image beside the file. `impl:`
-  names a module and the left-hand side is a call of that module. A
-  simple module name is written `global.T`, so it is not a nested
-  helper. The path is fixed when the file is written. There is no
-  environment override.
+  names a module and the left-hand side is a call of that module. Every
+  framework reference and every `impl:` call is written with `global.`,
+  so neither `MuroValues` nor a test binding can shadow `Xunit`,
+  `System`, or the implementation module. The path is fixed when the
+  file is written. There is no environment override.
+
+  Output matches default Fantomas 6 and 7 formatting, so running
+  `fantomas` leaves generated files unchanged and keeps `muro gen
+  --check` passing.
 
   The value helpers live in a nested `module MuroValues`. The name is
   reserved, so a constructor or a test binding that would take it is
@@ -25,16 +30,18 @@ defmodule Muro.Emit.FSharpTest do
   `print_value/2` is the one place a value becomes an F# expression.
 
   `Nat` is `bigint`. A `Nat` is unbounded, and a fixed-width integer
-  would wrap. The digits are parsed with `NumberStyles.None` and
-  `CultureInfo.InvariantCulture`, so the literal does not depend on
-  the host culture. Machine words are the matching F# integers:
+  would wrap. The digits are parsed with
+  `global.System.Globalization.NumberStyles.None` and
+  `global.System.Globalization.CultureInfo.InvariantCulture`, so the
+  literal does not depend on the host culture and the file needs no
+  `open` declarations. Machine words are the matching F# integers:
   `byte`, `uint32`, `uint64`, and `int64`. `I64` is the signed
-  residue. `System.Int64.MinValue` is that constant. F# accepts
+  residue. `global.System.Int64.MinValue` is that constant. F# accepts
   `-9223372036854775808L`. The name is the clearer spelling, and it
   is the constant the C# suite prints as `long.MinValue`.
 
-  `WBool` is the F# `bool` `true` or `false`. `Assert.Equal` compares
-  those values. The xUnit analyzer diagnostic xUnit2004, which
+  `WBool` is the F# `bool` `true` or `false`. `global.Xunit.Assert.Equal`
+  compares those values. The xUnit analyzer diagnostic xUnit2004, which
   rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not
   run on F#.
 
@@ -69,24 +76,29 @@ defmodule Muro.Emit.FSharpTest do
   @i64_half 9_223_372_036_854_775_808
   @i64_min -9_223_372_036_854_775_808
 
-  @used_key :muro_fsharp_used
+  # Default Fantomas 6 and 7 width thresholds.
+  @max_line_length 120
+  @max_fn_binding_width 40
 
-  # F# keywords, including the operator keywords and the words the
-  # language reserves for later. A double-backticked spelling is that
+  # F# keywords, including the operator keywords, the words the
+  # language reserves for later (such as `params`), and compiler
+  # generated literals (`__LINE__`, `__SOURCE_FILE__`,
+  # `__SOURCE_DIRECTORY__`). A double-backticked spelling is that
   # identifier. `record`, `field`, `extension`, and `allows` are not
   # keywords here. `_` is included because a bare underscore is the
   # wildcard, not an identifier (FS0010).
   @keywords MapSet.new(~w(
-    _ abstract and as assert asr atomic base begin break checked class
+    _ __LINE__ __SOURCE_DIRECTORY__ __SOURCE_FILE__
+    abstract and as assert asr atomic base begin break checked class
     component const constraint constructor continue default delegate do
     done downcast downto eager elif else end event exception extern
     external false finally fixed for fun function functor global if in
     include inherit inline interface internal land lazy let lor lsl lsr
     lxor match member method mixin mod module mutable namespace new not
-    null object of open or override parallel private process protected
-    public pure rec return sealed sig static struct tailcall then to
-    trait true try type upcast use val virtual void volatile when while
-    with yield
+    null object of open or override parallel params private process
+    protected public pure rec return sealed sig static struct tailcall
+    then to trait true try type upcast use val virtual void volatile
+    when while with yield
   ))
 
   # Bindings that hide `obj`, or that xUnit rejects as test names.
@@ -121,13 +133,7 @@ defmodule Muro.Emit.FSharpTest do
     {impl, explicit?} = impl_of(path, opts)
 
     with :ok <- impl_error(impl) do
-      Process.put(@used_key, empty_used())
-
-      try do
-        render_noted(path, book, opts, impl, explicit?)
-      after
-        Process.delete(@used_key)
-      end
+      render_noted(path, book, opts, impl, explicit?)
     end
   end
 
@@ -142,7 +148,7 @@ defmodule Muro.Emit.FSharpTest do
     gloss = glossary(book)
 
     case typed(peel(term), book, gloss) do
-      {:ok, source, _ty} -> {:ok, source}
+      {:ok, expr, _ty, _used} -> {:ok, flat_expr(expr)}
       {:error, _} = err -> err
     end
   end
@@ -214,9 +220,9 @@ defmodule Muro.Emit.FSharpTest do
           do: collected.items,
           else: oracle_items(collected.items, book, collected.ctx)
 
-      used = Process.get(@used_key) || empty_used()
       items = assign_funs(items)
       {tests, skips} = partition(items)
+      used = collect_used(tests)
 
       source =
         source(collected.ctx, impl, explicit?, module_name(path), items, used, gloss)
@@ -229,11 +235,12 @@ defmodule Muro.Emit.FSharpTest do
     Keyword.merge(opts,
       print: fn term, scope ->
         case typed(peel(term), scope, gloss) do
-          {:ok, source, _ty} -> {:ok, source}
+          {:ok, expr, _ty, used} -> {:ok, {expr, used}}
           {:error, _} = err -> err
         end
       end,
-      names: &method_names/1
+      names: &method_names/1,
+      words: true
     )
   end
 
@@ -468,20 +475,11 @@ defmodule Muro.Emit.FSharpTest do
   # sit at column 0. A nested module still uses `=`.
   defp module_src(ctx, mod, impl, items, used, gloss) do
     body =
-      [opens(used, items), const_src(ctx), values_src(used, gloss), tests_src(items, impl)]
+      [const_src(ctx), values_src(used, gloss), tests_src(items, impl)]
       |> Enum.reject(&(&1 == ""))
       |> Enum.join("\n\n")
 
-    "module #{mod}\n" <> body
-  end
-
-  defp opens(used, items) do
-    rows =
-      []
-      |> add_row(used.nat, "open System.Globalization")
-      |> add_row(items != [], "open Xunit")
-
-    Enum.join(rows, "\n")
+    "module #{mod}\n\n" <> body
   end
 
   defp const_src(ctx) do
@@ -504,17 +502,21 @@ defmodule Muro.Emit.FSharpTest do
     rows =
       []
       |> add_row(used.unit, "type Unit = | Unit")
-      |> add_row(used.bytes, "type MuroBytes = | MuroBytes of string")
-      |> add_row(used.atom, "type MuroAtom = | MuroAtom of string")
+      |> add_row(used.bytes, "type MuroBytes = MuroBytes of string")
+      |> add_row(used.atom, "type MuroAtom = MuroAtom of string")
       |> add_row(used.none, "type MuroNone = | MuroNone")
-      |> add_row(used.some, "type MuroSome<'T0> = | MuroSome of 'T0")
+      |> add_row(used.some, "type MuroSome<'T0> = MuroSome of 'T0")
 
     if used.nat do
       rows ++
         [
           """
           let MuroNat (digits: string) : bigint =
-              bigint.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture)
+              bigint.Parse(
+                  digits,
+                  global.System.Globalization.NumberStyles.None,
+                  global.System.Globalization.CultureInfo.InvariantCulture
+              )
           """
           |> String.trim_trailing("\n")
         ]
@@ -535,16 +537,31 @@ defmodule Muro.Emit.FSharpTest do
     end)
   end
 
-  defp union_decl(name, n) do
+  defp union_decl(name, 0) do
     head = if rqa?(name), do: "[<RequireQualifiedAccess>]\n", else: ""
+    flat = "type #{name} = | #{name}"
 
     body =
-      if n == 0 do
-        "type #{name} = | #{name}"
+      if 4 + String.length(flat) <= @max_line_length do
+        flat
       else
-        params = Enum.map_join(0..(n - 1), ", ", &"'T#{&1}")
-        fields = Enum.map_join(0..(n - 1), " * ", &"'T#{&1}")
-        "type #{name}<#{params}> = | #{name} of #{fields}"
+        "type #{name} =\n    | #{name}"
+      end
+
+    head <> body
+  end
+
+  defp union_decl(name, n) when n > 0 do
+    head = if rqa?(name), do: "[<RequireQualifiedAccess>]\n", else: ""
+    params = Enum.map_join(0..(n - 1), ", ", &"'T#{&1}")
+    fields = Enum.map_join(0..(n - 1), " * ", &"'T#{&1}")
+    flat = "type #{name}<#{params}> = #{name} of #{fields}"
+
+    body =
+      if 4 + String.length(flat) <= @max_line_length do
+        flat
+      else
+        "type #{name}<#{params}> =\n    | #{name} of #{fields}"
       end
 
     head <> body
@@ -556,11 +573,25 @@ defmodule Muro.Emit.FSharpTest do
   defp test_clause({:test, test}, impl) do
     {_id, message} = Equations.label(test)
 
+    assert_call =
+      {:call, "global.Xunit.Assert.Equal", false,
+       [side_expr(test.rhs, impl), side_expr(test.lhs, impl)]}
+
+    flat_body = flat_expr(assert_call)
+    single_line = "let #{test.fs_fun} () = #{flat_body}"
+
+    binding =
+      if String.length(flat_body) < @max_fn_binding_width and
+           String.length(single_line) <= @max_line_length do
+        single_line
+      else
+        "let #{test.fs_fun} () =\n    " <> format_expr(assert_call, 4, 4)
+      end
+
     """
     // #{one_line(message)}
-    [<Fact(DisplayName = #{fs_str(message)})>]
-    let #{test.fs_fun} () =
-        Assert.Equal(#{side(test.rhs, impl)}, #{side(test.lhs, impl)})
+    [<global.Xunit.Fact(DisplayName = #{fs_str(message)})>]
+    #{binding}
     """
     |> String.trim_trailing("\n")
   end
@@ -569,33 +600,123 @@ defmodule Muro.Emit.FSharpTest do
     {_id, message} = Equations.label(skip)
     reason = "#{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}"
 
+    disp = fs_str(message)
+    skip_str = fs_str(reason)
+    flat_attr = "[<global.Xunit.Fact(DisplayName = #{disp}, Skip = #{skip_str})>]"
+
+    attr =
+      if String.length(flat_attr) <= @max_line_length + 3 do
+        flat_attr
+      else
+        disp_arg = format_named_attr("DisplayName", disp, 20)
+        skip_arg = format_named_attr("Skip", skip_str, 20)
+        "[<global.Xunit.Fact(#{disp_arg},\n                    #{skip_arg})>]"
+      end
+
+    single_skip = "let #{skip.fs_fun} () = ()"
+
+    binding =
+      if String.length(single_skip) <= @max_line_length do
+        single_skip
+      else
+        "let #{skip.fs_fun} () =\n    ()"
+      end
+
     """
     // #{one_line(message)}
-    [<Fact(DisplayName = #{fs_str(message)}, Skip = #{fs_str(reason)})>]
-    let #{skip.fs_fun} () =
-        ()
+    #{attr}
+    #{binding}
     """
     |> String.trim_trailing("\n")
   end
 
   # The right-hand side is the expected value. `Assert.Equal` takes
   # that argument first. A call is tupled, so it is an F# function of
-  # one tuple or a .NET method. A simple (non-namespaced) name is
-  # written `global.T`, so a stem or `--impl` literally named
-  # `MuroValues` is not the nested helper of the same name.
-  defp side({:call, fun, []}, impl), do: "#{qualify_impl(impl)}.#{fun}()"
+  # one tuple or a .NET method. Every impl path is written `global.T`,
+  # so neither `MuroValues` nor a test binding matching the root segment
+  # can shadow it.
+  defp side_expr({:call, fun, args}, impl) do
+    {:call, "#{qualify_impl(impl)}.#{fun}", space_before_paren?(fun),
+     Enum.map(args, &elem(&1, 0))}
+  end
 
-  defp side({:call, fun, args}, impl),
-    do: "#{qualify_impl(impl)}.#{fun}(#{Enum.join(args, ", ")})"
+  defp side_expr({:value, {expr, _used}}, _impl), do: expr
 
-  defp side({:value, source}, _impl), do: source
+  defp qualify_impl(impl), do: "global." <> impl
 
-  defp qualify_impl(impl) do
-    if String.contains?(impl, "."), do: impl, else: "global." <> impl
+  # Fantomas default `fsharp_space_before_lowercase_invocation = true`
+  # omits the space before `(` only for an unbackticked identifier that
+  # starts with an ASCII uppercase letter.
+  defp space_before_paren?(<<c, _::binary>>) when c in ?A..?Z, do: false
+  defp space_before_paren?(_name), do: true
+
+  defp flat_expr({:lit, text}), do: text
+
+  defp flat_expr({:call, head, space?, []}) do
+    sep = if space?, do: " ", else: ""
+    "#{head}#{sep}()"
+  end
+
+  defp flat_expr({:call, head, space?, args}) do
+    sep = if space?, do: " ", else: ""
+    "#{head}#{sep}(#{Enum.map_join(args, ", ", &flat_expr/1)})"
+  end
+
+  defp flat_expr({:pair, a, b}) do
+    "(#{flat_expr(a)}, #{flat_expr(b)})"
+  end
+
+  defp format_expr({:lit, text}, _col, _indent), do: text
+
+  defp format_expr({:call, _head, _space?, []} = call, _col, _indent), do: flat_expr(call)
+
+  defp format_expr({:call, head, space?, args} = call, col, indent) do
+    flat = flat_expr(call)
+
+    if col + String.length(flat) <= @max_line_length do
+      flat
+    else
+      sep = if space?, do: " ", else: ""
+      arg_indent = indent + 4
+      arg_pad = String.duplicate(" ", arg_indent)
+      close_pad = String.duplicate(" ", col)
+
+      formatted_args =
+        args
+        |> Enum.map(fn arg -> arg_pad <> format_expr(arg, arg_indent, arg_indent) end)
+        |> Enum.join(",\n")
+
+      "#{head}#{sep}(\n#{formatted_args}\n#{close_pad})"
+    end
+  end
+
+  defp format_expr({:pair, a, b} = pair, col, indent) do
+    flat = flat_expr(pair)
+
+    # Fantomas checks parenthesized tuple width before emitting the closing `)`.
+    if col + String.length(flat) - 1 <= @max_line_length do
+      flat
+    else
+      inner_col = col + 1
+      second_pad = String.duplicate(" ", inner_col)
+      first = format_expr(a, inner_col, indent)
+      second = format_expr(b, inner_col, inner_col)
+      "(#{first},\n#{second_pad}#{second})"
+    end
+  end
+
+  defp format_named_attr(name, val_str, col) do
+    flat = "#{name} = #{val_str}"
+
+    if col + String.length(flat) <= @max_line_length do
+      flat
+    else
+      "#{name} =\n" <> String.duplicate(" ", col + 4) <> val_str
+    end
   end
 
   defp one_line(text) do
-    text |> to_string() |> String.replace(~r/[\r\n]/, " ")
+    text |> to_string() |> String.replace(~r/[\r\n\x{0085}\x{2028}\x{2029}]/u, " ")
   end
 
   defp indent(text, n) do
@@ -621,21 +742,34 @@ defmodule Muro.Emit.FSharpTest do
     }
   end
 
-  defp note(flag) when is_atom(flag) do
-    case Process.get(@used_key) do
-      nil -> :ok
-      used -> Process.put(@used_key, Map.put(used, flag, true))
-    end
+  defp used_flag(flag) when is_atom(flag), do: Map.put(empty_used(), flag, true)
+
+  defp used_ctor(name) when is_binary(name), do: %{empty_used() | ctors: MapSet.new([name])}
+
+  defp merge_used(a, b) do
+    %{
+      nat: a.nat or b.nat,
+      bytes: a.bytes or b.bytes,
+      atom: a.atom or b.atom,
+      unit: a.unit or b.unit,
+      none: a.none or b.none,
+      some: a.some or b.some,
+      ctors: MapSet.union(a.ctors, b.ctors)
+    }
   end
 
-  defp note_ctor(name) when is_binary(name) do
-    case Process.get(@used_key) do
-      nil ->
-        :ok
+  defp collect_used(tests) do
+    Enum.reduce(tests, empty_used(), fn test, acc ->
+      acc
+      |> merge_used(used_of_side(test.lhs))
+      |> merge_used(used_of_side(test.rhs))
+    end)
+  end
 
-      used ->
-        Process.put(@used_key, %{used | ctors: MapSet.put(used.ctors, name)})
-    end
+  defp used_of_side({:value, {_expr, used}}), do: used
+
+  defp used_of_side({:call, _fun, args}) do
+    Enum.reduce(args, empty_used(), fn {_expr, used}, acc -> merge_used(acc, used) end)
   end
 
   defp glossary(book) do
@@ -692,14 +826,13 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp typed(:one, _book, _gloss) do
-    note(:unit)
-    {:ok, "MuroValues.Unit", "MuroValues.Unit"}
+    {:ok, {:lit, "MuroValues.Unit"}, "MuroValues.Unit", used_flag(:unit)}
   end
 
   defp typed({:pair, a, b}, book, gloss) do
-    with {:ok, x, tx} <- typed(peel(a), book, gloss),
-         {:ok, y, ty} <- typed(peel(b), book, gloss) do
-      {:ok, "(#{x}, #{y})", "(#{tx} * #{ty})"}
+    with {:ok, x, tx, ux} <- typed(peel(a), book, gloss),
+         {:ok, y, ty, uy} <- typed(peel(b), book, gloss) do
+      {:ok, {:pair, x, y}, "(#{tx} * #{ty})", merge_used(ux, uy)}
     end
   end
 
@@ -719,15 +852,14 @@ defmodule Muro.Emit.FSharpTest do
   defp typed({:word, false, []}, _book, _gloss), do: wbool_src(false)
 
   defp typed({:word, :none, []}, _book, _gloss) do
-    note(:none)
-    {:ok, "MuroValues.MuroNone", "MuroValues.MuroNone"}
+    {:ok, {:lit, "MuroValues.MuroNone"}, "MuroValues.MuroNone", used_flag(:none)}
   end
 
   defp typed({:word, :some, [payload]}, book, gloss) do
     case typed(peel(payload), book, gloss) do
-      {:ok, src, ty} ->
-        note(:some)
-        {:ok, "MuroValues.MuroSome(#{src})", "MuroValues.MuroSome<#{ty}>"}
+      {:ok, expr, ty, used} ->
+        {:ok, {:call, "MuroValues.MuroSome", false, [expr]}, "MuroValues.MuroSome<#{ty}>",
+         merge_used(used, used_flag(:some))}
 
       {:error, _} = err ->
         err
@@ -744,8 +876,8 @@ defmodule Muro.Emit.FSharpTest do
   defp typed({:bcat, _, _} = term, _book, _gloss), do: bytes_term(term)
 
   defp typed({:atom, name}, _book, _gloss) when is_binary(name) do
-    note(:atom)
-    {:ok, "MuroValues.MuroAtom(#{fs_str(name)})", "MuroValues.MuroAtom"}
+    {:ok, {:call, "MuroValues.MuroAtom", false, [{:lit, fs_str(name)}]}, "MuroValues.MuroAtom",
+     used_flag(:atom)}
   end
 
   defp typed({:lam, _, _, _, _}, _book, _gloss), do: {:error, :function}
@@ -785,28 +917,28 @@ defmodule Muro.Emit.FSharpTest do
   defp typed(_other, _book, _gloss), do: {:error, :shape}
 
   defp nat_src(n) when is_integer(n) and n >= 0 do
-    note(:nat)
-    {:ok, "MuroValues.MuroNat(#{fs_str(Integer.to_string(n))})", "bigint"}
+    {:ok, {:call, "MuroValues.MuroNat", false, [{:lit, fs_str(Integer.to_string(n))}]}, "bigint",
+     used_flag(:nat)}
   end
 
   defp wbool_src(value) when is_boolean(value) do
     lit = if value, do: "true", else: "false"
-    {:ok, lit, "bool"}
+    {:ok, {:lit, lit}, "bool", empty_used()}
   end
 
   defp word_src(k, n) do
     n = Word.residue(k, n)
 
     case k do
-      :u8 -> {:ok, "#{n}uy", "byte"}
-      :u32 -> {:ok, "#{n}u", "uint32"}
-      :u64 -> {:ok, "#{n}UL", "uint64"}
+      :u8 -> {:ok, {:lit, "#{n}uy"}, "byte", empty_used()}
+      :u32 -> {:ok, {:lit, "#{n}u"}, "uint32", empty_used()}
+      :u64 -> {:ok, {:lit, "#{n}UL"}, "uint64", empty_used()}
       :i64 -> i64_src(signed_i64(n))
     end
   end
 
-  defp i64_src(@i64_min), do: {:ok, "System.Int64.MinValue", "int64"}
-  defp i64_src(n) when is_integer(n), do: {:ok, "#{n}L", "int64"}
+  defp i64_src(@i64_min), do: {:ok, {:lit, "global.System.Int64.MinValue"}, "int64", empty_used()}
+  defp i64_src(n) when is_integer(n), do: {:ok, {:lit, "#{n}L"}, "int64", empty_used()}
 
   defp signed_i64(n) do
     n = Word.residue(:i64, n)
@@ -822,9 +954,8 @@ defmodule Muro.Emit.FSharpTest do
         case live_args(info, args) do
           {:ok, live} ->
             case print_many(live, book, gloss) do
-              {:ok, srcs, tys} ->
-                note_ctor(name)
-                ctor_src(info.fs, srcs, tys)
+              {:ok, exprs, tys, used} ->
+                ctor_src(info.fs, exprs, tys, merge_used(used, used_ctor(name)))
 
               {:error, _} = err ->
                 err
@@ -839,7 +970,7 @@ defmodule Muro.Emit.FSharpTest do
     end
   end
 
-  defp ctor_src(name, srcs, tys) do
+  defp ctor_src(name, exprs, tys, used) do
     ty =
       if tys == [] do
         "MuroValues.#{name}"
@@ -847,19 +978,17 @@ defmodule Muro.Emit.FSharpTest do
         "MuroValues.#{name}<#{Enum.join(tys, ", ")}>"
       end
 
-    {:ok, case_value(name, srcs), ty}
+    {:ok, case_expr(name, exprs), ty, used}
   end
 
-  defp case_value(name, []) do
-    if rqa?(name), do: "MuroValues.#{name}.#{name}", else: "MuroValues.#{name}"
+  defp case_expr(name, []) do
+    head = if rqa?(name), do: "MuroValues.#{name}.#{name}", else: "MuroValues.#{name}"
+    {:lit, head}
   end
 
-  defp case_value(name, srcs) do
-    fields = Enum.join(srcs, ", ")
-
-    if rqa?(name),
-      do: "MuroValues.#{name}.#{name}(#{fields})",
-      else: "MuroValues.#{name}(#{fields})"
+  defp case_expr(name, exprs) do
+    head = if rqa?(name), do: "MuroValues.#{name}.#{name}", else: "MuroValues.#{name}"
+    {:call, head, space_before_paren?(name), exprs}
   end
 
   defp live_args(info, args) do
@@ -889,10 +1018,13 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp print_many(args, book, gloss) do
-    Enum.reduce_while(args, {:ok, [], []}, fn arg, {:ok, srcs, tys} ->
+    Enum.reduce_while(args, {:ok, [], [], empty_used()}, fn arg, {:ok, exprs, tys, used} ->
       case typed(peel(arg), book, gloss) do
-        {:ok, src, ty} -> {:cont, {:ok, srcs ++ [src], tys ++ [ty]}}
-        {:error, _} = err -> {:halt, err}
+        {:ok, expr, ty, arg_used} ->
+          {:cont, {:ok, exprs ++ [expr], tys ++ [ty], merge_used(used, arg_used)}}
+
+        {:error, _} = err ->
+          {:halt, err}
       end
     end)
   end
@@ -907,7 +1039,7 @@ defmodule Muro.Emit.FSharpTest do
 
   defp text_literal(bin) do
     if String.valid?(bin) do
-      {:ok, fs_str(bin), "string"}
+      {:ok, {:lit, fs_str(bin)}, "string", empty_used()}
     else
       {:error, {:text, "normal form is a string that is not valid UTF-8"}}
     end
@@ -921,9 +1053,10 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp bytes_literal(bin) do
-    note(:bytes)
     hex = Base.encode16(bin, case: :lower)
-    {:ok, "MuroValues.MuroBytes(#{fs_str(hex)})", "MuroValues.MuroBytes"}
+
+    {:ok, {:call, "MuroValues.MuroBytes", false, [{:lit, fs_str(hex)}]}, "MuroValues.MuroBytes",
+     used_flag(:bytes)}
   end
 
   defp flatten_text({:slit, bin}) when is_binary(bin) do
