@@ -41,12 +41,17 @@ defmodule Muro.Manifest do
       refused. The path is not the test target. In `muro.toml` the
       key is `checker`. Omitted, the checker stays in the test file.
       For `:rust_test`, `impl:` is a Rust path. For
-      `:csharp_test`, `impl:` is a C# type name. For
-      `:fsharp_test`, `impl:` is an F# module name. An optional
+      `:csharp_test`, `impl:` is a C# type name and an optional
+      `namespace:` is a C# namespace name (emitting `namespace NAME;`).
+      For `:fsharp_test`, `impl:` is an F# module name and an optional
+      `namespace:` is an F# namespace name (emitting
+      `module NAME.<stem>Tests`). An optional
       `imports:` boolean is valid for all five.
       `imports: true` collects closed equations from the files that
       book imports directly. The default is `false`. `imports:` on an
-      `:elixir` entry is an error.
+      `:elixir` entry is an error. `namespace:` on any kind other than
+      `:csharp_test` or `:fsharp_test` is an error, and setting
+      `module` on a `:csharp_test` or `:fsharp_test` entry is an error.
       `kind: :rust_runtime` writes the Rust runtime as one module
       (`Muro.Emit.Rust.runtime_source/0`), and `kind: :rattle_runtime`
       writes the Rattle runtime (`Muro.Emit.Rattle.runtime_source/0`).
@@ -106,7 +111,7 @@ defmodule Muro.Manifest do
 
   @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
   @refused_keys [:against, :book, :breaks]
-  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker, :namespace]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -1042,6 +1047,8 @@ defmodule Muro.Manifest do
     {checker, checker_errors} =
       take_checker(opts, kind, kind_errors == [], target_rel, index, root)
 
+    {namespace, namespace_errors} = take_namespace(opts, kind, kind_errors == [], index)
+
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
         extension_errors(kind, target_rel, index)
@@ -1056,7 +1063,8 @@ defmodule Muro.Manifest do
         opt_errors ++
         kind_errors ++
         impl_errors ++
-        import_errors ++ c_prefix_errors ++ runtime_errors ++ checker_errors ++ ext_errors
+        import_errors ++
+        c_prefix_errors ++ runtime_errors ++ checker_errors ++ namespace_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
@@ -1069,7 +1077,8 @@ defmodule Muro.Manifest do
           imports: imports,
           c_prefix: c_prefix,
           runtime: runtime,
-          checker: checker
+          checker: checker,
+          namespace: namespace
         }
       end
 
@@ -1426,6 +1435,58 @@ defmodule Muro.Manifest do
     end
   end
 
+  defp take_namespace(opts, kind, kind_ok?, index) do
+    case Keyword.fetch(opts, :namespace) do
+      :error ->
+        {nil, []}
+
+      {:ok, value} ->
+        errors =
+          []
+          |> namespace_kind_error(kind, kind_ok?, index)
+          |> namespace_value_error(value, kind, kind_ok?, index)
+
+        if errors == [], do: {value, []}, else: {nil, errors}
+    end
+  end
+
+  defp namespace_kind_error(errors, kind, true, _index)
+       when kind in [:csharp_test, :fsharp_test],
+       do: errors
+
+  defp namespace_kind_error(errors, _kind, true, index) do
+    errors ++
+      [
+        "modules entry #{index}: namespace: is only valid for kind: :csharp_test or kind: :fsharp_test"
+      ]
+  end
+
+  defp namespace_kind_error(errors, _kind, false, _index), do: errors
+
+  defp namespace_value_error(errors, value, :csharp_test, true, index) do
+    if Muro.Emit.CSharpTest.namespace_name?(value) do
+      errors
+    else
+      errors ++
+        [
+          "modules entry #{index}: namespace must be a C# namespace name, got: #{inspect(value)}"
+        ]
+    end
+  end
+
+  defp namespace_value_error(errors, value, :fsharp_test, true, index) do
+    if Muro.Emit.FSharpTest.namespace_name?(value) do
+      errors
+    else
+      errors ++
+        [
+          "modules entry #{index}: namespace must be an F# namespace name, got: #{inspect(value)}"
+        ]
+    end
+  end
+
+  defp namespace_value_error(errors, _value, _kind, _kind_ok?, _index), do: errors
+
   defp validate_module(nil, _index, kind)
        when kind in [
               :c,
@@ -1450,6 +1511,13 @@ defmodule Muro.Manifest do
               :mermaid
             ],
        do: []
+
+  defp validate_module(module, index, kind)
+       when not is_nil(module) and kind in [:csharp_test, :fsharp_test] do
+    [
+      "modules entry #{index}: module is not valid for kind: #{inspect(kind)}; use namespace: instead"
+    ]
+  end
 
   defp validate_module(module, index, _kind) do
     if alias_atom?(module) do

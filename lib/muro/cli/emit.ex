@@ -78,7 +78,7 @@ defmodule Muro.CLI.Emit do
         value: "MODULE",
         default: "the file stem",
         doc:
-          "With --backend pytest, the Python module the tests import. Each segment is an identifier and not a keyword. Absent, the module is the file stem folded to an identifier, or <name>_muro when that name is a standard-library module or a hard keyword. MURO_IMPL_<STEM> overrides it when the tests run, and that does not change the file. The variable is the book stem, so string.muro is MURO_IMPL_STRING. With --backend rust-test, a Rust path the tests call. Each segment is an identifier, a path keyword (crate, self, super, Self), or r# plus an identifier. Absent, the tests call the emitted <stem>.rs beside the test file. The Rust path is fixed in the file. With --backend csharp-test, a C# type the tests call. Each segment is an identifier that is not a keyword, or @ plus an identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The type is fixed in the file. With --backend fsharp-test, an F# module the tests call. Each segment is an identifier that is not a keyword, or a double-backticked identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The module is fixed in the file. Other backends refuse the flag."
+          "With --backend pytest, the Python module the tests import. Each segment is an identifier and not a keyword. Absent, the module is the file stem folded to an identifier, or <name>_muro when that name is a standard-library module or a hard keyword. MURO_IMPL_<STEM> overrides it when the tests run, and that does not change the file. The variable is the book stem, so string.muro is MURO_IMPL_STRING. With --backend rust-test, a Rust path the tests call. Each segment is an identifier, a path keyword (crate, self, super, Self), or r# plus an identifier. Absent, the tests call the emitted <stem>.rs beside the test file. The Rust path is fixed in the file. With --backend csharp-test, a C# type the tests call, optionally prefixed with global::. Each segment is an identifier that is not a keyword, or @ plus an identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The type is fixed in the file. With --backend fsharp-test, an F# module the tests call. Each segment is an identifier that is not a keyword, or a double-backticked identifier. Absent, a fact that reduces on both sides compares the two normal forms, and a param or a side that does not reduce is a call of the file stem. The module is fixed in the file. Other backends refuse the flag."
       },
       %{
         name: :prefix,
@@ -122,9 +122,9 @@ defmodule Muro.CLI.Emit do
         name: :namespace,
         type: :string,
         value: "NAME",
-        default: "the book stem",
+        default: "the book stem (lean), or none (csharp-test, fsharp-test)",
         doc:
-          "With --backend lean, the Lean namespace that holds every definition. NAME is one or more dot-separated identifiers, none a Lean keyword. Other backends refuse the flag. Absent, it is the book stem in UpperCamel: keyed-release.muro is KeyedRelease."
+          "With --backend lean, the Lean namespace that holds every definition. NAME is one or more dot-separated identifiers, none a Lean keyword. Absent, it is the book stem in UpperCamel: keyed-release.muro is KeyedRelease. With --backend csharp-test, wrap the test class in a file-scoped `namespace NAME;` declaration. Each segment is a C# identifier that is not a keyword, or @ plus an identifier. Absent, no namespace is emitted. With --backend fsharp-test, prefix the top-level module declaration as `module NAME.<stem>Tests`. Each segment is an F# identifier that is not a keyword, or a double-backticked identifier. Absent, the file starts with `module <stem>Tests`. Other backends refuse the flag."
       },
       %{
         name: :package,
@@ -357,8 +357,9 @@ defmodule Muro.CLI.Emit do
           runtime != nil and backend == "rattle" and not Muro.Emit.Rattle.runtime_path?(runtime) ->
             {:raise, "", Muro.Emit.Rattle.runtime_path_msg(runtime)}
 
-          namespace not in [nil, ""] and backend != "lean" ->
-            {:raise, "", "--namespace is only valid with --backend lean"}
+          namespace != nil and backend not in ["lean", "csharp-test", "fsharp-test"] ->
+            {:raise, "",
+             "--namespace is only valid with --backend lean, --backend csharp-test, or --backend fsharp-test"}
 
           out not in [nil, ""] and backend not in ["wgsl", "rattle"] ->
             {:raise, "", "--out is only valid with --backend wgsl or --backend rattle"}
@@ -375,7 +376,7 @@ defmodule Muro.CLI.Emit do
           true ->
             fo =
               if(fuel, do: [fuel: fuel], else: []) ++
-                if(namespace not in [nil, ""], do: [namespace: namespace], else: []) ++
+                if(namespace != nil, do: [namespace: namespace], else: []) ++
                 if(runtime, do: [runtime: runtime, emit_runtime: emit_runtime?], else: []) ++
                 if(no_judge?, do: [judge: false], else: []) ++
                 if(v_module not in [nil, ""], do: [module: v_module], else: []) ++
@@ -583,9 +584,14 @@ defmodule Muro.CLI.Emit do
   end
 
   defp emit_csharp_test(path, imports?, impl, fo) do
+    namespace = Keyword.get(fo, :namespace)
+
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.CSharpTest.type_name?(impl) ->
         {:raise, "", "--impl must be a C# type name, got: #{inspect(impl)}"}
+
+      not is_nil(namespace) and not Muro.Emit.CSharpTest.namespace_name?(namespace) ->
+        {:raise, "", "--namespace must be a C# namespace name, got: #{inspect(namespace)}"}
 
       true ->
         opts = fo ++ if(imports?, do: [imports: true], else: [])
@@ -607,9 +613,14 @@ defmodule Muro.CLI.Emit do
   end
 
   defp emit_fsharp_test(path, imports?, impl, fo) do
+    namespace = Keyword.get(fo, :namespace)
+
     cond do
       is_binary(impl) and impl != "" and not Muro.Emit.FSharpTest.module_name?(impl) ->
         {:raise, "", "--impl must be an F# module name, got: #{inspect(impl)}"}
+
+      not is_nil(namespace) and not Muro.Emit.FSharpTest.namespace_name?(namespace) ->
+        {:raise, "", "--namespace must be an F# namespace name, got: #{inspect(namespace)}"}
 
       true ->
         opts = fo ++ if(imports?, do: [imports: true], else: [])

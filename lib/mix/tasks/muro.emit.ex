@@ -103,7 +103,9 @@ defmodule Mix.Tasks.Muro.Emit do
   compares the two normal forms, and a param or a side that does not
   reduce is a call of the file stem. `--impl` names a C# type and the
   left-hand side is a call of that type. The type is fixed when the
-  file is written. Skipped equations
+  file is written. `--namespace NAME` wraps the test class in a
+  file-scoped `namespace NAME;` declaration; absent, no namespace is
+  emitted. Skipped equations
   are listed on standard error, then a line `N tests, M skipped`.
   Standard output is only the test file. `--node` with this backend is
   refused.
@@ -113,9 +115,11 @@ defmodule Mix.Tasks.Muro.Emit do
   compares the two normal forms, and a param or a side that does not
   reduce is a call of the file stem. `--impl` names an F# module and
   the left-hand side is a call of that module. The module is fixed
-  when the file is written. Skipped equations are listed on standard
-  error, then a line `N tests, M skipped`. Standard output is only the
-  test file. `--node` with this backend is refused.
+  when the file is written. `--namespace NAME` prefixes the top-level
+  module declaration as `module NAME.<stem>Tests`; absent, the file
+  starts with `module <stem>Tests`. Skipped equations are listed on
+  standard error, then a line `N tests, M skipped`. Standard output
+  is only the test file. `--node` with this backend is refused.
 
   `--fuel N` is how far the checker reduces each definition before the
   book is emitted, as for `muro check --fuel`. N is a positive integer.

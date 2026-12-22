@@ -1,29 +1,16 @@
 defmodule Muro.EmitFantomasTest do
   use ExUnit.Case, async: false
 
-  @fantomas_skip (
-                   path =
-                     case System.get_env("MURO_FANTOMAS") do
-                       env when is_binary(env) and env != "" ->
-                         if(File.regular?(env), do: env, else: System.find_executable(env))
+  # `MURO_REQUIRE_DOTNET=1` fails the suite when Fantomas does not
+  # answer. Otherwise a missing Fantomas skips these tests.
+  @fantomas_mode Muro.Test.Dotnet.formatter_gate("MURO_FANTOMAS", "fantomas")
+  @fantomas_skip Muro.Test.Dotnet.skip_reason(@fantomas_mode, "fantomas is not available")
 
-                       _ ->
-                         System.find_executable("fantomas") ||
-                           Path.join(System.user_home!(), ".dotnet/tools/fantomas")
-                     end
-
-                   ok? =
-                     is_binary(path) and File.regular?(path) and
-                       match?(
-                         {_, 0},
-                         System.cmd(path, ["--version"],
-                           stderr_to_stdout: true,
-                           env: Muro.Test.Dotnet.env()
-                         )
-                       )
-
-                   if(ok?, do: false, else: "fantomas is not available")
-                 )
+  if @fantomas_mode == :fail do
+    setup_all do
+      flunk(Muro.Test.Dotnet.require_failure("fantomas"))
+    end
+  end
 
   @box_book """
   def volume : run Π (width : U64) → Π (depth : U64) → Π (height : U64) → U64 :=
@@ -80,6 +67,34 @@ defmodule Muro.EmitFantomasTest do
   def wrap-nat : run Π (n : Nat) → Nat := λ (n : Nat) → n
   def wrap-big : evidence {wrap-nat 12345678901234567890 ≡ 12345678901234567890 : Nat} := refl
 
+  def UpperFun : run Π (a : Nat) → Π (b : Nat) → Nat :=
+    λ (a : Nat) → λ (_ : Nat) → a
+  def upper-fun-ok : evidence {UpperFun 1 2 ≡ 1 : Nat} := refl
+
+  def UpperOne : run Π (a : Nat) → Nat := λ (a : Nat) → a
+  def upper-one-ok : evidence {UpperOne 1 ≡ 1 : Nat} := refl
+
+  def UpperLit : run Π (a : U8) → U8 := λ (a : U8) → a
+  def upper-lit-ok : evidence {UpperLit (toU8 5) ≡ toU8 5 : U8} := refl
+
+  def opt-none : run Opt U8 := wnone
+  def opt-none-ok : evidence {opt-none ≡ wnone : Opt U8} := refl
+
+  def unit-val : run Unit := tt
+  def unit-val-ok : evidence {unit-val ≡ tt : Unit} := refl
+
+  def atom-val : run Atom := :alpha
+  def atom-val-ok : evidence {atom-val ≡ :alpha : Atom} := refl
+
+  data Tree (A : Type) : Type where
+    Leaf : A → Tree A
+    Node : Tree A → Tree A → Tree A
+
+  def take2-tree : run Π (t : Tree U64) → Π (b : Bytes) → U64 :=
+    λ (_ : Tree U64) → λ (_ : Bytes) → toU64 1
+  def take2-tree-ok : evidence
+    {take2-tree (Node (Leaf (toU64 1)) (Node (Leaf (toU64 2)) (Leaf (toU64 3)))) b"0123456789abcdefghijklmnopqrstuvwxyzABCD" ≡ toU64 1 : U64} := refl
+
   ν Stream (A : Type) : Type where
     uncons : Stream A → A × Stream A
 
@@ -102,7 +117,7 @@ defmodule Muro.EmitFantomasTest do
            // box.muro:4 big-box
            [<global.Xunit.Fact(DisplayName = "box.muro:4 big-box")>]
            let big_box () =
-               global.Xunit.Assert.Equal(6000000000UL, global.Host.Volume.volume (1000UL, 2000UL, 3000UL))
+               global.Xunit.Assert.Equal(6000000000UL, global.Host.Volume.volume 1000UL 2000UL 3000UL)
            """
   end
 
@@ -133,16 +148,24 @@ defmodule Muro.EmitFantomasTest do
     impl = "Host.Volume"
 
     [[modules]]
+    book = "muro/box.muro"
+    target = "tests/NamespacedBoxTests.fs"
+    impl = "Host.Volume"
+    namespace = "Acme.Billing"
+
+    [[modules]]
     book = "muro/torture.muro"
     target = "tests/TortureTests.fs"
 
     [[modules]]
     book = "muro/minimal.muro"
     target = "tests/MinimalTests.fs"
+    namespace = "Acme.``class``"
 
     [[modules]]
     book = "muro/empty.muro"
     target = "tests/EmptyTests.fs"
+    namespace = "Acme.Empty"
     """)
 
     assert {:ok, manifest} = Muro.Manifest.load(dir)
@@ -151,6 +174,7 @@ defmodule Muro.EmitFantomasTest do
 
     targets = [
       Path.join(dir, "tests/BoxTests.fs"),
+      Path.join(dir, "tests/NamespacedBoxTests.fs"),
       Path.join(dir, "tests/TortureTests.fs"),
       Path.join(dir, "tests/MinimalTests.fs"),
       Path.join(dir, "tests/EmptyTests.fs")
@@ -258,16 +282,7 @@ defmodule Muro.EmitFantomasTest do
   end
 
   defp fantomas_bin! do
-    path =
-      case System.get_env("MURO_FANTOMAS") do
-        env when is_binary(env) and env != "" ->
-          if(File.regular?(env), do: env, else: System.find_executable(env))
-
-        _ ->
-          System.find_executable("fantomas") ||
-            Path.join(System.user_home!(), ".dotnet/tools/fantomas")
-      end
-
+    path = Muro.Test.Dotnet.resolve_formatter("MURO_FANTOMAS", "fantomas")
     if is_binary(path) and File.regular?(path), do: path, else: flunk("fantomas not found")
   end
 
