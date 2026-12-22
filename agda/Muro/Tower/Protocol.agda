@@ -49,6 +49,14 @@
 --    `zhProto-obs-climbUp` instantiates `climbUp`, and
 --    `zhProto-complete-Leg` realizes any `Muro.Prefix.Leg`
 --    move-for-move.
+--
+-- 5. Bidirectional cross-machine protocol migration (`Muro.Tower.Migrate`):
+--    `zhToMach-migrate` (recovering mid-latch `zhLatch` states in `≤ 1`
+--    step via `zhToMach-recBound` and splicing post-migration runs on
+--    `MachineImgSys` into a legal `Leg` prefix via `zhToMach-resume-Leg`)
+--    and `machToZh-migrate` (migrating `MachineImgSys` into two-phase
+--    `ZeroHeapMicroSys` under `lowerZHTable` and splicing arbitrary
+--    two-phase runs via `machToZh-resume-Leg`).
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -100,6 +108,10 @@ open import Muro.Tower
         ; complete-comp; observable-comp
         ; climbUp; transfer-always; transfer-always-weak )
   renaming (here to pHere)
+open import Muro.Tower.Migrate
+  using ( Migrated; resumeState; enterViaComplete
+        ; migrateObsOn; migrateWeakOn; migrateWeakOn-recBound
+        ; migrate-resume-obs; migrate-resume-weak )
 
 ------------------------------------------------------------------------
 -- Part 1: Keyed-family cone-of-influence reduction as a `Muro.Tower` span.
@@ -879,3 +891,94 @@ zhProto-complete-Leg n₀ ZH {ms} eqL leg =
       eqH₂ = trans (cong MachImgState.hist (Sync.coh o₂)) (cong proj₂ eqA)
       eqMv = reverse-injective (trans (sym eqH₁) eqH₂)
   in Sync.lo o₂ , pc , eqMv
+
+------------------------------------------------------------------------
+-- Part 5: Bidirectional cross-machine protocol migration
+-- (`ZeroHeapMicroSys M ZH ↔ MachineImgSys M`) via `Muro.Tower.Migrate`.
+------------------------------------------------------------------------
+
+-- Interrupt two-phase `ZeroHeapMicroSys M ZH` at any reachable state
+-- `μ` (including mid-latch `zhLatch`) and migrate to 1-step
+-- `MachineImgSys M` (requires no `lowerZHTable` premise).
+zhToMach-migrate :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+  in ∀ {μ} → Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ →
+     Migrated (zhProtoTower M ZH) (machImgSpan M) o₀ μ
+zhToMach-migrate n₀ ZH runMicro =
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in migrateWeakOn (zhProtoTower M ZH) (machImgSpan M) zhProto-weakSim
+       (enterViaComplete (machImgSpan M) machImg-complete s₀ refl)
+       runMicro
+
+zhToMach-recBound :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
+     pathLen (Migrated.recPath (zhToMach-migrate n₀ ZH runMicro)) ≤ 1
+zhToMach-recBound n₀ ZH runMicro =
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+  in migrateWeakOn-recBound
+       {S₁ = zhProtoTower M ZH} {S₂ = machImgSpan M}
+       {ws₁ = zhProto-weakSim} (zhProto-rankBound {M = M} {ZH = ZH}) {o₁₀ = o₀}
+       (enterViaComplete (machImgSpan M) machImg-complete s₀ refl)
+       runMicro
+
+zhToMach-resume-Leg :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in ∀ {μ} (runMicro : Path (ZeroHeapMicroSys M ZH) (zhReady s₀) μ) →
+     let m = zhToMach-migrate n₀ ZH runMicro
+     in ∀ {s₂} (runMach : Path (MachineImgSys M) (resumeState m) s₂) →
+        Σ (Path NodeSys (n₀ , []) (MachImgState.node s₂ , MachImgState.hist s₂))
+          (λ pTotal →
+            Leg (nodePathMoves pTotal) (eraseN n₀)
+            × MachImgState.hist s₂ ≡ nodePathMoves pTotal ʳ++ [])
+zhToMach-resume-Leg n₀ ZH runMicro runMach =
+  let M              = table (lowerM n₀)
+      m              = zhToMach-migrate n₀ ZH runMicro
+      _ , _ , pTotal = migrate-resume-obs (machImgSpan M) machImg-reflectsReach machImg-observable m runMach
+  in pTotal , nodePath⇒Leg pTotal , nodePath-hist pTotal
+
+-- Interrupt `MachineImgSys M` and migrate into two-phase
+-- `ZeroHeapMicroSys M ZH` (under `lowerZHTable M ≡ just ZH`).
+machToZh-migrate :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in lowerZHTable M ≡ just ZH →
+     ∀ {s₁} → Path (MachineImgSys M) s₀ s₁ →
+     Migrated (machImgSpan M) (zhProtoTower M ZH) s₀ s₁
+machToZh-migrate n₀ ZH eqL runMach =
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+      o₀ = sync {S₂ = zhMicroSpan M ZH} {S₁ = machImgSpan M} s₀ s₀ refl
+  in migrateObsOn (machImgSpan M) (zhProtoTower M ZH)
+       machImg-reflectsReach machImg-observable
+       (enterViaComplete (zhProtoTower M ZH) (zhProto-complete eqL) o₀ refl)
+       runMach
+
+machToZh-resume-Leg :
+  ∀ (n₀ : Node) (ZH : List ZHState) →
+  let M  = table (lowerM n₀)
+      s₀ = mkMImg (start (lowerM n₀)) n₀ (img-machine n₀) []
+  in (eqL : lowerZHTable M ≡ just ZH) →
+     ∀ {s₁} (runMach : Path (MachineImgSys M) s₀ s₁) →
+     let m = machToZh-migrate n₀ ZH eqL runMach
+     in ∀ {μ₂} (runMicro : Path (ZeroHeapMicroSys M ZH) (resumeState m) μ₂) →
+        Σ (Sys.State (Span.Apex (zhProtoTower M ZH)))
+          (λ o₂′ → Path (ZeroHeapMicroSys M ZH) μ₂ (cState (zhProtoTower M ZH) o₂′)
+                 × Σ (Path NodeSys (n₀ , []) (aState (zhProtoTower M ZH) o₂′))
+                     (λ pTotal → Leg (nodePathMoves pTotal) (eraseN n₀)))
+machToZh-resume-Leg n₀ ZH eqL runMach runMicro =
+  let M                    = table (lowerM n₀)
+      m                    = machToZh-migrate n₀ ZH eqL runMach
+      o₂′ , pRec₂ , _ , pT = migrate-resume-weak (zhProtoTower M ZH) zhProto-weakSim m runMicro
+  in o₂′ , pRec₂ , pT , nodePath⇒Leg pT
