@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Redesigns the F# (`--backend fsharp-test`) and C# (`--backend csharp-test`) `--impl` host interop contracts so idiomatic F# and C# host code works beyond primitives (stacked on #608 / 0.28.33; awaiting version slotting).
+
+- **F# `--impl` host interop redesign (`lib/muro/emit/fsharp_test.ex`, `manual/fsharp-test.md`).**
+  - Maps `Unit` (`tt`) to `()` (`unit`), `Opt T` to `'T option` (`None` in host-call facts, `Option<obj>.None` in standalone oracle facts, and `Some(...)`), `Bytes` to `byte[]` via `MuroValues.MuroBytes("hex")` (`global.System.Convert.FromHexString(hex)`) with `global.Xunit.Assert.Equal<byte[]>` for top-level byte assertions, and `Atom` to `string`, removing `MuroValues.Unit`, `MuroNone`, `MuroSome`, and `MuroAtom` wrapper unions.
+  - Emits idiomatic curried F# calls (`global.MyApp.Pricing.add_u64 2UL 3UL`, `global.MyApp.Pricing.is_zero 0UL`, `global.MyApp.Pricing.unit ()`). **Breaking change for existing F# `--impl` users:** functions of two or more arguments are now called curried instead of tupled (`f a b` instead of `f (a, b)`); 0-arg and 1-arg functions are unchanged, and legacy tupled functions can be wrapped with a one-line curried adapter (`let f a b = Legacy.f (a, b)`).
+  - Respects F#'s top-to-bottom `.fsproj` compile order for `data` types: facts that call a host module (`--impl` or a `param`/unreduced call of the file stem) construct data values using the host module's own discriminated union cases (`global.<impl>.<DataType>.<Ctor>` / `global.<impl>.<DataType>.<Ctor>(...)`), supporting single-constructor, multi-constructor, `[<RequireQualifiedAccess>]`, recursive polymorphic (`List<'A>`, `Tree<'A>`), and type-abbreviated DUs compiled before `<stem>Tests.fs`. Standalone oracle facts keep per-constructor single-case DUs in `module MuroValues`.
+  - Reserves `None`, `Some`, and `Option` on test bindings and maintains byte-identical Fantomas 6 and 7 formatting across oracle and `--impl` modes.
+- **C# `--impl` ergonomics (`lib/muro/emit/csharp_test.ex`, `lib/muro/cli/emit.ex`, `manual/csharp-test.md`).**
+  - Maps `WBool` to plain C# `bool` (`true` / `false`), emitting `global::Xunit.Assert.True(...)` and `global::Xunit.Assert.False(...)` for literal `WBool` facts (and `Assert.Equal` when both sides are calls) and removing `MuroValues.MuroWBool`. **Breaking change for existing C# `--impl` users:** host methods for `WBool` now take and return `bool` instead of `MuroValues.MuroWBool`.
+  - Emits marker interfaces `IMuroOpt` (implemented by `MuroNone` and `MuroSome<T0>`) and `IMuro<Data>` (implemented by the constructor structs of each multi-constructor `data` declaration) in `MuroValues` when used, and uses those marker interfaces for nested generic constructor type arguments so recursive ADTs (`List`, `Tree`) and nested `Opt` values have a single uniform runtime type.
+  - Accepts an optional leading `global::` prefix on `--impl` / `impl:` (for example `--impl global::MyApp.Math`) while continuing to refuse malformed names and avoiding duplicate `global::` qualification.
+
 ## 0.28.33
 
 Fixes C# (`--backend csharp-test`), F# (`--backend fsharp-test`), and shared manifest/CLI/JSON audit findings (slotted after #582 / 0.28.32).
