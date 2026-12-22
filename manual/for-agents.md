@@ -145,7 +145,7 @@ lib/muro/emit/rattle_crate.ex Bazel (`BUILD.bazel`) and AnTT (`specs/Lib.antt`, 
 lib/muro/emit/asm_session.ex a session is a zero-heap Cortex-M0 `init`, `step`, and `expect` beside the Nat or protocol image; a session outside the fragment is omitted with a comment (`--backend asm`)
 lib/muro/emit/node.ex   a cross, and a cross reading, is one call and one monitor (`--node`)
 lib/muro/emit/mbi.ex    exactly one exported run as an .mbi image (`--backend mbi`, `kind: :mbi`); a run it calls is a definition in the image; muro-beam loads it
-lib/muro/ir/session/migrate.ex validated session checkpointing (`muro.session.checkpoint/v1`) and cross-engine migration across `:fsm`, `Muro.IR.Session.Machine`, and two-phase `:micro` (refusing `case` on a `run`; tested, not proved)
+lib/muro/ir/session/migrate.ex validated session checkpointing (`muro.session.checkpoint/v1`) and cross-engine migration across `:elixir` (emitted Elixir session states), `Muro.IR.Session.Machine`, and two-phase `:micro` (refusing `case` on a `run` and `repr` payloads; tested, not proved)
 lib/muro/example.ex     same book as Agda
 lib/muro/mutate.ex      mutants of run definitions (`mix muro.mutate`)
 lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth`)

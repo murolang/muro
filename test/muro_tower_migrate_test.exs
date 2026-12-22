@@ -311,18 +311,48 @@ defmodule Muro.TowerMigrateTest do
 
     assert mig.abs_state == {{:bapp, inner_lam, CBVRefVM.nat_tm(2)}, {:spent, 1}}
 
-    # Round-trip mid-latch: enter `szBetaLatch` via `szBetaFetch` and migrate back to `CEKSys`.
-    {:prog, mid_latch_sz} = CBVRefVM.sz_step(mig.sz_safe)
-
-    assert mid_latch_sz ==
-             {:sz_beta_latch, {:bsu, {:bvar, 0}}, {:zv_nat, 2}, [], {:spent, 1}}
-
-    back_to_cek = CBVRefVM.migrate_sz_to_cek(mid_latch_sz)
-    assert back_to_cek.cek_safe == {:cek_ret, {:cv_nat, 3}, [], {:spent, 1}}
-
     final_sz = CBVRefVM.sz_run_all(mig.sz_safe)
     assert final_sz == {:sz_ret, {:zv_nat, 3}, [], {:spent, 1}}
     assert CBVRefVM.reify_sz(final_sz) == {CBVRefVM.nat_tm(3), {:spent, 1}}
+
+    # 3-hop `ex-vm-roundtrip` (`CEKSys -> SubstZipSys -> CEKSys`) on `exRoundProg`:
+    round_prog = {:bapp, inner_lam, prog1}
+    r_start = CBVRefVM.cek_enter({round_prog, :avail})
+
+    {:prog, rs1} = CBVRefVM.cek_step(r_start)
+    {:prog, rs2} = CBVRefVM.cek_step(rs1)
+    {:admin, r_mid_cek} = CBVRefVM.cek_step(rs2)
+
+    r_to_sz = CBVRefVM.migrate_cek_to_sz(r_mid_cek)
+    assert r_to_sz.rec_len == 3
+
+    assert r_to_sz.sz_safe ==
+             {:sz_ret, {:zv_nat, 2},
+              [
+                {:zf_app_r, {:zv_lam, {:bsu, {:bvar, 0}}}},
+                {:zf_app_r, {:zv_lam, {:bsu, {:bvar, 0}}}}
+              ], {:spent, 1}}
+
+    {:prog, r_mid_latch_sz} = CBVRefVM.sz_step(r_to_sz.sz_safe)
+
+    assert r_mid_latch_sz ==
+             {:sz_beta_latch, {:bsu, {:bvar, 0}}, {:zv_nat, 2},
+              [{:zf_app_r, {:zv_lam, {:bsu, {:bvar, 0}}}}], {:spent, 1}}
+
+    back_to_cek = CBVRefVM.migrate_sz_to_cek(r_mid_latch_sz)
+
+    assert back_to_cek.cek_safe ==
+             {:cek_ret, {:cv_nat, 3}, [{:f_app_r, {:cv_clos, {:bsu, {:bvar, 0}}, []}}],
+              {:spent, 1}}
+
+    # Concrete post-return steps on `CEKSys`: `csBeta`, `csSuPush`, `csVar`, `csSuPop`.
+    {:prog, c1} = CBVRefVM.cek_step(back_to_cek.cek_safe)
+    {:admin, c2} = CBVRefVM.cek_step(c1)
+    {:admin, c3} = CBVRefVM.cek_step(c2)
+    {:admin, final_cek} = CBVRefVM.cek_step(c3)
+
+    assert final_cek == {:cek_ret, {:cv_nat, 4}, [], {:spent, 1}}
+    assert CBVRefVM.reify_cek(final_cek) == {CBVRefVM.nat_tm(4), {:spent, 1}}
   end
 
   test "agrees with Muro.Tower.Migrate.VM ex-vm-cap-stays-spent and second-write refusal" do
@@ -394,7 +424,7 @@ defmodule Muro.TowerMigrateTest do
     mod_name
   end
 
-  test "migrates emitted Elixir session across :fsm, mid-latch :micro, and :machine (examples/prefix.muro)" do
+  test "migrates emitted Elixir session across :elixir, mid-latch :micro, and :machine (examples/prefix.muro)" do
     path = "examples/prefix.muro"
     mod = compile_emitted!(path, Muro.TestMigratePrefixMod)
     conn_mod = Module.concat(mod, Conn)
@@ -406,7 +436,7 @@ defmodule Muro.TowerMigrateTest do
     assert {:ok, fsm2} = conn_mod.recv(fsm1, :"piece-req")
     assert conn_mod.expected(fsm2) == {:send, {:data, "Reply", []}}
 
-    # Migrate `:fsm` state to two-phase `:micro` and pause at `:latch` on `send reply-ok`.
+    # Migrate `:elixir` state to two-phase `:micro` and pause at `:latch` on `send reply-ok`.
     assert {:ok, micro2, cp1} = Migrate.migrate(world, "conn", fsm2, :micro)
     assert cp1.recovery_steps == 0
     assert cp1.done == false
@@ -422,8 +452,8 @@ defmodule Muro.TowerMigrateTest do
     assert {:ok, mach4} = Migrate.step_machine(world, mach3, :send, {:pick, :b1})
     assert Migrate.expected_machine(world, mach4) == {:send, :bit}
 
-    # Migrate `:machine` state back into the emitted Elixir `:fsm` module and finish.
-    assert {:ok, fsm4, cp3} = Migrate.migrate(world, "conn", mach4, :fsm)
+    # Migrate `:machine` state back into the emitted Elixir `:elixir` module and finish.
+    assert {:ok, fsm4, cp3} = Migrate.migrate(world, "conn", mach4, :elixir)
     assert cp3.recovery_steps == 0
     assert conn_mod.expected(fsm4) == {:send, :bit}
     refute conn_mod.done?(fsm4)
@@ -476,7 +506,7 @@ defmodule Muro.TowerMigrateTest do
 
     assert {:ok, mach2} = Migrate.step_machine(world, mach1, :recv, 2)
 
-    assert {:ok, fsm2, cp2} = Migrate.migrate(world, "one-shot-report", mach2, :fsm)
+    assert {:ok, fsm2, cp2} = Migrate.migrate(world, "one-shot-report", mach2, :elixir)
     assert cp2.env == %{"limit" => 2, "n" => 2}
 
     assert {:error, {:unexpected, _, {:send, {:vec, :bit, 2}}, [:b0]}} =
@@ -516,7 +546,7 @@ defmodule Muro.TowerMigrateTest do
       "env" => valid_cp.env
     }
 
-    assert {:ok, _} = Migrate.resume(world, json_cp, :fsm)
+    assert {:ok, _} = Migrate.resume(world, json_cp, :elixir)
 
     assert {:error, {:invalid_schema, "wrong/v0"}} =
              Migrate.resume(world, Map.put(valid_cp, :schema, "wrong/v0"), :machine)
@@ -545,7 +575,7 @@ defmodule Muro.TowerMigrateTest do
              Migrate.resume(
                world,
                Map.put(valid_cp, :env, Map.put(valid_cp.env, "injected_attacker_key_xyz", 0)),
-               :fsm
+               :elixir
              )
 
     assert {:error, {:invalid_binding, "limit", :nat, -5}} =
@@ -615,12 +645,12 @@ defmodule Muro.TowerMigrateTest do
 
     assert {:ok, jb1_b} = Migrate.step_machine(world, jb0, :send, {:pick, :b1})
     assert {:ok, jb2_b} = Migrate.step_machine(world, jb1_b, :recv, 2)
-    assert {:ok, jb_fsm_b, jb_cp_b} = Migrate.migrate(world, "joined-bounds", jb2_b, :fsm)
+    assert {:ok, jb_fsm_b, jb_cp_b} = Migrate.migrate(world, "joined-bounds", jb2_b, :elixir)
     assert jb_cp_b.env == %{"n" => 2}
     assert {:ok, jb_cp_b2} = Migrate.checkpoint(world, "joined-bounds", jb_fsm_b)
     assert jb_cp_b2.env == %{"n" => 2}
 
-    assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 0}), :fsm)
+    assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 0}), :elixir)
     assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 1}), :machine)
     assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 2}), :machine)
 
@@ -628,7 +658,7 @@ defmodule Muro.TowerMigrateTest do
              Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 3}), :machine)
 
     assert {:error, {:bound_violation, "n", 9, 2}} =
-             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 9}), :fsm)
+             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 9}), :elixir)
 
     # Joined continuation where only one incoming arm carries `{n <= 1}`:
     # both bounded arm 1 and unbounded arm 2 checkpoint cleanly; ill-typed `n` is still refused.
@@ -639,7 +669,7 @@ defmodule Muro.TowerMigrateTest do
 
     assert {:ok, pb1_b} = Migrate.step_machine(world, pb0, :send, {:pick, :b1})
     assert {:ok, pb2_b} = Migrate.step_machine(world, pb1_b, :recv, 5)
-    assert {:ok, _, pb_cp_b} = Migrate.migrate(world, "partial-bound", pb2_b, :fsm)
+    assert {:ok, _, pb_cp_b} = Migrate.migrate(world, "partial-bound", pb2_b, :elixir)
     assert pb_cp_b.env == %{"n" => 5}
 
     assert {:ok, _} = Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 1}), :machine)
@@ -649,20 +679,20 @@ defmodule Muro.TowerMigrateTest do
              Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => -1}), :machine)
 
     assert {:error, {:invalid_binding, "n", :nat, :b0}} =
-             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => :b0}), :fsm)
+             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => :b0}), :elixir)
 
     # Arm-local bound variables dropped at the join do not poison checkpointing with unresolved bounds.
     assert {:ok, al0} = Migrate.init_machine(world, "arm-local-bounds")
     assert {:ok, al1_a} = Migrate.step_machine(world, al0, :send, {:pick, :b0})
     assert {:ok, al2_a} = Migrate.step_machine(world, al1_a, :recv, 4)
     assert {:ok, al3_a} = Migrate.step_machine(world, al2_a, :recv, 3)
-    assert {:ok, _, al_cp_a} = Migrate.migrate(world, "arm-local-bounds", al3_a, :fsm)
+    assert {:ok, _, al_cp_a} = Migrate.migrate(world, "arm-local-bounds", al3_a, :elixir)
     assert al_cp_a.env == %{"n" => 3}
 
     assert {:ok, al1_b} = Migrate.step_machine(world, al0, :send, {:pick, :b1})
     assert {:ok, al2_b} = Migrate.step_machine(world, al1_b, :recv, 2)
     assert {:ok, al3_b} = Migrate.step_machine(world, al2_b, :recv, 2)
-    assert {:ok, _, al_cp_b} = Migrate.migrate(world, "arm-local-bounds", al3_b, :fsm)
+    assert {:ok, _, al_cp_b} = Migrate.migrate(world, "arm-local-bounds", al3_b, :elixir)
     assert al_cp_b.env == %{"n" => 2}
 
     # Shared in-scope bound variables across arms preserve the disjunctive upper bound `max(a, b)`.
@@ -670,7 +700,7 @@ defmodule Muro.TowerMigrateTest do
     assert {:ok, jp1} = Migrate.step_machine(world, jp0, :send, {:pick, :b1})
     assert {:ok, jp2} = Migrate.step_machine(world, jp1, :recv, 4)
     assert {:ok, jp_cp} = Migrate.checkpoint(world, "joined-param-bounds", jp2)
-    assert {:ok, _} = Migrate.resume(world, jp_cp, :fsm)
+    assert {:ok, _} = Migrate.resume(world, jp_cp, :elixir)
 
     assert {:error, {:bound_violation, "n", 5, 4}} =
              Migrate.resume(
@@ -700,7 +730,7 @@ defmodule Muro.TowerMigrateTest do
              Migrate.resume(world, forged_jt_cp, :machine)
 
     assert {:error, {:conflicting_binding_type, "n"}} =
-             Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => :b0}), :fsm)
+             Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => :b0}), :elixir)
 
     assert {:error, {:conflicting_binding_type, "n"}} =
              Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => "bad"}), :machine)
@@ -763,7 +793,7 @@ defmodule Muro.TowerMigrateTest do
                :machine
              )
 
-    assert {:ok, fsm3, _} = Migrate.migrate(world, "shadow-vec", mach3, :fsm)
+    assert {:ok, fsm3, _} = Migrate.migrate(world, "shadow-vec", mach3, :elixir)
     assert {:ok, fsm4} = shadow_mod.send(fsm3, :b1)
     assert shadow_mod.done?(fsm4)
 
@@ -771,14 +801,14 @@ defmodule Muro.TowerMigrateTest do
     assert {:ok, l0} = Migrate.init_machine(world, "loop-shadow-vec")
     assert {:ok, l1} = Migrate.step_machine(world, l0, :recv, 2)
     assert {:ok, l2} = Migrate.step_machine(world, l1, :recv, [:b0, :b1])
-    assert {:ok, _, _} = Migrate.migrate(world, "loop-shadow-vec", l2, :fsm)
+    assert {:ok, _, _} = Migrate.migrate(world, "loop-shadow-vec", l2, :elixir)
     assert {:ok, l3} = Migrate.step_machine(world, l2, :send, {:pick, :b1})
     assert {:ok, l4} = Migrate.step_machine(world, l3, :recv, 9)
-    assert {:ok, _, l_cp} = Migrate.migrate(world, "loop-shadow-vec", l4, :fsm)
+    assert {:ok, _, l_cp} = Migrate.migrate(world, "loop-shadow-vec", l4, :elixir)
     assert l_cp.env == %{"n" => 9, "v" => [:b0, :b1]}
   end
 
-  test "migrates sessions with data case across :fsm, :micro, and :machine" do
+  test "migrates sessions with data case across :elixir, :micro, and :machine" do
     src = """
     data Decision : Type where
       is-allow : Decision
@@ -819,7 +849,7 @@ defmodule Muro.TowerMigrateTest do
     # Arm 2: `is-deny` -> `send Bit end`
     assert {:ok, m0} = Migrate.init_machine(world, "gate")
     assert {:ok, m1} = Migrate.step_machine(world, m0, :recv, :"is-deny")
-    assert {:ok, f_deny, cp_deny} = Migrate.migrate(world, "gate", m1, :fsm)
+    assert {:ok, f_deny, cp_deny} = Migrate.migrate(world, "gate", m1, :elixir)
     assert cp_deny.env == %{"d" => :"is-deny"}
     assert gate_mod.expected(f_deny) == {:send, :bit}
     assert {:ok, f_done} = gate_mod.send(f_deny, :b0)
@@ -1005,5 +1035,204 @@ defmodule Muro.TowerMigrateTest do
 
     # Single-session run-case book fails `prepare_file` naming `fancy`.
     assert Migrate.prepare_file(only_tmp) == expected_err
+  end
+
+  test "migrates string-keyed record payloads across :elixir, :machine, and :micro" do
+    src = """
+    session point-echo :=
+      recv (pt : { x : Nat, y : Nat })
+        (send { x : Nat, y : Nat } end)
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_rec_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    mod = compile_emitted!(tmp, Muro.TestMigrateRecordMod)
+    sess_mod = Module.concat(mod, PointEcho)
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    pt = %{"x" => 3, "y" => 5}
+
+    # Emitted `:elixir` accepts string-keyed records and migrates to `:machine`.
+    elx0 = sess_mod.init()
+    assert {:ok, elx1} = sess_mod.recv(elx0, pt)
+    assert {:ok, mach1, cp1} = Migrate.migrate(world, "point-echo", elx1, :machine)
+    assert cp1.env == %{"pt" => pt}
+
+    # Atom-keyed or extra-keyed record maps are refused both at step time and on resume.
+    assert {:error, {:unexpected, _, {:send, {:record, [{"x", :nat}, {"y", :nat}]}}, _}} =
+             Migrate.step_machine(world, mach1, :send, %{x: 3, y: 5})
+
+    assert {:error, {:unexpected, _, {:send, {:record, [{"x", :nat}, {"y", :nat}]}}, _}} =
+             Migrate.step_machine(world, mach1, :send, %{"x" => 3, "y" => 5, "z" => 0})
+
+    assert {:error, {:invalid_binding, "pt", {:rec, _}, %{x: 3, y: 5}}} =
+             Migrate.resume(world, Map.put(cp1, :env, %{"pt" => %{x: 3, y: 5}}), :machine)
+
+    # Step `:micro` via mid-latch recovery and finish on `:elixir`.
+    assert {:ok, micro0} = Migrate.init_micro(world, "point-echo")
+    assert {:ok, micro_latched} = Migrate.fetch_micro(world, micro0, :recv, pt)
+    assert {:ok, elx_resumed, cp2} = Migrate.migrate(world, "point-echo", micro_latched, :elixir)
+    assert cp2.recovery_steps == 1
+    assert {:ok, elx_done} = sess_mod.send(elx_resumed, pt)
+    assert sess_mod.done?(elx_done)
+  end
+
+  test "refuses repr-payload sessions per session while migrating non-repr sessions" do
+    mixed_src = """
+    data Bool : Type where
+      true : Bool
+      false : Bool
+
+    data Wrap : Type where
+      wrap : Bool -> Wrap
+
+    repr Bool := boolean
+
+    session repr-direct := recv Bool end
+    session repr-nested := recv Wrap end
+    session bit-plain := recv Bit (send Bit end)
+    """
+
+    nat_repr_src = """
+    repr Nat := integer
+
+    session bounded-nat :=
+      recv (n : Nat) {n <= 2} end
+    """
+
+    mixed_tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_repr_mixed_#{System.unique_integer([:positive])}.muro"
+      )
+
+    nat_tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_repr_nat_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(mixed_tmp, mixed_src)
+    File.write!(nat_tmp, nat_repr_src)
+
+    on_exit(fn ->
+      File.rm(mixed_tmp)
+      File.rm(nat_tmp)
+    end)
+
+    assert Muro.check_file(mixed_tmp) == :ok
+    assert Muro.check_file(nat_tmp) == :ok
+
+    assert {:ok, world} = Migrate.prepare_file(mixed_tmp)
+    mod = compile_emitted!(mixed_tmp, Muro.TestMigrateReprMod)
+    plain_mod = Module.concat(mod, BitPlain)
+    direct_mod = Module.concat(mod, ReprDirect)
+
+    # Non-repr session in the same book migrates normally.
+    elx0 = plain_mod.init()
+    assert {:ok, elx1} = plain_mod.recv(elx0, :b1)
+    assert {:ok, mach1, _} = Migrate.migrate(world, "bit-plain", elx1, :machine)
+    assert {:ok, mach2} = Migrate.step_machine(world, mach1, :send, :b1)
+    assert Migrate.done_machine?(mach2)
+
+    # Direct and nested `repr` sessions are refused naming each session.
+    direct_err = {:error, "migrate: repr payload in session repr-direct is not supported"}
+    nested_err = {:error, "migrate: repr payload in session repr-nested is not supported"}
+
+    assert Migrate.init_machine(world, "repr-direct") == direct_err
+    assert Migrate.init_micro(world, "repr-nested") == nested_err
+    assert Migrate.migrate(world, "repr-direct", direct_mod.init(), :machine) == direct_err
+
+    # `repr Nat` with `esend`/`erecv` in a single-session book fails `prepare_file`.
+    assert Migrate.prepare_file(nat_tmp) ==
+             {:error, "migrate: repr payload in session bounded-nat is not supported"}
+  end
+
+  test "normalizes escaped host constructor tags once and avoids second-pass safe_to_source collision" do
+    src = """
+    data Collision : Type where
+      is--on : Nat -> Collision
+      muro__iszdzdon : Collision
+
+    session store-collide :=
+      recv (c : Collision)
+        (send Bit end)
+
+    session case-collide :=
+      recv (c : Collision)
+        (case c
+          | is--on => send Nat end
+          | muro__iszdzdon => send Bit end)
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_collide_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    mod = compile_emitted!(tmp, Muro.TestMigrateCollideMod)
+    store_mod = Module.concat(mod, StoreCollide)
+    case_mod = Module.concat(mod, CaseCollide)
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    host_is_on = {String.to_atom(Muro.Emit.elixir_atom_name("is--on")), 7}
+    assert host_is_on == {:muro__iszdzdon, 7}
+
+    host_literal_muro = String.to_atom(Muro.Emit.elixir_atom_name("muro__iszdzdon"))
+    refute host_literal_muro == :muro__iszdzdon
+
+    # 1. Host `{:muro__iszdzdon, 7}` normalizes once at admission to wire `{:"is--on", 7}`.
+    assert {:ok, m0} = Migrate.init_machine(world, "store-collide")
+    assert {:ok, m1} = Migrate.step_machine(world, m0, :recv, host_is_on)
+    assert m1.env == %{"c" => {:"is--on", 7}}
+    assert {:ok, elx1, cp_is_on} = Migrate.migrate(world, "store-collide", m1, :elixir)
+    assert cp_is_on.env == %{"c" => {:"is--on", 7}}
+    assert {:ok, elx_done1} = store_mod.send(elx1, :b0)
+    assert store_mod.done?(elx_done1)
+
+    # Un-normalized host tuple `{:muro__iszdzdon, 7}` in a forged checkpoint is rejected
+    # because wire tag `:muro__iszdzdon` is nullary, not 1-ary `is--on`.
+    assert {:error, {:invalid_binding, "c", {:dat, "Collision", []}, {:muro__iszdzdon, 7}}} =
+             Migrate.resume(
+               world,
+               Map.put(cp_is_on, :env, %{"c" => {:muro__iszdzdon, 7}}),
+               :elixir
+             )
+
+    # 2. Host `host_literal_muro` normalizes once to wire `:muro__iszdzdon` and stays
+    # `:muro__iszdzdon` across checkpoint/resume without colliding with `is--on`.
+    assert {:ok, m2} = Migrate.step_machine(world, m0, :recv, host_literal_muro)
+    assert m2.env == %{"c" => :muro__iszdzdon}
+    assert {:ok, elx2, cp_lit} = Migrate.migrate(world, "store-collide", m2, :elixir)
+    assert cp_lit.env == %{"c" => :muro__iszdzdon}
+    assert {:ok, elx_done2} = store_mod.send(elx2, :b1)
+    assert store_mod.done?(elx_done2)
+
+    # 3. `case` dispatches on the stored wire tag without decoding a second time.
+    assert {:ok, cm0} = Migrate.init_machine(world, "case-collide")
+    assert {:ok, cm_on} = Migrate.step_machine(world, cm0, :recv, host_is_on)
+    assert Migrate.expected_machine(world, cm_on) == {:send, :nat}
+    assert {:ok, celx_on, _} = Migrate.migrate(world, "case-collide", cm_on, :elixir)
+    assert {:ok, celx_on_done} = case_mod.send(celx_on, 42)
+    assert case_mod.done?(celx_on_done)
+
+    assert {:ok, cm_lit} = Migrate.step_machine(world, cm0, :recv, host_literal_muro)
+    assert Migrate.expected_machine(world, cm_lit) == {:send, :bit}
+    assert {:ok, celx_lit, _} = Migrate.migrate(world, "case-collide", cm_lit, :elixir)
+    assert {:ok, celx_lit_done} = case_mod.send(celx_lit, :b0)
+    assert case_mod.done?(celx_lit_done)
   end
 end

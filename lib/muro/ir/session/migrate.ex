@@ -6,8 +6,8 @@ defmodule Muro.IR.Session.Migrate do
   session semantics (`agda/Muro/Tower/Migrate.agda` and
   `agda/Muro/Tower/Protocol.agda`):
 
-    * `:fsm` - the AST-walking protocol stepper emitted into Elixir modules
-      by `Muro.Emit` / `Muro.Emit.Fsm` (`%{k: name, p: proto, e: env, r: rec, s: step}`),
+    * `:elixir` - the protocol stepper emitted into Elixir modules by
+      `Muro.Emit` (`%{k: name, p: proto, e: env, r: rec, s: step}`),
     * `:machine` - the compiled `Muro.IR.Session.Machine` state-table
       automaton (`%{kind: :machine, session: name, pos: pos, env: env, moves: moves}`),
     * `:micro` - a two-phase fetch/commit automaton over `Machine` with
@@ -27,7 +27,7 @@ defmodule Muro.IR.Session.Migrate do
   alias Muro.IR.Session.Machine
 
   @schema "muro.session.checkpoint/v1"
-  @targets [:fsm, :machine, :micro]
+  @targets [:elixir, :machine, :micro]
   @max_bound_profiles 64
 
   defstruct path: nil,
@@ -36,9 +36,10 @@ defmodule Muro.IR.Session.Migrate do
             decls: %{},
             reprs: [],
             safe_to_source: %{},
-            source_to_safe: %{}
+            source_to_safe: %{},
+            wire_atoms: %{}
 
-  @type target :: :fsm | :machine | :micro
+  @type target :: :elixir | :machine | :micro
   @type t :: %__MODULE__{}
 
   @doc "Portable checkpoint schema identifier."
@@ -53,13 +54,14 @@ defmodule Muro.IR.Session.Migrate do
       templates = IRSession.protocols(ir)
       duals = ir.duals
       decls = ir.decls
-      {safe_to_source, source_to_safe} = safe_maps(decls)
+      reprs = ir.reprs
+      {safe_to_source, source_to_safe, wire_atoms} = ctor_maps(decls)
 
       {sessions, refused, first_err} =
         Enum.reduce(ir.sessions, {%{}, %{}, nil}, fn sess, {ok_acc, ref_acc, first} ->
           opened = Map.fetch!(plan_st.opened, sess.name)
 
-          case compile_entry(sess, opened, templates, duals, plan_st) do
+          case compile_entry(sess, opened, templates, duals, decls, reprs, plan_st) do
             {:ok, compiled} ->
               {Map.put(ok_acc, sess.name, compiled), ref_acc, first}
 
@@ -77,9 +79,10 @@ defmodule Muro.IR.Session.Migrate do
            sessions: sessions,
            refused: refused,
            decls: decls,
-           reprs: ir.reprs,
+           reprs: reprs,
            safe_to_source: safe_to_source,
-           source_to_safe: source_to_safe
+           source_to_safe: source_to_safe,
+           wire_atoms: wire_atoms
          }}
       end
     end
@@ -133,7 +136,7 @@ defmodule Muro.IR.Session.Migrate do
   def done_machine?(%{kind: :machine, pos: :done}), do: true
   def done_machine?(%{kind: :machine}), do: false
 
-  @doc "Expected next action on a `Machine` state, matching `:fsm` shape."
+  @doc "Expected next action on a `Machine` state, matching `:elixir` shape."
   def expected_machine(%__MODULE__{} = world, %{kind: :machine, session: name, pos: pos, env: env}) do
     case fetch_session(world, name) do
       {:ok, entry} -> expected_at(world, entry, pos, env)
@@ -239,7 +242,7 @@ defmodule Muro.IR.Session.Migrate do
   # ---------------------------------------------------------------------------
 
   @doc """
-  Climb `source_state` (`:fsm`, `:machine`, or `:micro`) to a safe point,
+  Climb `source_state` (`:elixir`, `:machine`, or `:micro`) to a safe point,
   validate its position, step label, incoming scope, and dependent bounds,
   and export a portable checkpoint map.
   """
@@ -261,7 +264,7 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   @doc """
-  Validate `checkpoint` against `world` and construct the coherent `:fsm`,
+  Validate `checkpoint` against `world` and construct the coherent `:elixir`,
   `:machine`, or `:micro` resume state.
   """
   def resume(%__MODULE__{} = world, checkpoint, target) when target in @targets do
@@ -278,8 +281,8 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   @doc """
-  Interrupt `source_state` (`:fsm`, `:machine`, or `:micro`), recover a
-  validated checkpoint, and seed `target` (`:fsm`, `:machine`, or `:micro`).
+  Interrupt `source_state` (`:elixir`, `:machine`, or `:micro`), recover a
+  validated checkpoint, and seed `target` (`:elixir`, `:machine`, or `:micro`).
   Returns `{:ok, target_state, checkpoint}`.
   """
   def migrate(%__MODULE__{} = world, name, source_state, target)
@@ -294,7 +297,7 @@ defmodule Muro.IR.Session.Migrate do
   # Compilation & bidirectional AST <-> Machine node table
   # ---------------------------------------------------------------------------
 
-  defp compile_entry(sess, opened, templates, duals, plan_st) do
+  defp compile_entry(sess, opened, templates, duals, decls, reprs, plan_st) do
     opts = [
       prefix: "migrate",
       key: :node,
@@ -314,10 +317,11 @@ defmodule Muro.IR.Session.Migrate do
       end
 
     with {:ok, %Machine{} = machine} <- machine_res,
+         :ok <- check_no_repr_payloads(sess.name, machine, decls, reprs),
          {:ok, scopes, bound_types, evidence_bounds} <-
            analyze_scopes(sess, templates, duals, machine),
-         {:ok, id_to_fsm, proto_to_id} <-
-           index_fsm_nodes(opened.proto, opened.end_step, plan_st, machine) do
+         {:ok, id_to_elixir, proto_to_id} <-
+           index_elixir_nodes(opened.proto, opened.end_step, plan_st, machine) do
       state_map = Map.new(machine.states, &{&1.id, &1})
       known_binders = collect_known_binders(sess, templates, duals, machine)
 
@@ -325,7 +329,7 @@ defmodule Muro.IR.Session.Migrate do
        %{
          name: sess.name,
          atom_params: opened.params,
-         fsm_proto: opened.proto,
+         elixir_proto: opened.proto,
          end_step: opened.end_step,
          machine: machine,
          state_map: state_map,
@@ -333,49 +337,119 @@ defmodule Muro.IR.Session.Migrate do
          bound_types: bound_types,
          evidence_bounds: evidence_bounds,
          known_binders: known_binders,
-         id_to_fsm: id_to_fsm,
+         id_to_elixir: id_to_elixir,
          proto_to_id: proto_to_id
        }}
     end
   end
 
-  # Walk the exact opened `Fsm` protocol alongside the lowered `Machine`
-  # transitions so every `Machine` state id has its canonical `(proto, rec_env)`
-  # pair for `:fsm` resume, and every exposed `Fsm` node maps back to its
-  # `Machine` state id for `:fsm` checkpointing.
-  defp index_fsm_nodes(root_proto, end_step, plan_st, %Machine{} = machine) do
-    fsm_templates =
+  defp check_no_repr_payloads(_sess_name, _machine, _decls, []), do: :ok
+
+  defp check_no_repr_payloads(sess_name, %Machine{} = machine, decls, reprs) do
+    err = {:error, "migrate: repr payload in session #{sess_name} is not supported"}
+
+    Enum.reduce_while(machine.states, :ok, fn st, :ok ->
+      res =
+        cond do
+          st.kind in [:send, :recv, :dsend, :drecv] ->
+            if repr_in_ty?(st.ty, decls, reprs, MapSet.new()), do: err, else: :ok
+
+          st.kind in [:esend, :erecv] ->
+            if "Nat" in reprs, do: err, else: :ok
+
+          true ->
+            :ok
+        end
+
+      case res do
+        :ok -> {:cont, :ok}
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+  end
+
+  defp repr_in_ty?(:nat, _decls, reprs, _seen), do: "Nat" in reprs
+
+  defp repr_in_ty?({:pair, a, b}, decls, reprs, seen) do
+    repr_in_ty?(a, decls, reprs, seen) or repr_in_ty?(b, decls, reprs, seen)
+  end
+
+  defp repr_in_ty?({:rec, fields}, decls, reprs, seen) when is_list(fields) do
+    Enum.any?(fields, fn {_fname, fty} -> repr_in_ty?(fty, decls, reprs, seen) end)
+  end
+
+  defp repr_in_ty?({:vec, elem, _ix}, decls, reprs, seen) do
+    repr_in_ty?(elem, decls, reprs, seen)
+  end
+
+  defp repr_in_ty?({:dat, dname, args}, decls, reprs, seen)
+       when is_binary(dname) and is_list(args) do
+    cond do
+      dname in reprs ->
+        true
+
+      Enum.any?(args, &repr_in_ty?(&1, decls, reprs, seen)) ->
+        true
+
+      MapSet.member?(seen, {dname, args}) ->
+        false
+
+      true ->
+        seen2 = MapSet.put(seen, {dname, args})
+
+        case Map.get(decls, dname) do
+          %{ctors: ctors} when is_map(ctors) ->
+            Enum.any?(ctors, fn {_ctor, tmpl} ->
+              Enum.any?(tmpl, fn fty ->
+                repr_in_ty?(inst_field_ty(fty, dname, args), decls, reprs, seen2)
+              end)
+            end)
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp repr_in_ty?(_, _decls, _reprs, _seen), do: false
+
+  # Walk the exact opened protocol alongside the lowered `Machine` transitions
+  # so every `Machine` state id has its canonical `(proto, rec_env)` pair for
+  # `:elixir` resume, and every exposed `:elixir` protocol node maps back to
+  # its `Machine` state id for `:elixir` checkpointing.
+  defp index_elixir_nodes(root_proto, end_step, plan_st, %Machine{} = machine) do
+    proto_templates =
       Map.new(plan_st.sessions, fn s ->
         e = Map.fetch!(plan_st.opened, s.name)
         {s.name, {e.params, e.proto}}
       end)
 
-    fsm_duals = Fsm.dual_table(plan_st)
+    proto_duals = Fsm.dual_table(plan_st)
     state_map = Map.new(machine.states, &{&1.id, &1})
 
     init_acc = %{
-      id_to_fsm: %{},
+      id_to_elixir: %{},
       proto_to_id: %{{:end, end_step} => :done},
       visited: MapSet.new(),
-      fsm_templates: fsm_templates,
-      fsm_duals: fsm_duals,
+      proto_templates: proto_templates,
+      proto_duals: proto_duals,
       state_map: state_map
     }
 
     acc = walk_pair(root_proto, %{}, machine.entry, init_acc)
 
     missing =
-      Enum.reject(machine.states, fn st -> Map.has_key?(acc.id_to_fsm, st.id) end)
+      Enum.reject(machine.states, fn st -> Map.has_key?(acc.id_to_elixir, st.id) end)
 
     if missing == [] do
-      {:ok, acc.id_to_fsm, acc.proto_to_id}
+      {:ok, acc.id_to_elixir, acc.proto_to_id}
     else
       {:error, "migrate: unindexed machine state in #{machine.name}"}
     end
   end
 
   defp walk_pair(proto, rec_env, trans, acc) do
-    case expose_fsm_proto(proto, rec_env, acc.fsm_templates, acc.fsm_duals, []) do
+    case expose_elixir_proto(proto, rec_env, acc.proto_templates, acc.proto_duals, []) do
       {:end, _} = end_node ->
         %{acc | proto_to_id: Map.put(acc.proto_to_id, end_node, :done)}
 
@@ -401,7 +475,7 @@ defmodule Muro.IR.Session.Migrate do
           {:at, id, _jumps} ->
             acc =
               acc
-              |> Map.update!(:id_to_fsm, &Map.put_new(&1, id, {exposed_node, rec2}))
+              |> Map.update!(:id_to_elixir, &Map.put_new(&1, id, {exposed_node, rec2}))
               |> Map.update!(:proto_to_id, &Map.put_new(&1, exposed_node, {:at, id}))
 
             if MapSet.member?(acc.visited, id) do
@@ -442,26 +516,26 @@ defmodule Muro.IR.Session.Migrate do
 
   defp walk_children(_, _rec, _st, acc), do: acc
 
-  defp expose_fsm_proto({:rec, name, body}, rec, tmpls, duals, seen) do
+  defp expose_elixir_proto({:rec, name, body}, rec, tmpls, duals, seen) do
     if {:rec, name} in seen do
       {:stuck, ""}
     else
-      expose_fsm_proto(body, Map.put(rec, name, body), tmpls, duals, [{:rec, name} | seen])
+      expose_elixir_proto(body, Map.put(rec, name, body), tmpls, duals, [{:rec, name} | seen])
     end
   end
 
-  defp expose_fsm_proto({:svar, name}, rec, tmpls, duals, seen) do
+  defp expose_elixir_proto({:svar, name}, rec, tmpls, duals, seen) do
     if {:svar, name} in seen do
       {:stuck, ""}
     else
       case Map.get(rec, name) do
         nil -> {:stuck, ""}
-        body -> expose_fsm_proto(body, rec, tmpls, duals, [{:svar, name} | seen])
+        body -> expose_elixir_proto(body, rec, tmpls, duals, [{:svar, name} | seen])
       end
     end
   end
 
-  defp expose_fsm_proto({:sjump, target, _args} = node, _rec, tmpls, duals, seen) do
+  defp expose_elixir_proto({:sjump, target, _args} = node, _rec, tmpls, duals, seen) do
     if node in seen do
       {:stuck, ""}
     else
@@ -473,18 +547,18 @@ defmodule Muro.IR.Session.Migrate do
         end
 
       case lookup do
-        {_params, proto} -> expose_fsm_proto(proto, %{}, tmpls, duals, [node | seen])
+        {_params, proto} -> expose_elixir_proto(proto, %{}, tmpls, duals, [node | seen])
         nil -> {:stuck, ""}
       end
     end
   end
 
-  defp expose_fsm_proto({:end, _} = e, _rec, _tmpls, _duals, _seen), do: e
+  defp expose_elixir_proto({:end, _} = e, _rec, _tmpls, _duals, _seen), do: e
 
-  defp expose_fsm_proto({:case, scrut, arms}, rec, _tmpls, _duals, _seen),
+  defp expose_elixir_proto({:case, scrut, arms}, rec, _tmpls, _duals, _seen),
     do: {:case, scrut, arms, rec}
 
-  defp expose_fsm_proto(node, rec, _tmpls, _duals, _seen), do: {node, rec}
+  defp expose_elixir_proto(node, rec, _tmpls, _duals, _seen), do: {node, rec}
 
   defp collect_known_binders(sess, templates, duals, %Machine{} = machine) do
     tmpl_params =
@@ -988,12 +1062,19 @@ defmodule Muro.IR.Session.Migrate do
         {:error, {:unexpected, st.step, expected, value}}
 
       st.kind in [:send, :recv, :dsend, :drecv] ->
-        case validate_payload(world, st.ty, value, env) do
+        case admit_host_payload(world, st.ty, value, env) do
           {:ok, wire} ->
             env2 = bind_var(env, st.binder, wire)
 
-            case follow_transition(world, entry, st.dest, env2) do
-              {:ok, next_pos, env3} -> {:ok, next_pos, env3, {dir, value}}
+            case_ctx =
+              if st.binder in [nil, "_"] do
+                nil
+              else
+                {st.binder, subst_ty(st.ty, env)}
+              end
+
+            case follow_transition(world, entry, st.dest, env2, case_ctx) do
+              {:ok, next_pos, env3} -> {:ok, next_pos, env3, {dir, wire}}
               {:error, _} -> {:error, {:unexpected, st.step, expected, value}}
             end
 
@@ -1002,12 +1083,12 @@ defmodule Muro.IR.Session.Migrate do
         end
 
       st.kind in [:esend, :erecv] ->
-        with {:ok, n} <- validate_payload(world, :nat, value, env),
+        with {:ok, n} <- admit_host_payload(world, :nat, value, env),
              {:ok, max} <- eval_ix(st.bound, env),
              true <- n <= max,
              env2 = bind_var(env, st.binder, n),
              {:ok, next_pos, env3} <- follow_transition(world, entry, st.dest, env2) do
-          {:ok, next_pos, env3, {dir, value}}
+          {:ok, next_pos, env3, {dir, n}}
         else
           _ -> {:error, {:unexpected, st.step, expected, value}}
         end
@@ -1047,31 +1128,44 @@ defmodule Muro.IR.Session.Migrate do
   defp bind_var(env, "_", _val), do: env
   defp bind_var(env, name, val) when is_binary(name), do: Map.put(env, name, val)
 
-  defp follow_transition(_world, _entry, {:at, id, jumps}, env) do
+  defp follow_transition(world, entry, trans, env, case_ctx \\ nil)
+
+  defp follow_transition(_world, _entry, {:at, id, jumps}, env, _case_ctx) do
     case eval_jumps(jumps, env) do
       {:ok, env2} -> {:ok, {:at, id}, env2}
       :error -> {:error, :bad_jump}
     end
   end
 
-  defp follow_transition(_world, _entry, {:done, jumps}, env) do
+  defp follow_transition(_world, _entry, {:done, jumps}, env, _case_ctx) do
     case eval_jumps(jumps, env) do
       {:ok, env2} -> {:ok, :done, env2}
       :error -> {:error, :bad_jump}
     end
   end
 
-  defp follow_transition(_world, _entry, {:stuck, _jumps}, _env) do
+  defp follow_transition(_world, _entry, {:stuck, _jumps}, _env, _case_ctx) do
     {:error, :stuck}
   end
 
-  defp follow_transition(world, entry, {:case, scrut_name, arms, jumps}, env)
+  defp follow_transition(_world, _entry, {:case, _scrut_name, _arms, _jumps}, _env, nil) do
+    {:error, :stuck}
+  end
+
+  defp follow_transition(
+         world,
+         entry,
+         {:case, scrut_name, arms, jumps},
+         env,
+         {bound_name, bound_ty}
+       )
        when is_binary(scrut_name) do
-    with {:ok, env2} <- eval_jumps(jumps, env),
+    with true <- scrut_name == bound_name,
+         {:ok, env2} <- eval_jumps(jumps, env),
          {:ok, scrut_val} <- Map.fetch(env2, scrut_name),
-         tag when is_binary(tag) <- result_tag(world, scrut_val),
+         tag when is_binary(tag) <- result_tag(world, scrut_val, bound_ty),
          {^tag, dest} <- Enum.find(arms, fn {t, _} -> t == tag end) do
-      follow_transition(world, entry, dest, env2)
+      follow_transition(world, entry, dest, env2, nil)
     else
       _ -> {:error, :bad_case}
     end
@@ -1115,80 +1209,168 @@ defmodule Muro.IR.Session.Migrate do
 
   defp eval_ix(_, _), do: :error
 
-  defp result_tag(world, val) when is_atom(val) do
-    raw = Atom.to_string(val)
-    Map.get(world.safe_to_source, raw, raw)
+  # Stored environment values already hold canonical source wire tags;
+  # do not run `safe_to_source` a second time.
+  defp result_tag(world, val, {:dat, dname, _args}) when is_binary(dname) do
+    case Map.get(world.decls, dname) do
+      %{ctors: ctors} when is_map(ctors) -> wire_tag(ctors, val)
+      _ -> nil
+    end
   end
 
-  defp result_tag(world, val)
-       when is_tuple(val) and tuple_size(val) >= 1 and is_atom(elem(val, 0)) do
-    raw = Atom.to_string(elem(val, 0))
-    Map.get(world.safe_to_source, raw, raw)
-  end
+  defp result_tag(_world, bit, :bit) when bit in [:b0, :b1], do: Atom.to_string(bit)
+  defp result_tag(_world, _val, _ty), do: nil
 
-  defp result_tag(_world, val) when is_integer(val) and val >= 0, do: Integer.to_string(val)
-  defp result_tag(_world, _), do: nil
-
-  defp validate_payload(world, ty, value, env) do
+  # Host-boundary payload admission: decodes escaped host constructor tags
+  # once via `safe_to_source` into canonical wire tags, then checks the
+  # resulting wire value against the substituted type.
+  defp admit_host_payload(world, ty, value, env) do
     ty2 = subst_ty(ty, env)
 
-    if payload_ok?(world, ty2, value) do
-      {:ok, value}
+    with {:ok, wire} <- admit_host_ty(world, ty2, value),
+         true <- wire_ty_ok?(world, ty2, wire) do
+      {:ok, wire}
+    else
+      _ -> :error
+    end
+  end
+
+  defp admit_host_ty(_world, :nat, v) when is_integer(v) and v >= 0, do: {:ok, v}
+
+  defp admit_host_ty(_world, {:bnat, max}, v)
+       when is_integer(v) and v >= 0 and v <= max,
+       do: {:ok, v}
+
+  defp admit_host_ty(_world, :bit, bit) when bit in [:b0, :b1], do: {:ok, bit}
+  defp admit_host_ty(_world, :unit, :tt), do: {:ok, :tt}
+
+  defp admit_host_ty(world, {:pair, a, b}, {va, vb}) do
+    with {:ok, wa} <- admit_host_ty(world, a, va),
+         {:ok, wb} <- admit_host_ty(world, b, vb) do
+      {:ok, {wa, wb}}
+    end
+  end
+
+  defp admit_host_ty(world, {:rec, fields}, map) when is_list(fields) and is_map(map) do
+    names = Enum.map(fields, fn {fname, _} -> fname end)
+
+    if Enum.sort(Map.keys(map)) == Enum.sort(names) do
+      Enum.reduce_while(fields, {:ok, %{}}, fn {fname, fty}, {:ok, acc} ->
+        case admit_host_ty(world, fty, Map.fetch!(map, fname)) do
+          {:ok, wire} -> {:cont, {:ok, Map.put(acc, fname, wire)}}
+          :error -> {:halt, :error}
+        end
+      end)
     else
       :error
     end
   end
 
-  defp payload_ok?(_world, :nat, v), do: is_integer(v) and v >= 0
-  defp payload_ok?(_world, {:bnat, max}, v), do: is_integer(v) and v >= 0 and v <= max
-  defp payload_ok?(_world, :bit, v), do: v in [:b0, :b1]
-  defp payload_ok?(_world, :unit, v), do: v == :tt
-
-  defp payload_ok?(world, {:pair, a, b}, {va, vb}) do
-    payload_ok?(world, a, va) and payload_ok?(world, b, vb)
+  defp admit_host_ty(world, {:vec, elem, {:lit, n}}, list)
+       when is_list(list) and is_integer(n) and n >= 0 and length(list) == n do
+    list
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      case admit_host_ty(world, elem, item) do
+        {:ok, wire} -> {:cont, {:ok, [wire | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, Enum.reverse(rev)}
+      :error -> :error
+    end
   end
 
-  defp payload_ok?(world, {:rec, fields}, map) when is_list(fields) and is_map(map) do
-    map_size(map) == length(fields) and
+  defp admit_host_ty(world, {:dat, dname, args}, value)
+       when is_binary(dname) and is_list(args) do
+    case Map.get(world.decls, dname) do
+      %{np: np, ctors: ctors} when length(args) == np ->
+        tag = source_tag(world, ctors, value)
+        fields = wire_fields(value)
+
+        case tag && Map.get(ctors, tag) do
+          tmpl when is_list(tmpl) and length(tmpl) == length(fields) ->
+            Enum.zip(tmpl, fields)
+            |> Enum.reduce_while({:ok, []}, fn {fty, fval}, {:ok, acc} ->
+              case admit_host_ty(world, inst_field_ty(fty, dname, args), fval) do
+                {:ok, wfield} -> {:cont, {:ok, [wfield | acc]}}
+                :error -> {:halt, :error}
+              end
+            end)
+            |> case do
+              {:ok, rev} -> {:ok, pack_wire(world, tag, Enum.reverse(rev))}
+              :error -> :error
+            end
+
+          _ ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp admit_host_ty(_world, _ty, _value), do: :error
+
+  # Stored wire payload validation (`checkpoint` and `resume` environments):
+  # checks wire tags directly against `ctors` without applying `safe_to_source`.
+  defp wire_payload_ok?(world, ty, value, env) do
+    wire_ty_ok?(world, subst_ty(ty, env), value)
+  end
+
+  defp wire_ty_ok?(_world, :nat, v), do: is_integer(v) and v >= 0
+  defp wire_ty_ok?(_world, {:bnat, max}, v), do: is_integer(v) and v >= 0 and v <= max
+  defp wire_ty_ok?(_world, :bit, v), do: v in [:b0, :b1]
+  defp wire_ty_ok?(_world, :unit, v), do: v == :tt
+
+  defp wire_ty_ok?(world, {:pair, a, b}, {va, vb}) do
+    wire_ty_ok?(world, a, va) and wire_ty_ok?(world, b, vb)
+  end
+
+  defp wire_ty_ok?(world, {:rec, fields}, map) when is_list(fields) and is_map(map) do
+    names = Enum.map(fields, fn {fname, _} -> fname end)
+
+    Enum.sort(Map.keys(map)) == Enum.sort(names) and
       Enum.all?(fields, fn {fname, fty} ->
-        key = if is_atom(fname), do: fname, else: String.to_atom(to_string(fname))
-        Map.has_key?(map, key) and payload_ok?(world, fty, Map.fetch!(map, key))
+        wire_ty_ok?(world, fty, Map.fetch!(map, fname))
       end)
   end
 
-  defp payload_ok?(world, {:vec, elem, :any}, list) when is_list(list) do
-    Enum.all?(list, &payload_ok?(world, elem, &1))
+  defp wire_ty_ok?(world, {:vec, elem, :any}, list) when is_list(list) do
+    Enum.all?(list, &wire_ty_ok?(world, elem, &1))
   end
 
-  defp payload_ok?(world, {:vec, elem, {:lit, n}}, list)
+  defp wire_ty_ok?(world, {:vec, elem, {:lit, n}}, list)
        when is_list(list) and is_integer(n) and n >= 0 do
-    length(list) == n and Enum.all?(list, &payload_ok?(world, elem, &1))
+    length(list) == n and Enum.all?(list, &wire_ty_ok?(world, elem, &1))
   end
 
-  defp payload_ok?(world, {:dat, dname, args}, value) when is_list(args) do
+  defp wire_ty_ok?(world, {:dat, dname, args}, value)
+       when is_binary(dname) and is_list(args) do
     case Map.get(world.decls, dname) do
       %{np: np, ctors: ctors} when length(args) == np ->
-        dat_ok?(world, ctors, dname, args, value)
+        wire_dat_ok?(world, ctors, dname, args, value)
 
       _ ->
         false
     end
   end
 
-  defp payload_ok?(_, _, _), do: false
+  defp wire_ty_ok?(_, _, _), do: false
 
-  defp dat_ok?(world, ctors, _dname, _args, value) when is_atom(value) do
-    case wire_tag(world, ctors, value) do
+  defp wire_dat_ok?(_world, ctors, _dname, _args, value) when is_atom(value) do
+    case wire_tag(ctors, value) do
       nil -> false
       tag -> Map.get(ctors, tag) == []
     end
   end
 
-  defp dat_ok?(world, ctors, dname, args, value)
-       when is_tuple(value) and tuple_size(value) >= 1 do
-    fields = value |> Tuple.to_list() |> tl()
+  defp wire_dat_ok?(world, ctors, dname, args, value)
+       when is_tuple(value) and tuple_size(value) >= 2 do
+    fields = wire_fields(value)
 
-    case wire_tag(world, ctors, value) do
+    case wire_tag(ctors, value) do
       nil ->
         false
 
@@ -1197,7 +1379,7 @@ defmodule Muro.IR.Session.Migrate do
           tmpl when is_list(tmpl) and length(tmpl) == length(fields) ->
             Enum.zip(tmpl, fields)
             |> Enum.all?(fn {fty, fval} ->
-              payload_ok?(world, inst_field_ty(fty, dname, args), fval)
+              wire_ty_ok?(world, inst_field_ty(fty, dname, args), fval)
             end)
 
           _ ->
@@ -1206,42 +1388,53 @@ defmodule Muro.IR.Session.Migrate do
     end
   end
 
-  defp dat_ok?(_, _, _, _, _), do: false
+  defp wire_dat_ok?(_, _, _, _, _), do: false
 
-  defp wire_tag(world, ctors, value) do
-    raw =
-      cond do
-        is_atom(value) ->
-          Atom.to_string(value)
+  defp raw_tag(value) when is_atom(value), do: Atom.to_string(value)
 
-        is_tuple(value) and tuple_size(value) >= 1 and is_atom(elem(value, 0)) ->
-          Atom.to_string(elem(value, 0))
+  defp raw_tag(value)
+       when is_tuple(value) and tuple_size(value) >= 1 and is_atom(elem(value, 0)) do
+    Atom.to_string(elem(value, 0))
+  end
 
-        true ->
-          nil
-      end
+  defp raw_tag(_), do: nil
 
-    case raw do
+  defp wire_fields(value) when is_atom(value), do: []
+
+  defp wire_fields(value) when is_tuple(value) and tuple_size(value) >= 1 do
+    [_tag | fields] = Tuple.to_list(value)
+    fields
+  end
+
+  defp wire_fields(_), do: []
+
+  defp source_tag(world, ctors, value) when is_map(ctors) do
+    case raw_tag(value) do
       nil ->
         nil
 
-      label ->
-        mapped = Map.get(world.safe_to_source, label, label)
+      raw ->
+        mapped = Map.get(world.safe_to_source, raw, raw)
 
         cond do
-          Map.has_key?(ctors, label) and Map.get(world.source_to_safe, label, label) == label ->
-            label
-
-          Map.has_key?(ctors, mapped) ->
-            mapped
-
-          Map.has_key?(ctors, label) ->
-            label
-
-          true ->
-            nil
+          Map.has_key?(ctors, mapped) -> mapped
+          Map.has_key?(ctors, raw) -> raw
+          true -> nil
         end
     end
+  end
+
+  defp wire_tag(ctors, value) when is_map(ctors) do
+    case raw_tag(value) do
+      nil -> nil
+      raw -> if Map.has_key?(ctors, raw), do: raw, else: nil
+    end
+  end
+
+  defp pack_wire(world, tag, []), do: Map.fetch!(world.wire_atoms, tag)
+
+  defp pack_wire(world, tag, fields) when is_list(fields) do
+    List.to_tuple([Map.fetch!(world.wire_atoms, tag) | fields])
   end
 
   defp inst_field_ty({:par, i}, _dname, args), do: Enum.at(args, i)
@@ -1305,10 +1498,10 @@ defmodule Muro.IR.Session.Migrate do
         {:recv, describe_ty(world, subst_ty(st.ty, env))}
 
       st.kind == :esend ->
-        {:send, describe_bound(st.bound, env)}
+        {:send, describe_bound(world, st.bound, env)}
 
       st.kind == :erecv ->
-        {:recv, describe_bound(st.bound, env)}
+        {:recv, describe_bound(world, st.bound, env)}
 
       st.kind == :isend ->
         {:send, :bit}
@@ -1324,11 +1517,15 @@ defmodule Muro.IR.Session.Migrate do
     end
   end
 
-  defp describe_bound(bound, env) do
-    case eval_ix(bound, env) do
-      {:ok, max} -> {:nat_at_most, max}
-      :error -> :nat
-    end
+  defp describe_bound(world, bound, env) do
+    max =
+      case eval_ix(bound, env) do
+        {:ok, n} -> n
+        :error -> 0
+      end
+
+    inner = {:nat_at_most, max}
+    if "Nat" in world.reprs, do: {:repr, inner, "Nat"}, else: inner
   end
 
   defp describe_ty(world, :nat) do
@@ -1387,7 +1584,7 @@ defmodule Muro.IR.Session.Migrate do
     end
   end
 
-  # Emitted Elixir `:fsm` runtime state map: `%{k: key, p: proto, e: env, r: rec, s: step}`.
+  # Emitted `:elixir` session state map: `%{k: key, p: proto, e: env, r: rec, s: step}`.
   defp extract_safe_state(_world, entry, name, %{k: k, p: proto, e: env, r: rec, s: step})
        when is_map(env) and is_map(rec) and is_binary(step) do
     cond do
@@ -1519,9 +1716,10 @@ defmodule Muro.IR.Session.Migrate do
         {:ok, ty} ->
           val = Map.fetch!(env_str, var)
 
-          case validate_payload(world, ty, val, env_str) do
-            {:ok, _} -> {:cont, :ok}
-            :error -> {:halt, {:error, {:invalid_binding, var, ty, val}}}
+          if wire_payload_ok?(world, ty, val, env_str) do
+            {:cont, :ok}
+          else
+            {:halt, {:error, {:invalid_binding, var, ty, val}}}
           end
 
         :conflict ->
@@ -1675,32 +1873,32 @@ defmodule Muro.IR.Session.Migrate do
      }}
   end
 
-  defp instantiate_target(entry, name, :done, step_str, env_str, :fsm) do
+  defp instantiate_target(entry, name, :done, step_str, env_str, :elixir) do
     {:ok,
      %{
        k: name,
        p: {:end, entry.end_step},
-       e: atomize_fsm_env(entry, env_str),
+       e: atomize_elixir_env(entry, env_str),
        r: %{},
        s: step_str
      }}
   end
 
-  defp instantiate_target(entry, name, {:at, id}, step_str, env_str, :fsm) do
-    {proto_node, rec_env} = Map.fetch!(entry.id_to_fsm, id)
+  defp instantiate_target(entry, name, {:at, id}, step_str, env_str, :elixir) do
+    {proto_node, rec_env} = Map.fetch!(entry.id_to_elixir, id)
 
     {:ok,
      %{
        k: name,
        p: proto_node,
-       e: atomize_fsm_env(entry, env_str),
+       e: atomize_elixir_env(entry, env_str),
        r: rec_env,
        s: step_str
      }}
   end
 
-  # `Muro.Emit.Fsm` stores session parameter and binder keys in `st.e` as atoms.
-  defp atomize_fsm_env(entry, env_str) do
+  # Emitted Elixir session states store parameter and binder keys in `st.e` as atoms.
+  defp atomize_elixir_env(entry, env_str) do
     Map.new(env_str, fn {k, v} -> {Map.fetch!(entry.known_binders, k), v} end)
   end
 
@@ -1737,14 +1935,21 @@ defmodule Muro.IR.Session.Migrate do
     end
   end
 
-  defp safe_maps(decls) do
-    pairs =
+  defp ctor_maps(decls) do
+    all_ctors =
       for {_dname, %{ctors: ctors}} <- decls,
           ctor_name <- Map.keys(ctors),
+          uniq: true,
+          do: ctor_name
+
+    wire_atoms = Map.new(all_ctors, &{&1, String.to_atom(&1)})
+
+    safe_pairs =
+      for ctor_name <- all_ctors,
           safe = Muro.Emit.elixir_atom_name(ctor_name),
           safe != ctor_name,
           do: {safe, ctor_name}
 
-    {Map.new(pairs), Map.new(pairs, fn {s, c} -> {c, s} end)}
+    {Map.new(safe_pairs), Map.new(safe_pairs, fn {s, c} -> {c, s} end), wire_atoms}
   end
 end

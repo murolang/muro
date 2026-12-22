@@ -28,9 +28,11 @@
 --        `CEnv 1` inside an `fAppL` frame after exercising `bwrite`),
 --        migrates to `SubstZipSys`, and finishes evaluation to
 --        `(natTm 3 , just 1)` with a connected `Path CBVSys`;
---      - `ex-vm-roundtrip`: round-trip 2-hop `MigChain`
---        `CEKSys → SubstZipSys → CEKSys` interrupting `SubstZipSys`
---        mid-latch;
+--      - `ex-vm-roundtrip`: round-trip 3-hop `MigChain`
+--        `CEKSys → SubstZipSys → CEKSys` interrupting `CEKSys`
+--        mid-application, interrupting `SubstZipSys` mid-latch while an
+--        outer application remains pending, and finishing evaluation on
+--        `CEKSys` to `(natTm 4 , just 1)`;
 --      - `ex-vm-cap-stays-spent` and `ex-vm-second-write-stuck`:
 --        a one-shot capability spent on `CEKSys` before migration stays
 --        spent after migrating to `SubstZipSys`, and a second `bwrite`
@@ -1306,26 +1308,67 @@ ex-vm-mid-app =
         migrate-resume-weak substZipSpan substZip-weakSim exMig₁ exRunSZ₁
   in sfFinal , refl , pTotal
 
--- 2-hop round-trip `MigChain` (`CEKSys → SubstZipSys → CEKSys`),
--- migrating back to `CEKSys` while `SubstZipSys` is at `szBetaLatch`.
-exMidLatchSZ₁ : SZState
-exMidLatchSZ₁ = szBetaLatch (bsu (bvar zero)) (zvNat 2) [] (just 1)
+-- 3-hop round-trip `MigChain` (`CEKSys → SubstZipSys → CEKSys`) on
+-- `(λ z → su z) exProg₁`:
+--   1. Enters `CEKSys`, spends `write 1`, and interrupts mid-application.
+--   2. Enters `SubstZipSys` via `substZip-enter`, fires `szBetaFetch`,
+--      and interrupts mid-latch at `szBetaLatch` while the outer
+--      application frame remains pending on the zipper.
+--   3. Re-enters `CEKSys` via `cek-enter` at the outer β-redex and runs
+--      `csBeta`, `csSuPush`, `csVar`, and `csSuPop` to `(natTm 4 , just 1)`.
+exRoundProg : BTm 0
+exRoundProg = bapp (blam (bsu (bvar zero))) exProg₁
 
-exRunSZLatch₁ : Path SubstZipSys (resumeState exMig₁) exMidLatchSZ₁
-exRunSZLatch₁ = oneStep szBetaFetch
+exRoundCEKStart : CEKFocus
+exRoundCEKStart = proj₁ (cek-enter (exRoundProg , nothing))
+
+exRoundMidCEK : CEKState
+exRoundMidCEK =
+  cekEval exInnerLam (ccons (cvNat 2) cnil)
+          (fAppL (bvar zero) (ccons (cvNat 2) cnil)
+           ∷ fAppR (cvClos (bsu (bvar zero)) cnil) ∷ [])
+          (just 1)
+
+exRoundRunCEK₁ : Path CEKSys (embedCEKFocus exRoundCEKStart) exRoundMidCEK
+exRoundRunCEK₁ =
+  csWrite ∷ₚ csBeta ∷ₚ csAppPushL ∷ₚ here
+
+exRoundSZStart : SZFocus
+exRoundSZStart =
+  proj₁ (substZip-enter (aState cekSpan (cekFocusTarget exRoundMidCEK)))
+
+exRoundMidLatchSZ : SZState
+exRoundMidLatchSZ =
+  szBetaLatch (bsu (bvar zero)) (zvNat 2)
+              (zfAppR (zvLam (bsu (bvar zero))) ∷ [])
+              (just 1)
+
+exRoundRunSZ : Path SubstZipSys (embedSZFocus exRoundSZStart) exRoundMidLatchSZ
+exRoundRunSZ = oneStep szBetaFetch
+
+exRoundCEKResume : CEKFocus
+exRoundCEKResume =
+  proj₁ (cek-enter (aState substZipSpan (szFocusTarget exRoundMidLatchSZ)))
+
+exRoundFinalCEK : CEKState
+exRoundFinalCEK = cekRet (cvNat 4) [] (just 1)
+
+exRoundRunCEK₂ : Path CEKSys (embedCEKFocus exRoundCEKResume) exRoundFinalCEK
+exRoundRunCEK₂ =
+  csBeta ∷ₚ csSuPush ∷ₚ csVar ∷ₚ csSuPop ∷ₚ here
 
 ex-vm-roundtrip :
-  MigChain CBVSys (exProg₁ , nothing) (natTm 3 , just 1)
+  MigChain CBVSys (exRoundProg , nothing) (natTm 4 , just 1)
 ex-vm-roundtrip =
-  mcHop CEKSys cekSpan cek-weakSim exCEKStart₁ refl exRunCEK₁ refl
+  mcHop CEKSys cekSpan cek-weakSim exRoundCEKStart refl exRoundRunCEK₁ refl
     (mcHop SubstZipSys substZipSpan substZip-weakSim
-           (Migrated.dstSafe exMig₁) refl exRunSZLatch₁ refl
+           exRoundSZStart refl exRoundRunSZ refl
            (mcHop CEKSys cekSpan cek-weakSim
-                  (cfDone (cvNat 3) (just 1)) refl here refl
+                  exRoundCEKResume refl exRoundRunCEK₂ refl
                   mcDone))
 
 ex-vm-roundtrip-path :
-  Path CBVSys (exProg₁ , nothing) (natTm 3 , just 1)
+  Path CBVSys (exRoundProg , nothing) (natTm 4 , just 1)
 ex-vm-roundtrip-path = migChain-path ex-vm-roundtrip
 
 -- One-shot capability non-resurrection across migration:
