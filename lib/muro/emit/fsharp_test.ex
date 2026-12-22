@@ -123,17 +123,21 @@ defmodule Muro.Emit.FSharpTest do
   is not an F# module name.
 
   `book` is the checked book from `Muro.Load.file/2`, without the
-  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`, and
-  `:impl` (an F# module). `tests` counts the equations that run. Skips
-  are separate, and every candidate is one or the other.
+  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`,
+  `:impl` (an F# module), and `:namespace` (an F# namespace prefix so
+  the emitted declaration is `module <Namespace>.<stem>Tests`). `tests`
+  counts the equations that run. Skips are separate, and every
+  candidate is one or the other.
 
   `Ast.book_to_db/2` is called with `params: :open`.
   """
   def render(path, book, opts \\ []) when is_binary(path) and is_list(book) and is_list(opts) do
     {impl, explicit?} = impl_of(path, opts)
+    namespace = Keyword.get(opts, :namespace)
 
-    with :ok <- impl_error(impl) do
-      render_noted(path, book, opts, impl, explicit?)
+    with :ok <- impl_error(impl),
+         :ok <- namespace_error(namespace) do
+      render_noted(path, book, opts, impl, explicit?, namespace)
     end
   end
 
@@ -179,10 +183,18 @@ defmodule Muro.Emit.FSharpTest do
   @doc """
   Test module for `path`. The stem is folded, then `Tests` is appended.
   `rounding.muro` is `roundingTests`. `word-kind.muro` is
-  `word_kindTests`. `class.muro` is `classTests`.
+  `word_kindTests`. `class.muro` is `classTests`. When `namespace` is
+  set, it prefixes the module name: `Acme.Billing` and `rounding.muro`
+  produce `Acme.Billing.roundingTests`.
   """
-  def module_name(path) when is_binary(path) do
+  def module_name(path, namespace \\ nil)
+
+  def module_name(path, nil) when is_binary(path) do
     path |> Path.basename(".muro") |> fold_plain() |> then(&finish_keyword(&1 <> "Tests"))
+  end
+
+  def module_name(path, namespace) when is_binary(path) and is_binary(namespace) do
+    namespace <> "." <> module_name(path, nil)
   end
 
   @doc """
@@ -210,7 +222,18 @@ defmodule Muro.Emit.FSharpTest do
 
   def module_name?(_other), do: false
 
-  defp render_noted(path, book, opts, impl, explicit?) do
+  @doc """
+  True when `name` is an F# namespace name. Segments are split on `.`
+  outside double backticks. Each segment is an identifier that is not
+  a keyword, or a double-backticked identifier. A bare keyword is
+  refused. An empty segment is refused. `Acme.Billing` and
+  `Acme.``class``` are accepted. `class`, `let`, `1bad`, `.Billing`,
+  and `Billing.` are not.
+  """
+  def namespace_name?(name) when is_binary(name) and name != "", do: module_name?(name)
+  def namespace_name?(_other), do: false
+
+  defp render_noted(path, book, opts, impl, explicit?, namespace) do
     gloss = glossary(book)
 
     with {:ok, collected} <-
@@ -225,7 +248,7 @@ defmodule Muro.Emit.FSharpTest do
       used = collect_used(tests)
 
       source =
-        source(collected.ctx, impl, explicit?, module_name(path), items, used, gloss)
+        source(collected.ctx, impl, explicit?, module_name(path, namespace), items, used, gloss)
 
       {:ok, %{source: source, skips: skips, tests: length(tests)}}
     end
@@ -256,6 +279,16 @@ defmodule Muro.Emit.FSharpTest do
       :ok
     else
       {:error, "impl must be an F# module name, got: #{inspect(impl)}"}
+    end
+  end
+
+  defp namespace_error(nil), do: :ok
+
+  defp namespace_error(namespace) do
+    if namespace_name?(namespace) do
+      :ok
+    else
+      {:error, "namespace must be an F# namespace name, got: #{inspect(namespace)}"}
     end
   end
 

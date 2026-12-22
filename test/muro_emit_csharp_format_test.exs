@@ -134,15 +134,21 @@ defmodule Muro.EmitCSharpFormatTest do
     [[modules]]
     book = "muro/box.muro"
     target = "BoxTests.cs"
+
+    [[modules]]
+    book = "muro/box.muro"
+    target = "NamespacedBoxTests.cs"
+    namespace = "Acme.Billing"
     """)
 
     assert {:ok, manifest} = Muro.Manifest.load(dir)
     assert {:ok, _} = Muro.Gen.generate(manifest, dir, version)
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
-    target = Path.join(dir, "BoxTests.cs")
-    before = File.read!(target)
-    assert before =~ "Skip = "
+    targets = [Path.join(dir, "BoxTests.cs"), Path.join(dir, "NamespacedBoxTests.cs")]
+    before = Map.new(targets, &{&1, File.read!(&1)})
+    assert before[Path.join(dir, "BoxTests.cs")] =~ "Skip = "
+    assert before[Path.join(dir, "NamespacedBoxTests.cs")] =~ "namespace Acme.Billing;\n"
 
     csproj = Path.join(dir, "FmtProbe.csproj")
 
@@ -150,14 +156,22 @@ defmodule Muro.EmitCSharpFormatTest do
       dotnet(["format", csproj, "--severity", "info", "--verify-no-changes"])
 
     assert fmt_code == 0, fmt_out
-    assert File.read!(target) == before
+
+    for target <- targets do
+      assert File.read!(target) == before[target]
+    end
+
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
     # Also run dotnet format in place without --verify-no-changes and ensure Skip stays intact.
     {fmt2_out, fmt2_code} = dotnet(["format", csproj, "--severity", "info"])
     assert fmt2_code == 0, fmt2_out
-    assert File.read!(target) == before
-    assert File.read!(target) =~ "Skip = "
+
+    for target <- targets do
+      assert File.read!(target) == before[target]
+      assert File.read!(target) =~ "Skip = "
+    end
+
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
     # Strict Roslyn analyzer build with XML docs and warnings as errors.
@@ -181,7 +195,7 @@ defmodule Muro.EmitCSharpFormatTest do
 
     {test_out, test_code} = dotnet(["test", csproj, "--no-build", "--nologo"])
     assert test_code == 0, test_out
-    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+2,\s+Skipped:\s+1/
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+4,\s+Skipped:\s+2/
   end
 
   @tag skip: @csharpier_skip
@@ -202,6 +216,11 @@ defmodule Muro.EmitCSharpFormatTest do
     target = "BoxTests.cs"
 
     [[modules]]
+    book = "muro/box.muro"
+    target = "NamespacedBoxTests.cs"
+    namespace = "Acme.Billing"
+
+    [[modules]]
     book = "muro/empty.muro"
     target = "EmptyTests.cs"
     """)
@@ -210,7 +229,12 @@ defmodule Muro.EmitCSharpFormatTest do
     assert {:ok, _} = Muro.Gen.generate(manifest, dir, version)
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
-    targets = [Path.join(dir, "BoxTests.cs"), Path.join(dir, "EmptyTests.cs")]
+    targets = [
+      Path.join(dir, "BoxTests.cs"),
+      Path.join(dir, "NamespacedBoxTests.cs"),
+      Path.join(dir, "EmptyTests.cs")
+    ]
+
     before = Map.new(targets, &{&1, File.read!(&1)})
 
     bin = csharpier_bin!()

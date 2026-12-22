@@ -15,7 +15,9 @@ defmodule Muro.Gen do
   the book path relative to the project root (`/` separators), the
   book sha256, and the body sha256. Each package line is
   `# Conforms to <name> <version> (sha256 <hash>).`. The next line
-  says to change the `.muro` file and run `mix muro.gen`. A book
+  says to change the `.muro` file and run `mix muro.gen` (kept fixed
+  for header compatibility across `muro.exs` and `muro.toml` projects;
+  projects using the standalone binary run `muro gen`). A book
   that imports no package keeps the two lines and nothing between
   them. The body is everything after the "Do not edit" line. The
   body hash is the sha256 of that body, including its single
@@ -936,6 +938,12 @@ defmodule Muro.Gen do
             impl -> Keyword.put(opts, :impl, impl)
           end
 
+        opts =
+          case Map.get(entry, :namespace) do
+            nil -> opts
+            namespace -> Keyword.put(opts, :namespace, namespace)
+          end
+
         case Muro.Emit.CSharpTest.render(path, Muro.Grade.erase_book(loaded), opts) do
           {:ok, %{source: source, skips: skips}} -> {:ok, source, skips}
           {:error, message} -> {:error, message}
@@ -953,6 +961,12 @@ defmodule Muro.Gen do
           case Map.get(entry, :impl) do
             nil -> opts
             impl -> Keyword.put(opts, :impl, impl)
+          end
+
+        opts =
+          case Map.get(entry, :namespace) do
+            nil -> opts
+            namespace -> Keyword.put(opts, :namespace, namespace)
           end
 
         case Muro.Emit.FSharpTest.render(path, Muro.Grade.erase_book(loaded), opts) do

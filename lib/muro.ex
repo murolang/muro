@@ -220,10 +220,11 @@ defmodule Muro do
   With no `impl:`, a fact that reduces on both sides compares the two
   normal forms, and that file names no host type. A param equation,
   or a side that does not reduce to a value, still names a host type
-  (the file stem, unless `impl:` names one). A simple type name is
-  written `global::T`. `impl:` names a C# type and the left-hand
-  side is a call of that type. `opts` also accepts `fuel:`, `root:`,
-  `book:`, and `imports:`.
+  (the file stem, unless `impl:` names one). Every framework reference
+  and `impl:` call is written `global::`. `impl:` names a C# type and
+  the left-hand side is a call of that type. `namespace:` wraps the
+  test class in a file-scoped `namespace NAME;` declaration. `opts`
+  also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
   Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
   are the equations the suite lists and does not run. A book that does
@@ -251,10 +252,11 @@ defmodule Muro do
   With no `impl:`, a fact that reduces on both sides compares the two
   normal forms, and that file names no host module. A param equation,
   or a side that does not reduce to a value, still names a host module
-  (the file stem, unless `impl:` names one). A simple module name is
-  written `global.T`. `impl:` names an F# module and the left-hand
-  side is a call of that module. `opts` also accepts `fuel:`, `root:`,
-  `book:`, and `imports:`.
+  (the file stem, unless `impl:` names one). Every framework reference
+  and `impl:` call is written `global.`. `impl:` names an F# module
+  and the left-hand side is a call of that module. `namespace:`
+  prefixes the module declaration as `module NAME.<stem>Tests`. `opts`
+  also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
   Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
   are the equations the suite lists and does not run. A book that does

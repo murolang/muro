@@ -129,17 +129,21 @@ defmodule Muro.Emit.CSharpTest do
   is not a C# type name.
 
   `book` is the checked book from `Muro.Load.file/2`, without the
-  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`, and
-  `:impl` (a C# type). `tests` counts the equations that run. Skips
-  are separate, and every candidate is one or the other.
+  prelude. `opts` accepts `:fuel`, `:root`, `:book`, `:imports`,
+  `:impl` (a C# type), and `:namespace` (a C# namespace that wraps the
+  test class in a file-scoped `namespace NAME;` declaration). `tests`
+  counts the equations that run. Skips are separate, and every
+  candidate is one or the other.
 
   `Ast.book_to_db/2` is called with `params: :open`.
   """
   def render(path, book, opts \\ []) when is_binary(path) and is_list(book) and is_list(opts) do
     {impl, explicit?} = impl_of(path, opts)
+    namespace = Keyword.get(opts, :namespace)
 
-    with :ok <- impl_error(impl) do
-      render_noted(path, book, opts, impl, explicit?)
+    with :ok <- impl_error(impl),
+         :ok <- namespace_error(namespace) do
+      render_noted(path, book, opts, impl, explicit?, namespace)
     end
   end
 
@@ -216,7 +220,17 @@ defmodule Muro.Emit.CSharpTest do
 
   def type_name?(_other), do: false
 
-  defp render_noted(path, book, opts, impl, explicit?) do
+  @doc """
+  True when `name` is a C# namespace name. Each segment is an identifier
+  that is not a keyword, or `@` plus an identifier. A bare keyword is
+  refused. An empty segment is refused. `Acme.Billing` and
+  `Acme.@class` are accepted. `class`, `1bad`, `.Billing`, and
+  `Billing.` are not.
+  """
+  def namespace_name?(name) when is_binary(name) and name != "", do: type_name?(name)
+  def namespace_name?(_other), do: false
+
+  defp render_noted(path, book, opts, impl, explicit?, namespace) do
     gloss = glossary(book)
 
     with {:ok, collected} <-
@@ -232,7 +246,7 @@ defmodule Muro.Emit.CSharpTest do
       used = collect_used(tests)
 
       source =
-        source(collected.ctx, impl, explicit?, class, items, used, gloss)
+        source(collected.ctx, impl, explicit?, class, namespace, items, used, gloss)
 
       {:ok, %{source: source, skips: skips, tests: length(tests)}}
     end
@@ -263,6 +277,16 @@ defmodule Muro.Emit.CSharpTest do
       :ok
     else
       {:error, "impl must be a C# type name, got: #{inspect(impl)}"}
+    end
+  end
+
+  defp namespace_error(nil), do: :ok
+
+  defp namespace_error(namespace) do
+    if namespace_name?(namespace) do
+      :ok
+    else
+      {:error, "namespace must be a C# namespace name, got: #{inspect(namespace)}"}
     end
   end
 
@@ -418,16 +442,20 @@ defmodule Muro.Emit.CSharpTest do
     {Enum.reverse(tests), Enum.reverse(skips)}
   end
 
-  defp source(ctx, impl, explicit?, class, items, used, gloss) do
+  defp source(ctx, impl, explicit?, class, namespace, items, used, gloss) do
     parts =
       [
         header(ctx, impl, explicit?),
+        namespace_src(namespace),
         class_src(ctx, class, impl, items, used, gloss)
       ]
       |> Enum.reject(&(&1 == ""))
 
     Enum.join(parts, "\n\n") <> "\n"
   end
+
+  defp namespace_src(nil), do: ""
+  defp namespace_src(namespace), do: "namespace #{namespace};"
 
   defp header(ctx, impl, explicit?) do
     display = one_line(ctx.display)

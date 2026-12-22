@@ -1079,6 +1079,254 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+23,\s+Skipped:\s+0/
   end
 
+  test "fsharp-test --namespace prefixes top-level module, validates names, and keeps default unchanged" do
+    assert FSharpTest.namespace_name?("Acme")
+    assert FSharpTest.namespace_name?("Acme.Billing")
+    assert FSharpTest.namespace_name?("Acme.``class``")
+    assert FSharpTest.namespace_name?("``module``.Tests")
+    refute FSharpTest.namespace_name?("")
+    refute FSharpTest.namespace_name?("class")
+    refute FSharpTest.namespace_name?("let")
+    refute FSharpTest.namespace_name?("params")
+    refute FSharpTest.namespace_name?("_")
+    refute FSharpTest.namespace_name?("__LINE__")
+    refute FSharpTest.namespace_name?("global")
+    refute FSharpTest.namespace_name?("1bad")
+    refute FSharpTest.namespace_name?(".Acme")
+    refute FSharpTest.namespace_name?("Acme.")
+    refute FSharpTest.namespace_name?("Acme..Billing")
+    refute FSharpTest.namespace_name?("Acme-Billing")
+    refute FSharpTest.namespace_name?("``unclosed")
+    refute FSharpTest.namespace_name?(nil)
+    refute FSharpTest.namespace_name?(:Acme)
+
+    assert FSharpTest.module_name("rounding.muro") == "roundingTests"
+    assert FSharpTest.module_name("rounding.muro", nil) == "roundingTests"
+    assert FSharpTest.module_name("rounding.muro", "Acme.Billing") == "Acme.Billing.roundingTests"
+
+    {dir, path} = book("rounding.muro", @book)
+
+    assert {:ok, %{source: default_src}} =
+             Muro.emit_fsharp_test(path, root: dir, book: "rounding.muro")
+
+    assert {:ok, %{source: nil_src}} =
+             Muro.emit_fsharp_test(path, root: dir, book: "rounding.muro", namespace: nil)
+
+    assert default_src == nil_src
+    assert default_src =~ "\n\nmodule roundingTests\n\nlet MURO_BOOK = "
+
+    assert {:ok, %{source: ns_src, tests: 15, skips: [_]}} =
+             Muro.emit_fsharp_test(path,
+               root: dir,
+               book: "rounding.muro",
+               namespace: "Acme.Billing"
+             )
+
+    assert ns_src =~ "\n\nmodule Acme.Billing.roundingTests\n\nlet MURO_BOOK = "
+    refute ns_src =~ "\n\nmodule roundingTests\n"
+
+    assert {:ok, cli_out, cli_err} =
+             Muro.CLI.Emit.run([
+               path,
+               "--backend",
+               "fsharp-test",
+               "--namespace",
+               "Acme.Billing"
+             ])
+
+    assert cli_out =~ "\n\nmodule Acme.Billing.roundingTests\n\nlet MURO_BOOK = "
+    refute String.ends_with?(cli_out, "\n\n")
+    assert cli_err =~ "15 tests, 1 skipped\n"
+
+    for bad <- ["", "class", "let", "params", "_", "__LINE__", "1bad", "Acme."] do
+      assert {:error, msg} =
+               Muro.emit_fsharp_test(path, root: dir, book: "rounding.muro", namespace: bad)
+
+      assert msg =~ "namespace must be an F# namespace name"
+
+      assert {:raise, "", cli_msg} =
+               Muro.CLI.Emit.run([path, "--backend", "fsharp-test", "--namespace", bad])
+
+      assert cli_msg =~ "--namespace must be an F# namespace name"
+    end
+  end
+
+  test "muro gen and muro gen --check honor namespace in muro.toml and muro.exs for fsharp-test" do
+    dir = tmp_dir()
+    version = Mix.Tasks.Muro.version()
+
+    book_src = """
+    def one : run Nat := suc 0
+    def one-ok : evidence {one ≡ suc 0 : Nat} := refl
+    """
+
+    write_book(dir, "muro/a/list.muro", book_src)
+    write_book(dir, "muro/b/list.muro", book_src)
+
+    File.write!(Path.join(dir, "muro.toml"), """
+    muro = "#{version}"
+    backend = "fsharp-test"
+
+    [[modules]]
+    book = "muro/a/list.muro"
+    target = "tests/CoreListTests.fs"
+    namespace = "Acme.Core"
+
+    [[modules]]
+    book = "muro/b/list.muro"
+    target = "tests/CshrlListTests.fs"
+    namespace = "Acme.Cshrl"
+    """)
+
+    assert {:ok, manifest} = Muro.Manifest.load(dir)
+    assert {:ok, lines} = Muro.Gen.generate(manifest, dir, version)
+    assert "written tests/CoreListTests.fs" in lines
+    assert "written tests/CshrlListTests.fs" in lines
+    assert :ok == Muro.Gen.check(manifest, dir, version)
+
+    core = File.read!(Path.join(dir, "tests/CoreListTests.fs"))
+    cshrl = File.read!(Path.join(dir, "tests/CshrlListTests.fs"))
+    assert {:ok, core_hdr} = Muro.Gen.parse_header(core)
+    assert {:ok, cshrl_hdr} = Muro.Gen.parse_header(cshrl)
+    assert core_hdr.body =~ "\n\nmodule Acme.Core.listTests\n\nlet MURO_BOOK = "
+    assert cshrl_hdr.body =~ "\n\nmodule Acme.Cshrl.listTests\n\nlet MURO_BOOK = "
+
+    # Changing namespace in manifest causes --check to report drift.
+    File.write!(
+      Path.join(dir, "muro.toml"),
+      File.read!(Path.join(dir, "muro.toml")) |> String.replace("Acme.Cshrl", "Acme.Std")
+    )
+
+    assert {:ok, updated} = Muro.Manifest.load(dir)
+    assert {:error, drift} = Muro.Gen.check(updated, dir, version)
+    assert drift =~ "tests/CshrlListTests.fs: differs from what muro/b/list.muro emits"
+
+    assert {:ok, _} = Muro.Gen.generate(updated, dir, version)
+    assert :ok == Muro.Gen.check(updated, dir, version)
+
+    # Hand-editing the module line is caught as a hand edit.
+    File.write!(
+      Path.join(dir, "tests/CoreListTests.fs"),
+      String.replace(core, "module Acme.Core.listTests", "module Acme.Edited.listTests")
+    )
+
+    assert {:error, edited} = Muro.Gen.check(updated, dir, version)
+    assert edited =~ "tests/CoreListTests.fs: hand-edited target"
+
+    # Also verify muro.exs manifest entries with namespace:.
+    exs_dir = tmp_dir()
+    write_book(exs_dir, "priv/muro/list.muro", book_src)
+
+    File.write!(Path.join(exs_dir, "muro.exs"), """
+    [
+      muro: "#{version}",
+      modules: [
+        {"priv/muro/list.muro", "test/ListTests.fs",
+         [kind: :fsharp_test, namespace: "Acme.Exs"]}
+      ]
+    ]
+    """)
+
+    assert {:ok, exs_manifest} = Muro.Manifest.load(exs_dir)
+
+    assert {:ok, ["written test/ListTests.fs"]} =
+             Muro.Gen.generate(exs_manifest, exs_dir, version)
+
+    assert :ok == Muro.Gen.check(exs_manifest, exs_dir, version)
+    assert File.read!(Path.join(exs_dir, "test/ListTests.fs")) =~ "module Acme.Exs.listTests\n\n"
+  end
+
+  @tag skip: @dotnet_skip
+  @tag timeout: 180_000
+  test "same-stem F# books with distinct --namespace values build and pass in one xUnit project" do
+    dir = tmp_dir()
+
+    assert {:ok, %{source: list_core, tests: t1}} =
+             Muro.emit_fsharp_test("examples/list.muro", namespace: "Acme.Core")
+
+    assert {:ok, %{source: list_cshrl, tests: t2}} =
+             Muro.emit_fsharp_test("examples/cshrl/std/list.muro", namespace: "Acme.Cshrl")
+
+    assert {:ok, %{source: tree_core, tests: t3}} =
+             Muro.emit_fsharp_test("examples/tree.muro", namespace: "Acme.Core")
+
+    assert {:ok, %{source: tree_rust, tests: t4}} =
+             Muro.emit_fsharp_test("examples/lower-rust/tree.muro", namespace: "Acme.``class``")
+
+    # Also cover hyphen-vs-underscore stem fold collision (word-kind.muro vs word_kind.muro).
+    wk_src = """
+    def ok : run Nat := suc 0
+    def ok-eq : evidence {ok ≡ suc 0 : Nat} := refl
+    """
+
+    wk_hyphen = write_book(dir, "a/word-kind.muro", wk_src)
+    wk_under = write_book(dir, "b/word_kind.muro", wk_src)
+
+    assert {:ok, %{source: wk1, tests: t5}} =
+             Muro.emit_fsharp_test(wk_hyphen, root: dir, namespace: "Acme.Hyphen")
+
+    assert {:ok, %{source: wk2, tests: t6}} =
+             Muro.emit_fsharp_test(wk_under, root: dir, namespace: "Acme.Under")
+
+    proj = Path.join(dir, "proj")
+
+    {new_out, new_code} =
+      dotnet([
+        "new",
+        "xunit",
+        "-lang",
+        "F#",
+        "-n",
+        "SameStemFs",
+        "--framework",
+        Muro.Test.Dotnet.target_framework(),
+        "-o",
+        proj
+      ])
+
+    assert new_code == 0, new_out
+    tests_fs = Path.join(proj, "Tests.fs")
+    if File.regular?(tests_fs), do: File.rm!(tests_fs)
+
+    files = [
+      {"CoreListTests.fs", list_core},
+      {"CshrlListTests.fs", list_cshrl},
+      {"CoreTreeTests.fs", tree_core},
+      {"LowerRustTreeTests.fs", tree_rust},
+      {"HyphenWordKindTests.fs", wk1},
+      {"UnderWordKindTests.fs", wk2}
+    ]
+
+    for {name, src} <- files do
+      File.write!(Path.join(proj, name), src)
+    end
+
+    fsproj = Path.join(proj, "SameStemFs.fsproj")
+
+    compile =
+      files
+      |> Enum.map_join("\n", fn {name, _} -> "    <Compile Include=\"#{name}\" />" end)
+
+    File.write!(
+      fsproj,
+      fsproj
+      |> File.read!()
+      |> String.replace(~r/[ \t]*<Compile Include="Tests\.fs"\s*\/>/, compile)
+    )
+
+    {build_out, build_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert build_code == 0, build_out
+    assert build_out =~ "0 Warning(s)"
+    assert build_out =~ "0 Error(s)"
+
+    total = t1 + t2 + t3 + t4 + t5 + t6
+    assert total > 0
+
+    {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert test_code == 0, test_out
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+#{total},/
+  end
+
   defp fs(text) do
     case FSharpTest.print_value({:slit, text}, []) do
       {:ok, src} -> src

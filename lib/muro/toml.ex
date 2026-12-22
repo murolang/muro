@@ -1003,18 +1003,20 @@ defmodule Muro.Toml do
          {:ok, book} <- field_string(table, "book", index, path),
          {:ok, target} <- field_string(table, "target", index, path),
          {:ok, kind} <- field_kind(table, index, path, default),
-         {:ok, module} <- field_module(table, index, path),
+         {:ok, module} <- field_module(table, index, path, kind),
          {:ok, c_prefix} <- field_c_prefix(table, index, path),
          {:ok, runtime} <- field_runtime(table, index, path),
          {:ok, checker} <- field_checker(table, index, path),
          {:ok, impl} <- field_impl(table, index, path, kind),
-         {:ok, imports} <- field_imports(table, index, path) do
+         {:ok, imports} <- field_imports(table, index, path),
+         {:ok, namespace} <- field_namespace(table, index, path) do
       opts = [kind: kind]
       opts = if c_prefix == nil, do: opts, else: Keyword.put(opts, :c_prefix, c_prefix)
       opts = if runtime == nil, do: opts, else: Keyword.put(opts, :runtime, runtime)
       opts = if checker == nil, do: opts, else: Keyword.put(opts, :checker, checker)
       opts = if impl == nil, do: opts, else: Keyword.put(opts, :impl, impl)
       opts = if imports == nil, do: opts, else: Keyword.put(opts, :imports, imports)
+      opts = if namespace == nil, do: opts, else: Keyword.put(opts, :namespace, namespace)
 
       entry =
         if module == nil do
@@ -1133,7 +1135,8 @@ defmodule Muro.Toml do
              "runtime",
              "checker",
              "impl",
-             "imports"
+             "imports",
+             "namespace"
            ] do
       [] ->
         :ok
@@ -1255,10 +1258,27 @@ defmodule Muro.Toml do
     end
   end
 
-  defp field_module(table, index, path) do
+  defp field_namespace(table, index, path) do
+    case Map.get(table, "namespace") do
+      nil ->
+        {:ok, nil}
+
+      {:string, value, _line} ->
+        {:ok, value}
+
+      node ->
+        {:error, "#{path}:#{node_line(node)}: modules entry #{index}: namespace must be a string"}
+    end
+  end
+
+  defp field_module(table, index, path, kind) do
     case Map.get(table, "module") do
       nil ->
         {:ok, nil}
+
+      node when kind in [:csharp_test, :fsharp_test] ->
+        {:error,
+         "#{path}:#{node_line(node)}: modules entry #{index}: module is not valid for kind: #{inspect(kind)}; use namespace instead"}
 
       {:string, value, line} ->
         if alias_string?(value) do

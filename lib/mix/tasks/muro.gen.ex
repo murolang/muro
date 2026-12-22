@@ -25,8 +25,11 @@ defmodule Mix.Tasks.Muro.Gen do
   `kind: :mermaid`.
   For `:exunit`, `impl: An.Adapter` and `imports: true`. For `:pytest`,
   `impl:` is a Python module name. For `:rust_test`, `impl:` is a Rust
-  path. For `:csharp_test`, `impl:` is a C# type name. For `:fsharp_test`,
-  `impl:` is an F# module name. A `:c`, `:rust`, `:rattle`,
+  path. For `:csharp_test`, `impl:` is a C# type name and `namespace:`
+  is an optional C# namespace name. For `:fsharp_test`, `impl:` is an
+  F# module name and `namespace:` is an optional F# namespace name.
+  Setting `module` on a `:csharp_test` or `:fsharp_test` entry is an
+  error. A `:c`, `:rust`, `:rattle`,
   `:zig`, `:asm`, `:otp`, `:js`, `:python`, `:go`, `:v`, `:cobol`, `:mbi`,
   `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, or `:mermaid` entry may omit the module
   (`{book, target, [kind: :c]}`). `:c` also writes the `.h`

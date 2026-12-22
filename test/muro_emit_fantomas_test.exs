@@ -133,16 +133,24 @@ defmodule Muro.EmitFantomasTest do
     impl = "Host.Volume"
 
     [[modules]]
+    book = "muro/box.muro"
+    target = "tests/NamespacedBoxTests.fs"
+    impl = "Host.Volume"
+    namespace = "Acme.Billing"
+
+    [[modules]]
     book = "muro/torture.muro"
     target = "tests/TortureTests.fs"
 
     [[modules]]
     book = "muro/minimal.muro"
     target = "tests/MinimalTests.fs"
+    namespace = "Acme.``class``"
 
     [[modules]]
     book = "muro/empty.muro"
     target = "tests/EmptyTests.fs"
+    namespace = "Acme.Empty"
     """)
 
     assert {:ok, manifest} = Muro.Manifest.load(dir)
@@ -151,6 +159,7 @@ defmodule Muro.EmitFantomasTest do
 
     targets = [
       Path.join(dir, "tests/BoxTests.fs"),
+      Path.join(dir, "tests/NamespacedBoxTests.fs"),
       Path.join(dir, "tests/TortureTests.fs"),
       Path.join(dir, "tests/MinimalTests.fs"),
       Path.join(dir, "tests/EmptyTests.fs")
