@@ -1,37 +1,35 @@
 ------------------------------------------------------------------------
--- Generalized cross-implementation migration over `Muro.Tower` spans.
+-- Cross-implementation migration over `Muro.Tower` spans.
 --
--- Extends the vertical `hypo`/`hyper` span kernel (`Muro.Tower`) with
--- horizontal migration across two heterogeneous implementations
--- `C₁ ──(S₁)──▶ A ◀──(S₂)── C₂` sharing an abstract `hyper`-system `A`
--- (Rideau, "Creators, Turtles and Puppeteers", arXiv:2612.24412):
+-- Extends `Muro.Tower` with horizontal migration across two concrete
+-- systems `C₁ ──(S₁)──▶ A ◀──(S₂)── C₂` sharing an abstract system `A`:
 --
---   1. `EnterOn` / `Enter`: `ante`-stage state construction seeding a
---      safe point in `Apex S₂` for an abstract state `a : State A`,
---      composing vertically down multi-layer towers (`enter-comp`,
---      `enterOn-comp`), with `enterViaComplete` deriving reachability-
---      scoped entry from an initial safe point and `Complete`.
---   2. `Migrated` (`migrateObs`, `migrateWeak`): interrupts a running
---      source computation `C₁` at any concrete state `c₁` (including
---      non-safe intermediate states), rolls `c₁` to a safe point via
+--   1. `EnterOn` / `Enter`: target safe-point seeding in `Apex S₂` for
+--      an abstract state `a : State A`, composing vertically down
+--      stacked spans (`enter-comp`, `enterOn-comp`), with
+--      `enterViaComplete` deriving reachability-scoped seeding from an
+--      initial safe point and `Complete`.
+--   2. `Migrated` (`migrateObs`, `migrateWeak`): interrupts a source
+--      computation `C₁` at any concrete state `c₁` (including non-safe
+--      intermediate states), recovers `c₁` to a safe point via
 --      `Observable S₁` or ranked `WeakSim S₁` (`migrateWeak-recBound`),
 --      and seeds a coherent safe point in `C₂`.
 --   3. Soundness and completeness across migration:
 --      - `migrate-resume-obs` / `migrate-resume-weak`: any post-
 --        migration concrete execution on `C₂` splices with the pre-
 --        migration execution on `C₁` into one connected `Path A`;
---      - `migrate-complete`: every valid abstract continuation from the
+--      - `migrate-complete`: every abstract continuation from the
 --        interrupted state can be completed concretely on `C₂`;
 --      - `MigChain` (`migChain-path`, `migChain-always`): multi-hop
---        migration across arbitrarily many distinct implementations;
+--        migration across a chain of concrete implementations;
 --      - `MigratePlan` / `FullImpl` (`migratePlan-tower`, `fullImpl-comp`):
---        2D composition of vertical multi-layer towers with horizontal
+--        composition of multi-layer vertical spans with horizontal
 --        bidirectional migration.
---   4. One-shot capability non-resurrection (`Irreversible`,
+--   4. Monotonic one-shot capability non-resurrection (`Irreversible`,
 --      `OneShotCap`, `migrate-cap-stays-spent`, `migrate-no-cap-reuse`,
---      and sharpness counterexample `UnfaithfulSeedCounterexample`):
---      a one-shot capability spent before interruption remains spent
---      after migration and cannot be re-exercised on the target.
+--      and counterexample `UnfaithfulSeedCounterexample`): a one-shot
+--      capability spent before interruption remains spent after
+--      migration and cannot be exercised again on the target.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
@@ -55,7 +53,7 @@ open import Muro.Tower
         ; climbUp; Always )
 
 ------------------------------------------------------------------------
--- `ante`-stage state seeding (`EnterOn` and `Enter`).
+-- Safe-point seeding (`EnterOn` and `Enter`).
 ------------------------------------------------------------------------
 
 -- Conditional state seeding on abstract states satisfying `PA`:
@@ -122,11 +120,11 @@ record Migrated {C₁ C₂ A : Sys}
                 (c₁  : Sys.State C₁) : Set where
   constructor mkMigrated
   field
-    srcSafe   : Sys.State (Span.Apex S₁)
-    recPath   : Path C₁ c₁ (cState S₁ srcSafe)
-    hyperPath : Path A (aState S₁ o₁₀) (aState S₁ srcSafe)
-    dstSafe   : Sys.State (Span.Apex S₂)
-    cohState  : aState S₂ dstSafe ≡ aState S₁ srcSafe
+    srcSafe  : Sys.State (Span.Apex S₁)
+    recPath  : Path C₁ c₁ (cState S₁ srcSafe)
+    absPath  : Path A (aState S₁ o₁₀) (aState S₁ srcSafe)
+    dstSafe  : Sys.State (Span.Apex S₂)
+    cohState : aState S₂ dstSafe ≡ aState S₁ srcSafe
 
 -- Concrete entry point in `C₂` from which execution resumes.
 resumeState : ∀ {C₁ C₂ A} {S₁ : Span C₁ A} {S₂ : Span C₂ A} {o₁₀ c₁} →
@@ -200,12 +198,12 @@ migrateWeak-recBound {A = A} {S₁ = S₁} {S₂ = S₂} {ws₁ = ws₁} rb ent�
 ------------------------------------------------------------------------
 
 -- Splices the pre-migration `A`-path with an `A`-path from `dstSafe`.
-spliceHyper : ∀ {C₁ C₂ A} {S₁ : Span C₁ A} {S₂ : Span C₂ A} {o₁₀ c₁ aEnd}
-              (m : Migrated S₁ S₂ o₁₀ c₁) →
-              Path A (aState S₂ (Migrated.dstSafe m)) aEnd →
-              Path A (aState S₁ o₁₀) aEnd
-spliceHyper {A = A} m pA₂ =
-  Migrated.hyperPath m ++ₚ
+spliceAbs : ∀ {C₁ C₂ A} {S₁ : Span C₁ A} {S₂ : Span C₂ A} {o₁₀ c₁ aEnd}
+            (m : Migrated S₁ S₂ o₁₀ c₁) →
+            Path A (aState S₂ (Migrated.dstSafe m)) aEnd →
+            Path A (aState S₁ o₁₀) aEnd
+spliceAbs {A = A} m pA₂ =
+  Migrated.absPath m ++ₚ
   subst (λ z → Path A z _) (Migrated.cohState m) pA₂
 
 -- Post-migration soundness via `ReflectsReach S₂` + `Observable S₂`:
@@ -221,9 +219,9 @@ migrate-resume-obs :
            × Path A (aState S₁ o₁₀) (aState S₂ o₂′))
 migrate-resume-obs S₂ rr₂ obs₂ m run₂ =
   let o₂′ , pRec₂ , _ , pA₂ = climbUp S₂ rr₂ obs₂ {o₀ = Migrated.dstSafe m} run₂
-  in o₂′ , pRec₂ , spliceHyper m pA₂
+  in o₂′ , pRec₂ , spliceAbs m pA₂
 
--- Post-migration soundness via `WeakSim S₂`: holds at *every* post-
+-- Post-migration soundness via `WeakSim S₂`: holds at every post-
 -- migration concrete state `c₂` (including mid-step latches) via `Rel`.
 migrate-resume-weak :
   ∀ {C₁ C₂ A} {S₁ : Span C₁ A} (S₂ : Span C₂ A) (ws₂ : WeakSim S₂) →
@@ -236,10 +234,10 @@ migrate-resume-weak :
 migrate-resume-weak S₂ ws₂ m {c₂} run₂ =
   let o₂′ , pApex₂ , r₂ = weakPath S₂ ws₂ {o₁ = Migrated.dstSafe m} run₂
       pRec₂             = WeakSim.relRec ws₂ {c₂} {o₂′} r₂
-  in o₂′ , pRec₂ , r₂ , spliceHyper m (aPath S₂ pApex₂)
+  in o₂′ , pRec₂ , r₂ , spliceAbs m (aPath S₂ pApex₂)
 
 -- Post-migration continuation completeness: every abstract continuation
--- `pRem` from the interrupted hyper-state can be realized on `C₂`.
+-- `pRem` from the interrupted abstract state can be realized on `C₂`.
 migrate-complete :
   ∀ {C₁ C₂ A} {S₁ : Span C₁ A} (S₂ : Span C₂ A) →
   Complete S₂ →
@@ -252,7 +250,7 @@ migrate-complete :
 migrate-complete {A = A} S₂ comp₂ m pRem =
   let pRem′                 = subst (λ z → Path A z _) (sym (Migrated.cohState m)) pRem
       o₂Final , pApex , eqA = liftPath S₂ comp₂ {o₁ = Migrated.dstSafe m} pRem′
-  in o₂Final , cPath S₂ pApex , eqA , (Migrated.hyperPath m ++ₚ pRem)
+  in o₂Final , cPath S₂ pApex , eqA , (Migrated.absPath m ++ₚ pRem)
 
 ------------------------------------------------------------------------
 -- Multi-hop heterogeneous migration chains (`MigChain`).
@@ -340,7 +338,7 @@ fullImpl-comp fi₂ fi₁ = mkFullImpl
   (enter-comp (FullImpl.fiEnt fi₂) (FullImpl.fiEnt fi₁))
   (complete-comp (FullImpl.fiComp fi₂) (FullImpl.fiComp fi₁))
 
--- Any two `FullImpl` spans sharing hyper-system `A` induce symmetric
+-- Any two `FullImpl` spans sharing abstract system `A` induce symmetric
 -- migration plans `C₁ → C₂` and `C₂ → C₁`.
 fullImpl-migratePlan : ∀ {C₁ C₂ A} {S₁ : Span C₁ A} {S₂ : Span C₂ A} →
                        FullImpl S₁ → FullImpl S₂ → MigratePlan S₁ S₂
@@ -352,9 +350,8 @@ fullImpl-migratePlan fi₁ fi₂ = mkMigratePlan
   (FullImpl.fiRR fi₂)
   (FullImpl.fiObs fi₂)
 
--- 2D Tower Theorem: two multi-layer vertical towers `(Lo₁ ∘ₛ Hi₁)` and
--- `(Lo₂ ∘ₛ Hi₂)` with distinct intermediate representations `M₁`, `M₂`
--- automatically yield a verified cross-tower `MigratePlan`.
+-- Two composed vertical towers `(Lo₁ ∘ₛ Hi₁)` and `(Lo₂ ∘ₛ Hi₂)` over a
+-- shared abstract system `A` induce a cross-tower `MigratePlan`.
 migratePlan-tower :
   ∀ {C₁ M₁ C₂ M₂ A}
   {Lo₁ : Span C₁ M₁} {Hi₁ : Span M₁ A}
@@ -366,8 +363,7 @@ migratePlan-tower lo₁ hi₁ lo₂ hi₂ =
   fullImpl-migratePlan (fullImpl-comp lo₁ hi₁) (fullImpl-comp lo₂ hi₂)
 
 ------------------------------------------------------------------------
--- One-shot / linear capability non-resurrection across migration
--- (Rideau, arXiv:2612.24412 §6.2 & footnote 6).
+-- Monotonic one-shot capability non-resurrection across migration.
 ------------------------------------------------------------------------
 
 -- Monotonic irreversible state predicate (e.g. a spent handle).
@@ -448,13 +444,13 @@ migrate-no-cap-reuse :
   ∀ {C₁ C₂ A} {S₁ : Span C₁ A} (S₂ : Span C₂ A) (ws₂ : WeakSim S₂)
   (cap : OneShotCap A)
   {o₁₀ c₁} (m : Migrated S₁ S₂ o₁₀ c₁) →
-  PathUsesCap cap (Migrated.hyperPath m) →
+  PathUsesCap cap (Migrated.absPath m) →
   ∀ {c₂} (run₂ : Path C₂ (resumeState m) c₂) →
   let o₂′ , pApex₂ , _ = weakPath S₂ ws₂ {o₁ = Migrated.dstSafe m} run₂
   in OneShotCap.Spent cap (aState S₂ o₂′)
    × ¬ PathUsesCap cap (aPath S₂ pApex₂)
 migrate-no-cap-reuse S₂ ws₂ cap m used₁ =
-  migrate-cap-stays-spent S₂ ws₂ cap m (pathUsesCap⇒spent cap (Migrated.hyperPath m) used₁)
+  migrate-cap-stays-spent S₂ ws₂ cap m (pathUsesCap⇒spent cap (Migrated.absPath m) used₁)
 
 ------------------------------------------------------------------------
 -- Sharpness counterexample: dropping `cohState` (`aState S₂ dstSafe ≡

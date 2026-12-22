@@ -30,7 +30,7 @@ defmodule Muro.AgdaPlanTest do
     assert "agda/Muro/Tower/IR/Share.agda" in entries
     assert "agda/Muro/Tower/Wall.agda" in entries
     assert "agda/Muro/Tower/Migrate.agda" in entries
-    assert "agda/Muro/Tower/Bagatelle.agda" in entries
+    assert "agda/Muro/Tower/Migrate/VM.agda" in entries
     assert "agda/Muro/Tower/Protocol.agda" in entries
 
     Enum.zip(lines, entries)

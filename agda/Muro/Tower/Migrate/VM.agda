@@ -1,17 +1,18 @@
 ------------------------------------------------------------------------
--- Bagatelle Milestone 1: verified mid-application migration between two
--- independent implementations of a call-by-value λ-calculus with
--- naturals and a one-shot capability handle (`arXiv:2612.24412` §8.3
--- and footnote 6), built on `Muro.Tower` and `Muro.Tower.Migrate`.
+-- Muro.Tower.Migrate.VM — cross-VM mid-application migration between
+-- two distinct implementations of a call-by-value λ-calculus with
+-- naturals and a one-shot capability handle, instantiating `Muro.Tower`
+-- and `Muro.Tower.Migrate`.
 --
---   1. `BagHyperSys`: small-step left-to-right call-by-value semantics
---      over closed terms `BTm 0` paired with a one-shot capability state
---      `CapState = Maybe ℕ` (`nothing` = available, `just r` = spent
---      with durable report `r`), proved deterministic (`hyperStep-det`)
---      and equipped with `bagOneShotCap : OneShotCap BagHyperSys`.
+--   1. `CBVSys`: small-step left-to-right call-by-value semantics over
+--      closed terms `BTm 0` paired with a one-shot capability state
+--      `CapState = Maybe ℕ` (`nothing` when available, `just r` when
+--      spent with recorded report `r`), proved deterministic
+--      (`cbvStep-det`) and equipped with `cbvOneShotCap : OneShotCap
+--      CBVSys`.
 --   2. `CEKSys` (`cekSpan`): lexical-environment + closure + frame-stack
---      CEK virtual machine (`CVal`, `CEnv n`, `Frame`, delayed variable
---      lookup, no term substitution at β). Proves `FullImpl cekSpan`
+--      CEK machine (`CVal`, `CEnv n`, `Frame`, delayed variable lookup,
+--      no term substitution at β). Proves `FullImpl cekSpan`
 --      (`cek-reflectsReach`, `cek-observable`, `cek-enter`,
 --      `cek-complete`) and `cek-weakSim` (measuring administrative
 --      focusing steps to `CEKFocus` safe points).
@@ -20,24 +21,25 @@
 --      and two-phase redex decode/commit latches (`szBetaLatch`,
 --      `szWriteLatch`). Proves `FullImpl substZipSpan` and
 --      `substZip-weakSim`.
---   4. Verified cross-VM migration (`cekToSubstPlan`, `substToCekPlan`)
---      and closed mechanized witnesses:
---      - `ex-bagatelle-mid-app`: interrupts `CEKSys` halfway through a
---        nested function application (with an un-looked-up variable
---        bound in `CEnv 1` inside an `fAppL` frame after exercising
---        `bwrite`), migrates to `SubstZipSys`, and finishes evaluation
---        to `(natTm 3 , just 1)` with a connected `Path BagHyperSys`;
---      - `ex-bagatelle-roundtrip`: round-trip 2-hop `MigChain`
---        `CEKSys → SubstZipSys → CEKSys` mid-application;
---      - `ex-bagatelle-cap-stays-spent` & `ex-bagatelle-second-write-stuck`:
+--   4. Cross-VM migration plans (`cekToSubstPlan`, `substToCekPlan`)
+--      and closed witnesses:
+--      - `ex-vm-mid-app`: interrupts `CEKSys` halfway through a nested
+--        function application (with an un-looked-up variable bound in
+--        `CEnv 1` inside an `fAppL` frame after exercising `bwrite`),
+--        migrates to `SubstZipSys`, and finishes evaluation to
+--        `(natTm 3 , just 1)` with a connected `Path CBVSys`;
+--      - `ex-vm-roundtrip`: round-trip 2-hop `MigChain`
+--        `CEKSys → SubstZipSys → CEKSys` interrupting `SubstZipSys`
+--        mid-latch;
+--      - `ex-vm-cap-stays-spent` and `ex-vm-second-write-stuck`:
 --        a one-shot capability spent on `CEKSys` before migration stays
 --        spent after migrating to `SubstZipSys`, and a second `bwrite`
---        after migration is provably blocked.
+--        after migration cannot step.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --without-K #-}
 
-module Muro.Tower.Bagatelle where
+module Muro.Tower.Migrate.VM where
 
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin; zero; suc)
@@ -242,7 +244,7 @@ private
     step (suc x) = trans (bsub-bren (consSub u bvar) suc (σ x)) (bsub-id (σ x))
 
 ------------------------------------------------------------------------
--- Abstract Hyper-Computation (`BagHyperSys`) & One-Shot Capability.
+-- Small-step call-by-value specification (`CBVSys`) and capability.
 ------------------------------------------------------------------------
 
 -- `nothing`: one-shot capability handle is available.
@@ -278,69 +280,69 @@ isNatVal-unique : ∀ {v} (n₁ n₂ : IsNatVal v) → natValToℕ n₁ ≡ natV
 isNatVal-unique invZe       invZe       = refl
 isNatVal-unique (invSu n₁)  (invSu n₂)  = cong suc (isNatVal-unique n₁ n₂)
 
-HyperState : Set
-HyperState = BTm 0 × CapState
+CBVState : Set
+CBVState = BTm 0 × CapState
 
-data HyperStep : HyperState → HyperState → Set where
+data CBVStep : CBVState → CBVState → Set where
   hsBeta   : ∀ {body v cap} → IsVal v →
-             HyperStep (bapp (blam body) v , cap) (binst body v , cap)
+             CBVStep (bapp (blam body) v , cap) (binst body v , cap)
   hsWrite  : ∀ {v} (nv : IsNatVal v) →
-             HyperStep (bwrite v , nothing) (bsu v , just (natValToℕ nv))
+             CBVStep (bwrite v , nothing) (bsu v , just (natValToℕ nv))
   hsAppL   : ∀ {f f′ a cap cap′} →
-             HyperStep (f , cap) (f′ , cap′) →
-             HyperStep (bapp f a , cap) (bapp f′ a , cap′)
+             CBVStep (f , cap) (f′ , cap′) →
+             CBVStep (bapp f a , cap) (bapp f′ a , cap′)
   hsAppR   : ∀ {f a a′ cap cap′} → IsVal f →
-             HyperStep (a , cap) (a′ , cap′) →
-             HyperStep (bapp f a , cap) (bapp f a′ , cap′)
+             CBVStep (a , cap) (a′ , cap′) →
+             CBVStep (bapp f a , cap) (bapp f a′ , cap′)
   hsSu     : ∀ {t t′ cap cap′} →
-             HyperStep (t , cap) (t′ , cap′) →
-             HyperStep (bsu t , cap) (bsu t′ , cap′)
+             CBVStep (t , cap) (t′ , cap′) →
+             CBVStep (bsu t , cap) (bsu t′ , cap′)
   hsWriteE : ∀ {t t′ cap cap′} →
-             HyperStep (t , cap) (t′ , cap′) →
-             HyperStep (bwrite t , cap) (bwrite t′ , cap′)
+             CBVStep (t , cap) (t′ , cap′) →
+             CBVStep (bwrite t , cap) (bwrite t′ , cap′)
 
-BagHyperSys : Sys
-BagHyperSys = mkSys HyperState HyperStep
+CBVSys : Sys
+CBVSys = mkSys CBVState CBVStep
 
-val-no-step : ∀ {v cap s′} → IsVal v → HyperStep (v , cap) s′ → ⊥
+val-no-step : ∀ {v cap s′} → IsVal v → CBVStep (v , cap) s′ → ⊥
 val-no-step ivLam              ()
 val-no-step (ivNat invZe)      ()
 val-no-step (ivNat (invSu nv)) (hsSu st) = val-no-step (ivNat nv) st
 
-hyperStep-det : ∀ {s s₁ s₂} → HyperStep s s₁ → HyperStep s s₂ → s₁ ≡ s₂
-hyperStep-det (hsBeta _)      (hsBeta _)      = refl
-hyperStep-det (hsBeta _)      (hsAppL st₂)    = ⊥-elim (val-no-step ivLam st₂)
-hyperStep-det (hsBeta v₁)     (hsAppR _ st₂)  = ⊥-elim (val-no-step v₁ st₂)
-hyperStep-det (hsAppL st₁)    (hsBeta _)      = ⊥-elim (val-no-step ivLam st₁)
-hyperStep-det (hsAppR _ st₁)  (hsBeta v₂)     = ⊥-elim (val-no-step v₂ st₁)
-hyperStep-det (hsAppL st₁)    (hsAppL st₂)    =
-  let eq = hyperStep-det st₁ st₂
+cbvStep-det : ∀ {s s₁ s₂} → CBVStep s s₁ → CBVStep s s₂ → s₁ ≡ s₂
+cbvStep-det (hsBeta _)      (hsBeta _)      = refl
+cbvStep-det (hsBeta _)      (hsAppL st₂)    = ⊥-elim (val-no-step ivLam st₂)
+cbvStep-det (hsBeta v₁)     (hsAppR _ st₂)  = ⊥-elim (val-no-step v₁ st₂)
+cbvStep-det (hsAppL st₁)    (hsBeta _)      = ⊥-elim (val-no-step ivLam st₁)
+cbvStep-det (hsAppR _ st₁)  (hsBeta v₂)     = ⊥-elim (val-no-step v₂ st₁)
+cbvStep-det (hsAppL st₁)    (hsAppL st₂)    =
+  let eq = cbvStep-det st₁ st₂
   in trans (cong (λ z → bapp (proj₁ z) _ , proj₂ z) eq) refl
-hyperStep-det (hsAppL st₁)    (hsAppR vf₂ _)  = ⊥-elim (val-no-step vf₂ st₁)
-hyperStep-det (hsAppR vf₁ _)  (hsAppL st₂)    = ⊥-elim (val-no-step vf₁ st₂)
-hyperStep-det (hsAppR _ st₁)  (hsAppR _ st₂)  =
-  let eq = hyperStep-det st₁ st₂
+cbvStep-det (hsAppL st₁)    (hsAppR vf₂ _)  = ⊥-elim (val-no-step vf₂ st₁)
+cbvStep-det (hsAppR vf₁ _)  (hsAppL st₂)    = ⊥-elim (val-no-step vf₁ st₂)
+cbvStep-det (hsAppR _ st₁)  (hsAppR _ st₂)  =
+  let eq = cbvStep-det st₁ st₂
   in cong (λ z → bapp _ (proj₁ z) , proj₂ z) eq
-hyperStep-det (hsSu st₁)      (hsSu st₂)      =
-  let eq = hyperStep-det st₁ st₂
+cbvStep-det (hsSu st₁)      (hsSu st₂)      =
+  let eq = cbvStep-det st₁ st₂
   in cong (λ z → bsu (proj₁ z) , proj₂ z) eq
-hyperStep-det (hsWrite nv₁)   (hsWrite nv₂)   =
+cbvStep-det (hsWrite nv₁)   (hsWrite nv₂)   =
   cong (λ r → bsu _ , just r) (isNatVal-unique nv₁ nv₂)
-hyperStep-det (hsWrite nv₁)   (hsWriteE st₂)  = ⊥-elim (val-no-step (ivNat nv₁) st₂)
-hyperStep-det (hsWriteE st₁)  (hsWrite nv₂)   = ⊥-elim (val-no-step (ivNat nv₂) st₁)
-hyperStep-det (hsWriteE st₁)  (hsWriteE st₂)  =
-  let eq = hyperStep-det st₁ st₂
+cbvStep-det (hsWrite nv₁)   (hsWriteE st₂)  = ⊥-elim (val-no-step (ivNat nv₁) st₂)
+cbvStep-det (hsWriteE st₁)  (hsWrite nv₂)   = ⊥-elim (val-no-step (ivNat nv₂) st₁)
+cbvStep-det (hsWriteE st₁)  (hsWriteE st₂)  =
+  let eq = cbvStep-det st₁ st₂
   in cong (λ z → bwrite (proj₁ z) , proj₂ z) eq
 
--- One-shot capability specification on `BagHyperSys`.
+-- One-shot capability specification on `CBVSys`.
 CapIsSpent : CapState → Set
 CapIsSpent nothing  = ⊥
 CapIsSpent (just _) = ⊤
 
-CapSpent : HyperState → Set
+CapSpent : CBVState → Set
 CapSpent s = CapIsSpent (proj₂ s)
 
-StepUsesCap : ∀ {s₁ s₂} → HyperStep s₁ s₂ → Set
+StepUsesCap : ∀ {s₁ s₂} → CBVStep s₁ s₂ → Set
 StepUsesCap (hsBeta _)   = ⊥
 StepUsesCap (hsWrite _)  = ⊤
 StepUsesCap (hsAppL st)  = StepUsesCap st
@@ -348,17 +350,17 @@ StepUsesCap (hsAppR _ s) = StepUsesCap s
 StepUsesCap (hsSu st)    = StepUsesCap st
 StepUsesCap (hsWriteE s) = StepUsesCap s
 
-bagOneShotCap : OneShotCap BagHyperSys
-bagOneShotCap = mkOneShotCap CapSpent StepUsesCap spend mono noreuse
+cbvOneShotCap : OneShotCap CBVSys
+cbvOneShotCap = mkOneShotCap CapSpent StepUsesCap spend mono noreuse
   where
-  spend : ∀ {s₁ s₂} (st : HyperStep s₁ s₂) → StepUsesCap st → CapSpent s₂
+  spend : ∀ {s₁ s₂} (st : CBVStep s₁ s₂) → StepUsesCap st → CapSpent s₂
   spend (hsWrite _)  _ = tt
   spend (hsAppL st)  u = spend st u
   spend (hsAppR _ s) u = spend s u
   spend (hsSu st)    u = spend st u
   spend (hsWriteE s) u = spend s u
 
-  mono : ∀ {s₁ s₂} → CapSpent s₁ → HyperStep s₁ s₂ → CapSpent s₂
+  mono : ∀ {s₁ s₂} → CapSpent s₁ → CBVStep s₁ s₂ → CapSpent s₂
   mono sp (hsBeta _)   = sp
   mono () (hsWrite _)
   mono sp (hsAppL st)  = mono sp st
@@ -366,7 +368,7 @@ bagOneShotCap = mkOneShotCap CapSpent StepUsesCap spend mono noreuse
   mono sp (hsSu st)    = mono sp st
   mono sp (hsWriteE s) = mono sp s
 
-  noreuse : ∀ {s₁ s₂} (st : HyperStep s₁ s₂) → CapSpent s₁ → StepUsesCap st → ⊥
+  noreuse : ∀ {s₁ s₂} (st : CBVStep s₁ s₂) → CapSpent s₁ → StepUsesCap st → ⊥
   noreuse (hsBeta _)   _  ()
   noreuse (hsWrite _)  () _
   noreuse (hsAppL st)  sp u = noreuse st sp u
@@ -380,7 +382,7 @@ bagOneShotCap = mkOneShotCap CapSpent StepUsesCap spend mono noreuse
 
 private
   StuckAt : CapState → BTm 0 → Set
-  StuckAt cap t = ¬ IsVal t × (∀ {s′} → HyperStep (t , cap) s′ → ⊥)
+  StuckAt cap t = ¬ IsVal t × (∀ {s′} → CBVStep (t , cap) s′ → ⊥)
 
   natTm≢blam : ∀ k {b} → natTm k ≡ blam b → ⊥
   natTm≢blam zero    ()
@@ -438,7 +440,7 @@ private
          ; (hsWriteE st) → ns st })
 
 ------------------------------------------------------------------------
--- Implementation 1 (`CEKSys`): closures + lexical environments + frames.
+-- `CEKSys`: closures, lexical environments, and continuation frames.
 ------------------------------------------------------------------------
 
 data CVal : Set
@@ -506,8 +508,8 @@ plugKont (F ∷ K) t = plugKont K (plugFrame F t)
 
 private
   plugKont-step : ∀ (K : List Frame) {t t′ cap cap′} →
-                  HyperStep (t , cap) (t′ , cap′) →
-                  HyperStep (plugKont K t , cap) (plugKont K t′ , cap′)
+                  CBVStep (t , cap) (t′ , cap′) →
+                  CBVStep (plugKont K t , cap) (plugKont K t′ , cap′)
   plugKont-step []               st = st
   plugKont-step (fAppL _ _ ∷ K)  st = plugKont-step K (hsAppL st)
   plugKont-step (fAppR vf  ∷ K)  st = plugKont-step K (hsAppR (reifyVal-isVal vf) st)
@@ -526,7 +528,7 @@ data CEKState : Set where
   cekEval : ∀ {n} → BTm n → CEnv n → List Frame → CapState → CEKState
   cekRet  : CVal → List Frame → CapState → CEKState
 
-reifyCEK : CEKState → HyperState
+reifyCEK : CEKState → CBVState
 reifyCEK (cekEval t env K cap) = plugKont K (reifyTerm t env) , cap
 reifyCEK (cekRet v K cap)      = plugKont K (reifyVal v) , cap
 
@@ -727,9 +729,9 @@ record CEKApexStep (cf₁ cf₂ : CEKFocus) : Set where
   constructor mkCEKApexStep
   field
     cSteps : Path⁺ CEKSys (embedCEKFocus cf₁) (embedCEKFocus cf₂)
-    hStep  : HyperStep (reifyCEK (embedCEKFocus cf₁)) (reifyCEK (embedCEKFocus cf₂))
+    hStep  : CBVStep (reifyCEK (embedCEKFocus cf₁)) (reifyCEK (embedCEKFocus cf₂))
 
-cekSpan : Span CEKSys BagHyperSys
+cekSpan : Span CEKSys CBVSys
 cekSpan = mkSpan
   (mkSys CEKFocus CEKApexStep)
   (mkMor embedCEKFocus (λ st → path⁺⇒path (CEKApexStep.cSteps st)))
@@ -761,18 +763,18 @@ cek-complete {o₁ = cfBeta vArg body cenv K cap} hst =
       hst₀           = plugKont-step K (hsBeta (reifyVal-isVal vArg))
       eqBeta         = cong (λ z → plugKont K z , cap)
                             (binst-reifyEnv cenv body vArg)
-      hst′           = subst (HyperStep (reifyCEK (embedCEKFocus (cfBeta vArg body cenv K cap))))
+      hst′           = subst (CBVStep (reifyCEK (embedCEKFocus (cfBeta vArg body cenv K cap))))
                              (trans eqBeta (sym eqR)) hst₀
-  in cf₂ , oneStep (mkCEKApexStep (csBeta ∷⁺ pF) hst′) , hyperStep-det hst′ hst
+  in cf₂ , oneStep (mkCEKApexStep (csBeta ∷⁺ pF) hst′) , cbvStep-det hst′ hst
 cek-complete {o₁ = cfWrite k K} hst =
   let s′             = cekRet (cvNat (suc k)) K (just k)
       cf₂ , pF , eqR = cekFocus s′
       hst₀           = plugKont-step K (hsWrite (natTm-isNatVal k))
       eqWr           = cong (λ r → plugKont K (bsu (natTm k)) , just r)
                             (natValToℕ-natTm k)
-      hst′           = subst (HyperStep (reifyCEK (embedCEKFocus (cfWrite k K))))
+      hst′           = subst (CBVStep (reifyCEK (embedCEKFocus (cfWrite k K))))
                              (trans eqWr (sym eqR)) hst₀
-  in cf₂ , oneStep (mkCEKApexStep (csWrite ∷⁺ pF) hst′) , hyperStep-det hst′ hst
+  in cf₂ , oneStep (mkCEKApexStep (csWrite ∷⁺ pF) hst′) , cbvStep-det hst′ hst
 
 -- Ranked `WeakSim` on `CEKSys`: administrative steps decrease
 -- `cekFocusSteps` via `wsStut`; `csBeta` and `csWrite` advance the apex
@@ -813,7 +815,7 @@ private
         hst₀         = plugKont-step K (hsBeta (reifyVal-isVal vArg))
         eqBeta       = cong (λ z → plugKont K z , cap)
                             (binst-reifyEnv cenv body vArg)
-        hst′         = subst (HyperStep (reifyCEK (embedCEKFocus cf₁)))
+        hst′         = subst (CBVStep (reifyCEK (embedCEKFocus cf₁)))
                              (trans eqBeta (sym eqR)) hst₀
         apStep       = subst (λ z → CEKApexStep z cf₂) (sym eqT₁)
                              (mkCEKApexStep (csBeta ∷⁺ pF) hst′)
@@ -825,7 +827,7 @@ private
         hst₀         = plugKont-step K (hsWrite (natTm-isNatVal k))
         eqWr         = cong (λ r → plugKont K (bsu (natTm k)) , just r)
                             (natValToℕ-natTm k)
-        hst′         = subst (HyperStep (reifyCEK (embedCEKFocus cf₁)))
+        hst′         = subst (CBVStep (reifyCEK (embedCEKFocus cf₁)))
                              (trans eqWr (sym eqR)) hst₀
         apStep       = subst (λ z → CEKApexStep z cf₂) (sym eqT₁)
                              (mkCEKApexStep (csWrite ∷⁺ pF) hst′)
@@ -857,8 +859,7 @@ cek-fullImpl : FullImpl cekSpan
 cek-fullImpl = mkFullImpl cek-reflectsReach cek-observable cek-enter cek-complete
 
 ------------------------------------------------------------------------
--- Implementation 2 (`SubstZipSys`): closed-term zipper + eager `binst`
--- + two-phase redex decode/commit latches (zero lexical environments).
+-- `SubstZipSys`: closed-term zipper, eager `binst`, and two-phase latches.
 ------------------------------------------------------------------------
 
 data ZVal : Set where
@@ -891,8 +892,8 @@ plugZip (F ∷ Z) t = plugZip Z (plugZFrame F t)
 
 private
   plugZip-step : ∀ (Z : List ZFrame) {t t′ cap cap′} →
-                 HyperStep (t , cap) (t′ , cap′) →
-                 HyperStep (plugZip Z t , cap) (plugZip Z t′ , cap′)
+                 CBVStep (t , cap) (t′ , cap′) →
+                 CBVStep (plugZip Z t , cap) (plugZip Z t′ , cap′)
   plugZip-step []              st = st
   plugZip-step (zfAppL _  ∷ Z) st = plugZip-step Z (hsAppL st)
   plugZip-step (zfAppR vf ∷ Z) st = plugZip-step Z (hsAppR (zvToTm-isVal vf) st)
@@ -913,7 +914,7 @@ data SZState : Set where
   szBetaLatch  : BTm 1 → ZVal → List ZFrame → CapState → SZState
   szWriteLatch : ℕ → List ZFrame → SZState
 
-reifySZ : SZState → HyperState
+reifySZ : SZState → CBVState
 reifySZ (szEval t Z cap)             = plugZip Z t , cap
 reifySZ (szRet v Z cap)              = plugZip Z (zvToTm v) , cap
 reifySZ (szBetaLatch body vArg Z cp) = plugZip Z (binst body (zvToTm vArg)) , cp
@@ -1096,9 +1097,9 @@ record SZApexStep (sf₁ sf₂ : SZFocus) : Set where
   constructor mkSZApexStep
   field
     cSteps : Path⁺ SubstZipSys (embedSZFocus sf₁) (embedSZFocus sf₂)
-    hStep  : HyperStep (reifySZ (embedSZFocus sf₁)) (reifySZ (embedSZFocus sf₂))
+    hStep  : CBVStep (reifySZ (embedSZFocus sf₁)) (reifySZ (embedSZFocus sf₂))
 
-substZipSpan : Span SubstZipSys BagHyperSys
+substZipSpan : Span SubstZipSys CBVSys
 substZipSpan = mkSpan
   (mkSys SZFocus SZApexStep)
   (mkMor embedSZFocus (λ st → path⁺⇒path (SZApexStep.cSteps st)))
@@ -1127,18 +1128,18 @@ substZip-complete {o₁ = sfBeta vArg body Z cap} hst =
   let s′             = szBetaLatch body vArg Z cap
       sf₂ , pF , eqR = szFocus s′
       hst₀           = plugZip-step Z (hsBeta (zvToTm-isVal vArg))
-      hst′           = subst (HyperStep (reifySZ (embedSZFocus (sfBeta vArg body Z cap))))
+      hst′           = subst (CBVStep (reifySZ (embedSZFocus (sfBeta vArg body Z cap))))
                              (sym eqR) hst₀
-  in sf₂ , oneStep (mkSZApexStep (szBetaFetch ∷⁺ pF) hst′) , hyperStep-det hst′ hst
+  in sf₂ , oneStep (mkSZApexStep (szBetaFetch ∷⁺ pF) hst′) , cbvStep-det hst′ hst
 substZip-complete {o₁ = sfWrite k Z} hst =
   let s′             = szWriteLatch k Z
       sf₂ , pF , eqR = szFocus s′
       hst₀           = plugZip-step Z (hsWrite (natTm-isNatVal k))
       eqWr           = cong (λ r → plugZip Z (bsu (natTm k)) , just r)
                             (natValToℕ-natTm k)
-      hst′           = subst (HyperStep (reifySZ (embedSZFocus (sfWrite k Z))))
+      hst′           = subst (CBVStep (reifySZ (embedSZFocus (sfWrite k Z))))
                              (trans eqWr (sym eqR)) hst₀
-  in sf₂ , oneStep (mkSZApexStep (szWriteFetch ∷⁺ pF) hst′) , hyperStep-det hst′ hst
+  in sf₂ , oneStep (mkSZApexStep (szWriteFetch ∷⁺ pF) hst′) , cbvStep-det hst′ hst
 
 private
   szAdminStep-focus :
@@ -1177,7 +1178,7 @@ private
         eqT₁           = proj₁ (szFocus-embed sf₁)
         sf₂ , pF , eqR = szFocus s′
         hst₀           = plugZip-step Z (hsBeta (zvToTm-isVal vArg))
-        hst′           = subst (HyperStep (reifySZ (embedSZFocus sf₁))) (sym eqR) hst₀
+        hst′           = subst (CBVStep (reifySZ (embedSZFocus sf₁))) (sym eqR) hst₀
         apStep         = subst (λ z → SZApexStep z sf₂) (sym eqT₁)
                                (mkSZApexStep (szBetaFetch ∷⁺ pF) hst′)
     in inj₁ (sf₂ , apStep , refl)
@@ -1188,7 +1189,7 @@ private
         hst₀           = plugZip-step Z (hsWrite (natTm-isNatVal k))
         eqWr           = cong (λ r → plugZip Z (bsu (natTm k)) , just r)
                               (natValToℕ-natTm k)
-        hst′           = subst (HyperStep (reifySZ (embedSZFocus sf₁)))
+        hst′           = subst (CBVStep (reifySZ (embedSZFocus sf₁)))
                                (trans eqWr (sym eqR)) hst₀
         apStep         = subst (λ z → SZApexStep z sf₂) (sym eqT₁)
                                (mkSZApexStep (szWriteFetch ∷⁺ pF) hst′)
@@ -1224,7 +1225,7 @@ substZip-fullImpl = mkFullImpl
   substZip-complete
 
 ------------------------------------------------------------------------
--- Bidirectional Migration Plans (`CEKSys ↔ SubstZipSys`).
+-- Bidirectional migration plans (`CEKSys ↔ SubstZipSys`).
 ------------------------------------------------------------------------
 
 cekToSubstPlan : MigratePlan cekSpan substZipSpan
@@ -1234,20 +1235,21 @@ substToCekPlan : MigratePlan substZipSpan cekSpan
 substToCekPlan = fullImpl-migratePlan substZip-fullImpl cek-fullImpl
 
 ------------------------------------------------------------------------
--- Closed Mechanized Bagatelle Examples (`refl` + end-to-end proofs).
+-- Closed cross-VM migration witnesses.
 ------------------------------------------------------------------------
 
--- Example 1: `(λ x → (λ y → su y) x) (write 1)`.
---   1. Starts on `CEKSys` at `(exProg₁ , nothing)` (`cfWrite 1 [...]`).
---   2. Runs `CEKSys` through `csWrite` (`nothing → just 1`, returning
+-- `(λ x → (λ y → su y) x) (write 1)`:
+--   1. Enters `CEKSys` at `(exProg₁ , nothing)` (`cfWrite 1 [...]`).
+--   2. Steps `CEKSys` through `csWrite` (`nothing → just 1`, returning
 --      `cvNat 2`), `csBeta` (binding `x ↦ cvNat 2` in `CEnv 1`), and
---      `csAppPushL` — stopping at an *non-safe administrative state*
---      halfway through the inner application with `x` still un-looked-up
---      inside `fAppL (bvar zero) (ccons (cvNat 2) cnil)`!
---   3. Migrates to `SubstZipSys` (`exMig₁`), which eliminates `CEnv 1`
---      and resumes at `sfBeta (zvNat 2) (bsu (bvar zero)) [] (just 1)`.
---   4. Finishes on `SubstZipSys` (`exRunSZ₁`) to `sfDone (zvNat 3) (just 1)`
---      with connected `Path BagHyperSys (exProg₁ , nothing) (natTm 3 , just 1)`.
+--      `csAppPushL`, stopping at a non-safe administrative state
+--      halfway through the inner application with `x` bound in
+--      `fAppL (bvar zero) (ccons (cvNat 2) cnil)`.
+--   3. Migrates to `SubstZipSys` (`exMig₁`), eliminating `CEnv 1` and
+--      resuming at `sfBeta (zvNat 2) (bsu (bvar zero)) [] (just 1)`.
+--   4. Finishes on `SubstZipSys` (`exRunSZ₁`) to `sfDone (zvNat 3)
+--      (just 1)` with a connected `Path CBVSys (exProg₁ , nothing)
+--      (natTm 3 , just 1)`.
 exInnerLam : BTm 1
 exInnerLam = blam (bsu (bvar zero))
 
@@ -1260,12 +1262,10 @@ exProg₁ = bapp (blam exOuterBody) (bwrite (bsu bze))
 exCEKStart₁ : CEKFocus
 exCEKStart₁ = proj₁ (cek-enter (exProg₁ , nothing))
 
--- Verify `cek-enter` focused down to the `write 1` redex under `fAppR`.
 exCEKStart₁-eq :
   exCEKStart₁ ≡ cfWrite 1 (fAppR (cvClos exOuterBody cnil) ∷ [])
 exCEKStart₁-eq = refl
 
--- Run `CEKSys` partway, stopping at an administrative mid-application state!
 exInterruptedCEK₁ : CEKState
 exInterruptedCEK₁ =
   cekEval exInnerLam (ccons (cvNat 2) cnil)
@@ -1276,12 +1276,11 @@ exRunCEK₁ : Path CEKSys (embedCEKFocus exCEKStart₁) exInterruptedCEK₁
 exRunCEK₁ =
   csWrite ∷ₚ csBeta ∷ₚ csAppPushL ∷ₚ here
 
--- Migrate interrupted `CEKSys` computation to `SubstZipSys`!
 exMig₁ : Migrated cekSpan substZipSpan exCEKStart₁ exInterruptedCEK₁
 exMig₁ = migrateWeak cekSpan substZipSpan cek-weakSim substZip-enter exRunCEK₁
 
--- Verify administrative recovery took 3 CEK focus steps (`csLam`,
--- `csAppSwitch`, `csVar`) and seeded `SubstZipSys` ready for inner β.
+-- Administrative recovery takes 3 CEK focus steps (`csLam`,
+-- `csAppSwitch`, `csVar`) and seeds `SubstZipSys` at the inner β-redex.
 exMig₁-recLen : pathLen (Migrated.recPath exMig₁) ≡ 3
 exMig₁-recLen = refl
 
@@ -1290,7 +1289,6 @@ exMig₁-resume :
   szRet (zvNat 2) (zfAppR (zvLam (bsu (bvar zero))) ∷ []) (just 1)
 exMig₁-resume = refl
 
--- Resume and finish on `SubstZipSys` (including its 2-phase `szBetaLatch`).
 exFinalSZ₁ : SZState
 exFinalSZ₁ = szRet (zvNat 3) [] (just 1)
 
@@ -1299,27 +1297,26 @@ exRunSZ₁ =
   szBetaFetch ∷ₚ szBetaCommit ∷ₚ szSuPush ∷ₚ szSuPush ∷ₚ szSuPush ∷ₚ
   szZe ∷ₚ szSuPop ∷ₚ szSuPop ∷ₚ szSuPop ∷ₚ here
 
--- End-to-end connected hyper-path across the heterogeneous migration!
-ex-bagatelle-mid-app :
+ex-vm-mid-app :
   Σ SZFocus (λ sfFinal →
     aState substZipSpan sfFinal ≡ (natTm 3 , just 1)
-    × Path BagHyperSys (exProg₁ , nothing) (aState substZipSpan sfFinal))
-ex-bagatelle-mid-app =
+    × Path CBVSys (exProg₁ , nothing) (aState substZipSpan sfFinal))
+ex-vm-mid-app =
   let sfFinal , _ , _ , pTotal =
         migrate-resume-weak substZipSpan substZip-weakSim exMig₁ exRunSZ₁
   in sfFinal , refl , pTotal
 
--- Example 2: 2-hop round-trip `MigChain` (`CEKSys → SubstZipSys → CEKSys`),
--- migrating back to `CEKSys` while `SubstZipSys` is mid-`szBetaLatch`!
+-- 2-hop round-trip `MigChain` (`CEKSys → SubstZipSys → CEKSys`),
+-- migrating back to `CEKSys` while `SubstZipSys` is at `szBetaLatch`.
 exMidLatchSZ₁ : SZState
 exMidLatchSZ₁ = szBetaLatch (bsu (bvar zero)) (zvNat 2) [] (just 1)
 
 exRunSZLatch₁ : Path SubstZipSys (resumeState exMig₁) exMidLatchSZ₁
 exRunSZLatch₁ = oneStep szBetaFetch
 
-ex-bagatelle-roundtrip :
-  MigChain BagHyperSys (exProg₁ , nothing) (natTm 3 , just 1)
-ex-bagatelle-roundtrip =
+ex-vm-roundtrip :
+  MigChain CBVSys (exProg₁ , nothing) (natTm 3 , just 1)
+ex-vm-roundtrip =
   mcHop CEKSys cekSpan cek-weakSim exCEKStart₁ refl exRunCEK₁ refl
     (mcHop SubstZipSys substZipSpan substZip-weakSim
            (Migrated.dstSafe exMig₁) refl exRunSZLatch₁ refl
@@ -1327,17 +1324,16 @@ ex-bagatelle-roundtrip =
                   (cfDone (cvNat 3) (just 1)) refl here refl
                   mcDone))
 
-ex-bagatelle-roundtrip-path :
-  Path BagHyperSys (exProg₁ , nothing) (natTm 3 , just 1)
-ex-bagatelle-roundtrip-path = migChain-path ex-bagatelle-roundtrip
+ex-vm-roundtrip-path :
+  Path CBVSys (exProg₁ , nothing) (natTm 3 , just 1)
+ex-vm-roundtrip-path = migChain-path ex-vm-roundtrip
 
--- Example 3: One-shot capability non-resurrection across migration!
+-- One-shot capability non-resurrection across migration:
 -- `(λ x → write x) (write 1)` exercises `write 1` on `CEKSys`, then
--- migrates mid-application to `SubstZipSys` before executing `write x`.
--- Post-migration:
---   (a) every reachable state on `SubstZipSys` keeps `CapSpent` (`just 1`),
---   (b) no post-migration run on `SubstZipSys` can fire `StepUsesCap`, and
---   (c) `SubstZipSys` is provably blocked at the second `bwrite`!
+-- migrates mid-application to `SubstZipSys` before `write x`:
+--   (a) every reachable state on `SubstZipSys` preserves `CapSpent`,
+--   (b) no post-migration run on `SubstZipSys` exercises `StepUsesCap`,
+--   (c) `SubstZipSys` cannot step from the second `bwrite`.
 exDoubleWriteProg : BTm 0
 exDoubleWriteProg = bapp (blam (bwrite (bvar zero))) (bwrite (bsu bze))
 
@@ -1355,17 +1351,17 @@ exRunCEK₂ =
 exMig₂ : Migrated cekSpan substZipSpan exCEKStart₂ exInterruptedCEK₂
 exMig₂ = migrateWeak cekSpan substZipSpan cek-weakSim substZip-enter exRunCEK₂
 
-exMig₂-usedCap : PathUsesCap bagOneShotCap (Migrated.hyperPath exMig₂)
+exMig₂-usedCap : PathUsesCap cbvOneShotCap (Migrated.absPath exMig₂)
 exMig₂-usedCap = pucHere tt
 
-ex-bagatelle-cap-stays-spent :
+ex-vm-cap-stays-spent :
   ∀ {z₂} (run₂ : Path SubstZipSys (resumeState exMig₂) z₂) →
   let sf₂ , pAp₂ , _ = weakPath substZipSpan substZip-weakSim {o₁ = Migrated.dstSafe exMig₂} run₂
   in CapSpent (aState substZipSpan sf₂)
-   × ¬ PathUsesCap bagOneShotCap (aPath substZipSpan pAp₂)
-ex-bagatelle-cap-stays-spent =
-  migrate-no-cap-reuse substZipSpan substZip-weakSim bagOneShotCap exMig₂ exMig₂-usedCap
+   × ¬ PathUsesCap cbvOneShotCap (aPath substZipSpan pAp₂)
+ex-vm-cap-stays-spent =
+  migrate-no-cap-reuse substZipSpan substZip-weakSim cbvOneShotCap exMig₂ exMig₂-usedCap
 
-ex-bagatelle-second-write-stuck :
+ex-vm-second-write-stuck :
   ∀ {z′} → SZStep (resumeState exMig₂) z′ → ⊥
-ex-bagatelle-second-write-stuck ()
+ex-vm-second-write-stuck ()

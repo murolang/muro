@@ -89,7 +89,7 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   # ---------------------------------------------------------------------------
-  # Engine 2: Compiled `Muro.IR.Session.Machine` automaton stepper
+  # Compiled `Muro.IR.Session.Machine` stepper
   # ---------------------------------------------------------------------------
 
   @doc """
@@ -146,7 +146,7 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   # ---------------------------------------------------------------------------
-  # Engine 3: Two-phase micro-stepped automaton (`ZeroHeapMicroSys` mirror)
+  # Two-phase fetch/commit stepper (`ZeroHeapMicroSys` mirror)
   # ---------------------------------------------------------------------------
 
   @doc """
