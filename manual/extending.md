@@ -173,7 +173,7 @@ With no `-j`, that run is one Agda process after another. The modules and the fl
 
 `make agda-agree` compiles `checkSig` and compares its accept or refuse verdict with `Muro.Check.check_sig` on every book under `examples/`, `lib/muro/std/`, and `test/`. The book is elaborated to a signature in the term language that decision procedure takes. A book outside that language is reported, and the two verdicts are not compared. A closed numeral above 4096 is outside the comparison: `check_sig` keeps a machine integer, and the compiled checker would see a successor chain. Out of fuel on both sides is a refusal. Sessions, choreographies, keyed families, temporal formulas, strings, bytes, atoms, grades, and the `%1` mark are outside that term language, so a book that uses one is reported and not compared. The Elixir checker is still an unproved mirror of the Agda procedure. This comparison does not extend `check-sound`, and `make agda` does not run it.
 
-CI runs the Elixir job on every push and pull request. It runs `make agda` on every push to main, on a manual run, and on a pull request that changes `agda/`, the `Makefile`, or a file under `.github/workflows/`. On any other pull request the Agda check reports as skipped, which the required check accepts.
+CI runs the Elixir job on every push and pull request. It runs `make agda` on every push to main, on a manual run, and on a pull request that changes `agda/`, the `Makefile`, or `.github/workflows/ci.yml`. On any other pull request the Agda check reports as skipped, which the required check accepts.
 
 ## Named FOAS (parser output)
 
