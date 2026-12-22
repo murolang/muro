@@ -10,6 +10,7 @@ Adds `--backend cobol` (`Muro.emit_cobol/2`, `mix muro.emit`, `muro gen` with `k
 - A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
 - A file that emits bitwise `and`, `or`, or `xor` defines `MURO-BITOP`. Linking two such files into one binary collides on that program id. The header comment is `*>`.
 - CI installs GnuCOBOL and sets `MURO_REQUIRE_COBC` so the live tests compile with `cobc -free` and compare the program with `Muro.Run`.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.29.
 
 ## 0.28.28
 
