@@ -1,11 +1,21 @@
 # Changelog
 
-## 0.28.27
+## 0.28.28
 
 - **`rustfmt`-clean Rust emission (`--backend rust-test`, `--backend rust`, and `rust-runtime`, #605).** `cargo fmt` with default settings (Rust editions 2021 and 2024) is now a no-op on generated `.rs` files, so running `cargo fmt` no longer causes `muro gen --check` to report hand-edited targets.
   - **`Muro.Emit.RustTest` (`lib/muro/emit/rust_test.ex`).** Formats `assert_eq!` assertions and nested expressions directly to match default `rustfmt` (`max_width = 100`, `fn_call_width = 60`, `array_width = 60`, `short_array_element_width_threshold = 10`, macro calls without trailing commas, and `overflow_delimited_expr`), hoisting long string literals and long byte slices into `let` bindings so emitted test suites are identical under `rustfmt` editions 2015, 2021, and 2024 with no `#[rustfmt::skip]`.
   - **`Muro.Emit.Rust` (`lib/muro/emit/rust.ex`).** Formats the inner `#![allow(...)]` attribute and `runtime_source/0` (shared and inline runtime) to match default `rustfmt` across editions 2021 and 2024, and attaches stable outer `#[rustfmt::skip]` to dynamically generated top-level book items (`atom_enum`, data declarations/impls, `run` functions, `pub mod muro__sessions`, and `pub mod muro__choreographies`), keeping `rustc -F unsafe_code -D warnings` clean across editions without edition-2021-vs-2024 formatting conflicts.
   - **Verification.** Adds `test/muro_emit_rustfmt_test.exs` verifying `rustfmt --edition 2021` / `2024` (and `2015` for `rust-test`) plus `muro gen` → `rustfmt` → `muro gen --check` on the #605 `box.muro` reproduction, torture cases, and example fixtures; updates the four `test/fixtures/native-main/*/*.rs` fixtures and regenerates `test/fixtures/emit-examples.digest`.
+
+## 0.28.27
+
+The Elixir backend emits faster pure-BEAM code for byte folds and case-insensitive header-name comparisons, with the same results as before.
+
+- Compiled `:binary` patterns for literal needle scans are cached in `:persistent_term` through `muro_hot_pat_N/0`, so the pattern is compiled once per module instead of on every call.
+- Hot-byte skip scans emit a named tail-recursive `muro_hot_loop_N` over sub-binaries instead of indexed reads.
+- Short character-class scans (`muro_cls_scan_N`) walk binaries of at most 64 bytes with sub-binary clauses and byte guards, and fall back to `:binary.match` for longer inputs.
+- Case-insensitive ASCII equality of two slices emits `muro_ieq/2`, and a comparison against a bytes literal is inlined as a clause with `Bitwise.bor(byte, 32)` guards.
+- A `sliceFold` whose accumulator is a single-constructor `unboxed data` value with two or more fields, and whose step matches that accumulator and calls a helper on it, passes the fields as separate arguments to `muro_fold_N`, so the tuple is not rebuilt on every byte.
 
 ## 0.28.26
 
