@@ -790,8 +790,8 @@ defmodule Muro.Run do
           Code.compile_string(src)
         end)
 
-      case compiled do
-        [{^module, _bytecode} | _] ->
+      case List.keyfind(compiled, module, 0) do
+        {^module, _bytecode} ->
           fun = String.to_atom(Map.fetch!(names, name))
           {direct_args, extra_args} = Enum.split(plan.host_args, plan.syntactic_arity)
           raw_val = apply(module, fun, direct_args)

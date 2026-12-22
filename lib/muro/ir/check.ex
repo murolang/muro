@@ -133,7 +133,7 @@ defmodule Muro.IR.Check do
       {:ok, gs} ->
         names
         |> Enum.zip(lays)
-        |> Enum.zip(gs)
+        |> Enum.zip(pad_grades(gs, names))
         |> Enum.reduce(env, fn {{n, lay}, g}, env ->
           Map.put(env, n, %{grade: g, lay: lay})
         end)
@@ -158,6 +158,14 @@ defmodule Muro.IR.Check do
   defp fn_lay?({:stream, a}), do: fn_lay?(a)
   defp fn_lay?({:opt, a}), do: fn_lay?(a)
   defp fn_lay?(_), do: false
+
+  defp erased_in_lay?(:erased), do: true
+  defp erased_in_lay?({:pair, a, b}), do: erased_in_lay?(a) or erased_in_lay?(b)
+  defp erased_in_lay?({:opt, a}), do: erased_in_lay?(a)
+  defp erased_in_lay?({:stream, a}), do: erased_in_lay?(a)
+  defp erased_in_lay?({:fn, a, b}), do: erased_in_lay?(a) or erased_in_lay?(b)
+  defp erased_in_lay?({:data, _, args}) when is_list(args), do: Enum.any?(args, &erased_in_lay?/1)
+  defp erased_in_lay?(_), do: false
 
   defp has_closure_form?({:lam, name, _, g, _})
        when is_binary(name) and g in @live_grades,
@@ -188,7 +196,7 @@ defmodule Muro.IR.Check do
           g not in @live_grades ->
             ["#{fun.name}: parameter #{n} has invalid grade #{inspect(g)}"]
 
-          lay == :erased ->
+          erased_in_lay?(lay) ->
             ["#{fun.name}: parameter #{n} has erased layout"]
 
           not ctx.closures and fn_lay?(lay) ->
@@ -203,10 +211,15 @@ defmodule Muro.IR.Check do
       end)
 
     ret_errors =
-      if not ctx.closures and fn_lay?(fun.ret) do
-        ["#{fun.name}: closure return layout outside the closures image"]
-      else
-        []
+      cond do
+        erased_in_lay?(fun.ret) ->
+          ["#{fun.name}: return has erased layout"]
+
+        not ctx.closures and fn_lay?(fun.ret) ->
+          ["#{fun.name}: closure return layout outside the closures image"]
+
+        true ->
+          []
       end
 
     env =
@@ -426,9 +439,16 @@ defmodule Muro.IR.Check do
 
   defp check_tm({:let, x, lay, g, val, body}, env, fun, ctx) do
     errors =
-      if g in @live_grades,
-        do: [],
-        else: ["#{fun.name}: let #{x} has invalid grade #{inspect(g)}"]
+      cond do
+        g not in @live_grades ->
+          ["#{fun.name}: let #{x} has invalid grade #{inspect(g)}"]
+
+        erased_in_lay?(lay) ->
+          ["#{fun.name}: let #{x} has erased layout"]
+
+        true ->
+          []
+      end
 
     {vpaths, verr} = check_tm(val, env, fun, ctx)
     errors = errors ++ verr ++ layout_agree(fun, "let #{x}", infer(val, env, ctx), lay)
@@ -474,6 +494,9 @@ defmodule Muro.IR.Check do
         g not in @live_grades ->
           ["#{fun.name}: λ #{name} has invalid grade #{inspect(g)}"]
 
+        erased_in_lay?(lay) ->
+          ["#{fun.name}: λ #{name} has erased layout"]
+
         true ->
           []
       end
@@ -505,7 +528,16 @@ defmodule Muro.IR.Check do
 
   defp check_tm({:match, s, lay, arms}, env, fun, ctx) when is_list(arms) and not is_list(lay) do
     errors =
-      if ctx.closures, do: [], else: ["#{fun.name}: typed match outside the closures image"]
+      cond do
+        not ctx.closures ->
+          ["#{fun.name}: typed match outside the closures image"]
+
+        erased_in_lay?(lay) ->
+          ["#{fun.name}: typed match has erased layout"]
+
+        true ->
+          []
+      end
 
     {ps, es} = check_match(s, arms, env, fun, ctx, lay)
     {ps, errors ++ es}
@@ -532,8 +564,18 @@ defmodule Muro.IR.Check do
     {ps, es ++ ctor_errors(fun, d, c, args, env, ctx)}
   end
 
+  defp check_tm({:wrd, lay, _op, args}, env, fun, ctx) when is_list(args) do
+    lay_err =
+      if erased_in_lay?(lay),
+        do: ["#{fun.name}: word operation has erased layout"],
+        else: []
+
+    {ps, es} = check_seq(args, env, fun, ctx)
+    {ps, lay_err ++ es}
+  end
+
   defp check_tm({:stream, seed, caps, step}, env, fun, ctx) do
-    tms = [seed | Enum.map(caps, fn {_n, tm} -> tm end)]
+    tms = Enum.map(caps, fn {_n, tm} -> tm end) ++ [seed]
     {ps, es} = check_seq(tms, env, fun, ctx)
 
     step_err =
@@ -613,7 +655,7 @@ defmodule Muro.IR.Check do
             g not in @live_grades ->
               ["#{fun.name}: loop binder #{n} has invalid grade #{inspect(g)}"]
 
-            lay == :erased ->
+            erased_in_lay?(lay) ->
               ["#{fun.name}: loop binder #{n} has erased layout"]
 
             true ->
@@ -666,18 +708,26 @@ defmodule Muro.IR.Check do
         env1 = bind_arm(names, arm_field_lays(scrut_lay, tag, names, ctx), grades, env)
         {paths, errors} = check_tm(tm, env1, fun, ctx)
 
-        gerr =
+        {rem_paths, gerr} =
           case grades do
             {:ok, gs} ->
-              names
-              |> Enum.zip(gs)
-              |> Enum.flat_map(fn {n, g} -> path_grade_errors(fun.name, n, g, paths) end)
+              pad_gs = pad_grades(gs, names)
+
+              List.foldr(Enum.zip(names, pad_gs), {paths, []}, fn {n, g}, {ps, errs} ->
+                e =
+                  case g do
+                    :unknown -> []
+                    _ -> path_grade_errors(fun.name, n, g, ps)
+                  end
+
+                {Enum.map(ps, &drop_binder(&1, n)), e ++ errs}
+              end)
 
             :unknown ->
-              []
+              {Enum.map(paths, &drop_binders(&1, names)), []}
           end
 
-        {Enum.map(paths, &drop_binders(&1, names)), arity ++ errors ++ gerr}
+        {rem_paths, arity ++ errors ++ gerr}
       end)
 
     case walked do
@@ -713,6 +763,10 @@ defmodule Muro.IR.Check do
   defp pad_lays(lays, names) do
     n = length(names)
     lays ++ List.duplicate(:unknown, max(n - length(lays), 0))
+  end
+
+  defp pad_grades(gs, names) do
+    gs ++ List.duplicate(:unknown, max(length(names) - length(gs), 0))
   end
 
   # `Env.predQty`: reusable under a reusable scrutinee variable,
@@ -1035,6 +1089,7 @@ defmodule Muro.IR.Check do
   defp type_lay(_book, :f32ty), do: :f32
   defp type_lay(_book, :wbool), do: :wbool
   defp type_lay(_book, :string), do: :string
+  defp type_lay(_book, :bytes), do: :slice
   defp type_lay(_book, :slice), do: :slice
   defp type_lay(_book, {:word, {:ty, k}, []}) when k in [:u8, :u32, :u64], do: k
   defp type_lay(_book, {:word, :bool, []}), do: :wbool
@@ -1069,22 +1124,38 @@ defmodule Muro.IR.Check do
 
   # -- layouts ----------------------------------------------------------
 
-  defp layout_agree(_fun, _where, got, expect)
+  defp layout_agree(fun, where, got, expect) do
+    if layouts_agree?(got, expect) do
+      []
+    else
+      ["#{fun.name}: #{where} has layout #{inspect(got)}, expected #{inspect(expect)}"]
+    end
+  end
+
+  defp layouts_agree?(got, expect)
        when got in [:unknown, :opaque] or expect in [:unknown, :opaque] or got == expect,
-       do: []
+       do: true
 
   # The default image stores a datatype as `{:data, name}`. The closures
   # image may add argument layouts. The name is the same layout.
-  defp layout_agree(_fun, _where, {:data, n}, {:data, n, _}), do: []
-  defp layout_agree(_fun, _where, {:data, n, _}, {:data, n}), do: []
-  defp layout_agree(_fun, _where, {:data, n, a}, {:data, n, b}) when a == b, do: []
+  defp layouts_agree?({:data, n}, {:data, n, _}), do: true
+  defp layouts_agree?({:data, n, _}, {:data, n}), do: true
+
+  defp layouts_agree?({:data, n, a}, {:data, n, b})
+       when is_list(a) and is_list(b) and length(a) == length(b),
+       do: Enum.zip(a, b) |> Enum.all?(fn {x, y} -> layouts_agree?(x, y) end)
+
+  defp layouts_agree?({:pair, a1, b1}, {:pair, a2, b2}),
+    do: layouts_agree?(a1, a2) and layouts_agree?(b1, b2)
 
   # A bare `none` is `{:opt, :opaque}`: any option, never a non-option.
-  defp layout_agree(_fun, _where, {:opt, :opaque}, {:opt, _}), do: []
-  defp layout_agree(_fun, _where, {:opt, _}, {:opt, :opaque}), do: []
+  defp layouts_agree?({:opt, a}, {:opt, b}), do: layouts_agree?(a, b)
+  defp layouts_agree?({:stream, a}, {:stream, b}), do: layouts_agree?(a, b)
 
-  defp layout_agree(fun, where, got, expect),
-    do: ["#{fun.name}: #{where} has layout #{inspect(got)}, expected #{inspect(expect)}"]
+  defp layouts_agree?({:fn, a1, b1}, {:fn, a2, b2}),
+    do: layouts_agree?(a1, a2) and layouts_agree?(b1, b2)
+
+  defp layouts_agree?(_got, _expect), do: false
 
   defp infer({:var, x}, env, _ctx) do
     case env do
@@ -1388,7 +1459,7 @@ defmodule Muro.IR.Check do
         [e]
 
       {:stream, seed, caps, _} ->
-        [seed | Enum.map(caps, &elem(&1, 1))]
+        Enum.map(caps, &elem(&1, 1)) ++ [seed]
 
       {:bfold, _, caps, z, s} ->
         Enum.map(caps, &elem(&1, 1)) ++ [z, s]

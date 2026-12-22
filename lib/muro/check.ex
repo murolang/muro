@@ -78,6 +78,7 @@ defmodule Muro.Check do
   # book asked about (compared structurally, so a stale index is never
   # read).
   @index_key {__MODULE__, :book_index}
+  @err_term_key {__MODULE__, :err_term}
 
   defp book_index(book) do
     case Process.get(@index_key) do
@@ -96,18 +97,49 @@ defmodule Muro.Check do
     # so a book of unrelated definitions stays linear in its length.
     nat_ops = Muro.Emit.NatPrim.op_table(book)
 
-    Enum.reduce(book, %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: nat_ops}, fn d,
-                                                                                 %{defs: defs} =
-                                                                                   acc ->
-      name = Map.get(d, :name)
+    Enum.reduce(
+      book,
+      %{defs: %{}, datas: %{}, ctors: %{}, nat_ops: nat_ops, spec_ops: %{}},
+      fn d, %{defs: defs} = acc ->
+        name = Map.get(d, :name)
 
-      if Map.get(d, :kind, :def) == :data do
-        %{acc | ctors: index_ctors(acc.ctors, d), datas: Map.put_new(acc.datas, name, d)}
-      else
-        %{acc | defs: Map.put_new(defs, name, d)}
+        if Map.get(d, :kind, :def) == :data do
+          %{acc | ctors: index_ctors(acc.ctors, d), datas: Map.put_new(acc.datas, name, d)}
+        else
+          spec_ops =
+            if not is_map_key(defs, name) and le_spec_def?(d) do
+              Map.put(acc.spec_ops, name, :le)
+            else
+              acc.spec_ops
+            end
+
+          %{acc | defs: Map.put_new(defs, name, d), spec_ops: spec_ops}
+        end
       end
-    end)
+    )
   end
+
+  # Exact structural match against `std:le.muro`'s `Le` (ignoring binder
+  # names). Only the first definition of `name` in book order is checked,
+  # and it must be a `spec` def whose body refers only to itself, so a
+  # user-defined `Le` with a different body stays on ordinary unfolding.
+  defp le_spec_def?(
+         %{
+           name: name,
+           mode: :spec,
+           type: {:pi, :affine, :nat, _, {:pi, :affine, :nat, _, :typ}},
+           body:
+             {:lam, :affine, :nat, _,
+              {:lam, :affine, :nat, _,
+               {:mnat, {:var, 1}, :typ, :unit,
+                {:mnat, {:var, 1}, :typ, :empty,
+                 {:app, {:app, {:def, name}, {:var, 1}}, {:var, 0}}}}}}
+         } = d
+       )
+       when is_binary(name) and not is_map_key(d, :kind),
+       do: true
+
+  defp le_spec_def?(_), do: false
 
   # `lookup_ctor` takes the first data type, in book order, that has a
   # constructor of that name, and the first constructor of that name in it.
@@ -561,15 +593,42 @@ defmodule Muro.Check do
   defp nat_fast(k, book, t, unfold) do
     case nat_spine(t, []) do
       {:ok, name, args} ->
-        case Map.get(book_index(book).nat_ops, name) do
-          nil -> :miss
-          op -> nat_apply(k, book, op, args, unfold)
+        idx = book_index(book)
+
+        case Map.get(idx.nat_ops, name) do
+          nil ->
+            if unfold == :all and Map.get(idx.spec_ops, name) == :le do
+              eval_le(k, book, args, unfold)
+            else
+              :miss
+            end
+
+          op ->
+            nat_apply(k, book, op, args, unfold)
         end
 
       :error ->
         :miss
     end
   end
+
+  defp eval_le(k, book, [m, n], unfold) do
+    case close_nat(k, book, m, unfold) do
+      {:ok, 0} ->
+        {:ok, :unit}
+
+      {:ok, mv} ->
+        case close_nat(k, book, n, unfold) do
+          {:ok, nv} -> {:ok, if(mv <= nv, do: :unit, else: :empty)}
+          _ -> :miss
+        end
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp eval_le(_k, _book, _args, _unfold), do: :miss
 
   defp nat_spine({:app, f, a}, args), do: nat_spine(f, [a | args])
   defp nat_spine({:def, name}, args) when is_binary(name), do: {:ok, name, args}
@@ -686,6 +745,13 @@ defmodule Muro.Check do
     end
   end
 
+  defp close_open(k, book, {:slen, u}, unfold) do
+    case close_str(k - 1, book, u, unfold) do
+      {:ok, bin} -> {:ok, Print.scalar_count(bin)}
+      other -> other
+    end
+  end
+
   defp close_open(k, book, {:def, name}, unfold) do
     case lookup_def(book, name) do
       {:ok, %{kind: kind}} when kind in [:param, :axiom] ->
@@ -703,6 +769,35 @@ defmodule Muro.Check do
   end
 
   defp close_open(_k, _book, _t, _unfold), do: :miss
+
+  defp close_str(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
+  defp close_str(_k, _book, {:slit, bin}, _unfold) when is_binary(bin), do: {:ok, bin}
+  defp close_str(k, book, {:ann, e, _}, unfold), do: close_str(k - 1, book, e, unfold)
+
+  defp close_str(k, book, {:scat, a, b}, unfold) do
+    with {:ok, x} <- close_str(k - 1, book, a, unfold),
+         {:ok, y} <- close_str(k - 1, book, b, unfold) do
+      {:ok, x <> y}
+    end
+  end
+
+  defp close_str(k, book, {:def, name}, unfold) do
+    case lookup_def(book, name) do
+      {:ok, %{kind: kind}} when kind in [:param, :axiom] ->
+        :miss
+
+      {:ok, %{mode: :run, body: body}} ->
+        close_str(k - 1, book, body, unfold)
+
+      {:ok, %{body: body}} when unfold == :all ->
+        close_str(k - 1, book, body, unfold)
+
+      _ ->
+        :miss
+    end
+  end
+
+  defp close_str(_k, _book, _t, _unfold), do: :miss
 
   # -- whnf ------------------------------------------------------------------
 
@@ -3569,11 +3664,12 @@ defmodule Muro.Check do
 
       # ⇒-app-aff / ⇒-app-era / ⇒-app-reuse: the head as a head; the
       # descent check is the outermost app's, on the maximal spine
-      {m, {:app, f, a}} ->
+      {m, {:app, f, a} = app_node} ->
         with {:ok, {ft, fu}} <- infer(k, book, rs, gamma, m, f, true),
-             {:ok, {q, a_ty, b}} <- view_pi(k, book, ft, names_of(rs, gamma)),
-             {:ok, uses} <- infer_arg(k, book, rs, gamma, m, q, a_ty, fu, a, f),
-             :ok <- check_rec(m, head?, rs, {:app, f, a}) do
+             {:ok, {q, a_ty, x_name, b}} <- view_pi_named(k, book, ft, names_of(rs, gamma)),
+             {:ok, uses} <-
+               infer_arg_named(k, book, rs, gamma, m, q, a_ty, x_name, fu, a, f, app_node),
+             :ok <- check_rec(m, head?, rs, app_node) do
           {:ok, {Subst.inst(b, a), uses}}
         end
 
@@ -4177,6 +4273,43 @@ defmodule Muro.Check do
     if evid_call?(book, m, f), do: {:ok, fu}, else: combine(m, fu, au)
   end
 
+  defp infer_arg_named(k, book, rs, gamma, m, q, a_ty, x_name, fu, arg, f, app_node) do
+    case infer_arg(k, book, rs, gamma, m, q, a_ty, fu, arg, f) do
+      {:error, msg} ->
+        {:error,
+         enrich_empty_arg(
+           k,
+           book,
+           names_of(rs, gamma),
+           callee_name(f),
+           x_name,
+           nil,
+           a_ty,
+           a_ty,
+           [],
+           msg,
+           app_node
+         )}
+
+      other ->
+        other
+    end
+  end
+
+  defp callee_name({:def, name}), do: name
+  defp callee_name({:app, f, _}), do: callee_name(f)
+  defp callee_name({:ann, t, _}), do: callee_name(t)
+  defp callee_name(_), do: nil
+
+  defp view_pi_named(k, book, t, names) do
+    with {:ok, t1} <- whnf(k, book, t) do
+      case t1 do
+        {:pi, q, a, x, b} -> {:ok, {q, a, x, b}}
+        _ -> {:error, "expected a function type, got #{Print.term(t1, names)}"}
+      end
+    end
+  end
+
   defp infer_arg(k, book, rs, gamma, m, {:grade, _, _} = q, a, fu, arg, f) do
     infer_arg(k, book, rs, gamma, m, Grade.kernel_qty(q), a, fu, arg, f)
   end
@@ -4566,12 +4699,59 @@ defmodule Muro.Check do
   defp fail_at(d, part, result) do
     case result do
       {:error, e} ->
-        {:error, "#{Print.loc_prefix(Map.get(d, :loc))}#{d.name} #{part}: #{e}"}
+        loc = err_loc_for(d, part, e)
+        {:error, "#{Print.loc_prefix(loc)}#{d.name} #{part}: #{e}"}
 
       other ->
+        _ = Process.delete(@err_term_key)
         other
     end
   end
+
+  defp err_loc_for(d, "body", e) do
+    base_loc = Map.get(d, :loc)
+
+    case Process.delete(@err_term_key) do
+      {^e, target_app} ->
+        case find_arg_loc(Map.get(d, :body), Map.get(d, :body_span), target_app) do
+          {:ok, {line, col}} -> merge_loc_file(base_loc, line, col)
+          :error -> base_loc
+        end
+
+      _ ->
+        base_loc
+    end
+  end
+
+  defp err_loc_for(d, _part, _e) do
+    _ = Process.delete(@err_term_key)
+    Map.get(d, :loc)
+  end
+
+  defp merge_loc_file({file, _, _}, line, col) when is_binary(file), do: {file, line, col}
+  defp merge_loc_file(_, line, col), do: {line, col}
+
+  defp find_arg_loc(term, {_, [_, {arg_loc, _}]}, target) when term == target do
+    {:ok, arg_loc}
+  end
+
+  defp find_arg_loc(term, {_loc, kids}, target) when is_list(kids) do
+    children = Ast.db_children(term)
+
+    if length(children) == length(kids) do
+      Enum.zip(children, kids)
+      |> Enum.find_value(:error, fn {child, kid} ->
+        case find_arg_loc(child, kid, target) do
+          {:ok, _} = found -> found
+          :error -> nil
+        end
+      end)
+    else
+      :error
+    end
+  end
+
+  defp find_arg_loc(_term, _span, _target), do: :error
 
   @doc """
   Check one definition of a de Bruijn book. `fuel` bounds reduction; running
@@ -5982,6 +6162,7 @@ defmodule Muro.Check do
   # error is the same for every one (Agda: checkBody). Spec descends on
   # the same positions as run and evidence.
   defp check_body(k, book, %{name: name, mode: mode, type: ty, body: body}) do
+    _ = Process.delete(@err_term_key)
     block = if(rec_mode?(mode), do: component(book, name), else: MapSet.new([name]))
     order = book_order(book, block)
 
@@ -6631,7 +6812,7 @@ defmodule Muro.Check do
     case lookup_ctor(book, cname) do
       {:ok, {_d, dn, _ci, c}} when dn == dname ->
         with {:ok, rest} <- inst_params(k, book, c.type, params),
-             do: {:ok, {rest, u0s(nctx(gamma))}}
+             do: {:ok, {rest, u0s(nctx(gamma)), %{cname: cname, raw: rest, bindings: [], idx: 0}}}
 
       {:ok, _} ->
         {:error, "constructor of another data type"}
@@ -6641,15 +6822,47 @@ defmodule Muro.Check do
     end
   end
 
-  defp infer_ctor_spine(k, book, rs, gamma, m, dname, params, {:app, f, a}) do
-    with {:ok, {ty, fu}} <- infer_ctor_spine(k, book, rs, gamma, m, dname, params, f),
+  defp infer_ctor_spine(k, book, rs, gamma, m, dname, params, {:app, f, a} = app_node) do
+    with {:ok, {ty, fu, meta}} <- infer_ctor_spine(k, book, rs, gamma, m, dname, params, f),
          {:ok, ty1} <- whnf(k, book, ty) do
       case ty1 do
-        {:pi, q, a_ty, _, b} ->
-          with {:ok, au} <- check(k, book, rs, gamma, field_mode(q, m), a, a_ty),
-               {:ok, au1} <- field_uses(k, book, q, a_ty, au),
-               {:ok, uses} <- combine_arg(q, m, au1, fu),
-               do: {:ok, {Subst.inst(b, a), uses}}
+        {:pi, q, a_ty, field_name, b} ->
+          {raw_a_ty, raw_x, raw_b} =
+            case meta.raw do
+              {:pi, _, ra, rx, rb} -> {ra, rx, rb}
+              _ -> {a_ty, field_name, nil}
+            end
+
+          case check(k, book, rs, gamma, field_mode(q, m), a, a_ty) do
+            {:ok, au} ->
+              with {:ok, au1} <- field_uses(k, book, q, a_ty, au),
+                   {:ok, uses} <- combine_arg(q, m, au1, fu) do
+                meta1 = %{
+                  meta
+                  | raw: raw_b,
+                    bindings: [{raw_x, a} | meta.bindings],
+                    idx: meta.idx + 1
+                }
+
+                {:ok, {Subst.inst(b, a), uses, meta1}}
+              end
+
+            {:error, msg} ->
+              {:error,
+               enrich_empty_arg(
+                 k,
+                 book,
+                 names_of(rs, gamma),
+                 meta.cname,
+                 field_name,
+                 meta.idx,
+                 raw_a_ty,
+                 a_ty,
+                 meta.bindings,
+                 msg,
+                 app_node
+               )}
+          end
 
         _ ->
           {:error, "too many constructor arguments"}
@@ -6659,6 +6872,121 @@ defmodule Muro.Check do
 
   defp infer_ctor_spine(_k, _book, _rs, _gamma, _m, _dname, _params, _e),
     do: {:error, "not a constructor spine"}
+
+  defp enrich_empty_arg(
+         k,
+         book,
+         outer_names,
+         head_name,
+         field_name,
+         idx,
+         raw_ty,
+         inst_ty,
+         bindings,
+         msg,
+         app_node
+       ) do
+    if is_binary(msg) and String.starts_with?(msg, "cannot convert ") and
+         match?({:ok, :empty}, whnf(k, book, inst_ty)) do
+      field_label =
+        cond do
+          is_binary(field_name) and field_name != "_" -> "field #{field_name}"
+          is_integer(idx) -> "field #{idx}"
+          true -> "argument"
+        end
+
+      prefix = if is_binary(head_name), do: "#{head_name} #{field_label}", else: field_label
+      bnames = Enum.map(bindings, &elem(&1, 0))
+      constraint_str = Print.term(raw_ty, bnames ++ outer_names)
+
+      free =
+        free_db_vars(raw_ty, 0, length(bindings), MapSet.new())
+        |> MapSet.to_list()
+        |> Enum.sort(:desc)
+        |> Enum.flat_map(fn bi ->
+          case Enum.at(bindings, bi) do
+            {bn, arg_tm} when is_binary(bn) and bn != "_" ->
+              ["#{bn} = #{Print.term(arg_tm, outer_names)}"]
+
+            _ ->
+              []
+          end
+        end)
+
+      enriched =
+        case free do
+          [] -> "#{prefix}: #{constraint_str} is false (#{msg})"
+          vals -> "#{prefix}: #{constraint_str} is false at #{Enum.join(vals, ", ")} (#{msg})"
+        end
+
+      Process.put(@err_term_key, {enriched, app_node})
+      enriched
+    else
+      msg
+    end
+  end
+
+  defp free_db_vars({:var, i}, d, limit, acc) when is_integer(i) do
+    rel = i - d
+    if rel >= 0 and rel < limit, do: MapSet.put(acc, rel), else: acc
+  end
+
+  defp free_db_vars({:pi, _, a, _, b}, d, limit, acc) do
+    acc = free_db_vars(a, d, limit, acc)
+    free_db_vars(b, d + 1, limit, acc)
+  end
+
+  defp free_db_vars({:lam, _, a, _, b}, d, limit, acc) do
+    acc = free_db_vars(a, d, limit, acc)
+    free_db_vars(b, d + 1, limit, acc)
+  end
+
+  defp free_db_vars({:mnat, e, p, z, s}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    acc = free_db_vars(p, d + 1, limit, acc)
+    acc = free_db_vars(z, d, limit, acc)
+    free_db_vars(s, d + 1, limit, acc)
+  end
+
+  defp free_db_vars({:memp, e, p}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    free_db_vars(p, d + 1, limit, acc)
+  end
+
+  defp free_db_vars({:munit, e, p, u}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    acc = free_db_vars(p, d + 1, limit, acc)
+    free_db_vars(u, d, limit, acc)
+  end
+
+  defp free_db_vars({:matom, e, p, bs}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    acc = free_db_vars(p, d + 1, limit, acc)
+    Enum.reduce(bs, acc, fn {_, b}, a -> free_db_vars(b, d, limit, a) end)
+  end
+
+  defp free_db_vars({tag, e, p, bs}, d, limit, acc) when tag in [:mdata, :mwbool, :mopt] do
+    acc = free_db_vars(e, d, limit, acc)
+    acc = free_db_vars(p, d + 1, limit, acc)
+    Enum.reduce(bs, acc, fn {_, ar, b}, a -> free_db_vars(b, d + ar, limit, a) end)
+  end
+
+  defp free_db_vars({:letp, e, b}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    free_db_vars(b, d + 2, limit, acc)
+  end
+
+  defp free_db_vars({:rwt, e, p, b}, d, limit, acc) do
+    acc = free_db_vars(e, d, limit, acc)
+    acc = free_db_vars(p, d + 1, limit, acc)
+    free_db_vars(b, d, limit, acc)
+  end
+
+  defp free_db_vars({:nu, f}, d, limit, acc), do: free_db_vars(f, d + 1, limit, acc)
+
+  defp free_db_vars(t, d, limit, acc) do
+    Enum.reduce(Ast.db_children(t), acc, fn c, a -> free_db_vars(c, d, limit, a) end)
+  end
 
   # Agda's fieldUses: a + field scales as a + argument does.
   defp field_uses(k, book, {:grade, _, _} = q, a_ty, au),
@@ -6681,7 +7009,7 @@ defmodule Muro.Check do
   # After the arguments, the residual telescope must be exhausted and be
   # the expected data type.
   defp check_ctor_app(k, book, rs, gamma, m, dname, params, e, expected) do
-    with {:ok, {r, u}} <- infer_ctor_spine(k, book, rs, gamma, m, dname, params, e),
+    with {:ok, {r, u, _meta}} <- infer_ctor_spine(k, book, rs, gamma, m, dname, params, e),
          {:ok, r1} <- whnf(k, book, r) do
       case r1 do
         {:pi, _, _, _, _} -> {:error, "too few constructor arguments"}

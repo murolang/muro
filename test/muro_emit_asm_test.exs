@@ -599,8 +599,8 @@ defmodule Muro.EmitAsmTest do
     dir = tmp_dir()
 
     File.write!(Path.join(dir, "cat.muro"), """
-    def bcat : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
-      λ (+ a : Bytes) → λ (+ b : Bytes) → bytesCat a b
+    def bcat_len : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) → bytesLen (bytesCat a b)
     """)
 
     refute_scope(dir, "cat")

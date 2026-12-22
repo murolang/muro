@@ -26,7 +26,7 @@ defmodule Muro.Toml do
   use dots (`[muro_deps.name]`, `[[package.metadata.muro.modules]]`).
   """
 
-  @backends ~w(elixir c rust rust-runtime zig asm otp js python go v mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid)
+  @backends ~w(elixir c rust rust-runtime rattle rattle-runtime zig asm otp js python go v cobol mbi fsm exunit pytest rust-test csharp-test fsharp-test family-json mermaid)
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
 
   @doc """
@@ -1381,6 +1381,7 @@ defmodule Muro.Toml do
   defp node_line(_other), do: 1
 
   defp backend_atom("rust-runtime"), do: {:ok, :rust_runtime}
+  defp backend_atom("rattle-runtime"), do: {:ok, :rattle_runtime}
   defp backend_atom("rust-test"), do: {:ok, :rust_test}
   defp backend_atom("csharp-test"), do: {:ok, :csharp_test}
   defp backend_atom("fsharp-test"), do: {:ok, :fsharp_test}

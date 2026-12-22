@@ -454,12 +454,14 @@ defmodule Muro.Init do
 
   defp example_paths(:c), do: {"src/rounding.c", nil}
   defp example_paths(:rust), do: {"src/rounding.rs", nil}
+  defp example_paths(:rattle), do: {"src/rounding.rt", nil}
   defp example_paths(:zig), do: {"src/rounding.zig", nil}
   defp example_paths(:asm), do: {"src/rounding.s", nil}
   defp example_paths(:js), do: {"src/rounding.mjs", nil}
   defp example_paths(:python), do: {"src/rounding.py", nil}
   defp example_paths(:go), do: {"src/ping.go", nil}
   defp example_paths(:v), do: {"src/rounding.v", nil}
+  defp example_paths(:cobol), do: {"src/rounding.cob", nil}
   defp example_paths(:otp), do: {"lib/ping_otp.ex", nil}
   defp example_paths(:mbi), do: {"src/one.mbi", nil}
   defp example_paths(nil), do: {"src/rounding.rs", nil}

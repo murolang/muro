@@ -85,8 +85,8 @@ A term that is a pattern constructor in expression position is `b_err "bad_expr"
 - One-variable `let` and `seq` are `b_bind`. An error skips the continuation.
 - Multi-variable `let` evaluates the right-hand side, requires a tuple, and binds the elements left to right. The last element is index 0. A non-tuple is `b_err "badmatch"`. An error is that error.
 - A values expression of no elements is `b_nil`. One element is that element. Two or more elements are one tuple. That is how the lowering compiles a values expression.
-- `c_try` is `b_catch_false`. A guard exception other than signed overflow becomes the atom `false`. `b_err "overflow"` stays `b_err "overflow"`.
-- `c_fail` is `b_err` of the tag. The tags used for compiler-generated fallbacks are `case_clause`, `badmatch`, `if_clause`, `function_clause`, `badmap`, `badkey`, `cond_clause`, and `badbool`. `badbool` is that tag. The semantics does not rebuild the tuple `{badbool, Op, V}`.
+- `c_try` uses `catch_guard` (`b_catch_false` in the fuel-free fragment). A guard exception other than signed overflow and the fuel bound becomes the atom `false`. `b_err "overflow"` and `b_err "out of fuel"` stay as errors so a later clause cannot run after overflow or fuel exhaustion.
+- `c_fail` is `b_err` of the tag. The tags used for compiler-generated fallbacks are `case_clause`, `badmatch`, `if_clause`, `function_clause`, `badmap`, `badkey`, `badrecord`, `cond_clause`, and `badbool`. `badbool` is that tag. The semantics does not rebuild the tuple `{badbool, Op, V}`.
 - `c_field` is `b_map_get2` of the field atom and the target. That is the Elixir 1.20 field read, including a plain struct. A non-map is `b_err "badmap"`. A missing field is `b_err "badkey"`. Older compiler shapes are outside this semantics, as they are outside the lowering.
 - A local call evaluates the argument spine, binds it from an empty environment left to right so the last argument is index 0, and evaluates the body of the matching name and arity. A missing function is `b_err "undef"`. A non-list spine is `b_err "bad_args"`. The call spends fuel. A helper that does not finish inside the fuel is `b_err "out of fuel"`. The lowering's structural recursion check on the emitted Muro is a separate check.
 
@@ -136,7 +136,7 @@ Clause indices, source locations, `expect`, `invariant`, and `ensures` stay with
 - Map update with a base map is in this semantics and in the lowering. ELTE's `EMap` is a fresh map.
 - Pattern aliases are in this semantics and in the lowering. ELTE's `Pattern` has no alias.
 - `==` and `=:=` are one operation, because this subset has no floats. The same is true of `/=` and `=/=`.
-- Record field access and record update stay outside the subset.
+- Tuple-record field reads, updates (`setelement` and `badrecord`), and `is_record`/2 and `is_record`/3 are in the subset; Erlang native records (`-record #name{...}`) stay outside.
 - `receive`, `letrec`, nested `fun`, expression `try`/`catch`, and every BIF outside the allowlist are outside this semantics, as they are outside the lowering.
 - The fuel bound is extra. Core Erlang evaluation and the Elixir normalizer do not return `b_err "out of fuel"`.
 

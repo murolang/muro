@@ -5,7 +5,21 @@ defmodule Muro.CoreErlangTest do
   # exceeds the default 60s case timeout.
   @moduletag timeout: 600_000
 
-  test "core-erlang/book.muro checks" do
+  test "core-erlang/book.muro checks with no axioms" do
     assert Muro.check_file("core-erlang/book.muro") == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, book} = Muro.Load.file("core-erlang/book.muro")
+    names = Enum.map(book, & &1.name)
+
+    for required <- ~w(
+          Env env_get
+          UOp BOp TOp SExpr LTerm seval slower sinterp bind_cong lower_agrees
+          CTerm Mod PAns Msg Mail GStep
+          guard_of catch_guard ceval pmatch try_clauses gs_init gs_step gs_cont
+          ex_try_fuel_ok ex_rec_is2_ok ex_rec_is3_ok ex_rec_read_ok ex_rec_bad_ok
+        ) do
+      assert required in names, "missing expected declaration #{required}"
+    end
   end
 end

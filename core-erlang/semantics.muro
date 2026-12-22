@@ -186,6 +186,22 @@ def guard_of : run Π (+ v : BVal) → BGuard :=
               | wtrue => b_abort e
               | wfalse => b_is_true v))
 
+-- Guard try catches exceptions as false, except signed overflow and the fuel bound.
+def catch_guard : run Π (+ v : BVal) → BVal :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BVal)
+      | b_int _ => v
+      | b_atom _ => v
+      | b_nil => v
+      | b_cons _ _ => v
+      | b_tuple _ => v
+      | b_map _ => v
+      | b_kv _ _ _ => v
+      | b_err e =>
+        (match strEq e "out of fuel" motive (λ _ → BVal)
+          | wtrue => b_err e
+          | wfalse => b_guard_err e)
+
 def ceval : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (e : CTerm) → Π (+ env : Env) → BVal :=
   λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (e : CTerm) → λ (+ env : Env) →
    
@@ -205,7 +221,7 @@ def ceval : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (e : CTerm) → Π
           | c_let rhs body => b_bind (ceval f mod rhs env) (λ (+ v : BVal) → ceval f mod body (env_cons v env))
           | c_letn rhs body => letn_go f mod (ceval f mod rhs env) body env
           | c_seq a b => b_bind (ceval f mod a env) (λ (+ _v : BVal) → ceval f mod b env)
-          | c_try g => b_catch_false (ceval f mod g env)
+          | c_try g => catch_guard (ceval f mod g env)
           | c_uop op a => apply_uop op (ceval f mod a env)
           | c_bop op a b => apply_bop op (ceval f mod a env) (ceval f mod b env)
           | c_top op a b c => apply_top op (ceval f mod a env) (ceval f mod b env) (ceval f mod c env)
@@ -268,12 +284,30 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_pwild => p_yes env
           | c_pvar => p_yes (env_cons val env)
           | c_palias p => pmatch f mod p val (env_cons val env)
-          | c_pint n => (match b_eq val (b_int n) motive (λ _ → PAns)
-            | wtrue => p_yes env
-            | wfalse => p_no)
-          | c_patom s => (match b_eq val (b_atom s) motive (λ _ → PAns)
-            | wtrue => p_yes env
-            | wfalse => p_no)
+          | c_pint n => (match val motive (λ _ → PAns)
+              | b_int m =>
+                (match eqi m n motive (λ _ → PAns)
+                  | wtrue => p_yes env
+                  | wfalse => p_no)
+              | b_atom x0 => p_no
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_patom s => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom t =>
+                (match strEq t s motive (λ _ → PAns)
+                  | wtrue => p_yes env
+                  | wfalse => p_no)
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
           | c_pnil => (match val motive (λ _ → PAns)
               | b_int x0 => p_no
               | b_atom x0 => p_no
@@ -1065,3 +1099,40 @@ def demo_two : run GStep :=
 
 def demo_two_ok : evidence
   {demo_two ≡ g_reply (b_int (toI64 1)) (b_int (toI64 1)) box_empty : GStep} := refl
+
+def ex_try_fuel : run CTerm :=
+  c_case (c_int (toI64 0))
+    (c_clauses c_pwild
+      (c_try (c_bop o_add (c_int (toI64 1)) (c_int (toI64 2))))
+      (c_int (toI64 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_try_fuel_ok : evidence {ceval 5 m_end ex_try_fuel env_nil ≡ b_err "out of fuel" : BVal} := refl
+
+def ex_rec_val : run CTerm :=
+  c_tuple (c_spine (c_atom "st") (c_spine (c_int (toI64 7)) c_end))
+
+def ex_rec_is2_ok : evidence
+  {ceval ex_fuel m_end (c_bop o_is_record2 ex_rec_val (c_atom "st")) env_nil ≡ b_atom "true" : BVal} := refl
+
+def ex_rec_is3_ok : evidence
+  {ceval ex_fuel m_end (c_top t_is_record3 ex_rec_val (c_atom "st") (c_int (toI64 2))) env_nil ≡ b_atom "true" : BVal} := refl
+
+def ex_rec_read : run CTerm :=
+  c_case ex_rec_val
+    (c_clauses (c_ptuple (c_pspine (c_patom "st") (c_pspine c_pvar c_pend)))
+      (c_atom "true") (c_var 0)
+      (c_clauses c_pwild (c_atom "true") (c_fail "badrecord")
+        (c_noclause "case_clause")))
+
+def ex_rec_read_ok : evidence {ceval ex_fuel m_end ex_rec_read env_nil ≡ b_int (toI64 7) : BVal} := refl
+
+def ex_rec_bad : run CTerm :=
+  c_case (c_atom "nope")
+    (c_clauses (c_ptuple (c_pspine (c_patom "st") (c_pspine c_pvar c_pend)))
+      (c_atom "true") (c_var 0)
+      (c_clauses c_pwild (c_atom "true") (c_fail "badrecord")
+        (c_noclause "case_clause")))
+
+def ex_rec_bad_ok : evidence {ceval ex_fuel m_end ex_rec_bad env_nil ≡ b_err "badrecord" : BVal} := refl

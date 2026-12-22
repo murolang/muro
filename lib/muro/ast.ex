@@ -267,6 +267,64 @@ defmodule Muro.Ast do
     end
   end
 
+  @doc """
+  Immediate child terms of a de Bruijn term, in the same source order as
+  `children/1` (parallel to parser spans).
+  """
+  def db_children(t) do
+    case t do
+      {:su, a} -> [a]
+      {:stream, a} -> [a]
+      {:always, a, p, s} -> [a, p, s]
+      {:bisim, a, b} -> [a, b]
+      {:unf, a, b} -> [a, b]
+      {:ucons, a} -> [a]
+      {:pi, _, a, _, b} -> [a, b]
+      {:lam, _, a, _, b} -> [a, b]
+      {:app, a, b} -> [a, b]
+      {:prod, a, b} -> [a, b]
+      {:pair, a, b} -> [a, b]
+      {:letp, e, b} -> [e, b]
+      {:idt, ty, a, b} -> [ty, a, b]
+      {:rwt, e, p, b} -> [e, p, b]
+      {:ann, e, a} -> [e, a]
+      {:mnat, e, p, z, s} -> [e, p, z, s]
+      {:memp, e, p} -> [e, p]
+      {:munit, e, p, u} -> [e, p, u]
+      {:matom, e, p, bs} -> [e, p | Enum.map(bs, fn {_, b} -> b end)]
+      {:mdata, e, p, bs} -> [e, p | Enum.map(bs, fn {_, _, b} -> b end)]
+      {:mwbool, e, p, bs} -> [e, p | Enum.map(bs, fn {_, _, b} -> b end)]
+      {:mopt, e, p, bs} -> [e, p | Enum.map(bs, fn {_, _, b} -> b end)]
+      {:tensor, a, b} -> [a, b]
+      {:addi, a, b} -> [a, b]
+      {:muli, a, b} -> [a, b]
+      {:addt, a, b} -> [a, b]
+      {:toi64, a} -> [a]
+      {:packi, a, b} -> [a, b]
+      {:word, _, args} -> args
+      {:f32, _, args} -> args
+      {:nu, f} -> [f]
+      {:scat, a, b} -> [a, b]
+      {:slen, a} -> [a]
+      {:seq, a, b} -> [a, b]
+      {:bcat, a, b} -> [a, b]
+      {:blen, a} -> [a]
+      {:beq, a, b} -> [a, b]
+      {:xlen, a} -> [a]
+      {:xeq, a, b} -> [a, b]
+      {:bsub, a, b, c} -> [a, b, c]
+      {:bget, a, b} -> [a, b]
+      {:aget, a, b} -> [a, b]
+      {:bunc, a} -> [a]
+      {:bfold, ty, z, f, s} -> [ty, z, f, s]
+      {:afold, ty, z, f, s} -> [ty, z, f, s]
+      {:sbytes, a} -> [a]
+      {:btil, a, b} -> [a, b]
+      {:baft, a, b} -> [a, b]
+      _ -> []
+    end
+  end
+
   def to_db(named, env \\ [])
 
   def to_db({:var, x}, env) do
@@ -571,6 +629,13 @@ defmodule Muro.Ast do
         end
 
       base = if Map.has_key?(d, :loc), do: Map.put(base, :loc, d.loc), else: base
+
+      base =
+        if Map.has_key?(d, :body_span), do: Map.put(base, :body_span, d.body_span), else: base
+
+      base =
+        if Map.has_key?(d, :type_span), do: Map.put(base, :type_span, d.type_span), else: base
+
       # The declaring file stays, so a dependency line can tell an
       # entry-file definition from one that arrived by import.
       base = if Map.has_key?(d, :file), do: Map.put(base, :file, d.file), else: base

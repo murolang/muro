@@ -52,6 +52,7 @@ data BOp : Type where
   o_elixir_get : BOp
   o_elixir_has : BOp
   o_elixir_del : BOp
+  o_is_record2 : BOp
 
 data TOp : Type where
   t_setelement : TOp
@@ -60,6 +61,7 @@ data TOp : Type where
   t_map_exact : TOp
   t_elixir_get3 : TOp
   t_elixir_put : TOp
+  t_is_record3 : TOp
 
 data SExpr : Type where
   s_int : Π (+ n : I64) → SExpr
@@ -146,6 +148,7 @@ def apply_bop : run Π (+ op : BOp) → Π (+ a : BVal) → Π (+ b : BVal) → 
       | o_elixir_get => b_map_get3 b a (b_atom "nil")
       | o_elixir_has => b_map_is_key b a
       | o_elixir_del => b_map_remove b a
+      | o_is_record2 => b_is_record2 a b
 
 def apply_top : run Π (+ op : TOp) → Π (+ a : BVal) → Π (+ b : BVal) → Π (+ c : BVal) → BVal :=
   λ (+ op : TOp) → λ (+ a : BVal) → λ (+ b : BVal) → λ (+ c : BVal) →
@@ -156,6 +159,7 @@ def apply_top : run Π (+ op : TOp) → Π (+ a : BVal) → Π (+ b : BVal) → 
       | t_map_exact => b_map_update_exact a b c
       | t_elixir_get3 => b_map_get3 b a c
       | t_elixir_put => b_map_put b c a
+      | t_is_record3 => b_is_record3 a b c
 
 def seval : run Π (e : SExpr) → Π (+ env : Env) → BVal :=
   λ (e : SExpr) → λ (+ env : Env) →

@@ -258,7 +258,15 @@ defmodule Muro.BytesTest do
 
     capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "rust"]) end)
     rust = File.read!(Path.join(dir, "bytes.rs"))
-    assert rust =~ "pub struct muro__slice { buf: muro__bytes_buf, off: usize, n: usize }"
+
+    assert rust =~ """
+           pub struct muro__slice {
+               buf: muro__bytes_buf,
+               off: usize,
+               n: usize,
+           }
+           """
+
     assert rust =~ "pub fn muro__slice_of"
     refute rust =~ "unsafe"
     refute rust =~ "mem::forget"
@@ -331,9 +339,11 @@ defmodule Muro.BytesTest do
 
     File.cp!("examples/bytes.muro", Path.join(dir, "bytes.muro"))
 
-    assert_raise Mix.Error, ~r/\Aasm:scope: run parts: bytesCat allocates\z/, fn ->
-      Mix.Tasks.Muro.Emit.run([Path.join(dir, "bytes.muro"), "--backend", "asm"])
-    end
+    assert_raise Mix.Error,
+                 ~r/\Aasm:scope: run n_cat: bytesCat requires a Bytes or Slice result\z/,
+                 fn ->
+                   Mix.Tasks.Muro.Emit.run([Path.join(dir, "bytes.muro"), "--backend", "asm"])
+                 end
   end
 
   defp hash_of(text) do
