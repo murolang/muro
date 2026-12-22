@@ -15,9 +15,9 @@ One fact per equation, in book order. The binding name is the evidence definitio
 
 ```fsharp
 // rounding.muro:9 round-ok
-[<Fact(DisplayName = "rounding.muro:9 round-ok")>]
+[<global.Xunit.Fact(DisplayName = "rounding.muro:9 round-ok")>]
 let round_ok () =
-    Assert.Equal(MuroValues.MuroNat("1"), MuroValues.MuroNat("1"))
+    global.Xunit.Assert.Equal(MuroValues.MuroNat("1"), MuroValues.MuroNat("1"))
 ```
 
 The path is the same label the ExUnit suite uses: relative to the project root under `mix muro.gen`, relative to the current directory under `mix muro.emit`, never absolute. A hyphenated Muro name stays inside the message. The binding name is only the F# identifier.
@@ -26,28 +26,32 @@ A skipped equation is still a fact. The body is `()`.
 
 ```fsharp
 // rounding.muro:42 keep-eq
-[<Fact(DisplayName = "rounding.muro:42 keep-eq", Skip = "keep-eq (rounding.muro:42): argument 1 normal form is a stream")>]
-let keep_eq () =
-    ()
+[<global.Xunit.Fact(DisplayName = "rounding.muro:42 keep-eq",
+                    Skip = "keep-eq (rounding.muro:42): argument 1 normal form is a stream")>]
+let keep_eq () = ()
 ```
 
 The reason is `"<def-name> (<file>:<line>): <reason>"`. The structural reasons are the ones on the ExUnit page: an erased argument, an arity that does not match, a `run internal`, a prelude run the book does not define, a name that is not a run, a param reached inside a value, and a value that does not normalize. A value this printer cannot write is a skip too. A function, a stream, a machine term, an open term, and a shape with no literal use the same sentences as ExUnit (`normal form is a function`, `a stream`, `a machine term`, `is not closed`, `has no literal`). A word that is not a literal, a string that is not a literal or is not valid UTF-8, and bytes that are not a literal name that fact.
 
-The file starts with `module roundingTests` and no `=`. Declarations of that module sit at column 0. A nested module still uses `=`. The F# compiler rejects `module Name =` at the start of a file in a library or a multiple-file application (FS0222).
+The file starts with `module roundingTests` and no `=`, followed by a blank line. Declarations of that module sit at column 0. A nested module still uses `=`. The F# compiler rejects `module Name =` at the start of a file in a library or a multiple-file application (FS0222).
 
 ```fsharp
 module roundingTests
-open System.Globalization
-open Xunit
 
 let MURO_BOOK = "..."
 
 module MuroValues =
     let MuroNat (digits: string) : bigint =
-        bigint.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture)
+        bigint.Parse(
+            digits,
+            global.System.Globalization.NumberStyles.None,
+            global.System.Globalization.CultureInfo.InvariantCulture
+        )
 ```
 
-`open Xunit` is written when the file has a fact. `dotnet new xunit -lang F#` has no global open, so the attribute and `Assert` need that open. A book with no fact does not open it. `open System.Globalization` is written when a fact uses `MuroNat`.
+The file emits no `open` declarations. Framework references (`global.Xunit.Fact`, `global.Xunit.Assert.Equal`, `global.System.Int64.MinValue`, `global.System.Globalization.NumberStyles`, `global.System.Globalization.CultureInfo`) and every `--impl` call are `global.`-qualified, so an evidence binding or constructor named `Assert`, `Fact`, `Xunit`, `System`, or matching a host module name cannot shadow them.
+
+Emitted output matches default Fantomas 6 and 7 formatting (blank line after `module`, payload single-case unions without a leading `|`, space before `(` on lowercase, leading-underscore, and backticked calls, single-line short and skipped facts, and 120-column wrapping for long assertions and attributes). Running `fantomas` with default settings leaves generated targets unchanged so `muro gen --check` stays valid. Repositories that use non-default Fantomas settings in `.editorconfig` should list generated test files in `.fantomasignore`.
 
 `mix muro.emit --backend fsharp-test` prints the file on standard output. Each skip goes to standard error, then `N tests, M skipped`, including when nothing was skipped. `--node` with this backend is refused (`--node writes the placement calls`).
 
@@ -63,7 +67,7 @@ A source name becomes a test binding in five steps.
 2. An empty result, or one that starts with a digit, gains the prefix `muro_`.
 3. Claim that name, in book order, over every candidate, tests and skips together. A second claim of the same base is the base plus `_` and a decimal starting at 2. `round-ok` and `round_ok` are `round_ok` and `round_ok_2`.
 4. A binding that hides `obj` gains a trailing `_`. The names are `Equals`, `GetHashCode`, `GetType`, `ToString`, `Finalize`, and `MemberwiseClone`. Double backticks are the same identifier, and xUnit refuses the first four as test names, so the suffix is a different name. `Equals` is `Equals_`.
-5. A keyword, including a word F# reserves for later, is written in double backticks. A bare `_` is written the same way, because it is not an identifier (FS0010). `record`, `field`, `extension`, and `allows` are not keywords, so they stay `record`, `field`, `extension`, and `allows`. `_red` stays `_red`.
+5. A keyword, including words F# reserves for later (such as `params`) and compiler literals (`__LINE__`, `__SOURCE_FILE__`, `__SOURCE_DIRECTORY__`), is written in double backticks. A bare `_` is written the same way, because it is not an identifier (FS0010). `record`, `field`, `extension`, and `allows` are not keywords, so they stay `record`, `field`, `extension`, and `allows`. `_red` stays `_red`.
 
 ```fsharp
 ``class``
@@ -78,20 +82,20 @@ The test module is the file stem, folded, with `Tests` appended, then double bac
 
 ## The implementation
 
-With no `--impl`, each fact that reduces on both sides compares the two normal forms. A param equation, or a side that does not reduce to a value, is a call of the file stem. `rounding.muro` calls `global.rounding.round`. `2nd.muro` calls `global.muro_2nd`. `Values.muro` calls `global.Values`. `MuroValues.muro` calls `global.MuroValues`, so the call is not the nested helper of the same name. A keyword stem is backticked. `class.muro` and `use.muro` call the modules below. A name that already contains a `.`, such as `--impl Host.Rounding`, is written as it is. There is no F# image beside the file.
+With no `--impl`, each fact that reduces on both sides compares the two normal forms. A param equation, or a side that does not reduce to a value, is a call of the file stem. `rounding.muro` calls `global.rounding.round`. `2nd.muro` calls `global.muro_2nd`. `Values.muro` calls `global.Values`. `MuroValues.muro` calls `global.MuroValues`, so the call is not the nested helper of the same name. A keyword stem is backticked. `class.muro` and `use.muro` call the modules below. A dotted name such as `--impl Host.Rounding` is also written `global.Host.Rounding`, so a test binding or constructor cannot shadow it. There is no F# image beside the file.
 
 ```fsharp
 global.``class``
-global.``use``.p()
+global.``use``.p ()
 ```
 
-A call is tupled. `Host.Rounding.round(n)` is an F# function of one tuple, or a .NET method. A function of no arguments is `Host.Rounding.unit()`. A keyword in that name is backticked.
+A call is tupled. `global.Host.Rounding.round (n)` is an F# function of one tuple, or a .NET method. A function of no arguments is `global.Host.Rounding.unit ()`. A keyword in that name is backticked.
 
 ```fsharp
-Host.Rounding.``class``()
+global.Host.Rounding.``class`` ()
 ```
 
-`--impl` and `impl:` name an F# module. Segments are split on `.` outside double backticks. Each segment is an identifier that is not a keyword, or a double-backticked identifier. `Host.Rounding` and a double-backticked `class` are accepted. `class`, `let`, `1bad`, `.Rounding`, `Rounding.`, and an unclosed backtick are refused: `impl must be an F# module name`. `global` is a keyword, so `global.Foo` is refused. A simple name is written `global.T` in the file. The module is baked into the file. There is no environment override. The left-hand side is a call of that module, and the right-hand side is the normal form.
+`--impl` and `impl:` name an F# module. Segments are split on `.` outside double backticks. Each segment is an identifier that is not a keyword, or a double-backticked identifier. `Host.Rounding` and a double-backticked `class` are accepted. `class`, `let`, `1bad`, `.Rounding`, `Rounding.`, and an unclosed backtick are refused: `impl must be an F# module name`. `global` is a keyword, so `global.Foo` is refused. Every `--impl` path is written `global.<path>` in the file. The module is baked into the file. There is no environment override. The left-hand side is a call of that module, and the right-hand side is the normal form.
 
 `--impl` with any backend other than `pytest`, `rust-test`, `csharp-test`, and `fsharp-test` is `--impl is only valid with --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`.
 
@@ -107,11 +111,11 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 | `U8` | `nuy`, a `byte` |
 | `U32` | `nu`, a `uint32` |
 | `U64` | `nUL`, a `uint64` |
-| `I64` | a signed `nL`, or `System.Int64.MinValue` |
+| `I64` | a signed `nL`, or `global.System.Int64.MinValue` |
 | `WBool` | `true` or `false` |
 | `wnone` | `MuroValues.MuroNone` |
 | `wsome` | `MuroValues.MuroSome(...)` |
-| case that does not start with an uppercase letter | `MuroValues.red.red`, `MuroValues._red._red`, `MuroValues._Red._Red`, or `MuroValues.box.box(...)` |
+| case that does not start with an uppercase letter | `MuroValues.red.red`, `MuroValues._red._red`, `MuroValues._Red._Red`, or `MuroValues.box.box (...)` |
 | uppercase constructor | `MuroValues.Unit` or `MuroValues.MuroBytes("hex")` |
 | pair | `(a, b)` |
 | `tt` | `MuroValues.Unit` |
@@ -121,9 +125,9 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 
 `Nat` is unbounded. A fixed-width integer would wrap, so the digits are a `bigint`. `MuroNat` parses them with `NumberStyles.None` and `CultureInfo.InvariantCulture`. A `Nat` of any size is a fact. `18446744073709551616` is `MuroValues.MuroNat("18446744073709551616")`.
 
-`U8`, `U32`, `U64`, and `I64` are the residue of that width. `I64` is the signed residue. `subi (toI64 0) (toI64 1)` is `-1L`. The signed minimum is `System.Int64.MinValue`. F# accepts `-9223372036854775808L`. The name is the clearer spelling, and it is the constant the C# suite prints as `long.MinValue`. A word equation that ExUnit skips as a machine term is a fact here when the normal form is a literal.
+`U8`, `U32`, `U64`, and `I64` are the residue of that width. `I64` is the signed residue. `subi (toI64 0) (toI64 1)` is `-1L`. The signed minimum is `global.System.Int64.MinValue`. F# accepts `-9223372036854775808L`. The name is the clearer spelling, and it is the constant the C# suite prints as `long.MinValue`. A word equation that ExUnit skips as a machine term is a fact here when the normal form is a literal.
 
-`WBool` is `true` or `false`. `Assert.Equal` compares those values. The xUnit analyzer diagnostic xUnit2004, which rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not run on this file.
+`WBool` is `true` or `false`. `global.Xunit.Assert.Equal` compares those values. The xUnit analyzer diagnostic xUnit2004, which rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not run on this file.
 
 A constructor is a single-case discriminated union. Equality is structural, which is what `Assert.Equal` uses. A union that held a `byte[]` would compare that field by reference, so bytes are a union of a lowercase hex `string`. `b"ab"` is `MuroValues.MuroBytes("6162")`. An atom is a union of its name, so an atom does not equal a string of the same characters. A pair is a tuple. `tt` is the nullary case `MuroValues.Unit`, not `null`.
 
@@ -143,10 +147,10 @@ type _Red = | _Red
 type ``_`` = | ``_``
 
 [<RequireQualifiedAccess>]
-type box<'T0> = | box of 'T0
+type box<'T0> = box of 'T0
 ```
 
-`red` is `MuroValues.red.red`. `_red` is `MuroValues._red._red`. `_Red` is `MuroValues._Red._Red`. `box` of a `Nat` is `MuroValues.box.box(MuroValues.MuroNat("2"))`. `_` is that case, qualified, with the name in double backticks:
+`red` is `MuroValues.red.red`. `_red` is `MuroValues._red._red`. `_Red` is `MuroValues._Red._Red`. `box` of a `Nat` is `MuroValues.box.box (MuroValues.MuroNat("2"))`. `_` is that case, qualified, with the name in double backticks:
 
 ```fsharp
 MuroValues.``_``.``_``
@@ -158,21 +162,21 @@ An erased field is not a field of the union. A constructor applied to fewer fiel
 
 A string literal escapes `"`, `\`, newline, carriage return, and tab. Any other control is `\u` and four lowercase hex digits. The text is a regular string, so `$` and `{` stay as they are written.
 
-A function, a stream, an open name, `F32`, `Tensor`, and a word operation that does not reduce to a literal are skips. An erased value is a skip (`normal form is erased`).
+A function, a stream, an open name, `F32`, `Tensor`, and a word operation that does not reduce to a literal are skips. An erased value is a skip (`normal form is erased`). Helpers in `MuroValues` are emitted only for values that appear in retained facts, not for arguments dropped in oracle mode or values inside skipped equations.
 
 ## Param libraries
 
-`Muro.emit_fsharp_test/2`, `mix muro.emit --backend fsharp-test`, and a `kind: :fsharp_test` entry check a library of unsupplied `param`s as assumptions (`params: :open`). `mix muro.check`, and every backend other than `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`, still refuse the file. A `run` param at the head of a side is a call of the entry file's module, `global.lib.p()` for `lib.muro`. An `evidence` param is not a call and not a candidate.
+`Muro.emit_fsharp_test/2`, `mix muro.emit --backend fsharp-test`, and a `kind: :fsharp_test` entry check a library of unsupplied `param`s as assumptions (`params: :open`). `mix muro.check`, and every backend other than `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`, still refuse the file. Machine word types (`U8`, `U32`, `U64`, `I64`, `WBool`, and `Opt`) are accepted as first-order data types on `run` params. A `run` param at the head of a side is a call of the entry file's module, `global.lib.p ()` for `lib.muro`. An `evidence` param is not a call and not a candidate.
 
 `--imports` collects the same files the ExUnit flag collects. Every call in that file names the entry file's module. It is an error with any backend other than `exunit`, `pytest`, `rust-test`, `csharp-test`, and `fsharp-test`: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`.
 
 ## Manifest
 
-An F# test entry may omit the module. The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The body is not formatted. The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+An F# test entry may omit the module. The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The emitter outputs default Fantomas 6 and 7 formatting directly, so running `fantomas` with default settings leaves the target unchanged. Projects with custom `.editorconfig` Fantomas settings should exclude generated `.fs` targets via `.fantomasignore`. Commit generated `.fs` targets with LF line endings and without a UTF-8 BOM (for example, `*.fs text eol=lf` in `.gitattributes` on Windows). The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
 
 ```elixir
 [
-  muro: "0.28.32",
+  muro: "0.28.33",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.fs",
      [kind: :fsharp_test, impl: "Host.Rounding"]}

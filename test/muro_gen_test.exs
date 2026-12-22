@@ -1397,6 +1397,37 @@ defmodule Muro.GenTest do
     assert File.read!(target) == drifted
   end
 
+  test "--check reports CRLF line endings and UTF-8 BOM explicitly" do
+    dir = generated()
+    target = Path.join(dir, "lib/my_app/billing/rounding.ex")
+    original = File.read!(target)
+
+    File.write!(target, String.replace(original, "\n", "\r\n"))
+    crlf_msg = check_error(dir)
+    assert crlf_msg =~ "lib/my_app/billing/rounding.ex: uses CRLF line endings; expected LF"
+    refute crlf_msg =~ "differs from what"
+
+    File.write!(target, <<0xEF, 0xBB, 0xBF>> <> original)
+    bom_msg = check_error(dir)
+
+    assert bom_msg =~
+             "lib/my_app/billing/rounding.ex: starts with a UTF-8 BOM; expected UTF-8 without BOM"
+
+    refute bom_msg =~ "differs from what"
+
+    File.write!(target, <<0xEF, 0xBB, 0xBF>> <> String.replace(original, "\n", "\r\n"))
+    both_msg = check_error(dir)
+    assert both_msg =~ "starts with a UTF-8 BOM and uses CRLF line endings"
+    refute both_msg =~ "differs from what"
+
+    {:ok, header} = Muro.Gen.parse_header(original)
+    lf_header = String.slice(original, 0, byte_size(original) - byte_size(header.body))
+    File.write!(target, lf_header <> String.replace(header.body, "\n", "\r\n"))
+    body_crlf_msg = check_error(dir)
+    assert body_crlf_msg =~ "lib/my_app/billing/rounding.ex: uses CRLF line endings; expected LF"
+    refute body_crlf_msg =~ "hand-edited target"
+  end
+
   defp project do
     dir = tmp_dir()
     write_book(dir, "priv/muro/one.muro", @one)

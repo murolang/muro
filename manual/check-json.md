@@ -17,7 +17,7 @@ mix muro.check --json path.muro
 
 `--fuel` applies. The default is 2000, and the same bound applies to every file. `--json` does not combine with `--expect-refused` or `--against`. That misuse is a usage error, the same channel as an unknown flag, and the text is `--json does not combine with --expect-refused or --against`. It is not a JSON document. `--fuel 0` and a negative integer, such as `--fuel -3`, are `--fuel must be a positive integer`. A `--fuel` value that is not an integer, such as `--fuel abc`, is an unknown option. The text begins with `unknown option`. That check is reported first.
 
-Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, and out of fuel, are `unknown` on exit 1.
+Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, out of fuel, and a `--max-states` state-space cutoff are `unknown` on exit 1. The executable skips its update-check stderr notice when `--json` is passed.
 
 The document is one JSON value and a trailing newline. Read keys by name. `JSON.encode!/1` writes object keys in the order this Elixir version iterates those strings.
 
@@ -33,7 +33,7 @@ A file object has `path`, `version`, `status`, `diagnostics`, `definitions`, and
 
 `path` is the path as given on the command. The built-in book has `path` null. `version` is the same version as the document. `definitions` lists the entry book's declarations in source order. An `import` is omitted. Prelude definitions are omitted. `diagnostics` holds the messages that are not attached to one of those declarations.
 
-`status` for a file is `failed` when any definition is `failed`, or a diagnostic is a definite error. Otherwise it is `unknown` when any definition is `unknown`, or a diagnostic is out of fuel or an unsolved hole, or the checker refused the book. Otherwise it is `proved`. A definite error is a diagnostic whose text contains neither `out of fuel` nor `unsolved hole`.
+`status` for a file is `failed` when any definition is `failed`, or a diagnostic is a definite error. Otherwise it is `unknown` when any definition is `unknown`, or a diagnostic is out of fuel, a `--max-states` cutoff, or an unsolved hole, or the checker refused the book. Otherwise it is `proved`. A definite error is a diagnostic whose text contains none of `out of fuel`, `reachable states; the search stopped`, or `unsolved hole`.
 
 ## Definition
 
@@ -55,6 +55,7 @@ A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`,
 
 - The book was refused before each declaration was judged. `reason` is `not checked`. A parsed declaration is still listed. A parse error and a missing file list no declarations.
 - A message contains `out of fuel`. `reason` is that message's text.
+- A message contains `reachable states; the search stopped` (the `--max-states` bound). `reason` is that message's text.
 - A message contains `unsolved hole`. `reason` is `unsolved hole`.
 - The declaration is an axiom the checker accepted. `reason` is `axiom`.
 - The checker recorded `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. The line is recorded for an accepted declaration even when another declaration fails. An accepted declaration that depends on an axiom is `unknown`. The plain command prints these lines only when the book is accepted.

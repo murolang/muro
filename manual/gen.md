@@ -86,13 +86,13 @@ written lib/my_app/billing/rounding.ex
 unchanged lib/my_app/billing/rounding.ex
 ```
 
-A book that loaded packages prints each `conforms to` line under that target, indented by two spaces. An ExUnit target, a pytest target, a Rust test target, and a C# test target print one more line per skipped equation, after the `written` or `unchanged` line and after any `conforms to` lines:
+A book that loaded packages prints each `conforms to` line under that target, indented by two spaces. An ExUnit target, a pytest target, a Rust test target, a C# test target, and an F# test target print one more line per skipped equation, after the `written` or `unchanged` line and after any `conforms to` lines:
 
 ```
 skipped test/rounding_test.exs: step-ok (priv/muro/rounding.muro:8): step is run internal and is not exported
 ```
 
-`--check` does not print those lines. The skip is in the generated file, inside the body, so the body hash covers it: an ExUnit comment, a `pytest.mark.skip` test, a `#[ignore]` test, or a `[Fact]` with `Skip` set. A book change that only alters the skipped set changes the book hash, and the stale message below reports it.
+`--check` does not print those lines. The skip is in the generated file, inside the body, so the body hash covers it: an ExUnit comment, a `pytest.mark.skip` test, a `#[ignore]` test, a `[Fact]` with `Skip` set, or a `[<Fact>]` with `Skip` set. A book change that only alters the skipped set changes the book hash, and the stale message below reports it.
 
 An unchanged target is not rewritten. Its modification time stays.
 
@@ -191,6 +191,13 @@ A hand-edited target. The book hash matches, and the body no longer matches the 
 
 ```
 lib/my_app/billing/rounding.ex: hand-edited target; priv/muro/rounding.muro is unchanged and the body no longer matches its recorded sha256
+```
+
+A target whose line endings were changed to CRLF or that gained a UTF-8 BOM (for example, through Git `core.autocrlf=true` or an editor setting on Windows; commit generated targets with `text eol=lf` in `.gitattributes`):
+
+```
+test/rounding_test.cs: uses CRLF line endings; expected LF line endings (from muro/rounding.muro)
+test/rounding_test.cs: starts with a UTF-8 BOM; expected UTF-8 without BOM (from muro/rounding.muro)
 ```
 
 A target that differs from what the book emits now, while both recorded hashes are still consistent with the file. The header was removed, or the body matches its recorded hash and is not what the book emits:

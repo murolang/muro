@@ -153,7 +153,15 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.ident("_red") == "_red"
     assert FSharpTest.ident("_Red") == "_Red"
     assert FSharpTest.ident("_") == "``_``"
+    assert FSharpTest.ident("params") == "``params``"
+    assert FSharpTest.ident("__LINE__") == "``__LINE__``"
+    assert FSharpTest.ident("__SOURCE_FILE__") == "``__SOURCE_FILE__``"
+    assert FSharpTest.ident("__SOURCE_DIRECTORY__") == "``__SOURCE_DIRECTORY__``"
     assert FSharpTest.type_ident("Equals") == "Equals"
+    assert FSharpTest.type_ident("params") == "``params``"
+    assert FSharpTest.type_ident("__LINE__") == "``__LINE__``"
+    assert FSharpTest.type_ident("__SOURCE_FILE__") == "``__SOURCE_FILE__``"
+    assert FSharpTest.type_ident("__SOURCE_DIRECTORY__") == "``__SOURCE_DIRECTORY__``"
     assert FSharpTest.type_ident("record") == "record"
     assert FSharpTest.type_ident("field") == "field"
     assert FSharpTest.type_ident("extension") == "extension"
@@ -183,6 +191,10 @@ defmodule Muro.EmitFSharpSuiteTest do
     refute FSharpTest.module_name?("")
     refute FSharpTest.module_name?("_")
     assert FSharpTest.module_name?("``_``")
+    refute FSharpTest.module_name?("params")
+    assert FSharpTest.module_name?("``params``")
+    refute FSharpTest.module_name?("__LINE__")
+    assert FSharpTest.module_name?("``__LINE__``")
   end
 
   test "print_value renders the host literals" do
@@ -208,7 +220,7 @@ defmodule Muro.EmitFSharpSuiteTest do
              {:ok, "-1L"}
 
     assert FSharpTest.print_value({:word, {:lit, :i64, 9_223_372_036_854_775_808}, []}, []) ==
-             {:ok, "System.Int64.MinValue"}
+             {:ok, "global.System.Int64.MinValue"}
 
     assert FSharpTest.print_value({:word, true, []}, []) == {:ok, "true"}
     assert FSharpTest.print_value({:word, false, []}, []) == {:ok, "false"}
@@ -266,70 +278,75 @@ defmodule Muro.EmitFSharpSuiteTest do
              "class_ok"
            ]
 
-    assert source =~ "module roundingTests\n"
-    assert source =~ "open System.Globalization"
-    assert source =~ "open Xunit"
+    assert source =~ "module roundingTests\n\n"
+    refute source =~ "open System.Globalization"
+    refute source =~ "open Xunit"
     refute source =~ "using "
     refute source =~ "byte[]"
     refute source =~ "MuroAtom"
 
     assert source =~ "type Unit = | Unit"
-    assert source =~ "type MuroBytes = | MuroBytes of string"
+    assert source =~ "type MuroBytes = MuroBytes of string"
     assert source =~ "type MuroNone = | MuroNone"
-    assert source =~ "type MuroSome<'T0> = | MuroSome of 'T0"
+    assert source =~ "type MuroSome<'T0> = MuroSome of 'T0"
     refute source =~ "MuroWBool"
 
-    assert source =~
-             "let MuroNat (digits: string) : bigint =\n        bigint.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture)"
+    assert source =~ """
+               let MuroNat (digits: string) : bigint =
+                   bigint.Parse(
+                       digits,
+                       global.System.Globalization.NumberStyles.None,
+                       global.System.Globalization.CultureInfo.InvariantCulture
+                   )
+           """
 
     assert source =~ "[<RequireQualifiedAccess>]\n    type red = | red"
-    assert source =~ "type box<'T0> = | box of 'T0"
+    assert source =~ "type box<'T0> = box of 'T0"
     assert source =~ "type nil = | nil"
-    assert source =~ "type cons<'T0, 'T1> = | cons of 'T0 * 'T1"
+    assert source =~ "type cons<'T0, 'T1> = cons of 'T0 * 'T1"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\"))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\"))"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"2\"), MuroValues.MuroNat(\"2\"))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"2\"), MuroValues.MuroNat(\"2\"))"
 
-    assert source =~ "Assert.Equal(MuroValues.Unit, MuroValues.Unit)"
-    assert source =~ "Assert.Equal(MuroValues.red.red, MuroValues.red.red)"
-
-    assert source =~
-             "Assert.Equal(MuroValues.box.box(MuroValues.MuroNat(\"2\")), MuroValues.box.box(MuroValues.MuroNat(\"2\")))"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues.Unit, MuroValues.Unit)"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues.red.red, MuroValues.red.red)"
 
     assert source =~
-             "Assert.Equal((MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"2\")), (MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"2\")))"
-
-    assert source =~ "Assert.Equal(5uy, 5uy)"
-    assert source =~ "Assert.Equal(-1L, -1L)"
-
-    assert source =~ "Assert.Equal(true, true)"
-
-    assert source =~ "Assert.Equal(MuroValues.MuroNone, MuroValues.MuroNone)"
+             "global.Xunit.Assert.Equal(\n        MuroValues.box.box (MuroValues.MuroNat(\"2\")),\n        MuroValues.box.box (MuroValues.MuroNat(\"2\"))\n    )"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroSome(5uy), MuroValues.MuroSome(5uy))"
+             "global.Xunit.Assert.Equal(\n        (MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"2\")),\n        (MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"2\"))\n    )"
 
-    assert source =~ "Assert.Equal(\"hi\", \"hi\")"
+    assert source =~ "let bite_ok () = global.Xunit.Assert.Equal(5uy, 5uy)"
+    assert source =~ "let neg_ok () = global.Xunit.Assert.Equal(-1L, -1L)"
+
+    assert source =~ "let flag_ok () = global.Xunit.Assert.Equal(true, true)"
+
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues.MuroNone, MuroValues.MuroNone)"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroBytes(\"6162\"), MuroValues.MuroBytes(\"6162\"))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroSome(5uy), MuroValues.MuroSome(5uy))"
+
+    assert source =~ "let say_ok () = global.Xunit.Assert.Equal(\"hi\", \"hi\")"
 
     assert source =~
-             "Assert.Equal(MuroValues.cons.cons(MuroValues.MuroNat(\"1\"), MuroValues.nil.nil), MuroValues.cons.cons(MuroValues.MuroNat(\"1\"), MuroValues.nil.nil))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroBytes(\"6162\"), MuroValues.MuroBytes(\"6162\"))"
+
+    assert source =~
+             "global.Xunit.Assert.Equal(\n        MuroValues.cons.cons (MuroValues.MuroNat(\"1\"), MuroValues.nil.nil),\n        MuroValues.cons.cons (MuroValues.MuroNat(\"1\"), MuroValues.nil.nil)\n    )"
 
     refute source =~ "keep("
 
     keep = hd(skips)
     reason = "#{keep.name} (#{keep.file}:#{keep.line}): #{keep.reason}"
     assert source =~ "Skip = #{fs(reason)}"
-    assert source =~ "let keep_eq () ="
-    assert source =~ "    ()"
+    assert source =~ "let keep_eq () = ()"
 
     assert source =~
-             ~r/^\/\/ #{Regex.escape(keep.file)}:#{keep.line} keep-eq\n\[<Fact\(DisplayName = #{Regex.escape(fs("#{keep.file}:#{keep.line} keep-eq"))}/m
+             ~r/^\/\/ #{Regex.escape(keep.file)}:#{keep.line} keep-eq\n\[<global\.Xunit\.Fact\(DisplayName = #{Regex.escape(fs("#{keep.file}:#{keep.line} keep-eq"))}/m
 
     assert source =~ "let MURO_BOOK = #{fs(Muro.Gen.book_hash(dir, "rounding.muro"))}"
 
@@ -346,10 +363,16 @@ defmodule Muro.EmitFSharpSuiteTest do
     refute Enum.any?(skips, &(&1.name == "neg-ok"))
 
     {stdout, stderr} = capture_emit([path, "--backend", "fsharp-test"])
-    assert stdout =~ "module roundingTests\n"
+    assert stdout =~ "module roundingTests\n\n"
+    assert String.ends_with?(stdout, "\n")
+    refute String.ends_with?(stdout, "\n\n")
     assert stderr =~ "#{tests} tests, #{length(skips)} skipped"
     assert stderr =~ "skipped keep-eq ("
     assert stderr =~ "): argument 1 normal form is a stream"
+
+    {:ok, cli_stdout, _cli_stderr} = Muro.CLI.Emit.run([path, "--backend", "fsharp-test"])
+    assert String.ends_with?(cli_stdout, "\n")
+    refute String.ends_with?(cli_stdout, "\n\n")
   end
 
   test "--impl names the module, and a bare keyword is refused" do
@@ -362,10 +385,13 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "Each fact calls Host.Rounding."
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"1\"), Host.Rounding.round(MuroValues.MuroNat(\"1\")))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"1\"), global.Host.Rounding.round (MuroValues.MuroNat(\"1\")))"
 
-    assert source =~ "Assert.Equal(MuroValues.Unit, Host.Rounding.unit())"
-    assert source =~ "Assert.Equal(MuroValues.Unit, Host.Rounding.``class``())"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues.Unit, global.Host.Rounding.unit ())"
+
+    assert source =~
+             "global.Xunit.Assert.Equal(MuroValues.Unit, global.Host.Rounding.``class`` ())"
+
     refute source =~ "MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\")"
 
     assert {:error, "impl must be an F# module name, got: \"class\""} =
@@ -387,8 +413,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert {:ok, %{tests: 1, skips: [], source: source}} =
              Muro.emit_fsharp_test(path, root: dir, book: "lib.muro")
 
-    assert source =~ "Assert.Equal(MuroValues.MuroNat(\"0\"), global.lib.p())"
-    assert source =~ "module libTests\n"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.lib.p ())"
+    assert source =~ "module libTests\n\n"
 
     write_book(dir, "use.muro", """
     import "lib.muro"
@@ -408,7 +434,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert imported =~ "q-ok"
     assert imported =~ "lib.muro:"
     assert imported =~ "held"
-    assert imported =~ "global.``use``.p()"
+    assert imported =~ "global.``use``.p ()"
   end
 
   test "a finished object method does not collide with an evidence of that spelling" do
@@ -452,7 +478,7 @@ defmodule Muro.EmitFSharpSuiteTest do
              Muro.emit_fsharp_test(path, root: dir, book: "idents.muro", impl: "Host.Idents")
 
     assert fact_names(baked) == fact_names(source)
-    assert baked =~ "Host.Idents.zero()"
+    assert baked =~ "global.Host.Idents.zero ()"
   end
 
   test "words, a Nat above ulong, and a union inside a pair are literals" do
@@ -461,20 +487,22 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert {:ok, %{source: source, tests: 7, skips: []}} =
              Muro.emit_fsharp_test(path, root: dir, book: "shapes.muro")
 
-    assert source =~ "Assert.Equal(5u, 5u)"
-    assert source =~ "Assert.Equal(5UL, 5UL)"
+    assert source =~ "let wide32_ok () = global.Xunit.Assert.Equal(5u, 5u)"
+    assert source =~ "let wide64_ok () = global.Xunit.Assert.Equal(5UL, 5UL)"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"18446744073709551616\"), MuroValues.MuroNat(\"18446744073709551616\"))"
-
-    assert source =~ "Assert.Equal(System.Int64.MinValue, System.Int64.MinValue)"
-    assert source =~ "Assert.Equal(\"a\\\"b\", \"a\\\"b\")"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"18446744073709551616\"), MuroValues.MuroNat(\"18446744073709551616\"))"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroBytes(\"ff\"), MuroValues.MuroBytes(\"ff\"))"
+             "global.Xunit.Assert.Equal(global.System.Int64.MinValue, global.System.Int64.MinValue)"
+
+    assert source =~ "global.Xunit.Assert.Equal(\"a\\\"b\", \"a\\\"b\")"
 
     assert source =~
-             "Assert.Equal((MuroValues.MuroNat(\"1\"), MuroValues.red.red), (MuroValues.MuroNat(\"1\"), MuroValues.red.red))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroBytes(\"ff\"), MuroValues.MuroBytes(\"ff\"))"
+
+    assert source =~
+             "global.Xunit.Assert.Equal(\n        (MuroValues.MuroNat(\"1\"), MuroValues.red.red),\n        (MuroValues.MuroNat(\"1\"), MuroValues.red.red)\n    )"
   end
 
   test "a leading underscore is a qualified case, and a bare underscore is backticked" do
@@ -486,9 +514,12 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "[<RequireQualifiedAccess>]\n    type _red = | _red"
     assert source =~ "[<RequireQualifiedAccess>]\n    type _Red = | _Red"
     assert source =~ "[<RequireQualifiedAccess>]\n    type ``_`` = | ``_``"
-    assert source =~ "Assert.Equal(MuroValues._red._red, MuroValues._red._red)"
-    assert source =~ "Assert.Equal(MuroValues._Red._Red, MuroValues._Red._Red)"
-    assert source =~ "Assert.Equal(MuroValues.``_``.``_``, MuroValues.``_``.``_``)"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues._red._red, MuroValues._red._red)"
+    assert source =~ "global.Xunit.Assert.Equal(MuroValues._Red._Red, MuroValues._Red._Red)"
+
+    assert source =~
+             "global.Xunit.Assert.Equal(MuroValues.``_``.``_``, MuroValues.``_``.``_``)"
+
     refute source =~ "type _ = | _"
     refute source =~ "let _ () ="
 
@@ -508,7 +539,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert {:ok, %{source: source, tests: 0, skips: []}} =
              Muro.emit_fsharp_test(path, root: dir, book: "idle.muro")
 
-    assert source =~ "module idleTests\n"
+    assert source =~ "module idleTests\n\n"
     assert source =~ "let MURO_BOOK = "
     refute source =~ "Fact"
     refute source =~ "module MuroValues"
@@ -531,15 +562,15 @@ defmodule Muro.EmitFSharpSuiteTest do
 
     assert source =~ "module MuroValues ="
     refute source =~ "module Values\n"
-    assert source =~ "module ValuesTests\n"
+    assert source =~ "module ValuesTests\n\n"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.p())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.p ())"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"0\"))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"0\"))"
 
-    refute source =~ ", Values.p()"
+    refute source =~ ", Values.p"
 
     assert {:ok, %{source: baked, tests: 2, skips: []}} =
              Muro.emit_fsharp_test(path, root: dir, book: "Values.muro", impl: "Values")
@@ -548,13 +579,13 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert baked =~ "module MuroValues ="
 
     assert baked =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.p())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.p ())"
 
     assert baked =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.zero())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.Values.zero ())"
 
-    refute baked =~ ", Values.p()"
-    refute baked =~ ", Values.zero()"
+    refute baked =~ ", Values.p"
+    refute baked =~ ", Values.zero"
   end
 
   test "a stem or --impl named MuroValues is written global. so it is not the helper module" do
@@ -564,15 +595,15 @@ defmodule Muro.EmitFSharpSuiteTest do
              Muro.emit_fsharp_test(path, root: dir, book: "MuroValues.muro")
 
     assert source =~ "module MuroValues ="
-    assert source =~ "module MuroValuesTests\n"
+    assert source =~ "module MuroValuesTests\n\n"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.p())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.p ())"
 
     assert source =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"0\"))"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"0\"))"
 
-    refute source =~ ", MuroValues.p()"
+    refute source =~ ", MuroValues.p"
 
     assert {:ok, %{source: baked, tests: 2, skips: []}} =
              Muro.emit_fsharp_test(path, root: dir, book: "MuroValues.muro", impl: "MuroValues")
@@ -581,13 +612,13 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert baked =~ "module MuroValues ="
 
     assert baked =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.p())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.p ())"
 
     assert baked =~
-             "Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.zero())"
+             "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), global.MuroValues.zero ())"
 
-    refute baked =~ ", MuroValues.p()"
-    refute baked =~ ", MuroValues.zero()"
+    refute baked =~ ", MuroValues.p"
+    refute baked =~ ", MuroValues.zero"
   end
 
   test "mix muro.gen writes an F# file and --check sees drift" do
@@ -628,7 +659,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert header.body_hash == Muro.Gen.body_hash(header.body)
     assert header.body =~ "let round_ok () ="
     assert header.body =~ "Skip = "
-    assert header.body =~ "Host.Rounding.round("
+    assert header.body =~ "global.Host.Rounding.round ("
     assert suite =~ "// Generated by Muro #{Mix.Tasks.Muro.version()}"
     refute suite =~ dir
 
@@ -781,8 +812,8 @@ defmodule Muro.EmitFSharpSuiteTest do
     broken =
       String.replace(
         rounding,
-        "Assert.Equal(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\"))",
-        "Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"1\"))",
+        "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\"))",
+        "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"0\"), MuroValues.MuroNat(\"1\"))",
         global: false
       )
 
@@ -795,6 +826,257 @@ defmodule Muro.EmitFSharpSuiteTest do
     {fail_out, fail_code} = dotnet(["test", proj, "--no-build", "--nologo"])
     assert fail_code != 0
     assert fail_out =~ "Failed!"
+  end
+
+  test "unused MuroValues helpers are omitted in oracle mode and after skips" do
+    {dir, oracle_path} =
+      book("unused_oracle.muro", """
+      data Color : Type where
+        red : Color
+      def f : run Π (c : Color) → U32 := λ (c : Color) → toU32 7
+      def f-ok : evidence {f red ≡ toU32 7 : U32} := refl
+      """)
+
+    assert {:ok, %{source: oracle_src, tests: 1, skips: []}} =
+             Muro.emit_fsharp_test(oracle_path, root: dir, book: "unused_oracle.muro")
+
+    refute oracle_src =~ "module MuroValues"
+    refute oracle_src =~ "red"
+
+    skip_path =
+      write_book(dir, "unused_skip.muro", """
+      ν Stream (A : Type) : Type where
+        uncons : Stream A → A × Stream A
+      def zeros : run Stream Nat := unfold 0 (λ (_ : Nat) → (0, 0))
+      def take-pair : run Π (n : Nat) → Π (s : Stream Nat) → Stream Nat :=
+        λ (_ : Nat) → λ (s : Stream Nat) → s
+      def only-eq : evidence {take-pair 1 zeros ≡ zeros : Stream Nat} := refl
+      """)
+
+    assert {:ok, %{source: skip_src, tests: 0, skips: [_]}} =
+             Muro.emit_fsharp_test(skip_path, root: dir, book: "unused_skip.muro")
+
+    refute skip_src =~ "module MuroValues"
+    refute skip_src =~ "MuroNat"
+    refute skip_src =~ "open "
+  end
+
+  test "param equations with machine word types emit runnable facts" do
+    {dir, path} =
+      book("pwords.muro", """
+      param f-u8 : run Π (x : U8) → U8
+      param f-u8-ok : evidence {f-u8 (toU8 5) ≡ toU8 5 : U8}
+      def ok-u8 : evidence {f-u8 (toU8 5) ≡ toU8 5 : U8} := f-u8-ok
+
+      param f-u32 : run Π (x : U32) → U32
+      param f-u32-ok : evidence {f-u32 (toU32 7) ≡ toU32 7 : U32}
+      def ok-u32 : evidence {f-u32 (toU32 7) ≡ toU32 7 : U32} := f-u32-ok
+
+      param f-u64 : run Π (x : U64) → U64
+      param f-u64-ok : evidence {f-u64 (toU64 9) ≡ toU64 9 : U64}
+      def ok-u64 : evidence {f-u64 (toU64 9) ≡ toU64 9 : U64} := f-u64-ok
+
+      param f-i64 : run Π (x : I64) → I64
+      param f-i64-ok : evidence {f-i64 (subi (toI64 0) (toI64 1)) ≡ subi (toI64 0) (toI64 1) : I64}
+      def ok-i64 : evidence {f-i64 (subi (toI64 0) (toI64 1)) ≡ subi (toI64 0) (toI64 1) : I64} := f-i64-ok
+
+      param f-wb : run Π (x : WBool) → WBool
+      param f-wb-ok : evidence {f-wb wtrue ≡ wtrue : WBool}
+      def ok-wb : evidence {f-wb wtrue ≡ wtrue : WBool} := f-wb-ok
+
+      param f-opt : run Π (x : Opt U8) → Opt U8
+      param f-opt-ok : evidence {f-opt (wsome (toU8 3)) ≡ wsome (toU8 3) : Opt U8}
+      def ok-opt : evidence {f-opt (wsome (toU8 3)) ≡ wsome (toU8 3) : Opt U8} := f-opt-ok
+
+      param p64 : run U64
+      param p64-ok : evidence {p64 ≡ toU64 42 : U64}
+      def ok-p64 : evidence {p64 ≡ toU64 42 : U64} := p64-ok
+      """)
+
+    assert {:ok, %{source: source, tests: 7, skips: []}} =
+             Muro.emit_fsharp_test(path, root: dir, book: "pwords.muro", impl: "WordHost")
+
+    assert source =~ "global.WordHost.f_u8 (5uy)"
+    assert source =~ "global.WordHost.f_u32 (7u)"
+    assert source =~ "global.WordHost.f_u64 (9UL)"
+    assert source =~ "global.WordHost.f_i64 (-1L)"
+    assert source =~ "global.WordHost.f_wb (true)"
+    assert source =~ "global.WordHost.f_opt (MuroValues.MuroSome(3uy))"
+    assert source =~ "global.WordHost.p64 ()"
+  end
+
+  @tag skip: @dotnet_skip
+  @tag timeout: 180_000
+  test "shadowing names, reserved keywords, compiler literals, and word params build cleanly with dotnet" do
+    dir = tmp_dir()
+
+    shadow_path =
+      write_book(dir, "shadow.muro", """
+      def zero : run Nat := 0
+      def bot : run I64 := toI64 9223372036854775808
+      def Assert : evidence {zero ≡ 0 : Nat} := refl
+      def Fact : evidence {zero ≡ 0 : Nat} := refl
+      def Xunit : evidence {zero ≡ 0 : Nat} := refl
+      def System : evidence {zero ≡ 0 : Nat} := refl
+      def Host : evidence {zero ≡ 0 : Nat} := refl
+      def bot-ok : evidence {bot ≡ toI64 9223372036854775808 : I64} := refl
+      def params : evidence {zero ≡ 0 : Nat} := refl
+      def __LINE__ : evidence {zero ≡ 0 : Nat} := refl
+      def __SOURCE_FILE__ : evidence {zero ≡ 0 : Nat} := refl
+      def __SOURCE_DIRECTORY__ : evidence {zero ≡ 0 : Nat} := refl
+      """)
+
+    mv_sub_path =
+      write_book(dir, "mv_sub.muro", """
+      data Box : Type where
+        Sub : Box
+        __LINE__ : Box
+        __SOURCE_FILE__ : Box
+        __SOURCE_DIRECTORY__ : Box
+        params : Box
+      def mk : run Box := Sub
+      def mk-ok : evidence {mk ≡ Sub : Box} := refl
+      def c1 : run Box := __LINE__
+      def c1-ok : evidence {c1 ≡ __LINE__ : Box} := refl
+      def c2 : run Box := __SOURCE_FILE__
+      def c2-ok : evidence {c2 ≡ __SOURCE_FILE__ : Box} := refl
+      def c3 : run Box := __SOURCE_DIRECTORY__
+      def c3-ok : evidence {c3 ≡ __SOURCE_DIRECTORY__ : Box} := refl
+      def c4 : run Box := params
+      def c4-ok : evidence {c4 ≡ params : Box} := refl
+      def zero : run Nat := 0
+      def zero-ok : evidence {zero ≡ 0 : Nat} := refl
+      """)
+
+    pwords_path =
+      write_book(dir, "pwords.muro", """
+      param f-u8 : run Π (x : U8) → U8
+      param f-u8-ok : evidence {f-u8 (toU8 5) ≡ toU8 5 : U8}
+      def ok-u8 : evidence {f-u8 (toU8 5) ≡ toU8 5 : U8} := f-u8-ok
+
+      param f-u32 : run Π (x : U32) → U32
+      param f-u32-ok : evidence {f-u32 (toU32 7) ≡ toU32 7 : U32}
+      def ok-u32 : evidence {f-u32 (toU32 7) ≡ toU32 7 : U32} := f-u32-ok
+
+      param f-u64 : run Π (x : U64) → U64
+      param f-u64-ok : evidence {f-u64 (toU64 9) ≡ toU64 9 : U64}
+      def ok-u64 : evidence {f-u64 (toU64 9) ≡ toU64 9 : U64} := f-u64-ok
+
+      param f-i64 : run Π (x : I64) → I64
+      param f-i64-ok : evidence {f-i64 (subi (toI64 0) (toI64 1)) ≡ subi (toI64 0) (toI64 1) : I64}
+      def ok-i64 : evidence {f-i64 (subi (toI64 0) (toI64 1)) ≡ subi (toI64 0) (toI64 1) : I64} := f-i64-ok
+
+      param f-wb : run Π (x : WBool) → WBool
+      param f-wb-ok : evidence {f-wb wtrue ≡ wtrue : WBool}
+      def ok-wb : evidence {f-wb wtrue ≡ wtrue : WBool} := f-wb-ok
+
+      param p64 : run U64
+      param p64-ok : evidence {p64 ≡ toU64 42 : U64}
+      def ok-p64 : evidence {p64 ≡ toU64 42 : U64} := p64-ok
+      """)
+
+    assert {:ok, %{source: shadow_src, tests: 10, skips: []}} =
+             Muro.emit_fsharp_test(shadow_path, root: dir, book: "shadow.muro", impl: "Host.Sub")
+
+    assert {:ok, %{source: mv_sub_src, tests: 6, skips: []}} =
+             Muro.emit_fsharp_test(mv_sub_path, root: dir, book: "mv_sub.muro")
+
+    assert {:ok, %{source: mv_impl_src, tests: 1, skips: []}} =
+             Muro.emit_fsharp_test(
+               write_book(dir, "mv_impl.muro", """
+               data Box : Type where
+                 Sub : Box
+               def zero : run Nat := 0
+               def zero-ok : evidence {zero ≡ 0 : Nat} := refl
+               """),
+               root: dir,
+               book: "mv_impl.muro",
+               impl: "MuroValues.Sub"
+             )
+
+    assert {:ok, %{source: pwords_src, tests: 6, skips: []}} =
+             Muro.emit_fsharp_test(pwords_path, root: dir, book: "pwords.muro", impl: "WordHost")
+
+    proj = Path.join(dir, "proj")
+
+    {new_out, new_code} =
+      dotnet([
+        "new",
+        "xunit",
+        "-lang",
+        "F#",
+        "-n",
+        "Collisions",
+        "--framework",
+        Muro.Test.Dotnet.target_framework(),
+        "-o",
+        proj
+      ])
+
+    assert new_code == 0, new_out
+    template = Path.join(proj, "Tests.fs")
+    if File.regular?(template), do: File.rm!(template)
+
+    File.write!(Path.join(proj, "HostSub.fs"), """
+    namespace Host
+
+    module Sub =
+        let zero () : bigint = 0I
+        let bot () : int64 = global.System.Int64.MinValue
+    """)
+
+    File.write!(Path.join(proj, "MvSubHost.fs"), """
+    namespace MuroValues
+
+    module Sub =
+        let zero () : bigint = 0I
+    """)
+
+    File.write!(Path.join(proj, "WordHost.fs"), """
+    module WordHost
+
+    let f_u8 (x: byte) : byte = x
+    let f_u32 (x: uint32) : uint32 = x
+    let f_u64 (x: uint64) : uint64 = x
+    let f_i64 (x: int64) : int64 = x
+    let f_wb (x: bool) : bool = x
+    let p64 () : uint64 = 42UL
+    """)
+
+    File.write!(Path.join(proj, "Shadow.fs"), shadow_src)
+    File.write!(Path.join(proj, "MvSub.fs"), mv_sub_src)
+    File.write!(Path.join(proj, "MvImpl.fs"), mv_impl_src)
+    File.write!(Path.join(proj, "PWords.fs"), pwords_src)
+
+    fsproj = Path.join(proj, "Collisions.fsproj")
+
+    compile =
+      [
+        "HostSub.fs",
+        "MvSubHost.fs",
+        "WordHost.fs",
+        "Shadow.fs",
+        "MvSub.fs",
+        "MvImpl.fs",
+        "PWords.fs"
+      ]
+      |> Enum.map_join("\n", &"    <Compile Include=\"#{&1}\" />")
+
+    File.write!(
+      fsproj,
+      fsproj
+      |> File.read!()
+      |> String.replace(~r/[ \t]*<Compile Include="Tests\.fs"\s*\/>/, compile)
+    )
+
+    {build_out, build_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert build_code == 0, build_out
+    assert build_out =~ "0 Warning(s)"
+    assert build_out =~ "0 Error(s)"
+
+    {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert test_code == 0, test_out
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+23,\s+Skipped:\s+0/
   end
 
   defp fs(text) do

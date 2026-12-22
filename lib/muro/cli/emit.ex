@@ -274,7 +274,11 @@ defmodule Muro.CLI.Emit do
         Muro.CLI.Text.pre([
           "https://muro-lang.dev/docs/emit",
           "https://muro-lang.dev/docs/python",
+          "https://muro-lang.dev/docs/exunit",
           "https://muro-lang.dev/docs/pytest",
+          "https://muro-lang.dev/docs/rust-test",
+          "https://muro-lang.dev/docs/csharp-test",
+          "https://muro-lang.dev/docs/fsharp-test",
           "https://muro-lang.dev/docs/gpu",
           "https://muro-lang.dev/docs/haskell",
           "https://muro-lang.dev/docs/v",
@@ -507,7 +511,7 @@ defmodule Muro.CLI.Emit do
             "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
           end) <> "#{n} tests, #{length(skips)} skipped\n"
 
-        {:ok, src <> "\n", stderr}
+        {:ok, Muro.CLI.ensure_nl(src), stderr}
 
       {:error, message} ->
         {:raise, "", message}
@@ -546,7 +550,7 @@ defmodule Muro.CLI.Emit do
                 "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
               end) <> note <> "#{n} tests, #{length(skips)} skipped\n"
 
-            {:ok, src <> "\n", stderr}
+            {:ok, Muro.CLI.ensure_nl(src), stderr}
 
           {:error, message} ->
             {:raise, "", message}
@@ -570,7 +574,7 @@ defmodule Muro.CLI.Emit do
                 "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
               end) <> "#{n} tests, #{length(skips)} skipped\n"
 
-            {:ok, src <> "\n", stderr}
+            {:ok, Muro.CLI.ensure_nl(src), stderr}
 
           {:error, message} ->
             {:raise, "", message}
@@ -594,7 +598,7 @@ defmodule Muro.CLI.Emit do
                 "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
               end) <> "#{n} tests, #{length(skips)} skipped\n"
 
-            {:ok, src <> "\n", stderr}
+            {:ok, Muro.CLI.ensure_nl(src), stderr}
 
           {:error, message} ->
             {:raise, "", message}
@@ -618,7 +622,7 @@ defmodule Muro.CLI.Emit do
                 "skipped #{skip.name} (#{skip.file}:#{skip.line}): #{skip.reason}\n"
               end) <> "#{n} tests, #{length(skips)} skipped\n"
 
-            {:ok, src <> "\n", stderr}
+            {:ok, Muro.CLI.ensure_nl(src), stderr}
 
           {:error, message} ->
             {:raise, "", message}
