@@ -257,8 +257,10 @@ defmodule Mix.Tasks.Muro.Emit do
   backend is not a `muro gen` kind.
 
   `--backend cobol` writes `<name>.cob` next to the file and prints
-  that path. The file is free-format GnuCOBOL. Each run is a recursive
-  subprogram. `Nat` and machine words are native binary. A slice or a
+  that path. The file is free-format GnuCOBOL. Each run is a subprogram
+  (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive; `WORKING-STORAGE`
+  for non-recursive and self-tail-recursive runs). `Nat` is a checked
+  64-bit binary word and machine words are native binary. A slice or a
   string is a length plus a fixed buffer. A session, a choreography,
   a keyed family, a temporal formula, a stream, a lambda, a fold, and
   an F32 operator are refused. `cobc -free` translates the file.

@@ -21,7 +21,7 @@ defmodule Muro.CLI.Init do
         value: "NAME",
         default: "the backend this directory selects",
         doc:
-          "Store this backend on the manifest. It does not change which file is written. The value is elixir, c, rust, rattle, zig, asm, otp, js, python, go, v, mbi, fsm, exunit, pytest, rust-test, csharp-test, or fsharp-test. Without the flag, a Mix project omits the key."
+          "Store this backend on the manifest. It does not change which file is written. The value is elixir, c, rust, rattle, zig, asm, otp, js, python, go, v, cobol, mbi, fsm, exunit, pytest, rust-test, csharp-test, or fsharp-test. Without the flag, a Mix project omits the key."
       },
       %{
         name: :cargo_metadata,

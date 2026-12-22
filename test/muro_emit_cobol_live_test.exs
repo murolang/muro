@@ -285,9 +285,217 @@ defmodule Muro.Emit.CobolLiveTest do
     assert_matches(dir, cob, calls)
   end
 
+  @tag skip: @cobc_skip
+  test "word subtraction, multiplication, checked ops, shifts, bitwise, casts, Opt wnone, and Atom fields match Muro.Run" do
+    src = """
+    data Tagged : Type where
+      mkTag : Atom → U64 → Tagged
+
+    def sub8 : run Π (a : U8) → Π (b : U8) → U8 :=
+      λ (a : U8) → λ (b : U8) → subi a b
+
+    def sub32 : run Π (a : U32) → Π (b : U32) → U32 :=
+      λ (a : U32) → λ (b : U32) → subi a b
+
+    def sub64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → subi a b
+
+    def isub64 : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) → subi a b
+
+    def mul8 : run Π (a : U8) → Π (b : U8) → U8 :=
+      λ (a : U8) → λ (b : U8) → muli a b
+
+    def mul32 : run Π (a : U32) → Π (b : U32) → U32 :=
+      λ (a : U32) → λ (b : U32) → muli a b
+
+    def mul64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → muli a b
+
+    def imul64 : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) → muli a b
+
+    def cmul64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) →
+        match (mulc a b) motive (λ _ → U64)
+          | wsome n => n
+          | wnone => toU64 777
+
+    def csub64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) →
+        match (subc a b) motive (λ _ → U64)
+          | wsome n => n
+          | wnone => toU64 888
+
+    def icmul64 : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (mulc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 99)
+
+    def idivEdge : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (divi a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 55)
+
+    def iremEdge : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (remi a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 66)
+
+    def bor64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → ori a b
+
+    def bxor64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → xori a b
+
+    def bnot8 : run Π (a : U8) → U8 := λ (a : U8) → noti a
+    def bnotI : run Π (a : I64) → I64 := λ (a : I64) → noti a
+
+    def shl8 : run Π (a : U8) → Π (n : Nat) → U8 := λ (a : U8) → λ (n : Nat) → shli a n
+    def shrU64 : run Π (a : U64) → Π (n : Nat) → U64 := λ (a : U64) → λ (n : Nat) → shri a n
+    def shlI64 : run Π (a : I64) → Π (n : Nat) → I64 := λ (a : I64) → λ (n : Nat) → shli a n
+    def shrI64 : run Π (a : I64) → Π (n : Nat) → I64 := λ (a : I64) → λ (n : Nat) → shri a n
+
+    def widenAdd8 : run Π (a : U8) → Π (b : U8) → U64 :=
+      λ (a : U8) → λ (b : U8) → asU64 (addi a b)
+
+    def widenSub8 : run Π (a : U8) → Π (b : U8) → U64 :=
+      λ (a : U8) → λ (b : U8) → asU64 (subi a b)
+
+    def widenMul8 : run Π (a : U8) → Π (b : U8) → U64 :=
+      λ (a : U8) → λ (b : U8) → asU64 (muli a b)
+
+    def widenShl8 : run Π (a : U8) → Π (n : Nat) → U64 :=
+      λ (a : U8) → λ (n : Nat) → asU64 (shli a n)
+
+    def u64ToI64 : run Π (a : U64) → I64 := λ (a : U64) → asI64 a
+    def i64ToU8 : run Π (a : I64) → U8 := λ (a : I64) → asU8 a
+    def i64ToU32 : run Π (a : I64) → U32 := λ (a : I64) → asU32 a
+    def i64ToNat : run Π (a : I64) → Nat := λ (a : I64) → toNat a
+    def natToI64 : run Π (n : Nat) → I64 := λ (n : Nat) → toI64 n
+
+    def optFirstNone : run Π (flag : U8) → U64 :=
+      λ (flag : U8) →
+        match (match (eqi flag (toU8 0)) motive (λ _ → Opt U64)
+                 | wtrue => wnone
+                 | wfalse => wsome (toU64 1000000)) motive (λ _ → U64)
+          | wsome n => n
+          | wnone => toU64 0
+
+    def mkTagged : run Π (flag : U8) → Tagged :=
+      λ (flag : U8) →
+        match (eqi flag (toU8 0)) motive (λ _ → Tagged)
+          | wtrue => mkTag :ok (toU64 100)
+          | wfalse => mkTag :err (toU64 200)
+
+    def atomFieldVal : run Π (flag : U8) → U64 :=
+      λ (flag : U8) →
+        match (mkTagged flag) motive (λ _ → U64)
+          | mkTag a v =>
+              match a motive (λ _ → U64)
+                | :ok => addi v (toU64 1)
+                | :err => addi v (toU64 2)
+    """
+
+    calls = [
+      {"sub8", [{:u8, "5"}, {:u8, "10"}], :u8},
+      {"sub32", [{:u32, "5"}, {:u32, "10"}], :u32},
+      {"sub64", [{:u64, "5"}, {:u64, "10"}], :u64},
+      {"sub64", [{:u64, "0"}, {:u64, "1"}], :u64},
+      {"isub64", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"mul8", [{:u8, "200"}, {:u8, "200"}], :u8},
+      {"mul32", [{:u32, "100000"}, {:u32, "100000"}], :u32},
+      {"mul64", [{:u64, "10000000000"}, {:u64, "10000000000"}], :u64},
+      {"mul64", [{:u64, "18446744073709551615"}, {:u64, "18446744073709551615"}], :u64},
+      {"imul64", [{:i64, "9223372036854775807"}, {:i64, "2"}], :i64},
+      {"imul64", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"cmul64", [{:u64, "1"}, {:u64, "9223372036854775807"}], :u64},
+      {"cmul64", [{:u64, "9223372036854775808"}, {:u64, "1"}], :u64},
+      {"cmul64", [{:u64, "1"}, {:u64, "18446744073709551615"}], :u64},
+      {"cmul64", [{:u64, "9223372036854775808"}, {:u64, "2"}], :u64},
+      {"cmul64", [{:u64, "0"}, {:u64, "18446744073709551615"}], :u64},
+      {"csub64", [{:u64, "5"}, {:u64, "10"}], :u64},
+      {"csub64", [{:u64, "10"}, {:u64, "5"}], :u64},
+      {"icmul64", [{:i64, "-9223372036854775808"}, {:i64, "-9223372036854775808"}], :i64},
+      {"icmul64", [{:i64, "-3"}, {:i64, "4"}], :i64},
+      {"idivEdge", [{:i64, "7"}, {:i64, "0"}], :i64},
+      {"idivEdge", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"iremEdge", [{:i64, "-7"}, {:i64, "2"}], :i64},
+      {"iremEdge", [{:i64, "7"}, {:i64, "-2"}], :i64},
+      {"iremEdge", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"bor64", [{:u64, "9223372036854775808"}, {:u64, "1"}], :u64},
+      {"bxor64", [{:u64, "18446744073709551615"}, {:u64, "9223372036854775808"}], :u64},
+      {"bnot8", [{:u8, "15"}], :u8},
+      {"bnotI", [{:i64, "-9223372036854775808"}], :i64},
+      {"shl8", [{:u8, "128"}, {:nat, "1"}], :u8},
+      {"shl8", [{:u8, "1"}, {:nat, "8"}], :u8},
+      {"shrU64", [{:u64, "9223372036854775808"}, {:nat, "63"}], :u64},
+      {"shlI64", [{:i64, "1"}, {:nat, "63"}], :i64},
+      {"shlI64", [{:i64, "1"}, {:nat, "64"}], :i64},
+      {"shrI64", [{:i64, "-2"}, {:nat, "1"}], :i64},
+      {"shrI64", [{:i64, "-3"}, {:nat, "1"}], :i64},
+      {"shrI64", [{:i64, "-9223372036854775808"}, {:nat, "1"}], :i64},
+      {"shrI64", [{:i64, "-9223372036854775808"}, {:nat, "64"}], :i64},
+      {"widenAdd8", [{:u8, "250"}, {:u8, "10"}], :u64},
+      {"widenSub8", [{:u8, "5"}, {:u8, "10"}], :u64},
+      {"widenMul8", [{:u8, "200"}, {:u8, "200"}], :u64},
+      {"widenShl8", [{:u8, "128"}, {:nat, "1"}], :u64},
+      {"u64ToI64", [{:u64, "18446744073709551615"}], :i64},
+      {"u64ToI64", [{:u64, "9223372036854775808"}], :i64},
+      {"i64ToU8", [{:i64, "-1"}], :u8},
+      {"i64ToU32", [{:i64, "-1"}], :u32},
+      {"i64ToNat", [{:i64, "-1"}], :nat},
+      {"natToI64", [{:nat, "18446744073709551615"}], :i64},
+      {"optFirstNone", [{:u8, "0"}], :u64},
+      {"optFirstNone", [{:u8, "1"}], :u64},
+      {"atomFieldVal", [{:u8, "0"}], :u64},
+      {"atomFieldVal", [{:u8, "1"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+  end
+
+  @tag skip: @cobc_skip
+  test "Nat suc traps on 64-bit overflow instead of wrapping" do
+    src = """
+    def inc : run Π (n : Nat) → Nat := λ (n : Nat) → suc n
+    """
+
+    {dir, cob} = emit!(src)
+    drv = Path.join(dir, "drv.cob")
+    bin = Path.join(dir, "drv")
+
+    File.write!(drv, """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 18446744073709551615.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    PROCEDURE DIVISION.
+        CALL "INC" USING BY REFERENCE N R
+        STOP RUN.
+    END PROGRAM DRV.
+    """)
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-O2", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert run_status == 1
+    assert run_out =~ "cobol: nat overflow"
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
     path = Path.join(dir, "book.muro")
     File.write!(path, src)
     assert {:ok, [cob]} = Muro.emit_cobol(path)

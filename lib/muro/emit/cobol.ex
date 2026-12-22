@@ -10,8 +10,8 @@ defmodule Muro.Emit.Cobol do
   family, a temporal formula, a stream, a lambda, a fold, an F32
   operator, or a recursive data type is refused.
 
-  `Nat` in this image is a 64-bit word. A closed numeral above
-  2^64-1 is refused. The slice buffer holds #{4096} octets.
+  `Nat` in this image is a checked 64-bit word. A closed numeral above
+  2^64-1 is refused, and `suc` traps at 2^64-1. The slice buffer holds #{4096} octets.
   """
 
   alias Muro.Emit.CobolWords
@@ -20,8 +20,7 @@ defmodule Muro.Emit.Cobol do
   @u64 18_446_744_073_709_551_616
   @half 9_223_372_036_854_775_808
   @i64max 9_223_372_036_854_775_807
-  @u32 4_294_967_296
-  @reserved_ids ["MURO-BITOP", "MURO-TRAP"]
+  @reserved_ids ["MURO-BITOP", "MURO-TRAP", "MURO-NAT-TRAP"]
 
   @doc false
   def slice_cap, do: @cap
@@ -401,6 +400,9 @@ defmodule Muro.Emit.Cobol do
          "MURO-TRAP.",
          "    DISPLAY \"cobol: slice capacity\" UPON SYSERR",
          "    STOP RUN RETURNING 1.",
+         "MURO-NAT-TRAP.",
+         "    DISPLAY \"cobol: nat overflow\" UPON SYSERR",
+         "    STOP RUN RETURNING 1.",
          "END PROGRAM #{id}.",
          ""
        ])
@@ -495,6 +497,7 @@ defmodule Muro.Emit.Cobol do
 
   defp type_lay(:nat, _book), do: :nat
   defp type_lay(:unit, _book), do: :unit
+  defp type_lay(:atom, _book), do: {:data, "Atom"}
   defp type_lay(:bytes, _book), do: :slice
   defp type_lay(:slice, _book), do: :slice
   defp type_lay(:string, _book), do: :string
@@ -638,12 +641,23 @@ defmodule Muro.Emit.Cobol do
     {:ok, %{st | env: outer.env, lays: outer.lays, tail: tail}}
   end
 
+  defp comp({:match, {:wrd, _k, :none, []}, arms}, dest, st) do
+    none = arm!(arms, "wnone")
+    comp(arm_body(none), dest, st)
+  end
+
   defp comp({:match, scrut, arms}, dest, st) do
-    lay = lay_of(scrut, st)
-    {tmp, st} = alloc(lay, st)
-    tail = st.tail
-    st = comp!(scrut, tmp, %{st | tail: false})
-    {:ok, match_on(lay, tmp, arms, dest, %{st | tail: tail})}
+    case lay_of(scrut, st) do
+      :abort ->
+        {:ok, comp!(scrut, dest, st)}
+
+      lay ->
+        demand_lay(lay, st.schema, st.fun)
+        {tmp, st} = alloc(lay, st)
+        tail = st.tail
+        st = comp!(scrut, tmp, %{st | tail: false})
+        {:ok, match_on(lay, tmp, arms, dest, %{st | tail: tail})}
+    end
   end
 
   defp comp({:var, name}, dest, st) do
@@ -770,7 +784,15 @@ defmodule Muro.Emit.Cobol do
   defp comp({:su, t}, dest, st) do
     {tmp, st} = alloc(:nat, st)
     st = comp!(t, tmp, st)
-    {:ok, emit(st, ["MOVE #{tmp} TO #{dest}", "ADD 1 TO #{dest}"])}
+
+    {:ok,
+     emit(st, [
+       "IF #{tmp} = 18446744073709551615",
+       "PERFORM MURO-NAT-TRAP",
+       "END-IF",
+       "MOVE #{tmp} TO #{dest}",
+       "ADD 1 TO #{dest}"
+     ])}
   end
 
   defp comp({:byt, bin}, dest, st) when is_binary(bin) do
@@ -914,6 +936,8 @@ defmodule Muro.Emit.Cobol do
     emit(st, ["IF #{piece(tmp, "G")} = 1"] ++ jlines ++ ["ELSE"] ++ nlines ++ ["END-IF"])
   end
 
+  defp match_on({:data, _name}, _tmp, [], dest, st), do: comp!(:abort, dest, st)
+
   defp match_on({:data, name}, tmp, arms, dest, st) do
     parts =
       Enum.reduce(arms, {st, []}, fn arm, {st, acc} ->
@@ -1044,11 +1068,10 @@ defmodule Muro.Emit.Cobol do
 
   defp comp_word(k, {:cast, k}, [a], dest, st) do
     slay = lay_of(a, st)
-    sk = if slay == :i64, do: :i64, else: :u64
-    {ta, st} = alloc(if(sk == :i64, do: :i64, else: :u64), st)
+    {ta, st} = alloc(slay, st)
     st = comp!(a, ta, st)
     {tu, st} = alloc(:u64, st)
-    st = emit(st, to_unsigned(sk, ta, tu))
+    st = emit(st, to_unsigned(slay, ta, tu))
     emit(st, cast_from_unsigned(k, tu, dest))
   end
 
@@ -1195,14 +1218,14 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp checked_test(:cmul, k, a, b, _pay) do
-    mod = modulus_lit(k)
+    max_u = max_unsigned_lit(k)
 
     [
       "IF #{a} = 0",
       "MOVE 1 TO MK-F",
       "ELSE",
-      "COMPUTE MK-D = FUNCTION INTEGER-PART((#{mod} - 1) / #{a})",
-      "IF #{b} > MK-D",
+      "DIVIDE #{max_u} BY #{a} GIVING MK-U",
+      "IF #{b} > MK-U",
       "MOVE 0 TO MK-F",
       "ELSE",
       "MOVE 1 TO MK-F",
@@ -1305,6 +1328,8 @@ defmodule Muro.Emit.Cobol do
     ]
   end
 
+  defp cast_from_unsigned(:i64, src, dest), do: from_unsigned(src, dest)
+
   defp cast_from_unsigned(_k, src, dest) do
     ["MOVE #{src} TO #{dest}"]
   end
@@ -1334,9 +1359,9 @@ defmodule Muro.Emit.Cobol do
     ]
   end
 
-  defp modulus_lit(:u8), do: "256"
-  defp modulus_lit(:u32), do: Integer.to_string(@u32)
-  defp modulus_lit(:u64), do: Integer.to_string(@u64)
+  defp max_unsigned_lit(:u8), do: "255"
+  defp max_unsigned_lit(:u32), do: "4294967295"
+  defp max_unsigned_lit(:u64), do: "18446744073709551615"
 
   defp bits(:u8), do: 8
   defp bits(:u32), do: 32
@@ -1760,10 +1785,21 @@ defmodule Muro.Emit.Cobol do
     lay_of(body, st |> put_lay(a, la) |> put_lay(b, lb))
   end
 
-  defp lay_of({:match, scrut, [{:arm, ctor, binders, body} | _]}, st) do
-    binds = binder_lays(scrut, ctor, binders, st)
-    st2 = Enum.reduce(binds, st, fn {n, lay}, s -> put_lay(s, n, lay) end)
-    lay_of(body, st2)
+  defp lay_of(:abort, _st), do: :abort
+  defp lay_of({:match, _scrut, []}, _st), do: :abort
+
+  defp lay_of({:match, {:wrd, _k, :none, []}, arms}, st) do
+    lay_of(arm_body(arm!(arms, "wnone")), st)
+  end
+
+  defp lay_of({:match, scrut, arms}, st) do
+    arms
+    |> Enum.map(fn {:arm, ctor, binders, body} ->
+      binds = binder_lays(scrut, ctor, binders, st)
+      st2 = Enum.reduce(binds, st, fn {n, lay}, s -> put_lay(s, n, lay) end)
+      lay_of(body, st2)
+    end)
+    |> Enum.reduce(&merge_lay/2)
   end
 
   defp lay_of({:pair, a, b}, st), do: {:pair, lay_of(a, st), lay_of(b, st)}
@@ -1793,13 +1829,26 @@ defmodule Muro.Emit.Cobol do
       op in [:cadd, :csub, :cmul, :div, :rem] -> {:opt, word_lay(k)}
       op == :ton -> :nat
       op == :some -> {:opt, lay_of(hd(args), st)}
-      op == :none -> {:opt, :u8}
+      op == :none -> {:opt, :opaque}
       op == true or op == false -> :wbool
       true -> word_lay(k)
     end
   end
 
   defp lay_of(_tm, st), do: boom("cobol: unsupported in #{st.fun}")
+
+  defp merge_lay(:abort, b), do: b
+  defp merge_lay(a, :abort), do: a
+  defp merge_lay(:opaque, b), do: b
+  defp merge_lay(a, :opaque), do: a
+  defp merge_lay({:opt, :opaque}, {:opt, b}), do: {:opt, b}
+  defp merge_lay({:opt, a}, {:opt, :opaque}), do: {:opt, a}
+  defp merge_lay({:opt, a}, {:opt, b}), do: {:opt, merge_lay(a, b)}
+
+  defp merge_lay({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, merge_lay(a1, a2), merge_lay(b1, b2)}
+
+  defp merge_lay(a, _b), do: a
 
   defp put_lay(st, name, lay), do: %{st | lays: Map.put(st.lays, name, lay)}
 

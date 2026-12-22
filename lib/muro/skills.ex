@@ -80,7 +80,7 @@ defmodule Muro.Skills do
     emit: %{
       source: :for_agents,
       description:
-        "Emit a checked Muro book to elixir, c, rust, rattle, zig, asm, otp, js, python, go, v, haskell, bend, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
+        "Emit a checked Muro book to elixir, c, rust, rattle, zig, asm, otp, js, python, go, v, haskell, bend, cobol, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, mermaid, or wgsl. Use when choosing a backend or an emit flag."
     },
     gen: %{
       source: :gen,

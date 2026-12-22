@@ -156,12 +156,14 @@ defmodule Muro.CliHelpTest do
           "fsm",
           "exunit",
           "mbi",
-          "wgsl"
+          "wgsl",
+          "cobol"
         ] do
       assert text =~ backend
     end
 
-    assert text =~ "--haskell-linear emits %1 for a linear binder."
+    assert String.replace(text, ~r/\s+/, " ") =~
+             "--haskell-linear emits %1 for a linear binder."
 
     assert text =~ "muro.toml"
     assert text =~ "[package.metadata.muro]"

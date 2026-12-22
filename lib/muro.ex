@@ -531,7 +531,9 @@ defmodule Muro do
 
   @doc """
   Write `<name>.cob` next to `path`: one free-format GnuCOBOL file.
-  Each run is a recursive subprogram. `Nat` and machine words are
+  Each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when
+  recursive; `WORKING-STORAGE` for non-recursive and self-tail-recursive
+  runs). `Nat` is a checked 64-bit binary word and machine words are
   native binary fields. A slice is a length plus a fixed buffer.
   A session, a choreography, a keyed family, a temporal formula,
   a stream, a lambda, a fold, or an F32 operator is refused.

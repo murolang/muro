@@ -219,6 +219,52 @@ defmodule Muro.Emit.CobolTest do
     assert fold =~ "fold"
   end
 
+  test "muro init --backend cobol writes a cobol manifest with .cob example" do
+    dir = tmp()
+    version = Mix.Tasks.Muro.version()
+
+    assert {:ok, _lines, _note} = Muro.Init.scaffold(dir, version, backend: :cobol)
+    toml = File.read!(Path.join(dir, "muro.toml"))
+    assert toml =~ ~s|backend = "cobol"|
+    assert toml =~ "src/rounding.cob"
+
+    mix_dir = tmp()
+    File.write!(Path.join(mix_dir, "mix.exs"), "defmodule Demo.MixProject do end\n")
+    assert {:ok, _lines, _note} = Muro.Init.write(mix_dir, version, backend: :cobol)
+    exs = File.read!(Path.join(mix_dir, "muro.exs"))
+    assert exs =~ "backend: :cobol"
+    assert exs =~ "src/rounding.cob"
+    assert exs =~ "[kind: :cobol]"
+  end
+
+  test "data with Atom fields, checked Nat suc, and integer U64 mulc emit valid COBOL" do
+    src = """
+    data Tag : Type where
+      tagged : Atom → Nat → Tag
+
+    def unwrapTag : run Π (t : Tag) → Nat :=
+      λ (t : Tag) →
+        match t motive (λ _ → Nat)
+        | tagged a n =>
+            match a motive (λ _ → Nat)
+            | :ok => suc n
+            | :err => 0
+
+    def checkedMul64 : run Π (a : U64) → Π (b : U64) → Opt U64 :=
+      λ (a : U64) → λ (b : U64) → mulc a b
+    """
+
+    dir = tmp()
+    path = write!(dir, "edge.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. UNWRAPTAG."
+    assert cob =~ "PERFORM MURO-NAT-TRAP"
+    assert cob =~ "MURO-NAT-TRAP."
+    assert cob =~ "DIVIDE 18446744073709551615 BY"
+    refute cob =~ "FUNCTION INTEGER-PART((18446744073709551616"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
@@ -245,6 +291,7 @@ defmodule Muro.Emit.CobolTest do
   defp tmp do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
     dir
   end
 
