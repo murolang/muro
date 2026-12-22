@@ -154,6 +154,10 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert CSharpTest.impl_type("class.muro") == "@class"
     assert CSharpTest.impl_type("2nd.muro") == "muro_2nd"
     assert CSharpTest.type_name?("Host.Rounding")
+    assert CSharpTest.type_name?("global::Host.Rounding")
+    assert CSharpTest.type_name?("global::Math")
+    assert CSharpTest.type_name?("global::@class")
+    assert CSharpTest.type_name?("global::Host.@class")
     assert CSharpTest.type_name?("@class")
     assert CSharpTest.type_name?("@int")
     refute CSharpTest.type_name?("class")
@@ -161,6 +165,13 @@ defmodule Muro.EmitCSharpSuiteTest do
     refute CSharpTest.type_name?("1bad")
     refute CSharpTest.type_name?(".Rounding")
     refute CSharpTest.type_name?("Rounding.")
+    refute CSharpTest.type_name?("global::")
+    refute CSharpTest.type_name?("global::.Rounding")
+    refute CSharpTest.type_name?("global::Rounding.")
+    refute CSharpTest.type_name?("global::class")
+    refute CSharpTest.type_name?("global::global::Host.Rounding")
+    refute CSharpTest.type_name?("Host.global::Rounding")
+    refute CSharpTest.type_name?("global.Rounding")
     refute CSharpTest.type_name?("")
   end
 
@@ -189,11 +200,8 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert CSharpTest.print_value({:word, {:lit, :i64, 9_223_372_036_854_775_808}, []}, []) ==
              {:ok, "long.MinValue"}
 
-    assert CSharpTest.print_value({:word, true, []}, []) ==
-             {:ok, "new MuroValues.MuroWBool(true)"}
-
-    assert CSharpTest.print_value({:word, false, []}, []) ==
-             {:ok, "new MuroValues.MuroWBool(false)"}
+    assert CSharpTest.print_value({:word, true, []}, []) == {:ok, "true"}
+    assert CSharpTest.print_value({:word, false, []}, []) == {:ok, "false"}
 
     assert CSharpTest.print_value({:word, :none, []}, []) == {:ok, "new MuroValues.MuroNone()"}
 
@@ -261,18 +269,21 @@ defmodule Muro.EmitCSharpSuiteTest do
 
     assert source =~ "public readonly record struct Unit;"
     assert source =~ "public readonly record struct MuroBytes(string Hex);"
-    assert source =~ "public readonly record struct MuroNone;"
-    assert source =~ "public readonly record struct MuroSome<T0>(T0 F0);"
-    assert source =~ "public readonly record struct MuroWBool(bool Value);"
+    assert source =~ "public interface IMuroOpt { }"
+    assert source =~ "public readonly record struct MuroNone : IMuroOpt;"
+    assert source =~ "public readonly record struct MuroSome<T0>(T0 F0) : IMuroOpt;"
+    refute source =~ "MuroWBool"
     assert source =~ "public static global::System.Numerics.BigInteger MuroNat(string digits) =>"
 
     assert source =~
              "global::System.Numerics.BigInteger.Parse(digits, global::System.Globalization.NumberStyles.None, global::System.Globalization.CultureInfo.InvariantCulture);"
 
-    assert source =~ "public readonly record struct red_;"
-    assert source =~ "public readonly record struct box_<T0>(T0 F0);"
-    assert source =~ "public readonly record struct nil_;"
-    assert source =~ "public readonly record struct cons_<T0, T1>(T0 F0, T1 F1);"
+    assert source =~ "public interface IMuroColor { }"
+    assert source =~ "public readonly record struct red_ : IMuroColor;"
+    assert source =~ "public readonly record struct box_<T0>(T0 F0) : IMuroColor;"
+    assert source =~ "public interface IMuroList { }"
+    assert source =~ "public readonly record struct nil_ : IMuroList;"
+    assert source =~ "public readonly record struct cons_<T0, T1>(T0 F0, T1 F1) : IMuroList;"
 
     assert source =~
              "global::Xunit.Assert.Equal(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\"));"
@@ -292,8 +303,7 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert source =~ "global::Xunit.Assert.Equal((byte)5, (byte)5);"
     assert source =~ "global::Xunit.Assert.Equal(-1L, -1L);"
 
-    assert source =~
-             "global::Xunit.Assert.Equal(new MuroValues.MuroWBool(true), new MuroValues.MuroWBool(true));"
+    assert source =~ "global::Xunit.Assert.True(true);"
 
     assert source =~
              "global::Xunit.Assert.Equal(new MuroValues.MuroNone(), new MuroValues.MuroNone());"
@@ -307,7 +317,7 @@ defmodule Muro.EmitCSharpSuiteTest do
              "global::Xunit.Assert.Equal(new MuroValues.MuroBytes(\"6162\"), new MuroValues.MuroBytes(\"6162\"));"
 
     assert source =~
-             "global::Xunit.Assert.Equal(new MuroValues.cons_<global::System.Numerics.BigInteger, MuroValues.nil_>(MuroValues.MuroNat(\"1\"), new MuroValues.nil_()), new MuroValues.cons_<global::System.Numerics.BigInteger, MuroValues.nil_>(MuroValues.MuroNat(\"1\"), new MuroValues.nil_()));"
+             "global::Xunit.Assert.Equal(new MuroValues.cons_<global::System.Numerics.BigInteger, MuroValues.IMuroList>(MuroValues.MuroNat(\"1\"), new MuroValues.nil_()), new MuroValues.cons_<global::System.Numerics.BigInteger, MuroValues.IMuroList>(MuroValues.MuroNat(\"1\"), new MuroValues.nil_()));"
 
     refute source =~ "keep("
 
@@ -363,13 +373,44 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert source =~
              "global::Xunit.Assert.Equal(new MuroValues.Unit(), global::Host.Rounding.@class());"
 
+    assert source =~ "global::Xunit.Assert.True(global::Host.Rounding.flag());"
+
     refute source =~ "MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\")"
+
+    assert {:ok, %{source: global_src, tests: 15, skips: [_]}} =
+             Muro.emit_csharp_test(path,
+               root: dir,
+               book: "rounding.muro",
+               impl: "global::Host.Rounding"
+             )
+
+    assert global_src =~ "Each fact calls global::Host.Rounding."
+    assert global_src =~ "global::Host.Rounding.round(MuroValues.MuroNat(\"1\"))"
+    refute global_src =~ "global::global::"
+
+    assert {:ok, cli_global, _} =
+             Muro.CLI.Emit.run([
+               path,
+               "--backend",
+               "csharp-test",
+               "--impl",
+               "global::Host.Rounding"
+             ])
+
+    assert cli_global =~ "global::Host.Rounding.round("
+    refute cli_global =~ "global::global::"
 
     assert {:error, "impl must be a C# type name, got: \"class\""} =
              Muro.emit_csharp_test(path, root: dir, book: "rounding.muro", impl: "class")
 
+    assert {:error, "impl must be a C# type name, got: \"global::\""} =
+             Muro.emit_csharp_test(path, root: dir, book: "rounding.muro", impl: "global::")
+
     assert {:raise, "", "--impl must be a C# type name, got: \"class\""} =
              Muro.CLI.Emit.run([path, "--backend", "csharp-test", "--impl", "class"])
+
+    assert {:raise, "", "--impl must be a C# type name, got: \"global::class\""} =
+             Muro.CLI.Emit.run([path, "--backend", "csharp-test", "--impl", "global::class"])
 
     assert {:raise, "", "--node writes the placement calls"} =
              Muro.CLI.Emit.run([path, "--backend", "csharp-test", "--node", "a"])
@@ -434,11 +475,12 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert source =~ "new MuroValues.Values()"
     assert source =~ "new MuroValues.MuroValues_2()"
     assert source =~ "new MuroValues.MuroAtom(\"red\")"
-    assert source =~ "public readonly record struct @record;"
-    assert source =~ "public readonly record struct MuroBytes_2;"
-    assert source =~ "public readonly record struct MuroNat_2;"
-    assert source =~ "public readonly record struct Values;"
-    assert source =~ "public readonly record struct MuroValues_2;"
+    assert source =~ "public interface IMuroWrap { }"
+    assert source =~ "public readonly record struct @record : IMuroWrap;"
+    assert source =~ "public readonly record struct MuroBytes_2 : IMuroWrap;"
+    assert source =~ "public readonly record struct MuroNat_2 : IMuroWrap;"
+    assert source =~ "public readonly record struct Values : IMuroWrap;"
+    assert source =~ "public readonly record struct MuroValues_2 : IMuroWrap;"
     refute source =~ "public void Equals()"
     refute source =~ "public void MURO_BOOK()"
     refute source =~ "public void MuroValues()"
@@ -845,7 +887,8 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert source =~ "global::WordHost.f_u32(7u)"
     assert source =~ "global::WordHost.f_u64(9UL)"
     assert source =~ "global::WordHost.f_i64(-1L)"
-    assert source =~ "global::WordHost.f_wb(new MuroValues.MuroWBool(true))"
+    assert source =~ "global::WordHost.f_wb(true)"
+    assert source =~ "global::Xunit.Assert.True(global::WordHost.f_wb(true));"
     assert source =~ "global::WordHost.f_opt(new MuroValues.MuroSome<byte>((byte)3))"
     assert source =~ "global::WordHost.p64()"
   end
@@ -942,10 +985,15 @@ defmodule Muro.EmitCSharpSuiteTest do
     assert {:ok, %{source: ctor_src, tests: 16, skips: []}} =
              Muro.emit_csharp_test(ctor_members_path, root: dir, book: "ctor_members.muro")
 
-    assert ctor_src =~ "public readonly record struct Equals_;"
-    assert ctor_src =~ "public readonly record struct Deconstruct_<T0>(T0 F0);"
-    assert ctor_src =~ "public readonly record struct T0<MT0, MT1>(MT0 F0, MT1 F1);"
-    assert ctor_src =~ "public readonly record struct F0<T0, T1>(T0 MF0, T1 MF1);"
+    assert ctor_src =~ "public interface IMuroRecMembers { }"
+    assert ctor_src =~ "public readonly record struct Equals_ : IMuroRecMembers;"
+    assert ctor_src =~ "public readonly record struct Deconstruct_<T0>(T0 F0) : IMuroRecMembers;"
+
+    assert ctor_src =~
+             "public readonly record struct T0<MT0, MT1>(MT0 F0, MT1 F1) : IMuroRecMembers;"
+
+    assert ctor_src =~
+             "public readonly record struct F0<T0, T1>(T0 MF0, T1 MF1) : IMuroRecMembers;"
 
     assert {:ok, %{source: same_src, tests: 8, skips: []}} =
              Muro.emit_csharp_test(sameclass_path,
@@ -1000,6 +1048,235 @@ defmodule Muro.EmitCSharpSuiteTest do
     {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
     assert test_code == 0, test_out
     assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+27,\s+Skipped:\s+0/
+  end
+
+  @tag skip: @dotnet_skip
+  @tag timeout: 180_000
+  test "--impl interops with C# bool, marker interfaces for ADTs and Opt, recursive ADTs, and global:: prefix" do
+    dir = tmp_dir()
+
+    interop_path =
+      write_book(dir, "pricing.muro", """
+      data Color : Type where
+        red : Color
+        box : Nat → Color
+
+      data Point : Type where
+        mk : U64 → U64 → Point
+
+      data List (A : Type) : Type where
+        nil : List A
+        cons : A → List A → List A
+
+      data Tree (A : Type) : Type where
+        leaf : A → Tree A
+        node : Tree A → Tree A → Tree A
+
+      data Choice : Type where
+        IMuroOpt : Choice
+        other : Choice
+
+      def is-zero : run Π (n : U64) → WBool := λ (n : U64) → eqi n (toU64 0)
+      def neg-bool : run Π (b : WBool) → WBool :=
+        λ (b : WBool) → match b motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue
+      def color-of : run Π (b : WBool) → Color :=
+        λ (b : WBool) → match b motive (λ _ → Color) | wtrue => red | wfalse => box (suc (suc 0))
+      def point-of : run Π (x : U64) → Π (y : U64) → Point :=
+        λ (x : U64) → λ (y : U64) → mk x y
+      def list-of : run Π (n : U64) → List Nat :=
+        λ (_ : U64) → cons (suc 0) (cons (suc (suc 0)) nil)
+      def empty-list : run List Nat := nil
+      def tree-of : run Tree U64 := node (leaf (toU64 1)) (node (leaf (toU64 2)) (leaf (toU64 3)))
+      def opt-none : run Opt U8 := wnone
+      def opt-some : run Π (x : U8) → Opt U8 := λ (x : U8) → wsome x
+      def opt-nested-none : run Opt (Opt U8) := wsome wnone
+      def opt-nested-some : run Opt (Opt U8) := wsome (wsome (toU8 5))
+      def pair-ifaces : run List Nat × Color := (nil, red)
+      def user-choice : run Choice := IMuroOpt
+
+      param p-bool : run WBool
+      param q-bool : run WBool
+      param pq-bool : evidence {p-bool ≡ q-bool : WBool}
+
+      def is-zero-t : evidence {is-zero (toU64 0) ≡ wtrue : WBool} := refl
+      def is-zero-f : evidence {is-zero (toU64 5) ≡ wfalse : WBool} := refl
+      def neg-t : evidence {neg-bool wfalse ≡ wtrue : WBool} := refl
+      def neg-f : evidence {neg-bool wtrue ≡ wfalse : WBool} := refl
+      def pq-ok : evidence {p-bool ≡ q-bool : WBool} := pq-bool
+      def color-red : evidence {color-of wtrue ≡ red : Color} := refl
+      def color-box : evidence {color-of wfalse ≡ box (suc (suc 0)) : Color} := refl
+      def point-ok : evidence {point-of (toU64 3) (toU64 4) ≡ mk (toU64 3) (toU64 4) : Point} := refl
+      def list-ok : evidence {list-of (toU64 2) ≡ cons (suc 0) (cons (suc (suc 0)) nil) : List Nat} := refl
+      def empty-list-ok : evidence {empty-list ≡ nil : List Nat} := refl
+      def tree-ok : evidence {tree-of ≡ node (leaf (toU64 1)) (node (leaf (toU64 2)) (leaf (toU64 3))) : Tree U64} := refl
+      def opt-none-ok : evidence {opt-none ≡ wnone : Opt U8} := refl
+      def opt-some-ok : evidence {opt-some (toU8 5) ≡ wsome (toU8 5) : Opt U8} := refl
+      def opt-nested-none-ok : evidence {opt-nested-none ≡ wsome wnone : Opt (Opt U8)} := refl
+      def opt-nested-some-ok : evidence {opt-nested-some ≡ wsome (wsome (toU8 5)) : Opt (Opt U8)} := refl
+      def pair-ifaces-ok : evidence {pair-ifaces ≡ (nil, red) : List Nat × Color} := refl
+      def user-choice-ok : evidence {user-choice ≡ IMuroOpt : Choice} := refl
+      """)
+
+    assert {:ok, %{source: cs_src, tests: 17, skips: []}} =
+             Muro.emit_csharp_test(interop_path,
+               root: dir,
+               book: "pricing.muro",
+               impl: "global::MyApp.PricingHost"
+             )
+
+    refute cs_src =~ "MuroWBool"
+    refute cs_src =~ "global::global::"
+    assert cs_src =~ "global::Xunit.Assert.True(global::MyApp.PricingHost.is_zero(0UL));"
+    assert cs_src =~ "global::Xunit.Assert.False(global::MyApp.PricingHost.is_zero(5UL));"
+
+    assert cs_src =~
+             "global::Xunit.Assert.Equal(global::MyApp.PricingHost.q_bool(), global::MyApp.PricingHost.p_bool());"
+
+    assert cs_src =~ "public interface IMuroOpt { }"
+    assert cs_src =~ "public interface IMuroChoice { }"
+    assert cs_src =~ "public readonly record struct IMuroOpt_2 : IMuroChoice;"
+    assert cs_src =~ "public interface IMuroColor { }"
+    assert cs_src =~ "public interface IMuroList { }"
+    assert cs_src =~ "public interface IMuroTree { }"
+    refute cs_src =~ "IMuroPoint"
+    assert cs_src =~ "public readonly record struct mk_<T0, T1>(T0 F0, T1 F1);"
+    assert cs_src =~ "new MuroValues.MuroSome<MuroValues.IMuroOpt>(new MuroValues.MuroNone())"
+
+    # Also verify manifest loading accepts global:: in muro.toml.
+    version = Mix.Tasks.Muro.version()
+    muro_dir = Path.join(dir, "manifest_probe")
+    File.mkdir_p!(muro_dir)
+    File.write!(Path.join(muro_dir, "pricing.muro"), File.read!(interop_path))
+
+    File.write!(Path.join(muro_dir, "muro.toml"), """
+    muro = "#{version}"
+    backend = "csharp-test"
+
+    [[modules]]
+    book = "pricing.muro"
+    target = "PricingTests.cs"
+    impl = "global::MyApp.PricingHost"
+    """)
+
+    assert {:ok, manifest} = Muro.Manifest.load(muro_dir)
+    assert {:ok, _} = Muro.Gen.generate(manifest, muro_dir, version)
+    assert :ok == Muro.Gen.check(manifest, muro_dir, version)
+
+    proj = Path.join(dir, "proj")
+
+    {new_out, new_code} =
+      dotnet([
+        "new",
+        "xunit",
+        "-n",
+        "PricingInterop",
+        "--framework",
+        Muro.Test.Dotnet.target_framework(),
+        "-o",
+        proj
+      ])
+
+    assert new_code == 0, new_out
+    unit = Path.join(proj, "UnitTest1.cs")
+    if File.regular?(unit), do: File.rm!(unit)
+
+    File.write!(Path.join(proj, "PricingTests.cs"), cs_src)
+
+    File.write!(Path.join(proj, "PricingHost.cs"), """
+    #pragma warning disable CS1591, CA1707
+    namespace MyApp
+    {
+        using MV = global::pricingTests.MuroValues;
+
+        public static class PricingHost
+        {
+            public static bool is_zero(ulong n) => n == 0UL;
+            public static bool neg_bool(bool b) => !b;
+            public static bool p_bool() => true;
+            public static bool q_bool() => true;
+
+            public static MV.IMuroColor color_of(bool b) =>
+                b
+                    ? new MV.red_()
+                    : new MV.box_<global::System.Numerics.BigInteger>(new global::System.Numerics.BigInteger(2));
+
+            public static MV.mk_<ulong, ulong> point_of(ulong x, ulong y) =>
+                new MV.mk_<ulong, ulong>(x, y);
+
+            public static MV.IMuroList list_of(ulong n) =>
+                n == 0UL
+                    ? new MV.nil_()
+                    : new MV.cons_<global::System.Numerics.BigInteger, MV.IMuroList>(
+                        new global::System.Numerics.BigInteger(1),
+                        new MV.cons_<global::System.Numerics.BigInteger, MV.IMuroList>(
+                            new global::System.Numerics.BigInteger(2),
+                            new MV.nil_()
+                        )
+                    );
+
+            public static MV.IMuroList empty_list() => new MV.nil_();
+
+            public static MV.IMuroTree tree_of() =>
+                new MV.node_<MV.IMuroTree, MV.IMuroTree>(
+                    new MV.leaf_<ulong>(1UL),
+                    new MV.node_<MV.IMuroTree, MV.IMuroTree>(
+                        new MV.leaf_<ulong>(2UL),
+                        new MV.leaf_<ulong>(3UL)
+                    )
+                );
+
+            public static MV.IMuroOpt opt_none() => new MV.MuroNone();
+            public static MV.IMuroOpt opt_some(byte x) => new MV.MuroSome<byte>(x);
+            public static MV.IMuroOpt opt_nested_none() => new MV.MuroSome<MV.IMuroOpt>(new MV.MuroNone());
+            public static MV.IMuroOpt opt_nested_some() => new MV.MuroSome<MV.IMuroOpt>(new MV.MuroSome<byte>((byte)5));
+            public static (MV.IMuroList, MV.IMuroColor) pair_ifaces() => (new MV.nil_(), new MV.red_());
+            public static MV.IMuroChoice user_choice() => new MV.IMuroOpt_2();
+        }
+    }
+    """)
+
+    csproj = Path.join(proj, "PricingInterop.csproj")
+
+    strict_props = """
+        <AnalysisLevel>latest-all</AnalysisLevel>
+        <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+      </PropertyGroup>
+    """
+
+    File.write!(
+      csproj,
+      csproj |> File.read!() |> String.replace("  </PropertyGroup>", strict_props, global: false)
+    )
+
+    {build_out, build_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert build_code == 0, build_out
+    assert build_out =~ "0 Warning(s)"
+    assert build_out =~ "0 Error(s)"
+
+    {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert test_code == 0, test_out
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+17,\s+Skipped:\s+0/
+
+    # Verify a wrong bool result fails Assert.True.
+    host_path = Path.join(proj, "PricingHost.cs")
+
+    File.write!(
+      host_path,
+      host_path
+      |> File.read!()
+      |> String.replace(
+        "public static bool is_zero(ulong n) => n == 0UL;",
+        "public static bool is_zero(ulong n) => false;"
+      )
+    )
+
+    {_rb, rb_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert rb_code == 0
+    {fail_out, fail_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert fail_code != 0
+    assert fail_out =~ "Failed!"
   end
 
   defp cs(text) do

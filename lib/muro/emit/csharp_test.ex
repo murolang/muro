@@ -40,13 +40,20 @@ defmodule Muro.Emit.CSharpTest do
   `long.MinValue` is that constant, because the decimal spelling of
   `-9223372036854775808` does not fit in a `long` literal.
 
-  `WBool` is a record holding a `bool`. `Assert.Equal` on two raw
-  `bool`s is the xUnit diagnostic xUnit2004, which `dotnet build
-  -warnaserror` rejects. A record compares by its field, and the
-  assertion is not that overload.
+  `WBool` is plain C# `bool` (`true` or `false`). A top-level `WBool`
+  fact whose expected (or actual) side is a boolean literal uses
+  `global::Xunit.Assert.True` or `global::Xunit.Assert.False`, which
+  avoids the xUnit2004 diagnostic without a wrapper type. A `WBool`
+  fact whose sides are both calls uses `global::Xunit.Assert.Equal`.
 
   A constructor is a `readonly record struct`. Equality is
   synthesized and structural, which is what `Assert.Equal` uses.
+  Each multi-constructor `data` type declares a marker interface
+  `IMuro<Data>` in `MuroValues` implemented by its constructor
+  structs, and `Opt` declares `IMuroOpt` implemented by `MuroNone`
+  and `MuroSome<T0>`. Nested generic constructor type arguments use
+  that marker interface, so recursive values (such as lists or trees)
+  have a single uniform runtime type that host code can return.
   A record that holds a `byte[]`, a `List<T>`, or an
   `ImmutableArray<T>` compares those fields by reference, so two
   equal payloads do not compare equal. Bytes are a record of a
@@ -118,7 +125,7 @@ defmodule Muro.Emit.CSharpTest do
   # class is `MuroValues`, not `Values`, so an impl or stem named
   # `Values` is not the helper class.
   @helper_types MapSet.new(~w(
-    Unit MuroBytes MuroAtom MuroNone MuroSome MuroWBool MuroNat MuroValues
+    Unit MuroBytes MuroAtom IMuroOpt MuroNone MuroSome MuroNat MuroValues
   ))
 
   @reserved_methods MapSet.new(["MURO_BOOK", "MuroValues"])
@@ -204,17 +211,21 @@ defmodule Muro.Emit.CSharpTest do
   end
 
   @doc """
-  True when `name` is a C# type name. Each segment is an identifier
-  that is not a keyword, or `@` plus an identifier. A bare keyword is
-  refused. An empty segment is refused. `Host.Rounding` and `@class`
-  are accepted. `class`, `1bad`, `.Rounding`, and `Rounding.` are not.
+  True when `name` is a C# type name. An optional leading `global::`
+  prefix is accepted. Each segment is an identifier that is not a
+  keyword, or `@` plus an identifier. A bare keyword is refused. An
+  empty segment is refused. `Host.Rounding`, `global::Host.Rounding`,
+  and `@class` are accepted. `class`, `1bad`, `.Rounding`, `Rounding.`,
+  `global::`, and `global::class` are not.
   """
-  def type_name?(name) when is_binary(name) and name != "" do
+  def type_name?("global::" <> rest) when rest != "", do: plain_type_name?(rest)
+  def type_name?(name) when is_binary(name) and name != "", do: plain_type_name?(name)
+  def type_name?(_other), do: false
+
+  defp plain_type_name?(name) do
     segs = String.split(name, ".", trim: false)
     segs != [] and Enum.all?(segs, &type_segment?/1)
   end
-
-  def type_name?(_other), do: false
 
   defp render_noted(path, book, opts, impl, explicit?) do
     gloss = glossary(book)
@@ -242,7 +253,7 @@ defmodule Muro.Emit.CSharpTest do
     Keyword.merge(opts,
       print: fn term, scope ->
         case typed(peel(term), scope, gloss) do
-          {:ok, source, _ty, used} -> {:ok, {source, used}}
+          {:ok, source, ty, used} -> {:ok, {source, ty, used}}
           {:error, _} = err -> err
         end
       end,
@@ -492,9 +503,9 @@ defmodule Muro.Emit.CSharpTest do
       |> add_row(used.unit, "public readonly record struct Unit;")
       |> add_row(used.bytes, "public readonly record struct MuroBytes(string Hex);")
       |> add_row(used.atom, "public readonly record struct MuroAtom(string Name);")
-      |> add_row(used.none, "public readonly record struct MuroNone;")
-      |> add_row(used.some, "public readonly record struct MuroSome<T0>(T0 F0);")
-      |> add_row(used.wbool, "public readonly record struct MuroWBool(bool Value);")
+      |> add_row(used.none or used.some, "public interface IMuroOpt { }")
+      |> add_row(used.none, "public readonly record struct MuroNone : IMuroOpt;")
+      |> add_row(used.some, "public readonly record struct MuroSome<T0>(T0 F0) : IMuroOpt;")
 
     rows =
       if used.nat do
@@ -517,22 +528,35 @@ defmodule Muro.Emit.CSharpTest do
   defp add_row(rows, false, _row), do: rows
 
   defp ctor_rows(used, gloss) do
-    gloss.order
-    |> Enum.filter(&MapSet.member?(used.ctors, &1))
-    |> Enum.map(fn name ->
-      info = Map.fetch!(gloss.ctors, name)
-      record_decl(info.cs, info.live)
-    end)
+    {rows, _emitted} =
+      gloss.order
+      |> Enum.filter(&MapSet.member?(used.ctors, &1))
+      |> Enum.reduce({[], MapSet.new()}, fn name, {acc, emitted} ->
+        info = Map.fetch!(gloss.ctors, name)
+
+        {acc, emitted} =
+          if is_binary(info.iface) and not MapSet.member?(emitted, info.iface) do
+            {["public interface #{info.iface} { }" | acc], MapSet.put(emitted, info.iface)}
+          else
+            {acc, emitted}
+          end
+
+        {[record_decl(info.cs, info.live, info.iface) | acc], emitted}
+      end)
+
+    Enum.reverse(rows)
   end
 
-  defp record_decl(name, 0), do: "public readonly record struct #{name};"
+  defp record_decl(name, 0, nil), do: "public readonly record struct #{name};"
+  defp record_decl(name, 0, iface), do: "public readonly record struct #{name} : #{iface};"
 
-  defp record_decl(name, n) when n > 0 do
+  defp record_decl(name, n, iface) when n > 0 do
     t_prefix = if String.match?(name, ~r/\AT\d+\z/), do: "MT", else: "T"
     f_prefix = if String.match?(name, ~r/\AF\d+\z/), do: "MF", else: "F"
     params = Enum.map_join(0..(n - 1), ", ", &"#{t_prefix}#{&1}")
     fields = Enum.map_join(0..(n - 1), ", ", &"#{t_prefix}#{&1} #{f_prefix}#{&1}")
-    "public readonly record struct #{name}<#{params}>(#{fields});"
+    impl_clause = if is_binary(iface), do: " : #{iface}", else: ""
+    "public readonly record struct #{name}<#{params}>(#{fields})#{impl_clause};"
   end
 
   defp tests_src([], _impl), do: ""
@@ -545,7 +569,7 @@ defmodule Muro.Emit.CSharpTest do
     [global::Xunit.Fact(DisplayName = #{cs_str(message)})]
     public void #{test.cs_fun}()
     {
-        global::Xunit.Assert.Equal(#{side(test.rhs, impl)}, #{side(test.lhs, impl)});
+        #{assert_stmt(test.rhs, test.lhs, impl)}
     }
     """
     |> String.trim_trailing("\n")
@@ -564,6 +588,21 @@ defmodule Muro.Emit.CSharpTest do
     |> String.trim_trailing("\n")
   end
 
+  defp assert_stmt({:value, {"true", "bool", _}}, lhs, impl),
+    do: "global::Xunit.Assert.True(#{side(lhs, impl)});"
+
+  defp assert_stmt({:value, {"false", "bool", _}}, lhs, impl),
+    do: "global::Xunit.Assert.False(#{side(lhs, impl)});"
+
+  defp assert_stmt(rhs, {:value, {"true", "bool", _}}, impl),
+    do: "global::Xunit.Assert.True(#{side(rhs, impl)});"
+
+  defp assert_stmt(rhs, {:value, {"false", "bool", _}}, impl),
+    do: "global::Xunit.Assert.False(#{side(rhs, impl)});"
+
+  defp assert_stmt(rhs, lhs, impl),
+    do: "global::Xunit.Assert.Equal(#{side(rhs, impl)}, #{side(lhs, impl)});"
+
   # The right-hand side is the expected value. `Assert.Equal` takes
   # that argument first. A call names the implementation type. Every
   # impl path is written `global::T`, so neither the nested `MuroValues`
@@ -574,8 +613,9 @@ defmodule Muro.Emit.CSharpTest do
   defp side({:call, fun, args}, impl),
     do: "#{qualify_impl(impl)}.#{fun}(#{Enum.map_join(args, ", ", &elem(&1, 0))})"
 
-  defp side({:value, {source, _used}}, _impl), do: source
+  defp side({:value, {source, _ty, _used}}, _impl), do: source
 
+  defp qualify_impl("global::" <> _ = impl), do: impl
   defp qualify_impl(impl), do: "global::" <> impl
 
   defp one_line(text) do
@@ -601,7 +641,6 @@ defmodule Muro.Emit.CSharpTest do
       unit: false,
       none: false,
       some: false,
-      wbool: false,
       ctors: MapSet.new()
     }
   end
@@ -618,7 +657,6 @@ defmodule Muro.Emit.CSharpTest do
       unit: a.unit or b.unit,
       none: a.none or b.none,
       some: a.some or b.some,
-      wbool: a.wbool or b.wbool,
       ctors: MapSet.union(a.ctors, b.ctors)
     }
   end
@@ -631,18 +669,36 @@ defmodule Muro.Emit.CSharpTest do
     end)
   end
 
-  defp used_of_side({:value, {_source, used}}), do: used
+  defp used_of_side({:value, {_source, _ty, used}}), do: used
 
   defp used_of_side({:call, _fun, args}) do
-    Enum.reduce(args, empty_used(), fn {_source, used}, acc -> merge_used(acc, used) end)
+    Enum.reduce(args, empty_used(), fn {_source, _ty, used}, acc -> merge_used(acc, used) end)
   end
 
   defp glossary(book) do
+    {ifaces, used} =
+      Enum.reduce(book, {%{}, @helper_types}, fn
+        %{kind: :data, name: data, ctors: declared}, {ifaces, used} when length(declared) > 1 ->
+          if Map.has_key?(ifaces, data) do
+            {ifaces, used}
+          else
+            {iface, used} =
+              claim_free("IMuro" <> fold_plain(data), used, &finish_type/1, @helper_types)
+
+            {Map.put(ifaces, data, iface), used}
+          end
+
+        _other, acc ->
+          acc
+      end)
+
     {ctors, _amb, _used, order} =
-      Enum.reduce(book, {%{}, MapSet.new(), @helper_types, []}, fn
+      Enum.reduce(book, {%{}, MapSet.new(), used, []}, fn
         %{kind: :data, name: data, ctors: declared}, {ctors, amb, used, order} ->
+          iface = Map.get(ifaces, data)
+
           Enum.reduce(declared, {ctors, amb, used, order}, fn ctor, {ctors, amb, used, order} ->
-            add_ctor(ctors, amb, used, order, ctor, data)
+            add_ctor(ctors, amb, used, order, ctor, data, iface)
           end)
 
         _other, acc ->
@@ -652,7 +708,7 @@ defmodule Muro.Emit.CSharpTest do
     %{ctors: ctors, order: Enum.reverse(order)}
   end
 
-  defp add_ctor(ctors, amb, used, order, ctor, data) do
+  defp add_ctor(ctors, amb, used, order, ctor, data, iface) do
     name = ctor.name
 
     cond do
@@ -666,7 +722,7 @@ defmodule Muro.Emit.CSharpTest do
         qtys = qty_list(ctor.type)
         {cs, used} = claim_type(name, used)
         live = Enum.count(qtys, &(&1 != :erased))
-        info = %{cs: cs, qtys: qtys, live: live, data: data}
+        info = %{cs: cs, qtys: qtys, live: live, data: data, iface: iface}
         {Map.put(ctors, name, info), amb, used, [name | order]}
     end
   end
@@ -717,13 +773,13 @@ defmodule Muro.Emit.CSharpTest do
   defp typed({:word, false, []}, _book, _gloss), do: wbool_src(false)
 
   defp typed({:word, :none, []}, _book, _gloss) do
-    {:ok, "new MuroValues.MuroNone()", "MuroValues.MuroNone", used_flag(:none)}
+    {:ok, "new MuroValues.MuroNone()", "MuroValues.IMuroOpt", used_flag(:none)}
   end
 
   defp typed({:word, :some, [payload]}, book, gloss) do
     case typed(peel(payload), book, gloss) do
       {:ok, src, ty, used} ->
-        {:ok, "new MuroValues.MuroSome<#{ty}>(#{src})", "MuroValues.MuroSome<#{ty}>",
+        {:ok, "new MuroValues.MuroSome<#{ty}>(#{src})", "MuroValues.IMuroOpt",
          merge_used(used, used_flag(:some))}
 
       {:error, _} = err ->
@@ -787,7 +843,7 @@ defmodule Muro.Emit.CSharpTest do
 
   defp wbool_src(value) when is_boolean(value) do
     lit = if value, do: "true", else: "false"
-    {:ok, "new MuroValues.MuroWBool(#{lit})", "MuroValues.MuroWBool", used_flag(:wbool)}
+    {:ok, lit, "bool", empty_used()}
   end
 
   defp word_src(k, n) do
@@ -819,7 +875,7 @@ defmodule Muro.Emit.CSharpTest do
           {:ok, live} ->
             case print_many(live, book, gloss) do
               {:ok, srcs, tys, used} ->
-                ctor_src(info.cs, srcs, tys, merge_used(used, used_ctor(name)))
+                ctor_src(info.cs, info.iface, srcs, tys, merge_used(used, used_ctor(name)))
 
               {:error, _} = err ->
                 err
@@ -834,14 +890,16 @@ defmodule Muro.Emit.CSharpTest do
     end
   end
 
-  defp ctor_src(name, [], [], used) do
-    {:ok, "new MuroValues.#{name}()", "MuroValues.#{name}", used}
+  defp ctor_src(name, iface, [], [], used) do
+    ty = if is_binary(iface), do: "MuroValues.#{iface}", else: "MuroValues.#{name}"
+    {:ok, "new MuroValues.#{name}()", ty, used}
   end
 
-  defp ctor_src(name, srcs, tys, used) do
+  defp ctor_src(name, iface, srcs, tys, used) do
     args = Enum.join(tys, ", ")
     fields = Enum.join(srcs, ", ")
-    {:ok, "new MuroValues.#{name}<#{args}>(#{fields})", "MuroValues.#{name}<#{args}>", used}
+    ty = if is_binary(iface), do: "MuroValues.#{iface}", else: "MuroValues.#{name}<#{args}>"
+    {:ok, "new MuroValues.#{name}<#{args}>(#{fields})", ty, used}
   end
 
   defp live_args(info, args) do
