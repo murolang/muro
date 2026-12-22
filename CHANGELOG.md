@@ -20,6 +20,14 @@ Fixes C# (`--backend csharp-test`), F# (`--backend fsharp-test`), and shared man
   - Reports explicit CRLF line-ending and UTF-8 BOM diagnostics in `Muro.Gen.classify/7` instead of a generic mismatch message.
   - Updates `manual/csharp-test.md`, `manual/fsharp-test.md`, `manual/gen.md`, `manual/check-json.md`, `manual/binary.md`, CLI help pages, and regenerates `test/fixtures/emit-examples.digest` for 0.28.33.
 
+## 0.28.32
+
+Adds a Muro semantics for the Core Erlang subset accepted by `muro lower --from beam` under `core-erlang/` (`core-erlang/book.muro`), checked by `mix muro.check core-erlang/book.muro` with no axioms and no holes (first cut of #548). The manual page is [Core Erlang semantics](manual/core-erlang.md).
+
+- **Pure-fragment lowering agreement (`core-erlang/value.muro`, `core-erlang/fragment.muro`).** Imports `BVal` from `lib/muro/beam/runtime.muro`, defines environments (`Env`, `env_get`), models the pure expression fragment (`SExpr`, including literals, variables, cons, tuples, empty map, one-variable `let`, `seq`, guard `try`, and the full unary/binary/ternary BIF allowlist including `erlang:is_record/2,3` and `Elixir.Map` argument reordering), and proves `lower_agrees : Π (e : SExpr) → Π (+ env : Env) → {seval e env ≡ sinterp (slower e) env : BVal}` via `bind_cong`.
+- **Fuel-bounded subset evaluator and mailbox step (`core-erlang/semantics.muro`).** Models `CTerm`, `Mod`, pattern matching (`pmatch`, `pmatch_spine`, `pmatch_kvs` with subset map lookup, aliases, and uniform `b_err` propagation), guards (`guard_of` and `catch_guard` preserving both `b_err "overflow"` and `b_err "out of fuel"` so later clauses cannot succeed after overflow or fuel exhaustion), single- and multi-value `case` / `let`, `c_if`, `c_fail`, `c_field`, local calls (`c_apply`), and single-mailbox `gen_server` steps (`gs_init`, `gs_step`, `gs_cont`), checked by closed `refl` equations including tuple-record `is_record/2,3`, `badrecord`, and fuel-bound guard preservation.
+- **Docs & test (`manual/core-erlang.md`, `manual/beam.md`, `manual/manifest.yml`, `AGENTS.md`, `llms.txt`, `test/muro_core_erlang_test.exs`).** Documents what is proved versus unchecked (the correspondence with Elixir's `Muro.Beam.Lower` and with ELTE remains unchecked) and checks `core-erlang/book.muro` with zero axioms in ExUnit.
+
 ## 0.28.31
 
 Extends `muro lower --from beam` to accept Erlang tuple records (`-record(name, {...}).`) across field access, single- and multi-field record updates, patterns, and `erlang:is_record/2,3`, while continuing to refuse OTP 29 native records (`-record #name{...}.`) with clear record-specific diagnostics (#549).

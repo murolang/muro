@@ -256,6 +256,11 @@ pages:
     title: BEAM lowering
     summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules into Muro terms and checks bounded client interleavings under OTP mailbox semantics.
     section: Tools
+  - file: core-erlang.md
+    slug: core-erlang
+    title: Core Erlang semantics
+    summary: A Muro semantics of the Core Erlang subset the BEAM lowering accepts, and the fragment agreement between evaluation and the Muro model of that lowering.
+    section: Tools
   - file: check-json.md
     slug: check-json
     title: Check JSON

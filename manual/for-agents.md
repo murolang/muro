@@ -83,6 +83,7 @@ Users still only run Mix. If you are doing Job A, you are not doing Job B.
 manual/                 this book (muro-lang.dev). Not ExDoc.
 examples/*.muro         programs
 examples/cshrl/         CSHRL: lib/ on params, envs/ supply them
+core-erlang/            Core Erlang subset semantics and lower_agrees
 lib/muro/parser.ex      .muro → named FOAS
 lib/muro/ast.ex         named FOAS, to_db
 lib/muro/print.ex       surface syntax, locations, hole messages
