@@ -204,7 +204,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.print_value({:nat, 18_446_744_073_709_551_616}, []) ==
              {:ok, "MuroValues.MuroNat(\"18446744073709551616\")"}
 
-    assert FSharpTest.print_value(:one, []) == {:ok, "MuroValues.Unit"}
+    assert FSharpTest.print_value(:one, []) == {:ok, "()"}
 
     assert FSharpTest.print_value({:pair, {:nat, 1}, {:nat, 2}}, []) ==
              {:ok, "(MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"2\"))"}
@@ -225,10 +225,13 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert FSharpTest.print_value({:word, true, []}, []) == {:ok, "true"}
     assert FSharpTest.print_value({:word, false, []}, []) == {:ok, "false"}
 
-    assert FSharpTest.print_value({:word, :none, []}, []) == {:ok, "MuroValues.MuroNone"}
+    assert FSharpTest.print_value({:word, :none, []}, []) == {:ok, "Option<obj>.None"}
+
+    assert FSharpTest.print_value({:word, :none, []}, [], impl: "MyApp.Pricing") ==
+             {:ok, "None"}
 
     assert FSharpTest.print_value({:word, :some, [{:word, {:lit, :u8, 5}, []}]}, []) ==
-             {:ok, "MuroValues.MuroSome(5uy)"}
+             {:ok, "Some(5uy)"}
 
     assert FSharpTest.print_value({:slit, "hi"}, []) == {:ok, "\"hi\""}
     assert FSharpTest.print_value({:slit, "a\"b"}, []) == {:ok, "\"a\\\"b\""}
@@ -240,7 +243,7 @@ defmodule Muro.EmitFSharpSuiteTest do
              {:ok, "MuroValues.MuroBytes(\"ff\")"}
 
     assert FSharpTest.print_value({:atom, "red"}, []) ==
-             {:ok, "MuroValues.MuroAtom(\"red\")"}
+             {:ok, "\"red\""}
 
     assert FSharpTest.print_value({:lam, :affine, :nat, "n", :ze}, []) == {:error, :function}
     assert FSharpTest.print_value({:unf, :ze, :ze}, []) == {:error, :stream}
@@ -282,14 +285,16 @@ defmodule Muro.EmitFSharpSuiteTest do
     refute source =~ "open System.Globalization"
     refute source =~ "open Xunit"
     refute source =~ "using "
-    refute source =~ "byte[]"
     refute source =~ "MuroAtom"
-
-    assert source =~ "type Unit = | Unit"
-    assert source =~ "type MuroBytes = MuroBytes of string"
-    assert source =~ "type MuroNone = | MuroNone"
-    assert source =~ "type MuroSome<'T0> = MuroSome of 'T0"
+    refute source =~ "type Unit"
+    refute source =~ "MuroNone"
+    refute source =~ "MuroSome"
     refute source =~ "MuroWBool"
+
+    assert source =~ """
+               let MuroBytes (hex: string) : byte[] =
+                   global.System.Convert.FromHexString(hex)
+           """
 
     assert source =~ """
                let MuroNat (digits: string) : bigint =
@@ -311,7 +316,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~
              "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"2\"), MuroValues.MuroNat(\"2\"))"
 
-    assert source =~ "global.Xunit.Assert.Equal(MuroValues.Unit, MuroValues.Unit)"
+    assert source =~ "let unit_ok () = global.Xunit.Assert.Equal((), ())"
     assert source =~ "global.Xunit.Assert.Equal(MuroValues.red.red, MuroValues.red.red)"
 
     assert source =~
@@ -325,15 +330,14 @@ defmodule Muro.EmitFSharpSuiteTest do
 
     assert source =~ "let flag_ok () = global.Xunit.Assert.Equal(true, true)"
 
-    assert source =~ "global.Xunit.Assert.Equal(MuroValues.MuroNone, MuroValues.MuroNone)"
+    assert source =~ "global.Xunit.Assert.Equal(Option<obj>.None, Option<obj>.None)"
 
-    assert source =~
-             "global.Xunit.Assert.Equal(MuroValues.MuroSome(5uy), MuroValues.MuroSome(5uy))"
+    assert source =~ "global.Xunit.Assert.Equal(Some(5uy), Some(5uy))"
 
     assert source =~ "let say_ok () = global.Xunit.Assert.Equal(\"hi\", \"hi\")"
 
     assert source =~
-             "global.Xunit.Assert.Equal(MuroValues.MuroBytes(\"6162\"), MuroValues.MuroBytes(\"6162\"))"
+             "global.Xunit.Assert.Equal<byte[]>(MuroValues.MuroBytes(\"6162\"), MuroValues.MuroBytes(\"6162\"))"
 
     assert source =~
              "global.Xunit.Assert.Equal(\n        MuroValues.cons.cons (MuroValues.MuroNat(\"1\"), MuroValues.nil.nil),\n        MuroValues.cons.cons (MuroValues.MuroNat(\"1\"), MuroValues.nil.nil)\n    )"
@@ -387,11 +391,27 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~
              "global.Xunit.Assert.Equal(MuroValues.MuroNat(\"1\"), global.Host.Rounding.round (MuroValues.MuroNat(\"1\")))"
 
-    assert source =~ "global.Xunit.Assert.Equal(MuroValues.Unit, global.Host.Rounding.unit ())"
+    assert source =~ "global.Xunit.Assert.Equal((), global.Host.Rounding.unit ())"
+
+    assert source =~ "global.Xunit.Assert.Equal((), global.Host.Rounding.``class`` ())"
+
+    assert source =~ "global.Xunit.Assert.Equal(None, global.Host.Rounding.hole ())"
+    assert source =~ "global.Xunit.Assert.Equal(Some(5uy), global.Host.Rounding.hit ())"
 
     assert source =~
-             "global.Xunit.Assert.Equal(MuroValues.Unit, global.Host.Rounding.``class`` ())"
+             "global.Xunit.Assert.Equal(global.Host.Rounding.Color.red, global.Host.Rounding.paint ())"
 
+    assert source =~
+             "global.Host.Rounding.Color.box (MuroValues.MuroNat(\"2\"))"
+
+    assert source =~
+             "global.Host.Rounding.List.cons (MuroValues.MuroNat(\"1\"), global.Host.Rounding.List.nil)"
+
+    assert source =~
+             "global.Xunit.Assert.Equal<byte[]>(MuroValues.MuroBytes(\"6162\"), global.Host.Rounding.raw ())"
+
+    refute source =~ "type red ="
+    refute source =~ "type nil ="
     refute source =~ "MuroValues.MuroNat(\"1\"), MuroValues.MuroNat(\"1\")"
 
     assert {:error, "impl must be an F# module name, got: \"class\""} =
@@ -462,7 +482,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "MuroValues.MuroNat_2"
     assert source =~ "MuroValues.Values"
     assert source =~ "MuroValues.MuroValues_2"
-    assert source =~ "MuroValues.MuroAtom(\"red\")"
+    assert source =~ "global.Xunit.Assert.Equal(\"red\", \"red\")"
     assert source =~ "[<RequireQualifiedAccess>]\n    type record = | record"
     assert source =~ "type MuroBytes_2 = | MuroBytes_2"
     assert source =~ "type MuroNat_2 = | MuroNat_2"
@@ -479,6 +499,9 @@ defmodule Muro.EmitFSharpSuiteTest do
 
     assert fact_names(baked) == fact_names(source)
     assert baked =~ "global.Host.Idents.zero ()"
+    assert baked =~ "global.Host.Idents.Wrap.MuroBytes"
+    assert baked =~ "global.Host.Idents.Wrap.MuroValues"
+    refute baked =~ "type MuroBytes_2"
   end
 
   test "words, a Nat above ulong, and a union inside a pair are literals" do
@@ -499,7 +522,7 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert source =~ "global.Xunit.Assert.Equal(\"a\\\"b\", \"a\\\"b\")"
 
     assert source =~
-             "global.Xunit.Assert.Equal(MuroValues.MuroBytes(\"ff\"), MuroValues.MuroBytes(\"ff\"))"
+             "global.Xunit.Assert.Equal<byte[]>(MuroValues.MuroBytes(\"ff\"), MuroValues.MuroBytes(\"ff\"))"
 
     assert source =~
              "global.Xunit.Assert.Equal(\n        (MuroValues.MuroNat(\"1\"), MuroValues.red.red),\n        (MuroValues.MuroNat(\"1\"), MuroValues.red.red)\n    )"
@@ -896,12 +919,12 @@ defmodule Muro.EmitFSharpSuiteTest do
     assert {:ok, %{source: source, tests: 7, skips: []}} =
              Muro.emit_fsharp_test(path, root: dir, book: "pwords.muro", impl: "WordHost")
 
-    assert source =~ "global.WordHost.f_u8 (5uy)"
-    assert source =~ "global.WordHost.f_u32 (7u)"
-    assert source =~ "global.WordHost.f_u64 (9UL)"
+    assert source =~ "global.WordHost.f_u8 5uy"
+    assert source =~ "global.WordHost.f_u32 7u"
+    assert source =~ "global.WordHost.f_u64 9UL"
     assert source =~ "global.WordHost.f_i64 (-1L)"
-    assert source =~ "global.WordHost.f_wb (true)"
-    assert source =~ "global.WordHost.f_opt (MuroValues.MuroSome(3uy))"
+    assert source =~ "global.WordHost.f_wb true"
+    assert source =~ "global.WordHost.f_opt (Some(3uy))"
     assert source =~ "global.WordHost.p64 ()"
   end
 
@@ -1077,6 +1100,253 @@ defmodule Muro.EmitFSharpSuiteTest do
     {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
     assert test_code == 0, test_out
     assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+23,\s+Skipped:\s+0/
+  end
+
+  @tag skip: @dotnet_skip
+  @tag timeout: 180_000
+  test "--impl interops with idiomatic curried F# host modules for DUs, recursive data, Opt, Bytes, Unit, Atom, and primitives" do
+    dir = tmp_dir()
+
+    pricing_path =
+      write_book(dir, "pricing.muro", """
+      data Tier : Type where
+        Free : Tier
+        Paid : U64 → Tier
+
+      data Point : Type where
+        Mk : U64 → U64 → Point
+
+      data Color : Type where
+        red : Color
+        box : Nat → Color
+
+      data List (A : Type) : Type where
+        nil : List A
+        cons : A → List A → List A
+
+      data Tree (A : Type) : Type where
+        Leaf : A → Tree A
+        Node : Tree A → Tree A → Tree A
+
+      data ExtTier : Type where
+        EFree : ExtTier
+        EPaid : U64 → ExtTier
+
+      def add-u64 : run Π (a : U64) → Π (b : U64) → U64 :=
+        λ (a : U64) → λ (b : U64) → addi a b
+      def is-zero : run Π (a : U64) → WBool :=
+        λ (a : U64) → eqi a (toU64 0)
+      def tier-of : run Π (n : U64) → Tier :=
+        λ (n : U64) → Paid n
+      def free-tier : run Tier := Free
+      def mk-point : run Π (x : U64) → Π (y : U64) → Point :=
+        λ (x : U64) → λ (y : U64) → Mk x y
+      def color-red : run Color := red
+      def color-box : run Π (n : Nat) → Color := λ (n : Nat) → box n
+      def nums : run List Nat := cons (suc 0) (cons (suc (suc 0)) nil)
+      def empty-nums : run List Nat := nil
+      def sample-tree : run Tree U64 := Node (Leaf (toU64 1)) (Leaf (toU64 2))
+      def ext-tier : run Π (n : U64) → ExtTier := λ (n : U64) → EPaid n
+      def unit-val : run Unit := tt
+      def take-unit : run Π (u : Unit) → Π (x : U64) → U64 :=
+        λ (_ : Unit) → λ (x : U64) → x
+      def opt-none : run Opt U8 := wnone
+      def opt-some : run Π (x : U8) → Opt U8 := λ (x : U8) → wsome x
+      def opt-nested-none : run Opt (Opt U8) := wsome wnone
+      def opt-nested-some : run Opt (Opt U8) := wsome (wsome (toU8 9))
+      def raw-bytes : run Bytes := b"ab"
+      def empty-bytes : run Bytes := b""
+      def pair-bytes : run Bytes × Bytes := (b"ab", b"cd")
+      def echo-bytes : run Π (b : Bytes) → Bytes := λ (b : Bytes) → b
+      def atom-tag : run Atom := :gold-tier
+      def echo-atom : run Π (a : Atom) → Atom := λ (a : Atom) → a
+      def neg-sub : run Π (a : I64) → Π (b : I64) → I64 :=
+        λ (a : I64) → λ (b : I64) → subi a b
+      def say-hi : run String := "hello"
+
+      def add-ok : evidence {add-u64 (toU64 2) (toU64 3) ≡ toU64 5 : U64} := refl
+      def zero-ok : evidence {is-zero (toU64 0) ≡ wtrue : WBool} := refl
+      def nonzero-ok : evidence {is-zero (toU64 7) ≡ wfalse : WBool} := refl
+      def tier-ok : evidence {tier-of (toU64 5) ≡ Paid (toU64 5) : Tier} := refl
+      def free-ok : evidence {free-tier ≡ Free : Tier} := refl
+      def point-ok : evidence {mk-point (toU64 3) (toU64 4) ≡ Mk (toU64 3) (toU64 4) : Point} := refl
+      def red-ok : evidence {color-red ≡ red : Color} := refl
+      def box-ok : evidence {color-box (suc (suc 0)) ≡ box (suc (suc 0)) : Color} := refl
+      def nums-ok : evidence {nums ≡ cons (suc 0) (cons (suc (suc 0)) nil) : List Nat} := refl
+      def empty-nums-ok : evidence {empty-nums ≡ nil : List Nat} := refl
+      def tree-ok : evidence {sample-tree ≡ Node (Leaf (toU64 1)) (Leaf (toU64 2)) : Tree U64} := refl
+      def ext-ok : evidence {ext-tier (toU64 9) ≡ EPaid (toU64 9) : ExtTier} := refl
+      def unit-ok : evidence {unit-val ≡ tt : Unit} := refl
+      def take-unit-ok : evidence {take-unit tt (toU64 42) ≡ toU64 42 : U64} := refl
+      def opt-none-ok : evidence {opt-none ≡ wnone : Opt U8} := refl
+      def opt-some-ok : evidence {opt-some (toU8 5) ≡ wsome (toU8 5) : Opt U8} := refl
+      def opt-nested-none-ok : evidence {opt-nested-none ≡ wsome wnone : Opt (Opt U8)} := refl
+      def opt-nested-some-ok : evidence {opt-nested-some ≡ wsome (wsome (toU8 9)) : Opt (Opt U8)} := refl
+      def raw-ok : evidence {raw-bytes ≡ b"ab" : Bytes} := refl
+      def empty-bytes-ok : evidence {empty-bytes ≡ b"" : Bytes} := refl
+      def pair-bytes-ok : evidence {pair-bytes ≡ (b"ab", b"cd") : Bytes × Bytes} := refl
+      def echo-bytes-ok : evidence {echo-bytes b"xy" ≡ b"xy" : Bytes} := refl
+      def atom-ok : evidence {atom-tag ≡ :gold-tier : Atom} := refl
+      def echo-atom-ok : evidence {echo-atom :silver ≡ :silver : Atom} := refl
+      def neg-ok : evidence {neg-sub (toI64 0) (toI64 1) ≡ subi (toI64 0) (toI64 1) : I64} := refl
+      def say-ok : evidence {say-hi ≡ "hello" : String} := refl
+      def None : evidence {opt-none ≡ wnone : Opt U8} := refl
+      def Some : evidence {opt-some (toU8 1) ≡ wsome (toU8 1) : Opt U8} := refl
+      def Option : evidence {opt-none ≡ wnone : Opt U8} := refl
+      """)
+
+    assert {:ok, %{source: pricing_src, tests: 29, skips: []}} =
+             Muro.emit_fsharp_test(pricing_path,
+               root: dir,
+               book: "pricing.muro",
+               impl: "MyApp.Pricing"
+             )
+
+    assert pricing_src =~ "global.MyApp.Pricing.add_u64 2UL 3UL"
+    assert pricing_src =~ "global.MyApp.Pricing.is_zero 0UL"
+    assert pricing_src =~ "global.MyApp.Pricing.Tier.Paid(5UL)"
+    assert pricing_src =~ "global.MyApp.Pricing.Tier.Free"
+    assert pricing_src =~ "global.MyApp.Pricing.Color.red"
+    assert pricing_src =~ "global.MyApp.Pricing.List.cons"
+    assert pricing_src =~ "global.MyApp.Pricing.Tree.Node"
+    assert pricing_src =~ "global.MyApp.Pricing.take_unit () 42UL"
+    assert pricing_src =~ "global.Xunit.Assert.Equal(None, global.MyApp.Pricing.opt_none ())"
+    assert pricing_src =~ "global.Xunit.Assert.Equal<byte[]>("
+    assert pricing_src =~ "let None_2 () ="
+    assert pricing_src =~ "let Some_2 () ="
+    assert pricing_src =~ "let Option_2 () ="
+    refute pricing_src =~ "type Tier"
+    refute pricing_src =~ "type Color"
+
+    proj = Path.join(dir, "proj")
+
+    {new_out, new_code} =
+      dotnet([
+        "new",
+        "xunit",
+        "-lang",
+        "F#",
+        "-n",
+        "PricingInterop",
+        "--framework",
+        Muro.Test.Dotnet.target_framework(),
+        "-o",
+        proj
+      ])
+
+    assert new_code == 0, new_out
+    template = Path.join(proj, "Tests.fs")
+    if File.regular?(template), do: File.rm!(template)
+
+    File.write!(Path.join(proj, "Domain.fs"), """
+    namespace Domain
+
+    type ExtTier =
+        | EFree
+        | EPaid of uint64
+
+    module ProdLists =
+        // Production code using F#'s built-in list type, adapted by Host.fs.
+        let sampleNumbers () : bigint list = [ 1I; 2I ]
+    """)
+
+    File.write!(Path.join(proj, "Host.fs"), """
+    namespace MyApp
+
+    module Pricing =
+        type Tier =
+            | Free
+            | Paid of uint64
+
+        type Point = Mk of uint64 * uint64
+
+        [<RequireQualifiedAccess>]
+        type Color =
+            | red
+            | box of bigint
+
+        [<RequireQualifiedAccess>]
+        type List<'A> =
+            | nil
+            | cons of 'A * List<'A>
+
+        let rec private ofFsList (xs: 'A list) : List<'A> =
+            match xs with
+            | [] -> List.nil
+            | h :: t -> List.cons (h, ofFsList t)
+
+        type Tree<'A> =
+            | Leaf of 'A
+            | Node of Tree<'A> * Tree<'A>
+
+        type ExtTier = Domain.ExtTier
+
+        let add_u64 (a: uint64) (b: uint64) : uint64 = a + b
+        let is_zero (a: uint64) : bool = a = 0UL
+        let tier_of (n: uint64) : Tier = Paid n
+        let free_tier () : Tier = Free
+        let mk_point (x: uint64) (y: uint64) : Point = Mk(x, y)
+        let color_red () : Color = Color.red
+        let color_box (n: bigint) : Color = Color.box n
+        let nums () : List<bigint> = ofFsList (Domain.ProdLists.sampleNumbers ())
+        let empty_nums () : List<bigint> = ofFsList []
+        let sample_tree () : Tree<uint64> = Node(Leaf 1UL, Leaf 2UL)
+        let ext_tier (n: uint64) : ExtTier = ExtTier.EPaid n
+        let unit_val () : unit = ()
+        let take_unit () (x: uint64) : uint64 = x
+        let opt_none () : byte option = None
+        let opt_some (x: byte) : byte option = Some x
+        let opt_nested_none () : byte option option = Some None
+        let opt_nested_some () : byte option option = Some(Some 9uy)
+        let raw_bytes () : byte[] = [| 0x61uy; 0x62uy |]
+        let empty_bytes () : byte[] = Array.empty<byte>
+        let pair_bytes () : byte[] * byte[] = ([| 0x61uy; 0x62uy |], [| 0x63uy; 0x64uy |])
+        let echo_bytes (b: byte[]) : byte[] = b
+        let atom_tag () : string = "gold-tier"
+        let echo_atom (a: string) : string = a
+        let neg_sub (a: int64) (b: int64) : int64 = a - b
+        let say_hi () : string = "hello"
+    """)
+
+    File.write!(Path.join(proj, "PricingTests.fs"), pricing_src)
+
+    fsproj = Path.join(proj, "PricingInterop.fsproj")
+
+    compile =
+      ["Domain.fs", "Host.fs", "PricingTests.fs"]
+      |> Enum.map_join("\n", &"    <Compile Include=\"#{&1}\" />")
+
+    File.write!(
+      fsproj,
+      fsproj
+      |> File.read!()
+      |> String.replace(~r/[ \t]*<Compile Include="Tests\.fs"\s*\/>/, compile)
+    )
+
+    {build_out, build_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert build_code == 0, build_out
+    assert build_out =~ "0 Warning(s)"
+    assert build_out =~ "0 Error(s)"
+
+    {test_out, test_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert test_code == 0, test_out
+    assert test_out =~ ~r/Failed:\s+0,\s+Passed:\s+29,\s+Skipped:\s+0/
+
+    # Confirm a wrong byte[] payload fails Assert.Equal<byte[]> structurally.
+    host_path = Path.join(proj, "Host.fs")
+
+    File.write!(
+      host_path,
+      host_path
+      |> File.read!()
+      |> String.replace("[| 0x61uy; 0x62uy |]", "[| 0x61uy; 0x63uy |]", global: false)
+    )
+
+    {_rb, rb_code} = dotnet(["build", proj, "-warnaserror", "--nologo"])
+    assert rb_code == 0
+    {fail_out, fail_code} = dotnet(["test", proj, "--no-build", "--nologo"])
+    assert fail_code != 0
+    assert fail_out =~ "Failed!"
   end
 
   defp fs(text) do

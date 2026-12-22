@@ -80,6 +80,34 @@ defmodule Muro.EmitFantomasTest do
   def wrap-nat : run Π (n : Nat) → Nat := λ (n : Nat) → n
   def wrap-big : evidence {wrap-nat 12345678901234567890 ≡ 12345678901234567890 : Nat} := refl
 
+  def UpperFun : run Π (a : Nat) → Π (b : Nat) → Nat :=
+    λ (a : Nat) → λ (_ : Nat) → a
+  def upper-fun-ok : evidence {UpperFun 1 2 ≡ 1 : Nat} := refl
+
+  def UpperOne : run Π (a : Nat) → Nat := λ (a : Nat) → a
+  def upper-one-ok : evidence {UpperOne 1 ≡ 1 : Nat} := refl
+
+  def UpperLit : run Π (a : U8) → U8 := λ (a : U8) → a
+  def upper-lit-ok : evidence {UpperLit (toU8 5) ≡ toU8 5 : U8} := refl
+
+  def opt-none : run Opt U8 := wnone
+  def opt-none-ok : evidence {opt-none ≡ wnone : Opt U8} := refl
+
+  def unit-val : run Unit := tt
+  def unit-val-ok : evidence {unit-val ≡ tt : Unit} := refl
+
+  def atom-val : run Atom := :alpha
+  def atom-val-ok : evidence {atom-val ≡ :alpha : Atom} := refl
+
+  data Tree (A : Type) : Type where
+    Leaf : A → Tree A
+    Node : Tree A → Tree A → Tree A
+
+  def take2-tree : run Π (t : Tree U64) → Π (b : Bytes) → U64 :=
+    λ (_ : Tree U64) → λ (_ : Bytes) → toU64 1
+  def take2-tree-ok : evidence
+    {take2-tree (Node (Leaf (toU64 1)) (Node (Leaf (toU64 2)) (Leaf (toU64 3)))) b"0123456789abcdefghijklmnopqrstuvwxyzABCD" ≡ toU64 1 : U64} := refl
+
   ν Stream (A : Type) : Type where
     uncons : Stream A → A × Stream A
 
@@ -102,7 +130,7 @@ defmodule Muro.EmitFantomasTest do
            // box.muro:4 big-box
            [<global.Xunit.Fact(DisplayName = "box.muro:4 big-box")>]
            let big_box () =
-               global.Xunit.Assert.Equal(6000000000UL, global.Host.Volume.volume (1000UL, 2000UL, 3000UL))
+               global.Xunit.Assert.Equal(6000000000UL, global.Host.Volume.volume 1000UL 2000UL 3000UL)
            """
   end
 
