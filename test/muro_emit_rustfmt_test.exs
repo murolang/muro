@@ -1,33 +1,17 @@
 defmodule Muro.EmitRustfmtTest do
   use ExUnit.Case, async: false
 
-  # Resolved at compile time. Runners without `rustfmt` skip the live
-  # `rustfmt --check` cases while still checking the deterministic
-  # formatting invariants below.
-  @rustfmt (
-             path =
-               System.find_executable("rustfmt") ||
-                 Path.join(System.user_home!(), ".cargo/bin/rustfmt")
+  @rustfmt_skip (
+                  path =
+                    System.find_executable("rustfmt") ||
+                      Path.join(System.user_home!(), ".cargo/bin/rustfmt")
 
-             if is_binary(path) and File.regular?(path) do
-               case System.cmd(path, ["--version"], stderr_to_stdout: true) do
-                 {_, 0} -> path
-                 _ -> nil
-               end
-             else
-               nil
-             end
-           )
+                  ok? =
+                    is_binary(path) and File.regular?(path) and
+                      match?({_, 0}, System.cmd(path, ["--version"], stderr_to_stdout: true))
 
-  @rustfmt_skip if(@rustfmt, do: false, else: "rustfmt is not available")
-
-  @rustc (
-           path =
-             System.find_executable("rustc") ||
-               Path.join(System.user_home!(), ".cargo/bin/rustc")
-
-           if is_binary(path) and File.regular?(path), do: path, else: nil
-         )
+                  if(ok?, do: false, else: "rustfmt is not available")
+                )
 
   @box_book """
   def volume : run Π (width : U64) → Π (depth : U64) → Π (height : U64) → U64 :=
@@ -153,15 +137,17 @@ defmodule Muro.EmitRustfmtTest do
 
     # Running rustfmt in place must leave every generated target intact so
     # `muro gen --check` still passes.
+    rustfmt = rustfmt_bin!()
+
     for file <- targets do
-      {out, code} = System.cmd(@rustfmt, ["--edition", "2021", file], stderr_to_stdout: true)
+      {out, code} = System.cmd(rustfmt, ["--edition", "2021", file], stderr_to_stdout: true)
       assert code == 0, "#{file}: #{out}"
     end
 
     assert :ok == Muro.Gen.check(manifest, dir, version)
 
     for file <- targets do
-      {out, code} = System.cmd(@rustfmt, ["--edition", "2024", file], stderr_to_stdout: true)
+      {out, code} = System.cmd(rustfmt, ["--edition", "2024", file], stderr_to_stdout: true)
       assert code == 0, "#{file}: #{out}"
     end
 
@@ -189,7 +175,7 @@ defmodule Muro.EmitRustfmtTest do
       end
     end
 
-    if @rustc do
+    if rustc = find_rustc() do
       assert {:ok, [rs]} = Muro.emit_rust(path)
 
       assert {:ok, %{source: test_src}} =
@@ -204,7 +190,7 @@ defmodule Muro.EmitRustfmtTest do
 
       {out, code} =
         System.cmd(
-          @rustc,
+          rustc,
           ["--edition", "2021", "--test", "-D", "warnings", test_file, "-o", bin],
           cd: dir,
           stderr_to_stdout: true
@@ -316,7 +302,7 @@ defmodule Muro.EmitRustfmtTest do
       {formatted, code} =
         System.cmd(
           "sh",
-          ["-c", ~s|"$1" --edition "$2" < "$3"|, "--", @rustfmt, edition, tmp],
+          ["-c", ~s|"$1" --edition "$2" < "$3"|, "--", rustfmt_bin!(), edition, tmp],
           stderr_to_stdout: true
         )
 
@@ -338,6 +324,26 @@ defmodule Muro.EmitRustfmtTest do
     end)
     |> Enum.take(40)
     |> Enum.join("\n")
+  end
+
+  defp rustfmt_bin! do
+    path =
+      System.find_executable("rustfmt") ||
+        Path.join(System.user_home!(), ".cargo/bin/rustfmt")
+
+    if is_binary(path) and File.regular?(path) do
+      path
+    else
+      flunk("rustfmt executable not found")
+    end
+  end
+
+  defp find_rustc do
+    path =
+      System.find_executable("rustc") ||
+        Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+    if is_binary(path) and File.regular?(path), do: path, else: nil
   end
 
   defp tmp_dir do
