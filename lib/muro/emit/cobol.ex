@@ -5,13 +5,15 @@ defmodule Muro.Emit.Cobol do
   One free-format file. Recursive runs are `IS RECURSIVE` subprograms with
   `LOCAL-STORAGE`; non-recursive runs use `WORKING-STORAGE`. `Nat`,
   `U8`, `U32`, `U64`, `I64`, and `WBool` are native binary fields.
-  A slice or a string is a length plus a fixed `PIC X` buffer.
+  A slice or a string is a length plus a fixed `PIC X` buffer of
+  #{4096} octets. A closed literal longer than that is refused at emit
+  time. A concatenation past that stops the process with status 1.
   Spec and evidence are omitted. A session, a choreography, a keyed
   family, a temporal formula, a stream, a lambda, a fold, an F32
-  operator, or a recursive data type is refused.
+  operator, polymorphic data, indexed data, or recursive data is refused.
 
   `Nat` in this image is a checked 64-bit word. A closed numeral above
-  2^64-1 is refused, and `suc` traps at 2^64-1. The slice buffer holds #{4096} octets.
+  2^64-1 is refused, and `suc` traps at 2^64-1.
   """
 
   alias Muro.Emit.CobolWords

@@ -261,9 +261,11 @@ defmodule Mix.Tasks.Muro.Emit do
   (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive; `WORKING-STORAGE`
   for non-recursive and self-tail-recursive runs). `Nat` is a checked
   64-bit binary word and machine words are native binary. A slice or a
-  string is a length plus a fixed buffer. A session, a choreography,
-  a keyed family, a temporal formula, a stream, a lambda, a fold, and
-  an F32 operator are refused. `cobc -free` translates the file.
+  string is a length plus a fixed buffer of 4096 octets. A longer
+  literal is refused at emit time. A concatenation past that stops the
+  process with status 1. A session, a choreography, a keyed family, a
+  temporal formula, a stream, a lambda, a fold, an F32 operator,
+  polymorphic data, indexed data, and recursive data are refused. `cobc -free` translates the file.
   There is no verified compilation. After the proved fragment, tests and trust take over.
 
   `--backend asm` writes `<name>.s` next to the file and prints that

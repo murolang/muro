@@ -534,9 +534,12 @@ defmodule Muro do
   Each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when
   recursive; `WORKING-STORAGE` for non-recursive and self-tail-recursive
   runs). `Nat` is a checked 64-bit binary word and machine words are
-  native binary fields. A slice is a length plus a fixed buffer.
-  A session, a choreography, a keyed family, a temporal formula,
-  a stream, a lambda, a fold, or an F32 operator is refused.
+  native binary fields. A slice or a string is a length plus a fixed
+  buffer of 4096 octets. A longer literal is refused at emit time. A
+  concatenation past that stops the process with status 1. A session,
+  a choreography, a keyed family, a temporal formula, a stream, a
+  lambda, a fold, an F32 operator, polymorphic data, indexed data, or
+  recursive data is refused.
   """
   def emit_cobol(path, opts \\ []) do
     stem = Path.basename(path, ".muro")
