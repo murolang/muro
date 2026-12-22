@@ -210,7 +210,7 @@ defmodule Muro.Init do
 
     """
     muro = "#{version}"
-    backend = "#{backend}"
+    backend = "#{toml_backend(backend)}"
 
     # [[modules]]
     # book = "muro/#{example_book(backend)}"
@@ -227,7 +227,7 @@ defmodule Muro.Init do
 
     backend_line =
       if backend do
-        "backend = \"#{backend}\"\n"
+        "backend = \"#{toml_backend(backend)}\"\n"
       else
         ""
       end
@@ -435,6 +435,10 @@ defmodule Muro.Init do
       true ->
         %{kind: :bare, backend: nil}
     end
+  end
+
+  defp toml_backend(backend) when is_atom(backend) do
+    backend |> Atom.to_string() |> String.replace("_", "-")
   end
 
   defp example_book(:otp), do: "ping.muro"

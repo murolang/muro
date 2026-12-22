@@ -268,8 +268,8 @@ defmodule Muro.Gen do
 
   `{:ok, lines}` is one `written` or `unchanged` line per target,
   followed by that target's `conforms to` lines indented by two
-  spaces. An ExUnit, pytest, or Rust test target then adds one
-  `skipped` line per skipped equation. An unchanged target is not
+  spaces. An ExUnit, pytest, Rust test, C# test, or F# test target then
+  adds one `skipped` line per skipped equation. An unchanged target is not
   opened for writing. A `refused` entry that fails as required adds
   one `refused as expected` line after those, and writes nothing.
   `{:error, message}` means at least one book failed; nothing was
@@ -1184,7 +1184,7 @@ defmodule Muro.Gen do
   defp classify(content, rel, entry, root, version, book_ok?, emit) do
     case parse_header(content) do
       :error ->
-        differs_message(content, rel, entry, book_ok?, emit)
+        encoding_or_differs(content, rel, entry, book_ok?, emit)
 
       {:ok, header} ->
         version_problem =
@@ -1201,6 +1201,39 @@ defmodule Muro.Gen do
         version_problem ++
           spelling_problems(content, header, rel, entry, book_ok?, emit) ++
           hash_problems(content, header, current, rel, entry, version, book_ok?, emit)
+    end
+  end
+
+  @utf8_bom <<0xEF, 0xBB, 0xBF>>
+
+  defp encoding_or_differs(content, rel, entry, book_ok?, emit) do
+    {bom?, body} =
+      case content do
+        <<@utf8_bom, rest::binary>> -> {true, rest}
+        _other -> {false, content}
+      end
+
+    crlf? = String.contains?(body, "\r\n")
+    normalized = if crlf?, do: String.replace(body, "\r\n", "\n"), else: body
+
+    cond do
+      bom? and crlf? and match?({:ok, _}, parse_header(normalized)) ->
+        [
+          "#{rel}: starts with a UTF-8 BOM and uses CRLF line endings; expected UTF-8 without BOM and LF line endings (from #{entry.book})"
+        ]
+
+      bom? and match?({:ok, _}, parse_header(normalized)) ->
+        [
+          "#{rel}: starts with a UTF-8 BOM; expected UTF-8 without BOM (from #{entry.book})"
+        ]
+
+      crlf? and match?({:ok, _}, parse_header(normalized)) ->
+        [
+          "#{rel}: uses CRLF line endings; expected LF line endings (from #{entry.book})"
+        ]
+
+      true ->
+        differs_message(content, rel, entry, book_ok?, emit)
     end
   end
 
@@ -1273,9 +1306,16 @@ defmodule Muro.Gen do
         ]
 
       body_hash(header.body) != header.body_hash ->
-        [
-          "#{rel}: hand-edited target; #{entry.book} is unchanged and the body no longer matches its recorded sha256"
-        ]
+        if String.contains?(header.body, "\r\n") and
+             body_hash(String.replace(header.body, "\r\n", "\n")) == header.body_hash do
+          [
+            "#{rel}: uses CRLF line endings; expected LF line endings (from #{entry.book})"
+          ]
+        else
+          [
+            "#{rel}: hand-edited target; #{entry.book} is unchanged and the body no longer matches its recorded sha256"
+          ]
+        end
 
       header.version == version and book_ok? ->
         differs_message(content, rel, entry, true, emit)
