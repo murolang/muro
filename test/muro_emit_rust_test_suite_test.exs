@@ -311,7 +311,11 @@ defmodule Muro.EmitRustTestSuiteTest do
 
            #[test]
            fn round_ok() {
-               assert_eq!(golden::round(golden::muro__from_u64(1)), golden::muro__from_u64(1), "golden.muro:3 round-ok");
+               assert_eq!(
+                   golden::round(golden::muro__from_u64(1)),
+                   golden::muro__from_u64(1),
+                   "golden.muro:3 round-ok"
+               );
            }
 
            #[test]

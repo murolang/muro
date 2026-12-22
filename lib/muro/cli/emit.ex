@@ -279,6 +279,7 @@ defmodule Muro.CLI.Emit do
           "https://muro-lang.dev/docs/haskell",
           "https://muro-lang.dev/docs/v",
           "https://muro-lang.dev/docs/bend",
+          "https://muro-lang.dev/docs/cobol",
           "https://muro-lang.dev/docs/rattle"
         ])
       )

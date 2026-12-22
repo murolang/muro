@@ -1498,8 +1498,24 @@ defmodule Muro.Emit.Go.Repr do
 
   defp go_type(c, lay), do: Pure.type_of(c.env, lay)
 
+  defp ctor_info(c, {:data, name}, ctor), do: ctor_info(c, {:data, name, []}, ctor)
+
   defp ctor_info(c, {:data, name, _args}, ctor) do
-    Map.fetch!(c.env.ctor, {name, ctor_name(ctor)})
+    Map.fetch!(c.env.ctor, {name, ctor_key(c, name, ctor)})
+  end
+
+  # Constructor maps are keyed by the source name (`below-zero`). A constraint
+  # atom is the Elixir spelling (`:below_zero`). `source_ctor/2` is the inverse.
+  defp ctor_key(c, data_name, ctor) do
+    label = ctor_name(ctor)
+
+    names =
+      for {{name, source}, _} <- c.env.ctor, name == data_name, do: source
+
+    case Emit.source_ctor(names, label) do
+      {:ok, source} -> source
+      :error -> label
+    end
   end
 
   defp ctor_name(atom) when is_atom(atom), do: Atom.to_string(atom)
@@ -1620,7 +1636,7 @@ defmodule Muro.Emit.Go.Repr do
         cv = "c#{n}"
         cok = "cok#{n}"
         lhs = if erased?, do: "_, #{cok}", else: "#{cv}, #{cok}"
-        body = go_constraint_body(c, constraint, flay, vars, flays)
+        body = go_constraint_body(c, constraint, flay, vars, flays, %{})
 
         l =
           ["#{lhs} := func() (#{ret_ty}, bool) {"] ++
@@ -1641,26 +1657,26 @@ defmodule Muro.Emit.Go.Repr do
     end)
   end
 
-  defp go_constraint_body(_c, :unit, _flay, _vars, _flays), do: ["return _z, true"]
-  defp go_constraint_body(_c, :empty, _flay, _vars, _flays), do: ["return _z, false"]
+  defp go_constraint_body(_c, :unit, _flay, _vars, _flays, _locals), do: ["return _z, true"]
+  defp go_constraint_body(_c, :empty, _flay, _vars, _flays, _locals), do: ["return _z, false"]
 
-  defp go_constraint_body(_c, {:le, left, right}, _flay, vars, _flays) do
+  defp go_constraint_body(_c, {:le, left, right}, _flay, vars, _flays, _locals) do
     ["return _z, muroReprCheckLe(#{go_nat_end(left, vars)}, #{go_nat_end(right, vars)})"]
   end
 
-  defp go_constraint_body(_c, {:str_eq, a, b, true}, _flay, vars, _flays) do
+  defp go_constraint_body(_c, {:str_eq, a, b, true}, _flay, vars, _flays, _locals) do
     ["return _z, #{go_str_end(a, vars)} == #{go_str_end(b, vars)}"]
   end
 
-  defp go_constraint_body(_c, {:str_eq, a, b, false}, _flay, vars, _flays) do
+  defp go_constraint_body(_c, {:str_eq, a, b, false}, _flay, vars, _flays, _locals) do
     ["return _z, #{go_str_end(a, vars)} != #{go_str_end(b, vars)}"]
   end
 
-  defp go_constraint_body(_c, {:str_prefix, ref, pfx, true}, _flay, vars, _flays) do
+  defp go_constraint_body(_c, {:str_prefix, ref, pfx, true}, _flay, vars, _flays, _locals) do
     ["return _z, strings.HasPrefix(#{go_ref(ref, vars)}, #{golit(pfx)})"]
   end
 
-  defp go_constraint_body(_c, {:str_prefix, ref, pfx, false}, _flay, vars, _flays) do
+  defp go_constraint_body(_c, {:str_prefix, ref, pfx, false}, _flay, vars, _flays, _locals) do
     ["return _z, !strings.HasPrefix(#{go_ref(ref, vars)}, #{golit(pfx)})"]
   end
 
@@ -1669,12 +1685,13 @@ defmodule Muro.Emit.Go.Repr do
          {:maybe, {:host, hi}, nothing_c, just_c, local_id, cn, cj},
          flay,
          vars,
-         flays
+         flays,
+         locals
        ) do
     mlay = Enum.at(flays, hi)
     [jf] = field_names(c, mlay, just_c)
-    bn = go_constraint_body(c, cn, flay, vars, flays)
-    bj = go_constraint_body(c, cj, flay, vars, flays)
+    bn = go_constraint_body(c, cn, flay, vars, flays, locals)
+    bj = go_constraint_body(c, cj, flay, vars, flays, locals)
 
     [
       "switch mv := #{Enum.at(vars, hi)}.(type) {",
@@ -1694,7 +1711,42 @@ defmodule Muro.Emit.Go.Repr do
       ]
   end
 
-  defp go_constraint_body(c, {:or, lc, rc, ca, cb}, flay, vars, flays) do
+  defp go_constraint_body(c, {:cases, ref, arms}, flay, vars, flays, locals) do
+    scrut = scrut_lay(ref, flays, locals)
+    sw = scrut_var(ref)
+    src = go_ref(ref, vars)
+
+    clauses =
+      Enum.flat_map(arms, fn {ctor, binders, body} ->
+        info = ctor_info(c, scrut, ctor)
+        {:data, name, args} = scrut
+        lays = Enum.map(info.fields, &Pure.inst(c.env, name, args, &1.lay))
+
+        binds =
+          binders
+          |> Enum.with_index()
+          |> Enum.flat_map(fn {{id, _kind}, i} ->
+            field = Enum.at(info.fields, i)
+            ["l#{id} := #{sw}.#{field.go}", "_ = l#{id}"]
+          end)
+
+        locals2 =
+          binders
+          |> Enum.with_index()
+          |> Enum.reduce(locals, fn {{id, _kind}, i}, acc ->
+            Map.put(acc, id, Enum.at(lays, i))
+          end)
+
+        body_lines = go_constraint_body(c, body, flay, vars, flays, locals2)
+
+        ["case #{ctor_ty(c, scrut, ctor)}:", "\t_ = #{sw}"] ++ indent(binds) ++ indent(body_lines)
+      end)
+
+    ["switch #{sw} := #{src}.(type) {"] ++
+      clauses ++ ["default:", "\t_ = #{sw}", "\treturn _z, false", "}"]
+  end
+
+  defp go_constraint_body(c, {:or, lc, rc, ca, cb}, flay, vars, flays, locals) do
     {la, lb, build_l, build_r} =
       case flay do
         {:data, _name, [a, b]} ->
@@ -1706,8 +1758,8 @@ defmodule Muro.Emit.Go.Repr do
 
     ty_a = go_type(c, la)
     ty_b = go_type(c, lb)
-    ba = go_constraint_body(c, ca, la, vars, flays)
-    bb = go_constraint_body(c, cb, lb, vars, flays)
+    ba = go_constraint_body(c, ca, la, vars, flays, locals)
+    bb = go_constraint_body(c, cb, lb, vars, flays, locals)
 
     [
       "if _va, _oka := func() (#{ty_a}, bool) {",
@@ -1731,6 +1783,16 @@ defmodule Muro.Emit.Go.Repr do
         "return _z, false"
       ]
   end
+
+  defp scrut_lay({:host, i}, flays, _locals), do: Enum.at(flays, i) |> norm_data_lay()
+  defp scrut_lay({:local, id}, _flays, locals), do: Map.fetch!(locals, id) |> norm_data_lay()
+
+  defp norm_data_lay({:data, name}), do: {:data, name, []}
+  defp norm_data_lay({:data, name, args}) when is_list(args), do: {:data, name, args}
+  defp norm_data_lay(other), do: other
+
+  defp scrut_var({:host, i}), do: "sc#{i}"
+  defp scrut_var({:local, id}), do: "scL#{id}"
 
   defp go_ref({:host, i}, vars), do: Enum.at(vars, i)
   defp go_ref({:local, id}, _vars), do: "l#{id}"

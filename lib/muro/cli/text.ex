@@ -74,6 +74,13 @@ defmodule Muro.CLI.Text do
 
   def option(opt) do
     flag = "--" <> (opt.name |> to_string() |> String.replace("_", "-"))
+
+    flag =
+      case Map.get(opt, :short) do
+        s when is_binary(s) and s != "" -> "-#{s}, " <> flag
+        _ -> flag
+      end
+
     value = Map.get(opt, :value)
     head = "    " <> flag <> if(is_binary(value) and value != "", do: " " <> value, else: "")
     default = "        Default: " <> ensure_period(to_string(opt.default))
@@ -191,8 +198,8 @@ defmodule Muro.CLI.Text do
     line =~ ~r/\A[A-Z][A-Z ]{2,}\z/
   end
 
-  @invocation ~r/^(\s*)(muro)(\s+)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lsp|words|ui)(?![\w-])(.*)$/
-  @synopsis ~r/^(\s*)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lsp|words|ui)(?![\w-])(.*)$/
+  @invocation ~r/^(\s*)(muro)(\s+)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lower|lsp|words|ui)(?![\w-])(.*)$/
+  @synopsis ~r/^(\s*)(skills add|deps\.get|check|run|emit|gen|init|mutate|synth|fill|trace|lower|lsp|words|ui)(?![\w-])(.*)$/
 
   defp paint_invocation(line) do
     cond do

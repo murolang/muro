@@ -3,13 +3,14 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
 # The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, Wall, Protocol), the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, IR.Check, IR.Share, Wall, Protocol), the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
 # checkDatas), SigWf (WfSig when every body is chk), FamilyGap
 # (acceptance and FragSig do not give WfSig), the
-# session IR model IR.Session (Machine, Choreo, Examples),
+# session IR model IR.Session (Machine, Choreo, Examples), the IR layout/grade
+# checker IR.Check,
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
@@ -133,6 +134,7 @@ agda:
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Check.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Share.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Perm.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Heap.agda
@@ -204,6 +206,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Cone.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR/Share.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Wall.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Protocol.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda

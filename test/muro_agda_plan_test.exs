@@ -16,15 +16,18 @@ defmodule Muro.AgdaPlanTest do
 
     lines = non_empty(serial)
     entries = non_empty(plan!(root, "entries"))
-    assert length(lines) == 104
-    assert length(entries) == 104
+    assert length(lines) == 107
+    assert length(entries) == 107
     assert hd(entries) == "agda/Muro/IR.agda"
     assert List.last(entries) == "agda/Muro.agda"
     assert "agda/Muro/Soundness.agda" in entries
     assert "agda/Muro/Family/Unified.agda" in entries
     assert "agda/Muro/Family/Cone.agda" in entries
+    assert "agda/Muro/IR/Check.agda" in entries
     assert "agda/Muro/Tower.agda" in entries
     assert "agda/Muro/Tower/IR.agda" in entries
+    assert "agda/Muro/Tower/IR/Check.agda" in entries
+    assert "agda/Muro/Tower/IR/Share.agda" in entries
     assert "agda/Muro/Tower/Wall.agda" in entries
     assert "agda/Muro/Tower/Protocol.agda" in entries
 
