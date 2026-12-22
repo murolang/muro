@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.28.29
+
+Adds `--backend cobol` (`Muro.emit_cobol/2`, `mix muro.emit`, `muro gen` with `kind: :cobol`, and `muro init --backend cobol`). The image is one free-format GnuCOBOL file, `<stem>.cob`. The page is [COBOL](manual/cobol.md). There is no verified compilation.
+
+- Each reachable `run` is a subprogram. A recursive run is `IS RECURSIVE` with `LOCAL-STORAGE`. A non-recursive run, and a self-tail-recursive run, use `WORKING-STORAGE`. That storage is single-threaded within one OS process. A self-tail call is `GO TO MURO-LOOP`.
+- `Nat` is a checked 64-bit word. A closed numeral above 2^64−1 is refused (`cobol: nat literal`), and `suc` traps at 2^64−1. `U8`, `U32`, `U64`, `I64`, and `WBool` are native binary. Word arithmetic is binary `ADD`, `SUBTRACT`, `MULTIPLY`, and `DIVIDE ... REMAINDER`.
+- A slice or a string is a length plus a fixed `PIC X` buffer of 4096 octets. A closed literal longer than that is refused at emit time (`cobol: slice literal exceeds 4096`). A concatenation past that stops the process with status 1 (`cobol: slice capacity` on the standard error stream, then `STOP RUN RETURNING 1`).
+- A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
+- A file that emits bitwise `and`, `or`, or `xor` defines `MURO-BITOP`. Linking two such files into one binary collides on that program id. The header comment is `*>`.
+- CI installs GnuCOBOL and sets `MURO_REQUIRE_COBC` so the live tests compile with `cobc -free` and compare the program with `Muro.Run`.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.29.
+
 ## 0.28.28
 
 - **`rustfmt`-clean Rust emission (`--backend rust-test`, `--backend rust`, and `rust-runtime`, #605).** `cargo fmt` with default settings (Rust editions 2021 and 2024) is now a no-op on generated `.rs` files, so running `cargo fmt` no longer causes `muro gen --check` to report hand-edited targets.

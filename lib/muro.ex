@@ -530,6 +530,30 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.cob` next to `path`: one free-format GnuCOBOL file.
+  Each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when
+  recursive; `WORKING-STORAGE` for non-recursive and self-tail-recursive
+  runs). `Nat` is a checked 64-bit binary word and machine words are
+  native binary fields. A slice or a string is a length plus a fixed
+  buffer of 4096 octets. A longer literal is refused at emit time. A
+  concatenation past that stops the process with status 1. A session,
+  a choreography, a keyed family, a temporal formula, a stream, a
+  lambda, a fold, an F32 operator, polymorphic data, indexed data, or
+  recursive data is refused.
+  """
+  def emit_cobol(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Cobol.render(book, path, []) do
+      file = Path.join(dir, stem <> ".cob")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
   Write `<name>.v` next to `path`: one V module. Data, runs, and a
   session stepper are emitted. `Nat` is a checked `u64`. A slice shares
   its bytes. A run that builds bytes appends to a caller `mut []u8`.

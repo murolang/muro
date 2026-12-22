@@ -14,10 +14,10 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one file per target, named `muro-<version>-<os>-<arch>`, with a `.sha256` file beside each:
 
 ```
-muro-0.28.28-macos-aarch64
-muro-0.28.28-macos-x86_64
-muro-0.28.28-linux-x86_64
-muro-0.28.28-linux-aarch64
+muro-0.28.29-macos-aarch64
+muro-0.28.29-macos-x86_64
+muro-0.28.29-linux-x86_64
+muro-0.28.29-linux-aarch64
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -25,14 +25,14 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.28.28
+mise use -g github:murolang/muro@0.28.29
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.28.28
+mise use -g github:murolang/muro@0.28.29
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the four files, smokes the Linux binary in a container with no Elixir and no Erlang, and attaches the assets to the GitHub release only after that smoke succeeds. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -50,8 +50,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.28.28
-Update: mise use -g github:murolang/muro@0.28.28 (or download from https://github.com/murolang/muro/releases/tag/v0.28.28)
+A new version of muro is available: 0.27.2 -> 0.28.29
+Update: mise use -g github:murolang/muro@0.28.29 (or download from https://github.com/murolang/muro/releases/tag/v0.28.29)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -60,7 +60,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.28.28`, not `v0.28.28-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.28.29`, not `v0.28.29-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>`.
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -155,7 +155,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.28.28"
+muro = "0.28.29"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 
@@ -231,7 +231,7 @@ In a `Cargo.toml`, tables other than `[package.metadata.muro]` and its children 
 
 A missing `kind:` in `muro.exs` is still `:elixir`.
 
-The header is the same two lines and the same hashes as an Elixir target, except an `:mbi` image, which is written without a gen header: `muro gen --check` compares the image bytes. A family JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the sha256 of the outline before that object is inserted. A Mermaid file uses `%% ` for those two lines, and the body after that header is the diagram. A C source includes the header written beside the target, so `src/rounding.c` from book `muro/half.muro` includes `rounding.h`. A JavaScript entry writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. `muro gen --check` checks each file the same way. The comment mark is `# ` for pytest, `// ` for C, Rust, Zig, JavaScript, Go, a Rust test file, a C# test file, and an F# test file, including the `.h`, the `.d.ts`, and the `.d.mts`, `%% ` for a Mermaid file, and `@ ` for Cortex-M assembly. Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`, so the body hash is the sha256 of the emitter's text. An `:otp` target is a `.ex` file and is formatted the same way as an Elixir target. A `.formatter.exs` with `import_deps` or `plugins` is read without `mix.exs`: dependencies from `deps/`, plugins from `_build/<env>/lib`, the same files `mix muro.gen` reads. See [Committed modules](gen.md). `muro gen --check` reports a missing, stale, hand-edited, or differing target, or a header that names another version, with the same messages it uses for Elixir. The `.h` beside a C target is checked the same way. See [Committed modules](gen.md).
+The header is the same two lines and the same hashes as an Elixir target, except an `:mbi` image, which is written without a gen header: `muro gen --check` compares the image bytes. A family JSON file is valid JSON. Provenance is a top-level `generated_by` object, and the body hash is the sha256 of the outline before that object is inserted. A Mermaid file uses `%% ` for those two lines, and the body after that header is the diagram. A C source includes the header written beside the target, so `src/rounding.c` from book `muro/half.muro` includes `rounding.h`. A JavaScript entry writes the `.d.ts` and the `.d.mts` beside the `.mjs`. Both carry the same declarations. `muro gen --check` checks each file the same way. The comment mark is `# ` for pytest, `// ` for C, Rust, Zig, JavaScript, Go, a Rust test file, a C# test file, and an F# test file, including the `.h`, the `.d.ts`, and the `.d.mts`, `%% ` for a Mermaid file, `@ ` for Cortex-M assembly, and `*> ` for COBOL. Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:cobol`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`, so the body hash is the sha256 of the emitter's text. An `:otp` target is a `.ex` file and is formatted the same way as an Elixir target. A `.formatter.exs` with `import_deps` or `plugins` is read without `mix.exs`: dependencies from `deps/`, plugins from `_build/<env>/lib`, the same files `mix muro.gen` reads. See [Committed modules](gen.md). `muro gen --check` reports a missing, stale, hand-edited, or differing target, or a header that names another version, with the same messages it uses for Elixir. The `.h` beside a C target is checked the same way. See [Committed modules](gen.md).
 
 ## init
 

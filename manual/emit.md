@@ -27,6 +27,7 @@ In brief: `muro emit path.muro --backend <target>` (or `mix muro.emit`) checks a
 | `haskell` | [Haskell](haskell.md) | `<stem>.hs` | Safe Haskell module: strict runs, `Nat` as `Natural`, lazy guarded streams |
 | `v` | [V](v.md) | `<stem>.v` | data, runs, checked `u64` `Nat`, and session step function |
 | `bend` | [Bend](bend.md) | `<stem>.bend` | Bend 2 data types and total defs |
+| `cobol` | [COBOL](cobol.md) | `<stem>.cob` | free-format GnuCOBOL; a slice is a 4096-octet buffer; a longer literal is refused; a concatenation past that stops the process with status 1 |
 | `rattle` | [Rattle](rattle.md) | `<stem>.rt` | linear Rust-like module with optional `--contracts` and AnTT scaffold |
 | `wgsl` | [GPU](gpu.md) | WGSL compute kernels and wgpu crate | U32, U8, and F32 element GPU fragment |
 | `mbi` | [MBI images](mbi.md) | `<stem>.mbi` | single exported run with binder grades for `muro-beam` |
