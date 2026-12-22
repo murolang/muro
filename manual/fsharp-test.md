@@ -74,11 +74,15 @@ A source name becomes a test binding in five steps.
 ``_``
 ```
 
-The claim happens before the backticks are added, and the finished identifier is recorded. `Equals` finishes as `Equals_`, so an evidence named `Equals_` is `Equals__2`. `class` finishes as the backticked spelling above, which is a different identifier from `class_`, so an evidence named `class_` stays `class_`. `MURO_BOOK` and `MuroValues` are reserved on the test module. An evidence named `MuroValues` is `MuroValues_2`. An evidence named `MURO_BOOK` is `MURO_BOOK_2`. An evidence named `Values` stays `Values`.
+The claim happens before the backticks are added, and the finished identifier is recorded. `Equals` finishes as `Equals_`, so an evidence named `Equals_` is `Equals__2`. `class` finishes as the backticked spelling above, which is a different identifier from `class_`, so an evidence named `class_` stays `class_`. `MURO_BOOK`, `MuroValues`, `None`, `Some`, and `Option` are reserved on the test module so an evidence binding cannot shadow the helper module or F# Core's `Option` type and constructors. An evidence named `MuroValues` is `MuroValues_2`. An evidence named `MURO_BOOK` is `MURO_BOOK_2`. An evidence named `Values` stays `Values`.
 
-A constructor type is claimed the same way, against the helper names `Unit`, `MuroBytes`, `MuroAtom`, `MuroNone`, `MuroSome`, `MuroNat`, and `MuroValues`. A keyword is written in double backticks, and so is a bare `_`, because `_` is not an identifier (FS0010). A name that does not start with an uppercase letter stays as folded. The declaration carries `[<RequireQualifiedAccess>]`, because the F# compiler rejects that case otherwise (FS0053). The value is `MuroValues.red.red`, `MuroValues._red._red`, or `MuroValues._Red._Red`, and `MuroValues.box.box(...)` when the case has fields. An uppercase case is the value itself: `MuroValues.Unit`. A constructor named `MuroValues` is `MuroValues_2`, so it is not the helper module. A constructor named `Values` stays `Values`. A test binding keeps the trailing `_` of an `obj` method. A constructor type does not: `Equals` as a constructor stays `Equals`.
+In standalone oracle facts (no `--impl` and both sides reduced to normal forms), a constructor type is claimed the same way, against the helper names `MuroBytes`, `MuroNat`, and `MuroValues`. A keyword is written in double backticks, and so is a bare `_`, because `_` is not an identifier (FS0010). A name that does not start with an uppercase letter stays as folded. The declaration carries `[<RequireQualifiedAccess>]`, because the F# compiler rejects that case otherwise (FS0053). The value is `MuroValues.red.red`, `MuroValues._red._red`, or `MuroValues._Red._Red`, and `MuroValues.box.box (...)` when the case has fields. An uppercase case is the value itself. A constructor named `MuroValues` is `MuroValues_2`, so it is not the helper module. A constructor named `Values` stays `Values`. A test binding keeps the trailing `_` of an `obj` method. A constructor type does not: `Equals` as a constructor stays `Equals`.
+
+In host-call facts (`--impl` or a `param`/unreduced call of the file stem), `data` types and constructors are folded with `type_ident` (`-` to `_`, keywords in double backticks) without `MuroValues` collision suffixes, because they refer to the host module's discriminated unions (`global.<impl>.<DataType>.<Ctor>`).
 
 The test module is the file stem, folded, with `Tests` appended, then double backticks when that whole name is a keyword. `rounding.muro` is `roundingTests`. `word-kind.muro` is `word_kindTests`. `class.muro` is `classTests`. `2nd.muro` is `muro_2ndTests`.
+
+By default the file starts with `module <stem>Tests`. Pass `--namespace NAME` (or `namespace: "NAME"` in `Muro.emit_fsharp_test/2` or a manifest) to prefix the module declaration as `module NAME.<stem>Tests` (keeping the blank line after `module` so default Fantomas 6 and 7 formatting stays unchanged). Use distinct namespaces when two books in one `.fsproj` share a stem or fold to the same module name (for example `examples/list.muro` and `examples/cshrl/std/list.muro`, or `word-kind.muro` and `word_kind.muro`) to avoid `FS0247` collisions. Segments of `NAME` are split on `.` outside double backticks, and each segment is an F# identifier that is not a keyword, or a double-backticked identifier (`Acme.Billing` and double-backticked keywords are accepted; `class`, `let`, `params`, `_`, `__LINE__`, `1bad`, `.Billing`, `Billing.`, and unclosed backticks are refused with `namespace must be an F# namespace name`). `--namespace` is the same flag used by `--backend csharp-test` and `--backend lean`; other backends refuse it.
 
 ## The implementation
 
@@ -89,11 +93,47 @@ global.``class``
 global.``use``.p ()
 ```
 
-A call is tupled. `global.Host.Rounding.round (n)` is an F# function of one tuple, or a .NET method. A function of no arguments is `global.Host.Rounding.unit ()`. A keyword in that name is backticked.
+Calls use idiomatic F# curried application. A 0-arg function is `global.Host.Rounding.unit ()`. A 1-arg function taking `Unit` is `global.Host.Rounding.take_unit ()`. A 1-arg function taking a primitive or nullary value is `global.Host.Pricing.is_zero 0UL`. A multi-argument function is curried: `global.Host.Pricing.add_u64 2UL 3UL`. Compound or negative arguments are parenthesized as F# requires: `global.Host.Math.neg4 (-1L) (-2L) (-3L) (-4L)`, `global.Host.Rounding.round (MuroValues.MuroNat("1"))`, `global.Host.Opt.hit (Some(5uy))`. A keyword function name is backticked:
 
 ```fsharp
 global.Host.Rounding.``class`` ()
 ```
+
+Migrating from earlier Muro releases that emitted tupled multi-argument calls (`impl.f (a, b)`): 0-arg and 1-arg host functions are unchanged; for functions of two or more arguments, either expose idiomatic curried F# functions (`let add_u64 a b = ...`) or wrap a legacy tupled function in a one-line curried adapter (`let add_u64 a b = Legacy.add_u64 (a, b)`).
+
+Because F# compiles files strictly top to bottom in `.fsproj` order, the host module always compiles before `<stem>Tests.fs` and can never reference types nested inside `<stem>Tests.MuroValues`. The `--impl` contract therefore uses only built-in F#/.NET types (`bigint`, `byte`, `uint32`, `uint64`, `int64`, `bool`, `string`, `unit`, `'T option`, `byte[]`, and tuples) plus discriminated unions exposed by the host module itself:
+
+- For each Muro `data D` with constructor `C`, facts that call the host module reference the qualified union case `global.<impl>.<D>.<C>` (nullary) or `global.<impl>.<D>.<C>(a, b)` (with live fields; lowercase, leading-underscore, and backticked constructors take a space before `(` per Fantomas).
+- This works with both uppercase DUs (`type Tier = Free | Paid of uint64`) and `[<RequireQualifiedAccess>]` DUs (required by F# for lowercase cases such as `nil` / `cons` or `red` / `box`), as well as recursive polymorphic DUs (`type List<'A> = | nil | cons of 'A * List<'A>`).
+- If a DU is declared in another namespace or module, a one-line type abbreviation inside the `--impl` module (`type Tier = Domain.Tier` or `type List<'A> = Domain.List<'A>`) makes `global.<impl>.Tier.Paid(...)` resolve directly without copying the type.
+- If production code uses different case names or F#'s built-in `'a list`, write a thin adapter module compiled before `<stem>Tests.fs` that defines the Muro-shaped DUs, converts to and from production types, and point `--impl` at that adapter module.
+
+Worked host example (`Host.fs` compiled before `PricingTests.fs` emitted with `--impl MyApp.Pricing`):
+
+```fsharp
+namespace MyApp
+
+module Pricing =
+    type Tier =
+        | Free
+        | Paid of uint64
+
+    [<RequireQualifiedAccess>]
+    type List<'A> =
+        | nil
+        | cons of 'A * List<'A>
+
+    let add_u64 (a: uint64) (b: uint64) : uint64 = a + b
+    let is_zero (a: uint64) : bool = a = 0UL
+    let tier_of (n: uint64) : Tier = if n = 0UL then Free else Paid n
+    let unit_ok () : unit = ()
+    let opt_of (n: byte) : byte option = if n = 0uy then None else Some n
+    let tag () : string = "gold"
+    let raw () : byte[] = [| 0x61uy; 0x62uy |]
+    let singleton (n: bigint) : List<bigint> = List.cons (n, List.nil)
+```
+
+In the `.fsproj`, list `<Compile Include="Host.fs" />` before `<Compile Include="PricingTests.fs" />`.
 
 `--impl` and `impl:` name an F# module. Segments are split on `.` outside double backticks. Each segment is an identifier that is not a keyword, or a double-backticked identifier. `Host.Rounding` and a double-backticked `class` are accepted. `class`, `let`, `1bad`, `.Rounding`, `Rounding.`, and an unclosed backtick are refused: `impl must be an F# module name`. `global` is a keyword, so `global.Foo` is refused. Every `--impl` path is written `global.<path>` in the file. The module is baked into the file. There is no environment override. The left-hand side is a call of that module, and the right-hand side is the normal form.
 
@@ -103,25 +143,25 @@ The module defines `MURO_BOOK`, the book sha256, the same hash an ExUnit suite s
 
 ## Values
 
-Arguments and the result are normalized with the checker's fuel (`Muro.Check.normalize/3`, default 2000), the same normalization the ExUnit suite uses. `Muro.Emit.FSharpTest.print_value/2` is the one printer. The helpers live in `module MuroValues`, nested in the test module, and a helper is written only when a fact uses it.
+Arguments and the result are normalized with the checker's fuel (`Muro.Check.normalize/3`, default 2000), the same normalization the ExUnit suite uses. `Muro.Emit.FSharpTest.print_value/2` (and `print_value/3` with `impl:`) is the one printer. The value helpers (`MuroNat`, `MuroBytes`, and oracle-mode constructor unions) live in `module MuroValues`, nested in the test module, and a helper is written only when a fact uses it.
 
-| Muro value | F# |
-| --- | --- |
-| `Nat`, including `0` and `suc` | `MuroValues.MuroNat("n")`, a `bigint` |
-| `U8` | `nuy`, a `byte` |
-| `U32` | `nu`, a `uint32` |
-| `U64` | `nUL`, a `uint64` |
-| `I64` | a signed `nL`, or `global.System.Int64.MinValue` |
-| `WBool` | `true` or `false` |
-| `wnone` | `MuroValues.MuroNone` |
-| `wsome` | `MuroValues.MuroSome(...)` |
-| case that does not start with an uppercase letter | `MuroValues.red.red`, `MuroValues._red._red`, `MuroValues._Red._Red`, or `MuroValues.box.box (...)` |
-| uppercase constructor | `MuroValues.Unit` or `MuroValues.MuroBytes("hex")` |
-| pair | `(a, b)` |
-| `tt` | `MuroValues.Unit` |
-| atom | `MuroValues.MuroAtom("name")` |
-| string literal | an F# string |
-| bytes literal | `MuroValues.MuroBytes("hex")` |
+| Muro value | F# | F# type |
+| --- | --- | --- |
+| `Nat`, including `0` and `suc` | `MuroValues.MuroNat("n")` | `bigint` |
+| `U8` | `nuy` | `byte` |
+| `U32` | `nu` | `uint32` |
+| `U64` | `nUL` | `uint64` |
+| `I64` | a signed `nL`, or `global.System.Int64.MinValue` | `int64` |
+| `WBool` | `true` or `false` | `bool` |
+| `Unit` (`tt`) | `()` | `unit` |
+| `wnone` | `None` in host-call facts; `Option<obj>.None` in oracle facts | `'T option` |
+| `wsome` | `Some(...)` | `'T option` |
+| `Bytes` literal | `MuroValues.MuroBytes("hex")` | `byte[]` |
+| `Atom` | an F# string (`"name"`) | `string` |
+| `String` literal | an F# string | `string` |
+| pair | `(a, b)` | `'A * 'B` |
+| `data D` constructor `C` (host-call fact) | `global.<impl>.<D>.<C>` or `global.<impl>.<D>.<C>(...)` | `<impl>.<D>` |
+| `data` constructor (oracle fact) | `MuroValues.red.red`, `MuroValues.box.box (...)`, or `MuroValues.Upper` | single-case DU in `MuroValues` |
 
 `Nat` is unbounded. A fixed-width integer would wrap, so the digits are a `bigint`. `MuroNat` parses them with `NumberStyles.None` and `CultureInfo.InvariantCulture`. A `Nat` of any size is a fact. `18446744073709551616` is `MuroValues.MuroNat("18446744073709551616")`.
 
@@ -129,9 +169,13 @@ Arguments and the result are normalized with the checker's fuel (`Muro.Check.nor
 
 `WBool` is `true` or `false`. `global.Xunit.Assert.Equal` compares those values. The xUnit analyzer diagnostic xUnit2004, which rejects `Assert.Equal` on two raw `bool`s, runs on C# and does not run on this file.
 
-A constructor is a single-case discriminated union. Equality is structural, which is what `Assert.Equal` uses. A union that held a `byte[]` would compare that field by reference, so bytes are a union of a lowercase hex `string`. `b"ab"` is `MuroValues.MuroBytes("6162")`. An atom is a union of its name, so an atom does not equal a string of the same characters. A pair is a tuple. `tt` is the nullary case `MuroValues.Unit`, not `null`.
+`Unit` (`tt`) is `()` (`unit`). `Opt T` is F#'s built-in `'T option`: `Some(...)` for `wsome`, `None` in host-call facts (where F# infers `'T` from the host signature), and `Option<obj>.None` in standalone oracle facts (where there is no host signature to constrain `'T`).
 
-A case whose spelling does not start with an uppercase letter is declared with `[<RequireQualifiedAccess>]`. That is a lowercase letter or a leading `_`.
+`Bytes` is `byte[]`. `MuroValues.MuroBytes("hex")` calls `global.System.Convert.FromHexString(hex)` and returns `byte[]`, so host functions take and return plain `byte[]` without referencing `MuroValues`. Top-level `Bytes` and `Slice` equations assert with `global.Xunit.Assert.Equal<byte[]>`, which resolves the F# overload ambiguity between `Assert.Equal<'T>('T, 'T)` and `Assert.Equal<'T>(IEnumerable<'T>, IEnumerable<'T>)` (FS0041) and compares bytes structurally element by element. Nested `byte[]` values inside tuples, `'T option`, and discriminated unions also compare structurally under F# and xUnit.
+
+`Atom` is `string` (`:red` is `"red"`). Because Muro is statically typed and keeps `Atom` and `String` disjoint at check time, representing atoms as `string` lets any F# host produce and accept atoms directly without a generated wrapper type.
+
+In host-call facts, each `data D` constructor is the qualified host discriminated union case `global.<impl>.<D>.<C>` (nullary) or `global.<impl>.<D>.<C>(...)` (with live fields). In standalone oracle facts (no `--impl` and both sides reduced to normal forms), each constructor is a single-case discriminated union in `module MuroValues` so the file compiles with only xUnit referenced and supports indexed or polymorphic Muro data without free type variables. A case in `MuroValues` whose spelling does not start with an uppercase letter is declared with `[<RequireQualifiedAccess>]`. That is a lowercase letter or a leading `_`.
 
 ```fsharp
 [<RequireQualifiedAccess>]
@@ -156,7 +200,7 @@ type box<'T0> = box of 'T0
 MuroValues.``_``.``_``
 ```
 
-An uppercase case needs no attribute. `Unit` is `type Unit = | Unit` and the value `MuroValues.Unit`.
+An uppercase case in `MuroValues` needs no attribute. `Values` is `type Values = | Values` and the value `MuroValues.Values`.
 
 An erased field is not a field of the union. A constructor applied to fewer fields than it declares is a function. A constructor name declared twice is not given a union, and a value of that name is a skip (`is not closed`).
 
@@ -172,16 +216,18 @@ A function, a stream, an open name, `F32`, `Tensor`, and a word operation that d
 
 ## Manifest
 
-An F# test entry may omit the module. The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The emitter outputs default Fantomas 6 and 7 formatting directly, so running `fantomas` with default settings leaves the target unchanged. Projects with custom `.editorconfig` Fantomas settings should exclude generated `.fs` targets via `.fantomasignore`. Commit generated `.fs` targets with LF line endings and without a UTF-8 BOM (for example, `*.fs text eol=lf` in `.gitattributes` on Windows). The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+An F# test entry omits `module` (setting `module` on an `:fsharp_test` entry is an error; use `namespace` instead). The target ends with `.fs`. `impl:` is an F# module name, not an alias, not a Python module, and not a C# type. `namespace:` is an optional F# namespace name (`namespace = "Acme.Billing"` in `muro.toml`). `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a C# test file. The second provenance line reads `// Do not edit; change the .muro file and run mix muro.gen.` even in `muro.toml` projects for header compatibility across backends; projects using the standalone binary run `muro gen`. The emitter outputs default Fantomas 6 and 7 formatting directly, so running `fantomas` with default settings leaves the target unchanged. Projects with custom `.editorconfig` Fantomas settings should exclude generated `.fs` targets via `.fantomasignore`. Commit generated `.fs` targets with LF line endings and without a UTF-8 BOM (for example, `*.fs text eol=lf` in `.gitattributes` on Windows). The `Skip` argument sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
 
 ```elixir
 [
-  muro: "0.28.33",
+  muro: "0.28.34",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.fs",
-     [kind: :fsharp_test, impl: "Host.Rounding"]}
+     [kind: :fsharp_test, impl: "Host.Rounding", namespace: "Acme.Billing"]}
   ]
 ]
 ```
 
-In `muro.toml` the same entry is `backend = "fsharp-test"`, `impl = "Host.Rounding"`, and `target` ending in `.fs`. `module` is omitted.
+In `muro.toml` the same entry is `backend = "fsharp-test"`, `impl = "Host.Rounding"`, optional `namespace = "Acme.Billing"`, and `target` ending in `.fs`. `module` is omitted.
+
+In an F# xUnit v2 `.fsproj` that sets `<GenerateProgramFile>false</GenerateProgramFile>` (the default `dotnet new xunit -lang F#` template), place generated `.fs` files after any host `.fs` files they call and before `Program.fs`; omitting `Program.fs` while `<GenerateProgramFile>false</GenerateProgramFile>` is set fails `-warnaserror` with `FS0988`, while xUnit v3 needs no `Program.fs`. For additional editor and test-runner integration notes (such as SharpLSP `DisplayName` parsing and `muro check --json` details), see [Editor and test-runner integration notes](check-json.md#editor-and-test-runner-integration-notes).
