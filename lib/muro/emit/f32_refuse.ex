@@ -11,7 +11,7 @@ defmodule Muro.Emit.F32Refuse do
   declaration's `:file`. `nil` is not a file, and it does not match
   another `nil`. An imported declaration carries only its own file.
 
-  `c`, `rust`, `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `nif`
+  `c`, `rust`, `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, `cobol`, and `nif`
   refuse a run that is not carried. The message is `line/2`. A carried
   run is dropped and `banner/2` keeps the same text as a comment.
   `elixir` and `asm` omit the run in that comment even when it is not
@@ -29,7 +29,7 @@ defmodule Muro.Emit.F32Refuse do
 
   alias Muro.Ast
 
-  @kinds [:c, :rust, :rattle, :zig, :js, :go, :lean, :haskell, :v, :elixir, :asm, :nif]
+  @kinds [:c, :rust, :rattle, :zig, :js, :go, :lean, :haskell, :v, :cobol, :elixir, :asm, :nif]
 
   @carried [:session, :choreography, :family, :data, :repr]
 
@@ -137,7 +137,7 @@ defmodule Muro.Emit.F32Refuse do
   The shape is `<prefix>machine in <def> (<op>)`. `<def>` is the run.
   `<op>` is the operator. A literal is `f32`. The prefix is `c:` for
   C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: `, `lean: `,
-  `v: `, `haskell: `, `asm: `, or `mbi:`.
+  `v: `, `haskell: `, `asm: `, `cobol: `, or `mbi:`.
   """
   def line(kind, {name, op}) when is_atom(kind) and is_binary(name) do
     "#{prefix(kind)}machine in #{name} (#{op_name(op)})"
@@ -147,8 +147,8 @@ defmodule Muro.Emit.F32Refuse do
   One comment per note, and a trailing newline. Empty notes are `""`.
 
   The comment text is `line/2`. C wraps it in a block comment, Elixir
-  in `#`, Lean and Haskell in `--`, assembly in `@`, and the others
-  in `//`.
+  in `#`, Lean and Haskell in `--`, assembly in `@`, COBOL in
+  `*>`, and the others in `//`.
   """
   def banner(_kind, []), do: ""
 
@@ -162,6 +162,7 @@ defmodule Muro.Emit.F32Refuse do
   defp prefix(:v), do: "v: "
   defp prefix(:haskell), do: "haskell: "
   defp prefix(:asm), do: "asm: "
+  defp prefix(:cobol), do: "cobol: "
   defp prefix(:mbi), do: "mbi:"
 
   defp comment(:c, pair), do: "/* #{line(:c, pair)} */"
@@ -173,6 +174,7 @@ defmodule Muro.Emit.F32Refuse do
   defp comment(:elixir, pair), do: "# #{line(:elixir, pair)}"
   defp comment(kind, pair) when kind in [:lean, :haskell], do: "-- #{line(kind, pair)}"
   defp comment(:asm, pair), do: "@ #{line(:asm, pair)}"
+  defp comment(:cobol, pair), do: "*> #{line(:cobol, pair)}"
 
   defp first_uncarried(book, notes) do
     Enum.find(notes, fn pair -> not carried_note?(book, pair) end)

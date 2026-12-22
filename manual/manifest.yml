@@ -181,6 +181,11 @@ pages:
     title: Bend
     summary: Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
     section: Backends
+  - file: cobol.md
+    slug: cobol
+    title: COBOL
+    summary: One free-format GnuCOBOL file. Each run is a subprogram. Nat is a checked 64-bit word. A slice or a string is a length plus a fixed buffer of 4096 octets. A longer literal is refused at emit time. A concatenation past that stops the process with status 1. A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
+    section: Backends
   - file: rattle.md
     slug: rattle
     title: Rattle
