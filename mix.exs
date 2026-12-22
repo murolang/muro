@@ -47,7 +47,7 @@ defmodule Muro.MixProject do
     if Mix.env() == :burrito do
       [
         muro: [
-          include_executables_for: [:unix],
+          include_executables_for: [:unix, :windows],
           # Mix is loaded, not started. Starting it would append ~/.mix
           # archives. Muro.Application starts Mix's servers in the
           # executable so Mix.Project.get/0 can run. No host project is
@@ -74,7 +74,8 @@ defmodule Muro.MixProject do
               macos_aarch64: [os: :darwin, cpu: :aarch64],
               macos_x86_64: [os: :darwin, cpu: :x86_64],
               linux_x86_64: [os: :linux, cpu: :x86_64],
-              linux_aarch64: [os: :linux, cpu: :aarch64]
+              linux_aarch64: [os: :linux, cpu: :aarch64],
+              windows_x86_64: [os: :windows, cpu: :x86_64]
             ]
           ]
         ]

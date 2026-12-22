@@ -496,23 +496,31 @@ defmodule Muro.CliTest do
     end
   end
 
-  test "the release workflow builds the four assets and smokes the Linux binary" do
+  test "the release workflow builds the five assets and smokes Linux and Windows" do
     text = File.read!(".github/workflows/release.yml")
     smoke = File.read!("scripts/release-linux-smoke.sh")
+    win_smoke = File.read!("scripts/release-windows-smoke.ps1")
     assert text =~ "tags:"
     assert text =~ "- \"v*\""
+    assert text =~ "pull_request:"
     assert text =~ "workflow_dispatch:"
     assert text =~ "macos-aarch64"
     assert text =~ "macos-x86_64"
     assert text =~ "linux-x86_64"
     assert text =~ "linux-aarch64"
+    assert text =~ "windows-x86_64.exe"
+    assert text =~ "7zip"
+    assert text =~ "p7zip-full"
     refute text =~ "musl"
     assert text =~ "zig-${zarch}-linux-0.15.2"
     assert text =~ "0.15.2"
     assert text =~ "scripts/release-linux-smoke.sh"
+    assert text =~ "scripts/release-windows-smoke.ps1"
     assert text =~ "vars.CI_RUNNER"
+    assert text =~ "runs-on: windows-latest"
 
-    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, text)) == 1
+    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, text)) == 2
+    assert length(Regex.scan(~r/runs-on: windows-latest/, text)) == 1
 
     refute text =~ "vars.CI_RUNNER ||"
     assert text =~ "inputs.tag || github.sha"
@@ -523,20 +531,27 @@ defmodule Muro.CliTest do
     assert smoke =~ "muro check"
     assert smoke =~ "muro emit /tmp/one.muro --backend rust"
     assert smoke =~ "ubuntu:24.04"
+    assert win_smoke =~ "--version"
+    assert win_smoke =~ "examples/half_ok.muro"
+    assert win_smoke =~ "std:bool.muro"
+    assert win_smoke =~ "--backend"
     refute text =~ "hex.publish"
   end
 
-  test "the release is created only after the binaries are smoked" do
+  test "the release is created only after Linux and Windows smokes succeed" do
     text = File.read!(".github/workflows/release.yml")
     refute text =~ "actions/upload-artifact"
     refute text =~ "actions/download-artifact"
-    [before_smoke, after_smoke] = String.split(text, "Smoke the matching Linux binary", parts: 2)
-    refute before_smoke =~ "gh release"
-    assert after_smoke =~ "gh release create"
-    assert after_smoke =~ "gh release upload"
-    assert after_smoke =~ "--clobber"
-    assert after_smoke =~ "inputs.dry_run"
-    assert after_smoke =~ "github.event_name != 'pull_request'"
+    [before_win_smoke, after_win_smoke] = String.split(text, "\n  smoke-windows:\n", parts: 2)
+    [win_smoke_job, publish_job] = String.split(after_win_smoke, "\n  publish:\n", parts: 2)
+    refute before_win_smoke =~ "gh release"
+    refute win_smoke_job =~ "gh release"
+    assert publish_job =~ "needs: [release, smoke-windows]"
+    assert publish_job =~ "gh release create"
+    assert publish_job =~ "gh release upload"
+    assert publish_job =~ "--clobber"
+    assert publish_job =~ "inputs.dry_run"
+    assert publish_job =~ "github.event_name != 'pull_request'"
   end
 
   test "CI publishes to Hex after Elixir on main and calls the release workflow" do
@@ -550,7 +565,7 @@ defmodule Muro.CliTest do
     refute release =~ "vars.CI_RUNNER ||"
     refute ci =~ "vars.CI_RUNNER ||"
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, text)) == 1
-    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, release)) == 1
+    assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, release)) == 2
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, ci)) == 7
 
     # Agda is gated by the changes job, never by a workflow paths: filter,

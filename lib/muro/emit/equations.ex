@@ -135,7 +135,8 @@ defmodule Muro.Emit.Equations do
         root = Keyword.get(opts, :root, File.cwd!())
         rel = Gen.relative_path(canon(root), canon(path))
 
-        if String.starts_with?(rel, "..") or String.starts_with?(rel, "/") do
+        if String.starts_with?(rel, "..") or String.starts_with?(rel, "/") or
+             Regex.match?(~r/\A[A-Za-z]:\//, rel) do
           Path.basename(path)
         else
           rel
@@ -221,7 +222,8 @@ defmodule Muro.Emit.Equations do
       true ->
         rel = Gen.relative_path(canon(ctx.root), canon(d.file))
 
-        if String.starts_with?(rel, "..") or String.starts_with?(rel, "/") do
+        if String.starts_with?(rel, "..") or String.starts_with?(rel, "/") or
+             Regex.match?(~r/\A[A-Za-z]:\//, rel) do
           Path.basename(d.file)
         else
           rel
