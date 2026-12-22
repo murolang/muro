@@ -1028,8 +1028,6 @@ defmodule Muro.IR.Session.Migrate do
     end)
   end
 
-  defp common_profile_bounds([]), do: %{}
-
   defp common_profile_bounds([first | rest]) do
     Enum.reduce(first, %{}, fn {var, bset}, acc ->
       shared =
@@ -1562,17 +1560,30 @@ defmodule Muro.IR.Session.Migrate do
   # Checkpoint extraction, validation & target instantiation
   # ---------------------------------------------------------------------------
 
-  defp extract_safe_state(_world, entry, name, %{kind: :machine, session: sname} = st) do
+  defp extract_safe_state(
+         _world,
+         entry,
+         name,
+         %{kind: :machine, session: sname, pos: pos, env: env}
+       ) do
     if sname == name do
-      with {:ok, env_str} <- normalize_env(st.env) do
-        {:ok, st.pos, trim_to_scope(entry, st.pos, env_str), 0}
+      with {:ok, env_str} <- normalize_env(env) do
+        {:ok, pos, trim_to_scope(entry, pos, env_str), 0}
       end
     else
       {:error, {:session_mismatch, name, sname}}
     end
   end
 
-  defp extract_safe_state(_world, entry, name, %{kind: :micro, session: sname} = st) do
+  defp extract_safe_state(
+         _world,
+         entry,
+         name,
+         %{kind: :micro, session: sname, phase: phase, pos: _, env: _, moves: moves} = st
+       )
+       when is_list(moves) and
+              (phase == :ready or
+                 (is_tuple(phase) and tuple_size(phase) == 4 and elem(phase, 0) == :latch)) do
     if sname == name do
       {:ok, ready, rec_steps} = observe_micro(st)
 

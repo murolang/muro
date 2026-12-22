@@ -591,6 +591,18 @@ defmodule Muro.TowerMigrateTest do
                Map.put(valid_cp, :env, %{"limit" => 3, "n" => 9}),
                :machine
              )
+
+    assert {:error, {:invalid_state, _}} =
+             Migrate.checkpoint(world, "bounded", %{kind: :machine, session: "bounded"})
+
+    assert {:error, {:invalid_state, _}} =
+             Migrate.checkpoint(world, "bounded", %{
+               kind: :micro,
+               session: "bounded",
+               phase: :bogus,
+               pos: :done,
+               env: %{}
+             })
   end
 
   test "joined continuations enforce disjunctive incoming bounds and refuse conflicting incoming types" do
