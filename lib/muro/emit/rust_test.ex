@@ -286,17 +286,18 @@ defmodule Muro.Emit.RustTest do
 
   # Default `rustfmt` limits (editions 2015, 2021, and 2024):
   #   max_width = 100, fn_call_width = 60, array_width = 60.
-  # Long string literals and long byte slices inside calls are hoisted
-  # into `let` bindings so the emitted text is invariant across rustfmt
-  # editions 2015, 2021, and 2024 (which otherwise disagree on wrapping
-  # over-wide string arguments and 60..72-char inline byte arrays).
+  # Long string literals, long byte slices, and calls whose flat form fits
+  # in max_width while the argument list exceeds fn_call_width are hoisted
+  # into `let` bindings. Inside `assert_eq!` those calls are not stable:
+  # edition 2015 keeps the call on one line and edition 2024 breaks it.
+  # A function-call `let` (trailing comma allowed) is a fixed point of both.
   @max_width 100
   @fn_call_width 60
   @array_width 60
   @short_lit_width 10
 
   defp hoist_sides(lhs, rhs) do
-    {lhs, st} = hoist_doc(lhs, %{str: 0, bytes: 0, lets: []})
+    {lhs, st} = hoist_doc(lhs, %{str: 0, bytes: 0, call: 0, lets: []})
     {rhs, st} = hoist_doc(rhs, st)
     {Enum.reverse(st.lets), lhs, rhs}
   end
@@ -332,7 +333,20 @@ defmodule Muro.Emit.RustTest do
         hoist_doc(arg, acc)
       end)
 
-    {{:call, callee, args}, st}
+    joined = Enum.map_join(args, ", ", &flat_doc/1)
+    flat = "#{callee}(#{joined})"
+
+    # Only this band disagrees inside a macro. A wider call breaks under every
+    # edition, so it stays in `assert_eq!`.
+    if length(args) > 1 and String.length(joined) > @fn_call_width and
+         String.length(flat) <= @max_width do
+      var = "muro__call_#{st.call}"
+      bind = format_let_call(var, {:call, callee, args})
+      st = %{st | call: st.call + 1, lets: [bind | st.lets]}
+      {{:atom, var}, st}
+    else
+      {{:call, callee, args}, st}
+    end
   end
 
   defp hoist_doc(other, st), do: {other, st}
@@ -361,22 +375,22 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  # Format an expression inside `assert_eq!(...)` (macro context: no
-  # trailing commas on multi-line calls). Returns the formatted text
-  # without leading indentation on the first line.
-  defp fmt_expr(doc, ind, trail, force_break? \\ false)
-  defp fmt_expr({:num, text}, _ind, _trail, _force?), do: text
-  defp fmt_expr({:atom, text}, _ind, _trail, _force?), do: text
-  defp fmt_expr({:call, callee, []}, _ind, _trail, _force?), do: "#{callee}()"
+  # A `let` body is a function call, so multiline calls keep a trailing
+  # comma. `assert_eq!` is a macro: rustfmt strips that comma. Returns the
+  # formatted text without leading indentation on the first line.
+  defp fmt_expr(doc, ind, trail, force_break? \\ false, trailing? \\ false)
+  defp fmt_expr({:num, text}, _ind, _trail, _force?, _trailing?), do: text
+  defp fmt_expr({:atom, text}, _ind, _trail, _force?, _trailing?), do: text
+  defp fmt_expr({:call, callee, []}, _ind, _trail, _force?, _trailing?), do: "#{callee}()"
 
-  defp fmt_expr({:call, callee, [arg]}, ind, trail, force?) do
+  defp fmt_expr({:call, callee, [arg]}, ind, trail, force?, trailing?) do
     arg_flat = flat_doc(arg)
     flat = "#{callee}(#{arg_flat})"
 
     case arg do
       {:call, _, inner_args} when inner_args != [] ->
         inner_force? = force? or String.length(arg_flat) > @fn_call_width
-        over = fmt_expr(arg, ind, trail + 1, inner_force?)
+        over = fmt_expr(arg, ind, trail + 1, inner_force?, trailing?)
 
         if String.contains?(over, "\n") do
           first = over |> String.split("\n", parts: 2) |> hd()
@@ -384,14 +398,14 @@ defmodule Muro.Emit.RustTest do
           if ind + String.length(callee) + 1 + String.length(first) + 2 + 2 * trail <= @max_width do
             "#{callee}(#{over})"
           else
-            wrapped = fmt_expr(arg, ind + 4, 0, false)
+            wrapped = fmt_expr(arg, ind + 4, 0, false, trailing?)
             "#{callee}(\n#{spaces(ind + 4)}#{wrapped}\n#{spaces(ind)})"
           end
         else
           if ind + String.length(flat) + trail <= @max_width do
             flat
           else
-            wrapped = fmt_expr(arg, ind + 4, 0, false)
+            wrapped = fmt_expr(arg, ind + 4, 0, false, trailing?)
 
             if String.contains?(wrapped, "\n") or ind + 4 + String.length(wrapped) <= @max_width do
               "#{callee}(\n#{spaces(ind + 4)}#{wrapped}\n#{spaces(ind)})"
@@ -406,7 +420,7 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  defp fmt_expr({:call, callee, args}, ind, trail, force?) do
+  defp fmt_expr({:call, callee, args}, ind, trail, force?, trailing?) do
     flat_args = Enum.map(args, &flat_doc/1)
     joined = Enum.join(flat_args, ", ")
 
@@ -417,19 +431,18 @@ defmodule Muro.Emit.RustTest do
       arg_ind = ind + 4
 
       body =
-        if Enum.all?(args, &short_num?/1) do
-          pack_lines(flat_args, arg_ind, @max_width, false)
+        if Enum.all?(args, &packable_arg?/1) do
+          pack_lines(flat_args, arg_ind, @max_width, trailing?)
         else
           last_idx = length(args) - 1
 
           args
           |> Enum.with_index()
           |> Enum.map_join("\n", fn {arg, idx} ->
-            if idx == last_idx do
-              "#{spaces(arg_ind)}#{fmt_expr(arg, arg_ind, 0)}"
-            else
-              "#{spaces(arg_ind)}#{fmt_expr(arg, arg_ind, 1)},"
-            end
+            comma? = trailing? or idx != last_idx
+            inner_trail = if(comma?, do: 1, else: 0)
+            comma = if(comma?, do: ",", else: "")
+            "#{spaces(arg_ind)}#{fmt_expr(arg, arg_ind, inner_trail, false, trailing?)}#{comma}"
           end)
         end
 
@@ -437,8 +450,32 @@ defmodule Muro.Emit.RustTest do
     end
   end
 
-  defp short_num?({:num, text}), do: String.length(text) <= @short_lit_width
-  defp short_num?(_), do: false
+  # rustfmt shares a line across a broken call only when every argument is one
+  # token no wider than `short_array_element_width_threshold`. A path, a
+  # parenthesized literal, or a longer name stays on its own line.
+  defp packable_arg?({:num, text}), do: String.length(text) <= @short_lit_width
+
+  defp packable_arg?({:atom, text}),
+    do: String.length(text) <= @short_lit_width and packable_token?(text)
+
+  defp packable_arg?(_), do: false
+
+  defp packable_token?(<<c, rest::binary>>) when c in ?A..?Z or c in ?a..?z or c == ?_,
+    do: packable_token_rest?(rest)
+
+  defp packable_token?(_), do: false
+
+  defp packable_token_rest?(<<>>), do: true
+
+  defp packable_token_rest?(<<c, rest::binary>>)
+       when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_,
+       do: packable_token_rest?(rest)
+
+  defp packable_token_rest?(_), do: false
+
+  defp format_let_call(var, doc) do
+    "    let #{var} = #{fmt_expr(doc, 4, 0, true, true)};"
+  end
 
   defp fmt_single_arg(callee, arg_flat, flat, ind, trail) do
     cond do

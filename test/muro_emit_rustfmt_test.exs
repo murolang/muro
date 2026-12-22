@@ -77,6 +77,113 @@ defmodule Muro.EmitRustfmtTest do
     refute source =~ "#[rustfmt::skip]"
   end
 
+  @band_book """
+  def sum11 : run Π (a : U64) → Π (b : U64) → Π (c : U64) → Π (d : U64) → Π (e : U64) → Π (f : U64) → Π (g : U64) → Π (h : U64) → Π (i : U64) → Π (j : U64) → Π (k : U64) → U64 :=
+    λ (a : U64) → λ (b : U64) → λ (c : U64) → λ (d : U64) → λ (e : U64) → λ (f : U64) → λ (g : U64) → λ (h : U64) → λ (i : U64) → λ (j : U64) → λ (k : U64) → a
+
+  def sum11-ok : evidence
+    {sum11 (toU64 1) (toU64 2) (toU64 3) (toU64 4) (toU64 5) (toU64 6) (toU64 7) (toU64 8) (toU64 9) (toU64 10) (toU64 11) ≡ toU64 1 : U64} := refl
+
+  def all12 : run Π (a : WBool) → Π (b : WBool) → Π (c : WBool) → Π (d : WBool) → Π (e : WBool) → Π (f : WBool) → Π (g : WBool) → Π (h : WBool) → Π (i : WBool) → Π (j : WBool) → Π (k : WBool) → Π (l : WBool) → WBool :=
+    λ (a : WBool) → λ (b : WBool) → λ (c : WBool) → λ (d : WBool) → λ (e : WBool) → λ (f : WBool) → λ (g : WBool) → λ (h : WBool) → λ (i : WBool) → λ (j : WBool) → λ (k : WBool) → λ (l : WBool) → a
+
+  def all12-ok : evidence
+    {all12 wtrue wtrue wtrue wtrue wtrue wtrue wtrue wtrue wtrue wtrue wtrue wtrue ≡ wtrue : WBool} := refl
+
+  def u8s : run Π (a : U8) → Π (b : U8) → Π (c : U8) → Π (d : U8) → Π (e : U8) → Π (f : U8) → Π (g : U8) → Π (h : U8) → Π (i : U8) → Π (j : U8) → Π (k : U8) → Π (l : U8) → Π (m : U8) → U8 :=
+    λ (a : U8) → λ (b : U8) → λ (c : U8) → λ (d : U8) → λ (e : U8) → λ (f : U8) → λ (g : U8) → λ (h : U8) → λ (i : U8) → λ (j : U8) → λ (k : U8) → λ (l : U8) → λ (m : U8) → a
+
+  def u8s-ok : evidence
+    {u8s (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) (toU8 1) ≡ toU8 1 : U8} := refl
+  """
+
+  test "rust-test hoists calls in the 61-100 column band out of assert_eq!" do
+    dir = tmp_dir()
+    path = Path.join(dir, "band.muro")
+    File.write!(path, @band_book)
+
+    assert {:ok, %{source: source, tests: 3, skips: []}} =
+             Muro.emit_rust_test(path, root: dir, book: "band.muro", impl: "m")
+
+    assert source =~ """
+           #[test]
+           fn sum11_ok() {
+               let muro__call_0 = m::sum11(
+                   1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64, 11u64,
+               );
+               assert_eq!(muro__call_0, 1u64, "band.muro:4 sum11-ok");
+           }
+           """
+
+    assert source =~ """
+           #[test]
+           fn all12_ok() {
+               let muro__call_0 = m::all12(
+                   true, true, true, true, true, true, true, true, true, true, true, true,
+               );
+               assert_eq!(muro__call_0, true, "band.muro:10 all12-ok");
+           }
+           """
+
+    assert source =~ """
+           #[test]
+           fn u8s_ok() {
+               let muro__call_0 = m::u8s(
+                   1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+               );
+               assert_eq!(muro__call_0, 1u8, "band.muro:16 u8s-ok");
+           }
+           """
+
+    refute source =~ "#[rustfmt::skip]"
+  end
+
+  @tag skip: @rustfmt_skip
+  test "61-100 column rust-test calls stay rustfmt-clean across editions 2015, 2021, and 2024" do
+    dir = tmp_dir()
+    path = Path.join(dir, "band.muro")
+    File.write!(path, @band_book)
+
+    for opts <- [
+          [impl: "m"],
+          [impl: "crate::very_long_namespace::sub_module::volume_impl"]
+        ] do
+      assert {:ok, %{source: source, skips: []}} =
+               Muro.emit_rust_test(path, [root: dir, book: "band.muro"] ++ opts)
+
+      refute source =~ "#[rustfmt::skip]"
+
+      for ed <- ["2015", "2021", "2024"] do
+        assert_rustfmt_clean!(source, ed, "band.muro #{inspect(opts)}")
+      end
+    end
+
+    if rustc = find_rustc() do
+      assert {:ok, [_rs]} = Muro.emit_rust(path)
+
+      assert {:ok, %{source: test_src}} =
+               Muro.emit_rust_test(path, root: dir, book: "band.muro")
+
+      test_file = Path.join(dir, "band_test.rs")
+      File.write!(test_file, test_src)
+
+      bin = Path.join(dir, "band_bin")
+
+      {out, code} =
+        System.cmd(
+          rustc,
+          ["--edition", "2021", "--test", "-D", "warnings", test_file, "-o", bin],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert code == 0, out
+      {ran, rcode} = System.cmd(bin, [], stderr_to_stdout: true)
+      assert rcode == 0, ran
+      assert ran =~ "3 passed"
+    end
+  end
+
   test "short rust-test assert_eq! stays on one line" do
     dir = tmp_dir()
     path = Path.join(dir, "id.muro")

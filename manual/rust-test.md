@@ -107,7 +107,7 @@ A function, a stream, an open name, `F32`, `Tensor`, and a word operation that d
 
 ## Manifest
 
-A Rust test entry may omit the module. The target ends with `.rs`. `impl:` is a Rust path, not an alias and not a Python module. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a Rust image. The emitted test file matches `rustfmt` with default settings (editions 2015, 2021, and 2024), wrapping `assert_eq!` calls and hoisting long string or byte-slice literals into `let` bindings so `cargo fmt` is a no-op and does not break `muro gen --check`. The `#[ignore]` attribute sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
+A Rust test entry may omit the module. The target ends with `.rs`. `impl:` is a Rust path, not an alias and not a Python module. `imports:` is the boolean the ExUnit entry takes. The header comment is `//`, the same mark as a Rust image. The emitted test file matches `rustfmt` with default settings (editions 2015, 2021, and 2024), wrapping `assert_eq!` calls and hoisting long string literals, long byte slices, and calls in the `fn_call_width`..`max_width` band into `let` bindings so `cargo fmt` is a no-op and does not break `muro gen --check`. The `#[ignore]` attribute sits in the body, so `mix muro.gen --check` reports a stale target when the skipped set changes. After `written` or `unchanged`, one `skipped <target>: <name> (<file>:<line>): <reason>` line is printed per skip. `--check` does not print those lines.
 
 ```elixir
 [
