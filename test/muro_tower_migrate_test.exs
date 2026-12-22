@@ -556,4 +556,253 @@ defmodule Muro.TowerMigrateTest do
                :machine
              )
   end
+
+  test "joined continuations enforce all incoming bounds and refuse conflicting incoming types" do
+    src = """
+    session ack := send Bit end
+
+    session joined-bounds :=
+      choose
+        (recv (n : Nat) {n <= 1} ack)
+        (recv (n : Nat) {n <= 2} ack)
+
+    session partial-bound :=
+      choose
+        (recv (n : Nat) {n <= 1} ack)
+        (recv (n : Nat) ack)
+
+    session joined-types :=
+      choose
+        (recv (n : Nat) ack)
+        (recv (n : Bit) ack)
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_joined_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    # Joined bounds `{n <= 1}` and `{n <= 2}` at `ack`'s `send Bit`:
+    assert {:ok, jb0} = Migrate.init_machine(world, "joined-bounds")
+    assert {:ok, jb1} = Migrate.step_machine(world, jb0, :send, {:pick, :b0})
+    assert {:ok, jb2} = Migrate.step_machine(world, jb1, :recv, 1)
+    assert {:ok, jb_cp} = Migrate.checkpoint(world, "joined-bounds", jb2)
+
+    assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 0}), :fsm)
+    assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 1}), :machine)
+
+    assert {:error, {:bound_violation, "n", 2, 1}} =
+             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 2}), :machine)
+
+    assert {:error, {:bound_violation, "n", 9, 1}} =
+             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 9}), :fsm)
+
+    # Joined continuation where only one incoming arm carries `{n <= 1}`:
+    assert {:ok, pb0} = Migrate.init_machine(world, "partial-bound")
+    assert {:ok, pb1} = Migrate.step_machine(world, pb0, :send, {:pick, :b0})
+    assert {:ok, pb2} = Migrate.step_machine(world, pb1, :recv, 1)
+    assert {:ok, pb_cp} = Migrate.checkpoint(world, "partial-bound", pb2)
+
+    assert {:ok, _} = Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 1}), :machine)
+
+    assert {:error, {:bound_violation, "n", 2, 1}} =
+             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 2}), :machine)
+
+    # Joined continuation with conflicting types (`n : Nat` vs `n : Bit`):
+    assert {:ok, jt0} = Migrate.init_machine(world, "joined-types")
+    assert {:ok, jt1} = Migrate.step_machine(world, jt0, :send, {:pick, :b0})
+    assert {:ok, jt2} = Migrate.step_machine(world, jt1, :recv, 1)
+
+    assert {:error, {:conflicting_binding_type, "n"}} =
+             Migrate.checkpoint(world, "joined-types", jt2)
+
+    forged_jt_cp = %{
+      schema: Migrate.schema(),
+      session: "joined-types",
+      position: encode_machine_pos(jt2.pos),
+      step: jb_cp.step,
+      done: false,
+      env: %{"n" => 0}
+    }
+
+    assert {:error, {:conflicting_binding_type, "n"}} =
+             Migrate.resume(world, forged_jt_cp, :machine)
+
+    assert {:error, {:conflicting_binding_type, "n"}} =
+             Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => :b0}), :fsm)
+
+    assert {:error, {:conflicting_binding_type, "n"}} =
+             Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => "bad"}), :machine)
+  end
+
+  defp encode_machine_pos({:at, id}), do: %{"state" => id}
+
+  test "refuses failed jump evaluation without advancing state or recording moves" do
+    src = """
+    session self-jump (n : Nat) :=
+      recv (x : Nat)
+        (rec M.
+          choose
+            (send Bit (self-jump x))
+            (recv (x : Bit) M))
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_jump_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    # Valid nat self-jump (`{:at, 0, [{["n"], [{:var, :x}]}]}`) succeeds.
+    assert {:ok, ok0} = Migrate.init_machine(world, "self-jump", [0])
+    assert {:ok, ok1} = Migrate.step_machine(world, ok0, :recv, 3)
+    assert {:ok, ok2} = Migrate.step_machine(world, ok1, :send, {:pick, :b0})
+    assert {:ok, ok3} = Migrate.step_machine(world, ok2, :send, :b1)
+    assert ok3.pos == {:at, 0}
+    assert ok3.env == %{"n" => 3}
+
+    # Shadow `x` with `:b0` via the loop arm, then attempt the `{:at, id, jumps}` jump on `:machine`.
+    assert {:ok, m0} = Migrate.init_machine(world, "self-jump", [0])
+    assert {:ok, m1} = Migrate.step_machine(world, m0, :recv, 3)
+    assert {:ok, m2} = Migrate.step_machine(world, m1, :send, {:pick, :b1})
+    assert {:ok, m3} = Migrate.step_machine(world, m2, :recv, :b0)
+    assert {:ok, m4} = Migrate.step_machine(world, m3, :send, {:pick, :b0})
+    moves_before = m4.moves
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.step_machine(world, m4, :send, :b1)
+
+    assert m4.moves == moves_before
+
+    # Same refusal on two-phase `:micro`: `fetch_micro` does not latch.
+    assert {:ok, u0} = Migrate.init_micro(world, "self-jump", [0])
+    assert {:ok, u1} = Migrate.step_micro(world, u0, :recv, 3)
+    assert {:ok, u2} = Migrate.step_micro(world, u1, :send, {:pick, :b1})
+    assert {:ok, u3} = Migrate.step_micro(world, u2, :recv, :b0)
+    assert {:ok, u4} = Migrate.step_micro(world, u3, :send, {:pick, :b0})
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.fetch_micro(world, u4, :send, :b1)
+
+    assert u4.phase == :ready
+
+    # Mirror check on `{:done, jumps}` when jump evaluation fails vs succeeds.
+    {:at, jump_state_id} = m4.pos
+    entry = Map.fetch!(world.sessions, "self-jump")
+    jump_st = Map.fetch!(entry.state_map, jump_state_id)
+    {:at, _target_id, jumps} = jump_st.dest
+    done_st = %{jump_st | dest: {:done, jumps}}
+    done_entry = %{entry | state_map: Map.put(entry.state_map, jump_state_id, done_st)}
+    done_world = %{world | sessions: Map.put(world.sessions, "self-jump", done_entry)}
+
+    assert {:ok, done_ok} = Migrate.step_machine(done_world, ok2, :send, :b1)
+    assert Migrate.done_machine?(done_ok)
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.step_machine(done_world, m4, :send, :b1)
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.fetch_micro(done_world, u4, :send, :b1)
+  end
+
+  test "scopes run-case refusal to the session that cases on a run" do
+    mixed_src = """
+    data Choice : Type where
+      is-on : Choice
+      is-off : Choice
+
+    data Pack : Type where
+      held : Choice -> Pack
+
+    def mark : run Π (p : Pack) → Choice :=
+      λ (p : Pack) →
+        match p motive (λ _ → Choice)
+          | held c => c
+
+    session fancy :=
+      recv (p : Pack)
+        (case (mark p)
+          | is-on => send Nat end
+          | is-off => end)
+
+    session plain :=
+      recv Nat (send Nat end)
+    """
+
+    only_fancy_src = """
+    data Choice : Type where
+      is-on : Choice
+      is-off : Choice
+
+    data Pack : Type where
+      held : Choice -> Pack
+
+    def mark : run Π (p : Pack) → Choice :=
+      λ (p : Pack) →
+        match p motive (λ _ → Choice)
+          | held c => c
+
+    session fancy :=
+      recv (p : Pack)
+        (case (mark p)
+          | is-on => send Nat end
+          | is-off => end)
+    """
+
+    mixed_tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_runcase_mixed_#{System.unique_integer([:positive])}.muro"
+      )
+
+    only_tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_runcase_only_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(mixed_tmp, mixed_src)
+    File.write!(only_tmp, only_fancy_src)
+
+    on_exit(fn ->
+      File.rm(mixed_tmp)
+      File.rm(only_tmp)
+    end)
+
+    assert Muro.check_file(mixed_tmp) == :ok
+    assert Muro.check_file(only_tmp) == :ok
+
+    # Mixed book: `plain` prepares and migrates; `fancy` is refused naming `fancy`.
+    assert {:ok, world} = Migrate.prepare_file(mixed_tmp)
+    mod = compile_emitted!(mixed_tmp, Muro.TestMigrateRunCaseMod)
+    plain_mod = Module.concat(mod, Plain)
+    fancy_mod = Module.concat(mod, Fancy)
+
+    fsm0 = plain_mod.init()
+    assert {:ok, fsm1} = plain_mod.recv(fsm0, 7)
+    assert {:ok, mach1, _cp} = Migrate.migrate(world, "plain", fsm1, :machine)
+    assert {:ok, mach2} = Migrate.step_machine(world, mach1, :send, 7)
+    assert Migrate.done_machine?(mach2)
+
+    expected_err = {:error, "migrate: case on a run in session fancy is not supported"}
+    assert Migrate.init_machine(world, "fancy") == expected_err
+    assert Migrate.init_micro(world, "fancy") == expected_err
+    assert Migrate.migrate(world, "fancy", fancy_mod.init(), :machine) == expected_err
+
+    # Single-session run-case book fails `prepare_file` naming `fancy`.
+    assert Migrate.prepare_file(only_tmp) == expected_err
+  end
 end

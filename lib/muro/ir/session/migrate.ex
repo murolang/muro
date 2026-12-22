@@ -31,6 +31,7 @@ defmodule Muro.IR.Session.Migrate do
 
   defstruct path: nil,
             sessions: %{},
+            refused: %{},
             decls: %{},
             reprs: [],
             safe_to_source: %{},
@@ -53,21 +54,27 @@ defmodule Muro.IR.Session.Migrate do
       decls = ir.decls
       {safe_to_source, source_to_safe} = safe_maps(decls)
 
-      sessions_res =
-        Enum.reduce_while(ir.sessions, {:ok, %{}}, fn sess, {:ok, acc} ->
+      {sessions, refused, first_err} =
+        Enum.reduce(ir.sessions, {%{}, %{}, nil}, fn sess, {ok_acc, ref_acc, first} ->
           opened = Map.fetch!(plan_st.opened, sess.name)
 
           case compile_entry(sess, opened, templates, duals, plan_st) do
-            {:ok, compiled} -> {:cont, {:ok, Map.put(acc, sess.name, compiled)}}
-            {:error, _} = err -> {:halt, err}
+            {:ok, compiled} ->
+              {Map.put(ok_acc, sess.name, compiled), ref_acc, first}
+
+            {:error, reason} ->
+              {ok_acc, Map.put(ref_acc, sess.name, reason), first || {:error, reason}}
           end
         end)
 
-      with {:ok, sessions} <- sessions_res do
+      if map_size(sessions) == 0 and first_err != nil do
+        first_err
+      else
         {:ok,
          %__MODULE__{
            path: path,
            sessions: sessions,
+           refused: refused,
            decls: decls,
            reprs: ir.reprs,
            safe_to_source: safe_to_source,
@@ -287,42 +294,47 @@ defmodule Muro.IR.Session.Migrate do
   # ---------------------------------------------------------------------------
 
   defp compile_entry(sess, opened, templates, duals, plan_st) do
-    if plan_st.results != %{} do
-      {:error, "migrate: case on a run in session #{sess.name} is not supported"}
-    else
-      opts = [
-        prefix: "migrate",
-        key: :node,
-        jumps: :templates,
-        scrut: :named,
-        templates: templates,
-        duals: duals
-      ]
+    opts = [
+      prefix: "migrate",
+      key: :node,
+      jumps: :templates,
+      scrut: :named,
+      templates: templates,
+      duals: duals
+    ]
 
-      with {:ok, %Machine{} = machine} <- IRSession.machine(sess, opts),
-           {:ok, scopes, bound_types, evidence_bounds} <-
-             analyze_scopes(sess, templates, duals, machine),
-           {:ok, id_to_fsm, proto_to_id} <-
-             index_fsm_nodes(opened.proto, opened.end_step, plan_st, machine) do
-        state_map = Map.new(machine.states, &{&1.id, &1})
-        known_binders = collect_known_binders(sess, templates, duals, machine)
+    machine_res =
+      case IRSession.machine(sess, opts) do
+        {:error, "migrate: run case"} ->
+          {:error, "migrate: case on a run in session #{sess.name} is not supported"}
 
-        {:ok,
-         %{
-           name: sess.name,
-           atom_params: opened.params,
-           fsm_proto: opened.proto,
-           end_step: opened.end_step,
-           machine: machine,
-           state_map: state_map,
-           scopes: scopes,
-           bound_types: bound_types,
-           evidence_bounds: evidence_bounds,
-           known_binders: known_binders,
-           id_to_fsm: id_to_fsm,
-           proto_to_id: proto_to_id
-         }}
+        other ->
+          other
       end
+
+    with {:ok, %Machine{} = machine} <- machine_res,
+         {:ok, scopes, bound_types, evidence_bounds} <-
+           analyze_scopes(sess, templates, duals, machine),
+         {:ok, id_to_fsm, proto_to_id} <-
+           index_fsm_nodes(opened.proto, opened.end_step, plan_st, machine) do
+      state_map = Map.new(machine.states, &{&1.id, &1})
+      known_binders = collect_known_binders(sess, templates, duals, machine)
+
+      {:ok,
+       %{
+         name: sess.name,
+         atom_params: opened.params,
+         fsm_proto: opened.proto,
+         end_step: opened.end_step,
+         machine: machine,
+         state_map: state_map,
+         scopes: scopes,
+         bound_types: bound_types,
+         evidence_bounds: evidence_bounds,
+         known_binders: known_binders,
+         id_to_fsm: id_to_fsm,
+         proto_to_id: proto_to_id
+       }}
     end
   end
 
@@ -496,7 +508,7 @@ defmodule Muro.IR.Session.Migrate do
     state_map = Map.new(machine.states, &{&1.id, &1})
     init_params = Enum.map(sess.params, &to_string/1)
     init_scope = MapSet.new(init_params)
-    init_types = Map.new(init_params, &{&1, :nat})
+    init_types = Map.new(init_params, &{&1, {:ok, :nat}})
 
     {scopes, types, ebounds} =
       propagate_transition(
@@ -525,8 +537,9 @@ defmodule Muro.IR.Session.Migrate do
        ) do
     {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
     sc_acc = merge_scope(sc_acc, :done, scope2)
-    ty_acc = merge_types(ty_acc, :done, types2, scope2)
-    eb_acc = merge_ebounds(eb_acc, :done, ebounds2, scope2)
+    kept_scope = Map.fetch!(sc_acc, :done)
+    ty_acc = merge_types(ty_acc, :done, types2, kept_scope)
+    eb_acc = merge_ebounds(eb_acc, :done, ebounds2, kept_scope)
     {sc_acc, ty_acc, eb_acc}
   end
 
@@ -572,17 +585,25 @@ defmodule Muro.IR.Session.Migrate do
        ) do
     {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
     prev_scope = Map.get(sc_acc, {:at, id})
+    prev_types = Map.get(ty_acc, {:at, id})
+    prev_eb = Map.get(eb_acc, {:at, id})
+
     sc_acc = merge_scope(sc_acc, {:at, id}, scope2)
     new_scope = Map.fetch!(sc_acc, {:at, id})
     ty_acc = merge_types(ty_acc, {:at, id}, types2, new_scope)
+    new_types = Map.fetch!(ty_acc, {:at, id})
     eb_acc = merge_ebounds(eb_acc, {:at, id}, ebounds2, new_scope)
+    new_eb = Map.fetch!(eb_acc, {:at, id})
 
-    if prev_scope != nil and MapSet.equal?(prev_scope, new_scope) do
+    if prev_scope != nil and
+         MapSet.equal?(prev_scope, new_scope) and
+         prev_types == new_types and
+         prev_eb == new_eb do
       {sc_acc, ty_acc, eb_acc}
     else
       st = Map.fetch!(state_map, id)
-      cur_types = Map.get(ty_acc, {:at, id}, %{})
-      cur_eb = Map.get(eb_acc, {:at, id}, %{})
+      cur_types = new_types
+      cur_eb = new_eb
 
       case st.kind do
         k when k in [:send, :recv] ->
@@ -600,14 +621,14 @@ defmodule Muro.IR.Session.Migrate do
         k when k in [:dsend, :drecv] ->
           b = st.binder
           ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, st.ty)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, st.ty})
           ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
           propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
 
         k when k in [:esend, :erecv] ->
           b = st.binder
           ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, :nat)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, :nat})
 
           ne =
             if b in [nil, "_"] do
@@ -623,7 +644,7 @@ defmodule Muro.IR.Session.Migrate do
         k when k in [:isend, :irecv] ->
           b = st.binder
           ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, :bit)
+          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, :bit})
           ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
 
           {sc1, ty1, eb1} =
@@ -650,13 +671,20 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   defp maybe_put_ebound(eb, b, bound) do
-    if bound_mentions?(bound, b), do: eb, else: Map.put(eb, b, bound)
+    if bound_mentions?(bound, b), do: eb, else: Map.put(eb, b, MapSet.new([bound]))
   end
 
   defp drop_invalidated_bounds(eb, rebinding) do
     eb
     |> Map.delete(rebinding)
-    |> Map.reject(fn {_var, bound} -> bound_mentions?(bound, rebinding) end)
+    |> Enum.reduce(%{}, fn {var, bset}, acc ->
+      kept =
+        bset
+        |> Enum.reject(&bound_mentions?(&1, rebinding))
+        |> MapSet.new()
+
+      if MapSet.size(kept) == 0, do: acc, else: Map.put(acc, var, kept)
+    end)
   end
 
   defp bound_mentions?({:var, v}, name), do: to_string(v) == name
@@ -669,7 +697,7 @@ defmodule Muro.IR.Session.Migrate do
        when length(params) == length(args) do
     pstrs = Enum.map(params, &to_string/1)
     s = MapSet.new(pstrs)
-    t = Map.new(pstrs, &{&1, :nat})
+    t = Map.new(pstrs, &{&1, {:ok, :nat}})
     apply_scope_jumps(rest, s, t, %{})
   end
 
@@ -684,37 +712,44 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   defp merge_types(acc, key, incoming, kept_scope) do
-    filtered = Map.take(incoming, MapSet.to_list(kept_scope))
+    keys = MapSet.to_list(kept_scope)
 
-    case Map.fetch(acc, key) do
-      :error ->
-        Map.put(acc, key, filtered)
+    merged =
+      case Map.fetch(acc, key) do
+        :error ->
+          Map.new(keys, fn k -> {k, Map.get(incoming, k, :conflict)} end)
 
-      {:ok, old} ->
-        merged =
-          Enum.reduce(filtered, %{}, fn {k, v}, m ->
-            if Map.get(old, k) in [nil, v], do: Map.put(m, k, v), else: m
+        {:ok, old} ->
+          Map.new(keys, fn k ->
+            old_t = Map.get(old, k, :conflict)
+            inc_t = Map.get(incoming, k, :conflict)
+            agreed = if old_t == inc_t, do: old_t, else: :conflict
+            {k, agreed}
           end)
+      end
 
-        Map.put(acc, key, merged)
-    end
+    Map.put(acc, key, merged)
   end
 
   defp merge_ebounds(acc, key, incoming, kept_scope) do
-    filtered = Map.take(incoming, MapSet.to_list(kept_scope))
+    keys = MapSet.to_list(kept_scope)
 
-    case Map.fetch(acc, key) do
-      :error ->
-        Map.put(acc, key, filtered)
-
-      {:ok, old} ->
-        merged =
-          Enum.reduce(filtered, %{}, fn {k, v}, m ->
-            if Map.get(old, k) == v, do: Map.put(m, k, v), else: m
+    merged =
+      case Map.fetch(acc, key) do
+        :error ->
+          Enum.reduce(keys, %{}, fn k, m ->
+            bset = Map.get(incoming, k, MapSet.new())
+            if MapSet.size(bset) == 0, do: m, else: Map.put(m, k, bset)
           end)
 
-        Map.put(acc, key, merged)
-    end
+        {:ok, old} ->
+          Enum.reduce(keys, %{}, fn k, m ->
+            bset = MapSet.union(Map.get(old, k, MapSet.new()), Map.get(incoming, k, MapSet.new()))
+            if MapSet.size(bset) == 0, do: m, else: Map.put(m, k, bset)
+          end)
+      end
+
+    Map.put(acc, key, merged)
   end
 
   # ---------------------------------------------------------------------------
@@ -800,18 +835,23 @@ defmodule Muro.IR.Session.Migrate do
   defp follow_transition(_world, _entry, {:at, id, jumps}, env) do
     case eval_jumps(jumps, env) do
       {:ok, env2} -> {:ok, {:at, id}, env2}
-      :error -> {:ok, :stuck, env}
+      :error -> {:error, :bad_jump}
     end
   end
 
   defp follow_transition(_world, _entry, {:done, jumps}, env) do
     case eval_jumps(jumps, env) do
       {:ok, env2} -> {:ok, :done, env2}
-      :error -> {:ok, :stuck, env}
+      :error -> {:error, :bad_jump}
     end
   end
 
-  defp follow_transition(_world, _entry, {:stuck, _jumps}, env), do: {:ok, :stuck, env}
+  defp follow_transition(_world, _entry, {:stuck, jumps}, env) do
+    case eval_jumps(jumps, env) do
+      {:ok, env2} -> {:ok, :stuck, env2}
+      :error -> {:error, :bad_jump}
+    end
+  end
 
   defp follow_transition(world, entry, {:case, scrut_name, arms, jumps}, env)
        when is_binary(scrut_name) do
@@ -1109,22 +1149,22 @@ defmodule Muro.IR.Session.Migrate do
   # Checkpoint extraction, validation & target instantiation
   # ---------------------------------------------------------------------------
 
-  defp extract_safe_state(_world, _entry, name, %{kind: :machine, session: sname} = st) do
+  defp extract_safe_state(_world, entry, name, %{kind: :machine, session: sname} = st) do
     if sname == name do
       with {:ok, env_str} <- normalize_env(st.env) do
-        {:ok, st.pos, env_str, 0}
+        {:ok, st.pos, trim_to_scope(entry, st.pos, env_str), 0}
       end
     else
       {:error, {:session_mismatch, name, sname}}
     end
   end
 
-  defp extract_safe_state(_world, _entry, name, %{kind: :micro, session: sname} = st) do
+  defp extract_safe_state(_world, entry, name, %{kind: :micro, session: sname} = st) do
     if sname == name do
       {:ok, ready, rec_steps} = observe_micro(st)
 
       with {:ok, env_str} <- normalize_env(ready.env) do
-        {:ok, ready.pos, env_str, rec_steps}
+        {:ok, ready.pos, trim_to_scope(entry, ready.pos, env_str), rec_steps}
       end
     else
       {:error, {:session_mismatch, name, sname}}
@@ -1150,7 +1190,7 @@ defmodule Muro.IR.Session.Migrate do
 
             if step == expected_step do
               with {:ok, env_str} <- normalize_env(env) do
-                {:ok, pos, env_str, 0}
+                {:ok, pos, trim_to_scope(entry, pos, env_str), 0}
               end
             else
               {:error, {:step_mismatch, expected_step, step}}
@@ -1164,6 +1204,13 @@ defmodule Muro.IR.Session.Migrate do
 
   defp extract_safe_state(_world, _entry, _name, other) do
     {:error, {:invalid_state, other}}
+  end
+
+  defp trim_to_scope(entry, pos, env_str) do
+    case Map.fetch(entry.scopes, pos) do
+      {:ok, scope} -> Map.take(env_str, MapSet.to_list(scope))
+      :error -> env_str
+    end
   end
 
   defp normalize_env(env) when is_map(env) do
@@ -1217,8 +1264,12 @@ defmodule Muro.IR.Session.Migrate do
     types = Map.get(entry.bound_types, pos, %{})
     ebounds = Map.get(entry.evidence_bounds, pos, %{})
 
-    unknown = Enum.find(Map.keys(env_str), &(not Map.has_key?(entry.known_binders, &1)))
-    missing = Enum.find(MapSet.to_list(required), &(not Map.has_key?(env_str, &1)))
+    env_keys = Enum.sort(Map.keys(env_str))
+    req_keys = Enum.sort(MapSet.to_list(required))
+
+    unknown = Enum.find(env_keys, &(not Map.has_key?(entry.known_binders, &1)))
+    missing = Enum.find(req_keys, &(not Map.has_key?(env_str, &1)))
+    out_of_scope = Enum.find(env_keys, &(not MapSet.member?(required, &1)))
 
     cond do
       unknown != nil ->
@@ -1227,39 +1278,74 @@ defmodule Muro.IR.Session.Migrate do
       missing != nil ->
         {:error, {:missing_binding, missing}}
 
+      out_of_scope != nil ->
+        {:error, {:out_of_scope_binding, out_of_scope}}
+
       true ->
-        with :ok <- check_binding_types(world, types, env_str) do
+        with :ok <- check_binding_types(world, req_keys, types, env_str) do
           check_evidence_bounds(ebounds, env_str)
         end
     end
   end
 
-  defp check_binding_types(world, types, env_str) do
-    Enum.reduce_while(types, :ok, fn {var, ty}, :ok ->
-      val = Map.fetch!(env_str, var)
+  defp check_binding_types(world, req_keys, types, env_str) do
+    ordered =
+      Enum.sort_by(req_keys, fn var ->
+        case Map.get(types, var, :conflict) do
+          :conflict -> {0, var}
+          {:ok, ty} when ty in [:nat, :bit, :unit] -> {1, var}
+          {:ok, _} -> {2, var}
+        end
+      end)
 
-      case validate_payload(world, ty, val, env_str) do
-        {:ok, _} -> {:cont, :ok}
-        :error -> {:halt, {:error, {:invalid_binding, var, ty, val}}}
+    Enum.reduce_while(ordered, :ok, fn var, :ok ->
+      case Map.get(types, var, :conflict) do
+        {:ok, ty} ->
+          val = Map.fetch!(env_str, var)
+
+          case validate_payload(world, ty, val, env_str) do
+            {:ok, _} -> {:cont, :ok}
+            :error -> {:halt, {:error, {:invalid_binding, var, ty, val}}}
+          end
+
+        :conflict ->
+          {:halt, {:error, {:conflicting_binding_type, var}}}
       end
     end)
   end
 
   defp check_evidence_bounds(ebounds, env_str) do
-    Enum.reduce_while(ebounds, :ok, fn {var, bound}, :ok ->
+    ebounds
+    |> Enum.sort_by(fn {var, _} -> var end)
+    |> Enum.reduce_while(:ok, fn {var, bounds}, :ok ->
       val = Map.fetch!(env_str, var)
 
-      case eval_ix(bound, env_str) do
+      case eval_bound_set(bounds, env_str) do
         {:ok, max} when is_integer(val) and val >= 0 and val <= max ->
           {:cont, :ok}
 
         {:ok, max} ->
           {:halt, {:error, {:bound_violation, var, val, max}}}
 
-        :error ->
+        {:error, bound} ->
           {:halt, {:error, {:unresolved_bound, var, bound}}}
       end
     end)
+  end
+
+  defp eval_bound_set(bounds, env_str) do
+    bounds
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, []}, fn bound, {:ok, acc} ->
+      case eval_ix(bound, env_str) do
+        {:ok, max} -> {:cont, {:ok, [max | acc]}}
+        :error -> {:halt, {:error, bound}}
+      end
+    end)
+    |> case do
+      {:ok, maxes} -> {:ok, Enum.min(maxes)}
+      {:error, _} = err -> err
+    end
   end
 
   defp encode_pos(:done), do: "done"
@@ -1382,10 +1468,16 @@ defmodule Muro.IR.Session.Migrate do
   # Small helpers
   # ---------------------------------------------------------------------------
 
-  defp fetch_session(%__MODULE__{sessions: sessions}, name) do
+  defp fetch_session(%__MODULE__{sessions: sessions, refused: refused}, name) do
     case Map.fetch(sessions, name) do
-      {:ok, entry} -> {:ok, entry}
-      :error -> {:error, {:unknown_session, name}}
+      {:ok, entry} ->
+        {:ok, entry}
+
+      :error ->
+        case Map.fetch(refused, name) do
+          {:ok, reason} -> {:error, reason}
+          :error -> {:error, {:unknown_session, name}}
+        end
     end
   end
 
