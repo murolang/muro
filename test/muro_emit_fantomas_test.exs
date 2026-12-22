@@ -1,29 +1,16 @@
 defmodule Muro.EmitFantomasTest do
   use ExUnit.Case, async: false
 
-  @fantomas_skip (
-                   path =
-                     case System.get_env("MURO_FANTOMAS") do
-                       env when is_binary(env) and env != "" ->
-                         if(File.regular?(env), do: env, else: System.find_executable(env))
+  # `MURO_REQUIRE_DOTNET=1` fails the suite when Fantomas does not
+  # answer. Otherwise a missing Fantomas skips these tests.
+  @fantomas_mode Muro.Test.Dotnet.formatter_gate("MURO_FANTOMAS", "fantomas")
+  @fantomas_skip Muro.Test.Dotnet.skip_reason(@fantomas_mode, "fantomas is not available")
 
-                       _ ->
-                         System.find_executable("fantomas") ||
-                           Path.join(System.user_home!(), ".dotnet/tools/fantomas")
-                     end
-
-                   ok? =
-                     is_binary(path) and File.regular?(path) and
-                       match?(
-                         {_, 0},
-                         System.cmd(path, ["--version"],
-                           stderr_to_stdout: true,
-                           env: Muro.Test.Dotnet.env()
-                         )
-                       )
-
-                   if(ok?, do: false, else: "fantomas is not available")
-                 )
+  if @fantomas_mode == :fail do
+    setup_all do
+      flunk(Muro.Test.Dotnet.require_failure("fantomas"))
+    end
+  end
 
   @box_book """
   def volume : run Π (width : U64) → Π (depth : U64) → Π (height : U64) → U64 :=
@@ -258,16 +245,7 @@ defmodule Muro.EmitFantomasTest do
   end
 
   defp fantomas_bin! do
-    path =
-      case System.get_env("MURO_FANTOMAS") do
-        env when is_binary(env) and env != "" ->
-          if(File.regular?(env), do: env, else: System.find_executable(env))
-
-        _ ->
-          System.find_executable("fantomas") ||
-            Path.join(System.user_home!(), ".dotnet/tools/fantomas")
-      end
-
+    path = Muro.Test.Dotnet.resolve_formatter("MURO_FANTOMAS", "fantomas")
     if is_binary(path) and File.regular?(path), do: path, else: flunk("fantomas not found")
   end
 

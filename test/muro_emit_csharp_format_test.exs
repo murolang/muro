@@ -1,34 +1,30 @@
 defmodule Muro.EmitCSharpFormatTest do
   use ExUnit.Case, async: false
 
-  @dotnet_skip if(Muro.Test.Dotnet.sdk_available?(),
-                 do: false,
-                 else: "dotnet SDK is not available"
-               )
+  # `MURO_REQUIRE_DOTNET=1` fails the suite when the SDK probe or
+  # CSharpier does not answer. Otherwise each missing tool skips.
+  @sdk_mode Muro.Test.Dotnet.sdk_gate()
+  @dotnet_skip Muro.Test.Dotnet.skip_reason(@sdk_mode, "dotnet SDK is not available")
+  @csharpier_mode Muro.Test.Dotnet.formatter_gate("MURO_CSHARPIER", "csharpier")
+  @csharpier_skip Muro.Test.Dotnet.skip_reason(@csharpier_mode, "csharpier is not available")
 
-  @csharpier_skip (
-                    path =
-                      case System.get_env("MURO_CSHARPIER") do
-                        env when is_binary(env) and env != "" ->
-                          if(File.regular?(env), do: env, else: System.find_executable(env))
+  if @sdk_mode == :fail or @csharpier_mode == :fail do
+    setup_all do
+      reasons =
+        Enum.flat_map(
+          [
+            {@sdk_mode, Muro.Test.Dotnet.require_failure(:sdk)},
+            {@csharpier_mode, Muro.Test.Dotnet.require_failure("csharpier")}
+          ],
+          fn
+            {:fail, message} -> [message]
+            _ -> []
+          end
+        )
 
-                        _ ->
-                          System.find_executable("csharpier") ||
-                            Path.join(System.user_home!(), ".dotnet/tools/csharpier")
-                      end
-
-                    ok? =
-                      is_binary(path) and File.regular?(path) and
-                        match?(
-                          {_, 0},
-                          System.cmd(path, ["--version"],
-                            stderr_to_stdout: true,
-                            env: Muro.Test.Dotnet.env()
-                          )
-                        )
-
-                    if(ok?, do: false, else: "csharpier is not available")
-                  )
+      flunk(Enum.join(reasons, "\n"))
+    end
+  end
 
   @box_book """
   data List (A : Type) : Type where
@@ -233,16 +229,7 @@ defmodule Muro.EmitCSharpFormatTest do
   end
 
   defp csharpier_bin! do
-    path =
-      case System.get_env("MURO_CSHARPIER") do
-        env when is_binary(env) and env != "" ->
-          if(File.regular?(env), do: env, else: System.find_executable(env))
-
-        _ ->
-          System.find_executable("csharpier") ||
-            Path.join(System.user_home!(), ".dotnet/tools/csharpier")
-      end
-
+    path = Muro.Test.Dotnet.resolve_formatter("MURO_CSHARPIER", "csharpier")
     if is_binary(path) and File.regular?(path), do: path, else: flunk("csharpier not found")
   end
 

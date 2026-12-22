@@ -7,11 +7,16 @@ defmodule Muro.EmitCSharpSuiteTest do
 
   # The same probe as `Muro.Test.Dotnet`. The framework comes from the
   # installed SDK (`net10.0` when `dotnet --version` is 10.0), not a
-  # hardcoded target.
-  @dotnet_skip if(Muro.Test.Dotnet.sdk_available?(),
-                 do: false,
-                 else: "dotnet SDK is not available"
-               )
+  # hardcoded target. `MURO_REQUIRE_DOTNET=1` fails the suite when the
+  # probe does not find an SDK. Otherwise the live tests are skipped.
+  @sdk_mode Muro.Test.Dotnet.sdk_gate()
+  @dotnet_skip Muro.Test.Dotnet.skip_reason(@sdk_mode, "dotnet SDK is not available")
+
+  if @sdk_mode == :fail do
+    setup_all do
+      flunk(Muro.Test.Dotnet.require_failure(:sdk))
+    end
+  end
 
   @book """
   data Color : Type where

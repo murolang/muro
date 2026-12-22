@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- CI runs the live C# and F# tests, including CSharpier and Fantomas, on a .NET 8 runner. `MURO_REQUIRE_DOTNET=1` fails those tests when `dotnet` or a formatter is missing. Without that variable, a machine without them still skips those tests.
+
 ## 0.28.33
 
 Fixes C# (`--backend csharp-test`), F# (`--backend fsharp-test`), and shared manifest/CLI/JSON audit findings (slotted after #582 / 0.28.32).

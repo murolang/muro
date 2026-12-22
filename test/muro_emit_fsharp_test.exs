@@ -5,13 +5,17 @@ defmodule Muro.EmitFSharpSuiteTest do
 
   alias Muro.Emit.FSharpTest
 
-  # Same availability probe as the C# suite. The live test is skipped
-  # when no SDK answers, including in CI. The workflow files are not
-  # the place that installs the SDK.
-  @dotnet_skip if(Muro.Test.Dotnet.sdk_available?(),
-                 do: false,
-                 else: "dotnet SDK is not available"
-               )
+  # Same availability probe as the C# suite. The live tests are skipped
+  # when no SDK answers. `MURO_REQUIRE_DOTNET=1` fails the suite instead,
+  # which is what the .NET CI job sets.
+  @sdk_mode Muro.Test.Dotnet.sdk_gate()
+  @dotnet_skip Muro.Test.Dotnet.skip_reason(@sdk_mode, "dotnet SDK is not available")
+
+  if @sdk_mode == :fail do
+    setup_all do
+      flunk(Muro.Test.Dotnet.require_failure(:sdk))
+    end
+  end
 
   @book """
   data Color : Type where
