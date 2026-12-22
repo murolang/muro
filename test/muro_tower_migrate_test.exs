@@ -521,6 +521,12 @@ defmodule Muro.TowerMigrateTest do
     assert {:error, {:invalid_schema, "wrong/v0"}} =
              Migrate.resume(world, Map.put(valid_cp, :schema, "wrong/v0"), :machine)
 
+    assert {:error, {:invalid_schema, false}} =
+             Migrate.resume(world, Map.put(json_cp, :schema, false), :machine)
+
+    assert {:error, :invalid_env} =
+             Migrate.resume(world, Map.put(json_cp, :env, false), :machine)
+
     assert {:error, {:unknown_state_id, 42}} =
              Migrate.resume(world, Map.put(valid_cp, :position, %{"state" => 42}), :machine)
 
@@ -557,7 +563,7 @@ defmodule Muro.TowerMigrateTest do
              )
   end
 
-  test "joined continuations enforce all incoming bounds and refuse conflicting incoming types" do
+  test "joined continuations enforce disjunctive incoming bounds and refuse conflicting incoming types" do
     src = """
     session ack := send Bit end
 
@@ -570,6 +576,16 @@ defmodule Muro.TowerMigrateTest do
       choose
         (recv (n : Nat) {n <= 1} ack)
         (recv (n : Nat) ack)
+
+    session arm-local-bounds :=
+      choose
+        (recv (a : Nat) (recv (n : Nat) {n <= a} ack))
+        (recv (b : Nat) (recv (n : Nat) {n <= b} ack))
+
+    session joined-param-bounds (a : Nat) (b : Nat) :=
+      choose
+        (recv (n : Nat) {n <= a} ack)
+        (recv (n : Nat) {n <= b} ack)
 
     session joined-types :=
       choose
@@ -590,30 +606,78 @@ defmodule Muro.TowerMigrateTest do
     assert {:ok, world} = Migrate.prepare_file(tmp)
 
     # Joined bounds `{n <= 1}` and `{n <= 2}` at `ack`'s `send Bit`:
+    # both arm 1 (`n = 1`) and arm 2 (`n = 2`) checkpoint and migrate cleanly,
+    # while any `n > 2` violates every incoming path.
     assert {:ok, jb0} = Migrate.init_machine(world, "joined-bounds")
-    assert {:ok, jb1} = Migrate.step_machine(world, jb0, :send, {:pick, :b0})
-    assert {:ok, jb2} = Migrate.step_machine(world, jb1, :recv, 1)
-    assert {:ok, jb_cp} = Migrate.checkpoint(world, "joined-bounds", jb2)
+    assert {:ok, jb1_a} = Migrate.step_machine(world, jb0, :send, {:pick, :b0})
+    assert {:ok, jb2_a} = Migrate.step_machine(world, jb1_a, :recv, 1)
+    assert {:ok, jb_cp} = Migrate.checkpoint(world, "joined-bounds", jb2_a)
+
+    assert {:ok, jb1_b} = Migrate.step_machine(world, jb0, :send, {:pick, :b1})
+    assert {:ok, jb2_b} = Migrate.step_machine(world, jb1_b, :recv, 2)
+    assert {:ok, jb_fsm_b, jb_cp_b} = Migrate.migrate(world, "joined-bounds", jb2_b, :fsm)
+    assert jb_cp_b.env == %{"n" => 2}
+    assert {:ok, jb_cp_b2} = Migrate.checkpoint(world, "joined-bounds", jb_fsm_b)
+    assert jb_cp_b2.env == %{"n" => 2}
 
     assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 0}), :fsm)
     assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 1}), :machine)
+    assert {:ok, _} = Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 2}), :machine)
 
-    assert {:error, {:bound_violation, "n", 2, 1}} =
-             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 2}), :machine)
+    assert {:error, {:bound_violation, "n", 3, 2}} =
+             Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 3}), :machine)
 
-    assert {:error, {:bound_violation, "n", 9, 1}} =
+    assert {:error, {:bound_violation, "n", 9, 2}} =
              Migrate.resume(world, Map.put(jb_cp, :env, %{"n" => 9}), :fsm)
 
     # Joined continuation where only one incoming arm carries `{n <= 1}`:
+    # both bounded arm 1 and unbounded arm 2 checkpoint cleanly; ill-typed `n` is still refused.
     assert {:ok, pb0} = Migrate.init_machine(world, "partial-bound")
-    assert {:ok, pb1} = Migrate.step_machine(world, pb0, :send, {:pick, :b0})
-    assert {:ok, pb2} = Migrate.step_machine(world, pb1, :recv, 1)
-    assert {:ok, pb_cp} = Migrate.checkpoint(world, "partial-bound", pb2)
+    assert {:ok, pb1_a} = Migrate.step_machine(world, pb0, :send, {:pick, :b0})
+    assert {:ok, pb2_a} = Migrate.step_machine(world, pb1_a, :recv, 1)
+    assert {:ok, pb_cp} = Migrate.checkpoint(world, "partial-bound", pb2_a)
+
+    assert {:ok, pb1_b} = Migrate.step_machine(world, pb0, :send, {:pick, :b1})
+    assert {:ok, pb2_b} = Migrate.step_machine(world, pb1_b, :recv, 5)
+    assert {:ok, _, pb_cp_b} = Migrate.migrate(world, "partial-bound", pb2_b, :fsm)
+    assert pb_cp_b.env == %{"n" => 5}
 
     assert {:ok, _} = Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 1}), :machine)
+    assert {:ok, _} = Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 5}), :machine)
 
-    assert {:error, {:bound_violation, "n", 2, 1}} =
-             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => 2}), :machine)
+    assert {:error, {:invalid_binding, "n", :nat, -1}} =
+             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => -1}), :machine)
+
+    assert {:error, {:invalid_binding, "n", :nat, :b0}} =
+             Migrate.resume(world, Map.put(pb_cp, :env, %{"n" => :b0}), :fsm)
+
+    # Arm-local bound variables dropped at the join do not poison checkpointing with unresolved bounds.
+    assert {:ok, al0} = Migrate.init_machine(world, "arm-local-bounds")
+    assert {:ok, al1_a} = Migrate.step_machine(world, al0, :send, {:pick, :b0})
+    assert {:ok, al2_a} = Migrate.step_machine(world, al1_a, :recv, 4)
+    assert {:ok, al3_a} = Migrate.step_machine(world, al2_a, :recv, 3)
+    assert {:ok, _, al_cp_a} = Migrate.migrate(world, "arm-local-bounds", al3_a, :fsm)
+    assert al_cp_a.env == %{"n" => 3}
+
+    assert {:ok, al1_b} = Migrate.step_machine(world, al0, :send, {:pick, :b1})
+    assert {:ok, al2_b} = Migrate.step_machine(world, al1_b, :recv, 2)
+    assert {:ok, al3_b} = Migrate.step_machine(world, al2_b, :recv, 2)
+    assert {:ok, _, al_cp_b} = Migrate.migrate(world, "arm-local-bounds", al3_b, :fsm)
+    assert al_cp_b.env == %{"n" => 2}
+
+    # Shared in-scope bound variables across arms preserve the disjunctive upper bound `max(a, b)`.
+    assert {:ok, jp0} = Migrate.init_machine(world, "joined-param-bounds", [1, 4])
+    assert {:ok, jp1} = Migrate.step_machine(world, jp0, :send, {:pick, :b1})
+    assert {:ok, jp2} = Migrate.step_machine(world, jp1, :recv, 4)
+    assert {:ok, jp_cp} = Migrate.checkpoint(world, "joined-param-bounds", jp2)
+    assert {:ok, _} = Migrate.resume(world, jp_cp, :fsm)
+
+    assert {:error, {:bound_violation, "n", 5, 4}} =
+             Migrate.resume(
+               world,
+               Map.put(jp_cp, :env, %{"a" => 1, "b" => 4, "n" => 5}),
+               :machine
+             )
 
     # Joined continuation with conflicting types (`n : Nat` vs `n : Bit`):
     assert {:ok, jt0} = Migrate.init_machine(world, "joined-types")
@@ -640,6 +704,126 @@ defmodule Muro.TowerMigrateTest do
 
     assert {:error, {:conflicting_binding_type, "n"}} =
              Migrate.resume(world, Map.put(forged_jt_cp, :env, %{"n" => "bad"}), :machine)
+  end
+
+  test "weakens Vec length bindings when the length binder is later shadowed" do
+    src = """
+    session shadow-vec :=
+      recv (n : Nat)
+        (recv (v : Vec Bit n)
+          (recv (n : Nat)
+            (send Bit end)))
+
+    session loop-shadow-vec :=
+      recv (n : Nat)
+        (recv (v : Vec Bit n)
+          (rec L.
+            choose
+              (send Bit end)
+              (recv (n : Nat) L)))
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_shadow_vec_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    mod = compile_emitted!(tmp, Muro.TestMigrateShadowVecMod)
+    shadow_mod = Module.concat(mod, ShadowVec)
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    # Before shadowing `n`, exact length `length(v) == n` is still enforced on checkpoints.
+    st0 = shadow_mod.init()
+    assert {:ok, st1} = shadow_mod.recv(st0, 2)
+    assert {:ok, st2} = shadow_mod.recv(st1, [:b0, :b1])
+    assert {:ok, cp_before} = Migrate.checkpoint(world, "shadow-vec", st2)
+
+    assert {:error, {:invalid_binding, "v", {:vec, :bit, {:var, :n}}, [:b0]}} =
+             Migrate.resume(
+               world,
+               Map.put(cp_before, :env, %{"n" => 2, "v" => [:b0]}),
+               :machine
+             )
+
+    # After shadowing `n` with `5`, the live `v` (length 2) checkpoints and migrates cleanly.
+    assert {:ok, st3} = shadow_mod.recv(st2, 5)
+    assert {:ok, mach3, cp_after} = Migrate.migrate(world, "shadow-vec", st3, :machine)
+    assert cp_after.env == %{"n" => 5, "v" => [:b0, :b1]}
+
+    # Element types remain checked even after the length index is weakened.
+    assert {:error, {:invalid_binding, "v", {:vec, :bit, :any}, [:b0, 99]}} =
+             Migrate.resume(
+               world,
+               Map.put(cp_after, :env, %{"n" => 5, "v" => [:b0, 99]}),
+               :machine
+             )
+
+    assert {:ok, fsm3, _} = Migrate.migrate(world, "shadow-vec", mach3, :fsm)
+    assert {:ok, fsm4} = shadow_mod.send(fsm3, :b1)
+    assert shadow_mod.done?(fsm4)
+
+    # Shadowing `n` around a recursive back-edge joins `Vec Bit n` with `Vec Bit :any`.
+    assert {:ok, l0} = Migrate.init_machine(world, "loop-shadow-vec")
+    assert {:ok, l1} = Migrate.step_machine(world, l0, :recv, 2)
+    assert {:ok, l2} = Migrate.step_machine(world, l1, :recv, [:b0, :b1])
+    assert {:ok, _, _} = Migrate.migrate(world, "loop-shadow-vec", l2, :fsm)
+    assert {:ok, l3} = Migrate.step_machine(world, l2, :send, {:pick, :b1})
+    assert {:ok, l4} = Migrate.step_machine(world, l3, :recv, 9)
+    assert {:ok, _, l_cp} = Migrate.migrate(world, "loop-shadow-vec", l4, :fsm)
+    assert l_cp.env == %{"n" => 9, "v" => [:b0, :b1]}
+  end
+
+  test "migrates sessions with data case across :fsm, :micro, and :machine" do
+    src = """
+    data Decision : Type where
+      is-allow : Decision
+      is-deny : Decision
+
+    session gate :=
+      recv (d : Decision)
+        (case d
+          | is-allow => send Nat end
+          | is-deny => send Bit end)
+    """
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_migrate_case_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp, src)
+    on_exit(fn -> File.rm(tmp) end)
+
+    assert Muro.check_file(tmp) == :ok
+    mod = compile_emitted!(tmp, Muro.TestMigrateCaseMod)
+    gate_mod = Module.concat(mod, Gate)
+    assert {:ok, world} = Migrate.prepare_file(tmp)
+
+    # Arm 1: `is-allow` -> `send Nat end`
+    f0 = gate_mod.init()
+    assert {:ok, f1} = gate_mod.recv(f0, :"is-allow")
+    assert {:ok, u1, cp1} = Migrate.migrate(world, "gate", f1, :micro)
+    assert cp1.env == %{"d" => :"is-allow"}
+    assert {:ok, u_latch} = Migrate.fetch_micro(world, u1, :send, 42)
+    assert {:ok, m_done, cp_done} = Migrate.migrate(world, "gate", u_latch, :machine)
+    assert cp_done.recovery_steps == 1
+    assert cp_done.done == true
+    assert Migrate.done_machine?(m_done)
+
+    # Arm 2: `is-deny` -> `send Bit end`
+    assert {:ok, m0} = Migrate.init_machine(world, "gate")
+    assert {:ok, m1} = Migrate.step_machine(world, m0, :recv, :"is-deny")
+    assert {:ok, f_deny, cp_deny} = Migrate.migrate(world, "gate", m1, :fsm)
+    assert cp_deny.env == %{"d" => :"is-deny"}
+    assert gate_mod.expected(f_deny) == {:send, :bit}
+    assert {:ok, f_done} = gate_mod.send(f_deny, :b0)
+    assert gate_mod.done?(f_done)
   end
 
   defp encode_machine_pos({:at, id}), do: %{"state" => id}
@@ -716,6 +900,23 @@ defmodule Muro.TowerMigrateTest do
 
     assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
              Migrate.fetch_micro(done_world, u4, :send, :b1)
+
+    # Refusal on `{:stuck, _}` transition: neither `:machine` nor `:micro` advances or latches.
+    stuck_st = %{jump_st | dest: {:stuck, []}}
+    stuck_entry = %{entry | state_map: Map.put(entry.state_map, jump_state_id, stuck_st)}
+    stuck_world = %{world | sessions: Map.put(world.sessions, "self-jump", stuck_entry)}
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.step_machine(stuck_world, ok2, :send, :b1)
+
+    assert {:error, {:unexpected, _, {:send, :bit}, :b1}} =
+             Migrate.fetch_micro(stuck_world, u4, :send, :b1)
+
+    stuck_init_entry = %{entry | machine: %{entry.machine | entry: {:stuck, []}}}
+    stuck_init_world = %{world | sessions: Map.put(world.sessions, "self-jump", stuck_init_entry)}
+
+    assert {:error, {:stuck, "self-jump"}} =
+             Migrate.init_machine(stuck_init_world, "self-jump", [0])
   end
 
   test "scopes run-case refusal to the session that cases on a run" do

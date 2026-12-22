@@ -21,7 +21,7 @@ To manage generated Rust modules inside a Cargo crate, add a `[package.metadata.
 
 ```toml
 [package.metadata.muro]
-muro = "0.28.24"
+muro = "0.28.29"
 backend = "rust"
 
 [[package.metadata.muro.modules]]
@@ -29,7 +29,7 @@ book = "muro/rounding.muro"
 target = "src/rounding.rs"
 ```
 
-Run `muro gen --check` in CI to verify the generated `.rs` files match the books. See [The executable](binary.md).
+Run `muro gen --check` in CI to verify the generated `.rs` files match the books. The emitted Rust image (`--backend rust`) and shared runtime module (`--emit-runtime` / `rust-runtime`) leave `rustfmt` with default settings (editions 2021 and 2024) unchanged—the inner `#![allow(...)]` attribute and runtime module are formatted directly, and dynamically generated top-level items carry stable `#[rustfmt::skip]`—so `cargo fmt` is a no-op on committed `.rs` targets. See [The executable](binary.md).
 
 ## What is emitted
 

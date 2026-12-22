@@ -28,6 +28,7 @@ defmodule Muro.IR.Session.Migrate do
 
   @schema "muro.session.checkpoint/v1"
   @targets [:fsm, :machine, :micro]
+  @max_bound_profiles 64
 
   defstruct path: nil,
             sessions: %{},
@@ -109,7 +110,7 @@ defmodule Muro.IR.Session.Migrate do
       env = Map.new(Enum.zip(entry.machine.params, args))
 
       case follow_transition(world, entry, entry.machine.entry, env) do
-        {:ok, :stuck, _env} ->
+        {:error, :stuck} ->
           {:error, {:stuck, name}}
 
         {:ok, pos, env2} ->
@@ -502,8 +503,10 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   # Compute incoming variable scopes (intersection across incoming paths,
-  # matching `Muro.IR.Session.Check`), variable payload types, and any
-  # active evidence upper bounds `var <= bound` at each resting position.
+  # matching `Muro.IR.Session.Check`), variable payload types (weakening
+  # `Vec` length indices whose binder is later shadowed or out of scope),
+  # and disjunctive per-path `esend`/`erecv` upper-bound profiles at each
+  # resting position.
   defp analyze_scopes(sess, _templates, _duals, %Machine{} = machine) do
     state_map = Map.new(machine.states, &{&1.id, &1})
     init_params = Enum.map(sess.params, &to_string/1)
@@ -515,7 +518,7 @@ defmodule Muro.IR.Session.Migrate do
         machine.entry,
         init_scope,
         init_types,
-        %{},
+        MapSet.new([%{}]),
         state_map,
         %{},
         %{},
@@ -535,12 +538,17 @@ defmodule Muro.IR.Session.Migrate do
          ty_acc,
          eb_acc
        ) do
-    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
-    sc_acc = merge_scope(sc_acc, :done, scope2)
-    kept_scope = Map.fetch!(sc_acc, :done)
-    ty_acc = merge_types(ty_acc, :done, types2, kept_scope)
-    eb_acc = merge_ebounds(eb_acc, :done, ebounds2, kept_scope)
-    {sc_acc, ty_acc, eb_acc}
+    case apply_scope_jumps(jumps, scope, types, ebounds) do
+      {:ok, scope2, types2, ebounds2} ->
+        sc_acc = merge_scope(sc_acc, :done, scope2)
+        kept_scope = Map.fetch!(sc_acc, :done)
+        ty_acc = merge_types(ty_acc, :done, types2, kept_scope)
+        eb_acc = merge_ebounds(eb_acc, :done, ebounds2, kept_scope)
+        {sc_acc, ty_acc, eb_acc}
+
+      :error ->
+        {sc_acc, ty_acc, eb_acc}
+    end
   end
 
   defp propagate_transition(
@@ -566,11 +574,15 @@ defmodule Muro.IR.Session.Migrate do
          ty_acc,
          eb_acc
        ) do
-    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
+    case apply_scope_jumps(jumps, scope, types, ebounds) do
+      {:ok, scope2, types2, ebounds2} ->
+        Enum.reduce(arms, {sc_acc, ty_acc, eb_acc}, fn {_tag, dest}, {sc, ty, eb} ->
+          propagate_transition(dest, scope2, types2, ebounds2, state_map, sc, ty, eb)
+        end)
 
-    Enum.reduce(arms, {sc_acc, ty_acc, eb_acc}, fn {_tag, dest}, {sc, ty, eb} ->
-      propagate_transition(dest, scope2, types2, ebounds2, state_map, sc, ty, eb)
-    end)
+      :error ->
+        {sc_acc, ty_acc, eb_acc}
+    end
   end
 
   defp propagate_transition(
@@ -583,91 +595,143 @@ defmodule Muro.IR.Session.Migrate do
          ty_acc,
          eb_acc
        ) do
-    {scope2, types2, ebounds2} = apply_scope_jumps(jumps, scope, types, ebounds)
-    prev_scope = Map.get(sc_acc, {:at, id})
-    prev_types = Map.get(ty_acc, {:at, id})
-    prev_eb = Map.get(eb_acc, {:at, id})
+    case apply_scope_jumps(jumps, scope, types, ebounds) do
+      {:ok, scope2, types2, ebounds2} ->
+        prev_scope = Map.get(sc_acc, {:at, id})
+        prev_types = Map.get(ty_acc, {:at, id})
+        prev_eb = Map.get(eb_acc, {:at, id})
 
-    sc_acc = merge_scope(sc_acc, {:at, id}, scope2)
-    new_scope = Map.fetch!(sc_acc, {:at, id})
-    ty_acc = merge_types(ty_acc, {:at, id}, types2, new_scope)
-    new_types = Map.fetch!(ty_acc, {:at, id})
-    eb_acc = merge_ebounds(eb_acc, {:at, id}, ebounds2, new_scope)
-    new_eb = Map.fetch!(eb_acc, {:at, id})
+        sc_acc = merge_scope(sc_acc, {:at, id}, scope2)
+        new_scope = Map.fetch!(sc_acc, {:at, id})
+        ty_acc = merge_types(ty_acc, {:at, id}, types2, new_scope)
+        new_types = Map.fetch!(ty_acc, {:at, id})
+        eb_acc = merge_ebounds(eb_acc, {:at, id}, ebounds2, new_scope)
+        new_eb = Map.fetch!(eb_acc, {:at, id})
 
-    if prev_scope != nil and
-         MapSet.equal?(prev_scope, new_scope) and
-         prev_types == new_types and
-         prev_eb == new_eb do
-      {sc_acc, ty_acc, eb_acc}
-    else
-      st = Map.fetch!(state_map, id)
-      cur_types = new_types
-      cur_eb = new_eb
+        if prev_scope != nil and
+             MapSet.equal?(prev_scope, new_scope) and
+             prev_types == new_types and
+             MapSet.equal?(prev_eb, new_eb) do
+          {sc_acc, ty_acc, eb_acc}
+        else
+          st = Map.fetch!(state_map, id)
+          cur_types = new_types
+          cur_eb = new_eb
 
-      case st.kind do
-        k when k in [:send, :recv] ->
-          propagate_transition(
-            st.dest,
-            new_scope,
-            cur_types,
-            cur_eb,
-            state_map,
-            sc_acc,
-            ty_acc,
-            eb_acc
-          )
+          case st.kind do
+            k when k in [:send, :recv] ->
+              propagate_transition(
+                st.dest,
+                new_scope,
+                cur_types,
+                cur_eb,
+                state_map,
+                sc_acc,
+                ty_acc,
+                eb_acc
+              )
 
-        k when k in [:dsend, :drecv] ->
-          b = st.binder
-          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, st.ty})
-          ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
-          propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+            k when k in [:dsend, :drecv] ->
+              b = st.binder
+              ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
 
-        k when k in [:esend, :erecv] ->
-          b = st.binder
-          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, :nat})
+              nt =
+                if b in [nil, "_"] do
+                  cur_types
+                else
+                  cur_types
+                  |> weaken_invalidated_types(b)
+                  |> Map.put(b, {:ok, weaken_ty_var(st.ty, b)})
+                end
 
-          ne =
-            if b in [nil, "_"] do
-              cur_eb
-            else
-              cur_eb
-              |> drop_invalidated_bounds(b)
-              |> maybe_put_ebound(b, st.bound)
-            end
+              ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_profiles(cur_eb, b)
+              propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
 
-          propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+            k when k in [:esend, :erecv] ->
+              b = st.binder
+              ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
 
-        k when k in [:isend, :irecv] ->
-          b = st.binder
-          ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
-          nt = if b in [nil, "_"], do: cur_types, else: Map.put(cur_types, b, {:ok, :bit})
-          ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_bounds(cur_eb, b)
+              nt =
+                if b in [nil, "_"] do
+                  cur_types
+                else
+                  cur_types
+                  |> weaken_invalidated_types(b)
+                  |> Map.put(b, {:ok, :nat})
+                end
 
-          {sc1, ty1, eb1} =
-            propagate_transition(st.left, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+              ne =
+                if b in [nil, "_"] do
+                  cur_eb
+                else
+                  cur_eb
+                  |> drop_invalidated_profiles(b)
+                  |> maybe_put_ebound_profiles(b, st.bound)
+                end
 
-          propagate_transition(st.right, ns, nt, ne, state_map, sc1, ty1, eb1)
+              propagate_transition(st.dest, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
 
-        k when k in [:choose, :branch] ->
-          {sc1, ty1, eb1} =
-            propagate_transition(
-              st.left,
-              new_scope,
-              cur_types,
-              cur_eb,
-              state_map,
-              sc_acc,
-              ty_acc,
-              eb_acc
-            )
+            k when k in [:isend, :irecv] ->
+              b = st.binder
+              ns = if b in [nil, "_"], do: new_scope, else: MapSet.put(new_scope, b)
 
-          propagate_transition(st.right, new_scope, cur_types, cur_eb, state_map, sc1, ty1, eb1)
-      end
+              nt =
+                if b in [nil, "_"] do
+                  cur_types
+                else
+                  cur_types
+                  |> weaken_invalidated_types(b)
+                  |> Map.put(b, {:ok, :bit})
+                end
+
+              ne = if b in [nil, "_"], do: cur_eb, else: drop_invalidated_profiles(cur_eb, b)
+
+              {sc1, ty1, eb1} =
+                propagate_transition(st.left, ns, nt, ne, state_map, sc_acc, ty_acc, eb_acc)
+
+              propagate_transition(st.right, ns, nt, ne, state_map, sc1, ty1, eb1)
+
+            k when k in [:choose, :branch] ->
+              {sc1, ty1, eb1} =
+                propagate_transition(
+                  st.left,
+                  new_scope,
+                  cur_types,
+                  cur_eb,
+                  state_map,
+                  sc_acc,
+                  ty_acc,
+                  eb_acc
+                )
+
+              propagate_transition(
+                st.right,
+                new_scope,
+                cur_types,
+                cur_eb,
+                state_map,
+                sc1,
+                ty1,
+                eb1
+              )
+          end
+        end
+
+      :error ->
+        {sc_acc, ty_acc, eb_acc}
     end
+  end
+
+  defp maybe_put_ebound_profiles(profiles, b, bound) do
+    profiles
+    |> Enum.map(&maybe_put_ebound(&1, b, bound))
+    |> prune_subsumed_profiles()
+  end
+
+  defp drop_invalidated_profiles(profiles, rebinding) do
+    profiles
+    |> Enum.map(&drop_invalidated_bounds(&1, rebinding))
+    |> prune_subsumed_profiles()
   end
 
   defp maybe_put_ebound(eb, b, bound) do
@@ -687,22 +751,68 @@ defmodule Muro.IR.Session.Migrate do
     end)
   end
 
+  defp weaken_invalidated_types(types, rebinding) do
+    Map.new(types, fn
+      {var, {:ok, ty}} -> {var, {:ok, weaken_ty_var(ty, rebinding)}}
+      {var, other} -> {var, other}
+    end)
+  end
+
+  defp weaken_ty_var({:pair, a, b}, name),
+    do: {:pair, weaken_ty_var(a, name), weaken_ty_var(b, name)}
+
+  defp weaken_ty_var({:rec, fields}, name) when is_list(fields),
+    do: {:rec, Enum.map(fields, fn {f, t} -> {f, weaken_ty_var(t, name)} end)}
+
+  defp weaken_ty_var({:vec, elem, ix}, name) do
+    ix2 = if bound_mentions?(ix, name), do: :any, else: ix
+    {:vec, weaken_ty_var(elem, name), ix2}
+  end
+
+  defp weaken_ty_var({:dat, dname, args}, name) when is_list(args),
+    do: {:dat, dname, Enum.map(args, &weaken_ty_var(&1, name))}
+
+  defp weaken_ty_var(ty, _name), do: ty
+
+  defp restrict_ty({:pair, a, b}, scope),
+    do: {:pair, restrict_ty(a, scope), restrict_ty(b, scope)}
+
+  defp restrict_ty({:rec, fields}, scope) when is_list(fields),
+    do: {:rec, Enum.map(fields, fn {f, t} -> {f, restrict_ty(t, scope)} end)}
+
+  defp restrict_ty({:vec, elem, :any}, scope),
+    do: {:vec, restrict_ty(elem, scope), :any}
+
+  defp restrict_ty({:vec, elem, ix}, scope) do
+    ix2 = if bound_in_scope?(ix, scope), do: ix, else: :any
+    {:vec, restrict_ty(elem, scope), ix2}
+  end
+
+  defp restrict_ty({:dat, dname, args}, scope) when is_list(args),
+    do: {:dat, dname, Enum.map(args, &restrict_ty(&1, scope))}
+
+  defp restrict_ty(ty, _scope), do: ty
+
   defp bound_mentions?({:var, v}, name), do: to_string(v) == name
   defp bound_mentions?({:suc, inner}, name), do: bound_mentions?(inner, name)
   defp bound_mentions?(_, _), do: false
 
-  defp apply_scope_jumps([], scope, types, ebounds), do: {scope, types, ebounds}
+  defp bound_in_scope?({:lit, _}, _scope), do: true
+  defp bound_in_scope?({:var, v}, scope), do: MapSet.member?(scope, to_string(v))
+  defp bound_in_scope?({:suc, inner}, scope), do: bound_in_scope?(inner, scope)
+  defp bound_in_scope?(_, _), do: false
+
+  defp apply_scope_jumps([], scope, types, ebounds), do: {:ok, scope, types, ebounds}
 
   defp apply_scope_jumps([{params, args} | rest], _scope, _types, _ebounds)
        when length(params) == length(args) do
     pstrs = Enum.map(params, &to_string/1)
     s = MapSet.new(pstrs)
     t = Map.new(pstrs, &{&1, {:ok, :nat}})
-    apply_scope_jumps(rest, s, t, %{})
+    apply_scope_jumps(rest, s, t, MapSet.new([%{}]))
   end
 
-  defp apply_scope_jumps([_ | rest], scope, types, ebounds),
-    do: apply_scope_jumps(rest, scope, types, ebounds)
+  defp apply_scope_jumps([_ | _], _scope, _types, _ebounds), do: :error
 
   defp merge_scope(acc, key, scope) do
     case Map.fetch(acc, key) do
@@ -717,39 +827,144 @@ defmodule Muro.IR.Session.Migrate do
     merged =
       case Map.fetch(acc, key) do
         :error ->
-          Map.new(keys, fn k -> {k, Map.get(incoming, k, :conflict)} end)
+          Map.new(keys, fn k ->
+            {k, restrict_type_entry(Map.get(incoming, k, :conflict), kept_scope)}
+          end)
 
         {:ok, old} ->
           Map.new(keys, fn k ->
-            old_t = Map.get(old, k, :conflict)
-            inc_t = Map.get(incoming, k, :conflict)
-            agreed = if old_t == inc_t, do: old_t, else: :conflict
-            {k, agreed}
+            old_t = restrict_type_entry(Map.get(old, k, :conflict), kept_scope)
+            inc_t = restrict_type_entry(Map.get(incoming, k, :conflict), kept_scope)
+            {k, join_type_entry(old_t, inc_t)}
           end)
       end
 
     Map.put(acc, key, merged)
   end
 
-  defp merge_ebounds(acc, key, incoming, kept_scope) do
-    keys = MapSet.to_list(kept_scope)
+  defp restrict_type_entry({:ok, ty}, scope), do: {:ok, restrict_ty(ty, scope)}
+  defp restrict_type_entry(other, _scope), do: other
+
+  defp join_type_entry({:ok, t1}, {:ok, t2}), do: join_ty(t1, t2)
+  defp join_type_entry(_, _), do: :conflict
+
+  defp join_ty(t, t), do: {:ok, t}
+
+  defp join_ty({:vec, e1, _ix1}, {:vec, e2, _ix2}) do
+    with {:ok, e} <- join_ty(e1, e2), do: {:ok, {:vec, e, :any}}
+  end
+
+  defp join_ty({:pair, a1, b1}, {:pair, a2, b2}) do
+    with {:ok, a} <- join_ty(a1, a2),
+         {:ok, b} <- join_ty(b1, b2) do
+      {:ok, {:pair, a, b}}
+    end
+  end
+
+  defp join_ty({:rec, f1}, {:rec, f2})
+       when is_list(f1) and is_list(f2) and length(f1) == length(f2) do
+    Enum.zip(f1, f2)
+    |> Enum.reduce_while({:ok, []}, fn
+      {{n, t1}, {n, t2}}, {:ok, acc} ->
+        case join_ty(t1, t2) do
+          {:ok, t} -> {:cont, {:ok, [{n, t} | acc]}}
+          :conflict -> {:halt, :conflict}
+        end
+
+      _, _ ->
+        {:halt, :conflict}
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, {:rec, Enum.reverse(rev)}}
+      :conflict -> :conflict
+    end
+  end
+
+  defp join_ty({:dat, d, args1}, {:dat, d, args2})
+       when is_list(args1) and is_list(args2) and length(args1) == length(args2) do
+    Enum.zip(args1, args2)
+    |> Enum.reduce_while({:ok, []}, fn {a1, a2}, {:ok, acc} ->
+      case join_ty(a1, a2) do
+        {:ok, a} -> {:cont, {:ok, [a | acc]}}
+        :conflict -> {:halt, :conflict}
+      end
+    end)
+    |> case do
+      {:ok, rev} -> {:ok, {:dat, d, Enum.reverse(rev)}}
+      :conflict -> :conflict
+    end
+  end
+
+  defp join_ty(_, _), do: :conflict
+
+  defp merge_ebounds(acc, key, incoming_profiles, kept_scope) do
+    inc_restricted = Enum.map(incoming_profiles, &restrict_profile(&1, kept_scope))
 
     merged =
       case Map.fetch(acc, key) do
         :error ->
-          Enum.reduce(keys, %{}, fn k, m ->
-            bset = Map.get(incoming, k, MapSet.new())
-            if MapSet.size(bset) == 0, do: m, else: Map.put(m, k, bset)
-          end)
+          prune_subsumed_profiles(inc_restricted)
 
-        {:ok, old} ->
-          Enum.reduce(keys, %{}, fn k, m ->
-            bset = MapSet.union(Map.get(old, k, MapSet.new()), Map.get(incoming, k, MapSet.new()))
-            if MapSet.size(bset) == 0, do: m, else: Map.put(m, k, bset)
-          end)
+        {:ok, old_profiles} ->
+          old_restricted = Enum.map(old_profiles, &restrict_profile(&1, kept_scope))
+          prune_subsumed_profiles(old_restricted ++ inc_restricted)
       end
 
     Map.put(acc, key, merged)
+  end
+
+  defp restrict_profile(profile, kept_scope) do
+    Enum.reduce(profile, %{}, fn {var, bset}, acc ->
+      if MapSet.member?(kept_scope, var) do
+        kept =
+          bset
+          |> Enum.filter(&bound_in_scope?(&1, kept_scope))
+          |> MapSet.new()
+
+        if MapSet.size(kept) == 0, do: acc, else: Map.put(acc, var, kept)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp prune_subsumed_profiles(profiles) do
+    uniq = Enum.uniq(profiles)
+
+    kept =
+      Enum.reject(uniq, fn p ->
+        Enum.any?(uniq, fn other ->
+          other != p and profile_subsumes?(other, p)
+        end)
+      end)
+
+    if length(kept) > @max_bound_profiles do
+      MapSet.new([common_profile_bounds(kept)])
+    else
+      MapSet.new(kept)
+    end
+  end
+
+  defp profile_subsumes?(weaker, stronger) do
+    Enum.all?(weaker, fn {var, wbset} ->
+      case Map.fetch(stronger, var) do
+        {:ok, sbset} -> MapSet.subset?(wbset, sbset)
+        :error -> false
+      end
+    end)
+  end
+
+  defp common_profile_bounds([]), do: %{}
+
+  defp common_profile_bounds([first | rest]) do
+    Enum.reduce(first, %{}, fn {var, bset}, acc ->
+      shared =
+        Enum.reduce(rest, bset, fn other, s ->
+          MapSet.intersection(s, Map.get(other, var, MapSet.new()))
+        end)
+
+      if MapSet.size(shared) == 0, do: acc, else: Map.put(acc, var, shared)
+    end)
   end
 
   # ---------------------------------------------------------------------------
@@ -846,11 +1061,8 @@ defmodule Muro.IR.Session.Migrate do
     end
   end
 
-  defp follow_transition(_world, _entry, {:stuck, jumps}, env) do
-    case eval_jumps(jumps, env) do
-      {:ok, env2} -> {:ok, :stuck, env2}
-      :error -> {:error, :bad_jump}
-    end
+  defp follow_transition(_world, _entry, {:stuck, _jumps}, _env) do
+    {:error, :stuck}
   end
 
   defp follow_transition(world, entry, {:case, scrut_name, arms, jumps}, env)
@@ -942,6 +1154,10 @@ defmodule Muro.IR.Session.Migrate do
         key = if is_atom(fname), do: fname, else: String.to_atom(to_string(fname))
         Map.has_key?(map, key) and payload_ok?(world, fty, Map.fetch!(map, key))
       end)
+  end
+
+  defp payload_ok?(world, {:vec, elem, :any}, list) when is_list(list) do
+    Enum.all?(list, &payload_ok?(world, elem, &1))
   end
 
   defp payload_ok?(world, {:vec, elem, {:lit, n}}, list)
@@ -1262,7 +1478,7 @@ defmodule Muro.IR.Session.Migrate do
   defp validate_scope_env(world, entry, pos, env_str) do
     required = Map.get(entry.scopes, pos, MapSet.new())
     types = Map.get(entry.bound_types, pos, %{})
-    ebounds = Map.get(entry.evidence_bounds, pos, %{})
+    ebounds = Map.get(entry.evidence_bounds, pos, MapSet.new([%{}]))
 
     env_keys = Enum.sort(Map.keys(env_str))
     req_keys = Enum.sort(MapSet.to_list(required))
@@ -1314,7 +1530,30 @@ defmodule Muro.IR.Session.Migrate do
     end)
   end
 
-  defp check_evidence_bounds(ebounds, env_str) do
+  defp check_evidence_bounds(profiles, env_str) do
+    profile_list = MapSet.to_list(profiles)
+
+    if profile_list == [] do
+      :ok
+    else
+      results = Enum.map(profile_list, &check_single_profile(&1, env_str))
+
+      if Enum.any?(results, &(&1 == :ok)) do
+        :ok
+      else
+        results
+        |> Enum.map(fn {:error, reason} -> reason end)
+        |> Enum.sort_by(fn
+          {:bound_violation, var, _val, max} -> {0, var, -max}
+          {:unresolved_bound, var, bound} -> {1, var, bound}
+        end)
+        |> hd()
+        |> then(&{:error, &1})
+      end
+    end
+  end
+
+  defp check_single_profile(ebounds, env_str) do
     ebounds
     |> Enum.sort_by(fn {var, _} -> var end)
     |> Enum.reduce_while(:ok, fn {var, bounds}, :ok ->
@@ -1359,19 +1598,12 @@ defmodule Muro.IR.Session.Migrate do
   defp decode_pos(other), do: {:error, {:invalid_position, other}}
 
   defp read_checkpoint_shape(cp) when is_map(cp) do
-    schema = Map.get(cp, :schema) || Map.get(cp, "schema")
-    name = Map.get(cp, :session) || Map.get(cp, "session")
-    raw_pos = Map.get(cp, :position) || Map.get(cp, "position")
-    step_str = Map.get(cp, :step) || Map.get(cp, "step")
-
-    done_flag =
-      cond do
-        Map.has_key?(cp, :done) -> Map.get(cp, :done)
-        Map.has_key?(cp, "done") -> Map.get(cp, "done")
-        true -> nil
-      end
-
-    raw_env = Map.get(cp, :env) || Map.get(cp, "env")
+    schema = fetch_field(cp, :schema, "schema")
+    name = fetch_field(cp, :session, "session")
+    raw_pos = fetch_field(cp, :position, "position")
+    step_str = fetch_field(cp, :step, "step")
+    done_flag = fetch_field(cp, :done, "done")
+    raw_env = fetch_field(cp, :env, "env")
 
     cond do
       schema != @schema ->
@@ -1398,6 +1630,14 @@ defmodule Muro.IR.Session.Migrate do
   end
 
   defp read_checkpoint_shape(_), do: {:error, :invalid_checkpoint}
+
+  defp fetch_field(map, atom_key, str_key) do
+    cond do
+      Map.has_key?(map, atom_key) -> Map.get(map, atom_key)
+      Map.has_key?(map, str_key) -> Map.get(map, str_key)
+      true -> nil
+    end
+  end
 
   defp check_step_agreement(step_str, expected_step, done_flag, pos) do
     cond do
