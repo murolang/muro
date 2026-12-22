@@ -31,6 +31,11 @@ pages:
     title: The wall
     summary: spec, evidence, and run. Promotion is forbidden.
     section: Language
+  - file: denotational-design.md
+    slug: denotational-design
+    title: Denotational Design
+    summary: spec is the denotation, run is the representation, and evidence is the checked bridge between them, erased before code generation.
+    section: Language
   - file: language.md
     slug: language
     title: Terms
@@ -69,7 +74,7 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals
@@ -119,7 +124,37 @@ pages:
   - file: emit.md
     slug: emit
     title: Emit
-    summary: What becomes Elixir. C, Rust, Zig, and JavaScript print the closed run. C also writes each session as a pure step, and Rust writes each session as a typed step and each role of a choreography as a typed machine. A Nat run is a NIF. Cortex-M prints a Nat run or a zero-heap protocol run, and a zero-heap stepper for each session in that fragment; a session outside it is omitted with a comment. OTP writes a conforming process. Go writes the session machines, the choreography monitors, the keyed-family dispatchers, and the run functions. Family JSON and Mermaid print the hold graph. V writes one module: data, runs, a checked Nat, and a session step function. A cross is one call on a named node. JavaScript emits `create(host)` for each cross. Spec and evidence are omitted from a run.
+    summary: Overview of every Muro emit backend and shared cross-backend rules (Nat representation, shared calls, nodes, Family JSON, Mermaid, visibility, and value layout).
+    section: Backends
+  - file: elixir.md
+    slug: elixir
+    title: Elixir
+    summary: Elixir modules, order checks (sessions, choreographies, and keyed families), OTP GenServer processes, Mix integration via muro.exs, repr codecs, and C NIFs via elixir_make.
+    section: Backends
+  - file: rust.md
+    slug: rust
+    title: Rust
+    summary: Closed runs, typed session steps, and typed choreography role machines as one Rust file, integrated via Cargo.toml [package.metadata.muro] and muro gen. Repr codecs are not emitted.
+    section: Backends
+  - file: c.md
+    slug: c
+    title: C
+    summary: Closed runs and pure session step functions as standalone C header and source files (<name>.h and <name>.c), integrated via muro.toml and muro gen. Repr codecs are not emitted.
+    section: Backends
+  - file: cortex-m.md
+    slug: cortex-m
+    title: Cortex-M
+    summary: Zero-heap ARM Cortex-M Thumb assembly (--backend asm) for Nat runs, zero-heap protocol runs, and session steppers, with partial-book filtering, symbol prefixes, and QEMU verification.
+    section: Backends
+  - file: zig.md
+    slug: zig
+    title: Zig
+    summary: Closed run definitions as a standalone Zig file (--backend zig), integrated via muro.toml and muro gen. Repr codecs and sessions are not emitted.
+    section: Backends
+  - file: javascript.md
+    slug: javascript
+    title: JavaScript
+    summary: Closed runs, TypeScript declarations (.d.ts and .d.mts), repr codecs, and create(host) for cross-node calls as an ES module (--backend js) for Node and browsers.
     section: Backends
   - file: go.md
     slug: go
@@ -145,6 +180,16 @@ pages:
     slug: bend
     title: Bend
     summary: Data types and run functions as one Bend 2 file. Nat is Nat, and a closed literal above 4294967295 is refused. U32 is U32. A binder used twice on one path is marked +. A stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, U8, U64, I64, F32, and bytes are refused.
+    section: Backends
+  - file: cobol.md
+    slug: cobol
+    title: COBOL
+    summary: One free-format GnuCOBOL file. Each run is a subprogram. Nat is a checked 64-bit word. A slice or a string is a length plus a fixed buffer of 4096 octets. A longer literal is refused at emit time. A concatenation past that stops the process with status 1. A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
+    section: Backends
+  - file: rattle.md
+    slug: rattle
+    title: Rattle
+    summary: Data, runs, streams, linear session steps, and linear choreography role machines as one Rattle (.rt) module, mirroring the Rust backend without unchecked arithmetic, raw slice indexing, or narrowing as casts. --contracts adds #[total] and AnTT requires/ensures blocks; --out DIR scaffolds a Bazel and AnTT crate.
     section: Backends
   - file: mbi.md
     slug: mbi
@@ -196,6 +241,11 @@ pages:
     title: Traces
     summary: muro trace checks a recorded NDJSON trace against one session or one choreography, and muro trace --generate writes valid traces.
     section: Tools
+  - file: lower-rust.md
+    slug: lower-rust
+    title: Lowering Rust
+    summary: Lower a pure total subset of Rust into Muro source so laws about the lowered terms are checked by muro check and optionally emitted as Rust tests.
+    section: Tools
   - file: run.md
     slug: run
     title: Run
@@ -210,6 +260,11 @@ pages:
     slug: check-json
     title: Check JSON
     summary: muro check --json writes one JSON document. The schema is muro.check/v1. Each declaration has a status and the source range the parser recorded. A definition may include doc, equation, and refutes.
+    section: Tools
+  - file: lsp.md
+    slug: lsp
+    title: Language server
+    summary: muro lsp starts a stdio Language Server Protocol server backed by Muro's parser, import loader, and checker, providing diagnostics, hover, document symbols, and go to definition.
     section: Tools
   - file: mutate.md
     slug: mutate

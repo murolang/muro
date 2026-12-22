@@ -125,7 +125,7 @@ OTP's Core compiler and Elixir's compiler emit specific compiler-generated shape
 ### Expressions, patterns, guards, and pure BIFs
 
 - Patterns: variables, pattern aliases (`Var = Pat`), integer literals, atom literals, `[]`, `[H | T]`, tuples, maps (`:=`), and plain structs. (Non-linear and pinned patterns are already lowered to linear Core patterns plus `erlang:'=:='/2` guards.)
-- Guards: Core `let`, `try` (guard wrapper), compiler-generated boolean short-circuit `case`, literals, variables, data constructors, and pure `:erlang` guard BIFs (`+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `min`/2, `max`/2, `not`/1, `and`/2, `or`/2, `xor`/2, `==`/2, `/=`/2, `=:=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_integer`/1, `is_number`/1, `is_atom`/1, `is_boolean`/1, `is_tuple`/1, `is_list`/1, `is_map`/1, `is_record`/2, `is_record`/3, `length`/1, `hd`/1, `tl`/1, `tuple_size`/1, `map_size`/1, `element`/2, `is_map_key`/2, `map_get`/2). A failing guard expression evaluates to false for that clause. Signed 64-bit overflow inside a guard is not a guard failure: it propagates as `b_err "overflow"`, and a later clause does not run. `is_record`/1 is not a guard BIF here: the compiler emits it only around a native-record update, which is refused.
+- Guards: Core `let`, `try` (guard wrapper), compiler-generated boolean short-circuit `case`, literals, variables, data constructors, and pure `:erlang` guard BIFs (`+`/1, `+`/2, `-`/1, `-`/2, `*`/2, `div`/2, `rem`/2, `abs`/1, `min`/2, `max`/2, `not`/1, `and`/2, `or`/2, `xor`/2, `==`/2, `/=`/2, `=:=`/2, `=/=`/2, `<`/2, `=<`/2, `>`/2, `>=`/2, `is_integer`/1, `is_number`/1, `is_atom`/1, `is_boolean`/1, `is_tuple`/1, `is_list`/1, `is_map`/1, `is_record`/2, `is_record`/3, `length`/1, `hd`/1, `tl`/1, `tuple_size`/1, `map_size`/1, `element`/2, `is_map_key`/2, `map_get`/2). A failing guard expression evaluates to false for that clause. Signed 64-bit overflow inside a guard is not a guard failure: it propagates as `b_err "overflow"`, and a later clause does not run. `is_record`/1 tests for a native record (and the compiler also emits it around a native-record update), so it is refused.
 - Control flow: multi-clause function heads, `case` (including 0-arity `case <>` for Erlang `if`, multi-value `case <e1, ...>`, Elixir `if` and `cond`, and `=` pattern matching), single- and multi-variable `let`, `do` sequencing (`seq`), and Elixir map/struct field access (`state.field`).
 - Local calls (`apply 'f'/n(...)`) to pure functions of the same module (subject to Muro's structural recursion checker).
 - Pure BIF and remote call allowlist:
@@ -252,7 +252,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run:
 
 ```
-Muro v0.28.11
+Muro v0.28.31
 beam stock_ok: holds in 10 reachable states, 12 transitions
 ```
 
@@ -292,7 +292,7 @@ The following constructs and features are outside this slice and are refused or 
 - Spawning processes, `send` (`!`), `receive`, and several servers talking to each other
 - Side effects: ETS, process dictionary, I/O, and remote calls outside the pure allowlist
 - Floats, binaries/bitstrings, anonymous functions (`fun`), comprehensions / `letrec`, and non-structural recursion
-- Erlang native records (`-record #name{...}`), which are not tagged tuples: construction, update, field access (`record_field`), record patterns, and the `is_record`/1 and `is_native_record` wrappers around a native update (#549)
+- Erlang native records (`-record #name{...}`), which are not tagged tuples: construction, update, field access (`record_field`), record patterns, `is_record`/1, and the `is_native_record` / `is_record_accessible` wrappers around a native update (#549)
 - Unbounded clients or turns, and partial-order or symmetry state-space reduction
 - Emitting checked properties back as ExUnit or Common Test suites
 - A machine-checked proof relating the Core Erlang lowering to the ELTE Core Erlang Formalization

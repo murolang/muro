@@ -1529,6 +1529,213 @@ defmodule Muro.BeamTest do
     assert {:error, bare_msg} = Reader.read_core(:bare_badrecord, bare_mod)
     assert bare_msg =~ "Erlang record field access or update (badrecord) is not supported"
     refute bare_msg =~ "primitive operation match_fail/1 is not supported"
+
+    accessible =
+      :cerl.c_primop(:cerl.c_atom(:is_record_accessible), [v2, :cerl.c_atom(:auto_local)])
+
+    accessible_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:bare_accessible),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"bare_accessible.erl"}],
+             [v0],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v0])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"bare_accessible.erl"}],
+             [v0, v1, v2],
+             :cerl.c_tuple([:cerl.c_atom(:reply), accessible, v2])
+           )}
+        ]
+      )
+
+    assert {:error, acc_msg} = Reader.read_core(:bare_accessible, accessible_mod)
+    assert acc_msg =~ "Erlang native record is not supported"
+    refute acc_msg =~ "primitive operation is_record_accessible"
+
+    inline_native = [
+      {"refuse_native_guard_field",
+       """
+       -module(refuse_native_guard_field).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       -record #st{stock = 0}.
+       init(S) -> {ok, S}.
+       handle_call(g, _From, S) when S#st.stock > 0 -> {reply, ok, S};
+       handle_call(g, _From, S) -> {reply, no, S}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record field access is not supported"},
+      {"refuse_native_is_record_1_guard",
+       """
+       -module(refuse_native_is_record_1_guard).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       init(S) -> {ok, S}.
+       handle_call(g, _From, S) when is_record(S) -> {reply, ok, S};
+       handle_call(g, _From, S) -> {reply, no, S}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record is not supported"},
+      {"refuse_native_is_record_1_body",
+       """
+       -module(refuse_native_is_record_1_body).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       init(S) -> {ok, S}.
+       handle_call(b, _From, S) -> {reply, is_record(S), S}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record is not supported"},
+      {"refuse_native_wild_pat",
+       """
+       -module(refuse_native_wild_pat).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       init(S) -> {ok, S}.
+       handle_call(p, _From, #_{stock = N} = S) -> {reply, N, S}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record pattern is not supported"},
+      {"refuse_native_wild_field",
+       """
+       -module(refuse_native_wild_field).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       init(S) -> {ok, S}.
+       handle_call(f, _From, S) -> {reply, S#_.stock, S}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record field access is not supported"},
+      {"refuse_native_wild_upd",
+       """
+       -module(refuse_native_wild_upd).
+       -export([init/1, handle_call/3, handle_cast/2]).
+       init(S) -> {ok, S}.
+       handle_call(u, _From, S) -> {reply, ok, S#_{stock = 1}}.
+       handle_cast(noop, S) -> {noreply, S}.
+       """, "Erlang native record is not supported"}
+    ]
+
+    for {name, src, reason} <- inline_native do
+      erl = Path.join(tmp, "#{name}.erl")
+      File.write!(erl, src)
+
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(tmp)},
+          :return_errors
+        ])
+
+      assert {:error, msg} = Reader.read_file(Path.join(tmp, "#{name}.beam"))
+      assert msg =~ "#{name}.erl:"
+      assert msg =~ reason
+    end
+  end
+
+  test "tuple-record guards, zero-field records, nested updates, and is_record error order agree with BEAM",
+       %{tmp: tmp} do
+    erl_path = Path.join(tmp, "record_edges.erl")
+
+    File.write!(erl_path, """
+    -module(record_edges).
+    -export([init/1, handle_call/3, handle_cast/2]).
+    -record(empty, {}).
+    -record(st, {stock = 0, reserved = 0, name = none}).
+    -record(outer, {inner = #st{}, tag = ok}).
+    init(N) -> {ok, #st{stock = N}}.
+    make_st(0) -> bad;
+    make_st(N) -> #st{stock = N}.
+    handle_call({empty_upd, E}, _From, S) -> {reply, E#empty{}, S};
+    handle_call({noop_upd, R}, _From, S) -> {reply, R#st{}, S};
+    handle_call({upd_err, R}, _From, S) -> {reply, R#st{stock = 1 div 0}, S};
+    handle_call({wild_ctor, V}, _From, S) -> {reply, #st{stock = V, _ = 0}, S};
+    handle_call({nonlin, #st{stock = A, reserved = A}}, _From, S) -> {reply, A, S};
+    handle_call({nonlin, _}, _From, S) -> {reply, diff, S};
+    handle_call({call_read, N}, _From, S) -> {reply, (make_st(N))#st.stock, S};
+    handle_call({call_upd, N}, _From, S) -> {reply, (make_st(N))#st{stock = 9}, S};
+    handle_call({nested_upd, O, V}, _From, S) ->
+      {reply, O#outer{inner = (O#outer.inner)#st{stock = V}}, S};
+    handle_call({g_no_isrec, X}, _From, S) when X#st.stock > 0 -> {reply, pos, S};
+    handle_call({g_no_isrec, _}, _From, S) -> {reply, nonpos, S};
+    handle_call({g_not, X}, _From, S) when not is_record(X, st) -> {reply, not_st, S};
+    handle_call({g_not, _}, _From, S) -> {reply, is_st, S};
+    handle_call({g_or, X}, _From, S) when X#st.stock =:= 1; X =:= ok -> {reply, yes, S};
+    handle_call({g_or, _}, _From, S) -> {reply, no, S};
+    handle_call({g_orelse, X}, _From, S) when (X#st.stock =:= 1) orelse (X =:= ok) ->
+      {reply, yes, S};
+    handle_call({g_orelse, _}, _From, S) -> {reply, no, S};
+    handle_call({is2_dyn, X, T}, _From, S) -> {reply, erlang:is_record(X, T), S};
+    handle_call({is3_dyn, X, T, N}, _From, S) -> {reply, erlang:is_record(X, T, N), S};
+    handle_call(err_order_is3, _From, S) -> {reply, erlang:is_record(1, 2, 1 div 0), S}.
+    handle_cast(noop, S) -> {noreply, S}.
+    """)
+
+    {:ok, :record_edges} =
+      :compile.file(String.to_charlist(erl_path), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "record_edges.beam")
+
+    {:module, :record_edges} =
+      :code.load_binary(:record_edges, String.to_charlist(beam), File.read!(beam))
+
+    on_exit(fn ->
+      :code.purge(:record_edges)
+      :code.delete(:record_edges)
+    end)
+
+    {:ok, lowered} = Beam.lower_file(beam)
+
+    # Verify --print-muro output parses and checks cleanly for record operations.
+    muro_src = Muro.Beam.Lower.format_muro(lowered)
+    assert {:ok, parsed_book} = Muro.Parser.parse(muro_src)
+    assert :ok = Muro.Check.check_sig(parsed_book, fuel: 200_000)
+
+    state = {:st, 5, 0, :none}
+
+    msgs = [
+      {:empty_upd, {:empty}},
+      {:empty_upd, :bad},
+      {:noop_upd, state},
+      {:noop_upd, :bad},
+      {:upd_err, :bad},
+      {:wild_ctor, 7},
+      {:nonlin, {:st, 3, 3, :x}},
+      {:nonlin, {:st, 3, 4, :x}},
+      {:call_read, 5},
+      {:call_read, 0},
+      {:call_upd, 5},
+      {:call_upd, 0},
+      {:nested_upd, {:outer, {:st, 9, 0, :none}, :ok}, 42},
+      {:nested_upd, {:outer, :bad, :ok}, 42},
+      {:g_no_isrec, {:st, 1, 0, :none}},
+      {:g_no_isrec, {:st, 0, 0, :none}},
+      {:g_no_isrec, :bad},
+      {:g_not, :bad},
+      {:g_not, state},
+      {:g_or, {:st, 1, 0, :none}},
+      {:g_or, :ok},
+      {:g_or, {:other, 1, 2, 3}},
+      {:g_orelse, {:st, 1, 0, :none}},
+      {:g_orelse, :ok},
+      {:g_orelse, {:other, 1, 2, 3}},
+      {:is2_dyn, {}, :st},
+      {:is2_dyn, {:st}, :st},
+      {:is2_dyn, {1, 2}, :st},
+      {:is3_dyn, {}, :st, 0},
+      {:is3_dyn, {:st}, :st, 1},
+      {:is3_dyn, {1, 2}, :st, 2},
+      {:is3_dyn, {:st, 1}, 123, :atom_size},
+      :err_order_is3
+    ]
+
+    for msg <- msgs do
+      {:ok, %{value: muro_val}} = Muro.Beam.Lower.eval_call(lowered, msg, state)
+      beam_val = agree_beam(:record_edges, {:call, msg, state})
+
+      assert muro_val == beam_val,
+             "disagreement on #{inspect(msg)}:\n  lowered: #{inspect(muro_val)}\n  BEAM: #{inspect(beam_val)}"
+    end
   end
 
   test "integer literals outside the signed 64-bit range are refused", %{tmp: tmp} do
@@ -1910,6 +2117,7 @@ defmodule Muro.BeamTest do
       :error, :function_clause -> {:beam_error, "function_clause"}
       :error, :if_clause -> {:beam_error, "if_clause"}
       :error, :badarg -> {:beam_error, "badarg"}
+      :error, :badarith -> {:beam_error, "badarith"}
       :error, {:badrecord, _} -> {:beam_error, "badrecord"}
       :error, {:badmatch, _} -> {:beam_error, "badmatch"}
       :error, {:case_clause, _} -> {:beam_error, "case_clause"}

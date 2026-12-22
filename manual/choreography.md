@@ -9,7 +9,7 @@ summary: A global type, projected to the binary session each pair of roles follo
 
 A `choreography` declaration names a set of roles and one global type for their whole interaction. Projection gives each ordered pair of roles a binary session. The choreography is spec. It adds nothing to a term, and the term emitters skip it. A local session names one of those projections, and a process conforms to that session the way it conforms to any other.
 
-The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and `--backend fsm` emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). `muro trace` steps a recorded run of the choreography in that same order. The page is [Traces](trace.md). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
+The global type also keeps the order between pairs that projection drops. A `prefix` can state that a list of interactions is a legal prefix of the choreography, and the default Elixir emit (as well as the deprecated `--backend fsm` alias) emits a monitor that checks a recorded run of the whole choreography. Both follow [the written order](#the-written-order). `muro trace` steps a recorded run of the choreography in that same order. The page is [Traces](trace.md). A family can run the choreography once per key: [A family of a choreography](#a-family-of-a-choreography).
 
 ```
 choreography <name>
@@ -67,11 +67,11 @@ A pair that never interacts projects to `end`.
 
 `session name := seen role with role in choreography` is that projection. The form is the one a talk already uses. The name may be written before the choreography. A name that is neither a talk nor a choreography is `unknown talk <name>`.
 
-The projection is a session in the existing vocabulary, so `--backend fsm` emits it as a session child with `init`, `send`, `recv`, `expected`, `done?`, and `check_trace`, and the C and JavaScript session images step it the same way. A `seen` of a talk is still `seen is not a state machine`. See [State machines](fsm.md#a-choreography).
+The projection is a session in the existing vocabulary, so the default Elixir emit (and the deprecated `--backend fsm` alias) emits it as a session child with `init`, `send`, `recv`, `expected`, `done?`, and `check_trace`, and the C and JavaScript session images step it the same way. A `seen` of a talk is still `seen is not a state machine`. See [State machines](fsm.md#a-choreography).
 
 ## Rust
 
-`--backend rust` also writes each role as one typed machine in `pub mod muro__choreographies`, beside `muro__sessions`. The projection of a pair is still the session `seen` names. This is the projection of a role onto all of its peers at once, in the written order: a message is a `send` of its sender and a `recv` of its receiver, a choice is a `choose` of its chooser and a `branch` of every other role, and a role that takes no part in a message skips it. Each resting position is its own type, a step consumes the state and returns the next one, and Rust rejects a step out of order, a state used twice, and a `match` that skips an arm. The names, the `PEER` and `LABEL` of a message, the arm methods of the chooser, and the `Refused` hand-back are in [Emit](emit.md#rust).
+`--backend rust` also writes each role as one typed machine in `pub mod muro__choreographies`, beside `muro__sessions`. The projection of a pair is still the session `seen` names. This is the projection of a role onto all of its peers at once, in the written order: a message is a `send` of its sender and a `recv` of its receiver, a choice is a `choose` of its chooser and a `branch` of every other role, and a role that takes no part in a message skips it. Each resting position is its own type, a step consumes the state and returns the next one, and Rust rejects a step out of order, a state used twice, and a `match` that skips an arm. The names, the `PEER` and `LABEL` of a message, the arm methods of the chooser, and the `Refused` hand-back are in [Rust](rust.md).
 
 ```rust
 let s = TwoPhaseCommitCoordinator::start(); // Send1: prepare to alice
@@ -172,7 +172,7 @@ A move after the end expects `end`. A role the choreography does not declare is 
 
 ## A monitor
 
-`--backend fsm` emits one child per choreography that checks. It is stepped with global events: `step(state, from, to, label)` for a message whose payload is `Unit`, `step(state, from, to, label, value)` for any message, and `choose(state, role, label)` for a choice. `expected/1` names the next interaction, `{:message, from, to, label, type}`, or the labels of a choice, `{:choose, role, [label, ...]}`, and it is `:done` at the end. `check_trace/1` replays a list of those events, and `check_trace(trace, complete: true)` also asks for the end. The page is [State machines](fsm.md#a-choreography).
+The default Elixir emit (and the deprecated `--backend fsm` alias) emits one child per choreography that checks. It is stepped with global events: `step(state, from, to, label)` for a message whose payload is `Unit`, `step(state, from, to, label, value)` for any message, and `choose(state, role, label)` for a choice. `expected/1` names the next interaction, `{:message, from, to, label, type}`, or the labels of a choice, `{:choose, role, [label, ...]}`, and it is `:done` at the end. `check_trace/1` replays a list of those events, and `check_trace(trace, complete: true)` also asks for the end. The page is [State machines](fsm.md#a-choreography).
 
 ## A family of a choreography
 
@@ -217,7 +217,7 @@ The family is refused when:
 
 A contract names a family of a meeting. A contract on a family of a choreography is `<family> ranges over a choreography: a contract names a family of a meeting`.
 
-A temporal formula may name the family, `forall (k : key)` with atoms that name an interaction or a choice label of the choreography: [Temporal](temporal.md#a-family-of-a-choreography). `--backend fsm` emits one dispatcher for the family: the monitor, replicated per key, behind the shared preamble. See [State machines](fsm.md#a-family-of-a-choreography).
+A temporal formula may name the family, `forall (k : key)` with atoms that name an interaction or a choice label of the choreography: [Temporal](temporal.md#a-family-of-a-choreography). The default Elixir emit (and the deprecated `--backend fsm` alias) emits one dispatcher for the family: the monitor, replicated per key, behind the shared preamble. See [State machines](fsm.md#a-family-of-a-choreography).
 
 ## A refusal
 

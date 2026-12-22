@@ -280,9 +280,11 @@ def boundary-mul : evidence
     {mulc (toU64 4294967296) (toU64 4294967296) ≡ wnone : Opt U64} :=
   refl
 
-def cup : run U8 := toU8 200
+-- Worked amounts. They are run internal so an import of this book
+-- for quot or rem does not export them. line and bill are evidence.
+def cup : run internal U8 := toU8 200
 
-def lid : run U8 := toU8 50
+def lid : run internal U8 := toU8 50
 
 def cup-bound : evidence Le (suc (plus (toNat cup) (toNat lid))) 256 := tt
 
@@ -291,11 +293,11 @@ def cup-sum : evidence
   addc-some-u8 cup lid cup-bound
 
 -- Centidollars. The sums are closed, and the equations cite the lemmas.
-def coffee : run U64 := toU64 100
+def coffee : run internal U64 := toU64 100
 
-def tip : run U64 := toU64 25
+def tip : run internal U64 := toU64 25
 
-def tax : run U64 := toU64 10
+def tax : run internal U64 := toU64 10
 
 def line-bound : evidence
     Le (suc (plus (toNat coffee) (toNat tip))) 18446744073709551616 :=
@@ -310,7 +312,7 @@ def line-nat : evidence
   addc-val-u64 coffee tip (toU64 (plus (toNat coffee) (toNat tip))) line
 
 -- 100 + 25, the closed word. line-nat is that sum as Nat.
-def subtotal : run U64 := toU64 125
+def subtotal : run internal U64 := toU64 125
 
 def bill-bound : evidence
     Le (suc (plus (toNat subtotal) (toNat tax))) 18446744073709551616 :=

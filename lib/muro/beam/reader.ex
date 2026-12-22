@@ -1156,8 +1156,21 @@ defmodule Muro.Beam.Reader do
     {:error, refusal(ctx, loc, "binary/bitstring is not supported")}
   end
 
-  defp validate_concrete_literal(other, loc, ctx, _kind) do
-    {:error, refusal(ctx, loc, "unsupported literal #{inspect(other)}")}
+  defp validate_concrete_literal(other, loc, ctx, kind) do
+    cond do
+      native_record_term?(other) and kind == :pattern ->
+        {:error, refusal(ctx, loc, "Erlang native record pattern is not supported")}
+
+      native_record_term?(other) ->
+        {:error, refusal(ctx, loc, "Erlang native record is not supported")}
+
+      true ->
+        {:error, refusal(ctx, loc, "unsupported literal #{inspect(other)}")}
+    end
+  end
+
+  defp native_record_term?(val) do
+    :erlang.function_exported(:erlang, :is_record, 1) and apply(:erlang, :is_record, [val])
   end
 
   # -- Guards -----------------------------------------------------------------
@@ -1917,7 +1930,7 @@ defmodule Muro.Beam.Reader do
       op_name == :record_field ->
         refuse_native_record_field(ctx)
 
-      op_name == :is_native_record ->
+      op_name in [:is_native_record, :is_record_accessible] ->
         refuse_native_record(ctx)
 
       badrecord_match_fail?(node, op_name) ->

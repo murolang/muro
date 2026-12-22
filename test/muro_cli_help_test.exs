@@ -16,6 +16,8 @@ defmodule Muro.CliHelpTest do
     Muro.CLI.Fill,
     Muro.CLI.Trace,
     Muro.CLI.Lower,
+    Muro.CLI.Lsp,
+    Muro.CLI.Words,
     Muro.CLI.Ui
   ]
 
@@ -32,6 +34,8 @@ defmodule Muro.CliHelpTest do
     "fill",
     "trace",
     "lower",
+    "lsp",
+    "words",
     "ui"
   ]
 
@@ -52,13 +56,17 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/pytest",
     "https://muro-lang.dev/docs/v",
     "https://muro-lang.dev/docs/bend",
+    "https://muro-lang.dev/docs/cobol",
+    "https://muro-lang.dev/docs/rattle",
     "https://muro-lang.dev/docs/gen",
     "https://muro-lang.dev/docs/mutate",
     "https://muro-lang.dev/docs/synth",
     "https://muro-lang.dev/docs/fill",
     "https://muro-lang.dev/docs/trace",
     "https://muro-lang.dev/docs/beam",
+    "https://muro-lang.dev/docs/lower-rust",
     "https://muro-lang.dev/docs/check-json",
+    "https://muro-lang.dev/docs/lsp",
     "https://muro-lang.dev/docs/explorer",
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",
@@ -92,7 +100,7 @@ defmodule Muro.CliHelpTest do
     refute first =~ "\e["
 
     lines = first |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..95
+    assert length(lines) in 50..100
 
     for line <- lines do
       assert String.length(line) <= 80, "usage line longer than 80: #{line}"
@@ -115,6 +123,7 @@ defmodule Muro.CliHelpTest do
           "fill",
           "trace",
           "lower",
+          "lsp",
           "ui"
         ] do
       assert text =~ command
@@ -145,6 +154,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -152,12 +162,14 @@ defmodule Muro.CliHelpTest do
           "fsm",
           "exunit",
           "mbi",
-          "wgsl"
+          "wgsl",
+          "cobol"
         ] do
       assert text =~ backend
     end
 
-    assert text =~ "--haskell-linear emits %1 for a linear binder."
+    assert String.replace(text, ~r/\s+/, " ") =~
+             "--haskell-linear emits %1 for a linear binder."
 
     assert text =~ "muro.toml"
     assert text =~ "[package.metadata.muro]"
@@ -273,6 +285,7 @@ defmodule Muro.CliHelpTest do
           "elixir",
           "c",
           "rust",
+          "rattle",
           "zig",
           "asm",
           "js",
@@ -292,7 +305,8 @@ defmodule Muro.CliHelpTest do
           "family-json",
           "mermaid",
           "mbi",
-          "wgsl"
+          "wgsl",
+          "cobol"
         ] do
       assert emit =~ backend
     end
@@ -311,7 +325,7 @@ defmodule Muro.CliHelpTest do
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~
-             "Formatting is left alone for `:c`, `:rust`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
+             "Formatting is left alone for `:c`, `:rust`, `:rattle`, `:zig`, `:asm`, `:js`, `:go`, `:v`, `:cobol`, `:python`, `:pytest`, `:rust_test`, `:csharp_test`, `:fsharp_test`, `:family_json`, `:mermaid`, and `:mbi`"
 
     init = Muro.CLI.Init.help()
     assert init =~ "https://muro-lang.dev/docs/binary"
@@ -343,6 +357,11 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
 
+    lower = Muro.CLI.Lower.help()
+    assert lower =~ "https://muro-lang.dev/docs/lower-rust"
+    assert lower =~ "--from"
+    assert lower =~ "-o, --out"
+    assert lower =~ "--laws"
     run_help = Muro.CLI.Run.help()
     run_plain = String.replace(run_help, ~r/\s+/, " ")
     assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
@@ -361,6 +380,13 @@ defmodule Muro.CliHelpTest do
     assert lower =~ "--spec"
     assert lower =~ "--check"
     assert lower =~ "--print-muro"
+    lsp_help = Muro.CLI.Lsp.help()
+    assert lsp_help =~ "Default: #{Muro.Check.default_fuel()}."
+    assert lsp_help =~ "Default: #{Muro.Lsp.default_debounce_ms()}."
+    assert lsp_help =~ "https://muro-lang.dev/docs/lsp"
+    assert lsp_help =~ "--fuel"
+    assert lsp_help =~ "--debounce"
+    assert lsp_help =~ "out-of-fuel"
   end
 
   test "an unknown command or a bad flag names itself on stderr" do
@@ -387,6 +413,8 @@ defmodule Muro.CliHelpTest do
           {["fill", "--nope"], "--nope"},
           {["trace", "--nope"], "--nope"},
           {["lower", "--nope"], "--nope"},
+          {["lsp", "--nope"], "--nope"},
+          {["words", "--nope"], "--nope"},
           {["ui", "--nope"], "--nope"},
           {["check", "--fuel"], "--fuel"}
         ] do
@@ -403,7 +431,8 @@ defmodule Muro.CliHelpTest do
            "usage: muro init [--ci github] [--backend NAME] [--cargo-metadata]"},
           {["run"], "usage: muro run path.muro DEF [ARGS...] [--decimal N] [--fuel N]"},
           {["gen", "extra"], "usage: muro gen [--check]"},
-          {["deps.get", "extra"], "usage: muro deps.get"}
+          {["deps.get", "extra"], "usage: muro deps.get"},
+          {["words", "extra"], "usage: muro words [--json]"}
         ] do
       {out, err, code} = cli(args)
       assert code == 1
@@ -621,6 +650,12 @@ defmodule Muro.CliHelpTest do
   end
 
   defp prepare(dir, ["lower" | rest]) do
+    for path <- rest, String.ends_with?(path, ".rs") do
+      dest = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(dest))
+      File.write!(dest, "pub fn id(x: u64) -> u64 { x }\n")
+    end
+
     for path <- rest, String.ends_with?(path, ".beam") do
       stem = Path.basename(path, ".beam")
       erl = Path.join(dir, "#{stem}.erl")

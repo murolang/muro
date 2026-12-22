@@ -120,14 +120,15 @@ jobs:
       MURO_REQUIRE_GHC: "1"
       MURO_REQUIRE_V: "1"
       MURO_REQUIRE_BEND: "1"
+      MURO_REQUIRE_COBC: "1"
       # The live Bend tests compare the program's output. Bend writes a
       # daily version note on stderr, and those tests keep stderr.
       BEND_NO_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the ARM assembler, QEMU, python3-pytest, and lavapipe
-        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest mesa-vulkan-drivers
+      - name: Install the ARM assembler, QEMU, python3-pytest, lavapipe, and GnuCOBOL
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest mesa-vulkan-drivers gnucobol
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -516,8 +517,27 @@ jobs:
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
 
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache/restore@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
+
       - name: Fetch Agda standard library 2.3
-        run: git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+        run: |
+          if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
+            git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+          fi
 
       - uses: actions/cache@v5
         with:
@@ -551,6 +571,14 @@ jobs:
       # AGDA on the make line overrides the Makefile default.
       - name: Run make agda
         run: make agda AGDA="agda +RTS -M12G -A64M -RTS"
+
+      # Saved only after `make agda` succeeds, under a key that includes
+      # the interfaces this run produced.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
 
   agda-agree:
     name: Agda agreement
@@ -590,9 +618,25 @@ jobs:
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
 
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache/restore@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
+
       - name: Fetch Agda standard library 2.3
         run: |
           if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
             git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
           fi
 
@@ -668,12 +712,20 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: agda/_build/agree
-          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/**/*.agda', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
+          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/Muro/**/*.agda', '!agda/Muro/Soundness.agda', '!agda/Muro/Soundness/**', '!agda/Muro/IR/Soundness.agda', '!agda/Muro/IR/Soundness/**', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
           restore-keys: |
             agda-agree-${{ runner.os }}-2.8.0-
 
       - run: mix deps.get
       - run: make agda-agree AGDA="agda +RTS -M8G -A64M -RTS"
+
+      # Saved only after `make agda-agree` succeeds, so the stdlib modules
+      # the agreement checker compiles are kept for later runs.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
 
   visor:
     name: muro_visor
