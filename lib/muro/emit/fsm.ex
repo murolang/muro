@@ -722,7 +722,10 @@ defmodule Muro.Emit.Fsm do
 
       _ ->
         norm = path |> to_string() |> String.replace("\\", "/")
-        if String.starts_with?(norm, "/"), do: Path.basename(norm), else: norm
+
+        if String.starts_with?(norm, "/") or Regex.match?(~r/\A[A-Za-z]:\//, norm),
+          do: Path.basename(norm),
+          else: norm
     end
   end
 

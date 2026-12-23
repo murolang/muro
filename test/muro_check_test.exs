@@ -16,6 +16,12 @@ defmodule Muro.CheckTest do
     refute out =~ "plus_suc"
   end
 
+  test "parse and check half_ok.muro with CRLF line endings" do
+    src = File.read!("examples/half_ok.muro") |> String.replace("\n", "\r\n")
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
   test "Muro.Check decides half_ok" do
     assert Check.check_sig(Example.book()) == :ok
   end

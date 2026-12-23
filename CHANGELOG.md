@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.35
+
+- **Windows x86_64 release binary (`mix.exs`, `.github/workflows/release.yml`, `scripts/release-windows-smoke.ps1`).** Adds the `windows_x86_64` Burrito target (`include_executables_for: [:unix, :windows]`), installs 7-Zip (`7zip` / `p7zip-full`) in the release workflow to unpack the Windows ERTS, and publishes `muro-<version>-windows-x86_64.exe` with its `.sha256` checksum as a raw executable. Splits publishing behind a `windows-latest` smoke job (`scripts/release-windows-smoke.ps1`) that verifies the checksum, `--version`, built-in `check`, `examples/half_ok.muro`, `std:bool.muro`, and `emit --backend rust` before any GitHub release assets are attached, and runs the build and both smokes (without publishing) on pull requests that touch release build inputs.
+- **Windows update check, CRLF parsing, and path portability (`lib/muro/update_check.ex`, `lib/muro/parser.ex`, `lib/muro/emit/fsm.ex`, `lib/muro/emit/equations.ex`, `lib/muro/load.ex`, `manual/binary.md`).** Maps 64-bit Windows (`{:win32, _}` with `x86_64`/`amd64` or 64-bit `win32`) to `muro-<version>-windows-x86_64.exe`, adds `LOCALAPPDATA` and `USERPROFILE` cache fallbacks with CRLF tolerance in `Muro.UpdateCheck`, fixes an infinite recursion in `Muro.Parser.ident_char?/1` when a keyword is immediately followed by `\r\n` (CRLF) or a multi-byte UTF-8 grapheme, treats Windows drive-letter paths as absolute in FSM and equation display labels, recognizes backslash `muro_deps` paths in `Muro.Load`, and documents Windows download, checksum verification, `PATH` setup, and update-check behavior in `manual/binary.md`.
+- **CI path filters and architecture-scoped Mix cache (`.github/workflows/ci.yml`, `test/muro_cli_test.exs`).** Narrows the `agda` and `dotnet` path filters from any file under `.github/workflows/` to `.github/workflows/ci.yml`, so a pull request that only edits `release.yml` or another non-CI workflow no longer runs Agda or .NET, and adds `${{ runner.arch }}` to the Mix cache key and restore prefix in the Elixir, Docs, and .NET jobs so arm64 self-hosted runners and x86_64 `ubuntu-latest` do not share `_build` caches.
+
 ## 0.28.34
 
 - CI runs the live C# and F# tests, including CSharpier and Fantomas, on a .NET 8 runner. `MURO_REQUIRE_DOTNET=1` fails those tests when `dotnet` or a formatter is missing. Without that variable, a machine without them still skips those tests.
@@ -21,7 +27,6 @@ Redesigns the F# (`--backend fsharp-test`) and C# (`--backend csharp-test`) `--i
   - Maps `WBool` to plain C# `bool` (`true` / `false`), emitting `global::Xunit.Assert.True(...)` and `global::Xunit.Assert.False(...)` for literal `WBool` facts (and `Assert.Equal` when both sides are calls) and removing `MuroValues.MuroWBool`. **Breaking change for existing C# `--impl` users:** host methods for `WBool` now take and return `bool` instead of `MuroValues.MuroWBool`.
   - Emits marker interfaces `IMuroOpt` (implemented by `MuroNone` and `MuroSome<T0>`) and `IMuro<Data>` (implemented by the constructor structs of each multi-constructor `data` declaration) in `MuroValues` when used, and uses those marker interfaces for nested generic constructor type arguments so recursive ADTs (`List`, `Tree`) and nested `Opt` values have a single uniform runtime type.
   - Accepts an optional leading `global::` prefix on `--impl` / `impl:` (for example `--impl global::MyApp.Math`) while continuing to refuse malformed names and avoiding duplicate `global::` qualification.
-
 ## 0.28.33
 
 Fixes C# (`--backend csharp-test`), F# (`--backend fsharp-test`), and shared manifest/CLI/JSON audit findings (slotted after #582 / 0.28.32).

@@ -910,7 +910,7 @@ defmodule Muro.Parser do
   defp take_mult(_), do: :error
 
   defp close_mult(mult, more) do
-    if more == "" or not ident_char?(String.first(more)),
+    if more == "" or not ident_char?(more),
       do: {:ok, mult, more},
       else: :error
   end
@@ -5702,7 +5702,7 @@ defmodule Muro.Parser do
 
   defp ident_continue?(s, w) do
     rest = after_kw(s, w)
-    rest != "" and ident_char?(String.first(rest)) and not String.starts_with?(rest, "->")
+    rest != "" and ident_char?(rest) and not String.starts_with?(rest, "->")
   end
 
   # Pratt-ish: apps are juxtaposition, arrows bind looser via Π/λ.
@@ -6780,7 +6780,7 @@ defmodule Muro.Parser do
     if has_prefix?(s, w) do
       rest = after_kw(s, w)
 
-      if rest == "" or not ident_char?(String.first(rest)) do
+      if rest == "" or not ident_char?(rest) do
         {:ok, rest}
       else
         {:error, err(s, "expected #{w}")}
@@ -6819,11 +6819,10 @@ defmodule Muro.Parser do
   defp take_ident(s, acc), do: {acc, s}
 
   defp ident_char?(nil), do: false
+  defp ident_char?(""), do: false
 
-  defp ident_char?(<<c>>),
+  defp ident_char?(<<c, _::binary>>),
     do: c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c == ?- or c == ?'
-
-  defp ident_char?(s) when is_binary(s), do: ident_char?(String.first(s))
 
   defp first_char(<<c, _::binary>>), do: c
   defp first_char(_), do: nil

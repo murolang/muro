@@ -470,7 +470,7 @@ defmodule Muro.Load do
   defp package_identity(_path, %{root: nil}), do: :no
 
   defp package_identity(path, %{root: root}) do
-    if String.contains?(path, "/muro_deps/") do
+    if String.contains?(path, "/muro_deps/") or String.contains?(path, "\\muro_deps\\") do
       package_under(path, root)
     else
       :no
