@@ -21,7 +21,7 @@ To manage generated Rust modules inside a Cargo crate, add a `[package.metadata.
 
 ```toml
 [package.metadata.muro]
-muro = "0.28.34"
+muro = "0.28.35"
 backend = "rust"
 
 [[package.metadata.muro.modules]]

@@ -91,7 +91,7 @@ jobs:
             exit 0
           fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
-          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/)'; then
+          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)'; then
             echo "Agda inputs changed: Agda runs"
             echo "agda=true" >> "$GITHUB_OUTPUT"
           else
@@ -115,7 +115,7 @@ jobs:
           # Wider than the two emitter files: a checker or shared-emit
           # change alters the C# and F# the live tests compile, and the
           # Fantomas test reads example books.
-          dotnet_re='^(lib/|test/|examples/|mix\.exs$|mix\.lock$|mise\.toml$|\.github/workflows/)'
+          dotnet_re='^(lib/|test/|examples/|mix\.exs$|mix\.lock$|mise\.toml$|\.github/workflows/ci\.yml$)'
           if [ -z "$files" ]; then
             echo "no changed files found: .NET runs"
             echo "dotnet=true" >> "$GITHUB_OUTPUT"
@@ -214,9 +214,9 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
           restore-keys: |
-            mix-${{ runner.os }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: actions/cache@v5
         with:
@@ -838,9 +838,9 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
           restore-keys: |
-            mix-${{ runner.os }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-
 
       - run: elixir --version
       - run: mix deps.get
@@ -932,9 +932,9 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
           restore-keys: |
-            mix-${{ runner.os }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-
 
       - run: elixir --version
       - run: dotnet --version
