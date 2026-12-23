@@ -1068,8 +1068,10 @@ defmodule Muro.Emit.CobolLiveTest do
     text = File.read!(cob)
 
     # Every secondary ENTRY takes its arguments from the leading shared slots.
+    # Mutual-TCO pairs (countLen/addLen and evenM/oddM) stay packed, while
+    # non-mutual exports (swapPair calling swapLoop) are separate programs.
     entries = Regex.scan(~r/ENTRY "(MI-[A-Z0-9-]+)" USING BY REFERENCE ([A-Z0-9 ]+)\./, text)
-    assert length(entries) >= 3, text
+    assert length(entries) == 2, text
 
     for [_, name, using] <- entries do
       args = String.split(using, " ")
@@ -1175,6 +1177,360 @@ defmodule Muro.Emit.CobolLiveTest do
              "tilZero 0",
              "tilIn 2"
            ]
+  end
+
+  @tag skip: @cobc_skip
+  test "separated exported runs with overlapping shared helpers and literal prefix tests match Muro.Run" do
+    src = """
+    def sharedAB : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (muli x (toU64 3)) (toU64 10)
+
+    def sharedBC : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (muli x (toU64 5)) (toU64 20)
+
+    def expA : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedAB x)
+          | wfalse => addi (sharedAB x) (toU64 1)
+
+    def expB : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedBC x)
+          | wfalse => addi (sharedBC x) (sharedAB x)
+
+    def expC : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedBC (sharedBC x)
+          | wfalse => addi (sharedBC x) (toU64 2)
+
+    def has-prefix : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) → sliceEq s p
+
+    def checkPrefix : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (has-prefix s b"BREW ") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+
+    def checkEmptyPrefix : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (has-prefix s b"") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+
+    def checkExactOnly : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (starts-with s b"BREW ") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+    """
+
+    calls = [
+      {"expA", [{:u64, "2"}], :u64},
+      {"expA", [{:u64, "7"}], :u64},
+      {"expB", [{:u64, "2"}], :u64},
+      {"expB", [{:u64, "7"}], :u64},
+      {"expC", [{:u64, "2"}], :u64},
+      {"expC", [{:u64, "7"}], :u64},
+      {"checkPrefix", [{:slice, "BREW /pot-0"}], :u8},
+      {"checkPrefix", [{:slice, "BREW"}], :u8},
+      {"checkPrefix", [{:slice, ""}], :u8},
+      {"checkEmptyPrefix", [{:slice, ""}], :u8},
+      {"checkEmptyPrefix", [{:slice, "abc"}], :u8},
+      {"checkExactOnly", [{:slice, "BREW "}], :u8},
+      {"checkExactOnly", [{:slice, "BREW /pot-0"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    text = File.read!(cob)
+    refute text =~ ~s(ENTRY "MI-)
+    assert_matches(dir, cob, calls)
+  end
+
+  test "recursive exports sharing a self-tail helper and recursive prefix checks compile with cobc -debug" do
+    src = """
+    def loop : run internal Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 0
+          | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc (suc 0))
+          | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc 0)
+          | suc k => addi (b k) (toU64 2)
+
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walk : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walk k s) (toU8 1)
+
+    def starts-with-direct : run Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walkDirect : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with-direct s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walkDirect k s) (toU8 1)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"a", [{:nat, "3"}], :u64},
+      {"b", [{:nat, "3"}], :u64},
+      {"walk", [{:nat, "0"}, {:slice, "ABC"}], :u8},
+      {"walk", [{:nat, "2"}, {:slice, "BA"}], :u8},
+      {"walk", [{:nat, "1"}, {:slice, "A"}], :u8},
+      {"walkDirect", [{:nat, "0"}, {:slice, "ABC"}], :u8},
+      {"walkDirect", [{:nat, "2"}, {:slice, "B"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("
+",
+        trim: true
+      )
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  test "a cloned helper packed beside an export runs through its wrapper with cobc -debug" do
+    src = """
+    def leaf : run Π (+ x : U64) → U64 :=
+    λ (+ x : U64) → addi x (toU64 7)
+
+    def h : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => leaf (toU64 1)
+      | suc k => h k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h (suc (suc 0))
+      | suc k => addi (a k) (h (suc 0))
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h 0
+      | suc k => addi (b k) (h 0)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"a", [{:nat, "2"}], :u64},
+      {"b", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "3"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  test "overlapping cloned helpers packed beside each other run with cobc -debug" do
+    src = """
+    def step : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 3
+      | suc k => step k
+
+    def loop : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc 0)
+      | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => loop 0
+      | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => addi (loop (suc 0)) (step 0)
+      | suc k => addi (b k) (toU64 2)
+
+    def c : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc (suc 0))
+      | suc k => addi (c k) (toU64 3)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "0"}], :u64},
+      {"c", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "2"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  test "fresh clone ids stay distinct from mutual tail call entries with cobc -debug" do
+    src = """
+    def even-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 1
+      | suc k => odd-m k
+
+    def odd-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 0
+      | suc k => even-m k
+
+    def mi-odd : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 5
+      | suc k => mi-odd k
+
+    def m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd (suc 0)
+      | suc k => addi (m k) (toU64 1)
+
+    def n1 : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd 0
+      | suc k => addi (n1 k) (toU64 2)
+    """
+
+    calls = [
+      {"even-m", [{:nat, "3"}], :u64},
+      {"odd-m", [{:nat, "3"}], :u64},
+      {"m", [{:nat, "0"}], :u64},
+      {"n1", [{:nat, "0"}], :u64},
+      {"m", [{:nat, "2"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
   end
 
   defp emit!(src) do

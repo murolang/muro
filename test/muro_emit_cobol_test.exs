@@ -434,6 +434,261 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "IS RECURSIVE"
   end
 
+  test "exported runs stay separate programs by cloning shared non-recursive internals" do
+    src = """
+    def sharedAB : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 10)
+
+    def sharedBC : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 20)
+
+    def expA : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedAB x)
+          | wfalse => addi (sharedAB x) (toU64 1)
+
+    def expB : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedBC x)
+          | wfalse => addi (sharedBC x) (sharedAB x)
+
+    def expC : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedBC (sharedBC x)
+          | wfalse => addi (sharedBC x) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "split.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. EXPA."
+    assert cob =~ "PROGRAM-ID. EXPB."
+    assert cob =~ "PROGRAM-ID. EXPC."
+    refute cob =~ ~s(ENTRY "MI-)
+  end
+
+  test "literal byte-prefix checks compile to a single length test and compare" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def has-coffee : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b"coffee://"
+
+    def has-empty : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b""
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. HAS-COFFEE."
+    assert cob =~ ">= 9"
+    assert cob =~ "PROGRAM-ID. HAS-EMPTY."
+    refute cob =~ "PIC X(0)"
+  end
+
+  test "cloned helpers emitted as separate programs get distinct program ids" do
+    src = """
+    def loop : run internal Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 0
+          | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc (suc 0))
+          | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc 0)
+          | suc k => addi (b k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "clone_ids.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      ~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m
+      |> Regex.scan(cob)
+      |> Enum.map(&Enum.at(&1, 1))
+
+    assert "A" in ids
+    assert "B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "literal prefix checks inside a recursive program use the buffer layout" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walk : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walk k s) (toU8 1)
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix_rec.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. WALK IS RECURSIVE."
+    assert cob =~ "P2-B(1:2) = MK-L1"
+    refute cob =~ "MK-VA"
+  end
+
+  test "a cloned helper packed beside another program gets a callable wrapper" do
+    src = """
+    def leaf : run Π (+ x : U64) → U64 :=
+    λ (+ x : U64) → addi x (toU64 7)
+
+    def h : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => leaf (toU64 1)
+      | suc k => h k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h (suc (suc 0))
+      | suc k => addi (a k) (h (suc 0))
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h 0
+      | suc k => addi (b k) (h 0)
+    """
+
+    dir = tmp()
+    path = write!(dir, "packed_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "H-B" in calls
+    assert "H-B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "a cloned helper packed beside a shared helper gets a callable wrapper" do
+    src = """
+    def step : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 3
+      | suc k => step k
+
+    def loop : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc 0)
+      | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => loop 0
+      | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => addi (loop (suc 0)) (step 0)
+      | suc k => addi (b k) (toU64 2)
+
+    def c : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc (suc 0))
+      | suc k => addi (c k) (toU64 3)
+    """
+
+    dir = tmp()
+    path = write!(dir, "overlap_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "STEP-B" in calls
+    assert "STEP-B" in ids
+  end
+
+  test "fresh clone ids do not collide with mutual tail call entries" do
+    src = """
+    def even-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 1
+      | suc k => odd-m k
+
+    def odd-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 0
+      | suc k => even-m k
+
+    def mi-odd : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 5
+      | suc k => mi-odd k
+
+    def m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd (suc 0)
+      | suc k => addi (m k) (toU64 1)
+
+    def n1 : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd 0
+      | suc k => addi (n1 k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "mi_collision.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    assert "MI-ODD-M" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
