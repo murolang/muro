@@ -1336,6 +1336,37 @@ defmodule Muro.Emit.Cobol do
   defp simplify_ir(t, schema, ctr) when is_list(t), do: simplify_list(t, schema, ctr)
   defp simplify_ir(t, _schema, ctr), do: {t, ctr}
 
+  defp fold_prefix_match({:wrd, :u64, :le, [{:blen, p}, {:blen, s}]}, arms) do
+    wtrue = Enum.find(arms, &match?({:arm, "wtrue", [], _}, &1))
+    wfalse = Enum.find(arms, &match?({:arm, "wfalse", [], _}, &1))
+
+    case {wtrue, wfalse, arms} do
+      {{:arm, "wtrue", [], eq}, {:arm, "wfalse", [], {:wrd, _, false, []}}, [_, _]} ->
+        if prefix_eq_terms?(eq, s, p), do: {:ok, eq}, else: :keep
+
+      _ ->
+        :keep
+    end
+  end
+
+  defp fold_prefix_match(_, _), do: :keep
+
+  defp prefix_eq_terms?(
+         {:beq, {:bsub, s, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, p}}, p},
+         s,
+         p
+       ),
+       do: true
+
+  defp prefix_eq_terms?(
+         {:beq, p, {:bsub, s, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, p}}},
+         s,
+         p
+       ),
+       do: true
+
+  defp prefix_eq_terms?(_, _, _), do: false
+
   defp simplify_list(list, schema, ctr) do
     {rev, ctr} =
       Enum.reduce(list, {[], ctr}, fn el, {acc, c} ->
@@ -4023,20 +4054,14 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp comp({:match, scrut, arms}, dest, st) do
-    case lay_of(scrut, st) do
-      :abort ->
-        {:ok, comp!(scrut, dest, st)}
+    # A starts-with match compares the prefix on its own. Emitting the
+    # length test as well rebuilds the literal as a slice first.
+    case fold_prefix_match(scrut, arms) do
+      {:ok, eq} ->
+        comp(eq, dest, st)
 
-      :wbool ->
-        tarm = arm!(arms, "wtrue")
-        farm = arm!(arms, "wfalse")
-        {:ok, comp_cond(scrut, arm_body(tarm), arm_body(farm), dest, st)}
-
-      lay ->
-        demand_lay(lay, st.schema, st.fun)
-        tail = st.tail
-        {place, st} = eval_ro(scrut, lay, %{st | tail: false})
-        {:ok, match_on(lay, place, arms, dest, %{st | tail: tail})}
+      :keep ->
+        comp_match(scrut, arms, dest, st)
     end
   end
 
@@ -4231,6 +4256,24 @@ defmodule Muro.Emit.Cobol do
 
   defp comp({:wrd, k, op, args}, dest, st), do: {:ok, comp_word(k, op, args, dest, st)}
   defp comp(_other, _dest, st), do: {:error, "cobol: unsupported in #{st.fun}"}
+
+  defp comp_match(scrut, arms, dest, st) do
+    case lay_of(scrut, st) do
+      :abort ->
+        {:ok, comp!(scrut, dest, st)}
+
+      :wbool ->
+        tarm = arm!(arms, "wtrue")
+        farm = arm!(arms, "wfalse")
+        {:ok, comp_cond(scrut, arm_body(tarm), arm_body(farm), dest, st)}
+
+      lay ->
+        demand_lay(lay, st.schema, st.fun)
+        tail = st.tail
+        {place, st} = eval_ro(scrut, lay, %{st | tail: false})
+        {:ok, match_on(lay, place, arms, dest, %{st | tail: tail})}
+    end
+  end
 
   defp find_record_update_base(fields, index, data, dest, st) do
     counts =
