@@ -1256,6 +1256,96 @@ defmodule Muro.Emit.CobolLiveTest do
     assert_matches(dir, cob, calls)
   end
 
+  test "recursive exports sharing a self-tail helper and recursive prefix checks compile with cobc -debug" do
+    src = """
+    def loop : run internal Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 0
+          | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc (suc 0))
+          | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc 0)
+          | suc k => addi (b k) (toU64 2)
+
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walk : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walk k s) (toU8 1)
+
+    def starts-with-direct : run Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walkDirect : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with-direct s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walkDirect k s) (toU8 1)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"a", [{:nat, "3"}], :u64},
+      {"b", [{:nat, "3"}], :u64},
+      {"walk", [{:nat, "0"}, {:slice, "ABC"}], :u8},
+      {"walk", [{:nat, "2"}, {:slice, "BA"}], :u8},
+      {"walk", [{:nat, "1"}, {:slice, "A"}], :u8},
+      {"walkDirect", [{:nat, "0"}, {:slice, "ABC"}], :u8},
+      {"walkDirect", [{:nat, "2"}, {:slice, "B"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("
+",
+        trim: true
+      )
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

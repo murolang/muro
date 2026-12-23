@@ -496,6 +496,68 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "PIC X(0)"
   end
 
+  test "cloned helpers emitted as separate programs get distinct program ids" do
+    src = """
+    def loop : run internal Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 0
+          | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc (suc 0))
+          | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc 0)
+          | suc k => addi (b k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "clone_ids.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      ~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m
+      |> Regex.scan(cob)
+      |> Enum.map(&Enum.at(&1, 1))
+
+    assert "A" in ids
+    assert "B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "literal prefix checks inside a recursive program use the buffer layout" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walk : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walk k s) (toU8 1)
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix_rec.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. WALK IS RECURSIVE."
+    assert cob =~ "P2-B(1:2) = MK-L1"
+    refute cob =~ "MK-VA"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)

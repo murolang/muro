@@ -169,6 +169,7 @@ defmodule Muro.Emit.Cobol do
           funs = optimize_ir(funs, schema)
           pre_classes = classify_funs(funs)
           funs = split_shared_internals(funs, pre_classes)
+          funs = unique_clone_ids(funs, MapSet.new(ids))
           funs = drop_dead_internals(funs)
           known = Map.new(funs, &{&1.name, &1})
           classes = classify_funs(funs)
@@ -1180,6 +1181,31 @@ defmodule Muro.Emit.Cobol do
         rewritten ++ clones
       end
     end
+  end
+
+  # Clones copy the source function's PROGRAM-ID. When a clone is emitted as
+  # its own program (for example a self-tail helper cloned for two IS
+  # RECURSIVE exports), repeated ids are a redefinition. Give every later
+  # function that repeats an id a fresh one claimed from its own name.
+  defp unique_clone_ids(funs, ids) do
+    taken =
+      Enum.reduce(funs, MapSet.union(MapSet.new(@reserved_ids), ids), fn f, acc ->
+        MapSet.put(acc, Map.fetch!(f, :id))
+      end)
+
+    {rev, _seen, _taken} =
+      Enum.reduce(funs, {[], MapSet.new(), taken}, fn f, {acc, seen, taken} ->
+        id = Map.fetch!(f, :id)
+
+        if MapSet.member?(seen, id) do
+          fresh = claim(sanitize(f.name), taken)
+          {[%{f | id: fresh} | acc], seen, MapSet.put(taken, fresh)}
+        else
+          {[f | acc], MapSet.put(seen, id), taken}
+        end
+      end)
+
+    Enum.reverse(rev)
   end
 
   defp owner_export(name, reaches, export_set) do
@@ -5585,20 +5611,25 @@ defmodule Muro.Emit.Cobol do
       {sv, st} = eval_ro(s, :slice, %{st | tail: false})
       {lit, st} = intern_lit(st, bin)
       sl = piece(sv, "L")
-      so = piece(sv, "O")
-      sp = piece(sv, "P")
 
-      lines = [
-        "MOVE ZERO TO #{dest}",
-        "IF #{sl} >= #{len}",
-        "SET ADDRESS OF MK-VA TO #{sp}",
-        "IF MK-VA(#{so}:#{len}) = #{lit}",
-        "MOVE #{k1} TO #{dest}",
-        "END-IF",
-        "END-IF"
-      ]
+      # IS RECURSIVE programs use the external buffer layout (length plus
+      # PIC X), which has no view pointer or offset and no MK-VA.
+      {compare, st} =
+        if Map.get(st, :views?, true) do
+          {[
+             "SET ADDRESS OF MK-VA TO #{piece(sv, "P")}",
+             "IF MK-VA(#{piece(sv, "O")}:#{len}) = #{lit}"
+           ], %{st | need_views: true}}
+        else
+          {["IF #{piece(sv, "B")}(1:#{len}) = #{lit}"], st}
+        end
 
-      emit(%{st | need_views: true}, lines)
+      lines =
+        ["MOVE ZERO TO #{dest}", "IF #{sl} >= #{len}"] ++
+          compare ++
+          ["MOVE #{k1} TO #{dest}", "END-IF", "END-IF"]
+
+      emit(st, lines)
     end
   end
 
