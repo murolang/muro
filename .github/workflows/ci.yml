@@ -41,15 +41,23 @@ jobs:
   #
   # `agree` is true unless every changed file is on an allowlist of paths
   # that cannot change the agreement comparison. The allowlist is an emitter
-  # under `lib/muro/emit/`, a test that is not a `.muro` book, documentation
-  # (the same paths that set `elixir` to false), and a workflow other than
-  # `.github/workflows/ci.yml`. Anything else runs agreement, including the
-  # checker, a `.muro` book, `agda/`, `lib/mix/tasks/`, `mix.exs`, `mix.lock`,
-  # the Makefile, `scripts/`, `mise.toml`, and this workflow. `mix.exs` stays
-  # off the allowlist: a path cannot tell a version bump from a dependency
-  # change. Emitters run after type checking and do not change a verdict.
-  # `scripts/ci_agree_paths.sh` is that decision. A classifier failure runs
-  # agreement.
+  # under `lib/muro/emit/` except `lib/muro/emit/nat_prim.ex` and anything
+  # under `lib/muro/emit/nat_prim/` (the checker calls `Muro.Emit.NatPrim`),
+  # a test that is not a `.muro` book, documentation (the same paths that
+  # set `elixir` to false), and a workflow other than
+  # `.github/workflows/ci.yml`. `mix.exs`, `ui/mix.exs`, and
+  # `ui/test/package_test.exs` are allowlisted only when their diff against
+  # the pull request base (HEAD^1) changes solely the version pin: the
+  # `version: "..."` or `@version "..."` line in `mix.exs`, and the
+  # `{:muro, "~> ..."}` requirement in `ui/mix.exs` and
+  # `ui/test/package_test.exs`. Any other hunk, a file added, deleted, or
+  # renamed rather than modified in place, a missing base, or a failed diff
+  # runs agreement. Anything else runs agreement too, including the checker,
+  # a `.muro` book, `agda/`, `lib/mix/tasks/`, `mix.lock`, the Makefile,
+  # `scripts/`, `mise.toml`, and this workflow. Emitters other than that
+  # Nat module run after type checking and do not change a verdict.
+  # `scripts/ci_agree_paths.sh` is that decision, and it receives HEAD^1.
+  # A classifier failure runs agreement.
   #
   # Pushes to main and manual runs always set `agda`, `elixir`, `dotnet`,
   # and `agree` to true, and so does a diff that fails.
@@ -141,12 +149,16 @@ jobs:
             echo "dotnet=false" >> "$GITHUB_OUTPUT"
           fi
           # Skip agreement only when every changed file is on the allowlist
-          # in scripts/ci_agree_paths.sh. Any other path, an empty diff, or
-          # a failure of that script runs agreement.
-          agree_decision=$(printf '%s\n' "$files" | bash scripts/ci_agree_paths.sh) || agree_decision=true
+          # in scripts/ci_agree_paths.sh. nat_prim is not on it. mix.exs,
+          # ui/mix.exs, and ui/test/package_test.exs are on it only when the
+          # diff against HEAD^1 is the version pin and nothing else. Any
+          # other path, an empty diff, a missing base, or a failure of that
+          # script runs agreement. Pushes to main and manual runs never
+          # reach this script.
+          agree_decision=$(printf '%s\n' "$files" | bash scripts/ci_agree_paths.sh HEAD^1) || agree_decision=true
           case "$agree_decision" in
             false)
-              echo "only emitters, non-book tests, documentation, or non-CI workflows changed: Agda agreement is skipped"
+              echo "only emitters other than nat_prim, non-book tests, documentation, non-CI workflows, or version-only stamps changed: Agda agreement is skipped"
               echo "agree=false" >> "$GITHUB_OUTPUT"
               ;;
             *)

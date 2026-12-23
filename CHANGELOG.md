@@ -3,7 +3,7 @@
 ## 0.28.39
 
 - `mix muro.agree` judges books on `--jobs N` workers. N is a positive integer and the default is 2. `--jobs 1` is the sequential run. The report stays in the same order. CI runs `make agda-agree` with `--jobs 2`.
-- A pull request skips Agda agreement when every changed file is an emitter under `lib/muro/emit/`, a test that is not a `.muro` book, documentation, or a workflow other than `.github/workflows/ci.yml`. Pushes to main and manual runs still run it. `mix.exs` still runs it.
+- A pull request skips Agda agreement when every changed file is an emitter under `lib/muro/emit/` other than `lib/muro/emit/nat_prim.ex` and paths under `lib/muro/emit/nat_prim/` (the checker calls that module), a test that is not a `.muro` book, documentation, or a workflow other than `.github/workflows/ci.yml`. `mix.exs`, `ui/mix.exs`, and `ui/test/package_test.exs` also skip when their diff against the pull request base changes only the version pin (`version: "..."` or `@version "..."` in `mix.exs`, and the `{:muro, "~> ..."}` requirement in the other two). Any other hunk in those files, or a copy that was added, deleted, or renamed, runs agreement. Pushes to main and manual runs still run it.
 - A change to a workflow other than `.github/workflows/ci.yml` does not run Agda 2.8.0 or Agda agreement.
 - `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.39.
 
