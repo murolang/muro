@@ -1068,10 +1068,11 @@ defmodule Muro.Emit.CobolLiveTest do
     text = File.read!(cob)
 
     # Every secondary ENTRY takes its arguments from the leading shared slots.
-    # Mutual-TCO pairs (countLen/addLen and evenM/oddM) stay packed, while
-    # non-mutual exports (swapPair calling swapLoop) are separate programs.
+    # countLen/addLen and evenM/oddM are mutual tail calls. swapPair calls
+    # swapLoop, so those two share one program as well. Each component keeps
+    # one host and one secondary ENTRY.
     entries = Regex.scan(~r/ENTRY "(MI-[A-Z0-9-]+)" USING BY REFERENCE ([A-Z0-9 ]+)\./, text)
-    assert length(entries) == 2, text
+    assert length(entries) == 3, text
 
     for [_, name, using] <- entries do
       args = String.split(using, " ")
@@ -1533,6 +1534,257 @@ defmodule Muro.Emit.CobolLiveTest do
     assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
   end
 
+  @tag skip: @cobc_skip
+  test "memchr scans, reused splits, and in-place trim match Muro.Run" do
+    src = """
+    def is-ws : run Π (+ b : U8) → WBool :=
+      λ (+ b : U8) →
+        match (eqi b (toU8 32)) motive (λ _ → WBool)
+          | wtrue => wtrue
+          | wfalse =>
+              (match (eqi b (toU8 9)) motive (λ _ → WBool)
+                | wtrue => wtrue
+                | wfalse => eqi b (toU8 13))
+
+    def trim-left : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+                | wsome c =>
+                    (match (is-ws c) motive (λ _ → Slice)
+                      | wtrue => trim-left f1 (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
+                      | wfalse => s)
+                | wnone => s)
+
+    def trim-right : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
+                | wtrue => s
+                | wfalse =>
+                    (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                      | wsome c =>
+                          (match (is-ws c) motive (λ _ → Slice)
+                            | wtrue => trim-right f1 (slice s (toU64 0) (subi (sliceLen s) (toU64 1)))
+                            | wfalse => s)
+                      | wnone => s))
+
+    def trim : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
+
+    def both : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (sliceLen (sliceUntil s (toU8 44))) (sliceLen (sliceAfter s (toU8 44)))
+
+    def aftFirst : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (sliceLen (sliceAfter s (toU8 44))) (sliceLen (sliceUntil s (toU8 44)))
+
+    def branched : run Π (+ s : Slice) → Π (+ flag : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ flag : U64) →
+        match (eqi flag (toU64 0)) motive (λ _ → U64)
+          | wtrue => sliceLen (sliceUntil s (toU8 44))
+          | wfalse => sliceLen (sliceAfter s (toU8 44))
+
+    def dyn : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceUntil s d)
+
+    def past : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceLen (sliceAfter (slice s (toU64 0) (toU64 3)) (toU8 44))
+
+    def trimmed : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (trim s)
+
+    def trimIs : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (sliceEq (trim s) b"ab") motive (λ _ → U64)
+          | wtrue => toU64 1
+          | wfalse => toU64 0
+
+    def walk : run Π (fuel : Nat) → Π (+ s : Slice) → Π (+ a : U64) → U64 :=
+      λ (fuel : Nat) → λ (+ s : Slice) → λ (+ a : U64) →
+        match fuel motive (λ _ → U64)
+          | 0 => a
+          | suc f1 => walk f1 (sliceAfter s (toU8 44)) (addi a (sliceLen (sliceUntil s (toU8 44))))
+    """
+
+    ab = <<32, 9, 97, 98, 13>>
+    ws = <<32, 9, 13, 32>>
+    lf = <<97, 98, 10>>
+
+    calls = [
+      {"both", [{:slice, "ab,cd"}], :u64},
+      {"both", [{:slice, "abcd"}], :u64},
+      {"both", [{:slice, ""}], :u64},
+      {"both", [{:slice, ",ab"}], :u64},
+      {"both", [{:slice, "ab,"}], :u64},
+      {"aftFirst", [{:slice, "ab,cd"}], :u64},
+      {"aftFirst", [{:slice, "abcd"}], :u64},
+      {"aftFirst", [{:slice, ""}], :u64},
+      {"aftFirst", [{:slice, ",ab"}], :u64},
+      {"branched", [{:slice, "ab,cd"}, {:u64, "0"}], :u64},
+      {"branched", [{:slice, "ab,cd"}, {:u64, "1"}], :u64},
+      {"branched", [{:slice, ""}, {:u64, "1"}], :u64},
+      {"dyn", [{:slice, "ab,cd"}, {:u8, "44"}], :u64},
+      {"dyn", [{:slice, "ab,cd"}, {:u8, "120"}], :u64},
+      {"past", [{:slice, "abc,XXXX"}], :u64},
+      {"past", [{:slice, "a,bcXXXX"}], :u64},
+      {"past", [{:slice, "abc"}], :u64},
+      {"trimmed", [{:slice, ab}], :u64},
+      {"trimmed", [{:slice, ws}], :u64},
+      {"trimmed", [{:slice, ""}], :u64},
+      {"trimmed", [{:slice, "a b"}], :u64},
+      {"trimmed", [{:slice, lf}], :u64},
+      {"trimIs", [{:slice, ab}], :u64},
+      {"trimIs", [{:slice, "ab"}], :u64},
+      {"trimIs", [{:slice, "abc"}], :u64},
+      {"walk", [{:nat, "5"}, {:slice, "a,b,c"}, {:u64, "0"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug", "-fstatic-call"])
+  end
+
+  @tag skip: @cobc_skip
+  test "literal case folding and a reused trim scan match Muro.Run" do
+    src = """
+    def lower-u8 : run Π (+ b : U8) → U8 :=
+      λ (+ b : U8) →
+        match (lei (toU8 65) b) motive (λ _ → U8)
+          | wtrue =>
+              (match (lei b (toU8 90)) motive (λ _ → U8)
+                | wtrue => addi b (toU8 32)
+                | wfalse => b)
+          | wfalse => b
+
+    def eq-ci-from : run Π (fuel : Nat) → Π (+ a : Slice) → Π (+ b : Slice) → Π (+ i : U64) → WBool :=
+      λ (fuel : Nat) → λ (+ a : Slice) → λ (+ b : Slice) → λ (+ i : U64) →
+        match fuel motive (λ _ → WBool)
+          | 0 => wtrue
+          | suc f1 =>
+              (match (sliceGet a i) motive (λ _ → WBool)
+                | wsome ca =>
+                    (match (sliceGet b i) motive (λ _ → WBool)
+                      | wsome cb =>
+                          (match (eqi (lower-u8 ca) (lower-u8 cb)) motive (λ _ → WBool)
+                            | wtrue => eq-ci-from f1 a b (addi i (toU64 1))
+                            | wfalse => wfalse)
+                      | wnone => wfalse)
+                | wnone => wfalse)
+
+    def eq-ci : run Π (+ a : Slice) → Π (+ b : Slice) → WBool :=
+      λ (+ a : Slice) → λ (+ b : Slice) →
+        match (eqi (sliceLen a) (sliceLen b)) motive (λ _ → WBool)
+          | wtrue => eq-ci-from (toNat (sliceLen a)) a b (toU64 0)
+          | wfalse => wfalse
+
+    def is-ws : run Π (+ b : U8) → WBool :=
+      λ (+ b : U8) →
+        match (eqi b (toU8 32)) motive (λ _ → WBool)
+          | wtrue => wtrue
+          | wfalse =>
+              (match (eqi b (toU8 9)) motive (λ _ → WBool)
+                | wtrue => wtrue
+                | wfalse => eqi b (toU8 13))
+
+    def trim-left : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+                | wsome c =>
+                    (match (is-ws c) motive (λ _ → Slice)
+                      | wtrue => trim-left f1 (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
+                      | wfalse => s)
+                | wnone => s)
+
+    def trim-right : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
+                | wtrue => s
+                | wfalse =>
+                    (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                      | wsome c =>
+                          (match (is-ws c) motive (λ _ → Slice)
+                            | wtrue => trim-right f1 (slice s (toU64 0) (subi (sliceLen s) (toU64 1)))
+                            | wfalse => s)
+                      | wnone => s))
+
+    def trim : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
+
+    def same : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eq-ci s b"accept-additions") motive (λ _ → U64)
+          | wtrue => toU64 1
+          | wfalse => toU64 0
+
+    def queued : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eq-ci b"q" s) motive (λ _ → U64)
+          | wtrue => toU64 1
+          | wfalse => toU64 0
+
+    def digit : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eq-ci s b"A1") motive (λ _ → U64)
+          | wtrue => toU64 1
+          | wfalse => toU64 0
+
+    def empty : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eq-ci s b"") motive (λ _ → U64)
+          | wtrue => toU64 1
+          | wfalse => toU64 0
+
+    def held : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eqi (sliceLen (trim (sliceUntil s (toU8 44)))) (toU64 0)) motive (λ _ → U64)
+          | wtrue => sliceLen (trim (sliceAfter s (toU8 44)))
+          | wfalse => sliceLen (trim (sliceUntil s (toU8 44)))
+    """
+
+    calls = [
+      {"same", [{:slice, "accept-additions"}], :u64},
+      {"same", [{:slice, "Accept-Additions"}], :u64},
+      {"same", [{:slice, "AcCePt-AdDiTiOnS"}], :u64},
+      {"same", [{:slice, "accept-additions!"}], :u64},
+      {"same", [{:slice, "accept-addition"}], :u64},
+      {"same", [{:slice, ""}], :u64},
+      {"queued", [{:slice, "Q"}], :u64},
+      {"queued", [{:slice, "q"}], :u64},
+      {"queued", [{:slice, "x"}], :u64},
+      {"queued", [{:slice, ""}], :u64},
+      {"digit", [{:slice, "a1"}], :u64},
+      {"digit", [{:slice, "A1"}], :u64},
+      {"digit", [{:slice, "a2"}], :u64},
+      {"empty", [{:slice, ""}], :u64},
+      {"empty", [{:slice, "a"}], :u64},
+      {"held", [{:slice, "ab,cd"}], :u64},
+      {"held", [{:slice, "  ,x"}], :u64},
+      {"held", [{:slice, ",x"}], :u64},
+      {"held", [{:slice, "abc"}], :u64},
+      {"held", [{:slice, ""}], :u64},
+      {"held", [{:slice, " \t,"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug", "-fstatic-call"])
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -1543,11 +1795,11 @@ defmodule Muro.Emit.CobolLiveTest do
     {dir, cob}
   end
 
-  defp assert_matches(dir, cob, calls) do
+  defp assert_matches(dir, cob, calls, flags \\ ["-O2"]) do
     book = Path.join(dir, "book.muro")
     expected = Enum.map(calls, fn {name, args, _ret} -> run!(book, name, args) end)
     driver = driver(calls)
-    out = compile_run(dir, cob, driver)
+    out = compile_run(dir, cob, driver, flags)
     got = out |> String.split("\n", trim: true) |> Enum.map(&String.trim/1)
 
     assert length(got) == length(expected)
@@ -1693,13 +1945,15 @@ defmodule Muro.Emit.CobolLiveTest do
   # green run, as CI did.
   defp cobc!, do: @cobc || "cobc"
 
-  defp compile_run(dir, cob, driver) do
+  defp compile_run(dir, cob, driver, flags \\ ["-O2"]) do
     drv = Path.join(dir, "drv.cob")
     bin = Path.join(dir, "drv")
     File.write!(drv, driver)
 
     {out, status} =
-      System.cmd(cobc!(), ["-x", "-free", "-O2", "-o", bin, drv, cob], stderr_to_stdout: true)
+      System.cmd(cobc!(), ["-x", "-free"] ++ flags ++ ["-o", bin, drv, cob],
+        stderr_to_stdout: true
+      )
 
     assert status == 0, out
     {run, st} = System.cmd(bin, [], stderr_to_stdout: true)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.38
+
+- Scan a COBOL slice for a literal delimiter with memchr, and reuse that scan when the same slice and delimiter are split again.
+- Trim leading and trailing spaces, tabs, and carriage returns in one pass.
+- Compare a COBOL slice to a literal without regard to ASCII letter case, folding only A-Z.
+- Compile COBOL runs that call one another as paragraphs of one program, so the call is a PERFORM. Two runs that only share an internal helper stay separate programs.
+
 ## 0.28.37
 
 - Separate non-mutually-recursive exported COBOL runs into distinct `PROGRAM-ID` programs instead of packing them into one `PROCEDURE DIVISION`, cloning non-recursive internal helpers shared across multiple exported callers so hot entry points stay compact and isolated while preserving mutual-TCO packing and standalone `IS RECURSIVE` helpers.
