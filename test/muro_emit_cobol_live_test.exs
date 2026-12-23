@@ -492,6 +492,273 @@ defmodule Muro.Emit.CobolLiveTest do
     assert run_out =~ "cobol: nat overflow"
   end
 
+  @tag skip: @cobc_skip
+  test "aliasing, mutual TCO, nested internal calls, large record updates, and native arithmetic boundaries match Muro.Run" do
+    src = """
+    data BigRec : Type where
+      big : Π (+ a : U64) → Π (+ b : U64) → Π (+ c : U64) → Π (+ d : U64) →
+            Π (+ e : U64) → Π (+ f : U64) → Π (+ g : U64) → Π (+ h : U64) → BigRec
+
+    def mkBig : run Π (+ x : U64) → BigRec :=
+      λ (+ x : U64) →
+        big x (addi x (toU64 1)) (addi x (toU64 2)) (addi x (toU64 3))
+            (addi x (toU64 4)) (addi x (toU64 5)) (addi x (toU64 6)) (addi x (toU64 7))
+
+    def sumBig : run Π (+ r : BigRec) → U64 :=
+      λ (+ r : BigRec) →
+        match r motive (λ _ → U64)
+          | big a b c d e f g h =>
+              addi (addi (addi a b) (addi c d)) (addi (addi e f) (addi g h))
+
+    def bumpSlot : run Π (+ r : BigRec) → Π (+ idx : U64) → Π (+ v : U64) → BigRec :=
+      λ (+ r : BigRec) → λ (+ idx : U64) → λ (+ v : U64) →
+        match r motive (λ _ → BigRec)
+          | big a b c d e f g h =>
+              (match (eqi idx (toU64 0)) motive (λ _ → BigRec)
+                | wtrue => big v b c d e f g h
+                | wfalse =>
+                    (match (eqi idx (toU64 1)) motive (λ _ → BigRec)
+                      | wtrue => big a v c d e f g h
+                      | wfalse => big a b c d e f g v))
+
+    def combineBig : run Π (+ r1 : BigRec) → Π (+ r2 : BigRec) → BigRec :=
+      λ (+ r1 : BigRec) → λ (+ r2 : BigRec) →
+        bumpSlot r1 (toU64 0) (sumBig r2)
+
+    def nestedCalls : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        sumBig (combineBig (mkBig x) (combineBig (mkBig (addi x (toU64 10))) (mkBig (addi x (toU64 20)))))
+
+    def swapLoop : run Π (n : Nat) → Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (n : Nat) → λ (+ a : U64) → λ (+ b : U64) →
+        match n motive (λ _ → U64)
+          | 0 => a
+          | suc k => swapLoop k b a
+
+    def swapPair : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → swapLoop n (toU64 11) (toU64 22)
+
+    def evenM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 1
+          | suc k => oddM k
+
+    def oddM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc k => evenM k
+
+    def icadd : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (addc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 77)
+
+    def icsub : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (subc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 88)
+
+    def icmul : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (mulc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 99)
+
+    def mul10 : run Π (a : U64) → U64 :=
+      λ (a : U64) → muli a (toU64 10)
+
+    def div10 : run Π (a : U64) → U64 :=
+      λ (a : U64) →
+        match (divi a (toU64 10)) motive (λ _ → U64)
+          | wsome q => q
+          | wnone => toU64 999
+
+    def rem10 : run Π (a : U64) → U64 :=
+      λ (a : U64) →
+        match (remi a (toU64 10)) motive (λ _ → U64)
+          | wsome r => r
+          | wnone => toU64 999
+
+    def add64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → addi a b
+
+    def sub64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → subi a b
+
+    def mul64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → muli a b
+    """
+
+    calls = [
+      {"nestedCalls", [{:u64, "3"}], :u64},
+      {"swapPair", [{:nat, "0"}], :u64},
+      {"swapPair", [{:nat, "1"}], :u64},
+      {"swapPair", [{:nat, "2"}], :u64},
+      {"swapPair", [{:nat, "5"}], :u64},
+      {"evenM", [{:nat, "0"}], :u8},
+      {"evenM", [{:nat, "5"}], :u8},
+      {"oddM", [{:nat, "0"}], :u8},
+      {"oddM", [{:nat, "5"}], :u8},
+      {"icadd", [{:i64, "9223372036854775807"}, {:i64, "0"}], :i64},
+      {"icadd", [{:i64, "9223372036854775807"}, {:i64, "1"}], :i64},
+      {"icadd", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icadd", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icsub", [{:i64, "9223372036854775807"}, {:i64, "-1"}], :i64},
+      {"icsub", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icsub", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "0"}], :i64},
+      {"icmul", [{:i64, "3037000499"}, {:i64, "3037000499"}], :i64},
+      {"icmul", [{:i64, "3037000500"}, {:i64, "3037000500"}], :i64},
+      {"icmul", [{:i64, "-3037000499"}, {:i64, "-3037000499"}], :i64},
+      {"icmul", [{:i64, "-3037000500"}, {:i64, "-3037000500"}], :i64},
+      {"icmul", [{:i64, "3074457345618258602"}, {:i64, "-3"}], :i64},
+      {"icmul", [{:i64, "3074457345618258603"}, {:i64, "-3"}], :i64},
+      {"mul10", [{:u64, "0"}], :u64},
+      {"mul10", [{:u64, "1"}], :u64},
+      {"mul10", [{:u64, "214748364"}], :u64},
+      {"mul10", [{:u64, "214748365"}], :u64},
+      {"mul10", [{:u64, "18446744073709551615"}], :u64},
+      {"div10", [{:u64, "0"}], :u64},
+      {"div10", [{:u64, "21"}], :u64},
+      {"div10", [{:u64, "99999"}], :u64},
+      {"div10", [{:u64, "100000"}], :u64},
+      {"div10", [{:u64, "18446744073709551615"}], :u64},
+      {"rem10", [{:u64, "0"}], :u64},
+      {"rem10", [{:u64, "21"}], :u64},
+      {"rem10", [{:u64, "99999"}], :u64},
+      {"rem10", [{:u64, "100000"}], :u64},
+      {"rem10", [{:u64, "18446744073709551615"}], :u64},
+      {"add64b", [{:u64, "5"}, {:u64, "2147483647"}], :u64},
+      {"add64b", [{:u64, "5"}, {:u64, "2147483648"}], :u64},
+      {"sub64b", [{:u64, "2147483650"}, {:u64, "2147483647"}], :u64},
+      {"sub64b", [{:u64, "2147483650"}, {:u64, "2147483648"}], :u64},
+      {"mul64b", [{:u64, "5"}, {:u64, "100000"}], :u64},
+      {"mul64b", [{:u64, "100000"}, {:u64, "8"}], :u64},
+      {"mul64b", [{:u64, "100"}, {:u64, "200"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    # Also verify deep mutual TCO (far beyond GnuCOBOL's 63-frame recursive limit)
+    deep_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 10000.
+    01 R1 USAGE BINARY-CHAR UNSIGNED.
+    01 R2 USAGE BINARY-CHAR UNSIGNED.
+    PROCEDURE DIVISION.
+        CALL "EVENM" USING BY REFERENCE N R1
+        CALL "ODDM" USING BY REFERENCE N R2
+        DISPLAY R1 " " R2
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    assert String.trim(compile_run(dir, cob, deep_drv)) == "001 000"
+  end
+
+  @tag skip: @cobc_skip
+  test "zero-copy slice views, arena compaction, and recursive slice calls preserve bytes" do
+    src = """
+    import "std:maybe.muro"
+
+    def recWrap : run Π (n : Nat) → Π (+s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => s
+          | suc k => bytesCat b"[" (bytesCat (recWrap k s) b"]")
+
+    def checkTwo : run Π (+a : Bytes) → Π (+b : Bytes) → U64 :=
+      λ (+a : Bytes) → λ (+b : Bytes) →
+        match (bytesEq a b"[[hi]]") motive (λ _ → U64)
+          | wtrue =>
+              (match (bytesEq b b"[xyz]") motive (λ _ → U64)
+                | wtrue => bytesLen (bytesCat a b)
+                | wfalse => toU64 0)
+          | wfalse => toU64 0
+
+    def callRecTwice : run Π (+s : Bytes) → U64 :=
+      λ (+s : Bytes) →
+        checkTwo (recWrap (suc (suc 0)) s) (recWrap (suc 0) b"xyz")
+
+    def addByte : run Π (+acc : U64) → Π (b : U8) → U64 :=
+      λ (+acc : U64) → λ (b : U8) → addi acc (asU64 b)
+
+    def unconsSum : run Π (fuel : Nat) → Π (+s : Slice) → Π (+acc : U64) → U64 :=
+      λ (fuel : Nat) → λ (+s : Slice) → λ (+acc : U64) →
+        match fuel motive (λ _ → U64)
+          | 0 => acc
+          | suc f1 =>
+              (match (sliceUncons s) motive (λ _ → U64)
+                | nothing => acc
+                | just p => let (b, rest) = p in unconsSum f1 rest (addByte acc b))
+
+    def sumBytes : run Π (+s : Slice) → U64 :=
+      λ (+s : Slice) → unconsSum (toNat (sliceLen s)) s (toU64 0)
+
+    def growLoop : run Π (n : Nat) → Π (+acc : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+acc : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => acc
+          | suc k => growLoop k (bytesCat acc b"0123456789abcdef")
+
+    def checkPrefix : run Π (+prefix : Bytes) → Π (n : Nat) → U64 :=
+      λ (+prefix : Bytes) → λ (n : Nat) →
+        checkPrefixDone prefix (growLoop n b"")
+
+    def checkPrefixDone : run Π (+prefix : Bytes) → Π (+grown : Bytes) → U64 :=
+      λ (+prefix : Bytes) → λ (+grown : Bytes) →
+        match (bytesEq prefix b"HEAD:OK:") motive (λ _ → U64)
+          | wtrue => bytesLen (bytesCat prefix grown)
+          | wfalse => toU64 0
+
+    def arenaStress : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → checkPrefix (bytesCat b"HEAD:" b"OK:") n
+    """
+
+    calls = [
+      {"callRecTwice", [{:slice, "hi"}], :u64},
+      {"sumBytes", [{:slice, "ABC"}], :u64},
+      {"sumBytes", [{:slice, ""}], :u64},
+      {"arenaStress", [{:nat, "10"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    # Stress arena compaction well past 64 KB high-water mark:
+    # 120 * 16 = 1920 bytes grown, ~116 KB of intermediate allocations.
+    # Verifies both `grown` (1920B) and outer live `prefix` ("HEAD:OK:", 8B) survive compaction.
+    stress_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 120.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    PROCEDURE DIVISION.
+        CALL "ARENASTRESS" USING BY REFERENCE N R
+        MOVE R TO Z
+        DISPLAY FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    assert String.trim(compile_run(dir, cob, stress_drv)) == "1928"
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

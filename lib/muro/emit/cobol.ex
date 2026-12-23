@@ -2,15 +2,20 @@ defmodule Muro.Emit.Cobol do
   @moduledoc """
   GnuCOBOL image of a book.
 
-  One free-format file. Recursive runs are `IS RECURSIVE` subprograms with
-  `LOCAL-STORAGE`; non-recursive runs use `WORKING-STORAGE`. `Nat`,
-  `U8`, `U32`, `U64`, `I64`, and `WBool` are native binary fields.
-  A slice or a string is a length plus a fixed `PIC X` buffer of
-  #{4096} octets. A closed literal longer than that is refused at emit
-  time. A concatenation past that stops the process with status 1.
-  Spec and evidence are omitted. A session, a choreography, a keyed
-  family, a temporal formula, a stream, a lambda, a fold, an F32
-  operator, polymorphic data, indexed data, or recursive data is refused.
+  One free-format file. Truly recursive runs are `IS RECURSIVE` subprograms
+  with `LOCAL-STORAGE`; non-recursive, self-tail-recursive, and mutually
+  tail-recursive runs use `WORKING-STORAGE` with zero-copy `(pointer, offset,
+  length)` slice views, a static literal and typed-constant pool, a bump arena
+  for byte/string concatenation, IR inlining for small and single-caller
+  helpers, and internal `PERFORM` paragraphs inside shared host programs.
+
+  External ABIs of exported `PROGRAM-ID` subprograms use native binary fields
+  for `Nat`, `U8`, `U32`, `U64`, `I64`, and `WBool`, and a length plus fixed
+  `PIC X` buffer of #{4096} octets for `Slice`, `Bytes`, and `String`. A closed
+  literal longer than that is refused at emit time. A concatenation past that
+  stops the process with status 1. Spec and evidence are omitted. A session, a
+  choreography, a keyed family, a temporal formula, a stream, a lambda, a fold,
+  an F32 operator, polymorphic data, indexed data, or recursive data is refused.
 
   `Nat` in this image is a checked 64-bit word. A closed numeral above
   2^64-1 is refused, and `suc` traps at 2^64-1.
@@ -20,9 +25,20 @@ defmodule Muro.Emit.Cobol do
 
   @cap 4096
   @u64 18_446_744_073_709_551_616
+  @u64max 18_446_744_073_709_551_615
   @half 9_223_372_036_854_775_808
   @i64max 9_223_372_036_854_775_807
+  @u32max 4_294_967_295
+  @i32max 2_147_483_647
   @reserved_ids ["MURO-BITOP", "MURO-TRAP", "MURO-NAT-TRAP"]
+
+  @inline_small_limit 45
+  @inline_single_limit 240
+  @inline_caller_cap 900
+  @inline_tiny_limit 25
+  @inline_rounds 4
+  @group_move_limit 512
+  @by_ptr_limit 32
 
   @doc false
   def slice_cap, do: @cap
@@ -128,6 +144,8 @@ defmodule Muro.Emit.Cobol do
   defp mentions(t, acc) when is_list(t), do: Enum.reduce(t, acc, &mentions/2)
   defp mentions(_, acc), do: acc
 
+  # -- compilation pipeline ------------------------------------------------
+
   defp compile(book, _runs) do
     case Muro.IR.elaborate(book, refuse_f32: true) do
       {:error, reason} ->
@@ -136,31 +154,26 @@ defmodule Muro.Emit.Cobol do
       {:ok, funs} ->
         try do
           schema = schema_of(book)
+          Enum.each(funs, &validate_fun!(&1, schema))
+
           ids = assign(Enum.map(funs, & &1.name), MapSet.new(@reserved_ids))
           id_of = Map.new(Enum.zip(Enum.map(funs, & &1.name), ids))
 
-          known =
-            Map.new(funs, fn fun -> {fun.name, Map.put(fun, :id, Map.fetch!(id_of, fun.name))} end)
-
-          {recursive, tco} = analyze_recursion(funs)
-
-          {texts, need} =
-            Enum.reduce(funs, {[], false}, fn fun, {acc, need} ->
-              {text, need2} =
-                emit_fun(
-                  fun,
-                  known,
-                  schema,
-                  id_of,
-                  MapSet.member?(recursive, fun.name),
-                  MapSet.member?(tco, fun.name)
-                )
-
-              {[text | acc], need or need2}
+          funs =
+            Enum.map(funs, fn fun ->
+              Map.put(fun, :id, Map.fetch!(id_of, fun.name))
             end)
 
-          body = texts |> Enum.reverse() |> Enum.join("\n")
-          extra = if need, do: "\n" <> bitop_program(), else: ""
+          funs = optimize_ir(funs, schema)
+          funs = drop_dead_internals(funs)
+          known = Map.new(funs, &{&1.name, &1})
+          classes = classify_funs(funs)
+
+          used_ids = MapSet.union(MapSet.new(@reserved_ids), MapSet.new(ids))
+          {texts, need_bit} = emit_all(funs, known, classes, schema, used_ids)
+
+          body = Enum.join(texts, "\n")
+          extra = if need_bit, do: "\n" <> bitop_program(), else: ""
           {:ok, body <> extra}
         catch
           {:cobol, msg} -> {:error, msg}
@@ -168,260 +181,1809 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp analyze_recursion(funs) do
-    info =
-      Map.new(funs, fn fun ->
-        {non_tail, has_tail_self?} = scan_calls(fun.body, true, fun.name, MapSet.new(), false)
-        {fun.name, {non_tail, has_tail_self?}}
-      end)
-
-    real_calls = Map.new(info, fn {name, {non_tail, _}} -> {name, non_tail} end)
-
-    recursive =
-      funs
-      |> Enum.filter(fn fun -> reaches_self?(fun.name, real_calls) end)
-      |> MapSet.new(& &1.name)
-
-    tco =
-      funs
-      |> Enum.filter(fn fun ->
-        {_, has_tail_self?} = Map.fetch!(info, fun.name)
-        has_tail_self? and not MapSet.member?(recursive, fun.name)
-      end)
-      |> MapSet.new(& &1.name)
-
-    {recursive, tco}
-  end
-
-  defp scan_calls({:let, _name, :erased, _g, _val, body}, tail?, self_name, acc, tself) do
-    scan_calls(body, tail?, self_name, acc, tself)
-  end
-
-  defp scan_calls({:let, _name, _lay, _g, val, body}, tail?, self_name, acc, tself) do
-    {acc, tself} = scan_calls(val, false, self_name, acc, tself)
-    scan_calls(body, tail?, self_name, acc, tself)
-  end
-
-  defp scan_calls({:letp, _a, _b, scrut, body}, tail?, self_name, acc, tself) do
-    {acc, tself} = scan_calls(scrut, false, self_name, acc, tself)
-    scan_calls(body, tail?, self_name, acc, tself)
-  end
-
-  defp scan_calls({:match, scrut, arms}, tail?, self_name, acc, tself) do
-    {acc, tself} = scan_calls(scrut, false, self_name, acc, tself)
-
-    Enum.reduce(arms, {acc, tself}, fn {:arm, _ctor, _binders, body}, {a, ts} ->
-      scan_calls(body, tail?, self_name, a, ts)
-    end)
-  end
-
-  defp scan_calls({:call, name, args}, tail?, self_name, acc, tself) when is_binary(name) do
-    {acc, tself} = scan_calls(args, false, self_name, acc, tself)
-
-    if tail? and name == self_name do
-      {acc, true}
-    else
-      {MapSet.put(acc, name), tself}
-    end
-  end
-
-  defp scan_calls(t, _tail?, self_name, acc, tself) when is_tuple(t) do
-    t
-    |> Tuple.to_list()
-    |> Enum.reduce({acc, tself}, fn el, {a, ts} ->
-      scan_calls(el, false, self_name, a, ts)
-    end)
-  end
-
-  defp scan_calls(t, _tail?, self_name, acc, tself) when is_list(t) do
-    Enum.reduce(t, {acc, tself}, fn el, {a, ts} ->
-      scan_calls(el, false, self_name, a, ts)
-    end)
-  end
-
-  defp scan_calls(_, _tail?, _self_name, acc, tself), do: {acc, tself}
-
-  defp reaches_self?(start, calls) do
-    next = Map.get(calls, start, MapSet.new())
-    bfs_reaches?(MapSet.to_list(next), MapSet.new(), start, calls)
-  end
-
-  defp bfs_reaches?([], _seen, _target, _calls), do: false
-
-  defp bfs_reaches?([node | rest], seen, target, calls) do
-    cond do
-      node == target ->
-        true
-
-      MapSet.member?(seen, node) ->
-        bfs_reaches?(rest, seen, target, calls)
-
-      true ->
-        next = Map.get(calls, node, MapSet.new()) |> MapSet.to_list()
-        bfs_reaches?(next ++ rest, MapSet.put(seen, node), target, calls)
-    end
-  end
-
-  defp emit_fun(fun, known, schema, _id_of, recursive?, tco?) do
+  defp validate_fun!(fun, schema) do
     if Map.get(fun, :fold) == true or term_has?(fun.body, :bfold) do
       boom("cobol: fold in #{fun.name}")
     end
 
     refuse_term(fun.body, fun.name)
+    validate_literals!(fun.body)
     Enum.each(fun.params, fn p -> demand_lay(Muro.IR.param_lay(p), schema, fun.name) end)
     demand_lay(fun.ret, schema, fun.name)
+    :ok
+  end
 
-    id = Map.fetch!(known, fun.name).id
-    params = Enum.with_index(fun.params, 1)
+  defp validate_literals!({:nat, n}) when is_integer(n) and n >= @u64 do
+    boom("cobol: nat literal")
+  end
 
-    param_prefix = if tco?, do: "A", else: "P"
+  defp validate_literals!({:byt, bin}) when is_binary(bin) and byte_size(bin) > @cap do
+    boom("cobol: slice literal exceeds #{@cap}")
+  end
 
-    env =
-      Map.new(params, fn {p, i} -> {Muro.IR.param_name(p), "#{param_prefix}#{i}"} end)
+  defp validate_literals!({:str, bin}) when is_binary(bin) and byte_size(bin) > @cap do
+    boom("cobol: slice literal exceeds #{@cap}")
+  end
 
-    lays =
-      Map.new(params, fn {p, i} -> {"P#{i}", Muro.IR.param_lay(p)} end)
-      |> Map.put("RET", fun.ret)
+  defp validate_literals!(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.each(&validate_literals!/1)
+  end
 
-    places = index_places("RET", fun.ret, schema, lays)
+  defp validate_literals!(t) when is_list(t), do: Enum.each(t, &validate_literals!/1)
+  defp validate_literals!(_), do: :ok
 
-    places =
-      Enum.reduce(params, places, fn {p, i}, acc ->
-        acc = index_places("P#{i}", Muro.IR.param_lay(p), schema, acc)
-        if tco?, do: index_places("A#{i}", Muro.IR.param_lay(p), schema, acc), else: acc
+  # -- call graph and SCC classification -----------------------------------
+
+  defp classify_funs(funs) do
+    names = MapSet.new(funs, & &1.name)
+    known = Map.new(funs, &{&1.name, &1})
+
+    call_info =
+      Map.new(funs, fn fun ->
+        {tail_s, nontail_s} = scan_calls(fun.body, true, names, MapSet.new(), MapSet.new())
+        {fun.name, {tail_s, nontail_s}}
       end)
 
-    tco_locals =
-      if tco? do
-        Enum.map(params, fn {p, i} -> {"A#{i}", Muro.IR.param_lay(p)} end) |> Enum.reverse()
-      else
-        []
-      end
+    adj =
+      Map.new(call_info, fn {u, {t, nt}} ->
+        {u, MapSet.union(t, nt) |> MapSet.to_list()}
+      end)
+
+    sccs = tarjan_sccs(Enum.map(funs, & &1.name), adj)
+
+    {classes, _} =
+      Enum.reduce(sccs, {%{}, 1}, fn comp, {acc, scc_id} ->
+        comp_set = MapSet.new(comp)
+
+        has_nontail =
+          Enum.any?(comp, fn u ->
+            {_t, nt} = Map.fetch!(call_info, u)
+            not MapSet.disjoint?(nt, comp_set)
+          end)
+
+        cond do
+          has_nontail ->
+            {Enum.reduce(comp, acc, &Map.put(&2, &1, :recursive)), scc_id}
+
+          length(comp) > 1 ->
+            rets = comp |> Enum.map(&Map.fetch!(known, &1).ret) |> Enum.uniq()
+
+            if length(rets) == 1 do
+              ordered = Enum.filter(Enum.map(funs, & &1.name), &MapSet.member?(comp_set, &1))
+              tag = {:mutual_tco, scc_id, ordered}
+              {Enum.reduce(ordered, acc, &Map.put(&2, &1, tag)), scc_id + 1}
+            else
+              {Enum.reduce(comp, acc, &Map.put(&2, &1, :recursive)), scc_id}
+            end
+
+          true ->
+            [u] = comp
+            {t, _nt} = Map.fetch!(call_info, u)
+            cls = if MapSet.member?(t, u), do: :tco, else: :plain
+            {Map.put(acc, u, cls), scc_id}
+        end
+      end)
+
+    classes
+  end
+
+  defp scan_calls({:let, _n, :erased, _g, _v, body}, tail?, names, tacc, ntacc) do
+    scan_calls(body, tail?, names, tacc, ntacc)
+  end
+
+  defp scan_calls({:let, _n, _lay, _g, val, body}, tail?, names, tacc, ntacc) do
+    {tacc, ntacc} = scan_calls(val, false, names, tacc, ntacc)
+    scan_calls(body, tail?, names, tacc, ntacc)
+  end
+
+  defp scan_calls({:letp, _a, _b, scrut, body}, tail?, names, tacc, ntacc) do
+    {tacc, ntacc} = scan_calls(scrut, false, names, tacc, ntacc)
+    scan_calls(body, tail?, names, tacc, ntacc)
+  end
+
+  defp scan_calls({:match, {:wrd, _k, :none, []}, arms}, tail?, names, tacc, ntacc) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == "wnone" end) do
+      {:arm, _, _, body} -> scan_calls(body, tail?, names, tacc, ntacc)
+      nil -> {tacc, ntacc}
+    end
+  end
+
+  defp scan_calls({:match, scrut, arms}, tail?, names, tacc, ntacc) do
+    {tacc, ntacc} = scan_calls(scrut, false, names, tacc, ntacc)
+
+    Enum.reduce(arms, {tacc, ntacc}, fn {:arm, _ctor, _binders, body}, {ta, nta} ->
+      scan_calls(body, tail?, names, ta, nta)
+    end)
+  end
+
+  defp scan_calls({:call, name, args}, tail?, names, tacc, ntacc) when is_binary(name) do
+    {tacc, ntacc} = scan_calls(args, false, names, tacc, ntacc)
+
+    if MapSet.member?(names, name) do
+      if tail?, do: {MapSet.put(tacc, name), ntacc}, else: {tacc, MapSet.put(ntacc, name)}
+    else
+      {tacc, ntacc}
+    end
+  end
+
+  defp scan_calls(t, _tail?, names, tacc, ntacc) when is_tuple(t) do
+    t
+    |> Tuple.to_list()
+    |> Enum.reduce({tacc, ntacc}, fn el, {ta, nta} ->
+      scan_calls(el, false, names, ta, nta)
+    end)
+  end
+
+  defp scan_calls(t, _tail?, names, tacc, ntacc) when is_list(t) do
+    Enum.reduce(t, {tacc, ntacc}, fn el, {ta, nta} ->
+      scan_calls(el, false, names, ta, nta)
+    end)
+  end
+
+  defp scan_calls(_, _tail?, _names, tacc, ntacc), do: {tacc, ntacc}
+
+  defp tarjan_sccs(nodes, adj) do
+    st = %{index: 0, indices: %{}, lowlink: %{}, stack: [], on_stack: MapSet.new(), sccs: []}
+
+    st =
+      Enum.reduce(nodes, st, fn v, st ->
+        if Map.has_key?(st.indices, v), do: st, else: strongconnect(v, adj, st)
+      end)
+
+    Enum.reverse(st.sccs)
+  end
+
+  defp strongconnect(v, adj, st) do
+    idx = st.index
 
     st = %{
-      env: env,
-      lays: Map.new(fun.params, fn p -> {Muro.IR.param_name(p), Muro.IR.param_lay(p)} end),
+      st
+      | index: idx + 1,
+        indices: Map.put(st.indices, v, idx),
+        lowlink: Map.put(st.lowlink, v, idx),
+        stack: [v | st.stack],
+        on_stack: MapSet.put(st.on_stack, v)
+    }
+
+    st =
+      Enum.reduce(Map.get(adj, v, []), st, fn w, st ->
+        cond do
+          not Map.has_key?(st.indices, w) ->
+            st = strongconnect(w, adj, st)
+            lv = min(Map.fetch!(st.lowlink, v), Map.fetch!(st.lowlink, w))
+            %{st | lowlink: Map.put(st.lowlink, v, lv)}
+
+          MapSet.member?(st.on_stack, w) ->
+            lv = min(Map.fetch!(st.lowlink, v), Map.fetch!(st.indices, w))
+            %{st | lowlink: Map.put(st.lowlink, v, lv)}
+
+          true ->
+            st
+        end
+      end)
+
+    if Map.fetch!(st.lowlink, v) == Map.fetch!(st.indices, v) do
+      {comp, stack, on_stack} = pop_scc(st.stack, st.on_stack, v, [])
+      %{st | stack: stack, on_stack: on_stack, sccs: [comp | st.sccs]}
+    else
+      st
+    end
+  end
+
+  defp pop_scc([w | rest], on_stack, v, acc) do
+    on_stack = MapSet.delete(on_stack, w)
+    acc = [w | acc]
+    if w == v, do: {acc, rest, on_stack}, else: pop_scc(rest, on_stack, v, acc)
+  end
+
+  # -- IR inlining and algebraic simplification ----------------------------
+
+  defp optimize_ir(funs, schema) do
+    funs = Enum.map(funs, fn f -> %{f | body: simplify_ir(f.body, schema)} end)
+    {funs, counter} = inline_rounds(funs, schema, @inline_rounds, 0)
+    {funs, counter} = inline_mutual_single_peers(funs, schema, counter)
+    lift_tco_tail_args(funs, counter)
+  end
+
+  defp inline_rounds(funs, _schema, 0, counter), do: {funs, counter}
+
+  defp inline_rounds(funs, schema, rounds, counter) do
+    classes = classify_funs(funs)
+    counts = count_call_sites(funs)
+    known = Map.new(funs, &{&1.name, &1})
+
+    eligible =
+      Map.new(funs, fn f ->
+        sz = ir_size(f.body)
+        plain? = Map.fetch!(classes, f.name) == :plain
+        cnt = Map.get(counts, f.name, 0)
+        ok? = plain? and (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
+        {f.name, {ok?, sz}}
+      end)
+
+    {rev_funs, changed?, counter} =
+      Enum.reduce(funs, {[], false, counter}, fn f, {acc, chg, ctr} ->
+        caller_sz = ir_size(f.body)
+        {body2, f_chg, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
+        body2 = if f_chg, do: simplify_ir(body2, schema), else: body2
+        {[%{f | body: body2} | acc], chg or f_chg, ctr}
+      end)
+
+    funs2 = Enum.reverse(rev_funs)
+    if changed?, do: inline_rounds(funs2, schema, rounds - 1, counter), else: {funs2, counter}
+  end
+
+  # In a mutual-TCO SCC, if member `g` is only called by one peer `f` (which is
+  # called from outside the SCC), inlining `g` into `f` collapses the mutual
+  # cycle into a single self-TCO loop (e.g. scan-headers / scan-dispatch).
+  defp inline_mutual_single_peers(funs, schema, counter) do
+    classes = classify_funs(funs)
+    counts = count_call_sites(funs)
+    callers = call_sites_by_caller(funs)
+    known = Map.new(funs, &{&1.name, &1})
+
+    peer_inlines =
+      classes
+      |> Enum.reduce(%{}, fn
+        {fname, {:mutual_tco, _id, members}}, acc ->
+          member_set = MapSet.new(members)
+
+          ext_called? =
+            callers
+            |> Map.get(fname, MapSet.new())
+            |> Enum.any?(fn c -> not MapSet.member?(member_set, c) end)
+
+          if ext_called? do
+            peers =
+              Enum.filter(members, fn g ->
+                g != fname and Map.get(counts, g, 0) == 1 and
+                  Map.get(callers, g, MapSet.new()) == MapSet.new([fname])
+              end)
+
+            if peers == [], do: acc, else: Map.put(acc, fname, MapSet.new(peers))
+          else
+            acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    if map_size(peer_inlines) == 0 do
+      {funs, counter}
+    else
+      {rev, ctr} =
+        Enum.reduce(funs, {[], counter}, fn f, {acc, ctr} ->
+          case Map.get(peer_inlines, f.name) do
+            nil ->
+              {[f | acc], ctr}
+
+            peers ->
+              elig =
+                Map.new(funs, fn g ->
+                  {g.name, {MapSet.member?(peers, g.name), ir_size(g.body)}}
+                end)
+
+              {body2, chg, ctr} = inline_term(f.body, f.name, 0, known, elig, ctr)
+              body2 = if chg, do: simplify_ir(body2, schema), else: body2
+              {[%{f | body: body2} | acc], ctr}
+          end
+        end)
+
+      {Enum.reverse(rev), ctr}
+    end
+  end
+
+  # Lift match/let out of the last argument of a self-tail-call when a branch
+  # returns the unchanged last parameter (e.g. scan-headers, bubble, parse-adds),
+  # so the unchanged branch skips copying the large state struct completely.
+  defp lift_tco_tail_args(funs, counter) do
+    classes = classify_funs(funs)
+
+    {rev, _ctr} =
+      Enum.reduce(funs, {[], counter}, fn f, {acc, ctr} ->
+        if Map.fetch!(classes, f.name) == :tco and length(f.params) >= 2 do
+          last_param = f.params |> List.last() |> Muro.IR.param_name()
+          init_lays = f.params |> Enum.drop(-1) |> Enum.map(&Muro.IR.param_lay/1)
+          {body2, ctr} = lift_tail_tm(f.body, f.name, last_param, init_lays, ctr)
+          {[%{f | body: body2} | acc], ctr}
+        else
+          {[f | acc], ctr}
+        end
+      end)
+
+    Enum.reverse(rev)
+  end
+
+  defp lift_tail_tm({:let, name, lay, g, val, body}, self, lp, ilays, ctr) do
+    {body2, ctr} = lift_tail_tm(body, self, lp, ilays, ctr)
+    {{:let, name, lay, g, val, body2}, ctr}
+  end
+
+  defp lift_tail_tm({:letp, a, b, scrut, body}, self, lp, ilays, ctr) do
+    {body2, ctr} = lift_tail_tm(body, self, lp, ilays, ctr)
+    {{:letp, a, b, scrut, body2}, ctr}
+  end
+
+  defp lift_tail_tm({:match, scrut, arms}, self, lp, ilays, ctr) do
+    {rev_arms, ctr} =
+      Enum.reduce(arms, {[], ctr}, fn {:arm, ctor, binders, body}, {acc, c} ->
+        {body2, c} =
+          if lp in binders, do: {body, c}, else: lift_tail_tm(body, self, lp, ilays, c)
+
+        {[{:arm, ctor, binders, body2} | acc], c}
+      end)
+
+    {{:match, scrut, Enum.reverse(rev_arms)}, ctr}
+  end
+
+  defp lift_tail_tm({:call, name, args} = orig, self, lp, ilays, ctr)
+       when name == self and length(args) >= 2 do
+    init_args = Enum.drop(args, -1)
+    last_arg = List.last(args)
+
+    if liftable_last_arg?(last_arg, lp) do
+      bound_in_last = bound_names_in(last_arg, MapSet.new())
+
+      {rev_init_refs, lets, ctr} =
+        init_args
+        |> Enum.zip(ilays)
+        |> Enum.reduce({[], [], ctr}, fn {arg, lay}, {refs, lets, c} ->
+          needs_bind? =
+            case arg do
+              {:var, v} -> MapSet.member?(bound_in_last, v)
+              _ -> not trivial_pure?(arg)
+            end
+
+          if needs_bind? do
+            fresh = "__lt#{c}"
+            {[{:var, fresh} | refs], [{fresh, lay, arg} | lets], c + 1}
+          else
+            {[arg | refs], lets, c}
+          end
+        end)
+
+      init_refs = Enum.reverse(rev_init_refs)
+      pushed = push_tail_call(last_arg, self, init_refs)
+
+      wrapped =
+        Enum.reduce(lets, pushed, fn {fresh, lay, arg}, acc ->
+          {:let, fresh, lay, :reuse, arg, acc}
+        end)
+
+      {wrapped, ctr}
+    else
+      {orig, ctr}
+    end
+  end
+
+  defp lift_tail_tm(other, _self, _lp, _ilays, ctr), do: {other, ctr}
+
+  defp liftable_last_arg?({:match, _, _} = tm, lp), do: branch_returns_var?(tm, lp)
+  defp liftable_last_arg?({:let, _, _, _, _, _} = tm, lp), do: branch_returns_var?(tm, lp)
+  defp liftable_last_arg?(_, _lp), do: false
+
+  defp branch_returns_var?({:var, v}, lp), do: v == lp
+
+  defp branch_returns_var?({:let, name, _l, _g, _val, body}, lp) do
+    name != lp and branch_returns_var?(body, lp)
+  end
+
+  defp branch_returns_var?({:letp, a, b, _scrut, body}, lp) do
+    lp not in [a, b] and branch_returns_var?(body, lp)
+  end
+
+  defp branch_returns_var?({:match, _scrut, arms}, lp) do
+    Enum.any?(arms, fn {:arm, _, binders, body} ->
+      lp not in binders and branch_returns_var?(body, lp)
+    end)
+  end
+
+  defp branch_returns_var?(_, _lp), do: false
+
+  defp bound_names_in({:let, name, _l, _g, val, body}, acc) do
+    acc = MapSet.put(acc, name)
+    acc = bound_names_in(val, acc)
+    bound_names_in(body, acc)
+  end
+
+  defp bound_names_in({:letp, a, b, scrut, body}, acc) do
+    acc = acc |> MapSet.put(a) |> MapSet.put(b)
+    acc = bound_names_in(scrut, acc)
+    bound_names_in(body, acc)
+  end
+
+  defp bound_names_in({:match, scrut, arms}, acc) do
+    acc = bound_names_in(scrut, acc)
+
+    Enum.reduce(arms, acc, fn {:arm, _, binders, body}, a ->
+      a = Enum.reduce(binders, a, &MapSet.put(&2, &1))
+      bound_names_in(body, a)
+    end)
+  end
+
+  defp bound_names_in(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &bound_names_in/2)
+  end
+
+  defp bound_names_in(t, acc) when is_list(t), do: Enum.reduce(t, acc, &bound_names_in/2)
+  defp bound_names_in(_, acc), do: acc
+
+  defp push_tail_call({:let, name, lay, g, val, body}, self, init_refs) do
+    {:let, name, lay, g, val, push_tail_call(body, self, init_refs)}
+  end
+
+  defp push_tail_call({:letp, a, b, scrut, body}, self, init_refs) do
+    {:letp, a, b, scrut, push_tail_call(body, self, init_refs)}
+  end
+
+  defp push_tail_call({:match, scrut, arms}, self, init_refs) do
+    arms2 =
+      Enum.map(arms, fn {:arm, ctor, binders, body} ->
+        {:arm, ctor, binders, push_tail_call(body, self, init_refs)}
+      end)
+
+    {:match, scrut, arms2}
+  end
+
+  defp push_tail_call(leaf, self, init_refs) do
+    {:call, self, init_refs ++ [leaf]}
+  end
+
+  defp inline_term({:let, name, lay, g, val, body}, self, csz, known, elig, ctr) do
+    {val2, c1, ctr} = inline_term(val, self, csz, known, elig, ctr)
+    {body2, c2, ctr} = inline_term(body, self, csz, known, elig, ctr)
+    {{:let, name, lay, g, val2, body2}, c1 or c2, ctr}
+  end
+
+  defp inline_term({:letp, a, b, scrut, body}, self, csz, known, elig, ctr) do
+    {scrut2, c1, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
+    {body2, c2, ctr} = inline_term(body, self, csz, known, elig, ctr)
+    {{:letp, a, b, scrut2, body2}, c1 or c2, ctr}
+  end
+
+  defp inline_term({:match, scrut, arms}, self, csz, known, elig, ctr) do
+    {scrut2, c1, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
+
+    {rev_arms, c2, ctr} =
+      Enum.reduce(arms, {[], false, ctr}, fn {:arm, ctor, binders, body}, {acc, chg, ctr} ->
+        {body2, bc, ctr} = inline_term(body, self, csz, known, elig, ctr)
+        {[{:arm, ctor, binders, body2} | acc], chg or bc, ctr}
+      end)
+
+    {{:match, scrut2, Enum.reverse(rev_arms)}, c1 or c2, ctr}
+  end
+
+  defp inline_term({:call, name, args}, self, csz, known, elig, ctr) when is_binary(name) do
+    {args2, c1, ctr} = inline_list(args, self, csz, known, elig, ctr)
+
+    case Map.get(elig, name) do
+      {true, callee_sz}
+      when name != self and
+             (callee_sz <= @inline_tiny_limit or csz + callee_sz <= @inline_caller_cap) ->
+        callee = Map.fetch!(known, name)
+
+        if length(callee.params) == length(args2) do
+          {inlined, ctr} = instantiate_inline(callee, args2, ctr)
+          {inlined, true, ctr}
+        else
+          {{:call, name, args2}, c1, ctr}
+        end
+
+      _ ->
+        {{:call, name, args2}, c1, ctr}
+    end
+  end
+
+  defp inline_term(t, self, csz, known, elig, ctr) when is_tuple(t) do
+    {list2, chg, ctr} = inline_list(Tuple.to_list(t), self, csz, known, elig, ctr)
+    {List.to_tuple(list2), chg, ctr}
+  end
+
+  defp inline_term(t, self, csz, known, elig, ctr) when is_list(t) do
+    inline_list(t, self, csz, known, elig, ctr)
+  end
+
+  defp inline_term(t, _self, _csz, _known, _elig, ctr), do: {t, false, ctr}
+
+  defp inline_list(list, self, csz, known, elig, ctr) do
+    {rev, chg, ctr} =
+      Enum.reduce(list, {[], false, ctr}, fn el, {acc, c, ctr} ->
+        {el2, ec, ctr} = inline_term(el, self, csz, known, elig, ctr)
+        {[el2 | acc], c or ec, ctr}
+      end)
+
+    {Enum.reverse(rev), chg, ctr}
+  end
+
+  defp instantiate_inline(callee, args, ctr) do
+    {subst, lets, ctr} =
+      callee.params
+      |> Enum.zip(args)
+      |> Enum.reduce({%{}, [], ctr}, fn {param, arg}, {sub, lets, ctr} ->
+        pname = Muro.IR.param_name(param)
+        play = Muro.IR.param_lay(param)
+
+        if trivial_pure?(arg) do
+          {Map.put(sub, pname, arg), lets, ctr}
+        else
+          fresh = "__i#{ctr}"
+          {Map.put(sub, pname, {:var, fresh}), [{fresh, play, arg} | lets], ctr + 1}
+        end
+      end)
+
+    {body, ctr} = alpha_subst(callee.body, subst, ctr)
+
+    wrapped =
+      Enum.reduce(lets, body, fn {fresh, lay, arg}, acc ->
+        {:let, fresh, lay, :reuse, arg, acc}
+      end)
+
+    {wrapped, ctr}
+  end
+
+  defp alpha_subst({:var, name}, sub, ctr) do
+    {Map.get(sub, name, {:var, name}), ctr}
+  end
+
+  defp alpha_subst({:let, name, lay, g, val, body}, sub, ctr) do
+    {val2, ctr} = alpha_subst(val, sub, ctr)
+    fresh = "__i#{ctr}"
+    sub2 = Map.put(sub, name, {:var, fresh})
+    {body2, ctr} = alpha_subst(body, sub2, ctr + 1)
+    {{:let, fresh, lay, g, val2, body2}, ctr}
+  end
+
+  defp alpha_subst({:letp, a, b, scrut, body}, sub, ctr) do
+    {scrut2, ctr} = alpha_subst(scrut, sub, ctr)
+    fa = "__i#{ctr}"
+    fb = "__i#{ctr + 1}"
+    sub2 = sub |> Map.put(a, {:var, fa}) |> Map.put(b, {:var, fb})
+    {body2, ctr} = alpha_subst(body, sub2, ctr + 2)
+    {{:letp, fa, fb, scrut2, body2}, ctr}
+  end
+
+  defp alpha_subst({:match, scrut, arms}, sub, ctr) do
+    {scrut2, ctr} = alpha_subst(scrut, sub, ctr)
+
+    {rev_arms, ctr} =
+      Enum.reduce(arms, {[], ctr}, fn {:arm, ctor, binders, body}, {acc, ctr} ->
+        {rev_b, sub2, ctr} =
+          Enum.reduce(binders, {[], sub, ctr}, fn b, {bs, s, c} ->
+            fb = "__i#{c}"
+            {[fb | bs], Map.put(s, b, {:var, fb}), c + 1}
+          end)
+
+        {body2, ctr} = alpha_subst(body, sub2, ctr)
+        {[{:arm, ctor, Enum.reverse(rev_b), body2} | acc], ctr}
+      end)
+
+    {{:match, scrut2, Enum.reverse(rev_arms)}, ctr}
+  end
+
+  defp alpha_subst(t, sub, ctr) when is_tuple(t) do
+    {list2, ctr} = alpha_subst_list(Tuple.to_list(t), sub, ctr)
+    {List.to_tuple(list2), ctr}
+  end
+
+  defp alpha_subst(t, sub, ctr) when is_list(t), do: alpha_subst_list(t, sub, ctr)
+  defp alpha_subst(t, _sub, ctr), do: {t, ctr}
+
+  defp alpha_subst_list(list, sub, ctr) do
+    {rev, ctr} =
+      Enum.reduce(list, {[], ctr}, fn el, {acc, c} ->
+        {el2, c} = alpha_subst(el, sub, c)
+        {[el2 | acc], c}
+      end)
+
+    {Enum.reverse(rev), ctr}
+  end
+
+  defp simplify_ir({:let, _name, :erased, _g, _val, body}, schema), do: simplify_ir(body, schema)
+
+  defp simplify_ir({:let, name, lay, g, val, body}, schema) do
+    val = simplify_ir(val, schema)
+
+    cond do
+      trivial_pure?(val) ->
+        body |> subst_var(name, val) |> simplify_ir(schema)
+
+      true ->
+        body = simplify_ir(body, schema)
+
+        if pure_no_trap?(val) and not var_free_in?(name, body) do
+          body
+        else
+          {:let, name, lay, g, val, body}
+        end
+    end
+  end
+
+  defp simplify_ir({:letp, a, b, scrut, body}, schema) do
+    scrut = simplify_ir(scrut, schema)
+
+    case scrut do
+      {:pair, va, vb} ->
+        if trivial_pure?(va) and trivial_pure?(vb) do
+          body |> subst_var(a, va) |> subst_var(b, vb) |> simplify_ir(schema)
+        else
+          {:letp, a, b, scrut, simplify_ir(body, schema)}
+        end
+
+      _ ->
+        {:letp, a, b, scrut, simplify_ir(body, schema)}
+    end
+  end
+
+  defp simplify_ir({:match, scrut, arms}, schema) do
+    scrut = simplify_ir(scrut, schema)
+
+    case scrut do
+      {:wrd, _k, true, []} ->
+        arms |> arm!("wtrue") |> arm_body() |> simplify_ir(schema)
+
+      {:wrd, _k, false, []} ->
+        arms |> arm!("wfalse") |> arm_body() |> simplify_ir(schema)
+
+      {:wrd, _k, :none, []} ->
+        arms |> arm!("wnone") |> arm_body() |> simplify_ir(schema)
+
+      {:wrd, k, :some, [v]} ->
+        some_arm = arm!(arms, "wsome")
+        [binder] = suc_binders(some_arm)
+        body = arm_body(some_arm)
+
+        if trivial_pure?(v) do
+          body |> subst_var(binder, v) |> simplify_ir(schema)
+        else
+          lay =
+            case k do
+              {:optk, wk} -> word_lay(wk)
+              {:opt, pl} -> pl
+              other when is_atom(other) -> word_lay(other)
+              other -> other
+            end
+
+          simplify_ir({:let, binder, lay, :reuse, v, body}, schema)
+        end
+
+      {:con, data, ctor_name, fields} ->
+        case Enum.find(arms, fn {:arm, n, _, _} -> n == ctor_name end) do
+          {:arm, _, binders, body} ->
+            {_idx, spec} = ctor(schema, data, ctor_name)
+
+            if length(binders) == length(fields) and length(fields) == length(spec.fields) do
+              wrapped =
+                Enum.zip([binders, spec.fields, fields])
+                |> Enum.reverse()
+                |> Enum.reduce(body, fn {b, lay, fval}, acc ->
+                  {:let, b, lay, :reuse, fval, acc}
+                end)
+
+              simplify_ir(wrapped, schema)
+            else
+              {:match, scrut, simplify_arms(arms, schema)}
+            end
+
+          nil ->
+            {:match, scrut, simplify_arms(arms, schema)}
+        end
+
+      _ ->
+        {:match, scrut, simplify_arms(arms, schema)}
+    end
+  end
+
+  defp simplify_ir(t, schema) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&simplify_ir(&1, schema)) |> List.to_tuple()
+  end
+
+  defp simplify_ir(t, schema) when is_list(t), do: Enum.map(t, &simplify_ir(&1, schema))
+  defp simplify_ir(t, _schema), do: t
+
+  defp simplify_arms(arms, schema) do
+    Enum.map(arms, fn {:arm, ctor, binders, body} ->
+      {:arm, ctor, binders, simplify_ir(body, schema)}
+    end)
+  end
+
+  # Safe substitution of a trivial pure term (var or literal) for `target`.
+  # If `repl` is `{:var, rv}`, avoids capture by stopping if shadowed; since
+  # inlined binders are freshly renamed with `__iN`, capture does not occur
+  # for fresh binders, and we guard any shadowing just in case.
+  defp subst_var({:var, name}, target, repl), do: if(name == target, do: repl, else: {:var, name})
+
+  defp subst_var({:let, name, lay, g, val, body}, target, repl) do
+    val2 = subst_var(val, target, repl)
+
+    cond do
+      name == target -> {:let, name, lay, g, val2, body}
+      binds_repl?(name, repl) -> {:let, name, lay, g, val2, body}
+      true -> {:let, name, lay, g, val2, subst_var(body, target, repl)}
+    end
+  end
+
+  defp subst_var({:letp, a, b, scrut, body}, target, repl) do
+    scrut2 = subst_var(scrut, target, repl)
+
+    if target in [a, b] or binds_repl?(a, repl) or binds_repl?(b, repl) do
+      {:letp, a, b, scrut2, body}
+    else
+      {:letp, a, b, scrut2, subst_var(body, target, repl)}
+    end
+  end
+
+  defp subst_var({:match, scrut, arms}, target, repl) do
+    scrut2 = subst_var(scrut, target, repl)
+
+    arms2 =
+      Enum.map(arms, fn {:arm, ctor, binders, body} ->
+        if target in binders or Enum.any?(binders, &binds_repl?(&1, repl)) do
+          {:arm, ctor, binders, body}
+        else
+          {:arm, ctor, binders, subst_var(body, target, repl)}
+        end
+      end)
+
+    {:match, scrut2, arms2}
+  end
+
+  defp subst_var(t, target, repl) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst_var(&1, target, repl)) |> List.to_tuple()
+  end
+
+  defp subst_var(t, target, repl) when is_list(t), do: Enum.map(t, &subst_var(&1, target, repl))
+  defp subst_var(t, _target, _repl), do: t
+
+  defp binds_repl?(name, {:var, rv}), do: name == rv
+  defp binds_repl?(_, _), do: false
+
+  defp trivial_pure?({:var, _}), do: true
+  defp trivial_pure?(:ze), do: true
+  defp trivial_pure?(:tt), do: true
+  defp trivial_pure?({:nat, _}), do: true
+  defp trivial_pure?({:byt, _}), do: true
+  defp trivial_pure?({:str, _}), do: true
+  defp trivial_pure?({:wrd, _, {:lit, _, _}, []}), do: true
+  defp trivial_pure?({:wrd, _, true, []}), do: true
+  defp trivial_pure?({:wrd, _, false, []}), do: true
+  defp trivial_pure?(_), do: false
+
+  defp pure_no_trap?({:var, _}), do: true
+  defp pure_no_trap?(:ze), do: true
+  defp pure_no_trap?(:tt), do: true
+  defp pure_no_trap?({:nat, _}), do: true
+  defp pure_no_trap?({:byt, _}), do: true
+  defp pure_no_trap?({:str, _}), do: true
+  defp pure_no_trap?({:wrd, _, _, args}), do: Enum.all?(args, &pure_no_trap?/1)
+  defp pure_no_trap?({:con, _, _, fields}), do: Enum.all?(fields, &pure_no_trap?/1)
+  defp pure_no_trap?({:pair, a, b}), do: pure_no_trap?(a) and pure_no_trap?(b)
+  defp pure_no_trap?({:blen, a}), do: pure_no_trap?(a)
+  defp pure_no_trap?({:slen, a}), do: pure_no_trap?(a)
+  defp pure_no_trap?({:beq, a, b}), do: pure_no_trap?(a) and pure_no_trap?(b)
+  defp pure_no_trap?({:seq, a, b}), do: pure_no_trap?(a) and pure_no_trap?(b)
+  defp pure_no_trap?({:bsub, s, o, l}), do: Enum.all?([s, o, l], &pure_no_trap?/1)
+  defp pure_no_trap?({:bget, s, i}), do: pure_no_trap?(s) and pure_no_trap?(i)
+  defp pure_no_trap?({:btil, s, b}), do: pure_no_trap?(s) and pure_no_trap?(b)
+  defp pure_no_trap?({:baft, s, b}), do: pure_no_trap?(s) and pure_no_trap?(b)
+  defp pure_no_trap?({:bunc, s}), do: pure_no_trap?(s)
+  defp pure_no_trap?({:sbytes, s}), do: pure_no_trap?(s)
+  defp pure_no_trap?(_), do: false
+
+  defp var_free_in?(target, {:var, name}), do: name == target
+
+  defp var_free_in?(target, {:let, name, _lay, _g, val, body}) do
+    var_free_in?(target, val) or (name != target and var_free_in?(target, body))
+  end
+
+  defp var_free_in?(target, {:letp, a, b, scrut, body}) do
+    var_free_in?(target, scrut) or (target not in [a, b] and var_free_in?(target, body))
+  end
+
+  defp var_free_in?(target, {:match, scrut, arms}) do
+    var_free_in?(target, scrut) or
+      Enum.any?(arms, fn {:arm, _, binders, body} ->
+        target not in binders and var_free_in?(target, body)
+      end)
+  end
+
+  defp var_free_in?(target, t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&var_free_in?(target, &1))
+  end
+
+  defp var_free_in?(target, t) when is_list(t), do: Enum.any?(t, &var_free_in?(target, &1))
+  defp var_free_in?(_, _), do: false
+
+  defp ir_size({:con, _d, _c, fields}) do
+    1 + div(length(fields), 4) + Enum.reduce(fields, 0, &(ir_size(&1) + &2))
+  end
+
+  defp ir_size({:match, scrut, arms}) do
+    1 + ir_size(scrut) +
+      Enum.reduce(arms, 0, fn {:arm, _, _, body}, acc -> acc + 1 + ir_size(body) end)
+  end
+
+  defp ir_size({:let, _n, :erased, _g, _v, body}), do: ir_size(body)
+  defp ir_size({:let, _n, _l, _g, val, body}), do: 1 + ir_size(val) + ir_size(body)
+  defp ir_size({:letp, _a, _b, scrut, body}), do: 1 + ir_size(scrut) + ir_size(body)
+  defp ir_size({:call, _name, args}), do: 2 + Enum.reduce(args, 0, &(ir_size(&1) + &2))
+  defp ir_size({:wrd, _k, _op, args}), do: 1 + Enum.reduce(args, 0, &(ir_size(&1) + &2))
+
+  defp ir_size(t) when is_tuple(t) do
+    1 + (t |> Tuple.to_list() |> Enum.reduce(0, &(ir_size(&1) + &2)))
+  end
+
+  defp ir_size(t) when is_list(t), do: Enum.reduce(t, 0, &(ir_size(&1) + &2))
+  defp ir_size(_), do: 1
+
+  defp count_call_sites(funs) do
+    Enum.reduce(funs, %{}, fn f, acc -> count_calls_tm(f.body, acc) end)
+  end
+
+  defp count_calls_tm({:call, name, args}, acc) when is_binary(name) do
+    acc = Map.update(acc, name, 1, &(&1 + 1))
+    Enum.reduce(args, acc, &count_calls_tm/2)
+  end
+
+  defp count_calls_tm(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &count_calls_tm/2)
+  end
+
+  defp count_calls_tm(t, acc) when is_list(t), do: Enum.reduce(t, acc, &count_calls_tm/2)
+  defp count_calls_tm(_, acc), do: acc
+
+  defp call_sites_by_caller(funs) do
+    Enum.reduce(funs, %{}, fn f, acc ->
+      callees = collect_callees(f.body, MapSet.new())
+
+      Enum.reduce(callees, acc, fn callee, a ->
+        Map.update(a, callee, MapSet.new([f.name]), &MapSet.put(&1, f.name))
+      end)
+    end)
+  end
+
+  defp collect_callees({:call, name, args}, acc) when is_binary(name) do
+    Enum.reduce(args, MapSet.put(acc, name), &collect_callees/2)
+  end
+
+  defp collect_callees(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &collect_callees/2)
+  end
+
+  defp collect_callees(t, acc) when is_list(t), do: Enum.reduce(t, acc, &collect_callees/2)
+  defp collect_callees(_, acc), do: acc
+
+  defp drop_dead_internals(funs) do
+    roots =
+      for f <- funs, Map.get(f, :export, true), do: f.name
+
+    known = Map.new(funs, &{&1.name, &1})
+    live = close_ir_calls(roots, MapSet.new(), known)
+    Enum.filter(funs, &MapSet.member?(live, &1.name))
+  end
+
+  defp close_ir_calls([], seen, _known), do: seen
+
+  defp close_ir_calls([name | rest], seen, known) do
+    if MapSet.member?(seen, name) do
+      close_ir_calls(rest, seen, known)
+    else
+      seen = MapSet.put(seen, name)
+
+      more =
+        case Map.get(known, name) do
+          nil -> []
+          f -> f.body |> collect_callees(MapSet.new()) |> MapSet.to_list()
+        end
+
+      close_ir_calls(more ++ rest, seen, known)
+    end
+  end
+
+  # -- program packing and emission ----------------------------------------
+
+  defp emit_all(funs, known, classes, schema, used_ids) do
+    rec_funs = Enum.filter(funs, &(Map.fetch!(classes, &1.name) == :recursive))
+    nonrec_funs = Enum.reject(funs, &(Map.fetch!(classes, &1.name) == :recursive))
+    nonrec_set = MapSet.new(nonrec_funs, & &1.name)
+
+    comps = nonrec_components(nonrec_funs, nonrec_set)
+
+    # Pre-assign unique ENTRY names for secondary exported functions in packed components.
+    {entry_map, _used} =
+      Enum.reduce(comps, {%{}, used_ids}, fn comp, {emap, used} ->
+        if length(comp) <= 1 do
+          {emap, used}
+        else
+          host = pick_host(comp, nonrec_set)
+          others = Enum.filter(comp, &(&1.name != host.name and Map.get(&1, :export, true)))
+
+          Enum.reduce(others, {emap, used}, fn g, {em, u} ->
+            eid = claim(sanitize("MI-" <> g.id), u)
+            {Map.put(em, g.name, eid), MapSet.put(u, eid)}
+          end)
+        end
+      end)
+
+    {nonrec_texts, need1} =
+      Enum.reduce(comps, {[], false}, fn comp, {acc, need} ->
+        case comp do
+          [fun] ->
+            {text, n} = emit_standalone_nonrec(fun, known, classes, schema)
+            {[text | acc], need or n}
+
+          many ->
+            {texts, n} = emit_packed_component(many, known, classes, schema, entry_map)
+            {Enum.reverse(texts) ++ acc, need or n}
+        end
+      end)
+
+    {rec_texts, need2} =
+      Enum.reduce(rec_funs, {[], need1}, fn fun, {acc, need} ->
+        {text, n} = emit_recursive_fun(fun, known, schema)
+        {[text | acc], need or n}
+      end)
+
+    {Enum.reverse(nonrec_texts) ++ Enum.reverse(rec_texts), need2}
+  end
+
+  defp nonrec_components(nonrec_funs, nonrec_set) do
+    undirected =
+      Enum.reduce(nonrec_funs, %{}, fn f, acc ->
+        callees =
+          f.body
+          |> collect_callees(MapSet.new())
+          |> Enum.filter(&MapSet.member?(nonrec_set, &1))
+
+        Enum.reduce(callees, acc, fn c, a ->
+          a
+          |> Map.update(f.name, MapSet.new([c]), &MapSet.put(&1, c))
+          |> Map.update(c, MapSet.new([f.name]), &MapSet.put(&1, f.name))
+        end)
+      end)
+
+    by_name = Map.new(nonrec_funs, &{&1.name, &1})
+    order = Enum.with_index(nonrec_funs) |> Map.new(fn {f, i} -> {f.name, i} end)
+
+    {comps, _visited} =
+      Enum.reduce(nonrec_funs, {[], MapSet.new()}, fn f, {acc, vis} ->
+        if MapSet.member?(vis, f.name) do
+          {acc, vis}
+        else
+          {members, vis} = bfs_undirected([f.name], vis, undirected, [])
+
+          ordered =
+            members
+            |> Enum.sort_by(&Map.fetch!(order, &1))
+            |> Enum.map(&Map.fetch!(by_name, &1))
+
+          {[ordered | acc], vis}
+        end
+      end)
+
+    Enum.reverse(comps)
+  end
+
+  defp bfs_undirected([], vis, _adj, acc), do: {acc, vis}
+
+  defp bfs_undirected([u | rest], vis, adj, acc) do
+    if MapSet.member?(vis, u) do
+      bfs_undirected(rest, vis, adj, acc)
+    else
+      vis = MapSet.put(vis, u)
+      nbrs = Map.get(adj, u, MapSet.new()) |> MapSet.to_list()
+      bfs_undirected(nbrs ++ rest, vis, adj, [u | acc])
+    end
+  end
+
+  defp pick_host(comp, _nonrec_set) do
+    comp_set = MapSet.new(comp, & &1.name)
+
+    in_deg =
+      Enum.reduce(comp, Map.new(comp, &{&1.name, 0}), fn f, acc ->
+        f.body
+        |> collect_callees(MapSet.new())
+        |> Enum.filter(&(MapSet.member?(comp_set, &1) and &1 != f.name))
+        |> Enum.reduce(acc, fn c, a -> Map.update!(a, c, &(&1 + 1)) end)
+      end)
+
+    roots = Enum.filter(comp, &(Map.fetch!(in_deg, &1.name) == 0))
+    if roots == [], do: hd(comp), else: List.last(roots)
+  end
+
+  # -- standalone non-recursive / self-TCO PROGRAM-ID ----------------------
+
+  defp emit_standalone_nonrec(fun, known, classes, schema) do
+    tco? = Map.fetch!(classes, fun.name) == :tco
+    params = Enum.with_index(fun.params, 1)
+    need_views = fun_uses_views?(fun, schema)
+    need_arena = term_needs_arena?(fun.body, known, schema)
+    slice_count = count_slice_leaves_params(fun.params, schema)
+    {arena_hi, arena_cap} = arena_bounds(slice_count)
+    need_gc = tco? and need_arena
+
+    # Direct access to P1..Pn for scalar non-TCO params; import compound/TCO params into A1..Ak.
+    param_info =
+      Enum.map(params, fn {p, i} ->
+        lay = Muro.IR.param_lay(p)
+        needs_local? = tco? or needs_abi_conv?(lay)
+        place = if needs_local?, do: "A#{i}", else: "P#{i}"
+        {Muro.IR.param_name(p), lay, i, place, needs_local?}
+      end)
+
+    ret_needs_local? = needs_abi_conv?(fun.ret)
+    ret_place = if ret_needs_local?, do: "R0", else: "RET"
+
+    locals =
+      for({_n, lay, _i, place, true} <- param_info, do: {place, lay}) ++
+        if(ret_needs_local?, do: [{"R0", fun.ret}], else: [])
+
+    places =
+      Enum.reduce(param_info, %{"RET" => fun.ret}, fn {_n, lay, i, place, nl?}, acc ->
+        acc = index_places("P#{i}", lay, schema, acc)
+        if nl?, do: index_places(place, lay, schema, acc), else: acc
+      end)
+      |> then(fn acc ->
+        acc = index_places("RET", fun.ret, schema, acc)
+        if ret_needs_local?, do: index_places("R0", fun.ret, schema, acc), else: acc
+      end)
+
+    st = %{
+      env: Map.new(param_info, fn {n, _l, _i, place, _nl} -> {n, place} end),
+      lays: Map.new(param_info, fn {n, l, _i, _place, _nl} -> {n, l} end),
       places: places,
-      locals: tco_locals,
+      locals: Enum.reverse(locals),
+      ext_locals: [],
       lines: [],
       tmp: 0,
+      tmp_prefix: "",
       fun: fun.name,
       schema: schema,
       known: known,
       need_bit: false,
-      cap: @cap,
-      tco: tco?,
-      tail: tco?
+      need_views: need_views,
+      need_arena: need_arena,
+      arena_hi: arena_hi,
+      arena_cap: arena_cap,
+      views?: true,
+      consts: %{},
+      const_n: 0,
+      lits: %{},
+      lit_n: 0,
+      tco_mode: if(tco?, do: :self, else: :none),
+      tail: tco?,
+      loop_label: "MURO-LOOP",
+      self_targets: Enum.map(param_info, fn {_n, l, _i, place, _nl} -> {place, l} end),
+      scc_peers: %{},
+      internal_funs: %{},
+      need_gc: need_gc,
+      gc_mark: "MK-M0"
     }
 
-    st = comp!(fun.body, "RET", st)
-    {program_text(id, params, fun.ret, st, recursive?, tco?), st.need_bit}
-  end
+    st = comp!(fun.body, ret_place, st)
 
-  defp refuse_term(t, name) do
-    cond do
-      term_has?(t, :bfold) -> boom("cobol: fold in #{name}")
-      term_has?(t, :lam) -> boom("cobol: lambda in #{name}")
-      term_has?(t, :f32) -> boom("cobol: machine in #{name} (f32)")
-      stream_term?(t) -> boom("cobol: stream in #{name}")
-      true -> :ok
-    end
-  end
+    {entry_prep, st} =
+      if st.need_arena do
+        {k1, st} = intern_const(st, :u32, 1)
+        {["SET MK-ARENA-P TO ADDRESS OF MK-ARENA", "MOVE #{k1} TO MK-ARENA-POS"], st}
+      else
+        {[], st}
+      end
 
-  defp stream_term?(t), do: term_has?(t, :uncons) or term_has?(t, :stream) or term_tag?(t, :nu)
+    {import_lines, st} =
+      Enum.reduce(param_info, {[], st}, fn {_n, lay, i, place, nl?}, {acc, st} ->
+        if nl? do
+          {ls, st} = import_abi_lines("P#{i}", place, lay, st)
+          {acc ++ ls, st}
+        else
+          {acc, st}
+        end
+      end)
 
-  defp term_has?(t, tag) when is_tuple(t) and tuple_size(t) > 0 do
-    elem(t, 0) == tag or t |> Tuple.to_list() |> Enum.any?(&term_has?(&1, tag))
-  end
+    mark_lines = if need_gc, do: ["MOVE MK-ARENA-POS TO MK-M0"], else: []
 
-  defp term_has?(t, tag) when is_list(t), do: Enum.any?(t, &term_has?(&1, tag))
-  defp term_has?(_, _), do: false
+    {export_lines, st} =
+      if ret_needs_local? do
+        export_abi_lines("R0", "RET", fun.ret, st)
+      else
+        {[], st}
+      end
 
-  defp term_tag?(t, tag), do: term_has?(t, tag)
+    body_lines = Enum.reverse(st.lines) ++ export_lines ++ ["GOBACK."]
 
-  defp program_text(id, params, ret, st, recursive?, tco?) do
+    entry_block =
+      if tco? do
+        prep = entry_prep ++ import_lines ++ mark_lines
+
+        if prep == [] do
+          ["    CONTINUE."]
+        else
+          [Enum.map_join(prep, "\n", &("    " <> &1)) <> "."]
+        end ++
+          ["MURO-LOOP.", Enum.map_join(body_lines, "\n", &("    " <> &1))]
+      else
+        all = entry_prep ++ import_lines ++ body_lines
+        [Enum.map_join(all, "\n", &("    " <> &1))]
+      end
+
     args = Enum.map(params, fn {_p, i} -> "P#{i}" end) ++ ["RET"]
 
-    local_items =
-      scratch_items() ++
-        Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} -> items(n, lay, 1, st.schema) end)
+    ws_items =
+      const_items() ++
+        pool_const_items(st.consts) ++
+        pool_lit_items(st.lits) ++
+        scratch_items(st.need_arena, st.arena_cap, need_gc) ++
+        Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} ->
+          items_int(n, lay, 1, schema)
+        end) ++
+        Enum.flat_map(Enum.reverse(st.ext_locals), fn {n, lay} ->
+          items_ext(n, lay, 1, schema)
+        end)
 
     link_items =
-      Enum.flat_map(params, fn {p, i} -> items("P#{i}", Muro.IR.param_lay(p), 1, st.schema) end) ++
-        items("RET", ret, 1, st.schema)
+      based_view_items(st.need_views, st.arena_cap) ++
+        Enum.flat_map(params, fn {p, i} -> items_ext("P#{i}", Muro.IR.param_lay(p), 1, schema) end) ++
+        items_ext("RET", fun.ret, 1, schema)
 
-    body = Enum.reverse(st.lines) ++ ["GOBACK."]
-
-    {prog_id, storage_sections} =
-      if recursive? do
-        {"PROGRAM-ID. #{id} IS RECURSIVE.",
-         [
-           "WORKING-STORAGE SECTION.",
-           Enum.map_join(const_items(), "\n", & &1),
-           "LOCAL-STORAGE SECTION.",
-           Enum.map_join(local_items, "\n", & &1)
-         ]}
-      else
-        {"PROGRAM-ID. #{id}.",
-         [
-           "WORKING-STORAGE SECTION.",
-           Enum.map_join(const_items() ++ local_items, "\n", & &1)
-         ]}
-      end
-
-    entry_lines =
-      if tco? do
-        copies =
-          Enum.flat_map(params, fn {p, i} ->
-            move_lines("P#{i}", "A#{i}", Muro.IR.param_lay(p), st.schema)
-          end)
-
-        if(copies == [],
-          do: ["    CONTINUE."],
-          else: [Enum.map_join(copies, "\n", &("    " <> &1)) <> "."]
-        ) ++
-          ["MURO-LOOP.", Enum.map_join(body, "\n", &("    " <> &1))]
-      else
-        [Enum.map_join(body, "\n", &("    " <> &1))]
-      end
-
-    ([
-       "IDENTIFICATION DIVISION.",
-       prog_id,
-       "DATA DIVISION."
-     ] ++
-       storage_sections ++
-       [
+    text =
+      ([
+         "IDENTIFICATION DIVISION.",
+         "PROGRAM-ID. #{fun.id}.",
+         "DATA DIVISION.",
+         "WORKING-STORAGE SECTION.",
+         Enum.map_join(ws_items, "\n", & &1),
          "LINKAGE SECTION.",
          Enum.map_join(link_items, "\n", & &1),
          "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(args, " ")}.",
          "MURO-ENTRY."
        ] ++
-       entry_lines ++
-       [
-         "MURO-TRAP.",
-         "    DISPLAY \"cobol: slice capacity\" UPON SYSERR",
-         "    STOP RUN RETURNING 1.",
-         "MURO-NAT-TRAP.",
-         "    DISPLAY \"cobol: nat overflow\" UPON SYSERR",
-         "    STOP RUN RETURNING 1.",
-         "END PROGRAM #{id}.",
-         ""
-       ])
-    |> Enum.reject(&(&1 == ""))
+         entry_block ++
+         trap_paragraphs() ++
+         ["END PROGRAM #{fun.id}.", ""])
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+
+    {text, st.need_bit}
+  end
+
+  # -- packed non-recursive / TCO / mutual-TCO component -------------------
+
+  defp emit_packed_component(comp, known, classes, schema, entry_map) do
+    host = pick_host(comp, MapSet.new(comp, & &1.name))
+    indexed = Enum.with_index(comp, 1)
+    idx_of = Map.new(indexed, fn {f, i} -> {f.name, i} end)
+
+    # Identify which functions reach bcat/scat (or call a recursive fun returning slice).
+    need_views = Enum.any?(comp, &fun_uses_views?(&1, schema))
+    need_arena = Enum.any?(comp, &term_needs_arena?(&1.body, known, schema))
+
+    # Build internal_funs metadata map for all members of `comp`.
+    scc_ret_slot = fn
+      {:mutual_tco, scc_id, _members} -> "S#{scc_id}-R"
+      _ -> nil
+    end
+
+    internal_funs =
+      Map.new(indexed, fn {f, i} ->
+        cls = Map.fetch!(classes, f.name)
+
+        {ret_slot, ret_by_ptr?, ret_ptr, perform_target} =
+          case cls do
+            :plain ->
+              rbp? = int_lay_size(f.ret, schema) > @by_ptr_limit
+              {"F#{i}-R", rbp?, if(rbp?, do: "F#{i}-RP", else: nil), "P-F#{i}"}
+
+            :tco ->
+              {"F#{i}-R", false, nil, "P-F#{i} THRU P-F#{i}-X"}
+
+            {:mutual_tco, scc_id, _members} ->
+              {"S#{scc_id}-R", false, nil, "P-F#{i} THRU S-#{scc_id}-X"}
+          end
+
+        param_slots =
+          f.params
+          |> Enum.with_index(1)
+          |> Enum.map(fn {p, pi} ->
+            lay = Muro.IR.param_lay(p)
+            bp? = cls == :plain and int_lay_size(lay, schema) > @by_ptr_limit
+
+            %{
+              slot: "F#{i}-A#{pi}",
+              lay: lay,
+              by_ptr: bp?,
+              ptr: if(bp?, do: "F#{i}-A#{pi}P", else: nil)
+            }
+          end)
+
+        info = %{
+          idx: i,
+          fun: f,
+          class: cls,
+          ret_slot: ret_slot,
+          ret_by_ptr: ret_by_ptr?,
+          ret_ptr: ret_ptr,
+          perform: perform_target,
+          param_slots: param_slots
+        }
+
+        {f.name, info}
+      end)
+
+    max_tco_slices =
+      comp
+      |> Enum.filter(&(Map.fetch!(classes, &1.name) != :plain))
+      |> Enum.map(&count_slice_leaves_params(&1.params, schema))
+      |> Enum.max(fn -> 0 end)
+
+    {arena_hi, arena_cap} = arena_bounds(max_tco_slices)
+
+    # Shared state across all functions in the host PROGRAM-ID.
+    # Allocate frame params and return slots for all members, plus shared SCC return/mark slots.
+    scc_groups =
+      comp
+      |> Enum.reduce(%{}, fn f, acc ->
+        case Map.fetch!(classes, f.name) do
+          {:mutual_tco, scc_id, members} -> Map.put_new(acc, scc_id, {members, f.ret})
+          _ -> acc
+        end
+      end)
+
+    {base_locals, based_link_items, ptr_items, entry_buf_locals} =
+      Enum.reduce(indexed, {[], [], [], []}, fn {f, i}, {locs, blinks, ptrs, ebufs} ->
+        info = Map.fetch!(internal_funs, f.name)
+        exported_entry? = f.name == host.name or Map.get(f, :export, true)
+
+        {locs, blinks, ptrs, ebufs} =
+          info.param_slots
+          |> Enum.with_index(1)
+          |> Enum.reduce({locs, blinks, ptrs, ebufs}, fn {ps, pi}, {ls, bs, pts, ebs} ->
+            if ps.by_ptr do
+              eb = if exported_entry?, do: [{"E#{i}-B#{pi}", ps.lay} | ebs], else: ebs
+
+              {ls, bs ++ items_int_based(ps.slot, ps.lay, schema),
+               ["01 #{ps.ptr} USAGE POINTER." | pts], eb}
+            else
+              {[{ps.slot, ps.lay} | ls], bs, pts, ebs}
+            end
+          end)
+
+        case info.class do
+          {:mutual_tco, _, _} ->
+            {locs, blinks, ptrs, ebufs}
+
+          _ ->
+            if info.ret_by_ptr do
+              eb = if exported_entry?, do: [{"E#{i}-RB", f.ret} | ebufs], else: ebufs
+
+              {locs, blinks ++ items_int_based(info.ret_slot, f.ret, schema),
+               ["01 #{info.ret_ptr} USAGE POINTER." | ptrs], eb}
+            else
+              {[{info.ret_slot, f.ret} | locs], blinks, ptrs, ebufs}
+            end
+        end
+      end)
+
+    base_locals =
+      Enum.reverse(base_locals) ++
+        Enum.reverse(entry_buf_locals) ++
+        Enum.map(scc_groups, fn {scc_id, {_m, ret}} -> {"S#{scc_id}-R", ret} end)
+
+    all_place_decls =
+      base_locals ++
+        Enum.flat_map(indexed, fn {f, _i} ->
+          info = Map.fetch!(internal_funs, f.name)
+          ps = for s <- info.param_slots, s.by_ptr, do: {s.slot, s.lay}
+          rs = if info.ret_by_ptr, do: [{info.ret_slot, f.ret}], else: []
+          ps ++ rs
+        end)
+
+    base_places =
+      Enum.reduce(all_place_decls, %{}, fn {n, lay}, acc ->
+        index_places(n, lay, schema, acc)
+      end)
+
+    # Mark variables for TCO / mutual-TCO loops when arena is active.
+    tco_marks =
+      if need_arena do
+        tco_m =
+          for {f, i} <- indexed, Map.fetch!(classes, f.name) == :tco, do: "F#{i}-M"
+
+        scc_m = for {scc_id, _} <- scc_groups, do: "S#{scc_id}-M"
+        tco_m ++ scc_m
+      else
+        []
+      end
+
+    shared = %{
+      locals: Enum.reverse(base_locals),
+      ext_locals: [],
+      places: base_places,
+      consts: %{},
+      const_n: 0,
+      lits: %{},
+      lit_n: 0,
+      need_bit: false,
+      need_views: need_views,
+      need_arena: need_arena,
+      arena_hi: arena_hi,
+      arena_cap: arena_cap
+    }
+
+    # Compile each member function into its internal paragraph(s).
+    # Keep mutual-TCO SCC members grouped together right before their `S-{id}-X. EXIT.`.
+    emitted_sccs = MapSet.new()
+
+    {para_blocks, shared, _} =
+      Enum.reduce(indexed, {[], shared, emitted_sccs}, fn {f, i}, {blocks, sh, done_scc} ->
+        case Map.fetch!(classes, f.name) do
+          :plain ->
+            {para, sh} = compile_packed_plain(f, i, internal_funs, known, schema, sh)
+            {[para | blocks], sh, done_scc}
+
+          :tco ->
+            {para, sh} = compile_packed_tco(f, i, internal_funs, known, schema, sh)
+            {[para | blocks], sh, done_scc}
+
+          {:mutual_tco, scc_id, members} ->
+            if MapSet.member?(done_scc, scc_id) do
+              {blocks, sh, done_scc}
+            else
+              {scc_para, sh} =
+                compile_packed_mutual_tco(
+                  scc_id,
+                  members,
+                  idx_of,
+                  internal_funs,
+                  known,
+                  schema,
+                  sh
+                )
+
+              {[scc_para | blocks], sh, MapSet.put(done_scc, scc_id)}
+            end
+        end
+      end)
+
+    # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` blocks for other exported members.
+    host_info = Map.fetch!(internal_funs, host.name)
+    {host_entry_lines, shared} = build_entry_block(host, host_info, "P", "RET", shared, schema)
+
+    others = Enum.filter(comp, &(&1.name != host.name and Map.get(&1, :export, true)))
+
+    {sec_entries, sec_link_items, shared} =
+      Enum.reduce(others, {[], [], shared}, fn g, {eblocks, litems, sh} ->
+        g_info = Map.fetch!(internal_funs, g.name)
+        eid = Map.fetch!(entry_map, g.name)
+        epfx = "E#{g_info.idx}-P"
+        eret = "E#{g_info.idx}-RET"
+
+        g_args =
+          Enum.map(Enum.with_index(g.params, 1), fn {_p, pi} -> "#{epfx}#{pi}" end) ++ [eret]
+
+        {body_ls, sh} = build_entry_block(g, g_info, epfx, eret, sh, schema)
+
+        eblock =
+          "ENTRY \"#{eid}\" USING BY REFERENCE #{Enum.join(g_args, " ")}.\n" <>
+            Enum.map_join(body_ls, "\n", &("    " <> &1))
+
+        g_litems =
+          Enum.flat_map(Enum.with_index(g.params, 1), fn {p, pi} ->
+            items_ext("#{epfx}#{pi}", Muro.IR.param_lay(p), 1, schema)
+          end) ++ items_ext(eret, g.ret, 1, schema)
+
+        {[eblock | eblocks], litems ++ g_litems, sh}
+      end)
+
+    host_args =
+      Enum.map(Enum.with_index(host.params, 1), fn {_p, pi} -> "P#{pi}" end) ++ ["RET"]
+
+    host_link_items =
+      based_view_items(shared.need_views, shared.arena_cap) ++
+        based_link_items ++
+        Enum.flat_map(Enum.with_index(host.params, 1), fn {p, pi} ->
+          items_ext("P#{pi}", Muro.IR.param_lay(p), 1, schema)
+        end) ++
+        items_ext("RET", host.ret, 1, schema) ++
+        sec_link_items
+
+    mark_items = Enum.map(tco_marks, &"01 #{&1} USAGE BINARY-LONG UNSIGNED.")
+
+    ws_items =
+      const_items() ++
+        pool_const_items(shared.consts) ++
+        pool_lit_items(shared.lits) ++
+        scratch_items(shared.need_arena, shared.arena_cap, false) ++
+        Enum.reverse(ptr_items) ++
+        mark_items ++
+        Enum.flat_map(Enum.reverse(shared.locals), fn {n, lay} ->
+          items_int(n, lay, 1, schema)
+        end) ++
+        Enum.flat_map(Enum.reverse(shared.ext_locals), fn {n, lay} ->
+          items_ext(n, lay, 1, schema)
+        end)
+
+    host_text =
+      ([
+         "IDENTIFICATION DIVISION.",
+         "PROGRAM-ID. #{host.id}.",
+         "DATA DIVISION.",
+         "WORKING-STORAGE SECTION.",
+         Enum.map_join(ws_items, "\n", & &1),
+         "LINKAGE SECTION.",
+         Enum.map_join(host_link_items, "\n", & &1),
+         "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(host_args, " ")}.",
+         "MURO-ENTRY.",
+         Enum.map_join(host_entry_lines, "\n", &("    " <> &1))
+       ] ++
+         Enum.reverse(sec_entries) ++
+         Enum.reverse(para_blocks) ++
+         trap_paragraphs() ++
+         ["END PROGRAM #{host.id}.", ""])
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+
+    # Emit thin wrapper PROGRAM-IDs for every secondary exported function so external callers
+    # keep the exact PROGRAM-ID ABI.
+    wrappers =
+      Enum.map(others, fn g ->
+        eid = Map.fetch!(entry_map, g.name)
+        emit_wrapper_program(g, eid, schema)
+      end)
+
+    _ = scc_ret_slot
+    {[host_text | wrappers], shared.need_bit}
+  end
+
+  defp build_entry_block(fun, info, p_pfx, ret_name, sh, schema) do
+    {arena_init, sh} =
+      if sh.need_arena do
+        {k1, sh} = intern_const_shared(sh, :u32, 1)
+        {["SET MK-ARENA-P TO ADDRESS OF MK-ARENA", "MOVE #{k1} TO MK-ARENA-POS"], sh}
+      else
+        {[], sh}
+      end
+
+    {import_ls, sh} =
+      info.param_slots
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], sh}, fn {ps, pi}, {acc, sh} ->
+        if ps.by_ptr do
+          buf = "E#{info.idx}-B#{pi}"
+          {ls, sh} = import_abi_shared("#{p_pfx}#{pi}", buf, ps.lay, sh, schema)
+          {acc ++ ls ++ ["SET #{ps.ptr} TO ADDRESS OF #{buf}"], sh}
+        else
+          {ls, sh} = import_abi_shared("#{p_pfx}#{pi}", ps.slot, ps.lay, sh, schema)
+          {acc ++ ls, sh}
+        end
+      end)
+
+    {ret_setup, export_src} =
+      if info.ret_by_ptr do
+        rbuf = "E#{info.idx}-RB"
+        {["SET #{info.ret_ptr} TO ADDRESS OF #{rbuf}"], rbuf}
+      else
+        {[], info.ret_slot}
+      end
+
+    perf = ["PERFORM #{info.perform}"]
+    {export_ls, sh} = export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
+    {arena_init ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
+  end
+
+  defp compile_packed_plain(fun, idx, internal_funs, known, schema, sh) do
+    info = Map.fetch!(internal_funs, fun.name)
+    st = packed_fun_state(fun, idx, :none, nil, %{}, false, nil, internal_funs, known, schema, sh)
+
+    bind_lines =
+      for(ps <- info.param_slots, ps.by_ptr, do: "SET ADDRESS OF #{ps.slot} TO #{ps.ptr}") ++
+        if(info.ret_by_ptr, do: ["SET ADDRESS OF #{info.ret_slot} TO #{info.ret_ptr}"], else: [])
+
+    st = emit(st, bind_lines)
+    st = comp!(fun.body, "F#{idx}-R", st)
+    lines = Enum.reverse(st.lines)
+
+    body =
+      if lines == [],
+        do: ["    CONTINUE."],
+        else: [Enum.map_join(lines, "\n", &("    " <> &1)) <> "."]
+
+    para = Enum.join(["P-F#{idx}." | body], "\n")
+    {para, extract_shared(st)}
+  end
+
+  defp compile_packed_tco(fun, idx, internal_funs, known, schema, sh) do
+    need_gc = sh.need_arena
+    mark = if need_gc, do: "F#{idx}-M", else: nil
+
+    st =
+      packed_fun_state(
+        fun,
+        idx,
+        :self,
+        "L-F#{idx}",
+        %{},
+        need_gc,
+        mark,
+        internal_funs,
+        known,
+        schema,
+        sh
+      )
+
+    st = comp!(fun.body, "F#{idx}-R", st)
+    lines = Enum.reverse(st.lines)
+
+    head =
+      if need_gc do
+        ["P-F#{idx}.", "    MOVE MK-ARENA-POS TO #{mark}.", "L-F#{idx}."]
+      else
+        ["P-F#{idx}.", "L-F#{idx}."]
+      end
+
+    body =
+      if lines == [] do
+        ["    CONTINUE."]
+      else
+        [Enum.map_join(lines, "\n", &("    " <> &1)) <> "."]
+      end
+
+    para = Enum.join(head ++ body ++ ["P-F#{idx}-X.", "    EXIT."], "\n")
+    {para, extract_shared(st)}
+  end
+
+  defp compile_packed_mutual_tco(scc_id, members, idx_of, internal_funs, known, schema, sh) do
+    need_gc = sh.need_arena
+    mark = if need_gc, do: "S#{scc_id}-M", else: nil
+    ret_slot = "S#{scc_id}-R"
+
+    scc_peers =
+      Map.new(members, fn m ->
+        mi = Map.fetch!(idx_of, m)
+        info = Map.fetch!(internal_funs, m)
+        {m, %{label: "L-F#{mi}", targets: Enum.map(info.param_slots, &{&1.slot, &1.lay})}}
+      end)
+
+    {rev_parts, sh} =
+      Enum.reduce(members, {[], sh}, fn m, {acc, sh} ->
+        mi = Map.fetch!(idx_of, m)
+        fun = Map.fetch!(known, m)
+
+        st =
+          packed_fun_state(
+            fun,
+            mi,
+            :mutual,
+            "L-F#{mi}",
+            scc_peers,
+            need_gc,
+            mark,
+            internal_funs,
+            known,
+            schema,
+            sh
+          )
+
+        st = comp!(fun.body, ret_slot, st)
+        lines = Enum.reverse(st.lines) ++ ["GO TO S-#{scc_id}-X"]
+
+        head =
+          if need_gc do
+            ["P-F#{mi}.", "    MOVE MK-ARENA-POS TO #{mark}.", "L-F#{mi}."]
+          else
+            ["P-F#{mi}.", "L-F#{mi}."]
+          end
+
+        part = Enum.join(head ++ [Enum.map_join(lines, "\n", &("    " <> &1)) <> "."], "\n")
+        {[part | acc], extract_shared(st)}
+      end)
+
+    full =
+      (Enum.reverse(rev_parts) ++ ["S-#{scc_id}-X.", "    EXIT."])
+      |> Enum.join("\n")
+
+    {full, sh}
+  end
+
+  defp packed_fun_state(
+         fun,
+         idx,
+         tco_mode,
+         loop_label,
+         scc_peers,
+         need_gc,
+         mark,
+         internal_funs,
+         known,
+         schema,
+         sh
+       ) do
+    params = Enum.with_index(fun.params, 1)
+
+    %{
+      env: Map.new(params, fn {p, pi} -> {Muro.IR.param_name(p), "F#{idx}-A#{pi}"} end),
+      lays: Map.new(fun.params, fn p -> {Muro.IR.param_name(p), Muro.IR.param_lay(p)} end),
+      places: sh.places,
+      locals: sh.locals,
+      ext_locals: sh.ext_locals,
+      lines: [],
+      tmp: 0,
+      tmp_prefix: "F#{idx}-",
+      fun: fun.name,
+      schema: schema,
+      known: known,
+      need_bit: sh.need_bit,
+      need_views: sh.need_views,
+      need_arena: sh.need_arena,
+      arena_hi: sh.arena_hi,
+      arena_cap: sh.arena_cap,
+      views?: true,
+      consts: sh.consts,
+      const_n: sh.const_n,
+      lits: sh.lits,
+      lit_n: sh.lit_n,
+      tco_mode: tco_mode,
+      tail: tco_mode != :none,
+      loop_label: loop_label,
+      self_targets: Enum.map(params, fn {p, pi} -> {"F#{idx}-A#{pi}", Muro.IR.param_lay(p)} end),
+      scc_peers: scc_peers,
+      internal_funs: internal_funs,
+      need_gc: need_gc,
+      gc_mark: mark
+    }
+  end
+
+  defp extract_shared(st) do
+    %{
+      locals: st.locals,
+      ext_locals: st.ext_locals,
+      places: st.places,
+      consts: st.consts,
+      const_n: st.const_n,
+      lits: st.lits,
+      lit_n: st.lit_n,
+      need_bit: st.need_bit,
+      need_views: st.need_views,
+      need_arena: st.need_arena,
+      arena_hi: st.arena_hi,
+      arena_cap: st.arena_cap
+    }
+  end
+
+  defp emit_wrapper_program(fun, entry_id, schema) do
+    params = Enum.with_index(fun.params, 1)
+    args = Enum.map(params, fn {_p, i} -> "P#{i}" end) ++ ["RET"]
+
+    link_items =
+      Enum.flat_map(params, fn {p, i} -> items_ext("P#{i}", Muro.IR.param_lay(p), 1, schema) end) ++
+        items_ext("RET", fun.ret, 1, schema)
+
+    [
+      "IDENTIFICATION DIVISION.",
+      "PROGRAM-ID. #{fun.id}.",
+      "DATA DIVISION.",
+      "LINKAGE SECTION.",
+      Enum.map_join(link_items, "\n", & &1),
+      "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(args, " ")}.",
+      "MURO-ENTRY.",
+      "    CALL \"#{entry_id}\" USING BY REFERENCE #{Enum.join(args, " ")}",
+      "    GOBACK.",
+      "END PROGRAM #{fun.id}.",
+      ""
+    ]
     |> Enum.join("\n")
     |> Kernel.<>("\n")
   end
 
-  defp const_items do
+  # -- truly recursive PROGRAM-ID (IS RECURSIVE + LOCAL-STORAGE) -----------
+
+  defp emit_recursive_fun(fun, known, schema) do
+    params = Enum.with_index(fun.params, 1)
+
+    places =
+      Enum.reduce(params, %{"RET" => fun.ret}, fn {p, i}, acc ->
+        index_places("P#{i}", Muro.IR.param_lay(p), schema, acc)
+      end)
+      |> then(&index_places("RET", fun.ret, schema, &1))
+
+    st = %{
+      env: Map.new(params, fn {p, i} -> {Muro.IR.param_name(p), "P#{i}"} end),
+      lays: Map.new(fun.params, fn p -> {Muro.IR.param_name(p), Muro.IR.param_lay(p)} end),
+      places: places,
+      locals: [],
+      ext_locals: [],
+      lines: [],
+      tmp: 0,
+      tmp_prefix: "",
+      fun: fun.name,
+      schema: schema,
+      known: known,
+      need_bit: false,
+      need_views: false,
+      need_arena: false,
+      arena_hi: 0,
+      arena_cap: 0,
+      views?: false,
+      consts: %{},
+      const_n: 0,
+      lits: %{},
+      lit_n: 0,
+      tco_mode: :none,
+      tail: false,
+      loop_label: nil,
+      self_targets: [],
+      scc_peers: %{},
+      internal_funs: %{},
+      need_gc: false,
+      gc_mark: nil
+    }
+
+    st = comp!(fun.body, "RET", st)
+    args = Enum.map(params, fn {_p, i} -> "P#{i}" end) ++ ["RET"]
+
+    ws_items = const_items() ++ pool_const_items(st.consts) ++ pool_lit_items(st.lits)
+
+    local_items =
+      scratch_items(false, 0, false) ++
+        Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} ->
+          items_ext(n, lay, 1, schema)
+        end)
+
+    link_items =
+      Enum.flat_map(params, fn {p, i} -> items_ext("P#{i}", Muro.IR.param_lay(p), 1, schema) end) ++
+        items_ext("RET", fun.ret, 1, schema)
+
+    body = Enum.reverse(st.lines) ++ ["GOBACK."]
+
+    text =
+      ([
+         "IDENTIFICATION DIVISION.",
+         "PROGRAM-ID. #{fun.id} IS RECURSIVE.",
+         "DATA DIVISION.",
+         "WORKING-STORAGE SECTION.",
+         Enum.map_join(ws_items, "\n", & &1),
+         "LOCAL-STORAGE SECTION.",
+         Enum.map_join(local_items, "\n", & &1),
+         "LINKAGE SECTION.",
+         Enum.map_join(link_items, "\n", & &1),
+         "PROCEDURE DIVISION USING BY REFERENCE #{Enum.join(args, " ")}.",
+         "MURO-ENTRY.",
+         Enum.map_join(body, "\n", &("    " <> &1))
+       ] ++
+         trap_paragraphs() ++
+         ["END PROGRAM #{fun.id}.", ""])
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+
+    {text, st.need_bit}
+  end
+
+  defp trap_paragraphs do
     [
-      "01 MK-HALF USAGE BINARY-DOUBLE UNSIGNED VALUE 9223372036854775808.",
-      "01 MK-Z USAGE BINARY-DOUBLE SIGNED VALUE -9223372036854775808."
+      "MURO-TRAP.",
+      "    DISPLAY \"cobol: slice capacity\" UPON SYSERR",
+      "    STOP RUN RETURNING 1.",
+      "MURO-NAT-TRAP.",
+      "    DISPLAY \"cobol: nat overflow\" UPON SYSERR",
+      "    STOP RUN RETURNING 1."
     ]
   end
 
-  defp scratch_items do
+  # -- storage items and pools ---------------------------------------------
+
+  defp const_items do
     [
+      "01 MK-HALF USAGE BINARY-DOUBLE UNSIGNED VALUE #{@half}.",
+      "01 MK-Z USAGE BINARY-DOUBLE SIGNED VALUE -#{@half}.",
+      "01 MK-I64MAX USAGE BINARY-DOUBLE SIGNED VALUE #{@i64max}.",
+      "01 MK-U64MAX USAGE BINARY-DOUBLE UNSIGNED VALUE #{@u64max}."
+    ]
+  end
+
+  defp scratch_items(need_arena?, arena_cap, need_standalone_mark?) do
+    base = [
       "01 MK-CELL.",
       "   03 MK-N USAGE BINARY-CHAR UNSIGNED.",
       "   03 MK-X REDEFINES MK-N PIC X.",
@@ -429,14 +1991,617 @@ defmodule Muro.Emit.Cobol do
       "01 MK-V USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-T USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-S USAGE BINARY-DOUBLE SIGNED.",
+      "01 MK-S2 USAGE BINARY-DOUBLE SIGNED.",
       "01 MK-I USAGE BINARY-LONG UNSIGNED.",
       "01 MK-J USAGE BINARY-LONG UNSIGNED.",
-      "01 MK-D PIC S9(38).",
+      "01 MK-E USAGE BINARY-LONG UNSIGNED.",
       "01 MK-Q USAGE BINARY-CHAR UNSIGNED.",
       "01 MK-W USAGE BINARY-CHAR UNSIGNED.",
       "01 MK-F USAGE BINARY-CHAR UNSIGNED."
     ]
+
+    mark =
+      if need_standalone_mark? do
+        ["01 MK-M0 USAGE BINARY-LONG UNSIGNED."]
+      else
+        []
+      end
+
+    arena =
+      if need_arena? do
+        [
+          "01 MK-ARENA-P USAGE POINTER.",
+          "01 MK-ARENA-PR REDEFINES MK-ARENA-P PIC X(8).",
+          "01 MK-ARENA-POS USAGE BINARY-LONG UNSIGNED VALUE 1.",
+          "01 MK-GC-SRC USAGE BINARY-LONG UNSIGNED.",
+          "01 MK-GC-DST USAGE BINARY-LONG UNSIGNED.",
+          "01 MK-GC-LEN USAGE BINARY-LONG UNSIGNED.",
+          "01 MK-ARENA PIC X(#{arena_cap})."
+        ]
+      else
+        []
+      end
+
+    base ++ mark ++ arena
   end
+
+  defp based_view_items(false, _cap), do: []
+
+  defp based_view_items(true, arena_cap) do
+    sz = max(@cap, arena_cap)
+
+    [
+      "01 MK-VA PIC X(#{sz}) BASED.",
+      "01 MK-VB PIC X(#{sz}) BASED."
+    ]
+  end
+
+  defp pool_const_items(consts) do
+    consts
+    |> Enum.sort_by(fn {_k, {idx, _name}} -> idx end)
+    |> Enum.map(fn {{kind, val}, {_idx, name}} ->
+      "01 #{name} USAGE #{const_usage(kind)} VALUE #{val}."
+    end)
+  end
+
+  defp const_usage(:u8), do: "BINARY-CHAR UNSIGNED"
+  defp const_usage(:u16), do: "BINARY-SHORT UNSIGNED"
+  defp const_usage(:u32), do: "BINARY-LONG UNSIGNED"
+  defp const_usage(:u64), do: "BINARY-DOUBLE UNSIGNED"
+  defp const_usage(:i64), do: "BINARY-DOUBLE SIGNED"
+
+  defp pool_lit_items(lits) do
+    lits
+    |> Enum.sort_by(fn {_bin, {idx, _name}} -> idx end)
+    |> Enum.map(fn {bin, {_idx, name}} ->
+      len = byte_size(bin)
+
+      hex_parts =
+        bin
+        |> :binary.bin_to_list()
+        |> Enum.chunk_every(32)
+        |> Enum.map(fn chunk ->
+          hex =
+            Enum.map_join(chunk, fn b ->
+              b |> Integer.to_string(16) |> String.pad_leading(2, "0")
+            end)
+
+          "X\"#{hex}\""
+        end)
+
+      case hex_parts do
+        [one] -> "01 #{name} PIC X(#{len}) VALUE #{one}."
+        many -> "01 #{name} PIC X(#{len}) VALUE\n    #{Enum.join(many, " &\n    ")}."
+      end
+    end)
+  end
+
+  defp intern_const(st, kind, val) do
+    key = {kind, val}
+
+    case Map.get(st.consts, key) do
+      {_idx, name} ->
+        {name, st}
+
+      nil ->
+        n = st.const_n + 1
+        name = "MK-K#{n}"
+        {name, %{st | consts: Map.put(st.consts, key, {n, name}), const_n: n}}
+    end
+  end
+
+  defp intern_const_shared(sh, kind, val) do
+    key = {kind, val}
+
+    case Map.get(sh.consts, key) do
+      {_idx, name} ->
+        {name, sh}
+
+      nil ->
+        n = sh.const_n + 1
+        name = "MK-K#{n}"
+        {name, %{sh | consts: Map.put(sh.consts, key, {n, name}), const_n: n}}
+    end
+  end
+
+  defp intern_lit(st, bin) when is_binary(bin) and byte_size(bin) > 0 do
+    case Map.get(st.lits, bin) do
+      {_idx, name} ->
+        {name, st}
+
+      nil ->
+        n = st.lit_n + 1
+        name = "MK-L#{n}"
+        {name, %{st | lits: Map.put(st.lits, bin, {n, name}), lit_n: n}}
+    end
+  end
+
+  defp move_const(st, _kind, 0, dest), do: {["MOVE ZERO TO #{dest}"], st}
+
+  defp move_const(st, kind, val, dest) do
+    {cname, st} = intern_const(st, kind, val)
+    {["MOVE #{cname} TO #{dest}"], st}
+  end
+
+  # -- external ABI <-> internal view conversion ---------------------------
+
+  defp import_abi_lines(ext, int, lay, st) do
+    case lay do
+      :slice ->
+        {k1, st} = intern_const(st, :u32, 1)
+
+        {[
+           "SET #{piece(int, "P")} TO ADDRESS OF #{piece(ext, "B")}",
+           "MOVE #{k1} TO #{piece(int, "O")}",
+           "MOVE #{piece(ext, "L")} TO #{piece(int, "L")}"
+         ], %{st | need_views: true}}
+
+      :string ->
+        {k1, st} = intern_const(st, :u32, 1)
+
+        {[
+           "SET #{piece(int, "P")} TO ADDRESS OF #{piece(ext, "B")}",
+           "MOVE #{k1} TO #{piece(int, "O")}",
+           "MOVE #{piece(ext, "L")} TO #{piece(int, "L")}",
+           "MOVE #{piece(ext, "C")} TO #{piece(int, "C")}"
+         ], %{st | need_views: true}}
+
+      {:pair, a, b} ->
+        {la, st} = import_abi_lines(piece(ext, "A"), piece(int, "A"), a, st)
+        {lb, st} = import_abi_lines(piece(ext, "R"), piece(int, "R"), b, st)
+        {la ++ lb, st}
+
+      {:opt, p} ->
+        {lp, st} = import_abi_lines(piece(ext, "P"), piece(int, "P"), p, st)
+
+        {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "IF #{piece(ext, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      :bunc ->
+        {lp, st} = import_abi_lines(piece(ext, "P"), piece(int, "P"), {:pair, :u8, :slice}, st)
+
+        {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "IF #{piece(ext, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      {:data, dname} ->
+        spec = Map.fetch!(st.schema, dname)
+
+        {whens, st} =
+          spec.ctors
+          |> Enum.with_index()
+          |> Enum.reduce({[], st}, fn {c, ci}, {wacc, st} ->
+            {fls, st} =
+              c.fields
+              |> Enum.with_index()
+              |> Enum.reduce({[], st}, fn {fl, fi}, {facc, st} ->
+                {ls, st} =
+                  import_abi_lines(
+                    piece(ext, "C#{ci}F#{fi}"),
+                    piece(int, "C#{ci}F#{fi}"),
+                    fl,
+                    st
+                  )
+
+                {facc ++ ls, st}
+              end)
+
+            if fls == [], do: {wacc, st}, else: {wacc ++ ["WHEN #{ci}"] ++ fls, st}
+          end)
+
+        cond do
+          whens == [] ->
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}"], st}
+
+          length(spec.ctors) == 1 ->
+            [_when0 | body] = whens
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}"] ++ body, st}
+
+          true ->
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "EVALUATE #{piece(ext, "G")}"] ++
+               whens ++ ["END-EVALUATE"], st}
+        end
+
+      _ ->
+        {["MOVE #{ext} TO #{int}"], st}
+    end
+  end
+
+  # Like import_abi_lines, but copies slice/string bytes into MK-ARENA so a
+  # reusable external-ABI temp returned by a recursive CALL cannot be clobbered.
+  defp import_abi_owned(ext, int, lay, st) do
+    case lay do
+      :slice ->
+        el = piece(ext, "L")
+        eb = piece(ext, "B")
+
+        lines = [
+          "MOVE #{el} TO #{piece(int, "L")}",
+          "IF #{el} > 0",
+          "MOVE MK-ARENA-POS TO MK-J",
+          "ADD #{el} TO MK-J",
+          "IF MK-J > #{st.arena_cap + 1}",
+          "PERFORM MURO-TRAP",
+          "END-IF",
+          "SET #{piece(int, "P")} TO MK-ARENA-P",
+          "MOVE MK-ARENA-POS TO #{piece(int, "O")}",
+          "MOVE #{eb}(1:#{el}) TO MK-ARENA(MK-ARENA-POS:#{el})",
+          "ADD #{el} TO MK-ARENA-POS",
+          "END-IF"
+        ]
+
+        {lines, %{st | need_views: true, need_arena: true}}
+
+      :string ->
+        {ls, st} = import_abi_owned(ext, int, :slice, st)
+        {ls ++ ["MOVE #{piece(ext, "C")} TO #{piece(int, "C")}"], st}
+
+      {:pair, a, b} ->
+        {la, st} = import_abi_owned(piece(ext, "A"), piece(int, "A"), a, st)
+        {lb, st} = import_abi_owned(piece(ext, "R"), piece(int, "R"), b, st)
+        {la ++ lb, st}
+
+      {:opt, p} ->
+        {lp, st} = import_abi_owned(piece(ext, "P"), piece(int, "P"), p, st)
+
+        {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "IF #{piece(ext, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      :bunc ->
+        {lp, st} = import_abi_owned(piece(ext, "P"), piece(int, "P"), {:pair, :u8, :slice}, st)
+
+        {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "IF #{piece(ext, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      {:data, dname} ->
+        spec = Map.fetch!(st.schema, dname)
+
+        {whens, st} =
+          spec.ctors
+          |> Enum.with_index()
+          |> Enum.reduce({[], st}, fn {c, ci}, {wacc, st} ->
+            {fls, st} =
+              c.fields
+              |> Enum.with_index()
+              |> Enum.reduce({[], st}, fn {fl, fi}, {facc, st} ->
+                {ls, st} =
+                  import_abi_owned(
+                    piece(ext, "C#{ci}F#{fi}"),
+                    piece(int, "C#{ci}F#{fi}"),
+                    fl,
+                    st
+                  )
+
+                {facc ++ ls, st}
+              end)
+
+            if fls == [], do: {wacc, st}, else: {wacc ++ ["WHEN #{ci}"] ++ fls, st}
+          end)
+
+        cond do
+          whens == [] ->
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}"], st}
+
+          length(spec.ctors) == 1 ->
+            [_when0 | body] = whens
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}"] ++ body, st}
+
+          true ->
+            {["MOVE #{piece(ext, "G")} TO #{piece(int, "G")}", "EVALUATE #{piece(ext, "G")}"] ++
+               whens ++ ["END-EVALUATE"], st}
+        end
+
+      _ ->
+        {["MOVE #{ext} TO #{int}"], st}
+    end
+  end
+
+  defp export_abi_lines(int, ext, lay, st) do
+    case lay do
+      :slice ->
+        il = piece(int, "L")
+        io = piece(int, "O")
+        ip = piece(int, "P")
+
+        {[
+           "MOVE #{il} TO #{piece(ext, "L")}",
+           "IF #{il} > 0",
+           "SET ADDRESS OF MK-VA TO #{ip}",
+           "MOVE MK-VA(#{io}:#{il}) TO #{piece(ext, "B")}(1:#{il})",
+           "END-IF"
+         ], %{st | need_views: true}}
+
+      :string ->
+        il = piece(int, "L")
+        io = piece(int, "O")
+        ip = piece(int, "P")
+
+        {[
+           "MOVE #{il} TO #{piece(ext, "L")}",
+           "MOVE #{piece(int, "C")} TO #{piece(ext, "C")}",
+           "IF #{il} > 0",
+           "SET ADDRESS OF MK-VA TO #{ip}",
+           "MOVE MK-VA(#{io}:#{il}) TO #{piece(ext, "B")}(1:#{il})",
+           "END-IF"
+         ], %{st | need_views: true}}
+
+      {:pair, a, b} ->
+        {la, st} = export_abi_lines(piece(int, "A"), piece(ext, "A"), a, st)
+        {lb, st} = export_abi_lines(piece(int, "R"), piece(ext, "R"), b, st)
+        {la ++ lb, st}
+
+      {:opt, p} ->
+        {lp, st} = export_abi_lines(piece(int, "P"), piece(ext, "P"), p, st)
+
+        {["MOVE #{piece(int, "G")} TO #{piece(ext, "G")}", "IF #{piece(int, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      :bunc ->
+        {lp, st} = export_abi_lines(piece(int, "P"), piece(ext, "P"), {:pair, :u8, :slice}, st)
+
+        {["MOVE #{piece(int, "G")} TO #{piece(ext, "G")}", "IF #{piece(int, "G")} = 1"] ++
+           lp ++ ["END-IF"], st}
+
+      {:data, dname} ->
+        spec = Map.fetch!(st.schema, dname)
+
+        {whens, st} =
+          spec.ctors
+          |> Enum.with_index()
+          |> Enum.reduce({[], st}, fn {c, ci}, {wacc, st} ->
+            {fls, st} =
+              c.fields
+              |> Enum.with_index()
+              |> Enum.reduce({[], st}, fn {fl, fi}, {facc, st} ->
+                {ls, st} =
+                  export_abi_lines(
+                    piece(int, "C#{ci}F#{fi}"),
+                    piece(ext, "C#{ci}F#{fi}"),
+                    fl,
+                    st
+                  )
+
+                {facc ++ ls, st}
+              end)
+
+            if fls == [], do: {wacc, st}, else: {wacc ++ ["WHEN #{ci}"] ++ fls, st}
+          end)
+
+        cond do
+          whens == [] ->
+            {["MOVE #{piece(int, "G")} TO #{piece(ext, "G")}"], st}
+
+          length(spec.ctors) == 1 ->
+            [_when0 | body] = whens
+            {["MOVE #{piece(int, "G")} TO #{piece(ext, "G")}"] ++ body, st}
+
+          true ->
+            {["MOVE #{piece(int, "G")} TO #{piece(ext, "G")}", "EVALUATE #{piece(int, "G")}"] ++
+               whens ++ ["END-EVALUATE"], st}
+        end
+
+      _ ->
+        {["MOVE #{int} TO #{ext}"], st}
+    end
+  end
+
+  defp needs_abi_conv?(lay) when lay in [:nat, :u8, :u32, :u64, :i64, :wbool, :unit], do: false
+  defp needs_abi_conv?(_), do: true
+
+  defp import_abi_shared(ext, int, lay, sh, schema) do
+    fake = %{consts: sh.consts, const_n: sh.const_n, need_views: sh.need_views, schema: schema}
+    {ls, fake} = import_abi_lines(ext, int, lay, fake)
+    {ls, %{sh | consts: fake.consts, const_n: fake.const_n, need_views: fake.need_views}}
+  end
+
+  defp export_abi_shared(int, ext, lay, sh, schema) do
+    fake = %{consts: sh.consts, const_n: sh.const_n, need_views: sh.need_views, schema: schema}
+    {ls, fake} = export_abi_lines(int, ext, lay, fake)
+    {ls, %{sh | consts: fake.consts, const_n: fake.const_n, need_views: fake.need_views}}
+  end
+
+  # -- arena compaction for TCO loops --------------------------------------
+
+  defp gc_compact_lines(targets, st) do
+    mark = st.gc_mark
+
+    reloc_lines =
+      Enum.flat_map(targets, fn {place, lay} ->
+        gc_reloc_place(place, lay, mark, st.schema)
+      end)
+
+    if reloc_lines == [] do
+      [
+        "IF MK-ARENA-POS > #{st.arena_hi}",
+        "MOVE #{mark} TO MK-ARENA-POS",
+        "END-IF"
+      ]
+    else
+      [
+        "IF MK-ARENA-POS > #{st.arena_hi}",
+        "MOVE MK-ARENA-POS TO MK-GC-SRC",
+        "MOVE MK-ARENA-POS TO MK-GC-DST"
+      ] ++
+        reloc_lines ++
+        [
+          "MOVE MK-GC-DST TO MK-GC-LEN",
+          "SUBTRACT MK-GC-SRC FROM MK-GC-LEN",
+          "IF MK-GC-LEN > 0",
+          "MOVE MK-ARENA(MK-GC-SRC:MK-GC-LEN) TO MK-ARENA(#{mark}:MK-GC-LEN)",
+          "END-IF",
+          "MOVE #{mark} TO MK-ARENA-POS",
+          "ADD MK-GC-LEN TO MK-ARENA-POS",
+          "END-IF"
+        ]
+    end
+  end
+
+  defp gc_reloc_place(place, lay, mark, schema) do
+    case lay do
+      l when l in [:slice, :string] ->
+        pl = piece(place, "L")
+        po = piece(place, "O")
+        pr = piece(place, "PR")
+
+        [
+          "IF #{pl} > 0 AND #{pr} = MK-ARENA-PR AND #{po} >= #{mark}",
+          "MOVE MK-ARENA(#{po}:#{pl}) TO MK-ARENA(MK-GC-DST:#{pl})",
+          "MOVE MK-GC-DST TO MK-J",
+          "SUBTRACT MK-GC-SRC FROM MK-J",
+          "ADD #{mark} TO MK-J",
+          "MOVE MK-J TO #{po}",
+          "ADD #{pl} TO MK-GC-DST",
+          "END-IF"
+        ]
+
+      {:pair, a, b} ->
+        gc_reloc_place(piece(place, "A"), a, mark, schema) ++
+          gc_reloc_place(piece(place, "R"), b, mark, schema)
+
+      {:opt, p} ->
+        inner = gc_reloc_place(piece(place, "P"), p, mark, schema)
+        if inner == [], do: [], else: ["IF #{piece(place, "G")} = 1"] ++ inner ++ ["END-IF"]
+
+      :bunc ->
+        inner = gc_reloc_place(piece(place, "P"), {:pair, :u8, :slice}, mark, schema)
+        if inner == [], do: [], else: ["IF #{piece(place, "G")} = 1"] ++ inner ++ ["END-IF"]
+
+      {:data, dname} ->
+        spec = Map.fetch!(schema, dname)
+
+        whens =
+          spec.ctors
+          |> Enum.with_index()
+          |> Enum.flat_map(fn {c, ci} ->
+            ls =
+              c.fields
+              |> Enum.with_index()
+              |> Enum.flat_map(fn {fl, fi} ->
+                gc_reloc_place(piece(place, "C#{ci}F#{fi}"), fl, mark, schema)
+              end)
+
+            if ls == [], do: [], else: ["WHEN #{ci}"] ++ ls
+          end)
+
+        cond do
+          whens == [] -> []
+          length(spec.ctors) == 1 -> tl(whens)
+          true -> ["EVALUATE #{piece(place, "G")}"] ++ whens ++ ["END-EVALUATE"]
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp arena_bounds(max_live_slices) do
+    live_bytes = max_live_slices * @cap
+    hi = max(65_536, live_bytes + 16_384)
+    cap = hi + live_bytes + 16_384
+    {hi, cap}
+  end
+
+  defp fun_uses_views?(fun, schema) do
+    Enum.any?(fun.params, &has_view_lay?(Muro.IR.param_lay(&1), schema)) or
+      has_view_lay?(fun.ret, schema) or
+      term_uses_views?(fun.body)
+  end
+
+  defp term_uses_views?(t) when is_tuple(t) and tuple_size(t) > 0 do
+    elem(t, 0) in [
+      :byt,
+      :str,
+      :bcat,
+      :scat,
+      :blen,
+      :slen,
+      :beq,
+      :seq,
+      :bsub,
+      :bget,
+      :btil,
+      :baft,
+      :bunc,
+      :sbytes
+    ] or
+      t |> Tuple.to_list() |> Enum.any?(&term_uses_views?/1)
+  end
+
+  defp term_uses_views?(t) when is_list(t), do: Enum.any?(t, &term_uses_views?/1)
+  defp term_uses_views?(_), do: false
+
+  defp term_needs_arena?({:bcat, _, _}, _known, _schema), do: true
+  defp term_needs_arena?({:scat, _, _}, _known, _schema), do: true
+
+  defp term_needs_arena?({:call, name, args}, known, schema) when is_binary(name) do
+    ret_has_slice? =
+      case Map.get(known, name) do
+        %{ret: ret} -> has_view_lay?(ret, schema)
+        _ -> false
+      end
+
+    # Calling an external recursive function that returns a slice copies into arena.
+    ret_has_slice? or Enum.any?(args, &term_needs_arena?(&1, known, schema))
+  end
+
+  defp term_needs_arena?(t, known, schema) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&term_needs_arena?(&1, known, schema))
+  end
+
+  defp term_needs_arena?(t, known, schema) when is_list(t) do
+    Enum.any?(t, &term_needs_arena?(&1, known, schema))
+  end
+
+  defp term_needs_arena?(_, _known, _schema), do: false
+
+  defp has_view_lay?(:slice, _schema), do: true
+  defp has_view_lay?(:string, _schema), do: true
+  defp has_view_lay?(:bunc, _schema), do: true
+
+  defp has_view_lay?({:pair, a, b}, schema),
+    do: has_view_lay?(a, schema) or has_view_lay?(b, schema)
+
+  defp has_view_lay?({:opt, p}, schema), do: has_view_lay?(p, schema)
+
+  defp has_view_lay?({:data, dname}, schema) do
+    case Map.get(schema, dname) do
+      %{ctors: ctors} ->
+        Enum.any?(ctors, fn c -> Enum.any?(c.fields, &has_view_lay?(&1, schema)) end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp has_view_lay?(_, _schema), do: false
+
+  defp count_slice_leaves_params(params, schema) do
+    Enum.reduce(params, 0, fn p, acc ->
+      acc + count_slice_leaves(Muro.IR.param_lay(p), schema)
+    end)
+  end
+
+  defp count_slice_leaves(:slice, _schema), do: 1
+  defp count_slice_leaves(:string, _schema), do: 1
+  defp count_slice_leaves(:bunc, _schema), do: 1
+
+  defp count_slice_leaves({:pair, a, b}, schema),
+    do: count_slice_leaves(a, schema) + count_slice_leaves(b, schema)
+
+  defp count_slice_leaves({:opt, p}, schema), do: count_slice_leaves(p, schema)
+
+  defp count_slice_leaves({:data, dname}, schema) do
+    case Map.get(schema, dname) do
+      %{ctors: ctors} ->
+        ctors
+        |> Enum.map(fn c -> Enum.reduce(c.fields, 0, &(count_slice_leaves(&1, schema) + &2)) end)
+        |> Enum.max(fn -> 0 end)
+
+      _ ->
+        0
+    end
+  end
+
+  defp count_slice_leaves(_, _schema), do: 0
 
   # -- layouts and data ----------------------------------------------------
 
@@ -510,9 +2675,7 @@ defmodule Muro.Emit.Cobol do
   defp type_lay({:word, {:ty, :u64}, []}, _book), do: :u64
   defp type_lay({:word, :bool, []}, _book), do: :wbool
   defp type_lay({:word, {:optk, k}, []}, _book), do: {:opt, word_lay(k)}
-
   defp type_lay({:word, :opt, [a]}, book), do: {:opt, type_lay(a, book)}
-
   defp type_lay({:prod, a, b}, book), do: {:pair, type_lay(a, book), type_lay(b, book)}
 
   defp type_lay({:var, name}, book) do
@@ -602,6 +2765,25 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
+  defp refuse_term(t, name) do
+    cond do
+      term_has?(t, :bfold) -> boom("cobol: fold in #{name}")
+      term_has?(t, :lam) -> boom("cobol: lambda in #{name}")
+      term_has?(t, :f32) -> boom("cobol: machine in #{name} (f32)")
+      stream_term?(t) -> boom("cobol: stream in #{name}")
+      true -> :ok
+    end
+  end
+
+  defp stream_term?(t), do: term_has?(t, :uncons) or term_has?(t, :stream) or term_has?(t, :nu)
+
+  defp term_has?(t, tag) when is_tuple(t) and tuple_size(t) > 0 do
+    elem(t, 0) == tag or t |> Tuple.to_list() |> Enum.any?(&term_has?(&1, tag))
+  end
+
+  defp term_has?(t, tag) when is_list(t), do: Enum.any?(t, &term_has?(&1, tag))
+  defp term_has?(_, _), do: false
+
   # -- statements ----------------------------------------------------------
 
   defp comp!(tm, dest, st) do
@@ -611,7 +2793,27 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
+  defp eval_ro({:var, name}, _lay, st) do
+    src = Map.get(st.env, name) || boom("cobol: unsupported in #{st.fun}")
+    {src, st}
+  end
+
+  defp eval_ro(tm, lay, st) do
+    {tmp, st} = alloc(lay, st)
+    tail = st.tail
+    st = comp!(tm, tmp, %{st | tail: false})
+    {tmp, %{st | tail: tail}}
+  end
+
   defp comp({:let, _name, :erased, _g, _val, body}, dest, st), do: comp(body, dest, st)
+
+  defp comp({:let, name, lay, _g, {:var, src_name}, body}, dest, st) do
+    src = Map.get(st.env, src_name) || boom("cobol: unsupported in #{st.fun}")
+    outer = st
+    st = %{st | env: Map.put(st.env, name, src), lays: Map.put(st.lays, name, lay)}
+    st = comp!(body, dest, st)
+    {:ok, %{st | env: outer.env, lays: outer.lays}}
+  end
 
   defp comp({:let, name, lay, _g, val, body}, dest, st) do
     demand_lay(lay, st.schema, st.fun)
@@ -627,14 +2829,13 @@ defmodule Muro.Emit.Cobol do
   defp comp({:letp, a, b, scrut, body}, dest, st) do
     lay = lay_of(scrut, st)
     {la, lb} = pair_halves(lay)
-    {tmp, st} = alloc(lay, st)
     tail = st.tail
-    st = comp!(scrut, tmp, %{st | tail: false})
+    {place, st} = eval_ro(scrut, lay, %{st | tail: false})
     outer = st
 
     st = %{
       st
-      | env: st.env |> Map.put(a, piece(tmp, "A")) |> Map.put(b, piece(tmp, "R")),
+      | env: st.env |> Map.put(a, piece(place, "A")) |> Map.put(b, piece(place, "R")),
         lays: st.lays |> Map.put(a, la) |> Map.put(b, lb),
         tail: tail
     }
@@ -648,24 +2849,91 @@ defmodule Muro.Emit.Cobol do
     comp(arm_body(none), dest, st)
   end
 
+  # Fused match on sliceGet (avoids Opt U8 temp allocation and tag write/test).
+  defp comp({:match, {:bget, s, i}, arms}, dest, st) do
+    some = arm!(arms, "wsome")
+    none = arm!(arms, "wnone")
+    [binder] = suc_binders(some)
+    tail = st.tail
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {bvar, st} = alloc(:u8, st)
+
+    bound = %{
+      st
+      | env: Map.put(st.env, binder, bvar),
+        lays: Map.put(st.lays, binder, :u8),
+        tail: tail
+    }
+
+    {slines, st} = isolate(st, bound, fn s2 -> comp!(arm_body(some), dest, s2) end)
+    {nlines, st} = isolate(st, %{st | tail: tail}, fn s2 -> comp!(arm_body(none), dest, s2) end)
+    {:ok, emit_fused_bget(ss, i, bvar, slines, nlines, %{st | tail: tail})}
+  end
+
+  # Fused match on sliceUncons in view mode (avoids Bunc temp).
+  defp comp({:match, {:bunc, s}, arms}, dest, %{views?: true} = st) do
+    just = arm!(arms, "just")
+    nothing = arm!(arms, "nothing")
+    [binder] = suc_binders(just)
+    tail = st.tail
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {pair_var, st} = alloc({:pair, :u8, :slice}, st)
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+    byte = piece(pair_var, "A")
+    rest = piece(pair_var, "R")
+
+    bound = %{
+      st
+      | env: Map.put(st.env, binder, pair_var),
+        lays: Map.put(st.lays, binder, {:pair, :u8, :slice}),
+        tail: tail
+    }
+
+    {jlines, st} = isolate(st, bound, fn s2 -> comp!(arm_body(just), dest, s2) end)
+
+    {nlines, st} =
+      isolate(st, %{st | tail: tail}, fn s2 -> comp!(arm_body(nothing), dest, s2) end)
+
+    lines =
+      [
+        "IF #{sl} > 0",
+        "SET ADDRESS OF MK-VA TO #{sp}",
+        "MOVE MK-VA(#{so}:1) TO MK-X",
+        "MOVE MK-N TO #{byte}",
+        "SET #{piece(rest, "P")} TO #{sp}",
+        "MOVE #{so} TO #{piece(rest, "O")}",
+        "ADD 1 TO #{piece(rest, "O")}",
+        "MOVE #{sl} TO #{piece(rest, "L")}",
+        "SUBTRACT 1 FROM #{piece(rest, "L")}"
+      ] ++ jlines ++ ["ELSE"] ++ nlines ++ ["END-IF"]
+
+    {:ok, emit(%{st | tail: tail, need_views: true}, lines)}
+  end
+
   defp comp({:match, scrut, arms}, dest, st) do
     case lay_of(scrut, st) do
       :abort ->
         {:ok, comp!(scrut, dest, st)}
 
+      :wbool ->
+        tarm = arm!(arms, "wtrue")
+        farm = arm!(arms, "wfalse")
+        {:ok, comp_cond(scrut, arm_body(tarm), arm_body(farm), dest, st)}
+
       lay ->
         demand_lay(lay, st.schema, st.fun)
-        {tmp, st} = alloc(lay, st)
         tail = st.tail
-        st = comp!(scrut, tmp, %{st | tail: false})
-        {:ok, match_on(lay, tmp, arms, dest, %{st | tail: tail})}
+        {place, st} = eval_ro(scrut, lay, %{st | tail: false})
+        {:ok, match_on(lay, place, arms, dest, %{st | tail: tail})}
     end
   end
 
   defp comp({:var, name}, dest, st) do
     src = Map.get(st.env, name) || boom("cobol: unsupported in #{st.fun}")
     lay = Map.get(st.lays, name) || boom("cobol: unsupported in #{st.fun}")
-    {:ok, emit(st, move_lines(src, dest, lay, st.schema))}
+    {:ok, emit(st, move_lines(src, dest, lay, st))}
   end
 
   defp comp({:call, name, args}, dest, st) do
@@ -676,77 +2944,27 @@ defmodule Muro.Emit.Cobol do
       boom("cobol: unsupported in #{st.fun}")
     end
 
-    if st.tco and st.tail and name == st.fun and dest == "RET" do
-      {updates, st} =
-        args
-        |> Enum.zip(lays)
-        |> Enum.with_index(1)
-        |> Enum.reduce({[], %{st | tail: false}}, fn {{arg, lay}, i}, {acc, st} ->
-          target = "A#{i}"
+    cond do
+      st.tail and st.tco_mode == :self and name == st.fun ->
+        {:ok, comp_self_tco_call(args, st)}
 
-          case arg do
-            {:var, vname} when is_map_key(st.env, vname) ->
-              if Map.fetch!(st.env, vname) == target do
-                {acc, st}
-              else
-                {tmp, st} = alloc(lay, st)
-                st = comp!(arg, tmp, st)
-                {[{tmp, target, lay} | acc], st}
-              end
+      st.tail and st.tco_mode == :mutual and Map.has_key?(st.scc_peers, name) ->
+        {:ok, comp_mutual_tco_call(name, args, st)}
 
-            _ ->
-              {tmp, st} = alloc(lay, st)
-              st = comp!(arg, tmp, st)
-              {[{tmp, target, lay} | acc], st}
-          end
-        end)
+      Map.has_key?(st.internal_funs, name) ->
+        {:ok, comp_internal_perform_call(name, args, dest, st)}
 
-      moves =
-        updates
-        |> Enum.reverse()
-        |> Enum.flat_map(fn {tmp, target, lay} ->
-          move_lines(tmp, target, lay, st.schema)
-        end)
-
-      {:ok, emit(%{st | tail: true}, moves ++ ["GO TO MURO-LOOP"])}
-    else
-      tail = st.tail
-
-      {tmps, st} =
-        Enum.zip(args, lays)
-        |> Enum.reduce({[], %{st | tail: false}}, fn {arg, lay}, {acc, st} ->
-          {tmp, st} = alloc(lay, st)
-          st = comp!(arg, tmp, st)
-          {[tmp | acc], st}
-        end)
-
-      tmps = Enum.reverse(tmps)
-      {ret, st} = alloc(fun.ret, st)
-
-      using = Enum.join(tmps ++ [ret], " ")
-
-      st =
-        emit(%{st | tail: tail}, [
-          "CALL \"#{fun.id}\" USING BY REFERENCE #{using}"
-        ])
-
-      {:ok, emit(st, move_lines(ret, dest, fun.ret, st.schema))}
+      true ->
+        {:ok, comp_external_call(fun, args, lays, dest, st)}
     end
   end
 
   defp comp({:pair, a, b}, dest, st) do
-    {:pair, la, lb} = Map.fetch!(st.places, dest)
-    {ta, st} = alloc(la, st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(lb, st)
-    st = comp!(b, tb, st)
-
-    {:ok,
-     emit(
-       st,
-       move_lines(ta, piece(dest, "A"), la, st.schema) ++
-         move_lines(tb, piece(dest, "R"), lb, st.schema)
-     )}
+    {:pair, _la, _lb} = Map.fetch!(st.places, dest)
+    tail = st.tail
+    st = comp!(a, piece(dest, "A"), %{st | tail: false})
+    st = comp!(b, piece(dest, "R"), st)
+    {:ok, %{st | tail: tail}}
   end
 
   defp comp({:con, data, ctor, fields}, dest, st) do
@@ -756,175 +2974,721 @@ defmodule Muro.Emit.Cobol do
       boom("cobol: unsupported in #{st.fun}")
     end
 
-    st = emit(st, ["MOVE #{index} TO #{piece(dest, "G")}"])
+    tail = st.tail
+    st = %{st | tail: false}
+
+    # Functional record-update optimization: if >= 4 fields copy verbatim from
+    # the same source record at the same indices, copy the whole record once
+    # and overwrite only the fields that changed.
+    base_update =
+      if st.views? and length(fields) >= 4 and
+           int_lay_size({:data, data}, st.schema) <= @group_move_limit do
+        find_record_update_base(fields, index, data, dest, st)
+      else
+        nil
+      end
 
     st =
-      fields
-      |> Enum.zip(spec.fields)
-      |> Enum.with_index()
-      |> Enum.reduce(st, fn {{tm, lay}, i}, st ->
-        path = piece(dest, "C#{index}F#{i}")
-        {tmp, st} = alloc(lay, st)
-        st = comp!(tm, tmp, st)
-        emit(st, move_lines(tmp, path, lay, st.schema))
-      end)
+      case base_update do
+        nil ->
+          {glines, st} = move_const(st, :u16, index, piece(dest, "G"))
+          st = emit(st, glines)
 
-    {:ok, st}
+          fields
+          |> Enum.with_index()
+          |> Enum.reduce(st, fn {tm, i}, st ->
+            comp!(tm, piece(dest, "C#{index}F#{i}"), st)
+          end)
+
+        best_base ->
+          st = emit(st, maybe_move(best_base, dest))
+
+          fields
+          |> Enum.with_index()
+          |> Enum.reduce(st, fn {tm, i}, st ->
+            expected = piece(best_base, "C#{index}F#{i}")
+
+            case tm do
+              {:var, v} when is_map_key(st.env, v) and :erlang.map_get(v, st.env) == expected ->
+                st
+
+              _ ->
+                comp!(tm, piece(dest, "C#{index}F#{i}"), st)
+            end
+          end)
+      end
+
+    {:ok, %{st | tail: tail}}
   end
 
-  defp comp(:ze, dest, st), do: {:ok, emit(st, ["MOVE 0 TO #{dest}"])}
-  defp comp(:tt, dest, st), do: {:ok, emit(st, ["MOVE 0 TO #{dest}"])}
+  defp comp(:ze, dest, st), do: {:ok, emit(st, ["MOVE ZERO TO #{dest}"])}
+  defp comp(:tt, dest, st), do: {:ok, emit(st, ["MOVE ZERO TO #{dest}"])}
 
   defp comp(:abort, _dest, st),
     do: {:ok, emit(st, ["DISPLAY \"cobol: abort\" UPON SYSERR", "STOP RUN RETURNING 1"])}
 
   defp comp({:nat, n}, dest, st) when is_integer(n) and n >= 0 do
     if n >= @u64, do: boom("cobol: nat literal")
-    {:ok, emit(st, u64_lines(dest, n))}
+    {ls, st} = move_const(st, :u64, n, dest)
+    {:ok, emit(st, ls)}
   end
 
   defp comp({:su, t}, dest, st) do
-    {tmp, st} = alloc(:nat, st)
-    st = comp!(t, tmp, st)
+    {src, st} = eval_ro(t, :nat, %{st | tail: false})
 
-    {:ok,
-     emit(st, [
-       "IF #{tmp} = 18446744073709551615",
-       "PERFORM MURO-NAT-TRAP",
-       "END-IF",
-       "MOVE #{tmp} TO #{dest}",
-       "ADD 1 TO #{dest}"
-     ])}
+    lines =
+      [
+        "IF #{src} = #{@u64max}",
+        "PERFORM MURO-NAT-TRAP",
+        "END-IF"
+      ] ++
+        if(src == dest, do: [], else: ["MOVE #{src} TO #{dest}"]) ++
+        ["ADD 1 TO #{dest}"]
+
+    {:ok, emit(st, lines)}
   end
 
   defp comp({:byt, bin}, dest, st) when is_binary(bin) do
     if byte_size(bin) > @cap, do: boom("cobol: slice literal exceeds #{@cap}")
-    {:ok, emit(st, blob_lines(dest, bin, nil))}
+    {:ok, emit_blob(dest, bin, nil, st)}
   end
 
   defp comp({:str, bin}, dest, st) when is_binary(bin) do
     if byte_size(bin) > @cap, do: boom("cobol: slice literal exceeds #{@cap}")
-    {:ok, emit(st, blob_lines(dest, bin, Muro.Print.scalar_count(bin)))}
+    {:ok, emit_blob(dest, bin, Muro.Print.scalar_count(bin), st)}
   end
 
-  defp comp({:bcat, a, b}, dest, st), do: {:ok, bin_cat(a, b, dest, st, :slice)}
-  defp comp({:scat, a, b}, dest, st), do: {:ok, bin_cat(a, b, dest, st, :string)}
+  defp comp({:bcat, _, _} = tm, dest, st), do: {:ok, bin_cat(tm, dest, st, :slice)}
+  defp comp({:scat, _, _} = tm, dest, st), do: {:ok, bin_cat(tm, dest, st, :string)}
 
   defp comp({:blen, a}, dest, st) do
-    {tmp, st} = alloc(:slice, st)
-    st = comp!(a, tmp, st)
-    {:ok, emit(st, ["MOVE #{piece(tmp, "L")} TO #{dest}"])}
+    case a do
+      {:byt, bin} ->
+        {ls, st} = move_const(st, :u64, byte_size(bin), dest)
+        {:ok, emit(st, ls)}
+
+      _ ->
+        {ss, st} = eval_ro(a, :slice, %{st | tail: false})
+        {:ok, emit(st, ["MOVE ZERO TO #{dest}", "ADD #{piece(ss, "L")} TO #{dest}"])}
+    end
   end
 
   defp comp({:slen, a}, dest, st) do
-    {tmp, st} = alloc(:string, st)
-    st = comp!(a, tmp, st)
-    {:ok, emit(st, ["MOVE #{piece(tmp, "C")} TO #{dest}"])}
+    case a do
+      {:str, bin} ->
+        {ls, st} = move_const(st, :u64, Muro.Print.scalar_count(bin), dest)
+        {:ok, emit(st, ls)}
+
+      _ ->
+        {ss, st} = eval_ro(a, :string, %{st | tail: false})
+        {:ok, emit(st, ["MOVE ZERO TO #{dest}", "ADD #{piece(ss, "C")} TO #{dest}"])}
+    end
   end
 
   defp comp({:beq, a, b}, dest, st), do: {:ok, bin_eq(a, b, dest, st, :slice)}
   defp comp({:seq, a, b}, dest, st), do: {:ok, bin_eq(a, b, dest, st, :string)}
 
-  defp comp({:bsub, s, off, len}, dest, st) do
-    {ss, st} = alloc(:slice, st)
-    st = comp!(s, ss, st)
-    {oo, st} = alloc(:u64, st)
-    st = comp!(off, oo, st)
-    {ll, st} = alloc(:u64, st)
-    st = comp!(len, ll, st)
-    {:ok, emit(st, sub_lines(ss, oo, ll, dest))}
-  end
-
-  defp comp({:bget, s, i}, dest, st) do
-    {ss, st} = alloc(:slice, st)
-    st = comp!(s, ss, st)
-    {ii, st} = alloc(:u64, st)
-    st = comp!(i, ii, st)
-    {:ok, emit(st, get_lines(ss, ii, dest))}
-  end
-
+  defp comp({:bsub, s, off, len}, dest, st), do: {:ok, comp_bsub(s, off, len, dest, st)}
+  defp comp({:bget, s, i}, dest, st), do: {:ok, comp_bget(s, i, dest, st)}
   defp comp({:btil, s, b}, dest, st), do: {:ok, split_lines(s, b, dest, st, :til)}
   defp comp({:baft, s, b}, dest, st), do: {:ok, split_lines(s, b, dest, st, :aft)}
 
   defp comp({:bunc, s}, dest, st) do
-    {ss, st} = alloc(:slice, st)
-    st = comp!(s, ss, st)
-    {:ok, emit(st, uncons_lines(ss, dest))}
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {:ok, emit_uncons(ss, dest, st)}
   end
 
   defp comp({:sbytes, s}, dest, st) do
-    {ss, st} = alloc(:string, st)
-    st = comp!(s, ss, st)
+    {ss, st} = eval_ro(s, :string, %{st | tail: false})
 
-    lines = [
-      "MOVE #{piece(ss, "L")} TO #{piece(dest, "L")}",
-      "IF #{piece(ss, "L")} > 0",
-      "MOVE #{piece(ss, "B")}(1:#{piece(ss, "L")}) TO #{piece(dest, "B")}(1:#{piece(ss, "L")})",
-      "END-IF"
-    ]
+    if st.views? do
+      lines = [
+        "SET #{piece(dest, "P")} TO #{piece(ss, "P")}",
+        "MOVE #{piece(ss, "O")} TO #{piece(dest, "O")}",
+        "MOVE #{piece(ss, "L")} TO #{piece(dest, "L")}"
+      ]
 
-    {:ok, emit(st, lines)}
+      {:ok, emit(%{st | need_views: true}, lines)}
+    else
+      lines = [
+        "MOVE #{piece(ss, "L")} TO #{piece(dest, "L")}",
+        "IF #{piece(ss, "L")} > 0",
+        "MOVE #{piece(ss, "B")}(1:#{piece(ss, "L")}) TO #{piece(dest, "B")}(1:#{piece(ss, "L")})",
+        "END-IF"
+      ]
+
+      {:ok, emit(st, lines)}
+    end
   end
 
   defp comp({:wrd, k, op, args}, dest, st), do: {:ok, comp_word(k, op, args, dest, st)}
-
   defp comp(_other, _dest, st), do: {:error, "cobol: unsupported in #{st.fun}"}
 
-  defp pair_halves({:pair, a, b}), do: {a, b}
-  defp pair_halves(:bunc), do: {:u8, :slice}
-  defp pair_halves(_), do: boom("cobol: unsupported")
+  defp find_record_update_base(fields, index, data, dest, st) do
+    counts =
+      fields
+      |> Enum.with_index()
+      |> Enum.reduce(%{}, fn {tm, i}, acc ->
+        suf = "-C#{index}F#{i}"
+
+        case tm do
+          {:var, v} when is_map_key(st.env, v) ->
+            place = Map.fetch!(st.env, v)
+
+            if String.ends_with?(place, suf) do
+              base = String.slice(place, 0, byte_size(place) - byte_size(suf))
+
+              if base != dest and Map.get(st.places, base) == {:data, data} do
+                Map.update(acc, base, 1, &(&1 + 1))
+              else
+                acc
+              end
+            else
+              acc
+            end
+
+          _ ->
+            acc
+        end
+      end)
+
+    case Enum.max_by(counts, fn {_b, c} -> c end, fn -> nil end) do
+      {best_base, c} when c >= 4 -> best_base
+      _ -> nil
+    end
+  end
+
+  # -- call emission helpers -----------------------------------------------
+
+  defp comp_self_tco_call(args, st) do
+    targets = st.self_targets
+    arg_target_pairs = Enum.zip(args, targets)
+    n = length(arg_target_pairs)
+
+    {queued, st} =
+      arg_target_pairs
+      |> Enum.with_index()
+      |> Enum.reduce({[], %{st | tail: false}}, fn {{arg, {target, lay}}, idx}, {q, st} ->
+        case arg do
+          {:var, vname}
+          when is_map_key(st.env, vname) and :erlang.map_get(vname, st.env) == target ->
+            {q, st}
+
+          _ ->
+            later_args =
+              arg_target_pairs
+              |> Enum.drop(idx + 1)
+              |> Enum.map(&elem(&1, 0))
+
+            alias_self? = expr_mentions_place?(arg, target, st.env)
+            alias_later? = Enum.any?(later_args, &expr_mentions_place?(&1, target, st.env))
+            alias_queued? = Enum.any?(q, fn {src, _, _} -> same_place_root?(src, target) end)
+
+            if not alias_self? and not alias_later? and not alias_queued? do
+              {q, comp!(arg, target, st)}
+            else
+              case arg do
+                {:var, vname} when is_map_key(st.env, vname) ->
+                  src = Map.fetch!(st.env, vname)
+
+                  src_written_before? =
+                    Enum.any?(Enum.take(arg_target_pairs, n), fn {_, {t2, _}} ->
+                      same_place_root?(src, t2)
+                    end)
+
+                  if src_written_before? do
+                    {tmp, st} = alloc(lay, st)
+                    st = emit(st, move_lines(src, tmp, lay, st))
+                    {[{tmp, target, lay} | q], st}
+                  else
+                    {[{src, target, lay} | q], st}
+                  end
+
+                _ ->
+                  {tmp, st} = alloc(lay, st)
+                  st = comp!(arg, tmp, st)
+                  {[{tmp, target, lay} | q], st}
+              end
+            end
+        end
+      end)
+
+    moves =
+      queued
+      |> Enum.reverse()
+      |> Enum.flat_map(fn {src, target, lay} -> move_lines(src, target, lay, st) end)
+
+    gc = if st.need_gc, do: gc_compact_lines(targets, st), else: []
+    emit(%{st | tail: true}, moves ++ gc ++ ["GO TO #{st.loop_label}"])
+  end
+
+  defp comp_mutual_tco_call(name, args, st) do
+    %{label: label, targets: targets} = Map.fetch!(st.scc_peers, name)
+
+    # Callee's target slots are disjoint from caller's slots, and non-tail calls
+    # inside args cannot reach any member of the SCC.
+    st =
+      args
+      |> Enum.zip(targets)
+      |> Enum.reduce(%{st | tail: false}, fn {arg, {target, _lay}}, st ->
+        comp!(arg, target, st)
+      end)
+
+    gc = if st.need_gc, do: gc_compact_lines(targets, st), else: []
+    emit(%{st | tail: true}, gc ++ ["GO TO #{label}"])
+  end
+
+  defp comp_internal_perform_call(name, args, dest, st) do
+    info = Map.fetch!(st.internal_funs, name)
+    tail = st.tail
+    pairs = Enum.zip(args, info.param_slots)
+
+    {queued, ptr_srcs, st} =
+      pairs
+      |> Enum.with_index()
+      |> Enum.reduce({[], [], %{st | tail: false}}, fn {{arg, ps}, idx}, {q, psrcs, st} ->
+        later_has_call? =
+          pairs
+          |> Enum.drop(idx + 1)
+          |> Enum.any?(fn {a2, _} -> term_has?(a2, :call) end)
+
+        if ps.by_ptr do
+          {src, st} =
+            case arg do
+              {:var, vname} when is_map_key(st.env, vname) ->
+                {Map.fetch!(st.env, vname), st}
+
+              _ ->
+                {tmp, st} = alloc(ps.lay, st)
+                {tmp, comp!(arg, tmp, st)}
+            end
+
+          if later_has_call? do
+            {[{:ptr, src, ps.ptr} | q], [src | psrcs], st}
+          else
+            {q, [src | psrcs], emit(st, ["SET #{ps.ptr} TO ADDRESS OF #{src}"])}
+          end
+        else
+          if not later_has_call? do
+            {q, psrcs, comp!(arg, ps.slot, st)}
+          else
+            case arg do
+              {:var, vname} when is_map_key(st.env, vname) ->
+                {[{:val, Map.fetch!(st.env, vname), ps.slot, ps.lay} | q], psrcs, st}
+
+              _ ->
+                {tmp, st} = alloc(ps.lay, st)
+                st = comp!(arg, tmp, st)
+                {[{:val, tmp, ps.slot, ps.lay} | q], psrcs, st}
+            end
+          end
+        end
+      end)
+
+    moves =
+      queued
+      |> Enum.reverse()
+      |> Enum.flat_map(fn
+        {:ptr, src, ptr_name} -> ["SET #{ptr_name} TO ADDRESS OF #{src}"]
+        {:val, src, target, lay} -> move_lines(src, target, lay, st)
+      end)
+
+    if info.ret_by_ptr do
+      alias? = Enum.any?(ptr_srcs, &same_place_root?(&1, dest))
+
+      if alias? do
+        {rtmp, st} = alloc(info.fun.ret, st)
+
+        emit(
+          %{st | tail: tail},
+          moves ++
+            ["SET #{info.ret_ptr} TO ADDRESS OF #{rtmp}", "PERFORM #{info.perform}"] ++
+            move_lines(rtmp, dest, info.fun.ret, st)
+        )
+      else
+        emit(
+          %{st | tail: tail},
+          moves ++ ["SET #{info.ret_ptr} TO ADDRESS OF #{dest}", "PERFORM #{info.perform}"]
+        )
+      end
+    else
+      ret_moves = move_lines(info.ret_slot, dest, info.fun.ret, st)
+      emit(%{st | tail: tail}, moves ++ ["PERFORM #{info.perform}"] ++ ret_moves)
+    end
+  end
+
+  defp comp_external_call(fun, args, lays, dest, st) do
+    tail = st.tail
+    st = %{st | tail: false}
+
+    if st.views? do
+      {arg_places, st} =
+        Enum.zip(args, lays)
+        |> Enum.reduce({[], st}, fn {arg, lay}, {acc, st} ->
+          if needs_abi_conv?(lay) do
+            {tv, st} = eval_ro(arg, lay, st)
+            {ext, st} = alloc_ext(lay, st)
+            {ls, st} = export_abi_lines(tv, ext, lay, st)
+            {[ext | acc], emit(st, ls)}
+          else
+            {p, st} = eval_ro(arg, lay, st)
+            {[p | acc], st}
+          end
+        end)
+
+      arg_places = Enum.reverse(arg_places)
+
+      if needs_abi_conv?(fun.ret) do
+        {ext_ret, st} = alloc_ext(fun.ret, st)
+        using = Enum.join(arg_places ++ [ext_ret], " ")
+        st = emit(st, ["CALL \"#{fun.id}\" USING BY REFERENCE #{using}"])
+        {imp_ls, st} = import_abi_owned(ext_ret, dest, fun.ret, st)
+        emit(%{st | tail: tail}, imp_ls)
+      else
+        direct_dest? = not Enum.any?(arg_places, &same_place_root?(&1, dest))
+
+        if direct_dest? do
+          using = Enum.join(arg_places ++ [dest], " ")
+          emit(%{st | tail: tail}, ["CALL \"#{fun.id}\" USING BY REFERENCE #{using}"])
+        else
+          {ret, st} = alloc(fun.ret, st)
+          using = Enum.join(arg_places ++ [ret], " ")
+
+          emit(
+            %{st | tail: tail},
+            ["CALL \"#{fun.id}\" USING BY REFERENCE #{using}"] ++
+              move_lines(ret, dest, fun.ret, st)
+          )
+        end
+      end
+    else
+      {arg_places, st} =
+        Enum.zip(args, lays)
+        |> Enum.reduce({[], st}, fn {arg, lay}, {acc, st} ->
+          {p, st} = eval_ro(arg, lay, st)
+          {[p | acc], st}
+        end)
+
+      arg_places = Enum.reverse(arg_places)
+
+      # Guard against caller aliasing P_i and RET when dest is external RET.
+      can_direct_dest? =
+        dest != "RET" and not Enum.any?(arg_places, &same_place_root?(&1, dest))
+
+      if can_direct_dest? do
+        using = Enum.join(arg_places ++ [dest], " ")
+        emit(%{st | tail: tail}, ["CALL \"#{fun.id}\" USING BY REFERENCE #{using}"])
+      else
+        {ret, st} = alloc(fun.ret, st)
+        using = Enum.join(arg_places ++ [ret], " ")
+
+        emit(
+          %{st | tail: tail},
+          ["CALL \"#{fun.id}\" USING BY REFERENCE #{using}"] ++
+            move_lines(ret, dest, fun.ret, st)
+        )
+      end
+    end
+  end
+
+  defp expr_mentions_place?({:var, name}, target, env) do
+    case Map.get(env, name) do
+      nil -> false
+      place -> same_place_root?(place, target)
+    end
+  end
+
+  defp expr_mentions_place?({:let, name, _lay, _g, val, body}, target, env) do
+    expr_mentions_place?(val, target, env) or
+      expr_mentions_place?(body, target, Map.delete(env, name))
+  end
+
+  defp expr_mentions_place?({:letp, a, b, scrut, body}, target, env) do
+    expr_mentions_place?(scrut, target, env) or
+      expr_mentions_place?(body, target, env |> Map.delete(a) |> Map.delete(b))
+  end
+
+  defp expr_mentions_place?({:match, scrut, arms}, target, env) do
+    expr_mentions_place?(scrut, target, env) or
+      Enum.any?(arms, fn {:arm, _, binders, body} ->
+        env2 = Enum.reduce(binders, env, &Map.delete(&2, &1))
+        expr_mentions_place?(body, target, env2)
+      end)
+  end
+
+  defp expr_mentions_place?(t, target, env) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&expr_mentions_place?(&1, target, env))
+  end
+
+  defp expr_mentions_place?(t, target, env) when is_list(t) do
+    Enum.any?(t, &expr_mentions_place?(&1, target, env))
+  end
+
+  defp expr_mentions_place?(_, _, _), do: false
+
+  defp same_place_root?(a, b) do
+    a == b or String.starts_with?(a, b <> "-") or String.starts_with?(b, a <> "-")
+  end
+
+  # -- direct condition compilation ----------------------------------------
+
+  defp comp_cond({:wrd, _k, true, []}, then_tm, _else_tm, dest, st), do: comp!(then_tm, dest, st)
+  defp comp_cond({:wrd, _k, false, []}, _then_tm, else_tm, dest, st), do: comp!(else_tm, dest, st)
+
+  defp comp_cond(cond_tm, then_tm, else_tm, dest, st) do
+    tail = st.tail
+
+    case try_simple_cond(cond_tm, %{st | tail: false}) do
+      {:ok, expr_str, st} ->
+        {tlines, st} = isolate(st, %{st | tail: tail}, fn s -> comp!(then_tm, dest, s) end)
+        {flines, st} = isolate(st, %{st | tail: tail}, fn s -> comp!(else_tm, dest, s) end)
+        emit(%{st | tail: tail}, ["IF #{expr_str}"] ++ tlines ++ ["ELSE"] ++ flines ++ ["END-IF"])
+
+      :complex ->
+        {flag, st} = comp_bool_flag(cond_tm, %{st | tail: false})
+        {tlines, st} = isolate(st, %{st | tail: tail}, fn s -> comp!(then_tm, dest, s) end)
+        {flines, st} = isolate(st, %{st | tail: tail}, fn s -> comp!(else_tm, dest, s) end)
+        emit(%{st | tail: tail}, ["IF #{flag} = 1"] ++ tlines ++ ["ELSE"] ++ flines ++ ["END-IF"])
+    end
+  end
+
+  # Compile pure side-effect-free comparisons and short-circuit AND/OR/NOT
+  # combinations directly into a COBOL IF expression without temp WBool writes.
+  defp try_simple_cond({:var, name}, st) do
+    src = Map.get(st.env, name) || boom("cobol: unsupported in #{st.fun}")
+    {:ok, "#{src} = 1", st}
+  end
+
+  defp try_simple_cond({:wrd, :u64, op, [{:blen, s}, {:wrd, :u64, {:lit, :u64, n}, []}]}, st)
+       when op in [:eq, :lt, :le] and n <= @u32max do
+    case s do
+      {:var, _} ->
+        {sv, st} = eval_ro(s, :slice, st)
+        {:ok, "#{piece(sv, "L")} #{rel_op(op)} #{n}", st}
+
+      _ ->
+        :complex
+    end
+  end
+
+  defp try_simple_cond({:wrd, :u64, op, [{:wrd, :u64, {:lit, :u64, n}, []}, {:blen, s}]}, st)
+       when op in [:eq, :lt, :le] and n <= @u32max do
+    case s do
+      {:var, _} ->
+        {sv, st} = eval_ro(s, :slice, st)
+        {:ok, "#{piece(sv, "L")} #{flip_rel_op(op)} #{n}", st}
+
+      _ ->
+        :complex
+    end
+  end
+
+  defp try_simple_cond({:wrd, :u64, op, [{:blen, a}, {:blen, b}]}, st)
+       when op in [:eq, :lt, :le] do
+    case {a, b} do
+      {{:var, _}, {:var, _}} ->
+        {va, st} = eval_ro(a, :slice, st)
+        {vb, st} = eval_ro(b, :slice, st)
+        {:ok, "#{piece(va, "L")} #{rel_op(op)} #{piece(vb, "L")}", st}
+
+      _ ->
+        :complex
+    end
+  end
+
+  defp try_simple_cond({:wrd, k, op, [a, b]}, st) when op in [:eq, :lt, :le] do
+    if simple_operand?(a) and simple_operand?(b) do
+      {oa, st} = comp_cmp_operand(k, a, st)
+      {ob, st} = comp_cmp_operand(k, b, st)
+      {:ok, "#{oa} #{rel_op(op)} #{ob}", st}
+    else
+      :complex
+    end
+  end
+
+  defp try_simple_cond({:beq, {:var, _} = s, {:byt, ""}}, st) do
+    {sv, st} = eval_ro(s, :slice, st)
+    {:ok, "#{piece(sv, "L")} = 0", st}
+  end
+
+  defp try_simple_cond({:beq, {:byt, ""}, {:var, _} = s}, st) do
+    {sv, st} = eval_ro(s, :slice, st)
+    {:ok, "#{piece(sv, "L")} = 0", st}
+  end
+
+  defp try_simple_cond({:seq, {:var, _} = s, {:str, ""}}, st) do
+    {sv, st} = eval_ro(s, :string, st)
+    {:ok, "#{piece(sv, "L")} = 0", st}
+  end
+
+  defp try_simple_cond({:seq, {:str, ""}, {:var, _} = s}, st) do
+    {sv, st} = eval_ro(s, :string, st)
+    {:ok, "#{piece(sv, "L")} = 0", st}
+  end
+
+  defp try_simple_cond({:match, inner, arms}, st) do
+    if lay_of(inner, st) == :wbool do
+      tb = arms |> arm!("wtrue") |> arm_body()
+      fb = arms |> arm!("wfalse") |> arm_body()
+
+      cond do
+        tb == {:wrd, :bool, true, []} ->
+          with {:ok, e1, st} <- try_simple_cond(inner, st),
+               {:ok, e2, st} <- try_simple_cond(fb, st) do
+            {:ok, "(#{e1} OR #{e2})", st}
+          end
+
+        fb == {:wrd, :bool, false, []} ->
+          with {:ok, e1, st} <- try_simple_cond(inner, st),
+               {:ok, e2, st} <- try_simple_cond(tb, st) do
+            {:ok, "(#{e1} AND #{e2})", st}
+          end
+
+        tb == {:wrd, :bool, false, []} and fb == {:wrd, :bool, true, []} ->
+          with {:ok, e1, st} <- try_simple_cond(inner, st) do
+            {:ok, "NOT (#{e1})", st}
+          end
+
+        true ->
+          :complex
+      end
+    else
+      :complex
+    end
+  end
+
+  defp try_simple_cond(_, _st), do: :complex
+
+  defp simple_operand?({:var, _}), do: true
+  defp simple_operand?({:wrd, _, {:lit, _, _}, []}), do: true
+  defp simple_operand?(_), do: false
+
+  # Compile a general :wbool expression into a 0/1 flag (usually MK-F or a fresh
+  # temp if subexpressions might clobber MK-F), avoiding redundant branches.
+  defp comp_bool_flag({:wrd, :u64, op, [{:blen, s}, {:wrd, :u64, {:lit, :u64, n}, []}]}, st)
+       when op in [:eq, :lt, :le] and n <= @u32max do
+    {sv, st} = eval_ro(s, :slice, st)
+    emit_flag_cond("#{piece(sv, "L")} #{rel_op(op)} #{n}", st)
+  end
+
+  defp comp_bool_flag({:wrd, :u64, op, [{:wrd, :u64, {:lit, :u64, n}, []}, {:blen, s}]}, st)
+       when op in [:eq, :lt, :le] and n <= @u32max do
+    {sv, st} = eval_ro(s, :slice, st)
+    emit_flag_cond("#{piece(sv, "L")} #{flip_rel_op(op)} #{n}", st)
+  end
+
+  defp comp_bool_flag({:wrd, :u64, op, [{:blen, a}, {:blen, b}]}, st)
+       when op in [:eq, :lt, :le] do
+    {va, st} = eval_ro(a, :slice, st)
+    {vb, st} = eval_ro(b, :slice, st)
+    emit_flag_cond("#{piece(va, "L")} #{rel_op(op)} #{piece(vb, "L")}", st)
+  end
+
+  defp comp_bool_flag({:wrd, k, op, [a, b]}, st) when op in [:eq, :lt, :le] do
+    {oa, st} = comp_cmp_operand(k, a, st)
+    {ob, st} = comp_cmp_operand(k, b, st)
+    emit_flag_cond("#{oa} #{rel_op(op)} #{ob}", st)
+  end
+
+  defp comp_bool_flag({:beq, a, b}, st) do
+    st = bin_eq(a, b, "MK-F", st, :slice)
+    {"MK-F", st}
+  end
+
+  defp comp_bool_flag({:seq, a, b}, st) do
+    st = bin_eq(a, b, "MK-F", st, :string)
+    {"MK-F", st}
+  end
+
+  defp comp_bool_flag(tm, st) do
+    {tmp, st} = alloc(:wbool, st)
+    st = comp!(tm, tmp, st)
+    {tmp, st}
+  end
+
+  defp emit_flag_cond(cond_str, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "IF #{cond_str}",
+      "MOVE #{k1} TO MK-F",
+      "ELSE",
+      "MOVE ZERO TO MK-F",
+      "END-IF"
+    ]
+
+    {"MK-F", emit(st, lines)}
+  end
+
+  defp comp_cmp_operand(k, {:wrd, k, {:lit, k, n}, []}, st) when is_integer(n) do
+    cond do
+      k == :i64 and n == @half ->
+        {"MK-Z", st}
+
+      k == :i64 and n > @half ->
+        {"-#{@u64 - n}", st}
+
+      k == :u64 and n >= @half ->
+        intern_const(st, :u64, n)
+
+      true ->
+        {Integer.to_string(n), st}
+    end
+  end
+
+  defp comp_cmp_operand(k, tm, st), do: eval_ro(tm, word_lay(k), st)
+
+  defp rel_op(:eq), do: "="
+  defp rel_op(:lt), do: "<"
+  defp rel_op(:le), do: "<="
+
+  defp flip_rel_op(:eq), do: "="
+  defp flip_rel_op(:lt), do: ">"
+  defp flip_rel_op(:le), do: ">="
 
   # -- match ---------------------------------------------------------------
 
-  defp match_on(:nat, tmp, arms, dest, st) do
+  defp match_on(:nat, place, arms, dest, st) do
     zero = arm!(arms, "zero")
     suc = arm!(arms, "suc")
     [binder] = suc_binders(suc)
-    {pred, st} = alloc(:nat, st)
     {zlines, st} = isolate(st, st, fn s -> comp!(arm_body(zero), dest, s) end)
-    bound = %{st | env: Map.put(st.env, binder, pred), lays: Map.put(st.lays, binder, :nat)}
-    {slines, st} = isolate(st, bound, fn s -> comp!(arm_body(suc), dest, s) end)
 
-    emit(
-      st,
-      [
-        "IF #{tmp} = 0"
-      ] ++
-        zlines ++
-        [
-          "ELSE",
-          "MOVE #{tmp} TO #{pred}",
-          "SUBTRACT 1 FROM #{pred}"
-        ] ++ slines ++ ["END-IF"]
-    )
+    if var_free_in?(binder, arm_body(suc)) do
+      {pred, st} = alloc(:nat, st)
+      bound = %{st | env: Map.put(st.env, binder, pred), lays: Map.put(st.lays, binder, :nat)}
+      {slines, st} = isolate(st, bound, fn s -> comp!(arm_body(suc), dest, s) end)
+
+      emit(
+        st,
+        ["IF #{place} = 0"] ++
+          zlines ++
+          ["ELSE", "MOVE #{place} TO #{pred}", "SUBTRACT 1 FROM #{pred}"] ++
+          slines ++ ["END-IF"]
+      )
+    else
+      {slines, st} = isolate(st, st, fn s -> comp!(arm_body(suc), dest, s) end)
+      emit(st, ["IF #{place} = 0"] ++ zlines ++ ["ELSE"] ++ slines ++ ["END-IF"])
+    end
   end
 
-  defp match_on(:wbool, tmp, arms, dest, st) do
-    tarm = arm!(arms, "wtrue")
-    farm = arm!(arms, "wfalse")
-    {tlines, st} = isolate(st, st, fn s -> comp!(arm_body(tarm), dest, s) end)
-    {flines, st} = isolate(st, st, fn s -> comp!(arm_body(farm), dest, s) end)
-
-    emit(st, ["IF #{tmp} = 1"] ++ tlines ++ ["ELSE"] ++ flines ++ ["END-IF"])
-  end
-
-  defp match_on({:opt, pay}, tmp, arms, dest, st) do
+  defp match_on({:opt, pay}, place, arms, dest, st) do
     some = arm!(arms, "wsome")
     none = arm!(arms, "wnone")
     [binder] = suc_binders(some)
-    path = piece(tmp, "P")
+    path = piece(place, "P")
     bound = %{st | env: Map.put(st.env, binder, path), lays: Map.put(st.lays, binder, pay)}
     {slines, st} = isolate(st, bound, fn s -> comp!(arm_body(some), dest, s) end)
     {nlines, st} = isolate(st, st, fn s -> comp!(arm_body(none), dest, s) end)
 
-    emit(st, ["IF #{piece(tmp, "G")} = 1"] ++ slines ++ ["ELSE"] ++ nlines ++ ["END-IF"])
+    emit(st, ["IF #{piece(place, "G")} = 1"] ++ slines ++ ["ELSE"] ++ nlines ++ ["END-IF"])
   end
 
-  defp match_on(:bunc, tmp, arms, dest, st) do
+  defp match_on(:bunc, place, arms, dest, st) do
     just = arm!(arms, "just")
     nothing = arm!(arms, "nothing")
     [binder] = suc_binders(just)
-    path = piece(tmp, "P")
+    path = piece(place, "P")
 
     bound = %{
       st
@@ -935,44 +3699,67 @@ defmodule Muro.Emit.Cobol do
     {jlines, st} = isolate(st, bound, fn s -> comp!(arm_body(just), dest, s) end)
     {nlines, st} = isolate(st, st, fn s -> comp!(arm_body(nothing), dest, s) end)
 
-    emit(st, ["IF #{piece(tmp, "G")} = 1"] ++ jlines ++ ["ELSE"] ++ nlines ++ ["END-IF"])
+    emit(st, ["IF #{piece(place, "G")} = 1"] ++ jlines ++ ["ELSE"] ++ nlines ++ ["END-IF"])
   end
 
-  defp match_on({:data, _name}, _tmp, [], dest, st), do: comp!(:abort, dest, st)
+  defp match_on({:data, _name}, _place, [], dest, st), do: comp!(:abort, dest, st)
 
-  defp match_on({:data, name}, tmp, arms, dest, st) do
-    parts =
-      Enum.reduce(arms, {st, []}, fn arm, {st, acc} ->
-        {:arm, ctor, binders, body} = arm
+  defp match_on({:data, name}, place, arms, dest, st) do
+    spec_data = Map.fetch!(st.schema, name)
+
+    # Single-constructor data (Adds, Scan, Dec, Point, ...): no EVALUATE needed.
+    case {spec_data.ctors, arms} do
+      {[_single], [{:arm, ctor, binders, body}]} ->
         {index, spec} = ctor(st.schema, name, ctor)
 
         if length(binders) != length(spec.fields) do
           boom("cobol: unsupported in #{st.fun}")
         end
 
+        outer = st
+
         bound =
           Enum.zip(binders, spec.fields)
           |> Enum.with_index()
-          |> Enum.reduce(st, fn {{b, lay}, i}, st ->
-            path = piece(tmp, "C#{index}F#{i}")
-            %{st | env: Map.put(st.env, b, path), lays: Map.put(st.lays, b, lay)}
+          |> Enum.reduce(st, fn {{b, lay}, i}, s ->
+            path = piece(place, "C#{index}F#{i}")
+            %{s | env: Map.put(s.env, b, path), lays: Map.put(s.lays, b, lay)}
           end)
 
-        {lines, st} = isolate(st, bound, fn s -> comp!(body, dest, s) end)
-        {st, [{index, lines} | acc]}
-      end)
+        st2 = comp!(body, dest, bound)
+        %{st2 | env: outer.env, lays: outer.lays}
 
-    {st, rev} = parts
+      _ ->
+        {st, rev} =
+          Enum.reduce(arms, {st, []}, fn {:arm, ctor, binders, body}, {st, acc} ->
+            {index, spec} = ctor(st.schema, name, ctor)
 
-    whens =
-      rev
-      |> Enum.reverse()
-      |> Enum.flat_map(fn {index, lines} -> ["WHEN #{index}"] ++ lines end)
+            if length(binders) != length(spec.fields) do
+              boom("cobol: unsupported in #{st.fun}")
+            end
 
-    emit(st, ["EVALUATE #{piece(tmp, "G")}"] ++ whens ++ ["END-EVALUATE"])
+            bound =
+              Enum.zip(binders, spec.fields)
+              |> Enum.with_index()
+              |> Enum.reduce(st, fn {{b, lay}, i}, s ->
+                path = piece(place, "C#{index}F#{i}")
+                %{s | env: Map.put(s.env, b, path), lays: Map.put(s.lays, b, lay)}
+              end)
+
+            {lines, st} = isolate(st, bound, fn s -> comp!(body, dest, s) end)
+            {st, [{index, lines} | acc]}
+          end)
+
+        whens =
+          rev
+          |> Enum.reverse()
+          |> Enum.flat_map(fn {index, lines} -> ["WHEN #{index}"] ++ lines end)
+
+        emit(st, ["EVALUATE #{piece(place, "G")}"] ++ whens ++ ["END-EVALUATE"])
+    end
   end
 
-  defp match_on(_lay, _tmp, _arms, _dest, st), do: boom("cobol: unsupported in #{st.fun}")
+  defp match_on(_lay, _place, _arms, _dest, st), do: boom("cobol: unsupported in #{st.fun}")
 
   defp arm!(arms, name) do
     Enum.find(arms, fn {:arm, n, _, _} -> n == name end) || boom("cobol: unsupported")
@@ -981,6 +3768,10 @@ defmodule Muro.Emit.Cobol do
   defp arm_body({:arm, _, _, body}), do: body
   defp suc_binders({:arm, _, binders, _}), do: binders
 
+  defp pair_halves({:pair, a, b}), do: {a, b}
+  defp pair_halves(:bunc), do: {:u8, :slice}
+  defp pair_halves(_), do: boom("cobol: unsupported")
+
   defp isolate(outer, st, fun) do
     marker = length(st.lines)
     st2 = fun.(st)
@@ -988,162 +3779,457 @@ defmodule Muro.Emit.Cobol do
     {added, %{st2 | lines: outer.lines, env: outer.env, lays: outer.lays}}
   end
 
-  # -- words ---------------------------------------------------------------
+  # -- words (native binary, zero MK-D / GMP on hot paths) -----------------
 
   defp comp_word(k, {:lit, k, n}, [], dest, st) when is_integer(n) and n >= 0 do
-    cond do
-      k == :i64 -> emit(st, i64_from_residue(dest, n))
-      k in [:u8, :u32] -> emit(st, ["MOVE #{n} TO #{dest}"])
-      true -> emit(st, u64_lines(dest, n))
+    {ls, st} =
+      case k do
+        :i64 ->
+          val = if n < @half, do: n, else: -(@u64 - n)
+          move_const(st, :i64, val, dest)
+
+        _ ->
+          move_const(st, word_lay(k), n, dest)
+      end
+
+    emit(st, ls)
+  end
+
+  defp comp_word(_k, true, [], dest, st) do
+    {ls, st} = move_const(st, :u8, 1, dest)
+    emit(st, ls)
+  end
+
+  defp comp_word(_k, false, [], dest, st), do: emit(st, ["MOVE ZERO TO #{dest}"])
+  defp comp_word(_k, :none, [], dest, st), do: emit(st, ["MOVE ZERO TO #{piece(dest, "G")}"])
+
+  defp comp_word(_k, :some, [t], dest, st) do
+    tail = st.tail
+    {k1, st} = intern_const(%{st | tail: false}, :u8, 1)
+    st = emit(st, ["MOVE #{k1} TO #{piece(dest, "G")}"])
+    st = comp!(t, piece(dest, "P"), st)
+    %{st | tail: tail}
+  end
+
+  # Literal RHS / LHS fast paths for ADD so cobc emits inline cob_add_u64/u32/u8/s64.
+  defp comp_word(k, :add, [a, {:wrd, k, {:lit, k, n}, []}], dest, st)
+       when n <= @i32max and k != :i64 do
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    lines = maybe_move(ta, dest) ++ if(n == 0, do: [], else: ["ADD #{n} TO #{dest}"])
+    emit(st, lines)
+  end
+
+  defp comp_word(k, :add, [{:wrd, k, {:lit, k, n}, []}, b], dest, st)
+       when n <= @i32max and k != :i64 do
+    {tb, st} = eval_ro(b, word_lay(k), %{st | tail: false})
+    lines = maybe_move(tb, dest) ++ if(n == 0, do: [], else: ["ADD #{n} TO #{dest}"])
+    emit(st, lines)
+  end
+
+  # U64 + widened U8 (e.g. addi (muli acc 10) (asU64 (subi c 48))): inline cob_add_u64.
+  defp comp_word(:u64, :add, [a, {:wrd, :u64, {:cast, :u64}, [u8_tm]}], dest, st) do
+    if lay_of(u8_tm, st) == :u8 do
+      {ta, st} = eval_ro(a, :u64, %{st | tail: false})
+      {tb, st} = eval_ro(u8_tm, :u8, st)
+      emit(st, maybe_move(ta, dest) ++ ["ADD #{tb} TO #{dest}"])
+    else
+      comp_word_binop(:u64, :add, a, {:wrd, :u64, {:cast, :u64}, [u8_tm]}, dest, st)
     end
   end
 
-  defp comp_word(_k, true, [], dest, st), do: emit(st, ["MOVE 1 TO #{dest}"])
-  defp comp_word(_k, false, [], dest, st), do: emit(st, ["MOVE 0 TO #{dest}"])
+  # Literal RHS fast paths for SUB so cobc emits inline cob_sub_u64/u32/u8.
+  defp comp_word(:u64, :sub, [a, {:wrd, :u64, {:lit, :u64, n}, []}], dest, st)
+       when n <= @i32max do
+    {ta, st} = eval_ro(a, :u64, %{st | tail: false})
 
-  defp comp_word(_k, :none, [], dest, st), do: emit(st, ["MOVE 0 TO #{piece(dest, "G")}"])
+    if n == 0 do
+      emit(st, maybe_move(ta, dest))
+    else
+      lines = [
+        "IF #{ta} >= #{n}",
+        "MOVE #{ta} TO #{dest}",
+        "SUBTRACT #{n} FROM #{dest}",
+        "ELSE",
+        "MOVE MK-U64MAX TO #{dest}",
+        "SUBTRACT #{n} FROM #{dest}",
+        "ADD #{ta} TO #{dest}",
+        "ADD 1 TO #{dest}",
+        "END-IF"
+      ]
 
-  defp comp_word(_k, :some, [t], dest, st) do
-    {:opt, pay} = Map.fetch!(st.places, dest)
-    {tmp, st} = alloc(pay, st)
-    st = comp!(t, tmp, st)
+      emit(st, lines)
+    end
+  end
 
-    emit(
-      st,
-      ["MOVE 1 TO #{piece(dest, "G")}"] ++ move_lines(tmp, piece(dest, "P"), pay, st.schema)
-    )
+  defp comp_word(k, :sub, [a, {:wrd, k, {:lit, k, n}, []}], dest, st)
+       when k in [:u8, :u32] and n <= @i32max do
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    lines = maybe_move(ta, dest) ++ if(n == 0, do: [], else: ["SUBTRACT #{n} FROM #{dest}"])
+    emit(st, lines)
+  end
+
+  # Literal multiplier fast paths (inline addition chain in 32-bit MK-I, zero GMP).
+  defp comp_word(:u64, :mul, [a, {:wrd, :u64, {:lit, :u64, n}, []}], dest, st)
+       when n >= 0 and n <= 16_777_216 do
+    comp_u64_mul_lit(a, n, dest, st)
+  end
+
+  defp comp_word(:u64, :mul, [{:wrd, :u64, {:lit, :u64, n}, []}, b], dest, st)
+       when n >= 0 and n <= 16_777_216 do
+    comp_u64_mul_lit(b, n, dest, st)
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:add, :sub, :mul] do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(word_lay(k), st)
-    st = comp!(b, tb, st)
-    emit(st, arith_lines(op, k, ta, tb, dest))
+    comp_word_binop(k, op, a, b, dest, st)
+  end
+
+  # Unsigned div/rem with literal divisor: zero-GMP stepped loop for small dividends.
+  defp comp_word(k, op, [a, {:wrd, k, {:lit, k, d}, []}], dest, st)
+       when op in [:div, :rem] and k in [:u8, :u32, :u64] and d <= 100_000 do
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {lines, st} = checked_div_rem_lit(op, k, ta, d, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:cadd, :csub, :cmul, :div, :rem] do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(word_lay(k), st)
-    st = comp!(b, tb, st)
-    emit(st, checked_lines(op, k, ta, tb, dest))
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {tb, st} = eval_ro(b, word_lay(k), st)
+    {lines, st} = checked_lines(op, k, ta, tb, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:eq, :lt, :le] do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(word_lay(k), st)
-    st = comp!(b, tb, st)
-    rel = %{eq: "=", lt: "<", le: "<="}[op]
+    {oa, st} = comp_cmp_operand(k, a, %{st | tail: false})
+    {ob, st} = comp_cmp_operand(k, b, st)
+    {k1, st} = intern_const(st, :u8, 1)
 
-    emit(st, ["IF #{ta} #{rel} #{tb}", "MOVE 1 TO #{dest}", "ELSE", "MOVE 0 TO #{dest}", "END-IF"])
+    emit(st, [
+      "IF #{oa} #{rel_op(op)} #{ob}",
+      "MOVE #{k1} TO #{dest}",
+      "ELSE",
+      "MOVE ZERO TO #{dest}",
+      "END-IF"
+    ])
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:and, :or, :xor] do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(word_lay(k), st)
-    st = comp!(b, tb, st)
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {tb, st} = eval_ro(b, word_lay(k), st)
     bit_lines(op, k, ta, tb, dest, st)
   end
 
   defp comp_word(k, :not, [a], dest, st) do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    emit(st, not_lines(k, ta, dest))
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {lines, st} = not_lines(k, ta, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(k, op, [a, n], dest, st) when op in [:shl, :shr] do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    {tn, st} = alloc(:nat, st)
-    st = comp!(n, tn, st)
-    emit(st, shift_lines(op, k, ta, tn, dest))
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {tn, st} = eval_ro(n, :nat, st)
+    {lines, st} = shift_lines(op, k, ta, tn, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(k, {:of, k}, [a], dest, st) do
-    {ta, st} = alloc(:nat, st)
-    st = comp!(a, ta, st)
-    emit(st, cast_from_unsigned(k, ta, dest))
+    {ta, st} = eval_ro(a, :nat, %{st | tail: false})
+    {lines, st} = cast_from_unsigned(k, ta, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(k, {:cast, k}, [a], dest, st) do
     slay = lay_of(a, st)
-    {ta, st} = alloc(slay, st)
-    st = comp!(a, ta, st)
-    {tu, st} = alloc(:u64, st)
-    st = emit(st, to_unsigned(slay, ta, tu))
-    emit(st, cast_from_unsigned(k, tu, dest))
+
+    cond do
+      slay == word_lay(k) ->
+        comp!(a, dest, st)
+
+      slay == :u8 and k == :u64 ->
+        {ta, st} = eval_ro(a, :u8, %{st | tail: false})
+        emit(st, ["MOVE ZERO TO #{dest}", "ADD #{ta} TO #{dest}"])
+
+      slay == :u8 and k == :u32 ->
+        {ta, st} = eval_ro(a, :u8, %{st | tail: false})
+        emit(st, ["MOVE ZERO TO #{dest}", "ADD #{ta} TO #{dest}"])
+
+      true ->
+        {ta, st} = eval_ro(a, slay, %{st | tail: false})
+        {tu, st} = alloc(:u64, st)
+        {to_ls, st} = to_unsigned(slay, ta, tu, st)
+        {from_ls, st} = cast_from_unsigned(k, tu, dest, st)
+        emit(st, to_ls ++ from_ls)
+    end
+  end
+
+  defp comp_word(:u64, :ton, [{:blen, s}], dest, st) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    emit(st, ["MOVE ZERO TO #{dest}", "ADD #{piece(ss, "L")} TO #{dest}"])
   end
 
   defp comp_word(k, :ton, [a], dest, st) do
-    {ta, st} = alloc(word_lay(k), st)
-    st = comp!(a, ta, st)
-    emit(st, to_unsigned(k, ta, dest))
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {lines, st} = to_unsigned(k, ta, dest, st)
+    emit(st, lines)
   end
 
   defp comp_word(_k, _op, _args, _dest, st), do: boom("cobol: unsupported in #{st.fun}")
 
+  defp comp_word_binop(k, op, a, b, dest, st) do
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+    {tb, st} = eval_ro(b, word_lay(k), st)
+    emit(st, arith_lines(op, k, ta, tb, dest))
+  end
+
+  defp maybe_move(src, dst) when src == dst, do: []
+  defp maybe_move(src, dst), do: ["MOVE #{src} TO #{dst}"]
+
+  defp comp_u64_mul_lit(_a, 0, dest, st), do: emit(st, ["MOVE ZERO TO #{dest}"])
+
+  defp comp_u64_mul_lit(a, 1, dest, st), do: comp!(a, dest, st)
+
+  defp comp_u64_mul_lit(a, n, dest, st) do
+    {ta, st} = eval_ro(a, :u64, %{st | tail: false})
+    {kn, st} = intern_const(st, :u64, n)
+    lim = div(@i32max, n)
+    chain = mul_chain_u32(n)
+
+    lines =
+      [
+        "IF #{ta} = 0",
+        "MOVE ZERO TO #{dest}",
+        "ELSE",
+        "IF #{ta} = 1",
+        "MOVE #{kn} TO #{dest}",
+        "ELSE",
+        "IF #{ta} <= #{lim}",
+        "MOVE #{ta} TO MK-I"
+      ] ++
+        chain ++
+        [
+          "MOVE ZERO TO #{dest}",
+          "ADD MK-I TO #{dest}",
+          "ELSE",
+          "MOVE #{ta} TO #{dest}",
+          "MULTIPLY #{kn} BY #{dest}",
+          "END-IF",
+          "END-IF",
+          "END-IF"
+        ]
+
+    emit(st, lines)
+  end
+
+  defp mul_chain_u32(n) when n > 1 do
+    [_msb | rest_bits] = Integer.digits(n, 2)
+
+    steps =
+      Enum.flat_map(rest_bits, fn
+        0 -> ["ADD MK-I TO MK-I"]
+        1 -> ["ADD MK-I TO MK-I", "ADD MK-J TO MK-I"]
+      end)
+
+    ["MOVE MK-I TO MK-J" | steps]
+  end
+
+  defp checked_div_rem_lit(_op, _k, _a, 0, dest, st) do
+    {["MOVE ZERO TO #{piece(dest, "G")}"], st}
+  end
+
+  defp checked_div_rem_lit(:div, _k, a, 1, dest, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+    {["MOVE #{k1} TO #{piece(dest, "G")}", "MOVE #{a} TO #{piece(dest, "P")}"], st}
+  end
+
+  defp checked_div_rem_lit(:rem, _k, _a, 1, dest, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+    {["MOVE #{k1} TO #{piece(dest, "G")}", "MOVE ZERO TO #{piece(dest, "P")}"], st}
+  end
+
+  defp checked_div_rem_lit(op, k, a, d, dest, st) do
+    pay = piece(dest, "P")
+    {k1, st} = intern_const(st, :u8, 1)
+
+    {reg_r, reg_q, limit} =
+      case k do
+        :u8 -> {"MK-Q", "MK-W", 256}
+        :u32 -> {"MK-I", "MK-J", min(@u32max, d * 10_000)}
+        :u64 -> {"MK-U", "MK-V", d * 10_000}
+      end
+
+    steps =
+      [1000, 100, 10, 1]
+      |> Enum.filter(fn mult -> mult * d < limit end)
+      |> Enum.flat_map(fn mult ->
+        step = mult * d
+        q_upd = if op == :div, do: ["ADD #{mult} TO #{reg_q}"], else: []
+
+        [
+          "IF #{reg_r} >= #{step}",
+          "PERFORM UNTIL #{reg_r} < #{step}",
+          "SUBTRACT #{step} FROM #{reg_r}"
+        ] ++ q_upd ++ ["END-PERFORM", "END-IF"]
+      end)
+
+    fast_init =
+      ["MOVE #{a} TO #{reg_r}"] ++ if(op == :div, do: ["MOVE ZERO TO #{reg_q}"], else: [])
+
+    fast_res = if op == :div, do: ["MOVE #{reg_q} TO #{pay}"], else: ["MOVE #{reg_r} TO #{pay}"]
+
+    if k == :u8 do
+      lines = ["MOVE #{k1} TO #{piece(dest, "G")}"] ++ fast_init ++ steps ++ fast_res
+      {lines, st}
+    else
+      {kd, st} = intern_const(st, word_lay(k), d)
+
+      fallback =
+        case op do
+          :div -> ["DIVIDE #{a} BY #{kd} GIVING #{pay}"]
+          :rem -> ["DIVIDE #{a} BY #{kd} GIVING MK-U REMAINDER #{pay}"]
+        end
+
+      lines =
+        [
+          "MOVE #{k1} TO #{piece(dest, "G")}",
+          "IF #{a} < #{limit}"
+        ] ++
+          fast_init ++
+          steps ++
+          fast_res ++
+          ["ELSE"] ++
+          fallback ++
+          ["END-IF"]
+
+      {lines, st}
+    end
+  end
+
+  defp arith_lines(:add, :u64, a, b, dest) do
+    [
+      "IF #{b} < 2147483648",
+      "MOVE #{b} TO MK-I"
+    ] ++
+      maybe_move(a, dest) ++
+      [
+        "ADD MK-I TO #{dest}",
+        "ELSE"
+      ] ++
+      maybe_move(a, dest) ++
+      [
+        "ADD #{b} TO #{dest}",
+        "END-IF"
+      ]
+  end
+
   defp arith_lines(:add, _k, a, b, dest) do
-    ["MOVE #{a} TO #{dest}", "ADD #{b} TO #{dest}"]
+    maybe_move(a, dest) ++ ["ADD #{b} TO #{dest}"]
   end
 
   defp arith_lines(:sub, :u64, a, b, dest) do
     [
       "IF #{a} >= #{b}",
-      "MOVE #{a} TO #{dest}",
-      "SUBTRACT #{b} FROM #{dest}",
-      "ELSE",
-      "MOVE 18446744073709551615 TO #{dest}",
-      "SUBTRACT #{b} FROM #{dest}",
-      "ADD #{a} TO #{dest}",
-      "ADD 1 TO #{dest}",
-      "END-IF"
-    ]
+      "IF #{b} < 2147483648",
+      "MOVE #{b} TO MK-I"
+    ] ++
+      maybe_move(a, dest) ++
+      [
+        "SUBTRACT MK-I FROM #{dest}",
+        "ELSE",
+        "MOVE #{a} TO #{dest}",
+        "SUBTRACT #{b} FROM #{dest}",
+        "END-IF",
+        "ELSE",
+        "MOVE MK-U64MAX TO #{dest}",
+        "SUBTRACT #{b} FROM #{dest}",
+        "ADD #{a} TO #{dest}",
+        "ADD 1 TO #{dest}",
+        "END-IF"
+      ]
   end
 
   defp arith_lines(:sub, _k, a, b, dest) do
-    ["MOVE #{a} TO #{dest}", "SUBTRACT #{b} FROM #{dest}"]
+    maybe_move(a, dest) ++ ["SUBTRACT #{b} FROM #{dest}"]
   end
 
-  defp arith_lines(:mul, _k, a, b, dest) do
-    ["MOVE #{a} TO #{dest}", "MULTIPLY #{b} BY #{dest}"]
-  end
-
-  defp checked_lines(:cadd, k, a, b, dest) when k != :i64 do
-    pay = piece(dest, "P")
-
+  defp arith_lines(:mul, :u64, a, b, dest) do
     [
-      "MOVE #{a} TO #{pay}",
-      "ADD #{b} TO #{pay}",
-      "IF #{pay} < #{a}",
-      "MOVE 0 TO #{piece(dest, "G")}",
+      "IF #{a} = 0 OR #{b} = 0",
+      "MOVE ZERO TO #{dest}",
       "ELSE",
-      "MOVE 1 TO #{piece(dest, "G")}",
+      "IF #{a} = 1",
+      "MOVE #{b} TO #{dest}",
+      "ELSE",
+      "IF #{b} = 1",
+      "MOVE #{a} TO #{dest}",
+      "ELSE",
+      "IF #{a} <= 64 AND #{b} < 33554432",
+      "MOVE #{b} TO MK-I",
+      "MOVE ZERO TO #{dest}",
+      "PERFORM #{a} TIMES",
+      "ADD MK-I TO #{dest}",
+      "END-PERFORM",
+      "ELSE",
+      "IF #{b} <= 64 AND #{a} < 33554432",
+      "MOVE #{a} TO MK-I",
+      "MOVE ZERO TO #{dest}",
+      "PERFORM #{b} TIMES",
+      "ADD MK-I TO #{dest}",
+      "END-PERFORM",
+      "ELSE",
+      "MOVE #{a} TO #{dest}",
+      "MULTIPLY #{b} BY #{dest}",
+      "END-IF",
+      "END-IF",
+      "END-IF",
+      "END-IF",
       "END-IF"
     ]
   end
 
-  defp checked_lines(op, k, a, b, dest) when op in [:cadd, :csub, :cmul] do
-    pay = piece(dest, "P")
-    good = arith_lines(arith_op(op), k, a, b, pay)
-    test = checked_test(op, k, a, b, pay)
-
-    ["MOVE 0 TO #{piece(dest, "G")}"] ++
-      test ++
-      ["MOVE 1 TO #{piece(dest, "G")}"] ++
-      good ++
-      ["END-IF"]
+  defp arith_lines(:mul, _k, a, b, dest) do
+    maybe_move(a, dest) ++ ["MULTIPLY #{b} BY #{dest}"]
   end
 
-  defp checked_lines(op, k, a, b, dest) when op in [:div, :rem] do
+  defp checked_lines(:cadd, k, a, b, dest, st) when k != :i64 do
     pay = piece(dest, "P")
-    zero = ["IF #{b} = 0", "MOVE 0 TO #{piece(dest, "G")}", "ELSE"]
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "MOVE #{a} TO #{pay}",
+      "ADD #{b} TO #{pay}",
+      "IF #{pay} < #{a}",
+      "MOVE ZERO TO #{piece(dest, "G")}",
+      "ELSE",
+      "MOVE #{k1} TO #{piece(dest, "G")}",
+      "END-IF"
+    ]
+
+    {lines, st}
+  end
+
+  defp checked_lines(op, k, a, b, dest, st) when op in [:cadd, :csub, :cmul] do
+    pay = piece(dest, "P")
+    good = arith_lines(arith_op(op), k, a, b, pay)
+    {test, st} = checked_test(op, k, a, b, st)
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines =
+      ["MOVE ZERO TO #{piece(dest, "G")}"] ++
+        test ++
+        ["MOVE #{k1} TO #{piece(dest, "G")}"] ++
+        good ++
+        ["END-IF"]
+
+    {lines, st}
+  end
+
+  defp checked_lines(op, k, a, b, dest, st) when op in [:div, :rem] do
+    pay = piece(dest, "P")
+    {k1, st} = intern_const(st, :u8, 1)
+    zero = ["IF #{b} = 0", "MOVE ZERO TO #{piece(dest, "G")}", "ELSE"]
 
     bad_i64 =
       if k == :i64 do
-        ["IF #{a} = MK-Z AND #{b} = -1", "MOVE 0 TO #{piece(dest, "G")}", "ELSE"]
+        ["IF #{a} = MK-Z AND #{b} = -1", "MOVE ZERO TO #{piece(dest, "G")}", "ELSE"]
       else
         []
       end
@@ -1158,132 +4244,208 @@ defmodule Muro.Emit.Cobol do
           ["DIVIDE #{a} BY #{b} GIVING #{quot} REMAINDER #{pay}"]
       end
 
-    close = List.duplicate("END-IF", 1 + length(if(k == :i64, do: [1], else: [])))
+    close = List.duplicate("END-IF", if(k == :i64, do: 2, else: 1))
 
-    ["MOVE 0 TO #{piece(dest, "G")}"] ++
-      zero ++
-      bad_i64 ++
-      ["MOVE 1 TO #{piece(dest, "G")}"] ++
-      calc ++
-      close
+    lines =
+      ["MOVE ZERO TO #{piece(dest, "G")}"] ++
+        zero ++
+        bad_i64 ++
+        ["MOVE #{k1} TO #{piece(dest, "G")}"] ++
+        calc ++
+        close
+
+    {lines, st}
   end
 
   defp arith_op(:cadd), do: :add
   defp arith_op(:csub), do: :sub
   defp arith_op(:cmul), do: :mul
 
-  defp checked_test(:cadd, :i64, a, b, _pay) do
-    [
-      "COMPUTE MK-D = #{a} + #{b}",
-      "IF MK-D > #{@i64max} OR MK-D < MK-Z",
-      "MOVE 0 TO MK-F",
+  # Native 64-bit signed overflow checks without MK-D PIC S9(38) or COMPUTE.
+  defp checked_test(:cadd, :i64, a, b, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "MOVE #{k1} TO MK-F",
+      "IF #{b} > 0",
+      "MOVE MK-I64MAX TO MK-S",
+      "SUBTRACT #{b} FROM MK-S",
+      "IF #{a} > MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
       "ELSE",
-      "MOVE 1 TO MK-F",
+      "IF #{b} < 0",
+      "MOVE MK-Z TO MK-S",
+      "SUBTRACT #{b} FROM MK-S",
+      "IF #{a} < MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "END-IF",
       "END-IF",
       "IF MK-F = 1"
     ]
+
+    {lines, st}
   end
 
-  defp checked_test(:csub, :i64, a, b, _pay) do
-    [
-      "COMPUTE MK-D = #{a} - #{b}",
-      "IF MK-D > #{@i64max} OR MK-D < MK-Z",
-      "MOVE 0 TO MK-F",
+  defp checked_test(:csub, :i64, a, b, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "MOVE #{k1} TO MK-F",
+      "IF #{b} < 0",
+      "MOVE MK-I64MAX TO MK-S",
+      "ADD #{b} TO MK-S",
+      "IF #{a} > MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
       "ELSE",
-      "MOVE 1 TO MK-F",
+      "IF #{b} > 0",
+      "MOVE MK-Z TO MK-S",
+      "ADD #{b} TO MK-S",
+      "IF #{a} < MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "END-IF",
       "END-IF",
       "IF MK-F = 1"
     ]
+
+    {lines, st}
   end
 
-  defp checked_test(:cmul, :i64, a, b, _pay) do
-    [
-      "COMPUTE MK-D = #{a} * #{b}",
-      "IF MK-D > #{@i64max} OR MK-D < MK-Z",
-      "MOVE 0 TO MK-F",
+  defp checked_test(:cmul, :i64, a, b, st) do
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "MOVE #{k1} TO MK-F",
+      "IF #{a} = 0 OR #{b} = 0",
+      "CONTINUE",
       "ELSE",
-      "MOVE 1 TO MK-F",
+      "IF #{a} = MK-Z",
+      "IF #{b} NOT = 1",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "ELSE",
+      "IF #{b} = MK-Z",
+      "IF #{a} NOT = 1",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "ELSE",
+      "IF #{a} > 0",
+      "IF #{b} > 0",
+      "DIVIDE MK-I64MAX BY #{a} GIVING MK-S",
+      "IF #{b} > MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "ELSE",
+      "DIVIDE MK-Z BY #{a} GIVING MK-S",
+      "IF #{b} < MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "END-IF",
+      "ELSE",
+      "IF #{b} > 0",
+      "DIVIDE MK-Z BY #{b} GIVING MK-S",
+      "IF #{a} < MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "ELSE",
+      "MOVE ZERO TO MK-S",
+      "SUBTRACT #{a} FROM MK-S",
+      "DIVIDE MK-I64MAX BY MK-S GIVING MK-S",
+      "MOVE ZERO TO MK-S2",
+      "SUBTRACT #{b} FROM MK-S2",
+      "IF MK-S2 > MK-S",
+      "MOVE ZERO TO MK-F",
+      "END-IF",
+      "END-IF",
+      "END-IF",
+      "END-IF",
+      "END-IF",
       "END-IF",
       "IF MK-F = 1"
     ]
+
+    {lines, st}
   end
 
-  defp checked_test(:csub, _k, a, b, _pay) do
-    [
-      "IF #{b} > #{a}",
-      "MOVE 0 TO MK-F",
-      "ELSE",
-      "MOVE 1 TO MK-F",
-      "END-IF",
-      "IF MK-F = 1"
-    ]
+  defp checked_test(:csub, _k, a, b, st) do
+    {["IF #{a} >= #{b}"], st}
   end
 
-  defp checked_test(:cmul, k, a, b, _pay) do
+  defp checked_test(:cmul, k, a, b, st) do
     max_u = max_unsigned_lit(k)
+    {k1, st} = intern_const(st, :u8, 1)
 
-    [
+    lines = [
       "IF #{a} = 0",
-      "MOVE 1 TO MK-F",
+      "MOVE #{k1} TO MK-F",
       "ELSE",
       "DIVIDE #{max_u} BY #{a} GIVING MK-U",
       "IF #{b} > MK-U",
-      "MOVE 0 TO MK-F",
+      "MOVE ZERO TO MK-F",
       "ELSE",
-      "MOVE 1 TO MK-F",
+      "MOVE #{k1} TO MK-F",
       "END-IF",
       "END-IF",
       "IF MK-F = 1"
     ]
+
+    {lines, st}
   end
 
-  defp not_lines(:i64, src, dest) do
-    ["MOVE -1 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  defp not_lines(:i64, src, dest, st) do
+    {km1, st} = intern_const(st, :i64, -1)
+    {["MOVE #{km1} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
   end
 
-  defp not_lines(:u8, src, dest) do
-    ["MOVE 255 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  defp not_lines(:u8, src, dest, st) do
+    {km, st} = intern_const(st, :u8, 255)
+    {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
   end
 
-  defp not_lines(:u32, src, dest) do
-    ["MOVE 4294967295 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  defp not_lines(:u32, src, dest, st) do
+    {km, st} = intern_const(st, :u32, @u32max)
+    {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
   end
 
-  defp not_lines(:u64, src, dest) do
-    ["MOVE 18446744073709551615 TO #{dest}", "SUBTRACT #{src} FROM #{dest}"]
+  defp not_lines(:u64, src, dest, st) do
+    {["MOVE MK-U64MAX TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
   end
 
   defp bit_lines(op, k, a, b, dest, st) do
     code = %{and: 1, or: 2, xor: 3}[op]
     width = bits(k)
     st = %{st | need_bit: true}
-
-    prep =
-      to_unsigned(if(k == :i64, do: :i64, else: :u64), a, "MK-U") ++
-        to_unsigned(if(k == :i64, do: :i64, else: :u64), b, "MK-V")
+    src_k = if k == :i64, do: :i64, else: :u64
+    {pa, st} = to_unsigned(src_k, a, "MK-U", st)
+    {pb, st} = to_unsigned(src_k, b, "MK-V", st)
+    {kc, st} = intern_const(st, :u8, code)
+    {kw, st} = intern_const(st, :u8, width)
 
     call = [
-      "MOVE #{code} TO MK-Q",
-      "MOVE #{width} TO MK-W",
+      "MOVE #{kc} TO MK-Q",
+      "MOVE #{kw} TO MK-W",
       "CALL \"MURO-BITOP\" USING BY REFERENCE MK-Q MK-W MK-U MK-V MK-T"
     ]
 
-    done =
+    {done, st} =
       if k == :i64 do
-        from_unsigned("MK-T", dest)
+        from_unsigned("MK-T", dest, st)
       else
-        ["MOVE MK-T TO #{dest}"]
+        {["MOVE MK-T TO #{dest}"], st}
       end
 
-    emit(st, prep ++ call ++ done)
+    emit(st, pa ++ pb ++ call ++ done)
   end
 
-  defp shift_lines(:shl, k, src, amt, dest) do
+  defp shift_lines(:shl, k, src, amt, dest, st) do
     width = bits(k)
 
-    [
+    lines = [
       "IF #{amt} >= #{width}",
-      "MOVE 0 TO #{dest}",
+      "MOVE ZERO TO #{dest}",
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "PERFORM #{amt} TIMES",
@@ -1291,36 +4453,45 @@ defmodule Muro.Emit.Cobol do
       "END-PERFORM",
       "END-IF"
     ]
+
+    {lines, st}
   end
 
-  defp shift_lines(:shr, :i64, src, amt, dest) do
-    [
+  # Native signed arithmetic right shift without MK-D or FUNCTION INTEGER-PART.
+  defp shift_lines(:shr, :i64, src, amt, dest, st) do
+    {km1, st} = intern_const(st, :i64, -1)
+
+    lines = [
       "IF #{amt} >= 64",
       "IF #{src} < 0",
-      "MOVE -1 TO #{dest}",
+      "MOVE #{km1} TO #{dest}",
       "ELSE",
-      "MOVE 0 TO #{dest}",
+      "MOVE ZERO TO #{dest}",
       "END-IF",
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "PERFORM #{amt} TIMES",
       "IF #{dest} < 0",
-      "COMPUTE MK-D = #{dest} - 1",
-      "COMPUTE #{dest} = FUNCTION INTEGER-PART(MK-D / 2)",
+      "DIVIDE #{dest} BY 2 GIVING #{dest} REMAINDER MK-S",
+      "IF MK-S NOT = 0",
+      "SUBTRACT 1 FROM #{dest}",
+      "END-IF",
       "ELSE",
-      "COMPUTE #{dest} = FUNCTION INTEGER-PART(#{dest} / 2)",
+      "DIVIDE #{dest} BY 2 GIVING #{dest}",
       "END-IF",
       "END-PERFORM",
       "END-IF"
     ]
+
+    {lines, st}
   end
 
-  defp shift_lines(:shr, k, src, amt, dest) do
+  defp shift_lines(:shr, k, src, amt, dest, st) do
     width = bits(k)
 
-    [
+    lines = [
       "IF #{amt} >= #{width}",
-      "MOVE 0 TO #{dest}",
+      "MOVE ZERO TO #{dest}",
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "PERFORM #{amt} TIMES",
@@ -1328,266 +4499,801 @@ defmodule Muro.Emit.Cobol do
       "END-PERFORM",
       "END-IF"
     ]
+
+    {lines, st}
   end
 
-  defp cast_from_unsigned(:i64, src, dest), do: from_unsigned(src, dest)
+  defp cast_from_unsigned(:i64, src, dest, st), do: from_unsigned(src, dest, st)
+  defp cast_from_unsigned(_k, src, dest, st), do: {maybe_move(src, dest), st}
 
-  defp cast_from_unsigned(_k, src, dest) do
-    ["MOVE #{src} TO #{dest}"]
-  end
-
-  defp to_unsigned(:i64, src, dest) do
-    [
+  # Native i64 -> u64 two's-complement bit reinterpretation without MK-D.
+  defp to_unsigned(:i64, src, dest, st) do
+    lines = [
       "IF #{src} < 0",
-      "COMPUTE MK-D = #{src} + MK-HALF",
-      "COMPUTE #{dest} = MK-D + MK-HALF",
+      "IF #{src} = MK-Z",
+      "MOVE MK-HALF TO #{dest}",
+      "ELSE",
+      "MOVE #{src} TO MK-S",
+      "ADD MK-I64MAX TO MK-S",
+      "ADD 1 TO MK-S",
+      "MOVE MK-S TO #{dest}",
+      "ADD MK-HALF TO #{dest}",
+      "END-IF",
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "END-IF"
     ]
+
+    {lines, st}
   end
 
-  defp to_unsigned(_k, src, dest), do: ["MOVE #{src} TO #{dest}"]
+  defp to_unsigned(:u8, src, dest, st) do
+    {["MOVE ZERO TO #{dest}", "ADD #{src} TO #{dest}"], st}
+  end
 
-  defp from_unsigned(src, dest) do
-    [
+  defp to_unsigned(_k, src, dest, st), do: {maybe_move(src, dest), st}
+
+  # Native u64 -> i64 two's-complement bit reinterpretation without MK-D.
+  defp from_unsigned(src, dest, st) do
+    lines = [
       "IF #{src} >= MK-HALF",
-      "COMPUTE MK-D = #{src} - MK-HALF",
-      "COMPUTE MK-D = MK-D - MK-HALF",
-      "MOVE MK-D TO #{dest}",
+      "IF #{src} = MK-HALF",
+      "MOVE MK-Z TO #{dest}",
+      "ELSE",
+      "MOVE #{src} TO MK-U",
+      "SUBTRACT MK-HALF FROM MK-U",
+      "MOVE MK-U TO #{dest}",
+      "SUBTRACT MK-I64MAX FROM #{dest}",
+      "SUBTRACT 1 FROM #{dest}",
+      "END-IF",
       "ELSE",
       "MOVE #{src} TO #{dest}",
       "END-IF"
     ]
+
+    {lines, st}
   end
 
   defp max_unsigned_lit(:u8), do: "255"
-  defp max_unsigned_lit(:u32), do: "4294967295"
-  defp max_unsigned_lit(:u64), do: "18446744073709551615"
+  defp max_unsigned_lit(:u32), do: Integer.to_string(@u32max)
+  defp max_unsigned_lit(:u64), do: Integer.to_string(@u64max)
 
   defp bits(:u8), do: 8
   defp bits(:u32), do: 32
   defp bits(:u64), do: 64
   defp bits(:i64), do: 64
 
-  defp i64_from_residue(dest, n) when n < @half, do: ["MOVE #{n} TO #{dest}"]
-  defp i64_from_residue(dest, n), do: ["MOVE -#{@u64 - n} TO #{dest}"]
-
-  defp u64_lines(dest, n), do: ["MOVE #{n} TO #{dest}"]
-
   # -- bytes and strings ---------------------------------------------------
 
-  defp blob_lines(dest, bin, cps) do
-    len = byte_size(bin)
-    base = ["MOVE #{len} TO #{piece(dest, "L")}"]
-    base = if cps == nil, do: base, else: base ++ ["MOVE #{cps} TO #{piece(dest, "C")}"]
-
-    chunks =
-      bin
-      |> :binary.bin_to_list()
-      |> Enum.chunk_every(32)
-      |> Enum.with_index()
-      |> Enum.map(fn {chunk, i} ->
-        pos = i * 32 + 1
-
-        hex =
-          Enum.map_join(chunk, fn b ->
-            b |> Integer.to_string(16) |> String.pad_leading(2, "0")
-          end)
-
-        "MOVE X\"#{hex}\" TO #{piece(dest, "B")}(#{pos}:#{length(chunk)})"
-      end)
-
-    base ++ chunks
-  end
-
-  defp bin_cat(a, b, dest, st, kind) do
-    {ta, st} = alloc(kind, st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(kind, st)
-    st = comp!(b, tb, st)
-    al = piece(ta, "L")
-    bl = piece(tb, "L")
-    ab = piece(ta, "B")
-    bb = piece(tb, "B")
-    dl = piece(dest, "L")
-    db = piece(dest, "B")
-
-    lines = [
-      "MOVE #{al} TO MK-I",
-      "ADD #{bl} TO MK-I",
-      "IF MK-I > #{@cap}",
-      "PERFORM MURO-TRAP",
-      "END-IF",
-      "MOVE MK-I TO #{dl}",
-      "IF #{al} > 0",
-      "MOVE #{ab}(1:#{al}) TO #{db}(1:#{al})",
-      "END-IF",
-      "IF #{bl} > 0",
-      "MOVE #{al} TO MK-J",
-      "ADD 1 TO MK-J",
-      "MOVE #{bb}(1:#{bl}) TO #{db}(MK-J:#{bl})",
-      "END-IF"
-    ]
-
+  defp emit_blob(dest, <<>>, cps, st) do
     lines =
-      if kind == :string do
-        lines ++
-          [
-            "MOVE #{piece(ta, "C")} TO #{piece(dest, "C")}",
-            "ADD #{piece(tb, "C")} TO #{piece(dest, "C")}"
-          ]
-      else
-        lines
-      end
+      ["MOVE ZERO TO #{piece(dest, "L")}"] ++
+        if(cps == nil, do: [], else: ["MOVE ZERO TO #{piece(dest, "C")}"])
 
     emit(st, lines)
+  end
+
+  defp emit_blob(dest, bin, cps, %{views?: true} = st) do
+    len = byte_size(bin)
+    {lit, st} = intern_lit(st, bin)
+    {k1, st} = intern_const(st, :u32, 1)
+    {kl, st} = intern_const(st, :u32, len)
+
+    base = [
+      "SET #{piece(dest, "P")} TO ADDRESS OF #{lit}",
+      "MOVE #{k1} TO #{piece(dest, "O")}",
+      "MOVE #{kl} TO #{piece(dest, "L")}"
+    ]
+
+    {c_lines, st} =
+      if cps == nil, do: {[], st}, else: move_const(st, :u32, cps, piece(dest, "C"))
+
+    emit(%{st | need_views: true}, base ++ c_lines)
+  end
+
+  defp emit_blob(dest, bin, cps, st) do
+    len = byte_size(bin)
+    {lit, st} = intern_lit(st, bin)
+    {l_lines, st} = move_const(st, :u32, len, piece(dest, "L"))
+
+    {c_lines, st} =
+      if cps == nil, do: {[], st}, else: move_const(st, :u32, cps, piece(dest, "C"))
+
+    copy = ["MOVE #{lit} TO #{piece(dest, "B")}(1:#{len})"]
+    emit(st, l_lines ++ c_lines ++ copy)
+  end
+
+  defp flatten_cat({:bcat, a, b}, :slice), do: flatten_cat(a, :slice) ++ flatten_cat(b, :slice)
+  defp flatten_cat({:scat, a, b}, :string), do: flatten_cat(a, :string) ++ flatten_cat(b, :string)
+  defp flatten_cat({:byt, ""}, :slice), do: []
+  defp flatten_cat({:str, ""}, :string), do: []
+  defp flatten_cat(other, _kind), do: [other]
+
+  defp bin_cat(tm, dest, st, kind) do
+    parts = flatten_cat(tm, kind)
+
+    case parts do
+      [] ->
+        emit_blob(dest, "", if(kind == :string, do: 0, else: nil), st)
+
+      [single] ->
+        comp!(single, dest, st)
+
+      _ ->
+        bin_cat_parts(parts, dest, st, kind)
+    end
+  end
+
+  defp bin_cat_parts(parts, dest, %{views?: true} = st, kind) do
+    {places, st} =
+      Enum.reduce(parts, {[], %{st | tail: false}}, fn part, {acc, st} ->
+        {p, st} = eval_ro(part, kind, st)
+        {[p | acc], st}
+      end)
+
+    places = Enum.reverse(places)
+
+    case places do
+      [ta, tb] ->
+        bin_cat_two_views(ta, tb, dest, st, kind)
+
+      many ->
+        [first | rest] = many
+
+        sum_lines =
+          ["MOVE #{piece(first, "L")} TO MK-I"] ++
+            Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
+            [
+              "IF MK-I > #{@cap}",
+              "PERFORM MURO-TRAP",
+              "END-IF"
+            ]
+
+        c_lines =
+          if kind == :string do
+            ["MOVE #{piece(first, "C")} TO #{piece(dest, "C")}"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO #{piece(dest, "C")}")
+          else
+            []
+          end
+
+        copy_lines =
+          Enum.flat_map(many, fn p ->
+            pl = piece(p, "L")
+
+            [
+              "IF #{pl} > 0",
+              "SET ADDRESS OF MK-VA TO #{piece(p, "P")}",
+              "MOVE MK-VA(#{piece(p, "O")}:#{pl}) TO MK-ARENA(MK-ARENA-POS:#{pl})",
+              "ADD #{pl} TO MK-ARENA-POS",
+              "END-IF"
+            ]
+          end)
+
+        alloc_and_copy =
+          [
+            "MOVE MK-I TO #{piece(dest, "L")}",
+            "IF MK-I > 0",
+            "MOVE MK-ARENA-POS TO MK-J",
+            "ADD MK-I TO MK-J",
+            "IF MK-J > #{st.arena_cap + 1}",
+            "PERFORM MURO-TRAP",
+            "END-IF",
+            "SET #{piece(dest, "P")} TO MK-ARENA-P",
+            "MOVE MK-ARENA-POS TO #{piece(dest, "O")}"
+          ] ++ copy_lines ++ ["END-IF"]
+
+        emit(%{st | need_views: true, need_arena: true}, sum_lines ++ c_lines ++ alloc_and_copy)
+    end
+  end
+
+  defp bin_cat_parts(parts, dest, st, kind) do
+    {places, st} =
+      Enum.reduce(parts, {[], %{st | tail: false}}, fn part, {acc, st} ->
+        {p, st} = eval_ro(part, kind, st)
+        {[p | acc], st}
+      end)
+
+    [first | rest] = Enum.reverse(places)
+    db = piece(dest, "B")
+    dl = piece(dest, "L")
+
+    sum_lines =
+      ["MOVE #{piece(first, "L")} TO MK-I"] ++
+        Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
+        ["IF MK-I > #{@cap}", "PERFORM MURO-TRAP", "END-IF", "MOVE MK-I TO #{dl}"]
+
+    c_lines =
+      if kind == :string do
+        ["MOVE #{piece(first, "C")} TO #{piece(dest, "C")}"] ++
+          Enum.map(rest, &"ADD #{piece(&1, "C")} TO #{piece(dest, "C")}")
+      else
+        []
+      end
+
+    {k1, st} = intern_const(st, :u32, 1)
+
+    copy_lines =
+      ["MOVE #{k1} TO MK-J"] ++
+        Enum.flat_map([first | rest], fn p ->
+          pl = piece(p, "L")
+          pb = piece(p, "B")
+
+          [
+            "IF #{pl} > 0",
+            "MOVE #{pb}(1:#{pl}) TO #{db}(MK-J:#{pl})",
+            "ADD #{pl} TO MK-J",
+            "END-IF"
+          ]
+        end)
+
+    emit(st, sum_lines ++ c_lines ++ copy_lines)
+  end
+
+  defp bin_cat_two_views(ta, tb, dest, st, kind) do
+    al = piece(ta, "L")
+    bl = piece(tb, "L")
+
+    c_lines =
+      if kind == :string do
+        [
+          "MOVE #{piece(ta, "C")} TO #{piece(dest, "C")}",
+          "ADD #{piece(tb, "C")} TO #{piece(dest, "C")}"
+        ]
+      else
+        []
+      end
+
+    lines =
+      [
+        "MOVE #{al} TO MK-I",
+        "ADD #{bl} TO MK-I",
+        "IF MK-I > #{@cap}",
+        "PERFORM MURO-TRAP",
+        "END-IF",
+        "IF #{al} = 0",
+        "MOVE #{tb} TO #{dest}",
+        "ELSE",
+        "IF #{bl} = 0",
+        "MOVE #{ta} TO #{dest}",
+        "ELSE",
+        "MOVE MK-ARENA-POS TO MK-J",
+        "ADD MK-I TO MK-J",
+        "IF MK-J > #{st.arena_cap + 1}",
+        "PERFORM MURO-TRAP",
+        "END-IF",
+        "SET #{piece(dest, "P")} TO MK-ARENA-P",
+        "MOVE MK-ARENA-POS TO #{piece(dest, "O")}",
+        "MOVE MK-I TO #{piece(dest, "L")}",
+        "SET ADDRESS OF MK-VA TO #{piece(ta, "P")}",
+        "MOVE MK-VA(#{piece(ta, "O")}:#{al}) TO MK-ARENA(MK-ARENA-POS:#{al})",
+        "ADD #{al} TO MK-ARENA-POS",
+        "SET ADDRESS OF MK-VB TO #{piece(tb, "P")}",
+        "MOVE MK-VB(#{piece(tb, "O")}:#{bl}) TO MK-ARENA(MK-ARENA-POS:#{bl})",
+        "ADD #{bl} TO MK-ARENA-POS"
+      ] ++ c_lines ++ ["END-IF", "END-IF"]
+
+    emit(%{st | need_views: true, need_arena: true}, lines)
   end
 
   defp bin_eq(a, b, dest, st, kind) do
-    {ta, st} = alloc(kind, st)
-    st = comp!(a, ta, st)
-    {tb, st} = alloc(kind, st)
-    st = comp!(b, tb, st)
-    al = piece(ta, "L")
-    bl = piece(tb, "L")
-    ab = piece(ta, "B")
-    bb = piece(tb, "B")
+    case {extract_lit(a, kind), extract_lit(b, kind)} do
+      {bin, nil} when is_binary(bin) ->
+        bin_eq_lit(b, bin, dest, st, kind)
+
+      {nil, bin} when is_binary(bin) ->
+        bin_eq_lit(a, bin, dest, st, kind)
+
+      {ba, bb} when is_binary(ba) and is_binary(bb) ->
+        if ba == bb do
+          {ls, st} = move_const(st, :u8, 1, dest)
+          emit(st, ls)
+        else
+          emit(st, ["MOVE ZERO TO #{dest}"])
+        end
+
+      {nil, nil} ->
+        bin_eq_general(a, b, dest, st, kind)
+    end
+  end
+
+  defp extract_lit({:byt, bin}, :slice), do: bin
+  defp extract_lit({:str, bin}, :string), do: bin
+  defp extract_lit(_, _), do: nil
+
+  defp bin_eq_lit(expr, <<>>, dest, st, kind) do
+    {sv, st} = eval_ro(expr, kind, %{st | tail: false})
+    {k1, st} = intern_const(st, :u8, 1)
+
+    emit(st, [
+      "IF #{piece(sv, "L")} = 0",
+      "MOVE #{k1} TO #{dest}",
+      "ELSE",
+      "MOVE ZERO TO #{dest}",
+      "END-IF"
+    ])
+  end
+
+  defp bin_eq_lit(expr, bin, dest, %{views?: true} = st, kind) do
+    len = byte_size(bin)
+    {sv, st} = eval_ro(expr, kind, %{st | tail: false})
+    {lit, st} = intern_lit(st, bin)
+    {k1, st} = intern_const(st, :u8, 1)
 
     lines = [
-      "IF #{al} = #{bl}",
-      "IF #{al} = 0",
-      "MOVE 1 TO #{dest}",
-      "ELSE",
-      "IF #{ab}(1:#{al}) = #{bb}(1:#{bl})",
-      "MOVE 1 TO #{dest}",
-      "ELSE",
-      "MOVE 0 TO #{dest}",
+      "MOVE ZERO TO #{dest}",
+      "IF #{piece(sv, "L")} = #{len}",
+      "SET ADDRESS OF MK-VA TO #{piece(sv, "P")}",
+      "IF MK-VA(#{piece(sv, "O")}:#{len}) = #{lit}",
+      "MOVE #{k1} TO #{dest}",
       "END-IF",
+      "END-IF"
+    ]
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp bin_eq_lit(expr, bin, dest, st, kind) do
+    len = byte_size(bin)
+    {sv, st} = eval_ro(expr, kind, %{st | tail: false})
+    {lit, st} = intern_lit(st, bin)
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "MOVE ZERO TO #{dest}",
+      "IF #{piece(sv, "L")} = #{len}",
+      "IF #{piece(sv, "B")}(1:#{len}) = #{lit}",
+      "MOVE #{k1} TO #{dest}",
       "END-IF",
-      "ELSE",
-      "MOVE 0 TO #{dest}",
       "END-IF"
     ]
 
     emit(st, lines)
   end
 
-  defp sub_lines(src, off, len, dest) do
-    sl = piece(src, "L")
-    sb = piece(src, "B")
-    dl = piece(dest, "L")
-    db = piece(dest, "B")
+  defp bin_eq_general(a, b, dest, %{views?: true} = st, kind) do
+    {ta, st} = eval_ro(a, kind, %{st | tail: false})
+    {tb, st} = eval_ro(b, kind, st)
+    {k1, st} = intern_const(st, :u8, 1)
+    al = piece(ta, "L")
+    bl = piece(tb, "L")
 
-    [
-      "IF #{off} > #{sl}",
-      "MOVE 0 TO #{dl}",
+    lines = [
+      "MOVE ZERO TO #{dest}",
+      "IF #{al} = #{bl}",
+      "IF #{al} = 0",
+      "MOVE #{k1} TO #{dest}",
       "ELSE",
-      "MOVE #{sl} TO MK-I",
-      "SUBTRACT #{off} FROM MK-I",
-      "IF #{len} > MK-I",
-      "MOVE 0 TO #{dl}",
-      "ELSE",
-      "MOVE #{len} TO #{dl}",
-      "IF #{len} > 0",
-      "MOVE #{off} TO MK-J",
-      "ADD 1 TO MK-J",
-      "MOVE #{sb}(MK-J:#{len}) TO #{db}(1:#{len})",
+      "SET ADDRESS OF MK-VA TO #{piece(ta, "P")}",
+      "SET ADDRESS OF MK-VB TO #{piece(tb, "P")}",
+      "IF MK-VA(#{piece(ta, "O")}:#{al}) = MK-VB(#{piece(tb, "O")}:#{bl})",
+      "MOVE #{k1} TO #{dest}",
       "END-IF",
       "END-IF",
       "END-IF"
     ]
+
+    emit(%{st | need_views: true}, lines)
   end
 
-  defp get_lines(src, i, dest) do
-    [
-      "IF #{i} < #{piece(src, "L")}",
-      "MOVE #{i} TO MK-J",
-      "ADD 1 TO MK-J",
-      "MOVE #{piece(src, "B")}(MK-J:1) TO MK-X",
-      "MOVE 1 TO #{piece(dest, "G")}",
-      "MOVE MK-N TO #{piece(dest, "P")}",
+  defp bin_eq_general(a, b, dest, st, kind) do
+    {ta, st} = eval_ro(a, kind, %{st | tail: false})
+    {tb, st} = eval_ro(b, kind, st)
+    {k1, st} = intern_const(st, :u8, 1)
+    al = piece(ta, "L")
+    bl = piece(tb, "L")
+    ab = piece(ta, "B")
+    bb = piece(tb, "B")
+
+    lines = [
+      "MOVE ZERO TO #{dest}",
+      "IF #{al} = #{bl}",
+      "IF #{al} = 0",
+      "MOVE #{k1} TO #{dest}",
       "ELSE",
-      "MOVE 0 TO #{piece(dest, "G")}",
+      "IF #{ab}(1:#{al}) = #{bb}(1:#{bl})",
+      "MOVE #{k1} TO #{dest}",
+      "END-IF",
+      "END-IF",
       "END-IF"
     ]
+
+    emit(st, lines)
   end
 
-  defp split_lines(s, b, dest, st, which) do
-    {ss, st} = alloc(:slice, st)
-    st = comp!(s, ss, st)
-    {bb, st} = alloc(:u8, st)
-    st = comp!(b, bb, st)
+  # Zero-copy slice view arithmetic for bsub.
+  defp comp_bsub(
+         s,
+         {:wrd, :u64, {:lit, :u64, off_n}, []},
+         {:wrd, :u64, :sub, [{:blen, s2}, {:wrd, :u64, {:lit, :u64, k}, []}]},
+         dest,
+         %{views?: true} = st
+       )
+       when s == s2 and off_n <= k and k <= @cap do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+
+    off_adj = if off_n == 0, do: [], else: ["ADD #{off_n} TO #{piece(dest, "O")}"]
+    len_adj = if k == 0, do: [], else: ["SUBTRACT #{k} FROM #{piece(dest, "L")}"]
+
+    lines =
+      [
+        "IF #{sl} < #{k}",
+        "MOVE ZERO TO #{piece(dest, "L")}",
+        "ELSE",
+        "SET #{piece(dest, "P")} TO #{sp}",
+        "MOVE #{so} TO #{piece(dest, "O")}"
+      ] ++
+        off_adj ++
+        ["MOVE #{sl} TO #{piece(dest, "L")}"] ++
+        len_adj ++
+        ["END-IF"]
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp comp_bsub(s, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, p}, dest, %{views?: true} = st) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {pp, st} = eval_ro(p, :slice, st)
+
+    lines = [
+      "IF #{piece(pp, "L")} > #{piece(ss, "L")}",
+      "MOVE ZERO TO #{piece(dest, "L")}",
+      "ELSE",
+      "SET #{piece(dest, "P")} TO #{piece(ss, "P")}",
+      "MOVE #{piece(ss, "O")} TO #{piece(dest, "O")}",
+      "MOVE #{piece(pp, "L")} TO #{piece(dest, "L")}",
+      "END-IF"
+    ]
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp comp_bsub(s, off, len, dest, %{views?: true} = st) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {oo, st} = eval_ro(off, :u64, st)
+    {ll, st} = eval_ro(len, :u64, st)
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+
+    lines = [
+      "IF #{oo} > #{sl}",
+      "MOVE ZERO TO #{piece(dest, "L")}",
+      "ELSE",
+      "MOVE #{oo} TO MK-I",
+      "MOVE #{sl} TO MK-J",
+      "SUBTRACT MK-I FROM MK-J",
+      "IF #{ll} > MK-J",
+      "MOVE ZERO TO #{piece(dest, "L")}",
+      "ELSE",
+      "MOVE #{ll} TO #{piece(dest, "L")}",
+      "SET #{piece(dest, "P")} TO #{sp}",
+      "MOVE #{so} TO #{piece(dest, "O")}",
+      "ADD MK-I TO #{piece(dest, "O")}",
+      "END-IF",
+      "END-IF"
+    ]
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp comp_bsub(s, off, len, dest, st) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {oo, st} = eval_ro(off, :u64, st)
+    {ll, st} = eval_ro(len, :u64, st)
     sl = piece(ss, "L")
     sb = piece(ss, "B")
     dl = piece(dest, "L")
     db = piece(dest, "B")
 
-    found = [
-      "MOVE 0 TO MK-F",
-      "MOVE 0 TO MK-J",
-      "MOVE 1 TO MK-I",
-      "PERFORM UNTIL MK-I > #{sl} OR MK-F = 1",
-      "MOVE #{sb}(MK-I:1) TO MK-X",
-      "IF MK-N = #{bb}",
-      "MOVE 1 TO MK-F",
-      "MOVE MK-I TO MK-J",
+    lines = [
+      "IF #{oo} > #{sl}",
+      "MOVE ZERO TO #{dl}",
+      "ELSE",
+      "MOVE #{oo} TO MK-J",
+      "MOVE #{sl} TO MK-I",
+      "SUBTRACT MK-J FROM MK-I",
+      "IF #{ll} > MK-I",
+      "MOVE ZERO TO #{dl}",
+      "ELSE",
+      "MOVE #{ll} TO #{dl}",
+      "IF #{dl} > 0",
+      "ADD 1 TO MK-J",
+      "MOVE #{sb}(MK-J:#{dl}) TO #{db}(1:#{dl})",
       "END-IF",
-      "ADD 1 TO MK-I",
-      "END-PERFORM"
+      "END-IF",
+      "END-IF"
     ]
+
+    emit(st, lines)
+  end
+
+  defp comp_bget(s, i, dest, st) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    {k1, st} = intern_const(st, :u8, 1)
+    sl = piece(ss, "L")
+
+    case i do
+      {:wrd, :u64, {:lit, :u64, 0}, []} ->
+        load =
+          if st.views? do
+            [
+              "SET ADDRESS OF MK-VA TO #{piece(ss, "P")}",
+              "MOVE MK-VA(#{piece(ss, "O")}:1) TO MK-X"
+            ]
+          else
+            ["MOVE #{piece(ss, "B")}(1:1) TO MK-X"]
+          end
+
+        emit(
+          %{st | need_views: st.need_views or st.views?},
+          ["IF #{sl} > 0"] ++
+            load ++
+            [
+              "MOVE #{k1} TO #{piece(dest, "G")}",
+              "MOVE MK-N TO #{piece(dest, "P")}",
+              "ELSE",
+              "MOVE ZERO TO #{piece(dest, "G")}",
+              "END-IF"
+            ]
+        )
+
+      _ ->
+        {ii, st} = eval_ro(i, :u64, st)
+
+        load =
+          if st.views? do
+            [
+              "SET ADDRESS OF MK-VA TO #{piece(ss, "P")}",
+              "MOVE MK-VA(#{piece(ss, "O")} + #{ii}:1) TO MK-X"
+            ]
+          else
+            ["MOVE #{piece(ss, "B")}(#{ii} + 1:1) TO MK-X"]
+          end
+
+        emit(
+          %{st | need_views: st.need_views or st.views?},
+          ["IF #{ii} < #{sl}"] ++
+            load ++
+            [
+              "MOVE #{k1} TO #{piece(dest, "G")}",
+              "MOVE MK-N TO #{piece(dest, "P")}",
+              "ELSE",
+              "MOVE ZERO TO #{piece(dest, "G")}",
+              "END-IF"
+            ]
+        )
+    end
+  end
+
+  defp emit_fused_bget(ss, {:wrd, :u64, {:lit, :u64, 0}, []}, bvar, slines, nlines, st) do
+    sl = piece(ss, "L")
+
+    load =
+      if st.views? do
+        ["SET ADDRESS OF MK-VA TO #{piece(ss, "P")}", "MOVE MK-VA(#{piece(ss, "O")}:1) TO MK-X"]
+      else
+        ["MOVE #{piece(ss, "B")}(1:1) TO MK-X"]
+      end
+
+    emit(
+      %{st | need_views: st.need_views or st.views?},
+      ["IF #{sl} > 0"] ++
+        load ++ ["MOVE MK-N TO #{bvar}"] ++ slines ++ ["ELSE"] ++ nlines ++ ["END-IF"]
+    )
+  end
+
+  defp emit_fused_bget(
+         ss,
+         {:wrd, :u64, :sub, [{:blen, {:var, vname}}, {:wrd, :u64, {:lit, :u64, 1}, []}]},
+         bvar,
+         slines,
+         nlines,
+         st
+       )
+       when is_map_key(st.env, vname) and :erlang.map_get(vname, st.env) == ss do
+    sl = piece(ss, "L")
+
+    load =
+      if st.views? do
+        [
+          "MOVE #{piece(ss, "O")} TO MK-I",
+          "ADD #{sl} TO MK-I",
+          "SUBTRACT 1 FROM MK-I",
+          "SET ADDRESS OF MK-VA TO #{piece(ss, "P")}",
+          "MOVE MK-VA(MK-I:1) TO MK-X"
+        ]
+      else
+        ["MOVE #{piece(ss, "B")}(#{sl}:1) TO MK-X"]
+      end
+
+    emit(
+      %{st | need_views: st.need_views or st.views?},
+      ["IF #{sl} > 0"] ++
+        load ++ ["MOVE MK-N TO #{bvar}"] ++ slines ++ ["ELSE"] ++ nlines ++ ["END-IF"]
+    )
+  end
+
+  defp emit_fused_bget(ss, i, bvar, slines, nlines, st) do
+    {ii, st} = eval_ro(i, :u64, %{st | tail: false})
+    sl = piece(ss, "L")
+
+    load =
+      if st.views? do
+        [
+          "SET ADDRESS OF MK-VA TO #{piece(ss, "P")}",
+          "MOVE MK-VA(#{piece(ss, "O")} + #{ii}:1) TO MK-X"
+        ]
+      else
+        ["MOVE #{piece(ss, "B")}(#{ii} + 1:1) TO MK-X"]
+      end
+
+    emit(
+      %{st | need_views: st.need_views or st.views?},
+      ["IF #{ii} < #{sl}"] ++
+        load ++ ["MOVE MK-N TO #{bvar}"] ++ slines ++ ["ELSE"] ++ nlines ++ ["END-IF"]
+    )
+  end
+
+  defp split_lines(s, b, dest, %{views?: true} = st, which) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+
+    {prep_byte, cmp_rhs, st} =
+      case b do
+        {:wrd, :u8, {:lit, :u8, n}, []} when n >= 0 and n <= 255 ->
+          hex = n |> Integer.to_string(16) |> String.pad_leading(2, "0")
+          {[], "X\"#{hex}\"", st}
+
+        _ ->
+          {bb, st} = eval_ro(b, :u8, st)
+          {["MOVE #{bb} TO MK-N"], "MK-X", st}
+      end
+
+    scan =
+      prep_byte ++
+        [
+          "SET ADDRESS OF MK-VA TO #{sp}",
+          "MOVE #{so} TO MK-I",
+          "MOVE #{so} TO MK-E",
+          "ADD #{sl} TO MK-E",
+          "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{cmp_rhs}",
+          "ADD 1 TO MK-I",
+          "END-PERFORM"
+        ]
+
+    finish =
+      case which do
+        :til ->
+          [
+            "SET #{piece(dest, "P")} TO #{sp}",
+            "MOVE #{so} TO #{piece(dest, "O")}",
+            "MOVE MK-I TO #{piece(dest, "L")}",
+            "SUBTRACT #{so} FROM #{piece(dest, "L")}"
+          ]
+
+        :aft ->
+          [
+            "IF MK-I >= MK-E",
+            "MOVE ZERO TO #{piece(dest, "L")}",
+            "ELSE",
+            "ADD 1 TO MK-I",
+            "SET #{piece(dest, "P")} TO #{sp}",
+            "MOVE MK-I TO #{piece(dest, "O")}",
+            "MOVE MK-E TO #{piece(dest, "L")}",
+            "SUBTRACT MK-I FROM #{piece(dest, "L")}",
+            "END-IF"
+          ]
+      end
+
+    emit(%{st | need_views: true}, scan ++ finish)
+  end
+
+  defp split_lines(s, b, dest, st, which) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    sl = piece(ss, "L")
+    sb = piece(ss, "B")
+    dl = piece(dest, "L")
+    db = piece(dest, "B")
+    {k1, st} = intern_const(st, :u32, 1)
+
+    {prep_byte, cmp_rhs, st} =
+      case b do
+        {:wrd, :u8, {:lit, :u8, n}, []} when n >= 0 and n <= 255 ->
+          hex = n |> Integer.to_string(16) |> String.pad_leading(2, "0")
+          {[], "X\"#{hex}\"", st}
+
+        _ ->
+          {bb, st} = eval_ro(b, :u8, st)
+          {["MOVE #{bb} TO MK-N"], "MK-X", st}
+      end
+
+    scan =
+      prep_byte ++
+        [
+          "MOVE #{k1} TO MK-I",
+          "PERFORM UNTIL MK-I > #{sl} OR #{sb}(MK-I:1) = #{cmp_rhs}",
+          "ADD 1 TO MK-I",
+          "END-PERFORM"
+        ]
 
     copy =
       case which do
         :til ->
           [
-            "IF MK-F = 0",
-            "MOVE #{sl} TO #{dl}",
-            "IF #{sl} > 0",
-            "MOVE #{sb}(1:#{sl}) TO #{db}(1:#{sl})",
-            "END-IF",
-            "ELSE",
-            "MOVE MK-J TO MK-I",
             "SUBTRACT 1 FROM MK-I",
             "MOVE MK-I TO #{dl}",
             "IF MK-I > 0",
             "MOVE #{sb}(1:MK-I) TO #{db}(1:MK-I)",
-            "END-IF",
             "END-IF"
           ]
 
         :aft ->
           [
-            "IF MK-F = 0",
-            "MOVE 0 TO #{dl}",
+            "IF MK-I > #{sl}",
+            "MOVE ZERO TO #{dl}",
             "ELSE",
-            "MOVE #{sl} TO MK-I",
-            "SUBTRACT MK-J FROM MK-I",
-            "ADD 1 TO MK-J",
-            "MOVE MK-I TO #{dl}",
-            "IF MK-I > 0",
-            "MOVE #{sb}(MK-J:MK-I) TO #{db}(1:MK-I)",
+            "MOVE #{sl} TO MK-J",
+            "SUBTRACT MK-I FROM MK-J",
+            "ADD 1 TO MK-I",
+            "MOVE MK-J TO #{dl}",
+            "IF MK-J > 0",
+            "MOVE #{sb}(MK-I:MK-J) TO #{db}(1:MK-J)",
             "END-IF",
             "END-IF"
           ]
       end
 
-    emit(st, found ++ copy)
+    emit(st, scan ++ copy)
   end
 
-  defp uncons_lines(src, dest) do
-    sl = piece(src, "L")
-    sb = piece(src, "B")
+  defp emit_uncons(ss, dest, %{views?: true} = st) do
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+    g = piece(dest, "G")
+    byte = piece(piece(dest, "P"), "A")
+    rest = piece(piece(dest, "P"), "R")
+    {k1, st} = intern_const(st, :u8, 1)
+
+    lines = [
+      "IF #{sl} = 0",
+      "MOVE ZERO TO #{g}",
+      "ELSE",
+      "MOVE #{k1} TO #{g}",
+      "SET ADDRESS OF MK-VA TO #{sp}",
+      "MOVE MK-VA(#{so}:1) TO MK-X",
+      "MOVE MK-N TO #{byte}",
+      "SET #{piece(rest, "P")} TO #{sp}",
+      "MOVE #{so} TO #{piece(rest, "O")}",
+      "ADD 1 TO #{piece(rest, "O")}",
+      "MOVE #{sl} TO #{piece(rest, "L")}",
+      "SUBTRACT 1 FROM #{piece(rest, "L")}",
+      "END-IF"
+    ]
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp emit_uncons(ss, dest, st) do
+    sl = piece(ss, "L")
+    sb = piece(ss, "B")
     g = piece(dest, "G")
     byte = piece(piece(dest, "P"), "A")
     rl = piece(piece(dest, "P"), "R") |> piece("L")
     rb = piece(piece(dest, "P"), "R") |> piece("B")
+    {k1, st} = intern_const(st, :u8, 1)
 
-    [
+    lines = [
       "IF #{sl} = 0",
-      "MOVE 0 TO #{g}",
+      "MOVE ZERO TO #{g}",
       "ELSE",
-      "MOVE 1 TO #{g}",
+      "MOVE #{k1} TO #{g}",
       "MOVE #{sb}(1:1) TO MK-X",
       "MOVE MK-N TO #{byte}",
       "MOVE #{sl} TO #{rl}",
@@ -1597,11 +5303,14 @@ defmodule Muro.Emit.Cobol do
       "END-IF",
       "END-IF"
     ]
+
+    emit(st, lines)
   end
 
   # -- pictures ------------------------------------------------------------
 
-  defp items(name, lay, level, schema) do
+  # External ABI items (unchanged: L + PIC X(4096) for slice/string).
+  defp items_ext(name, lay, level, schema) do
     lvl = pad_level(level)
     sub = level + 2
 
@@ -1623,16 +5332,16 @@ defmodule Muro.Emit.Cobol do
 
       {:pair, a, b} ->
         ["#{lvl} #{name}."] ++
-          items(piece(name, "A"), a, sub, schema) ++
-          items(piece(name, "R"), b, sub, schema)
+          items_ext(piece(name, "A"), a, sub, schema) ++
+          items_ext(piece(name, "R"), b, sub, schema)
 
       {:opt, p} ->
         ["#{lvl} #{name}.", "#{pad_level(sub)} #{piece(name, "G")} USAGE BINARY-CHAR UNSIGNED."] ++
-          items(piece(name, "P"), p, sub, schema)
+          items_ext(piece(name, "P"), p, sub, schema)
 
       :bunc ->
         ["#{lvl} #{name}.", "#{pad_level(sub)} #{piece(name, "G")} USAGE BINARY-CHAR UNSIGNED."] ++
-          items(piece(name, "P"), {:pair, :u8, :slice}, sub, schema)
+          items_ext(piece(name, "P"), {:pair, :u8, :slice}, sub, schema)
 
       {:data, dname} ->
         spec = Map.fetch!(schema, dname)
@@ -1643,8 +5352,8 @@ defmodule Muro.Emit.Cobol do
           |> Enum.flat_map(fn {c, ci} ->
             c.fields
             |> Enum.with_index()
-            |> Enum.flat_map(fn {lay, fi} ->
-              items(piece(name, "C#{ci}F#{fi}"), lay, sub, schema)
+            |> Enum.flat_map(fn {fl, fi} ->
+              items_ext(piece(name, "C#{ci}F#{fi}"), fl, sub, schema)
             end)
           end)
 
@@ -1655,6 +5364,132 @@ defmodule Muro.Emit.Cobol do
         ["#{lvl} #{name} USAGE #{usage(other)}."]
     end
   end
+
+  # Internal view items with explicit 8-byte natural alignment for all compound
+  # records so every U64/U32/POINTER field sits on a naturally aligned offset
+  # (eliminating cob_get_int / cob_get_llint) while keeping identical layout at
+  # every nesting level (01, 03, 05, ...).
+  defp items_int(name, lay, level, schema) do
+    items_int_aligned(name, lay, level, schema, false)
+  end
+
+  defp items_int_based(name, lay, schema) do
+    items_int_aligned(name, lay, 1, schema, true)
+  end
+
+  defp items_int_aligned(name, lay, level, schema, based?) do
+    lvl = pad_level(level)
+    sub = level + 2
+    sub_lvl = pad_level(sub)
+    hdr = if based?, do: "#{lvl} #{name} BASED.", else: "#{lvl} #{name}."
+
+    case lay do
+      :slice ->
+        [
+          hdr,
+          "#{sub_lvl} #{piece(name, "P")} USAGE POINTER.",
+          "#{sub_lvl} #{piece(name, "PR")} REDEFINES #{piece(name, "P")} PIC X(8).",
+          "#{sub_lvl} #{piece(name, "O")} USAGE BINARY-LONG UNSIGNED.",
+          "#{sub_lvl} #{piece(name, "L")} USAGE BINARY-LONG UNSIGNED."
+        ]
+
+      :string ->
+        [
+          hdr,
+          "#{sub_lvl} #{piece(name, "P")} USAGE POINTER.",
+          "#{sub_lvl} #{piece(name, "PR")} REDEFINES #{piece(name, "P")} PIC X(8).",
+          "#{sub_lvl} #{piece(name, "O")} USAGE BINARY-LONG UNSIGNED.",
+          "#{sub_lvl} #{piece(name, "L")} USAGE BINARY-LONG UNSIGNED.",
+          "#{sub_lvl} #{piece(name, "C")} USAGE BINARY-LONG UNSIGNED.",
+          "#{sub_lvl} FILLER PIC X(4)."
+        ]
+
+      {:pair, a, b} ->
+        {ls, off} =
+          emit_aligned_fields([{piece(name, "A"), a}, {piece(name, "R"), b}], sub, 0, schema)
+
+        [hdr] ++ ls ++ pad_filler(sub_lvl, off, 8)
+
+      {:opt, p} ->
+        {ls, off} = emit_aligned_fields([{piece(name, "P"), p}], sub, 8, schema)
+
+        [
+          hdr,
+          "#{sub_lvl} #{piece(name, "G")} USAGE BINARY-CHAR UNSIGNED.",
+          "#{sub_lvl} FILLER PIC X(7)."
+        ] ++
+          ls ++ pad_filler(sub_lvl, off, 8)
+
+      :bunc ->
+        {ls, off} =
+          emit_aligned_fields([{piece(name, "P"), {:pair, :u8, :slice}}], sub, 8, schema)
+
+        [
+          hdr,
+          "#{sub_lvl} #{piece(name, "G")} USAGE BINARY-CHAR UNSIGNED.",
+          "#{sub_lvl} FILLER PIC X(7)."
+        ] ++
+          ls ++ pad_filler(sub_lvl, off, 8)
+
+      {:data, dname} ->
+        spec = Map.fetch!(schema, dname)
+
+        field_specs =
+          spec.ctors
+          |> Enum.with_index()
+          |> Enum.flat_map(fn {c, ci} ->
+            c.fields
+            |> Enum.with_index()
+            |> Enum.map(fn {fl, fi} -> {piece(name, "C#{ci}F#{fi}"), fl} end)
+          end)
+
+        {ls, off} = emit_aligned_fields(field_specs, sub, 8, schema)
+
+        [
+          hdr,
+          "#{sub_lvl} #{piece(name, "G")} USAGE BINARY-SHORT UNSIGNED.",
+          "#{sub_lvl} FILLER PIC X(6)."
+        ] ++
+          ls ++ pad_filler(sub_lvl, off, 8)
+
+      other ->
+        if based? do
+          ["#{lvl} #{name} USAGE #{usage(other)} BASED."]
+        else
+          ["#{lvl} #{name} USAGE #{usage(other)}."]
+        end
+    end
+  end
+
+  defp emit_aligned_fields(field_specs, level, start_off, schema) do
+    lvl = pad_level(level)
+
+    {rev_lines, off} =
+      Enum.reduce(field_specs, {[], start_off}, fn {fname, flay}, {acc, off} ->
+        al = int_lay_align(flay)
+        pad = align_pad(off, al)
+        acc = if pad > 0, do: ["#{lvl} FILLER PIC X(#{pad})." | acc], else: acc
+        off = off + pad
+        flines = items_int_aligned(fname, flay, level, schema, false)
+        {Enum.reverse(flines) ++ acc, off + int_lay_size(flay, schema)}
+      end)
+
+    {Enum.reverse(rev_lines), off}
+  end
+
+  defp pad_filler(lvl, off, align) do
+    case align_pad(off, align) do
+      0 -> []
+      pad -> ["#{lvl} FILLER PIC X(#{pad})."]
+    end
+  end
+
+  defp align_pad(off, align) do
+    rem_v = rem(off, align)
+    if rem_v == 0, do: 0, else: align - rem_v
+  end
+
+  defp round_up(off, align), do: off + align_pad(off, align)
 
   defp pad_level(1), do: "01"
   defp pad_level(n) when n < 10, do: "0#{n}"
@@ -1698,9 +5533,61 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp move_lines(src, dst, lay, schema) do
+  defp int_lay_align(l) when l in [:wbool, :u8, :unit], do: 1
+  defp int_lay_align(:u32), do: 4
+  defp int_lay_align(_), do: 8
+
+  defp int_lay_size(:wbool, _schema), do: 1
+  defp int_lay_size(:u8, _schema), do: 1
+  defp int_lay_size(:unit, _schema), do: 1
+  defp int_lay_size(:u32, _schema), do: 4
+  defp int_lay_size(:nat, _schema), do: 8
+  defp int_lay_size(:u64, _schema), do: 8
+  defp int_lay_size(:i64, _schema), do: 8
+  defp int_lay_size(:slice, _schema), do: 16
+  defp int_lay_size(:string, _schema), do: 24
+  defp int_lay_size(:bunc, _schema), do: 32
+
+  defp int_lay_size({:pair, a, b}, schema) do
+    off = int_lay_size(a, schema)
+    off = round_up(off, int_lay_align(b)) + int_lay_size(b, schema)
+    round_up(off, 8)
+  end
+
+  defp int_lay_size({:opt, p}, schema) do
+    round_up(8 + int_lay_size(p, schema), 8)
+  end
+
+  defp int_lay_size({:data, dname}, schema) do
+    spec = Map.fetch!(schema, dname)
+
+    off =
+      spec.ctors
+      |> Enum.flat_map(& &1.fields)
+      |> Enum.reduce(8, fn fl, acc ->
+        round_up(acc, int_lay_align(fl)) + int_lay_size(fl, schema)
+      end)
+
+    round_up(off, 8)
+  end
+
+  defp move_lines(src, dst, _lay, _st) when src == dst, do: []
+
+  defp move_lines(src, dst, lay, %{views?: true, schema: schema}) do
+    if int_lay_size(lay, schema) <= @group_move_limit do
+      ["MOVE #{src} TO #{dst}"]
+    else
+      move_lines_deep(src, dst, lay, schema, true)
+    end
+  end
+
+  defp move_lines(src, dst, lay, %{views?: false, schema: schema}) do
+    move_lines_deep(src, dst, lay, schema, false)
+  end
+
+  defp move_lines_deep(src, dst, lay, schema, views?) do
     case lay do
-      :slice ->
+      :slice when not views? ->
         [
           "MOVE #{piece(src, "L")} TO #{piece(dst, "L")}",
           "IF #{piece(src, "L")} > 0",
@@ -1708,7 +5595,7 @@ defmodule Muro.Emit.Cobol do
           "END-IF"
         ]
 
-      :string ->
+      :string when not views? ->
         [
           "MOVE #{piece(src, "L")} TO #{piece(dst, "L")}",
           "MOVE #{piece(src, "C")} TO #{piece(dst, "C")}",
@@ -1718,17 +5605,17 @@ defmodule Muro.Emit.Cobol do
         ]
 
       {:pair, a, b} ->
-        move_lines(piece(src, "A"), piece(dst, "A"), a, schema) ++
-          move_lines(piece(src, "R"), piece(dst, "R"), b, schema)
+        move_lines_deep(piece(src, "A"), piece(dst, "A"), a, schema, views?) ++
+          move_lines_deep(piece(src, "R"), piece(dst, "R"), b, schema, views?)
 
       {:opt, p} ->
         ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "IF #{piece(src, "G")} = 1"] ++
-          move_lines(piece(src, "P"), piece(dst, "P"), p, schema) ++
+          move_lines_deep(piece(src, "P"), piece(dst, "P"), p, schema, views?) ++
           ["END-IF"]
 
-      :bunc ->
+      :bunc when not views? ->
         ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "IF #{piece(src, "G")} = 1"] ++
-          move_lines(piece(src, "P"), piece(dst, "P"), {:pair, :u8, :slice}, schema) ++
+          move_lines_deep(piece(src, "P"), piece(dst, "P"), {:pair, :u8, :slice}, schema, false) ++
           ["END-IF"]
 
       {:data, dname} ->
@@ -1742,17 +5629,28 @@ defmodule Muro.Emit.Cobol do
               c.fields
               |> Enum.with_index()
               |> Enum.flat_map(fn {fl, fi} ->
-                move_lines(piece(src, "C#{ci}F#{fi}"), piece(dst, "C#{ci}F#{fi}"), fl, schema)
+                move_lines_deep(
+                  piece(src, "C#{ci}F#{fi}"),
+                  piece(dst, "C#{ci}F#{fi}"),
+                  fl,
+                  schema,
+                  views?
+                )
               end)
 
             if lines == [], do: [], else: ["WHEN #{ci}"] ++ lines
           end)
 
-        if whens == [] do
-          ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"]
-        else
-          ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "EVALUATE #{piece(src, "G")}"] ++
-            whens ++ ["END-EVALUATE"]
+        cond do
+          whens == [] ->
+            ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"]
+
+          length(spec.ctors) == 1 ->
+            ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}"] ++ tl(whens)
+
+          true ->
+            ["MOVE #{piece(src, "G")} TO #{piece(dst, "G")}", "EVALUATE #{piece(src, "G")}"] ++
+              whens ++ ["END-EVALUATE"]
         end
 
       _ ->
@@ -1762,10 +5660,19 @@ defmodule Muro.Emit.Cobol do
 
   defp alloc(lay, st) do
     n = st.tmp + 1
-    name = "T#{n}"
+    name = "#{st.tmp_prefix}T#{n}"
     if byte_size(name) > 30, do: boom("cobol: name too long")
     places = index_places(name, lay, st.schema, st.places)
     st = %{st | tmp: n, locals: [{name, lay} | st.locals], places: places}
+    {name, st}
+  end
+
+  defp alloc_ext(lay, st) do
+    n = st.tmp + 1
+    name = "#{st.tmp_prefix}X#{n}"
+    if byte_size(name) > 30, do: boom("cobol: name too long")
+    places = index_places(name, lay, st.schema, st.places)
+    st = %{st | tmp: n, ext_locals: [{name, lay} | st.ext_locals], places: places}
     {name, st}
   end
 
@@ -1951,6 +5858,8 @@ defmodule Muro.Emit.Cobol do
     01 BITV USAGE BINARY-CHAR UNSIGNED.
     01 CA USAGE BINARY-DOUBLE UNSIGNED.
     01 CB USAGE BINARY-DOUBLE UNSIGNED.
+    01 K1-C USAGE BINARY-CHAR UNSIGNED VALUE 1.
+    01 K1-U USAGE BINARY-DOUBLE UNSIGNED VALUE 1.
     LINKAGE SECTION.
     01 L-OP USAGE BINARY-CHAR UNSIGNED.
     01 L-WD USAGE BINARY-CHAR UNSIGNED.
@@ -1959,8 +5868,8 @@ defmodule Muro.Emit.Cobol do
     01 L-R USAGE BINARY-DOUBLE UNSIGNED.
     PROCEDURE DIVISION USING BY REFERENCE L-OP L-WD L-A L-B L-R.
     MURO-ENTRY.
-        MOVE 0 TO L-R
-        MOVE 1 TO POW
+        MOVE ZERO TO L-R
+        MOVE K1-U TO POW
         MOVE L-A TO CA
         MOVE L-B TO CB
         PERFORM VARYING IX FROM 1 BY 1 UNTIL IX > L-WD
@@ -1968,23 +5877,23 @@ defmodule Muro.Emit.Cobol do
             DIVIDE CB BY 2 GIVING CB REMAINDER BB
             IF L-OP = 1
                 IF BA = 1 AND BB = 1
-                    MOVE 1 TO BITV
+                    MOVE K1-C TO BITV
                 ELSE
-                    MOVE 0 TO BITV
+                    MOVE ZERO TO BITV
                 END-IF
             END-IF
             IF L-OP = 2
                 IF BA = 1 OR BB = 1
-                    MOVE 1 TO BITV
+                    MOVE K1-C TO BITV
                 ELSE
-                    MOVE 0 TO BITV
+                    MOVE ZERO TO BITV
                 END-IF
             END-IF
             IF L-OP = 3
                 IF BA = BB
-                    MOVE 0 TO BITV
+                    MOVE ZERO TO BITV
                 ELSE
-                    MOVE 1 TO BITV
+                    MOVE K1-C TO BITV
                 END-IF
             END-IF
             IF BITV = 1

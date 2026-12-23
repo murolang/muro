@@ -146,6 +146,18 @@ defmodule Muro.Emit.CobolTest do
         match n motive (λ _ → WBool)
         | 0 => wfalse
         | suc k => even k
+
+    def ping : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc k => suc (pong k)
+
+    def pong : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+        | 0 => 0
+        | suc k => suc (ping k)
     """
 
     dir = tmp()
@@ -175,21 +187,81 @@ defmodule Muro.Emit.CobolTest do
     assert progs["COUNTDOWN"] =~ "MURO-LOOP."
     assert progs["COUNTDOWN"] =~ "GO TO MURO-LOOP"
 
+    # Pure mutual tail recursion: lowered to iterative WORKING-STORAGE with GO TO
+    assert progs["EVEN"] =~ "PROGRAM-ID. EVEN."
+    refute progs["EVEN"] =~ "IS RECURSIVE"
+    assert progs["EVEN"] =~ "WORKING-STORAGE SECTION."
+    refute progs["EVEN"] =~ "LOCAL-STORAGE SECTION."
+    assert progs["EVEN"] =~ "GO TO L-F2"
+    assert progs["EVEN"] =~ "GO TO L-F1"
+    assert progs["ODD"] =~ "PROGRAM-ID. ODD."
+    refute progs["ODD"] =~ "IS RECURSIVE"
+
     # Non-tail direct recursion: keeps IS RECURSIVE and LOCAL-STORAGE
     assert progs["FACT"] =~ "PROGRAM-ID. FACT IS RECURSIVE."
     assert progs["FACT"] =~ "LOCAL-STORAGE SECTION."
 
-    # Mutual recursion: both keep IS RECURSIVE and LOCAL-STORAGE
-    assert progs["EVEN"] =~ "PROGRAM-ID. EVEN IS RECURSIVE."
-    assert progs["EVEN"] =~ "LOCAL-STORAGE SECTION."
-    assert progs["ODD"] =~ "PROGRAM-ID. ODD IS RECURSIVE."
-    assert progs["ODD"] =~ "LOCAL-STORAGE SECTION."
+    # Non-tail mutual recursion: both keep IS RECURSIVE and LOCAL-STORAGE
+    assert progs["PING"] =~ "PROGRAM-ID. PING IS RECURSIVE."
+    assert progs["PING"] =~ "LOCAL-STORAGE SECTION."
+    assert progs["PONG"] =~ "PROGRAM-ID. PONG IS RECURSIVE."
+    assert progs["PONG"] =~ "LOCAL-STORAGE SECTION."
 
-    # Binary arithmetic: no per-entry COMPUTE MK-HALF / MK-Z or FUNCTION MOD for suc
-    refute cob =~ "COMPUTE MK-HALF"
-    refute cob =~ "COMPUTE MK-Z"
+    # Binary arithmetic: no MK-D decimal scratch, no COMPUTE, no FUNCTION MOD
+    refute cob =~ "COMPUTE "
+    refute cob =~ "PIC S9(38)"
     assert progs["LEAF"] =~ "ADD 1 TO RET"
     refute progs["LEAF"] =~ "FUNCTION MOD"
+  end
+
+  test "zero-copy slice views, static literal pool, and native i64 checked ops avoid decimal scratch" do
+    src = """
+    def checkSlice : run Π (+s : Slice) → WBool :=
+      λ (+s : Slice) → sliceEq (sliceUntil s (toU8 58)) b"Host"
+
+    def joinSlice : run Π (+a : Bytes) → Π (+b : Bytes) → Bytes :=
+      λ (+a : Bytes) → λ (+b : Bytes) → bytesCat (bytesCat a b": ") b
+
+    def icadd : run Π (a : I64) → Π (b : I64) → Opt I64 :=
+      λ (a : I64) → λ (b : I64) → addc a b
+
+    def icsub : run Π (a : I64) → Π (b : I64) → Opt I64 :=
+      λ (a : I64) → λ (b : I64) → subc a b
+
+    def icmul : run Π (a : I64) → Π (b : I64) → Opt I64 :=
+      λ (a : I64) → λ (b : I64) → mulc a b
+
+    def ishr : run Π (a : I64) → Π (n : Nat) → I64 :=
+      λ (a : I64) → λ (n : Nat) → shri a n
+    """
+
+    dir = tmp()
+    path = write!(dir, "views.muro", src)
+    assert {:ok, cob} = render(path)
+
+    progs =
+      cob
+      |> String.split("IDENTIFICATION DIVISION.\n", trim: true)
+      |> Enum.filter(&String.contains?(&1, "PROGRAM-ID."))
+      |> Map.new(fn chunk ->
+        [_, id] = Regex.run(~r/PROGRAM-ID\. ([A-Z0-9-]+)/, chunk)
+        {id, chunk}
+      end)
+
+    # Zero-copy view uses USAGE POINTER and BASED linkage, and omits MK-ARENA when unused
+    assert progs["CHECKSLICE"] =~ "USAGE POINTER."
+    assert progs["CHECKSLICE"] =~ "MK-VA PIC X("
+    assert progs["CHECKSLICE"] =~ "BASED."
+    refute progs["CHECKSLICE"] =~ "MK-ARENA"
+
+    # Concatenation enables the bump arena
+    assert progs["JOINSLICE"] =~ "MK-ARENA"
+
+    # Zero decimal scratch or COMPUTE anywhere
+    refute cob =~ "MK-D"
+    refute cob =~ "PIC S9(38)"
+    refute cob =~ "COMPUTE "
+    refute cob =~ "FUNCTION INTEGER-PART"
   end
 
   test "unsupported constructs are refused" do
