@@ -6804,7 +6804,6 @@ defmodule Muro.Emit.Cobol do
     MapSet.member?(Map.get(st, :dup_scans, MapSet.new()), {v, byte})
   end
 
-  defp dup_scan?(_, _, _), do: false
 
   defp remember_delim(st, byte) do
     set = Map.get(st, :mem_delims, MapSet.new())
