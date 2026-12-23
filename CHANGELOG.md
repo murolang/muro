@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.28.40
+
+- A COBOL check that a slice starts with a byte literal is one length test and one compare. The literal is not copied into its own slice first.
+
 ## 0.28.39
 
 - `mix muro.agree` judges books on `--jobs N` workers. N is a positive integer and the default is 2. `--jobs 1` is the sequential run. The report stays in the same order. CI runs `make agda-agree` with `--jobs 2`.
