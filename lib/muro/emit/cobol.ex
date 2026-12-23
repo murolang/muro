@@ -37,6 +37,8 @@ defmodule Muro.Emit.Cobol do
   @inline_caller_cap 900
   @inline_tiny_limit 25
   @inline_rounds 4
+  # A longer literal keeps the scanned loop. Header names sit under this.
+  @eq_ci_unroll 48
   @group_move_limit 512
   @by_ptr_limit 32
   @max_arena_cap 16_777_216
@@ -393,6 +395,8 @@ defmodule Muro.Emit.Cobol do
   defp optimize_ir(funs, schema) do
     {funs, counter} = alpha_rename_funs(funs, 0)
     {funs, counter} = simplify_funs(funs, schema, counter)
+    funs = mark_ws_trims(funs)
+    funs = rewrite_eq_ci(funs)
     {funs, counter} = inline_rounds(funs, schema, @inline_rounds, counter)
     {funs, counter} = inline_mutual_single_peers(funs, schema, counter)
     lift_tco_tail_args(funs, counter)
@@ -433,6 +437,374 @@ defmodule Muro.Emit.Cobol do
     {Enum.reverse(rev), ctr}
   end
 
+  # A trim that drops leading and trailing space, tab, and CR (not LF) is one
+  # two-pointer walk. The helpers stay available for any other caller.
+  defp mark_ws_trims(funs) do
+    is_ws = MapSet.new(for f <- funs, is_ws_fun?(f), do: f.name)
+    left = MapSet.new(for f <- funs, trim_side_fun?(f, is_ws, :left), do: f.name)
+    right = MapSet.new(for f <- funs, trim_side_fun?(f, is_ws, :right), do: f.name)
+
+    Enum.map(funs, fn f ->
+      if composed_ws_trim?(f, left, right), do: Map.put(f, :ws_trim, true), else: f
+    end)
+  end
+
+  defp is_ws_fun?(%{params: [p], ret: :wbool, body: body}) do
+    Muro.IR.param_lay(p) == :u8 and is_ws_body?(body, Muro.IR.param_name(p))
+  end
+
+  defp is_ws_fun?(_), do: false
+
+  defp is_ws_body?({:match, scrut, arms}, b) do
+    u8_eq_lit?(scrut, b, 32) and arm_is?(arms, "wtrue", {:wrd, :u8, true, []}) and
+      case arm_body(arms, "wfalse") do
+        {:match, scrut2, arms2} ->
+          u8_eq_lit?(scrut2, b, 9) and arm_is?(arms2, "wtrue", {:wrd, :u8, true, []}) and
+            u8_eq_lit?(arm_body(arms2, "wfalse"), b, 13)
+
+        _ ->
+          false
+      end
+  end
+
+  defp is_ws_body?(_, _), do: false
+
+  defp trim_side_fun?(%{name: name, params: [f, s], ret: :slice, body: body}, is_ws, which) do
+    Muro.IR.param_lay(f) == :nat and Muro.IR.param_lay(s) == :slice and
+      trim_side_body?(
+        body,
+        name,
+        is_ws,
+        Muro.IR.param_name(f),
+        Muro.IR.param_name(s),
+        which
+      )
+  end
+
+  defp trim_side_fun?(_, _, _), do: false
+
+  defp trim_side_body?({:match, {:var, fuel}, arms}, self, is_ws, fuel, s, which) do
+    arm_is?(arms, "zero", {:var, s}) and
+      case arm_binders(arms, "suc") do
+        {[f1], inner} -> trim_side_suc?(inner, self, is_ws, f1, s, which)
+        _ -> false
+      end
+  end
+
+  defp trim_side_body?(_, _, _, _, _, _), do: false
+
+  defp trim_side_suc?(
+         {:match, {:bget, {:var, s}, {:wrd, :u64, {:lit, :u64, 0}, []}}, arms},
+         self,
+         is_ws,
+         f1,
+         s,
+         :left
+       ) do
+    arm_is?(arms, "wnone", {:var, s}) and
+      case arm_binders(arms, "wsome") do
+        {[c], {:match, {:call, ws, [{:var, c}]}, warms}} ->
+          MapSet.member?(is_ws, ws) and arm_is?(warms, "wfalse", {:var, s}) and
+            arm_is?(warms, "wtrue", {:call, self, [{:var, f1}, drop_first(s)]})
+
+        _ ->
+          false
+      end
+  end
+
+  defp trim_side_suc?({:match, scrut, arms}, self, is_ws, f1, s, :right) do
+    u64_eq_len0?(scrut, s) and arm_is?(arms, "wtrue", {:var, s}) and
+      case arm_body(arms, "wfalse") do
+        {:match, {:bget, {:var, ^s}, idx}, garms} ->
+          idx == len_minus1(s) and arm_is?(garms, "wnone", {:var, s}) and
+            case arm_binders(garms, "wsome") do
+              {[c], {:match, {:call, ws, [{:var, c}]}, warms}} ->
+                MapSet.member?(is_ws, ws) and arm_is?(warms, "wfalse", {:var, s}) and
+                  arm_is?(warms, "wtrue", {:call, self, [{:var, f1}, drop_last(s)]})
+
+              _ ->
+                false
+            end
+
+        _ ->
+          false
+      end
+  end
+
+  defp trim_side_suc?(_, _, _, _, _, _), do: false
+
+  defp composed_ws_trim?(%{params: [p], ret: :slice, body: body}, left, right) do
+    s = Muro.IR.param_name(p)
+    Muro.IR.param_lay(p) == :slice and composed_ws_body?(body, s, left, right)
+  end
+
+  defp composed_ws_trim?(_, _, _), do: false
+
+  defp composed_ws_body?(
+         {:call, right, [fuel, {:call, left, [fuel2, {:var, s}]}]},
+         s,
+         lefts,
+         rights
+       ) do
+    fuel == ton_len(s) and fuel2 == ton_len(s) and MapSet.member?(lefts, left) and
+      MapSet.member?(rights, right)
+  end
+
+  defp composed_ws_body?(_, _, _, _), do: false
+
+  defp ton_len(s), do: {:wrd, :u64, :ton, [{:blen, {:var, s}}]}
+
+  defp len_minus1(s),
+    do: {:wrd, :u64, :sub, [{:blen, {:var, s}}, {:wrd, :u64, {:lit, :u64, 1}, []}]}
+
+  defp drop_first(s), do: {:bsub, {:var, s}, {:wrd, :u64, {:lit, :u64, 1}, []}, len_minus1(s)}
+  defp drop_last(s), do: {:bsub, {:var, s}, {:wrd, :u64, {:lit, :u64, 0}, []}, len_minus1(s)}
+
+  defp u8_eq_lit?({:wrd, :u8, :eq, [a, b]}, var, n) do
+    lit = {:wrd, :u8, {:lit, :u8, n}, []}
+    (a == {:var, var} and b == lit) or (b == {:var, var} and a == lit)
+  end
+
+  defp u8_eq_lit?(_, _, _), do: false
+
+  defp u64_eq_len0?({:wrd, :u64, :eq, [a, b]}, s) do
+    lit = {:wrd, :u64, {:lit, :u64, 0}, []}
+    bl = {:blen, {:var, s}}
+    (a == bl and b == lit) or (b == bl and a == lit)
+  end
+
+  defp u64_eq_len0?(_, _), do: false
+
+  # eq-ci against a byte literal is a length test and one compare per byte.
+  # A-Z in the slice folds by adding 32. Any other byte matches exactly.
+  # The literal is folded at compile time. This is the whole eq-ci call,
+  # including its length test, so a longer literal is not a prefix match.
+  defp rewrite_eq_ci(funs) do
+    lowers = MapSet.new(for f <- funs, lower_ascii_fun?(f), do: f.name)
+    froms = MapSet.new(for f <- funs, eq_ci_from_fun?(f, lowers), do: f.name)
+    names = MapSet.new(for f <- funs, eq_ci_fun?(f, froms), do: f.name)
+
+    if MapSet.size(names) == 0 do
+      funs
+    else
+      Enum.map(funs, fn f -> %{f | body: rewrite_eq_ci_tm(f.body, names)} end)
+    end
+  end
+
+  defp lower_ascii_fun?(%{params: [p], ret: :u8, body: body}) do
+    b = Muro.IR.param_name(p)
+    Muro.IR.param_lay(p) == :u8 and lower_ascii_body?(body, b)
+  end
+
+  defp lower_ascii_fun?(_), do: false
+
+  defp lower_ascii_body?({:match, scrut, arms}, b) do
+    scrut == {:wrd, :u8, :le, [u8_lit(65), {:var, b}]} and
+      arm_is?(arms, "wfalse", {:var, b}) and
+      case arm_body(arms, "wtrue") do
+        {:match, scrut2, arms2} ->
+          scrut2 == {:wrd, :u8, :le, [{:var, b}, u8_lit(90)]} and
+            arm_is?(arms2, "wtrue", {:wrd, :u8, :add, [{:var, b}, u8_lit(32)]}) and
+            arm_is?(arms2, "wfalse", {:var, b})
+
+        _ ->
+          false
+      end
+  end
+
+  defp lower_ascii_body?(_, _), do: false
+
+  defp u8_lit(n), do: {:wrd, :u8, {:lit, :u8, n}, []}
+  defp u64_lit(n), do: {:wrd, :u64, {:lit, :u64, n}, []}
+
+  defp eq_ci_from_fun?(%{name: name, params: [fuel, a, b, i], ret: :wbool, body: body}, lowers) do
+    Muro.IR.param_lay(fuel) == :nat and Muro.IR.param_lay(a) == :slice and
+      Muro.IR.param_lay(b) == :slice and Muro.IR.param_lay(i) == :u64 and
+      eq_ci_from_body?(
+        body,
+        name,
+        lowers,
+        Muro.IR.param_name(fuel),
+        Muro.IR.param_name(a),
+        Muro.IR.param_name(b),
+        Muro.IR.param_name(i)
+      )
+  end
+
+  defp eq_ci_from_fun?(_, _), do: false
+
+  defp eq_ci_from_body?({:match, {:var, fuel}, arms}, self, lowers, fuel, a, b, i) do
+    arm_is?(arms, "zero", {:wrd, :u8, true, []}) and
+      case arm_binders(arms, "suc") do
+        {[f1], inner} -> eq_ci_from_step?(inner, self, lowers, f1, a, b, i)
+        _ -> false
+      end
+  end
+
+  defp eq_ci_from_body?(_, _, _, _, _, _, _), do: false
+
+  defp eq_ci_from_step?(
+         {:match, {:bget, {:var, a}, {:var, i}}, arms},
+         self,
+         lowers,
+         f1,
+         a,
+         b,
+         i
+       ) do
+    arm_is?(arms, "wnone", {:wrd, :u8, false, []}) and
+      case arm_binders(arms, "wsome") do
+        {[ca], {:match, {:bget, {:var, ^b}, {:var, ^i}}, barms}} ->
+          arm_is?(barms, "wnone", {:wrd, :u8, false, []}) and
+            case arm_binders(barms, "wsome") do
+              {[cb], {:match, scrut, carms}} ->
+                eq_ci_lower_pair?(scrut, ca, cb, lowers) and
+                  arm_is?(carms, "wfalse", {:wrd, :u8, false, []}) and
+                  eq_ci_from_recur?(arm_body(carms, "wtrue"), self, f1, a, b, i)
+
+              _ ->
+                false
+            end
+
+        _ ->
+          false
+      end
+  end
+
+  defp eq_ci_from_step?(_, _, _, _, _, _, _), do: false
+
+  defp eq_ci_lower_pair?({:wrd, :u8, :eq, [x, y]}, ca, cb, lowers) do
+    (lower_call?(x, ca, lowers) and lower_call?(y, cb, lowers)) or
+      (lower_call?(x, cb, lowers) and lower_call?(y, ca, lowers))
+  end
+
+  defp eq_ci_lower_pair?(_, _, _, _), do: false
+
+  defp lower_call?({:call, name, [{:var, v}]}, v, lowers), do: MapSet.member?(lowers, name)
+  defp lower_call?(_, _, _), do: false
+
+  defp eq_ci_from_recur?(
+         {:call, self, [{:var, f1}, {:var, a}, {:var, b}, inc]},
+         self,
+         f1,
+         a,
+         b,
+         i
+       ) do
+    u64_inc?(inc, i)
+  end
+
+  defp eq_ci_from_recur?(_, _, _, _, _, _), do: false
+
+  defp u64_inc?({:wrd, :u64, :add, [a, b]}, i) do
+    one = u64_lit(1)
+    v = {:var, i}
+    (a == v and b == one) or (a == one and b == v)
+  end
+
+  defp u64_inc?(_, _), do: false
+
+  defp eq_ci_fun?(%{params: [a, b], ret: :wbool, body: body}, froms) do
+    an = Muro.IR.param_name(a)
+    bn = Muro.IR.param_name(b)
+
+    Muro.IR.param_lay(a) == :slice and Muro.IR.param_lay(b) == :slice and
+      eq_ci_body?(body, an, bn, froms)
+  end
+
+  defp eq_ci_fun?(_, _), do: false
+
+  defp eq_ci_body?({:match, scrut, arms}, a, b, froms) do
+    len_eq_vars?(scrut, a, b) and arm_is?(arms, "wfalse", {:wrd, :u8, false, []}) and
+      case arm_body(arms, "wtrue") do
+        {:call, from, [fuel, {:var, ^a}, {:var, ^b}, zero]} ->
+          MapSet.member?(froms, from) and fuel == ton_len(a) and zero == u64_lit(0)
+
+        _ ->
+          false
+      end
+  end
+
+  defp eq_ci_body?(_, _, _, _), do: false
+
+  defp len_eq_vars?({:wrd, :u64, :eq, [x, y]}, a, b) do
+    la = {:blen, {:var, a}}
+    lb = {:blen, {:var, b}}
+    (x == la and y == lb) or (x == lb and y == la)
+  end
+
+  defp len_eq_vars?(_, _, _), do: false
+
+  defp rewrite_eq_ci_tm({:call, name, args}, names) when is_binary(name) do
+    args = Enum.map(args, &rewrite_eq_ci_tm(&1, names))
+    hit? = MapSet.member?(names, name)
+
+    case args do
+      [{:byt, a}, {:byt, b}] when is_binary(a) and is_binary(b) and hit? ->
+        if eq_ci_bins?(a, b), do: {:wrd, :u8, true, []}, else: {:wrd, :u8, false, []}
+
+      [a, {:byt, bin}] when is_binary(bin) and hit? ->
+        {:eqci, name, a, bin}
+
+      [{:byt, bin}, b] when is_binary(bin) and hit? ->
+        {:eqci, name, b, bin}
+
+      _ ->
+        {:call, name, args}
+    end
+  end
+
+  defp rewrite_eq_ci_tm({:let, n, lay, g, val, body}, names) do
+    {:let, n, lay, g, rewrite_eq_ci_tm(val, names), rewrite_eq_ci_tm(body, names)}
+  end
+
+  defp rewrite_eq_ci_tm({:letp, a, b, scrut, body}, names) do
+    {:letp, a, b, rewrite_eq_ci_tm(scrut, names), rewrite_eq_ci_tm(body, names)}
+  end
+
+  defp rewrite_eq_ci_tm({:match, scrut, arms}, names) do
+    arms =
+      Enum.map(arms, fn {:arm, ctor, binders, body} ->
+        {:arm, ctor, binders, rewrite_eq_ci_tm(body, names)}
+      end)
+
+    {:match, rewrite_eq_ci_tm(scrut, names), arms}
+  end
+
+  defp rewrite_eq_ci_tm(t, names) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&rewrite_eq_ci_tm(&1, names)) |> List.to_tuple()
+  end
+
+  defp rewrite_eq_ci_tm(t, names) when is_list(t), do: Enum.map(t, &rewrite_eq_ci_tm(&1, names))
+  defp rewrite_eq_ci_tm(t, _names), do: t
+
+  defp eq_ci_bins?(a, b) do
+    byte_size(a) == byte_size(b) and
+      a
+      |> :binary.bin_to_list()
+      |> Enum.zip(:binary.bin_to_list(b))
+      |> Enum.all?(fn {x, y} -> lower_ascii(x) == lower_ascii(y) end)
+  end
+
+  defp lower_ascii(b) when b >= 65 and b <= 90, do: b + 32
+  defp lower_ascii(b), do: b
+
+  defp arm_body(arms, name) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == name end) do
+      {:arm, _, _, body} -> body
+      nil -> nil
+    end
+  end
+
+  defp arm_binders(arms, name) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == name end) do
+      {:arm, _, binders, body} -> {binders, body}
+      nil -> nil
+    end
+  end
+
+  defp arm_is?(arms, name, body), do: arm_body(arms, name) == body
+
   defp inline_rounds(funs, _schema, 0, counter), do: {funs, counter}
 
   defp inline_rounds(funs, schema, rounds, counter) do
@@ -445,12 +817,13 @@ defmodule Muro.Emit.Cobol do
         sz = ir_size(f.body)
         plain? = Map.fetch!(classes, f.name) == :plain
         cnt = Map.get(counts, f.name, 0)
-        # An exported run is a program boundary. Inlining it would pull
-        # the callee's whole graph into the caller and defeat the split.
-        exported? = Map.get(f, :export, true)
+        # The whitespace trim stays one paragraph so a delimiter scan
+        # recorded in its argument is still there when the caller continues.
+        # The exported program is still emitted for the external ABI.
+        ws_trim? = Map.get(f, :ws_trim, false)
 
         ok? =
-          plain? and not exported? and
+          plain? and not ws_trim? and
             (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
 
         {f.name, {ok?, sz}}
@@ -458,10 +831,14 @@ defmodule Muro.Emit.Cobol do
 
     {rev_funs, changed?, counter} =
       Enum.reduce(funs, {[], false, counter}, fn f, {acc, chg, ctr} ->
-        caller_sz = ir_size(f.body)
-        {body2, f_chg, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
-        {body2, ctr} = if f_chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
-        {[%{f | body: body2} | acc], chg or f_chg, ctr}
+        if Map.get(f, :ws_trim, false) do
+          {[f | acc], chg, ctr}
+        else
+          caller_sz = ir_size(f.body)
+          {body2, f_chg, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
+          {body2, ctr} = if f_chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
+          {[%{f | body: body2} | acc], chg or f_chg, ctr}
+        end
       end)
 
     funs2 = Enum.reverse(rev_funs)
@@ -1097,8 +1474,9 @@ defmodule Muro.Emit.Cobol do
   # Two exported runs that share an internal helper would be packed into
   # one PROCEDURE DIVISION, because the helper is an undirected bridge.
   # Clone each shared internal once per exported caller so the hot run
-  # stays a separate program from the cold one. Calls to another
-  # exported run are left as calls.
+  # stays a separate program from the cold one. A call to another
+  # exported run stays a named call; that pair shares one program, and
+  # the call is PERFORM.
   defp split_shared_internals(funs, classes) do
     by_name = Map.new(funs, &{&1.name, &1})
     exports = for f <- funs, Map.get(f, :export, true), do: f.name
@@ -1373,10 +1751,7 @@ defmodule Muro.Emit.Cobol do
     end)
   end
 
-  defp nonrec_components(nonrec_funs, nonrec_set, classes) do
-    exported =
-      MapSet.new(for f <- nonrec_funs, Map.get(f, :export, true), do: f.name)
-
+  defp nonrec_components(nonrec_funs, nonrec_set, _classes) do
     undirected =
       Enum.reduce(nonrec_funs, %{}, fn f, acc ->
         callees =
@@ -1384,23 +1759,13 @@ defmodule Muro.Emit.Cobol do
           |> collect_callees(MapSet.new())
           |> Enum.filter(&MapSet.member?(nonrec_set, &1))
 
+        # An exported run that calls another shares that program, so the
+        # call is PERFORM. A shared internal helper is cloned per caller
+        # first, which keeps two exports that do not call each other apart.
         Enum.reduce(callees, acc, fn c, a ->
-          same_mutual_tco? =
-            case {Map.fetch!(classes, f.name), Map.fetch!(classes, c)} do
-              {{:mutual_tco, id, _}, {:mutual_tco, id, _}} -> true
-              _ -> false
-            end
-
-          # An exported run is its own program, except mutually tail-recursive
-          # exported runs that must share one PROCEDURE DIVISION for GO TO.
-          if MapSet.member?(exported, f.name) and MapSet.member?(exported, c) and
-               not same_mutual_tco? do
-            a
-          else
-            a
-            |> Map.update(f.name, MapSet.new([c]), &MapSet.put(&1, c))
-            |> Map.update(c, MapSet.new([f.name]), &MapSet.put(&1, f.name))
-          end
+          a
+          |> Map.update(f.name, MapSet.new([c]), &MapSet.put(&1, c))
+          |> Map.update(c, MapSet.new([f.name]), &MapSet.put(&1, f.name))
         end)
       end)
 
@@ -1522,10 +1887,14 @@ defmodule Muro.Emit.Cobol do
       internal_funs: %{},
       need_gc: need_gc,
       gc_mark: "MK-M0",
-      gc_hi: "MK-H0"
+      gc_hi: "MK-H0",
+      scans: %{},
+      dup_scans: dup_scan_keys(fun.body),
+      mem_delims: MapSet.new(),
+      mem_ptrs?: false
     }
 
-    st = comp!(fun.body, ret_place, st)
+    st = compile_fun_body(fun, ret_place, st)
 
     {entry_prep, st} =
       if st.need_arena do
@@ -1587,6 +1956,7 @@ defmodule Muro.Emit.Cobol do
         pool_const_items(st.consts) ++
         pool_lit_items(st.lits) ++
         scratch_items(st.need_arena, st.arena_cap, st.gc_buf_cap, need_gc) ++
+        mem_items(st) ++
         Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} ->
           items_int(n, lay, 1, schema)
         end) ++
@@ -1786,7 +2156,9 @@ defmodule Muro.Emit.Cobol do
       need_views: need_views,
       need_arena: need_arena,
       arena_cap: arena_cap,
-      gc_buf_cap: gc_buf_cap
+      gc_buf_cap: gc_buf_cap,
+      mem_delims: MapSet.new(),
+      mem_ptrs?: false
     }
 
     # Compile each member function into its internal paragraph(s).
@@ -1882,6 +2254,7 @@ defmodule Muro.Emit.Cobol do
         pool_const_items(shared.consts) ++
         pool_lit_items(shared.lits) ++
         scratch_items(shared.need_arena, shared.arena_cap, shared.gc_buf_cap, false) ++
+        mem_items(shared) ++
         Enum.reverse(ptr_items) ++
         mark_items ++
         Enum.flat_map(Enum.reverse(shared.locals), fn {n, lay} ->
@@ -2089,7 +2462,7 @@ defmodule Muro.Emit.Cobol do
         if(info.ret_by_ptr, do: ["SET ADDRESS OF #{info.ret_slot} TO #{info.ret_ptr}"], else: [])
 
     st = emit(st, bind_lines)
-    st = comp!(fun.body, "F#{idx}-R", st)
+    st = compile_fun_body(fun, "F#{idx}-R", st)
     lines = Enum.reverse(st.lines)
 
     body =
@@ -2265,8 +2638,27 @@ defmodule Muro.Emit.Cobol do
       internal_funs: internal_funs,
       need_gc: need_gc,
       gc_mark: mark,
-      gc_hi: hi_var
+      gc_hi: hi_var,
+      scans: %{},
+      dup_scans: dup_scan_keys(fun.body),
+      mem_delims: Map.get(sh, :mem_delims, MapSet.new()),
+      mem_ptrs?: Map.get(sh, :mem_ptrs?, false)
     }
+  end
+
+  defp compile_fun_body(fun, dest, st) do
+    if Map.get(fun, :ws_trim, false) and Map.get(st, :views?, false) do
+      case fun.params do
+        [p] ->
+          src = Map.fetch!(st.env, Muro.IR.param_name(p))
+          emit_ws_trim(src, dest, st)
+
+        _ ->
+          comp!(fun.body, dest, st)
+      end
+    else
+      comp!(fun.body, dest, st)
+    end
   end
 
   defp extract_shared(st) do
@@ -2282,7 +2674,9 @@ defmodule Muro.Emit.Cobol do
       need_views: st.need_views,
       need_arena: st.need_arena,
       arena_cap: st.arena_cap,
-      gc_buf_cap: st.gc_buf_cap
+      gc_buf_cap: st.gc_buf_cap,
+      mem_delims: Map.get(st, :mem_delims, MapSet.new()),
+      mem_ptrs?: Map.get(st, :mem_ptrs?, false)
     }
   end
 
@@ -2352,7 +2746,11 @@ defmodule Muro.Emit.Cobol do
       internal_funs: %{},
       need_gc: false,
       gc_mark: nil,
-      gc_hi: nil
+      gc_hi: nil,
+      scans: %{},
+      dup_scans: dup_scan_keys(fun.body),
+      mem_delims: MapSet.new(),
+      mem_ptrs?: false
     }
 
     st = comp!(fun.body, "RET", st)
@@ -2462,6 +2860,37 @@ defmodule Muro.Emit.Cobol do
       end
 
     base ++ mark ++ arena
+  end
+
+  # Pointer difference is the low 32 bits. A slice is at most 4096 octets,
+  # so the two addresses sit in the same 4GB-aligned region on the hosts
+  # this image runs on, and the low half is the byte offset.
+  defp mem_items(st) do
+    ptrs =
+      if Map.get(st, :mem_ptrs?, false) do
+        [
+          "01 MK-MP USAGE POINTER.",
+          "01 MK-MP-R REDEFINES MK-MP.",
+          "   03 MK-MP-LO USAGE BINARY-LONG UNSIGNED.",
+          "   03 MK-MP-HI USAGE BINARY-LONG UNSIGNED.",
+          "01 MK-MQ USAGE POINTER.",
+          "01 MK-MQ-R REDEFINES MK-MQ.",
+          "   03 MK-MQ-LO USAGE BINARY-LONG UNSIGNED.",
+          "   03 MK-MQ-HI USAGE BINARY-LONG UNSIGNED."
+        ]
+      else
+        []
+      end
+
+    delims =
+      st
+      |> Map.get(:mem_delims, MapSet.new())
+      |> Enum.sort()
+      |> Enum.map(fn n ->
+        "01 MK-D-#{n} USAGE BINARY-LONG UNSIGNED VALUE #{n}."
+      end)
+
+    ptrs ++ delims
   end
 
   defp based_view_items(false, _cap), do: []
@@ -3434,9 +3863,43 @@ defmodule Muro.Emit.Cobol do
   # -- statements ----------------------------------------------------------
 
   defp comp!(tm, dest, st) do
+    # A split that reuses a scan has to read that record before the
+    # destination overwrites it. The usual case is the next trim, which
+    # compiles its argument into the same parameter slot.
+    st = forget_scans_for(st, dest, tm)
+
     case comp(tm, dest, st) do
       {:ok, st} -> st
       {:error, msg} -> boom(msg)
+    end
+  end
+
+  defp forget_scans_for(st, dest, tm) do
+    keep = reuse_key(tm, st)
+
+    scans =
+      scans_of(st)
+      |> Map.reject(fn {key, rec} ->
+        key != keep and scan_conflicts?(elem(key, 0), rec, dest)
+      end)
+
+    %{st | scans: scans}
+  end
+
+  defp reuse_key({:btil, {:var, _} = s, b}, st), do: reuse_key_of(s, b, st)
+  defp reuse_key({:baft, {:var, _} = s, b}, st), do: reuse_key_of(s, b, st)
+  defp reuse_key(_, _), do: nil
+
+  defp reuse_key_of(s, b, st) do
+    case lit_byte(b) do
+      {:ok, n} ->
+        case reusable_scan(s, n, st) do
+          {_, src} -> {slice_root(src), n}
+          nil -> nil
+        end
+
+      :error ->
+        nil
     end
   end
 
@@ -3725,6 +4188,14 @@ defmodule Muro.Emit.Cobol do
   defp comp({:beq, a, b}, dest, st), do: {:ok, bin_eq(a, b, dest, st, :slice)}
   defp comp({:seq, a, b}, dest, st), do: {:ok, bin_eq(a, b, dest, st, :string)}
 
+  defp comp({:eqci, name, expr, bin}, dest, st) when is_binary(name) and is_binary(bin) do
+    if byte_size(bin) > @eq_ci_unroll do
+      comp_call(name, [expr, {:byt, bin}], dest, st)
+    else
+      {:ok, emit_eq_ci_lit(expr, bin, dest, st)}
+    end
+  end
+
   defp comp({:bsub, s, off, len}, dest, st), do: {:ok, comp_bsub(s, off, len, dest, st)}
   defp comp({:bget, s, i}, dest, st), do: {:ok, comp_bget(s, i, dest, st)}
   defp comp({:btil, s, b}, dest, st), do: {:ok, split_lines(s, b, dest, st, :til)}
@@ -3922,6 +4393,24 @@ defmodule Muro.Emit.Cobol do
         {:val, src, target, lay} -> move_lines(src, target, lay, st)
       end)
 
+    # A plain paragraph writes its return slot and leaves its arguments.
+    # A tail-recursive paragraph overwrites its parameter slots before it exits.
+    # A by-pointer argument is the caller's own storage.
+    st =
+      cond do
+        Enum.any?(info.param_slots, & &1.by_ptr) ->
+          %{st | scans: %{}}
+
+        info.class == :plain ->
+          st |> forget_scans(info.ret_slot) |> forget_scans(dest)
+
+        true ->
+          st
+          |> forget_scans(info.ret_slot)
+          |> forget_scans(dest)
+          |> forget_param_scans(info.param_slots)
+      end
+
     if info.ret_by_ptr do
       alias? = Enum.any?(ptr_srcs, &same_place_root?(&1, dest))
 
@@ -3966,6 +4455,8 @@ defmodule Muro.Emit.Cobol do
         end)
 
       arg_places = Enum.reverse(arg_places)
+      # The callee receives a copy of each slice. Only the return slot changes.
+      st = forget_scans(st, dest)
 
       if needs_abi_conv?(fun.ret) do
         {ext_ret, st} = alloc_ext(fun.ret, st)
@@ -3999,6 +4490,7 @@ defmodule Muro.Emit.Cobol do
         end)
 
       arg_places = Enum.reverse(arg_places)
+      st = forget_scans(st, dest)
 
       # Guard against caller aliasing P_i and RET when dest is external RET.
       can_direct_dest? =
@@ -4405,7 +4897,17 @@ defmodule Muro.Emit.Cobol do
     marker = length(st.lines)
     st2 = fun.(st)
     added = st2.lines |> Enum.take(length(st2.lines) - marker) |> Enum.reverse()
-    {added, %{st2 | lines: outer.lines, env: outer.env, lays: outer.lays, tail: outer.tail}}
+
+    # A scan recorded on one arm is not there on the other arm.
+    {added,
+     %{
+       st2
+       | lines: outer.lines,
+         env: outer.env,
+         lays: outer.lays,
+         tail: outer.tail,
+         scans: Map.get(outer, :scans, %{})
+     }}
   end
 
   # -- words (native binary, zero MK-D / GMP on hot paths) -----------------
@@ -5684,6 +6186,57 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
+  defp emit_eq_ci_lit(expr, bin, dest, st) do
+    {sv, st} = eval_ro(expr, :slice, %{st | tail: false})
+    {k1, st} = intern_const(st, :u8, 1)
+    len = byte_size(bin)
+    sl = piece(sv, "L")
+
+    if len == 0 do
+      emit(st, [
+        "IF #{sl} = 0",
+        "MOVE #{k1} TO #{dest}",
+        "ELSE",
+        "MOVE ZERO TO #{dest}",
+        "END-IF"
+      ])
+    else
+      {head, st} =
+        if Map.get(st, :views?, true) do
+          {["SET ADDRESS OF MK-VA TO #{piece(sv, "P")}"], %{st | need_views: true}}
+        else
+          {[], st}
+        end
+
+      ifs =
+        bin
+        |> :binary.bin_to_list()
+        |> Enum.with_index()
+        |> Enum.map(fn {byte, off} ->
+          "IF #{eq_ci_cond(eq_ci_ref(sv, off, st), lower_ascii(byte))}"
+        end)
+
+      lines =
+        ["MOVE ZERO TO #{dest}", "IF #{sl} = #{len}"] ++
+          head ++ ifs ++ ["MOVE #{k1} TO #{dest}"] ++ List.duplicate("END-IF", len) ++ ["END-IF"]
+
+      emit(st, lines)
+    end
+  end
+
+  defp eq_ci_ref(sv, 0, %{views?: true}), do: "MK-VA(#{piece(sv, "O")}:1)"
+  defp eq_ci_ref(sv, off, %{views?: true}), do: "MK-VA(#{piece(sv, "O")} + #{off}:1)"
+  defp eq_ci_ref(sv, off, _st), do: "#{piece(sv, "B")}(#{off + 1}:1)"
+
+  defp eq_ci_cond(ref, target) when target >= 97 and target <= 122 do
+    up = target - 32
+    "(#{ref} = X\"#{hex_byte(target)}\" OR #{ref} = X\"#{hex_byte(up)}\")"
+  end
+
+  defp eq_ci_cond(ref, target), do: "#{ref} = X\"#{hex_byte(target)}\""
+
+  defp hex_byte(n), do: n |> Integer.to_string(16) |> String.pad_leading(2, "0")
+
   defp bin_eq_dispatch(a, b, dest, st, kind) do
     case {extract_lit(a, kind), extract_lit(b, kind)} do
       {bin, nil} when is_binary(bin) ->
@@ -6046,7 +6599,352 @@ defmodule Muro.Emit.Cobol do
     )
   end
 
+  defp lit_byte({:wrd, :u8, {:lit, :u8, n}, []}) when n >= 0 and n <= 255, do: {:ok, n}
+  defp lit_byte(_), do: :error
+
+  defp split_memchr(s, byte, dest, st, which) do
+    case reusable_scan(s, byte, st) do
+      {rec, src} ->
+        st = reuse_scan(rec, src, dest, st, which)
+        # The bytes after the delimiter are not the until slice.
+        if which == :aft, do: forget_scans(st, dest), else: st
+
+      nil ->
+        emit_memchr(s, byte, dest, st, which)
+    end
+  end
+
+  defp reusable_scan({:var, v}, byte, st) do
+    case Map.get(st.env, v) do
+      nil ->
+        nil
+
+      place ->
+        case Map.get(scans_of(st), {slice_root(place), byte}) do
+          nil -> nil
+          rec -> {rec, place}
+        end
+    end
+  end
+
+  defp reusable_scan(_, _, _), do: nil
+
+  defp reuse_scan({:slice, prev}, _src, dest, st, :til) do
+    emit(st, move_lines(prev, dest, :slice, st))
+  end
+
+  defp reuse_scan({:off, u}, src, dest, st, :til) do
+    emit(%{st | need_views: true}, [
+      "SET #{piece(dest, "P")} TO #{piece(src, "P")}",
+      "MOVE #{piece(src, "O")} TO #{piece(dest, "O")}",
+      "MOVE #{u} TO #{piece(dest, "L")}"
+    ])
+  end
+
+  defp reuse_scan(rec, src, dest, st, :aft) do
+    {ul, st} = snapshot_ulen(until_len_ref(rec), dest, st)
+    dl = piece(dest, "L")
+    sl = piece(src, "L")
+
+    emit(%{st | need_views: true}, [
+      "IF #{ul} >= #{sl}",
+      "MOVE ZERO TO #{dl}",
+      "ELSE",
+      "SET #{piece(dest, "P")} TO #{piece(src, "P")}",
+      "MOVE #{piece(src, "O")} TO #{piece(dest, "O")}",
+      "ADD #{ul} TO #{piece(dest, "O")}",
+      "ADD 1 TO #{piece(dest, "O")}",
+      "MOVE #{sl} TO #{dl}",
+      "SUBTRACT #{ul} FROM #{dl}",
+      "SUBTRACT 1 FROM #{dl}",
+      "END-IF"
+    ])
+  end
+
+  # The until length lives in the slot this after slice is about to overwrite.
+  defp snapshot_ulen(ul, dest, st) do
+    if ul == piece(dest, "L") or String.starts_with?(ul, dest <> "-") do
+      {tmp, st} = alloc(:u32, st)
+      {tmp, emit(st, ["MOVE #{ul} TO #{tmp}"])}
+    else
+      {ul, st}
+    end
+  end
+
+  defp until_len_ref({:slice, prev}), do: piece(prev, "L")
+  defp until_len_ref({:off, u}), do: u
+
+  defp emit_memchr(s, byte, dest, st, which) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+
+    save? =
+      which == :aft and scan_var?(s) and dup_scan?(s, byte, st) and not same_slice?(ss, dest)
+
+    {u, st} = if save?, do: alloc(:u32, st), else: {nil, st}
+    st = remember_delim(st, byte)
+    st = emit(%{st | need_views: true, mem_ptrs?: true}, memchr_lines(ss, dest, byte, which, u))
+
+    cond do
+      which == :til and scan_var?(s) and not same_slice?(ss, dest) ->
+        put_scan(st, ss, byte, {:slice, dest})
+
+      save? ->
+        put_scan(st, ss, byte, {:off, u})
+
+      true ->
+        st
+    end
+  end
+
+  defp memchr_lines(ss, dest, byte, which, u) do
+    sl = piece(ss, "L")
+    so = piece(ss, "O")
+    sp = piece(ss, "P")
+    dl = piece(dest, "L")
+    dname = "MK-D-#{byte}"
+
+    call = [
+      "SET ADDRESS OF MK-VA TO #{sp}",
+      "SET MK-MP TO ADDRESS OF MK-VA(#{so}:1)",
+      "CALL \"memchr\" USING BY VALUE MK-MP BY VALUE #{dname} BY VALUE #{sl} RETURNING MK-MQ"
+    ]
+
+    save_empty = if u, do: ["MOVE ZERO TO #{u}"], else: []
+
+    finish =
+      case which do
+        :til ->
+          [
+            "SET #{piece(dest, "P")} TO #{sp}",
+            "MOVE #{so} TO #{piece(dest, "O")}",
+            "IF MK-MQ = NULL",
+            "MOVE #{sl} TO #{dl}",
+            "ELSE",
+            "SUBTRACT MK-MP-LO FROM MK-MQ-LO",
+            "MOVE MK-MQ-LO TO #{dl}",
+            "END-IF"
+          ]
+
+        :aft ->
+          miss = if u, do: ["MOVE #{sl} TO #{u}"], else: []
+          hit = if u, do: ["MOVE MK-MQ-LO TO #{u}"], else: []
+
+          ["IF MK-MQ = NULL"] ++
+            miss ++
+            [
+              "MOVE ZERO TO #{dl}",
+              "ELSE",
+              "SUBTRACT MK-MP-LO FROM MK-MQ-LO"
+            ] ++
+            hit ++
+            [
+              "SET #{piece(dest, "P")} TO #{sp}",
+              "MOVE #{so} TO #{piece(dest, "O")}",
+              "ADD MK-MQ-LO TO #{piece(dest, "O")}",
+              "ADD 1 TO #{piece(dest, "O")}",
+              "MOVE #{sl} TO #{dl}",
+              "SUBTRACT MK-MQ-LO FROM #{dl}",
+              "SUBTRACT 1 FROM #{dl}",
+              "END-IF"
+            ]
+      end
+
+    ["IF #{sl} = 0"] ++
+      save_empty ++ ["MOVE ZERO TO #{dl}", "ELSE"] ++ call ++ finish ++ ["END-IF"]
+  end
+
+  defp emit_ws_trim(src, dest, st) do
+    sl = piece(src, "L")
+    so = piece(src, "O")
+    sp = piece(src, "P")
+    dl = piece(dest, "L")
+    dp = piece(dest, "P")
+    d_o = piece(dest, "O")
+
+    # Space, tab, and CR. A line feed is not trimmed.
+    ws =
+      "MK-VA(MK-I:1) NOT = X\"20\" AND MK-VA(MK-I:1) NOT = X\"09\" AND MK-VA(MK-I:1) NOT = X\"0D\""
+
+    ws_end =
+      "MK-VA(MK-E - 1:1) NOT = X\"20\" AND MK-VA(MK-E - 1:1) NOT = X\"09\" AND MK-VA(MK-E - 1:1) NOT = X\"0D\""
+
+    emit(%{st | need_views: true}, [
+      "IF #{sl} = 0",
+      "SET #{dp} TO #{sp}",
+      "MOVE #{so} TO #{d_o}",
+      "MOVE ZERO TO #{dl}",
+      "ELSE",
+      "SET ADDRESS OF MK-VA TO #{sp}",
+      "MOVE #{so} TO MK-I",
+      "MOVE #{so} TO MK-E",
+      "ADD #{sl} TO MK-E",
+      "PERFORM UNTIL MK-I >= MK-E OR (#{ws})",
+      "ADD 1 TO MK-I",
+      "END-PERFORM",
+      "PERFORM UNTIL MK-E <= MK-I OR (#{ws_end})",
+      "SUBTRACT 1 FROM MK-E",
+      "END-PERFORM",
+      "SET #{dp} TO #{sp}",
+      "IF MK-I >= MK-E",
+      "MOVE #{so} TO #{d_o}",
+      "MOVE ZERO TO #{dl}",
+      "ELSE",
+      "MOVE MK-I TO #{d_o}",
+      "MOVE MK-E TO #{dl}",
+      "SUBTRACT MK-I FROM #{dl}",
+      "END-IF",
+      "END-IF"
+    ])
+  end
+
+  defp scan_var?({:var, _}), do: true
+  defp scan_var?(_), do: false
+
+  defp dup_scan?({:var, v}, byte, st) do
+    MapSet.member?(Map.get(st, :dup_scans, MapSet.new()), {v, byte})
+  end
+
+  defp dup_scan?(_, _, _), do: false
+
+  defp remember_delim(st, byte) do
+    set = Map.get(st, :mem_delims, MapSet.new())
+    %{st | mem_delims: MapSet.put(set, byte), mem_ptrs?: true}
+  end
+
+  defp put_scan(st, src, byte, rec) do
+    %{st | scans: Map.put(scans_of(st), {slice_root(src), byte}, rec)}
+  end
+
+  defp scans_of(st), do: Map.get(st, :scans, %{})
+
+  defp forget_scans(st, dest) do
+    scans =
+      scans_of(st)
+      |> Map.reject(fn {{src, _byte}, rec} -> scan_conflicts?(src, rec, dest) end)
+
+    %{st | scans: scans}
+  end
+
+  defp forget_param_scans(st, slots) do
+    Enum.reduce(slots, st, fn ps, acc -> forget_scans(acc, ps.slot) end)
+  end
+
+  defp scan_conflicts?(src, {:slice, place}, dest) do
+    same_place_root?(src, dest) or same_place_root?(place, dest)
+  end
+
+  defp scan_conflicts?(src, {:off, u}, dest) do
+    same_place_root?(src, dest) or same_place_root?(u, dest)
+  end
+
+  defp same_slice?(a, b), do: slice_root(a) == slice_root(b)
+
+  defp slice_root(name) do
+    cond do
+      String.ends_with?(name, "-PR") -> String.replace_suffix(name, "-PR", "")
+      String.ends_with?(name, "-P") -> String.replace_suffix(name, "-P", "")
+      String.ends_with?(name, "-O") -> String.replace_suffix(name, "-O", "")
+      String.ends_with?(name, "-L") -> String.replace_suffix(name, "-L", "")
+      String.ends_with?(name, "-B") -> String.replace_suffix(name, "-B", "")
+      String.ends_with?(name, "-C") -> String.replace_suffix(name, "-C", "")
+      String.ends_with?(name, "-G") -> String.replace_suffix(name, "-G", "")
+      true -> name
+    end
+  end
+
+  defp dup_scan_keys(tm) do
+    count_scan_vars(tm, %{})
+    |> Enum.flat_map(fn {k, n} -> if n >= 2, do: [k], else: [] end)
+    |> MapSet.new()
+  end
+
+  defp count_scan_vars({:btil, {:var, v}, b} = t, acc), do: walk_scan(t, bump_scan(acc, v, b))
+  defp count_scan_vars({:baft, {:var, v}, b} = t, acc), do: walk_scan(t, bump_scan(acc, v, b))
+  defp count_scan_vars(t, acc), do: walk_scan(t, acc)
+
+  defp walk_scan(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &count_scan_vars/2)
+  end
+
+  defp walk_scan(t, acc) when is_list(t), do: Enum.reduce(t, acc, &count_scan_vars/2)
+  defp walk_scan(_, acc), do: acc
+
+  defp bump_scan(acc, v, b) do
+    case lit_byte(b) do
+      {:ok, n} -> Map.update(acc, {v, n}, 1, &(&1 + 1))
+      :error -> acc
+    end
+  end
+
+  # count_scan_vars on a btil walks its children through walk_scan, which
+  # calls count_scan_vars again. The node itself was already bumped, and the
+  # children are not the same node, so the key is counted once.
   defp split_lines(s, b, dest, %{views?: true} = st, which) do
+    case lit_byte(b) do
+      {:ok, n} -> split_memchr(s, n, dest, st, which)
+      :error -> split_loop_views(s, b, dest, st, which)
+    end
+  end
+
+  defp split_lines(s, b, dest, st, which) do
+    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    sl = piece(ss, "L")
+    sb = piece(ss, "B")
+    dl = piece(dest, "L")
+    db = piece(dest, "B")
+    {k1, st} = intern_const(st, :u32, 1)
+
+    {prep_byte, cmp_rhs, st} =
+      case b do
+        {:wrd, :u8, {:lit, :u8, n}, []} when n >= 0 and n <= 255 ->
+          hex = n |> Integer.to_string(16) |> String.pad_leading(2, "0")
+          {[], "X\"#{hex}\"", st}
+
+        _ ->
+          {bb, st} = eval_ro(b, :u8, st)
+          {["MOVE #{bb} TO MK-N"], "MK-X", st}
+      end
+
+    scan =
+      prep_byte ++
+        [
+          "MOVE #{k1} TO MK-I",
+          "PERFORM UNTIL MK-I > #{sl} OR #{sb}(MK-I:1) = #{cmp_rhs}",
+          "ADD 1 TO MK-I",
+          "END-PERFORM"
+        ]
+
+    copy =
+      case which do
+        :til ->
+          [
+            "SUBTRACT 1 FROM MK-I",
+            "MOVE MK-I TO #{dl}",
+            "IF MK-I > 0",
+            "MOVE #{sb}(1:MK-I) TO #{db}(1:MK-I)",
+            "END-IF"
+          ]
+
+        :aft ->
+          [
+            "IF MK-I > #{sl}",
+            "MOVE ZERO TO #{dl}",
+            "ELSE",
+            "MOVE #{sl} TO MK-J",
+            "SUBTRACT MK-I FROM MK-J",
+            "ADD 1 TO MK-I",
+            "MOVE MK-J TO #{dl}",
+            "IF MK-J > 0",
+            "MOVE #{sb}(MK-I:MK-J) TO #{db}(1:MK-J)",
+            "END-IF",
+            "END-IF"
+          ]
+      end
+
+    emit(st, scan ++ copy)
+  end
+
+  defp split_loop_views(s, b, dest, st, which) do
     {ss, st} = eval_ro(s, :slice, %{st | tail: false})
     sl = piece(ss, "L")
     so = piece(ss, "O")
@@ -6107,64 +7005,6 @@ defmodule Muro.Emit.Cobol do
       ] ++ scan ++ finish ++ ["END-IF"]
 
     emit(%{st | need_views: true}, lines)
-  end
-
-  defp split_lines(s, b, dest, st, which) do
-    {ss, st} = eval_ro(s, :slice, %{st | tail: false})
-    sl = piece(ss, "L")
-    sb = piece(ss, "B")
-    dl = piece(dest, "L")
-    db = piece(dest, "B")
-    {k1, st} = intern_const(st, :u32, 1)
-
-    {prep_byte, cmp_rhs, st} =
-      case b do
-        {:wrd, :u8, {:lit, :u8, n}, []} when n >= 0 and n <= 255 ->
-          hex = n |> Integer.to_string(16) |> String.pad_leading(2, "0")
-          {[], "X\"#{hex}\"", st}
-
-        _ ->
-          {bb, st} = eval_ro(b, :u8, st)
-          {["MOVE #{bb} TO MK-N"], "MK-X", st}
-      end
-
-    scan =
-      prep_byte ++
-        [
-          "MOVE #{k1} TO MK-I",
-          "PERFORM UNTIL MK-I > #{sl} OR #{sb}(MK-I:1) = #{cmp_rhs}",
-          "ADD 1 TO MK-I",
-          "END-PERFORM"
-        ]
-
-    copy =
-      case which do
-        :til ->
-          [
-            "SUBTRACT 1 FROM MK-I",
-            "MOVE MK-I TO #{dl}",
-            "IF MK-I > 0",
-            "MOVE #{sb}(1:MK-I) TO #{db}(1:MK-I)",
-            "END-IF"
-          ]
-
-        :aft ->
-          [
-            "IF MK-I > #{sl}",
-            "MOVE ZERO TO #{dl}",
-            "ELSE",
-            "MOVE #{sl} TO MK-J",
-            "SUBTRACT MK-I FROM MK-J",
-            "ADD 1 TO MK-I",
-            "MOVE MK-J TO #{dl}",
-            "IF MK-J > 0",
-            "MOVE #{sb}(MK-I:MK-J) TO #{db}(1:MK-J)",
-            "END-IF",
-            "END-IF"
-          ]
-      end
-
-    emit(st, scan ++ copy)
   end
 
   defp emit_uncons(ss, dest, %{views?: true} = st) do
@@ -6640,6 +7480,7 @@ defmodule Muro.Emit.Cobol do
   defp lay_of({:slen, _}, _st), do: :nat
   defp lay_of({:beq, _, _}, _st), do: :wbool
   defp lay_of({:seq, _, _}, _st), do: :wbool
+  defp lay_of({:eqci, _, _, _}, _st), do: :wbool
   defp lay_of({:bsub, _, _, _}, _st), do: :slice
   defp lay_of({:bget, _, _}, _st), do: {:opt, :u8}
   defp lay_of({:btil, _, _}, _st), do: :slice
