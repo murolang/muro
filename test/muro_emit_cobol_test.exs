@@ -257,8 +257,9 @@ defmodule Muro.Emit.CobolTest do
     # Concatenation enables the bump arena
     assert progs["JOINSLICE"] =~ "MK-ARENA"
 
-    # Zero decimal scratch or COMPUTE anywhere
-    refute cob =~ "MK-D"
+    # Zero decimal scratch or COMPUTE anywhere. MK-D-<byte> is a memchr
+    # delimiter constant, not the old decimal scratch item.
+    refute Regex.match?(~r/MK-D(?!-)/, cob)
     refute cob =~ "PIC S9(38)"
     refute cob =~ "COMPUTE "
     refute cob =~ "FUNCTION INTEGER-PART"
@@ -434,9 +435,518 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "IS RECURSIVE"
   end
 
+  test "exported runs stay separate programs by cloning shared non-recursive internals" do
+    src = """
+    def sharedAB : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 10)
+
+    def sharedBC : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 20)
+
+    def expA : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedAB x)
+          | wfalse => addi (sharedAB x) (toU64 1)
+
+    def expB : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedBC x)
+          | wfalse => addi (sharedBC x) (sharedAB x)
+
+    def expC : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedBC (sharedBC x)
+          | wfalse => addi (sharedBC x) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "split.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. EXPA."
+    assert cob =~ "PROGRAM-ID. EXPB."
+    assert cob =~ "PROGRAM-ID. EXPC."
+    refute cob =~ ~s(ENTRY "MI-)
+  end
+
+  test "literal byte-prefix checks compile to a single length test and compare" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def has-coffee : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b"coffee://"
+
+    def has-empty : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b""
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. HAS-COFFEE."
+    assert cob =~ ">= 9"
+    assert cob =~ "PROGRAM-ID. HAS-EMPTY."
+    refute cob =~ "PIC X(0)"
+  end
+
+  test "literal delimiter scans call memchr once and reuse the offset" do
+    src = """
+    def both : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (sliceLen (sliceUntil s (toU8 44))) (sliceLen (sliceAfter s (toU8 44)))
+
+    def aftFirst : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (sliceLen (sliceAfter s (toU8 44))) (sliceLen (sliceUntil s (toU8 44)))
+
+    def branched : run Π (+ s : Slice) → Π (+ flag : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ flag : U64) →
+        match (eqi flag (toU64 0)) motive (λ _ → U64)
+          | wtrue => sliceLen (sliceUntil s (toU8 44))
+          | wfalse => sliceLen (sliceAfter s (toU8 44))
+
+    def dyn : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceUntil s d)
+
+    def walk : run Π (fuel : Nat) → Π (+ s : Slice) → Π (+ a : U64) → U64 :=
+      λ (fuel : Nat) → λ (+ s : Slice) → λ (+ a : U64) →
+        match fuel motive (λ _ → U64)
+          | 0 => a
+          | suc f1 => walk f1 (sliceAfter s (toU8 44)) (addi a (sliceLen (sliceUntil s (toU8 44))))
+    """
+
+    dir = tmp()
+    path = write!(dir, "scans.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "01 MK-MP USAGE POINTER."
+    assert cob =~ "03 MK-MP-LO USAGE BINARY-LONG UNSIGNED."
+    assert cob =~ "01 MK-D-44 USAGE BINARY-LONG UNSIGNED VALUE 44."
+
+    assert cob =~
+             "CALL \"memchr\" USING BY VALUE MK-MP BY VALUE MK-D-44 BY VALUE A1-L RETURNING MK-MQ"
+
+    assert memchr_count(cob, "BOTH") == 1
+    assert memchr_count(cob, "AFTFIRST") == 1
+    assert memchr_count(cob, "BRANCHED") == 2
+    assert memchr_count(cob, "WALK") == 1
+    assert memchr_count(cob, "DYN") == 0
+    refute cob =~ "MK-ML"
+    assert program_body(cob, "DYN") =~ "PERFORM UNTIL MK-I >= MK-E"
+  end
+
+  test "whitespace trim is one in-place walk of space, tab, and CR" do
+    src = """
+    def is-ws : run Π (+ b : U8) → WBool :=
+      λ (+ b : U8) →
+        match (eqi b (toU8 32)) motive (λ _ → WBool)
+          | wtrue => wtrue
+          | wfalse =>
+              (match (eqi b (toU8 9)) motive (λ _ → WBool)
+                | wtrue => wtrue
+                | wfalse => eqi b (toU8 13))
+
+    def trim-left : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+                | wsome c =>
+                    (match (is-ws c) motive (λ _ → Slice)
+                      | wtrue => trim-left f1 (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
+                      | wfalse => s)
+                | wnone => s)
+
+    def trim-right : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
+                | wtrue => s
+                | wfalse =>
+                    (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                      | wsome c =>
+                          (match (is-ws c) motive (λ _ → Slice)
+                            | wtrue => trim-right f1 (slice s (toU64 0) (subi (sliceLen s) (toU64 1)))
+                            | wfalse => s)
+                      | wnone => s))
+
+    def trim : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
+
+    def trimmed : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (trim s)
+    """
+
+    dir = tmp()
+    path = write!(dir, "trim.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "X\"20\""
+    assert cob =~ "X\"09\""
+    assert cob =~ "X\"0D\""
+    assert cob =~ "PERFORM UNTIL MK-I >= MK-E"
+    assert cob =~ "PERFORM UNTIL MK-E <= MK-I"
+    refute cob =~ "CALL \"TRIM-LEFT\""
+    refute cob =~ "CALL \"TRIM-RIGHT\""
+    refute cob =~ "X\"0A\""
+  end
+
+  test "a literal case-insensitive compare folds only A-Z" do
+    src = """
+    def lower-u8 : run Π (+ b : U8) → U8 :=
+      λ (+ b : U8) →
+        match (lei (toU8 65) b) motive (λ _ → U8)
+          | wtrue =>
+              (match (lei b (toU8 90)) motive (λ _ → U8)
+                | wtrue => addi b (toU8 32)
+                | wfalse => b)
+          | wfalse => b
+
+    def eq-ci-from : run Π (fuel : Nat) → Π (+ a : Slice) → Π (+ b : Slice) → Π (+ i : U64) → WBool :=
+      λ (fuel : Nat) → λ (+ a : Slice) → λ (+ b : Slice) → λ (+ i : U64) →
+        match fuel motive (λ _ → WBool)
+          | 0 => wtrue
+          | suc f1 =>
+              (match (sliceGet a i) motive (λ _ → WBool)
+                | wsome ca =>
+                    (match (sliceGet b i) motive (λ _ → WBool)
+                      | wsome cb =>
+                          (match (eqi (lower-u8 ca) (lower-u8 cb)) motive (λ _ → WBool)
+                            | wtrue => eq-ci-from f1 a b (addi i (toU64 1))
+                            | wfalse => wfalse)
+                      | wnone => wfalse)
+                | wnone => wfalse)
+
+    def eq-ci : run Π (+ a : Slice) → Π (+ b : Slice) → WBool :=
+      λ (+ a : Slice) → λ (+ b : Slice) →
+        match (eqi (sliceLen a) (sliceLen b)) motive (λ _ → WBool)
+          | wtrue => eq-ci-from (toNat (sliceLen a)) a b (toU64 0)
+          | wfalse => wfalse
+
+    def fold-ab : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → eq-ci s b"Ab"
+
+    def swapped : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → eq-ci b"q" s
+
+    def both : run Π (+ a : Slice) → Π (+ b : Slice) → WBool :=
+      λ (+ a : Slice) → λ (+ b : Slice) → eq-ci a b
+    """
+
+    dir = tmp()
+    path = write!(dir, "eqci.muro", src)
+    assert {:ok, cob} = render(path)
+
+    folded = program_body(cob, "FOLD-AB")
+    assert folded =~ "X\"61\""
+    assert folded =~ "X\"41\""
+    assert folded =~ "X\"62\""
+    assert folded =~ "X\"42\""
+    assert folded =~ " OR "
+    refute folded =~ "PERFORM P-F"
+    refute folded =~ "CALL \"EQ-CI\""
+
+    swapped = program_body(cob, "SWAPPED")
+    assert swapped =~ "X\"71\""
+    assert swapped =~ "X\"51\""
+    refute swapped =~ "PERFORM P-F"
+
+    assert program_body(cob, "BOTH") =~ "GO TO"
+  end
+
+  test "a scan in a condition is reused when the next split overwrites that slot" do
+    src = """
+    def is-ws : run Π (+ b : U8) → WBool :=
+      λ (+ b : U8) →
+        match (eqi b (toU8 32)) motive (λ _ → WBool)
+          | wtrue => wtrue
+          | wfalse =>
+              (match (eqi b (toU8 9)) motive (λ _ → WBool)
+                | wtrue => wtrue
+                | wfalse => eqi b (toU8 13))
+
+    def trim-left : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+                | wsome c =>
+                    (match (is-ws c) motive (λ _ → Slice)
+                      | wtrue => trim-left f1 (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
+                      | wfalse => s)
+                | wnone => s)
+
+    def trim-right : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
+                | wtrue => s
+                | wfalse =>
+                    (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                      | wsome c =>
+                          (match (is-ws c) motive (λ _ → Slice)
+                            | wtrue => trim-right f1 (slice s (toU64 0) (subi (sliceLen s) (toU64 1)))
+                            | wfalse => s)
+                      | wnone => s))
+
+    def trim : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
+
+    def held : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        match (eqi (sliceLen (trim (sliceUntil s (toU8 44)))) (toU64 0)) motive (λ _ → U64)
+          | wtrue => sliceLen (trim (sliceAfter s (toU8 44)))
+          | wfalse => sliceLen (trim (sliceUntil s (toU8 44)))
+    """
+
+    dir = tmp()
+    path = write!(dir, "held_scan.muro", src)
+    assert {:ok, cob} = render(path)
+    assert memchr_count(cob, "HELD") == 1
+  end
+
+  test "exported runs that call each other share a program and PERFORM" do
+    src = """
+    def leaf : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 1
+          | suc k => leaf k
+
+    def root : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → leaf n
+    """
+
+    dir = tmp()
+    path = write!(dir, "pack_exports.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. ROOT."
+    assert cob =~ "PROGRAM-ID. LEAF."
+    assert cob =~ "PERFORM P-F"
+    refute cob =~ "CALL \"LEAF\""
+  end
+
+  test "cloned helpers emitted as separate programs get distinct program ids" do
+    src = """
+    def loop : run internal Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => toU64 0
+          | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc (suc 0))
+          | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => loop (suc 0)
+          | suc k => addi (b k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "clone_ids.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      ~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m
+      |> Regex.scan(cob)
+      |> Enum.map(&Enum.at(&1, 1))
+
+    assert "A" in ids
+    assert "B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "literal prefix checks inside a recursive program use the buffer layout" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def walk : run Π (n : Nat) → Π (+ s : Slice) → U8 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        match n motive (λ _ → U8)
+          | 0 =>
+            (match (starts-with s b"AB") motive (λ _ → U8)
+              | wtrue => toU8 1
+              | wfalse => toU8 0)
+          | suc k => addi (walk k s) (toU8 1)
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix_rec.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. WALK IS RECURSIVE."
+    assert cob =~ "P2-B(1:2) = MK-L1"
+    refute cob =~ "MK-VA"
+  end
+
+  test "a cloned helper packed beside another program gets a callable wrapper" do
+    src = """
+    def leaf : run Π (+ x : U64) → U64 :=
+    λ (+ x : U64) → addi x (toU64 7)
+
+    def h : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => leaf (toU64 1)
+      | suc k => h k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h (suc (suc 0))
+      | suc k => addi (a k) (h (suc 0))
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h 0
+      | suc k => addi (b k) (h 0)
+    """
+
+    dir = tmp()
+    path = write!(dir, "packed_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "H-B" in calls
+    assert "H-B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "a cloned helper packed beside a shared helper gets a callable wrapper" do
+    src = """
+    def step : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 3
+      | suc k => step k
+
+    def loop : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc 0)
+      | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => loop 0
+      | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => addi (loop (suc 0)) (step 0)
+      | suc k => addi (b k) (toU64 2)
+
+    def c : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc (suc 0))
+      | suc k => addi (c k) (toU64 3)
+    """
+
+    dir = tmp()
+    path = write!(dir, "overlap_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "STEP-B" in calls
+    assert "STEP-B" in ids
+  end
+
+  test "fresh clone ids do not collide with mutual tail call entries" do
+    src = """
+    def even-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 1
+      | suc k => odd-m k
+
+    def odd-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 0
+      | suc k => even-m k
+
+    def mi-odd : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 5
+      | suc k => mi-odd k
+
+    def m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd (suc 0)
+      | suc k => addi (m k) (toU64 1)
+
+    def n1 : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd 0
+      | suc k => addi (n1 k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "mi_collision.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    assert "MI-ODD-M" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
+  end
+
+  defp program_body(cob, id) do
+    cob
+    |> String.split("PROGRAM-ID. ")
+    |> Enum.find("", &String.starts_with?(&1, id <> "."))
+  end
+
+  defp memchr_count(cob, id) do
+    program_body(cob, id) |> String.split("CALL \"memchr\"") |> length() |> Kernel.-(1)
   end
 
   defp emit_src(src) do

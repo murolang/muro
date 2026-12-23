@@ -1,12 +1,24 @@
 # Changelog
 
-## 0.28.37
+## 0.28.39
 
 Adds walled dependent path types `{a ≡ b : (i : I) → A}` over the interval sort `I` and axiom-free function extensionality (`std:path.muro`), verified under `--safe --without-K` across the Agda kernel and mirrored in Elixir.
 
 - **Interval sort and dependent paths in the Agda kernel (`agda/Muro/Syntax.agda`, `agda/Muro/Subst.agda`, `agda/Muro/Reduction.agda`, `agda/Muro/Convert.agda`, `agda/Muro/Check.agda`, `agda/Muro/Judgement.agda`, `agda/Muro/Wall*.agda`, `agda/Muro/Typing.agda`, `agda/Muro/Consistency.agda`, `agda/Muro/Soundness*.agda`, `agda/Muro/Productive*.agda`, `agda/Muro/Agree.agda`, `agda/Muro/Beam.agda`, `agda/Muro/IR*.agda`).** Adds `ivl`, `i0`, `i1`, `inot`, `pathP`, `plam`, and `papp` to `Tm` and `Frag`, proves confluence (`tri`, `confluence`), conversion injectivity (`≈-pathP-inj`), mode-wall exclusion (`specHead ivl = true`, `specHead (pathP _ _ _) = true`, `no-run-plam`, `no-run-papp`, `no-run-i0`, `no-run-i1`, `no-run-inot`), non-smallness of `I` (`I : Type`, `Π (i : I) → A`, ordinary `λ` over `I`, identity/path over `I`, and `I`-typed data fields have no derivation and are refused), directed boundary equivalence `≈ᵇ` / `≈ᵇ⊨` with `Check.bdry` soundness (`bdry-sound`), subject reduction (`pres⁰`), closed-evidence progress and consistency (`progress-⇐`, `Empty-nf`, `Empty-nf⊨`), checker soundness (`infer-sound`, `check-sound`), and productivity (`accepted-productive`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged.
 - **Elixir mirror and surface syntax (`lib/muro/ast.ex`, `lib/muro/words.ex`, `lib/muro/parser.ex`, `lib/muro/print.ex`, `lib/muro/subst.ex`, `lib/muro/check.ex`, `lib/muro/grade.ex`, `lib/muro/agree.ex`, `lib/muro/ir.ex`, `lib/muro/emit/mbi.ex`).** Parses `{a ≡ b : (i : I) → A}`, `λ (i : I) → t`, `p @ r`, and `~r` (while keeping declared constructors named `I`, bound variables `i0`/`i1`, and whitespace-separated stream bisimulation `s ~ t` compatible), implements `whnf`, conversion, boundary projection `bdry`, mode-wall refusals, grade checking, and `Muro.Agree` serialization. Runtime IR and all code emitters stay untouched.
 - **Standard library `std:path.muro`, example, tests, and manual (`lib/muro/std/path.muro`, `lib/muro/std.ex`, `examples/path_funext.muro`, `test/muro_path_test.exs`, `manual/`).** Ships `reflP`, `symP`, `congP`, `idToPath`, `funext`, `funextD`, `happly`, `happlyD`, `symP2`, `congP2`, and `funext2` with zero axioms, adds `examples/path_funext.muro` proving extensional equality between two `run` implementations of doubling on `Nat`, and documents the grammar, mode wall, limits, and proof coverage.
+
+## 0.28.38
+
+- Scan a COBOL slice for a literal delimiter with memchr, and reuse that scan when the same slice and delimiter are split again.
+- Trim leading and trailing spaces, tabs, and carriage returns in one pass.
+- Compare a COBOL slice to a literal without regard to ASCII letter case, folding only A-Z.
+- Compile COBOL runs that call one another as paragraphs of one program, so the call is a PERFORM. Two runs that only share an internal helper stay separate programs.
+
+## 0.28.37
+
+- Separate non-mutually-recursive exported COBOL runs into distinct `PROGRAM-ID` programs instead of packing them into one `PROCEDURE DIVISION`, cloning non-recursive internal helpers shared across multiple exported callers so hot entry points stay compact and isolated while preserving mutual-TCO packing and standalone `IS RECURSIVE` helpers.
+- Compile literal byte-prefix tests (both direct prefix-helper calls and inlined `sliceEq (slice s 0 (sliceLen lit)) lit`) to a single length guard and `MK-VA(o:len) = lit` compare, handling empty byte literals without interning zero-length storage.
 
 ## 0.28.36
 
