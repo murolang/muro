@@ -4,6 +4,7 @@
 
 - Optimize the COBOL backend (`--backend cobol`) with zero-copy slice views (`BASED` views backed by literals, linkage buffers, and a compacting arena), small-helper inlining, `PERFORM` packing into shared paragraphs, mutual tail-call optimization, and native fixed-width integer arithmetic.
 - Fix COBOL emitter correctness issues found during review: exact arena compaction bounds, `simplify_ir` shadowing capture, mutual-TCO self-call argument aliasing, `tail` flag leakage across `isolate/3` and single-constructor `match_on` arms, and empty or out-of-range slice views leaving a null `BASED` pointer under `cobc -debug` in `sliceUntil`/`sliceAfter`.
+- Fix packed COBOL programs on GnuCOBOL 3.1.2 (Ubuntu 24.04): every `ENTRY` of a packed program, including the host `PROCEDURE DIVISION`, now receives its arguments in the same leading linkage slots `S1..Sk`, each a `PIC X` area sized to the smallest layout at that position with one `REDEFINES` view per layout. GnuCOBOL 3.1.2 keeps the linkage items of all entries in one list and clears items past the current call's argument count, so secondary `ENTRY` items declared after the host's items were null and calls through the exported wrappers crashed with SIGSEGV. The external `PROGRAM-ID` ABI is unchanged.
 
 ## 0.28.35
 

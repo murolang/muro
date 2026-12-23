@@ -1735,45 +1735,45 @@ defmodule Muro.Emit.Cobol do
 
     # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` blocks for other exported members.
     host_info = Map.fetch!(internal_funs, host.name)
-    {host_entry_lines, shared} = build_entry_block(host, host_info, "P", "RET", shared, schema)
-
     others = Enum.filter(comp, &(&1.name != host.name and Map.get(&1, :export, true)))
 
-    {sec_entries, sec_link_items, shared} =
-      Enum.reduce(others, {[], [], shared}, fn g, {eblocks, litems, sh} ->
+    # GnuCOBOL 3.1.2 keeps the linkage items of every ENTRY of a program in one
+    # flat list and clears every item past the current call's argument count.
+    # Linkage items declared for a secondary ENTRY after the host's items would
+    # therefore be null when that ENTRY is called. Every ENTRY instead receives
+    # its arguments in the same leading positional slots `S1..Sk`, one slot per
+    # argument position (the return value is the last argument). Each slot is a
+    # `PIC X` area large enough for every layout that any ENTRY passes at that
+    # position, with one REDEFINES view per distinct layout.
+    slots = packed_linkage_slots([host | others])
+
+    {host_ps, host_ret} = slot_views(slots, host)
+
+    {host_entry_lines, shared} =
+      build_entry_block(host, host_info, host_ps, host_ret, shared, schema)
+
+    {sec_entries, shared} =
+      Enum.reduce(others, {[], shared}, fn g, {eblocks, sh} ->
         g_info = Map.fetch!(internal_funs, g.name)
         eid = Map.fetch!(entry_map, g.name)
-        epfx = "E#{g_info.idx}-P"
-        eret = "E#{g_info.idx}-RET"
+        {g_ps, g_ret} = slot_views(slots, g)
+        g_arity = length(g.params) + 1
 
-        g_args =
-          Enum.map(Enum.with_index(g.params, 1), fn {_p, pi} -> "#{epfx}#{pi}" end) ++ [eret]
-
-        {body_ls, sh} = build_entry_block(g, g_info, epfx, eret, sh, schema)
+        {body_ls, sh} = build_entry_block(g, g_info, g_ps, g_ret, sh, schema)
 
         eblock =
-          "ENTRY \"#{eid}\" USING BY REFERENCE #{Enum.join(g_args, " ")}.\n" <>
+          "ENTRY \"#{eid}\" USING BY REFERENCE #{Enum.join(slot_names(g_arity), " ")}.\n" <>
             Enum.map_join(body_ls, "\n", &("    " <> &1))
 
-        g_litems =
-          Enum.flat_map(Enum.with_index(g.params, 1), fn {p, pi} ->
-            items_ext("#{epfx}#{pi}", Muro.IR.param_lay(p), 1, schema)
-          end) ++ items_ext(eret, g.ret, 1, schema)
-
-        {[eblock | eblocks], litems ++ g_litems, sh}
+        {[eblock | eblocks], sh}
       end)
 
-    host_args =
-      Enum.map(Enum.with_index(host.params, 1), fn {_p, pi} -> "P#{pi}" end) ++ ["RET"]
+    host_args = slot_names(length(host.params) + 1)
 
     host_link_items =
       based_view_items(shared.need_views, shared.arena_cap) ++
         based_link_items ++
-        Enum.flat_map(Enum.with_index(host.params, 1), fn {p, pi} ->
-          items_ext("P#{pi}", Muro.IR.param_lay(p), 1, schema)
-        end) ++
-        items_ext("RET", host.ret, 1, schema) ++
-        sec_link_items
+        slot_items(slots, schema)
 
     mark_items = Enum.map(tco_marks, &"01 #{&1} USAGE BINARY-LONG UNSIGNED.")
 
@@ -1824,7 +1824,112 @@ defmodule Muro.Emit.Cobol do
     {[host_text | wrappers], shared.need_bit}
   end
 
-  defp build_entry_block(fun, info, p_pfx, ret_name, sh, schema) do
+  # Leading positional linkage slots shared by every ENTRY of a packed program.
+  defp packed_linkage_slots(entries) do
+    arg_lays =
+      Enum.map(entries, fn f ->
+        Enum.map(f.params, &Muro.IR.param_lay/1) ++ [f.ret]
+      end)
+
+    width = arg_lays |> Enum.map(&length/1) |> Enum.max()
+
+    Enum.map(1..width, fn k ->
+      lays =
+        arg_lays
+        |> Enum.filter(&(length(&1) >= k))
+        |> Enum.map(&Enum.at(&1, k - 1))
+        |> Enum.uniq()
+
+      views =
+        lays
+        |> Enum.with_index(1)
+        |> Map.new(fn {lay, j} -> {lay, "S#{k}V#{j}"} end)
+
+      %{k: k, lays: lays, views: views}
+    end)
+  end
+
+  defp slot_names(arity), do: Enum.map(1..arity, &"S#{&1}")
+
+  # Names of the linkage views that `fun` reads its parameters and return from.
+  defp slot_views(slots, fun) do
+    ps =
+      fun.params
+      |> Enum.with_index(1)
+      |> Enum.map(fn {p, pi} ->
+        Map.fetch!(Enum.at(slots, pi - 1).views, Muro.IR.param_lay(p))
+      end)
+
+    ret = Map.fetch!(Enum.at(slots, length(fun.params)).views, fun.ret)
+    {ps, ret}
+  end
+
+  defp slot_items(slots, schema) do
+    Enum.flat_map(slots, fn slot ->
+      # The smallest layout: `cobc -debug` rejects a call whose argument is smaller
+      # than the LINKAGE item it binds, and a REDEFINES view may be larger than
+      # the item it redefines.
+      size = slot.lays |> Enum.map(&ext_lay_size(&1, schema)) |> Enum.min()
+
+      ["01 S#{slot.k} PIC X(#{size})."] ++
+        Enum.flat_map(slot.lays, fn lay ->
+          view = Map.fetch!(slot.views, lay)
+
+          case items_ext(view, lay, 1, schema) do
+            ["01 " <> rest | tail] ->
+              redefined =
+                if String.starts_with?(rest, view <> " USAGE ") do
+                  view <>
+                    " REDEFINES S#{slot.k} USAGE " <>
+                    String.replace_prefix(rest, view <> " USAGE ", "")
+                else
+                  view <> " REDEFINES S#{slot.k}" <> String.replace_prefix(rest, view, "")
+                end
+
+              ["01 " <> redefined | tail]
+          end
+        end)
+    end)
+  end
+
+  # Byte size of the external (ABI) representation of a layout. GnuCOBOL does
+  # not insert alignment padding inside these records.
+  defp ext_lay_size(lay, schema) do
+    case lay do
+      :slice ->
+        4 + @cap
+
+      :string ->
+        8 + @cap
+
+      {:pair, a, b} ->
+        ext_lay_size(a, schema) + ext_lay_size(b, schema)
+
+      {:opt, p} ->
+        1 + ext_lay_size(p, schema)
+
+      :bunc ->
+        2 + ext_lay_size(:slice, schema)
+
+      {:data, dname} ->
+        spec = Map.fetch!(schema, dname)
+
+        spec.ctors
+        |> Enum.flat_map(& &1.fields)
+        |> Enum.reduce(2, fn fl, acc -> acc + ext_lay_size(fl, schema) end)
+
+      :u32 ->
+        4
+
+      l when l in [:nat, :u64, :i64] ->
+        8
+
+      _small ->
+        1
+    end
+  end
+
+  defp build_entry_block(fun, info, param_exts, ret_name, sh, schema) do
     {arena_init, sh} =
       if sh.need_arena do
         {k1, sh} = intern_const_shared(sh, :u32, 1)
@@ -1839,10 +1944,10 @@ defmodule Muro.Emit.Cobol do
       |> Enum.reduce({[], sh}, fn {ps, pi}, {acc, sh} ->
         if ps.by_ptr do
           buf = "E#{info.idx}-B#{pi}"
-          {ls, sh} = import_abi_shared("#{p_pfx}#{pi}", buf, ps.lay, sh, schema)
+          {ls, sh} = import_abi_shared(Enum.at(param_exts, pi - 1), buf, ps.lay, sh, schema)
           {acc ++ ls ++ ["SET #{ps.ptr} TO ADDRESS OF #{buf}"], sh}
         else
-          {ls, sh} = import_abi_shared("#{p_pfx}#{pi}", ps.slot, ps.lay, sh, schema)
+          {ls, sh} = import_abi_shared(Enum.at(param_exts, pi - 1), ps.slot, ps.lay, sh, schema)
           {acc ++ ls, sh}
         end
       end)

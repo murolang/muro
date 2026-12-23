@@ -1012,6 +1012,171 @@ defmodule Muro.Emit.CobolLiveTest do
     assert_matches(dir, cob, calls)
   end
 
+  @tag skip: @cobc_skip
+  test "packed components with secondary exports of differing arities and types match Muro.Run" do
+    src = """
+    def countLen : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen b"abcd"
+          | suc k => addLen k b"xy"
+
+    def addLen : run Π (n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen s
+          | suc k => countLen k
+
+    def swapLoop : run Π (n : Nat) → Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (n : Nat) → λ (+ a : U64) → λ (+ b : U64) →
+        match n motive (λ _ → U64)
+          | 0 => a
+          | suc k => swapLoop k b a
+
+    def swapPair : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → swapLoop n (toU64 11) (toU64 22)
+
+    def evenM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 1
+          | suc k => oddM k
+
+    def oddM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc k => evenM k
+    """
+
+    calls = [
+      {"countLen", [{:nat, "0"}], :u64},
+      {"countLen", [{:nat, "1"}], :u64},
+      {"countLen", [{:nat, "2"}], :u64},
+      {"addLen", [{:nat, "0"}, {:slice, "hello"}], :u64},
+      {"addLen", [{:nat, "1"}, {:slice, "hello"}], :u64},
+      {"addLen", [{:nat, "3"}, {:slice, ""}], :u64},
+      {"swapPair", [{:nat, "0"}], :u64},
+      {"swapPair", [{:nat, "3"}], :u64},
+      {"swapLoop", [{:nat, "4"}, {:u64, "7"}, {:u64, "9"}], :u64},
+      {"evenM", [{:nat, "6"}], :u8},
+      {"oddM", [{:nat, "6"}], :u8},
+      {"oddM", [{:nat, "7"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    text = File.read!(cob)
+
+    # Every secondary ENTRY takes its arguments from the leading shared slots.
+    entries = Regex.scan(~r/ENTRY "(MI-[A-Z0-9-]+)" USING BY REFERENCE ([A-Z0-9 ]+)\./, text)
+    assert length(entries) >= 3, text
+
+    for [_, name, using] <- entries do
+      args = String.split(using, " ")
+      expected = Enum.map(1..length(args), &"S#{&1}")
+      assert args == expected, "#{name} uses #{using}"
+    end
+
+    refute text =~ ~r/^01 E\d+-(P\d+|RET)/m
+
+    assert_matches(dir, cob, calls)
+
+    # The same programs under cobc -debug, which checks linkage sizes.
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+    got = run |> String.split("\n", trim: true) |> Enum.map(&String.trim/1)
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  @tag skip: @cobc_skip
+  test "empty and out-of-range slice views run under cobc -debug" do
+    src = """
+    def tilEmpty : run U64 := sliceLen (sliceUntil b"" (toU8 32))
+    def aftEmpty : run U64 := sliceLen (sliceAfter b"" (toU8 32))
+    def tilPast : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil (slice s (toU64 9) (toU64 2)) (toU8 32))
+    def aftPast : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceAfter (slice s (toU64 9) (toU64 2)) (toU8 32))
+    def tilZero : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil (slice s (toU64 4) (toU64 0)) (toU8 32))
+    def tilIn : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil s (toU8 32))
+    """
+
+    {dir, cob} = emit!(src)
+
+    driver = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    01 REQ.
+       03 REQ-L USAGE BINARY-LONG UNSIGNED.
+       03 REQ-B PIC X(4096).
+    PROCEDURE DIVISION.
+        CALL "TILEMPTY" USING BY REFERENCE R
+        MOVE R TO Z
+        DISPLAY "tilEmpty " FUNCTION TRIM(Z)
+        CALL "AFTEMPTY" USING BY REFERENCE R
+        MOVE R TO Z
+        DISPLAY "aftEmpty " FUNCTION TRIM(Z)
+        MOVE 5 TO REQ-L
+        MOVE "ab cd" TO REQ-B(1:5)
+        CALL "TILPAST" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilPast " FUNCTION TRIM(Z)
+        CALL "AFTPAST" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "aftPast " FUNCTION TRIM(Z)
+        CALL "TILZERO" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilZero " FUNCTION TRIM(Z)
+        CALL "TILIN" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilIn " FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    book = Path.join(dir, "book.muro")
+    assert {:ok, "0"} = Muro.Run.eval(book, "tilEmpty", [])
+    assert {:ok, "0"} = Muro.Run.eval(book, "aftEmpty", [])
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver)
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    assert run |> String.split("\n", trim: true) |> Enum.map(&String.trim/1) == [
+             "tilEmpty 0",
+             "aftEmpty 0",
+             "tilPast 0",
+             "aftPast 0",
+             "tilZero 0",
+             "tilIn 2"
+           ]
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
