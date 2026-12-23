@@ -213,6 +213,13 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:idt, _, _, _}), do: {:error, "id"}
   defp erase_refusal(:rfl), do: {:error, "id"}
   defp erase_refusal({:rwt, _, _, _}), do: {:error, "id"}
+  defp erase_refusal(:ivl), do: {:error, "path"}
+  defp erase_refusal(:i0), do: {:error, "path"}
+  defp erase_refusal(:i1), do: {:error, "path"}
+  defp erase_refusal({:inot, _}), do: {:error, "path"}
+  defp erase_refusal({:pathp, _, _, _, _}), do: {:error, "path"}
+  defp erase_refusal({:plam, _, _}), do: {:error, "path"}
+  defp erase_refusal({:papp, _, _}), do: {:error, "path"}
   defp erase_refusal({:prod, _, _}), do: {:error, "pair"}
   defp erase_refusal({:pair, _, _}), do: {:error, "pair"}
   defp erase_refusal({:letp, _, _}), do: {:error, "pair"}

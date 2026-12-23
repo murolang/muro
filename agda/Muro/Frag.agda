@@ -72,6 +72,13 @@ data Frag where
   f-f32ty : Frag f32ty
   f-wbool : Frag (word wbool [])
   f-f32   : ∀ {op ts} → FragL ts → Frag (f32 op ts)
+  f-ivl   : Frag ivl
+  f-i0    : Frag i0
+  f-i1    : Frag i1
+  f-inot  : ∀ {r} → Frag r → Frag (inot r)
+  f-pathP : ∀ {A a b} → Frag A → Frag a → Frag b → Frag (pathP A a b)
+  f-plam  : ∀ {t} → Frag t → Frag (plam t)
+  f-papp  : ∀ {p r} → Frag p → Frag r → Frag (papp p r)
 
 data FragL where
   fl-[] : FragL []
@@ -145,6 +152,13 @@ Frag-ren ρ (f-ucons s) = f-ucons (Frag-ren ρ s)
 Frag-ren ρ f-f32ty = f-f32ty
 Frag-ren ρ f-wbool = f-wbool
 Frag-ren ρ (f-f32 ts) = f-f32 (FragL-ren ρ ts)
+Frag-ren ρ f-ivl = f-ivl
+Frag-ren ρ f-i0 = f-i0
+Frag-ren ρ f-i1 = f-i1
+Frag-ren ρ (f-inot r) = f-inot (Frag-ren ρ r)
+Frag-ren ρ (f-pathP A a b) = f-pathP (Frag-ren (lift ρ) A) (Frag-ren ρ a) (Frag-ren ρ b)
+Frag-ren ρ (f-plam t) = f-plam (Frag-ren (lift ρ) t)
+Frag-ren ρ (f-papp p r) = f-papp (Frag-ren ρ p) (Frag-ren ρ r)
 
 FragL-ren ρ fl-[] = fl-[]
 FragL-ren ρ (fl-∷ t ts) = fl-∷ (Frag-ren ρ t) (FragL-ren ρ ts)
@@ -192,6 +206,14 @@ Frag-unren ρ (ucons s) (f-ucons Fs) = f-ucons (Frag-unren ρ s Fs)
 Frag-unren ρ f32ty f-f32ty = f-f32ty
 Frag-unren ρ (word wbool []) f-wbool = f-wbool
 Frag-unren ρ (f32 op ts) (f-f32 Fts) = f-f32 (FragL-unren ρ ts Fts)
+Frag-unren ρ ivl f-ivl = f-ivl
+Frag-unren ρ i0 f-i0 = f-i0
+Frag-unren ρ i1 f-i1 = f-i1
+Frag-unren ρ (inot r) (f-inot Fr) = f-inot (Frag-unren ρ r Fr)
+Frag-unren ρ (pathP A a b) (f-pathP FA Fa Fb) =
+  f-pathP (Frag-unren (lift ρ) A FA) (Frag-unren ρ a Fa) (Frag-unren ρ b Fb)
+Frag-unren ρ (plam t) (f-plam Ft) = f-plam (Frag-unren (lift ρ) t Ft)
+Frag-unren ρ (papp p r) (f-papp Fp Fr) = f-papp (Frag-unren ρ p Fp) (Frag-unren ρ r Fr)
 FragL-unren ρ [] fl-[] = fl-[]
 FragL-unren ρ (t ∷ ts) (fl-∷ Ft Fts) = fl-∷ (Frag-unren ρ t Ft) (FragL-unren ρ ts Fts)
 
@@ -241,6 +263,13 @@ Frag-sub s (f-ucons u) = f-ucons (Frag-sub s u)
 Frag-sub s f-f32ty = f-f32ty
 Frag-sub s f-wbool = f-wbool
 Frag-sub s (f-f32 ts) = f-f32 (FragL-sub s ts)
+Frag-sub s f-ivl = f-ivl
+Frag-sub s f-i0 = f-i0
+Frag-sub s f-i1 = f-i1
+Frag-sub s (f-inot r) = f-inot (Frag-sub s r)
+Frag-sub s (f-pathP A a b) = f-pathP (Frag-sub (FragS-lifts s) A) (Frag-sub s a) (Frag-sub s b)
+Frag-sub s (f-plam t) = f-plam (Frag-sub (FragS-lifts s) t)
+Frag-sub s (f-papp p r) = f-papp (Frag-sub s p) (Frag-sub s r)
 
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)

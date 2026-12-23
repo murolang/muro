@@ -471,6 +471,12 @@ defmodule Muro.Mutate do
     walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
   end
 
+  defp walk({:pathp, _, _, a, b}, span, st, acc) do
+    spans = child_spans(span, 3)
+    acc = walk(a, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
+  end
+
   defp walk({:pi, _, _, _, _}, _span, _st, acc), do: acc
   defp walk({:prod, _, _}, _span, _st, acc), do: acc
   defp walk({:stream, _}, _span, _st, acc), do: acc
@@ -1324,6 +1330,10 @@ defmodule Muro.Mutate do
   defp rebuild({:letp, _, x, y, _}, [e, b]), do: {:letp, e, x, y, b}
   defp rebuild({:idt, _, _, _}, [ty, a, b]), do: {:idt, ty, a, b}
   defp rebuild({:rwt, _, x, _, _}, [e, p, t]), do: {:rwt, e, x, p, t}
+  defp rebuild({:inot, _}, [r]), do: {:inot, r}
+  defp rebuild({:pathp, x, _, _, _}, [ty, a, b]), do: {:pathp, x, ty, a, b}
+  defp rebuild({:plam, x, _}, [t]), do: {:plam, x, t}
+  defp rebuild({:papp, _, _}, [p, r]), do: {:papp, p, r}
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
   defp rebuild({:memp, _, x, _}, [e, p]), do: {:memp, e, x, p}

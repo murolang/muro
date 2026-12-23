@@ -240,6 +240,13 @@ module _ (k : ℕ) (σ : Sig) where
   ... | (packi _ _ , _) = ⊥-elim (false≢true dt)
   ... | (word _ _ , _) = ⊥-elim (false≢true dt)
   ... | (f32 _ _ , _) = ⊥-elim (false≢true dt)
+  ... | (ivl , _) = ⊥-elim (false≢true dt)
+  ... | (i0 , _) = ⊥-elim (false≢true dt)
+  ... | (i1 , _) = ⊥-elim (false≢true dt)
+  ... | (inot _ , _) = ⊥-elim (false≢true dt)
+  ... | (pathP _ _ _ , _) = ⊥-elim (false≢true dt)
+  ... | (plam _ , _) = ⊥-elim (false≢true dt)
+  ... | (papp _ _ , _) = ⊥-elim (false≢true dt)
 
   -- checkTelPos on a non-Π is the two guards. Case on each boolean:
   -- a false guard is fail, and fail is not ok.
@@ -309,6 +316,13 @@ module _ (k : ℕ) (σ : Sig) where
     telPos i np ni (packi a b) eq = telEnd i np ni (packi a b) eq
     telPos i np ni (word op ts) eq = telEnd i np ni (word op ts) eq
     telPos i np ni (f32 op ts) eq = telEnd i np ni (f32 op ts) eq
+    telPos i np ni ivl eq = telEnd i np ni ivl eq
+    telPos i np ni i0 eq = telEnd i np ni i0 eq
+    telPos i np ni i1 eq = telEnd i np ni i1 eq
+    telPos i np ni (inot r) eq = telEnd i np ni (inot r) eq
+    telPos i np ni (pathP A a b) eq = telEnd i np ni (pathP A a b) eq
+    telPos i np ni (plam t) eq = telEnd i np ni (plam t) eq
+    telPos i np ni (papp p r) eq = telEnd i np ni (papp p r) eq
 
     skip-sound : ∀ {n} i np ni c (t : Tm n)
       → skipCtor k σ i np ni c t ≡ ok tt
@@ -351,6 +365,13 @@ module _ (k : ℕ) (σ : Sig) where
     skip-sound _ _ _ (suc _) (packi _ _) ()
     skip-sound _ _ _ (suc _) (word _ _) ()
     skip-sound _ _ _ (suc _) (f32 _ _) ()
+    skip-sound _ _ _ (suc _) ivl ()
+    skip-sound _ _ _ (suc _) i0 ()
+    skip-sound _ _ _ (suc _) i1 ()
+    skip-sound _ _ _ (suc _) (inot _) ()
+    skip-sound _ _ _ (suc _) (pathP _ _ _) ()
+    skip-sound _ _ _ (suc _) (plam _) ()
+    skip-sound _ _ _ (suc _) (papp _ _) ()
     skip-sound i np ni zero t eq = telPos i np ni t eq
 
   ctor-rest : ∀ i np ni (t : Tm 0)

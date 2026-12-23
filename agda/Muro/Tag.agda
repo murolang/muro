@@ -51,6 +51,13 @@ tmTag (packi _ _) = 36
 tmTag (letp _ _) = 37
 tmTag (word _ _) = 38
 tmTag (f32 _ _) = 39
+tmTag ivl = 40
+tmTag i0 = 41
+tmTag i1 = 42
+tmTag (inot _) = 43
+tmTag (pathP _ _ _) = 44
+tmTag (plam _) = 45
+tmTag (papp _ _) = 46
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -91,6 +98,13 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-letp : ∀ {a b} → TmShape 37 (letp a b)
   sh-word : ∀ {op ts} → TmShape 38 (word op ts)
   sh-f32 : ∀ {op ts} → TmShape 39 (f32 op ts)
+  sh-ivl : TmShape 40 ivl
+  sh-i0 : TmShape 41 i0
+  sh-i1 : TmShape 42 i1
+  sh-inot : ∀ {a} → TmShape 43 (inot a)
+  sh-pathP : ∀ {a b c} → TmShape 44 (pathP a b c)
+  sh-plam : ∀ {a} → TmShape 45 (plam a)
+  sh-papp : ∀ {a b} → TmShape 46 (papp a b)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -131,3 +145,10 @@ shape (packi _ _) = sh-packi
 shape (letp _ _) = sh-letp
 shape (word _ _) = sh-word
 shape (f32 _ _) = sh-f32
+shape ivl = sh-ivl
+shape i0 = sh-i0
+shape i1 = sh-i1
+shape (inot _) = sh-inot
+shape (pathP _ _ _) = sh-pathP
+shape (plam _) = sh-plam
+shape (papp _ _) = sh-papp

@@ -61,6 +61,13 @@ mutual
   ren ρ (packi x y)   = packi (ren ρ x) (ren ρ y)
   ren ρ (word op ts)  = word op (renList ρ ts)
   ren ρ (f32 op ts)   = f32 op (renList ρ ts)
+  ren ρ ivl           = ivl
+  ren ρ i0            = i0
+  ren ρ i1            = i1
+  ren ρ (inot r)      = inot (ren ρ r)
+  ren ρ (pathP A a b) = pathP (ren (lift ρ) A) (ren ρ a) (ren ρ b)
+  ren ρ (plam t)      = plam (ren (lift ρ) t)
+  ren ρ (papp p r)    = papp (ren ρ p) (ren ρ r)
 
   renList : ∀ {n m} → (Fin n → Fin m) → List (Tm n) → List (Tm m)
   renList ρ []       = []
@@ -124,6 +131,13 @@ mutual
   renM ρ (packi x y) = packi <$> renM ρ x ⊛ renM ρ y
   renM ρ (word op ts) = word op <$> renMList ρ ts
   renM ρ (f32 op ts)  = f32 op <$> renMList ρ ts
+  renM ρ ivl          = ok ivl
+  renM ρ i0           = ok i0
+  renM ρ i1           = ok i1
+  renM ρ (inot r)     = inot <$> renM ρ r
+  renM ρ (pathP A a b) = pathP <$> renM (liftM ρ) A ⊛ renM ρ a ⊛ renM ρ b
+  renM ρ (plam t)     = plam <$> renM (liftM ρ) t
+  renM ρ (papp p r)   = papp <$> renM ρ p ⊛ renM ρ r
 
   renMList : ∀ {n m} → (Fin n → Result (Fin m)) → List (Tm n) → Result (List (Tm m))
   renMList ρ []       = ok []
@@ -231,6 +245,13 @@ mutual
   sub σ (packi x y)    = packi (sub σ x) (sub σ y)
   sub σ (word op ts)   = word op (subList σ ts)
   sub σ (f32 op ts)    = f32 op (subList σ ts)
+  sub σ ivl            = ivl
+  sub σ i0             = i0
+  sub σ i1             = i1
+  sub σ (inot r)       = inot (sub σ r)
+  sub σ (pathP A a b)  = pathP (sub (lifts σ) A) (sub σ a) (sub σ b)
+  sub σ (plam t)       = plam (sub (lifts σ) t)
+  sub σ (papp p r)     = papp (sub σ p) (sub σ r)
 
   subList : ∀ {n m} → (Fin n → Tm m) → List (Tm n) → List (Tm m)
   subList σ []       = []

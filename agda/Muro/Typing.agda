@@ -97,10 +97,13 @@ VarOk-mono ≤ᵐ-spec v = v
 ------------------------------------------------------------------------
 
 infix 3 _,_⊨[_]_∶_ _,_⊨⁰[_]_∶_ _,_⊨_wf _,_⊨[_]_▹_⇝_ _,_⊨[_]_brs⟨_,_,_,_,_⟩_
+infix 3 _,_⊢_≈ᵇ⊨_ _,_⊢_≈ᵇ⊨L_
 
 data _,_⊨⁰[_]_∶_ (σ : Sig) {n} (Γ : Ctx n) : Mode → Tm n → Tm n → Set
 data _,_⊨[_]_∶_ (σ : Sig) {n} (Γ : Ctx n) : Mode → Tm n → Tm n → Set
 data _,_⊨_wf (σ : Sig) {n} (Γ : Ctx n) : Tm n → Set
+data _,_⊢_≈ᵇ⊨_ (σ : Sig) {n} (Γ : Ctx n) : Tm n → Tm n → Set
+data _,_⊢_≈ᵇ⊨L_ (σ : Sig) {n} (Γ : Ctx n) : List (Tm n) → List (Tm n) → Set
 -- Arguments along a telescope: σ , Γ ⊨[ m ] T ▹ as ⇝ R consumes as
 -- from T and leaves R (up to ≈).
 data _,_⊨[_]_▹_⇝_ (σ : Sig) {n} (Γ : Ctx n)
@@ -302,6 +305,94 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → F32Shape⊨ σ Γ m op ts R
     → σ , Γ ⊨⁰[ m ] f32 op ts ∶ R
 
+  -- Interval endpoints, reversal, dependent path type, path abstraction, and path application.
+  t-i0 : ∀ {m} → σ , Γ ⊨⁰[ m ] i0 ∶ ivl
+  t-i1 : ∀ {m} → σ , Γ ⊨⁰[ m ] i1 ∶ ivl
+  t-inot : ∀ {m r}
+    → σ , Γ ⊨[ m ] r ∶ ivl
+    → σ , Γ ⊨⁰[ m ] inot r ∶ ivl
+  t-pathP : ∀ {A a0 a1}
+    → σ , ext Γ reuse ivl ⊨ A wf
+    → σ , Γ ⊨[ spec ] a0 ∶ inst A i0
+    → σ , Γ ⊨[ spec ] a1 ∶ inst A i1
+    → σ , Γ ⊨⁰[ spec ] pathP A a0 a1 ∶ typ
+  t-plam : ∀ {m A a0 a1 t}
+    → σ , ext Γ reuse ivl ⊨[ m ] t ∶ A
+    → σ , Γ ⊢ inst t i0 ≈ᵇ⊨ a0
+    → σ , Γ ⊢ inst t i1 ≈ᵇ⊨ a1
+    → σ , Γ ⊨⁰[ m ] plam t ∶ pathP A a0 a1
+  t-papp : ∀ {m A a0 a1 p r}
+    → σ , Γ ⊨[ m ] p ∶ pathP A a0 a1
+    → σ , Γ ⊨[ m ] r ∶ ivl
+    → σ , Γ ⊨⁰[ m ] papp p r ∶ inst A r
+
+data _,_⊢_≈ᵇ⊨_ σ Γ where
+  ≈ᵇ⊨-conv  : ∀ {u v} → σ ⊢[ spec ] u ≈ v → σ , Γ ⊢ u ≈ᵇ⊨ v
+  ≈ᵇ⊨-trans : ∀ {u v w} → σ , Γ ⊢ u ≈ᵇ⊨ v → σ , Γ ⊢ v ≈ᵇ⊨ w → σ , Γ ⊢ u ≈ᵇ⊨ w
+  ≈ᵇ⊨-p0    : ∀ {p A u0 u1}
+    → σ , Γ ⊨[ spec ] p ∶ pathP A u0 u1
+    → σ , Γ ⊢ papp p i0 ≈ᵇ⊨ u0
+  ≈ᵇ⊨-p1    : ∀ {p A u0 u1}
+    → σ , Γ ⊨[ spec ] p ∶ pathP A u0 u1
+    → σ , Γ ⊢ papp p i1 ≈ᵇ⊨ u1
+  ≈ᵇ⊨-pi    : ∀ {q A A′ B B′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , ext Γ q A ⊢ B ≈ᵇ⊨ B′
+    → σ , Γ ⊢ pi q A B ≈ᵇ⊨ pi q A′ B′
+  ≈ᵇ⊨-lam   : ∀ {q A A′ u u′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , ext Γ q A ⊢ u ≈ᵇ⊨ u′
+    → σ , Γ ⊢ lam q A u ≈ᵇ⊨ lam q A′ u′
+  ≈ᵇ⊨-app   : ∀ {f f′ a a′}
+    → σ , Γ ⊢ f ≈ᵇ⊨ f′ → σ , Γ ⊢ a ≈ᵇ⊨ a′
+    → σ , Γ ⊢ app f a ≈ᵇ⊨ app f′ a′
+  ≈ᵇ⊨-su    : ∀ {u u′}
+    → σ , Γ ⊢ u ≈ᵇ⊨ u′ → σ , Γ ⊢ su u ≈ᵇ⊨ su u′
+  ≈ᵇ⊨-mData : ∀ {e e′ P ars bs bs′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , Γ ⊢ bs ≈ᵇ⊨L bs′
+    → σ , Γ ⊢ mData e P ars bs ≈ᵇ⊨ mData e′ P ars bs′
+  ≈ᵇ⊨-mNat  : ∀ {e e′ P P′ z z′ s s′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , ext Γ affine nat ⊢ P ≈ᵇ⊨ P′
+    → σ , Γ ⊢ z ≈ᵇ⊨ z′ → σ , ext Γ affine nat ⊢ s ≈ᵇ⊨ s′
+    → σ , Γ ⊢ mNat e P z s ≈ᵇ⊨ mNat e′ P′ z′ s′
+  ≈ᵇ⊨-mEmp  : ∀ {e e′ P P′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , ext Γ affine empty ⊢ P ≈ᵇ⊨ P′
+    → σ , Γ ⊢ mEmp e P ≈ᵇ⊨ mEmp e′ P′
+  ≈ᵇ⊨-mUnit : ∀ {e e′ P P′ u u′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , ext Γ affine unit ⊢ P ≈ᵇ⊨ P′ → σ , Γ ⊢ u ≈ᵇ⊨ u′
+    → σ , Γ ⊢ mUnit e P u ≈ᵇ⊨ mUnit e′ P′ u′
+  ≈ᵇ⊨-idt   : ∀ {A A′ a a′ b b′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ a ≈ᵇ⊨ a′ → σ , Γ ⊢ b ≈ᵇ⊨ b′
+    → σ , Γ ⊢ idt A a b ≈ᵇ⊨ idt A′ a′ b′
+  ≈ᵇ⊨-rwt   : ∀ {e e′ P u u′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , Γ ⊢ u ≈ᵇ⊨ u′
+    → σ , Γ ⊢ rwt e P u ≈ᵇ⊨ rwt e′ P u′
+  ≈ᵇ⊨-ann   : ∀ {e e′ A A′}
+    → σ , Γ ⊢ e ≈ᵇ⊨ e′ → σ , Γ ⊢ A ≈ᵇ⊨ A′
+    → σ , Γ ⊢ ann e A ≈ᵇ⊨ ann e′ A′
+  ≈ᵇ⊨-prod  : ∀ {A A′ B B′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ B ≈ᵇ⊨ B′
+    → σ , Γ ⊢ prod A B ≈ᵇ⊨ prod A′ B′
+  ≈ᵇ⊨-pair  : ∀ {a a′ b b′}
+    → σ , Γ ⊢ a ≈ᵇ⊨ a′ → σ , Γ ⊢ b ≈ᵇ⊨ b′
+    → σ , Γ ⊢ pair a b ≈ᵇ⊨ pair a′ b′
+  ≈ᵇ⊨-ucons : ∀ {s s′}
+    → σ , Γ ⊢ s ≈ᵇ⊨ s′ → σ , Γ ⊢ ucons s ≈ᵇ⊨ ucons s′
+  ≈ᵇ⊨-inot  : ∀ {r r′}
+    → σ , Γ ⊢ r ≈ᵇ⊨ r′ → σ , Γ ⊢ inot r ≈ᵇ⊨ inot r′
+  ≈ᵇ⊨-pathP : ∀ {A A′ a0 a0′ a1 a1′}
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ a0 ≈ᵇ⊨ a0′ → σ , Γ ⊢ a1 ≈ᵇ⊨ a1′
+    → σ , Γ ⊢ pathP A a0 a1 ≈ᵇ⊨ pathP A′ a0′ a1′
+  ≈ᵇ⊨-plam  : ∀ {u u′}
+    → σ , ext Γ reuse ivl ⊢ u ≈ᵇ⊨ u′ → σ , Γ ⊢ plam u ≈ᵇ⊨ plam u′
+  ≈ᵇ⊨-papp  : ∀ {p p′ r r′}
+    → σ , Γ ⊢ p ≈ᵇ⊨ p′ → σ , Γ ⊢ r ≈ᵇ⊨ r′
+    → σ , Γ ⊢ papp p r ≈ᵇ⊨ papp p′ r′
+
+data _,_⊢_≈ᵇ⊨L_ σ Γ where
+  ≈ᵇ⊨L-[] : σ , Γ ⊢ [] ≈ᵇ⊨L []
+  ≈ᵇ⊨L-∷  : ∀ {u u′ us us′}
+    → σ , Γ ⊢ u ≈ᵇ⊨ u′ → σ , Γ ⊢ us ≈ᵇ⊨L us′
+    → σ , Γ ⊢ (u ∷ us) ≈ᵇ⊨L (u′ ∷ us′)
+
 data F32Shape⊨ σ Γ where
   fs-lit : ∀ {m b}
     → finite32 b ≡ true
@@ -459,6 +550,12 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode ≤ᵐ-spec t-f32ty = t-f32ty
 ⊨⁰-mode ≤ᵐ-spec t-wbool = t-wbool
 ⊨⁰-mode h (t-f32 sh) = t-f32 (f32⊨-mode h sh)
+⊨⁰-mode h t-i0 = t-i0
+⊨⁰-mode h t-i1 = t-i1
+⊨⁰-mode h (t-inot D) = t-inot (⊨-mode h D)
+⊨⁰-mode ≤ᵐ-spec (t-pathP W Da0 Da1) = t-pathP W Da0 Da1
+⊨⁰-mode h (t-plam Dt b0 b1) = t-plam (⊨-mode h Dt) b0 b1
+⊨⁰-mode h (t-papp Dp Dr) = t-papp (⊨-mode h Dp) (⊨-mode h Dr)
 
 f32⊨-mode h (fs-lit p) = fs-lit p
 f32⊨-mode h (fs-un k D) = fs-un k (⊨-mode h D)
@@ -549,6 +646,13 @@ applyFam-ren ρ (toi64 t) (i ∷ is) = applyFam-ren ρ (app (toi64 t) i) is
 applyFam-ren ρ (packi x y) (i ∷ is) = applyFam-ren ρ (app (packi x y) i) is
 applyFam-ren ρ (word op ts) (i ∷ is) = applyFam-ren ρ (app (word op ts) i) is
 applyFam-ren ρ (f32 op ts) (i ∷ is) = applyFam-ren ρ (app (f32 op ts) i) is
+applyFam-ren ρ ivl (i ∷ is) = applyFam-ren ρ (app ivl i) is
+applyFam-ren ρ i0 (i ∷ is) = applyFam-ren ρ (app i0 i) is
+applyFam-ren ρ i1 (i ∷ is) = applyFam-ren ρ (app i1 i) is
+applyFam-ren ρ (inot r) (i ∷ is) = applyFam-ren ρ (app (inot r) i) is
+applyFam-ren ρ (pathP A a b) (i ∷ is) = applyFam-ren ρ (app (pathP A a b) i) is
+applyFam-ren ρ (plam t) (i ∷ is) = applyFam-ren ρ (app (plam t) i) is
+applyFam-ren ρ (papp p r) (i ∷ is) = applyFam-ren ρ (app (papp p r) i) is
 
 unfFam-ren : ∀ {n m} (ρ : Fin n → Fin m) S F is {G fam}
   → unfFam S F is ≡ ok (G , fam)
@@ -596,6 +700,13 @@ unfFam-ren ρ S (toi64 _) (_ ∷ _) ()
 unfFam-ren ρ S (packi _ _) (_ ∷ _) ()
 unfFam-ren ρ S (word _ _) (_ ∷ _) ()
 unfFam-ren ρ S (f32 _ _) (_ ∷ _) ()
+unfFam-ren ρ S ivl (_ ∷ _) ()
+unfFam-ren ρ S i0 (_ ∷ _) ()
+unfFam-ren ρ S i1 (_ ∷ _) ()
+unfFam-ren ρ S (inot _) (_ ∷ _) ()
+unfFam-ren ρ S (pathP _ _ _) (_ ∷ _) ()
+unfFam-ren ρ S (plam _) (_ ∷ _) ()
+unfFam-ren ρ S (papp _ _) (_ ∷ _) ()
 
 unfStepOf-ren : ∀ {n m} (ρ : Fin n → Fin m) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -644,6 +755,13 @@ unfStepOf-ren ρ S (app f a) eq = go f (a ∷ []) eq
   go (packi _ _) _ ()
   go (word _ _) _ ()
   go (f32 _ _) _ ()
+  go ivl _ ()
+  go i0 _ ()
+  go i1 _ ()
+  go (inot _) _ ()
+  go (pathP _ _ _) _ ()
+  go (plam _) _ ()
+  go (papp _ _) _ ()
 unfStepOf-ren ρ S (var _) ()
 unfStepOf-ren ρ S typ ()
 unfStepOf-ren ρ S (pi _ _ _) ()
@@ -680,6 +798,13 @@ unfStepOf-ren ρ S (toi64 _) ()
 unfStepOf-ren ρ S (packi _ _) ()
 unfStepOf-ren ρ S (word _ _) ()
 unfStepOf-ren ρ S (f32 _ _) ()
+unfStepOf-ren ρ S ivl ()
+unfStepOf-ren ρ S i0 ()
+unfStepOf-ren ρ S i1 ()
+unfStepOf-ren ρ S (inot _) ()
+unfStepOf-ren ρ S (pathP _ _ _) ()
+unfStepOf-ren ρ S (plam _) ()
+unfStepOf-ren ρ S (papp _ _) ()
 
 Ren : ∀ {n k} → (Fin n → Fin k) → Ctx n → Ctx k → Set
 Ren ρ Γ Δ = ∀ x → (qtyOf Δ (ρ x) ≡ qtyOf Γ x) × (typOf Δ (ρ x) ≡ ren ρ (typOf Γ x))
@@ -736,6 +861,10 @@ mot-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ di ps ixs P}
 f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
   → Ren ρ Γ Δ → F32Shape⊨ σ Γ m op ts R
   → F32Shape⊨ σ Δ m op (renList ρ ts) (ren ρ R)
+≈ᵇ⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ u v}
+  → Ren ρ Γ Δ → σ , Γ ⊢ u ≈ᵇ⊨ v → σ , Δ ⊢ ren ρ u ≈ᵇ⊨ ren ρ v
+≈ᵇ⊨L-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ us vs}
+  → Ren ρ Γ Δ → σ , Γ ⊢ us ≈ᵇ⊨L vs → σ , Δ ⊢ renList ρ us ≈ᵇ⊨L renList ρ vs
 
 ⊨-ren {ρ = ρ} r (conv D c) = conv (⊨⁰-ren r D) (≈-ren ρ c)
 
@@ -833,6 +962,49 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ⊨⁰-ren r t-f32ty = t-f32ty
 ⊨⁰-ren r t-wbool = t-wbool
 ⊨⁰-ren r (t-f32 sh) = t-f32 (f32⊨-ren r sh)
+⊨⁰-ren r t-i0 = t-i0
+⊨⁰-ren r t-i1 = t-i1
+⊨⁰-ren r (t-inot D) = t-inot (⊨-ren r D)
+⊨⁰-ren {ρ = ρ} r (t-pathP {A = A} W Da0 Da1) =
+  t-pathP (wf-ren (Ren-lift r reuse ivl) W)
+    (⊨-≡ (ren-inst ρ A i0) (⊨-ren r Da0))
+    (⊨-≡ (ren-inst ρ A i1) (⊨-ren r Da1))
+⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} r (t-plam {a0 = a0} {a1 = a1} {t = t} Dt b0 b1) =
+  t-plam (⊨-ren (Ren-lift r reuse ivl) Dt)
+    (subst (λ lhs → σ , Δ ⊢ lhs ≈ᵇ⊨ ren ρ a0) (ren-inst ρ t i0) (≈ᵇ⊨-ren r b0))
+    (subst (λ lhs → σ , Δ ⊢ lhs ≈ᵇ⊨ ren ρ a1) (ren-inst ρ t i1) (≈ᵇ⊨-ren r b1))
+⊨⁰-ren {ρ = ρ} r (t-papp {A = A} {r = r′} Dp Dr) rewrite ren-inst ρ A r′ =
+  t-papp (⊨-ren r Dp) (⊨-ren r Dr)
+
+≈ᵇ⊨-ren {ρ = ρ} r (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-ren ρ c)
+≈ᵇ⊨-ren r (≈ᵇ⊨-trans b1 b2) = ≈ᵇ⊨-trans (≈ᵇ⊨-ren r b1) (≈ᵇ⊨-ren r b2)
+≈ᵇ⊨-ren r (≈ᵇ⊨-p0 Dp) = ≈ᵇ⊨-p0 (⊨-ren r Dp)
+≈ᵇ⊨-ren r (≈ᵇ⊨-p1 Dp) = ≈ᵇ⊨-p1 (⊨-ren r Dp)
+≈ᵇ⊨-ren r (≈ᵇ⊨-pi {q = q} {A = A} bA bB) = ≈ᵇ⊨-pi (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren (Ren-lift r q A) bB)
+≈ᵇ⊨-ren r (≈ᵇ⊨-lam {q = q} {A = A} bA bu) = ≈ᵇ⊨-lam (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren (Ren-lift r q A) bu)
+≈ᵇ⊨-ren r (≈ᵇ⊨-app bf ba) = ≈ᵇ⊨-app (≈ᵇ⊨-ren r bf) (≈ᵇ⊨-ren r ba)
+≈ᵇ⊨-ren r (≈ᵇ⊨-su bu) = ≈ᵇ⊨-su (≈ᵇ⊨-ren r bu)
+≈ᵇ⊨-ren r (≈ᵇ⊨-mData be bbs) = ≈ᵇ⊨-mData (≈ᵇ⊨-ren r be) (≈ᵇ⊨L-ren r bbs)
+≈ᵇ⊨-ren r (≈ᵇ⊨-mNat be bP bz bs) =
+  ≈ᵇ⊨-mNat (≈ᵇ⊨-ren r be) (≈ᵇ⊨-ren (Ren-lift r affine nat) bP)
+    (≈ᵇ⊨-ren r bz) (≈ᵇ⊨-ren (Ren-lift r affine nat) bs)
+≈ᵇ⊨-ren r (≈ᵇ⊨-mEmp be bP) = ≈ᵇ⊨-mEmp (≈ᵇ⊨-ren r be) (≈ᵇ⊨-ren (Ren-lift r affine empty) bP)
+≈ᵇ⊨-ren r (≈ᵇ⊨-mUnit be bP bu) =
+  ≈ᵇ⊨-mUnit (≈ᵇ⊨-ren r be) (≈ᵇ⊨-ren (Ren-lift r affine unit) bP) (≈ᵇ⊨-ren r bu)
+≈ᵇ⊨-ren r (≈ᵇ⊨-idt bA ba bb) = ≈ᵇ⊨-idt (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r ba) (≈ᵇ⊨-ren r bb)
+≈ᵇ⊨-ren r (≈ᵇ⊨-rwt be bu) = ≈ᵇ⊨-rwt (≈ᵇ⊨-ren r be) (≈ᵇ⊨-ren r bu)
+≈ᵇ⊨-ren r (≈ᵇ⊨-ann be bA) = ≈ᵇ⊨-ann (≈ᵇ⊨-ren r be) (≈ᵇ⊨-ren r bA)
+≈ᵇ⊨-ren r (≈ᵇ⊨-prod bA bB) = ≈ᵇ⊨-prod (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bB)
+≈ᵇ⊨-ren r (≈ᵇ⊨-pair ba bb) = ≈ᵇ⊨-pair (≈ᵇ⊨-ren r ba) (≈ᵇ⊨-ren r bb)
+≈ᵇ⊨-ren r (≈ᵇ⊨-ucons bs) = ≈ᵇ⊨-ucons (≈ᵇ⊨-ren r bs)
+≈ᵇ⊨-ren r (≈ᵇ⊨-inot br) = ≈ᵇ⊨-inot (≈ᵇ⊨-ren r br)
+≈ᵇ⊨-ren r (≈ᵇ⊨-pathP bA ba0 ba1) =
+  ≈ᵇ⊨-pathP (≈ᵇ⊨-ren (Ren-lift r reuse ivl) bA) (≈ᵇ⊨-ren r ba0) (≈ᵇ⊨-ren r ba1)
+≈ᵇ⊨-ren r (≈ᵇ⊨-plam bu) = ≈ᵇ⊨-plam (≈ᵇ⊨-ren (Ren-lift r reuse ivl) bu)
+≈ᵇ⊨-ren r (≈ᵇ⊨-papp bp br) = ≈ᵇ⊨-papp (≈ᵇ⊨-ren r bp) (≈ᵇ⊨-ren r br)
+
+≈ᵇ⊨L-ren r ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
+≈ᵇ⊨L-ren r (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-ren r bu) (≈ᵇ⊨L-ren r bus)
 
 f32⊨-ren r (fs-lit p) = fs-lit p
 f32⊨-ren r (fs-un k D) = fs-un k (⊨-ren r D)
@@ -873,151 +1045,6 @@ mot-ren {ρ = ρ} {di = di} {ps = ps} {ixs = (q , T) ∷ ixs} r D =
 wf-ren r wf-typ = wf-typ
 wf-ren r (wf-pi WA WB) = wf-pi (wf-ren r WA) (wf-ren (Ren-lift r _ _) WB)
 wf-ren r (wf-el D) = wf-el (⊨-ren r D)
-
-------------------------------------------------------------------------
--- ⊢ is sound for ⊨: forget the uses.
-------------------------------------------------------------------------
-
--- The residual of ▹ may be converted.
-▹-R : ∀ {σ n} {Γ : Ctx n} {m T as R R′}
-  → σ ⊢[ spec ] R ≈ R′ → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ , Γ ⊨[ m ] T ▹ as ⇝ R′
-▹-R c (a-[] c′) = a-[] (≈-trans c′ c)
-▹-R c (a-∷ c′ Da ar) = a-∷ c′ Da (▹-R c ar)
-
--- One more argument at the end of ▹.
-▹-snoc : ∀ {σ n} {Γ : Ctx n} {m T as R q A B a}
-  → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ ⊢[ spec ] R ≈ pi q A B
-  → σ , Γ ⊨[ fieldMode q m ] a ∶ A
-  → σ , Γ ⊨[ m ] T ▹ (as ++ (a ∷ [])) ⇝ inst B a
-▹-snoc (a-[] c′) c Da = a-∷ (≈-trans c′ c) Da (a-[] ≈-refl)
-▹-snoc (a-∷ c′ Db ar) c Da = a-∷ c′ Db (▹-snoc ar c Da)
-
-forget-⇒ : ∀ {σ n} {Γ : Ctx n} {m e A u}
-  → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
-forget-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u}
-  → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
-forget-wf : ∀ {σ n} {Γ : Ctx n} {A}
-  → σ , Γ ⊢ A wf → σ , Γ ⊨ A wf
-forget-args : ∀ {σ n} {Γ : Ctx n} {m T as R u}
-  → σ , Γ ⊢[ m ] T ▹ as ⇝ R ⊣ u → σ , Γ ⊨[ m ] T ▹ as ⇝ R
-forget-brs : ∀ {σ n} {Γ : Ctx n} {m bs di ps is P ci cs u}
-  → σ , Γ ⊢[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs ⊣ u
-  → σ , Γ ⊨[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs
-forget-mot : ∀ {σ n} {Γ : Ctx n} {di ps ixs P}
-  → MotiveOk σ Γ di ps ixs P → Mot⊨ σ Γ di ps ixs P
-
-forget-⇒ (⇒-var-run h) = conv (t-var (v-run h)) ≈-refl
-forget-⇒ (⇒-var-evid h) = conv (t-var (v-evid h)) ≈-refl
-forget-⇒ ⇒-var-spec = conv (t-var v-spec) ≈-refl
-forget-⇒ ⇒-ze = conv t-ze ≈-refl
-forget-⇒ (⇒-su D) = conv (t-su (forget-⇐ D)) ≈-refl
-forget-⇒ ⇒-one = conv t-one ≈-refl
-forget-⇒ ⇒-nat = conv t-nat ≈-refl
-forget-⇒ ⇒-unit = conv t-unit ≈-refl
-forget-⇒ ⇒-empty = conv t-empty ≈-refl
-forget-⇒ (⇒-pi W D) = conv (t-pi (forget-wf W) (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-lam W rok D _) =
-  conv (t-lam (forget-wf W) ≈-refl rok (forget-⇒ D)) ≈-refl
-forget-⇒ (⇒-app-aff Df c Da _) =
-  conv (t-app-aff (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-era Df c Da) =
-  conv (t-app-era (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-reuse Df c isd Da _) =
-  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) (c-data isd) (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-app-copy Df c isc Da _) =
-  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) isc (forget-⇐ Da)) ≈-refl
-forget-⇒ (⇒-idt W Da Db) =
-  conv (t-idt (forget-wf W) (forget-⇐ Da) (forget-⇐ Db)) ≈-refl
-forget-⇒ (⇒-rwt Deq c W Dt) =
-  conv (t-rwt (conv-≈ (forget-⇒ Deq) c) (forget-wf W) (forget-⇐ Dt)) ≈-refl
-forget-⇒ (⇒-mNat De W Dz Ds _ _) =
-  conv (t-mNat (forget-⇐ De) (forget-wf W) (forget-⇐ Dz) (forget-⇐ Ds)) ≈-refl
-forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-refl
-forget-⇒ (⇒-mUnit De W Du _) =
-  conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
-forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
-forget-⇒ (⇒-ctor lk np0 ni0 kc cv) =
-  conv (t-ctor sp-[] (ca {ps = []} {idxs = []} lk kc (sym np0) (sym ni0) ip-[] (a-[] cv))) ≈-refl
--- MotiveOk reduces once the index list is a constructor. Match the
--- declaration so the motive is a subterm of this derivation.
-forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =
-  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-wf M) (forget-brs Bs)) ≈-refl
-forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M) Bs _) =
-  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-⇐ M) (forget-brs Bs)) ≈-refl
-forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
-forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
-forget-⇒ (⇒-pair Da Db _) = conv (t-pair (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
-forget-⇒ (⇒-letp De c Dt cT _ _ _) =
-  conv (t-letp (conv-≈ (forget-⇒ De) c) (conv-≈ (forget-⇒ Dt) cT)) ≈-refl
-forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-unf Ds Df c _ _) =
-  conv (t-unf (forget-⇒ Ds) (conv-≈ (forget-⇒ Df) c)) ≈-refl
-forget-⇒ (⇒-ucons Ds c st) = conv (t-ucons (forget-⇒ Ds) c st) ≈-refl
-forget-⇒ ⇒-f32ty = conv t-f32ty ≈-refl
-forget-⇒ ⇒-wboolty = conv t-wbool ≈-refl
-forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
-  where
-  forget-f32 : ∀ {m op ts R u} → F32Shape _ _ m op ts R u → F32Shape⊨ _ _ m op ts R
-  forget-f32 (f32-lit p) = fs-lit p
-  forget-f32 (f32-un k D) = fs-un k (forget-⇐ D)
-  forget-f32 (f32-bin k Dx Dy _) = fs-bin k (forget-⇐ Dx) (forget-⇐ Dy)
-  forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
-
-forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
-forget-⇐ (⇐-lam W cT c rok D _) =
-  conv (t-lam (forget-wf W) c rok (forget-⇐ D)) (≈-sym cT)
-forget-⇐ (⇐-refl cT c _) = conv (t-rfl c) (≈-sym cT)
-forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
-  conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
-forget-⇐ (⇐-pair cT Da Db _) = conv (t-pair (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
-forget-⇐ (⇐-letp De c Dt _ _ _) =
-  conv (t-letp (conv-≈ (forget-⇒ De) c) (forget-⇐ Dt)) ≈-refl
-forget-⇐ (⇐-unf Ds cA c st sh Dp _ _) =
-  conv (t-unfG (forget-⇒ Ds) cA st sh (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfR Ds cA c st nf Dp _ _) =
-  conv (t-unfR (forget-⇒ Ds) cA st nf (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfA Ds c st sh Dp _ _) =
-  conv (t-unfG (forget-⇐ Ds) ≈-refl st sh (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ (⇐-unfRA Ds c st nf Dp _ _) =
-  conv (t-unfR (forget-⇐ Ds) ≈-refl st nf (forget-⇐ Dp)) (≈-sym c)
-forget-⇐ {Γ = Γ}
-    (⇐-unfS {seed = seed} {S = S} {h = h} {t = t} {T′ = T′} {G = G} Ds c st Dp _) =
-  conv
-    (⊨⁰-subj
-      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
-      (t-unfR {q = affine} {seed = seed} {S = S} {A = S} {h = wk h} {t = wk t}
-              {T = T′} {G = G} {fam = true}
-        (forget-⇒ Ds) ≈-refl st refl
-        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine S} {e = pair h t} {A = G}
-          (Ren-wk Γ affine S) (forget-⇐ Dp))))
-    (≈-sym c)
-forget-⇐ {Γ = Γ}
-    (⇐-unfC {seed = seed} {A = A} {h = h} {t = t} {T′ = T′} {G = G} Ds c st _ Dp _) =
-  conv
-    (⊨⁰-subj
-      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
-      (t-unfR {q = affine} {seed = seed} {S = A} {A = A} {h = wk h} {t = wk t}
-              {T = T′} {G = G} {fam = true}
-        (forget-⇐ Ds) ≈-refl st refl
-        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine A} {e = pair h t} {A = G}
-          (Ren-wk Γ affine A) (forget-⇐ Dp))))
-    (≈-sym c)
-
-forget-args args-[] = a-[] ≈-refl
-forget-args (args-snoc Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
-forget-args (args-snoc-copy Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
-
-forget-brs brs-[] = b-[]
-forget-brs (brs-∷ ip bt Db Bs) = b-∷ ip bt (forget-⇐ Db) (forget-brs Bs)
-forget-brs (brs-skip ip cl Bs) = b-skip ip cl (forget-brs Bs)
-
-forget-mot {ixs = []} W = forget-wf W
-forget-mot {ixs = (q , T) ∷ ixs} (_ , D) = forget-⇐ D
-
-forget-wf type-Type = wf-typ
-forget-wf (type-pi WA WB) = wf-pi (forget-wf WA) (forget-wf WB)
-forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
 
 -- A closed derivation holds in any context.
 closed-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A}
@@ -1072,6 +1099,13 @@ applyFam-apps (toi64 t) (i ∷ is) = applyFam-apps (app (toi64 t) i) is
 applyFam-apps (packi x y) (i ∷ is) = applyFam-apps (app (packi x y) i) is
 applyFam-apps (word op ts) (i ∷ is) = applyFam-apps (app (word op ts) i) is
 applyFam-apps (f32 op ts) (i ∷ is) = applyFam-apps (app (f32 op ts) i) is
+applyFam-apps ivl (i ∷ is) = applyFam-apps (app ivl i) is
+applyFam-apps i0 (i ∷ is) = applyFam-apps (app i0 i) is
+applyFam-apps i1 (i ∷ is) = applyFam-apps (app i1 i) is
+applyFam-apps (inot r) (i ∷ is) = applyFam-apps (app (inot r) i) is
+applyFam-apps (pathP A a b) (i ∷ is) = applyFam-apps (app (pathP A a b) i) is
+applyFam-apps (plam t) (i ∷ is) = applyFam-apps (app (plam t) i) is
+applyFam-apps (papp p r) (i ∷ is) = applyFam-apps (app (papp p r) i) is
 
 applyFam-sub≈ : ∀ {σ n k} (τ : Fin n → Tm k) (t : Tm n) (is : List (Tm n))
   → σ ⊢[ spec ] sub τ (applyFam t is) ≈ applyFam (sub τ t) (subList τ is)
@@ -1131,6 +1165,13 @@ unfFam-sub τ S (toi64 _) (_ ∷ _) ()
 unfFam-sub τ S (packi _ _) (_ ∷ _) ()
 unfFam-sub τ S (word _ _) (_ ∷ _) ()
 unfFam-sub τ S (f32 _ _) (_ ∷ _) ()
+unfFam-sub τ S ivl (_ ∷ _) ()
+unfFam-sub τ S i0 (_ ∷ _) ()
+unfFam-sub τ S i1 (_ ∷ _) ()
+unfFam-sub τ S (inot _) (_ ∷ _) ()
+unfFam-sub τ S (pathP _ _ _) (_ ∷ _) ()
+unfFam-sub τ S (plam _) (_ ∷ _) ()
+unfFam-sub τ S (papp _ _) (_ ∷ _) ()
 
 unfStepOf-sub : ∀ {σ n k} (τ : Fin n → Tm k) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -1182,6 +1223,13 @@ unfStepOf-sub {σ = σ} τ S (app f a) eq = go f (a ∷ []) eq
   go (packi _ _) _ ()
   go (word _ _) _ ()
   go (f32 _ _) _ ()
+  go ivl _ ()
+  go i0 _ ()
+  go i1 _ ()
+  go (inot _) _ ()
+  go (pathP _ _ _) _ ()
+  go (plam _) _ ()
+  go (papp _ _) _ ()
 unfStepOf-sub τ S (var _) ()
 unfStepOf-sub τ S typ ()
 unfStepOf-sub τ S (pi _ _ _) ()
@@ -1218,6 +1266,13 @@ unfStepOf-sub τ S (toi64 _) ()
 unfStepOf-sub τ S (packi _ _) ()
 unfStepOf-sub τ S (word _ _) ()
 unfStepOf-sub τ S (f32 _ _) ()
+unfStepOf-sub τ S ivl ()
+unfStepOf-sub τ S i0 ()
+unfStepOf-sub τ S i1 ()
+unfStepOf-sub τ S (inot _) ()
+unfStepOf-sub τ S (pathP _ _ _) ()
+unfStepOf-sub τ S (plam _) ()
+unfStepOf-sub τ S (papp _ _) ()
 
 -- Substitution. τ maps Γ into Δ when each τ x has the (substituted)
 -- type of x, in mode m₀ if x is usable computationally and in spec if
@@ -1292,6 +1347,10 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
   → m₀ ≤ᵐ m → Subst σ m₀ τ Γ Δ
   → F32Shape⊨ σ Γ m op ts R
   → F32Shape⊨ σ Δ m op (subList τ ts) (sub τ R)
+≈ᵇ⊨-sub : ∀ {σ n k m₀} {τ : Fin n → Tm k} {Γ Δ u v}
+  → Subst σ m₀ τ Γ Δ → σ , Γ ⊢ u ≈ᵇ⊨ v → σ , Δ ⊢ sub τ u ≈ᵇ⊨ sub τ v
+≈ᵇ⊨L-sub : ∀ {σ n k m₀} {τ : Fin n → Tm k} {Γ Δ us vs}
+  → Subst σ m₀ τ Γ Δ → σ , Γ ⊢ us ≈ᵇ⊨L vs → σ , Δ ⊢ subList τ us ≈ᵇ⊨L subList τ vs
 
 ≤-fieldMode : ∀ {m₀ m} → m₀ ≤ᵐ m → ∀ q → m₀ ≤ᵐ fieldMode q m
 ≤-fieldMode _  erased = ≤ᵐ-spec-top
@@ -1397,6 +1456,51 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub lm s t-f32ty = conv t-f32ty ≈-refl
 ⊨⁰-sub lm s t-wbool = conv t-wbool ≈-refl
 ⊨⁰-sub lm s (t-f32 sh) = conv (t-f32 (f32⊨-sub lm s sh)) ≈-refl
+⊨⁰-sub lm s t-i0 = conv t-i0 ≈-refl
+⊨⁰-sub lm s t-i1 = conv t-i1 ≈-refl
+⊨⁰-sub lm s (t-inot D) = conv (t-inot (⊨-sub lm s D)) ≈-refl
+⊨⁰-sub {τ = τ} lm s (t-pathP {A = A} W Da0 Da1) =
+  conv (t-pathP (wf-sub (Subst-lifts s reuse ivl) W)
+          (⊨-≡ (sub-inst τ A i0) (⊨-sub ≤ᵐ-spec-top s Da0))
+          (⊨-≡ (sub-inst τ A i1) (⊨-sub ≤ᵐ-spec-top s Da1)))
+    ≈-refl
+⊨⁰-sub {σ = σ} {τ = τ} {Δ = Δ} lm s (t-plam {a0 = a0} {a1 = a1} {t = t} Dt b0 b1) =
+  conv (t-plam (⊨-sub lm (Subst-lifts s reuse ivl) Dt)
+          (subst (λ lhs → σ , Δ ⊢ lhs ≈ᵇ⊨ sub τ a0) (sub-inst τ t i0) (≈ᵇ⊨-sub s b0))
+          (subst (λ lhs → σ , Δ ⊢ lhs ≈ᵇ⊨ sub τ a1) (sub-inst τ t i1) (≈ᵇ⊨-sub s b1)))
+    ≈-refl
+⊨⁰-sub {τ = τ} lm s (t-papp {A = A} {r = r} Dp Dr) =
+  conv (t-papp (⊨-sub lm s Dp) (⊨-sub lm s Dr)) (≈-≡ (sym (sub-inst τ A r)))
+
+≈ᵇ⊨-sub {τ = τ} s (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-sub τ c)
+≈ᵇ⊨-sub s (≈ᵇ⊨-trans b1 b2) = ≈ᵇ⊨-trans (≈ᵇ⊨-sub s b1) (≈ᵇ⊨-sub s b2)
+≈ᵇ⊨-sub s (≈ᵇ⊨-p0 Dp) = ≈ᵇ⊨-p0 (⊨-sub ≤ᵐ-spec-top s Dp)
+≈ᵇ⊨-sub s (≈ᵇ⊨-p1 Dp) = ≈ᵇ⊨-p1 (⊨-sub ≤ᵐ-spec-top s Dp)
+≈ᵇ⊨-sub s (≈ᵇ⊨-pi {q = q} {A = A} bA bB) = ≈ᵇ⊨-pi (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub (Subst-lifts s q A) bB)
+≈ᵇ⊨-sub s (≈ᵇ⊨-lam {q = q} {A = A} bA bu) = ≈ᵇ⊨-lam (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub (Subst-lifts s q A) bu)
+≈ᵇ⊨-sub s (≈ᵇ⊨-app bf ba) = ≈ᵇ⊨-app (≈ᵇ⊨-sub s bf) (≈ᵇ⊨-sub s ba)
+≈ᵇ⊨-sub s (≈ᵇ⊨-su bu) = ≈ᵇ⊨-su (≈ᵇ⊨-sub s bu)
+≈ᵇ⊨-sub s (≈ᵇ⊨-mData be bbs) = ≈ᵇ⊨-mData (≈ᵇ⊨-sub s be) (≈ᵇ⊨L-sub s bbs)
+≈ᵇ⊨-sub s (≈ᵇ⊨-mNat be bP bz bs) =
+  ≈ᵇ⊨-mNat (≈ᵇ⊨-sub s be) (≈ᵇ⊨-sub (Subst-lifts s affine nat) bP)
+    (≈ᵇ⊨-sub s bz) (≈ᵇ⊨-sub (Subst-lifts s affine nat) bs)
+≈ᵇ⊨-sub s (≈ᵇ⊨-mEmp be bP) = ≈ᵇ⊨-mEmp (≈ᵇ⊨-sub s be) (≈ᵇ⊨-sub (Subst-lifts s affine empty) bP)
+≈ᵇ⊨-sub s (≈ᵇ⊨-mUnit be bP bu) =
+  ≈ᵇ⊨-mUnit (≈ᵇ⊨-sub s be) (≈ᵇ⊨-sub (Subst-lifts s affine unit) bP) (≈ᵇ⊨-sub s bu)
+≈ᵇ⊨-sub s (≈ᵇ⊨-idt bA ba bb) = ≈ᵇ⊨-idt (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s ba) (≈ᵇ⊨-sub s bb)
+≈ᵇ⊨-sub s (≈ᵇ⊨-rwt be bu) = ≈ᵇ⊨-rwt (≈ᵇ⊨-sub s be) (≈ᵇ⊨-sub s bu)
+≈ᵇ⊨-sub s (≈ᵇ⊨-ann be bA) = ≈ᵇ⊨-ann (≈ᵇ⊨-sub s be) (≈ᵇ⊨-sub s bA)
+≈ᵇ⊨-sub s (≈ᵇ⊨-prod bA bB) = ≈ᵇ⊨-prod (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bB)
+≈ᵇ⊨-sub s (≈ᵇ⊨-pair ba bb) = ≈ᵇ⊨-pair (≈ᵇ⊨-sub s ba) (≈ᵇ⊨-sub s bb)
+≈ᵇ⊨-sub s (≈ᵇ⊨-ucons bs) = ≈ᵇ⊨-ucons (≈ᵇ⊨-sub s bs)
+≈ᵇ⊨-sub s (≈ᵇ⊨-inot br) = ≈ᵇ⊨-inot (≈ᵇ⊨-sub s br)
+≈ᵇ⊨-sub s (≈ᵇ⊨-pathP bA ba0 ba1) =
+  ≈ᵇ⊨-pathP (≈ᵇ⊨-sub (Subst-lifts s reuse ivl) bA) (≈ᵇ⊨-sub s ba0) (≈ᵇ⊨-sub s ba1)
+≈ᵇ⊨-sub s (≈ᵇ⊨-plam bu) = ≈ᵇ⊨-plam (≈ᵇ⊨-sub (Subst-lifts s reuse ivl) bu)
+≈ᵇ⊨-sub s (≈ᵇ⊨-papp bp br) = ≈ᵇ⊨-papp (≈ᵇ⊨-sub s bp) (≈ᵇ⊨-sub s br)
+
+≈ᵇ⊨L-sub s ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
+≈ᵇ⊨L-sub s (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-sub s bu) (≈ᵇ⊨L-sub s bus)
 
 f32⊨-sub lm s (fs-lit p) = fs-lit p
 f32⊨-sub lm s (fs-un k D) = fs-un k (⊨-sub lm s D)
@@ -1453,6 +1557,195 @@ Subst-inst {m₀ = m₀} {Γ} q A {a} Da (suc x)
   → σ , Γ ⊨[ modeFor q m₀ ] a ∶ A
   → σ , Γ ⊨[ m ] inst t a ∶ inst B a
 ⊨-inst {q = q} {A} lm D Da = ⊨-sub lm (Subst-inst q A Da) D
+
+------------------------------------------------------------------------
+-- ⊢ is sound for ⊨: forget the uses.
+------------------------------------------------------------------------
+
+-- The residual of ▹ may be converted.
+▹-R : ∀ {σ n} {Γ : Ctx n} {m T as R R′}
+  → σ ⊢[ spec ] R ≈ R′ → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ , Γ ⊨[ m ] T ▹ as ⇝ R′
+▹-R c (a-[] c′) = a-[] (≈-trans c′ c)
+▹-R c (a-∷ c′ Da ar) = a-∷ c′ Da (▹-R c ar)
+
+-- One more argument at the end of ▹.
+▹-snoc : ∀ {σ n} {Γ : Ctx n} {m T as R q A B a}
+  → σ , Γ ⊨[ m ] T ▹ as ⇝ R → σ ⊢[ spec ] R ≈ pi q A B
+  → σ , Γ ⊨[ fieldMode q m ] a ∶ A
+  → σ , Γ ⊨[ m ] T ▹ (as ++ (a ∷ [])) ⇝ inst B a
+▹-snoc (a-[] c′) c Da = a-∷ (≈-trans c′ c) Da (a-[] ≈-refl)
+▹-snoc (a-∷ c′ Db ar) c Da = a-∷ c′ Db (▹-snoc ar c Da)
+
+forget-⇒ : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
+forget-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u}
+  → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
+forget-wf : ∀ {σ n} {Γ : Ctx n} {A}
+  → σ , Γ ⊢ A wf → σ , Γ ⊨ A wf
+forget-SubOk : ∀ {σ m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ}
+  → SubOk σ Γ′ Δ τ → Subst σ spec τ Γ′ Δ
+forget-≈ᵇ : ∀ {σ n} {Γ : Ctx n} {u v}
+  → σ , Γ ⊢ u ≈ᵇ v → σ , Γ ⊢ u ≈ᵇ⊨ v
+forget-≈ᵇL : ∀ {σ n} {Γ : Ctx n} {us vs}
+  → σ , Γ ⊢ us ≈ᵇL vs → σ , Γ ⊢ us ≈ᵇ⊨L vs
+forget-args : ∀ {σ n} {Γ : Ctx n} {m T as R u}
+  → σ , Γ ⊢[ m ] T ▹ as ⇝ R ⊣ u → σ , Γ ⊨[ m ] T ▹ as ⇝ R
+forget-brs : ∀ {σ n} {Γ : Ctx n} {m bs di ps is P ci cs u}
+  → σ , Γ ⊢[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs ⊣ u
+  → σ , Γ ⊨[ m ] bs brs⟨ di , ps , is , P , ci ⟩ cs
+forget-mot : ∀ {σ n} {Γ : Ctx n} {di ps ixs P}
+  → MotiveOk σ Γ di ps ixs P → Mot⊨ σ Γ di ps ixs P
+
+forget-⇒ (⇒-var-run h) = conv (t-var (v-run h)) ≈-refl
+forget-⇒ (⇒-var-evid h) = conv (t-var (v-evid h)) ≈-refl
+forget-⇒ ⇒-var-spec = conv (t-var v-spec) ≈-refl
+forget-⇒ ⇒-ze = conv t-ze ≈-refl
+forget-⇒ (⇒-su D) = conv (t-su (forget-⇐ D)) ≈-refl
+forget-⇒ ⇒-one = conv t-one ≈-refl
+forget-⇒ ⇒-nat = conv t-nat ≈-refl
+forget-⇒ ⇒-unit = conv t-unit ≈-refl
+forget-⇒ ⇒-empty = conv t-empty ≈-refl
+forget-⇒ (⇒-pi W D) = conv (t-pi (forget-wf W) (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-lam W rok D _) =
+  conv (t-lam (forget-wf W) ≈-refl rok (forget-⇒ D)) ≈-refl
+forget-⇒ (⇒-app-aff Df c Da _) =
+  conv (t-app-aff (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-era Df c Da) =
+  conv (t-app-era (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-reuse Df c isd Da _) =
+  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) (c-data isd) (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-app-copy Df c isc Da _) =
+  conv (t-app-reuse (conv-≈ (forget-⇒ Df) c) isc (forget-⇐ Da)) ≈-refl
+forget-⇒ (⇒-idt W Da Db) =
+  conv (t-idt (forget-wf W) (forget-⇐ Da) (forget-⇐ Db)) ≈-refl
+forget-⇒ (⇒-rwt Deq c W Dt) =
+  conv (t-rwt (conv-≈ (forget-⇒ Deq) c) (forget-wf W) (forget-⇐ Dt)) ≈-refl
+forget-⇒ (⇒-mNat De W Dz Ds _ _) =
+  conv (t-mNat (forget-⇐ De) (forget-wf W) (forget-⇐ Dz) (forget-⇐ Ds)) ≈-refl
+forget-⇒ (⇒-mEmp De W) = conv (t-mEmp (forget-⇐ De) (forget-wf W)) ≈-refl
+forget-⇒ (⇒-mUnit De W Du _) =
+  conv (t-mUnit (forget-⇐ De) (forget-wf W) (forget-⇐ Du)) ≈-refl
+forget-⇒ (⇒-dty lk) = conv (t-dty lk) ≈-refl
+forget-⇒ (⇒-ctor lk np0 ni0 kc cv) =
+  conv (t-ctor sp-[] (ca {ps = []} {idxs = []} lk kc (sym np0) (sym ni0) ip-[] (a-[] cv))) ≈-refl
+-- MotiveOk reduces once the index list is a constructor. Match the
+-- declaration so the motive is a subterm of this derivation.
+forget-⇒ (⇒-mData {d = mkData _ _ [] _} De c lk ars≡ lps lis M Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-wf M) (forget-brs Bs)) ≈-refl
+forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M) Bs _) =
+  conv (t-mData (conv-≈ (forget-⇒ De) c) lk ars≡ lps lis (forget-⇐ M) (forget-brs Bs)) ≈-refl
+forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
+forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
+forget-⇒ (⇒-pair Da Db _) = conv (t-pair (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
+forget-⇒ (⇒-letp De c Dt cT _ _ _) =
+  conv (t-letp (conv-≈ (forget-⇒ De) c) (conv-≈ (forget-⇒ Dt) cT)) ≈-refl
+forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-unf Ds Df c _ _) =
+  conv (t-unf (forget-⇒ Ds) (conv-≈ (forget-⇒ Df) c)) ≈-refl
+forget-⇒ (⇒-ucons Ds c st) = conv (t-ucons (forget-⇒ Ds) c st) ≈-refl
+forget-⇒ ⇒-f32ty = conv t-f32ty ≈-refl
+forget-⇒ ⇒-wboolty = conv t-wbool ≈-refl
+forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
+  where
+  forget-f32 : ∀ {m op ts R u} → F32Shape _ _ m op ts R u → F32Shape⊨ _ _ m op ts R
+  forget-f32 (f32-lit p) = fs-lit p
+  forget-f32 (f32-un k D) = fs-un k (forget-⇐ D)
+  forget-f32 (f32-bin k Dx Dy _) = fs-bin k (forget-⇐ Dx) (forget-⇐ Dy)
+  forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
+forget-⇒ (⇒-i0 _) = conv t-i0 ≈-refl
+forget-⇒ (⇒-i1 _) = conv t-i1 ≈-refl
+forget-⇒ (⇒-inot _ D) = conv (t-inot (forget-⇐ D)) ≈-refl
+forget-⇒ (⇒-pathP W Da0 Da1) = conv (t-pathP (forget-wf W) (forget-⇐ Da0) (forget-⇐ Da1)) ≈-refl
+forget-⇒ (⇒-papp _ Dp c Dr _) = conv (t-papp (conv-≈ (forget-⇒ Dp) c) (forget-⇐ Dr)) ≈-refl
+
+forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
+forget-⇐ (⇐-lam W cT c rok D _) =
+  conv (t-lam (forget-wf W) c rok (forget-⇐ D)) (≈-sym cT)
+forget-⇐ (⇐-refl cT c _) = conv (t-rfl c) (≈-sym cT)
+forget-⇐ (⇐-plam cT _ Dt _ b0 b1) =
+  conv (t-plam (forget-⇐ Dt) (forget-≈ᵇ b0) (forget-≈ᵇ b1)) (≈-sym cT)
+forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
+  conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
+forget-⇐ (⇐-pair cT Da Db _) = conv (t-pair (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
+forget-⇐ (⇐-letp De c Dt _ _ _) =
+  conv (t-letp (conv-≈ (forget-⇒ De) c) (forget-⇐ Dt)) ≈-refl
+forget-⇐ (⇐-unf Ds cA c st sh Dp _ _) =
+  conv (t-unfG (forget-⇒ Ds) cA st sh (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfR Ds cA c st nf Dp _ _) =
+  conv (t-unfR (forget-⇒ Ds) cA st nf (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfA Ds c st sh Dp _ _) =
+  conv (t-unfG (forget-⇐ Ds) ≈-refl st sh (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ (⇐-unfRA Ds c st nf Dp _ _) =
+  conv (t-unfR (forget-⇐ Ds) ≈-refl st nf (forget-⇐ Dp)) (≈-sym c)
+forget-⇐ {Γ = Γ}
+    (⇐-unfS {seed = seed} {S = S} {h = h} {t = t} {T′ = T′} {G = G} Ds c st Dp _) =
+  conv
+    (⊨⁰-subj
+      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
+      (t-unfR {q = affine} {seed = seed} {S = S} {A = S} {h = wk h} {t = wk t}
+              {T = T′} {G = G} {fam = true}
+        (forget-⇒ Ds) ≈-refl st refl
+        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine S} {e = pair h t} {A = G}
+          (Ren-wk Γ affine S) (forget-⇐ Dp))))
+    (≈-sym c)
+forget-⇐ {Γ = Γ}
+    (⇐-unfC {seed = seed} {A = A} {h = h} {t = t} {T′ = T′} {G = G} Ds c st _ Dp _) =
+  conv
+    (⊨⁰-subj
+      (cong₂ (λ x y → unf seed (pair x y)) (inst-wk h seed) (inst-wk t seed))
+      (t-unfR {q = affine} {seed = seed} {S = A} {A = A} {h = wk h} {t = wk t}
+              {T = T′} {G = G} {fam = true}
+        (forget-⇐ Ds) ≈-refl st refl
+        (⊨-ren {ρ = suc} {Γ = Γ} {Δ = ext Γ affine A} {e = pair h t} {A = G}
+          (Ren-wk Γ affine A) (forget-⇐ Dp))))
+    (≈-sym c)
+
+forget-SubOk (sub-instI De) = Subst-inst reuse ivl (forget-⇐ De)
+forget-SubOk (sub-lift q B sok) = Subst-lifts (forget-SubOk sok) q B
+
+forget-≈ᵇ (≈ᵇ-conv c) = ≈ᵇ⊨-conv c
+forget-≈ᵇ (≈ᵇ-trans b1 b2) = ≈ᵇ⊨-trans (forget-≈ᵇ b1) (forget-≈ᵇ b2)
+forget-≈ᵇ (≈ᵇ-p0 sok Dp₀ cE) =
+  ≈ᵇ⊨-p0 (⊨-sub ≤ᵐ-refl (forget-SubOk sok) (conv-≈ (forget-⇒ Dp₀) cE))
+forget-≈ᵇ (≈ᵇ-p1 sok Dp₀ cE) =
+  ≈ᵇ⊨-p1 (⊨-sub ≤ᵐ-refl (forget-SubOk sok) (conv-≈ (forget-⇒ Dp₀) cE))
+forget-≈ᵇ (≈ᵇ-pi bA bB) = ≈ᵇ⊨-pi (forget-≈ᵇ bA) (forget-≈ᵇ bB)
+forget-≈ᵇ (≈ᵇ-lam bA bu) = ≈ᵇ⊨-lam (forget-≈ᵇ bA) (forget-≈ᵇ bu)
+forget-≈ᵇ (≈ᵇ-app bf ba) = ≈ᵇ⊨-app (forget-≈ᵇ bf) (forget-≈ᵇ ba)
+forget-≈ᵇ (≈ᵇ-su bu) = ≈ᵇ⊨-su (forget-≈ᵇ bu)
+forget-≈ᵇ (≈ᵇ-mData be bbs) = ≈ᵇ⊨-mData (forget-≈ᵇ be) (forget-≈ᵇL bbs)
+forget-≈ᵇ (≈ᵇ-mNat be bP bz bs) = ≈ᵇ⊨-mNat (forget-≈ᵇ be) (forget-≈ᵇ bP) (forget-≈ᵇ bz) (forget-≈ᵇ bs)
+forget-≈ᵇ (≈ᵇ-mEmp be bP) = ≈ᵇ⊨-mEmp (forget-≈ᵇ be) (forget-≈ᵇ bP)
+forget-≈ᵇ (≈ᵇ-mUnit be bP bu) = ≈ᵇ⊨-mUnit (forget-≈ᵇ be) (forget-≈ᵇ bP) (forget-≈ᵇ bu)
+forget-≈ᵇ (≈ᵇ-idt bA ba bb) = ≈ᵇ⊨-idt (forget-≈ᵇ bA) (forget-≈ᵇ ba) (forget-≈ᵇ bb)
+forget-≈ᵇ (≈ᵇ-rwt be bu) = ≈ᵇ⊨-rwt (forget-≈ᵇ be) (forget-≈ᵇ bu)
+forget-≈ᵇ (≈ᵇ-ann be bA) = ≈ᵇ⊨-ann (forget-≈ᵇ be) (forget-≈ᵇ bA)
+forget-≈ᵇ (≈ᵇ-prod bA bB) = ≈ᵇ⊨-prod (forget-≈ᵇ bA) (forget-≈ᵇ bB)
+forget-≈ᵇ (≈ᵇ-pair ba bb) = ≈ᵇ⊨-pair (forget-≈ᵇ ba) (forget-≈ᵇ bb)
+forget-≈ᵇ (≈ᵇ-ucons bs) = ≈ᵇ⊨-ucons (forget-≈ᵇ bs)
+forget-≈ᵇ (≈ᵇ-inot br) = ≈ᵇ⊨-inot (forget-≈ᵇ br)
+forget-≈ᵇ (≈ᵇ-pathP bA ba0 ba1) = ≈ᵇ⊨-pathP (forget-≈ᵇ bA) (forget-≈ᵇ ba0) (forget-≈ᵇ ba1)
+forget-≈ᵇ (≈ᵇ-plam bu) = ≈ᵇ⊨-plam (forget-≈ᵇ bu)
+forget-≈ᵇ (≈ᵇ-papp bp br) = ≈ᵇ⊨-papp (forget-≈ᵇ bp) (forget-≈ᵇ br)
+
+forget-≈ᵇL ≈ᵇL-[] = ≈ᵇ⊨L-[]
+forget-≈ᵇL (≈ᵇL-∷ bu bus) = ≈ᵇ⊨L-∷ (forget-≈ᵇ bu) (forget-≈ᵇL bus)
+
+forget-args args-[] = a-[] ≈-refl
+forget-args (args-snoc Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
+forget-args (args-snoc-copy Ar c _ Da _) = ▹-snoc (forget-args Ar) c (forget-⇐ Da)
+
+forget-brs brs-[] = b-[]
+forget-brs (brs-∷ ip bt Db Bs) = b-∷ ip bt (forget-⇐ Db) (forget-brs Bs)
+forget-brs (brs-skip ip cl Bs) = b-skip ip cl (forget-brs Bs)
+
+forget-mot {ixs = []} W = forget-wf W
+forget-mot {ixs = (q , T) ∷ ixs} (_ , D) = forget-⇐ D
+
+forget-wf type-Type = wf-typ
+forget-wf (type-pi WA WB) = wf-pi (forget-wf WA) (forget-wf WB)
+forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
 
 ------------------------------------------------------------------------
 -- Preservation.
@@ -1522,6 +1815,12 @@ ctor-inv () (t-ucons _ _ _)
 ctor-inv () t-f32ty
 ctor-inv () t-wbool
 ctor-inv () (t-f32 _)
+ctor-inv () t-i0
+ctor-inv () t-i1
+ctor-inv () (t-inot _)
+ctor-inv () (t-pathP _ _ _)
+ctor-inv () (t-plam _ _ _)
+ctor-inv () (t-papp _ _)
 
 ------------------------------------------------------------------------
 -- Branches: the branch for constructor k.
@@ -1757,6 +2056,13 @@ nu-app-body {σ = σ} {T = T} {G = G} {fam = fam} eq c with ≈→join c
     go (packi _ _) _ _ () _
     go (word _ _) _ _ () _
     go (f32 _ _) _ _ () _
+    go ivl _ _ () _
+    go i0 _ _ () _
+    go i1 _ _ () _
+    go (inot _) _ _ () _
+    go (pathP _ _ _) _ _ () _
+    go (plam _) _ _ () _
+    go (papp _ _) _ _ () _
 
 -- An inferred unfold's uncons goal is the element paired with the
 -- stream. The λ's tail is the next seed; wrapping it in the same λ
@@ -1812,6 +2118,13 @@ stream-goal {σ = σ} {Eh = Eh} {T = T} {G = G} {fam = fam} cU cT st = go _ st (
   go (packi _ _) () _
   go (word _ _) () _
   go (f32 _ _) () _
+  go ivl () _
+  go i0 () _
+  go i1 () _
+  go (inot _) () _
+  go (pathP _ _ _) () _
+  go (plam _) () _
+  go (papp _ _) () _
 
 pres-ι-unf : ∀ {σ n} {Γ : Ctx n} {m q q′ A S Eh s h t T T′ G fam}
   → σ , Γ ⊨[ m ] s ∶ S
@@ -1929,6 +2242,13 @@ apps-apply (toi64 t) (i ∷ is) = apps-apply (app (toi64 t) i) is
 apps-apply (packi x y) (i ∷ is) = apps-apply (app (packi x y) i) is
 apps-apply (word op ts) (i ∷ is) = apps-apply (app (word op ts) i) is
 apps-apply (f32 op ts) (i ∷ is) = apps-apply (app (f32 op ts) i) is
+apps-apply ivl (i ∷ is) = apps-apply (app ivl i) is
+apps-apply i0 (i ∷ is) = apps-apply (app i0 i) is
+apps-apply i1 (i ∷ is) = apps-apply (app i1 i) is
+apps-apply (inot r) (i ∷ is) = apps-apply (app (inot r) i) is
+apps-apply (pathP A a b) (i ∷ is) = apps-apply (app (pathP A a b) i) is
+apps-apply (plam t) (i ∷ is) = apps-apply (app (plam t) i) is
+apps-apply (papp p r) (i ∷ is) = apps-apply (app (papp p r) i) is
 
 head-nu : ∀ {n} {F : Tm (suc n)} → Head (nu F)
 head-nu _ = refl
@@ -2017,6 +2337,13 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (nu (packi _ _)) _ _ _ ()
   go (nu (word _ _)) _ _ _ ()
   go (nu (f32 _ _)) _ _ _ ()
+  go (nu ivl) _ _ _ ()
+  go (nu i0) _ _ _ ()
+  go (nu i1) _ _ _ ()
+  go (nu (inot _)) _ _ _ ()
+  go (nu (pathP _ _ _)) _ _ _ ()
+  go (nu (plam _)) _ _ _ ()
+  go (nu (papp _ _)) _ _ _ ()
   go (var _) _ _ _ ()
   go typ _ _ _ ()
   go (pi _ _ _) _ _ _ ()
@@ -2053,6 +2380,13 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (packi _ _) _ _ _ ()
   go (word _ _) _ _ _ ()
   go (f32 _ _) _ _ _ ()
+  go ivl _ _ _ ()
+  go i0 _ _ _ ()
+  go i1 _ _ _ ()
+  go (inot _) _ _ _ ()
+  go (pathP _ _ _) _ _ _ ()
+  go (plam _) _ _ _ ()
+  go (papp _ _) _ _ _ ()
 
 -- Two ν spines that join have the same instantiated family goal.
 -- The λ lives under the ν binder: its domain is a term one level up.
@@ -2159,6 +2493,14 @@ fam-goal {T0 = app _ _} {T′ = addt _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = toi64 _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = packi _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = word _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = f32 _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = ivl} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = i0} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = i1} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = inot _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = pathP _ _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = plam _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = papp _ _} _ _ _ ()
 fam-goal {T0 = nu _} st0 _ _ _ = ⊥-elim (false≢true (proj₂ (×2 (ok-inj st0))))
 fam-goal {T0 = var _} ()
 fam-goal {T0 = typ} ()
@@ -2195,6 +2537,14 @@ fam-goal {T0 = addt _ _} ()
 fam-goal {T0 = toi64 _} ()
 fam-goal {T0 = packi _ _} ()
 fam-goal {T0 = word _ _} ()
+fam-goal {T0 = f32 _ _} ()
+fam-goal {T0 = ivl} ()
+fam-goal {T0 = i0} ()
+fam-goal {T0 = i1} ()
+fam-goal {T0 = inot _} ()
+fam-goal {T0 = pathP _ _ _} ()
+fam-goal {T0 = plam _} ()
+fam-goal {T0 = papp _ _} ()
 
 -- uncons of a family unfold reads the pair. The components are already
 -- the head obligation and the tail proof, so the reduct is that pair.
@@ -2322,6 +2672,16 @@ pres⁰ wf (t-nu _) ()
 pres⁰ wf t-f32ty ()
 pres⁰ wf t-wbool ()
 pres⁰ wf (t-f32 _) ()
+pres⁰ wf t-i0 ()
+pres⁰ wf t-i1 ()
+pres⁰ wf (t-inot _) ι-i0 = conv t-i1 ≈-refl
+pres⁰ wf (t-inot _) ι-i1 = conv t-i0 ≈-refl
+pres⁰ wf (t-inot Dr) (inot-e s) = conv (t-inot (pres wf Dr s)) ≈-refl
+pres⁰ wf (t-pathP _ _ _) ()
+pres⁰ wf (t-plam _ _ _) ()
+pres⁰ wf (t-papp (conv (t-plam Dt _ _) cp) Dr) pβ with ≈-pathP-inj cp
+... | cA , _ , _ = conv-≈ (⊨-inst ≤ᵐ-refl Dt Dr) (≈-sub _ cA)
+pres⁰ wf (t-papp Dp Dr) (papp-p s) = conv (t-papp (pres wf Dp s) Dr) ≈-refl
 pres⁰ wf (t-unf _ _) ()
 pres⁰ wf (t-unfG _ _ _ _ _) ()
 pres⁰ wf (t-unfR _ _ _ _ _) ()

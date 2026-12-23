@@ -492,7 +492,9 @@ defmodule Muro.EmitWgslTest do
                :memp,
                :munit,
                :rwt,
-               :matom
+               :matom,
+               :pathp,
+               :plam
              ])
   end
 

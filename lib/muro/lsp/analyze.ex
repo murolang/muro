@@ -622,6 +622,34 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
+  defp walk_node({:pathp, x, ty, a, b}, {_loc, [sty, sa, sb]}, env, tok_span, src, analysis) do
+    b_off = loc_to_byte(src, elem(sb, 0))
+    ty_off = loc_to_byte(src, elem(sty, 0))
+    binder_span = find_binder_token_between(src, x, b_off, ty_off)
+
+    binder = %{
+      name: x,
+      qty: :affine,
+      type_named: {:var, "I"},
+      type_names: env_names(env),
+      def_span: binder_span
+    }
+
+    cond do
+      binder_span != nil and binder_span == tok_span ->
+        {:binder, binder, tok_span}
+
+      found = walk_node(a, sa, env, tok_span, src, analysis) ->
+        found
+
+      found = walk_node(b, sb, env, tok_span, src, analysis) ->
+        found
+
+      true ->
+        walk_node(ty, sty, [binder | env], tok_span, src, analysis)
+    end
+  end
+
   defp walk_node({:rwt, eq, x, p, body}, {_loc, [seq, sp, sbody]}, env, tok_span, src, analysis) do
     eq_off = loc_to_byte(src, elem(seq, 0))
     p_off = loc_to_byte(src, elem(sp, 0))
@@ -1331,6 +1359,20 @@ defmodule Muro.Lsp.Analyze do
 
   defp subst_named({:idt, a, l, r}, x, val),
     do: {:idt, subst_named(a, x, val), subst_named(l, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:inot, r}, x, val), do: {:inot, subst_named(r, x, val)}
+
+  defp subst_named({:pathp, x, a, l, r}, x, val),
+    do: {:pathp, x, a, subst_named(l, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:pathp, y, a, l, r}, x, val),
+    do: {:pathp, y, subst_named(a, x, val), subst_named(l, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:plam, x, t}, x, _val), do: {:plam, x, t}
+  defp subst_named({:plam, y, t}, x, val), do: {:plam, y, subst_named(t, x, val)}
+
+  defp subst_named({:papp, p, r}, x, val),
+    do: {:papp, subst_named(p, x, val), subst_named(r, x, val)}
 
   defp subst_named({:stream, a}, x, val), do: {:stream, subst_named(a, x, val)}
 

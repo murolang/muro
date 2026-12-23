@@ -112,6 +112,13 @@ data EndTy : ∀ {ℓ} → Tm ℓ → Set where
   eTo   : ∀ {ℓ} {t : Tm ℓ} → EndTy (toi64 t)
   ePack : ∀ {ℓ} {x y : Tm ℓ} → EndTy (packi x y)
   eWord : ∀ {ℓ} {op : WOp} {ts : List (Tm ℓ)} → EndTy (word op ts)
+  eIvl  : ∀ {ℓ} → EndTy (ivl {ℓ})
+  eI0   : ∀ {ℓ} → EndTy (i0 {ℓ})
+  eI1   : ∀ {ℓ} → EndTy (i1 {ℓ})
+  eInot : ∀ {ℓ} {r : Tm ℓ} → EndTy (inot r)
+  ePathP : ∀ {ℓ} {A : Tm (suc ℓ)} {a b : Tm ℓ} → EndTy (pathP A a b)
+  ePlam : ∀ {ℓ} {t : Tm (suc ℓ)} → EndTy (plam t)
+  ePapp : ∀ {ℓ} {p r : Tm ℓ} → EndTy (papp p r)
 
 peel-end : ∀ σ bound {ℓ n} {ty : Tm ℓ} {body : Tm n}
     {sp : size body < bound} {ctx : ICtx} {ws : List Wrap} →
@@ -153,6 +160,13 @@ peel-end _ _ eAddt = refl
 peel-end _ _ eTo = refl
 peel-end _ _ ePack = refl
 peel-end _ _ eWord = refl
+peel-end _ _ eIvl = refl
+peel-end _ _ eI0 = refl
+peel-end _ _ eI1 = refl
+peel-end _ _ eInot = refl
+peel-end _ _ ePathP = refl
+peel-end _ _ ePlam = refl
+peel-end _ _ ePapp = refl
 
 -- A live field. The λ's own quantity is not the telescope's.
 peel-live : ∀ σ bound {ℓ n} (q qLam : Qty) (A : Tm ℓ) (B : Tm (suc ℓ))

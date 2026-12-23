@@ -1,0 +1,111 @@
+-- path.muro — dependent paths over the interval I, and function extensionality.
+-- Path types live in spec; interval endpoints, reversal, path abstraction,
+-- and path application live in evidence and spec, never in run.
+
+def reflP : evidence Π (-A : Type) → Π (x : A) →
+                     {x ≡ x : (_ : I) → A} :=
+  λ (-A : Type) → λ (x : A) →
+    λ (_ : I) → x
+
+def symP : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                    Π (p : {x ≡ y : (_ : I) → A}) →
+                    {y ≡ x : (_ : I) → A} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+    λ (i : I) → p @ ~i
+
+def congP : evidence Π (-A : Type) → Π (-B : Type) →
+                     Π (f : A → B) → Π (-x : A) → Π (-y : A) →
+                     Π (p : {x ≡ y : (_ : I) → A}) →
+                     {f x ≡ f y : (_ : I) → B} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → B) → λ (-x : A) → λ (-y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+    λ (i : I) → f (p @ i)
+
+def idToPath : evidence Π (-A : Type) → Π (x : A) → Π (-y : A) →
+                        Π (e : {x ≡ y : A}) →
+                        {x ≡ y : (_ : I) → A} :=
+  λ (-A : Type) → λ (x : A) → λ (-y : A) →
+  λ (e : {x ≡ y : A}) →
+    rewrite sym A x y e motive (λ z → {x ≡ z : (_ : I) → A}) in
+    reflP A x
+
+def funext : evidence Π (-A : Type) → Π (-B : Type) →
+                      Π (-f : A → B) → Π (-g : A → B) →
+                      Π (h : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+                      {(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → A → B} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (-f : A → B) → λ (-g : A → B) →
+  λ (h : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+    λ (i : I) → λ (x : A) → h x @ i
+
+def funextD : evidence Π (-A : Type) → Π (-B : A → Type) →
+                       Π (-f : Π (x : A) → B x) → Π (-g : Π (x : A) → B x) →
+                       Π (h : Π (x : A) → {f x ≡ g x : (_ : I) → B x}) →
+                       {(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → Π (x : A) → B x} :=
+  λ (-A : Type) → λ (-B : A → Type) →
+  λ (-f : Π (x : A) → B x) → λ (-g : Π (x : A) → B x) →
+  λ (h : Π (x : A) → {f x ≡ g x : (_ : I) → B x}) →
+    λ (i : I) → λ (x : A) → h x @ i
+
+def happly : evidence Π (-A : Type) → Π (-B : Type) →
+                      Π (-f : A → B) → Π (-g : A → B) →
+                      Π (p : {f ≡ g : (_ : I) → A → B}) →
+                      Π (x : A) →
+                      {f x ≡ g x : (_ : I) → B} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (-f : A → B) → λ (-g : A → B) →
+  λ (p : {f ≡ g : (_ : I) → A → B}) →
+  λ (x : A) →
+    λ (i : I) → (p @ i) x
+
+def happlyD : evidence Π (-A : Type) → Π (-B : A → Type) →
+                       Π (-f : Π (x : A) → B x) → Π (-g : Π (x : A) → B x) →
+                       Π (p : {f ≡ g : (_ : I) → Π (x : A) → B x}) →
+                       Π (x : A) →
+                       {f x ≡ g x : (_ : I) → B x} :=
+  λ (-A : Type) → λ (-B : A → Type) →
+  λ (-f : Π (x : A) → B x) → λ (-g : Π (x : A) → B x) →
+  λ (p : {f ≡ g : (_ : I) → Π (x : A) → B x}) →
+  λ (x : A) →
+    λ (i : I) → (p @ i) x
+
+def symP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                     Π (-p : {x ≡ y : (_ : I) → A}) →
+                     Π (-q : {x ≡ y : (_ : I) → A}) →
+                     Π (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                     {symP A x y q ≡ symP A x y p : (_ : I) → {y ≡ x : (_ : I) → A}} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
+  λ (-p : {x ≡ y : (_ : I) → A}) →
+  λ (-q : {x ≡ y : (_ : I) → A}) →
+  λ (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+    λ (i : I) → λ (j : I) → s @ ~i @ ~j
+
+def congP2 : evidence Π (-A : Type) → Π (-B : Type) →
+                      Π (f : A → B) → Π (-x : A) → Π (-y : A) →
+                      Π (-p : {x ≡ y : (_ : I) → A}) →
+                      Π (-q : {x ≡ y : (_ : I) → A}) →
+                      Π (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                      {congP A B f x y p ≡ congP A B f x y q :
+                        (_ : I) → {f x ≡ f y : (_ : I) → B}} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → B) → λ (-x : A) → λ (-y : A) →
+  λ (-p : {x ≡ y : (_ : I) → A}) →
+  λ (-q : {x ≡ y : (_ : I) → A}) →
+  λ (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+    λ (i : I) → λ (j : I) → f (s @ i @ j)
+
+def funext2 : evidence Π (-A : Type) → Π (-B : Type) →
+                       Π (-f : A → B) → Π (-g : A → B) →
+                       Π (-h1 : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+                       Π (-h2 : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+                       Π (H : Π (x : A) → {h1 x ≡ h2 x : (_ : I) → {f x ≡ g x : (_ : I) → B}}) →
+                       {funext A B f g h1 ≡ funext A B f g h2 :
+                         (_ : I) → {(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → A → B}} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (-f : A → B) → λ (-g : A → B) →
+  λ (-h1 : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+  λ (-h2 : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
+  λ (H : Π (x : A) → {h1 x ≡ h2 x : (_ : I) → {f x ≡ g x : (_ : I) → B}}) →
+    λ (i : I) → λ (j : I) → λ (x : A) → H x @ i @ j

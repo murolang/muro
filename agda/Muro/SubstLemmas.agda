@@ -82,6 +82,13 @@ mutual
   ren-ext h (packi x y) rewrite ren-ext h x | ren-ext h y = refl
   ren-ext h (word op ts) rewrite renList-ext h ts = refl
   ren-ext h (f32 op ts) rewrite renList-ext h ts = refl
+  ren-ext h ivl = refl
+  ren-ext h i0 = refl
+  ren-ext h i1 = refl
+  ren-ext h (inot r) rewrite ren-ext h r = refl
+  ren-ext h (pathP A a b) rewrite ren-ext (lift-ext h) A | ren-ext h a | ren-ext h b = refl
+  ren-ext h (plam t) rewrite ren-ext (lift-ext h) t = refl
+  ren-ext h (papp p r) rewrite ren-ext h p | ren-ext h r = refl
 
   renList-ext : ∀ {n m} {ρ ρ′ : Fin n → Fin m} → ρ ≗ ρ′ → (ts : List (Tm n))
     → renList ρ ts ≡ renList ρ′ ts
@@ -134,6 +141,13 @@ mutual
   sub-ext h (packi x y) rewrite sub-ext h x | sub-ext h y = refl
   sub-ext h (word op ts) rewrite subList-ext h ts = refl
   sub-ext h (f32 op ts) rewrite subList-ext h ts = refl
+  sub-ext h ivl = refl
+  sub-ext h i0 = refl
+  sub-ext h i1 = refl
+  sub-ext h (inot r) rewrite sub-ext h r = refl
+  sub-ext h (pathP A a b) rewrite sub-ext (lifts-ext h) A | sub-ext h a | sub-ext h b = refl
+  sub-ext h (plam t) rewrite sub-ext (lifts-ext h) t = refl
+  sub-ext h (papp p r) rewrite sub-ext h p | sub-ext h r = refl
 
   subList-ext : ∀ {n m} {σ σ′ : Fin n → Tm m} → σ ≗ σ′ → (ts : List (Tm n))
     → subList σ ts ≡ subList σ′ ts
@@ -194,6 +208,13 @@ mutual
   ren-id (packi x y) rewrite ren-id x | ren-id y = refl
   ren-id (word op ts) rewrite renList-id ts = refl
   ren-id (f32 op ts) rewrite renList-id ts = refl
+  ren-id ivl = refl
+  ren-id i0 = refl
+  ren-id i1 = refl
+  ren-id (inot r) rewrite ren-id r = refl
+  ren-id (pathP A a b) rewrite ren-ext lift-id A | ren-id A | ren-id a | ren-id b = refl
+  ren-id (plam t) rewrite ren-ext lift-id t | ren-id t = refl
+  ren-id (papp p r) rewrite ren-id p | ren-id r = refl
 
   renList-id : ∀ {n} (ts : List (Tm n)) → renList (λ x → x) ts ≡ ts
   renList-id [] = refl
@@ -264,6 +285,16 @@ mutual
   ren-ren ρ ρ′ (packi x y) rewrite ren-ren ρ ρ′ x | ren-ren ρ ρ′ y = refl
   ren-ren ρ ρ′ (word op ts) rewrite renList-ren ρ ρ′ ts = refl
   ren-ren ρ ρ′ (f32 op ts) rewrite renList-ren ρ ρ′ ts = refl
+  ren-ren ρ ρ′ ivl = refl
+  ren-ren ρ ρ′ i0 = refl
+  ren-ren ρ ρ′ i1 = refl
+  ren-ren ρ ρ′ (inot r) rewrite ren-ren ρ ρ′ r = refl
+  ren-ren ρ ρ′ (pathP A a b)
+    rewrite ren-ren (lift ρ) (lift ρ′) A | ren-ext (lift-∘ ρ ρ′) A
+          | ren-ren ρ ρ′ a | ren-ren ρ ρ′ b = refl
+  ren-ren ρ ρ′ (plam t)
+    rewrite ren-ren (lift ρ) (lift ρ′) t | ren-ext (lift-∘ ρ ρ′) t = refl
+  ren-ren ρ ρ′ (papp p r) rewrite ren-ren ρ ρ′ p | ren-ren ρ ρ′ r = refl
 
   renList-ren : ∀ {n m k} (ρ : Fin m → Fin k) (ρ′ : Fin n → Fin m)
     (ts : List (Tm n)) → renList ρ (renList ρ′ ts) ≡ renList (λ x → ρ (ρ′ x)) ts
@@ -335,6 +366,16 @@ mutual
   sub-ren σ ρ (packi x y) rewrite sub-ren σ ρ x | sub-ren σ ρ y = refl
   sub-ren σ ρ (word op ts) rewrite subList-ren σ ρ ts = refl
   sub-ren σ ρ (f32 op ts) rewrite subList-ren σ ρ ts = refl
+  sub-ren σ ρ ivl = refl
+  sub-ren σ ρ i0 = refl
+  sub-ren σ ρ i1 = refl
+  sub-ren σ ρ (inot r) rewrite sub-ren σ ρ r = refl
+  sub-ren σ ρ (pathP A a b)
+    rewrite sub-ren (lifts σ) (lift ρ) A | sub-ext (lifts-lift σ ρ) A
+          | sub-ren σ ρ a | sub-ren σ ρ b = refl
+  sub-ren σ ρ (plam t)
+    rewrite sub-ren (lifts σ) (lift ρ) t | sub-ext (lifts-lift σ ρ) t = refl
+  sub-ren σ ρ (papp p r) rewrite sub-ren σ ρ p | sub-ren σ ρ r = refl
 
   subList-ren : ∀ {n m k} (σ : Fin m → Tm k) (ρ : Fin n → Fin m)
     (ts : List (Tm n)) → subList σ (renList ρ ts) ≡ subList (λ x → σ (ρ x)) ts
@@ -407,6 +448,16 @@ mutual
   ren-sub ρ σ (packi x y) rewrite ren-sub ρ σ x | ren-sub ρ σ y = refl
   ren-sub ρ σ (word op ts) rewrite renList-sub ρ σ ts = refl
   ren-sub ρ σ (f32 op ts) rewrite renList-sub ρ σ ts = refl
+  ren-sub ρ σ ivl = refl
+  ren-sub ρ σ i0 = refl
+  ren-sub ρ σ i1 = refl
+  ren-sub ρ σ (inot r) rewrite ren-sub ρ σ r = refl
+  ren-sub ρ σ (pathP A a b)
+    rewrite ren-sub (lift ρ) (lifts σ) A | sub-ext (lift-lifts ρ σ) A
+          | ren-sub ρ σ a | ren-sub ρ σ b = refl
+  ren-sub ρ σ (plam t)
+    rewrite ren-sub (lift ρ) (lifts σ) t | sub-ext (lift-lifts ρ σ) t = refl
+  ren-sub ρ σ (papp p r) rewrite ren-sub ρ σ p | ren-sub ρ σ r = refl
 
   renList-sub : ∀ {n m k} (ρ : Fin m → Fin k) (σ : Fin n → Tm m)
     (ts : List (Tm n)) → renList ρ (subList σ ts) ≡ subList (λ x → ren ρ (σ x)) ts
@@ -479,6 +530,16 @@ mutual
   sub-sub σ τ (packi x y) rewrite sub-sub σ τ x | sub-sub σ τ y = refl
   sub-sub σ τ (word op ts) rewrite subList-sub σ τ ts = refl
   sub-sub σ τ (f32 op ts) rewrite subList-sub σ τ ts = refl
+  sub-sub σ τ ivl = refl
+  sub-sub σ τ i0 = refl
+  sub-sub σ τ i1 = refl
+  sub-sub σ τ (inot r) rewrite sub-sub σ τ r = refl
+  sub-sub σ τ (pathP A a b)
+    rewrite sub-sub (lifts σ) (lifts τ) A | sub-ext (lifts-lifts σ τ) A
+          | sub-sub σ τ a | sub-sub σ τ b = refl
+  sub-sub σ τ (plam t)
+    rewrite sub-sub (lifts σ) (lifts τ) t | sub-ext (lifts-lifts σ τ) t = refl
+  sub-sub σ τ (papp p r) rewrite sub-sub σ τ p | sub-sub σ τ r = refl
 
   subList-sub : ∀ {n m k} (σ : Fin m → Tm k) (τ : Fin n → Tm m)
     (ts : List (Tm n)) → subList σ (subList τ ts) ≡ subList (λ x → sub σ (τ x)) ts
@@ -551,6 +612,16 @@ mutual
   ren-is-sub ρ (packi x y) rewrite ren-is-sub ρ x | ren-is-sub ρ y = refl
   ren-is-sub ρ (word op ts) rewrite renList-is-sub ρ ts = refl
   ren-is-sub ρ (f32 op ts) rewrite renList-is-sub ρ ts = refl
+  ren-is-sub ρ ivl = refl
+  ren-is-sub ρ i0 = refl
+  ren-is-sub ρ i1 = refl
+  ren-is-sub ρ (inot r) rewrite ren-is-sub ρ r = refl
+  ren-is-sub ρ (pathP A a b)
+    rewrite ren-is-sub (lift ρ) A | sub-ext (lift-var ρ) A
+          | ren-is-sub ρ a | ren-is-sub ρ b = refl
+  ren-is-sub ρ (plam t)
+    rewrite ren-is-sub (lift ρ) t | sub-ext (lift-var ρ) t = refl
+  ren-is-sub ρ (papp p r) rewrite ren-is-sub ρ p | ren-is-sub ρ r = refl
 
   renList-is-sub : ∀ {n m} (ρ : Fin n → Fin m) (ts : List (Tm n))
     → renList ρ ts ≡ subList (λ x → var (ρ x)) ts
@@ -737,6 +808,21 @@ mutual
   renM-sound ρ? ρ h (word op ts) refl | ok ts′ = cong (word op) (renMList-sound ρ? ρ h ts ets)
   renM-sound ρ? ρ h (f32 op ts) eq with renMList ρ? ts in ets
   renM-sound ρ? ρ h (f32 op ts) refl | ok ts′ = cong (f32 op) (renMList-sound ρ? ρ h ts ets)
+  renM-sound ρ? ρ h ivl refl = refl
+  renM-sound ρ? ρ h i0 refl = refl
+  renM-sound ρ? ρ h i1 refl = refl
+  renM-sound ρ? ρ h (inot r) eq with renM ρ? r in er
+  renM-sound ρ? ρ h (inot r) refl | ok r′ = cong inot (renM-sound ρ? ρ h r er)
+  renM-sound ρ? ρ h (pathP A a b) eq with renM (liftM ρ?) A in eA | renM ρ? a in ea | renM ρ? b in eb
+  renM-sound ρ? ρ h (pathP A a b) refl | ok A′ | ok a′ | ok b′
+    rewrite (renM-sound (liftM ρ?) (lift ρ) (liftM-inv ρ? ρ h) A eA)
+          | (renM-sound ρ? ρ h a ea) | (renM-sound ρ? ρ h b eb) = refl
+  renM-sound ρ? ρ h (plam t) eq with renM (liftM ρ?) t in et
+  renM-sound ρ? ρ h (plam t) refl | ok t′ =
+    cong plam (renM-sound (liftM ρ?) (lift ρ) (liftM-inv ρ? ρ h) t et)
+  renM-sound ρ? ρ h (papp p r) eq with renM ρ? p in ep | renM ρ? r in er
+  renM-sound ρ? ρ h (papp p r) refl | ok p′ | ok r′ =
+    cong₂ papp (renM-sound ρ? ρ h p ep) (renM-sound ρ? ρ h r er)
 
   renMList-sound : ∀ {n m} (ρ? : Fin n → Result (Fin m)) (ρ : Fin m → Fin n) → Inv ρ? ρ
     → (ts : List (Tm n)) {us : List (Tm m)} → renMList ρ? ts ≡ ok us → renList ρ us ≡ ts

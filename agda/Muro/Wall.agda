@@ -104,6 +104,13 @@ specHead (packi _ _)    = false
 specHead (word wbool []) = true
 specHead (word _ _)     = false
 specHead (f32 _ _)     = false
+specHead ivl            = true
+specHead i0             = false
+specHead i1             = false
+specHead (inot _)       = false
+specHead (pathP _ _ _)  = true
+specHead (plam _)       = false
+specHead (papp _ _)     = false
 
 -- A constructor spine is never spec-only.
 spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
@@ -131,6 +138,7 @@ no-spec-head-⇒ ns _ (⇒-prod _ _) = ns refl
 no-spec-head-⇒ ns _ (⇒-nu _ _ _ _) = ns refl
 no-spec-head-⇒ ns _ ⇒-f32ty = ns refl
 no-spec-head-⇒ ns _ ⇒-wboolty = ns refl
+no-spec-head-⇒ ns _ (⇒-pathP _ _ _) = ns refl
 -- Application and annotation pass the head through.
 no-spec-head-⇒ ns h (⇒-app-aff D _ _ _) = no-spec-head-⇒ ns h D
 no-spec-head-⇒ ns h (⇒-app-era D _ _) = no-spec-head-⇒ ns h D
@@ -155,11 +163,16 @@ no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-ucons _ _ _)
 no-spec-head-⇒ _ () (⇒-f32 _)
+no-spec-head-⇒ _ () (⇒-i0 _)
+no-spec-head-⇒ _ () (⇒-i1 _)
+no-spec-head-⇒ _ () (⇒-inot _ _)
+no-spec-head-⇒ _ () (⇒-papp _ _ _ _ _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
 no-spec-head-⇐ _ () (⇐-lam _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-refl _ _ _)
+no-spec-head-⇐ _ () (⇐-plam _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-pair _ _ _ _)
 no-spec-head-⇐ _ () (⇐-letp _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unf _ _ _ _ _ _ _ _)
@@ -270,6 +283,45 @@ no-run-rfl : ∀ {σ n} {Γ : Ctx n} {T u} →
 no-run-rfl (⇐-conv () _)
 no-run-rfl (⇐-refl _ _ ())
 
+-- Interval sort, dependent path type, and path/interval terms are walled
+-- out of run; the interval sort and path type former are spec-only.
+no-run-ivl : ∀ {σ n} {Γ : Ctx n} {T u} →
+  σ , Γ ⊢[ run ] ivl ⇒ T ⊣ u → ⊥
+no-run-ivl = no-run-spec-⇒ refl
+
+no-evid-ivl : ∀ {σ n} {Γ : Ctx n} {T u} →
+  σ , Γ ⊢[ evid ] ivl ⇒ T ⊣ u → ⊥
+no-evid-ivl = no-evid-spec-⇒ refl
+
+no-run-pathP : ∀ {σ n} {Γ : Ctx n} {A a0 a1 T u} →
+  σ , Γ ⊢[ run ] pathP A a0 a1 ⇒ T ⊣ u → ⊥
+no-run-pathP = no-run-spec-⇒ refl
+
+no-evid-pathP : ∀ {σ n} {Γ : Ctx n} {A a0 a1 T u} →
+  σ , Γ ⊢[ evid ] pathP A a0 a1 ⇒ T ⊣ u → ⊥
+no-evid-pathP = no-evid-spec-⇒ refl
+
+no-run-plam : ∀ {σ n} {Γ : Ctx n} {t T u} →
+  σ , Γ ⊢[ run ] plam t ⇐ T ⊣ u → ⊥
+no-run-plam (⇐-conv () _)
+no-run-plam (⇐-plam _ () _ _ _ _)
+
+no-run-papp : ∀ {σ n} {Γ : Ctx n} {p r T u} →
+  σ , Γ ⊢[ run ] papp p r ⇒ T ⊣ u → ⊥
+no-run-papp (⇒-papp () _ _ _ _)
+
+no-run-i0 : ∀ {σ n} {Γ : Ctx n} {T u} →
+  σ , Γ ⊢[ run ] i0 ⇒ T ⊣ u → ⊥
+no-run-i0 (⇒-i0 ())
+
+no-run-i1 : ∀ {σ n} {Γ : Ctx n} {T u} →
+  σ , Γ ⊢[ run ] i1 ⇒ T ⊣ u → ⊥
+no-run-i1 (⇒-i1 ())
+
+no-run-inot : ∀ {σ n} {Γ : Ctx n} {r T u} →
+  σ , Γ ⊢[ run ] inot r ⇒ T ⊣ u → ⊥
+no-run-inot (⇒-inot () _)
+
 ------------------------------------------------------------------------
 -- A spec definition is not a run (or evid) term.
 ------------------------------------------------------------------------
@@ -356,11 +408,18 @@ spec-⇒-uses (⇒-f32 (f32-lit _)) = refl
 spec-⇒-uses (⇒-f32 (f32-un _ D)) = spec-⇐-uses D
 spec-⇒-uses (⇒-f32 (f32-bin _ _ _ eq)) = sym (ok-inj eq)
 spec-⇒-uses (⇒-f32 (f32-cmp _ _ _ eq)) = sym (ok-inj eq)
+spec-⇒-uses (⇒-i0 _) = refl
+spec-⇒-uses (⇒-i1 _) = refl
+spec-⇒-uses (⇒-inot _ D) = spec-⇐-uses D
+spec-⇒-uses (⇒-pathP _ _ _) = refl
+spec-⇒-uses (⇒-papp _ _ _ _ eq) = sym (ok-inj eq)
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
 spec-⇐-uses (⇐-lam _ _ _ _ D _) with spec-⇐-uses D
 ... | refl = refl
 spec-⇐-uses (⇐-refl _ _ _) = refl
+spec-⇐-uses (⇐-plam _ _ D _ _ _) with spec-⇐-uses D
+... | refl = refl
 spec-⇐-uses (⇐-ctor _ _ _ _ _ _ _ Ar _) = spec-args-uses Ar
 spec-⇐-uses (⇐-pair _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-letp _ _ _ _ _ eq) = sym (ok-inj eq)

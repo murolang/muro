@@ -187,6 +187,13 @@ mutual
   size (packi x y)    = suc (size x + size y)
   size (word _ ts)    = suc (sumSize ts)
   size (f32 _ ts)    = suc (sumSize ts)
+  size ivl            = 1
+  size i0             = 1
+  size i1             = 1
+  size (inot r)       = suc (size r)
+  size (pathP A a b)  = suc (size A + size a + size b)
+  size (plam t)       = suc (size t)
+  size (papp p r)     = suc (size p + size r)
 
   sumSize : ∀ {n} → List (Tm n) → ℕ
   sumSize []       = 0
@@ -401,6 +408,13 @@ layoutOf _ (muli _ _) = fail "c:machine"
 layoutOf _ (addt _ _) = fail "c:machine"
 layoutOf _ (toi64 _) = fail "c:machine"
 layoutOf _ (packi _ _) = fail "c:machine"
+layoutOf _ ivl = fail "c:unsupported"
+layoutOf _ i0 = fail "c:unsupported"
+layoutOf _ i1 = fail "c:unsupported"
+layoutOf _ (inot _) = fail "c:unsupported"
+layoutOf _ (pathP _ _ _) = ok opaqueL
+layoutOf _ (plam _) = fail "c:unsupported"
+layoutOf _ (papp _ _) = fail "c:unsupported"
 
 -- `var 0` in a motive is the scrutinee. Any other motive is a layout.
 motiveLay : Sig → ∀ {n} → Tm (suc n) → Layout → Result Layout
@@ -519,6 +533,13 @@ mutual
   freeIdxs (packi x y)    = freeIdxs x ++ freeIdxs y
   freeIdxs (word _ ts)    = freeList ts
   freeIdxs (f32 _ ts)    = freeList ts
+  freeIdxs ivl            = []
+  freeIdxs i0             = []
+  freeIdxs i1             = []
+  freeIdxs (inot r)       = freeIdxs r
+  freeIdxs (pathP A a b)  = outers (freeIdxs A) ++ freeIdxs a ++ freeIdxs b
+  freeIdxs (plam t)       = outers (freeIdxs t)
+  freeIdxs (papp p r)     = freeIdxs p ++ freeIdxs r
 
   freeList : ∀ {n} → List (Tm n) → List ℕ
   freeList []       = []
@@ -884,6 +905,13 @@ elab (suc n) σ k ctx t = go t
   go (packi _ _) = fail "c:machine"
   go (word op ts) = wordFrom op (wordArgs rec ctx ts k)
   go (f32 _ _) = fail "c:machine"
+  go ivl = fail "c:unsupported"
+  go i0 = fail "c:unsupported"
+  go i1 = fail "c:unsupported"
+  go (inot _) = fail "c:unsupported"
+  go (pathP _ _ _) = fail "c:unsupported"
+  go (plam _) = fail "c:unsupported"
+  go (papp _ _) = fail "c:unsupported"
 
 elaborate : Sig → ℕ → ICtx → ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
 elaborate σ k ctx t = elab (size t) σ k ctx t

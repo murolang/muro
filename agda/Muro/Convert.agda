@@ -97,6 +97,8 @@ data Ne σ m where
   ne-mData   : ∀ {e P ars bs} → Ne σ m e → Ne σ m (mData e P ars bs)
   ne-letp    : ∀ {e t} → Ne σ m e → Ne σ m (letp e t)
   ne-ucons   : ∀ {s} → Ne σ m s → Ne σ m (ucons s)
+  ne-inot    : ∀ {r} → Ne σ m r → Ne σ m (inot r)
+  ne-papp    : ∀ {p r} → Ne σ m p → Ne σ m (papp p r)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
 data Nf σ m where
@@ -123,6 +125,11 @@ data Nf σ m where
   nf-f32ty : Nf σ m f32ty
   nf-wbool : Nf σ m (word wbool [])
   nf-f32   : ∀ {op ts} → Nf σ m (f32 op ts)
+  nf-ivl   : Nf σ m ivl
+  nf-i0    : Nf σ m i0
+  nf-i1    : Nf σ m i1
+  nf-pathP : ∀ {A a b} → Nf σ m (pathP A a b)
+  nf-plam  : ∀ {t} → Nf σ m (plam t)
 
 ------------------------------------------------------------------------
 -- One-step reduction.
@@ -211,6 +218,21 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] e ⟶ e′
     → σ ⊢[ m ] ucons e ⟶ ucons e′
 
+  ι-i0 : σ ⊢[ m ] inot i0 ⟶ i1
+
+  ι-i1 : σ ⊢[ m ] inot i1 ⟶ i0
+
+  inot-e : ∀ {r r′}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] inot r ⟶ inot r′
+
+  pβ : ∀ {t r}
+    → σ ⊢[ m ] papp (plam t) r ⟶ inst t r
+
+  papp-p : ∀ {p p′ r}
+    → σ ⊢[ m ] p ⟶ p′
+    → σ ⊢[ m ] papp p r ⟶ papp p′ r
+
 ------------------------------------------------------------------------
 -- Normal forms do not step.
 ------------------------------------------------------------------------
@@ -245,6 +267,8 @@ ne-Spine (ne-foreign ()) sp-[]
 ne-Spine (ne-app ne) (sp-snoc sp) = ne-Spine ne sp
 ne-Spine (ne-foreign ()) (sp-snoc sp)
 ne-Spine (ne-ucons _) ()
+ne-Spine (ne-inot _) ()
+ne-Spine (ne-papp _) ()
 
 ne-no-step ne-var ()
 ne-no-step (ne-def stuck) (δ lk al) = stuck lk al
@@ -266,6 +290,11 @@ ne-no-step (ne-ucons ne) ι-ucons-p = ne-unf ne
 ne-no-step (ne-ucons ne) ι-ucons-0 = ne-unf ne
 ne-no-step (ne-ucons ne) ι-ucons-r = ne-unf ne
 ne-no-step (ne-ucons ne) (ucons-e s) = ne-no-step ne s
+ne-no-step (ne-inot (ne-foreign ())) ι-i0
+ne-no-step (ne-inot (ne-foreign ())) ι-i1
+ne-no-step (ne-inot ne) (inot-e s) = ne-no-step ne s
+ne-no-step (ne-papp (ne-foreign ())) pβ
+ne-no-step (ne-papp ne) (papp-p s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
 
 nf-no-step (nf-ne ne) s = ne-no-step ne s
@@ -289,6 +318,11 @@ nf-no-step (nf-dty sp) s = Spine-no-step dh-dty sp s
 nf-no-step nf-f32ty ()
 nf-no-step nf-wbool ()
 nf-no-step nf-f32 ()
+nf-no-step nf-ivl ()
+nf-no-step nf-i0 ()
+nf-no-step nf-i1 ()
+nf-no-step nf-pathP ()
+nf-no-step nf-plam ()
 
 ------------------------------------------------------------------------
 -- Determinism.
@@ -339,6 +373,17 @@ det (ucons-e ()) ι-ucons-p
 det (ucons-e ()) ι-ucons-0
 det (ucons-e ()) ι-ucons-r
 det (ucons-e s) (ucons-e s′) = cong ucons (det s s′)
+det ι-i0 ι-i0 = refl
+det ι-i0 (inot-e ())
+det ι-i1 ι-i1 = refl
+det ι-i1 (inot-e ())
+det (inot-e ()) ι-i0
+det (inot-e ()) ι-i1
+det (inot-e s) (inot-e s′) = cong inot (det s s′)
+det pβ pβ = refl
+det pβ (papp-p ())
+det (papp-p ()) pβ
+det (papp-p s) (papp-p s′) = cong (λ p → papp p _) (det s s′)
 
 ------------------------------------------------------------------------
 -- Reflexive-transitive closure.
@@ -412,6 +457,11 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ ι-ucons-0 = ≈-step (⇛-ιβ0 (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ ι-ucons-r = ≈-step (⇛-ιβr (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ (ucons-e s) = ≈-ucons (⟶→≈ s)
+⟶→≈ ι-i0 = ≈-step ⇛-i01
+⟶→≈ ι-i1 = ≈-step ⇛-i10
+⟶→≈ (inot-e s) = ≈-map inot ⇛-inot (⟶→≈ s)
+⟶→≈ pβ = ≈-step (⇛-pβ (⇛-refl _) (⇛-refl _))
+⟶→≈ (papp-p s) = ≈-map (λ p → papp p _) (λ d → ⇛-papp d (⇛-refl _)) (⟶→≈ s)
 
 ⟶*→≈ : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ⟶* u → σ ⊢[ m ] t ≈ u
 ⟶*→≈ ⟶*-refl = ≈-refl
@@ -493,6 +543,7 @@ join→≈ tv uv = ≈-trans (⇛*→≈ tv) (≈-sym (⇛*→≈ uv))
 data Shape : Set where
   s-typ s-pi s-nat s-unit s-empty s-idt s-lam s-ze s-su s-one s-rfl : Shape
   s-prod s-pair s-nu s-unf s-f32ty s-wbool : Shape
+  s-ivl s-i0 s-i1 s-pathP s-plam : Shape
 
 data HasShape {n} : Tm n → Shape → Set where
   h-typ   : HasShape typ s-typ
@@ -512,6 +563,11 @@ data HasShape {n} : Tm n → Shape → Set where
   h-unf   : ∀ {s f} → HasShape (unf s f) s-unf
   h-f32ty : HasShape f32ty s-f32ty
   h-wbool : HasShape (word wbool []) s-wbool
+  h-ivl   : HasShape ivl s-ivl
+  h-i0    : HasShape i0 s-i0
+  h-i1    : HasShape i1 s-i1
+  h-pathP : ∀ {A a b} → HasShape (pathP A a b) s-pathP
+  h-plam  : ∀ {t} → HasShape (plam t) s-plam
 
 shape-⇛* : ∀ {σ m n} {t u : Tm n} {s}
   → HasShape t s → σ ⊢[ m ] t ⇛* u → HasShape u s
@@ -540,6 +596,13 @@ shape-⇛* h-unf r with unf-⇛* r
 ... | _ , _ , refl , _ , _ = h-unf
 shape-⇛* h-f32ty r rewrite f32ty-⇛* r = h-f32ty
 shape-⇛* h-wbool r rewrite wbool-⇛* r = h-wbool
+shape-⇛* h-ivl r rewrite ivl-⇛* r = h-ivl
+shape-⇛* h-i0 r rewrite i0-⇛* r = h-i0
+shape-⇛* h-i1 r rewrite i1-⇛* r = h-i1
+shape-⇛* h-pathP r with pathP-⇛* r
+... | _ , _ , _ , refl , _ , _ , _ = h-pathP
+shape-⇛* h-plam r with plam-⇛* r
+... | _ , refl , _ = h-plam
 
 shape-unique : ∀ {n} {t : Tm n} {s s′} → HasShape t s → HasShape t s′ → s ≡ s′
 shape-unique h-typ h-typ = refl
@@ -559,6 +622,11 @@ shape-unique h-nu h-nu = refl
 shape-unique h-unf h-unf = refl
 shape-unique h-f32ty h-f32ty = refl
 shape-unique h-wbool h-wbool = refl
+shape-unique h-ivl h-ivl = refl
+shape-unique h-i0 h-i0 = refl
+shape-unique h-i1 h-i1 = refl
+shape-unique h-pathP h-pathP = refl
+shape-unique h-plam h-plam = refl
 
 ≈-shape : ∀ {σ m n} {t u : Tm n} {s s′}
   → HasShape t s → HasShape u s′ → σ ⊢[ m ] t ≈ u → s ≡ s′
@@ -599,6 +667,15 @@ shape-unique h-wbool h-wbool = refl
 ≈-idt-inj c with ≈→join c
 ... | v , tv , uv with idt-⇛* tv
 ...   | _ , _ , _ , refl , rA , ra , rb with idt-⇛* uv
+...     | _ , _ , _ , refl , rA′ , ra′ , rb′ =
+  join→≈ rA rA′ , join→≈ ra ra′ , join→≈ rb rb′
+
+≈-pathP-inj : ∀ {σ m n} {A A′ : Tm (suc n)} {a a′ b b′ : Tm n}
+  → σ ⊢[ m ] pathP A a b ≈ pathP A′ a′ b′
+  → (σ ⊢[ m ] A ≈ A′) × (σ ⊢[ m ] a ≈ a′) × (σ ⊢[ m ] b ≈ b′)
+≈-pathP-inj c with ≈→join c
+... | v , tv , uv with pathP-⇛* tv
+...   | _ , _ , _ , refl , rA , ra , rb with pathP-⇛* uv
 ...     | _ , _ , _ , refl , rA′ , ra′ , rb′ =
   join→≈ rA rA′ , join→≈ ra ra′ , join→≈ rb rb′
 

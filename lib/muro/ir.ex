@@ -1424,6 +1424,7 @@ defmodule Muro.IR do
 
   defp layout_of(_st, :empty), do: {:ok, :opaque}
   defp layout_of(_st, {:idt, _, _, _}), do: {:ok, :opaque}
+  defp layout_of(_st, {:pathp, _, _, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, :atom), do: {:ok, {:data, "Atom"}}
   defp layout_of(_st, :string), do: {:ok, :string}
   defp layout_of(_st, :bytes), do: {:ok, :slice}

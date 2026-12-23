@@ -142,6 +142,13 @@ unspine→Spine (toi64 _) acc refl = [] , refl , sp-[]
 unspine→Spine (packi _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (word _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (f32 _ _) acc refl = [] , refl , sp-[]
+unspine→Spine ivl acc refl = [] , refl , sp-[]
+unspine→Spine i0 acc refl = [] , refl , sp-[]
+unspine→Spine i1 acc refl = [] , refl , sp-[]
+unspine→Spine (inot _) acc refl = [] , refl , sp-[]
+unspine→Spine (pathP _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (plam _) acc refl = [] , refl , sp-[]
+unspine→Spine (papp _ _) acc refl = [] , refl , sp-[]
 
 unspine→Spine′ : ∀ {n} {e h : Tm n} {as} → unspine e ≡ (h , as) → Spine h as e
 unspine→Spine′ {e = e} eq with unspine→Spine e [] eq
@@ -283,6 +290,13 @@ ctorSpine-just () | ((toi64 _) , _)
 ctorSpine-just () | ((packi _ _) , _)
 ctorSpine-just () | ((word _ _) , _)
 ctorSpine-just () | ((f32 _ _) , _)
+ctorSpine-just () | (ivl , _)
+ctorSpine-just () | (i0 , _)
+ctorSpine-just () | (i1 , _)
+ctorSpine-just () | ((inot _) , _)
+ctorSpine-just () | ((pathP _ _ _) , _)
+ctorSpine-just () | ((plam _) , _)
+ctorSpine-just () | ((papp _ _) , _)
 
 -- Data types dty i p₁ … pₙ.
 dtyArgs : ∀ {n} → Tm n → Maybe (ℕ × List (Tm n))
@@ -331,6 +345,13 @@ dtyArgs-just () | ((toi64 _) , _)
 dtyArgs-just () | ((packi _ _) , _)
 dtyArgs-just () | ((word _ _) , _)
 dtyArgs-just () | ((f32 _ _) , _)
+dtyArgs-just () | (ivl , _)
+dtyArgs-just () | (i0 , _)
+dtyArgs-just () | (i1 , _)
+dtyArgs-just () | ((inot _) , _)
+dtyArgs-just () | ((pathP _ _ _) , _)
+dtyArgs-just () | ((plam _) , _)
+dtyArgs-just () | ((papp _ _) , _)
 
 -- `def i` applied to at least one argument.
 defArgs : ∀ {n} → Tm n → Maybe (ℕ × Tm n × List (Tm n))
@@ -380,3 +401,10 @@ defArgs-just () | ((toi64 _) , _)
 defArgs-just () | ((packi _ _) , _)
 defArgs-just () | ((word _ _) , _)
 defArgs-just () | ((f32 _ _) , _)
+defArgs-just () | (ivl , _)
+defArgs-just () | (i0 , _)
+defArgs-just () | (i1 , _)
+defArgs-just () | ((inot _) , _)
+defArgs-just () | ((pathP _ _ _) , _)
+defArgs-just () | ((plam _) , _)
+defArgs-just () | ((papp _ _) , _)

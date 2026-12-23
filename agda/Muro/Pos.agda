@@ -111,6 +111,9 @@ bare rfl        = true
 bare (def _)    = true
 bare i64        = true
 bare f32ty      = true
+bare ivl        = true
+bare i0         = true
+bare i1         = true
 bare _          = false
 
 -- Anything other than a Π. The catch-all of posTel and absentTel.
@@ -183,6 +186,13 @@ mutual
     ago-mData : ∀ {e P ars bs}
       → AbsentD k σ i seen e → AbsentD k σ i seen P → AbsL k σ i seen bs
       → AbsentGo k σ i seen (mData e P ars bs)
+    ago-inot : ∀ {r} → AbsentD k σ i seen r → AbsentGo k σ i seen (inot r)
+    ago-pathP : ∀ {A a b}
+      → AbsentD k σ i seen A → AbsentD k σ i seen a → AbsentD k σ i seen b
+      → AbsentGo k σ i seen (pathP A a b)
+    ago-plam : ∀ {t} → AbsentD k σ i seen t → AbsentGo k σ i seen (plam t)
+    ago-papp : ∀ {p r}
+      → AbsentD k σ i seen p → AbsentD k σ i seen r → AbsentGo k σ i seen (papp p r)
     ago-dty : ∀ {j} → AbsentData k σ i seen j → AbsentGo k σ i seen (dty j)
     ago-bare : ∀ {t} → bare t ≡ true → AbsentGo k σ i seen t
 
@@ -300,6 +310,13 @@ mutual
   absentTel-✓ (suc _) _ _ _ _ (packi _ _) _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (word _ _) _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (f32 _ _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ ivl        _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ i0         _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ i1         _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (inot _)   _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (pathP _ _ _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (plam _)   _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (papp _ _) _ = at-end refl
 
   absentGo-✓ k σ i seen (pi _ A B) eq =
     let p , q = ∧-✓ eq in ago-pi (absentD-✓ k σ i seen A p) (absentD-✓ k σ i seen B q)
@@ -351,6 +368,13 @@ mutual
   absentGo-✓ k σ i seen (mData e P _ bs) eq =
     let p , r = ∧-✓ eq in let q , s = ∧-✓ r in
     ago-mData (absentD-✓ k σ i seen e p) (absentD-✓ k σ i seen P q) (absL-✓ k σ i seen bs s)
+  absentGo-✓ k σ i seen (inot r) eq = ago-inot (absentD-✓ k σ i seen r eq)
+  absentGo-✓ k σ i seen (pathP A a b) eq =
+    let p , r = ∧-✓ eq in let q , s = ∧-✓ r in
+    ago-pathP (absentD-✓ k σ i seen A p) (absentD-✓ k σ i seen a q) (absentD-✓ k σ i seen b s)
+  absentGo-✓ k σ i seen (plam t) eq = ago-plam (absentD-✓ k σ i seen t eq)
+  absentGo-✓ k σ i seen (papp p r) eq =
+    let u , v = ∧-✓ eq in ago-papp (absentD-✓ k σ i seen p u) (absentD-✓ k σ i seen r v)
   absentGo-✓ k σ i seen (dty j) eq = ago-dty (absentData-✓ k σ i seen j eq)
   absentGo-✓ _ _ _ _ (var _)    _ = ago-bare refl
   absentGo-✓ _ _ _ _ typ        _ = ago-bare refl
@@ -364,6 +388,9 @@ mutual
   absentGo-✓ _ _ _ _ (def _)    _ = ago-bare refl
   absentGo-✓ _ _ _ _ i64        _ = ago-bare refl
   absentGo-✓ _ _ _ _ f32ty      _ = ago-bare refl
+  absentGo-✓ _ _ _ _ ivl        _ = ago-bare refl
+  absentGo-✓ _ _ _ _ i0         _ = ago-bare refl
+  absentGo-✓ _ _ _ _ i1         _ = ago-bare refl
 
 allAbs-✓ : ∀ {n} k σ i seen (ts : List (Tm n)) → allAbsent k σ i seen ts ≡ true → AbsL k σ i seen ts
 allAbs-✓ k σ i seen ts eq = absL-✓ k σ i seen ts (subst (λ b → b ≡ true) (sym (sameAbs k σ i seen ts)) eq)
@@ -490,6 +517,13 @@ mutual
   posW-✓ k σ i seen (packi a b) eq = pw-sp (posSp-✓ k σ i seen (packi a b) (dtyArgs (packi a b)) refl eq)
   posW-✓ k σ i seen (word op ts) eq = pw-sp (posSp-✓ k σ i seen (word op ts) (dtyArgs (word op ts)) refl eq)
   posW-✓ k σ i seen (f32 op ts) eq = pw-sp (posSp-✓ k σ i seen (f32 op ts) (dtyArgs (f32 op ts)) refl eq)
+  posW-✓ k σ i seen ivl eq = pw-sp (posSp-✓ k σ i seen ivl (dtyArgs ivl) refl eq)
+  posW-✓ k σ i seen i0 eq = pw-sp (posSp-✓ k σ i seen i0 (dtyArgs i0) refl eq)
+  posW-✓ k σ i seen i1 eq = pw-sp (posSp-✓ k σ i seen i1 (dtyArgs i1) refl eq)
+  posW-✓ k σ i seen (inot r) eq = pw-sp (posSp-✓ k σ i seen (inot r) (dtyArgs (inot r)) refl eq)
+  posW-✓ k σ i seen (pathP A a b) eq = pw-sp (posSp-✓ k σ i seen (pathP A a b) (dtyArgs (pathP A a b)) refl eq)
+  posW-✓ k σ i seen (plam t) eq = pw-sp (posSp-✓ k σ i seen (plam t) (dtyArgs (plam t)) refl eq)
+  posW-✓ k σ i seen (papp p r) eq = pw-sp (posSp-✓ k σ i seen (papp p r) (dtyArgs (papp p r)) refl eq)
 
   posSp-✓ k σ i seen t (just (j , args)) deq eq with i ≡ᵇ j in beq
   ... | true =
@@ -557,6 +591,13 @@ mutual
   posTel-✓ (suc _) _ _ _ (packi _ _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (word _ _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (f32 _ _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ ivl _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ i0 _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ i1 _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (inot _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (pathP _ _ _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (plam _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (papp _ _) _ = pt-end refl
 
 posField-sound : ∀ {n} k σ i seen (t : Tm n) → posField k σ i seen t ≡ true → Pos k σ i seen t
 posField-sound = pos-✓
@@ -649,6 +690,13 @@ sposApp-✓ x t eq | (toi64 _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (packi _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (word _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (f32 _ _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | ivl , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | i0 , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | i1 , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (inot _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (pathP _ _ _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (plam _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (papp _ _) , _ = sa-occ (not-✓ eq)
 
 spos-✓ : ∀ {n} (x : Fin n) t → spos x t ≡ true → SPos x t
 spos-✓ x (var _) _ = s-var
@@ -692,6 +740,13 @@ spos-✓ _ (toi64 _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (packi _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (word _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (f32 _ _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ ivl eq = s-rest refl (not-✓ eq)
+spos-✓ _ i0 eq = s-rest refl (not-✓ eq)
+spos-✓ _ i1 eq = s-rest refl (not-✓ eq)
+spos-✓ _ (inot _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (pathP _ _ _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (plam _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (papp _ _) eq = s-rest refl (not-✓ eq)
 
 strictPos-sound : ∀ {n} (F : Tm (suc n)) → strictPos F ≡ true → SPos zero F
 strictPos-sound F eq = spos-✓ zero F eq

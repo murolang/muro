@@ -582,8 +582,25 @@ defmodule Muro.Fill do
     wrap(prec, :app, text)
   end
 
+  defp show(:ivl, _), do: "I"
+  defp show(:i0, _), do: "i0"
+  defp show(:i1, _), do: "i1"
+  defp show({:inot, r}, _), do: "~" <> show_arg(r)
+
   defp show({:idt, ty, left, right}, _) do
     "{#{show(left, :none)} ≡ #{show(right, :none)} : #{show(ty, :none)}}"
+  end
+
+  defp show({:pathp, x, ty, left, right}, _) do
+    "{#{show(left, :none)} ≡ #{show(right, :none)} : (#{x} : I) → #{show(ty, :none)}}"
+  end
+
+  defp show({:plam, name, body}, prec) do
+    wrap(prec, :arrow, "λ (#{name} : I) → #{show(body, :arrow)}")
+  end
+
+  defp show({:papp, p, r}, prec) do
+    wrap(prec, :app, "#{show_head(p)} @ #{show_arg(r)}")
   end
 
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do

@@ -92,6 +92,7 @@ no-spec-head-⊨⁰ ns _ (t-prod _ _) = ns refl
 no-spec-head-⊨⁰ ns _ (t-nu _) = ns refl
 no-spec-head-⊨⁰ ns _ t-f32ty = ns refl
 no-spec-head-⊨⁰ ns _ t-wbool = ns refl
+no-spec-head-⊨⁰ ns _ (t-pathP _ _ _) = ns refl
 no-spec-head-⊨⁰ ns h (t-app-aff Df _) = no-spec-head-⊨ ns h Df
 no-spec-head-⊨⁰ ns h (t-app-era Df _) = no-spec-head-⊨ ns h Df
 no-spec-head-⊨⁰ ns h (t-app-reuse Df _ _) = no-spec-head-⊨ ns h Df
@@ -116,6 +117,11 @@ no-spec-head-⊨⁰ _ () (t-unfG _ _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-unfR _ _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-ucons _ _ _)
 no-spec-head-⊨⁰ _ () (t-f32 _)
+no-spec-head-⊨⁰ _ () t-i0
+no-spec-head-⊨⁰ _ () t-i1
+no-spec-head-⊨⁰ _ () (t-inot _)
+no-spec-head-⊨⁰ _ () (t-plam _ _ _)
+no-spec-head-⊨⁰ _ () (t-papp _ _)
 
 no-run-spec-⊨ : ∀ {σ n} {Γ : Ctx n} {e A} →
   specHead e ≡ true → σ , Γ ⊨[ run ] e ∶ A → ⊥
@@ -212,6 +218,10 @@ data AtMode where
   at-unf   : ∀ {s f} → AtMode s → AtMode (unf s f)
   at-ucons : ∀ {s} → AtMode s → AtMode (ucons s)
   at-f32   : ∀ {op ts} → AtList ts → AtMode (f32 op ts)
+  at-inot  : ∀ {r} → AtMode r → AtMode (inot r)
+  at-plam  : ∀ {t} → AtMode t → AtMode (plam t)
+  at-papp  : ∀ {p r} → AtMode p → AtMode (papp p r)
+  at-pappR : ∀ {p r} → AtMode r → AtMode (papp p r)
 
 data AtList where
   at-hit  : ∀ {t ts} → AtMode t → AtList (t ∷ ts)
@@ -240,6 +250,10 @@ spine-not-at (at-mData _) ()
 spine-not-at (at-unf _) ()
 spine-not-at (at-ucons _) ()
 spine-not-at (at-f32 _) ()
+spine-not-at (at-inot _) ()
+spine-not-at (at-plam _) ()
+spine-not-at (at-papp _) ()
+spine-not-at (at-pappR _) ()
 
 at-mode-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A} →
   AtMode e → (m ≡ spec → ⊥) → σ , Γ ⊨[ m ] e ∶ A → ⊥
@@ -275,6 +289,10 @@ at-mode-⊨⁰ (at-unf a) ns (t-unfG D _ _ _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-unf a) ns (t-unfR D _ _ _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-ucons a) ns (t-ucons D _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-f32 as) ns (t-f32 sh) = f32-at as ns sh
+at-mode-⊨⁰ (at-inot a) ns (t-inot D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-plam a) ns (t-plam D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-papp a) ns (t-papp D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-pappR a) ns (t-papp _ D) = at-mode-⊨ a ns D
 
 f32-at () ns (fs-lit _)
 f32-at (at-hit a) ns (fs-un _ D) = at-mode-⊨ a ns D

@@ -157,7 +157,10 @@ defmodule Muro.Print do
   def context(gamma, names) do
     Enum.zip(names, gamma)
     |> Enum.reverse()
-    |> Enum.map(fn {name, {q, ty}} -> "#{qty_mark(q)}#{name} : #{term(ty, names)}" end)
+    |> Enum.map(fn
+      {name, {:reuse, :ivl}} -> "#{name} : I"
+      {name, {q, ty}} -> "#{qty_mark(q)}#{name} : #{term(ty, names)}"
+    end)
   end
 
   def hole_message(loc, gamma, names, expected) do
@@ -259,6 +262,10 @@ defmodule Muro.Print do
   end
 
   defp fmt(:rfl, _, _), do: "refl"
+  defp fmt(:ivl, _, _), do: "I"
+  defp fmt(:i0, _, _), do: "i0"
+  defp fmt(:i1, _, _), do: "i1"
+  defp fmt({:inot, r}, names, _), do: "~#{fmt(r, names, :app)}"
   defp fmt(:i64, _, _), do: "I64"
   defp fmt(:f32ty, _, _), do: "F32"
 
@@ -311,6 +318,18 @@ defmodule Muro.Print do
 
   defp fmt({:idt, a, l, r}, names, _) do
     "{#{fmt(l, names, :none)} ≡ #{fmt(r, names, :none)} : #{fmt(a, names, :none)}}"
+  end
+
+  defp fmt({:pathp, x, a, l, r}, names, _) do
+    "{#{fmt(l, names, :none)} ≡ #{fmt(r, names, :none)} : (#{x} : I) → #{fmt(a, [x | names], :none)}}"
+  end
+
+  defp fmt({:plam, x, t}, names, prec) do
+    wrap(prec, :arrow, "λ (#{x} : I) → #{fmt(t, [x | names], :arrow)}")
+  end
+
+  defp fmt({:papp, p, r}, names, prec) do
+    wrap(prec, :app, "#{fmt(p, names, :app)} @ #{fmt(r, names, :app)}")
   end
 
   defp fmt({:rwt, e, p, t}, names, _) do
