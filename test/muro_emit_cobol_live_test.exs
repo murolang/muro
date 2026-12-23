@@ -492,6 +492,691 @@ defmodule Muro.Emit.CobolLiveTest do
     assert run_out =~ "cobol: nat overflow"
   end
 
+  @tag skip: @cobc_skip
+  test "aliasing, mutual TCO, nested internal calls, large record updates, and native arithmetic boundaries match Muro.Run" do
+    src = """
+    data BigRec : Type where
+      big : Π (+ a : U64) → Π (+ b : U64) → Π (+ c : U64) → Π (+ d : U64) →
+            Π (+ e : U64) → Π (+ f : U64) → Π (+ g : U64) → Π (+ h : U64) → BigRec
+
+    def mkBig : run Π (+ x : U64) → BigRec :=
+      λ (+ x : U64) →
+        big x (addi x (toU64 1)) (addi x (toU64 2)) (addi x (toU64 3))
+            (addi x (toU64 4)) (addi x (toU64 5)) (addi x (toU64 6)) (addi x (toU64 7))
+
+    def sumBig : run Π (+ r : BigRec) → U64 :=
+      λ (+ r : BigRec) →
+        match r motive (λ _ → U64)
+          | big a b c d e f g h =>
+              addi (addi (addi a b) (addi c d)) (addi (addi e f) (addi g h))
+
+    def bumpSlot : run Π (+ r : BigRec) → Π (+ idx : U64) → Π (+ v : U64) → BigRec :=
+      λ (+ r : BigRec) → λ (+ idx : U64) → λ (+ v : U64) →
+        match r motive (λ _ → BigRec)
+          | big a b c d e f g h =>
+              (match (eqi idx (toU64 0)) motive (λ _ → BigRec)
+                | wtrue => big v b c d e f g h
+                | wfalse =>
+                    (match (eqi idx (toU64 1)) motive (λ _ → BigRec)
+                      | wtrue => big a v c d e f g h
+                      | wfalse => big a b c d e f g v))
+
+    def combineBig : run Π (+ r1 : BigRec) → Π (+ r2 : BigRec) → BigRec :=
+      λ (+ r1 : BigRec) → λ (+ r2 : BigRec) →
+        bumpSlot r1 (toU64 0) (sumBig r2)
+
+    def nestedCalls : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        sumBig (combineBig (mkBig x) (combineBig (mkBig (addi x (toU64 10))) (mkBig (addi x (toU64 20)))))
+
+    def swapLoop : run Π (n : Nat) → Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (n : Nat) → λ (+ a : U64) → λ (+ b : U64) →
+        match n motive (λ _ → U64)
+          | 0 => a
+          | suc k => swapLoop k b a
+
+    def swapPair : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → swapLoop n (toU64 11) (toU64 22)
+
+    def evenM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 1
+          | suc k => oddM k
+
+    def oddM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc k => evenM k
+
+    def icadd : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (addc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 77)
+
+    def icsub : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (subc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 88)
+
+    def icmul : run Π (a : I64) → Π (b : I64) → I64 :=
+      λ (a : I64) → λ (b : I64) →
+        match (mulc a b) motive (λ _ → I64)
+          | wsome n => n
+          | wnone => subi (toI64 0) (toI64 99)
+
+    def mul10 : run Π (a : U64) → U64 :=
+      λ (a : U64) → muli a (toU64 10)
+
+    def div10 : run Π (a : U64) → U64 :=
+      λ (a : U64) →
+        match (divi a (toU64 10)) motive (λ _ → U64)
+          | wsome q => q
+          | wnone => toU64 999
+
+    def rem10 : run Π (a : U64) → U64 :=
+      λ (a : U64) →
+        match (remi a (toU64 10)) motive (λ _ → U64)
+          | wsome r => r
+          | wnone => toU64 999
+
+    def add64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → addi a b
+
+    def sub64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → subi a b
+
+    def mul64b : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → muli a b
+    """
+
+    calls = [
+      {"nestedCalls", [{:u64, "3"}], :u64},
+      {"swapPair", [{:nat, "0"}], :u64},
+      {"swapPair", [{:nat, "1"}], :u64},
+      {"swapPair", [{:nat, "2"}], :u64},
+      {"swapPair", [{:nat, "5"}], :u64},
+      {"evenM", [{:nat, "0"}], :u8},
+      {"evenM", [{:nat, "5"}], :u8},
+      {"oddM", [{:nat, "0"}], :u8},
+      {"oddM", [{:nat, "5"}], :u8},
+      {"icadd", [{:i64, "9223372036854775807"}, {:i64, "0"}], :i64},
+      {"icadd", [{:i64, "9223372036854775807"}, {:i64, "1"}], :i64},
+      {"icadd", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icadd", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icsub", [{:i64, "9223372036854775807"}, {:i64, "-1"}], :i64},
+      {"icsub", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icsub", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "-1"}], :i64},
+      {"icmul", [{:i64, "-9223372036854775808"}, {:i64, "0"}], :i64},
+      {"icmul", [{:i64, "3037000499"}, {:i64, "3037000499"}], :i64},
+      {"icmul", [{:i64, "3037000500"}, {:i64, "3037000500"}], :i64},
+      {"icmul", [{:i64, "-3037000499"}, {:i64, "-3037000499"}], :i64},
+      {"icmul", [{:i64, "-3037000500"}, {:i64, "-3037000500"}], :i64},
+      {"icmul", [{:i64, "3074457345618258602"}, {:i64, "-3"}], :i64},
+      {"icmul", [{:i64, "3074457345618258603"}, {:i64, "-3"}], :i64},
+      {"mul10", [{:u64, "0"}], :u64},
+      {"mul10", [{:u64, "1"}], :u64},
+      {"mul10", [{:u64, "214748364"}], :u64},
+      {"mul10", [{:u64, "214748365"}], :u64},
+      {"mul10", [{:u64, "18446744073709551615"}], :u64},
+      {"div10", [{:u64, "0"}], :u64},
+      {"div10", [{:u64, "21"}], :u64},
+      {"div10", [{:u64, "99999"}], :u64},
+      {"div10", [{:u64, "100000"}], :u64},
+      {"div10", [{:u64, "18446744073709551615"}], :u64},
+      {"rem10", [{:u64, "0"}], :u64},
+      {"rem10", [{:u64, "21"}], :u64},
+      {"rem10", [{:u64, "99999"}], :u64},
+      {"rem10", [{:u64, "100000"}], :u64},
+      {"rem10", [{:u64, "18446744073709551615"}], :u64},
+      {"add64b", [{:u64, "5"}, {:u64, "2147483647"}], :u64},
+      {"add64b", [{:u64, "5"}, {:u64, "2147483648"}], :u64},
+      {"sub64b", [{:u64, "2147483650"}, {:u64, "2147483647"}], :u64},
+      {"sub64b", [{:u64, "2147483650"}, {:u64, "2147483648"}], :u64},
+      {"mul64b", [{:u64, "5"}, {:u64, "100000"}], :u64},
+      {"mul64b", [{:u64, "100000"}, {:u64, "8"}], :u64},
+      {"mul64b", [{:u64, "100"}, {:u64, "200"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    # Also verify deep mutual TCO (far beyond GnuCOBOL's 63-frame recursive limit)
+    deep_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 10000.
+    01 R1 USAGE BINARY-CHAR UNSIGNED.
+    01 R2 USAGE BINARY-CHAR UNSIGNED.
+    PROCEDURE DIVISION.
+        CALL "EVENM" USING BY REFERENCE N R1
+        CALL "ODDM" USING BY REFERENCE N R2
+        DISPLAY R1 " " R2
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    assert String.trim(compile_run(dir, cob, deep_drv)) == "001 000"
+  end
+
+  @tag skip: @cobc_skip
+  test "zero-copy slice views, arena compaction, and recursive slice calls preserve bytes" do
+    src = """
+    import "std:maybe.muro"
+
+    def recWrap : run Π (n : Nat) → Π (+s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => s
+          | suc k => bytesCat b"[" (bytesCat (recWrap k s) b"]")
+
+    def checkTwo : run Π (+a : Bytes) → Π (+b : Bytes) → U64 :=
+      λ (+a : Bytes) → λ (+b : Bytes) →
+        match (bytesEq a b"[[hi]]") motive (λ _ → U64)
+          | wtrue =>
+              (match (bytesEq b b"[xyz]") motive (λ _ → U64)
+                | wtrue => bytesLen (bytesCat a b)
+                | wfalse => toU64 0)
+          | wfalse => toU64 0
+
+    def callRecTwice : run Π (+s : Bytes) → U64 :=
+      λ (+s : Bytes) →
+        checkTwo (recWrap (suc (suc 0)) s) (recWrap (suc 0) b"xyz")
+
+    def addByte : run Π (+acc : U64) → Π (b : U8) → U64 :=
+      λ (+acc : U64) → λ (b : U8) → addi acc (asU64 b)
+
+    def unconsSum : run Π (fuel : Nat) → Π (+s : Slice) → Π (+acc : U64) → U64 :=
+      λ (fuel : Nat) → λ (+s : Slice) → λ (+acc : U64) →
+        match fuel motive (λ _ → U64)
+          | 0 => acc
+          | suc f1 =>
+              (match (sliceUncons s) motive (λ _ → U64)
+                | nothing => acc
+                | just p => let (b, rest) = p in unconsSum f1 rest (addByte acc b))
+
+    def sumBytes : run Π (+s : Slice) → U64 :=
+      λ (+s : Slice) → unconsSum (toNat (sliceLen s)) s (toU64 0)
+
+    def growLoop : run Π (n : Nat) → Π (+acc : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+acc : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => acc
+          | suc k => growLoop k (bytesCat acc b"0123456789abcdef")
+
+    def checkPrefix : run Π (+prefix : Bytes) → Π (n : Nat) → U64 :=
+      λ (+prefix : Bytes) → λ (n : Nat) →
+        checkPrefixDone prefix (growLoop n b"")
+
+    def checkPrefixDone : run Π (+prefix : Bytes) → Π (+grown : Bytes) → U64 :=
+      λ (+prefix : Bytes) → λ (+grown : Bytes) →
+        match (bytesEq prefix b"HEAD:OK:") motive (λ _ → U64)
+          | wtrue => bytesLen (bytesCat prefix grown)
+          | wfalse => toU64 0
+
+    def arenaStress : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → checkPrefix (bytesCat b"HEAD:" b"OK:") n
+    """
+
+    calls = [
+      {"callRecTwice", [{:slice, "hi"}], :u64},
+      {"sumBytes", [{:slice, "ABC"}], :u64},
+      {"sumBytes", [{:slice, ""}], :u64},
+      {"arenaStress", [{:nat, "10"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    # Stress arena compaction well past 64 KB high-water mark:
+    # 120 * 16 = 1920 bytes grown, ~116 KB of intermediate allocations.
+    # Verifies both `grown` (1920B) and outer live `prefix` ("HEAD:OK:", 8B) survive compaction.
+    stress_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 120.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    PROCEDURE DIVISION.
+        CALL "ARENASTRESS" USING BY REFERENCE N R
+        MOVE R TO Z
+        DISPLAY FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    assert String.trim(compile_run(dir, cob, stress_drv)) == "1928"
+  end
+
+  @tag skip: @cobc_skip
+  test "large single-step arena allocations near and past capacity boundary match Muro.Run without crashing" do
+    chunk = String.duplicate("A", 2048)
+
+    make_burn = fn fn_name, count ->
+      inner = "#{fn_name} k (bytesCat chunk chunk)"
+
+      nested =
+        if count <= 1 do
+          inner
+        else
+          Enum.reduce((count - 1)..1//-1, inner, fn i, acc ->
+            "(λ (+w#{i} : Bytes) → #{acc}) (bytesCat chunk chunk)"
+          end)
+        end
+
+      """
+      def #{fn_name} : run Π (n : Nat) → Π (+acc : Bytes) → Bytes :=
+        λ (n : Nat) → λ (+acc : Bytes) →
+          match n motive (λ _ → Bytes)
+            | 0 => acc
+            | suc k => #{nested}
+
+      def #{fn_name}Len : run Π (n : Nat) → U64 :=
+        λ (n : Nat) → bytesLen (#{fn_name} n b"")
+      """
+    end
+
+    inner_two = "burnTwo k (bytesCat chunk chunk) (bytesCat chunk chunk)"
+
+    nested_two =
+      Enum.reduce(19..1//-1, inner_two, fn i, acc ->
+        "(λ (+w#{i} : Bytes) → #{acc}) (bytesCat chunk chunk)"
+      end)
+
+    src21 = """
+    def chunk : run Bytes := b"#{chunk}"
+
+    #{make_burn.("burn21", 21)}
+    """
+
+    {dir21, cob21} = emit!(src21)
+
+    assert_matches(dir21, cob21, [
+      {"burn21Len", [{:nat, "1"}], :u64},
+      {"burn21Len", [{:nat, "2"}], :u64},
+      {"burn21Len", [{:nat, "5"}], :u64}
+    ])
+
+    src = """
+    def chunk : run Bytes := b"#{chunk}"
+
+    #{make_burn.("burn20", 20)}
+    #{make_burn.("burn21", 21)}
+    #{make_burn.("burn25", 25)}
+
+    def burnTwo : run Π (n : Nat) → Π (+a : Bytes) → Π (+b : Bytes) → U64 :=
+      λ (n : Nat) → λ (+a : Bytes) → λ (+b : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => addi (bytesLen a) (bytesLen b)
+          | suc k => #{nested_two}
+
+    def burnTwoRun : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → burnTwo n b"" b""
+
+    def checkOuter : run Π (+outer : Bytes) → Π (+res : Bytes) → U64 :=
+      λ (+outer : Bytes) → λ (+res : Bytes) →
+        match (bytesEq outer (bytesCat b"PRE:" b"OK")) motive (λ _ → U64)
+          | wtrue => addi (bytesLen outer) (bytesLen res)
+          | wfalse => toU64 0
+
+    def burnOuter : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        (λ (+outer : Bytes) → checkOuter outer (burn21 n b"")) (bytesCat b"PRE:" b"OK")
+    """
+
+    calls = [
+      {"burn20Len", [{:nat, "1"}], :u64},
+      {"burn20Len", [{:nat, "3"}], :u64},
+      {"burn21Len", [{:nat, "1"}], :u64},
+      {"burn21Len", [{:nat, "2"}], :u64},
+      {"burn21Len", [{:nat, "5"}], :u64},
+      {"burn25Len", [{:nat, "1"}], :u64},
+      {"burn25Len", [{:nat, "3"}], :u64},
+      {"burnTwoRun", [{:nat, "1"}], :u64},
+      {"burnTwoRun", [{:nat, "3"}], :u64},
+      {"burnOuter", [{:nat, "3"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+  end
+
+  @tag skip: @cobc_skip
+  test "shadowed lambda, let, letp, and match binders emit and match Muro.Run" do
+    src = """
+    data PairU : Type where
+      mkP : U64 → U64 → PairU
+
+    def shadow : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        (λ (a : Nat) → (λ (b : Nat) → a) (suc 0)) b
+
+    def shadowFree : run Π (x : Nat) → Π (y : Nat) → Nat :=
+      λ (x : Nat) → λ (y : Nat) →
+        (λ (a : Nat) → (λ (y : Nat) → a) (suc 0)) y
+
+    def shadowPlus : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        (λ (a : Nat) → (λ (b : Nat) → plus a b) (suc (suc 0))) b
+
+    def shadowLetp : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) →
+        let (a, b) = (b, a) in subi a b
+
+    def shadowMatch : run Π (x : Nat) → Π (+y : Nat) → Nat :=
+      λ (x : Nat) → λ (+y : Nat) →
+        (λ (a : Nat) →
+          match x motive (λ _ → Nat)
+            | 0 => a
+            | suc y => plus a y) y
+
+    def buildP : run Π (a : U64) → Π (b : U64) → PairU :=
+      λ (a : U64) → λ (b : U64) → mkP a b
+
+    def shadowData : run Π (x : U64) → Π (y : U64) → U64 :=
+      λ (x : U64) → λ (y : U64) →
+        match (buildP y x) motive (λ _ → U64)
+          | mkP x y => subi x y
+
+    def shadowDupParam : run Π (x : Nat) → Π (x : Nat) → Nat :=
+      λ (x : Nat) → λ (x : Nat) → x
+    """
+
+    calls = [
+      {"shadow", [{:nat, "7"}, {:nat, "3"}], :nat},
+      {"shadow", [{:nat, "3"}, {:nat, "7"}], :nat},
+      {"shadowFree", [{:nat, "7"}, {:nat, "3"}], :nat},
+      {"shadowFree", [{:nat, "3"}, {:nat, "7"}], :nat},
+      {"shadowPlus", [{:nat, "7"}, {:nat, "3"}], :nat},
+      {"shadowLetp", [{:u64, "2"}, {:u64, "10"}], :u64},
+      {"shadowMatch", [{:nat, "0"}, {:nat, "9"}], :nat},
+      {"shadowMatch", [{:nat, "4"}, {:nat, "9"}], :nat},
+      {"shadowData", [{:u64, "2"}, {:u64, "10"}], :u64},
+      {"shadowDupParam", [{:nat, "11"}, {:nat, "29"}], :nat}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+  end
+
+  @tag skip: @cobc_skip
+  test "mutual-TCO self-calls with overlapping slots for subi, addi, bytesCat, and noti match Muro.Run" do
+    src = """
+    def downSub : run Π (+ n : Nat) → Π (+ x : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => downSub k (subi x (toU64 1))
+                | suc j => upSub j x)
+
+    def upSub : run Π (+ n : Nat) → Π (+ x : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k => downSub k x
+
+    def downAdd : run Π (+ n : Nat) → Π (+ x : U64) → Π (+ y : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) → λ (+ y : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => downAdd k (addi y x) y
+                | suc j => upAdd j x y)
+
+    def upAdd : run Π (+ n : Nat) → Π (+ x : U64) → Π (+ y : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) → λ (+ y : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k => downAdd k x y
+
+    def tickCat : run Π (+ n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (+ n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 =>
+              (match (bytesEq s b"ABXY") motive (λ _ → U64)
+                | wtrue => toU64 1
+                | wfalse => bytesLen s)
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => tickCat k (bytesCat s b"XY")
+                | suc j => tockCat j (bytesCat s b"Q"))
+
+    def tockCat : run Π (+ n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (+ n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen s
+          | suc k => tickCat k s
+
+    def downSwap : run Π (+ n : Nat) → Π (+ x : U64) → Π (+ y : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) → λ (+ y : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => downSwap k (subi y x) (noti x)
+                | suc j => upSwap j x y)
+
+    def upSwap : run Π (+ n : Nat) → Π (+ x : U64) → Π (+ y : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) → λ (+ y : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k => downSwap k x y
+
+    def tickCat3 : run Π (+ n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (+ n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 =>
+              (match (bytesEq s b"[AB]") motive (λ _ → U64)
+                | wtrue => toU64 1
+                | wfalse => bytesLen s)
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => tickCat3 k (bytesCat (bytesCat b"[" s) b"]")
+                | suc j => tockCat3 j s)
+
+    def tockCat3 : run Π (+ n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (+ n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen s
+          | suc k => tickCat3 k s
+    """
+
+    calls = [
+      {"downSub", [{:nat, "1"}, {:u64, "0"}], :u64},
+      {"downSub", [{:nat, "1"}, {:u64, "5"}], :u64},
+      {"upSub", [{:nat, "2"}, {:u64, "0"}], :u64},
+      {"downAdd", [{:nat, "1"}, {:u64, "9223372036854775808"}, {:u64, "5"}], :u64},
+      {"downAdd", [{:nat, "1"}, {:u64, "5"}, {:u64, "9223372036854775808"}], :u64},
+      {"upAdd", [{:nat, "2"}, {:u64, "9223372036854775808"}, {:u64, "5"}], :u64},
+      {"tickCat", [{:nat, "1"}, {:slice, "AB"}], :u64},
+      {"tickCat", [{:nat, "2"}, {:slice, "AB"}], :u64},
+      {"downSwap", [{:nat, "1"}, {:u64, "10"}, {:u64, "3"}], :u64},
+      {"tickCat3", [{:nat, "1"}, {:slice, "AB"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+  end
+
+  @tag skip: @cobc_skip
+  test "packed components with secondary exports of differing arities and types match Muro.Run" do
+    src = """
+    def countLen : run Π (n : Nat) → U64 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen b"abcd"
+          | suc k => addLen k b"xy"
+
+    def addLen : run Π (n : Nat) → Π (+ s : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen s
+          | suc k => countLen k
+
+    def swapLoop : run Π (n : Nat) → Π (+ a : U64) → Π (+ b : U64) → U64 :=
+      λ (n : Nat) → λ (+ a : U64) → λ (+ b : U64) →
+        match n motive (λ _ → U64)
+          | 0 => a
+          | suc k => swapLoop k b a
+
+    def swapPair : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → swapLoop n (toU64 11) (toU64 22)
+
+    def evenM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 1
+          | suc k => oddM k
+
+    def oddM : run Π (n : Nat) → U8 :=
+      λ (n : Nat) →
+        match n motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc k => evenM k
+    """
+
+    calls = [
+      {"countLen", [{:nat, "0"}], :u64},
+      {"countLen", [{:nat, "1"}], :u64},
+      {"countLen", [{:nat, "2"}], :u64},
+      {"addLen", [{:nat, "0"}, {:slice, "hello"}], :u64},
+      {"addLen", [{:nat, "1"}, {:slice, "hello"}], :u64},
+      {"addLen", [{:nat, "3"}, {:slice, ""}], :u64},
+      {"swapPair", [{:nat, "0"}], :u64},
+      {"swapPair", [{:nat, "3"}], :u64},
+      {"swapLoop", [{:nat, "4"}, {:u64, "7"}, {:u64, "9"}], :u64},
+      {"evenM", [{:nat, "6"}], :u8},
+      {"oddM", [{:nat, "6"}], :u8},
+      {"oddM", [{:nat, "7"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    text = File.read!(cob)
+
+    # Every secondary ENTRY takes its arguments from the leading shared slots.
+    entries = Regex.scan(~r/ENTRY "(MI-[A-Z0-9-]+)" USING BY REFERENCE ([A-Z0-9 ]+)\./, text)
+    assert length(entries) >= 3, text
+
+    for [_, name, using] <- entries do
+      args = String.split(using, " ")
+      expected = Enum.map(1..length(args), &"S#{&1}")
+      assert args == expected, "#{name} uses #{using}"
+    end
+
+    refute text =~ ~r/^01 E\d+-(P\d+|RET)/m
+
+    assert_matches(dir, cob, calls)
+
+    # The same programs under cobc -debug, which checks linkage sizes.
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+    got = run |> String.split("\n", trim: true) |> Enum.map(&String.trim/1)
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  @tag skip: @cobc_skip
+  test "empty and out-of-range slice views run under cobc -debug" do
+    src = """
+    def tilEmpty : run U64 := sliceLen (sliceUntil b"" (toU8 32))
+    def aftEmpty : run U64 := sliceLen (sliceAfter b"" (toU8 32))
+    def tilPast : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil (slice s (toU64 9) (toU64 2)) (toU8 32))
+    def aftPast : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceAfter (slice s (toU64 9) (toU64 2)) (toU8 32))
+    def tilZero : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil (slice s (toU64 4) (toU64 0)) (toU8 32))
+    def tilIn : run Π (+ s : Bytes) → U64 :=
+      λ (+ s : Bytes) → sliceLen (sliceUntil s (toU8 32))
+    """
+
+    {dir, cob} = emit!(src)
+
+    driver = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    01 REQ.
+       03 REQ-L USAGE BINARY-LONG UNSIGNED.
+       03 REQ-B PIC X(4096).
+    PROCEDURE DIVISION.
+        CALL "TILEMPTY" USING BY REFERENCE R
+        MOVE R TO Z
+        DISPLAY "tilEmpty " FUNCTION TRIM(Z)
+        CALL "AFTEMPTY" USING BY REFERENCE R
+        MOVE R TO Z
+        DISPLAY "aftEmpty " FUNCTION TRIM(Z)
+        MOVE 5 TO REQ-L
+        MOVE "ab cd" TO REQ-B(1:5)
+        CALL "TILPAST" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilPast " FUNCTION TRIM(Z)
+        CALL "AFTPAST" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "aftPast " FUNCTION TRIM(Z)
+        CALL "TILZERO" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilZero " FUNCTION TRIM(Z)
+        CALL "TILIN" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "tilIn " FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    book = Path.join(dir, "book.muro")
+    assert {:ok, "0"} = Muro.Run.eval(book, "tilEmpty", [])
+    assert {:ok, "0"} = Muro.Run.eval(book, "aftEmpty", [])
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver)
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    assert run |> String.split("\n", trim: true) |> Enum.map(&String.trim/1) == [
+             "tilEmpty 0",
+             "aftEmpty 0",
+             "tilPast 0",
+             "aftPast 0",
+             "tilZero 0",
+             "tilIn 2"
+           ]
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -570,12 +1255,14 @@ defmodule Muro.Emit.CobolLiveTest do
     01 I64V USAGE BINARY-DOUBLE SIGNED.
     01 AN USAGE BINARY-DOUBLE UNSIGNED.
     01 BN USAGE BINARY-DOUBLE UNSIGNED.
+    01 CN USAGE BINARY-DOUBLE UNSIGNED.
     01 AU USAGE BINARY-CHAR UNSIGNED.
     01 BU USAGE BINARY-CHAR UNSIGNED.
     01 AI USAGE BINARY-DOUBLE SIGNED.
     01 BI USAGE BINARY-DOUBLE SIGNED.
     01 A64 USAGE BINARY-DOUBLE UNSIGNED.
     01 B64 USAGE BINARY-DOUBLE UNSIGNED.
+    01 C64 USAGE BINARY-DOUBLE UNSIGNED.
     01 A32 USAGE BINARY-LONG UNSIGNED.
     01 B32 USAGE BINARY-LONG UNSIGNED.
     01 REQ.
@@ -621,8 +1308,10 @@ defmodule Muro.Emit.CobolLiveTest do
 
   defp nth(:nat, 1), do: "AN"
   defp nth(:nat, 2), do: "BN"
+  defp nth(:nat, 3), do: "CN"
   defp nth(:u64, 1), do: "A64"
   defp nth(:u64, 2), do: "B64"
+  defp nth(:u64, 3), do: "C64"
   defp nth(:u32, 1), do: "A32"
   defp nth(:u32, 2), do: "B32"
   defp nth(:u8, 1), do: "AU"
