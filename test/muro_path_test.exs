@@ -149,6 +149,27 @@ defmodule Muro.PathTest do
       assert text =~ "accept lib/muro/std/path.muro\n"
       assert text =~ "accept examples/path_funext.muro\n"
       assert text =~ "2 books: 2 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+
+      large_dir = System.tmp_dir!()
+      large_name = "muro_path_large_#{System.unique_integer([:positive])}.muro"
+      large_tmp = Path.join(large_dir, large_name)
+
+      try do
+        File.write!(large_tmp, "def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}\n")
+
+        assert {:ok, refuse_text} =
+                 Agree.run(
+                   root: large_dir,
+                   checker: Path.expand(checker),
+                   paths: [large_name],
+                   allow: Path.expand("scripts/agda-agree/allow.txt")
+                 )
+
+        assert refuse_text =~ "refuse #{large_name}\n"
+        assert refuse_text =~ "1 books: 0 accept, 1 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+      after
+        File.rm(large_tmp)
+      end
     end
   end
 
@@ -346,6 +367,21 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} = check_src(f32_path)
       assert msg =~ "kernel identity is not defined on F32"
+
+      large_fiber = """
+      def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}
+      """
+
+      assert {:error, msg} = check_src(large_fiber)
+      assert msg =~ "Type has no type"
+
+      kind_fiber = """
+      def F : spec Nat → Type := λ (_ : Nat) → Nat
+      def bad : spec Type := {F ≡ F : (_ : I) → Nat → Type}
+      """
+
+      assert {:error, msg} = check_src(kind_fiber)
+      assert msg =~ "Type has no type"
     end
 
     test "enforces affinity inside path abstractions" do
@@ -618,6 +654,37 @@ defmodule Muro.PathTest do
       after
         File.rm(fill_tmp)
       end
+
+      lsp_src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def p : evidence {box 0 ≡ box 0 : (_ : I) → Box Nat} :=
+        λ (_ : I) → box 0
+
+      def unbox-path : evidence {0 ≡ 0 : (i : I) → Nat} :=
+        λ (j : I) →
+          match (p @ j) motive (λ _ → Nat)
+            | box x => x
+      """
+
+      lsp_path = Path.join(System.tmp_dir!(), "muro_path_lsp.muro")
+      analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src)
+      assert analysis.diagnostics == []
+
+      # Line 6 (0-indexed): `def unbox-path : evidence {0 ≡ 0 : (i : I) → Nat} :=`
+      # `(i : I)` starts at column 36 (`i` at 36).
+      hover_i = Muro.Lsp.Analyze.hover(analysis, %{"line" => 6, "character" => 36})
+      assert hover_i["contents"]["value"] =~ "i : I"
+      refute hover_i["contents"]["value"] =~ "+i : I"
+
+      # Line 7: `  λ (j : I) →` (`j` at column 5).
+      hover_j = Muro.Lsp.Analyze.hover(analysis, %{"line" => 7, "character" => 5})
+      assert hover_j["contents"]["value"] =~ "j : I"
+
+      # Line 9: `      | box x => x` (`x` at column 12, inferred via `p @ j : Box Nat`).
+      hover_x = Muro.Lsp.Analyze.hover(analysis, %{"line" => 9, "character" => 12})
+      assert hover_x["contents"]["value"] =~ "x : Nat"
     end
   end
 end

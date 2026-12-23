@@ -1083,8 +1083,8 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl
     → σ , Γ ⊢[ m ] inot r ⇒ ivl
 
-  ⇒-pathP : ∀ {A a0 a1}
-    → σ , ext Γ reuse ivl ⊢ A wf
+  ⇒-pathP : ∀ {A a0 a1}                               -- fiber small
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
     → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0
     → σ , Γ ⊢[ spec ] a1 ⇐ inst A i1
     → σ , Γ ⊢[ spec ] pathP A a0 a1 ⇒ typ
@@ -3114,11 +3114,11 @@ mutual
     if eqMode m run then fail "no promotion: interval reversal in run mode"
     else check k σ rs Γ m r ivl >>= λ u → ok (ivl , u)
 
-  -- ⇒-pathP
+  -- ⇒-pathP; the fiber must be small, because papp projects into it.
   infer′ k σ rs Γ (pathP _ _ _) run _  = fail "no promotion: path type is an erased term"
   infer′ k σ rs Γ (pathP _ _ _) evid _ = fail "no promotion: path type is an erased term"
   infer′ k σ rs Γ (pathP A a0 a1) spec _ =
-    checkTy k σ (extRec rs false false) (ext Γ reuse ivl) A >>
+    check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>
     floatIdOk k σ A >>
     check k σ rs Γ spec a0 (inst A i0) >>
     check k σ rs Γ spec a1 (inst A i1) >>

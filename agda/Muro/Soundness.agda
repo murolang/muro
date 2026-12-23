@@ -1626,28 +1626,29 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-inot {r = r} Fr) eq with eqMode m ru
 infer-sound k σ rs run hd G FΓ (f-pathP _ _ _) eq = ⊥-elim (fail≢ok eq)
 infer-sound k σ rs evid hd G FΓ (f-pathP _ _ _) eq = ⊥-elim (fail≢ok eq)
 infer-sound k σ rs {Γ = Γ} spec hd G FΓ (f-pathP {A = A} {a = a0} {b = a1} FA Fa0 Fa1) eq
-  with checkTy k σ (extRec rs false false) (ext Γ reuse ivl) A in teq
+  with check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ in teq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok tt with floatIdOk k σ A
+... | ok uA with floatIdOk k σ A
 ...   | fail _ = ⊥-elim (fail≢ok eq)
 ...   | ok tt with check k σ rs Γ spec a0 (inst A i0) in a0eq
 ...     | fail _ = ⊥-elim (fail≢ok eq)
 ...     | ok ua0 with check k σ rs Γ spec a1 (inst A i1) in a1eq
 ...       | fail _ = ⊥-elim (fail≢ok eq)
 ...       | ok ua1 with ok-inj eq
-...         | refl = pathGo (checkTy-sound k σ (extRec rs false false) G (FragCtx-ext FΓ f-ivl) FA teq)
+...         | refl = pathGo (check-sound k σ (extRec rs false false) spec G (FragCtx-ext FΓ f-ivl) FA f-typ teq)
                        (check-sound k σ rs spec G FΓ Fa0 (Frag-inst FA f-i0) a0eq)
                        (check-sound k σ rs spec G FΓ Fa1 (Frag-inst FA f-i1) a1eq)
   where
-    pathGo : ∀ {ua0 ua1} → TyR σ (ext Γ reuse ivl) A
+    pathGo : ∀ {uA ua0 ua1} → Chk {σ} (ext Γ reuse ivl) spec A typ uA
       → Chk {σ} Γ spec a0 (inst A i0) ua0 → Chk {σ} Γ spec a1 (inst A i1) ua1
       → Inf {σ} Γ spec (pathP A a0 a1) typ u0s
-    pathGo (ty WA) (chk Da0) (chk Da1) = inf f-typ (⇒-pathP WA Da0 Da1) ≈-refl
-    pathGo (ty _) (chk _) (chk′ _) = miss
-    pathGo (ty _) (chk _) miss = miss
-    pathGo (ty _) (chk′ _) _ = miss
-    pathGo (ty _) miss _ = miss
-    pathGo ty-miss _ _ = miss
+    pathGo (chk DA) (chk Da0) (chk Da1) = inf f-typ (⇒-pathP DA Da0 Da1) ≈-refl
+    pathGo (chk _) (chk _) (chk′ _) = miss
+    pathGo (chk _) (chk _) miss = miss
+    pathGo (chk _) (chk′ _) _ = miss
+    pathGo (chk _) miss _ = miss
+    pathGo (chk′ _) _ _ = miss
+    pathGo miss _ _ = miss
 infer-sound k σ rs m hd G FΓ (f-plam _) eq = ⊥-elim (fail≢ok eq)
 infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-papp {p = p} {r = r} Fp Fr) eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)

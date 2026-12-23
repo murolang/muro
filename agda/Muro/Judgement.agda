@@ -408,8 +408,8 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ u
     → σ , Γ ⊢[ m ] inot r ⇒ ivl ⊣ u
 
-  ⇒-pathP : ∀ {A a0 a1 u0 u1}
-    → σ , ext Γ reuse ivl ⊢ A wf
+  ⇒-pathP : ∀ {A a0 a1 uA u0 u1}
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
     → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0 ⊣ u0
     → σ , Γ ⊢[ spec ] a1 ⇐ inst A i1 ⊣ u1
     → σ , Γ ⊢[ spec ] pathP A a0 a1 ⇒ typ ⊣ u0s

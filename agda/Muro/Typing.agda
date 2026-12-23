@@ -312,7 +312,7 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨[ m ] r ∶ ivl
     → σ , Γ ⊨⁰[ m ] inot r ∶ ivl
   t-pathP : ∀ {A a0 a1}
-    → σ , ext Γ reuse ivl ⊨ A wf
+    → σ , ext Γ reuse ivl ⊨[ spec ] A ∶ typ
     → σ , Γ ⊨[ spec ] a0 ∶ inst A i0
     → σ , Γ ⊨[ spec ] a1 ∶ inst A i1
     → σ , Γ ⊨⁰[ spec ] pathP A a0 a1 ∶ typ
@@ -553,7 +553,7 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h t-i0 = t-i0
 ⊨⁰-mode h t-i1 = t-i1
 ⊨⁰-mode h (t-inot D) = t-inot (⊨-mode h D)
-⊨⁰-mode ≤ᵐ-spec (t-pathP W Da0 Da1) = t-pathP W Da0 Da1
+⊨⁰-mode ≤ᵐ-spec (t-pathP DA Da0 Da1) = t-pathP DA Da0 Da1
 ⊨⁰-mode h (t-plam Dt b0 b1) = t-plam (⊨-mode h Dt) b0 b1
 ⊨⁰-mode h (t-papp Dp Dr) = t-papp (⊨-mode h Dp) (⊨-mode h Dr)
 
@@ -965,8 +965,8 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ⊨⁰-ren r t-i0 = t-i0
 ⊨⁰-ren r t-i1 = t-i1
 ⊨⁰-ren r (t-inot D) = t-inot (⊨-ren r D)
-⊨⁰-ren {ρ = ρ} r (t-pathP {A = A} W Da0 Da1) =
-  t-pathP (wf-ren (Ren-lift r reuse ivl) W)
+⊨⁰-ren {ρ = ρ} r (t-pathP {A = A} DA Da0 Da1) =
+  t-pathP (⊨-ren (Ren-lift r reuse ivl) DA)
     (⊨-≡ (ren-inst ρ A i0) (⊨-ren r Da0))
     (⊨-≡ (ren-inst ρ A i1) (⊨-ren r Da1))
 ⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} r (t-plam {a0 = a0} {a1 = a1} {t = t} Dt b0 b1) =
@@ -1459,8 +1459,8 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub lm s t-i0 = conv t-i0 ≈-refl
 ⊨⁰-sub lm s t-i1 = conv t-i1 ≈-refl
 ⊨⁰-sub lm s (t-inot D) = conv (t-inot (⊨-sub lm s D)) ≈-refl
-⊨⁰-sub {τ = τ} lm s (t-pathP {A = A} W Da0 Da1) =
-  conv (t-pathP (wf-sub (Subst-lifts s reuse ivl) W)
+⊨⁰-sub {τ = τ} lm s (t-pathP {A = A} DA Da0 Da1) =
+  conv (t-pathP (⊨-sub ≤ᵐ-spec-top (Subst-lifts s reuse ivl) DA)
           (⊨-≡ (sub-inst τ A i0) (⊨-sub ≤ᵐ-spec-top s Da0))
           (⊨-≡ (sub-inst τ A i1) (⊨-sub ≤ᵐ-spec-top s Da1)))
     ≈-refl
@@ -1656,7 +1656,7 @@ forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
 forget-⇒ (⇒-i0 _) = conv t-i0 ≈-refl
 forget-⇒ (⇒-i1 _) = conv t-i1 ≈-refl
 forget-⇒ (⇒-inot _ D) = conv (t-inot (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-pathP W Da0 Da1) = conv (t-pathP (forget-wf W) (forget-⇐ Da0) (forget-⇐ Da1)) ≈-refl
+forget-⇒ (⇒-pathP DA Da0 Da1) = conv (t-pathP (forget-⇐ DA) (forget-⇐ Da0) (forget-⇐ Da1)) ≈-refl
 forget-⇒ (⇒-papp _ Dp c Dr _) = conv (t-papp (conv-≈ (forget-⇒ Dp) c) (forget-⇐ Dr)) ≈-refl
 
 forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c

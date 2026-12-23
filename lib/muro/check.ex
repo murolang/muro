@@ -3827,18 +3827,20 @@ defmodule Muro.Check do
         with {:ok, u} <- check(k, book, rs, gamma, m, r, :ivl),
              do: {:ok, {:ivl, u}}
 
-      # ⇒-pathP
+      # ⇒-pathP; the fiber must be small, because papp projects into it.
       {m, {:pathp, _, _, _, _}} when m in [:run, :evidence] ->
         {:error, "no promotion: path type is an erased term"}
 
       {:spec, {:pathp, x, a, a0, a1}} ->
-        with :ok <-
-               check_ty(
+        with {:ok, _} <-
+               check(
                  k,
                  book,
                  push_name(ext_rec(rs, false, false), x),
                  ext(gamma, :reuse, :ivl),
-                 a
+                 :spec,
+                 a,
+                 :typ
                ),
              :ok <- float_id_ok(k, book, a),
              {:ok, _} <- check(k, book, rs, gamma, :spec, a0, Subst.inst(a, :i0)),

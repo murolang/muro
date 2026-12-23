@@ -650,6 +650,26 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
+  defp walk_node({:plam, x, body}, {loc, [sbody]}, env, tok_span, src, analysis) do
+    node_off = loc_to_byte(src, loc)
+    body_off = loc_to_byte(src, elem(sbody, 0))
+    binder_span = find_binder_token_between(src, x, node_off, body_off)
+
+    binder = %{
+      name: x,
+      qty: :reuse,
+      type_named: {:var, "I"},
+      type_names: env_names(env),
+      def_span: binder_span
+    }
+
+    if binder_span != nil and binder_span == tok_span do
+      {:binder, binder, tok_span}
+    else
+      walk_node(body, sbody, [binder | env], tok_span, src, analysis)
+    end
+  end
+
   defp walk_node({:rwt, eq, x, p, body}, {_loc, [seq, sp, sbody]}, env, tok_span, src, analysis) do
     eq_off = loc_to_byte(src, elem(seq, 0))
     p_off = loc_to_byte(src, elem(sp, 0))
@@ -885,7 +905,10 @@ defmodule Muro.Lsp.Analyze do
   # -- Formatting hover markdown --------------------------------------------
 
   defp format_binder_hover(binder) do
-    q = qty_prefix(binder.qty)
+    q =
+      if binder.qty == :reuse and binder.type_named in [{:var, "I"}, :ivl],
+        do: "",
+        else: qty_prefix(binder.qty)
 
     type_str =
       case binder.type_named do
