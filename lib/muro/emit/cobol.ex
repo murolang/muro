@@ -5628,7 +5628,14 @@ defmodule Muro.Emit.Cobol do
           ]
       end
 
-    emit(%{st | need_views: true}, scan ++ finish)
+    lines =
+      [
+        "IF #{sl} = 0",
+        "MOVE ZERO TO #{piece(dest, "L")}",
+        "ELSE"
+      ] ++ scan ++ finish ++ ["END-IF"]
+
+    emit(%{st | need_views: true}, lines)
   end
 
   defp split_lines(s, b, dest, st, which) do

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.36
+
+- Optimize the COBOL backend (`--backend cobol`) with zero-copy slice views (`BASED` views backed by literals, linkage buffers, and a compacting arena), small-helper inlining, `PERFORM` packing into shared paragraphs, mutual tail-call optimization, and native fixed-width integer arithmetic.
+- Fix COBOL emitter correctness issues found during review: exact arena compaction bounds, `simplify_ir` shadowing capture, mutual-TCO self-call argument aliasing, `tail` flag leakage across `isolate/3` and single-constructor `match_on` arms, and empty or out-of-range slice views leaving a null `BASED` pointer under `cobc -debug` in `sliceUntil`/`sliceAfter`.
+
 ## 0.28.35
 
 - **Windows x86_64 release binary (`mix.exs`, `.github/workflows/release.yml`, `scripts/release-windows-smoke.ps1`).** Adds the `windows_x86_64` Burrito target (`include_executables_for: [:unix, :windows]`), installs 7-Zip (`7zip` / `p7zip-full`) in the release workflow to unpack the Windows ERTS, and publishes `muro-<version>-windows-x86_64.exe` with its `.sha256` checksum as a raw executable. Splits publishing behind a `windows-latest` smoke job (`scripts/release-windows-smoke.ps1`) that verifies the checksum, `--version`, built-in `check`, `examples/half_ok.muro`, `std:bool.muro`, and `emit --backend rust` before any GitHub release assets are attached, and runs the build and both smokes (without publishing) on pull requests that touch release build inputs.
