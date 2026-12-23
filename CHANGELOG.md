@@ -1,12 +1,23 @@
 # Changelog
 
-## 0.28.39
+## 0.28.41
 
 Adds walled dependent path types `{a ≡ b : (i : I) → A}` over the interval sort `I` and axiom-free function extensionality (`std:path.muro`), verified under `--safe --without-K` across the Agda kernel and mirrored in Elixir.
 
 - **Interval sort and dependent paths in the Agda kernel (`agda/Muro/Syntax.agda`, `agda/Muro/Subst.agda`, `agda/Muro/Reduction.agda`, `agda/Muro/Convert.agda`, `agda/Muro/Check.agda`, `agda/Muro/Judgement.agda`, `agda/Muro/Wall*.agda`, `agda/Muro/Typing.agda`, `agda/Muro/Consistency.agda`, `agda/Muro/Soundness*.agda`, `agda/Muro/Productive*.agda`, `agda/Muro/Agree.agda`, `agda/Muro/Beam.agda`, `agda/Muro/IR*.agda`).** Adds `ivl`, `i0`, `i1`, `inot`, `pathP` (with small fiber `A : Type`), `plam`, and `papp` to `Tm` and `Frag`, proves confluence (`tri`, `confluence`), conversion injectivity (`≈-pathP-inj`), mode-wall exclusion (`specHead ivl = true`, `specHead (pathP _ _ _) = true`, `no-run-plam`, `no-run-papp`, `no-run-i0`, `no-run-i1`, `no-run-inot`), non-smallness of `I` (`I : Type`, `Π (i : I) → A`, ordinary `λ` over `I`, identity/path over `I`, and `I`-typed data fields have no derivation and are refused), directed boundary equivalence `≈ᵇ` / `≈ᵇ⊨` with `Check.bdry` soundness (`bdry-sound`), subject reduction (`pres⁰`), closed-evidence progress and consistency (`progress-⇐`, `Empty-nf`, `Empty-nf⊨`), checker soundness (`infer-sound`, `check-sound`), and productivity (`accepted-productive`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged.
 - **Elixir mirror and surface syntax (`lib/muro/ast.ex`, `lib/muro/words.ex`, `lib/muro/parser.ex`, `lib/muro/print.ex`, `lib/muro/subst.ex`, `lib/muro/check.ex`, `lib/muro/grade.ex`, `lib/muro/agree.ex`, `lib/muro/ir.ex`, `lib/muro/emit/mbi.ex`).** Parses `{a ≡ b : (i : I) → A}`, `λ (i : I) → t`, `p @ r`, and `~r` (while keeping declared constructors named `I`, bound variables `i0`/`i1`, and whitespace-separated stream bisimulation `s ~ t` compatible), implements `whnf`, conversion, boundary projection `bdry`, mode-wall refusals, grade checking, and `Muro.Agree` serialization. Runtime IR and all code emitters stay untouched.
 - **Standard library `std:path.muro`, example, tests, and manual (`lib/muro/std/path.muro`, `lib/muro/std.ex`, `examples/path_funext.muro`, `test/muro_path_test.exs`, `manual/`).** Ships `reflP`, `symP`, `congP`, `idToPath`, `funext`, `funextD`, `happly`, `happlyD`, `symP2`, `congP2`, and `funext2` with zero axioms, adds `examples/path_funext.muro` proving extensional equality between two `run` implementations of doubling on `Nat`, and documents the grammar, mode wall, limits, and proof coverage.
+
+## 0.28.40
+
+- A COBOL check that a slice starts with a byte literal is one length test and one compare. The literal is not copied into its own slice first.
+
+## 0.28.39
+
+- `mix muro.agree` judges books on `--jobs N` workers. N is a positive integer and the default is 2. `--jobs 1` is the sequential run. The report stays in the same order. CI runs `make agda-agree` with `--jobs 2`.
+- A pull request skips Agda agreement when every changed file is an emitter under `lib/muro/emit/` other than `lib/muro/emit/nat_prim.ex` and paths under `lib/muro/emit/nat_prim/` (the checker calls that module), a test that is not a `.muro` book, documentation, or a workflow other than `.github/workflows/ci.yml`. `mix.exs`, `ui/mix.exs`, and `ui/test/package_test.exs` also skip when their diff against the pull request base changes only the version pin (`version: "..."` or `@version "..."` in `mix.exs`, and the `{:muro, "~> ..."}` requirement in the other two). Any other hunk in those files, or a copy that was added, deleted, or renamed, runs agreement. Pushes to main and manual runs still run it.
+- A change to a workflow other than `.github/workflows/ci.yml` does not run Agda 2.8.0 or Agda agreement.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.39.
 
 ## 0.28.38
 

@@ -492,7 +492,9 @@ defmodule Muro.Emit.CobolTest do
     assert {:ok, cob} = render(path)
 
     assert cob =~ "PROGRAM-ID. HAS-COFFEE."
-    assert cob =~ ">= 9"
+    coffee = program_body(cob, "HAS-COFFEE")
+    assert coffee =~ ">= 9"
+    refute coffee =~ "ADDRESS OF MK-L"
     assert cob =~ "PROGRAM-ID. HAS-EMPTY."
     refute cob =~ "PIC X(0)"
   end

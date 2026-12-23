@@ -633,6 +633,387 @@ defmodule Muro.CliTest do
     refute text =~ "actions: read"
   end
 
+  test "Agda agreement skips only paths that cannot change the comparison" do
+    ci = File.read!(".github/workflows/ci.yml")
+    assert ci =~ "agree: ${{ steps.diff.outputs.agree }}"
+    assert ci =~ "needs.changes.outputs.agree != 'false'"
+    assert ci =~ "needs.changes.outputs.elixir != 'false'"
+    assert ci =~ "bash scripts/ci_agree_paths.sh HEAD^1"
+    assert ci =~ "lib/muro/emit/nat_prim.ex"
+    assert ci =~ "ui/mix.exs"
+    assert ci =~ "ui/test/package_test.exs"
+    assert ci =~ "agree_decision=true"
+    assert ci =~ "echo \"agree=true\" >> \"$GITHUB_OUTPUT\""
+    assert ci =~ "echo \"agree=false\" >> \"$GITHUB_OUTPUT\""
+    assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)"
+    assert File.read!("Makefile") =~ "mix muro.agree --checker $(AGREE_BIN) --jobs 2"
+
+    for {paths, want} <- agreement_samples() do
+      assert agree_decision(paths) == want, inspect(paths)
+    end
+  end
+
+  test "version-only stamps with allowlisted emitters skip agreement" do
+    repo = agree_repo!()
+    write_agree_tree(repo, "0.28.38", "base")
+    base = agree_commit!(repo, "base")
+
+    write_agree_tree(repo, "0.28.39", "stamp")
+    stamp = agree_commit!(repo, "stamp")
+    assert agree_from_git(repo, base) == "false"
+    assert agree_from_git(repo, base, head: stamp) == "false"
+
+    # The checker reads NatPrim, so that path still runs agreement.
+    nat = Path.join(repo, "lib/muro/emit/nat_prim.ex")
+    File.mkdir_p!(Path.dirname(nat))
+    File.write!(nat, "defmodule Muro.Emit.NatPrim do\nend\n")
+    nested = Path.join(repo, "lib/muro/emit/nat_prim/op.ex")
+    File.mkdir_p!(Path.dirname(nested))
+    File.write!(nested, "defmodule Muro.Emit.NatPrim.Op do\nend\n")
+    agree_commit!(repo, "nat")
+    assert agree_from_git(repo, stamp) == "true"
+
+    # @version and version: on their own lines, plus an emitter edit.
+    agree_reset!(repo, base)
+    File.write!(Path.join(repo, "mix.exs"), ~s(@version "0.28.38"\nversion: "0.28.38",\n))
+    attr_base = agree_commit!(repo, "attr base")
+    File.write!(Path.join(repo, "mix.exs"), ~s(@version "0.28.39"\nversion: "0.28.39",\n))
+
+    File.write!(
+      Path.join(repo, "lib/muro/emit/cobol.ex"),
+      "defmodule Muro.Emit.Cobol do\n  # attr\nend\n"
+    )
+
+    agree_commit!(repo, "attr stamp")
+    assert agree_from_git(repo, attr_base) == "false"
+  end
+
+  test "a non-version edit of a version file runs agreement" do
+    repo = agree_repo!()
+    write_agree_tree(repo, "0.28.38", "base")
+    base = agree_commit!(repo, "base")
+
+    mix = Path.join(repo, "mix.exs")
+    File.write!(mix, String.replace(File.read!(mix), ~s/{:nx, "~> 0.9"/, ~s/{:nx, "~> 0.10"/))
+    agree_commit!(repo, "deps")
+    assert agree_from_git(repo, base) == "true"
+
+    agree_reset!(repo, base)
+    ui = Path.join(repo, "ui/mix.exs")
+    File.write!(ui, String.replace(File.read!(ui), "override: true", "override: false"))
+    agree_commit!(repo, "override")
+    assert agree_from_git(repo, base) == "true"
+
+    agree_reset!(repo, base)
+    pkg = Path.join(repo, "ui/test/package_test.exs")
+
+    File.write!(
+      pkg,
+      String.replace(File.read!(pkg), "opts[:override] == true", "opts[:override] == false")
+    )
+
+    agree_commit!(repo, "assert")
+    assert agree_from_git(repo, base) == "true"
+
+    # A version pin that arrives by add, delete, or rename is not a modification.
+    agree_reset!(repo, base)
+    System.cmd("git", ["rm", "-q", "mix.exs"], cd: repo, env: agree_git_env())
+    agree_commit!(repo, "delete mix.exs")
+    assert agree_from_git(repo, base) == "true"
+
+    agree_reset!(repo, base)
+    System.cmd("git", ["mv", "mix.exs", "mix-renamed.exs"], cd: repo, env: agree_git_env())
+    agree_commit!(repo, "rename mix.exs")
+    assert agree_from_git(repo, base) == "true"
+
+    agree_reset!(repo, base)
+    System.cmd("git", ["rm", "-q", "mix.exs"], cd: repo, env: agree_git_env())
+    dropped = agree_commit!(repo, "drop mix.exs")
+    File.write!(mix, ~s(      version: "0.28.39",\n))
+    agree_commit!(repo, "add mix.exs")
+    assert agree_from_git(repo, dropped) == "true"
+  end
+
+  test "a missing base ref or a failed diff runs agreement" do
+    repo = agree_repo!()
+    write_agree_tree(repo, "0.28.38", "base")
+    base = agree_commit!(repo, "base")
+    write_agree_tree(repo, "0.28.39", "stamp")
+    agree_commit!(repo, "stamp")
+
+    paths = ["mix.exs", "lib/muro/emit/cobol.ex"]
+    assert agree_decision(paths, cd: repo, base: "refs/does-not-exist") == "true"
+    assert agree_decision(paths, cd: repo, base: base, head: "refs/no-such-head") == "true"
+
+    stub = Path.join(repo, "bin")
+    File.mkdir_p!(stub)
+    real_git = System.find_executable("git")
+
+    File.write!(Path.join(stub, "git"), """
+    #!/bin/sh
+    if [ "$1" = "rev-parse" ]; then
+      exec "#{real_git}" "$@"
+    fi
+    echo "fatal: simulated diff failure" >&2
+    exit 128
+    """)
+
+    File.chmod!(Path.join(stub, "git"), 0o755)
+    env = [{"PATH", stub <> ":" <> System.get_env("PATH")}]
+    assert agree_decision(paths, cd: repo, base: base, env: env) == "true"
+  end
+
+  defp agreement_samples do
+    skip = [
+      ["lib/muro/emit/cobol.ex"],
+      [
+        "lib/muro/emit/cobol/pack.ex",
+        "test/muro_emit_cobol_test.exs",
+        "CHANGELOG.md",
+        "manual/cobol.md",
+        "README.md",
+        "llms.txt",
+        "LICENSE",
+        "ui/LICENSE",
+        "manual/manifest.yml",
+        ".github/workflows/release.yml",
+        "docs/js-backend.md",
+        "AGENTS.md"
+      ],
+      ["test/support/foo.ex", "test/fixtures/check-json/slow.json"],
+      [".github/workflows/release.yml"]
+    ]
+
+    run = [
+      [],
+      ["lib/muro/check.ex"],
+      ["lib/muro/emit.ex"],
+      ["lib/mix/tasks/muro.agree.ex"],
+      ["test/fixtures/foo.muro"],
+      ["test/a/b.muro"],
+      ["examples/half_ok.muro"],
+      ["lib/muro/std/bool.muro"],
+      ["lib/muro/prelude.muro"],
+      ["agda/Muro/Check.agda"],
+      ["mix.exs"],
+      ["ui/mix.exs"],
+      ["ui/test/package_test.exs"],
+      [
+        "mix.exs",
+        "ui/mix.exs",
+        "ui/test/package_test.exs",
+        "lib/muro/emit/cobol.ex"
+      ],
+      ["lib/muro/emit/nat_prim.ex"],
+      ["lib/muro/emit/nat_prim/op.ex"],
+      ["lib/muro/emit/cobol/pack.ex", "lib/muro/emit/nat_prim.ex"],
+      ["mix.lock"],
+      ["Makefile"],
+      ["scripts/agda_plan.py"],
+      ["scripts/ci_agree_paths.sh"],
+      ["mise.toml"],
+      [".github/workflows/ci.yml"],
+      ["lib/muro/emit/cobol.ex", "lib/muro/check.ex"],
+      ["ui/lib/muro_visor.ex"],
+      ["core-erlang/book.muro"]
+    ]
+
+    Enum.map(skip, &{&1, "false"}) ++ Enum.map(run, &{&1, "true"})
+  end
+
+  defp agree_decision(paths, opts \\ []) do
+    input =
+      case paths do
+        [] -> ""
+        _ -> Enum.join(paths, "\n") <> "\n"
+      end
+
+    file =
+      Path.join(System.tmp_dir!(), "muro-agree-paths-#{System.unique_integer([:positive])}")
+
+    File.write!(file, input)
+    script = Path.expand("scripts/ci_agree_paths.sh")
+    base = Keyword.get(opts, :base, "")
+    head = Keyword.get(opts, :head, "")
+    cd = Keyword.get(opts, :cd, File.cwd!())
+    cmd_opts = [cd: cd]
+    cmd_opts = if opts[:env], do: Keyword.put(cmd_opts, :env, opts[:env]), else: cmd_opts
+
+    try do
+      {out, 0} =
+        System.cmd(
+          "bash",
+          ["-c", "bash \"$1\" \"$2\" \"$3\" < \"$4\"", "bash", script, base, head, file],
+          cmd_opts
+        )
+
+      String.trim(out)
+    after
+      File.rm(file)
+    end
+  end
+
+  defp agree_repo! do
+    repo =
+      Path.join(System.tmp_dir!(), "muro-agree-repo-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(repo)
+    on_exit(fn -> File.rm_rf!(repo) end)
+    agree_git!(repo, ["init", "-q"])
+    repo
+  end
+
+  defp agree_git_env do
+    [
+      {"GIT_CONFIG_GLOBAL", "/dev/null"},
+      {"GIT_CONFIG_SYSTEM", "/dev/null"},
+      {"GIT_CONFIG_NOSYSTEM", "1"},
+      {"GIT_AUTHOR_NAME", "Test"},
+      {"GIT_AUTHOR_EMAIL", "test@example.com"},
+      {"GIT_COMMITTER_NAME", "Test"},
+      {"GIT_COMMITTER_EMAIL", "test@example.com"}
+    ]
+  end
+
+  defp agree_git!(repo, args) do
+    {out, status} =
+      System.cmd(
+        "git",
+        [
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com"
+        ] ++
+          args,
+        cd: repo,
+        env: agree_git_env(),
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    out
+  end
+
+  defp agree_commit!(repo, message) do
+    agree_git!(repo, ["add", "-A"])
+    agree_git!(repo, ["commit", "-q", "-m", message])
+    String.trim(agree_git!(repo, ["rev-parse", "HEAD"]))
+  end
+
+  defp agree_reset!(repo, rev) do
+    agree_git!(repo, ["reset", "--hard", "-q", rev])
+  end
+
+  defp agree_from_git(repo, base, opts \\ []) do
+    head = Keyword.get(opts, :head, "HEAD")
+
+    {files, 0} =
+      System.cmd(
+        "git",
+        ["diff", "--no-renames", "--name-only", base, head],
+        cd: repo,
+        env: agree_git_env()
+      )
+
+    decision_opts = [cd: repo, base: base]
+
+    decision_opts =
+      if head == "HEAD", do: decision_opts, else: Keyword.put(decision_opts, :head, head)
+
+    agree_decision(String.split(files, "\n", trim: true), decision_opts)
+  end
+
+  defp write_agree_tree(repo, version, mark) do
+    files = %{
+      "mix.exs" => agree_mix(version),
+      "ui/mix.exs" => agree_ui_mix(version),
+      "ui/test/package_test.exs" => agree_pkg(version),
+      "lib/muro/emit/cobol.ex" => "defmodule Muro.Emit.Cobol do\n  # #{mark}\nend\n",
+      "lib/muro/emit/cobol/pack.ex" => "defmodule Muro.Emit.Cobol.Pack do\n  # #{mark}\nend\n"
+    }
+
+    for {rel, body} <- files do
+      path = Path.join(repo, rel)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, body)
+    end
+  end
+
+  defp agree_mix(version) do
+    """
+    defmodule Muro.MixProject do
+      use Mix.Project
+
+      def project do
+        [
+          app: :muro,
+          version: "#{version}",
+          elixir: "~> 1.15",
+          deps: deps()
+        ]
+      end
+
+      defp deps do
+        [
+          {:nx, "~> 0.9", optional: true}
+        ]
+      end
+    end
+    """
+  end
+
+  defp agree_ui_mix(version) do
+    """
+    defmodule MuroVisor.MixProject do
+      def muro_dependency(argv, checkout_exists, muro_path) do
+        cond do
+          publishing?(argv) ->
+            {:muro, "~> #{version}"}
+
+          is_binary(muro_path) and muro_path != "" ->
+            {:muro, "~> #{version}", path: muro_path, override: true}
+
+          checkout_exists ->
+            {:muro, "~> #{version}", path: Path.expand("..", __DIR__), override: true}
+
+          true ->
+            {:muro, "~> #{version}"}
+        end
+      end
+    end
+    """
+  end
+
+  defp agree_pkg(version) do
+    """
+    defmodule MuroVisor.PackageTest do
+      use ExUnit.Case, async: false
+
+      test "publishing depends on muro by version" do
+        assert MuroVisor.MixProject.muro_dependency(["hex.publish"], true, nil) ==
+                 {:muro, "~> #{version}"}
+
+        assert MuroVisor.MixProject.muro_dependency(["hex.build"], true, "/tmp/muro-src") ==
+                 {:muro, "~> #{version}"}
+
+        assert MuroVisor.MixProject.muro_dependency(["deps.get"], false, nil) ==
+                 {:muro, "~> #{version}"}
+
+        {:muro, "~> #{version}", opts} =
+          MuroVisor.MixProject.muro_dependency(["test"], true, nil)
+
+        {:muro, "~> #{version}", opts} =
+          MuroVisor.MixProject.muro_dependency(["deps.get"], false, "/tmp/muro-src")
+
+        assert opts[:override] == true
+      end
+    end
+    """
+  end
+
   defp assert_same(fun, argv, cd \\ nil) do
     compare(fun, argv, cd)
   end

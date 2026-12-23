@@ -2,7 +2,7 @@
 title: COBOL
 slug: cobol
 order: 40
-summary: One free-format GnuCOBOL file. Each run is a subprogram. Nat is a checked 64-bit word. A slice or a string is a length plus a fixed buffer of 4096 octets. A longer literal is refused at emit time. A concatenation past that stops the process with status 1. A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
+summary: One free-format GnuCOBOL file. Each exported run is a subprogram. An internal run it calls is a paragraph. Nat is a checked 64-bit word. A slice or a string is a length plus a fixed buffer of 4096 octets. A longer literal is refused at emit time. A concatenation past that stops the process with status 1. A session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused.
 ---
 
 # COBOL
@@ -16,7 +16,7 @@ cobc -x -free half_ok.cob
 
 `Muro.emit_cobol/2` writes the same file and returns `{:ok, [path]}`. A refusal writes nothing and prints no path. `mix muro.gen` writes the file when an entry sets `kind: :cobol`. The target ends with `.cob` and names no module. The header comment is `*>`. `muro init --backend cobol` stores that backend on the manifest.
 
-Spec and evidence are omitted. Each reachable `run` is a subprogram. A recursive run is `PROGRAM-ID ... IS RECURSIVE` with `LOCAL-STORAGE`. A non-recursive run, and a self-tail-recursive run, use `WORKING-STORAGE`. That storage is single-threaded: it is not re-entrant across threads within one OS process. A book with no `run` is `<file> has no run to emit`.
+Spec and evidence are omitted. Each exported `run` is a subprogram. An internal `run` it calls is a paragraph of that program. A recursive run is `PROGRAM-ID ... IS RECURSIVE` with `LOCAL-STORAGE`. A non-recursive run, and a self-tail-recursive run, use `WORKING-STORAGE`. That storage is single-threaded: it is not re-entrant across threads within one OS process. A book with no `run` is `<file> has no run to emit`.
 
 ## What is emitted
 

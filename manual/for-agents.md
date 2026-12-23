@@ -117,7 +117,7 @@ lib/muro/emit/otp.ex    a conformance, and a reading, is a GenServer; a marked p
 lib/muro/emit/lean.ex   one Lean 4 file for the data types, the run functions, the session machines, the choreography monitors, and the keyed families; each closed evidence equation is a theorem checked by rfl in Lean's kernel, which is not a proof that Muro emit is correct; a stream is refused (`--backend lean`)
 lib/muro/emit/haskell.ex one Safe Haskell module for the data types, the run functions, and a session as a phantom channel; strict fields and strict bindings; `Nat` is `Natural`; a guarded stream is a lazy tail; `--haskell-linear` emits `%1` for a linear binder; a choreography, a keyed family, a temporal formula, a conformance, a meeting, and an F32 or machine run are refused (`--backend haskell`)
 lib/muro/emit/v.ex       one V module for the data, the runs, and a session step function; `Nat` is a checked `u64`; a slice shares its bytes; a choreography, a keyed family, and a temporal formula are refused (`--backend v`, `kind: :v`)
-lib/muro/emit/cobol.ex   one free-format GnuCOBOL file; each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive, `WORKING-STORAGE` otherwise); `Nat` is a checked 64-bit binary word and machine words are native binary; a slice or a string is a length plus a fixed buffer of 4096 octets (a longer literal is refused at emit time; a concatenation past that stops the process with status 1); a session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused (`--backend cobol`, `kind: :cobol`)
+lib/muro/emit/cobol.ex   one free-format GnuCOBOL file; each exported run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive, `WORKING-STORAGE` otherwise), and an internal run it calls is a paragraph; `Nat` is a checked 64-bit binary word and machine words are native binary; a slice or a string is a length plus a fixed buffer of 4096 octets (a longer literal is refused at emit time; a concatenation past that stops the process with status 1); a session, a choreography, a keyed family, a temporal formula, a stream, a lambda, a fold, an F32 operator, polymorphic data, indexed data, and recursive data are refused (`--backend cobol`, `kind: :cobol`)
 lib/muro/emit/bend.ex    one Bend 2 file for the data types and the run functions; `Nat` is `Nat`; `U32` is `U32`; a closed Nat above 4294967295 is refused; a binder used twice on one path is marked `+` when its type is Data; `bend --check-only` accepting the file is Bend's checker, not a proof that Muro emit is correct; a stream, a session, a choreography, a keyed family, a temporal formula, a conformance, a meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused (`--backend bend`)
 lib/muro/emit/wgsl.ex   U32 and U8 combinator kernels, and F32 element kernels, as WGSL (`--backend wgsl`); a run outside the fragment is a comment that names the definition
 lib/muro/emit/wgsl_host.ex the wgpu crate for that fragment: typed entries, the device session from the Rust session emitter, buffers, submit, poll, and a mapped read
@@ -234,7 +234,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.39`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.28.41`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -247,7 +247,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.28.39.ez
+mix archive.install muro-0.28.41.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -348,7 +348,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.28.39
+Muro v0.28.41
 All terms check. Design rule: evidence never becomes a run.
 ```
 
