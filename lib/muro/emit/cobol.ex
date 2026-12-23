@@ -39,6 +39,8 @@ defmodule Muro.Emit.Cobol do
   @inline_rounds 4
   @group_move_limit 512
   @by_ptr_limit 32
+  @max_arena_cap 16_777_216
+  @gc_slack 16_384
 
   @doc false
   def slice_cap, do: @cap
@@ -379,10 +381,46 @@ defmodule Muro.Emit.Cobol do
   # -- IR inlining and algebraic simplification ----------------------------
 
   defp optimize_ir(funs, schema) do
-    funs = Enum.map(funs, fn f -> %{f | body: simplify_ir(f.body, schema)} end)
-    {funs, counter} = inline_rounds(funs, schema, @inline_rounds, 0)
+    {funs, counter} = alpha_rename_funs(funs, 0)
+    {funs, counter} = simplify_funs(funs, schema, counter)
+    {funs, counter} = inline_rounds(funs, schema, @inline_rounds, counter)
     {funs, counter} = inline_mutual_single_peers(funs, schema, counter)
     lift_tco_tail_args(funs, counter)
+  end
+
+  defp alpha_rename_funs(funs, ctr) do
+    {rev, ctr} =
+      Enum.reduce(funs, {[], ctr}, fn f, {acc, c} ->
+        {f2, c} = alpha_rename_fun(f, c)
+        {[f2 | acc], c}
+      end)
+
+    {Enum.reverse(rev), ctr}
+  end
+
+  defp alpha_rename_fun(fun, ctr) do
+    {rev_params, sub, ctr} =
+      Enum.reduce(fun.params, {[], %{}, ctr}, fn param, {acc, s, c} ->
+        old = Muro.IR.param_name(param)
+        fresh = "#v#{c}"
+        {[rename_param(param, fresh) | acc], Map.put(s, old, {:var, fresh}), c + 1}
+      end)
+
+    {body2, ctr} = alpha_subst(fun.body, sub, ctr)
+    {%{fun | params: Enum.reverse(rev_params), body: body2}, ctr}
+  end
+
+  defp rename_param({_n, lay}, fresh), do: {fresh, lay}
+  defp rename_param({_n, lay, g}, fresh), do: {fresh, lay, g}
+
+  defp simplify_funs(funs, schema, ctr) do
+    {rev, ctr} =
+      Enum.reduce(funs, {[], ctr}, fn f, {acc, c} ->
+        {body2, c} = simplify_ir(f.body, schema, c)
+        {[%{f | body: body2} | acc], c}
+      end)
+
+    {Enum.reverse(rev), ctr}
   end
 
   defp inline_rounds(funs, _schema, 0, counter), do: {funs, counter}
@@ -405,7 +443,7 @@ defmodule Muro.Emit.Cobol do
       Enum.reduce(funs, {[], false, counter}, fn f, {acc, chg, ctr} ->
         caller_sz = ir_size(f.body)
         {body2, f_chg, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
-        body2 = if f_chg, do: simplify_ir(body2, schema), else: body2
+        {body2, ctr} = if f_chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
         {[%{f | body: body2} | acc], chg or f_chg, ctr}
       end)
 
@@ -465,7 +503,7 @@ defmodule Muro.Emit.Cobol do
                 end)
 
               {body2, chg, ctr} = inline_term(f.body, f.name, 0, known, elig, ctr)
-              body2 = if chg, do: simplify_ir(body2, schema), else: body2
+              {body2, ctr} = if chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
               {[%{f | body: body2} | acc], ctr}
           end
         end)
@@ -707,7 +745,7 @@ defmodule Muro.Emit.Cobol do
         if trivial_pure?(arg) do
           {Map.put(sub, pname, arg), lets, ctr}
         else
-          fresh = "__i#{ctr}"
+          fresh = "#v#{ctr}"
           {Map.put(sub, pname, {:var, fresh}), [{fresh, play, arg} | lets], ctr + 1}
         end
       end)
@@ -728,7 +766,7 @@ defmodule Muro.Emit.Cobol do
 
   defp alpha_subst({:let, name, lay, g, val, body}, sub, ctr) do
     {val2, ctr} = alpha_subst(val, sub, ctr)
-    fresh = "__i#{ctr}"
+    fresh = "#v#{ctr}"
     sub2 = Map.put(sub, name, {:var, fresh})
     {body2, ctr} = alpha_subst(body, sub2, ctr + 1)
     {{:let, fresh, lay, g, val2, body2}, ctr}
@@ -736,8 +774,8 @@ defmodule Muro.Emit.Cobol do
 
   defp alpha_subst({:letp, a, b, scrut, body}, sub, ctr) do
     {scrut2, ctr} = alpha_subst(scrut, sub, ctr)
-    fa = "__i#{ctr}"
-    fb = "__i#{ctr + 1}"
+    fa = "#v#{ctr}"
+    fb = "#v#{ctr + 1}"
     sub2 = sub |> Map.put(a, {:var, fa}) |> Map.put(b, {:var, fb})
     {body2, ctr} = alpha_subst(body, sub2, ctr + 2)
     {{:letp, fa, fb, scrut2, body2}, ctr}
@@ -750,7 +788,7 @@ defmodule Muro.Emit.Cobol do
       Enum.reduce(arms, {[], ctr}, fn {:arm, ctor, binders, body}, {acc, ctr} ->
         {rev_b, sub2, ctr} =
           Enum.reduce(binders, {[], sub, ctr}, fn b, {bs, s, c} ->
-            fb = "__i#{c}"
+            fb = "#v#{c}"
             {[fb | bs], Map.put(s, b, {:var, fb}), c + 1}
           end)
 
@@ -779,54 +817,59 @@ defmodule Muro.Emit.Cobol do
     {Enum.reverse(rev), ctr}
   end
 
-  defp simplify_ir({:let, _name, :erased, _g, _val, body}, schema), do: simplify_ir(body, schema)
+  defp simplify_ir({:let, _name, :erased, _g, _val, body}, schema, ctr) do
+    simplify_ir(body, schema, ctr)
+  end
 
-  defp simplify_ir({:let, name, lay, g, val, body}, schema) do
-    val = simplify_ir(val, schema)
+  defp simplify_ir({:let, name, lay, g, val, body}, schema, ctr) do
+    {val, ctr} = simplify_ir(val, schema, ctr)
 
-    cond do
-      trivial_pure?(val) ->
-        body |> subst_var(name, val) |> simplify_ir(schema)
+    if trivial_pure?(val) do
+      {body2, ctr} = alpha_subst(body, %{name => val}, ctr)
+      simplify_ir(body2, schema, ctr)
+    else
+      {body, ctr} = simplify_ir(body, schema, ctr)
 
-      true ->
-        body = simplify_ir(body, schema)
-
-        if pure_no_trap?(val) and not var_free_in?(name, body) do
-          body
-        else
-          {:let, name, lay, g, val, body}
-        end
+      if pure_no_trap?(val) and not var_free_in?(name, body) do
+        {body, ctr}
+      else
+        {{:let, name, lay, g, val, body}, ctr}
+      end
     end
   end
 
-  defp simplify_ir({:letp, a, b, scrut, body}, schema) do
-    scrut = simplify_ir(scrut, schema)
+  defp simplify_ir({:letp, a, b, scrut, body}, schema, ctr) do
+    {scrut, ctr} = simplify_ir(scrut, schema, ctr)
 
     case scrut do
       {:pair, va, vb} ->
         if trivial_pure?(va) and trivial_pure?(vb) do
-          body |> subst_var(a, va) |> subst_var(b, vb) |> simplify_ir(schema)
+          sub = %{} |> Map.put(a, va) |> Map.put(b, vb)
+          {body2, ctr} = alpha_subst(body, sub, ctr)
+          simplify_ir(body2, schema, ctr)
         else
-          {:letp, a, b, scrut, simplify_ir(body, schema)}
+          {body2, ctr} = simplify_ir(body, schema, ctr)
+          {{:letp, a, b, scrut, body2}, ctr}
         end
 
       _ ->
-        {:letp, a, b, scrut, simplify_ir(body, schema)}
+        {body2, ctr} = simplify_ir(body, schema, ctr)
+        {{:letp, a, b, scrut, body2}, ctr}
     end
   end
 
-  defp simplify_ir({:match, scrut, arms}, schema) do
-    scrut = simplify_ir(scrut, schema)
+  defp simplify_ir({:match, scrut, arms}, schema, ctr) do
+    {scrut, ctr} = simplify_ir(scrut, schema, ctr)
 
     case scrut do
       {:wrd, _k, true, []} ->
-        arms |> arm!("wtrue") |> arm_body() |> simplify_ir(schema)
+        arms |> arm!("wtrue") |> arm_body() |> simplify_ir(schema, ctr)
 
       {:wrd, _k, false, []} ->
-        arms |> arm!("wfalse") |> arm_body() |> simplify_ir(schema)
+        arms |> arm!("wfalse") |> arm_body() |> simplify_ir(schema, ctr)
 
       {:wrd, _k, :none, []} ->
-        arms |> arm!("wnone") |> arm_body() |> simplify_ir(schema)
+        arms |> arm!("wnone") |> arm_body() |> simplify_ir(schema, ctr)
 
       {:wrd, k, :some, [v]} ->
         some_arm = arm!(arms, "wsome")
@@ -834,7 +877,8 @@ defmodule Muro.Emit.Cobol do
         body = arm_body(some_arm)
 
         if trivial_pure?(v) do
-          body |> subst_var(binder, v) |> simplify_ir(schema)
+          {body2, ctr} = alpha_subst(body, %{binder => v}, ctr)
+          simplify_ir(body2, schema, ctr)
         else
           lay =
             case k do
@@ -844,7 +888,9 @@ defmodule Muro.Emit.Cobol do
               other -> other
             end
 
-          simplify_ir({:let, binder, lay, :reuse, v, body}, schema)
+          fresh = "#v#{ctr}"
+          {body2, ctr} = alpha_subst(body, %{binder => {:var, fresh}}, ctr + 1)
+          simplify_ir({:let, fresh, lay, :reuse, v, body2}, schema, ctr)
         end
 
       {:con, data, ctor_name, fields} ->
@@ -853,90 +899,68 @@ defmodule Muro.Emit.Cobol do
             {_idx, spec} = ctor(schema, data, ctor_name)
 
             if length(binders) == length(fields) and length(fields) == length(spec.fields) do
-              wrapped =
+              {sub, lets, ctr} =
                 Enum.zip([binders, spec.fields, fields])
-                |> Enum.reverse()
-                |> Enum.reduce(body, fn {b, lay, fval}, acc ->
-                  {:let, b, lay, :reuse, fval, acc}
+                |> Enum.reduce({%{}, [], ctr}, fn {b, lay, fval}, {s, ls, c} ->
+                  if trivial_pure?(fval) do
+                    {Map.put(s, b, fval), ls, c}
+                  else
+                    fresh = "#v#{c}"
+                    {Map.put(s, b, {:var, fresh}), [{fresh, lay, fval} | ls], c + 1}
+                  end
                 end)
 
-              simplify_ir(wrapped, schema)
+              {body2, ctr} = alpha_subst(body, sub, ctr)
+
+              wrapped =
+                Enum.reduce(lets, body2, fn {fresh, lay, fval}, acc ->
+                  {:let, fresh, lay, :reuse, fval, acc}
+                end)
+
+              simplify_ir(wrapped, schema, ctr)
             else
-              {:match, scrut, simplify_arms(arms, schema)}
+              {arms2, ctr} = simplify_arms(arms, schema, ctr)
+              {{:match, scrut, arms2}, ctr}
             end
 
           nil ->
-            {:match, scrut, simplify_arms(arms, schema)}
+            {arms2, ctr} = simplify_arms(arms, schema, ctr)
+            {{:match, scrut, arms2}, ctr}
         end
 
       _ ->
-        {:match, scrut, simplify_arms(arms, schema)}
+        {arms2, ctr} = simplify_arms(arms, schema, ctr)
+        {{:match, scrut, arms2}, ctr}
     end
   end
 
-  defp simplify_ir(t, schema) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&simplify_ir(&1, schema)) |> List.to_tuple()
+  defp simplify_ir(t, schema, ctr) when is_tuple(t) do
+    {list2, ctr} = simplify_list(Tuple.to_list(t), schema, ctr)
+    {List.to_tuple(list2), ctr}
   end
 
-  defp simplify_ir(t, schema) when is_list(t), do: Enum.map(t, &simplify_ir(&1, schema))
-  defp simplify_ir(t, _schema), do: t
+  defp simplify_ir(t, schema, ctr) when is_list(t), do: simplify_list(t, schema, ctr)
+  defp simplify_ir(t, _schema, ctr), do: {t, ctr}
 
-  defp simplify_arms(arms, schema) do
-    Enum.map(arms, fn {:arm, ctor, binders, body} ->
-      {:arm, ctor, binders, simplify_ir(body, schema)}
-    end)
-  end
-
-  # Safe substitution of a trivial pure term (var or literal) for `target`.
-  # If `repl` is `{:var, rv}`, avoids capture by stopping if shadowed; since
-  # inlined binders are freshly renamed with `__iN`, capture does not occur
-  # for fresh binders, and we guard any shadowing just in case.
-  defp subst_var({:var, name}, target, repl), do: if(name == target, do: repl, else: {:var, name})
-
-  defp subst_var({:let, name, lay, g, val, body}, target, repl) do
-    val2 = subst_var(val, target, repl)
-
-    cond do
-      name == target -> {:let, name, lay, g, val2, body}
-      binds_repl?(name, repl) -> {:let, name, lay, g, val2, body}
-      true -> {:let, name, lay, g, val2, subst_var(body, target, repl)}
-    end
-  end
-
-  defp subst_var({:letp, a, b, scrut, body}, target, repl) do
-    scrut2 = subst_var(scrut, target, repl)
-
-    if target in [a, b] or binds_repl?(a, repl) or binds_repl?(b, repl) do
-      {:letp, a, b, scrut2, body}
-    else
-      {:letp, a, b, scrut2, subst_var(body, target, repl)}
-    end
-  end
-
-  defp subst_var({:match, scrut, arms}, target, repl) do
-    scrut2 = subst_var(scrut, target, repl)
-
-    arms2 =
-      Enum.map(arms, fn {:arm, ctor, binders, body} ->
-        if target in binders or Enum.any?(binders, &binds_repl?(&1, repl)) do
-          {:arm, ctor, binders, body}
-        else
-          {:arm, ctor, binders, subst_var(body, target, repl)}
-        end
+  defp simplify_list(list, schema, ctr) do
+    {rev, ctr} =
+      Enum.reduce(list, {[], ctr}, fn el, {acc, c} ->
+        {el2, c} = simplify_ir(el, schema, c)
+        {[el2 | acc], c}
       end)
 
-    {:match, scrut2, arms2}
+    {Enum.reverse(rev), ctr}
   end
 
-  defp subst_var(t, target, repl) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&subst_var(&1, target, repl)) |> List.to_tuple()
+  defp simplify_arms(arms, schema, ctr) do
+    {rev, ctr} =
+      Enum.reduce(arms, {[], ctr}, fn {:arm, ctor, binders, body}, {acc, c} ->
+        {body2, c} = simplify_ir(body, schema, c)
+        {[{:arm, ctor, binders, body2} | acc], c}
+      end)
+
+    {Enum.reverse(rev), ctr}
   end
-
-  defp subst_var(t, target, repl) when is_list(t), do: Enum.map(t, &subst_var(&1, target, repl))
-  defp subst_var(t, _target, _repl), do: t
-
-  defp binds_repl?(name, {:var, rv}), do: name == rv
-  defp binds_repl?(_, _), do: false
 
   defp trivial_pure?({:var, _}), do: true
   defp trivial_pure?(:ze), do: true
@@ -1197,10 +1221,12 @@ defmodule Muro.Emit.Cobol do
     tco? = Map.fetch!(classes, fun.name) == :tco
     params = Enum.with_index(fun.params, 1)
     need_views = fun_uses_views?(fun, schema)
-    need_arena = term_needs_arena?(fun.body, known, schema)
-    slice_count = count_slice_leaves_params(fun.params, schema)
-    {arena_hi, arena_cap} = arena_bounds(slice_count)
-    need_gc = tco? and need_arena
+    arena = analyze_arena([fun], known, classes, schema)
+    tco_info = Map.fetch!(arena.tco_info, fun.name)
+    need_arena = arena.need_arena
+    arena_cap = arena.arena_cap
+    gc_buf_cap = arena.gc_buf_cap
+    need_gc = tco? and need_arena and tco_info.need_gc
 
     # Direct access to P1..Pn for scalar non-TCO params; import compound/TCO params into A1..Ak.
     param_info =
@@ -1243,8 +1269,8 @@ defmodule Muro.Emit.Cobol do
       need_bit: false,
       need_views: need_views,
       need_arena: need_arena,
-      arena_hi: arena_hi,
       arena_cap: arena_cap,
+      gc_buf_cap: gc_buf_cap,
       views?: true,
       consts: %{},
       const_n: 0,
@@ -1257,7 +1283,8 @@ defmodule Muro.Emit.Cobol do
       scc_peers: %{},
       internal_funs: %{},
       need_gc: need_gc,
-      gc_mark: "MK-M0"
+      gc_mark: "MK-M0",
+      gc_hi: "MK-H0"
     }
 
     st = comp!(fun.body, ret_place, st)
@@ -1280,7 +1307,16 @@ defmodule Muro.Emit.Cobol do
         end
       end)
 
-    mark_lines = if need_gc, do: ["MOVE MK-ARENA-POS TO MK-M0"], else: []
+    mark_lines =
+      if need_gc do
+        [
+          "MOVE MK-ARENA-POS TO MK-M0",
+          "MOVE MK-M0 TO MK-H0",
+          "ADD #{tco_info.gc_thresh} TO MK-H0"
+        ]
+      else
+        []
+      end
 
     {export_lines, st} =
       if ret_needs_local? do
@@ -1312,7 +1348,7 @@ defmodule Muro.Emit.Cobol do
       const_items() ++
         pool_const_items(st.consts) ++
         pool_lit_items(st.lits) ++
-        scratch_items(st.need_arena, st.arena_cap, need_gc) ++
+        scratch_items(st.need_arena, st.arena_cap, st.gc_buf_cap, need_gc) ++
         Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} ->
           items_int(n, lay, 1, schema)
         end) ++
@@ -1354,9 +1390,12 @@ defmodule Muro.Emit.Cobol do
     indexed = Enum.with_index(comp, 1)
     idx_of = Map.new(indexed, fn {f, i} -> {f.name, i} end)
 
-    # Identify which functions reach bcat/scat (or call a recursive fun returning slice).
+    # Identify which functions use slice views and compute proven arena bounds.
     need_views = Enum.any?(comp, &fun_uses_views?(&1, schema))
-    need_arena = Enum.any?(comp, &term_needs_arena?(&1.body, known, schema))
+    arena = analyze_arena(comp, known, classes, schema)
+    need_arena = arena.need_arena
+    arena_cap = arena.arena_cap
+    gc_buf_cap = arena.gc_buf_cap
 
     # Build internal_funs metadata map for all members of `comp`.
     scc_ret_slot = fn
@@ -1409,14 +1448,6 @@ defmodule Muro.Emit.Cobol do
 
         {f.name, info}
       end)
-
-    max_tco_slices =
-      comp
-      |> Enum.filter(&(Map.fetch!(classes, &1.name) != :plain))
-      |> Enum.map(&count_slice_leaves_params(&1.params, schema))
-      |> Enum.max(fn -> 0 end)
-
-    {arena_hi, arena_cap} = arena_bounds(max_tco_slices)
 
     # Shared state across all functions in the host PROGRAM-ID.
     # Allocate frame params and return slots for all members, plus shared SCC return/mark slots.
@@ -1483,14 +1514,21 @@ defmodule Muro.Emit.Cobol do
         index_places(n, lay, schema, acc)
       end)
 
-    # Mark variables for TCO / mutual-TCO loops when arena is active.
+    # Mark and high-water threshold variables for allocating TCO / mutual-TCO loops.
     tco_marks =
       if need_arena do
         tco_m =
-          for {f, i} <- indexed, Map.fetch!(classes, f.name) == :tco, do: "F#{i}-M"
+          for {f, i} <- indexed,
+              Map.fetch!(classes, f.name) == :tco,
+              Map.fetch!(arena.tco_info, f.name).need_gc,
+              do: ["F#{i}-M", "F#{i}-HI"]
 
-        scc_m = for {scc_id, _} <- scc_groups, do: "S#{scc_id}-M"
-        tco_m ++ scc_m
+        scc_m =
+          for {scc_id, {members, _ret}} <- scc_groups,
+              Map.fetch!(arena.tco_info, hd(members)).need_gc,
+              do: ["S#{scc_id}-M", "S#{scc_id}-HI"]
+
+        List.flatten(tco_m ++ scc_m)
       else
         []
       end
@@ -1506,8 +1544,8 @@ defmodule Muro.Emit.Cobol do
       need_bit: false,
       need_views: need_views,
       need_arena: need_arena,
-      arena_hi: arena_hi,
-      arena_cap: arena_cap
+      arena_cap: arena_cap,
+      gc_buf_cap: gc_buf_cap
     }
 
     # Compile each member function into its internal paragraph(s).
@@ -1522,17 +1560,21 @@ defmodule Muro.Emit.Cobol do
             {[para | blocks], sh, done_scc}
 
           :tco ->
-            {para, sh} = compile_packed_tco(f, i, internal_funs, known, schema, sh)
+            tinfo = Map.fetch!(arena.tco_info, f.name)
+            {para, sh} = compile_packed_tco(f, i, tinfo, internal_funs, known, schema, sh)
             {[para | blocks], sh, done_scc}
 
           {:mutual_tco, scc_id, members} ->
             if MapSet.member?(done_scc, scc_id) do
               {blocks, sh, done_scc}
             else
+              tinfo = Map.fetch!(arena.tco_info, hd(members))
+
               {scc_para, sh} =
                 compile_packed_mutual_tco(
                   scc_id,
                   members,
+                  tinfo,
                   idx_of,
                   internal_funs,
                   known,
@@ -1593,7 +1635,7 @@ defmodule Muro.Emit.Cobol do
       const_items() ++
         pool_const_items(shared.consts) ++
         pool_lit_items(shared.lits) ++
-        scratch_items(shared.need_arena, shared.arena_cap, false) ++
+        scratch_items(shared.need_arena, shared.arena_cap, shared.gc_buf_cap, false) ++
         Enum.reverse(ptr_items) ++
         mark_items ++
         Enum.flat_map(Enum.reverse(shared.locals), fn {n, lay} ->
@@ -1674,7 +1716,22 @@ defmodule Muro.Emit.Cobol do
 
   defp compile_packed_plain(fun, idx, internal_funs, known, schema, sh) do
     info = Map.fetch!(internal_funs, fun.name)
-    st = packed_fun_state(fun, idx, :none, nil, %{}, false, nil, internal_funs, known, schema, sh)
+
+    st =
+      packed_fun_state(
+        fun,
+        idx,
+        :none,
+        nil,
+        %{},
+        false,
+        nil,
+        nil,
+        internal_funs,
+        known,
+        schema,
+        sh
+      )
 
     bind_lines =
       for(ps <- info.param_slots, ps.by_ptr, do: "SET ADDRESS OF #{ps.slot} TO #{ps.ptr}") ++
@@ -1693,9 +1750,10 @@ defmodule Muro.Emit.Cobol do
     {para, extract_shared(st)}
   end
 
-  defp compile_packed_tco(fun, idx, internal_funs, known, schema, sh) do
-    need_gc = sh.need_arena
+  defp compile_packed_tco(fun, idx, tco_info, internal_funs, known, schema, sh) do
+    need_gc = sh.need_arena and tco_info.need_gc
     mark = if need_gc, do: "F#{idx}-M", else: nil
+    hi_var = if need_gc, do: "F#{idx}-HI", else: nil
 
     st =
       packed_fun_state(
@@ -1706,6 +1764,7 @@ defmodule Muro.Emit.Cobol do
         %{},
         need_gc,
         mark,
+        hi_var,
         internal_funs,
         known,
         schema,
@@ -1717,7 +1776,13 @@ defmodule Muro.Emit.Cobol do
 
     head =
       if need_gc do
-        ["P-F#{idx}.", "    MOVE MK-ARENA-POS TO #{mark}.", "L-F#{idx}."]
+        [
+          "P-F#{idx}.",
+          "    MOVE MK-ARENA-POS TO #{mark}",
+          "    MOVE #{mark} TO #{hi_var}",
+          "    ADD #{tco_info.gc_thresh} TO #{hi_var}.",
+          "L-F#{idx}."
+        ]
       else
         ["P-F#{idx}.", "L-F#{idx}."]
       end
@@ -1733,9 +1798,19 @@ defmodule Muro.Emit.Cobol do
     {para, extract_shared(st)}
   end
 
-  defp compile_packed_mutual_tco(scc_id, members, idx_of, internal_funs, known, schema, sh) do
-    need_gc = sh.need_arena
+  defp compile_packed_mutual_tco(
+         scc_id,
+         members,
+         tco_info,
+         idx_of,
+         internal_funs,
+         known,
+         schema,
+         sh
+       ) do
+    need_gc = sh.need_arena and tco_info.need_gc
     mark = if need_gc, do: "S#{scc_id}-M", else: nil
+    hi_var = if need_gc, do: "S#{scc_id}-HI", else: nil
     ret_slot = "S#{scc_id}-R"
 
     scc_peers =
@@ -1759,6 +1834,7 @@ defmodule Muro.Emit.Cobol do
             scc_peers,
             need_gc,
             mark,
+            hi_var,
             internal_funs,
             known,
             schema,
@@ -1770,7 +1846,13 @@ defmodule Muro.Emit.Cobol do
 
         head =
           if need_gc do
-            ["P-F#{mi}.", "    MOVE MK-ARENA-POS TO #{mark}.", "L-F#{mi}."]
+            [
+              "P-F#{mi}.",
+              "    MOVE MK-ARENA-POS TO #{mark}",
+              "    MOVE #{mark} TO #{hi_var}",
+              "    ADD #{tco_info.gc_thresh} TO #{hi_var}.",
+              "L-F#{mi}."
+            ]
           else
             ["P-F#{mi}.", "L-F#{mi}."]
           end
@@ -1794,6 +1876,7 @@ defmodule Muro.Emit.Cobol do
          scc_peers,
          need_gc,
          mark,
+         hi_var,
          internal_funs,
          known,
          schema,
@@ -1816,8 +1899,8 @@ defmodule Muro.Emit.Cobol do
       need_bit: sh.need_bit,
       need_views: sh.need_views,
       need_arena: sh.need_arena,
-      arena_hi: sh.arena_hi,
       arena_cap: sh.arena_cap,
+      gc_buf_cap: sh.gc_buf_cap,
       views?: true,
       consts: sh.consts,
       const_n: sh.const_n,
@@ -1830,7 +1913,8 @@ defmodule Muro.Emit.Cobol do
       scc_peers: scc_peers,
       internal_funs: internal_funs,
       need_gc: need_gc,
-      gc_mark: mark
+      gc_mark: mark,
+      gc_hi: hi_var
     }
   end
 
@@ -1846,8 +1930,8 @@ defmodule Muro.Emit.Cobol do
       need_bit: st.need_bit,
       need_views: st.need_views,
       need_arena: st.need_arena,
-      arena_hi: st.arena_hi,
-      arena_cap: st.arena_cap
+      arena_cap: st.arena_cap,
+      gc_buf_cap: st.gc_buf_cap
     }
   end
 
@@ -1902,8 +1986,8 @@ defmodule Muro.Emit.Cobol do
       need_bit: false,
       need_views: false,
       need_arena: false,
-      arena_hi: 0,
       arena_cap: 0,
+      gc_buf_cap: 0,
       views?: false,
       consts: %{},
       const_n: 0,
@@ -1916,7 +2000,8 @@ defmodule Muro.Emit.Cobol do
       scc_peers: %{},
       internal_funs: %{},
       need_gc: false,
-      gc_mark: nil
+      gc_mark: nil,
+      gc_hi: nil
     }
 
     st = comp!(fun.body, "RET", st)
@@ -1925,7 +2010,7 @@ defmodule Muro.Emit.Cobol do
     ws_items = const_items() ++ pool_const_items(st.consts) ++ pool_lit_items(st.lits)
 
     local_items =
-      scratch_items(false, 0, false) ++
+      scratch_items(false, 0, 0, false) ++
         Enum.flat_map(Enum.reverse(st.locals), fn {n, lay} ->
           items_ext(n, lay, 1, schema)
         end)
@@ -1982,7 +2067,7 @@ defmodule Muro.Emit.Cobol do
     ]
   end
 
-  defp scratch_items(need_arena?, arena_cap, need_standalone_mark?) do
+  defp scratch_items(need_arena?, arena_cap, gc_buf_cap, need_standalone_mark?) do
     base = [
       "01 MK-CELL.",
       "   03 MK-N USAGE BINARY-CHAR UNSIGNED.",
@@ -2002,7 +2087,10 @@ defmodule Muro.Emit.Cobol do
 
     mark =
       if need_standalone_mark? do
-        ["01 MK-M0 USAGE BINARY-LONG UNSIGNED."]
+        [
+          "01 MK-M0 USAGE BINARY-LONG UNSIGNED.",
+          "01 MK-H0 USAGE BINARY-LONG UNSIGNED."
+        ]
       else
         []
       end
@@ -2013,11 +2101,11 @@ defmodule Muro.Emit.Cobol do
           "01 MK-ARENA-P USAGE POINTER.",
           "01 MK-ARENA-PR REDEFINES MK-ARENA-P PIC X(8).",
           "01 MK-ARENA-POS USAGE BINARY-LONG UNSIGNED VALUE 1.",
-          "01 MK-GC-SRC USAGE BINARY-LONG UNSIGNED.",
           "01 MK-GC-DST USAGE BINARY-LONG UNSIGNED.",
           "01 MK-GC-LEN USAGE BINARY-LONG UNSIGNED.",
           "01 MK-ARENA PIC X(#{arena_cap})."
-        ]
+        ] ++
+          if(gc_buf_cap > 0, do: ["01 MK-GC-BUF PIC X(#{gc_buf_cap})."], else: [])
       else
         []
       end
@@ -2219,7 +2307,7 @@ defmodule Muro.Emit.Cobol do
           "IF #{el} > 0",
           "MOVE MK-ARENA-POS TO MK-J",
           "ADD #{el} TO MK-J",
-          "IF MK-J > #{st.arena_cap + 1}",
+          "IF MK-J > #{st.arena_cap}",
           "PERFORM MURO-TRAP",
           "END-IF",
           "SET #{piece(int, "P")} TO MK-ARENA-P",
@@ -2399,34 +2487,39 @@ defmodule Muro.Emit.Cobol do
     {ls, %{sh | consts: fake.consts, const_n: fake.const_n, need_views: fake.need_views}}
   end
 
-  # -- arena compaction for TCO loops --------------------------------------
+  # -- arena compaction and static bounds analysis for TCO loops -----------
 
   defp gc_compact_lines(targets, st) do
     mark = st.gc_mark
+    hi_var = st.gc_hi
 
     reloc_lines =
       Enum.flat_map(targets, fn {place, lay} ->
-        gc_reloc_place(place, lay, mark, st.schema)
+        gc_reloc_place(place, lay, mark, st.gc_buf_cap, st.schema)
       end)
 
     if reloc_lines == [] do
       [
-        "IF MK-ARENA-POS > #{st.arena_hi}",
+        "IF MK-ARENA-POS > #{hi_var}",
         "MOVE #{mark} TO MK-ARENA-POS",
         "END-IF"
       ]
     else
       [
-        "IF MK-ARENA-POS > #{st.arena_hi}",
-        "MOVE MK-ARENA-POS TO MK-GC-SRC",
-        "MOVE MK-ARENA-POS TO MK-GC-DST"
+        "IF MK-ARENA-POS > #{hi_var}",
+        "MOVE 1 TO MK-GC-DST"
       ] ++
         reloc_lines ++
         [
           "MOVE MK-GC-DST TO MK-GC-LEN",
-          "SUBTRACT MK-GC-SRC FROM MK-GC-LEN",
+          "SUBTRACT 1 FROM MK-GC-LEN",
           "IF MK-GC-LEN > 0",
-          "MOVE MK-ARENA(MK-GC-SRC:MK-GC-LEN) TO MK-ARENA(#{mark}:MK-GC-LEN)",
+          "MOVE #{mark} TO MK-J",
+          "ADD MK-GC-LEN TO MK-J",
+          "IF MK-J > #{st.arena_cap}",
+          "PERFORM MURO-TRAP",
+          "END-IF",
+          "MOVE MK-GC-BUF(1:MK-GC-LEN) TO MK-ARENA(#{mark}:MK-GC-LEN)",
           "END-IF",
           "MOVE #{mark} TO MK-ARENA-POS",
           "ADD MK-GC-LEN TO MK-ARENA-POS",
@@ -2435,7 +2528,7 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp gc_reloc_place(place, lay, mark, schema) do
+  defp gc_reloc_place(place, lay, mark, gc_buf_cap, schema) do
     case lay do
       l when l in [:slice, :string] ->
         pl = piece(place, "L")
@@ -2444,9 +2537,14 @@ defmodule Muro.Emit.Cobol do
 
         [
           "IF #{pl} > 0 AND #{pr} = MK-ARENA-PR AND #{po} >= #{mark}",
-          "MOVE MK-ARENA(#{po}:#{pl}) TO MK-ARENA(MK-GC-DST:#{pl})",
           "MOVE MK-GC-DST TO MK-J",
-          "SUBTRACT MK-GC-SRC FROM MK-J",
+          "ADD #{pl} TO MK-J",
+          "IF MK-J > #{gc_buf_cap}",
+          "PERFORM MURO-TRAP",
+          "END-IF",
+          "MOVE MK-ARENA(#{po}:#{pl}) TO MK-GC-BUF(MK-GC-DST:#{pl})",
+          "MOVE MK-GC-DST TO MK-J",
+          "SUBTRACT 1 FROM MK-J",
           "ADD #{mark} TO MK-J",
           "MOVE MK-J TO #{po}",
           "ADD #{pl} TO MK-GC-DST",
@@ -2454,15 +2552,15 @@ defmodule Muro.Emit.Cobol do
         ]
 
       {:pair, a, b} ->
-        gc_reloc_place(piece(place, "A"), a, mark, schema) ++
-          gc_reloc_place(piece(place, "R"), b, mark, schema)
+        gc_reloc_place(piece(place, "A"), a, mark, gc_buf_cap, schema) ++
+          gc_reloc_place(piece(place, "R"), b, mark, gc_buf_cap, schema)
 
       {:opt, p} ->
-        inner = gc_reloc_place(piece(place, "P"), p, mark, schema)
+        inner = gc_reloc_place(piece(place, "P"), p, mark, gc_buf_cap, schema)
         if inner == [], do: [], else: ["IF #{piece(place, "G")} = 1"] ++ inner ++ ["END-IF"]
 
       :bunc ->
-        inner = gc_reloc_place(piece(place, "P"), {:pair, :u8, :slice}, mark, schema)
+        inner = gc_reloc_place(piece(place, "P"), {:pair, :u8, :slice}, mark, gc_buf_cap, schema)
         if inner == [], do: [], else: ["IF #{piece(place, "G")} = 1"] ++ inner ++ ["END-IF"]
 
       {:data, dname} ->
@@ -2476,7 +2574,7 @@ defmodule Muro.Emit.Cobol do
               c.fields
               |> Enum.with_index()
               |> Enum.flat_map(fn {fl, fi} ->
-                gc_reloc_place(piece(place, "C#{ci}F#{fi}"), fl, mark, schema)
+                gc_reloc_place(piece(place, "C#{ci}F#{fi}"), fl, mark, gc_buf_cap, schema)
               end)
 
             if ls == [], do: [], else: ["WHEN #{ci}"] ++ ls
@@ -2493,12 +2591,234 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp arena_bounds(max_live_slices) do
-    live_bytes = max_live_slices * @cap
-    hi = max(65_536, live_bytes + 16_384)
-    cap = hi + live_bytes + 16_384
-    {hi, cap}
+  defp analyze_arena(comp, known, classes, schema) do
+    comp_names = Enum.map(comp, & &1.name)
+    comp_set = MapSet.new(comp_names)
+
+    adj =
+      Map.new(comp, fn f ->
+        callees =
+          f.body
+          |> collect_callees(MapSet.new())
+          |> Enum.filter(&MapSet.member?(comp_set, &1))
+
+        {f.name, callees}
+      end)
+
+    # tarjan_sccs returns SCCs in bottom-up (callee-before-caller) order.
+    sccs = tarjan_sccs(comp_names, adj)
+
+    {bounds, tco_info} =
+      Enum.reduce(sccs, {%{}, %{}}, fn members, {bacc, tacc} ->
+        cls = Map.fetch!(classes, hd(members))
+
+        case cls do
+          :plain ->
+            [name] = members
+            fun = Map.fetch!(known, name)
+
+            {ex, pk} =
+              term_arena_bounds(fun.body, false, MapSet.new(), bacc, comp_set, known, schema)
+
+            info = %{need_gc: false, gc_thresh: 0, live_bytes: 0}
+            {Map.put(bacc, name, {ex, pk}), Map.put(tacc, name, info)}
+
+          _ ->
+            member_set = MapSet.new(members)
+
+            {step_exit, step_peak, live_bytes} =
+              Enum.reduce(members, {0, 0, 0}, fn m, {se, sp, lb} ->
+                fun = Map.fetch!(known, m)
+
+                {ex, pk} =
+                  term_arena_bounds(fun.body, true, member_set, bacc, comp_set, known, schema)
+
+                mlive = count_slice_leaves_params(fun.params, schema) * @cap
+                {max(se, ex), max(sp, pk), max(lb, mlive)}
+              end)
+
+            need_gc = step_peak > 0
+
+            {gc_thresh, scc_exit, scc_peak} =
+              if need_gc do
+                thresh = min(@max_arena_cap, live_bytes + @gc_slack)
+                {thresh, cap_bytes(thresh + step_exit), cap_bytes(thresh + step_peak)}
+              else
+                {0, 0, 0}
+              end
+
+            info = %{need_gc: need_gc, gc_thresh: gc_thresh, live_bytes: live_bytes}
+
+            bacc2 = Enum.reduce(members, bacc, &Map.put(&2, &1, {scc_exit, scc_peak}))
+            tacc2 = Enum.reduce(members, tacc, &Map.put(&2, &1, info))
+            {bacc2, tacc2}
+        end
+      end)
+
+    comp_peak =
+      comp_names
+      |> Enum.map(fn n -> elem(Map.fetch!(bounds, n), 1) end)
+      |> Enum.max(fn -> 0 end)
+
+    need_arena = comp_peak > 0
+    arena_cap = if need_arena, do: min(@max_arena_cap, max(65_536, comp_peak + 1)), else: 0
+
+    max_gc_live =
+      comp_names
+      |> Enum.map(fn n ->
+        info = Map.fetch!(tco_info, n)
+        if info.need_gc, do: info.live_bytes, else: 0
+      end)
+      |> Enum.max(fn -> 0 end)
+
+    gc_buf_cap =
+      if need_arena and max_gc_live > 0 do
+        min(@max_arena_cap, max_gc_live + 1)
+      else
+        0
+      end
+
+    %{
+      need_arena: need_arena,
+      arena_cap: arena_cap,
+      gc_buf_cap: gc_buf_cap,
+      tco_info: tco_info
+    }
   end
+
+  defp cap_bytes(n), do: min(n, @max_arena_cap + 1)
+
+  defp seq_arena_bounds(terms, tail?, scc_set, bacc, comp_set, known, schema) do
+    Enum.reduce(terms, {0, 0}, fn tm, {cur_ex, cur_pk} ->
+      {ex, pk} = term_arena_bounds(tm, tail?, scc_set, bacc, comp_set, known, schema)
+      {cap_bytes(cur_ex + ex), cap_bytes(max(cur_pk, cur_ex + pk))}
+    end)
+  end
+
+  defp term_arena_bounds(
+         {:let, _n, :erased, _g, _v, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    term_arena_bounds(body, tail?, scc_set, bacc, comp_set, known, schema)
+  end
+
+  defp term_arena_bounds(
+         {:let, _n, _lay, _g, val, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    {vx, vp} = term_arena_bounds(val, false, scc_set, bacc, comp_set, known, schema)
+    {bx, bp} = term_arena_bounds(body, tail?, scc_set, bacc, comp_set, known, schema)
+    {cap_bytes(vx + bx), cap_bytes(max(vp, vx + bp))}
+  end
+
+  defp term_arena_bounds(
+         {:letp, _a, _b, scrut, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    {sx, sp} = term_arena_bounds(scrut, false, scc_set, bacc, comp_set, known, schema)
+    {bx, bp} = term_arena_bounds(body, tail?, scc_set, bacc, comp_set, known, schema)
+    {cap_bytes(sx + bx), cap_bytes(max(sp, sx + bp))}
+  end
+
+  defp term_arena_bounds(
+         {:match, {:wrd, _k, :none, []}, arms},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == "wnone" end) do
+      {:arm, _, _, body} -> term_arena_bounds(body, tail?, scc_set, bacc, comp_set, known, schema)
+      nil -> {0, 0}
+    end
+  end
+
+  defp term_arena_bounds({:match, scrut, arms}, tail?, scc_set, bacc, comp_set, known, schema) do
+    {sx, sp} = term_arena_bounds(scrut, false, scc_set, bacc, comp_set, known, schema)
+
+    {ax, ap} =
+      Enum.reduce(arms, {0, 0}, fn {:arm, _ctor, _binders, body}, {mx, mp} ->
+        {bx, bp} = term_arena_bounds(body, tail?, scc_set, bacc, comp_set, known, schema)
+        {max(mx, bx), max(mp, bp)}
+      end)
+
+    {cap_bytes(sx + ax), cap_bytes(max(sp, sx + ap))}
+  end
+
+  defp term_arena_bounds({:bcat, _, _} = tm, _tail?, scc_set, bacc, comp_set, known, schema) do
+    parts = flatten_cat(tm, :slice)
+    {px, pp} = seq_arena_bounds(parts, false, scc_set, bacc, comp_set, known, schema)
+
+    if length(parts) >= 2 do
+      {cap_bytes(px + @cap), cap_bytes(max(pp, px + @cap))}
+    else
+      {px, pp}
+    end
+  end
+
+  defp term_arena_bounds({:scat, _, _} = tm, _tail?, scc_set, bacc, comp_set, known, schema) do
+    parts = flatten_cat(tm, :string)
+    {px, pp} = seq_arena_bounds(parts, false, scc_set, bacc, comp_set, known, schema)
+
+    if length(parts) >= 2 do
+      {cap_bytes(px + @cap), cap_bytes(max(pp, px + @cap))}
+    else
+      {px, pp}
+    end
+  end
+
+  defp term_arena_bounds({:call, name, args}, tail?, scc_set, bacc, comp_set, known, schema)
+       when is_binary(name) do
+    {ax, ap} = seq_arena_bounds(args, false, scc_set, bacc, comp_set, known, schema)
+
+    {cx, cp} =
+      cond do
+        tail? and MapSet.member?(scc_set, name) ->
+          {0, 0}
+
+        MapSet.member?(comp_set, name) ->
+          Map.get(bacc, name, {0, 0})
+
+        true ->
+          case Map.get(known, name) do
+            %{ret: ret} ->
+              ret_b = count_slice_leaves(ret, schema) * @cap
+              {ret_b, ret_b}
+
+            _ ->
+              {0, 0}
+          end
+      end
+
+    {cap_bytes(ax + cx), cap_bytes(max(ap, ax + cp))}
+  end
+
+  defp term_arena_bounds(t, _tail?, scc_set, bacc, comp_set, known, schema) when is_tuple(t) do
+    seq_arena_bounds(Tuple.to_list(t), false, scc_set, bacc, comp_set, known, schema)
+  end
+
+  defp term_arena_bounds(t, _tail?, scc_set, bacc, comp_set, known, schema) when is_list(t) do
+    seq_arena_bounds(t, false, scc_set, bacc, comp_set, known, schema)
+  end
+
+  defp term_arena_bounds(_, _tail?, _scc_set, _bacc, _comp_set, _known, _schema), do: {0, 0}
 
   defp fun_uses_views?(fun, schema) do
     Enum.any?(fun.params, &has_view_lay?(Muro.IR.param_lay(&1), schema)) or
@@ -2528,30 +2848,6 @@ defmodule Muro.Emit.Cobol do
 
   defp term_uses_views?(t) when is_list(t), do: Enum.any?(t, &term_uses_views?/1)
   defp term_uses_views?(_), do: false
-
-  defp term_needs_arena?({:bcat, _, _}, _known, _schema), do: true
-  defp term_needs_arena?({:scat, _, _}, _known, _schema), do: true
-
-  defp term_needs_arena?({:call, name, args}, known, schema) when is_binary(name) do
-    ret_has_slice? =
-      case Map.get(known, name) do
-        %{ret: ret} -> has_view_lay?(ret, schema)
-        _ -> false
-      end
-
-    # Calling an external recursive function that returns a slice copies into arena.
-    ret_has_slice? or Enum.any?(args, &term_needs_arena?(&1, known, schema))
-  end
-
-  defp term_needs_arena?(t, known, schema) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.any?(&term_needs_arena?(&1, known, schema))
-  end
-
-  defp term_needs_arena?(t, known, schema) when is_list(t) do
-    Enum.any?(t, &term_needs_arena?(&1, known, schema))
-  end
-
-  defp term_needs_arena?(_, _known, _schema), do: false
 
   defp has_view_lay?(:slice, _schema), do: true
   defp has_view_lay?(:string, _schema), do: true
@@ -3161,7 +3457,15 @@ defmodule Muro.Emit.Cobol do
   # -- call emission helpers -----------------------------------------------
 
   defp comp_self_tco_call(args, st) do
-    targets = st.self_targets
+    comp_tco_call(st.loop_label, st.self_targets, args, st)
+  end
+
+  defp comp_mutual_tco_call(name, args, st) do
+    %{label: label, targets: targets} = Map.fetch!(st.scc_peers, name)
+    comp_tco_call(label, targets, args, st)
+  end
+
+  defp comp_tco_call(label, targets, args, st) do
     arg_target_pairs = Enum.zip(args, targets)
     n = length(arg_target_pairs)
 
@@ -3219,23 +3523,7 @@ defmodule Muro.Emit.Cobol do
       |> Enum.flat_map(fn {src, target, lay} -> move_lines(src, target, lay, st) end)
 
     gc = if st.need_gc, do: gc_compact_lines(targets, st), else: []
-    emit(%{st | tail: true}, moves ++ gc ++ ["GO TO #{st.loop_label}"])
-  end
-
-  defp comp_mutual_tco_call(name, args, st) do
-    %{label: label, targets: targets} = Map.fetch!(st.scc_peers, name)
-
-    # Callee's target slots are disjoint from caller's slots, and non-tail calls
-    # inside args cannot reach any member of the SCC.
-    st =
-      args
-      |> Enum.zip(targets)
-      |> Enum.reduce(%{st | tail: false}, fn {arg, {target, _lay}}, st ->
-        comp!(arg, target, st)
-      end)
-
-    gc = if st.need_gc, do: gc_compact_lines(targets, st), else: []
-    emit(%{st | tail: true}, gc ++ ["GO TO #{label}"])
+    emit(%{st | tail: true}, moves ++ gc ++ ["GO TO #{label}"])
   end
 
   defp comp_internal_perform_call(name, args, dest, st) do
@@ -3727,7 +4015,7 @@ defmodule Muro.Emit.Cobol do
           end)
 
         st2 = comp!(body, dest, bound)
-        %{st2 | env: outer.env, lays: outer.lays}
+        %{st2 | env: outer.env, lays: outer.lays, tail: outer.tail}
 
       _ ->
         {st, rev} =
@@ -3776,7 +4064,7 @@ defmodule Muro.Emit.Cobol do
     marker = length(st.lines)
     st2 = fun.(st)
     added = st2.lines |> Enum.take(length(st2.lines) - marker) |> Enum.reverse()
-    {added, %{st2 | lines: outer.lines, env: outer.env, lays: outer.lays}}
+    {added, %{st2 | lines: outer.lines, env: outer.env, lays: outer.lays, tail: outer.tail}}
   end
 
   # -- words (native binary, zero MK-D / GMP on hot paths) -----------------
@@ -3845,17 +4133,30 @@ defmodule Muro.Emit.Cobol do
     if n == 0 do
       emit(st, maybe_move(ta, dest))
     else
-      lines = [
-        "IF #{ta} >= #{n}",
-        "MOVE #{ta} TO #{dest}",
-        "SUBTRACT #{n} FROM #{dest}",
-        "ELSE",
-        "MOVE MK-U64MAX TO #{dest}",
-        "SUBTRACT #{n} FROM #{dest}",
-        "ADD #{ta} TO #{dest}",
-        "ADD 1 TO #{dest}",
-        "END-IF"
-      ]
+      wrap_lines =
+        if ta == dest do
+          [
+            "MOVE MK-U64MAX TO MK-U",
+            "SUBTRACT #{n} FROM MK-U",
+            "ADD #{ta} TO MK-U",
+            "ADD 1 TO MK-U",
+            "MOVE MK-U TO #{dest}"
+          ]
+        else
+          [
+            "MOVE MK-U64MAX TO #{dest}",
+            "SUBTRACT #{n} FROM #{dest}",
+            "ADD #{ta} TO #{dest}",
+            "ADD 1 TO #{dest}"
+          ]
+        end
+
+      lines =
+        ["IF #{ta} >= #{n}"] ++
+          maybe_move(ta, dest) ++
+          ["SUBTRACT #{n} FROM #{dest}", "ELSE"] ++
+          wrap_lines ++
+          ["END-IF"]
 
       emit(st, lines)
     end
@@ -4103,6 +4404,10 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
+  defp arith_lines(:add, k, a, b, dest) when b == dest and a != dest do
+    arith_lines(:add, k, b, a, dest)
+  end
+
   defp arith_lines(:add, :u64, a, b, dest) do
     [
       "IF #{b} < 2147483648",
@@ -4125,29 +4430,63 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp arith_lines(:sub, :u64, a, b, dest) do
-    [
-      "IF #{a} >= #{b}",
-      "IF #{b} < 2147483648",
-      "MOVE #{b} TO MK-I"
-    ] ++
+    {prep, b_op} =
+      if b == dest do
+        {["MOVE #{b} TO MK-U"], "MK-U"}
+      else
+        {[], b}
+      end
+
+    wrap_lines =
+      if a == dest do
+        [
+          "MOVE MK-U64MAX TO MK-V",
+          "SUBTRACT #{b_op} FROM MK-V",
+          "ADD #{a} TO MK-V",
+          "ADD 1 TO MK-V",
+          "MOVE MK-V TO #{dest}"
+        ]
+      else
+        [
+          "MOVE MK-U64MAX TO #{dest}",
+          "SUBTRACT #{b_op} FROM #{dest}",
+          "ADD #{a} TO #{dest}",
+          "ADD 1 TO #{dest}"
+        ]
+      end
+
+    prep ++
+      [
+        "IF #{a} >= #{b_op}",
+        "IF #{b_op} < 2147483648",
+        "MOVE #{b_op} TO MK-I"
+      ] ++
       maybe_move(a, dest) ++
       [
         "SUBTRACT MK-I FROM #{dest}",
-        "ELSE",
-        "MOVE #{a} TO #{dest}",
-        "SUBTRACT #{b} FROM #{dest}",
+        "ELSE"
+      ] ++
+      maybe_move(a, dest) ++
+      [
+        "SUBTRACT #{b_op} FROM #{dest}",
         "END-IF",
-        "ELSE",
-        "MOVE MK-U64MAX TO #{dest}",
-        "SUBTRACT #{b} FROM #{dest}",
-        "ADD #{a} TO #{dest}",
-        "ADD 1 TO #{dest}",
-        "END-IF"
-      ]
+        "ELSE"
+      ] ++
+      wrap_lines ++
+      ["END-IF"]
+  end
+
+  defp arith_lines(:sub, k, a, b, dest) when b == dest and a != dest do
+    scratch = if k == :i64, do: "MK-S", else: "MK-I"
+    ["MOVE #{b} TO #{scratch}", "MOVE #{a} TO #{dest}", "SUBTRACT #{scratch} FROM #{dest}"]
   end
 
   defp arith_lines(:sub, _k, a, b, dest) do
     maybe_move(a, dest) ++ ["SUBTRACT #{b} FROM #{dest}"]
+  end
+
+  defp arith_lines(:mul, k, a, b, dest) when b == dest and a != dest do
+    arith_lines(:mul, k, b, a, dest)
   end
 
   defp arith_lines(:mul, :u64, a, b, dest) do
@@ -4162,27 +4501,31 @@ defmodule Muro.Emit.Cobol do
       "MOVE #{a} TO #{dest}",
       "ELSE",
       "IF #{a} <= 64 AND #{b} < 33554432",
+      "MOVE #{a} TO MK-J",
       "MOVE #{b} TO MK-I",
       "MOVE ZERO TO #{dest}",
-      "PERFORM #{a} TIMES",
+      "PERFORM MK-J TIMES",
       "ADD MK-I TO #{dest}",
       "END-PERFORM",
       "ELSE",
       "IF #{b} <= 64 AND #{a} < 33554432",
+      "MOVE #{b} TO MK-J",
       "MOVE #{a} TO MK-I",
       "MOVE ZERO TO #{dest}",
-      "PERFORM #{b} TIMES",
+      "PERFORM MK-J TIMES",
       "ADD MK-I TO #{dest}",
       "END-PERFORM",
-      "ELSE",
-      "MOVE #{a} TO #{dest}",
-      "MULTIPLY #{b} BY #{dest}",
-      "END-IF",
-      "END-IF",
-      "END-IF",
-      "END-IF",
-      "END-IF"
-    ]
+      "ELSE"
+    ] ++
+      maybe_move(a, dest) ++
+      [
+        "MULTIPLY #{b} BY #{dest}",
+        "END-IF",
+        "END-IF",
+        "END-IF",
+        "END-IF",
+        "END-IF"
+      ]
   end
 
   defp arith_lines(:mul, _k, a, b, dest) do
@@ -4193,15 +4536,37 @@ defmodule Muro.Emit.Cobol do
     pay = piece(dest, "P")
     {k1, st} = intern_const(st, :u8, 1)
 
-    lines = [
-      "MOVE #{a} TO #{pay}",
-      "ADD #{b} TO #{pay}",
-      "IF #{pay} < #{a}",
-      "MOVE ZERO TO #{piece(dest, "G")}",
-      "ELSE",
-      "MOVE #{k1} TO #{piece(dest, "G")}",
-      "END-IF"
-    ]
+    {a_op, b_op} = if b == pay and a != pay, do: {b, a}, else: {a, b}
+
+    lines =
+      if a_op == pay do
+        scratch =
+          case k do
+            :u8 -> "MK-Q"
+            :u32 -> "MK-I"
+            _ -> "MK-U"
+          end
+
+        [
+          "MOVE #{a_op} TO #{scratch}",
+          "ADD #{b_op} TO #{pay}",
+          "IF #{pay} < #{scratch}",
+          "MOVE ZERO TO #{piece(dest, "G")}",
+          "ELSE",
+          "MOVE #{k1} TO #{piece(dest, "G")}",
+          "END-IF"
+        ]
+      else
+        [
+          "MOVE #{a_op} TO #{pay}",
+          "ADD #{b_op} TO #{pay}",
+          "IF #{pay} < #{a_op}",
+          "MOVE ZERO TO #{piece(dest, "G")}",
+          "ELSE",
+          "MOVE #{k1} TO #{piece(dest, "G")}",
+          "END-IF"
+        ]
+      end
 
     {lines, st}
   end
@@ -4397,21 +4762,40 @@ defmodule Muro.Emit.Cobol do
 
   defp not_lines(:i64, src, dest, st) do
     {km1, st} = intern_const(st, :i64, -1)
-    {["MOVE #{km1} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+
+    if src == dest do
+      {["MOVE #{src} TO MK-S", "MOVE #{km1} TO #{dest}", "SUBTRACT MK-S FROM #{dest}"], st}
+    else
+      {["MOVE #{km1} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+    end
   end
 
   defp not_lines(:u8, src, dest, st) do
     {km, st} = intern_const(st, :u8, 255)
-    {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+
+    if src == dest do
+      {["MOVE #{src} TO MK-Q", "MOVE #{km} TO #{dest}", "SUBTRACT MK-Q FROM #{dest}"], st}
+    else
+      {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+    end
   end
 
   defp not_lines(:u32, src, dest, st) do
     {km, st} = intern_const(st, :u32, @u32max)
-    {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+
+    if src == dest do
+      {["MOVE #{src} TO MK-I", "MOVE #{km} TO #{dest}", "SUBTRACT MK-I FROM #{dest}"], st}
+    else
+      {["MOVE #{km} TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+    end
   end
 
   defp not_lines(:u64, src, dest, st) do
-    {["MOVE MK-U64MAX TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+    if src == dest do
+      {["MOVE #{src} TO MK-U", "MOVE MK-U64MAX TO #{dest}", "SUBTRACT MK-U FROM #{dest}"], st}
+    else
+      {["MOVE MK-U64MAX TO #{dest}", "SUBTRACT #{src} FROM #{dest}"], st}
+    end
   end
 
   defp bit_lines(op, k, a, b, dest, st) do
@@ -4442,17 +4826,22 @@ defmodule Muro.Emit.Cobol do
 
   defp shift_lines(:shl, k, src, amt, dest, st) do
     width = bits(k)
+    {prep, amt_op} = if amt == dest, do: {["MOVE #{amt} TO MK-U"], "MK-U"}, else: {[], amt}
 
-    lines = [
-      "IF #{amt} >= #{width}",
-      "MOVE ZERO TO #{dest}",
-      "ELSE",
-      "MOVE #{src} TO #{dest}",
-      "PERFORM #{amt} TIMES",
-      "ADD #{dest} TO #{dest}",
-      "END-PERFORM",
-      "END-IF"
-    ]
+    lines =
+      prep ++
+        [
+          "IF #{amt_op} >= #{width}",
+          "MOVE ZERO TO #{dest}",
+          "ELSE"
+        ] ++
+        maybe_move(src, dest) ++
+        [
+          "PERFORM #{amt_op} TIMES",
+          "ADD #{dest} TO #{dest}",
+          "END-PERFORM",
+          "END-IF"
+        ]
 
     {lines, st}
   end
@@ -4460,45 +4849,55 @@ defmodule Muro.Emit.Cobol do
   # Native signed arithmetic right shift without MK-D or FUNCTION INTEGER-PART.
   defp shift_lines(:shr, :i64, src, amt, dest, st) do
     {km1, st} = intern_const(st, :i64, -1)
+    {prep, amt_op} = if amt == dest, do: {["MOVE #{amt} TO MK-U"], "MK-U"}, else: {[], amt}
 
-    lines = [
-      "IF #{amt} >= 64",
-      "IF #{src} < 0",
-      "MOVE #{km1} TO #{dest}",
-      "ELSE",
-      "MOVE ZERO TO #{dest}",
-      "END-IF",
-      "ELSE",
-      "MOVE #{src} TO #{dest}",
-      "PERFORM #{amt} TIMES",
-      "IF #{dest} < 0",
-      "DIVIDE #{dest} BY 2 GIVING #{dest} REMAINDER MK-S",
-      "IF MK-S NOT = 0",
-      "SUBTRACT 1 FROM #{dest}",
-      "END-IF",
-      "ELSE",
-      "DIVIDE #{dest} BY 2 GIVING #{dest}",
-      "END-IF",
-      "END-PERFORM",
-      "END-IF"
-    ]
+    lines =
+      prep ++
+        [
+          "IF #{amt_op} >= 64",
+          "IF #{src} < 0",
+          "MOVE #{km1} TO #{dest}",
+          "ELSE",
+          "MOVE ZERO TO #{dest}",
+          "END-IF",
+          "ELSE"
+        ] ++
+        maybe_move(src, dest) ++
+        [
+          "PERFORM #{amt_op} TIMES",
+          "IF #{dest} < 0",
+          "DIVIDE #{dest} BY 2 GIVING #{dest} REMAINDER MK-S",
+          "IF MK-S NOT = 0",
+          "SUBTRACT 1 FROM #{dest}",
+          "END-IF",
+          "ELSE",
+          "DIVIDE #{dest} BY 2 GIVING #{dest}",
+          "END-IF",
+          "END-PERFORM",
+          "END-IF"
+        ]
 
     {lines, st}
   end
 
   defp shift_lines(:shr, k, src, amt, dest, st) do
     width = bits(k)
+    {prep, amt_op} = if amt == dest, do: {["MOVE #{amt} TO MK-U"], "MK-U"}, else: {[], amt}
 
-    lines = [
-      "IF #{amt} >= #{width}",
-      "MOVE ZERO TO #{dest}",
-      "ELSE",
-      "MOVE #{src} TO #{dest}",
-      "PERFORM #{amt} TIMES",
-      "DIVIDE #{dest} BY 2 GIVING #{dest}",
-      "END-PERFORM",
-      "END-IF"
-    ]
+    lines =
+      prep ++
+        [
+          "IF #{amt_op} >= #{width}",
+          "MOVE ZERO TO #{dest}",
+          "ELSE"
+        ] ++
+        maybe_move(src, dest) ++
+        [
+          "PERFORM #{amt_op} TIMES",
+          "DIVIDE #{dest} BY 2 GIVING #{dest}",
+          "END-PERFORM",
+          "END-IF"
+        ]
 
     {lines, st}
   end
@@ -4649,13 +5048,19 @@ defmodule Muro.Emit.Cobol do
               "END-IF"
             ]
 
-        c_lines =
+        c_sum_lines =
           if kind == :string do
-            ["MOVE #{piece(first, "C")} TO #{piece(dest, "C")}"] ++
-              Enum.map(rest, &"ADD #{piece(&1, "C")} TO #{piece(dest, "C")}")
+            ["MOVE #{piece(first, "C")} TO MK-U"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U")
           else
             []
           end
+
+        c_zero_lines =
+          if kind == :string, do: ["MOVE ZERO TO #{piece(dest, "C")}"], else: []
+
+        c_store_lines =
+          if kind == :string, do: ["MOVE MK-U TO #{piece(dest, "C")}"], else: []
 
         copy_lines =
           Enum.flat_map(many, fn p ->
@@ -4672,18 +5077,30 @@ defmodule Muro.Emit.Cobol do
 
         alloc_and_copy =
           [
-            "MOVE MK-I TO #{piece(dest, "L")}",
-            "IF MK-I > 0",
-            "MOVE MK-ARENA-POS TO MK-J",
-            "ADD MK-I TO MK-J",
-            "IF MK-J > #{st.arena_cap + 1}",
-            "PERFORM MURO-TRAP",
-            "END-IF",
-            "SET #{piece(dest, "P")} TO MK-ARENA-P",
-            "MOVE MK-ARENA-POS TO #{piece(dest, "O")}"
-          ] ++ copy_lines ++ ["END-IF"]
+            "IF MK-I = 0",
+            "MOVE ZERO TO #{piece(dest, "L")}"
+          ] ++
+            c_zero_lines ++
+            [
+              "ELSE",
+              "MOVE MK-ARENA-POS TO MK-J",
+              "ADD MK-I TO MK-J",
+              "IF MK-J > #{st.arena_cap}",
+              "PERFORM MURO-TRAP",
+              "END-IF",
+              "MOVE MK-ARENA-POS TO MK-E"
+            ] ++
+            c_sum_lines ++
+            copy_lines ++
+            [
+              "SET #{piece(dest, "P")} TO MK-ARENA-P",
+              "MOVE MK-E TO #{piece(dest, "O")}",
+              "MOVE MK-I TO #{piece(dest, "L")}"
+            ] ++
+            c_store_lines ++
+            ["END-IF"]
 
-        emit(%{st | need_views: true, need_arena: true}, sum_lines ++ c_lines ++ alloc_and_copy)
+        emit(%{st | need_views: true, need_arena: true}, sum_lines ++ alloc_and_copy)
     end
   end
 
@@ -4734,15 +5151,25 @@ defmodule Muro.Emit.Cobol do
     al = piece(ta, "L")
     bl = piece(tb, "L")
 
-    c_lines =
+    c_sum_lines =
       if kind == :string do
         [
-          "MOVE #{piece(ta, "C")} TO #{piece(dest, "C")}",
-          "ADD #{piece(tb, "C")} TO #{piece(dest, "C")}"
+          "MOVE #{piece(ta, "C")} TO MK-U",
+          "ADD #{piece(tb, "C")} TO MK-U"
         ]
       else
         []
       end
+
+    c_store_lines =
+      if kind == :string do
+        ["MOVE MK-U TO #{piece(dest, "C")}"]
+      else
+        []
+      end
+
+    move_tb = if tb == dest, do: ["CONTINUE"], else: ["MOVE #{tb} TO #{dest}"]
+    move_ta = if ta == dest, do: ["CONTINUE"], else: ["MOVE #{ta} TO #{dest}"]
 
     lines =
       [
@@ -4751,27 +5178,37 @@ defmodule Muro.Emit.Cobol do
         "IF MK-I > #{@cap}",
         "PERFORM MURO-TRAP",
         "END-IF",
-        "IF #{al} = 0",
-        "MOVE #{tb} TO #{dest}",
-        "ELSE",
-        "IF #{bl} = 0",
-        "MOVE #{ta} TO #{dest}",
-        "ELSE",
-        "MOVE MK-ARENA-POS TO MK-J",
-        "ADD MK-I TO MK-J",
-        "IF MK-J > #{st.arena_cap + 1}",
-        "PERFORM MURO-TRAP",
-        "END-IF",
-        "SET #{piece(dest, "P")} TO MK-ARENA-P",
-        "MOVE MK-ARENA-POS TO #{piece(dest, "O")}",
-        "MOVE MK-I TO #{piece(dest, "L")}",
-        "SET ADDRESS OF MK-VA TO #{piece(ta, "P")}",
-        "MOVE MK-VA(#{piece(ta, "O")}:#{al}) TO MK-ARENA(MK-ARENA-POS:#{al})",
-        "ADD #{al} TO MK-ARENA-POS",
-        "SET ADDRESS OF MK-VB TO #{piece(tb, "P")}",
-        "MOVE MK-VB(#{piece(tb, "O")}:#{bl}) TO MK-ARENA(MK-ARENA-POS:#{bl})",
-        "ADD #{bl} TO MK-ARENA-POS"
-      ] ++ c_lines ++ ["END-IF", "END-IF"]
+        "IF #{al} = 0"
+      ] ++
+        move_tb ++
+        [
+          "ELSE",
+          "IF #{bl} = 0"
+        ] ++
+        move_ta ++
+        [
+          "ELSE",
+          "MOVE MK-ARENA-POS TO MK-J",
+          "ADD MK-I TO MK-J",
+          "IF MK-J > #{st.arena_cap}",
+          "PERFORM MURO-TRAP",
+          "END-IF",
+          "MOVE MK-ARENA-POS TO MK-E"
+        ] ++
+        c_sum_lines ++
+        [
+          "SET ADDRESS OF MK-VA TO #{piece(ta, "P")}",
+          "MOVE MK-VA(#{piece(ta, "O")}:#{al}) TO MK-ARENA(MK-ARENA-POS:#{al})",
+          "ADD #{al} TO MK-ARENA-POS",
+          "SET ADDRESS OF MK-VB TO #{piece(tb, "P")}",
+          "MOVE MK-VB(#{piece(tb, "O")}:#{bl}) TO MK-ARENA(MK-ARENA-POS:#{bl})",
+          "ADD #{bl} TO MK-ARENA-POS",
+          "SET #{piece(dest, "P")} TO MK-ARENA-P",
+          "MOVE MK-E TO #{piece(dest, "O")}",
+          "MOVE MK-I TO #{piece(dest, "L")}"
+        ] ++
+        c_store_lines ++
+        ["END-IF", "END-IF"]
 
     emit(%{st | need_views: true, need_arena: true}, lines)
   end

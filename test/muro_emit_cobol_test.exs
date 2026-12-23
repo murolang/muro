@@ -337,6 +337,103 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "FUNCTION INTEGER-PART((18446744073709551616"
   end
 
+  test "shadowed binders simplify without capture and shadowFree emits cleanly" do
+    src = """
+    def shadow : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        (λ (a : Nat) → (λ (b : Nat) → a) (suc 0)) b
+
+    def shadowFree : run Π (x : Nat) → Π (y : Nat) → Nat :=
+      λ (x : Nat) → λ (y : Nat) →
+        (λ (a : Nat) → (λ (y : Nat) → a) (suc 0)) y
+    """
+
+    dir = tmp()
+    path = write!(dir, "shadow.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. SHADOW-K."
+    assert cob =~ "PROGRAM-ID. SHADOWFREE."
+    assert cob =~ "MOVE P2 TO RET"
+    refute cob =~ "MOVE P1 TO RET"
+  end
+
+  test "arena bounds checks never exceed MK-ARENA size and compaction uses staging buffer" do
+    chunk = String.duplicate("A", 2048)
+
+    nested =
+      Enum.reduce(20..1//-1, "burn k (bytesCat chunk chunk)", fn i, acc ->
+        "(λ (+w#{i} : Bytes) → #{acc}) (bytesCat chunk chunk)"
+      end)
+
+    src = """
+    def chunk : run Bytes := b"#{chunk}"
+
+    def burn : run Π (n : Nat) → Π (+acc : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+acc : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => acc
+          | suc k => #{nested}
+    """
+
+    dir = tmp()
+    path = write!(dir, "arena.muro", src)
+    assert {:ok, cob} = render(path)
+
+    [_, cap_s] = Regex.run(~r/01 MK-ARENA PIC X\((\d+)\)\./, cob)
+    cap = String.to_integer(cap_s)
+    # Must hold at least 21 * 4096 bytes of single-step allocation plus headroom
+    assert cap > 21 * 4096
+    assert cob =~ "01 MK-GC-BUF PIC X("
+    refute cob =~ "IF MK-J > #{cap + 1}"
+    assert cob =~ "IF MK-J > #{cap}"
+  end
+
+  test "mutual-TCO self-calls avoid clobbering aliased parameter slots" do
+    src = """
+    def downSub : run Π (+ n : Nat) → Π (+ x : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k =>
+              (match k motive (λ _ → U64)
+                | 0 => downSub k (subi x (toU64 1))
+                | suc j => upSub j x)
+
+    def upSub : run Π (+ n : Nat) → Π (+ x : U64) → U64 :=
+      λ (+ n : Nat) → λ (+ x : U64) →
+        match n motive (λ _ → U64)
+          | 0 => x
+          | suc k => downSub k x
+    """
+
+    dir = tmp()
+    path = write!(dir, "mutual_alias.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "GO TO L-F1"
+    assert cob =~ "GO TO L-F2"
+    refute cob =~ "ADD F1-A2 TO F1-A2"
+  end
+
+  test "TCO loop keeps tail-call lowering when an earlier match arm computes a non-trivial base case" do
+    src = """
+    def sumLoop : run Π (n : Nat) → Π (+a : Bytes) → Π (+b : Bytes) → U64 :=
+      λ (n : Nat) → λ (+a : Bytes) → λ (+b : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => addi (bytesLen a) (bytesLen b)
+          | suc k => sumLoop k (bytesCat a b"x") b
+    """
+
+    dir = tmp()
+    path = write!(dir, "tco_base.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "MURO-LOOP."
+    assert cob =~ "GO TO MURO-LOOP"
+    refute cob =~ "IS RECURSIVE"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
