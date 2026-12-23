@@ -167,6 +167,7 @@ defmodule Muro.Emit.Cobol do
             end)
 
           funs = optimize_ir(funs, schema)
+          funs = split_shared_internals(funs)
           funs = drop_dead_internals(funs)
           known = Map.new(funs, &{&1.name, &1})
           classes = classify_funs(funs)
@@ -435,7 +436,13 @@ defmodule Muro.Emit.Cobol do
         sz = ir_size(f.body)
         plain? = Map.fetch!(classes, f.name) == :plain
         cnt = Map.get(counts, f.name, 0)
-        ok? = plain? and (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
+        # An exported run is a program boundary. Inlining it would pull
+        # the callee's whole graph into the caller and defeat the split.
+        exported? = Map.get(f, :export, true)
+        ok? =
+          plain? and not exported? and
+            (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
+
         {f.name, {ok?, sz}}
       end)
 
@@ -1077,6 +1084,135 @@ defmodule Muro.Emit.Cobol do
   defp collect_callees(t, acc) when is_list(t), do: Enum.reduce(t, acc, &collect_callees/2)
   defp collect_callees(_, acc), do: acc
 
+  # Two exported runs that share an internal helper would be packed into
+  # one PROCEDURE DIVISION, because the helper is an undirected bridge.
+  # Clone each shared internal once per exported caller so the hot run
+  # stays a separate program from the cold one. Calls to another
+  # exported run are left as calls.
+  defp split_shared_internals(funs) do
+    by_name = Map.new(funs, &{&1.name, &1})
+    exports = for f <- funs, Map.get(f, :export, true), do: f.name
+
+    if length(exports) < 2 do
+      funs
+    else
+      export_set = MapSet.new(exports)
+
+      adj =
+        Map.new(funs, fn f ->
+          {f.name, f.body |> collect_callees(MapSet.new()) |> MapSet.to_list()}
+        end)
+
+      reaches =
+        Map.new(exports, fn exp ->
+          {exp, reach_internals([exp], MapSet.new(), adj, export_set)}
+        end)
+
+      users =
+        Enum.reduce(reaches, %{}, fn {exp, names}, acc ->
+          Enum.reduce(names, acc, fn name, acc ->
+            if MapSet.member?(export_set, name) do
+              acc
+            else
+              Map.update(acc, name, [exp], &[exp | &1])
+            end
+          end)
+        end)
+
+      shared =
+        users
+        |> Enum.filter(fn {_name, exps} -> length(exps) > 1 end)
+        |> Map.new(fn {name, exps} -> {name, exps} end)
+
+      if shared == %{} do
+        funs
+      else
+        renames =
+          Map.new(shared, fn {name, exps} ->
+            {name, Map.new(exps, fn exp -> {exp, clone_name(name, exp)} end)}
+          end)
+
+        clones =
+          Enum.flat_map(shared, fn {name, exps} ->
+            src = Map.fetch!(by_name, name)
+
+            Enum.map(exps, fn exp ->
+              map = Map.new(renames, fn {g, per} -> {g, Map.fetch!(per, exp)} end)
+              %{src | name: Map.fetch!(map, name), body: rename_calls(src.body, map)}
+            end)
+          end)
+
+        rewritten =
+          Enum.map(funs, fn f ->
+            owner = owner_export(f.name, reaches, export_set)
+
+            if owner == nil do
+              f
+            else
+              map =
+                Map.new(renames, fn {g, per} ->
+                  {g, Map.get(per, owner, g)}
+                end)
+
+              if map == %{} do
+                f
+              else
+                %{f | body: rename_calls(f.body, map)}
+              end
+            end
+          end)
+
+        # Shared originals are no longer called. drop_dead removes them.
+        rewritten ++ clones
+      end
+    end
+  end
+
+  defp owner_export(name, reaches, export_set) do
+    cond do
+      MapSet.member?(export_set, name) ->
+        name
+
+      true ->
+        Enum.find_value(reaches, fn {exp, names} ->
+          if MapSet.member?(names, name), do: exp
+        end)
+    end
+  end
+
+  defp clone_name(name, exp) do
+    base = name <> "@" <> exp
+    if byte_size(base) <= 60, do: base, else: name <> "@" <> Integer.to_string(:erlang.phash2(exp), 16)
+  end
+
+  defp reach_internals([], seen, _adj, _exports), do: seen
+
+  defp reach_internals([name | rest], seen, adj, exports) do
+    if MapSet.member?(seen, name) do
+      reach_internals(rest, seen, adj, exports)
+    else
+      seen = MapSet.put(seen, name)
+
+      more =
+        adj
+        |> Map.get(name, [])
+        |> Enum.reject(&(MapSet.member?(exports, &1) and &1 != name))
+
+      reach_internals(more ++ rest, seen, adj, exports)
+    end
+  end
+
+  defp rename_calls({:call, name, args}, map) when is_binary(name) do
+    {:call, Map.get(map, name, name), Enum.map(args, &rename_calls(&1, map))}
+  end
+
+  defp rename_calls(t, map) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&rename_calls(&1, map)) |> List.to_tuple()
+  end
+
+  defp rename_calls(t, map) when is_list(t), do: Enum.map(t, &rename_calls(&1, map))
+  defp rename_calls(t, _map), do: t
+
   defp drop_dead_internals(funs) do
     roots =
       for f <- funs, Map.get(f, :export, true), do: f.name
@@ -1152,6 +1288,9 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp nonrec_components(nonrec_funs, nonrec_set) do
+    exported =
+      MapSet.new(for f <- nonrec_funs, Map.get(f, :export, true), do: f.name)
+
     undirected =
       Enum.reduce(nonrec_funs, %{}, fn f, acc ->
         callees =
@@ -1160,9 +1299,16 @@ defmodule Muro.Emit.Cobol do
           |> Enum.filter(&MapSet.member?(nonrec_set, &1))
 
         Enum.reduce(callees, acc, fn c, a ->
-          a
-          |> Map.update(f.name, MapSet.new([c]), &MapSet.put(&1, c))
-          |> Map.update(c, MapSet.new([f.name]), &MapSet.put(&1, f.name))
+          # An exported run is its own program. A call to one is a CALL,
+          # not a reason to pack both runs and every shared helper into
+          # one PROCEDURE DIVISION.
+          if MapSet.member?(exported, f.name) and MapSet.member?(exported, c) do
+            a
+          else
+            a
+            |> Map.update(f.name, MapSet.new([c]), &MapSet.put(&1, c))
+            |> Map.update(c, MapSet.new([f.name]), &MapSet.put(&1, f.name))
+          end
         end)
       end)
 
@@ -3232,28 +3378,18 @@ defmodule Muro.Emit.Cobol do
     {:ok, emit(st, move_lines(src, dest, lay, st))}
   end
 
-  defp comp({:call, name, args}, dest, st) do
-    fun = Map.get(st.known, name) || boom("cobol: unsupported in #{st.fun}")
-    lays = Enum.map(fun.params, &Muro.IR.param_lay/1)
-
-    if length(lays) != length(args) do
-      boom("cobol: unsupported in #{st.fun}")
-    end
-
-    cond do
-      st.tail and st.tco_mode == :self and name == st.fun ->
-        {:ok, comp_self_tco_call(args, st)}
-
-      st.tail and st.tco_mode == :mutual and Map.has_key?(st.scc_peers, name) ->
-        {:ok, comp_mutual_tco_call(name, args, st)}
-
-      Map.has_key?(st.internal_funs, name) ->
-        {:ok, comp_internal_perform_call(name, args, dest, st)}
-
-      true ->
-        {:ok, comp_external_call(fun, args, lays, dest, st)}
+  # starts-with of a byte literal is a length test plus one compare.
+  # Left as a call, the literal is a slice parameter and the body rebuilds
+  # both views before memcmp. The hot HTCPCP path does this on every header.
+  defp comp({:call, name, [s, {:byt, bin}]}, dest, st) when is_binary(bin) do
+    if prefix_fn?(name, st) do
+      {:ok, emit_prefix_test(s, bin, dest, st)}
+    else
+      comp_call(name, [s, {:byt, bin}], dest, st)
     end
   end
+
+  defp comp({:call, name, args}, dest, st), do: comp_call(name, args, dest, st)
 
   defp comp({:pair, a, b}, dest, st) do
     {:pair, _la, _lb} = Map.fetch!(st.places, dest)
@@ -5213,7 +5349,89 @@ defmodule Muro.Emit.Cobol do
     emit(%{st | need_views: true, need_arena: true}, lines)
   end
 
-  defp bin_eq(a, b, dest, st, kind) do
+  defp comp_call(name, args, dest, st) do
+    fun = Map.get(st.known, name) || boom("cobol: unsupported in #{st.fun}")
+    lays = Enum.map(fun.params, &Muro.IR.param_lay/1)
+
+    if length(lays) != length(args) do
+      boom("cobol: unsupported in #{st.fun}")
+    end
+
+    cond do
+      st.tail and st.tco_mode == :self and name == st.fun ->
+        {:ok, comp_self_tco_call(args, st)}
+
+      st.tail and st.tco_mode == :mutual and Map.has_key?(st.scc_peers, name) ->
+        {:ok, comp_mutual_tco_call(name, args, st)}
+
+      Map.has_key?(st.internal_funs, name) ->
+        {:ok, comp_internal_perform_call(name, args, dest, st)}
+
+      true ->
+        {:ok, comp_external_call(fun, args, lays, dest, st)}
+    end
+  end
+
+  defp bin_eq(a, b, dest, st, :slice) do
+    case prefix_pair(a, b) do
+      {s, bin} -> emit_prefix_test(s, bin, dest, st)
+      nil -> bin_eq_dispatch(a, b, dest, st, :slice)
+    end
+  end
+
+  defp bin_eq(a, b, dest, st, kind), do: bin_eq_dispatch(a, b, dest, st, kind)
+
+  # sliceEq (slice s 0 (sliceLen lit)) lit, the inlined shape of starts-with.
+  defp prefix_pair(
+         {:bsub, s, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, {:byt, bin}}},
+         {:byt, bin}
+       )
+       when is_binary(bin),
+       do: {s, bin}
+
+  defp prefix_pair(
+         {:byt, bin},
+         {:bsub, s, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, {:byt, bin}}}
+       )
+       when is_binary(bin),
+       do: {s, bin}
+
+  defp prefix_pair(_, _), do: nil
+
+  defp prefix_fn?(name, st) do
+    base = name |> String.split("@") |> List.first()
+    fun = Map.get(st.known, name)
+    base == "starts-with" and match?(%{params: [_, _]}, fun)
+  end
+
+  defp emit_prefix_test(s, bin, dest, st) do
+    len = byte_size(bin)
+    {sv, st} = eval_ro(s, :slice, %{st | tail: false})
+    {lit, st} = intern_lit(st, bin)
+    {k1, st} = intern_const(st, :u8, 1)
+    sl = piece(sv, "L")
+    so = piece(sv, "O")
+    sp = piece(sv, "P")
+
+    lines =
+      if len == 0 do
+        ["MOVE #{k1} TO #{dest}"]
+      else
+        [
+          "MOVE ZERO TO #{dest}",
+          "IF #{sl} >= #{len}",
+          "SET ADDRESS OF MK-VA TO #{sp}",
+          "IF MK-VA(#{so}:#{len}) = #{lit}",
+          "MOVE #{k1} TO #{dest}",
+          "END-IF",
+          "END-IF"
+        ]
+      end
+
+    emit(%{st | need_views: true}, lines)
+  end
+
+  defp bin_eq_dispatch(a, b, dest, st, kind) do
     case {extract_lit(a, kind), extract_lit(b, kind)} do
       {bin, nil} when is_binary(bin) ->
         bin_eq_lit(b, bin, dest, st, kind)
