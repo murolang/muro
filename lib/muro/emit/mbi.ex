@@ -317,7 +317,7 @@ defmodule Muro.Emit.Mbi do
   defp entry?(_), do: false
 
   defp classify(book, defs_db, fuel, %{name: name, body: body}) do
-    case Ast.to_db(body) do
+    case Ast.to_db(body, [], Ast.book_scope(book)) do
       {:ok, db} ->
         case Muro.Emit.F32Refuse.operator(db) do
           nil -> classify_db(book, defs_db, fuel, name, db)
@@ -447,7 +447,7 @@ defmodule Muro.Emit.Mbi do
     if MapSet.member?(reach.seen, name) do
       {:ok, reach}
     else
-      case Ast.to_db(defn.body) do
+      case Ast.to_db(defn.body, [], Ast.book_scope(book)) do
         {:error, _} ->
           {:error, "term"}
 
@@ -586,6 +586,8 @@ defmodule Muro.Emit.Mbi do
   # as a `spec` alias, while `probe_def/5` still refuses non-`run`
   # definitions in computational position.
   defp build_defs_db(book) do
+    scope = Ast.book_scope(book)
+
     Enum.reduce(book, %{}, fn d, acc ->
       name = Map.get(d, :name)
       mode = Map.get(d, :mode)
@@ -595,8 +597,8 @@ defmodule Muro.Emit.Mbi do
            not Map.has_key?(acc, name) do
         Map.put(acc, name, %{
           mode: mode,
-          type: maybe_to_db(Map.get(d, :type)),
-          body: maybe_to_db(Map.get(d, :body))
+          type: maybe_to_db(Map.get(d, :type), scope),
+          body: maybe_to_db(Map.get(d, :body), scope)
         })
       else
         acc
@@ -604,10 +606,10 @@ defmodule Muro.Emit.Mbi do
     end)
   end
 
-  defp maybe_to_db(nil), do: nil
+  defp maybe_to_db(nil, _scope), do: nil
 
-  defp maybe_to_db(term) do
-    case Ast.to_db(term) do
+  defp maybe_to_db(term, scope) do
+    case Ast.to_db(term, [], scope) do
       {:ok, db} -> db
       {:error, _} -> nil
     end

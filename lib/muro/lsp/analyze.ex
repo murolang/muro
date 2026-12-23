@@ -629,7 +629,7 @@ defmodule Muro.Lsp.Analyze do
 
     binder = %{
       name: x,
-      qty: :affine,
+      qty: :reuse,
       type_named: {:var, "I"},
       type_names: env_names(env),
       def_span: binder_span
@@ -1252,6 +1252,16 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
+  defp infer_simple_type({:papp, p, r}, env, analysis) do
+    case infer_simple_type(p, env, analysis) do
+      {:pathp, x, ty, _a, _b} -> subst_named(ty, x, r)
+      _ -> nil
+    end
+  end
+
+  defp infer_simple_type({:inot, _}, _env, _analysis), do: {:var, "I"}
+  defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
+  defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type({:ann, _e, ty}, _env, _analysis), do: ty
   defp infer_simple_type(_, _, _), do: nil
 

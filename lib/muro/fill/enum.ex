@@ -361,6 +361,7 @@ defmodule Muro.Fill.Enum do
       {{:builtin, name}, {:builtin, name}} -> true
       {{:data, name, _}, {:data, name, _}} -> true
       {:idt, :idt} -> true
+      {:pathp, :pathp} -> true
       _ -> false
     end
   end
@@ -370,6 +371,7 @@ defmodule Muro.Fill.Enum do
   defp type_head(:empty), do: {:builtin, :empty}
   defp type_head(:typ), do: {:builtin, :typ}
   defp type_head({:idt, _, _, _}), do: :idt
+  defp type_head({:pathp, _, _, _, _}), do: :pathp
   defp type_head({:pi, _, _, _, _}), do: :pi
 
   defp type_head(term) do

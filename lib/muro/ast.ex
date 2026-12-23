@@ -353,14 +353,11 @@ defmodule Muro.Ast do
     case Enum.find_index(env, &(&1 == x)) do
       nil ->
         case scope do
+          {:book, declared, _non_ctors} ->
+            resolve_book_var(x, declared)
+
           {:book, declared} ->
-            cond do
-              MapSet.member?(declared, x) -> {:ok, {:def, x}}
-              x == "I" -> {:ok, :ivl}
-              x == "i0" -> {:ok, :i0}
-              x == "i1" -> {:ok, :i1}
-              true -> {:ok, {:def, x}}
-            end
+            resolve_book_var(x, declared)
 
           _ ->
             {:ok, {:def, x}}
@@ -422,6 +419,17 @@ defmodule Muro.Ast do
     with {:ok, a1} <- to_db(a, env, declared),
          {:ok, b1} <- to_db(b, [x | env], declared),
          do: {:ok, {:pi, q, a1, x, b1}}
+  end
+
+  def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors} = scope) do
+    if "I" in env or MapSet.member?(non_ctors, "I") do
+      with {:ok, a1} <- to_db({:var, "I"}, env, scope),
+           {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:lam, :affine, a1, x, t1}}
+    else
+      with {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:plam, x, t1}}
+    end
   end
 
   def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, declared} = scope) do
@@ -639,6 +647,16 @@ defmodule Muro.Ast do
 
   def to_db(other, _, _), do: {:error, "bad named term #{inspect(other)}"}
 
+  defp resolve_book_var(x, declared) do
+    cond do
+      MapSet.member?(declared, x) -> {:ok, {:def, x}}
+      x == "I" -> {:ok, :ivl}
+      x == "i0" -> {:ok, :i0}
+      x == "i1" -> {:ok, :i1}
+      true -> {:ok, {:def, x}}
+    end
+  end
+
   defp map1(t, env, declared, f) do
     with {:ok, t1} <- to_db(t, env, declared), do: {:ok, f.(t1)}
   end
@@ -795,7 +813,7 @@ defmodule Muro.Ast do
   defp drop_rule_docs(d), do: d
 
   defp book_to_db_entries(book, params_mode) do
-    scope = {:book, declared_names(book)}
+    scope = book_scope(book)
 
     Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
       result =
@@ -915,11 +933,33 @@ defmodule Muro.Ast do
 
   defp import_left(_), do: "import is resolved from a file"
 
-  defp declared_names(book) do
-    Enum.reduce(book, MapSet.new(), fn d, acc ->
-      Enum.reduce(entry_names(d), acc, fn {name, _}, set -> MapSet.put(set, name) end)
-    end)
+  @doc """
+  Returns the book-level resolution scope for `to_db/3`.
+
+  Tracks all declared names (including data constructors) separately from
+  non-constructor declarations so a value constructor named `I` (such as
+  `Bit`'s `I` in `std:suc_bin.muro`) remains a constructor in terms while
+  `λ (i : I) → t` still lowers to a path abstraction.
+  """
+  def book_scope(book) when is_list(book) do
+    {all, non_ctors} =
+      Enum.reduce(book, {MapSet.new(), MapSet.new()}, fn d, {all_acc, non_ctor_acc} ->
+        all_next =
+          Enum.reduce(entry_names(d), all_acc, fn {name, _}, set -> MapSet.put(set, name) end)
+
+        non_ctor_next =
+          Enum.reduce(non_ctor_entry_names(d), non_ctor_acc, fn name, set ->
+            MapSet.put(set, name)
+          end)
+
+        {all_next, non_ctor_next}
+      end)
+
+    {:book, all, non_ctors}
   end
+
+  defp non_ctor_entry_names(%{kind: :data, name: name}), do: [name]
+  defp non_ctor_entry_names(d), do: Enum.map(entry_names(d), &elem(&1, 0))
 
   defp param_to_db(%{type: ty} = d, declared) do
     case to_db(ty, [], declared) do

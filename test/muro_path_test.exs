@@ -385,5 +385,239 @@ defmodule Muro.PathTest do
       assert Muro.check_file("lib/muro/std/suc_bin.muro") == :ok
       assert Muro.check_file("examples/bisim.muro") == :ok
     end
+
+    test "importing std:suc_bin.muro and std:path.muro together keeps Bit's I and path abstractions working" do
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_path_suc_bin_#{System.unique_integer([:positive])}.muro"
+        )
+
+      src = """
+      import "std:suc_bin.muro"
+      import "std:path.muro"
+
+      def flip-bit-path : evidence {sucBit O I ≡ (I, O) : (_ : I) → Bit × Bit} :=
+        reflP (Bit × Bit) (I, O)
+
+      def flip-bit-sym : evidence {(I, O) ≡ sucBit O I : (_ : I) → Bit × Bit} :=
+        symP (Bit × Bit) (sucBit O I) (I, O) flip-bit-path
+
+      def bit-const-path : evidence {I ≡ I : (_ : I) → Bit} :=
+        λ (_ : I) → I
+      """
+
+      try do
+        File.write!(tmp, src)
+        assert Muro.check_file(tmp) == :ok
+      after
+        File.rm(tmp)
+      end
+    end
+
+    test "dependent non-constant path fiber instantiates endpoints and papp type" do
+      src = """
+      data Vec (A : Type) : Nat → Type where
+        vnil : Vec A 0
+        vcons : Π (-n : Nat) → A → Vec A n → Vec A (suc n)
+
+      def zero-path : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+
+      def dep-vec-path : evidence {vnil ≡ vnil : (i : I) → Vec Nat (zero-path @ i)} :=
+        λ (i : I) → vnil
+
+      def dep-vec-at-i0 : evidence Vec Nat (zero-path @ i0) :=
+        dep-vec-path @ i0
+
+      def dep-vec-at-not-i0 : evidence Vec Nat (zero-path @ ~i0) :=
+        dep-vec-path @ ~i0
+      """
+
+      assert check_src(src) == :ok
+    end
+
+    test "refuses marked interval binders, interval escape, Tensor F32 paths, and linear/grade violations" do
+      reuse_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (+i : I) → 0
+      """
+
+      assert {:error, msg} = check_src(reuse_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      linear_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (%1 i : I) → 0
+      """
+
+      assert {:error, msg} = check_src(linear_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      graded_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (i : (0, 0) I) → 0
+      """
+
+      assert {:error, msg} = check_src(graded_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      ivl_escape = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (i : I) → i
+      """
+
+      assert {:error, msg} = check_src(ivl_escape)
+      assert msg =~ "cannot convert I ≁ Nat"
+
+      tensor_f32_path = """
+      def bad : spec Π (x : Tensor F32 (toI64 1)) → Type :=
+        λ (x : Tensor F32 (toI64 1)) → {x ≡ x : (_ : I) → Tensor F32 (toI64 1)}
+      """
+
+      assert {:error, msg} = check_src(tensor_f32_path)
+      assert msg =~ "kernel identity is not defined on F32"
+
+      unused_linear_in_plam = """
+      def bad : evidence Π (%1 x : Nat) → {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (%1 x : Nat) → λ (_ : I) → 0
+      """
+
+      assert {:error, msg} = check_src(unused_linear_in_plam)
+      assert msg =~ "linear"
+
+      dup_linear_in_plam = """
+      def bad : evidence Π (%1 x : Nat) → {plus x x ≡ plus x x : (_ : I) → Nat} :=
+        λ (%1 x : Nat) → λ (_ : I) → plus x x
+      """
+
+      assert {:error, msg} = check_src(dup_linear_in_plam)
+      assert msg =~ "affine"
+
+      graded_ok = """
+      def ok-grade : evidence Π (x : (1, [0, 2]) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (1, [0, 2]) Nat) → λ (_ : I) → x
+      """
+
+      assert check_src(graded_ok) == :ok
+
+      graded_bad_type = """
+      def bad-grade : evidence Π (x : (1, 1) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (1, 1) Nat) → λ (_ : I) → x
+      """
+
+      assert {:error, msg} = check_src(graded_bad_type)
+      assert msg =~ "type grade 1 does not allow 2 uses"
+
+      graded_bad_comp = """
+      def bad-grade : evidence Π (x : (2, [0, 2]) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (2, [0, 2]) Nat) → λ (_ : I) → x
+      """
+
+      assert {:error, msg} = check_src(graded_bad_comp)
+      assert msg =~ "grade 2 does not allow 1 uses"
+    end
+
+    test "parser precedence and Print.term formatting for path expressions" do
+      src = """
+      def t1 : evidence Nat := f x @ r
+      def t2 : evidence Nat := p @ r @ s
+      def t3 : evidence Nat := p @ ~i
+      def t4 : evidence Nat := ~p @ r
+      def t5 : evidence Nat := p @ ~(r)
+      def t6 : spec Type := s ~ t
+      def t7 : evidence Nat := f ~i
+      def t8 : evidence Nat := f ~(t)
+      """
+
+      assert {:ok, defs} = Parser.parse(src)
+      by_name = Map.new(defs, &{&1.name, &1.body})
+
+      assert by_name["t1"] == {:papp, {:app, {:var, "f"}, {:var, "x"}}, {:var, "r"}}
+      assert by_name["t2"] == {:papp, {:papp, {:var, "p"}, {:var, "r"}}, {:var, "s"}}
+      assert by_name["t3"] == {:papp, {:var, "p"}, {:inot, {:var, "i"}}}
+      assert by_name["t4"] == {:papp, {:inot, {:var, "p"}}, {:var, "r"}}
+      assert by_name["t5"] == {:papp, {:var, "p"}, {:inot, {:var, "r"}}}
+      assert by_name["t6"] == {:bisim, {:var, "s"}, {:var, "t"}}
+      assert by_name["t7"] == {:app, {:var, "f"}, {:inot, {:var, "i"}}}
+      assert by_name["t8"] == {:app, {:var, "f"}, {:inot, {:var, "t"}}}
+
+      assert Muro.Print.term({:pathp, "i", :nat, :ze, :ze}, []) == "{0 ≡ 0 : (i : I) → Nat}"
+      assert Muro.Print.term({:plam, "i", {:var, 0}}, []) == "λ (i : I) → i"
+      assert Muro.Print.term({:papp, {:def, "p"}, {:inot, :i0}}, []) == "p @ ~i0"
+    end
+
+    test "erased path arguments in run definitions emit cleanly and work with Fill, Mutate, IR, and Explore" do
+      tmp =
+        Path.join(System.tmp_dir!(), "muro_path_tools_#{System.unique_integer([:positive])}.muro")
+
+      src = """
+      def keep : run Π (n : Nat) → Π (-p : {n ≡ n : (_ : I) → Nat}) → Nat :=
+        λ (n : Nat) → λ (-p : {n ≡ n : (_ : I) → Nat}) → n
+
+      def call-keep : run Π (+n : Nat) → Nat :=
+        λ (+n : Nat) → keep n (λ (_ : I) → n)
+
+      def call-keep-ok : evidence {call-keep 2 ≡ 2 : Nat} := refl
+
+      def goal-path : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+      """
+
+      try do
+        File.write!(tmp, src)
+        assert Muro.check_file(tmp) == :ok
+        assert {:ok, elixir_src} = Muro.emit_file(tmp, Muro.PathToolsOut)
+        assert elixir_src =~ "def call_keep("
+        assert {:ok, cobol_files} = Muro.emit_cobol(tmp)
+        assert is_list(cobol_files) and cobol_files != []
+
+        assert {:ok, book} = Load.file(tmp)
+        assert {:ok, ir_funs} = Muro.IR.elaborate(Prelude.for_emit(book))
+        assert Enum.map(ir_funs, & &1.name) == ["keep", "call-keep"]
+        assert Enum.find(ir_funs, &(&1.name == "keep")).params == [{"n", :nat, :affine}]
+
+        assert {:ok, mut_report} = Muro.Mutate.report(tmp)
+        assert mut_report.mutants != []
+
+        # Explore must not add a spurious edge from a path binder shadowing a top-level def.
+        explore_src = """
+        data Vec (A : Type) : Nat → Type where
+          vnil : Vec A 0
+
+        def i : run Nat := 0
+        def p : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (_ : I) → 0
+        def q : evidence {vnil ≡ vnil : (i : I) → Vec Nat (p @ i)} := λ (i : I) → vnil
+        """
+
+        assert {:ok, explore_book} = Parser.parse(explore_src)
+        graph = Muro.Explore.graph(explore_book)
+        q_id = Enum.find(graph.nodes, &(&1.name == "q")).id
+        i_id = Enum.find(graph.nodes, &(&1.name == "i")).id
+        refute Enum.any?(graph.edges, &(&1.from == q_id and &1.to == i_id))
+      after
+        File.rm(tmp)
+      end
+
+      fill_src = """
+      def refl-zero : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+
+      def need-path : evidence {0 ≡ 0 : (_ : I) → Nat} := ?
+      """
+
+      fill_tmp =
+        Path.join(System.tmp_dir!(), "muro_path_fill_#{System.unique_integer([:positive])}.muro")
+
+      try do
+        File.write!(fill_tmp, fill_src)
+        assert {:ok, _res} = Muro.Fill.fill(fill_tmp, name: "need-path")
+
+        assert File.read!(fill_tmp) =~
+                 "def need-path : evidence {0 ≡ 0 : (_ : I) → Nat} := refl-zero"
+      after
+        File.rm(fill_tmp)
+      end
+    end
   end
 end

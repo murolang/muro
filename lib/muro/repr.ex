@@ -2285,6 +2285,15 @@ defmodule Muro.Repr do
   defp subst_norm({:idt, a, x, y}, subst),
     do: {:idt, subst_norm(a, subst), subst_norm(x, subst), subst_norm(y, subst)}
 
+  defp subst_norm({:inot, r}, subst), do: {:inot, subst_norm(r, subst)}
+
+  defp subst_norm({:pathp, i, a, x, y}, subst),
+    do:
+      {:pathp, i, subst_norm(a, Map.delete(subst, i)), subst_norm(x, subst), subst_norm(y, subst)}
+
+  defp subst_norm({:plam, i, t}, subst), do: {:plam, i, subst_norm(t, Map.delete(subst, i))}
+  defp subst_norm({:papp, p, r}, subst), do: {:papp, subst_norm(p, subst), subst_norm(r, subst)}
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}

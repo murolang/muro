@@ -196,6 +196,16 @@ defmodule Muro.Explore do
     walk_term(t, kid(span, 2), bound, names, by_name, from, acc)
   end
 
+  defp walk_term({:pathp, x, ty, a, b}, span, bound, names, by_name, from, acc) do
+    acc = walk_term(ty, kid(span, 0), bind(bound, x), names, by_name, from, acc)
+    acc = walk_term(a, kid(span, 1), bound, names, by_name, from, acc)
+    walk_term(b, kid(span, 2), bound, names, by_name, from, acc)
+  end
+
+  defp walk_term({:plam, x, t}, span, bound, names, by_name, from, acc) do
+    walk_term(t, kid(span, 0), bind(bound, x), names, by_name, from, acc)
+  end
+
   defp walk_term({:memp, e, x, p}, span, bound, names, by_name, from, acc) do
     acc = walk_term(e, kid(span, 0), bound, names, by_name, from, acc)
     walk_term(p, kid(span, 1), bind(bound, x), names, by_name, from, acc)

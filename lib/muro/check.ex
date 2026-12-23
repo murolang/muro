@@ -2161,8 +2161,6 @@ defmodule Muro.Check do
   defp stuck_form?({:matom, _, _, _}), do: true
   defp stuck_form?({:letp, _, _}), do: true
   defp stuck_form?({:ucons, _}), do: true
-  defp stuck_form?({:inot, _}), do: true
-  defp stuck_form?({:papp, _, _}), do: true
   defp stuck_form?(_), do: false
 
   defp conv_whnf_f(k, _book, _names, _u, _v, _seen) when k <= 0,
@@ -7385,6 +7383,14 @@ defmodule Muro.Check do
   end
 
   defp free_db_vars({:nu, f}, d, limit, acc), do: free_db_vars(f, d + 1, limit, acc)
+
+  defp free_db_vars({:pathp, _, a, a0, a1}, d, limit, acc) do
+    acc = free_db_vars(a, d + 1, limit, acc)
+    acc = free_db_vars(a0, d, limit, acc)
+    free_db_vars(a1, d, limit, acc)
+  end
+
+  defp free_db_vars({:plam, _, t}, d, limit, acc), do: free_db_vars(t, d + 1, limit, acc)
 
   defp free_db_vars(t, d, limit, acc) do
     Enum.reduce(Ast.db_children(t), acc, fn c, a -> free_db_vars(c, d, limit, a) end)
