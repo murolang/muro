@@ -434,6 +434,68 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "IS RECURSIVE"
   end
 
+  test "exported runs stay separate programs by cloning shared non-recursive internals" do
+    src = """
+    def sharedAB : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 10)
+
+    def sharedBC : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi x (toU64 20)
+
+    def expA : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedAB x)
+          | wfalse => addi (sharedAB x) (toU64 1)
+
+    def expB : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedBC x)
+          | wfalse => addi (sharedBC x) (sharedAB x)
+
+    def expC : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedBC (sharedBC x)
+          | wfalse => addi (sharedBC x) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "split.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. EXPA."
+    assert cob =~ "PROGRAM-ID. EXPB."
+    assert cob =~ "PROGRAM-ID. EXPC."
+    refute cob =~ ~s(ENTRY "MI-)
+  end
+
+  test "literal byte-prefix checks compile to a single length test and compare" do
+    src = """
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def has-coffee : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b"coffee://"
+
+    def has-empty : run Π (+ s : Slice) → WBool :=
+      λ (+ s : Slice) → starts-with s b""
+    """
+
+    dir = tmp()
+    path = write!(dir, "prefix.muro", src)
+    assert {:ok, cob} = render(path)
+
+    assert cob =~ "PROGRAM-ID. HAS-COFFEE."
+    assert cob =~ ">= 9"
+    assert cob =~ "PROGRAM-ID. HAS-EMPTY."
+    refute cob =~ "PIC X(0)"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)

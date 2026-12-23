@@ -167,7 +167,8 @@ defmodule Muro.Emit.Cobol do
             end)
 
           funs = optimize_ir(funs, schema)
-          funs = split_shared_internals(funs)
+          pre_classes = classify_funs(funs)
+          funs = split_shared_internals(funs, pre_classes)
           funs = drop_dead_internals(funs)
           known = Map.new(funs, &{&1.name, &1})
           classes = classify_funs(funs)
@@ -439,6 +440,7 @@ defmodule Muro.Emit.Cobol do
         # An exported run is a program boundary. Inlining it would pull
         # the callee's whole graph into the caller and defeat the split.
         exported? = Map.get(f, :export, true)
+
         ok? =
           plain? and not exported? and
             (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
@@ -1089,7 +1091,7 @@ defmodule Muro.Emit.Cobol do
   # Clone each shared internal once per exported caller so the hot run
   # stays a separate program from the cold one. Calls to another
   # exported run are left as calls.
-  defp split_shared_internals(funs) do
+  defp split_shared_internals(funs, classes) do
     by_name = Map.new(funs, &{&1.name, &1})
     exports = for f <- funs, Map.get(f, :export, true), do: f.name
 
@@ -1098,6 +1100,18 @@ defmodule Muro.Emit.Cobol do
     else
       export_set = MapSet.new(exports)
 
+      # Recursive functions are always emitted as standalone IS RECURSIVE
+      # programs, never packed into a shared PROCEDURE DIVISION, so they
+      # act as program boundaries and must not be cloned.
+      boundary_set =
+        Enum.reduce(funs, export_set, fn f, acc ->
+          if Map.fetch!(classes, f.name) == :recursive do
+            MapSet.put(acc, f.name)
+          else
+            acc
+          end
+        end)
+
       adj =
         Map.new(funs, fn f ->
           {f.name, f.body |> collect_callees(MapSet.new()) |> MapSet.to_list()}
@@ -1105,13 +1119,13 @@ defmodule Muro.Emit.Cobol do
 
       reaches =
         Map.new(exports, fn exp ->
-          {exp, reach_internals([exp], MapSet.new(), adj, export_set)}
+          {exp, reach_internals([exp], MapSet.new(), adj, boundary_set)}
         end)
 
       users =
         Enum.reduce(reaches, %{}, fn {exp, names}, acc ->
           Enum.reduce(names, acc, fn name, acc ->
-            if MapSet.member?(export_set, name) do
+            if MapSet.member?(boundary_set, name) do
               acc
             else
               Map.update(acc, name, [exp], &[exp | &1])
@@ -1137,7 +1151,7 @@ defmodule Muro.Emit.Cobol do
             src = Map.fetch!(by_name, name)
 
             Enum.map(exps, fn exp ->
-              map = Map.new(renames, fn {g, per} -> {g, Map.fetch!(per, exp)} end)
+              map = Map.new(renames, fn {g, per} -> {g, Map.get(per, exp, g)} end)
               %{src | name: Map.fetch!(map, name), body: rename_calls(src.body, map)}
             end)
           end)
@@ -1182,7 +1196,10 @@ defmodule Muro.Emit.Cobol do
 
   defp clone_name(name, exp) do
     base = name <> "@" <> exp
-    if byte_size(base) <= 60, do: base, else: name <> "@" <> Integer.to_string(:erlang.phash2(exp), 16)
+
+    if byte_size(base) <= 60,
+      do: base,
+      else: name <> "@" <> Integer.to_string(:erlang.phash2(exp), 16)
   end
 
   defp reach_internals([], seen, _adj, _exports), do: seen
@@ -1247,7 +1264,7 @@ defmodule Muro.Emit.Cobol do
     nonrec_funs = Enum.reject(funs, &(Map.fetch!(classes, &1.name) == :recursive))
     nonrec_set = MapSet.new(nonrec_funs, & &1.name)
 
-    comps = nonrec_components(nonrec_funs, nonrec_set)
+    comps = nonrec_components(nonrec_funs, nonrec_set, classes)
 
     # Pre-assign unique ENTRY names for secondary exported functions in packed components.
     {entry_map, _used} =
@@ -1287,7 +1304,7 @@ defmodule Muro.Emit.Cobol do
     {Enum.reverse(nonrec_texts) ++ Enum.reverse(rec_texts), need2}
   end
 
-  defp nonrec_components(nonrec_funs, nonrec_set) do
+  defp nonrec_components(nonrec_funs, nonrec_set, classes) do
     exported =
       MapSet.new(for f <- nonrec_funs, Map.get(f, :export, true), do: f.name)
 
@@ -1299,10 +1316,16 @@ defmodule Muro.Emit.Cobol do
           |> Enum.filter(&MapSet.member?(nonrec_set, &1))
 
         Enum.reduce(callees, acc, fn c, a ->
-          # An exported run is its own program. A call to one is a CALL,
-          # not a reason to pack both runs and every shared helper into
-          # one PROCEDURE DIVISION.
-          if MapSet.member?(exported, f.name) and MapSet.member?(exported, c) do
+          same_mutual_tco? =
+            case {Map.fetch!(classes, f.name), Map.fetch!(classes, c)} do
+              {{:mutual_tco, id, _}, {:mutual_tco, id, _}} -> true
+              _ -> false
+            end
+
+          # An exported run is its own program, except mutually tail-recursive
+          # exported runs that must share one PROCEDURE DIVISION for GO TO.
+          if MapSet.member?(exported, f.name) and MapSet.member?(exported, c) and
+               not same_mutual_tco? do
             a
           else
             a
@@ -5504,36 +5527,79 @@ defmodule Muro.Emit.Cobol do
   defp prefix_pair(_, _), do: nil
 
   defp prefix_fn?(name, st) do
-    base = name |> String.split("@") |> List.first()
-    fun = Map.get(st.known, name)
-    base == "starts-with" and match?(%{params: [_, _]}, fun)
+    case Map.get(st.known, name) do
+      %{params: [p1, p2], ret: :wbool, body: body} ->
+        s = Muro.IR.param_name(p1)
+        p = Muro.IR.param_name(p2)
+
+        Muro.IR.param_lay(p1) == :slice and Muro.IR.param_lay(p2) == :slice and
+          prefix_body?(body, s, p)
+
+      _ ->
+        false
+    end
   end
+
+  defp prefix_body?(
+         {:match, {:wrd, :u64, :le, [{:blen, {:var, p}}, {:blen, {:var, s}}]}, arms},
+         s,
+         p
+       ) do
+    with {:arm, "wtrue", [], eq_expr} <- Enum.find(arms, &match?({:arm, "wtrue", [], _}, &1)),
+         {:arm, "wfalse", [], {:wrd, :u8, false, []}} <-
+           Enum.find(arms, &match?({:arm, "wfalse", [], _}, &1)) do
+      prefix_eq?(eq_expr, s, p)
+    else
+      _ -> false
+    end
+  end
+
+  defp prefix_body?(_, _, _), do: false
+
+  defp prefix_eq?(
+         {:beq, {:bsub, {:var, s}, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, {:var, p}}},
+          {:var, p}},
+         s,
+         p
+       ),
+       do: true
+
+  defp prefix_eq?(
+         {:beq, {:var, p},
+          {:bsub, {:var, s}, {:wrd, :u64, {:lit, :u64, 0}, []}, {:blen, {:var, p}}}},
+         s,
+         p
+       ),
+       do: true
+
+  defp prefix_eq?(_, _, _), do: false
 
   defp emit_prefix_test(s, bin, dest, st) do
     len = byte_size(bin)
-    {sv, st} = eval_ro(s, :slice, %{st | tail: false})
-    {lit, st} = intern_lit(st, bin)
     {k1, st} = intern_const(st, :u8, 1)
-    sl = piece(sv, "L")
-    so = piece(sv, "O")
-    sp = piece(sv, "P")
 
-    lines =
-      if len == 0 do
-        ["MOVE #{k1} TO #{dest}"]
-      else
-        [
-          "MOVE ZERO TO #{dest}",
-          "IF #{sl} >= #{len}",
-          "SET ADDRESS OF MK-VA TO #{sp}",
-          "IF MK-VA(#{so}:#{len}) = #{lit}",
-          "MOVE #{k1} TO #{dest}",
-          "END-IF",
-          "END-IF"
-        ]
-      end
+    if len == 0 do
+      {_sv, st} = eval_ro(s, :slice, %{st | tail: false})
+      emit(st, ["MOVE #{k1} TO #{dest}"])
+    else
+      {sv, st} = eval_ro(s, :slice, %{st | tail: false})
+      {lit, st} = intern_lit(st, bin)
+      sl = piece(sv, "L")
+      so = piece(sv, "O")
+      sp = piece(sv, "P")
 
-    emit(%{st | need_views: true}, lines)
+      lines = [
+        "MOVE ZERO TO #{dest}",
+        "IF #{sl} >= #{len}",
+        "SET ADDRESS OF MK-VA TO #{sp}",
+        "IF MK-VA(#{so}:#{len}) = #{lit}",
+        "MOVE #{k1} TO #{dest}",
+        "END-IF",
+        "END-IF"
+      ]
+
+      emit(%{st | need_views: true}, lines)
+    end
   end
 
   defp bin_eq_dispatch(a, b, dest, st, kind) do

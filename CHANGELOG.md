@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.37
+
+- Separate non-mutually-recursive exported COBOL runs into distinct `PROGRAM-ID` programs instead of packing them into one `PROCEDURE DIVISION`, cloning non-recursive internal helpers shared across multiple exported callers so hot entry points stay compact and isolated while preserving mutual-TCO packing and standalone `IS RECURSIVE` helpers.
+- Compile literal byte-prefix tests (both direct prefix-helper calls and inlined `sliceEq (slice s 0 (sliceLen lit)) lit`) to a single length guard and `MK-VA(o:len) = lit` compare, handling empty byte literals without interning zero-length storage.
+
 ## 0.28.36
 
 - Optimize the COBOL backend (`--backend cobol`) with zero-copy slice views (`BASED` views backed by literals, linkage buffers, and a compacting arena), small-helper inlining, `PERFORM` packing into shared paragraphs, mutual tail-call optimization, and native fixed-width integer arithmetic.

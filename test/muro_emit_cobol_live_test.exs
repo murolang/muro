@@ -1068,8 +1068,10 @@ defmodule Muro.Emit.CobolLiveTest do
     text = File.read!(cob)
 
     # Every secondary ENTRY takes its arguments from the leading shared slots.
+    # Mutual-TCO pairs (countLen/addLen and evenM/oddM) stay packed, while
+    # non-mutual exports (swapPair calling swapLoop) are separate programs.
     entries = Regex.scan(~r/ENTRY "(MI-[A-Z0-9-]+)" USING BY REFERENCE ([A-Z0-9 ]+)\./, text)
-    assert length(entries) >= 3, text
+    assert length(entries) == 2, text
 
     for [_, name, using] <- entries do
       args = String.split(using, " ")
@@ -1175,6 +1177,83 @@ defmodule Muro.Emit.CobolLiveTest do
              "tilZero 0",
              "tilIn 2"
            ]
+  end
+
+  @tag skip: @cobc_skip
+  test "separated exported runs with overlapping shared helpers and literal prefix tests match Muro.Run" do
+    src = """
+    def sharedAB : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (muli x (toU64 3)) (toU64 10)
+
+    def sharedBC : run internal Π (+ x : U64) → U64 :=
+      λ (+ x : U64) → addi (muli x (toU64 5)) (toU64 20)
+
+    def expA : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedAB x)
+          | wfalse => addi (sharedAB x) (toU64 1)
+
+    def expB : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedAB (sharedBC x)
+          | wfalse => addi (sharedBC x) (sharedAB x)
+
+    def expC : run Π (+ x : U64) → U64 :=
+      λ (+ x : U64) →
+        match (lti x (toU64 5)) motive (λ _ → U64)
+          | wtrue => sharedBC (sharedBC x)
+          | wfalse => addi (sharedBC x) (toU64 2)
+
+    def has-prefix : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) →
+        match (lei (sliceLen p) (sliceLen s)) motive (λ _ → WBool)
+          | wtrue => sliceEq (slice s (toU64 0) (sliceLen p)) p
+          | wfalse => wfalse
+
+    def starts-with : run internal Π (+ s : Slice) → Π (+ p : Slice) → WBool :=
+      λ (+ s : Slice) → λ (+ p : Slice) → sliceEq s p
+
+    def checkPrefix : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (has-prefix s b"BREW ") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+
+    def checkEmptyPrefix : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (has-prefix s b"") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+
+    def checkExactOnly : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (starts-with s b"BREW ") motive (λ _ → U8)
+          | wtrue => toU8 1
+          | wfalse => toU8 0
+    """
+
+    calls = [
+      {"expA", [{:u64, "2"}], :u64},
+      {"expA", [{:u64, "7"}], :u64},
+      {"expB", [{:u64, "2"}], :u64},
+      {"expB", [{:u64, "7"}], :u64},
+      {"expC", [{:u64, "2"}], :u64},
+      {"expC", [{:u64, "7"}], :u64},
+      {"checkPrefix", [{:slice, "BREW /pot-0"}], :u8},
+      {"checkPrefix", [{:slice, "BREW"}], :u8},
+      {"checkPrefix", [{:slice, ""}], :u8},
+      {"checkEmptyPrefix", [{:slice, ""}], :u8},
+      {"checkEmptyPrefix", [{:slice, "abc"}], :u8},
+      {"checkExactOnly", [{:slice, "BREW "}], :u8},
+      {"checkExactOnly", [{:slice, "BREW /pot-0"}], :u8}
+    ]
+
+    {dir, cob} = emit!(src)
+    text = File.read!(cob)
+    refute text =~ ~s(ENTRY "MI-)
+    assert_matches(dir, cob, calls)
   end
 
   defp emit!(src) do
