@@ -633,6 +633,92 @@ defmodule Muro.CliTest do
     refute text =~ "actions: read"
   end
 
+  test "Agda agreement skips only paths that cannot change the comparison" do
+    ci = File.read!(".github/workflows/ci.yml")
+    assert ci =~ "agree: ${{ steps.diff.outputs.agree }}"
+    assert ci =~ "needs.changes.outputs.agree != 'false'"
+    assert ci =~ "needs.changes.outputs.elixir != 'false'"
+    assert ci =~ "bash scripts/ci_agree_paths.sh"
+    assert ci =~ "agree_decision=true"
+    assert ci =~ "echo \"agree=true\" >> \"$GITHUB_OUTPUT\""
+    assert ci =~ "echo \"agree=false\" >> \"$GITHUB_OUTPUT\""
+    assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)"
+    assert File.read!("Makefile") =~ "mix muro.agree --checker $(AGREE_BIN) --jobs 2"
+
+    for {paths, want} <- agreement_samples() do
+      assert agree_decision(paths) == want, inspect(paths)
+    end
+  end
+
+  defp agreement_samples do
+    skip = [
+      ["lib/muro/emit/cobol.ex"],
+      [
+        "lib/muro/emit/cobol/pack.ex",
+        "test/muro_emit_cobol_test.exs",
+        "CHANGELOG.md",
+        "manual/cobol.md",
+        "README.md",
+        "llms.txt",
+        "LICENSE",
+        "ui/LICENSE",
+        "manual/manifest.yml",
+        ".github/workflows/release.yml",
+        "docs/js-backend.md",
+        "AGENTS.md"
+      ],
+      ["test/support/foo.ex", "test/fixtures/check-json/slow.json"],
+      [".github/workflows/release.yml"]
+    ]
+
+    run = [
+      [],
+      ["lib/muro/check.ex"],
+      ["lib/muro/emit.ex"],
+      ["lib/mix/tasks/muro.agree.ex"],
+      ["test/fixtures/foo.muro"],
+      ["test/a/b.muro"],
+      ["examples/half_ok.muro"],
+      ["lib/muro/std/bool.muro"],
+      ["lib/muro/prelude.muro"],
+      ["agda/Muro/Check.agda"],
+      ["mix.exs"],
+      ["mix.lock"],
+      ["Makefile"],
+      ["scripts/agda_plan.py"],
+      ["scripts/ci_agree_paths.sh"],
+      ["mise.toml"],
+      [".github/workflows/ci.yml"],
+      ["lib/muro/emit/cobol.ex", "lib/muro/check.ex"],
+      ["ui/lib/muro_visor.ex"],
+      ["core-erlang/book.muro"]
+    ]
+
+    Enum.map(skip, &{&1, "false"}) ++ Enum.map(run, &{&1, "true"})
+  end
+
+  defp agree_decision(paths) do
+    input =
+      case paths do
+        [] -> ""
+        _ -> Enum.join(paths, "\n") <> "\n"
+      end
+
+    file =
+      Path.join(System.tmp_dir!(), "muro-agree-paths-#{System.unique_integer([:positive])}")
+
+    File.write!(file, input)
+
+    try do
+      {out, 0} =
+        System.cmd("bash", ["-c", "bash scripts/ci_agree_paths.sh < \"$1\"", "bash", file])
+
+      String.trim(out)
+    after
+      File.rm(file)
+    end
+  end
+
   defp assert_same(fun, argv, cd \\ nil) do
     compare(fun, argv, cd)
   end

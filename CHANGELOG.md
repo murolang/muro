@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.39
+
+- `mix muro.agree` judges books on `--jobs N` workers. N is a positive integer and the default is 2. `--jobs 1` is the sequential run. The report stays in the same order. CI runs `make agda-agree` with `--jobs 2`.
+- A pull request skips Agda agreement when every changed file is an emitter under `lib/muro/emit/`, a test that is not a `.muro` book, documentation, or a workflow other than `.github/workflows/ci.yml`. Pushes to main and manual runs still run it. `mix.exs` still runs it.
+- A change to a workflow other than `.github/workflows/ci.yml` does not run Agda 2.8.0 or Agda agreement.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.39.
+
 ## 0.28.38
 
 - Scan a COBOL slice for a literal delimiter with memchr, and reuse that scan when the same slice and delimiter are split again.

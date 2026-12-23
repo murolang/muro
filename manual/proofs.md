@@ -155,6 +155,6 @@ Outside those fragments, tests and trust take over. There is no verified compila
 
 ## What runs in CI
 
-`make agda` checks that tree. CI runs it on every push to main, on a manual run, and on a pull request that changes `agda/`, the `Makefile`, or `.github/workflows/ci.yml`. On any other pull request the Agda check reports as skipped, which the required check accepts. The schedule is written in [Extending](extending.md).
+`make agda` checks that tree. CI runs it on every push to main, on a manual run, and on a pull request that changes `agda/`, the `Makefile`, `scripts/agda_plan.py`, or `.github/workflows/ci.yml`. On any other pull request the Agda check reports as skipped, which the required check accepts. CI runs `make agda-agree` on those same pushes and manual runs, and on a pull request unless every changed file is an emitter under `lib/muro/emit/`, a test that is not a `.muro` book, documentation, or a workflow other than `.github/workflows/ci.yml`. The schedule is written in [Extending](extending.md).
 
 A person writing a `.muro` file does not clone `vendor/agda-stdlib` and does not run `make agda`. That clone is for the job that changes the type theory.
