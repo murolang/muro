@@ -1346,6 +1346,193 @@ defmodule Muro.Emit.CobolLiveTest do
     assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
   end
 
+  test "a cloned helper packed beside an export runs through its wrapper with cobc -debug" do
+    src = """
+    def leaf : run Π (+ x : U64) → U64 :=
+    λ (+ x : U64) → addi x (toU64 7)
+
+    def h : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => leaf (toU64 1)
+      | suc k => h k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h (suc (suc 0))
+      | suc k => addi (a k) (h (suc 0))
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h 0
+      | suc k => addi (b k) (h 0)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"a", [{:nat, "2"}], :u64},
+      {"b", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "3"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  test "overlapping cloned helpers packed beside each other run with cobc -debug" do
+    src = """
+    def step : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 3
+      | suc k => step k
+
+    def loop : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc 0)
+      | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => loop 0
+      | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => addi (loop (suc 0)) (step 0)
+      | suc k => addi (b k) (toU64 2)
+
+    def c : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc (suc 0))
+      | suc k => addi (c k) (toU64 3)
+    """
+
+    calls = [
+      {"a", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "0"}], :u64},
+      {"c", [{:nat, "0"}], :u64},
+      {"b", [{:nat, "2"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
+  test "fresh clone ids stay distinct from mutual tail call entries with cobc -debug" do
+    src = """
+    def even-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 1
+      | suc k => odd-m k
+
+    def odd-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 0
+      | suc k => even-m k
+
+    def mi-odd : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 5
+      | suc k => mi-odd k
+
+    def m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd (suc 0)
+      | suc k => addi (m k) (toU64 1)
+
+    def n1 : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd 0
+      | suc k => addi (n1 k) (toU64 2)
+    """
+
+    calls = [
+      {"even-m", [{:nat, "3"}], :u64},
+      {"odd-m", [{:nat, "3"}], :u64},
+      {"m", [{:nat, "0"}], :u64},
+      {"n1", [{:nat, "0"}], :u64},
+      {"m", [{:nat, "2"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+
+    expected =
+      Enum.map(calls, fn {name, args, _ret} -> run!(Path.join(dir, "book.muro"), name, args) end)
+
+    drv = Path.join(dir, "dbg_drv.cob")
+    bin = Path.join(dir, "dbg_drv")
+    File.write!(drv, driver(calls))
+
+    {out, status} =
+      System.cmd(cobc!(), ["-x", "-free", "-debug", "-o", bin, drv, cob], stderr_to_stdout: true)
+
+    assert status == 0, out
+    {run, st} = System.cmd(bin, [], stderr_to_stdout: true)
+    assert st == 0, run
+
+    got =
+      run
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.trim/1)
+
+    assert got == Enum.with_index(expected, fn want, i -> "C#{i} #{want}" end)
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

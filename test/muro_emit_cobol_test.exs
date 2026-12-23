@@ -558,6 +558,137 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "MK-VA"
   end
 
+  test "a cloned helper packed beside another program gets a callable wrapper" do
+    src = """
+    def leaf : run Π (+ x : U64) → U64 :=
+    λ (+ x : U64) → addi x (toU64 7)
+
+    def h : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => leaf (toU64 1)
+      | suc k => h k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h (suc (suc 0))
+      | suc k => addi (a k) (h (suc 0))
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => h 0
+      | suc k => addi (b k) (h 0)
+    """
+
+    dir = tmp()
+    path = write!(dir, "packed_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "H-B" in calls
+    assert "H-B" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
+  test "a cloned helper packed beside a shared helper gets a callable wrapper" do
+    src = """
+    def step : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 3
+      | suc k => step k
+
+    def loop : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc 0)
+      | suc k => loop k
+
+    def a : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => loop 0
+      | suc k => addi (a k) (toU64 1)
+
+    def b : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => addi (loop (suc 0)) (step 0)
+      | suc k => addi (b k) (toU64 2)
+
+    def c : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => step (suc (suc 0))
+      | suc k => addi (c k) (toU64 3)
+    """
+
+    dir = tmp()
+    path = write!(dir, "overlap_clone.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    calls = ~r/CALL "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))
+
+    assert "STEP-B" in calls
+    assert "STEP-B" in ids
+  end
+
+  test "fresh clone ids do not collide with mutual tail call entries" do
+    src = """
+    def even-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 1
+      | suc k => odd-m k
+
+    def odd-m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 0
+      | suc k => even-m k
+
+    def mi-odd : run internal Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => toU64 5
+      | suc k => mi-odd k
+
+    def m : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd (suc 0)
+      | suc k => addi (m k) (toU64 1)
+
+    def n1 : run Π (n : Nat) → U64 :=
+    λ (n : Nat) →
+    match n motive (λ _ → U64)
+      | 0 => mi-odd 0
+      | suc k => addi (n1 k) (toU64 2)
+    """
+
+    dir = tmp()
+    path = write!(dir, "mi_collision.muro", src)
+    assert {:ok, cob} = render(path)
+
+    ids =
+      (~r/^PROGRAM-ID\. ([A-Z0-9-]+)/m |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1))) ++
+        (~r/ENTRY "([A-Z0-9-]+)"/ |> Regex.scan(cob) |> Enum.map(&Enum.at(&1, 1)))
+
+    assert "MI-ODD-M" in ids
+    assert ids == Enum.uniq(ids)
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)

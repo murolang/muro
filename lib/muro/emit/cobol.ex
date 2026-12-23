@@ -174,7 +174,14 @@ defmodule Muro.Emit.Cobol do
           known = Map.new(funs, &{&1.name, &1})
           classes = classify_funs(funs)
 
-          used_ids = MapSet.union(MapSet.new(@reserved_ids), MapSet.new(ids))
+          # Fresh ids claimed for clones are taken too, so later ENTRY names
+          # cannot collide with a clone's PROGRAM-ID.
+          used_ids =
+            Enum.reduce(funs, MapSet.union(MapSet.new(@reserved_ids), MapSet.new(ids)), fn f,
+                                                                                           acc ->
+              MapSet.put(acc, Map.fetch!(f, :id))
+            end)
+
           {texts, need_bit} = emit_all(funs, known, classes, schema, used_ids)
 
           body = Enum.join(texts, "\n")
@@ -1292,14 +1299,23 @@ defmodule Muro.Emit.Cobol do
 
     comps = nonrec_components(nonrec_funs, nonrec_set, classes)
 
-    # Pre-assign unique ENTRY names for secondary exported functions in packed components.
+    outside_called = outside_called_members(funs, comps)
+
+    # Pre-assign unique ENTRY names for secondary exported functions in packed
+    # components, and for packed internal members (such as a cloned helper) that
+    # a caller outside the component reaches with CALL.
     {entry_map, _used} =
       Enum.reduce(comps, {%{}, used_ids}, fn comp, {emap, used} ->
         if length(comp) <= 1 do
           {emap, used}
         else
           host = pick_host(comp, nonrec_set)
-          others = Enum.filter(comp, &(&1.name != host.name and Map.get(&1, :export, true)))
+
+          others =
+            Enum.filter(comp, fn g ->
+              g.name != host.name and
+                (Map.get(g, :export, true) or MapSet.member?(outside_called, g.name))
+            end)
 
           Enum.reduce(others, {emap, used}, fn g, {em, u} ->
             eid = claim(sanitize("MI-" <> g.id), u)
@@ -1316,7 +1332,9 @@ defmodule Muro.Emit.Cobol do
             {[text | acc], need or n}
 
           many ->
-            {texts, n} = emit_packed_component(many, known, classes, schema, entry_map)
+            {texts, n} =
+              emit_packed_component(many, known, classes, schema, entry_map, outside_called)
+
             {Enum.reverse(texts) ++ acc, need or n}
         end
       end)
@@ -1328,6 +1346,31 @@ defmodule Muro.Emit.Cobol do
       end)
 
     {Enum.reverse(nonrec_texts) ++ Enum.reverse(rec_texts), need2}
+  end
+
+  # Names of packed non-recursive members that some function outside their
+  # component calls. Recursive programs are standalone, so their calls count
+  # as outside calls. Such a member needs an ENTRY and a wrapper PROGRAM-ID,
+  # because a paragraph cannot be the target of CALL.
+  defp outside_called_members(funs, comps) do
+    comp_of =
+      comps
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {comp, i} -> Enum.map(comp, &{&1.name, i}) end)
+      |> Map.new()
+
+    Enum.reduce(funs, MapSet.new(), fn f, acc ->
+      caller = Map.get(comp_of, f.name)
+
+      f.body
+      |> collect_callees(MapSet.new())
+      |> Enum.reduce(acc, fn c, a ->
+        case Map.fetch(comp_of, c) do
+          {:ok, ci} when ci != caller -> MapSet.put(a, c)
+          _ -> a
+        end
+      end)
+    end)
   end
 
   defp nonrec_components(nonrec_funs, nonrec_set, classes) do
@@ -1580,7 +1623,7 @@ defmodule Muro.Emit.Cobol do
 
   # -- packed non-recursive / TCO / mutual-TCO component -------------------
 
-  defp emit_packed_component(comp, known, classes, schema, entry_map) do
+  defp emit_packed_component(comp, known, classes, schema, entry_map, outside_called) do
     host = pick_host(comp, MapSet.new(comp, & &1.name))
     indexed = Enum.with_index(comp, 1)
     idx_of = Map.new(indexed, fn {f, i} -> {f.name, i} end)
@@ -1658,7 +1701,10 @@ defmodule Muro.Emit.Cobol do
     {base_locals, based_link_items, ptr_items, entry_buf_locals} =
       Enum.reduce(indexed, {[], [], [], []}, fn {f, i}, {locs, blinks, ptrs, ebufs} ->
         info = Map.fetch!(internal_funs, f.name)
-        exported_entry? = f.name == host.name or Map.get(f, :export, true)
+
+        exported_entry? =
+          f.name == host.name or Map.get(f, :export, true) or
+            MapSet.member?(outside_called, f.name)
 
         {locs, blinks, ptrs, ebufs} =
           info.param_slots
@@ -1784,7 +1830,12 @@ defmodule Muro.Emit.Cobol do
 
     # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` blocks for other exported members.
     host_info = Map.fetch!(internal_funs, host.name)
-    others = Enum.filter(comp, &(&1.name != host.name and Map.get(&1, :export, true)))
+
+    others =
+      Enum.filter(comp, fn g ->
+        g.name != host.name and
+          (Map.get(g, :export, true) or MapSet.member?(outside_called, g.name))
+      end)
 
     # GnuCOBOL 3.1.2 keeps the linkage items of every ENTRY of a program in one
     # flat list and clears every item past the current call's argument count.
