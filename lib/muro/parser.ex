@@ -5817,9 +5817,7 @@ defmodule Muro.Parser do
     end
   end
 
-  defp bisim_tok?(s), do: has_prefix?(s, "~") and not inot_follow?(after_kw(s, "~"))
-
-  defp inot_follow?(r), do: ident_char?(r) or has_prefix?(r, "~") or has_prefix?(r, "(")
+  defp bisim_tok?(s), do: has_prefix?(s, "~")
 
   defp eat_bisim(s) do
     if bisim_tok?(s), do: {:ok, after_kw(s, "~")}, else: {:error, "expected ~"}
@@ -5873,9 +5871,6 @@ defmodule Muro.Parser do
       <<?:, c, _::binary>> when c in ?a..?z or c in ?A..?Z or c == ?_ ->
         true
 
-      <<?~, rest::binary>> ->
-        inot_follow?(rest)
-
       _ ->
         false
     end
@@ -5915,9 +5910,6 @@ defmodule Muro.Parser do
 
       has_prefix?(s, "[]") ->
         leaf(s, {:var, "nil"}, after_kw(s, "[]"))
-
-      has_prefix?(s, "~") ->
-        parse_inot(s)
 
       first_char(s) == ?{ ->
         parse_idt(s)
@@ -6762,15 +6754,6 @@ defmodule Muro.Parser do
       {:ok, x, rest}
     else
       _ -> :none
-    end
-  end
-
-  defp parse_inot(s) do
-    loc = here(skip(s))
-    rest = after_kw(s, "~")
-
-    with {:ok, r, rest} <- parse_atom(skip(rest)) do
-      ok_node(loc, {:inot, r}, 1, rest)
     end
   end
 

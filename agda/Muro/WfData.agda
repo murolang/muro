@@ -243,7 +243,6 @@ module _ (k : ℕ) (σ : Sig) where
   ... | (ivl , _) = ⊥-elim (false≢true dt)
   ... | (i0 , _) = ⊥-elim (false≢true dt)
   ... | (i1 , _) = ⊥-elim (false≢true dt)
-  ... | (inot _ , _) = ⊥-elim (false≢true dt)
   ... | (pathP _ _ _ , _) = ⊥-elim (false≢true dt)
   ... | (plam _ , _) = ⊥-elim (false≢true dt)
   ... | (papp _ _ , _) = ⊥-elim (false≢true dt)
@@ -319,7 +318,6 @@ module _ (k : ℕ) (σ : Sig) where
     telPos i np ni ivl eq = telEnd i np ni ivl eq
     telPos i np ni i0 eq = telEnd i np ni i0 eq
     telPos i np ni i1 eq = telEnd i np ni i1 eq
-    telPos i np ni (inot r) eq = telEnd i np ni (inot r) eq
     telPos i np ni (pathP A a b) eq = telEnd i np ni (pathP A a b) eq
     telPos i np ni (plam t) eq = telEnd i np ni (plam t) eq
     telPos i np ni (papp p r) eq = telEnd i np ni (papp p r) eq
@@ -368,7 +366,6 @@ module _ (k : ℕ) (σ : Sig) where
     skip-sound _ _ _ (suc _) ivl ()
     skip-sound _ _ _ (suc _) i0 ()
     skip-sound _ _ _ (suc _) i1 ()
-    skip-sound _ _ _ (suc _) (inot _) ()
     skip-sound _ _ _ (suc _) (pathP _ _ _) ()
     skip-sound _ _ _ (suc _) (plam _) ()
     skip-sound _ _ _ (suc _) (papp _ _) ()

@@ -115,7 +115,6 @@ data EndTy : ∀ {ℓ} → Tm ℓ → Set where
   eIvl  : ∀ {ℓ} → EndTy (ivl {ℓ})
   eI0   : ∀ {ℓ} → EndTy (i0 {ℓ})
   eI1   : ∀ {ℓ} → EndTy (i1 {ℓ})
-  eInot : ∀ {ℓ} {r : Tm ℓ} → EndTy (inot r)
   ePathP : ∀ {ℓ} {A : Tm (suc ℓ)} {a b : Tm ℓ} → EndTy (pathP A a b)
   ePlam : ∀ {ℓ} {t : Tm (suc ℓ)} → EndTy (plam t)
   ePapp : ∀ {ℓ} {p r : Tm ℓ} → EndTy (papp p r)
@@ -163,7 +162,6 @@ peel-end _ _ eWord = refl
 peel-end _ _ eIvl = refl
 peel-end _ _ eI0 = refl
 peel-end _ _ eI1 = refl
-peel-end _ _ eInot = refl
 peel-end _ _ ePathP = refl
 peel-end _ _ ePlam = refl
 peel-end _ _ ePapp = refl

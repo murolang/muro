@@ -1282,7 +1282,6 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
-  defp infer_simple_type({:inot, _}, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type({:ann, _e, ty}, _env, _analysis), do: ty
@@ -1392,8 +1391,6 @@ defmodule Muro.Lsp.Analyze do
 
   defp subst_named({:idt, a, l, r}, x, val),
     do: {:idt, subst_named(a, x, val), subst_named(l, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:inot, r}, x, val), do: {:inot, subst_named(r, x, val)}
 
   defp subst_named({:pathp, x, a, l, r}, x, val),
     do: {:pathp, x, a, subst_named(l, x, val), subst_named(r, x, val)}

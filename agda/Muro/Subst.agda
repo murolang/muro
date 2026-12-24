@@ -64,7 +64,6 @@ mutual
   ren ρ ivl           = ivl
   ren ρ i0            = i0
   ren ρ i1            = i1
-  ren ρ (inot r)      = inot (ren ρ r)
   ren ρ (pathP A a b) = pathP (ren (lift ρ) A) (ren ρ a) (ren ρ b)
   ren ρ (plam t)      = plam (ren (lift ρ) t)
   ren ρ (papp p r)    = papp (ren ρ p) (ren ρ r)
@@ -134,7 +133,6 @@ mutual
   renM ρ ivl          = ok ivl
   renM ρ i0           = ok i0
   renM ρ i1           = ok i1
-  renM ρ (inot r)     = inot <$> renM ρ r
   renM ρ (pathP A a b) = pathP <$> renM (liftM ρ) A ⊛ renM ρ a ⊛ renM ρ b
   renM ρ (plam t)     = plam <$> renM (liftM ρ) t
   renM ρ (papp p r)   = papp <$> renM ρ p ⊛ renM ρ r
@@ -248,7 +246,6 @@ mutual
   sub σ ivl            = ivl
   sub σ i0             = i0
   sub σ i1             = i1
-  sub σ (inot r)       = inot (sub σ r)
   sub σ (pathP A a b)  = pathP (sub (lifts σ) A) (sub σ a) (sub σ b)
   sub σ (plam t)       = plam (sub (lifts σ) t)
   sub σ (papp p r)     = papp (sub σ p) (sub σ r)

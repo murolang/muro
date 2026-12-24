@@ -76,9 +76,9 @@ Evidence: `fromMaybe-nothing`, `fromMaybe-just`, `isJust-nothing`, `isJust-just`
 
 Dependent paths `{a ≡ b : (i : I) → A}` over the interval `I`, and constructive function extensionality, with no axioms. Everything in the book is `evidence`; emit drops it.
 
-`reflP` is the constant path `λ (_ : I) → x`. `symP` reverses a path with `λ (i : I) → p @ ~i`. `congP` applies an affine function `f : A → B` along a path with `λ (i : I) → f (p @ i)`. `idToPath` turns a propositional identity `{x ≡ y : A}` into a path `{x ≡ y : (_ : I) → A}` by `rewrite`.
+`reflP` is the constant path `λ (_ : I) → x`. `congP` applies an affine function `f : A → B` along a path with `λ (i : I) → f (p @ i)`. `idToPath` turns a propositional identity `{x ≡ y : A}` into a path `{x ≡ y : (_ : I) → A}` by `rewrite`.
 
-`funext` and `funextD` turn a pointwise family of paths `Π (x : A) → {f x ≡ g x : (_ : I) → B x}` into a path `{(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → Π (x : A) → B x}` by `λ (i : I) → λ (x : A) → h x @ i`. The endpoints are η-expanded because `Π` has no judgmental η rule. `happly` and `happlyD` evaluate a path `{f ≡ g : (_ : I) → Π (x : A) → B x}` at an argument `x` (`λ (i : I) → (p @ i) x`). `symP2`, `congP2`, and `funext2` lift reversal, congruence, and `funext` to 2-paths (`{p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged (`rewrite` eliminates `{a ≡ b : A}`, not a path).
+`funext` and `funextD` turn a pointwise family of paths `Π (x : A) → {f x ≡ g x : (_ : I) → B x}` into a path `{(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → Π (x : A) → B x}` by `λ (i : I) → λ (x : A) → h x @ i`. The endpoints are η-expanded because `Π` has no judgmental η rule. `happly` and `happlyD` evaluate a path `{f ≡ g : (_ : I) → Π (x : A) → B x}` at an argument `x` (`λ (i : I) → (p @ i) x`). `congP2` and `funext2` lift congruence and `funext` to 2-paths (`{p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged (`rewrite` eliminates `{a ≡ b : A}`, not a path).
 
 `examples/path_funext.muro` imports `std:path.muro` and derives an axiom-free extensional path between two `run` implementations of doubling on `Nat`. Check on disk with `mix muro.check lib/muro/std/path.muro`. Import it with `import "std:path.muro"`.
 

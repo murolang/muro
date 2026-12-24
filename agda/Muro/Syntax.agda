@@ -247,12 +247,11 @@ data Tm (n : ℕ) : Set where
   word   : WOp → List (Tm n) → Tm n
   -- F32 scalars. Uninterpreted: no equation beyond congruence of arguments.
   f32    : FOp → List (Tm n) → Tm n
-  -- Interval sort I, endpoints i0 / i1, reversal ~r, dependent path
+  -- Interval sort I, endpoints i0 / i1, dependent path
   -- {a₀ ≡ a₁ : (i : I) → A}, path abstraction λ (i : I) → t, and p @ r.
   ivl    : Tm n
   i0     : Tm n
   i1     : Tm n
-  inot   : Tm n → Tm n
   pathP  : (A : Tm (suc n)) (a0 a1 : Tm n) → Tm n
   plam   : Tm (suc n) → Tm n
   papp   : Tm n → Tm n → Tm n
@@ -339,7 +338,6 @@ mutual
   showTm ivl          = "I"
   showTm i0           = "i0"
   showTm i1           = "i1"
-  showTm (inot r)     = "(~" ++ showTm r ++ ")"
   showTm (pathP A a b) = "{" ++ showTm a ++ " ≡ " ++ showTm b ++ " : (I) → " ++ showTm A ++ "}"
   showTm (plam t)     = "λ(I) → " ++ showTm t
   showTm (papp p r)   = "(" ++ showTm p ++ " @ " ++ showTm r ++ ")"

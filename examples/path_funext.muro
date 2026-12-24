@@ -35,9 +35,5 @@ def double-ext : evidence
   {(λ (n : Nat) → doubleAdd n) ≡ (λ (n : Nat) → doubleRec n) : (_ : I) → Nat → Nat} :=
   funext Nat Nat doubleAdd doubleRec double-pointwise-path
 
-def double-ext-sym : evidence
-  {(λ (n : Nat) → doubleRec n) ≡ (λ (n : Nat) → doubleAdd n) : (_ : I) → Nat → Nat} :=
-  symP (Nat → Nat) (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext
-
 def double-at-3 : evidence {doubleAdd 3 ≡ doubleRec 3 : (_ : I) → Nat} :=
   happly Nat Nat (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext 3

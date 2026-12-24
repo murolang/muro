@@ -107,7 +107,6 @@ specHead (f32 _ _)     = false
 specHead ivl            = true
 specHead i0             = false
 specHead i1             = false
-specHead (inot _)       = false
 specHead (pathP _ _ _)  = true
 specHead (plam _)       = false
 specHead (papp _ _)     = false
@@ -165,7 +164,6 @@ no-spec-head-⇒ _ () (⇒-ucons _ _ _)
 no-spec-head-⇒ _ () (⇒-f32 _)
 no-spec-head-⇒ _ () (⇒-i0 _)
 no-spec-head-⇒ _ () (⇒-i1 _)
-no-spec-head-⇒ _ () (⇒-inot _ _)
 no-spec-head-⇒ _ () (⇒-papp _ _ _ _ _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
@@ -318,10 +316,6 @@ no-run-i1 : ∀ {σ n} {Γ : Ctx n} {T u} →
   σ , Γ ⊢[ run ] i1 ⇒ T ⊣ u → ⊥
 no-run-i1 (⇒-i1 ())
 
-no-run-inot : ∀ {σ n} {Γ : Ctx n} {r T u} →
-  σ , Γ ⊢[ run ] inot r ⇒ T ⊣ u → ⊥
-no-run-inot (⇒-inot () _)
-
 -- I cannot sit as a function codomain or pair component, and pathP
 -- requires a small fiber (not Type).
 no-lam-ivl : ∀ {σ n} {Γ : Ctx n} {m q q′ A A′ t u} →
@@ -428,7 +422,6 @@ spec-⇒-uses (⇒-f32 (f32-bin _ _ _ eq)) = sym (ok-inj eq)
 spec-⇒-uses (⇒-f32 (f32-cmp _ _ _ eq)) = sym (ok-inj eq)
 spec-⇒-uses (⇒-i0 _) = refl
 spec-⇒-uses (⇒-i1 _) = refl
-spec-⇒-uses (⇒-inot _ D) = spec-⇐-uses D
 spec-⇒-uses (⇒-pathP _ _ _) = refl
 spec-⇒-uses (⇒-papp _ _ _ _ eq) = sym (ok-inj eq)
 

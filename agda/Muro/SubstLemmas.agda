@@ -85,7 +85,6 @@ mutual
   ren-ext h ivl = refl
   ren-ext h i0 = refl
   ren-ext h i1 = refl
-  ren-ext h (inot r) rewrite ren-ext h r = refl
   ren-ext h (pathP A a b) rewrite ren-ext (lift-ext h) A | ren-ext h a | ren-ext h b = refl
   ren-ext h (plam t) rewrite ren-ext (lift-ext h) t = refl
   ren-ext h (papp p r) rewrite ren-ext h p | ren-ext h r = refl
@@ -144,7 +143,6 @@ mutual
   sub-ext h ivl = refl
   sub-ext h i0 = refl
   sub-ext h i1 = refl
-  sub-ext h (inot r) rewrite sub-ext h r = refl
   sub-ext h (pathP A a b) rewrite sub-ext (lifts-ext h) A | sub-ext h a | sub-ext h b = refl
   sub-ext h (plam t) rewrite sub-ext (lifts-ext h) t = refl
   sub-ext h (papp p r) rewrite sub-ext h p | sub-ext h r = refl
@@ -211,7 +209,6 @@ mutual
   ren-id ivl = refl
   ren-id i0 = refl
   ren-id i1 = refl
-  ren-id (inot r) rewrite ren-id r = refl
   ren-id (pathP A a b) rewrite ren-ext lift-id A | ren-id A | ren-id a | ren-id b = refl
   ren-id (plam t) rewrite ren-ext lift-id t | ren-id t = refl
   ren-id (papp p r) rewrite ren-id p | ren-id r = refl
@@ -288,7 +285,6 @@ mutual
   ren-ren ρ ρ′ ivl = refl
   ren-ren ρ ρ′ i0 = refl
   ren-ren ρ ρ′ i1 = refl
-  ren-ren ρ ρ′ (inot r) rewrite ren-ren ρ ρ′ r = refl
   ren-ren ρ ρ′ (pathP A a b)
     rewrite ren-ren (lift ρ) (lift ρ′) A | ren-ext (lift-∘ ρ ρ′) A
           | ren-ren ρ ρ′ a | ren-ren ρ ρ′ b = refl
@@ -369,7 +365,6 @@ mutual
   sub-ren σ ρ ivl = refl
   sub-ren σ ρ i0 = refl
   sub-ren σ ρ i1 = refl
-  sub-ren σ ρ (inot r) rewrite sub-ren σ ρ r = refl
   sub-ren σ ρ (pathP A a b)
     rewrite sub-ren (lifts σ) (lift ρ) A | sub-ext (lifts-lift σ ρ) A
           | sub-ren σ ρ a | sub-ren σ ρ b = refl
@@ -451,7 +446,6 @@ mutual
   ren-sub ρ σ ivl = refl
   ren-sub ρ σ i0 = refl
   ren-sub ρ σ i1 = refl
-  ren-sub ρ σ (inot r) rewrite ren-sub ρ σ r = refl
   ren-sub ρ σ (pathP A a b)
     rewrite ren-sub (lift ρ) (lifts σ) A | sub-ext (lift-lifts ρ σ) A
           | ren-sub ρ σ a | ren-sub ρ σ b = refl
@@ -533,7 +527,6 @@ mutual
   sub-sub σ τ ivl = refl
   sub-sub σ τ i0 = refl
   sub-sub σ τ i1 = refl
-  sub-sub σ τ (inot r) rewrite sub-sub σ τ r = refl
   sub-sub σ τ (pathP A a b)
     rewrite sub-sub (lifts σ) (lifts τ) A | sub-ext (lifts-lifts σ τ) A
           | sub-sub σ τ a | sub-sub σ τ b = refl
@@ -615,7 +608,6 @@ mutual
   ren-is-sub ρ ivl = refl
   ren-is-sub ρ i0 = refl
   ren-is-sub ρ i1 = refl
-  ren-is-sub ρ (inot r) rewrite ren-is-sub ρ r = refl
   ren-is-sub ρ (pathP A a b)
     rewrite ren-is-sub (lift ρ) A | sub-ext (lift-var ρ) A
           | ren-is-sub ρ a | ren-is-sub ρ b = refl
@@ -811,8 +803,6 @@ mutual
   renM-sound ρ? ρ h ivl refl = refl
   renM-sound ρ? ρ h i0 refl = refl
   renM-sound ρ? ρ h i1 refl = refl
-  renM-sound ρ? ρ h (inot r) eq with renM ρ? r in er
-  renM-sound ρ? ρ h (inot r) refl | ok r′ = cong inot (renM-sound ρ? ρ h r er)
   renM-sound ρ? ρ h (pathP A a b) eq with renM (liftM ρ?) A in eA | renM ρ? a in ea | renM ρ? b in eb
   renM-sound ρ? ρ h (pathP A a b) refl | ok A′ | ok a′ | ok b′
     rewrite (renM-sound (liftM ρ?) (lift ρ) (liftM-inv ρ? ρ h) A eA)

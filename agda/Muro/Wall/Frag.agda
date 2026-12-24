@@ -55,7 +55,7 @@ open import Muro.Frag using (Frag; f-var; f-typ; f-pi; f-lam; f-app; f-nat; f-ze
   ; f-unit; f-one; f-empty; f-dty; f-ctor; f-mData; f-mNat; f-mEmp; f-mUnit
   ; f-idt; f-rfl; f-rwt; f-def; f-ann; f-prod; f-pair; f-letp; f-nu; f-unf
   ; f-ucons; f-f32ty; f-wbool; f-f32
-  ; f-ivl; f-i0; f-i1; f-inot; f-pathP; f-plam; f-papp)
+  ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp)
 
 Fails : ∀ {A : Set} → Result A → Set
 Fails r = ∃ λ msg → r ≡ fail msg
@@ -149,7 +149,6 @@ ctorSpine-spec {e = e} s with unspine e in ueq
 ... | ivl         , _ = refl
 ... | i0          , _ = refl
 ... | i1          , _ = refl
-... | inot _      , _ = refl
 ... | pathP _ _ _ , _ = refl
 ... | plam _      , _ = refl
 ... | papp _ _    , _ = refl
@@ -189,7 +188,6 @@ specShape-of (f-f32 _) ()
 specShape-of f-ivl _ = sh-ivl
 specShape-of f-i0 ()
 specShape-of f-i1 ()
-specShape-of (f-inot _) ()
 specShape-of (f-pathP _ _ _) _ = sh-pathP
 specShape-of (f-plam _) ()
 specShape-of (f-papp _ _) ()

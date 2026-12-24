@@ -108,13 +108,6 @@ ucons-e* ≈-refl = ≈-refl
 ucons-e* (≈-sym c) = ≈-sym (ucons-e* c)
 ucons-e* (≈-trans c d) = ≈-trans (ucons-e* c) (ucons-e* d)
 
-inot-e* : ∀ {σ m n} {r r′ : Tm n} → σ ⊢[ m ] r ≈ r′
-  → σ ⊢[ m ] inot r ≈ inot r′
-inot-e* (≈-step d) = ≈-step (⇛-inot d)
-inot-e* ≈-refl = ≈-refl
-inot-e* (≈-sym c) = ≈-sym (inot-e* c)
-inot-e* (≈-trans c d) = ≈-trans (inot-e* c) (inot-e* d)
-
 papp-p* : ∀ {σ m n} {p p′ r : Tm n} → σ ⊢[ m ] p ≈ p′
   → σ ⊢[ m ] papp p r ≈ papp p′ r
 papp-p* {r = r} (≈-step d) = ≈-step (⇛-papp d (⇛-refl r))
@@ -175,7 +168,6 @@ ucons-step k σ (f-f32 Fts) refl = ≈-refl , f-ucons (f-f32 Fts)
 ucons-step k σ f-ivl refl = ≈-refl , f-ucons f-ivl
 ucons-step k σ f-i0 refl = ≈-refl , f-ucons f-i0
 ucons-step k σ f-i1 refl = ≈-refl , f-ucons f-i1
-ucons-step k σ (f-inot Fr) refl = ≈-refl , f-ucons (f-inot Fr)
 ucons-step k σ (f-pathP FA Fa Fb) refl = ≈-refl , f-ucons (f-pathP FA Fa Fb)
 ucons-step k σ (f-plam Ft) refl = ≈-refl , f-ucons (f-plam Ft)
 ucons-step k σ (f-papp Fp Fr) refl = ≈-refl , f-ucons (f-papp Fp Fr)
@@ -292,8 +284,6 @@ abstract
     ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok i1 with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
     ...   | r , F | refl = app-f* r , f-app F Fa
-    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
-    ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
     ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (plam _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
@@ -387,8 +377,6 @@ abstract
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok i1 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
-    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (plam _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
@@ -480,8 +468,6 @@ abstract
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok i0 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok i1 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
-    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
@@ -594,8 +580,6 @@ abstract
     ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok i1 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = letp-e* r , f-letp F Ft
-    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (plam _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
@@ -647,99 +631,6 @@ abstract
     go (suc k) (acc rs) σ fs f-i1 refl = ≈-refl , f-i1
     go (suc k) (acc rs) σ fs (f-pathP FA Fa Fb) refl = ≈-refl , f-pathP FA Fa Fb
     go (suc k) (acc rs) σ fs (f-plam Ft) refl = ≈-refl , f-plam Ft
-    -- inot: ι on i0 / i1
-    go (suc k) (acc rs) σ fs (f-inot {r = e} Fe) eq with whnf k σ e in eeq
-    ... | fail _ = ⊥-elim (fail≢ok eq)
-    ... | ok i0 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , _ | refl = ≈-trans (inot-e* r) (⟶→≈ ι-i0) , f-i1
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok i1 with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , _ | refl = ≈-trans (inot-e* r) (⟶→≈ ι-i1) , f-i0
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (var _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok typ with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (pi _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (lam _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (app _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok nat with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok ze with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (su _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok unit with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok one with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok empty with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (dty _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (ctor _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (mData _ _ ars _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (mNat _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (mEmp _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (mUnit _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (idt _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok rfl with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (rwt _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (def _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (ann _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (letp _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (prod _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (pair _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (nu _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (unf _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (ucons _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok i64 with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok f32ty with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (tensor _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (addi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (muli _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (addt _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (toi64 _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (packi _ _) with go k (rs (n<1+n k)) σ fs Fe eeq
-    ...   | _ , ()
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (word _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (f32 _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok ivl with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (plam _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
-    go (suc k) (acc rs) σ fs (f-inot Fe) eq | ok (papp _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
-    ...   | r , F | refl = inot-e* r , f-inot F
     -- papp: pβ if the head normalises to plam
     go (suc k) (acc rs) σ fs (f-papp {p = p} {r = a} Fp Fa) eq with whnf k σ p in peq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -827,8 +718,6 @@ abstract
     go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok i0 with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
     ...   | r , F | refl = papp-p* r , f-papp F Fa
     go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok i1 with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
-    ...   | r , F | refl = papp-p* r , f-papp F Fa
-    go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (inot _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
     ...   | r , F | refl = papp-p* r , f-papp F Fa
     go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (pathP _ _ _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
     ...   | r , F | refl = papp-p* r , f-papp F Fa
@@ -1052,7 +941,6 @@ synEqD-sound (f32 op ts) (f32 op′ ts′) sh-f32 sh-f32 eq with ∧-true eq
 synEqD-sound ivl ivl sh-ivl sh-ivl _ = refl
 synEqD-sound i0 i0 sh-i0 sh-i0 _ = refl
 synEqD-sound i1 i1 sh-i1 sh-i1 _ = refl
-synEqD-sound (inot a) (inot a′) sh-inot sh-inot eq = cong inot (synEq-sound a a′ eq)
 synEqD-sound (pathP a b c) (pathP a′ b′ c′) sh-pathP sh-pathP eq with ∧-true₃ eq
 ... | e1 , e2 , e3 = cong₃ pathP (synEq-sound a a′ e1) (synEq-sound b b′ e2) (synEq-sound c c′ e3)
 synEqD-sound (plam a) (plam a′) sh-plam sh-plam eq = cong plam (synEq-sound a a′ eq)
@@ -1238,10 +1126,6 @@ f32-cons {σ} {m} {op = op} {t = t} {ts = ts} {ts′ = ts′} c with ≈→join 
 ≈-ucons : ∀ {σ m n} {s s′ : Tm n}
   → σ ⊢[ m ] s ≈ s′ → σ ⊢[ m ] ucons s ≈ ucons s′
 ≈-ucons = ≈-map ucons ⇛-ucons
-
-≈-inot : ∀ {σ m n} {r r′ : Tm n}
-  → σ ⊢[ m ] r ≈ r′ → σ ⊢[ m ] inot r ≈ inot r′
-≈-inot = ≈-map inot ⇛-inot
 
 ≈-pathP : ∀ {σ m n} {A A′ : Tm (suc n)} {a a′ b b′ : Tm n}
   → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] b ≈ b′
@@ -1467,8 +1351,6 @@ convND-sound k σ seen (sh-f32 {op = op}) (sh-f32 {op = op′}) fs (f-f32 Fts) (
 convND-sound k σ seen sh-ivl sh-ivl fs _ _ _ = ≈-refl
 convND-sound k σ seen sh-i0 sh-i0 fs _ _ _ = ≈-refl
 convND-sound k σ seen sh-i1 sh-i1 fs _ _ _ = ≈-refl
-convND-sound k σ seen sh-inot sh-inot fs (f-inot Fr) (f-inot Fr′) eq =
-  ≈-inot (convGo-sound k σ seen fs Fr Fr′ eq)
 convND-sound k σ seen sh-pathP sh-pathP fs (f-pathP FA Fa Fb) (f-pathP FA′ Fa′ Fb′) eq with >>-ok₂ eq
 ... | (_ , cA) , (_ , ca) , cb =
   ≈-pathP (convGo-sound k σ seen fs FA FA′ cA) (convGo-sound k σ seen fs Fa Fa′ ca) (convGo-sound k σ seen fs Fb Fb′ cb)

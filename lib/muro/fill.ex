@@ -588,7 +588,6 @@ defmodule Muro.Fill do
   defp show(:ivl, _), do: "I"
   defp show(:i0, _), do: "i0"
   defp show(:i1, _), do: "i1"
-  defp show({:inot, r}, _), do: "~" <> show_arg(r)
 
   defp show({:idt, ty, left, right}, _) do
     "{#{show(left, :none)} ≡ #{show(right, :none)} : #{show(ty, :none)}}"

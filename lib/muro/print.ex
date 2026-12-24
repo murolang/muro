@@ -265,7 +265,6 @@ defmodule Muro.Print do
   defp fmt(:ivl, _, _), do: "I"
   defp fmt(:i0, _, _), do: "i0"
   defp fmt(:i1, _, _), do: "i1"
-  defp fmt({:inot, r}, names, _), do: "~#{fmt(r, names, :app)}"
   defp fmt(:i64, _, _), do: "I64"
   defp fmt(:f32ty, _, _), do: "F32"
 

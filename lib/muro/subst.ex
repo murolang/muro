@@ -161,9 +161,6 @@ defmodule Muro.Subst do
       :i1 ->
         :i1
 
-      {:inot, r} ->
-        {:inot, ren(rho, r)}
-
       {:pathp, x, a, a0, a1} ->
         {:pathp, x, ren(lift(rho), a), ren(rho, a0), ren(rho, a1)}
 
@@ -410,9 +407,6 @@ defmodule Muro.Subst do
 
       :i1 ->
         :i1
-
-      {:inot, r} ->
-        {:inot, sub(sigma, r)}
 
       {:pathp, x, a, a0, a1} ->
         {:pathp, x, sub(lifts(sigma), a), sub(sigma, a0), sub(sigma, a1)}

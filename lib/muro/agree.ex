@@ -643,7 +643,6 @@ defmodule Muro.Agree do
   defp cover_term(:ivl), do: :ok
   defp cover_term(:i0), do: :ok
   defp cover_term(:i1), do: :ok
-  defp cover_term({:inot, r}), do: cover_term(r)
   defp cover_term({:pathp, _, a, x, y}), do: cover_terms([a, x, y])
   defp cover_term({:plam, _, t}), do: cover_term(t)
   defp cover_term({:papp, p, r}), do: cover_terms([p, r])
@@ -825,7 +824,6 @@ defmodule Muro.Agree do
       {:munit, e, p, u} -> enc_three("munit", e, p, u, ctx)
       {:idt, a, x, y} -> enc_three("idt", a, x, y, ctx)
       {:rwt, eq, p, t} -> enc_three("rwt", eq, p, t, ctx)
-      {:inot, r} -> enc_one("inot", r, ctx)
       {:pathp, _, a, x, y} -> enc_three("pathp", a, x, y, ctx)
       {:plam, _, t} -> enc_one("plam", t, ctx)
       {:papp, p, r} -> enc_two("papp", p, r, ctx)

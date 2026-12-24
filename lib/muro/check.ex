@@ -1091,15 +1091,6 @@ defmodule Muro.Check do
   # An F32 operator does not step. whnf returns the node.
   defp whnf(_k, _book, {:f32, _, _} = t, _unfold), do: {:ok, t}
 
-  defp whnf(k, book, {:inot, r}, unfold) do
-    case whnf(k - 1, book, r, unfold) do
-      {:ok, :i0} -> {:ok, :i1}
-      {:ok, :i1} -> {:ok, :i0}
-      {:ok, r1} -> {:ok, {:inot, r1}}
-      err -> err
-    end
-  end
-
   defp whnf(k, book, {:papp, p, r}, unfold) do
     case whnf(k - 1, book, p, unfold) do
       {:ok, {:plam, _, t}} -> whnf(k - 1, book, Subst.inst(t, r), unfold)
@@ -1174,7 +1165,6 @@ defmodule Muro.Check do
   defp var_uses(x, {:ucons, s}, n), do: var_uses(x, s, n)
   defp var_uses(x, {:idt, a, b, c}, n), do: var_uses(x, c, var_uses(x, b, var_uses(x, a, n)))
   defp var_uses(x, {:rwt, e, p, t}, n), do: var_uses(x, t, var_uses(x + 1, p, var_uses(x, e, n)))
-  defp var_uses(x, {:inot, r}, n), do: var_uses(x, r, n)
 
   defp var_uses(x, {:pathp, _, a, a0, a1}, n),
     do: var_uses(x, a1, var_uses(x, a0, var_uses(x + 1, a, n)))
@@ -1833,16 +1823,6 @@ defmodule Muro.Check do
     end
   end
 
-  defp deepen(k, book, {:inot, r}, unfold) do
-    with {:ok, r1} <- nf(fuel_dec(k), book, r, unfold) do
-      case r1 do
-        :i0 -> {:ok, :i1}
-        :i1 -> {:ok, :i0}
-        _ -> {:ok, {:inot, r1}}
-      end
-    end
-  end
-
   defp deepen(k, book, {:pathp, x, a, a0, a1}, unfold) do
     with {:ok, a_nf} <- nf(fuel_dec(k), book, a, unfold),
          {:ok, a0_nf} <- nf(fuel_dec(k), book, a0, unfold),
@@ -2245,10 +2225,6 @@ defmodule Muro.Check do
       at(k, book, names, x, x1, seen),
       at(k, book, names, y, y1, seen)
     ])
-  end
-
-  defp conv_n(k, book, names, {:inot, r}, {:inot, r1}, seen) do
-    conv_f(k, book, names, r, r1, seen)
   end
 
   defp conv_n(k, book, names, {:pathp, x, a, a0, a1}, {:pathp, _, b, b0, b1}, seen) do
@@ -2825,8 +2801,6 @@ defmodule Muro.Check do
   defp has_self?(self, {:rwt, e, p, t}),
     do: has_self?(self, e) or has_self?(self, p) or has_self?(self, t)
 
-  defp has_self?(self, {:inot, r}), do: has_self?(self, r)
-
   defp has_self?(self, {:pathp, _, a, x, y}),
     do: has_self?(self, a) or has_self?(self, x) or has_self?(self, y)
 
@@ -2894,7 +2868,6 @@ defmodule Muro.Check do
   defp occurs?(x, {:ucons, s}), do: occurs?(x, s)
   defp occurs?(x, {:idt, a, b, c}), do: occurs?(x, a) or occurs?(x, b) or occurs?(x, c)
   defp occurs?(x, {:rwt, e, p, t}), do: occurs?(x, e) or occurs?(x + 1, p) or occurs?(x, t)
-  defp occurs?(x, {:inot, r}), do: occurs?(x, r)
 
   defp occurs?(x, {:pathp, _, a, b, c}),
     do: occurs?(x + 1, a) or occurs?(x, b) or occurs?(x, c)
@@ -3136,9 +3109,6 @@ defmodule Muro.Check do
 
   defp seed_walk(k, book, block, gamma, mode, {:idt, a, x, y}),
     do: seed_walk_list(k, book, block, gamma, mode, [a, x, y])
-
-  defp seed_walk(k, book, block, gamma, mode, {:inot, r}),
-    do: seed_walk(k, book, block, gamma, mode, r)
 
   defp seed_walk(k, book, block, gamma, mode, {:pathp, _, a, x, y}) do
     with :ok <- seed_walk(k, book, block, ext(gamma, :reuse, :ivl), mode, a),
@@ -3816,7 +3786,7 @@ defmodule Muro.Check do
       {:spec, :ivl} ->
         {:error, "I is the interval, not a type"}
 
-      # ⇒-i0 / ⇒-i1 / ⇒-inot; not in run
+      # ⇒-i0 / ⇒-i1; not in run
       {:run, :i0} ->
         {:error, "no promotion: i0 in run mode"}
 
@@ -3828,13 +3798,6 @@ defmodule Muro.Check do
 
       {_m, :i1} ->
         {:ok, {:ivl, u0s(n)}}
-
-      {:run, {:inot, _}} ->
-        {:error, "no promotion: interval reversal in run mode"}
-
-      {m, {:inot, r}} ->
-        with {:ok, u} <- check(k, book, rs, gamma, m, r, :ivl),
-             do: {:ok, {:ivl, u}}
 
       # ⇒-pathP; the fiber must be small, because papp projects into it.
       {m, {:pathp, _, _, _, _}} when m in [:run, :evidence] ->
@@ -5032,9 +4995,6 @@ defmodule Muro.Check do
 
       :i1 ->
         :i1
-
-      {:inot, r} ->
-        {:inot, bdry(k, book, gamma_p, tau, r)}
 
       {:pathp, x, a, a0, a1} ->
         {:pathp, x, bdry(k, book, ext(gamma_p, :reuse, :ivl), Subst.lifts(tau), a),
@@ -6239,7 +6199,6 @@ defmodule Muro.Check do
   defp mentions({:ann, e, a}, acc), do: mentions(a, mentions(e, acc))
   defp mentions({:idt, a, x, y}, acc), do: mentions(y, mentions(x, mentions(a, acc)))
   defp mentions({:rwt, e, p, t}, acc), do: mentions(t, mentions(p, mentions(e, acc)))
-  defp mentions({:inot, r}, acc), do: mentions(r, acc)
   defp mentions({:pathp, _, a, x, y}, acc), do: mentions(y, mentions(x, mentions(a, acc)))
   defp mentions({:plam, _, t}, acc), do: mentions(t, acc)
   defp mentions({:papp, p, r}, acc), do: mentions(r, mentions(p, acc))
@@ -7913,9 +7872,6 @@ defmodule Muro.Check do
   defp mentions_go?(k, book, dname, {:idt, a, x, y}, stack),
     do: mentions_any?(k, book, dname, stack, [a, x, y])
 
-  defp mentions_go?(k, book, dname, {:inot, r}, stack),
-    do: mentions_d?(k, book, dname, r, stack)
-
   defp mentions_go?(k, book, dname, {:pathp, _, a, x, y}, stack),
     do: mentions_any?(k, book, dname, stack, [a, x, y])
 
@@ -8117,9 +8073,6 @@ defmodule Muro.Check do
     do:
       absent?(k, book, dname, a, seen) and absent?(k, book, dname, x, seen) and
         absent?(k, book, dname, y, seen)
-
-  defp absent_go?(k, book, dname, {:inot, r}, seen),
-    do: absent?(k, book, dname, r, seen)
 
   defp absent_go?(k, book, dname, {:pathp, _, a, x, y}, seen),
     do:
@@ -8637,10 +8590,6 @@ defmodule Muro.Check do
          {:ok, y} <- dress_term(book, fuel, gamma, mode, y) do
       {:ok, {:idt, a, x, y}}
     end
-  end
-
-  defp dress_term(book, fuel, gamma, mode, {:inot, r}) do
-    with {:ok, r1} <- dress_term(book, fuel, gamma, mode, r), do: {:ok, {:inot, r1}}
   end
 
   defp dress_term(book, fuel, gamma, _mode, {:pathp, x, a, a0, a1}) do

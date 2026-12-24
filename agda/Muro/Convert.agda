@@ -97,7 +97,6 @@ data Ne σ m where
   ne-mData   : ∀ {e P ars bs} → Ne σ m e → Ne σ m (mData e P ars bs)
   ne-letp    : ∀ {e t} → Ne σ m e → Ne σ m (letp e t)
   ne-ucons   : ∀ {s} → Ne σ m s → Ne σ m (ucons s)
-  ne-inot    : ∀ {r} → Ne σ m r → Ne σ m (inot r)
   ne-papp    : ∀ {p r} → Ne σ m p → Ne σ m (papp p r)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
@@ -218,14 +217,6 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] e ⟶ e′
     → σ ⊢[ m ] ucons e ⟶ ucons e′
 
-  ι-i0 : σ ⊢[ m ] inot i0 ⟶ i1
-
-  ι-i1 : σ ⊢[ m ] inot i1 ⟶ i0
-
-  inot-e : ∀ {r r′}
-    → σ ⊢[ m ] r ⟶ r′
-    → σ ⊢[ m ] inot r ⟶ inot r′
-
   pβ : ∀ {t r}
     → σ ⊢[ m ] papp (plam t) r ⟶ inst t r
 
@@ -267,7 +258,6 @@ ne-Spine (ne-foreign ()) sp-[]
 ne-Spine (ne-app ne) (sp-snoc sp) = ne-Spine ne sp
 ne-Spine (ne-foreign ()) (sp-snoc sp)
 ne-Spine (ne-ucons _) ()
-ne-Spine (ne-inot _) ()
 ne-Spine (ne-papp _) ()
 
 ne-no-step ne-var ()
@@ -290,9 +280,6 @@ ne-no-step (ne-ucons ne) ι-ucons-p = ne-unf ne
 ne-no-step (ne-ucons ne) ι-ucons-0 = ne-unf ne
 ne-no-step (ne-ucons ne) ι-ucons-r = ne-unf ne
 ne-no-step (ne-ucons ne) (ucons-e s) = ne-no-step ne s
-ne-no-step (ne-inot (ne-foreign ())) ι-i0
-ne-no-step (ne-inot (ne-foreign ())) ι-i1
-ne-no-step (ne-inot ne) (inot-e s) = ne-no-step ne s
 ne-no-step (ne-papp (ne-foreign ())) pβ
 ne-no-step (ne-papp ne) (papp-p s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
@@ -373,13 +360,6 @@ det (ucons-e ()) ι-ucons-p
 det (ucons-e ()) ι-ucons-0
 det (ucons-e ()) ι-ucons-r
 det (ucons-e s) (ucons-e s′) = cong ucons (det s s′)
-det ι-i0 ι-i0 = refl
-det ι-i0 (inot-e ())
-det ι-i1 ι-i1 = refl
-det ι-i1 (inot-e ())
-det (inot-e ()) ι-i0
-det (inot-e ()) ι-i1
-det (inot-e s) (inot-e s′) = cong inot (det s s′)
 det pβ pβ = refl
 det pβ (papp-p ())
 det (papp-p ()) pβ
@@ -457,9 +437,6 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ ι-ucons-0 = ≈-step (⇛-ιβ0 (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ ι-ucons-r = ≈-step (⇛-ιβr (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ (ucons-e s) = ≈-ucons (⟶→≈ s)
-⟶→≈ ι-i0 = ≈-step ⇛-i01
-⟶→≈ ι-i1 = ≈-step ⇛-i10
-⟶→≈ (inot-e s) = ≈-map inot ⇛-inot (⟶→≈ s)
 ⟶→≈ pβ = ≈-step (⇛-pβ (⇛-refl _) (⇛-refl _))
 ⟶→≈ (papp-p s) = ≈-map (λ p → papp p _) (λ d → ⇛-papp d (⇛-refl _)) (⟶→≈ s)
 

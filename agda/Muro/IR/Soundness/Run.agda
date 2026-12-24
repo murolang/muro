@@ -279,7 +279,6 @@ zipLive-empty rec₁ rec₂ σ (f32 _ _) k = refl
 zipLive-empty rec₁ rec₂ σ ivl k = refl
 zipLive-empty rec₁ rec₂ σ i0 k = refl
 zipLive-empty rec₁ rec₂ σ i1 k = refl
-zipLive-empty rec₁ rec₂ σ (inot _) k = refl
 zipLive-empty rec₁ rec₂ σ (pathP _ _ _) k = refl
 zipLive-empty rec₁ rec₂ σ (plam _) k = refl
 zipLive-empty rec₁ rec₂ σ (papp _ _) k = refl

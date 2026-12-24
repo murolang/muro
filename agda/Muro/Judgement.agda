@@ -396,7 +396,7 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → F32Shape σ Γ m op ts R u
     → σ , Γ ⊢[ m ] f32 op ts ⇒ R ⊣ u
 
-  -- Interval endpoints, reversal, dependent path type, and path application.
+  -- Interval endpoints, dependent path type, and path application.
   -- I (ivl) has no formation or wf rule, and run refuses every path/interval term.
   ⇒-i0 : ∀ {m}
     → eqMode m run ≡ false
@@ -405,11 +405,6 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
   ⇒-i1 : ∀ {m}
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] i1 ⇒ ivl ⊣ u0s
-
-  ⇒-inot : ∀ {m r u}
-    → eqMode m run ≡ false
-    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ u
-    → σ , Γ ⊢[ m ] inot r ⇒ ivl ⊣ u
 
   -- The fiber is small (like ⇒-pi and ⇒-prod): pathP has projection
   -- p @ r : inst A r, so a large-kind fiber would sit inside small Type.
@@ -715,8 +710,6 @@ data _,_⊢_≈ᵇ_ σ Γ where
     → σ , Γ ⊢ pair a b ≈ᵇ pair a′ b′
   ≈ᵇ-ucons : ∀ {s s′}
     → σ , Γ ⊢ s ≈ᵇ s′ → σ , Γ ⊢ ucons s ≈ᵇ ucons s′
-  ≈ᵇ-inot  : ∀ {r r′}
-    → σ , Γ ⊢ r ≈ᵇ r′ → σ , Γ ⊢ inot r ≈ᵇ inot r′
   ≈ᵇ-pathP : ∀ {A A′ a0 a0′ a1 a1′}
     → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ a0 ≈ᵇ a0′ → σ , Γ ⊢ a1 ≈ᵇ a1′
     → σ , Γ ⊢ pathP A a0 a1 ≈ᵇ pathP A′ a0′ a1′

@@ -48,7 +48,7 @@ defmodule Muro.Emit.Wgsl do
   @binder_tags ~w(lam pi letp nu mnat mdata mwbool mopt memp munit rwt matom pathp plam)a
 
   @open_tags ~w(
-    var nat su app idt inot papp def ann prod pair stream always bisim unf ucons
+    var nat su app idt papp def ann prod pair stream always bisim unf ucons
     atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
     aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
     packi word f32 hole

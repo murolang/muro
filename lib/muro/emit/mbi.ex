@@ -216,7 +216,6 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal(:ivl), do: {:error, "path"}
   defp erase_refusal(:i0), do: {:error, "path"}
   defp erase_refusal(:i1), do: {:error, "path"}
-  defp erase_refusal({:inot, _}), do: {:error, "path"}
   defp erase_refusal({:pathp, _, _, _, _}), do: {:error, "path"}
   defp erase_refusal({:plam, _, _}), do: {:error, "path"}
   defp erase_refusal({:papp, _, _}), do: {:error, "path"}

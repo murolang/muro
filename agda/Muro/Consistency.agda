@@ -256,7 +256,6 @@ ne-untyped-⇒ (ne-rwt ne) (⇒-rwt D _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-mData ne) (⇒-mData D _ _ _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-letp ne) (⇒-letp D _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-ucons ne) (⇒-ucons D _ _) = ne-untyped-⇒ ne D
-ne-untyped-⇒ (ne-inot ne) (⇒-inot _ D) = ne-untyped-⇐ ne D
 ne-untyped-⇒ (ne-papp ne) (⇒-papp _ D _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-foreign f-i64) ()
 
@@ -331,7 +330,6 @@ ok-nu-app {S = S} {G = G} {fam = fam} {f = f} {a = a} eq = go f a [] eq
   go ivl _ _ ()
   go i0 _ _ ()
   go i1 _ _ ()
-  go (inot _) _ _ ()
   go (pathP _ _ _) _ _ ()
   go (plam _) _ _ ()
   go (papp _ _) _ _ ()
@@ -397,7 +395,6 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
   side {ivl} () _ _
   side {i0} () _ _
   side {i1} () _ _
-  side {inot _} () _ _
   side {pathP _ _ _} () _ _
   side {plam _} () _ _
   side {papp _ _} () _ _
@@ -530,7 +527,6 @@ dty-no-unf {σ = σ} {i = i} {S = S} {G = G} {fam = fam} eq c with ≈→join c
   side {ivl} () _ _
   side {i0} () _ _
   side {i1} () _ _
-  side {inot _} () _ _
   side {pathP _ _ _} () _ _
   side {plam _} () _ _
   side {papp _ _} () _ _
@@ -836,64 +832,6 @@ nf-prod-prog nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-prod c
 nf-prod-prog nf-pathP () _
 nf-prod-prog nf-plam () _
 
-nf-ivl-prog : ∀ {σ r u} →
-  Nf σ evid r → σ , ε ⊢[ evid ] r ⇐ ivl ⊣ u →
-  Prog {σ} (inot r)
-nf-ivl-prog _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-ivl D)
-nf-ivl-prog (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
-nf-ivl-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-ivl D)
-nf-ivl-prog (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
-nf-ivl-prog nf-i0 _ = inj₂ (_ , ι-i0)
-nf-ivl-prog nf-i1 _ = inj₂ (_ , ι-i1)
-nf-ivl-prog nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-ivl c
-... | ()
-nf-ivl-prog nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-ivl c
-... | ()
-nf-ivl-prog nf-one (⇐-conv ⇒-one c) with ≈-shape h-unit h-ivl c
-... | ()
-nf-ivl-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-ivl c
-... | ()
-nf-ivl-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-ivl h-pi c
-... | ()
-nf-ivl-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-ivl h-idt c
-... | ()
-nf-ivl-prog nf-rfl (⇐-conv () _)
-nf-ivl-prog nf-typ (⇐-conv () _)
-nf-ivl-prog nf-pi (⇐-conv () _)
-nf-ivl-prog nf-nat (⇐-conv () _)
-nf-ivl-prog nf-unit (⇐-conv () _)
-nf-ivl-prog nf-empty (⇐-conv () _)
-nf-ivl-prog nf-idt (⇐-conv () _)
-nf-ivl-prog nf-prod (⇐-conv () _)
-nf-ivl-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-ivl c
-... | ()
-nf-ivl-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-ivl h-prod c
-... | ()
-nf-ivl-prog nf-nu (⇐-conv () _)
-nf-ivl-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-ivl c
-... | ()
-nf-ivl-prog nf-unf (⇐-unf _ _ c _ refl _ _ _) with ≈-shape h-ivl h-nu c
-... | ()
-nf-ivl-prog nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
-  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
-nf-ivl-prog nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-ivl h-nu c
-... | ()
-nf-ivl-prog nf-unf (⇐-unfRA _ cT st _ _ _ _) =
-  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
-nf-ivl-prog nf-unf (⇐-unfS _ cT st _ _) =
-  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
-nf-ivl-prog nf-unf (⇐-unfC _ cT st _ _ _) =
-  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
-nf-ivl-prog nf-f32ty (⇐-conv () _)
-nf-ivl-prog nf-wbool (⇐-conv () _)
-nf-ivl-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
-  ⊥-elim (F32-≠shape sh h-ivl (λ ()) (λ ()) c)
-nf-ivl-prog nf-ivl (⇐-conv () _)
-nf-ivl-prog nf-pathP (⇐-conv () _)
-nf-ivl-prog nf-plam (⇐-conv () _)
-nf-ivl-prog nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-ivl h-pathP c
-... | ()
-
 nf-path-prog : ∀ {σ p E A a0 a1 r u} →
   Nf σ evid p → σ , ε ⊢[ evid ] p ⇒ E ⊣ u →
   σ ⊢[ spec ] E ≈ pathP A a0 a1 → Prog {σ} (papp p r)
@@ -1086,9 +1024,6 @@ progress-⇒ (⇒-ucons D c st) with progress-⇒ D
 progress-⇒ (⇒-f32 _) = inj₁ nf-f32
 progress-⇒ (⇒-i0 _) = inj₁ nf-i0
 progress-⇒ (⇒-i1 _) = inj₁ nf-i1
-progress-⇒ (⇒-inot _ Dr) with progress-⇐ Dr
-... | inj₁ nf = nf-ivl-prog nf Dr
-... | inj₂ (_ , s) = inj₂ (_ , inot-e s)
 progress-⇒ (⇒-papp _ Dp c _ _) with progress-⇒ Dp
 ... | inj₂ (_ , s) = inj₂ (_ , papp-p s)
 ... | inj₁ nf = nf-path-prog nf Dp c
@@ -1116,7 +1051,6 @@ ne-untyped⁰ (ne-rwt ne) (t-rwt Deq _ _) = ne-untyped⊨ ne Deq
 ne-untyped⁰ (ne-mData ne) (t-mData De _ _ _ _ _ _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-letp ne) (t-letp De _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-ucons ne) (t-ucons Ds _ _) = ne-untyped⊨ ne Ds
-ne-untyped⁰ (ne-inot ne) (t-inot Dr) = ne-untyped⊨ ne Dr
 ne-untyped⁰ (ne-papp ne) (t-papp Dp _) = ne-untyped⊨ ne Dp
 ne-untyped⁰ (ne-foreign ()) (t-unf _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfG _ _ _ _ _)

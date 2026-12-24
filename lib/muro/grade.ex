@@ -187,8 +187,6 @@ defmodule Muro.Grade do
     end
   end
 
-  defp walk(mode, gamma, {:inot, r}), do: walk(mode, gamma, r)
-
   defp walk(_mode, gamma, {:pathp, _, a, x, y}) do
     with {:ok, au} <- under(:spec, gamma, a, 1),
          {:ok, xu} <- walk(:spec, gamma, x),

@@ -37,7 +37,6 @@ defmodule Muro.Ast do
           | :ivl
           | :i0
           | :i1
-          | {:inot, named}
           | {:pathp, name, named, named, named}
           | {:plam, name, named}
           | {:papp, named, named}
@@ -116,7 +115,6 @@ defmodule Muro.Ast do
           | :ivl
           | :i0
           | :i1
-          | {:inot, db}
           | {:pathp, name, db, db, db}
           | {:plam, name, db}
           | {:papp, db, db}
@@ -243,7 +241,6 @@ defmodule Muro.Ast do
       {:letp, e, _, _, b} -> [e, b]
       {:idt, ty, a, b} -> [ty, a, b]
       {:rwt, e, _, p, b} -> [e, p, b]
-      {:inot, r} -> [r]
       {:pathp, _, ty, a, b} -> [ty, a, b]
       {:plam, _, t} -> [t]
       {:papp, p, r} -> [p, r]
@@ -305,7 +302,6 @@ defmodule Muro.Ast do
       {:letp, e, b} -> [e, b]
       {:idt, ty, a, b} -> [ty, a, b]
       {:rwt, e, p, b} -> [e, p, b]
-      {:inot, r} -> [r]
       {:pathp, _, ty, a, b} -> [ty, a, b]
       {:plam, _, t} -> [t]
       {:papp, p, r} -> [p, r]
@@ -381,7 +377,6 @@ defmodule Muro.Ast do
   def to_db(:i1, _, _), do: {:ok, :i1}
   def to_db({:def, n}, _, _), do: {:ok, {:def, n}}
   def to_db({:su, t}, env, declared), do: map1(t, env, declared, &{:su, &1})
-  def to_db({:inot, r}, env, declared), do: map1(r, env, declared, &{:inot, &1})
 
   def to_db({:pathp, x, ty, a, b}, env, declared) do
     with {:ok, ty1} <- to_db(ty, [x | env], declared),

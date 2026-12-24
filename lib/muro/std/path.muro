@@ -1,18 +1,11 @@
--- path.muro — dependent paths over the interval I, and function extensionality.
--- Path types live in spec; interval endpoints, reversal, path abstraction,
--- and path application live in evidence and spec, never in run.
+-- path.muro — dependent paths over the Cartesian interval I, and function extensionality.
+-- Path types live in spec; interval endpoints, path abstraction, and path
+-- application live in evidence and spec, never in run.
 
 def reflP : evidence Π (-A : Type) → Π (x : A) →
                      {x ≡ x : (_ : I) → A} :=
   λ (-A : Type) → λ (x : A) →
     λ (_ : I) → x
-
-def symP : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
-                    Π (p : {x ≡ y : (_ : I) → A}) →
-                    {y ≡ x : (_ : I) → A} :=
-  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
-  λ (p : {x ≡ y : (_ : I) → A}) →
-    λ (i : I) → p @ ~i
 
 def congP : evidence Π (-A : Type) → Π (-B : Type) →
                      Π (f : A → B) → Π (-x : A) → Π (-y : A) →
@@ -70,17 +63,6 @@ def happlyD : evidence Π (-A : Type) → Π (-B : A → Type) →
   λ (p : {f ≡ g : (_ : I) → Π (x : A) → B x}) →
   λ (x : A) →
     λ (i : I) → (p @ i) x
-
-def symP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
-                     Π (-p : {x ≡ y : (_ : I) → A}) →
-                     Π (-q : {x ≡ y : (_ : I) → A}) →
-                     Π (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
-                     {symP A x y q ≡ symP A x y p : (_ : I) → {y ≡ x : (_ : I) → A}} :=
-  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
-  λ (-p : {x ≡ y : (_ : I) → A}) →
-  λ (-q : {x ≡ y : (_ : I) → A}) →
-  λ (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
-    λ (i : I) → λ (j : I) → s @ ~i @ ~j
 
 def congP2 : evidence Π (-A : Type) → Π (-B : Type) →
                       Π (f : A → B) → Π (-x : A) → Π (-y : A) →

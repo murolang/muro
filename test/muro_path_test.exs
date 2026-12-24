@@ -35,26 +35,16 @@ defmodule Muro.PathTest do
     refute rust_src =~ "double-ext"
   end
 
-  test "interval reversal and path beta reduce judgmentally" do
+  test "path beta reduces judgmentally at i0 and i1" do
     valid = """
     def const7 : evidence {7 ≡ 7 : (_ : I) → Nat} :=
       λ (_ : I) → 7
 
     def at-i0 : spec Nat := const7 @ i0
     def at-i1 : spec Nat := const7 @ i1
-    def at-not-i0 : spec Nat := const7 @ ~i0
-    def at-not-i1 : spec Nat := const7 @ ~i1
-    def at-not-not-i0 : spec Nat := const7 @ ~~i0
 
     def eq-i0 : evidence {at-i0 ≡ 7 : Nat} := refl
     def eq-i1 : evidence {at-i1 ≡ 7 : Nat} := refl
-    def eq-not-i0 : evidence {at-not-i0 ≡ 7 : Nat} := refl
-    def eq-not-i1 : evidence {at-not-i1 ≡ 7 : Nat} := refl
-    def eq-not-not-i0 : evidence {at-not-not-i0 ≡ 7 : Nat} := refl
-
-    def invol-refl : evidence
-      {(λ (i : I) → const7 @ ~i) ≡ const7 : (_ : I) → {7 ≡ 7 : (_ : I) → Nat}} :=
-      λ (_ : I) → λ (_ : I) → 7
     """
 
     assert check_src(valid) == :ok
@@ -134,7 +124,6 @@ defmodule Muro.PathTest do
     assert sexpr =~ "(pathp "
     assert sexpr =~ "(plam "
     assert sexpr =~ "(papp "
-    assert sexpr =~ "(inot "
 
     checker = "agda/_build/agree/Main"
 
@@ -243,14 +232,6 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} = check_src(i1_in_run)
       assert msg =~ "no promotion: i1 in run mode"
-
-      inot_in_run = """
-      def bad : run Nat :=
-        let (a, b) = (~i0, 0) in b
-      """
-
-      assert {:error, msg} = check_src(inot_in_run)
-      assert msg =~ "no promotion: interval reversal in run mode"
 
       ann_plam_in_run = [
         %{
@@ -449,9 +430,6 @@ defmodule Muro.PathTest do
       def flip-bit-path : evidence {sucBit O I ≡ (I, O) : (_ : I) → Bit × Bit} :=
         reflP (Bit × Bit) (I, O)
 
-      def flip-bit-sym : evidence {(I, O) ≡ sucBit O I : (_ : I) → Bit × Bit} :=
-        symP (Bit × Bit) (sucBit O I) (I, O) flip-bit-path
-
       def bit-const-path : evidence {I ≡ I : (_ : I) → Bit} :=
         λ (_ : I) → I
       """
@@ -479,8 +457,8 @@ defmodule Muro.PathTest do
       def dep-vec-at-i0 : evidence Vec Nat (zero-path @ i0) :=
         dep-vec-path @ i0
 
-      def dep-vec-at-not-i0 : evidence Vec Nat (zero-path @ ~i0) :=
-        dep-vec-path @ ~i0
+      def dep-vec-at-i1 : evidence Vec Nat (zero-path @ i1) :=
+        dep-vec-path @ i1
       """
 
       assert check_src(src) == :ok
@@ -571,12 +549,8 @@ defmodule Muro.PathTest do
       src = """
       def t1 : evidence Nat := f x @ r
       def t2 : evidence Nat := p @ r @ s
-      def t3 : evidence Nat := p @ ~i
-      def t4 : evidence Nat := ~p @ r
-      def t5 : evidence Nat := p @ ~(r)
-      def t6 : spec Type := s ~ t
-      def t7 : evidence Nat := f ~i
-      def t8 : evidence Nat := f ~(t)
+      def t3 : spec Type := s ~ t
+      def t4 : spec Type := s~t
       """
 
       assert {:ok, defs} = Parser.parse(src)
@@ -584,16 +558,12 @@ defmodule Muro.PathTest do
 
       assert by_name["t1"] == {:papp, {:app, {:var, "f"}, {:var, "x"}}, {:var, "r"}}
       assert by_name["t2"] == {:papp, {:papp, {:var, "p"}, {:var, "r"}}, {:var, "s"}}
-      assert by_name["t3"] == {:papp, {:var, "p"}, {:inot, {:var, "i"}}}
-      assert by_name["t4"] == {:papp, {:inot, {:var, "p"}}, {:var, "r"}}
-      assert by_name["t5"] == {:papp, {:var, "p"}, {:inot, {:var, "r"}}}
-      assert by_name["t6"] == {:bisim, {:var, "s"}, {:var, "t"}}
-      assert by_name["t7"] == {:app, {:var, "f"}, {:inot, {:var, "i"}}}
-      assert by_name["t8"] == {:app, {:var, "f"}, {:inot, {:var, "t"}}}
+      assert by_name["t3"] == {:bisim, {:var, "s"}, {:var, "t"}}
+      assert by_name["t4"] == {:bisim, {:var, "s"}, {:var, "t"}}
 
       assert Muro.Print.term({:pathp, "i", :nat, :ze, :ze}, []) == "{0 ≡ 0 : (i : I) → Nat}"
       assert Muro.Print.term({:plam, "i", {:var, 0}}, []) == "λ (i : I) → i"
-      assert Muro.Print.term({:papp, {:def, "p"}, {:inot, :i0}}, []) == "p @ ~i0"
+      assert Muro.Print.term({:papp, {:def, "p"}, :i0}, []) == "p @ i0"
     end
 
     test "erased path arguments in run definitions emit cleanly and work with Fill, Mutate, IR, and Explore" do

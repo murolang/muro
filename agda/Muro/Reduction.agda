@@ -169,16 +169,13 @@ data _⊢[_]_⇛_ σ m where
   -- Argument congruence only. An F32 operator does not reduce.
   ⇛-f32 : ∀ {op ts ts′} → σ ⊢[ m ] ts ⇛L ts′
     → σ ⊢[ m ] f32 op ts ⇛ f32 op ts′
-  -- Interval reversal and path β.
-  ⇛-i01 : σ ⊢[ m ] inot i0 ⇛ i1
-  ⇛-i10 : σ ⊢[ m ] inot i1 ⇛ i0
+  -- Path β and interval/path congruence.
   ⇛-pβ  : ∀ {t t′ r r′}
     → σ ⊢[ m ] t ⇛ t′ → σ ⊢[ m ] r ⇛ r′
     → σ ⊢[ m ] papp (plam t) r ⇛ inst t′ r′
   ⇛-ivl   : σ ⊢[ m ] ivl ⇛ ivl
   ⇛-i0    : σ ⊢[ m ] i0 ⇛ i0
   ⇛-i1    : σ ⊢[ m ] i1 ⇛ i1
-  ⇛-inot  : ∀ {r r′} → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] inot r ⇛ inot r′
   ⇛-pathP : ∀ {A A′ a a′ b b′}
     → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] a ⇛ a′ → σ ⊢[ m ] b ⇛ b′
     → σ ⊢[ m ] pathP A a b ⇛ pathP A′ a′ b′
@@ -238,7 +235,6 @@ mutual
   ⇛-refl ivl = ⇛-ivl
   ⇛-refl i0 = ⇛-i0
   ⇛-refl i1 = ⇛-i1
-  ⇛-refl (inot r) = ⇛-inot (⇛-refl r)
   ⇛-refl (pathP A a b) = ⇛-pathP (⇛-refl A) (⇛-refl a) (⇛-refl b)
   ⇛-refl (plam t) = ⇛-plam (⇛-refl t)
   ⇛-refl (papp p r) = ⇛-papp (⇛-refl p) (⇛-refl r)
@@ -306,13 +302,10 @@ mutual
   ⇛-mode h (⇛-word ts) = ⇛-word (⇛L-mode h ts)
   ⇛-mode h (⇛-f32 ts) = ⇛-f32 (⇛L-mode h ts)
   ⇛-mode h (⇛-wred ts eq) = ⇛-wred (⇛L-mode h ts) eq
-  ⇛-mode h ⇛-i01 = ⇛-i01
-  ⇛-mode h ⇛-i10 = ⇛-i10
   ⇛-mode h (⇛-pβ t r) = ⇛-pβ (⇛-mode h t) (⇛-mode h r)
   ⇛-mode h ⇛-ivl = ⇛-ivl
   ⇛-mode h ⇛-i0 = ⇛-i0
   ⇛-mode h ⇛-i1 = ⇛-i1
-  ⇛-mode h (⇛-inot r) = ⇛-inot (⇛-mode h r)
   ⇛-mode h (⇛-pathP A a b) = ⇛-pathP (⇛-mode h A) (⇛-mode h a) (⇛-mode h b)
   ⇛-mode h (⇛-plam t) = ⇛-plam (⇛-mode h t)
   ⇛-mode h (⇛-papp p r) = ⇛-papp (⇛-mode h p) (⇛-mode h r)
@@ -390,14 +383,11 @@ mutual
   ⇛-ren ρ (⇛-f32 st) = ⇛-f32 (⇛L-ren ρ st)
   ⇛-ren ρ (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-ren ρ st) (wordStep-ren ρ op ts′ eq)
-  ⇛-ren ρ ⇛-i01 = ⇛-i01
-  ⇛-ren ρ ⇛-i10 = ⇛-i10
   ⇛-ren ρ (⇛-pβ {t′ = t′} {r′ = r′} t r) rewrite ren-inst ρ t′ r′ =
     ⇛-pβ (⇛-ren (lift ρ) t) (⇛-ren ρ r)
   ⇛-ren ρ ⇛-ivl = ⇛-ivl
   ⇛-ren ρ ⇛-i0 = ⇛-i0
   ⇛-ren ρ ⇛-i1 = ⇛-i1
-  ⇛-ren ρ (⇛-inot r) = ⇛-inot (⇛-ren ρ r)
   ⇛-ren ρ (⇛-pathP A a b) = ⇛-pathP (⇛-ren (lift ρ) A) (⇛-ren ρ a) (⇛-ren ρ b)
   ⇛-ren ρ (⇛-plam t) = ⇛-plam (⇛-ren (lift ρ) t)
   ⇛-ren ρ (⇛-papp p r) = ⇛-papp (⇛-ren ρ p) (⇛-ren ρ r)
@@ -483,14 +473,11 @@ mutual
   ⇛-sub h (⇛-f32 st) = ⇛-f32 (⇛L-sub h st)
   ⇛-sub {τ′ = τ′} h (⇛-wred {op = op} {ts′ = ts′} st eq) =
     ⇛-wred (⇛L-sub h st) (wordStep-sub τ′ op ts′ eq)
-  ⇛-sub h ⇛-i01 = ⇛-i01
-  ⇛-sub h ⇛-i10 = ⇛-i10
   ⇛-sub {τ′ = τ′} h (⇛-pβ {t′ = t′} {r′ = r′} t r) rewrite sub-inst τ′ t′ r′ =
     ⇛-pβ (⇛-sub (⇛σ-lifts h) t) (⇛-sub h r)
   ⇛-sub h ⇛-ivl = ⇛-ivl
   ⇛-sub h ⇛-i0 = ⇛-i0
   ⇛-sub h ⇛-i1 = ⇛-i1
-  ⇛-sub h (⇛-inot r) = ⇛-inot (⇛-sub h r)
   ⇛-sub h (⇛-pathP A a b) = ⇛-pathP (⇛-sub (⇛σ-lifts h) A) (⇛-sub h a) (⇛-sub h b)
   ⇛-sub h (⇛-plam t) = ⇛-plam (⇛-sub (⇛σ-lifts h) t)
   ⇛-sub h (⇛-papp p r) = ⇛-papp (⇛-sub h p) (⇛-sub h r)
@@ -627,9 +614,6 @@ mutual
   dev σ m ivl = ivl
   dev σ m i0 = i0
   dev σ m i1 = i1
-  dev σ m (inot i0) = i1
-  dev σ m (inot i1) = i0
-  dev σ m (inot r) = inot (dev σ m r)
   dev σ m (pathP A a b) = pathP (dev σ m A) (dev σ m a) (dev σ m b)
   dev σ m (plam t) = plam (dev σ m t)
   dev σ m (papp (plam t) r) = inst (dev σ m t) (dev σ m r)
@@ -923,13 +907,10 @@ mutual
     with canonL-inv (wordStep-args-canon op ts′ eq) (triL st)
   ... | refl =
     subst (λ z → σ ⊢[ m ] r ⇛ z) (sym (dev-word-just {σ} {m} op ts eq)) (⇛-refl r)
-  tri ⇛-i01 = ⇛-i1
-  tri ⇛-i10 = ⇛-i0
   tri (⇛-pβ t r) = ⇛-inst (tri t) (tri r)
   tri ⇛-ivl = ⇛-ivl
   tri ⇛-i0 = ⇛-i0
   tri ⇛-i1 = ⇛-i1
-  tri (⇛-inot r) = tri-inot r (tri r)
   tri (⇛-pathP A a b) = ⇛-pathP (tri A) (tri a) (tri b)
   tri (⇛-plam t) = ⇛-plam (tri t)
   tri (⇛-papp p r) = tri-papp p (tri p) (tri r)
@@ -1015,7 +996,6 @@ mutual
   ... | (ivl , _) = ⇛-mData e* P* bs*
   ... | (i0 , _) = ⇛-mData e* P* bs*
   ... | (i1 , _) = ⇛-mData e* P* bs*
-  ... | (inot _ , _) = ⇛-mData e* P* bs*
   ... | (pathP _ _ _ , _) = ⇛-mData e* P* bs*
   ... | (plam _ , _) = ⇛-mData e* P* bs*
   ... | (papp _ _ , _) = ⇛-mData e* P* bs*
@@ -1065,59 +1045,9 @@ mutual
   tri-app {f = ivl} _ f* a* = ⇛-app f* a*
   tri-app {f = i0} _ f* a* = ⇛-app f* a*
   tri-app {f = i1} _ f* a* = ⇛-app f* a*
-  tri-app {f = inot _} _ f* a* = ⇛-app f* a*
   tri-app {f = pathP _ _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = plam _} _ f* a* = ⇛-app f* a*
   tri-app {f = papp _ _} _ f* a* = ⇛-app f* a*
-
-  tri-inot : ∀ {σ m n} {r r′ : Tm n}
-    → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] r′ ⇛ dev σ m r
-    → σ ⊢[ m ] inot r′ ⇛ dev σ m (inot r)
-  tri-inot {r = i0} ⇛-i0 _ = ⇛-i01
-  tri-inot {r = i1} ⇛-i1 _ = ⇛-i10
-  tri-inot {r = var _} _ r* = ⇛-inot r*
-  tri-inot {r = typ} _ r* = ⇛-inot r*
-  tri-inot {r = pi _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = lam _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = app _ _} _ r* = ⇛-inot r*
-  tri-inot {r = nat} _ r* = ⇛-inot r*
-  tri-inot {r = ze} _ r* = ⇛-inot r*
-  tri-inot {r = su _} _ r* = ⇛-inot r*
-  tri-inot {r = unit} _ r* = ⇛-inot r*
-  tri-inot {r = one} _ r* = ⇛-inot r*
-  tri-inot {r = empty} _ r* = ⇛-inot r*
-  tri-inot {r = dty _} _ r* = ⇛-inot r*
-  tri-inot {r = ctor _ _} _ r* = ⇛-inot r*
-  tri-inot {r = mData _ _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = mNat _ _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = mEmp _ _} _ r* = ⇛-inot r*
-  tri-inot {r = mUnit _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = idt _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = rfl} _ r* = ⇛-inot r*
-  tri-inot {r = rwt _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = def _} _ r* = ⇛-inot r*
-  tri-inot {r = ann _ _} _ r* = ⇛-inot r*
-  tri-inot {r = prod _ _} _ r* = ⇛-inot r*
-  tri-inot {r = pair _ _} _ r* = ⇛-inot r*
-  tri-inot {r = letp _ _} _ r* = ⇛-inot r*
-  tri-inot {r = nu _} _ r* = ⇛-inot r*
-  tri-inot {r = unf _ _} _ r* = ⇛-inot r*
-  tri-inot {r = ucons _} _ r* = ⇛-inot r*
-  tri-inot {r = i64} _ r* = ⇛-inot r*
-  tri-inot {r = f32ty} _ r* = ⇛-inot r*
-  tri-inot {r = tensor _ _} _ r* = ⇛-inot r*
-  tri-inot {r = addi _ _} _ r* = ⇛-inot r*
-  tri-inot {r = muli _ _} _ r* = ⇛-inot r*
-  tri-inot {r = addt _ _} _ r* = ⇛-inot r*
-  tri-inot {r = toi64 _} _ r* = ⇛-inot r*
-  tri-inot {r = packi _ _} _ r* = ⇛-inot r*
-  tri-inot {r = word _ _} _ r* = ⇛-inot r*
-  tri-inot {r = f32 _ _} _ r* = ⇛-inot r*
-  tri-inot {r = ivl} _ r* = ⇛-inot r*
-  tri-inot {r = inot _} _ r* = ⇛-inot r*
-  tri-inot {r = pathP _ _ _} _ r* = ⇛-inot r*
-  tri-inot {r = plam _} _ r* = ⇛-inot r*
-  tri-inot {r = papp _ _} _ r* = ⇛-inot r*
 
   tri-papp : ∀ {σ m n} {p p′ r r′ : Tm n}
     → σ ⊢[ m ] p ⇛ p′ → σ ⊢[ m ] p′ ⇛ dev σ m p → σ ⊢[ m ] r′ ⇛ dev σ m r
@@ -1164,7 +1094,6 @@ mutual
   tri-papp {p = ivl} _ p* r* = ⇛-papp p* r*
   tri-papp {p = i0} _ p* r* = ⇛-papp p* r*
   tri-papp {p = i1} _ p* r* = ⇛-papp p* r*
-  tri-papp {p = inot _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = pathP _ _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = papp _ _} _ p* r* = ⇛-papp p* r*
 
@@ -1214,7 +1143,6 @@ mutual
   tri-mNat {e = ivl} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = i0} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = i1} _ e* P* z* s* = ⇛-mNat e* P* z* s*
-  tri-mNat {e = inot _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = pathP _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = plam _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = papp _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
@@ -1265,7 +1193,6 @@ mutual
   tri-mUnit {e = ivl} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = i0} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = i1} _ e* P* u* = ⇛-mUnit e* P* u*
-  tri-mUnit {e = inot _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = pathP _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = plam _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = papp _ _} _ e* P* u* = ⇛-mUnit e* P* u*
@@ -1315,7 +1242,6 @@ mutual
   tri-letp {e = ivl} _ e* t* = ⇛-letp e* t*
   tri-letp {e = i0} _ e* t* = ⇛-letp e* t*
   tri-letp {e = i1} _ e* t* = ⇛-letp e* t*
-  tri-letp {e = inot _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = pathP _ _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = plam _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = papp _ _} _ e* t* = ⇛-letp e* t*
@@ -1366,7 +1292,6 @@ mutual
   tri-rwt {e = ivl} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = i0} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = i1} _ e* P* t* = ⇛-rwt e* P* t*
-  tri-rwt {e = inot _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = pathP _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = plam _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = papp _ _} _ e* P* t* = ⇛-rwt e* P* t*
@@ -1421,7 +1346,6 @@ mutual
   tri-ucons {e = ivl} _ e* = ⇛-ucons e*
   tri-ucons {e = i0} _ e* = ⇛-ucons e*
   tri-ucons {e = i1} _ e* = ⇛-ucons e*
-  tri-ucons {e = inot _} _ e* = ⇛-ucons e*
   tri-ucons {e = pathP _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = plam _} _ e* = ⇛-ucons e*
   tri-ucons {e = papp _ _} _ e* = ⇛-ucons e*
@@ -1468,7 +1392,6 @@ mutual
   tri-ucons {e = unf _ ivl} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ i0} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ i1} _ e* = ⇛-ucons e*
-  tri-ucons {e = unf _ (inot _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pathP _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (plam _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (papp _ _)} _ e* = ⇛-ucons e*
@@ -1512,7 +1435,6 @@ mutual
   tri-ucons {e = unf _ (lam _ _ ivl)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ i0)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ i1)} _ e* = ⇛-ucons e*
-  tri-ucons {e = unf _ (lam _ _ (inot _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pathP _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (plam _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (papp _ _))} _ e* = ⇛-ucons e*
@@ -1556,7 +1478,6 @@ mutual
   tri-ucons {e = unf ivl (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf i0 (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf i1 (lam _ _ (var zero))} _ e* = ⇛-ucons e*
-  tri-ucons {e = unf (inot _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pathP _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (plam _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (papp _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*

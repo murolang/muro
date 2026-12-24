@@ -186,7 +186,6 @@ mutual
     ago-mData : ∀ {e P ars bs}
       → AbsentD k σ i seen e → AbsentD k σ i seen P → AbsL k σ i seen bs
       → AbsentGo k σ i seen (mData e P ars bs)
-    ago-inot : ∀ {r} → AbsentD k σ i seen r → AbsentGo k σ i seen (inot r)
     ago-pathP : ∀ {A a b}
       → AbsentD k σ i seen A → AbsentD k σ i seen a → AbsentD k σ i seen b
       → AbsentGo k σ i seen (pathP A a b)
@@ -313,7 +312,6 @@ mutual
   absentTel-✓ (suc _) _ _ _ _ ivl        _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ i0         _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ i1         _ = at-end refl
-  absentTel-✓ (suc _) _ _ _ _ (inot _)   _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (pathP _ _ _) _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (plam _)   _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (papp _ _) _ = at-end refl
@@ -368,7 +366,6 @@ mutual
   absentGo-✓ k σ i seen (mData e P _ bs) eq =
     let p , r = ∧-✓ eq in let q , s = ∧-✓ r in
     ago-mData (absentD-✓ k σ i seen e p) (absentD-✓ k σ i seen P q) (absL-✓ k σ i seen bs s)
-  absentGo-✓ k σ i seen (inot r) eq = ago-inot (absentD-✓ k σ i seen r eq)
   absentGo-✓ k σ i seen (pathP A a b) eq =
     let p , r = ∧-✓ eq in let q , s = ∧-✓ r in
     ago-pathP (absentD-✓ k σ i seen A p) (absentD-✓ k σ i seen a q) (absentD-✓ k σ i seen b s)
@@ -520,7 +517,6 @@ mutual
   posW-✓ k σ i seen ivl eq = pw-sp (posSp-✓ k σ i seen ivl (dtyArgs ivl) refl eq)
   posW-✓ k σ i seen i0 eq = pw-sp (posSp-✓ k σ i seen i0 (dtyArgs i0) refl eq)
   posW-✓ k σ i seen i1 eq = pw-sp (posSp-✓ k σ i seen i1 (dtyArgs i1) refl eq)
-  posW-✓ k σ i seen (inot r) eq = pw-sp (posSp-✓ k σ i seen (inot r) (dtyArgs (inot r)) refl eq)
   posW-✓ k σ i seen (pathP A a b) eq = pw-sp (posSp-✓ k σ i seen (pathP A a b) (dtyArgs (pathP A a b)) refl eq)
   posW-✓ k σ i seen (plam t) eq = pw-sp (posSp-✓ k σ i seen (plam t) (dtyArgs (plam t)) refl eq)
   posW-✓ k σ i seen (papp p r) eq = pw-sp (posSp-✓ k σ i seen (papp p r) (dtyArgs (papp p r)) refl eq)
@@ -594,7 +590,6 @@ mutual
   posTel-✓ (suc _) _ _ _ ivl _ = pt-end refl
   posTel-✓ (suc _) _ _ _ i0 _ = pt-end refl
   posTel-✓ (suc _) _ _ _ i1 _ = pt-end refl
-  posTel-✓ (suc _) _ _ _ (inot _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (pathP _ _ _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (plam _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (papp _ _) _ = pt-end refl
@@ -693,7 +688,6 @@ sposApp-✓ x t eq | (f32 _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | ivl , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | i0 , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | i1 , _ = sa-occ (not-✓ eq)
-sposApp-✓ x t eq | (inot _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (pathP _ _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (plam _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (papp _ _) , _ = sa-occ (not-✓ eq)
@@ -743,7 +737,6 @@ spos-✓ _ (f32 _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ ivl eq = s-rest refl (not-✓ eq)
 spos-✓ _ i0 eq = s-rest refl (not-✓ eq)
 spos-✓ _ i1 eq = s-rest refl (not-✓ eq)
-spos-✓ _ (inot _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (pathP _ _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (plam _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (papp _ _) eq = s-rest refl (not-✓ eq)

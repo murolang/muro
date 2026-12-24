@@ -498,7 +498,6 @@ mutual
   same ivl ivl = just refl
   same i0 i0 = just refl
   same i1 i1 = just refl
-  same (inot r) (inot r′) = cong inot <$>ᵐ same r r′
   same (pathP A a0 a1) (pathP A′ a0′ a1′) =
     cong₃ pathP <$>ᵐ same A A′ <*>ᵐ same a0 a0′ <*>ᵐ same a1 a1′
   same (plam t) (plam t′) = cong plam <$>ᵐ same t t′

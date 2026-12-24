@@ -308,12 +308,9 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → F32Shape⊨ σ Γ m op ts R
     → σ , Γ ⊨⁰[ m ] f32 op ts ∶ R
 
-  -- Interval endpoints, reversal, dependent path type, path abstraction, and path application.
+  -- Interval endpoints, dependent path type, path abstraction, and path application.
   t-i0 : ∀ {m} → σ , Γ ⊨⁰[ m ] i0 ∶ ivl
   t-i1 : ∀ {m} → σ , Γ ⊨⁰[ m ] i1 ∶ ivl
-  t-inot : ∀ {m r}
-    → σ , Γ ⊨[ m ] r ∶ ivl
-    → σ , Γ ⊨⁰[ m ] inot r ∶ ivl
   t-pathP : ∀ {A a0 a1}
     → σ , ext Γ reuse ivl ⊨[ spec ] A ∶ typ
     → σ , Γ ⊨[ spec ] a0 ∶ inst A i0
@@ -379,8 +376,6 @@ data _,_⊢_≈ᵇ⊨_ σ Γ where
     → σ , Γ ⊢ pair a b ≈ᵇ⊨ pair a′ b′
   ≈ᵇ⊨-ucons : ∀ {s s′}
     → σ , Γ ⊢ s ≈ᵇ⊨ s′ → σ , Γ ⊢ ucons s ≈ᵇ⊨ ucons s′
-  ≈ᵇ⊨-inot  : ∀ {r r′}
-    → σ , Γ ⊢ r ≈ᵇ⊨ r′ → σ , Γ ⊢ inot r ≈ᵇ⊨ inot r′
   ≈ᵇ⊨-pathP : ∀ {A A′ a0 a0′ a1 a1′}
     → σ , ext Γ reuse ivl ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ a0 ≈ᵇ⊨ a0′ → σ , Γ ⊢ a1 ≈ᵇ⊨ a1′
     → σ , Γ ⊢ pathP A a0 a1 ≈ᵇ⊨ pathP A′ a0′ a1′
@@ -555,7 +550,6 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h (t-f32 sh) = t-f32 (f32⊨-mode h sh)
 ⊨⁰-mode h t-i0 = t-i0
 ⊨⁰-mode h t-i1 = t-i1
-⊨⁰-mode h (t-inot D) = t-inot (⊨-mode h D)
 ⊨⁰-mode ≤ᵐ-spec (t-pathP DA Da0 Da1) = t-pathP DA Da0 Da1
 ⊨⁰-mode h (t-plam Dt b0 b1) = t-plam (⊨-mode h Dt) b0 b1
 ⊨⁰-mode h (t-papp Dp Dr) = t-papp (⊨-mode h Dp) (⊨-mode h Dr)
@@ -652,7 +646,6 @@ applyFam-ren ρ (f32 op ts) (i ∷ is) = applyFam-ren ρ (app (f32 op ts) i) is
 applyFam-ren ρ ivl (i ∷ is) = applyFam-ren ρ (app ivl i) is
 applyFam-ren ρ i0 (i ∷ is) = applyFam-ren ρ (app i0 i) is
 applyFam-ren ρ i1 (i ∷ is) = applyFam-ren ρ (app i1 i) is
-applyFam-ren ρ (inot r) (i ∷ is) = applyFam-ren ρ (app (inot r) i) is
 applyFam-ren ρ (pathP A a b) (i ∷ is) = applyFam-ren ρ (app (pathP A a b) i) is
 applyFam-ren ρ (plam t) (i ∷ is) = applyFam-ren ρ (app (plam t) i) is
 applyFam-ren ρ (papp p r) (i ∷ is) = applyFam-ren ρ (app (papp p r) i) is
@@ -706,7 +699,6 @@ unfFam-ren ρ S (f32 _ _) (_ ∷ _) ()
 unfFam-ren ρ S ivl (_ ∷ _) ()
 unfFam-ren ρ S i0 (_ ∷ _) ()
 unfFam-ren ρ S i1 (_ ∷ _) ()
-unfFam-ren ρ S (inot _) (_ ∷ _) ()
 unfFam-ren ρ S (pathP _ _ _) (_ ∷ _) ()
 unfFam-ren ρ S (plam _) (_ ∷ _) ()
 unfFam-ren ρ S (papp _ _) (_ ∷ _) ()
@@ -761,7 +753,6 @@ unfStepOf-ren ρ S (app f a) eq = go f (a ∷ []) eq
   go ivl _ ()
   go i0 _ ()
   go i1 _ ()
-  go (inot _) _ ()
   go (pathP _ _ _) _ ()
   go (plam _) _ ()
   go (papp _ _) _ ()
@@ -804,7 +795,6 @@ unfStepOf-ren ρ S (f32 _ _) ()
 unfStepOf-ren ρ S ivl ()
 unfStepOf-ren ρ S i0 ()
 unfStepOf-ren ρ S i1 ()
-unfStepOf-ren ρ S (inot _) ()
 unfStepOf-ren ρ S (pathP _ _ _) ()
 unfStepOf-ren ρ S (plam _) ()
 unfStepOf-ren ρ S (papp _ _) ()
@@ -911,7 +901,6 @@ ren-notIvl _ {word _ _} _ ()
 ren-notIvl _ {f32 _ _} _ ()
 ren-notIvl _ {i0} _ ()
 ren-notIvl _ {i1} _ ()
-ren-notIvl _ {inot _} _ ()
 ren-notIvl _ {pathP _ _ _} _ ()
 ren-notIvl _ {plam _} _ ()
 ren-notIvl _ {papp _ _} _ ()
@@ -1015,7 +1004,6 @@ ren-notIvl _ {papp _ _} _ ()
 ⊨⁰-ren r (t-f32 sh) = t-f32 (f32⊨-ren r sh)
 ⊨⁰-ren r t-i0 = t-i0
 ⊨⁰-ren r t-i1 = t-i1
-⊨⁰-ren r (t-inot D) = t-inot (⊨-ren r D)
 ⊨⁰-ren {ρ = ρ} r (t-pathP {A = A} DA Da0 Da1) =
   t-pathP (⊨-ren (Ren-lift r reuse ivl) DA)
     (⊨-≡ (ren-inst ρ A i0) (⊨-ren r Da0))
@@ -1048,7 +1036,6 @@ ren-notIvl _ {papp _ _} _ ()
 ≈ᵇ⊨-ren r (≈ᵇ⊨-prod bA bB) = ≈ᵇ⊨-prod (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bB)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-pair ba bb) = ≈ᵇ⊨-pair (≈ᵇ⊨-ren r ba) (≈ᵇ⊨-ren r bb)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-ucons bs) = ≈ᵇ⊨-ucons (≈ᵇ⊨-ren r bs)
-≈ᵇ⊨-ren r (≈ᵇ⊨-inot br) = ≈ᵇ⊨-inot (≈ᵇ⊨-ren r br)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-pathP bA ba0 ba1) =
   ≈ᵇ⊨-pathP (≈ᵇ⊨-ren (Ren-lift r reuse ivl) bA) (≈ᵇ⊨-ren r ba0) (≈ᵇ⊨-ren r ba1)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-plam bu) = ≈ᵇ⊨-plam (≈ᵇ⊨-ren (Ren-lift r reuse ivl) bu)
@@ -1153,7 +1140,6 @@ applyFam-apps (f32 op ts) (i ∷ is) = applyFam-apps (app (f32 op ts) i) is
 applyFam-apps ivl (i ∷ is) = applyFam-apps (app ivl i) is
 applyFam-apps i0 (i ∷ is) = applyFam-apps (app i0 i) is
 applyFam-apps i1 (i ∷ is) = applyFam-apps (app i1 i) is
-applyFam-apps (inot r) (i ∷ is) = applyFam-apps (app (inot r) i) is
 applyFam-apps (pathP A a b) (i ∷ is) = applyFam-apps (app (pathP A a b) i) is
 applyFam-apps (plam t) (i ∷ is) = applyFam-apps (app (plam t) i) is
 applyFam-apps (papp p r) (i ∷ is) = applyFam-apps (app (papp p r) i) is
@@ -1219,7 +1205,6 @@ unfFam-sub τ S (f32 _ _) (_ ∷ _) ()
 unfFam-sub τ S ivl (_ ∷ _) ()
 unfFam-sub τ S i0 (_ ∷ _) ()
 unfFam-sub τ S i1 (_ ∷ _) ()
-unfFam-sub τ S (inot _) (_ ∷ _) ()
 unfFam-sub τ S (pathP _ _ _) (_ ∷ _) ()
 unfFam-sub τ S (plam _) (_ ∷ _) ()
 unfFam-sub τ S (papp _ _) (_ ∷ _) ()
@@ -1277,7 +1262,6 @@ unfStepOf-sub {σ = σ} τ S (app f a) eq = go f (a ∷ []) eq
   go ivl _ ()
   go i0 _ ()
   go i1 _ ()
-  go (inot _) _ ()
   go (pathP _ _ _) _ ()
   go (plam _) _ ()
   go (papp _ _) _ ()
@@ -1320,7 +1304,6 @@ unfStepOf-sub τ S (f32 _ _) ()
 unfStepOf-sub τ S ivl ()
 unfStepOf-sub τ S i0 ()
 unfStepOf-sub τ S i1 ()
-unfStepOf-sub τ S (inot _) ()
 unfStepOf-sub τ S (pathP _ _ _) ()
 unfStepOf-sub τ S (plam _) ()
 unfStepOf-sub τ S (papp _ _) ()
@@ -1454,7 +1437,6 @@ sub-notIvl _ {word _ _} _ ()
 sub-notIvl _ {f32 _ _} _ ()
 sub-notIvl _ {i0} _ ()
 sub-notIvl _ {i1} _ ()
-sub-notIvl _ {inot _} _ ()
 sub-notIvl _ {pathP _ _ _} _ ()
 sub-notIvl _ {plam _} _ ()
 sub-notIvl _ {papp _ _} _ ()
@@ -1576,7 +1558,6 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
 ⊨⁰-sub lm s (t-f32 sh) = conv (t-f32 (f32⊨-sub lm s sh)) ≈-refl
 ⊨⁰-sub lm s t-i0 = conv t-i0 ≈-refl
 ⊨⁰-sub lm s t-i1 = conv t-i1 ≈-refl
-⊨⁰-sub lm s (t-inot D) = conv (t-inot (⊨-sub lm s D)) ≈-refl
 ⊨⁰-sub {τ = τ} lm s (t-pathP {A = A} DA Da0 Da1) =
   conv (t-pathP (⊨-sub ≤ᵐ-spec-top (Subst-lifts s reuse ivl) DA)
           (⊨-≡ (sub-inst τ A i0) (⊨-sub ≤ᵐ-spec-top s Da0))
@@ -1610,7 +1591,6 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
 ≈ᵇ⊨-sub s (≈ᵇ⊨-prod bA bB) = ≈ᵇ⊨-prod (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bB)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-pair ba bb) = ≈ᵇ⊨-pair (≈ᵇ⊨-sub s ba) (≈ᵇ⊨-sub s bb)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-ucons bs) = ≈ᵇ⊨-ucons (≈ᵇ⊨-sub s bs)
-≈ᵇ⊨-sub s (≈ᵇ⊨-inot br) = ≈ᵇ⊨-inot (≈ᵇ⊨-sub s br)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-pathP bA ba0 ba1) =
   ≈ᵇ⊨-pathP (≈ᵇ⊨-sub (Subst-lifts s reuse ivl) bA) (≈ᵇ⊨-sub s ba0) (≈ᵇ⊨-sub s ba1)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-plam bu) = ≈ᵇ⊨-plam (≈ᵇ⊨-sub (Subst-lifts s reuse ivl) bu)
@@ -1772,7 +1752,6 @@ forget-⇒ (⇒-f32 sh) = conv (t-f32 (forget-f32 sh)) ≈-refl
   forget-f32 (f32-cmp k Dx Dy _) = fs-cmp k (forget-⇐ Dx) (forget-⇐ Dy)
 forget-⇒ (⇒-i0 _) = conv t-i0 ≈-refl
 forget-⇒ (⇒-i1 _) = conv t-i1 ≈-refl
-forget-⇒ (⇒-inot _ D) = conv (t-inot (forget-⇐ D)) ≈-refl
 forget-⇒ (⇒-pathP DA Da0 Da1) = conv (t-pathP (forget-⇐ DA) (forget-⇐ Da0) (forget-⇐ Da1)) ≈-refl
 forget-⇒ (⇒-papp _ Dp c Dr _) = conv (t-papp (conv-≈ (forget-⇒ Dp) c) (forget-⇐ Dr)) ≈-refl
 
@@ -1841,7 +1820,6 @@ forget-≈ᵇ (≈ᵇ-ann be bA) = ≈ᵇ⊨-ann (forget-≈ᵇ be) (forget-≈�
 forget-≈ᵇ (≈ᵇ-prod bA bB) = ≈ᵇ⊨-prod (forget-≈ᵇ bA) (forget-≈ᵇ bB)
 forget-≈ᵇ (≈ᵇ-pair ba bb) = ≈ᵇ⊨-pair (forget-≈ᵇ ba) (forget-≈ᵇ bb)
 forget-≈ᵇ (≈ᵇ-ucons bs) = ≈ᵇ⊨-ucons (forget-≈ᵇ bs)
-forget-≈ᵇ (≈ᵇ-inot br) = ≈ᵇ⊨-inot (forget-≈ᵇ br)
 forget-≈ᵇ (≈ᵇ-pathP bA ba0 ba1) = ≈ᵇ⊨-pathP (forget-≈ᵇ bA) (forget-≈ᵇ ba0) (forget-≈ᵇ ba1)
 forget-≈ᵇ (≈ᵇ-plam bu) = ≈ᵇ⊨-plam (forget-≈ᵇ bu)
 forget-≈ᵇ (≈ᵇ-papp bp br) = ≈ᵇ⊨-papp (forget-≈ᵇ bp) (forget-≈ᵇ br)
@@ -1934,7 +1912,6 @@ ctor-inv () t-wbool
 ctor-inv () (t-f32 _)
 ctor-inv () t-i0
 ctor-inv () t-i1
-ctor-inv () (t-inot _)
 ctor-inv () (t-pathP _ _ _)
 ctor-inv () (t-plam _ _ _)
 ctor-inv () (t-papp _ _)
@@ -2176,7 +2153,6 @@ nu-app-body {σ = σ} {T = T} {G = G} {fam = fam} eq c with ≈→join c
     go ivl _ _ () _
     go i0 _ _ () _
     go i1 _ _ () _
-    go (inot _) _ _ () _
     go (pathP _ _ _) _ _ () _
     go (plam _) _ _ () _
     go (papp _ _) _ _ () _
@@ -2238,7 +2214,6 @@ stream-goal {σ = σ} {Eh = Eh} {T = T} {G = G} {fam = fam} cU cT st = go _ st (
   go ivl () _
   go i0 () _
   go i1 () _
-  go (inot _) () _
   go (pathP _ _ _) () _
   go (plam _) () _
   go (papp _ _) () _
@@ -2364,7 +2339,6 @@ apps-apply (f32 op ts) (i ∷ is) = apps-apply (app (f32 op ts) i) is
 apps-apply ivl (i ∷ is) = apps-apply (app ivl i) is
 apps-apply i0 (i ∷ is) = apps-apply (app i0 i) is
 apps-apply i1 (i ∷ is) = apps-apply (app i1 i) is
-apps-apply (inot r) (i ∷ is) = apps-apply (app (inot r) i) is
 apps-apply (pathP A a b) (i ∷ is) = apps-apply (app (pathP A a b) i) is
 apps-apply (plam t) (i ∷ is) = apps-apply (app (plam t) i) is
 apps-apply (papp p r) (i ∷ is) = apps-apply (app (papp p r) i) is
@@ -2459,7 +2433,6 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (nu ivl) _ _ _ ()
   go (nu i0) _ _ _ ()
   go (nu i1) _ _ _ ()
-  go (nu (inot _)) _ _ _ ()
   go (nu (pathP _ _ _)) _ _ _ ()
   go (nu (plam _)) _ _ _ ()
   go (nu (papp _ _)) _ _ _ ()
@@ -2502,7 +2475,6 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go ivl _ _ _ ()
   go i0 _ _ _ ()
   go i1 _ _ _ ()
-  go (inot _) _ _ _ ()
   go (pathP _ _ _) _ _ _ ()
   go (plam _) _ _ _ ()
   go (papp _ _) _ _ _ ()
@@ -2616,7 +2588,6 @@ fam-goal {T0 = app _ _} {T′ = f32 _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = ivl} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = i0} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = i1} _ _ _ ()
-fam-goal {T0 = app _ _} {T′ = inot _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = pathP _ _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = plam _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = papp _ _} _ _ _ ()
@@ -2660,7 +2631,6 @@ fam-goal {T0 = f32 _ _} ()
 fam-goal {T0 = ivl} ()
 fam-goal {T0 = i0} ()
 fam-goal {T0 = i1} ()
-fam-goal {T0 = inot _} ()
 fam-goal {T0 = pathP _ _ _} ()
 fam-goal {T0 = plam _} ()
 fam-goal {T0 = papp _ _} ()
@@ -2793,9 +2763,6 @@ pres⁰ wf t-wbool ()
 pres⁰ wf (t-f32 _) ()
 pres⁰ wf t-i0 ()
 pres⁰ wf t-i1 ()
-pres⁰ wf (t-inot _) ι-i0 = conv t-i1 ≈-refl
-pres⁰ wf (t-inot _) ι-i1 = conv t-i0 ≈-refl
-pres⁰ wf (t-inot Dr) (inot-e s) = conv (t-inot (pres wf Dr s)) ≈-refl
 pres⁰ wf (t-pathP _ _ _) ()
 pres⁰ wf (t-plam _ _ _) ()
 pres⁰ wf (t-papp (conv (t-plam Dt _ _) cp) Dr) pβ with ≈-pathP-inj cp

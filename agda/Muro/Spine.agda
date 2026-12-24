@@ -145,7 +145,6 @@ unspine→Spine (f32 _ _) acc refl = [] , refl , sp-[]
 unspine→Spine ivl acc refl = [] , refl , sp-[]
 unspine→Spine i0 acc refl = [] , refl , sp-[]
 unspine→Spine i1 acc refl = [] , refl , sp-[]
-unspine→Spine (inot _) acc refl = [] , refl , sp-[]
 unspine→Spine (pathP _ _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (plam _) acc refl = [] , refl , sp-[]
 unspine→Spine (papp _ _) acc refl = [] , refl , sp-[]
@@ -293,7 +292,6 @@ ctorSpine-just () | ((f32 _ _) , _)
 ctorSpine-just () | (ivl , _)
 ctorSpine-just () | (i0 , _)
 ctorSpine-just () | (i1 , _)
-ctorSpine-just () | ((inot _) , _)
 ctorSpine-just () | ((pathP _ _ _) , _)
 ctorSpine-just () | ((plam _) , _)
 ctorSpine-just () | ((papp _ _) , _)
@@ -348,7 +346,6 @@ dtyArgs-just () | ((f32 _ _) , _)
 dtyArgs-just () | (ivl , _)
 dtyArgs-just () | (i0 , _)
 dtyArgs-just () | (i1 , _)
-dtyArgs-just () | ((inot _) , _)
 dtyArgs-just () | ((pathP _ _ _) , _)
 dtyArgs-just () | ((plam _) , _)
 dtyArgs-just () | ((papp _ _) , _)
@@ -404,7 +401,6 @@ defArgs-just () | ((f32 _ _) , _)
 defArgs-just () | (ivl , _)
 defArgs-just () | (i0 , _)
 defArgs-just () | (i1 , _)
-defArgs-just () | ((inot _) , _)
 defArgs-just () | ((pathP _ _ _) , _)
 defArgs-just () | ((plam _) , _)
 defArgs-just () | ((papp _ _) , _)

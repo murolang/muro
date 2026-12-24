@@ -5,7 +5,7 @@
 -- The walker is structural on InWalk (and InWalkL for data-match
 -- branches). InWalk covers every inductive former of Muro.Frag except nullary WBool
 -- (f-wbool), the F32 scalars (f-f32ty, f-f32), and path/interval terms
--- (f-ivl, f-i0, f-i1, f-inot, f-pathP, f-plam, f-papp):
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp):
 -- variables, Nat and its recursor, Unit and its recursor, Empty and its
 -- recursor, Type, Π, λ, application, annotation, def, declared data
 -- types, constructors and constructor spines, match on declared data
@@ -302,7 +302,6 @@ instParams-Frag k σ {T = T} fs FT (fl-∷ Fp Fps) eq with whnf k σ T in weq
 ...   | f-ivl = ⊥-elim (fail≢ok eq)
 ...   | f-i0 = ⊥-elim (fail≢ok eq)
 ...   | f-i1 = ⊥-elim (fail≢ok eq)
-...   | f-inot _ = ⊥-elim (fail≢ok eq)
 ...   | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
 ...   | f-plam _ = ⊥-elim (fail≢ok eq)
 ...   | f-papp _ _ = ⊥-elim (fail≢ok eq)
@@ -1100,7 +1099,6 @@ ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32 _ = ⊥
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ivl = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i0 = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i1 = ⊥-elim (fail≢ok eq)
-ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-inot _ = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-plam _ = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-papp _ _ = ⊥-elim (fail≢ok eq)

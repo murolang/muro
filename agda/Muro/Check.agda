@@ -201,7 +201,6 @@ mutual
   varUses′ _ ivl n = n
   varUses′ _ i0 n = n
   varUses′ _ i1 n = n
-  varUses′ x (inot r) n = varUses x r n
   varUses′ x (pathP A a0 a1) n = varUses x a1 (varUses x a0 (varUses (suc x) A n))
   varUses′ x (plam t) n = varUses (suc x) t n
   varUses′ x (papp p r) n = varUses x r (varUses x p n)
@@ -318,11 +317,6 @@ mutual
     case wordStep op ts′ of λ where
       (just r) → whnf k σ r
       nothing  → ok (word op ts′)
-  whnf (suc k) σ (inot r) with whnf k σ r
-  ... | fail m = fail m
-  ... | ok i0  = ok i1
-  ... | ok i1  = ok i0
-  ... | ok r′  = ok (inot r′)
   whnf (suc k) σ (papp p r) with whnf k σ p
   ... | fail m      = fail m
   ... | ok (plam t) = whnf k σ (inst t r)
@@ -582,7 +576,6 @@ mutual
   synEqD ivl            ivl            = true
   synEqD i0             i0             = true
   synEqD i1             i1             = true
-  synEqD (inot r)       (inot r′)      = synEq r r′
   synEqD (pathP A a b)  (pathP A′ a′ b′) = synEq A A′ ∧ synEq a a′ ∧ synEq b b′
   synEqD (plam t)       (plam t′)      = synEq t t′
   synEqD (papp p r)     (papp p′ r′)   = synEq p p′ ∧ synEq r r′
@@ -725,7 +718,6 @@ mutual
   convND _ _ _    ivl           ivl           = ok tt
   convND _ _ _    i0            i0            = ok tt
   convND _ _ _    i1            i1            = ok tt
-  convND k σ seen (inot r)      (inot r′)     = convGo k σ seen r r′
   convND k σ seen (pathP A a b) (pathP A′ a′ b′) =
     convGo k σ seen A A′ >> convGo k σ seen a a′ >> convGo k σ seen b b′
   convND k σ seen (plam t)      (plam t′)     = convGo k σ seen t t′
@@ -759,10 +751,7 @@ data _≈[_]_ {n} : Tm n → Sig → Tm n → Set where
   ≈-ιdata  : ∀ {σ di ci args P ars bs b} →
              lookupList bs ci ≡ ok b →
              mData (appsFrom (ctor di ci) args) P ars bs ≈[ σ ] appsFrom b args
-  ≈-ιi01   : ∀ {σ} → inot i0 ≈[ σ ] i1
-  ≈-ιi10   : ∀ {σ} → inot i1 ≈[ σ ] i0
   ≈-pβ     : ∀ {σ t r} → papp (plam t) r ≈[ σ ] inst t r
-  ≈-cong-inot : ∀ {σ r r′} → r ≈[ σ ] r′ → inot r ≈[ σ ] inot r′
   ≈-cong-pathP : ∀ {σ A A′ a a′ b b′} → A ≈[ σ ] A′ → a ≈[ σ ] a′ → b ≈[ σ ] b′ →
                  pathP A a b ≈[ σ ] pathP A′ a′ b′
   ≈-cong-plam : ∀ {σ t t′} → t ≈[ σ ] t′ → plam t ≈[ σ ] plam t′
@@ -1072,7 +1061,7 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
     → σ , Γ ⊢[ m ] f32 fle (x ∷ y ∷ []) ⇒ word wbool []
 
-  -- Interval endpoints, reversal, dependent path type, and path application.
+  -- Interval endpoints, dependent path type, and path application.
   ⇒-i0 : ∀ {m}
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] i0 ⇒ ivl
@@ -1080,11 +1069,6 @@ data _,_⊢[_]_⇒_ σ Γ where
   ⇒-i1 : ∀ {m}
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] i1 ⇒ ivl
-
-  ⇒-inot : ∀ {m r}
-    → eqMode m run ≡ false
-    → σ , Γ ⊢[ m ] r ⇐ ivl
-    → σ , Γ ⊢[ m ] inot r ⇒ ivl
 
   ⇒-pathP : ∀ {A a0 a1}
     → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
@@ -1375,7 +1359,6 @@ mutual
   hasSelf s (idt A a b)    = hasSelf s A ∨ hasSelf s a ∨ hasSelf s b
   hasSelf s (rwt e P t)    = hasSelf s e ∨ hasSelf s P ∨ hasSelf s t
   hasSelf s (ann e A)      = hasSelf s e ∨ hasSelf s A
-  hasSelf s (inot r)       = hasSelf s r
   hasSelf s (pathP A a b)  = hasSelf s A ∨ hasSelf s a ∨ hasSelf s b
   hasSelf s (plam t)       = hasSelf s t
   hasSelf s (papp p r)     = hasSelf s p ∨ hasSelf s r
@@ -1572,7 +1555,6 @@ mutual
   tail-go B ivl false nb eq = absent-only B ivl nb eq refl
   tail-go B i0 false nb eq = absent-only B i0 nb eq refl
   tail-go B i1 false nb eq = absent-only B i1 nb eq refl
-  tail-go B (inot r) false nb eq = absent-only B (inot r) nb eq refl
   tail-go B (pathP A a b) false nb eq = absent-only B (pathP A a b) nb eq refl
   tail-go B (plam t) false nb eq = absent-only B (plam t) nb eq refl
   tail-go B (papp p r) false nb eq = absent-only B (papp p r) nb eq refl
@@ -1641,7 +1623,6 @@ mutual
   call-ok _ ivl eq = ⊥-elim (boom refl eq)
   call-ok _ i0 eq = ⊥-elim (boom refl eq)
   call-ok _ i1 eq = ⊥-elim (boom refl eq)
-  call-ok _ (inot _) eq = ⊥-elim (boom refl eq)
   call-ok _ (pathP _ _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (plam _) eq = ⊥-elim (boom refl eq)
   call-ok _ (papp _ _) eq = ⊥-elim (boom refl eq)
@@ -1704,7 +1685,6 @@ mutual
   occℕ i (packi a b)    = occℕ i a ∨ occℕ i b
   occℕ i (word _ ts)    = occℕList i ts
   occℕ i (f32 _ ts)     = occℕList i ts
-  occℕ i (inot r)       = occℕ i r
   occℕ i (pathP A a b)  = occℕ (suc i) A ∨ occℕ i a ∨ occℕ i b
   occℕ i (plam t)       = occℕ (suc i) t
   occℕ i (papp p r)     = occℕ i p ∨ occℕ i r
@@ -1888,7 +1868,6 @@ pairStep-ok _ (f32 _ _) ()
 pairStep-ok _ ivl ()
 pairStep-ok _ i0 ()
 pairStep-ok _ i1 ()
-pairStep-ok _ (inot _) ()
 pairStep-ok _ (pathP _ _ _) ()
 pairStep-ok _ (plam _) ()
 pairStep-ok _ (papp _ _) ()
@@ -1938,7 +1917,6 @@ guardedStep-ok _ (f32 _ _) ()
 guardedStep-ok _ ivl ()
 guardedStep-ok _ i0 ()
 guardedStep-ok _ i1 ()
-guardedStep-ok _ (inot _) ()
 guardedStep-ok _ (pathP _ _ _) ()
 guardedStep-ok _ (plam _) ()
 guardedStep-ok _ (papp _ _) ()
@@ -1989,7 +1967,6 @@ mutual
   occurs x (packi a b)    = occurs x a ∨ occurs x b
   occurs x (word _ ts)    = occursList x ts
   occurs x (f32 _ ts)     = occursList x ts
-  occurs x (inot r)       = occurs x r
   occurs x (pathP A a b)  = occurs (suc x) A ∨ occurs x a ∨ occurs x b
   occurs x (plam t)       = occurs (suc x) t
   occurs x (papp p r)     = occurs x p ∨ occurs x r
@@ -2053,7 +2030,6 @@ mutual
   occursD i (packi a b)    = occursD i a ∨ occursD i b
   occursD i (word _ ts)    = occursDList i ts
   occursD i (f32 _ ts)     = occursDList i ts
-  occursD i (inot r)       = occursD i r
   occursD i (pathP A a b)  = occursD i A ∨ occursD i a ∨ occursD i b
   occursD i (plam t)       = occursD i t
   occursD i (papp p r)     = occursD i p ∨ occursD i r
@@ -2123,7 +2099,6 @@ mentionsAcc (suc k) (acc rs) σ i stack t = go t
     go ivl              = false
     go i0               = false
     go i1               = false
-    go (inot r)         = go r
     go (pathP A a b)    = go A ∨ go a ∨ go b
     go (plam u)         = go u
     go (papp p r)       = go p ∨ go r
@@ -2191,7 +2166,6 @@ mutual
   absentGo k σ i seen (word _ ts)    = absentDList k σ i seen ts
   absentGo k σ i seen (f32 _ ts)     = absentDList k σ i seen ts
   absentGo k σ i seen (mData e P ars bs) = absentD k σ i seen e ∧ absentD k σ i seen P ∧ absentDList k σ i seen bs
-  absentGo k σ i seen (inot r)       = absentD k σ i seen r
   absentGo k σ i seen (pathP A a b)  = absentD k σ i seen A ∧ absentD k σ i seen a ∧ absentD k σ i seen b
   absentGo k σ i seen (plam t)       = absentD k σ i seen t
   absentGo k σ i seen (papp p r)     = absentD k σ i seen p ∧ absentD k σ i seen r
@@ -2538,7 +2512,6 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (nu ivl) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu i0) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu i1) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
-  spineStep (nu (inot _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (pathP _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (plam _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (papp _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -2582,7 +2555,6 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep ivl (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep i0 (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep i1 (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
-  spineStep (inot _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (pathP _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (plam _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (papp _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -2626,7 +2598,6 @@ famGoalOf-step {T = f32 _ _} ()
 famGoalOf-step {T = ivl} ()
 famGoalOf-step {T = i0} ()
 famGoalOf-step {T = i1} ()
-famGoalOf-step {T = inot _} ()
 famGoalOf-step {T = pathP _ _ _} ()
 famGoalOf-step {T = plam _} ()
 famGoalOf-step {T = papp _ _} ()
@@ -3123,16 +3094,13 @@ mutual
   infer′ k σ rs Γ ivl evid _ = fail "no promotion: I is an erased term"
   infer′ k σ rs Γ ivl spec _ = fail "I is the interval, not a type"
 
-  -- ⇒-i0 / ⇒-i1 / ⇒-inot; not in run
+  -- ⇒-i0 / ⇒-i1; not in run
   infer′ k σ rs Γ i0 m _ =
     if eqMode m run then fail "no promotion: i0 in run mode"
     else ok (ivl , u0s)
   infer′ k σ rs Γ i1 m _ =
     if eqMode m run then fail "no promotion: i1 in run mode"
     else ok (ivl , u0s)
-  infer′ k σ rs Γ (inot r) m _ =
-    if eqMode m run then fail "no promotion: interval reversal in run mode"
-    else check k σ rs Γ m r ivl >>= λ u → ok (ivl , u)
 
   -- ⇒-pathP: the fiber must be small, like ⇒-pi and ⇒-prod.
   infer′ k σ rs Γ (pathP _ _ _) run _  = fail "no promotion: path type is an erased term"
@@ -3223,7 +3191,6 @@ mutual
   bdry _ _ _  _ ivl            = ivl
   bdry _ _ _  _ i0             = i0
   bdry _ _ _  _ i1             = i1
-  bdry k σ Γ′ τ (inot r)       = inot (bdry k σ Γ′ τ r)
   bdry k σ Γ′ τ (pathP A a0 a1) =
     pathP (bdry k σ (ext Γ′ reuse ivl) (lifts τ) A) (bdry k σ Γ′ τ a0) (bdry k σ Γ′ τ a1)
   bdry k σ Γ′ τ (plam u)       = plam (bdry k σ (ext Γ′ reuse ivl) (lifts τ) u)
@@ -3683,7 +3650,6 @@ mutual
   seedWalk k σ B Γ m (packi x y) = seedWalk k σ B Γ m x >> seedWalk k σ B Γ m y
   seedWalk k σ B Γ m (word _ ts) = seedWalkList k σ B Γ m ts
   seedWalk k σ B Γ m (f32 _ ts)  = seedWalkList k σ B Γ m ts
-  seedWalk k σ B Γ m (inot r)    = seedWalk k σ B Γ m r
   seedWalk k σ B Γ m (pathP A a b) =
     seedWalk k σ B (ext Γ reuse ivl) m A >> seedWalk k σ B Γ m a >> seedWalk k σ B Γ m b
   seedWalk k σ B Γ m (plam t)    = seedWalk k σ B (ext Γ reuse ivl) m t
@@ -3808,7 +3774,6 @@ mutual
   mentions (packi a b)    = cats (mentions a) (mentions b)
   mentions (word _ ts)    = mentionsList ts
   mentions (f32 _ ts)     = mentionsList ts
-  mentions (inot r)       = mentions r
   mentions (pathP A a b)  = cats (mentions A) (cats (mentions a) (mentions b))
   mentions (plam t)       = mentions t
   mentions (papp p r)     = cats (mentions p) (mentions r)

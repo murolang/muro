@@ -32,7 +32,7 @@ open import Muro.Syntax
         ; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann
         ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
         ; addi; muli; addt; toi64; packi; word; f32
-        ; ivl; i0; i1; inot; pathP; plam; papp
+        ; ivl; i0; i1; pathP; plam; papp
         )
 
 ------------------------------------------------------------------------
@@ -337,7 +337,6 @@ mutual
     else if eqStr s "su" then mmap su (term x n)
     else if eqStr s "ucons" then mmap ucons (term x n)
     else if eqStr s "toi64" then mmap toi64 (term x n)
-    else if eqStr s "inot" then mmap inot (term x n)
     else if eqStr s "nu" then mmap nu (term x (suc n))
     else if eqStr s "plam" then mmap plam (term x (suc n))
     else if eqStr s "var" then (numOf x >>= λ k → mmap var (natFin n k))
