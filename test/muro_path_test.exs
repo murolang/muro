@@ -564,6 +564,14 @@ defmodule Muro.PathTest do
       assert Muro.Print.term({:pathp, "i", :nat, :ze, :ze}, []) == "{0 ≡ 0 : (i : I) → Nat}"
       assert Muro.Print.term({:plam, "i", {:var, 0}}, []) == "λ (i : I) → i"
       assert Muro.Print.term({:papp, {:def, "p"}, :i0}, []) == "p @ i0"
+
+      for bad <- [
+            "def bad : evidence Nat := ~i0",
+            "def bad : evidence Nat := ~~i0",
+            "def bad : evidence Nat := p @ ~i"
+          ] do
+        assert {:error, _} = Parser.parse(bad)
+      end
     end
 
     test "erased path arguments in run definitions emit cleanly and work with Fill, Mutate, IR, and Explore" do

@@ -111,7 +111,7 @@ Some premises are there so no closed normal evidence term has type Empty (`Empty
 
 - `⇒-pi`: the codomain is checked against `Type`, not merely well-formed. `Π (x : A) → Type` is a kind (`type-pi`), not a term of type `Type`.
 - `⇒-prod`, `⇒-nu`, `⇒-pathP`: components, the ν body, and the path fiber `A` (under `i : I`) are checked against `Type`. (`papp` projects into the path fiber, so `{A ≡ B : (_ : I) → Type} : Type` is refused; `no-pathP-typ` proves it on ⊢.)
-- `⇒-lam`, `⇐-lam`, `⇒-pair`, `⇐-pair`: the interval sort `I` is excluded from function codomains and pair components (`notIvl` in `Check` and `B ≡ ivl → ⊥` / `A ≡ ivl → ⊥` in ⊢ and ⊨; `no-lam-ivl`, `no-pair-ivl-l`, and `no-pair-ivl-r` in `Muro.Wall`), so inferred λ/pair types stay well-formed types.
+- `⇒-lam`, `⇐-lam`, `⇒-pair`, `⇐-pair`: the interval sort `I` is excluded from function codomains and pair components (`notIvl` in `Check` rejects `whnf` `ivl`; ⊢ and ⊨ carry syntactic `B ≡ ivl → ⊥` / `A ≡ ivl → ⊥`, and `no-lam-ivl`, `no-pair-ivl-l`, and `no-pair-ivl-r` in `Muro.Wall` exclude literal `ivl` on ⊢), so `Check` never infers `I` as a λ codomain or pair component.
 - Constructor fields are checked against `Type` (`checkCtorFields`); parameters `(A : Type)` are exempt.
 - `⇒-idt` is the deliberate exception: the sort in `{a ≡ b : A}` is only `wf`, so `{Nat ≡ Unit : Type} : Type`. That is the shape of Coq's `eq` in impredicative `Prop`, a singleton family indexed by a large sort with elimination allowed. `refl` has no field, so `rewrite` cannot project a type back out and no retract of `Type` arises. Keep it a singleton: an identity type with a field would need the same restriction as constructor fields.
 
