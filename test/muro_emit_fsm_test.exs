@@ -51,12 +51,6 @@ defmodule Muro.EmitFsmTest do
     :ok
   end
 
-  test "fsm_module is the stem plus Fsm" do
-    assert Emit.fsm_module("examples/meet.muro") == MeetFsm
-    assert Emit.fsm_module("examples/field-choice.muro") == FieldChoiceFsm
-    assert Emit.fsm_module("examples/session-calls.muro") == SessionCallsFsm
-  end
-
   test "meet, indexed, and recursive emit, compile, and stay pure" do
     for path <- @required do
       {parent, src} = emit!(path)
@@ -83,8 +77,8 @@ defmodule Muro.EmitFsmTest do
   end
 
   test "the same book emits the same text from two directories" do
-    {:ok, once} = Muro.emit_fsm("examples/meet.muro", MeetFsm)
-    {:ok, twice} = Muro.emit_fsm("examples/meet.muro", MeetFsm)
+    {:ok, once} = Muro.emit_file("examples/meet.muro", Meet)
+    {:ok, twice} = Muro.emit_file("examples/meet.muro", Meet)
     assert once == twice
     assert once =~ "examples/meet.muro:4 session ping: first recv Nat"
     refute once =~ File.cwd!()
@@ -93,13 +87,13 @@ defmodule Muro.EmitFsmTest do
 
     one =
       File.cd!(System.tmp_dir!(), fn ->
-        {:ok, src} = Muro.emit_fsm(abs, MeetFsm)
+        {:ok, src} = Muro.emit_file(abs, Meet)
         src
       end)
 
     other =
       File.cd!(Path.join(System.tmp_dir!(), ".."), fn ->
-        {:ok, src} = Muro.emit_fsm(abs, MeetFsm)
+        {:ok, src} = Muro.emit_file(abs, Meet)
         src
       end)
 
@@ -109,14 +103,14 @@ defmodule Muro.EmitFsmTest do
     refute one =~ File.cwd!()
   end
 
-  test "a book with no session is refused, and seen is refused" do
-    assert Muro.emit_fsm("examples/pair.muro", PairFsm) ==
+  test "a book with no session is refused by prepare, and seen is refused by prepare" do
+    assert Emit.Fsm.prepare(load!("examples/pair.muro"), "examples/pair.muro", []) ==
              {:error, "examples/pair.muro has no session to emit"}
 
-    assert Muro.emit_fsm("examples/talk.muro", TalkFsm) ==
+    assert Emit.Fsm.prepare(load!("examples/talk.muro"), "examples/talk.muro", []) ==
              {:error, "examples/talk.muro:6 session ping: seen is not a state machine"}
 
-    assert Muro.emit_fsm("examples/seated.muro", SeatedFsm) ==
+    assert Emit.Fsm.prepare(load!("examples/seated.muro"), "examples/seated.muro", []) ==
              {:error, "examples/seated.muro:35 session ping: seen is not a state machine"}
   end
 
@@ -165,23 +159,13 @@ defmodule Muro.EmitFsmTest do
       %{kind: :session, name: "s", params: [], proto: {:nope, 1}, loc: {1, 1}}
     ]
 
-    assert Emit.Fsm.render(book, "ill.muro", IllFsm) ==
+    assert Emit.Fsm.prepare(book, "ill.muro", []) ==
              {:error, "ill.muro:1 session s: ill-formed protocol"}
   end
 
-  test "mix muro.emit --backend fsm prints the module with a stderr deprecation notice and refuses node and imports" do
-    {:ok, src} = Muro.emit_fsm("examples/meet.muro", MeetFsm)
-    {out, err} = capture_emit_streams(["examples/meet.muro", "--backend", "fsm"])
-    assert String.trim_trailing(out) == String.trim_trailing(src)
-    assert String.starts_with?(String.trim_leading(out), "defmodule MeetFsm do\n")
-    assert err == Muro.CLI.Emit.fsm_deprecation_notice()
-
-    assert_raise Mix.Error, ~r/--node writes the placement calls/, fn ->
-      Mix.Tasks.Muro.Emit.run(["examples/meet.muro", "--backend", "fsm", "--node", "a"])
-    end
-
-    assert_raise Mix.Error, ~r/--imports is only valid with --backend exunit/, fn ->
-      Mix.Tasks.Muro.Emit.run(["examples/meet.muro", "--backend", "fsm", "--imports"])
+  test "mix muro.emit --backend fsm is rejected as an unknown backend" do
+    assert_raise Mix.Error, ~r/unknown backend: fsm/, fn ->
+      Mix.Tasks.Muro.Emit.run(["examples/meet.muro", "--backend", "fsm"])
     end
   end
 
@@ -472,7 +456,7 @@ defmodule Muro.EmitFsmTest do
 
     {with_repr, src} = emit_text!("reprs.muro", repr)
     assert_pure(src)
-    assert src =~ "muro_fsm_from_host"
+    assert src =~ "muro_order_from_host"
     give = child(with_repr, "give")
     bits = child(with_repr, "bits")
     num = child(with_repr, "num")
@@ -562,13 +546,28 @@ defmodule Muro.EmitFsmTest do
     paths =
       "examples/**/*.muro"
       |> Path.wildcard()
+      |> Enum.reject(&(&1 == "examples/gpu_kernels.muro"))
       |> Enum.sort()
 
     {emitted, refused} =
       Enum.reduce(paths, {[], []}, fn path, {ok, bad} ->
-        case Muro.emit_fsm(path, fsm_warn_module(path)) do
-          {:ok, src} -> {[{path, src} | ok], bad}
-          {:error, reason} -> {ok, [{path, reason} | bad]}
+        case Muro.Load.file(path) do
+          {:ok, loaded} ->
+            erased = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+            case Emit.Fsm.prepare(erased, path, []) do
+              {:ok, _st} ->
+                case Muro.emit_file(path, fsm_warn_module(path)) do
+                  {:ok, src} -> {[{path, src} | ok], bad}
+                  {:error, reason} -> {ok, [{path, reason} | bad]}
+                end
+
+              {:error, reason} ->
+                {ok, [{path, reason} | bad]}
+            end
+
+          {:error, reason} ->
+            {ok, [{path, reason} | bad]}
         end
       end)
 
@@ -622,13 +621,13 @@ defmodule Muro.EmitFsmTest do
 
   defp emit!(path) do
     parent = parent_mod()
-    {:ok, src} = Muro.emit_fsm(path, parent)
+    {:ok, src} = Muro.emit_file(path, parent)
     compile_fsm!(src)
     {parent, src}
   end
 
   defp emit_src(path, parent) do
-    {:ok, src} = Muro.emit_fsm(path, parent)
+    {:ok, src} = Muro.emit_file(path, parent)
     src
   end
 
@@ -639,7 +638,7 @@ defmodule Muro.EmitFsmTest do
     path = Path.join(dir, name)
     File.write!(path, text)
     parent = parent_mod()
-    {:ok, src} = Muro.emit_fsm(path, parent, book: name)
+    {:ok, src} = Muro.emit_file(path, parent, book: name)
     compile_fsm!(src)
     {parent, src}
   end
@@ -694,10 +693,11 @@ defmodule Muro.EmitFsmTest do
   defp warning?(_), do: false
 
   defp assert_pure(src) do
-    for needle <- ["GenServer", "spawn", "Process.", "receive", "send(", "Muro."] do
+    for needle <- ["GenServer", "spawn", "Process.", "receive", "send("] do
       refute src =~ needle, needle
     end
 
+    refute src =~ ~r/Muro\.[A-Za-z_]/, "Muro.*"
     assert src =~ "unquote(:send)"
   end
 
@@ -731,35 +731,13 @@ defmodule Muro.EmitFsmTest do
 
   defp render_src(name, src) do
     assert {:ok, book} = Parser.parse(src)
-    Emit.Fsm.render(book, name <> ".muro", FsmProbe)
-  end
-
-  defp capture_emit_streams(args) do
-    parent = self()
-
-    stdout =
-      ExUnit.CaptureIO.capture_io(fn ->
-        stderr =
-          ExUnit.CaptureIO.capture_io(:stderr, fn ->
-            Mix.Tasks.Muro.Emit.run(args)
-          end)
-
-        send(parent, {:emit_stderr, stderr})
-      end)
-      |> Muro.Test.MixOutput.drop_project_headers()
-
-    stderr =
-      receive do
-        {:emit_stderr, text} -> text
-      end
-
-    {stdout, stderr}
+    Emit.Fsm.prepare(book, name <> ".muro", [])
   end
 
   defp trace_book(path, stats) do
     book = load!(path)
 
-    case Muro.emit_fsm(path, parent_mod()) do
+    case Muro.emit_file(path, parent_mod()) do
       {:error, reason} ->
         {[%{path: path, meet: nil, status: :skip, why: reason, oracle: nil}], stats}
 

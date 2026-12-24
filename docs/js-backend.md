@@ -138,11 +138,11 @@ A book that contains one of these is refused before any file is written. The mes
 - `c:machine`. A type `F32` with no operator, `Tensor`, `addt`, and `packI`, including `examples/nx_add.muro`. An F32 operator is `c:machine in <def> (<op>)`. `addi` on a word is emitted.
 - `c:stream`. A raw `ν`, `Always`, or `~` inside a `run`. A `run` whose type is `Stream` is emitted. An `evidence` `Always` or `~` is omitted with the other evidence.
 - `c:erased`. A gone variable used as a value.
-- `c:session`. A run that names a session, a conformance, a meeting, an endpoint, a reading, a choreography, a talk, a seat, a link, or a relay. The book is refused and nothing is written. A session the machine cannot represent is omitted when no run names it, and the runs are written. `--backend fsm` still refuses that protocol. A conformance or a meeting on its own does not refuse the book: a representable endpoint is the stepper.
-- `c:host`. A `move cross` or a `read cross` that cannot name the binding. The message names the gap: `unknown scheme`, `unknown place`, or `unknown endpoint <name>`. A place, a scheme, a stay, and a link are written. A book with no cross is unchanged. `--backend fsm` may still emit the sessions in that book.
-- A session payload whose type has a `repr`, including a field of a payload data type and a `Nat` bound when `Nat` has a `repr`. That session is omitted when no run names it, and the runs are written. The stepper uses the run image. The `repr` declarations are still `decode_*` and `encode_*` in the same module. `--backend fsm` still accepts that book.
+- `c:session`. A run that names a session, a conformance, a meeting, an endpoint, a reading, a choreography, a talk, a seat, a link, or a relay. The book is refused and nothing is written. A session the machine cannot represent is omitted when no run names it, and the runs are written. The default Elixir emit omits order checks for a session it cannot prepare and still writes the runs. A conformance or a meeting on its own does not refuse the book: a representable endpoint is the stepper.
+- `c:host`. A `move cross` or a `read cross` that cannot name the binding. The message names the gap: `unknown scheme`, `unknown place`, or `unknown endpoint <name>`. A place, a scheme, a stay, and a link are written. A book with no cross is unchanged. The default Elixir emit still writes the sessions in that book.
+- A session payload whose type has a `repr`, including a field of a payload data type and a `Nat` bound when `Nat` has a `repr`. That session is omitted when no run names it, and the runs are written. The stepper uses the run image. The `repr` declarations are still `decode_*` and `encode_*` in the same module. The default Elixir emit still writes that book.
 
-OTP, `--node`, and fsm are not this backend. A lambda is a closure, and this backend emits it. A `repr` is a codec in this module.
+OTP and `--node` are not this backend. A lambda is a closure, and this backend emits it. A `repr` is a codec in this module.
 
 ## Committed modules
 
@@ -173,7 +173,7 @@ ping.check_trace([{ k: "recv", value: 0n }, { k: "send", value: 1n }], { complet
 
 `init` returns the state. A parameterized session takes one bigint nat per parameter: `stream.init(0n)`. The wrong arity, or a nat that is not a non-negative bigint, returns `{ error: { message } }` and does not throw.
 
-`send` and `recv` return `{ ok: state }` or `{ error: { unexpected: true, step, expected, value } }`. `value` is the host value unchanged. `step` is the same string `--backend fsm` uses: the book path, the line, the session, the ordinal, and the action.
+`send` and `recv` return `{ ok: state }` or `{ error: { unexpected: true, step, expected, value } }`. `value` is the host value unchanged. `step` is the string the Elixir order checker uses: the book path, the line, the session, the ordinal, and the action.
 
 `expected` is `"done"`, `{ k: "send", type }` or `{ k: "recv", type }`, or `{ k: "send_pick", labels: ["b0", "b1"] }` or `{ k: "recv_pick", labels: ["b0", "b1"] }`. A type is `"nat"`, `"bit"`, `"unit"`, `{ k: "pair", left, right }`, `{ k: "record", fields }`, `{ k: "vec", elem, len }`, `{ k: "data", name, args }`, or `{ k: "nat_at_most", max }`.
 

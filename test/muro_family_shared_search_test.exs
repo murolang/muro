@@ -352,7 +352,7 @@ defmodule Muro.FamilySharedSearchTest do
     test "other backends refuse it" do
       path = write_book(@two_families)
 
-      for backend <- ["elixir", "rust", "c", "go", "fsm", "exunit", "mbi"] do
+      for backend <- ["elixir", "rust", "c", "go", "exunit", "mbi"] do
         assert Muro.CLI.Emit.run([path, "--backend", backend, "--no-judge"]) ==
                  {:raise, "",
                   "--no-judge is only valid with --backend family-json or --backend mermaid"}

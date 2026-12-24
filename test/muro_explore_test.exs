@@ -224,8 +224,8 @@ defmodule Muro.ExploreTest do
 
     emit = Muro.Prelude.for_emit(book)
     assert {:ok, _} = Muro.Emit.outline(:c, emit, "half_ok")
-    assert {:error, msg} = Muro.Emit.outline(:fsm, emit, path)
-    assert msg =~ "no session"
+    assert {:ok, outline} = Muro.Emit.outline(:elixir, emit, path)
+    assert "HalfOk" in outline.names
     refute_receive :checked, 0
   end
 

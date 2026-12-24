@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.28.41. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.0. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.28.41
+mise use -g github:murolang/muro@0.29.0
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -135,7 +135,6 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | --- | --- | --- |
 | Elixir | (default) | module on stdout; public `run` is `def`, plus `repr` codecs and order checks (sessions, choreographies, keyed families) |
 | OTP | `--backend otp` | a GenServer per session |
-| State machine | `--backend fsm` | deprecated alias for the legacy `<Stem>Fsm` order-check module on stdout (notice on stderr) |
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
 | Rattle | `--backend rattle` | `.rt` mirroring `--backend rust` (`Drop` on value types, linear protocol states, no unchecked arithmetic, raw slice indexing, or narrowing `as` casts); `--contracts` adds `#[total]` and AnTT `requires` / `ensures` blocks; `--out DIR` writes a Bazel and AnTT crate |
@@ -158,7 +157,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-The default Elixir emit (when order checks prepare), `--backend otp`, and the deprecated `--backend fsm` alias run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
+The default Elixir emit (when order checks prepare) and `--backend otp` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
 
 ## Install
 
@@ -167,7 +166,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.28.41
+mise use -g github:murolang/muro@0.29.0
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -179,14 +178,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.28.41`. From a checkout: `mix archive.build && mix archive.install muro-0.28.41.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.0`. From a checkout: `mix archive.build && mix archive.install muro-0.29.0.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.28.41"}
+    {:muro, "~> 0.29.0"}
   ]
 end
 ```

@@ -21,7 +21,7 @@ muro emit path.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
 To manage generated assembly in an embedded project, configure `muro.toml` with `backend = "asm"` and run `muro gen`:
 
 ```toml
-muro = "0.28.41"
+muro = "0.29.0"
 backend = "asm"
 
 [[modules]]
@@ -99,7 +99,7 @@ A `case` follows the value just exchanged; the session checker requires it. The 
 
 A session outside this fragment is omitted, as the Rust and JavaScript steppers omit one, and the runs and the other sessions are still written. The file carries `@ session s is not emitted: reason`. That covers a session with parameters, a jump that rebinds one, an evidence (bounded Nat) action, a payload that is not Nat, Bit, Unit, or all-nullary data (a pair, a record, a vector, data with fields, fieldful `unboxed data`), an unguarded recursion, a run case on a run this image cannot call (any run case in the Nat image), and a protocol the machine cannot represent. Each emitted session starts with `@ session s: one state word`.
 
-The tests check each emitted session of the session example books against the `--backend fsm` machine on seeded traces that include refused events. A C program compiled for Cortex-M0 calls the labels on QEMU and prints each status and `expect`. They also run a WebSocket server on QEMU. Its C host frames the HTTP request, computes `Sec-WebSocket-Accept`, and unmasks payloads. The generated code decides the handshake (`upgradeCheck`), each frame header (`parseHead`), and what the server owes next (the `ws-server` session). The transcript covers a text echo, a Ping and Pong, an unsolicited Pong, a binary echo, a Close, a refused frame after the Close, an unmasked frame that fails the connection with 1002, and a handshake refused with 426. Every run result in it is checked against `Muro.IR.Eval`.
+The tests check each emitted session of the session example books against the Elixir order checker on seeded traces that include refused events. A C program compiled for Cortex-M0 calls the labels on QEMU and prints each status and `expect`. They also run a WebSocket server on QEMU. Its C host frames the HTTP request, computes `Sec-WebSocket-Accept`, and unmasks payloads. The generated code decides the handshake (`upgradeCheck`), each frame header (`parseHead`), and what the server owes next (the `ws-server` session). The transcript covers a text echo, a Ping and Pong, an unsolicited Pong, a binary echo, a Close, a refused frame after the Close, an unmasked frame that fails the connection with 1002, and a handshake refused with 426. Every run result in it is checked against `Muro.IR.Eval`.
 
 ### Refusals
 

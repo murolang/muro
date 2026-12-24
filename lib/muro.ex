@@ -47,10 +47,10 @@ defmodule Muro do
   or a keyed family that the order checker can prepare, the same module
   also carries those order checks beside the runs and `repr` codecs
   (and `down` for a `may fail` meeting). Public order-check functions
-  drop the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
-  `expected/2`, `trace/4`, `g_*`, `cf_*`), and take `_2`, `_3`, ...
-  deterministically if a run already uses a name. Books without
-  emittable protocols keep their run-only output.
+  are `init/2`, `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`,
+  `g_*`, and `cf_*`, taking `_2`, `_3`, ... deterministically if a run
+  already uses a name. Books without emittable protocols keep their
+  run-only output.
 
   `module` is the name in the source (`MyApp.Billing.Rounding` is
   `defmodule MyApp.Billing.Rounding`). It is not taken from the file
@@ -701,30 +701,6 @@ defmodule Muro do
       s = Path.join(dir, stem <> ".s")
       File.write!(s, source)
       {:ok, [s]}
-    end
-  end
-
-  @doc """
-  Legacy standalone Elixir order-check module for `path` (`--backend fsm`,
-  deprecated for this release in favour of `emit_file/3`).
-
-  `module` is the parent (`MeetFsm`), with legacy `muro_fsm_*` names.
-  One child module per session is the API. A keyed family that checks
-  is one more child: `new/0`, `arrive/4`, `resolved/2`, `finish`, and
-  `check_trace/1`. `resolved` drops the instance. `finish` takes
-  `:resolve` or `:rerun`. `:rerun` keeps the row. Each end of the
-  meeting has `finish`. When one family uses that end, the outcome is
-  the same. When two families share it, the call names `finish` on the
-  family child.
-  Nothing is written
-  next to the book: a manifest entry needs the source as a string.
-  `opts` is `fuel:`, `root:`, and `book:` (the label printed in a step).
-  A book that does not check returns `{:error, message}`. A library of
-  unsupplied `param`s is refused, as for `emit_file/3`.
-  """
-  def emit_fsm(path, module, opts \\ []) when is_atom(module) do
-    with {:ok, book} <- checked_book(path, opts) do
-      Emit.Fsm.render(book, path, module, opts)
     end
   end
 

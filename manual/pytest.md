@@ -106,7 +106,7 @@ A pytest entry may omit the module. The target ends with `.py`. `impl:` is a Pyt
 
 ```elixir
 [
-  muro: "0.28.41",
+  muro: "0.29.0",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.py",
      [kind: :pytest, impl: "host.rounding"]}
@@ -144,7 +144,7 @@ The header is the same two lines as any other generated file, with `#` comments.
 
 ## Order tests
 
-A book with a session, a choreography, or a keyed family carries the order checker in this same module. The checker is the sessions, the choreography monitors, and the keyed-family dispatchers that `--backend fsm` prints, plus one interpreter. It imports only the standard library. It calls nothing in Muro at run time. The text targets Python 3.9 or newer: when the checker is present, `from __future__ import annotations` is the first statement after the leading comments, and the module uses no `match` statement. A book with no session, no choreography, and no family is the equation module alone, and that import is absent.
+A book with a session, a choreography, or a keyed family carries the order checker in this same module. The checker is the sessions, the choreography monitors, and the keyed-family dispatchers that Elixir emit writes, plus one interpreter. It imports only the standard library. It calls nothing in Muro at run time. The text targets Python 3.9 or newer: when the checker is present, `from __future__ import annotations` is the first statement after the leading comments, and the module uses no `match` statement. A book with no session, no choreography, and no family is the equation module alone, and that import is absent.
 
 The checker is importable from the emitted file when that file is the one pytest module. That module imports pytest, because the equation tests do.
 
@@ -173,7 +173,7 @@ The functions and the returned values are the ones in the inline module. `trace`
 
 `--checker-only` on a book with no session, choreography, or keyed family exits 1 and prints `pytest: no order checker: <path> has no session, choreography, or keyed family`. A graph the checker cannot prepare exits 1 and prints that refusal. The equation module is not printed. `--checker-only` with another backend is `--checker-only is only valid with --backend pytest`. `--impl` and `--imports` do not change the checker module.
 
-A step out of order does not raise. It is a returned value. The step string is the one `--backend fsm` prints for that same step: the book's file, the line, the name, the ordinal, and the action.
+A step out of order does not raise. It is a returned value. The step string is the one Elixir emit writes for that same step: the book's file, the line, the name, the ordinal, and the action.
 
 `init(name, *args)` starts a session named `name`. Each argument is a nat. A name that is not a session raises `KeyError`. An argument that is not a nat raises `ValueError` (`session NAME: argument N is not a nat`).
 
