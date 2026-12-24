@@ -192,6 +192,7 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → σ , Γ ⊢ A wf
     → CopyOk σ q A
     → σ , ext Γ q A ⊢[ m ] t ⇒ B ⊣ (u0 ∷ us)
+    → (B ≡ ivl → ⊥)
     → checkBound m q u0 ≡ ok tt
     → σ , Γ ⊢[ m ] lam q A t ⇒ pi q A B ⊣ us
 
@@ -332,7 +333,9 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
 
   ⇒-pair : ∀ {m a b A B au bu uses}
     → σ , Γ ⊢[ m ] a ⇒ A ⊣ au
+    → (A ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] b ⇒ B ⊣ bu
+    → (B ≡ ivl → ⊥)
     → combine m au bu ≡ ok uses
     → σ , Γ ⊢[ m ] pair a b ⇒ prod A B ⊣ uses
 
@@ -408,6 +411,8 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ u
     → σ , Γ ⊢[ m ] inot r ⇒ ivl ⊣ u
 
+  -- The fiber is small (like ⇒-pi and ⇒-prod): pathP has projection
+  -- p @ r : inst A r, so a large-kind fiber would sit inside small Type.
   ⇒-pathP : ∀ {A a0 a1 uA u0 u1}
     → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
     → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0 ⊣ u0
@@ -456,6 +461,7 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
     → σ ⊢[ spec ] T ≈ pi q A′ B
     → σ ⊢[ spec ] A ≈ A′
     → CopyOk σ q A′
+    → (B ≡ ivl → ⊥)
     → σ , ext Γ q A′ ⊢[ m ] t ⇐ B ⊣ (u0 ∷ us)
     → checkBound m q u0 ≡ ok tt
     → σ , Γ ⊢[ m ] lam q A t ⇐ T ⊣ us
@@ -478,6 +484,8 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
   -- The expected type is read through ≈ (Check: viewProd).
   ⇐-pair : ∀ {m T A B a b au bu uses}
     → σ ⊢[ spec ] T ≈ prod A B
+    → (A ≡ ivl → ⊥)
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] a ⇐ A ⊣ au
     → σ , Γ ⊢[ m ] b ⇐ B ⊣ bu
     → combine m au bu ≡ ok uses
@@ -733,11 +741,11 @@ data _,_⊢_≈ᵇL_ σ Γ where
 ⇐-≈ : ∀ {σ n} {Γ : Ctx n} {m e A A′ u}
   → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ ⊢[ spec ] A ≈ A′ → σ , Γ ⊢[ m ] e ⇐ A′ ⊣ u
 ⇐-≈ (⇐-conv D c) c′ = ⇐-conv D (≈-trans c c′)
-⇐-≈ (⇐-lam W c cA rok D b) c′ = ⇐-lam W (≈-trans (≈-sym c′) c) cA rok D b
+⇐-≈ (⇐-lam W c cA rok ni D b) c′ = ⇐-lam W (≈-trans (≈-sym c′) c) cA rok ni D b
 ⇐-≈ (⇐-refl c cab nr) c′ = ⇐-refl (≈-trans (≈-sym c′) c) cab nr
 ⇐-≈ (⇐-plam c nr Dt b b0 b1) c′ = ⇐-plam (≈-trans (≈-sym c′) c) nr Dt b b0 b1
 ⇐-≈ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) c′ = ⇐-ctor sp (≈-trans (≈-sym c′) c) lk lps lidx lkc ip Ar cR
-⇐-≈ (⇐-pair c Da Db cu) c′ = ⇐-pair (≈-trans (≈-sym c′) c) Da Db cu
+⇐-≈ (⇐-pair c niA niB Da Db cu) c′ = ⇐-pair (≈-trans (≈-sym c′) c) niA niB Da Db cu
 ⇐-≈ (⇐-letp De c Dt bb ba cu) c′ =
   ⇐-letp De c (⇐-≈ Dt (≈-ren Fin.suc (≈-ren Fin.suc c′))) bb ba cu
 ⇐-≈ (⇐-unf Ds cA c ng sh Dp bnd cu) c′ =

@@ -150,25 +150,38 @@ defmodule Muro.PathTest do
       assert text =~ "accept examples/path_funext.muro\n"
       assert text =~ "2 books: 2 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
-      large_dir = System.tmp_dir!()
-      large_name = "muro_path_large_#{System.unique_integer([:positive])}.muro"
-      large_tmp = Path.join(large_dir, large_name)
+      refuse_dir = System.tmp_dir!()
+      uid = System.unique_integer([:positive])
+
+      refuse_cases = [
+        {"muro_path_large_#{uid}.muro", "def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}\n"},
+        {"muro_path_lam_ivl_#{uid}.muro", "def bad : evidence Nat := (λ (x : Nat) → i0) 0\n"},
+        {"muro_path_pair_ivl_#{uid}.muro",
+         "def bad : evidence Nat := let (a, b) = (i0, i1) in 0\n"}
+      ]
 
       try do
-        File.write!(large_tmp, "def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}\n")
+        for {name, body} <- refuse_cases do
+          File.write!(Path.join(refuse_dir, name), body)
+        end
 
         assert {:ok, refuse_text} =
                  Agree.run(
-                   root: large_dir,
+                   root: refuse_dir,
                    checker: Path.expand(checker),
-                   paths: [large_name],
+                   paths: Enum.map(refuse_cases, &elem(&1, 0)),
                    allow: Path.expand("scripts/agda-agree/allow.txt")
                  )
 
-        assert refuse_text =~ "refuse #{large_name}\n"
-        assert refuse_text =~ "1 books: 0 accept, 1 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        for {name, _} <- refuse_cases do
+          assert refuse_text =~ "refuse #{name}\n"
+        end
+
+        assert refuse_text =~ "3 books: 0 accept, 3 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
-        File.rm(large_tmp)
+        for {name, _} <- refuse_cases do
+          File.rm(Path.join(refuse_dir, name))
+        end
       end
     end
   end
@@ -605,8 +618,8 @@ defmodule Muro.PathTest do
         assert Muro.check_file(tmp) == :ok
         assert {:ok, elixir_src} = Muro.emit_file(tmp, Muro.PathToolsOut)
         assert elixir_src =~ "def call_keep("
-        assert {:ok, cobol_files} = Muro.emit_cobol(tmp)
-        assert is_list(cobol_files) and cobol_files != []
+        assert {:ok, [cob_path | _]} = Muro.emit_cobol(tmp)
+        assert is_binary(cob_path)
 
         assert {:ok, book} = Load.file(tmp)
         assert {:ok, ir_funs} = Muro.IR.elaborate(Prelude.for_emit(book))
@@ -685,6 +698,21 @@ defmodule Muro.PathTest do
       # Line 9: `      | box x => x` (`x` at column 12, inferred via `p @ j : Box Nat`).
       hover_x = Muro.Lsp.Analyze.hover(analysis, %{"line" => 9, "character" => 12})
       assert hover_x["contents"]["value"] =~ "x : Nat"
+    end
+
+    test "interval sort I cannot sit in inferred lambda codomains, pairs, or letp" do
+      for src <- [
+            "def bad : evidence Nat := let (a, b) = (i0, i1) in 0",
+            "def bad : spec Nat := let (a, b) = (i0, i1) in 0",
+            "def bad : evidence Nat := (λ (x : Nat) → i0) 0",
+            "def bad : spec Nat := (λ (x : Nat) → i0) 0",
+            "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (i : I) → let (a, b) = (i, 0) in b",
+            "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (i : I) → let (a, b) = (0, i) in a",
+            "def bad : evidence Nat := let (a, b) = (0, 1) in (λ (x : Nat) → let (c, d) = (a, b) in i0) 0"
+          ] do
+        assert {:error, msg} = check_src(src)
+        assert msg =~ "interval sort I is not a type"
+      end
     end
   end
 end

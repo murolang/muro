@@ -815,6 +815,7 @@ data _,_⊢[_]_⇒_ σ Γ where
   ⇒-lam : ∀ {m q A t B}
     → σ , Γ ⊢ A wf
     → σ , ext Γ q A ⊢[ m ] t ⇒ B
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] lam q A t ⇒ pi q A B
 
   ⇒-app-aff : ∀ {m A B f a}
@@ -901,8 +902,10 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ spec ] prod A B ⇒ typ
 
   ⇒-pair : ∀ {m A B a b}
-    → σ , Γ ⊢[ m ] a ⇐ A
-    → σ , Γ ⊢[ m ] b ⇐ B
+    → σ , Γ ⊢[ m ] a ⇒ A
+    → (A ≡ ivl → ⊥)
+    → σ , Γ ⊢[ m ] b ⇒ B
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] pair a b ⇒ prod A B
 
   -- let in inference mode: the body's type must not mention the two
@@ -1083,7 +1086,7 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl
     → σ , Γ ⊢[ m ] inot r ⇒ ivl
 
-  ⇒-pathP : ∀ {A a0 a1}                               -- fiber small
+  ⇒-pathP : ∀ {A a0 a1}
     → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
     → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0
     → σ , Γ ⊢[ spec ] a1 ⇐ inst A i1
@@ -1104,6 +1107,7 @@ data _,_⊢[_]_⇐_ σ Γ where
   ⇐-lam : ∀ {m q A A′ t B}
     → σ , Γ ⊢ A wf
     → A ≈[ σ ] A′
+    → (B ≡ ivl → ⊥)
     → σ , ext Γ q A′ ⊢[ m ] t ⇐ B
     → σ , Γ ⊢[ m ] lam q A t ⇐ pi q A′ B
 
@@ -1112,10 +1116,13 @@ data _,_⊢[_]_⇐_ σ Γ where
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] rfl ⇐ idt A a b
 
-  -- Path abstraction against a dependent path type. Proved in Judgement.⇐-plam.
+  -- Path abstraction against a dependent path type. The proved rule
+  -- Judgement.⇐-plam uses directed boundary equivalence ≈ᵇ on endpoints.
   ⇐-plam : ∀ {m A a0 a1 t}
     → eqMode m run ≡ false
     → σ , ext Γ reuse ivl ⊢[ m ] t ⇐ A
+    → inst t i0 ≈[ σ ] a0
+    → inst t i1 ≈[ σ ] a1
     → σ , Γ ⊢[ m ] plam t ⇐ pathP A a0 a1
 
   ⇐-ctor : ∀ {m di ci params args d}
@@ -1123,6 +1130,8 @@ data _,_⊢[_]_⇐_ σ Γ where
     → σ , Γ ⊢[ m ] appsFrom (ctor di ci) args ⇐ appsFrom (dty di) params
 
   ⇐-pair : ∀ {m A B a b}
+    → (A ≡ ivl → ⊥)
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] a ⇐ A
     → σ , Γ ⊢[ m ] b ⇐ B
     → σ , Γ ⊢[ m ] pair a b ⇐ prod A B
@@ -1276,6 +1285,14 @@ floatIdOk : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
 floatIdOk k σ A =
   floatIdForbidden k σ A >>= λ b →
   guard "kernel identity is not defined on F32" (not b)
+
+-- The interval sort I is not a type and cannot sit as a function
+-- codomain or a pair component.
+notIvl : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
+notIvl k σ T with whnf k σ T
+... | fail m = fail m
+... | ok ivl = fail "interval sort I is not a type"
+... | ok _   = ok tt
 
 i64two : ∀ {n} → Tm n
 i64two = word (wlit ki64 2) []
@@ -2869,6 +2886,7 @@ mutual
      then isCopy k σ A >>= guard notCopy
      else ok tt) >>
     infer k σ (lamRec rs) (ext Γ q A) m t >>= λ (B , uses) →
+    notIvl k σ B >>
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok (pi q A B , us)
 
@@ -3001,7 +3019,9 @@ mutual
   -- ⇒-pair
   infer′ k σ rs Γ (pair a b) m _ =
     infer k σ rs Γ m a >>= λ (A , au) →
+    notIvl k σ A >>
     infer k σ rs Γ m b >>= λ (B , bu) →
+    notIvl k σ B >>
     combine m au bu >>= λ uses →
     ok (prod A B , uses)
 
@@ -3114,7 +3134,7 @@ mutual
     if eqMode m run then fail "no promotion: interval reversal in run mode"
     else check k σ rs Γ m r ivl >>= λ u → ok (ivl , u)
 
-  -- ⇒-pathP; the fiber must be small, because papp projects into it.
+  -- ⇒-pathP: the fiber must be small, like ⇒-pi and ⇒-prod.
   infer′ k σ rs Γ (pathP _ _ _) run _  = fail "no promotion: path type is an erased term"
   infer′ k σ rs Γ (pathP _ _ _) evid _ = fail "no promotion: path type is an erased term"
   infer′ k σ rs Γ (pathP A a0 a1) spec _ =
@@ -3390,6 +3410,8 @@ mutual
   -- ⇐-pair
   check′ k σ rs Γ m (pair a b) T =
     viewProd k σ T >>= λ (A , B) →
+    notIvl k σ A >>
+    notIvl k σ B >>
     check k σ rs Γ m a A >>= λ au →
     check k σ rs Γ m b B >>= λ bu →
     combine m au bu
@@ -3526,6 +3548,7 @@ mutual
     checkTy k σ rs Γ A >>
     conv k σ A A′ >>
     (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt) >>
+    notIvl k σ B >>
     check k σ (lamRec rs) (ext Γ q A′) m t B >>= λ uses →
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok us

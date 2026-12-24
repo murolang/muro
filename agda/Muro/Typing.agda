@@ -154,6 +154,7 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨ A wf
     → σ ⊢[ spec ] A ≈ A′
     → CopyOk σ q A′
+    → (B ≡ ivl → ⊥)
     → σ , ext Γ q A′ ⊨[ m ] t ∶ B
     → σ , Γ ⊨⁰[ m ] lam q A t ∶ pi q A′ B
 
@@ -246,6 +247,8 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨⁰[ spec ] prod A B ∶ typ
 
   t-pair : ∀ {m a b A B}
+    → (A ≡ ivl → ⊥)
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊨[ m ] a ∶ A
     → σ , Γ ⊨[ m ] b ∶ B
     → σ , Γ ⊨⁰[ m ] pair a b ∶ prod A B
@@ -523,7 +526,7 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode ≤ᵐ-spec t-unit = t-unit
 ⊨⁰-mode ≤ᵐ-spec t-empty = t-empty
 ⊨⁰-mode ≤ᵐ-spec (t-pi W D) = t-pi W D
-⊨⁰-mode h (t-lam W c rok D) = t-lam W c rok (⊨-mode h D)
+⊨⁰-mode h (t-lam W c rok ni D) = t-lam W c rok ni (⊨-mode h D)
 ⊨⁰-mode h (t-app-aff Df Da) = t-app-aff (⊨-mode h Df) (⊨-mode h Da)
 ⊨⁰-mode h (t-app-era Df Da) = t-app-era (⊨-mode h Df) Da
 ⊨⁰-mode h (t-app-reuse Df isd Da) = t-app-reuse (⊨-mode h Df) isd (⊨-mode h Da)
@@ -540,7 +543,7 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h (t-def {d = d} lk al) = t-def lk (allowedDef-mono (Def.dmode d) h al)
 ⊨⁰-mode h (t-ann W D) = t-ann W (⊨-mode h D)
 ⊨⁰-mode ≤ᵐ-spec (t-prod DA DB) = t-prod DA DB
-⊨⁰-mode h (t-pair Da Db) = t-pair (⊨-mode h Da) (⊨-mode h Db)
+⊨⁰-mode h (t-pair niA niB Da Db) = t-pair niA niB (⊨-mode h Da) (⊨-mode h Db)
 ⊨⁰-mode h (t-letp De Dt) = t-letp (⊨-mode h De) (⊨-mode h Dt)
 ⊨⁰-mode ≤ᵐ-spec (t-nu D) = t-nu D
 ⊨⁰-mode h (t-unf Ds Df) = t-unf (⊨-mode h Ds) (⊨-mode h Df)
@@ -866,6 +869,53 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ≈ᵇ⊨L-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ us vs}
   → Ren ρ Γ Δ → σ , Γ ⊢ us ≈ᵇ⊨L vs → σ , Δ ⊢ renList ρ us ≈ᵇ⊨L renList ρ vs
 
+ren-notIvl : ∀ {n m} (ρ : Fin n → Fin m) {T : Tm n} → (T ≡ ivl → ⊥) → ren ρ T ≡ ivl → ⊥
+ren-notIvl _ {ivl} h refl = h refl
+ren-notIvl _ {var _} _ ()
+ren-notIvl _ {typ} _ ()
+ren-notIvl _ {pi _ _ _} _ ()
+ren-notIvl _ {lam _ _ _} _ ()
+ren-notIvl _ {app _ _} _ ()
+ren-notIvl _ {nat} _ ()
+ren-notIvl _ {ze} _ ()
+ren-notIvl _ {su _} _ ()
+ren-notIvl _ {unit} _ ()
+ren-notIvl _ {one} _ ()
+ren-notIvl _ {empty} _ ()
+ren-notIvl _ {dty _} _ ()
+ren-notIvl _ {ctor _ _} _ ()
+ren-notIvl _ {mData _ _ _ _} _ ()
+ren-notIvl _ {mNat _ _ _ _} _ ()
+ren-notIvl _ {mEmp _ _} _ ()
+ren-notIvl _ {mUnit _ _ _} _ ()
+ren-notIvl _ {idt _ _ _} _ ()
+ren-notIvl _ {rfl} _ ()
+ren-notIvl _ {rwt _ _ _} _ ()
+ren-notIvl _ {def _} _ ()
+ren-notIvl _ {ann _ _} _ ()
+ren-notIvl _ {prod _ _} _ ()
+ren-notIvl _ {pair _ _} _ ()
+ren-notIvl _ {letp _ _} _ ()
+ren-notIvl _ {nu _} _ ()
+ren-notIvl _ {unf _ _} _ ()
+ren-notIvl _ {ucons _} _ ()
+ren-notIvl _ {i64} _ ()
+ren-notIvl _ {f32ty} _ ()
+ren-notIvl _ {tensor _ _} _ ()
+ren-notIvl _ {addi _ _} _ ()
+ren-notIvl _ {muli _ _} _ ()
+ren-notIvl _ {addt _ _} _ ()
+ren-notIvl _ {toi64 _} _ ()
+ren-notIvl _ {packi _ _} _ ()
+ren-notIvl _ {word _ _} _ ()
+ren-notIvl _ {f32 _ _} _ ()
+ren-notIvl _ {i0} _ ()
+ren-notIvl _ {i1} _ ()
+ren-notIvl _ {inot _} _ ()
+ren-notIvl _ {pathP _ _ _} _ ()
+ren-notIvl _ {plam _} _ ()
+ren-notIvl _ {papp _ _} _ ()
+
 ⊨-ren {ρ = ρ} r (conv D c) = conv (⊨⁰-ren r D) (≈-ren ρ c)
 
 ⊨⁰-ren {ρ = ρ} {Γ} {Δ} {m} r (t-var {x = x} v) with r x
@@ -879,8 +929,8 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ⊨⁰-ren r t-unit = t-unit
 ⊨⁰-ren r t-empty = t-empty
 ⊨⁰-ren r (t-pi W D) = t-pi (wf-ren r W) (⊨-ren (Ren-lift r _ _) D)
-⊨⁰-ren {ρ = ρ} r (t-lam {q = q} W c rok D) =
-  t-lam (wf-ren r W) (≈-ren ρ c) (CopyOk-ren ρ q rok) (⊨-ren (Ren-lift r _ _) D)
+⊨⁰-ren {ρ = ρ} r (t-lam {q = q} W c rok ni D) =
+  t-lam (wf-ren r W) (≈-ren ρ c) (CopyOk-ren ρ q rok) (ren-notIvl (lift ρ) ni) (⊨-ren (Ren-lift r _ _) D)
 ⊨⁰-ren {ρ = ρ} r (t-app-aff {a = a} {B = B} Df Da) rewrite ren-inst ρ B a =
   t-app-aff (⊨-ren r Df) (⊨-ren r Da)
 ⊨⁰-ren {ρ = ρ} r (t-app-era {a = a} {B = B} Df Da) rewrite ren-inst ρ B a =
@@ -938,7 +988,8 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
 ⊨⁰-ren {ρ = ρ} r (t-def {d = d} lk al) rewrite closed-ren ρ (Def.dtype d) = t-def lk al
 ⊨⁰-ren r (t-ann W D) = t-ann (wf-ren r W) (⊨-ren r D)
 ⊨⁰-ren r (t-prod DA DB) = t-prod (⊨-ren r DA) (⊨-ren r DB)
-⊨⁰-ren r (t-pair Da Db) = t-pair (⊨-ren r Da) (⊨-ren r Db)
+⊨⁰-ren {ρ = ρ} r (t-pair niA niB Da Db) =
+  t-pair (ren-notIvl ρ niA) (ren-notIvl ρ niB) (⊨-ren r Da) (⊨-ren r Db)
 ⊨⁰-ren {ρ = ρ} r (t-letp {A = A} {B} {C} De Dt) =
   t-letp (⊨-ren r De)
     (⊨-≡ (trans (ren-wk (lift ρ) (wk C)) (cong wk (ren-wk ρ C)))
@@ -1357,6 +1408,70 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ≤-fieldMode lm affine = lm
 ≤-fieldMode lm reuse  = lm
 
+no-⊨-ivl : ∀ {σ n} {Γ : Ctx n} {m T} → σ , Γ ⊨[ m ] ivl ∶ T → ⊥
+no-⊨-ivl (conv (t-ctor () _) _)
+
+sub-notIvl : ∀ {n k} {τ : Fin n → Tm k}
+  → (∀ x → τ x ≡ ivl → ⊥) → {T : Tm n} → (T ≡ ivl → ⊥) → sub τ T ≡ ivl → ⊥
+sub-notIvl h {var x} _ eq = h x eq
+sub-notIvl _ {ivl} h refl = h refl
+sub-notIvl _ {typ} _ ()
+sub-notIvl _ {pi _ _ _} _ ()
+sub-notIvl _ {lam _ _ _} _ ()
+sub-notIvl _ {app _ _} _ ()
+sub-notIvl _ {nat} _ ()
+sub-notIvl _ {ze} _ ()
+sub-notIvl _ {su _} _ ()
+sub-notIvl _ {unit} _ ()
+sub-notIvl _ {one} _ ()
+sub-notIvl _ {empty} _ ()
+sub-notIvl _ {dty _} _ ()
+sub-notIvl _ {ctor _ _} _ ()
+sub-notIvl _ {mData _ _ _ _} _ ()
+sub-notIvl _ {mNat _ _ _ _} _ ()
+sub-notIvl _ {mEmp _ _} _ ()
+sub-notIvl _ {mUnit _ _ _} _ ()
+sub-notIvl _ {idt _ _ _} _ ()
+sub-notIvl _ {rfl} _ ()
+sub-notIvl _ {rwt _ _ _} _ ()
+sub-notIvl _ {def _} _ ()
+sub-notIvl _ {ann _ _} _ ()
+sub-notIvl _ {prod _ _} _ ()
+sub-notIvl _ {pair _ _} _ ()
+sub-notIvl _ {letp _ _} _ ()
+sub-notIvl _ {nu _} _ ()
+sub-notIvl _ {unf _ _} _ ()
+sub-notIvl _ {ucons _} _ ()
+sub-notIvl _ {i64} _ ()
+sub-notIvl _ {f32ty} _ ()
+sub-notIvl _ {tensor _ _} _ ()
+sub-notIvl _ {addi _ _} _ ()
+sub-notIvl _ {muli _ _} _ ()
+sub-notIvl _ {addt _ _} _ ()
+sub-notIvl _ {toi64 _} _ ()
+sub-notIvl _ {packi _ _} _ ()
+sub-notIvl _ {word _ _} _ ()
+sub-notIvl _ {f32 _ _} _ ()
+sub-notIvl _ {i0} _ ()
+sub-notIvl _ {i1} _ ()
+sub-notIvl _ {inot _} _ ()
+sub-notIvl _ {pathP _ _ _} _ ()
+sub-notIvl _ {plam _} _ ()
+sub-notIvl _ {papp _ _} _ ()
+
+lifts-notIvl : ∀ {n k} {τ : Fin n → Tm k}
+  → (∀ x → τ x ≡ ivl → ⊥) → ∀ x → lifts τ x ≡ ivl → ⊥
+lifts-notIvl _ zero ()
+lifts-notIvl h (suc x) eq = ren-notIvl suc (h x) eq
+
+inst-notIvl : ∀ {σ n} {Γ : Ctx n} {m s A} {T : Tm (suc n)}
+  → σ , Γ ⊨[ m ] s ∶ A → (T ≡ ivl → ⊥) → inst T s ≡ ivl → ⊥
+inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
+  where
+  go : ∀ x → instσ s x ≡ ivl → ⊥
+  go zero eq = no-⊨-ivl (subst (λ e → σ , Γ ⊨[ m ] e ∶ A) eq Ds)
+  go (suc _) ()
+
 ⊨-sub {τ = τ} lm s (conv D c) = conv-≈ (⊨⁰-sub lm s D) (≈-sub τ c)
 
 ⊨⁰-sub lm s (t-var {x = x} v) = ⊨-mode (modeFor-≤ v lm) (s x)
@@ -1368,8 +1483,9 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub lm s t-empty = conv t-empty ≈-refl
 ⊨⁰-sub lm s (t-pi W D) =
   conv (t-pi (wf-sub s W) (⊨-sub ≤ᵐ-spec-top (Subst-lifts s _ _) D)) ≈-refl
-⊨⁰-sub {τ = τ} lm s (t-lam {q = q} W c rok D) =
+⊨⁰-sub {σ = σ} {m₀ = m₀} {τ = τ} {Γ = Γ} {Δ = Δ} lm s (t-lam {q = q} W c rok ni D) =
   conv (t-lam (wf-sub s W) (≈-sub τ c) (CopyOk-sub τ q rok)
+          (sub-notIvl (lifts-notIvl (λ x eq → no-⊨-ivl (subst (λ e → σ , Δ ⊨[ modeFor (qtyOf Γ x) m₀ ] e ∶ sub τ (typOf Γ x)) eq (s x)))) ni)
           (⊨-sub lm (Subst-lifts s _ _) D)) ≈-refl
 ⊨⁰-sub {τ = τ} lm s (t-app-aff {a = a} {B = B} Df Da) =
   conv (t-app-aff (⊨-sub lm s Df) (⊨-sub lm s Da)) (≈-≡ (sym (sub-inst τ B a)))
@@ -1424,7 +1540,9 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub lm s (t-ann W D) = conv (t-ann (wf-sub s W) (⊨-sub lm s D)) ≈-refl
 ⊨⁰-sub lm s (t-prod DA DB) =
   conv (t-prod (⊨-sub ≤ᵐ-spec-top s DA) (⊨-sub ≤ᵐ-spec-top s DB)) ≈-refl
-⊨⁰-sub lm s (t-pair Da Db) = conv (t-pair (⊨-sub lm s Da) (⊨-sub lm s Db)) ≈-refl
+⊨⁰-sub {σ = σ} {m₀ = m₀} {τ = τ} {Γ = Γ} {Δ = Δ} lm s (t-pair niA niB Da Db) =
+  let sni = λ x eq → no-⊨-ivl (subst (λ e → σ , Δ ⊨[ modeFor (qtyOf Γ x) m₀ ] e ∶ sub τ (typOf Γ x)) eq (s x))
+  in conv (t-pair (sub-notIvl sni niA) (sub-notIvl sni niB) (⊨-sub lm s Da) (⊨-sub lm s Db)) ≈-refl
 ⊨⁰-sub {τ = τ} lm s (t-letp {A = A} {B} {C} De Dt) =
   conv (t-letp (⊨-sub lm s De)
           (⊨-≡ (trans (sub-wk (lifts τ) (wk C)) (cong wk (sub-wk τ C)))
@@ -1462,8 +1580,7 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
 ⊨⁰-sub {τ = τ} lm s (t-pathP {A = A} DA Da0 Da1) =
   conv (t-pathP (⊨-sub ≤ᵐ-spec-top (Subst-lifts s reuse ivl) DA)
           (⊨-≡ (sub-inst τ A i0) (⊨-sub ≤ᵐ-spec-top s Da0))
-          (⊨-≡ (sub-inst τ A i1) (⊨-sub ≤ᵐ-spec-top s Da1)))
-    ≈-refl
+          (⊨-≡ (sub-inst τ A i1) (⊨-sub ≤ᵐ-spec-top s Da1))) ≈-refl
 ⊨⁰-sub {σ = σ} {τ = τ} {Δ = Δ} lm s (t-plam {a0 = a0} {a1 = a1} {t = t} Dt b0 b1) =
   conv (t-plam (⊨-sub lm (Subst-lifts s reuse ivl) Dt)
           (subst (λ lhs → σ , Δ ⊢ lhs ≈ᵇ⊨ sub τ a0) (sub-inst τ t i0) (≈ᵇ⊨-sub s b0))
@@ -1606,8 +1723,8 @@ forget-⇒ ⇒-nat = conv t-nat ≈-refl
 forget-⇒ ⇒-unit = conv t-unit ≈-refl
 forget-⇒ ⇒-empty = conv t-empty ≈-refl
 forget-⇒ (⇒-pi W D) = conv (t-pi (forget-wf W) (forget-⇐ D)) ≈-refl
-forget-⇒ (⇒-lam W rok D _) =
-  conv (t-lam (forget-wf W) ≈-refl rok (forget-⇒ D)) ≈-refl
+forget-⇒ (⇒-lam W rok D ni _) =
+  conv (t-lam (forget-wf W) ≈-refl rok ni (forget-⇒ D)) ≈-refl
 forget-⇒ (⇒-app-aff Df c Da _) =
   conv (t-app-aff (conv-≈ (forget-⇒ Df) c) (forget-⇐ Da)) ≈-refl
 forget-⇒ (⇒-app-era Df c Da) =
@@ -1637,7 +1754,7 @@ forget-⇒ (⇒-mData {d = mkData _ _ (_ ∷ _) _} De c lk ars≡ lps lis (_ , M
 forget-⇒ (⇒-def lk al) = conv (t-def lk al) ≈-refl
 forget-⇒ (⇒-ann W D) = conv (t-ann (forget-wf W) (forget-⇐ D)) ≈-refl
 forget-⇒ (⇒-prod DA DB) = conv (t-prod (forget-⇐ DA) (forget-⇐ DB)) ≈-refl
-forget-⇒ (⇒-pair Da Db _) = conv (t-pair (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
+forget-⇒ (⇒-pair Da niA Db niB _) = conv (t-pair niA niB (forget-⇒ Da) (forget-⇒ Db)) ≈-refl
 forget-⇒ (⇒-letp De c Dt cT _ _ _) =
   conv (t-letp (conv-≈ (forget-⇒ De) c) (conv-≈ (forget-⇒ Dt) cT)) ≈-refl
 forget-⇒ (⇒-nu _ _ _ D) = conv (t-nu (forget-⇐ D)) ≈-refl
@@ -1660,14 +1777,14 @@ forget-⇒ (⇒-pathP DA Da0 Da1) = conv (t-pathP (forget-⇐ DA) (forget-⇐ Da
 forget-⇒ (⇒-papp _ Dp c Dr _) = conv (t-papp (conv-≈ (forget-⇒ Dp) c) (forget-⇐ Dr)) ≈-refl
 
 forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
-forget-⇐ (⇐-lam W cT c rok D _) =
-  conv (t-lam (forget-wf W) c rok (forget-⇐ D)) (≈-sym cT)
+forget-⇐ (⇐-lam W cT c rok ni D _) =
+  conv (t-lam (forget-wf W) c rok ni (forget-⇐ D)) (≈-sym cT)
 forget-⇐ (⇐-refl cT c _) = conv (t-rfl c) (≈-sym cT)
 forget-⇐ (⇐-plam cT _ Dt _ b0 b1) =
   conv (t-plam (forget-⇐ Dt) (forget-≈ᵇ b0) (forget-≈ᵇ b1)) (≈-sym cT)
 forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
   conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
-forget-⇐ (⇐-pair cT Da Db _) = conv (t-pair (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
+forget-⇐ (⇐-pair cT niA niB Da Db _) = conv (t-pair niA niB (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
 forget-⇐ (⇐-letp De c Dt _ _ _) =
   conv (t-letp (conv-≈ (forget-⇒ De) c) (forget-⇐ Dt)) ≈-refl
 forget-⇐ (⇐-unf Ds cA c st sh Dp _ _) =
@@ -1793,7 +1910,7 @@ ctor-inv () t-nat
 ctor-inv () t-unit
 ctor-inv () t-empty
 ctor-inv () (t-pi _ _)
-ctor-inv () (t-lam _ _ _ _)
+ctor-inv () (t-lam _ _ _ _ _)
 ctor-inv () (t-idt _ _ _)
 ctor-inv () (t-rfl _)
 ctor-inv () (t-rwt _ _ _)
@@ -1805,7 +1922,7 @@ ctor-inv () (t-mData _ _ _ _ _ _ _)
 ctor-inv () (t-def _ _)
 ctor-inv () (t-ann _ _)
 ctor-inv () (t-prod _ _)
-ctor-inv () (t-pair _ _)
+ctor-inv () (t-pair _ _ _ _)
 ctor-inv () (t-letp _ _)
 ctor-inv () (t-nu _)
 ctor-inv () (t-unf _ _)
@@ -2133,18 +2250,19 @@ pres-ι-unf : ∀ {σ n} {Γ : Ctx n} {m q q′ A S Eh s h t T T′ G fam}
   → σ ⊢[ spec ] T ≈ T′
   → unfStepOf T T′ ≡ ok (G , fam)
   → σ , Γ ⊨[ m ] pair (inst h s) (unf (inst t s) (lam q′ A (pair h t))) ∶ G
-pres-ι-unf {m = m} {q′ = q′} Ds (conv (t-lam {q = q′} {A′ = A′} W cAnn rok Dbody) cpi) cU cT st
+pres-ι-unf {m = m} {q′ = q′} Ds (conv (t-lam {q = q′} {A′ = A′} W cAnn rok ni Dbody) cpi) cU cT st
   with ≈-pi-inj cpi
 ... | refl , cA′ , cB with Dbody
-... | conv (t-pair Dh Dt) cp with ≈-prod-inj (≈-trans cp cB)
+... | conv (t-pair niH niT Dh Dt) cp with ≈-prod-inj (≈-trans cp cB)
 ... | cH , cTail =
   let Darg = ⊨-mode (≤ᵐ-modeFor q′ m) (conv-≈ Ds (≈-sym cA′))
-      Dhead = conv-≈ (⊨-inst ≤ᵐ-refl Dh Darg)
-                (≈-trans (≈-sub (instσ _) cH) (≈-≡ (inst-wk _ _)))
+      Dhead₀ = ⊨-inst ≤ᵐ-refl Dh Darg
+      cHead = ≈-trans (≈-sub (instσ _) cH) (≈-≡ (inst-wk _ _))
       Dnext = conv-≈ (⊨-inst ≤ᵐ-refl Dt Darg)
                 (≈-trans (≈-sub (instσ _) cTail) (≈-≡ (inst-wk _ _)))
-      Dtail = conv (t-unf Dnext (conv (t-lam W cAnn rok Dbody) cpi)) ≈-refl
-  in conv-≈ (conv (t-pair Dhead Dtail) ≈-refl) (stream-goal cU cT st)
+      Dtail = conv (t-unf Dnext (conv (t-lam W cAnn rok ni Dbody) cpi)) ≈-refl
+  in conv-≈ (conv (t-pair (inst-notIvl Darg niH) (λ ()) Dhead₀ Dtail) (≈-prod cHead ≈-refl))
+       (stream-goal cU cT st)
 
 pres-ι-unfG : ∀ {σ n} {Γ : Ctx n} {m q s S A h t T0 Eh G0 fam0 T T′ G fam}
   → σ , Γ ⊨[ m ] s ∶ S
@@ -2158,15 +2276,16 @@ pres-ι-unfG : ∀ {σ n} {Γ : Ctx n} {m q s S A h t T0 Eh G0 fam0 T T′ G fam
   → σ , Γ ⊨[ m ] pair (inst h s) (unf (inst t s) (lam q A (pair h t))) ∶ G
 pres-ι-unfG {m = m} {q = q} {S = S} {A = A} {Eh = Eh} Ds cA stG sh Dp cU cT st
   rewrite sh with stG | Dp
-... | refl | conv (t-pair Dh Dt) cp =
+... | refl | conv (t-pair niH niT Dh Dt) cp =
   let Darg = ⊨-mode (≤ᵐ-modeFor q m) Ds
-      Dhead = conv-≈ (⊨-inst ≤ᵐ-refl Dh Darg)
-                (≈-trans (≈-sub (instσ _) (proj₁ (≈-prod-inj cp)))
-                  (≈-trans (≈-≡ (inst-wk (inst (wk Eh) S) _)) (≈-≡ (inst-wk Eh _))))
+      Dhead₀ = ⊨-inst ≤ᵐ-refl Dh Darg
+      cHead = ≈-trans (≈-sub (instσ _) (proj₁ (≈-prod-inj cp)))
+                (≈-trans (≈-≡ (inst-wk (inst (wk Eh) S) _)) (≈-≡ (inst-wk Eh _)))
       Dnext = conv-≈ (⊨-inst ≤ᵐ-refl Dt Darg)
                 (≈-trans (≈-sub (instσ _) (proj₂ (≈-prod-inj cp))) (≈-≡ (inst-wk S _)))
       Dtail = conv (t-unfG Dnext cA refl refl Dp) ≈-refl
-  in conv-≈ (conv (t-pair Dhead Dtail) ≈-refl) (stream-goal cU cT st)
+  in conv-≈ (conv (t-pair (inst-notIvl Darg niH) (λ ()) Dhead₀ Dtail) (≈-prod cHead ≈-refl))
+       (stream-goal cU cT st)
 
 pres-ιp : ∀ {σ n} {Γ : Ctx n} {m s q A h t T T′ G fam}
   → WfSig σ
@@ -2558,9 +2677,10 @@ pres-ιr : ∀ {σ n} {Γ : Ctx n} {m q s S A h t T0 G0 T T′ G fam}
   → unfStepOf T T′ ≡ ok (G , fam)
   → σ , Γ ⊨[ m ] pair (inst h s) (inst t s) ∶ G
 pres-ιr {m = m} {q = q} {G0 = G0} Ds _ stG Dp cS c st with Dp
-... | conv (t-pair Dh Dt) cp =
+... | conv (t-pair niH niT Dh Dt) cp =
   let Darg = ⊨-mode (≤ᵐ-modeFor q m) Ds
-      Dread = conv-≈ (conv (t-pair (⊨-inst ≤ᵐ-refl Dh Darg) (⊨-inst ≤ᵐ-refl Dt Darg)) ≈-refl)
+      Dread = conv-≈ (conv (t-pair (inst-notIvl Darg niH) (inst-notIvl Darg niT)
+                             (⊨-inst ≤ᵐ-refl Dh Darg) (⊨-inst ≤ᵐ-refl Dt Darg)) ≈-refl)
                 (≈-trans (≈-sub (instσ _) cp) (≈-≡ (inst-wk G0 _)))
   in conv-≈ Dread (fam-goal stG cS c st)
 
@@ -2576,15 +2696,14 @@ pres-ι0 {σ = σ} {m = m} {q = q} {G = G} wf (conv (t-unf {S = S} {A = Eh} Ds D
   body : σ , _ ⊨[ m ] lam q _ (var zero) ∶ pi _ S (prod (wk Eh) (wk S))
     → σ , _ ⊨[ m ] pair _ _ ∶ S
     → σ , _ ⊨[ m ] pair _ (unf _ (lam q _ (var zero))) ∶ G
-  body (conv (t-lam _ _ _ (conv (t-var _) cB)) cpi) (conv (t-pair Da Db) cp)
+  body (conv (t-lam _ _ _ _ (conv (t-var _) cB)) cpi) (conv (t-pair niA niB Da Db) cp)
     with ≈-pi-inj cpi
   ... | refl , cDom , cCod =
     let cS = ≈-wk-inj (≈-trans (≈-sym (≈-ren suc cDom)) (≈-trans cB cCod))
         cEh , cTail = ≈-prod-inj (≈-trans cp cS)
         Dseed = conv-≈ Db cTail
         Dtail = conv (t-unf Dseed Df) ≈-refl
-        Dhead = conv-≈ Da cEh
-    in conv-≈ (conv (t-pair Dhead Dtail) ≈-refl) (stream-goal cU cT st)
+    in conv-≈ (conv (t-pair niA (λ ()) Da Dtail) (≈-prod cEh ≈-refl)) (stream-goal cU cT st)
 
 -- The step may be taken in any mode m′: δ is justified by the typing's
 -- allowedDef, not the step's.
@@ -2605,13 +2724,13 @@ step-≈ s = ≈-sym (≈-mode ≤ᵐ-spec-top (⟶→≈ s))
 pres⁰ wf (t-def {d = d} lk al) (δ lk′ _) with ok-inj (trans (sym lk) lk′)
 ... | refl = ⊨-mode (allowedDef→≤ᵐ (Def.dmode d) _ al) (closed-⊨ (wf _ _ lk))
 -- β
-pres⁰ wf (t-app-aff (conv (t-lam W c rok Dt) cpi) Da) β with ≈-pi-inj cpi
+pres⁰ wf (t-app-aff (conv (t-lam W c rok _ Dt) cpi) Da) β with ≈-pi-inj cpi
 ... | refl , cA , cB =
   conv-≈ (⊨-inst ≤ᵐ-refl Dt (conv-≈ Da (≈-sym cA))) (≈-sub _ cB)
-pres⁰ wf (t-app-era (conv (t-lam W c rok Dt) cpi) Da) β with ≈-pi-inj cpi
+pres⁰ wf (t-app-era (conv (t-lam W c rok _ Dt) cpi) Da) β with ≈-pi-inj cpi
 ... | refl , cA , cB =
   conv-≈ (⊨-inst ≤ᵐ-refl Dt (conv-≈ Da (≈-sym cA))) (≈-sub _ cB)
-pres⁰ wf (t-app-reuse (conv (t-lam W c rok Dt) cpi) isd Da) β with ≈-pi-inj cpi
+pres⁰ wf (t-app-reuse (conv (t-lam W c rok _ Dt) cpi) isd Da) β with ≈-pi-inj cpi
 ... | refl , cA , cB =
   conv-≈ (⊨-inst ≤ᵐ-refl Dt (conv-≈ Da (≈-sym cA))) (≈-sub _ cB)
 -- congruence in the function
@@ -2643,7 +2762,7 @@ pres⁰ wf (t-mData {is = is} {P = P} De lk ars≡ lps lis M Bs) (mData-e s) =
 -- ann
 pres⁰ wf (t-ann W D) ann-e = D
 -- let (a, b) = (a₀, b₀) in t
-pres⁰ {Γ = Γ} wf (t-letp {t = t} {A = A} {C = C} (conv (t-pair {a = a} {b} Da Db) cp) Dt) ι-letp
+pres⁰ {Γ = Γ} wf (t-letp {t = t} {A = A} {C = C} (conv (t-pair {a = a} {b} _ _ Da Db) cp) Dt) ι-letp
   with ≈-prod-inj cp
 ... | cA , cB =
   ⊨-≡ (inst-wk C a)
@@ -2662,12 +2781,12 @@ pres⁰ wf t-nat ()
 pres⁰ wf t-unit ()
 pres⁰ wf t-empty ()
 pres⁰ wf (t-pi _ _) ()
-pres⁰ wf (t-lam _ _ _ _) ()
+pres⁰ wf (t-lam _ _ _ _ _) ()
 pres⁰ wf (t-idt _ _ _) ()
 pres⁰ wf (t-rfl _) ()
 pres⁰ wf (t-dty _) ()
 pres⁰ wf (t-prod _ _) ()
-pres⁰ wf (t-pair _ _) ()
+pres⁰ wf (t-pair _ _ _ _) ()
 pres⁰ wf (t-nu _) ()
 pres⁰ wf t-f32ty ()
 pres⁰ wf t-wbool ()
@@ -2689,7 +2808,7 @@ pres⁰ wf (t-ucons Ds c st) (ucons-e s) =
   conv (t-ucons (pres wf Ds s) c st) ≈-refl
 pres⁰ wf (t-ucons Ds c st) ι-ucons-p = pres-ιp wf Ds c st
 pres⁰ wf (t-ucons Ds c st) ι-ucons-0 = pres-ι0 wf Ds c st
-pres⁰ wf (t-ucons (conv (t-unf _ (conv (t-pair _ _) cp)) _) _ _) ι-ucons-r
+pres⁰ wf (t-ucons (conv (t-unf _ (conv (t-pair _ _ _ _) cp)) _) _ _) ι-ucons-r
   with ≈-shape h-prod h-pi cp
 ... | ()
 pres⁰ wf (t-ucons (conv (t-unfR Ds cA stG refl Dp) cS) c st) ι-ucons-r =

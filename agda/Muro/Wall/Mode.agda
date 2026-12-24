@@ -102,7 +102,7 @@ no-spec-head-⊨⁰ _ () (t-var _)
 no-spec-head-⊨⁰ _ () t-ze
 no-spec-head-⊨⁰ _ () (t-su _)
 no-spec-head-⊨⁰ _ () t-one
-no-spec-head-⊨⁰ _ () (t-lam _ _ _ _)
+no-spec-head-⊨⁰ _ () (t-lam _ _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-rfl _)
 no-spec-head-⊨⁰ _ () (t-rwt _ _ _)
 no-spec-head-⊨⁰ _ () (t-mNat _ _ _ _)
@@ -110,7 +110,7 @@ no-spec-head-⊨⁰ _ () (t-mEmp _ _)
 no-spec-head-⊨⁰ _ () (t-mUnit _ _ _)
 no-spec-head-⊨⁰ _ () (t-mData _ _ _ _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-def _ _)
-no-spec-head-⊨⁰ _ () (t-pair _ _)
+no-spec-head-⊨⁰ _ () (t-pair _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-letp _ _)
 no-spec-head-⊨⁰ _ () (t-unf _ _)
 no-spec-head-⊨⁰ _ () (t-unfG _ _ _ _ _)
@@ -265,15 +265,15 @@ f32-at : ∀ {σ n} {Γ : Ctx n} {m op ts R} →
 at-mode-⊨ a ns (conv D _) = at-mode-⊨⁰ a ns D
 
 at-mode-⊨⁰ (at-here h) ns D = no-spec-head-⊨⁰ ns h D
-at-mode-⊨⁰ (at-lam a) ns (t-lam _ _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-lam a) ns (t-lam _ _ _ _ D) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-su a) ns (t-su D) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-app a) ns (t-app-aff Df _) = at-mode-⊨ a ns Df
 at-mode-⊨⁰ (at-app a) ns (t-app-era Df _) = at-mode-⊨ a ns Df
 at-mode-⊨⁰ (at-app a) ns (t-app-reuse Df _ _) = at-mode-⊨ a ns Df
 at-mode-⊨⁰ (at-app a) ns (t-ctor sp _) = spine-not-at (at-app a) sp
 at-mode-⊨⁰ (at-ann a) ns (t-ann _ D) = at-mode-⊨ a ns D
-at-mode-⊨⁰ (at-fst a) ns (t-pair D _) = at-mode-⊨ a ns D
-at-mode-⊨⁰ (at-snd a) ns (t-pair _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-fst a) ns (t-pair _ _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-snd a) ns (t-pair _ _ _ D) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-letp a) ns (t-letp D _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-letpB a) ns (t-letp _ D) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-rwt a) ns (t-rwt _ _ D) = at-mode-⊨ a ns D

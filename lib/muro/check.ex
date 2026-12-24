@@ -2506,6 +2506,14 @@ defmodule Muro.Check do
     end
   end
 
+  defp not_ivl(k, book, ty) do
+    case whnf(k, book, ty) do
+      {:ok, :ivl} -> {:error, "interval sort I is not a type"}
+      {:ok, _} -> :ok
+      err -> err
+    end
+  end
+
   # packI shape: toI64 (suc (suc 0))
   defp i64two, do: {:word, {:lit, :i64, 2}, []}
 
@@ -3771,6 +3779,7 @@ defmodule Muro.Check do
                ),
              {:ok, {b, [u0 | us]}} <-
                infer(k, book, push_name(lam_rec(rs), x), ext(gamma, q, a), m, t1),
+             :ok <- not_ivl(k, book, b),
              :ok <- check_bound(m, q, u0) do
           {:ok, {{:pi, q, a, x, b}, us}}
         end
@@ -4030,7 +4039,9 @@ defmodule Muro.Check do
       # ⇒-pair
       {m, {:pair, a, b}} ->
         with {:ok, {ta, au}} <- infer(k, book, rs, gamma, m, a),
+             :ok <- not_ivl(k, book, ta),
              {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             :ok <- not_ivl(k, book, tb),
              {:ok, uses} <- combine(m, au, bu) do
           {:ok, {{:prod, ta, tb}, uses}}
         end
@@ -4554,6 +4565,7 @@ defmodule Muro.Check do
                      do: guard_copy(k, book, a1),
                      else: :ok
                    ),
+                 :ok <- not_ivl(k, book, b),
                  {:ok, [u0 | us]} <-
                    check(
                      k,
@@ -4627,6 +4639,8 @@ defmodule Muro.Check do
       # ⇐-pair
       {:pair, x, y} ->
         with {:ok, {a1, b1}} <- view_prod(k, book, a, names_of(rs, gamma)),
+             :ok <- not_ivl(k, book, a1),
+             :ok <- not_ivl(k, book, b1),
              {:ok, au} <- check(k, book, rs, gamma, mode, x, a1),
              {:ok, bu} <- check(k, book, rs, gamma, mode, y, b1),
              do: combine(mode, au, bu)

@@ -107,10 +107,10 @@ ctor-no-⇐ : ∀ {σ n} {Γ : Ctx n} {m i j as e A u s}
 ctor-no-⇐ sp hs (⇐-conv D c) = ctor-≠shape sp D hs c
 ctor-no-⇐ _ hs (⇐-ctor {di = di} {ps = ps} {idxs = idxs} _ cA _ _ _ _ _ _ _) =
   ≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ idxs)) hs (≈-sym cA)
-ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-refl _ _ _)
 ctor-no-⇐ () _ (⇐-plam _ _ _ _ _ _)
-ctor-no-⇐ () _ (⇐-pair _ _ _ _)
+ctor-no-⇐ () _ (⇐-pair _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-letp _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unf _ _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unfR _ _ _ _ _ _ _ _)
@@ -132,10 +132,10 @@ dty-no-⇐ : ∀ {σ n} {Γ : Ctx n} {i as e A u}
 dty-no-⇐ sp (⇐-conv D _) = dty-no-⇒ sp D
 dty-no-⇐ sp (⇐-ctor sp′ _ _ _ _ _ _ _ _) with Spine-unique head-dty head-ctor sp sp′
 ... | () , _
-dty-no-⇐ () (⇐-lam _ _ _ _ _ _)
+dty-no-⇐ () (⇐-lam _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-refl _ _ _)
 dty-no-⇐ () (⇐-plam _ _ _ _ _ _)
-dty-no-⇐ () (⇐-pair _ _ _ _)
+dty-no-⇐ () (⇐-pair _ _ _ _ _ _)
 dty-no-⇐ () (⇐-letp _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unf _ _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfR _ _ _ _ _ _ _ _)
@@ -199,10 +199,10 @@ Empty-intro-⇒ i-su (⇒-su _) c with ≈-shape h-nat h-empty c
 ... | ()
 Empty-intro-⇒ i-one ⇒-one c with ≈-shape h-unit h-empty c
 ... | ()
-Empty-intro-⇒ i-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-empty c
+Empty-intro-⇒ i-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-empty c
 ... | ()
 Empty-intro-⇒ i-rfl () _
-Empty-intro-⇒ i-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-empty c
+Empty-intro-⇒ i-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-empty c
 ... | ()
 Empty-intro-⇒ i-i0 (⇒-i0 _) c with ≈-shape h-ivl h-empty c
 ... | ()
@@ -213,13 +213,13 @@ Empty-intro-⇒ i-plam () _
 Empty-intro : ∀ {σ n} {Γ : Ctx n} {m e u} →
   Intro e → σ , Γ ⊢[ m ] e ⇐ empty ⊣ u → ⊥
 Empty-intro i (⇐-conv D c) = Empty-intro-⇒ i D c
-Empty-intro i-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-empty h-pi c
+Empty-intro i-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-empty h-pi c
 ... | ()
 Empty-intro i-rfl (⇐-refl c _ _) with ≈-shape h-empty h-idt c
 ... | ()
 Empty-intro i-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-empty h-pathP c
 ... | ()
-Empty-intro i-pair (⇐-pair c _ _ _) with ≈-shape h-empty h-prod c
+Empty-intro i-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-empty h-prod c
 ... | ()
 Empty-intro i-ze (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-su (⇐-ctor () _ _ _ _ _ _ _ _)
@@ -269,10 +269,10 @@ ne-untyped-⇒ (ne-foreign f-packi) ()
 
 ne-untyped-⇐ ne (⇐-conv D _) = ne-untyped-⇒ ne D
 ne-untyped-⇐ ne (⇐-ctor sp _ _ _ _ _ _ _ _) = ne-Spine ne sp
-ne-untyped-⇐ (ne-foreign ()) (⇐-lam _ _ _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-lam _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-refl _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-plam _ _ _ _ _ _)
-ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _ _ _)
 ne-untyped-⇐ (ne-letp ne) (⇐-letp D _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇐ (ne-foreign ()) (⇐-unf _ _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-unfR _ _ _ _ _ _ _ _)
@@ -573,8 +573,8 @@ ucons-canon (nf-ne ne) _ _ _ = inj₁ (nf-ne (ne-ucons ne))
 ucons-canon nf-ze ⇒-ze c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
 ucons-canon nf-su (⇒-su _) c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
 ucons-canon nf-one ⇒-one c st = ⊥-elim (rigid-spine h-unit (λ ()) st c)
-ucons-canon nf-lam (⇒-lam _ _ _ _) c st = ⊥-elim (rigid-spine h-pi (λ ()) st c)
-ucons-canon nf-pair (⇒-pair _ _ _) c st = ⊥-elim (rigid-spine h-prod (λ ()) st c)
+ucons-canon nf-lam (⇒-lam _ _ _ _ _) c st = ⊥-elim (rigid-spine h-pi (λ ()) st c)
+ucons-canon nf-pair (⇒-pair _ _ _ _ _) c st = ⊥-elim (rigid-spine h-prod (λ ()) st c)
 ucons-canon nf-unf (⇒-unf _ _ _ us-pair _) _ _ = inj₂ (_ , ι-ucons-p)
 ucons-canon nf-unf (⇒-unf _ _ _ us-id _) _ _ = inj₂ (_ , ι-ucons-0)
 ucons-canon nf-unf (⇒-unf _ _ _ us-step _) _ _ = inj₂ (_ , ι-ucons-r)
@@ -628,7 +628,7 @@ nf-fun nf-empty () _
 nf-fun nf-idt () _
 nf-fun nf-rfl () _
 nf-fun nf-prod () _
-nf-fun nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-pi c
+nf-fun nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-pi c
 ... | ()
 nf-fun nf-nu ()
 nf-fun nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pi c
@@ -653,9 +653,9 @@ nf-nat-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-nat D)
 nf-nat-prog (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
 nf-nat-prog nf-ze _ = inj₂ (_ , ιz)
 nf-nat-prog nf-su _ = inj₂ (_ , ιs)
-nf-nat-prog nf-lam (⇐-conv (⇒-lam _ _ _ _) c) with ≈-shape h-pi h-nat c
+nf-nat-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-nat c
 ... | ()
-nf-nat-prog nf-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-nat h-pi c
+nf-nat-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-nat h-pi c
 ... | ()
 nf-nat-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-nat h-idt c
 ... | ()
@@ -669,9 +669,9 @@ nf-nat-prog nf-empty (⇐-conv () _)
 nf-nat-prog nf-idt (⇐-conv () _)
 nf-nat-prog nf-rfl (⇐-conv () _)
 nf-nat-prog nf-prod (⇐-conv () _)
-nf-nat-prog nf-pair (⇐-conv (⇒-pair _ _ _) c) with ≈-shape h-prod h-nat c
+nf-nat-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-nat c
 ... | ()
-nf-nat-prog nf-pair (⇐-pair c _ _ _) with ≈-shape h-nat h-prod c
+nf-nat-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-nat h-prod c
 ... | ()
 nf-nat-prog nf-nu (⇐-conv () _)
 nf-nat-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-nat c
@@ -714,9 +714,9 @@ nf-unit-prog nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-unit c
 ... | ()
 nf-unit-prog nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-unit c
 ... | ()
-nf-unit-prog nf-lam (⇐-conv (⇒-lam _ _ _ _) c) with ≈-shape h-pi h-unit c
+nf-unit-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-unit c
 ... | ()
-nf-unit-prog nf-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-unit h-pi c
+nf-unit-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-unit h-pi c
 ... | ()
 nf-unit-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-unit h-idt c
 ... | ()
@@ -728,9 +728,9 @@ nf-unit-prog nf-empty (⇐-conv () _)
 nf-unit-prog nf-idt (⇐-conv () _)
 nf-unit-prog nf-rfl (⇐-conv () _)
 nf-unit-prog nf-prod (⇐-conv () _)
-nf-unit-prog nf-pair (⇐-conv (⇒-pair _ _ _) c) with ≈-shape h-prod h-unit c
+nf-unit-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-unit c
 ... | ()
-nf-unit-prog nf-pair (⇐-pair c _ _ _) with ≈-shape h-unit h-prod c
+nf-unit-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-unit h-prod c
 ... | ()
 nf-unit-prog nf-nu (⇐-conv () _)
 nf-unit-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-unit c
@@ -774,7 +774,7 @@ nf-eq-prog nf-su (⇒-su _) c with ≈-shape h-nat h-idt c
 ... | ()
 nf-eq-prog nf-one ⇒-one c with ≈-shape h-unit h-idt c
 ... | ()
-nf-eq-prog nf-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-idt c
+nf-eq-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-idt c
 ... | ()
 nf-eq-prog nf-typ () _
 nf-eq-prog nf-pi () _
@@ -783,7 +783,7 @@ nf-eq-prog nf-unit () _
 nf-eq-prog nf-empty () _
 nf-eq-prog nf-idt () _
 nf-eq-prog nf-prod () _
-nf-eq-prog nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-idt c
+nf-eq-prog nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-idt c
 ... | ()
 nf-eq-prog nf-nu ()
 nf-eq-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-idt c
@@ -812,7 +812,7 @@ nf-prod-prog nf-su (⇒-su _) c with ≈-shape h-nat h-prod c
 ... | ()
 nf-prod-prog nf-one ⇒-one c with ≈-shape h-unit h-prod c
 ... | ()
-nf-prod-prog nf-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-prod c
+nf-prod-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-prod c
 ... | ()
 nf-prod-prog nf-typ () _
 nf-prod-prog nf-pi () _
@@ -851,9 +851,9 @@ nf-ivl-prog nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-ivl c
 ... | ()
 nf-ivl-prog nf-one (⇐-conv ⇒-one c) with ≈-shape h-unit h-ivl c
 ... | ()
-nf-ivl-prog nf-lam (⇐-conv (⇒-lam _ _ _ _) c) with ≈-shape h-pi h-ivl c
+nf-ivl-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-ivl c
 ... | ()
-nf-ivl-prog nf-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-ivl h-pi c
+nf-ivl-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-ivl h-pi c
 ... | ()
 nf-ivl-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-ivl h-idt c
 ... | ()
@@ -865,9 +865,9 @@ nf-ivl-prog nf-unit (⇐-conv () _)
 nf-ivl-prog nf-empty (⇐-conv () _)
 nf-ivl-prog nf-idt (⇐-conv () _)
 nf-ivl-prog nf-prod (⇐-conv () _)
-nf-ivl-prog nf-pair (⇐-conv (⇒-pair _ _ _) c) with ≈-shape h-prod h-ivl c
+nf-ivl-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-ivl c
 ... | ()
-nf-ivl-prog nf-pair (⇐-pair c _ _ _) with ≈-shape h-ivl h-prod c
+nf-ivl-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-ivl h-prod c
 ... | ()
 nf-ivl-prog nf-nu (⇐-conv () _)
 nf-ivl-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-ivl c
@@ -907,7 +907,7 @@ nf-path-prog nf-su (⇒-su _) c with ≈-shape h-nat h-pathP c
 ... | ()
 nf-path-prog nf-one ⇒-one c with ≈-shape h-unit h-pathP c
 ... | ()
-nf-path-prog nf-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-pathP c
+nf-path-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-pathP c
 ... | ()
 nf-path-prog nf-typ () _
 nf-path-prog nf-pi () _
@@ -917,7 +917,7 @@ nf-path-prog nf-empty () _
 nf-path-prog nf-idt () _
 nf-path-prog nf-rfl () _
 nf-path-prog nf-prod () _
-nf-path-prog nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-pathP c
+nf-path-prog nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-pathP c
 ... | ()
 nf-path-prog nf-nu ()
 nf-path-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pathP c
@@ -987,9 +987,9 @@ mdata-canon {di = di} {ps = ps} {is = is} nf-su (⇒-su _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nat (≈-sym c))
 mdata-canon {di = di} {ps = ps} {is = is} nf-one ⇒-one c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-unit (≈-sym c))
-mdata-canon {di = di} {ps = ps} {is = is} nf-lam (⇒-lam _ _ _ _) c _ _ =
+mdata-canon {di = di} {ps = ps} {is = is} nf-lam (⇒-lam _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-pi (≈-sym c))
-mdata-canon {di = di} {ps = ps} {is = is} nf-pair (⇒-pair _ _ _) c _ _ =
+mdata-canon {di = di} {ps = ps} {is = is} nf-pair (⇒-pair _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-prod (≈-sym c))
 mdata-canon {di = di} {ps = ps} {is = is} nf-unf (⇒-unf _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nu (≈-sym c))
@@ -1022,10 +1022,10 @@ progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ
 
 progress-⇐ (⇐-conv D _) = progress-⇒ D
 progress-⇐ (⇐-ctor sp _ _ _ _ _ _ _ _) = inj₁ (nf-ctor sp)
-progress-⇐ (⇐-lam _ _ _ _ _ _) = inj₁ nf-lam
+progress-⇐ (⇐-lam _ _ _ _ _ _ _) = inj₁ nf-lam
 progress-⇐ (⇐-refl _ _ _) = inj₁ nf-rfl
 progress-⇐ (⇐-plam _ _ _ _ _ _) = inj₁ nf-plam
-progress-⇐ (⇐-pair _ _ _ _) = inj₁ nf-pair
+progress-⇐ (⇐-pair _ _ _ _ _ _) = inj₁ nf-pair
 progress-⇐ (⇐-letp De c _ _ _ _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
 ... | inj₁ nf = nf-prod-prog nf De c
@@ -1040,7 +1040,7 @@ progress-⇒ (⇒-var-evid {x = ()} _)
 progress-⇒ ⇒-ze = inj₁ nf-ze
 progress-⇒ (⇒-su D) = inj₁ nf-su
 progress-⇒ ⇒-one = inj₁ nf-one
-progress-⇒ (⇒-lam _ _ _ _) = inj₁ nf-lam
+progress-⇒ (⇒-lam _ _ _ _ _) = inj₁ nf-lam
 progress-⇒ (⇒-app-aff Df c _ _) with progress-⇒ Df
 ... | inj₂ (_ , s) = inj₂ (_ , app-f s)
 ... | inj₁ nf with nf-fun nf Df c
@@ -1075,7 +1075,7 @@ progress-⇒ (⇒-mData De c lk _ _ _ _ Bs _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , mData-e s)
 progress-⇒ (⇒-def lk al) = inj₂ (_ , δ lk al)
 progress-⇒ (⇒-ann _ _) = inj₂ (_ , ann-e)
-progress-⇒ (⇒-pair _ _ _) = inj₁ nf-pair
+progress-⇒ (⇒-pair _ _ _ _ _) = inj₁ nf-pair
 progress-⇒ (⇒-letp De c _ _ _ _ _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
 ... | inj₁ nf = nf-prod-prog nf De c
@@ -1124,10 +1124,10 @@ ne-untyped⁰ (ne-foreign ()) (t-unfR _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) t-ze
 ne-untyped⁰ (ne-foreign ()) (t-su _)
 ne-untyped⁰ (ne-foreign ()) t-one
-ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _)
+ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-rfl _)
 ne-untyped⁰ (ne-foreign ()) (t-ann _ _)
-ne-untyped⁰ (ne-foreign ()) (t-pair _ _)
+ne-untyped⁰ (ne-foreign ()) (t-pair _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-f32 _)
 ne-untyped⁰ (ne-foreign ()) t-i0
 ne-untyped⁰ (ne-foreign ()) t-i1
@@ -1163,7 +1163,7 @@ Empty-nf⊨ (nf-ctor sp) (conv D c) with ctor-inv sp D
 Empty-nf⊨ (nf-dty sp) (conv D _) = dty-no⊨ sp D
 Empty-nf⊨ nf-typ (conv (t-ctor () _) _)
 Empty-nf⊨ nf-pi (conv (t-ctor () _) _)
-Empty-nf⊨ nf-lam (conv (t-lam _ _ _ _) c) with ≈-shape h-pi h-empty c
+Empty-nf⊨ nf-lam (conv (t-lam _ _ _ _ _) c) with ≈-shape h-pi h-empty c
 ... | ()
 Empty-nf⊨ nf-lam (conv (t-ctor () _) _)
 Empty-nf⊨ nf-nat (conv (t-ctor () _) _)
@@ -1183,7 +1183,7 @@ Empty-nf⊨ nf-rfl (conv (t-rfl _) c) with ≈-shape h-idt h-empty c
 ... | ()
 Empty-nf⊨ nf-rfl (conv (t-ctor () _) _)
 Empty-nf⊨ nf-prod (conv (t-ctor () _) _)
-Empty-nf⊨ nf-pair (conv (t-pair _ _) c) with ≈-shape h-prod h-empty c
+Empty-nf⊨ nf-pair (conv (t-pair _ _ _ _) c) with ≈-shape h-prod h-empty c
 ... | ()
 Empty-nf⊨ nf-pair (conv (t-ctor () _) _)
 Empty-nf⊨ nf-nu (conv (t-ctor () _) _)

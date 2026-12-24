@@ -151,14 +151,14 @@ no-spec-head-⇒ _ () (⇒-var-evid _)
 no-spec-head-⇒ _ () ⇒-ze
 no-spec-head-⇒ _ () (⇒-su _)
 no-spec-head-⇒ _ () ⇒-one
-no-spec-head-⇒ _ () (⇒-lam _ _ _ _)
+no-spec-head-⇒ _ () (⇒-lam _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-rwt _ _ _ _)
 no-spec-head-⇒ _ () (⇒-mNat _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-mEmp _ _)
 no-spec-head-⇒ _ () (⇒-mUnit _ _ _ _)
 no-spec-head-⇒ _ () (⇒-mData _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-def _ _)
-no-spec-head-⇒ _ () (⇒-pair _ _ _)
+no-spec-head-⇒ _ () (⇒-pair _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-letp _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-unf _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-ucons _ _ _)
@@ -170,10 +170,10 @@ no-spec-head-⇒ _ () (⇒-papp _ _ _ _ _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
-no-spec-head-⇐ _ () (⇐-lam _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-lam _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-refl _ _ _)
 no-spec-head-⇐ _ () (⇐-plam _ _ _ _ _ _)
-no-spec-head-⇐ _ () (⇐-pair _ _ _ _)
+no-spec-head-⇐ _ () (⇐-pair _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-letp _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unf _ _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unfR _ _ _ _ _ _ _ _)
@@ -322,6 +322,24 @@ no-run-inot : ∀ {σ n} {Γ : Ctx n} {r T u} →
   σ , Γ ⊢[ run ] inot r ⇒ T ⊣ u → ⊥
 no-run-inot (⇒-inot () _)
 
+-- I cannot sit as a function codomain or pair component, and pathP
+-- requires a small fiber (not Type).
+no-lam-ivl : ∀ {σ n} {Γ : Ctx n} {m q q′ A A′ t u} →
+  σ , Γ ⊢[ m ] lam q A t ⇒ pi q′ A′ ivl ⊣ u → ⊥
+no-lam-ivl (⇒-lam _ _ _ ni _) = ni refl
+
+no-pair-ivl-l : ∀ {σ n} {Γ : Ctx n} {m a b B u} →
+  σ , Γ ⊢[ m ] pair a b ⇒ prod ivl B ⊣ u → ⊥
+no-pair-ivl-l (⇒-pair _ ni _ _ _) = ni refl
+
+no-pair-ivl-r : ∀ {σ n} {Γ : Ctx n} {m a b A u} →
+  σ , Γ ⊢[ m ] pair a b ⇒ prod A ivl ⊣ u → ⊥
+no-pair-ivl-r (⇒-pair _ _ _ ni _) = ni refl
+
+no-pathP-typ : ∀ {σ n} {Γ : Ctx n} {a0 a1 T u} →
+  σ , Γ ⊢[ spec ] pathP typ a0 a1 ⇒ T ⊣ u → ⊥
+no-pathP-typ (⇒-pathP (⇐-conv () _) _ _)
+
 ------------------------------------------------------------------------
 -- A spec definition is not a run (or evid) term.
 ------------------------------------------------------------------------
@@ -380,7 +398,7 @@ spec-⇒-uses ⇒-nat = refl
 spec-⇒-uses ⇒-unit = refl
 spec-⇒-uses ⇒-empty = refl
 spec-⇒-uses (⇒-pi _ _) = refl
-spec-⇒-uses (⇒-lam _ _ D _) with spec-⇒-uses D
+spec-⇒-uses (⇒-lam _ _ D _ _) with spec-⇒-uses D
 ... | refl = refl
 spec-⇒-uses (⇒-app-aff _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-app-era D _ _) = spec-⇒-uses D
@@ -397,7 +415,7 @@ spec-⇒-uses (⇒-mData _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-def _ _) = refl
 spec-⇒-uses (⇒-ann _ D) = spec-⇐-uses D
 spec-⇒-uses (⇒-prod _ _) = refl
-spec-⇒-uses (⇒-pair _ _ eq) = sym (ok-inj eq)
+spec-⇒-uses (⇒-pair _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-letp _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-nu _ _ _ _) = refl
 spec-⇒-uses (⇒-unf _ _ _ _ eq) = sym (ok-inj eq)
@@ -415,13 +433,13 @@ spec-⇒-uses (⇒-pathP _ _ _) = refl
 spec-⇒-uses (⇒-papp _ _ _ _ eq) = sym (ok-inj eq)
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
-spec-⇐-uses (⇐-lam _ _ _ _ D _) with spec-⇐-uses D
+spec-⇐-uses (⇐-lam _ _ _ _ _ D _) with spec-⇐-uses D
 ... | refl = refl
 spec-⇐-uses (⇐-refl _ _ _) = refl
 spec-⇐-uses (⇐-plam _ _ D _ _ _) with spec-⇐-uses D
 ... | refl = refl
 spec-⇐-uses (⇐-ctor _ _ _ _ _ _ _ Ar _) = spec-args-uses Ar
-spec-⇐-uses (⇐-pair _ _ _ eq) = sym (ok-inj eq)
+spec-⇐-uses (⇐-pair _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-letp _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-unf _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-unfR _ _ _ _ _ _ _ eq) = sym (ok-inj eq)

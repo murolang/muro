@@ -487,7 +487,9 @@ lam-open k σ rs Γ m q A t hd eq with checkTy k σ rs Γ A in teq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with infer k σ (lamRec rs) (ext Γ q A) m t in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , u₀ Vec.∷ us) with checkBound m q u₀
+... | ok (B , u₀ Vec.∷ us) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with checkBound m q u₀
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with ok-inj eq
 ... | refl = record
@@ -515,6 +517,8 @@ lam-path k σ rs Γ m q A t T eq | ok (q′ , A′ , B) with eqQty q q′
 ... | ok tt with conv k σ A A′
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt)
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with check k σ (lamRec rs) (ext Γ q A′) m t B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -734,9 +738,13 @@ pair-inf-open : ∀ {n} k σ (rs : RecSt n) (Γ : Ctx n) m a b {T u} hd
   → PairInfGo k σ rs Γ m a b T u
 pair-inf-open k σ rs Γ m a b hd eq with infer k σ rs Γ m a in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , au) with infer k σ rs Γ m b in beq
+... | ok (A , au) with notIvl k σ A
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , bu) with combine m au bu
+... | ok tt with infer k σ rs Γ m b in beq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (B , bu) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with combine m au bu
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok _ with ok-inj eq
 ... | refl = record { A = A ; B = B ; au = au ; bu = bu ; aEq = aeq ; bEq = beq ; tyEq = refl }
@@ -757,7 +765,11 @@ pair-chk-open : ∀ {n u} k σ (rs : RecSt n) (Γ : Ctx n) m a b T
   → PairChkGo k σ rs Γ m a b T
 pair-chk-open k σ rs Γ m a b T eq with viewProd k σ T in veq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , B) with check k σ rs Γ m a A in aeq
+... | ok (A , B) with notIvl k σ A
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with check k σ rs Γ m a A in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok au with check k σ rs Γ m b B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)

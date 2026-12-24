@@ -16,7 +16,7 @@ A grade pair on a binder is evidence. It refines how many times a run or an evid
 - `Type : Type`
 - A kind as a small type: `Π (x : A) → Type : Type`, `Type × A : Type`, `{A ≡ B : (_ : I) → Type} : Type`, a constructor field of type `Type`
 - Kan transport, homogeneous composition, glue, univalence, or higher inductive types. Dependent paths over `I` (`{a ≡ b : (i : I) → A}`, `λ (i : I) → t`, `p @ r`, `i0`, `i1`, `~r`) exist only in `spec` and `evidence`; `rewrite` eliminates propositional identity `{a ≡ b : A}`, not a path
-- `I` as a small type or ordinary binder domain: `I : Type`, `Π (i : I) → A`, `λ (+i : I) → t`, `λ (-i : I) → t`, `{i0 ≡ i1 : I}`, `{i0 ≡ i1 : (_ : I) → I}`, or a constructor field of type `I`
+- `I` as a small type, ordinary binder domain, function codomain, or pair component: `I : Type`, `Π (i : I) → A`, `λ (+i : I) → t`, `λ (-i : I) → t`, `λ (x : A) → i0`, `(i0, a)`, `(a, i0)`, `{i0 ≡ i1 : I}`, `{i0 ≡ i1 : (_ : I) → I}`, or a constructor field of type `I`
 - Tactics
 - Implicits
 - Unification
