@@ -23,9 +23,8 @@ defmodule Muro.Beam.Explorer do
     `upgrade.migrates` checks `(old_state, new_state)` across `code_change/3`).
   - Optional `expect` patterns on calls are checked on delivery of the reply.
   - `ensures` is checked at every complete run (empty mailbox and every client
-    finished; in upgrade mode, `upgrade.ensures || ensures` is checked on
-    upgraded complete runs, and `ensures` is also checked on pre-upgrade
-    complete runs when `upgrade.ensures` is separately given).
+    finished; in upgrade mode, `ensures` is checked on pre-upgrade complete
+    runs and `upgrade.ensures || ensures` on upgraded complete runs).
   - BFS guarantees that any reported violation trace is a shortest counterexample
     in the explored transition graph.
   """
@@ -836,18 +835,11 @@ defmodule Muro.Beam.Explorer do
       :ok
     else
       case phase do
-        :single ->
-          check_ensures_pred(ctx.spec.ensures, state)
-
         :v2 ->
           check_ensures_pred(ctx.upgrade_cfg.ensures || ctx.spec.ensures, state)
 
-        :v1 ->
-          if not is_nil(ctx.spec.ensures) and not is_nil(ctx.upgrade_cfg.ensures) do
-            check_ensures_pred(ctx.spec.ensures, state)
-          else
-            :ok
-          end
+        _ ->
+          check_ensures_pred(ctx.spec.ensures, state)
       end
     end
   end

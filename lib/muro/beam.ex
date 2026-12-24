@@ -81,7 +81,8 @@ defmodule Muro.Beam do
       not is_nil(upgrade_spec.module) and length(paths) > 1 ->
         with {:ok, irs} <- read_all(paths),
              {:ok, chosen_v1} <- select_module(irs, spec),
-             {:ok, chosen_v2} <- select_upgrade_module(irs, upgrade_spec.module, spec.file),
+             {:ok, chosen_v2} <-
+               select_upgrade_module(irs, upgrade_spec.module, Map.get(spec, :file, "spec")),
              {:ok, lowered_v1} <- Lower.lower(chosen_v1, opts),
              {:ok, lowered_v2} <-
                Lower.lower(chosen_v2, Keyword.put(opts, :upgrade_target, true)) do

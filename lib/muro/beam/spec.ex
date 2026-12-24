@@ -752,7 +752,7 @@ defmodule Muro.Beam.Spec do
 
   defp parse_fn_clauses(clauses, arity, label) do
     Enum.reduce_while(clauses, {:ok, []}, fn
-      {:->, _meta, [[{:when, _, when_args}], body_ast]} = clause, {:ok, acc}
+      {:->, _meta, [[{:when, _, when_args}], body_ast]}, {:ok, acc}
       when is_list(when_args) and length(when_args) == arity + 1 ->
         {pat_asts, [guard_ast]} = Enum.split(when_args, arity)
 
@@ -761,9 +761,6 @@ defmodule Muro.Beam.Spec do
              {:ok, body} <- parse_pred_expr(body_ast, label) do
           {:cont, {:ok, acc ++ [%{patterns: pats, guard: guard, body: body}]}}
         else
-          _ when length(when_args) != arity + 1 ->
-            {:halt, {:error, arity_err(label, clause, arity)}}
-
           err ->
             {:halt, err}
         end

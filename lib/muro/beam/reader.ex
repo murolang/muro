@@ -384,9 +384,18 @@ defmodule Muro.Beam.Reader do
 
       %{boilerplate?: true} = entry when exported? ->
         # `use GenServer` injects `def code_change(_old, state, _extra), do: {:ok, state}`.
-        line = max(entry.line, 1)
-        loc = %{entry.loc | file: module_file, line: line}
-        default_entry = %{entry | file: module_file, line: line, loc: loc, boilerplate?: false}
+        line = if gen_server_boilerplate_file?(entry.raw_file), do: 1, else: max(entry.line, 1)
+        loc = %{entry.loc | file: module_file, raw_file: module_file, line: line}
+
+        default_entry = %{
+          entry
+          | file: module_file,
+            raw_file: module_file,
+            line: line,
+            loc: loc,
+            boilerplate?: false
+        }
+
         {:ok, nil, default_entry, true}
 
       %{boilerplate?: false} = entry when exported? ->

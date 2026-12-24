@@ -516,6 +516,73 @@ defmodule Muro.BeamUpgradeTest do
 
     assert {:ok, def_report} = Beam.check_spec([v1_beam], def_cc_spec, to: def_cc_beam)
     assert def_report.upgrade_module == Muro.BeamUpgradeFixtures.DefaultCodeChangeV2
+
+    # Default `use GenServer` code_change/3 uses module_file:1 rather than a stdlib gen_server.ex line.
+    assert {:ok, def_ir} = Reader.read_file(def_cc_beam)
+    assert def_ir.code_change == nil
+    assert def_ir.default_code_change.file =~ "quota_servers.ex"
+    assert def_ir.default_code_change.line == 1
+    assert [%{file: cc_clause_file, line: cc_clause_line}] = def_ir.default_code_change.clauses
+    assert cc_clause_file =~ "quota_servers.ex"
+    assert cc_clause_line == 1
+
+    # Shared top-level `ensures` (without `upgrade.ensures`) still checks complete pre-upgrade (:v1)
+    # runs, even when v2's `code_change/3` masks the state so every upgraded run satisfies `ensures`.
+    mask_v2_src = Path.join(ex_dir, "mask_ensures_v2.ex")
+
+    File.write!(mask_v2_src, """
+    defmodule Muro.BeamUpgradeFixtures.MaskEnsuresV2 do
+      use GenServer
+
+      @impl true
+      def init(limit), do: {:ok, %{used: 0, limit: limit}}
+
+      @impl true
+      def handle_call({:take, _n}, _from, s), do: {:reply, :ok, s}
+
+      @impl true
+      def handle_cast({:give_back, _n}, s), do: {:noreply, s}
+
+      @impl true
+      def code_change(_old_vsn, %{limit: l}, _extra), do: {:ok, %{used: 0, limit: l}}
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, [mask_mod], _} =
+      try do
+        Kernel.ParallelCompiler.compile_to_path([mask_v2_src], ex_dir, return_diagnostics: true)
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    try do
+      mask_v2_beam = Path.join(ex_dir, "Elixir.Muro.BeamUpgradeFixtures.MaskEnsuresV2.beam")
+
+      {:ok, shared_ensures_spec} =
+        Spec.parse_string("""
+        %{
+          module: Muro.BeamUpgradeFixtures.QuotaV1,
+          init: 2,
+          clients: [
+            c1: [{:call, {:take, 1}, expect: :ok}]
+          ],
+          ensures: fn s -> s.used == 0 end
+        }
+        """)
+
+      assert {:violation, pre_v} =
+               Beam.check_spec([v1_beam], shared_ensures_spec, to: mask_v2_beam)
+
+      assert pre_v.reason == "ensures failed: s.used == 0"
+      assert pre_v.final_state == %{used: 1, limit: 2}
+      refute Enum.any?(pre_v.trace, &(&1.kind == :code_change))
+    after
+      :code.purge(mask_mod)
+      :code.delete(mask_mod)
+    end
   end
 
   test "catches unhandled state in code_change/3 (function_clause) and migrates relation failures",

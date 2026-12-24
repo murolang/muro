@@ -232,7 +232,7 @@ Fields:
   - `extra` (optional, default `[]`): literal passed as `Extra` to `code_change(OldVsn, State, Extra)`.
   - `migrates` (optional): 2-argument pure predicate `fn old_state, new_state -> ... end` checked on every `code_change/3` transition.
   - `invariant` (optional): 1-argument pure predicate `fn new_state -> ... end` checked immediately after `code_change/3` and after every subsequent `v2` callback when `v2` changes the state representation (falls back to top-level `invariant` when omitted).
-  - `ensures` (optional): 1-argument pure predicate `fn final_v2_state -> ... end` checked at complete upgraded runs (falls back to top-level `ensures` when omitted; when both top-level `ensures` and `upgrade.ensures` are given, top-level `ensures` is also checked on complete pre-upgrade runs before an idle upgrade).
+  - `ensures` (optional): 1-argument pure predicate `fn final_v2_state -> ... end` checked at complete upgraded runs (falls back to top-level `ensures` when omitted; top-level `ensures`, when set, is checked on complete pre-upgrade runs as well).
 
 ## Explorer semantics
 
