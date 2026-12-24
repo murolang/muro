@@ -380,6 +380,7 @@ defmodule Muro.CliHelpTest do
     assert lower =~ "https://muro-lang.dev/docs/beam"
     assert lower =~ "--from"
     assert lower =~ "--spec"
+    assert lower =~ "--to"
     assert lower =~ "--check"
     assert lower =~ "--print-muro"
     lsp_help = Muro.CLI.Lsp.help()
@@ -659,22 +660,25 @@ defmodule Muro.CliHelpTest do
     end
 
     for path <- rest, String.ends_with?(path, ".beam") do
+      outdir = Path.dirname(Path.join(dir, path))
+      File.mkdir_p!(outdir)
       stem = Path.basename(path, ".beam")
-      erl = Path.join(dir, "#{stem}.erl")
+      erl = Path.join(outdir, "#{stem}.erl")
 
       File.write!(erl, """
       -module(#{stem}).
       -behaviour(gen_server).
-      -export([init/1, handle_call/3, handle_cast/2]).
+      -export([init/1, handle_call/3, handle_cast/2, code_change/3]).
       init(N) -> {ok, N}.
       handle_call(get, _From, S) -> {reply, S, S}.
       handle_cast(inc, S) -> {noreply, S + 1}.
+      code_change(_Old, S, _Extra) -> {ok, S}.
       """)
 
       {:ok, _} =
         :compile.file(String.to_charlist(erl), [
           :debug_info,
-          {:outdir, String.to_charlist(Path.dirname(Path.join(dir, path)))},
+          {:outdir, String.to_charlist(outdir)},
           :return_errors
         ])
     end

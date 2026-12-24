@@ -212,6 +212,7 @@ agda/Muro/Tower/Wall.agda `decide ∘ erase` (`beam-decide-erase-⇒`, `beam-dec
 agda/Muro/Tower/Migrate.agda horizontal cross-implementation migration (`EnterOn`, `Enter`, `enter-comp`, `enterOn-comp`, `enterViaComplete`, `Migrated`, `migrateObs`, `migrateWeak`, `migrateWeakOn-recBound`, `migrate-resume-obs`, `migrate-resume-weak`, `migrate-complete`, multi-hop `MigChain`, 2D tower composition `FullImpl` / `migratePlan-tower`, and one-shot capability non-resurrection `OneShotCap` / `migrate-no-cap-reuse` with `UnfaithfulSeedCounterexample`); `--safe --without-K`; not a Tm
 agda/Muro/Tower/Migrate/VM.agda mid-application cross-VM migration and one-shot capability safety between closure/environment `CEKSys` (`cekSpan`, `cek-fullImpl`, `cek-weakSim`) and environment-free substitution-zipper `SubstZipSys` (`substZipSpan`, `substZip-fullImpl`, `substZip-weakSim`, `cekToSubstPlan`, `substToCekPlan`, `ex-vm-mid-app`, `ex-vm-roundtrip`, `ex-vm-cap-stays-spent`, `ex-vm-second-write-stuck`) over standalone unary CBV `BTm`; `--safe --without-K`; not a Tm
 agda/Muro/Tower/Protocol.agda cone re-derivation (`coneSpan`, `cone-always-via-tower`), trace-carrying session spans (`machImgSpan`, `machRawToImgSpan`), an abstract two-phase payload-filtered refinement of `MachineImgSys` (`lowerZHTy`, `lowerZHTable`, `zhMicroSpan`) composed as `zhProtoTower = zhMicroSpan ∘ₛ machImgSpan` (`zhProto-reflectsReach`, `zhProto-complete`, `zhProto-observable`, `zhProto-weakSim`, `zhProto-rankBound`, `zhProto-transfer-always`, premise-free `zhProto-climbUp-Leg` with `pathLen pRec ≤ 1`, `zhProto-obs-climbUp`, `zhProto-complete-Leg`), and bidirectional protocol migration (`zhToMach-migrate`, `zhToMach-recBound`, `zhToMach-resume-Leg`, `machToZh-migrate`, `machToZh-resume-Leg`; does not model `asm_session.ex` or `lib/muro/ir/session/migrate.ex`); `--safe --without-K`; not imported by Muro.agda
+agda/Muro/Tower/Control.agda front/back FIFO client-mailbox-server spans (`CoupledSys`), separated-authority back-state isolation and token non-forgery (`frontPath-backSt`, `frontPath-mailbox-append`, `separated-authority-no-forgery`), zero-IPC handler fusion (`FusedSys`, `fusedToCoupledSpan`, `fused-transfer-always`, `fusionSpan`, `fusion-complete`, `drainQueue`, `NonFusableCounterexample`), and quiescent live `code_change` server hot-swap with in-flight mailboxes (`UpgradeSys`, `upgradeSpan`, `upgrade-forwardSim⁺`, `upgrade-complete`, `upgrade-transfer-always`, `upgrade-cap-stays-spent`, `upgrade-no-cap-reuse`, `nonQuiescentUpgradeTower`, `ReservationUpgrade`; does not model `lib/muro/beam/`); `--safe --without-K`; not a Tm
 agda/Muro/Tag.agda      constructor tags (Check compares tags before structure)
 agda/Muro/Spine.agda    application spines (constructor / dty applications), spine views
 agda/Muro/Frag.agda     the ⊢ fragment as a predicate on terms, signatures, contexts
@@ -234,7 +235,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.0`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.1`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -247,7 +248,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.0.ez
+mix archive.install muro-0.29.1.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -348,7 +349,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.0
+Muro v0.29.1
 All terms check. Design rule: evidence never becomes a run.
 ```
 
