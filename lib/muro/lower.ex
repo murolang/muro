@@ -4,9 +4,9 @@ defmodule Muro.Lower do
 
   Supported `--from` fronts:
 
-    * `"beam"` — compiled `.beam` files (Erlang `gen_server` or Elixir
+    * `"beam"`: compiled `.beam` files (Erlang `gen_server` or Elixir
       `GenServer`) via Core Erlang (`Muro.Beam`)
-    * `"rust"` — pure total Rust source files (`Muro.Lower.Rust`)
+    * `"rust"`: pure total Rust source files (`Muro.Lower.Rust`)
 
   Unsupported fronts and out-of-subset constructs are refused with a
   message naming the construct and its source location; nothing is

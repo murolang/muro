@@ -61,31 +61,53 @@ defmodule Muro.Beam.Lower do
 
   Options:
   - `:fuel` - fuel bound for `Muro.Check.check_sig/2` (default `#{20_000}`).
+  - `:upgrade_target` - when `true`, lowers `default_code_change` if no
+    user-defined `code_change/3` is present and refuses modules that do not
+    export `code_change/3`.
   """
   def lower(mod_ir, opts \\ []) when is_map(mod_ir) do
     fuel = Keyword.get(opts, :fuel, default_fuel())
+    upgrade_target? = Keyword.get(opts, :upgrade_target, false)
 
-    helper_defs = Enum.map(mod_ir.helpers, &lower_helper/1)
-    init_def = lower_callback(mod_ir.init, "beam_init", 1)
-    call_def = lower_callback(mod_ir.handle_call, "beam_handle_call", 2)
-    cast_def = lower_callback(mod_ir.handle_cast, "beam_handle_cast", 2)
+    cc_ir =
+      Map.get(mod_ir, :code_change) ||
+        if(upgrade_target?, do: Map.get(mod_ir, :default_code_change), else: nil)
 
-    user_defs = helper_defs ++ [init_def, call_def, cast_def]
-    named_book = runtime_book() ++ user_defs
+    if upgrade_target? and (is_nil(cc_ir) or not Map.get(mod_ir, :code_change_exported?, false)) do
+      {:error,
+       "#{mod_ir.file}:1: #{Reader.format_module(mod_ir.module)}: upgrade target must export code_change/3"}
+    else
+      helper_defs = Enum.map(mod_ir.helpers, &lower_helper/1)
+      init_def = lower_callback(mod_ir.init, "beam_init", 1)
+      call_def = lower_callback(mod_ir.handle_call, "beam_handle_call", 2)
+      cast_def = lower_callback(mod_ir.handle_cast, "beam_handle_cast", 2)
 
-    with :ok <- check_lowered_book(mod_ir, named_book, fuel),
-         {:ok, db_book} <- Ast.book_to_db(named_book) do
-      {:ok,
-       %{
-         module: mod_ir.module,
-         file: mod_ir.file,
-         input_format: Map.get(mod_ir, :input_format, :core_v1),
-         input_ast: Map.get(mod_ir, :input_ast, :c_module),
-         named_book: named_book,
-         user_defs: user_defs,
-         db_book: db_book,
-         clauses: build_clause_map(mod_ir)
-       }}
+      cc_defs =
+        if is_nil(cc_ir) do
+          []
+        else
+          [lower_callback(cc_ir, "beam_code_change", 3)]
+        end
+
+      user_defs = helper_defs ++ [init_def, call_def, cast_def] ++ cc_defs
+      named_book = runtime_book() ++ user_defs
+
+      with :ok <- check_lowered_book(mod_ir, named_book, fuel),
+           {:ok, db_book} <- Ast.book_to_db(named_book) do
+        {:ok,
+         %{
+           module: mod_ir.module,
+           file: mod_ir.file,
+           input_format: Map.get(mod_ir, :input_format, :core_v1),
+           input_ast: Map.get(mod_ir, :input_ast, :c_module),
+           has_code_change?: not is_nil(cc_ir),
+           code_change_exported?: Map.get(mod_ir, :code_change_exported?, false),
+           named_book: named_book,
+           user_defs: user_defs,
+           db_book: db_book,
+           clauses: build_clause_map(mod_ir, cc_ir)
+         }}
+      end
     end
   end
 
@@ -118,6 +140,25 @@ defmodule Muro.Beam.Lower do
          {:ok, state_db} <- encode_val(state) do
       term = {:app, {:app, {:def, "beam_handle_cast"}, msg_db}, state_db}
       eval_step(lowered, :handle_cast, term, fuel)
+    end
+  end
+
+  @doc """
+  Evaluate `beam_code_change(old_vsn, state, extra)` through `Muro.Check.normalize/3`.
+  """
+  def eval_code_change(lowered, old_vsn, state, extra, fuel \\ default_fuel()) do
+    if not Map.get(lowered, :has_code_change?, false) do
+      {:error,
+       "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: upgrade target must export code_change/3"}
+    else
+      with {:ok, vsn_db} <- encode_val(old_vsn),
+           {:ok, state_db} <- encode_val(state),
+           {:ok, extra_db} <- encode_val(extra) do
+        term =
+          {:app, {:app, {:app, {:def, "beam_code_change"}, vsn_db}, state_db}, extra_db}
+
+        eval_step(lowered, :code_change, term, fuel)
+      end
     end
   end
 
@@ -297,13 +338,16 @@ defmodule Muro.Beam.Lower do
     end
   end
 
-  defp build_clause_map(mod_ir) do
+  defp build_clause_map(mod_ir, cc_ir) do
+    callbacks =
+      [
+        {:init, mod_ir.init},
+        {:handle_call, mod_ir.handle_call},
+        {:handle_cast, mod_ir.handle_cast}
+      ] ++ if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir}])
+
     entries =
-      for {cb, fn_ir} <- [
-            {:init, mod_ir.init},
-            {:handle_call, mod_ir.handle_call},
-            {:handle_cast, mod_ir.handle_cast}
-          ],
+      for {cb, fn_ir} <- callbacks,
           clause <- fn_ir.clauses do
         {{cb, clause.index},
          %{
@@ -978,6 +1022,7 @@ defmodule Muro.Beam.Lower do
   defp cb_order(:init), do: 0
   defp cb_order(:handle_call), do: 1
   defp cb_order(:handle_cast), do: 2
+  defp cb_order(:code_change), do: 3
 
   defp format_def(%{name: name, mode: mode, type: ty, body: body}) do
     "def #{name} : #{mode} #{fmt_named(ty, :none)} :=\n  #{fmt_named(body, :none)}"

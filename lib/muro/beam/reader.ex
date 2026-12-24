@@ -72,7 +72,6 @@ defmodule Muro.Beam.Reader do
     {:handle_info, 2},
     {:handle_continue, 2},
     {:terminate, 2},
-    {:code_change, 3},
     {:format_status, 1},
     {:format_status, 2}
   ]
@@ -196,10 +195,18 @@ defmodule Muro.Beam.Reader do
     default_loc = %{file: module_file, raw_file: module_raw_file, line: 0, col: nil}
     funs = extract_functions(core, default_loc)
 
+    exports =
+      core
+      |> :cerl.module_exports()
+      |> MapSet.new(fn fnm -> {:cerl.fname_id(fnm), :cerl.fname_arity(fnm)} end)
+
     with :ok <- refuse_unsupported_callbacks(mod, funs),
          {:ok, init_fn} <- fetch_init(mod, funs, module_file),
          {:ok, call_fn, cast_fn} <- fetch_handlers(mod, funs, module_file),
-         {:ok, validated} <- validate_module_graph(mod, funs, init_fn, call_fn, cast_fn) do
+         {:ok, cc_fn, default_cc_fn, cc_exported?} <-
+           fetch_code_change(funs, exports, module_file),
+         {:ok, validated} <-
+           validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
       {:ok,
        %{
          module: mod,
@@ -210,6 +217,9 @@ defmodule Muro.Beam.Reader do
          init: validated.init,
          handle_call: validated.handle_call,
          handle_cast: validated.handle_cast,
+         code_change: validated.code_change,
+         default_code_change: validated.default_code_change,
+         code_change_exported?: cc_exported?,
          helpers: validated.helpers
        }}
     end
@@ -301,7 +311,7 @@ defmodule Muro.Beam.Reader do
               mod,
               name,
               arity,
-              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, and handle_cast/2 are supported)"
+              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, handle_cast/2, and code_change/3 are supported)"
             )}}
 
         _ ->
@@ -365,7 +375,38 @@ defmodule Muro.Beam.Reader do
     }
   end
 
-  defp validate_module_graph(mod, funs, init_fn, call_fn, cast_fn) do
+  defp fetch_code_change(funs, exports, module_file) do
+    exported? = MapSet.member?(exports, {:code_change, 3})
+
+    case Map.get(funs, {:code_change, 3}) do
+      nil ->
+        {:ok, nil, nil, false}
+
+      %{boilerplate?: true} = entry when exported? ->
+        # `use GenServer` injects `def code_change(_old, state, _extra), do: {:ok, state}`.
+        line = if gen_server_boilerplate_file?(entry.raw_file), do: 1, else: max(entry.line, 1)
+        loc = %{entry.loc | file: module_file, raw_file: module_file, line: line}
+
+        default_entry = %{
+          entry
+          | file: module_file,
+            raw_file: module_file,
+            line: line,
+            loc: loc,
+            boilerplate?: false
+        }
+
+        {:ok, nil, default_entry, true}
+
+      %{boilerplate?: false} = entry when exported? ->
+        {:ok, entry, nil, true}
+
+      _ ->
+        {:ok, nil, nil, false}
+    end
+  end
+
+  defp validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
     local_keys =
       funs
       |> Enum.reject(fn {_k, v} -> v.boilerplate? end)
@@ -374,11 +415,21 @@ defmodule Muro.Beam.Reader do
     with {:ok, init_v, calls1} <- validate_function(mod, init_fn, :init, local_keys),
          {:ok, call_v, calls2} <- validate_function(mod, call_fn, :handle_call, local_keys),
          {:ok, cast_v, calls3} <- validate_function(mod, cast_fn, :handle_cast, local_keys),
-         initial_work = MapSet.union(calls1, MapSet.union(calls2, calls3)),
+         {:ok, cc_v, calls4} <- validate_optional_function(mod, cc_fn, :code_change, local_keys),
+         {:ok, default_cc_v, calls5} <-
+           validate_optional_function(mod, default_cc_fn, :code_change, local_keys),
+         initial_work =
+           calls1
+           |> MapSet.union(calls2)
+           |> MapSet.union(calls3)
+           |> MapSet.union(calls4)
+           |> MapSet.union(calls5),
          {:ok, helpers_map} <- validate_helpers(mod, initial_work, MapSet.new(), %{}, local_keys),
          :ok <- validate_callback_return(mod, init_v, :init, helpers_map),
          :ok <- validate_callback_return(mod, call_v, :handle_call, helpers_map),
-         :ok <- validate_callback_return(mod, cast_v, :handle_cast, helpers_map) do
+         :ok <- validate_callback_return(mod, cast_v, :handle_cast, helpers_map),
+         :ok <- validate_optional_callback_return(mod, cc_v, :code_change, helpers_map),
+         :ok <- validate_optional_callback_return(mod, default_cc_v, :code_change, helpers_map) do
       helpers =
         helpers_map
         |> Map.values()
@@ -389,10 +440,22 @@ defmodule Muro.Beam.Reader do
          init: init_v,
          handle_call: call_v,
          handle_cast: cast_v,
+         code_change: cc_v,
+         default_code_change: default_cc_v,
          helpers: helpers
        }}
     end
   end
+
+  defp validate_optional_function(_mod, nil, _role, _local_keys), do: {:ok, nil, MapSet.new()}
+
+  defp validate_optional_function(mod, entry, role, local_keys),
+    do: validate_function(mod, entry, role, local_keys)
+
+  defp validate_optional_callback_return(_mod, nil, _role, _helpers), do: :ok
+
+  defp validate_optional_callback_return(mod, fn_v, role, helpers),
+    do: validate_callback_return(mod, fn_v, role, helpers)
 
   defp validate_helpers(mod, worklist, visited, acc, local_keys) do
     pending = MapSet.difference(worklist, visited)
@@ -890,6 +953,16 @@ defmodule Muro.Beam.Reader do
        ),
        do: :ok
 
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :ok}, _state]},
+         :code_change,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       ),
+       do: :ok
+
   defp check_tail_expr({:var, loc, v} = node, role, ctx, helpers, seen, let_env) do
     case Map.fetch(let_env, v) do
       {:ok, rhs} ->
@@ -921,6 +994,14 @@ defmodule Muro.Beam.Reader do
       ctx,
       loc,
       "unsupported handle_cast/2 return shape #{desc} (expected {noreply, State})"
+    )
+  end
+
+  defp bad_return_error(ctx, loc, :code_change, desc) do
+    refusal(
+      ctx,
+      loc,
+      "unsupported code_change/3 return shape #{desc} (expected {ok, State})"
     )
   end
 

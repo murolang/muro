@@ -4,7 +4,7 @@ defmodule Muro.CLI.Lower do
   alias Muro.Beam
   alias Muro.Beam.Explorer
 
-  @beam_only_opts [:spec, :check, :print_muro, :fuel, :max_states]
+  @beam_only_opts [:spec, :to, :check, :print_muro, :fuel, :max_states]
   @rust_only_opts [:laws]
 
   @doc false
@@ -50,6 +50,14 @@ defmodule Muro.CLI.Lower do
           "For --from beam: client-behaviour spec file. Required in check mode. Optional when writing the lowered book with --print-muro to select one module among several .beam files."
       },
       %{
+        name: :to,
+        type: :string,
+        value: "PATH",
+        default: "none",
+        doc:
+          "For --from beam: target .beam file for an OTP hot-upgrade check (v1 -> v2 via code_change/3). Does not combine with --print-muro or -o/--out."
+      },
+      %{
         name: :check,
         type: :boolean,
         default: "true for --from beam when --spec is given without --print-muro",
@@ -61,7 +69,7 @@ defmodule Muro.CLI.Lower do
         type: :boolean,
         default: "false",
         doc:
-          "For --from beam: lower and type-check the input, then write the lowered .muro book to standard output (or -o PATH). Does not combine with --check."
+          "For --from beam: lower and type-check the input, then write the lowered .muro book to standard output (or -o PATH). Does not combine with --check or --to."
       },
       %{
         name: :fuel,
@@ -92,7 +100,7 @@ defmodule Muro.CLI.Lower do
       With --from rust it translates a pure Rust source module into a Muro book so laws stated about the lowered definitions can be checked by muro check and optionally emitted back as host tests. Integer arithmetic uses explicit wrapping or checked methods (wrapping_add, wrapping_sub, wrapping_mul, wrapping_neg, checked_add, checked_sub, checked_mul, checked_div, checked_rem); bare +, -, *, /, %, shifts, and as casts are refused so debug and release semantics cannot diverge. Anything outside the subset is refused with a line:col message naming the construct.
       """),
       Muro.CLI.Text.prose("""
-      With --from beam it reads compiled .beam files as Core Erlang through the core_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the pure subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either writes the lowered Muro (--print-muro or -o PATH) or checks every bounded interleaving of --spec under OTP per-sender FIFO semantics. The explorer is a finite model check over the lowered terms for the stated client scripts and bounds; it is not a proof for unbounded clients or turns, and the lowering itself is not proved.
+      With --from beam it reads compiled .beam files as Core Erlang through the core_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the pure subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either writes the lowered Muro (--print-muro or -o PATH) or checks every bounded interleaving of --spec (and optional --to hot upgrade via code_change/3) under OTP per-sender FIFO semantics. The explorer is a finite model check over the lowered terms for the stated client scripts and bounds; it is not a proof for unbounded clients or turns, and the lowering itself is not proved.
       """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -100,6 +108,7 @@ defmodule Muro.CLI.Lower do
           "muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]",
           "muro lower --from beam FILE.beam ... --spec SPEC.exs [--check]",
           "    [--fuel N] [--max-states N]",
+          "muro lower --from beam V1.beam --to V2.beam --spec SPEC.exs",
           "muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs]",
           "    [--fuel N] [-o OUT.muro]",
           "muro lower --from beam FILE.beam ... -o OUT.muro [--fuel N]"
@@ -124,6 +133,8 @@ defmodule Muro.CLI.Lower do
            "Write the lowered Muro book to module.muro."},
           {"muro lower --from beam server.beam --spec spec.exs",
            "Lower server.beam, check the lowered Muro, and explore spec.exs."},
+          {"muro lower --from beam v1/server.beam --to v2/server.beam --spec spec.exs",
+           "Check client interleavings and quiescent code_change/3 upgrade from v1 to v2."},
           {"muro lower --from beam server.beam --print-muro",
            "Lower server.beam and print the checked .muro book on stdout."},
           {"muro lower --from beam server.beam -o server.muro",
@@ -200,6 +211,12 @@ defmodule Muro.CLI.Lower do
       print_muro? and check_flag? ->
         {:raise, "", "--print-muro and --check do not combine"}
 
+      print_muro? and not is_nil(opts[:to]) ->
+        {:raise, "", "--print-muro and --to do not combine"}
+
+      not is_nil(out_path) and not is_nil(opts[:to]) ->
+        {:raise, "", "--out and --to do not combine"}
+
       not is_nil(out_path) and check_flag? ->
         {:raise, "", "--out and --check do not combine"}
 
@@ -224,7 +241,11 @@ defmodule Muro.CLI.Lower do
       true ->
         version = "Muro v#{Mix.Tasks.Muro.version()}\n"
 
-        case Beam.check(paths, spec, fuel: fuel, max_states: max_states) do
+        case Beam.check(paths, spec,
+               to: opts[:to],
+               fuel: fuel,
+               max_states: max_states
+             ) do
           {:ok, report} ->
             {:ok, version <> Explorer.format_ok(report) <> "\n", ""}
 
