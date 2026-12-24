@@ -33,7 +33,8 @@ defmodule Muro.Beam.Spec do
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
 
-  @allowed_keys MapSet.new([:module, :init, :clients, :invariant, :ensures])
+  @allowed_keys MapSet.new([:module, :init, :clients, :invariant, :ensures, :upgrade])
+  @allowed_upgrade_keys MapSet.new([:module, :old_vsn, :extra, :invariant, :ensures, :migrates])
 
   @doc """
   Read and parse a spec file from disk.
@@ -70,7 +71,24 @@ defmodule Muro.Beam.Spec do
   def eval_predicate(nil, _state), do: {:ok, true}
 
   def eval_predicate(%{clauses: clauses}, state) do
-    case eval_fn_clauses(clauses, state) do
+    case eval_fn_clauses(clauses, [state]) do
+      {:ok, true} -> {:ok, true}
+      {:ok, false} -> {:ok, false}
+      {:ok, other} -> {:error, "predicate returned non-boolean value #{inspect(other)}"}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Evaluate a parsed 2-argument relation predicate (`upgrade.migrates`) against
+  the pre-upgrade and post-upgrade server states.
+
+  Returns `{:ok, true}`, `{:ok, false}`, or `{:error, reason}`.
+  """
+  def eval_predicate2(nil, _old_state, _new_state), do: {:ok, true}
+
+  def eval_predicate2(%{clauses: clauses}, old_state, new_state) do
+    case eval_fn_clauses(clauses, [old_state, new_state]) do
       {:ok, true} -> {:ok, true}
       {:ok, false} -> {:ok, false}
       {:ok, other} -> {:error, "predicate returned non-boolean value #{inspect(other)}"}
@@ -168,7 +186,8 @@ defmodule Muro.Beam.Spec do
          {:ok, init_arg} <- parse_required_init(raw_map, meta, label),
          {:ok, clients} <- parse_required_clients(raw_map, meta, label),
          {:ok, invariant} <- parse_opt_pred(raw_map, :invariant, label),
-         {:ok, ensures} <- parse_opt_pred(raw_map, :ensures, label) do
+         {:ok, ensures} <- parse_opt_pred(raw_map, :ensures, label),
+         {:ok, upgrade} <- parse_opt_upgrade(raw_map, label) do
       {:ok,
        %{
          file: label,
@@ -176,7 +195,8 @@ defmodule Muro.Beam.Spec do
          init: init_arg,
          clients: clients,
          invariant: invariant,
-         ensures: ensures
+         ensures: ensures,
+         upgrade: upgrade
        }}
     end
   end
@@ -614,7 +634,69 @@ defmodule Muro.Beam.Spec do
     end)
   end
 
-  # -- Predicates (`invariant` / `ensures`) -----------------------------------
+  # -- Upgrade section (`upgrade: %{...}`) ------------------------------------
+
+  defp parse_opt_upgrade(raw_map, label) do
+    case Map.fetch(raw_map, :upgrade) do
+      :error ->
+        {:ok, nil}
+
+      {:ok, {:%{}, meta, pairs}} when is_list(pairs) ->
+        with :ok <- map_update_error(meta, pairs, label),
+             {:ok, umap} <- collect_upgrade_keys(pairs, label, %{}),
+             {:ok, mod} <- parse_opt_module(umap, label),
+             {:ok, old_vsn} <- parse_opt_literal(umap, :old_vsn, :undefined, label),
+             {:ok, extra} <- parse_opt_literal(umap, :extra, [], label),
+             {:ok, inv} <- parse_opt_pred(umap, :invariant, label),
+             {:ok, ens} <- parse_opt_pred(umap, :ensures, label),
+             {:ok, mig} <- parse_opt_pred2(umap, :migrates, label) do
+          {:ok,
+           %{
+             module: mod,
+             old_vsn: old_vsn,
+             extra: extra,
+             invariant: inv,
+             ensures: ens,
+             migrates: mig
+           }}
+        end
+
+      {:ok, other} ->
+        {:error, spec_err(label, other, ":upgrade must be a map literal %{...}")}
+    end
+  end
+
+  defp collect_upgrade_keys([], _label, acc), do: {:ok, acc}
+
+  defp collect_upgrade_keys([{k, v} | rest], label, acc) when is_atom(k) do
+    cond do
+      not MapSet.member?(@allowed_upgrade_keys, k) ->
+        {:error, spec_err(label, v, "unknown :upgrade key #{inspect(k)}")}
+
+      Map.has_key?(acc, k) ->
+        {:error, spec_err(label, v, "duplicate :upgrade key #{inspect(k)}")}
+
+      true ->
+        collect_upgrade_keys(rest, label, Map.put(acc, k, v))
+    end
+  end
+
+  defp collect_upgrade_keys([{k, _v} | _rest], label, _acc) do
+    {:error, spec_err(label, k, ":upgrade keys must be atoms")}
+  end
+
+  defp collect_upgrade_keys([other | _rest], label, _acc) do
+    {:error, spec_err(label, other, ":upgrade keys must be atoms")}
+  end
+
+  defp parse_opt_literal(raw_map, key, default, label) do
+    case Map.fetch(raw_map, key) do
+      :error -> {:ok, default}
+      {:ok, ast} -> parse_literal(ast, label)
+    end
+  end
+
+  # -- Predicates (`invariant` / `ensures` / `migrates`) ----------------------
 
   defp parse_opt_pred(raw_map, key, label) do
     case Map.fetch(raw_map, key) do
@@ -622,7 +704,7 @@ defmodule Muro.Beam.Spec do
         {:ok, nil}
 
       {:ok, {:fn, _meta, clauses} = node} when is_list(clauses) and clauses != [] ->
-        with {:ok, parsed} <- parse_fn_clauses(clauses, label) do
+        with {:ok, parsed} <- parse_fn_clauses(clauses, 1, label) do
           text =
             case clauses do
               [{:->, _, [[_], body]}] -> Macro.to_string(body)
@@ -642,29 +724,73 @@ defmodule Muro.Beam.Spec do
     end
   end
 
-  defp parse_fn_clauses(clauses, label) do
-    Enum.reduce_while(clauses, {:ok, []}, fn
-      {:->, _meta, [[{:when, _, [pat_ast, guard_ast]}], body_ast]}, {:ok, acc} ->
-        with {:ok, pat} <- parse_pattern(pat_ast, label),
-             {:ok, guard} <- parse_pred_expr(guard_ast, label),
-             {:ok, body} <- parse_pred_expr(body_ast, label) do
-          {:cont, {:ok, acc ++ [%{pattern: pat, guard: guard, body: body}]}}
-        else
-          err -> {:halt, err}
+  defp parse_opt_pred2(raw_map, key, label) do
+    case Map.fetch(raw_map, key) do
+      :error ->
+        {:ok, nil}
+
+      {:ok, {:fn, _meta, clauses} = node} when is_list(clauses) and clauses != [] ->
+        with {:ok, parsed} <- parse_fn_clauses(clauses, 2, label) do
+          text =
+            case clauses do
+              [{:->, _, [[_, _], body]}] -> Macro.to_string(body)
+              _ -> Macro.to_string(node)
+            end
+
+          {:ok, %{clauses: parsed, text: text}}
         end
 
-      {:->, _meta, [[pat_ast], body_ast]}, {:ok, acc} ->
-        with {:ok, pat} <- parse_pattern(pat_ast, label),
+      {:ok, other} ->
+        {:error,
+         spec_err(
+           label,
+           other,
+           "#{inspect(key)} must be a 2-argument function `fn old_state, new_state -> ... end`"
+         )}
+    end
+  end
+
+  defp parse_fn_clauses(clauses, arity, label) do
+    Enum.reduce_while(clauses, {:ok, []}, fn
+      {:->, _meta, [[{:when, _, when_args}], body_ast]} = clause, {:ok, acc}
+      when is_list(when_args) and length(when_args) == arity + 1 ->
+        {pat_asts, [guard_ast]} = Enum.split(when_args, arity)
+
+        with {:ok, pats} <- parse_pattern_list(pat_asts, label),
+             {:ok, guard} <- parse_pred_expr(guard_ast, label),
              {:ok, body} <- parse_pred_expr(body_ast, label) do
-          {:cont, {:ok, acc ++ [%{pattern: pat, guard: nil, body: body}]}}
+          {:cont, {:ok, acc ++ [%{patterns: pats, guard: guard, body: body}]}}
         else
-          err -> {:halt, err}
+          _ when length(when_args) != arity + 1 ->
+            {:halt, {:error, arity_err(label, clause, arity)}}
+
+          err ->
+            {:halt, err}
+        end
+
+      {:->, _meta, [pat_asts, body_ast]}, {:ok, acc}
+      when is_list(pat_asts) and length(pat_asts) == arity ->
+        if match?([{:when, _, _}], pat_asts) do
+          {:halt, {:error, arity_err(label, hd(pat_asts), arity)}}
+        else
+          with {:ok, pats} <- parse_pattern_list(pat_asts, label),
+               {:ok, body} <- parse_pred_expr(body_ast, label) do
+            {:cont, {:ok, acc ++ [%{patterns: pats, guard: nil, body: body}]}}
+          else
+            err -> {:halt, err}
+          end
         end
 
       other, _acc ->
-        {:halt, {:error, spec_err(label, other, "predicate must take 1 argument")}}
+        {:halt, {:error, arity_err(label, other, arity)}}
     end)
   end
+
+  defp arity_err(label, ast, 1),
+    do: spec_err(label, ast, "predicate must take 1 argument")
+
+  defp arity_err(label, ast, n),
+    do: spec_err(label, ast, "predicate must take #{n} arguments")
 
   @pred_bin_ops [
     :+,
@@ -767,7 +893,7 @@ defmodule Muro.Beam.Spec do
 
   defp parse_pred_expr({:case, _meta, [scrut_ast, [do: clauses]]}, label) when is_list(clauses) do
     with {:ok, scrut} <- parse_pred_expr(scrut_ast, label),
-         {:ok, cs} <- parse_fn_clauses(clauses, label) do
+         {:ok, cs} <- parse_fn_clauses(clauses, 1, label) do
       {:ok, {:case, scrut, cs}}
     end
   end
@@ -852,20 +978,26 @@ defmodule Muro.Beam.Spec do
 
   # -- Predicate evaluator ----------------------------------------------------
 
-  defp eval_fn_clauses([], val) do
-    {:error, "predicate had no matching clause for #{inspect(val)}"}
+  defp eval_fn_clauses([], vals) do
+    shown =
+      case vals do
+        [single] -> inspect(single)
+        many -> inspect(many)
+      end
+
+    {:error, "predicate had no matching clause for #{shown}"}
   end
 
-  defp eval_fn_clauses([%{pattern: pat, guard: guard, body: body} | rest], val) do
-    case match_pattern(pat, val, %{}) do
+  defp eval_fn_clauses([%{patterns: pats, guard: guard, body: body} | rest], vals) do
+    case match_list_elems(pats, vals, %{}) do
       {:ok, env} ->
         case eval_guard(guard, env) do
           true -> eval_expr(body, env)
-          false -> eval_fn_clauses(rest, val)
+          false -> eval_fn_clauses(rest, vals)
         end
 
       :nomatch ->
-        eval_fn_clauses(rest, val)
+        eval_fn_clauses(rest, vals)
     end
   end
 
@@ -989,7 +1121,7 @@ defmodule Muro.Beam.Spec do
 
   defp eval_case_clauses([], val, _env), do: {:error, "no case clause matching #{inspect(val)}"}
 
-  defp eval_case_clauses([%{pattern: pat, guard: guard, body: body} | rest], val, env) do
+  defp eval_case_clauses([%{patterns: [pat], guard: guard, body: body} | rest], val, env) do
     case match_pattern(pat, val, env) do
       {:ok, env1} ->
         if eval_guard(guard, env1) do

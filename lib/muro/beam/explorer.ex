@@ -1,8 +1,9 @@
 defmodule Muro.Beam.Explorer do
   @moduledoc """
   Bounded breadth-first explorer over OTP `gen_server` / `GenServer` client
-  interleavings, executing each callback transition by normalizing the lowered
-  Muro book with `Muro.Check.normalize/3`.
+  interleavings (and optional hot code upgrades via `code_change/3`), executing
+  each callback transition by normalizing the lowered Muro book with
+  `Muro.Check.normalize/3`.
 
   Semantics:
   - One server process; callbacks run one at a time to completion.
@@ -11,10 +12,20 @@ defmodule Muro.Beam.Explorer do
     server runs `handle_call/3` and delivers its reply.
   - Mailbox order is per-sender FIFO; scheduling across clients and server
     dispatch is free.
-  - `invariant` is checked after `init/1` and after every callback.
+  - When an `:upgrade_to` target module is provided, an OTP hot upgrade
+    (`sys:suspend` -> `sys:change_code` -> `sys:resume`) may fire at any
+    quiescent server point between callbacks, invoking target
+    `code_change(old_vsn, state, extra)` while preserving the pending FIFO
+    mailbox and any blocked synchronous callers, then continuing all subsequent
+    callbacks on the target module.
+  - `invariant` is checked after `init/1`, after `code_change/3`, and after
+    every callback (`upgrade.invariant` overrides `invariant` after upgrade, and
+    `upgrade.migrates` checks `(old_state, new_state)` across `code_change/3`).
   - Optional `expect` patterns on calls are checked on delivery of the reply.
   - `ensures` is checked at every complete run (empty mailbox and every client
-    finished).
+    finished; in upgrade mode, `upgrade.ensures || ensures` is checked on
+    upgraded complete runs, and `ensures` is also checked on pre-upgrade
+    complete runs when `upgrade.ensures` is separately given).
   - BFS guarantees that any reported violation trace is a shortest counterexample
     in the explored transition graph.
   """
@@ -23,26 +34,40 @@ defmodule Muro.Beam.Explorer do
 
   @default_max_states 100_000
 
+  @default_upgrade %{
+    module: nil,
+    old_vsn: :undefined,
+    extra: [],
+    invariant: nil,
+    ensures: nil,
+    migrates: nil
+  }
+
   @doc "Default reachable-state bound."
   def default_max_states, do: @default_max_states
 
   @doc """
-  Explore all interleavings of `spec` against `lowered` within `:max_states`
-  and `:fuel`.
+  Explore all interleavings of `spec` against `lowered` (and optional
+  `:upgrade_to` target module) within `:max_states` and `:fuel`.
 
   Returns:
   - `{:ok, report}` when every reachable state satisfies the invariant, every
-    call reply matches its `expect` pattern, and every complete run satisfies
-    `ensures`.
+    call reply matches its `expect` pattern, every `code_change/3` step
+    satisfies `migrates`, and every complete run satisfies `ensures`.
   - `{:violation, report}` with a shortest BFS trace when a property fails.
   - `{:error, message}` when evaluation fails (such as `out of fuel`), module
-    names disagree, or `--max-states` is exceeded.
+    names disagree, `code_change/3` is missing on an upgrade target, or
+    `--max-states` is exceeded.
   """
   def check(lowered, spec, opts \\ []) when is_map(lowered) and is_map(spec) do
     fuel = Keyword.get(opts, :fuel, Lower.default_fuel())
     max_states = Keyword.get(opts, :max_states, @default_max_states)
+    upgrade_to = Keyword.get(opts, :upgrade_to)
+    upgrade_cfg = Map.get(spec, :upgrade) || @default_upgrade
+    upgrade_mod = if is_nil(upgrade_to), do: nil, else: upgrade_to.module
 
     with :ok <- check_module_match(lowered, spec),
+         :ok <- check_upgrade_target(upgrade_to, upgrade_cfg, Map.get(spec, :file, lowered.file)),
          {:ok, init_res} <- Lower.eval_init(lowered, spec.init, fuel) do
       eval_cache = %{{:init, spec.init} => init_res}
 
@@ -57,7 +82,8 @@ defmodule Muro.Beam.Explorer do
 
           {:violation,
            build_violation(
-             lowered,
+             lowered.module,
+             upgrade_mod,
              [init_step],
              "init/1 raised #{err}",
              {:beam_error, err},
@@ -74,13 +100,32 @@ defmodule Muro.Beam.Explorer do
             clause: init_res.clause
           }
 
-          case check_invariant(spec, init_state) do
+          case check_invariant_pred(spec.invariant, init_state) do
             :ok ->
-              start_bfs(lowered, spec, init_state, init_step, eval_cache, fuel, max_states)
+              start_bfs(
+                lowered,
+                upgrade_to,
+                upgrade_cfg,
+                spec,
+                init_state,
+                init_step,
+                eval_cache,
+                fuel,
+                max_states
+              )
 
             {:fail, reason} ->
               {:violation,
-               build_violation(lowered, [init_step], reason, init_state, 1, 0, eval_cache)}
+               build_violation(
+                 lowered.module,
+                 upgrade_mod,
+                 [init_step],
+                 reason,
+                 init_state,
+                 1,
+                 0,
+                 eval_cache
+               )}
           end
 
         other ->
@@ -94,7 +139,7 @@ defmodule Muro.Beam.Explorer do
   Format a passing exploration report.
   """
   def format_ok(report) when is_map(report) do
-    "beam #{Reader.format_module(report.module)}: holds in #{report.states} reachable states, #{report.transitions} transitions"
+    "beam #{format_target_label(report)}: holds in #{report.states} reachable states, #{report.transitions} transitions"
   end
 
   @doc """
@@ -106,7 +151,7 @@ defmodule Muro.Beam.Explorer do
       |> Enum.filter(&visible_step?/1)
 
     header = [
-      "beam #{Reader.format_module(report.module)}: violation (#{report.reason})",
+      "beam #{format_target_label(report)}: violation (#{report.reason})",
       "explored #{report.states} reachable states, #{report.transitions} transitions",
       "counterexample (#{length(visible_steps)} steps):"
     ]
@@ -124,10 +169,9 @@ defmodule Muro.Beam.Explorer do
     Enum.join(header ++ step_lines ++ footer, "\n")
   end
 
-  # -- Private: BFS loop ------------------------------------------------------
+  # -- Private: validation & BFS startup --------------------------------------
 
   defp check_module_match(_lowered, %{module: nil}), do: :ok
-
   defp check_module_match(%{module: mod}, %{module: mod}), do: :ok
 
   defp check_module_match(%{module: loaded}, %{module: wanted, file: file}) do
@@ -135,45 +179,86 @@ defmodule Muro.Beam.Explorer do
      "#{file}: spec names module #{Reader.format_module(wanted)}, but loaded BEAM module is #{Reader.format_module(loaded)}"}
   end
 
-  defp start_bfs(lowered, spec, init_state, init_step, eval_cache, fuel, max_states) do
+  defp check_upgrade_target(nil, _upgrade_cfg, _spec_file), do: :ok
+
+  defp check_upgrade_target(upgrade_to, upgrade_cfg, spec_file) do
+    cond do
+      not is_nil(upgrade_cfg.module) and upgrade_to.module != upgrade_cfg.module ->
+        {:error,
+         "#{spec_file}: upgrade names module #{Reader.format_module(upgrade_cfg.module)}, but target BEAM module is #{Reader.format_module(upgrade_to.module)}"}
+
+      not Map.get(upgrade_to, :has_code_change?, false) ->
+        {:error,
+         "#{upgrade_to.file}:1: #{Reader.format_module(upgrade_to.module)}: upgrade target must export code_change/3"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp start_bfs(
+         lowered,
+         upgrade_to,
+         upgrade_cfg,
+         spec,
+         init_state,
+         init_step,
+         eval_cache,
+         fuel,
+         max_states
+       ) do
     client_names = spec.clients |> Enum.map(& &1.name) |> List.to_tuple()
+    upgrade_mod = if is_nil(upgrade_to), do: nil, else: upgrade_to.module
+    init_phase = if is_nil(upgrade_to), do: :single, else: :v1
 
     clients =
       spec.clients
       |> Enum.map(fn %{steps: steps} -> client_ready_or_done(steps, :none) end)
       |> List.to_tuple()
 
-    init_conf = {init_state, [], clients}
+    ctx = %{
+      lowered: lowered,
+      upgrade_to: upgrade_to,
+      upgrade_mod: upgrade_mod,
+      upgrade_cfg: upgrade_cfg,
+      spec: spec,
+      client_names: client_names,
+      init_step: init_step,
+      fuel: fuel,
+      max_states: max_states
+    }
 
-    if terminal?(init_conf) do
-      case check_ensures(spec, init_state) do
-        :ok ->
+    init_conf = {init_phase, init_state, [], clients}
+
+    case check_complete_ensures(ctx, init_conf) do
+      {:fail, reason} ->
+        {:violation,
+         build_violation(
+           lowered.module,
+           upgrade_mod,
+           [init_step],
+           reason,
+           init_state,
+           1,
+           0,
+           eval_cache
+         )}
+
+      :ok ->
+        if init_phase == :single and all_quiet?(init_conf) do
           {:ok,
            %{
              module: lowered.module,
+             upgrade_module: nil,
              states: 1,
              transitions: 0,
              evaluated: eval_cache
            }}
-
-        {:fail, reason} ->
-          {:violation,
-           build_violation(lowered, [init_step], reason, init_state, 1, 0, eval_cache)}
-      end
-    else
-      ctx = %{
-        lowered: lowered,
-        spec: spec,
-        client_names: client_names,
-        init_step: init_step,
-        fuel: fuel,
-        max_states: max_states
-      }
-
-      queue = :queue.in({init_conf, []}, :queue.new())
-      visited = MapSet.new([init_conf])
-
-      bfs(ctx, queue, visited, 0, eval_cache)
+        else
+          queue = :queue.in({init_conf, []}, :queue.new())
+          visited = MapSet.new([init_conf])
+          bfs(ctx, queue, visited, 0, eval_cache)
+        end
     end
   end
 
@@ -183,6 +268,7 @@ defmodule Muro.Beam.Explorer do
         {:ok,
          %{
            module: ctx.lowered.module,
+           upgrade_module: ctx.upgrade_mod,
            states: MapSet.size(visited),
            transitions: transitions,
            evaluated: eval_cache
@@ -198,7 +284,8 @@ defmodule Muro.Beam.Explorer do
 
             {:violation,
              build_violation(
-               ctx.lowered,
+               ctx.lowered.module,
+               ctx.upgrade_mod,
                full_trace,
                reason,
                bad_state,
@@ -229,49 +316,35 @@ defmodule Muro.Beam.Explorer do
     transitions1 = transitions + 1
     next_rev = [event | rev_trace]
 
-    if terminal?(next_conf) do
-      {st, _, _} = next_conf
+    case check_complete_ensures(ctx, next_conf) do
+      :ok ->
+        add_state_and_continue(
+          ctx,
+          next_conf,
+          next_rev,
+          rest,
+          rev_trace,
+          queue,
+          visited,
+          transitions1,
+          eval_cache
+        )
 
-      case check_ensures(ctx.spec, st) do
-        :ok ->
-          add_state_and_continue(
-            ctx,
-            next_conf,
-            next_rev,
-            rest,
-            rev_trace,
-            queue,
-            visited,
-            transitions1,
-            eval_cache
-          )
+      {:fail, reason} ->
+        {_, st, _, _} = next_conf
+        full_trace = [ctx.init_step | Enum.reverse(next_rev)]
 
-        {:fail, reason} ->
-          full_trace = [ctx.init_step | Enum.reverse(next_rev)]
-
-          {:violation,
-           build_violation(
-             ctx.lowered,
-             full_trace,
-             reason,
-             st,
-             MapSet.size(visited) + if(MapSet.member?(visited, next_conf), do: 0, else: 1),
-             transitions1,
-             eval_cache
-           )}
-      end
-    else
-      add_state_and_continue(
-        ctx,
-        next_conf,
-        next_rev,
-        rest,
-        rev_trace,
-        queue,
-        visited,
-        transitions1,
-        eval_cache
-      )
+        {:violation,
+         build_violation(
+           ctx.lowered.module,
+           ctx.upgrade_mod,
+           full_trace,
+           reason,
+           st,
+           MapSet.size(visited) + if(MapSet.member?(visited, next_conf), do: 0, else: 1),
+           transitions1,
+           eval_cache
+         )}
     end
   end
 
@@ -291,7 +364,7 @@ defmodule Muro.Beam.Explorer do
     else
       if MapSet.size(visited) >= ctx.max_states do
         {:error,
-         "beam #{Reader.format_module(ctx.lowered.module)}: more than #{ctx.max_states} reachable states (raise --max-states; this is not acceptance)"}
+         "beam #{format_ctx_label(ctx)}: more than #{ctx.max_states} reachable states (raise --max-states; this is not acceptance)"}
       else
         visited1 = MapSet.put(visited, next_conf)
         queue1 = :queue.in({next_conf, next_rev}, queue)
@@ -302,15 +375,18 @@ defmodule Muro.Beam.Explorer do
 
   # -- Private: transition generation -----------------------------------------
 
-  defp expand(ctx, {server_state, mailbox, clients}, _rev_trace, eval_cache) do
-    with {:ok, client_nexts} <- expand_clients(ctx, server_state, mailbox, clients, eval_cache),
+  defp expand(ctx, {phase, server_state, mailbox, clients}, _rev_trace, eval_cache) do
+    with {:ok, client_nexts} <-
+           expand_clients(ctx, phase, server_state, mailbox, clients, eval_cache),
          {:ok, server_nexts, eval_cache1} <-
-           expand_server(ctx, server_state, mailbox, clients, eval_cache) do
-      {:ok, client_nexts ++ server_nexts, eval_cache1}
+           expand_server(ctx, phase, server_state, mailbox, clients, eval_cache),
+         {:ok, upgrade_nexts, eval_cache2} <-
+           expand_upgrade(ctx, phase, server_state, mailbox, clients, eval_cache1) do
+      {:ok, client_nexts ++ server_nexts ++ upgrade_nexts, eval_cache2}
     end
   end
 
-  defp expand_clients(ctx, server_state, mailbox, clients, eval_cache) do
+  defp expand_clients(ctx, phase, server_state, mailbox, clients, eval_cache) do
     count = tuple_size(clients)
 
     Enum.reduce_while(0..(count - 1)//1, {:ok, []}, fn idx, {:ok, acc} ->
@@ -318,7 +394,17 @@ defmodule Muro.Beam.Explorer do
         {:ready, [step | rest], last_reply} ->
           cname = elem(ctx.client_names, idx)
 
-          case step_client(idx, cname, step, rest, last_reply, server_state, mailbox, clients) do
+          case step_client(
+                 phase,
+                 idx,
+                 cname,
+                 step,
+                 rest,
+                 last_reply,
+                 server_state,
+                 mailbox,
+                 clients
+               ) do
             {:ok, nexts} ->
               {:cont, {:ok, acc ++ nexts}}
 
@@ -332,14 +418,25 @@ defmodule Muro.Beam.Explorer do
     end)
   end
 
-  defp step_client(idx, cname, {:cast, msg}, rest, last_reply, server_state, mailbox, clients) do
+  defp step_client(
+         phase,
+         idx,
+         cname,
+         {:cast, msg},
+         rest,
+         last_reply,
+         server_state,
+         mailbox,
+         clients
+       ) do
     c_next = client_ready_or_done(rest, last_reply)
     clients1 = put_elem(clients, idx, c_next)
-    next_conf = {server_state, mailbox ++ [{:cast, idx, msg}], clients1}
+    next_conf = {phase, server_state, mailbox ++ [{:cast, idx, msg}], clients1}
     {:ok, [{next_conf, %{kind: :enqueue_cast, client: cname, message: msg}}]}
   end
 
   defp step_client(
+         phase,
          idx,
          cname,
          {:call, msg, opts},
@@ -351,11 +448,12 @@ defmodule Muro.Beam.Explorer do
        ) do
     c_next = {{:waiting, opts.expect, opts.expect_text}, rest, :none}
     clients1 = put_elem(clients, idx, c_next)
-    next_conf = {server_state, mailbox ++ [{:call, idx, msg}], clients1}
+    next_conf = {phase, server_state, mailbox ++ [{:call, idx, msg}], clients1}
     {:ok, [{next_conf, %{kind: :enqueue_call, client: cname, message: msg}}]}
   end
 
   defp step_client(
+         phase,
          idx,
          cname,
          {:branch, left, right},
@@ -369,17 +467,18 @@ defmodule Muro.Beam.Explorer do
     c2 = client_ready_or_done(right ++ rest, last_reply)
 
     next1 =
-      {{server_state, mailbox, put_elem(clients, idx, c1)},
+      {{phase, server_state, mailbox, put_elem(clients, idx, c1)},
        %{kind: :branch, client: cname, choice: 1}}
 
     next2 =
-      {{server_state, mailbox, put_elem(clients, idx, c2)},
+      {{phase, server_state, mailbox, put_elem(clients, idx, c2)},
        %{kind: :branch, client: cname, choice: 2}}
 
     {:ok, [next1, next2]}
   end
 
   defp step_client(
+         phase,
          idx,
          cname,
          {:if_reply, pat, _pat_text, then_steps, else_steps},
@@ -402,12 +501,13 @@ defmodule Muro.Beam.Explorer do
           end
 
         c_next = client_ready_or_done(chosen, last_reply)
-        next_conf = {server_state, mailbox, put_elem(clients, idx, c_next)}
+        next_conf = {phase, server_state, mailbox, put_elem(clients, idx, c_next)}
         {:ok, [{next_conf, %{kind: :local}}]}
     end
   end
 
   defp step_client(
+         phase,
          idx,
          cname,
          {:case_reply, clauses},
@@ -426,7 +526,7 @@ defmodule Muro.Beam.Explorer do
         case find_reply_branch(clauses, reply) do
           {:ok, branch_steps} ->
             c_next = client_ready_or_done(branch_steps ++ rest, last_reply)
-            next_conf = {server_state, mailbox, put_elem(clients, idx, c_next)}
+            next_conf = {phase, server_state, mailbox, put_elem(clients, idx, c_next)}
             {:ok, [{next_conf, %{kind: :local}}]}
 
           :nomatch ->
@@ -437,14 +537,17 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
-  defp expand_server(_ctx, _server_state, [], _clients, eval_cache) do
+  defp expand_server(_ctx, _phase, _server_state, [], _clients, eval_cache) do
     {:ok, [], eval_cache}
   end
 
-  defp expand_server(ctx, server_state, [{:cast, idx, msg} | tail], clients, eval_cache) do
+  defp expand_server(ctx, phase, server_state, [{:cast, idx, msg} | tail], clients, eval_cache) do
     cname = elem(ctx.client_names, idx)
 
-    case eval_cached(ctx, {:cast, msg, server_state}, eval_cache) do
+    cache_key =
+      if phase == :v2, do: {:v2_cast, msg, server_state}, else: {:cast, msg, server_state}
+
+    case eval_cached(ctx, cache_key, eval_cache) do
       {:error, _} = err ->
         err
 
@@ -473,9 +576,9 @@ defmodule Muro.Beam.Explorer do
               clause: res.clause
             }
 
-            case check_invariant(ctx.spec, new_state) do
+            case check_phase_invariant(ctx, phase, new_state) do
               :ok ->
-                {:ok, [{{new_state, tail, clients}, step}], eval_cache1}
+                {:ok, [{{phase, new_state, tail, clients}, step}], eval_cache1}
 
               {:fail, reason} ->
                 {:violation, reason, step, new_state, eval_cache1}
@@ -488,11 +591,14 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
-  defp expand_server(ctx, server_state, [{:call, idx, msg} | tail], clients, eval_cache) do
+  defp expand_server(ctx, phase, server_state, [{:call, idx, msg} | tail], clients, eval_cache) do
     cname = elem(ctx.client_names, idx)
     {{:waiting, expect_pat, expect_text}, rest, _} = elem(clients, idx)
 
-    case eval_cached(ctx, {:call, msg, server_state}, eval_cache) do
+    cache_key =
+      if phase == :v2, do: {:v2_call, msg, server_state}, else: {:call, msg, server_state}
+
+    case eval_cached(ctx, cache_key, eval_cache) do
       {:error, _} = err ->
         err
 
@@ -522,10 +628,10 @@ defmodule Muro.Beam.Explorer do
             }
 
             with :ok <- check_expect(cname, expect_pat, expect_text, reply),
-                 :ok <- check_invariant(ctx.spec, new_state),
+                 :ok <- check_phase_invariant(ctx, phase, new_state),
                  {:ok, next_client} <- advance_after_reply(cname, rest, reply) do
               clients1 = put_elem(clients, idx, next_client)
-              {:ok, [{{new_state, tail, clients1}, step}], eval_cache1}
+              {:ok, [{{phase, new_state, tail, clients1}, step}], eval_cache1}
             else
               {:fail, reason} ->
                 {:violation, reason, step, new_state, eval_cache1}
@@ -538,6 +644,55 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
+  defp expand_upgrade(ctx, :v1, server_state, mailbox, clients, eval_cache) do
+    old_vsn = ctx.upgrade_cfg.old_vsn
+    extra = ctx.upgrade_cfg.extra
+    cache_key = {:code_change, old_vsn, server_state, extra}
+
+    case eval_cached(ctx, cache_key, eval_cache) do
+      {:error, _} = err ->
+        err
+
+      {:ok, res, eval_cache1} ->
+        case res.value do
+          {:beam_error, err} ->
+            step = %{
+              kind: :code_change,
+              old_vsn: old_vsn,
+              extra: extra,
+              state: {:beam_error, err},
+              clause: res.clause
+            }
+
+            {:violation, "code_change/3 raised #{err}", step, {:beam_error, err}, eval_cache1}
+
+          {:ok, new_state} ->
+            step = %{
+              kind: :code_change,
+              old_vsn: old_vsn,
+              extra: extra,
+              state: new_state,
+              clause: res.clause
+            }
+
+            with :ok <- check_migrates(ctx.upgrade_cfg.migrates, server_state, new_state),
+                 :ok <- check_phase_invariant(ctx, :v2, new_state) do
+              {:ok, [{{:v2, new_state, mailbox, clients}, step}], eval_cache1}
+            else
+              {:fail, reason} ->
+                {:violation, reason, step, new_state, eval_cache1}
+            end
+
+          other ->
+            {:error, "code_change/3 returned unexpected value #{inspect(other)}"}
+        end
+    end
+  end
+
+  defp expand_upgrade(_ctx, _phase, _server_state, _mailbox, _clients, eval_cache) do
+    {:ok, [], eval_cache}
+  end
+
   defp eval_cached(ctx, key, cache) do
     case Map.fetch(cache, key) do
       {:ok, res} ->
@@ -546,8 +701,20 @@ defmodule Muro.Beam.Explorer do
       :error ->
         result =
           case key do
-            {:call, msg, state} -> Lower.eval_call(ctx.lowered, msg, state, ctx.fuel)
-            {:cast, msg, state} -> Lower.eval_cast(ctx.lowered, msg, state, ctx.fuel)
+            {:call, msg, state} ->
+              Lower.eval_call(ctx.lowered, msg, state, ctx.fuel)
+
+            {:cast, msg, state} ->
+              Lower.eval_cast(ctx.lowered, msg, state, ctx.fuel)
+
+            {:v2_call, msg, state} ->
+              Lower.eval_call(ctx.upgrade_to, msg, state, ctx.fuel)
+
+            {:v2_cast, msg, state} ->
+              Lower.eval_cast(ctx.upgrade_to, msg, state, ctx.fuel)
+
+            {:code_change, old_vsn, state, extra} ->
+              Lower.eval_code_change(ctx.upgrade_to, old_vsn, state, extra, ctx.fuel)
           end
 
         case result do
@@ -611,7 +778,7 @@ defmodule Muro.Beam.Explorer do
 
   defp needs_reply?([_ | rest]), do: needs_reply?(rest)
 
-  defp terminal?({_state, [], clients}) do
+  defp all_quiet?({_phase, _state, [], clients}) do
     clients
     |> Tuple.to_list()
     |> Enum.all?(fn
@@ -620,7 +787,7 @@ defmodule Muro.Beam.Explorer do
     end)
   end
 
-  defp terminal?(_), do: false
+  defp all_quiet?(_), do: false
 
   # -- Private: property checks -----------------------------------------------
 
@@ -636,9 +803,17 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
-  defp check_invariant(%{invariant: nil}, _state), do: :ok
+  defp check_phase_invariant(ctx, :v2, state) do
+    check_invariant_pred(ctx.upgrade_cfg.invariant || ctx.spec.invariant, state)
+  end
 
-  defp check_invariant(%{invariant: pred}, state) do
+  defp check_phase_invariant(ctx, _phase, state) do
+    check_invariant_pred(ctx.spec.invariant, state)
+  end
+
+  defp check_invariant_pred(nil, _state), do: :ok
+
+  defp check_invariant_pred(pred, state) do
     case Spec.eval_predicate(pred, state) do
       {:ok, true} -> :ok
       {:ok, false} -> {:fail, "invariant failed: #{pred.text}"}
@@ -646,9 +821,40 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
-  defp check_ensures(%{ensures: nil}, _state), do: :ok
+  defp check_migrates(nil, _old_state, _new_state), do: :ok
 
-  defp check_ensures(%{ensures: pred}, state) do
+  defp check_migrates(pred, old_state, new_state) do
+    case Spec.eval_predicate2(pred, old_state, new_state) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:fail, "migrates failed: #{pred.text}"}
+      {:error, msg} -> {:fail, "migrates error (#{pred.text}): #{msg}"}
+    end
+  end
+
+  defp check_complete_ensures(ctx, {phase, state, _, _} = conf) do
+    if not all_quiet?(conf) do
+      :ok
+    else
+      case phase do
+        :single ->
+          check_ensures_pred(ctx.spec.ensures, state)
+
+        :v2 ->
+          check_ensures_pred(ctx.upgrade_cfg.ensures || ctx.spec.ensures, state)
+
+        :v1 ->
+          if not is_nil(ctx.spec.ensures) and not is_nil(ctx.upgrade_cfg.ensures) do
+            check_ensures_pred(ctx.spec.ensures, state)
+          else
+            :ok
+          end
+      end
+    end
+  end
+
+  defp check_ensures_pred(nil, _state), do: :ok
+
+  defp check_ensures_pred(pred, state) do
     case Spec.eval_predicate(pred, state) do
       {:ok, true} -> :ok
       {:ok, false} -> {:fail, "ensures failed: #{pred.text}"}
@@ -658,9 +864,19 @@ defmodule Muro.Beam.Explorer do
 
   # -- Private: trace formatting ----------------------------------------------
 
-  defp build_violation(lowered, trace, reason, final_state, states, transitions, eval_cache) do
+  defp build_violation(
+         mod,
+         upgrade_mod,
+         trace,
+         reason,
+         final_state,
+         states,
+         transitions,
+         eval_cache
+       ) do
     %{
-      module: lowered.module,
+      module: mod,
+      upgrade_module: upgrade_mod,
       reason: reason,
       trace: trace,
       final_state: final_state,
@@ -670,8 +886,26 @@ defmodule Muro.Beam.Explorer do
     }
   end
 
-  defp visible_step?(%{kind: kind}) when kind in [:init, :call, :cast, :branch, :client_error],
-    do: true
+  defp format_target_label(%{module: mod} = report) do
+    case Map.get(report, :upgrade_module) do
+      nil ->
+        Reader.format_module(mod)
+
+      ^mod ->
+        "#{Reader.format_module(mod)} (upgrade)"
+
+      mod2 ->
+        "#{Reader.format_module(mod)} -> #{Reader.format_module(mod2)} (upgrade)"
+    end
+  end
+
+  defp format_ctx_label(ctx) do
+    format_target_label(%{module: ctx.lowered.module, upgrade_module: ctx.upgrade_mod})
+  end
+
+  defp visible_step?(%{kind: kind})
+       when kind in [:init, :call, :cast, :code_change, :branch, :client_error],
+       do: true
 
   defp visible_step?(_), do: false
 
@@ -698,6 +932,16 @@ defmodule Muro.Beam.Explorer do
        ) do
     [
       "  #{idx}. #{client} cast #{format_val(msg)} -> #{format_val(reply)} [#{format_loc(clause)}]",
+      "     state: #{format_val(state)}"
+    ]
+  end
+
+  defp format_step(
+         %{kind: :code_change, old_vsn: old_vsn, extra: extra, state: state, clause: clause},
+         idx
+       ) do
+    [
+      "  #{idx}. code_change(#{format_val(old_vsn)}, state, #{format_val(extra)}) [#{format_loc(clause)}]",
       "     state: #{format_val(state)}"
     ]
   end

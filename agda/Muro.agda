@@ -123,6 +123,7 @@ import Muro.Tower.IR.Share
 import Muro.Tower.Wall
 import Muro.Tower.Migrate
 import Muro.Tower.Migrate.VM
+import Muro.Tower.Control
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither
