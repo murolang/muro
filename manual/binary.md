@@ -111,6 +111,10 @@ muro synth path.muro [--on NAME] [--oracle NAME] [--depth N] [--out out.muro] [-
 muro fill path.muro --def NAME [--bound N] [--fuel N]
 muro trace SPEC.muro TRACE.ndjson [--protocol NAME] [--complete] [--require-all-actions] [--require-all-branches] [--json] [--fuel N]
 muro trace --generate SPEC.muro [--protocol NAME] [--limit N] [--max-steps N] [--fuel N]
+muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]
+muro lower --from beam FILE.beam ... --spec SPEC.exs [--check] [--fuel N] [--max-states N]
+muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs] [--fuel N] [-o OUT.muro]
+muro lower --from beam FILE.beam ... -o OUT.muro [--fuel N]
 muro words [--json]
 muro --version
 ```
@@ -124,6 +128,8 @@ Each command takes the same flags as its Mix task and prints the same lines. Whe
 `muro fill path.muro --def name` writes one definition body by search. The body starts as `?`. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`, and it certifies nothing beyond the checker. The page is [Fill](fill.md).
 
 `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. `--limit` defaults to 16 and `--max-steps` defaults to 32. The page is [Traces](trace.md).
+
+`muro lower --from LANG` lowers supported artifacts into a Muro book through one shared interface (`beam` and `rust`). Both fronts share `--from`, lowered-book output (standard output or `-o`/`--out PATH`), and refusal reporting (exit 1, refusal message on standard error, empty standard output, and `-o` left untouched). Front-specific flags (`--laws` for `rust`; `--spec`, `--check`, `--print-muro`, `--fuel`, `--max-states` for `beam`) are refused on the other front with `--<flag> is only valid with --from <front>`. See [BEAM lowering](beam.md) and [Lowering Rust](lower-rust.md).
 
 `muro run path.muro DEF [ARGS...]` checks the book first, then evaluates the named public `run` definition on literal arguments by compiling the emitted Elixir module in-process and prints its value. `--decimal N` formats rational (`Rq`, `Q`) and interval (`Iv`) results to `N` decimal places on the host with exact integer arithmetic, rounding interval bounds outward (lower bound down, upper bound up). The page is [Run](run.md).
 

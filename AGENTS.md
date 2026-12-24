@@ -63,9 +63,9 @@ mix muro.synth path.muro --out out.muro --oracle trace
 mix muro.fill path.muro --def name          # fill one ? body by search; the checker decides
 mix muro.trace path.muro trace.ndjson       # step one session or choreography against a recorded trace
 mix muro.trace --generate path.muro         # write valid traces; --limit 16, --max-steps 32
-mix muro.lower --from beam server.beam --spec spec.exs  # lower BEAM gen_server to Muro and check interleavings
-mix muro.lower --from beam server.beam --print-muro     # print the checked lowered Muro book
-mix muro.lower --from rust FILE.rs [-o OUT.muro]        # lower pure Rust into a Muro book; refuses out-of-subset code
+mix muro.lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]          # lower pure Rust into a Muro book; stdout or -o
+mix muro.lower --from beam FILE.beam ... --spec SPEC.exs [--check]      # lower BEAM gen_server to Muro and check interleavings
+mix muro.lower --from beam FILE.beam ... [--print-muro] [-o OUT.muro]   # write the checked lowered BEAM book to stdout or -o
 mix muro.lsp [--fuel N] [--debounce MS]     # start the stdio Language Server Protocol server
 mix muro.words [--json]                     # list reserved and contextual words (muro.words/v1 JSON with --json)
 mix muro --version                          # the copy that ran

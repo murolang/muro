@@ -10,8 +10,9 @@ summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir Gen
 `muro lower --from beam` reads compiled `.beam` files (Erlang `gen_server` or Elixir `GenServer`) as Core Erlang, lowers their pure state-transition callbacks into Muro terms, checks the lowered book with `Muro.Check.check_sig/2`, and checks every bounded interleaving of a client-behaviour spec under OTP mailbox semantics.
 
 ```
-muro lower --from beam FILE.beam ... --spec SPEC.exs [--check]
-muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs]
+muro lower --from beam FILE.beam ... --spec SPEC.exs [--check] [--fuel N] [--max-states N]
+muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs] [--fuel N] [-o OUT.muro]
+muro lower --from beam FILE.beam ... -o OUT.muro [--fuel N]
 mix muro.lower --from beam FILE.beam ... --spec SPEC.exs
 ```
 
@@ -246,8 +247,11 @@ Fields:
 muro lower --from beam stock_bug.beam --spec stock_bug.exs
 muro lower --from beam stock_ok.beam --spec stock_ok.exs --check
 muro lower --from beam stock_ok.beam --print-muro
+muro lower --from beam stock_ok.beam -o stock_ok.muro
 muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-states 200000
 ```
+
+`muro lower --from beam` shares `--from`, lowered-book output (standard output with `--print-muro`, or `-o`/`--out PATH`), and refusal reporting (exit 1, refusal message on standard error, empty standard output, and `-o` never written) with `--from rust`. `-o`/`--out` does not combine with `--check` (pass `--print-muro` alongside `--spec` when using `--spec` only to select one module among several `.beam` files).
 
 Passing run:
 

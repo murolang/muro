@@ -78,10 +78,10 @@ defmodule Muro.CLI do
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
           {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
-          {"lower --from beam FILE.beam ... --spec SPEC.exs",
-           "Lower BEAM gen_server code to Muro and check interleavings."},
-          {"lower --from rust FILE.rs [-o out.muro]",
-           "Lower pure Rust into a Muro book. Refuses out-of-subset code."},
+          {[
+             "lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]",
+             "    | --from beam FILE.beam ... [--spec SPEC.exs] [--print-muro] [-o OUT]"
+           ], "Lower Rust or BEAM code into Muro; write to stdout or -o, or check BEAM."},
           {"lsp [--fuel N] [--debounce MS]", "Start the stdio Language Server Protocol server."},
           {"words [--json]", "List reserved and contextual words. --json writes muro.words/v1."},
           {"ui path.muro", "Print how to install muro_visor for this book. Does not start it."}
