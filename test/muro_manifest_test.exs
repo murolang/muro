@@ -521,11 +521,11 @@ defmodule Muro.ManifestTest do
     assert message =~ ":muro key in mix.exs"
   end
 
-  test "accepts a fsm entry and rejects impl and imports on it" do
+  test "rejects removed kind: :fsm and backend: :fsm entries" do
     dir = tmp_dir()
     write_book(dir, "ok.muro")
 
-    assert {:ok, manifest} =
+    assert {:error, kind_err} =
              Muro.Manifest.validate(
                [
                  muro: "1.0.0",
@@ -534,46 +534,19 @@ defmodule Muro.ManifestTest do
                dir
              )
 
-    assert manifest.modules == [
-             %{
-               book: "ok.muro",
-               module: Host.OkFsm,
-               target: "lib/ok_fsm.ex",
-               kind: :fsm,
-               impl: nil,
-               imports: false,
-               c_prefix: nil,
-               runtime: nil,
-               checker: nil,
-               namespace: nil
-             }
-           ]
+    assert kind_err =~ "modules entry 1: unknown kind :fsm"
 
-    assert {:error, impl} =
+    assert {:error, backend_err} =
              Muro.Manifest.validate(
                [
                  muro: "1.0.0",
-                 modules: [
-                   {"ok.muro", Host.OkFsm, "lib/ok_fsm.ex", [kind: :fsm, impl: Host.Impl]}
-                 ]
+                 backend: :fsm,
+                 modules: []
                ],
                dir
              )
 
-    assert impl =~ "modules entry 1: impl: is only valid for kind: :exunit"
-
-    assert {:error, imports} =
-             Muro.Manifest.validate(
-               [
-                 muro: "1.0.0",
-                 modules: [
-                   {"ok.muro", Host.OkFsm, "lib/ok_fsm.ex", [kind: :fsm, imports: true]}
-                 ]
-               ],
-               dir
-             )
-
-    assert imports =~ "modules entry 1: imports: is only valid for kind: :exunit"
+    assert backend_err =~ "manifest backend: must be"
   end
 
   test "accepts namespace on csharp_test and fsharp_test, rejects bad names, wrong kinds, and module" do

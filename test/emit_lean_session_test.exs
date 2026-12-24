@@ -1068,7 +1068,7 @@ defmodule Muro.EmitLeanSessionTest do
 
   defp fsm!(path) do
     parent = Module.concat(["LeanFsm#{System.unique_integer([:positive])}"])
-    {:ok, src} = Muro.emit_fsm(path, parent)
+    {:ok, src} = Muro.emit_file(path, parent)
     Code.compile_string(src)
     {parent, src}
   end

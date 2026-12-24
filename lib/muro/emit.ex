@@ -32,12 +32,11 @@ defmodule Muro.Emit do
   When the book has a session, a choreography, a choreography family,
   or a keyed family that `Muro.Emit.Fsm.prepare/3` can build, the same
   module carries those order checks beside the runs and `repr` codecs.
-  Public order-check functions drop the `muro_fsm_` prefix (`init/2`,
-  `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`, `g_*`,
-  `cf_*`); runs keep their names and colliding order-check names take
-  `_2`, `_3`, ... deterministically. Private order-check helpers use
-  the `muro_order_` prefix. Books without emittable protocols keep
-  their run-only output.
+  Public order-check functions are `init/2`, `step/4`, `down/3`,
+  `done?/2`, `expected/2`, `trace/4`, `g_*`, and `cf_*`; runs keep
+  their names and colliding order-check names take `_2`, `_3`, ...
+  deterministically. Private order-check helpers use the `muro_order_`
+  prefix. Books without emittable protocols keep their run-only output.
   """
 
   alias Muro.Ast
@@ -54,9 +53,8 @@ defmodule Muro.Emit do
   Run definitions in book order. Data, spec, and evidence are omitted.
   A temporal declaration has mode evidence, so it is omitted here and in
   every backend that reads this list, including Zig. A family is spec,
-  so it is omitted from this list; Elixir emit (and the deprecated
-  `--backend fsm` alias) emits a dispatcher child for a family that
-  checks beside the runs.
+  so it is omitted from this list; Elixir emit emits a dispatcher child
+  for a family that checks beside the runs.
   `run internal` stays in the list; its `export` flag is false.
   """
   def run_defs(book) when is_list(book) do
@@ -82,8 +80,8 @@ defmodule Muro.Emit do
   rust-test, csharp-test, and fsharp-test call this. ExUnit,
   rust-test, csharp-test, and fsharp-test share the call through
   `Muro.Emit.Equations.collect/3`.
-  Elixir emit (when order checks prepare), OTP, pytest, and the
-  deprecated `--backend fsm` alias emit the mark (`down`). The
+  Elixir emit (when order checks prepare), OTP, and pytest emit the mark
+  (`down`). The
   declaration is not erased.
   """
   def refuse_may_fail(book) when is_list(book), do: Muro.Fail.refuse_emit(book)
@@ -181,50 +179,6 @@ defmodule Muro.Emit do
     Module.concat([elixir_stem(path) <> "Test"])
   end
 
-  @doc """
-  Module name the deprecated `mix muro.emit --backend fsm` alias gives
-  a file. The stem plus `Fsm`: `meet.muro` is `MeetFsm`.
-  """
-  def fsm_module(path) when is_binary(path) do
-    Module.concat([elixir_stem(path) <> "Fsm"])
-  end
-
-  @doc false
-  def emit_private_runs(book, wanted) when is_list(book) and is_list(wanted) do
-    reset_produce()
-    reset_extras()
-    names = elixir_names(book)
-    plans = Muro.Emit.FoldFast.plans(book, names)
-    put_plans(plans)
-    want = MapSet.new(wanted)
-
-    runs =
-      book
-      |> run_defs()
-      |> Enum.filter(&MapSet.member?(want, &1.name))
-
-    funs =
-      runs
-      |> Enum.map(&emit_def(Map.put(&1, :export, false), book, names, plans))
-      |> Enum.join("\n\n")
-
-    except =
-      case kernel_clashes(runs, names) do
-        [] -> ""
-        clashes -> "import Kernel, except: #{inspect(clashes, limit: :infinity)}\n"
-      end
-
-    funs =
-      case extras_source() do
-        "" -> funs
-        extras -> funs <> "\n\n" <> extras
-      end
-
-    String.trim(except <> "\n" <> funs)
-  after
-    clear_extras()
-  end
-
   defp elixir_stem(path) do
     path
     |> Path.basename(".muro")
@@ -238,8 +192,8 @@ defmodule Muro.Emit do
   The spelling is `elixir_base/1`. Every run is claimed, in book order,
   before a backend drops internal or non-`Nat` runs. `taken` is the
   host functions that share a module with those runs: the NIF loader,
-  the FSM interpreter, and the repr helpers.
-  Elixir, NIF, OTP, FSM, and ExUnit all read this map.
+  the order-check helpers, and the repr helpers.
+  Elixir, NIF, OTP, and ExUnit all read this map.
   """
   def elixir_names(book) when is_list(book) do
     def_names(
@@ -251,11 +205,11 @@ defmodule Muro.Emit do
   end
 
   @doc """
-  The outline of one backend. `:c`, `:rust`, `:zig`, `:js`, and `:otp`
-  take a stem. `:fsm` takes the book path and uses `fsm_module/1`. The
-  result is `{:ok, outline}` or `{:error, reason}`. An outline names the
-  signatures, layouts, and clause heads that backend emits. It does not
-  write source.
+  The outline of one backend. `:c`, `:rust`, `:zig`, `:js`, `:python`,
+  and `:otp` take a stem. `:elixir` takes the book path and uses
+  `elixir_module/1`. The result is `{:ok, outline}` or `{:error, reason}`.
+  An outline names the signatures, layouts, and clause heads that backend
+  emits. It does not write source.
   """
   def outline(:otp, book, stem), do: Muro.Emit.Otp.outline(book, stem)
   def outline(:c, book, stem), do: Muro.Emit.C.outline(book, stem)
@@ -264,8 +218,118 @@ defmodule Muro.Emit do
   def outline(:js, book, stem), do: Muro.Emit.JS.outline(book, stem)
   def outline(:python, book, stem), do: Muro.Emit.Python.outline(book, stem)
 
-  def outline(:fsm, book, path) when is_binary(path) do
-    Muro.Emit.Fsm.outline(book, path, fsm_module(path))
+  def outline(:elixir, book, path) when is_list(book) and is_binary(path) do
+    with :ok <- refuse_elixir_may_fail(book, path) do
+      erased = Muro.Grade.erase_book(book)
+
+      case Muro.Emit.F32Refuse.prepare(erased, :elixir) do
+        {:error, msg} ->
+          {:error, msg}
+
+        {:ok, _kept, _notes} ->
+          {:ok, elixir_outline(elixir_module(path), erased, path)}
+      end
+    end
+  end
+
+  defp elixir_outline(module, book, path) do
+    reset_produce()
+    reset_extras()
+    names = elixir_names(book)
+    plans = Muro.Emit.FoldFast.plans(book, names)
+    put_plans(plans)
+    runs = book |> run_defs() |> called_runs(book, names, plans)
+    emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans)})
+    class_block = class_attr_block(Map.take(plans, Enum.map(runs, & &1.name)))
+
+    extras =
+      case extras_source() do
+        "" -> ""
+        src -> "\n" <> indent(src, 2) <> "\n"
+      end
+
+    codec = Muro.Repr.elixir(book, names)
+
+    run_sigs =
+      Enum.map(runs, fn d ->
+        {:ok, ty_db} = Ast.to_db(d.type)
+        {erased, arity} = telescope(ty_db, 0, [])
+
+        params =
+          0..(arity - 1)//1
+          |> Enum.reject(&(&1 in erased))
+          |> Enum.map(&"x#{&1}")
+
+        %{
+          source: d.name,
+          name: Map.fetch!(names, d.name),
+          layout: :run,
+          param_layouts: [],
+          params: params,
+          ret: :run,
+          export: Map.get(d, :export, true)
+        }
+      end)
+
+    run_clauses =
+      emitted
+      |> Enum.map(fn {_d, src} -> src |> String.split("\n", parts: 2) |> hd() end)
+      |> Enum.reject(&String.starts_with?(&1, "#"))
+
+    codec_clauses =
+      codec
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.filter(&String.starts_with?(&1, "def "))
+
+    order =
+      if has_protocol?(book) do
+        case Muro.Emit.Fsm.prepare(book, path, []) do
+          {:ok, st} ->
+            used =
+              names
+              |> Map.values()
+              |> MapSet.new()
+              |> MapSet.union(Muro.Emit.Helpers.runs())
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+
+            api = Muro.Emit.Fsm.order_api(book, st, used)
+            Muro.Emit.Fsm.order_outline(module, book, st, api)
+
+          {:error, _reason} ->
+            nil
+        end
+      else
+        nil
+      end
+
+    base_names = [inspect(module) | Enum.map(run_sigs, & &1.name)]
+
+    case order do
+      nil ->
+        %{
+          names: Enum.uniq(base_names),
+          elixir: names,
+          signatures: run_sigs,
+          layouts: [],
+          clauses: ["defmodule #{inspect(module)} do" | run_clauses ++ codec_clauses]
+        }
+
+      ord ->
+        %{
+          names: Enum.uniq(base_names ++ ord.names),
+          elixir: names,
+          signatures: run_sigs ++ ord.signatures,
+          layouts: ord.layouts,
+          clauses: [
+            "defmodule #{inspect(module)} do" | run_clauses ++ codec_clauses ++ ord.clauses
+          ]
+        }
+    end
+  after
+    clear_extras()
   end
 
   @doc """

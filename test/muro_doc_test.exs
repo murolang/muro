@@ -555,7 +555,6 @@ defmodule Muro.DocTest do
       asm: attempt(fn -> stem_render(&Muro.Emit.Asm.render/2, erased, stem) end),
       js: attempt(fn -> js(erased, stem, path) end),
       go: attempt(fn -> go(erased, path) end),
-      fsm: attempt(fn -> fsm(erased, path) end),
       otp: attempt(fn -> stem_render(&Muro.Emit.Otp.render/2, erased, stem) end),
       node: attempt(fn -> node(erased, stem) end),
       mbi: attempt(fn -> mbi(user) end),
@@ -584,7 +583,6 @@ defmodule Muro.DocTest do
 
   defp js({:ok, book}, stem, path), do: Muro.Emit.JS.render(book, stem, path: path)
   defp go({:ok, book}, path), do: Muro.Emit.Go.render(book, path, [])
-  defp fsm({:ok, book}, path), do: Muro.Emit.Fsm.render(book, path, Muro.Emit.fsm_module(path))
   defp node({:ok, book}, stem), do: Muro.Emit.Node.render(book, stem, :a)
   defp mbi({:ok, book}), do: Muro.Emit.Mbi.render(Muro.Prelude.for_emit(book))
 

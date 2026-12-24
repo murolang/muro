@@ -18,7 +18,7 @@ defmodule Mix.Tasks.Muro.Gen do
   `fuel:` is optional. `modules:` lists `{book, module, target}` or
   `{book, module, target, opts}`. A 3-tuple emits Elixir. `opts` may
   set `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
-  `kind: :csharp_test`, `kind: :fsharp_test`, `kind: :fsm`,
+  `kind: :csharp_test`, `kind: :fsharp_test`,
   `kind: :c`, `kind: :rust`, `kind: :rattle`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
   `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :cobol`, `kind: :mbi`,
   `kind: :family_json`, or
@@ -79,7 +79,7 @@ defmodule Mix.Tasks.Muro.Gen do
   writes nothing. A book that checks, and that the backend then
   refuses, is reported as refused by that backend, and nothing is
   written. When every book is emitted, it formats an Elixir, ExUnit,
-  FSM, or OTP target with the project's `.formatter.exs` when that
+  or OTP target with the project's `.formatter.exs` when that
   file exists, adds the header except on an `:mbi` image, writes a
   family JSON file with `generated_by`, writes a Mermaid file with
   `%% ` comments, and writes

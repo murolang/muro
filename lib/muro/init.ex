@@ -452,10 +452,6 @@ defmodule Muro.Init do
   defp example_paths(:rust_test), do: {"test/rounding_test.rs", nil}
   defp example_paths(:csharp_test), do: {"test/rounding_test.cs", nil}
   defp example_paths(:fsharp_test), do: {"test/rounding_test.fs", nil}
-
-  defp example_paths(:fsm),
-    do: {"lib/my_app/billing/rounding_fsm.ex", "MyApp.Billing.RoundingFsm"}
-
   defp example_paths(:c), do: {"src/rounding.c", nil}
   defp example_paths(:rust), do: {"src/rounding.rs", nil}
   defp example_paths(:rattle), do: {"src/rounding.rt", nil}

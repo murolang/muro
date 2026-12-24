@@ -163,7 +163,6 @@ defmodule Muro.CliHelpTest do
           "asm",
           "js",
           "otp",
-          "fsm",
           "exunit",
           "mbi",
           "wgsl",
@@ -300,7 +299,6 @@ defmodule Muro.CliHelpTest do
           "haskell",
           "bend",
           "otp",
-          "fsm",
           "exunit",
           "pytest",
           "rust-test",
@@ -325,7 +323,7 @@ defmodule Muro.CliHelpTest do
     assert gen_plain =~ "mbi image is written without a gen header"
 
     mix_gen = Mix.Task.moduledoc(Mix.Tasks.Muro.Gen) |> String.replace(~r/\s+/, " ")
-    assert mix_gen =~ "formats an Elixir, ExUnit, FSM, or OTP target"
+    assert mix_gen =~ "formats an Elixir, ExUnit, or OTP target"
     assert mix_gen =~ "adds the header except on an `:mbi` image"
 
     assert mix_gen =~

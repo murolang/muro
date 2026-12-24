@@ -22,7 +22,7 @@ defmodule Muro.Manifest do
       (`MyApp.Billing.Rounding`). A 3-tuple is an Elixir module.
       `opts` is a keyword list: `kind: :elixir` (the default),
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
-      `kind: :csharp_test`, `kind: :fsharp_test`, `kind: :fsm`,
+      `kind: :csharp_test`, `kind: :fsharp_test`,
       `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :rattle`, `kind: :rattle_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
       `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :cobol`, `kind: :mbi`,
       `kind: :family_json`,
@@ -81,7 +81,7 @@ defmodule Muro.Manifest do
   are refused. `foo-bar.muro` and `foo_bar.muro` are both
   `MURO_IMPL_FOO_BAR`.
 
-  `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
+  `module` is required for `:elixir` and `:exunit`. A
   `:c`, `:rust`, `:rust_runtime`, `:rattle`, `:rattle_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:cobol`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
   `:csharp_test`, `:fsharp_test`, `:family_json`, or `:mermaid`
   entry may omit it. The target then ends with `.c`, `.rs`, `.rt`, `.zig`,
@@ -766,7 +766,6 @@ defmodule Muro.Manifest do
              :v,
              :cobol,
              :mbi,
-             :fsm,
              :exunit,
              :pytest,
              :rust_test,
@@ -781,7 +780,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, cobol, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, cobol, mbi, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -1129,7 +1128,6 @@ defmodule Muro.Manifest do
              :rust_test,
              :csharp_test,
              :fsharp_test,
-             :fsm,
              :otp,
              :c,
              :rust,

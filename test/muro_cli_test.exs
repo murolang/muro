@@ -196,12 +196,13 @@ defmodule Muro.CliTest do
       "elixir"
     ])
 
-    assert_same(fn -> Mix.Tasks.Muro.Emit.run(["examples/meet.muro", "--backend", "fsm"]) end, [
+    assert_same(fn -> Mix.Tasks.Muro.Emit.run(["examples/meet.muro"]) end, [
       "emit",
-      "examples/meet.muro",
-      "--backend",
-      "fsm"
+      "examples/meet.muro"
     ])
+
+    assert {:raise, "", "unknown backend: fsm"} =
+             Muro.CLI.Emit.run(["examples/meet.muro", "--backend", "fsm"])
 
     assert_same(fn -> Mix.Tasks.Muro.Emit.run([half, "--backend", "exunit"]) end, [
       "emit",

@@ -56,7 +56,6 @@ defmodule Muro.Gen do
   A `:rust_test` entry emits with `Muro.Emit.RustTest.render/3`.
   A `:csharp_test` entry emits with `Muro.Emit.CSharpTest.render/3`.
   A `:fsharp_test` entry emits with `Muro.Emit.FSharpTest.render/3`.
-  A `:fsm` entry emits with `Muro.Emit.Fsm.render/4`.
   A `:family_json`
   entry emits with `Muro.Emit.FamilyOutline.json/1`. A `:mermaid`
   entry emits with `Muro.Emit.FamilyOutline.mermaid/1`. A `:c` entry calls
@@ -110,7 +109,7 @@ defmodule Muro.Gen do
   `check/3` does not print skips; a change to the skipped set
   changes the book, so the target is stale.
 
-  When a committed Elixir, ExUnit, or FSM target's header names a
+  When a committed Elixir or ExUnit target's header names a
   Muro older than `Muro.Emit.elixir_spelling/0`, `generate/3` prints
   `host names changed: old → new` under `written`, and `check/3`
   lists those names. That is the 0.20.4 `muro__` spelling of a
@@ -983,18 +982,6 @@ defmodule Muro.Gen do
           {:error, message} -> {:error, message}
         end
 
-      :fsm ->
-        book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
-
-        case Muro.Emit.Fsm.render(book, path, entry.module,
-               fuel: fuel,
-               root: root,
-               book: entry.book
-             ) do
-          {:ok, source} -> {:ok, source, []}
-          {:error, message} -> {:error, message}
-        end
-
       :family_json ->
         book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
@@ -1302,7 +1289,7 @@ defmodule Muro.Gen do
   end
 
   defp elixir_kind?(entry) do
-    Map.get(entry, :kind, :elixir) in [:elixir, :exunit, :fsm]
+    Map.get(entry, :kind, :elixir) in [:elixir, :exunit]
   end
 
   defp suite_kind?(entry) do
