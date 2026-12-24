@@ -5754,6 +5754,14 @@ defmodule Muro.Parser do
           parse_infix(rest, {:bisim, left, right}, min_bp, start_loc)
         end
 
+      has_prefix?(s0, "@") and min_bp <= 20 ->
+        rest = after_kw(s0, "@")
+
+        with {:ok, arg, rest} <- parse_atom(skip(rest)) do
+          push_span(start_loc, 2)
+          parse_infix(rest, {:papp, left, arg}, min_bp, start_loc)
+        end
+
       starts_atom?(s0) and min_bp <= 20 and not ctor_decl_start?(s, s0) and
         not session_line?(s, s0) and not ctor_doc_boundary?(s0) ->
         with {:ok, arg, rest} <- parse_atom(s0) do
@@ -5809,7 +5817,7 @@ defmodule Muro.Parser do
     end
   end
 
-  defp bisim_tok?(s), do: has_prefix?(s, "~") and not ident_char?(after_kw(s, "~"))
+  defp bisim_tok?(s), do: has_prefix?(s, "~")
 
   defp eat_bisim(s) do
     if bisim_tok?(s), do: {:ok, after_kw(s, "~")}, else: {:error, "expected ~"}
@@ -6706,7 +6714,7 @@ defmodule Muro.Parser do
     end
   end
 
-  # Written `{a ≡ b : ty}`, stored with the type first.
+  # Written `{a ≡ b : ty}` or `{a ≡ b : (i : I) → ty}`, stored with the type first.
   defp parse_idt(s) do
     loc = here(skip(s))
 
@@ -6714,11 +6722,38 @@ defmodule Muro.Parser do
          {:ok, a, rest} <- parse_term(skip(rest), 0),
          {:ok, rest} <- either_tok(skip(rest), Words.equiv_words()),
          {:ok, b, rest} <- parse_term(skip(rest), 0),
+         {:ok, rest} <- tok(skip(rest), ":") do
+      case try_path_binder(skip(rest)) do
+        {:ok, x, rest} ->
+          with {:ok, ty, rest} <- parse_term(skip(rest), 0),
+               {:ok, rest} <- tok(skip(rest), "}") do
+            push_idt(loc)
+            {:ok, {:pathp, x, ty, a, b}, rest}
+          end
+
+        :none ->
+          with {:ok, ty, rest} <- parse_term(skip(rest), 0),
+               {:ok, rest} <- tok(skip(rest), "}") do
+            push_idt(loc)
+            {:ok, {:idt, ty, a, b}, rest}
+          end
+      end
+    end
+  end
+
+  @ivl_sort "I"
+
+  defp try_path_binder(s) do
+    with {:ok, rest} <- tok(s, "("),
+         {:ok, x, rest} <- ident(skip(rest)),
          {:ok, rest} <- tok(skip(rest), ":"),
-         {:ok, ty, rest} <- parse_term(skip(rest), 0),
-         {:ok, rest} <- tok(skip(rest), "}") do
-      push_idt(loc)
-      {:ok, {:idt, ty, a, b}, rest}
+         {:ok, sort, rest} <- ident(skip(rest)),
+         true <- sort == @ivl_sort,
+         {:ok, rest} <- tok(skip(rest), ")"),
+         {:ok, rest} <- either_tok(skip(rest), Words.arrow_words()) do
+      {:ok, x, rest}
+    else
+      _ -> :none
     end
   end
 

@@ -13,8 +13,8 @@ defmodule Muro.Subst do
   defp lift_n(rho, 0), do: rho
   defp lift_n(rho, n) when n > 0, do: lift_n(lift(rho), n - 1)
 
-  defp lifts_n(sigma, 0), do: sigma
-  defp lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
+  def lifts_n(sigma, 0), do: sigma
+  def lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
 
   def ren(rho, t) do
     case t do
@@ -151,6 +151,24 @@ defmodule Muro.Subst do
 
       {:idt, a, x, y} ->
         {:idt, ren(rho, a), ren(rho, x), ren(rho, y)}
+
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, ren(lift(rho), a), ren(rho, a0), ren(rho, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, ren(lift(rho), t)}
+
+      {:papp, p, r} ->
+        {:papp, ren(rho, p), ren(rho, r)}
 
       :rfl ->
         :rfl
@@ -381,6 +399,24 @@ defmodule Muro.Subst do
       {:idt, a, x, y} ->
         {:idt, sub(sigma, a), sub(sigma, x), sub(sigma, y)}
 
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, sub(lifts(sigma), a), sub(sigma, a0), sub(sigma, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, sub(lifts(sigma), t)}
+
+      {:papp, p, r} ->
+        {:papp, sub(sigma, p), sub(sigma, r)}
+
       :rfl ->
         :rfl
 
@@ -446,15 +482,14 @@ defmodule Muro.Subst do
     end
   end
 
-  def inst(t, u) do
-    sub(
-      fn
-        0 -> u
-        i -> {:var, i - 1}
-      end,
-      t
-    )
+  def inst_sigma(u) do
+    fn
+      0 -> u
+      i -> {:var, i - 1}
+    end
   end
+
+  def inst(t, u), do: sub(inst_sigma(u), t)
 
   # Open two binders at once (Agda: inst₂): the inner one (0) gets b.
   def inst2(t, a, b), do: inst(inst(t, wk(b)), a)

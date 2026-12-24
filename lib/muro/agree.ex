@@ -640,6 +640,12 @@ defmodule Muro.Agree do
   defp cover_term({:munit, e, x, p, u}) when is_binary(x), do: cover_terms([e, p, u])
   defp cover_term({:munit, e, p, u}), do: cover_terms([e, p, u])
   defp cover_term({:idt, a, x, y}), do: cover_terms([a, x, y])
+  defp cover_term(:ivl), do: :ok
+  defp cover_term(:i0), do: :ok
+  defp cover_term(:i1), do: :ok
+  defp cover_term({:pathp, _, a, x, y}), do: cover_terms([a, x, y])
+  defp cover_term({:plam, _, t}), do: cover_term(t)
+  defp cover_term({:papp, p, r}), do: cover_terms([p, r])
   defp cover_term({:rwt, eq, x, p, t}) when is_binary(x), do: cover_terms([eq, p, t])
   defp cover_term({:rwt, eq, p, t}), do: cover_terms([eq, p, t])
   defp cover_term({:ann, e, a}), do: cover_terms([e, a])
@@ -800,6 +806,9 @@ defmodule Muro.Agree do
       :one -> {:ok, "one"}
       :empty -> {:ok, "empty"}
       :rfl -> {:ok, "rfl"}
+      :ivl -> {:ok, "ivl"}
+      :i0 -> {:ok, "i0"}
+      :i1 -> {:ok, "i1"}
       :i64 -> {:ok, "i64"}
       :f32ty -> {:ok, "f32ty"}
       {:nat, n} -> enc_nat(n)
@@ -815,6 +824,9 @@ defmodule Muro.Agree do
       {:munit, e, p, u} -> enc_three("munit", e, p, u, ctx)
       {:idt, a, x, y} -> enc_three("idt", a, x, y, ctx)
       {:rwt, eq, p, t} -> enc_three("rwt", eq, p, t, ctx)
+      {:pathp, _, a, x, y} -> enc_three("pathp", a, x, y, ctx)
+      {:plam, _, t} -> enc_one("plam", t, ctx)
+      {:papp, p, r} -> enc_two("papp", p, r, ctx)
       {:ann, e, a} -> enc_two("ann", e, a, ctx)
       {:prod, a, b} -> enc_two("prod", a, b, ctx)
       {:pair, a, b} -> enc_two("pair", a, b, ctx)

@@ -77,7 +77,7 @@ open import Muro.Base
   using ( run; evid; spec; Qty; affine; reuse; erased; eqQty
         ; Use; U0; U1; Uω; ok; fail; _<$>_; _⊛_ )
 open import Muro.Syntax
-  using ( Tm; var; typ; pi; lam; app; nat; ze; su; mNat; def; ann )
+  using ( Tm; var; typ; pi; lam; app; nat; ze; su; mNat; def; ann; ivl )
 open import Muro.Subst using (inst; motSuc)
 open import Muro.Env
   using ( Sig; mkSig; Def; mkDef; Bind; bind; Ctx; wkBind; ext; qtyOf; typOf; predQty
@@ -312,8 +312,9 @@ mutual
     b-lam       : ∀ {n} {Γ : Ctx n} {q A t B u0 us}
                   {wfA : σ , Γ ⊢ A wf} {cp : CopyOk σ q A}
                   {d : σ , ext Γ q A ⊢[ run ] t ⇒ B ⊣ (u0 ∷ us)}
+                  {ni : B ≡ ivl → ⊥}
                   {cb : checkBound run q u0 ≡ ok tt} →
-                  Beam⇒ d → Beam⇒ (⇒-lam wfA cp d cb)
+                  Beam⇒ d → Beam⇒ (⇒-lam wfA cp d ni cb)
     b-app-aff   : ∀ {n} {Γ : Ctx n} {F A B f a fu au uses}
                   {df : σ , Γ ⊢[ run ] f ⇒ F ⊣ fu}
                   {eqF : σ ⊢[ spec ] F ≈ pi affine A B}
@@ -355,9 +356,10 @@ mutual
     b-clam : ∀ {n} {Γ : Ctx n} {q A A′ t B T u0 us}
              {wfA : σ , Γ ⊢ A wf} {eqT : σ ⊢[ spec ] T ≈ pi q A′ B}
              {eqA : σ ⊢[ spec ] A ≈ A′} {cp : CopyOk σ q A′}
+             {ni : B ≡ ivl → ⊥}
              {d : σ , ext Γ q A′ ⊢[ run ] t ⇐ B ⊣ (u0 ∷ us)}
              {cb : checkBound run q u0 ≡ ok tt} →
-             Beam⇐ d → Beam⇐ (⇐-lam wfA eqT eqA cp d cb)
+             Beam⇐ d → Beam⇐ (⇐-lam wfA eqT eqA cp ni d cb)
 
 ------------------------------------------------------------------------
 -- Predecessor-grade bridge (`predQty` vs. `predPair`), proved directly
@@ -737,8 +739,9 @@ mutual
     be-lam       : ∀ {n} {Γ Γₑ : Ctx n} {q A t B u0 us}
                    {wfA : σ , Γ ⊢ A wf} {cp : CopyOk σ q A}
                    {d : σ , ext Γ q A ⊢[ run ] t ⇒ B ⊣ (u0 ∷ us)}
+                   {ni : B ≡ ivl → ⊥}
                    {cb : checkBound run q u0 ≡ ok tt} →
-                   BeamEra⇒ k (ext Γₑ q A) d → BeamEra⇒ k Γₑ (⇒-lam wfA cp d cb)
+                   BeamEra⇒ k (ext Γₑ q A) d → BeamEra⇒ k Γₑ (⇒-lam wfA cp d ni cb)
     be-app-aff   : ∀ {n} {Γ Γₑ : Ctx n} {F A B f a fu au uses}
                    {df : σ , Γ ⊢[ run ] f ⇒ F ⊣ fu}
                    {eqF : σ ⊢[ spec ] F ≈ pi affine A B}
@@ -795,9 +798,10 @@ mutual
     be-clam : ∀ {n} {Γ Γₑ : Ctx n} {q A A′ t B T u0 us}
               {wfA : σ , Γ ⊢ A wf} {eqT : σ ⊢[ spec ] T ≈ pi q A′ B}
               {eqA : σ ⊢[ spec ] A ≈ A′} {cp : CopyOk σ q A′}
+              {ni : B ≡ ivl → ⊥}
               {d : σ , ext Γ q A′ ⊢[ run ] t ⇐ B ⊣ (u0 ∷ us)}
               {cb : checkBound run q u0 ≡ ok tt} →
-              BeamEra⇐ k (ext Γₑ q A) d → BeamEra⇐ k Γₑ (⇐-lam wfA eqT eqA cp d cb)
+              BeamEra⇐ k (ext Γₑ q A) d → BeamEra⇐ k Γₑ (⇐-lam wfA eqT eqA cp ni d cb)
 
 -- Structural target `GTm` of a `BeamEra⇒` / `BeamEra⇐` derivation:
 -- live applications keep `gapp (eraseOf⇒ bdf) (eraseOf⇐ bda)` while
@@ -1351,14 +1355,14 @@ module BeamExamples (σ : Sig) where
 
   -- 1. `λ (x : Nat) → x` (affine identity)
   d-affine-id : σ , [] ⊢[ run ] lam affine nat (var fzero) ⇒ pi affine nat nat ⊣ []
-  d-affine-id = ⇒-lam wfNat tt (⇒-var-run aff≢erased) refl
+  d-affine-id = ⇒-lam wfNat tt (⇒-var-run aff≢erased) (λ ()) refl
 
   ex-affine-id : Σ (GTm 0) (λ gt → erase (lam affine nat (var fzero)) ≡ ok gt × decide run [] gt ≡ ok [])
   ex-affine-id = beam-decide-erase-closed {d = d-affine-id} (b-lam b-var)
 
   -- 2. `λ (- _ : Nat) → 0` (erased binder)
   d-drop : σ , [] ⊢[ run ] lam erased nat ze ⇒ pi erased nat nat ⊣ []
-  d-drop = ⇒-lam wfNat tt ⇒-ze refl
+  d-drop = ⇒-lam wfNat tt ⇒-ze (λ ()) refl
 
   ex-drop : Σ (GTm 0) (λ gt → erase (lam erased nat ze) ≡ ok gt × decide run [] gt ≡ ok [])
   ex-drop = beam-decide-erase-closed {d = d-drop} (b-lam b-ze)
@@ -1390,7 +1394,7 @@ module BeamExamples (σ : Sig) where
               (⇐-conv ⇒-ze ≈-refl)
               (⇐-conv (⇒-su (⇐-conv (⇒-var-run aff≢erased) ≈-refl)) ≈-refl)
               refl refl)
-      refl
+      (λ ()) refl
 
   ex-reuse-match-ann :
     Σ (GTm 0) (λ gt →
@@ -1405,7 +1409,7 @@ module BeamExamples (σ : Sig) where
     σ , [] ⊢[ run ] app (lam reuse nat (var fzero)) ze ⇒ nat ⊣ []
   d-app-reuse =
     ⇒-app-reuse
-      (⇒-lam wfNat (c-data d-nat) (⇒-var-run reuse≢erased) refl)
+      (⇒-lam wfNat (c-data d-nat) (⇒-var-run reuse≢erased) (λ ()) refl)
       ≈-refl d-nat (⇐-conv ⇒-ze ≈-refl) refl
 
   ex-app-reuse :
@@ -1432,9 +1436,9 @@ module BeamExamples (σ : Sig) where
         (⇒-app-aff (⇒-var-run reuse≢erased) ≈-refl
           (⇐-conv (⇒-app-aff (⇒-var-run reuse≢erased) ≈-refl (⇐-conv ⇒-ze ≈-refl) refl) ≈-refl)
           refl)
-        refl)
+        (λ ()) refl)
       ≈-refl c-pi
-      (⇐-lam wfNat ≈-refl ≈-refl tt (⇐-conv (⇒-var-run aff≢erased) ≈-refl) refl)
+      (⇐-lam wfNat ≈-refl ≈-refl tt (λ ()) (⇐-conv (⇒-var-run aff≢erased) ≈-refl) refl)
       refl
 
   ex-app-copy-clam :
@@ -1456,8 +1460,8 @@ module BeamExamples (σ : Sig) where
            ⇒ pi erased nat nat ⊣ []
   d-erased-app =
     ⇒-lam wfNat tt
-      (⇒-app-era (⇒-lam wfNat tt ⇒-ze refl) ≈-refl (⇐-conv ⇒-var-spec ≈-refl))
-      refl
+      (⇒-app-era (⇒-lam wfNat tt ⇒-ze (λ ()) refl) ≈-refl (⇐-conv ⇒-var-spec ≈-refl))
+      (λ ()) refl
 
   ex-erased-app-refused :
     erase {0} (lam erased nat (app (lam erased nat ze) (var fzero)))
@@ -1471,7 +1475,7 @@ module BeamExamples (σ : Sig) where
   d-erased-type-app :
     σ , [] ⊢[ run ] app (lam erased typ ze) nat ⇒ nat ⊣ []
   d-erased-type-app =
-    ⇒-app-era (⇒-lam type-Type tt ⇒-ze refl) ≈-refl (⇐-conv ⇒-nat ≈-refl)
+    ⇒-app-era (⇒-lam type-Type tt ⇒-ze (λ ()) refl) ≈-refl (⇐-conv ⇒-nat ≈-refl)
 
   ex-erased-type-app-erase-fails :
     erase {0} (app (lam erased typ ze) nat) ≡ fail "nat"
@@ -1560,15 +1564,15 @@ module BeamExamples (σ : Sig) where
               (⇒-app-era (⇒-var-run aff≢erased) ≈-refl
                 (⇐-conv (⇒-pi wfNat (⇐-conv ⇒-nat ≈-refl)) ≈-refl))
               ≈-refl
-              (⇐-lam wfNat ≈-refl ≈-refl tt (⇐-conv ⇒-ze ≈-refl) refl)
+              (⇐-lam wfNat ≈-refl ≈-refl tt (λ ()) (⇐-conv ⇒-ze ≈-refl) refl)
               refl)
             ≈-refl
             (⇐-conv ⇒-var-spec ≈-refl))
-          refl)
-        refl)
+          (λ ()) refl)
+        (λ ()) refl)
       ≈-refl
-      (⇐-lam type-Type ≈-refl ≈-refl tt
-        (⇐-lam (type-el ⇒-var-spec ≈-refl) ≈-refl ≈-refl tt
+      (⇐-lam type-Type ≈-refl ≈-refl tt (λ ())
+        (⇐-lam (type-el ⇒-var-spec ≈-refl) ≈-refl ≈-refl tt (λ ())
           (⇐-conv (⇒-var-run aff≢erased) ≈-refl) refl)
         refl)
       refl
@@ -1619,8 +1623,8 @@ module BeamAliasExample where
     ⇒-lam wfAlias tt
       (⇒-lam wfNatA tt
         (⇒-app-era (⇒-var-run aff≢erasedA) (⟶→≈ (δ refl refl)) (⇐-conv ⇒-var-spec ≈-refl))
-        refl)
-      refl
+        (λ ()) refl)
+      (λ ()) refl
 
   ex-alias-erased-in :
     let gt = glam (compGrade affine) type0

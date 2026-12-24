@@ -4,7 +4,8 @@
 --
 -- The walker is structural on InWalk (and InWalkL for data-match
 -- branches). InWalk covers every inductive former of Muro.Frag except nullary WBool
--- (f-wbool) and the F32 scalars (f-f32ty, f-f32):
+-- (f-wbool), the F32 scalars (f-f32ty, f-f32), and path/interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp):
 -- variables, Nat and its recursor, Unit and its recursor, Empty and its
 -- recursor, Type, Π, λ, application, annotation, def, declared data
 -- types, constructors and constructor spines, match on declared data
@@ -298,6 +299,12 @@ instParams-Frag k σ {T = T} fs FT (fl-∷ Fp Fps) eq with whnf k σ T in weq
 ...   | f-f32ty = ⊥-elim (fail≢ok eq)
 ...   | f-wbool = ⊥-elim (fail≢ok eq)
 ...   | f-f32 _ = ⊥-elim (fail≢ok eq)
+...   | f-ivl = ⊥-elim (fail≢ok eq)
+...   | f-i0 = ⊥-elim (fail≢ok eq)
+...   | f-i1 = ⊥-elim (fail≢ok eq)
+...   | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-plam _ = ⊥-elim (fail≢ok eq)
+...   | f-papp _ _ = ⊥-elim (fail≢ok eq)
 
 -- Under a constructor telescope, whnf is the identity (Tel-whnf), so
 -- instParams agrees with instTel and preserves Frag and Tel.
@@ -479,7 +486,9 @@ lam-open k σ rs Γ m q A t hd eq with checkTy k σ rs Γ A in teq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with infer k σ (lamRec rs) (ext Γ q A) m t in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , u₀ Vec.∷ us) with checkBound m q u₀
+... | ok (B , u₀ Vec.∷ us) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with checkBound m q u₀
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with ok-inj eq
 ... | refl = record
@@ -507,6 +516,8 @@ lam-path k σ rs Γ m q A t T eq | ok (q′ , A′ , B) with eqQty q q′
 ... | ok tt with conv k σ A A′
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt)
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with check k σ (lamRec rs) (ext Γ q A′) m t B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -726,9 +737,13 @@ pair-inf-open : ∀ {n} k σ (rs : RecSt n) (Γ : Ctx n) m a b {T u} hd
   → PairInfGo k σ rs Γ m a b T u
 pair-inf-open k σ rs Γ m a b hd eq with infer k σ rs Γ m a in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , au) with infer k σ rs Γ m b in beq
+... | ok (A , au) with notIvl k σ A
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , bu) with combine m au bu
+... | ok tt with infer k σ rs Γ m b in beq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (B , bu) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with combine m au bu
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok _ with ok-inj eq
 ... | refl = record { A = A ; B = B ; au = au ; bu = bu ; aEq = aeq ; bEq = beq ; tyEq = refl }
@@ -749,7 +764,11 @@ pair-chk-open : ∀ {n u} k σ (rs : RecSt n) (Γ : Ctx n) m a b T
   → PairChkGo k σ rs Γ m a b T
 pair-chk-open k σ rs Γ m a b T eq with viewProd k σ T in veq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , B) with check k σ rs Γ m a A in aeq
+... | ok (A , B) with notIvl k σ A
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with check k σ rs Γ m a A in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok au with check k σ rs Γ m b B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -1077,6 +1096,12 @@ ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ucons _ = �
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32ty = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-wbool = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32 _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ivl = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i0 = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i1 = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-plam _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-papp _ _ = ⊥-elim (fail≢ok eq)
 
 -- check′ on any non-check-form is checkAgainst on viewData and ctorSpine:
 -- either a matching constructor spine checked by inferCtorSpine, or inferConv.

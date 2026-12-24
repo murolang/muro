@@ -206,6 +206,7 @@ defmodule Muro.Mutate do
       fuel: fuel,
       db: db,
       named: check,
+      scope: Ast.book_scope(check),
       earlier: earlier_runs(check, d.name),
       block: mutual_block(db, d.name),
       fallback: line_col(Map.get(d, :loc)),
@@ -466,6 +467,12 @@ defmodule Muro.Mutate do
   end
 
   defp walk({:idt, _, a, b}, span, st, acc) do
+    spans = child_spans(span, 3)
+    acc = walk(a, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
+  end
+
+  defp walk({:pathp, _, _, a, b}, span, st, acc) do
     spans = child_spans(span, 3)
     acc = walk(a, Enum.at(spans, 1), plain_child(st, 1, false), acc)
     walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
@@ -890,7 +897,7 @@ defmodule Muro.Mutate do
   # The domain of argument `index`, shifted back to the call's context.
   # A domain that mentions an earlier argument is not swappable.
   defp pure_domain(named_ty, index, st) do
-    with {:ok, dbty} <- Ast.to_db(named_ty, env_names(st.env)),
+    with {:ok, dbty} <- Ast.to_db(named_ty, env_names(st.env), st.scope),
          {:ok, dom} <- peel_domain(dbty, index, st.db, st.fuel) do
       if depends_on_earlier?(dom, index), do: :no, else: {:ok, shift_down(dom, index)}
     else
@@ -970,8 +977,8 @@ defmodule Muro.Mutate do
   defp add_if(list, false, _), do: list
 
   defp types_conv?(a, b, st) do
-    with {:ok, da} <- Ast.to_db(a, env_names(st.env)),
-         {:ok, db} <- Ast.to_db(b, env_names(st.env)) do
+    with {:ok, da} <- Ast.to_db(a, env_names(st.env), st.scope),
+         {:ok, db} <- Ast.to_db(b, env_names(st.env), st.scope) do
       case Check.conv(st.db, da, db, st.fuel) do
         :ok -> :yes
         {:error, msg} -> if Check.out_of_fuel?(msg), do: :fuel, else: :no
@@ -1265,7 +1272,7 @@ defmodule Muro.Mutate do
       acc
     else
       db_body =
-        case Ast.to_db(new_body) do
+        case Ast.to_db(new_body, [], st.scope) do
           {:ok, t} -> t
           _ -> :error
         end
@@ -1277,8 +1284,8 @@ defmodule Muro.Mutate do
         def: st.def_name,
         operator: op,
         location: loc,
-        before: show_term(before, st.env),
-        after: show_term(later, st.env),
+        before: show_term(before, st.env, st.scope),
+        after: show_term(later, st.env, st.scope),
         db_body: db_body,
         index: st.index,
         deps: st.deps,
@@ -1293,10 +1300,10 @@ defmodule Muro.Mutate do
   defp focus_loc({loc, _}, _fallback) when is_tuple(loc), do: line_col(loc)
   defp focus_loc(_, fallback), do: fallback
 
-  defp show_term(named, env) do
+  defp show_term(named, env, scope) do
     names = env_names(env)
 
-    case Ast.to_db(named, names) do
+    case Ast.to_db(named, names, scope) do
       {:ok, db} -> db |> Print.term(names) |> String.replace(~r/[\r\n]+/, " ")
       _ -> "?"
     end
@@ -1324,6 +1331,9 @@ defmodule Muro.Mutate do
   defp rebuild({:letp, _, x, y, _}, [e, b]), do: {:letp, e, x, y, b}
   defp rebuild({:idt, _, _, _}, [ty, a, b]), do: {:idt, ty, a, b}
   defp rebuild({:rwt, _, x, _, _}, [e, p, t]), do: {:rwt, e, x, p, t}
+  defp rebuild({:pathp, x, _, _, _}, [ty, a, b]), do: {:pathp, x, ty, a, b}
+  defp rebuild({:plam, x, _}, [t]), do: {:plam, x, t}
+  defp rebuild({:papp, _, _}, [p, r]), do: {:papp, p, r}
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
   defp rebuild({:memp, _, x, _}, [e, p]), do: {:memp, e, x, p}

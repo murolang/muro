@@ -136,6 +136,7 @@ eatom      ::= ("λ¹" | "lam1" | "λ" | "lam") "(" ident ":" ident ")" earrow e
              | ident
 
 term       ::= atom atom*                  -- juxtaposition is application
+             | term "@" atom               -- path application (same precedence as juxtaposition)
              | term ("×" | "*") term
              | term "⊎" term               -- desugars to Either
              | term "::" term              -- desugars to cons
@@ -211,6 +212,7 @@ rewrite    ::= "rewrite" term "motive" mot "in" term
 mot        ::= "(" ("λ" | "lam")? (ident | binder) ("→" | "->") term ")"
                -- nested λ in the body cover index binders (Vec / Fin)
 idt        ::= "{" term ("≡" | "==") term ":" term "}"
+             | "{" term ("≡" | "==") term ":" "(" ident ":" "I" ")" ("→" | "->") term "}"
 
 sliteral   ::= '"' (scalar | escape)* '"'
 escape     ::= "\\" | "\"" | "\n" | "\u{" hex+ "}"   -- one Unicode scalar, not a surrogate
@@ -228,6 +230,8 @@ space      ::= [ \t\n\r] | comment
 `f32` followed by a decimal is a literal. The decimal has an optional sign, a run of digits, an optional dot and a second run of digits, and an optional exponent. A missing digit run is not a decimal, so `f32 .5`, `f32 5.`, and `f32 1e` are refused. A bare name `f32` is an identifier. `f32 nan`, `f32 inf`, a hex spelling, and a value that does not round to a finite binary32 are refused. `f32 -0.0` needs the space: `-` continues an identifier, so `f32-0.0` is one name.
 
 Application is juxtaposition (`f a b`). `motive`, `in`, and `def` never start an argument. Digits start atoms, so `| 0 =>` parses. `wtrue` then `wfalse` is a match on `WBool`. `wsome` then `wnone` is a match on `Opt`. Those heads are the kernel constructors, and the arms are in that order. A later data production does not take them. A session `case` and a process `match` accept `| 0 =>` through `| w =>` as arm labels. The label is the decimal spelling that was written, so `| 00 =>` is `00` and it is not the arm `0`.
+
+`I`, `i0`, and `i1` name the Cartesian interval sort and its two endpoints in term positions when no binder in scope and no declaration in the book defines that name (`I` as a constructor of `Bit` and `i0` or `i1` as bound variable names keep their declared or bound meanings). `{a ≡ b : (i : I) → A}` is a dependent path type (`(_ : I)` when `A` does not mention `i`). `λ (i : I) → t` is path abstraction when no binder in scope and no non-constructor declaration in the book defines `I` (so `λ (i : I) → t` remains path abstraction when a data constructor is named `I`). `p @ r` is path application, at the same tight left-associative precedence as juxtaposition (`h x @ i` is `(h x) @ i`, and `f p @ i x` is `((f p) @ i) x`).
 
 `unboxed` is a keyword only as the word immediately before `data`. `def unboxed` is a definition, and a constructor may be named `unboxed`. A keyword is a whole word. `successor`, `reflect`, `ttl`, and `Natural` are identifiers; `suc`, `refl`, `tt`, and `Nat` are not. `->` ends a word, so `Nat->Nat` is an arrow. Inside a `repr` body the words `boolean`, `string`, `integer`, `nil`, `list`, `optional`, `nullable`, `tuple`, `map`, `open`, `interned`, `map_of`, `else`, `timestamp`, `minutes`, `decimal`, and `signed` are keywords. `string` is a standalone shape for `String`, and also appears in `interned string`, `integer string`, `decimal string`, and `signed string`. `wide` and `to` are keywords only as the bound of a number shape. `rounded` is a keyword only after the scale of `decimal`. `muro words --json` (`mix muro.words --json`) prints the full machine-readable list of reserved and contextual words (schema `muro.words/v1`), generated from `Muro.Words`. In a term, `String`, `strCat`, `strLen`, `strEq`, `Bytes`, `Slice`, `bytesCat`, `bytesLen`, `sliceLen`, `bytesEq`, `sliceEq`, `bytesGet`, `sliceGet`, `slice`, `sliceUntil`, `sliceAfter`, `sliceUncons`, `bytesFold`, `sliceFold`, and `strBytes` are keywords. `slice` is that keyword, so it does not steal a longer name such as `sliceLen`. A core string has the escapes `\\`, `\"`, `\n`, and `\u{…}`. A bytes literal is `b"…"` with `\\`, `\"`, `\n`, `\r`, `\t`, and `\xHH`. `\xHH` is exactly two hex digits. `\u{…}` is not a bytes escape. `ab"…"` is a name and then a string. A `repr` string and an import path stay a raw span: a backslash is a character, and a quote ends the span. They are not a bytes literal. `else` binds looser than `list`, `optional`, `nullable`, and `map_of`; parentheses group a shape. Outside that body they are identifiers, so `def else : run Nat := 0`, `def timestamp : run Nat := 0`, `def decimal : run Nat := 0`, `def signed : run Nat := 0`, `def wide : run Nat := 0`, `def to : run Nat := 0`, `def rounded : run Nat := 0`, a constructor `interned`, and `data map_of` are definitions. `nil =>` at the start of a variant names the constructor `nil`.
 

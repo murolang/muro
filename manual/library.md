@@ -2,22 +2,22 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and function extensionality, a proved priority queue, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: eleven ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: twelve ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, pq.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, suc_bin.muro, word.muro
 ```
 
 `..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
@@ -71,6 +71,16 @@ Evidence: `fromMaybe-nothing`, `fromMaybe-just`, `isJust-nothing`, `isJust-just`
 `compare` is `run` on `Nat`. `CompareAt m n o` says what that result means: `lt` is `Le (suc m) n`, `eq` is `{m ≡ n : Nat}`, and `gt` is `Le (suc n) m`. `compare-sound` inhabits `CompareAt m n (compare m n)`. `lift-compare` carries a result at `p` and `q` to their successors, and the `eq` arm uses `cong` from the prelude.
 
 `compare-lex` is `run` on `Nat × Nat`. The first components are compared first. The second components are compared only when that ordering is `eq`. `lex-step` is evidence: the first ordering wins, unless it is `eq`, in which case the second decides. `compare-lex` inlines that match, so the second comparison is not an argument of a call. `LexAt` says what that pair result means, given the ordering of the first components, and `lex-sound` inhabits it. `LexSide` and `LexGt` are the two sides of that statement. Each of them matches the ordering already in hand.
+
+## path.muro
+
+Dependent paths `{a ≡ b : (i : I) → A}` over the interval `I`, and constructive function extensionality, with no axioms. Everything in the book is `evidence`; emit drops it.
+
+`reflP` is the constant path `λ (_ : I) → x`. `congP` applies an affine function `f : A → B` along a path with `λ (i : I) → f (p @ i)`. `idToPath` turns a propositional identity `{x ≡ y : A}` into a path `{x ≡ y : (_ : I) → A}` by `rewrite`.
+
+`funext` and `funextD` turn a pointwise family of paths `Π (x : A) → {f x ≡ g x : (_ : I) → B x}` into a path `{(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → Π (x : A) → B x}` by `λ (i : I) → λ (x : A) → h x @ i`. The endpoints are η-expanded because `Π` has no judgmental η rule. `happly` and `happlyD` evaluate a path `{f ≡ g : (_ : I) → Π (x : A) → B x}` at an argument `x` (`λ (i : I) → (p @ i) x`). `congP2` and `funext2` lift congruence and `funext` to 2-paths (`{p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged (`rewrite` eliminates `{a ≡ b : A}`, not a path).
+
+`examples/path_funext.muro` imports `std:path.muro` and derives an axiom-free extensional path between two `run` implementations of doubling on `Nat`. Check on disk with `mix muro.check lib/muro/std/path.muro`. Import it with `import "std:path.muro"`.
 
 ## pq.muro
 

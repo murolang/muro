@@ -92,6 +92,7 @@ defmodule Muro.Words do
     "Π",
     "ω",
     "~",
+    "@",
     "*",
     "+",
     "-",

@@ -74,11 +74,12 @@ defmodule Muro.Fill do
          {:ok, _d} <- one_def(book, name),
          user = stamp(book, "fill-distinct.muro"),
          full = Muro.Prelude.for_check(user),
+         scope = Muro.Ast.book_scope(full),
          {:ok, db_book} <- Muro.Ast.book_to_db(full) do
       count =
         terms
         |> Enum.reduce({0, MapSet.new()}, fn term, {n, seen} ->
-          case observe(term, seen, db_book, fuel) do
+          case observe(term, seen, db_book, fuel, scope) do
             {:dup, seen} -> {n, seen}
             {:new, _db, seen} -> {n + 1, seen}
             {:bad, seen} -> {n + 1, seen}
@@ -131,6 +132,7 @@ defmodule Muro.Fill do
          :ok <- no_other_hole(book, name),
          user = stamp(book, expanded),
          full = Muro.Prelude.for_check(user),
+         scope = Muro.Ast.book_scope(full),
          {:ok, db_book} <- Muro.Ast.book_to_db(full) do
       Muro.Fill.Enum.clear()
 
@@ -141,6 +143,7 @@ defmodule Muro.Fill do
           name: name,
           mode: d.mode,
           db_book: db_book,
+          scope: scope,
           user_book: user,
           equations: equation_names(user, expanded, name),
           fuel: fuel
@@ -185,7 +188,7 @@ defmodule Muro.Fill do
   end
 
   defp consider(term, state, ctx) do
-    case observe(term, state.seen, ctx.db_book, ctx.fuel) do
+    case observe(term, state.seen, ctx.db_book, ctx.fuel, ctx.scope) do
       {:dup, _seen} ->
         state
 
@@ -200,8 +203,8 @@ defmodule Muro.Fill do
 
   # One normal form is tried once. `distinct_count/4` uses this same key,
   # so a redex that normalizes away is not a second candidate.
-  defp observe(term, seen, db_book, fuel) do
-    case Muro.Ast.to_db(term) do
+  defp observe(term, seen, db_book, fuel, scope) do
+    case Muro.Ast.to_db(term, [], scope) do
       {:ok, db} ->
         key = nf_key(db_book, db, fuel)
 
@@ -582,8 +585,24 @@ defmodule Muro.Fill do
     wrap(prec, :app, text)
   end
 
+  defp show(:ivl, _), do: "I"
+  defp show(:i0, _), do: "i0"
+  defp show(:i1, _), do: "i1"
+
   defp show({:idt, ty, left, right}, _) do
     "{#{show(left, :none)} ≡ #{show(right, :none)} : #{show(ty, :none)}}"
+  end
+
+  defp show({:pathp, x, ty, left, right}, _) do
+    "{#{show(left, :none)} ≡ #{show(right, :none)} : (#{x} : I) → #{show(ty, :none)}}"
+  end
+
+  defp show({:plam, name, body}, prec) do
+    wrap(prec, :arrow, "λ (#{name} : I) → #{show(body, :arrow)}")
+  end
+
+  defp show({:papp, p, r}, prec) do
+    wrap(prec, :app, "#{show_head(p)} @ #{show_arg(r)}")
   end
 
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
@@ -622,6 +641,7 @@ defmodule Muro.Fill do
   defp show_branch({:mnat, _, _, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch({:mdata, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch({:lam, _, _, _, _} = term), do: "(" <> show(term, :none) <> ")"
+  defp show_branch({:plam, _, _} = term), do: "(" <> show(term, :none) <> ")"
   defp show_branch(term), do: show(term, :none)
 
   defp motive_name("_"), do: "_"
@@ -630,6 +650,9 @@ defmodule Muro.Fill do
   defp atom?(:ze), do: true
   defp atom?(:one), do: true
   defp atom?(:rfl), do: true
+  defp atom?(:ivl), do: true
+  defp atom?(:i0), do: true
+  defp atom?(:i1), do: true
   defp atom?(:nat), do: true
   defp atom?(:unit), do: true
   defp atom?(:empty), do: true

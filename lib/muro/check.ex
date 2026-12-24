@@ -1091,6 +1091,14 @@ defmodule Muro.Check do
   # An F32 operator does not step. whnf returns the node.
   defp whnf(_k, _book, {:f32, _, _} = t, _unfold), do: {:ok, t}
 
+  defp whnf(k, book, {:papp, p, r}, unfold) do
+    case whnf(k - 1, book, p, unfold) do
+      {:ok, {:plam, _, t}} -> whnf(k - 1, book, Subst.inst(t, r), unfold)
+      {:ok, p1} -> {:ok, {:papp, p1, r}}
+      err -> err
+    end
+  end
+
   defp whnf(_, _, t, _), do: {:ok, t}
 
   # A reusable argument mentioned at least twice on one path is reduced
@@ -1157,6 +1165,12 @@ defmodule Muro.Check do
   defp var_uses(x, {:ucons, s}, n), do: var_uses(x, s, n)
   defp var_uses(x, {:idt, a, b, c}, n), do: var_uses(x, c, var_uses(x, b, var_uses(x, a, n)))
   defp var_uses(x, {:rwt, e, p, t}, n), do: var_uses(x, t, var_uses(x + 1, p, var_uses(x, e, n)))
+
+  defp var_uses(x, {:pathp, _, a, a0, a1}, n),
+    do: var_uses(x, a1, var_uses(x, a0, var_uses(x + 1, a, n)))
+
+  defp var_uses(x, {:plam, _, t}, n), do: var_uses(x + 1, t, n)
+  defp var_uses(x, {:papp, p, r}, n), do: var_uses(x, r, var_uses(x, p, n))
   defp var_uses(x, {:ann, e, a}, n), do: var_uses(x, a, var_uses(x, e, n))
   defp var_uses(x, {:tensor, d, s}, n), do: var_uses(x, s, var_uses(x, d, n))
   defp var_uses(x, {:addi, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
@@ -1809,6 +1823,25 @@ defmodule Muro.Check do
     end
   end
 
+  defp deepen(k, book, {:pathp, x, a, a0, a1}, unfold) do
+    with {:ok, a_nf} <- nf(fuel_dec(k), book, a, unfold),
+         {:ok, a0_nf} <- nf(fuel_dec(k), book, a0, unfold),
+         {:ok, a1_nf} <- nf(fuel_dec(k), book, a1, unfold) do
+      {:ok, {:pathp, x, a_nf, a0_nf, a1_nf}}
+    end
+  end
+
+  defp deepen(k, book, {:plam, x, t}, unfold) do
+    with {:ok, t1} <- nf(fuel_dec(k), book, t, unfold), do: {:ok, {:plam, x, t1}}
+  end
+
+  defp deepen(k, book, {:papp, p, r}, unfold) do
+    with {:ok, p1} <- nf(fuel_dec(k), book, p, unfold),
+         {:ok, r1} <- nf(fuel_dec(k), book, r, unfold) do
+      {:ok, {:papp, p1, r1}}
+    end
+  end
+
   defp deepen(_k, _book, t, _unfold), do: {:ok, t}
 
   defp deepen_words(_k, _book, [], _unfold), do: {:ok, []}
@@ -2194,6 +2227,22 @@ defmodule Muro.Check do
     ])
   end
 
+  defp conv_n(k, book, names, {:pathp, x, a, a0, a1}, {:pathp, _, b, b0, b1}, seen) do
+    conv_all(k, [
+      at(k, book, [x | names], a, b, seen),
+      at(k, book, names, a0, b0, seen),
+      at(k, book, names, a1, b1, seen)
+    ])
+  end
+
+  defp conv_n(k, book, names, {:plam, x, t}, {:plam, _, t1}, seen) do
+    conv_f(k, book, [x | names], t, t1, seen)
+  end
+
+  defp conv_n(k, book, names, {:papp, p, r}, {:papp, p1, r1}, seen) do
+    conv_all(k, [at(k, book, names, p, p1, seen), at(k, book, names, r, r1, seen)])
+  end
+
   defp conv_n(k, book, names, {:mnat, e, p, z, s}, {:mnat, e1, p1, z1, s1}, seen) do
     conv_all(k, [
       at(k, book, names, e, e1, seen),
@@ -2394,6 +2443,14 @@ defmodule Muro.Check do
     end
   end
 
+  defp view_path(k, book, t, names) do
+    case whnf(k, book, t) do
+      {:ok, {:pathp, _, a, a0, a1}} -> {:ok, {a, a0, a1}}
+      {:ok, t1} -> {:error, "expected path type, got #{Print.term(t1, names)}"}
+      err -> err
+    end
+  end
+
   defp nx_dtype_ok(k, book, t) do
     case whnf(k, book, t) do
       {:ok, :i64} -> :ok
@@ -2422,6 +2479,14 @@ defmodule Muro.Check do
 
       err ->
         err
+    end
+  end
+
+  defp not_ivl(k, book, ty) do
+    case whnf(k, book, ty) do
+      {:ok, :ivl} -> {:error, "interval sort I is not a type"}
+      {:ok, _} -> :ok
+      err -> err
     end
   end
 
@@ -2736,6 +2801,12 @@ defmodule Muro.Check do
   defp has_self?(self, {:rwt, e, p, t}),
     do: has_self?(self, e) or has_self?(self, p) or has_self?(self, t)
 
+  defp has_self?(self, {:pathp, _, a, x, y}),
+    do: has_self?(self, a) or has_self?(self, x) or has_self?(self, y)
+
+  defp has_self?(self, {:plam, _, t}), do: has_self?(self, t)
+  defp has_self?(self, {:papp, p, r}), do: has_self?(self, p) or has_self?(self, r)
+
   defp has_self?(self, {:ann, e, a}), do: has_self?(self, e) or has_self?(self, a)
   defp has_self?(self, {:bcat, a, b}), do: has_self?(self, a) or has_self?(self, b)
   defp has_self?(self, {:blen, a}), do: has_self?(self, a)
@@ -2797,6 +2868,12 @@ defmodule Muro.Check do
   defp occurs?(x, {:ucons, s}), do: occurs?(x, s)
   defp occurs?(x, {:idt, a, b, c}), do: occurs?(x, a) or occurs?(x, b) or occurs?(x, c)
   defp occurs?(x, {:rwt, e, p, t}), do: occurs?(x, e) or occurs?(x + 1, p) or occurs?(x, t)
+
+  defp occurs?(x, {:pathp, _, a, b, c}),
+    do: occurs?(x + 1, a) or occurs?(x, b) or occurs?(x, c)
+
+  defp occurs?(x, {:plam, _, t}), do: occurs?(x + 1, t)
+  defp occurs?(x, {:papp, p, r}), do: occurs?(x, p) or occurs?(x, r)
   defp occurs?(x, {:ann, e, a}), do: occurs?(x, e) or occurs?(x, a)
   defp occurs?(x, {:tensor, d, s}), do: occurs?(x, d) or occurs?(x, s)
   defp occurs?(x, {:addi, a, b}), do: occurs?(x, a) or occurs?(x, b)
@@ -2838,6 +2915,9 @@ defmodule Muro.Check do
   defp occurs?(_x, :one), do: false
   defp occurs?(_x, :empty), do: false
   defp occurs?(_x, :rfl), do: false
+  defp occurs?(_x, :ivl), do: false
+  defp occurs?(_x, :i0), do: false
+  defp occurs?(_x, :i1), do: false
   defp occurs?(_x, {:def, _}), do: false
   defp occurs?(_x, :i64), do: false
   defp occurs?(_x, :f32ty), do: false
@@ -3029,6 +3109,17 @@ defmodule Muro.Check do
 
   defp seed_walk(k, book, block, gamma, mode, {:idt, a, x, y}),
     do: seed_walk_list(k, book, block, gamma, mode, [a, x, y])
+
+  defp seed_walk(k, book, block, gamma, mode, {:pathp, _, a, x, y}) do
+    with :ok <- seed_walk(k, book, block, ext(gamma, :reuse, :ivl), mode, a),
+         do: seed_walk_list(k, book, block, gamma, mode, [x, y])
+  end
+
+  defp seed_walk(k, book, block, gamma, mode, {:plam, _, t}),
+    do: seed_walk(k, book, block, ext(gamma, :reuse, :ivl), mode, t)
+
+  defp seed_walk(k, book, block, gamma, mode, {:papp, p, r}),
+    do: with_both(k, book, block, gamma, mode, p, r)
 
   defp seed_walk(k, book, block, gamma, mode, {:rwt, e, p, t}) do
     with :ok <- seed_walk(k, book, block, gamma, mode, e),
@@ -3658,6 +3749,7 @@ defmodule Muro.Check do
                ),
              {:ok, {b, [u0 | us]}} <-
                infer(k, book, push_name(lam_rec(rs), x), ext(gamma, q, a), m, t1),
+             :ok <- not_ivl(k, book, b),
              :ok <- check_bound(m, q, u0) do
           {:ok, {{:pi, q, a, x, b}, us}}
         end
@@ -3686,6 +3778,62 @@ defmodule Muro.Check do
 
       {_, :rfl} ->
         {:error, "refl requires an expected identity type"}
+
+      # I is the interval sort, not a type, and erased outside spec.
+      {m, :ivl} when m in [:run, :evidence] ->
+        {:error, "no promotion: I is an erased term"}
+
+      {:spec, :ivl} ->
+        {:error, "I is the interval, not a type"}
+
+      # ⇒-i0 / ⇒-i1; not in run
+      {:run, :i0} ->
+        {:error, "no promotion: i0 in run mode"}
+
+      {_m, :i0} ->
+        {:ok, {:ivl, u0s(n)}}
+
+      {:run, :i1} ->
+        {:error, "no promotion: i1 in run mode"}
+
+      {_m, :i1} ->
+        {:ok, {:ivl, u0s(n)}}
+
+      # ⇒-pathP; the fiber must be small, because papp projects into it.
+      {m, {:pathp, _, _, _, _}} when m in [:run, :evidence] ->
+        {:error, "no promotion: path type is an erased term"}
+
+      {:spec, {:pathp, x, a, a0, a1}} ->
+        with {:ok, _} <-
+               check(
+                 k,
+                 book,
+                 push_name(ext_rec(rs, false, false), x),
+                 ext(gamma, :reuse, :ivl),
+                 :spec,
+                 a,
+                 :typ
+               ),
+             :ok <- float_id_ok(k, book, a),
+             {:ok, _} <- check(k, book, rs, gamma, :spec, a0, Subst.inst(a, :i0)),
+             {:ok, _} <- check(k, book, rs, gamma, :spec, a1, Subst.inst(a, :i1)),
+             do: {:ok, {:typ, u0s(n)}}
+
+      # plam must be checked (⇐-plam)
+      {_, {:plam, _, _}} ->
+        {:error, "path abstraction requires an expected path type"}
+
+      # ⇒-papp; not in run
+      {:run, {:papp, _, _}} ->
+        {:error, "no promotion: path application in run mode"}
+
+      {m, {:papp, p, r}} ->
+        with {:ok, {pt, pu}} <- infer(k, book, rs, gamma, m, p),
+             {:ok, {a, _a0, _a1}} <- view_path(k, book, pt, names_of(rs, gamma)),
+             {:ok, ru} <- check(k, book, rs, gamma, m, r, :ivl),
+             {:ok, uses} <- combine(m, pu, ru) do
+          {:ok, {Subst.inst(a, r), uses}}
+        end
 
       # ⇒-rwt. The equation is evidence, or spec inside a spec term
       # (Agda: rwtMode); its uses are discarded.
@@ -3854,7 +4002,9 @@ defmodule Muro.Check do
       # ⇒-pair
       {m, {:pair, a, b}} ->
         with {:ok, {ta, au}} <- infer(k, book, rs, gamma, m, a),
+             :ok <- not_ivl(k, book, ta),
              {:ok, {tb, bu}} <- infer(k, book, rs, gamma, m, b),
+             :ok <- not_ivl(k, book, tb),
              {:ok, uses} <- combine(m, au, bu) do
           {:ok, {{:prod, ta, tb}, uses}}
         end
@@ -4378,6 +4528,7 @@ defmodule Muro.Check do
                      do: guard_copy(k, book, a1),
                      else: :ok
                    ),
+                 :ok <- not_ivl(k, book, b),
                  {:ok, [u0 | us]} <-
                    check(
                      k,
@@ -4406,9 +4557,53 @@ defmodule Muro.Check do
              :ok <- conv(k, book, names_of(rs, gamma), x, y),
              do: {:ok, u0s(nctx(gamma))}
 
+      # ⇐-plam; not in run, so run code never builds a path
+      {:plam, _, _} when mode == :run ->
+        {:error, "no promotion: path abstraction in run mode"}
+
+      {:plam, x, t} ->
+        names = names_of(rs, gamma)
+        gamma_i = ext(gamma, :reuse, :ivl)
+
+        with {:ok, {a_fib, a0, a1}} <- view_path(k, book, a, names),
+             :ok <- float_id_ok(k, book, a_fib),
+             {:ok, [u0 | us]} <-
+               check(
+                 k,
+                 book,
+                 push_name(ext_rec(rs, false, false), x),
+                 gamma_i,
+                 mode,
+                 t,
+                 a_fib
+               ),
+             :ok <- check_bound(mode, :reuse, u0),
+             :ok <-
+               conv_or_bdry(
+                 k,
+                 book,
+                 names,
+                 Subst.inst(t, :i0),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(:i0), t) end,
+                 a0
+               ),
+             :ok <-
+               conv_or_bdry(
+                 k,
+                 book,
+                 names,
+                 Subst.inst(t, :i1),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(:i1), t) end,
+                 a1
+               ) do
+          {:ok, us}
+        end
+
       # ⇐-pair
       {:pair, x, y} ->
         with {:ok, {a1, b1}} <- view_prod(k, book, a, names_of(rs, gamma)),
+             :ok <- not_ivl(k, book, a1),
+             :ok <- not_ivl(k, book, b1),
              {:ok, au} <- check(k, book, rs, gamma, mode, x, a1),
              {:ok, bu} <- check(k, book, rs, gamma, mode, y, b1),
              do: combine(mode, au, bu)
@@ -4684,6 +4879,179 @@ defmodule Muro.Check do
     end
   end
 
+  defp conv_or_bdry(k, book, names, u1, u2_fn, v) do
+    case conv(k, book, names, u1, v) do
+      :ok ->
+        :ok
+
+      {:error, msg} ->
+        if out_of_fuel?(msg), do: {:error, msg}, else: conv(k, book, names, u2_fn.(), v)
+    end
+  end
+
+  # Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
+  # along an endpoint substitution `tau` (Agda: Check.bdry).
+  defp bdry(k, book, gamma_p, tau, u) do
+    case u do
+      {:var, x} ->
+        tau.(x)
+
+      :typ ->
+        :typ
+
+      {:pi, q, a, x, b} ->
+        {:pi, q, bdry(k, book, gamma_p, tau, a), x,
+         bdry(k, book, ext(gamma_p, q, a), Subst.lifts(tau), b)}
+
+      {:lam, q, a, x, b} ->
+        {:lam, q, bdry(k, book, gamma_p, tau, a), x,
+         bdry(k, book, ext(gamma_p, q, a), Subst.lifts(tau), b)}
+
+      {:app, f, a} ->
+        {:app, bdry(k, book, gamma_p, tau, f), bdry(k, book, gamma_p, tau, a)}
+
+      :nat ->
+        :nat
+
+      :ze ->
+        :ze
+
+      {:nat, n} when is_integer(n) ->
+        {:nat, n}
+
+      {:su, v} ->
+        {:su, bdry(k, book, gamma_p, tau, v)}
+
+      :unit ->
+        :unit
+
+      :one ->
+        :one
+
+      :empty ->
+        :empty
+
+      {:mdata, e, p, bs} ->
+        {:mdata, bdry(k, book, gamma_p, tau, e), Subst.sub(Subst.lifts(tau), p),
+         bdry_mdata_bs(k, book, gamma_p, tau, e, bs)}
+
+      {tag, e, p, bs} when tag in [:mwbool, :mopt] ->
+        {tag, bdry(k, book, gamma_p, tau, e), Subst.sub(Subst.lifts(tau), p),
+         Enum.map(bs, fn {n, ar, b} ->
+           {n, ar, bdry(k, book, ext_dummy(gamma_p, ar), Subst.lifts_n(tau, ar), b)}
+         end)}
+
+      {:matom, e, p, bs} ->
+        {:matom, bdry(k, book, gamma_p, tau, e), Subst.sub(Subst.lifts(tau), p),
+         Enum.map(bs, fn {n, b} -> {n, bdry(k, book, gamma_p, tau, b)} end)}
+
+      {:mnat, e, p, z, s} ->
+        gamma_n = ext(gamma_p, :affine, :nat)
+        tau1 = Subst.lifts(tau)
+
+        {:mnat, bdry(k, book, gamma_p, tau, e), bdry(k, book, gamma_n, tau1, p),
+         bdry(k, book, gamma_p, tau, z), bdry(k, book, gamma_n, tau1, s)}
+
+      {:memp, e, p} ->
+        {:memp, bdry(k, book, gamma_p, tau, e),
+         bdry(k, book, ext(gamma_p, :affine, :empty), Subst.lifts(tau), p)}
+
+      {:munit, e, p, v} ->
+        {:munit, bdry(k, book, gamma_p, tau, e),
+         bdry(k, book, ext(gamma_p, :affine, :unit), Subst.lifts(tau), p),
+         bdry(k, book, gamma_p, tau, v)}
+
+      {:idt, a, x, y} ->
+        {:idt, bdry(k, book, gamma_p, tau, a), bdry(k, book, gamma_p, tau, x),
+         bdry(k, book, gamma_p, tau, y)}
+
+      :rfl ->
+        :rfl
+
+      {:rwt, e, p, v} ->
+        {:rwt, bdry(k, book, gamma_p, tau, e), Subst.sub(Subst.lifts(tau), p),
+         bdry(k, book, gamma_p, tau, v)}
+
+      {:def, n} ->
+        {:def, n}
+
+      {:ann, e, a} ->
+        {:ann, bdry(k, book, gamma_p, tau, e), bdry(k, book, gamma_p, tau, a)}
+
+      {:prod, a, b} ->
+        {:prod, bdry(k, book, gamma_p, tau, a), bdry(k, book, gamma_p, tau, b)}
+
+      {:pair, a, b} ->
+        {:pair, bdry(k, book, gamma_p, tau, a), bdry(k, book, gamma_p, tau, b)}
+
+      {:ucons, s} ->
+        {:ucons, bdry(k, book, gamma_p, tau, s)}
+
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, bdry(k, book, ext(gamma_p, :reuse, :ivl), Subst.lifts(tau), a),
+         bdry(k, book, gamma_p, tau, a0), bdry(k, book, gamma_p, tau, a1)}
+
+      {:plam, x, v} ->
+        {:plam, x, bdry(k, book, ext(gamma_p, :reuse, :ivl), Subst.lifts(tau), v)}
+
+      {:papp, p0, r0} ->
+        p1 = bdry(k, book, gamma_p, tau, p0)
+        r1 = bdry(k, book, gamma_p, tau, r0)
+
+        case whnf(k, book, r1) do
+          {:ok, :i0} -> bdry_end(true, k, book, gamma_p, tau, p0, p1, r1)
+          {:ok, :i1} -> bdry_end(false, k, book, gamma_p, tau, p0, p1, r1)
+          _ -> {:papp, p1, r1}
+        end
+
+      other ->
+        Subst.sub(tau, other)
+    end
+  end
+
+  defp bdry_end(end0?, k, book, gamma_p, tau, p0, p1, r1) do
+    with {:ok, {et, _}} <- infer(k, book, neutral_rec(gamma_p), gamma_p, :spec, p0),
+         {:ok, {_a, u0, u1}} <- view_path(k, book, et, []) do
+      Subst.sub(tau, if(end0?, do: u0, else: u1))
+    else
+      _ -> {:papp, p1, r1}
+    end
+  end
+
+  defp bdry_mdata_bs(k, book, gamma_p, tau, e, bs) do
+    with {:ok, ty} <- scrut_ty(book, k, gamma_p, :spec, e),
+         {:ok, {d, _dname, params, _idxs}} <- view_data(k, book, ty, []) do
+      Enum.map(bs, fn {cname, ar, b} ->
+        gamma1 =
+          with c when not is_nil(c) <- Enum.find(d.ctors, &(&1.name == cname)),
+               {:ok, rest} <- inst_params(k, book, c.type, params) do
+            tel_gamma(gamma_p, rest)
+          else
+            _ -> ext_dummy(gamma_p, ar)
+          end
+
+        {cname, ar, bdry(k, book, gamma1, Subst.lifts_n(tau, ar), b)}
+      end)
+    else
+      _ ->
+        Enum.map(bs, fn {cname, ar, b} ->
+          {cname, ar, bdry(k, book, ext_dummy(gamma_p, ar), Subst.lifts_n(tau, ar), b)}
+        end)
+    end
+  end
+
+  defp ext_dummy(gamma, 0), do: gamma
+  defp ext_dummy(gamma, n) when n > 0, do: ext_dummy(ext(gamma, :affine, :unit), n - 1)
+
   defp byte_ty, do: {:word, {:ty, :u8}, []}
   defp len_ty, do: {:word, {:ty, :u64}, []}
   defp bool_ty, do: {:word, :bool, []}
@@ -4733,6 +5101,10 @@ defmodule Muro.Check do
 
   defp find_arg_loc(term, {_, [_, {arg_loc, _}]}, target) when term == target do
     {:ok, arg_loc}
+  end
+
+  defp find_arg_loc({:plam, _, t}, {_loc, [_dom_kid, body_kid]}, target) do
+    find_arg_loc(t, body_kid, target)
   end
 
   defp find_arg_loc(term, {_loc, kids}, target) when is_list(kids) do
@@ -5827,6 +6199,9 @@ defmodule Muro.Check do
   defp mentions({:ann, e, a}, acc), do: mentions(a, mentions(e, acc))
   defp mentions({:idt, a, x, y}, acc), do: mentions(y, mentions(x, mentions(a, acc)))
   defp mentions({:rwt, e, p, t}, acc), do: mentions(t, mentions(p, mentions(e, acc)))
+  defp mentions({:pathp, _, a, x, y}, acc), do: mentions(y, mentions(x, mentions(a, acc)))
+  defp mentions({:plam, _, t}, acc), do: mentions(t, acc)
+  defp mentions({:papp, p, r}, acc), do: mentions(r, mentions(p, acc))
   defp mentions({:tensor, d, s}, acc), do: mentions(s, mentions(d, acc))
   defp mentions({:addi, x, y}, acc), do: mentions(y, mentions(x, acc))
   defp mentions({:muli, x, y}, acc), do: mentions(y, mentions(x, acc))
@@ -6984,6 +7359,14 @@ defmodule Muro.Check do
 
   defp free_db_vars({:nu, f}, d, limit, acc), do: free_db_vars(f, d + 1, limit, acc)
 
+  defp free_db_vars({:pathp, _, a, a0, a1}, d, limit, acc) do
+    acc = free_db_vars(a, d + 1, limit, acc)
+    acc = free_db_vars(a0, d, limit, acc)
+    free_db_vars(a1, d, limit, acc)
+  end
+
+  defp free_db_vars({:plam, _, t}, d, limit, acc), do: free_db_vars(t, d + 1, limit, acc)
+
   defp free_db_vars(t, d, limit, acc) do
     Enum.reduce(Ast.db_children(t), acc, fn c, a -> free_db_vars(c, d, limit, a) end)
   end
@@ -7489,6 +7872,15 @@ defmodule Muro.Check do
   defp mentions_go?(k, book, dname, {:idt, a, x, y}, stack),
     do: mentions_any?(k, book, dname, stack, [a, x, y])
 
+  defp mentions_go?(k, book, dname, {:pathp, _, a, x, y}, stack),
+    do: mentions_any?(k, book, dname, stack, [a, x, y])
+
+  defp mentions_go?(k, book, dname, {:plam, _, t}, stack),
+    do: mentions_d?(k, book, dname, t, stack)
+
+  defp mentions_go?(k, book, dname, {:papp, p, r}, stack),
+    do: mentions_any?(k, book, dname, stack, [p, r])
+
   defp mentions_go?(k, book, dname, {:ann, e, a}, stack),
     do: mentions_any?(k, book, dname, stack, [e, a])
 
@@ -7640,6 +8032,9 @@ defmodule Muro.Check do
               :one,
               :empty,
               :rfl,
+              :ivl,
+              :i0,
+              :i1,
               :i64,
               :f32ty,
               :atom,
@@ -7678,6 +8073,17 @@ defmodule Muro.Check do
     do:
       absent?(k, book, dname, a, seen) and absent?(k, book, dname, x, seen) and
         absent?(k, book, dname, y, seen)
+
+  defp absent_go?(k, book, dname, {:pathp, _, a, x, y}, seen),
+    do:
+      absent?(k, book, dname, a, seen) and absent?(k, book, dname, x, seen) and
+        absent?(k, book, dname, y, seen)
+
+  defp absent_go?(k, book, dname, {:plam, _, t}, seen),
+    do: absent?(k, book, dname, t, seen)
+
+  defp absent_go?(k, book, dname, {:papp, p, r}, seen),
+    do: absent?(k, book, dname, p, seen) and absent?(k, book, dname, r, seen)
 
   defp absent_go?(k, book, dname, {:ann, e, a}, seen),
     do: absent?(k, book, dname, e, seen) and absent?(k, book, dname, a, seen)
@@ -8103,7 +8509,7 @@ defmodule Muro.Check do
   end
 
   defp dress_term(_book, _fuel, _gamma, _mode, t)
-       when t in [:typ, :nat, :ze, :unit, :one, :empty, :rfl, :i64, :f32ty],
+       when t in [:typ, :nat, :ze, :unit, :one, :empty, :rfl, :ivl, :i0, :i1, :i64, :f32ty],
        do: {:ok, t}
 
   defp dress_term(_book, _fuel, _gamma, _mode, {:var, i}) when is_integer(i), do: {:ok, {:var, i}}
@@ -8183,6 +8589,27 @@ defmodule Muro.Check do
          {:ok, x} <- dress_term(book, fuel, gamma, mode, x),
          {:ok, y} <- dress_term(book, fuel, gamma, mode, y) do
       {:ok, {:idt, a, x, y}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, _mode, {:pathp, x, a, a0, a1}) do
+    with {:ok, a_d} <- dress_term(book, fuel, ext(gamma, :reuse, :ivl), :spec, a),
+         {:ok, a0_d} <- dress_term(book, fuel, gamma, :spec, a0),
+         {:ok, a1_d} <- dress_term(book, fuel, gamma, :spec, a1) do
+      {:ok, {:pathp, x, a_d, a0_d, a1_d}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:plam, x, t}) do
+    with {:ok, t1} <- dress_term(book, fuel, ext(gamma, :reuse, :ivl), mode, t) do
+      {:ok, {:plam, x, t1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:papp, p, r}) do
+    with {:ok, p1} <- dress_term(book, fuel, gamma, mode, p),
+         {:ok, r1} <- dress_term(book, fuel, gamma, mode, r) do
+      {:ok, {:papp, p1, r1}}
     end
   end
 
