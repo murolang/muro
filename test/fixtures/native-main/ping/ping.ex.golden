@@ -5,7 +5,6 @@ defmodule Ping do
   
   @doc false
   def init(key, args) do
-  
     case muro_order_nats(key, args) do
       :ok ->
         {params, proto} = Map.fetch!(muro_order_templates(), key)
