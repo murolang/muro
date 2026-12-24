@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.28.42
+## 0.29.0
 
 **Breaking:** `--backend fsm` and `kind: :fsm` are removed. 0.28.12 kept them as a deprecated alias of the default Elixir emit and said they would be removed in the next release. `muro emit`, `mix muro.emit`, `Muro.emit_file/3`, and `muro gen` `:elixir` entries still write order checks into the same module as the `run` functions. `Muro.emit_fsm/3` and `outline(:fsm, ...)` are gone. A caller that still passes `--backend fsm` or `kind: :fsm` gets `unknown backend: fsm` or `unknown kind: fsm`.
 
 - Module names stay `<Stem>`, not `<Stem>Fsm`. Order-check functions keep the names documented in 0.28.12 (`init/2`, `step/4`, ...). Private helpers use the `muro_order_` prefix and stay reserved in `Muro.Emit.Helpers.runs/0`.
-- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.28.42.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.29.0.
 
 ## 0.28.41
 
