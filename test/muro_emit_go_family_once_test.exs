@@ -8,7 +8,7 @@ defmodule Muro.EmitGoFamilyOnceTest do
   # runs in `muro_emit_go_live_test.exs`, where `go vet`, `gofmt`, and
   # `go test -race` read the same books. These tests need no Go: they read
   # the emitted text, and they replay every trace through `Muro.Family.Step`
-  # and the `--backend fsm` dispatcher to show the two agree on the traces
+  # and the Elixir order-check dispatcher to show the two agree on the traces
   # the Go tests replay.
 
   setup_all do
@@ -157,7 +157,7 @@ defmodule Muro.EmitGoFamilyOnceTest do
         path = Path.join(dir, file)
         File.write!(path, text)
         parent = Module.concat(["GoOnceFsm#{System.unique_integer([:positive])}"])
-        assert {:ok, src} = Muro.emit_fsm(path, parent)
+        assert {:ok, src} = Muro.emit_file(path, parent)
         Code.compile_string(src)
         {file, {Module.concat(parent, Rollout), path}}
       end

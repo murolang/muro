@@ -26,7 +26,6 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit http.muro --backend asm --asm-prefix http_
       mix muro.emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
       mix muro.emit path.muro --backend otp
-      mix muro.emit path.muro --backend fsm
       mix muro.emit path.muro --backend exunit
       mix muro.emit path.muro --backend pytest
       mix muro.emit path.muro --backend pytest --checker-only
@@ -48,13 +47,12 @@ defmodule Mix.Tasks.Muro.Emit do
   When the book has a session, a choreography, a choreography family,
   or a keyed family that the order checker can prepare, the same module
   carries those order checks beside the runs and `repr` codecs (with
-  `down` for a `may fail` meeting). Public order-check functions drop
-  the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
-  `expected/2`, `trace/4`, `g_*`, `cf_*`). Runs keep their names; a
-  colliding order-check name takes `_2`, `_3`, ... deterministically
-  (`done_2?` for a `?` predicate). Private order-check helpers use the
-  `muro_order_` prefix. Books without emittable protocols keep their
-  run-only output.
+  `down` for a `may fail` meeting). Public order-check functions are
+  `init/2`, `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`,
+  `g_*`, and `cf_*`. Runs keep their names; a colliding order-check
+  name takes `_2`, `_3`, ... deterministically (`done_2?` for a `?`
+  predicate). Private order-check helpers use the `muro_order_` prefix.
+  Books without emittable protocols keep their run-only output.
 
   `--backend wgsl` prints the U32, U8, and F32 element kernels and the Rust
   session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
@@ -338,21 +336,6 @@ defmodule Mix.Tasks.Muro.Emit do
   reading. The server talks to one peer. The message carries the
   value. The place stays on the reading. The BEAM runs that server.
   The server is trusted generated code, covered by emit tests. There is no verified compilation.
-
-  `--backend fsm` is a deprecated alias kept for this release and will
-  be removed in the next release. It prints a deprecation notice to
-  standard error and the legacy module on standard output, with the
-  old `<Stem>Fsm` module name (`meet.muro` is `MeetFsm`) and
-  `muro_fsm_*` names. Each session is a child module of pure functions.
-  A keyed family that checks is one more child: `new/0`, `arrive/4`,
-  `resolved/2`, `finish`, and `check_trace/1`. `resolved` drops the
-  instance. `finish` takes `:resolve` or `:rerun`. `:rerun` keeps the
-  row. Each end of the meeting has `finish`. When one family uses that
-  end, the outcome is the same. When two families share it, the call
-  names `finish` on the family child. The host keeps the transport.
-  Nothing is written next to the book. The child also has `waiting_on/2`
-  and `snapshot/1`. `snapshot/1` lists every retained row in creation
-  order. Use the default Elixir backend instead.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text

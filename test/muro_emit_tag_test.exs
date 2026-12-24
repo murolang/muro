@@ -202,7 +202,7 @@ defmodule Muro.EmitTagTest do
 
   defp fsm!(book) do
     parent = Module.concat(["TagFsm#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Emit.Fsm.render(book, "tags.muro", parent, book: "tags.muro")
+    src = Emit.emit_module(parent, book, path: "tags.muro", book: "tags.muro")
     compile!(src)
     parent
   end

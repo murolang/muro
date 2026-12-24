@@ -24,15 +24,13 @@ defmodule Muro.EmitReserveTest do
     refute "ctor_atoms" in Helpers.otp()
 
     assert "muro_nif_load" in Helpers.runs()
-    assert "muro_fsm_act" in Helpers.runs()
-    assert "muro_fsm_done?" in Helpers.runs()
-    assert "muro_fsm_source_tag" in Helpers.runs()
-    assert "muro_fsm_tag" in Helpers.runs()
-    assert "muro_fsm_safe_to_source" in Helpers.runs()
-    assert "muro_fsm_source_to_safe" in Helpers.runs()
     assert "muro_order_act" in Helpers.runs()
     assert "muro_order_walk" in Helpers.runs()
     assert "muro_order_source_tag" in Helpers.runs()
+    assert "muro_order_tag" in Helpers.runs()
+    assert "muro_order_safe_to_source" in Helpers.runs()
+    assert "muro_order_source_to_safe" in Helpers.runs()
+    refute "muro_fsm_act" in Helpers.runs()
     refute "g_trace" in Helpers.runs()
     refute "muro_nat_to_int" in Helpers.runs()
     assert "muro_repr_decode_nat" in Helpers.runs()
@@ -94,13 +92,6 @@ defmodule Muro.EmitReserveTest do
     skipped = Helpers.runs() |> Enum.reject(&muro_ident?/1) |> Enum.sort()
 
     assert skipped == [
-             "muro_fsm_cf_done?",
-             "muro_fsm_cf_pre?",
-             "muro_fsm_dat?",
-             "muro_fsm_done?",
-             "muro_fsm_g_done?",
-             "muro_fsm_g_node?",
-             "muro_fsm_payload?",
              "muro_order_cf_pre?",
              "muro_order_dat?",
              "muro_order_g_node?",
@@ -188,10 +179,10 @@ defmodule Muro.EmitReserveTest do
     fsm =
       fsm_src
       |> checked!()
-      |> then(&Emit.Fsm.render(&1, "ping.muro", PingReserve, book: "ping.muro"))
+      |> then(&Emit.emit_module(PingReserve, &1, path: "ping.muro", book: "ping.muro"))
 
-    assert {:ok, fsm} = fsm
-    assert_reserved(fsm, Helpers.fsm(), Helpers.fsm_child(), MapSet.new())
+    order_pub = MapSet.new(~w(init step done? expected trace))
+    assert_reserved(fsm, Helpers.runs(), Helpers.fsm_child(), order_pub)
     compile!(fsm)
 
     ex = exunit_source()
@@ -240,8 +231,8 @@ defmodule Muro.EmitReserveTest do
     assert_receive {:muro, ^pid, 4}
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
 
-    assert {:ok, fsm} = Emit.Fsm.render(book, "escaped.muro", EscapedFsm, book: "escaped.muro")
-    refute fsm =~ "Muro."
+    fsm = Emit.emit_module(EscapedFsm, book, path: "escaped.muro", book: "escaped.muro")
+    refute fsm =~ ~r/Muro\.[A-Za-z_]/
     compile!(fsm)
 
     ask = Module.concat(EscapedFsm, Emit.elixir_alias("choice"))
