@@ -2285,6 +2285,13 @@ defmodule Muro.Repr do
   defp subst_norm({:idt, a, x, y}, subst),
     do: {:idt, subst_norm(a, subst), subst_norm(x, subst), subst_norm(y, subst)}
 
+  defp subst_norm({:pathp, i, a, x, y}, subst),
+    do:
+      {:pathp, i, subst_norm(a, Map.delete(subst, i)), subst_norm(x, subst), subst_norm(y, subst)}
+
+  defp subst_norm({:plam, i, t}, subst), do: {:plam, i, subst_norm(t, Map.delete(subst, i))}
+  defp subst_norm({:papp, p, r}, subst), do: {:papp, subst_norm(p, subst), subst_norm(r, subst)}
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}
@@ -2720,6 +2727,12 @@ defmodule Muro.Repr do
   defp norm_db({:idt, a, x, y}, env),
     do: {:idt, norm_db(a, env), norm_db(x, env), norm_db(y, env)}
 
+  defp norm_db({:pathp, i, a, x, y}, env),
+    do: {:pathp, i, norm_db(a, [{:binder, i} | env]), norm_db(x, env), norm_db(y, env)}
+
+  defp norm_db({:plam, i, t}, env), do: {:plam, i, norm_db(t, [{:binder, i} | env])}
+  defp norm_db({:papp, p, r}, env), do: {:papp, norm_db(p, env), norm_db(r, env)}
+
   defp norm_db({:slen, a}, env), do: {:slen, norm_db(a, env)}
   defp norm_db({:seq, a, b}, env), do: {:seq, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:sbytes, a}, env), do: {:sbytes, norm_db(a, env)}
@@ -2780,6 +2793,17 @@ defmodule Muro.Repr do
       {:idt, norm_named(a, pnames, binders), norm_named(x, pnames, binders),
        norm_named(y, pnames, binders)}
 
+  defp norm_named({:pathp, i, a, x, y}, pnames, binders),
+    do:
+      {:pathp, i, norm_named(a, pnames, [i | binders]), norm_named(x, pnames, binders),
+       norm_named(y, pnames, binders)}
+
+  defp norm_named({:plam, i, t}, pnames, binders),
+    do: {:plam, i, norm_named(t, pnames, [i | binders])}
+
+  defp norm_named({:papp, p, r}, pnames, binders),
+    do: {:papp, norm_named(p, pnames, binders), norm_named(r, pnames, binders)}
+
   defp norm_named({:slen, a}, pnames, binders), do: {:slen, norm_named(a, pnames, binders)}
 
   defp norm_named({:seq, a, b}, pnames, binders),
@@ -2827,6 +2851,17 @@ defmodule Muro.Repr do
 
   defp norm_named_subst({:idt, a, x, y}, subst),
     do: {:idt, norm_named_subst(a, subst), norm_named_subst(x, subst), norm_named_subst(y, subst)}
+
+  defp norm_named_subst({:pathp, i, a, x, y}, subst),
+    do:
+      {:pathp, i, norm_named_subst(a, Map.delete(subst, i)), norm_named_subst(x, subst),
+       norm_named_subst(y, subst)}
+
+  defp norm_named_subst({:plam, i, t}, subst),
+    do: {:plam, i, norm_named_subst(t, Map.delete(subst, i))}
+
+  defp norm_named_subst({:papp, p, r}, subst),
+    do: {:papp, norm_named_subst(p, subst), norm_named_subst(r, subst)}
 
   defp norm_named_subst({:slen, a}, subst), do: {:slen, norm_named_subst(a, subst)}
 

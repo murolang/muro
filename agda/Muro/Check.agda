@@ -198,6 +198,12 @@ mutual
   varUses′ x (packi a b) n = varUses x b (varUses x a n)
   varUses′ x (word _ ts) n = varUsesList x ts n
   varUses′ x (f32 _ ts) n = varUsesList x ts n
+  varUses′ _ ivl n = n
+  varUses′ _ i0 n = n
+  varUses′ _ i1 n = n
+  varUses′ x (pathP A a0 a1) n = varUses x a1 (varUses x a0 (varUses (suc x) A n))
+  varUses′ x (plam t) n = varUses (suc x) t n
+  varUses′ x (papp p r) n = varUses x r (varUses x p n)
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n
@@ -311,6 +317,10 @@ mutual
     case wordStep op ts′ of λ where
       (just r) → whnf k σ r
       nothing  → ok (word op ts′)
+  whnf (suc k) σ (papp p r) with whnf k σ p
+  ... | fail m      = fail m
+  ... | ok (plam t) = whnf k σ (inst t r)
+  ... | ok p′       = ok (papp p′ r)
   whnf (suc _) _ t = ok t
 
   whnfApp′ : ∀ {n} k σ q (t : Tm (suc n)) (a : Tm n)
@@ -563,6 +573,12 @@ mutual
   synEqD (packi x y)    (packi x′ y′)  = synEq x x′ ∧ synEq y y′
   synEqD (word op ts)   (word op′ ts′) = wop≡ᵇ op op′ ∧ synEqList ts ts′
   synEqD (f32 op ts)    (f32 op′ ts′)  = fop≡ᵇ op op′ ∧ synEqList ts ts′
+  synEqD ivl            ivl            = true
+  synEqD i0             i0             = true
+  synEqD i1             i1             = true
+  synEqD (pathP A a b)  (pathP A′ a′ b′) = synEq A A′ ∧ synEq a a′ ∧ synEq b b′
+  synEqD (plam t)       (plam t′)      = synEq t t′
+  synEqD (papp p r)     (papp p′ r′)   = synEq p p′ ∧ synEq r r′
   synEqD _              _              = false
 
 -- Definitions whose unfolding is already in progress.
@@ -699,6 +715,13 @@ mutual
   convND k σ seen (f32 op ts)   (f32 op′ ts′) =
     guard "f32 operator mismatch" (fop≡ᵇ op op′) >>
     convArgs seen k σ ts ts′
+  convND _ _ _    ivl           ivl           = ok tt
+  convND _ _ _    i0            i0            = ok tt
+  convND _ _ _    i1            i1            = ok tt
+  convND k σ seen (pathP A a b) (pathP A′ a′ b′) =
+    convGo k σ seen A A′ >> convGo k σ seen a a′ >> convGo k σ seen b b′
+  convND k σ seen (plam t)      (plam t′)     = convGo k σ seen t t′
+  convND k σ seen (papp p r)    (papp p′ r′)  = convGo k σ seen p p′ >> convGo k σ seen r r′
   convND _ _ _    u             v             =
     fail ("cannot convert " ++ showTm u ++ " ≁ " ++ showTm v)
 
@@ -728,6 +751,11 @@ data _≈[_]_ {n} : Tm n → Sig → Tm n → Set where
   ≈-ιdata  : ∀ {σ di ci args P ars bs b} →
              lookupList bs ci ≡ ok b →
              mData (appsFrom (ctor di ci) args) P ars bs ≈[ σ ] appsFrom b args
+  ≈-pβ     : ∀ {σ t r} → papp (plam t) r ≈[ σ ] inst t r
+  ≈-cong-pathP : ∀ {σ A A′ a a′ b b′} → A ≈[ σ ] A′ → a ≈[ σ ] a′ → b ≈[ σ ] b′ →
+                 pathP A a b ≈[ σ ] pathP A′ a′ b′
+  ≈-cong-plam : ∀ {σ t t′} → t ≈[ σ ] t′ → plam t ≈[ σ ] plam t′
+  ≈-cong-papp : ∀ {σ p p′ r r′} → p ≈[ σ ] p′ → r ≈[ σ ] r′ → papp p r ≈[ σ ] papp p′ r′
 
 ------------------------------------------------------------------------
 -- Spec: bidirectional judgments.
@@ -776,6 +804,7 @@ data _,_⊢[_]_⇒_ σ Γ where
   ⇒-lam : ∀ {m q A t B}
     → σ , Γ ⊢ A wf
     → σ , ext Γ q A ⊢[ m ] t ⇒ B
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] lam q A t ⇒ pi q A B
 
   ⇒-app-aff : ∀ {m A B f a}
@@ -862,8 +891,10 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ spec ] prod A B ⇒ typ
 
   ⇒-pair : ∀ {m A B a b}
-    → σ , Γ ⊢[ m ] a ⇐ A
-    → σ , Γ ⊢[ m ] b ⇐ B
+    → σ , Γ ⊢[ m ] a ⇒ A
+    → (A ≡ ivl → ⊥)
+    → σ , Γ ⊢[ m ] b ⇒ B
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] pair a b ⇒ prod A B
 
   -- let in inference mode: the body's type must not mention the two
@@ -1030,6 +1061,27 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] x ⇐ f32ty → σ , Γ ⊢[ m ] y ⇐ f32ty
     → σ , Γ ⊢[ m ] f32 fle (x ∷ y ∷ []) ⇒ word wbool []
 
+  -- Interval endpoints, dependent path type, and path application.
+  ⇒-i0 : ∀ {m}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] i0 ⇒ ivl
+
+  ⇒-i1 : ∀ {m}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] i1 ⇒ ivl
+
+  ⇒-pathP : ∀ {A a0 a1}
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
+    → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0
+    → σ , Γ ⊢[ spec ] a1 ⇐ inst A i1
+    → σ , Γ ⊢[ spec ] pathP A a0 a1 ⇒ typ
+
+  ⇒-papp : ∀ {m A a0 a1 p r}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] p ⇒ pathP A a0 a1
+    → σ , Γ ⊢[ m ] r ⇐ ivl
+    → σ , Γ ⊢[ m ] papp p r ⇒ inst A r
+
 data _,_⊢[_]_⇐_ σ Γ where
   ⇐-conv : ∀ {m e A B}
     → σ , Γ ⊢[ m ] e ⇒ B
@@ -1039,6 +1091,7 @@ data _,_⊢[_]_⇐_ σ Γ where
   ⇐-lam : ∀ {m q A A′ t B}
     → σ , Γ ⊢ A wf
     → A ≈[ σ ] A′
+    → (B ≡ ivl → ⊥)
     → σ , ext Γ q A′ ⊢[ m ] t ⇐ B
     → σ , Γ ⊢[ m ] lam q A t ⇐ pi q A′ B
 
@@ -1047,11 +1100,22 @@ data _,_⊢[_]_⇐_ σ Γ where
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] rfl ⇐ idt A a b
 
+  -- Path abstraction against a dependent path type. The proved rule
+  -- Judgement.⇐-plam uses directed boundary equivalence ≈ᵇ on endpoints.
+  ⇐-plam : ∀ {m A a0 a1 t}
+    → eqMode m run ≡ false
+    → σ , ext Γ reuse ivl ⊢[ m ] t ⇐ A
+    → inst t i0 ≈[ σ ] a0
+    → inst t i1 ≈[ σ ] a1
+    → σ , Γ ⊢[ m ] plam t ⇐ pathP A a0 a1
+
   ⇐-ctor : ∀ {m di ci params args d}
     → lookupData σ di ≡ ok d
     → σ , Γ ⊢[ m ] appsFrom (ctor di ci) args ⇐ appsFrom (dty di) params
 
   ⇐-pair : ∀ {m A B a b}
+    → (A ≡ ivl → ⊥)
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] a ⇐ A
     → σ , Γ ⊢[ m ] b ⇐ B
     → σ , Γ ⊢[ m ] pair a b ⇐ prod A B
@@ -1149,6 +1213,36 @@ viewId k σ t with whnf k σ t
 ... | fail m = fail m
 ... | ok t′  = viewIdOf t′ (idView t′)
 
+noRunPath : String
+noRunPath = "no promotion: path abstraction in run mode"
+
+data PathView {n} : Tm n → Set where
+  pv-path : ∀ A a0 a1 → PathView (pathP A a0 a1)
+  pv-no   : ∀ t → PathView t
+
+pathView : ∀ {n} (t : Tm n) → PathView t
+pathView (pathP A a0 a1) = pv-path A a0 a1
+pathView t               = pv-no t
+
+viewPathOf : ∀ {n} (t : Tm n) → PathView t → Result (Tm (suc n) × Tm n × Tm n)
+viewPathOf .(pathP A a0 a1) (pv-path A a0 a1) = ok (A , a0 , a1)
+viewPathOf t                (pv-no .t)        = fail ("expected path type, got " ++ showTm t)
+
+viewPath : ∀ {n} → ℕ → Sig → Tm n → Result (Tm (suc n) × Tm n × Tm n)
+viewPath k σ t with whnf k σ t
+... | fail m = fail m
+... | ok t′  = viewPathOf t′ (pathView t′)
+
+data IEndView {n} : Result (Tm n) → Set where
+  iev-i0 : IEndView (ok i0)
+  iev-i1 : IEndView (ok i1)
+  iev-no : ∀ r → IEndView r
+
+iEndView : ∀ {n} (r : Result (Tm n)) → IEndView r
+iEndView (ok i0) = iev-i0
+iEndView (ok i1) = iev-i1
+iEndView r       = iev-no r
+
 -- Dtype of Tensor: I64 or F32 after WHNF.
 isNxDtype : ∀ {n} → ℕ → Sig → Tm n → Result Bool
 isNxDtype k σ t with whnf k σ t
@@ -1175,6 +1269,14 @@ floatIdOk : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
 floatIdOk k σ A =
   floatIdForbidden k σ A >>= λ b →
   guard "kernel identity is not defined on F32" (not b)
+
+-- The interval sort I is not a type and cannot sit as a function
+-- codomain or a pair component.
+notIvl : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
+notIvl k σ T with whnf k σ T
+... | fail m = fail m
+... | ok ivl = fail "interval sort I is not a type"
+... | ok _   = ok tt
 
 i64two : ∀ {n} → Tm n
 i64two = word (wlit ki64 2) []
@@ -1257,6 +1359,9 @@ mutual
   hasSelf s (idt A a b)    = hasSelf s A ∨ hasSelf s a ∨ hasSelf s b
   hasSelf s (rwt e P t)    = hasSelf s e ∨ hasSelf s P ∨ hasSelf s t
   hasSelf s (ann e A)      = hasSelf s e ∨ hasSelf s A
+  hasSelf s (pathP A a b)  = hasSelf s A ∨ hasSelf s a ∨ hasSelf s b
+  hasSelf s (plam t)       = hasSelf s t
+  hasSelf s (papp p r)     = hasSelf s p ∨ hasSelf s r
   hasSelf _ _              = false
 
   hasSelfList : ∀ {n} → List ℕ → List (Tm n) → Bool
@@ -1447,6 +1552,12 @@ mutual
   tail-go B (packi x y) false nb eq = absent-only B (packi x y) nb eq refl
   tail-go B (word op ts) false nb eq = absent-only B (word op ts) nb eq refl
   tail-go B (f32 op ts) false nb eq = absent-only B (f32 op ts) nb eq refl
+  tail-go B ivl false nb eq = absent-only B ivl nb eq refl
+  tail-go B i0 false nb eq = absent-only B i0 nb eq refl
+  tail-go B i1 false nb eq = absent-only B i1 nb eq refl
+  tail-go B (pathP A a b) false nb eq = absent-only B (pathP A a b) nb eq refl
+  tail-go B (plam t) false nb eq = absent-only B (plam t) nb eq refl
+  tail-go B (papp p r) false nb eq = absent-only B (papp p r) nb eq refl
 
   -- Carry the view as an argument so unfCall reduces on it.
   unf-go : ∀ {n} (B : List ℕ) (s f : Tm n) (v : StepFun f)
@@ -1509,6 +1620,12 @@ mutual
   call-ok _ (packi _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (word _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (f32 _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ ivl eq = ⊥-elim (boom refl eq)
+  call-ok _ i0 eq = ⊥-elim (boom refl eq)
+  call-ok _ i1 eq = ⊥-elim (boom refl eq)
+  call-ok _ (pathP _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (plam _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (papp _ _) eq = ⊥-elim (boom refl eq)
 
 -- guardedTail B t ≡ true reflects GuardedTail B t.
 guardedTail-reflects : ∀ {n} (B : List ℕ) (t : Tm n) → guardedTail B t ≡ true → GuardedTail B t
@@ -1568,6 +1685,9 @@ mutual
   occℕ i (packi a b)    = occℕ i a ∨ occℕ i b
   occℕ i (word _ ts)    = occℕList i ts
   occℕ i (f32 _ ts)     = occℕList i ts
+  occℕ i (pathP A a b)  = occℕ (suc i) A ∨ occℕ i a ∨ occℕ i b
+  occℕ i (plam t)       = occℕ (suc i) t
+  occℕ i (papp p r)     = occℕ i p ∨ occℕ i r
   occℕ _ _              = false
 
   occℕList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -1745,6 +1865,12 @@ pairStep-ok _ (toi64 _) ()
 pairStep-ok _ (packi _ _) ()
 pairStep-ok _ (word _ _) ()
 pairStep-ok _ (f32 _ _) ()
+pairStep-ok _ ivl ()
+pairStep-ok _ i0 ()
+pairStep-ok _ i1 ()
+pairStep-ok _ (pathP _ _ _) ()
+pairStep-ok _ (plam _) ()
+pairStep-ok _ (papp _ _) ()
 
 guardedStep-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedStep B t ≡ ok tt → StepGuard B t
 guardedStep-ok B (lam _ _ t) eq = sg-lam (pairStep-ok B t eq)
@@ -1788,6 +1914,12 @@ guardedStep-ok _ (toi64 _) ()
 guardedStep-ok _ (packi _ _) ()
 guardedStep-ok _ (word _ _) ()
 guardedStep-ok _ (f32 _ _) ()
+guardedStep-ok _ ivl ()
+guardedStep-ok _ i0 ()
+guardedStep-ok _ i1 ()
+guardedStep-ok _ (pathP _ _ _) ()
+guardedStep-ok _ (plam _) ()
+guardedStep-ok _ (papp _ _) ()
 
 unfold-from : ∀ {n} k σ (B : List ℕ) (f : Tm n)
   → (whnf k σ f >>= guardedStep B) ≡ ok tt → UnfoldGuard k σ B f
@@ -1835,6 +1967,9 @@ mutual
   occurs x (packi a b)    = occurs x a ∨ occurs x b
   occurs x (word _ ts)    = occursList x ts
   occurs x (f32 _ ts)     = occursList x ts
+  occurs x (pathP A a b)  = occurs (suc x) A ∨ occurs x a ∨ occurs x b
+  occurs x (plam t)       = occurs (suc x) t
+  occurs x (papp p r)     = occurs x p ∨ occurs x r
   occurs _ _              = false
 
   occursList : ∀ {n} → Fin n → List (Tm n) → Bool
@@ -1895,6 +2030,9 @@ mutual
   occursD i (packi a b)    = occursD i a ∨ occursD i b
   occursD i (word _ ts)    = occursDList i ts
   occursD i (f32 _ ts)     = occursDList i ts
+  occursD i (pathP A a b)  = occursD i A ∨ occursD i a ∨ occursD i b
+  occursD i (plam t)       = occursD i t
+  occursD i (papp p r)     = occursD i p ∨ occursD i r
   occursD _ _              = false
 
   occursDList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -1958,6 +2096,12 @@ mentionsAcc (suc k) (acc rs) σ i stack t = go t
     go (packi a b)      = go a ∨ go b
     go (word _ ts)      = gos ts
     go (f32 _ ts)       = gos ts
+    go ivl              = false
+    go i0               = false
+    go i1               = false
+    go (pathP A a b)    = go A ∨ go a ∨ go b
+    go (plam u)         = go u
+    go (papp p r)       = go p ∨ go r
 
     gos : ∀ {m} → List (Tm m) → Bool
     gos []       = false
@@ -2022,6 +2166,9 @@ mutual
   absentGo k σ i seen (word _ ts)    = absentDList k σ i seen ts
   absentGo k σ i seen (f32 _ ts)     = absentDList k σ i seen ts
   absentGo k σ i seen (mData e P ars bs) = absentD k σ i seen e ∧ absentD k σ i seen P ∧ absentDList k σ i seen bs
+  absentGo k σ i seen (pathP A a b)  = absentD k σ i seen A ∧ absentD k σ i seen a ∧ absentD k σ i seen b
+  absentGo k σ i seen (plam t)       = absentD k σ i seen t
+  absentGo k σ i seen (papp p r)     = absentD k σ i seen p ∧ absentD k σ i seen r
   absentGo k σ i seen (dty j)        = absentData k σ i seen j
   absentGo _ _ _ _ _                 = true
 
@@ -2362,6 +2509,12 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (nu (packi _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (word _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (f32 _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu ivl) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu i0) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu i1) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (pathP _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (plam _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (papp _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (var _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep typ (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (pi _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -2399,6 +2552,12 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (packi _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (word _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (f32 _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep ivl (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep i0 (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep i1 (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (pathP _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (plam _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (papp _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
 famGoalOf-step {T = var _} ()
 famGoalOf-step {T = typ} ()
 famGoalOf-step {T = pi _ _ _} ()
@@ -2436,6 +2595,12 @@ famGoalOf-step {T = toi64 _} ()
 famGoalOf-step {T = packi _ _} ()
 famGoalOf-step {T = word _ _} ()
 famGoalOf-step {T = f32 _ _} ()
+famGoalOf-step {T = ivl} ()
+famGoalOf-step {T = i0} ()
+famGoalOf-step {T = i1} ()
+famGoalOf-step {T = pathP _ _ _} ()
+famGoalOf-step {T = plam _} ()
+famGoalOf-step {T = papp _ _} ()
 
 -- i64 is the I64 type. word (wty ki64) is not a second one.
 kindOfWord : ∀ {n} → Tm n → Maybe WKind
@@ -2468,6 +2633,13 @@ wsomeConv k σ T (ok (Tp , u)) =
   case kindOfWord Tp′ of λ where
     (just kx) → conv k σ (optTy kx) T >> ok u
     nothing   → fail "wsome requires an expected Opt type"
+
+falses : ∀ n → Vec Bool n
+falses zero    = []
+falses (suc n) = false ∷ falses n
+
+neutralRec : ∀ {n} → RecSt n
+neutralRec {n} = recst nothing [] nothing (falses n) (falses n) false []
 
 mutual
   infer : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → Tm n → Result (Tm n × UseVec n)
@@ -2685,6 +2857,7 @@ mutual
      then isCopy k σ A >>= guard notCopy
      else ok tt) >>
     infer k σ (lamRec rs) (ext Γ q A) m t >>= λ (B , uses) →
+    notIvl k σ B >>
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok (pi q A B , us)
 
@@ -2817,7 +2990,9 @@ mutual
   -- ⇒-pair
   infer′ k σ rs Γ (pair a b) m _ =
     infer k σ rs Γ m a >>= λ (A , au) →
+    notIvl k σ A >>
     infer k σ rs Γ m b >>= λ (B , bu) →
+    notIvl k σ B >>
     combine m au bu >>= λ uses →
     ok (prod A B , uses)
 
@@ -2913,6 +3088,121 @@ mutual
   -- ⇒-f32. Uninterpreted: the literal's bits pass finite32, and the
   -- other operators only check their arguments. No clause reduces one.
   infer′ k σ rs Γ (f32 op ts) m _ = inferF32 k σ rs Γ m op ts
+
+  -- I is the interval sort, not a type, and erased outside spec.
+  infer′ k σ rs Γ ivl run _  = fail "no promotion: I is an erased term"
+  infer′ k σ rs Γ ivl evid _ = fail "no promotion: I is an erased term"
+  infer′ k σ rs Γ ivl spec _ = fail "I is the interval, not a type"
+
+  -- ⇒-i0 / ⇒-i1; not in run
+  infer′ k σ rs Γ i0 m _ =
+    if eqMode m run then fail "no promotion: i0 in run mode"
+    else ok (ivl , u0s)
+  infer′ k σ rs Γ i1 m _ =
+    if eqMode m run then fail "no promotion: i1 in run mode"
+    else ok (ivl , u0s)
+
+  -- ⇒-pathP: the fiber must be small, like ⇒-pi and ⇒-prod.
+  infer′ k σ rs Γ (pathP _ _ _) run _  = fail "no promotion: path type is an erased term"
+  infer′ k σ rs Γ (pathP _ _ _) evid _ = fail "no promotion: path type is an erased term"
+  infer′ k σ rs Γ (pathP A a0 a1) spec _ =
+    check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>
+    floatIdOk k σ A >>
+    check k σ rs Γ spec a0 (inst A i0) >>
+    check k σ rs Γ spec a1 (inst A i1) >>
+    ok (typ , u0s)
+
+  -- plam must be checked (⇐-plam)
+  infer′ k σ rs Γ (plam _) _ _ = fail "path abstraction requires an expected path type"
+
+  -- ⇒-papp; not in run
+  infer′ k σ rs Γ (papp p r) m _ =
+    if eqMode m run then fail "no promotion: path application in run mode"
+    else
+      infer k σ rs Γ m p >>= λ (pt , pu) →
+      viewPath k σ pt >>= λ (A , _ , _) →
+      check k σ rs Γ m r ivl >>= λ ru →
+      combine m pu ru >>= λ uses →
+      ok (inst A r , uses)
+
+  -- Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
+  -- along an endpoint substitution τ : Fin m → Tm n, inferring the
+  -- direct subterm p₀ in spec mode.
+  bdryEnd : ∀ {m n} → Bool → ℕ → Sig → (Fin m → Tm n)
+    → Result (Tm m × UseVec m) → Tm n → Tm n → Tm n
+  bdryEnd end0 k σ τ (ok (E , _)) p′ r′ =
+    case viewPath k σ E of λ where
+      (ok (_ , u0 , u1)) → sub τ (if end0 then u0 else u1)
+      (fail _)           → papp p′ r′
+  bdryEnd _ _ _ _ (fail _) p′ r′ = papp p′ r′
+
+  bdryPapp : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → Tm m → Tm n → Tm n
+    → (w : Result (Tm n)) → IEndView w → Tm n
+  bdryPapp k σ Γ′ τ p₀ p′ r′ .(ok i0) iev-i0 =
+    bdryEnd true k σ τ (infer k σ neutralRec Γ′ spec p₀) p′ r′
+  bdryPapp k σ Γ′ τ p₀ p′ r′ .(ok i1) iev-i1 =
+    bdryEnd false k σ τ (infer k σ neutralRec Γ′ spec p₀) p′ r′
+  bdryPapp _ _ _  _ _  p′ r′ w (iev-no .w) = papp p′ r′
+
+  bdry : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → Tm m → Tm n
+  bdry _ _ _  τ (var x)        = τ x
+  bdry _ _ _  _ typ            = typ
+  bdry k σ Γ′ τ (pi q A B)     = pi q (bdry k σ Γ′ τ A) (bdry k σ (ext Γ′ q A) (lifts τ) B)
+  bdry k σ Γ′ τ (lam q A u)    = lam q (bdry k σ Γ′ τ A) (bdry k σ (ext Γ′ q A) (lifts τ) u)
+  bdry k σ Γ′ τ (app f a)      = app (bdry k σ Γ′ τ f) (bdry k σ Γ′ τ a)
+  bdry _ _ _  _ nat            = nat
+  bdry _ _ _  _ ze             = ze
+  bdry k σ Γ′ τ (su u)         = su (bdry k σ Γ′ τ u)
+  bdry _ _ _  _ unit           = unit
+  bdry _ _ _  _ one            = one
+  bdry _ _ _  _ empty          = empty
+  bdry _ _ _  _ (dty i)        = dty i
+  bdry _ _ _  _ (ctor i j)     = ctor i j
+  bdry k σ Γ′ τ (mData e P ars bs) =
+    mData (bdry k σ Γ′ τ e) (sub (lifts τ) P) ars (bdryList k σ Γ′ τ bs)
+  bdry k σ Γ′ τ (mNat e P z s) =
+    mNat (bdry k σ Γ′ τ e) (bdry k σ (ext Γ′ affine nat) (lifts τ) P)
+         (bdry k σ Γ′ τ z) (bdry k σ (ext Γ′ affine nat) (lifts τ) s)
+  bdry k σ Γ′ τ (mEmp e P)     =
+    mEmp (bdry k σ Γ′ τ e) (bdry k σ (ext Γ′ affine empty) (lifts τ) P)
+  bdry k σ Γ′ τ (mUnit e P u)  =
+    mUnit (bdry k σ Γ′ τ e) (bdry k σ (ext Γ′ affine unit) (lifts τ) P) (bdry k σ Γ′ τ u)
+  bdry k σ Γ′ τ (idt A a b)    = idt (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ a) (bdry k σ Γ′ τ b)
+  bdry _ _ _  _ rfl            = rfl
+  bdry k σ Γ′ τ (rwt e P u)    = rwt (bdry k σ Γ′ τ e) (sub (lifts τ) P) (bdry k σ Γ′ τ u)
+  bdry _ _ _  _ (def i)        = def i
+  bdry k σ Γ′ τ (ann e A)      = ann (bdry k σ Γ′ τ e) (bdry k σ Γ′ τ A)
+  bdry k σ Γ′ τ (prod A B)     = prod (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ B)
+  bdry k σ Γ′ τ (pair a b)     = pair (bdry k σ Γ′ τ a) (bdry k σ Γ′ τ b)
+  bdry _ _ _  τ (letp e u)     = sub τ (letp e u)
+  bdry _ _ _  τ (nu F)         = sub τ (nu F)
+  bdry _ _ _  τ (unf s f)      = sub τ (unf s f)
+  bdry k σ Γ′ τ (ucons s)      = ucons (bdry k σ Γ′ τ s)
+  bdry _ _ _  _ i64            = i64
+  bdry _ _ _  _ f32ty          = f32ty
+  bdry _ _ _  τ (tensor d s)   = sub τ (tensor d s)
+  bdry _ _ _  τ (addi x y)     = sub τ (addi x y)
+  bdry _ _ _  τ (muli x y)     = sub τ (muli x y)
+  bdry _ _ _  τ (addt u v)     = sub τ (addt u v)
+  bdry _ _ _  τ (toi64 u)      = sub τ (toi64 u)
+  bdry _ _ _  τ (packi x y)    = sub τ (packi x y)
+  bdry _ _ _  τ (word op ts)   = sub τ (word op ts)
+  bdry _ _ _  τ (f32 op ts)    = sub τ (f32 op ts)
+  bdry _ _ _  _ ivl            = ivl
+  bdry _ _ _  _ i0             = i0
+  bdry _ _ _  _ i1             = i1
+  bdry k σ Γ′ τ (pathP A a0 a1) =
+    pathP (bdry k σ (ext Γ′ reuse ivl) (lifts τ) A) (bdry k σ Γ′ τ a0) (bdry k σ Γ′ τ a1)
+  bdry k σ Γ′ τ (plam u)       = plam (bdry k σ (ext Γ′ reuse ivl) (lifts τ) u)
+  bdry k σ Γ′ τ (papp p₀ r₀)   =
+    let p′ = bdry k σ Γ′ τ p₀
+        r′ = bdry k σ Γ′ τ r₀
+        w  = whnf k σ r′
+    in bdryPapp k σ Γ′ τ p₀ p′ r′ w (iEndView w)
+
+  bdryList : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → List (Tm m) → List (Tm n)
+  bdryList _ _ _  _ []       = []
+  bdryList k σ Γ′ τ (u ∷ us) = bdry k σ Γ′ τ u ∷ bdryList k σ Γ′ τ us
 
   inferWord : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → WOp → List (Tm n) → Result (Tm n × UseVec n)
   inferWord {n} k σ rs Γ m op ts = go op m ts
@@ -3069,9 +3359,26 @@ mutual
           floatIdOk k σ A >>
           conv k σ a b >> ok u0s)
 
+  -- ⇐-plam; not in run, so run code never builds a path
+  check′ k σ rs Γ m (plam t) T =
+    if eqMode m run then fail noRunPath
+    else
+      viewPath k σ T >>= λ (A , a0 , a1) →
+      floatIdOk k σ A >>
+      check k σ (extRec rs false false) (ext Γ reuse ivl) m t A >>= λ uses →
+      let (u₀ , us) = headTailU uses in
+      checkBound m reuse u₀ >>
+      (conv k σ (inst t i0) a0 orFuel
+       conv k σ (bdry k σ (ext Γ reuse ivl) (instσ i0) t) a0) >>
+      (conv k σ (inst t i1) a1 orFuel
+       conv k σ (bdry k σ (ext Γ reuse ivl) (instσ i1) t) a1) >>
+      ok us
+
   -- ⇐-pair
   check′ k σ rs Γ m (pair a b) T =
     viewProd k σ T >>= λ (A , B) →
+    notIvl k σ A >>
+    notIvl k σ B >>
     check k σ rs Γ m a A >>= λ au →
     check k σ rs Γ m b B >>= λ bu →
     combine m au bu
@@ -3208,6 +3515,7 @@ mutual
     checkTy k σ rs Γ A >>
     conv k σ A A′ >>
     (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt) >>
+    notIvl k σ B >>
     check k σ (lamRec rs) (ext Γ q A′) m t B >>= λ uses →
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok us
@@ -3238,13 +3546,6 @@ mutual
 -- tail that names the block still infers. The context starts empty on
 -- a closed definition and extends at each binder the term binds.
 ------------------------------------------------------------------------
-
-falses : ∀ n → Vec Bool n
-falses zero    = []
-falses (suc n) = false ∷ falses n
-
-neutralRec : ∀ {n} → RecSt n
-neutralRec {n} = recst nothing [] nothing (falses n) (falses n) false []
 
 bareTail : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → Tm n → Tm n → Result ⊤
 bareTail {n} k σ B Γ m s f = go (infer k σ neutralRec Γ m (unf s f))
@@ -3349,6 +3650,10 @@ mutual
   seedWalk k σ B Γ m (packi x y) = seedWalk k σ B Γ m x >> seedWalk k σ B Γ m y
   seedWalk k σ B Γ m (word _ ts) = seedWalkList k σ B Γ m ts
   seedWalk k σ B Γ m (f32 _ ts)  = seedWalkList k σ B Γ m ts
+  seedWalk k σ B Γ m (pathP A a b) =
+    seedWalk k σ B (ext Γ reuse ivl) m A >> seedWalk k σ B Γ m a >> seedWalk k σ B Γ m b
+  seedWalk k σ B Γ m (plam t)    = seedWalk k σ B (ext Γ reuse ivl) m t
+  seedWalk k σ B Γ m (papp p r)  = seedWalk k σ B Γ m p >> seedWalk k σ B Γ m r
   seedWalk _ _ _ _ _ _           = ok tt
 
   seedWalkList : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → List (Tm n) → Result ⊤
@@ -3469,6 +3774,9 @@ mutual
   mentions (packi a b)    = cats (mentions a) (mentions b)
   mentions (word _ ts)    = mentionsList ts
   mentions (f32 _ ts)     = mentionsList ts
+  mentions (pathP A a b)  = cats (mentions A) (cats (mentions a) (mentions b))
+  mentions (plam t)       = mentions t
+  mentions (papp p r)     = cats (mentions p) (mentions r)
   mentions _              = []
 
   mentionsList : ∀ {n} → List (Tm n) → List ℕ

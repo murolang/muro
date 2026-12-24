@@ -54,7 +54,8 @@ open import Muro.Wall using (specHead)
 open import Muro.Frag using (Frag; f-var; f-typ; f-pi; f-lam; f-app; f-nat; f-ze; f-su
   ; f-unit; f-one; f-empty; f-dty; f-ctor; f-mData; f-mNat; f-mEmp; f-mUnit
   ; f-idt; f-rfl; f-rwt; f-def; f-ann; f-prod; f-pair; f-letp; f-nu; f-unf
-  ; f-ucons; f-f32ty; f-wbool; f-f32)
+  ; f-ucons; f-f32ty; f-wbool; f-f32
+  ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp)
 
 Fails : ∀ {A : Set} → Result A → Set
 Fails r = ∃ λ msg → r ≡ fail msg
@@ -76,6 +77,8 @@ data SpecShape {n} : Tm n → Set where
   sh-nu     : ∀ {F} → SpecShape (nu F)
   sh-f32    : SpecShape f32ty
   sh-wbool  : SpecShape (word wbool [])
+  sh-ivl    : SpecShape ivl
+  sh-pathP  : ∀ {A a0 a1} → SpecShape (pathP A a0 a1)
   sh-app    : ∀ {f a} → SpecShape f → SpecShape (app f a)
   sh-ann    : ∀ {e A} → SpecShape e → SpecShape (ann e A)
   sh-i64    : SpecShape i64
@@ -96,6 +99,8 @@ spec-unspine sh-prod acc ()
 spec-unspine sh-nu acc ()
 spec-unspine sh-f32 acc ()
 spec-unspine sh-wbool acc ()
+spec-unspine sh-ivl acc ()
+spec-unspine sh-pathP acc ()
 spec-unspine (sh-app {a = a} s) acc eq = spec-unspine s (a ∷ acc) eq
 spec-unspine (sh-ann _) acc ()
 spec-unspine sh-i64 acc ()
@@ -141,6 +146,12 @@ ctorSpine-spec {e = e} s with unspine e in ueq
 ... | packi _ _   , _ = refl
 ... | word _ _    , _ = refl
 ... | f32 _ _     , _ = refl
+... | ivl         , _ = refl
+... | i0          , _ = refl
+... | i1          , _ = refl
+... | pathP _ _ _ , _ = refl
+... | plam _      , _ = refl
+... | papp _ _    , _ = refl
 
 specShape-of : ∀ {n} {e : Tm n} → Frag e → specHead e ≡ true → SpecShape e
 specShape-of f-var ()
@@ -174,6 +185,12 @@ specShape-of (f-ucons _) ()
 specShape-of f-f32ty _ = sh-f32
 specShape-of f-wbool _ = sh-wbool
 specShape-of (f-f32 _) ()
+specShape-of f-ivl _ = sh-ivl
+specShape-of f-i0 ()
+specShape-of f-i1 ()
+specShape-of (f-pathP _ _ _) _ = sh-pathP
+specShape-of (f-plam _) ()
+specShape-of (f-papp _ _) ()
 
 -- The function of an application is inferred as a head. If that fails,
 -- the application fails, at either value of the head flag.
@@ -259,6 +276,12 @@ infer-shape sh-f32 k σ rs Γ spec _ ns = ⊥-elim (ns refl)
 infer-shape sh-wbool k σ rs Γ run _ _ = _ , refl
 infer-shape sh-wbool k σ rs Γ evid _ _ = _ , refl
 infer-shape sh-wbool k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-ivl k σ rs Γ run _ _ = _ , refl
+infer-shape sh-ivl k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-ivl k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-pathP k σ rs Γ run _ _ = _ , refl
+infer-shape sh-pathP k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-pathP k σ rs Γ spec _ ns = ⊥-elim (ns refl)
 infer-shape sh-i64 k σ rs Γ run _ _ = _ , refl
 infer-shape sh-i64 k σ rs Γ evid _ _ = _ , refl
 infer-shape sh-i64 k σ rs Γ spec _ ns = ⊥-elim (ns refl)
@@ -328,6 +351,16 @@ check-shape sh-wbool k σ rs Γ run _ A =
 check-shape sh-wbool k σ rs Γ evid _ A =
   _ , catch-fail k σ rs Γ evid (word wbool []) A refl refl refl
 check-shape sh-wbool k σ rs Γ spec ns A = ⊥-elim (ns refl)
+check-shape sh-ivl k σ rs Γ run _ A =
+  _ , catch-fail k σ rs Γ run ivl A refl refl refl
+check-shape sh-ivl k σ rs Γ evid _ A =
+  _ , catch-fail k σ rs Γ evid ivl A refl refl refl
+check-shape sh-ivl k σ rs Γ spec ns A = ⊥-elim (ns refl)
+check-shape (sh-pathP {A} {a0} {a1}) k σ rs Γ run _ T =
+  _ , catch-fail k σ rs Γ run (pathP A a0 a1) T refl refl refl
+check-shape (sh-pathP {A} {a0} {a1}) k σ rs Γ evid _ T =
+  _ , catch-fail k σ rs Γ evid (pathP A a0 a1) T refl refl refl
+check-shape sh-pathP k σ rs Γ spec ns T = ⊥-elim (ns refl)
 check-shape sh-i64 k σ rs Γ run _ A =
   _ , catch-fail k σ rs Γ run i64 A refl refl refl
 check-shape sh-i64 k σ rs Γ evid _ A =

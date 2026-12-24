@@ -1,7 +1,8 @@
 -- A release that spans two services. The front is deployed before the
 -- worker, because the new worker stops writing a field the old front
--- still reads. The choreography fixes that order. `--backend fsm` emits
--- one monitor for the whole plan, and one state machine for each pair.
+-- still reads. The choreography fixes that order. The default
+-- Elixir emit writes one monitor for the whole plan, and one
+-- state machine for each pair.
 
 choreography plan
   roles release, front, worker

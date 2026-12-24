@@ -44,7 +44,7 @@ open import Data.Vec.Base as Vec using (Vec)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Result; ok; fail; run; _<$>_; _⊛_; _>>=_)
-open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32)
+open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32; ivl; i0; i1; pathP; plam; papp)
 open import Muro.Subst using (inst; closed)
 open import Muro.Env using (Sig; Def; mkSig; Ctx; ext; typOf; predQty; lookupDef)
 open import Muro.Grade using (Grade; Point; fin; inf; pt; iv; g0; g1; gω; aff; GTm; gvar; gtyp; glam; gpi; gapp; gze; gsu; gmatch; decide)
@@ -112,6 +112,12 @@ erase (toi64 _) = fail "machine"
 erase (packi _ _) = fail "machine"
 erase (word _ _) = fail "word"
 erase (f32 _ _) = fail "machine"
+erase ivl = fail "path"
+erase i0 = fail "path"
+erase i1 = fail "path"
+erase (pathP _ _ _) = fail "path"
+erase (plam _) = fail "path"
+erase (papp _ _) = fail "path"
 
 ------------------------------------------------------------------------
 -- Context- and signature-aware erasure (`eraseTyped`, `eraseIn`,
@@ -259,6 +265,12 @@ eraseTyped _ _ _ (toi64 _)       = fail "machine"
 eraseTyped _ _ _ (packi _ _)     = fail "machine"
 eraseTyped _ _ _ (word _ _)      = fail "word"
 eraseTyped _ _ _ (f32 _ _)       = fail "machine"
+eraseTyped _ _ _ ivl             = fail "path"
+eraseTyped _ _ _ i0              = fail "path"
+eraseTyped _ _ _ i1              = fail "path"
+eraseTyped _ _ _ (pathP _ _ _)   = fail "path"
+eraseTyped _ _ _ (plam _)        = fail "path"
+eraseTyped _ _ _ (papp _ _)      = fail "path"
 
 eraseIn : ℕ → Sig → ∀ {n} → Ctx n → Tm n → Result (GTm n)
 eraseIn k σ Γ t = proj₁ <$> eraseTyped k σ Γ t

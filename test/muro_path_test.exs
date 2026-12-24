@@ -1,0 +1,696 @@
+defmodule Muro.PathTest do
+  use ExUnit.Case, async: true
+
+  alias Muro.{Agree, Ast, Axiom, Check, Grade, Load, Parser, Prelude}
+
+  defp check_src(src) do
+    with {:ok, book} <- Parser.parse(src) do
+      book |> Prelude.for_check() |> Check.check_sig()
+    end
+  end
+
+  test "std:path.muro and examples/path_funext.muro check with no axioms" do
+    assert Muro.check_file("lib/muro/std/path.muro") == :ok
+    assert Muro.check_file("examples/path_funext.muro") == :ok
+    assert {:ok, book} = Load.file("examples/path_funext.muro")
+    assert {:ok, db} = Ast.book_to_db(Prelude.for_check(book))
+    assert Axiom.report(db) == {:ok, []}
+  end
+
+  test "emit omits path evidence and compiles only run definitions" do
+    assert {:ok, elixir_src} = Muro.emit_file("examples/path_funext.muro", Muro.PathFunextOut)
+    assert elixir_src =~ "def doubleAdd("
+    assert elixir_src =~ "def doubleRec("
+    assert elixir_src =~ "defp twice("
+    refute elixir_src =~ "double_ext"
+    refute elixir_src =~ "funext"
+    refute elixir_src =~ "reflP"
+
+    assert {:ok, book} = Load.file("examples/path_funext.muro")
+    emit_book = book |> Prelude.for_emit() |> Grade.erase_book()
+    assert {:ok, rust_src} = Muro.Emit.Rust.render(emit_book, "path_funext")
+    assert rust_src =~ "doubleAdd"
+    assert rust_src =~ "doubleRec"
+    refute rust_src =~ "double_ext"
+    refute rust_src =~ "double-ext"
+  end
+
+  test "path beta reduces judgmentally at i0 and i1" do
+    valid = """
+    def const7 : evidence {7 ≡ 7 : (_ : I) → Nat} :=
+      λ (_ : I) → 7
+
+    def at-i0 : spec Nat := const7 @ i0
+    def at-i1 : spec Nat := const7 @ i1
+
+    def eq-i0 : evidence {at-i0 ≡ 7 : Nat} := refl
+    def eq-i1 : evidence {at-i1 ≡ 7 : Nat} := refl
+    """
+
+    assert check_src(valid) == :ok
+  end
+
+  test "dependent funextD over indexed Vec family and 2D square transposition" do
+    src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil : Vec A 0
+      vcons : Π (-n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def repA : run Π (n : Nat) → Vec Nat n :=
+      λ (n : Nat) →
+        match n motive (λ k → Vec Nat k)
+          | 0 => vnil
+          | suc m => vcons m 0 (repA m)
+
+    def repB : run Π (n : Nat) → Vec Nat n :=
+      λ (n : Nat) →
+        match n motive (λ k → Vec Nat k)
+          | 0 => vnil
+          | suc m => vcons m (plus 0 0) (repB m)
+
+    def rep-eq : evidence Π (n : Nat) → {repA n ≡ repB n : Vec Nat n} :=
+      λ (n : Nat) →
+        match n motive (λ k → {repA k ≡ repB k : Vec Nat k})
+          | 0 => refl
+          | suc m =>
+            rewrite rep-eq m motive (λ v → {vcons m 0 v ≡ vcons m 0 (repB m) : Vec Nat (suc m)}) in
+            refl
+
+    def rep-path : evidence Π (n : Nat) → {repA n ≡ repB n : (_ : I) → Vec Nat n} :=
+      λ (n : Nat) →
+        match n motive (λ k → {repA k ≡ repB k : (_ : I) → Vec Nat k})
+          | 0 => λ (_ : I) → vnil
+          | suc m =>
+            rewrite sym (Vec Nat (suc m)) (repA (suc m)) (repB (suc m)) (rep-eq (suc m))
+              motive (λ v → {repA (suc m) ≡ v : (_ : I) → Vec Nat (suc m)}) in
+            (λ (_ : I) → repA (suc m))
+
+    def rep-ext : evidence
+      {(λ (n : Nat) → repA n) ≡ (λ (n : Nat) → repB n) :
+        (_ : I) → Π (n : Nat) → Vec Nat n} :=
+      λ (i : I) → λ (n : Nat) → rep-path n @ i
+
+    def flip-loop-square : evidence
+      Π (-A : Type) → Π (-x : A) →
+      Π (s : {(λ (_ : I) → x) ≡ (λ (_ : I) → x) : (_ : I) → {x ≡ x : (_ : I) → A}}) →
+      {(λ (_ : I) → x) ≡ (λ (_ : I) → x) : (_ : I) → {x ≡ x : (_ : I) → A}} :=
+      λ (-A : Type) → λ (-x : A) →
+      λ (s : {(λ (_ : I) → x) ≡ (λ (_ : I) → x) : (_ : I) → {x ≡ x : (_ : I) → A}}) →
+        λ (i : I) → λ (j : I) → s @ j @ i
+    """
+
+    assert check_src(src) == :ok
+  end
+
+  test "hole inside path abstraction prints interval binder in context" do
+    src = """
+    def unfinished : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+      λ (i : I) → ?
+    """
+
+    assert {:error, msg} = check_src(src)
+    assert msg =~ "unsolved hole"
+    assert msg =~ "expected: Nat"
+    assert msg =~ "i : I"
+  end
+
+  test "Agree serializes path terms into Agda s-expressions" do
+    {:ok, std_src} = Muro.Std.source("path.muro")
+    {:ok, book} = Parser.parse(std_src)
+    full = Prelude.for_check(book)
+
+    assert :ok = Agree.coverage(full)
+    assert {:ok, sexpr} = Agree.signature(full)
+    assert sexpr =~ "(pathp "
+    assert sexpr =~ "(plam "
+    assert sexpr =~ "(papp "
+
+    checker = "agda/_build/agree/Main"
+
+    if File.exists?(checker) do
+      assert {:ok, text} =
+               Agree.run(
+                 checker: checker,
+                 paths: ["lib/muro/std/path.muro", "examples/path_funext.muro"],
+                 allow: "scripts/agda-agree/allow.txt"
+               )
+
+      assert text =~ "accept lib/muro/std/path.muro\n"
+      assert text =~ "accept examples/path_funext.muro\n"
+      assert text =~ "2 books: 2 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+
+      refuse_dir = System.tmp_dir!()
+      uid = System.unique_integer([:positive])
+
+      refuse_cases = [
+        {"muro_path_large_#{uid}.muro", "def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}\n"},
+        {"muro_path_lam_ivl_#{uid}.muro", "def bad : evidence Nat := (λ (x : Nat) → i0) 0\n"},
+        {"muro_path_pair_ivl_#{uid}.muro",
+         "def bad : evidence Nat := let (a, b) = (i0, i1) in 0\n"}
+      ]
+
+      try do
+        for {name, body} <- refuse_cases do
+          File.write!(Path.join(refuse_dir, name), body)
+        end
+
+        assert {:ok, refuse_text} =
+                 Agree.run(
+                   root: refuse_dir,
+                   checker: Path.expand(checker),
+                   paths: Enum.map(refuse_cases, &elem(&1, 0)),
+                   allow: Path.expand("scripts/agda-agree/allow.txt")
+                 )
+
+        for {name, _} <- refuse_cases do
+          assert refuse_text =~ "refuse #{name}\n"
+        end
+
+        assert refuse_text =~ "3 books: 0 accept, 3 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+      after
+        for {name, _} <- refuse_cases do
+          File.rm(Path.join(refuse_dir, name))
+        end
+      end
+    end
+  end
+
+  describe "mode wall and interval sort refusals" do
+    test "refuses path type as a run definition type" do
+      src = """
+      def bad : run {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+      """
+
+      assert {:error, msg} = check_src(src)
+      assert msg =~ "no promotion: a run definition has a spec type"
+    end
+
+    test "refuses path abstraction, path application, and interval terms in run mode" do
+      plam_run = """
+      def bad : run Π (-p : {0 ≡ 0 : (_ : I) → Nat}) → Nat :=
+        λ (-p : {0 ≡ 0 : (_ : I) → Nat}) →
+          match 0 motive (λ _ → Nat)
+            | 0 => 0
+            | suc _ => 0
+      """
+
+      # An unread erased path argument on a run definition is allowed:
+      assert check_src(plam_run) == :ok
+
+      read_erased = """
+      def bad : run Π (-p : {0 ≡ 0 : (_ : I) → Nat}) → Nat :=
+        λ (-p : {0 ≡ 0 : (_ : I) → Nat}) → p @ i0
+      """
+
+      assert {:error, msg} = check_src(read_erased)
+      assert msg =~ "no promotion: path application in run mode"
+
+      live_path_in_run = """
+      def bad : run Π (p : {0 ≡ 0 : (_ : I) → Nat}) → Nat :=
+        λ (p : {0 ≡ 0 : (_ : I) → Nat}) → p @ i0
+      """
+
+      assert {:error, msg} = check_src(live_path_in_run)
+      assert msg =~ "no promotion: path application in run mode"
+
+      i0_in_run = """
+      def takeI : run Π (-x : Unit) → Nat :=
+        λ (-x : Unit) → 0
+
+      def bad : run Nat :=
+        let (a, b) = (i0, 0) in b
+      """
+
+      assert {:error, msg} = check_src(i0_in_run)
+      assert msg =~ "no promotion: i0 in run mode"
+
+      i1_in_run = """
+      def bad : run Nat :=
+        let (a, b) = (i1, 0) in b
+      """
+
+      assert {:error, msg} = check_src(i1_in_run)
+      assert msg =~ "no promotion: i1 in run mode"
+
+      ann_plam_in_run = [
+        %{
+          name: "bad",
+          mode: :run,
+          type: :nat,
+          body:
+            {:letp, {:pair, {:ann, {:plam, "i", :ze}, {:pathp, "_", :nat, :ze, :ze}}, :ze}, "p",
+             "n", {:var, "n"}}
+        }
+      ]
+
+      assert {:error, msg} = Check.check_sig(ann_plam_in_run)
+      assert msg =~ "no promotion: path abstraction in run mode"
+    end
+
+    test "refuses path type former and interval sort in evidence body" do
+      path_in_evid = """
+      def bad : evidence Type :=
+        {0 ≡ 0 : (_ : I) → Nat}
+      """
+
+      assert {:error, msg} = check_src(path_in_evid)
+      assert msg =~ "no promotion"
+
+      ivl_in_evid = """
+      def bad : evidence Type := I
+      """
+
+      assert {:error, msg} = check_src(ivl_in_evid)
+      assert msg =~ "no promotion"
+    end
+
+    test "refuses I as a small type, Pi domain, ordinary lambda domain, identity sort, or data field" do
+      i_as_type = """
+      def bad : spec Type := I
+      """
+
+      assert {:error, msg} = check_src(i_as_type)
+      assert msg =~ "I is the interval, not a type"
+
+      pi_over_i = """
+      def bad : spec Type := Π (i : I) → Nat
+      """
+
+      assert {:error, msg} = check_src(pi_over_i)
+      assert msg =~ "I is the interval, not a type"
+
+      erased_lam_over_i = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (-i : I) → 0
+      """
+
+      assert {:error, msg} = check_src(erased_lam_over_i)
+      assert msg =~ "I is the interval, not a type"
+
+      idt_over_i = """
+      def bad : spec Type := {i0 ≡ i1 : I}
+      """
+
+      assert {:error, msg} = check_src(idt_over_i)
+      assert msg =~ "I is the interval, not a type"
+
+      path_over_i = """
+      def bad : spec Type := {i0 ≡ i1 : (_ : I) → I}
+      """
+
+      assert {:error, msg} = check_src(path_over_i)
+      assert msg =~ "I is the interval, not a type"
+
+      data_with_i = """
+      data Bad : Type where
+        mk : I → Bad
+      """
+
+      assert {:error, msg} = check_src(data_with_i)
+      assert msg =~ "I is the interval, not a type"
+    end
+
+    test "refuses endpoint mismatches, unannotated path abstraction, non-path @, and F32 paths" do
+      bad_end = """
+      def bad : evidence {0 ≡ 1 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+      """
+
+      assert {:error, msg} = check_src(bad_end)
+      assert msg =~ "cannot convert 0 ≁ suc(0)"
+
+      flipped_end = """
+      def bad : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                         Π (p : {x ≡ y : (_ : I) → A}) →
+                         {y ≡ x : (_ : I) → A} :=
+        λ (-A : Type) → λ (-x : A) → λ (-y : A) →
+        λ (p : {x ≡ y : (_ : I) → A}) →
+          λ (i : I) → p @ i
+      """
+
+      assert {:error, msg} = check_src(flipped_end)
+      assert msg =~ "cannot convert"
+
+      infer_plam = """
+      def bad : evidence Nat :=
+        let (p, n) = (λ (i : I) → 0, 0) in n
+      """
+
+      assert {:error, msg} = check_src(infer_plam)
+      assert msg =~ "path abstraction requires an expected path type"
+
+      non_path_app = """
+      def bad : evidence Nat := 0 @ i0
+      """
+
+      assert {:error, msg} = check_src(non_path_app)
+      assert msg =~ "expected path type, got Nat"
+
+      non_ivl_arg = """
+      def bad : evidence Π (p : {0 ≡ 0 : (_ : I) → Nat}) → Nat :=
+        λ (p : {0 ≡ 0 : (_ : I) → Nat}) → p @ 0
+      """
+
+      assert {:error, msg} = check_src(non_ivl_arg)
+      assert msg =~ "cannot convert Nat ≁ I"
+
+      f32_path = """
+      def bad : spec Type := {f32 0.0 ≡ f32 0.0 : (_ : I) → F32}
+      """
+
+      assert {:error, msg} = check_src(f32_path)
+      assert msg =~ "kernel identity is not defined on F32"
+
+      large_fiber = """
+      def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}
+      """
+
+      assert {:error, msg} = check_src(large_fiber)
+      assert msg =~ "Type has no type"
+
+      kind_fiber = """
+      def F : spec Nat → Type := λ (_ : Nat) → Nat
+      def bad : spec Type := {F ≡ F : (_ : I) → Nat → Type}
+      """
+
+      assert {:error, msg} = check_src(kind_fiber)
+      assert msg =~ "Type has no type"
+    end
+
+    test "enforces affinity inside path abstractions" do
+      dup_affine = """
+      def bad : evidence Π (A : Type) → Π (x : A) →
+                         {(x, x) ≡ (x, x) : (_ : I) → A × A} :=
+        λ (A : Type) → λ (x : A) →
+          λ (_ : I) → (x, x)
+      """
+
+      assert {:error, msg} = check_src(dup_affine)
+      assert msg =~ "affine"
+    end
+  end
+
+  describe "backward compatibility with I, i0, i1, and bisim ~" do
+    test "declared constructor I and bound variables i0, i1 continue to work" do
+      src = """
+      data MyBit : Type where
+        O : MyBit
+        I : MyBit
+
+      def flipBit : run Π (b : MyBit) → MyBit :=
+        λ (b : MyBit) →
+          match b motive (λ _ → MyBit)
+            | O => I
+            | I => O
+
+      def sumIdx : run Π (i0 : Nat) → Π (i1 : Nat) → Nat :=
+        λ (i0 : Nat) → λ (i1 : Nat) → plus i0 i1
+
+      def flip-I : evidence {flipBit I ≡ O : MyBit} := refl
+      def sum-23 : evidence {sumIdx 2 3 ≡ 5 : Nat} := refl
+      """
+
+      assert check_src(src) == :ok
+      assert Muro.check_file("lib/muro/std/suc_bin.muro") == :ok
+      assert Muro.check_file("examples/bisim.muro") == :ok
+    end
+
+    test "importing std:suc_bin.muro and std:path.muro together keeps Bit's I and path abstractions working" do
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_path_suc_bin_#{System.unique_integer([:positive])}.muro"
+        )
+
+      src = """
+      import "std:suc_bin.muro"
+      import "std:path.muro"
+
+      def flip-bit-path : evidence {sucBit O I ≡ (I, O) : (_ : I) → Bit × Bit} :=
+        reflP (Bit × Bit) (I, O)
+
+      def bit-const-path : evidence {I ≡ I : (_ : I) → Bit} :=
+        λ (_ : I) → I
+      """
+
+      try do
+        File.write!(tmp, src)
+        assert Muro.check_file(tmp) == :ok
+      after
+        File.rm(tmp)
+      end
+    end
+
+    test "dependent non-constant path fiber instantiates endpoints and papp type" do
+      src = """
+      data Vec (A : Type) : Nat → Type where
+        vnil : Vec A 0
+        vcons : Π (-n : Nat) → A → Vec A n → Vec A (suc n)
+
+      def zero-path : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+
+      def dep-vec-path : evidence {vnil ≡ vnil : (i : I) → Vec Nat (zero-path @ i)} :=
+        λ (i : I) → vnil
+
+      def dep-vec-at-i0 : evidence Vec Nat (zero-path @ i0) :=
+        dep-vec-path @ i0
+
+      def dep-vec-at-i1 : evidence Vec Nat (zero-path @ i1) :=
+        dep-vec-path @ i1
+      """
+
+      assert check_src(src) == :ok
+    end
+
+    test "refuses marked interval binders, interval escape, Tensor F32 paths, and linear/grade violations" do
+      reuse_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (+i : I) → 0
+      """
+
+      assert {:error, msg} = check_src(reuse_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      linear_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (%1 i : I) → 0
+      """
+
+      assert {:error, msg} = check_src(linear_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      graded_ivl = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (i : (0, 0) I) → 0
+      """
+
+      assert {:error, msg} = check_src(graded_ivl)
+      assert msg =~ "I is the interval, not a type"
+
+      ivl_escape = """
+      def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (i : I) → i
+      """
+
+      assert {:error, msg} = check_src(ivl_escape)
+      assert msg =~ "cannot convert I ≁ Nat"
+
+      tensor_f32_path = """
+      def bad : spec Π (x : Tensor F32 (toI64 1)) → Type :=
+        λ (x : Tensor F32 (toI64 1)) → {x ≡ x : (_ : I) → Tensor F32 (toI64 1)}
+      """
+
+      assert {:error, msg} = check_src(tensor_f32_path)
+      assert msg =~ "kernel identity is not defined on F32"
+
+      unused_linear_in_plam = """
+      def bad : evidence Π (%1 x : Nat) → {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (%1 x : Nat) → λ (_ : I) → 0
+      """
+
+      assert {:error, msg} = check_src(unused_linear_in_plam)
+      assert msg =~ "linear"
+
+      dup_linear_in_plam = """
+      def bad : evidence Π (%1 x : Nat) → {plus x x ≡ plus x x : (_ : I) → Nat} :=
+        λ (%1 x : Nat) → λ (_ : I) → plus x x
+      """
+
+      assert {:error, msg} = check_src(dup_linear_in_plam)
+      assert msg =~ "affine"
+
+      graded_ok = """
+      def ok-grade : evidence Π (x : (1, [0, 2]) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (1, [0, 2]) Nat) → λ (_ : I) → x
+      """
+
+      assert check_src(graded_ok) == :ok
+
+      graded_bad_type = """
+      def bad-grade : evidence Π (x : (1, 1) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (1, 1) Nat) → λ (_ : I) → x
+      """
+
+      assert {:error, msg} = check_src(graded_bad_type)
+      assert msg =~ "type grade 1 does not allow 2 uses"
+
+      graded_bad_comp = """
+      def bad-grade : evidence Π (x : (2, [0, 2]) Nat) → {x ≡ x : (_ : I) → Nat} :=
+        λ (x : (2, [0, 2]) Nat) → λ (_ : I) → x
+      """
+
+      assert {:error, msg} = check_src(graded_bad_comp)
+      assert msg =~ "grade 2 does not allow 1 uses"
+    end
+
+    test "parser precedence and Print.term formatting for path expressions" do
+      src = """
+      def t1 : evidence Nat := f x @ r
+      def t2 : evidence Nat := p @ r @ s
+      def t3 : spec Type := s ~ t
+      def t4 : spec Type := s~t
+      """
+
+      assert {:ok, defs} = Parser.parse(src)
+      by_name = Map.new(defs, &{&1.name, &1.body})
+
+      assert by_name["t1"] == {:papp, {:app, {:var, "f"}, {:var, "x"}}, {:var, "r"}}
+      assert by_name["t2"] == {:papp, {:papp, {:var, "p"}, {:var, "r"}}, {:var, "s"}}
+      assert by_name["t3"] == {:bisim, {:var, "s"}, {:var, "t"}}
+      assert by_name["t4"] == {:bisim, {:var, "s"}, {:var, "t"}}
+
+      assert Muro.Print.term({:pathp, "i", :nat, :ze, :ze}, []) == "{0 ≡ 0 : (i : I) → Nat}"
+      assert Muro.Print.term({:plam, "i", {:var, 0}}, []) == "λ (i : I) → i"
+      assert Muro.Print.term({:papp, {:def, "p"}, :i0}, []) == "p @ i0"
+
+      for bad <- [
+            "def bad : evidence Nat := ~i0",
+            "def bad : evidence Nat := ~~i0",
+            "def bad : evidence Nat := p @ ~i"
+          ] do
+        assert {:error, _} = Parser.parse(bad)
+      end
+    end
+
+    test "erased path arguments in run definitions emit cleanly and work with Fill, Mutate, IR, and Explore" do
+      tmp =
+        Path.join(System.tmp_dir!(), "muro_path_tools_#{System.unique_integer([:positive])}.muro")
+
+      src = """
+      def keep : run Π (n : Nat) → Π (-p : {n ≡ n : (_ : I) → Nat}) → Nat :=
+        λ (n : Nat) → λ (-p : {n ≡ n : (_ : I) → Nat}) → n
+
+      def call-keep : run Π (+n : Nat) → Nat :=
+        λ (+n : Nat) → keep n (λ (_ : I) → n)
+
+      def call-keep-ok : evidence {call-keep 2 ≡ 2 : Nat} := refl
+
+      def goal-path : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+      """
+
+      try do
+        File.write!(tmp, src)
+        assert Muro.check_file(tmp) == :ok
+        assert {:ok, elixir_src} = Muro.emit_file(tmp, Muro.PathToolsOut)
+        assert elixir_src =~ "def call_keep("
+        assert {:ok, [cob_path | _]} = Muro.emit_cobol(tmp)
+        assert is_binary(cob_path)
+
+        assert {:ok, book} = Load.file(tmp)
+        assert {:ok, ir_funs} = Muro.IR.elaborate(Prelude.for_emit(book))
+        assert Enum.map(ir_funs, & &1.name) == ["keep", "call-keep"]
+        assert Enum.find(ir_funs, &(&1.name == "keep")).params == [{"n", :nat, :affine}]
+
+        assert {:ok, mut_report} = Muro.Mutate.report(tmp)
+        assert mut_report.mutants != []
+
+        # Explore must not add a spurious edge from a path binder shadowing a top-level def.
+        explore_src = """
+        data Vec (A : Type) : Nat → Type where
+          vnil : Vec A 0
+
+        def i : run Nat := 0
+        def p : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (_ : I) → 0
+        def q : evidence {vnil ≡ vnil : (i : I) → Vec Nat (p @ i)} := λ (i : I) → vnil
+        """
+
+        assert {:ok, explore_book} = Parser.parse(explore_src)
+        graph = Muro.Explore.graph(explore_book)
+        q_id = Enum.find(graph.nodes, &(&1.name == "q")).id
+        i_id = Enum.find(graph.nodes, &(&1.name == "i")).id
+        refute Enum.any?(graph.edges, &(&1.from == q_id and &1.to == i_id))
+      after
+        File.rm(tmp)
+      end
+
+      fill_src = """
+      def refl-zero : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+        λ (_ : I) → 0
+
+      def need-path : evidence {0 ≡ 0 : (_ : I) → Nat} := ?
+      """
+
+      fill_tmp =
+        Path.join(System.tmp_dir!(), "muro_path_fill_#{System.unique_integer([:positive])}.muro")
+
+      try do
+        File.write!(fill_tmp, fill_src)
+        assert {:ok, _res} = Muro.Fill.fill(fill_tmp, name: "need-path")
+
+        assert File.read!(fill_tmp) =~
+                 "def need-path : evidence {0 ≡ 0 : (_ : I) → Nat} := refl-zero"
+      after
+        File.rm(fill_tmp)
+      end
+
+      lsp_src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def p : evidence {box 0 ≡ box 0 : (_ : I) → Box Nat} :=
+        λ (_ : I) → box 0
+
+      def unbox-path : evidence {0 ≡ 0 : (i : I) → Nat} :=
+        λ (j : I) →
+          match (p @ j) motive (λ _ → Nat)
+            | box x => x
+      """
+
+      lsp_path = Path.join(System.tmp_dir!(), "muro_path_lsp.muro")
+      analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src)
+      assert analysis.diagnostics == []
+
+      # Line 6 (0-indexed): `def unbox-path : evidence {0 ≡ 0 : (i : I) → Nat} :=`
+      # `(i : I)` starts at column 36 (`i` at 36).
+      hover_i = Muro.Lsp.Analyze.hover(analysis, %{"line" => 6, "character" => 36})
+      assert hover_i["contents"]["value"] =~ "i : I"
+      refute hover_i["contents"]["value"] =~ "+i : I"
+
+      # Line 7: `  λ (j : I) →` (`j` at column 5).
+      hover_j = Muro.Lsp.Analyze.hover(analysis, %{"line" => 7, "character" => 5})
+      assert hover_j["contents"]["value"] =~ "j : I"
+
+      # Line 9: `      | box x => x` (`x` at column 12, inferred via `p @ j : Box Nat`).
+      hover_x = Muro.Lsp.Analyze.hover(analysis, %{"line" => 9, "character" => 12})
+      assert hover_x["contents"]["value"] =~ "x : Nat"
+    end
+
+    test "interval sort I cannot sit in inferred lambda codomains, pairs, or letp" do
+      for src <- [
+            "def bad : evidence Nat := let (a, b) = (i0, i1) in 0",
+            "def bad : spec Nat := let (a, b) = (i0, i1) in 0",
+            "def bad : evidence Nat := (λ (x : Nat) → i0) 0",
+            "def bad : spec Nat := (λ (x : Nat) → i0) 0",
+            "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (i : I) → let (a, b) = (i, 0) in b",
+            "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := λ (i : I) → let (a, b) = (0, i) in a",
+            "def bad : evidence Nat := let (a, b) = (0, 1) in (λ (x : Nat) → let (c, d) = (a, b) in i0) 0"
+          ] do
+        assert {:error, msg} = check_src(src)
+        assert msg =~ "interval sort I is not a type"
+      end
+    end
+  end
+end

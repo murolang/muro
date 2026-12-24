@@ -361,6 +361,7 @@ defmodule Muro.Fill.Enum do
       {{:builtin, name}, {:builtin, name}} -> true
       {{:data, name, _}, {:data, name, _}} -> true
       {:idt, :idt} -> true
+      {:pathp, :pathp} -> true
       _ -> false
     end
   end
@@ -370,6 +371,7 @@ defmodule Muro.Fill.Enum do
   defp type_head(:empty), do: {:builtin, :empty}
   defp type_head(:typ), do: {:builtin, :typ}
   defp type_head({:idt, _, _, _}), do: :idt
+  defp type_head({:pathp, _, _, _, _}), do: :pathp
   defp type_head({:pi, _, _, _, _}), do: :pi
 
   defp type_head(term) do
@@ -439,6 +441,9 @@ defmodule Muro.Fill.Enum do
   def erase({:app, fun, arg}), do: {:app, erase(fun), erase(arg)}
   def erase({:su, term}), do: {:su, erase(term)}
   def erase({:idt, ty, left, right}), do: {:idt, erase(ty), erase(left), erase(right)}
+  def erase({:pathp, _x, ty, left, right}), do: {:pathp, erase(ty), erase(left), erase(right)}
+  def erase({:plam, _x, body}), do: {:plam, erase(body)}
+  def erase({:papp, p, r}), do: {:papp, erase(p), erase(r)}
 
   def erase({:mnat, scrut, motive, zero, suc}),
     do: {:mnat, erase(scrut), erase(motive), erase(zero), erase(suc)}
@@ -498,6 +503,17 @@ defmodule Muro.Fill.Enum do
      subst(right, name, replacement)}
   end
 
+  def subst({:pathp, x, ty, left, right}, name, replacement) do
+    {:pathp, x, subst_shadow(ty, x, name, replacement), subst(left, name, replacement),
+     subst(right, name, replacement)}
+  end
+
+  def subst({:plam, x, body}, name, replacement),
+    do: {:plam, x, subst_shadow(body, x, name, replacement)}
+
+  def subst({:papp, p, r}, name, replacement),
+    do: {:papp, subst(p, name, replacement), subst(r, name, replacement)}
+
   def subst(term, _name, _replacement), do: term
 
   defp subst_shadow(term, binder, binder, _replacement), do: term
@@ -542,6 +558,17 @@ defmodule Muro.Fill.Enum do
   defp refers?({:idt, ty, left, right}, name, bound) do
     refers?(ty, name, bound) or refers?(left, name, bound) or refers?(right, name, bound)
   end
+
+  defp refers?({:pathp, x, ty, left, right}, name, bound) do
+    refers?(ty, name, MapSet.put(bound, x)) or refers?(left, name, bound) or
+      refers?(right, name, bound)
+  end
+
+  defp refers?({:plam, x, body}, name, bound),
+    do: refers?(body, name, MapSet.put(bound, x))
+
+  defp refers?({:papp, p, r}, name, bound),
+    do: refers?(p, name, bound) or refers?(r, name, bound)
 
   defp refers?(_other, _name, _bound), do: false
 

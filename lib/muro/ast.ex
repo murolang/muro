@@ -34,6 +34,12 @@ defmodule Muro.Ast do
           | {:idt, named, named, named}
           | :rfl
           | {:rwt, named, name, named, named}
+          | :ivl
+          | :i0
+          | :i1
+          | {:pathp, name, named, named, named}
+          | {:plam, name, named}
+          | {:papp, named, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -106,6 +112,12 @@ defmodule Muro.Ast do
           | {:idt, db, db, db}
           | :rfl
           | {:rwt, db, db, db}
+          | :ivl
+          | :i0
+          | :i1
+          | {:pathp, name, db, db, db}
+          | {:plam, name, db}
+          | {:papp, db, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -229,6 +241,9 @@ defmodule Muro.Ast do
       {:letp, e, _, _, b} -> [e, b]
       {:idt, ty, a, b} -> [ty, a, b]
       {:rwt, e, _, p, b} -> [e, p, b]
+      {:pathp, _, ty, a, b} -> [ty, a, b]
+      {:plam, _, t} -> [t]
+      {:papp, p, r} -> [p, r]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -287,6 +302,9 @@ defmodule Muro.Ast do
       {:letp, e, b} -> [e, b]
       {:idt, ty, a, b} -> [ty, a, b]
       {:rwt, e, p, b} -> [e, p, b]
+      {:pathp, _, ty, a, b} -> [ty, a, b]
+      {:plam, _, t} -> [t]
+      {:papp, p, r} -> [p, r]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -325,300 +343,372 @@ defmodule Muro.Ast do
     end
   end
 
-  def to_db(named, env \\ [])
+  def to_db(named, env \\ [], scope \\ :standalone)
 
-  def to_db({:var, x}, env) do
+  def to_db({:var, x}, env, scope) do
     case Enum.find_index(env, &(&1 == x)) do
-      nil -> {:ok, {:def, x}}
-      i -> {:ok, {:var, i}}
+      nil ->
+        case scope do
+          {:book, declared, _non_ctors} ->
+            resolve_book_var(x, declared)
+
+          {:book, declared} ->
+            resolve_book_var(x, declared)
+
+          _ ->
+            {:ok, {:def, x}}
+        end
+
+      i ->
+        {:ok, {:var, i}}
     end
   end
 
-  def to_db(:typ, _), do: {:ok, :typ}
-  def to_db(:nat, _), do: {:ok, :nat}
-  def to_db(:ze, _), do: {:ok, :ze}
-  def to_db({:nat, n}, _) when is_integer(n) and n >= 0, do: {:ok, {:nat, n}}
-  def to_db(:unit, _), do: {:ok, :unit}
-  def to_db(:one, _), do: {:ok, :one}
-  def to_db(:empty, _), do: {:ok, :empty}
-  def to_db(:rfl, _), do: {:ok, :rfl}
-  def to_db({:def, n}, _), do: {:ok, {:def, n}}
-  def to_db({:su, t}, env), do: map1(t, env, &{:su, &1})
+  def to_db(:typ, _, _), do: {:ok, :typ}
+  def to_db(:nat, _, _), do: {:ok, :nat}
+  def to_db(:ze, _, _), do: {:ok, :ze}
+  def to_db({:nat, n}, _, _) when is_integer(n) and n >= 0, do: {:ok, {:nat, n}}
+  def to_db(:unit, _, _), do: {:ok, :unit}
+  def to_db(:one, _, _), do: {:ok, :one}
+  def to_db(:empty, _, _), do: {:ok, :empty}
+  def to_db(:rfl, _, _), do: {:ok, :rfl}
+  def to_db(:ivl, _, _), do: {:ok, :ivl}
+  def to_db(:i0, _, _), do: {:ok, :i0}
+  def to_db(:i1, _, _), do: {:ok, :i1}
+  def to_db({:def, n}, _, _), do: {:ok, {:def, n}}
+  def to_db({:su, t}, env, declared), do: map1(t, env, declared, &{:su, &1})
 
-  def to_db({:mdata, e, x, p, branches}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, bs} <- to_db_branches(branches, env) do
+  def to_db({:pathp, x, ty, a, b}, env, declared) do
+    with {:ok, ty1} <- to_db(ty, [x | env], declared),
+         {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
+         do: {:ok, {:pathp, x, ty1, a1, b1}}
+  end
+
+  def to_db({:plam, x, t}, env, declared) do
+    with {:ok, t1} <- to_db(t, [x | env], declared),
+         do: {:ok, {:plam, x, t1}}
+  end
+
+  def to_db({:papp, p, r}, env, declared), do: map2(p, r, env, declared, &{:papp, &1, &2})
+
+  def to_db({:mdata, e, x, p, branches}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, bs} <- to_db_branches(branches, env, declared) do
       {:ok, {:mdata, e1, p1, bs}}
     end
   end
 
-  def to_db({tag, e, x, p, branches}, env) when tag in [:mwbool, :mopt] do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, bs} <- to_db_branches(branches, env) do
+  def to_db({tag, e, x, p, branches}, env, declared) when tag in [:mwbool, :mopt] do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, bs} <- to_db_branches(branches, env, declared) do
       {:ok, {tag, e1, p1, bs}}
     end
   end
 
-  def to_db({:hole, loc}, _), do: {:ok, {:hole, loc}}
+  def to_db({:hole, loc}, _, _), do: {:ok, {:hole, loc}}
 
-  def to_db({:pi, q, a, x, b}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, [x | env]),
+  def to_db({:pi, q, a, x, b}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, [x | env], declared),
          do: {:ok, {:pi, q, a1, x, b1}}
   end
 
-  def to_db({:lam, q, a, x, t}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, t1} <- to_db(t, [x | env]),
+  def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, _declared, non_ctors} = scope) do
+    if "I" in env or MapSet.member?(non_ctors, "I") do
+      with {:ok, a1} <- to_db({:var, "I"}, env, scope),
+           {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:lam, :affine, a1, x, t1}}
+    else
+      with {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:plam, x, t1}}
+    end
+  end
+
+  def to_db({:lam, :affine, {:var, "I"}, x, t}, env, {:book, declared} = scope) do
+    if "I" in env or MapSet.member?(declared, "I") do
+      with {:ok, a1} <- to_db({:var, "I"}, env, scope),
+           {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:lam, :affine, a1, x, t1}}
+    else
+      with {:ok, t1} <- to_db(t, [x | env], scope),
+           do: {:ok, {:plam, x, t1}}
+    end
+  end
+
+  def to_db({:lam, :affine, :ivl, x, t}, env, declared) do
+    with {:ok, t1} <- to_db(t, [x | env], declared),
+         do: {:ok, {:plam, x, t1}}
+  end
+
+  def to_db({:lam, q, a, x, t}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, t1} <- to_db(t, [x | env], declared),
          do: {:ok, {:lam, q, a1, x, t1}}
   end
 
-  def to_db({:app, f, a}, env) do
-    with {:ok, f1} <- to_db(f, env),
-         {:ok, a1} <- to_db(a, env),
+  def to_db({:app, f, a}, env, declared) do
+    with {:ok, f1} <- to_db(f, env, declared),
+         {:ok, a1} <- to_db(a, env, declared),
          do: {:ok, {:app, f1, a1}}
   end
 
-  def to_db({:mnat, e, x, p, z, y, s}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, z1} <- to_db(z, env),
-         {:ok, s1} <- to_db(s, [y | env]),
+  def to_db({:mnat, e, x, p, z, y, s}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, z1} <- to_db(z, env, declared),
+         {:ok, s1} <- to_db(s, [y | env], declared),
          do: {:ok, {:mnat, e1, p1, z1, s1}}
   end
 
-  def to_db({:memp, e, x, p}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
+  def to_db({:memp, e, x, p}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
          do: {:ok, {:memp, e1, p1}}
   end
 
-  def to_db({:munit, e, x, p, u}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, u1} <- to_db(u, env),
+  def to_db({:munit, e, x, p, u}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, u1} <- to_db(u, env, declared),
          do: {:ok, {:munit, e1, p1, u1}}
   end
 
-  def to_db({:idt, a, e1, e2}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, e11} <- to_db(e1, env),
-         {:ok, e21} <- to_db(e2, env),
+  def to_db({:idt, a, e1, e2}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, e11} <- to_db(e1, env, declared),
+         {:ok, e21} <- to_db(e2, env, declared),
          do: {:ok, {:idt, a1, e11, e21}}
   end
 
-  def to_db({:rwt, eq, x, p, t}, env) do
-    with {:ok, eq1} <- to_db(eq, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, t1} <- to_db(t, env),
+  def to_db({:rwt, eq, x, p, t}, env, declared) do
+    with {:ok, eq1} <- to_db(eq, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, t1} <- to_db(t, env, declared),
          do: {:ok, {:rwt, eq1, p1, t1}}
   end
 
-  def to_db({:ann, e, a}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, a1} <- to_db(a, env),
+  def to_db({:ann, e, a}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, a1} <- to_db(a, env, declared),
          do: {:ok, {:ann, e1, a1}}
   end
 
-  def to_db({:prod, a, b}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
+  def to_db({:prod, a, b}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
          do: {:ok, {:prod, a1, b1}}
   end
 
-  def to_db({:pair, a, b}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
+  def to_db({:pair, a, b}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
          do: {:ok, {:pair, a1, b1}}
   end
 
   # let (a, b) = e in t: b is the nearest binder (0), a is 1.
-  def to_db({:letp, e, a, b, t}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, t1} <- to_db(t, [b, a | env]),
+  def to_db({:letp, e, a, b, t}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, t1} <- to_db(t, [b, a | env], declared),
          do: {:ok, {:letp, e1, t1}}
   end
 
-  def to_db({:stream, a}, env) do
-    with {:ok, a1} <- to_db(a, env) do
+  def to_db({:stream, a}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared) do
       {:ok, {:nu, {:prod, Muro.Subst.wk(a1), {:var, 0}}}}
     end
   end
 
-  def to_db({:always, a, p, s}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, p1} <- to_db(p, env),
-         {:ok, s1} <- to_db(s, env) do
+  def to_db({:always, a, p, s}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, p1} <- to_db(p, env, declared),
+         {:ok, s1} <- to_db(s, env, declared) do
       {:ok, Muro.Subst.always(a1, p1, s1)}
     end
   end
 
-  def to_db({:nu, x, f}, env) do
-    with {:ok, f1} <- to_db(f, [x | env]), do: {:ok, {:nu, f1}}
+  def to_db({:nu, x, f}, env, declared) do
+    with {:ok, f1} <- to_db(f, [x | env], declared), do: {:ok, {:nu, f1}}
   end
 
-  def to_db({:bisim, s, t}, env) do
-    with {:ok, s1} <- to_db(s, env),
-         {:ok, t1} <- to_db(t, env),
+  def to_db({:bisim, s, t}, env, declared) do
+    with {:ok, s1} <- to_db(s, env, declared),
+         {:ok, t1} <- to_db(t, env, declared),
          do: {:ok, {:bisim, s1, t1}}
   end
 
-  def to_db({:ucons, s}, env), do: map1(s, env, &{:ucons, &1})
-  def to_db(:atom, _), do: {:ok, :atom}
-  def to_db({:atom, n}, _), do: {:ok, {:atom, n}}
-  def to_db(:string, _), do: {:ok, :string}
-  def to_db({:slit, bin}, _) when is_binary(bin), do: {:ok, {:slit, bin}}
+  def to_db({:ucons, s}, env, declared), do: map1(s, env, declared, &{:ucons, &1})
+  def to_db(:atom, _, _), do: {:ok, :atom}
+  def to_db({:atom, n}, _, _), do: {:ok, {:atom, n}}
+  def to_db(:string, _, _), do: {:ok, :string}
+  def to_db({:slit, bin}, _, _) when is_binary(bin), do: {:ok, {:slit, bin}}
 
-  def to_db({:scat, a, b}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
+  def to_db({:scat, a, b}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
          do: {:ok, {:scat, a1, b1}}
   end
 
-  def to_db({:slen, a}, env), do: map1(a, env, &{:slen, &1})
+  def to_db({:slen, a}, env, declared), do: map1(a, env, declared, &{:slen, &1})
 
-  def to_db({:seq, a, b}, env) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
+  def to_db({:seq, a, b}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
          do: {:ok, {:seq, a1, b1}}
   end
 
-  def to_db(:bytes, _), do: {:ok, :bytes}
-  def to_db(:slice, _), do: {:ok, :slice}
-  def to_db({:blit, bin}, _) when is_binary(bin), do: {:ok, {:blit, bin}}
-  def to_db({:bcat, a, b}, env), do: map2(a, b, env, &{:bcat, &1, &2})
-  def to_db({:blen, a}, env), do: map1(a, env, &{:blen, &1})
-  def to_db({:beq, a, b}, env), do: map2(a, b, env, &{:beq, &1, &2})
-  def to_db({:xlen, a}, env), do: map1(a, env, &{:xlen, &1})
-  def to_db({:xeq, a, b}, env), do: map2(a, b, env, &{:xeq, &1, &2})
-  def to_db({:bsub, a, b, c}, env), do: map3(a, b, c, env, &{:bsub, &1, &2, &3})
-  def to_db({:bget, a, b}, env), do: map2(a, b, env, &{:bget, &1, &2})
-  def to_db({:aget, a, b}, env), do: map2(a, b, env, &{:aget, &1, &2})
-  def to_db({:bunc, a}, env), do: map1(a, env, &{:bunc, &1})
-  def to_db({:sbytes, a}, env), do: map1(a, env, &{:sbytes, &1})
-  def to_db({:btil, a, b}, env), do: map2(a, b, env, &{:btil, &1, &2})
-  def to_db({:baft, a, b}, env), do: map2(a, b, env, &{:baft, &1, &2})
+  def to_db(:bytes, _, _), do: {:ok, :bytes}
+  def to_db(:slice, _, _), do: {:ok, :slice}
+  def to_db({:blit, bin}, _, _) when is_binary(bin), do: {:ok, {:blit, bin}}
+  def to_db({:bcat, a, b}, env, declared), do: map2(a, b, env, declared, &{:bcat, &1, &2})
+  def to_db({:blen, a}, env, declared), do: map1(a, env, declared, &{:blen, &1})
+  def to_db({:beq, a, b}, env, declared), do: map2(a, b, env, declared, &{:beq, &1, &2})
+  def to_db({:xlen, a}, env, declared), do: map1(a, env, declared, &{:xlen, &1})
+  def to_db({:xeq, a, b}, env, declared), do: map2(a, b, env, declared, &{:xeq, &1, &2})
 
-  def to_db({:bfold, ty, z, f, s}, env), do: map4(ty, z, f, s, env, &{:bfold, &1, &2, &3, &4})
-  def to_db({:afold, ty, z, f, s}, env), do: map4(ty, z, f, s, env, &{:afold, &1, &2, &3, &4})
+  def to_db({:bsub, a, b, c}, env, declared),
+    do: map3(a, b, c, env, declared, &{:bsub, &1, &2, &3})
 
-  def to_db({:matom, e, x, p, bs}, env) do
-    with {:ok, e1} <- to_db(e, env),
-         {:ok, p1} <- to_db(p, [x | env]),
-         {:ok, bs1} <- to_db_atom_branches(bs, env) do
+  def to_db({:bget, a, b}, env, declared), do: map2(a, b, env, declared, &{:bget, &1, &2})
+  def to_db({:aget, a, b}, env, declared), do: map2(a, b, env, declared, &{:aget, &1, &2})
+  def to_db({:bunc, a}, env, declared), do: map1(a, env, declared, &{:bunc, &1})
+  def to_db({:sbytes, a}, env, declared), do: map1(a, env, declared, &{:sbytes, &1})
+  def to_db({:btil, a, b}, env, declared), do: map2(a, b, env, declared, &{:btil, &1, &2})
+  def to_db({:baft, a, b}, env, declared), do: map2(a, b, env, declared, &{:baft, &1, &2})
+
+  def to_db({:bfold, ty, z, f, s}, env, declared),
+    do: map4(ty, z, f, s, env, declared, &{:bfold, &1, &2, &3, &4})
+
+  def to_db({:afold, ty, z, f, s}, env, declared),
+    do: map4(ty, z, f, s, env, declared, &{:afold, &1, &2, &3, &4})
+
+  def to_db({:matom, e, x, p, bs}, env, declared) do
+    with {:ok, e1} <- to_db(e, env, declared),
+         {:ok, p1} <- to_db(p, [x | env], declared),
+         {:ok, bs1} <- to_db_atom_branches(bs, env, declared) do
       {:ok, {:matom, e1, p1, bs1}}
     end
   end
 
-  def to_db(:i64, _), do: {:ok, :i64}
-  def to_db(:f32ty, _), do: {:ok, :f32ty}
-  def to_db({:toi64, t}, env), do: map1(t, env, &{:toi64, &1})
+  def to_db(:i64, _, _), do: {:ok, :i64}
+  def to_db(:f32ty, _, _), do: {:ok, :f32ty}
+  def to_db({:toi64, t}, env, declared), do: map1(t, env, declared, &{:toi64, &1})
 
-  def to_db({:tensor, d, s}, env) do
-    with {:ok, d1} <- to_db(d, env),
-         {:ok, s1} <- to_db(s, env),
+  def to_db({:tensor, d, s}, env, declared) do
+    with {:ok, d1} <- to_db(d, env, declared),
+         {:ok, s1} <- to_db(s, env, declared),
          do: {:ok, {:tensor, d1, s1}}
   end
 
-  def to_db({:addi, x, y}, env) do
-    with {:ok, x1} <- to_db(x, env),
-         {:ok, y1} <- to_db(y, env),
+  def to_db({:addi, x, y}, env, declared) do
+    with {:ok, x1} <- to_db(x, env, declared),
+         {:ok, y1} <- to_db(y, env, declared),
          do: {:ok, {:addi, x1, y1}}
   end
 
-  def to_db({:muli, x, y}, env) do
-    with {:ok, x1} <- to_db(x, env),
-         {:ok, y1} <- to_db(y, env),
+  def to_db({:muli, x, y}, env, declared) do
+    with {:ok, x1} <- to_db(x, env, declared),
+         {:ok, y1} <- to_db(y, env, declared),
          do: {:ok, {:muli, x1, y1}}
   end
 
-  def to_db({:addt, t, u}, env) do
-    with {:ok, t1} <- to_db(t, env),
-         {:ok, u1} <- to_db(u, env),
+  def to_db({:addt, t, u}, env, declared) do
+    with {:ok, t1} <- to_db(t, env, declared),
+         {:ok, u1} <- to_db(u, env, declared),
          do: {:ok, {:addt, t1, u1}}
   end
 
-  def to_db({:word, op, args}, env) do
-    with {:ok, args1} <- to_db_list(args, env), do: {:ok, {:word, op, args1}}
+  def to_db({:word, op, args}, env, declared) do
+    with {:ok, args1} <- to_db_list(args, env, declared), do: {:ok, {:word, op, args1}}
   end
 
-  def to_db({:f32, op, args}, env) do
-    with {:ok, args1} <- to_db_list(args, env), do: {:ok, {:f32, op, args1}}
+  def to_db({:f32, op, args}, env, declared) do
+    with {:ok, args1} <- to_db_list(args, env, declared), do: {:ok, {:f32, op, args1}}
   end
 
-  def to_db({:packi, x, y}, env) do
-    with {:ok, x1} <- to_db(x, env),
-         {:ok, y1} <- to_db(y, env),
+  def to_db({:packi, x, y}, env, declared) do
+    with {:ok, x1} <- to_db(x, env, declared),
+         {:ok, y1} <- to_db(y, env, declared),
          do: {:ok, {:packi, x1, y1}}
   end
 
-  def to_db({:unf, s, f}, env) do
-    with {:ok, s1} <- to_db(s, env),
-         {:ok, f1} <- to_db(f, env),
+  def to_db({:unf, s, f}, env, declared) do
+    with {:ok, s1} <- to_db(s, env, declared),
+         {:ok, f1} <- to_db(f, env, declared),
          do: {:ok, {:unf, s1, f1}}
   end
 
-  def to_db(other, _), do: {:error, "bad named term #{inspect(other)}"}
+  def to_db(other, _, _), do: {:error, "bad named term #{inspect(other)}"}
 
-  defp map1(t, env, f) do
-    with {:ok, t1} <- to_db(t, env), do: {:ok, f.(t1)}
+  defp resolve_book_var(x, declared) do
+    cond do
+      MapSet.member?(declared, x) -> {:ok, {:def, x}}
+      x == "I" -> {:ok, :ivl}
+      x == "i0" -> {:ok, :i0}
+      x == "i1" -> {:ok, :i1}
+      true -> {:ok, {:def, x}}
+    end
   end
 
-  defp map2(a, b, env, f) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
+  defp map1(t, env, declared, f) do
+    with {:ok, t1} <- to_db(t, env, declared), do: {:ok, f.(t1)}
+  end
+
+  defp map2(a, b, env, declared, f) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
          do: {:ok, f.(a1, b1)}
   end
 
-  defp map3(a, b, c, env, f) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
-         {:ok, c1} <- to_db(c, env),
+  defp map3(a, b, c, env, declared, f) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
+         {:ok, c1} <- to_db(c, env, declared),
          do: {:ok, f.(a1, b1, c1)}
   end
 
-  defp map4(a, b, c, d, env, f) do
-    with {:ok, a1} <- to_db(a, env),
-         {:ok, b1} <- to_db(b, env),
-         {:ok, c1} <- to_db(c, env),
-         {:ok, d1} <- to_db(d, env),
+  defp map4(a, b, c, d, env, declared, f) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
+         {:ok, c1} <- to_db(c, env, declared),
+         {:ok, d1} <- to_db(d, env, declared),
          do: {:ok, f.(a1, b1, c1, d1)}
   end
 
-  defp to_db_list(ts, env) do
+  defp to_db_list(ts, env, declared) do
     Enum.reduce_while(ts, {:ok, []}, fn t, {:ok, acc} ->
-      case to_db(t, env) do
+      case to_db(t, env, declared) do
         {:ok, t1} -> {:cont, {:ok, acc ++ [t1]}}
         err -> {:halt, err}
       end
     end)
   end
 
-  defp to_db_atom_branches(branches, env) do
+  defp to_db_atom_branches(branches, env, declared) do
     Enum.reduce_while(branches, {:ok, []}, fn {name, body}, {:ok, acc} ->
-      case to_db(body, env) do
+      case to_db(body, env, declared) do
         {:ok, b} -> {:cont, {:ok, acc ++ [{name, b}]}}
         err -> {:halt, err}
       end
     end)
   end
 
-  defp to_db_branches(branches, env) do
+  defp to_db_branches(branches, env, declared) do
     Enum.reduce_while(branches, {:ok, []}, fn {cname, binders, body}, {:ok, acc} ->
       env1 = Enum.reverse(binders) ++ env
 
-      case to_db(body, env1) do
+      case to_db(body, env1, declared) do
         {:ok, b} -> {:cont, {:ok, acc ++ [{cname, length(binders), b}]}}
         err -> {:halt, err}
       end
     end)
   end
 
-  def def_to_db(%{name: n, mode: m, type: ty, body: bo} = d) do
-    with {:ok, ty1} <- to_db(ty),
-         {:ok, bo1} <- to_db(bo) do
+  def def_to_db(%{name: n, mode: m, type: ty, body: bo} = d, scope \\ :standalone) do
+    with {:ok, ty1} <- to_db(ty, [], scope),
+         {:ok, bo1} <- to_db(bo, [], scope) do
       base = %{name: n, mode: m, type: ty1, body: bo1}
 
       base =
@@ -643,35 +733,35 @@ defmodule Muro.Ast do
     end
   end
 
-  def data_to_db(%{name: n, params: params, ctors: ctors} = d) do
+  def data_to_db(%{name: n, params: params, ctors: ctors} = d, scope \\ :standalone) do
     indices = Map.get(d, :indices, [])
 
-    with {:ok, params1} <- params_to_db(params),
-         {:ok, indices1} <- params_to_db(indices),
-         {:ok, ctors1} <- ctors_to_db(params, ctors) do
+    with {:ok, params1} <- params_to_db(params, scope),
+         {:ok, indices1} <- params_to_db(indices, scope),
+         {:ok, ctors1} <- ctors_to_db(params, ctors, scope) do
       base = %{kind: :data, name: n, params: params1, indices: indices1, ctors: ctors1}
       base = if Map.get(d, :unboxed) == true, do: Map.put(base, :unboxed, true), else: base
       {:ok, if(Map.has_key?(d, :loc), do: Map.put(base, :loc, d.loc), else: base)}
     end
   end
 
-  defp params_to_db(params) do
+  defp params_to_db(params, declared) do
     Enum.reduce_while(params, {:ok, []}, fn {q, x, a}, {:ok, acc} ->
-      case to_db(a) do
+      case to_db(a, [], declared) do
         {:ok, a1} -> {:cont, {:ok, acc ++ [{q, x, a1}]}}
         err -> {:halt, err}
       end
     end)
   end
 
-  defp ctors_to_db(params, ctors) do
+  defp ctors_to_db(params, ctors, declared) do
     Enum.reduce_while(ctors, {:ok, []}, fn %{name: cn, type: ty} = ctor, {:ok, acc} ->
       wrapped =
         Enum.reduce(Enum.reverse(params), ty, fn {q, x, a}, t ->
           {:pi, q, a, x, t}
         end)
 
-      case to_db(wrapped) do
+      case to_db(wrapped, [], declared) do
         {:ok, ty1} ->
           base = %{name: cn, type: ty1}
           bounds = Map.get(ctor, :bounds, %{})
@@ -718,6 +808,8 @@ defmodule Muro.Ast do
   defp drop_rule_docs(d), do: d
 
   defp book_to_db_entries(book, params_mode) do
+    scope = book_scope(book)
+
     Enum.reduce_while(book, {:ok, []}, fn d, {:ok, acc} ->
       result =
         cond do
@@ -728,16 +820,16 @@ defmodule Muro.Ast do
             {:error, import_left(d)}
 
           Map.get(d, :kind) == :param and params_mode == :open ->
-            param_to_db(d)
+            param_to_db(d, scope)
 
           Map.get(d, :kind) == :param ->
             {:error, param_left(d)}
 
           Map.get(d, :kind) == :axiom ->
-            axiom_to_db(d)
+            axiom_to_db(d, scope)
 
           Map.get(d, :kind) == :data ->
-            data_to_db(d)
+            data_to_db(d, scope)
 
           Map.get(d, :kind) == :family ->
             {:ok, drop_rule_docs(d)}
@@ -764,7 +856,7 @@ defmodule Muro.Ast do
             {:ok, d}
 
           true ->
-            def_to_db(d)
+            def_to_db(d, scope)
         end
 
       case result do
@@ -836,8 +928,36 @@ defmodule Muro.Ast do
 
   defp import_left(_), do: "import is resolved from a file"
 
-  defp param_to_db(%{type: ty} = d) do
-    case to_db(ty) do
+  @doc """
+  Returns the book-level resolution scope for `to_db/3`.
+
+  Tracks all declared names (including data constructors) separately from
+  non-constructor declarations so a value constructor named `I` (such as
+  `Bit`'s `I` in `std:suc_bin.muro`) remains a constructor in terms while
+  `λ (i : I) → t` still lowers to a path abstraction.
+  """
+  def book_scope(book) when is_list(book) do
+    {all, non_ctors} =
+      Enum.reduce(book, {MapSet.new(), MapSet.new()}, fn d, {all_acc, non_ctor_acc} ->
+        all_next =
+          Enum.reduce(entry_names(d), all_acc, fn {name, _}, set -> MapSet.put(set, name) end)
+
+        non_ctor_next =
+          Enum.reduce(non_ctor_entry_names(d), non_ctor_acc, fn name, set ->
+            MapSet.put(set, name)
+          end)
+
+        {all_next, non_ctor_next}
+      end)
+
+    {:book, all, non_ctors}
+  end
+
+  defp non_ctor_entry_names(%{kind: :data, name: name}), do: [name]
+  defp non_ctor_entry_names(d), do: Enum.map(entry_names(d), &elem(&1, 0))
+
+  defp param_to_db(%{type: ty} = d, declared) do
+    case to_db(ty, [], declared) do
       {:ok, ty1} -> {:ok, %{d | type: ty1}}
       err -> err
     end
@@ -845,8 +965,8 @@ defmodule Muro.Ast do
 
   # An axiom has a type and no body. The file stays, so a dependency
   # line can name the book the axiom was declared in.
-  defp axiom_to_db(%{type: ty} = d) do
-    case to_db(ty) do
+  defp axiom_to_db(%{type: ty} = d, declared) do
+    case to_db(ty, [], declared) do
       {:ok, ty1} -> {:ok, %{d | type: ty1}}
       err -> err
     end

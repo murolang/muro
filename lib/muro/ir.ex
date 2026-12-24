@@ -1424,6 +1424,7 @@ defmodule Muro.IR do
 
   defp layout_of(_st, :empty), do: {:ok, :opaque}
   defp layout_of(_st, {:idt, _, _, _}), do: {:ok, :opaque}
+  defp layout_of(_st, {:pathp, _, _, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, :atom), do: {:ok, {:data, "Atom"}}
   defp layout_of(_st, :string), do: {:ok, :string}
   defp layout_of(_st, :bytes), do: {:ok, :slice}
@@ -1870,6 +1871,14 @@ defmodule Muro.IR do
 
   defp free_names({:rwt, e, x, p, t}, bound) do
     free_names(e, bound) ++ free_names(p, MapSet.put(bound, x)) ++ free_names(t, bound)
+  end
+
+  defp free_names({:pathp, x, ty, a, b}, bound) do
+    free_names(ty, MapSet.put(bound, x)) ++ free_names(a, bound) ++ free_names(b, bound)
+  end
+
+  defp free_names({:plam, x, t}, bound) do
+    free_names(t, MapSet.put(bound, x))
   end
 
   defp free_names({:unf, s, {:lam, _, a, x, t}}, bound) do

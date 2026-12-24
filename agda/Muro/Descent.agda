@@ -45,7 +45,8 @@
 -- structural recursion on that witness (and InWalkL on match arms),
 -- outside this module and outside Check's mutual infer/check block.
 -- InWalk covers every inductive former of Muro.Frag except nullary WBool
--- (f-wbool) and the F32 scalars (f-f32ty, f-f32): variables,
+-- (f-wbool), the F32 scalars (f-f32ty, f-f32), and path/interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp): variables,
 -- Nat/Unit/Empty and their recursors, Type, Π, λ, application,
 -- annotation, def, declared data types, constructors and constructor
 -- spines, match on declared data (tracking recursive constructor
@@ -300,6 +301,12 @@ defSpineGo rs (toi64 _) _ _ () _
 defSpineGo rs (packi _ _) _ _ () _
 defSpineGo rs (word _ _) _ _ () _
 defSpineGo rs (f32 _ _) _ _ () _
+defSpineGo rs ivl _ _ () _
+defSpineGo rs i0 _ _ () _
+defSpineGo rs i1 _ _ () _
+defSpineGo rs (pathP _ _ _) _ _ () _
+defSpineGo rs (plam _) _ _ () _
+defSpineGo rs (papp _ _) _ _ () _
 
 -- The non-def clause of checkRecSpine does not inspect the head, so
 -- the proof that the head is not a def is the equation from def?.
@@ -427,6 +434,12 @@ smaller-ix rs (toi64 _) ()
 smaller-ix rs (packi _ _) ()
 smaller-ix rs (word _ _) ()
 smaller-ix rs (f32 _ _) ()
+smaller-ix rs ivl ()
+smaller-ix rs i0 ()
+smaller-ix rs i1 ()
+smaller-ix rs (pathP _ _ _) ()
+smaller-ix rs (plam _) ()
+smaller-ix rs (papp _ _) ()
 
 -- An accepted leaf under NoEarlier. An in-block head stores the
 -- smaller variable. There is no constructor for the earlier disjunct.
