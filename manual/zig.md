@@ -20,7 +20,7 @@ muro emit path.muro --backend zig
 To manage generated Zig files in a Zig project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.3"
+muro = "0.29.4"
 backend = "zig"
 
 [[modules]]
