@@ -2443,6 +2443,11 @@ defmodule Muro.Emit do
   # small integer on a 64-bit BEAM, so `Bitwise.band` with it is a
   # bignum operation. `muro_u64/1` returns a small non-negative integer
   # as itself and calls the same `Bitwise.band` on anything else.
+  # The guard is strict `< 2^59 - 1`. The helper is inlined, and a
+  # later use turns `<= 2^59 - 1` around into `>= 2^59`, a bignum, so
+  # the test leaves the small-integer path. `<` keeps both forms on
+  # small integers. `2^59 - 1` falls through to `Bitwise.band`, which
+  # returns it unchanged.
   defp word_bin(fun, x, y, d, book, names, op) do
     k = operand_kind(x, y, book, op)
     xs = emit_db(x, d, book, names)
@@ -2984,7 +2989,7 @@ defmodule Muro.Emit do
               """
               @compile {:inline, muro_u64: 1}
               defp muro_u64(muro__x)
-                   when is_integer(muro__x) and muro__x >= 0 and muro__x <= 576_460_752_303_423_487,
+                   when is_integer(muro__x) and muro__x >= 0 and muro__x < 576_460_752_303_423_487,
                    do: muro__x
 
               defp muro_u64(muro__x), do: Bitwise.band(muro__x, 18_446_744_073_709_551_615)

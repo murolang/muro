@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The emitted `muro_u64/1` guard compares with `< 2^59 - 1` (`576_460_752_303_423_487`). The helper is inlined. Where its result is used further, `<=` compiles to a test against `2^59`, a bignum, so the BEAM leaves the small-integer path. `<` keeps that comparison on small integers in both forms. The one value that leaves the fast clause, `2^59 - 1`, goes to `Bitwise.band` with `2^64 - 1`, which returns it unchanged.
+- `test/fixtures/native-main/bytes/bytes.ex.golden` and five lines of `test/fixtures/emit-examples.digest` (`bytes.muro`, `lower-rust/int_list.muro`, `lower-rust/point.muro`, `unboxed.muro`, `word_kind.muro`) record the new guard.
+
 ## 0.29.1
 
 Adds front/back control-plane spans and live server hot-swap theorems in `Muro.Tower.Control` (`--safe --without-K`) and OTP `code_change/3` hot-upgrade lowering and exploration in `muro lower --from beam`.
