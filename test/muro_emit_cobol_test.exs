@@ -257,8 +257,7 @@ defmodule Muro.Emit.CobolTest do
     # Concatenation enables the bump arena
     assert progs["JOINSLICE"] =~ "MK-ARENA"
 
-    # Zero decimal scratch or COMPUTE anywhere. MK-D-<byte> is a memchr
-    # delimiter constant, not the old decimal scratch item.
+    # Zero decimal scratch or COMPUTE anywhere.
     refute Regex.match?(~r/MK-D(?!-)/, cob)
     refute cob =~ "PIC S9(38)"
     refute cob =~ "COMPUTE "
@@ -499,7 +498,7 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "PIC X(0)"
   end
 
-  test "literal delimiter scans call memchr once and reuse the offset" do
+  test "literal delimiter scans walk the bytes once and reuse the offset" do
     src = """
     def both : run Π (+ s : Slice) → U64 :=
       λ (+ s : Slice) →
@@ -529,18 +528,14 @@ defmodule Muro.Emit.CobolTest do
     path = write!(dir, "scans.muro", src)
     assert {:ok, cob} = render(path)
 
-    assert cob =~ "01 MK-MP USAGE POINTER."
-    assert cob =~ "03 MK-MP-LO USAGE BINARY-LONG UNSIGNED."
-    assert cob =~ "01 MK-D-44 USAGE BINARY-LONG UNSIGNED VALUE 44."
+    refute cob =~ "CALL \"memchr\""
+    refute cob =~ "01 MK-MP USAGE POINTER."
 
-    assert cob =~
-             "CALL \"memchr\" USING BY VALUE MK-MP BY VALUE MK-D-44 BY VALUE A1-L RETURNING MK-MQ"
-
-    assert memchr_count(cob, "BOTH") == 1
-    assert memchr_count(cob, "AFTFIRST") == 1
-    assert memchr_count(cob, "BRANCHED") == 2
-    assert memchr_count(cob, "WALK") == 1
-    assert memchr_count(cob, "DYN") == 0
+    assert scan_count(cob, "BOTH") == 1
+    assert scan_count(cob, "AFTFIRST") == 1
+    assert scan_count(cob, "BRANCHED") == 2
+    assert scan_count(cob, "WALK") == 1
+    assert scan_count(cob, "DYN") == 0
     refute cob =~ "MK-ML"
     assert program_body(cob, "DYN") =~ "PERFORM UNTIL MK-I >= MK-E"
   end
@@ -718,7 +713,7 @@ defmodule Muro.Emit.CobolTest do
     dir = tmp()
     path = write!(dir, "held_scan.muro", src)
     assert {:ok, cob} = render(path)
-    assert memchr_count(cob, "HELD") == 1
+    assert scan_count(cob, "HELD") == 1
   end
 
   test "exported runs that call each other share a program and PERFORM" do
@@ -947,8 +942,11 @@ defmodule Muro.Emit.CobolTest do
     |> Enum.find("", &String.starts_with?(&1, id <> "."))
   end
 
-  defp memchr_count(cob, id) do
-    program_body(cob, id) |> String.split("CALL \"memchr\"") |> length() |> Kernel.-(1)
+  defp scan_count(cob, id) do
+    program_body(cob, id)
+    |> String.split("PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = X\"2C\"")
+    |> length()
+    |> Kernel.-(1)
   end
 
   defp emit_src(src) do
