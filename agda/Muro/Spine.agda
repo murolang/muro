@@ -148,6 +148,8 @@ unspine→Spine i1 acc refl = [] , refl , sp-[]
 unspine→Spine (pathP _ _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (plam _) acc refl = [] , refl , sp-[]
 unspine→Spine (papp _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (coe _ _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (hcom _ _ _ _ _ _ _) acc refl = [] , refl , sp-[]
 
 unspine→Spine′ : ∀ {n} {e h : Tm n} {as} → unspine e ≡ (h , as) → Spine h as e
 unspine→Spine′ {e = e} eq with unspine→Spine e [] eq
@@ -295,6 +297,8 @@ ctorSpine-just () | (i1 , _)
 ctorSpine-just () | ((pathP _ _ _) , _)
 ctorSpine-just () | ((plam _) , _)
 ctorSpine-just () | ((papp _ _) , _)
+ctorSpine-just () | ((coe _ _ _ _) , _)
+ctorSpine-just () | ((hcom _ _ _ _ _ _ _) , _)
 
 -- Data types dty i p₁ … pₙ.
 dtyArgs : ∀ {n} → Tm n → Maybe (ℕ × List (Tm n))
@@ -349,6 +353,8 @@ dtyArgs-just () | (i1 , _)
 dtyArgs-just () | ((pathP _ _ _) , _)
 dtyArgs-just () | ((plam _) , _)
 dtyArgs-just () | ((papp _ _) , _)
+dtyArgs-just () | ((coe _ _ _ _) , _)
+dtyArgs-just () | ((hcom _ _ _ _ _ _ _) , _)
 
 -- `def i` applied to at least one argument.
 defArgs : ∀ {n} → Tm n → Maybe (ℕ × Tm n × List (Tm n))
@@ -404,3 +410,5 @@ defArgs-just () | (i1 , _)
 defArgs-just () | ((pathP _ _ _) , _)
 defArgs-just () | ((plam _) , _)
 defArgs-just () | ((papp _ _) , _)
+defArgs-just () | ((coe _ _ _ _) , _)
+defArgs-just () | ((hcom _ _ _ _ _ _ _) , _)

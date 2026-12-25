@@ -605,6 +605,22 @@ defmodule Muro.Fill do
     wrap(prec, :app, "#{show_head(p)} @ #{show_arg(r)}")
   end
 
+  defp show({:coe, r, s, i, a, e}, prec) do
+    wrap(
+      prec,
+      :app,
+      "coe #{show_arg(r)} #{show_arg(s)} (λ (#{i} : I) → #{show(a, :none)}) #{show_arg(e)}"
+    )
+  end
+
+  defp show({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, prec) do
+    wrap(
+      prec,
+      :app,
+      "hcom #{show_arg(r)} #{show_arg(s)} (λ (#{j} : I) → #{show(a, :none)}) #{show_arg(x)} (λ (#{k0} : I) → #{show(u0, :none)}) (λ (#{k1} : I) → #{show(u1, :none)}) (λ (#{jc} : I) → #{show(c, :none)})"
+    )
+  end
+
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
     text =
       "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | 0 => #{show_branch(zero)} | suc #{suc_name} => #{show_branch(suc)}"

@@ -1099,6 +1099,61 @@ defmodule Muro.Check do
     end
   end
 
+  defp whnf(k, book, {:coe, r, s, i, a, e}, unfold) do
+    case whnf(k - 1, book, r, unfold) do
+      {:ok, r1} when r1 in [:i0, :i1] ->
+        case whnf(k - 1, book, s, unfold) do
+          {:ok, ^r1} ->
+            whnf(k - 1, book, e, unfold)
+
+          {:ok, s1} when s1 in [:i0, :i1] ->
+            whnf_coe_opp(k - 1, book, r1, s1, i, a, e, unfold)
+
+          {:ok, s1} ->
+            {:ok, {:coe, r1, s1, i, a, e}}
+
+          err ->
+            err
+        end
+
+      {:ok, r1} ->
+        {:ok, {:coe, r1, s, i, a, e}}
+
+      err ->
+        err
+    end
+  end
+
+  defp whnf(k, book, {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, unfold) do
+    case whnf(k - 1, book, r, unfold) do
+      {:ok, r1} when r1 in [:i0, :i1] ->
+        case whnf(k - 1, book, s, unfold) do
+          {:ok, ^r1} ->
+            whnf(k - 1, book, Subst.inst(c, x), unfold)
+
+          {:ok, s1} when s1 in [:i0, :i1] ->
+            case whnf(k - 1, book, x, unfold) do
+              {:ok, :i0} -> whnf(k - 1, book, Subst.inst(u0, s1), unfold)
+              {:ok, :i1} -> whnf(k - 1, book, Subst.inst(u1, s1), unfold)
+              {:ok, x1} -> {:ok, {:hcom, r1, s1, j, a, x1, k0, u0, k1, u1, jc, c}}
+              err -> err
+            end
+
+          {:ok, s1} ->
+            {:ok, {:hcom, r1, s1, j, a, x, k0, u0, k1, u1, jc, c}}
+
+          err ->
+            err
+        end
+
+      {:ok, r1} ->
+        {:ok, {:hcom, r1, s, j, a, x, k0, u0, k1, u1, jc, c}}
+
+      err ->
+        err
+    end
+  end
+
   defp whnf(_, _, t, _), do: {:ok, t}
 
   # A reusable argument mentioned at least twice on one path is reduced
@@ -1109,6 +1164,27 @@ defmodule Muro.Check do
   # bound for the same beta. Affine, linear, and erased binders stay
   # call-by-name. Fuel 1 would enter the argument at 0, and `whnf(0)`
   # fails before looking, so that beta stays call-by-name too.
+  defp whnf_coe_opp(k, book, r, s, i, a, e, unfold) do
+    case a do
+      base when base in [:nat, :unit, :empty, :f32ty, {:word, :bool, []}] ->
+        whnf(k, book, e, unfold)
+
+      {:def, n} ->
+        if data_name?(book, n),
+          do: whnf(k, book, e, unfold),
+          else: {:ok, {:coe, r, s, i, a, e}}
+
+      {:prod, b, c} ->
+        {:ok, {:pair, {:coe, r, s, i, b, Subst.fst_tm(e)}, {:coe, r, s, i, c, Subst.snd_tm(e)}}}
+
+      {:pi, q, b, x_name, c} ->
+        {:ok, Subst.coe_pi(r, s, i, q, b, x_name, c, e)}
+
+      _ ->
+        {:ok, {:coe, r, s, i, a, e}}
+    end
+  end
+
   defp whnf_app(k, book, q, body, a, unfold) do
     if k > 1 and Grade.kernel_qty(q) == :reuse and reused?(body) do
       with {:ok, a1} <- whnf(k - 1, book, a, unfold) do
@@ -1171,6 +1247,15 @@ defmodule Muro.Check do
 
   defp var_uses(x, {:plam, _, t}, n), do: var_uses(x + 1, t, n)
   defp var_uses(x, {:papp, p, r}, n), do: var_uses(x, r, var_uses(x, p, n))
+
+  defp var_uses(x, {:coe, r, s, _, a, e}, n),
+    do: var_uses(x, e, var_uses(x + 1, a, var_uses(x, s, var_uses(x, r, n))))
+
+  defp var_uses(x, {:hcom, r, s, _, a, y, _, u0, _, u1, _, c}, n) do
+    n = var_uses(x, y, var_uses(x + 1, a, var_uses(x, s, var_uses(x, r, n))))
+    cap(n, max(var_uses(x + 1, u0, 0), max(var_uses(x + 1, u1, 0), var_uses(x + 1, c, 0))))
+  end
+
   defp var_uses(x, {:ann, e, a}, n), do: var_uses(x, a, var_uses(x, e, n))
   defp var_uses(x, {:tensor, d, s}, n), do: var_uses(x, s, var_uses(x, d, n))
   defp var_uses(x, {:addi, a, b}, n), do: var_uses(x, b, var_uses(x, a, n))
@@ -1842,6 +1927,27 @@ defmodule Muro.Check do
     end
   end
 
+  defp deepen(k, book, {:coe, r, s, i, a, e}, unfold) do
+    with {:ok, r1} <- nf(fuel_dec(k), book, r, unfold),
+         {:ok, s1} <- nf(fuel_dec(k), book, s, unfold),
+         {:ok, a1} <- nf(fuel_dec(k), book, a, unfold),
+         {:ok, e1} <- nf(fuel_dec(k), book, e, unfold) do
+      {:ok, {:coe, r1, s1, i, a1, e1}}
+    end
+  end
+
+  defp deepen(k, book, {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, unfold) do
+    with {:ok, r1} <- nf(fuel_dec(k), book, r, unfold),
+         {:ok, s1} <- nf(fuel_dec(k), book, s, unfold),
+         {:ok, a1} <- nf(fuel_dec(k), book, a, unfold),
+         {:ok, x1} <- nf(fuel_dec(k), book, x, unfold),
+         {:ok, u01} <- nf(fuel_dec(k), book, u0, unfold),
+         {:ok, u11} <- nf(fuel_dec(k), book, u1, unfold),
+         {:ok, c1} <- nf(fuel_dec(k), book, c, unfold) do
+      {:ok, {:hcom, r1, s1, j, a1, x1, k0, u01, k1, u11, jc, c1}}
+    end
+  end
+
   defp deepen(_k, _book, t, _unfold), do: {:ok, t}
 
   defp deepen_words(_k, _book, [], _unfold), do: {:ok, []}
@@ -2241,6 +2347,34 @@ defmodule Muro.Check do
 
   defp conv_n(k, book, names, {:papp, p, r}, {:papp, p1, r1}, seen) do
     conv_all(k, [at(k, book, names, p, p1, seen), at(k, book, names, r, r1, seen)])
+  end
+
+  defp conv_n(k, book, names, {:coe, r, s, i, a, e}, {:coe, r1, s1, _, a1, e1}, seen) do
+    conv_all(k, [
+      at(k, book, names, r, r1, seen),
+      at(k, book, names, s, s1, seen),
+      at(k, book, [i | names], a, a1, seen),
+      at(k, book, names, e, e1, seen)
+    ])
+  end
+
+  defp conv_n(
+         k,
+         book,
+         names,
+         {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c},
+         {:hcom, r1, s1, _, a1, x1, _, u01, _, u11, _, c1},
+         seen
+       ) do
+    conv_all(k, [
+      at(k, book, names, r, r1, seen),
+      at(k, book, names, s, s1, seen),
+      at(k, book, [j | names], a, a1, seen),
+      at(k, book, names, x, x1, seen),
+      at(k, book, [k0 | names], u0, u01, seen),
+      at(k, book, [k1 | names], u1, u11, seen),
+      at(k, book, [jc | names], c, c1, seen)
+    ])
   end
 
   defp conv_n(k, book, names, {:mnat, e, p, z, s}, {:mnat, e1, p1, z1, s1}, seen) do
@@ -2807,6 +2941,14 @@ defmodule Muro.Check do
   defp has_self?(self, {:plam, _, t}), do: has_self?(self, t)
   defp has_self?(self, {:papp, p, r}), do: has_self?(self, p) or has_self?(self, r)
 
+  defp has_self?(self, {:coe, r, s, _, a, e}),
+    do: has_self?(self, r) or has_self?(self, s) or has_self?(self, a) or has_self?(self, e)
+
+  defp has_self?(self, {:hcom, r, s, _, a, x, _, u0, _, u1, _, c}) do
+    has_self?(self, r) or has_self?(self, s) or has_self?(self, a) or has_self?(self, x) or
+      has_self?(self, u0) or has_self?(self, u1) or has_self?(self, c)
+  end
+
   defp has_self?(self, {:ann, e, a}), do: has_self?(self, e) or has_self?(self, a)
   defp has_self?(self, {:bcat, a, b}), do: has_self?(self, a) or has_self?(self, b)
   defp has_self?(self, {:blen, a}), do: has_self?(self, a)
@@ -2874,6 +3016,15 @@ defmodule Muro.Check do
 
   defp occurs?(x, {:plam, _, t}), do: occurs?(x + 1, t)
   defp occurs?(x, {:papp, p, r}), do: occurs?(x, p) or occurs?(x, r)
+
+  defp occurs?(x, {:coe, r, s, _, a, e}),
+    do: occurs?(x, r) or occurs?(x, s) or occurs?(x + 1, a) or occurs?(x, e)
+
+  defp occurs?(x, {:hcom, r, s, _, a, y, _, u0, _, u1, _, c}) do
+    occurs?(x, r) or occurs?(x, s) or occurs?(x + 1, a) or occurs?(x, y) or
+      occurs?(x + 1, u0) or occurs?(x + 1, u1) or occurs?(x + 1, c)
+  end
+
   defp occurs?(x, {:ann, e, a}), do: occurs?(x, e) or occurs?(x, a)
   defp occurs?(x, {:tensor, d, s}), do: occurs?(x, d) or occurs?(x, s)
   defp occurs?(x, {:addi, a, b}), do: occurs?(x, a) or occurs?(x, b)
@@ -3120,6 +3271,18 @@ defmodule Muro.Check do
 
   defp seed_walk(k, book, block, gamma, mode, {:papp, p, r}),
     do: with_both(k, book, block, gamma, mode, p, r)
+
+  defp seed_walk(k, book, block, gamma, mode, {:coe, r, s, _, a, e}) do
+    with :ok <- seed_walk(k, book, block, ext(gamma, :reuse, :ivl), mode, a),
+         do: seed_walk_list(k, book, block, gamma, mode, [r, s, e])
+  end
+
+  defp seed_walk(k, book, block, gamma, mode, {:hcom, r, s, _, a, x, _, u0, _, u1, _, c}) do
+    gamma_i = ext(gamma, :reuse, :ivl)
+
+    with :ok <- seed_walk_list(k, book, block, gamma, mode, [r, s, x]),
+         do: seed_walk_list(k, book, block, gamma_i, mode, [a, u0, u1, c])
+  end
 
   defp seed_walk(k, book, block, gamma, mode, {:rwt, e, p, t}) do
     with :ok <- seed_walk(k, book, block, gamma, mode, e),
@@ -3833,6 +3996,88 @@ defmodule Muro.Check do
              {:ok, ru} <- check(k, book, rs, gamma, m, r, :ivl),
              {:ok, uses} <- combine(m, pu, ru) do
           {:ok, {Subst.inst(a, r), uses}}
+        end
+
+      # ⇒-coe; not in run
+      {:run, {:coe, _, _, _, _, _}} ->
+        {:error, "no promotion: coe in run mode"}
+
+      {m, {:coe, r, s, i, a, e}} ->
+        gamma_i = ext(gamma, :reuse, :ivl)
+        rs_i = push_name(ext_rec(rs, false, false), i)
+
+        with {:ok, ru} <- check(k, book, rs, gamma, m, r, :ivl),
+             {:ok, su} <- check(k, book, rs, gamma, m, s, :ivl),
+             {:ok, _} <- check(k, book, rs_i, gamma_i, :spec, a, :typ),
+             :ok <- check_kan(k, book, a, [i | names_of(rs, gamma)]),
+             {:ok, eu} <- check(k, book, rs, gamma, m, e, Subst.inst(a, r)),
+             {:ok, rsu} <- combine(m, ru, su),
+             {:ok, uses} <- combine(m, rsu, eu) do
+          {:ok, {Subst.inst(a, s), uses}}
+        end
+
+      # ⇒-hcom; not in run
+      {:run, {:hcom, _, _, _, _, _, _, _, _, _, _, _}} ->
+        {:error, "no promotion: hcom in run mode"}
+
+      {m, {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}} ->
+        names = names_of(rs, gamma)
+        gamma_i = ext(gamma, :reuse, :ivl)
+        rs_sub = ext_rec(rs, false, false)
+
+        with {:ok, ru} <- check(k, book, rs, gamma, m, r, :ivl),
+             {:ok, su} <- check(k, book, rs, gamma, m, s, :ivl),
+             {:ok, _} <- check(k, book, push_name(rs_sub, j), gamma_i, :spec, a, :typ),
+             {:ok, xu} <- check(k, book, rs, gamma, m, x, :ivl),
+             {:ok, [b0 | u0u]} <-
+               check(
+                 k,
+                 book,
+                 push_name(rs_sub, k0),
+                 gamma_i,
+                 m,
+                 u0,
+                 Subst.wk(Subst.inst(a, :i0))
+               ),
+             :ok <- check_bound(m, :reuse, b0),
+             {:ok, [b1 | u1u]} <-
+               check(
+                 k,
+                 book,
+                 push_name(rs_sub, k1),
+                 gamma_i,
+                 m,
+                 u1,
+                 Subst.wk(Subst.inst(a, :i1))
+               ),
+             :ok <- check_bound(m, :reuse, b1),
+             {:ok, [bc | cu]} <- check(k, book, push_name(rs_sub, jc), gamma_i, m, c, a),
+             :ok <- check_bound(m, :reuse, bc),
+             :ok <-
+               conv_or_bdry2(
+                 k,
+                 book,
+                 names,
+                 Subst.inst(u0, r),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(r), u0) end,
+                 Subst.inst(c, :i0),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(:i0), c) end
+               ),
+             :ok <-
+               conv_or_bdry2(
+                 k,
+                 book,
+                 names,
+                 Subst.inst(u1, r),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(r), u1) end,
+                 Subst.inst(c, :i1),
+                 fn -> bdry(k, book, gamma_i, Subst.inst_sigma(:i1), c) end
+               ),
+             {:ok, rsu} <- combine(m, ru, su),
+             {:ok, rsxu} <- combine(m, rsu, xu),
+             altu = combine_alt(m, combine_alt(m, u0u, u1u), cu),
+             {:ok, uses} <- combine(m, altu, rsxu) do
+          {:ok, {Subst.inst(a, x), uses}}
         end
 
       # ⇒-rwt. The equation is evidence, or spec inside a spec term
@@ -4879,6 +5124,36 @@ defmodule Muro.Check do
     end
   end
 
+  defp check_kan(_k, _book, base, _names)
+       when base in [:nat, :unit, :empty, :f32ty, {:word, :bool, []}],
+       do: :ok
+
+  defp check_kan(_k, book, {:def, n}, names) do
+    if data_name?(book, n),
+      do: :ok,
+      else:
+        {:error, "coe requires a Kan fibrant type family, got #{Print.term({:def, n}, names)}"}
+  end
+
+  defp check_kan(k, book, {:prod, b, c}, names) do
+    with :ok <- check_kan(k, book, b, names), do: check_kan(k, book, c, names)
+  end
+
+  defp check_kan(k, book, {:pi, q, b, x, c}, names) do
+    copy_ok =
+      if Grade.kernel_qty(q) == :reuse,
+        do: guard_copy(k, book, b),
+        else: :ok
+
+    with :ok <- copy_ok,
+         :ok <- check_kan(k, book, b, names),
+         do: check_kan(k, book, c, [x | names])
+  end
+
+  defp check_kan(_k, _book, a, names) do
+    {:error, "coe requires a Kan fibrant type family, got #{Print.term(a, names)}"}
+  end
+
   defp conv_or_bdry(k, book, names, u1, u2_fn, v) do
     case conv(k, book, names, u1, v) do
       :ok ->
@@ -4888,6 +5163,47 @@ defmodule Muro.Check do
         if out_of_fuel?(msg), do: {:error, msg}, else: conv(k, book, names, u2_fn.(), v)
     end
   end
+
+  defp conv_or_bdry2(k, book, names, u1, u2_fn, v1, v2_fn) do
+    case conv(k, book, names, u1, v1) do
+      :ok ->
+        :ok
+
+      {:error, msg} ->
+        if out_of_fuel?(msg), do: {:error, msg}, else: conv(k, book, names, u2_fn.(), v2_fn.())
+    end
+  end
+
+  defp syn_eq_db({:pi, q, a1, _, b1}, {:pi, q, a2, _, b2}),
+    do: syn_eq_db(a1, a2) and syn_eq_db(b1, b2)
+
+  defp syn_eq_db({:lam, q, a1, _, b1}, {:lam, q, a2, _, b2}),
+    do: syn_eq_db(a1, a2) and syn_eq_db(b1, b2)
+
+  defp syn_eq_db({:pathp, _, a1, l1, r1}, {:pathp, _, a2, l2, r2}),
+    do: syn_eq_db(a1, a2) and syn_eq_db(l1, l2) and syn_eq_db(r1, r2)
+
+  defp syn_eq_db({:plam, _, t1}, {:plam, _, t2}), do: syn_eq_db(t1, t2)
+
+  defp syn_eq_db({:coe, r1, s1, _, a1, e1}, {:coe, r2, s2, _, a2, e2}),
+    do: syn_eq_db(r1, r2) and syn_eq_db(s1, s2) and syn_eq_db(a1, a2) and syn_eq_db(e1, e2)
+
+  defp syn_eq_db(
+         {:hcom, r1, s1, _, a1, x1, _, u01, _, u11, _, c1},
+         {:hcom, r2, s2, _, a2, x2, _, u02, _, u12, _, c2}
+       ) do
+    syn_eq_db(r1, r2) and syn_eq_db(s1, s2) and syn_eq_db(a1, a2) and syn_eq_db(x1, x2) and
+      syn_eq_db(u01, u02) and syn_eq_db(u11, u12) and syn_eq_db(c1, c2)
+  end
+
+  defp syn_eq_db(t1, t2)
+       when is_tuple(t1) and is_tuple(t2) and tuple_size(t1) == tuple_size(t2) do
+    Enum.zip(Tuple.to_list(t1), Tuple.to_list(t2))
+    |> Enum.all?(fn {x, y} -> syn_eq_db(x, y) end)
+  end
+
+  defp syn_eq_db([x | xs], [y | ys]), do: syn_eq_db(x, y) and syn_eq_db(xs, ys)
+  defp syn_eq_db(a, b), do: a == b
 
   # Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
   # along an endpoint substitution `tau` (Agda: Check.bdry).
@@ -5013,8 +5329,48 @@ defmodule Muro.Check do
           _ -> {:papp, p1, r1}
         end
 
+      {:coe, r0, s0, i, a0, e0} ->
+        r1 = bdry(k, book, gamma_p, tau, r0)
+        s1 = bdry(k, book, gamma_p, tau, s0)
+        a1 = bdry(k, book, ext(gamma_p, :reuse, :ivl), Subst.lifts(tau), a0)
+        e1 = bdry(k, book, gamma_p, tau, e0)
+        if syn_eq_db(r1, s1), do: e1, else: {:coe, r1, s1, i, a1, e1}
+
+      {:hcom, r0, s0, j, a0, x0, k0, u00, k1, u10, jc, c0} ->
+        gamma_i = ext(gamma_p, :reuse, :ivl)
+        ltau = Subst.lifts(tau)
+        r1 = bdry(k, book, gamma_p, tau, r0)
+        s1 = bdry(k, book, gamma_p, tau, s0)
+        a1 = bdry(k, book, gamma_i, ltau, a0)
+        x1 = bdry(k, book, gamma_p, tau, x0)
+        u01 = bdry(k, book, gamma_i, ltau, u00)
+        u11 = bdry(k, book, gamma_i, ltau, u10)
+        c1 = bdry(k, book, gamma_i, ltau, c0)
+
+        if syn_eq_db(r1, s1) do
+          bdry_hcom_sub(k, book, gamma_p, gamma_i, tau, x0, c0, Subst.inst(c1, x1))
+        else
+          case whnf(k, book, x1) do
+            {:ok, :i0} ->
+              bdry_hcom_sub(k, book, gamma_p, gamma_i, tau, s0, u00, Subst.inst(u01, s1))
+
+            {:ok, :i1} ->
+              bdry_hcom_sub(k, book, gamma_p, gamma_i, tau, s0, u10, Subst.inst(u11, s1))
+
+            _ ->
+              {:hcom, r1, s1, j, a1, x1, k0, u01, k1, u11, jc, c1}
+          end
+        end
+
       other ->
         Subst.sub(tau, other)
+    end
+  end
+
+  defp bdry_hcom_sub(k, book, gamma_p, gamma_i, tau, e0, u0, fallback) do
+    case check(k, book, neutral_rec(gamma_p), gamma_p, :spec, e0, :ivl) do
+      {:ok, _} -> bdry(k, book, gamma_i, Subst.cons_sigma(Subst.sub(tau, e0), tau), u0)
+      _ -> fallback
     end
   end
 

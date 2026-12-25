@@ -62,7 +62,7 @@ open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 open import Muro.Base
 open import Muro.Syntax
 open import Muro.F32Bits using (finite32)
-open import Muro.Subst using (inst; instσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList)
+open import Muro.Subst using (inst; instσ; consσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList)
 open import Muro.Env
 open import Muro.Convert using (_⊢[_]_≈_; ≈-trans; ≈-sym; ≈-ren)
 open import Muro.Spine using (Spine)
@@ -422,6 +422,36 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → combine m pu ru ≡ ok uses
     → σ , Γ ⊢[ m ] papp p r ⇒ inst A r ⊣ uses
 
+  ⇒-coe : ∀ {m r s A e ru su uA eu rsu uses}
+    → eqMode m run ≡ false
+    → Kan σ A
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → σ , Γ ⊢[ m ] s ⇐ ivl ⊣ su
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ m ] e ⇐ inst A r ⊣ eu
+    → combine m ru su ≡ ok rsu
+    → combine m rsu eu ≡ ok uses
+    → σ , Γ ⊢[ m ] coe r s A e ⇒ inst A s ⊣ uses
+
+  ⇒-hcom : ∀ {m r s A x u0 u1 c ru su uA xu b0 u0u b1 u1u bc cu rsu rsxu uses}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → σ , Γ ⊢[ m ] s ⇐ ivl ⊣ su
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ m ] x ⇐ ivl ⊣ xu
+    → σ , ext Γ reuse ivl ⊢[ m ] u0 ⇐ wk (inst A i0) ⊣ (b0 ∷ u0u)
+    → checkBound m reuse b0 ≡ ok tt
+    → σ , ext Γ reuse ivl ⊢[ m ] u1 ⇐ wk (inst A i1) ⊣ (b1 ∷ u1u)
+    → checkBound m reuse b1 ≡ ok tt
+    → σ , ext Γ reuse ivl ⊢[ m ] c ⇐ A ⊣ (bc ∷ cu)
+    → checkBound m reuse bc ≡ ok tt
+    → σ , Γ ⊢ inst u0 r ≈ᵇ inst c i0
+    → σ , Γ ⊢ inst u1 r ≈ᵇ inst c i1
+    → combine m ru su ≡ ok rsu
+    → combine m rsu xu ≡ ok rsxu
+    → combine m (combineAlt m (combineAlt m u0u u1u) cu) rsxu ≡ ok uses
+    → σ , Γ ⊢[ m ] hcom r s A x u0 u1 c ⇒ inst A x ⊣ uses
+
 data F32Shape σ Γ where
   f32-lit : ∀ {m b}
     → finite32 b ≡ true
@@ -649,15 +679,22 @@ MotiveOk σ Γ di ps ((q , T) ∷ ixs) P =
 -- extended by projecting neutral path applications p @ i0 ↦ u0 and
 -- p @ i1 ↦ u1 along a typed interval-endpoint substitution τ.
 data SubOk σ where
-  sub-instI : ∀ {n} {Δ : Ctx n} {e}
-    → σ , Δ ⊢[ spec ] e ⇐ ivl ⊣ u0s
+  sub-id : ∀ {n} {Δ : Ctx n}
+    → SubOk σ Δ Δ var
+  sub-instI : ∀ {n} {Δ : Ctx n} {m e eu}
+    → σ , Δ ⊢[ m ] e ⇐ ivl ⊣ eu
     → SubOk σ (ext Δ reuse ivl) Δ (instσ e)
   sub-lift : ∀ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ} q (B : Tm m)
     → SubOk σ Γ′ Δ τ
     → SubOk σ (ext Γ′ q B) (ext Δ q (sub τ B)) (lifts τ)
+  sub-consI : ∀ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ s₀ us}
+    → SubOk σ Γ′ Δ τ
+    → σ , Γ′ ⊢[ spec ] s₀ ⇐ ivl ⊣ us
+    → SubOk σ (ext Γ′ reuse ivl) Δ (consσ (sub τ s₀) τ)
 
 data _,_⊢_≈ᵇ_ σ Γ where
   ≈ᵇ-conv  : ∀ {u v} → σ ⊢[ spec ] u ≈ v → σ , Γ ⊢ u ≈ᵇ v
+  ≈ᵇ-sym   : ∀ {u v} → σ , Γ ⊢ u ≈ᵇ v → σ , Γ ⊢ v ≈ᵇ u
   ≈ᵇ-trans : ∀ {u v w} → σ , Γ ⊢ u ≈ᵇ v → σ , Γ ⊢ v ≈ᵇ w → σ , Γ ⊢ u ≈ᵇ w
   ≈ᵇ-p0    : ∀ {m} {Γ′ : Ctx m} {τ p₀ E A u0 u1 up}
     → SubOk σ Γ′ Γ τ
@@ -718,6 +755,25 @@ data _,_⊢_≈ᵇ_ σ Γ where
   ≈ᵇ-papp  : ∀ {p p′ r r′}
     → σ , Γ ⊢ p ≈ᵇ p′ → σ , Γ ⊢ r ≈ᵇ r′
     → σ , Γ ⊢ papp p r ≈ᵇ papp p′ r′
+  ≈ᵇ-coe-refl : ∀ {r A e}
+    → σ , Γ ⊢ coe r r A e ≈ᵇ e
+  ≈ᵇ-coe : ∀ {r r′ s s′ A A′ e e′}
+    → σ , Γ ⊢ r ≈ᵇ r′ → σ , Γ ⊢ s ≈ᵇ s′
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ e ≈ᵇ e′
+    → σ , Γ ⊢ coe r s A e ≈ᵇ coe r′ s′ A′ e′
+  ≈ᵇ-hcom-refl : ∀ {r A x u0 u1 c}
+    → σ , Γ ⊢ hcom r r A x u0 u1 c ≈ᵇ inst c x
+  ≈ᵇ-hcom0 : ∀ {r s A u0 u1 c}
+    → σ , Γ ⊢ hcom r s A i0 u0 u1 c ≈ᵇ inst u0 s
+  ≈ᵇ-hcom1 : ∀ {r s A u0 u1 c}
+    → σ , Γ ⊢ hcom r s A i1 u0 u1 c ≈ᵇ inst u1 s
+  ≈ᵇ-hcom : ∀ {r r′ s s′ A A′ x x′ u0 u0′ u1 u1′ c c′}
+    → σ , Γ ⊢ r ≈ᵇ r′ → σ , Γ ⊢ s ≈ᵇ s′
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ x ≈ᵇ x′
+    → σ , ext Γ reuse ivl ⊢ u0 ≈ᵇ u0′
+    → σ , ext Γ reuse ivl ⊢ u1 ≈ᵇ u1′
+    → σ , ext Γ reuse ivl ⊢ c ≈ᵇ c′
+    → σ , Γ ⊢ hcom r s A x u0 u1 c ≈ᵇ hcom r′ s′ A′ x′ u0′ u1′ c′
 
 data _,_⊢_≈ᵇL_ σ Γ where
   ≈ᵇL-[] : σ , Γ ⊢ [] ≈ᵇL []

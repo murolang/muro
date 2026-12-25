@@ -57,6 +57,8 @@ tmTag i1 = 42
 tmTag (pathP _ _ _) = 43
 tmTag (plam _) = 44
 tmTag (papp _ _) = 45
+tmTag (coe _ _ _ _) = 46
+tmTag (hcom _ _ _ _ _ _ _) = 47
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -103,6 +105,8 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-pathP : ∀ {a b c} → TmShape 43 (pathP a b c)
   sh-plam : ∀ {a} → TmShape 44 (plam a)
   sh-papp : ∀ {a b} → TmShape 45 (papp a b)
+  sh-coe : ∀ {r s A e} → TmShape 46 (coe r s A e)
+  sh-hcom : ∀ {r s A x u0 u1 cap} → TmShape 47 (hcom r s A x u0 u1 cap)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -149,3 +153,5 @@ shape i1 = sh-i1
 shape (pathP _ _ _) = sh-pathP
 shape (plam _) = sh-plam
 shape (papp _ _) = sh-papp
+shape (coe _ _ _ _) = sh-coe
+shape (hcom _ _ _ _ _ _ _) = sh-hcom

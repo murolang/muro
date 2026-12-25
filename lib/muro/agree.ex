@@ -646,6 +646,11 @@ defmodule Muro.Agree do
   defp cover_term({:pathp, _, a, x, y}), do: cover_terms([a, x, y])
   defp cover_term({:plam, _, t}), do: cover_term(t)
   defp cover_term({:papp, p, r}), do: cover_terms([p, r])
+  defp cover_term({:coe, r, s, _, a, e}), do: cover_terms([r, s, a, e])
+
+  defp cover_term({:hcom, r, s, _, a, x, _, u0, _, u1, _, c}),
+    do: cover_terms([r, s, a, x, u0, u1, c])
+
   defp cover_term({:rwt, eq, x, p, t}) when is_binary(x), do: cover_terms([eq, p, t])
   defp cover_term({:rwt, eq, p, t}), do: cover_terms([eq, p, t])
   defp cover_term({:ann, e, a}), do: cover_terms([e, a])
@@ -827,6 +832,8 @@ defmodule Muro.Agree do
       {:pathp, _, a, x, y} -> enc_three("pathp", a, x, y, ctx)
       {:plam, _, t} -> enc_one("plam", t, ctx)
       {:papp, p, r} -> enc_two("papp", p, r, ctx)
+      {:coe, r, s, _, a, e} -> enc_four("coe", r, s, a, e, ctx)
+      {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> enc_hcom([r, s, a, x, u0, u1, c], ctx)
       {:ann, e, a} -> enc_two("ann", e, a, ctx)
       {:prod, a, b} -> enc_two("prod", a, b, ctx)
       {:pair, a, b} -> enc_two("pair", a, b, ctx)
@@ -879,6 +886,10 @@ defmodule Muro.Agree do
          {:ok, c} <- enc_term(c, ctx),
          {:ok, d} <- enc_term(d, ctx),
          do: {:ok, paren(tag, [a, b, c, d])}
+  end
+
+  defp enc_hcom(ts, ctx) do
+    with {:ok, args} <- map_ok(ts, &enc_term(&1, ctx)), do: {:ok, paren("hcom", args)}
   end
 
   defp enc_bind(tag, q, a, b, ctx) do

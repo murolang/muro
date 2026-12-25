@@ -67,6 +67,10 @@ mutual
   ren ρ (pathP A a b) = pathP (ren (lift ρ) A) (ren ρ a) (ren ρ b)
   ren ρ (plam t)      = plam (ren (lift ρ) t)
   ren ρ (papp p r)    = papp (ren ρ p) (ren ρ r)
+  ren ρ (coe r s A e) = coe (ren ρ r) (ren ρ s) (ren (lift ρ) A) (ren ρ e)
+  ren ρ (hcom r s A x u0 u1 c) =
+    hcom (ren ρ r) (ren ρ s) (ren (lift ρ) A) (ren ρ x)
+         (ren (lift ρ) u0) (ren (lift ρ) u1) (ren (lift ρ) c)
 
   renList : ∀ {n m} → (Fin n → Fin m) → List (Tm n) → List (Tm m)
   renList ρ []       = []
@@ -136,6 +140,10 @@ mutual
   renM ρ (pathP A a b) = pathP <$> renM (liftM ρ) A ⊛ renM ρ a ⊛ renM ρ b
   renM ρ (plam t)     = plam <$> renM (liftM ρ) t
   renM ρ (papp p r)   = papp <$> renM ρ p ⊛ renM ρ r
+  renM ρ (coe r s A e) = coe <$> renM ρ r ⊛ renM ρ s ⊛ renM (liftM ρ) A ⊛ renM ρ e
+  renM ρ (hcom r s A x u0 u1 c) =
+    hcom <$> renM ρ r ⊛ renM ρ s ⊛ renM (liftM ρ) A ⊛ renM ρ x
+         ⊛ renM (liftM ρ) u0 ⊛ renM (liftM ρ) u1 ⊛ renM (liftM ρ) c
 
   renMList : ∀ {n m} → (Fin n → Result (Fin m)) → List (Tm n) → Result (List (Tm m))
   renMList ρ []       = ok []
@@ -249,6 +257,10 @@ mutual
   sub σ (pathP A a b)  = pathP (sub (lifts σ) A) (sub σ a) (sub σ b)
   sub σ (plam t)       = plam (sub (lifts σ) t)
   sub σ (papp p r)     = papp (sub σ p) (sub σ r)
+  sub σ (coe r s A e)  = coe (sub σ r) (sub σ s) (sub (lifts σ) A) (sub σ e)
+  sub σ (hcom r s A x u0 u1 c) =
+    hcom (sub σ r) (sub σ s) (sub (lifts σ) A) (sub σ x)
+         (sub (lifts σ) u0) (sub (lifts σ) u1) (sub (lifts σ) c)
 
   subList : ∀ {n m} → (Fin n → Tm m) → List (Tm n) → List (Tm m)
   subList σ []       = []
@@ -262,6 +274,10 @@ instσ u (suc i) = var i
 
 inst : ∀ {n} → Tm (suc n) → Tm n → Tm n
 inst t u = sub (instσ u) t
+
+consσ : ∀ {m n} → Tm n → (Fin m → Tm n) → Fin (suc m) → Tm n
+consσ e _ zero    = e
+consσ _ τ (suc x) = τ x
 
 -- Open two binders: (x. y. t)[a, b], y the inner one (var 0).
 inst₂ : ∀ {n} → Tm (suc (suc n)) → Tm n → Tm n → Tm n
@@ -293,3 +309,25 @@ motiveTail : ∀ {n} → ℕ → List (Tm n) → List (Qty × Tm 0) → Tm n
 motiveTail di args []             = pi affine (appsFrom (dty di) args) typ
 motiveTail di args ((q , T) ∷ is) =
   pi q (closed T) (motiveTail di (renList suc args ++ (var zero ∷ [])) is)
+
+-- Weaken under one binder: keeps var 0 and shifts outer variables by 1.
+wk₁ : ∀ {n} → Tm (suc n) → Tm (suc (suc n))
+wk₁ = ren (lift suc)
+
+-- Coercion across Π (q y : B(i)) → C(i, y) from r to s on f.
+coeDomσ : ∀ {n} → Tm (suc (suc n)) → Fin (suc (suc n)) → Tm (suc (suc n))
+coeDomσ xᵢ zero          = xᵢ
+coeDomσ xᵢ (suc zero)    = var zero
+coeDomσ xᵢ (suc (suc v)) = var (suc (suc v))
+
+coeFillDom : ∀ {n} → Tm n → Tm (suc n) → Tm (suc (suc n))
+coeFillDom s B = coe (wk (wk s)) (var zero) (wk₁ (wk₁ B)) (var (suc zero))
+
+coeCod : ∀ {n} → Tm n → Tm (suc n) → Tm (suc (suc n)) → Tm (suc (suc n))
+coeCod s B C = sub (coeDomσ (coeFillDom s B)) C
+
+coePi : ∀ {n} → Tm n → Tm n → Qty → Tm (suc n) → Tm (suc (suc n)) → Tm n → Tm n
+coePi r s q B C f =
+  lam q (inst B s)
+    (coe (wk r) (wk s) (coeCod s B C)
+      (app (wk f) (coe (wk s) (wk r) (wk₁ B) (var zero))))

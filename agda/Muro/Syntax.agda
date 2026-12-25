@@ -255,6 +255,8 @@ data Tm (n : ℕ) : Set where
   pathP  : (A : Tm (suc n)) (a0 a1 : Tm n) → Tm n
   plam   : Tm (suc n) → Tm n
   papp   : Tm n → Tm n → Tm n
+  coe    : (r s : Tm n) (A : Tm (suc n)) (e : Tm n) → Tm n
+  hcom   : (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 cap : Tm (suc n)) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -341,6 +343,10 @@ mutual
   showTm (pathP A a b) = "{" ++ showTm a ++ " ≡ " ++ showTm b ++ " : (I) → " ++ showTm A ++ "}"
   showTm (plam t)     = "λ(I) → " ++ showTm t
   showTm (papp p r)   = "(" ++ showTm p ++ " @ " ++ showTm r ++ ")"
+  showTm (coe r s A e) = "coe " ++ showTm r ++ " " ++ showTm s ++ " (" ++ showTm A ++ ") " ++ showTm e
+  showTm (hcom r s A x u0 u1 cap) =
+    "hcom " ++ showTm r ++ " " ++ showTm s ++ " (" ++ showTm A ++ ") " ++ showTm x ++
+    " (" ++ showTm u0 ++ ") (" ++ showTm u1 ++ ") (" ++ showTm cap ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

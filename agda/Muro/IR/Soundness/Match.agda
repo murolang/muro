@@ -118,6 +118,8 @@ data EndTy : ∀ {ℓ} → Tm ℓ → Set where
   ePathP : ∀ {ℓ} {A : Tm (suc ℓ)} {a b : Tm ℓ} → EndTy (pathP A a b)
   ePlam : ∀ {ℓ} {t : Tm (suc ℓ)} → EndTy (plam t)
   ePapp : ∀ {ℓ} {p r : Tm ℓ} → EndTy (papp p r)
+  eCoe  : ∀ {ℓ} {r s : Tm ℓ} {A : Tm (suc ℓ)} {e : Tm ℓ} → EndTy (coe r s A e)
+  eHcom : ∀ {ℓ} {r s : Tm ℓ} {A : Tm (suc ℓ)} {x : Tm ℓ} {u0 u1 c : Tm (suc ℓ)} → EndTy (hcom r s A x u0 u1 c)
 
 peel-end : ∀ σ bound {ℓ n} {ty : Tm ℓ} {body : Tm n}
     {sp : size body < bound} {ctx : ICtx} {ws : List Wrap} →
@@ -165,6 +167,8 @@ peel-end _ _ eI1 = refl
 peel-end _ _ ePathP = refl
 peel-end _ _ ePlam = refl
 peel-end _ _ ePapp = refl
+peel-end _ _ eCoe = refl
+peel-end _ _ eHcom = refl
 
 -- A live field. The λ's own quantity is not the telescope's.
 peel-live : ∀ σ bound {ℓ n} (q qLam : Qty) (A : Tm ℓ) (B : Tm (suc ℓ))

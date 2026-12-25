@@ -124,6 +124,7 @@ defmodule Muro.PathTest do
     assert sexpr =~ "(pathp "
     assert sexpr =~ "(plam "
     assert sexpr =~ "(papp "
+    assert sexpr =~ "(hcom "
 
     checker = "agda/_build/agree/Main"
 
@@ -146,7 +147,12 @@ defmodule Muro.PathTest do
         {"muro_path_large_#{uid}.muro", "def bad : spec Type := {Nat ≡ Nat : (_ : I) → Type}\n"},
         {"muro_path_lam_ivl_#{uid}.muro", "def bad : evidence Nat := (λ (x : Nat) → i0) 0\n"},
         {"muro_path_pair_ivl_#{uid}.muro",
-         "def bad : evidence Nat := let (a, b) = (i0, i1) in 0\n"}
+         "def bad : evidence Nat := let (a, b) = (i0, i1) in 0\n"},
+        {"muro_coe_run_#{uid}.muro", "def bad : run Nat := coe i0 i1 (λ _ → Nat) 0\n"},
+        {"muro_coe_idt_#{uid}.muro",
+         "def bad : evidence {0 ≡ 0 : Nat} := coe i0 i1 (λ _ → {0 ≡ 0 : Nat}) refl\n"},
+        {"muro_hcom_mismatch_#{uid}.muro",
+         "def bad : evidence Nat := hcom i0 i1 (λ _ → Nat) i0 (λ _ → 1) (λ _ → 0) (λ _ → 0)\n"}
       ]
 
       try do
@@ -166,13 +172,114 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "3 books: 0 accept, 3 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "6 books: 0 accept, 6 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
         end
       end
     end
+  end
+
+  test "Cartesian coe and hcom compute judgmentally and round-trip Print.term" do
+    {:ok, path_std} = Muro.Std.source("path.muro")
+
+    src =
+      path_std <>
+        "\n" <>
+        """
+            data Flag : Type where
+              yes : Flag
+              no : Flag
+
+        def coe-refl0 : evidence Π (n : Nat) → {coe i0 i0 (λ _ → Nat) n ≡ n : Nat} :=
+          λ (n : Nat) → refl
+
+        def coe-refl1 : evidence Π (n : Nat) → {coe i1 i1 (λ _ → Nat) n ≡ n : Nat} :=
+          λ (n : Nat) → refl
+
+        def coe-data : evidence {coe i0 i1 (λ _ → Flag) yes ≡ yes : Flag} :=
+          refl
+
+        def coe-prod : evidence {coe i0 i1 (λ _ → Nat × Flag) (7, yes) ≡ (7, yes) : Nat × Flag} :=
+          refl
+
+        def coe-fun : evidence
+          {coe i0 i1 (λ _ → Π (+n : Nat) → Nat × Nat) (λ (+n : Nat) → (n, suc n)) 5 ≡ (5, 6) : Nat × Nat} :=
+          refl
+
+        def coe-open-diag : evidence Π (-A : Type) → Π (x : Nat) →
+          {coe i0 i0 (λ _ → Nat) x ≡ coe i1 i1 (λ _ → Nat) x : (_ : I) → Nat} :=
+          λ (-A : Type) → λ (x : Nat) →
+            λ (r : I) → coe r r (λ _ → Nat) x
+
+        def sym-eval0 : evidence {symP Nat 2 2 (reflP Nat 2) @ i0 ≡ 2 : Nat} :=
+          refl
+
+        def sym-eval1 : evidence {symP Nat 2 2 (reflP Nat 2) @ i1 ≡ 2 : Nat} :=
+          refl
+
+        def trans-eval0 : evidence {transP Nat 4 4 4 (reflP Nat 4) (reflP Nat 4) @ i0 ≡ 4 : Nat} :=
+          refl
+
+        def trans-eval1 : evidence {transP Nat 4 4 4 (reflP Nat 4) (reflP Nat 4) @ i1 ≡ 4 : Nat} :=
+          refl
+        """
+
+    assert check_src(src) == :ok
+
+    {:ok, [d]} =
+      Parser.parse(
+        "def sample : spec Nat := hcom i0 i1 (λ (j : I) → Nat) i0 (λ (k : I) → coe i0 k (λ (i : I) → Nat) 0) (λ (k : I) → 0) (λ (j : I) → 0)\n"
+      )
+
+    {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
+    printed = Muro.Print.term(db_body, [])
+    {:ok, [d2]} = Parser.parse("def sample : spec Nat := " <> printed <> "\n")
+    {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
+    assert db_body2 == db_body
+  end
+
+  test "coe and hcom enforce Kan fibrancy, mode wall, and tube-cap boundary agreement" do
+    assert {:error, msg} =
+             check_src("def bad : run Nat := coe i0 i1 (λ _ → Nat) 0\n")
+
+    assert msg =~ "no promotion: coe in run mode"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : run Nat := hcom i0 i1 (λ _ → Nat) i0 (λ _ → 0) (λ _ → 0) (λ _ → 0)\n"
+             )
+
+    assert msg =~ "no promotion: hcom in run mode"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : evidence {0 ≡ 0 : Nat} := coe i0 i1 (λ _ → {0 ≡ 0 : Nat}) refl\n"
+             )
+
+    assert msg =~ "coe requires a Kan fibrant type family"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := coe i0 i1 (λ _ → {0 ≡ 0 : (_ : I) → Nat}) (λ (_ : I) → 0)\n"
+             )
+
+    assert msg =~ "coe requires a Kan fibrant type family"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : evidence Π (-A : Type) → Π (x : A) → A := λ (-A : Type) → λ (x : A) → coe i0 i1 (λ _ → A) x\n"
+             )
+
+    assert msg =~ "coe requires a Kan fibrant type family"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : evidence Nat := hcom i0 i1 (λ _ → Nat) i0 (λ _ → 1) (λ _ → 0) (λ _ → 0)\n"
+             )
+
+    assert msg != ""
   end
 
   describe "mode wall and interval sort refusals" do

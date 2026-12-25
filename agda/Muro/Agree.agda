@@ -32,7 +32,7 @@ open import Muro.Syntax
         ; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann
         ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
         ; addi; muli; addt; toi64; packi; word; f32
-        ; ivl; i0; i1; pathP; plam; papp
+        ; ivl; i0; i1; pathP; plam; papp; coe; hcom
         )
 
 ------------------------------------------------------------------------
@@ -378,6 +378,21 @@ mutual
       seq4 (term x n) (term y (suc n)) (term z n) (term w (suc n)) mNat
     else if eqStr s "mdata" then
       seq4 (term x n) (term y (suc n)) (arsOf z) (bsOf w n) mData
+    else if eqStr s "coe" then
+      seq4 (term x n) (term y n) (term z (suc n)) (term w n) coe
+    else nothing
+  dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n =
+    if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) word
+    else if eqStr s "f32" then seq2 (fop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) f32
+    else if eqStr s "hcom" then
+      (term x n >>= λ r →
+       term y n >>= λ s′ →
+       term z (suc n) >>= λ A →
+       term w n >>= λ x′ →
+       term v (suc n) >>= λ u0 →
+       term u (suc n) >>= λ u1 →
+       term c (suc n) >>= λ cap →
+       just (hcom r s′ A x′ u0 u1 cap))
     else nothing
   dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ xs) n =
     if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ xs) n) word

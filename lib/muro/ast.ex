@@ -40,6 +40,8 @@ defmodule Muro.Ast do
           | {:pathp, name, named, named, named}
           | {:plam, name, named}
           | {:papp, named, named}
+          | {:coe, named, named, name, named, named}
+          | {:hcom, named, named, name, named, named, name, named, name, named, name, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -118,6 +120,8 @@ defmodule Muro.Ast do
           | {:pathp, name, db, db, db}
           | {:plam, name, db}
           | {:papp, db, db}
+          | {:coe, db, db, name, db, db}
+          | {:hcom, db, db, name, db, db, name, db, name, db, name, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -244,6 +248,8 @@ defmodule Muro.Ast do
       {:pathp, _, ty, a, b} -> [ty, a, b]
       {:plam, _, t} -> [t]
       {:papp, p, r} -> [p, r]
+      {:coe, r, s, _, a, e} -> [r, s, a, e]
+      {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> [r, s, a, x, u0, u1, c]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -305,6 +311,8 @@ defmodule Muro.Ast do
       {:pathp, _, ty, a, b} -> [ty, a, b]
       {:plam, _, t} -> [t]
       {:papp, p, r} -> [p, r]
+      {:coe, r, s, _, a, e} -> [r, s, a, e]
+      {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> [r, s, a, x, u0, u1, c]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -391,6 +399,25 @@ defmodule Muro.Ast do
   end
 
   def to_db({:papp, p, r}, env, declared), do: map2(p, r, env, declared, &{:papp, &1, &2})
+
+  def to_db({:coe, r, s, i, a, e}, env, declared) do
+    with {:ok, r1} <- to_db(r, env, declared),
+         {:ok, s1} <- to_db(s, env, declared),
+         {:ok, a1} <- to_db(a, [i | env], declared),
+         {:ok, e1} <- to_db(e, env, declared),
+         do: {:ok, {:coe, r1, s1, i, a1, e1}}
+  end
+
+  def to_db({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, env, declared) do
+    with {:ok, r1} <- to_db(r, env, declared),
+         {:ok, s1} <- to_db(s, env, declared),
+         {:ok, a1} <- to_db(a, [j | env], declared),
+         {:ok, x1} <- to_db(x, env, declared),
+         {:ok, u01} <- to_db(u0, [k0 | env], declared),
+         {:ok, u11} <- to_db(u1, [k1 | env], declared),
+         {:ok, c1} <- to_db(c, [jc | env], declared),
+         do: {:ok, {:hcom, r1, s1, j, a1, x1, k0, u01, k1, u11, jc, c1}}
+  end
 
   def to_db({:mdata, e, x, p, branches}, env, declared) do
     with {:ok, e1} <- to_db(e, env, declared),

@@ -204,6 +204,13 @@ mutual
   varUses′ x (pathP A a0 a1) n = varUses x a1 (varUses x a0 (varUses (suc x) A n))
   varUses′ x (plam t) n = varUses (suc x) t n
   varUses′ x (papp p r) n = varUses x r (varUses x p n)
+  varUses′ x (coe r s A e) n =
+    varUses x e (varUses (suc x) A (varUses x s (varUses x r n)))
+  varUses′ x (hcom r s A y u0 u1 c) n =
+    varUses (suc x) c
+      (varUses (suc x) u1
+        (varUses (suc x) u0
+          (varUses x y (varUses (suc x) A (varUses x s (varUses x r n))))))
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n
@@ -273,6 +280,46 @@ idStep : ∀ {n} → Tm n → Qty → Tm n → Result (Tm n)
 idStep (pair a b) q A = ok (pair a (unf b (lam q A (var zero))))
 idStep s          q A = ok (ucons (unf s (lam q A (var zero))))
 
+data EndTmView {n} : Tm n → Set where
+  etv-i0 : EndTmView i0
+  etv-i1 : EndTmView i1
+  etv-no : ∀ t → EndTmView t
+
+endTmView : ∀ {n} (t : Tm n) → EndTmView t
+endTmView i0 = etv-i0
+endTmView i1 = etv-i1
+endTmView t  = etv-no t
+
+data CoeTyView {n} : Tm n → Set where
+  ctv-nat   : CoeTyView nat
+  ctv-unit  : CoeTyView unit
+  ctv-empty : CoeTyView empty
+  ctv-f32ty : CoeTyView f32ty
+  ctv-wbool : CoeTyView (word wbool [])
+  ctv-dty   : ∀ i → CoeTyView (dty i)
+  ctv-prod  : ∀ B C → CoeTyView (prod B C)
+  ctv-pi    : ∀ q B C → CoeTyView (pi q B C)
+  ctv-no    : ∀ A → CoeTyView A
+
+coeWBoolView : ∀ {n} (ts : List (Tm n)) → CoeTyView (word wbool ts)
+coeWBoolView []       = ctv-wbool
+coeWBoolView (t ∷ ts) = ctv-no (word wbool (t ∷ ts))
+
+coeWordView : ∀ {n} (op : WOp) (ts : List (Tm n)) → CoeTyView (word op ts)
+coeWordView wbool ts = coeWBoolView ts
+coeWordView op    ts = ctv-no (word op ts)
+
+coeTyView : ∀ {n} (A : Tm n) → CoeTyView A
+coeTyView nat          = ctv-nat
+coeTyView unit         = ctv-unit
+coeTyView empty        = ctv-empty
+coeTyView f32ty        = ctv-f32ty
+coeTyView (word op ts) = coeWordView op ts
+coeTyView (dty i)      = ctv-dty i
+coeTyView (prod B C)   = ctv-prod B C
+coeTyView (pi q B C)   = ctv-pi q B C
+coeTyView A            = ctv-no A
+
 mutual
   whnf : ∀ {n} → ℕ → Sig → Tm n → Result (Tm n)
   whnf zero    _ _ = fail outOfFuel
@@ -321,7 +368,70 @@ mutual
   ... | fail m      = fail m
   ... | ok (plam t) = whnf k σ (inst t r)
   ... | ok p′       = ok (papp p′ r)
+  whnf (suc k) σ (coe r s A e) =
+    whnf k σ r >>= λ r′ → coeWhnfR k σ r′ (endTmView r′) s A e
+  whnf (suc k) σ (hcom r s A x u0 u1 c) =
+    whnf k σ r >>= λ r′ → hcomWhnfR k σ r′ (endTmView r′) s A x u0 u1 c
   whnf (suc _) _ t = ok t
+
+  coeWhnfR : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm (suc n) → Tm n → Result (Tm n)
+  coeWhnfR k σ .i0 etv-i0 s A e =
+    whnf k σ s >>= λ s′ → coeWhnfS0 k σ s′ (endTmView s′) A e
+  coeWhnfR k σ .i1 etv-i1 s A e =
+    whnf k σ s >>= λ s′ → coeWhnfS1 k σ s′ (endTmView s′) A e
+  coeWhnfR _ _ r′ (etv-no .r′) s A e = ok (coe r′ s A e)
+
+  coeWhnfS0 : ∀ {n} → ℕ → Sig → (s′ : Tm n) → EndTmView s′ → Tm (suc n) → Tm n → Result (Tm n)
+  coeWhnfS0 k σ .i0 etv-i0 _ e = whnf k σ e
+  coeWhnfS0 k σ .i1 etv-i1 A e = coeWhnfOpp k σ i0 i1 A (coeTyView A) e
+  coeWhnfS0 _ _ s′ (etv-no .s′) A e = ok (coe i0 s′ A e)
+
+  coeWhnfS1 : ∀ {n} → ℕ → Sig → (s′ : Tm n) → EndTmView s′ → Tm (suc n) → Tm n → Result (Tm n)
+  coeWhnfS1 k σ .i1 etv-i1 _ e = whnf k σ e
+  coeWhnfS1 k σ .i0 etv-i0 A e = coeWhnfOpp k σ i1 i0 A (coeTyView A) e
+  coeWhnfS1 _ _ s′ (etv-no .s′) A e = ok (coe i1 s′ A e)
+
+  coeWhnfOpp : ∀ {n} → ℕ → Sig → Tm n → Tm n → (A : Tm (suc n)) → CoeTyView A → Tm n → Result (Tm n)
+  coeWhnfOpp k σ _ _ .nat              ctv-nat   e = whnf k σ e
+  coeWhnfOpp k σ _ _ .unit             ctv-unit  e = whnf k σ e
+  coeWhnfOpp k σ _ _ .empty            ctv-empty e = whnf k σ e
+  coeWhnfOpp k σ _ _ .f32ty            ctv-f32ty e = whnf k σ e
+  coeWhnfOpp k σ _ _ .(word wbool [])  ctv-wbool e = whnf k σ e
+  coeWhnfOpp k σ _ _ .(dty _)          (ctv-dty _) e = whnf k σ e
+  coeWhnfOpp _ _ r s .(prod B C)       (ctv-prod B C) e =
+    ok (pair (coe r s B (fstTm e)) (coe r s C (sndTm e)))
+  coeWhnfOpp _ _ r s .(pi q B C)       (ctv-pi q B C) f =
+    ok (coePi r s q B C f)
+  coeWhnfOpp _ _ r s A                 (ctv-no .A) e = ok (coe r s A e)
+
+  hcomWhnfR : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
+  hcomWhnfR k σ .i0 etv-i0 s A x u0 u1 c =
+    whnf k σ s >>= λ s′ → hcomWhnfS0 k σ s′ (endTmView s′) A x u0 u1 c
+  hcomWhnfR k σ .i1 etv-i1 s A x u0 u1 c =
+    whnf k σ s >>= λ s′ → hcomWhnfS1 k σ s′ (endTmView s′) A x u0 u1 c
+  hcomWhnfR _ _ r′ (etv-no .r′) s A x u0 u1 c = ok (hcom r′ s A x u0 u1 c)
+
+  hcomWhnfS0 : ∀ {n} → ℕ → Sig → (s′ : Tm n) → EndTmView s′ → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
+  hcomWhnfS0 k σ .i0 etv-i0 _ x _ _ c = whnf k σ (inst c x)
+  hcomWhnfS0 k σ .i1 etv-i1 A x u0 u1 c =
+    whnf k σ x >>= λ x′ → hcomWhnfX01 k σ x′ (endTmView x′) A u0 u1 c
+  hcomWhnfS0 _ _ s′ (etv-no .s′) A x u0 u1 c = ok (hcom i0 s′ A x u0 u1 c)
+
+  hcomWhnfS1 : ∀ {n} → ℕ → Sig → (s′ : Tm n) → EndTmView s′ → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
+  hcomWhnfS1 k σ .i1 etv-i1 _ x _ _ c = whnf k σ (inst c x)
+  hcomWhnfS1 k σ .i0 etv-i0 A x u0 u1 c =
+    whnf k σ x >>= λ x′ → hcomWhnfX10 k σ x′ (endTmView x′) A u0 u1 c
+  hcomWhnfS1 _ _ s′ (etv-no .s′) A x u0 u1 c = ok (hcom i1 s′ A x u0 u1 c)
+
+  hcomWhnfX01 : ∀ {n} → ℕ → Sig → (x′ : Tm n) → EndTmView x′ → Tm (suc n) → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
+  hcomWhnfX01 k σ .i0 etv-i0 _ u0 _ _ = whnf k σ (inst u0 i1)
+  hcomWhnfX01 k σ .i1 etv-i1 _ _ u1 _ = whnf k σ (inst u1 i1)
+  hcomWhnfX01 _ _ x′ (etv-no .x′) A u0 u1 c = ok (hcom i0 i1 A x′ u0 u1 c)
+
+  hcomWhnfX10 : ∀ {n} → ℕ → Sig → (x′ : Tm n) → EndTmView x′ → Tm (suc n) → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
+  hcomWhnfX10 k σ .i0 etv-i0 _ u0 _ _ = whnf k σ (inst u0 i0)
+  hcomWhnfX10 k σ .i1 etv-i1 _ _ u1 _ = whnf k σ (inst u1 i0)
+  hcomWhnfX10 _ _ x′ (etv-no .x′) A u0 u1 c = ok (hcom i1 i0 A x′ u0 u1 c)
 
   whnfApp′ : ∀ {n} k σ q (t : Tm (suc n)) (a : Tm n)
     → ShareView k q t → Result (Tm n)
@@ -579,6 +689,11 @@ mutual
   synEqD (pathP A a b)  (pathP A′ a′ b′) = synEq A A′ ∧ synEq a a′ ∧ synEq b b′
   synEqD (plam t)       (plam t′)      = synEq t t′
   synEqD (papp p r)     (papp p′ r′)   = synEq p p′ ∧ synEq r r′
+  synEqD (coe r s A e)  (coe r′ s′ A′ e′) =
+    synEq r r′ ∧ synEq s s′ ∧ synEq A A′ ∧ synEq e e′
+  synEqD (hcom r s A x u0 u1 c) (hcom r′ s′ A′ x′ u0′ u1′ c′) =
+    synEq r r′ ∧ synEq s s′ ∧ synEq A A′ ∧ synEq x x′ ∧
+    synEq u0 u0′ ∧ synEq u1 u1′ ∧ synEq c c′
   synEqD _              _              = false
 
 -- Definitions whose unfolding is already in progress.
@@ -722,6 +837,13 @@ mutual
     convGo k σ seen A A′ >> convGo k σ seen a a′ >> convGo k σ seen b b′
   convND k σ seen (plam t)      (plam t′)     = convGo k σ seen t t′
   convND k σ seen (papp p r)    (papp p′ r′)  = convGo k σ seen p p′ >> convGo k σ seen r r′
+  convND k σ seen (coe r s A e) (coe r′ s′ A′ e′) =
+    convGo k σ seen r r′ >> convGo k σ seen s s′ >>
+    convGo k σ seen A A′ >> convGo k σ seen e e′
+  convND k σ seen (hcom r s A x u0 u1 c) (hcom r′ s′ A′ x′ u0′ u1′ c′) =
+    convGo k σ seen r r′ >> convGo k σ seen s s′ >>
+    convGo k σ seen A A′ >> convGo k σ seen x x′ >>
+    convGo k σ seen u0 u0′ >> convGo k σ seen u1 u1′ >> convGo k σ seen c c′
   convND _ _ _    u             v             =
     fail ("cannot convert " ++ showTm u ++ " ≁ " ++ showTm v)
 
@@ -756,6 +878,14 @@ data _≈[_]_ {n} : Tm n → Sig → Tm n → Set where
                  pathP A a b ≈[ σ ] pathP A′ a′ b′
   ≈-cong-plam : ∀ {σ t t′} → t ≈[ σ ] t′ → plam t ≈[ σ ] plam t′
   ≈-cong-papp : ∀ {σ p p′ r r′} → p ≈[ σ ] p′ → r ≈[ σ ] r′ → papp p r ≈[ σ ] papp p′ r′
+  ≈-coe00     : ∀ {σ A e} → coe i0 i0 A e ≈[ σ ] e
+  ≈-coe11     : ∀ {σ A e} → coe i1 i1 A e ≈[ σ ] e
+  ≈-hcom00    : ∀ {σ A x u0 u1 c} → hcom i0 i0 A x u0 u1 c ≈[ σ ] inst c x
+  ≈-hcom11    : ∀ {σ A x u0 u1 c} → hcom i1 i1 A x u0 u1 c ≈[ σ ] inst c x
+  ≈-hcom01-0  : ∀ {σ A u0 u1 c} → hcom i0 i1 A i0 u0 u1 c ≈[ σ ] inst u0 i1
+  ≈-hcom10-0  : ∀ {σ A u0 u1 c} → hcom i1 i0 A i0 u0 u1 c ≈[ σ ] inst u0 i0
+  ≈-hcom01-1  : ∀ {σ A u0 u1 c} → hcom i0 i1 A i1 u0 u1 c ≈[ σ ] inst u1 i1
+  ≈-hcom10-1  : ∀ {σ A u0 u1 c} → hcom i1 i0 A i1 u0 u1 c ≈[ σ ] inst u1 i0
 
 ------------------------------------------------------------------------
 -- Spec: bidirectional judgments.
@@ -1082,6 +1212,27 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl
     → σ , Γ ⊢[ m ] papp p r ⇒ inst A r
 
+  ⇒-coe : ∀ {m r s A e}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] r ⇐ ivl
+    → σ , Γ ⊢[ m ] s ⇐ ivl
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
+    → σ , Γ ⊢[ m ] e ⇐ inst A r
+    → σ , Γ ⊢[ m ] coe r s A e ⇒ inst A s
+
+  ⇒-hcom : ∀ {m r s A x u0 u1 c}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] r ⇐ ivl
+    → σ , Γ ⊢[ m ] s ⇐ ivl
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ
+    → σ , Γ ⊢[ m ] x ⇐ ivl
+    → σ , ext Γ reuse ivl ⊢[ m ] u0 ⇐ wk (inst A i0)
+    → σ , ext Γ reuse ivl ⊢[ m ] u1 ⇐ wk (inst A i1)
+    → σ , ext Γ reuse ivl ⊢[ m ] c ⇐ A
+    → inst u0 r ≈[ σ ] inst c i0
+    → inst u1 r ≈[ σ ] inst c i1
+    → σ , Γ ⊢[ m ] hcom r s A x u0 u1 c ⇒ inst A x
+
 data _,_⊢[_]_⇐_ σ Γ where
   ⇐-conv : ∀ {m e A B}
     → σ , Γ ⊢[ m ] e ⇒ B
@@ -1278,6 +1429,25 @@ notIvl k σ T with whnf k σ T
 ... | ok ivl = fail "interval sort I is not a type"
 ... | ok _   = ok tt
 
+mutual
+  checkKan : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
+  checkKan k σ A = checkKanOf k σ A (coeTyView A)
+
+  checkKanOf : ∀ {n} → ℕ → Sig → (A : Tm n) → CoeTyView A → Result ⊤
+  checkKanOf _ _ .nat              ctv-nat     = ok tt
+  checkKanOf _ _ .unit             ctv-unit    = ok tt
+  checkKanOf _ _ .empty            ctv-empty   = ok tt
+  checkKanOf _ _ .f32ty            ctv-f32ty   = ok tt
+  checkKanOf _ _ .(word wbool [])  ctv-wbool   = ok tt
+  checkKanOf _ _ .(dty _)          (ctv-dty _) = ok tt
+  checkKanOf k σ .(prod B C)       (ctv-prod B C) =
+    checkKan k σ B >> checkKan k σ C
+  checkKanOf k σ .(pi q B C)       (ctv-pi q B C) =
+    (if eqQty q reuse then isCopy k σ B >>= guard notCopy else ok tt) >>
+    checkKan k σ B >> checkKan k σ C
+  checkKanOf _ _ A                 (ctv-no .A) =
+    fail ("coe requires a Kan fibrant type family, got " ++ showTm A)
+
 i64two : ∀ {n} → Tm n
 i64two = word (wlit ki64 2) []
 
@@ -1362,6 +1532,10 @@ mutual
   hasSelf s (pathP A a b)  = hasSelf s A ∨ hasSelf s a ∨ hasSelf s b
   hasSelf s (plam t)       = hasSelf s t
   hasSelf s (papp p r)     = hasSelf s p ∨ hasSelf s r
+  hasSelf s (coe r u A e)  = hasSelf s r ∨ hasSelf s u ∨ hasSelf s A ∨ hasSelf s e
+  hasSelf s (hcom r u A x u0 u1 c) =
+    hasSelf s r ∨ hasSelf s u ∨ hasSelf s A ∨ hasSelf s x ∨
+    hasSelf s u0 ∨ hasSelf s u1 ∨ hasSelf s c
   hasSelf _ _              = false
 
   hasSelfList : ∀ {n} → List ℕ → List (Tm n) → Bool
@@ -1558,6 +1732,8 @@ mutual
   tail-go B (pathP A a b) false nb eq = absent-only B (pathP A a b) nb eq refl
   tail-go B (plam t) false nb eq = absent-only B (plam t) nb eq refl
   tail-go B (papp p r) false nb eq = absent-only B (papp p r) nb eq refl
+  tail-go B (coe r s A e) false nb eq = absent-only B (coe r s A e) nb eq refl
+  tail-go B (hcom r s A x u0 u1 c) false nb eq = absent-only B (hcom r s A x u0 u1 c) nb eq refl
 
   -- Carry the view as an argument so unfCall reduces on it.
   unf-go : ∀ {n} (B : List ℕ) (s f : Tm n) (v : StepFun f)
@@ -1626,6 +1802,8 @@ mutual
   call-ok _ (pathP _ _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (plam _) eq = ⊥-elim (boom refl eq)
   call-ok _ (papp _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (coe _ _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (hcom _ _ _ _ _ _ _) eq = ⊥-elim (boom refl eq)
 
 -- guardedTail B t ≡ true reflects GuardedTail B t.
 guardedTail-reflects : ∀ {n} (B : List ℕ) (t : Tm n) → guardedTail B t ≡ true → GuardedTail B t
@@ -1688,6 +1866,10 @@ mutual
   occℕ i (pathP A a b)  = occℕ (suc i) A ∨ occℕ i a ∨ occℕ i b
   occℕ i (plam t)       = occℕ (suc i) t
   occℕ i (papp p r)     = occℕ i p ∨ occℕ i r
+  occℕ i (coe r s A e)  = occℕ i r ∨ occℕ i s ∨ occℕ (suc i) A ∨ occℕ i e
+  occℕ i (hcom r s A x u0 u1 c) =
+    occℕ i r ∨ occℕ i s ∨ occℕ (suc i) A ∨ occℕ i x ∨
+    occℕ (suc i) u0 ∨ occℕ (suc i) u1 ∨ occℕ (suc i) c
   occℕ _ _              = false
 
   occℕList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -1871,6 +2053,8 @@ pairStep-ok _ i1 ()
 pairStep-ok _ (pathP _ _ _) ()
 pairStep-ok _ (plam _) ()
 pairStep-ok _ (papp _ _) ()
+pairStep-ok _ (coe _ _ _ _) ()
+pairStep-ok _ (hcom _ _ _ _ _ _ _) ()
 
 guardedStep-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedStep B t ≡ ok tt → StepGuard B t
 guardedStep-ok B (lam _ _ t) eq = sg-lam (pairStep-ok B t eq)
@@ -1920,6 +2104,8 @@ guardedStep-ok _ i1 ()
 guardedStep-ok _ (pathP _ _ _) ()
 guardedStep-ok _ (plam _) ()
 guardedStep-ok _ (papp _ _) ()
+guardedStep-ok _ (coe _ _ _ _) ()
+guardedStep-ok _ (hcom _ _ _ _ _ _ _) ()
 
 unfold-from : ∀ {n} k σ (B : List ℕ) (f : Tm n)
   → (whnf k σ f >>= guardedStep B) ≡ ok tt → UnfoldGuard k σ B f
@@ -1970,6 +2156,10 @@ mutual
   occurs x (pathP A a b)  = occurs (suc x) A ∨ occurs x a ∨ occurs x b
   occurs x (plam t)       = occurs (suc x) t
   occurs x (papp p r)     = occurs x p ∨ occurs x r
+  occurs x (coe r s A e)  = occurs x r ∨ occurs x s ∨ occurs (suc x) A ∨ occurs x e
+  occurs x (hcom r s A y u0 u1 c) =
+    occurs x r ∨ occurs x s ∨ occurs (suc x) A ∨ occurs x y ∨
+    occurs (suc x) u0 ∨ occurs (suc x) u1 ∨ occurs (suc x) c
   occurs _ _              = false
 
   occursList : ∀ {n} → Fin n → List (Tm n) → Bool
@@ -2033,6 +2223,10 @@ mutual
   occursD i (pathP A a b)  = occursD i A ∨ occursD i a ∨ occursD i b
   occursD i (plam t)       = occursD i t
   occursD i (papp p r)     = occursD i p ∨ occursD i r
+  occursD i (coe r s A e)  = occursD i r ∨ occursD i s ∨ occursD i A ∨ occursD i e
+  occursD i (hcom r s A x u0 u1 c) =
+    occursD i r ∨ occursD i s ∨ occursD i A ∨ occursD i x ∨
+    occursD i u0 ∨ occursD i u1 ∨ occursD i c
   occursD _ _              = false
 
   occursDList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -2102,6 +2296,9 @@ mentionsAcc (suc k) (acc rs) σ i stack t = go t
     go (pathP A a b)    = go A ∨ go a ∨ go b
     go (plam u)         = go u
     go (papp p r)       = go p ∨ go r
+    go (coe r s A e)    = go r ∨ go s ∨ go A ∨ go e
+    go (hcom r s A x u0 u1 c) =
+      go r ∨ go s ∨ go A ∨ go x ∨ go u0 ∨ go u1 ∨ go c
 
     gos : ∀ {m} → List (Tm m) → Bool
     gos []       = false
@@ -2169,6 +2366,11 @@ mutual
   absentGo k σ i seen (pathP A a b)  = absentD k σ i seen A ∧ absentD k σ i seen a ∧ absentD k σ i seen b
   absentGo k σ i seen (plam t)       = absentD k σ i seen t
   absentGo k σ i seen (papp p r)     = absentD k σ i seen p ∧ absentD k σ i seen r
+  absentGo k σ i seen (coe r s A e)  =
+    absentD k σ i seen r ∧ absentD k σ i seen s ∧ absentD k σ i seen A ∧ absentD k σ i seen e
+  absentGo k σ i seen (hcom r s A x u0 u1 c) =
+    absentD k σ i seen r ∧ absentD k σ i seen s ∧ absentD k σ i seen A ∧ absentD k σ i seen x ∧
+    absentD k σ i seen u0 ∧ absentD k σ i seen u1 ∧ absentD k σ i seen c
   absentGo k σ i seen (dty j)        = absentData k σ i seen j
   absentGo _ _ _ _ _                 = true
 
@@ -2515,6 +2717,8 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (nu (pathP _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (plam _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (papp _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (coe _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (hcom _ _ _ _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (var _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep typ (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (pi _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -2558,6 +2762,8 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (pathP _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (plam _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (papp _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (coe _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (hcom _ _ _ _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
 famGoalOf-step {T = var _} ()
 famGoalOf-step {T = typ} ()
 famGoalOf-step {T = pi _ _ _} ()
@@ -2601,6 +2807,8 @@ famGoalOf-step {T = i1} ()
 famGoalOf-step {T = pathP _ _ _} ()
 famGoalOf-step {T = plam _} ()
 famGoalOf-step {T = papp _ _} ()
+famGoalOf-step {T = coe _ _ _ _} ()
+famGoalOf-step {T = hcom _ _ _ _ _ _ _} ()
 
 -- i64 is the I64 type. word (wty ki64) is not a second one.
 kindOfWord : ∀ {n} → Tm n → Maybe WKind
@@ -3125,6 +3333,47 @@ mutual
       combine m pu ru >>= λ uses →
       ok (inst A r , uses)
 
+  -- ⇒-coe; not in run
+  infer′ k σ rs Γ (coe r s A e) m _ =
+    if eqMode m run then fail "no promotion: coe in run mode"
+    else
+      check k σ rs Γ m r ivl >>= λ ru →
+      check k σ rs Γ m s ivl >>= λ su-u →
+      check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>
+      checkKan k σ A >>
+      check k σ rs Γ m e (inst A r) >>= λ eu →
+      combine m ru su-u >>= λ rsu →
+      combine m rsu eu >>= λ uses →
+      ok (inst A s , uses)
+
+  -- ⇒-hcom; not in run
+  infer′ k σ rs Γ (hcom r s A x u0 u1 c) m _ =
+    if eqMode m run then fail "no promotion: hcom in run mode"
+    else
+      check k σ rs Γ m r ivl >>= λ ru →
+      check k σ rs Γ m s ivl >>= λ su-u →
+      check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>
+      check k σ rs Γ m x ivl >>= λ xu →
+      check k σ (extRec rs false false) (ext Γ reuse ivl) m u0 (wk (inst A i0)) >>= λ u0s′ →
+      let (b0 , u0u) = headTailU u0s′ in
+      checkBound m reuse b0 >>
+      check k σ (extRec rs false false) (ext Γ reuse ivl) m u1 (wk (inst A i1)) >>= λ u1s′ →
+      let (b1 , u1u) = headTailU u1s′ in
+      checkBound m reuse b1 >>
+      check k σ (extRec rs false false) (ext Γ reuse ivl) m c A >>= λ cs′ →
+      let (bc , cu) = headTailU cs′ in
+      checkBound m reuse bc >>
+      (conv k σ (inst u0 r) (inst c i0) orFuel
+       conv k σ (bdry k σ (ext Γ reuse ivl) (instσ r) u0)
+                (bdry k σ (ext Γ reuse ivl) (instσ i0) c)) >>
+      (conv k σ (inst u1 r) (inst c i1) orFuel
+       conv k σ (bdry k σ (ext Γ reuse ivl) (instσ r) u1)
+                (bdry k σ (ext Γ reuse ivl) (instσ i1) c)) >>
+      combine m ru su-u >>= λ rsu →
+      combine m rsu xu >>= λ rsxu →
+      combine m (combineAlt m (combineAlt m u0u u1u) cu) rsxu >>= λ uses →
+      ok (inst A x , uses)
+
   -- Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
   -- along an endpoint substitution τ : Fin m → Tm n, inferring the
   -- direct subterm p₀ in spec mode.
@@ -3199,6 +3448,40 @@ mutual
         r′ = bdry k σ Γ′ τ r₀
         w  = whnf k σ r′
     in bdryPapp k σ Γ′ τ p₀ p′ r′ w (iEndView w)
+  bdry k σ Γ′ τ (coe r₀ s₀ A₀ e₀) =
+    let r′ = bdry k σ Γ′ τ r₀
+        s′ = bdry k σ Γ′ τ s₀
+        A′ = bdry k σ (ext Γ′ reuse ivl) (lifts τ) A₀
+        e′ = bdry k σ Γ′ τ e₀
+    in if synEq r′ s′ then e′ else coe r′ s′ A′ e′
+  bdry k σ Γ′ τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) =
+    let r′  = bdry k σ Γ′ τ r₀
+        s′  = bdry k σ Γ′ τ s₀
+        A′  = bdry k σ (ext Γ′ reuse ivl) (lifts τ) A₀
+        x′  = bdry k σ Γ′ τ x₀
+        u0′ = bdry k σ (ext Γ′ reuse ivl) (lifts τ) u0₀
+        u1′ = bdry k σ (ext Γ′ reuse ivl) (lifts τ) u1₀
+        c′  = bdry k σ (ext Γ′ reuse ivl) (lifts τ) c₀
+        w   = whnf k σ x′
+    in bdryHcom k σ Γ′ τ s₀ x₀ u0₀ u1₀ c₀ r′ s′ A′ x′ u0′ u1′ c′ (synEq r′ s′) w (iEndView w)
+
+  bdryHcomSub : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → Tm m → Tm (suc m)
+    → Result (UseVec m) → Tm n → Tm n
+  bdryHcomSub k σ Γ′ τ e₀ u₀ (ok _)   _  = bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ e₀) τ) u₀
+  bdryHcomSub _ _ _  _ _  _  (fail _) fb = fb
+
+  bdryHcom : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n)
+    → Tm m → Tm m → Tm (suc m) → Tm (suc m) → Tm (suc m)
+    → Tm n → Tm n → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n)
+    → Bool → (w : Result (Tm n)) → IEndView w → Tm n
+  bdryHcom k σ Γ′ τ _  x₀ _   _   c₀ _  _  _  x′ _   _   c′ true  _        _           =
+    bdryHcomSub k σ Γ′ τ x₀ c₀ (check k σ neutralRec Γ′ spec x₀ ivl) (inst c′ x′)
+  bdryHcom k σ Γ′ τ s₀ _  u0₀ _   _  _  s′ _  _  u0′ _   _  false .(ok i0) iev-i0      =
+    bdryHcomSub k σ Γ′ τ s₀ u0₀ (check k σ neutralRec Γ′ spec s₀ ivl) (inst u0′ s′)
+  bdryHcom k σ Γ′ τ s₀ _  _   u1₀ _  _  s′ _  _  _   u1′ _  false .(ok i1) iev-i1      =
+    bdryHcomSub k σ Γ′ τ s₀ u1₀ (check k σ neutralRec Γ′ spec s₀ ivl) (inst u1′ s′)
+  bdryHcom _ _ _  _ _  _  _   _   _  r′ s′ A′ x′ u0′ u1′ c′ false w        (iev-no .w) =
+    hcom r′ s′ A′ x′ u0′ u1′ c′
 
   bdryList : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → List (Tm m) → List (Tm n)
   bdryList _ _ _  _ []       = []
@@ -3654,6 +3937,15 @@ mutual
     seedWalk k σ B (ext Γ reuse ivl) m A >> seedWalk k σ B Γ m a >> seedWalk k σ B Γ m b
   seedWalk k σ B Γ m (plam t)    = seedWalk k σ B (ext Γ reuse ivl) m t
   seedWalk k σ B Γ m (papp p r)  = seedWalk k σ B Γ m p >> seedWalk k σ B Γ m r
+  seedWalk k σ B Γ m (coe r s A e) =
+    seedWalk k σ B Γ m r >> seedWalk k σ B Γ m s >>
+    seedWalk k σ B (ext Γ reuse ivl) m A >> seedWalk k σ B Γ m e
+  seedWalk k σ B Γ m (hcom r s A x u0 u1 c) =
+    seedWalk k σ B Γ m r >> seedWalk k σ B Γ m s >>
+    seedWalk k σ B (ext Γ reuse ivl) m A >> seedWalk k σ B Γ m x >>
+    seedWalk k σ B (ext Γ reuse ivl) m u0 >>
+    seedWalk k σ B (ext Γ reuse ivl) m u1 >>
+    seedWalk k σ B (ext Γ reuse ivl) m c
   seedWalk _ _ _ _ _ _           = ok tt
 
   seedWalkList : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → List (Tm n) → Result ⊤
@@ -3777,6 +4069,13 @@ mutual
   mentions (pathP A a b)  = cats (mentions A) (cats (mentions a) (mentions b))
   mentions (plam t)       = mentions t
   mentions (papp p r)     = cats (mentions p) (mentions r)
+  mentions (coe r s A e)  = cats (mentions r) (cats (mentions s) (cats (mentions A) (mentions e)))
+  mentions (hcom r s A x u0 u1 c) =
+    cats (mentions r)
+      (cats (mentions s)
+        (cats (mentions A)
+          (cats (mentions x)
+            (cats (mentions u0) (cats (mentions u1) (mentions c))))))
   mentions _              = []
 
   mentionsList : ∀ {n} → List (Tm n) → List ℕ

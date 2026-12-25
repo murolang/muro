@@ -1334,6 +1334,11 @@ defmodule Muro.Mutate do
   defp rebuild({:pathp, x, _, _, _}, [ty, a, b]), do: {:pathp, x, ty, a, b}
   defp rebuild({:plam, x, _}, [t]), do: {:plam, x, t}
   defp rebuild({:papp, _, _}, [p, r]), do: {:papp, p, r}
+  defp rebuild({:coe, _, _, i, _, _}, [r, s, a, e]), do: {:coe, r, s, i, a, e}
+
+  defp rebuild({:hcom, _, _, j, _, _, k0, _, k1, _, jc, _}, [r, s, a, x, u0, u1, c]),
+    do: {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}
+
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
   defp rebuild({:memp, _, x, _}, [e, p]), do: {:memp, e, x, p}

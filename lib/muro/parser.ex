@@ -113,7 +113,9 @@ defmodule Muro.Parser do
     "lam" => :lam,
     "matchEmpty" => :match_empty,
     "match" => :match,
-    "rewrite" => :rewrite
+    "rewrite" => :rewrite,
+    "coe" => :coe,
+    "hcom" => :hcom
   }
 
   def parse(src) when is_binary(src) do
@@ -6056,6 +6058,12 @@ defmodule Muro.Parser do
 
       :rewrite ->
         parse_rwt(s)
+
+      :coe ->
+        parse_coe(s)
+
+      :hcom ->
+        parse_hcom(s)
     end
   end
 
@@ -6690,6 +6698,44 @@ defmodule Muro.Parser do
          {:ok, rest} <- kw(skip(rest), "in"),
          {:ok, t, rest} <- parse_term(skip(rest), 0) do
       ok_node(loc, {:rwt, eq, x, p, t}, 3, rest)
+    end
+  end
+
+  defp parse_ivl_line(s) do
+    with {:ok, rest} <- tok(skip(s), "("),
+         {:ok, rest} <- eat_lam(skip(rest)),
+         {:ok, x, rest} <- parse_motive_binder(skip(rest)),
+         {:ok, rest} <- either_tok(skip(rest), Words.arrow_words()),
+         {:ok, body, rest} <- parse_term(skip(rest), 0),
+         {:ok, rest} <- tok(skip(rest), ")") do
+      {:ok, x, body, rest}
+    end
+  end
+
+  defp parse_coe(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "coe"),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, s1, rest} <- parse_atom(skip(rest)),
+         {:ok, i, a, rest} <- parse_ivl_line(rest),
+         {:ok, e, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:coe, r, s1, i, a, e}, 4, rest)
+    end
+  end
+
+  defp parse_hcom(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "hcom"),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, s1, rest} <- parse_atom(skip(rest)),
+         {:ok, j, a, rest} <- parse_ivl_line(rest),
+         {:ok, x, rest} <- parse_atom(skip(rest)),
+         {:ok, k0, u0, rest} <- parse_ivl_line(rest),
+         {:ok, k1, u1, rest} <- parse_ivl_line(rest),
+         {:ok, jc, c, rest} <- parse_ivl_line(rest) do
+      ok_node(loc, {:hcom, r, s1, j, a, x, k0, u0, k1, u1, jc, c}, 7, rest)
     end
   end
 
