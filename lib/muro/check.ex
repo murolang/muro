@@ -585,11 +585,16 @@ defmodule Muro.Check do
   # A saturated library Nat run on values this walk can close is the
   # integer `agda/Muro/NatPrim.agda` equates with that run. The run is
   # in `nat_ops` only when it is a `run` and every global it reaches is
-  # pinned in this book. Closing does not call `whnf`. `times`, `quot`,
-  # and `rem` of a closed zero do not force the other argument, and an
-  # argument that does not close is `:miss`, so the clauses still run.
-  # A fuel miss inside this walk is `:miss` too: the ordinary unfolding
-  # keeps the fuel it was given.
+  # pinned in this book. `times`, `quot`, and `rem` of a closed zero do
+  # not force the other argument.
+  #
+  # Two misses stay apart. `:miss` means the head is not a pinned Nat
+  # run, so the `Le` walk may take one weak-head step. `:pinned_miss`
+  # means the head is in `nat_ops` and an argument did not close, or the
+  # fuel inside that run ran out. Callers do not step a `:pinned_miss`.
+  # Ordinary unfolding then keeps the fuel it was given. Stepping `plus`
+  # of a numeral and an open term would walk the successor chain and
+  # miss again on every peel.
   defp nat_fast(k, book, t, unfold) do
     case nat_spine(t, []) do
       {:ok, name, args} ->
@@ -604,7 +609,10 @@ defmodule Muro.Check do
             end
 
           op ->
-            nat_apply(k, book, op, args, unfold)
+            case nat_apply(k, book, op, args, unfold) do
+              :miss -> :pinned_miss
+              other -> other
+            end
         end
 
       :error ->
@@ -613,12 +621,12 @@ defmodule Muro.Check do
   end
 
   defp eval_le(k, book, [m, n], unfold) do
-    case close_nat(k, book, m, unfold) do
+    case close_le(k, book, m, unfold) do
       {:ok, 0} ->
         {:ok, :unit}
 
       {:ok, mv} ->
-        case close_nat(k, book, n, unfold) do
+        case close_le(k, book, n, unfold) do
           {:ok, nv} -> {:ok, if(mv <= nv, do: :unit, else: :empty)}
           _ -> :miss
         end
@@ -717,58 +725,103 @@ defmodule Muro.Check do
   defp cmp_ctor(_, _), do: "eq"
 
   # Already a numeral or a successor spine: no fuel. Anything else spends
-  # one step. An application is only a library Nat run, not a general
-  # reduction. A definition unfolds once when its mode allows it.
-  defp close_nat(k, book, t, unfold) do
+  # one step. A library Nat run closes as that integer. `Le` also takes
+  # one weak-head step of any other application and closes what comes
+  # back. An accumulator returns a successor spine whose tail is still a
+  # call; closing that call once makes the first `Le` step a numeral,
+  # instead of walking the same spine again on every peel. That step stays
+  # out of `plus` and the other Nat runs: a `:pinned_miss` returns
+  # immediately, and ordinary unfolding peels those runs as before.
+  # Closing both arguments there would evaluate a branching user run at
+  # every level. A definition unfolds once when its mode allows it.
+  defp close_nat(k, book, t, unfold), do: close_num(k, book, t, unfold, false)
+
+  defp close_le(k, book, t, unfold), do: close_num(k, book, t, unfold, true)
+
+  defp close_num(k, book, t, unfold, step) do
     case Word.nat_closed(t) do
       {:ok, n} -> {:ok, n}
-      :error -> close_open(k, book, t, unfold)
+      :error -> close_open(k, book, t, unfold, step)
     end
   end
 
-  defp close_open(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
+  defp close_open(0, _book, _t, _unfold, _step), do: {:error, @out_of_fuel}
 
-  defp close_open(k, book, {:su, u}, unfold) do
-    case close_nat(k - 1, book, u, unfold) do
+  defp close_open(k, book, {:su, u}, unfold, step) do
+    case close_num(k - 1, book, u, unfold, step) do
       {:ok, n} -> {:ok, n + 1}
       other -> other
     end
   end
 
-  defp close_open(k, book, {:ann, e, _}, unfold), do: close_nat(k - 1, book, e, unfold)
+  defp close_open(k, book, {:ann, e, _}, unfold, step),
+    do: close_num(k - 1, book, e, unfold, step)
 
-  defp close_open(k, book, {:app, _, _} = t, unfold) do
+  defp close_open(k, book, {:app, f, a} = t, unfold, step) do
     case nat_fast(k - 1, book, t, unfold) do
-      {:ok, :ze} -> {:ok, 0}
-      {:ok, {:nat, n}} when is_integer(n) and n >= 0 -> {:ok, n}
-      _ -> :miss
+      {:ok, :ze} ->
+        {:ok, 0}
+
+      {:ok, {:nat, n}} when is_integer(n) and n >= 0 ->
+        {:ok, n}
+
+      # Not a pinned Nat run. Only the `Le` walk steps. One weak-head
+      # step unfolds a user `run` the same way `whnf` would. A stuck
+      # call misses instead of stepping the same application again.
+      :miss when step ->
+        close_app(k - 1, book, f, a, unfold)
+
+      # `:pinned_miss` is a pinned Nat run whose argument did not close.
+      # Leave it for ordinary unfolding. A host value that is not a
+      # numeral misses the same way.
+      _ ->
+        :miss
     end
   end
 
-  defp close_open(k, book, {:slen, u}, unfold) do
+  defp close_open(k, book, {:slen, u}, unfold, _step) do
     case close_str(k - 1, book, u, unfold) do
       {:ok, bin} -> {:ok, Print.scalar_count(bin)}
       other -> other
     end
   end
 
-  defp close_open(k, book, {:def, name}, unfold) do
+  defp close_open(k, book, {:def, name}, unfold, step) do
     case lookup_def(book, name) do
       {:ok, %{kind: kind}} when kind in [:param, :axiom] ->
         :miss
 
       {:ok, %{mode: :run, body: body}} ->
-        close_nat(k - 1, book, body, unfold)
+        close_num(k - 1, book, body, unfold, step)
 
       {:ok, %{body: body}} when unfold == :all ->
-        close_nat(k - 1, book, body, unfold)
+        close_num(k - 1, book, body, unfold, step)
 
       _ ->
         :miss
     end
   end
 
-  defp close_open(_k, _book, _t, _unfold), do: :miss
+  defp close_open(_k, _book, _t, _unfold, _step), do: :miss
+
+  defp close_app(k, _book, _f, _a, _unfold) when k <= 0, do: {:error, @out_of_fuel}
+
+  defp close_app(k, book, f, a, unfold) do
+    case whnf_call(k, book, {:app, f, a}, unfold) do
+      {:ok, {:app, f1, a1}} ->
+        if f1 == f and a1 == a do
+          :miss
+        else
+          close_le(k - 1, book, {:app, f1, a1}, unfold)
+        end
+
+      {:ok, t1} ->
+        close_le(k - 1, book, t1, unfold)
+
+      {:error, _} = err ->
+        err
+    end
+  end
 
   defp close_str(0, _book, _t, _unfold), do: {:error, @out_of_fuel}
   defp close_str(_k, _book, {:slit, bin}, _unfold) when is_binary(bin), do: {:ok, bin}
@@ -811,8 +864,14 @@ defmodule Muro.Check do
 
   defp whnf(k, book, {:app, _, _} = t, unfold) do
     case nat_fast(k, book, t, unfold) do
-      {:ok, v} -> {:ok, v}
-      :miss -> whnf_call(k, book, t, unfold)
+      {:ok, v} ->
+        {:ok, v}
+
+      # `:miss` is not a pinned Nat run. `:pinned_miss` is a pinned run
+      # whose argument did not close. Both continue with ordinary
+      # unfolding, which keeps the fuel this call was given.
+      miss when miss in [:miss, :pinned_miss] ->
+        whnf_call(k, book, t, unfold)
     end
   end
 
