@@ -124,6 +124,7 @@ import Muro.Tower.Wall
 import Muro.Tower.Migrate
 import Muro.Tower.Migrate.VM
 import Muro.Tower.Control
+import Muro.Tower.Skew
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither
