@@ -445,6 +445,12 @@ defmodule Muro.Fill.Enum do
   def erase({:plam, _x, body}), do: {:plam, erase(body)}
   def erase({:papp, p, r}), do: {:papp, erase(p), erase(r)}
 
+  def erase({:coe, r, s, _i, a, e}),
+    do: {:coe, erase(r), erase(s), erase(a), erase(e)}
+
+  def erase({:hcom, r, s, _j, a, x, _k0, u0, _k1, u1, _jc, c}),
+    do: {:hcom, erase(r), erase(s), erase(a), erase(x), erase(u0), erase(u1), erase(c)}
+
   def erase({:mnat, scrut, motive, zero, suc}),
     do: {:mnat, erase(scrut), erase(motive), erase(zero), erase(suc)}
 
@@ -514,6 +520,18 @@ defmodule Muro.Fill.Enum do
   def subst({:papp, p, r}, name, replacement),
     do: {:papp, subst(p, name, replacement), subst(r, name, replacement)}
 
+  def subst({:coe, r, s, i, a, e}, name, replacement) do
+    {:coe, subst(r, name, replacement), subst(s, name, replacement), i,
+     subst_shadow(a, i, name, replacement), subst(e, name, replacement)}
+  end
+
+  def subst({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, replacement) do
+    {:hcom, subst(r, name, replacement), subst(s, name, replacement), j,
+     subst_shadow(a, j, name, replacement), subst(x, name, replacement), k0,
+     subst_shadow(u0, k0, name, replacement), k1, subst_shadow(u1, k1, name, replacement), jc,
+     subst_shadow(c, jc, name, replacement)}
+  end
+
   def subst(term, _name, _replacement), do: term
 
   defp subst_shadow(term, binder, binder, _replacement), do: term
@@ -569,6 +587,18 @@ defmodule Muro.Fill.Enum do
 
   defp refers?({:papp, p, r}, name, bound),
     do: refers?(p, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:coe, r, s, i, a, e}, name, bound) do
+    refers?(r, name, bound) or refers?(s, name, bound) or
+      refers?(a, name, MapSet.put(bound, i)) or refers?(e, name, bound)
+  end
+
+  defp refers?({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, bound) do
+    refers?(r, name, bound) or refers?(s, name, bound) or
+      refers?(a, name, MapSet.put(bound, j)) or refers?(x, name, bound) or
+      refers?(u0, name, MapSet.put(bound, k0)) or refers?(u1, name, MapSet.put(bound, k1)) or
+      refers?(c, name, MapSet.put(bound, jc))
+  end
 
   defp refers?(_other, _name, _bound), do: false
 

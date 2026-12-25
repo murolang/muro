@@ -494,7 +494,9 @@ defmodule Muro.EmitWgslTest do
                :rwt,
                :matom,
                :pathp,
-               :plam
+               :plam,
+               :coe,
+               :hcom
              ])
   end
 

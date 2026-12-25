@@ -91,3 +91,59 @@ def funext2 : evidence Π (-A : Type) → Π (-B : Type) →
   λ (-h2 : Π (x : A) → {f x ≡ g x : (_ : I) → B}) →
   λ (H : Π (x : A) → {h1 x ≡ h2 x : (_ : I) → {f x ≡ g x : (_ : I) → B}}) →
     λ (i : I) → λ (j : I) → λ (x : A) → H x @ i @ j
+
+def symP : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+                    Π (p : {a ≡ b : (_ : I) → A}) →
+                    {b ≡ a : (_ : I) → A} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (j : I) → hcom i0 i1 (λ _ → A) j (λ k → p @ k) (λ _ → a) (λ _ → a)
+
+def transP : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) → Π (-c : A) →
+                      Π (p : {a ≡ b : (_ : I) → A}) →
+                      Π (q : {b ≡ c : (_ : I) → A}) →
+                      {a ≡ c : (_ : I) → A} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) → λ (-c : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {b ≡ c : (_ : I) → A}) →
+    λ (j : I) → hcom i0 i1 (λ _ → A) j (λ _ → a) (λ k → q @ k) (λ k → p @ k)
+
+def symP_refl : evidence Π (-A : Type) → Π (a : A) →
+                         {reflP A a ≡ symP A a a (reflP A a) :
+                           (_ : I) → {a ≡ a : (_ : I) → A}} :=
+  λ (-A : Type) → λ (a : A) →
+    λ (y : I) → λ (x : I) → hcom i0 y (λ _ → A) x (λ _ → a) (λ _ → a) (λ _ → a)
+
+def transP_refl_r : evidence Π (-A : Type) → Π (a : A) → Π (b : A) →
+                             Π (p : {a ≡ b : (_ : I) → A}) →
+                             {(λ (x : I) → p @ x) ≡ transP A a b b p (reflP A b) :
+                               (_ : I) → {a ≡ b : (_ : I) → A}} :=
+  λ (-A : Type) → λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (y : I) → λ (x : I) → hcom i0 y (λ _ → A) x (λ _ → a) (λ _ → b) (λ k → p @ k)
+
+def symP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                     Π (p : {x ≡ y : (_ : I) → A}) →
+                     Π (-q : {x ≡ y : (_ : I) → A}) →
+                     Π (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                     {q ≡ p : (_ : I) → {x ≡ y : (_ : I) → A}} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+  λ (-q : {x ≡ y : (_ : I) → A}) →
+  λ (s : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+    symP {x ≡ y : (_ : I) → A} p q s
+
+def transP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                       Π (p : {x ≡ y : (_ : I) → A}) →
+                       Π (-q : {x ≡ y : (_ : I) → A}) →
+                       Π (-r : {x ≡ y : (_ : I) → A}) →
+                       Π (s1 : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                       Π (s2 : {q ≡ r : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                       {p ≡ r : (_ : I) → {x ≡ y : (_ : I) → A}} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+  λ (-q : {x ≡ y : (_ : I) → A}) →
+  λ (-r : {x ≡ y : (_ : I) → A}) →
+  λ (s1 : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+  λ (s2 : {q ≡ r : (_ : I) → {x ≡ y : (_ : I) → A}}) →
+    transP {x ≡ y : (_ : I) → A} p q r s1 s2

@@ -331,6 +331,22 @@ defmodule Muro.Print do
     wrap(prec, :app, "#{fmt(p, names, :app)} @ #{fmt(r, names, :app)}")
   end
 
+  defp fmt({:coe, r, s, i, a, e}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "coe #{fmt(r, names, :app)} #{fmt(s, names, :app)} (λ (#{i} : I) → #{fmt(a, [i | names], :none)}) #{fmt(e, names, :app)}"
+    )
+  end
+
+  defp fmt({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "hcom #{fmt(r, names, :app)} #{fmt(s, names, :app)} (λ (#{j} : I) → #{fmt(a, [j | names], :none)}) #{fmt(x, names, :app)} (λ (#{k0} : I) → #{fmt(u0, [k0 | names], :none)}) (λ (#{k1} : I) → #{fmt(u1, [k1 | names], :none)}) (λ (#{jc} : I) → #{fmt(c, [jc | names], :none)})"
+    )
+  end
+
   defp fmt({:rwt, e, p, t}, names, _) do
     "rewrite #{fmt(e, names, :none)} motive (λ z → #{fmt(p, ["z" | names], :none)}) in #{fmt(t, names, :none)}"
   end

@@ -502,6 +502,13 @@ mutual
     cong₃ pathP <$>ᵐ same A A′ <*>ᵐ same a0 a0′ <*>ᵐ same a1 a1′
   same (plam t) (plam t′) = cong plam <$>ᵐ same t t′
   same (papp p r) (papp p′ r′) = cong₂ papp <$>ᵐ same p p′ <*>ᵐ same r r′
+  same (coe r s A e) (coe r′ s′ A′ e′) =
+    (λ { refl refl refl refl → refl })
+    <$>ᵐ same r r′ <*>ᵐ same s s′ <*>ᵐ same A A′ <*>ᵐ same e e′
+  same (hcom r s A x u0 u1 c) (hcom r′ s′ A′ x′ u0′ u1′ c′) =
+    (λ { refl refl refl refl refl refl refl → refl })
+    <$>ᵐ same r r′ <*>ᵐ same s s′ <*>ᵐ same A A′ <*>ᵐ same x x′
+    <*>ᵐ same u0 u0′ <*>ᵐ same u1 u1′ <*>ᵐ same c c′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)

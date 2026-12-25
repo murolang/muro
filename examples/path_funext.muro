@@ -37,3 +37,22 @@ def double-ext : evidence
 
 def double-at-3 : evidence {doubleAdd 3 ≡ doubleRec 3 : (_ : I) → Nat} :=
   happly Nat Nat (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext 3
+
+def double-ext-sym : evidence
+  {(λ (n : Nat) → doubleRec n) ≡ (λ (n : Nat) → doubleAdd n) : (_ : I) → Nat → Nat} :=
+  symP (Nat → Nat) (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext
+
+def double-roundtrip : evidence
+  {(λ (n : Nat) → doubleAdd n) ≡ (λ (n : Nat) → doubleAdd n) : (_ : I) → Nat → Nat} :=
+  transP (Nat → Nat)
+    (λ (n : Nat) → doubleAdd n)
+    (λ (n : Nat) → doubleRec n)
+    (λ (n : Nat) → doubleAdd n)
+    double-ext
+    double-ext-sym
+
+def coe-nat-fun : evidence {coe i0 i1 (λ (_ : I) → Nat → Nat) doubleAdd 3 ≡ 6 : Nat} :=
+  refl
+
+def coe-pair-nat : evidence {coe i0 i1 (λ (_ : I) → Nat × Nat) (3, 4) ≡ (3, 4) : Nat × Nat} :=
+  refl

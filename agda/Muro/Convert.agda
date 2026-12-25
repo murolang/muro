@@ -98,6 +98,13 @@ data Ne σ m where
   ne-letp    : ∀ {e t} → Ne σ m e → Ne σ m (letp e t)
   ne-ucons   : ∀ {s} → Ne σ m s → Ne σ m (ucons s)
   ne-papp    : ∀ {p r} → Ne σ m p → Ne σ m (papp p r)
+  ne-coe-r   : ∀ {r s A e} → Ne σ m r → Ne σ m (coe r s A e)
+  ne-coe-s0  : ∀ {s A e} → Ne σ m s → Ne σ m (coe i0 s A e)
+  ne-coe-s1  : ∀ {s A e} → Ne σ m s → Ne σ m (coe i1 s A e)
+  ne-hcom-r  : ∀ {r s A x u0 u1 c} → Ne σ m r → Ne σ m (hcom r s A x u0 u1 c)
+  ne-hcom-s0 : ∀ {s A x u0 u1 c} → Ne σ m s → Ne σ m (hcom i0 s A x u0 u1 c)
+  ne-hcom-s1 : ∀ {s A x u0 u1 c} → Ne σ m s → Ne σ m (hcom i1 s A x u0 u1 c)
+  ne-hcom-x  : ∀ {r s A x u0 u1 c} → OppEnd r s → Ne σ m x → Ne σ m (hcom r s A x u0 u1 c)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
 data Nf σ m where
@@ -224,6 +231,72 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] p ⟶ p′
     → σ ⊢[ m ] papp p r ⟶ papp p′ r
 
+  ι-coe00 : ∀ {A e}
+    → σ ⊢[ m ] coe i0 i0 A e ⟶ e
+
+  ι-coe11 : ∀ {A e}
+    → σ ⊢[ m ] coe i1 i1 A e ⟶ e
+
+  ι-coe-base : ∀ {r s A e}
+    → OppEnd r s → CoeBase A
+    → σ ⊢[ m ] coe r s A e ⟶ e
+
+  ι-coe-prod : ∀ {r s B C e}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (prod B C) e
+      ⟶ pair (coe r s B (fstTm e)) (coe r s C (sndTm e))
+
+  ι-coe-pi : ∀ {r s q B C f}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (pi q B C) f ⟶ coePi r s q B C f
+
+  coe-r : ∀ {r r′ s A e}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] coe r s A e ⟶ coe r′ s A e
+
+  coe-s0 : ∀ {s s′ A e}
+    → σ ⊢[ m ] s ⟶ s′
+    → σ ⊢[ m ] coe i0 s A e ⟶ coe i0 s′ A e
+
+  coe-s1 : ∀ {s s′ A e}
+    → σ ⊢[ m ] s ⟶ s′
+    → σ ⊢[ m ] coe i1 s A e ⟶ coe i1 s′ A e
+
+  ι-hcom00 : ∀ {A x u0 u1 c}
+    → σ ⊢[ m ] hcom i0 i0 A x u0 u1 c ⟶ inst c x
+
+  ι-hcom11 : ∀ {A x u0 u1 c}
+    → σ ⊢[ m ] hcom i1 i1 A x u0 u1 c ⟶ inst c x
+
+  ι-hcom01-0 : ∀ {A u0 u1 c}
+    → σ ⊢[ m ] hcom i0 i1 A i0 u0 u1 c ⟶ inst u0 i1
+
+  ι-hcom10-0 : ∀ {A u0 u1 c}
+    → σ ⊢[ m ] hcom i1 i0 A i0 u0 u1 c ⟶ inst u0 i0
+
+  ι-hcom01-1 : ∀ {A u0 u1 c}
+    → σ ⊢[ m ] hcom i0 i1 A i1 u0 u1 c ⟶ inst u1 i1
+
+  ι-hcom10-1 : ∀ {A u0 u1 c}
+    → σ ⊢[ m ] hcom i1 i0 A i1 u0 u1 c ⟶ inst u1 i0
+
+  hcom-r : ∀ {r r′ s A x u0 u1 c}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] hcom r s A x u0 u1 c ⟶ hcom r′ s A x u0 u1 c
+
+  hcom-s0 : ∀ {s s′ A x u0 u1 c}
+    → σ ⊢[ m ] s ⟶ s′
+    → σ ⊢[ m ] hcom i0 s A x u0 u1 c ⟶ hcom i0 s′ A x u0 u1 c
+
+  hcom-s1 : ∀ {s s′ A x u0 u1 c}
+    → σ ⊢[ m ] s ⟶ s′
+    → σ ⊢[ m ] hcom i1 s A x u0 u1 c ⟶ hcom i1 s′ A x u0 u1 c
+
+  hcom-x : ∀ {r s A x x′ u0 u1 c}
+    → OppEnd r s
+    → σ ⊢[ m ] x ⟶ x′
+    → σ ⊢[ m ] hcom r s A x u0 u1 c ⟶ hcom r s A x′ u0 u1 c
+
 ------------------------------------------------------------------------
 -- Normal forms do not step.
 ------------------------------------------------------------------------
@@ -259,6 +332,13 @@ ne-Spine (ne-app ne) (sp-snoc sp) = ne-Spine ne sp
 ne-Spine (ne-foreign ()) (sp-snoc sp)
 ne-Spine (ne-ucons _) ()
 ne-Spine (ne-papp _) ()
+ne-Spine (ne-coe-r _) ()
+ne-Spine (ne-coe-s0 _) ()
+ne-Spine (ne-coe-s1 _) ()
+ne-Spine (ne-hcom-r _) ()
+ne-Spine (ne-hcom-s0 _) ()
+ne-Spine (ne-hcom-s1 _) ()
+ne-Spine (ne-hcom-x _ _) ()
 
 ne-no-step ne-var ()
 ne-no-step (ne-def stuck) (δ lk al) = stuck lk al
@@ -282,6 +362,61 @@ ne-no-step (ne-ucons ne) ι-ucons-r = ne-unf ne
 ne-no-step (ne-ucons ne) (ucons-e s) = ne-no-step ne s
 ne-no-step (ne-papp (ne-foreign ())) pβ
 ne-no-step (ne-papp ne) (papp-p s) = ne-no-step ne s
+ne-no-step (ne-coe-r (ne-foreign ())) ι-coe00
+ne-no-step (ne-coe-r (ne-foreign ())) ι-coe11
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-base opp-01 _)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-base opp-10 _)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-10)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-r ne) (coe-r s) = ne-no-step ne s
+ne-no-step (ne-coe-r (ne-foreign ())) (coe-s0 _)
+ne-no-step (ne-coe-r (ne-foreign ())) (coe-s1 _)
+ne-no-step (ne-coe-s0 (ne-foreign ())) ι-coe00
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-base opp-01 _)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-prod opp-01)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-pi opp-01)
+ne-no-step (ne-coe-s0 _) (coe-r ())
+ne-no-step (ne-coe-s0 ne) (coe-s0 s) = ne-no-step ne s
+ne-no-step (ne-coe-s1 (ne-foreign ())) ι-coe11
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-base opp-10 _)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-prod opp-10)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-s1 _) (coe-r ())
+ne-no-step (ne-coe-s1 ne) (coe-s1 s) = ne-no-step ne s
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom00
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom11
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom01-0
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom10-0
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom01-1
+ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom10-1
+ne-no-step (ne-hcom-r ne) (hcom-r s) = ne-no-step ne s
+ne-no-step (ne-hcom-r (ne-foreign ())) (hcom-s0 _)
+ne-no-step (ne-hcom-r (ne-foreign ())) (hcom-s1 _)
+ne-no-step (ne-hcom-r (ne-foreign ())) (hcom-x opp-01 _)
+ne-no-step (ne-hcom-r (ne-foreign ())) (hcom-x opp-10 _)
+ne-no-step (ne-hcom-s0 (ne-foreign ())) ι-hcom00
+ne-no-step (ne-hcom-s0 (ne-foreign ())) ι-hcom01-0
+ne-no-step (ne-hcom-s0 (ne-foreign ())) ι-hcom01-1
+ne-no-step (ne-hcom-s0 _) (hcom-r ())
+ne-no-step (ne-hcom-s0 ne) (hcom-s0 s) = ne-no-step ne s
+ne-no-step (ne-hcom-s0 (ne-foreign ())) (hcom-x opp-01 _)
+ne-no-step (ne-hcom-s1 (ne-foreign ())) ι-hcom11
+ne-no-step (ne-hcom-s1 (ne-foreign ())) ι-hcom10-0
+ne-no-step (ne-hcom-s1 (ne-foreign ())) ι-hcom10-1
+ne-no-step (ne-hcom-s1 _) (hcom-r ())
+ne-no-step (ne-hcom-s1 ne) (hcom-s1 s) = ne-no-step ne s
+ne-no-step (ne-hcom-s1 (ne-foreign ())) (hcom-x opp-10 _)
+ne-no-step (ne-hcom-x opp-01 (ne-foreign ())) ι-hcom01-0
+ne-no-step (ne-hcom-x opp-10 (ne-foreign ())) ι-hcom10-0
+ne-no-step (ne-hcom-x opp-01 (ne-foreign ())) ι-hcom01-1
+ne-no-step (ne-hcom-x opp-10 (ne-foreign ())) ι-hcom10-1
+ne-no-step (ne-hcom-x opp-01 _) (hcom-r ())
+ne-no-step (ne-hcom-x opp-10 _) (hcom-r ())
+ne-no-step (ne-hcom-x opp-01 _) (hcom-s0 ())
+ne-no-step (ne-hcom-x opp-10 _) (hcom-s1 ())
+ne-no-step (ne-hcom-x _ ne) (hcom-x _ s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
 
 nf-no-step (nf-ne ne) s = ne-no-step ne s
@@ -364,6 +499,108 @@ det pβ pβ = refl
 det pβ (papp-p ())
 det (papp-p ()) pβ
 det (papp-p s) (papp-p s′) = cong (λ p → papp p _) (det s s′)
+det ι-coe00 ι-coe00 = refl
+det ι-coe00 (coe-r ())
+det ι-coe00 (coe-s0 ())
+det ι-coe11 ι-coe11 = refl
+det ι-coe11 (coe-r ())
+det ι-coe11 (coe-s1 ())
+det (ι-coe-base _ _) (ι-coe-base _ _) = refl
+det (ι-coe-base _ ()) (ι-coe-prod _)
+det (ι-coe-base _ ()) (ι-coe-pi _)
+det (ι-coe-base opp-01 _) (coe-r ())
+det (ι-coe-base opp-10 _) (coe-r ())
+det (ι-coe-base opp-01 _) (coe-s0 ())
+det (ι-coe-base opp-10 _) (coe-s1 ())
+det (ι-coe-prod _) (ι-coe-base _ ())
+det (ι-coe-prod _) (ι-coe-prod _) = refl
+det (ι-coe-prod opp-01) (coe-r ())
+det (ι-coe-prod opp-10) (coe-r ())
+det (ι-coe-prod opp-01) (coe-s0 ())
+det (ι-coe-prod opp-10) (coe-s1 ())
+det (ι-coe-pi _) (ι-coe-base _ ())
+det (ι-coe-pi _) (ι-coe-pi _) = refl
+det (ι-coe-pi opp-01) (coe-r ())
+det (ι-coe-pi opp-10) (coe-r ())
+det (ι-coe-pi opp-01) (coe-s0 ())
+det (ι-coe-pi opp-10) (coe-s1 ())
+det (coe-r ()) ι-coe00
+det (coe-r ()) ι-coe11
+det (coe-r ()) (ι-coe-base opp-01 _)
+det (coe-r ()) (ι-coe-base opp-10 _)
+det (coe-r ()) (ι-coe-prod opp-01)
+det (coe-r ()) (ι-coe-prod opp-10)
+det (coe-r ()) (ι-coe-pi opp-01)
+det (coe-r ()) (ι-coe-pi opp-10)
+det (coe-r s) (coe-r s′) = cong (λ r → coe r _ _ _) (det s s′)
+det (coe-r ()) (coe-s0 _)
+det (coe-r ()) (coe-s1 _)
+det (coe-s0 ()) ι-coe00
+det (coe-s0 ()) (ι-coe-base opp-01 _)
+det (coe-s0 ()) (ι-coe-prod opp-01)
+det (coe-s0 ()) (ι-coe-pi opp-01)
+det (coe-s0 _) (coe-r ())
+det (coe-s0 s) (coe-s0 s′) = cong (λ u → coe i0 u _ _) (det s s′)
+det (coe-s1 ()) ι-coe11
+det (coe-s1 ()) (ι-coe-base opp-10 _)
+det (coe-s1 ()) (ι-coe-prod opp-10)
+det (coe-s1 ()) (ι-coe-pi opp-10)
+det (coe-s1 _) (coe-r ())
+det (coe-s1 s) (coe-s1 s′) = cong (λ u → coe i1 u _ _) (det s s′)
+det ι-hcom00 ι-hcom00 = refl
+det ι-hcom00 (hcom-r ())
+det ι-hcom00 (hcom-s0 ())
+det ι-hcom11 ι-hcom11 = refl
+det ι-hcom11 (hcom-r ())
+det ι-hcom11 (hcom-s1 ())
+det ι-hcom01-0 ι-hcom01-0 = refl
+det ι-hcom01-0 (hcom-r ())
+det ι-hcom01-0 (hcom-s0 ())
+det ι-hcom01-0 (hcom-x opp-01 ())
+det ι-hcom10-0 ι-hcom10-0 = refl
+det ι-hcom10-0 (hcom-r ())
+det ι-hcom10-0 (hcom-s1 ())
+det ι-hcom10-0 (hcom-x opp-10 ())
+det ι-hcom01-1 ι-hcom01-1 = refl
+det ι-hcom01-1 (hcom-r ())
+det ι-hcom01-1 (hcom-s0 ())
+det ι-hcom01-1 (hcom-x opp-01 ())
+det ι-hcom10-1 ι-hcom10-1 = refl
+det ι-hcom10-1 (hcom-r ())
+det ι-hcom10-1 (hcom-s1 ())
+det ι-hcom10-1 (hcom-x opp-10 ())
+det (hcom-r ()) ι-hcom00
+det (hcom-r ()) ι-hcom11
+det (hcom-r ()) ι-hcom01-0
+det (hcom-r ()) ι-hcom10-0
+det (hcom-r ()) ι-hcom01-1
+det (hcom-r ()) ι-hcom10-1
+det (hcom-r s) (hcom-r s′) = cong (λ r → hcom r _ _ _ _ _ _) (det s s′)
+det (hcom-r ()) (hcom-s0 _)
+det (hcom-r ()) (hcom-s1 _)
+det (hcom-r ()) (hcom-x opp-01 _)
+det (hcom-r ()) (hcom-x opp-10 _)
+det (hcom-s0 ()) ι-hcom00
+det (hcom-s0 ()) ι-hcom01-0
+det (hcom-s0 ()) ι-hcom01-1
+det (hcom-s0 _) (hcom-r ())
+det (hcom-s0 s) (hcom-s0 s′) = cong (λ u → hcom i0 u _ _ _ _ _) (det s s′)
+det (hcom-s0 ()) (hcom-x opp-01 _)
+det (hcom-s1 ()) ι-hcom11
+det (hcom-s1 ()) ι-hcom10-0
+det (hcom-s1 ()) ι-hcom10-1
+det (hcom-s1 _) (hcom-r ())
+det (hcom-s1 s) (hcom-s1 s′) = cong (λ u → hcom i1 u _ _ _ _ _) (det s s′)
+det (hcom-s1 ()) (hcom-x opp-10 _)
+det (hcom-x opp-01 ()) ι-hcom01-0
+det (hcom-x opp-10 ()) ι-hcom10-0
+det (hcom-x opp-01 ()) ι-hcom01-1
+det (hcom-x opp-10 ()) ι-hcom10-1
+det (hcom-x opp-01 _) (hcom-r ())
+det (hcom-x opp-10 _) (hcom-r ())
+det (hcom-x opp-01 _) (hcom-s0 ())
+det (hcom-x opp-10 _) (hcom-s1 ())
+det (hcom-x _ s) (hcom-x _ s′) = cong (λ x → hcom _ _ _ x _ _ _) (det s s′)
 
 ------------------------------------------------------------------------
 -- Reflexive-transitive closure.
@@ -439,6 +676,36 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ (ucons-e s) = ≈-ucons (⟶→≈ s)
 ⟶→≈ pβ = ≈-step (⇛-pβ (⇛-refl _) (⇛-refl _))
 ⟶→≈ (papp-p s) = ≈-map (λ p → papp p _) (λ d → ⇛-papp d (⇛-refl _)) (⟶→≈ s)
+⟶→≈ ι-coe00 = ≈-step (⇛-coe00 (⇛-refl _))
+⟶→≈ ι-coe11 = ≈-step (⇛-coe11 (⇛-refl _))
+⟶→≈ (ι-coe-base opp cb) = ≈-step (⇛-coe-base opp cb (⇛-refl _))
+⟶→≈ (ι-coe-prod opp) = ≈-step (⇛-coe-prod opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (ι-coe-pi opp) = ≈-step (⇛-coe-pi opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (coe-r s) = ≈-map (λ r → coe r _ _ _) (λ d → ⇛-coe d (⇛-refl _) (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
+⟶→≈ (coe-s0 s) = ≈-map (λ u → coe i0 u _ _) (λ d → ⇛-coe ⇛-i0 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
+⟶→≈ (coe-s1 s) = ≈-map (λ u → coe i1 u _ _) (λ d → ⇛-coe ⇛-i1 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
+⟶→≈ ι-hcom00 = ≈-step (⇛-hcom00 (⇛-refl _) (⇛-refl _))
+⟶→≈ ι-hcom11 = ≈-step (⇛-hcom11 (⇛-refl _) (⇛-refl _))
+⟶→≈ ι-hcom01-0 = ≈-step (⇛-hcom01-0 (⇛-refl _))
+⟶→≈ ι-hcom10-0 = ≈-step (⇛-hcom10-0 (⇛-refl _))
+⟶→≈ ι-hcom01-1 = ≈-step (⇛-hcom01-1 (⇛-refl _))
+⟶→≈ ι-hcom10-1 = ≈-step (⇛-hcom10-1 (⇛-refl _))
+⟶→≈ (hcom-r s) =
+  ≈-map (λ r → hcom r _ _ _ _ _ _)
+    (λ d → ⇛-hcom d (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _))
+    (⟶→≈ s)
+⟶→≈ (hcom-s0 s) =
+  ≈-map (λ u → hcom i0 u _ _ _ _ _)
+    (λ d → ⇛-hcom ⇛-i0 d (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _))
+    (⟶→≈ s)
+⟶→≈ (hcom-s1 s) =
+  ≈-map (λ u → hcom i1 u _ _ _ _ _)
+    (λ d → ⇛-hcom ⇛-i1 d (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _))
+    (⟶→≈ s)
+⟶→≈ (hcom-x _ s) =
+  ≈-map (λ x → hcom _ _ _ x _ _ _)
+    (λ d → ⇛-hcom (⇛-refl _) (⇛-refl _) (⇛-refl _) d (⇛-refl _) (⇛-refl _) (⇛-refl _))
+    (⟶→≈ s)
 
 ⟶*→≈ : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ⟶* u → σ ⊢[ m ] t ≈ u
 ⟶*→≈ ⟶*-refl = ≈-refl

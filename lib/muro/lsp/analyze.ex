@@ -650,6 +650,84 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
+  defp walk_node({:coe, r, s, i, a, e}, {_loc, [sr, ss, sa, se]}, env, tok_span, src, analysis) do
+    s_off = loc_to_byte(src, elem(ss, 0))
+    a_off = loc_to_byte(src, elem(sa, 0))
+    binder_span = find_ivl_line_binder(src, i, s_off, a_off)
+
+    binder = %{
+      name: i,
+      qty: :reuse,
+      type_named: {:var, "I"},
+      type_names: env_names(env),
+      def_span: binder_span
+    }
+
+    cond do
+      binder_span != nil and binder_span == tok_span ->
+        {:binder, binder, tok_span}
+
+      found = walk_node(r, sr, env, tok_span, src, analysis) ->
+        found
+
+      found = walk_node(s, ss, env, tok_span, src, analysis) ->
+        found
+
+      found = walk_node(a, sa, [binder | env], tok_span, src, analysis) ->
+        found
+
+      true ->
+        walk_node(e, se, env, tok_span, src, analysis)
+    end
+  end
+
+  defp walk_node(
+         {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c},
+         {_loc, [sr, ss, sa, sx, su0, su1, sc]},
+         env,
+         tok_span,
+         src,
+         analysis
+       ) do
+    mk_ivl = fn bname, prev_s, body_s ->
+      span =
+        find_ivl_line_binder(
+          src,
+          bname,
+          loc_to_byte(src, elem(prev_s, 0)),
+          loc_to_byte(src, elem(body_s, 0))
+        )
+
+      {span,
+       %{
+         name: bname,
+         qty: :reuse,
+         type_named: {:var, "I"},
+         type_names: env_names(env),
+         def_span: span
+       }}
+    end
+
+    {sj, bj} = mk_ivl.(j, ss, sa)
+    {sk0, bk0} = mk_ivl.(k0, sx, su0)
+    {sk1, bk1} = mk_ivl.(k1, su0, su1)
+    {sjc, bjc} = mk_ivl.(jc, su1, sc)
+
+    cond do
+      sj != nil and sj == tok_span -> {:binder, bj, tok_span}
+      sk0 != nil and sk0 == tok_span -> {:binder, bk0, tok_span}
+      sk1 != nil and sk1 == tok_span -> {:binder, bk1, tok_span}
+      sjc != nil and sjc == tok_span -> {:binder, bjc, tok_span}
+      found = walk_node(r, sr, env, tok_span, src, analysis) -> found
+      found = walk_node(s, ss, env, tok_span, src, analysis) -> found
+      found = walk_node(a, sa, [bj | env], tok_span, src, analysis) -> found
+      found = walk_node(x, sx, env, tok_span, src, analysis) -> found
+      found = walk_node(u0, su0, [bk0 | env], tok_span, src, analysis) -> found
+      found = walk_node(u1, su1, [bk1 | env], tok_span, src, analysis) -> found
+      true -> walk_node(c, sc, [bjc | env], tok_span, src, analysis)
+    end
+  end
+
   defp walk_node({:plam, x, body}, {loc, [sbody]}, env, tok_span, src, analysis) do
     node_off = loc_to_byte(src, loc)
     body_off = loc_to_byte(src, elem(sbody, 0))
@@ -1282,6 +1360,11 @@ defmodule Muro.Lsp.Analyze do
     end
   end
 
+  defp infer_simple_type({:coe, _r, s, i, a, _e}, _env, _analysis), do: subst_named(a, i, s)
+
+  defp infer_simple_type({:hcom, _r, _s, j, a, x, _k0, _u0, _k1, _u1, _jc, _c}, _env, _analysis),
+    do: subst_named(a, j, x)
+
   defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type({:ann, _e, ty}, _env, _analysis), do: ty
@@ -1403,6 +1486,21 @@ defmodule Muro.Lsp.Analyze do
 
   defp subst_named({:papp, p, r}, x, val),
     do: {:papp, subst_named(p, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:coe, r, s, i, a, e}, x, val) do
+    a1 = if(i == x, do: a, else: subst_named(a, x, val))
+    {:coe, subst_named(r, x, val), subst_named(s, x, val), i, a1, subst_named(e, x, val)}
+  end
+
+  defp subst_named({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, x, val) do
+    a1 = if(j == x, do: a, else: subst_named(a, x, val))
+    u01 = if(k0 == x, do: u0, else: subst_named(u0, x, val))
+    u11 = if(k1 == x, do: u1, else: subst_named(u1, x, val))
+    c1 = if(jc == x, do: c, else: subst_named(c, x, val))
+
+    {:hcom, subst_named(r, x, val), subst_named(s, x, val), j, a1, subst_named(y, x, val), k0,
+     u01, k1, u11, jc, c1}
+  end
 
   defp subst_named({:stream, a}, x, val), do: {:stream, subst_named(a, x, val)}
 
@@ -1606,6 +1704,49 @@ defmodule Muro.Lsp.Analyze do
   end
 
   defp find_last_token_between(_, _, _, _), do: nil
+
+  defp find_ivl_line_binder(src, name, lo, hi)
+       when is_integer(lo) and is_integer(hi) and lo < hi and is_binary(name) do
+    hi = min(hi, byte_size(src))
+    lo = max(lo, 0)
+    slice = binary_part(src, lo, hi - lo)
+
+    tokens =
+      slice
+      |> Lexer.tokenize()
+      |> Enum.reject(&(elem(&1, 0) in [:whitespace, :comment, :string]))
+
+    lam_idx =
+      tokens
+      |> Enum.with_index()
+      |> Enum.reduce(nil, fn {{_, s, e}, i}, acc ->
+        if binary_part(slice, s, e - s) in ["λ", "lam"], do: i, else: acc
+      end)
+
+    case lam_idx && Enum.drop(tokens, lam_idx + 1) do
+      [{_, ps, pe}, {_, bs, be} | _] ->
+        cond do
+          binary_part(slice, ps, pe - ps) == "(" and binary_part(slice, bs, be - bs) == name ->
+            {lo + bs, lo + be}
+
+          binary_part(slice, ps, pe - ps) == name ->
+            {lo + ps, lo + pe}
+
+          true ->
+            find_last_token_between(src, name, lo, hi)
+        end
+
+      [{_, bs, be} | _] ->
+        if binary_part(slice, bs, be - bs) == name,
+          do: {lo + bs, lo + be},
+          else: find_last_token_between(src, name, lo, hi)
+
+      _ ->
+        find_last_token_between(src, name, lo, hi)
+    end
+  end
+
+  defp find_ivl_line_binder(_, _, _, _), do: nil
 
   defp find_pair_binders(src, a, b, lo, hi)
        when is_integer(lo) and is_integer(hi) and lo < hi do
