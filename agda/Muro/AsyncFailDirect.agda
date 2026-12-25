@@ -12,8 +12,13 @@
 -- `fail-direct` proves that `ArmsOk mR₀ P`, `ArmsOk mL₀ Q`, and
 -- `kindF (checkF (initF k mL₀ mR₀ P Q)) ≡ is-yes` imply every reachable
 -- crash configuration is `FinalF` or has a `_⇝_` step.
+-- `explore-completeF` completes the two-way live step bridge alongside
+-- `explore-soundF`.
 -- `acceptAsyncF` combines `arms?` and `checkF` into one direct Boolean
--- check on `(P, Q : FProc)`, giving `accept-fail-direct`.
+-- check on `(P, Q : FProc)`, giving `accept-fail-direct` and
+-- `accept-final-empty-direct`.
+-- `kindF-erase` proves `kindF (checkF c) ≡ kind (check (eraseC c))` on
+-- every `FConf` (so `acceptAsyncF-agrees` and `refuse-stuck-live` hold).
 -- `fail-noreception-direct` rules out a live reception fault
 -- `classifyF d ≡ isRecvF m s` while both parties remain alive, and
 -- `unrestricted-noreception-direct-false` shows a post-crash drop can
@@ -39,7 +44,7 @@ open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.String.Base using (String)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.PropositionalEquality
-  using (_≡_; _≢_; refl; sym; trans; cong; subst)
+  using (_≡_; _≢_; refl; sym; trans; cong; cong₂; subst)
 open import Relation.Nullary.Decidable.Core using (does)
   renaming (yes to yes′; no to no′)
 
@@ -50,34 +55,45 @@ open import Muro.Session using
   ; true≢false; false≢true
   )
 open import Muro.Async using
-  ( Carrier; car; Msg; pay; lab; Side; sideL; sideR
+  ( armSize; size; sizeArms; armOfCar
+  ; Carrier; car; Msg; pay; lab; Side; sideL; sideR
+  ; Conf; measure; Act; waits; bads
   ; TakePay; tbad; tpay; takePay
   ; TakeLab; lbad; l0; l1; takeLab
   ; TakeBit; bbad; bb0; bb1; takeBit
   ; prepare; extCar; bindV; asBit; snoc
+  ; reactL; reactR; halt; halt?
+  ; Class; isFinal; isOrphan; isDead; isRecv; isGo
+  ; Child; idleOn; idle; merge; classify
   ; All; anil; acons
+  ; Safe; Result; boundNext
   ; Fault; freception; forphan; fdead
-  ; Kind; is-yes; is-recv; is-orphan; is-dead
+  ; Kind; is-yes; is-recv; is-orphan; is-dead; kind
+  ; checkN; checkC; nextGo; onOne; check; init
   ; _∈_; here; there
   ; k1
   )
+  renaming (does to doesA; ok to okA; bad to badA)
 open import Muro.AsyncStep using
   ( send-sound; send-complete
   ; Inst; inst-sound; inst-complete
   ; Prepared; prepared-sound; prepared-complete
   ; bit-sound; bit-complete
   ; Extends; extends-sound; extends-complete
+  ; Selects; selects; selects-sound; selects-complete
   ; known-of; known-step
   ; ty-diag; pay-from
+  ; Reach↦; Stuck; refuse-stuck
   )
 open import Muro.AsyncFail using
   ( FProc; fdone; fstop; fput; fget; fpick0; fpick1; fcover; figet; fmget
-  ; FPArm; fhalt
+  ; FPArm; fbare; fnamed; fprod; ffork; fhalt
+  ; erase; eraseArms; eraseArm; erase-fselects; rearm
   ; ArmsOk; arms?; armsAt
   ; body-put; body-pick0; body-pick1; body-get; body-cover; body-iget
   ; mget-arms; arm-get; arm-cover; arm-iget; arm-mget; armsTrue; arms-fpicks
   ; FSelects; fselects
-  ; FConf; stopped; stopped-yes; initF
+  ; FConf; mkF; stopped; stopped-yes; eraseC; initF
   ; fenqL; fenqR; fdeqL; fdeqR; fcovL; fcovR
   ; _⇝_
   ; put-l; put-r; pick0-l; pick1-l; pick0-r; pick1-r
@@ -92,7 +108,7 @@ open import Muro.AsyncFail using
   ; ctlS; ctlT; freeS; freeT; holdS; sendS; sendT; missS
   )
 open import Muro.FailDirect using
-  ( fsize; fsizeArms
+  ( farmSize; fsize; fsizeArms
   ; fltSucL; fltSucR; fltCoverL; fltCoverR; fltArmL; fltArmR; fshrinkArm
   ; fnotBoth; fboundNext
   ; farmPick; fpicks-sound; fpicks-complete; fnothing≢just
@@ -1235,6 +1251,87 @@ side-⟶ᶠ {c} {d} safe (onRF lt p) = right p (reactLF c) refl
   right p′ waitsF eq rewrite eq | p′ = to0F
   right _ (badsF m) eq = ⊥-elim (no-recvF safe (cong (λ a → mergeF a (reactRF c)) eq))
 
+⇝-sideF : ∀ {c d} →
+          deadL c ≡ false → deadR c ≡ false →
+          deadL d ≡ false → deadR d ≡ false →
+          c ⇝ d → SideStepF c d
+⇝-sideF {c} _ _ _ _ (put-l {v = v} {P = P} {B = B} {w = w} eq _ _ room snd i pr) =
+  onSideLF (sym (put-targetLF {c = c} {v = v} {P = P} {B = B} {w = w} i pr))
+           (reactLF-put {c = c} {v = v} {P = P} eq room (send-complete snd))
+⇝-sideF {c} _ _ _ _ (put-r {v = v} {P = P} {B = B} {w = w} eq _ _ room snd i pr) =
+  onSideRF (sym (put-targetRF {c = c} {v = v} {P = P} {B = B} {w = w} i pr))
+           (reactRF-put {c = c} {v = v} {P = P} eq room (send-complete snd))
+⇝-sideF _ _ _ _ (pick0-l eq _ _ room) =
+  let (lt , p) = reactLF-pick0 eq room in onLF lt p
+⇝-sideF _ _ _ _ (pick1-l eq _ _ room) =
+  let (lt , p) = reactLF-pick1 eq room in onLF lt p
+⇝-sideF _ _ _ _ (pick0-r eq _ _ room) =
+  let (lt , p) = reactRF-pick0 eq room in onRF lt p
+⇝-sideF _ _ _ _ (pick1-r eq _ _ room) =
+  let (lt , p) = reactRF-pick1 eq room in onRF lt p
+⇝-sideF {c} _ _ _ _ (get-l {x = x} {P = P} {rest = rest} {ca = ca} {σ′ = σ′} eq _ q i ex) =
+  onSideLF (sym (get-targetLF {c = c} {x = x} {P = P} {rest = rest} {ca = ca} {σ′ = σ′} ex))
+           (reactLF-get eq (queue-tyF i q))
+⇝-sideF {c} _ _ _ _ (get-r {x = x} {P = P} {rest = rest} {ca = ca} {τ′ = τ′} eq _ q i ex) =
+  onSideRF (sym (get-targetRF {c = c} {x = x} {P = P} {rest = rest} {ca = ca} {τ′ = τ′} ex))
+           (reactRF-get eq (queue-tyF i q))
+⇝-sideF _ _ _ _ (cover0-l eq _ q) =
+  let (lt , p) = reactLF-cov0 eq q in onLF lt p
+⇝-sideF _ _ _ _ (cover1-l eq _ q) =
+  let (lt , p) = reactLF-cov1 eq q in onLF lt p
+⇝-sideF _ _ _ _ (cover0-r eq _ q) =
+  let (lt , p) = reactRF-cov0 eq q in onRF lt p
+⇝-sideF _ _ _ _ (cover1-r eq _ q) =
+  let (lt , p) = reactRF-cov1 eq q in onRF lt p
+⇝-sideF {c} _ _ _ _ (iget0-l {x = x} {P = P} {rest = rest} {ca = ca} {σ′ = σ′} eq _ q b ex) =
+  onSideLF (sym (get-targetLF {c = c} {x = x} {P = P} {rest = rest} {ca = ca} {σ′ = σ′} ex))
+           (reactLF-ig0 eq q (bit-complete b))
+⇝-sideF {c} _ _ _ _ (iget1-l {x = x} {Q = Q} {rest = rest} {ca = ca} {σ′ = σ′} eq _ q b ex) =
+  onSideLF (sym (get-targetLF {c = c} {x = x} {P = Q} {rest = rest} {ca = ca} {σ′ = σ′} ex))
+           (reactLF-ig1 eq q (bit-complete b))
+⇝-sideF {c} _ _ _ _ (iget0-r {x = x} {P = P} {rest = rest} {ca = ca} {τ′ = τ′} eq _ q b ex) =
+  onSideRF (sym (get-targetRF {c = c} {x = x} {P = P} {rest = rest} {ca = ca} {τ′ = τ′} ex))
+           (reactRF-ig0 eq q (bit-complete b))
+⇝-sideF {c} _ _ _ _ (iget1-r {x = x} {Q = Q} {rest = rest} {ca = ca} {τ′ = τ′} eq _ q b ex) =
+  onSideRF (sym (get-targetRF {c = c} {x = x} {P = Q} {rest = rest} {ca = ca} {τ′ = τ′} ex))
+           (reactRF-ig1 eq q (bit-complete b))
+⇝-sideF {c} _ _ _ _ (mget-l {x = x} {R = R} {rest = rest} {ca = ca} {σ′ = σ′} eq _ q i fsel ex)
+  with fselects-complete fsel
+... | bd , aeq =
+  onSideLF (sym (get-targetLF {c = c} {x = x} {P = R} {rest = rest} {ca = ca} {σ′ = σ′} ex))
+           (reactLF-mg {le = bd} eq (queue-tyF i q) aeq)
+⇝-sideF {c} _ _ _ _ (mget-r {x = x} {R = R} {rest = rest} {ca = ca} {τ′ = τ′} eq _ q i fsel ex)
+  with fselects-complete fsel
+... | bd , aeq =
+  onSideRF (sym (get-targetRF {c = c} {x = x} {P = R} {rest = rest} {ca = ca} {τ′ = τ′} ex))
+           (reactRF-mg {le = bd} eq (queue-tyF i q) aeq)
+⇝-sideF _ _ dL _ (crash-l _ _ _) = ⊥-elim (true≢false dL)
+⇝-sideF _ _ _ dR (crash-r _ _ _) = ⊥-elim (true≢false dR)
+⇝-sideF eL _ _ _ (drop-l2r _ (inj₁ p)) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (drop-l2r _ (inj₂ q)) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (drop-r2l _ (inj₁ p)) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (drop-r2l _ (inj₂ q)) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF _ eR _ _ (putL-gone _ _ q) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (putR-gone _ _ p) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (pick0L-gone _ _ q) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF _ eR _ _ (pick1L-gone _ _ q) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (pick0R-gone _ _ p) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF eL _ _ _ (pick1R-gone _ _ p) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (failL-get _ _ q _) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (failR-get _ _ p _) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (failL-cover _ _ q _) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (failR-cover _ _ p _) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (failL-iget _ _ q _) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (failR-iget _ _ p _) = ⊥-elim (true≢false (trans (sym p) eL))
+⇝-sideF _ eR _ _ (failL-mget _ _ q _) = ⊥-elim (true≢false (trans (sym q) eR))
+⇝-sideF eL _ _ _ (failR-mget _ _ p _) = ⊥-elim (true≢false (trans (sym p) eL))
+
+explore-completeF : ∀ {c d} → SafeF c →
+                    deadL c ≡ false → deadR c ≡ false →
+                    deadL d ≡ false → deadR d ≡ false →
+                    c ⇝ d → c ⟶ᶠ d
+explore-completeF safe eL eR dL dR st = side-⟶ᶠ safe (⇝-sideF eL eR dL dR st)
+
 safe-progressF : ∀ {c} → deadL c ≡ false → deadR c ≡ false →
                  SafeF c → FinalF c ⊎ Σ FConf (λ e → c ⇝ e)
 safe-progressF eL eR safe with localF safe
@@ -1678,6 +1775,354 @@ accept-fail-direct k mL₀ mR₀ P Q acc r =
       a2 = andL (does (arms? mL₀ Q)) _ rest
       ky = kind-from-yes (andR (does (arms? mL₀ Q)) _ rest)
   in fail-direct k mL₀ mR₀ P Q (arms-ofF a1) (arms-ofF a2) ky r
+
+accept-final-empty-direct :
+  ∀ k mL₀ mR₀ (P Q : FProc) →
+  acceptAsyncF k mL₀ mR₀ P Q ≡ true →
+  ∀ {d} → ReachF (initF k mL₀ mR₀ P Q) d →
+  (∀ e → d ⇝ e → ⊥) →
+  l2r d ≡ [] × r2l d ≡ []
+accept-final-empty-direct k mL₀ mR₀ P Q acc r nostep
+  with accept-fail-direct k mL₀ mR₀ P Q acc r
+... | inj₁ (mkFinalF a b _ _) = a , b
+... | inj₂ (e , st) = ⊥-elim (nostep e st)
+
+------------------------------------------------------------------------
+-- Exact agreement of `checkF` with `Muro.Async.check` on `eraseC`.
+------------------------------------------------------------------------
+
+mutual
+  farmSize-erase : ∀ a → farmSize a ≡ armSize (eraseArm a)
+  farmSize-erase (fbare P) = fsize-erase P
+  farmSize-erase (fnamed _ _ P) = fsize-erase P
+  farmSize-erase (fprod _ P) = fsize-erase P
+  farmSize-erase (ffork _ _ _ qs) = fsizeArms-erase qs
+
+  fsize-erase : ∀ P → fsize P ≡ size (erase P)
+  fsize-erase fdone = refl
+  fsize-erase fstop = refl
+  fsize-erase (fput _ _ P) = cong nsuc (fsize-erase P)
+  fsize-erase (fget _ _ P _) = cong nsuc (fsize-erase P)
+  fsize-erase (fpick0 P) = cong nsuc (fsize-erase P)
+  fsize-erase (fpick1 P) = cong nsuc (fsize-erase P)
+  fsize-erase (fcover P Q _) = cong nsuc (cong₂ _+_ (fsize-erase P) (fsize-erase Q))
+  fsize-erase (figet _ P Q _) = cong nsuc (cong₂ _+_ (fsize-erase P) (fsize-erase Q))
+  fsize-erase (fmget _ _ ps _) = cong nsuc (fsizeArms-erase ps)
+
+  fsizeArms-erase : ∀ ps → fsizeArms ps ≡ sizeArms (eraseArms ps)
+  fsizeArms-erase [] = refl
+  fsizeArms-erase (a ∷ ps) = cong₂ _+_ (farmSize-erase a) (fsizeArms-erase ps)
+
+fmeasure-erase : ∀ (c : FConf) → fmeasure c ≡ measure (eraseC c)
+fmeasure-erase c = cong₂ _+_ (fsize-erase (lp c)) (fsize-erase (rp c))
+
+farmOfCar-just : (ca : Carrier) (ps : List FPArm) {R : FProc} {bd : fsize R ≤ fsizeArms ps} →
+                 farmOfCar ca ps ≡ just (R , bd) →
+                 Σ (size (erase R) ≤ sizeArms (eraseArms ps))
+                   (λ bd′ → armOfCar ca (eraseArms ps) ≡ just (erase R , bd′))
+farmOfCar-just (car A orig ready) ps {R} {bd} eq =
+  selects-complete
+    (erase-fselects {ca = car A orig ready} {ps = ps} {R = R}
+      (fselects-sound {ca = car A orig ready} {ps = ps} {R = R} {bd = bd} eq))
+
+farmOfCar-nothing : (ca : Carrier) (ps : List FPArm) →
+                    farmOfCar ca ps ≡ nothing →
+                    armOfCar ca (eraseArms ps) ≡ nothing
+farmOfCar-nothing (car A orig ready) ps fnoth
+  with armOfCar (car A orig ready) (eraseArms ps) in aq
+... | nothing = refl
+... | just (R₀ , bd₀) =
+  ⊥-elim (go ps
+    (selects-sound {ca = car A orig ready} {ps = eraseArms ps} {R = R₀} {bd = bd₀} aq)
+    fnoth)
+  where
+  go : ∀ {ca′ R′} (fps : List FPArm) → Selects ca′ (eraseArms fps) R′ →
+       farmOfCar ca′ fps ≡ nothing → ⊥
+  go fps (selects {A = B} {orig = o} {ready = r} kn pk) fn with rearm fps refl pk
+  ... | R₁ , fpk , _ =
+    fnothing≢just
+      (trans (sym fn)
+        (proj₂ (fselects-complete
+          (fselects {A = B} {orig = o} {ready = r} {ps = fps} {R = R₁} kn fpk))))
+
+data ActRel (c : FConf) : ActF c → Act (eraseC c) → Set where
+  ar-waits : ActRel c waitsF waits
+  ar-bads  : ∀ m → ActRel c (badsF m) (bads m)
+  ar-does  : ∀ {d lt lt′} → ActRel c (doesF d lt) (doesA (eraseC d) lt′)
+
+ar-does-eq : ∀ {c d ec′ lt lt′} →
+             eraseC d ≡ ec′ →
+             ActRel c (doesF d lt) (doesA ec′ lt′)
+ar-does-eq refl = ar-does
+
+procEqA : ∀ {B : Muro.Session.Proc → Set} {R₁ R₂ : Muro.Session.Proc}
+            {b₁ : B R₁} {b₂ : B R₂} →
+          just (R₁ , b₁) ≡ just (R₂ , b₂) → R₁ ≡ R₂
+procEqA refl = refl
+
+reactLF-rel : (c : FConf) → ActRel c (reactLF c) (reactL (eraseC c))
+reactLF-rel (mkF _ fdone _ _ _ _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF _ fstop _ _ _ _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF k (fput _ v _) _ lq _ _ _ _ _ _ _ _ _) with length lq <? k
+... | no′ _ = ar-waits
+... | yes′ _ with sent? v
+...   | no′ _ = ar-waits
+...   | yes′ _ = ar-does
+reactLF-rel (mkF k (fpick0 _) _ lq _ _ _ _ _ _ _ _ _) with length lq <? k
+... | no′ _ = ar-waits
+... | yes′ _ = ar-does
+reactLF-rel (mkF k (fpick1 _) _ lq _ _ _ _ _ _ _ _ _) with length lq <? k
+... | no′ _ = ar-waits
+... | yes′ _ = ar-does
+reactLF-rel (mkF _ (fget _ _ _ _) _ _ [] _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF _ (fget A _ _ _) _ _ (m ∷ _) _ _ σ₀ _ _ _ _ _)
+  with takePay σ₀ A m
+... | tbad = ar-bads m
+... | tpay _ = ar-does
+reactLF-rel (mkF _ (fcover _ _ _) _ _ [] _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF _ (fcover _ _ _) _ _ (m ∷ _) _ _ _ _ _ _ _ _)
+  with takeLab m
+... | lbad = ar-bads m
+... | l0 = ar-does
+... | l1 = ar-does
+reactLF-rel (mkF _ (figet _ _ _ _) _ _ [] _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF _ (figet _ _ _ _) _ _ (m ∷ _) _ _ _ _ _ _ _ _)
+  with takeBit m
+... | bbad = ar-bads m
+... | bb0 _ = ar-does
+... | bb1 _ = ar-does
+reactLF-rel (mkF _ (fmget _ _ _ _) _ _ [] _ _ _ _ _ _ _ _) = ar-waits
+reactLF-rel (mkF _ (fmget _ _ _ _) _ _ (lab b ∷ _) _ _ _ _ _ _ _ _) =
+  ar-bads (lab b)
+reactLF-rel c@(mkF _ (fmget A x ps _) _ _ (pay w ca ∷ rest) lv₀ _ σ₀ _ _ _ _ _)
+  with ty≟ (applyTy σ₀ A) w
+... | no′ _ = ar-bads (pay w ca)
+... | yes′ _ with farmOfCar ca ps in fq | armOfCar ca (eraseArms ps) in aq
+...   | nothing | nothing = ar-bads (pay w ca)
+...   | nothing | just _ =
+        ⊥-elim (fnothing≢just (trans (sym (farmOfCar-nothing ca ps fq)) aq))
+...   | just _ | nothing =
+        ⊥-elim (fnothing≢just (trans (sym aq) (proj₂ (farmOfCar-just ca ps fq))))
+...   | just _ | just _ =
+        ar-does-eq
+          (cong (λ P → record (eraseC c)
+                  { lp = P ; r2l = rest ; lv = bindV x ca lv₀ ; σ = extCar x ca σ₀ })
+                (procEqA (trans (sym (proj₂ (farmOfCar-just ca ps fq))) aq)))
+
+reactRF-rel : (c : FConf) → ActRel c (reactRF c) (reactR (eraseC c))
+reactRF-rel (mkF _ _ fdone _ _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF _ _ fstop _ _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF k _ (fput _ v _) _ rq _ _ _ _ _ _ _ _) with length rq <? k
+... | no′ _ = ar-waits
+... | yes′ _ with sent? v
+...   | no′ _ = ar-waits
+...   | yes′ _ = ar-does
+reactRF-rel (mkF k _ (fpick0 _) _ rq _ _ _ _ _ _ _ _) with length rq <? k
+... | no′ _ = ar-waits
+... | yes′ _ = ar-does
+reactRF-rel (mkF k _ (fpick1 _) _ rq _ _ _ _ _ _ _ _) with length rq <? k
+... | no′ _ = ar-waits
+... | yes′ _ = ar-does
+reactRF-rel (mkF _ _ (fget _ _ _ _) [] _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF _ _ (fget A _ _ _) (m ∷ _) _ _ _ _ τ₀ _ _ _ _)
+  with takePay τ₀ A m
+... | tbad = ar-bads m
+... | tpay _ = ar-does
+reactRF-rel (mkF _ _ (fcover _ _ _) [] _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF _ _ (fcover _ _ _) (m ∷ _) _ _ _ _ _ _ _ _ _)
+  with takeLab m
+... | lbad = ar-bads m
+... | l0 = ar-does
+... | l1 = ar-does
+reactRF-rel (mkF _ _ (figet _ _ _ _) [] _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF _ _ (figet _ _ _ _) (m ∷ _) _ _ _ _ _ _ _ _ _)
+  with takeBit m
+... | bbad = ar-bads m
+... | bb0 _ = ar-does
+... | bb1 _ = ar-does
+reactRF-rel (mkF _ _ (fmget _ _ _ _) [] _ _ _ _ _ _ _ _ _) = ar-waits
+reactRF-rel (mkF _ _ (fmget _ _ _ _) (lab b ∷ _) _ _ _ _ _ _ _ _ _) =
+  ar-bads (lab b)
+reactRF-rel c@(mkF _ _ (fmget A x ps _) (pay w ca ∷ rest) _ _ rv₀ _ τ₀ _ _ _ _)
+  with ty≟ (applyTy τ₀ A) w
+... | no′ _ = ar-bads (pay w ca)
+... | yes′ _ with farmOfCar ca ps in fq | armOfCar ca (eraseArms ps) in aq
+...   | nothing | nothing = ar-bads (pay w ca)
+...   | nothing | just _ =
+        ⊥-elim (fnothing≢just (trans (sym (farmOfCar-nothing ca ps fq)) aq))
+...   | just _ | nothing =
+        ⊥-elim (fnothing≢just (trans (sym aq) (proj₂ (farmOfCar-just ca ps fq))))
+...   | just _ | just _ =
+        ar-does-eq
+          (cong (λ P → record (eraseC c)
+                  { rp = P ; l2r = rest ; rv = bindV x ca rv₀ ; τ = extCar x ca τ₀ })
+                (procEqA (trans (sym (proj₂ (farmOfCar-just ca ps fq))) aq)))
+
+data HaltRel (P : FProc) : Maybe (fhalt P ≡ true) → Maybe (halt (erase P) ≡ true) → Set where
+  hr-just : ∀ hp hp′ → HaltRel P (just hp) (just hp′)
+  hr-no   : HaltRel P nothing nothing
+
+fhalt?-rel : ∀ P → HaltRel P (fhalt? P) (halt? (erase P))
+fhalt?-rel fdone = hr-just refl refl
+fhalt?-rel fstop = hr-just refl refl
+fhalt?-rel (fput _ _ _) = hr-no
+fhalt?-rel (fget _ _ _ _) = hr-no
+fhalt?-rel (fpick0 _) = hr-no
+fhalt?-rel (fpick1 _) = hr-no
+fhalt?-rel (fcover _ _ _) = hr-no
+fhalt?-rel (figet _ _ _ _) = hr-no
+fhalt?-rel (fmget _ _ _ _) = hr-no
+
+data KidsRel (c : FConf) : List (ChildF c) → List (Child (eraseC c)) → Set where
+  kr-nil : KidsRel c [] []
+  kr-one : ∀ {d ltd lte} → KidsRel c ((d , ltd) ∷ []) ((eraseC d , lte) ∷ [])
+
+data ClassRel (c : FConf) : ClassF c → Class (eraseC c) → Set where
+  cr-final  : ∀ {a b d e a′ b′ d′ e′} →
+              ClassRel c (isFinalF a b d e) (isFinal a′ b′ d′ e′)
+  cr-orphan : ClassRel c isOrphanF isOrphan
+  cr-dead   : ClassRel c isDeadF isDead
+  cr-recv   : ∀ m s → ClassRel c (isRecvF m s) (isRecv m s)
+  cr-go     : ∀ {c0 lt lt′ cs es} →
+              KidsRel c cs es →
+              ClassRel c (isGoF c0 lt cs) (isGo (eraseC c0) lt′ es)
+
+idleOn-rel : (c : FConf)
+             (hLF : Maybe (fhalt (lp c) ≡ true))
+             (hL  : Maybe (halt (erase (lp c)) ≡ true))
+             (hRF : Maybe (fhalt (rp c) ≡ true))
+             (hR  : Maybe (halt (erase (rp c)) ≡ true))
+             (lq rq : List Msg)
+             (qLF : l2r c ≡ lq) (qRF : r2l c ≡ rq)
+             (qL  : l2r c ≡ lq) (qR  : r2l c ≡ rq) →
+             HaltRel (lp c) hLF hL → HaltRel (rp c) hRF hR →
+             ClassRel c (idleOnF c hLF hRF lq rq qLF qRF)
+                        (idleOn (eraseC c) hL hR lq rq qL qR)
+idleOn-rel _ _ _ _ _ [] [] _ _ _ _ (hr-just _ _) (hr-just _ _) = cr-final
+idleOn-rel _ _ _ _ _ [] (_ ∷ _) _ _ _ _ (hr-just _ _) (hr-just _ _) = cr-orphan
+idleOn-rel _ _ _ _ _ (_ ∷ _) _ _ _ _ _ (hr-just _ _) (hr-just _ _) = cr-orphan
+idleOn-rel _ _ _ _ _ _ _ _ _ _ _ (hr-just _ _) hr-no = cr-dead
+idleOn-rel _ _ _ _ _ _ _ _ _ _ _ hr-no _ = cr-dead
+
+idle-rel : (c : FConf) → ClassRel c (idleF c) (idle (eraseC c))
+idle-rel c =
+  idleOn-rel c (fhalt? (lp c)) (halt? (erase (lp c)))
+               (fhalt? (rp c)) (halt? (erase (rp c)))
+               (l2r c) (r2l c) refl refl refl refl
+               (fhalt?-rel (lp c)) (fhalt?-rel (rp c))
+
+merge-rel : ∀ {c aF a bF b} → ActRel c aF a → ActRel c bF b →
+            ClassRel c (mergeF aF bF) (merge a b)
+merge-rel (ar-bads m) _ = cr-recv m sideL
+merge-rel ar-does (ar-bads m) = cr-recv m sideR
+merge-rel ar-waits (ar-bads m) = cr-recv m sideR
+merge-rel ar-does ar-does = cr-go kr-one
+merge-rel ar-does ar-waits = cr-go kr-nil
+merge-rel ar-waits ar-does = cr-go kr-nil
+merge-rel {c} ar-waits ar-waits = idle-rel c
+
+classify-rel : (c : FConf) → ClassRel c (classifyF c) (classify (eraseC c))
+classify-rel c = merge-rel (reactLF-rel c) (reactRF-rel c)
+
+data ResultRel {c : FConf} : ResultF c → Result (eraseC c) → Set where
+  rr-ok  : ∀ sF s → ResultRel (okF sF) (okA s)
+  rr-bad : ∀ f → ResultRel (badF f) (badA f)
+
+resultRel-kind : ∀ {c} {rF : ResultF c} {r : Result (eraseC c)} →
+                 ResultRel rF r → kindF rF ≡ kind r
+resultRel-kind (rr-ok _ _) = refl
+resultRel-kind (rr-bad (freception _ _)) = refl
+resultRel-kind (rr-bad forphan) = refl
+resultRel-kind (rr-bad fdead) = refl
+
+mutual
+  checkFN-rel : ∀ n c (leF : fmeasure c ≤ n) (le : measure (eraseC c) ≤ n) →
+                ResultRel (checkFN n c leF) (checkN n (eraseC c) le)
+  checkFN-rel n c leF le =
+    checkFC-rel n c leF le (classifyF c) (classify (eraseC c)) refl refl (classify-rel c)
+
+  checkFC-rel : ∀ n c (leF : fmeasure c ≤ n) (le : measure (eraseC c) ≤ n)
+                (clF : ClassF c) (cl : Class (eraseC c))
+                (eqF : classifyF c ≡ clF) (eq : classify (eraseC c) ≡ cl) →
+                ClassRel c clF cl →
+                ResultRel (checkFC n c leF clF eqF) (checkC n (eraseC c) le cl eq)
+  checkFC-rel nzero _ _ _ _ _ _ _ cr-final = rr-ok _ _
+  checkFC-rel nzero _ _ _ _ _ _ _ cr-orphan = rr-bad forphan
+  checkFC-rel nzero _ _ _ _ _ _ _ cr-dead = rr-bad fdead
+  checkFC-rel nzero _ _ _ _ _ _ _ (cr-recv m s) = rr-bad (freception m s)
+  checkFC-rel nzero _ leF _ (isGoF _ lt _) _ _ _ (cr-go _) = ⊥-elim (fnotBoth lt leF)
+  checkFC-rel (nsuc _) _ _ _ _ _ _ _ cr-final = rr-ok _ _
+  checkFC-rel (nsuc _) _ _ _ _ _ _ _ cr-orphan = rr-bad forphan
+  checkFC-rel (nsuc _) _ _ _ _ _ _ _ cr-dead = rr-bad fdead
+  checkFC-rel (nsuc _) _ _ _ _ _ _ _ (cr-recv m s) = rr-bad (freception m s)
+  checkFC-rel (nsuc n′) c leF le (isGoF c0 lt _) (isGo .(eraseC c0) lt′ _) eqF eq (cr-go kr) =
+    nextGo-rel n′ c leF le c0 lt lt′ eqF eq kr
+      (checkFN-rel n′ c0 (fboundNext lt leF) (boundNext lt′ le))
+
+  nextGo-rel : ∀ n c (leF : fmeasure c ≤ nsuc n) (le : measure (eraseC c) ≤ nsuc n)
+               c0 (lt : fmeasure c0 < fmeasure c)
+               (lt′ : measure (eraseC c0) < measure (eraseC c))
+               {cs es}
+               (eqF : classifyF c ≡ isGoF c0 lt cs)
+               (eq : classify (eraseC c) ≡ isGo (eraseC c0) lt′ es) →
+               KidsRel c cs es →
+               ∀ {r0F r0} → ResultRel r0F r0 →
+               ResultRel (nextGoF n c leF c0 lt cs eqF r0F)
+                         (nextGo n (eraseC c) le (eraseC c0) lt′ es eq r0)
+  nextGo-rel _ _ _ _ _ _ _ _ _ kr-nil (rr-bad f) = rr-bad f
+  nextGo-rel _ _ _ _ _ _ _ _ _ kr-nil (rr-ok _ _) = rr-ok _ _
+  nextGo-rel _ _ _ _ _ _ _ _ _ kr-one (rr-bad f) = rr-bad f
+  nextGo-rel n c leF le c0 lt lt′ eqF eq (kr-one {d} {ltd} {lte}) (rr-ok s0F s0) =
+    onOne-rel c0 lt lt′ d ltd lte eqF eq s0F s0
+      (checkFN-rel n d (fboundNext ltd leF) (boundNext lte le))
+
+  onOne-rel : ∀ {c} c0 (lt : fmeasure c0 < fmeasure c)
+              (lt′ : measure (eraseC c0) < measure (eraseC c))
+              d (ltd : fmeasure d < fmeasure c)
+              (lte : measure (eraseC d) < measure (eraseC c))
+              (eqF : classifyF c ≡ isGoF c0 lt ((d , ltd) ∷ []))
+              (eq : classify (eraseC c) ≡ isGo (eraseC c0) lt′ ((eraseC d , lte) ∷ []))
+              (s0F : SafeF c0) (s0 : Safe (eraseC c0))
+              {r1F r1} → ResultRel r1F r1 →
+              ResultRel (onOneF c0 lt d ltd eqF s0F r1F)
+                        (onOne (eraseC c0) lt′ (eraseC d) lte eq s0 r1)
+  onOne-rel _ _ _ _ _ _ _ _ _ _ (rr-bad f) = rr-bad f
+  onOne-rel _ _ _ _ _ _ _ _ _ _ (rr-ok _ _) = rr-ok _ _
+
+≤-irrel : ∀ {a b} (p q : a ≤ b) → p ≡ q
+≤-irrel z≤n z≤n = refl
+≤-irrel (s≤s p) (s≤s q) = cong s≤s (≤-irrel p q)
+
+checkN-eq : ∀ (d : Conf) {n} → measure d ≡ n → (le : measure d ≤ n) →
+            checkN n d le ≡ check d
+checkN-eq d refl le = cong (checkN (measure d) d) (≤-irrel le ≤-refl)
+
+checkF-rel : (c : FConf) → ResultRel (checkF c) (check (eraseC c))
+checkF-rel c =
+  let le = subst (_≤ fmeasure c) (fmeasure-erase c) ≤-refl
+  in subst (ResultRel (checkF c))
+       (checkN-eq (eraseC c) (sym (fmeasure-erase c)) le)
+       (checkFN-rel (fmeasure c) c ≤-refl le)
+
+kindF-erase : (c : FConf) → kindF (checkF c) ≡ kind (check (eraseC c))
+kindF-erase c = resultRel-kind (checkF-rel c)
+
+acceptAsyncF-agrees :
+  ∀ k mL₀ mR₀ (P Q : FProc) →
+  acceptAsyncF k mL₀ mR₀ P Q ≡
+  (does (arms? mR₀ P) ∧
+   (does (arms? mL₀ Q) ∧ isYesKind (kind (check (init k (erase P) (erase Q))))))
+acceptAsyncF-agrees k mL₀ mR₀ P Q =
+  cong (λ kd → does (arms? mR₀ P) ∧ (does (arms? mL₀ Q) ∧ isYesKind kd))
+       (kindF-erase (initF k mL₀ mR₀ P Q))
+
+refuse-stuck-live :
+  ∀ k mL₀ mR₀ (P Q : FProc) →
+  kindF (checkF (initF k mL₀ mR₀ P Q)) ≢ is-yes →
+  Σ Conf (λ d → Reach↦ (init k (erase P) (erase Q)) d × Stuck d)
+refuse-stuck-live k mL₀ mR₀ P Q ¬yes =
+  refuse-stuck k (erase P) (erase Q)
+    (λ eq → ¬yes (trans (kindF-erase (initF k mL₀ mR₀ P Q)) eq))
 
 ------------------------------------------------------------------------
 -- Direct counterexample to post-crash no-reception, and concrete

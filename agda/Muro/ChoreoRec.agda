@@ -23,6 +23,11 @@
 -- `headL` reads one finite `LStep RLocal` observation from `RLocal`,
 -- and `unfold-place-head` proves that unfolding `rmuG` preserves
 -- `headL` at every role by propositional equality.
+-- `embedG`, `embedBin`, and `embedLocal` embed finite `GType`, `Bin`,
+-- and `Local` (`Muro.Choreo`, `Muro.ChoreoLive`), and
+-- `projectBinR-embedG`, `localR-embedG`, `wfR-ok-embedG` (`wf-to-wfR`,
+-- `wfR-to-wf`), and `embedG-step` / `embedG-unstep` prove that
+-- `RGType` is a conservative extension of finite choreographies.
 --
 -- No coinduction is used in this module, so it carries `--safe` alone.
 -- The coinductive local denotation and `choreo-progress∞` live in
@@ -48,15 +53,25 @@ open import Relation.Nullary.Negation.Core using (¬_)
 
 open import Muro.Session using (Ty; unit; nat; ty≟)
 open import Muro.Choreo using (
-  DecEq; yes′; no′; ok; Role; role; role-eq; GType; endG; comm; choice; Part;
-  sameR; internal; external; merged; parts-of)
-open import Muro.ChoreoPrefix using (Ev; msg; pick)
+  DecEq; yes′; no′; ok; Role; role; role-eq; GType; endG; comm; choice;
+  Bin; bend; bsend; brecv; bchoose; bbranch; bin-eq;
+  Part; sameR; internal; external; merged; parts-of;
+  mmap; project-end; project-comm; nestc; nestb; nest-choose; nest-branch;
+  merge-step; merge-from; merge-all; project-choice; cons-m; projectBin; projects)
+open import Muro.ChoreoPrefix using (Ev; msg; pick; Arm; here; there)
 open import Muro.ChoreoLive using (
-  AtLeast2; two+; mapL; bind; two; is-just; IsJust;
+  Local; AtLeast2; two+; mapL; bind; two; is-just; IsJust;
   true≢false; ∧-split; ∧-intro; left; right; not-true;
   two-id; two-inv; nothing-just; just-inj; dec; ≢-sym;
   mem; distinct?; long?; lab-mem;
+  consL; local-comm; local-choice; local; locals;
+  covered?; covered*?; no-self?; no-self*?;
+  labsG; labs-goG; labs-distinct; choices?; choices*?;
+  pair-row; all-go; pairs?; pair-tail; ns-tail; cov-tail;
+  wf-ok; WellFormed; _─[_]→ᵍ_;
   Has; hhere; hlater; mem-here; mem-has; or-intro; mem-tail)
+  renaming (endL to fendL; send to fsendL; recv to frecvL; sel to fselL; bra to fbraL;
+            g-msg to fg-msg; g-pick to fg-pick; g-under to fg-under)
 
 false≢true : false ≡ true → ⊥
 false≢true ()
@@ -2446,3 +2461,357 @@ depth-subst a x h (rcomm p q _ _ g) eq with role-eq a p | role-eq a q
 ... | yes′ _ | _ = refl
 ... | no′ _ | yes′ _ = refl
 ... | no′ _ | no′ _ = cong suc (depth-subst a x h g eq)
+
+------------------------------------------------------------------------
+-- Conservative extension over finite `GType` (`Muro.Choreo` and
+-- `Muro.ChoreoLive`).
+------------------------------------------------------------------------
+
+embedBin : Bin → RBin
+embedBin bend = rbend
+embedBin (bsend A b) = rbsend A (embedBin b)
+embedBin (brecv A b) = rbrecv A (embedBin b)
+embedBin (bchoose b c) = rbchoose (embedBin b) (embedBin c)
+embedBin (bbranch b c) = rbbranch (embedBin b) (embedBin c)
+
+embedBin-inj : ∀ {b c} → embedBin b ≡ embedBin c → b ≡ c
+embedBin-inj {bend} {bend} _ = refl
+embedBin-inj {bend} {bsend _ _} ()
+embedBin-inj {bend} {brecv _ _} ()
+embedBin-inj {bend} {bchoose _ _} ()
+embedBin-inj {bend} {bbranch _ _} ()
+embedBin-inj {bsend _ _} {bend} ()
+embedBin-inj {bsend _ b} {bsend _ c} eq =
+  let eA , eb = rbsend-inj eq in cong₂ bsend eA (embedBin-inj eb)
+embedBin-inj {bsend _ _} {brecv _ _} ()
+embedBin-inj {bsend _ _} {bchoose _ _} ()
+embedBin-inj {bsend _ _} {bbranch _ _} ()
+embedBin-inj {brecv _ _} {bend} ()
+embedBin-inj {brecv _ _} {bsend _ _} ()
+embedBin-inj {brecv _ b} {brecv _ c} eq =
+  let eA , eb = rbrecv-inj eq in cong₂ brecv eA (embedBin-inj eb)
+embedBin-inj {brecv _ _} {bchoose _ _} ()
+embedBin-inj {brecv _ _} {bbranch _ _} ()
+embedBin-inj {bchoose _ _} {bend} ()
+embedBin-inj {bchoose _ _} {bsend _ _} ()
+embedBin-inj {bchoose _ _} {brecv _ _} ()
+embedBin-inj {bchoose b₁ b₂} {bchoose c₁ c₂} eq =
+  let e₁ , e₂ = rbchoose-inj eq in cong₂ bchoose (embedBin-inj e₁) (embedBin-inj e₂)
+embedBin-inj {bchoose _ _} {bbranch _ _} ()
+embedBin-inj {bbranch _ _} {bend} ()
+embedBin-inj {bbranch _ _} {bsend _ _} ()
+embedBin-inj {bbranch _ _} {brecv _ _} ()
+embedBin-inj {bbranch _ _} {bchoose _ _} ()
+embedBin-inj {bbranch b₁ b₂} {bbranch c₁ c₂} eq =
+  let e₁ , e₂ = rbbranch-inj eq in cong₂ bbranch (embedBin-inj e₁) (embedBin-inj e₂)
+
+ok-rbin-embed : ∀ b c → ok (rbin-eq (embedBin b) (embedBin c)) ≡ ok (bin-eq b c)
+ok-rbin-embed b c with rbin-eq (embedBin b) (embedBin c) | bin-eq b c
+... | yes′ _ | yes′ _ = refl
+... | yes′ eq | no′ ¬e = ⊥-elim (¬e (embedBin-inj eq))
+... | no′ ¬e | yes′ eq = ⊥-elim (¬e (cong embedBin eq))
+... | no′ _ | no′ _ = refl
+
+rmmap-embed-send : ∀ A m → rmmap (rbsend A) (mapL embedBin m) ≡ mapL embedBin (mmap (bsend A) m)
+rmmap-embed-send _ nothing = refl
+rmmap-embed-send _ (just _) = refl
+
+rmmap-embed-recv : ∀ A m → rmmap (rbrecv A) (mapL embedBin m) ≡ mapL embedBin (mmap (brecv A) m)
+rmmap-embed-recv _ nothing = refl
+rmmap-embed-recv _ (just _) = refl
+
+project-endR-embed : ∀ {r s} (d : DecEq (r ≡ s)) →
+  project-endR d ≡ mapL embedBin (project-end d)
+project-endR-embed d with ok d
+... | true = refl
+... | false = refl
+
+project-commR-embed : ∀ {a b r s} A m
+  (ab : DecEq (a ≡ b)) (rs : DecEq (r ≡ s))
+  (ra : DecEq (r ≡ a)) (sb : DecEq (s ≡ b))
+  (rb : DecEq (r ≡ b)) (sa : DecEq (s ≡ a)) →
+  project-commR A (mapL embedBin m) ab rs ra sb rb sa ≡
+  mapL embedBin (project-comm A m ab rs ra sb rb sa)
+project-commR-embed A m ab rs ra sb rb sa with ok ab
+... | true = refl
+... | false with ok rs
+...   | true = refl
+...   | false with ok ra ∧ ok sb
+...     | true = rmmap-embed-send A m
+...     | false with ok rb ∧ ok sa
+...       | true = rmmap-embed-recv A m
+...       | false = refl
+
+nestcR-embed : ∀ b c ds →
+  nestcR (embedBin b) (embedBin c) (map embedBin ds) ≡ embedBin (nestc b c ds)
+nestcR-embed _ _ [] = refl
+nestcR-embed b c (d ∷ ds) = cong (rbchoose (embedBin b)) (nestcR-embed c d ds)
+
+nestbR-embed : ∀ b c ds →
+  nestbR (embedBin b) (embedBin c) (map embedBin ds) ≡ embedBin (nestb b c ds)
+nestbR-embed _ _ [] = refl
+nestbR-embed b c (d ∷ ds) = cong (rbbranch (embedBin b)) (nestbR-embed c d ds)
+
+nest-chooseR-embed : ∀ cs →
+  nest-chooseR (map embedBin cs) ≡ mapL embedBin (nest-choose cs)
+nest-chooseR-embed [] = refl
+nest-chooseR-embed (_ ∷ []) = refl
+nest-chooseR-embed (b ∷ c ∷ ds) = cong just (nestcR-embed b c ds)
+
+nest-branchR-embed : ∀ cs →
+  nest-branchR (map embedBin cs) ≡ mapL embedBin (nest-branch cs)
+nest-branchR-embed [] = refl
+nest-branchR-embed (_ ∷ []) = refl
+nest-branchR-embed (b ∷ c ∷ ds) = cong just (nestbR-embed b c ds)
+
+merge-fromR-embed : ∀ b xs →
+  merge-fromR (embedBin b) (map embedBin xs) ≡ mapL embedBin (merge-from b xs)
+merge-fromR-embed _ [] = refl
+merge-fromR-embed b (x ∷ xs) rewrite ok-rbin-embed b x with ok (bin-eq b x)
+... | false = refl
+... | true = merge-fromR-embed b xs
+
+merge-allR-embed : ∀ cs →
+  merge-allR (map embedBin cs) ≡ mapL embedBin (merge-all cs)
+merge-allR-embed [] = refl
+merge-allR-embed (_ ∷ []) = refl
+merge-allR-embed (b ∷ x ∷ xs) = merge-fromR-embed b (x ∷ xs)
+
+project-choiceR-embed : ∀ k m →
+  project-choiceR k (mapL (map embedBin) m) ≡ mapL embedBin (project-choice k m)
+project-choiceR-embed sameR nothing = refl
+project-choiceR-embed sameR (just _) = refl
+project-choiceR-embed internal nothing = refl
+project-choiceR-embed internal (just cs) = nest-chooseR-embed cs
+project-choiceR-embed external nothing = refl
+project-choiceR-embed external (just cs) = nest-branchR-embed cs
+project-choiceR-embed merged nothing = refl
+project-choiceR-embed merged (just cs) = merge-allR-embed cs
+
+rcons-embed : ∀ m ms →
+  rcons-m (mapL embedBin m) (mapL (map embedBin) ms) ≡
+  mapL (map embedBin) (cons-m m ms)
+rcons-embed nothing _ = refl
+rcons-embed (just _) nothing = refl
+rcons-embed (just _) (just _) = refl
+
+mutual
+  projectBinR-embedG : ∀ g r s →
+    projectBinR (embedG g) r s ≡ mapL embedBin (projectBin g r s)
+  projectBinR-embedG endG r s = project-endR-embed (role-eq r s)
+  projectBinR-embedG (comm a b _ A g) r s
+    rewrite projectBinR-embedG g r s =
+    project-commR-embed A (projectBin g r s)
+      (role-eq a b) (role-eq r s)
+      (role-eq r a) (role-eq s b)
+      (role-eq r b) (role-eq s a)
+  projectBinR-embedG (choice p bs) r s
+    rewrite projectsR-embedBs bs r s =
+    project-choiceR-embed (parts-of (role-eq r s) (role-eq r p) (role-eq s p))
+      (projects bs r s)
+
+  projectsR-embedBs : ∀ bs r s →
+    projectsR (embedBs bs) r s ≡ mapL (map embedBin) (projects bs r s)
+  projectsR-embedBs [] _ _ = refl
+  projectsR-embedBs ((_ , g) ∷ bs) r s
+    rewrite projectBinR-embedG g r s | projectsR-embedBs bs r s =
+    rcons-embed (projectBin g r s) (projects bs r s)
+
+mutual
+  embedLocal : Local → RLocal
+  embedLocal fendL = endL
+  embedLocal (fsendL q ℓ A k) = sendL q ℓ A (embedLocal k)
+  embedLocal (frecvL q ℓ A k) = recvL q ℓ A (embedLocal k)
+  embedLocal (fselL as) = selL (embedArmsL as)
+  embedLocal (fbraL q as) = braL q (embedArmsL as)
+
+  embedArmsL : List (String × Local) → List (String × RLocal)
+  embedArmsL [] = []
+  embedArmsL ((ℓ , k) ∷ as) = (ℓ , embedLocal k) ∷ embedArmsL as
+
+mapL-comp : ∀ {A B C : Set} (f : B → C) (g : A → B) (m : Maybe A) →
+  mapL f (mapL g m) ≡ mapL (λ x → f (g x)) m
+mapL-comp _ _ nothing = refl
+mapL-comp _ _ (just _) = refl
+
+local-commR-embed : ∀ {r} a b ℓ A
+  (ab : DecEq (a ≡ b)) (ra : DecEq (r ≡ a)) (rb : DecEq (r ≡ b)) m →
+  local-commR a b ℓ A ab ra rb (mapL embedLocal m) ≡
+  mapL embedLocal (local-comm a b ℓ A ab ra rb m)
+local-commR-embed _ _ _ _ (yes′ _) _ _ _ = refl
+local-commR-embed _ b ℓ A (no′ _) (yes′ _) _ m =
+  trans (mapL-comp (sendL b ℓ A) embedLocal m)
+        (sym (mapL-comp embedLocal (fsendL b ℓ A) m))
+local-commR-embed a _ ℓ A (no′ _) (no′ _) (yes′ _) m =
+  trans (mapL-comp (recvL a ℓ A) embedLocal m)
+        (sym (mapL-comp embedLocal (frecvL a ℓ A) m))
+local-commR-embed _ _ _ _ (no′ _) (no′ _) (no′ _) _ = refl
+
+two-embedArmsL : ∀ as → two (embedArmsL as) ≡ mapL embedArmsL (two as)
+two-embedArmsL [] = refl
+two-embedArmsL (_ ∷ []) = refl
+two-embedArmsL (_ ∷ _ ∷ _) = refl
+
+local-choiceR-embed : ∀ {r} p (rp : DecEq (r ≡ p)) m →
+  local-choiceR p rp (mapL embedArmsL m) ≡
+  mapL embedLocal (local-choice p rp m)
+local-choiceR-embed _ (yes′ _) nothing = refl
+local-choiceR-embed _ (yes′ _) (just as)
+  rewrite two-embedArmsL as =
+  trans (mapL-comp selL embedArmsL (two as))
+        (sym (mapL-comp embedLocal fselL (two as)))
+local-choiceR-embed _ (no′ _) nothing = refl
+local-choiceR-embed p (no′ _) (just as)
+  rewrite two-embedArmsL as =
+  trans (mapL-comp (braL p) embedArmsL (two as))
+        (sym (mapL-comp embedLocal (fbraL p) (two as)))
+
+consLR-embed : ∀ ℓ m ms →
+  consLR ℓ (mapL embedLocal m) (mapL embedArmsL ms) ≡
+  mapL embedArmsL (consL ℓ m ms)
+consLR-embed _ nothing _ = refl
+consLR-embed _ (just _) nothing = refl
+consLR-embed _ (just _) (just _) = refl
+
+mutual
+  localR-embedG : ∀ g r → localR (embedG g) r ≡ mapL embedLocal (local g r)
+  localR-embedG endG _ = refl
+  localR-embedG (comm a b ℓ A g) r rewrite localR-embedG g r =
+    local-commR-embed a b ℓ A (role-eq a b) (role-eq r a) (role-eq r b) (local g r)
+  localR-embedG (choice p bs) r rewrite localsR-embedBs bs r =
+    local-choiceR-embed p (role-eq r p) (locals bs r)
+
+  localsR-embedBs : ∀ bs r → localsR (embedBs bs) r ≡ mapL embedArmsL (locals bs r)
+  localsR-embedBs [] _ = refl
+  localsR-embedBs ((ℓ , g) ∷ bs) r rewrite localR-embedG g r | localsR-embedBs bs r =
+    consLR-embed ℓ (local g r) (locals bs r)
+
+mutual
+  coveredR-embedG : ∀ g rs → coveredR? (embedG g) rs ≡ covered? g rs
+  coveredR-embedG endG _ = refl
+  coveredR-embedG (comm a b _ _ g) rs =
+    cong (λ c → mem a rs ∧ (mem b rs ∧ c)) (coveredR-embedG g rs)
+  coveredR-embedG (choice p bs) rs =
+    cong (λ c → mem p rs ∧ c) (coveredR*-embedBs bs rs)
+
+  coveredR*-embedBs : ∀ bs rs → coveredR*? (embedBs bs) rs ≡ covered*? bs rs
+  coveredR*-embedBs [] _ = refl
+  coveredR*-embedBs ((_ , g) ∷ bs) rs =
+    cong₂ _∧_ (coveredR-embedG g rs) (coveredR*-embedBs bs rs)
+
+mutual
+  no-selfR-embedG : ∀ g → no-selfR? (embedG g) ≡ no-self? g
+  no-selfR-embedG endG = refl
+  no-selfR-embedG (comm a b _ _ g) =
+    cong (λ c → not (ok (role-eq a b)) ∧ c) (no-selfR-embedG g)
+  no-selfR-embedG (choice _ bs) = no-selfR*-embedBs bs
+
+  no-selfR*-embedBs : ∀ bs → no-selfR*? (embedBs bs) ≡ no-self*? bs
+  no-selfR*-embedBs [] = refl
+  no-selfR*-embedBs ((_ , g) ∷ bs) =
+    cong₂ _∧_ (no-selfR-embedG g) (no-selfR*-embedBs bs)
+
+long-embedBs : ∀ bs → long? (embedBs bs) ≡ long? bs
+long-embedBs [] = refl
+long-embedBs (_ ∷ []) = refl
+long-embedBs (_ ∷ _ ∷ _) = refl
+
+labsR-embedBs : ∀ bs → labsR (embedBs bs) ≡ labsG bs
+labsR-embedBs [] = refl
+labsR-embedBs ((ℓ , _) ∷ bs) = cong (ℓ ∷_) (labsR-embedBs bs)
+
+labs-go-eq : ∀ ls → labs-go ls ≡ labs-goG ls
+labs-go-eq [] = refl
+labs-go-eq (ℓ ∷ ls) = cong (λ b → not (lab-mem ℓ ls) ∧ b) (labs-go-eq ls)
+
+labs-distinctR-embedBs : ∀ bs → labs-distinctR (embedBs bs) ≡ labs-distinct bs
+labs-distinctR-embedBs bs =
+  trans (cong labs-go (labsR-embedBs bs)) (labs-go-eq (labsG bs))
+
+mutual
+  choicesR-embedG : ∀ g → choicesR? (embedG g) ≡ choices? g
+  choicesR-embedG endG = refl
+  choicesR-embedG (comm _ _ _ _ g) = choicesR-embedG g
+  choicesR-embedG (choice _ bs) =
+    cong₂ _∧_ (long-embedBs bs)
+      (cong₂ _∧_ (labs-distinctR-embedBs bs) (choicesR*-embedBs bs))
+
+  choicesR*-embedBs : ∀ bs → choicesR*? (embedBs bs) ≡ choices*? bs
+  choicesR*-embedBs [] = refl
+  choicesR*-embedBs ((_ , g) ∷ bs) =
+    cong₂ _∧_ (choicesR-embedG g) (choicesR*-embedBs bs)
+
+mutual
+  guardedG-embedG : ∀ Γ g → guardedG Γ (embedG g) ≡ true
+  guardedG-embedG _ endG = refl
+  guardedG-embedG Γ (comm _ _ _ _ g) = guardedG-embedG (guardCtx Γ) g
+  guardedG-embedG Γ (choice _ bs) = guardedBs-embedBs (guardCtx Γ) bs
+
+  guardedBs-embedBs : ∀ Γ bs → guardedBs Γ (embedBs bs) ≡ true
+  guardedBs-embedBs _ [] = refl
+  guardedBs-embedBs Γ ((_ , g) ∷ bs) =
+    ∧-intro (guardedG-embedG Γ g) (guardedBs-embedBs Γ bs)
+
+is-just-mapL : ∀ {A B : Set} (f : A → B) (m : Maybe A) → is-just (mapL f m) ≡ is-just m
+is-just-mapL _ nothing = refl
+is-just-mapL _ (just _) = refl
+
+pair-rowR-embedG : ∀ g r ss → pair-rowR (embedG g) r ss ≡ pair-row g r ss
+pair-rowR-embedG _ _ [] = refl
+pair-rowR-embedG g r (s ∷ ss) with ok (role-eq r s)
+... | true = pair-rowR-embedG g r ss
+... | false rewrite projectBinR-embedG g r s | is-just-mapL embedBin (projectBin g r s) =
+  cong (is-just (projectBin g r s) ∧_) (pair-rowR-embedG g r ss)
+
+all-goR-embedG : ∀ g rs base → all-goR (embedG g) rs base ≡ all-go g rs base
+all-goR-embedG _ [] _ = refl
+all-goR-embedG g (r ∷ rs) base =
+  cong₂ _∧_ (pair-rowR-embedG g r base) (all-goR-embedG g rs base)
+
+pairsR-embedG : ∀ g rs → pairsR? (embedG g) rs ≡ pairs? g rs
+pairsR-embedG g rs = all-goR-embedG g rs rs
+
+gua-tailR-embedG : ∀ g rs → gua-tailR (embedG g) rs ≡ pairs? g rs
+gua-tailR-embedG g rs rewrite guardedG-embedG [] g = pairsR-embedG g rs
+
+wfR-ok-embedG : ∀ g rs → wfR-ok (embedG g) rs ≡ wf-ok g rs
+wfR-ok-embedG g rs =
+  cong (distinct? rs ∧_)
+    (cong₂ _∧_ (coveredR-embedG g rs)
+      (cong₂ _∧_ (no-selfR-embedG g)
+        (cong₂ _∧_ (choicesR-embedG g) (gua-tailR-embedG g rs))))
+
+wf-to-wfR : ∀ {g rs} → WellFormed g rs → WellFormedR (embedG g) rs
+wf-to-wfR {g} {rs} w = wfR (trans (wfR-ok-embedG g rs) w)
+
+wfR-to-wf : ∀ {g rs} → WellFormedR (embedG g) rs → WellFormed g rs
+wfR-to-wf {g} {rs} w = trans (sym (wfR-ok-embedG g rs)) (wfR-proof w)
+
+embedArm : ∀ {ℓ bs g} → Arm ℓ bs g → ArmR ℓ (embedBs bs) (embedG g)
+embedArm here = hereR
+embedArm (there ¬k arm) = thereR ¬k (embedArm arm)
+
+unembedArm : ∀ {ℓ} bs {h} → ArmR ℓ (embedBs bs) h →
+             Σ GType (λ g → h ≡ embedG g × Arm ℓ bs g)
+unembedArm [] ()
+unembedArm ((_ , g) ∷ _) hereR = g , refl , here
+unembedArm ((_ , _) ∷ bs) (thereR ¬k arm) =
+  let g′ , eq , a′ = unembedArm bs arm
+  in g′ , eq , there ¬k a′
+
+embedG-step : ∀ {g g′ e} → g ─[ e ]→ᵍ g′ → embedG g ─[ e ]→ᵍʳ embedG g′
+embedG-step (fg-msg ¬ab) = g-msg ¬ab
+embedG-step (fg-pick arm) = g-pick (embedArm arm)
+embedG-step (fg-under st ¬ab ¬ca ¬cb ¬da ¬db) =
+  g-under (embedG-step st) ¬ab ¬ca ¬cb ¬da ¬db
+
+embedG-unstep : ∀ g {h e} → embedG g ─[ e ]→ᵍʳ h →
+                Σ GType (λ g′ → h ≡ embedG g′ × (g ─[ e ]→ᵍ g′))
+embedG-unstep endG ()
+embedG-unstep (comm _ _ _ _ g) (g-msg ¬ab) = g , refl , fg-msg ¬ab
+embedG-unstep (comm a b ℓ A g) (g-under st ¬ab ¬ca ¬cb ¬da ¬db) =
+  let g′ , eq , st′ = embedG-unstep g st
+  in comm a b ℓ A g′ , cong (rcomm a b ℓ A) eq , fg-under st′ ¬ab ¬ca ¬cb ¬da ¬db
+embedG-unstep (choice _ bs) (g-pick arm) =
+  let g′ , eq , arm′ = unembedArm bs arm
+  in g′ , eq , fg-pick arm′

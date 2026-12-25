@@ -49,7 +49,7 @@ open import Muro.Choreo using (DecEq; yes′; no′; ok; Role; role; role-eq)
 open import Muro.ChoreoPrefix using (Ev; msg; pick)
 open import Muro.ChoreoLive using (
   mapL; true≢false; left; right; not-true; ≢-sym;
-  mem; distinct?; long?;
+  mem; distinct?; long?; WellFormed;
   Has; hhere; hlater; mem-here; mem-has; mem-tail)
 open import Muro.ChoreoRec
 
@@ -1252,6 +1252,12 @@ choreo-progressR : ∀ {g rs S′} (w : WellFormedR g rs) →
   Reachˢ∞ (sys-of∞ g rs w) S′ →
   AllEnd∞ S′ ⊎ Σ Ev (λ e → Σ System∞ (λ S″ → S′ ─[ e ]→ˢ∞ S″))
 choreo-progressR w reach = choreo-progress-reach∞ (choreo-progress∞ w) reach
+
+-- Finite `WellFormed` choreographies (`Muro.ChoreoLive`) embed into
+-- `WellFormedR` and inherit guarded coinductive progress.
+embedG-progress∞ : ∀ {g rs} (w : WellFormed g rs) →
+  ChoreoProgress∞ (sys-of∞ (embedG g) rs (wf-to-wfR {g} {rs} w))
+embedG-progress∞ {g} {rs} w = choreo-progress∞ (wf-to-wfR {g} {rs} w)
 
 ------------------------------------------------------------------------
 -- Concrete recursive choreographies.

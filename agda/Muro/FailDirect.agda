@@ -18,7 +18,10 @@
 --
 -- `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if
 -- `Meetsρ σ τ (erase P) (erase Q)`. `from-decide` reads a `yes`
--- answer of `decide` on those erasures as `MeetsF`.
+-- answer of `decide` on those erasures as `MeetsF`, and
+-- `decideFρ-agrees` / `decideF-agrees` prove that `decideFρ` and
+-- `decideF` return the exact same verdict as `Muro.Meet.decideρ` and
+-- `Muro.Meet.decide` on `(erase P, erase Q)`.
 --
 -- Direct buffered crash-stop checking and progress over `FConf` are
 -- in `Muro.AsyncFailDirect`. `rec` is outside this fragment. A reason
@@ -1662,6 +1665,22 @@ decideFρ σ τ P Q = decideFN (fsize P + fsize Q) σ τ P Q ≤-refl
 
 decideF : (P Q : FProc) → Dec (MeetsF none none P Q)
 decideF = decideFρ none none
+
+isYesAns : ∀ {σ τ P Q} → Answerρ σ τ P Q → Bool
+isYesAns (yes _) = true
+isYesAns (no _) = false
+
+decideFρ-agrees : ∀ (σ τ : Idx) (P Q : FProc) →
+                  does (decideFρ σ τ P Q) ≡ isYesAns (decideρ σ τ (erase P) (erase Q))
+decideFρ-agrees σ τ P Q with decideFρ σ τ P Q | decideρ σ τ (erase P) (erase Q)
+... | yes′ _ | yes _ = refl
+... | yes′ m | no ¬m = ⊥-elim (¬m (to-meet m))
+... | no′ ¬m | yes m = ⊥-elim (¬m (from-meet m))
+... | no′ _ | no _ = refl
+
+decideF-agrees : ∀ (P Q : FProc) →
+                 does (decideF P Q) ≡ isYesAns (decide (erase P) (erase Q))
+decideF-agrees = decideFρ-agrees none none
 
 checkMeetF : (mL₀ mR₀ : Bool) (P Q : FProc) →
              Dec (ArmsOk mR₀ P × ArmsOk mL₀ Q × MeetsF none none P Q)
