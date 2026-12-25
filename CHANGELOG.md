@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.29.4
 
 - The emitted `muro_u64/1` guard compares with `< 2^59 - 1` (`576_460_752_303_423_487`). The helper is inlined. Where its result is used further, `<=` compiles to a test against `2^59`, a bignum, so the BEAM leaves the small-integer path. `<` keeps that comparison on small integers in both forms. The one value that leaves the fast clause, `2^59 - 1`, goes to `Bitwise.band` with `2^64 - 1`, which returns it unchanged.
-- `test/fixtures/native-main/bytes/bytes.ex.golden` and five lines of `test/fixtures/emit-examples.digest` (`bytes.muro`, `lower-rust/int_list.muro`, `lower-rust/point.muro`, `unboxed.muro`, `word_kind.muro`) record the new guard.
+- `test/fixtures/native-main/bytes/bytes.ex.golden` records the new guard. `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.29.4 and for the guard in the Elixir images of `bytes.muro`, `lower-rust/int_list.muro`, `lower-rust/point.muro`, `unboxed.muro`, and `word_kind.muro`.
+
+## 0.29.2
+
+Unifies `muro lower --from` across the Rust and BEAM fronts behind one shared option parser, one lowered-book output path (standard output or `-o`/`--out`), one refusal exit status and message layout, and one shared help surface.
+
+- **Shared front registry and lowering API (`lib/muro/lower.ex`).** `Muro.Lower.frontends/0` lists `beam` and `rust`. `Muro.Lower.check_from/1` is shared by the library and the CLI, and treats both a missing `--from` and an empty `--from` as `missing --from (supported: beam, rust)`. `Muro.Lower.lower_file/2` and `Muro.Lower.lower_files/2` dispatch `--from beam` (one or more `.beam` files, with `:spec` and `:fuel`) and `--from rust` (one `.rs` file, with `:laws`).
+- **Common option parsing, book output, and refusal layout (`lib/muro/cli/lower.ex`).** `-o`/`--out` writes the lowered book for both fronts, including `--from beam` with `--print-muro` or with `-o` alone. `-o`/`--out` does not combine with `--check`, with check-mode `--spec` unless `--print-muro` is also passed, or with `--to`. An empty `-o ""` is refused, and a refusal never creates or overwrites `-o`. Front-specific option refusals use `--<flag> is only valid with --from <front>`, and `--from` is validated before front-specific options. The BEAM hot-upgrade flag `--to` from 0.29.1 stays a BEAM-only check option and still does not combine with `--print-muro`.
+- **Shared help text and documentation (`lib/muro/cli/lower.ex`, `lib/mix/tasks/muro.lower.ex`, `lib/muro/cli.ex`, `AGENTS.md`, `manual/binary.md`, `manual/beam.md`, `manual/lower-rust.md`).** Help and manuals describe the shared `--from` interface, lowered-book output, and the `--to` hot-upgrade check.
+- `test/fixtures/emit-examples.digest`: regenerated for the headers carrying 0.29.2.
 
 ## 0.29.1
 

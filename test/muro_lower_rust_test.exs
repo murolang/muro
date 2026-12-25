@@ -380,15 +380,44 @@ defmodule Muro.LowerRustTest do
       out = Path.join(dir, "bad.muro")
       File.write!(bad_rs, "pub fn bad(a: u64, b: u64) -> u64 { a + b }\n")
 
+      assert Muro.Lower.frontends() == ["beam", "rust"]
+
       {s1, e1, c1} = cli(["lower", bad_rs])
-      assert c1 == 1 and s1 == "" and e1 =~ "missing --from"
+      assert c1 == 1 and s1 == "" and e1 =~ "missing --from (supported: beam, rust)"
+
+      {s1b, e1b, c1b} = cli(["lower", "--from", "", bad_rs])
+      assert c1b == 1 and s1b == "" and e1b =~ "missing --from (supported: beam, rust)"
 
       {s2, e2, c2} = cli(["lower", "--from", "python", bad_rs])
-      assert c2 == 1 and s2 == "" and e2 =~ "unsupported --from"
+
+      assert c2 == 1 and s2 == "" and
+               e2 =~ ~s|unsupported --from "python" (supported: beam, rust)|
 
       {s3, e3, c3} = cli(["lower", "--from", "rust", bad_rs, "-o", out])
       assert c3 == 1 and s3 == "" and e3 =~ "1:39: bare '+'"
       refute File.exists?(out)
+
+      for {flag, extra} <- [
+            {"--spec", ["--spec", "s.exs"]},
+            {"--check", ["--check"]},
+            {"--print-muro", ["--print-muro"]},
+            {"--fuel", ["--fuel", "100"]},
+            {"--max-states", ["--max-states", "10"]}
+          ] do
+        {sf, ef, cf} = cli(["lower", "--from", "rust", bad_rs | extra])
+        assert cf == 1 and sf == "" and ef =~ "#{flag} is only valid with --from beam"
+      end
+
+      {s_empty_out, e_empty_out, c_empty_out} = cli(["lower", "--from", "rust", bad_rs, "-o", ""])
+
+      assert c_empty_out == 1 and s_empty_out == "" and
+               e_empty_out =~ "--out requires a file path"
+
+      {s0, e0, c0} = cli(["lower", "--from", "rust"])
+      assert c0 == 1 and s0 == "" and e0 =~ "expected one source file"
+
+      {s_two, e_two, c_two} = cli(["lower", "--from", "rust", bad_rs, bad_rs])
+      assert c_two == 1 and s_two == "" and e_two =~ "expected one source file, got 2"
     end
 
     test "mix muro.lower runs the same lowering path" do

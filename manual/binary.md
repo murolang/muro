@@ -14,11 +14,11 @@ In brief: `muro` is a self-contained executable. It carries its own Erlang runti
 Release assets are one raw binary per target, named `muro-<version>-<os>-<arch>` (with `.exe` on Windows), with a `.sha256` file beside each:
 
 ```
-muro-0.29.1-macos-aarch64
-muro-0.29.1-macos-x86_64
-muro-0.29.1-linux-x86_64
-muro-0.29.1-linux-aarch64
-muro-0.29.1-windows-x86_64.exe
+muro-0.29.4-macos-aarch64
+muro-0.29.4-macos-x86_64
+muro-0.29.4-linux-x86_64
+muro-0.29.4-linux-aarch64
+muro-0.29.4-windows-x86_64.exe
 ```
 
 The Linux binaries are built against musl, so one file runs on glibc and on Alpine. The asset name does not contain `musl`.
@@ -26,7 +26,7 @@ The Linux binaries are built against musl, so one file runs on glibc and on Alpi
 The Windows asset is a single raw `.exe` (not a zip or installer). In PowerShell, download the binary and its checksum, verify the hash, rename it to `muro.exe`, and place its directory on `PATH`:
 
 ```powershell
-$version = "0.29.1"
+$version = "0.29.4"
 $base = "https://github.com/murolang/muro/releases/download/v$version"
 $asset = "muro-$version-windows-x86_64.exe"
 $dest = Join-Path $env:LOCALAPPDATA "Programs\muro"
@@ -48,14 +48,14 @@ Add `$dest` (for example `%LOCALAPPDATA%\Programs\muro`) to your user `PATH`, op
 [mise](https://mise.jdx.dev/) installs the asset for the host:
 
 ```
-mise use -g github:murolang/muro@0.29.1
+mise use -g github:murolang/muro@0.29.4
 ```
 
 If mise reports `No versions found` or a 404 from `mise-versions.jdx.dev`, its version mirror does not list the release yet. Turn the mirror off and ask GitHub directly:
 
 ```
 mise settings set use_versions_host false
-mise use -g github:murolang/muro@0.29.1
+mise use -g github:murolang/muro@0.29.4
 ```
 
 `mise install muro` from the mise registry follows once the assets exist. When a merge lands on main, the `Hex and tag` job in CI starts after the Elixir job on that commit succeeds. It publishes that `mix.exs` version to Hex if it is not already there, and pushes the annotated tag `vX.Y.Z` if it is missing. It does not wait for Agda or muro_visor. A push that does not bump the version succeeds without moving an existing tag and without building the binaries. When this commit published the version or created the tag, the Release workflow builds the five files, smokes the Linux binary (in a stripped environment and, when Docker is present, in a container with no Elixir and no Erlang) and the Windows binary on `windows-latest`, and attaches the assets to the GitHub release only after both smokes succeed. A failed smoke publishes no binaries. The Hex package is already on Hex by then, and its dependencies are unchanged. Burrito builds the executable and is not a runtime dependency of the package.
@@ -73,8 +73,8 @@ prints `Muro v` and the version, the same line as `mix muro --version`.
 The executable tells you when a newer release is out. After a command finishes, it asks GitHub for the latest release of `murolang/muro`. When that release is newer than the running executable, it writes three lines to standard error:
 
 ```
-A new version of muro is available: 0.27.2 -> 0.29.1
-Update: mise use -g github:murolang/muro@0.29.1 (or download from https://github.com/murolang/muro/releases/tag/v0.29.1)
+A new version of muro is available: 0.27.2 -> 0.29.4
+Update: mise use -g github:murolang/muro@0.29.4 (or download from https://github.com/murolang/muro/releases/tag/v0.29.4)
 Silence this notice: MURO_NO_UPDATE_CHECK=1
 ```
 
@@ -83,7 +83,7 @@ Standard output and the exit status are never changed, so `muro emit`, `muro che
 GitHub's `latest` release can be ahead of its files: the Release workflow creates the release, then attaches the binaries after the smoke test. The notice appears only when all of these hold:
 
 - the release is not a draft and not a prerelease;
-- its tag is a final SemVer version above the running one (`v0.29.1`, not `v0.29.1-rc.1`);
+- its tag is a final SemVer version above the running one (`v0.29.4`, not `v0.29.4-rc.1`);
 - the release lists a fully uploaded asset for this OS and CPU, `muro-<version>-<os>-<arch>` (or `muro-<version>-windows-x86_64.exe` on Windows).
 
 Until the binary for your platform is attached, the running version is the newest one you can install, and nothing is printed.
@@ -111,6 +111,11 @@ muro synth path.muro [--on NAME] [--oracle NAME] [--depth N] [--out out.muro] [-
 muro fill path.muro --def NAME [--bound N] [--fuel N]
 muro trace SPEC.muro TRACE.ndjson [--protocol NAME] [--complete] [--require-all-actions] [--require-all-branches] [--json] [--fuel N]
 muro trace --generate SPEC.muro [--protocol NAME] [--limit N] [--max-steps N] [--fuel N]
+muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]
+muro lower --from beam FILE.beam ... --spec SPEC.exs [--check] [--fuel N] [--max-states N]
+muro lower --from beam V1.beam --to V2.beam --spec SPEC.exs [--check]
+muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs] [--fuel N] [-o OUT.muro]
+muro lower --from beam FILE.beam ... -o OUT.muro [--fuel N]
 muro words [--json]
 muro --version
 ```
@@ -124,6 +129,8 @@ Each command takes the same flags as its Mix task and prints the same lines. Whe
 `muro fill path.muro --def name` writes one definition body by search. The body starts as `?`. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`, and it certifies nothing beyond the checker. The page is [Fill](fill.md).
 
 `muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. `--limit` defaults to 16 and `--max-steps` defaults to 32. The page is [Traces](trace.md).
+
+`muro lower --from LANG` lowers supported artifacts into a Muro book through one shared interface (`beam` and `rust`). Both fronts share `--from`, lowered-book output (standard output or `-o`/`--out PATH`), and refusal reporting (exit 1, refusal message on standard error, empty standard output, and `-o` left untouched). Front-specific flags (`--laws` for `rust`; `--spec`, `--to`, `--check`, `--print-muro`, `--fuel`, `--max-states` for `beam`) are refused on the other front with `--<flag> is only valid with --from <front>`. See [BEAM lowering](beam.md) and [Lowering Rust](lower-rust.md).
 
 `muro run path.muro DEF [ARGS...]` checks the book first, then evaluates the named public `run` definition on literal arguments by compiling the emitted Elixir module in-process and prints its value. `--decimal N` formats rational (`Rq`, `Q`) and interval (`Iv`) results to `N` decimal places on the host with exact integer arithmetic, rounding interval bounds outward (lower bound down, upper bound up). The page is [Run](run.md).
 
@@ -178,7 +185,7 @@ muro.toml and [package.metadata.muro] in Cargo.toml both define a manifest
 Three or more end with `all define a manifest`.
 
 ```toml
-muro = "0.29.1"
+muro = "0.29.4"
 fuel = 2000          # optional
 backend = "rust"     # optional default for [[modules]]
 

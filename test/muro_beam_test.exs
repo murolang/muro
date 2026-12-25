@@ -609,20 +609,104 @@ defmodule Muro.BeamTest do
     assert err =~ "ets:lookup/2"
     assert err =~ "refuse_ets.erl:9"
 
-    # Bad flags
-    {_, err, code} = cli(["lower", ok_beam, "--print-muro"])
-    assert code == 1
-    assert err =~ "--from is required"
+    # Shared -o / --out writes the checked lowered book to a file (with or without --print-muro)
+    out_direct = Path.join(tmp, "stock_ok_direct.muro")
+    {out, err, code} = cli(["lower", "--from", "beam", ok_beam, "-o", out_direct])
+    assert code == 0
+    assert out == ""
+    assert err == ""
+    assert File.exists?(out_direct)
+    assert :ok == Muro.check_file(out_direct, fuel: Beam.default_fuel())
 
-    {_, err, code} = cli(["lower", "--from", "unknown", ok_beam, "--print-muro"])
-    assert code == 1
-    assert err =~ "unknown --from unknown"
+    out_multi = Path.join(tmp, "stock_ok_multi.muro")
 
-    {_, err, code} =
+    {out, err, code} =
+      cli([
+        "lower",
+        "--from",
+        "beam",
+        bug_beam,
+        ok_beam,
+        "--spec",
+        ok_spec,
+        "--print-muro",
+        "-o",
+        out_multi
+      ])
+
+    assert code == 0
+    assert out == ""
+    assert err == ""
+    assert File.read!(out_multi) == File.read!(out_direct)
+
+    # Refusal with -o writes nothing to the output file
+    bad_out = Path.join(tmp, "refuse_ets.muro")
+    {out, err, code} = cli(["lower", "--from", "beam", bad_beam, "-o", bad_out])
+    assert code == 1
+    assert out == ""
+    assert err =~ "ets:lookup/2"
+    refute File.exists?(bad_out)
+
+    # Unified --from and flag refusals
+    {out, err, code} = cli(["lower", ok_beam, "--print-muro"])
+    assert code == 1
+    assert out == ""
+    assert err =~ "missing --from (supported: beam, rust)"
+
+    {out, err, code} = cli(["lower", "--from", "", ok_beam, "--print-muro"])
+    assert code == 1
+    assert out == ""
+    assert err =~ "missing --from (supported: beam, rust)"
+
+    {out, err, code} = cli(["lower", "--from", "unknown", ok_beam, "--print-muro"])
+    assert code == 1
+    assert out == ""
+    assert err =~ ~s|unsupported --from "unknown" (supported: beam, rust)|
+
+    {out, err, code} = cli(["lower", "--from", "beam", ok_beam, "--laws", ok_spec])
+    assert code == 1
+    assert out == ""
+    assert err =~ "--laws is only valid with --from rust"
+
+    {out, err, code} =
       cli(["lower", "--from", "beam", ok_beam, "--spec", ok_spec, "--check", "--print-muro"])
 
     assert code == 1
+    assert out == ""
     assert err =~ "--print-muro and --check do not combine"
+
+    {out, err, code} =
+      cli(["lower", "--from", "beam", ok_beam, "--spec", ok_spec, "--check", "-o", bad_out])
+
+    assert code == 1
+    assert out == ""
+    assert err =~ "--out and --check do not combine"
+    refute File.exists?(bad_out)
+
+    {out, err, code} =
+      cli(["lower", "--from", "beam", ok_beam, "--spec", ok_spec, "-o", bad_out])
+
+    assert code == 1
+    assert out == ""
+    assert err =~ "--out and --check do not combine"
+    refute File.exists?(bad_out)
+
+    {out, err, code} = cli(["lower", "--from", "beam", ok_beam, "-o", ""])
+    assert code == 1
+    assert out == ""
+    assert err =~ "--out requires a file path"
+
+    # Unified Muro.Lower API supports --from beam
+    assert {:ok, via_lower} = Muro.Lower.lower_file(ok_beam, from: "beam")
+    assert via_lower <> "\n" == File.read!(out_direct) or via_lower == File.read!(out_direct)
+
+    assert {:ok, via_multi} =
+             Muro.Lower.lower_files([bug_beam, ok_beam], from: "beam", spec: ok_spec)
+
+    assert via_multi == via_lower
+
+    assert {:error, msg} = Muro.Lower.lower_source("ignored", from: "beam")
+    assert msg =~ "compiled .beam files"
 
     # Mix task matches CLI output
     mix_out =
