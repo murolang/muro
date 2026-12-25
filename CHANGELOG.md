@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.2
+
+Adds skew implementation towers, common-future cospan composition, exact path interpretability, skew liveness, and the 3D reflective de-fuse / hot-upgrade / re-fuse control-plane seam in `Muro.Tower.Skew` (`--safe --without-K`).
+
+- **Skew implementation towers and common-future cospan composition (`agda/Muro/Tower/Skew.agda`, `agda/Muro.agda`, `Makefile`).** Generalizes straight `Muro.Tower` spans (`fromTowerSpan`) with separate realization and observation crossing points (`SkewSpan`), `Bridge` / `converseBridge` journey duality (`Returnability` instantiating both `Observability` and `Realizability`), common-future cospan composition (`cospanBridge`, `stackSkew`, composing `observabilityCompose` without lower completeness and resolving `ObsCounterexample` via `obsCounterexample-skew`), exact path-level interpretability and lift agreement (`SplitInterpretability`, `interpretRun-unique`, `stackSplitInterpretability`), skew liveness (`BoundedLiveness`, `UniformLiveness`, `stackBoundedLiveness`, `stackUniformLiveness`), stored continuations (`Store`), 3-layer associativity (`Regroup`), and disjoint odd/even crossing points (`ParityExample`: `parity-straight-stuck` vs `parity-skew-boundedLive`, `parity-skew-observable`, `parity-skew-realizable`).
+- **3D reflective de-fusion, mid-flight hot-upgrade, and re-fusion (`ReflectiveControl` in `agda/Muro/Tower/Skew.agda`).** Connects `Muro.Tower.Control` (`FusedSys`, `CoupledSys`, `UpgradeSys`, `drainQueue`, `BackAuthority`, `OneShotCap`) to `SkewSpan`: proves `fused-splitInterpretability` on zero-IPC handler fusion and `reflective-defuse-upgrade-refuse`, splicing pre-upgrade fused `B₁` execution, asynchronous mid-flight `UpgradeSys` hot-swap with queued messages, bounded mailbox draining, and re-fused `B₂` execution into one connected abstract `CoupledSys` path while preserving capability token non-forgery (`reflective-no-forgery`) and one-shot capability non-resurrection (`reflective-cap-stays-spent`).
+- **Manual, plan test, and digest (`manual/proofs.md`, `manual/limits.md`, `manual/for-agents.md`, `manual/extending.md`, `test/muro_agda_plan_test.exs`, `test/fixtures/emit-examples.digest`).** Documents `Muro.Tower.Skew`, updates the Agda build plan test to 111 modules, and refreshes `emit-examples.digest` for `0.29.2`.
+
 ## 0.29.1
 
 Adds front/back control-plane spans and live server hot-swap theorems in `Muro.Tower.Control` (`--safe --without-K`) and OTP `code_change/3` hot-upgrade lowering and exploration in `muro lower --from beam`.

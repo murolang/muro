@@ -20,7 +20,7 @@ muro emit examples/half_ok.muro --backend js
 To manage generated JavaScript modules in a Node or web project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.1"
+muro = "0.29.2"
 backend = "js"
 
 [[modules]]
