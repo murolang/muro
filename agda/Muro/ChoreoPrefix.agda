@@ -12,7 +12,7 @@
 --
 -- `accept` decides it. It is sound (`accept-sound`) and complete
 -- (`accept-complete`). The Elixir checker (`Muro.Choreo.prefix/3`) and
--- the monitor `--backend fsm` emits for a choreography follow `step`.
+-- the monitor the Elixir emit writes for a choreography follow `step`.
 -- The emitted monitor also checks a payload value against its type.
 -- That check is the state machine's, and it is not this theorem.
 --

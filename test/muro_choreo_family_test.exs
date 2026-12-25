@@ -788,7 +788,7 @@ defmodule Muro.ChoreoFamilyTest do
     end
 
     test "the example book emits its dispatcher" do
-      assert {:ok, src} = Muro.emit_fsm("examples/release-rollout.muro", ChoreoFamTExample)
+      assert {:ok, src} = Muro.emit_file("examples/release-rollout.muro", ChoreoFamTExample)
       assert src =~ "defmodule Rollout do"
       assert src =~ "defmodule Plan do"
       compile!(src)
@@ -814,7 +814,7 @@ defmodule Muro.ChoreoFamilyTest do
 
     test "the outline names the dispatcher" do
       {:ok, book} = Muro.Load.file("examples/release-rollout.muro")
-      assert {:ok, outline} = Muro.Emit.outline(:fsm, book, "examples/release-rollout.muro")
+      assert {:ok, outline} = Muro.Emit.outline(:elixir, book, "examples/release-rollout.muro")
       clauses = outline.clauses
       assert "defmodule Rollout do" in clauses
       assert "def step(state, key, from, to, label)" in clauses
@@ -834,14 +834,16 @@ defmodule Muro.ChoreoFamilyTest do
 
       plain = String.replace(marked, "release shared,", "release,")
 
-      {:ok, a} = Muro.emit_fsm(write_text("plan.muro", marked), ChoreoFamTSame, book: "plan.muro")
-      {:ok, b} = Muro.emit_fsm(write_text("plan.muro", plain), ChoreoFamTSame, book: "plan.muro")
+      {:ok, a} =
+        Muro.emit_file(write_text("plan.muro", marked), ChoreoFamTSame, book: "plan.muro")
+
+      {:ok, b} = Muro.emit_file(write_text("plan.muro", plain), ChoreoFamTSame, book: "plan.muro")
       assert a == b
-      refute a =~ "muro_fsm_cf_"
+      refute a =~ "def cf_"
       refute a =~ "step_shared"
 
-      {:ok, rp} = Muro.emit_fsm("examples/release-plan.muro", ChoreoFamTRp)
-      refute rp =~ "muro_fsm_cf_"
+      {:ok, rp} = Muro.emit_file("examples/release-plan.muro", ChoreoFamTRp)
+      refute rp =~ "def cf_"
     end
   end
 
@@ -854,7 +856,7 @@ defmodule Muro.ChoreoFamilyTest do
     path = write_text(name, text)
     assert Muro.check_file(path) == :ok
     parent = Module.concat(["ChoreoFamT#{System.unique_integer([:positive])}"])
-    {:ok, src} = Muro.emit_fsm(path, parent, book: name)
+    {:ok, src} = Muro.emit_file(path, parent, book: name)
     compile!(src)
     {parent, src}
   end

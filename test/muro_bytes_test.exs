@@ -258,7 +258,15 @@ defmodule Muro.BytesTest do
 
     capture_io(fn -> Mix.Tasks.Muro.Emit.run([path, "--backend", "rust"]) end)
     rust = File.read!(Path.join(dir, "bytes.rs"))
-    assert rust =~ "pub struct muro__slice { buf: muro__bytes_buf, off: usize, n: usize }"
+
+    assert rust =~ """
+           pub struct muro__slice {
+               buf: muro__bytes_buf,
+               off: usize,
+               n: usize,
+           }
+           """
+
     assert rust =~ "pub fn muro__slice_of"
     refute rust =~ "unsafe"
     refute rust =~ "mem::forget"

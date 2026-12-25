@@ -32,6 +32,7 @@ open import Muro.Syntax
         ; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann
         ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
         ; addi; muli; addt; toi64; packi; word; f32
+        ; ivl; i0; i1; pathP; plam; papp; coe; hcom
         )
 
 ------------------------------------------------------------------------
@@ -171,6 +172,9 @@ nullary _ s =
   else if eqStr s "rfl" then just rfl
   else if eqStr s "i64" then just i64
   else if eqStr s "f32ty" then just f32ty
+  else if eqStr s "ivl" then just ivl
+  else if eqStr s "i0" then just i0
+  else if eqStr s "i1" then just i1
   else nothing
 
 numOf : S → Maybe ℕ
@@ -334,6 +338,7 @@ mutual
     else if eqStr s "ucons" then mmap ucons (term x n)
     else if eqStr s "toi64" then mmap toi64 (term x n)
     else if eqStr s "nu" then mmap nu (term x (suc n))
+    else if eqStr s "plam" then mmap plam (term x (suc n))
     else if eqStr s "var" then (numOf x >>= λ k → mmap var (natFin n k))
     else if eqStr s "dty" then mmap dty (numOf x)
     else if eqStr s "def" then mmap def (numOf x)
@@ -351,6 +356,7 @@ mutual
     else if eqStr s "packi" then seq2 (term x n) (term y n) packi
     else if eqStr s "tensor" then seq2 (term x n) (term y n) tensor
     else if eqStr s "unf" then seq2 (term x n) (term y n) unf
+    else if eqStr s "papp" then seq2 (term x n) (term y n) papp
     else if eqStr s "memp" then seq2 (term x n) (term y (suc n)) mEmp
     else if eqStr s "letp" then seq2 (term x n) (term y (suc (suc n))) letp
     else if eqStr s "ctor" then seq2 (numOf x) (numOf y) ctor
@@ -361,6 +367,7 @@ mutual
     else if eqStr s "pi" then seq3 (qtyOf x) (term y n) (term z (suc n)) pi
     else if eqStr s "lam" then seq3 (qtyOf x) (term y n) (term z (suc n)) lam
     else if eqStr s "idt" then seq3 (term x n) (term y n) (term z n) idt
+    else if eqStr s "pathp" then seq3 (term x (suc n)) (term y n) (term z n) pathP
     else if eqStr s "munit" then seq3 (term x n) (term y (suc n)) (term z n) mUnit
     else if eqStr s "rwt" then seq3 (term x n) (term y (suc n)) (term z n) rwt
     else nothing
@@ -371,6 +378,21 @@ mutual
       seq4 (term x n) (term y (suc n)) (term z n) (term w (suc n)) mNat
     else if eqStr s "mdata" then
       seq4 (term x n) (term y (suc n)) (arsOf z) (bsOf w n) mData
+    else if eqStr s "coe" then
+      seq4 (term x n) (term y n) (term z (suc n)) (term w n) coe
+    else nothing
+  dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n =
+    if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) word
+    else if eqStr s "f32" then seq2 (fop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) f32
+    else if eqStr s "hcom" then
+      (term x n >>= λ r →
+       term y n >>= λ s′ →
+       term z (suc n) >>= λ A →
+       term w n >>= λ x′ →
+       term v (suc n) >>= λ u0 →
+       term u (suc n) >>= λ u1 →
+       term c (suc n) >>= λ cap →
+       just (hcom r s′ A x′ u0 u1 cap))
     else nothing
   dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ xs) n =
     if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ xs) n) word

@@ -3,13 +3,14 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
 # The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, ChoreoRec, ChoreoRecLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, ChoreoRec, ChoreoRecLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, IR.Check, IR.Share, Wall, Migrate, Migrate.VM, Protocol, Control, Skew), the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
 # checkDatas), SigWf (WfSig when every body is chk), FamilyGap
 # (acceptance and FragSig do not give WfSig), the
-# session IR model IR.Session (Machine, Choreo, Examples),
+# session IR model IR.Session (Machine, Choreo, Examples), the IR layout/grade
+# checker IR.Check,
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
 # AsyncStep, AsyncFail, FailDirect, AsyncFailDirect, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
@@ -138,6 +139,7 @@ agda:
 agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Soundness.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/IR/Check.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Share.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Perm.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Own/Heap.agda
@@ -210,6 +212,16 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Unified.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Family/Cone.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR/Check.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/IR/Share.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Wall.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Migrate.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Migrate/VM.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Protocol.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Control.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Tower/Skew.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Located.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Wall/Mode.agda
@@ -254,6 +266,7 @@ agda-check:
 
 # Compare check_sig with the compiled checkSig. Not a prerequisite of
 # `make agda`: that run typechecks the proof, and this one does not.
+# CI passes `--jobs 2`, so two books are judged at a time.
 STDLIB_SRC ?= vendor/agda-stdlib/src
 AGREE_BIN := agda/_build/agree/Main
 AGREE_STAMP := agda/_build/agree/stamp
@@ -267,7 +280,7 @@ agda-agree:
 	  $(AGDA) --no-libraries -i agda -i $(STDLIB_SRC) -i scripts/agda-agree --warning=noUnsupportedIndexedMatch --without-K --compile --compile-dir=agda/_build/agree scripts/agda-agree/Main.agda && \
 	  printf '%s\n' "$$stamp" > $(AGREE_STAMP); \
 	fi
-	mix muro.agree --checker $(AGREE_BIN)
+	mix muro.agree --checker $(AGREE_BIN) --jobs 2
 
 elixir:
 	mix test

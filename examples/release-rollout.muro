@@ -6,7 +6,7 @@
 --
 -- `family rollout : plan per key` runs one instance of `plan` per site.
 -- The two messages between shared roles are the shared preamble, taken
--- once before any site steps. `--backend fsm` emits the `Rollout`
+-- once before any site steps. The default Elixir emit writes the `Rollout`
 -- dispatcher: `step_shared` for the preamble, then `step(state, site,
 -- from, to, label)` and `choose(state, site, role, label)` per site.
 

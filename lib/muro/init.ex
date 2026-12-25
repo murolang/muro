@@ -210,7 +210,7 @@ defmodule Muro.Init do
 
     """
     muro = "#{version}"
-    backend = "#{backend}"
+    backend = "#{toml_backend(backend)}"
 
     # [[modules]]
     # book = "muro/#{example_book(backend)}"
@@ -227,7 +227,7 @@ defmodule Muro.Init do
 
     backend_line =
       if backend do
-        "backend = \"#{backend}\"\n"
+        "backend = \"#{toml_backend(backend)}\"\n"
       else
         ""
       end
@@ -437,6 +437,10 @@ defmodule Muro.Init do
     end
   end
 
+  defp toml_backend(backend) when is_atom(backend) do
+    backend |> Atom.to_string() |> String.replace("_", "-")
+  end
+
   defp example_book(:otp), do: "ping.muro"
   defp example_book(:go), do: "ping.muro"
   defp example_book(:mbi), do: "one.muro"
@@ -448,18 +452,16 @@ defmodule Muro.Init do
   defp example_paths(:rust_test), do: {"test/rounding_test.rs", nil}
   defp example_paths(:csharp_test), do: {"test/rounding_test.cs", nil}
   defp example_paths(:fsharp_test), do: {"test/rounding_test.fs", nil}
-
-  defp example_paths(:fsm),
-    do: {"lib/my_app/billing/rounding_fsm.ex", "MyApp.Billing.RoundingFsm"}
-
   defp example_paths(:c), do: {"src/rounding.c", nil}
   defp example_paths(:rust), do: {"src/rounding.rs", nil}
+  defp example_paths(:rattle), do: {"src/rounding.rt", nil}
   defp example_paths(:zig), do: {"src/rounding.zig", nil}
   defp example_paths(:asm), do: {"src/rounding.s", nil}
   defp example_paths(:js), do: {"src/rounding.mjs", nil}
   defp example_paths(:python), do: {"src/rounding.py", nil}
   defp example_paths(:go), do: {"src/ping.go", nil}
   defp example_paths(:v), do: {"src/rounding.v", nil}
+  defp example_paths(:cobol), do: {"src/rounding.cob", nil}
   defp example_paths(:otp), do: {"lib/ping_otp.ex", nil}
   defp example_paths(:mbi), do: {"src/one.mbi", nil}
   defp example_paths(nil), do: {"src/rounding.rs", nil}

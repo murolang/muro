@@ -44,11 +44,13 @@ import Muro.Tag
 import Muro.Soundness.Conv
 import Muro.Soundness.Views
 import Muro.Soundness.F32
+import Muro.Soundness.Cubical
 import Muro.Soundness
 import Muro.SigWf
 import Muro.Productive
 import Muro.IR
 import Muro.IR.Soundness
+import Muro.IR.Check
 import Muro.Own.Share
 import Muro.Own.Perm
 import Muro.Own.Heap
@@ -119,6 +121,15 @@ import Muro.Beam
 import Muro.Linear
 import Muro.Place
 import Muro.Located
+import Muro.Tower
+import Muro.Tower.IR
+import Muro.Tower.IR.Check
+import Muro.Tower.IR.Share
+import Muro.Tower.Wall
+import Muro.Tower.Migrate
+import Muro.Tower.Migrate.VM
+import Muro.Tower.Control
+import Muro.Tower.Skew
 open import Muro.Example public
 open import Muro.ExampleStream public
 import Muro.ExampleEither

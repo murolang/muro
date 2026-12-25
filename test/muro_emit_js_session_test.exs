@@ -41,8 +41,7 @@ defmodule Muro.EmitJSSessionTest do
   test "a session the state machine refuses is omitted and the runs stay" do
     talk = book!("examples/talk.muro")
 
-    assert {:error, reason} =
-             Emit.Fsm.render(talk, "examples/talk.muro", Emit.fsm_module("talk.muro"))
+    assert {:error, reason} = Emit.Fsm.prepare(talk, "examples/talk.muro", [])
 
     assert reason =~ "seen is not a state machine"
     assert {:ok, source, types} = Emit.JS.render(talk, "talk", path: "examples/talk.muro")
@@ -52,8 +51,7 @@ defmodule Muro.EmitJSSessionTest do
 
     seated = book!("examples/seated.muro")
 
-    assert {:error, seated_reason} =
-             Emit.Fsm.render(seated, "examples/seated.muro", Emit.fsm_module("seated.muro"))
+    assert {:error, seated_reason} = Emit.Fsm.prepare(seated, "examples/seated.muro", [])
 
     assert seated_reason =~ "seen is not a state machine"
 
@@ -71,7 +69,7 @@ defmodule Muro.EmitJSSessionTest do
     """
 
     book = parse!(src)
-    assert {:error, reason} = Emit.Fsm.render(book, "loop.muro", Emit.fsm_module("loop.muro"))
+    assert {:error, reason} = Emit.Fsm.prepare(book, "loop.muro", [])
     assert reason =~ "unguarded rec"
     assert {:ok, source, types} = Emit.JS.render(book, "loop", path: "loop.muro")
     assert source =~ "export function kept("
@@ -87,7 +85,7 @@ defmodule Muro.EmitJSSessionTest do
     """
 
     book = parse!(src)
-    assert {:error, reason} = Emit.Fsm.render(book, "mix.muro", Emit.fsm_module("mix.muro"))
+    assert {:error, reason} = Emit.Fsm.prepare(book, "mix.muro", [])
     assert reason =~ "unguarded rec"
     assert {:ok, source, types} = Emit.JS.render(book, "mix", path: "mix.muro")
     assert source =~ "export function kept("
@@ -118,7 +116,7 @@ defmodule Muro.EmitJSSessionTest do
     """
 
     book = parse!(body)
-    assert {:ok, _fsm} = Emit.Fsm.render(book, "reprs.muro", Emit.fsm_module("reprs.muro"))
+    assert {:ok, _fsm} = Emit.Fsm.prepare(book, "reprs.muro", [])
     assert {:ok, source, types} = Emit.JS.render(book, "reprs", path: "reprs.muro")
     assert source =~ "export function kept("
     assert source =~ "export const ping ="
@@ -139,7 +137,7 @@ defmodule Muro.EmitJSSessionTest do
     """
 
     book = parse!(arm)
-    assert {:ok, _} = Emit.Fsm.render(book, "arm.muro", Emit.fsm_module("arm.muro"))
+    assert {:ok, _} = Emit.Fsm.prepare(book, "arm.muro", [])
     assert {:ok, source, _types} = Emit.JS.render(book, "arm", path: "arm.muro")
     assert source =~ "export function kept("
     assert source =~ "export const ping ="
@@ -1168,7 +1166,7 @@ defmodule Muro.EmitJSSessionTest do
 
   defp compile_fsm!(book, path) do
     parent = Module.concat(Muro.JsSessProbe, "P#{System.unique_integer([:positive])}")
-    assert {:ok, source} = Emit.Fsm.render(book, path, parent)
+    source = Emit.emit_module(parent, book, path: path)
     mods = Code.compile_string(source)
 
     on_exit(fn ->

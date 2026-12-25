@@ -45,10 +45,10 @@ defmodule Muro.Emit.Wgsl do
   # Binders of `Muro.Ast` named FOAS. The domain of a lambda or a pi is
   # outside the binder. A new tuple tag in that type must be classified
   # in `binder_classes/0` or the capture test fails.
-  @binder_tags ~w(lam pi letp nu mnat mdata mwbool mopt memp munit rwt matom)a
+  @binder_tags ~w(lam pi letp nu mnat mdata mwbool mopt memp munit rwt matom pathp plam coe hcom)a
 
   @open_tags ~w(
-    var nat su app idt def ann prod pair stream always bisim unf ucons
+    var nat su app idt papp def ann prod pair stream always bisim unf ucons
     atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
     aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
     packi word f32 hole
@@ -1416,6 +1416,48 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
+  defp freshen1({:pathp, x, ty, a, b}, taken, scope, n, clone) do
+    with {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, ty2, n} <- freshen1(ty, taken, Map.put(scope, x, x2), n, clone),
+         {:ok, a2, n} <- freshen1(a, taken, scope, n, clone),
+         {:ok, b2, n} <- freshen1(b, taken, scope, n, clone) do
+      {:ok, {:pathp, x2, ty2, a2, b2}, n}
+    end
+  end
+
+  defp freshen1({:plam, x, body}, taken, scope, n, clone) do
+    with {:ok, x2, n} <- alloc_name(taken, n, clone),
+         {:ok, body2, n} <- freshen1(body, taken, Map.put(scope, x, x2), n, clone) do
+      {:ok, {:plam, x2, body2}, n}
+    end
+  end
+
+  defp freshen1({:coe, r, s, i, a, e}, taken, scope, n, clone) do
+    with {:ok, r2, n} <- freshen1(r, taken, scope, n, clone),
+         {:ok, s2, n} <- freshen1(s, taken, scope, n, clone),
+         {:ok, i2, n} <- alloc_name(taken, n, clone),
+         {:ok, a2, n} <- freshen1(a, taken, Map.put(scope, i, i2), n, clone),
+         {:ok, e2, n} <- freshen1(e, taken, scope, n, clone) do
+      {:ok, {:coe, r2, s2, i2, a2, e2}, n}
+    end
+  end
+
+  defp freshen1({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, taken, scope, n, clone) do
+    with {:ok, r2, n} <- freshen1(r, taken, scope, n, clone),
+         {:ok, s2, n} <- freshen1(s, taken, scope, n, clone),
+         {:ok, j2, n} <- alloc_name(taken, n, clone),
+         {:ok, a2, n} <- freshen1(a, taken, Map.put(scope, j, j2), n, clone),
+         {:ok, x2, n} <- freshen1(x, taken, scope, n, clone),
+         {:ok, k02, n} <- alloc_name(taken, n, clone),
+         {:ok, u02, n} <- freshen1(u0, taken, Map.put(scope, k0, k02), n, clone),
+         {:ok, k12, n} <- alloc_name(taken, n, clone),
+         {:ok, u12, n} <- freshen1(u1, taken, Map.put(scope, k1, k12), n, clone),
+         {:ok, jc2, n} <- alloc_name(taken, n, clone),
+         {:ok, c2, n} <- freshen1(c, taken, Map.put(scope, jc, jc2), n, clone) do
+      {:ok, {:hcom, r2, s2, j2, a2, x2, k02, u02, k12, u12, jc2, c2}, n}
+    end
+  end
+
   defp freshen1(t, taken, scope, n, clone) when is_tuple(t) do
     case freshen_list(Tuple.to_list(t), taken, scope, n, clone, []) do
       {:ok, elems, n} -> {:ok, List.to_tuple(elems), n}
@@ -1537,6 +1579,28 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp value_free({:pi, _, _, _, _}, _bound, _head?), do: MapSet.new()
+  defp value_free({:pathp, _, _, _, _}, _bound, _head?), do: MapSet.new()
+
+  defp value_free({:plam, name, body}, bound, _head?) do
+    value_free(body, MapSet.put(bound, name), false)
+  end
+
+  defp value_free({:coe, r, s, _i, _a, e}, bound, _head?) do
+    [value_free(r, bound, false), value_free(s, bound, false), value_free(e, bound, false)]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp value_free({:hcom, r, s, _j, _a, x, k0, u0, k1, u1, jc, c}, bound, _head?) do
+    [
+      value_free(r, bound, false),
+      value_free(s, bound, false),
+      value_free(x, bound, false),
+      value_free(u0, MapSet.put(bound, k0), false),
+      value_free(u1, MapSet.put(bound, k1), false),
+      value_free(c, MapSet.put(bound, jc), false)
+    ]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
 
   defp value_free({:letp, e, a, b, body}, bound, _head?) do
     inner = bound |> MapSet.put(a) |> MapSet.put(b)
@@ -1645,6 +1709,16 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp seal({:pi, q, ty, name, body}, _defs, _head?), do: {:pi, q, ty, name, body}
+  defp seal({:pathp, name, ty, a, b}, _defs, _head?), do: {:pathp, name, ty, a, b}
+  defp seal({:plam, name, body}, defs, _head?), do: {:plam, name, seal(body, defs, false)}
+
+  defp seal({:coe, r, s, i, a, e}, defs, _head?),
+    do: {:coe, seal(r, defs, false), seal(s, defs, false), i, a, seal(e, defs, false)}
+
+  defp seal({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, defs, _head?) do
+    {:hcom, seal(r, defs, false), seal(s, defs, false), j, a, seal(x, defs, false), k0,
+     seal(u0, defs, false), k1, seal(u1, defs, false), jc, seal(c, defs, false)}
+  end
 
   defp seal({:letp, e, a, b, body}, defs, _head?) do
     {:letp, seal(e, defs, false), a, b, seal(body, defs, false)}
@@ -1774,6 +1848,33 @@ defmodule Muro.Emit.Wgsl do
       end)
 
     {:matom, e2, x2, p2, bs2}
+  end
+
+  defp subst1({:pathp, x, ty, a, b}, name, arg, free) do
+    {x2, ty2} = under([x], ty, name, arg, free)
+    {:pathp, x2, ty2, subst1(a, name, arg, free), subst1(b, name, arg, free)}
+  end
+
+  defp subst1({:plam, x, body}, name, arg, free) do
+    {x2, body2} = under([x], body, name, arg, free)
+    {:plam, x2, body2}
+  end
+
+  defp subst1({:coe, r, s, i, a, e}, name, arg, free) do
+    {i2, a2} = under([i], a, name, arg, free)
+
+    {:coe, subst1(r, name, arg, free), subst1(s, name, arg, free), i2, a2,
+     subst1(e, name, arg, free)}
+  end
+
+  defp subst1({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, arg, free) do
+    {j2, a2} = under([j], a, name, arg, free)
+    {k02, u02} = under([k0], u0, name, arg, free)
+    {k12, u12} = under([k1], u1, name, arg, free)
+    {jc2, c2} = under([jc], c, name, arg, free)
+
+    {:hcom, subst1(r, name, arg, free), subst1(s, name, arg, free), j2, a2,
+     subst1(x, name, arg, free), k02, u02, k12, u12, jc2, c2}
   end
 
   defp subst1(t, name, arg, free) when is_tuple(t) do
@@ -1911,6 +2012,29 @@ defmodule Muro.Emit.Wgsl do
     {:matom, e2, x, p2, bs2}
   end
 
+  defp rename({:pathp, x, ty, a, b}, name, fresh) do
+    ty2 = if(x == name, do: ty, else: rename(ty, name, fresh))
+    {:pathp, x, ty2, rename(a, name, fresh), rename(b, name, fresh)}
+  end
+
+  defp rename({:plam, name, body}, name, _fresh), do: {:plam, name, body}
+  defp rename({:plam, bname, body}, name, fresh), do: {:plam, bname, rename(body, name, fresh)}
+
+  defp rename({:coe, r, s, i, a, e}, name, fresh) do
+    a2 = if(i == name, do: a, else: rename(a, name, fresh))
+    {:coe, rename(r, name, fresh), rename(s, name, fresh), i, a2, rename(e, name, fresh)}
+  end
+
+  defp rename({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, fresh) do
+    a2 = if(j == name, do: a, else: rename(a, name, fresh))
+    u02 = if(k0 == name, do: u0, else: rename(u0, name, fresh))
+    u12 = if(k1 == name, do: u1, else: rename(u1, name, fresh))
+    c2 = if(jc == name, do: c, else: rename(c, name, fresh))
+
+    {:hcom, rename(r, name, fresh), rename(s, name, fresh), j, a2, rename(x, name, fresh), k0,
+     u02, k1, u12, jc, c2}
+  end
+
   defp rename(t, name, fresh) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&rename(&1, name, fresh)) |> List.to_tuple()
   end
@@ -1981,6 +2105,36 @@ defmodule Muro.Emit.Wgsl do
 
   defp free_names({:rwt, e, x, p, t}, bound) do
     [free_names(e, bound), free_names(p, MapSet.put(bound, x)), free_names(t, bound)]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names({:pathp, x, ty, a, b}, bound) do
+    [free_names(ty, MapSet.put(bound, x)), free_names(a, bound), free_names(b, bound)]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names({:plam, x, t}, bound), do: free_names(t, MapSet.put(bound, x))
+
+  defp free_names({:coe, r, s, i, a, e}, bound) do
+    [
+      free_names(r, bound),
+      free_names(s, bound),
+      free_names(a, MapSet.put(bound, i)),
+      free_names(e, bound)
+    ]
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+  end
+
+  defp free_names({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound) do
+    [
+      free_names(r, bound),
+      free_names(s, bound),
+      free_names(a, MapSet.put(bound, j)),
+      free_names(x, bound),
+      free_names(u0, MapSet.put(bound, k0)),
+      free_names(u1, MapSet.put(bound, k1)),
+      free_names(c, MapSet.put(bound, jc))
+    ]
     |> Enum.reduce(MapSet.new(), &MapSet.union/2)
   end
 
