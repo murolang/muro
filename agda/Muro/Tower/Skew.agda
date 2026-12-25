@@ -58,7 +58,8 @@
 --      `B₁ → B₂` hot-swap with queued messages, bounded mailbox draining,
 --      and re-fused `B₂` execution in `reflective-defuse-upgrade-refuse`
 --      (returning an `endSt`-indexed `ReflectiveOutcome` with exact
---      `apexRun`, `apexSplit`, and `concreteAccount`), preserving
+--      `apexRun`, `apexSplit`, `preConcreteAccount`,
+--      `postSwapConcreteAccount`, and `concreteAccount`), preserving
 --      capability token non-forgery (`reflective-no-forgery`) and
 --      one-shot capability non-resurrection
 --      (`reflective-outcome-cap-stays-spent`, `reflective-cap-stays-spent`).
@@ -1382,7 +1383,8 @@ module ParityExample where
 --   4. `reflective-defuse-upgrade-refuse` composes that `Trip` with
 --      post-re-fusion `FusedSys F B₂` execution into an `endSt`-indexed
 --      `ReflectiveOutcome` carrying `apexRun`, `apexSplit`, `drainRun`,
---      `drainEq`, and exact `concreteAccount`, preserving token
+--      `drainEq`, `preConcreteAccount`, `postSwapConcreteAccount`, and
+--      exact `concreteAccount`, preserving token
 --      non-forgery (`reflective-no-forgery`) and one-shot capability
 --      non-resurrection (`reflective-outcome-cap-stays-spent`,
 --      `reflective-cap-stays-spent`).
@@ -1755,6 +1757,65 @@ module ReflectiveControl where
     (λ q → uaV2 (mkCoupled (proj₁ (QuiescentV2.fused q)) [] (proj₂ (QuiescentV2.fused q)))
                 (QuiescentV2.inv q))
 
+  private
+    record SplitDrainLift
+             {Cid CallReq CallRep CastMsg : Set}
+             {F : Front Cid CallReq CallRep CastMsg}
+             {B₁ B₂ A : Back CallReq CallRep CastMsg}
+             {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+             {CC : Back.BState B₁ → Back.BState B₂ → Set}
+             (coh : CodeChangeCoh sim₁ sim₂ CC)
+             (f₀ : Front.FState F) (b₁₀ : Back.BState B₁)
+             (inv₁₀ : BackSim.Inv sim₁ b₁₀)
+             (f₂ : Front.FState F) (qMid : List (Mail Cid CallReq CastMsg))
+             (b₂Mid : Back.BState B₂)
+             (preRun : Path (UpgradeSys F B₁ B₂ CC)
+                            (ugV1 (mkCoupled f₀ [] b₁₀))
+                            (ugV2 (mkCoupled f₂ qMid b₂Mid)))
+             (fb₃ : FusedState F B₂)
+             (pDrain : Path (CoupledSys F B₂)
+                            (mkCoupled f₂ qMid b₂Mid)
+                            (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃))) : Set where
+      constructor mkSplitDrainLift
+      field
+        invMid   : BackSim.Inv sim₂ b₂Mid
+        inv₂₃    : BackSim.Inv sim₂ (proj₂ fb₃)
+        pApPre   : Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+                        (uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀)
+                        (uaV2 (mkCoupled f₂ qMid b₂Mid) invMid)
+        pApDrain : Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+                        (uaV2 (mkCoupled f₂ qMid b₂Mid) invMid)
+                        (uaV2 (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃)) inv₂₃)
+        eqCPre   : cPath (upgradeSpan F sim₁ sim₂ coh) pApPre ≡ preRun
+        eqCDrain : cPath (upgradeSpan F sim₁ sim₂ coh) pApDrain ≡ mapUsV2 {CC = CC} pDrain
+
+    splitDrainLift :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg}
+        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+        {CC : Back.BState B₁ → Back.BState B₂ → Set}
+        (coh : CodeChangeCoh sim₁ sim₂ CC)
+        {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+        (inv₁₀ : BackSim.Inv sim₁ b₁₀)
+        {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+        {b₂Mid : Back.BState B₂}
+        (preRun : Path (UpgradeSys F B₁ B₂ CC)
+                       (ugV1 (mkCoupled f₀ [] b₁₀))
+                       (ugV2 (mkCoupled f₂ qMid b₂Mid)))
+        {fb₃ : FusedState F B₂}
+        (pDrain : Path (CoupledSys F B₂)
+                       (mkCoupled f₂ qMid b₂Mid)
+                       (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃))) →
+      SplitDrainLift coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid preRun fb₃ pDrain
+    splitDrainLift {B₁ = B₁} {CC = CC} coh {f₀} {b₁₀} inv₁₀ {f₂} {qMid} {b₂Mid} preRun pDrain =
+      let pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
+          invMid , pApPre , eqCPre =
+            upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ preRun
+          inv₂₃ , pApDrain , eqCDrain =
+            upgradeLiftPath coh {u₁ = ugV2 (mkCoupled f₂ qMid b₂Mid)} invMid pDrainU
+      in mkSplitDrainLift invMid inv₂₃ pApPre pApDrain eqCPre eqCDrain
+
   -- Any run from a fused `B₁` realization point through de-fusion and
   -- hot-upgrade to a `WellQueued` `B₂` state with mailbox `qMid` completes
   -- a skew `Trip` in `quiescentUpgradeSkew`, paying forward drain slack
@@ -1784,11 +1845,13 @@ module ReflectiveControl where
                         (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) {f₂ = f₂} {qMid = qMid} {b₂Mid = b₂Mid}
                         preRun wqMid =
     let fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
-        pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
-        invMid , pApPre , eqCPre =
-          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ preRun
-        inv₂₃ , pApDrain , eqCDrain =
-          upgradeLiftPath coh {u₁ = ugV2 (mkCoupled f₂ qMid b₂Mid)} invMid pDrainU
+        pDrainU  = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
+        sd       = splitDrainLift coh inv₁₀ preRun pDrain
+        inv₂₃    = SplitDrainLift.inv₂₃ sd
+        pApPre   = SplitDrainLift.pApPre sd
+        pApDrain = SplitDrainLift.pApDrain sd
+        eqCPre   = SplitDrainLift.eqCPre sd
+        eqCDrain = SplitDrainLift.eqCDrain sd
         S = upgradeSpan F sim₁ sim₂ coh
         eqC =
           trans (mapPath-++ (Span.legC S) pApPre pApDrain)
@@ -1843,6 +1906,12 @@ module ReflectiveControl where
              (uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀)
              (uaV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)) invEnd)
       apexSplit : apexRun ≡ preApexRun ++ₚ postSwapApexRun
+      preConcreteAccount :
+        cPath (upgradeSpan F sim₁ sim₂ coh) preApexRun ≡ preRun
+      postSwapConcreteAccount :
+        cPath (upgradeSpan F sim₁ sim₂ coh) postSwapApexRun ≡
+        mapUsV2 {CC = CC} drainRun
+        ++ₚ mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) postRun)
       concreteAccount :
         cPath (upgradeSpan F sim₁ sim₂ coh) apexRun ≡
         preRun ++ₚ (mapUsV2 {CC = CC} drainRun
@@ -1966,30 +2035,35 @@ module ReflectiveControl where
     {F = F} {B₁ = B₁} {B₂ = B₂} {sim₁ = sim₁} {sim₂ = sim₂} {CC = CC}
     coh tb₂ {f₀} {f₂ = f₂} {b₁₀ = b₁₀} {qMid = qMid} {b₂Mid = b₂Mid}
     inv₁₀ pFused₁ pAsync wqMid {endSt = endSt} pFused₂ =
-    let preRun  = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁) ++ₚ pAsync
+    let preRun   = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁) ++ₚ pAsync
         fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
-        pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
-        invMid , pApPre , _ =
-          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ preRun
-        _ , pApDrain , _ =
-          upgradeLiftPath coh {u₁ = ugV2 (mkCoupled f₂ qMid b₂Mid)} invMid pDrainU
-        trip    = reflective-drain-trip coh tb₂ (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) preRun wqMid
-        inv₂₃   = QuiescentV2.inv (Trip.endPt trip)
-        pAp₁    = Trip.runB trip
-        eqC₁    = Trip.account trip
-        pPostU  = mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) pFused₂)
+        pDrainU  = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
+        sd       = splitDrainLift coh inv₁₀ preRun pDrain
+        invMid   = SplitDrainLift.invMid sd
+        inv₂₃    = SplitDrainLift.inv₂₃ sd
+        pApPre   = SplitDrainLift.pApPre sd
+        pApDrain = SplitDrainLift.pApDrain sd
+        eqCPre   = SplitDrainLift.eqCPre sd
+        eqCDrain = SplitDrainLift.eqCDrain sd
+        pPostU   = mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) pFused₂)
         invEnd , pAp₂ , eqC₂ =
           upgradeLiftPath coh {u₁ = ugV2 (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃))} inv₂₃ pPostU
-        S       = upgradeSpan F sim₁ sim₂ coh
-        eqFull  =
-          trans (mapPath-++ (Span.legC S) pAp₁ pAp₂)
-            (trans (cong (_++ₚ cPath S pAp₂) eqC₁)
-              (trans (cong ((preRun ++ₚ pDrainU) ++ₚ_) eqC₂)
-                     (++ₚ-assoc preRun pDrainU pPostU)))
+        S        = upgradeSpan F sim₁ sim₂ coh
+        postAp   = pApDrain ++ₚ pAp₂
+        apex     = (pApPre ++ₚ pApDrain) ++ₚ pAp₂
+        eqSplit  = ++ₚ-assoc pApPre pApDrain pAp₂
+        eqPost   =
+          trans (mapPath-++ (Span.legC S) pApDrain pAp₂)
+            (trans (cong (_++ₚ cPath S pAp₂) eqCDrain)
+                   (cong (pDrainU ++ₚ_) eqC₂))
+        eqFull   =
+          trans (cong (cPath S) eqSplit)
+            (trans (mapPath-++ (Span.legC S) pApPre postAp)
+              (trans (cong (_++ₚ cPath S postAp) eqCPre)
+                     (cong (preRun ++ₚ_) eqPost)))
     in mkReflectiveOutcome
          invMid fb₃ inv₂₃ invEnd preRun pDrain eqLen pFused₂
-         pApPre (pApDrain ++ₚ pAp₂) (pAp₁ ++ₚ pAp₂)
-         (++ₚ-assoc pApPre pApDrain pAp₂) eqFull
+         pApPre postAp apex eqSplit eqCPre eqPost eqFull
 
   -- Authority separation across fused execution, de-fusion, mid-flight
   -- back-program replacement, and re-fusion: `Front` never holds a
