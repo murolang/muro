@@ -16,8 +16,8 @@ defmodule Muro.AgdaPlanTest do
 
     lines = non_empty(serial)
     entries = non_empty(plan!(root, "entries"))
-    assert length(lines) == 110
-    assert length(entries) == 110
+    assert length(lines) == 111
+    assert length(entries) == 111
     assert hd(entries) == "agda/Muro/IR.agda"
     assert List.last(entries) == "agda/Muro.agda"
     assert "agda/Muro/Soundness.agda" in entries
@@ -33,6 +33,7 @@ defmodule Muro.AgdaPlanTest do
     assert "agda/Muro/Tower/Migrate/VM.agda" in entries
     assert "agda/Muro/Tower/Protocol.agda" in entries
     assert "agda/Muro/Tower/Control.agda" in entries
+    assert "agda/Muro/Tower/Skew.agda" in entries
 
     Enum.zip(lines, entries)
     |> Enum.each(fn {line, path} ->
