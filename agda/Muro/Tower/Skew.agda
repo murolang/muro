@@ -21,9 +21,17 @@
 --      `realizabilityCompose`):
 --      Observability and realizability are instances of one symmetric
 --      `Returnability` definition on `bridge` and `converseBridge`.
---      Unlike `Muro.Tower.observable-comp`, `observabilityCompose`
---      requires no lower completeness (`Realizability S₂`), resolving
---      `Muro.Tower.ObsCounterexample` (`obsCounterexample-skew`).
+--      Note the scope difference from `Muro.Tower.Observable` (every
+--      concrete state): `Observability` quantifies over runs departing a
+--      `RealizePt`. Unlike `Muro.Tower.observable-comp`,
+--      `observabilityCompose` requires no lower completeness
+--      (`Realizability S₂`), witnessed non-vacuously by
+--      `IncompleteLowerWitness` (`incompleteLower-not-complete`,
+--      `incompleteLower-straight-unobservable`,
+--      `incompleteLower-skew-observable`, `incompleteLower-observes-cMid`);
+--      for `Muro.Tower.ObsCounterexample`, `obsCounterexample-skew`
+--      exhibits an inhabited `ObservePt` where `Sync` and `RealizePt`
+--      are both empty.
 --   3. Exact path interpretability (`SplitWeakInterpretability`,
 --      `Agreement`, `SplitInterpretability`, `interpretRun`):
 --      Composes lift selection and lift-independent abstract meaning
@@ -31,23 +39,28 @@
 --   4. Skew liveness (`Progress`, `BoundedLiveness`, `UniformLiveness`,
 --      `stackBoundedLiveness`, `stackUniformLiveness`) and disjoint
 --      crossing points (`ParityExample`: `parity-straight-stuck` vs
---      `parity-skew-boundedLive`, `parity-skew-observable`, and
---      `parity-skew-realizable`).
+--      `parity-skew-witness-past-zero`, `parity-skew-boundedLive`,
+--      `parity-skew-observable`, and `parity-skew-realizable`).
 --   5. Stored continuations (`Store`, `storeObservation`,
 --      `storeRealization`) and 3-layer associativity (`Regroup`,
 --      `observationsAgree`, `realizationsAgree`).
 --   6. 3D reflective control-plane seam (`arXiv:2612.24412` §7.4,
 --      `ReflectiveControl`):
 --      Connects `Muro.Tower.Control` (`FusedSys`, `CoupledSys`,
---      `UpgradeSys`, `drainQueue`, `BackAuthority`, `OneShotCap`) to
---      `SkewSpan`: zero-IPC handler fusion enjoys `SplitInterpretability`,
---      and a live computation can run fused under `B₁`, de-fuse to
---      asynchronous `UpgradeSys`, hot-upgrade `B₁ → B₂` mid-flight with
---      queued messages, drain bounded mailbox slack to re-fuse under
---      `B₂`, and resume fused while preserving one connected abstract
---      path, capability token non-forgery (`reflective-no-forgery`),
---      and one-shot capability non-resurrection
---      (`reflective-cap-stays-spent`).
+--      `fusionSpan`, `UpgradeSys`, `drainQueue`, `BackAuthority`,
+--      `OneShotCap`) to `SkewSpan`: proves `fused-splitInterpretability`,
+--      `fusionSkew-realizability` and `fusionSkew-not-observable` (via
+--      `NonFusableCounterexample`), `upgradeSkew-observability` and
+--      `upgradeSkew-realizability`, and models the fused-`B₁` / re-fused-`B₂`
+--      crossing points in `quiescentUpgradeSkew` (`reflective-drain-trip`
+--      paying bounded `length qMid` mailbox-drain slack). Splices fused
+--      `B₁` execution, de-fusion to asynchronous `UpgradeSys`, mid-flight
+--      `B₁ → B₂` hot-swap with queued messages, bounded mailbox draining,
+--      and re-fused `B₂` execution in `reflective-defuse-upgrade-refuse`
+--      (returning an `endSt`-indexed `ReflectiveOutcome` with exact
+--      `apexRun` and `concreteAccount`), preserving capability token
+--      non-forgery (`reflective-no-forgery`) and one-shot capability
+--      non-resurrection (`reflective-cap-stays-spent`).
 --
 -- Argument order follows `Muro.Tower`: concrete `C` first, abstract `A`
 -- second (`Bridge C A`, `SkewSpan C A`, `stackSkew S₂ S₁ : SkewSpan C A`
@@ -66,30 +79,33 @@ open import Data.Nat.Properties
 open import Data.Product.Base using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.Unit.Base using (⊤; tt)
 open import Relation.Binary.PropositionalEquality.Core
-  using (_≡_; refl; sym; trans; subst; cong; cong₂)
+  using (_≡_; refl; sym; trans; subst; cong)
 open import Relation.Nullary.Negation.Core using (¬_)
 
 open import Muro.Tower
   using ( Sys; mkSys; Path; here; _∷ₚ_; oneStep; pathLen; _++ₚ_
         ; ++ₚ-idʳ; ++ₚ-assoc
         ; Mor; mkMor; mapPath; mapPath-++; idMor
-        ; Span; mkSpan; cState; aState; cPath; aPath
-        ; ForwardSim; forwardPath; WeakSim; weakPath
-        ; Sync; sync; SyncStep; syncStep; _∘ₛ_
-        ; Always; module ObsCounterexample )
+        ; Span; mkSpan; aState; cPath; aPath
+        ; Complete; Observable; weakPath
+        ; Sync; sync; _∘ₛ_
+        ; module ObsCounterexample )
 open import Muro.Tower.Migrate
-  using ( OneShotCap; PathUsesCap; irreversible-path; no-second-cap-use )
+  using ( OneShotCap; PathUsesCap )
 open import Muro.Tower.Control
-  using ( Front; Back; Mail; CoupledState; mkCoupled; CoupledStep; CoupledSys
+  using ( Front; Back; Mail; mCast; mCall; CoupledState; mkCoupled; CoupledStep
+        ; csLocal; csEnqCast; csEnqCall; csDispCast; csDispCall; CoupledSys
         ; FrontUnforgeable; BackAuthority; NoForgedTokens
         ; separated-authority-no-forgery
         ; FusedState; FusedSys; fusedToCoupledMor; fusedToCoupledSpan
         ; fusionSpan; TotalBack; WellQueued; drainQueue
-        ; BackSim; CodeChangeCoh
-        ; UpgradeState; ugV1; ugV2; UpgradeStep; usV1; usCodeChange; usV2
+        ; module NonFusableCounterexample
+        ; BackSim; BackComplete; CodeChangeCoh
+        ; UpgradeState; ugV1; ugV2; usV1; usCodeChange; usV2
         ; UpgradeSys; UpgradeApex; uaV1; uaV2
+        ; uasStep
         ; upgradeConcrete; upgradeAbstract; upgradeSpan
-        ; upgrade-forwardSim; upgrade-weakSim; upgrade-cap-stays-spent )
+        ; upgrade-weakSim; upgrade-cap-stays-spent )
 
 ------------------------------------------------------------------------
 -- Part 1: Computations (`Comp`), simplicity tests (`Test`), and bridges.
@@ -106,12 +122,6 @@ record Comp : Set₁ where
     ⋆IdR   : ∀ {x y} (f : Hom x y) → (f ⋆ id) ≡ f
     ⋆Assoc : ∀ {w x y z} (f : Hom w x) (g : Hom x y) (h : Hom y z) →
              ((f ⋆ g) ⋆ h) ≡ (f ⋆ (g ⋆ h))
-
--- Optional h-set condition on transitions (used where equality of
--- commuting-square proofs itself matters, e.g. full `Trip` equality
--- under 3-layer regrouping).
-IsSetHom : Comp → Set
-IsSetHom C = ∀ {x y} {f g : Comp.Hom C x y} (p q : f ≡ g) → p ≡ q
 
 -- Every `Muro.Tower.Sys` generates a `Comp` via its free path category.
 pathComp : Sys → Comp
@@ -605,36 +615,143 @@ realizabilityCompose {M = M} {S₁ = S₁} real₁ real₂ (mkStackObs oLo oHi l
          (buildRealRoundtrip loToHi hi′ToLo′ gLo gHi eqM)
          kA skA eqA
 
--- Resolution of `Muro.Tower.ObsCounterexample`: `S₂` is not `Complete`
--- and straight `Sync S₂ S₁` is empty (`¬ Observable (S₂ ∘ₛ S₁)`), yet
--- their skew stack has a valid composite observation point over `cOnly`
--- storing `oneStep mAdvance` as middle slack, and satisfies
--- `Observability` with zero concrete slack (`noSlack`).
+-- Comparison with `Muro.Tower.ObsCounterexample`: straight `Sync S₂ S₁`
+-- is empty, and `RealizePt K` of the skew stack is also empty (because
+-- `mSafe` has no path back to `mUnobs`, so `Observability K` would be
+-- vacuous there), yet `ObservePt K` is inhabited over `cOnly` by storing
+-- `oneStep mAdvance` as middle slack.
 obsCounterexample-skew :
   let open ObsCounterexample
       I₂ = fromTowerSpan S₂
       I₁ = fromTowerSpan S₁
       K  = composeSkew I₂ I₁
   in (Sync S₂ S₁ → ⊥)
+   × (SkewSpan.RealizePt K → ⊥)
    × Σ (SkewSpan.ObservePt K) (λ o → oObC K o ≡ cOnly)
-   × Observability K (noSlack (pathComp CSys))
 obsCounterexample-skew =
   noSync
+  , noReal
   , (mkStackObs ObsCounterexample.cOnly tt (oneStep ObsCounterexample.mAdvance) tt , refl)
-  , observabilityCompose obs₁ obs₂
   where
   open ObsCounterexample
 
   noSync : Sync S₂ S₁ → ⊥
   noSync (sync _ _ coh) = mUnobs≢mSafe coh
 
-  obs₂ : Observability (fromTowerSpan S₂) (noSlack (pathComp CSys))
-  obs₂ cOnly here      = mkTrip cOnly here here nsId refl
-  obs₂ cOnly (() ∷ₚ _)
+  noReal : SkewSpan.RealizePt (composeSkew (fromTowerSpan S₂) (fromTowerSpan S₁)) → ⊥
+  noReal (mkStackReal _ _ (st ∷ₚ _) _) = noMStepFromSafe st
 
-  obs₁ : Observability (fromTowerSpan S₁) (anyTest (pathComp MSys))
-  obs₁ tt here         = mkTrip tt here here tt refl
-  obs₁ tt (st ∷ₚ _)    = ⊥-elim (noMStepFromSafe st)
+-- Non-vacuous witness that `observabilityCompose` works without lower
+-- completeness (`¬ Complete S₂` and `¬ Realizability (fromTowerSpan S₂)`):
+-- `cInit` is synced with `mInit`/`aInit` (so `RealizePt K` is inhabited),
+-- `cInit → cMid` maps to `mInit → mMid`, and `mMid → mDone` has no
+-- concrete lift in `C`. Straight `S₂ ∘ₛ S₁` cannot observe `cMid`, while
+-- `observabilityCompose` observes `oneStep cStep` from `rInit` with zero
+-- concrete slack, landing at `(cMid, aDone)` with 1-step middle slack
+-- `oneStep mFinish` and abstract transition `oneStep aRun`.
+module IncompleteLowerWitness where
+
+  data CState : Set where
+    cInit cMid : CState
+
+  data CStep : CState → CState → Set where
+    cStep : CStep cInit cMid
+
+  CSys : Sys
+  CSys = mkSys CState CStep
+
+  data MState : Set where
+    mInit mMid mDone : MState
+
+  data MStep : MState → MState → Set where
+    mRun    : MStep mInit mMid
+    mFinish : MStep mMid mDone
+
+  MSys : Sys
+  MSys = mkSys MState MStep
+
+  data AState : Set where
+    aInit aDone : AState
+
+  data AStep : AState → AState → Set where
+    aRun : AStep aInit aDone
+
+  ASys : Sys
+  ASys = mkSys AState AStep
+
+  cToM : CState → MState
+  cToM cInit = mInit
+  cToM cMid  = mMid
+
+  S₂ : Span CSys MSys
+  S₂ = mkSpan CSys (idMor CSys) (mkMor cToM (λ { cStep → oneStep mRun }))
+
+  aToM : AState → MState
+  aToM aInit = mInit
+  aToM aDone = mDone
+
+  S₁ : Span MSys ASys
+  S₁ = mkSpan ASys (mkMor aToM (λ { aRun → mRun ∷ₚ oneStep mFinish })) (idMor ASys)
+
+  private
+    cToM≢mDone : ∀ c → cToM c ≡ mDone → ⊥
+    cToM≢mDone cInit ()
+    cToM≢mDone cMid  ()
+
+    noMStepFromDone : ∀ {m} → MStep mDone m → ⊥
+    noMStepFromDone ()
+
+    noCStepFromMid : ∀ {c} → CStep cMid c → ⊥
+    noCStepFromMid ()
+
+  incompleteLower-not-complete : ¬ Complete S₂
+  incompleteLower-not-complete comp =
+    let lo , _ , eq = comp {o₁ = cMid} mFinish
+    in cToM≢mDone lo eq
+
+  incompleteLower-not-realizable :
+    ¬ Realizability (fromTowerSpan S₂) (anyTest (pathComp MSys))
+  incompleteLower-not-realizable real with real cMid (oneStep mFinish)
+  ... | mkTrip cInit _ (st ∷ₚ _) _ _ = noMStepFromDone st
+  ... | mkTrip cMid  _ (st ∷ₚ _) _ _ = noMStepFromDone st
+
+  incompleteLower-straight-unobservable : ¬ Observable (S₂ ∘ₛ S₁)
+  incompleteLower-straight-unobservable obs with obs cMid
+  ... | sync cInit aInit refl , (st ∷ₚ _) = noCStepFromMid st
+  ... | sync cInit aDone ()   , _
+  ... | sync cMid  aInit ()   , _
+  ... | sync cMid  aDone ()   , _
+
+  K : SkewSpan (pathComp CSys) (pathComp ASys)
+  K = stackSkew (fromTowerSpan S₂) (fromTowerSpan S₁)
+                (within (pathComp MSys) pathLen 1)
+                (noSlack (pathComp MSys))
+
+  rInit : SkewSpan.RealizePt K
+  rInit = mkStackReal cInit aInit here nsId
+
+  obs₂ : Observability (fromTowerSpan S₂) (noSlack (pathComp CSys))
+  obs₂ _ f = mkTrip _ f here nsId (trans (mapPath-id f) (sym (++ₚ-idʳ f)))
+
+  obs₁ : Observability (fromTowerSpan S₁) (within (pathComp MSys) pathLen 1)
+  obs₁ aInit here                              = mkTrip aInit here here z≤n refl
+  obs₁ aInit (mRun ∷ₚ here)                    =
+    mkTrip aDone (oneStep aRun) (oneStep mFinish) (s≤s z≤n) refl
+  obs₁ aInit (mRun ∷ₚ (mFinish ∷ₚ here))       =
+    mkTrip aDone (oneStep aRun) here z≤n refl
+  obs₁ aInit (mRun ∷ₚ (mFinish ∷ₚ (st ∷ₚ _)))   = ⊥-elim (noMStepFromDone st)
+  obs₁ aDone here                              = mkTrip aDone here here z≤n refl
+  obs₁ aDone (st ∷ₚ _)                         = ⊥-elim (noMStepFromDone st)
+
+  incompleteLower-skew-observable : Observability K (noSlack (pathComp CSys))
+  incompleteLower-skew-observable = observabilityCompose obs₁ obs₂
+
+  incompleteLower-observes-cMid :
+    let t = incompleteLower-skew-observable rInit (oneStep cStep)
+    in oObC K (Trip.endPt t) ≡ cMid
+     × oObA K (Trip.endPt t) ≡ aDone
+     × aHom (SkewSpan.bridge K) (Trip.runB t) ≡ oneStep aRun
+  incompleteLower-observes-cMid = refl , refl , refl
 
 ------------------------------------------------------------------------
 -- Part 4: Exact path-level `Interpretability` and `Agreement`.
@@ -1221,21 +1338,51 @@ module ParityExample where
     realizabilityCompose {toObs = within (pathComp MSys) pathLen 1}
       oddRealizability evenRealizability
 
+  -- Explicit non-vacuity witness past tick `0`: for every `k`,
+  -- `paritySkew` has an inhabited `RealizePt` at `(suc k, oddPos k)`
+  -- (concrete tick `2(k+1)` ≠ `0`), and one concrete `EvenSys` step
+  -- produces an abstract `OddSys` step past `oddZero`.
+  parityRealAt : ℕ → SkewSpan.RealizePt paritySkew
+  parityRealAt k =
+    mkStackReal (suc k) (oddPos k)
+                (oneStep (tick (suc (evenToM k)))) (s≤s z≤n)
+
+  parity-skew-witness-past-zero :
+    ∀ (k : ℕ) →
+    rObC paritySkew (parityRealAt k) ≡ suc k
+    × rObA paritySkew (parityRealAt k) ≡ oddPos k
+    × Σ (BoundedHit paritySkew oddProg (parityRealAt k) (oneStep (stepEven (suc k))))
+        (λ h → aOb (SkewSpan.bridge paritySkew) (BoundedHit.target h)
+               ≡ oddPos (suc k))
+  parity-skew-witness-past-zero k =
+    refl , refl ,
+    (parity-skew-boundedLive (parityRealAt k) (oneStep (stepEven (suc k))) (s≤s z≤n) , refl)
+
 ------------------------------------------------------------------------
 -- Part 8: 3D Reflective Control-Plane Seam (`arXiv:2612.24412` §7.4).
 --
--- Proves that a front-computation and back-computation compiled
--- together in zero-IPC fused form (`FusedSys F B₁`) can:
---   1. interpret every fused run uniquely (`fused-splitInterpretability`),
---   2. de-fuse to asynchronous `UpgradeSys F B₁ B₂ CC`, execute with
---      in-flight FIFO messages, hot-swap `B₁ → B₂` mid-flight via
---      `CodeChangeCoh`, drain pending mailbox slack in `length q` steps
---      to re-fuse into `FusedSys F B₂`, and continue fused,
---   3. preserve one connected abstract `CoupledSys F A` specification
---      run (`reflective-defuse-upgrade-refuse`), separated capability
---      authority (`reflective-no-forgery`: `Front` never acquires
---      unissued `Back` tokens across fusion, de-fusion, or hot-swap),
---      and one-shot capability non-resurrection
+-- Connects `Muro.Tower.Control` (`FusedSys`, `CoupledSys`, `fusionSpan`,
+-- `UpgradeSys`, `drainQueue`, `BackAuthority`, `OneShotCap`) to
+-- `SkewSpan`:
+--   1. `fusedSkewSpan` satisfies `SplitInterpretability`
+--      (`fused-splitInterpretability`); converse `fusionSkewSpan`
+--      satisfies `Realizability` (`fusionSkew-realizability`) and fails
+--      `Observability` even with arbitrary slack
+--      (`fusionSkew-not-observable`, via `NonFusableCounterexample`).
+--   2. `upgradeSkewSpan` satisfies `Observability`
+--      (`upgradeSkew-observability`, exact `cHom` lift) and, under
+--      `BackComplete`, dual `Realizability` (`upgradeSkew-realizability`).
+--   3. `quiescentUpgradeSkew` separates empty-mailbox `B₁` realization
+--      points (`QuiescentV1`) from re-fused `B₂` observation points
+--      (`QuiescentV2`); `reflective-drain-trip` turns any pre-upgrade
+--      fused `B₁` run plus mid-flight `UpgradeSys` hot-swap with a
+--      `WellQueued` mailbox `qMid` into a skew `Trip` whose forward
+--      slack is bounded by `within pathLen (length qMid)`.
+--   4. `reflective-defuse-upgrade-refuse` composes that `Trip` with
+--      post-re-fusion `FusedSys F B₂` execution into an `endSt`-indexed
+--      `ReflectiveOutcome` carrying `apexRun`, `drainRun`, `drainEq`,
+--      and exact `concreteAccount`, preserving token non-forgery
+--      (`reflective-no-forgery`) and one-shot capability non-resurrection
 --      (`reflective-cap-stays-spent`).
 ------------------------------------------------------------------------
 
@@ -1259,6 +1406,34 @@ module ReflectiveControl where
        cong (mapPath (fusedToCoupledMor F B))
             (trans (sym (mapPath-id g₁)) (trans eq (mapPath-id g₂))))
 
+  fusionSkewSpan :
+    ∀ {Cid CallReq CallRep CastMsg}
+      (F : Front Cid CallReq CallRep CastMsg)
+      (B : Back CallReq CallRep CastMsg) →
+    SkewSpan (pathComp (CoupledSys F B)) (pathComp (FusedSys F B))
+  fusionSkewSpan F B = fromTowerSpan (fusionSpan F B)
+
+  fusionSkew-realizability :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B : Back CallReq CallRep CastMsg} →
+    Realizability (fusionSkewSpan F B) (noSlack (pathComp (FusedSys F B)))
+  fusionSkew-realizability _ f =
+    mkTrip _ f here nsId (trans (mapPath-id f) (sym (++ₚ-idʳ f)))
+
+  fusionSkew-not-observable :
+    let open NonFusableCounterexample
+    in ¬ Observability (fusionSkewSpan ExF ExB)
+                       (anyTest (pathComp (CoupledSys ExF ExB)))
+  fusionSkew-not-observable obs
+    with obs (NonFusableCounterexample.fInit , tt)
+             NonFusableCounterexample.coupledReachesSeen
+  ... | mkTrip _ g here _ _ =
+    NonFusableCounterexample.noFusedPathToSeen g
+  ... | mkTrip _ _ (csLocal () ∷ₚ _) _ _
+  ... | mkTrip _ _ (csEnqCast () ∷ₚ _) _ _
+  ... | mkTrip _ _ (csEnqCall () ∷ₚ _) _ _
+
   mapUsV1 :
     ∀ {Cid CallReq CallRep CastMsg}
       {F : Front Cid CallReq CallRep CastMsg}
@@ -1281,6 +1456,341 @@ module ReflectiveControl where
   mapUsV2 here      = here
   mapUsV2 (st ∷ₚ p) = usV2 st ∷ₚ mapUsV2 p
 
+  pathLen-mapUsV2 :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ : Back CallReq CallRep CastMsg}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {c c′ : CoupledState F B₂}
+      (p : Path (CoupledSys F B₂) c c′) →
+    pathLen (mapUsV2 {B₁ = B₁} {CC = CC} p) ≡ pathLen p
+  pathLen-mapUsV2 here      = refl
+  pathLen-mapUsV2 {B₁ = B₁} {CC = CC} (_ ∷ₚ p) =
+    cong suc (pathLen-mapUsV2 {B₁ = B₁} {CC = CC} p)
+
+  upgradeSkewSpan :
+    ∀ {Cid CallReq CallRep CastMsg}
+      (F : Front Cid CallReq CallRep CastMsg)
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      (sim₁ : BackSim B₁ A) (sim₂ : BackSim B₂ A)
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      (coh : CodeChangeCoh sim₁ sim₂ CC) →
+    SkewSpan (pathComp (UpgradeSys F B₁ B₂ CC)) (pathComp (CoupledSys F A))
+  upgradeSkewSpan F sim₁ sim₂ coh =
+    fromTowerSpan (upgradeSpan F sim₁ sim₂ coh)
+
+  private
+    UpgradeInv :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg} →
+      BackSim B₁ A → BackSim B₂ A → UpgradeState F B₁ B₂ → Set
+    UpgradeInv sim₁ _    (ugV1 c) = BackSim.Inv sim₁ (CoupledState.backSt c)
+    UpgradeInv _    sim₂ (ugV2 c) = BackSim.Inv sim₂ (CoupledState.backSt c)
+
+    mkUpgradeApex :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg}
+        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+        (u : UpgradeState F B₁ B₂) →
+      UpgradeInv sim₁ sim₂ u →
+      UpgradeApex F sim₁ sim₂
+    mkUpgradeApex (ugV1 c) inv = uaV1 c inv
+    mkUpgradeApex (ugV2 c) inv = uaV2 c inv
+
+    upgradeConcrete-mk :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg}
+        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+        (u : UpgradeState F B₁ B₂) (inv : UpgradeInv sim₁ sim₂ u) →
+      upgradeConcrete (mkUpgradeApex {sim₁ = sim₁} {sim₂ = sim₂} u inv) ≡ u
+    upgradeConcrete-mk (ugV1 _) _ = refl
+    upgradeConcrete-mk (ugV2 _) _ = refl
+
+    stepCoupledSim :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B A : Back CallReq CallRep CastMsg}
+        (sim : BackSim B A) {c c′ : CoupledState F B} →
+      (inv : BackSim.Inv sim (CoupledState.backSt c)) →
+      CoupledStep F B c c′ →
+      BackSim.Inv sim (CoupledState.backSt c′)
+      × CoupledStep F A
+          (mkCoupled (CoupledState.frontSt c) (CoupledState.mailbox c)
+                     (BackSim.abs sim (CoupledState.backSt c)))
+          (mkCoupled (CoupledState.frontSt c′) (CoupledState.mailbox c′)
+                     (BackSim.abs sim (CoupledState.backSt c′)))
+    stepCoupledSim _   inv (csLocal l)       = inv , csLocal l
+    stepCoupledSim _   inv (csEnqCast sc)    = inv , csEnqCast sc
+    stepCoupledSim _   inv (csEnqCall sc)    = inv , csEnqCall sc
+    stepCoupledSim sim inv (csDispCast hc)   =
+      let inv′ , hcA = BackSim.simCast sim inv hc
+      in inv′ , csDispCast hcA
+    stepCoupledSim sim inv (csDispCall hc rr) =
+      let inv′ , hcA = BackSim.simCall sim inv hc
+      in inv′ , csDispCall hcA rr
+
+    stepConsEq :
+      ∀ {S : Sys} {a b c d : Sys.State S}
+        (st : Sys.Step S a b) (eq : c ≡ d)
+        {p : Path S b c} {q : Path S b d} →
+      subst (Path S b) eq p ≡ q →
+      subst (Path S a) eq (st ∷ₚ p) ≡ (st ∷ₚ q)
+    stepConsEq st refl eqP = cong (st ∷ₚ_) eqP
+
+    upgradeLiftPath :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg}
+        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+        {CC : Back.BState B₁ → Back.BState B₂ → Set}
+        (coh : CodeChangeCoh sim₁ sim₂ CC)
+        {u₁ u₂ : UpgradeState F B₁ B₂}
+        (inv₁ : UpgradeInv sim₁ sim₂ u₁)
+        (p : Path (UpgradeSys F B₁ B₂ CC) u₁ u₂) →
+      Σ (UpgradeInv sim₁ sim₂ u₂)
+        (λ inv₂ →
+           Σ (Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+                   (mkUpgradeApex {sim₁ = sim₁} {sim₂ = sim₂} u₁ inv₁)
+                   (mkUpgradeApex {sim₁ = sim₁} {sim₂ = sim₂} u₂ inv₂))
+             (λ pAp →
+                subst (Path (UpgradeSys F B₁ B₂ CC) _)
+                      (upgradeConcrete-mk {sim₁ = sim₁} {sim₂ = sim₂} u₂ inv₂)
+                      (subst (λ u → Path (UpgradeSys F B₁ B₂ CC) u _)
+                             (upgradeConcrete-mk {sim₁ = sim₁} {sim₂ = sim₂} u₁ inv₁)
+                             (cPath (upgradeSpan F sim₁ sim₂ coh) pAp))
+                ≡ p))
+    upgradeLiftPath _   {ugV1 _} inv₁ here = inv₁ , here , refl
+    upgradeLiftPath _   {ugV2 _} inv₂ here = inv₂ , here , refl
+    upgradeLiftPath {sim₁ = sim₁} coh {ugV1 _} inv₁ (usV1 st₁ ∷ₚ rest) =
+      let inv₁′ , stA = stepCoupledSim sim₁ inv₁ st₁
+          inv₂ , pRest , eqC = upgradeLiftPath coh inv₁′ rest
+      in inv₂ , (uasStep (usV1 st₁) (oneStep stA) ∷ₚ pRest) ,
+         stepConsEq (usV1 st₁) (upgradeConcrete-mk _ inv₂) eqC
+    upgradeLiftPath {F = F} {A = A} {sim₁ = sim₁} {sim₂ = sim₂} coh
+                    {ugV1 (mkCoupled f q b₁)} inv₁ (usCodeChange cc ∷ₚ rest) =
+      let inv₂′ = CodeChangeCoh.presInv coh inv₁ cc
+          eqA   = CodeChangeCoh.presAbs coh inv₁ cc
+          pA    = subst (λ a → Path (CoupledSys F A)
+                                    (mkCoupled f q (BackSim.abs sim₁ b₁))
+                                    (mkCoupled f q a))
+                        (sym eqA) here
+          inv₂ , pRest , eqC = upgradeLiftPath coh inv₂′ rest
+      in inv₂ , (uasStep (usCodeChange cc) pA ∷ₚ pRest) ,
+         stepConsEq (usCodeChange cc) (upgradeConcrete-mk _ inv₂) eqC
+    upgradeLiftPath {sim₂ = sim₂} coh {ugV2 _} inv₂ (usV2 st₂ ∷ₚ rest) =
+      let inv₂′ , stA = stepCoupledSim sim₂ inv₂ st₂
+          invEnd , pRest , eqC = upgradeLiftPath coh inv₂′ rest
+      in invEnd , (uasStep (usV2 st₂) (oneStep stA) ∷ₚ pRest) ,
+         stepConsEq (usV2 st₂) (upgradeConcrete-mk _ invEnd) eqC
+
+    liftCoupledComplete :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B A : Back CallReq CallRep CastMsg}
+        {sim : BackSim B A} → BackComplete sim →
+      ∀ (c : CoupledState F B) (inv : BackSim.Inv sim (CoupledState.backSt c))
+        {ca₂ : CoupledState F A} →
+      CoupledStep F A
+        (mkCoupled (CoupledState.frontSt c) (CoupledState.mailbox c)
+                   (BackSim.abs sim (CoupledState.backSt c)))
+        ca₂ →
+      Σ (CoupledState F B)
+        (λ c′ → CoupledStep F B c c′
+              × BackSim.Inv sim (CoupledState.backSt c′)
+              × mkCoupled (CoupledState.frontSt c′) (CoupledState.mailbox c′)
+                          (BackSim.abs sim (CoupledState.backSt c′))
+                ≡ ca₂)
+    liftCoupledComplete _  (mkCoupled _ _ _) inv (csLocal l)    =
+      _ , csLocal l , inv , refl
+    liftCoupledComplete _  (mkCoupled _ _ _) inv (csEnqCast sc) =
+      _ , csEnqCast sc , inv , refl
+    liftCoupledComplete _  (mkCoupled _ _ _) inv (csEnqCall sc) =
+      _ , csEnqCall sc , inv , refl
+    liftCoupledComplete bc (mkCoupled f (mCast _ ∷ q) b) inv (csDispCast hcA) =
+      let b′ , hcB , inv′ , eqA = BackComplete.compCast bc inv hcA
+      in mkCoupled f q b′ , csDispCast hcB , inv′ , cong (mkCoupled f q) eqA
+    liftCoupledComplete bc (mkCoupled _ (mCall _ _ ∷ q) b) inv (csDispCall hcA rr) =
+      let b′ , hcB , inv′ , eqA = BackComplete.compCall bc inv hcA
+      in mkCoupled _ q b′ , csDispCall hcB rr , inv′ , cong (mkCoupled _ q) eqA
+
+    combineStep :
+      ∀ {S : Sys} {a₀ aₘ caₘ a₂ ca₂ : Sys.State S}
+        (st : Sys.Step S a₀ caₘ) (eqM : aₘ ≡ caₘ) (eq₂ : a₂ ≡ ca₂)
+        (pRest : Path S aₘ a₂) (rest : Path S caₘ ca₂) →
+      subst (Path S caₘ) eq₂ (subst (λ x → Path S x a₂) eqM pRest) ≡ rest →
+      subst (Path S a₀) eq₂
+            (subst (Path S a₀) (sym eqM) (oneStep st) ++ₚ pRest)
+      ≡ (st ∷ₚ rest)
+    combineStep st refl refl _ _ eqP = cong (st ∷ₚ_) eqP
+
+    upgradeRealizeAux :
+      ∀ {Cid CallReq CallRep CastMsg}
+        {F : Front Cid CallReq CallRep CastMsg}
+        {B₁ B₂ A : Back CallReq CallRep CastMsg}
+        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+        {CC : Back.BState B₁ → Back.BState B₂ → Set}
+        (coh : CodeChangeCoh sim₁ sim₂ CC) →
+      BackComplete sim₁ → BackComplete sim₂ →
+      ∀ (o₁ : UpgradeApex F sim₁ sim₂) {ca₁ ca₂ : CoupledState F A} →
+      (eq₁ : upgradeAbstract sim₁ sim₂ o₁ ≡ ca₁) →
+      (pA : Path (CoupledSys F A) ca₁ ca₂) →
+      Σ (UpgradeApex F sim₁ sim₂)
+        (λ o₂ →
+           Σ (Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh)) o₁ o₂)
+             (λ pAp →
+                Σ (upgradeAbstract sim₁ sim₂ o₂ ≡ ca₂)
+                  (λ eq₂ →
+                     subst (Path (CoupledSys F A) ca₁) eq₂
+                           (subst (λ x → Path (CoupledSys F A) x _)
+                                  eq₁ (aPath (upgradeSpan F sim₁ sim₂ coh) pAp))
+                     ≡ pA)))
+    upgradeRealizeAux _ _ _ o₁ refl here = o₁ , here , refl , refl
+    upgradeRealizeAux {F = F} {A = A} {sim₁ = sim₁} {sim₂ = sim₂} coh bc₁ bc₂
+                      (uaV1 c₁ inv₁) refl (stA ∷ₚ rest) =
+      let c₁′ , st₁ , inv₁′ , eqM = liftCoupledComplete bc₁ c₁ inv₁ stA
+          pStep = subst (Path (CoupledSys F A) _) (sym eqM) (oneStep stA)
+          o₂ , pRest , eq₂ , eqP =
+            upgradeRealizeAux coh bc₁ bc₂ (uaV1 c₁′ inv₁′) eqM rest
+      in o₂ , (uasStep (usV1 st₁) pStep ∷ₚ pRest) , eq₂ ,
+         combineStep stA eqM eq₂ (aPath (upgradeSpan F sim₁ sim₂ coh) pRest) rest eqP
+    upgradeRealizeAux {F = F} {A = A} {sim₁ = sim₁} {sim₂ = sim₂} coh bc₁ bc₂
+                      (uaV2 c₂ inv₂) refl (stA ∷ₚ rest) =
+      let c₂′ , st₂ , inv₂′ , eqM = liftCoupledComplete bc₂ c₂ inv₂ stA
+          pStep = subst (Path (CoupledSys F A) _) (sym eqM) (oneStep stA)
+          o₂ , pRest , eq₂ , eqP =
+            upgradeRealizeAux coh bc₁ bc₂ (uaV2 c₂′ inv₂′) eqM rest
+      in o₂ , (uasStep (usV2 st₂) pStep ∷ₚ pRest) , eq₂ ,
+         combineStep stA eqM eq₂ (aPath (upgradeSpan F sim₁ sim₂ coh) pRest) rest eqP
+
+  upgradeSkew-observability :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      (coh : CodeChangeCoh sim₁ sim₂ CC) →
+    Observability (upgradeSkewSpan F sim₁ sim₂ coh)
+                  (noSlack (pathComp (UpgradeSys F B₁ B₂ CC)))
+  upgradeSkew-observability coh (uaV1 c₁ inv₁) {ugV1 _} f =
+    let inv₂ , pAp , eqC = upgradeLiftPath coh {u₁ = ugV1 c₁} inv₁ f
+    in mkTrip (uaV1 _ inv₂) pAp here nsId (trans eqC (sym (++ₚ-idʳ f)))
+  upgradeSkew-observability coh (uaV1 c₁ inv₁) {ugV2 _} f =
+    let inv₂ , pAp , eqC = upgradeLiftPath coh {u₁ = ugV1 c₁} inv₁ f
+    in mkTrip (uaV2 _ inv₂) pAp here nsId (trans eqC (sym (++ₚ-idʳ f)))
+  upgradeSkew-observability coh (uaV2 c₂ inv₂) {ugV1 _} f =
+    let invEnd , pAp , eqC = upgradeLiftPath coh {u₁ = ugV2 c₂} inv₂ f
+    in mkTrip (uaV1 _ invEnd) pAp here nsId (trans eqC (sym (++ₚ-idʳ f)))
+  upgradeSkew-observability coh (uaV2 c₂ inv₂) {ugV2 _} f =
+    let invEnd , pAp , eqC = upgradeLiftPath coh {u₁ = ugV2 c₂} inv₂ f
+    in mkTrip (uaV2 _ invEnd) pAp here nsId (trans eqC (sym (++ₚ-idʳ f)))
+
+  upgradeSkew-realizability :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      (coh : CodeChangeCoh sim₁ sim₂ CC) →
+    BackComplete sim₁ → BackComplete sim₂ →
+    Realizability (upgradeSkewSpan F sim₁ sim₂ coh)
+                  (noSlack (pathComp (CoupledSys F A)))
+  upgradeSkew-realizability {F = F} {A = A} {sim₁ = sim₁} {sim₂ = sim₂} coh bc₁ bc₂ o₁ {ca₂} pA =
+    let o₂ , pAp , eq₂ , eqP = upgradeRealizeAux coh bc₁ bc₂ o₁ refl pA
+    in mkTripNoSlack o₂ pAp eq₂ pA eqP
+    where
+    mkTripNoSlack :
+      ∀ (o₂ : UpgradeApex F sim₁ sim₂)
+        (pAp : Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh)) o₁ o₂)
+        {ca₂ : CoupledState F A}
+        (eq₂ : upgradeAbstract sim₁ sim₂ o₂ ≡ ca₂)
+        (f : Path (CoupledSys F A) (upgradeAbstract sim₁ sim₂ o₁) ca₂) →
+      subst (Path (CoupledSys F A) (upgradeAbstract sim₁ sim₂ o₁)) eq₂
+            (aPath (upgradeSpan F sim₁ sim₂ coh) pAp)
+      ≡ f →
+      Trip (converseBridge (SkewSpan.bridge (upgradeSkewSpan F sim₁ sim₂ coh)))
+           (λ x → x) (noSlack (pathComp (CoupledSys F A))) o₁ f
+    mkTripNoSlack o₂ pAp refl f eqP =
+      mkTrip o₂ pAp here nsId (trans eqP (sym (++ₚ-idʳ f)))
+
+  -- Skew span over `upgradeSpan` separating fused `B₁` realization points
+  -- (empty mailbox under `B₁`) from re-fused `B₂` observation points
+  -- (empty mailbox under `B₂`).
+  record QuiescentV1 {Cid CallReq CallRep CastMsg : Set}
+                     (F : Front Cid CallReq CallRep CastMsg)
+                     {B₁ A : Back CallReq CallRep CastMsg}
+                     (sim₁ : BackSim B₁ A) : Set where
+    constructor mkQuiescentV1
+    field
+      fused : FusedState F B₁
+      inv   : BackSim.Inv sim₁ (proj₂ fused)
+
+  record QuiescentV2 {Cid CallReq CallRep CastMsg : Set}
+                     (F : Front Cid CallReq CallRep CastMsg)
+                     {B₂ A : Back CallReq CallRep CastMsg}
+                     (sim₂ : BackSim B₂ A) : Set where
+    constructor mkQuiescentV2
+    field
+      fused : FusedState F B₂
+      inv   : BackSim.Inv sim₂ (proj₂ fused)
+
+  quiescentUpgradeSkew :
+    ∀ {Cid CallReq CallRep CastMsg}
+      (F : Front Cid CallReq CallRep CastMsg)
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      (sim₁ : BackSim B₁ A) (sim₂ : BackSim B₂ A)
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      (coh : CodeChangeCoh sim₁ sim₂ CC) →
+    SkewSpan (pathComp (UpgradeSys F B₁ B₂ CC)) (pathComp (CoupledSys F A))
+  quiescentUpgradeSkew F sim₁ sim₂ coh = mkSkew
+    (spanBridge (upgradeSpan F sim₁ sim₂ coh))
+    (QuiescentV1 F sim₁)
+    (QuiescentV2 F sim₂)
+    (λ q → uaV1 (mkCoupled (proj₁ (QuiescentV1.fused q)) [] (proj₂ (QuiescentV1.fused q)))
+                (QuiescentV1.inv q))
+    (λ q → uaV2 (mkCoupled (proj₁ (QuiescentV2.fused q)) [] (proj₂ (QuiescentV2.fused q)))
+                (QuiescentV2.inv q))
+
+  -- Any run from a fused `B₁` realization point through de-fusion and
+  -- hot-upgrade to a `WellQueued` `B₂` state with mailbox `qMid` completes
+  -- a skew `Trip` in `quiescentUpgradeSkew`, paying forward drain slack
+  -- bounded by `length qMid`.
+  reflective-drain-trip :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      (coh : CodeChangeCoh sim₁ sim₂ CC)
+      (tb₂ : TotalBack B₂)
+      (r : QuiescentV1 F sim₁)
+      {f₂ : Front.FState F}
+      {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} →
+    (preRun : Path (UpgradeSys F B₁ B₂ CC)
+                   (rObC (quiescentUpgradeSkew F sim₁ sim₂ coh) r)
+                   (ugV2 (mkCoupled f₂ qMid b₂Mid))) →
+    (wqMid : WellQueued F f₂ qMid) →
+    Trip (SkewSpan.bridge (quiescentUpgradeSkew F sim₁ sim₂ coh))
+         (SkewSpan.observeAt (quiescentUpgradeSkew F sim₁ sim₂ coh))
+         (within (pathComp (UpgradeSys F B₁ B₂ CC)) pathLen (length qMid))
+         (SkewSpan.realizeAt (quiescentUpgradeSkew F sim₁ sim₂ coh) r)
+         preRun
+  reflective-drain-trip {B₁ = B₁} {B₂ = B₂} {CC = CC} coh tb₂
+                        (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) {qMid = qMid} {b₂Mid = b₂Mid}
+                        preRun wqMid =
+    let fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
+        pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
+        inv₂₃ , pAp , eqC =
+          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ (preRun ++ₚ pDrainU)
+        lenBound =
+          subst (_≤ length qMid)
+                (sym (trans (pathLen-mapUsV2 {B₁ = B₁} {CC = CC} pDrain) eqLen))
+                ≤-refl
+    in mkTrip (mkQuiescentV2 fb₃ inv₂₃) pAp pDrainU lenBound eqC
+
   record ReflectiveOutcome
            {Cid CallReq CallRep CastMsg : Set}
            {F : Front Cid CallReq CallRep CastMsg}
@@ -1288,41 +1798,72 @@ module ReflectiveControl where
            (sim₁ : BackSim B₁ A)
            (sim₂ : BackSim B₂ A)
            (CC : Back.BState B₁ → Back.BState B₂ → Set)
+           (coh : CodeChangeCoh sim₁ sim₂ CC)
            (f₀ : Front.FState F) (b₁₀ : Back.BState B₁)
-           (qMid : List (Mail Cid CallReq CastMsg)) : Set where
+           (inv₁₀ : BackSim.Inv sim₁ b₁₀)
+           (f₂ : Front.FState F)
+           (qMid : List (Mail Cid CallReq CastMsg))
+           (b₂Mid : Back.BState B₂)
+           (endSt : FusedState F B₂) : Set where
     constructor mkReflectiveOutcome
     field
-      refusedSt : FusedState F B₂
-      endSt     : FusedState F B₂
-      drainLen  : ℕ
-      drainEq   : drainLen ≡ length qMid
-      concreteRun :
+      refusedSt  : FusedState F B₂
+      invRefused : BackSim.Inv sim₂ (proj₂ refusedSt)
+      invEnd     : BackSim.Inv sim₂ (proj₂ endSt)
+      preRun :
         Path (UpgradeSys F B₁ B₂ CC)
              (ugV1 (mkCoupled f₀ [] b₁₀))
-             (ugV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)))
-      invEnd : BackSim.Inv sim₂ (proj₂ endSt)
-      abstractRun :
-        Path (CoupledSys F A)
-             (mkCoupled f₀ [] (BackSim.abs sim₁ b₁₀))
-             (mkCoupled (proj₁ endSt) [] (BackSim.abs sim₂ (proj₂ endSt)))
+             (ugV2 (mkCoupled f₂ qMid b₂Mid))
+      drainRun :
+        Path (CoupledSys F B₂)
+             (mkCoupled f₂ qMid b₂Mid)
+             (mkCoupled (proj₁ refusedSt) [] (proj₂ refusedSt))
+      drainEq : pathLen drainRun ≡ length qMid
+      postRun : Path (FusedSys F B₂) refusedSt endSt
+      apexRun :
+        Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+             (uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀)
+             (uaV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)) invEnd)
+      concreteAccount :
+        cPath (upgradeSpan F sim₁ sim₂ coh) apexRun ≡
+        preRun ++ₚ (mapUsV2 {CC = CC} drainRun
+                    ++ₚ mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) postRun))
 
-  private
-    extractUaV2 :
-      ∀ {Cid CallReq CallRep CastMsg}
-        {F : Front Cid CallReq CallRep CastMsg}
-        {B₁ B₂ A : Back CallReq CallRep CastMsg}
-        {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
-        {c₂ : CoupledState F B₂}
-        (o : UpgradeApex F sim₁ sim₂) →
-      upgradeConcrete o ≡ ugV2 c₂ →
-      Σ (BackSim.Inv sim₂ (CoupledState.backSt c₂))
-        (λ inv₂ →
-           upgradeAbstract sim₁ sim₂ o ≡
-           mkCoupled (CoupledState.frontSt c₂)
-                     (CoupledState.mailbox c₂)
-                     (BackSim.abs sim₂ (CoupledState.backSt c₂)))
-    extractUaV2 (uaV1 _ _)                   ()
-    extractUaV2 (uaV2 (mkCoupled _ _ _) inv) refl = inv , refl
+  reflectiveConcreteRun :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂} →
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt →
+    Path (UpgradeSys F B₁ B₂ CC)
+         (ugV1 (mkCoupled f₀ [] b₁₀))
+         (ugV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)))
+  reflectiveConcreteRun {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
+    cPath (upgradeSpan F sim₁ sim₂ coh) (ReflectiveOutcome.apexRun out)
+
+  reflectiveAbstractRun :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂} →
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt →
+    Path (CoupledSys F A)
+         (mkCoupled f₀ [] (BackSim.abs sim₁ b₁₀))
+         (mkCoupled (proj₁ endSt) [] (BackSim.abs sim₂ (proj₂ endSt)))
+  reflectiveAbstractRun {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
+    aPath (upgradeSpan F sim₁ sim₂ coh) (ReflectiveOutcome.apexRun out)
 
   reflective-defuse-upgrade-refuse :
     ∀ {Cid CallReq CallRep CastMsg}
@@ -1335,8 +1876,8 @@ module ReflectiveControl where
       {f₀ f₁ f₂ : Front.FState F}
       {b₁₀ b₁₁ : Back.BState B₁}
       {qMid : List (Mail Cid CallReq CastMsg)}
-      {b₂Mid : Back.BState B₂} →
-    BackSim.Inv sim₁ b₁₀ →
+      {b₂Mid : Back.BState B₂}
+      (inv₁₀ : BackSim.Inv sim₁ b₁₀) →
     Path (FusedSys F B₁) (f₀ , b₁₀) (f₁ , b₁₁) →
     Path (UpgradeSys F B₁ B₂ CC)
          (ugV1 (mkCoupled f₁ [] b₁₁))
@@ -1344,25 +1885,28 @@ module ReflectiveControl where
     (wqMid : WellQueued F f₂ qMid) →
     ∀ {endSt : FusedState F B₂} →
     Path (FusedSys F B₂) (proj₁ (drainQueue tb₂ wqMid b₂Mid)) endSt →
-    ReflectiveOutcome sim₁ sim₂ CC f₀ b₁₀ qMid
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt
   reflective-defuse-upgrade-refuse
-    {F = F} {B₁ = B₁} {B₂ = B₂} {A = A} {sim₁ = sim₁} {sim₂ = sim₂}
+    {F = F} {B₁ = B₁} {B₂ = B₂} {sim₁ = sim₁} {sim₂ = sim₂} {CC = CC}
     coh tb₂ {f₀} {b₁₀ = b₁₀} {b₂Mid = b₂Mid}
-    inv₁₀ pFused₁ pAsync wqMid {endSt = f₄ , b₂₄} pFused₂ =
-    let fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
-        pC₁   = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁)
-        pC₃   = mapUsV2 pDrain
-        pC₄   = mapUsV2 (mapPath (fusedToCoupledMor F B₂) pFused₂)
-        full  = pC₁ ++ₚ (pAsync ++ₚ (pC₃ ++ₚ pC₄))
-        S     = upgradeSpan F sim₁ sim₂ coh
-        oEnd , pAp , eqC =
-          forwardPath S (upgrade-forwardSim coh) {o₁ = uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀} full
-        inv₂₄ , eqAbs = extractUaV2 oEnd eqC
-        pA    = subst (Path (CoupledSys F A) (mkCoupled f₀ [] (BackSim.abs sim₁ b₁₀)))
-                      eqAbs
-                      (aPath S pAp)
+    inv₁₀ pFused₁ pAsync wqMid {endSt = endSt} pFused₂ =
+    let preRun = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁) ++ₚ pAsync
+        fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
+        trip   = reflective-drain-trip coh tb₂ (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) preRun wqMid
+        inv₂₃  = QuiescentV2.inv (Trip.endPt trip)
+        pAp₁   = Trip.runB trip
+        eqC₁   = Trip.account trip
+        pPostU = mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) pFused₂)
+        invEnd , pAp₂ , eqC₂ =
+          upgradeLiftPath coh {u₁ = ugV2 (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃))} inv₂₃ pPostU
+        S      = upgradeSpan F sim₁ sim₂ coh
+        eqFull =
+          trans (mapPath-++ (Span.legC S) pAp₁ pAp₂)
+            (trans (cong (_++ₚ cPath S pAp₂) eqC₁)
+              (trans (cong ((preRun ++ₚ mapUsV2 {CC = CC} pDrain) ++ₚ_) eqC₂)
+                     (++ₚ-assoc preRun (mapUsV2 {CC = CC} pDrain) pPostU)))
     in mkReflectiveOutcome
-         fb₃ (f₄ , b₂₄) (pathLen pDrain) eqLen full inv₂₄ pA
+         fb₃ inv₂₃ invEnd preRun pDrain eqLen pFused₂ (pAp₁ ++ₚ pAp₂) eqFull
 
   -- Authority separation across fused execution, de-fusion, mid-flight
   -- back-program replacement, and re-fusion: `Front` never holds a
@@ -1373,21 +1917,24 @@ module ReflectiveControl where
       {B₁ B₂ A : Back CallReq CallRep CastMsg}
       {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
       {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
       {Held : Front.FState F → Tok → Set}
       {IssuedA : Back.BState A → Tok → Set}
       {InRep : CallRep → Tok → Set}
       {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
-      {qMid : List (Mail Cid CallReq CastMsg)} →
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂} →
     FrontUnforgeable F Tok Held InRep →
     BackAuthority A Tok IssuedA InRep →
     NoForgedTokens {F = F} {B = A} Held IssuedA (mkCoupled f₀ [] (BackSim.abs sim₁ b₁₀)) →
-    (out : ReflectiveOutcome sim₁ sim₂ CC f₀ b₁₀ qMid) →
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt →
     ∀ (t : Tok) →
-    Held (proj₁ (ReflectiveOutcome.endSt out)) t →
-    IssuedA (BackSim.abs sim₂ (proj₂ (ReflectiveOutcome.endSt out))) t
+    Held (proj₁ endSt) t →
+    IssuedA (BackSim.abs sim₂ (proj₂ endSt)) t
   reflective-no-forgery {F = F} {A = A} {Held = Held} {IssuedA = IssuedA} fu ba ok₀ out =
     separated-authority-no-forgery {F = F} {B = A} {Held = Held} {Issued = IssuedA}
-      fu ba ok₀ (ReflectiveOutcome.abstractRun out)
+      fu ba ok₀ (reflectiveAbstractRun out)
 
   -- One-shot capability non-resurrection across de-fusion, hot-upgrade,
   -- mailbox draining, and re-fused execution under `B₂`.
