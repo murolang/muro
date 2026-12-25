@@ -6724,8 +6724,11 @@ defmodule Muro.Emit.Cobol do
       which == :aft and scan_var?(s) and dup_scan?(s, byte, st) and not same_slice?(ss, dest)
 
     {u, st} = if save?, do: alloc(:u32, st), else: {nil, st}
-    st = remember_delim(st, byte)
-    st = emit(%{st | need_views: true, mem_ptrs?: true}, memchr_lines(ss, dest, byte, which, u))
+    # GnuCOBOL 3.1.2 (Ubuntu noble) compiles CALL RETURNING a pointer
+    # inside a paragraph to C that uses `temptr` it never declares.
+    # Scan the based buffer instead. The saved offset is the bytes
+    # before the delimiter, or the whole length when it is missing.
+    st = emit(%{st | need_views: true}, memchr_lines(ss, dest, byte, which, u))
 
     cond do
       which == :til and scan_var?(s) and not same_slice?(ss, dest) ->
@@ -6744,15 +6747,21 @@ defmodule Muro.Emit.Cobol do
     so = piece(ss, "O")
     sp = piece(ss, "P")
     dl = piece(dest, "L")
-    dname = "MK-D-#{byte}"
+    hex = byte |> Integer.to_string(16) |> String.pad_leading(2, "0")
+    lit = "X\"#{hex}\""
 
-    call = [
+    scan = [
       "SET ADDRESS OF MK-VA TO #{sp}",
-      "SET MK-MP TO ADDRESS OF MK-VA(#{so}:1)",
-      "CALL \"memchr\" USING BY VALUE MK-MP BY VALUE #{dname} BY VALUE #{sl} RETURNING MK-MQ"
+      "MOVE #{so} TO MK-I",
+      "MOVE #{so} TO MK-E",
+      "ADD #{sl} TO MK-E",
+      "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{lit}",
+      "ADD 1 TO MK-I",
+      "END-PERFORM"
     ]
 
-    save_empty = if u, do: ["MOVE ZERO TO #{u}"], else: []
+    save =
+      if u, do: ["MOVE MK-I TO #{u}", "SUBTRACT #{so} FROM #{u}"], else: []
 
     finish =
       case which do
@@ -6760,40 +6769,33 @@ defmodule Muro.Emit.Cobol do
           [
             "SET #{piece(dest, "P")} TO #{sp}",
             "MOVE #{so} TO #{piece(dest, "O")}",
-            "IF MK-MQ = NULL",
-            "MOVE #{sl} TO #{dl}",
-            "ELSE",
-            "SUBTRACT MK-MP-LO FROM MK-MQ-LO",
-            "MOVE MK-MQ-LO TO #{dl}",
-            "END-IF"
+            "MOVE MK-I TO #{dl}",
+            "SUBTRACT #{so} FROM #{dl}"
           ]
 
         :aft ->
-          miss = if u, do: ["MOVE #{sl} TO #{u}"], else: []
-          hit = if u, do: ["MOVE MK-MQ-LO TO #{u}"], else: []
-
-          ["IF MK-MQ = NULL"] ++
-            miss ++
-            [
-              "MOVE ZERO TO #{dl}",
-              "ELSE",
-              "SUBTRACT MK-MP-LO FROM MK-MQ-LO"
-            ] ++
-            hit ++
-            [
-              "SET #{piece(dest, "P")} TO #{sp}",
-              "MOVE #{so} TO #{piece(dest, "O")}",
-              "ADD MK-MQ-LO TO #{piece(dest, "O")}",
-              "ADD 1 TO #{piece(dest, "O")}",
-              "MOVE #{sl} TO #{dl}",
-              "SUBTRACT MK-MQ-LO FROM #{dl}",
-              "SUBTRACT 1 FROM #{dl}",
-              "END-IF"
-            ]
+          [
+            "IF MK-I >= MK-E",
+            "MOVE ZERO TO #{dl}",
+            "ELSE",
+            "ADD 1 TO MK-I",
+            "SET #{piece(dest, "P")} TO #{sp}",
+            "MOVE MK-I TO #{piece(dest, "O")}",
+            "MOVE MK-E TO #{dl}",
+            "SUBTRACT MK-I FROM #{dl}",
+            "END-IF"
+          ]
       end
 
+    save_empty = if u, do: ["MOVE ZERO TO #{u}"], else: []
+
     ["IF #{sl} = 0"] ++
-      save_empty ++ ["MOVE ZERO TO #{dl}", "ELSE"] ++ call ++ finish ++ ["END-IF"]
+      save_empty ++
+      ["MOVE ZERO TO #{dl}", "ELSE"] ++
+      scan ++
+      save ++
+      finish ++
+      ["END-IF"]
   end
 
   defp emit_ws_trim(src, dest, st) do
@@ -6845,11 +6847,6 @@ defmodule Muro.Emit.Cobol do
 
   defp dup_scan?({:var, v}, byte, st) do
     MapSet.member?(Map.get(st, :dup_scans, MapSet.new()), {v, byte})
-  end
-
-  defp remember_delim(st, byte) do
-    set = Map.get(st, :mem_delims, MapSet.new())
-    %{st | mem_delims: MapSet.put(set, byte), mem_ptrs?: true}
   end
 
   defp put_scan(st, src, byte, rec) do

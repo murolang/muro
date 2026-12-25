@@ -9,16 +9,20 @@ defmodule Mix.Tasks.Muro.Lower do
   or lower a pure source module into a Muro book so laws stated about the
   lowered definitions can be checked by `mix muro.check`.
 
-      mix muro.lower --from beam server.beam --spec spec.exs
-      mix muro.lower --from beam server.beam --print-muro
       mix muro.lower --from rust module.rs
       mix muro.lower --from rust module.rs -o module.muro
       mix muro.lower --from rust module.rs --laws module.laws -o module.muro
+      mix muro.lower --from beam server.beam --spec spec.exs
+      mix muro.lower --from beam v1.beam --to v2.beam --spec spec.exs
+      mix muro.lower --from beam server.beam --print-muro
+      mix muro.lower --from beam server.beam -o server.muro
 
-  `--fuel` (default #{Muro.Beam.default_fuel()}) bounds type-checking and
-  callback normalization. `--max-states` (default
-  #{Muro.Beam.default_max_states()}) bounds the reachable state search.
-  Supported frontends: `beam`, `rust`. Anything outside a documented subset is
+  Both fronts share `--from`, lowered-book output (`stdout` or `-o`/`--out`),
+  and refusal reporting (exit 1, message on stderr, nothing written to `-o`).
+  Front-specific flags: `--laws` for `rust`; `--spec`, `--to`, `--check`,
+  `--print-muro`, `--fuel` (default #{Muro.Beam.default_fuel()}), and
+  `--max-states` (default #{Muro.Beam.default_max_states()}) for `beam`.
+  Supported fronts: `beam`, `rust`. Anything outside a documented subset is
   refused with a message naming the construct. The manual pages are
   `manual/beam.md` and `manual/lower-rust.md`.
   """

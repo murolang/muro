@@ -359,11 +359,6 @@ defmodule Muro.CliHelpTest do
     assert trace =~ "--require-all-branches"
     assert trace =~ "--generate"
 
-    lower = Muro.CLI.Lower.help()
-    assert lower =~ "https://muro-lang.dev/docs/lower-rust"
-    assert lower =~ "--from"
-    assert lower =~ "-o, --out"
-    assert lower =~ "--laws"
     run_help = Muro.CLI.Run.help()
     run_plain = String.replace(run_help, ~r/\s+/, " ")
     assert run_help =~ "Default: #{Muro.Check.default_fuel()}."
@@ -378,7 +373,10 @@ defmodule Muro.CliHelpTest do
     assert lower =~ "Default: #{Muro.Beam.default_fuel()}."
     assert lower =~ "Default: #{Muro.Beam.default_max_states()}."
     assert lower =~ "https://muro-lang.dev/docs/beam"
+    assert lower =~ "https://muro-lang.dev/docs/lower-rust"
     assert lower =~ "--from"
+    assert lower =~ "-o, --out"
+    assert lower =~ "--laws"
     assert lower =~ "--spec"
     assert lower =~ "--to"
     assert lower =~ "--check"

@@ -16,7 +16,7 @@ mix muro.lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]
 
 Without `-o` (or `--out`), the lowered book is written to standard output. With `--laws PATH`, the contents of `PATH` are appended after the lowered definitions. You can also write a separate `.muro` file that begins with `import "module.muro"`.
 
-Missing or unsupported `--from` exits 1. A refusal exits 1, prints the `line:col` message on standard error, writes nothing to standard output, and does not create or overwrite `-o`.
+`muro lower --from rust` shares `--from`, lowered-book output (standard output or `-o`/`--out PATH`), and refusal reporting with `--from beam`. Missing or unsupported `--from` exits 1 (`missing --from (supported: beam, rust)` or `unsupported --from ...`). A front-mismatched option exits 1 (`--<flag> is only valid with --from beam`). A lowering refusal exits 1, prints the `line:col` message on standard error, writes nothing to standard output, and does not create or overwrite `-o`.
 
 ## Supported subset
 

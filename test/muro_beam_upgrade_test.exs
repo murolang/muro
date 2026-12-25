@@ -772,8 +772,7 @@ defmodule Muro.BeamUpgradeTest do
 
     {_, err, code} = cli(["lower", "--from", "rust", "foo.rs", "--to", v2_ok_beam])
     assert code == 1
-    assert err =~ "--to"
-    assert err =~ "for --from beam"
+    assert err =~ "--to is only valid with --from beam"
   end
 
   # -- Helpers ----------------------------------------------------------------
