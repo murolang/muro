@@ -58,9 +58,10 @@
 --      `B₁ → B₂` hot-swap with queued messages, bounded mailbox draining,
 --      and re-fused `B₂` execution in `reflective-defuse-upgrade-refuse`
 --      (returning an `endSt`-indexed `ReflectiveOutcome` with exact
---      `apexRun` and `concreteAccount`), preserving capability token
---      non-forgery (`reflective-no-forgery`) and one-shot capability
---      non-resurrection (`reflective-cap-stays-spent`).
+--      `apexRun`, `apexSplit`, and `concreteAccount`), preserving
+--      capability token non-forgery (`reflective-no-forgery`) and
+--      one-shot capability non-resurrection
+--      (`reflective-outcome-cap-stays-spent`, `reflective-cap-stays-spent`).
 --
 -- Argument order follows `Muro.Tower`: concrete `C` first, abstract `A`
 -- second (`Bridge C A`, `SkewSpan C A`, `stackSkew S₂ S₁ : SkewSpan C A`
@@ -91,7 +92,7 @@ open import Muro.Tower
         ; Sync; sync; _∘ₛ_
         ; module ObsCounterexample )
 open import Muro.Tower.Migrate
-  using ( OneShotCap; PathUsesCap )
+  using ( OneShotCap; PathUsesCap; irreversible-path; no-second-cap-use )
 open import Muro.Tower.Control
   using ( Front; Back; Mail; mCast; mCall; CoupledState; mkCoupled; CoupledStep
         ; csLocal; csEnqCast; csEnqCall; csDispCast; csDispCall; CoupledSys
@@ -1380,10 +1381,11 @@ module ParityExample where
 --      slack is bounded by `within pathLen (length qMid)`.
 --   4. `reflective-defuse-upgrade-refuse` composes that `Trip` with
 --      post-re-fusion `FusedSys F B₂` execution into an `endSt`-indexed
---      `ReflectiveOutcome` carrying `apexRun`, `drainRun`, `drainEq`,
---      and exact `concreteAccount`, preserving token non-forgery
---      (`reflective-no-forgery`) and one-shot capability non-resurrection
---      (`reflective-cap-stays-spent`).
+--      `ReflectiveOutcome` carrying `apexRun`, `apexSplit`, `drainRun`,
+--      `drainEq`, and exact `concreteAccount`, preserving token
+--      non-forgery (`reflective-no-forgery`) and one-shot capability
+--      non-resurrection (`reflective-outcome-cap-stays-spent`,
+--      `reflective-cap-stays-spent`).
 ------------------------------------------------------------------------
 
 module ReflectiveControl where
@@ -1778,18 +1780,25 @@ module ReflectiveControl where
          (within (pathComp (UpgradeSys F B₁ B₂ CC)) pathLen (length qMid))
          (SkewSpan.realizeAt (quiescentUpgradeSkew F sim₁ sim₂ coh) r)
          preRun
-  reflective-drain-trip {B₁ = B₁} {B₂ = B₂} {CC = CC} coh tb₂
-                        (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) {qMid = qMid} {b₂Mid = b₂Mid}
+  reflective-drain-trip {F = F} {B₁ = B₁} {B₂ = B₂} {sim₁ = sim₁} {sim₂ = sim₂} {CC = CC} coh tb₂
+                        (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) {f₂ = f₂} {qMid = qMid} {b₂Mid = b₂Mid}
                         preRun wqMid =
     let fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
         pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
-        inv₂₃ , pAp , eqC =
-          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ (preRun ++ₚ pDrainU)
+        invMid , pApPre , eqCPre =
+          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ preRun
+        inv₂₃ , pApDrain , eqCDrain =
+          upgradeLiftPath coh {u₁ = ugV2 (mkCoupled f₂ qMid b₂Mid)} invMid pDrainU
+        S = upgradeSpan F sim₁ sim₂ coh
+        eqC =
+          trans (mapPath-++ (Span.legC S) pApPre pApDrain)
+            (trans (cong (_++ₚ cPath S pApDrain) eqCPre)
+                   (cong (preRun ++ₚ_) eqCDrain))
         lenBound =
           subst (_≤ length qMid)
                 (sym (trans (pathLen-mapUsV2 {B₁ = B₁} {CC = CC} pDrain) eqLen))
                 ≤-refl
-    in mkTrip (mkQuiescentV2 fb₃ inv₂₃) pAp pDrainU lenBound eqC
+    in mkTrip (mkQuiescentV2 fb₃ inv₂₃) (pApPre ++ₚ pApDrain) pDrainU lenBound eqC
 
   record ReflectiveOutcome
            {Cid CallReq CallRep CastMsg : Set}
@@ -1807,6 +1816,7 @@ module ReflectiveControl where
            (endSt : FusedState F B₂) : Set where
     constructor mkReflectiveOutcome
     field
+      invMid     : BackSim.Inv sim₂ b₂Mid
       refusedSt  : FusedState F B₂
       invRefused : BackSim.Inv sim₂ (proj₂ refusedSt)
       invEnd     : BackSim.Inv sim₂ (proj₂ endSt)
@@ -1820,10 +1830,19 @@ module ReflectiveControl where
              (mkCoupled (proj₁ refusedSt) [] (proj₂ refusedSt))
       drainEq : pathLen drainRun ≡ length qMid
       postRun : Path (FusedSys F B₂) refusedSt endSt
+      preApexRun :
+        Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+             (uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀)
+             (uaV2 (mkCoupled f₂ qMid b₂Mid) invMid)
+      postSwapApexRun :
+        Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
+             (uaV2 (mkCoupled f₂ qMid b₂Mid) invMid)
+             (uaV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)) invEnd)
       apexRun :
         Path (Span.Apex (upgradeSpan F sim₁ sim₂ coh))
              (uaV1 (mkCoupled f₀ [] b₁₀) inv₁₀)
              (uaV2 (mkCoupled (proj₁ endSt) [] (proj₂ endSt)) invEnd)
+      apexSplit : apexRun ≡ preApexRun ++ₚ postSwapApexRun
       concreteAccount :
         cPath (upgradeSpan F sim₁ sim₂ coh) apexRun ≡
         preRun ++ₚ (mapUsV2 {CC = CC} drainRun
@@ -1865,6 +1884,63 @@ module ReflectiveControl where
   reflectiveAbstractRun {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
     aPath (upgradeSpan F sim₁ sim₂ coh) (ReflectiveOutcome.apexRun out)
 
+  reflectivePreSwapAbstractRun :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂} →
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt →
+    Path (CoupledSys F A)
+         (mkCoupled f₀ [] (BackSim.abs sim₁ b₁₀))
+         (mkCoupled f₂ qMid (BackSim.abs sim₂ b₂Mid))
+  reflectivePreSwapAbstractRun {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
+    aPath (upgradeSpan F sim₁ sim₂ coh) (ReflectiveOutcome.preApexRun out)
+
+  reflectivePostSwapAbstractRun :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂} →
+    ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt →
+    Path (CoupledSys F A)
+         (mkCoupled f₂ qMid (BackSim.abs sim₂ b₂Mid))
+         (mkCoupled (proj₁ endSt) [] (BackSim.abs sim₂ (proj₂ endSt)))
+  reflectivePostSwapAbstractRun {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
+    aPath (upgradeSpan F sim₁ sim₂ coh) (ReflectiveOutcome.postSwapApexRun out)
+
+  reflectiveAbstractRun-split :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂}
+      (out : ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt) →
+    reflectiveAbstractRun out ≡
+    reflectivePreSwapAbstractRun out ++ₚ reflectivePostSwapAbstractRun out
+  reflectiveAbstractRun-split {F = F} {sim₁ = sim₁} {sim₂ = sim₂} {coh = coh} out =
+    let S = upgradeSpan F sim₁ sim₂ coh in
+    trans (cong (aPath S) (ReflectiveOutcome.apexSplit out))
+          (mapPath-++ (Span.legA S)
+                      (ReflectiveOutcome.preApexRun out)
+                      (ReflectiveOutcome.postSwapApexRun out))
+
   reflective-defuse-upgrade-refuse :
     ∀ {Cid CallReq CallRep CastMsg}
       {F : Front Cid CallReq CallRep CastMsg}
@@ -1888,25 +1964,32 @@ module ReflectiveControl where
     ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt
   reflective-defuse-upgrade-refuse
     {F = F} {B₁ = B₁} {B₂ = B₂} {sim₁ = sim₁} {sim₂ = sim₂} {CC = CC}
-    coh tb₂ {f₀} {b₁₀ = b₁₀} {b₂Mid = b₂Mid}
+    coh tb₂ {f₀} {f₂ = f₂} {b₁₀ = b₁₀} {qMid = qMid} {b₂Mid = b₂Mid}
     inv₁₀ pFused₁ pAsync wqMid {endSt = endSt} pFused₂ =
-    let preRun = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁) ++ₚ pAsync
+    let preRun  = mapUsV1 (mapPath (fusedToCoupledMor F B₁) pFused₁) ++ₚ pAsync
         fb₃ , pDrain , eqLen = drainQueue tb₂ wqMid b₂Mid
-        trip   = reflective-drain-trip coh tb₂ (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) preRun wqMid
-        inv₂₃  = QuiescentV2.inv (Trip.endPt trip)
-        pAp₁   = Trip.runB trip
-        eqC₁   = Trip.account trip
-        pPostU = mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) pFused₂)
+        pDrainU = mapUsV2 {B₁ = B₁} {CC = CC} pDrain
+        invMid , pApPre , _ =
+          upgradeLiftPath coh {u₁ = ugV1 (mkCoupled f₀ [] b₁₀)} inv₁₀ preRun
+        _ , pApDrain , _ =
+          upgradeLiftPath coh {u₁ = ugV2 (mkCoupled f₂ qMid b₂Mid)} invMid pDrainU
+        trip    = reflective-drain-trip coh tb₂ (mkQuiescentV1 (f₀ , b₁₀) inv₁₀) preRun wqMid
+        inv₂₃   = QuiescentV2.inv (Trip.endPt trip)
+        pAp₁    = Trip.runB trip
+        eqC₁    = Trip.account trip
+        pPostU  = mapUsV2 {CC = CC} (mapPath (fusedToCoupledMor F B₂) pFused₂)
         invEnd , pAp₂ , eqC₂ =
           upgradeLiftPath coh {u₁ = ugV2 (mkCoupled (proj₁ fb₃) [] (proj₂ fb₃))} inv₂₃ pPostU
-        S      = upgradeSpan F sim₁ sim₂ coh
-        eqFull =
+        S       = upgradeSpan F sim₁ sim₂ coh
+        eqFull  =
           trans (mapPath-++ (Span.legC S) pAp₁ pAp₂)
             (trans (cong (_++ₚ cPath S pAp₂) eqC₁)
-              (trans (cong ((preRun ++ₚ mapUsV2 {CC = CC} pDrain) ++ₚ_) eqC₂)
-                     (++ₚ-assoc preRun (mapUsV2 {CC = CC} pDrain) pPostU)))
+              (trans (cong ((preRun ++ₚ pDrainU) ++ₚ_) eqC₂)
+                     (++ₚ-assoc preRun pDrainU pPostU)))
     in mkReflectiveOutcome
-         fb₃ inv₂₃ invEnd preRun pDrain eqLen pFused₂ (pAp₁ ++ₚ pAp₂) eqFull
+         invMid fb₃ inv₂₃ invEnd preRun pDrain eqLen pFused₂
+         pApPre (pApDrain ++ₚ pAp₂) (pAp₁ ++ₚ pAp₂)
+         (++ₚ-assoc pApPre pApDrain pAp₂) eqFull
 
   -- Authority separation across fused execution, de-fusion, mid-flight
   -- back-program replacement, and re-fusion: `Front` never holds a
@@ -1936,8 +2019,34 @@ module ReflectiveControl where
     separated-authority-no-forgery {F = F} {B = A} {Held = Held} {Issued = IssuedA}
       fu ba ok₀ (reflectiveAbstractRun out)
 
-  -- One-shot capability non-resurrection across de-fusion, hot-upgrade,
-  -- mailbox draining, and re-fused execution under `B₂`.
+  -- One-shot capability non-resurrection on `ReflectiveOutcome`: if a
+  -- capability is already spent at the mid-flight hot-swap state, it
+  -- remains spent at `endSt` and cannot be used during bounded mailbox
+  -- draining or re-fused `FusedSys F B₂` execution.
+  reflective-outcome-cap-stays-spent :
+    ∀ {Cid CallReq CallRep CastMsg}
+      {F : Front Cid CallReq CallRep CastMsg}
+      {B₁ B₂ A : Back CallReq CallRep CastMsg}
+      {sim₁ : BackSim B₁ A} {sim₂ : BackSim B₂ A}
+      {CC : Back.BState B₁ → Back.BState B₂ → Set}
+      {coh : CodeChangeCoh sim₁ sim₂ CC}
+      (cap : OneShotCap (CoupledSys F A))
+      {f₀ : Front.FState F} {b₁₀ : Back.BState B₁}
+      {inv₁₀ : BackSim.Inv sim₁ b₁₀}
+      {f₂ : Front.FState F} {qMid : List (Mail Cid CallReq CastMsg)}
+      {b₂Mid : Back.BState B₂} {endSt : FusedState F B₂}
+      (out : ReflectiveOutcome sim₁ sim₂ CC coh f₀ b₁₀ inv₁₀ f₂ qMid b₂Mid endSt) →
+    OneShotCap.Spent cap (mkCoupled f₂ qMid (BackSim.abs sim₂ b₂Mid)) →
+    OneShotCap.Spent cap (mkCoupled (proj₁ endSt) [] (BackSim.abs sim₂ (proj₂ endSt)))
+    × ¬ PathUsesCap cap (reflectivePostSwapAbstractRun out)
+  reflective-outcome-cap-stays-spent cap out spMid =
+    let pAfter = reflectivePostSwapAbstractRun out
+    in irreversible-path (OneShotCap.spentMono cap) spMid pAfter
+     , no-second-cap-use cap spMid pAfter
+
+  -- General `uMid`-polymorphic one-shot capability non-resurrection
+  -- (including capabilities spent at pre-`usCodeChange` `ugV1` checkpoints)
+  -- across de-fusion, hot-upgrade, mailbox draining, and re-fused `B₂`.
   reflective-cap-stays-spent :
     ∀ {Cid CallReq CallRep CastMsg}
       {F : Front Cid CallReq CallRep CastMsg}
