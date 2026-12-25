@@ -586,9 +586,15 @@ defmodule Muro.Check do
   # integer `agda/Muro/NatPrim.agda` equates with that run. The run is
   # in `nat_ops` only when it is a `run` and every global it reaches is
   # pinned in this book. `times`, `quot`, and `rem` of a closed zero do
-  # not force the other argument, and an argument that does not close is
-  # `:miss`, so the clauses still run. A fuel miss inside this walk is
-  # `:miss` too: the ordinary unfolding keeps the fuel it was given.
+  # not force the other argument.
+  #
+  # Two misses stay apart. `:miss` means the head is not a pinned Nat
+  # run, so the `Le` walk may take one weak-head step. `:pinned_miss`
+  # means the head is in `nat_ops` and an argument did not close, or the
+  # fuel inside that run ran out. Callers do not step a `:pinned_miss`.
+  # Ordinary unfolding then keeps the fuel it was given. Stepping `plus`
+  # of a numeral and an open term would walk the successor chain and
+  # miss again on every peel.
   defp nat_fast(k, book, t, unfold) do
     case nat_spine(t, []) do
       {:ok, name, args} ->
@@ -603,7 +609,10 @@ defmodule Muro.Check do
             end
 
           op ->
-            nat_apply(k, book, op, args, unfold)
+            case nat_apply(k, book, op, args, unfold) do
+              :miss -> :pinned_miss
+              other -> other
+            end
         end
 
       :error ->
@@ -721,9 +730,10 @@ defmodule Muro.Check do
   # back. An accumulator returns a successor spine whose tail is still a
   # call; closing that call once makes the first `Le` step a numeral,
   # instead of walking the same spine again on every peel. That step stays
-  # out of `plus` and the other Nat runs. Closing both arguments there
-  # would evaluate a branching user run at every level. A definition
-  # unfolds once when its mode allows it.
+  # out of `plus` and the other Nat runs: a `:pinned_miss` returns
+  # immediately, and ordinary unfolding peels those runs as before.
+  # Closing both arguments there would evaluate a branching user run at
+  # every level. A definition unfolds once when its mode allows it.
   defp close_nat(k, book, t, unfold), do: close_num(k, book, t, unfold, false)
 
   defp close_le(k, book, t, unfold), do: close_num(k, book, t, unfold, true)
@@ -755,13 +765,15 @@ defmodule Muro.Check do
       {:ok, {:nat, n}} when is_integer(n) and n >= 0 ->
         {:ok, n}
 
-      # Not a pinned run, or a pinned run whose argument does not close.
-      # Only the `Le` walk steps. One weak-head step unfolds a user `run`
-      # the same way `whnf` would. A stuck call misses instead of stepping
-      # the same application again.
+      # Not a pinned Nat run. Only the `Le` walk steps. One weak-head
+      # step unfolds a user `run` the same way `whnf` would. A stuck
+      # call misses instead of stepping the same application again.
       :miss when step ->
         close_app(k - 1, book, f, a, unfold)
 
+      # `:pinned_miss` is a pinned Nat run whose argument did not close.
+      # Leave it for ordinary unfolding. A host value that is not a
+      # numeral misses the same way.
       _ ->
         :miss
     end
@@ -852,8 +864,14 @@ defmodule Muro.Check do
 
   defp whnf(k, book, {:app, _, _} = t, unfold) do
     case nat_fast(k, book, t, unfold) do
-      {:ok, v} -> {:ok, v}
-      :miss -> whnf_call(k, book, t, unfold)
+      {:ok, v} ->
+        {:ok, v}
+
+      # `:miss` is not a pinned Nat run. `:pinned_miss` is a pinned run
+      # whose argument did not close. Both continue with ordinary
+      # unfolding, which keeps the fuel this call was given.
+      miss when miss in [:miss, :pinned_miss] ->
+        whnf_call(k, book, t, unfold)
     end
   end
 

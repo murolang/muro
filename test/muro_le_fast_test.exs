@@ -114,6 +114,126 @@ defmodule Muro.LeFastTest do
     refute msg =~ "out of fuel"
   end
 
+  # `plus` of a numeral and an open term is one successor whose tail is
+  # `plus` again. Stepping that miss walks the whole chain, misses, and
+  # repeats the walk on every peel. At 640 that stepped walk took more
+  # than a second. A pinned miss returns at once, so this check stays
+  # under a second. `max`, `min`, and `minus` keep that immediate miss too.
+  test "an open pinned Nat run on Le misses without walking the numeral" do
+    n = 640
+
+    src = """
+    import "std:le.muro"
+
+    def openPlus : evidence Π (x : Nat) → Le (plus #{n} x) (plus #{n} x) :=
+      λ (x : Nat) → tt
+    def openMax : evidence Π (x : Nat) → Le (max #{n} x) (max #{n} x) :=
+      λ (x : Nat) → tt
+    def openMin : evidence Π (x : Nat) → Le (min #{n} x) (min #{n} x) :=
+      λ (x : Nat) → tt
+    def openMinus : evidence Π (x : Nat) → Le (minus #{n} x) (minus #{n} x) :=
+      λ (x : Nat) → tt
+    """
+
+    {us, {:error, msg}} = :timer.tc(fn -> check_src(src) end)
+    assert msg =~ "cannot convert Unit"
+    assert msg =~ "match plus 0 x"
+    assert msg =~ "match max #{n} x"
+    assert msg =~ "match min #{n} x"
+    assert msg =~ "match minus #{n} x"
+    refute msg =~ "out of fuel"
+    assert us < 1_000_000, "open pinned Le took #{us} us"
+  end
+
+  # `sum 80 0` is 80, so the inequality is true. Fuel 15 is below the
+  # one-walk floor: the same term checks at the default fuel.
+  test "a true user run Le below the fuel floor stays out of fuel" do
+    src = """
+    import "std:le.muro"
+
+    #{sum_def()}
+    def closed : evidence Le (sum 80 0) 80 := tt
+    """
+
+    assert {:error, msg} = check_src(src, fuel: 15)
+    assert msg =~ "out of fuel"
+    assert :ok = check_src(src)
+  end
+
+  # Fuel 800 cannot build `burn 400`. `times`, `quot`, and `rem` of a
+  # closed zero still close, because that zero is not forced.
+  test "times, quot, and rem of a closed zero skip a large other argument" do
+    head = """
+    import "std:le.muro"
+    import "std:word.muro"
+
+    def burn : run Π (n : Nat) → Π (acc : Nat) → Nat :=
+      λ (n : Nat) → λ (acc : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => acc
+          | suc p => burn p (suc acc)
+    """
+
+    assert {:error, msg} =
+             check_src(head <> "def forced : evidence Le (burn 400 0) 400 := tt\n", fuel: 800)
+
+    assert msg =~ "out of fuel"
+
+    zeros =
+      head <>
+        """
+        def timesZero : evidence Le (times (burn 400 0) 0) 0 := tt
+        def quotZero : evidence Le (quot (burn 400 0) 0) 0 := tt
+        def remZero : evidence Le (rem (burn 400 0) 0) 0 := tt
+        """
+
+    assert :ok = check_src(zeros, fuel: 800)
+  end
+
+  test "a user run on the right of Le closes" do
+    accept = """
+    import "std:le.muro"
+
+    #{sum_def()}
+    def ok : evidence Le 42 (sum 40 2) := tt
+    """
+
+    assert :ok = check_src(accept)
+
+    reject = """
+    import "std:le.muro"
+
+    #{sum_def()}
+    def bad : evidence Le 43 (sum 40 2) := tt
+    """
+
+    assert {:error, msg} = check_src(reject)
+    assert msg =~ "Empty"
+    refute msg =~ "out of fuel"
+  end
+
+  test "user runs on both sides of Le close" do
+    accept = """
+    import "std:le.muro"
+
+    #{sum_def()}
+    def ok : evidence Le (sum 10 1) (sum 4 8) := tt
+    """
+
+    assert :ok = check_src(accept)
+
+    reject = """
+    import "std:le.muro"
+
+    #{sum_def()}
+    def bad : evidence Le (sum 10 5) (sum 4 8) := tt
+    """
+
+    assert {:error, msg} = check_src(reject)
+    assert msg =~ "Empty"
+    refute msg =~ "out of fuel"
+  end
+
   test "open Le falls back to ordinary reduction and shadowed Le is not fast-pathed" do
     open_src = """
     import "std:le.muro"
@@ -134,6 +254,16 @@ defmodule Muro.LeFastTest do
 
     assert {:error, msg} = check_src(shadowed_src)
     assert msg =~ "Empty"
+  end
+
+  defp sum_def do
+    """
+    def sum : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        match a motive (λ _ → Nat)
+          | 0 => b
+          | suc p => sum p (suc b)
+    """
   end
 
   defp check_src(src, opts \\ []) do
