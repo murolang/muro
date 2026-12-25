@@ -44,6 +44,76 @@ defmodule Muro.LeFastTest do
     assert :ok = check_src(src)
   end
 
+  # Closing `sum n` builds a successor spine and leaves the recursive
+  # call at its tail. The old `Le` walk missed that call and retried the
+  # spine on every peel, so the fuel depth was `3n + 6`. `n = 200` needed
+  # 606. One less still closes once the tail call is reduced on the first step.
+  test "Le over a user-defined recursive run closes inside the old fuel bound" do
+    n = 200
+    fuel = 3 * n + 5
+
+    src = """
+    import "std:le.muro"
+
+    def sum : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        match a motive (λ _ → Nat)
+          | 0 => b
+          | suc p => sum p (suc b)
+
+    def thousand-times : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc j => sum #{n} (thousand-times j)
+
+    def direct : evidence Le (sum 40 2) 42 := tt
+    def slow : evidence Le (thousand-times 1) (max #{n} #{n}) := tt
+    """
+
+    assert :ok = check_src(src, fuel: fuel)
+
+    false_src = """
+    import "std:le.muro"
+
+    def sum : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        match a motive (λ _ → Nat)
+          | 0 => b
+          | suc p => sum p (suc b)
+
+    def thousand-times : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        match k motive (λ _ → Nat)
+          | 0 => 0
+          | suc j => sum #{n} (thousand-times j)
+
+    def over : evidence Le (suc (thousand-times 1)) (max #{n} #{n}) := tt
+    """
+
+    assert {:error, msg} = check_src(false_src, fuel: fuel)
+    assert msg =~ "Empty"
+    refute msg =~ "out of fuel"
+  end
+
+  test "an open user run on the left of Le is not decided by the fast path" do
+    src = """
+    import "std:le.muro"
+
+    def sum : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        match a motive (λ _ → Nat)
+          | 0 => b
+          | suc p => sum p (suc b)
+
+    def leSum : evidence Π (n : Nat) → Le (sum 0 n) (suc n) :=
+      λ (n : Nat) → tt
+    """
+
+    assert {:error, msg} = check_src(src)
+    refute msg =~ "out of fuel"
+  end
+
   test "open Le falls back to ordinary reduction and shadowed Le is not fast-pathed" do
     open_src = """
     import "std:le.muro"
@@ -66,14 +136,14 @@ defmodule Muro.LeFastTest do
     assert msg =~ "Empty"
   end
 
-  defp check_src(src) do
+  defp check_src(src, opts \\ []) do
     dir = Path.join(System.tmp_dir!(), "muro_le_fast_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     path = Path.join(dir, "book.muro")
     File.write!(path, src)
 
     try do
-      Muro.check_file(path)
+      Muro.check_file(path, opts)
     after
       File.rm_rf!(dir)
     end
