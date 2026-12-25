@@ -55,7 +55,7 @@ open import Muro.Frag using (Frag; f-var; f-typ; f-pi; f-lam; f-app; f-nat; f-ze
   ; f-unit; f-one; f-empty; f-dty; f-ctor; f-mData; f-mNat; f-mEmp; f-mUnit
   ; f-idt; f-rfl; f-rwt; f-def; f-ann; f-prod; f-pair; f-letp; f-nu; f-unf
   ; f-ucons; f-f32ty; f-wbool; f-f32
-  ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp)
+  ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp; f-coe; f-hcom)
 
 Fails : ∀ {A : Set} → Result A → Set
 Fails r = ∃ λ msg → r ≡ fail msg
@@ -152,6 +152,8 @@ ctorSpine-spec {e = e} s with unspine e in ueq
 ... | pathP _ _ _ , _ = refl
 ... | plam _      , _ = refl
 ... | papp _ _    , _ = refl
+... | coe _ _ _ _ , _ = refl
+... | hcom _ _ _ _ _ _ _ , _ = refl
 
 specShape-of : ∀ {n} {e : Tm n} → Frag e → specHead e ≡ true → SpecShape e
 specShape-of f-var ()
@@ -191,6 +193,8 @@ specShape-of f-i1 ()
 specShape-of (f-pathP _ _ _) _ = sh-pathP
 specShape-of (f-plam _) ()
 specShape-of (f-papp _ _) ()
+specShape-of (f-coe _ _ _ _) ()
+specShape-of (f-hcom _ _ _ _ _ _ _) ()
 
 -- The function of an application is inferred as a head. If that fails,
 -- the application fails, at either value of the head flag.

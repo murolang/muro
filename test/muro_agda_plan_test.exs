@@ -84,6 +84,7 @@ defmodule Muro.AgdaPlanTest do
     assert Enum.sort(heavy) == on_disk
     assert "agda/Muro/Soundness.agda" in heavy
     assert "agda/Muro/Soundness/Views.agda" in heavy
+    assert "agda/Muro/Soundness/Cubical.agda" in heavy
 
     {goals, prereqs, recipes} = parse_rules(plan!(root, "rules"))
     assert goals == Enum.map(non_empty(plan!(root, "entries")), &target_name/1)

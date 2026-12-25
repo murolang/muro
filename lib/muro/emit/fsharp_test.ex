@@ -407,7 +407,7 @@ defmodule Muro.Emit.FSharpTest do
   end
 
   defp normalize_print(term, ctx) do
-    with {:ok, db} <- Ast.to_db(term),
+    with {:ok, db} <- Ast.to_db(term, [], ctx.book_scope),
          {:ok, nf} <- Check.normalize(ctx.db, db, ctx.fuel),
          {:ok, source} <- ctx.print.(nf, ctx.scope) do
       {:ok, source}

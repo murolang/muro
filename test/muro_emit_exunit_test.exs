@@ -1090,6 +1090,39 @@ defmodule Muro.EmitExunitTest do
     """)
   end
 
+  test "closed equations whose arguments or results reduce through coe and hcom emit tests" do
+    src = """
+    data Flag : Type where
+      yes : Flag
+      no : Flag
+
+    def flip : run Flag → Flag :=
+      λ (f : Flag) → match f motive (λ _ → Flag) | yes => no | no => yes
+
+    def flip-coe : evidence {flip (coe i0 i1 (λ _ → Flag) yes) ≡ no : Flag} := refl
+
+    def flip-hcom : evidence {flip no ≡ hcom i0 i1 (λ _ → Flag) i0 (λ _ → yes) (λ _ → yes) (λ _ → yes) : Flag} := refl
+    """
+
+    {dir, path} = book("kan_eq.muro", src)
+
+    assert {:ok, %{source: ex_src, skips: [], tests: 2}} =
+             Muro.emit_exunit(path, KanEqTest, root: dir, book: "kan_eq.muro")
+
+    assert ex_src =~ "flip-coe"
+    assert ex_src =~ "flip-hcom"
+
+    assert {:ok, %{source: cs_src}} =
+             Muro.emit_csharp_test(path, root: dir, book: "kan_eq.muro", impl: "Host.KanEq")
+
+    assert cs_src =~ "flip_coe"
+
+    assert {:ok, %{source: fs_src}} =
+             Muro.emit_fsharp_test(path, root: dir, book: "kan_eq.muro", impl: "Host.KanEq")
+
+    assert fs_src =~ "flip-coe"
+  end
+
   defp book(name, source) do
     dir = tmp_dir()
     {dir, write_book(dir, name, source)}

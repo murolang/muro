@@ -65,6 +65,7 @@ defmodule Muro.Emit.Equations do
         display: display,
         root: root,
         scope: scope,
+        book_scope: Ast.book_scope(scope),
         names: names,
         db: db_book,
         hash: book_hash_for(path, root, opts),
@@ -561,6 +562,69 @@ defmodule Muro.Emit.Equations do
     find_named(dom, bound, ctx) || find_named(body, MapSet.put(bound, x), ctx)
   end
 
+  defp find_named({:pathp, x, ty, a, b}, bound, ctx) do
+    find_named(ty, MapSet.put(bound, x), ctx) || find_named(a, bound, ctx) ||
+      find_named(b, bound, ctx)
+  end
+
+  defp find_named({:plam, x, body}, bound, ctx) do
+    find_named(body, MapSet.put(bound, x), ctx)
+  end
+
+  defp find_named({:coe, r, s, i, a, e}, bound, ctx) do
+    find_named(r, bound, ctx) || find_named(s, bound, ctx) ||
+      find_named(a, MapSet.put(bound, i), ctx) || find_named(e, bound, ctx)
+  end
+
+  defp find_named({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound, ctx) do
+    find_named(r, bound, ctx) || find_named(s, bound, ctx) ||
+      find_named(a, MapSet.put(bound, j), ctx) || find_named(x, bound, ctx) ||
+      find_named(u0, MapSet.put(bound, k0), ctx) ||
+      find_named(u1, MapSet.put(bound, k1), ctx) ||
+      find_named(c, MapSet.put(bound, jc), ctx)
+  end
+
+  defp find_named({:letp, e, a, b, body}, bound, ctx) do
+    find_named(e, bound, ctx) ||
+      find_named(body, bound |> MapSet.put(a) |> MapSet.put(b), ctx)
+  end
+
+  defp find_named({:rwt, eq, x, p, body}, bound, ctx) do
+    find_named(eq, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx) ||
+      find_named(body, bound, ctx)
+  end
+
+  defp find_named({:mnat, e, x, p, z, y, s}, bound, ctx) do
+    find_named(e, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx) ||
+      find_named(z, bound, ctx) || find_named(s, MapSet.put(bound, y), ctx)
+  end
+
+  defp find_named({:munit, e, x, p, u}, bound, ctx) do
+    find_named(e, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx) ||
+      find_named(u, bound, ctx)
+  end
+
+  defp find_named({:memp, e, x, p}, bound, ctx) do
+    find_named(e, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx)
+  end
+
+  defp find_named({tag, e, x, p, bs}, bound, ctx) when tag in [:mdata, :mwbool, :mopt] do
+    find_named(e, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx) ||
+      Enum.find_value(bs, fn {_c, binders, body} ->
+        bbound = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
+        find_named(body, bbound, ctx)
+      end)
+  end
+
+  defp find_named({:matom, e, x, p, bs}, bound, ctx) do
+    find_named(e, bound, ctx) || find_named(p, MapSet.put(bound, x), ctx) ||
+      Enum.find_value(bs, fn {_name, body} -> find_named(body, bound, ctx) end)
+  end
+
+  defp find_named({:nu, x, f}, bound, ctx) do
+    find_named(f, MapSet.put(bound, x), ctx)
+  end
+
   defp find_named({:app, f, a}, bound, ctx) do
     find_named(f, bound, ctx) || find_named(a, bound, ctx)
   end
@@ -596,7 +660,7 @@ defmodule Muro.Emit.Equations do
   end
 
   defp through_param_unfold(term, through, ctx) do
-    case Ast.to_db(term) do
+    case Ast.to_db(term, [], ctx.book_scope) do
       {:ok, db} ->
         case Check.normalize(ctx.db, db, ctx.fuel) do
           {:ok, nf} ->
@@ -642,7 +706,7 @@ defmodule Muro.Emit.Equations do
   end
 
   defp normalize_one(term, which, ctx) do
-    case Ast.to_db(term) do
+    case Ast.to_db(term, [], ctx.book_scope) do
       {:ok, db} ->
         case Check.normalize(ctx.db, db, ctx.fuel) do
           {:ok, nf} ->

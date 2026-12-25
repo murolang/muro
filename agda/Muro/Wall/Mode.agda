@@ -121,6 +121,8 @@ no-spec-head-⊨⁰ _ () t-i0
 no-spec-head-⊨⁰ _ () t-i1
 no-spec-head-⊨⁰ _ () (t-plam _ _ _)
 no-spec-head-⊨⁰ _ () (t-papp _ _)
+no-spec-head-⊨⁰ _ () (t-coe _ _ _ _ _)
+no-spec-head-⊨⁰ _ () (t-hcom _ _ _ _ _ _ _ _ _)
 
 no-run-spec-⊨ : ∀ {σ n} {Γ : Ctx n} {e A} →
   specHead e ≡ true → σ , Γ ⊨[ run ] e ∶ A → ⊥
@@ -220,6 +222,15 @@ data AtMode where
   at-plam  : ∀ {t} → AtMode t → AtMode (plam t)
   at-papp  : ∀ {p r} → AtMode p → AtMode (papp p r)
   at-pappR : ∀ {p r} → AtMode r → AtMode (papp p r)
+  at-coeR  : ∀ {r s A e} → AtMode r → AtMode (coe r s A e)
+  at-coeS  : ∀ {r s A e} → AtMode s → AtMode (coe r s A e)
+  at-coeE  : ∀ {r s A e} → AtMode e → AtMode (coe r s A e)
+  at-hcomR : ∀ {r s A x u0 u1 c} → AtMode r → AtMode (hcom r s A x u0 u1 c)
+  at-hcomS : ∀ {r s A x u0 u1 c} → AtMode s → AtMode (hcom r s A x u0 u1 c)
+  at-hcomX : ∀ {r s A x u0 u1 c} → AtMode x → AtMode (hcom r s A x u0 u1 c)
+  at-hcom0 : ∀ {r s A x u0 u1 c} → AtMode u0 → AtMode (hcom r s A x u0 u1 c)
+  at-hcom1 : ∀ {r s A x u0 u1 c} → AtMode u1 → AtMode (hcom r s A x u0 u1 c)
+  at-hcomC : ∀ {r s A x u0 u1 c} → AtMode c → AtMode (hcom r s A x u0 u1 c)
 
 data AtList where
   at-hit  : ∀ {t ts} → AtMode t → AtList (t ∷ ts)
@@ -251,6 +262,15 @@ spine-not-at (at-f32 _) ()
 spine-not-at (at-plam _) ()
 spine-not-at (at-papp _) ()
 spine-not-at (at-pappR _) ()
+spine-not-at (at-coeR _) ()
+spine-not-at (at-coeS _) ()
+spine-not-at (at-coeE _) ()
+spine-not-at (at-hcomR _) ()
+spine-not-at (at-hcomS _) ()
+spine-not-at (at-hcomX _) ()
+spine-not-at (at-hcom0 _) ()
+spine-not-at (at-hcom1 _) ()
+spine-not-at (at-hcomC _) ()
 
 at-mode-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A} →
   AtMode e → (m ≡ spec → ⊥) → σ , Γ ⊨[ m ] e ∶ A → ⊥
@@ -289,6 +309,15 @@ at-mode-⊨⁰ (at-f32 as) ns (t-f32 sh) = f32-at as ns sh
 at-mode-⊨⁰ (at-plam a) ns (t-plam D _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-papp a) ns (t-papp D _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-pappR a) ns (t-papp _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-coeR a) ns (t-coe _ D _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-coeS a) ns (t-coe _ _ D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-coeE a) ns (t-coe _ _ _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcomR a) ns (t-hcom D _ _ _ _ _ _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcomS a) ns (t-hcom _ D _ _ _ _ _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcomX a) ns (t-hcom _ _ _ D _ _ _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcom0 a) ns (t-hcom _ _ _ _ D _ _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcom1 a) ns (t-hcom _ _ _ _ _ D _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-hcomC a) ns (t-hcom _ _ _ _ _ _ D _ _) = at-mode-⊨ a ns D
 
 f32-at () ns (fs-lit _)
 f32-at (at-hit a) ns (fs-un _ D) = at-mode-⊨ a ns D

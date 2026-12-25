@@ -43,6 +43,7 @@ import Muro.Tag
 import Muro.Soundness.Conv
 import Muro.Soundness.Views
 import Muro.Soundness.F32
+import Muro.Soundness.Cubical
 import Muro.Soundness
 import Muro.SigWf
 import Muro.Productive

@@ -24,24 +24,69 @@
 {-# OPTIONS --safe #-}
 module Muro.Reduction where
 
-open import Data.Bool.Base using (Bool; true; false)
+open import Data.Bool.Base using (Bool; true; false; if_then_else_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin; zero; suc)
 import Data.Fin.Base as Fin
 open import Data.List.Base using (List; []; _∷_; _++_)
 open import Data.Maybe.Base using (just; nothing)
-open import Data.Nat.Base using (ℕ; zero; suc)
+open import Data.Nat.Base using (ℕ; zero; suc; _≡ᵇ_)
 open import Data.Product.Base using (_×_; _,_; ∃; proj₂)
 open import Relation.Binary.PropositionalEquality.Core
   using (_≡_; refl; sym; trans; cong; subst)
 
 open import Muro.Base
 open import Muro.Syntax
+open import Muro.Tag using (tmTag; TmShape; shape; sh-i0; sh-i1; sh-nat; sh-unit; sh-empty; sh-dty; sh-f32ty; sh-word; sh-prod; sh-pi)
 open import Muro.Subst
 open import Muro.SubstLemmas
 open import Muro.Word
 open import Muro.Env
 open import Muro.Spine
+
+------------------------------------------------------------------------
+-- Distinct concrete interval endpoints and base Kan types for coe.
+------------------------------------------------------------------------
+
+data OppEnd {n} : Tm n → Tm n → Set where
+  opp-01 : OppEnd {n} i0 i1
+  opp-10 : OppEnd {n} i1 i0
+
+OppEnd-ren : ∀ {n k} (ρ : Fin n → Fin k) {r s : Tm n}
+  → OppEnd r s → OppEnd (ren ρ r) (ren ρ s)
+OppEnd-ren _ opp-01 = opp-01
+OppEnd-ren _ opp-10 = opp-10
+
+OppEnd-sub : ∀ {n k} (τ : Fin n → Tm k) {r s : Tm n}
+  → OppEnd r s → OppEnd (sub τ r) (sub τ s)
+OppEnd-sub _ opp-01 = opp-01
+OppEnd-sub _ opp-10 = opp-10
+
+data CoeBase {n} : Tm n → Set where
+  cb-nat   : CoeBase {n} nat
+  cb-unit  : CoeBase {n} unit
+  cb-empty : CoeBase {n} empty
+  cb-f32ty : CoeBase {n} f32ty
+  cb-wbool : CoeBase {n} (word wbool [])
+  cb-dty   : ∀ {i} → CoeBase {n} (dty i)
+
+CoeBase-ren : ∀ {n k} (ρ : Fin n → Fin k) {A : Tm n}
+  → CoeBase A → CoeBase (ren ρ A)
+CoeBase-ren _ cb-nat   = cb-nat
+CoeBase-ren _ cb-unit  = cb-unit
+CoeBase-ren _ cb-empty = cb-empty
+CoeBase-ren _ cb-f32ty = cb-f32ty
+CoeBase-ren _ cb-wbool = cb-wbool
+CoeBase-ren _ cb-dty   = cb-dty
+
+CoeBase-sub : ∀ {n k} (τ : Fin n → Tm k) {A : Tm n}
+  → CoeBase A → CoeBase (sub τ A)
+CoeBase-sub _ cb-nat   = cb-nat
+CoeBase-sub _ cb-unit  = cb-unit
+CoeBase-sub _ cb-empty = cb-empty
+CoeBase-sub _ cb-f32ty = cb-f32ty
+CoeBase-sub _ cb-wbool = cb-wbool
+CoeBase-sub _ cb-dty   = cb-dty
 
 infix 3 _⊢[_]_⇛_ _⊢[_]_⇛L_ _⊢[_]_⇛*_
 
@@ -182,6 +227,49 @@ data _⊢[_]_⇛_ σ m where
   ⇛-plam  : ∀ {t t′} → σ ⊢[ m ] t ⇛ t′ → σ ⊢[ m ] plam t ⇛ plam t′
   ⇛-papp  : ∀ {p p′ r r′} → σ ⊢[ m ] p ⇛ p′ → σ ⊢[ m ] r ⇛ r′
     → σ ⊢[ m ] papp p r ⇛ papp p′ r′
+  -- Cartesian coercion redexes and congruence.
+  ⇛-coe00 : ∀ {A e e′}
+    → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe i0 i0 A e ⇛ e′
+  ⇛-coe11 : ∀ {A e e′}
+    → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe i1 i1 A e ⇛ e′
+  ⇛-coe-base : ∀ {r s A e e′}
+    → OppEnd r s → CoeBase A → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe r s A e ⇛ e′
+  ⇛-coe-prod : ∀ {r s B B′ C C′ e e′}
+    → OppEnd r s → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] C ⇛ C′ → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe r s (prod B C) e
+      ⇛ pair (coe r s B′ (fstTm e′)) (coe r s C′ (sndTm e′))
+  ⇛-coe-pi : ∀ {r s q B B′ C C′ f f′}
+    → OppEnd r s → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] C ⇛ C′ → σ ⊢[ m ] f ⇛ f′
+    → σ ⊢[ m ] coe r s (pi q B C) f ⇛ coePi r s q B′ C′ f′
+  ⇛-coe : ∀ {r r′ s s′ A A′ e e′}
+    → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe r s A e ⇛ coe r′ s′ A′ e′
+  -- Cartesian homogeneous composition redexes and congruence.
+  ⇛-hcom00 : ∀ {A x x′ u0 u1 c c′}
+    → σ ⊢[ m ] x ⇛ x′ → σ ⊢[ m ] c ⇛ c′
+    → σ ⊢[ m ] hcom i0 i0 A x u0 u1 c ⇛ inst c′ x′
+  ⇛-hcom11 : ∀ {A x x′ u0 u1 c c′}
+    → σ ⊢[ m ] x ⇛ x′ → σ ⊢[ m ] c ⇛ c′
+    → σ ⊢[ m ] hcom i1 i1 A x u0 u1 c ⇛ inst c′ x′
+  ⇛-hcom01-0 : ∀ {A u0 u0′ u1 c}
+    → σ ⊢[ m ] u0 ⇛ u0′
+    → σ ⊢[ m ] hcom i0 i1 A i0 u0 u1 c ⇛ inst u0′ i1
+  ⇛-hcom10-0 : ∀ {A u0 u0′ u1 c}
+    → σ ⊢[ m ] u0 ⇛ u0′
+    → σ ⊢[ m ] hcom i1 i0 A i0 u0 u1 c ⇛ inst u0′ i0
+  ⇛-hcom01-1 : ∀ {A u0 u1 u1′ c}
+    → σ ⊢[ m ] u1 ⇛ u1′
+    → σ ⊢[ m ] hcom i0 i1 A i1 u0 u1 c ⇛ inst u1′ i1
+  ⇛-hcom10-1 : ∀ {A u0 u1 u1′ c}
+    → σ ⊢[ m ] u1 ⇛ u1′
+    → σ ⊢[ m ] hcom i1 i0 A i1 u0 u1 c ⇛ inst u1′ i0
+  ⇛-hcom : ∀ {r r′ s s′ A A′ x x′ u0 u0′ u1 u1′ c c′}
+    → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] x ⇛ x′
+    → σ ⊢[ m ] u0 ⇛ u0′ → σ ⊢[ m ] u1 ⇛ u1′ → σ ⊢[ m ] c ⇛ c′
+    → σ ⊢[ m ] hcom r s A x u0 u1 c ⇛ hcom r′ s′ A′ x′ u0′ u1′ c′
 
 data _⊢[_]_⇛L_ σ m where
   ⇛L-[] : σ ⊢[ m ] [] ⇛L []
@@ -238,6 +326,10 @@ mutual
   ⇛-refl (pathP A a b) = ⇛-pathP (⇛-refl A) (⇛-refl a) (⇛-refl b)
   ⇛-refl (plam t) = ⇛-plam (⇛-refl t)
   ⇛-refl (papp p r) = ⇛-papp (⇛-refl p) (⇛-refl r)
+  ⇛-refl (coe r s A e) = ⇛-coe (⇛-refl r) (⇛-refl s) (⇛-refl A) (⇛-refl e)
+  ⇛-refl (hcom r s A x u0 u1 c) =
+    ⇛-hcom (⇛-refl r) (⇛-refl s) (⇛-refl A) (⇛-refl x)
+           (⇛-refl u0) (⇛-refl u1) (⇛-refl c)
 
   ⇛L-refl : ∀ {σ m n} (ts : List (Tm n)) → σ ⊢[ m ] ts ⇛L ts
   ⇛L-refl [] = ⇛L-[]
@@ -309,6 +401,21 @@ mutual
   ⇛-mode h (⇛-pathP A a b) = ⇛-pathP (⇛-mode h A) (⇛-mode h a) (⇛-mode h b)
   ⇛-mode h (⇛-plam t) = ⇛-plam (⇛-mode h t)
   ⇛-mode h (⇛-papp p r) = ⇛-papp (⇛-mode h p) (⇛-mode h r)
+  ⇛-mode h (⇛-coe00 e) = ⇛-coe00 (⇛-mode h e)
+  ⇛-mode h (⇛-coe11 e) = ⇛-coe11 (⇛-mode h e)
+  ⇛-mode h (⇛-coe-base opp cb e) = ⇛-coe-base opp cb (⇛-mode h e)
+  ⇛-mode h (⇛-coe-prod opp B C e) = ⇛-coe-prod opp (⇛-mode h B) (⇛-mode h C) (⇛-mode h e)
+  ⇛-mode h (⇛-coe-pi opp B C f) = ⇛-coe-pi opp (⇛-mode h B) (⇛-mode h C) (⇛-mode h f)
+  ⇛-mode h (⇛-coe r s A e) = ⇛-coe (⇛-mode h r) (⇛-mode h s) (⇛-mode h A) (⇛-mode h e)
+  ⇛-mode h (⇛-hcom00 x c) = ⇛-hcom00 (⇛-mode h x) (⇛-mode h c)
+  ⇛-mode h (⇛-hcom11 x c) = ⇛-hcom11 (⇛-mode h x) (⇛-mode h c)
+  ⇛-mode h (⇛-hcom01-0 u0) = ⇛-hcom01-0 (⇛-mode h u0)
+  ⇛-mode h (⇛-hcom10-0 u0) = ⇛-hcom10-0 (⇛-mode h u0)
+  ⇛-mode h (⇛-hcom01-1 u1) = ⇛-hcom01-1 (⇛-mode h u1)
+  ⇛-mode h (⇛-hcom10-1 u1) = ⇛-hcom10-1 (⇛-mode h u1)
+  ⇛-mode h (⇛-hcom r s A x u0 u1 c) =
+    ⇛-hcom (⇛-mode h r) (⇛-mode h s) (⇛-mode h A) (⇛-mode h x)
+           (⇛-mode h u0) (⇛-mode h u1) (⇛-mode h c)
 
   ⇛L-mode : ∀ {σ m m′ n} {ts us : List (Tm n)} → m ≤ᵐ m′
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m′ ] ts ⇛L us
@@ -391,6 +498,26 @@ mutual
   ⇛-ren ρ (⇛-pathP A a b) = ⇛-pathP (⇛-ren (lift ρ) A) (⇛-ren ρ a) (⇛-ren ρ b)
   ⇛-ren ρ (⇛-plam t) = ⇛-plam (⇛-ren (lift ρ) t)
   ⇛-ren ρ (⇛-papp p r) = ⇛-papp (⇛-ren ρ p) (⇛-ren ρ r)
+  ⇛-ren ρ (⇛-coe00 e) = ⇛-coe00 (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-coe11 e) = ⇛-coe11 (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-coe-base opp cb e) = ⇛-coe-base (OppEnd-ren ρ opp) (CoeBase-ren (lift ρ) cb) (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-coe-prod opp B C e) =
+    ⇛-coe-prod (OppEnd-ren ρ opp) (⇛-ren (lift ρ) B) (⇛-ren (lift ρ) C) (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-coe-pi {r = r} {s = s} {q = q} {B′ = B′} {C′ = C′} {f′ = f′} opp B C f)
+    rewrite ren-coePi ρ r s q B′ C′ f′ =
+    ⇛-coe-pi (OppEnd-ren ρ opp) (⇛-ren (lift ρ) B) (⇛-ren (lift (lift ρ)) C) (⇛-ren ρ f)
+  ⇛-ren ρ (⇛-coe r s A e) = ⇛-coe (⇛-ren ρ r) (⇛-ren ρ s) (⇛-ren (lift ρ) A) (⇛-ren ρ e)
+  ⇛-ren ρ (⇛-hcom00 {x′ = x′} {c′ = c′} x c) rewrite ren-inst ρ c′ x′ =
+    ⇛-hcom00 (⇛-ren ρ x) (⇛-ren (lift ρ) c)
+  ⇛-ren ρ (⇛-hcom11 {x′ = x′} {c′ = c′} x c) rewrite ren-inst ρ c′ x′ =
+    ⇛-hcom11 (⇛-ren ρ x) (⇛-ren (lift ρ) c)
+  ⇛-ren ρ (⇛-hcom01-0 {u0′ = u0′} u0) rewrite ren-inst ρ u0′ i1 = ⇛-hcom01-0 (⇛-ren (lift ρ) u0)
+  ⇛-ren ρ (⇛-hcom10-0 {u0′ = u0′} u0) rewrite ren-inst ρ u0′ i0 = ⇛-hcom10-0 (⇛-ren (lift ρ) u0)
+  ⇛-ren ρ (⇛-hcom01-1 {u1′ = u1′} u1) rewrite ren-inst ρ u1′ i1 = ⇛-hcom01-1 (⇛-ren (lift ρ) u1)
+  ⇛-ren ρ (⇛-hcom10-1 {u1′ = u1′} u1) rewrite ren-inst ρ u1′ i0 = ⇛-hcom10-1 (⇛-ren (lift ρ) u1)
+  ⇛-ren ρ (⇛-hcom r s A x u0 u1 c) =
+    ⇛-hcom (⇛-ren ρ r) (⇛-ren ρ s) (⇛-ren (lift ρ) A) (⇛-ren ρ x)
+           (⇛-ren (lift ρ) u0) (⇛-ren (lift ρ) u1) (⇛-ren (lift ρ) c)
 
   ⇛L-ren : ∀ {σ m n k} (ρ : Fin n → Fin k) {ts us : List (Tm n)}
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] renList ρ ts ⇛L renList ρ us
@@ -481,6 +608,35 @@ mutual
   ⇛-sub h (⇛-pathP A a b) = ⇛-pathP (⇛-sub (⇛σ-lifts h) A) (⇛-sub h a) (⇛-sub h b)
   ⇛-sub h (⇛-plam t) = ⇛-plam (⇛-sub (⇛σ-lifts h) t)
   ⇛-sub h (⇛-papp p r) = ⇛-papp (⇛-sub h p) (⇛-sub h r)
+  ⇛-sub h (⇛-coe00 e) = ⇛-coe00 (⇛-sub h e)
+  ⇛-sub h (⇛-coe11 e) = ⇛-coe11 (⇛-sub h e)
+  ⇛-sub {τ = τ} {τ′ = τ′} h (⇛-coe-base {r = opp-r} opp cb e) with opp
+  ... | opp-01 = ⇛-coe-base opp-01 (CoeBase-sub (lifts τ) cb) (⇛-sub h e)
+  ... | opp-10 = ⇛-coe-base opp-10 (CoeBase-sub (lifts τ) cb) (⇛-sub h e)
+  ⇛-sub h (⇛-coe-prod opp B C e) with opp
+  ... | opp-01 = ⇛-coe-prod opp-01 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts h) C) (⇛-sub h e)
+  ... | opp-10 = ⇛-coe-prod opp-10 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts h) C) (⇛-sub h e)
+  ⇛-sub {τ′ = τ′} h (⇛-coe-pi {q = q} {B′ = B′} {C′ = C′} {f′ = f′} opp B C f) with opp
+  ... | opp-01 rewrite sub-coePi τ′ i0 i1 q B′ C′ f′ =
+    ⇛-coe-pi opp-01 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) C) (⇛-sub h f)
+  ... | opp-10 rewrite sub-coePi τ′ i1 i0 q B′ C′ f′ =
+    ⇛-coe-pi opp-10 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) C) (⇛-sub h f)
+  ⇛-sub h (⇛-coe r s A e) = ⇛-coe (⇛-sub h r) (⇛-sub h s) (⇛-sub (⇛σ-lifts h) A) (⇛-sub h e)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom00 {x′ = x′} {c′ = c′} x c) rewrite sub-inst τ′ c′ x′ =
+    ⇛-hcom00 (⇛-sub h x) (⇛-sub (⇛σ-lifts h) c)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom11 {x′ = x′} {c′ = c′} x c) rewrite sub-inst τ′ c′ x′ =
+    ⇛-hcom11 (⇛-sub h x) (⇛-sub (⇛σ-lifts h) c)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom01-0 {u0′ = u0′} u0) rewrite sub-inst τ′ u0′ i1 =
+    ⇛-hcom01-0 (⇛-sub (⇛σ-lifts h) u0)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom10-0 {u0′ = u0′} u0) rewrite sub-inst τ′ u0′ i0 =
+    ⇛-hcom10-0 (⇛-sub (⇛σ-lifts h) u0)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom01-1 {u1′ = u1′} u1) rewrite sub-inst τ′ u1′ i1 =
+    ⇛-hcom01-1 (⇛-sub (⇛σ-lifts h) u1)
+  ⇛-sub {τ′ = τ′} h (⇛-hcom10-1 {u1′ = u1′} u1) rewrite sub-inst τ′ u1′ i0 =
+    ⇛-hcom10-1 (⇛-sub (⇛σ-lifts h) u1)
+  ⇛-sub h (⇛-hcom r s A x u0 u1 c) =
+    ⇛-hcom (⇛-sub h r) (⇛-sub h s) (⇛-sub (⇛σ-lifts h) A) (⇛-sub h x)
+           (⇛-sub (⇛σ-lifts h) u0) (⇛-sub (⇛σ-lifts h) u1) (⇛-sub (⇛σ-lifts h) c)
 
   ⇛L-sub : ∀ {σ m n k} {τ τ′ : Fin n → Tm k} {ts us : List (Tm n)}
     → σ ⊢[ m ] τ ⇛σ τ′ → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] subList τ ts ⇛L subList τ′ us
@@ -537,6 +693,67 @@ devData : ∀ {n} → Tm n × List (Tm n) → Tm n → Tm (suc n) → List ℕ �
 devData (ctor i j , _) e′ P′ ars bs′ =
   devData′ (proj₂ (unspine e′)) (lookupList bs′ j) e′ P′ ars bs′
 devData _ e′ P′ ars bs′ = mData e′ P′ ars bs′
+
+devCoeWBool : ∀ {n} → Tm n → Tm n → List (Tm (suc n)) → Tm (suc n) → Tm n → Tm n
+devCoeWBool _ _ []      _  e′ = e′
+devCoeWBool r s (_ ∷ _) A′ e′ = coe r s A′ e′
+
+devCoePiOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoePiOf r s (pi q _ _) (pi _ B′ C′) f′ = coePi r s q B′ C′ f′
+devCoePiOf r s _          A′           f′ = coe r s A′ f′
+
+devCoeProdOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoeProdOf r s (prod _ _) (prod B′ C′) e′ =
+  pair (coe r s B′ (fstTm e′)) (coe r s C′ (sndTm e′))
+devCoeProdOf r s _ A′ e′ = coe r s A′ e′
+
+devCoeWordOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoeWordOf r s (word op ts) A′ e′ =
+  if wop≡ᵇ op wbool then devCoeWBool r s ts A′ e′
+  else coe r s A′ e′
+devCoeWordOf r s _ A′ e′ = coe r s A′ e′
+
+devCoeOpp : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoeOpp r s A A′ e′ =
+  if (tmTag A ≡ᵇ 2) then devCoePiOf r s A A′ e′
+  else if (tmTag A ≡ᵇ 22) then devCoeProdOf r s A A′ e′
+  else if (tmTag A ≡ᵇ 38) then devCoeWordOf r s A A′ e′
+  else if (tmTag A ≡ᵇ 5) then e′
+  else if (tmTag A ≡ᵇ 8) then e′
+  else if (tmTag A ≡ᵇ 10) then e′
+  else if (tmTag A ≡ᵇ 11) then e′
+  else if (tmTag A ≡ᵇ 30) then e′
+  else coe r s A′ e′
+
+devCoe : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm n → Tm n → Tm (suc n) → Tm n → Tm n
+devCoe r s A r′ s′ A′ e′ =
+  if (tmTag r ≡ᵇ 41) then
+    (if (tmTag s ≡ᵇ 41) then e′
+     else if (tmTag s ≡ᵇ 42) then devCoeOpp i0 i1 A A′ e′
+     else coe r′ s′ A′ e′)
+  else if (tmTag r ≡ᵇ 42) then
+    (if (tmTag s ≡ᵇ 42) then e′
+     else if (tmTag s ≡ᵇ 41) then devCoeOpp i1 i0 A A′ e′
+     else coe r′ s′ A′ e′)
+  else coe r′ s′ A′ e′
+
+devHcom : ∀ {n} → Tm n → Tm n → Tm n → Tm n → Tm n → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n) → Tm n
+devHcom r s x r′ s′ A′ x′ u0′ u1′ c′ =
+  if (tmTag r ≡ᵇ 41) then
+    (if (tmTag s ≡ᵇ 41) then inst c′ x′
+     else if (tmTag s ≡ᵇ 42) then
+       (if (tmTag x ≡ᵇ 41) then inst u0′ i1
+        else if (tmTag x ≡ᵇ 42) then inst u1′ i1
+        else hcom i0 i1 A′ x′ u0′ u1′ c′)
+     else hcom r′ s′ A′ x′ u0′ u1′ c′)
+  else if (tmTag r ≡ᵇ 42) then
+    (if (tmTag s ≡ᵇ 42) then inst c′ x′
+     else if (tmTag s ≡ᵇ 41) then
+       (if (tmTag x ≡ᵇ 41) then inst u0′ i0
+        else if (tmTag x ≡ᵇ 42) then inst u1′ i0
+        else hcom i1 i0 A′ x′ u0′ u1′ c′)
+     else hcom r′ s′ A′ x′ u0′ u1′ c′)
+  else hcom r′ s′ A′ x′ u0′ u1′ c′
 
 mutual
   -- The λ-body is split before the index, and the index is split by
@@ -618,6 +835,9 @@ mutual
   dev σ m (plam t) = plam (dev σ m t)
   dev σ m (papp (plam t) r) = inst (dev σ m t) (dev σ m r)
   dev σ m (papp p r) = papp (dev σ m p) (dev σ m r)
+  dev σ m (coe r s A e) = devCoe r s A (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m e)
+  dev σ m (hcom r s A x u0 u1 c) =
+    devHcom r s x (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m x) (dev σ m u0) (dev σ m u1) (dev σ m c)
 
   devL : ∀ {n} → Sig → Mode → List (Tm n) → List (Tm n)
   devL σ m [] = []
@@ -914,6 +1134,38 @@ mutual
   tri (⇛-pathP A a b) = ⇛-pathP (tri A) (tri a) (tri b)
   tri (⇛-plam t) = ⇛-plam (tri t)
   tri (⇛-papp p r) = tri-papp p (tri p) (tri r)
+  tri (⇛-coe00 e) = tri e
+  tri (⇛-coe11 e) = tri e
+  tri (⇛-coe-base opp-01 cb-nat e) = tri e
+  tri (⇛-coe-base opp-01 cb-unit e) = tri e
+  tri (⇛-coe-base opp-01 cb-empty e) = tri e
+  tri (⇛-coe-base opp-01 cb-f32ty e) = tri e
+  tri (⇛-coe-base opp-01 cb-wbool e) = tri e
+  tri (⇛-coe-base opp-01 cb-dty e) = tri e
+  tri (⇛-coe-base opp-10 cb-nat e) = tri e
+  tri (⇛-coe-base opp-10 cb-unit e) = tri e
+  tri (⇛-coe-base opp-10 cb-empty e) = tri e
+  tri (⇛-coe-base opp-10 cb-f32ty e) = tri e
+  tri (⇛-coe-base opp-10 cb-wbool e) = tri e
+  tri (⇛-coe-base opp-10 cb-dty e) = tri e
+  tri (⇛-coe-prod opp-01 B C e) =
+    ⇛-pair (⇛-coe ⇛-i0 ⇛-i1 (tri B) (⇛-letp (tri e) ⇛-var))
+           (⇛-coe ⇛-i0 ⇛-i1 (tri C) (⇛-letp (tri e) ⇛-var))
+  tri (⇛-coe-prod opp-10 B C e) =
+    ⇛-pair (⇛-coe ⇛-i1 ⇛-i0 (tri B) (⇛-letp (tri e) ⇛-var))
+           (⇛-coe ⇛-i1 ⇛-i0 (tri C) (⇛-letp (tri e) ⇛-var))
+  tri (⇛-coe-pi opp-01 B C f) = ⇛-coePi i0 i1 (tri B) (tri C) (tri f)
+  tri (⇛-coe-pi opp-10 B C f) = ⇛-coePi i1 i0 (tri B) (tri C) (tri f)
+  tri (⇛-coe {r = r₀} {s = s₀} {A = A₀} {e = e₀} r s A e) =
+    tri-coe r₀ s₀ A₀ e₀ r s A (tri r) (tri s) (tri A) (tri e)
+  tri (⇛-hcom00 x c) = ⇛-inst (tri c) (tri x)
+  tri (⇛-hcom11 x c) = ⇛-inst (tri c) (tri x)
+  tri (⇛-hcom01-0 u0) = ⇛-inst (tri u0) ⇛-i1
+  tri (⇛-hcom10-0 u0) = ⇛-inst (tri u0) ⇛-i0
+  tri (⇛-hcom01-1 u1) = ⇛-inst (tri u1) ⇛-i1
+  tri (⇛-hcom10-1 u1) = ⇛-inst (tri u1) ⇛-i0
+  tri (⇛-hcom {r = r₀} {s = s₀} {A = A₀} {x = x₀} {u0 = u0₀} {u1 = u1₀} {c = c₀} r s A x u0 u1 c) =
+    tri-hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀ r s x (tri r) (tri s) (tri A) (tri x) (tri u0) (tri u1) (tri c)
 
   triL : ∀ {σ m n} {ts us : List (Tm n)} → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] us ⇛L devL σ m ts
   triL ⇛L-[] = ⇛L-[]
@@ -999,6 +1251,8 @@ mutual
   ... | (pathP _ _ _ , _) = ⇛-mData e* P* bs*
   ... | (plam _ , _) = ⇛-mData e* P* bs*
   ... | (papp _ _ , _) = ⇛-mData e* P* bs*
+  ... | (coe _ _ _ _ , _) = ⇛-mData e* P* bs*
+  ... | (hcom _ _ _ _ _ _ _ , _) = ⇛-mData e* P* bs*
 
   -- app: the development contracts the redex iff the function is a λ.
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
@@ -1048,6 +1302,8 @@ mutual
   tri-app {f = pathP _ _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = plam _} _ f* a* = ⇛-app f* a*
   tri-app {f = papp _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = coe _ _ _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = hcom _ _ _ _ _ _ _} _ f* a* = ⇛-app f* a*
 
   tri-papp : ∀ {σ m n} {p p′ r r′ : Tm n}
     → σ ⊢[ m ] p ⇛ p′ → σ ⊢[ m ] p′ ⇛ dev σ m p → σ ⊢[ m ] r′ ⇛ dev σ m r
@@ -1096,6 +1352,306 @@ mutual
   tri-papp {p = i1} _ p* r* = ⇛-papp p* r*
   tri-papp {p = pathP _ _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = papp _ _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = coe _ _ _ _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = hcom _ _ _ _ _ _ _} _ p* r* = ⇛-papp p* r*
+
+  ⇛σ-coeDom : ∀ {σ m n} {xᵢ xᵢ′ : Tm (suc (suc n))}
+    → σ ⊢[ m ] xᵢ ⇛ xᵢ′ → σ ⊢[ m ] coeDomσ xᵢ ⇛σ coeDomσ xᵢ′
+  ⇛σ-coeDom dx zero          = dx
+  ⇛σ-coeDom dx (suc zero)    = ⇛-var
+  ⇛σ-coeDom dx (suc (suc _)) = ⇛-var
+
+  ⇛-coePi : ∀ {σ m n q} (r s : Tm n) {B B′ : Tm (suc n)} {C C′ : Tm (suc (suc n))} {f f′ : Tm n}
+    → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] C ⇛ C′ → σ ⊢[ m ] f ⇛ f′
+    → σ ⊢[ m ] coePi r s q B C f ⇛ coePi r s q B′ C′ f′
+  ⇛-coePi r s {f = f} dB dC df =
+    ⇛-lam (⇛-inst dB (⇛-refl s))
+      (⇛-coe (⇛-refl (wk r)) (⇛-refl (wk s))
+        (⇛-sub (⇛σ-coeDom
+          (⇛-coe (⇛-refl (wk (wk s))) ⇛-var
+            (⇛-ren (lift suc) (⇛-ren (lift suc) dB)) ⇛-var)) dC)
+        (⇛-app (⇛-ren suc df)
+          (⇛-coe (⇛-refl (wk s)) (⇛-refl (wk r))
+            (⇛-ren (lift suc) dB) ⇛-var)))
+
+  nat≡ᵇ-≡ : ∀ a b → (a ≡ᵇ b) ≡ true → a ≡ b
+  nat≡ᵇ-≡ zero    zero    _  = refl
+  nat≡ᵇ-≡ zero    (suc _) ()
+  nat≡ᵇ-≡ (suc _) zero    ()
+  nat≡ᵇ-≡ (suc a) (suc b) eq = cong suc (nat≡ᵇ-≡ a b eq)
+
+  wop≡ᵇ-wbool : ∀ op → wop≡ᵇ op wbool ≡ true → op ≡ wbool
+  wop≡ᵇ-wbool wbool _ = refl
+  wop≡ᵇ-wbool (wty _) ()
+  wop≡ᵇ-wbool (wlit _ _) ()
+  wop≡ᵇ-wbool (wof _) ()
+  wop≡ᵇ-wbool wton ()
+  wop≡ᵇ-wbool wadd ()
+  wop≡ᵇ-wbool wsub ()
+  wop≡ᵇ-wbool wmul ()
+  wop≡ᵇ-wbool wcadd ()
+  wop≡ᵇ-wbool wcsub ()
+  wop≡ᵇ-wbool wcmul ()
+  wop≡ᵇ-wbool wdiv ()
+  wop≡ᵇ-wbool wrem ()
+  wop≡ᵇ-wbool weq ()
+  wop≡ᵇ-wbool wlt ()
+  wop≡ᵇ-wbool wle ()
+  wop≡ᵇ-wbool wand ()
+  wop≡ᵇ-wbool wor ()
+  wop≡ᵇ-wbool wxor ()
+  wop≡ᵇ-wbool wnot ()
+  wop≡ᵇ-wbool wshl ()
+  wop≡ᵇ-wbool wshr ()
+  wop≡ᵇ-wbool (wcast _) ()
+  wop≡ᵇ-wbool wtrue ()
+  wop≡ᵇ-wbool wfalse ()
+  wop≡ᵇ-wbool wopt ()
+  wop≡ᵇ-wbool (woptk _) ()
+  wop≡ᵇ-wbool wsome ()
+  wop≡ᵇ-wbool wnone ()
+  wop≡ᵇ-wbool wlink ()
+  wop≡ᵇ-wbool wlaw ()
+
+  pi-inj : ∀ {n} (q r : Qty) (A B : Tm n) (C D : Tm (suc n))
+    → pi q A C ≡ pi r B D → (A ≡ B) × (C ≡ D)
+  pi-inj _ _ _ _ _ _ refl = refl , refl
+
+  prod-inj : ∀ {n} (A B C D : Tm n) → prod A B ≡ prod C D → (A ≡ C) × (B ≡ D)
+  prod-inj _ _ _ _ refl = refl , refl
+
+  tri-coe-pi : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
+      (q : Qty) (B : Tm (suc n)) (C : Tm (suc (suc n))) (f : Tm n)
+      {A′ : Tm (suc n)} {f′ : Tm n}
+    → σ ⊢[ m ] pi q B C ⇛ A′
+    → σ ⊢[ m ] A′ ⇛ dev σ m (pi q B C)
+    → σ ⊢[ m ] f′ ⇛ dev σ m f
+    → σ ⊢[ m ] coe r s A′ f′ ⇛ coePi r s q (dev σ m B) (dev σ m C) (dev σ m f)
+  tri-coe-pi {σ} {m} {r = r} {s = s} opp q B C f {A′ = A′} {f′ = f′} A⇛ A* f* =
+    go (dev σ m (pi q B C)) refl A⇛ A*
+    where
+      go : ∀ D → dev σ m (pi q B C) ≡ D
+        → σ ⊢[ m ] pi q B C ⇛ A′
+        → σ ⊢[ m ] A′ ⇛ D
+        → σ ⊢[ m ] coe r s A′ f′ ⇛ coePi r s q (dev σ m B) (dev σ m C) (dev σ m f)
+      go _ eq (⇛-pi {A′ = B₁} {B′ = C₁} _ _) (⇛-pi {A′ = B₂} {B′ = C₂} B* C*)
+        with pi-inj q q (dev σ m B) B₂ (dev σ m C) C₂ eq
+      ... | eqB , eqC =
+        ⇛-coe-pi opp
+          (subst (λ z → σ ⊢[ m ] B₁ ⇛ z) (sym eqB) B*)
+          (subst (λ z → σ ⊢[ m ] C₁ ⇛ z) (sym eqC) C*)
+          f*
+
+  tri-coe-prod : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
+      (B C : Tm (suc n)) (e : Tm n)
+      {A′ : Tm (suc n)} {e′ : Tm n}
+    → σ ⊢[ m ] prod B C ⇛ A′
+    → σ ⊢[ m ] A′ ⇛ dev σ m (prod B C)
+    → σ ⊢[ m ] e′ ⇛ dev σ m e
+    → σ ⊢[ m ] coe r s A′ e′
+      ⇛ pair (coe r s (dev σ m B) (fstTm (dev σ m e)))
+             (coe r s (dev σ m C) (sndTm (dev σ m e)))
+  tri-coe-prod {σ} {m} {r = r} {s = s} opp B C e {A′ = A′} {e′ = e′} A⇛ A* e* =
+    go (dev σ m (prod B C)) refl A⇛ A*
+    where
+      go : ∀ D → dev σ m (prod B C) ≡ D
+        → σ ⊢[ m ] prod B C ⇛ A′
+        → σ ⊢[ m ] A′ ⇛ D
+        → σ ⊢[ m ] coe r s A′ e′
+          ⇛ pair (coe r s (dev σ m B) (fstTm (dev σ m e)))
+                 (coe r s (dev σ m C) (sndTm (dev σ m e)))
+      go _ eq (⇛-prod {A′ = B₁} {B′ = C₁} _ _) (⇛-prod {A′ = B₂} {B′ = C₂} B* C*)
+        with prod-inj (dev σ m B) (dev σ m C) B₂ C₂ eq
+      ... | eqB , eqC =
+        ⇛-coe-prod opp
+          (subst (λ z → σ ⊢[ m ] B₁ ⇛ z) (sym eqB) B*)
+          (subst (λ z → σ ⊢[ m ] C₁ ⇛ z) (sym eqC) C*)
+          e*
+
+  data EndDevView {n} : Tm n → Set where
+    edv-i0    : EndDevView i0
+    edv-i1    : EndDevView i1
+    edv-other : ∀ t → (tmTag t ≡ᵇ 41) ≡ false → (tmTag t ≡ᵇ 42) ≡ false → EndDevView t
+
+  endDevView : ∀ {n} (t : Tm n) → EndDevView t
+  endDevView i0           = edv-i0
+  endDevView i1           = edv-i1
+  endDevView (var _)      = edv-other _ refl refl
+  endDevView typ          = edv-other _ refl refl
+  endDevView (pi _ _ _)   = edv-other _ refl refl
+  endDevView (lam _ _ _)  = edv-other _ refl refl
+  endDevView (app _ _)    = edv-other _ refl refl
+  endDevView nat          = edv-other _ refl refl
+  endDevView ze           = edv-other _ refl refl
+  endDevView (su _)       = edv-other _ refl refl
+  endDevView unit         = edv-other _ refl refl
+  endDevView one          = edv-other _ refl refl
+  endDevView empty        = edv-other _ refl refl
+  endDevView (dty _)      = edv-other _ refl refl
+  endDevView (ctor _ _)   = edv-other _ refl refl
+  endDevView (mData _ _ _ _) = edv-other _ refl refl
+  endDevView (mNat _ _ _ _)  = edv-other _ refl refl
+  endDevView (mEmp _ _)      = edv-other _ refl refl
+  endDevView (mUnit _ _ _)   = edv-other _ refl refl
+  endDevView (idt _ _ _)  = edv-other _ refl refl
+  endDevView rfl          = edv-other _ refl refl
+  endDevView (rwt _ _ _)  = edv-other _ refl refl
+  endDevView (def _)      = edv-other _ refl refl
+  endDevView (ann _ _)    = edv-other _ refl refl
+  endDevView (prod _ _)   = edv-other _ refl refl
+  endDevView (pair _ _)   = edv-other _ refl refl
+  endDevView (letp _ _)   = edv-other _ refl refl
+  endDevView (nu _)       = edv-other _ refl refl
+  endDevView (unf _ _)    = edv-other _ refl refl
+  endDevView (ucons _)    = edv-other _ refl refl
+  endDevView i64          = edv-other _ refl refl
+  endDevView f32ty        = edv-other _ refl refl
+  endDevView (tensor _ _) = edv-other _ refl refl
+  endDevView (addi _ _)   = edv-other _ refl refl
+  endDevView (muli _ _)   = edv-other _ refl refl
+  endDevView (addt _ _)   = edv-other _ refl refl
+  endDevView (toi64 _)    = edv-other _ refl refl
+  endDevView (packi _ _)  = edv-other _ refl refl
+  endDevView (word _ _)   = edv-other _ refl refl
+  endDevView (f32 _ _)    = edv-other _ refl refl
+  endDevView ivl          = edv-other _ refl refl
+  endDevView (pathP _ _ _) = edv-other _ refl refl
+  endDevView (plam _)     = edv-other _ refl refl
+  endDevView (papp _ _)   = edv-other _ refl refl
+  endDevView (coe _ _ _ _) = edv-other _ refl refl
+  endDevView (hcom _ _ _ _ _ _ _) = edv-other _ refl refl
+
+  data CoeDevView {n} : Tm (suc n) → Set where
+    cdv-pi    : ∀ q B C → CoeDevView (pi q B C)
+    cdv-prod  : ∀ B C → CoeDevView (prod B C)
+    cdv-wbool : CoeDevView (word wbool [])
+    cdv-nat   : CoeDevView nat
+    cdv-unit  : CoeDevView unit
+    cdv-empty : CoeDevView empty
+    cdv-dty   : ∀ i → CoeDevView (dty i)
+    cdv-f32ty : CoeDevView f32ty
+    cdv-other : ∀ T → (∀ (r s : Tm n) A′ e′ → devCoeOpp r s T A′ e′ ≡ coe r s A′ e′) → CoeDevView T
+
+  coeDevWord : ∀ {n} (op : WOp) (ts : List (Tm (suc n))) → CoeDevView (word op ts)
+  coeDevWord op ts with wop≡ᵇ op wbool in wb
+  ... | false = cdv-other (word op ts) (λ r s A′ e′ → cong (λ b → if b then devCoeWBool r s ts A′ e′ else coe r s A′ e′) wb)
+  ... | true with wop≡ᵇ-wbool op wb
+  ...   | refl with ts
+  ...     | []     = cdv-wbool
+  ...     | _ ∷ _  = cdv-other _ (λ _ _ _ _ → refl)
+
+  coeDevView : ∀ {n} (T : Tm (suc n)) → CoeDevView T
+  coeDevView (pi q B C)   = cdv-pi q B C
+  coeDevView (prod B C)   = cdv-prod B C
+  coeDevView (word op ts) = coeDevWord op ts
+  coeDevView nat          = cdv-nat
+  coeDevView unit         = cdv-unit
+  coeDevView empty        = cdv-empty
+  coeDevView (dty i)      = cdv-dty i
+  coeDevView f32ty        = cdv-f32ty
+  coeDevView (var _)      = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView typ          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (lam _ _ _)  = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (app _ _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView ze           = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (su _)       = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView one          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (ctor _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (mData _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (mNat _ _ _ _)  = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (mEmp _ _)      = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (mUnit _ _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (idt _ _ _)  = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView rfl          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (rwt _ _ _)  = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (def _)      = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (ann _ _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (pair _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (letp _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (nu _)       = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (unf _ _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (ucons _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView i64          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (tensor _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (addi _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (muli _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (addt _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (toi64 _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (packi _ _)  = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (f32 _ _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView ivl          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView i0           = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView i1           = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (pathP _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (plam _)     = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (papp _ _)   = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (coe _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (hcom _ _ _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+
+  tri-coe-opp-go : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
+      (T : Tm (suc n)) (e : Tm n) {T′ : Tm (suc n)} {e′ : Tm n}
+    → σ ⊢[ m ] r ⇛ r → σ ⊢[ m ] s ⇛ s
+    → σ ⊢[ m ] T ⇛ T′ → σ ⊢[ m ] T′ ⇛ dev σ m T
+    → σ ⊢[ m ] e′ ⇛ dev σ m e
+    → σ ⊢[ m ] coe r s T′ e′ ⇛ devCoeOpp r s T (dev σ m T) (dev σ m e)
+  tri-coe-opp-go opp T e rr ss dT T* e* with coeDevView T
+  ... | cdv-pi q B C = tri-coe-pi opp q B C e dT T* e*
+  ... | cdv-prod B C = tri-coe-prod opp B C e dT T* e*
+  ... | cdv-wbool with dT
+  ...   | ⇛-word ⇛L-[] = ⇛-coe-base opp cb-wbool e*
+  ...   | ⇛-wred ⇛L-[] ()
+  tri-coe-opp-go opp .nat   _ _ _ ⇛-nat   _ e* | cdv-nat   = ⇛-coe-base opp cb-nat e*
+  tri-coe-opp-go opp .unit  _ _ _ ⇛-unit  _ e* | cdv-unit  = ⇛-coe-base opp cb-unit e*
+  tri-coe-opp-go opp .empty _ _ _ ⇛-empty _ e* | cdv-empty = ⇛-coe-base opp cb-empty e*
+  tri-coe-opp-go opp .(dty _) _ _ _ ⇛-dty _ e* | cdv-dty _ = ⇛-coe-base opp cb-dty e*
+  tri-coe-opp-go opp .f32ty _ _ _ ⇛-f32ty _ e* | cdv-f32ty = ⇛-coe-base opp cb-f32ty e*
+  tri-coe-opp-go {σ} {m} {r = r} {s = s} opp _ e rr ss _ T* e* | cdv-other T eq
+    rewrite eq r s (dev σ m T) (dev σ m e) = ⇛-coe rr ss T* e*
+
+  tri-coe : ∀ {σ m n} (r s : Tm n) (A : Tm (suc n)) (e : Tm n) {r′ s′ : Tm n} {A′ : Tm (suc n)} {e′ : Tm n}
+    → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] A ⇛ A′
+    → σ ⊢[ m ] r′ ⇛ dev σ m r → σ ⊢[ m ] s′ ⇛ dev σ m s
+    → σ ⊢[ m ] A′ ⇛ dev σ m A → σ ⊢[ m ] e′ ⇛ dev σ m e
+    → σ ⊢[ m ] coe r′ s′ A′ e′ ⇛ devCoe r s A (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m e)
+  tri-coe r s A e r⇛ s⇛ A⇛ r* s* A* e* with endDevView r | endDevView s
+  ... | edv-i0 | edv-i0 with r⇛ | s⇛
+  ...   | ⇛-i0 | ⇛-i0 = ⇛-coe00 e*
+  tri-coe .i0 .i1 A e ⇛-i0 ⇛-i1 A⇛ _ _ A* e* | edv-i0 | edv-i1 =
+    tri-coe-opp-go opp-01 A e ⇛-i0 ⇛-i1 A⇛ A* e*
+  tri-coe .i0 _ A _ ⇛-i0 _ _ r* s* A* e* | edv-i0 | edv-other s eq41 eq42
+    rewrite eq41 | eq42 = ⇛-coe r* s* A* e*
+  tri-coe .i1 .i1 A _ ⇛-i1 ⇛-i1 _ _ _ _ e* | edv-i1 | edv-i1 = ⇛-coe11 e*
+  tri-coe .i1 .i0 A e ⇛-i1 ⇛-i0 A⇛ _ _ A* e* | edv-i1 | edv-i0 =
+    tri-coe-opp-go opp-10 A e ⇛-i1 ⇛-i0 A⇛ A* e*
+  tri-coe .i1 _ A _ ⇛-i1 _ _ r* s* A* e* | edv-i1 | edv-other s eq41 eq42
+    rewrite eq41 | eq42 = ⇛-coe r* s* A* e*
+  tri-coe _ _ A _ _ _ _ r* s* A* e* | edv-other r eq41 eq42 | _
+    rewrite eq41 | eq42 = ⇛-coe r* s* A* e*
+
+  tri-hcom : ∀ {σ m n} (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 c : Tm (suc n))
+      {r′ s′ : Tm n} {A′ : Tm (suc n)} {x′ : Tm n} {u0′ u1′ c′ : Tm (suc n)}
+    → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] x ⇛ x′
+    → σ ⊢[ m ] r′ ⇛ dev σ m r → σ ⊢[ m ] s′ ⇛ dev σ m s
+    → σ ⊢[ m ] A′ ⇛ dev σ m A → σ ⊢[ m ] x′ ⇛ dev σ m x
+    → σ ⊢[ m ] u0′ ⇛ dev σ m u0 → σ ⊢[ m ] u1′ ⇛ dev σ m u1 → σ ⊢[ m ] c′ ⇛ dev σ m c
+    → σ ⊢[ m ] hcom r′ s′ A′ x′ u0′ u1′ c′ ⇛ devHcom r s x (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m x) (dev σ m u0) (dev σ m u1) (dev σ m c)
+  tri-hcom r s A x u0 u1 c r⇛ s⇛ x⇛ r* s* A* x* u0* u1* c* with endDevView r | endDevView s | endDevView x
+  tri-hcom .i0 .i0 _ _ _ _ _ ⇛-i0 ⇛-i0 _ _ _ _ x* _ _ c* | edv-i0 | edv-i0 | _ = ⇛-hcom00 x* c*
+  tri-hcom .i0 .i1 _ .i0 _ _ _ ⇛-i0 ⇛-i1 ⇛-i0 _ _ _ _ u0* _ _ | edv-i0 | edv-i1 | edv-i0 = ⇛-hcom01-0 u0*
+  tri-hcom .i0 .i1 _ .i1 _ _ _ ⇛-i0 ⇛-i1 ⇛-i1 _ _ _ _ _ u1* _ | edv-i0 | edv-i1 | edv-i1 = ⇛-hcom01-1 u1*
+  tri-hcom .i0 .i1 _ _ _ _ _ ⇛-i0 ⇛-i1 _ _ _ A* x* u0* u1* c* | edv-i0 | edv-i1 | edv-other _ x41 x42
+    rewrite x41 | x42 = ⇛-hcom ⇛-i0 ⇛-i1 A* x* u0* u1* c*
+  tri-hcom .i0 _ _ _ _ _ _ ⇛-i0 _ _ r* s* A* x* u0* u1* c* | edv-i0 | edv-other _ s41 s42 | _
+    rewrite s41 | s42 = ⇛-hcom r* s* A* x* u0* u1* c*
+  tri-hcom .i1 .i1 _ _ _ _ _ ⇛-i1 ⇛-i1 _ _ _ _ x* _ _ c* | edv-i1 | edv-i1 | _ = ⇛-hcom11 x* c*
+  tri-hcom .i1 .i0 _ .i0 _ _ _ ⇛-i1 ⇛-i0 ⇛-i0 _ _ _ _ u0* _ _ | edv-i1 | edv-i0 | edv-i0 = ⇛-hcom10-0 u0*
+  tri-hcom .i1 .i0 _ .i1 _ _ _ ⇛-i1 ⇛-i0 ⇛-i1 _ _ _ _ _ u1* _ | edv-i1 | edv-i0 | edv-i1 = ⇛-hcom10-1 u1*
+  tri-hcom .i1 .i0 _ _ _ _ _ ⇛-i1 ⇛-i0 _ _ _ A* x* u0* u1* c* | edv-i1 | edv-i0 | edv-other _ x41 x42
+    rewrite x41 | x42 = ⇛-hcom ⇛-i1 ⇛-i0 A* x* u0* u1* c*
+  tri-hcom .i1 _ _ _ _ _ _ ⇛-i1 _ _ r* s* A* x* u0* u1* c* | edv-i1 | edv-other _ s41 s42 | _
+    rewrite s41 | s42 = ⇛-hcom r* s* A* x* u0* u1* c*
+  tri-hcom _ _ _ _ _ _ _ _ _ _ r* s* A* x* u0* u1* c* | edv-other _ r41 r42 | _ | _
+    rewrite r41 | r42 = ⇛-hcom r* s* A* x* u0* u1* c*
 
   -- mNat: the development contracts the redex iff the scrutinee is ze or su.
   tri-mNat : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {z z′ : Tm n} {s s′ : Tm (suc n)}
@@ -1146,6 +1702,8 @@ mutual
   tri-mNat {e = pathP _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = plam _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = papp _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = coe _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = hcom _ _ _ _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
 
   -- mUnit: the development contracts the redex iff the scrutinee is one.
   tri-mUnit : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {u u′ : Tm n}
@@ -1196,6 +1754,8 @@ mutual
   tri-mUnit {e = pathP _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = plam _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = papp _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = coe _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = hcom _ _ _ _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
 
   -- letp: the development contracts the redex iff the scrutinee is a pair.
   tri-letp : ∀ {σ m n} {e e′ : Tm n} {t t′ : Tm (suc (suc n))}
@@ -1245,6 +1805,8 @@ mutual
   tri-letp {e = pathP _ _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = plam _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = papp _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = coe _ _ _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = hcom _ _ _ _ _ _ _} _ e* t* = ⇛-letp e* t*
 
   -- rwt: the development contracts the redex iff the equation is rfl.
   tri-rwt : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {t t′ : Tm n}
@@ -1295,6 +1857,8 @@ mutual
   tri-rwt {e = pathP _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = plam _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = papp _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = coe _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = hcom _ _ _ _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
 
   -- uncons contracts exactly when the scrutinee is one of the two
   -- syntactic redexes. A congruence reduct of a redex is still a redex,
@@ -1349,6 +1913,8 @@ mutual
   tri-ucons {e = pathP _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = plam _} _ e* = ⇛-ucons e*
   tri-ucons {e = papp _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = coe _ _ _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = hcom _ _ _ _ _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (var _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ typ} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pi _ _ _)} _ e* = ⇛-ucons e*
@@ -1395,6 +1961,8 @@ mutual
   tri-ucons {e = unf _ (pathP _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (plam _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (papp _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (coe _ _ _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (hcom _ _ _ _ _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (var (suc _)))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ typ)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pi _ _ _))} _ e* = ⇛-ucons e*
@@ -1438,6 +2006,8 @@ mutual
   tri-ucons {e = unf _ (lam _ _ (pathP _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (plam _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (papp _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (coe _ _ _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (hcom _ _ _ _ _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (var _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf typ (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pi _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
@@ -1481,6 +2051,8 @@ mutual
   tri-ucons {e = unf (pathP _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (plam _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (papp _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (coe _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (hcom _ _ _ _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
 
 ------------------------------------------------------------------------
 -- Diamond, and confluence of the reflexive-transitive closure.

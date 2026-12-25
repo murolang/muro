@@ -2292,6 +2292,17 @@ defmodule Muro.Repr do
   defp subst_norm({:plam, i, t}, subst), do: {:plam, i, subst_norm(t, Map.delete(subst, i))}
   defp subst_norm({:papp, p, r}, subst), do: {:papp, subst_norm(p, subst), subst_norm(r, subst)}
 
+  defp subst_norm({:coe, r, s, i, a, e}, subst),
+    do:
+      {:coe, subst_norm(r, subst), subst_norm(s, subst), i, subst_norm(a, Map.delete(subst, i)),
+       subst_norm(e, subst)}
+
+  defp subst_norm({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst) do
+    {:hcom, subst_norm(r, subst), subst_norm(s, subst), j, subst_norm(a, Map.delete(subst, j)),
+     subst_norm(x, subst), k0, subst_norm(u0, Map.delete(subst, k0)), k1,
+     subst_norm(u1, Map.delete(subst, k1)), jc, subst_norm(c, Map.delete(subst, jc))}
+  end
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}
@@ -2733,6 +2744,17 @@ defmodule Muro.Repr do
   defp norm_db({:plam, i, t}, env), do: {:plam, i, norm_db(t, [{:binder, i} | env])}
   defp norm_db({:papp, p, r}, env), do: {:papp, norm_db(p, env), norm_db(r, env)}
 
+  defp norm_db({:coe, r, s, i, a, e}, env),
+    do:
+      {:coe, norm_db(r, env), norm_db(s, env), i, norm_db(a, [{:binder, i} | env]),
+       norm_db(e, env)}
+
+  defp norm_db({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, env) do
+    {:hcom, norm_db(r, env), norm_db(s, env), j, norm_db(a, [{:binder, j} | env]),
+     norm_db(x, env), k0, norm_db(u0, [{:binder, k0} | env]), k1,
+     norm_db(u1, [{:binder, k1} | env]), jc, norm_db(c, [{:binder, jc} | env])}
+  end
+
   defp norm_db({:slen, a}, env), do: {:slen, norm_db(a, env)}
   defp norm_db({:seq, a, b}, env), do: {:seq, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:sbytes, a}, env), do: {:sbytes, norm_db(a, env)}
@@ -2804,6 +2826,18 @@ defmodule Muro.Repr do
   defp norm_named({:papp, p, r}, pnames, binders),
     do: {:papp, norm_named(p, pnames, binders), norm_named(r, pnames, binders)}
 
+  defp norm_named({:coe, r, s, i, a, e}, pnames, binders) do
+    {:coe, norm_named(r, pnames, binders), norm_named(s, pnames, binders), i,
+     norm_named(a, pnames, [i | binders]), norm_named(e, pnames, binders)}
+  end
+
+  defp norm_named({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, pnames, binders) do
+    {:hcom, norm_named(r, pnames, binders), norm_named(s, pnames, binders), j,
+     norm_named(a, pnames, [j | binders]), norm_named(x, pnames, binders), k0,
+     norm_named(u0, pnames, [k0 | binders]), k1, norm_named(u1, pnames, [k1 | binders]), jc,
+     norm_named(c, pnames, [jc | binders])}
+  end
+
   defp norm_named({:slen, a}, pnames, binders), do: {:slen, norm_named(a, pnames, binders)}
 
   defp norm_named({:seq, a, b}, pnames, binders),
@@ -2862,6 +2896,18 @@ defmodule Muro.Repr do
 
   defp norm_named_subst({:papp, p, r}, subst),
     do: {:papp, norm_named_subst(p, subst), norm_named_subst(r, subst)}
+
+  defp norm_named_subst({:coe, r, s, i, a, e}, subst) do
+    {:coe, norm_named_subst(r, subst), norm_named_subst(s, subst), i,
+     norm_named_subst(a, Map.delete(subst, i)), norm_named_subst(e, subst)}
+  end
+
+  defp norm_named_subst({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst) do
+    {:hcom, norm_named_subst(r, subst), norm_named_subst(s, subst), j,
+     norm_named_subst(a, Map.delete(subst, j)), norm_named_subst(x, subst), k0,
+     norm_named_subst(u0, Map.delete(subst, k0)), k1, norm_named_subst(u1, Map.delete(subst, k1)),
+     jc, norm_named_subst(c, Map.delete(subst, jc))}
+  end
 
   defp norm_named_subst({:slen, a}, subst), do: {:slen, norm_named_subst(a, subst)}
 
