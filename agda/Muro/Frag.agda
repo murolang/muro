@@ -287,9 +287,6 @@ Frag-sub s (f-hcom r s′ A x u0 u1 c) =
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)
 
-FragS-var : ∀ {n} → FragS (var {n})
-FragS-var _ = f-var
-
 FragS-consσ : ∀ {m n} {e : Tm n} {τ : Fin m → Tm n} → Frag e → FragS τ → FragS (consσ e τ)
 FragS-consσ Fe _  zero    = Fe
 FragS-consσ _  Fτ (suc x) = Fτ x

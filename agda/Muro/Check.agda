@@ -207,10 +207,8 @@ mutual
   varUses′ x (coe r s A e) n =
     varUses x e (varUses (suc x) A (varUses x s (varUses x r n)))
   varUses′ x (hcom r s A y u0 u1 c) n =
-    varUses (suc x) c
-      (varUses (suc x) u1
-        (varUses (suc x) u0
-          (varUses x y (varUses (suc x) A (varUses x s (varUses x r n))))))
+    cap (varUses x y (varUses (suc x) A (varUses x s (varUses x r n))))
+      (cap⊔ (varUses (suc x) u0 0) (cap⊔ (varUses (suc x) u1 0) (varUses (suc x) c 0)))
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n

@@ -1952,8 +1952,6 @@ forget-⇐ {Γ = Γ}
           (Ren-wk Γ affine A) (forget-⇐ Dp))))
     (≈-sym c)
 
-forget-SubOk {Δ = Δ} sub-id x =
-  conv (t-var (varOk-modeFor (qtyOf Δ x) spec)) (≈-≡ (sym (sub-var (typOf Δ x))))
 forget-SubOk (sub-instI De) = Subst-inst reuse ivl (⊨-mode ≤ᵐ-spec-top (forget-⇐ De))
 forget-SubOk (sub-lift q B sok) = Subst-lifts (forget-SubOk sok) q B
 forget-SubOk (sub-consI sok Ds₀) zero =

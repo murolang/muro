@@ -653,7 +653,7 @@ defmodule Muro.Lsp.Analyze do
   defp walk_node({:coe, r, s, i, a, e}, {_loc, [sr, ss, sa, se]}, env, tok_span, src, analysis) do
     s_off = loc_to_byte(src, elem(ss, 0))
     a_off = loc_to_byte(src, elem(sa, 0))
-    binder_span = find_binder_token_between(src, i, s_off, a_off)
+    binder_span = find_last_token_between(src, i, s_off, a_off)
 
     binder = %{
       name: i,
@@ -691,7 +691,7 @@ defmodule Muro.Lsp.Analyze do
        ) do
     mk_ivl = fn bname, prev_s, body_s ->
       span =
-        find_binder_token_between(
+        find_last_token_between(
           src,
           bname,
           loc_to_byte(src, elem(prev_s, 0)),

@@ -679,8 +679,6 @@ MotiveOk σ Γ di ps ((q , T) ∷ ixs) P =
 -- extended by projecting neutral path applications p @ i0 ↦ u0 and
 -- p @ i1 ↦ u1 along a typed interval-endpoint substitution τ.
 data SubOk σ where
-  sub-id : ∀ {n} {Δ : Ctx n}
-    → SubOk σ Δ Δ var
   sub-instI : ∀ {n} {Δ : Ctx n} {m e eu}
     → σ , Δ ⊢[ m ] e ⇐ ivl ⊣ eu
     → SubOk σ (ext Δ reuse ivl) Δ (instσ e)

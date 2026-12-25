@@ -6558,6 +6558,17 @@ defmodule Muro.Check do
   defp mentions({:pathp, _, a, x, y}, acc), do: mentions(y, mentions(x, mentions(a, acc)))
   defp mentions({:plam, _, t}, acc), do: mentions(t, acc)
   defp mentions({:papp, p, r}, acc), do: mentions(r, mentions(p, acc))
+
+  defp mentions({:coe, r, s, _, a, e}, acc),
+    do: mentions(e, mentions(a, mentions(s, mentions(r, acc))))
+
+  defp mentions({:hcom, r, s, _, a, x, _, u0, _, u1, _, c}, acc) do
+    mentions(
+      c,
+      mentions(u1, mentions(u0, mentions(x, mentions(a, mentions(s, mentions(r, acc))))))
+    )
+  end
+
   defp mentions({:tensor, d, s}, acc), do: mentions(s, mentions(d, acc))
   defp mentions({:addi, x, y}, acc), do: mentions(y, mentions(x, acc))
   defp mentions({:muli, x, y}, acc), do: mentions(y, mentions(x, acc))
@@ -7723,6 +7734,23 @@ defmodule Muro.Check do
 
   defp free_db_vars({:plam, _, t}, d, limit, acc), do: free_db_vars(t, d + 1, limit, acc)
 
+  defp free_db_vars({:coe, r, s, _, a, e}, d, limit, acc) do
+    acc = free_db_vars(r, d, limit, acc)
+    acc = free_db_vars(s, d, limit, acc)
+    acc = free_db_vars(a, d + 1, limit, acc)
+    free_db_vars(e, d, limit, acc)
+  end
+
+  defp free_db_vars({:hcom, r, s, _, a, x, _, u0, _, u1, _, c}, d, limit, acc) do
+    acc = free_db_vars(r, d, limit, acc)
+    acc = free_db_vars(s, d, limit, acc)
+    acc = free_db_vars(a, d + 1, limit, acc)
+    acc = free_db_vars(x, d, limit, acc)
+    acc = free_db_vars(u0, d + 1, limit, acc)
+    acc = free_db_vars(u1, d + 1, limit, acc)
+    free_db_vars(c, d + 1, limit, acc)
+  end
+
   defp free_db_vars(t, d, limit, acc) do
     Enum.reduce(Ast.db_children(t), acc, fn c, a -> free_db_vars(c, d, limit, a) end)
   end
@@ -8237,6 +8265,12 @@ defmodule Muro.Check do
   defp mentions_go?(k, book, dname, {:papp, p, r}, stack),
     do: mentions_any?(k, book, dname, stack, [p, r])
 
+  defp mentions_go?(k, book, dname, {:coe, r, s, _, a, e}, stack),
+    do: mentions_any?(k, book, dname, stack, [r, s, a, e])
+
+  defp mentions_go?(k, book, dname, {:hcom, r, s, _, a, x, _, u0, _, u1, _, c}, stack),
+    do: mentions_any?(k, book, dname, stack, [r, s, a, x, u0, u1, c])
+
   defp mentions_go?(k, book, dname, {:ann, e, a}, stack),
     do: mentions_any?(k, book, dname, stack, [e, a])
 
@@ -8440,6 +8474,18 @@ defmodule Muro.Check do
 
   defp absent_go?(k, book, dname, {:papp, p, r}, seen),
     do: absent?(k, book, dname, p, seen) and absent?(k, book, dname, r, seen)
+
+  defp absent_go?(k, book, dname, {:coe, r, s, _, a, e}, seen),
+    do:
+      absent?(k, book, dname, r, seen) and absent?(k, book, dname, s, seen) and
+        absent?(k, book, dname, a, seen) and absent?(k, book, dname, e, seen)
+
+  defp absent_go?(k, book, dname, {:hcom, r, s, _, a, x, _, u0, _, u1, _, c}, seen),
+    do:
+      absent?(k, book, dname, r, seen) and absent?(k, book, dname, s, seen) and
+        absent?(k, book, dname, a, seen) and absent?(k, book, dname, x, seen) and
+        absent?(k, book, dname, u0, seen) and absent?(k, book, dname, u1, seen) and
+        absent?(k, book, dname, c, seen)
 
   defp absent_go?(k, book, dname, {:ann, e, a}, seen),
     do: absent?(k, book, dname, e, seen) and absent?(k, book, dname, a, seen)
@@ -8966,6 +9012,29 @@ defmodule Muro.Check do
     with {:ok, p1} <- dress_term(book, fuel, gamma, mode, p),
          {:ok, r1} <- dress_term(book, fuel, gamma, mode, r) do
       {:ok, {:papp, p1, r1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:coe, r, s, i, a, e}) do
+    with {:ok, r1} <- dress_term(book, fuel, gamma, mode, r),
+         {:ok, s1} <- dress_term(book, fuel, gamma, mode, s),
+         {:ok, a1} <- dress_term(book, fuel, ext(gamma, :reuse, :ivl), :spec, a),
+         {:ok, e1} <- dress_term(book, fuel, gamma, mode, e) do
+      {:ok, {:coe, r1, s1, i, a1, e1}}
+    end
+  end
+
+  defp dress_term(book, fuel, gamma, mode, {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}) do
+    gamma_i = ext(gamma, :reuse, :ivl)
+
+    with {:ok, r1} <- dress_term(book, fuel, gamma, mode, r),
+         {:ok, s1} <- dress_term(book, fuel, gamma, mode, s),
+         {:ok, a1} <- dress_term(book, fuel, gamma_i, :spec, a),
+         {:ok, x1} <- dress_term(book, fuel, gamma, mode, x),
+         {:ok, u01} <- dress_term(book, fuel, gamma_i, mode, u0),
+         {:ok, u11} <- dress_term(book, fuel, gamma_i, mode, u1),
+         {:ok, c1} <- dress_term(book, fuel, gamma_i, mode, c) do
+      {:ok, {:hcom, r1, s1, j, a1, x1, k0, u01, k1, u11, jc, c1}}
     end
   end
 

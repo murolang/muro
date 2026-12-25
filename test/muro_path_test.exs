@@ -280,6 +280,74 @@ defmodule Muro.PathTest do
              )
 
     assert msg != ""
+
+    # Positivity must recurse into stuck coe and hcom terms inside constructor domains.
+    assert {:error, msg} =
+             check_src("""
+             data BadCoe : Type where
+               mk : Π (f : Π (-T : Type) → {0 ≡ 0 : (_ : I) → Nat}) →
+                    Π (p : {(λ (i : I) → coe i i1 (λ _ → Nat) (f BadCoe @ i0))
+                            ≡ (λ (i : I) → coe i i1 (λ _ → Nat) (f BadCoe @ i0))
+                            : (_ : I) → {0 ≡ 0 : (_ : I) → Nat}}) → BadCoe
+             """)
+
+    assert msg =~ "strictly positive"
+
+    assert {:error, msg} =
+             check_src("""
+             data BadHcom : Type where
+               mk : Π (f : Π (-T : Type) → {0 ≡ 0 : (_ : I) → Nat}) →
+                    Π (p : {(λ (i : I) → hcom i0 i (λ _ → Nat) i0 (λ _ → 0) (λ (k : I) → f BadHcom @ k) (λ _ → 0))
+                            ≡ (λ (i : I) → hcom i0 i (λ _ → Nat) i0 (λ _ → 0) (λ (k : I) → f BadHcom @ k) (λ _ → 0))
+                            : (_ : I) → {0 ≡ 0 : (_ : I) → Nat}}) → BadHcom
+             """)
+
+    assert msg =~ "strictly positive"
+
+    # Mutual recursion discovery must see calls inside coe and hcom.
+    assert {:error, msg} =
+             check_src("""
+             def f : evidence Nat → Empty :=
+               λ (n : Nat) → hcom i0 i0 (λ _ → Empty) i0 (λ _ → g n) (λ _ → g n) (λ _ → g n)
+
+             def g : evidence Nat → Empty :=
+               λ (n : Nat) → f n
+             """)
+
+    assert msg =~ "does not descend"
+
+    assert {:error, msg} =
+             check_src("""
+             def f : evidence Nat → Empty :=
+               λ (n : Nat) → coe i0 i0 (λ _ → Empty) (g n)
+
+             def g : evidence Nat → Empty :=
+               λ (n : Nat) → f n
+             """)
+
+    assert msg =~ "does not descend"
+
+    # dress_book and Muro.Agree.signature must support books combining mdata with coe and hcom.
+    mdata_kan = """
+    data Flag : Type where
+      yes : Flag
+      no : Flag
+
+    def flip : run Flag → Flag :=
+      λ (f : Flag) → match f motive (λ _ → Flag) | yes => no | no => yes
+
+    def coe-flag : evidence {coe i0 i1 (λ _ → Flag) yes ≡ yes : Flag} := refl
+
+    def hcom-flag : evidence {hcom i0 i1 (λ _ → Flag) i0 (λ _ → yes) (λ _ → yes) (λ _ → yes) ≡ yes : Flag} := refl
+    """
+
+    assert check_src(mdata_kan) == :ok
+    {:ok, named_mdata} = Parser.parse(mdata_kan)
+    {:ok, db_mdata} = Ast.book_to_db(named_mdata)
+    assert {:ok, _dressed} = Check.dress_book(db_mdata)
+    assert {:ok, sexpr} = Muro.Agree.signature(named_mdata)
+    assert sexpr =~ "(coe "
+    assert sexpr =~ "(hcom "
   end
 
   describe "mode wall and interval sort refusals" do

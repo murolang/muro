@@ -25,7 +25,7 @@ open import Relation.Binary.PropositionalEquality.Core
 open import Muro.Base
 open import Muro.Syntax
 open import Muro.Subst
-open import Muro.SubstLemmas using (sub-var; inst-lifts)
+open import Muro.SubstLemmas using (inst-lifts)
 open import Muro.Env
 open import Muro.Frag
 open import Muro.Reduction
@@ -136,13 +136,6 @@ private
     subst (λ p → CubAns {σ} Γ m e (proj₁ p) (proj₂ p)) eq a
 
 abstract
-  bdryId-adapt : ∀ {σ n} {Γ : Ctx n} {a b : Tm n}
-    → Maybe ((σ , Γ ⊢ sub var a ≈ᵇ b) × Frag b)
-    → Maybe ((σ , Γ ⊢ a ≈ᵇ b) × Frag b)
-  bdryId-adapt {σ} {Γ = Γ} {a} {b} (just (d , Fb)) =
-    just (subst (λ z → σ , Γ ⊢ z ≈ᵇ b) (sub-var a) d , Fb)
-  bdryId-adapt nothing = nothing
-
   bdryConv : ∀ {σ n} {Γ : Ctx n} k (fs : FragSig σ) {l bl r br : Tm n}
     → Frag l → Frag r
     → Maybe ((σ , Γ ⊢ l ≈ᵇ bl) × Frag bl)

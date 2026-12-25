@@ -72,7 +72,7 @@ open import Muro.Soundness.F32
   using (F32Ans; f32-yes; f32-no; ArgChk; arg-ok; arg-bad
         ; f32-nil; f32-one; f32-two; f32-long)
 open import Muro.Soundness.Cubical
-  using (CubAns; cub-yes; cub-no; bdryId-adapt; bdryConv;
+  using (CubAns; cub-yes; cub-no; bdryConv;
          bdryCoe-sound; bdryHcom-sound; coe-infer; hcom-infer)
 open import Data.List.Properties using (take++drop≡id; length-take; length-drop)
 open import Data.Nat.Properties using (m≤n⇒m⊓n≡m; m≤m+n; m+n∸m≡n; +-identityʳ; +-suc)

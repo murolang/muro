@@ -1585,4 +1585,41 @@ defmodule Muro.LspTest do
     assert Analyze.hover(analysis, %{"line" => "bad", "character" => 0}) == nil
     assert Analyze.definition(analysis, %{"line" => "bad", "character" => 0}) == nil
   end
+
+  test "LSP hover and go-to-definition resolve repeated binder names in coe and hcom" do
+    src = """
+    def sym2 : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+      Π (p : {a ≡ b : (_ : I) → A}) → {b ≡ a : (_ : I) → A} :=
+      λ (-A : Type) → λ (a : A) → λ (-b : A) → λ (p : {a ≡ b : (_ : I) → A}) →
+        λ (j : I) → hcom i0 i1 (λ _ → A) j (λ k → p @ k) (λ k → a) (λ _ → a)
+    """
+
+    analysis = Analyze.analyze("/tmp/hcom_lsp.muro", src)
+    line4 = Enum.at(String.split(src, "\n"), 3)
+
+    utf16_col = fn prefix_match, offset ->
+      {idx, _} = :binary.match(line4, prefix_match)
+
+      byte_size(
+        :unicode.characters_to_binary(
+          binary_part(line4, 0, idx + offset),
+          :utf8,
+          {:utf16, :little}
+        )
+      )
+      |> div(2)
+    end
+
+    col_k1_binder = utf16_col.("(λ k → p @ k)", byte_size("(λ "))
+    col_k1_use = utf16_col.("(λ k → p @ k)", byte_size("(λ k → p @ "))
+    col_k2_binder = utf16_col.("(λ k → a)", byte_size("(λ "))
+
+    assert %{"contents" => %{"value" => hover2}} =
+             Analyze.hover(analysis, %{"line" => 3, "character" => col_k2_binder})
+
+    assert hover2 =~ "k : I"
+
+    assert %{"range" => %{"start" => %{"line" => 3, "character" => ^col_k1_binder}}} =
+             Analyze.definition(analysis, %{"line" => 3, "character" => col_k1_use})
+  end
 end
