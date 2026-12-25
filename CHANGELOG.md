@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.6
+
+Speeds up checking `evidence Le` when a side unfolds a user-defined recursive `run`, such as an accumulator `sum` (#628).
+
+- **Checker (`lib/muro/check.ex`).** Since fuel-free `Le`, `close_nat` walked the successor spine of a user `run` and missed its unreduced tail, and every peel of `Le` repeated that walk, so the check was quadratic in the numeral. The `Le` walk now takes one weak-head step of a call that is not a pinned Nat run and closes the result, so the spine is closed once and the first `Le` step is a numeral comparison. `nat_fast` reports a pinned Nat run whose argument does not close as `:pinned_miss`, and the `Le` walk does not step it, so `plus` and the other library Nat runs keep their earlier cost, including on open arguments. A fuel miss inside the walk is still a miss, a false `Le` is still rejected, and an open or shadowed `Le` does not take the fast path. Warm check with `--fuel 400000`: `thousand-times 1` drops from 3122 ms to 58 ms, and `thousand-times 5` from 15387 ms to 248 ms.
+- **Tests and digest (`test/muro_le_fast_test.exs`, `test/fixtures/emit-examples.digest`).** Adds checks for the one-walk close, false `Le` on user runs, fuel misses, open pinned Nat runs, and the `times`, `quot`, and `rem` zero short circuit, and regenerates `emit-examples.digest` for the headers carrying 0.29.6.
+
 ## 0.29.5
 
 Adds walled Cartesian Kan coercion (`coe`) and 1-axis binary homogeneous composition (`hcom`) over the interval `I` and Kan combinators in `std:path.muro`, proved sound under `--safe --without-K` across the Agda kernel and mirrored in Elixir.
