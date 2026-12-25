@@ -369,7 +369,7 @@ Observability I SC =
                 (SkewSpan.observeAt I)
                 SC
 
--- Realizability: dual `Returnability` on `converseBridge` — after any
+-- Realizability: dual `Returnability` on `converseBridge`: after any
 -- abstract request `f` from an observation point, forward abstract slack
 -- within `SA` reaches a realization point with a bridge run accounting
 -- for `f ⋆ slack`.
