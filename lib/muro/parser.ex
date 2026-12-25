@@ -6703,12 +6703,43 @@ defmodule Muro.Parser do
 
   defp parse_ivl_line(s) do
     with {:ok, rest} <- tok(skip(s), "("),
-         {:ok, rest} <- eat_lam(skip(rest)),
-         {:ok, x, rest} <- parse_motive_binder(skip(rest)),
+         {:ok, rest} <- req_lam(skip(rest)),
+         {:ok, x, rest} <- parse_ivl_binder(skip(rest)),
          {:ok, rest} <- either_tok(skip(rest), Words.arrow_words()),
          {:ok, body, rest} <- parse_term(skip(rest), 0),
          {:ok, rest} <- tok(skip(rest), ")") do
       {:ok, x, body, rest}
+    end
+  end
+
+  defp req_lam(s) do
+    cond do
+      word_kw?(s, "λ") -> {:ok, after_kw(s, "λ")}
+      word_kw?(s, "lam") -> {:ok, after_kw(s, "lam")}
+      true -> {:error, err(s, "expected λ")}
+    end
+  end
+
+  defp parse_ivl_binder(s) do
+    s = skip(s)
+
+    if has_prefix?(s, "(") do
+      with {:ok, rest} <- tok(s, "("),
+           {:ok, x, rest} <- ident(skip(rest)),
+           {:ok, rest} <- tok(skip(rest), ":"),
+           {:ok, rest} <- parse_ivl_sort(skip(rest)),
+           {:ok, rest} <- tok(skip(rest), ")") do
+        {:ok, x, rest}
+      end
+    else
+      ident(s)
+    end
+  end
+
+  defp parse_ivl_sort(s) do
+    case ident(s) do
+      {:ok, "I", rest} -> {:ok, rest}
+      _ -> {:error, err(s, "expected I")}
     end
   end
 

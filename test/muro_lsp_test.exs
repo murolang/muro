@@ -1621,5 +1621,27 @@ defmodule Muro.LspTest do
 
     assert %{"range" => %{"start" => %{"line" => 3, "character" => ^col_k1_binder}}} =
              Analyze.definition(analysis, %{"line" => 3, "character" => col_k1_use})
+
+    # Annotated binder named `I` (`(λ (I : I) → ...)`) resolves the binder token, not `: I`.
+    src_i = "def c : evidence Nat := coe i0 i1 (λ (I : I) → Nat) 0\n"
+    analysis_i = Analyze.analyze("/tmp/coe_i_lsp.muro", src_i)
+    {idx_b, _} = :binary.match(src_i, "(I : I)")
+
+    col_i_binder =
+      div(
+        byte_size(
+          :unicode.characters_to_binary(
+            binary_part(src_i, 0, idx_b + 1),
+            :utf8,
+            {:utf16, :little}
+          )
+        ),
+        2
+      )
+
+    assert %{"contents" => %{"value" => hover_i}} =
+             Analyze.hover(analysis_i, %{"line" => 0, "character" => col_i_binder})
+
+    assert hover_i =~ "I : I"
   end
 end

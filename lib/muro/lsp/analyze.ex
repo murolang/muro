@@ -653,7 +653,7 @@ defmodule Muro.Lsp.Analyze do
   defp walk_node({:coe, r, s, i, a, e}, {_loc, [sr, ss, sa, se]}, env, tok_span, src, analysis) do
     s_off = loc_to_byte(src, elem(ss, 0))
     a_off = loc_to_byte(src, elem(sa, 0))
-    binder_span = find_last_token_between(src, i, s_off, a_off)
+    binder_span = find_ivl_line_binder(src, i, s_off, a_off)
 
     binder = %{
       name: i,
@@ -691,7 +691,7 @@ defmodule Muro.Lsp.Analyze do
        ) do
     mk_ivl = fn bname, prev_s, body_s ->
       span =
-        find_last_token_between(
+        find_ivl_line_binder(
           src,
           bname,
           loc_to_byte(src, elem(prev_s, 0)),
@@ -1704,6 +1704,49 @@ defmodule Muro.Lsp.Analyze do
   end
 
   defp find_last_token_between(_, _, _, _), do: nil
+
+  defp find_ivl_line_binder(src, name, lo, hi)
+       when is_integer(lo) and is_integer(hi) and lo < hi and is_binary(name) do
+    hi = min(hi, byte_size(src))
+    lo = max(lo, 0)
+    slice = binary_part(src, lo, hi - lo)
+
+    tokens =
+      slice
+      |> Lexer.tokenize()
+      |> Enum.reject(&(elem(&1, 0) in [:whitespace, :comment, :string]))
+
+    lam_idx =
+      tokens
+      |> Enum.with_index()
+      |> Enum.reduce(nil, fn {{_, s, e}, i}, acc ->
+        if binary_part(slice, s, e - s) in ["λ", "lam"], do: i, else: acc
+      end)
+
+    case lam_idx && Enum.drop(tokens, lam_idx + 1) do
+      [{_, ps, pe}, {_, bs, be} | _] ->
+        cond do
+          binary_part(slice, ps, pe - ps) == "(" and binary_part(slice, bs, be - bs) == name ->
+            {lo + bs, lo + be}
+
+          binary_part(slice, ps, pe - ps) == name ->
+            {lo + ps, lo + pe}
+
+          true ->
+            find_last_token_between(src, name, lo, hi)
+        end
+
+      [{_, bs, be} | _] ->
+        if binary_part(slice, bs, be - bs) == name,
+          do: {lo + bs, lo + be},
+          else: find_last_token_between(src, name, lo, hi)
+
+      _ ->
+        find_last_token_between(src, name, lo, hi)
+    end
+  end
+
+  defp find_ivl_line_binder(_, _, _, _), do: nil
 
   defp find_pair_binders(src, a, b, lo, hi)
        when is_integer(lo) and is_integer(hi) and lo < hi do

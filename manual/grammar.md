@@ -150,7 +150,7 @@ atom       ::= "Type" | "Nat" | "String" | sliteral | "Bytes" | "Slice" | bliter
              | "slice" atom atom atom | "sliceUntil" atom atom | "sliceAfter" atom atom
              | "sliceUncons" atom
              | "bytesFold" atom atom atom atom | "sliceFold" atom atom atom atom
-             | suc | pi | lam | let | match | matchEmpty | rewrite | idt
+             | suc | pi | lam | let | match | matchEmpty | rewrite | idt | coe | hcom
              | stream | unfold | uncons
              | "fst" atom | "snd" atom          -- sugar for let
              | "head" atom | "tail" atom
@@ -213,6 +213,9 @@ mot        ::= "(" ("λ" | "lam")? (ident | binder) ("→" | "->") term ")"
                -- nested λ in the body cover index binders (Vec / Fin)
 idt        ::= "{" term ("≡" | "==") term ":" term "}"
              | "{" term ("≡" | "==") term ":" "(" ident ":" "I" ")" ("→" | "->") term "}"
+coe        ::= "coe" atom atom ivl-line atom
+hcom       ::= "hcom" atom atom ivl-line atom ivl-line ivl-line ivl-line
+ivl-line   ::= "(" ("λ" | "lam") (ident | "(" ident ":" "I" ")") ("→" | "->") term ")"
 
 sliteral   ::= '"' (scalar | escape)* '"'
 escape     ::= "\\" | "\"" | "\n" | "\u{" hex+ "}"   -- one Unicode scalar, not a surrogate

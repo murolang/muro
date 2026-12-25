@@ -348,6 +348,20 @@ defmodule Muro.PathTest do
     assert {:ok, sexpr} = Muro.Agree.signature(named_mdata)
     assert sexpr =~ "(coe "
     assert sexpr =~ "(hcom "
+
+    # parse_ivl_line requires λ/lam and accepts only bare ident or unmarked `(x : I)`.
+    assert {:ok, _} =
+             Parser.parse("def ok : evidence Nat := coe i0 i1 (lam (i : I) -> Nat) 0\n")
+
+    for bad_ivl <- [
+          "def bad : evidence Nat := coe i0 i1 (i -> Nat) 0\n",
+          "def bad : evidence Nat := coe i0 i1 (λ (+i : I) → Nat) 0\n",
+          "def bad : evidence Nat := coe i0 i1 (λ (-i : I) → Nat) 0\n",
+          "def bad : evidence Nat := coe i0 i1 (λ (i : Nat) → Nat) 0\n",
+          "def bad : evidence Nat := hcom i0 i1 (λ (j : Bogus) → Nat) i0 (λ _ → 0) (λ _ → 0) (λ _ → 0)\n"
+        ] do
+      assert {:error, _} = Parser.parse(bad_ivl)
+    end
   end
 
   describe "mode wall and interval sort refusals" do
