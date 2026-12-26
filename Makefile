@@ -5,7 +5,7 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
 # Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, ChoreoRec, ChoreoRecLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, IR.Check, IR.Share, Wall, Migrate, Migrate.VM, Protocol, Control, Skew), the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
-# Descent, DescentAccept (non-mutual descent of one accepted definition),
+# Descent, DescentAccept, DescentWF (single and mutual descent and well-founded call relation),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
 # checkDatas), SigWf (WfSig when every body is chk), FamilyGap
 # (acceptance and FragSig do not give WfSig), the
@@ -248,6 +248,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentWF.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Pos.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WfData.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ExampleReals.agda

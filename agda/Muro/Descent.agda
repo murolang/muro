@@ -70,8 +70,10 @@
 -- of _<_ along that height. Neither uses the lookup, the block, or
 -- acceptance, so the certificate returns neither. The height is not
 -- a constructor subterm of the call, and the certificate is not
--- accessibility of a number. This is not evaluation, not
--- normalisation, and not Empty-evid. The earlier-index case is open.
+-- accessibility of a number. Muro.DescentWF lifts NoEarlier to mutual
+-- blocks and earlier-index calls and proves well-foundedness of the
+-- lexicographic (argument size, definition index) call relation. This
+-- is not evaluation, not normalisation, and not Empty-evid.
 -- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
 --

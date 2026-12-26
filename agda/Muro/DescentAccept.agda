@@ -49,8 +49,10 @@
 -- [self] block: the callee argument is a smaller variable. callBelowA
 -- and calls-wf hold for every walk. They do not use the lookup, the
 -- block, or acceptance, and the certificate does not return them. This
--- is not accessibility of a number. This is not evaluation, not
--- normalisation, and not Empty-evid.
+-- is not accessibility of a number. Muro.DescentWF lifts this walk to
+-- mutual components, earlier-index calls, and the well-founded
+-- lexicographic (argument size, definition index) call relation. This
+-- is not evaluation, not normalisation, and not Empty-evid.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
