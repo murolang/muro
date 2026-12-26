@@ -220,7 +220,7 @@ An F# test entry omits `module` (setting `module` on an `:fsharp_test` entry is 
 
 ```elixir
 [
-  muro: "0.29.7",
+  muro: "0.29.10",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.fs",
      [kind: :fsharp_test, impl: "Host.Rounding", namespace: "Acme.Billing"]}

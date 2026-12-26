@@ -586,7 +586,7 @@ defmodule Muro.RunTest do
       {out, err, code} = cli(["run", book, "addf"])
       assert code == 1
       assert out == ""
-      assert err =~ "c:machine in addf"
+      assert err =~ "c:machine in addf (fadd)"
 
       caller_book =
         write_book(dir, "f32caller.muro", """
@@ -597,7 +597,112 @@ defmodule Muro.RunTest do
       {out, err, code} = cli(["run", caller_book, "usef"])
       assert code == 1
       assert out == ""
-      assert err =~ "c:machine in usef"
+      assert err =~ "c:machine in usef (fadd)"
+    end
+
+    test "limits F32 refusal to the requested run and its transitive dependencies" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "f32_scoped.muro", """
+        import "std:bool.muro"
+
+        data Tag : Type where
+          ok : Tag
+          err : Tag
+
+        def checkTag : run Π (b : Bool) → Tag :=
+          λ (b : Bool) →
+            match b motive (λ _ → Tag)
+              | true => ok
+              | false => err
+
+        session proto :=
+          recv (b : Bool) (case (checkTag b)
+            | ok => end
+            | err => end)
+
+        def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+        def useAddf : run F32 := addf
+        def deepUse : run F32 := useAddf
+        def directAndCaller : run F32 := fmul useAddf (f32 3.0)
+        def intF32 : run internal F32 := fadd (f32 1.0) (f32 2.0)
+        def intWrap : run internal F32 := intF32
+        def pubViaInt : run F32 := intWrap
+        def otherCaller : run F32 := addf
+        def targetCaller : run F32 := addf
+        def dropf : run Π (x : F32) → Nat := λ (x : F32) → 42
+        def natViaF32 : run Nat := dropf addf
+        def cmpf : run WBool := flt (f32 1.0) (f32 2.0)
+        def natViaCmp : run Nat :=
+          match cmpf motive (λ _ → Nat)
+            | wtrue => 1
+            | wfalse => 0
+        def plain : run Nat := 5
+        def plainPlus : run Π (n : Nat) → Nat := λ (n : Nat) → plus n plain
+        """)
+
+      # Unrelated F32 operator runs, callers, and session-referenced runs do not block plain runs.
+      assert {"5\n", "", 0} == cli(["run", book, "plain"])
+      assert {"12\n", "", 0} == cli(["run", book, "plainPlus", "7"])
+
+      # Direct F32 operator run names itself, not an unrelated caller in the book.
+      assert {"", err, 1} = cli(["run", book, "addf"])
+      assert err == "c:machine in addf (fadd)\n"
+
+      # Direct F32 operator that also calls an F32 caller names its own operator.
+      assert {"", err, 1} = cli(["run", book, "directAndCaller"])
+      assert err == "c:machine in directAndCaller (fmul)\n"
+
+      # Direct and multi-hop transitive callers (including via run internal) are still refused.
+      assert {"", err, 1} = cli(["run", book, "useAddf"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "deepUse"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "pubViaInt"])
+      assert err == "c:machine in intWrap (fadd)\n"
+
+      # An earlier unrelated caller does not hijack the refusal for another caller.
+      assert {"", err, 1} = cli(["run", book, "targetCaller"])
+      assert err == "c:machine in targetCaller (fadd)\n"
+
+      # Non-F32-returning runs that reach an F32 operator are still refused.
+      assert {"", err, 1} = cli(["run", book, "natViaF32"])
+      assert err == "c:machine in natViaF32 (fadd)\n"
+
+      assert {"", err, 1} = cli(["run", book, "natViaCmp"])
+      assert err == "c:machine in natViaCmp (flt)\n"
+    end
+
+    test "allows non-F32 runs when an imported file contains F32 operators and callers" do
+      dir = tmp_dir()
+
+      write_book(dir, "f32_lib.muro", """
+      def addf : run F32 := fadd (f32 1.0) (f32 2.0)
+      def useAddf : run F32 := addf
+      def helper : run Nat := 10
+      """)
+
+      entry =
+        write_book(dir, "f32_main.muro", """
+        import "f32_lib.muro"
+
+        def plain : run Nat := plus helper 5
+        """)
+
+      assert {"15\n", "", 0} == cli(["run", entry, "plain"])
+
+      assert {"", err, 1} = cli(["run", entry, "useAddf"])
+      assert err == "c:machine in useAddf (fadd)\n"
+
+      # Real GPU F32 kernel book: non-F32 imported run succeeds, F32 kernel run is refused.
+      assert {"vcons 1 (fzero 1) (vcons 0 (fsuc 1 (fzero 0)) vnil)\n", "", 0} ==
+               cli(["run", "examples/gpu_f32_kernels.muro", "fins", "2"])
+
+      assert {"", err, 1} = cli(["run", "examples/gpu_f32_kernels.muro", "halves", "2"])
+      assert err == "c:machine in halves (f32)\n"
     end
 
     test "out of fuel from checker is refused" do
@@ -608,7 +713,134 @@ defmodule Muro.RunTest do
     end
   end
 
+  describe "in-process module cleanup" do
+    test "unloads parent and child session modules and does not grow loaded count across repeated evals" do
+      assert {:ok, src} = Muro.emit_file("examples/meet.muro", MeetCleanupCheck)
+      assert src =~ "defmodule Ping do"
+      assert src =~ "defmodule GrantEnd do"
+
+      # Warm up lazy-loaded Muro/Elixir modules on the first eval, and verify
+      # no temporary eval modules remain even on the first call.
+      assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      assert eval_modules() == []
+
+      before = loaded_modules()
+      assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      after_one = loaded_modules()
+
+      assert eval_modules() == []
+      assert MapSet.difference(after_one, before) == MapSet.new()
+      assert MapSet.size(after_one) <= MapSet.size(before)
+
+      for _ <- 1..5 do
+        assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      end
+
+      after_many = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_many, before) == MapSet.new()
+      assert MapSet.size(after_many) <= MapSet.size(before)
+    end
+
+    test "unloads choreography, choreography-family, and keyed-family child modules on success and error paths" do
+      assert {:ok, rollout_src} = Muro.emit_file("examples/release-rollout.muro", RolloutCheck)
+      assert rollout_src =~ "defmodule Plan do"
+      assert rollout_src =~ "defmodule Rollout do"
+
+      assert {:ok, "0"} == Muro.Run.eval("examples/release-rollout.muro", "kept")
+      assert eval_modules() == []
+
+      before_rollout = loaded_modules()
+
+      for _ <- 1..3 do
+        assert {:ok, "0"} == Muro.Run.eval("examples/release-rollout.muro", "kept")
+      end
+
+      after_rollout = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_rollout, before_rollout) == MapSet.new()
+      assert MapSet.size(after_rollout) <= MapSet.size(before_rollout)
+
+      dir = tmp_dir()
+
+      family_book =
+        write_book(dir, "family_cleanup.muro", """
+        data Step : Type where
+          front : Step
+          worker : Step
+
+        data Report : Type where
+          ok : Report
+
+        session task-work := send Report end
+        session server-wait := recv Report end
+
+        conform task : task-work := put ok done
+        conform server : server-wait := get (r : Report) done
+
+        meet slot : server with task buffer 1
+
+        family rollout : slot per key of Step
+          front never held
+          worker held until front resolved
+
+        def okVal : run Nat := 42
+
+        def matchAtom : run Π (a : Atom) → Nat :=
+          λ (a : Atom) →
+            match a motive (λ _ → Nat)
+              | :yes => 1
+              | :no => 0
+
+        def fnPair : run Nat × (Nat → Nat) := (1, λ (n : Nat) → n)
+        """)
+
+      assert {:ok, fam_src} = Muro.emit_file(family_book, FamilyCleanupCheck)
+      assert fam_src =~ "defmodule TaskWork do"
+      assert fam_src =~ "defmodule Rollout do"
+
+      # Warm up family checker and exception modules, verifying no eval modules
+      # remain even on the first call of each path.
+      assert {:ok, "42"} == Muro.Run.eval(family_book, "okVal")
+      assert eval_modules() == []
+      assert {:error, err_msg} = Muro.Run.eval(family_book, "matchAtom", [":other"])
+      assert err_msg =~ "evaluation failed:"
+      assert eval_modules() == []
+      assert {:error, fn_msg} = Muro.Run.eval(family_book, "fnPair")
+      assert fn_msg =~ "cannot print function value"
+      assert eval_modules() == []
+
+      before_fam = loaded_modules()
+
+      for _ <- 1..3 do
+        assert {:ok, "42"} == Muro.Run.eval(family_book, "okVal")
+        assert {:error, err_msg} = Muro.Run.eval(family_book, "matchAtom", [":other"])
+        assert err_msg =~ "evaluation failed:"
+        assert {:error, fn_msg} = Muro.Run.eval(family_book, "fnPair")
+        assert fn_msg =~ "cannot print function value"
+      end
+
+      after_fam = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_fam, before_fam) == MapSet.new()
+      assert MapSet.size(after_fam) <= MapSet.size(before_fam)
+    end
+  end
+
   # -- helpers ----------------------------------------------------------------
+
+  defp loaded_modules do
+    :code.all_loaded()
+    |> Enum.map(&elem(&1, 0))
+    |> MapSet.new()
+  end
+
+  defp eval_modules do
+    for {mod, _} <- :code.all_loaded(),
+        String.starts_with?(Atom.to_string(mod), "Elixir.Muro.Run.Eval.") do
+      mod
+    end
+  end
 
   defp parse_decimal_scaled(str, places) do
     [int_s, frac_s] = String.split(str, ".")
