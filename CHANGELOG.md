@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.7
 
 Session progress proofs in Agda (`--safe --without-K`, with `--guardedness` only on the two coinductive modules and no `TERMINATING` pragmas) cover guarded coinductive recursive rendezvous progress, direct crash-stop checking and progress without erasure, and guarded recursive choreographies:
 
