@@ -3,7 +3,7 @@ AGDA  ?= agda
 AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupportedIndexedMatch --without-K
 
 # The Agda tree: Judgement, Wall, Wall.Mode, Wall.Frag, Consistency, Typing, Convert,
-# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, IR.Check, IR.Share, Wall, Migrate, Migrate.VM, Protocol, Control, Skew), the checker Check and its
+# Reduction, Spine, Data, Frag, Tag, Session, Prefix, Rec, RecStep, Dual, Deriv, DerivRec, DerivAdeq, Meet, Talk, Choreo, ChoreoPrefix, ChoreoLive, ChoreoRec, ChoreoRecLive, Seated, Held, Arrow, Grade, Beam, Linear, Place, Family, Located, Tower (IR, IR.Check, IR.Share, Wall, Migrate, Migrate.VM, Protocol, Control, Skew), the checker Check and its
 # soundness proof Soundness (with Soundness.Conv, Soundness.Views),
 # Descent, DescentAccept (non-mutual descent of one accepted definition),
 # Pos (the positivity reflection), WfData (GoodSig and WfData from
@@ -12,10 +12,10 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # session IR model IR.Session (Machine, Choreo, Examples), the IR layout/grade
 # checker IR.Check,
 # what they import (Base, Syntax, Subst, SubstLemmas, Env), Async,
-# AsyncStep, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
+# AsyncStep, AsyncFail, FailDirect, AsyncFailDirect, AsyncSync, AsyncRec, AsyncRecStep, Temporal (Source, Bridge, Graph, Safety, Live,
 # Fair, Decide, Search, Sound, Examples, Pic, Agree, Ordinal, Fire, Den,
 # Denote, Nest, Expose, Back, Reveal), and the examples — is checked under --safe --without-K: no postulates,
-# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.RecStep`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.Linear`,
+# no TERMINATING, no --type-in-type. `Muro.agda`, `Muro.Rec`, `Muro.RecStep`, `Muro.DerivRec`, `Muro.DerivAdeq`, `Muro.ChoreoRecLive`, `Muro.Linear`,
 # and `Muro.Temporal` also pass `--guardedness`, which `--safe` allows.
 # Each module carries the --safe pragma (plus --guardedness where it is used).
 # agda/muro.agda-lib and AFLAGS add --without-K, so every module is checked
@@ -34,10 +34,15 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # successful closed elaboration of the derivative fragment. An inert
 # slot is not that unfolding.
 # `Muro.RecStep` imports `Muro.Rec`. `_⇄∞_` is the rendezvous step of a
-# `Meets∞` meeting, and `rec-progress` recurses on the finite chain.
-# `Muro.FailDirect` imports `Muro.AsyncFail`. `MeetsF` is the rendezvous
-# meeting on the original processes, and `meet-fail-direct` recurses on
-# the finite chain.
+# `Meets∞` meeting, `rec-progress` recurses on the finite chain, and
+# `Progress∞` (`progress∞`, `dual-conforms-progress∞`) is the guarded
+# coinductive progress witness.
+# `Muro.FailDirect` and `Muro.AsyncFailDirect` import `Muro.AsyncFail` and
+# decide and prove crash-stop progress directly on `FProc`, `SConf`, and
+# `FConf`, without `erase` or `eraseC`.
+# `Muro.ChoreoRec` (`--safe`) and `Muro.ChoreoRecLive` (`--safe --guardedness`)
+# extend `Muro.ChoreoLive` to guarded recursive global types (`ChoreoProgress∞`,
+# `choreo-progress∞`).
 # Check is structurally recursive on the term, with fuel only where it reduces
 # or where the positivity cover unfolds a definition.
 # Productive is the observation theorem for an accepted unfold. It is --safe --without-K
@@ -160,6 +165,7 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncStep.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncFail.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/FailDirect.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncFailDirect.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncSync.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/AsyncRecStep.agda
@@ -194,6 +200,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Choreo.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ChoreoPrefix.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/ChoreoLive.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/ChoreoRec.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/ChoreoRecLive.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Seated.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Held.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Arrow.agda
