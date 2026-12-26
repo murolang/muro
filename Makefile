@@ -25,14 +25,19 @@ AFLAGS := --no-libraries -i agda -i vendor/agda-stdlib/src --warning=noUnsupport
 # that imports one of those carries it too. `Muro.Linear` imports `Muro.Rec`.
 # `Muro.DerivRec` imports `Muro.Rec`: the derivative of a guarded
 # recursive protocol, whose residuals lie in the finite node table.
+# `Muro.Prefix` and `Muro.Deriv` cover every finite constructor,
+# including a dependent payload, an evidence bound, an indexed bit,
+# and pcase, and `embed` / `prefix⇔∞` in `Muro.DerivAdeq` embed every
+# finite `Proto` into `∞Proto`. Guarded rec together with those four
+# heads stays an inert slot on the recursive table.
 # `Muro.DerivAdeq` imports that table: a node denotes an infinite
 # protocol, and legality on the table is legality on that denotation
-# when every edge stays inside the table. A variable restores the
+# when every edge stays inside the table (`leg⇔∞`, `leg∞-~`). A variable restores the
 # mu-frame of its binder and drops frames the path pushed later.
 # The old jump kept the caller's environment. A process variable
-# restores the same frame. `compiled` is that bisimulation for every
+# restores the same frame. `compiled` (`compiled-leg⇔∞`, `compiled-accept⇔∞`) is that bisimulation for every
 # successful closed elaboration of the derivative fragment. An inert
-# slot is not that unfolding.
+# slot on that table is not that unfolding.
 # `Muro.RecStep` imports `Muro.Rec`. `_⇄∞_` is the rendezvous step of a
 # `Meets∞` meeting, `rec-progress` recurses on the finite chain, and
 # `Progress∞` (`progress∞`, `dual-conforms-progress∞`) is the guarded
