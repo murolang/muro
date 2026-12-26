@@ -18,7 +18,7 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.9. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.10. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.29.9
+mise use -g github:murolang/muro@0.29.10
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -166,7 +166,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.29.9
+mise use -g github:murolang/muro@0.29.10
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -178,14 +178,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.29.9`. From a checkout: `mix archive.build && mix archive.install muro-0.29.9.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.10`. From a checkout: `mix archive.build && mix archive.install muro-0.29.10.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.29.9"}
+    {:muro, "~> 0.29.10"}
   ]
 end
 ```
@@ -205,7 +205,7 @@ For that fragment (functions, data, pairs, equality, streams), `check-sound` say
 
 Consistency is `Empty-nf` (and `Empty-nf⊨` for `⊨`): no closed normal evidence term has type Empty. Closed evidence makes progress (`progress-⇐`). Both hold for every signature. A reduction step keeps the type of closed evidence of Empty when the signature is `WfSig` (`preservation-σ`). The checker refuses a λ unfold at a declared family. `Muro.FamilyGap` records that refusal (`checker-rejects-familyBook`) and that the λ `three-zeros` has no `⊨` derivation (`three-zeros-untyped`). `uncons` of that λ is untyped (`wrap-tail-untyped`). The accepted step is the source pair (`⇐-unfS` when the seed infers, `⇐-unfC` when the seed is checked at the head of the family product). `WfSig` still needs `Real` (every body is `chk`), because `check-sound` can still return `miss`. `FragSig` is a trusted hypothesis of `WfData` (`checkDatas-sound`). `checkSig` does not derive `FragSig`. `GoodSig` is the hypothesis `Muro.Soundness` uses. The checker does not compare names. Index types are never `⊢`-checked. `Empty-evid` is not proved. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate. Do not cite `Empty-evid`.
 
-A legal prefix of a finite session is a Brzozowski derivative in Agda (`Muro.Deriv`). A guarded recursive session has that derivative on a finite table (`Muro.DerivRec`): `Leg t ms i` if and only if the residual node exists, and every residual is an index of that table. `Muro.DerivAdeq` denotes a node of that table as a coinductive protocol. Where every edge stays inside the table and the index is in range, that `Leg` is legality on the denotation (`leg⇔∞`), and a successful `δ*` is the node the word reaches (`δ*-denote`). A variable in `Muro.Rec` restores the mu-frame of its binder and drops frames the path pushed later. The old jump kept the caller's environment, which is not substitution of a mu-binder under a shadowed name. A process variable restores the same frame (`pcont`, `shadow-proc`). The Elixir prefix and conformance checkers already re-walk the original syntax. The session IR lander used to keep a `rec` from one arm of a choice or a case in scope on the next arm. Each arm now starts from the bindings at that node. `compiled` says every successful closed elaboration of the derivative fragment (end, send, recv, choose, branch, and guarded rec) is bisimilar to `unfold`. The six closed protocols are that theorem, including a jump out of a fresh binder (`nest-node`), two names on one node (`flat-node`), and the rebinding `shadowS` (`shadow-node`). An inert slot is not the unfolding of a dependent, evidence, indexed, or case head (`inert-not-unfold`). The residual of a guarded `rec` is not a strictly smaller protocol. The Elixir prefix checker is not that theorem.
+A legal prefix of a finite session is a Brzozowski derivative in Agda (`Muro.Deriv`). The finite protocol covers `end`, `send`, `recv`, `choose`, `branch`, a dependent payload, an evidence bound, an indexed bit, and `pcase`. `legal⇔residual`, `δ-sound`, `δ-complete`, `accept-complete`, `δ*-++`, `leg-prefix`, `δ-dual`, `δ*-dual`, `accept-dual`, and `leg-dual⇔` are that class. Each residual is an instantiation of a strict position (`positions`, `δ*-closed`, `δ-smaller`). A dependent `Nat` instantiates later lengths and evidence bounds. The Elixir checker does not compute `δ`, and a received name stays unknown as a later evidence bound. A guarded recursive session of `end`, `send`, `recv`, `choose`, and `branch` has that derivative on a finite table (`Muro.DerivRec`): `Leg t ms i` if and only if the residual node exists, and every residual is an index of that table. `Muro.DerivAdeq` denotes a node of that table as a coinductive protocol (`leg∞-~`). Where every edge stays inside the table and the index is in range, that `Leg` is legality on the denotation (`leg⇔∞`), and a successful `δ*` is the node the word reaches (`δ*-denote`). A variable in `Muro.Rec` restores the mu-frame of its binder and drops frames the path pushed later. The old jump kept the caller's environment, which is not substitution of a mu-binder under a shadowed name. A process variable restores the same frame (`pcont`, `shadow-proc`). The Elixir prefix and conformance checkers already re-walk the original syntax. The session IR lander used to keep a `rec` from one arm of a choice or a case in scope on the next arm. Each arm now starts from the bindings at that node. `compiled` (`compiled-leg⇔∞`, `compiled-accept⇔∞`) says every successful closed elaboration of the derivative fragment (end, send, recv, choose, branch, and guarded rec) is bisimilar to `unfold`. The six closed protocols are that theorem, including a jump out of a fresh binder (`nest-node`), two names on one node (`flat-node`), and the rebinding `shadowS` (`shadow-node`). On the recursive table an inert slot is not the unfolding of a dependent, evidence, indexed, or case head (`inert-not-unfold`). `embed` (with `embedArms` and `dual∞-embed`) embeds every finite `Proto` constructor into `∞Proto`, and `prefix⇔∞` identifies `Muro.Prefix.Leg ms S` with `Leg∞ ms (embed S)` for every finite `S`. The residual of a guarded `rec` is not a strictly smaller protocol. Guarded `rec` together with a dependent payload, an evidence bound, an indexed bit, or a `case` remains open. The Elixir prefix checker does not compute these derivatives.
 
 Structural descent, including mutual shared positions, is checked, not proved terminating. There is no theorem that accepted descent implies termination, for one definition or for a mutual block. `⊢` does not track `RecSt`. For one definition whose block is exactly `[self]`, whose signature is `GoodSig` (`FragSig` plus constructor telescopes `GoodSig.tel`, needed for `match` on declared data; `mData-needs-tel`), and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`); outside `mData` (`hasMData iw ≡ false`), `FragSig` alone suffices (`accepted-single-frag`). The certificate is `DefDescends` and `CallsA`: every maximal call in that walk passes a smaller variable. `callBelowA` and `calls-wf` are separate facts about every walk of a signature. `callBelowA` says every application calls its function and its argument at a strictly smaller derivation height. `calls-wf` says that call relation is well-founded. Neither uses the lookup, the block, or acceptance. This is not accessibility of a computed number. `InWalk` covers every inductive former of `Muro.Frag` except nullary `WBool` (`f-wbool`) and the `F32` scalars (`f-f32ty`, `f-f32`), including `match` on declared data, constructor spines, `Nat`/`Unit`/`Empty` recursors, products, pairs, `let` (`letp`), identity, `rfl`, and `rewrite`; coinductive forms (ν, unfold, `uncons`) stay with `Muro.Productive`, and nullary `WBool`, other machine words, `I64`, `F32`, and `Tensor` stay outside. A block member strictly below `self` is outside the theorem. This is not evaluation and not normalisation. `accepted-productive` is finite-depth observations under `checkSig`. It is not head normalisation, and it is not descent termination. Fuel bounds `whnf`, conversion, and `isData` only. Running out of fuel is a refusal: sound on an `ok` answer, and incomplete. Temporal checks of a meeting that marks a party `may fail` are Elixir model checking. The Agda temporal modules exclude `may fail`. Family-formula search and choreography-family formulas are Elixir model checking. CI checks the Agda tree under `--safe --without-K`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
