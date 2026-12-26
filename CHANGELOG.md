@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.9
+
+Scopes the `F32` operator refusal and in-process Elixir emit in `muro run` (and `mix muro.run`) to the requested `run` definition and its transitive `run` dependencies (#542).
+
+- **Scoped `muro run` emission and F32 check (`lib/muro/run.ex`, `lib/muro/emit/f32_refuse.ex`, `manual/run.md`).** Computes reachable `run` definitions from the requested entry point via `Muro.Emit.F32Refuse.refs/1`, keeping `data`, `axiom`, `spec`, `evidence`, and reachable `run` declarations while omitting unrelated `run` definitions and protocol declarations. Evaluating a non-`F32` definition now succeeds when unrelated `F32` operator runs or callers exist elsewhere in the book or its imports (such as `examples/gpu_f32_kernels.muro`), while requesting an `F32` operator run or any definition that directly or transitively calls one (including through `run internal` helpers) is still refused naming the offending definition and operator.
+- **Tests and digest (`test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Covers unrelated `F32` operators/callers, session-referenced runs, imported `F32` books, direct and transitive callers, non-`F32`-returning callers, and regenerates `emit-examples.digest` for the headers carrying 0.29.9.
+
 ## 0.29.8
 
 Unloads emitted child order-check modules and transient compiler modules after in-process `muro run` / `Muro.Run.eval` evaluation so repeated runs on books with sessions, choreographies, or keyed families do not leak loaded BEAM modules (#546).

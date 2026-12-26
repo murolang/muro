@@ -29,7 +29,7 @@ For committed modules in a Mix project, declare your books in `muro.exs` (or und
 
 ```elixir
 [
-  muro: "0.29.8",
+  muro: "0.29.9",
   modules: [
     {"priv/muro/rounding.muro", MyApp.Billing.Rounding, "lib/my_app/billing/rounding.ex"},
     {"priv/muro/ping.muro", MyApp.PingOtp, "lib/my_app/ping_otp.ex", [kind: :otp]}
