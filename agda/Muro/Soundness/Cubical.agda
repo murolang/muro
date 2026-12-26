@@ -1,0 +1,390 @@
+{-# OPTIONS --safe #-}
+------------------------------------------------------------------------
+-- Soundness of Cartesian Kan operations (coe, hcom, checkKan, and
+-- symmetric boundary projection/conversion).
+--
+-- Kept abstract like Muro.Soundness.F32 so infer-sound / bdry-sound in
+-- Muro.Soundness do not split on nested check / conv / whnf binds inside
+-- the mutual induction block.
+------------------------------------------------------------------------
+
+module Muro.Soundness.Cubical where
+
+open import Data.Bool.Base using (Bool; true; false; if_then_else_)
+open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Fin.Base using (Fin)
+open import Data.Maybe.Base using (Maybe; just; nothing)
+open import Data.Nat.Base using (ℕ; suc)
+open import Data.Product.Base using (_×_; _,_; ∃; proj₁; proj₂)
+open import Data.String.Base using (String)
+open import Data.Unit.Base using (⊤; tt)
+import Data.Vec.Base as Vec
+open import Relation.Binary.PropositionalEquality.Core
+  using (_≡_; refl; sym; trans; subst)
+
+open import Muro.Base
+open import Muro.Syntax
+open import Muro.Subst
+open import Muro.SubstLemmas using (inst-lifts)
+open import Muro.Env
+open import Muro.Frag
+open import Muro.Reduction
+open import Muro.Convert using (_⊢[_]_≈_; ≈-refl)
+open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi)
+open import Muro.Check
+  using (whnf; synEq; conv; checkKan; notCopy; infer′; check; check′; RecSt; extRec; neutralRec; headTailU;
+         IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
+open import Muro.Judgement
+open import Muro.Soundness.Conv
+  using (fail≢ok; >>-ok; >>-ok₂; ok-tt; synEq-sound; whnf-≈; conv-sound)
+open import Muro.Soundness.Views using (copyOk-sound)
+open import Muro.Soundness.F32 using (ArgChk; arg-ok; arg-bad; ok-inj)
+
+data CubAns {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set where
+  cub-yes : Frag A → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → CubAns {σ} Γ m e A u
+  cub-no  : CubAns {σ} Γ m e A u
+
+checkKan-sound : ∀ k σ {n} {A : Tm n} → FragSig σ → Frag A → checkKan k σ A ≡ ok tt → Kan σ A
+checkKan-sound _ _ _ f-nat   _ = kan-base cb-nat
+checkKan-sound _ _ _ f-unit  _ = kan-base cb-unit
+checkKan-sound _ _ _ f-empty _ = kan-base cb-empty
+checkKan-sound _ _ _ f-f32ty _ = kan-base cb-f32ty
+checkKan-sound _ _ _ f-wbool _ = kan-base cb-wbool
+checkKan-sound _ _ _ f-dty   _ = kan-base cb-dty
+checkKan-sound k σ fs (f-prod FB FC) eq with >>-ok eq
+... | (_ , eB) , eC =
+  kan-prod (checkKan-sound k σ fs FB (ok-tt eB)) (checkKan-sound k σ fs FC eC)
+checkKan-sound k σ fs (f-pi {q = q} FB FC) eq with >>-ok eq
+... | (_ , e12) , eC with >>-ok e12
+...   | (_ , ec) , eB =
+  kan-pi (copyOk-sound k σ {s = notCopy} q fs FB ec)
+         (checkKan-sound k σ fs FB (ok-tt eB))
+         (checkKan-sound k σ fs FC eC)
+checkKan-sound _ _ _ f-var            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-typ            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-lam _ _)      eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-app _ _)      eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-ze             eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-su _)         eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-one            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-ctor           eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-mData _ _ _)  eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-mNat _ _ _ _) eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-mEmp _ _)     eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-mUnit _ _ _)  eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-idt _ _ _)    eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-rfl            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-rwt _ _ _)    eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-def            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-ann _ _)      eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-pair _ _)     eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-letp _ _)     eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-nu _)         eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-unf _ _ _)    eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-ucons _)      eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-f32 _)        eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-ivl            eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-i0             eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ f-i1             eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-pathP _ _ _)  eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-plam _)       eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-papp _ _)     eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-coe _ _ _ _)  eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-hcom _ _ _ _ _ _ _) eq = ⊥-elim (fail≢ok eq)
+
+private
+  data OrOk {A : Set} {x : A} (r₁ r₂ : Result A) : Set where
+    or-l : r₁ ≡ ok x → OrOk {x = x} r₁ r₂
+    or-r : r₂ ≡ ok x → OrOk {x = x} r₁ r₂
+
+  orFuel-ok : ∀ (r₁ r₂ : Result ⊤) → (r₁ orFuel r₂) ≡ ok tt → OrOk {x = tt} r₁ r₂
+  orFuel-ok (ok tt)  _  _  = or-l refl
+  orFuel-ok (fail e) r₂ eq with isOOF e
+  ... | true  = ⊥-elim (fail≢ok eq)
+  ... | false = or-r eq
+
+  data BView (b : Bool) : Set where
+    bv-t : b ≡ true  → BView b
+    bv-f : b ≡ false → BView b
+
+  abstract
+    bview : (b : Bool) → BView b
+    bview true  = bv-t refl
+    bview false = bv-f refl
+
+    peel : ∀ {A B : Set} {r : Result A} {f : A → Result B} {y : B}
+      → (r >>= f) ≡ ok y → ∃ λ x → (r ≡ ok x) × (f x ≡ ok y)
+    peel {r = ok x}   eq = x , refl , eq
+    peel {r = fail _} ()
+
+    peelU : ∀ {ℓ} {B : Set} {r : Result (UseVec (suc ℓ))} {f : UseVec (suc ℓ) → Result B} {y : B}
+      → (r >>= f) ≡ ok y → ∃ λ b → ∃ λ us → (r ≡ ok (b Vec.∷ us)) × (f (b Vec.∷ us) ≡ ok y)
+    peelU {r = ok (b Vec.∷ us)} eq = b , us , refl , eq
+    peelU {r = fail _} ()
+
+  step-t : ∀ (b : Bool) {A : Set} {x y : A} → b ≡ true → (if b then x else y) ≡ x
+  step-t _ refl = refl
+
+  step-f : ∀ (b : Bool) {A : Set} {x y : A} → b ≡ false → (if b then x else y) ≡ y
+  step-f _ refl = refl
+
+  castAns : ∀ {σ n} {Γ : Ctx n} {m e A u A′ u′}
+    → (A′ , u′) ≡ (A , u)
+    → CubAns {σ} Γ m e A′ u′
+    → CubAns {σ} Γ m e A u
+  castAns {σ = σ} {Γ = Γ} {m = m} {e = e} eq a =
+    subst (λ p → CubAns {σ} Γ m e (proj₁ p) (proj₂ p)) eq a
+
+abstract
+  bdryConv : ∀ {σ n} {Γ : Ctx n} k (fs : FragSig σ) {l bl r br : Tm n}
+    → Frag l → Frag r
+    → Maybe ((σ , Γ ⊢ l ≈ᵇ bl) × Frag bl)
+    → Maybe ((σ , Γ ⊢ r ≈ᵇ br) × Frag br)
+    → (conv k σ l r orFuel conv k σ bl br) ≡ ok tt
+    → Maybe (σ , Γ ⊢ l ≈ᵇ r)
+  bdryConv {σ = σ} k fs {l} {bl} {r} {br} Fl Fr ml mr eq
+      with orFuel-ok (conv k σ l r) (conv k σ bl br) eq
+  ... | or-l e = just (≈ᵇ-conv (conv-sound k σ fs Fl Fr e))
+  ... | or-r e with ml | mr
+  ...   | just (dl , Fbl) | just (dr , Fbr) =
+          just (≈ᵇ-trans dl (≈ᵇ-trans (≈ᵇ-conv (conv-sound k σ fs Fbl Fbr e)) (≈ᵇ-sym dr)))
+  ...   | just _          | nothing = nothing
+  ...   | nothing         | _       = nothing
+
+  bdryCoe-sound : ∀ {σ n} {Δ : Ctx n}
+    {r₁ r′ s₁ s′ : Tm n} {A₁ A′ : Tm (suc n)} {e₁ e′ : Tm n}
+    → Maybe ((σ , Δ ⊢ r₁ ≈ᵇ r′) × Frag r′)
+    → Maybe ((σ , Δ ⊢ s₁ ≈ᵇ s′) × Frag s′)
+    → Maybe ((σ , ext Δ reuse ivl ⊢ A₁ ≈ᵇ A′) × Frag A′)
+    → Maybe ((σ , Δ ⊢ e₁ ≈ᵇ e′) × Frag e′)
+    → Maybe ((σ , Δ ⊢ coe r₁ s₁ A₁ e₁ ≈ᵇ (if synEq r′ s′ then e′ else coe r′ s′ A′ e′))
+           × Frag (if synEq r′ s′ then e′ else coe r′ s′ A′ e′))
+  bdryCoe-sound {r′ = r′} {s′ = s′}
+      (just (Dr , Fr′)) (just (Ds , Fs′)) (just (DA , FA′)) (just (De , Fe′))
+      with synEq r′ s′ in seq
+  ... | false = just (≈ᵇ-coe Dr Ds DA De , f-coe Fr′ Fs′ FA′ Fe′)
+  ... | true with synEq-sound r′ s′ seq
+  ...   | refl = just (≈ᵇ-trans (≈ᵇ-coe Dr Ds DA De) ≈ᵇ-coe-refl , Fe′)
+  bdryCoe-sound (just _) (just _) (just _) nothing  = nothing
+  bdryCoe-sound (just _) (just _) nothing  _        = nothing
+  bdryCoe-sound (just _) nothing  _        _        = nothing
+  bdryCoe-sound nothing  _        _        _        = nothing
+
+  bdryHcom-sound : ∀ k σ {m n} (Γ′ : Ctx m) (Δ : Ctx n) (τ : Fin m → Tm n)
+    (r₀ s₀ : Tm m) (A₀ : Tm (suc m)) (x₀ : Tm m) (u0₀ u1₀ c₀ : Tm (suc m))
+    {r′ s′ : Tm n} {A′ : Tm (suc n)} {x′ : Tm n} {u0′ u1′ c′ : Tm (suc n)}
+    → FragSig σ
+    → Maybe ((σ , Δ ⊢ sub τ r₀ ≈ᵇ r′) × Frag r′)
+    → Maybe ((σ , Δ ⊢ sub τ s₀ ≈ᵇ s′) × Frag s′)
+    → Maybe ((σ , ext Δ reuse ivl ⊢ sub (lifts τ) A₀ ≈ᵇ A′) × Frag A′)
+    → Maybe ((σ , Δ ⊢ sub τ x₀ ≈ᵇ x′) × Frag x′)
+    → Maybe ((σ , ext Δ reuse ivl ⊢ sub (lifts τ) u0₀ ≈ᵇ u0′) × Frag u0′)
+    → Maybe ((σ , ext Δ reuse ivl ⊢ sub (lifts τ) u1₀ ≈ᵇ u1′) × Frag u1′)
+    → Maybe ((σ , ext Δ reuse ivl ⊢ sub (lifts τ) c₀ ≈ᵇ c′) × Frag c′)
+    → (∀ {ux} → check k σ neutralRec Γ′ spec x₀ ivl ≡ ok ux → ArgChk {σ} Γ′ spec x₀ ivl ux)
+    → (∀ {ux} → σ , Γ′ ⊢[ spec ] x₀ ⇐ ivl ⊣ ux
+         → Maybe ((σ , Δ ⊢ sub (consσ (sub τ x₀) τ) c₀ ≈ᵇ bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ x₀) τ) c₀)
+                × Frag (bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ x₀) τ) c₀)))
+    → (∀ {us} → check k σ neutralRec Γ′ spec s₀ ivl ≡ ok us → ArgChk {σ} Γ′ spec s₀ ivl us)
+    → (∀ {us} → σ , Γ′ ⊢[ spec ] s₀ ⇐ ivl ⊣ us
+         → Maybe ((σ , Δ ⊢ sub (consσ (sub τ s₀) τ) u0₀ ≈ᵇ bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ s₀) τ) u0₀)
+                × Frag (bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ s₀) τ) u0₀)))
+    → (∀ {us} → σ , Γ′ ⊢[ spec ] s₀ ⇐ ivl ⊣ us
+         → Maybe ((σ , Δ ⊢ sub (consσ (sub τ s₀) τ) u1₀ ≈ᵇ bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ s₀) τ) u1₀)
+                × Frag (bdry k σ (ext Γ′ reuse ivl) (consσ (sub τ s₀) τ) u1₀)))
+    → Maybe ((σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ
+                bdryHcom k σ Γ′ τ s₀ x₀ u0₀ u1₀ c₀ r′ s′ A′ x′ u0′ u1′ c′
+                  (synEq r′ s′) (whnf k σ x′) (iEndView (whnf k σ x′)))
+           × Frag (bdryHcom k σ Γ′ τ s₀ x₀ u0₀ u1₀ c₀ r′ s′ A′ x′ u0′ u1′ c′
+                     (synEq r′ s′) (whnf k σ x′) (iEndView (whnf k σ x′))))
+  bdryHcom-sound k σ Γ′ Δ τ r₀ s₀ A₀ x₀ u0₀ u1₀ c₀
+      {r′ = r′} {s′ = s′} {A′ = A′} {x′ = x′} {u0′ = u0′} {u1′ = u1′} {c′ = c′} fs
+      (just (Dr , Fr′)) (just (Ds , Fs′)) (just (DA , FA′)) (just (Dx , Fx′))
+      (just (Du0 , Fu0′)) (just (Du1 , Fu1′)) (just (Dc , Fc′))
+      ihx ihcx ihs ihu0s ihu1s
+      with synEq r′ s′ in seq
+  ... | true with synEq-sound r′ s′ seq
+  ...   | refl = goRefl (check k σ neutralRec Γ′ spec x₀ ivl) refl
+    where
+      goRefl : ∀ rx → check k σ neutralRec Γ′ spec x₀ ivl ≡ rx
+        → Maybe ((σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ bdryHcomSub k σ Γ′ τ x₀ c₀ rx (inst c′ x′))
+               × Frag (bdryHcomSub k σ Γ′ τ x₀ c₀ rx (inst c′ x′)))
+      goRefl (fail _) _ =
+        just (≈ᵇ-trans (≈ᵇ-hcom Dr Ds DA Dx Du0 Du1 Dc) ≈ᵇ-hcom-refl , Frag-inst Fc′ Fx′)
+      goRefl (ok ux) xeq with ihx xeq
+      ... | arg-bad = nothing
+      ... | arg-ok Dx₀ with ihcx Dx₀
+      ...   | nothing = nothing
+      ...   | just (Dcx , Fcx) =
+              let base = ≈ᵇ-trans
+                           (≈ᵇ-hcom Dr Ds (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl)
+                                    (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl))
+                           ≈ᵇ-hcom-refl
+                  base′ = subst (λ z → σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ z)
+                            (inst-lifts τ x₀ c₀) base
+              in just (≈ᵇ-trans base′ Dcx , Fcx)
+  bdryHcom-sound k σ Γ′ Δ τ r₀ s₀ A₀ x₀ u0₀ u1₀ c₀
+      {r′ = r′} {s′ = s′} {A′ = A′} {x′ = x′} {u0′ = u0′} {u1′ = u1′} {c′ = c′} fs
+      (just (Dr , Fr′)) (just (Ds , Fs′)) (just (DA , FA′)) (just (Dx , Fx′))
+      (just (Du0 , Fu0′)) (just (Du1 , Fu1′)) (just (Dc , Fc′))
+      ihx ihcx ihs ihu0s ihu1s
+      | false = goX (whnf k σ x′) (iEndView (whnf k σ x′)) refl
+    where
+      goSub0 : ∀ rs → check k σ neutralRec Γ′ spec s₀ ivl ≡ rs → σ ⊢[ spec ] x′ ≈ i0
+        → Maybe ((σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ bdryHcomSub k σ Γ′ τ s₀ u0₀ rs (inst u0′ s′))
+               × Frag (bdryHcomSub k σ Γ′ τ s₀ u0₀ rs (inst u0′ s′)))
+      goSub0 (fail _) _ cx0 =
+        just (≈ᵇ-trans (≈ᵇ-hcom Dr Ds DA (≈ᵇ-trans Dx (≈ᵇ-conv cx0)) Du0 Du1 Dc) ≈ᵇ-hcom0
+             , Frag-inst Fu0′ Fs′)
+      goSub0 (ok us) s0eq cx0 with ihs s0eq
+      ... | arg-bad = nothing
+      ... | arg-ok Ds₀ with ihu0s Ds₀
+      ...   | nothing = nothing
+      ...   | just (Du0s , Fu0s) =
+              let base = ≈ᵇ-trans
+                           (≈ᵇ-hcom Dr (≈ᵇ-conv ≈-refl) DA (≈ᵇ-trans Dx (≈ᵇ-conv cx0))
+                                    (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl))
+                           ≈ᵇ-hcom0
+                  base′ = subst (λ z → σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ z)
+                            (inst-lifts τ s₀ u0₀) base
+              in just (≈ᵇ-trans base′ Du0s , Fu0s)
+
+      goSub1 : ∀ rs → check k σ neutralRec Γ′ spec s₀ ivl ≡ rs → σ ⊢[ spec ] x′ ≈ i1
+        → Maybe ((σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ bdryHcomSub k σ Γ′ τ s₀ u1₀ rs (inst u1′ s′))
+               × Frag (bdryHcomSub k σ Γ′ τ s₀ u1₀ rs (inst u1′ s′)))
+      goSub1 (fail _) _ cx1 =
+        just (≈ᵇ-trans (≈ᵇ-hcom Dr Ds DA (≈ᵇ-trans Dx (≈ᵇ-conv cx1)) Du0 Du1 Dc) ≈ᵇ-hcom1
+             , Frag-inst Fu1′ Fs′)
+      goSub1 (ok us) s0eq cx1 with ihs s0eq
+      ... | arg-bad = nothing
+      ... | arg-ok Ds₀ with ihu1s Ds₀
+      ...   | nothing = nothing
+      ...   | just (Du1s , Fu1s) =
+              let base = ≈ᵇ-trans
+                           (≈ᵇ-hcom Dr (≈ᵇ-conv ≈-refl) DA (≈ᵇ-trans Dx (≈ᵇ-conv cx1))
+                                    (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl) (≈ᵇ-conv ≈-refl))
+                           ≈ᵇ-hcom1
+                  base′ = subst (λ z → σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ z)
+                            (inst-lifts τ s₀ u1₀) base
+              in just (≈ᵇ-trans base′ Du1s , Fu1s)
+
+      goX : ∀ w (v : IEndView w) → whnf k σ x′ ≡ w
+        → Maybe ((σ , Δ ⊢ sub τ (hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀) ≈ᵇ bdryHcom k σ Γ′ τ s₀ x₀ u0₀ u1₀ c₀ r′ s′ A′ x′ u0′ u1′ c′ false w v)
+               × Frag (bdryHcom k σ Γ′ τ s₀ x₀ u0₀ u1₀ c₀ r′ s′ A′ x′ u0′ u1′ c′ false w v))
+      goX .(ok i0) iev-i0 wheq =
+        goSub0 (check k σ neutralRec Γ′ spec s₀ ivl) refl (whnf-≈ k σ fs Fx′ wheq)
+      goX .(ok i1) iev-i1 wheq =
+        goSub1 (check k σ neutralRec Γ′ spec s₀ ivl) refl (whnf-≈ k σ fs Fx′ wheq)
+      goX w (iev-no .w) _ =
+        just (≈ᵇ-hcom Dr Ds DA Dx Du0 Du1 Dc , f-hcom Fr′ Fs′ FA′ Fx′ Fu0′ Fu1′ Fc′)
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) (just _) (just _) (just _) (just _) (just _) nothing  _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) (just _) (just _) (just _) (just _) nothing  _        _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) (just _) (just _) (just _) nothing  _        _        _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) (just _) (just _) nothing  _        _        _        _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) (just _) nothing  _        _        _        _        _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) nothing  _        _        _        _        _        _ _ _ _ _ = nothing
+  bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ nothing  _        _        _        _        _        _        _ _ _ _ _ = nothing
+
+  coe-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
+      (r s : Tm n) (A : Tm (suc n)) (e : Tm n) {T u}
+    → FragSig σ → Frag s → Frag A
+    → infer′ k σ rs Γ (coe r s A e) m hd ≡ ok (T , u)
+    → (∀ {ru} → check k σ rs Γ m r ivl ≡ ok ru → ArgChk {σ} Γ m r ivl ru)
+    → (∀ {su-u} → check k σ rs Γ m s ivl ≡ ok su-u → ArgChk {σ} Γ m s ivl su-u)
+    → (∀ {uA} → check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ ≡ ok uA
+         → ArgChk {σ} (ext Γ reuse ivl) spec A typ uA)
+    → (∀ {eu} → check k σ rs Γ m e (inst A r) ≡ ok eu → ArgChk {σ} Γ m e (inst A r) eu)
+    → CubAns {σ} Γ m (coe r s A e) T u
+  coe-infer k σ rs {Γ} m hd r s A e fs Fs FA eq ihr ihs ihA ihe with bview (eqMode m run)
+  ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
+  ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
+  ...   | ru , req , eq₁ with peel eq₁
+  ...     | su-u , seq , eq₂ with peel eq₂
+  ...       | eu , eq-ake , eq₃ with peel eq-ake
+  ...         | _ , eq-ak , eeq with peel eq-ak
+  ...           | uA , Aeq , keq with peel eq₃
+  ...             | rsu , crsu , eq₄ with peel eq₄
+  ...               | uses , cuses , eq₅ with ihr req | ihs seq | ihA Aeq | ihe eeq
+  ...                 | arg-ok Dr | arg-ok Ds | arg-ok DA | arg-ok De =
+                        castAns (ok-inj eq₅)
+                          (cub-yes (Frag-inst FA Fs)
+                            (⇒-coe nr (checkKan-sound k σ fs FA (ok-tt keq)) Dr Ds DA De crsu cuses))
+  ...                 | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad = cub-no
+  ...                 | arg-ok _ | arg-ok _ | arg-bad  | _       = cub-no
+  ...                 | arg-ok _ | arg-bad  | _        | _       = cub-no
+  ...                 | arg-bad  | _        | _        | _       = cub-no
+
+  hcom-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
+      (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 c : Tm (suc n)) {T u}
+    → FragSig σ → Frag r → Frag A → Frag x → Frag u0 → Frag u1 → Frag c
+    → infer′ k σ rs Γ (hcom r s A x u0 u1 c) m hd ≡ ok (T , u)
+    → (∀ {ru} → check k σ rs Γ m r ivl ≡ ok ru → ArgChk {σ} Γ m r ivl ru)
+    → (∀ {su-u} → check k σ rs Γ m s ivl ≡ ok su-u → ArgChk {σ} Γ m s ivl su-u)
+    → (∀ {uA} → check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ ≡ ok uA
+         → ArgChk {σ} (ext Γ reuse ivl) spec A typ uA)
+    → (∀ {xu} → check k σ rs Γ m x ivl ≡ ok xu → ArgChk {σ} Γ m x ivl xu)
+    → (∀ {u0s′} → check k σ (extRec rs false false) (ext Γ reuse ivl) m u0 (wk (inst A i0)) ≡ ok u0s′
+         → ArgChk {σ} (ext Γ reuse ivl) m u0 (wk (inst A i0)) u0s′)
+    → (∀ {u1s′} → check k σ (extRec rs false false) (ext Γ reuse ivl) m u1 (wk (inst A i1)) ≡ ok u1s′
+         → ArgChk {σ} (ext Γ reuse ivl) m u1 (wk (inst A i1)) u1s′)
+    → (∀ {cs′} → check k σ (extRec rs false false) (ext Γ reuse ivl) m c A ≡ ok cs′
+         → ArgChk {σ} (ext Γ reuse ivl) m c A cs′)
+    → (∀ {ru′} → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru′
+         → Maybe ((σ , Γ ⊢ inst u0 r ≈ᵇ bdry k σ (ext Γ reuse ivl) (instσ r) u0)
+                × Frag (bdry k σ (ext Γ reuse ivl) (instσ r) u0)))
+    → Maybe ((σ , Γ ⊢ inst c i0 ≈ᵇ bdry k σ (ext Γ reuse ivl) (instσ i0) c)
+           × Frag (bdry k σ (ext Γ reuse ivl) (instσ i0) c))
+    → (∀ {ru′} → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru′
+         → Maybe ((σ , Γ ⊢ inst u1 r ≈ᵇ bdry k σ (ext Γ reuse ivl) (instσ r) u1)
+                × Frag (bdry k σ (ext Γ reuse ivl) (instσ r) u1)))
+    → Maybe ((σ , Γ ⊢ inst c i1 ≈ᵇ bdry k σ (ext Γ reuse ivl) (instσ i1) c)
+           × Frag (bdry k σ (ext Γ reuse ivl) (instσ i1) c))
+    → CubAns {σ} Γ m (hcom r s A x u0 u1 c) T u
+  hcom-infer k σ rs {Γ} m hd r s A x u0 u1 c {T = T} {u = u} fs Fr FA Fx Fu0 Fu1 Fc eq
+      ihr ihs ihA ihx ihu0 ihu1 ihc ihbu0 mbc0 ihbu1 mbc1
+      with bview (eqMode m run)
+  ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
+  ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
+  ...   | ru , req , eq₁ with peel eq₁
+  ...     | su-u , seq , eq₂ with peel eq₂
+  ...       | xu , eq-Ax , eq₃ with peel eq-Ax
+  ...         | uA , Aeq , xeq with peelU eq₃
+  ...           | b0 , u0u , u0eq , eq₄ with peelU eq₄
+  ...             | b1 , u1u , eq-u01 , eq₅ with peel eq-u01
+  ...               | _ , cb0eq , u1eq with peelU eq₅
+  ...                 | bc , cu , eq-u1c , eq₆ with peel eq-u1c
+  ...                   | _ , cb1eq , ceq with peel eq₆
+  ...                     | rsu , eq-bcr , eq₇ with peel eq-bcr
+  ...                       | _ , eq-bc1 , crsu with peel eq-bc1
+  ...                         | _ , eq-bc0 , b1eq with peel eq-bc0
+  ...                           | _ , cbceq , b0eq with peel eq₇
+  ...                             | rsxu , crsxu , eq₈ with peel eq₈
+  ...                               | uses , cuses , eq₉ =
+    goArgs (ihr req) (ihs seq) (ihA Aeq) (ihx xeq) (ihu0 u0eq) (ihu1 u1eq) (ihc ceq)
+    where
+      goArgs : ArgChk {σ} Γ m r ivl ru
+        → ArgChk {σ} Γ m s ivl su-u
+        → ArgChk {σ} (ext Γ reuse ivl) spec A typ uA
+        → ArgChk {σ} Γ m x ivl xu
+        → ArgChk {σ} (ext Γ reuse ivl) m u0 (wk (inst A i0)) (b0 Vec.∷ u0u)
+        → ArgChk {σ} (ext Γ reuse ivl) m u1 (wk (inst A i1)) (b1 Vec.∷ u1u)
+        → ArgChk {σ} (ext Γ reuse ivl) m c A (bc Vec.∷ cu)
+        → CubAns {σ} Γ m (hcom r s A x u0 u1 c) T u
+      goArgs (arg-ok Dr) (arg-ok Ds) (arg-ok DA) (arg-ok Dx) (arg-ok Du0) (arg-ok Du1) (arg-ok Dc)
+        with bdryConv k fs (Frag-inst Fu0 Fr) (Frag-inst Fc f-i0) (ihbu0 Dr) mbc0 (ok-tt b0eq)
+           | bdryConv k fs (Frag-inst Fu1 Fr) (Frag-inst Fc f-i1) (ihbu1 Dr) mbc1 (ok-tt b1eq)
+      ... | just bd0 | just bd1 =
+              castAns (ok-inj eq₉)
+                (cub-yes (Frag-inst FA Fx)
+                  (⇒-hcom nr Dr Ds DA Dx
+                    Du0 (ok-tt cb0eq) Du1 (ok-tt cb1eq) Dc (ok-tt cbceq)
+                    bd0 bd1 crsu crsxu cuses))
+      ... | just _   | nothing  = cub-no
+      ... | nothing  | _        = cub-no
+      goArgs (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) arg-bad = cub-no
+      goArgs (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) arg-bad    _       = cub-no
+      goArgs (arg-ok _) (arg-ok _) (arg-ok _) (arg-ok _) arg-bad    _          _       = cub-no
+      goArgs (arg-ok _) (arg-ok _) (arg-ok _) arg-bad    _          _          _       = cub-no
+      goArgs (arg-ok _) (arg-ok _) arg-bad    _          _          _          _       = cub-no
+      goArgs (arg-ok _) arg-bad    _          _          _          _          _       = cub-no
+      goArgs arg-bad    _          _          _          _          _          _       = cub-no

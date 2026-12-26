@@ -201,6 +201,34 @@ defmodule Muro.InitBinTest do
     end
   end
 
+  test "init --backend hyphenated test backends write valid muro.toml and Cargo metadata" do
+    for {flag, atom, ext} <- [
+          {"rust-test", :rust_test, ".rs"},
+          {"csharp-test", :csharp_test, ".cs"},
+          {"fsharp-test", :fsharp_test, ".fs"}
+        ] do
+      dir = tmp()
+      assert cli(dir, ["init", "--backend", flag]) =~ "created muro.toml\n"
+      toml = File.read!(Path.join(dir, "muro.toml"))
+      assert toml =~ ~s(backend = "#{flag}")
+      assert toml =~ ~s(target = "test/rounding_test#{ext}")
+      assert {:ok, %{backend: ^atom}} = Muro.Manifest.load(dir)
+      assert cli(dir, ["gen", "--check"]) == "ok\n"
+
+      assert {:ok, _} = Muro.Skills.add(dir)
+      agents = File.read!(Path.join(dir, "AGENTS.md"))
+      assert agents =~ "muro emit path.muro --backend #{flag}\n"
+
+      cargo = tmp()
+      File.write!(Path.join(cargo, "Cargo.toml"), cargo_toml())
+      assert cli(cargo, ["init", "--cargo-metadata", "--backend", flag]) =~ "updated Cargo.toml\n"
+      cargo_text = File.read!(Path.join(cargo, "Cargo.toml"))
+      assert cargo_text =~ ~s(backend = "#{flag}")
+      assert {:ok, %{backend: ^atom, source: :cargo}} = Muro.Manifest.load(cargo)
+      assert cli(cargo, ["gen", "--check"]) == "ok\n"
+    end
+  end
+
   test "muro init --backend family-json returns unknown backend" do
     for name <- ["family-json", "mermaid"] do
       dir = tmp()

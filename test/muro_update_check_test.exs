@@ -30,9 +30,15 @@ defmodule Muro.UpdateCheckTest do
   end
 
   defp assets(version, state \\ "uploaded") do
-    for os_arch <- ["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64"],
+    for asset <- [
+          "macos-aarch64",
+          "macos-x86_64",
+          "linux-x86_64",
+          "linux-aarch64",
+          "windows-x86_64.exe"
+        ],
         suffix <- ["", ".sha256"] do
-      %{"name" => "muro-#{version}-#{os_arch}#{suffix}", "state" => state}
+      %{"name" => "muro-#{version}-#{asset}#{suffix}", "state" => state}
     end
   end
 
@@ -102,7 +108,7 @@ defmodule Muro.UpdateCheckTest do
       assert_received :fetched
     end
 
-    test "each of the four targets looks for its own asset", ctx do
+    test "each of the five targets looks for its own asset", ctx do
       only = fn name ->
         json(release(%{"assets" => [%{"name" => name, "state" => "uploaded"}]}))
       end
@@ -111,7 +117,8 @@ defmodule Muro.UpdateCheckTest do
             {{:macos, :aarch64}, "muro-0.23.1-macos-aarch64"},
             {{:macos, :x86_64}, "muro-0.23.1-macos-x86_64"},
             {{:linux, :x86_64}, "muro-0.23.1-linux-x86_64"},
-            {{:linux, :aarch64}, "muro-0.23.1-linux-aarch64"}
+            {{:linux, :aarch64}, "muro-0.23.1-linux-aarch64"},
+            {{:windows, :x86_64}, "muro-0.23.1-windows-x86_64.exe"}
           ] do
         File.rm_rf!(ctx.cache)
         {_, err} = run(opts(ctx, target: target, fetch: fetching({:ok, only.(name)})))
@@ -122,6 +129,32 @@ defmodule Muro.UpdateCheckTest do
         {_, err} = run(opts(ctx, target: other, fetch: fetching({:ok, only.(name)})))
         assert err == ""
       end
+    end
+
+    test "windows requires the .exe suffix and ignores its checksum", ctx do
+      no_exe =
+        json(
+          release(%{
+            "assets" => [%{"name" => "muro-0.23.1-windows-x86_64", "state" => "uploaded"}]
+          })
+        )
+
+      assert {"", ""} ==
+               run(opts(ctx, target: {:windows, :x86_64}, fetch: fetching({:ok, no_exe})))
+
+      File.rm_rf!(ctx.cache)
+
+      only_sum =
+        json(
+          release(%{
+            "assets" => [
+              %{"name" => "muro-0.23.1-windows-x86_64.exe.sha256", "state" => "uploaded"}
+            ]
+          })
+        )
+
+      assert {"", ""} ==
+               run(opts(ctx, target: {:windows, :x86_64}, fetch: fetching({:ok, only_sum})))
     end
 
     test "a newer release without this host's asset stays silent", ctx do
@@ -341,7 +374,7 @@ defmodule Muro.UpdateCheckTest do
       end
     end
 
-    test "the cache lives under XDG_CACHE_HOME, then ~/.cache" do
+    test "the cache lives under XDG_CACHE_HOME, HOME, LOCALAPPDATA, then USERPROFILE" do
       env = fn vars -> fn name -> Map.get(vars, name) end end
 
       assert UpdateCheck.cache_path(env.(%{"XDG_CACHE_HOME" => "/x/cache", "HOME" => "/h"})) ==
@@ -355,7 +388,33 @@ defmodule Muro.UpdateCheckTest do
       assert UpdateCheck.cache_path(env.(%{"XDG_CACHE_HOME" => "rel", "HOME" => "/h"})) ==
                "/h/.cache/muro/update-check"
 
+      assert UpdateCheck.cache_path(
+               env.(%{
+                 "LOCALAPPDATA" => "C:\\Users\\a\\AppData\\Local",
+                 "USERPROFILE" => "C:\\Users\\a"
+               })
+             ) == "C:\\Users\\a\\AppData\\Local/muro/update-check"
+
+      assert UpdateCheck.cache_path(
+               env.(%{"LOCALAPPDATA" => "rel", "USERPROFILE" => "C:\\Users\\a"})
+             ) == "C:\\Users\\a/.cache/muro/update-check"
+
+      assert UpdateCheck.cache_path(env.(%{"USERPROFILE" => "C:\\Users\\a"})) ==
+               "C:\\Users\\a/.cache/muro/update-check"
+
+      assert UpdateCheck.cache_path(env.(%{"XDG_CACHE_HOME" => "D:\\cache"})) ==
+               "D:\\cache/muro/update-check"
+
       assert UpdateCheck.cache_path(env.(%{})) == nil
+    end
+
+    test "a fresh cache with CRLF line endings still works", ctx do
+      File.mkdir_p!(Path.dirname(ctx.cache))
+      File.write!(ctx.cache, "#{@now - 60}\r\n0.23.1\r\navailable\r\n")
+
+      {_, err} = run(opts(ctx, fetch: fetching({:ok, "unused"})))
+      assert err =~ "0.23.0 -> 0.23.1"
+      refute_received :fetched
     end
   end
 
@@ -521,8 +580,8 @@ defmodule Muro.UpdateCheckTest do
     end
   end
 
-  describe "target/2" do
-    test "maps the OS and the Erlang architecture string to the asset suffix" do
+  describe "target/3" do
+    test "maps the OS and the Erlang architecture string to the asset target" do
       assert UpdateCheck.target({:unix, :linux}, "x86_64-pc-linux-musl") == {:linux, :x86_64}
 
       assert UpdateCheck.target({:unix, :linux}, "aarch64-unknown-linux-gnu") ==
@@ -534,8 +593,12 @@ defmodule Muro.UpdateCheckTest do
       assert UpdateCheck.target({:unix, :darwin}, "x86_64-apple-darwin24.0.0") ==
                {:macos, :x86_64}
 
+      assert UpdateCheck.target({:win32, :nt}, "x86_64-pc-windows") == {:windows, :x86_64}
+      assert UpdateCheck.target({:win32, :nt}, "win32", 8) == {:windows, :x86_64}
+      assert UpdateCheck.target({:win32, :nt}, "win32", 4) == nil
+      assert UpdateCheck.target({:win32, :nt}, "aarch64-pc-windows", 8) == nil
+
       assert UpdateCheck.target({:unix, :linux}, "riscv64-unknown-linux-gnu") == nil
-      assert UpdateCheck.target({:win32, :nt}, "win32") == nil
     end
   end
 end

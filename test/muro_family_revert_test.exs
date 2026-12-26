@@ -442,7 +442,7 @@ defmodule Muro.FamilyRevertTest do
              {:revert, 0}
            ]) == {:error, {0, {:unmarked, :revert}}}
 
-    assert {:ok, release} = Muro.emit_fsm(@release, :ReleasePin)
+    assert {:ok, release} = Muro.emit_file(@release, :ReleasePin)
     refute release =~ "def revert("
     refute release =~ "held_by"
 
@@ -775,7 +775,7 @@ defmodule Muro.FamilyRevertTest do
     File.mkdir_p!(dir)
     path = Path.join(dir, "book.muro")
     File.write!(path, src)
-    Muro.emit_fsm(path, Module.concat(["RevertSrc#{System.unique_integer([:positive])}"]))
+    Muro.emit_file(path, Module.concat(["RevertSrc#{System.unique_integer([:positive])}"]))
   end
 
   defp compile!(src, family) do
@@ -784,7 +784,7 @@ defmodule Muro.FamilyRevertTest do
     path = Path.join(dir, "book.muro")
     File.write!(path, src)
     parent = Module.concat(["RevertFam#{System.unique_integer([:positive])}"])
-    assert {:ok, emitted} = Muro.emit_fsm(path, parent)
+    assert {:ok, emitted} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(emitted) end)
 
     warnings =

@@ -22,9 +22,9 @@ defmodule Muro.Manifest do
       (`MyApp.Billing.Rounding`). A 3-tuple is an Elixir module.
       `opts` is a keyword list: `kind: :elixir` (the default),
       `kind: :exunit`, `kind: :pytest`, `kind: :rust_test`,
-      `kind: :csharp_test`, `kind: :fsharp_test`, `kind: :fsm`,
-      `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
-      `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :mbi`,
+      `kind: :csharp_test`, `kind: :fsharp_test`,
+      `kind: :c`, `kind: :rust`, `kind: :rust_runtime`, `kind: :rattle`, `kind: :rattle_runtime`, `kind: :zig`, `kind: :asm`, `kind: :otp`,
+      `kind: :js`, `kind: :python`, `kind: :go`, `kind: :v`, `kind: :cobol`, `kind: :mbi`,
       `kind: :family_json`,
       or `kind: :mermaid`.
       For `:exunit`, an optional `impl:` alias is the implementation
@@ -41,22 +41,29 @@ defmodule Muro.Manifest do
       refused. The path is not the test target. In `muro.toml` the
       key is `checker`. Omitted, the checker stays in the test file.
       For `:rust_test`, `impl:` is a Rust path. For
-      `:csharp_test`, `impl:` is a C# type name. For
-      `:fsharp_test`, `impl:` is an F# module name. An optional
+      `:csharp_test`, `impl:` is a C# type name and an optional
+      `namespace:` is a C# namespace name (emitting `namespace NAME;`).
+      For `:fsharp_test`, `impl:` is an F# module name and an optional
+      `namespace:` is an F# namespace name (emitting
+      `module NAME.<stem>Tests`). An optional
       `imports:` boolean is valid for all five.
       `imports: true` collects closed equations from the files that
       book imports directly. The default is `false`. `imports:` on an
-      `:elixir` entry is an error.
+      `:elixir` entry is an error. `namespace:` on any kind other than
+      `:csharp_test` or `:fsharp_test` is an error, and setting
+      `module` on a `:csharp_test` or `:fsharp_test` entry is an error.
       `kind: :rust_runtime` writes the Rust runtime as one module
-      (`Muro.Emit.Rust.runtime_source/0`). The book is read for the gen
-      header only. `runtime:` is only valid for `kind: :rust`. It is a
-      Rust path such as `"crate::muro_rt"`, and that book is then
+      (`Muro.Emit.Rust.runtime_source/0`), and `kind: :rattle_runtime`
+      writes the Rattle runtime (`Muro.Emit.Rattle.runtime_source/0`).
+      The book is read for the gen header only. `runtime:` is only valid
+      for `kind: :rust` or `kind: :rattle`. It is a
+      path such as `"crate::muro_rt"`, and that book is then
       `use crate::muro_rt::*;` in place of its own copy of the runtime,
       so books that name the same path share `muro__slice` and the other
       runtime types. Omitted, the file is self-contained. In
-      `muro.toml` the entry's `backend` is `rust-runtime`, and the key is
-      `runtime`. The last segment of the path is not `crate`, `self`,
-      `super`, or `Self`.
+      `muro.toml` the entry's `backend` is `rust-runtime` or
+      `rattle-runtime`, and the key is `runtime`. The last segment of
+      the path is not `crate`, `self`, `super`, or `Self`.
       `c_prefix:` is only valid for `kind: :c`. It is a C identifier,
       including the separator (`admit_`), prepended to every run and
       to that book's session entry points. Omitted, those names stay
@@ -74,11 +81,11 @@ defmodule Muro.Manifest do
   are refused. `foo-bar.muro` and `foo_bar.muro` are both
   `MURO_IMPL_FOO_BAR`.
 
-  `module` is required for `:elixir`, `:fsm`, and `:exunit`. A
-  `:c`, `:rust`, `:rust_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
+  `module` is required for `:elixir` and `:exunit`. A
+  `:c`, `:rust`, `:rust_runtime`, `:rattle`, `:rattle_runtime`, `:zig`, `:asm`, `:js`, `:python`, `:go`, `:v`, `:cobol`, `:otp`, `:mbi`, `:pytest`, `:rust_test`,
   `:csharp_test`, `:fsharp_test`, `:family_json`, or `:mermaid`
-  entry may omit it. The target then ends with `.c`, `.rs`, `.zig`,
-  `.s`, `.mjs`, `.py`, `.go`, `.v`, `.ex`, `.mbi`, `.cs`, `.fs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
+  entry may omit it. The target then ends with `.c`, `.rs`, `.rt`, `.zig`,
+  `.s`, `.mjs`, `.py`, `.go`, `.v`, `.cob`, `.ex`, `.mbi`, `.cs`, `.fs`, `.json`, or `.mmd`. A `:rust` target and a `:rust_test` target
   both end in `.rs`. A `:python` target and a `:pytest` target both end in `.py`. The kind tells them apart. A `:c` target also reserves the `.h`
   written beside it, a `:js` target reserves the `.d.ts` and the `.d.mts`, and a `:python` target reserves the `.pyi`.
   Each path is checked as a target before
@@ -104,7 +111,7 @@ defmodule Muro.Manifest do
 
   @keys [:backend, :fuel, :modules, :muro, :muro_deps, :refused]
   @refused_keys [:against, :book, :breaks]
-  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker]
+  @entry_opts [:kind, :impl, :imports, :c_prefix, :runtime, :checker, :namespace]
   @dep_name ~r/\A[a-z][a-z0-9_]*\z/
   @hex_name ~r/\A[a-z][a-z0-9_-]*\z/
   @git_opts [:ref, :root, :tag]
@@ -748,6 +755,8 @@ defmodule Muro.Manifest do
              :c,
              :rust,
              :rust_runtime,
+             :rattle,
+             :rattle_runtime,
              :zig,
              :asm,
              :otp,
@@ -755,8 +764,8 @@ defmodule Muro.Manifest do
              :python,
              :go,
              :v,
+             :cobol,
              :mbi,
-             :fsm,
              :exunit,
              :pytest,
              :rust_test,
@@ -771,7 +780,7 @@ defmodule Muro.Manifest do
         {nil,
          errors ++
            [
-             "manifest backend: must be elixir, c, rust, rust-runtime, zig, asm, otp, js, python, go, v, mbi, fsm, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
+             "manifest backend: must be elixir, c, rust, rust-runtime, rattle, rattle-runtime, zig, asm, otp, js, python, go, v, cobol, mbi, exunit, pytest, rust-test, csharp-test, fsharp-test, family-json, or mermaid, got: #{inspect(backend)}"
            ]}
     end
   end
@@ -1037,6 +1046,8 @@ defmodule Muro.Manifest do
     {checker, checker_errors} =
       take_checker(opts, kind, kind_errors == [], target_rel, index, root)
 
+    {namespace, namespace_errors} = take_namespace(opts, kind, kind_errors == [], index)
+
     ext_errors =
       if is_binary(target_rel) and kind_errors == [] do
         extension_errors(kind, target_rel, index)
@@ -1051,7 +1062,8 @@ defmodule Muro.Manifest do
         opt_errors ++
         kind_errors ++
         impl_errors ++
-        import_errors ++ c_prefix_errors ++ runtime_errors ++ checker_errors ++ ext_errors
+        import_errors ++
+        c_prefix_errors ++ runtime_errors ++ checker_errors ++ namespace_errors ++ ext_errors
 
     entry =
       if book_rel && target_rel && errors == [] do
@@ -1064,7 +1076,8 @@ defmodule Muro.Manifest do
           imports: imports,
           c_prefix: c_prefix,
           runtime: runtime,
-          checker: checker
+          checker: checker,
+          namespace: namespace
         }
       end
 
@@ -1115,17 +1128,19 @@ defmodule Muro.Manifest do
              :rust_test,
              :csharp_test,
              :fsharp_test,
-             :fsm,
              :otp,
              :c,
              :rust,
              :rust_runtime,
+             :rattle,
+             :rattle_runtime,
              :zig,
              :asm,
              :js,
              :python,
              :go,
              :v,
+             :cobol,
              :mbi,
              :family_json,
              :mermaid
@@ -1226,10 +1241,15 @@ defmodule Muro.Manifest do
       {:ok, value} ->
         errors =
           cond do
-            kind_ok? and kind != :rust ->
-              ["modules entry #{index}: runtime: is only valid for kind: :rust"]
+            kind_ok? and kind not in [:rust, :rattle] ->
+              ["modules entry #{index}: runtime: is only valid for kind: :rust or kind: :rattle"]
 
-            not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
+            kind == :rattle and not (is_binary(value) and Muro.Emit.Rattle.runtime_path?(value)) ->
+              [
+                "modules entry #{index}: runtime: must be a Rattle path such as crate::muro_rt, got: #{inspect(value)}"
+              ]
+
+            kind != :rattle and not (is_binary(value) and Muro.Emit.Rust.runtime_path?(value)) ->
               [
                 "modules entry #{index}: runtime: must be a Rust path such as crate::muro_rt, got: #{inspect(value)}"
               ]
@@ -1413,17 +1433,72 @@ defmodule Muro.Manifest do
     end
   end
 
+  defp take_namespace(opts, kind, kind_ok?, index) do
+    case Keyword.fetch(opts, :namespace) do
+      :error ->
+        {nil, []}
+
+      {:ok, value} ->
+        errors =
+          []
+          |> namespace_kind_error(kind, kind_ok?, index)
+          |> namespace_value_error(value, kind, kind_ok?, index)
+
+        if errors == [], do: {value, []}, else: {nil, errors}
+    end
+  end
+
+  defp namespace_kind_error(errors, kind, true, _index)
+       when kind in [:csharp_test, :fsharp_test],
+       do: errors
+
+  defp namespace_kind_error(errors, _kind, true, index) do
+    errors ++
+      [
+        "modules entry #{index}: namespace: is only valid for kind: :csharp_test or kind: :fsharp_test"
+      ]
+  end
+
+  defp namespace_kind_error(errors, _kind, false, _index), do: errors
+
+  defp namespace_value_error(errors, value, :csharp_test, true, index) do
+    if Muro.Emit.CSharpTest.namespace_name?(value) do
+      errors
+    else
+      errors ++
+        [
+          "modules entry #{index}: namespace must be a C# namespace name, got: #{inspect(value)}"
+        ]
+    end
+  end
+
+  defp namespace_value_error(errors, value, :fsharp_test, true, index) do
+    if Muro.Emit.FSharpTest.namespace_name?(value) do
+      errors
+    else
+      errors ++
+        [
+          "modules entry #{index}: namespace must be an F# namespace name, got: #{inspect(value)}"
+        ]
+    end
+  end
+
+  defp namespace_value_error(errors, _value, _kind, _kind_ok?, _index), do: errors
+
   defp validate_module(nil, _index, kind)
        when kind in [
               :c,
               :rust,
               :rust_runtime,
+              :rattle,
+              :rattle_runtime,
               :zig,
               :asm,
               :js,
               :python,
               :go,
               :v,
+              :cobol,
               :otp,
               :mbi,
               :pytest,
@@ -1434,6 +1509,13 @@ defmodule Muro.Manifest do
               :mermaid
             ],
        do: []
+
+  defp validate_module(module, index, kind)
+       when not is_nil(module) and kind in [:csharp_test, :fsharp_test] do
+    [
+      "modules entry #{index}: module is not valid for kind: #{inspect(kind)}; use namespace: instead"
+    ]
+  end
 
   defp validate_module(module, index, _kind) do
     if alias_atom?(module) do
@@ -1449,12 +1531,18 @@ defmodule Muro.Manifest do
   defp extension_errors(:rust_runtime, rel, index),
     do: extension_errors(rel, ".rs", :rust_runtime, index)
 
+  defp extension_errors(:rattle, rel, index), do: extension_errors(rel, ".rt", :rattle, index)
+
+  defp extension_errors(:rattle_runtime, rel, index),
+    do: extension_errors(rel, ".rt", :rattle_runtime, index)
+
   defp extension_errors(:zig, rel, index), do: extension_errors(rel, ".zig", :zig, index)
   defp extension_errors(:asm, rel, index), do: extension_errors(rel, ".s", :asm, index)
   defp extension_errors(:js, rel, index), do: extension_errors(rel, ".mjs", :js, index)
   defp extension_errors(:python, rel, index), do: extension_errors(rel, ".py", :python, index)
   defp extension_errors(:go, rel, index), do: extension_errors(rel, ".go", :go, index)
   defp extension_errors(:v, rel, index), do: extension_errors(rel, ".v", :v, index)
+  defp extension_errors(:cobol, rel, index), do: extension_errors(rel, ".cob", :cobol, index)
   defp extension_errors(:pytest, rel, index), do: extension_errors(rel, ".py", :pytest, index)
 
   defp extension_errors(:rust_test, rel, index),

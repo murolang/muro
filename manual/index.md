@@ -17,11 +17,15 @@ Every definition is tagged `spec`, `evidence`, or `run`. In the inductive judgme
 
 People who want a program today: [Start](start.md), then [Marks](marks.md), [The wall](wall.md), and [Terms](language.md).
 
+How the three tags line up with a denotation, a representation, and the bridge between them: [Denotational Design](denotational-design.md).
+
 Agents, and people pairing with one: [For agents](for-agents.md). Two jobs. Do not mix them. If [`AGENTS.md`](../AGENTS.md) and that page disagree, that page wins.
 
-An editor reads [Check JSON](check-json.md). `muro check --json` writes schema `muro.check/v1`.
+An editor reads [Check JSON](check-json.md) (`muro check --json`, schema `muro.check/v1`) or talks LSP over stdio with [Language server](lsp.md) (`muro lsp`).
 
 Order tests for a session, a choreography, or a keyed family, in the pytest module: [Pytest](pytest.md).
+
+Lower a pure subset of Rust into Muro so laws about the lowered terms can be checked and emitted back as Rust tests: [Lowering Rust](lower-rust.md).
 
 A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`. `std:kernel.muro` and `examples/gpu_kernel_logic.muro` are the memory spaces and the showcase on that fragment.
 

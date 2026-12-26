@@ -131,7 +131,7 @@ defmodule Bytes do
 
   @compile {:inline, muro_u64: 1}
   defp muro_u64(muro__x)
-       when is_integer(muro__x) and muro__x >= 0 and muro__x <= 576_460_752_303_423_487,
+       when is_integer(muro__x) and muro__x >= 0 and muro__x < 576_460_752_303_423_487,
        do: muro__x
   
   defp muro_u64(muro__x), do: Bitwise.band(muro__x, 18_446_744_073_709_551_615)

@@ -87,13 +87,14 @@ grep -q "def plus" half_ok.ex
 grep -q "def half" half_ok.ex
 
 cp "$root/examples/meet.muro" "$work/meet.muro"
-mix muro.emit meet.muro --backend fsm > meet_fsm.ex
-test -s meet_fsm.ex
-fsm_first=$(head -n 1 meet_fsm.ex)
-if [ "$fsm_first" != "defmodule MeetFsm do" ]; then
-  echo "expected meet_fsm.ex to start with the module, got: ${fsm_first}" >&2
+mix muro.emit meet.muro > meet.ex
+test -s meet.ex
+meet_first=$(head -n 1 meet.ex)
+if [ "$meet_first" != "defmodule Meet do" ]; then
+  echo "expected meet.ex to start with the module, got: ${meet_first}" >&2
   exit 1
 fi
+grep -q "defmodule Ping do" meet.ex
 
 set +e
 mix muro.check bad_dup.muro >"$tmp/bad.out" 2>"$tmp/bad.err"
@@ -347,7 +348,7 @@ EOF
   muro: "${version}",
   modules: [
     {"half_ok.muro", Host.HalfOk, "lib/host/half_ok.ex"},
-    {"meet.muro", Host.MeetFsm, "lib/host/meet_fsm.ex", [kind: :fsm]}
+    {"meet.muro", Host.Meet, "lib/host/meet.ex"}
   ]
 ]
 EOF
@@ -358,12 +359,12 @@ EOF
   set -e
   printf '%s\n' "$host_fsm_gen"
   if [ "$host_fsm_gen_status" -ne 0 ]; then
-    echo "host fsm mix muro.gen failed" >&2
+    echo "host meet mix muro.gen failed" >&2
     exit 1
   fi
-  have "$host_fsm_gen" "written lib/host/meet_fsm.ex" "host fsm gen"
-  test -s lib/host/meet_fsm.ex
-  grep -q "defmodule Host.MeetFsm do" lib/host/meet_fsm.ex
+  have "$host_fsm_gen" "written lib/host/meet.ex" "host meet gen"
+  test -s lib/host/meet.ex
+  grep -q "defmodule Host.Meet do" lib/host/meet.ex
 
   set +e
   host_fsm_check=$(mix muro.gen --check 2>&1)
@@ -371,16 +372,16 @@ EOF
   set -e
   printf '%s\n' "$host_fsm_check"
   if [ "$host_fsm_check_status" -ne 0 ] || [ "$host_fsm_check" != "ok" ]; then
-    echo "host fsm mix muro.gen --check did not print ok" >&2
+    echo "host meet mix muro.gen --check did not print ok" >&2
     exit 1
   fi
 
   cat > fsm_walk.exs <<'EOF'
-state = Host.MeetFsm.Ping.init()
-{:ok, state} = Host.MeetFsm.Ping.recv(state, 0)
-{:ok, state} = Host.MeetFsm.Ping.send(state, 1)
-IO.puts("done=#{Host.MeetFsm.Ping.done?(state)}")
-IO.inspect(Host.MeetFsm.Ping.recv(state, 9))
+state = Host.Meet.Ping.init()
+{:ok, state} = Host.Meet.Ping.recv(state, 0)
+{:ok, state} = Host.Meet.Ping.send(state, 1)
+IO.puts("done=#{Host.Meet.Ping.done?(state)}")
+IO.inspect(Host.Meet.Ping.recv(state, 9))
 EOF
 
   set +e

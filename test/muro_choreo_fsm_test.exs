@@ -145,7 +145,7 @@ defmodule Muro.ChoreoFsmTest do
 
     test "the example book checks and emits" do
       assert Muro.check_file("examples/release-plan.muro") == :ok
-      assert {:ok, src} = Muro.emit_fsm("examples/release-plan.muro", ReleasePlanFsm)
+      assert {:ok, src} = Muro.emit_file("examples/release-plan.muro", ReleasePlanFsm)
       assert src =~ "examples/release-plan.muro:"
       assert src =~ "choreography plan: first release -> front : deploy"
       assert src =~ "defmodule Plan do"
@@ -259,13 +259,15 @@ defmodule Muro.ChoreoFsmTest do
       refute src =~ "has no session"
       assert Code.ensure_loaded?(Module.concat(parent, Order))
 
-      assert Muro.emit_fsm("examples/pair.muro", PairFsm) ==
+      {:ok, pair_book} = Muro.Load.file("examples/pair.muro")
+
+      assert Muro.Emit.Fsm.prepare(Muro.Prelude.for_emit(pair_book), "examples/pair.muro", []) ==
                {:error, "examples/pair.muro has no session to emit"}
     end
 
     test "a book with no choreography emits no monitor" do
-      {:ok, src} = Muro.emit_fsm("examples/meet.muro", MeetFsm)
-      refute src =~ "muro_fsm_g_"
+      {:ok, src} = Muro.emit_file("examples/meet.muro", MeetFsm)
+      refute src =~ "def g_"
       refute src =~ "choreography"
     end
 
@@ -326,7 +328,7 @@ defmodule Muro.ChoreoFsmTest do
       book = Muro.Prelude.for_emit(book)
       assert {:ok, image} = Muro.Emit.Fsm.image(book, "split.muro", [])
       assert Enum.map(image.sessions, & &1.name) == ["ping"]
-      assert {:error, _} = Muro.Emit.Fsm.render(book, "split.muro", ChoreoFsmTSplit)
+      assert {:error, _} = Muro.Emit.Fsm.prepare(book, "split.muro", [])
     end
 
     test "a malformed choreography move names both move forms" do
@@ -349,7 +351,7 @@ defmodule Muro.ChoreoFsmTest do
       path = write_text("roles.muro", text)
       assert {:error, msg} = Muro.check_file(path)
       assert msg =~ "roles.muro:1:1: deploy: roles front-end and front_end spell one Elixir atom"
-      assert {:error, emitted} = Muro.emit_fsm(path, ChoreoFsmTRoles)
+      assert {:error, emitted} = Muro.emit_file(path, ChoreoFsmTRoles)
       assert emitted =~ "roles front-end and front_end spell one Elixir atom"
     end
 
@@ -388,9 +390,9 @@ defmodule Muro.ChoreoFsmTest do
     end
 
     test "two-phase commit emits a monitor and its six projections" do
-      {:ok, src} = Muro.emit_fsm("examples/two-phase-commit.muro", TwoPhaseCommitFsmProbe)
+      {:ok, src} = Muro.emit_file("examples/two-phase-commit.muro", TwoPhaseCommitFsmProbe)
       parent = ChoreoFsmTTwoPhase
-      {:ok, src2} = Muro.emit_fsm("examples/two-phase-commit.muro", parent)
+      {:ok, src2} = Muro.emit_file("examples/two-phase-commit.muro", parent)
       compile!(src2)
       assert src =~ "choreography two-phase-commit: first coordinator chooses"
 
@@ -424,7 +426,7 @@ defmodule Muro.ChoreoFsmTest do
     test "the outline names the monitor and its clauses" do
       {:ok, book} = Muro.Load.file("examples/release-plan.muro")
       book = Muro.Prelude.for_emit(book)
-      assert {:ok, outline} = Muro.Emit.outline(:fsm, book, "examples/release-plan.muro")
+      assert {:ok, outline} = Muro.Emit.outline(:elixir, book, "examples/release-plan.muro")
       assert "Plan" in outline.names
       assert "def step(state, from, to, label, value)" in outline.clauses
       assert "def choose(state, role, label)" in outline.clauses
@@ -616,7 +618,7 @@ defmodule Muro.ChoreoFsmTest do
     File.write!(path, text)
     assert Muro.check_file(path) == :ok
     parent = Module.concat(["ChoreoFsmT#{System.unique_integer([:positive])}"])
-    {:ok, src} = Muro.emit_fsm(path, parent, book: name)
+    {:ok, src} = Muro.emit_file(path, parent, book: name)
     compile!(src)
     {parent, src}
   end

@@ -59,7 +59,7 @@ defmodule MuroVisor.SessionTest do
     assert meeting_groups(html) == []
     refute html =~ "cfg-"
 
-    view |> element("#backend-fsm") |> render_click()
+    view |> element("#backend-elixir") |> render_click()
     html = render(view)
     assert text_of(html, "#book-error") == msg
     assert meeting_groups(html) == []
