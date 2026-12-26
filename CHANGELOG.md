@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.29.8
+## 0.29.9
 
 The finite protocol derivative in `Muro.Prefix`, `Muro.Deriv`, and `Muro.DerivAdeq` covers every constructor of `Proto`, including dependent payloads (`dsend`, `drecv`), evidence bounds (`esend`, `erecv`), indexed bits (`isend`, `irecv`), and `pcase`, under `--safe --without-K` (with `--guardedness` on `Muro.DerivAdeq`):
 
 - **Finite prefix specification and Brzozowski derivative** (`agda/Muro/Prefix.agda`, `agda/Muro/Deriv.agda`). `Leg`, `accept` (`accept-sound`, `accept-complete`), `accept-δ*`, `δ-sound`, `δ-complete`, `legal⇔residual`, word concatenation and prefix closure (`δ*-++`, `leg-prefix`), and single-step and word-level duality (`δ-dual`, `δ*-dual`, `accept-dual`, `leg-dual`, `leg-dual⇔`) hold across all 12 `Proto` constructors. A dependent `Nat` instantiates later vector lengths and evidence bounds that name it (with lexical shadowing under inner binders). An evidence step requires a closed numeral bound and a value at most that bound; an unresolved variable bound allows no move. An indexed bit steps on `b0` to the left arm and on `b1` to the right arm. An immediate `pcase (byVal _)` on the value just exchanged resolves as that arm. Each one-step residual is an index instantiation of a strict syntactic position (`δ-pos`, `δ-smaller`), `positions S` has length at most `size S` (`residual-len`), and `δ*-closed` proves every word residual is `subProto ρ P` for one position `P ∈ positions S`.
 - **Full coinductive embedding and end-to-end table adequacy** (`agda/Muro/DerivAdeq.agda`). `embed` (with `embedArms`) embeds every constructor of `Proto` directly into `Muro.Rec.∞Proto` (`dual∞-embed`), `sub∞` and `Resolves∞` lift index instantiation and `byVal` case resolution coinductively, `leg∞-~` (`leg∞-⇔~`) proves `Leg∞` is invariant under `_~_`, and `prefix⇔∞` proves `Muro.Prefix.Leg ms S ⇔ Leg∞ ms (embed S)` unconditionally for every finite `S`. `compiled-leg⇔∞` and `compiled-accept⇔∞` compose `closed-load`, `compiled`, `leg⇔∞`, `accept⇔∞`, and `leg∞-⇔~` end to end for every closed recursive protocol in `LiveC`.
 - **Boundaries** (`lib/muro/prefix.ex`, `manual/`). Guarded `rec` together with dependent, evidence, indexed, or `case` heads (`Muro.DerivRec` still treats them as one inert slot; `inert-not-unfold`), evaluation of `byRun` and `bySplit`, named continuations, the numeric positions of `--backend c`, and `Muro.IR.Session` (which stays `end`, `send`, `recv`, `choose`, `branch`) remain outside this theorem. The Elixir checker (`lib/muro/prefix.ex`) does not compute `δ` and still refuses a name used as an evidence bound, including a name received earlier (`bound n is not known at start`). Nothing is added to `Tm`. See [Sessions](manual/sessions.md#a-legal-prefix), [How we know the checker is right](manual/proofs.md), and [Limits](manual/limits.md).
+
+## 0.29.8
+
+Unloads emitted child order-check modules and transient compiler modules after in-process `muro run` / `Muro.Run.eval` evaluation so repeated runs on books with sessions, choreographies, or keyed families do not leak loaded BEAM modules (#546).
+
+- **Evaluator cleanup (`lib/muro/run.ex`).** Tracks every module returned by `Code.compile_string/1`, unloads child modules before the parent in `eval_compiled/7`, sweeps any remaining loaded modules under the temporary parent prefix (`unload_loaded_under/1`, deepest children first) even when compilation fails mid-way, and calls `Code.purge_compiler_modules/0` in `compile_and_eval/7`.
+- **Tests and digest (`test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Adds regression coverage verifying that parent and child session, choreography, choreography-family, and keyed-family modules are unloaded on both success and error paths with no growth in `:code.all_loaded/0`, and regenerates `emit-examples.digest` for the headers carrying 0.29.8.
 
 ## 0.29.7
 

@@ -151,7 +151,7 @@ A C# test entry omits `module` (setting `module` on a `:csharp_test` entry is an
 
 ```elixir
 [
-  muro: "0.29.8",
+  muro: "0.29.9",
   modules: [
     {"priv/muro/rounding.muro", "test/rounding_test.cs",
      [kind: :csharp_test, impl: "Host.Rounding", namespace: "Acme.Billing"]}
