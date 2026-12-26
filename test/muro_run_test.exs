@@ -335,12 +335,11 @@ defmodule Muro.RunTest do
       assert {"-9223372036854775808\n", "", 0} ==
                cli(["run", book, "idI64", "I64#-9223372036854775808"])
 
-      # Word Opt refuses wsome and non-word Opt is unsupported as a literal argument
-      assert {"", err, 1} = cli(["run", book, "isNoneI64", "wsome 1"])
-      assert err =~ "expected Opt I64 literal (wnone)"
-
-      assert {"", err, 1} = cli(["run", book, "isNoneBool", "wnone"])
-      assert err =~ "unsupported literal argument"
+      # Word Opt and non-word Opt both accept wnone and wsome literals
+      assert {"wfalse\n", "", 0} == cli(["run", book, "isNoneU8", "wsome 1"])
+      assert {"wfalse\n", "", 0} == cli(["run", book, "isNoneI64", "wsome 1"])
+      assert {"wtrue\n", "", 0} == cli(["run", book, "isNoneBool", "wnone"])
+      assert {"wfalse\n", "", 0} == cli(["run", book, "isNoneBool", "wsome true"])
 
       # Unit, Atom, spec type aliases, curried alias, empty list input
       assert {"tt\n", "", 0} == cli(["run", book, "idUnit", "tt"])
@@ -373,6 +372,214 @@ defmodule Muro.RunTest do
       # Nullary constructors of indexed data types are not accepted as literal arguments.
       assert {"", err, 1} = cli(["run", book, "takeEmpty", "evnil"])
       assert err =~ "unsupported literal argument"
+    end
+
+    test "accepts wsome and wnone literal arguments for Opt parameters" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "opt_args.muro", """
+        import "std:bool.muro"
+        import "std:list.muro"
+
+        data Sign : Type where
+          posS : Sign
+          negS : Sign
+
+        data Rq : Type where
+          rq : Π (s : Sign) → Π (n : Nat) → Π (d : Nat) → Rq
+
+        data Iv : Type where
+          pt : Π (r : Rq) → Iv
+          iv : Π (lo : Rq) → Π (hi : Rq) → Iv
+
+        def Count : spec Type := Nat
+        def OptCount : spec Type := Opt Count
+        def OptArg : spec Π (x : Opt WBool) → Type :=
+          λ (x : Opt WBool) →
+            match x motive (λ _ → Type)
+              | wsome b =>
+                (match b motive (λ _ → Type)
+                  | wtrue => Nat
+                  | wfalse => Unit)
+              | wnone => WBool
+
+        def depOpt : run Π (x : Opt WBool) → Π (y : OptArg x) → Nat :=
+          λ (x : Opt WBool) →
+            match x motive (λ (z : Opt WBool) → Π (y : OptArg z) → Nat)
+              | wsome b =>
+                (match b motive (λ (b2 : WBool) →
+                    Π (y : match b2 motive (λ _ → Type)
+                      | wtrue => Nat
+                      | wfalse => Unit) → Nat)
+                  | wtrue => λ (n : Nat) → plus n 1
+                  | wfalse => λ (_ : Unit) → 2)
+              | wnone =>
+                λ (flag : WBool) →
+                  match flag motive (λ _ → Nat)
+                    | wtrue => 3
+                    | wfalse => 4
+
+        def o : run Opt Nat := wsome 3
+        def idOptNat : run Π (x : Opt Nat) → Opt Nat := λ (x : Opt Nat) → x
+        def addTenOpt : run Π (x : Opt Nat) → Nat :=
+          λ (x : Opt Nat) →
+            match x motive (λ _ → Nat)
+              | wsome n => plus n 10
+              | wnone => 0
+        def idOpt2Nat : run Π (x : Opt (Opt Nat)) → Opt (Opt Nat) := λ (x : Opt (Opt Nat)) → x
+        def unwrap2Nat : run Π (x : Opt (Opt Nat)) → Nat :=
+          λ (x : Opt (Opt Nat)) →
+            match x motive (λ _ → Nat)
+              | wsome inner =>
+                (match inner motive (λ _ → Nat)
+                  | wsome n => plus n 100
+                  | wnone => 1)
+              | wnone => 0
+        def idOpt3Nat : run Π (x : Opt (Opt (Opt Nat))) → Opt (Opt (Opt Nat)) :=
+          λ (x : Opt (Opt (Opt Nat))) → x
+        def idOptU8 : run Π (x : Opt U8) → Opt U8 := λ (x : Opt U8) → x
+        def idOpt2U8 : run Π (x : Opt (Opt U8)) → Opt (Opt U8) := λ (x : Opt (Opt U8)) → x
+        def idOptI64 : run Π (x : Opt I64) → Opt I64 := λ (x : Opt I64) → x
+        def idOptWBool : run Π (x : Opt WBool) → Opt WBool := λ (x : Opt WBool) → x
+        def idOptUnit : run Π (x : Opt Unit) → Opt Unit := λ (x : Opt Unit) → x
+        def idOptAtom : run Π (x : Opt Atom) → Opt Atom := λ (x : Opt Atom) → x
+        def idOptString : run Π (x : Opt String) → Opt String := λ (x : Opt String) → x
+        def idOpt2String : run Π (x : Opt (Opt String)) → Opt (Opt String) :=
+          λ (x : Opt (Opt String)) → x
+        def idOptBytes : run Π (x : Opt Bytes) → Opt Bytes := λ (x : Opt Bytes) → x
+        def idOptBool : run Π (x : Opt Bool) → Opt Bool := λ (x : Opt Bool) → x
+        def idOptList : run Π (x : Opt (List Nat)) → Opt (List Nat) := λ (x : Opt (List Nat)) → x
+        def idOptRq : run Π (x : Opt Rq) → Opt Rq := λ (x : Opt Rq) → x
+        def idOptIv : run Π (x : Opt Iv) → Opt Iv := λ (x : Opt Iv) → x
+        def idOptCount : run Π (x : OptCount) → OptCount := λ (x : OptCount) → x
+        def isNonePair : run Π (x : Opt (Nat × Nat)) → WBool :=
+          λ (x : Opt (Nat × Nat)) →
+            match x motive (λ _ → WBool)
+              | wsome _ => wfalse
+              | wnone => wtrue
+        def takeOptFn : run Π (x : Opt (Nat → Nat)) → Nat := λ (x : Opt (Nat → Nat)) → 0
+        def idMaybeNat : run Π (x : Maybe Nat) → Maybe Nat := λ (x : Maybe Nat) → x
+        def idNat : run Π (x : Nat) → Nat := λ (x : Nat) → x
+        def idU8 : run Π (x : U8) → U8 := λ (x : U8) → x
+        def takeFn : run Π (f : Nat → Nat) → Nat := λ (f : Nat → Nat) → f 0
+        """)
+
+      # Issue #541 reproduction: Nat Opt with wsome and wnone
+      assert {"wsome 3\n", "", 0} == cli(["run", book, "o"])
+      assert {"wsome 3\n", "", 0} == cli(["run", book, "idOptNat", "wsome 3"])
+      assert {"wsome 0\n", "", 0} == cli(["run", book, "idOptNat", "wsome 0"])
+      assert {"wsome 3\n", "", 0} == cli(["run", book, "idOptNat", "wsome (3)"])
+      assert {"wnone\n", "", 0} == cli(["run", book, "idOptNat", "wnone"])
+      assert {"13\n", "", 0} == cli(["run", book, "addTenOpt", "wsome 3"])
+      assert {"0\n", "", 0} == cli(["run", book, "addTenOpt", "wnone"])
+
+      # Nested Opt forms (2 and 3 levels)
+      assert {"wnone\n", "", 0} == cli(["run", book, "idOpt2Nat", "wnone"])
+      assert {"wsome wnone\n", "", 0} == cli(["run", book, "idOpt2Nat", "wsome wnone"])
+      assert {"wsome wnone\n", "", 0} == cli(["run", book, "idOpt2Nat", "wsome (wnone)"])
+      assert {"wsome (wsome 3)\n", "", 0} == cli(["run", book, "idOpt2Nat", "wsome (wsome 3)"])
+      assert {"wsome (wsome 3)\n", "", 0} == cli(["run", book, "idOpt2Nat", "wsome ((wsome 3))"])
+      assert {"wsome (wsome 3)\n", "", 0} == cli(["run", book, "idOpt2Nat", "wsome ( wsome 3 )"])
+      assert {"103\n", "", 0} == cli(["run", book, "unwrap2Nat", "wsome (wsome 3)"])
+      assert {"1\n", "", 0} == cli(["run", book, "unwrap2Nat", "wsome wnone"])
+      assert {"0\n", "", 0} == cli(["run", book, "unwrap2Nat", "wnone"])
+
+      assert {"wsome (wsome (wsome 3))\n", "", 0} ==
+               cli(["run", book, "idOpt3Nat", "wsome (wsome (wsome 3))"])
+
+      assert {"wsome (wsome wnone)\n", "", 0} ==
+               cli(["run", book, "idOpt3Nat", "wsome (wsome wnone)"])
+
+      # Word Opt and nested word Opt with plain, prefixed, and signed values
+      assert {"wsome 255\n", "", 0} == cli(["run", book, "idOptU8", "wsome 255"])
+      assert {"wsome 42\n", "", 0} == cli(["run", book, "idOptU8", "wsome U8#42"])
+      assert {"wnone\n", "", 0} == cli(["run", book, "idOptU8", "wnone"])
+      assert {"wsome (wsome 255)\n", "", 0} == cli(["run", book, "idOpt2U8", "wsome (wsome 255)"])
+      assert {"wsome (wsome 7)\n", "", 0} == cli(["run", book, "idOpt2U8", "wsome (wsome U8#7)"])
+      assert {"wsome wnone\n", "", 0} == cli(["run", book, "idOpt2U8", "wsome wnone"])
+      assert {"wsome -1\n", "", 0} == cli(["run", book, "idOptI64", "wsome -1"])
+
+      assert {"wsome -9223372036854775808\n", "", 0} ==
+               cli(["run", book, "idOptI64", "wsome I64#-9223372036854775808"])
+
+      assert {"wsome 9223372036854775807\n", "", 0} ==
+               cli(["run", book, "idOptI64", "wsome I64#9223372036854775807"])
+
+      # Other literal-supporting inner types and spec aliases
+      assert {"wsome wtrue\n", "", 0} == cli(["run", book, "idOptWBool", "wsome wtrue"])
+      assert {"wsome tt\n", "", 0} == cli(["run", book, "idOptUnit", "wsome tt"])
+      assert {"wsome :foo-bar\n", "", 0} == cli(["run", book, "idOptAtom", "wsome :foo-bar"])
+      assert {"wsome \"hi\"\n", "", 0} == cli(["run", book, "idOptString", "wsome hi"])
+      assert {"wsome \"(hi)\"\n", "", 0} == cli(["run", book, "idOptString", "wsome (hi)"])
+
+      assert {"wsome (wsome \"hi\")\n", "", 0} ==
+               cli(["run", book, "idOpt2String", "wsome (wsome hi)"])
+
+      assert {"wsome b\"a b\"\n", "", 0} == cli(["run", book, "idOptBytes", ~s(wsome b"a b")])
+      assert {"wsome b\")\"\n", "", 0} == cli(["run", book, "idOptBytes", ~s|wsome (b")")|])
+      assert {"wsome true\n", "", 0} == cli(["run", book, "idOptBool", "wsome true"])
+      assert {"wsome []\n", "", 0} == cli(["run", book, "idOptList", "wsome []"])
+      assert {"wsome []\n", "", 0} == cli(["run", book, "idOptList", "wsome nil"])
+      assert {"wsome -3/4\n", "", 0} == cli(["run", book, "idOptRq", "wsome -3/4"])
+      assert {"wsome [1/2, 3/4]\n", "", 0} == cli(["run", book, "idOptIv", "wsome [1/2, 3/4]"])
+      assert {"wsome 42\n", "", 0} == cli(["run", book, "idOptCount", "wsome 42"])
+      assert {"wnone\n", "", 0} == cli(["run", book, "idOptCount", "wnone"])
+      assert {"7\n", "", 0} == cli(["run", book, "depOpt", "wsome wtrue", "6"])
+      assert {"2\n", "", 0} == cli(["run", book, "depOpt", "wsome wfalse", "tt"])
+      assert {"3\n", "", 0} == cli(["run", book, "depOpt", "wnone", "wtrue"])
+      assert {"4\n", "", 0} == cli(["run", book, "depOpt", "wnone", "wfalse"])
+      assert {"wtrue\n", "", 0} == cli(["run", book, "isNonePair", "wnone"])
+      assert {"0\n", "", 0} == cli(["run", book, "takeOptFn", "wnone"])
+
+      # Malformed wsome forms, invalid/out-of-range inner literals, and non-Opt rejection
+      for {args, needle} <- [
+            {["idOptNat", "wsome"], "expected literal after wsome for Opt Nat"},
+            {["idOptNat", "wsome   "], "expected literal after wsome for Opt Nat"},
+            {["idOptNat", "wsome ()"], "expected literal after wsome for Opt Nat"},
+            {["idOptNat", "wsome3"], "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOptNat", "wnone 3"], "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOptNat", "foo"], "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOptNat", "(wsome 3)"], "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOptNat", "wsome -1"], "expected Nat literal"},
+            {["idOptNat", "wsome abc"], "expected Nat literal"},
+            {["idOptNat", "wsome 1 2"], "expected Nat literal"},
+            {["idOptNat", "wsome (3"], "expected Nat literal"},
+            {["idOptNat", "wsome 3)"], "expected Nat literal"},
+            {["idOptNat", "wsome (1) (2)"], "expected Nat literal"},
+            {["idOptNat", "wsome wnone"], "expected Nat literal"},
+            {["idOptNat", "wsome (wsome 3)"], "expected Nat literal"},
+            {["idOpt2Nat", "wsome"], "expected literal after wsome for Opt (Opt Nat)"},
+            {["idOpt2Nat", "wsome (wsome)"], "expected literal after wsome for Opt Nat"},
+            {["idOpt2Nat", "wsome (wsome -1)"], "expected Nat literal"},
+            {["idOpt2Nat", "wsome (wsome 3"],
+             "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOpt2Nat", "wsome (wsome 3))"],
+             "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOpt2Nat", "wsome 3"], "expected Opt Nat literal (wnone or wsome <literal>)"},
+            {["idOptU8", "wsome 256"], "U8 literal out of range"},
+            {["idOptU8", "wsome -1"], "expected U8 literal"},
+            {["idOptU8", "wsome U32#1"], "expected U8 literal"},
+            {["idOpt2U8", "wsome (wsome 256)"], "U8 literal out of range"},
+            {["idOptI64", "wsome 9223372036854775808"], "I64 literal out of range"},
+            {["idOptI64", "wsome I64#-9223372036854775809"], "I64 literal out of range"},
+            {["idOptBool", "wsome maybe"], "expected Bool literal"},
+            {["idOptRq", "wsome 1/0"], "denominator cannot be zero"},
+            {["isNonePair", "wsome (1, 2)"], "unsupported literal argument"},
+            {["takeOptFn", "wsome f"], "unsupported literal argument"},
+            {["idNat", "wsome 3"], "expected Nat literal"},
+            {["idU8", "wsome 3"], "expected U8 literal"},
+            {["not", "wsome true"], "expected Bool literal"},
+            {["idMaybeNat", "wsome 3"], "expected Maybe Nat literal"},
+            {["takeFn", "wsome 3"], "unsupported literal argument"}
+          ] do
+        {out, err, code} = cli(["run", book | args])
+        assert code == 1, "expected exit 1 for #{inspect(args)}, got #{code}"
+        assert out == ""
+
+        assert err =~ needle,
+               "for #{inspect(args)}: expected #{inspect(needle)} in #{inspect(err)}"
+      end
     end
   end
 

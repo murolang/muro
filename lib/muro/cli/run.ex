@@ -44,7 +44,7 @@ defmodule Muro.CLI.Run do
           {"path.muro", "Required. The book to check before evaluating DEF."},
           {"DEF", "Required. The name of a public run definition in the book or its imports."},
           {"ARGS",
-           "Optional literal arguments matching DEF's parameters: Nat, U8, U32, U64, I64, WBool (wtrue/wfalse), word Opt (wnone), Unit (tt), Atom (:name), String, Bytes or Slice (b\"...\"), nullary constructors of non-indexed data types, rationals (p, p/q, or decimal for Rq), and intervals ([lo, hi] or rational for Iv)."}
+           "Optional literal arguments matching DEF's parameters: Nat, U8, U32, U64, I64, WBool (wtrue/wfalse), Opt (wnone or wsome <literal>), Unit (tt), Atom (:name), String, Bytes or Slice (b\"...\"), nullary constructors of non-indexed data types, rationals (p, p/q, or decimal for Rq), and intervals ([lo, hi] or rational for Iv)."}
         ])
       ),
       Muro.CLI.Text.section("OPTIONS", Muro.CLI.Text.options(options())),

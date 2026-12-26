@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.11
+
+Accepts `wsome <literal>` and `wnone` literal arguments for `Opt A` parameters in `muro run` (and `mix muro.run`), including word `Opt`, general `Opt`, and nested forms such as `wsome (wsome 3)` and `wsome wnone` (#541).
+
+- **Argument parsing and dependent-type unfolding (`lib/muro/run.ex`, `lib/muro/cli/run.ex`, `manual/run.md`).** Extends `parse_literal/5` with `parse_opt_literal/6`, `split_opt_literal/2`, and quote-aware balanced parenthesis unwrapping (`unwrap_parens/1`) so inner literals go through the same range and format checks as direct arguments of type `A`. Collects atoms nested inside `wsome` values for dependent parameters and formatting (`collect_atoms/2`), reduces `{:mopt, ...}` matches in `unfold_type/3` on known `wsome`/`wnone` scrutinees, and updates `muro help run` and [Run](manual/run.md).
+- **Tests and digest (`test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Covers word and general `Opt`, 2- and 3-level nesting, spec aliases, dependent parameter types over `Opt`, inner literal types (`Nat`, `U8`, `I64`, `WBool`, `Unit`, `Atom`, `String`, `Bytes`, `Bool`, `List`, `Rq`, `Iv`), malformed and out-of-range refusals, and regenerates `emit-examples.digest` for the headers carrying 0.29.11.
+
 ## 0.29.10
 
 The finite protocol derivative in `Muro.Prefix`, `Muro.Deriv`, and `Muro.DerivAdeq` covers every constructor of `Proto`, including dependent payloads (`dsend`, `drecv`), evidence bounds (`esend`, `erecv`), indexed bits (`isend`, `irecv`), and `pcase`, under `--safe --without-K` (with `--guardedness` on `Muro.DerivAdeq`):
