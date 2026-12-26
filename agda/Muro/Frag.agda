@@ -72,6 +72,16 @@ data Frag where
   f-f32ty : Frag f32ty
   f-wbool : Frag (word wbool [])
   f-f32   : ∀ {op ts} → FragL ts → Frag (f32 op ts)
+  f-ivl   : Frag ivl
+  f-i0    : Frag i0
+  f-i1    : Frag i1
+  f-pathP : ∀ {A a b} → Frag A → Frag a → Frag b → Frag (pathP A a b)
+  f-plam  : ∀ {t} → Frag t → Frag (plam t)
+  f-papp  : ∀ {p r} → Frag p → Frag r → Frag (papp p r)
+  f-coe   : ∀ {r s A e} → Frag r → Frag s → Frag A → Frag e → Frag (coe r s A e)
+  f-hcom  : ∀ {r s A x u0 u1 c}
+    → Frag r → Frag s → Frag A → Frag x → Frag u0 → Frag u1 → Frag c
+    → Frag (hcom r s A x u0 u1 c)
 
 data FragL where
   fl-[] : FragL []
@@ -145,6 +155,16 @@ Frag-ren ρ (f-ucons s) = f-ucons (Frag-ren ρ s)
 Frag-ren ρ f-f32ty = f-f32ty
 Frag-ren ρ f-wbool = f-wbool
 Frag-ren ρ (f-f32 ts) = f-f32 (FragL-ren ρ ts)
+Frag-ren ρ f-ivl = f-ivl
+Frag-ren ρ f-i0 = f-i0
+Frag-ren ρ f-i1 = f-i1
+Frag-ren ρ (f-pathP A a b) = f-pathP (Frag-ren (lift ρ) A) (Frag-ren ρ a) (Frag-ren ρ b)
+Frag-ren ρ (f-plam t) = f-plam (Frag-ren (lift ρ) t)
+Frag-ren ρ (f-papp p r) = f-papp (Frag-ren ρ p) (Frag-ren ρ r)
+Frag-ren ρ (f-coe r s A e) = f-coe (Frag-ren ρ r) (Frag-ren ρ s) (Frag-ren (lift ρ) A) (Frag-ren ρ e)
+Frag-ren ρ (f-hcom r s A x u0 u1 c) =
+  f-hcom (Frag-ren ρ r) (Frag-ren ρ s) (Frag-ren (lift ρ) A) (Frag-ren ρ x)
+         (Frag-ren (lift ρ) u0) (Frag-ren (lift ρ) u1) (Frag-ren (lift ρ) c)
 
 FragL-ren ρ fl-[] = fl-[]
 FragL-ren ρ (fl-∷ t ts) = fl-∷ (Frag-ren ρ t) (FragL-ren ρ ts)
@@ -192,6 +212,18 @@ Frag-unren ρ (ucons s) (f-ucons Fs) = f-ucons (Frag-unren ρ s Fs)
 Frag-unren ρ f32ty f-f32ty = f-f32ty
 Frag-unren ρ (word wbool []) f-wbool = f-wbool
 Frag-unren ρ (f32 op ts) (f-f32 Fts) = f-f32 (FragL-unren ρ ts Fts)
+Frag-unren ρ ivl f-ivl = f-ivl
+Frag-unren ρ i0 f-i0 = f-i0
+Frag-unren ρ i1 f-i1 = f-i1
+Frag-unren ρ (pathP A a b) (f-pathP FA Fa Fb) =
+  f-pathP (Frag-unren (lift ρ) A FA) (Frag-unren ρ a Fa) (Frag-unren ρ b Fb)
+Frag-unren ρ (plam t) (f-plam Ft) = f-plam (Frag-unren (lift ρ) t Ft)
+Frag-unren ρ (papp p r) (f-papp Fp Fr) = f-papp (Frag-unren ρ p Fp) (Frag-unren ρ r Fr)
+Frag-unren ρ (coe r s A e) (f-coe Fr Fs FA Fe) =
+  f-coe (Frag-unren ρ r Fr) (Frag-unren ρ s Fs) (Frag-unren (lift ρ) A FA) (Frag-unren ρ e Fe)
+Frag-unren ρ (hcom r s A x u0 u1 c) (f-hcom Fr Fs FA Fx Fu0 Fu1 Fc) =
+  f-hcom (Frag-unren ρ r Fr) (Frag-unren ρ s Fs) (Frag-unren (lift ρ) A FA) (Frag-unren ρ x Fx)
+         (Frag-unren (lift ρ) u0 Fu0) (Frag-unren (lift ρ) u1 Fu1) (Frag-unren (lift ρ) c Fc)
 FragL-unren ρ [] fl-[] = fl-[]
 FragL-unren ρ (t ∷ ts) (fl-∷ Ft Fts) = fl-∷ (Frag-unren ρ t Ft) (FragL-unren ρ ts Fts)
 
@@ -241,9 +273,29 @@ Frag-sub s (f-ucons u) = f-ucons (Frag-sub s u)
 Frag-sub s f-f32ty = f-f32ty
 Frag-sub s f-wbool = f-wbool
 Frag-sub s (f-f32 ts) = f-f32 (FragL-sub s ts)
+Frag-sub s f-ivl = f-ivl
+Frag-sub s f-i0 = f-i0
+Frag-sub s f-i1 = f-i1
+Frag-sub s (f-pathP A a b) = f-pathP (Frag-sub (FragS-lifts s) A) (Frag-sub s a) (Frag-sub s b)
+Frag-sub s (f-plam t) = f-plam (Frag-sub (FragS-lifts s) t)
+Frag-sub s (f-papp p r) = f-papp (Frag-sub s p) (Frag-sub s r)
+Frag-sub s (f-coe r s′ A e) = f-coe (Frag-sub s r) (Frag-sub s s′) (Frag-sub (FragS-lifts s) A) (Frag-sub s e)
+Frag-sub s (f-hcom r s′ A x u0 u1 c) =
+  f-hcom (Frag-sub s r) (Frag-sub s s′) (Frag-sub (FragS-lifts s) A) (Frag-sub s x)
+         (Frag-sub (FragS-lifts s) u0) (Frag-sub (FragS-lifts s) u1) (Frag-sub (FragS-lifts s) c)
 
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)
+
+FragS-consσ : ∀ {m n} {e : Tm n} {τ : Fin m → Tm n} → Frag e → FragS τ → FragS (consσ e τ)
+FragS-consσ Fe _  zero    = Fe
+FragS-consσ _  Fτ (suc x) = Fτ x
+
+Frag-fstTm : ∀ {n} {e : Tm n} → Frag e → Frag (fstTm e)
+Frag-fstTm Fe = f-letp Fe f-var
+
+Frag-sndTm : ∀ {n} {e : Tm n} → Frag e → Frag (sndTm e)
+Frag-sndTm Fe = f-letp Fe f-var
 
 FragS-instσ : ∀ {n} {a : Tm n} → Frag a → FragS (instσ a)
 FragS-instσ Fa zero = Fa
@@ -310,3 +362,19 @@ FragCtx Γ = ∀ x → Frag (typOf Γ x)
 
 Frag-inst₂ : ∀ {n} {t : Tm (ℕ.suc (ℕ.suc n))} {a b} → Frag t → Frag a → Frag b → Frag (inst₂ t a b)
 Frag-inst₂ Ft Fa Fb = Frag-inst (Frag-inst Ft (Frag-wk Fb)) Fa
+
+Frag-wk₁ : ∀ {n} {B : Tm (ℕ.suc n)} → Frag B → Frag (wk₁ B)
+Frag-wk₁ = Frag-ren (lift suc)
+
+FragS-coeDomσ : ∀ {n} {xᵢ : Tm (ℕ.suc (ℕ.suc n))} → Frag xᵢ → FragS (coeDomσ xᵢ)
+FragS-coeDomσ Fx zero          = Fx
+FragS-coeDomσ Fx (suc zero)    = f-var
+FragS-coeDomσ Fx (suc (suc _)) = f-var
+
+Frag-coePi : ∀ {n} {r s : Tm n} {q} {B : Tm (ℕ.suc n)} {C : Tm (ℕ.suc (ℕ.suc n))} {f : Tm n}
+  → Frag r → Frag s → Frag B → Frag C → Frag f → Frag (coePi r s q B C f)
+Frag-coePi Fr Fs FB FC Ff =
+  f-lam (Frag-inst FB Fs)
+    (f-coe (Frag-wk Fr) (Frag-wk Fs)
+      (Frag-sub (FragS-coeDomσ (f-coe (Frag-wk (Frag-wk Fs)) f-var (Frag-wk₁ (Frag-wk₁ FB)) f-var)) FC)
+      (f-app (Frag-wk Ff) (f-coe (Frag-wk Fs) (Frag-wk Fr) (Frag-wk₁ FB) f-var)))

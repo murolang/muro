@@ -41,7 +41,7 @@ The name is `"<file> <def-name>"`: the book path as the suite renders it, one sp
 
 0.16.76 named the test `"<name> (<file>:<line>)"` and used that same string as the message. The name changed in 0.17.0 so a line shift does not change a CI history, a quarantine list, or an `--only` / `--exclude` filter. Regenerate the suite with `mix muro.gen`. The line stays in the message. The skip comment and the `skipped` line keep the 0.16.76 spelling, `name (file:line): reason`. The name is built in one place from the equation's origin, which today is that file.
 
-The function name is the spelling `Muro.Emit.elixir_names/1` gives that run, the same name the Elixir, NIF, OTP, and FSM outputs use. The arity is the number of non-erased binders of `f`. The assertion calls `impl.f(args)` or `impl.f()`. It does not call a hard-coded emitted module.
+The function name is the spelling `Muro.Emit.elixir_names/1` gives that run, the same name the Elixir, NIF, and OTP outputs use. The arity is the number of non-erased binders of `f`. The assertion calls `impl.f(args)` or `impl.f()`. It does not call a hard-coded emitted module.
 
 `f` from the file stem `rounding` is `round` when the Muro name is `round`. A hyphenated name whose fold is a function name is that fold (`golden-silence` is `golden_silence`). A reserved word is the same `muro__` spelling the Elixir backend emits.
 
@@ -305,7 +305,7 @@ A larger library, a `decide` of a key and a list whose silence and empty cases a
 ]
 ```
 
-`mix muro.emit impl.muro --backend exunit --imports` is the same collection. `--backend pytest`, `--backend rust-test`, `--backend csharp-test`, and `--backend fsharp-test` collect it too. `--imports` with `--backend elixir`, or with `c`, `rust`, `zig`, `asm`, `otp`, `fsm`, or `--node`, is an error: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`. `imports:` on a `kind: :elixir` entry is an error and names the entry index (`modules entry 1: imports: is only valid for kind: :exunit, kind: :pytest, kind: :rust_test, kind: :csharp_test, or kind: :fsharp_test`). A non-boolean is `imports: must be a boolean`.
+`mix muro.emit impl.muro --backend exunit --imports` is the same collection. `--backend pytest`, `--backend rust-test`, `--backend csharp-test`, and `--backend fsharp-test` collect it too. `--imports` with `--backend elixir`, or with `c`, `rust`, `zig`, `asm`, `otp`, or `--node`, is an error: `--imports is only valid with --backend exunit, --backend pytest, --backend rust-test, --backend csharp-test, or --backend fsharp-test`. `imports:` on a `kind: :elixir` entry is an error and names the entry index (`modules entry 1: imports: is only valid for kind: :exunit, kind: :pytest, kind: :rust_test, kind: :csharp_test, or kind: :fsharp_test`). A non-boolean is `imports: must be a boolean`.
 
 A `pkg:` import is a direct import like any other. The test is named with the file under the project root, `muro_deps/shared/wire.muro wire-ok`, not with the `pkg:` spelling. A `std:` import is named with its id, `std:bool.muro not-not`, and that id is not expanded to a path.
 
@@ -396,6 +396,6 @@ A candidate is only an `evidence` equation whose left-hand head is a name. Every
 
 A `run` param is a callback only at the head of a side, and only for a first-order type whose arguments are data. Library `run` definitions are not rewritten to call the adapter. An equation that reaches a param through one of them is skipped on the library, and becomes an ordinary test once an importing book has supplied that param and `imports:` is on, because the param then reduces. The name is `"<file> <def-name>"` so the line can move. `imports:` follows only the `import` lines of the book being emitted.
 
-A `run internal` the book does not call is still emitted as `defp` by the Elixir backend. The suite skips the equation and does not call that function. Compiling the emitted module then warns that the function is unused (`warning: function step/1 is unused`). A host that treats warnings as errors sees that warning from the emitted module.
+A `run internal` that no exported run reaches is not written by the Elixir backend, so the emitted module compiles without an unused function warning. The suite skips the equation and does not call that function. A book with a session or a choreography keeps every `run internal`, because its order checks call runs by name; there an unreached one still warns (`warning: function step/1 is unused`).
 
 Next: [Committed modules](gen.md).

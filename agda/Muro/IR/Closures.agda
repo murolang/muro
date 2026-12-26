@@ -148,6 +148,7 @@ layC unit = ok unitL
 layC typ = ok opaqueL
 layC empty = ok opaqueL
 layC (idt _ _ _) = ok opaqueL
+layC (pathP _ _ _) = ok opaqueL
 layC (var _) = ok opaqueL
 layC (pi q A B) = layPi (eqQty q erased) (layC A) (layC B)
 layC (ann e _) = layC e

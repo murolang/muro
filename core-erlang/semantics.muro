@@ -1,0 +1,1138 @@
+-- Core Erlang semantics for the subset the BEAM lowering accepts.
+-- Evaluation is fuel-bounded. b_err "out of fuel" is that bound.
+-- It is not a Core Erlang exception.
+-- Index 0 is the most recently bound value.
+-- A variable pattern binds. A wild pattern does not.
+-- An alias binds the scrutinee, then the inner pattern, so the inner
+-- bindings are the nearer indices.
+-- A map pattern key is a literal BVal. Extra map keys still match.
+-- Local calls are fuel-bounded applications of a module function.
+-- One gen_server step pops the head of one mailbox. The bounded search
+-- over client schedules is the Elixir explorer, not this book.
+-- c_case is one scrutinee and one pattern. c_if is zero scrutinees and
+-- the error if_clause. c_mcase is a list of scrutinees, and each clause
+-- pattern is a spine (c_pspine, c_pend). A values expression of two or
+-- more elements is a tuple. A multi-value case matches the list of those
+-- values, and it does not match a tuple pattern against that list.
+import "fragment.muro"
+
+data CTerm : Type where
+  c_int : Π (+ n : I64) → CTerm
+  c_atom : Π (+ s : String) → CTerm
+  c_nil : CTerm
+  c_var : Π (+ i : Nat) → CTerm
+  c_cons : Π (+ h : CTerm) → Π (+ t : CTerm) → CTerm
+  c_tuple : Π (+ xs : CTerm) → CTerm
+  c_spine : Π (+ h : CTerm) → Π (+ t : CTerm) → CTerm
+  c_end : CTerm
+  c_map : CTerm
+  c_let : Π (+ rhs : CTerm) → Π (+ body : CTerm) → CTerm
+  c_letn : Π (+ rhs : CTerm) → Π (+ body : CTerm) → CTerm
+  c_seq : Π (+ a : CTerm) → Π (+ b : CTerm) → CTerm
+  c_try : Π (+ g : CTerm) → CTerm
+  c_uop : Π (+ op : UOp) → Π (+ a : CTerm) → CTerm
+  c_bop : Π (+ op : BOp) → Π (+ a : CTerm) → Π (+ b : CTerm) → CTerm
+  c_top : Π (+ op : TOp) → Π (+ a : CTerm) → Π (+ b : CTerm) → Π (+ c : CTerm) → CTerm
+  c_values : Π (+ xs : CTerm) → CTerm
+  c_case : Π (+ scrut : CTerm) → Π (+ clauses : CTerm) → CTerm
+  c_if : Π (+ clauses : CTerm) → CTerm
+  c_mcase : Π (+ scruts : CTerm) → Π (+ clauses : CTerm) → CTerm
+  c_clauses : Π (+ pat : CTerm) → Π (+ guard : CTerm) → Π (+ body : CTerm) → Π (+ rest : CTerm) → CTerm
+  c_noclause : Π (+ tag : String) → CTerm
+  c_fail : Π (+ tag : String) → CTerm
+  c_field : Π (+ name : String) → Π (+ target : CTerm) → CTerm
+  c_apply : Π (+ name : String) → Π (+ arity : Nat) → Π (+ args : CTerm) → CTerm
+  c_pwild : CTerm
+  c_pvar : CTerm
+  c_palias : Π (+ p : CTerm) → CTerm
+  c_pint : Π (+ n : I64) → CTerm
+  c_patom : Π (+ s : String) → CTerm
+  c_pnil : CTerm
+  c_pcons : Π (+ h : CTerm) → Π (+ t : CTerm) → CTerm
+  c_ptuple : Π (+ ps : CTerm) → CTerm
+  c_pspine : Π (+ h : CTerm) → Π (+ t : CTerm) → CTerm
+  c_pend : CTerm
+  c_pmap : Π (+ kvs : CTerm) → CTerm
+  c_pkv : Π (+ k : BVal) → Π (+ p : CTerm) → Π (+ rest : CTerm) → CTerm
+  c_pkend : CTerm
+  c_pempty : CTerm
+
+data Mod : Type where
+  m_fun : Π (+ name : String) → Π (+ arity : Nat) → Π (+ body : CTerm) → Π (+ rest : Mod) → Mod
+  m_end : Mod
+
+data PAns : Type where
+  p_yes : Π (+ env : Env) → PAns
+  p_no : PAns
+  p_err : Π (+ msg : String) → PAns
+
+data Msg : Type where
+  msg_call : Π (+ client : String) → Π (+ payload : BVal) → Msg
+  msg_cast : Π (+ client : String) → Π (+ payload : BVal) → Msg
+
+data Mail : Type where
+  box_empty : Mail
+  box_msg : Π (+ m : Msg) → Π (+ rest : Mail) → Mail
+
+data GStep : Type where
+  g_reply : Π (+ reply : BVal) → Π (+ state : BVal) → Π (+ rest : Mail) → GStep
+  g_noreply : Π (+ state : BVal) → Π (+ rest : Mail) → GStep
+  g_idle : Π (+ state : BVal) → GStep
+  g_err : Π (+ msg : String) → GStep
+
+data Two : Type where
+  two_ok : Π (+ a : BVal) → Π (+ b : BVal) → Two
+  two_bad : Π (+ msg : String) → Two
+
+data Three : Type where
+  three_ok : Π (+ a : BVal) → Π (+ b : BVal) → Π (+ c : BVal) → Three
+  three_bad : Π (+ msg : String) → Three
+
+def nat_eq : run Π (n : Nat) → Π (m : Nat) → WBool :=
+  λ (n : Nat) → λ (m : Nat) →
+    match n motive (λ _ → WBool)
+      | 0 =>
+        (match m motive (λ _ → WBool)
+          | 0 => wtrue
+          | suc _ => wfalse)
+      | suc n1 =>
+        (match m motive (λ _ → WBool)
+          | 0 => wfalse
+          | suc m1 => nat_eq n1 m1)
+
+def lookup_fun : run Π (mod : Mod) → Π (+ name : String) → Π (+ arity : Nat) → CTerm :=
+  λ (mod : Mod) → λ (+ name : String) → λ (+ arity : Nat) →
+    match mod motive (λ _ → CTerm)
+      | m_fun n ar body rest =>
+        (match strEq n name motive (λ _ → CTerm)
+          | wtrue =>
+            (match nat_eq ar arity motive (λ _ → CTerm)
+              | wtrue => body
+              | wfalse => lookup_fun rest name arity)
+          | wfalse => lookup_fun rest name arity)
+      | m_end => c_fail "undef"
+
+def bind_spine : run Π (+ env : Env) → Π (+ spine : BVal) → Env :=
+  λ (+ env : Env) → λ (+ spine : BVal) →
+    match spine motive (λ _ → Env)
+      | b_int _ => env
+      | b_atom _ => env
+      | b_nil => env
+      | b_cons h t => bind_spine (env_cons h env) t
+      | b_tuple _ => env
+      | b_map _ => env
+      | b_kv _ _ _ => env
+      | b_err _ => env
+
+def is_end : run Π (e : CTerm) → WBool :=
+  λ (e : CTerm) →
+    match e motive (λ _ → WBool)
+      | c_int x0 => wfalse
+      | c_atom x0 => wfalse
+      | c_nil => wfalse
+      | c_var x0 => wfalse
+      | c_cons x0 x1 => wfalse
+      | c_tuple x0 => wfalse
+      | c_spine x0 x1 => wfalse
+      | c_end => wtrue
+      | c_map => wfalse
+      | c_let x0 x1 => wfalse
+      | c_letn x0 x1 => wfalse
+      | c_seq x0 x1 => wfalse
+      | c_try x0 => wfalse
+      | c_uop x0 x1 => wfalse
+      | c_bop x0 x1 x2 => wfalse
+      | c_top x0 x1 x2 x3 => wfalse
+      | c_values x0 => wfalse
+      | c_case x0 x1 => wfalse
+      | c_if x0 => wfalse
+      | c_mcase x0 x1 => wfalse
+      | c_clauses x0 x1 x2 x3 => wfalse
+      | c_noclause x0 => wfalse
+      | c_fail x0 => wfalse
+      | c_field x0 x1 => wfalse
+      | c_apply x0 x1 x2 => wfalse
+      | c_pwild => wfalse
+      | c_pvar => wfalse
+      | c_palias x0 => wfalse
+      | c_pint x0 => wfalse
+      | c_patom x0 => wfalse
+      | c_pnil => wfalse
+      | c_pcons x0 x1 => wfalse
+      | c_ptuple x0 => wfalse
+      | c_pspine x0 x1 => wfalse
+      | c_pend => wfalse
+      | c_pmap x0 => wfalse
+      | c_pkv x0 x1 x2 => wfalse
+      | c_pkend => wfalse
+      | c_pempty => wfalse
+
+-- A guard error fails the clause, except signed overflow and the fuel bound.
+def guard_of : run Π (+ v : BVal) → BGuard :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BGuard)
+      | b_int _ => b_is_true v
+      | b_atom _ => b_is_true v
+      | b_nil => b_is_true v
+      | b_cons _ _ => b_is_true v
+      | b_tuple _ => b_is_true v
+      | b_map _ => b_is_true v
+      | b_kv _ _ _ => b_is_true v
+      | b_err e =>
+        (match strEq e "out of fuel" motive (λ _ → BGuard)
+          | wtrue => b_abort e
+          | wfalse =>
+            (match strEq e "overflow" motive (λ _ → BGuard)
+              | wtrue => b_abort e
+              | wfalse => b_is_true v))
+
+-- Guard try catches exceptions as false, except signed overflow and the fuel bound.
+def catch_guard : run Π (+ v : BVal) → BVal :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BVal)
+      | b_int _ => v
+      | b_atom _ => v
+      | b_nil => v
+      | b_cons _ _ => v
+      | b_tuple _ => v
+      | b_map _ => v
+      | b_kv _ _ _ => v
+      | b_err e =>
+        (match strEq e "out of fuel" motive (λ _ → BVal)
+          | wtrue => b_err e
+          | wfalse => b_guard_err e)
+
+def ceval : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (e : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (e : CTerm) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match e motive (λ _ → BVal)
+          | c_int n => b_int n
+          | c_atom s => b_atom s
+          | c_nil => b_nil
+          | c_var i => env_get env i
+          | c_cons h t => b_mk_cons (ceval f mod h env) (ceval f mod t env)
+          | c_tuple xs => b_mk_tuple (ceval f mod xs env)
+          | c_spine h t => b_mk_cons (ceval f mod h env) (ceval f mod t env)
+          | c_end => b_nil
+          | c_map => b_map b_nil
+          | c_let rhs body => b_bind (ceval f mod rhs env) (λ (+ v : BVal) → ceval f mod body (env_cons v env))
+          | c_letn rhs body => letn_go f mod (ceval f mod rhs env) body env
+          | c_seq a b => b_bind (ceval f mod a env) (λ (+ _v : BVal) → ceval f mod b env)
+          | c_try g => catch_guard (ceval f mod g env)
+          | c_uop op a => apply_uop op (ceval f mod a env)
+          | c_bop op a b => apply_bop op (ceval f mod a env) (ceval f mod b env)
+          | c_top op a b c => apply_top op (ceval f mod a env) (ceval f mod b env) (ceval f mod c env)
+          | c_values xs => values_go f mod xs env
+          | c_case scrut clauses => case_go f mod (ceval f mod scrut env) clauses env
+          | c_if clauses => try_clauses f mod clauses b_nil env "if_clause"
+          | c_mcase scruts clauses => mcase_go f mod scruts clauses env
+          | c_clauses pat guard body rest => b_err "bad_expr"
+          | c_noclause tag => b_err "bad_expr"
+          | c_fail tag => b_err tag
+          | c_field name target => b_map_get2 (b_atom name) (ceval f mod target env)
+          | c_apply name arity args => apply_go f mod name arity (ceval f mod args env)
+          | c_pwild => b_err "bad_expr"
+          | c_pvar => b_err "bad_expr"
+          | c_palias p => b_err "bad_expr"
+          | c_pint n => b_err "bad_expr"
+          | c_patom s => b_err "bad_expr"
+          | c_pnil => b_err "bad_expr"
+          | c_pcons h t => b_err "bad_expr"
+          | c_ptuple ps => b_err "bad_expr"
+          | c_pspine h t => b_err "bad_expr"
+          | c_pend => b_err "bad_expr"
+          | c_pmap kvs => b_err "bad_expr"
+          | c_pkv k p rest => b_err "bad_expr"
+          | c_pkend => b_err "bad_expr"
+          | c_pempty => b_err "bad_expr")
+
+def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) → Π (+ val : BVal) → Π (+ env : Env) → PAns :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (pat : CTerm) → λ (+ val : BVal) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → PAns)
+      | 0 => p_err "out of fuel"
+      | suc f =>
+        (match pat motive (λ _ → PAns)
+          | c_int n => p_err "bad_pat"
+          | c_atom s => p_err "bad_pat"
+          | c_nil => p_err "bad_pat"
+          | c_var i => p_err "bad_pat"
+          | c_cons h t => p_err "bad_pat"
+          | c_tuple xs => p_err "bad_pat"
+          | c_spine h t => p_err "bad_pat"
+          | c_end => p_err "bad_pat"
+          | c_map => p_err "bad_pat"
+          | c_let rhs body => p_err "bad_pat"
+          | c_letn rhs body => p_err "bad_pat"
+          | c_seq a b => p_err "bad_pat"
+          | c_try g => p_err "bad_pat"
+          | c_uop op a => p_err "bad_pat"
+          | c_bop op a b => p_err "bad_pat"
+          | c_top op a b c => p_err "bad_pat"
+          | c_values xs => p_err "bad_pat"
+          | c_case scrut clauses => p_err "bad_pat"
+          | c_if clauses => p_err "bad_pat"
+          | c_mcase scruts clauses => p_err "bad_pat"
+          | c_clauses pat guard body rest => p_err "bad_pat"
+          | c_noclause tag => p_err "bad_pat"
+          | c_fail tag => p_err "bad_pat"
+          | c_field name target => p_err "bad_pat"
+          | c_apply name arity args => p_err "bad_pat"
+          | c_pwild => p_yes env
+          | c_pvar => p_yes (env_cons val env)
+          | c_palias p => pmatch f mod p val (env_cons val env)
+          | c_pint n => (match val motive (λ _ → PAns)
+              | b_int m =>
+                (match eqi m n motive (λ _ → PAns)
+                  | wtrue => p_yes env
+                  | wfalse => p_no)
+              | b_atom x0 => p_no
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_patom s => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom t =>
+                (match strEq t s motive (λ _ → PAns)
+                  | wtrue => p_yes env
+                  | wfalse => p_no)
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_pnil => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom x0 => p_no
+              | b_nil => p_yes env
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_pcons h t => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom x0 => p_no
+              | b_nil => p_no
+              | b_cons vh vt =>
+                (match pmatch f mod h vh env motive (λ _ → PAns)
+                  | p_yes env1 => pmatch f mod t vt env1
+                  | p_no => p_no
+                  | p_err msg1 => p_err msg1)
+              | b_tuple x0 => p_no
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_ptuple ps => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom x0 => p_no
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple xs => pmatch_spine f mod ps xs env
+              | b_map x0 => p_no
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_pspine h t => p_err "bad_pat"
+          | c_pend => p_err "bad_pat"
+          | c_pmap kvs => (match val motive (λ _ → PAns)
+              | b_int x0 => p_no
+              | b_atom x0 => p_no
+              | b_nil => p_no
+              | b_cons x0 x1 => p_no
+              | b_tuple x0 => p_no
+              | b_map es => pmatch_kvs f mod kvs es env
+              | b_kv x0 x1 x2 => p_no
+              | b_err msg => p_err msg)
+          | c_pkv k p rest => p_err "bad_pat"
+          | c_pkend => p_err "bad_pat"
+          | c_pempty => p_yes env)
+
+def try_clauses : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (clauses : CTerm) → Π (+ scrut : BVal) → Π (+ env : Env) → Π (+ err : String) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (clauses : CTerm) → λ (+ scrut : BVal) → λ (+ env : Env) → λ (+ err : String) →
+   
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match clauses motive (λ _ → BVal)
+          | c_int n => b_err err
+          | c_atom s => b_err err
+          | c_nil => b_err err
+          | c_var i => b_err err
+          | c_cons h t => b_err err
+          | c_tuple xs => b_err err
+          | c_spine h t => b_err err
+          | c_end => b_err err
+          | c_map => b_err err
+          | c_let rhs body => b_err err
+          | c_letn rhs body => b_err err
+          | c_seq a b => b_err err
+          | c_try g => b_err err
+          | c_uop op a => b_err err
+          | c_bop op a b => b_err err
+          | c_top op a b c => b_err err
+          | c_values xs => b_err err
+          | c_case scrut clauses => b_err err
+          | c_if clauses => b_err err
+          | c_mcase scruts clauses => b_err err
+          | c_clauses pat guard body rest => (match pmatch f mod pat scrut env motive (λ _ → BVal)
+              | p_yes env1 =>
+                (match guard_of (ceval f mod guard env1) motive (λ _ → BVal)
+                  | b_pass => ceval f mod body env1
+                  | b_fail => try_clauses f mod rest scrut env err
+                  | b_abort msg => b_err msg)
+              | p_no => try_clauses f mod rest scrut env err
+              | p_err msg => b_err msg)
+          | c_noclause tag => b_err tag
+          | c_fail tag => b_err err
+          | c_field name target => b_err err
+          | c_apply name arity args => b_err err
+          | c_pwild => b_err err
+          | c_pvar => b_err err
+          | c_palias p => b_err err
+          | c_pint n => b_err err
+          | c_patom s => b_err err
+          | c_pnil => b_err err
+          | c_pcons h t => b_err err
+          | c_ptuple ps => b_err err
+          | c_pspine h t => b_err err
+          | c_pend => b_err err
+          | c_pmap kvs => b_err err
+          | c_pkv k p rest => b_err err
+          | c_pkend => b_err err
+          | c_pempty => b_err err)
+
+def values_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (xs : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (xs : CTerm) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match xs motive (λ _ → BVal)
+          | c_int n => b_err "bad_values"
+          | c_atom s => b_err "bad_values"
+          | c_nil => b_err "bad_values"
+          | c_var i => b_err "bad_values"
+          | c_cons h t => b_err "bad_values"
+          | c_tuple xs => b_err "bad_values"
+          | c_spine h t => (match is_end t motive (λ _ → BVal)
+              | wtrue => ceval f mod h env
+              | wfalse => b_mk_tuple (ceval f mod (c_spine h t) env))
+          | c_end => b_nil
+          | c_map => b_err "bad_values"
+          | c_let rhs body => b_err "bad_values"
+          | c_letn rhs body => b_err "bad_values"
+          | c_seq a b => b_err "bad_values"
+          | c_try g => b_err "bad_values"
+          | c_uop op a => b_err "bad_values"
+          | c_bop op a b => b_err "bad_values"
+          | c_top op a b c => b_err "bad_values"
+          | c_values xs => b_err "bad_values"
+          | c_case scrut clauses => b_err "bad_values"
+          | c_if clauses => b_err "bad_values"
+          | c_mcase scruts clauses => b_err "bad_values"
+          | c_clauses pat guard body rest => b_err "bad_values"
+          | c_noclause tag => b_err "bad_values"
+          | c_fail tag => b_err "bad_values"
+          | c_field name target => b_err "bad_values"
+          | c_apply name arity args => b_err "bad_values"
+          | c_pwild => b_err "bad_values"
+          | c_pvar => b_err "bad_values"
+          | c_palias p => b_err "bad_values"
+          | c_pint n => b_err "bad_values"
+          | c_patom s => b_err "bad_values"
+          | c_pnil => b_err "bad_values"
+          | c_pcons h t => b_err "bad_values"
+          | c_ptuple ps => b_err "bad_values"
+          | c_pspine h t => b_err "bad_values"
+          | c_pend => b_err "bad_values"
+          | c_pmap kvs => b_err "bad_values"
+          | c_pkv k p rest => b_err "bad_values"
+          | c_pkend => b_err "bad_values"
+          | c_pempty => b_err "bad_values")
+
+
+def letn_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ v : BVal) → Π (+ body : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ v : BVal) → λ (+ body : CTerm) → λ (+ env : Env) →
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match v motive (λ _ → BVal)
+          | b_int _ => b_err "badmatch"
+          | b_atom _ => b_err "badmatch"
+          | b_nil => b_err "badmatch"
+          | b_cons _ _ => b_err "badmatch"
+          | b_tuple xs => ceval f mod body (bind_spine env xs)
+          | b_map _ => b_err "badmatch"
+          | b_kv _ _ _ => b_err "badmatch"
+          | b_err msg => b_err msg)
+
+def case_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ v : BVal) → Π (+ clauses : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ v : BVal) → λ (+ clauses : CTerm) → λ (+ env : Env) →
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match v motive (λ _ → BVal)
+          | b_int n => try_clauses f mod clauses (b_int n) env "case_clause"
+          | b_atom s => try_clauses f mod clauses (b_atom s) env "case_clause"
+          | b_nil => try_clauses f mod clauses b_nil env "case_clause"
+          | b_cons h t => try_clauses f mod clauses (b_cons h t) env "case_clause"
+          | b_tuple xs => try_clauses f mod clauses (b_tuple xs) env "case_clause"
+          | b_map es => try_clauses f mod clauses (b_map es) env "case_clause"
+          | b_kv k v0 r => try_clauses f mod clauses (b_kv k v0 r) env "case_clause"
+          | b_err msg => b_err msg)
+
+def apply_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ name : String) → Π (+ arity : Nat) → Π (+ spine : BVal) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ name : String) → λ (+ arity : Nat) → λ (+ spine : BVal) →
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match spine motive (λ _ → BVal)
+          | b_int _ => b_err "bad_args"
+          | b_atom _ => b_err "bad_args"
+          | b_nil => ceval f mod (lookup_fun mod name arity) env_nil
+          | b_cons h t => ceval f mod (lookup_fun mod name arity) (bind_spine env_nil (b_cons h t))
+          | b_tuple _ => b_err "bad_args"
+          | b_map _ => b_err "bad_args"
+          | b_kv _ _ _ => b_err "bad_args"
+          | b_err msg => b_err msg)
+
+
+def pmatch_spine : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (ps : CTerm) → Π (+ xs : BVal) → Π (+ env : Env) → PAns :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (ps : CTerm) → λ (+ xs : BVal) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → PAns)
+      | 0 => p_err "out of fuel"
+      | suc f =>
+        (match ps motive (λ _ → PAns)
+          | c_int n => p_err "bad_pat"
+          | c_atom s => p_err "bad_pat"
+          | c_nil => p_err "bad_pat"
+          | c_var i => p_err "bad_pat"
+          | c_cons h t => p_err "bad_pat"
+          | c_tuple xs => p_err "bad_pat"
+          | c_spine h t => p_err "bad_pat"
+          | c_end => p_err "bad_pat"
+          | c_map => p_err "bad_pat"
+          | c_let rhs body => p_err "bad_pat"
+          | c_letn rhs body => p_err "bad_pat"
+          | c_seq a b => p_err "bad_pat"
+          | c_try g => p_err "bad_pat"
+          | c_uop op a => p_err "bad_pat"
+          | c_bop op a b => p_err "bad_pat"
+          | c_top op a b c => p_err "bad_pat"
+          | c_values xs => p_err "bad_pat"
+          | c_case scrut clauses => p_err "bad_pat"
+          | c_if clauses => p_err "bad_pat"
+          | c_mcase scruts clauses => p_err "bad_pat"
+          | c_clauses pat guard body rest => p_err "bad_pat"
+          | c_noclause tag => p_err "bad_pat"
+          | c_fail tag => p_err "bad_pat"
+          | c_field name target => p_err "bad_pat"
+          | c_apply name arity args => p_err "bad_pat"
+          | c_pwild => p_err "bad_pat"
+          | c_pvar => p_err "bad_pat"
+          | c_palias p => p_err "bad_pat"
+          | c_pint n => p_err "bad_pat"
+          | c_patom s => p_err "bad_pat"
+          | c_pnil => p_err "bad_pat"
+          | c_pcons h t => p_err "bad_pat"
+          | c_ptuple ps => p_err "bad_pat"
+          | c_pspine h t => (match xs motive (λ _ → PAns)
+              | b_int _ => p_no
+              | b_atom _ => p_no
+              | b_nil => p_no
+              | b_cons vh vt =>
+                (match pmatch f mod h vh env motive (λ _ → PAns)
+                  | p_yes env1 => pmatch_spine f mod t vt env1
+                  | p_no => p_no
+                  | p_err msg => p_err msg)
+              | b_tuple _ => p_no
+              | b_map _ => p_no
+              | b_kv _ _ _ => p_no
+              | b_err msg => p_err msg)
+          | c_pend => (match xs motive (λ _ → PAns)
+              | b_int _ => p_no
+              | b_atom _ => p_no
+              | b_nil => p_yes env
+              | b_cons _ _ => p_no
+              | b_tuple _ => p_no
+              | b_map _ => p_no
+              | b_kv _ _ _ => p_no
+              | b_err msg => p_err msg)
+          | c_pmap kvs => p_err "bad_pat"
+          | c_pkv k p rest => p_err "bad_pat"
+          | c_pkend => p_err "bad_pat"
+          | c_pempty => p_err "bad_pat")
+
+def pmatch_kvs : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (kvs : CTerm) → Π (+ es : BVal) → Π (+ env : Env) → PAns :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (kvs : CTerm) → λ (+ es : BVal) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → PAns)
+      | 0 => p_err "out of fuel"
+      | suc f =>
+        (match kvs motive (λ _ → PAns)
+          | c_int n => p_err "bad_pat"
+          | c_atom s => p_err "bad_pat"
+          | c_nil => p_err "bad_pat"
+          | c_var i => p_err "bad_pat"
+          | c_cons h t => p_err "bad_pat"
+          | c_tuple xs => p_err "bad_pat"
+          | c_spine h t => p_err "bad_pat"
+          | c_end => p_err "bad_pat"
+          | c_map => p_err "bad_pat"
+          | c_let rhs body => p_err "bad_pat"
+          | c_letn rhs body => p_err "bad_pat"
+          | c_seq a b => p_err "bad_pat"
+          | c_try g => p_err "bad_pat"
+          | c_uop op a => p_err "bad_pat"
+          | c_bop op a b => p_err "bad_pat"
+          | c_top op a b c => p_err "bad_pat"
+          | c_values xs => p_err "bad_pat"
+          | c_case scrut clauses => p_err "bad_pat"
+          | c_if clauses => p_err "bad_pat"
+          | c_mcase scruts clauses => p_err "bad_pat"
+          | c_clauses pat guard body rest => p_err "bad_pat"
+          | c_noclause tag => p_err "bad_pat"
+          | c_fail tag => p_err "bad_pat"
+          | c_field name target => p_err "bad_pat"
+          | c_apply name arity args => p_err "bad_pat"
+          | c_pwild => p_err "bad_pat"
+          | c_pvar => p_err "bad_pat"
+          | c_palias p => p_err "bad_pat"
+          | c_pint n => p_err "bad_pat"
+          | c_patom s => p_err "bad_pat"
+          | c_pnil => p_err "bad_pat"
+          | c_pcons h t => p_err "bad_pat"
+          | c_ptuple ps => p_err "bad_pat"
+          | c_pspine h t => p_err "bad_pat"
+          | c_pend => p_err "bad_pat"
+          | c_pmap kvs => p_err "bad_pat"
+          | c_pkv k p rest => (match b_kv_find es k motive (λ _ → PAns)
+              | b_none => p_no
+              | b_some v =>
+                (match pmatch f mod p v env motive (λ _ → PAns)
+                  | p_yes env1 => pmatch_kvs f mod rest es env1
+                  | p_no => p_no
+                  | p_err msg => p_err msg))
+          | c_pkend => p_yes env
+          | c_pempty => p_err "bad_pat")
+
+def eval_list : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (xs : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (xs : CTerm) → λ (+ env : Env) →
+   
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match xs motive (λ _ → BVal)
+          | c_int n => b_err "bad_values"
+          | c_atom s => b_err "bad_values"
+          | c_nil => b_err "bad_values"
+          | c_var i => b_err "bad_values"
+          | c_cons h t => b_err "bad_values"
+          | c_tuple xs => b_err "bad_values"
+          | c_spine h t => b_mk_cons (ceval f mod h env) (eval_list f mod t env)
+          | c_end => b_nil
+          | c_map => b_err "bad_values"
+          | c_let rhs body => b_err "bad_values"
+          | c_letn rhs body => b_err "bad_values"
+          | c_seq a b => b_err "bad_values"
+          | c_try g => b_err "bad_values"
+          | c_uop op a => b_err "bad_values"
+          | c_bop op a b => b_err "bad_values"
+          | c_top op a b c => b_err "bad_values"
+          | c_values xs => b_err "bad_values"
+          | c_case scrut clauses => b_err "bad_values"
+          | c_if clauses => b_err "bad_values"
+          | c_mcase scruts clauses => b_err "bad_values"
+          | c_clauses pat guard body rest => b_err "bad_values"
+          | c_noclause tag => b_err "bad_values"
+          | c_fail tag => b_err "bad_values"
+          | c_field name target => b_err "bad_values"
+          | c_apply name arity args => b_err "bad_values"
+          | c_pwild => b_err "bad_values"
+          | c_pvar => b_err "bad_values"
+          | c_palias p => b_err "bad_values"
+          | c_pint n => b_err "bad_values"
+          | c_patom s => b_err "bad_values"
+          | c_pnil => b_err "bad_values"
+          | c_pcons h t => b_err "bad_values"
+          | c_ptuple ps => b_err "bad_values"
+          | c_pspine h t => b_err "bad_values"
+          | c_pend => b_err "bad_values"
+          | c_pmap kvs => b_err "bad_values"
+          | c_pkv k p rest => b_err "bad_values"
+          | c_pkend => b_err "bad_values"
+          | c_pempty => b_err "bad_values")
+
+def try_mclauses : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (clauses : CTerm) → Π (+ scrut : BVal) → Π (+ env : Env) → Π (+ err : String) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (clauses : CTerm) → λ (+ scrut : BVal) → λ (+ env : Env) → λ (+ err : String) →
+   
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match clauses motive (λ _ → BVal)
+          | c_int n => b_err err
+          | c_atom s => b_err err
+          | c_nil => b_err err
+          | c_var i => b_err err
+          | c_cons h t => b_err err
+          | c_tuple xs => b_err err
+          | c_spine h t => b_err err
+          | c_end => b_err err
+          | c_map => b_err err
+          | c_let rhs body => b_err err
+          | c_letn rhs body => b_err err
+          | c_seq a b => b_err err
+          | c_try g => b_err err
+          | c_uop op a => b_err err
+          | c_bop op a b => b_err err
+          | c_top op a b c => b_err err
+          | c_values xs => b_err err
+          | c_case scrut clauses => b_err err
+          | c_if clauses => b_err err
+          | c_mcase scruts clauses => b_err err
+          | c_clauses pat guard body rest => (match pmatch_spine f mod pat scrut env motive (λ _ → BVal)
+              | p_yes env1 =>
+                (match guard_of (ceval f mod guard env1) motive (λ _ → BVal)
+                  | b_pass => ceval f mod body env1
+                  | b_fail => try_mclauses f mod rest scrut env err
+                  | b_abort msg => b_err msg)
+              | p_no => try_mclauses f mod rest scrut env err
+              | p_err msg => b_err msg)
+          | c_noclause tag => b_err tag
+          | c_fail tag => b_err err
+          | c_field name target => b_err err
+          | c_apply name arity args => b_err err
+          | c_pwild => b_err err
+          | c_pvar => b_err err
+          | c_palias p => b_err err
+          | c_pint n => b_err err
+          | c_patom s => b_err err
+          | c_pnil => b_err err
+          | c_pcons h t => b_err err
+          | c_ptuple ps => b_err err
+          | c_pspine h t => b_err err
+          | c_pend => b_err err
+          | c_pmap kvs => b_err err
+          | c_pkv k p rest => b_err err
+          | c_pkend => b_err err
+          | c_pempty => b_err err)
+
+def mcase_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ scruts : CTerm) → Π (+ clauses : CTerm) → Π (+ env : Env) → BVal :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ scruts : CTerm) → λ (+ clauses : CTerm) → λ (+ env : Env) →
+    match fuel motive (λ _ → BVal)
+      | 0 => b_err "out of fuel"
+      | suc f =>
+        (match eval_list f mod scruts env motive (λ _ → BVal)
+          | b_int _ => b_err "bad_values"
+          | b_atom _ => b_err "bad_values"
+          | b_nil => try_mclauses f mod clauses b_nil env "case_clause"
+          | b_cons h t => try_mclauses f mod clauses (b_cons h t) env "case_clause"
+          | b_tuple _ => b_err "bad_values"
+          | b_map _ => b_err "bad_values"
+          | b_kv _ _ _ => b_err "bad_values"
+          | b_err msg => b_err msg)
+
+
+def split2_spine : run Π (+ xs : BVal) → Two :=
+  λ (+ xs : BVal) →
+    match xs motive (λ _ → Two)
+      | b_int _ => two_bad "bad_return"
+      | b_atom _ => two_bad "bad_return"
+      | b_nil => two_bad "bad_return"
+      | b_cons a rest =>
+        (match rest motive (λ _ → Two)
+          | b_int _ => two_bad "bad_return"
+          | b_atom _ => two_bad "bad_return"
+          | b_nil => two_bad "bad_return"
+          | b_cons b tl0 =>
+            (match tl0 motive (λ _ → Two)
+              | b_int _ => two_bad "bad_return"
+              | b_atom _ => two_bad "bad_return"
+              | b_nil => two_ok a b
+              | b_cons _ _ => two_bad "bad_return"
+              | b_tuple _ => two_bad "bad_return"
+              | b_map _ => two_bad "bad_return"
+              | b_kv _ _ _ => two_bad "bad_return"
+              | b_err msg => two_bad msg)
+          | b_tuple _ => two_bad "bad_return"
+          | b_map _ => two_bad "bad_return"
+          | b_kv _ _ _ => two_bad "bad_return"
+          | b_err msg => two_bad msg)
+      | b_tuple _ => two_bad "bad_return"
+      | b_map _ => two_bad "bad_return"
+      | b_kv _ _ _ => two_bad "bad_return"
+      | b_err msg => two_bad msg
+
+def split2 : run Π (+ v : BVal) → Two :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → Two)
+      | b_int _ => two_bad "bad_return"
+      | b_atom _ => two_bad "bad_return"
+      | b_nil => two_bad "bad_return"
+      | b_cons _ _ => two_bad "bad_return"
+      | b_tuple xs => split2_spine xs
+      | b_map _ => two_bad "bad_return"
+      | b_kv _ _ _ => two_bad "bad_return"
+      | b_err msg => two_bad msg
+
+def split3_spine : run Π (+ xs : BVal) → Three :=
+  λ (+ xs : BVal) →
+    match xs motive (λ _ → Three)
+      | b_int _ => three_bad "bad_return"
+      | b_atom _ => three_bad "bad_return"
+      | b_nil => three_bad "bad_return"
+      | b_cons a rest =>
+        (match rest motive (λ _ → Three)
+          | b_int _ => three_bad "bad_return"
+          | b_atom _ => three_bad "bad_return"
+          | b_nil => three_bad "bad_return"
+          | b_cons b rest2 =>
+            (match rest2 motive (λ _ → Three)
+              | b_int _ => three_bad "bad_return"
+              | b_atom _ => three_bad "bad_return"
+              | b_nil => three_bad "bad_return"
+              | b_cons c tl0 =>
+                (match tl0 motive (λ _ → Three)
+                  | b_int _ => three_bad "bad_return"
+                  | b_atom _ => three_bad "bad_return"
+                  | b_nil => three_ok a b c
+                  | b_cons _ _ => three_bad "bad_return"
+                  | b_tuple _ => three_bad "bad_return"
+                  | b_map _ => three_bad "bad_return"
+                  | b_kv _ _ _ => three_bad "bad_return"
+                  | b_err msg => three_bad msg)
+              | b_tuple _ => three_bad "bad_return"
+              | b_map _ => three_bad "bad_return"
+              | b_kv _ _ _ => three_bad "bad_return"
+              | b_err msg => three_bad msg)
+          | b_tuple _ => three_bad "bad_return"
+          | b_map _ => three_bad "bad_return"
+          | b_kv _ _ _ => three_bad "bad_return"
+          | b_err msg => three_bad msg)
+      | b_tuple _ => three_bad "bad_return"
+      | b_map _ => three_bad "bad_return"
+      | b_kv _ _ _ => three_bad "bad_return"
+      | b_err msg => three_bad msg
+
+def split3 : run Π (+ v : BVal) → Three :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → Three)
+      | b_int _ => three_bad "bad_return"
+      | b_atom _ => three_bad "bad_return"
+      | b_nil => three_bad "bad_return"
+      | b_cons _ _ => three_bad "bad_return"
+      | b_tuple xs => split3_spine xs
+      | b_map _ => three_bad "bad_return"
+      | b_kv _ _ _ => three_bad "bad_return"
+      | b_err msg => three_bad msg
+
+def atom_is : run Π (+ v : BVal) → Π (+ s : String) → WBool :=
+  λ (+ v : BVal) → λ (+ s : String) →
+    match v motive (λ _ → WBool)
+      | b_int _ => wfalse
+      | b_atom t => strEq t s
+      | b_nil => wfalse
+      | b_cons _ _ => wfalse
+      | b_tuple _ => wfalse
+      | b_map _ => wfalse
+      | b_kv _ _ _ => wfalse
+      | b_err _ => wfalse
+
+def init_done : run Π (+ v : BVal) → GStep :=
+  λ (+ v : BVal) →
+    match split2 v motive (λ _ → GStep)
+      | two_ok tag st =>
+        (match atom_is tag "ok" motive (λ _ → GStep)
+          | wtrue => g_noreply st box_empty
+          | wfalse => g_err "bad_return")
+      | two_bad msg => g_err msg
+
+def call_done : run Π (+ rest : Mail) → Π (+ v : BVal) → GStep :=
+  λ (+ rest : Mail) → λ (+ v : BVal) →
+    match split3 v motive (λ _ → GStep)
+      | three_ok tag reply st =>
+        (match atom_is tag "reply" motive (λ _ → GStep)
+          | wtrue => g_reply reply st rest
+          | wfalse => g_err "bad_return")
+      | three_bad msg => g_err msg
+
+def cast_done : run Π (+ rest : Mail) → Π (+ v : BVal) → GStep :=
+  λ (+ rest : Mail) → λ (+ v : BVal) →
+    match split2 v motive (λ _ → GStep)
+      | two_ok tag st =>
+        (match atom_is tag "noreply" motive (λ _ → GStep)
+          | wtrue => g_noreply st rest
+          | wfalse => g_err "bad_return")
+      | two_bad msg => g_err msg
+
+-- init/1 sees the argument at index 0.
+def gs_init : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ arg : BVal) → GStep :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ arg : BVal) →
+    init_done (ceval fuel mod (lookup_fun mod "init" (suc 0)) (env_cons arg env_nil))
+
+-- handle_call/3: message at index 2, client name at index 1, state at index 0.
+-- handle_cast/2: message at index 1, state at index 0.
+-- The client name stands for From. The lowering refuses a use of From.
+def gs_step : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ state : BVal) → Π (+ box : Mail) → GStep :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ state : BVal) → λ (+ box : Mail) →
+    match box motive (λ _ → GStep)
+      | box_empty => g_idle state
+      | box_msg m rest =>
+        (match m motive (λ _ → GStep)
+          | msg_call client payload =>
+            call_done rest (ceval fuel mod (lookup_fun mod "handle_call" (suc (suc (suc 0))))
+              (env_cons state (env_cons (b_atom client) (env_cons payload env_nil))))
+          | msg_cast _client payload =>
+            cast_done rest (ceval fuel mod (lookup_fun mod "handle_cast" (suc (suc 0)))
+              (env_cons state (env_cons payload env_nil))))
+
+def post : run Π (box : Mail) → Π (+ m : Msg) → Mail :=
+  λ (box : Mail) → λ (+ m : Msg) →
+    match box motive (λ _ → Mail)
+      | box_empty => box_msg m box_empty
+      | box_msg h rest => box_msg h (post rest m)
+
+def gs_cont : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (s : GStep) → GStep :=
+  λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (s : GStep) →
+    match s motive (λ _ → GStep)
+      | g_reply _ st rest => gs_step fuel mod st rest
+      | g_noreply st rest => gs_step fuel mod st rest
+      | g_idle st => g_idle st
+      | g_err msg => g_err msg
+
+-- Closed examples. Each one is the value of the semantics on one term.
+
+def ex_fuel : run Nat := 32
+
+def ex_case : run CTerm :=
+  c_case (c_atom "b")
+    (c_clauses (c_patom "a") (c_atom "true") (c_int (toI64 1))
+      (c_clauses (c_patom "b") (c_atom "true") (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_case_ok : evidence {ceval ex_fuel m_end ex_case env_nil ≡ b_int (toI64 2) : BVal} := refl
+
+def ex_guard : run CTerm :=
+  c_case (c_int (toI64 1))
+    (c_clauses c_pvar (c_atom "false") (c_int (toI64 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (toI64 9))
+        (c_noclause "case_clause")))
+
+def ex_guard_ok : evidence {ceval ex_fuel m_end ex_guard env_nil ≡ b_int (toI64 9) : BVal} := refl
+
+def ex_guard_div : run CTerm :=
+  c_case (c_int (toI64 0))
+    (c_clauses c_pwild (c_try (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0))))
+      (c_int (toI64 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_guard_div_ok : evidence {ceval ex_fuel m_end ex_guard_div env_nil ≡ b_int (toI64 2) : BVal} := refl
+
+def ex_overflow : run CTerm :=
+  c_case (c_int (toI64 0))
+    (c_clauses c_pwild
+      (c_bop o_add (c_int (toI64 9223372036854775807)) (c_int (toI64 1)))
+      (c_int (toI64 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_overflow_ok : evidence {ceval ex_fuel m_end ex_overflow env_nil ≡ b_err "overflow" : BVal} := refl
+
+def ex_alias : run CTerm :=
+  c_case (c_int (toI64 7))
+    (c_clauses (c_palias c_pvar) (c_atom "true") (c_var (suc 0))
+      (c_noclause "case_clause"))
+
+def ex_alias_ok : evidence {ceval ex_fuel m_end ex_alias env_nil ≡ b_int (toI64 7) : BVal} := refl
+
+def ex_improper : run CTerm :=
+  c_case (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+    (c_clauses (c_pcons c_pvar c_pvar) (c_atom "true") (c_var 0)
+      (c_noclause "case_clause"))
+
+def ex_improper_ok : evidence {ceval ex_fuel m_end ex_improper env_nil ≡ b_int (toI64 2) : BVal} := refl
+
+def ex_letn : run CTerm :=
+  c_letn (c_values (c_spine (c_int (toI64 1)) (c_spine (c_int (toI64 2)) c_end)))
+    (c_bop o_add (c_var 0) (c_var (suc 0)))
+
+def ex_letn_ok : evidence {ceval ex_fuel m_end ex_letn env_nil ≡ b_int (toI64 3) : BVal} := refl
+
+def ex_mcase : run CTerm :=
+  c_mcase (c_spine (c_int (toI64 1)) (c_spine (c_atom "a") c_end))
+    (c_clauses (c_pspine (c_pint (toI64 1)) (c_pspine (c_patom "a") c_pend))
+      (c_atom "true") (c_int (toI64 8))
+      (c_noclause "case_clause"))
+
+def ex_mcase_ok : evidence {ceval ex_fuel m_end ex_mcase env_nil ≡ b_int (toI64 8) : BVal} := refl
+
+def ex_if : run CTerm :=
+  c_if (c_clauses c_pempty (c_atom "true") (c_int (toI64 4))
+    (c_noclause "if_clause"))
+
+def ex_if_ok : evidence {ceval ex_fuel m_end ex_if env_nil ≡ b_int (toI64 4) : BVal} := refl
+
+def ex_fail : run CTerm := c_fail "badmatch"
+
+def ex_fail_ok : evidence {ceval ex_fuel m_end ex_fail env_nil ≡ b_err "badmatch" : BVal} := refl
+
+def ex_struct_map : run CTerm :=
+  c_top t_map_put (c_atom "__struct__") (c_atom "Counter")
+    (c_top t_map_put (c_atom "n") (c_int (toI64 4)) c_map)
+
+def ex_struct : run CTerm :=
+  c_case ex_struct_map
+    (c_clauses
+      (c_pmap (c_pkv (b_atom "__struct__") (c_patom "Counter")
+        (c_pkv (b_atom "n") c_pvar c_pkend)))
+      (c_atom "true")
+      (c_var 0)
+      (c_noclause "case_clause"))
+
+def ex_struct_ok : evidence {ceval ex_fuel m_end ex_struct env_nil ≡ b_int (toI64 4) : BVal} := refl
+
+def ex_list : run CTerm :=
+  c_uop u_is_list (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+
+def ex_list_ok : evidence {ceval ex_fuel m_end ex_list env_nil ≡ b_atom "true" : BVal} := refl
+
+def ex_len : run CTerm :=
+  c_uop u_length (c_cons (c_int (toI64 1)) (c_int (toI64 2)))
+
+def ex_len_ok : evidence {ceval ex_fuel m_end ex_len env_nil ≡ b_err "badarg" : BVal} := refl
+
+def ex_map : run CTerm :=
+  c_bop o_map_get (c_atom "k")
+    (c_top t_map_put (c_atom "k") (c_int (toI64 7)) c_map)
+
+def ex_map_ok : evidence {ceval ex_fuel m_end ex_map env_nil ≡ b_int (toI64 7) : BVal} := refl
+
+def ex_field : run CTerm :=
+  c_field "stock" (c_top t_map_put (c_atom "stock") (c_int (toI64 3)) c_map)
+
+def ex_field_ok : evidence {ceval ex_fuel m_end ex_field env_nil ≡ b_int (toI64 3) : BVal} := refl
+
+def ex_seq : run CTerm :=
+  c_seq (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0))) (c_int (toI64 9))
+
+def ex_seq_ok : evidence {ceval ex_fuel m_end ex_seq env_nil ≡ b_err "badarith" : BVal} := refl
+
+def ex_try : run CTerm :=
+  c_try (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0)))
+
+def ex_try_ok : evidence {ceval ex_fuel m_end ex_try env_nil ≡ b_atom "false" : BVal} := refl
+
+def ex_and : run CTerm :=
+  c_case (c_atom "false")
+    (c_clauses (c_patom "true") (c_atom "true")
+      (c_bop o_div (c_int (toI64 1)) (c_int (toI64 0)))
+      (c_clauses (c_patom "false") (c_atom "true") (c_atom "false")
+        (c_noclause "badarg")))
+
+def ex_and_ok : evidence {ceval ex_fuel m_end ex_and env_nil ≡ b_atom "false" : BVal} := refl
+
+def ex_plus_mod : run Mod :=
+  m_fun "plus1" (suc 0)
+    (c_bop o_add (c_var 0) (c_int (toI64 1)))
+    m_end
+
+def ex_call : run CTerm :=
+  c_apply "plus1" (suc 0) (c_spine (c_int (toI64 4)) c_end)
+
+def ex_call_ok : evidence {ceval ex_fuel ex_plus_mod ex_call env_nil ≡ b_int (toI64 5) : BVal} := refl
+
+def demo_init : run CTerm :=
+  c_tuple (c_spine (c_atom "ok") (c_spine (c_var 0) c_end))
+
+def demo_call_body : run CTerm :=
+  c_tuple (c_spine (c_atom "reply")
+    (c_spine (c_var 0) (c_spine (c_var 0) c_end)))
+
+def demo_cast : run CTerm :=
+  c_case (c_var (suc 0))
+    (c_clauses (c_patom "inc") (c_atom "true")
+      (c_tuple (c_spine (c_atom "noreply")
+        (c_spine (c_bop o_add (c_var 0) (c_int (toI64 1))) c_end)))
+      (c_noclause "function_clause"))
+
+def demo_mod : run Mod :=
+  m_fun "init" (suc 0) demo_init
+    (m_fun "handle_call" (suc (suc (suc 0))) demo_call_body
+      (m_fun "handle_cast" (suc (suc 0)) demo_cast
+        m_end))
+
+def demo_inited : run GStep :=
+  gs_init ex_fuel demo_mod (b_int (toI64 1))
+
+def demo_init_ok : evidence
+  {demo_inited ≡ g_noreply (b_int (toI64 1)) box_empty : GStep} := refl
+
+def demo_cast_step : run GStep :=
+  gs_step ex_fuel demo_mod (b_int (toI64 1))
+    (box_msg (msg_cast "c1" (b_atom "inc")) box_empty)
+
+def demo_cast_ok : evidence
+  {demo_cast_step ≡ g_noreply (b_int (toI64 2)) box_empty : GStep} := refl
+
+def demo_call_step : run GStep :=
+  gs_step ex_fuel demo_mod (b_int (toI64 2))
+    (box_msg (msg_call "c2" (b_atom "get")) box_empty)
+
+def demo_call_ok : evidence
+  {demo_call_step ≡ g_reply (b_int (toI64 2)) (b_int (toI64 2)) box_empty : GStep} := refl
+
+def demo_box : run Mail :=
+  post (post box_empty (msg_cast "c1" (b_atom "inc")))
+    (msg_call "c2" (b_atom "get"))
+
+def demo_two : run GStep :=
+  gs_cont ex_fuel demo_mod (gs_step ex_fuel demo_mod (b_int (toI64 0)) demo_box)
+
+def demo_two_ok : evidence
+  {demo_two ≡ g_reply (b_int (toI64 1)) (b_int (toI64 1)) box_empty : GStep} := refl
+
+def ex_try_fuel : run CTerm :=
+  c_case (c_int (toI64 0))
+    (c_clauses c_pwild
+      (c_try (c_bop o_add (c_int (toI64 1)) (c_int (toI64 2))))
+      (c_int (toI64 1))
+      (c_clauses c_pwild (c_atom "true") (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_try_fuel_ok : evidence {ceval 5 m_end ex_try_fuel env_nil ≡ b_err "out of fuel" : BVal} := refl
+
+def ex_rec_val : run CTerm :=
+  c_tuple (c_spine (c_atom "st") (c_spine (c_int (toI64 7)) c_end))
+
+def ex_rec_is2_ok : evidence
+  {ceval ex_fuel m_end (c_bop o_is_record2 ex_rec_val (c_atom "st")) env_nil ≡ b_atom "true" : BVal} := refl
+
+def ex_rec_is3_ok : evidence
+  {ceval ex_fuel m_end (c_top t_is_record3 ex_rec_val (c_atom "st") (c_int (toI64 2))) env_nil ≡ b_atom "true" : BVal} := refl
+
+def ex_rec_read : run CTerm :=
+  c_case ex_rec_val
+    (c_clauses (c_ptuple (c_pspine (c_patom "st") (c_pspine c_pvar c_pend)))
+      (c_atom "true") (c_var 0)
+      (c_clauses c_pwild (c_atom "true") (c_fail "badrecord")
+        (c_noclause "case_clause")))
+
+def ex_rec_read_ok : evidence {ceval ex_fuel m_end ex_rec_read env_nil ≡ b_int (toI64 7) : BVal} := refl
+
+def ex_rec_bad : run CTerm :=
+  c_case (c_atom "nope")
+    (c_clauses (c_ptuple (c_pspine (c_patom "st") (c_pspine c_pvar c_pend)))
+      (c_atom "true") (c_var 0)
+      (c_clauses c_pwild (c_atom "true") (c_fail "badrecord")
+        (c_noclause "case_clause")))
+
+def ex_rec_bad_ok : evidence {ceval ex_fuel m_end ex_rec_bad env_nil ≡ b_err "badrecord" : BVal} := refl

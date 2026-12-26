@@ -1,5 +1,5 @@
 # The image of every example except a keyed family. A family is spec.
-# The run backends omit it. `--backend fsm` and `--backend go` emit a
+# The run backends omit it. Default Elixir emit and `--backend go` emit a
 # dispatcher. This digest still excludes the family books: one hash
 # covers every backend, and the other backends skip those files.
 # keyed-slots.muro, keyed-commands.muro, keyed-release.muro,
@@ -19,7 +19,7 @@
 # header comment in `Muro.Emit.emit_module/2` changes `:elixir` and fails
 # the digest. `:node` and ExUnit `:source` are these raw bytes too.
 #
-# Parsed form, `:fsm` and `:otp`. Elixir 1.18 breaks a line inside an
+# Parsed form, `:otp`. Elixir 1.18 breaks a line inside an
 # inspected tuple that Elixir 1.20 keeps on one line, and Elixir 1.18
 # stops `inspect` at 50 items while Elixir 1.20 stops at 200. Emitted
 # data goes through `Muro.Emit.Order`, which prints the whole term and
@@ -80,7 +80,6 @@ defmodule Muro.EmitExamples do
       go: attempt(fn -> go(book, path) end),
       lean: attempt(fn -> lean(book, path) end),
       haskell: attempt(fn -> haskell(book, path) end),
-      fsm: attempt(fn -> fsm(book, path) end),
       otp: attempt(fn -> stem_render(&Muro.Emit.Otp.render/2, book, stem) end),
       node: attempt(fn -> node(book, stem) end),
       mbi: attempt(fn -> mbi(closed) end),
@@ -131,12 +130,6 @@ defmodule Muro.EmitExamples do
   defp haskell({:error, msg}, _path), do: {:error, msg}
   defp haskell({:ok, book}, path), do: Muro.Emit.Haskell.render(book, path, [])
 
-  defp fsm({:error, msg}, _path), do: {:error, msg}
-
-  defp fsm({:ok, book}, path) do
-    Muro.Emit.Fsm.render(book, path, Muro.Emit.fsm_module(path))
-  end
-
   defp node({:error, msg}, _stem), do: {:error, msg}
   defp node({:ok, book}, stem), do: Muro.Emit.Node.render(book, stem, :a)
 
@@ -177,10 +170,9 @@ defmodule Muro.EmitExamples do
 
   defp sha(bin), do: Base.encode16(:crypto.hash(:sha256, bin), case: :lower)
 
-  # The state machine moves between Elixir 1.18 and 1.20. The OTP image
-  # moves between OTP 28 and OTP 29 on Elixir 1.20. The file comment
-  # records the measurement.
-  @parsed [:fsm, :otp]
+  # The OTP image moves between OTP 28 and OTP 29 on Elixir 1.20. The
+  # file comment records the measurement.
+  @parsed [:otp]
 
   @doc false
   def canon_picture(picture) when is_map(picture) do

@@ -1,7 +1,7 @@
 defmodule MuroVisor.BackendTest do
   use MuroVisor.ConnCase, async: false
 
-  @backends [:otp, :fsm, :c, :rust, :zig]
+  @backends [:otp, :elixir, :c, :rust, :zig]
 
   test "switching among the five backends redraws that outline and does not check", %{conn: conn} do
     path = example("meet.muro")
@@ -16,7 +16,7 @@ defmodule MuroVisor.BackendTest do
 
     seen = %{otp: text_of(html, "#outline")}
 
-    order = [:c, :fsm, :rust, :zig, :otp, :rust, :c, :zig, :fsm, :otp]
+    order = [:c, :elixir, :rust, :zig, :otp, :rust, :c, :zig, :elixir, :otp]
 
     seen =
       Enum.reduce(order, seen, fn backend, seen ->
@@ -41,11 +41,11 @@ defmodule MuroVisor.BackendTest do
     assert seen.otp =~ "handle_info"
     refute seen.c =~ "handle_info"
     assert text_of(render(view), "#outline-backend") == "otp"
-    refute seen.fsm =~ "backend:"
-    refute seen.fsm == seen.otp
+    refute seen.elixir =~ "backend:"
+    refute seen.elixir == seen.otp
   end
 
-  test "the FSM backend refuses a book with no session, and switching back restores the outline",
+  test "the Elixir backend outlines a book with no session, and a refused backend restores on switch back",
        %{conn: conn} do
     path = example("half_ok.muro")
     assert {:ok, _stamp} = MuroVisor.Book.open(path)
@@ -57,26 +57,41 @@ defmodule MuroVisor.BackendTest do
     otp = text_of(html, "#outline")
     assert checks(counter) == 0
 
-    assert {:error, msg} = emitted(book, path, :fsm)
-    assert msg =~ "no session"
-    assert msg =~ "half_ok.muro"
-
-    for backend <- [:fsm, :c, :fsm, :zig, :rust, :otp, :fsm] do
+    for backend <- [:elixir, :c, :elixir, :zig, :rust, :otp] do
       view |> element("#backend-#{backend}") |> render_click()
       html = render(view)
       assert checks(counter) == 0
+      assert_outline(html, book, path, backend)
+    end
 
-      if backend == :fsm do
+    assert text_of(render(view), "#outline") == otp
+
+    fail_path = example("may-fail-free.muro")
+    assert {:ok, _stamp} = MuroVisor.Book.open(fail_path)
+    fail_checks = checks(counter)
+    {:ok, view, html} = live(conn, "/")
+    fail_book = book()
+
+    assert_outline(html, fail_book, fail_path, :otp)
+    fail_otp = text_of(html, "#outline")
+    assert {:error, msg} = emitted(fail_book, fail_path, :c)
+    assert msg =~ "c:mayfail"
+
+    for backend <- [:c, :elixir, :c, :otp] do
+      view |> element("#backend-#{backend}") |> render_click()
+      html = render(view)
+      assert checks(counter) == fail_checks
+
+      if backend == :c do
         assert String.trim(text_of(html, "#outline")) == msg
         refute text_of(html, "#outline") =~ "backend:"
       else
-        assert_outline(html, book, path, backend)
+        assert_outline(html, fail_book, fail_path, backend)
       end
     end
 
-    view |> element("#backend-otp") |> render_click()
-    assert text_of(render(view), "#outline") == otp
-    assert checks(counter) == 0
+    assert text_of(render(view), "#outline") == fail_otp
+    assert checks(counter) == fail_checks
   end
 
   defp assert_outline(html, book, path, backend) do
@@ -103,8 +118,8 @@ defmodule MuroVisor.BackendTest do
     end
   end
 
-  defp emitted(book, path, :fsm) do
-    Muro.Emit.outline(:fsm, Muro.Prelude.for_emit(book), path)
+  defp emitted(book, path, :elixir) do
+    Muro.Emit.outline(:elixir, Muro.Prelude.for_emit(book), path)
   end
 
   defp emitted(book, path, backend) do

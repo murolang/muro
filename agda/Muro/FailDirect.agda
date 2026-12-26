@@ -4,6 +4,12 @@
 -- `MeetsF` is that meeting. A receive carries its failure arm on the
 -- process, and the continuation that meets is the success
 -- continuation. `ArmsOk` is the arm obligation, asked separately.
+-- `decideFρ` and `decideF` decide `MeetsF` directly over `FProc` by
+-- structural recursion on the success-spine bound `fsize P + fsize Q`,
+-- without calling `erase`. `checkMeetF` and `acceptMeetF` combine
+-- `arms?` and `decideF` directly over `(P, Q : FProc)`, and
+-- `accept-meet-fail-direct` proves rendezvous crash-stop progress
+-- directly from `acceptMeetF mL₀ mR₀ P Q ≡ true`.
 --
 -- `meet-fail-direct` says `ArmsOk` of both processes and a `MeetsF`
 -- derivation give `FinalS` or a `_↣_` step from every configuration
@@ -12,41 +18,62 @@
 --
 -- `to-meet` and `from-meet` say `MeetsF σ τ P Q` if and only if
 -- `Meetsρ σ τ (erase P) (erase Q)`. `from-decide` reads a `yes`
--- answer of `decide` on those erasures as `MeetsF`. The progress
--- statement names `MeetsF`.
+-- answer of `decide` on those erasures as `MeetsF`, and
+-- `decideFρ-agrees` / `decideF-agrees` prove that `decideFρ` and
+-- `decideF` return the exact same verdict as `Muro.Meet.decideρ` and
+-- `Muro.Meet.decide` on `(erase P, erase Q)`.
 --
--- The buffered step stays `fail-nostuck`. `rec` is outside this
--- fragment. A reason payload is outside `ArmsOk`. `lib/muro/meet.ex`
--- steps the success continuation of a receive. That module is a
--- mirror of this meeting, tested, not proved equal to `MeetsF`.
+-- Direct buffered crash-stop checking and progress over `FConf` are
+-- in `Muro.AsyncFailDirect`. `rec` is outside this fragment. A reason
+-- payload is outside `ArmsOk`. `lib/muro/meet.ex` steps the success
+-- continuation of a receive. That module is a mirror of this meeting,
+-- tested, not proved equal to `MeetsF`.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
 
 module Muro.FailDirect where
 
-open import Data.Bool.Base using (Bool; true; false)
+open import Data.Bool.Base using (Bool; true; false; _∧_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Maybe.Base using (Maybe; just; nothing)
+open import Data.Nat.Base using (ℕ; _+_; _≤_; _<_; z≤n; s≤s)
+  renaming (zero to nzero; suc to nsuc)
+open import Data.Nat.Properties using (≤-refl; ≤-trans; ≤-pred; m≤m+n; m≤n+m)
+open import Data.Nat.Show using (show)
 open import Data.String.Base using (String)
+open import Data.String.Properties using (_≟_; _==_)
 open import Data.Product using (Σ; _×_; _,_; proj₁; proj₂)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.PropositionalEquality
   using (_≡_; _≢_; refl; sym; trans; cong; cong₂; subst)
+open import Relation.Nullary.Decidable.Core using (Dec; does)
+  renaming (yes to yes′; no to no′)
 
 open import Muro.Session using
-  ( Idx; none; Ty; nat; bit
-  ; Val; zero; b0; b1
-  ; ValExpr; lit
+  ( Idx; none; Ty; nat; bit; unit; pair; rec; vec; dat
+  ; Ctor; ctor; ctorsOf; Fld
+  ; Pat; pPair; pRec; patBinders
+  ; Val; zero; suc; b0; b1; tt; tup; con
+  ; ValExpr; lit; var; call
   ; Proc; done; stop; put; get; pick0; pick1; cover; iget; mget
-  ; applyTy; sent
-  ; Spine; Raw; FEnv; rawSpine; lenEnv; rawOf
-  ; true≢false; just-inj
+  ; applyTy; ty≟; sent; sent?
+  ; Spine; snil; scons; Raw; FEnv; rawSpine; lenEnv; rawOf
+  ; shadowF; shadows; openPair; openRec; ground
+  ; true≢false; false≢true; just-inj
   )
 open import Muro.AsyncFail
-open import Muro.Meet hiding (AtField; at-here; at-there; OpensRec; op-nil; op-cell)
-open import Muro.AsyncStep using (AtField; at-here; at-there; OpensRec; op-nil; op-cell)
+open import Muro.Meet hiding
+  ( AtField; at-here; at-there
+  ; OpensRec; op-nil; op-cell
+  ; open-sound; open-complete
+  )
+open import Muro.AsyncStep using
+  ( AtField; at-here; at-there
+  ; OpensRec; op-nil; op-cell
+  ; open-sound; open-complete
+  )
 
 open SConf
 
@@ -855,3 +882,840 @@ crash-done :
     (ρthere crash-step (ρthere arm-step ρhere))
   ≡ inj₁ (mkFinalS refl refl)
 crash-done = refl
+
+------------------------------------------------------------------------
+-- Direct size and arm selection on `FProc`, with no `erase`.
+------------------------------------------------------------------------
+
+farmSize : FPArm → ℕ
+fsize : FProc → ℕ
+fsizeArms : List FPArm → ℕ
+
+farmSize (fbare P) = fsize P
+farmSize (fnamed _ _ P) = fsize P
+farmSize (fprod _ P) = fsize P
+farmSize (ffork _ _ _ qs) = fsizeArms qs
+
+fsize fdone = nzero
+fsize fstop = nzero
+fsize (fput _ _ P) = nsuc (fsize P)
+fsize (fget _ _ P _) = nsuc (fsize P)
+fsize (fpick0 P) = nsuc (fsize P)
+fsize (fpick1 P) = nsuc (fsize P)
+fsize (fcover P Q _) = nsuc (fsize P + fsize Q)
+fsize (figet _ P Q _) = nsuc (fsize P + fsize Q)
+fsize (fmget _ _ ps _) = nsuc (fsizeArms ps)
+
+fsizeArms [] = nzero
+fsizeArms (a ∷ ps) = farmSize a + fsizeArms ps
+
+fltSucL : (n : ℕ) (Q : FProc) → n + fsize Q < nsuc n + fsize Q
+fltSucL _ _ = s≤s ≤-refl
+
+fshrinkPut : ∀ m n → m + n < m + nsuc n
+fshrinkPut nzero _ = s≤s ≤-refl
+fshrinkPut (nsuc m) n = s≤s (fshrinkPut m n)
+
+fltSucR : (P : FProc) (n : ℕ) → fsize P + n < fsize P + nsuc n
+fltSucR P n = fshrinkPut (fsize P) n
+
+fleAddR : ∀ a b c → a ≤ b → a + c ≤ b + c
+fleAddR nzero b c z≤n = m≤n+m c b
+fleAddR (nsuc a) (nsuc b) c (s≤s le) = s≤s (fleAddR a b c le)
+fleAddR (nsuc _) nzero _ ()
+
+fltCoverL : (P Q R : FProc) → fsize P + fsize R < nsuc (fsize P + fsize Q) + fsize R
+fltCoverL P Q R =
+  s≤s (fleAddR (fsize P) (fsize P + fsize Q) (fsize R) (m≤m+n (fsize P) (fsize Q)))
+
+fltCoverR : (P Q R : FProc) → fsize Q + fsize R < nsuc (fsize P + fsize Q) + fsize R
+fltCoverR P Q R =
+  s≤s (fleAddR (fsize Q) (fsize P + fsize Q) (fsize R) (m≤n+m (fsize Q) (fsize P)))
+
+fltArmL : (R : FProc) (ps : List FPArm) (Q : FProc) → fsize R ≤ fsizeArms ps →
+          fsize R + fsize Q < nsuc (fsizeArms ps) + fsize Q
+fltArmL R ps Q le = s≤s (fleAddR (fsize R) (fsizeArms ps) (fsize Q) le)
+
+fshrinkArm : ∀ m r arms → r ≤ arms → m + r < m + nsuc arms
+fshrinkArm nzero _ _ le = s≤s le
+fshrinkArm (nsuc m) r arms le = s≤s (fshrinkArm m r arms le)
+
+fltArmR : (P R : FProc) (ps : List FPArm) → fsize R ≤ fsizeArms ps →
+          fsize P + fsize R < fsize P + nsuc (fsizeArms ps)
+fltArmR P R ps le = fshrinkArm (fsize P) (fsize R) (fsizeArms ps) le
+
+fb1≤ : (a b : FPArm) → farmSize b ≤ fsizeArms (a ∷ b ∷ [])
+fb1≤ a b =
+  ≤-trans (m≤m+n (farmSize b) nzero) (m≤n+m (farmSize b + nzero) (farmSize a))
+
+fsuc≤0 : ∀ {m} → nsuc m ≤ nzero → ⊥
+fsuc≤0 ()
+
+fnotBoth : ∀ {a b} → a < b → b ≤ nzero → ⊥
+fnotBoth a<b b≤z = fsuc≤0 (≤-trans a<b b≤z)
+
+fboundNext : ∀ {a b n} → a < b → b ≤ nsuc n → a ≤ n
+fboundNext a<b b≤ = ≤-pred (≤-trans a<b b≤)
+
+n≤1+n : ∀ n → n ≤ nsuc n
+n≤1+n nzero = z≤n
+n≤1+n (nsuc n) = s≤s (n≤1+n n)
+
+-- Rendezvous drops both process heads in one step.
+fltBoth : ∀ a b → a + b < nsuc a + nsuc b
+fltBoth a b = ≤-trans (fshrinkPut a b) (n≤1+n (a + nsuc b))
+
+fltPickCovL : (P Q R : FProc) → fsize P + fsize Q < nsuc (fsize P) + nsuc (fsize Q + fsize R)
+fltPickCovL P Q R =
+  ≤-trans (fshrinkArm (fsize P) (fsize Q) (fsize Q + fsize R) (m≤m+n (fsize Q) (fsize R)))
+          (n≤1+n (fsize P + nsuc (fsize Q + fsize R)))
+
+fltPickCovR : (P Q R : FProc) → fsize P + fsize R < nsuc (fsize P) + nsuc (fsize Q + fsize R)
+fltPickCovR P Q R =
+  ≤-trans (fshrinkArm (fsize P) (fsize R) (fsize Q + fsize R) (m≤n+m (fsize R) (fsize Q)))
+          (n≤1+n (fsize P + nsuc (fsize Q + fsize R)))
+
+fltCovPickL′ : (P Q : FProc) (r : ℕ) → fsize P + r < nsuc (fsize P + fsize Q) + nsuc r
+fltCovPickL′ P Q r =
+  ≤-trans (fshrinkPut (fsize P) r)
+    (≤-trans (fleAddR (fsize P) (fsize P + fsize Q) (nsuc r) (m≤m+n (fsize P) (fsize Q)))
+             (n≤1+n ((fsize P + fsize Q) + nsuc r)))
+
+fltCovPickR′ : (P Q : FProc) (r : ℕ) → fsize Q + r < nsuc (fsize P + fsize Q) + nsuc r
+fltCovPickR′ P Q r =
+  ≤-trans (fshrinkPut (fsize Q) r)
+    (≤-trans (fleAddR (fsize Q) (fsize P + fsize Q) (nsuc r) (m≤n+m (fsize Q) (fsize P)))
+             (n≤1+n ((fsize P + fsize Q) + nsuc r)))
+
+fltPutMget : (P R : FProc) (ps : List FPArm) → fsize R ≤ fsizeArms ps →
+             fsize P + fsize R < nsuc (fsize P) + nsuc (fsizeArms ps)
+fltPutMget P R ps le = ≤-trans (fltArmR P R ps le) (n≤1+n (fsize P + nsuc (fsizeArms ps)))
+
+fltMgetPut : (R Q : FProc) (ps : List FPArm) → fsize R ≤ fsizeArms ps →
+             fsize R + fsize Q < nsuc (fsizeArms ps) + nsuc (fsize Q)
+fltMgetPut R Q ps le =
+  ≤-trans (fshrinkPut (fsize R) (fsize Q))
+    (≤-trans (fleAddR (fsize R) (fsizeArms ps) (nsuc (fsize Q)) le)
+             (n≤1+n (fsizeArms ps + nsuc (fsize Q))))
+
+mutual
+  fsize-fsubst : (e : FEnv) (P : FProc) → fsize (fsubstProc e P) ≡ fsize P
+  fsize-arms-fsubst : (e : FEnv) (ps : List FPArm) →
+                      fsizeArms (fsubstAs e ps) ≡ fsizeArms ps
+
+  fsize-fsubst [] _ = refl
+  fsize-fsubst (_ ∷ _) fdone = refl
+  fsize-fsubst (_ ∷ _) fstop = refl
+  fsize-fsubst e@(_ ∷ _) (fput _ _ P) rewrite fsize-fsubst e P = refl
+  fsize-fsubst e@(_ ∷ _) (fget _ x P _) rewrite fsize-fsubst (shadowF x e) P = refl
+  fsize-fsubst e@(_ ∷ _) (fpick0 P) rewrite fsize-fsubst e P = refl
+  fsize-fsubst e@(_ ∷ _) (fpick1 P) rewrite fsize-fsubst e P = refl
+  fsize-fsubst e@(_ ∷ _) (fcover P Q _)
+    rewrite fsize-fsubst e P | fsize-fsubst e Q = refl
+  fsize-fsubst e@(_ ∷ _) (figet x P Q _)
+    rewrite fsize-fsubst (shadowF x e) P | fsize-fsubst (shadowF x e) Q = refl
+  fsize-fsubst e@(_ ∷ _) (fmget _ x ps _)
+    rewrite fsize-arms-fsubst (shadowF x e) ps = refl
+
+  fsize-arms-fsubst _ [] = refl
+  fsize-arms-fsubst e (fbare P ∷ ps)
+    rewrite fsize-fsubst e P | fsize-arms-fsubst e ps = refl
+  fsize-arms-fsubst e (fnamed _ xs P ∷ ps)
+    rewrite fsize-fsubst (shadows xs e) P | fsize-arms-fsubst e ps = refl
+  fsize-arms-fsubst e (fprod pat P ∷ ps)
+    rewrite fsize-fsubst (shadows (patBinders pat) e) P | fsize-arms-fsubst e ps = refl
+  fsize-arms-fsubst e (ffork _ xs _ qs ∷ ps)
+    rewrite fsize-arms-fsubst (shadows xs e) qs | fsize-arms-fsubst e ps = refl
+
+fleSubst : (e : FEnv) (P : FProc) (ps : List FPArm) →
+           fsize (fsubstProc e P) ≤ fsize P + fsizeArms ps
+fleSubst e P ps rewrite fsize-fsubst e P = m≤m+n (fsize P) (fsizeArms ps)
+
+fsubstLe : (e : FEnv) (P : FProc) → fsize (fsubstProc e P) ≤ fsize P
+fsubstLe e P rewrite fsize-fsubst e P = ≤-refl
+
+fboundFork : (e : FEnv) (R : FProc) (qs ps : List FPArm) →
+             fsize R ≤ fsizeArms qs →
+             fsize (fsubstProc e R) ≤ fsizeArms qs + fsizeArms ps
+fboundFork e R qs ps le =
+  ≤-trans (fsubstLe e R) (≤-trans le (m≤m+n (fsizeArms qs) (fsizeArms ps)))
+
+fpickArm : Maybe FEnv → (P : FProc) → (ps : List FPArm) →
+           Maybe (Σ FProc (λ R → fsize R ≤ fsize P + fsizeArms ps))
+fpickArm nothing _ _ = nothing
+fpickArm (just e) P ps = just (fsubstProc e P , fleSubst e P ps)
+
+fopenHit : (k c : String) (xs : List String) (P : FProc) (sp : Spine) (ps : List FPArm) →
+           Maybe (Σ FProc (λ R → fsize R ≤ fsize P + fsizeArms ps))
+fopenHit k c xs P sp ps with k == c | rawSpine sp
+... | false | _ = nothing
+... | true | nothing = nothing
+... | true | just rs with lenEnv xs rs
+... | nothing = nothing
+... | just e = just (fsubstProc e P , fleSubst e P ps)
+
+fpickNat : Val nat → (ps : List FPArm) → ℕ →
+           Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps))
+fpickNat zero [] _ = nothing
+fpickNat zero (fbare P ∷ ps) _ = just (P , m≤m+n (fsize P) (fsizeArms ps))
+fpickNat zero (fnamed c [] P ∷ ps) i with c == show i
+... | true = just (P , m≤m+n (fsize P) (fsizeArms ps))
+... | false = nothing
+fpickNat zero (fnamed _ (_ ∷ _) _ ∷ _) _ = nothing
+fpickNat zero (fprod _ _ ∷ _) _ = nothing
+fpickNat zero (ffork _ _ _ _ ∷ _) _ = nothing
+fpickNat (suc _) [] _ = nothing
+fpickNat (suc v) (q ∷ ps) i with fpickNat v ps (nsuc i)
+... | nothing = nothing
+... | just (R , le) = just (R , ≤-trans le (m≤n+m (fsizeArms ps) (farmSize q)))
+
+mutual
+  ffindIn : String → Spine → List Ctor → (ps : List FPArm) →
+            Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps))
+  ffindIn _ _ [] _ = nothing
+  ffindIn _ _ (_ ∷ _) [] = nothing
+  ffindIn name sp (ctor n _ ∷ cs) (fbare P ∷ ps) with name == n
+  ... | true = just (P , m≤m+n (fsize P) (fsizeArms ps))
+  ... | false = liftM (ffindIn name sp cs ps)
+    where
+    liftM : Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps)) →
+            Maybe (Σ FProc (λ R → fsize R ≤ fsize P + fsizeArms ps))
+    liftM nothing = nothing
+    liftM (just (R , le)) = just (R , ≤-trans le (m≤n+m (fsizeArms ps) (fsize P)))
+  ffindIn name sp (ctor n _ ∷ cs) (fnamed k xs P ∷ ps) with name == n
+  ... | true = fopenHit k name xs P sp ps
+  ... | false = liftM (ffindIn name sp cs ps)
+    where
+    liftM : Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps)) →
+            Maybe (Σ FProc (λ R → fsize R ≤ fsize P + fsizeArms ps))
+    liftM nothing = nothing
+    liftM (just (R , le)) = just (R , ≤-trans le (m≤n+m (fsizeArms ps) (fsize P)))
+  ffindIn name sp (ctor n _ ∷ cs) (fprod _ P ∷ ps) with name == n
+  ... | true = nothing
+  ... | false = liftM (ffindIn name sp cs ps)
+    where
+    liftM : Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps)) →
+            Maybe (Σ FProc (λ R → fsize R ≤ fsize P + fsizeArms ps))
+    liftM nothing = nothing
+    liftM (just (R , le)) = just (R , ≤-trans le (m≤n+m (fsizeArms ps) (fsize P)))
+  ffindIn name sp (ctor n _ ∷ cs) (ffork k xs y qs ∷ ps) with name == n
+  ... | true = fopenForkHit k name xs y qs sp ps
+  ... | false = liftM (ffindIn name sp cs ps)
+    where
+    liftM : Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps)) →
+            Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms qs + fsizeArms ps))
+    liftM nothing = nothing
+    liftM (just (R , le)) = just (R , ≤-trans le (m≤n+m (fsizeArms ps) (fsizeArms qs)))
+
+  fopenForkHit : (k c : String) (xs : List String) (y : String) (qs : List FPArm)
+                 (sp : Spine) (ps : List FPArm) →
+                 Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms qs + fsizeArms ps))
+  fopenForkHit k c xs y qs sp ps with k == c | rawSpine sp
+  ... | false | _ = nothing
+  ... | true | nothing = nothing
+  ... | true | just rs with lenEnv xs rs
+  ... | nothing = nothing
+  ... | just e = fseekHit xs y e qs sp ps
+
+  fseekHit : (xs : List String) (y : String) (e : FEnv) (qs : List FPArm)
+             (sp : Spine) (ps : List FPArm) →
+             Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms qs + fsizeArms ps))
+  fseekHit [] _ _ _ _ _ = nothing
+  fseekHit (_ ∷ _) _ _ _ snil _ = nothing
+  fseekHit (x ∷ xs) y e qs (scons A v sp) ps with x ≟ y
+  ... | no′ _ = fseekHit xs y e qs sp ps
+  ... | yes′ _ with farmPick A v qs
+  ... | nothing = nothing
+  ... | just (R , le) = just (fsubstProc e R , fboundFork e R qs ps le)
+
+  farmPick : (A : Ty) → Val A → (ps : List FPArm) →
+             Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps))
+  farmPick bit b0 [] = nothing
+  farmPick bit b0 (_ ∷ []) = nothing
+  farmPick bit b0 (_ ∷ _ ∷ _ ∷ _) = nothing
+  farmPick bit b0 (fbare P ∷ q ∷ []) = just (P , m≤m+n (fsize P) (fsizeArms (q ∷ [])))
+  farmPick bit b0 (fnamed _ [] P ∷ q ∷ []) = just (P , m≤m+n (fsize P) (fsizeArms (q ∷ [])))
+  farmPick bit b0 (fnamed _ (_ ∷ _) _ ∷ _ ∷ []) = nothing
+  farmPick bit b0 (fprod _ _ ∷ _ ∷ []) = nothing
+  farmPick bit b0 (ffork _ _ _ _ ∷ _ ∷ []) = nothing
+  farmPick bit b1 [] = nothing
+  farmPick bit b1 (_ ∷ []) = nothing
+  farmPick bit b1 (_ ∷ _ ∷ _ ∷ _) = nothing
+  farmPick bit b1 (a ∷ fbare Q ∷ []) = just (Q , fb1≤ a (fbare Q))
+  farmPick bit b1 (a ∷ fnamed c [] Q ∷ []) = just (Q , fb1≤ a (fnamed c [] Q))
+  farmPick bit b1 (_ ∷ fnamed _ (_ ∷ _) _ ∷ []) = nothing
+  farmPick bit b1 (_ ∷ fprod _ _ ∷ []) = nothing
+  farmPick bit b1 (_ ∷ ffork _ _ _ _ ∷ []) = nothing
+  farmPick (dat d _) (con c sp) ps = ffindIn c sp (ctorsOf d) ps
+  farmPick nat v ps = fpickNat v ps nzero
+  farmPick unit _ _ = nothing
+  farmPick (vec _ _) _ _ = nothing
+  farmPick (pair _ _) (tup _ _) (_ ∷ _ ∷ _) = nothing
+  farmPick (pair _ _) (tup _ _) [] = nothing
+  farmPick (pair _ _) (tup a b) (fprod (pPair x y) P ∷ []) =
+    fpickArm (openPair x y a b) P []
+  farmPick (pair _ _) (tup _ _) (fprod (pRec _) _ ∷ []) = nothing
+  farmPick (pair _ _) (tup _ _) (fbare _ ∷ []) = nothing
+  farmPick (pair _ _) (tup _ _) (fnamed _ _ _ ∷ []) = nothing
+  farmPick (pair _ _) (tup _ _) (ffork _ _ _ _ ∷ []) = nothing
+  farmPick (rec _) (Val.rec _) (_ ∷ _ ∷ _) = nothing
+  farmPick (rec _) (Val.rec _) [] = nothing
+  farmPick (rec _) (Val.rec row) (fprod (pRec bs) P ∷ []) =
+    fpickArm (openRec bs row) P []
+  farmPick (rec _) (Val.rec _) (fprod (pPair _ _) _ ∷ []) = nothing
+  farmPick (rec _) (Val.rec _) (fbare _ ∷ []) = nothing
+  farmPick (rec _) (Val.rec _) (fnamed _ _ _ ∷ []) = nothing
+  farmPick (rec _) (Val.rec _) (ffork _ _ _ _ ∷ []) = nothing
+
+farmExprPickV : ∀ {A} → ValExpr A → (ps : List FPArm) →
+                Maybe (Σ FProc (λ R → fsize R ≤ fsizeArms ps))
+farmExprPickV v ps with ground v
+... | nothing = nothing
+... | just u = farmPick _ u ps
+
+fprocEq : ∀ {B : FProc → Set} {R : FProc} {le : B R} {R0 : FProc} {b : B R0} →
+          just (R0 , b) ≡ just (R , le) → R0 ≡ R
+fprocEq refl = refl
+
+fnothing≢just : ∀ {A : Set} {x : A} → nothing ≡ just x → ⊥
+fnothing≢just ()
+
+fnat-sound : (v : Val nat) (ps : List FPArm) (i : ℕ) →
+             ∀ {R bd} →
+             fpickNat v ps i ≡ just (R , bd) → FNatPicks v ps i R
+fnat-sound zero [] _ ()
+fnat-sound zero (fbare P ∷ ps) i eq =
+  subst (FNatPicks zero (fbare P ∷ ps) i) (fprocEq eq) fnat-bare
+fnat-sound zero (fnamed c [] P ∷ ps) i eq with c == show i in nb
+... | true =
+  subst (FNatPicks zero (fnamed c [] P ∷ ps) i) (fprocEq eq) (fnat-named nb)
+... | false = ⊥-elim (fnothing≢just eq)
+fnat-sound zero (fnamed _ (_ ∷ _) _ ∷ _) _ ()
+fnat-sound zero (fprod _ _ ∷ _) _ ()
+fnat-sound zero (ffork _ _ _ _ ∷ _) _ ()
+fnat-sound (suc _) [] _ ()
+fnat-sound (suc v) (_ ∷ ps) i eq with fpickNat v ps (nsuc i) in pq
+... | nothing = ⊥-elim (fnothing≢just eq)
+... | just (_ , _) =
+  subst (FNatPicks (suc v) (_ ∷ ps) i) (fprocEq eq)
+        (fnat-suc (fnat-sound v ps (nsuc i) pq))
+
+fnat-complete : ∀ {v ps i R} → FNatPicks v ps i R →
+                Σ (fsize R ≤ fsizeArms ps) (λ bd → fpickNat v ps i ≡ just (R , bd))
+fnat-complete (fnat-bare {P} {ps}) = m≤m+n (fsize P) (fsizeArms ps) , refl
+fnat-complete (fnat-named {P = P} {ps = tail} nb) rewrite nb =
+  m≤m+n (fsize P) (fsizeArms tail) , refl
+fnat-complete (fnat-suc {q = q} {ps = tail} pk) with fnat-complete pk
+... | bd , eq rewrite eq =
+  ≤-trans bd (m≤n+m (fsizeArms tail) (farmSize q)) , refl
+
+FSeekPack : (y : String) (xs : List String) (sp : Spine) (e : FEnv)
+            (qs ps : List FPArm) (R : FProc) → Set
+FSeekPack y xs sp e qs ps R =
+  Σ Ty (λ A → Σ (Val A) (λ v → Σ FProc (λ R0 →
+    AtField y xs sp A v × FPicks A v qs R0 × (fsubstProc e R0 ≡ R))))
+
+mutual
+  fpicks-complete : ∀ {A v ps R} → FPicks A v ps R →
+                    Σ (fsize R ≤ fsizeArms ps)
+                      (λ bd → farmPick A v ps ≡ just (R , bd))
+  fctor-complete : ∀ {cs c sp arms R} → FCtorPicks cs c sp arms R →
+                   Σ (fsize R ≤ fsizeArms arms)
+                     (λ bd → ffindIn c sp cs arms ≡ just (R , bd))
+  fseek-complete : ∀ {y xs sp A v R} (e : FEnv) (qs ps : List FPArm) →
+                   AtField y xs sp A v → FPicks A v qs R →
+                   Σ (fsize (fsubstProc e R) ≤ fsizeArms qs + fsizeArms ps)
+                     (λ bd → fseekHit xs y e qs sp ps ≡ just (fsubstProc e R , bd))
+
+  fpicks-complete (fpicks-b0-bare {P} {q}) =
+    m≤m+n (fsize P) (fsizeArms (q ∷ [])) , refl
+  fpicks-complete (fpicks-b0-named {P = P} {q = q}) =
+    m≤m+n (fsize P) (fsizeArms (q ∷ [])) , refl
+  fpicks-complete (fpicks-b1-bare {a} {P}) = fb1≤ a (fbare P) , refl
+  fpicks-complete (fpicks-b1-named {a} {k} {P}) = fb1≤ a (fnamed k [] P) , refl
+  fpicks-complete (fpicks-nat pk) = fnat-complete pk
+  fpicks-complete (fpicks-dat h) = fctor-complete h
+  fpicks-complete (fpicks-pair {e = e} {P = P} ra≡ rb≡ len)
+    rewrite ra≡ | rb≡ | just-inj len = fleSubst e P [] , refl
+  fpicks-complete (fpicks-rec {e = e} {P = P} op)
+    rewrite open-complete op = fleSubst e P [] , refl
+
+  fctor-complete (fcp-here {ps = ps} nb (fhit-bare {P = P})) rewrite nb =
+    m≤m+n (fsize P) (fsizeArms ps) , refl
+  fctor-complete (fcp-here {ps = ps} nb (fhit-named {p = P} {e = e} kc rsp len))
+    rewrite nb | kc | rsp | len = fleSubst e P ps , refl
+  fctor-complete
+    (fcp-here {ps = ps} nb
+      (fhit-fork {xs = xs} {y = y} {qs = qs} {sp = sp} {e = e} kc rsp len at pk))
+    rewrite nb | kc | rsp | len
+    with fseek-complete e qs ps at pk
+  ... | bd , seq rewrite seq = bd , refl
+  fctor-complete (fcp-there {a = fbare P} {ps = ps} nb inner) with fctor-complete inner
+  ... | bd , eq rewrite nb | eq = ≤-trans bd (m≤n+m (fsizeArms ps) (fsize P)) , refl
+  fctor-complete (fcp-there {a = fnamed _ _ P} {ps = ps} nb inner) with fctor-complete inner
+  ... | bd , eq rewrite nb | eq = ≤-trans bd (m≤n+m (fsizeArms ps) (fsize P)) , refl
+  fctor-complete (fcp-there {a = fprod _ P} {ps = ps} nb inner) with fctor-complete inner
+  ... | bd , eq rewrite nb | eq = ≤-trans bd (m≤n+m (fsizeArms ps) (fsize P)) , refl
+  fctor-complete (fcp-there {a = ffork _ _ _ qs} {ps = ps} nb inner) with fctor-complete inner
+  ... | bd , eq rewrite nb | eq =
+    ≤-trans bd (m≤n+m (fsizeArms ps) (fsizeArms qs)) , refl
+
+  fseek-complete {y = y} {R = R} e qs ps (at-here {x = x} x≡y) pk with x ≟ y
+  ... | no′ np = ⊥-elim (np x≡y)
+  ... | yes′ _ with fpicks-complete pk
+  ... | bd , aeq rewrite aeq = fboundFork e R qs ps bd , refl
+  fseek-complete {y = y} e qs ps (at-there {x = x} neq ih) pk with x ≟ y
+  ... | yes′ x≡y = ⊥-elim (neq x≡y)
+  ... | no′ _ with fseek-complete e qs ps ih pk
+  ... | bd , eq rewrite eq = bd , refl
+
+mutual
+  fpicks-sound : ∀ {A : Ty} (v : Val A) (ps : List FPArm) {R bd} →
+                 farmPick A v ps ≡ just (R , bd) → FPicks A v ps R
+  ffind-sound : (name : String) (sp : Spine) (cs : List Ctor) (ps : List FPArm) →
+                ∀ {R bd} →
+                ffindIn name sp cs ps ≡ just (R , bd) → FCtorPicks cs name sp ps R
+  fseek-pack : (xs : List String) (y : String) (e : FEnv) (qs : List FPArm)
+               (sp : Spine) (ps : List FPArm) →
+               ∀ {R bd} →
+               fseekHit xs y e qs sp ps ≡ just (R , bd) → FSeekPack y xs sp e qs ps R
+  fnamedYes : (name : String) (sp : Spine) (n : String) (fs : List Fld)
+              (cs : List Ctor) (k : String) (xs : List String) (P : FProc)
+              (ps : List FPArm) →
+              ∀ {R bd} →
+              (name == n) ≡ true →
+              fopenHit k name xs P sp ps ≡ just (R , bd) →
+              FCtorPicks (ctor n fs ∷ cs) name sp (fnamed k xs P ∷ ps) R
+  fforkYes : (name : String) (sp : Spine) (n : String) (fs : List Fld)
+             (cs : List Ctor) (k : String) (xs : List String) (y : String)
+             (qs ps : List FPArm) →
+             ∀ {R bd} →
+             (name == n) ≡ true →
+             fopenForkHit k name xs y qs sp ps ≡ just (R , bd) →
+             FCtorPicks (ctor n fs ∷ cs) name sp (ffork k xs y qs ∷ ps) R
+
+  fpicks-sound {bit} b0 [] ()
+  fpicks-sound {bit} b0 (_ ∷ []) ()
+  fpicks-sound {bit} b0 (_ ∷ _ ∷ _ ∷ _) ()
+  fpicks-sound {bit} b0 (fbare P ∷ q ∷ []) eq =
+    subst (FPicks bit b0 (fbare P ∷ q ∷ [])) (fprocEq eq) fpicks-b0-bare
+  fpicks-sound {bit} b0 (fnamed k [] P ∷ q ∷ []) eq =
+    subst (FPicks bit b0 (fnamed k [] P ∷ q ∷ [])) (fprocEq eq) fpicks-b0-named
+  fpicks-sound {bit} b0 (fnamed _ (_ ∷ _) _ ∷ _ ∷ []) ()
+  fpicks-sound {bit} b0 (fprod _ _ ∷ _ ∷ []) ()
+  fpicks-sound {bit} b0 (ffork _ _ _ _ ∷ _ ∷ []) ()
+  fpicks-sound {bit} b1 [] ()
+  fpicks-sound {bit} b1 (_ ∷ []) ()
+  fpicks-sound {bit} b1 (_ ∷ _ ∷ _ ∷ _) ()
+  fpicks-sound {bit} b1 (a ∷ fbare P ∷ []) eq =
+    subst (FPicks bit b1 (a ∷ fbare P ∷ [])) (fprocEq eq) fpicks-b1-bare
+  fpicks-sound {bit} b1 (a ∷ fnamed k [] P ∷ []) eq =
+    subst (FPicks bit b1 (a ∷ fnamed k [] P ∷ [])) (fprocEq eq) fpicks-b1-named
+  fpicks-sound {bit} b1 (_ ∷ fnamed _ (_ ∷ _) _ ∷ []) ()
+  fpicks-sound {bit} b1 (_ ∷ fprod _ _ ∷ []) ()
+  fpicks-sound {bit} b1 (_ ∷ ffork _ _ _ _ ∷ []) ()
+  fpicks-sound {nat} v ps eq = fpicks-nat (fnat-sound v ps nzero eq)
+  fpicks-sound {dat d _} (con c sp) ps eq =
+    fpicks-dat (ffind-sound c sp (ctorsOf d) ps eq)
+  fpicks-sound {unit} _ _ ()
+  fpicks-sound {vec _ _} _ _ ()
+  fpicks-sound (tup _ _) (_ ∷ _ ∷ _) ()
+  fpicks-sound (tup _ _) [] ()
+  fpicks-sound {pair A B} (tup a b) (fprod (pPair x y) P ∷ []) eq
+    with rawOf a in ra | rawOf b in rb
+  ... | nothing | _ = ⊥-elim (fnothing≢just eq)
+  ... | just _ | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just _ | just _ =
+    subst (λ z → FPicks (pair A B) (tup a b) (fprod (pPair x y) P ∷ []) z)
+          (fprocEq eq)
+          (fpicks-pair ra rb refl)
+  fpicks-sound (tup _ _) (fprod (pRec _) _ ∷ []) ()
+  fpicks-sound (tup _ _) (fbare _ ∷ []) ()
+  fpicks-sound (tup _ _) (fnamed _ _ _ ∷ []) ()
+  fpicks-sound (tup _ _) (ffork _ _ _ _ ∷ []) ()
+  fpicks-sound (Val.rec _) (_ ∷ _ ∷ _) ()
+  fpicks-sound (Val.rec _) [] ()
+  fpicks-sound (Val.rec row) (fprod (pRec bs) P ∷ []) eq with openRec bs row in oq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just _ =
+    subst (FPicks _ (Val.rec row) (fprod (pRec bs) P ∷ [])) (fprocEq eq)
+          (fpicks-rec (open-sound bs row oq))
+  fpicks-sound (Val.rec _) (fprod (pPair _ _) _ ∷ []) ()
+  fpicks-sound (Val.rec _) (fbare _ ∷ []) ()
+  fpicks-sound (Val.rec _) (fnamed _ _ _ ∷ []) ()
+  fpicks-sound (Val.rec _) (ffork _ _ _ _ ∷ []) ()
+
+  ffind-sound _ _ [] _ ()
+  ffind-sound _ _ (_ ∷ _) [] ()
+  ffind-sound name sp (ctor n fs ∷ cs) (fbare P ∷ ps) eq with name == n in nb
+  ... | true =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (fbare P ∷ ps) z) (fprocEq eq)
+          (fcp-here nb fhit-bare)
+  ... | false with ffindIn name sp cs ps in fq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (_ , _) =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (fbare P ∷ ps) z) (fprocEq eq)
+          (fcp-there nb (ffind-sound name sp cs ps fq))
+  ffind-sound name sp (ctor n fs ∷ cs) (fnamed k xs P ∷ ps) eq with name == n in nb
+  ... | true = fnamedYes name sp n fs cs k xs P ps nb eq
+  ... | false with ffindIn name sp cs ps in fq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (_ , _) =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (fnamed k xs P ∷ ps) z)
+          (fprocEq eq)
+          (fcp-there nb (ffind-sound name sp cs ps fq))
+  ffind-sound name sp (ctor n fs ∷ cs) (fprod pat Q ∷ ps) eq with name == n in nb
+  ... | true = ⊥-elim (fnothing≢just eq)
+  ... | false with ffindIn name sp cs ps in fq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (_ , _) =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (fprod pat Q ∷ ps) z)
+          (fprocEq eq)
+          (fcp-there nb (ffind-sound name sp cs ps fq))
+  ffind-sound name sp (ctor n fs ∷ cs) (ffork k xs y qs ∷ ps) eq with name == n in nb
+  ... | true = fforkYes name sp n fs cs k xs y qs ps nb eq
+  ... | false with ffindIn name sp cs ps in fq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (_ , _) =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (ffork k xs y qs ∷ ps) z)
+          (fprocEq eq)
+          (fcp-there nb (ffind-sound name sp cs ps fq))
+
+  fnamedYes name sp n fs cs k xs P ps nb eq
+    with k == name in kc | rawSpine sp in rsp
+  ... | false | _ = ⊥-elim (fnothing≢just eq)
+  ... | true | nothing = ⊥-elim (fnothing≢just eq)
+  ... | true | just rs with lenEnv xs rs in lq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just _ =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (fnamed k xs P ∷ ps) z)
+          (fprocEq eq)
+          (fcp-here nb (fhit-named kc rsp lq))
+
+  fforkYes name sp n fs cs k xs y qs ps nb eq
+    with k == name in kc | rawSpine sp in rsp
+  ... | false | _ = ⊥-elim (fnothing≢just eq)
+  ... | true | nothing = ⊥-elim (fnothing≢just eq)
+  ... | true | just rs with lenEnv xs rs in lq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just e with fseekHit xs y e qs sp ps in sq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (_ , _) with fseek-pack xs y e qs sp ps sq
+  ... | _ , _ , R0 , at , pk , pr =
+    subst (λ z → FCtorPicks (ctor n fs ∷ cs) name sp (ffork k xs y qs ∷ ps) z)
+          (fprocEq eq)
+          (fcp-here nb
+            (subst (λ z → FHit (ffork k xs y qs) name sp z) pr
+                   (fhit-fork kc rsp lq at pk)))
+
+  fseek-pack [] _ _ _ _ _ eq = ⊥-elim (fnothing≢just eq)
+  fseek-pack (_ ∷ _) _ _ _ snil _ ()
+  fseek-pack (x ∷ xs) y e qs (scons B v sp) ps {R = R} eq with x ≟ y
+  ... | no′ neq = packTail (fseek-pack xs y e qs sp ps eq)
+    where
+    packTail : FSeekPack y xs sp e qs ps R →
+               FSeekPack y (x ∷ xs) (scons B v sp) e qs ps R
+    packTail (A , w , R0 , at , pk , pr) =
+      A , w , R0 , at-there neq at , pk , pr
+  ... | yes′ x≡y with farmPick B v qs in aq
+  ... | nothing = ⊥-elim (fnothing≢just eq)
+  ... | just (R0 , _) =
+    B , v , R0 , at-here x≡y , fpicks-sound v qs aq , fprocEq eq
+
+fselV-sound : ∀ {A} {v : ValExpr A} {ps R bd} →
+              farmExprPickV v ps ≡ just (R , bd) → FSelectsV v ps R
+fselV-sound {v = v} {ps = ps} eq with ground v in gq
+... | nothing = ⊥-elim (fnothing≢just eq)
+... | just u = fselectsV (known-sound gq) (fpicks-sound u ps eq)
+
+fselV-complete : ∀ {A} {v : ValExpr A} {ps R} → FSelectsV v ps R →
+                 Σ (fsize R ≤ fsizeArms ps)
+                   (λ bd → farmExprPickV v ps ≡ just (R , bd))
+fselV-complete (fselectsV kn pk) with fpicks-complete pk
+... | bd , pe rewrite known-complete kn = bd , pe
+
+------------------------------------------------------------------------
+-- Direct rendezvous decision over `FProc`, with no `erase`.
+------------------------------------------------------------------------
+
+dec-put-get : ∀ {σ τ A B v x P Q arm} →
+              Dec (applyTy σ A ≡ applyTy τ B) →
+              Dec (sent v ≡ true) →
+              Dec (MeetsF σ (ext x v τ) P Q) →
+              Dec (MeetsF σ τ (fput A v P) (fget B x Q arm))
+dec-put-get (yes′ eq) (yes′ fv) (yes′ m) = yes′ (f-put-get eq fv m)
+dec-put-get (yes′ _) (yes′ _) (no′ ¬m) = no′ (λ { (f-put-get _ _ m) → ¬m m })
+dec-put-get (yes′ _) (no′ ¬fv) _ = no′ (λ { (f-put-get _ fv _) → ¬fv fv })
+dec-put-get (no′ ¬eq) _ _ = no′ (λ { (f-put-get eq _ _) → ¬eq eq })
+
+dec-get-put : ∀ {σ τ A B v x P Q arm} →
+              Dec (applyTy σ A ≡ applyTy τ B) →
+              Dec (sent v ≡ true) →
+              Dec (MeetsF (ext x v σ) τ P Q) →
+              Dec (MeetsF σ τ (fget A x P arm) (fput B v Q))
+dec-get-put (yes′ eq) (yes′ fv) (yes′ m) = yes′ (f-get-put eq fv m)
+dec-get-put (yes′ _) (yes′ _) (no′ ¬m) = no′ (λ { (f-get-put _ _ m) → ¬m m })
+dec-get-put (yes′ _) (no′ ¬fv) _ = no′ (λ { (f-get-put _ fv _) → ¬fv fv })
+dec-get-put (no′ ¬eq) _ _ = no′ (λ { (f-get-put eq _ _) → ¬eq eq })
+
+dec-put-mget : ∀ {σ τ A B v x ps mf R P} →
+               Dec (applyTy σ A ≡ applyTy τ B) →
+               Dec (sent v ≡ true) →
+               FSelectsV v ps R →
+               Dec (MeetsF σ (ext x v τ) P R) →
+               Dec (MeetsF σ τ (fput A v P) (fmget B x ps mf))
+dec-put-mget (yes′ eq) (yes′ fv) sel (yes′ m) = yes′ (f-put-mget eq fv sel m)
+dec-put-mget (yes′ _) (yes′ _) sel (no′ ¬m) =
+  no′ (λ { (f-put-mget _ _ sel′ m) → ¬m (shiftR (fsel-uniq sel′ sel) m) })
+dec-put-mget (yes′ _) (no′ ¬fv) _ _ = no′ (λ { (f-put-mget _ fv _ _) → ¬fv fv })
+dec-put-mget (no′ ¬eq) _ _ _ = no′ (λ { (f-put-mget eq _ _ _) → ¬eq eq })
+
+dec-mget-put : ∀ {σ τ A B v x ps mf R Q} →
+               Dec (applyTy σ A ≡ applyTy τ B) →
+               Dec (sent v ≡ true) →
+               FSelectsV v ps R →
+               Dec (MeetsF (ext x v σ) τ R Q) →
+               Dec (MeetsF σ τ (fmget A x ps mf) (fput B v Q))
+dec-mget-put (yes′ eq) (yes′ fv) sel (yes′ m) = yes′ (f-mget-put eq fv sel m)
+dec-mget-put (yes′ _) (yes′ _) sel (no′ ¬m) =
+  no′ (λ { (f-mget-put _ _ sel′ m) → ¬m (shiftL (fsel-uniq sel′ sel) m) })
+dec-mget-put (yes′ _) (no′ ¬fv) _ _ = no′ (λ { (f-mget-put _ fv _ _) → ¬fv fv })
+dec-mget-put (no′ ¬eq) _ _ _ = no′ (λ { (f-mget-put eq _ _ _) → ¬eq eq })
+
+decideFN : (n : ℕ) (σ τ : Idx) (P Q : FProc) →
+           fsize P + fsize Q ≤ n → Dec (MeetsF σ τ P Q)
+decideFN nzero _ _ fdone fdone _ = yes′ f-done
+decideFN nzero _ _ fstop fstop _ = yes′ f-stop
+decideFN nzero _ _ fdone fstop _ = no′ (λ ())
+decideFN nzero _ _ fstop fdone _ = no′ (λ ())
+decideFN nzero _ _ fdone (fput _ _ _) ()
+decideFN nzero _ _ fdone (fget _ _ _ _) ()
+decideFN nzero _ _ fdone (fpick0 _) ()
+decideFN nzero _ _ fdone (fpick1 _) ()
+decideFN nzero _ _ fdone (fcover _ _ _) ()
+decideFN nzero _ _ fdone (figet _ _ _ _) ()
+decideFN nzero _ _ fdone (fmget _ _ _ _) ()
+decideFN nzero _ _ fstop (fput _ _ _) ()
+decideFN nzero _ _ fstop (fget _ _ _ _) ()
+decideFN nzero _ _ fstop (fpick0 _) ()
+decideFN nzero _ _ fstop (fpick1 _) ()
+decideFN nzero _ _ fstop (fcover _ _ _) ()
+decideFN nzero _ _ fstop (figet _ _ _ _) ()
+decideFN nzero _ _ fstop (fmget _ _ _ _) ()
+decideFN nzero _ _ (fput _ _ _) _ ()
+decideFN nzero _ _ (fget _ _ _ _) _ ()
+decideFN nzero _ _ (fpick0 _) _ ()
+decideFN nzero _ _ (fpick1 _) _ ()
+decideFN nzero _ _ (fcover _ _ _) _ ()
+decideFN nzero _ _ (figet _ _ _ _) _ ()
+decideFN nzero _ _ (fmget _ _ _ _) _ ()
+
+decideFN (nsuc _) _ _ fdone fdone _ = yes′ f-done
+decideFN (nsuc _) _ _ fdone fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fdone (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc _) _ _ fstop fstop _ = yes′ f-stop
+decideFN (nsuc _) _ _ fstop fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ fstop (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fpick0 P) (fcover Q R _) le with
+  decideFN n σ τ P Q (fboundNext (fltPickCovL P Q R) le)
+... | yes′ m = yes′ (f-pick0-cover m)
+... | no′ ¬m = no′ (λ { (f-pick0-cover m) → ¬m m })
+decideFN (nsuc _) _ _ (fpick0 _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick0 _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fpick1 P) (fcover Q R _) le with
+  decideFN n σ τ P R (fboundNext (fltPickCovR P Q R) le)
+... | yes′ m = yes′ (f-pick1-cover m)
+... | no′ ¬m = no′ (λ { (f-pick1-cover m) → ¬m m })
+decideFN (nsuc _) _ _ (fpick1 _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fpick1 _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fcover P Q _) (fpick0 R) le with
+  decideFN n σ τ P R (fboundNext (fltCovPickL′ P Q (fsize R)) le)
+... | yes′ m = yes′ (f-cover-pick0 m)
+... | no′ ¬m = no′ (λ { (f-cover-pick0 m) → ¬m m })
+decideFN (nsuc n) σ τ (fcover P Q _) (fpick1 R) le with
+  decideFN n σ τ Q R (fboundNext (fltCovPickR′ P Q (fsize R)) le)
+... | yes′ m = yes′ (f-cover-pick1 m)
+... | no′ ¬m = no′ (λ { (f-cover-pick1 m) → ¬m m })
+decideFN (nsuc _) _ _ (fcover _ _ _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fcover _ _ _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fget A x P _) (fput B v Q) le =
+  dec-get-put (ty≟ (applyTy σ A) (applyTy τ B)) (sent? v)
+    (decideFN n (ext x v σ) τ P Q (fboundNext (fltBoth (fsize P) (fsize Q)) le))
+decideFN (nsuc _) _ _ (fget _ _ _ _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fget _ _ _ _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fmget A x ps _) (fput B v Q) le
+  with farmExprPickV v ps in pq
+... | nothing =
+  no′ (λ { (f-mget-put _ _ sel _) →
+    fnothing≢just (trans (sym pq) (proj₂ (fselV-complete sel))) })
+... | just (R , bd) =
+  dec-mget-put (ty≟ (applyTy σ A) (applyTy τ B)) (sent? v) (fselV-sound pq)
+    (decideFN n (ext x v σ) τ R Q (fboundNext (fltMgetPut R Q ps bd) le))
+decideFN (nsuc _) _ _ (fmget _ _ _ _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fmget _ _ _ _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (figet x P Q _) (fput bit (lit b0) R) le with
+  decideFN n (ext x (lit b0) σ) τ P R (fboundNext (fltCovPickL′ P Q (fsize R)) le)
+... | yes′ m = yes′ (f-iget-b0 m)
+... | no′ ¬m = no′ (λ { (f-iget-b0 m) → ¬m m })
+decideFN (nsuc n) σ τ (figet x P Q _) (fput bit (lit b1) R) le with
+  decideFN n (ext x (lit b1) σ) τ Q R (fboundNext (fltCovPickR′ P Q (fsize R)) le)
+... | yes′ m = yes′ (f-iget-b1 m)
+... | no′ ¬m = no′ (λ { (f-iget-b1 m) → ¬m m })
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput bit (var _) _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput bit (call _ _) _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput nat _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput unit _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput (pair _ _) _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput (rec _) _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput (vec _ _) _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fput (dat _ _) _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fget _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fcover _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (figet _ _ _ _) (fmget _ _ _ _) _ = no′ (λ ())
+
+decideFN (nsuc n) σ τ (fput A v P) (fget B x Q _) le =
+  dec-put-get (ty≟ (applyTy σ A) (applyTy τ B)) (sent? v)
+    (decideFN n σ (ext x v τ) P Q (fboundNext (fltBoth (fsize P) (fsize Q)) le))
+decideFN (nsuc n) σ τ (fput A v P) (fmget B x ps _) le
+  with farmExprPickV v ps in pq
+... | nothing =
+  no′ (λ { (f-put-mget _ _ sel _) →
+    fnothing≢just (trans (sym pq) (proj₂ (fselV-complete sel))) })
+... | just (R , bd) =
+  dec-put-mget (ty≟ (applyTy σ A) (applyTy τ B)) (sent? v) (fselV-sound pq)
+    (decideFN n σ (ext x v τ) P R (fboundNext (fltPutMget P R ps bd) le))
+decideFN (nsuc n) σ τ (fput bit (lit b0) P) (figet x Q R _) le with
+  decideFN n σ (ext x (lit b0) τ) P Q (fboundNext (fltPickCovL P Q R) le)
+... | yes′ m = yes′ (f-b0-iget m)
+... | no′ ¬m = no′ (λ { (f-b0-iget m) → ¬m m })
+decideFN (nsuc n) σ τ (fput bit (lit b1) P) (figet x Q R _) le with
+  decideFN n σ (ext x (lit b1) τ) P R (fboundNext (fltPickCovR P Q R) le)
+... | yes′ m = yes′ (f-b1-iget m)
+... | no′ ¬m = no′ (λ { (f-b1-iget m) → ¬m m })
+decideFN (nsuc _) _ _ (fput bit (var _) _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput bit (call _ _) _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput nat _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput unit _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput (pair _ _) _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput (rec _) _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput (vec _ _) _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput (dat _ _) _ _) (figet _ _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) fdone _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) fstop _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) (fput _ _ _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) (fpick0 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) (fpick1 _) _ = no′ (λ ())
+decideFN (nsuc _) _ _ (fput _ _ _) (fcover _ _ _) _ = no′ (λ ())
+
+decideFρ : (σ τ : Idx) (P Q : FProc) → Dec (MeetsF σ τ P Q)
+decideFρ σ τ P Q = decideFN (fsize P + fsize Q) σ τ P Q ≤-refl
+
+decideF : (P Q : FProc) → Dec (MeetsF none none P Q)
+decideF = decideFρ none none
+
+isYesAns : ∀ {σ τ P Q} → Answerρ σ τ P Q → Bool
+isYesAns (yes _) = true
+isYesAns (no _) = false
+
+decideFρ-agrees : ∀ (σ τ : Idx) (P Q : FProc) →
+                  does (decideFρ σ τ P Q) ≡ isYesAns (decideρ σ τ (erase P) (erase Q))
+decideFρ-agrees σ τ P Q with decideFρ σ τ P Q | decideρ σ τ (erase P) (erase Q)
+... | yes′ _ | yes _ = refl
+... | yes′ m | no ¬m = ⊥-elim (¬m (to-meet m))
+... | no′ ¬m | yes m = ⊥-elim (¬m (from-meet m))
+... | no′ _ | no _ = refl
+
+decideF-agrees : ∀ (P Q : FProc) →
+                 does (decideF P Q) ≡ isYesAns (decide (erase P) (erase Q))
+decideF-agrees = decideFρ-agrees none none
+
+checkMeetF : (mL₀ mR₀ : Bool) (P Q : FProc) →
+             Dec (ArmsOk mR₀ P × ArmsOk mL₀ Q × MeetsF none none P Q)
+checkMeetF mL₀ mR₀ P Q with arms? mR₀ P | arms? mL₀ Q | decideF P Q
+... | yes′ aL | yes′ aR | yes′ m = yes′ (aL , aR , m)
+... | no′ ¬aL | _ | _ = no′ (λ { (aL , _ , _) → ¬aL aL })
+... | _ | no′ ¬aR | _ = no′ (λ { (_ , aR , _) → ¬aR aR })
+... | _ | _ | no′ ¬m = no′ (λ { (_ , _ , m) → ¬m m })
+
+acceptMeetF : Bool → Bool → FProc → FProc → Bool
+acceptMeetF mL₀ mR₀ P Q = does (checkMeetF mL₀ mR₀ P Q)
+
+from-acceptMeetF : ∀ {mL₀ mR₀ P Q} →
+                   acceptMeetF mL₀ mR₀ P Q ≡ true →
+                   ArmsOk mR₀ P × ArmsOk mL₀ Q × MeetsF none none P Q
+from-acceptMeetF {mL₀} {mR₀} {P} {Q} eq with checkMeetF mL₀ mR₀ P Q
+... | yes′ triple = triple
+... | no′ _ = ⊥-elim (false≢true eq)
+
+accept-meet-fail-direct :
+  ∀ (mL₀ mR₀ : Bool) (P Q : FProc) →
+  acceptMeetF mL₀ mR₀ P Q ≡ true →
+  ∀ {d} → ReachS (initS mL₀ mR₀ P Q) d →
+  FinalS d ⊎ Σ SConf (λ e → d ↣ e)
+accept-meet-fail-direct mL₀ mR₀ P Q acc r with from-acceptMeetF acc
+... | aL , aR , m = meet-fail-direct mL₀ mR₀ P Q aL aR m r
+
+zero-decides-direct : does (decideF receiver sender) ≡ true
+zero-decides-direct = refl
+
+accept-receiver-sender : acceptMeetF false true receiver sender ≡ true
+accept-receiver-sender = refl
+
+refuse-missing-arm-direct : acceptMeetF false true missS freeT ≡ false
+refuse-missing-arm-direct = refl
+
+accept-send-direct : acceptMeetF false true sendS sendT ≡ true
+accept-send-direct = refl

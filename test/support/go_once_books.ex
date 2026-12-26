@@ -2,7 +2,7 @@ defmodule Muro.GoOnceBooks do
   @moduledoc false
   # Books and traces for the `for every key` steps of a Go family dispatcher.
   # A trace is a list of host operations. `Muro.Family.Step` and the generated
-  # `--backend fsm` dispatcher run the same list, and the Go tests replay it.
+  # Elixir order-check dispatcher run the same list, and the Go tests replay it.
 
   @meet """
   data Report : Type where

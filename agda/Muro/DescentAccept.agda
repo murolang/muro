@@ -3,15 +3,16 @@
 -- non-mutual definition.
 --
 -- The walker is structural on InWalk (and InWalkL for data-match
--- branches). InWalk covers every inductive former of Muro.Frag except
--- the F32 scalars (f-f32ty, f-f32):
+-- branches). InWalk covers every inductive former of Muro.Frag except nullary WBool
+-- (f-wbool), the F32 scalars (f-f32ty, f-f32), and path/interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp):
 -- variables, Nat and its recursor, Unit and its recursor, Empty and its
--- recursor, nullary WBool, Type, Π, λ, application, annotation, def,
--- declared data types, constructors and constructor spines, match on
--- declared data (using RecSt.smaller on recursive constructor fields),
--- products, pairs, let (letp), identity, rfl, and rewrite. Coinductive
--- forms (ν, unfold, uncons) stay with Muro.Productive. Other machine
--- words, I64, F32 scalars, and Tensor stay outside this walk.
+-- recursor, Type, Π, λ, application, annotation, def, declared data
+-- types, constructors and constructor spines, match on declared data
+-- (using RecSt.smaller on recursive constructor fields), products,
+-- pairs, let (letp), identity, rfl, and rewrite. Coinductive forms (ν,
+-- unfold, uncons) stay with Muro.Productive. Nullary WBool, other machine words, I64, F32
+-- scalars, and Tensor stay outside this walk.
 --
 -- check of a non-check-form reduces to checkAgainst on viewData and
 -- ctorSpine: a constructor spine against its own data type is walked
@@ -39,8 +40,8 @@
 -- a FragSig signature accepted by check at [self] whose mData body has no
 -- At derivation. Outside mData (hasMData iw ≡ false, covering #417's
 -- fragment together with constructor spines, dty, ctor, mEmp, mUnit,
--- nullary WBool, products, pairs, letp, identity, and rewrite),
--- accepted-single-frag derives the same certificate from FragSig alone. ⊢ is not changed.
+-- products, pairs, letp, identity, and rewrite), accepted-single-frag
+-- derives the same certificate from FragSig alone. ⊢ is not changed.
 -- Fuel is the checker's bound and is not part of Descends or At. A run
 -- that stops for lack of fuel does not satisfy the equation. The
 -- certificate is DefDescends and CallsA. CallsA uses Clear from the
@@ -102,7 +103,6 @@ data InWalk {n} where
   iw-one   : InWalk one
   iw-unit  : InWalk unit
   iw-empty : InWalk empty
-  iw-wbool : InWalk (word wbool [])
   iw-typ   : InWalk typ
   iw-pi    : ∀ {q A B} → InWalk A → InWalk B → InWalk (pi q A B)
   iw-lam   : ∀ {q A t} → InWalk A → InWalk t → InWalk (lam q A t)
@@ -138,7 +138,6 @@ inWalk-Frag iw-nat = f-nat
 inWalk-Frag iw-one = f-one
 inWalk-Frag iw-unit = f-unit
 inWalk-Frag iw-empty = f-empty
-inWalk-Frag iw-wbool = f-wbool
 inWalk-Frag iw-typ = f-typ
 inWalk-Frag (iw-pi iwA iwB) = f-pi (inWalk-Frag iwA) (inWalk-Frag iwB)
 inWalk-Frag (iw-lam iwA iwt) = f-lam (inWalk-Frag iwA) (inWalk-Frag iwt)
@@ -177,7 +176,6 @@ hasMData iw-nat = false
 hasMData iw-one = false
 hasMData iw-unit = false
 hasMData iw-empty = false
-hasMData iw-wbool = false
 hasMData iw-typ = false
 hasMData (iw-pi iwA iwB) = hasMData iwA ∨ hasMData iwB
 hasMData (iw-lam iwA iwt) = hasMData iwA ∨ hasMData iwt
@@ -301,6 +299,14 @@ instParams-Frag k σ {T = T} fs FT (fl-∷ Fp Fps) eq with whnf k σ T in weq
 ...   | f-f32ty = ⊥-elim (fail≢ok eq)
 ...   | f-wbool = ⊥-elim (fail≢ok eq)
 ...   | f-f32 _ = ⊥-elim (fail≢ok eq)
+...   | f-ivl = ⊥-elim (fail≢ok eq)
+...   | f-i0 = ⊥-elim (fail≢ok eq)
+...   | f-i1 = ⊥-elim (fail≢ok eq)
+...   | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-plam _ = ⊥-elim (fail≢ok eq)
+...   | f-papp _ _ = ⊥-elim (fail≢ok eq)
+...   | f-coe _ _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-hcom _ _ _ _ _ _ _ = ⊥-elim (fail≢ok eq)
 
 -- Under a constructor telescope, whnf is the identity (Tel-whnf), so
 -- instParams agrees with instTel and preserves Frag and Tel.
@@ -482,7 +488,9 @@ lam-open k σ rs Γ m q A t hd eq with checkTy k σ rs Γ A in teq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with infer k σ (lamRec rs) (ext Γ q A) m t in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , u₀ Vec.∷ us) with checkBound m q u₀
+... | ok (B , u₀ Vec.∷ us) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with checkBound m q u₀
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with ok-inj eq
 ... | refl = record
@@ -510,6 +518,8 @@ lam-path k σ rs Γ m q A t T eq | ok (q′ , A′ , B) with eqQty q q′
 ... | ok tt with conv k σ A A′
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt)
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with check k σ (lamRec rs) (ext Γ q A′) m t B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -729,9 +739,13 @@ pair-inf-open : ∀ {n} k σ (rs : RecSt n) (Γ : Ctx n) m a b {T u} hd
   → PairInfGo k σ rs Γ m a b T u
 pair-inf-open k σ rs Γ m a b hd eq with infer k σ rs Γ m a in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , au) with infer k σ rs Γ m b in beq
+... | ok (A , au) with notIvl k σ A
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (B , bu) with combine m au bu
+... | ok tt with infer k σ rs Γ m b in beq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (B , bu) with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with combine m au bu
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok _ with ok-inj eq
 ... | refl = record { A = A ; B = B ; au = au ; bu = bu ; aEq = aeq ; bEq = beq ; tyEq = refl }
@@ -752,7 +766,11 @@ pair-chk-open : ∀ {n u} k σ (rs : RecSt n) (Γ : Ctx n) m a b T
   → PairChkGo k σ rs Γ m a b T
 pair-chk-open k σ rs Γ m a b T eq with viewProd k σ T in veq
 ... | fail _ = ⊥-elim (fail≢ok eq)
-... | ok (A , B) with check k σ rs Γ m a A in aeq
+... | ok (A , B) with notIvl k σ A
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with notIvl k σ B
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok tt with check k σ rs Γ m a A in aeq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok au with check k σ rs Γ m b B in beq
 ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -1080,6 +1098,14 @@ ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ucons _ = �
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32ty = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-wbool = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-f32 _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-ivl = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i0 = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-i1 = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-pathP _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-plam _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-papp _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-coe _ _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-hcom _ _ _ _ _ _ _ = ⊥-elim (fail≢ok eq)
 
 -- check′ on any non-check-form is checkAgainst on viewData and ctorSpine:
 -- either a matching constructor spine checked by inferCtorSpine, or inferConv.
@@ -1152,14 +1178,6 @@ empty-done run rs eq = ⊥-elim (fail≢ok eq)
 empty-done evid rs eq = ⊥-elim (fail≢ok eq)
 empty-done spec rs eq with ok-inj eq
 ... | refl = d-empty , f-typ
-
-wbool-done : ∀ {n k σ Γ hd T u} m (rs : RecSt n)
-  → infer′ k σ rs Γ (word wbool []) m hd ≡ ok (T , u)
-  → Descends σ m hd rs (word wbool []) × Frag T
-wbool-done run rs eq = ⊥-elim (fail≢ok eq)
-wbool-done evid rs eq = ⊥-elim (fail≢ok eq)
-wbool-done spec rs eq with ok-inj eq
-... | refl = d-wbool , f-typ
 
 typ-done : ∀ {n k σ Γ hd T u} m (rs : RecSt n)
   → infer′ k σ rs Γ typ m hd ≡ ok (T , u)
@@ -1247,7 +1265,6 @@ checkTy-elab k σ rs Γ _ iw-nat = refl
 checkTy-elab k σ rs Γ _ iw-one = refl
 checkTy-elab k σ rs Γ _ iw-unit = refl
 checkTy-elab k σ rs Γ _ iw-empty = refl
-checkTy-elab k σ rs Γ _ iw-wbool = refl
 checkTy-elab _ _ _ _ p iw-typ = ⊥-elim (true≢false p)
 checkTy-elab _ _ _ _ p (iw-pi _ _) = ⊥-elim (true≢false p)
 checkTy-elab k σ rs Γ _ (iw-lam _ _) = refl
@@ -1388,7 +1405,6 @@ mutual
     one-done {k = k} {σ = σ} {Γ = Γ} {m = m} {hd = hd} {T = T} {u = u} rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-unit _ f-unit eq = unit-done m rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-empty _ f-empty eq = empty-done m rs eq
-  fromInf k σ rs Γ m hd fs FΓ iw-wbool _ f-wbool eq = wbool-done m rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-typ _ f-typ eq = typ-done m rs eq
   fromInf k σ rs Γ run hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
   fromInf k σ rs Γ evid hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
@@ -1544,8 +1560,6 @@ mutual
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@iw-empty tels Fe FT eq =
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
-  fromAt k σ rs Γ m fs FΓ iw@iw-wbool tels Fe FT eq =
-    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@iw-typ tels Fe FT eq =
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@(iw-pi _ _) tels Fe FT eq =
@@ -1600,9 +1614,6 @@ mutual
     proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
   fromTy k σ rs Γ fs FΓ iw@iw-empty tels ft eq =
-    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
-             (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
-  fromTy k σ rs Γ fs FΓ iw@iw-wbool tels ft eq =
     proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
   fromTy k σ rs Γ fs FΓ iw@(iw-lam _ _) tels ft eq =
@@ -1697,7 +1708,6 @@ mutual
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-one _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-unit _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-empty _ _ eq = ⊥-elim (fail≢ok eq)
-  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-wbool _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-typ _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-lam _ _) _ _ eq = ⊥-elim (fail≢ok eq)
@@ -1775,7 +1785,6 @@ mutual
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-one _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-unit _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-empty _ eq = ⊥-elim (fail≢ok eq)
-  fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-wbool _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-typ _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs (iw-pi _ _) _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs (iw-app _ _) _ eq = ⊥-elim (fail≢ok eq)
@@ -1817,9 +1826,9 @@ accepted-single k σ i d ps u lk blk G iw eq =
          (GoodSig.frag G) nilCtx iw (λ _ → GoodSig.tel G) (inWalk-Frag iw) FT eq
 
 -- Outside mData (hasMData iw ≡ false, covering #417's fragment plus
--- constructor spines, dty, ctor, mEmp, mUnit, nullary WBool, products,
--- pairs, letp, identity, and rewrite), FragSig alone suffices:
--- GoodSig.tel is not consulted.
+-- constructor spines, dty, ctor, mEmp, mUnit, products, pairs, letp,
+-- identity, and rewrite), FragSig alone suffices: GoodSig.tel is not
+-- consulted.
 accepted-single-frag : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []

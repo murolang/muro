@@ -34,7 +34,7 @@ defmodule Muro.EmitCSessionTest do
       assert {:ok, header, source, _} = prepare(path)
       refute header =~ "muro__sess_", path
       refute source =~ "muro__sess_", path
-      assert {:error, reason} = Muro.emit_fsm(path, parent())
+      assert {:error, reason} = Muro.Emit.Fsm.prepare(erased(path), path, [])
       assert reason =~ "has no session"
     end
   end
@@ -42,19 +42,19 @@ defmodule Muro.EmitCSessionTest do
   test "a session the machine rejects is c:session, and may fail stays c:mayfail" do
     for path <-
           ~w(examples/talk.muro examples/seated.muro examples/bounded-split.muro examples/bounded-fields.muro) do
-      assert {:error, reason} = Muro.emit_fsm(path, parent())
+      assert {:error, reason} = Muro.Emit.Fsm.prepare(erased(path), path, [])
       assert {:error, "c:session\n" <> ^reason} = prepare(path)
     end
 
     # A choreography's projection is a session in the existing vocabulary.
     # The state machine and the C stepper both take it.
     for path <- ~w(examples/two-phase-commit.muro examples/release-plan.muro) do
-      assert {:ok, _} = Muro.emit_fsm(path, parent())
+      assert {:ok, _} = Muro.Emit.Fsm.prepare(erased(path), path, [])
       assert {:ok, _, _, _} = prepare(path)
     end
 
     for path <- ~w(examples/may-fail-free.muro examples/may-fail-send.muro) do
-      assert {:ok, _} = Muro.emit_fsm(path, parent())
+      assert {:ok, _} = Muro.Emit.Fsm.prepare(erased(path), path, [])
       assert {:error, "c:mayfail\nmay fail is checked and not emitted"} = prepare(path)
     end
   end
@@ -179,7 +179,7 @@ defmodule Muro.EmitCSessionTest do
 
     path = write_book("cap.muro", text)
     parent = parent()
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     Code.compile_string(src)
     mod = child(parent, "s")
     state = mod.init()
@@ -227,7 +227,7 @@ defmodule Muro.EmitCSessionTest do
 
     book = parsed(text)
     parent = parent()
-    assert {:ok, src} = Muro.Emit.Fsm.render(book, "direct.muro", parent)
+    src = Muro.Emit.emit_module(parent, book, path: "direct.muro")
     Code.compile_string(src)
     mod = child(parent, "s")
     state = mod.init()
@@ -241,13 +241,13 @@ defmodule Muro.EmitCSessionTest do
   test "a foreign key, a bad position, and an unknown name are unexpected" do
     path = "examples/ping.muro"
     parent = parent()
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     Code.compile_string(src)
     mod = child(parent, "ping")
     state = mod.init()
 
     assert {:error, {:unexpected, _, _, _}} =
-             apply(parent, :muro_fsm_step, ["no-such", :recv, state, 0])
+             apply(parent, :step, ["no-such", :recv, state, 0])
 
     {bin, _} = compile_path!(path)
 
@@ -351,27 +351,26 @@ defmodule Muro.EmitCSessionTest do
   test "every session example the state machine accepts steps the same in C" do
     oks =
       Enum.reduce(session_books(), 0, fn path, oks ->
-        case Muro.emit_fsm(path, parent()) do
+        case checked_prepare(path) do
+          {:error, :unchecked} ->
+            oks
+
           {:error, reason} ->
-            if not checked?(path) do
-              oks
-            else
-              case prepare(path) do
-                {:error, "c:session\n" <> ^reason} ->
-                  oks
+            case prepare(path) do
+              {:error, "c:session\n" <> ^reason} ->
+                oks
 
-                {:error, "c:mayfail\n" <> _} ->
-                  oks
+              {:error, "c:mayfail\n" <> _} ->
+                oks
 
-                {:error, "c:" <> rest} ->
-                  if prior_refusal?(rest), do: oks, else: flunk("#{path} refused #{rest}")
+              {:error, "c:" <> rest} ->
+                if prior_refusal?(rest), do: oks, else: flunk("#{path} refused #{rest}")
 
-                {:error, other} ->
-                  flunk("#{path}\nfsm #{reason}\nc #{other}")
+              {:error, other} ->
+                flunk("#{path}\nfsm #{reason}\nc #{other}")
 
-                {:ok, _, _, _} ->
-                  flunk("#{path} emitted C after the state machine rejected it: #{reason}")
-              end
+              {:ok, _, _, _} ->
+                flunk("#{path} emitted C after the state machine rejected it: #{reason}")
             end
 
           {:ok, _src} ->
@@ -409,14 +408,21 @@ defmodule Muro.EmitCSessionTest do
     |> Enum.sort()
   end
 
-  defp checked?(path) do
-    match?({:ok, _}, Muro.Load.file(path))
+  defp checked_prepare(path) do
+    case Muro.Load.file(path) do
+      {:ok, book} ->
+        book = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+        Muro.Emit.Fsm.prepare(book, path, [])
+
+      {:error, _} ->
+        {:error, :unchecked}
+    end
   end
 
   defp conform_path!(path) do
     book = erased(path)
     parent = parent()
-    {:ok, src} = Muro.emit_fsm(path, parent)
+    {:ok, src} = Muro.emit_file(path, parent)
     Code.compile_string(src)
     decls = Muro.Session.payload_decls(book)
     {bin, _} = compile_path!(path)
@@ -474,7 +480,7 @@ defmodule Muro.EmitCSessionTest do
   defp step_row(mod, state, :bad, _wire, at) do
     parent = mod |> Module.split() |> Enum.drop(-1) |> Module.concat()
 
-    case parent.muro_fsm_step(state.k, :other, state, nil) do
+    case parent.step(state.k, :other, state, nil) do
       {:error, {:unexpected, step, expected, _}} ->
         %{
           ok: false,

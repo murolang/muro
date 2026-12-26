@@ -32,11 +32,38 @@ jobs:
   # jobs are skipped and the light Docs job runs the tests that read
   # documentation instead.
   #
-  # Pushes to main and manual runs always set both outputs to true, and so
-  # does a diff that fails.
+  # `dotnet` is true on a push or a manual run, and on a pull request that
+  # changes `lib/`, `test/`, `examples/`, `mix.exs`, `mix.lock`, `mise.toml`,
+  # or this workflow. The live C# and F# compile depends on the checker and
+  # on shared emit, not only the two emitter files, and the Fantomas test
+  # reads example books. A documentation-only pull request leaves it false.
+  # The .NET job is not part of the Hex publish.
   #
-  # Elixir, Docs, and Agda 2.8.0 are not matrix jobs, so a job skipped by
-  # its `if` still reports its check as skipped, which a required status
+  # `agree` is true unless every changed file is on an allowlist of paths
+  # that cannot change the agreement comparison. The allowlist is an emitter
+  # under `lib/muro/emit/` except `lib/muro/emit/nat_prim.ex` and anything
+  # under `lib/muro/emit/nat_prim/` (the checker calls `Muro.Emit.NatPrim`),
+  # a test that is not a `.muro` book, documentation (the same paths that
+  # set `elixir` to false), and a workflow other than
+  # `.github/workflows/ci.yml`. `mix.exs`, `ui/mix.exs`, and
+  # `ui/test/package_test.exs` are allowlisted only when their diff against
+  # the pull request base (HEAD^1) changes solely the version pin: the
+  # `version: "..."` or `@version "..."` line in `mix.exs`, and the
+  # `{:muro, "~> ..."}` requirement in `ui/mix.exs` and
+  # `ui/test/package_test.exs`. Any other hunk, a file added, deleted, or
+  # renamed rather than modified in place, a missing base, or a failed diff
+  # runs agreement. Anything else runs agreement too, including the checker,
+  # a `.muro` book, `agda/`, `lib/mix/tasks/`, `mix.lock`, the Makefile,
+  # `scripts/`, `mise.toml`, and this workflow. Emitters other than that
+  # Nat module run after type checking and do not change a verdict.
+  # `scripts/ci_agree_paths.sh` is that decision, and it receives HEAD^1.
+  # A classifier failure runs agreement.
+  #
+  # Pushes to main and manual runs always set `agda`, `elixir`, `dotnet`,
+  # and `agree` to true, and so does a diff that fails.
+  #
+  # Elixir, Docs, Agda 2.8.0, and .NET are not matrix jobs, so a job skipped
+  # by its `if` still reports its check as skipped, which a required status
   # check accepts; a paths: filter on the workflow would leave the required
   # check missing instead. muro_visor is a strategy.matrix job, so its
   # job-level `if` skips it before the matrix expands and neither
@@ -51,6 +78,8 @@ jobs:
     outputs:
       agda: ${{ steps.diff.outputs.agda }}
       elixir: ${{ steps.diff.outputs.elixir }}
+      dotnet: ${{ steps.diff.outputs.dotnet }}
+      agree: ${{ steps.diff.outputs.agree }}
     steps:
       - uses: actions/checkout@v5
         if: github.event_name == 'pull_request'
@@ -59,7 +88,7 @@ jobs:
           # the base branch, so HEAD^1..HEAD is exactly what the PR changes.
           fetch-depth: 2
 
-      - name: Paths that need Agda or Elixir
+      - name: Paths that need Agda, Elixir, .NET, or agreement
         id: diff
         env:
           EVENT: ${{ github.event_name }}
@@ -68,21 +97,23 @@ jobs:
           run_all() {
             echo "agda=true" >> "$GITHUB_OUTPUT"
             echo "elixir=true" >> "$GITHUB_OUTPUT"
+            echo "dotnet=true" >> "$GITHUB_OUTPUT"
+            echo "agree=true" >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT" != "pull_request" ]; then
-            echo "$EVENT: Agda and Elixir always run"
+            echo "$EVENT: Agda, Elixir, .NET, and Agda agreement always run"
             run_all
             exit 0
           fi
           # --no-renames lists both the old and the new path of a renamed
           # file, so moving code into a documentation path still counts.
           if ! files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
-            echo "::warning::could not diff the pull request against its base; running Agda and Elixir"
+            echo "::warning::could not diff the pull request against its base; running Agda, Elixir, .NET, and Agda agreement"
             run_all
             exit 0
           fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
-          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/)'; then
+          if printf '%s\n' "$files" | grep -E -q '^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)'; then
             echo "Agda inputs changed: Agda runs"
             echo "agda=true" >> "$GITHUB_OUTPUT"
           else
@@ -103,6 +134,38 @@ jobs:
             echo "only documentation changed: Elixir is skipped and Docs runs"
             echo "elixir=false" >> "$GITHUB_OUTPUT"
           fi
+          # Wider than the two emitter files: a checker or shared-emit
+          # change alters the C# and F# the live tests compile, and the
+          # Fantomas test reads example books.
+          dotnet_re='^(lib/|test/|examples/|mix\.exs$|mix\.lock$|mise\.toml$|\.github/workflows/ci\.yml$)'
+          if [ -z "$files" ]; then
+            echo "no changed files found: .NET runs"
+            echo "dotnet=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$files" | grep -E -q "$dotnet_re"; then
+            echo ".NET inputs changed: .NET runs"
+            echo "dotnet=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no .NET inputs changed: .NET is skipped"
+            echo "dotnet=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Skip agreement only when every changed file is on the allowlist
+          # in scripts/ci_agree_paths.sh. nat_prim is not on it. mix.exs,
+          # ui/mix.exs, and ui/test/package_test.exs are on it only when the
+          # diff against HEAD^1 is the version pin and nothing else. Any
+          # other path, an empty diff, a missing base, or a failure of that
+          # script runs agreement. Pushes to main and manual runs never
+          # reach this script.
+          agree_decision=$(printf '%s\n' "$files" | bash scripts/ci_agree_paths.sh HEAD^1) || agree_decision=true
+          case "$agree_decision" in
+            false)
+              echo "only emitters other than nat_prim, non-book tests, documentation, non-CI workflows, or version-only stamps changed: Agda agreement is skipped"
+              echo "agree=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "agreement inputs changed: Agda agreement runs"
+              echo "agree=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
   elixir:
     name: Elixir
@@ -120,14 +183,15 @@ jobs:
       MURO_REQUIRE_GHC: "1"
       MURO_REQUIRE_V: "1"
       MURO_REQUIRE_BEND: "1"
+      MURO_REQUIRE_COBC: "1"
       # The live Bend tests compare the program's output. Bend writes a
       # daily version note on stderr, and those tests keep stderr.
       BEND_NO_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the ARM assembler, QEMU, python3-pytest, and lavapipe
-        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest mesa-vulkan-drivers
+      - name: Install the ARM assembler, QEMU, python3-pytest, lavapipe, and GnuCOBOL
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi qemu-system-arm python3 python3-pytest mesa-vulkan-drivers gnucobol
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -190,9 +254,9 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
           restore-keys: |
-            mix-${{ runner.os }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: actions/cache@v5
         with:
@@ -516,8 +580,27 @@ jobs:
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
 
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache/restore@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
+
       - name: Fetch Agda standard library 2.3
-        run: git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+        run: |
+          if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
+            git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
+          fi
 
       - uses: actions/cache@v5
         with:
@@ -552,17 +635,31 @@ jobs:
       - name: Run make agda
         run: make agda AGDA="agda +RTS -M12G -A64M -RTS"
 
+      # Saved only after `make agda` succeeds, under a key that includes
+      # the interfaces this run produced.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+
   agda-agree:
     name: Agda agreement
     # Agreement waits for Elixir, so Elixir (and the Hex publish on main)
     # gets a runner first, and it waits for Agda 2.8.0, so the two Agda
     # jobs never hold runners at the same time. A skipped Agda job (a pull
     # request that changes no Agda input) does not skip this job. A failed
-    # Elixir or Agda job does. The job runs on the same pull requests as
-    # Elixir, so a change to the Elixir checker or to a book is compared.
+    # Elixir or Agda job does. The changes job skips this job when every
+    # changed file is on the agreement allowlist: emitters under
+    # lib/muro/emit/, tests that are not .muro books, documentation, and
+    # workflows other than .github/workflows/ci.yml. Pushes to main and
+    # manual runs always set agree=true. If the changes job fails, its
+    # output is empty and this job still runs. `make agda-agree` passes
+    # `--jobs 2`.
     needs: [changes, elixir, agda]
     if: >-
       ${{ !cancelled() && needs.changes.outputs.elixir != 'false' &&
+      needs.changes.outputs.agree != 'false' &&
       (needs.elixir.result == 'success' || needs.elixir.result == 'skipped') &&
       (needs.agda.result == 'success' || needs.agda.result == 'skipped') }}
     runs-on: ${{ vars.CI_RUNNER }}
@@ -590,9 +687,25 @@ jobs:
           "$HOME/.local/bin/agda" --version
           "$HOME/.local/bin/agda" --setup
 
+      # The standard library checkout and the interfaces Agda writes under
+      # vendor/agda-stdlib/_build are kept between runs. The key names the
+      # OS, the architecture, Agda 2.8.0, stdlib v2.3, and a hash of the
+      # compiled interfaces, so a newer complete build gets its own entry
+      # and restore-keys falls back to the most recent earlier one. The
+      # cache is only restored here. It is saved after the check succeeds,
+      # so a failed or cancelled run never stores a partial build. Agda
+      # rechecks any interface whose source hash changed.
+      - uses: actions/cache/restore@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
+          restore-keys: |
+            agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-
+
       - name: Fetch Agda standard library 2.3
         run: |
           if [ ! -d vendor/agda-stdlib/src ]; then
+            rm -rf vendor/agda-stdlib
             git clone --depth 1 --branch v2.3 https://github.com/agda/agda-stdlib.git vendor/agda-stdlib
           fi
 
@@ -668,12 +781,20 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: agda/_build/agree
-          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/**/*.agda', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
+          key: agda-agree-${{ runner.os }}-2.8.0-${{ hashFiles('agda/Muro/**/*.agda', '!agda/Muro/Soundness.agda', '!agda/Muro/Soundness/**', '!agda/Muro/IR/Soundness.agda', '!agda/Muro/IR/Soundness/**', 'scripts/agda-agree/Main.agda', 'scripts/agda-agree/stamp.py', 'Makefile', 'lib/muro/agree.ex', 'lib/muro/check.ex') }}
           restore-keys: |
             agda-agree-${{ runner.os }}-2.8.0-
 
       - run: mix deps.get
       - run: make agda-agree AGDA="agda +RTS -M8G -A64M -RTS"
+
+      # Saved only after `make agda-agree` succeeds, so the stdlib modules
+      # the agreement checker compiles are kept for later runs.
+      - name: Save Agda standard library cache
+        uses: actions/cache/save@v5
+        with:
+          path: vendor/agda-stdlib
+          key: agda-stdlib-${{ runner.os }}-${{ runner.arch }}-2.8.0-v2.3-${{ hashFiles('vendor/agda-stdlib/_build/**') }}
 
   visor:
     name: muro_visor
@@ -763,9 +884,9 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
           restore-keys: |
-            mix-${{ runner.os }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-
 
       - run: elixir --version
       - run: mix deps.get
@@ -781,6 +902,90 @@ jobs:
           test/muro_axiom_test.exs
           test/muro_reals_memo_test.exs
           test/muro_synth_procedure_test.exs
+
+  # Live C# and F# tests. ubuntu-latest, not the self-hosted runner, so
+  # the job does not queue behind Elixir or Agda and does not install
+  # the .NET SDK on those machines. A skipped run still reports the
+  # check. Publish does not wait for this job.
+  dotnet:
+    name: .NET
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.dotnet != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MIX_ENV: test
+      MURO_REQUIRE_DOTNET: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      # v6 runs on Node 24. v4's Node 20 runtime is no longer available
+      # on GitHub-hosted runners.
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      # The hosted image may already carry a newer SDK. The live tests
+      # take the framework from `dotnet --version` in this directory, so
+      # a global.json keeps that command on the 8.0 SDK. The file is
+      # written here and is not part of the tree.
+      - name: Pin tests to the .NET 8 SDK
+        run: |
+          set -euo pipefail
+          ver="$(dotnet --list-sdks | awk '/^8\.0\./ { print $1; exit }')"
+          if [ -z "$ver" ]; then
+            echo "no .NET 8 SDK after setup-dotnet" >&2
+            dotnet --list-sdks >&2
+            exit 1
+          fi
+          printf '%s\n' "{\"sdk\":{\"version\":\"${ver}\",\"rollForward\":\"latestPatch\"}}" > global.json
+          got="$(dotnet --version)"
+          echo "pinned dotnet ${got}"
+          case "$got" in
+            8.*) ;;
+            *)
+              echo "expected the .NET 8 SDK, got ${got}" >&2
+              exit 1
+              ;;
+          esac
+          root="$(dirname "$(command -v dotnet)")"
+          if [ -z "${DOTNET_ROOT:-}" ]; then
+            echo "DOTNET_ROOT=${root}" >> "$GITHUB_ENV"
+          fi
+
+      # CSharpier 1.3.0 is the last release that runs on the .NET 8 SDK.
+      # 1.4 targets net10. Fantomas 7.0.5 is the 7.x pin these tests follow.
+      - name: Install CSharpier and Fantomas
+        run: |
+          set -euo pipefail
+          dotnet tool install --global csharpier --version 1.3.0
+          dotnet tool install --global fantomas --version 7.0.5
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Formatter versions
+        run: |
+          set -euo pipefail
+          csharpier --version
+          fantomas --version
+
+      - uses: jdx/mise-action@v4
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-${{ runner.arch }}-
+
+      - run: elixir --version
+      - run: dotnet --version
+      - run: mix deps.get
+      - run: mix test test/muro_emit_csharp_test.exs test/muro_emit_csharp_format_test.exs test/muro_emit_fsharp_test.exs test/muro_emit_fantomas_test.exs
 
   # A merge to main publishes the mix.exs version once the Elixir job on
   # that commit is green. The job is queued only after Elixir succeeds, so

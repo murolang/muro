@@ -292,7 +292,7 @@ defmodule Muro.ContractTest do
     plain = emit!(slots())
     marked = emit!(slots(redeliver: true))
     assert plain == marked
-    assert plain =~ fresh_v22_22()
+    assert IO.iodata_to_binary(Code.format_string!(plain)) =~ fresh_v22_22()
     assert plain =~ "defp fresh(rows, key, index, st) do"
     refute plain =~ "defp fresh(rows, key, index, st, kind) do"
     refute plain =~ ":idempotent_init"
@@ -469,7 +469,7 @@ defmodule Muro.ContractTest do
     assert "waived: depends on contract idempotent init" in Check.temporal_lines()
 
     parent = Module.concat(["ContractFam#{System.unique_integer([:positive])}"])
-    assert {:ok, fsm} = Muro.emit_fsm(use, parent)
+    assert {:ok, fsm} = Muro.emit_file(use, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(fsm) end)
 
     warnings =
@@ -1076,7 +1076,7 @@ defmodule Muro.ContractTest do
     assert "ordered: depends on contract in order" in Check.temporal_lines()
 
     parent = Module.concat(["ContractFam#{System.unique_integer([:positive])}"])
-    assert {:ok, fsm} = Muro.emit_fsm(use, parent)
+    assert {:ok, fsm} = Muro.emit_file(use, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(fsm) end)
 
     warnings =
@@ -1258,14 +1258,14 @@ defmodule Muro.ContractTest do
 
   defp emit!(src) do
     path = write!(src)
-    assert {:ok, fsm} = Muro.emit_fsm(path, BookFsm)
+    assert {:ok, fsm} = Muro.emit_file(path, BookFsm)
     fsm
   end
 
   defp compile!(src) do
     path = write!(src)
     parent = Module.concat(["ContractFam#{System.unique_integer([:positive])}"])
-    assert {:ok, fsm} = Muro.emit_fsm(path, parent)
+    assert {:ok, fsm} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(fsm) end)
 
     warnings =

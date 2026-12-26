@@ -286,13 +286,6 @@ defmodule Muro.MayFailTest do
     assert {:error, @refuse} = Muro.emit_asm(path)
     assert {:error, @refuse} = Muro.emit_node(path, :a)
 
-    assert {:ok, fsm} = Muro.emit_fsm(path, MayFail)
-    assert fsm =~ "def down(state)"
-    assert fsm =~ "def down(state, reason)"
-    refute fsm =~ "c:mayfail"
-    refute fsm =~ "GenServer"
-    refute fsm =~ "Process."
-
     assert {:ok, [otp]} = Muro.emit_otp(path)
     otp_src = File.read!(otp)
     assert otp_src =~ "fail_at"
@@ -895,7 +888,7 @@ defmodule Muro.MayFailTest do
   test "left, right, both, and an unbounded meeting emit" do
     right = copy!("examples/may-fail-free.muro")
     assert {:ok, _} = Muro.emit_otp(right)
-    assert {:ok, _} = Muro.emit_fsm(right, MayFailRightFsm)
+    assert {:ok, _} = Muro.emit_file(right, MayFailRightFsm)
 
     left =
       write_book!("left", """
@@ -932,7 +925,7 @@ defmodule Muro.MayFailTest do
       """)
 
     assert {:ok, _} = Muro.emit_otp(both)
-    assert {:ok, src} = Muro.emit_fsm(both, MayFailBothFsm)
+    assert {:ok, src} = Muro.emit_file(both, MayFailBothFsm)
     assert src =~ "def down(state)"
 
     open =
@@ -951,7 +944,7 @@ defmodule Muro.MayFailTest do
 
     mod = compile_otp!(open)
     assert kill_before_go(mod, skel!(open, "server"), nil, :kill) == :normal
-    assert {:ok, _} = Muro.emit_fsm(open, MayFailOpenFsm)
+    assert {:ok, _} = Muro.emit_file(open, MayFailOpenFsm)
   end
 
   test "a match on the reason binds the constructor field" do
@@ -1239,7 +1232,7 @@ defmodule Muro.MayFailTest do
   end
 
   defp compile_fsm!(path, mod) do
-    assert {:ok, src} = Muro.emit_fsm(path, mod)
+    assert {:ok, src} = Muro.emit_file(path, mod)
     mods = Code.compile_string(src)
     on_exit(fn -> purge(mods) end)
     mod

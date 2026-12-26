@@ -8,7 +8,7 @@
   <a href="https://hex.pm/packages/muro"><img src="https://img.shields.io/hexpm/v/muro?style=flat-square&label=hex&labelColor=111111&color=e8e8e8" alt="Hex version"></a>
 </p>
 
-muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
+muro checks your spec when you compile, then ships only the code that runs: no proof overhead in the binary. Targets include Elixir (BEAM), C, Rust, Rattle, Zig, Go, JavaScript, Haskell, V, Bend, and WGSL.
 
 Nothing is inferred. An agent writes every type and every proof step. The checker accepts the file or names each definition that fails, so you can trust the check without trusting the agent.
 
@@ -18,14 +18,14 @@ Nothing is inferred. An agent writes every type and every proof step. The checke
 Muro is a programming language for programs that come with proofs. A .muro file holds three kinds of definition: spec (what something means), evidence (a proof about a program) and run (the program). `muro check` accepts the file or names each definition that fails; nothing is inferred. Proofs are checked at compile time and gone at run time: only run definitions are compiled, to Elixir, C, Rust, Zig, Go or JavaScript, among other targets. Muro also checks protocols between processes (sessions, choreographies, and temporal properties such as leads_to). It is designed for AI agents to write and for people to review.
 <!-- muro:what-is:end -->
 
-[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.28.15. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
+[muro on Hex](https://hex.pm/packages/muro) is published by the [murolang](https://hex.pm/users/murolang) organization. Current release: 0.29.7. Releases are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Why muro
 
 - **Proofs, not only samples.** A test checks inputs you thought of. A checked evidence term is accepted by the checker, at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-⇐`: no closed normal evidence term has type Empty, and closed evidence makes progress, for every signature. `Empty-evid` is open. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate.
 - **Protocols, not only functions.** Sessions for two processes, choreographies for several, `may fail` when a party may crash, and `leads_to` for "this state is always followed by that one."
 - **Built for agents.** Every step is written out. An error names the definition, the `line:col`, and the expected term.
-- **Keep your stack.** Elixir or a GenServer, C or a NIF, Rust, Zig, Go, or an ES module with TypeScript types. Book equations become ExUnit, pytest, Rust, or C# tests for code you already have.
+- **Keep your stack.** Elixir or a GenServer, C or a NIF, Rust, Zig, Go, or an ES module with TypeScript types. Book equations become ExUnit, pytest, Rust, C#, or F# tests for code you already have.
 - **Fast where it matters.** [muro-http](https://github.com/murolang/muro-http) serves a checked HTTP core from C. Numbers: [Built with muro](#built-with-muro).
 
 ## 60-second tour
@@ -33,7 +33,7 @@ Muro is a programming language for programs that come with proofs. A .muro file 
 The self-contained binary carries its own Erlang runtime. This page names the version this release ships:
 
 ```
-mise use -g github:murolang/muro@0.28.15
+mise use -g github:murolang/muro@0.29.7
 ```
 
 The transcript below was run with muro 0.22.64. The first line of `muro check` is the version that ran. The acceptance line in this release is `All terms check. Design rule: evidence never becomes a run.`
@@ -135,14 +135,15 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | --- | --- | --- |
 | Elixir | (default) | module on stdout; public `run` is `def`, plus `repr` codecs and order checks (sessions, choreographies, keyed families) |
 | OTP | `--backend otp` | a GenServer per session |
-| State machine | `--backend fsm` | deprecated alias for the legacy `<Stem>Fsm` order-check module on stdout (notice on stderr) |
 | C | `--backend c` | `.h` and `.c`; a `Nat` run is a NIF |
 | Rust | `--backend rust` | `.rs` |
+| Rattle | `--backend rattle` | `.rt` mirroring `--backend rust` (`Drop` on value types, linear protocol states, no unchecked arithmetic, raw slice indexing, or narrowing `as` casts); `--contracts` adds `#[total]` and AnTT `requires` / `ensures` blocks; `--out DIR` writes a Bazel and AnTT crate |
 | Zig | `--backend zig` | `.zig` |
 | Go | `--backend go` | `.go`: machines, monitors, dispatchers, runs, streams, and data |
 | Haskell | `--backend haskell` | `.hs`: one Safe module, strict runs, `Nat` as `Natural`, a lazy stream tail, a session as a phantom channel; `--haskell-linear` emits `%1` for a linear binder |
 | V | `--backend v` | `.v`: one module, data as enums, structs, and sums, runs as functions, `Nat` as a checked `u64`, a session as a step function |
 | Bend | `--backend bend` | `.bend`: one Bend 2 file, data as Data types, runs as total defs, `Nat` as `Nat`, `U32` as `U32`. A closed Nat above 4294967295 is refused. A binder used twice on one path is marked `+` when its type is Data |
+| COBOL | `--backend cobol` | `.cob`: one free-format GnuCOBOL file. Each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive; `WORKING-STORAGE` for non-recursive and self-tail-recursive runs). `Nat` is a checked 64-bit binary word and machine words are native binary. A slice or a string is a length plus a fixed buffer of 4096 octets. A longer literal is refused at emit time. A concatenation past that stops the process with status 1. Polymorphic data, indexed data, and recursive data are refused |
 | JavaScript | `--backend js` | `.mjs`, `.d.ts`, `.d.mts`; a cross is `create(host)` |
 | Python | `--backend python` | `.py` and `.pyi`: run functions a host can call. Values match the pytest literals. The file name is the stem pytest imports. A standard-library module or a hard keyword is `<name>_muro`. A repr writes decode and encode, including evidence fields, `map_of`, `interned string`, `timestamp`, `timestamp minutes`, and `integer string`. |
 | Assembly | `--backend asm` | Cortex-M0 `.s`, a `Nat` run or a zero-heap protocol run, and a zero-heap session stepper; a session outside the fragment is omitted. `--asm-skip-unsupported` skips a run outside the fragment. `--asm-prefix TEXT` prepends TEXT to every symbol that file defines |
@@ -156,7 +157,7 @@ Several parties share one script in [`examples/two-phase-commit.muro`](examples/
 | Family JSON | `--backend family-json` | hold graph as JSON |
 | Mermaid | `--backend mermaid` | one flowchart per family; one sequence per choreography family |
 
-The default Elixir emit (when order checks prepare), `--backend otp`, and the deprecated `--backend fsm` alias run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
+The default Elixir emit (when order checks prepare) and `--backend otp` run a `may fail` arm (`down` on the machine). `--backend pytest` emits that arm as `down` in the order checker. `--backend go` emits it when every failure arm is `finish` or `leave`. C, Rust, Zig, JavaScript, Python, assembly, Haskell, Bend, and the ExUnit, Rust test, C# test, and F# test backends (and Elixir when order checks cannot be prepared) refuse that book with `c:mayfail`.
 
 ## Install
 
@@ -165,7 +166,7 @@ Three ways. Which copy of the compiler runs, and how words and host codecs are e
 **Binary** (no Elixir required):
 
 ```
-mise use -g github:murolang/muro@0.28.15
+mise use -g github:murolang/muro@0.29.7
 muro check path.muro
 muro check --json path.muro
 muro run examples/half_ok.muro half 8
@@ -177,14 +178,14 @@ muro run examples/half_ok.muro half 8
 mix archive.install hex muro
 ```
 
-Pinned: `mix archive.install hex muro 0.28.15`. From a checkout: `mix archive.build && mix archive.install muro-0.28.15.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
+Pinned: `mix archive.install hex muro 0.29.7`. From a checkout: `mix archive.build && mix archive.install muro-0.29.7.ez`. From GitHub, Mix fetches the default branch and builds the archive: `mix archive.install github murolang/muro`.
 
 **Hex dependency:**
 
 ```elixir
 def deps do
   [
-    {:muro, "~> 0.28.15"}
+    {:muro, "~> 0.29.7"}
   ]
 end
 ```
@@ -206,7 +207,7 @@ Consistency is `Empty-nf` (and `Empty-nf⊨` for `⊨`): no closed normal eviden
 
 A legal prefix of a finite session is a Brzozowski derivative in Agda (`Muro.Deriv`). A guarded recursive session has that derivative on a finite table (`Muro.DerivRec`): `Leg t ms i` if and only if the residual node exists, and every residual is an index of that table. `Muro.DerivAdeq` denotes a node of that table as a coinductive protocol. Where every edge stays inside the table and the index is in range, that `Leg` is legality on the denotation (`leg⇔∞`), and a successful `δ*` is the node the word reaches (`δ*-denote`). A variable in `Muro.Rec` restores the mu-frame of its binder and drops frames the path pushed later. The old jump kept the caller's environment, which is not substitution of a mu-binder under a shadowed name. A process variable restores the same frame (`pcont`, `shadow-proc`). The Elixir prefix and conformance checkers already re-walk the original syntax. The session IR lander used to keep a `rec` from one arm of a choice or a case in scope on the next arm. Each arm now starts from the bindings at that node. `compiled` says every successful closed elaboration of the derivative fragment (end, send, recv, choose, branch, and guarded rec) is bisimilar to `unfold`. The six closed protocols are that theorem, including a jump out of a fresh binder (`nest-node`), two names on one node (`flat-node`), and the rebinding `shadowS` (`shadow-node`). An inert slot is not the unfolding of a dependent, evidence, indexed, or case head (`inert-not-unfold`). The residual of a guarded `rec` is not a strictly smaller protocol. The Elixir prefix checker is not that theorem.
 
-Structural descent, including mutual shared positions, is checked, not proved terminating. There is no theorem that accepted descent implies termination, for one definition or for a mutual block. `⊢` does not track `RecSt`. For one definition whose block is exactly `[self]`, whose signature is `GoodSig` (`FragSig` plus constructor telescopes `GoodSig.tel`, needed for `match` on declared data; `mData-needs-tel`), and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`); outside `mData` (`hasMData iw ≡ false`), `FragSig` alone suffices (`accepted-single-frag`). The certificate is `DefDescends` and `CallsA`: every maximal call in that walk passes a smaller variable. `callBelowA` and `calls-wf` are separate facts about every walk of a signature. `callBelowA` says every application calls its function and its argument at a strictly smaller derivation height. `calls-wf` says that call relation is well-founded. Neither uses the lookup, the block, or acceptance. This is not accessibility of a computed number. `InWalk` covers every inductive former of `Muro.Frag` except the `F32` scalars (`f-f32ty`, `f-f32`), including `match` on declared data, constructor spines, `Nat`/`Unit`/`Empty` recursors, nullary `WBool`, products, pairs, `let` (`letp`), identity, `rfl`, and `rewrite`; coinductive forms (ν, unfold, `uncons`) stay with `Muro.Productive`, and other machine words, `I64`, `F32`, and `Tensor` stay outside. A block member strictly below `self` is outside the theorem. This is not evaluation and not normalisation. `accepted-productive` is finite-depth observations under `checkSig`. It is not head normalisation, and it is not descent termination. Fuel bounds `whnf`, conversion, and `isData` only. Running out of fuel is a refusal: sound on an `ok` answer, and incomplete. Temporal checks of a meeting that marks a party `may fail` are Elixir model checking. The Agda temporal modules exclude `may fail`. Family-formula search and choreography-family formulas are Elixir model checking. CI checks the Agda tree under `--safe --without-K`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
+Structural descent, including mutual shared positions, is checked, not proved terminating. There is no theorem that accepted descent implies termination, for one definition or for a mutual block. `⊢` does not track `RecSt`. For one definition whose block is exactly `[self]`, whose signature is `GoodSig` (`FragSig` plus constructor telescopes `GoodSig.tel`, needed for `match` on declared data; `mData-needs-tel`), and whose body is in `InWalk`, an accepting check yields the `At` walk (`accepted-single`); outside `mData` (`hasMData iw ≡ false`), `FragSig` alone suffices (`accepted-single-frag`). The certificate is `DefDescends` and `CallsA`: every maximal call in that walk passes a smaller variable. `callBelowA` and `calls-wf` are separate facts about every walk of a signature. `callBelowA` says every application calls its function and its argument at a strictly smaller derivation height. `calls-wf` says that call relation is well-founded. Neither uses the lookup, the block, or acceptance. This is not accessibility of a computed number. `InWalk` covers every inductive former of `Muro.Frag` except nullary `WBool` (`f-wbool`) and the `F32` scalars (`f-f32ty`, `f-f32`), including `match` on declared data, constructor spines, `Nat`/`Unit`/`Empty` recursors, products, pairs, `let` (`letp`), identity, `rfl`, and `rewrite`; coinductive forms (ν, unfold, `uncons`) stay with `Muro.Productive`, and nullary `WBool`, other machine words, `I64`, `F32`, and `Tensor` stay outside. A block member strictly below `self` is outside the theorem. This is not evaluation and not normalisation. `accepted-productive` is finite-depth observations under `checkSig`. It is not head normalisation, and it is not descent termination. Fuel bounds `whnf`, conversion, and `isData` only. Running out of fuel is a refusal: sound on an `ok` answer, and incomplete. Temporal checks of a meeting that marks a party `may fail` are Elixir model checking. The Agda temporal modules exclude `may fail`. Family-formula search and choreography-family formulas are Elixir model checking. CI checks the Agda tree under `--safe --without-K`, with no postulates, on every push to main. See [How we know the checker is right](manual/proofs.md) and [Limits](manual/limits.md).
 
 Elaboration of a run into the shared IR is proved for a closed fragment (`toIR-preserves`, `toIR-runs`, `toIR-closures`, and the erasure facts on that fragment, including `erased-arg-irr`). No emit backend is proved. There is no verified compilation. The IR backends (`c`, `rust`, `zig`, `asm`, `js`, `go`, `lean`, `haskell`, `v`, `bend`) are differential-tested. The emitters that walk the source, including the default Elixir backend, are trusted and covered by emit tests. The WGSL backend is trusted generated code, covered by emit tests. After the proved fragment, tests and trust take over. A Lean `rfl` check is the Lean kernel on the emitted equation. It is not a proof that Muro emit is correct. Bend's checker accepting the file is Bend's check. It is not a proof that Muro emit is correct. The stage-by-stage table is [Trusted Computing Base](manual/proofs.md#trusted-computing-base).
 
