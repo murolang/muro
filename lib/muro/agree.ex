@@ -10,6 +10,7 @@ defmodule Muro.Agree do
   @nat_cap 4096
   @fuel_cap 2_000_000
   @fuel_mid 200_000
+  @default_jobs 2
 
   # Fixtures for `muro check --json`. slow.muro is built to run out of fuel,
   # and raising the fuel only makes it slower, so these are not compared.
@@ -156,7 +157,8 @@ defmodule Muro.Agree do
       |> Enum.uniq()
       |> Enum.sort()
 
-    with {:ok, allow_text} <- read_allow(allow_path),
+    with {:ok, jobs} <- jobs_of(opts),
+         {:ok, allow_text} <- read_allow(allow_path),
          {:ok, allow} <- parse_allow(allow_text) do
       prepared = Enum.map(paths, &prepare(root, &1))
       needs_checker? = Enum.any?(prepared, &match?({:ready, _, _, _}, &1))
@@ -166,12 +168,93 @@ defmodule Muro.Agree do
           {:error, "compile the checker with make agda-agree\n"}
 
         true ->
-          rows = Enum.map(prepared, &judge(&1, fuel, checker))
+          rows = judge_all(prepared, fuel, checker, jobs)
           gate(rows, allow)
       end
     else
       {:error, msg} -> {:error, ensure_nl(msg)}
     end
+  end
+
+  defp jobs_of(opts) do
+    case Keyword.get(opts, :jobs, @default_jobs) do
+      n when is_integer(n) and n >= 1 -> {:ok, n}
+      _ -> {:error, "jobs must be a positive integer\n"}
+    end
+  end
+
+  # One worker keeps today's order and runs in this process. More workers
+  # judge the larger books first, then the rows go back to path order.
+  # A worker that exits is a bad row. It does not drop the rest of the report.
+  defp judge_all(prepared, fuel, checker, 1) do
+    Enum.map(prepared, &judge_safe(&1, fuel, checker))
+  end
+
+  defp judge_all(prepared, fuel, checker, jobs) do
+    indexed =
+      prepared
+      |> Enum.with_index()
+      |> Enum.sort_by(fn {item, _index} -> -weight(item) end)
+
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    try do
+      sup
+      |> Task.Supervisor.async_stream_nolink(
+        indexed,
+        fn {item, index} -> {index, judge_safe(item, fuel, checker)} end,
+        max_concurrency: jobs,
+        ordered: true,
+        timeout: :infinity,
+        zip_input_on_exit: true
+      )
+      |> Enum.map(&stream_row/1)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(&elem(&1, 1))
+    after
+      Supervisor.stop(sup)
+    end
+  end
+
+  @doc false
+  def stream_row({:ok, {index, row}}) when is_integer(index), do: {index, row}
+
+  def stream_row({:exit, {{item, index}, reason}}) when is_integer(index) do
+    {index, {:bad, item_path(item), "worker exited: " <> failure_text(reason)}}
+  end
+
+  defp weight({:ready, _path, named, db}) do
+    :erlang.external_size(named) + :erlang.external_size(db)
+  end
+
+  defp weight(_), do: 0
+
+  defp judge_safe(item, fuel, checker) do
+    try do
+      judge(item, fuel, checker)
+    rescue
+      e -> {:bad, item_path(item), failure_text(e)}
+    catch
+      kind, reason ->
+        {:bad, item_path(item), failure_text({kind, reason})}
+    end
+  end
+
+  defp item_path({:not_covered, path, _}), do: path
+  defp item_path({:ready, path, _, _}), do: path
+  defp item_path(_), do: "unknown"
+
+  defp failure_text(reason) do
+    text =
+      try do
+        if is_exception(reason),
+          do: Exception.message(reason),
+          else: Exception.format_exit(reason)
+      rescue
+        _ -> inspect(reason)
+      end
+
+    one_line(text)
   end
 
   defp expand_opt(root, opts, key, default) do
@@ -329,7 +412,7 @@ defmodule Muro.Agree do
   defp fuel?(_), do: false
 
   defp run_checker(bin, text) do
-    path = Path.join(System.tmp_dir!(), "muro-agree-#{System.unique_integer([:positive])}.sig")
+    path = sig_path()
     File.write!(path, text)
 
     try do
@@ -340,6 +423,13 @@ defmodule Muro.Agree do
     after
       File.rm(path)
     end
+  end
+
+  # unique_integer is unique in this VM. The OS pid keeps a second
+  # process from writing the same temporary name.
+  defp sig_path do
+    name = "muro-agree-#{System.pid()}-#{System.unique_integer([:positive])}.sig"
+    Path.join(System.tmp_dir!(), name)
   end
 
   defp classify_agda(status, out) when status != 0 do
@@ -550,6 +640,17 @@ defmodule Muro.Agree do
   defp cover_term({:munit, e, x, p, u}) when is_binary(x), do: cover_terms([e, p, u])
   defp cover_term({:munit, e, p, u}), do: cover_terms([e, p, u])
   defp cover_term({:idt, a, x, y}), do: cover_terms([a, x, y])
+  defp cover_term(:ivl), do: :ok
+  defp cover_term(:i0), do: :ok
+  defp cover_term(:i1), do: :ok
+  defp cover_term({:pathp, _, a, x, y}), do: cover_terms([a, x, y])
+  defp cover_term({:plam, _, t}), do: cover_term(t)
+  defp cover_term({:papp, p, r}), do: cover_terms([p, r])
+  defp cover_term({:coe, r, s, _, a, e}), do: cover_terms([r, s, a, e])
+
+  defp cover_term({:hcom, r, s, _, a, x, _, u0, _, u1, _, c}),
+    do: cover_terms([r, s, a, x, u0, u1, c])
+
   defp cover_term({:rwt, eq, x, p, t}) when is_binary(x), do: cover_terms([eq, p, t])
   defp cover_term({:rwt, eq, p, t}), do: cover_terms([eq, p, t])
   defp cover_term({:ann, e, a}), do: cover_terms([e, a])
@@ -710,6 +811,9 @@ defmodule Muro.Agree do
       :one -> {:ok, "one"}
       :empty -> {:ok, "empty"}
       :rfl -> {:ok, "rfl"}
+      :ivl -> {:ok, "ivl"}
+      :i0 -> {:ok, "i0"}
+      :i1 -> {:ok, "i1"}
       :i64 -> {:ok, "i64"}
       :f32ty -> {:ok, "f32ty"}
       {:nat, n} -> enc_nat(n)
@@ -725,6 +829,11 @@ defmodule Muro.Agree do
       {:munit, e, p, u} -> enc_three("munit", e, p, u, ctx)
       {:idt, a, x, y} -> enc_three("idt", a, x, y, ctx)
       {:rwt, eq, p, t} -> enc_three("rwt", eq, p, t, ctx)
+      {:pathp, _, a, x, y} -> enc_three("pathp", a, x, y, ctx)
+      {:plam, _, t} -> enc_one("plam", t, ctx)
+      {:papp, p, r} -> enc_two("papp", p, r, ctx)
+      {:coe, r, s, _, a, e} -> enc_four("coe", r, s, a, e, ctx)
+      {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> enc_hcom([r, s, a, x, u0, u1, c], ctx)
       {:ann, e, a} -> enc_two("ann", e, a, ctx)
       {:prod, a, b} -> enc_two("prod", a, b, ctx)
       {:pair, a, b} -> enc_two("pair", a, b, ctx)
@@ -777,6 +886,10 @@ defmodule Muro.Agree do
          {:ok, c} <- enc_term(c, ctx),
          {:ok, d} <- enc_term(d, ctx),
          do: {:ok, paren(tag, [a, b, c, d])}
+  end
+
+  defp enc_hcom(ts, ctx) do
+    with {:ok, args} <- map_ok(ts, &enc_term(&1, ctx)), do: {:ok, paren("hcom", args)}
   end
 
   defp enc_bind(tag, q, a, b, ctx) do

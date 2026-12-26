@@ -53,7 +53,7 @@ open import Data.Bool.Base using (Bool; true; false; if_then_else_)
 open import Data.Empty using (⊥)
 open import Data.List.Base as List using (List; []; _∷_; _++_; length)
 open import Data.Unit.Base using (tt)
-open import Data.Fin.Base as Fin using ()
+open import Data.Fin.Base as Fin using (Fin)
 open import Data.Product.Base using (_×_; _,_; ∃)
 open import Data.Nat.Base using (ℕ; zero; suc)
 open import Data.Vec.Base as Vec using ([]; _∷_)
@@ -62,7 +62,7 @@ open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 open import Muro.Base
 open import Muro.Syntax
 open import Muro.F32Bits using (finite32)
-open import Muro.Subst using (inst; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList)
+open import Muro.Subst using (inst; instσ; consσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList)
 open import Muro.Env
 open import Muro.Convert using (_⊢[_]_≈_; ≈-trans; ≈-sym; ≈-ren)
 open import Muro.Spine using (Spine)
@@ -118,7 +118,7 @@ f32Cmp fc-le = fle
 closedAt : ∀ {n} → Ctx n → Tm 0 → Tm n
 closedAt _ t = closed t
 
-infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf
+infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf _,_⊢_≈ᵇ_ _,_⊢_≈ᵇL_
 infix 3 _,_⊢[_]_▹_⇝_⊣_ _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_
 
 data _,_⊢[_]_⇒_⊣_ (σ : Sig) {n} (Γ : Ctx n)
@@ -126,6 +126,9 @@ data _,_⊢[_]_⇒_⊣_ (σ : Sig) {n} (Γ : Ctx n)
 data _,_⊢[_]_⇐_⊣_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → Tm n → Tm n → UseVec n → Set
 data _,_⊢_wf (σ : Sig) {n} (Γ : Ctx n) : Tm n → Set
+data SubOk (σ : Sig) : ∀ {m n} → Ctx m → Ctx n → (Fin m → Tm n) → Set
+data _,_⊢_≈ᵇ_ (σ : Sig) {n} (Γ : Ctx n) : Tm n → Tm n → Set
+data _,_⊢_≈ᵇL_ (σ : Sig) {n} (Γ : Ctx n) : List (Tm n) → List (Tm n) → Set
 data _,_⊢[_]_▹_⇝_⊣_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → Tm n → List (Tm n) → Tm n → UseVec n → Set
 data _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_ (σ : Sig) {n} (Γ : Ctx n)
@@ -189,6 +192,7 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → σ , Γ ⊢ A wf
     → CopyOk σ q A
     → σ , ext Γ q A ⊢[ m ] t ⇒ B ⊣ (u0 ∷ us)
+    → (B ≡ ivl → ⊥)
     → checkBound m q u0 ≡ ok tt
     → σ , Γ ⊢[ m ] lam q A t ⇒ pi q A B ⊣ us
 
@@ -329,7 +333,9 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
 
   ⇒-pair : ∀ {m a b A B au bu uses}
     → σ , Γ ⊢[ m ] a ⇒ A ⊣ au
+    → (A ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] b ⇒ B ⊣ bu
+    → (B ≡ ivl → ⊥)
     → combine m au bu ≡ ok uses
     → σ , Γ ⊢[ m ] pair a b ⇒ prod A B ⊣ uses
 
@@ -390,6 +396,62 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → F32Shape σ Γ m op ts R u
     → σ , Γ ⊢[ m ] f32 op ts ⇒ R ⊣ u
 
+  -- Interval endpoints, dependent path type, and path application.
+  -- I (ivl) has no formation or wf rule, and run refuses every path/interval term.
+  ⇒-i0 : ∀ {m}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] i0 ⇒ ivl ⊣ u0s
+
+  ⇒-i1 : ∀ {m}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] i1 ⇒ ivl ⊣ u0s
+
+  -- The fiber is small (like ⇒-pi and ⇒-prod): pathP has projection
+  -- p @ r : inst A r, so a large-kind fiber would sit inside small Type.
+  ⇒-pathP : ∀ {A a0 a1 uA u0 u1}
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ spec ] a0 ⇐ inst A i0 ⊣ u0
+    → σ , Γ ⊢[ spec ] a1 ⇐ inst A i1 ⊣ u1
+    → σ , Γ ⊢[ spec ] pathP A a0 a1 ⇒ typ ⊣ u0s
+
+  ⇒-papp : ∀ {m E A a0 a1 p r pu ru uses}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] p ⇒ E ⊣ pu
+    → σ ⊢[ spec ] E ≈ pathP A a0 a1
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → combine m pu ru ≡ ok uses
+    → σ , Γ ⊢[ m ] papp p r ⇒ inst A r ⊣ uses
+
+  ⇒-coe : ∀ {m r s A e ru su uA eu rsu uses}
+    → eqMode m run ≡ false
+    → Kan σ A
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → σ , Γ ⊢[ m ] s ⇐ ivl ⊣ su
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ m ] e ⇐ inst A r ⊣ eu
+    → combine m ru su ≡ ok rsu
+    → combine m rsu eu ≡ ok uses
+    → σ , Γ ⊢[ m ] coe r s A e ⇒ inst A s ⊣ uses
+
+  ⇒-hcom : ∀ {m r s A x u0 u1 c ru su uA xu b0 u0u b1 u1u bc cu rsu rsxu uses}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → σ , Γ ⊢[ m ] s ⇐ ivl ⊣ su
+    → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ m ] x ⇐ ivl ⊣ xu
+    → σ , ext Γ reuse ivl ⊢[ m ] u0 ⇐ wk (inst A i0) ⊣ (b0 ∷ u0u)
+    → checkBound m reuse b0 ≡ ok tt
+    → σ , ext Γ reuse ivl ⊢[ m ] u1 ⇐ wk (inst A i1) ⊣ (b1 ∷ u1u)
+    → checkBound m reuse b1 ≡ ok tt
+    → σ , ext Γ reuse ivl ⊢[ m ] c ⇐ A ⊣ (bc ∷ cu)
+    → checkBound m reuse bc ≡ ok tt
+    → σ , Γ ⊢ inst u0 r ≈ᵇ inst c i0
+    → σ , Γ ⊢ inst u1 r ≈ᵇ inst c i1
+    → combine m ru su ≡ ok rsu
+    → combine m rsu xu ≡ ok rsxu
+    → combine m (combineAlt m (combineAlt m u0u u1u) cu) rsxu ≡ ok uses
+    → σ , Γ ⊢[ m ] hcom r s A x u0 u1 c ⇒ inst A x ⊣ uses
+
 data F32Shape σ Γ where
   f32-lit : ∀ {m b}
     → finite32 b ≡ true
@@ -424,6 +486,7 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
     → σ ⊢[ spec ] T ≈ pi q A′ B
     → σ ⊢[ spec ] A ≈ A′
     → CopyOk σ q A′
+    → (B ≡ ivl → ⊥)
     → σ , ext Γ q A′ ⊢[ m ] t ⇐ B ⊣ (u0 ∷ us)
     → checkBound m q u0 ≡ ok tt
     → σ , Γ ⊢[ m ] lam q A t ⇐ T ⊣ us
@@ -434,9 +497,20 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
     → eqMode m run ≡ false
     → σ , Γ ⊢[ m ] rfl ⇐ T ⊣ u0s
 
+  ⇐-plam : ∀ {m T A a0 a1 t u0 us}
+    → σ ⊢[ spec ] T ≈ pathP A a0 a1
+    → eqMode m run ≡ false
+    → σ , ext Γ reuse ivl ⊢[ m ] t ⇐ A ⊣ (u0 ∷ us)
+    → checkBound m reuse u0 ≡ ok tt
+    → σ , Γ ⊢ inst t i0 ≈ᵇ a0
+    → σ , Γ ⊢ inst t i1 ≈ᵇ a1
+    → σ , Γ ⊢[ m ] plam t ⇐ T ⊣ us
+
   -- The expected type is read through ≈ (Check: viewProd).
   ⇐-pair : ∀ {m T A B a b au bu uses}
     → σ ⊢[ spec ] T ≈ prod A B
+    → (A ≡ ivl → ⊥)
+    → (B ≡ ivl → ⊥)
     → σ , Γ ⊢[ m ] a ⇐ A ⊣ au
     → σ , Γ ⊢[ m ] b ⇐ B ⊣ bu
     → combine m au bu ≡ ok uses
@@ -601,6 +675,110 @@ MotiveOk σ Γ di ps [] P =
 MotiveOk σ Γ di ps ((q , T) ∷ ixs) P =
   ∃ λ u → σ , ext Γ q (closed T) ⊢[ spec ] P ⇐ motiveTail di (renList Fin.suc ps ++ (var Fin.zero ∷ [])) ixs ⊣ u
 
+-- Boundary projection equivalence (Check.bdry): untyped conversion
+-- extended by projecting neutral path applications p @ i0 ↦ u0 and
+-- p @ i1 ↦ u1 along a typed interval-endpoint substitution τ.
+data SubOk σ where
+  sub-instI : ∀ {n} {Δ : Ctx n} {m e eu}
+    → σ , Δ ⊢[ m ] e ⇐ ivl ⊣ eu
+    → SubOk σ (ext Δ reuse ivl) Δ (instσ e)
+  sub-lift : ∀ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ} q (B : Tm m)
+    → SubOk σ Γ′ Δ τ
+    → SubOk σ (ext Γ′ q B) (ext Δ q (sub τ B)) (lifts τ)
+  sub-consI : ∀ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ s₀ us}
+    → SubOk σ Γ′ Δ τ
+    → σ , Γ′ ⊢[ spec ] s₀ ⇐ ivl ⊣ us
+    → SubOk σ (ext Γ′ reuse ivl) Δ (consσ (sub τ s₀) τ)
+
+data _,_⊢_≈ᵇ_ σ Γ where
+  ≈ᵇ-conv  : ∀ {u v} → σ ⊢[ spec ] u ≈ v → σ , Γ ⊢ u ≈ᵇ v
+  ≈ᵇ-sym   : ∀ {u v} → σ , Γ ⊢ u ≈ᵇ v → σ , Γ ⊢ v ≈ᵇ u
+  ≈ᵇ-trans : ∀ {u v w} → σ , Γ ⊢ u ≈ᵇ v → σ , Γ ⊢ v ≈ᵇ w → σ , Γ ⊢ u ≈ᵇ w
+  ≈ᵇ-p0    : ∀ {m} {Γ′ : Ctx m} {τ p₀ E A u0 u1 up}
+    → SubOk σ Γ′ Γ τ
+    → σ , Γ′ ⊢[ spec ] p₀ ⇒ E ⊣ up
+    → σ ⊢[ spec ] E ≈ pathP A u0 u1
+    → σ , Γ ⊢ papp (sub τ p₀) i0 ≈ᵇ sub τ u0
+  ≈ᵇ-p1    : ∀ {m} {Γ′ : Ctx m} {τ p₀ E A u0 u1 up}
+    → SubOk σ Γ′ Γ τ
+    → σ , Γ′ ⊢[ spec ] p₀ ⇒ E ⊣ up
+    → σ ⊢[ spec ] E ≈ pathP A u0 u1
+    → σ , Γ ⊢ papp (sub τ p₀) i1 ≈ᵇ sub τ u1
+  ≈ᵇ-pi    : ∀ {q A A′ B B′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , ext Γ q A ⊢ B ≈ᵇ B′
+    → σ , Γ ⊢ pi q A B ≈ᵇ pi q A′ B′
+  ≈ᵇ-lam   : ∀ {q A A′ u u′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , ext Γ q A ⊢ u ≈ᵇ u′
+    → σ , Γ ⊢ lam q A u ≈ᵇ lam q A′ u′
+  ≈ᵇ-app   : ∀ {f f′ a a′}
+    → σ , Γ ⊢ f ≈ᵇ f′ → σ , Γ ⊢ a ≈ᵇ a′
+    → σ , Γ ⊢ app f a ≈ᵇ app f′ a′
+  ≈ᵇ-su    : ∀ {u u′}
+    → σ , Γ ⊢ u ≈ᵇ u′ → σ , Γ ⊢ su u ≈ᵇ su u′
+  ≈ᵇ-mData : ∀ {e e′ P ars bs bs′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , Γ ⊢ bs ≈ᵇL bs′
+    → σ , Γ ⊢ mData e P ars bs ≈ᵇ mData e′ P ars bs′
+  ≈ᵇ-mNat  : ∀ {e e′ P P′ z z′ s s′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , ext Γ affine nat ⊢ P ≈ᵇ P′
+    → σ , Γ ⊢ z ≈ᵇ z′ → σ , ext Γ affine nat ⊢ s ≈ᵇ s′
+    → σ , Γ ⊢ mNat e P z s ≈ᵇ mNat e′ P′ z′ s′
+  ≈ᵇ-mEmp  : ∀ {e e′ P P′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , ext Γ affine empty ⊢ P ≈ᵇ P′
+    → σ , Γ ⊢ mEmp e P ≈ᵇ mEmp e′ P′
+  ≈ᵇ-mUnit : ∀ {e e′ P P′ u u′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , ext Γ affine unit ⊢ P ≈ᵇ P′ → σ , Γ ⊢ u ≈ᵇ u′
+    → σ , Γ ⊢ mUnit e P u ≈ᵇ mUnit e′ P′ u′
+  ≈ᵇ-idt   : ∀ {A A′ a a′ b b′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ a ≈ᵇ a′ → σ , Γ ⊢ b ≈ᵇ b′
+    → σ , Γ ⊢ idt A a b ≈ᵇ idt A′ a′ b′
+  ≈ᵇ-rwt   : ∀ {e e′ P u u′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , Γ ⊢ u ≈ᵇ u′
+    → σ , Γ ⊢ rwt e P u ≈ᵇ rwt e′ P u′
+  ≈ᵇ-ann   : ∀ {e e′ A A′}
+    → σ , Γ ⊢ e ≈ᵇ e′ → σ , Γ ⊢ A ≈ᵇ A′
+    → σ , Γ ⊢ ann e A ≈ᵇ ann e′ A′
+  ≈ᵇ-prod  : ∀ {A A′ B B′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ B ≈ᵇ B′
+    → σ , Γ ⊢ prod A B ≈ᵇ prod A′ B′
+  ≈ᵇ-pair  : ∀ {a a′ b b′}
+    → σ , Γ ⊢ a ≈ᵇ a′ → σ , Γ ⊢ b ≈ᵇ b′
+    → σ , Γ ⊢ pair a b ≈ᵇ pair a′ b′
+  ≈ᵇ-ucons : ∀ {s s′}
+    → σ , Γ ⊢ s ≈ᵇ s′ → σ , Γ ⊢ ucons s ≈ᵇ ucons s′
+  ≈ᵇ-pathP : ∀ {A A′ a0 a0′ a1 a1′}
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ a0 ≈ᵇ a0′ → σ , Γ ⊢ a1 ≈ᵇ a1′
+    → σ , Γ ⊢ pathP A a0 a1 ≈ᵇ pathP A′ a0′ a1′
+  ≈ᵇ-plam  : ∀ {u u′}
+    → σ , ext Γ reuse ivl ⊢ u ≈ᵇ u′ → σ , Γ ⊢ plam u ≈ᵇ plam u′
+  ≈ᵇ-papp  : ∀ {p p′ r r′}
+    → σ , Γ ⊢ p ≈ᵇ p′ → σ , Γ ⊢ r ≈ᵇ r′
+    → σ , Γ ⊢ papp p r ≈ᵇ papp p′ r′
+  ≈ᵇ-coe-refl : ∀ {r A e}
+    → σ , Γ ⊢ coe r r A e ≈ᵇ e
+  ≈ᵇ-coe : ∀ {r r′ s s′ A A′ e e′}
+    → σ , Γ ⊢ r ≈ᵇ r′ → σ , Γ ⊢ s ≈ᵇ s′
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ e ≈ᵇ e′
+    → σ , Γ ⊢ coe r s A e ≈ᵇ coe r′ s′ A′ e′
+  ≈ᵇ-hcom-refl : ∀ {r A x u0 u1 c}
+    → σ , Γ ⊢ hcom r r A x u0 u1 c ≈ᵇ inst c x
+  ≈ᵇ-hcom0 : ∀ {r s A u0 u1 c}
+    → σ , Γ ⊢ hcom r s A i0 u0 u1 c ≈ᵇ inst u0 s
+  ≈ᵇ-hcom1 : ∀ {r s A u0 u1 c}
+    → σ , Γ ⊢ hcom r s A i1 u0 u1 c ≈ᵇ inst u1 s
+  ≈ᵇ-hcom : ∀ {r r′ s s′ A A′ x x′ u0 u0′ u1 u1′ c c′}
+    → σ , Γ ⊢ r ≈ᵇ r′ → σ , Γ ⊢ s ≈ᵇ s′
+    → σ , ext Γ reuse ivl ⊢ A ≈ᵇ A′ → σ , Γ ⊢ x ≈ᵇ x′
+    → σ , ext Γ reuse ivl ⊢ u0 ≈ᵇ u0′
+    → σ , ext Γ reuse ivl ⊢ u1 ≈ᵇ u1′
+    → σ , ext Γ reuse ivl ⊢ c ≈ᵇ c′
+    → σ , Γ ⊢ hcom r s A x u0 u1 c ≈ᵇ hcom r′ s′ A′ x′ u0′ u1′ c′
+
+data _,_⊢_≈ᵇL_ σ Γ where
+  ≈ᵇL-[] : σ , Γ ⊢ [] ≈ᵇL []
+  ≈ᵇL-∷  : ∀ {u u′ us us′}
+    → σ , Γ ⊢ u ≈ᵇ u′ → σ , Γ ⊢ us ≈ᵇL us′
+    → σ , Γ ⊢ (u ∷ us) ≈ᵇL (u′ ∷ us′)
+
 ------------------------------------------------------------------------
 -- Empty signature / empty context (for Wall and Consistency).
 ------------------------------------------------------------------------
@@ -610,10 +788,11 @@ MotiveOk σ Γ di ps ((q , T) ∷ ixs) P =
 ⇐-≈ : ∀ {σ n} {Γ : Ctx n} {m e A A′ u}
   → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ ⊢[ spec ] A ≈ A′ → σ , Γ ⊢[ m ] e ⇐ A′ ⊣ u
 ⇐-≈ (⇐-conv D c) c′ = ⇐-conv D (≈-trans c c′)
-⇐-≈ (⇐-lam W c cA rok D b) c′ = ⇐-lam W (≈-trans (≈-sym c′) c) cA rok D b
+⇐-≈ (⇐-lam W c cA rok ni D b) c′ = ⇐-lam W (≈-trans (≈-sym c′) c) cA rok ni D b
 ⇐-≈ (⇐-refl c cab nr) c′ = ⇐-refl (≈-trans (≈-sym c′) c) cab nr
+⇐-≈ (⇐-plam c nr Dt b b0 b1) c′ = ⇐-plam (≈-trans (≈-sym c′) c) nr Dt b b0 b1
 ⇐-≈ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) c′ = ⇐-ctor sp (≈-trans (≈-sym c′) c) lk lps lidx lkc ip Ar cR
-⇐-≈ (⇐-pair c Da Db cu) c′ = ⇐-pair (≈-trans (≈-sym c′) c) Da Db cu
+⇐-≈ (⇐-pair c niA niB Da Db cu) c′ = ⇐-pair (≈-trans (≈-sym c′) c) niA niB Da Db cu
 ⇐-≈ (⇐-letp De c Dt bb ba cu) c′ =
   ⇐-letp De c (⇐-≈ Dt (≈-ren Fin.suc (≈-ren Fin.suc c′))) bb ba cu
 ⇐-≈ (⇐-unf Ds cA c ng sh Dp bnd cu) c′ =

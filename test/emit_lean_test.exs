@@ -138,7 +138,8 @@ defmodule Muro.EmitLeanTest do
     assert out =~ "tree.lean"
     assert File.read!(Path.join(dir, "tree.lean")) =~ "namespace T\n"
 
-    assert {:raise, _, "--namespace is only valid with --backend lean"} =
+    assert {:raise, _,
+            "--namespace is only valid with --backend lean, --backend csharp-test, or --backend fsharp-test"} =
              Muro.CLI.Emit.run([path, "--namespace", "T"])
 
     File.rm_rf!(dir)

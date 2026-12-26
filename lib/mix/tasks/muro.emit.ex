@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Muro.Emit do
   use Mix.Task
 
-  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
+  @shortdoc "Emit run definitions and order checks as Elixir, or emit C, Rust, Rattle, Zig, JavaScript, Python, Lean, Haskell, V, Bend, or Cortex-M assembly, a session as OTP, Go, or V, a cross as a call, closed equations as ExUnit, pytest, Rust tests, C# tests, or F# tests, the hold graph as JSON or Mermaid, exactly one graded run as an .mbi image, or U32, U8, and F32 element kernels as WGSL and a wgpu crate"
 
   @moduledoc """
   Emit the `run` definitions of a `.muro` file.
@@ -10,6 +10,9 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit path.muro --backend elixir
       mix muro.emit path.muro --backend c
       mix muro.emit path.muro --backend rust
+      mix muro.emit path.muro --backend rattle
+      mix muro.emit path.muro --backend rattle --contracts
+      mix muro.emit path.muro --backend rattle --out DIR
       mix muro.emit path.muro --backend zig
       mix muro.emit path.muro --backend lean
       mix muro.emit path.muro --backend haskell
@@ -23,7 +26,6 @@ defmodule Mix.Tasks.Muro.Emit do
       mix muro.emit http.muro --backend asm --asm-prefix http_
       mix muro.emit ws.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
       mix muro.emit path.muro --backend otp
-      mix muro.emit path.muro --backend fsm
       mix muro.emit path.muro --backend exunit
       mix muro.emit path.muro --backend pytest
       mix muro.emit path.muro --backend pytest --checker-only
@@ -45,13 +47,12 @@ defmodule Mix.Tasks.Muro.Emit do
   When the book has a session, a choreography, a choreography family,
   or a keyed family that the order checker can prepare, the same module
   carries those order checks beside the runs and `repr` codecs (with
-  `down` for a `may fail` meeting). Public order-check functions drop
-  the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
-  `expected/2`, `trace/4`, `g_*`, `cf_*`). Runs keep their names; a
-  colliding order-check name takes `_2`, `_3`, ... deterministically
-  (`done_2?` for a `?` predicate). Private order-check helpers use the
-  `muro_order_` prefix. Books without emittable protocols keep their
-  run-only output.
+  `down` for a `may fail` meeting). Public order-check functions are
+  `init/2`, `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`,
+  `g_*`, and `cf_*`. Runs keep their names; a colliding order-check
+  name takes `_2`, `_3`, ... deterministically (`done_2?` for a `?`
+  predicate). Private order-check helpers use the `muro_order_` prefix.
+  Books without emittable protocols keep their run-only output.
 
   `--backend wgsl` prints the U32, U8, and F32 element kernels and the Rust
   session image. With `--out DIR` it writes `DIR/kernels/<name>.wgsl`
@@ -59,7 +60,7 @@ defmodule Mix.Tasks.Muro.Emit do
   is a comment that names the definition. It is not approximated.
   The WGSL backend is trusted generated code, covered by emit tests.
   There is no verified compilation.
-  `--out` with any other backend is refused.
+  `--out` with any backend other than `wgsl` or `rattle` is refused.
 
   `--backend exunit` prints one ExUnit module for the book's closed
   equations, the same text as `Muro.emit_exunit/3`. The test module is
@@ -100,7 +101,9 @@ defmodule Mix.Tasks.Muro.Emit do
   compares the two normal forms, and a param or a side that does not
   reduce is a call of the file stem. `--impl` names a C# type and the
   left-hand side is a call of that type. The type is fixed when the
-  file is written. Skipped equations
+  file is written. `--namespace NAME` wraps the test class in a
+  file-scoped `namespace NAME;` declaration; absent, no namespace is
+  emitted. Skipped equations
   are listed on standard error, then a line `N tests, M skipped`.
   Standard output is only the test file. `--node` with this backend is
   refused.
@@ -110,9 +113,11 @@ defmodule Mix.Tasks.Muro.Emit do
   compares the two normal forms, and a param or a side that does not
   reduce is a call of the file stem. `--impl` names an F# module and
   the left-hand side is a call of that module. The module is fixed
-  when the file is written. Skipped equations are listed on standard
-  error, then a line `N tests, M skipped`. Standard output is only the
-  test file. `--node` with this backend is refused.
+  when the file is written. `--namespace NAME` prefixes the top-level
+  module declaration as `module NAME.<stem>Tests`; absent, the file
+  starts with `module <stem>Tests`. Skipped equations are listed on
+  standard error, then a line `N tests, M skipped`. Standard output
+  is only the test file. `--node` with this backend is refused.
 
   `--fuel N` is how far the checker reduces each definition before the
   book is emitted, as for `muro check --fuel`. N is a positive integer.
@@ -145,6 +150,20 @@ defmodule Mix.Tasks.Muro.Emit do
   path. It emits `run` and `run internal`, and a session in the same
   book is a typed step the host drives, in `pub mod muro__sessions`.
   `rustc` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+
+  `--backend rattle` writes `<name>.rt` next to the file and prints that
+  path. By default the file mirrors the Rust image (closed runs, typed
+  sessions in `pub mod muro__sessions`, and typed choreography roles in
+  `pub mod muro__choreographies`, plus `--runtime-module` and
+  `--emit-runtime`), adapted to Rattle's explicit `Drop` / linear
+  ownership rules and overflow-free arithmetic and indexing helpers.
+  `--contracts` adds `#[total]` and AnTT `requires` and `ensures`
+  blocks from proved evidence when preconditions are satisfiable and
+  each body operation stays in range; when no run gains a contract, the
+  bytes match the default output. `--out DIR` writes a Rattle crate at
+  `DIR` (`BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`,
+  `proofs/Lib.antt`, and `proofs/Invariants.antt`). There is no verified
+  compilation. After the proved fragment, tests and trust take over.
 
   `--backend lean` writes `<name>.lean` next to the file and prints that
   path: Lean 4 core only, `data` as `inductive` types, runs as total
@@ -239,6 +258,18 @@ defmodule Mix.Tasks.Muro.Emit do
   meeting, `U8`, `U64`, `I64`, `F32`, and bytes are refused. This
   backend is not a `muro gen` kind.
 
+  `--backend cobol` writes `<name>.cob` next to the file and prints
+  that path. The file is free-format GnuCOBOL. Each run is a subprogram
+  (`IS RECURSIVE` with `LOCAL-STORAGE` when recursive; `WORKING-STORAGE`
+  for non-recursive and self-tail-recursive runs). `Nat` is a checked
+  64-bit binary word and machine words are native binary. A slice or a
+  string is a length plus a fixed buffer of 4096 octets. A longer
+  literal is refused at emit time. A concatenation past that stops the
+  process with status 1. A session, a choreography, a keyed family, a
+  temporal formula, a stream, a lambda, a fold, an F32 operator,
+  polymorphic data, indexed data, and recursive data are refused. `cobc -free` translates the file.
+  There is no verified compilation. After the proved fragment, tests and trust take over.
+
   `--backend asm` writes `<name>.s` next to the file and prints that
   path. The text is Thumb for Cortex-M0, for a closed `Nat` run or a
   zero-heap protocol run. In the protocol image, an exported `Bytes` or
@@ -305,21 +336,6 @@ defmodule Mix.Tasks.Muro.Emit do
   reading. The server talks to one peer. The message carries the
   value. The place stays on the reading. The BEAM runs that server.
   The server is trusted generated code, covered by emit tests. There is no verified compilation.
-
-  `--backend fsm` is a deprecated alias kept for this release and will
-  be removed in the next release. It prints a deprecation notice to
-  standard error and the legacy module on standard output, with the
-  old `<Stem>Fsm` module name (`meet.muro` is `MeetFsm`) and
-  `muro_fsm_*` names. Each session is a child module of pure functions.
-  A keyed family that checks is one more child: `new/0`, `arrive/4`,
-  `resolved/2`, `finish`, and `check_trace/1`. `resolved` drops the
-  instance. `finish` takes `:resolve` or `:rerun`. `:rerun` keeps the
-  row. Each end of the meeting has `finish`. When one family uses that
-  end, the outcome is the same. When two families share it, the call
-  names `finish` on the family child. The host keeps the transport.
-  Nothing is written next to the book. The child also has `waiting_on/2`
-  and `snapshot/1`. `snapshot/1` lists every retained row in creation
-  order. Use the default Elixir backend instead.
 
   `--backend family-json` prints the hold graph of each family as JSON
   on standard output. Nothing is written next to the book. The text

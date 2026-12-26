@@ -2,13 +2,13 @@ defmodule MuroVisor.HostLexer do
   @moduledoc """
   Makeup lexers for outline signatures and clauses.
 
-  OTP and FSM outlines are Elixir. Rust uses `makeup_rust` when that
+  OTP and Elixir outlines are Elixir. Rust uses `makeup_rust` when that
   lexer is loaded. C and Zig stay plain. This module does not define
   a lexer of its own.
   """
 
   @doc "A Makeup lexer module, or `nil` when the outline stays plain."
-  def for_backend(backend) when backend in [:otp, :fsm], do: elixir()
+  def for_backend(backend) when backend in [:otp, :elixir], do: elixir()
   def for_backend(:rust), do: rust()
   def for_backend(_backend), do: nil
 

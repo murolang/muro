@@ -777,7 +777,7 @@ defmodule Muro.FamilyMoreTest do
     path = Path.join(dir, "book.muro")
     File.write!(path, src)
     parent = Module.concat(["FamMore#{System.unique_integer([:positive])}"])
-    assert {:ok, emitted} = Muro.emit_fsm(path, parent)
+    assert {:ok, emitted} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(emitted) end)
 
     warnings =

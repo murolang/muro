@@ -24,7 +24,7 @@ defmodule Muro.Emit.PytestOrder do
 
   `path` is the book that was loaded. `opts` accepts `book:` (the
   label printed in a step) and `root:` (how an imported session's
-  file is shown), the same options `Muro.Emit.Fsm.render/4` takes.
+  file is shown), the same options `Muro.Emit.Fsm.prepare/3` takes.
   """
   def render(book, path, opts \\ []) when is_list(book) and is_binary(path) and is_list(opts) do
     case Fsm.prepare(book, path, opts) do

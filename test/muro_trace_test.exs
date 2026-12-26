@@ -918,7 +918,7 @@ defmodule Muro.TraceTest do
     assert uerr == ""
     assert usage =~ "trace SPEC.muro TRACE.ndjson"
     lines = usage |> String.trim_trailing("\n") |> String.split("\n")
-    assert length(lines) in 50..90
+    assert length(lines) in 50..100
   end
 
   test "a dual session jump steps the dual, and the primal still sends" do

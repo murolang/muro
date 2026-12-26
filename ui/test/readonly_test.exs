@@ -27,7 +27,7 @@ defmodule MuroVisor.ReadonlyTest do
       view |> element("#configuration-#{child.id}") |> render_click()
     end
 
-    for backend <- ~w(fsm c rust zig otp c fsm zig rust otp) do
+    for backend <- ~w(elixir c rust zig otp c elixir zig rust otp) do
       view |> element("#backend-#{backend}") |> render_click()
     end
 

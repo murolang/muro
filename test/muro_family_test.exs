@@ -544,21 +544,19 @@ defmodule Muro.FamilyTest do
     before = image(path)
     File.write!(path, fam)
     after_image = image(path)
-    assert Map.drop(before, [:elixir, :fsm]) == Map.drop(after_image, [:elixir, :fsm])
+    assert Map.delete(before, :elixir) == Map.delete(after_image, :elixir)
 
-    for key <- [:elixir, :fsm] do
-      refute Map.fetch!(before, key) =~ "defmodule Slots do"
-      assert Map.fetch!(after_image, key) =~ "defmodule Slots do"
-      assert Map.fetch!(after_image, key) =~ "def arrive(state, key, kind, index)"
-      assert Map.fetch!(after_image, key) =~ "def resolved(state, id)"
-      assert Map.fetch!(after_image, key) =~ "def withdraw(state, id)"
-      assert Map.fetch!(after_image, key) =~ "def check_trace(trace)"
-      assert Map.fetch!(after_image, key) =~ "defmodule Ping do"
-      assert Map.fetch!(after_image, key) =~ "defmodule Pong do"
-    end
+    refute before.elixir =~ "defmodule Slots do"
+    assert after_image.elixir =~ "defmodule Slots do"
+    assert after_image.elixir =~ "def arrive(state, key, kind, index)"
+    assert after_image.elixir =~ "def resolved(state, id)"
+    assert after_image.elixir =~ "def withdraw(state, id)"
+    assert after_image.elixir =~ "def check_trace(trace)"
+    assert after_image.elixir =~ "defmodule Ping do"
+    assert after_image.elixir =~ "defmodule Pong do"
   end
 
-  test "keyed-slots emit keeps every backend but elixir and the state-machine dispatcher" do
+  test "keyed-slots emit keeps every backend but elixir" do
     src = File.read!("examples/keyed-slots.muro")
     bare_src = String.replace(src, ~r/\nfamily slots :[\s\S]*\z/, "\n")
     refute bare_src =~ "family slots"
@@ -567,23 +565,20 @@ defmodule Muro.FamilyTest do
     File.mkdir_p!(dir)
     path = Path.join(dir, "keyed-slots.muro")
     File.write!(path, bare_src)
-    {elixir_before, fsm_before, otp_before} = slot_image(path)
+    {elixir_before, otp_before} = slot_image(path)
     File.write!(path, src)
-    {elixir_after, fsm_after, otp_after} = slot_image(path)
+    {elixir_after, otp_after} = slot_image(path)
     assert otp_before == otp_after
 
-    for {before_src, after_src} <- [{elixir_before, elixir_after}, {fsm_before, fsm_after}] do
-      refute before_src =~ "defmodule Slots do"
-      assert after_src =~ "defmodule Slots do"
-      assert after_src =~ "def arrive(state, key, kind, index)"
-      assert after_src =~ "defmodule ServerWait do"
-      assert before_src =~ "defmodule ServerWait do"
-    end
+    refute elixir_before =~ "defmodule Slots do"
+    assert elixir_after =~ "defmodule Slots do"
+    assert elixir_after =~ "def arrive(state, key, kind, index)"
+    assert elixir_after =~ "defmodule ServerWait do"
+    assert elixir_before =~ "defmodule ServerWait do"
   end
 
   defp slot_image(path) do
     assert {:ok, elixir} = Muro.emit_file(path, :Book)
-    assert {:ok, fsm} = Muro.emit_fsm(path, :BookFsm)
     assert {:ok, otp} = Muro.emit_otp(path)
     assert Muro.emit_c(path) == {:error, @mayfail}
     assert Muro.emit_rust(path) == {:error, @mayfail}
@@ -591,7 +586,7 @@ defmodule Muro.FamilyTest do
     assert Muro.emit_asm(path) == {:error, @mayfail}
     assert Muro.emit_js(path) == {:error, @mayfail}
     assert Muro.emit_exunit(path, :BookTest) == {:error, @mayfail}
-    {elixir, fsm, bodies(otp)}
+    {elixir, bodies(otp)}
   end
 
   defp check(src) do
@@ -627,7 +622,6 @@ defmodule Muro.FamilyTest do
   defp image(path) do
     assert {:ok, elixir} = Muro.emit_file(path, :Book)
     assert {:ok, %{source: suite}} = Muro.emit_exunit(path, :BookTest)
-    assert {:ok, fsm} = Muro.emit_fsm(path, :BookFsm)
     assert {:ok, c_paths} = Muro.emit_c(path)
     assert {:ok, rust_paths} = Muro.emit_rust(path)
     assert {:ok, zig_paths} = Muro.emit_zig(path)
@@ -638,7 +632,6 @@ defmodule Muro.FamilyTest do
     %{
       elixir: elixir,
       exunit: String.replace(suite, ~r/@muro_book ".*"/, ~s(@muro_book "HASH")),
-      fsm: fsm,
       c: bodies(c_paths),
       rust: bodies(rust_paths),
       zig: bodies(zig_paths),

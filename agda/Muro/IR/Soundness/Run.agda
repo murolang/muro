@@ -276,6 +276,14 @@ zipLive-empty rec₁ rec₂ σ (word op ts) k with layoutOf σ (word op ts)
 ... | fail _ = refl
 ... | ok _ = refl
 zipLive-empty rec₁ rec₂ σ (f32 _ _) k = refl
+zipLive-empty rec₁ rec₂ σ ivl k = refl
+zipLive-empty rec₁ rec₂ σ i0 k = refl
+zipLive-empty rec₁ rec₂ σ i1 k = refl
+zipLive-empty rec₁ rec₂ σ (pathP _ _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (plam _) k = refl
+zipLive-empty rec₁ rec₂ σ (papp _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (coe _ _ _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (hcom _ _ _ _ _ _ _) k = refl
 
 zipLive-args : ∀ {b₁ b₂ ℓ} {ty : Tm ℓ} {as : List (SArg b₁)} {bs : List (SArg b₂)}
     (rec : Child) (σ : Sig) k →
