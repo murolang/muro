@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+`agda/Muro/Descent.agda` and `agda/Muro/DescentAccept.agda` (`--safe --without-K`) add nullary `WBool` (`word wbool []`, `d-wbool`, `iw-wbool`) to the `Descends` and `InWalk` descent walks, extending `dh`, `CallsD`, `callsD`, `CallBelowD`, `callBelowD`, `inWalk-Frag`, `hasMData`, `checkTy-elab`, `fromInf` (`wbool-done`), `fromAt`, `fromTy`, `fromCtorSpine`, and `fromArmPi` over it, with closed acceptance certificates `wbool-rec-accepted`, `wbool-rec-accepted-frag`, and `wbool-tyfam-accepted`. `InWalk` now covers every inductive former of `Muro.Frag` except the `F32` scalars (`f-f32ty`, `f-f32`) and path, Kan, and interval terms (`f-ivl`, `f-i0`, `f-i1`, `f-pathP`, `f-plam`, `f-papp`, `f-coe`, `f-hcom`), with `hasMData iw-wbool ≡ false` so both `accepted-single` and `accepted-single-frag` cover bodies and types mentioning nullary `WBool`. Coinductive forms (`ν`, `unfold`, `uncons`) stay with `Muro.Productive`; path, Kan, and interval terms, other machine words, `I64`, `F32` scalars, and `Tensor` stay outside `InWalk`. Descent-implies-termination, mutual blocks, `[self]` component derivation, evaluation termination, normalisation, and `Empty-evid` remain open.
+
 ## 0.29.7
 
 Session progress proofs in Agda (`--safe --without-K`, with `--guardedness` only on the two coinductive modules and no `TERMINATING` pragmas) cover guarded coinductive recursive rendezvous progress, direct crash-stop checking and progress without erasure, and guarded recursive choreographies:
