@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.8
 
 The finite protocol derivative in `Muro.Prefix`, `Muro.Deriv`, and `Muro.DerivAdeq` covers every constructor of `Proto`, including dependent payloads (`dsend`, `drecv`), evidence bounds (`esend`, `erecv`), indexed bits (`isend`, `irecv`), and `pcase`, under `--safe --without-K` (with `--guardedness` on `Muro.DerivAdeq`):
 
