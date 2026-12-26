@@ -395,6 +395,30 @@ defmodule Muro.RunTest do
 
         def Count : spec Type := Nat
         def OptCount : spec Type := Opt Count
+        def OptArg : spec Π (x : Opt WBool) → Type :=
+          λ (x : Opt WBool) →
+            match x motive (λ _ → Type)
+              | wsome b =>
+                (match b motive (λ _ → Type)
+                  | wtrue => Nat
+                  | wfalse => Unit)
+              | wnone => WBool
+
+        def depOpt : run Π (x : Opt WBool) → Π (y : OptArg x) → Nat :=
+          λ (x : Opt WBool) →
+            match x motive (λ (z : Opt WBool) → Π (y : OptArg z) → Nat)
+              | wsome b =>
+                (match b motive (λ (b2 : WBool) →
+                    Π (y : match b2 motive (λ _ → Type)
+                      | wtrue => Nat
+                      | wfalse => Unit) → Nat)
+                  | wtrue => λ (n : Nat) → plus n 1
+                  | wfalse => λ (_ : Unit) → 2)
+              | wnone =>
+                λ (flag : WBool) →
+                  match flag motive (λ _ → Nat)
+                    | wtrue => 3
+                    | wfalse => 4
 
         def o : run Opt Nat := wsome 3
         def idOptNat : run Π (x : Opt Nat) → Opt Nat := λ (x : Opt Nat) → x
@@ -501,6 +525,10 @@ defmodule Muro.RunTest do
       assert {"wsome [1/2, 3/4]\n", "", 0} == cli(["run", book, "idOptIv", "wsome [1/2, 3/4]"])
       assert {"wsome 42\n", "", 0} == cli(["run", book, "idOptCount", "wsome 42"])
       assert {"wnone\n", "", 0} == cli(["run", book, "idOptCount", "wnone"])
+      assert {"7\n", "", 0} == cli(["run", book, "depOpt", "wsome wtrue", "6"])
+      assert {"2\n", "", 0} == cli(["run", book, "depOpt", "wsome wfalse", "tt"])
+      assert {"3\n", "", 0} == cli(["run", book, "depOpt", "wnone", "wtrue"])
+      assert {"4\n", "", 0} == cli(["run", book, "depOpt", "wnone", "wfalse"])
       assert {"wtrue\n", "", 0} == cli(["run", book, "isNonePair", "wnone"])
       assert {"0\n", "", 0} == cli(["run", book, "takeOptFn", "wnone"])
 
