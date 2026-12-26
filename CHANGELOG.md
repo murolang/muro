@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.8
+
+Unloads emitted child order-check modules and transient compiler modules after in-process `muro run` / `Muro.Run.eval` evaluation so repeated runs on books with sessions, choreographies, or keyed families do not leak loaded BEAM modules (#546).
+
+- **Evaluator cleanup (`lib/muro/run.ex`).** Tracks every module returned by `Code.compile_string/1`, unloads child modules before the parent in `eval_compiled/7`, sweeps any remaining loaded modules under the temporary parent prefix (`unload_loaded_under/1`, deepest children first) even when compilation fails mid-way, and calls `Code.purge_compiler_modules/0` in `compile_and_eval/7`.
+- **Tests and digest (`test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Adds regression coverage verifying that parent and child session, choreography, choreography-family, and keyed-family modules are unloaded on both success and error paths with no growth in `:code.all_loaded/0`, and regenerates `emit-examples.digest` for the headers carrying 0.29.8.
+
 ## 0.29.7
 
 Session progress proofs in Agda (`--safe --without-K`, with `--guardedness` only on the two coinductive modules and no `TERMINATING` pragmas) cover guarded coinductive recursive rendezvous progress, direct crash-stop checking and progress without erasure, and guarded recursive choreographies:
