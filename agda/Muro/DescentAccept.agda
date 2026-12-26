@@ -3,16 +3,17 @@
 -- non-mutual definition.
 --
 -- The walker is structural on InWalk (and InWalkL for data-match
--- branches). InWalk covers every inductive former of Muro.Frag except nullary WBool
--- (f-wbool), the F32 scalars (f-f32ty, f-f32), and path/interval terms
--- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp):
+-- branches). InWalk covers every inductive former of Muro.Frag except
+-- the F32 scalars (f-f32ty, f-f32) and path, Kan, and interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp, f-coe, f-hcom):
 -- variables, Nat and its recursor, Unit and its recursor, Empty and its
--- recursor, Type, Π, λ, application, annotation, def, declared data
--- types, constructors and constructor spines, match on declared data
--- (using RecSt.smaller on recursive constructor fields), products,
--- pairs, let (letp), identity, rfl, and rewrite. Coinductive forms (ν,
--- unfold, uncons) stay with Muro.Productive. Nullary WBool, other machine words, I64, F32
--- scalars, and Tensor stay outside this walk.
+-- recursor, nullary WBool, Type, Π, λ, application, annotation, def,
+-- declared data types, constructors and constructor spines, match on
+-- declared data (using RecSt.smaller on recursive constructor fields),
+-- products, pairs, let (letp), identity, rfl, and rewrite. Coinductive
+-- forms (ν, unfold, uncons) stay with Muro.Productive. Path, Kan, and
+-- interval terms, other machine words, I64, F32 scalars, and Tensor
+-- stay outside this walk.
 --
 -- check of a non-check-form reduces to checkAgainst on viewData and
 -- ctorSpine: a constructor spine against its own data type is walked
@@ -40,8 +41,8 @@
 -- a FragSig signature accepted by check at [self] whose mData body has no
 -- At derivation. Outside mData (hasMData iw ≡ false, covering #417's
 -- fragment together with constructor spines, dty, ctor, mEmp, mUnit,
--- products, pairs, letp, identity, and rewrite), accepted-single-frag
--- derives the same certificate from FragSig alone. ⊢ is not changed.
+-- nullary WBool, products, pairs, letp, identity, and rewrite),
+-- accepted-single-frag derives the same certificate from FragSig alone. ⊢ is not changed.
 -- Fuel is the checker's bound and is not part of Descends or At. A run
 -- that stops for lack of fuel does not satisfy the equation. The
 -- certificate is DefDescends and CallsA. CallsA uses Clear from the
@@ -103,6 +104,7 @@ data InWalk {n} where
   iw-one   : InWalk one
   iw-unit  : InWalk unit
   iw-empty : InWalk empty
+  iw-wbool : InWalk (word wbool [])
   iw-typ   : InWalk typ
   iw-pi    : ∀ {q A B} → InWalk A → InWalk B → InWalk (pi q A B)
   iw-lam   : ∀ {q A t} → InWalk A → InWalk t → InWalk (lam q A t)
@@ -138,6 +140,7 @@ inWalk-Frag iw-nat = f-nat
 inWalk-Frag iw-one = f-one
 inWalk-Frag iw-unit = f-unit
 inWalk-Frag iw-empty = f-empty
+inWalk-Frag iw-wbool = f-wbool
 inWalk-Frag iw-typ = f-typ
 inWalk-Frag (iw-pi iwA iwB) = f-pi (inWalk-Frag iwA) (inWalk-Frag iwB)
 inWalk-Frag (iw-lam iwA iwt) = f-lam (inWalk-Frag iwA) (inWalk-Frag iwt)
@@ -176,6 +179,7 @@ hasMData iw-nat = false
 hasMData iw-one = false
 hasMData iw-unit = false
 hasMData iw-empty = false
+hasMData iw-wbool = false
 hasMData iw-typ = false
 hasMData (iw-pi iwA iwB) = hasMData iwA ∨ hasMData iwB
 hasMData (iw-lam iwA iwt) = hasMData iwA ∨ hasMData iwt
@@ -1179,6 +1183,14 @@ empty-done evid rs eq = ⊥-elim (fail≢ok eq)
 empty-done spec rs eq with ok-inj eq
 ... | refl = d-empty , f-typ
 
+wbool-done : ∀ {n k σ Γ hd T u} m (rs : RecSt n)
+  → infer′ k σ rs Γ (word wbool []) m hd ≡ ok (T , u)
+  → Descends σ m hd rs (word wbool []) × Frag T
+wbool-done run rs eq = ⊥-elim (fail≢ok eq)
+wbool-done evid rs eq = ⊥-elim (fail≢ok eq)
+wbool-done spec rs eq with ok-inj eq
+... | refl = d-wbool , f-typ
+
 typ-done : ∀ {n k σ Γ hd T u} m (rs : RecSt n)
   → infer′ k σ rs Γ typ m hd ≡ ok (T , u)
   → Descends σ m hd rs typ × Frag T
@@ -1265,6 +1277,7 @@ checkTy-elab k σ rs Γ _ iw-nat = refl
 checkTy-elab k σ rs Γ _ iw-one = refl
 checkTy-elab k σ rs Γ _ iw-unit = refl
 checkTy-elab k σ rs Γ _ iw-empty = refl
+checkTy-elab k σ rs Γ _ iw-wbool = refl
 checkTy-elab _ _ _ _ p iw-typ = ⊥-elim (true≢false p)
 checkTy-elab _ _ _ _ p (iw-pi _ _) = ⊥-elim (true≢false p)
 checkTy-elab k σ rs Γ _ (iw-lam _ _) = refl
@@ -1405,6 +1418,7 @@ mutual
     one-done {k = k} {σ = σ} {Γ = Γ} {m = m} {hd = hd} {T = T} {u = u} rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-unit _ f-unit eq = unit-done m rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-empty _ f-empty eq = empty-done m rs eq
+  fromInf k σ rs Γ m hd fs FΓ iw-wbool _ f-wbool eq = wbool-done m rs eq
   fromInf k σ rs Γ m hd fs FΓ iw-typ _ f-typ eq = typ-done m rs eq
   fromInf k σ rs Γ run hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
   fromInf k σ rs Γ evid hd fs FΓ (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
@@ -1560,6 +1574,8 @@ mutual
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@iw-empty tels Fe FT eq =
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
+  fromAt k σ rs Γ m fs FΓ iw@iw-wbool tels Fe FT eq =
+    fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@iw-typ tels Fe FT eq =
     fromAgainst k σ rs Γ m fs FΓ iw tels Fe FT refl (against-path k σ rs Γ m _ _ eq)
   fromAt k σ rs Γ m fs FΓ iw@(iw-pi _ _) tels Fe FT eq =
@@ -1614,6 +1630,9 @@ mutual
     proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
   fromTy k σ rs Γ fs FΓ iw@iw-empty tels ft eq =
+    proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
+             (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
+  fromTy k σ rs Γ fs FΓ iw@iw-wbool tels ft eq =
     proj₁ (fromInf k σ rs Γ spec false fs FΓ iw tels ft
              (InfEq.ieq (chainTy k σ rs Γ refl iw eq)))
   fromTy k σ rs Γ fs FΓ iw@(iw-lam _ _) tels ft eq =
@@ -1708,6 +1727,7 @@ mutual
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-one _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-unit _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-empty _ _ eq = ⊥-elim (fail≢ok eq)
+  fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-wbool _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk iw-typ _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-pi _ _) _ _ eq = ⊥-elim (fail≢ok eq)
   fromCtorSpine k σ rs Γ m hd d fs FΓ Fps lk (iw-lam _ _) _ _ eq = ⊥-elim (fail≢ok eq)
@@ -1785,6 +1805,7 @@ mutual
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-one _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-unit _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-empty _ eq = ⊥-elim (fail≢ok eq)
+  fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-wbool _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs iw-typ _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs (iw-pi _ _) _ eq = ⊥-elim (fail≢ok eq)
   fromArmPi k σ rs Γ m d G FΓ lk FA FB tl′ Fmot Fargs (iw-app _ _) _ eq = ⊥-elim (fail≢ok eq)
@@ -1826,9 +1847,9 @@ accepted-single k σ i d ps u lk blk G iw eq =
          (GoodSig.frag G) nilCtx iw (λ _ → GoodSig.tel G) (inWalk-Frag iw) FT eq
 
 -- Outside mData (hasMData iw ≡ false, covering #417's fragment plus
--- constructor spines, dty, ctor, mEmp, mUnit, products, pairs, letp,
--- identity, and rewrite), FragSig alone suffices: GoodSig.tel is not
--- consulted.
+-- constructor spines, dty, ctor, mEmp, mUnit, nullary WBool, products,
+-- pairs, letp, identity, and rewrite), FragSig alone suffices:
+-- GoodSig.tel is not consulted.
 accepted-single-frag : ∀ k σ i (d : Def) ps (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
@@ -1962,3 +1983,89 @@ mData-needs-tel =
   no-top (at-else () _)
   no-top (at-lam _ _ (at-else _ d)) = no-desc-mdata d
   no-top (at-lam-conv (d-lam _ d)) = no-desc-mdata d
+
+------------------------------------------------------------------------
+-- Closed end-to-end descent certificates exercising iw-wbool in both
+-- binder-type position (fromTy) and checked-term position (fromAt).
+------------------------------------------------------------------------
+
+wboolRecTy : Tm 0
+wboolRecTy = pi affine nat (pi affine (word wbool []) nat)
+
+wboolRecBody : Tm 0
+wboolRecBody =
+  lam affine nat
+    (lam affine (word wbool [])
+      (mNat (var (fsuc fzero)) nat ze
+        (app (app (def 0) (var fzero)) (var (fsuc fzero)))))
+
+wboolRecDef : Def
+wboolRecDef = mkDef "wboolRec" run wboolRecTy wboolRecBody
+
+wboolRecSig : Sig
+wboolRecSig = mkSig [] (wboolRecDef ∷ [])
+
+wboolRec-iw : InWalk wboolRecBody
+wboolRec-iw =
+  iw-lam iw-nat
+    (iw-lam iw-wbool
+      (iw-mNat iw-var iw-nat iw-ze
+        (iw-app (iw-app iw-def iw-var) iw-var)))
+
+wboolRec-frag : FragSig wboolRecSig
+FragSig.defs wboolRec-frag zero .wboolRecDef refl =
+  f-pi f-nat (f-pi f-wbool f-nat) , inWalk-Frag wboolRec-iw
+FragSig.defs wboolRec-frag (suc _) _ ()
+FragSig.datas wboolRec-frag _ _ ()
+
+wboolRec-good : GoodSig wboolRecSig
+GoodSig.frag wboolRec-good = wboolRec-frag
+GoodSig.tel wboolRec-good _ _ ()
+
+wbool-rec-accepted-frag :
+  Σ (At wboolRecSig run (defRec wboolRecSig 0 (0 ∷ [])) wboolRecBody wboolRecTy) λ δ →
+    DefDescends wboolRecSig 0 × CallsA δ
+wbool-rec-accepted-frag =
+  accepted-single-frag 20 wboolRecSig 0 wboolRecDef (0 ∷ []) Vec.[]
+    refl refl wboolRec-frag wboolRec-iw refl refl
+
+wbool-rec-accepted :
+  Σ (At wboolRecSig run (defRec wboolRecSig 0 (0 ∷ [])) wboolRecBody wboolRecTy) λ δ →
+    DefDescends wboolRecSig 0 × CallsA δ
+wbool-rec-accepted =
+  accepted-single 20 wboolRecSig 0 wboolRecDef (0 ∷ []) Vec.[]
+    refl refl wboolRec-good wboolRec-iw refl
+
+wboolFamTy : Tm 0
+wboolFamTy = pi affine nat typ
+
+wboolFamBody : Tm 0
+wboolFamBody =
+  lam affine nat
+    (mNat (var fzero) typ (word wbool [])
+      (prod (word wbool []) (app (def 0) (var fzero))))
+
+wboolFamDef : Def
+wboolFamDef = mkDef "WBoolChain" spec wboolFamTy wboolFamBody
+
+wboolFamSig : Sig
+wboolFamSig = mkSig [] (wboolFamDef ∷ [])
+
+wboolFam-iw : InWalk wboolFamBody
+wboolFam-iw =
+  iw-lam iw-nat
+    (iw-mNat iw-var iw-typ iw-wbool
+      (iw-prod iw-wbool (iw-app iw-def iw-var)))
+
+wboolFam-frag : FragSig wboolFamSig
+FragSig.defs wboolFam-frag zero .wboolFamDef refl =
+  f-pi f-nat f-typ , inWalk-Frag wboolFam-iw
+FragSig.defs wboolFam-frag (suc _) _ ()
+FragSig.datas wboolFam-frag _ _ ()
+
+wbool-tyfam-accepted :
+  Σ (At wboolFamSig spec (defRec wboolFamSig 0 (0 ∷ [])) wboolFamBody wboolFamTy) λ δ →
+    DefDescends wboolFamSig 0 × CallsA δ
+wbool-tyfam-accepted =
+  accepted-single-frag 20 wboolFamSig 0 wboolFamDef (0 ∷ []) Vec.[]
+    refl refl wboolFam-frag wboolFam-iw refl refl
