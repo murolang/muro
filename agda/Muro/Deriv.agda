@@ -19,10 +19,12 @@
 -- when its derivative exists and the rest of the word is legal at
 -- that derivative (`δ-sound`, `δ-complete`). `legal⇔residual`
 -- packages the word form: `Leg ms S` if and only if
--- `Is-just (δ* ms S)`. `accept` is the derivative test (`accept-δ*`),
--- so `accept` is complete as well as sound (`accept-complete`). The
--- derivative commutes with `dual` when the move changes direction
--- (`δ-dual`).
+-- `Is-just (δ* ms S)`. `δ*-++` is the word homomorphism and
+-- `leg-prefix` proves legal prefixes are prefix-closed. `accept` is
+-- the derivative test (`accept-δ*`), so `accept` is complete as well
+-- as sound (`accept-complete`). The derivative commutes with `dual`
+-- on one move (`δ-dual`) and on words (`δ*-dual`, `accept-dual`,
+-- `leg-dual`, `leg-dual⇔`).
 --
 -- Each one-step residual is strictly smaller (`δ-smaller`): it is an
 -- index instantiation of a strict syntactic position. `positions S`
@@ -33,10 +35,11 @@
 -- closure is not a finite list of concrete protocols.
 --
 -- Guarded recursion stays in `Muro.DerivRec`. A jump back to `rec` is
--- not a strictly smaller protocol. `embed` in `Muro.DerivAdeq` sends
--- these heads to `vacant`, and `prefix⇔∞` is stated for the plain
--- fragment. The Elixir checker does not compute this derivative, and
--- it does not instantiate a received name into a later evidence bound.
+-- not a strictly smaller protocol. `embed` in `Muro.DerivAdeq` embeds
+-- every constructor of `Proto` into `∞Proto` and `prefix⇔∞` proves
+-- `Leg ms S ⇔ Leg∞ ms (embed S)` for every finite `S`. The Elixir
+-- checker does not compute this derivative, and it does not
+-- instantiate a received name into a later evidence bound.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe #-}
@@ -46,7 +49,7 @@ module Muro.Deriv where
 open import Data.Bool.Base using (Bool; true; false; _∧_)
 open import Data.Empty using (⊥-elim)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-open import Data.List.Base using (List; []; _∷_; _++_; length)
+open import Data.List.Base using (List; []; _∷_; _++_; length; map)
 open import Data.List.Membership.Propositional using (_∈_)
 open import Data.List.Properties using (length-++)
 open import Data.List.Relation.Unary.Any using (here; there)
@@ -65,7 +68,7 @@ open import Data.String.Properties using () renaming (_≟_ to _≟s_)
 open import Data.Unit.Base using (tt)
 open import Function.Bundles using (_⇔_; mk⇔)
 open import Relation.Binary.PropositionalEquality.Core
-  using (_≡_; refl; sym; trans; cong; cong₂; subst)
+  using (_≡_; refl; sym; trans; cong; cong₂; subst; subst₂)
 open import Relation.Nullary.Decidable.Core using () renaming (yes to yes′; no to no′)
 open import Relation.Nullary.Negation using (¬_)
 
@@ -87,7 +90,7 @@ open import Muro.Prefix using (
   findArm; ArmAt; arm-here; arm-there;
   Landed; landed-same; landed-arm; afterLabel-landed; resolves-det;
   sizedProto; windowProto; caseProto; pieceTy; evCaseProto)
-open import Muro.Dual using (dual; dualArms)
+open import Muro.Dual using (dual; dualArms; dual-invol)
 
 ------------------------------------------------------------------------
 -- The derivative. A payload must have the declared type and fit it.
@@ -322,6 +325,23 @@ residual⇒legal j with Is-just⇒eq j
 legal⇔residual : ∀ ms S → Leg ms S ⇔ Is-just (δ* ms S)
 legal⇔residual _ _ = mk⇔ legal⇒residual residual⇒legal
 
+-- Word concatenation and prefix closure.
+δ*-++ : ∀ ms₁ ms₂ S → δ* (ms₁ ++ ms₂) S ≡ (δ* ms₁ S >>= δ* ms₂)
+δ*-++ [] _ _ = refl
+δ*-++ (m ∷ ms₁) ms₂ S with δ m S
+... | nothing = refl
+... | just S′ = δ*-++ ms₁ ms₂ S′
+
+bind-is-justˡ : ∀ (m : Maybe Proto) {f : Proto → Maybe Proto} {T} →
+  (m >>= f) ≡ just T → ∃ λ S′ → m ≡ just S′
+bind-is-justˡ (just S′) _ = S′ , refl
+bind-is-justˡ nothing ()
+
+leg-prefix : ∀ {ms₁ ms₂ S} → Leg (ms₁ ++ ms₂) S → Leg ms₁ S
+leg-prefix {ms₁} {ms₂} {S} l with leg-δ* l
+... | T , eq with bind-is-justˡ (δ* ms₁ S) (trans (sym (δ*-++ ms₁ ms₂ S)) eq)
+... | _ , eq₁ = δ*-sound eq₁
+
 ------------------------------------------------------------------------
 -- The other end. A move read from the other end changes direction,
 -- and the derivative of the dual is the dual of the derivative.
@@ -487,6 +507,47 @@ dual-afterNat x v S = dual-after x (just (show (toℕ v))) S
 δ-dual (sel inn b) (irecv _ _ _) = refl
 δ-dual (sel inn b) (choose _ _) = refl
 δ-dual (sel inn b) (pcase _ _) = refl
+
+-- Word-level duality for `δ*`, `accept`, and `Leg`.
+δ*-dual : ∀ ms S → δ* (map flip ms) (dual S) ≡ mapMaybe dual (δ* ms S)
+δ*-dual [] _ = refl
+δ*-dual (m ∷ ms) S rewrite δ-dual m S with δ m S
+... | nothing = refl
+... | just S′ = δ*-dual ms S′
+
+is-just-mapMaybe : ∀ (f : Proto → Proto) (m : Maybe Proto) →
+  is-just (mapMaybe f m) ≡ is-just m
+is-just-mapMaybe _ (just _) = refl
+is-just-mapMaybe _ nothing = refl
+
+accept-dual : ∀ ms S → accept (map flip ms) (dual S) ≡ accept ms S
+accept-dual ms S =
+  trans (accept-δ* (map flip ms) (dual S))
+        (trans (cong is-just (δ*-dual ms S))
+               (trans (is-just-mapMaybe dual (δ* ms S))
+                      (sym (accept-δ* ms S))))
+
+leg-dual : ∀ {ms S} → Leg ms S → Leg (map flip ms) (dual S)
+leg-dual {ms} {S} l =
+  accept-sound (map flip ms) (dual S)
+    (trans (accept-dual ms S) (accept-complete l))
+
+flip-invol : ∀ m → flip (flip m) ≡ m
+flip-invol (say out _ _) = refl
+flip-invol (say inn _ _) = refl
+flip-invol (sel out _) = refl
+flip-invol (sel inn _) = refl
+
+map-flip-invol : ∀ ms → map flip (map flip ms) ≡ ms
+map-flip-invol [] = refl
+map-flip-invol (m ∷ ms) = cong₂ _∷_ (flip-invol m) (map-flip-invol ms)
+
+leg-dual⁻ : ∀ {ms S} → Leg (map flip ms) (dual S) → Leg ms S
+leg-dual⁻ {ms} {S} l =
+  subst₂ Leg (map-flip-invol ms) (dual-invol S) (leg-dual l)
+
+leg-dual⇔ : ∀ ms S → Leg ms S ⇔ Leg (map flip ms) (dual S)
+leg-dual⇔ _ _ = mk⇔ leg-dual leg-dual⁻
 
 
 ------------------------------------------------------------------------

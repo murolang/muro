@@ -102,15 +102,6 @@ dropC x ((y , n) ∷ ρ) with x ≟s y
 ... | yes′ _ = dropC x ρ
 ... | no′ _ = (y , n) ∷ dropC x ρ
 
-extValC : String → (A : Ty) → Val A → CIdx → CIdx
-extValC x nat v ρ = (x , toℕ v) ∷ dropC x ρ
-extValC x bit _ ρ = dropC x ρ
-extValC x unit _ ρ = dropC x ρ
-extValC x (pair _ _) _ ρ = dropC x ρ
-extValC x (trec _) _ ρ = dropC x ρ
-extValC x (vec _ _) _ ρ = dropC x ρ
-extValC x (dat _ _) _ ρ = dropC x ρ
-
 subN : CIdx → NExp → NExp
 subN _ (nlit n) = nlit n
 subN ρ (nvar x) with lookupC x ρ

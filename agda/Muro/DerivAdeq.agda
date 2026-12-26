@@ -14,14 +14,15 @@
 -- `δ*` is the node `walk∞` reaches, so that node is the residual.
 -- `accept⇔∞` is the same test read off `accept`.
 --
--- `embed` sends a finite `Proto` to an `∞Proto`. A dependent payload,
--- an evidence bound, an indexed bit, and a case embed as `vacant`.
--- `prefix⇔∞` says `Muro.Prefix.Leg` is `Leg∞` of that embedding on
--- the plain fragment (`Plain`: `end`, `send`, `recv`, `choose`,
--- `branch`). A non-empty word on one of the other heads is a
--- `Muro.Prefix.Leg` and is not a `Leg∞` of `vacant`. The empty word
--- is `halt` at every protocol. Extending `embed` to those heads is
--- open, together with guarded `rec` over the same heads.
+-- `embed` sends every finite `Proto` (including dependent payloads,
+-- evidence bounds, indexed bits, and `pcase` arms via `embedArms`)
+-- directly to its coinductive `∞Proto` counterpart (`dual∞-embed`),
+-- and `prefix⇔∞` says `Muro.Prefix.Leg ms S ⇔ Leg∞ ms (embed S)` for
+-- every finite `S`. `leg∞-~` (`leg∞-⇔~`) proves `Leg∞` is invariant
+-- under `_~_`, and `compiled-leg⇔∞` / `compiled-accept⇔∞` compose
+-- `closed-load`, `compiled`, and `leg⇔∞` / `accept⇔∞` end to end on
+-- `LiveC`. Guarded `rec` over dependent, evidence, indexed, and
+-- `case` heads remains open in `Muro.DerivRec`.
 --
 -- An inert slot denotes `vacant`. `inert-not-unfold` says that
 -- observation is not the unfolding of one of those heads.
@@ -63,6 +64,7 @@ open import Data.Maybe.Base using (Maybe; just; nothing; _>>=_)
 open import Data.Nat.Base using (ℕ; suc; _<_; _≤_; s≤s; z≤n) renaming (zero to nzero)
 open import Data.Nat.Properties using (
   _≟_; _<?_; ≤-refl; ≤-trans; <⇒≤; n<1+n; n≤1+n)
+open import Data.Nat.Show using (show)
 open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ; ∃-syntax)
 open import Data.String.Base using (String)
 open import Data.String.Properties using () renaming (_≟_ to _≟s_)
@@ -75,12 +77,17 @@ open import Relation.Nullary.Decidable.Core
   using (Dec) renaming (yes to yes′; no to no′)
 
 open import Muro.DerivRec
+open import Muro.Dual using (dual; dualArms)
 open import Muro.Session using
-  ( Ty; Val; Proto; nat; bit; b0; b1; fits; ty≟
+  ( Ty; Val; Proto; NExp; nlit; nvar
+  ; Scrut; byVal; byRun; bySplit
+  ; nat; bit; unit; pair; vec; dat
+  ; b0; b1; fits; toℕ; valCtor; ty≟
   ; zero
   )
   renaming
-  ( end to Pend; send to Psend; recv to Precv
+  ( rec to trec
+  ; end to Pend; send to Psend; recv to Precv
   ; choose to Pchoose; branch to Pbranch
   ; dsend to Pdsend; drecv to Pdrecv
   ; esend to Pesend; erecv to Perecv
@@ -102,7 +109,7 @@ open R using
   ; good; bad-free; bad-unguarded
   ; elabC; lookupG; bindAll; cont; unfold
   ; restore; InName; in-here; in-there; in-names
-  ; ∞Proto; Arms∞; _~_; _~S_; _~A_
+  ; ∞Proto; Arms∞; _~_; _~S_; _~A_; _~AS_
   ; a-nil; a-cons
   ; ~end; ~send; ~recv; ~dsend; ~drecv; ~esend; ~erecv
   ; ~isend; ~irecv; ~choose; ~branch; ~case
@@ -140,9 +147,92 @@ observe (denote t i) with lookup t i
 ------------------------------------------------------------------------
 -- A finite word on an infinite protocol. The empty word stops. A
 -- move reads `observe` and continues on the protocol that
--- observation names. No clause steps a dependent, evidence, indexed,
--- or case observation, and none steps `vacant`.
+-- observation names, including guarded index instantiation (`sub∞`)
+-- and immediate `byVal` case resolution (`Resolves∞`). None steps
+-- `vacant`.
 ------------------------------------------------------------------------
+
+mutual
+  sub∞ : P.CIdx → ∞Proto → ∞Proto
+  observe (sub∞ ρ p) = mapSub ρ (observe p)
+
+  mapSub : P.CIdx → R.SStep ∞Proto → R.SStep ∞Proto
+  mapSub _ R.s-end = R.s-end
+  mapSub ρ (R.s-send A q) = R.s-send (P.subTy ρ A) (sub∞ ρ q)
+  mapSub ρ (R.s-recv A q) = R.s-recv (P.subTy ρ A) (sub∞ ρ q)
+  mapSub ρ (R.s-dsend y A q) = R.s-dsend y (P.subTy ρ A) (sub∞ (P.dropC y ρ) q)
+  mapSub ρ (R.s-drecv y A q) = R.s-drecv y (P.subTy ρ A) (sub∞ (P.dropC y ρ) q)
+  mapSub ρ (R.s-esend y e q) = R.s-esend y (P.subN ρ e) (sub∞ ρ q)
+  mapSub ρ (R.s-erecv y e q) = R.s-erecv y (P.subN ρ e) (sub∞ ρ q)
+  mapSub ρ (R.s-isend y q r) = R.s-isend y (sub∞ (P.dropC y ρ) q) (sub∞ (P.dropC y ρ) r)
+  mapSub ρ (R.s-irecv y q r) = R.s-irecv y (sub∞ (P.dropC y ρ) q) (sub∞ (P.dropC y ρ) r)
+  mapSub ρ (R.s-choose q r) = R.s-choose (sub∞ ρ q) (sub∞ ρ r)
+  mapSub ρ (R.s-branch q r) = R.s-branch (sub∞ ρ q) (sub∞ ρ r)
+  mapSub ρ (R.s-case scrut as) = R.s-case scrut (subArms∞ ρ as)
+
+  subArms∞ : P.CIdx → Arms∞ → Arms∞
+  ahead (subArms∞ ρ as) = mapSubArms ρ (ahead as)
+
+  mapSubArms : P.CIdx → R.ArmF ∞Proto Arms∞ → R.ArmF ∞Proto Arms∞
+  mapSubArms _ a-nil = a-nil
+  mapSubArms ρ (a-cons c q rest) = a-cons c (sub∞ ρ q) (subArms∞ ρ rest)
+
+subDep∞ : String → (A : Ty) → Val A → ∞Proto → ∞Proto
+subDep∞ x nat v p = sub∞ ((x , toℕ v) ∷ []) p
+subDep∞ _ bit _ p = p
+subDep∞ _ unit _ p = p
+subDep∞ _ (pair _ _) _ p = p
+subDep∞ _ (trec _) _ p = p
+subDep∞ _ (vec _ _) _ p = p
+subDep∞ _ (dat _ _) _ p = p
+
+data ArmAt∞ (c : String) : Arms∞ → ∞Proto → Set where
+  arm∞-here : ∀ {as d q rest} →
+    ahead as ≡ a-cons d q rest → c ≡ d → ArmAt∞ c as q
+  arm∞-there : ∀ {as d y rest q} →
+    ahead as ≡ a-cons d y rest → c ≢ d → ArmAt∞ c rest q → ArmAt∞ c as q
+
+data NoArm∞ (c : String) : Arms∞ → Set where
+  no∞-nil : ∀ {as} → ahead as ≡ a-nil → NoArm∞ c as
+  no∞-cons : ∀ {as d y rest} →
+    ahead as ≡ a-cons d y rest → c ≢ d → NoArm∞ c rest → NoArm∞ c as
+
+data NotValCase∞ : R.SStep ∞Proto → Set where
+  nvc∞-end     : NotValCase∞ R.s-end
+  nvc∞-send    : ∀ {A q} → NotValCase∞ (R.s-send A q)
+  nvc∞-recv    : ∀ {A q} → NotValCase∞ (R.s-recv A q)
+  nvc∞-dsend   : ∀ {x A q} → NotValCase∞ (R.s-dsend x A q)
+  nvc∞-drecv   : ∀ {x A q} → NotValCase∞ (R.s-drecv x A q)
+  nvc∞-esend   : ∀ {x e q} → NotValCase∞ (R.s-esend x e q)
+  nvc∞-erecv   : ∀ {x e q} → NotValCase∞ (R.s-erecv x e q)
+  nvc∞-isend   : ∀ {x q r} → NotValCase∞ (R.s-isend x q r)
+  nvc∞-irecv   : ∀ {x q r} → NotValCase∞ (R.s-irecv x q r)
+  nvc∞-choose  : ∀ {q r} → NotValCase∞ (R.s-choose q r)
+  nvc∞-branch  : ∀ {q r} → NotValCase∞ (R.s-branch q r)
+  nvc∞-byRun   : ∀ {f x T as} → NotValCase∞ (R.s-case (byRun f x T) as)
+  nvc∞-bySplit : ∀ {f ts T as} → NotValCase∞ (R.s-case (bySplit f ts T) as)
+
+data Resolves∞ (x : String) : Maybe String → ∞Proto → ∞Proto → Set where
+  res∞-plain : ∀ {mc p} →
+    NotValCase∞ (observe p) →
+    Resolves∞ x mc p p
+  res∞-hit : ∀ {c y p as q} →
+    observe p ≡ R.s-case (byVal y) as →
+    x ≡ y →
+    ArmAt∞ c as q →
+    Resolves∞ x (just c) p q
+  res∞-miss-arm : ∀ {c y p as} →
+    observe p ≡ R.s-case (byVal y) as →
+    x ≡ y →
+    NoArm∞ c as →
+    Resolves∞ x (just c) p p
+  res∞-miss-name : ∀ {c y p as} →
+    observe p ≡ R.s-case (byVal y) as →
+    x ≢ y →
+    Resolves∞ x (just c) p p
+  res∞-no-label : ∀ {y p as} →
+    observe p ≡ R.s-case (byVal y) as →
+    Resolves∞ x nothing p p
 
 data Leg∞ : List Mv → ∞Proto → Set where
   halt∞ : ∀ {p} → Leg∞ [] p
@@ -158,6 +248,54 @@ data Leg∞ : List Mv → ∞Proto → Set where
     fits v ≡ true →
     Leg∞ ms q →
     Leg∞ (say inn A v ∷ ms) p
+
+  dsend∞ : ∀ {x A v ms p q q′} →
+    observe p ≡ R.s-dsend x A q →
+    fits v ≡ true →
+    Resolves∞ x (valCtor v) (subDep∞ x A v q) q′ →
+    Leg∞ ms q′ →
+    Leg∞ (say out A v ∷ ms) p
+
+  drecv∞ : ∀ {x A v ms p q q′} →
+    observe p ≡ R.s-drecv x A q →
+    fits v ≡ true →
+    Resolves∞ x (valCtor v) (subDep∞ x A v q) q′ →
+    Leg∞ ms q′ →
+    Leg∞ (say inn A v ∷ ms) p
+
+  esend∞ : ∀ {x w v ms p q q′} →
+    observe p ≡ R.s-esend x (nlit w) q →
+    toℕ v ≤ w →
+    Resolves∞ x (just (show (toℕ v))) q q′ →
+    Leg∞ ms q′ →
+    Leg∞ (say out nat v ∷ ms) p
+
+  erecv∞ : ∀ {x w v ms p q q′} →
+    observe p ≡ R.s-erecv x (nlit w) q →
+    toℕ v ≤ w →
+    Resolves∞ x (just (show (toℕ v))) q q′ →
+    Leg∞ ms q′ →
+    Leg∞ (say inn nat v ∷ ms) p
+
+  i0-out∞ : ∀ {x ms p q r} →
+    observe p ≡ R.s-isend x q r →
+    Leg∞ ms q →
+    Leg∞ (say out bit b0 ∷ ms) p
+
+  i1-out∞ : ∀ {x ms p q r} →
+    observe p ≡ R.s-isend x q r →
+    Leg∞ ms r →
+    Leg∞ (say out bit b1 ∷ ms) p
+
+  i0-inn∞ : ∀ {x ms p q r} →
+    observe p ≡ R.s-irecv x q r →
+    Leg∞ ms q →
+    Leg∞ (say inn bit b0 ∷ ms) p
+
+  i1-inn∞ : ∀ {x ms p q r} →
+    observe p ≡ R.s-irecv x q r →
+    Leg∞ ms r →
+    Leg∞ (say inn bit b1 ∷ ms) p
 
   c0∞ : ∀ {ms p q r} →
     observe p ≡ R.s-choose q r →
@@ -310,6 +448,24 @@ branch-inv {s = s-choose _ _} lk _ eq rewrite lk with eq
 branch-inv {s = s-inert} lk _ eq rewrite lk with eq
 ... | ()
 
+data ExtObs : R.SStep ∞Proto → Set where
+  eo-dsend : ∀ {x B q} → ExtObs (R.s-dsend x B q)
+  eo-drecv : ∀ {x B q} → ExtObs (R.s-drecv x B q)
+  eo-esend : ∀ {x e q} → ExtObs (R.s-esend x e q)
+  eo-erecv : ∀ {x e q} → ExtObs (R.s-erecv x e q)
+  eo-isend : ∀ {x q r} → ExtObs (R.s-isend x q r)
+  eo-irecv : ∀ {x q r} → ExtObs (R.s-irecv x q r)
+
+denote-no-ext : ∀ {A : Set} t i → ExtObs (observe (denote t i)) → A
+denote-no-ext t i h with lookup t i
+denote-no-ext _ _ () | just s-end
+denote-no-ext _ _ () | just (s-send _ _)
+denote-no-ext _ _ () | just (s-recv _ _)
+denote-no-ext _ _ () | just (s-choose _ _)
+denote-no-ext _ _ () | just (s-branch _ _)
+denote-no-ext _ _ () | just s-inert
+denote-no-ext _ _ () | nothing
+
 -- `i < length t` is an index into a `foldr`. A `with` on
 -- `lookup-go` asks Agda to invert that index and the inversion
 -- gives up. The pair is an ordinary argument instead.
@@ -390,6 +546,14 @@ branch-inv {s = s-inert} lk _ eq rewrite lk with eq
       Leg t (sel inn b1 ∷ ms) i
     b1-done (_ , k , lk′ , _ , r≡ , _ , kb) =
       go-b1 lk′ (∞→leg bok kb (subst (Leg∞ ms) r≡ l))
+∞→leg {t} {i = i} _ _ (dsend∞ eq _ _ _) = denote-no-ext t i (subst ExtObs (sym eq) eo-dsend)
+∞→leg {t} {i = i} _ _ (drecv∞ eq _ _ _) = denote-no-ext t i (subst ExtObs (sym eq) eo-drecv)
+∞→leg {t} {i = i} _ _ (esend∞ eq _ _ _) = denote-no-ext t i (subst ExtObs (sym eq) eo-esend)
+∞→leg {t} {i = i} _ _ (erecv∞ eq _ _ _) = denote-no-ext t i (subst ExtObs (sym eq) eo-erecv)
+∞→leg {t} {i = i} _ _ (i0-out∞ eq _) = denote-no-ext t i (subst ExtObs (sym eq) eo-isend)
+∞→leg {t} {i = i} _ _ (i1-out∞ eq _) = denote-no-ext t i (subst ExtObs (sym eq) eo-isend)
+∞→leg {t} {i = i} _ _ (i0-inn∞ eq _) = denote-no-ext t i (subst ExtObs (sym eq) eo-irecv)
+∞→leg {t} {i = i} _ _ (i1-inn∞ eq _) = denote-no-ext t i (subst ExtObs (sym eq) eo-irecv)
 
 -- In range, and only then: an index the table does not have still
 -- has the empty word as a `Leg∞` prefix, and `Leg` refuses it.
@@ -684,130 +848,629 @@ accept⇔∞ bok ib =
   mk⇔ (λ eq → accept-sound∞ _ _ _ eq) (accept-complete∞ _ _ _ bok ib)
 
 ------------------------------------------------------------------------
--- Finite protocols. `vacant` is the image of a dependent payload, an
--- evidence bound, an indexed bit, and a case. `Leg∞` of that image
--- allows only the empty word. `Muro.Prefix.Leg` allows more, so
--- `prefix⇔∞` is the plain fragment: `end`, `send`, `recv`, `choose`,
--- and `branch`, including their continuations.
+-- Bisimulation invariance of `Leg∞` and coinductive embedding of every
+-- finite `Proto` into `∞Proto` (`prefix⇔∞`, `dual∞-embed`).
 ------------------------------------------------------------------------
 
-embed : Proto → ∞Proto
-observe (embed Pend) = R.s-end
-observe (embed (Psend A p)) = R.s-send A (embed p)
-observe (embed (Precv A p)) = R.s-recv A (embed p)
-observe (embed (Pchoose p q)) = R.s-choose (embed p) (embed q)
-observe (embed (Pbranch p q)) = R.s-branch (embed p) (embed q)
-observe (embed (Pdsend _ _ _)) = R.s-end
-observe (embed (Pdrecv _ _ _)) = R.s-end
-observe (embed (Pesend _ _ _)) = R.s-end
-observe (embed (Perecv _ _ _)) = R.s-end
-observe (embed (Pisend _ _ _)) = R.s-end
-observe (embed (Pirecv _ _ _)) = R.s-end
-observe (embed (Ppcase _ _)) = R.s-end
+mutual
+  ~sym : ∀ {p q} → p ~ q → q ~ p
+  ~symA : ∀ {as bs} → as ~A bs → bs ~A as
+  ~symS : ∀ {s₁ s₂} → s₁ ~S s₂ → s₂ ~S s₁
+  ~symAS : ∀ {a₁ a₂} → a₁ ~AS a₂ → a₂ ~AS a₁
 
--- The plain fragment. The new heads are not in it, so a derivation
--- that steps one of them is not a `Leg∞` of `embed`.
-data Plain : Proto → Set where
-  plain-end : Plain Pend
-  plain-send : ∀ {A S} → Plain S → Plain (Psend A S)
-  plain-recv : ∀ {A S} → Plain S → Plain (Precv A S)
-  plain-choose : ∀ {S T} → Plain S → Plain T → Plain (Pchoose S T)
-  plain-branch : ∀ {S T} → Plain S → Plain T → Plain (Pbranch S T)
+  obs (~sym r) = ~symS (obs r)
+  aobs (~symA r) = ~symAS (aobs r)
 
-prefix→∞ : ∀ {ms S} → Plain S → P.Leg ms S → Leg∞ ms (embed S)
-prefix→∞ _ P.halt = halt∞
-prefix→∞ (plain-send p) (P.go-send fv l) = send∞ refl fv (prefix→∞ p l)
-prefix→∞ (plain-recv p) (P.go-recv fv l) = recv∞ refl fv (prefix→∞ p l)
-prefix→∞ (plain-choose p _) (P.go-c0 l) = c0∞ refl (prefix→∞ p l)
-prefix→∞ (plain-choose _ p) (P.go-c1 l) = c1∞ refl (prefix→∞ p l)
-prefix→∞ (plain-branch p _) (P.go-b0 l) = b0∞ refl (prefix→∞ p l)
-prefix→∞ (plain-branch _ p) (P.go-b1 l) = b1∞ refl (prefix→∞ p l)
-prefix→∞ () (P.go-dsend _ _ _)
-prefix→∞ () (P.go-drecv _ _ _)
-prefix→∞ () (P.go-esend _ _ _)
-prefix→∞ () (P.go-erecv _ _ _)
-prefix→∞ () (P.go-i0-out _)
-prefix→∞ () (P.go-i1-out _)
-prefix→∞ () (P.go-i0-inn _)
-prefix→∞ () (P.go-i1-inn _)
+  ~symS ~end = ~end
+  ~symS (~send s) = ~send (~sym s)
+  ~symS (~recv s) = ~recv (~sym s)
+  ~symS (~dsend s) = ~dsend (~sym s)
+  ~symS (~drecv s) = ~drecv (~sym s)
+  ~symS (~esend s) = ~esend (~sym s)
+  ~symS (~erecv s) = ~erecv (~sym s)
+  ~symS (~isend s₁ s₂) = ~isend (~sym s₁) (~sym s₂)
+  ~symS (~irecv s₁ s₂) = ~irecv (~sym s₁) (~sym s₂)
+  ~symS (~choose s₁ s₂) = ~choose (~sym s₁) (~sym s₂)
+  ~symS (~branch s₁ s₂) = ~branch (~sym s₁) (~sym s₂)
+  ~symS (~case s) = ~case (~symA s)
+
+  ~symAS ~anil = ~anil
+  ~symAS (~acons s₁ s₂) = ~acons (~sym s₁) (~symA s₂)
+
+mutual
+  sub∞-~ : ∀ ρ {p q} → p ~ q → sub∞ ρ p ~ sub∞ ρ q
+  subArms∞-~ : ∀ ρ {as bs} → as ~A bs → subArms∞ ρ as ~A subArms∞ ρ bs
+  subS-~ : ∀ ρ {s₁ s₂} → s₁ ~S s₂ → mapSub ρ s₁ ~S mapSub ρ s₂
+  subAS-~ : ∀ ρ {a₁ a₂} → a₁ ~AS a₂ → mapSubArms ρ a₁ ~AS mapSubArms ρ a₂
+
+  obs (sub∞-~ ρ r) = subS-~ ρ (obs r)
+  aobs (subArms∞-~ ρ r) = subAS-~ ρ (aobs r)
+
+  subS-~ _ ~end = ~end
+  subS-~ ρ (~send s) = ~send (sub∞-~ ρ s)
+  subS-~ ρ (~recv s) = ~recv (sub∞-~ ρ s)
+  subS-~ ρ (~dsend {x = y} s) = ~dsend (sub∞-~ (P.dropC y ρ) s)
+  subS-~ ρ (~drecv {x = y} s) = ~drecv (sub∞-~ (P.dropC y ρ) s)
+  subS-~ ρ (~esend s) = ~esend (sub∞-~ ρ s)
+  subS-~ ρ (~erecv s) = ~erecv (sub∞-~ ρ s)
+  subS-~ ρ (~isend {x = y} s₁ s₂) = ~isend (sub∞-~ (P.dropC y ρ) s₁) (sub∞-~ (P.dropC y ρ) s₂)
+  subS-~ ρ (~irecv {x = y} s₁ s₂) = ~irecv (sub∞-~ (P.dropC y ρ) s₁) (sub∞-~ (P.dropC y ρ) s₂)
+  subS-~ ρ (~choose s₁ s₂) = ~choose (sub∞-~ ρ s₁) (sub∞-~ ρ s₂)
+  subS-~ ρ (~branch s₁ s₂) = ~branch (sub∞-~ ρ s₁) (sub∞-~ ρ s₂)
+  subS-~ ρ (~case s) = ~case (subArms∞-~ ρ s)
+
+  subAS-~ _ ~anil = ~anil
+  subAS-~ ρ (~acons s₁ s₂) = ~acons (sub∞-~ ρ s₁) (subArms∞-~ ρ s₂)
+
+subDep∞-~ : ∀ x A v {p q} → p ~ q → subDep∞ x A v p ~ subDep∞ x A v q
+subDep∞-~ x nat v r = sub∞-~ ((x , toℕ v) ∷ []) r
+subDep∞-~ _ bit _ r = r
+subDep∞-~ _ unit _ r = r
+subDep∞-~ _ (pair _ _) _ r = r
+subDep∞-~ _ (trec _) _ r = r
+subDep∞-~ _ (vec _ _) _ r = r
+subDep∞-~ _ (dat _ _) _ r = r
+
+~send-inv : ∀ {s₂ A q₁} → R.s-send A q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-send A q₂ × (q₁ ~ q₂)
+~send-inv (~send r) = _ , refl , r
+
+~recv-inv : ∀ {s₂ A q₁} → R.s-recv A q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-recv A q₂ × (q₁ ~ q₂)
+~recv-inv (~recv r) = _ , refl , r
+
+~dsend-inv : ∀ {s₂ x A q₁} → R.s-dsend x A q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-dsend x A q₂ × (q₁ ~ q₂)
+~dsend-inv (~dsend r) = _ , refl , r
+
+~drecv-inv : ∀ {s₂ x A q₁} → R.s-drecv x A q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-drecv x A q₂ × (q₁ ~ q₂)
+~drecv-inv (~drecv r) = _ , refl , r
+
+~esend-inv : ∀ {s₂ x e q₁} → R.s-esend x e q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-esend x e q₂ × (q₁ ~ q₂)
+~esend-inv (~esend r) = _ , refl , r
+
+~erecv-inv : ∀ {s₂ x e q₁} → R.s-erecv x e q₁ ~S s₂ → ∃ λ q₂ → s₂ ≡ R.s-erecv x e q₂ × (q₁ ~ q₂)
+~erecv-inv (~erecv r) = _ , refl , r
+
+~isend-inv : ∀ {s₂ x q₁ r₁} → R.s-isend x q₁ r₁ ~S s₂ →
+  ∃ λ q₂ → ∃ λ r₂ → s₂ ≡ R.s-isend x q₂ r₂ × (q₁ ~ q₂) × (r₁ ~ r₂)
+~isend-inv (~isend r₁ r₂) = _ , _ , refl , r₁ , r₂
+
+~irecv-inv : ∀ {s₂ x q₁ r₁} → R.s-irecv x q₁ r₁ ~S s₂ →
+  ∃ λ q₂ → ∃ λ r₂ → s₂ ≡ R.s-irecv x q₂ r₂ × (q₁ ~ q₂) × (r₁ ~ r₂)
+~irecv-inv (~irecv r₁ r₂) = _ , _ , refl , r₁ , r₂
+
+~choose-inv : ∀ {s₂ q₁ r₁} → R.s-choose q₁ r₁ ~S s₂ →
+  ∃ λ q₂ → ∃ λ r₂ → s₂ ≡ R.s-choose q₂ r₂ × (q₁ ~ q₂) × (r₁ ~ r₂)
+~choose-inv (~choose r₁ r₂) = _ , _ , refl , r₁ , r₂
+
+~branch-inv : ∀ {s₂ q₁ r₁} → R.s-branch q₁ r₁ ~S s₂ →
+  ∃ λ q₂ → ∃ λ r₂ → s₂ ≡ R.s-branch q₂ r₂ × (q₁ ~ q₂) × (r₁ ~ r₂)
+~branch-inv (~branch r₁ r₂) = _ , _ , refl , r₁ , r₂
+
+~case-inv : ∀ {s₂ sc as₁} → R.s-case sc as₁ ~S s₂ →
+  ∃ λ as₂ → s₂ ≡ R.s-case sc as₂ × (as₁ ~A as₂)
+~case-inv (~case r) = _ , refl , r
+
+~anil-inv : ∀ {a₂} → a-nil ~AS a₂ → a₂ ≡ a-nil
+~anil-inv ~anil = refl
+
+~acons-inv : ∀ {a₂ d q₁ rest₁} → a-cons d q₁ rest₁ ~AS a₂ →
+  ∃ λ q₂ → ∃ λ rest₂ → a₂ ≡ a-cons d q₂ rest₂ × (q₁ ~ q₂) × (rest₁ ~A rest₂)
+~acons-inv (~acons r₁ r₂) = _ , _ , refl , r₁ , r₂
+
+nvc∞-~ : ∀ {s₁ s₂} → s₁ ~S s₂ → NotValCase∞ s₁ → NotValCase∞ s₂
+nvc∞-~ ~end nvc∞-end = nvc∞-end
+nvc∞-~ (~send _) nvc∞-send = nvc∞-send
+nvc∞-~ (~recv _) nvc∞-recv = nvc∞-recv
+nvc∞-~ (~dsend _) nvc∞-dsend = nvc∞-dsend
+nvc∞-~ (~drecv _) nvc∞-drecv = nvc∞-drecv
+nvc∞-~ (~esend _) nvc∞-esend = nvc∞-esend
+nvc∞-~ (~erecv _) nvc∞-erecv = nvc∞-erecv
+nvc∞-~ (~isend _ _) nvc∞-isend = nvc∞-isend
+nvc∞-~ (~irecv _ _) nvc∞-irecv = nvc∞-irecv
+nvc∞-~ (~choose _ _) nvc∞-choose = nvc∞-choose
+nvc∞-~ (~branch _ _) nvc∞-branch = nvc∞-branch
+nvc∞-~ (~case _) nvc∞-byRun = nvc∞-byRun
+nvc∞-~ (~case _) nvc∞-bySplit = nvc∞-bySplit
+
+armAt∞-~ : ∀ {c as₁ as₂ q₁} → as₁ ~A as₂ → ArmAt∞ c as₁ q₁ →
+  ∃ λ q₂ → ArmAt∞ c as₂ q₂ × (q₁ ~ q₂)
+armAt∞-~ {as₂ = as₂} asim (arm∞-here eq c≡d) =
+  let q₂ , _ , eq₂ , qr , _ = ~acons-inv (subst (λ a → a ~AS ahead as₂) eq (aobs asim))
+  in q₂ , arm∞-here eq₂ c≡d , qr
+armAt∞-~ {as₂ = as₂} asim (arm∞-there eq c≢d h) =
+  let _ , _ , eq₂ , _ , rr = ~acons-inv (subst (λ a → a ~AS ahead as₂) eq (aobs asim))
+      q₂ , h₂ , qr = armAt∞-~ rr h
+  in q₂ , arm∞-there eq₂ c≢d h₂ , qr
+
+noArm∞-~ : ∀ {c as₁ as₂} → as₁ ~A as₂ → NoArm∞ c as₁ → NoArm∞ c as₂
+noArm∞-~ {as₂ = as₂} asim (no∞-nil eq) =
+  no∞-nil (~anil-inv (subst (λ a → a ~AS ahead as₂) eq (aobs asim)))
+noArm∞-~ {as₂ = as₂} asim (no∞-cons eq c≢d h) =
+  let _ , _ , eq₂ , _ , rr = ~acons-inv (subst (λ a → a ~AS ahead as₂) eq (aobs asim))
+  in no∞-cons eq₂ c≢d (noArm∞-~ rr h)
+
+resolves∞-~ : ∀ {x mc p₁ p₂ p₁′} → p₁ ~ p₂ → Resolves∞ x mc p₁ p₁′ →
+  ∃ λ p₂′ → Resolves∞ x mc p₂ p₂′ × (p₁′ ~ p₂′)
+resolves∞-~ sim (res∞-plain nvc) = _ , res∞-plain (nvc∞-~ (obs sim) nvc) , sim
+resolves∞-~ {p₂ = p₂} sim (res∞-hit eq x≡y arm) =
+  let _ , eq₂ , asim = ~case-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+      q₂ , arm₂ , qr = armAt∞-~ asim arm
+  in q₂ , res∞-hit eq₂ x≡y arm₂ , qr
+resolves∞-~ {p₂ = p₂} sim (res∞-miss-arm eq x≡y noarm) =
+  let _ , eq₂ , asim = ~case-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in p₂ , res∞-miss-arm eq₂ x≡y (noArm∞-~ asim noarm) , sim
+resolves∞-~ {p₂ = p₂} sim (res∞-miss-name eq x≢y) =
+  let _ , eq₂ , _ = ~case-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in p₂ , res∞-miss-name eq₂ x≢y , sim
+resolves∞-~ {p₂ = p₂} sim (res∞-no-label eq) =
+  let _ , eq₂ , _ = ~case-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in p₂ , res∞-no-label eq₂ , sim
+
+leg∞-~ : ∀ {ms p₁ p₂} → p₁ ~ p₂ → Leg∞ ms p₁ → Leg∞ ms p₂
+leg∞-~ _ halt∞ = halt∞
+leg∞-~ {p₂ = p₂} sim (send∞ eq fv l) =
+  let _ , eq₂ , r = ~send-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in send∞ eq₂ fv (leg∞-~ r l)
+leg∞-~ {p₂ = p₂} sim (recv∞ eq fv l) =
+  let _ , eq₂ , r = ~recv-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in recv∞ eq₂ fv (leg∞-~ r l)
+leg∞-~ {p₂ = p₂} sim (dsend∞ {x = x} {A = A} {v = v} eq fv res l) =
+  let _ , eq₂ , r = ~dsend-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+      _ , res₂ , r′ = resolves∞-~ (subDep∞-~ x A v r) res
+  in dsend∞ eq₂ fv res₂ (leg∞-~ r′ l)
+leg∞-~ {p₂ = p₂} sim (drecv∞ {x = x} {A = A} {v = v} eq fv res l) =
+  let _ , eq₂ , r = ~drecv-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+      _ , res₂ , r′ = resolves∞-~ (subDep∞-~ x A v r) res
+  in drecv∞ eq₂ fv res₂ (leg∞-~ r′ l)
+leg∞-~ {p₂ = p₂} sim (esend∞ eq le res l) =
+  let _ , eq₂ , r = ~esend-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+      _ , res₂ , r′ = resolves∞-~ r res
+  in esend∞ eq₂ le res₂ (leg∞-~ r′ l)
+leg∞-~ {p₂ = p₂} sim (erecv∞ eq le res l) =
+  let _ , eq₂ , r = ~erecv-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+      _ , res₂ , r′ = resolves∞-~ r res
+  in erecv∞ eq₂ le res₂ (leg∞-~ r′ l)
+leg∞-~ {p₂ = p₂} sim (i0-out∞ eq l) =
+  let _ , _ , eq₂ , r₁ , _ = ~isend-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in i0-out∞ eq₂ (leg∞-~ r₁ l)
+leg∞-~ {p₂ = p₂} sim (i1-out∞ eq l) =
+  let _ , _ , eq₂ , _ , r₂ = ~isend-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in i1-out∞ eq₂ (leg∞-~ r₂ l)
+leg∞-~ {p₂ = p₂} sim (i0-inn∞ eq l) =
+  let _ , _ , eq₂ , r₁ , _ = ~irecv-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in i0-inn∞ eq₂ (leg∞-~ r₁ l)
+leg∞-~ {p₂ = p₂} sim (i1-inn∞ eq l) =
+  let _ , _ , eq₂ , _ , r₂ = ~irecv-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in i1-inn∞ eq₂ (leg∞-~ r₂ l)
+leg∞-~ {p₂ = p₂} sim (c0∞ eq l) =
+  let _ , _ , eq₂ , r₁ , _ = ~choose-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in c0∞ eq₂ (leg∞-~ r₁ l)
+leg∞-~ {p₂ = p₂} sim (c1∞ eq l) =
+  let _ , _ , eq₂ , _ , r₂ = ~choose-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in c1∞ eq₂ (leg∞-~ r₂ l)
+leg∞-~ {p₂ = p₂} sim (b0∞ eq l) =
+  let _ , _ , eq₂ , r₁ , _ = ~branch-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in b0∞ eq₂ (leg∞-~ r₁ l)
+leg∞-~ {p₂ = p₂} sim (b1∞ eq l) =
+  let _ , _ , eq₂ , _ , r₂ = ~branch-inv (subst (λ s → s ~S observe p₂) eq (obs sim))
+  in b1∞ eq₂ (leg∞-~ r₂ l)
+
+leg∞-⇔~ : ∀ {ms p₁ p₂} → p₁ ~ p₂ → Leg∞ ms p₁ ⇔ Leg∞ ms p₂
+leg∞-⇔~ sim = mk⇔ (leg∞-~ sim) (leg∞-~ (~sym sim))
+
+mutual
+  embed : Proto → ∞Proto
+  observe (embed Pend) = R.s-end
+  observe (embed (Psend A p)) = R.s-send A (embed p)
+  observe (embed (Precv A p)) = R.s-recv A (embed p)
+  observe (embed (Pdsend x A p)) = R.s-dsend x A (embed p)
+  observe (embed (Pdrecv x A p)) = R.s-drecv x A (embed p)
+  observe (embed (Pesend x e p)) = R.s-esend x e (embed p)
+  observe (embed (Perecv x e p)) = R.s-erecv x e (embed p)
+  observe (embed (Pisend x p q)) = R.s-isend x (embed p) (embed q)
+  observe (embed (Pirecv x p q)) = R.s-irecv x (embed p) (embed q)
+  observe (embed (Pchoose p q)) = R.s-choose (embed p) (embed q)
+  observe (embed (Pbranch p q)) = R.s-branch (embed p) (embed q)
+  observe (embed (Ppcase scrut arms)) = R.s-case scrut (embedArms arms)
+
+  embedArms : List (String × Proto) → Arms∞
+  ahead (embedArms []) = a-nil
+  ahead (embedArms ((c , p) ∷ as)) = a-cons c (embed p) (embedArms as)
+
+mutual
+  dual∞-embed : (S : Proto) → R.dual∞ (embed S) ~ embed (dual S)
+  dual∞-embedArms : (as : List (String × Proto)) → R.dualArms∞ (embedArms as) ~A embedArms (dualArms as)
+
+  obs (dual∞-embed Pend) = ~end
+  obs (dual∞-embed (Psend _ S)) = ~recv (dual∞-embed S)
+  obs (dual∞-embed (Precv _ S)) = ~send (dual∞-embed S)
+  obs (dual∞-embed (Pdsend _ _ S)) = ~drecv (dual∞-embed S)
+  obs (dual∞-embed (Pdrecv _ _ S)) = ~dsend (dual∞-embed S)
+  obs (dual∞-embed (Pesend _ _ S)) = ~erecv (dual∞-embed S)
+  obs (dual∞-embed (Perecv _ _ S)) = ~esend (dual∞-embed S)
+  obs (dual∞-embed (Pisend _ S T)) = ~irecv (dual∞-embed S) (dual∞-embed T)
+  obs (dual∞-embed (Pirecv _ S T)) = ~isend (dual∞-embed S) (dual∞-embed T)
+  obs (dual∞-embed (Pchoose S T)) = ~branch (dual∞-embed S) (dual∞-embed T)
+  obs (dual∞-embed (Pbranch S T)) = ~choose (dual∞-embed S) (dual∞-embed T)
+  obs (dual∞-embed (Ppcase _ as)) = ~case (dual∞-embedArms as)
+
+  aobs (dual∞-embedArms []) = ~anil
+  aobs (dual∞-embedArms ((_ , S) ∷ as)) = ~acons (dual∞-embed S) (dual∞-embedArms as)
+
+mutual
+  sub∞-embed : ∀ ρ S → sub∞ ρ (embed S) ~ embed (P.subProto ρ S)
+  subArms∞-embed : ∀ ρ as → subArms∞ ρ (embedArms as) ~A embedArms (P.subArms ρ as)
+
+  obs (sub∞-embed _ Pend) = ~end
+  obs (sub∞-embed ρ (Psend _ S)) = ~send (sub∞-embed ρ S)
+  obs (sub∞-embed ρ (Precv _ S)) = ~recv (sub∞-embed ρ S)
+  obs (sub∞-embed ρ (Pdsend y _ S)) = ~dsend (sub∞-embed (P.dropC y ρ) S)
+  obs (sub∞-embed ρ (Pdrecv y _ S)) = ~drecv (sub∞-embed (P.dropC y ρ) S)
+  obs (sub∞-embed ρ (Pesend _ _ S)) = ~esend (sub∞-embed ρ S)
+  obs (sub∞-embed ρ (Perecv _ _ S)) = ~erecv (sub∞-embed ρ S)
+  obs (sub∞-embed ρ (Pisend y S T)) = ~isend (sub∞-embed (P.dropC y ρ) S) (sub∞-embed (P.dropC y ρ) T)
+  obs (sub∞-embed ρ (Pirecv y S T)) = ~irecv (sub∞-embed (P.dropC y ρ) S) (sub∞-embed (P.dropC y ρ) T)
+  obs (sub∞-embed ρ (Pchoose S T)) = ~choose (sub∞-embed ρ S) (sub∞-embed ρ T)
+  obs (sub∞-embed ρ (Pbranch S T)) = ~branch (sub∞-embed ρ S) (sub∞-embed ρ T)
+  obs (sub∞-embed ρ (Ppcase _ as)) = ~case (subArms∞-embed ρ as)
+
+  aobs (subArms∞-embed _ []) = ~anil
+  aobs (subArms∞-embed ρ ((_ , S) ∷ as)) = ~acons (sub∞-embed ρ S) (subArms∞-embed ρ as)
+
+subDep∞-embed : ∀ x A v S → subDep∞ x A v (embed S) ~ embed (P.subDep x A v S)
+subDep∞-embed x nat v S = sub∞-embed ((x , toℕ v) ∷ []) S
+subDep∞-embed _ bit _ S = ~refl (embed S)
+subDep∞-embed _ unit _ S = ~refl (embed S)
+subDep∞-embed _ (pair _ _) _ S = ~refl (embed S)
+subDep∞-embed _ (trec _) _ S = ~refl (embed S)
+subDep∞-embed _ (vec _ _) _ S = ~refl (embed S)
+subDep∞-embed _ (dat _ _) _ S = ~refl (embed S)
+
+nvc→∞ : ∀ {S} → P.NotValCase S → NotValCase∞ (observe (embed S))
+nvc→∞ P.nvc-end = nvc∞-end
+nvc→∞ P.nvc-send = nvc∞-send
+nvc→∞ P.nvc-recv = nvc∞-recv
+nvc→∞ P.nvc-dsend = nvc∞-dsend
+nvc→∞ P.nvc-drecv = nvc∞-drecv
+nvc→∞ P.nvc-esend = nvc∞-esend
+nvc→∞ P.nvc-erecv = nvc∞-erecv
+nvc→∞ P.nvc-isend = nvc∞-isend
+nvc→∞ P.nvc-irecv = nvc∞-irecv
+nvc→∞ P.nvc-choose = nvc∞-choose
+nvc→∞ P.nvc-branch = nvc∞-branch
+nvc→∞ P.nvc-byRun = nvc∞-byRun
+nvc→∞ P.nvc-bySplit = nvc∞-bySplit
+
+∞→nvc : ∀ S → NotValCase∞ (observe (embed S)) → P.NotValCase S
+∞→nvc Pend _ = P.nvc-end
+∞→nvc (Psend _ _) _ = P.nvc-send
+∞→nvc (Precv _ _) _ = P.nvc-recv
+∞→nvc (Pdsend _ _ _) _ = P.nvc-dsend
+∞→nvc (Pdrecv _ _ _) _ = P.nvc-drecv
+∞→nvc (Pesend _ _ _) _ = P.nvc-esend
+∞→nvc (Perecv _ _ _) _ = P.nvc-erecv
+∞→nvc (Pisend _ _ _) _ = P.nvc-isend
+∞→nvc (Pirecv _ _ _) _ = P.nvc-irecv
+∞→nvc (Pchoose _ _) _ = P.nvc-choose
+∞→nvc (Pbranch _ _) _ = P.nvc-branch
+∞→nvc (Ppcase (byRun _ _ _) _) _ = P.nvc-byRun
+∞→nvc (Ppcase (bySplit _ _ _) _) _ = P.nvc-bySplit
+∞→nvc (Ppcase (byVal _) _) ()
+
+armAt→∞ : ∀ {c as T} → P.ArmAt c as T → ArmAt∞ c (embedArms as) (embed T)
+armAt→∞ (P.arm-here c≡d) = arm∞-here refl c≡d
+armAt→∞ (P.arm-there c≢d h) = arm∞-there refl c≢d (armAt→∞ h)
+
+∞→armAt : ∀ {c} as {q} → ArmAt∞ c (embedArms as) q →
+  ∃ λ T → P.ArmAt c as T × (q ≡ embed T)
+∞→armAt [] (arm∞-here () _)
+∞→armAt [] (arm∞-there () _ _)
+∞→armAt ((_ , U) ∷ _) (arm∞-here refl c≡d) = U , P.arm-here c≡d , refl
+∞→armAt ((_ , _) ∷ rest) (arm∞-there refl c≢d h) =
+  let T , arm , eq = ∞→armAt rest h
+  in T , P.arm-there c≢d arm , eq
+
+noArm→∞ : ∀ {c as} → P.NoArm c as → NoArm∞ c (embedArms as)
+noArm→∞ P.no-nil = no∞-nil refl
+noArm→∞ (P.no-cons c≢d h) = no∞-cons refl c≢d (noArm→∞ h)
+
+∞→noArm : ∀ {c} as → NoArm∞ c (embedArms as) → P.NoArm c as
+∞→noArm [] _ = P.no-nil
+∞→noArm (_ ∷ _) (no∞-nil ())
+∞→noArm (_ ∷ rest) (no∞-cons refl c≢d h) = P.no-cons c≢d (∞→noArm rest h)
+
+resolves→∞ : ∀ {x mc S T} → P.Resolves x mc S T → Resolves∞ x mc (embed S) (embed T)
+resolves→∞ (P.res-plain nvc) = res∞-plain (nvc→∞ nvc)
+resolves→∞ (P.res-hit x≡y arm) = res∞-hit refl x≡y (armAt→∞ arm)
+resolves→∞ (P.res-miss-arm x≡y noarm) = res∞-miss-arm refl x≡y (noArm→∞ noarm)
+resolves→∞ (P.res-miss-name x≢y) = res∞-miss-name refl x≢y
+resolves→∞ P.res-no-label = res∞-no-label refl
+
+embed-case-inv : ∀ S {y as} → observe (embed S) ≡ R.s-case (byVal y) as →
+  ∃ λ arms → S ≡ Ppcase (byVal y) arms × (as ≡ embedArms arms)
+embed-case-inv (Ppcase (byVal _) arms) refl = arms , refl , refl
+embed-case-inv (Ppcase (byRun _ _ _) _) ()
+embed-case-inv (Ppcase (bySplit _ _ _) _) ()
+embed-case-inv Pend ()
+embed-case-inv (Psend _ _) ()
+embed-case-inv (Precv _ _) ()
+embed-case-inv (Pdsend _ _ _) ()
+embed-case-inv (Pdrecv _ _ _) ()
+embed-case-inv (Pesend _ _ _) ()
+embed-case-inv (Perecv _ _ _) ()
+embed-case-inv (Pisend _ _ _) ()
+embed-case-inv (Pirecv _ _ _) ()
+embed-case-inv (Pchoose _ _) ()
+embed-case-inv (Pbranch _ _) ()
+
+∞→resolves : ∀ {x mc q} S → Resolves∞ x mc (embed S) q →
+  ∃ λ T → P.Resolves x mc S T × (q ≡ embed T)
+∞→resolves S (res∞-plain nvc) = S , P.res-plain (∞→nvc S nvc) , refl
+∞→resolves S (res∞-hit eq x≡y arm) =
+  let arms , s≡ , as≡ = embed-case-inv S eq
+      T , parm , q≡ = ∞→armAt arms (subst (λ z → ArmAt∞ _ z _) as≡ arm)
+  in T , subst (λ Z → P.Resolves _ _ Z T) (sym s≡) (P.res-hit x≡y parm) , q≡
+∞→resolves S (res∞-miss-arm eq x≡y noarm) =
+  let arms , s≡ , as≡ = embed-case-inv S eq
+      pno = ∞→noArm arms (subst (NoArm∞ _) as≡ noarm)
+  in S , subst (λ Z → P.Resolves _ _ Z Z) (sym s≡) (P.res-miss-arm x≡y pno) , refl
+∞→resolves S (res∞-miss-name eq x≢y) =
+  let _ , s≡ , _ = embed-case-inv S eq
+  in S , subst (λ Z → P.Resolves _ _ Z Z) (sym s≡) (P.res-miss-name x≢y) , refl
+∞→resolves S (res∞-no-label eq) =
+  let _ , s≡ , _ = embed-case-inv S eq
+  in S , subst (λ Z → P.Resolves _ _ Z Z) (sym s≡) P.res-no-label , refl
+
+prefix→∞ : ∀ {ms S} → P.Leg ms S → Leg∞ ms (embed S)
+prefix→∞ P.halt = halt∞
+prefix→∞ (P.go-send fv l) = send∞ refl fv (prefix→∞ l)
+prefix→∞ (P.go-recv fv l) = recv∞ refl fv (prefix→∞ l)
+prefix→∞ (P.go-dsend {x = x} {A = A} {v = v} {S = S} fv res l) =
+  let _ , res∞ , r′ = resolves∞-~ (~sym (subDep∞-embed x A v S)) (resolves→∞ res)
+  in dsend∞ refl fv res∞ (leg∞-~ r′ (prefix→∞ l))
+prefix→∞ (P.go-drecv {x = x} {A = A} {v = v} {S = S} fv res l) =
+  let _ , res∞ , r′ = resolves∞-~ (~sym (subDep∞-embed x A v S)) (resolves→∞ res)
+  in drecv∞ refl fv res∞ (leg∞-~ r′ (prefix→∞ l))
+prefix→∞ (P.go-esend le res l) = esend∞ refl le (resolves→∞ res) (prefix→∞ l)
+prefix→∞ (P.go-erecv le res l) = erecv∞ refl le (resolves→∞ res) (prefix→∞ l)
+prefix→∞ (P.go-i0-out l) = i0-out∞ refl (prefix→∞ l)
+prefix→∞ (P.go-i1-out l) = i1-out∞ refl (prefix→∞ l)
+prefix→∞ (P.go-i0-inn l) = i0-inn∞ refl (prefix→∞ l)
+prefix→∞ (P.go-i1-inn l) = i1-inn∞ refl (prefix→∞ l)
+prefix→∞ (P.go-c0 l) = c0∞ refl (prefix→∞ l)
+prefix→∞ (P.go-c1 l) = c1∞ refl (prefix→∞ l)
+prefix→∞ (P.go-b0 l) = b0∞ refl (prefix→∞ l)
+prefix→∞ (P.go-b1 l) = b1∞ refl (prefix→∞ l)
+
+embed-send-inv : ∀ S {A q} → observe (embed S) ≡ R.s-send A q →
+  ∃ λ S₀ → S ≡ Psend A S₀ × (q ≡ embed S₀)
+embed-send-inv (Psend _ S₀) refl = S₀ , refl , refl
+embed-send-inv Pend ()
+embed-send-inv (Precv _ _) ()
+embed-send-inv (Pdsend _ _ _) ()
+embed-send-inv (Pdrecv _ _ _) ()
+embed-send-inv (Pesend _ _ _) ()
+embed-send-inv (Perecv _ _ _) ()
+embed-send-inv (Pisend _ _ _) ()
+embed-send-inv (Pirecv _ _ _) ()
+embed-send-inv (Pchoose _ _) ()
+embed-send-inv (Pbranch _ _) ()
+embed-send-inv (Ppcase _ _) ()
+
+embed-recv-inv : ∀ S {A q} → observe (embed S) ≡ R.s-recv A q →
+  ∃ λ S₀ → S ≡ Precv A S₀ × (q ≡ embed S₀)
+embed-recv-inv (Precv _ S₀) refl = S₀ , refl , refl
+embed-recv-inv Pend ()
+embed-recv-inv (Psend _ _) ()
+embed-recv-inv (Pdsend _ _ _) ()
+embed-recv-inv (Pdrecv _ _ _) ()
+embed-recv-inv (Pesend _ _ _) ()
+embed-recv-inv (Perecv _ _ _) ()
+embed-recv-inv (Pisend _ _ _) ()
+embed-recv-inv (Pirecv _ _ _) ()
+embed-recv-inv (Pchoose _ _) ()
+embed-recv-inv (Pbranch _ _) ()
+embed-recv-inv (Ppcase _ _) ()
+
+embed-dsend-inv : ∀ S {x A q} → observe (embed S) ≡ R.s-dsend x A q →
+  ∃ λ S₀ → S ≡ Pdsend x A S₀ × (q ≡ embed S₀)
+embed-dsend-inv (Pdsend _ _ S₀) refl = S₀ , refl , refl
+embed-dsend-inv Pend ()
+embed-dsend-inv (Psend _ _) ()
+embed-dsend-inv (Precv _ _) ()
+embed-dsend-inv (Pdrecv _ _ _) ()
+embed-dsend-inv (Pesend _ _ _) ()
+embed-dsend-inv (Perecv _ _ _) ()
+embed-dsend-inv (Pisend _ _ _) ()
+embed-dsend-inv (Pirecv _ _ _) ()
+embed-dsend-inv (Pchoose _ _) ()
+embed-dsend-inv (Pbranch _ _) ()
+embed-dsend-inv (Ppcase _ _) ()
+
+embed-drecv-inv : ∀ S {x A q} → observe (embed S) ≡ R.s-drecv x A q →
+  ∃ λ S₀ → S ≡ Pdrecv x A S₀ × (q ≡ embed S₀)
+embed-drecv-inv (Pdrecv _ _ S₀) refl = S₀ , refl , refl
+embed-drecv-inv Pend ()
+embed-drecv-inv (Psend _ _) ()
+embed-drecv-inv (Precv _ _) ()
+embed-drecv-inv (Pdsend _ _ _) ()
+embed-drecv-inv (Pesend _ _ _) ()
+embed-drecv-inv (Perecv _ _ _) ()
+embed-drecv-inv (Pisend _ _ _) ()
+embed-drecv-inv (Pirecv _ _ _) ()
+embed-drecv-inv (Pchoose _ _) ()
+embed-drecv-inv (Pbranch _ _) ()
+embed-drecv-inv (Ppcase _ _) ()
+
+embed-esend-inv : ∀ S {x w q} → observe (embed S) ≡ R.s-esend x (nlit w) q →
+  ∃ λ S₀ → S ≡ Pesend x (nlit w) S₀ × (q ≡ embed S₀)
+embed-esend-inv (Pesend _ (nlit _) S₀) refl = S₀ , refl , refl
+embed-esend-inv (Pesend _ (nvar _) _) ()
+embed-esend-inv Pend ()
+embed-esend-inv (Psend _ _) ()
+embed-esend-inv (Precv _ _) ()
+embed-esend-inv (Pdsend _ _ _) ()
+embed-esend-inv (Pdrecv _ _ _) ()
+embed-esend-inv (Perecv _ _ _) ()
+embed-esend-inv (Pisend _ _ _) ()
+embed-esend-inv (Pirecv _ _ _) ()
+embed-esend-inv (Pchoose _ _) ()
+embed-esend-inv (Pbranch _ _) ()
+embed-esend-inv (Ppcase _ _) ()
+
+embed-erecv-inv : ∀ S {x w q} → observe (embed S) ≡ R.s-erecv x (nlit w) q →
+  ∃ λ S₀ → S ≡ Perecv x (nlit w) S₀ × (q ≡ embed S₀)
+embed-erecv-inv (Perecv _ (nlit _) S₀) refl = S₀ , refl , refl
+embed-erecv-inv (Perecv _ (nvar _) _) ()
+embed-erecv-inv Pend ()
+embed-erecv-inv (Psend _ _) ()
+embed-erecv-inv (Precv _ _) ()
+embed-erecv-inv (Pdsend _ _ _) ()
+embed-erecv-inv (Pdrecv _ _ _) ()
+embed-erecv-inv (Pesend _ _ _) ()
+embed-erecv-inv (Pisend _ _ _) ()
+embed-erecv-inv (Pirecv _ _ _) ()
+embed-erecv-inv (Pchoose _ _) ()
+embed-erecv-inv (Pbranch _ _) ()
+embed-erecv-inv (Ppcase _ _) ()
+
+embed-isend-inv : ∀ S {x q r} → observe (embed S) ≡ R.s-isend x q r →
+  ∃ λ S₀ → ∃ λ T₀ → S ≡ Pisend x S₀ T₀ × (q ≡ embed S₀) × (r ≡ embed T₀)
+embed-isend-inv (Pisend _ S₀ T₀) refl = S₀ , T₀ , refl , refl , refl
+embed-isend-inv Pend ()
+embed-isend-inv (Psend _ _) ()
+embed-isend-inv (Precv _ _) ()
+embed-isend-inv (Pdsend _ _ _) ()
+embed-isend-inv (Pdrecv _ _ _) ()
+embed-isend-inv (Pesend _ _ _) ()
+embed-isend-inv (Perecv _ _ _) ()
+embed-isend-inv (Pirecv _ _ _) ()
+embed-isend-inv (Pchoose _ _) ()
+embed-isend-inv (Pbranch _ _) ()
+embed-isend-inv (Ppcase _ _) ()
+
+embed-irecv-inv : ∀ S {x q r} → observe (embed S) ≡ R.s-irecv x q r →
+  ∃ λ S₀ → ∃ λ T₀ → S ≡ Pirecv x S₀ T₀ × (q ≡ embed S₀) × (r ≡ embed T₀)
+embed-irecv-inv (Pirecv _ S₀ T₀) refl = S₀ , T₀ , refl , refl , refl
+embed-irecv-inv Pend ()
+embed-irecv-inv (Psend _ _) ()
+embed-irecv-inv (Precv _ _) ()
+embed-irecv-inv (Pdsend _ _ _) ()
+embed-irecv-inv (Pdrecv _ _ _) ()
+embed-irecv-inv (Pesend _ _ _) ()
+embed-irecv-inv (Perecv _ _ _) ()
+embed-irecv-inv (Pisend _ _ _) ()
+embed-irecv-inv (Pchoose _ _) ()
+embed-irecv-inv (Pbranch _ _) ()
+embed-irecv-inv (Ppcase _ _) ()
+
+embed-choose-inv : ∀ S {q r} → observe (embed S) ≡ R.s-choose q r →
+  ∃ λ S₀ → ∃ λ T₀ → S ≡ Pchoose S₀ T₀ × (q ≡ embed S₀) × (r ≡ embed T₀)
+embed-choose-inv (Pchoose S₀ T₀) refl = S₀ , T₀ , refl , refl , refl
+embed-choose-inv Pend ()
+embed-choose-inv (Psend _ _) ()
+embed-choose-inv (Precv _ _) ()
+embed-choose-inv (Pdsend _ _ _) ()
+embed-choose-inv (Pdrecv _ _ _) ()
+embed-choose-inv (Pesend _ _ _) ()
+embed-choose-inv (Perecv _ _ _) ()
+embed-choose-inv (Pisend _ _ _) ()
+embed-choose-inv (Pirecv _ _ _) ()
+embed-choose-inv (Pbranch _ _) ()
+embed-choose-inv (Ppcase _ _) ()
+
+embed-branch-inv : ∀ S {q r} → observe (embed S) ≡ R.s-branch q r →
+  ∃ λ S₀ → ∃ λ T₀ → S ≡ Pbranch S₀ T₀ × (q ≡ embed S₀) × (r ≡ embed T₀)
+embed-branch-inv (Pbranch S₀ T₀) refl = S₀ , T₀ , refl , refl , refl
+embed-branch-inv Pend ()
+embed-branch-inv (Psend _ _) ()
+embed-branch-inv (Precv _ _) ()
+embed-branch-inv (Pdsend _ _ _) ()
+embed-branch-inv (Pdrecv _ _ _) ()
+embed-branch-inv (Pesend _ _ _) ()
+embed-branch-inv (Perecv _ _ _) ()
+embed-branch-inv (Pisend _ _ _) ()
+embed-branch-inv (Pirecv _ _ _) ()
+embed-branch-inv (Pchoose _ _) ()
+embed-branch-inv (Ppcase _ _) ()
+
+∞→prefix-go : ∀ ms S → Leg∞ ms (embed S) → P.Leg ms S
+∞→prefix-go [] _ halt∞ = P.halt
+∞→prefix-go (say out _ _ ∷ ms) S (send∞ eq fv l) =
+  let S₀ , s≡ , q≡ = embed-send-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-send fv (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (say inn _ _ ∷ ms) S (recv∞ eq fv l) =
+  let S₀ , s≡ , q≡ = embed-recv-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-recv fv (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (say out A v ∷ ms) S (dsend∞ {x = x} eq fv res l) =
+  let S₀ , s≡ , q≡ = embed-dsend-inv S eq
+      res₁ = subst (λ z → Resolves∞ x (valCtor v) (subDep∞ x A v z) _) q≡ res
+      _ , res₂ , r′ = resolves∞-~ (subDep∞-embed x A v S₀) res₁
+      T , pres , q₂≡ = ∞→resolves (P.subDep x A v S₀) res₂
+      l₂ = subst (Leg∞ ms) q₂≡ (leg∞-~ r′ l)
+  in subst (P.Leg _) (sym s≡) (P.go-dsend fv pres (∞→prefix-go ms T l₂))
+∞→prefix-go (say inn A v ∷ ms) S (drecv∞ {x = x} eq fv res l) =
+  let S₀ , s≡ , q≡ = embed-drecv-inv S eq
+      res₁ = subst (λ z → Resolves∞ x (valCtor v) (subDep∞ x A v z) _) q≡ res
+      _ , res₂ , r′ = resolves∞-~ (subDep∞-embed x A v S₀) res₁
+      T , pres , q₂≡ = ∞→resolves (P.subDep x A v S₀) res₂
+      l₂ = subst (Leg∞ ms) q₂≡ (leg∞-~ r′ l)
+  in subst (P.Leg _) (sym s≡) (P.go-drecv fv pres (∞→prefix-go ms T l₂))
+∞→prefix-go (say out .nat v ∷ ms) S (esend∞ {x = x} eq le res l) =
+  let S₀ , s≡ , q≡ = embed-esend-inv S eq
+      res₁ = subst (λ z → Resolves∞ x (just (show (toℕ v))) z _) q≡ res
+      T , pres , q₂≡ = ∞→resolves S₀ res₁
+  in subst (P.Leg _) (sym s≡) (P.go-esend le pres (∞→prefix-go ms T (subst (Leg∞ ms) q₂≡ l)))
+∞→prefix-go (say inn .nat v ∷ ms) S (erecv∞ {x = x} eq le res l) =
+  let S₀ , s≡ , q≡ = embed-erecv-inv S eq
+      res₁ = subst (λ z → Resolves∞ x (just (show (toℕ v))) z _) q≡ res
+      T , pres , q₂≡ = ∞→resolves S₀ res₁
+  in subst (P.Leg _) (sym s≡) (P.go-erecv le pres (∞→prefix-go ms T (subst (Leg∞ ms) q₂≡ l)))
+∞→prefix-go (say out .bit .b0 ∷ ms) S (i0-out∞ eq l) =
+  let S₀ , _ , s≡ , q≡ , _ = embed-isend-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-i0-out (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (say out .bit .b1 ∷ ms) S (i1-out∞ eq l) =
+  let _ , T₀ , s≡ , _ , r≡ = embed-isend-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-i1-out (∞→prefix-go ms T₀ (subst (Leg∞ ms) r≡ l)))
+∞→prefix-go (say inn .bit .b0 ∷ ms) S (i0-inn∞ eq l) =
+  let S₀ , _ , s≡ , q≡ , _ = embed-irecv-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-i0-inn (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (say inn .bit .b1 ∷ ms) S (i1-inn∞ eq l) =
+  let _ , T₀ , s≡ , _ , r≡ = embed-irecv-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-i1-inn (∞→prefix-go ms T₀ (subst (Leg∞ ms) r≡ l)))
+∞→prefix-go (sel out .b0 ∷ ms) S (c0∞ eq l) =
+  let S₀ , _ , s≡ , q≡ , _ = embed-choose-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-c0 (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (sel out .b1 ∷ ms) S (c1∞ eq l) =
+  let _ , T₀ , s≡ , _ , r≡ = embed-choose-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-c1 (∞→prefix-go ms T₀ (subst (Leg∞ ms) r≡ l)))
+∞→prefix-go (sel inn .b0 ∷ ms) S (b0∞ eq l) =
+  let S₀ , _ , s≡ , q≡ , _ = embed-branch-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-b0 (∞→prefix-go ms S₀ (subst (Leg∞ ms) q≡ l)))
+∞→prefix-go (sel inn .b1 ∷ ms) S (b1∞ eq l) =
+  let _ , T₀ , s≡ , _ , r≡ = embed-branch-inv S eq
+  in subst (P.Leg _) (sym s≡) (P.go-b1 (∞→prefix-go ms T₀ (subst (Leg∞ ms) r≡ l)))
 
 ∞→prefix : ∀ {ms S} → Leg∞ ms (embed S) → P.Leg ms S
-∞→prefix halt∞ = P.halt
-∞→prefix {S = Psend _ _} (send∞ refl fv l) = P.go-send fv (∞→prefix l)
-∞→prefix {S = Pend} (send∞ () _ _)
-∞→prefix {S = Precv _ _} (send∞ () _ _)
-∞→prefix {S = Pchoose _ _} (send∞ () _ _)
-∞→prefix {S = Pbranch _ _} (send∞ () _ _)
-∞→prefix {S = Pdsend _ _ _} (send∞ () _ _)
-∞→prefix {S = Pdrecv _ _ _} (send∞ () _ _)
-∞→prefix {S = Pesend _ _ _} (send∞ () _ _)
-∞→prefix {S = Perecv _ _ _} (send∞ () _ _)
-∞→prefix {S = Pisend _ _ _} (send∞ () _ _)
-∞→prefix {S = Pirecv _ _ _} (send∞ () _ _)
-∞→prefix {S = Ppcase _ _} (send∞ () _ _)
-∞→prefix {S = Precv _ _} (recv∞ refl fv l) = P.go-recv fv (∞→prefix l)
-∞→prefix {S = Pend} (recv∞ () _ _)
-∞→prefix {S = Psend _ _} (recv∞ () _ _)
-∞→prefix {S = Pchoose _ _} (recv∞ () _ _)
-∞→prefix {S = Pbranch _ _} (recv∞ () _ _)
-∞→prefix {S = Pdsend _ _ _} (recv∞ () _ _)
-∞→prefix {S = Pdrecv _ _ _} (recv∞ () _ _)
-∞→prefix {S = Pesend _ _ _} (recv∞ () _ _)
-∞→prefix {S = Perecv _ _ _} (recv∞ () _ _)
-∞→prefix {S = Pisend _ _ _} (recv∞ () _ _)
-∞→prefix {S = Pirecv _ _ _} (recv∞ () _ _)
-∞→prefix {S = Ppcase _ _} (recv∞ () _ _)
-∞→prefix {S = Pchoose _ _} (c0∞ refl l) = P.go-c0 (∞→prefix l)
-∞→prefix {S = Pend} (c0∞ () _)
-∞→prefix {S = Psend _ _} (c0∞ () _)
-∞→prefix {S = Precv _ _} (c0∞ () _)
-∞→prefix {S = Pbranch _ _} (c0∞ () _)
-∞→prefix {S = Pdsend _ _ _} (c0∞ () _)
-∞→prefix {S = Pdrecv _ _ _} (c0∞ () _)
-∞→prefix {S = Pesend _ _ _} (c0∞ () _)
-∞→prefix {S = Perecv _ _ _} (c0∞ () _)
-∞→prefix {S = Pisend _ _ _} (c0∞ () _)
-∞→prefix {S = Pirecv _ _ _} (c0∞ () _)
-∞→prefix {S = Ppcase _ _} (c0∞ () _)
-∞→prefix {S = Pchoose _ _} (c1∞ refl l) = P.go-c1 (∞→prefix l)
-∞→prefix {S = Pend} (c1∞ () _)
-∞→prefix {S = Psend _ _} (c1∞ () _)
-∞→prefix {S = Precv _ _} (c1∞ () _)
-∞→prefix {S = Pbranch _ _} (c1∞ () _)
-∞→prefix {S = Pdsend _ _ _} (c1∞ () _)
-∞→prefix {S = Pdrecv _ _ _} (c1∞ () _)
-∞→prefix {S = Pesend _ _ _} (c1∞ () _)
-∞→prefix {S = Perecv _ _ _} (c1∞ () _)
-∞→prefix {S = Pisend _ _ _} (c1∞ () _)
-∞→prefix {S = Pirecv _ _ _} (c1∞ () _)
-∞→prefix {S = Ppcase _ _} (c1∞ () _)
-∞→prefix {S = Pbranch _ _} (b0∞ refl l) = P.go-b0 (∞→prefix l)
-∞→prefix {S = Pend} (b0∞ () _)
-∞→prefix {S = Psend _ _} (b0∞ () _)
-∞→prefix {S = Precv _ _} (b0∞ () _)
-∞→prefix {S = Pchoose _ _} (b0∞ () _)
-∞→prefix {S = Pdsend _ _ _} (b0∞ () _)
-∞→prefix {S = Pdrecv _ _ _} (b0∞ () _)
-∞→prefix {S = Pesend _ _ _} (b0∞ () _)
-∞→prefix {S = Perecv _ _ _} (b0∞ () _)
-∞→prefix {S = Pisend _ _ _} (b0∞ () _)
-∞→prefix {S = Pirecv _ _ _} (b0∞ () _)
-∞→prefix {S = Ppcase _ _} (b0∞ () _)
-∞→prefix {S = Pbranch _ _} (b1∞ refl l) = P.go-b1 (∞→prefix l)
-∞→prefix {S = Pend} (b1∞ () _)
-∞→prefix {S = Psend _ _} (b1∞ () _)
-∞→prefix {S = Precv _ _} (b1∞ () _)
-∞→prefix {S = Pchoose _ _} (b1∞ () _)
-∞→prefix {S = Pdsend _ _ _} (b1∞ () _)
-∞→prefix {S = Pdrecv _ _ _} (b1∞ () _)
-∞→prefix {S = Pesend _ _ _} (b1∞ () _)
-∞→prefix {S = Perecv _ _ _} (b1∞ () _)
-∞→prefix {S = Pisend _ _ _} (b1∞ () _)
-∞→prefix {S = Pirecv _ _ _} (b1∞ () _)
-∞→prefix {S = Ppcase _ _} (b1∞ () _)
+∞→prefix {ms} {S} = ∞→prefix-go ms S
 
-prefix⇔∞ : ∀ {ms S} → Plain S → P.Leg ms S ⇔ Leg∞ ms (embed S)
-prefix⇔∞ p = mk⇔ (prefix→∞ p) ∞→prefix
+prefix⇔∞ : ∀ {ms S} → P.Leg ms S ⇔ Leg∞ ms (embed S)
+prefix⇔∞ = mk⇔ prefix→∞ ∞→prefix
+
+-- Worked embeddings on dependent, evidence, indexed, and `pcase` protocols.
+sized-two∞ : Leg∞ _ (embed P.sizedProto)
+sized-two∞ = prefix→∞ P.sized-two
+
+window-ok∞ : Leg∞ _ (embed P.windowProto)
+window-ok∞ = prefix→∞ P.window-ok
+
+case-req∞ : Leg∞ _ (embed P.caseProto)
+case-req∞ = prefix→∞ P.case-req
+
+evCase-one∞ : Leg∞ _ (embed P.evCaseProto)
+evCase-one∞ = prefix→∞ P.evCase-one
+
+idx-left∞ : Leg∞ _ (embed P.idxProto)
+idx-left∞ = prefix→∞ P.idx-left
 
 ------------------------------------------------------------------------
 -- Inert slots and indices past the end of the table. Both observe
@@ -1940,4 +2603,34 @@ shadow-node = compiled {s = shadowS} {c = shadowC} {t = shadowT} {i = nzero}
   shadow-elab
   (trans (sym (loadS-good shadowS shadowC shadow-elab)) shadow-load)
   (lv-mu (lv-choose (lv-emb (lv-recv lv-var)) (lv-mu (lv-send lv-var))))
+
+-- End-to-end adequacy of `loadS`, `Leg`, and `accept` against `unfold`
+-- for every closed recursive protocol in `LiveC`.
+compiled-leg⇔∞ : ∀ {s c ms} →
+  elabC [] s ≡ good c →
+  LiveC c →
+  ∃ λ t → ∃ λ i →
+    loadS s ≡ just (t , i) ×
+    (Leg t ms i ⇔ Leg∞ ms (unfold (proj₁ (cont [] c)) (proj₂ (cont [] c))))
+compiled-leg⇔∞ {s} {c} {ms} el lv =
+  let t , i , lseq , ib , bok = closed-load s c el
+      eqc = trans (sym (loadS-good s c el)) lseq
+      sim = compiled {s = s} {c = c} {t = t} {i = i} el eqc lv
+  in t , i , lseq ,
+     mk⇔ (λ lg → leg∞-~ sim (leg→∞ lg))
+          (λ lg∞ → ∞→leg bok ib (leg∞-~ (~sym sim) lg∞))
+
+compiled-accept⇔∞ : ∀ {s c ms} →
+  elabC [] s ≡ good c →
+  LiveC c →
+  ∃ λ t → ∃ λ i →
+    loadS s ≡ just (t , i) ×
+    ((accept t ms i ≡ true) ⇔ Leg∞ ms (unfold (proj₁ (cont [] c)) (proj₂ (cont [] c))))
+compiled-accept⇔∞ {s} {c} {ms} el lv =
+  let t , i , lseq , ib , bok = closed-load s c el
+      eqc = trans (sym (loadS-good s c el)) lseq
+      sim = compiled {s = s} {c = c} {t = t} {i = i} el eqc lv
+  in t , i , lseq ,
+     mk⇔ (λ eq → leg∞-~ sim (accept-sound∞ t ms i eq))
+          (λ lg∞ → accept-complete∞ t ms i bok ib (leg∞-~ (~sym sim) lg∞))
 
