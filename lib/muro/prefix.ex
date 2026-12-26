@@ -3,9 +3,14 @@ defmodule Muro.Prefix do
 
   # The Elixir checker for a legal prefix. The Agda derivation of the
   # finite protocol, including a dependent payload, an evidence bound,
-  # an indexed bit, and a case on the value just exchanged, is
-  # `Muro.Prefix` and `Muro.Deriv`. This module does not compute that
-  # derivative. A name used as an evidence bound is refused here,
+  # an indexed bit, and `pcase`, is `Muro.Prefix` and `Muro.Deriv`.
+  # An immediate `pcase (byVal y)` resolves to the arm named by the
+  # exchanged constructor, bit, or bounded numeral when `y` is the
+  # binder just exchanged and that label appears in the arm list. Any
+  # other `pcase` continuation (`byRun`, `bySplit`, another name, or a
+  # missing arm) is a resting protocol: the empty tail stops there, and
+  # no further move steps a `pcase` head. This module does not compute
+  # that derivative. A name used as an evidence bound is refused here,
   # including a name received earlier in the same prefix. The Agda
   # derivative instantiates that name. Recursion, a named continuation,
   # a `case` on a run, and the numeric `at` of the C stepper are
