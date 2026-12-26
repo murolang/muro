@@ -16,13 +16,19 @@
 -- its folded local type while the residual global type unfolds it once;
 -- `_≈ˢ_` (pointwise bisimulation `_~ᴸ_` on `System∞`) relates the two.
 --
+-- `projectSExp-elab` and `pairwise-dual-∞Proto` prove that every
+-- pairwise projection of a `WellFormedR` choreography elaborates
+-- cleanly in `Muro.Rec.elabC` and denotes coinductively dual
+-- `Muro.Rec.∞Proto`s (`dual∞ (unfoldC cS) ~ unfoldC cT`).
 -- `proj-step∞` and `proj-unstep∞` give the operational correspondence
 -- up to `_≈ˢ_`. `ChoreoProgress∞` is the guarded coinductive progress
 -- witness: a system is `AllEnd∞`, or it can take a `_─[_]→ˢ∞_` step and
 -- every outgoing `_─[_]→ˢ∞_` step lands in `ChoreoProgress∞`.
 -- `choreo-progress∞` builds that witness for every `WellFormedR`
--- choreography, and `choreo-progress-reach∞` reads finite reachability
--- off it.
+-- choreography, `choreo-progress-reach∞` reads finite reachability
+-- off it, and `embedSys-build` / `embedSys-step` / `embedSys-unstep` /
+-- `embedG-progress∞` establish exact system-step conservative extension
+-- over finite `Muro.ChoreoLive`.
 ------------------------------------------------------------------------
 
 {-# OPTIONS --safe --guardedness #-}
@@ -44,13 +50,26 @@ open import Relation.Nullary.Decidable.Core using (yes; no)
 open import Relation.Nullary.Negation.Core using (¬_)
 
 open import Muro.Session using (Ty; unit; nat)
-open import Muro.Rec using (SExp; end; send; recv; choose; branch; mu; svar; dualS)
+open import Muro.Rec using
+  ( SExp; end; send; recv; choose; branch; mu; svar; dualS
+  ; GExp; g-end; g-send; g-recv; g-choose; g-branch
+  ; CExp; c-emb; c-var; c-mu; dualC
+  ; Stat; ung; gua; SCtx; guard; find
+  ; Elab; good; bad-free; bad-unguarded; elabC; elabNest
+  ; cont; unfold; ∞Proto; dual∞; _~_; comm; bindAll
+  )
 open import Muro.Choreo using (DecEq; yes′; no′; ok; Role; role; role-eq)
 open import Muro.ChoreoPrefix using (Ev; msg; pick)
 open import Muro.ChoreoLive using (
-  mapL; true≢false; left; right; not-true; ≢-sym;
+  Local; local; place; System; build; Lookup; set; ArmL; armL-agrees; cut; cut-bra;
+  Rest; Ready; apply; _─[_]→ˢ_; AllEnd; ae[]; ae∷;
+  mapL; true≢false; left; right; not-true; just-inj; dec; ≢-sym;
   mem; distinct?; long?; WellFormed;
   Has; hhere; hlater; mem-here; mem-has; mem-tail)
+  renaming (endL to fendL; send to fsendL; recv to frecvL; sel to fselL; bra to fbraL;
+            here to fhere; later to flater; at to fat; skip to fskip;
+            rz to frz; r-cons to fr-cons; r-here to fr-here; r-later to fr-later;
+            s-msg to fs-msg; s-pick to fs-pick)
 open import Muro.ChoreoRec
 
 ------------------------------------------------------------------------
@@ -85,6 +104,221 @@ pairwise-dual-SExp g r s S eq with projectR g r s in pq
 pairwise-dual-SExp _ _ _ _ () | nothing
 pairwise-dual-SExp g r s .(toSExp rs) refl | just rs
   rewrite pairwise-dualR g r s rs pq = cong just (toSExp-dual rs)
+
+-- Every pairwise projection of a `WellFormedR` choreography elaborates
+-- cleanly in `Muro.Rec.elabC` and denotes coinductively dual `∞Proto`s.
+
+unfoldC : CExp → ∞Proto
+unfoldC c = unfold (proj₁ (cont [] c)) (proj₂ (cont [] c))
+
+comm-unfoldC : ∀ c → dual∞ (unfoldC c) ~ unfoldC (dualC c)
+comm-unfoldC (c-emb g) = comm [] g
+comm-unfoldC (c-var _) = comm [] g-end
+comm-unfoldC (c-mu xs g) = comm (bindAll xs g []) g
+
+∨-inl : ∀ a b → a ≡ true → a ∨ b ≡ true
+∨-inl true _ refl = refl
+
+∨-inr : ∀ a b → b ≡ true → a ∨ b ≡ true
+∨-inr false true refl = refl
+∨-inr true true refl = refl
+
+find-guard-guaR : ∀ z Γ s → find z Γ ≡ just s → find z (guard Γ) ≡ just gua
+find-guard-guaR _ [] _ ()
+find-guard-guaR z ((y , _) ∷ Γ) s eq with z ≟ y
+... | yes _ = refl
+... | no _ = find-guard-guaR z Γ s eq
+
+AllGuaB : SCtx → RBin → Set
+AllGuaB Γ b = ∀ z → mentionsB z b ≡ true → find z Γ ≡ just gua
+
+AllInB : SCtx → RBin → Set
+AllInB Γ b = ∀ z → mentionsB z b ≡ true → Σ Stat (λ s → find z Γ ≡ just s)
+
+allGua-guard : ∀ Γ b → AllGuaB Γ b → AllGuaB (guard Γ) b
+allGua-guard Γ b hyp z mz = find-guard-guaR z Γ gua (hyp z mz)
+
+allIn-guard : ∀ Γ b → AllInB Γ b → AllGuaB (guard Γ) b
+allIn-guard Γ b hyp z mz with hyp z mz
+... | s , eq = find-guard-guaR z Γ s eq
+
+allIn-push : ∀ x Γ b → AllInB Γ (rbmu x b) → AllInB ((x , ung) ∷ Γ) b
+allIn-push x Γ b hyp z mz with z ≟ x in eq
+... | yes _ = ung , refl
+... | no _ = hyp z (subst (λ d → (if dec d then false else mentionsB z b) ≡ true) (sym eq) mz)
+
+allGua-push : ∀ x Γ b → AllGuaB Γ (rbmu x b) → AllInB ((x , ung) ∷ Γ) b
+allGua-push x Γ b hyp z mz with z ≟ x in eq
+... | yes _ = ung , refl
+... | no _ = gua , hyp z (subst (λ d → (if dec d then false else mentionsB z b) ≡ true) (sym eq) mz)
+
+mutual
+  elabB-good : ∀ Γ b → cleanB b ≡ true → AllGuaB Γ b →
+    Σ CExp (λ c → elabC Γ (toSExp ⌊ b ⌋ᴿ) ≡ good c)
+  elabB-good _ rbend _ _ = c-emb g-end , refl
+  elabB-good Γ (rbsend A b) cl hyp
+    with elabB-good (guard Γ) b cl (allGua-guard Γ b hyp)
+  ... | c , eq rewrite eq = c-emb (g-send A c) , refl
+  elabB-good Γ (rbrecv A b) cl hyp
+    with elabB-good (guard Γ) b cl (allGua-guard Γ b hyp)
+  ... | c , eq rewrite eq = c-emb (g-recv A c) , refl
+  elabB-good Γ (rbchoose b1 b2) cl hyp
+    with elabB-good (guard Γ) b1 (left (cleanB b1) (cleanB b2) cl)
+           (allGua-guard Γ b1 (λ z mz → hyp z (∨-inl (mentionsB z b1) (mentionsB z b2) mz)))
+       | elabB-good (guard Γ) b2 (right (cleanB b1) (cleanB b2) cl)
+           (allGua-guard Γ b2 (λ z mz → hyp z (∨-inr (mentionsB z b1) (mentionsB z b2) mz)))
+  ... | c1 , eq1 | c2 , eq2 rewrite eq1 | eq2 = c-emb (g-choose c1 c2) , refl
+  elabB-good Γ (rbbranch b1 b2) cl hyp
+    with elabB-good (guard Γ) b1 (left (cleanB b1) (cleanB b2) cl)
+           (allGua-guard Γ b1 (λ z mz → hyp z (∨-inl (mentionsB z b1) (mentionsB z b2) mz)))
+       | elabB-good (guard Γ) b2 (right (cleanB b1) (cleanB b2) cl)
+           (allGua-guard Γ b2 (λ z mz → hyp z (∨-inr (mentionsB z b1) (mentionsB z b2) mz)))
+  ... | c1 , eq1 | c2 , eq2 rewrite eq1 | eq2 = c-emb (g-branch c1 c2) , refl
+  elabB-good Γ (rbvar x) _ hyp with hyp x (dec-refl x)
+    where
+    dec-refl : ∀ z → dec (z ≟ z) ≡ true
+    dec-refl z with z ≟ z
+    ... | yes _ = refl
+    ... | no ¬zz = ⊥-elim (¬zz refl)
+  ... | eqF rewrite eqF = c-var x , refl
+  elabB-good Γ (rbmu x b) cl hyp =
+    elabNestB-good (x ∷ []) ((x , ung) ∷ Γ) b
+      (right (not (anyHeadVarB b)) (cleanB b) cl)
+      (not-true (anyHeadVarB b) (left (not (anyHeadVarB b)) (cleanB b) cl))
+      (allGua-push x Γ b hyp)
+
+  elabNestB-good : ∀ xs Γ b → cleanB b ≡ true → anyHeadVarB b ≡ false → AllInB Γ b →
+    Σ CExp (λ c → elabNest xs Γ (toSExp ⌊ b ⌋ᴿ) ≡ good c)
+  elabNestB-good _ _ rbend _ _ _ = c-emb g-end , refl
+  elabNestB-good _ _ (rbvar _) _ () _
+  elabNestB-good xs Γ (rbsend A b) cl _ hyp
+    with elabB-good (guard Γ) b cl (allIn-guard Γ b hyp)
+  ... | c , eq rewrite eq = c-mu xs (g-send A c) , refl
+  elabNestB-good xs Γ (rbrecv A b) cl _ hyp
+    with elabB-good (guard Γ) b cl (allIn-guard Γ b hyp)
+  ... | c , eq rewrite eq = c-mu xs (g-recv A c) , refl
+  elabNestB-good xs Γ (rbchoose b1 b2) cl _ hyp
+    with elabB-good (guard Γ) b1 (left (cleanB b1) (cleanB b2) cl)
+           (allIn-guard Γ b1 (λ z mz → hyp z (∨-inl (mentionsB z b1) (mentionsB z b2) mz)))
+       | elabB-good (guard Γ) b2 (right (cleanB b1) (cleanB b2) cl)
+           (allIn-guard Γ b2 (λ z mz → hyp z (∨-inr (mentionsB z b1) (mentionsB z b2) mz)))
+  ... | c1 , eq1 | c2 , eq2 rewrite eq1 | eq2 = c-mu xs (g-choose c1 c2) , refl
+  elabNestB-good xs Γ (rbbranch b1 b2) cl _ hyp
+    with elabB-good (guard Γ) b1 (left (cleanB b1) (cleanB b2) cl)
+           (allIn-guard Γ b1 (λ z mz → hyp z (∨-inl (mentionsB z b1) (mentionsB z b2) mz)))
+       | elabB-good (guard Γ) b2 (right (cleanB b1) (cleanB b2) cl)
+           (allIn-guard Γ b2 (λ z mz → hyp z (∨-inr (mentionsB z b1) (mentionsB z b2) mz)))
+  ... | c1 , eq1 | c2 , eq2 rewrite eq1 | eq2 = c-mu xs (g-branch c1 c2) , refl
+  elabNestB-good xs Γ (rbmu y b) cl hv hyp =
+    elabNestB-good (y ∷ xs) ((y , ung) ∷ Γ) b
+      (right (not (anyHeadVarB b)) (cleanB b) cl) hv (allIn-push y Γ b hyp)
+
+mutual
+  elabC-bin-dual : ∀ Γ b c →
+    elabC Γ (toSExp ⌊ b ⌋ᴿ) ≡ good c →
+    elabC Γ (toSExp ⌊ rbin-dual b ⌋ᴿ) ≡ good (dualC c)
+  elabC-bin-dual _ rbend .(c-emb g-end) refl = refl
+  elabC-bin-dual Γ (rbsend A b) c eq with elabC (guard Γ) (toSExp ⌊ b ⌋ᴿ) in eq1
+  elabC-bin-dual _ (rbsend _ _) _ () | bad-free _
+  elabC-bin-dual _ (rbsend _ _) _ () | bad-unguarded
+  elabC-bin-dual Γ (rbsend A b) .(c-emb (g-send A c1)) refl | good c1
+    rewrite elabC-bin-dual (guard Γ) b c1 eq1 = refl
+  elabC-bin-dual Γ (rbrecv A b) c eq with elabC (guard Γ) (toSExp ⌊ b ⌋ᴿ) in eq1
+  elabC-bin-dual _ (rbrecv _ _) _ () | bad-free _
+  elabC-bin-dual _ (rbrecv _ _) _ () | bad-unguarded
+  elabC-bin-dual Γ (rbrecv A b) .(c-emb (g-recv A c1)) refl | good c1
+    rewrite elabC-bin-dual (guard Γ) b c1 eq1 = refl
+  elabC-bin-dual Γ (rbchoose b1 b2) c eq
+    with elabC (guard Γ) (toSExp ⌊ b1 ⌋ᴿ) in eq1 | elabC (guard Γ) (toSExp ⌊ b2 ⌋ᴿ) in eq2
+  elabC-bin-dual _ (rbchoose _ _) _ () | bad-free _ | _
+  elabC-bin-dual _ (rbchoose _ _) _ () | bad-unguarded | _
+  elabC-bin-dual _ (rbchoose _ _) _ () | good _ | bad-free _
+  elabC-bin-dual _ (rbchoose _ _) _ () | good _ | bad-unguarded
+  elabC-bin-dual Γ (rbchoose b1 b2) .(c-emb (g-choose c1 c2)) refl | good c1 | good c2
+    rewrite elabC-bin-dual (guard Γ) b1 c1 eq1 | elabC-bin-dual (guard Γ) b2 c2 eq2 = refl
+  elabC-bin-dual Γ (rbbranch b1 b2) c eq
+    with elabC (guard Γ) (toSExp ⌊ b1 ⌋ᴿ) in eq1 | elabC (guard Γ) (toSExp ⌊ b2 ⌋ᴿ) in eq2
+  elabC-bin-dual _ (rbbranch _ _) _ () | bad-free _ | _
+  elabC-bin-dual _ (rbbranch _ _) _ () | bad-unguarded | _
+  elabC-bin-dual _ (rbbranch _ _) _ () | good _ | bad-free _
+  elabC-bin-dual _ (rbbranch _ _) _ () | good _ | bad-unguarded
+  elabC-bin-dual Γ (rbbranch b1 b2) .(c-emb (g-branch c1 c2)) refl | good c1 | good c2
+    rewrite elabC-bin-dual (guard Γ) b1 c1 eq1 | elabC-bin-dual (guard Γ) b2 c2 eq2 = refl
+  elabC-bin-dual Γ (rbvar x) c eq with find x Γ
+  elabC-bin-dual _ (rbvar _) _ () | nothing
+  elabC-bin-dual _ (rbvar _) _ () | just ung
+  elabC-bin-dual _ (rbvar x) .(c-var x) refl | just gua = refl
+  elabC-bin-dual Γ (rbmu x b) c eq =
+    elabNest-bin-dual (x ∷ []) ((x , ung) ∷ Γ) b c eq
+
+  elabNest-bin-dual : ∀ xs Γ b c →
+    elabNest xs Γ (toSExp ⌊ b ⌋ᴿ) ≡ good c →
+    elabNest xs Γ (toSExp ⌊ rbin-dual b ⌋ᴿ) ≡ good (dualC c)
+  elabNest-bin-dual _ _ rbend .(c-emb g-end) refl = refl
+  elabNest-bin-dual _ Γ (rbvar x) c eq with find x Γ
+  elabNest-bin-dual _ _ (rbvar _) _ () | nothing
+  elabNest-bin-dual _ _ (rbvar _) _ () | just ung
+  elabNest-bin-dual _ _ (rbvar x) .(c-var x) refl | just gua = refl
+  elabNest-bin-dual xs Γ (rbmu y b) c eq =
+    elabNest-bin-dual (y ∷ xs) ((y , ung) ∷ Γ) b c eq
+  elabNest-bin-dual xs Γ (rbsend A b) c eq with elabC (guard Γ) (toSExp ⌊ b ⌋ᴿ) in eq1
+  elabNest-bin-dual _ _ (rbsend _ _) _ () | bad-free _
+  elabNest-bin-dual _ _ (rbsend _ _) _ () | bad-unguarded
+  elabNest-bin-dual xs Γ (rbsend A b) .(c-mu xs (g-send A c1)) refl | good c1
+    rewrite elabC-bin-dual (guard Γ) b c1 eq1 = refl
+  elabNest-bin-dual xs Γ (rbrecv A b) c eq with elabC (guard Γ) (toSExp ⌊ b ⌋ᴿ) in eq1
+  elabNest-bin-dual _ _ (rbrecv _ _) _ () | bad-free _
+  elabNest-bin-dual _ _ (rbrecv _ _) _ () | bad-unguarded
+  elabNest-bin-dual xs Γ (rbrecv A b) .(c-mu xs (g-recv A c1)) refl | good c1
+    rewrite elabC-bin-dual (guard Γ) b c1 eq1 = refl
+  elabNest-bin-dual xs Γ (rbchoose b1 b2) c eq
+    with elabC (guard Γ) (toSExp ⌊ b1 ⌋ᴿ) in eq1 | elabC (guard Γ) (toSExp ⌊ b2 ⌋ᴿ) in eq2
+  elabNest-bin-dual _ _ (rbchoose _ _) _ () | bad-free _ | _
+  elabNest-bin-dual _ _ (rbchoose _ _) _ () | bad-unguarded | _
+  elabNest-bin-dual _ _ (rbchoose _ _) _ () | good _ | bad-free _
+  elabNest-bin-dual _ _ (rbchoose _ _) _ () | good _ | bad-unguarded
+  elabNest-bin-dual xs Γ (rbchoose b1 b2) .(c-mu xs (g-choose c1 c2)) refl | good c1 | good c2
+    rewrite elabC-bin-dual (guard Γ) b1 c1 eq1 | elabC-bin-dual (guard Γ) b2 c2 eq2 = refl
+  elabNest-bin-dual xs Γ (rbbranch b1 b2) c eq
+    with elabC (guard Γ) (toSExp ⌊ b1 ⌋ᴿ) in eq1 | elabC (guard Γ) (toSExp ⌊ b2 ⌋ᴿ) in eq2
+  elabNest-bin-dual _ _ (rbbranch _ _) _ () | bad-free _ | _
+  elabNest-bin-dual _ _ (rbbranch _ _) _ () | bad-unguarded | _
+  elabNest-bin-dual _ _ (rbbranch _ _) _ () | good _ | bad-free _
+  elabNest-bin-dual _ _ (rbbranch _ _) _ () | good _ | bad-unguarded
+  elabNest-bin-dual xs Γ (rbbranch b1 b2) .(c-mu xs (g-branch c1 c2)) refl | good c1 | good c2
+    rewrite elabC-bin-dual (guard Γ) b1 c1 eq1 | elabC-bin-dual (guard Γ) b2 c2 eq2 = refl
+
+projectSExp-elab : ∀ {g rs r s S} →
+  WellFormedR g rs → ¬ (r ≡ s) →
+  projectSExp g r s ≡ just S →
+  Σ CExp (λ c → elabC [] S ≡ good c)
+projectSExp-elab {g} {rs} {r} {s} w ¬rs eq with projectBinR g r s in pb
+projectSExp-elab _ _ () | nothing
+projectSExp-elab {g} {rs} {r} {s} w ¬rs refl | just b =
+  elabB-good [] b (projectBinR-clean g r s b pb)
+    (λ z mz → ⊥-elim (false≢true
+      (trans (sym (projectBinR-no-var z g r s b ¬rs (guarded-closed {g} (wfR-gua w) z) pb)) mz)))
+
+pairwise-dual-∞Proto : ∀ {g rs r s S T} →
+  WellFormedR g rs → ¬ (r ≡ s) →
+  projectSExp g r s ≡ just S →
+  projectSExp g s r ≡ just T →
+  Σ CExp (λ cS → Σ CExp (λ cT →
+    elabC [] S ≡ good cS ×
+    elabC [] T ≡ good cT ×
+    dual∞ (unfoldC cS) ~ unfoldC cT))
+pairwise-dual-∞Proto {g} {rs} {r} {s} w ¬rs eqS eqT with projectBinR g r s in pb
+pairwise-dual-∞Proto _ _ () _ | nothing
+pairwise-dual-∞Proto {g} {rs} {r} {s} w ¬rs refl eqT | just b
+  with elabB-good [] b (projectBinR-clean g r s b pb)
+         (λ z mz → ⊥-elim (false≢true
+           (trans (sym (projectBinR-no-var z g r s b ¬rs (guarded-closed {g} (wfR-gua w) z) pb)) mz)))
+... | cS , elS =
+  let pbDual = projectBinR-dual g r s b pb
+      tEq : toSExp ⌊ rbin-dual b ⌋ᴿ ≡ _
+      tEq = just-inj (trans (sym (cong (λ m → mapL toSExp (eraseR m)) pbDual)) eqT)
+      elT = subst (λ X → elabC [] X ≡ good (dualC cS)) tEq (elabC-bin-dual [] b cS elS)
+  in cS , dualC cS , elS , elT , comm-unfoldC cS
 
 ------------------------------------------------------------------------
 -- Coinductive local types and their coalgebra denotation from `RLocal`.
@@ -1254,7 +1488,197 @@ choreo-progressR : ∀ {g rs S′} (w : WellFormedR g rs) →
 choreo-progressR w reach = choreo-progress-reach∞ (choreo-progress∞ w) reach
 
 -- Finite `WellFormed` choreographies (`Muro.ChoreoLive`) embed into
--- `WellFormedR` and inherit guarded coinductive progress.
+-- `WellFormedR`, with an exact system-step isomorphism between
+-- `Muro.ChoreoLive._─[_]→ˢ_` and `_─[_]→ˢ∞_`, and inherit guarded
+-- coinductive progress.
+
+denoteLocal : Local → ∞Local
+denoteLocal L = denoteL (embedLocal L)
+
+embedSys : System → System∞
+embedSys [] = []
+embedSys ((r , L) ∷ S) = (r , denoteLocal L) ∷ embedSys S
+
+placeR-embedG : ∀ g r → placeR (embedG g) r ≡ embedLocal (place g r)
+placeR-embedG g r rewrite localR-embedG g r with local g r
+... | just _ = refl
+... | nothing = refl
+
+embedSys-build : ∀ g rs → embedSys (build g rs) ≡ build∞ (embedG g) rs
+embedSys-build _ [] = refl
+embedSys-build g (r ∷ rs) =
+  cong₂ _∷_ (cong (λ L → (r , denoteL L)) (sym (placeR-embedG g r)))
+    (embedSys-build g rs)
+
+embedSys-set : ∀ r L S → embedSys (set r L S) ≡ set∞ r (denoteLocal L) (embedSys S)
+embedSys-set _ _ [] = refl
+embedSys-set r L ((q , M) ∷ S) with role-eq r q
+... | yes′ _ = refl
+... | no′ _ = cong ((q , denoteLocal M) ∷_) (embedSys-set r L S)
+
+embedSys-lookup : ∀ {r L S} → Lookup r L S → Lookup∞ r (denoteLocal L) (embedSys S)
+embedSys-lookup fhere = here∞
+embedSys-lookup (flater ¬rq lk) = later∞ ¬rq (embedSys-lookup lk)
+
+unembedSys-lookup : ∀ {r L∞ S} → Lookup∞ r L∞ (embedSys S) →
+  Σ Local (λ L → L∞ ≡ denoteLocal L × Lookup r L S)
+unembedSys-lookup {S = (_ , L) ∷ _} here∞ = L , refl , fhere
+unembedSys-lookup {S = (_ , _) ∷ _} (later∞ ¬rq lk) =
+  let L , eq , flk = unembedSys-lookup lk
+  in L , eq , flater ¬rq flk
+
+embed-armL : ∀ {ℓ as M} → ArmL ℓ as M →
+  ArmL∞ ℓ (denoteArmsL (embedArmsL as)) (denoteLocal M)
+embed-armL fat = at∞ refl
+embed-armL (fskip ¬k aw) = skip∞ refl ¬k (embed-armL aw)
+
+unembed-armL : ∀ {ℓ as M∞} → ArmL∞ ℓ (denoteArmsL (embedArmsL as)) M∞ →
+  Σ Local (λ M → M∞ ≡ denoteLocal M × ArmL ℓ as M)
+unembed-armL {as = []} (at∞ ())
+unembed-armL {as = []} (skip∞ () _ _)
+unembed-armL {as = (_ , M) ∷ _} (at∞ eq) =
+  let keq , meq , _ = al-cons-inj eq
+  in M , sym meq , subst (λ z → ArmL z _ M) keq fat
+unembed-armL {as = (_ , _) ∷ _} (skip∞ eq ¬k rest) =
+  let keq , _ , req = al-cons-inj eq
+      M , meq , aw = unembed-armL (subst (λ a → ArmL∞ _ a _) (sym req) rest)
+  in M , meq , fskip (λ e → ¬k (trans (sym keq) e)) aw
+
+embed-rest : ∀ {p ℓ S} → Rest p ℓ S →
+  Rest∞ p ℓ (embedSys S) (embedSys (apply p ℓ S))
+embed-rest frz = rz∞
+embed-rest {p} {ℓ} (fr-cons {r} {as} {M} ¬rp aw rest) =
+  r-cons∞ ¬rp refl
+    (subst (ArmL∞ ℓ (denoteArmsL (embedArmsL as)))
+      (cong denoteLocal (sym (trans (cut-bra p ℓ as) (armL-agrees aw))))
+      (embed-armL aw))
+    (embed-rest rest)
+
+embed-ready : ∀ {p ℓ S} → Ready p ℓ S →
+  Ready∞ p ℓ (embedSys S) (embedSys (apply p ℓ S))
+embed-ready {p} {ℓ} (fr-here {as} {M} aw rest) =
+  r-here∞ refl
+    (subst (ArmL∞ ℓ (denoteArmsL (embedArmsL as)))
+      (cong denoteLocal (sym (armL-agrees aw)))
+      (embed-armL aw))
+    (embed-rest rest)
+embed-ready {p} {ℓ} (fr-later {r} {as} {M} ¬rp aw rd) =
+  r-later∞ ¬rp refl
+    (subst (ArmL∞ ℓ (denoteArmsL (embedArmsL as)))
+      (cong denoteLocal (sym (trans (cut-bra p ℓ as) (armL-agrees aw))))
+      (embed-armL aw))
+    (embed-ready rd)
+
+unembed-bra : ∀ L {p as∞} → obsL (denoteLocal L) ≡ l-bra p as∞ →
+  Σ (List (String × Local)) (λ as → L ≡ fbraL p as × denoteArmsL (embedArmsL as) ≡ as∞)
+unembed-bra fendL ()
+unembed-bra (fsendL _ _ _ _) ()
+unembed-bra (frecvL _ _ _ _) ()
+unembed-bra (fselL _) ()
+unembed-bra (fbraL _ as) eq =
+  let peq , aeq = l-bra-inj eq
+  in as , cong (λ q → fbraL q as) peq , aeq
+
+unembed-sel : ∀ L {as∞} → obsL (denoteLocal L) ≡ l-sel as∞ →
+  Σ (List (String × Local)) (λ as → L ≡ fselL as × denoteArmsL (embedArmsL as) ≡ as∞)
+unembed-sel fendL ()
+unembed-sel (fsendL _ _ _ _) ()
+unembed-sel (frecvL _ _ _ _) ()
+unembed-sel (fbraL _ _) ()
+unembed-sel (fselL as) eq = as , refl , l-sel-inj eq
+
+unembed-rest : ∀ {p ℓ S T′} → Rest∞ p ℓ (embedSys S) T′ →
+  T′ ≡ embedSys (apply p ℓ S) × Rest p ℓ S
+unembed-rest {S = []} rz∞ = refl , frz
+unembed-rest {p} {ℓ} {S = (r , L) ∷ S} (r-cons∞ ¬rp oeq aw rest)
+  with unembed-bra L oeq
+... | as , refl , aeq
+  with unembed-armL (subst (λ a → ArmL∞ ℓ a _) (sym aeq) aw)
+     | unembed-rest rest
+... | M , meq , faw | teq , frest =
+  cong₂ _∷_
+    (cong (r ,_) (trans meq (cong denoteLocal (sym (trans (cut-bra p ℓ as) (armL-agrees faw))))))
+    teq ,
+  fr-cons ¬rp faw frest
+
+unembed-ready : ∀ {p ℓ S T′} → Ready∞ p ℓ (embedSys S) T′ →
+  T′ ≡ embedSys (apply p ℓ S) × Ready p ℓ S
+unembed-ready {S = []} ()
+unembed-ready {p} {ℓ} {S = (_ , L) ∷ S} (r-here∞ oeq aw rest)
+  with unembed-sel L oeq
+... | as , refl , aeq
+  with unembed-armL (subst (λ a → ArmL∞ ℓ a _) (sym aeq) aw)
+     | unembed-rest rest
+... | M , meq , faw | teq , frest =
+  cong₂ _∷_
+    (cong (p ,_) (trans meq (cong denoteLocal (sym (armL-agrees faw)))))
+    teq ,
+  fr-here faw frest
+unembed-ready {p} {ℓ} {S = (r , L) ∷ S} (r-later∞ ¬rp oeq aw rd)
+  with unembed-bra L oeq
+... | as , refl , aeq
+  with unembed-armL (subst (λ a → ArmL∞ ℓ a _) (sym aeq) aw)
+     | unembed-ready rd
+... | M , meq , faw | teq , frd =
+  cong₂ _∷_
+    (cong (r ,_) (trans meq (cong denoteLocal (sym (trans (cut-bra p ℓ as) (armL-agrees faw))))))
+    teq ,
+  fr-later ¬rp faw frd
+
+embedSys-allEnd : ∀ {S} → AllEnd S → AllEnd∞ (embedSys S)
+embedSys-allEnd ae[] = ae[]∞
+embedSys-allEnd (ae∷ rest) = ae∷∞ refl (embedSys-allEnd rest)
+
+unembedSys-allEnd : ∀ {S} → AllEnd∞ (embedSys S) → AllEnd S
+unembedSys-allEnd {[]} ae[]∞ = ae[]
+unembedSys-allEnd {(_ , fendL) ∷ _} (ae∷∞ _ rest) = ae∷ (unembedSys-allEnd rest)
+unembedSys-allEnd {(_ , fsendL _ _ _ _) ∷ _} (ae∷∞ () _)
+unembedSys-allEnd {(_ , frecvL _ _ _ _) ∷ _} (ae∷∞ () _)
+unembedSys-allEnd {(_ , fselL _) ∷ _} (ae∷∞ () _)
+unembedSys-allEnd {(_ , fbraL _ _) ∷ _} (ae∷∞ () _)
+
+embedSys-step : ∀ {S S′ e} → S ─[ e ]→ˢ S′ → embedSys S ─[ e ]→ˢ∞ embedSys S′
+embedSys-step {S} (fs-msg {a} {b} {La = La} {Lb = Lb} ¬ab lka lkb) =
+  subst (embedSys S ─[ _ ]→ˢ∞_)
+    (sym (trans (embedSys-set a La (set b Lb S))
+      (cong (set∞ a (denoteLocal La)) (embedSys-set b Lb S))))
+    (s-msg∞ ¬ab (embedSys-lookup lka) refl (embedSys-lookup lkb) refl)
+embedSys-step (fs-pick rd) = s-pick∞ (embed-ready rd)
+
+unembed-send : ∀ L {b ℓ A La′} → obsL (denoteLocal L) ≡ l-send b ℓ A La′ →
+  Σ Local (λ k → L ≡ fsendL b ℓ A k × La′ ≡ denoteLocal k)
+unembed-send fendL ()
+unembed-send (frecvL _ _ _ _) ()
+unembed-send (fselL _) ()
+unembed-send (fbraL _ _) ()
+unembed-send (fsendL _ _ _ k) eq with l-send-inj eq
+... | refl , refl , refl , keq = k , refl , sym keq
+
+unembed-recv : ∀ L {a ℓ A Lb′} → obsL (denoteLocal L) ≡ l-recv a ℓ A Lb′ →
+  Σ Local (λ k → L ≡ frecvL a ℓ A k × Lb′ ≡ denoteLocal k)
+unembed-recv fendL ()
+unembed-recv (fsendL _ _ _ _) ()
+unembed-recv (fselL _) ()
+unembed-recv (fbraL _ _) ()
+unembed-recv (frecvL _ _ _ k) eq with l-recv-inj eq
+... | refl , refl , refl , keq = k , refl , sym keq
+
+embedSys-unstep : ∀ {S T e} → embedSys S ─[ e ]→ˢ∞ T →
+  Σ System (λ S′ → T ≡ embedSys S′ × (S ─[ e ]→ˢ S′))
+embedSys-unstep {S} (s-msg∞ {a} {b} ¬ab lka oa lkb ob)
+  with unembedSys-lookup lka | unembedSys-lookup lkb
+... | La , eqA , flka | Lb , eqB , flkb
+  with unembed-send La (trans (sym (cong obsL eqA)) oa)
+     | unembed-recv Lb (trans (sym (cong obsL eqB)) ob)
+... | ka , refl , refl | kb , refl , refl =
+  set a ka (set b kb S) ,
+  sym (trans (embedSys-set a ka (set b kb S))
+    (cong (set∞ a (denoteLocal ka)) (embedSys-set b kb S))) ,
+  fs-msg ¬ab flka flkb
+embedSys-unstep {S} (s-pick∞ {p} {ℓ} rd) =
+  let teq , frd = unembed-ready rd
+  in apply p ℓ S , teq , fs-pick frd
+
 embedG-progress∞ : ∀ {g rs} (w : WellFormed g rs) →
   ChoreoProgress∞ (sys-of∞ (embedG g) rs (wf-to-wfR {g} {rs} w))
 embedG-progress∞ {g} {rs} w = choreo-progress∞ (wf-to-wfR {g} {rs} w)
@@ -1310,6 +1734,14 @@ ex-pingpong-ba = refl
 
 ex-pingpong-ac : projectSExp ex-pingpong aR cR ≡ just end
 ex-pingpong-ac = refl
+
+ex-pingpong-dual-∞Proto :
+  Σ CExp (λ cS → Σ CExp (λ cT →
+    elabC [] (mu "X" (send unit (recv unit (svar "X")))) ≡ good cS ×
+    elabC [] (mu "X" (recv unit (send unit (svar "X")))) ≡ good cT ×
+    dual∞ (unfoldC cS) ~ unfoldC cT))
+ex-pingpong-dual-∞Proto =
+  pairwise-dual-∞Proto {r = aR} {s = bR} ex-pingpong-wf (apart-of refl) ex-pingpong-ab ex-pingpong-ba
 
 ex-pingpong-progress : ChoreoProgress∞ (sys-of∞ ex-pingpong rs2R ex-pingpong-wf)
 ex-pingpong-progress = choreo-progress∞ ex-pingpong-wf

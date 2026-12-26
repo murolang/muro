@@ -16,7 +16,8 @@
 -- index-free, non-abandoning, closed-call coinductive fragment
 -- (`PlainProto∞` and `LiveProc∞`), `dual-conforms-meets∞` builds
 -- `Meets∞` directly by guarded coinduction from `Conforms∞` at dual
--- protocols, giving `dual-conforms-progress∞`.
+-- protocols, giving `dual-conforms-channel∞` and
+-- `dual-conforms-progress∞`.
 --
 -- The actions are the ones `MStep` names: `p-done`, `p-stop`, `put`
 -- against `get` when `sent` holds, `pick` against `cover`, and a
@@ -719,6 +720,18 @@ dual-conforms-progress∞ :
 dual-conforms-progress∞ ps du lp lq cp cq =
   progress∞ (dual-conforms-meets∞ ps du lp lq cp cq)
 
+dual-conforms-channel∞ :
+  ∀ {p q s s′} →
+  PlainProto∞ s →
+  dual∞ s ~ s′ →
+  LiveProc∞ p →
+  LiveProc∞ q →
+  Conforms∞ [] none p s →
+  Conforms∞ [] none q s′ →
+  Channel∞ p q s s′
+dual-conforms-channel∞ ps du lp lq cp cq =
+  channel∞ (dual-conforms-meets∞ ps du lp lq cp cq) cp cq du
+
 ------------------------------------------------------------------------
 -- Concrete coinductive progress witnesses from dual conformance alone.
 ------------------------------------------------------------------------
@@ -743,10 +756,8 @@ liveAct cliP-live = lv-put refl cliP-get-live
 
 forever-channel∞ : Channel∞ natP cliP natS natBack
 forever-channel∞ =
-  channel∞
-    (dual-conforms-meets∞ natS-plain nat-dual natP-live cliP-live
-      (nat-ok {[]} {none}) (cli-ok {[]} {none}))
-    (nat-ok {[]} {none}) (cli-ok {[]} {none}) nat-dual
+  dual-conforms-channel∞ natS-plain nat-dual natP-live cliP-live
+    (nat-ok {[]} {none}) (cli-ok {[]} {none})
 
 forever-dual-progress∞ : Progress∞ (mc none none natP cliP)
 forever-dual-progress∞ = channel-progress∞ forever-channel∞
@@ -779,7 +790,7 @@ liveAct routeP-live = lv-iget routeP-arm-live routeP-end-live
   liveAct routeP-end-live = lv-done
 
 onceP-live : LiveProc∞ onceP
-liveAct onceP-live = lv-put refl (lv-1 refl)
+liveAct onceP-live = lv-put refl lv-1
   where
   lv-4 : LiveProc∞ wR4
   liveAct lv-4 = lv-done
@@ -790,8 +801,8 @@ liveAct onceP-live = lv-put refl (lv-1 refl)
   lv-2 : LiveProc∞ wR2
   liveAct lv-2 = lv-get lv-3
 
-  lv-1 : true ≡ true → LiveProc∞ wR1
-  liveAct (lv-1 _) = lv-put refl lv-2
+  lv-1 : LiveProc∞ wR1
+  liveAct lv-1 = lv-put refl lv-2
 
 wire-dual-progress∞ : Progress∞ (mc none none routeP onceP)
 wire-dual-progress∞ =

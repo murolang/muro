@@ -9,10 +9,12 @@
 -- its body, so a role or a pair that takes no part in a loop projects
 -- to `end` instead of an unguarded `μX. X`.
 --
--- `projectBinR` projects a pair of distinct roles, `⌊_⌋ᴿ` erases `RBin`
--- to `RSExp`, and `pairwise-dualR` proves pairwise duality. `localR`
--- projects one role across every peer; `restrictLR` restricts that
--- local type to one peer, and `restrict-agreesR` proves
+-- `projectBinR` projects a pair of distinct roles (`projectBinR-clean`
+-- shows every projection is free of unguarded leading recursion
+-- variables), `⌊_⌋ᴿ` erases `RBin` to `RSExp`, and `pairwise-dualR`
+-- proves pairwise duality. `localR` projects one role across every
+-- peer; `restrictLR` restricts that local type to one peer, and
+-- `restrict-agreesR` proves
 -- `bind (localR g r) (λ L → restrictLR L s) ≡ projectBinR g r s`.
 --
 -- `WellFormedR` checks distinct roles, role coverage, no self-message,
@@ -107,10 +109,6 @@ isSomeStat nothing = false
 isGuaStat : Maybe GStat → Bool
 isGuaStat (just ggua) = true
 isGuaStat _ = false
-
-memStr : String → List String → Bool
-memStr _ [] = false
-memStr x (y ∷ ys) = dec (x ≟ y) ∨ memStr x ys
 
 ------------------------------------------------------------------------
 -- Recursive global types, binary session syntax, and local types.
@@ -1412,8 +1410,134 @@ mutual
           | projectsR-subst x h bs r s ds c cl pbs ch = refl
 
 ------------------------------------------------------------------------
--- Clean local projections and finite one-step observation `headL`.
+-- Clean binary projections (`cleanB`), clean local projections
+-- (`cleanL`), and finite one-step observation `headL`.
 ------------------------------------------------------------------------
+
+anyHeadVarB : RBin → Bool
+anyHeadVarB (rbvar _) = true
+anyHeadVarB (rbmu _ b) = anyHeadVarB b
+anyHeadVarB _ = false
+
+cleanB : RBin → Bool
+cleanB rbend = true
+cleanB (rbvar _) = true
+cleanB (rbsend _ b) = cleanB b
+cleanB (rbrecv _ b) = cleanB b
+cleanB (rbchoose b c) = cleanB b ∧ cleanB c
+cleanB (rbbranch b c) = cleanB b ∧ cleanB c
+cleanB (rbmu _ b) = not (anyHeadVarB b) ∧ cleanB b
+
+clean-head-varB : ∀ b → cleanB b ≡ true → anyHeadVarB b ≡ true → Σ String (λ z → b ≡ rbvar z)
+clean-head-varB rbend _ ()
+clean-head-varB (rbsend _ _) _ ()
+clean-head-varB (rbrecv _ _) _ ()
+clean-head-varB (rbchoose _ _) _ ()
+clean-head-varB (rbbranch _ _) _ ()
+clean-head-varB (rbvar z) _ _ = z , refl
+clean-head-varB (rbmu _ b) cl hv =
+  let nh = not-true (anyHeadVarB b) (left (not (anyHeadVarB b)) (cleanB b) cl)
+  in ⊥-elim (false≢true (trans (sym nh) hv))
+
+clean-make-bmu : ∀ x b → cleanB b ≡ true → cleanB (make-bmu x b) ≡ true
+clean-make-bmu x b cl with isVarB x b in iv
+... | true = refl
+... | false with mentionsB x b in mb
+... | false = cl
+... | true with anyHeadVarB b in hv
+...   | false = ∧-intro refl cl
+...   | true with clean-head-varB b cl hv
+...     | z , refl with x ≟ z
+...       | yes _ = ⊥-elim (true≢false iv)
+...       | no _ = ⊥-elim (false≢true mb)
+
+data AllCleanB : List RBin → Set where
+  ac-nil  : AllCleanB []
+  ac-cons : ∀ {b bs} → cleanB b ≡ true → AllCleanB bs → AllCleanB (b ∷ bs)
+
+nestcR-clean : ∀ b c ds → AllCleanB (b ∷ c ∷ ds) → cleanB (nestcR b c ds) ≡ true
+nestcR-clean _ _ [] (ac-cons cb (ac-cons cc ac-nil)) = ∧-intro cb cc
+nestcR-clean b c (d ∷ ds) (ac-cons cb rest@(ac-cons _ (ac-cons _ _))) =
+  ∧-intro cb (nestcR-clean c d ds rest)
+
+nestbR-clean : ∀ b c ds → AllCleanB (b ∷ c ∷ ds) → cleanB (nestbR b c ds) ≡ true
+nestbR-clean _ _ [] (ac-cons cb (ac-cons cc ac-nil)) = ∧-intro cb cc
+nestbR-clean b c (d ∷ ds) (ac-cons cb rest@(ac-cons _ (ac-cons _ _))) =
+  ∧-intro cb (nestbR-clean c d ds rest)
+
+merge-fromR-clean : ∀ b xs d → cleanB b ≡ true → merge-fromR b xs ≡ just d → cleanB d ≡ true
+merge-fromR-clean _ [] _ cb refl = cb
+merge-fromR-clean b (y ∷ xs) d cb eq with rbin-eq b y
+... | no′ _ = ⊥-elim (nothing-just eq)
+... | yes′ _ = merge-fromR-clean b xs d cb eq
+
+choiceR-clean : ∀ k cs b → AllCleanB cs → project-choiceR k (just cs) ≡ just b → cleanB b ≡ true
+choiceR-clean sameR _ _ _ ()
+choiceR-clean internal [] _ _ ()
+choiceR-clean internal (_ ∷ []) _ _ ()
+choiceR-clean internal (b1 ∷ b2 ∷ ds) _ ac refl = nestcR-clean b1 b2 ds ac
+choiceR-clean external [] _ _ ()
+choiceR-clean external (_ ∷ []) _ _ ()
+choiceR-clean external (b1 ∷ b2 ∷ ds) _ ac refl = nestbR-clean b1 b2 ds ac
+choiceR-clean merged [] _ _ ()
+choiceR-clean merged (_ ∷ []) _ _ ()
+choiceR-clean merged (b1 ∷ b2 ∷ ds) d (ac-cons cb1 _) eq = merge-fromR-clean b1 (b2 ∷ ds) d cb1 eq
+
+commR-clean : ∀ {a b r s} A (m : Maybe RBin) {d} →
+  (∀ b1 → m ≡ just b1 → cleanB b1 ≡ true) →
+  (ab : DecEq (a ≡ b)) (rs : DecEq (r ≡ s))
+  (ra : DecEq (r ≡ a)) (sb : DecEq (s ≡ b))
+  (rb : DecEq (r ≡ b)) (sa : DecEq (s ≡ a)) →
+  project-commR A m ab rs ra sb rb sa ≡ just d →
+  cleanB d ≡ true
+commR-clean _ _ _ (yes′ _) _ _ _ _ _ ()
+commR-clean _ _ _ (no′ _) (yes′ _) _ _ _ _ ()
+commR-clean _ nothing _ (no′ _) (no′ _) (yes′ _) (yes′ _) _ _ ()
+commR-clean _ (just b1) ih (no′ _) (no′ _) (yes′ _) (yes′ _) _ _ refl = ih b1 refl
+commR-clean _ nothing _ (no′ _) (no′ _) (yes′ _) (no′ _) (yes′ _) (yes′ _) ()
+commR-clean _ (just b1) ih (no′ _) (no′ _) (yes′ _) (no′ _) (yes′ _) (yes′ _) refl = ih b1 refl
+commR-clean _ m ih (no′ _) (no′ _) (yes′ _) (no′ _) (yes′ _) (no′ _) eq = ih _ eq
+commR-clean _ m ih (no′ _) (no′ _) (yes′ _) (no′ _) (no′ _) _ eq = ih _ eq
+commR-clean _ nothing _ (no′ _) (no′ _) (no′ _) _ (yes′ _) (yes′ _) ()
+commR-clean _ (just b1) ih (no′ _) (no′ _) (no′ _) _ (yes′ _) (yes′ _) refl = ih b1 refl
+commR-clean _ m ih (no′ _) (no′ _) (no′ _) _ (yes′ _) (no′ _) eq = ih _ eq
+commR-clean _ m ih (no′ _) (no′ _) (no′ _) _ (no′ _) _ eq = ih _ eq
+
+mutual
+  projectBinR-clean : ∀ g r s b → projectBinR g r s ≡ just b → cleanB b ≡ true
+  projectBinR-clean rendG r s b eq with role-eq r s
+  projectBinR-clean rendG _ _ _ () | yes′ _
+  projectBinR-clean rendG _ _ .rbend refl | no′ _ = refl
+  projectBinR-clean (rvarG _) r s b eq with role-eq r s
+  projectBinR-clean (rvarG _) _ _ _ () | yes′ _
+  projectBinR-clean (rvarG _) _ _ .(rbvar _) refl | no′ _ = refl
+  projectBinR-clean (rmuG x g) r s b eq with projectBinR g r s in pg
+  projectBinR-clean (rmuG _ _) _ _ _ () | nothing
+  projectBinR-clean (rmuG x g) r s .(make-bmu x b1) refl | just b1 =
+    clean-make-bmu x b1 (projectBinR-clean g r s b1 pg)
+  projectBinR-clean (rcomm a b _ A g) r s d eq =
+    commR-clean A (projectBinR g r s) (projectBinR-clean g r s)
+      (role-eq a b) (role-eq r s) (role-eq r a) (role-eq s b)
+      (role-eq r b) (role-eq s a) eq
+  projectBinR-clean (rchoice p bs) r s d eq with projectsR bs r s in pbs
+  projectBinR-clean (rchoice p bs) r s d eq | nothing
+    with parts-of (role-eq r s) (role-eq r p) (role-eq s p)
+  projectBinR-clean (rchoice _ _) _ _ _ () | nothing | sameR
+  projectBinR-clean (rchoice _ _) _ _ _ () | nothing | internal
+  projectBinR-clean (rchoice _ _) _ _ _ () | nothing | external
+  projectBinR-clean (rchoice _ _) _ _ _ () | nothing | merged
+  projectBinR-clean (rchoice p bs) r s d eq | just cs =
+    choiceR-clean (parts-of (role-eq r s) (role-eq r p) (role-eq s p)) cs d
+      (projectsR-clean bs r s cs pbs) eq
+
+  projectsR-clean : ∀ bs r s cs → projectsR bs r s ≡ just cs → AllCleanB cs
+  projectsR-clean [] _ _ .[] refl = ac-nil
+  projectsR-clean ((_ , g) ∷ bs) r s cs eq
+    with projectBinR g r s in pg | projectsR bs r s in pbs
+  projectsR-clean ((_ , _) ∷ _) _ _ _ () | nothing | _
+  projectsR-clean ((_ , _) ∷ _) _ _ _ () | just _ | nothing
+  projectsR-clean ((_ , g) ∷ bs) r s .(b1 ∷ ds) refl | just b1 | just ds =
+    ac-cons (projectBinR-clean g r s b1 pg) (projectsR-clean bs r s ds pbs)
 
 anyHeadVarL : RLocal → Bool
 anyHeadVarL (varL _) = true
@@ -1580,12 +1704,8 @@ labsR : List (String × RGType) → List String
 labsR [] = []
 labsR ((ℓ , _) ∷ xs) = ℓ ∷ labsR xs
 
-labs-go : List String → Bool
-labs-go [] = true
-labs-go (ℓ ∷ ls) = not (lab-mem ℓ ls) ∧ labs-go ls
-
 labs-distinctR : List (String × RGType) → Bool
-labs-distinctR bs = labs-go (labsR bs)
+labs-distinctR bs = labs-goG (labsR bs)
 
 mutual
   choicesR? : RGType → Bool
@@ -2016,7 +2136,7 @@ mutual
         ld = left (labs-distinctR bs) (choicesR*? bs) rest
         cs = right (labs-distinctR bs) (choicesR*? bs) rest
         lg′ = subst (λ b → b ≡ true) (sym (long-substBs x h bs)) lg
-        ld′ = subst (λ ls → labs-go ls ≡ true) (sym (labsR-substBs x h bs)) ld
+        ld′ = subst (λ ls → labs-goG ls ≡ true) (sym (labsR-substBs x h bs)) ld
     in ∧-intro lg′ (∧-intro ld′ (chR*-subst x h bs cs chh))
 
   chR*-subst : ∀ x h bs → choicesR*? bs ≡ true → choicesR? h ≡ true →
@@ -2720,13 +2840,8 @@ labsR-embedBs : ∀ bs → labsR (embedBs bs) ≡ labsG bs
 labsR-embedBs [] = refl
 labsR-embedBs ((ℓ , _) ∷ bs) = cong (ℓ ∷_) (labsR-embedBs bs)
 
-labs-go-eq : ∀ ls → labs-go ls ≡ labs-goG ls
-labs-go-eq [] = refl
-labs-go-eq (ℓ ∷ ls) = cong (λ b → not (lab-mem ℓ ls) ∧ b) (labs-go-eq ls)
-
 labs-distinctR-embedBs : ∀ bs → labs-distinctR (embedBs bs) ≡ labs-distinct bs
-labs-distinctR-embedBs bs =
-  trans (cong labs-go (labsR-embedBs bs)) (labs-go-eq (labsG bs))
+labs-distinctR-embedBs bs = cong labs-goG (labsR-embedBs bs)
 
 mutual
   choicesR-embedG : ∀ g → choicesR? (embedG g) ≡ choices? g

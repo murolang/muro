@@ -3,11 +3,11 @@
 -- Elixir checks it, Agda specifies it, only run terms run.
 ------------------------------------------------------------------------
 
--- `Muro.Rec` and `Muro.Temporal` are coinductive. `--guardedness`
--- is infective, and it is allowed under `--safe`. `Muro.RecStep`,
--- `Muro.ChoreoRecLive`, and `Muro.Linear` import `Muro.Rec`.
--- `Muro.DerivAdeq` imports `Muro.Rec` through `Muro.DerivRec`.
--- The temporal modules import `Muro.Temporal`.
+-- `Muro.Rec`, `Muro.RecStep`, `Muro.ChoreoRecLive`, and `Muro.Temporal`
+-- are coinductive. `--guardedness` is infective, and it is allowed
+-- under `--safe`. `Muro.RecStep`, `Muro.ChoreoRecLive`, and
+-- `Muro.Linear` import `Muro.Rec`. `Muro.DerivAdeq` imports `Muro.Rec`
+-- through `Muro.DerivRec`. The temporal modules import `Muro.Temporal`.
 {-# OPTIONS --safe --guardedness #-}
 module Muro where
 
