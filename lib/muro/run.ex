@@ -4,10 +4,11 @@ defmodule Muro.Run do
   its value.
 
   The book is type-checked first (`Muro.Load.file/2`). If it does not check,
-  evaluation stops and returns the checker's diagnostics. Otherwise the book
-  is emitted to Elixir (`Muro.Emit.emit_module/2`), compiled in-process so
-  pinned `Nat` operations run as native arbitrary-precision integer arithmetic,
-  invoked on the parsed literal arguments, and unloaded.
+  evaluation stops and returns the checker's diagnostics. Otherwise the
+  requested `run` and its transitive dependencies are emitted to Elixir
+  (`Muro.Emit.emit_module/2`), compiled in-process so pinned `Nat` operations
+  run as native arbitrary-precision integer arithmetic, invoked on the parsed
+  literal arguments, and unloaded.
 
   Rationals (`Rq`, `Q`) print as reduced `p/q` (or `p` when the denominator is
   1) and intervals (`Iv`) print as `[lo, hi]`. With `decimal: n`, rationals
@@ -68,10 +69,11 @@ defmodule Muro.Run do
          {:ok, book} <- Load.file(path, fuel: fuel),
          {:ok, decl} <- find_run_def(book, name),
          emitted_book <- book |> Prelude.for_emit() |> Grade.erase_book(),
-         :ok <- check_f32(emitted_book, name),
+         scoped_book <- scope_book(emitted_book, name),
+         :ok <- check_f32(scoped_book, name),
          env <- build_type_env(book),
          {:ok, plan} <- prepare_call(decl, name, args, env, decimal) do
-      run_and_format(emitted_book, name, plan, env, decimal)
+      run_and_format(scoped_book, name, plan, env, decimal)
     end
   end
 
@@ -175,15 +177,63 @@ defmodule Muro.Run do
     end)
   end
 
-  defp check_f32(emitted_book, name) do
-    case Emit.F32Refuse.prepare(emitted_book, :elixir) do
-      {:error, msg} ->
-        {:error, msg}
+  defp scope_book(emitted_book, root) do
+    runs_by_name =
+      Enum.reduce(Emit.run_defs(emitted_book), %{}, fn d, acc ->
+        Map.put_new(acc, d.name, d)
+      end)
 
-      {:ok, _kept, notes} ->
-        case List.keyfind(notes, name, 0) do
-          nil -> :ok
-          note -> {:error, Emit.F32Refuse.line(:elixir, note)}
+    needed = reachable_runs([root], MapSet.new([root]), runs_by_name)
+
+    Enum.filter(emitted_book, fn d ->
+      kind = Map.get(d, :kind)
+
+      cond do
+        kind in [:data, :axiom] -> true
+        kind not in [nil, :def] -> false
+        Map.get(d, :mode) == :run -> MapSet.member?(needed, d.name)
+        true -> true
+      end
+    end)
+  end
+
+  defp reachable_runs([], seen, _runs_by_name), do: seen
+
+  defp reachable_runs([name | rest], seen, runs_by_name) do
+    case Map.fetch(runs_by_name, name) do
+      {:ok, decl} ->
+        {queue, seen} =
+          Enum.reduce(Emit.F32Refuse.refs(decl), {rest, seen}, fn ref, {q, s} ->
+            if Map.has_key?(runs_by_name, ref) and not MapSet.member?(s, ref) do
+              {[ref | q], MapSet.put(s, ref)}
+            else
+              {q, s}
+            end
+          end)
+
+        reachable_runs(queue, seen, runs_by_name)
+
+      :error ->
+        reachable_runs(rest, seen, runs_by_name)
+    end
+  end
+
+  defp check_f32(scoped_book, name) do
+    case Enum.find(Emit.run_defs(scoped_book), &(&1.name == name)) do
+      nil ->
+        :ok
+
+      target ->
+        case Emit.F32Refuse.note(target) do
+          nil ->
+            case Emit.F32Refuse.prepare(scoped_book, :elixir) do
+              {:error, msg} -> {:error, msg}
+              {:ok, _kept, []} -> :ok
+              {:ok, _kept, [note | _]} -> {:error, Emit.F32Refuse.line(:elixir, note)}
+            end
+
+          note ->
+            {:error, Emit.F32Refuse.line(:elixir, note)}
         end
     end
   end

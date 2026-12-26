@@ -221,7 +221,8 @@ defmodule Muro.Emit.F32Refuse do
     end)
   end
 
-  defp refs(d) do
+  @doc false
+  def refs(d) do
     [Map.get(d, :type), Map.get(d, :body)]
     |> Enum.flat_map(fn
       nil -> []
