@@ -1,0 +1,60 @@
+-- Lowered from Rust (traffic.rs) by muro lower --from rust.
+-- Semantics: pure total subset with explicit wrapping/checked integer ops.
+
+data Light : Type where
+  light-red : Light
+  light-yellow : Light
+  light-green : Light
+
+data Signal : Type where
+  signal-stop : Signal
+  signal-caution : Signal
+  signal-go : Signal
+
+def next-light : run Π (+ light : Light) → Light :=
+  λ (+ light : Light) →
+    match light motive (λ _ → Light)
+      | light-red => light-green
+      | light-yellow => light-red
+      | light-green => light-yellow
+
+def to-signal : run Π (+ light : Light) → Signal :=
+  λ (+ light : Light) →
+    match light motive (λ _ → Signal)
+      | light-red => signal-stop
+      | light-yellow => signal-caution
+      | light-green => signal-go
+
+def can-proceed : run Π (+ light : Light) → Π (+ emergency : WBool) → WBool :=
+  λ (+ light : Light) → λ (+ emergency : WBool) →
+    match emergency motive (λ _ → WBool)
+      | wtrue => wtrue
+      | wfalse => (
+        match light motive (λ _ → WBool)
+          | light-red => wfalse
+          | light-yellow => wfalse
+          | light-green => wtrue)
+
+-- Laws from traffic.laws
+
+def cycle-three : evidence Π (+ l : Light) → {next-light (next-light (next-light l)) ≡ l : Light} :=
+  λ (+ l : Light) →
+    match l motive (λ x → {next-light (next-light (next-light x)) ≡ x : Light})
+      | light-red => refl
+      | light-yellow => refl
+      | light-green => refl
+
+def emergency-proceeds : evidence Π (+ l : Light) → {can-proceed l wtrue ≡ wtrue : WBool} :=
+  λ (+ l : Light) → refl
+
+def red-to-green : evidence {next-light light-red ≡ light-green : Light} := refl
+
+def green-to-yellow : evidence {next-light light-green ≡ light-yellow : Light} := refl
+
+def yellow-to-red : evidence {next-light light-yellow ≡ light-red : Light} := refl
+
+def red-signal-stop : evidence {to-signal light-red ≡ signal-stop : Signal} := refl
+
+def normal-red-blocked : evidence {can-proceed light-red wfalse ≡ wfalse : WBool} := refl
+
+def normal-green-allowed : evidence {can-proceed light-green wfalse ≡ wtrue : WBool} := refl

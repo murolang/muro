@@ -713,7 +713,134 @@ defmodule Muro.RunTest do
     end
   end
 
+  describe "in-process module cleanup" do
+    test "unloads parent and child session modules and does not grow loaded count across repeated evals" do
+      assert {:ok, src} = Muro.emit_file("examples/meet.muro", MeetCleanupCheck)
+      assert src =~ "defmodule Ping do"
+      assert src =~ "defmodule GrantEnd do"
+
+      # Warm up lazy-loaded Muro/Elixir modules on the first eval, and verify
+      # no temporary eval modules remain even on the first call.
+      assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      assert eval_modules() == []
+
+      before = loaded_modules()
+      assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      after_one = loaded_modules()
+
+      assert eval_modules() == []
+      assert MapSet.difference(after_one, before) == MapSet.new()
+      assert MapSet.size(after_one) <= MapSet.size(before)
+
+      for _ <- 1..5 do
+        assert {:ok, "0"} == Muro.Run.eval("examples/meet.muro", "kept")
+      end
+
+      after_many = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_many, before) == MapSet.new()
+      assert MapSet.size(after_many) <= MapSet.size(before)
+    end
+
+    test "unloads choreography, choreography-family, and keyed-family child modules on success and error paths" do
+      assert {:ok, rollout_src} = Muro.emit_file("examples/release-rollout.muro", RolloutCheck)
+      assert rollout_src =~ "defmodule Plan do"
+      assert rollout_src =~ "defmodule Rollout do"
+
+      assert {:ok, "0"} == Muro.Run.eval("examples/release-rollout.muro", "kept")
+      assert eval_modules() == []
+
+      before_rollout = loaded_modules()
+
+      for _ <- 1..3 do
+        assert {:ok, "0"} == Muro.Run.eval("examples/release-rollout.muro", "kept")
+      end
+
+      after_rollout = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_rollout, before_rollout) == MapSet.new()
+      assert MapSet.size(after_rollout) <= MapSet.size(before_rollout)
+
+      dir = tmp_dir()
+
+      family_book =
+        write_book(dir, "family_cleanup.muro", """
+        data Step : Type where
+          front : Step
+          worker : Step
+
+        data Report : Type where
+          ok : Report
+
+        session task-work := send Report end
+        session server-wait := recv Report end
+
+        conform task : task-work := put ok done
+        conform server : server-wait := get (r : Report) done
+
+        meet slot : server with task buffer 1
+
+        family rollout : slot per key of Step
+          front never held
+          worker held until front resolved
+
+        def okVal : run Nat := 42
+
+        def matchAtom : run Π (a : Atom) → Nat :=
+          λ (a : Atom) →
+            match a motive (λ _ → Nat)
+              | :yes => 1
+              | :no => 0
+
+        def fnPair : run Nat × (Nat → Nat) := (1, λ (n : Nat) → n)
+        """)
+
+      assert {:ok, fam_src} = Muro.emit_file(family_book, FamilyCleanupCheck)
+      assert fam_src =~ "defmodule TaskWork do"
+      assert fam_src =~ "defmodule Rollout do"
+
+      # Warm up family checker and exception modules, verifying no eval modules
+      # remain even on the first call of each path.
+      assert {:ok, "42"} == Muro.Run.eval(family_book, "okVal")
+      assert eval_modules() == []
+      assert {:error, err_msg} = Muro.Run.eval(family_book, "matchAtom", [":other"])
+      assert err_msg =~ "evaluation failed:"
+      assert eval_modules() == []
+      assert {:error, fn_msg} = Muro.Run.eval(family_book, "fnPair")
+      assert fn_msg =~ "cannot print function value"
+      assert eval_modules() == []
+
+      before_fam = loaded_modules()
+
+      for _ <- 1..3 do
+        assert {:ok, "42"} == Muro.Run.eval(family_book, "okVal")
+        assert {:error, err_msg} = Muro.Run.eval(family_book, "matchAtom", [":other"])
+        assert err_msg =~ "evaluation failed:"
+        assert {:error, fn_msg} = Muro.Run.eval(family_book, "fnPair")
+        assert fn_msg =~ "cannot print function value"
+      end
+
+      after_fam = loaded_modules()
+      assert eval_modules() == []
+      assert MapSet.difference(after_fam, before_fam) == MapSet.new()
+      assert MapSet.size(after_fam) <= MapSet.size(before_fam)
+    end
+  end
+
   # -- helpers ----------------------------------------------------------------
+
+  defp loaded_modules do
+    :code.all_loaded()
+    |> Enum.map(&elem(&1, 0))
+    |> MapSet.new()
+  end
+
+  defp eval_modules do
+    for {mod, _} <- :code.all_loaded(),
+        String.starts_with?(Atom.to_string(mod), "Elixir.Muro.Run.Eval.") do
+      mod
+    end
+  end
 
   defp parse_decimal_scaled(str, places) do
     [int_s, frac_s] = String.split(str, ".")

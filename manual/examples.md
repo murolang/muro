@@ -50,7 +50,7 @@ conform pong-done : ping-done := get Nat (put 1 done)
 
 `pong` receives a nat and sends `1`. `left-open` sends `0` and then abandons the channel. `untouched` abandons it before any action. `open-stop` is the same abandonment written `session %0`. `pong-done` is that protocol as `session %1`, and it finishes. `chosen` takes the first arm of an internal choice. `both` offers `done` and then `put 0 done`. A second send, a send where the protocol says receive, or an abandoned `%1` channel, is refused; those books live in `test/muro_session_test.exs`, so a program copies the form that checks.
 
-See [Terms](language.md#session) and [Emit](emit.md#otp).
+See [Terms](language.md#session) and [Elixir](elixir.md#otp).
 
 ## dual.muro
 
@@ -82,9 +82,9 @@ meet wire : pong with peer
 
 `pong` receives a nat and sends `1`. `peer` is the other end, so it sends `1` and receives a nat. `wire` is the evidence that those two processes are that exchange. `arm` is a choice: `pick0 done` meets `cover done (get Nat done)`. `drop` is both ends abandoning after `0`. `box` sends a pair of a bit and a record `{x : Nat, y : Nat}`. That pair is a tuple, and the record is a map whose keys are `x` and `y`. `here` sends `(b0, {x = 0, y = 0})`. `far` sends `(b1, {x = 1, y = 2})` of that same type, and it meets `there`. `window` receives a window `w` and sends a nat `d` with `d ≤ w`. `window-server` sends the window back, which is that evidence. `window-wire` meets it with a client that grants `8`. `kept` is the run definition in the same file. `mix muro.emit examples/meet.muro` emits `kept`.
 
-`mix muro.emit examples/meet.muro --backend otp` writes `meet_otp.ex`. `MeetOtp.wire/0` starts `pong` and `peer` as each other's peer. `arm` starts the choice. `drop` starts both ends abandoning after `0`. `wrapped` carries the pair. `window_wire` sends `8` and then `8` back. The evidence is not in the message. Each server talks to one peer. `Pong.start/1` still takes a peer pid supplied by the caller. See [Emit](emit.md#otp).
+`mix muro.emit examples/meet.muro --backend otp` writes `meet_otp.ex`. `MeetOtp.wire/0` starts `pong` and `peer` as each other's peer. `arm` starts the choice. `drop` starts both ends abandoning after `0`. `wrapped` carries the pair. `window_wire` sends `8` and then `8` back. The evidence is not in the message. Each server talks to one peer. `Pong.start/1` still takes a peer pid supplied by the caller. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/meet.muro --backend fsm` prints `MeetFsm`. `MeetFsm.Ping` receives a nat and then sends one. See [State machines](fsm.md).
+`mix muro.emit examples/meet.muro` prints `Meet`. `Meet.Ping` receives a nat and then sends one. See [State machines](fsm.md).
 
 A process whose session is not the other end, or a payload type the two processes do not share, is refused. Those books live in `test/muro_meet_test.exs`, so a program copies the form that checks.
 
@@ -104,9 +104,9 @@ meet wire : server with client
 
 `route` receives a bit. `b0` continues by sending a nat, and `b1` continues by receiving a nat. `client` sends `b0` and then receives that nat. `client-one` sends `b1` and then `0`. `wire` and `wire-one` are the evidence that each pair takes the same arm. `echo-bit` binds the bit and sends it back on either arm. `ask` sends `b1` and receives that bit. `on` and `kept` are the run definitions in the same file. `mix muro.emit examples/indexed.muro` emits them.
 
-`mix muro.emit examples/indexed.muro --backend otp` writes `indexed_otp.ex`. `IndexedOtp.wire/0` starts the two processes as each other's peer. The message is `{:muro, from, :b0}` or `{:muro, from, :b1}`. The server holds both arms. See [Emit](emit.md#otp).
+`mix muro.emit examples/indexed.muro --backend otp` writes `indexed_otp.ex`. `IndexedOtp.wire/0` starts the two processes as each other's peer. The message is `{:muro, from, :b0}` or `{:muro, from, :b1}`. The server holds both arms. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/indexed.muro --backend fsm` prints `IndexedFsm`. `IndexedFsm.Route` receives the bit and then takes that arm. See [State machines](fsm.md).
+`mix muro.emit examples/indexed.muro` prints `Indexed`. `Indexed.Route` receives the bit and then takes that arm. See [State machines](fsm.md).
 
 A nat written as the index, a variable bit used to select an arm, a bit used as a vector length, or a dual whose arms are not dualised pointwise, is refused. Those books live in `test/muro_session_test.exs`, `test/muro_meet_test.exs`, and `test/muro_dual_test.exs`, so a program copies the form that checks.
 
@@ -130,9 +130,9 @@ meet wire : server with client
 
 `loop` receives a nat and sends it back, and then it is that protocol again. `loop-back` is `rec` of the dual. `echo` repeats when the bit is `b0` and ends when it is `b1`. `client` echoes one nat and then sends `b1`. `wire` is the evidence that both sides take the same arms. `kept` is the run definition in the same file. `mix muro.emit examples/recursive.muro` emits `kept`.
 
-`mix muro.emit examples/recursive.muro --backend otp` writes `recursive_otp.ex`. `RecursiveOtp.wire/0` starts the server and the client as each other's peer. Both finish with `:normal`. `Forever.start/1` is the loop that never finishes: each nat comes back, and the jump is a tail call. See [Emit](emit.md#otp).
+`mix muro.emit examples/recursive.muro --backend otp` writes `recursive_otp.ex`. `RecursiveOtp.wire/0` starts the server and the client as each other's peer. Both finish with `:normal`. `Forever.start/1` is the loop that never finishes: each nat comes back, and the jump is a tail call. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/recursive.muro --backend fsm` prints `RecursiveFsm`. `RecursiveFsm.Loop` repeats the same recv and send, and `done?` stays false. See [State machines](fsm.md).
+`mix muro.emit examples/recursive.muro` prints `Recursive`. `Recursive.Loop` repeats the same recv and send, and `done?` stays false. See [State machines](fsm.md).
 
 `rec X. X`, a free process variable, and `session %1` on a process that jumps are refused. A bare name in a protocol is a session call. Those books live in `test/muro_session_test.exs`, so a program copies the form that checks.
 
@@ -159,7 +159,7 @@ See [Terms](language.md#session).
 
 ## two-phase-commit.muro
 
-One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. Rust writes those same `seen` ends as typed steps in `pub mod muro__sessions`, and each role of the choreography as a typed machine in `pub mod muro__choreographies`. `--backend fsm` emits those sessions and one monitor for the choreography.
+One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. Rust writes those same `seen` ends as typed steps in `pub mod muro__sessions`, and each role of the choreography as a typed machine in `pub mod muro__choreographies`. The default Elixir emit writes those sessions and one monitor for the choreography.
 
 ```
 choreography two-phase-commit
@@ -179,7 +179,7 @@ choreography two-phase-commit
 
 A participant whose branches differ, and who was not told the choice, is refused. That book is `test/fixtures/choreo_untold.muro`, not an example. See [Choreography](choreography.md).
 
-`mix muro.emit --backend fsm examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography. C and JavaScript emit the session images of the `seen` sessions.
+`mix muro.emit examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography beside the runs. C and JavaScript emit the session images of the `seen` sessions.
 
 ## release-plan.muro
 
@@ -199,7 +199,7 @@ prefix front-first : plan :=
   release -> worker : deploy
 ```
 
-`front-first` is a legal prefix in the written order. Starting with `release -> worker : deploy` is refused: `not enabled at start, expected release -> front : deploy, wrote release -> worker : deploy`. `mix muro.emit --backend fsm examples/release-plan.muro` emits `ReleasePlanFsm.Rf`, `ReleasePlanFsm.Rw`, and the monitor `ReleasePlanFsm.Plan`, which refuses the worker's deploy before the front's. See [Choreography](choreography.md#the-written-order) and [State machines](fsm.md#a-choreography).
+`front-first` is a legal prefix in the written order. Starting with `release -> worker : deploy` is refused: `not enabled at start, expected release -> front : deploy, wrote release -> worker : deploy`. `mix muro.emit examples/release-plan.muro` emits `ReleasePlan.Rf`, `ReleasePlan.Rw`, and the monitor `ReleasePlan.Plan`, which refuses the worker's deploy before the front's. See [Choreography](choreography.md#the-written-order) and [State machines](fsm.md#a-choreography).
 
 ## release-rollout.muro
 
@@ -223,7 +223,7 @@ choreography plan
 family rollout : plan per key
 ```
 
-The two messages between shared roles are the shared preamble. `front-first`, `published-first`, and `decided` hold, each in 13 reachable states, 14 transitions: the check is one site and the preamble, which is exact because sites share nothing after it. `mix muro.emit --backend fsm examples/release-rollout.muro` emits the monitor `ReleaseRolloutFsm.Plan` and the dispatcher `ReleaseRolloutFsm.Rollout`, which refuses a site's step until the preamble is done and then steps each site on its own. See [Choreography](choreography.md#a-family-of-a-choreography), [Temporal](temporal.md#a-family-of-a-choreography), and [State machines](fsm.md#a-family-of-a-choreography).
+The two messages between shared roles are the shared preamble. `front-first`, `published-first`, and `decided` hold, each in 13 reachable states, 14 transitions: the check is one site and the preamble, which is exact because sites share nothing after it. `mix muro.emit examples/release-rollout.muro` emits the monitor `ReleaseRollout.Plan` and the dispatcher `ReleaseRollout.Rollout`, which refuses a site's step until the preamble is done and then steps each site on its own. See [Choreography](choreography.md#a-family-of-a-choreography), [Temporal](temporal.md#a-family-of-a-choreography), and [State machines](fsm.md#a-family-of-a-choreography).
 
 ## seated.muro
 
@@ -632,7 +632,7 @@ read cross pong-away : ping-home at away := get Nat (put 1 done)
 
 `mix muro.emit examples/located.muro --node a` writes `located_node.ex`. `pong-away`, `pong-done`, and `left-open` are the three calls, and each one reads `local`. `pong`, `pong-poly`, and `pong-poly-away` stay, so they write no call. The payload stays on the session. See [Emit](emit.md#node).
 
-`mix muro.emit examples/located.muro --backend otp` writes `located_otp.ex`. `Pong` and `PongAway` both receive a nat and send `1`. `LeftOpen` sends `0` and abandons the channel. The server talks to one peer. See [Emit](emit.md#otp).
+`mix muro.emit examples/located.muro --backend otp` writes `located_otp.ex`. `Pong` and `PongAway` both receive a nat and send `1`. `LeftOpen` sends `0` and abandons the channel. The server talks to one peer. See [Elixir](elixir.md#otp).
 
 A `stay` on that cross, a `cross` on a stay, a `cross` of `ping-poly`, a value of a type the protocol does not name, or an abandoned `%1` channel, is refused. Those books live in `test/muro_located_test.exs`, so a program copies the form that checks.
 

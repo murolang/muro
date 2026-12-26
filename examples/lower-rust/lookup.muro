@@ -1,0 +1,72 @@
+-- Lowered from Rust (lookup.rs) by muro lower --from rust.
+-- Semantics: pure total subset with explicit wrapping/checked integer ops.
+
+data Entry : Type where
+  entry-empty : Entry
+  entry-found : Π (+ f0 : U64) → Entry
+  entry-denied : Π (+ f0 : U8) → Entry
+
+data Lookup : Type where
+  lookup-ok : Π (+ value : U64) → Π (+ fresh : WBool) → Lookup
+  lookup-missing : Lookup
+  lookup-failed : Π (+ f0 : U8) → Lookup
+
+def resolve : run Π (+ primary : Entry) → Π (+ fallback : Entry) → Lookup :=
+  λ (+ primary : Entry) → λ (+ fallback : Entry) →
+    match primary motive (λ _ → Lookup)
+      | entry-empty => (
+        match fallback motive (λ _ → Lookup)
+          | entry-empty => lookup-missing
+          | entry-found v => lookup-ok v wfalse
+          | entry-denied code => lookup-failed code)
+      | entry-found v => lookup-ok v wtrue
+      | entry-denied code => lookup-failed code
+
+def unwrap-or : run Π (+ res : Lookup) → Π (+ default : U64) → U64 :=
+  λ (+ res : Lookup) → λ (+ default : U64) →
+    match res motive (λ _ → U64)
+      | lookup-ok value _ => value
+      | lookup-missing => default
+      | lookup-failed _ => default
+
+def is-ok : run Π (+ res : Lookup) → WBool :=
+  λ (+ res : Lookup) →
+    match res motive (λ _ → WBool)
+      | lookup-ok _ _ => wtrue
+      | lookup-missing => wfalse
+      | lookup-failed _ => wfalse
+
+def error-code : run Π (+ res : Lookup) → Opt U8 :=
+  λ (+ res : Lookup) →
+    match res motive (λ _ → Opt U8)
+      | lookup-ok _ _ => ((λ (+ o : Opt U8) → o) wnone)
+      | lookup-missing => ((λ (+ o : Opt U8) → o) wnone)
+      | lookup-failed code => wsome code
+
+-- Laws from lookup.laws
+
+def primary-found-wins : evidence Π (+ v : U64) → Π (+ fb : Entry) → {unwrap-or (resolve (entry-found v) fb) (toU64 0) ≡ v : U64} :=
+  λ (+ v : U64) → λ (+ fb : Entry) → refl
+
+def primary-denied-fails : evidence Π (+ c : U8) → Π (+ fb : Entry) → {error-code (resolve (entry-denied c) fb) ≡ wsome c : Opt U8} :=
+  λ (+ c : U8) → λ (+ fb : Entry) → refl
+
+def resolve-primary-hit : evidence {resolve (entry-found (toU64 42)) entry-empty ≡ lookup-ok (toU64 42) wtrue : Lookup} := refl
+
+def resolve-fallback-hit : evidence {resolve entry-empty (entry-found (toU64 7)) ≡ lookup-ok (toU64 7) wfalse : Lookup} := refl
+
+def resolve-both-empty : evidence {resolve entry-empty entry-empty ≡ lookup-missing : Lookup} := refl
+
+def resolve-primary-denied : evidence {resolve (entry-denied (toU8 40)) (entry-found (toU64 7)) ≡ lookup-failed (toU8 40) : Lookup} := refl
+
+def resolve-fallback-denied : evidence {resolve entry-empty (entry-denied (toU8 13)) ≡ lookup-failed (toU8 13) : Lookup} := refl
+
+def unwrap-missing-default : evidence {unwrap-or lookup-missing (toU64 99) ≡ toU64 99 : U64} := refl
+
+def is-ok-true : evidence {is-ok (lookup-ok (toU64 1) wfalse) ≡ wtrue : WBool} := refl
+
+def is-ok-missing : evidence {is-ok lookup-missing ≡ wfalse : WBool} := refl
+
+def error-code-failed : evidence {error-code (lookup-failed (toU8 5)) ≡ wsome (toU8 5) : Opt U8} := refl
+
+def error-code-missing : evidence {error-code lookup-missing ≡ wnone : Opt U8} := refl

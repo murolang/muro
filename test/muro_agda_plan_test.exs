@@ -16,13 +16,27 @@ defmodule Muro.AgdaPlanTest do
 
     lines = non_empty(serial)
     entries = non_empty(plan!(root, "entries"))
-    assert length(lines) == 100
-    assert length(entries) == 100
+    assert length(lines) == 114
+    assert length(entries) == 114
     assert hd(entries) == "agda/Muro/IR.agda"
     assert List.last(entries) == "agda/Muro.agda"
     assert "agda/Muro/Soundness.agda" in entries
+    assert "agda/Muro/AsyncFailDirect.agda" in entries
+    assert "agda/Muro/ChoreoRec.agda" in entries
+    assert "agda/Muro/ChoreoRecLive.agda" in entries
     assert "agda/Muro/Family/Unified.agda" in entries
     assert "agda/Muro/Family/Cone.agda" in entries
+    assert "agda/Muro/IR/Check.agda" in entries
+    assert "agda/Muro/Tower.agda" in entries
+    assert "agda/Muro/Tower/IR.agda" in entries
+    assert "agda/Muro/Tower/IR/Check.agda" in entries
+    assert "agda/Muro/Tower/IR/Share.agda" in entries
+    assert "agda/Muro/Tower/Wall.agda" in entries
+    assert "agda/Muro/Tower/Migrate.agda" in entries
+    assert "agda/Muro/Tower/Migrate/VM.agda" in entries
+    assert "agda/Muro/Tower/Protocol.agda" in entries
+    assert "agda/Muro/Tower/Control.agda" in entries
+    assert "agda/Muro/Tower/Skew.agda" in entries
 
     Enum.zip(lines, entries)
     |> Enum.each(fn {line, path} ->
@@ -73,6 +87,7 @@ defmodule Muro.AgdaPlanTest do
     assert Enum.sort(heavy) == on_disk
     assert "agda/Muro/Soundness.agda" in heavy
     assert "agda/Muro/Soundness/Views.agda" in heavy
+    assert "agda/Muro/Soundness/Cubical.agda" in heavy
 
     {goals, prereqs, recipes} = parse_rules(plan!(root, "rules"))
     assert goals == Enum.map(non_empty(plan!(root, "entries")), &target_name/1)

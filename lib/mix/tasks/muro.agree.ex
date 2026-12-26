@@ -10,11 +10,19 @@ defmodule Mix.Tasks.Muro.Agree do
       mix muro.agree --fuel 2000 path.muro
       mix muro.agree --checker agda/_build/agree/Main
       mix muro.agree --allow scripts/agda-agree/allow.txt
+      mix muro.agree --jobs 1
+      mix muro.agree --jobs 2 path.muro
 
   With no path, the books are every `.muro` file under `examples/`,
   `lib/muro/std/`, and `test/`, except the `muro check --json` fixtures
   under `test/fixtures/check-json/`, which are built to run out of fuel.
-  `make agda-agree` compiles the checker, then runs this task.
+  `make agda-agree` compiles the checker, then runs this task with
+  `--jobs 2`.
+
+  `--jobs N` judges up to N books at once. N is a positive integer.
+  The default is 2. `--jobs 1` judges one book at a time, in the same
+  order as a sequential run. The report text and the exit code stay in
+  that order either way. A book whose worker fails is a `bad` row.
 
   A book in the term language `checkSig` decides is accepted or refused
   by both. A book outside that language is reported, and the two verdicts
@@ -26,17 +34,20 @@ defmodule Mix.Tasks.Muro.Agree do
   signature cannot be read. `make agda` does not run this comparison.
   """
 
-  @usage "usage: mix muro.agree [--checker PATH] [--fuel N] [--allow PATH] [paths...]"
+  @usage "usage: mix muro.agree [--checker PATH] [--fuel N] [--allow PATH] [--jobs N] [paths...]"
 
   def run(args) do
     Mix.Tasks.Muro.ensure_started()
 
-    case OptionParser.parse(args, strict: [checker: :string, fuel: :integer, allow: :string]) do
+    case OptionParser.parse(args,
+           strict: [checker: :string, fuel: :integer, allow: :string, jobs: :integer]
+         ) do
       {_opts, _paths, invalid} when invalid != [] ->
         Mix.raise(@usage)
 
       {opts, paths, []} ->
-        if is_integer(opts[:fuel]) and opts[:fuel] < 0 do
+        if (is_integer(opts[:fuel]) and opts[:fuel] < 0) or
+             (is_integer(opts[:jobs]) and opts[:jobs] < 1) do
           Mix.raise(@usage)
         end
 
@@ -45,6 +56,7 @@ defmodule Mix.Tasks.Muro.Agree do
           |> put_opt(:checker, opts[:checker])
           |> put_opt(:fuel, opts[:fuel])
           |> put_opt(:allow, opts[:allow])
+          |> put_opt(:jobs, opts[:jobs])
 
         keyword = if paths == [], do: keyword, else: Keyword.put(keyword, :paths, paths)
 

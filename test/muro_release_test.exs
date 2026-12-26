@@ -16,6 +16,8 @@ defmodule Muro.ReleaseTest do
     refute text =~ "{:asn1"
     assert text =~ ~s(if debug?, do: "0", else: "1")
     assert text =~ "&mark_muro_release/1"
+    assert text =~ "include_executables_for: [:unix, :windows]"
+    assert text =~ "windows_x86_64: [os: :windows, cpu: :x86_64]"
   end
 
   test "the muro release marker is written into sys.config and leaves other apps" do

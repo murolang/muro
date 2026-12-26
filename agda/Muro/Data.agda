@@ -190,6 +190,28 @@ ReuseOk→CopyOk affine _ = tt
 ReuseOk→CopyOk erased _ = tt
 
 ------------------------------------------------------------------------
+-- Syntactic Kan fibrant types for coe: base discrete types, products,
+-- and Π types with a CopyOk domain. Closed under renaming and
+-- substitution, excluding strict identity types (idt).
+------------------------------------------------------------------------
+
+data Kan (σ : Sig) : ∀ {n} → Tm n → Set where
+  kan-base : ∀ {n} {A : Tm n} → CoeBase A → Kan σ A
+  kan-prod : ∀ {n} {B C : Tm n} → Kan σ B → Kan σ C → Kan σ (prod B C)
+  kan-pi   : ∀ {n q} {B : Tm n} {C : Tm (ℕ.suc n)}
+    → CopyOk σ q B → Kan σ B → Kan σ C → Kan σ (pi q B C)
+
+Kan-ren : ∀ {σ n k} (ρ : Fin n → Fin k) {A : Tm n} → Kan σ A → Kan σ (ren ρ A)
+Kan-ren ρ (kan-base cb) = kan-base (CoeBase-ren ρ cb)
+Kan-ren ρ (kan-prod kB kC) = kan-prod (Kan-ren ρ kB) (Kan-ren ρ kC)
+Kan-ren ρ (kan-pi rok kB kC) = kan-pi (CopyOk-ren ρ _ rok) (Kan-ren ρ kB) (Kan-ren (lift ρ) kC)
+
+Kan-sub : ∀ {σ n k} (τ : Fin n → Tm k) {A : Tm n} → Kan σ A → Kan σ (sub τ A)
+Kan-sub τ (kan-base cb) = kan-base (CoeBase-sub τ cb)
+Kan-sub τ (kan-prod kB kC) = kan-prod (Kan-sub τ kB) (Kan-sub τ kC)
+Kan-sub τ (kan-pi rok kB kC) = kan-pi (CopyOk-sub τ _ rok) (Kan-sub τ kB) (Kan-sub (lifts τ) kC)
+
+------------------------------------------------------------------------
 -- Instantiating the parameters of a constructor type.
 ------------------------------------------------------------------------
 

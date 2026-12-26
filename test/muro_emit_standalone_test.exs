@@ -10,20 +10,20 @@ defmodule Muro.EmitStandaloneTest do
     {"examples/may-fail-control.muro", :control, StandaloneControlFsm, "standalone-control"}
   ]
 
-  test "fsm and otp are plain Elixir for a book that may fail" do
-    for {path, kind, fsm_mod, stem} <- @books do
+  test "elixir order checks and otp are plain Elixir for a book that may fail" do
+    for {path, kind, mod, stem} <- @books do
       book = load!(path)
-      assert {:ok, fsm} = Emit.Fsm.render(book, path, fsm_mod)
+      elx = Emit.emit_module(mod, book, path: path)
       assert {:ok, otp} = Emit.Otp.render(book, stem)
 
-      refute fsm =~ ~r/Muro\.[A-Za-z_]/, path
+      refute elx =~ ~r/Muro\.[A-Za-z_]/, path
       refute otp =~ ~r/Muro\.[A-Za-z_]/, path
-      refute fsm =~ "Muro.Emit"
+      refute elx =~ "Muro.Emit"
       refute otp =~ "Muro.Emit"
-      refute fsm =~ "Muro.Session"
+      refute elx =~ "Muro.Session"
       refute otp =~ "Muro.Session"
 
-      fresh!(fsm, otp, kind)
+      fresh!(elx, otp, kind)
     end
   end
 

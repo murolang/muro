@@ -431,6 +431,33 @@ defmodule Muro.Emit.JS do
       session_use(body, index, bound)
   end
 
+  defp session_use({:pathp, x, ty, a, b}, index, bound) do
+    session_use(ty, index, bind(bound, x)) ||
+      session_use(a, index, bound) ||
+      session_use(b, index, bound)
+  end
+
+  defp session_use({:plam, x, body}, index, bound) do
+    session_use(body, index, bind(bound, x))
+  end
+
+  defp session_use({:coe, r, s, i, a, e}, index, bound) do
+    session_use(r, index, bound) ||
+      session_use(s, index, bound) ||
+      session_use(a, index, bind(bound, i)) ||
+      session_use(e, index, bound)
+  end
+
+  defp session_use({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, index, bound) do
+    session_use(r, index, bound) ||
+      session_use(s, index, bound) ||
+      session_use(a, index, bind(bound, j)) ||
+      session_use(x, index, bound) ||
+      session_use(u0, index, bind(bound, k0)) ||
+      session_use(u1, index, bind(bound, k1)) ||
+      session_use(c, index, bind(bound, jc))
+  end
+
   defp session_use({:rec, name, body}, index, bound) when is_binary(name) or is_atom(name) do
     session_use(body, index, bind(bound, name))
   end
