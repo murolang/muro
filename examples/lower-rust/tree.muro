@@ -1,0 +1,43 @@
+-- Lowered from Rust (tree.rs) by muro lower --from rust.
+-- Semantics: pure total subset with explicit wrapping/checked integer ops.
+
+data Tree : Type where
+  tree-leaf : Π (+ f0 : U32) → Tree
+  tree-node : Π (+ f0 : Tree) → Π (+ f1 : Tree) → Tree
+
+def mirror : run Π (+ t : Tree) → Tree :=
+  λ (+ t : Tree) →
+    match t motive (λ _ → Tree)
+      | tree-leaf v => tree-leaf v
+      | tree-node left right => tree-node (mirror right) (mirror left)
+
+def count-leaves : run Π (+ t : Tree) → U32 :=
+  λ (+ t : Tree) →
+    match t motive (λ _ → U32)
+      | tree-leaf _ => toU32 1
+      | tree-node left right => addi (count-leaves left) (count-leaves right)
+
+def sum-leaves : run Π (+ t : Tree) → U32 :=
+  λ (+ t : Tree) →
+    match t motive (λ _ → U32)
+      | tree-leaf v => v
+      | tree-node left right => addi (sum-leaves left) (sum-leaves right)
+
+-- Laws from tree.laws
+
+def mirror-involutive : evidence Π (+ t : Tree) → {mirror (mirror t) ≡ t : Tree} :=
+  λ (+ t : Tree) →
+    match t motive (λ s → {mirror (mirror s) ≡ s : Tree})
+      | tree-leaf v => refl
+      | tree-node l r =>
+        rewrite mirror-involutive l motive (λ z → {tree-node z (mirror (mirror r)) ≡ tree-node l r : Tree}) in
+        rewrite mirror-involutive r motive (λ z → {tree-node l z ≡ tree-node l r : Tree}) in
+        refl
+
+def count-single-leaf : evidence {count-leaves (tree-leaf (toU32 5)) ≡ toU32 1 : U32} := refl
+
+def count-three-leaves : evidence {count-leaves (tree-node (tree-leaf (toU32 1)) (tree-node (tree-leaf (toU32 2)) (tree-leaf (toU32 3)))) ≡ toU32 3 : U32} := refl
+
+def sum-three-leaves : evidence {sum-leaves (tree-node (tree-leaf (toU32 10)) (tree-node (tree-leaf (toU32 20)) (tree-leaf (toU32 30)))) ≡ toU32 60 : U32} := refl
+
+def mirror-node : evidence {mirror (tree-node (tree-leaf (toU32 1)) (tree-leaf (toU32 2))) ≡ tree-node (tree-leaf (toU32 2)) (tree-leaf (toU32 1)) : Tree} := refl

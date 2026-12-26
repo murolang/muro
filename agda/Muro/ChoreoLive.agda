@@ -560,15 +560,16 @@ lab-mem : String → List String → Bool
 lab-mem _ [] = false
 lab-mem ℓ (k ∷ ks) = dec (ℓ ≟ k) ∨ lab-mem ℓ ks
 
+labsG : List (String × GType) → List String
+labsG [] = []
+labsG ((ℓ , _) ∷ xs) = ℓ ∷ labsG xs
+
+labs-goG : List String → Bool
+labs-goG [] = true
+labs-goG (ℓ ∷ ls) = not (lab-mem ℓ ls) ∧ labs-goG ls
+
 labs-distinct : List (String × GType) → Bool
-labs-distinct bs = go (labs bs)
-  where
-  labs : List (String × GType) → List String
-  labs [] = []
-  labs ((ℓ , _) ∷ xs) = ℓ ∷ labs xs
-  go : List String → Bool
-  go [] = true
-  go (ℓ ∷ ls) = not (lab-mem ℓ ls) ∧ go ls
+labs-distinct bs = labs-goG (labsG bs)
 
 mutual
   choices? : GType → Bool

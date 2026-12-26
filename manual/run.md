@@ -16,9 +16,9 @@ mix muro.run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
 
 The book is type-checked first (`Muro.Load.file/2`). If it does not check, `muro run` prints the checker's diagnostics on standard error, prints nothing on standard output, and exits 1. `--fuel N` sets the checker's fuel (default 2000). `out of fuel` is not acceptance.
 
-`DEF` must name a public `run` definition in the file or its imports. `spec`, `evidence`, `data`, `axiom`, `session`, constructors, `run internal` (including prelude `plus` and `pred`), definitions taking an erased argument, and `F32` operator runs are refused.
+`DEF` must name a public `run` definition in the file or its imports. `spec`, `evidence`, `data`, `axiom`, `session`, constructors, `run internal` (including prelude `plus` and `pred`), definitions taking an erased argument, and `F32` operator runs (or runs that transitively call one) are refused. Unrelated `F32` definitions elsewhere in the book do not prevent running a non-`F32` definition.
 
-Evaluation emits the checked book to Elixir (`Muro.Emit.emit_module/2`), compiles the module in-process so pinned `Nat` operations (`pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, `compare`) run as native arbitrary-precision integer arithmetic, calls `DEF` on the parsed arguments, formats the result, and unloads the temporary module. There is no verified compilation; emit's omission of `spec` and `evidence` is trusted rather than proved.
+Evaluation emits `DEF` and its transitive dependencies to Elixir (`Muro.Emit.emit_module/2`), compiles the module in-process so pinned `Nat` operations (`pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, `compare`) run as native arbitrary-precision integer arithmetic, calls `DEF` on the parsed arguments, formats the result, and unloads the temporary module. There is no verified compilation; emit's omission of `spec` and `evidence` is trusted rather than proved.
 
 ## Arguments
 

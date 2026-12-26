@@ -13,8 +13,8 @@ defmodule Muro.Subst do
   defp lift_n(rho, 0), do: rho
   defp lift_n(rho, n) when n > 0, do: lift_n(lift(rho), n - 1)
 
-  defp lifts_n(sigma, 0), do: sigma
-  defp lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
+  def lifts_n(sigma, 0), do: sigma
+  def lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
 
   def ren(rho, t) do
     case t do
@@ -152,6 +152,33 @@ defmodule Muro.Subst do
       {:idt, a, x, y} ->
         {:idt, ren(rho, a), ren(rho, x), ren(rho, y)}
 
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, ren(lift(rho), a), ren(rho, a0), ren(rho, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, ren(lift(rho), t)}
+
+      {:papp, p, r} ->
+        {:papp, ren(rho, p), ren(rho, r)}
+
+      {:coe, r, s, i, a, e} ->
+        {:coe, ren(rho, r), ren(rho, s), i, ren(lift(rho), a), ren(rho, e)}
+
+      {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
+        lr = lift(rho)
+
+        {:hcom, ren(rho, r), ren(rho, s), j, ren(lr, a), ren(rho, x), k0, ren(lr, u0), k1,
+         ren(lr, u1), jc, ren(lr, c)}
+
       :rfl ->
         :rfl
 
@@ -218,6 +245,26 @@ defmodule Muro.Subst do
   end
 
   def wk(t), do: ren(fn i -> i + 1 end, t)
+
+  def wk1(t), do: ren(lift(fn i -> i + 1 end), t)
+
+  def fst_tm(e), do: {:letp, e, {:var, 1}}
+  def snd_tm(e), do: {:letp, e, {:var, 0}}
+
+  defp coe_dom_sigma(xi) do
+    fn
+      0 -> xi
+      1 -> {:var, 0}
+      v -> {:var, v}
+    end
+  end
+
+  def coe_pi(r, s, i_name, q, b, x_name, c, f) do
+    fill_dom = {:coe, wk(wk(s)), {:var, 0}, i_name, wk1(wk1(b)), {:var, 1}}
+    cod = sub(coe_dom_sigma(fill_dom), c)
+    arg = {:coe, wk(s), wk(r), i_name, wk1(b), {:var, 0}}
+    {:lam, q, inst(b, s), x_name, {:coe, wk(r), wk(s), i_name, cod, {:app, wk(f), arg}}}
+  end
 
   # Undo a double weakening (Agda: strengthen₂ = renM unwk₂). The renaming
   # refuses the two nearest variables; ren carries the refusal out.
@@ -381,6 +428,33 @@ defmodule Muro.Subst do
       {:idt, a, x, y} ->
         {:idt, sub(sigma, a), sub(sigma, x), sub(sigma, y)}
 
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, sub(lifts(sigma), a), sub(sigma, a0), sub(sigma, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, sub(lifts(sigma), t)}
+
+      {:papp, p, r} ->
+        {:papp, sub(sigma, p), sub(sigma, r)}
+
+      {:coe, r, s, i, a, e} ->
+        {:coe, sub(sigma, r), sub(sigma, s), i, sub(lifts(sigma), a), sub(sigma, e)}
+
+      {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
+        ls = lifts(sigma)
+
+        {:hcom, sub(sigma, r), sub(sigma, s), j, sub(ls, a), sub(sigma, x), k0, sub(ls, u0), k1,
+         sub(ls, u1), jc, sub(ls, c)}
+
       :rfl ->
         :rfl
 
@@ -446,14 +520,20 @@ defmodule Muro.Subst do
     end
   end
 
-  def inst(t, u) do
-    sub(
-      fn
-        0 -> u
-        i -> {:var, i - 1}
-      end,
-      t
-    )
+  def inst_sigma(u) do
+    fn
+      0 -> u
+      i -> {:var, i - 1}
+    end
+  end
+
+  def inst(t, u), do: sub(inst_sigma(u), t)
+
+  def cons_sigma(e, tau) do
+    fn
+      0 -> e
+      v -> tau.(v - 1)
+    end
   end
 
   # Open two binders at once (Agda: inst₂): the inner one (0) gets b.

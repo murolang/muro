@@ -44,36 +44,10 @@ defmodule Muro.Emit.Fsm do
 
   alias Muro.{Ast, Emit, Session}
 
-  # Private runs share this module with the interpreter. The reserved
-  # names are every function and attribute the template defines, read
-  # from the template text. The child endpoint is a nested module.
   @doc false
-  def reserved_funs, do: Muro.Emit.Helpers.fsm()
-
-  @doc """
-  Elixir source for `module`, one child per session of `book`.
-
-  `path` is the book that was loaded. `opts` accepts `book:` (the label
-  printed in a step) and `root:` (how an imported session's file is
-  shown). A relative `path` with no `book:` is that path, with `/`
-  separators, so the text does not depend on the working directory.
-  """
-  def render(book, path, module, opts \\ []) when is_list(book) and is_atom(module) do
-    case plan(book, path, opts) do
-      {:ok, st} -> {:ok, source(module, book, st)}
-      {:error, _} = err -> err
-    end
-  end
-
-  @doc """
-  Names, signatures, layouts, and clause heads of the state machine
-  `render/4` writes. The clauses are the strings `child/4` places in
-  each nested module, taken from the opened sessions. No source is written.
-  """
-  def outline(book, path, module, opts \\ []) when is_list(book) and is_atom(module) do
-    with {:ok, st} <- plan(book, path, opts) do
-      {:ok, fsm_outline(module, book, st)}
-    end
+  def order_outline(module, book, st, api)
+      when is_atom(module) and is_list(book) and is_map(st) and is_map(api) do
+    elixir_order_outline(module, book, st, api)
   end
 
   @doc false
@@ -140,18 +114,9 @@ defmodule Muro.Emit.Fsm do
 
   @choreo_api ~w(g_init g_step g_done? g_expected g_trace)
   @cfam_api ~w(cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace)
-  @all_api ~w(
-    init step down done? expected trace
-    g_init g_step g_done? g_expected g_trace
-    cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace
-  )
-
-  defp fsm_api do
-    Map.new(@all_api, fn key -> {key, "muro_fsm_" <> key} end)
-  end
 
   # Public order-check function names for the combined Elixir module.
-  # The base names drop the `muro_fsm_` prefix (`init`, `step`, `down`,
+  # The base names are `init`, `step`, `down`,
   # `done?`, `expected`, `trace`, `g_*`, `cf_*`). Each active name is
   # claimed against `used` (emitted runs, repr codecs, and helpers) in a
   # fixed order, taking `_2`, `_3`, ... on a clash so runs keep their names.
@@ -214,7 +179,6 @@ defmodule Muro.Emit.Fsm do
 
     interp =
       interpreter(module, st, names, reprs, duals,
-        mode: :elixir,
         api: api,
         priv: "muro_order_",
         marked: marked?,
@@ -244,7 +208,6 @@ defmodule Muro.Emit.Fsm do
     |> gate(marked?)
     |> region("choreo", st.globals != [])
     |> region("cfam", st.cfams != [])
-    |> region("fsm_host", false)
     |> clean_spacing()
   end
 
@@ -459,7 +422,12 @@ defmodule Muro.Emit.Fsm do
     mods
   end
 
-  defp cfam_clauses(cfams) do
+  defp cfam_clauses(cfams, api) do
+    cf_expected_shared = Map.get(api, "cf_expected_shared", "cf_expected_shared")
+    cf_expected = Map.get(api, "cf_expected", "cf_expected")
+    cf_done = Map.get(api, "cf_done?", "cf_done?")
+    cf_keys = Map.get(api, "cf_keys", "cf_keys")
+
     Enum.flat_map(cfams, fn {cfam, camel} ->
       key = inspect(cfam.name)
 
@@ -472,10 +440,10 @@ defmodule Muro.Emit.Fsm do
         "def step(state, key, from, to, label)",
         "def step(state, key, from, to, label, value)",
         "def choose(state, key, role, label)",
-        "muro_fsm_cf_expected_shared(#{key}, state)",
-        "muro_fsm_cf_expected(#{key}, state, key)",
-        "muro_fsm_cf_done?(#{key}, state, key)",
-        "muro_fsm_cf_keys(#{key}, state)",
+        "#{cf_expected_shared}(#{key}, state)",
+        "#{cf_expected}(#{key}, state, key)",
+        "#{cf_done}(#{key}, state, key)",
+        "#{cf_keys}(#{key}, state)",
         "def check_trace(trace)",
         "def check_trace(trace, opts)"
       ]
@@ -555,7 +523,10 @@ defmodule Muro.Emit.Fsm do
     """
   end
 
-  defp global_clauses(globals) do
+  defp global_clauses(globals, api) do
+    g_done = Map.get(api, "g_done?", "g_done?")
+    g_expected = Map.get(api, "g_expected", "g_expected")
+
     Enum.flat_map(globals, fn {global, camel} ->
       key = inspect(global.name)
 
@@ -565,8 +536,8 @@ defmodule Muro.Emit.Fsm do
         "def step(state, from, to, label)",
         "def step(state, from, to, label, value)",
         "def choose(state, role, label)",
-        "muro_fsm_g_done?(#{key}, state)",
-        "muro_fsm_g_expected(#{key}, state)",
+        "#{g_done}(#{key}, state)",
+        "#{g_expected}(#{key}, state)",
         "def check_trace(trace)",
         "def check_trace(trace, opts)",
         global.end_step
@@ -625,8 +596,12 @@ defmodule Muro.Emit.Fsm do
     """
   end
 
-  defp fsm_outline(module, book, st) do
+  defp elixir_order_outline(module, book, st, api) do
     aliases = Emit.elixir_modules(Enum.map(st.sessions, & &1.name))
+    init_fn = Map.get(api, "init", "init")
+    step_fn = Map.get(api, "step", "step")
+    done_fn = Map.get(api, "done?", "done?")
+    expected_fn = Map.get(api, "expected", "expected")
 
     signatures =
       Enum.map(st.sessions, fn sess ->
@@ -656,7 +631,7 @@ defmodule Muro.Emit.Fsm do
 
         init =
           if entry.params == [] do
-            ["muro_fsm_init(#{inspect(key)}, [])"]
+            ["#{init_fn}(#{inspect(key)}, [])"]
           else
             []
           end
@@ -664,15 +639,15 @@ defmodule Muro.Emit.Fsm do
         [
           "defmodule #{camel} do",
           "def unquote(:send)(state, value)",
-          "muro_fsm_step(#{inspect(key)}, :send, state, value)",
+          "#{step_fn}(#{inspect(key)}, :send, state, value)",
           "def recv(state, value)",
-          "muro_fsm_step(#{inspect(key)}, :recv, state, value)"
+          "#{step_fn}(#{inspect(key)}, :recv, state, value)"
         ] ++
-          down_clauses(book, key) ++
+          down_clauses(book, key, api) ++
           finish_heads(Map.get(ends, key)) ++
           [
-            "muro_fsm_done?(#{inspect(key)}, state)",
-            "muro_fsm_expected(#{inspect(key)}, state)",
+            "#{done_fn}(#{inspect(key)}, state)",
+            "#{expected_fn}(#{inspect(key)}, state)",
             entry.end_step
           ] ++ init
       end)
@@ -688,7 +663,9 @@ defmodule Muro.Emit.Fsm do
       signatures: signatures,
       layouts:
         Enum.map(signatures, &%{name: &1.source, layout: &1.layout, params: &1.param_layouts}),
-      clauses: clauses ++ family_clauses(fams) ++ global_clauses(globals) ++ cfam_clauses(cfams)
+      clauses:
+        clauses ++
+          family_clauses(fams) ++ global_clauses(globals, api) ++ cfam_clauses(cfams, api)
     }
   end
 
@@ -703,12 +680,14 @@ defmodule Muro.Emit.Fsm do
     ]
   end
 
-  defp down_clauses(book, key) do
+  defp down_clauses(book, key, api) do
     if Enum.any?(book, &Muro.Fail.marked?/1) do
+      down_fn = Map.get(api, "down", "down")
+
       [
         "def down(state)",
         "def down(state, reason)",
-        "muro_fsm_down(#{inspect(key)}, state, nil)"
+        "#{down_fn}(#{inspect(key)}, state, nil)"
       ]
     else
       []
@@ -722,7 +701,10 @@ defmodule Muro.Emit.Fsm do
 
       _ ->
         norm = path |> to_string() |> String.replace("\\", "/")
-        if String.starts_with?(norm, "/"), do: Path.basename(norm), else: norm
+
+        if String.starts_with?(norm, "/") or Regex.match?(~r/\A[A-Za-z]:\//, norm),
+          do: Path.basename(norm),
+          else: norm
     end
   end
 
@@ -1715,60 +1697,6 @@ defmodule Muro.Emit.Fsm do
 
   # ---- source --------------------------------------------------------------
 
-  defp source(module, book, st) do
-    runs = close_runs(st.runs, book)
-    duals = dual_templates(st)
-    names = Emit.elixir_names(book)
-    run_src = Emit.emit_private_runs(book, MapSet.to_list(runs))
-    codec = repr_source(book, names)
-    reprs = repr_names(book)
-    api = fsm_api()
-    marked? = Enum.any?(book, &Muro.Fail.marked?/1)
-
-    text =
-      """
-      defmodule #{inspect(module)} do
-        @moduledoc false
-        # Generated by Muro - a session endpoint is a state machine. The transport stays with the host.
-
-      #{indent(run_src, 2)}
-
-      #{indent(codec, 2)}
-
-      #{indent(interpreter(module, st, names, reprs, duals, mode: :fsm, api: api, priv: "muro_fsm_", marked: marked?), 2)}
-
-      #{indent(hosts(book), 2)}
-
-      #{indent(children(module, st, api), 2)}
-
-      #{indent(global_children(inspect(module), st, api), 2)}
-
-      #{indent(cfam_children(inspect(module), st, api), 2)}
-      end
-      """
-
-    text =
-      case family_source(module, st, api) do
-        "" ->
-          text
-
-        disp ->
-          trimmed = String.trim_trailing(text)
-
-          String.replace_suffix(trimmed, "end", String.trim_trailing(disp) <> "\nend") <>
-            "\n"
-      end
-
-    text
-    |> gate(marked?)
-    |> region("choreo", st.globals != [])
-    |> region("cfam", st.cfams != [])
-    |> region("fsm_host", true)
-    |> Code.format_string!()
-    |> IO.iodata_to_binary()
-    |> Kernel.<>("\n")
-  end
-
   # `#||fail` regions are the may-fail image. A book with no mark drops
   # them before formatting, so the text matches an emitter with no `down`.
   defp gate(src, true), do: strip_marker(src, "fail")
@@ -1788,78 +1716,10 @@ defmodule Muro.Emit.Fsm do
     |> String.replace(~r/^[ \t]*#\|\|\/#{name}\n/m, "")
   end
 
-  defp repr_source(book, names) do
-    case Muro.Repr.elixir(book, names) do
-      "" -> ""
-      codec -> codec
-    end
-  end
-
   defp repr_names(book) do
     book
     |> Enum.filter(&(Map.get(&1, :kind) == :repr))
     |> Enum.map(& &1.name)
-  end
-
-  defp close_runs(seeds, book) do
-    grow = fn names ->
-      Enum.reduce(names, names, fn name, acc ->
-        case Enum.find(Emit.run_defs(book), &(&1.name == name)) do
-          nil ->
-            acc
-
-          dfn ->
-            case Ast.to_db(dfn.body) do
-              {:ok, body} -> run_refs(body, book, acc)
-              _ -> acc
-            end
-        end
-      end)
-    end
-
-    fix(seeds, grow)
-  end
-
-  defp fix(set, grow) do
-    next = grow.(set)
-    if MapSet.equal?(next, set), do: set, else: fix(next, grow)
-  end
-
-  defp run_refs({:app, _, _} = term, book, acc) do
-    {head, args} = spine(term, [])
-
-    acc =
-      case head do
-        {:def, name} ->
-          if run_name?(name, book), do: MapSet.put(acc, name), else: acc
-
-        _ ->
-          acc
-      end
-
-    Enum.reduce([head | args], acc, &run_refs(&1, book, &2))
-  end
-
-  defp run_refs({:def, name}, book, acc) do
-    if run_name?(name, book), do: MapSet.put(acc, name), else: acc
-  end
-
-  defp run_refs(term, book, acc) when is_tuple(term) do
-    term |> Tuple.to_list() |> Enum.reduce(acc, &run_refs(&1, book, &2))
-  end
-
-  defp run_refs(term, book, acc) when is_list(term) do
-    Enum.reduce(term, acc, &run_refs(&1, book, &2))
-  end
-
-  defp run_refs(_, _, acc), do: acc
-
-  defp run_name?(name, book) do
-    Emit.run_defs(book) |> Enum.any?(&(&1.name == name)) and
-      not Enum.any?(book, fn
-        %{kind: :data, ctors: ctors} -> Enum.any?(ctors, &(&1.name == name))
-        _ -> false
-      end)
   end
 
   defp dual_templates(st) do
@@ -1901,9 +1761,8 @@ defmodule Muro.Emit.Fsm do
   defp dual_targets(_, acc), do: acc
 
   defp interpreter(_module, st, names, reprs, duals, opts) do
-    mode = Keyword.get(opts, :mode, :fsm)
-    api = Keyword.get(opts, :api, fsm_api())
-    priv = Keyword.get(opts, :priv, "muro_fsm_")
+    api = Keyword.fetch!(opts, :api)
+    priv = Keyword.get(opts, :priv, "muro_order_")
     marked? = Keyword.get(opts, :marked, false)
     clashes = Keyword.get(opts, :kernel_clashes, [])
 
@@ -1928,10 +1787,6 @@ defmodule Muro.Emit.Fsm do
     template = """
     @doc false
     def muro_fsm_init(key, args) do
-      #||fsm_host
-      _ = muro_fsm_host(key)
-      #||/fsm_host
-
       case muro_fsm_nats(key, args) do
         :ok ->
           {params, proto} = Map.fetch!(muro_fsm_templates(), key)
@@ -3544,14 +3399,13 @@ defmodule Muro.Emit.Fsm do
       |> gate(marked?)
       |> region("choreo", st.globals != [])
       |> region("cfam", st.cfams != [])
-      |> region("fsm_host", mode == :fsm)
-      |> rewrite_fixed(mode, api, priv, clashes)
+      |> rewrite_fixed(api, priv, clashes)
 
     replacements = [
-      {"__MURO_TAKE__", rewrite_fixed(take_fun(reprs), mode, api, priv, clashes)},
-      {"__MURO_FROM_HOST__", from_host_rendered(reprs, mode, api, priv, clashes)},
-      {"__MURO_FROM_EMITTED__", rewrite_fixed(from_emitted(reprs), mode, api, priv, clashes)},
-      {"__MURO_ADMIT_NAT__", rewrite_fixed(admit_nat(reprs), mode, api, priv, clashes)},
+      {"__MURO_TAKE__", rewrite_fixed(take_fun(reprs), api, priv, clashes)},
+      {"__MURO_FROM_HOST__", from_host_rendered(reprs, api, priv, clashes)},
+      {"__MURO_FROM_EMITTED__", rewrite_fixed(from_emitted(reprs), api, priv, clashes)},
+      {"__MURO_ADMIT_NAT__", rewrite_fixed(admit_nat(reprs), api, priv, clashes)},
       {"__MURO_CALLS__", calls(st, names, priv)},
       {"__MURO_TEMPLATES__", table(Map.new(sessions))},
       {"__MURO_FAILS__", lit(Enum.sort(Map.to_list(fail_tables(st.book, st))))},
@@ -3571,9 +3425,7 @@ defmodule Muro.Emit.Fsm do
     end)
   end
 
-  defp rewrite_fixed(src, :fsm, _api, _priv, _clashes), do: src
-
-  defp rewrite_fixed(src, :elixir, api, priv, clashes) do
+  defp rewrite_fixed(src, api, priv, clashes) do
     src
     |> rename_order_idents(api, priv)
     |> qualify_kernel_clashes(clashes)
@@ -3621,24 +3473,22 @@ defmodule Muro.Emit.Fsm do
     end
   end
 
-  defp from_host_rendered(reprs, :fsm, _api, _priv, _clashes), do: from_host(reprs)
-
-  defp from_host_rendered([], :elixir, api, priv, clashes) do
-    rewrite_fixed(from_host([]), :elixir, api, priv, clashes)
+  defp from_host_rendered([], api, priv, clashes) do
+    rewrite_fixed(from_host_fallback(), api, priv, clashes)
   end
 
-  defp from_host_rendered(reprs, :elixir, api, priv, clashes) do
+  defp from_host_rendered(reprs, api, priv, clashes) do
     clauses =
       Enum.map(reprs, fn name ->
         fun = "decode_" <> snake(name)
 
         from_host_clause(name)
-        |> rewrite_fixed(:elixir, api, priv, clashes)
+        |> rewrite_fixed(api, priv, clashes)
         |> String.replace("__MURO_REPR_FUN__", fun)
         |> String.replace("__MURO_REPR_NAME__", inspect(name))
       end)
 
-    fallback = rewrite_fixed(from_host([]), :elixir, api, priv, clashes)
+    fallback = rewrite_fixed(from_host_fallback(), api, priv, clashes)
 
     "# This is the only place that knows decode_<type>/1 returns {:ok, value, table}.\n" <>
       "# A type with no repr is admitted below: one host decode, then a source tag.\n" <>
@@ -3710,56 +3560,8 @@ defmodule Muro.Emit.Fsm do
     end
   end
 
-  defp from_host([]) do
+  defp from_host_fallback do
     """
-    defp muro_fsm_from_host(ty, value), do: muro_fsm_admit(ty, value)
-    """
-  end
-
-  defp from_host(reprs) do
-    clauses =
-      Enum.map(reprs, fn name ->
-        fun = "decode_" <> snake(name)
-
-        cond do
-          name == "Nat" ->
-            """
-            defp muro_fsm_from_host(:nat, value) do
-              case #{fun}(value) do
-                {:ok, decoded, _table} ->
-                  case muro_fsm_from_emitted(decoded, :nat) do
-                    {:ok, wire} -> {:ok, wire}
-                    _ -> :error
-                  end
-
-                _ ->
-                  :error
-              end
-            end
-            """
-
-          true ->
-            """
-            defp muro_fsm_from_host({:dat, #{inspect(name)}, []}, value) do
-              case #{fun}(value) do
-                {:ok, decoded, _table} ->
-                  case muro_fsm_from_emitted(decoded, {:dat, #{inspect(name)}, []}) do
-                    {:ok, wire} -> {:ok, wire}
-                    _ -> :error
-                  end
-
-                _ ->
-                  :error
-              end
-            end
-            """
-        end
-      end)
-
-    """
-    # This is the only place that knows decode_<type>/1 returns {:ok, value, table}.
-    # A type with no repr is admitted below: one host decode, then a source tag.
-    #{Enum.join(clauses, "\n")}
     defp muro_fsm_from_host(ty, value), do: muro_fsm_admit(ty, value)
     """
   end
@@ -3888,25 +3690,6 @@ defmodule Muro.Emit.Fsm do
   end
 
   defp snake(name), do: Muro.Repr.snake_ident(name)
-
-  defp hosts(book) do
-    names = Emit.elixir_names(book)
-
-    clauses =
-      Enum.map(Emit.run_defs(book), fn %{name: name} ->
-        host = Map.fetch!(names, name)
-        "defp muro_fsm_host(#{inspect(name)}), do: #{inspect(String.to_atom(host))}"
-      end)
-
-    Enum.join(clauses ++ [host_fallback()], "\n")
-  end
-
-  defp host_fallback do
-    """
-    defp muro_fsm_host(_name), do: nil
-    """
-    |> String.trim()
-  end
 
   # A book with a choreography and no session has no session table. An
   # empty literal map would make every lookup a type warning.

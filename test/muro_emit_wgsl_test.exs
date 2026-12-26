@@ -281,7 +281,7 @@ defmodule Muro.EmitWgslTest do
   end
 
   test "--out is only valid with wgsl" do
-    assert {:raise, "", "--out is only valid with --backend wgsl"} =
+    assert {:raise, "", "--out is only valid with --backend wgsl or --backend rattle"} =
              Muro.CLI.Emit.run(["examples/vec.muro", "--backend", "rust", "--out", "out"])
 
     assert {:ok, text, ""} =
@@ -492,7 +492,11 @@ defmodule Muro.EmitWgslTest do
                :memp,
                :munit,
                :rwt,
-               :matom
+               :matom,
+               :pathp,
+               :plam,
+               :coe,
+               :hcom
              ])
   end
 

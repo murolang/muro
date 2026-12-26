@@ -17,7 +17,7 @@ mix muro.check --json path.muro
 
 `--fuel` applies. The default is 2000, and the same bound applies to every file. `--json` does not combine with `--expect-refused` or `--against`. That misuse is a usage error, the same channel as an unknown flag, and the text is `--json does not combine with --expect-refused or --against`. It is not a JSON document. `--fuel 0` and a negative integer, such as `--fuel -3`, are `--fuel must be a positive integer`. A `--fuel` value that is not an integer, such as `--fuel abc`, is an unknown option. The text begins with `unknown option`. That check is reported first.
 
-Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, and out of fuel, are `unknown` on exit 1.
+Exit codes are the exit codes of `muro check` without `--json`. A book the checker accepts exits 0. A book the checker refuses exits 1. The `status` field follows the rules below. An axiom can be `unknown` on exit 0. A hole, out of fuel, and a `--max-states` state-space cutoff are `unknown` on exit 1. The executable skips its update-check stderr notice when `--json` is passed.
 
 The document is one JSON value and a trailing newline. Read keys by name. `JSON.encode!/1` writes object keys in the order this Elixir version iterates those strings.
 
@@ -33,7 +33,7 @@ A file object has `path`, `version`, `status`, `diagnostics`, `definitions`, and
 
 `path` is the path as given on the command. The built-in book has `path` null. `version` is the same version as the document. `definitions` lists the entry book's declarations in source order. An `import` is omitted. Prelude definitions are omitted. `diagnostics` holds the messages that are not attached to one of those declarations.
 
-`status` for a file is `failed` when any definition is `failed`, or a diagnostic is a definite error. Otherwise it is `unknown` when any definition is `unknown`, or a diagnostic is out of fuel or an unsolved hole, or the checker refused the book. Otherwise it is `proved`. A definite error is a diagnostic whose text contains neither `out of fuel` nor `unsolved hole`.
+`status` for a file is `failed` when any definition is `failed`, or a diagnostic is a definite error. Otherwise it is `unknown` when any definition is `unknown`, or a diagnostic is out of fuel, a `--max-states` cutoff, or an unsolved hole, or the checker refused the book. Otherwise it is `proved`. A definite error is a diagnostic whose text contains none of `out of fuel`, `reachable states; the search stopped`, or `unsolved hole`.
 
 ## Definition
 
@@ -55,6 +55,7 @@ A definition object has `name`, `kind`, `status`, `range`, `messages`, `reason`,
 
 - The book was refused before each declaration was judged. `reason` is `not checked`. A parsed declaration is still listed. A parse error and a missing file list no declarations.
 - A message contains `out of fuel`. `reason` is that message's text.
+- A message contains `reachable states; the search stopped` (the `--max-states` bound). `reason` is that message's text.
 - A message contains `unsolved hole`. `reason` is `unsolved hole`.
 - The declaration is an axiom the checker accepted. `reason` is `axiom`.
 - The checker recorded `<name>: depends on <File.axiom>` for this name. `reason` is that line, and the messages gain an `info` message with the same text and the declaration's range. The line is recorded for an accepted declaration even when another declaration fails. An accepted declaration that depends on an axiom is `unknown`. The plain command prints these lines only when the book is accepted.
@@ -114,6 +115,16 @@ Divergence is reported on the meet. The parties are the two conforms. In `mismat
 Family lines, temporal lines, choreography projection lines, and `conforms to` package lines stay on the plain command. They are not fields of this document. An axiom dependency is the `reason` and the `info` message described above.
 
 After a check the checker accepted, a name clash in the Elixir image is a file diagnostic, the outcome is refused, and the definition statuses stay as the check found them. The file status is then `failed` when that diagnostic is definite.
+
+## Editor and test-runner integration notes
+
+External editor adapters and test-explorer integrations (such as SharpLSP) that consume `muro check --json` alongside `--backend csharp-test` or `--backend fsharp-test` should account for five details of the documented contract:
+
+1. **Columns are 1-based UTF-8 byte offsets, not UTF-16 code units.** Every `range.start.column` and `range.end.column` in `muro check --json` counts UTF-8 bytes within the line, starting at 1. LSP clients that expect UTF-16 code units must convert byte offsets per line (or connect to `muro lsp`, which already reports 0-based UTF-16 `Position` values). For example, in `test/fixtures/check-json/hole.muro` (`def goal : evidence {0 ≡ 0 : Nat} := ?`), `≡` takes 3 UTF-8 bytes and 1 UTF-16 code unit, so `?` is reported at 1-based byte columns `40..41`, which correspond to 1-based UTF-16 columns `38..39` (0-based LSP UTF-16 `character` `37..38`).
+2. **Axiom-dependent books exit 0 with `file.status` `"unknown"`.** When a book checks cleanly but declares an `axiom` or has an accepted definition that depends on one (for example `test/fixtures/check-json/doc_axiom.muro`), `muro check --json` exits `0` while reporting `file.status = "unknown"`, with `reason = "axiom"` on the axiom declaration and `reason = "<name>: depends on <File.axiom>"` (such as `"via-axiom: depends on doc_axiom.gap"`) on dependent definitions. Adapters must always inspect the JSON `status` and `reason` fields even on exit `0`.
+3. **Derive missing-evidence states from `definitions`, not `file.status`.** A book with only `run` or `spec` definitions and no `evidence` definitions (such as `test/fixtures/check-json/proved.muro`) exits `0` with `file.status = "proved"`. An adapter that reports a `MissingEvidence` state should derive it from the absence of any entry in `definitions` with `kind == "evidence"`, not from `file.status`.
+4. **Parse xUnit `DisplayName` from the right.** C# and F# test files set `DisplayName = "<file>:<line> <def>"`. Because `<file>` can contain spaces (or colons in host paths), while `<def>` contains no spaces and `<line>` is decimal digits, parse `DisplayName` by splitting on the last space to extract `<def>`, then splitting the left side on the last `:` to extract `<file>` and `<line>`.
+5. **F# xUnit `.fsproj` compilation order (`FS0988`).** F# compiles files strictly top-to-bottom. In an xUnit v2 `.fsproj` with `<GenerateProgramFile>false</GenerateProgramFile>` (the default `dotnet new xunit -lang F#` template), generated `.fs` test files must be listed after any host `.fs` files they reference and before `Program.fs`. Omitting `Program.fs` while `<GenerateProgramFile>false</GenerateProgramFile>` is set leaves a generated test module as the final file and fails `-warnaserror` with `FS0988: Main module of program is empty`; placing a generated file after `Program.fs` fails with `FS0222`. Projects using xUnit v3 (`xunit.v3`) supply their own entry point and need no `Program.fs`.
 
 ## Fixtures
 

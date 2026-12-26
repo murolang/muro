@@ -1,0 +1,347 @@
+-- Fragment of Core Erlang whose lowering agreement is checked.
+-- Expressions: literals, variables, cons, tuples, the empty map,
+-- one-variable let, sequencing, a guard error trap, and the pure BIF
+-- allowlist. Case, patterns, local calls, and callbacks are the full
+-- semantics, not this fragment.
+-- slower is the Muro model of the expression lowering: let and seq become
+-- b_bind, cons becomes b_mk_cons, a tuple becomes b_mk_tuple, and each
+-- BIF becomes the same b_* operation the BEAM lowering calls.
+-- lower_agrees says evaluation and interpretation of that lowering agree.
+import "value.muro"
+
+data UOp : Type where
+  u_pos : UOp
+  u_neg : UOp
+  u_abs : UOp
+  u_not : UOp
+  u_is_int : UOp
+  u_is_num : UOp
+  u_is_atom : UOp
+  u_is_bool : UOp
+  u_is_tuple : UOp
+  u_is_list : UOp
+  u_is_map : UOp
+  u_tuple_size : UOp
+  u_length : UOp
+  u_hd : UOp
+  u_tl : UOp
+  u_map_size : UOp
+
+data BOp : Type where
+  o_add : BOp
+  o_sub : BOp
+  o_mul : BOp
+  o_div : BOp
+  o_rem : BOp
+  o_min : BOp
+  o_max : BOp
+  o_and : BOp
+  o_or : BOp
+  o_xor : BOp
+  o_eq : BOp
+  o_ne : BOp
+  o_lt : BOp
+  o_le : BOp
+  o_gt : BOp
+  o_ge : BOp
+  o_element : BOp
+  o_is_key : BOp
+  o_map_get : BOp
+  o_maps_is_key : BOp
+  o_maps_remove : BOp
+  o_elixir_get : BOp
+  o_elixir_has : BOp
+  o_elixir_del : BOp
+  o_is_record2 : BOp
+
+data TOp : Type where
+  t_setelement : TOp
+  t_map_get3 : TOp
+  t_map_put : TOp
+  t_map_exact : TOp
+  t_elixir_get3 : TOp
+  t_elixir_put : TOp
+  t_is_record3 : TOp
+
+data SExpr : Type where
+  s_int : Π (+ n : I64) → SExpr
+  s_atom : Π (+ s : String) → SExpr
+  s_nil : SExpr
+  s_var : Π (+ i : Nat) → SExpr
+  s_cons : Π (+ h : SExpr) → Π (+ t : SExpr) → SExpr
+  s_tuple : Π (+ xs : SExpr) → SExpr
+  s_spine : Π (+ h : SExpr) → Π (+ t : SExpr) → SExpr
+  s_end : SExpr
+  s_map : SExpr
+  s_let : Π (+ rhs : SExpr) → Π (+ body : SExpr) → SExpr
+  s_seq : Π (+ a : SExpr) → Π (+ b : SExpr) → SExpr
+  s_try : Π (+ g : SExpr) → SExpr
+  s_uop : Π (+ op : UOp) → Π (+ a : SExpr) → SExpr
+  s_bop : Π (+ op : BOp) → Π (+ a : SExpr) → Π (+ b : SExpr) → SExpr
+  s_top : Π (+ op : TOp) → Π (+ a : SExpr) → Π (+ b : SExpr) → Π (+ c : SExpr) → SExpr
+
+data LTerm : Type where
+  l_int : Π (+ n : I64) → LTerm
+  l_atom : Π (+ s : String) → LTerm
+  l_nil : LTerm
+  l_var : Π (+ i : Nat) → LTerm
+  l_cons : Π (+ h : LTerm) → Π (+ t : LTerm) → LTerm
+  l_tuple : Π (+ xs : LTerm) → LTerm
+  l_spine : Π (+ h : LTerm) → Π (+ t : LTerm) → LTerm
+  l_end : LTerm
+  l_map : LTerm
+  l_let : Π (+ rhs : LTerm) → Π (+ body : LTerm) → LTerm
+  l_seq : Π (+ a : LTerm) → Π (+ b : LTerm) → LTerm
+  l_try : Π (+ g : LTerm) → LTerm
+  l_uop : Π (+ op : UOp) → Π (+ a : LTerm) → LTerm
+  l_bop : Π (+ op : BOp) → Π (+ a : LTerm) → Π (+ b : LTerm) → LTerm
+  l_top : Π (+ op : TOp) → Π (+ a : LTerm) → Π (+ b : LTerm) → Π (+ c : LTerm) → LTerm
+
+def apply_uop : run Π (+ op : UOp) → Π (+ v : BVal) → BVal :=
+  λ (+ op : UOp) → λ (+ v : BVal) →
+    match op motive (λ _ → BVal)
+      | u_pos => b_pos v
+      | u_neg => b_neg v
+      | u_abs => b_abs v
+      | u_not => b_not v
+      | u_is_int => b_is_int v
+      | u_is_num => b_is_int v
+      | u_is_atom => b_is_atom v
+      | u_is_bool => b_is_bool v
+      | u_is_tuple => b_is_tuple v
+      | u_is_list => b_is_list v
+      | u_is_map => b_is_map v
+      | u_tuple_size => b_tuple_size v
+      | u_length => b_length v
+      | u_hd => b_hd v
+      | u_tl => b_tl v
+      | u_map_size => b_map_size v
+
+-- Map.get/2 lowers to b_map_get3 with default atom nil. A missing key is that
+-- atom. maps:get/2 and erlang:map_get/2 stay b_map_get2 and are badkey.
+-- Map.get/3, Map.put/3, Map.has_key?/2, and Map.delete/2 move the map argument
+-- to the position the b_* operation expects.
+def apply_bop : run Π (+ op : BOp) → Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
+  λ (+ op : BOp) → λ (+ a : BVal) → λ (+ b : BVal) →
+    match op motive (λ _ → BVal)
+      | o_add => b_add a b
+      | o_sub => b_sub a b
+      | o_mul => b_mul a b
+      | o_div => b_div a b
+      | o_rem => b_rem a b
+      | o_min => b_min a b
+      | o_max => b_max a b
+      | o_and => b_and a b
+      | o_or => b_or a b
+      | o_xor => b_xor a b
+      | o_eq => b_op_eq a b
+      | o_ne => b_op_neq a b
+      | o_lt => b_op_lt a b
+      | o_le => b_op_le a b
+      | o_gt => b_op_gt a b
+      | o_ge => b_op_ge a b
+      | o_element => b_element a b
+      | o_is_key => b_map_is_key a b
+      | o_map_get => b_map_get2 a b
+      | o_maps_is_key => b_map_is_key a b
+      | o_maps_remove => b_map_remove a b
+      | o_elixir_get => b_map_get3 b a (b_atom "nil")
+      | o_elixir_has => b_map_is_key b a
+      | o_elixir_del => b_map_remove b a
+      | o_is_record2 => b_is_record2 a b
+
+def apply_top : run Π (+ op : TOp) → Π (+ a : BVal) → Π (+ b : BVal) → Π (+ c : BVal) → BVal :=
+  λ (+ op : TOp) → λ (+ a : BVal) → λ (+ b : BVal) → λ (+ c : BVal) →
+    match op motive (λ _ → BVal)
+      | t_setelement => b_setelement a b c
+      | t_map_get3 => b_map_get3 a b c
+      | t_map_put => b_map_put a b c
+      | t_map_exact => b_map_update_exact a b c
+      | t_elixir_get3 => b_map_get3 b a c
+      | t_elixir_put => b_map_put b c a
+      | t_is_record3 => b_is_record3 a b c
+
+def seval : run Π (e : SExpr) → Π (+ env : Env) → BVal :=
+  λ (e : SExpr) → λ (+ env : Env) →
+    match e motive (λ _ → BVal)
+      | s_int n => b_int n
+      | s_atom s => b_atom s
+      | s_nil => b_nil
+      | s_var i => env_get env i
+      | s_cons h t => b_mk_cons (seval h env) (seval t env)
+      | s_tuple xs => b_mk_tuple (seval xs env)
+      | s_spine h t => b_mk_cons (seval h env) (seval t env)
+      | s_end => b_nil
+      | s_map => b_map b_nil
+      | s_let rhs body =>
+        b_bind (seval rhs env) (λ (+ v : BVal) → seval body (env_cons v env))
+      | s_seq a b =>
+        b_bind (seval a env) (λ (+ _v : BVal) → seval b env)
+      | s_try g => b_catch_false (seval g env)
+      | s_uop op a => apply_uop op (seval a env)
+      | s_bop op a b => apply_bop op (seval a env) (seval b env)
+      | s_top op a b c => apply_top op (seval a env) (seval b env) (seval c env)
+
+def slower : run Π (e : SExpr) → LTerm :=
+  λ (e : SExpr) →
+    match e motive (λ _ → LTerm)
+      | s_int n => l_int n
+      | s_atom s => l_atom s
+      | s_nil => l_nil
+      | s_var i => l_var i
+      | s_cons h t => l_cons (slower h) (slower t)
+      | s_tuple xs => l_tuple (slower xs)
+      | s_spine h t => l_spine (slower h) (slower t)
+      | s_end => l_end
+      | s_map => l_map
+      | s_let rhs body => l_let (slower rhs) (slower body)
+      | s_seq a b => l_seq (slower a) (slower b)
+      | s_try g => l_try (slower g)
+      | s_uop op a => l_uop op (slower a)
+      | s_bop op a b => l_bop op (slower a) (slower b)
+      | s_top op a b c => l_top op (slower a) (slower b) (slower c)
+
+def sinterp : run Π (t : LTerm) → Π (+ env : Env) → BVal :=
+  λ (t : LTerm) → λ (+ env : Env) →
+    match t motive (λ _ → BVal)
+      | l_int n => b_int n
+      | l_atom s => b_atom s
+      | l_nil => b_nil
+      | l_var i => env_get env i
+      | l_cons h t => b_mk_cons (sinterp h env) (sinterp t env)
+      | l_tuple xs => b_mk_tuple (sinterp xs env)
+      | l_spine h t => b_mk_cons (sinterp h env) (sinterp t env)
+      | l_end => b_nil
+      | l_map => b_map b_nil
+      | l_let rhs body =>
+        b_bind (sinterp rhs env) (λ (+ v : BVal) → sinterp body (env_cons v env))
+      | l_seq a b =>
+        b_bind (sinterp a env) (λ (+ _v : BVal) → sinterp b env)
+      | l_try g => b_catch_false (sinterp g env)
+      | l_uop op a => apply_uop op (sinterp a env)
+      | l_bop op a b => apply_bop op (sinterp a env) (sinterp b env)
+      | l_top op a b c => apply_top op (sinterp a env) (sinterp b env) (sinterp c env)
+
+-- b_bind sends the value to the continuation, and an error skips it.
+-- Pointwise equal continuations stay equal after b_bind.
+def bind_cong : evidence Π (+ v : BVal) →
+                         Π (k1 : Π (+ x : BVal) → BVal) →
+                         Π (k2 : Π (+ x : BVal) → BVal) →
+                         Π (eqk : Π (+ x : BVal) → {k1 x ≡ k2 x : BVal}) →
+                         {b_bind v k1 ≡ b_bind v k2 : BVal} :=
+  λ (+ v : BVal) →
+  λ (k1 : Π (+ x : BVal) → BVal) →
+  λ (k2 : Π (+ x : BVal) → BVal) →
+  λ (eqk : Π (+ x : BVal) → {k1 x ≡ k2 x : BVal}) →
+    match v motive (λ v1 → {b_bind v1 k1 ≡ b_bind v1 k2 : BVal})
+      | b_int n => eqk (b_int n)
+      | b_atom s => eqk (b_atom s)
+      | b_nil => eqk b_nil
+      | b_cons h t => eqk (b_cons h t)
+      | b_tuple xs => eqk (b_tuple xs)
+      | b_map es => eqk (b_map es)
+      | b_kv k v0 rest => eqk (b_kv k v0 rest)
+      | b_err msg => refl
+
+def lower_agrees : evidence Π (e : SExpr) → Π (+ env : Env) →
+                             {seval e env ≡ sinterp (slower e) env : BVal} :=
+  λ (e : SExpr) → λ (+ env : Env) →
+    match e motive (λ e1 → {seval e1 env ≡ sinterp (slower e1) env : BVal})
+      | s_int _ => refl
+      | s_atom _ => refl
+      | s_nil => refl
+      | s_var _ => refl
+      | s_cons h t =>
+        rewrite lower_agrees h env
+          motive (λ z → {b_mk_cons z (seval t env) ≡ b_mk_cons (sinterp (slower h) env) (sinterp (slower t) env) : BVal})
+        in
+        rewrite lower_agrees t env
+          motive (λ z → {b_mk_cons (sinterp (slower h) env) z ≡ b_mk_cons (sinterp (slower h) env) (sinterp (slower t) env) : BVal})
+        in
+        refl
+      | s_tuple xs =>
+        rewrite lower_agrees xs env
+          motive (λ z → {b_mk_tuple z ≡ b_mk_tuple (sinterp (slower xs) env) : BVal})
+        in
+        refl
+      | s_spine h t =>
+        rewrite lower_agrees h env
+          motive (λ z → {b_mk_cons z (seval t env) ≡ b_mk_cons (sinterp (slower h) env) (sinterp (slower t) env) : BVal})
+        in
+        rewrite lower_agrees t env
+          motive (λ z → {b_mk_cons (sinterp (slower h) env) z ≡ b_mk_cons (sinterp (slower h) env) (sinterp (slower t) env) : BVal})
+        in
+        refl
+      | s_end => refl
+      | s_map => refl
+      | s_let rhs body =>
+        rewrite lower_agrees rhs env
+          motive (λ z →
+            {b_bind z (λ (+ v : BVal) → seval body (env_cons v env))
+             ≡ b_bind (sinterp (slower rhs) env) (λ (+ v : BVal) → sinterp (slower body) (env_cons v env))
+             : BVal})
+        in
+        bind_cong (sinterp (slower rhs) env)
+          (λ (+ v : BVal) → seval body (env_cons v env))
+          (λ (+ v : BVal) → sinterp (slower body) (env_cons v env))
+          (λ (+ v : BVal) → lower_agrees body (env_cons v env))
+      | s_seq a b =>
+        rewrite lower_agrees a env
+          motive (λ z →
+            {b_bind z (λ (+ _v : BVal) → seval b env)
+             ≡ b_bind (sinterp (slower a) env) (λ (+ _v : BVal) → sinterp (slower b) env)
+             : BVal})
+        in
+        bind_cong (sinterp (slower a) env)
+          (λ (+ _v : BVal) → seval b env)
+          (λ (+ _v : BVal) → sinterp (slower b) env)
+          (λ (+ _v : BVal) → lower_agrees b env)
+      | s_try g =>
+        rewrite lower_agrees g env
+          motive (λ z → {b_catch_false z ≡ b_catch_false (sinterp (slower g) env) : BVal})
+        in
+        refl
+      | s_uop op a =>
+        rewrite lower_agrees a env
+          motive (λ z → {apply_uop op z ≡ apply_uop op (sinterp (slower a) env) : BVal})
+        in
+        refl
+      | s_bop op a b =>
+        rewrite lower_agrees a env
+          motive (λ z → {apply_bop op z (seval b env) ≡ apply_bop op (sinterp (slower a) env) (sinterp (slower b) env) : BVal})
+        in
+        rewrite lower_agrees b env
+          motive (λ z → {apply_bop op (sinterp (slower a) env) z ≡ apply_bop op (sinterp (slower a) env) (sinterp (slower b) env) : BVal})
+        in
+        refl
+      | s_top op a b c =>
+        rewrite lower_agrees a env
+          motive (λ z → {apply_top op z (seval b env) (seval c env) ≡ apply_top op (sinterp (slower a) env) (sinterp (slower b) env) (sinterp (slower c) env) : BVal})
+        in
+        rewrite lower_agrees b env
+          motive (λ z → {apply_top op (sinterp (slower a) env) z (seval c env) ≡ apply_top op (sinterp (slower a) env) (sinterp (slower b) env) (sinterp (slower c) env) : BVal})
+        in
+        rewrite lower_agrees c env
+          motive (λ z → {apply_top op (sinterp (slower a) env) (sinterp (slower b) env) z ≡ apply_top op (sinterp (slower a) env) (sinterp (slower b) env) (sinterp (slower c) env) : BVal})
+        in
+        refl
+
+def frag_one : run SExpr := s_int (toI64 1)
+
+def frag_two : run SExpr := s_int (toI64 2)
+
+def frag_sum : run SExpr := s_bop o_add frag_one frag_two
+
+def frag_sum_val : run BVal := seval frag_sum env_nil
+
+def frag_sum_ok : evidence {frag_sum_val ≡ b_int (toI64 3) : BVal} := refl
+
+def frag_let : run SExpr :=
+  s_let frag_one (s_bop o_add (s_var 0) frag_two)
+
+def frag_let_ok : evidence {seval frag_let env_nil ≡ b_int (toI64 3) : BVal} := refl
+
+def frag_try_bad : run SExpr :=
+  s_try (s_bop o_div frag_one (s_int (toI64 0)))
+
+def frag_try_ok : evidence {seval frag_try_bad env_nil ≡ b_atom "false" : BVal} := refl
