@@ -1,10 +1,17 @@
 # Changelog
 
-## 0.29.11
+## 0.29.12
 
 `agda/Muro/Descent.agda` and `agda/Muro/DescentAccept.agda` (`--safe --without-K`) add nullary `WBool` (`word wbool []`, `d-wbool`, `iw-wbool`) to the `Descends` and `InWalk` descent walks, extending `dh`, `CallsD`, `callsD`, `CallBelowD`, `callBelowD`, `inWalk-Frag`, `hasMData`, `checkTy-elab`, `fromInf` (`wbool-done`), `fromAt`, `fromTy`, `fromCtorSpine`, and `fromArmPi` over it, with closed acceptance certificates `wbool-rec-accepted`, `wbool-rec-accepted-frag`, and `wbool-tyfam-accepted`. `InWalk` now covers every inductive former of `Muro.Frag` except the `F32` scalars (`f-f32ty`, `f-f32`) and path, Kan, and interval terms (`f-ivl`, `f-i0`, `f-i1`, `f-pathP`, `f-plam`, `f-papp`, `f-coe`, `f-hcom`), with `hasMData iw-wbool ≡ false` so both `accepted-single` and `accepted-single-frag` cover bodies and types mentioning nullary `WBool`. Coinductive forms (`ν`, `unfold`, `uncons`) stay with `Muro.Productive`; path, Kan, and interval terms, other machine words, `I64`, `F32` scalars, and `Tensor` stay outside `InWalk`. Descent-implies-termination, mutual blocks, `[self]` component derivation, evaluation termination, normalisation, and `Empty-evid` remain open.
 
-- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.11. `emit-examples.digest` is regenerated for the headers carrying 0.29.11.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.12. `emit-examples.digest` is regenerated for the headers carrying 0.29.12.
+
+## 0.29.11
+
+Accepts `wsome <literal>` and `wnone` literal arguments for `Opt A` parameters in `muro run` (and `mix muro.run`), including word `Opt`, general `Opt`, and nested forms such as `wsome (wsome 3)` and `wsome wnone` (#541).
+
+- **Argument parsing and dependent-type unfolding (`lib/muro/run.ex`, `lib/muro/cli/run.ex`, `manual/run.md`).** Extends `parse_literal/5` with `parse_opt_literal/6`, `split_opt_literal/2`, and quote-aware balanced parenthesis unwrapping (`unwrap_parens/1`) so inner literals go through the same range and format checks as direct arguments of type `A`. Collects atoms nested inside `wsome` values for dependent parameters and formatting (`collect_atoms/2`), reduces `{:mopt, ...}` matches in `unfold_type/3` on known `wsome`/`wnone` scrutinees, and updates `muro help run` and [Run](manual/run.md).
+- **Tests and digest (`test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Covers word and general `Opt`, 2- and 3-level nesting, spec aliases, dependent parameter types over `Opt`, inner literal types (`Nat`, `U8`, `I64`, `WBool`, `Unit`, `Atom`, `String`, `Bytes`, `Bool`, `List`, `Rq`, `Iv`), malformed and out-of-range refusals, and regenerates `emit-examples.digest` for the headers carrying 0.29.11.
 
 ## 0.29.10
 
