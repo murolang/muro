@@ -1,6 +1,8 @@
 defmodule Muro.AgreeTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureIO
+
   alias Muro.{Agree, Parser, Prelude}
 
   test "a session is outside the compared language" do
@@ -177,5 +179,286 @@ defmodule Muro.AgreeTest do
     assert bad =~ "0 mismatch, 1 bad\n"
   end
 
+  test "--jobs rejects zero, a negative, and a non-integer" do
+    for args <- [
+          ["--jobs", "0"],
+          ["--jobs", "-2"],
+          ["--jobs", "no"],
+          ["--jobs"],
+          ["--jobs", "1.5"]
+        ] do
+      assert_raise Mix.Error, ~r/usage: mix muro\.agree \[--checker PATH\]/, fn ->
+        Mix.Tasks.Muro.Agree.run(args)
+      end
+    end
+
+    assert {:error, msg} = Agree.run(jobs: 0, paths: ["x.muro"])
+    assert msg =~ "jobs must be a positive integer\n"
+    assert {:error, "jobs must be a positive integer\n"} = Agree.run(jobs: "2", paths: ["x.muro"])
+  end
+
+  test "jobs 1, jobs 2, and the default report the same rows" do
+    # Books stay under the project. An absolute path outside it loses its
+    # leading slash in the report path and then does not load.
+    dir = Path.join(File.cwd!(), "tmp/muro-agree-jobs-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      books = sample_books(dir)
+      allow = Path.join(dir, "allow.txt")
+      File.write!(allow, "# none\n")
+      checker = slow_checker(dir)
+
+      base = [paths: books, allow: allow, checker: checker]
+
+      reset_probe(dir)
+      one = report!(Keyword.put(base, :jobs, 1))
+      assert max_seen(dir) == 1
+
+      reset_probe(dir)
+      two = report!(Keyword.put(base, :jobs, 2))
+      assert max_seen(dir) >= 2
+      assert two == one
+
+      paths = sigs(dir)
+      assert length(paths) == 3
+      assert Enum.uniq(paths) == paths
+      pid = System.pid()
+
+      for path <- paths do
+        assert Path.basename(path) =~ ~r/^muro-agree-#{pid}-\d+\.sig$/
+        refute File.exists?(path)
+      end
+
+      reset_probe(dir)
+      assert report!(base) == one
+      assert max_seen(dir) >= 2
+
+      accepts =
+        one
+        |> String.split("\n", trim: true)
+        |> Enum.filter(&String.starts_with?(&1, "accept "))
+
+      assert accepts == Enum.sort(accepts)
+      assert one =~ "not-covered "
+      assert one =~ "4 books: 3 accept, 0 refuse, 1 not-covered, 0 mismatch, 0 bad\n"
+
+      reset_probe(dir)
+
+      task_out =
+        capture_task([
+          "--jobs",
+          "1",
+          "--checker",
+          checker,
+          "--allow",
+          allow
+          | books
+        ])
+
+      assert task_out =~ "4 books: 3 accept, 0 refuse, 1 not-covered, 0 mismatch, 0 bad\n"
+      assert max_seen(dir) == 1
+
+      reset_probe(dir)
+
+      task_two =
+        capture_task([
+          "--jobs",
+          "2",
+          "--checker",
+          checker,
+          "--allow",
+          allow
+          | books
+        ])
+
+      assert report_lines(task_two) == report_lines(task_out)
+      assert max_seen(dir) >= 2
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  test "a failing checker is a bad row and the signature file is removed" do
+    dir = Path.join(File.cwd!(), "tmp/muro-agree-bad-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      book = Path.join(dir, "one.muro")
+      File.write!(book, "def id : run Nat := 0\n")
+      allow = Path.join(dir, "allow.txt")
+      File.write!(allow, "# none\n")
+      log = Path.join(dir, "log")
+
+      checker =
+        install_checker(dir, """
+        #!/bin/sh
+        printf '%s\\n' "$1" >> #{shell_quote(log)}
+        exit 1
+        """)
+
+      assert {:error, text} =
+               quiet(fn ->
+                 Agree.run(paths: [book], allow: allow, checker: checker, jobs: 2)
+               end)
+
+      assert text =~ "bad "
+      assert text =~ "checker failed"
+      assert text =~ "0 mismatch, 1 bad\n"
+      [sig] = sigs_file(log)
+      assert Path.basename(sig) =~ ~r/^muro-agree-#{System.pid()}-\d+\.sig$/
+      refute File.exists?(sig)
+
+      plain = Path.join(dir, "plain")
+      File.write!(plain, "not a program\n")
+      File.chmod!(plain, 0o644)
+
+      assert {:error, refused} =
+               quiet(fn ->
+                 Agree.run(paths: [book], allow: allow, checker: plain, jobs: 2)
+               end)
+
+      assert refused =~ "bad "
+      assert refused =~ "1 bad\n"
+      refute refused =~ "\naccept "
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  test "a worker exit is a bad row for that book" do
+    {0, row} =
+      Agree.stream_row({:exit, {{{:not_covered, "examples/a.muro", "session"}, 0}, :boom}})
+
+    assert {:error, text} = Agree.gate([row], [])
+    assert text =~ "bad examples/a.muro worker exited:"
+    assert text =~ "0 mismatch, 1 bad\n"
+
+    assert {1, {:ok_row, :kept}} = Agree.stream_row({:ok, {1, {:ok_row, :kept}}})
+  end
+
   defp nat_def(n), do: %{name: "n", mode: :run, type: :nat, body: {:nat, n}}
+
+  defp sample_books(dir) do
+    small = "def id : run Π (x : Nat) → Nat := λ (x : Nat) → x\n"
+
+    mid =
+      Enum.map_join(1..8, "\n", fn i -> "def m#{i} : run Nat := #{i}" end) <> "\n"
+
+    big =
+      Enum.map_join(1..40, "\n", fn i -> "def b#{i} : run Nat := #{i}" end) <> "\n"
+
+    books =
+      for {name, body} <- [{"a_small.muro", small}, {"b_big.muro", big}, {"c_mid.muro", mid}] do
+        path = Path.join(dir, name)
+        File.write!(path, body)
+        path
+      end
+
+    other = Path.join(dir, "d_other.muro")
+    File.write!(other, "this is not a book\n")
+    books ++ [other]
+  end
+
+  defp slow_checker(dir) do
+    log = shell_quote(Path.join(dir, "log"))
+    counts = shell_quote(Path.join(dir, "counts"))
+    root = shell_quote(dir)
+
+    install_checker(dir, """
+    #!/bin/sh
+    sig="$1"
+    printf '%s\\n' "$sig" >> #{log}
+    base=$(basename "$sig")
+    touch #{root}/running-"$base"
+    sleep 0.5
+    n=$(find #{root} -name 'running-*' | wc -l | tr -d ' ')
+    printf '%s\\n' "$n" >> #{counts}
+    rm -f #{root}/running-"$base"
+    test -f "$sig" || exit 4
+    printf 'accept\\n'
+    """)
+  end
+
+  defp install_checker(dir, body) do
+    path = Path.join(dir, "checker")
+    File.write!(path, body)
+    File.chmod!(path, 0o755)
+    path
+  end
+
+  defp shell_quote(path), do: "'" <> String.replace(path, "'", "'\\''") <> "'"
+
+  defp reset_probe(dir) do
+    File.rm(Path.join(dir, "log"))
+    File.rm(Path.join(dir, "counts"))
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        for name <- names, String.starts_with?(name, "running-") do
+          File.rm(Path.join(dir, name))
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp max_seen(dir) do
+    dir
+    |> Path.join("counts")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&String.to_integer/1)
+    |> Enum.max()
+  end
+
+  defp sigs(dir), do: sigs_file(Path.join(dir, "log"))
+
+  defp sigs_file(log) do
+    log
+    |> File.read!()
+    |> String.split("\n", trim: true)
+  end
+
+  defp report_lines(text) do
+    text
+    |> String.split("\n")
+    |> Enum.filter(fn line ->
+      String.starts_with?(line, "accept ") or String.starts_with?(line, "not-covered ") or
+        String.contains?(line, " books:")
+    end)
+  end
+
+  defp report!(opts) do
+    case quiet(fn -> Agree.run(opts) end) do
+      {:ok, text} -> text
+      {:error, text} -> flunk(text)
+    end
+  end
+
+  defp quiet(fun) do
+    parent = self()
+
+    capture_io(:stderr, fn ->
+      send(parent, {:quiet, fun.()})
+    end)
+
+    assert_received {:quiet, result}
+    result
+  end
+
+  defp capture_task(args) do
+    parent = self()
+
+    stdout =
+      capture_io(fn ->
+        capture_io(:stderr, fn ->
+          send(parent, {:task, Mix.Tasks.Muro.Agree.run(args)})
+        end)
+      end)
+
+    assert_received {:task, :ok}
+    stdout
+  end
 end

@@ -537,7 +537,7 @@ defmodule Muro.CheckJsonTest do
              0
   end
 
-  test "--json with --max-states fails each declaration whose search hits the bound" do
+  test "--json with --max-states reports unknown for each declaration whose search hits the bound" do
     on_exit(fn ->
       Application.delete_env(:muro, :family_search)
       Application.delete_env(:muro, :family_max_states)
@@ -558,10 +558,11 @@ defmodule Muro.CheckJsonTest do
     commands = "examples/keyed-commands.muro"
     {1, _, doc} = check(["--json", "--max-states", "5", commands])
     file = file!(doc, commands)
-    assert file["status"] == "failed"
+    assert file["status"] == "unknown"
     assert defn!(file, "commands")["status"] == "proved"
     defn = defn!(file, "earlier-first")
-    assert defn["status"] == "failed"
+    assert defn["status"] == "unknown"
+    assert defn["reason"] == "earlier-first" <> cap
     assert Enum.map(defn["messages"], & &1["text"]) == ["earlier-first" <> cap]
 
     rollback = "examples/keyed-rollback.muro"
@@ -569,16 +570,49 @@ defmodule Muro.CheckJsonTest do
     for flags <- [[], ["--family-search", "full"]] do
       {1, _, doc} = check(["--json", "--max-states", "5"] ++ flags ++ [rollback])
       file = file!(doc, rollback)
-      assert file["status"] == "failed"
+      assert file["status"] == "unknown"
       assert defn!(file, "rollout")["status"] == "proved"
       assert defn!(file, "some-front-before-worker")["status"] == "proved"
 
       for name <- ~w(front-before-worker worker-stays) do
         defn = defn!(file, name)
-        assert defn["status"] == "failed"
+        assert defn["status"] == "unknown"
+        assert defn["reason"] == name <> cap
         assert Enum.map(defn["messages"], & &1["text"]) == [name <> cap]
       end
     end
+  end
+
+  test "--json preserves source order of param declarations" do
+    path =
+      write!("param_order.muro", """
+      param p : run Nat
+      param p-is : evidence {p ≡ 0 : Nat}
+      def held : evidence {p ≡ 0 : Nat} := p-is
+      param q : run Nat
+      def after-q : run Nat := 0
+      """)
+
+    {1, _text, doc} = check(["--json", path])
+    file = file!(doc, path)
+    assert file["status"] == "failed"
+
+    assert Enum.map(file["definitions"], & &1["name"]) == [
+             "p",
+             "p-is",
+             "held",
+             "q",
+             "after-q"
+           ]
+  end
+
+  test "update check is skipped for --json invocations and lsp" do
+    assert Muro.CLI.skip_update_check?(["check", "--json", "a.muro"])
+    assert Muro.CLI.skip_update_check?(["check", "a.muro", "--json"])
+    assert Muro.CLI.skip_update_check?(["words", "--json"])
+    assert Muro.CLI.skip_update_check?(["lsp"])
+    refute Muro.CLI.skip_update_check?(["check", "a.muro"])
+    refute Muro.CLI.skip_update_check?(["--version"])
   end
 
   test "mix muro.check --json and the executable print the same document" do

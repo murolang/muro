@@ -1474,13 +1474,13 @@ defmodule Muro.FsmFamilyTest do
 
   defp compile_parent_path!(path, family) do
     parent = Module.concat(["FsmFam#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     assert src =~ "def new"
     assert src =~ "def arrive"
     assert src =~ "def resolved"
     assert src =~ "def check_trace"
     refute src =~ "GenServer"
-    refute src =~ "Muro."
+    refute src =~ ~r/Muro\.[A-Za-z_]/
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
 
     warnings =

@@ -172,7 +172,7 @@ defmodule MuroVisor.ExplorerLive do
       <span>{path_label(@path)}</span>
       <span id="book-stamp" hidden>{@stamp}</span>
       <button
-        :for={name <- ~w(otp fsm c rust zig)}
+        :for={name <- ~w(otp elixir c rust zig)}
         id={"backend-#{name}"}
         type="button"
         phx-click="backend"
@@ -555,7 +555,7 @@ defmodule MuroVisor.ExplorerLive do
   defp path_label(path), do: Path.basename(path)
 
   defp backend("otp"), do: :otp
-  defp backend("fsm"), do: :fsm
+  defp backend("elixir"), do: :elixir
   defp backend("c"), do: :c
   defp backend("rust"), do: :rust
   defp backend("zig"), do: :zig
