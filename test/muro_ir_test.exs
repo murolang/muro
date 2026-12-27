@@ -379,6 +379,71 @@ defmodule Muro.IRTest do
     assert {:error, "c:lambda: run lead"} = Muro.IR.elaborate(book)
   end
 
+  test "type_params: true records the pair layout on letp without changing other IR modes" do
+    path =
+      write_muro("""
+      import "std:list.muro"
+
+      def fromMatch : run Π (-A : Type) → Π (-B : Type) → Nat :=
+        λ (-A : Type) → λ (-B : Type) →
+          let (a, f) =
+            (match 0 motive (λ _ → Nat × (Nat → List B))
+              | 0 => (0, λ (_ : Nat) → nil)
+              | suc _ => (1, λ (_ : Nat) → nil))
+          in a
+      """)
+
+    {:ok, book} = Muro.Load.file(path)
+    book = Muro.Prelude.for_emit(book)
+    expected_pair = {:pair, :nat, {:fn, :nat, {:data, "List", [{:tparam, "B"}]}}}
+
+    assert {:ok, typed} = Muro.IR.elaborate(book, closures: true, type_params: true)
+    assert {:ok, closed} = Muro.IR.elaborate(book, closures: true)
+
+    assert {:letp, "a", "f", ^expected_pair, {:match, :ze, :nat, _}, {:var, "a"}} =
+             fun_body(typed, "fromMatch")
+
+    assert {:letp, "a", "f", {:match, :ze, :nat, _}, {:var, "a"}} =
+             fun_body(closed, "fromMatch")
+
+    norm_typed = Muro.IR.normalize_fun(Enum.find(typed, &(&1.name == "fromMatch")))
+
+    assert {:letp, "a", "f", ^expected_pair, {:match, :ze, :nat, _}, {:var, "a"}} =
+             norm_typed.body
+
+    munit_book =
+      book ++
+        [
+          %{
+            name: "fromUnit",
+            mode: :run,
+            type: {:pi, :erased, :typ, "B", :nat},
+            body:
+              {:lam, :erased, :typ, "B",
+               {:letp,
+                {:munit, :one, "_",
+                 {:prod, :nat, {:pi, :affine, :nat, "_", {:app, {:var, "List"}, {:var, "B"}}}},
+                 {:pair, :ze, {:lam, :affine, :nat, "_", {:var, "nil"}}}}, "a", "f", {:var, "a"}}}
+          }
+        ]
+
+    assert {:ok, typed_unit} = Muro.IR.elaborate(munit_book, closures: true, type_params: true)
+
+    assert {:letp, "a", "f", ^expected_pair, {:let, _, :unit, :affine, :tt, _}, {:var, "a"}} =
+             fun_body(typed_unit, "fromUnit")
+
+    plain_path =
+      write_muro("""
+      def first : run Π (p : Nat × Nat) → Nat :=
+        λ (p : Nat × Nat) → let (a, b) = p in a
+      """)
+
+    {:ok, plain_book} = Muro.Load.file(plain_path)
+    plain_book = Muro.Prelude.for_emit(plain_book)
+    assert {:ok, plain} = Muro.IR.elaborate(plain_book)
+    assert fun_body(plain, "first") == {:letp, "a", "b", {:var, "p"}, {:var, "a"}}
+  end
+
   defp closure_funs(src) do
     {:ok, book} = Muro.Load.file(write_muro(src))
     book = Muro.Prelude.for_emit(book)
