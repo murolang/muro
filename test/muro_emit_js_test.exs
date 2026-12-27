@@ -2590,6 +2590,197 @@ defmodule Muro.EmitJSTest do
   end
 
   @tag skip: @node_skip
+  @tag timeout: 120_000
+  test "a global spec spelled like the data parameter stays that global spec" do
+    dir = tmp()
+
+    write_book(dir, "collide", """
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def G32 : spec Type := Id U32
+    def G64 : spec Type := Id U64
+
+    def PairG : spec Π (-A : Type) → Type := λ (-A : Type) → G32 × A
+    def SG : spec Π (-A : Type) → Type := λ (-A : Type) → Stream G32
+    def SG64 : spec Π (-A : Type) → Type := λ (-A : Type) → Stream G64
+
+    data BoxG (G32 : Type) : Type where
+      mkG : PairG G32 → BoxG G32
+
+    data BoxH (A : Type) : Type where
+      mkH : PairG A → BoxH A
+
+    data StrG (G32 : Type) : Type where
+      mksg : SG G32 → StrG G32
+
+    data StrH (A : Type) : Type where
+      mksh : SG A → StrH A
+
+    data Str64 (G64 : Type) : Type where
+      mk64 : SG64 G64 → Str64 G64
+
+    data Str64H (A : Type) : Type where
+      mk64h : SG64 A → Str64H A
+
+    def wide32 : run U32 := toU32 256
+    def wide64 : run U64 := toU64 1099511627776
+    def byte : run U8 := toU8 7
+
+    def boxedG : run BoxG U8 := mkG (wide32, byte)
+    def fstG : run Π (b : BoxG U8) → U32 :=
+      λ (b : BoxG U8) →
+        match b motive (λ (_ : BoxG U8) → U32)
+          | mkG p => let (w, _a) = p in w
+    def sndG : run Π (b : BoxG U8) → U8 :=
+      λ (b : BoxG U8) →
+        match b motive (λ (_ : BoxG U8) → U8)
+          | mkG p => let (_w, a) = p in a
+
+    def boxedH : run BoxH U8 := mkH (wide32, byte)
+    def fstH : run Π (b : BoxH U8) → U32 :=
+      λ (b : BoxH U8) →
+        match b motive (λ (_ : BoxH U8) → U32)
+          | mkH p => let (w, _a) = p in w
+
+    def strG : run StrG U8 := mksg (unfold wide32 (λ (+ k : U32) → (k, k)))
+    def headG : run Π (b : StrG U8) → U32 :=
+      λ (b : StrG U8) →
+        match b motive (λ (_ : StrG U8) → U32)
+          | mksg s => let (h, _t) = uncons s in h
+
+    def strH : run StrH U8 := mksh (unfold wide32 (λ (+ k : U32) → (k, k)))
+    def headH : run Π (b : StrH U8) → U32 :=
+      λ (b : StrH U8) →
+        match b motive (λ (_ : StrH U8) → U32)
+          | mksh s => let (h, _t) = uncons s in h
+
+    def str64 : run Str64 U8 := mk64 (unfold wide64 (λ (+ k : U64) → (k, k)))
+    def head64 : run Π (b : Str64 U8) → U64 :=
+      λ (b : Str64 U8) →
+        match b motive (λ (_ : Str64 U8) → U64)
+          | mk64 s => let (h, _t) = uncons s in h
+
+    def str64H : run Str64H U8 := mk64h (unfold wide64 (λ (+ k : U64) → (k, k)))
+    def head64H : run Π (b : Str64H U8) → U64 :=
+      λ (b : Str64H U8) →
+        match b motive (λ (_ : Str64H U8) → U64)
+          | mk64h s => let (h, _t) = uncons s in h
+    """)
+
+    path = Path.join(dir, "collide.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    assert types =~ """
+           export type BoxG<G32> =
+             | { readonly tag: "mkG"; readonly fields: readonly [Pair<U32, G32>] };
+           """
+
+    assert types =~ """
+           export type BoxH<A> =
+             | { readonly tag: "mkH"; readonly fields: readonly [Pair<U32, A>] };
+           """
+
+    assert types =~ """
+           export type StrG<G32> =
+             | { readonly tag: "mksg"; readonly fields: readonly [Stream<U32>] };
+           """
+
+    assert types =~ """
+           export type StrH<A> =
+             | { readonly tag: "mksh"; readonly fields: readonly [Stream<U32>] };
+           """
+
+    assert types =~ """
+           export type Str64<G64> =
+             | { readonly tag: "mk64"; readonly fields: readonly [unknown] };
+           """
+
+    assert types =~ """
+           export type Str64H<A> =
+             | { readonly tag: "mk64h"; readonly fields: readonly [unknown] };
+           """
+
+    refute types =~ "Pair<G32, G32>"
+    refute types =~ "Stream<G32>"
+    refute types =~ "Stream<G64>"
+    assert source =~ "asUintN(32,"
+    assert types =~ "export function fstG(b: BoxG<U8>): U32;"
+    assert types =~ "export function headG(b: StrG<U8>): U32;"
+    assert types =~ "export function head64(b: Str64<U8>): U64;"
+
+    File.write!(Path.join(dir, "_drv_collide.mjs"), """
+    import * as M from "./collide.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+    function headOf(s) {
+      return M.muro__uncons(s)[0];
+    }
+    function hostStream(n) {
+      return { seed: n, env: null, step: function (_env, seed) { return [seed, seed]; } };
+    }
+
+    const g = M.boxedG();
+    eq("boxedG0", g.fields[0][0], 256n);
+    eq("boxedG1", g.fields[0][1], 7n);
+    eq("boxedG0_1", g.fields[0][0] + 1n, 257n);
+    eq("fstG", M.fstG(g), 256n);
+    eq("sndG", M.sndG(g), 7n);
+    eq("fstIn", M.fstG({ tag: "mkG", fields: [[256n, 7n]] }), 256n);
+    eq("sndIn", M.sndG({ tag: "mkG", fields: [[256n, 7n]] }), 7n);
+    eq("fstH", M.fstH(M.boxedH()), 256n);
+    eq("fstHIn", M.fstH({ tag: "mkH", fields: [[256n, 7n]] }), 256n);
+
+    const sg = M.strG();
+    eq("strG", headOf(sg.fields[0]), 256n);
+    eq("strG1", headOf(sg.fields[0]) + 1n, 257n);
+    eq("headG", M.headG(sg), 256n);
+    eq("headIn", M.headG({ tag: "mksg", fields: [hostStream(256n)] }), 256n);
+    eq("strH", headOf(M.strH().fields[0]), 256n);
+    eq("headH", M.headH({ tag: "mksh", fields: [hostStream(256n)] }), 256n);
+
+    const s64 = M.str64();
+    eq("str64", headOf(s64.fields[0]), 1099511627776n);
+    eq("str64_1", headOf(s64.fields[0]) + 1n, 1099511627777n);
+    eq("head64", M.head64(s64), 1099511627776n);
+    eq("head64In", M.head64({ tag: "mk64", fields: [hostStream(1n << 40n)] }), 1099511627776n);
+    eq("str64H", headOf(M.str64H().fields[0]), 1099511627776n);
+    eq("head64H", M.head64H({ tag: "mk64h", fields: [hostStream(1n << 40n)] }), 1099511627776n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_collide.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+
+    {_js, ex, mod} = load_pair(path)
+    assert apply(mod, fun_atom(ex, "fstG"), [apply(mod, fun_atom(ex, "boxedG"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "sndG"), [apply(mod, fun_atom(ex, "boxedG"), [])]) == 7
+    assert apply(mod, fun_atom(ex, "fstH"), [apply(mod, fun_atom(ex, "boxedH"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "headG"), [apply(mod, fun_atom(ex, "strG"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "headH"), [apply(mod, fun_atom(ex, "strH"), [])]) == 256
+
+    assert apply(mod, fun_atom(ex, "head64"), [apply(mod, fun_atom(ex, "str64"), [])]) ==
+             1_099_511_627_776
+
+    assert apply(mod, fun_atom(ex, "head64H"), [apply(mod, fun_atom(ex, "str64H"), [])]) ==
+             1_099_511_627_776
+  end
+
+  @tag skip: @node_skip
   @tag timeout: 180_000
   test "a million-step tail recursion agrees with Elixir" do
     dir = tmp()

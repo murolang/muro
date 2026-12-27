@@ -15,7 +15,8 @@ defmodule Muro.Emit.JS do
   while `U64` and `I64` stay unsigned `BigInt` residues.
   A spec alias is reduced before that boundary, including a spec
   function, a beta redex, and a constructor field that aliases a data
-  parameter. A type that does not reduce stays a bigint.
+  parameter. A global spec spelled like that parameter stays the global
+  spec. A type that does not reduce stays a bigint.
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
@@ -1313,8 +1314,11 @@ defmodule Muro.Emit.JS do
   defp field_applied(book, {:rwt, _, _, t}, args, subst),
     do: field_applied(book, t, args, subst)
 
-  defp field_applied(book, {:var, name}, args, subst), do: field_var(book, name, args, subst)
-  defp field_applied(book, {:def, name}, args, subst), do: field_var(book, name, args, subst)
+  defp field_applied(book, {:var, name}, args, subst),
+    do: field_var(book, :var, name, args, subst)
+
+  defp field_applied(book, {:def, name}, args, subst),
+    do: field_var(book, :def, name, args, subst)
 
   # A redex is an application whose head is a lambda. Reduce it, then
   # classify. `(λ B → Id B) A` at `U8` is `U8`.
@@ -1332,8 +1336,8 @@ defmodule Muro.Emit.JS do
   defp field_form(_book, {:word, :bool, []}, _subst), do: :wbool
   defp field_form(_book, {:word, {:optk, k}, []}, _subst), do: {:opt, rough_word(k)}
   defp field_form(book, {:word, :opt, [a]}, subst), do: {:opt, field_lay(book, a, subst)}
-  defp field_form(book, {:var, name}, subst), do: field_var(book, name, [], subst)
-  defp field_form(book, {:def, name}, subst), do: field_var(book, name, [], subst)
+  defp field_form(book, {:var, name}, subst), do: field_var(book, :var, name, [], subst)
+  defp field_form(book, {:def, name}, subst), do: field_var(book, :def, name, [], subst)
   defp field_form(book, {:ann, e, _}, subst), do: field_lay(book, e, subst)
   defp field_form(book, {:rwt, _, _, _, t}, subst), do: field_lay(book, t, subst)
   defp field_form(book, {:rwt, _, _, t}, subst), do: field_lay(book, t, subst)
@@ -1369,33 +1373,46 @@ defmodule Muro.Emit.JS do
   defp nu_field_subst({:nu, x, _body}, subst) when is_binary(x), do: Map.delete(subst, x)
   defp nu_field_subst(_ty, subst), do: subst
 
-  defp field_var(book, name, args, subst) do
+  # A named var in `subst` is the data parameter. A `{:def, name}` is
+  # still here after that parameter was substituted, so it is the global
+  # spec of the same spelling. Unfold the global. A name that reduction
+  # leaves neutral still uses `subst` (`stuck_param/2`).
+  defp field_var(book, :var, name, [], subst) do
     case Map.fetch(subst, name) do
-      {:ok, lay} when args == [] ->
-        lay
+      {:ok, lay} -> lay
+      :error -> field_global(book, :var, name, [], subst)
+    end
+  end
 
-      {:ok, _lay} ->
-        reduce_field(book, apply_head({:var, name}, args), subst)
+  defp field_var(book, :var, name, args, subst) do
+    case Map.fetch(subst, name) do
+      {:ok, _lay} -> reduce_field(book, apply_head({:var, name}, args), subst)
+      :error -> field_global(book, :var, name, args, subst)
+    end
+  end
 
-      :error ->
-        case data_decl(book, name) do
-          nil ->
-            reduce_field(book, apply_head({:var, name}, args), subst)
+  defp field_var(book, :def, name, args, subst),
+    do: field_global(book, :def, name, args, subst)
 
-          _d ->
-            if args == [] do
-              {:data, name}
-            else
-              {:data, name, Enum.map(args, &field_lay(book, &1, subst))}
-            end
+  defp field_global(book, kind, name, args, subst) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_field(book, apply_head({kind, name}, args), subst)
+
+      _d ->
+        if args == [] do
+          {:data, name}
+        else
+          {:data, name, Enum.map(args, &field_lay(book, &1, subst))}
         end
     end
   end
 
   # Substitute data parameters, reduce spec aliases and beta redexes,
   # then classify. `Id A` at `Box U8` is `U8`. A parameter that reduction
-  # leaves in place is the layout from `subst`. A term that does not
-  # reduce stays opaque, which keeps the bigint path.
+  # leaves in place is the layout from `subst`. A `{:def, name}` left
+  # after substitution is the global spec of that spelling. A term that
+  # does not reduce stays opaque, which keeps the bigint path.
   #
   # Substitution runs on the named term only. The weak-head result is de
   # Bruijn, and `to_db` would read a bound index as a definition name.
@@ -1456,7 +1473,10 @@ defmodule Muro.Emit.JS do
 
   defp subst_field(ty, subst) when map_size(subst) == 0, do: ty
   defp subst_field({:var, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
-  defp subst_field({:def, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
+
+  # A def survived parameter substitution. It is the global spec, even
+  # when the data parameter uses the same spelling. Leave it for reduction.
+  defp subst_field({:def, _name} = t, _subst), do: t
 
   defp subst_field({:pi, q, a, x, b}, subst) do
     {:pi, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
@@ -1488,7 +1508,9 @@ defmodule Muro.Emit.JS do
 
   defp subst_name(t, name, subst) do
     case Map.fetch(subst, name) do
-      {:ok, :opaque} -> t
+      # The original name would lower to the same def as a global spec.
+      # A stuck marker cannot, and it stays off the `U8` and `U32` path.
+      {:ok, :opaque} -> {:var, @stuck_ty}
       {:ok, lay} -> lay_term(lay)
       :error -> t
     end
@@ -4045,8 +4067,11 @@ defmodule Muro.Emit.JS do
   defp rough_applied(book, {:rwt, _, _, t}, args, tparams),
     do: rough_applied(book, t, args, tparams)
 
-  defp rough_applied(book, {:var, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(book, {:def, name}, args, tparams), do: var_lay(book, name, args, tparams)
+  defp rough_applied(book, {:var, name}, args, tparams),
+    do: var_lay(book, :var, name, args, tparams)
+
+  defp rough_applied(book, {:def, name}, args, tparams),
+    do: var_lay(book, :def, name, args, tparams)
 
   defp rough_applied(book, head, args, tparams) do
     reduce_decl(book, apply_head(head, args), tparams)
@@ -4065,8 +4090,8 @@ defmodule Muro.Emit.JS do
 
   defp rough_form(book, {:word, :opt, [a]}, tparams), do: {:opt, rough_lay(book, a, tparams)}
 
-  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, name, [], tparams)
-  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, name, [], tparams)
+  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, :var, name, [], tparams)
+  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, :def, name, [], tparams)
   defp rough_form(book, {:ann, e, _}, tparams), do: rough_lay(book, e, tparams)
   defp rough_form(book, {:rwt, _, _, _, t}, tparams), do: rough_lay(book, t, tparams)
   defp rough_form(book, {:rwt, _, _, t}, tparams), do: rough_lay(book, t, tparams)
@@ -4093,28 +4118,41 @@ defmodule Muro.Emit.JS do
   # A sort-Type parameter stays its name. An index is not a parameter:
   # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
   # of a parameter is reduced first, so `Id A` is that parameter.
-  defp var_lay(book, name, args, tparams) do
-    cond do
-      args == [] and MapSet.member?(tparams, name) ->
-        {:tyvar, name}
+  # A `{:def, name}` is a global spec. Reduction marks the parameter
+  # first, so a def that shares the parameter's spelling is not that
+  # parameter.
+  defp var_lay(book, :var, name, [], tparams) do
+    if MapSet.member?(tparams, name),
+      do: {:tyvar, name},
+      else: decl_global(book, :var, name, [], tparams)
+  end
 
-      MapSet.member?(tparams, name) ->
-        reduce_decl(book, apply_head({:var, name}, args), tparams)
+  defp var_lay(book, :var, name, args, tparams) do
+    if MapSet.member?(tparams, name) do
+      reduce_decl(book, apply_head({:var, name}, args), tparams)
+    else
+      decl_global(book, :var, name, args, tparams)
+    end
+  end
 
-      true ->
-        case data_decl(book, name) do
-          nil ->
-            reduce_decl(book, apply_head({:var, name}, args), tparams)
+  defp var_lay(book, :def, name, args, tparams),
+    do: decl_global(book, :def, name, args, tparams)
 
-          d ->
-            apply_data(book, d, args, tparams)
-        end
+  defp decl_global(book, kind, name, args, tparams) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_decl(book, apply_head({kind, name}, args), tparams)
+
+      d ->
+        apply_data(book, d, args, tparams)
     end
   end
 
   # Name the reduced field. `Id A` on `Box A` is the parameter `A`, and
   # `Id U8` is `U8`. A term that does not reduce keeps a `U8` or `U32`
   # layout when it has one, and `unknown` otherwise.
+  # The parameter is marked before `to_db`, which would otherwise write
+  # both the parameter and a global spec of the same spelling as `{:def, name}`.
   defp reduce_decl(book, ty, tparams) do
     case field_depth_enter() do
       :overflow ->
@@ -4123,20 +4161,103 @@ defmodule Muro.Emit.JS do
       :ok ->
         try do
           ty = strip_ty(ty)
-          reduced = strip_ty(boundary_whnf(ty, book))
+          marked = mark_params(ty, tparams)
+          reduced = strip_ty(boundary_whnf(marked, book))
 
-          if canon_ty(reduced) == canon_ty(ty) do
+          if canon_ty(reduced) == canon_ty(marked) do
             lay = small_layout(ty, book, MapSet.new())
-            if has_small?(lay, book), do: lay, else: decl_param(reduced, tparams)
+
+            if has_small?(lay, book),
+              do: lay,
+              else: decl_param(unmark_params(reduced, tparams), tparams)
           else
+            restored = unmark_params(reduced, tparams)
+
             # Same split as `reduce_field`: a `ν` stream keeps its element,
             # including a type parameter, and any other opaque weak-head
             # form falls through to `small_layout`.
-            reveal_reduced(seal_decl(rough_lay(book, reduced, tparams), book), reduced, book)
+            reveal_reduced(seal_decl(rough_lay(book, restored, tparams), book), restored, book)
           end
         after
           field_depth_leave()
         end
+    end
+  end
+
+  # Not a source spelling. `to_db` keeps it as a def, and reduction does
+  # not unfold it, so it stays distinct from a global spec.
+  @param_mark " muro__param:"
+
+  defp mark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: mark_free(ty, tparams, MapSet.new())
+  end
+
+  defp mark_free({:var, name}, tparams, bound) when is_binary(name) do
+    cond do
+      MapSet.member?(bound, name) -> {:var, name}
+      MapSet.member?(tparams, name) -> {:var, @param_mark <> name}
+      true -> {:var, name}
+    end
+  end
+
+  defp mark_free({:pi, q, a, x, b}, tparams, bound) do
+    {:pi, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:lam, q, a, x, b}, tparams, bound) do
+    {:lam, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:plam, x, b}, tparams, bound) do
+    {:plam, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:nu, x, b}, tparams, bound) when is_binary(x) do
+    {:nu, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:letp, e, a, b, t}, tparams, bound) do
+    next = bound |> bind_mark(a) |> bind_mark(b)
+    {:letp, mark_free(e, tparams, bound), a, b, mark_free(t, tparams, next)}
+  end
+
+  defp mark_free(t, tparams, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&mark_free(&1, tparams, bound)) |> List.to_tuple()
+  end
+
+  defp mark_free(t, tparams, bound) when is_list(t),
+    do: Enum.map(t, &mark_free(&1, tparams, bound))
+
+  defp mark_free(t, _tparams, _bound), do: t
+
+  defp bind_mark(bound, x) when is_binary(x), do: MapSet.put(bound, x)
+  defp bind_mark(bound, _x), do: bound
+
+  defp unmark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: unmark_free(ty, tparams)
+  end
+
+  defp unmark_free({:var, name}, tparams) when is_binary(name),
+    do: restore_mark(:var, name, tparams)
+
+  defp unmark_free({:def, name}, tparams) when is_binary(name),
+    do: restore_mark(:def, name, tparams)
+
+  defp unmark_free(t, tparams) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&unmark_free(&1, tparams)) |> List.to_tuple()
+  end
+
+  defp unmark_free(t, tparams) when is_list(t), do: Enum.map(t, &unmark_free(&1, tparams))
+  defp unmark_free(t, _tparams), do: t
+
+  # A marker is the parameter, whichever head reduction left. Any other
+  # name keeps the head it arrived with, so a global def stays a def.
+  defp restore_mark(kind, name, tparams) do
+    if String.starts_with?(name, @param_mark) do
+      orig = String.replace_prefix(name, @param_mark, "")
+      if MapSet.member?(tparams, orig), do: {:var, orig}, else: {kind, name}
+    else
+      {kind, name}
     end
   end
 
@@ -4182,9 +4303,11 @@ defmodule Muro.Emit.JS do
 
   defp decl_visible?(_lay, _book), do: false
 
+  # A var in `tparams` is the parameter. A def of that spelling is the
+  # global spec, which reduction would have unfolded when it has a body.
   defp decl_param(ty, tparams) do
     case spine(strip_ty(ty), []) do
-      {{kind, name}, []} when kind in [:var, :def] and is_binary(name) ->
+      {{:var, name}, []} when is_binary(name) ->
         if MapSet.member?(tparams, name), do: {:tyvar, name}, else: :opaque
 
       _ ->
