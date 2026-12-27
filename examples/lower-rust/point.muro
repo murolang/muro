@@ -1,0 +1,118 @@
+-- Lowered from Rust (point.rs) by muro lower --from rust.
+-- Semantics: pure total subset with explicit wrapping/checked integer ops.
+
+data Point : Type where
+  mk-point : Π (+ x : I64) → Π (+ y : I64) → Point
+
+data Span : Type where
+  mk-span : Π (+ f0 : U64) → Π (+ f1 : U64) → Span
+
+def origin-x : run I64 :=
+  toI64 0
+
+def get-x : run Π (+ p : Point) → I64 :=
+  λ (+ p : Point) →
+    match p motive (λ _ → I64)
+      | mk-point f _ => f
+
+def get-y : run Π (+ p : Point) → I64 :=
+  λ (+ p : Point) →
+    match p motive (λ _ → I64)
+      | mk-point _ f => f
+
+def set-x : run Π (+ p : Point) → Π (+ x : I64) → Point :=
+  λ (+ p : Point) → λ (+ x : I64) →
+    mk-point x (match p motive (λ _ → I64)
+      | mk-point _ f => f)
+
+def set-y : run Π (+ p : Point) → Π (+ y : I64) → Point :=
+  λ (+ p : Point) → λ (+ y : I64) →
+    ((λ (+ base : Point) → ((λ (+ r : Point) → r) (mk-point (match base motive (λ _ → I64)
+      | mk-point f _ => f) y))) p)
+
+def translate : run Π (+ p : Point) → Π (+ dx : I64) → Π (+ dy : I64) → Point :=
+  λ (+ p : Point) → λ (+ dx : I64) → λ (+ dy : I64) →
+    mk-point (addi (match p motive (λ _ → I64)
+      | mk-point f _ => f) dx) (addi (match p motive (λ _ → I64)
+      | mk-point _ f => f) dy)
+
+def swap-coords : run Π (+ p : Point) → I64 × I64 :=
+  λ (+ p : Point) →
+    ((λ (+ v : Point) → match v motive (λ _ → I64 × I64)
+      | mk-point x y => (y, x)) p)
+
+def span-width : run Π (+ s : Span) → U64 :=
+  λ (+ s : Span) →
+    match (lei (match s motive (λ _ → U64)
+      | mk-span f _ => f) (match s motive (λ _ → U64)
+      | mk-span _ f => f)) motive (λ _ → U64)
+      | wtrue => subi (match s motive (λ _ → U64)
+      | mk-span _ f => f) (match s motive (λ _ → U64)
+      | mk-span f _ => f)
+      | wfalse => toU64 0
+
+def add-wrap-u64 : run Π (+ a : U64) → Π (+ b : U64) → U64 :=
+  λ (+ a : U64) → λ (+ b : U64) →
+    addi a b
+
+def neg-wrap-i64 : run Π (+ x : I64) → I64 :=
+  λ (+ x : I64) →
+    subi (toI64 0) x
+
+def add-checked-u64 : run Π (+ a : U64) → Π (+ b : U64) → Opt U64 :=
+  λ (+ a : U64) → λ (+ b : U64) →
+    addc a b
+
+def safe-div-i64 : run Π (+ a : I64) → Π (+ b : I64) → Opt I64 :=
+  λ (+ a : I64) → λ (+ b : I64) →
+    divi a b
+
+def tag-code : run Π (+ code : U8) → U8 :=
+  λ (+ code : U8) →
+    match (eqi code (toU8 0)) motive (λ _ → U8)
+      | wtrue => toU8 10
+      | wfalse => (
+        match (eqi code (toU8 1)) motive (λ _ → U8)
+          | wtrue => toU8 20
+          | wfalse => addi code (toU8 1))
+
+-- Laws from point.laws
+
+def set-x-keeps-y : evidence Π (+ p : Point) → Π (+ nx : I64) → {get-y (set-x p nx) ≡ get-y p : I64} :=
+  λ (+ p : Point) → λ (+ nx : I64) →
+    match p motive (λ q → {get-y (set-x q nx) ≡ get-y q : I64})
+      | mk-point x y => refl
+
+def set-x-sets-x : evidence Π (+ p : Point) → Π (+ nx : I64) → {get-x (set-x p nx) ≡ nx : I64} :=
+  λ (+ p : Point) → λ (+ nx : I64) →
+    match p motive (λ q → {get-x (set-x q nx) ≡ nx : I64})
+      | mk-point x y => refl
+
+def set-y-keeps-x : evidence Π (+ p : Point) → Π (+ ny : I64) → {get-x (set-y p ny) ≡ get-x p : I64} :=
+  λ (+ p : Point) → λ (+ ny : I64) →
+    match p motive (λ q → {get-x (set-y q ny) ≡ get-x q : I64})
+      | mk-point x y => refl
+
+def translate-example : evidence {translate (mk-point (toI64 10) (toI64 20)) (toI64 18446744073709551613) (toI64 5) ≡ mk-point (toI64 7) (toI64 25) : Point} := refl
+
+def swap-example : evidence {swap-coords (mk-point (toI64 3) (toI64 9)) ≡ (toI64 9, toI64 3) : I64 × I64} := refl
+
+def span-width-ok : evidence {span-width (mk-span (toU64 4) (toU64 10)) ≡ toU64 6 : U64} := refl
+
+def span-width-inverted : evidence {span-width (mk-span (toU64 10) (toU64 4)) ≡ toU64 0 : U64} := refl
+
+def wrap-u64-overflow : evidence {add-wrap-u64 (toU64 18446744073709551615) (toU64 1) ≡ toU64 0 : U64} := refl
+
+def neg-i64-min-wraps : evidence {neg-wrap-i64 (toI64 9223372036854775808) ≡ toI64 9223372036854775808 : I64} := refl
+
+def checked-u64-overflow : evidence {add-checked-u64 (toU64 18446744073709551615) (toU64 1) ≡ wnone : Opt U64} := refl
+
+def checked-u64-fits : evidence {add-checked-u64 (toU64 40) (toU64 2) ≡ wsome (toU64 42) : Opt U64} := refl
+
+def div-by-zero-none : evidence {safe-div-i64 (toI64 10) (toI64 0) ≡ wnone : Opt I64} := refl
+
+def div-min-by-neg1-none : evidence {safe-div-i64 (toI64 9223372036854775808) (toI64 18446744073709551615) ≡ wnone : Opt I64} := refl
+
+def tag-code-zero : evidence {tag-code (toU8 0) ≡ toU8 10 : U8} := refl
+
+def tag-code-wrap : evidence {tag-code (toU8 255) ≡ toU8 0 : U8} := refl

@@ -754,8 +754,8 @@ defmodule Muro.EmitPythonTest do
     assert suite =~ "_MURO_IMPL_DEFAULT = \"word_kind\""
     assert suite =~ "_MURO_IMPL_ENV = \"MURO_IMPL_WORD_KIND\""
 
-    assert_raise Mix.Error, ~r/unknown backend: cobol/, fn ->
-      Mix.Tasks.Muro.Emit.run([path, "--backend", "cobol"])
+    assert_raise Mix.Error, ~r/unknown backend: no-such/, fn ->
+      Mix.Tasks.Muro.Emit.run([path, "--backend", "no-such"])
     end
 
     assert_raise Mix.Error, ~r/--imports is only valid/, fn ->

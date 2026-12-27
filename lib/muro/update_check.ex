@@ -12,20 +12,22 @@ defmodule Muro.UpdateCheck do
 
     * `draft` and `prerelease` are both false.
     * `tag_name` is a final SemVer version strictly above this one.
-    * `assets` lists `muro-<version>-<os>-<arch>` for this host, and
-      that asset is fully uploaded. The release workflow creates the
-      GitHub release first and attaches the binaries after its smoke
-      test, so `releases/latest` can name a version whose binaries are
-      not there yet. That version is not announced. When the OS or CPU
-      is not one of the four released targets, any uploaded
-      `muro-<version>-*` binary counts.
+    * `assets` lists `muro-<version>-<os>-<arch>` (with `.exe` on
+      Windows) for this host, and that asset is fully uploaded. The
+      release workflow creates the GitHub release and attaches the
+      binaries only after its smoke tests, so `releases/latest` can
+      name a version whose binaries are not there yet. That version is
+      not announced. When the OS or CPU is not one of the five released
+      targets, any uploaded `muro-<version>-*` binary counts.
 
   Everything else is silent: no network, DNS failure, a timeout, a
   non-200 answer (a rate limit is a 403), a body that is not JSON, a
   read-only or missing cache directory.
 
   The answer is cached for one hour in `$XDG_CACHE_HOME/muro/update-check`
-  (`~/.cache/muro/update-check` when that is unset). A fresh cache makes
+  (`~/.cache/muro/update-check` when that is unset, or
+  `%LOCALAPPDATA%\\muro\\update-check` / `%USERPROFILE%\\.cache\\muro\\update-check`
+  on Windows). A fresh cache makes
   no request. `MURO_NO_UPDATE_CHECK` and `CI` both turn the check off
   for any value except empty, `0`, `false`, `no`, and `off`. It runs
   only in the executable, never under Mix or in a host application
@@ -167,7 +169,7 @@ defmodule Muro.UpdateCheck do
           for %{"name" => name} = asset <- assets, is_binary(name), uploaded?(asset), do: name
 
         case target do
-          {os, arch} -> "#{prefix}#{os}-#{arch}" in names
+          {os, arch} -> asset_name(version, {os, arch}) in names
           nil -> Enum.any?(names, &binary_asset?(&1, prefix))
         end
 
@@ -175,6 +177,9 @@ defmodule Muro.UpdateCheck do
         false
     end
   end
+
+  defp asset_name(version, {:windows, arch}), do: "muro-#{version}-windows-#{arch}.exe"
+  defp asset_name(version, {os, arch}), do: "muro-#{version}-#{os}-#{arch}"
 
   defp binary_asset?(name, prefix) do
     String.starts_with?(name, prefix) and not String.ends_with?(name, ".sha256")
@@ -185,14 +190,15 @@ defmodule Muro.UpdateCheck do
   defp uploaded?(_asset), do: true
 
   @doc false
-  # The release asset suffix for this host, or nil when it is not one
-  # of the four released targets.
+  # The release asset target for this host, or nil when it is not one
+  # of the five released targets.
   def target(
         os \\ :os.type(),
-        arch \\ List.to_string(:erlang.system_info(:system_architecture))
+        arch \\ List.to_string(:erlang.system_info(:system_architecture)),
+        wordsize \\ :erlang.system_info(:wordsize)
       ) do
     with {:ok, os} <- target_os(os),
-         {:ok, arch} <- target_arch(arch) do
+         {:ok, arch} <- target_arch(os, arch, wordsize) do
       {os, arch}
     else
       _ -> nil
@@ -201,9 +207,25 @@ defmodule Muro.UpdateCheck do
 
   defp target_os({:unix, :darwin}), do: {:ok, :macos}
   defp target_os({:unix, :linux}), do: {:ok, :linux}
+  defp target_os({:win32, _}), do: {:ok, :windows}
   defp target_os(_other), do: :error
 
-  defp target_arch(arch) do
+  defp target_arch(:windows, arch, wordsize) do
+    cond do
+      String.starts_with?(arch, "x86_64") or String.starts_with?(arch, "amd64") ->
+        {:ok, :x86_64}
+
+      # Older Erlang/OTP Windows builds report "win32" on both 32-bit
+      # and 64-bit x86_64 ERTS; wordsize separates 64-bit from 32-bit.
+      arch == "win32" and wordsize == 8 ->
+        {:ok, :x86_64}
+
+      true ->
+        :error
+    end
+  end
+
+  defp target_arch(_os, arch, _wordsize) do
     cond do
       String.starts_with?(arch, "aarch64") or String.starts_with?(arch, "arm64") ->
         {:ok, :aarch64}
@@ -233,7 +255,7 @@ defmodule Muro.UpdateCheck do
   def cache_path(env \\ &System.get_env/1) do
     base =
       case env.("XDG_CACHE_HOME") do
-        dir when is_binary(dir) and dir != "" -> if Path.type(dir) == :absolute, do: dir
+        dir when is_binary(dir) and dir != "" -> if absolute_path?(dir), do: dir
         _ -> nil
       end
 
@@ -244,14 +266,32 @@ defmodule Muro.UpdateCheck do
           _ -> nil
         end
 
+    base =
+      base ||
+        case env.("LOCALAPPDATA") do
+          dir when is_binary(dir) and dir != "" -> if absolute_path?(dir), do: dir
+          _ -> nil
+        end
+
+    base =
+      base ||
+        case env.("USERPROFILE") do
+          profile when is_binary(profile) and profile != "" -> Path.join(profile, ".cache")
+          _ -> nil
+        end
+
     if base, do: Path.join([base, "muro", "update-check"])
+  end
+
+  defp absolute_path?(dir) do
+    Path.type(dir) == :absolute or Regex.match?(~r/\A[A-Za-z]:[\/\\]/, dir)
   end
 
   defp read_cache(nil, _now), do: :stale
 
   defp read_cache(path, now) do
     with {:ok, text} <- File.read(path),
-         [stamp, version, state] <- String.split(String.trim(text), "\n"),
+         [stamp, version, state] <- String.split(String.trim(text), ~r/\r?\n/),
          {at, ""} <- Integer.parse(stamp),
          true <- now - at >= 0 and now - at < @ttl_seconds,
          {:ok, latest} <- Version.parse(version),
