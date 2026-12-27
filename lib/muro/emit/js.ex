@@ -695,9 +695,349 @@ defmodule Muro.Emit.JS do
   end
 
   defp boundary?(fun, book) do
-    converts?(fun.ret, book) or
-      Enum.any?(fun.params, fn p -> converts?(Muro.IR.param_lay(p), book) end)
+    {lays, ret} = boundary_parts(fun, book)
+    converts?(ret, book) or Enum.any?(lays, &converts?(&1, book))
   end
+
+  # A spec alias is opaque in the IR image. U8 and U32 aliases still have
+  # to cross the host boundary as bigint, because the module stores them
+  # as Number. U64, I64, and Nat aliases are already bigint, so they keep
+  # the layout the image gave them.
+  defp boundary_parts(fun, book) do
+    ir_params = Enum.map(fun.params, &IR.param_lay/1)
+
+    case find_run(book, fun.name) do
+      nil ->
+        {ir_params, fun.ret}
+
+      d ->
+        {src_params, src_ret} = src_boundary(d.type, d.body)
+
+        if length(src_params) == length(ir_params) do
+          lays =
+            Enum.zip_with(ir_params, src_params, fn lay, src ->
+              refine_boundary(lay, src, book, MapSet.new())
+            end)
+
+          {lays, refine_boundary(fun.ret, src_ret, book, MapSet.new())}
+        else
+          {ir_params, fun.ret}
+        end
+    end
+  end
+
+  defp src_boundary(ty, body), do: src_peel(strip_ty(ty), strip_ty(body), [])
+
+  defp src_peel({:pi, q, a, _x, b}, {:lam, q2, _dom, _name, lam_body}, acc) do
+    if IR.erased_qty?(q) or IR.erased_qty?(q2) do
+      src_peel(strip_ty(b), strip_ty(lam_body), acc)
+    else
+      src_peel(strip_ty(b), strip_ty(lam_body), acc ++ [strip_ty(a)])
+    end
+  end
+
+  defp src_peel({:pi, q, a, _x, b}, body, acc) do
+    if IR.erased_qty?(q) do
+      src_peel(strip_ty(b), body, acc)
+    else
+      src_peel(strip_ty(b), body, acc ++ [strip_ty(a)])
+    end
+  end
+
+  defp src_peel(ty, _body, acc), do: {acc, ty}
+
+  defp refine_boundary(:opaque, ty, book, seen), do: opaque_reveal(ty, book, seen)
+
+  defp refine_boundary({:pair, a, b}, ty, book, seen) do
+    case prod_view(ty, book, seen) do
+      {sa, sb} ->
+        {:pair, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+
+      :none ->
+        {:pair, a, b}
+    end
+  end
+
+  defp refine_boundary({:opt, a}, ty, book, seen) do
+    case opt_view(ty, book, seen) do
+      {:ok, sa} -> {:opt, refine_boundary(a, sa, book, seen)}
+      :none -> {:opt, a}
+    end
+  end
+
+  defp refine_boundary({:fn, a, b}, ty, book, seen) do
+    case fn_view(ty, book, seen) do
+      {:ok, sa, sb} ->
+        {:fn, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+
+      :none ->
+        {:fn, a, b}
+    end
+  end
+
+  defp refine_boundary({:stream, a}, ty, book, seen) do
+    case stream_view(ty, book, seen) do
+      {:ok, sa} -> {:stream, refine_boundary(a, sa, book, seen)}
+      :none -> {:stream, a}
+    end
+  end
+
+  defp refine_boundary({:data, name}, ty, book, seen) when is_binary(name) do
+    refine_data(name, [], ty, book, seen)
+  end
+
+  defp refine_boundary({:data, name, args}, ty, book, seen)
+       when is_binary(name) and is_list(args) do
+    refine_data(name, args, ty, book, seen)
+  end
+
+  defp refine_boundary(lay, _ty, _book, _seen), do: lay
+
+  defp refine_data(name, args, ty, book, seen) do
+    case data_app_view(ty, book, seen) do
+      {:ok, ^name, src_args} when length(src_args) == length(args) ->
+        refined = Enum.zip_with(args, src_args, &refine_boundary(&1, &2, book, seen))
+        if refined == [], do: {:data, name}, else: {:data, name, refined}
+
+      _ ->
+        if args == [], do: {:data, name}, else: {:data, name, args}
+    end
+  end
+
+  defp opaque_reveal(ty, book, seen) do
+    lay = small_layout(ty, book, seen)
+    if has_small?(lay, book), do: lay, else: :opaque
+  end
+
+  defp prod_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:prod, a, b} -> {strip_ty(a), strip_ty(b)}
+      _ -> :none
+    end
+  end
+
+  defp opt_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:word, :opt, [a]} -> {:ok, strip_ty(a)}
+      {:word, {:optk, k}, []} -> {:ok, {:word, {:ty, k}, []}}
+      _ -> :none
+    end
+  end
+
+  defp fn_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:pi, q, a, _x, b} ->
+        if IR.erased_qty?(q) do
+          fn_view(b, book, seen)
+        else
+          {:ok, strip_ty(a), strip_ty(b)}
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp stream_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:stream, a} ->
+        {:ok, strip_ty(a)}
+
+      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
+        {:ok, strip_ty(a)}
+
+      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
+        {:ok, strip_ty(a)}
+
+      _ ->
+        :none
+    end
+  end
+
+  defp data_app_view(ty, book, seen) do
+    case unfold_app(ty, book, seen) do
+      {{:var, name}, args} ->
+        if data_decl(book, name), do: {:ok, name, args}, else: :error
+
+      {{:def, name}, args} ->
+        if data_decl(book, name), do: {:ok, name, args}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp unfold_app(ty, book, seen) do
+    {head, args} = spine(strip_ty(ty), [])
+
+    case strip_ty(head) do
+      {:var, name} -> unfold_alias_head(name, args, book, seen)
+      {:def, name} -> unfold_alias_head(name, args, book, seen)
+      other -> {other, args}
+    end
+  end
+
+  defp unfold_alias_head(name, args, book, seen) do
+    cond do
+      MapSet.member?(seen, name) ->
+        {{:var, name}, args}
+
+      body = spec_alias_body(book, name) ->
+        seen = MapSet.put(seen, name)
+
+        case args do
+          [] ->
+            unfold_app(body, book, seen)
+
+          _ ->
+            case strip_ty(body) do
+              {:var, n} -> unfold_alias_head(n, args, book, seen)
+              {:def, n} -> unfold_alias_head(n, args, book, seen)
+              _ -> {{:var, name}, args}
+            end
+        end
+
+      true ->
+        {{:var, name}, args}
+    end
+  end
+
+  defp expose_ty(ty, book, seen) do
+    case strip_ty(ty) do
+      {:var, name} = var ->
+        if MapSet.member?(seen, name) do
+          var
+        else
+          case spec_alias_body(book, name) do
+            nil -> var
+            body -> expose_ty(body, book, MapSet.put(seen, name))
+          end
+        end
+
+      {:def, name} ->
+        expose_ty({:var, name}, book, seen)
+
+      other ->
+        other
+    end
+  end
+
+  # Layout of a type, keeping only structure that can hold a U8 or U32.
+  # A data name is not walked here. The caller's seen set does that, so
+  # an alias of a data type cannot loop back through its own fields.
+  defp small_layout(ty, book, seen) do
+    case strip_ty(ty) do
+      {:word, {:ty, k}, []} when k in [:u8, :u32] ->
+        k
+
+      {:word, {:optk, k}, []} when k in [:u8, :u32] ->
+        {:opt, k}
+
+      {:word, :opt, [a]} ->
+        join_opt(small_layout(a, book, seen))
+
+      {:prod, a, b} ->
+        join_pair(small_layout(a, book, seen), small_layout(b, book, seen))
+
+      {:pi, q, a, _x, b} ->
+        if IR.erased_qty?(q) do
+          small_layout(b, book, seen)
+        else
+          join_fn(small_layout(a, book, seen), small_layout(b, book, seen))
+        end
+
+      {:stream, a} ->
+        join_stream(small_layout(a, book, seen))
+
+      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
+        join_stream(small_layout(a, book, seen))
+
+      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
+        join_stream(small_layout(a, book, seen))
+
+      {:app, _, _} = app ->
+        {head, args} = spine(app, [])
+        small_head(head, args, book, seen)
+
+      {:var, name} ->
+        small_name(name, [], book, seen)
+
+      {:def, name} ->
+        small_name(name, [], book, seen)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  defp small_head(head, args, book, seen) do
+    case strip_ty(head) do
+      {:var, name} -> small_name(name, args, book, seen)
+      {:def, name} -> small_name(name, args, book, seen)
+      {:ann, t, _} -> small_head(t, args, book, seen)
+      {:rwt, _, _, _, t} -> small_head(t, args, book, seen)
+      {:rwt, _, _, t} -> small_head(t, args, book, seen)
+      _ -> :opaque
+    end
+  end
+
+  defp small_name(name, args, book, seen) do
+    cond do
+      not is_binary(name) or MapSet.member?(seen, name) ->
+        :opaque
+
+      body = spec_alias_body(book, name) ->
+        apply_alias(body, args, book, MapSet.put(seen, name))
+
+      data_decl(book, name) ->
+        small_data(name, args, book, seen)
+
+      true ->
+        :opaque
+    end
+  end
+
+  defp apply_alias(body, [], book, seen), do: small_layout(body, book, seen)
+
+  defp apply_alias(body, args, book, seen) do
+    case strip_ty(body) do
+      {:var, name} -> small_name(name, args, book, seen)
+      {:def, name} -> small_name(name, args, book, seen)
+      _ -> :opaque
+    end
+  end
+
+  defp small_data(name, [], _book, _seen), do: {:data, name}
+
+  defp small_data(name, args, book, seen) do
+    {:data, name, Enum.map(args, &small_layout(&1, book, seen))}
+  end
+
+  defp spec_alias_body(book, name) when is_binary(name) do
+    Enum.find_value(book, fn
+      %{name: ^name, mode: :spec, type: :typ, body: body} = d ->
+        if Map.get(d, :kind) == :data, do: nil, else: body
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp spec_alias_body(_book, _name), do: nil
+
+  defp join_opt(:opaque), do: :opaque
+  defp join_opt(a), do: {:opt, a}
+  defp join_stream(:opaque), do: :opaque
+  defp join_stream(a), do: {:stream, a}
+  defp join_pair(:opaque, :opaque), do: :opaque
+  defp join_pair(a, b), do: {:pair, a, b}
+  defp join_fn(:opaque, :opaque), do: :opaque
+  defp join_fn(a, b), do: {:fn, a, b}
+
+  defp strip_ty({:ann, t, _}), do: strip_ty(t)
+  defp strip_ty({:rwt, _, _, _, t}), do: strip_ty(t)
+  defp strip_ty({:rwt, _, _, t}), do: strip_ty(t)
+  defp strip_ty(t), do: t
 
   defp converts?(:i64, _book), do: true
   defp converts?(kind, _book) when kind in @unsigned_words, do: true
@@ -739,7 +1079,7 @@ defmodule Muro.Emit.JS do
         key_args = data_key_args(d, args, book)
         key = {name, key_args}
 
-        if MapSet.member?(seen, key) or MapSet.size(seen) >= 32 do
+        if MapSet.member?(seen, key) do
           false
         else
           subst = data_param_subst(d, key_args)
@@ -904,7 +1244,7 @@ defmodule Muro.Emit.JS do
       :error ->
         case data_decl(book, name) do
           nil ->
-            :opaque
+            small_name(name, args, book, MapSet.new())
 
           _d ->
             if args == [] do
@@ -922,12 +1262,14 @@ defmodule Muro.Emit.JS do
     {conv_map, order, used, _in_i, _out_i} =
       Enum.reduce(funs, acc0, fn fun, acc ->
         if fun.export == true do
+          {lays, ret} = boundary_parts(fun, book)
+
           acc =
-            Enum.reduce(fun.params, acc, fn p, acc ->
-              collect_conv(:in, Muro.IR.param_lay(p), book, acc)
+            Enum.reduce(lays, acc, fn lay, acc ->
+              collect_conv(:in, lay, book, acc)
             end)
 
-          collect_conv(:out, fun.ret, book, acc)
+          collect_conv(:out, ret, book, acc)
         else
           acc
         end
@@ -1129,7 +1471,7 @@ defmodule Muro.Emit.JS do
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       residue = block("function #{info.call}(#{arg_names(params)})", ["return (#{body});"])
-      wrapper = wrapper_block(name, params, fun.ret, info, fst)
+      wrapper = wrapper_block(name, params, fun, info, fst)
       head = "export function #{name}(#{arg_names(params)})"
       {:ok, compiled(fun, name, "export function", params, head, residue <> "\n" <> wrapper)}
     end
@@ -1156,7 +1498,7 @@ defmodule Muro.Emit.JS do
       bounce =
         if info.boundary do
           block("function #{info.call}(#{args})", bounce_body) <>
-            "\n" <> wrapper_block(name, params, fun.ret, info, fst)
+            "\n" <> wrapper_block(name, params, fun, info, fst)
         else
           block("#{kw} #{name}(#{args})", bounce_body)
         end
@@ -1169,8 +1511,21 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp wrapper_block(host, params, ret, info, st) do
-    ins = Enum.map_join(params, ", ", fn {_src, rn, lay} -> in_expr(rn, lay, st) end)
+  defp wrapper_block(host, params, fun, info, st) do
+    {lays, ret} = boundary_parts(fun, st.book)
+
+    lays =
+      if length(lays) == length(params) do
+        lays
+      else
+        Enum.map(params, fn {_src, _rn, lay} -> lay end)
+      end
+
+    ins =
+      params
+      |> Enum.zip(lays)
+      |> Enum.map_join(", ", fn {{_src, rn, _lay}, lay} -> in_expr(rn, lay, st) end)
+
     retn = st.h.ret
 
     block("export function #{host}(#{arg_names(params)})", [
@@ -3442,8 +3797,12 @@ defmodule Muro.Emit.JS do
 
       true ->
         case data_decl(book, name) do
-          nil -> :opaque
-          d -> apply_data(book, d, args, tparams)
+          nil ->
+            lay = small_name(name, args, book, MapSet.new())
+            if has_small?(lay, book), do: lay, else: :opaque
+
+          d ->
+            apply_data(book, d, args, tparams)
         end
     end
   end

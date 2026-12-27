@@ -1615,6 +1615,126 @@ defmodule Muro.EmitJSTest do
   end
 
   @tag skip: @node_skip
+  test "U8 and U32 spec aliases cross the host boundary as bigint" do
+    dir = tmp()
+
+    write_book(dir, "aliaswords", """
+    def Byte : spec Type := U8
+    def Word : spec Type := U32
+    def Wide : spec Type := U64
+    def Signed : spec Type := I64
+    def N : spec Type := Nat
+    def Octet : spec Type := Byte
+    def PairB : spec Type := U8 × Byte
+
+    data Box : Type where
+      box : Byte → Box
+
+    data Holder (A : Type) : Type where
+      hold : A → Holder A
+
+    def one : run Byte := toU8 1
+    def bump : run Π (b : Byte) → U8 := λ (b : Byte) → b
+    def inc : run Π (b : U8) → Byte := λ (b : U8) → addi b (toU8 1)
+    def pairb : run Π (b : U8) → U8 × Byte := λ (b : U8) → (b, toU8 9)
+    def paira : run PairB := (toU8 3, toU8 4)
+    def boxed : run Box := box (toU8 7)
+    def nest : run Octet := toU8 5
+    def word : run Word := toU32 1
+    def held : run Holder Byte := hold (toU8 6)
+    def optb : run Opt Byte := wsome (toU8 8)
+    def funb : run Π (f : Byte → Byte) → Byte := λ (f : Byte → Byte) → f (toU8 1)
+    def strm : run Stream Byte := unfold (toU8 2) (λ (+ k : Byte) → (k, k))
+    def wide : run Wide := toU64 9
+    def signed : run Signed := toI64 1
+    def natty : run N := 1
+    def direct : run U8 := toU8 1
+    """)
+
+    path = Path.join(dir, "aliaswords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+
+    assert types =~ "export function one(): U8;"
+    assert types =~ "export function bump(b: U8): U8;"
+    assert types =~ "export function inc(b: U8): U8;"
+    assert types =~ "export function pairb(b: U8): Pair<U8, U8>;"
+    assert types =~ "export function nest(): U8;"
+    assert types =~ "export function word(): U32;"
+    assert types =~ "export function paira(): Pair<U8, U8>;"
+    assert types =~ "export function held(): Holder<U8>;"
+    assert types =~ "export function optb(): Opt<U8>;"
+    assert types =~ "export function funb(f: (arg: U8) => U8): U8;"
+    assert types =~ "export function strm(): Stream<U8>;"
+    assert types =~ "readonly fields: readonly [U8]"
+    assert types =~ "export function wide(): unknown;"
+    assert types =~ "export function signed(): unknown;"
+    assert types =~ "export function natty(): unknown;"
+    assert source =~ "export function wide() {\n  return (9n);\n}"
+    assert source =~ "export function signed() {\n  return (1n);\n}"
+    assert source =~ "export function natty() {\n  return (1n);\n}"
+    refute source =~ "function wide__r"
+    refute source =~ "function signed__r"
+    refute source =~ "function natty__r"
+
+    File.write!(Path.join(dir, "_drv_aliaswords.mjs"), """
+    import * as M from "./aliaswords.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+
+    eq("one", M.one(), 1n);
+    eq("bump", M.bump(4n), 4n);
+    eq("bump_arith", M.bump(4n) + 1n, 5n);
+    eq("inc", M.inc(1n), 2n);
+    eq("inc_arith", M.inc(1n) + 1n, 3n);
+    const p = M.pairb(7n);
+    eq("pair0", p[0], 7n);
+    eq("pair1", p[1], 9n);
+    const pa = M.paira();
+    eq("paira0", pa[0], 3n);
+    eq("paira1", pa[1], 4n);
+    eq("box", M.boxed().fields[0], 7n);
+    eq("nest", M.nest(), 5n);
+    eq("word", M.word(), 1n);
+    eq("held", M.held().fields[0], 6n);
+    const o = M.optb();
+    if (o.k !== "some") { console.log("opt tag " + o.k); process.exit(1); }
+    eq("opt", o.v, 8n);
+    eq("funb", M.funb((x) => {
+      if (typeof x !== "bigint") {
+        console.log("fun arg typeof " + typeof x);
+        process.exit(1);
+      }
+      return x + 1n;
+    }), 2n);
+    const [h, _t] = M.muro__uncons(M.strm());
+    eq("stream", h, 2n);
+    eq("wide", M.wide(), 9n);
+    eq("signed", M.signed(), 1n);
+    eq("natty", M.natty(), 1n);
+    eq("direct", M.direct(), 1n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_aliaswords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
   @tag timeout: 180_000
   test "a million-step tail recursion agrees with Elixir" do
     dir = tmp()
