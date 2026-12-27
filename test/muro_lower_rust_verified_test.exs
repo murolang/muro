@@ -864,7 +864,8 @@ defmodule Muro.LowerRustVerifiedTest do
   test "accepts a leading or or named catch-all the #544 lowerer accepts" do
     sources = [
       "pub fn f(x: u64) -> u8 { let y = match x { _ | 0 => 1u8, _ => x }; y }",
-      "pub fn f(x: u64) -> u8 { let y = match x { k => 1u8, 0 => x }; y }"
+      "pub fn f(x: u64) -> u8 { let y = match x { k => 1u8, 0 => x }; y }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => 3u8, _ => 4u8 } }"
     ]
 
     for src <- sources do
@@ -910,6 +911,47 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:ok, _reference} = Rust544Reference.lower(items)
       assert {:ok, verified} = RustVerified.lower_items(items)
       check_muro_source!(verified)
+    end
+  end
+
+  test "a nested or that only contains a wildcard is not a catch-all" do
+    # The #544 lowerer expands an or one level. A leftover nested or is not
+    # a default row, so `(0 | _) | 1` is non-exhaustive. A later real `_`
+    # makes the match exhaustive and the literal arm before it is still
+    # type-checked. Parentheses unwrap, so `(_ | 0)` stays a flat catch-all.
+    sources = [
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | (_ | 1) => 1, 2 => true } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => x, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | (_ | 1) => 1, 2 => true, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { (_ | _) | 1 => 1, 2 => true, _ => 4 } }",
+      "pub fn f(x: u64) -> u8 { match x { (_ | 0) | 1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { 1 | (0 | _) => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { ((0 | _) | 1) | 4 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (1 | (_ | 3)) => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (_ | _) => 1u8, 2 => x } }",
+      "pub fn f(x: i64) -> i64 { match x { (0 | _) | -1 => 1, 2 => true } }",
+      "pub fn f(x: i64) -> u8 { match x { (0 | _) | -1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => 3u8 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | (_ | 1) => 1, 2 => 3 } }",
+      "pub fn f(x: u64) -> u8 { match x { 2 => x, (0 | _) | 1 => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { let y = match x { (0 | _) | 1 => 1u8, 2 => x }; y }",
+      "pub fn f(x: u64) -> u8 { let y: u8 = match x { (0 | _) | 1 => 1u8, 2 => x }; y }",
+      "pub fn f(x: u64) -> u8 { { match x { (0 | _) | 1 => 1u8, 2 => x } } }",
+      "pub fn f(x: u64) -> u8 { let y = { match x { 0 | (_ | 1) => 1u8, 2 => x } }; y }",
+      "pub fn f(b: bool, x: u64) -> u8 { if b { match x { (0 | _) | 1 => 1u8, 2 => x } } else { 1u8 } }",
+      "pub const C: u8 = match 1u64 { (0 | _) | 1 => 1u8, 2 => 3u64 };",
+      "pub fn f(x: u64) -> u8 { match x { 0 => match x { (0 | _) | 1 => 1u8, 2 => x }, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match (x & 1) { (0 | _) | 1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match (x | 1) { 0 | (_ | 1) => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match (x ^ 1) { (_ | 0) | 1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u64 { match (!x) { 0 | (_ | _) => 1, 2 => true } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
     end
   end
 

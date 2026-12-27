@@ -582,7 +582,8 @@ defmodule Muro.Lower.RustVerified do
     # type (`infer_arms`), and only after the patterns.
     with :ok <- infer_error(env, scrut),
          :ok <- reject_or_patterns(arms, ty),
-         :ok <- arm_infer_if_nil(env, arms, ty) do
+         :ok <- arm_infer_if_nil(env, arms, ty),
+         :ok <- int_exhaustive(arms, ty, span) do
       expanded = expand_top_or_arms(arms)
 
       if option_arms?(expanded) do
@@ -1533,9 +1534,10 @@ defmodule Muro.Lower.RustVerified do
   end
 
   # Integer matches take their type from the first catch-all arm, which the
-  # #544 lowerer types first. A wildcard, a binding, or a wildcard-or
+  # #544 lowerer types first. A wildcard, a binding, or a flat wildcard-or
   # (`_ | 0`, `0 | _`) is exhaustive, so later bodies are not part of that
-  # type. Arms before the catch-all still have to agree. Option matches take
+  # type. A nested or that only contains `_` is not. Arms before the
+  # catch-all still have to agree. Option matches take
   # their type from the `Some` arm. An unsuffixed literal may adopt that
   # type. `None` adopts an `Option` sibling. A known disagreement stays
   # unknown here; `infer_error/2` reports it when no type was expected.
@@ -1819,11 +1821,14 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # The first catch-all is the #544 default: a wildcard, a binding, or an or
-  # that contains one (`_ | 0`, `0 | _`). The #544 lowerer expands the or,
-  # sees that wildcard row, and does not type-check later bodies. Arms before
-  # the default stay live. Later patterns are still checked by
-  # `reject_or_patterns/2`, so `0 | _ => 1, true => 2` stays a pattern error.
+  # The first catch-all is the #544 default: a top-level wildcard, a
+  # top-level binding, or a flat or with a wildcard or binding alternative
+  # (`_ | 0`, `0 | _`, `(_ | 0)`). The #544 lowerer expands an or one level
+  # and treats only that wildcard or binding row as the default, so later
+  # bodies are not type-checked. A nested or such as `(0 | _) | 1` is not a
+  # default row. Arms before the default stay live. Later patterns are still
+  # checked by `reject_or_patterns/2`, so `0 | _ => 1, true => 2` stays a
+  # pattern error.
   defp int_arm_split(arms) do
     case Enum.split_while(arms, fn arm -> not catch_all_arm?(arm) end) do
       {_, []} ->
@@ -1976,8 +1981,34 @@ defmodule Muro.Lower.RustVerified do
   defp catch_all_arm?(%{pat: pat}), do: catch_all_pat?(pat)
   defp catch_all_pat?({:wild, _}), do: true
   defp catch_all_pat?({:ident_pat, _, _}), do: true
-  defp catch_all_pat?({:or_pat, subs, _}), do: Enum.any?(subs, &catch_all_pat?/1)
+
+  # One level only. Parentheses are already unwrapped, so `(_ | 0)` is flat
+  # and `(0 | _) | 1` stays nested. A wildcard buried in that inner or is
+  # not a catch-all.
+  defp catch_all_pat?({:or_pat, subs, _}), do: Enum.any?(subs, &direct_wild_or_bind?/1)
   defp catch_all_pat?(_), do: false
+
+  defp direct_wild_or_bind?({:wild, _}), do: true
+  defp direct_wild_or_bind?({:ident_pat, _, _}), do: true
+  defp direct_wild_or_bind?(_), do: false
+
+  # With no flat catch-all, the #544 lowerer reports non-exhaustive and does
+  # not type arm bodies. Flattening `(0 | _) | 1` would invent a wildcard
+  # and accept the match, so this check runs before that flatten.
+  defp int_exhaustive(arms, ty, span) when ty in @int_widths do
+    case int_arm_split(arms) do
+      :none ->
+        err(
+          span,
+          "non-exhaustive match on integer type '#{format_simple_ty(ty)}'; add a wildcard '_' or binding arm"
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp int_exhaustive(_arms, _ty, _span), do: :ok
 
   defp some_arm?(%{pat: pat}), do: some_pat?(pat)
   defp some_pat?({:tuple_struct_pat, "Some", _, _}), do: true
