@@ -270,7 +270,7 @@ defmodule Muro.BeamTest do
     assert msg =~ "more than 3 reachable states"
     assert msg =~ "not acceptance"
 
-    assert {:error, fuel_msg} = Beam.check([beam], spec, fuel: 5)
+    assert {:error, fuel_msg} = Beam.check([beam], spec, fuel: 20)
     assert fuel_msg =~ "out of fuel"
   end
 
@@ -279,16 +279,12 @@ defmodule Muro.BeamTest do
   test "refuses out-of-subset BEAM constructs with construct, module, fn/arity, and file:line",
        %{tmp: tmp} do
     cases = [
-      {"refuse_handle_info.beam",
-       ["handle_info/2", "refuse_handle_info:handle_info/2", "refuse_handle_info.erl:14"]},
-      {"Elixir.Muro.BeamFixtures.RefuseHandleInfoEx.beam",
-       [
-         "handle_info/2",
-         "Muro.BeamFixtures.RefuseHandleInfoEx:handle_info/2",
-         "refuse_handle_info_ex.ex:11"
-       ]},
       {"refuse_send.beam",
-       ["send operator (!)", "refuse_send:handle_call/3", "refuse_send.erl:9"]},
+       [
+         "erlang:send/3 options are not supported",
+         "refuse_send:handle_call/3",
+         "refuse_send.erl:9"
+       ]},
       {"refuse_receive.beam",
        ["receive expression", "refuse_receive:handle_call/3", "refuse_receive.erl:9"]},
       {"refuse_spawn.beam", ["spawn", "refuse_spawn:handle_call/3", "refuse_spawn.erl:9"]},
@@ -1104,18 +1100,39 @@ defmodule Muro.BeamTest do
     end
   end
 
-  test "refuses user-defined handle_info/2 and terminate/2 while skipping use GenServer defaults, and refuses Core try/catch/fun/lc/From shapes",
+  test "accepts user handle_info/2, refuses terminate/2, and refuses Core try/catch/fun/lc/From shapes",
        %{tmp: tmp} do
-    # 1. User-defined handle_info in both .erl and .ex (verified directly).
-    assert {:error, erl_hi} = Reader.read_file(Path.join(tmp, "refuse_handle_info.beam"))
-    assert erl_hi =~ "handle_info/2"
-    assert erl_hi =~ "refuse_handle_info.erl:14"
+    # 1. User-defined handle_info in both .erl and .ex is lowered and checked.
+    erl_hi = Path.join(tmp, "refuse_handle_info.beam")
+    ex_hi = Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseHandleInfoEx.beam")
+    assert {:ok, _} = Reader.read_file(erl_hi)
+    assert {:ok, _} = Reader.read_file(ex_hi)
 
-    assert {:error, ex_hi} =
-             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseHandleInfoEx.beam"))
+    {:ok, hi_spec} =
+      Spec.parse_string("""
+      %{
+        module: :refuse_handle_info,
+        init: 1,
+        clients: [c1: [{:call, :get, expect: 1}, {:info, :tick}, {:call, :get, expect: 1}]],
+        ensures: fn s -> s == 1 end
+      }
+      """)
 
-    assert ex_hi =~ "handle_info/2"
-    assert ex_hi =~ "refuse_handle_info_ex.ex:11"
+    assert {:ok, hi_report} = Beam.check_spec([erl_hi], hi_spec)
+    assert_beam_agrees(:refuse_handle_info, hi_report)
+
+    {:ok, ex_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.RefuseHandleInfoEx,
+        init: 1,
+        clients: [c1: [{:info, :tick}, {:call, :get, expect: 1}]],
+        ensures: fn s -> s == 1 end
+      }
+      """)
+
+    assert {:ok, ex_report} = Beam.check_spec([ex_hi], ex_spec)
+    assert_beam_agrees(Muro.BeamFixtures.RefuseHandleInfoEx, ex_report)
 
     # 2. User-defined terminate/2 in Elixir with `use GenServer` is refused (even though
     #    the body `:ok` matches the default), while CounterOk's injected terminate/2 is skipped.
@@ -1980,10 +1997,19 @@ defmodule Muro.BeamTest do
              "user lib/gen_server.ex callback was dropped: #{inspect(key)}"
     end
 
-    assert {:error, info_msg} = Reader.read_file(info_beam)
-    assert info_msg =~ "handle_info/2"
-    assert info_msg =~ "UserMyLibGenServer"
-    assert info_msg =~ "gen_server.ex"
+    {:ok, info_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamFixtures.UserMyLibGenServer,
+        init: 0,
+        clients: [c1: [{:info, :tick}, {:cast, :inc}]],
+        ensures: fn s -> s == 1 end
+      }
+      """)
+
+    assert {:ok, info_report} = Beam.check_spec([info_beam], info_spec)
+    assert_beam_agrees(info_mod, info_report)
+    assert info_report.evaluated |> Map.keys() |> Enum.any?(&match?({:info, _, _}, &1))
   end
 
   test "signed overflow in a guard or a body surfaces b_err overflow", %{tmp: tmp} do
@@ -2150,6 +2176,350 @@ defmodule Muro.BeamTest do
     assert pat_msg =~ "map update is not supported"
   end
 
+  test "handle_info, timeouts, and hibernate", %{tmp: tmp} do
+    beam = Path.join(tmp, "info_ok.beam")
+
+    bump = """
+    %{
+      module: :info_ok,
+      init: 1,
+      clients: [c1: [{:info, {:bump, 2}}, {:call, :get, expect: 3}]],
+      ensures: fn n -> n == 3 end
+    }
+    """
+
+    assert {:ok, bump_report} = check_src([beam], bump, "bump.exs")
+    assert_beam_agrees(:info_ok, bump_report)
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [c1: [{:cast, :arm}]],
+                 ensures: fn n -> n == 2 end
+               }
+               """,
+               "arm.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [c1: [{:cast, :sleep}]],
+                 ensures: fn n -> n == 1 end
+               }
+               """,
+               "sleep.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [c1: [{:cast, :arm_send}]],
+                 ensures: fn n -> n == 2 end
+               }
+               """,
+               "arm_send.exs"
+             )
+
+    assert {:violation, neg} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [c1: [{:cast, :neg}]]
+               }
+               """,
+               "neg.exs"
+             )
+
+    assert neg.reason == "negative timeout"
+
+    assert {:violation, down} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 4,
+                 clients: [c1: [{:cast, :halt}], c2: [{:info, {:bump, 1}}]]
+               }
+               """,
+               "halt.exs"
+             )
+
+    assert down.reason == "server info_ok is down"
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 4,
+                 clients: [c1: [{:cast, :halt}]],
+                 ensures: fn n -> n == 4 end
+               }
+               """,
+               "halt_ok.exs"
+             )
+  end
+
+  test "a rescheduled release timer goes negative, and the one-shot variant holds", %{tmp: tmp} do
+    bug = Path.join(tmp, "Elixir.Muro.BeamFixtures.ReleaseBug.beam")
+    ok = Path.join(tmp, "Elixir.Muro.BeamFixtures.ReleaseOk.beam")
+
+    bug_src = """
+    %{
+      module: Muro.BeamFixtures.ReleaseBug,
+      init: 1,
+      clients: [c1: [{:cast, :start}]],
+      invariant: fn n -> n >= 0 end
+    }
+    """
+
+    assert {:violation, report} = check_src([bug], bug_src, "release_bug.exs")
+    assert report.reason == "invariant failed: n >= 0"
+    assert report.final_state == -1
+    text = Explorer.format_violation(report)
+    assert text =~ "timer info :release"
+    assert text =~ "send_after Muro.BeamFixtures.ReleaseBug :release"
+    assert text =~ "release_bug.ex"
+
+    assert {:ok, held} =
+             check_src(
+               [ok],
+               """
+               %{
+                 module: Muro.BeamFixtures.ReleaseOk,
+                 init: 1,
+                 clients: [c1: [{:cast, :start}]],
+                 invariant: fn n -> n >= 0 end,
+                 ensures: fn n -> n == 0 end
+               }
+               """,
+               "release_ok.exs"
+             )
+
+    assert held.states > 0
+  end
+
+  test "two servers that call each other deadlock, and a reply without a call holds", %{tmp: tmp} do
+    cycle = Path.join(tmp, "ping_cycle.beam")
+    ok = Path.join(tmp, "ping_ok.beam")
+
+    assert {:violation, dead} =
+             check_src(
+               [cycle],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a}
+                 ],
+                 clients: [c1: [{:call, :a, :ping}]]
+               }
+               """,
+               "deadlock.exs"
+             )
+
+    assert dead.reason == "deadlock (a waits for b; b waits for a)"
+    text = Explorer.format_violation(dead)
+    assert text =~ "beam a, b:"
+    assert text =~ "a call :ping calls b :ping"
+    assert text =~ "b call :ping calls a :ping"
+    assert text =~ "ping_cycle.erl"
+
+    assert {:violation, missing} =
+             check_src(
+               [cycle],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a}
+                 ],
+                 clients: [c1: [{:call, :a, :missing}]]
+               }
+               """,
+               "missing.exs"
+             )
+
+    assert missing.reason == "no server registered as :missing"
+
+    assert {:ok, _} =
+             check_src(
+               [ok],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_ok, init: :b},
+                   b: %{module: :ping_ok, init: :a}
+                 ],
+                 clients: [c1: [{:call, :a, :ping, expect: :pong}]],
+                 ensures: fn st -> st.a == :b and st.b == :a end
+               }
+               """,
+               "ping_ok.exs"
+             )
+  end
+
+  test "two pickers lose stock under interleaving, and one atomic reserve holds", %{tmp: tmp} do
+    beams = [
+      Path.join(tmp, "Elixir.Muro.BeamFixtures.Inventory.beam"),
+      Path.join(tmp, "Elixir.Muro.BeamFixtures.Picker.beam")
+    ]
+
+    assert {:violation, race} =
+             check_src(
+               beams,
+               """
+               %{
+                 servers: [
+                   inventory: %{module: Muro.BeamFixtures.Inventory, init: 1},
+                   o1: %{module: Muro.BeamFixtures.Picker, init: :inventory},
+                   o2: %{module: Muro.BeamFixtures.Picker, init: :inventory}
+                 ],
+                 clients: [
+                   c1: [{:cast, :o1, {:buy, 1}}],
+                   c2: [{:cast, :o2, {:buy, 1}}]
+                 ],
+                 invariant: fn st -> st.inventory >= 0 end
+               }
+               """,
+               "race.exs"
+             )
+
+    assert race.reason == "invariant failed: st.inventory >= 0"
+    assert race.final_state.inventory == -1
+    text = Explorer.format_violation(race)
+    assert text =~ "o1 cast {:buy, 1} calls inventory {:available, 1}"
+    assert text =~ "inventory call {:available, 1} from o1 -> true"
+    assert text =~ "cast inventory {:reserve, 1}"
+    assert text =~ "inventory.ex"
+
+    assert {:ok, held} =
+             check_src(
+               beams,
+               """
+               %{
+                 servers: [
+                   inventory: %{module: Muro.BeamFixtures.Inventory, init: 1},
+                   o1: %{module: Muro.BeamFixtures.Picker, init: :inventory},
+                   o2: %{module: Muro.BeamFixtures.Picker, init: :inventory}
+                 ],
+                 clients: [
+                   c1: [{:cast, :o1, {:buy_ok, 1}}],
+                   c2: [{:cast, :o2, {:buy_ok, 1}}]
+                 ],
+                 invariant: fn st -> st.inventory >= 0 end,
+                 ensures: fn st -> st.inventory == 0 end
+               }
+               """,
+               "atomic.exs"
+             )
+
+    assert held.states > 0
+  end
+
+  test "multi-server specs refuse unaddressed steps, mixed keys, and hot upgrade", %{tmp: tmp} do
+    assert {:error, both} =
+             Spec.parse_string(
+               """
+               %{
+                 module: :ping_ok,
+                 servers: [a: %{module: :ping_ok, init: :b}],
+                 clients: [c1: [{:call, :a, :ping}]]
+               }
+               """,
+               "both.exs"
+             )
+
+    assert both =~ "cannot set both :servers and :module"
+
+    assert {:error, bare} =
+             Spec.parse_string(
+               """
+               %{
+                 servers: [a: %{module: :ping_ok, init: :a}],
+                 clients: [c1: [{:call, :ping}]]
+               }
+               """,
+               "bare.exs"
+             )
+
+    assert bare =~ "name the server"
+
+    assert {:error, named} =
+             Spec.parse_string(
+               """
+               %{
+                 servers: [a: %{module: :ping_ok, init: :a}],
+                 clients: [c1: [{:cast, :missing, :ping}]]
+               }
+               """,
+               "named.exs"
+             )
+
+    assert named =~ "no server named :missing"
+
+    beam = Path.join(tmp, "info_ok.beam")
+    {:ok, lowered} = Beam.lower_file(beam)
+
+    {:ok, up_spec} =
+      Spec.parse_string(
+        """
+        %{
+          module: :info_ok,
+          init: 1,
+          clients: [c1: [{:info, :tick}]]
+        }
+        """,
+        "up.exs"
+      )
+
+    assert {:error, upgrade} =
+             Explorer.check(lowered, up_spec, upgrade_to: %{module: :info_ok})
+
+    assert upgrade =~ "hot upgrade with handle_info"
+
+    assert {:error, multi_up} =
+             check_src(
+               [Path.join(tmp, "ping_ok.beam")],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_ok, init: :b},
+                   b: %{module: :ping_ok, init: :a}
+                 ],
+                 clients: [c1: [{:call, :a, :ping}]],
+                 upgrade: %{module: :ping_ok}
+               }
+               """,
+               "multi_up.exs"
+             )
+
+    assert multi_up =~ "hot upgrade with several servers"
+  end
+
+  defp check_src(beams, src, label, opts \\ []) do
+    {:ok, spec} = Spec.parse_string(src, label)
+    Beam.check_spec(beams, spec, opts)
+  end
+
   defp core_file_annotation(beam_path, mod) do
     {:ok, {^mod, [{:debug_info, {:debug_info_v1, backend, data}}]}} =
       :beam_lib.chunks(String.to_charlist(beam_path), [:debug_info])
@@ -2193,6 +2563,8 @@ defmodule Muro.BeamTest do
     do: apply(mod, :handle_call, [msg, {self(), make_ref()}, state])
 
   defp run_on_beam(mod, {:cast, msg, state}), do: apply(mod, :handle_cast, [msg, state])
+
+  defp run_on_beam(mod, {:info, msg, state}), do: apply(mod, :handle_info, [msg, state])
 
   defp agree_beam(mod, key) do
     try do

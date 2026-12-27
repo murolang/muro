@@ -34,6 +34,21 @@ defmodule Muro.Beam.Lower do
   @doc "Default fuel for checking and normalizing lowered BEAM transitions."
   def default_fuel, do: 20_000
 
+  @doc """
+  True when the explorer must interpret mailbox effects (`Muro.Beam.World`).
+
+  Pure `init` / `handle_call` / `handle_cast` modules stay on the single-server
+  explorer. `handle_info/2`, `self/0`, sends, casts, calls, timers, and
+  timeout or stop returns do not.
+  """
+  def needs_world?(lowered) when is_map(lowered) do
+    Map.get(lowered, :uses_effects?, false) or
+      Map.get(lowered, :suspends?, false) or
+      Map.get(lowered, :passes_self?, false) or
+      Map.get(lowered, :may_extended?, false) or
+      Map.get(lowered, :has_handle_info?, false)
+  end
+
   @doc "The embedded Muro runtime source for BEAM values."
   def runtime_source, do: @runtime_source
 
@@ -77,36 +92,21 @@ defmodule Muro.Beam.Lower do
       {:error,
        "#{mod_ir.file}:1: #{Reader.format_module(mod_ir.module)}: upgrade target must export code_change/3"}
     else
-      helper_defs = Enum.map(mod_ir.helpers, &lower_helper/1)
-      init_def = lower_callback(mod_ir.init, "beam_init", 1)
-      call_def = lower_callback(mod_ir.handle_call, "beam_handle_call", 2)
-      cast_def = lower_callback(mod_ir.handle_cast, "beam_handle_cast", 2)
+      try do
+        build_lowered(mod_ir, cc_ir, fuel)
+      catch
+        {:beam_refuse, msg} ->
+          {:error, msg}
 
-      cc_defs =
-        if is_nil(cc_ir) do
-          []
-        else
-          [lower_callback(cc_ir, "beam_code_change", 3)]
-        end
-
-      user_defs = helper_defs ++ [init_def, call_def, cast_def] ++ cc_defs
-      named_book = runtime_book() ++ user_defs
-
-      with :ok <- check_lowered_book(mod_ir, named_book, fuel),
-           {:ok, db_book} <- Ast.book_to_db(named_book) do
-        {:ok,
-         %{
-           module: mod_ir.module,
-           file: mod_ir.file,
-           input_format: Map.get(mod_ir, :input_format, :core_v1),
-           input_ast: Map.get(mod_ir, :input_ast, :c_module),
-           has_code_change?: not is_nil(cc_ir),
-           code_change_exported?: Map.get(mod_ir, :code_change_exported?, false),
-           named_book: named_book,
-           user_defs: user_defs,
-           db_book: db_book,
-           clauses: build_clause_map(mod_ir, cc_ir)
-         }}
+        {:beam_sync_cycle, name, arity, loc} ->
+          {:error,
+           "#{format_ir_loc(loc)}: GenServer.call/2 inside recursive local helper #{name}/#{arity} is not supported"}
+      after
+        Process.delete(:muro_beam_step_k)
+        Process.delete(:muro_beam_conts)
+        Process.delete(:muro_beam_helpers)
+        Process.delete(:muro_beam_clause)
+        Process.delete(:muro_beam_cont_id)
       end
     end
   end
@@ -114,9 +114,9 @@ defmodule Muro.Beam.Lower do
   @doc """
   Evaluate `beam_init(init_arg)` through `Muro.Check.normalize/3`.
   """
-  def eval_init(lowered, init_arg, fuel \\ default_fuel()) do
-    with {:ok, arg_db} <- encode_val(init_arg) do
-      term = {:app, {:def, "beam_init"}, arg_db}
+  def eval_init(lowered, init_arg, fuel \\ default_fuel(), self_name \\ nil) do
+    with {:ok, arg_db} <- encode_val(init_arg),
+         {:ok, term} <- cb_term(lowered, "beam_init", [arg_db], :init, self_name) do
       eval_step(lowered, :init, term, fuel)
     end
   end
@@ -124,10 +124,10 @@ defmodule Muro.Beam.Lower do
   @doc """
   Evaluate `beam_handle_call(req, state)` through `Muro.Check.normalize/3`.
   """
-  def eval_call(lowered, req, state, fuel \\ default_fuel()) do
+  def eval_call(lowered, req, state, fuel \\ default_fuel(), self_name \\ nil) do
     with {:ok, req_db} <- encode_val(req),
-         {:ok, state_db} <- encode_val(state) do
-      term = {:app, {:app, {:def, "beam_handle_call"}, req_db}, state_db}
+         {:ok, state_db} <- encode_val(state),
+         {:ok, term} <- cb_term(lowered, "beam_handle_call", [req_db, state_db], :handle_call, self_name) do
       eval_step(lowered, :handle_call, term, fuel)
     end
   end
@@ -135,10 +135,10 @@ defmodule Muro.Beam.Lower do
   @doc """
   Evaluate `beam_handle_cast(msg, state)` through `Muro.Check.normalize/3`.
   """
-  def eval_cast(lowered, msg, state, fuel \\ default_fuel()) do
+  def eval_cast(lowered, msg, state, fuel \\ default_fuel(), self_name \\ nil) do
     with {:ok, msg_db} <- encode_val(msg),
-         {:ok, state_db} <- encode_val(state) do
-      term = {:app, {:app, {:def, "beam_handle_cast"}, msg_db}, state_db}
+         {:ok, state_db} <- encode_val(state),
+         {:ok, term} <- cb_term(lowered, "beam_handle_cast", [msg_db, state_db], :handle_cast, self_name) do
       eval_step(lowered, :handle_cast, term, fuel)
     end
   end
@@ -146,19 +146,47 @@ defmodule Muro.Beam.Lower do
   @doc """
   Evaluate `beam_code_change(old_vsn, state, extra)` through `Muro.Check.normalize/3`.
   """
-  def eval_code_change(lowered, old_vsn, state, extra, fuel \\ default_fuel()) do
+  def eval_code_change(lowered, old_vsn, state, extra, fuel \\ default_fuel(), self_name \\ nil) do
     if not Map.get(lowered, :has_code_change?, false) do
       {:error,
        "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: upgrade target must export code_change/3"}
     else
       with {:ok, vsn_db} <- encode_val(old_vsn),
            {:ok, state_db} <- encode_val(state),
-           {:ok, extra_db} <- encode_val(extra) do
-        term =
-          {:app, {:app, {:app, {:def, "beam_code_change"}, vsn_db}, state_db}, extra_db}
-
+           {:ok, extra_db} <- encode_val(extra),
+           {:ok, term} <-
+             cb_term(lowered, "beam_code_change", [vsn_db, state_db, extra_db], :code_change, self_name) do
         eval_step(lowered, :code_change, term, fuel)
       end
+    end
+  end
+
+  @doc """
+  Evaluate `beam_handle_info(msg, state)` through `Muro.Check.normalize/3`.
+  """
+  def eval_info(lowered, msg, state, fuel \\ default_fuel(), self_name \\ nil) do
+    if not Map.get(lowered, :has_handle_info?, false) do
+      {:error,
+       "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: no handle_info/2"}
+    else
+      with {:ok, msg_db} <- encode_val(msg),
+           {:ok, state_db} <- encode_val(state),
+           {:ok, term} <-
+             cb_term(lowered, "beam_handle_info", [msg_db, state_db], :handle_info, self_name) do
+        eval_step(lowered, :handle_info, term, fuel)
+      end
+    end
+  end
+
+  @doc """
+  Evaluate a continuation suspended at `GenServer.call/2`. `callback` is the
+  outer callback whose clause index the continuation reports.
+  """
+  def eval_cont(lowered, callback, cont_id, reply, locals, fuel \\ default_fuel()) do
+    with {:ok, reply_db} <- encode_val(reply),
+         {:ok, locals_db} <- encode_val(locals) do
+      term = {:app, {:app, {:def, "beam_cont_#{cont_id}"}, reply_db}, locals_db}
+      eval_step(lowered, callback, term, fuel)
     end
   end
 
@@ -274,19 +302,112 @@ defmodule Muro.Beam.Lower do
 
   defp eval_step(lowered, callback, term, fuel) do
     case Check.normalize(lowered.db_book, term, fuel) do
-      {:ok, {:app, {:app, {:def, "b_step"}, clause_nat}, val_db}} ->
-        with {:ok, clause_idx} <- decode_nat(clause_nat),
-             {:ok, val} <- decode_val(val_db) do
-          clause_info = Map.get(lowered.clauses, {callback, clause_idx})
-          {:ok, %{clause_index: clause_idx, clause: clause_info, value: val, raw_val: val_db}}
-        end
-
-      {:ok, other} ->
-        {:error, "callback #{callback} did not normalize to a BStep: #{Print.term(other)}"}
+      {:ok, norm} ->
+        decode_step(lowered, callback, norm)
 
       {:error, msg} ->
         {:error, "callback #{callback} evaluation failed: #{msg}"}
     end
+  end
+
+  defp decode_step(lowered, callback, norm) do
+    case db_spine(norm) do
+      {{:def, "b_step"}, [clause_nat, val_db]} ->
+        decode_step_value(lowered, callback, clause_nat, val_db, {:def, "b_nil"}, nil)
+
+      {{:def, "b_step_fx"}, [clause_nat, val_db, fx_db]} ->
+        decode_step_value(lowered, callback, clause_nat, val_db, fx_db, nil)
+
+      {{:def, "b_suspend"}, [clause_nat, fx_db, target_db, msg_db, cont_nat, locals_db]} ->
+        with {:ok, clause_idx} <- decode_nat(clause_nat),
+             {:ok, effects} <- decode_effects(fx_db),
+             {:ok, target} <- decode_val(target_db),
+             {:ok, msg} <- decode_val(msg_db),
+             {:ok, cont} <- decode_nat(cont_nat),
+             {:ok, locals} <- decode_val(locals_db) do
+          clause_info = Map.get(lowered.clauses, {callback, clause_idx})
+
+          {:ok,
+           %{
+             clause_index: clause_idx,
+             clause: clause_info,
+             value: :suspend,
+             raw_val: nil,
+             effects: effects,
+             suspend: %{target: target, msg: msg, cont: cont, locals: locals}
+           }}
+        end
+
+      _ ->
+        {:error, "callback #{callback} did not normalize to a BStep: #{Print.term(norm)}"}
+    end
+  end
+
+  defp decode_step_value(lowered, callback, clause_nat, val_db, fx_db, suspend) do
+    with {:ok, clause_idx} <- decode_nat(clause_nat),
+         {:ok, val} <- decode_val(val_db),
+         {:ok, effects} <- decode_effects(fx_db) do
+      clause_info = Map.get(lowered.clauses, {callback, clause_idx})
+
+      {:ok,
+       %{
+         clause_index: clause_idx,
+         clause: clause_info,
+         value: val,
+         raw_val: val_db,
+         effects: effects,
+         suspend: suspend
+       }}
+    end
+  end
+
+  defp decode_effects(db) do
+    case decode_val(db) do
+      {:ok, list} when is_list(list) -> decode_fx_list(list)
+      {:ok, other} -> {:error, "effect list is not a list: #{inspect(other)}"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp decode_fx_list([]), do: {:ok, []}
+
+  defp decode_fx_list([{:muro_fx, kind, a, b} | rest]) when kind in [:cast, :call, :send] do
+    with {:ok, tail} <- decode_fx_list(rest), do: {:ok, [{kind, a, b} | tail]}
+  end
+
+  defp decode_fx_list([{:muro_fx, :send_after, dest, msg, time} | rest]) do
+    with {:ok, tail} <- decode_fx_list(rest), do: {:ok, [{:send_after, dest, msg, time} | tail]}
+  end
+
+  defp decode_fx_list([other | _]) do
+    {:error, "unsupported effect #{inspect(other)}"}
+  end
+
+  defp db_spine(term), do: db_spine(term, [])
+  defp db_spine({:app, f, a}, acc), do: db_spine(f, [a | acc])
+  defp db_spine(head, acc), do: {head, acc}
+
+  defp cb_term(lowered, def_name, arg_dbs, callback, self_name) do
+    with {:ok, args} <- prepend_self(lowered, callback, arg_dbs, self_name) do
+      {:ok, Enum.reduce(args, {:def, def_name}, fn a, f -> {:app, f, a} end)}
+    end
+  end
+
+  defp prepend_self(lowered, callback, arg_dbs, self_name) do
+    if self_param?(lowered, callback) do
+      name = self_name || lowered.module
+
+      case encode_val(name) do
+        {:ok, self_db} -> {:ok, [self_db | arg_dbs]}
+        {:error, _} = err -> err
+      end
+    else
+      {:ok, arg_dbs}
+    end
+  end
+
+  defp self_param?(lowered, callback) do
+    lowered |> Map.get(:self_params, %{}) |> Map.get(callback, false)
   end
 
   defp decode_nat(:ze), do: {:ok, 0}
@@ -339,12 +460,16 @@ defmodule Muro.Beam.Lower do
   end
 
   defp build_clause_map(mod_ir, cc_ir) do
+    info_ir = Map.get(mod_ir, :handle_info)
+
     callbacks =
       [
         {:init, mod_ir.init},
         {:handle_call, mod_ir.handle_call},
         {:handle_cast, mod_ir.handle_cast}
-      ] ++ if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir}])
+      ] ++
+        if(is_nil(info_ir), do: [], else: [{:handle_info, info_ir}]) ++
+        if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir}])
 
     entries =
       for {cb, fn_ir} <- callbacks,
@@ -447,6 +572,14 @@ defmodule Muro.Beam.Lower do
     {step_term(0, err_term(default_err)), ctr}
   end
 
+  defp compile_clauses([], _arg_vars, _env, @bstep_ty, _kind, default_err, ctr) do
+    {step_term(clause_idx(), err_term(default_err)), ctr}
+  end
+
+  defp compile_clauses([], _arg_vars, _env, @bval_ty, :fx, default_err, ctr) do
+    {fx_pair(err_term(default_err), {:def, "b_nil"}), ctr}
+  end
+
   defp compile_clauses([], _arg_vars, _env, @bval_ty, _kind, default_err, ctr) do
     {err_term(default_err), ctr}
   end
@@ -457,12 +590,7 @@ defmodule Muro.Beam.Lower do
         Enum.zip(clause.patterns, arg_vars)
         |> Enum.reduce(env, fn {{:var, _, name}, scrut}, acc -> Map.put(acc, name, scrut) end)
 
-      {body_tm, ctr1} = lower_expr(clause.body, env1, ctr)
-
-      case kind do
-        :callback -> {step_term(clause.index, body_tm), ctr1}
-        _ -> {body_tm, ctr1}
-      end
+      finish_clause_body(kind, clause, env1, ctr)
     else
       {fallback, ctr} =
         compile_clauses(rest, arg_vars, env, ret_ty, kind, default_err, ctr)
@@ -486,20 +614,8 @@ defmodule Muro.Beam.Lower do
               next_var,
               ret_ty,
               ctr1,
-              fn ctr2 ->
-                {body_tm, ctr3} = lower_expr(clause.body, env1, ctr2)
-
-                case kind do
-                  :callback -> {step_term(clause.index, body_tm), ctr3}
-                  _ -> {body_tm, ctr3}
-                end
-              end,
-              fn err_tm ->
-                case kind do
-                  :callback -> step_term(clause.index, err_tm)
-                  _ -> err_tm
-                end
-              end
+              fn ctr2 -> finish_clause_body(kind, clause, env1, ctr2) end,
+              fn err_tm -> finish_clause_err(kind, clause, err_tm) end
             )
           end
         )
@@ -657,6 +773,7 @@ defmodule Muro.Beam.Lower do
   # The match result has `ret_ty` (BVal or BStep). It is not wrapped in `b_bind`,
   # which can only return BVal.
   defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok, on_err) do
+    refuse_effectful_guard(guard)
     {guard_val, ctr} = lower_expr(guard, env, ctr)
     classified = app1({:def, "b_is_true"}, guard_val)
     {e_var, ctr} = fresh("ge", ctr)
@@ -687,6 +804,23 @@ defmodule Muro.Beam.Lower do
   defp lower_expr({:atom, _, a}, _env, ctr), do: {atom_term(a), ctr}
   defp lower_expr({nil, _}, _env, ctr), do: {{:def, "b_nil"}, ctr}
   defp lower_expr({:runtime_err, _, msg}, _env, ctr), do: {err_term(msg), ctr}
+
+  defp lower_expr({:self, loc}, env, ctr) do
+    case Map.fetch(env, :"$self") do
+      {:ok, mvar} ->
+        {pid_term({:var, mvar}), ctr}
+
+      :error ->
+        throw({:beam_refuse, "#{format_ir_loc(loc)}: self/0 is not supported in this callback"})
+    end
+  end
+
+  defp lower_expr({:effect, loc, kind, _args}, _env, _ctr) do
+    throw(
+      {:beam_refuse,
+       "#{format_ir_loc(loc)}: #{effect_label(kind)} in a pure expression is not supported"}
+    )
+  end
 
   defp lower_expr({:values, _, []}, _env, ctr), do: {{:def, "b_nil"}, ctr}
   defp lower_expr({:values, _, [single]}, env, ctr), do: lower_expr(single, env, ctr)
@@ -786,8 +920,9 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp lower_expr({:local_call, _, name, args}, env, ctr) do
+  defp lower_expr({:local_call, loc, name, args}, env, ctr) do
     {arg_tms, ctr} = lower_expr_list(args, env, ctr)
+    arg_tms = append_self_arg(loc, name, length(args), arg_tms, env)
     call_strict(helper_def_name(name, length(args)), arg_tms, ctr)
   end
 
@@ -1022,7 +1157,8 @@ defmodule Muro.Beam.Lower do
   defp cb_order(:init), do: 0
   defp cb_order(:handle_call), do: 1
   defp cb_order(:handle_cast), do: 2
-  defp cb_order(:code_change), do: 3
+  defp cb_order(:handle_info), do: 3
+  defp cb_order(:code_change), do: 4
 
   defp format_def(%{name: name, mode: mode, type: ty, body: body}) do
     "def #{name} : #{mode} #{fmt_named(ty, :none)} :=\n  #{fmt_named(body, :none)}"
@@ -1099,4 +1235,1200 @@ defmodule Muro.Beam.Lower do
   defp wrap(:arrow, :match, s), do: "(#{s})"
   defp wrap(:app, _, s), do: "(#{s})"
   defp wrap(_, _, s), do: "(#{s})"
+
+  # -- Effects, self, and suspending calls ------------------------------------
+  #
+  # Pure callbacks still lower through `lower_expr` and `b_step`. Sends, casts,
+  # and timers become a list of `{:muro_fx, ...}` tuples beside the value.
+  # `GenServer.call/2` splits the callback: effects before the call ride on
+  # `b_suspend`, and the rest is a continuation the explorer resumes with the
+  # reply. Nothing here performs a BEAM side effect.
+
+  defp build_lowered(mod_ir, cc_ir, fuel) do
+    info_ir = Map.get(mod_ir, :handle_info)
+
+    roles =
+      [
+        {:init, mod_ir.init, "beam_init", 1},
+        {:handle_call, mod_ir.handle_call, "beam_handle_call", 2},
+        {:handle_cast, mod_ir.handle_cast, "beam_handle_cast", 2}
+      ] ++
+        if(is_nil(info_ir), do: [], else: [{:handle_info, info_ir, "beam_handle_info", 2}]) ++
+        if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir, "beam_code_change", 3}])
+
+    helpers0 = Map.new(mod_ir.helpers, &{{&1.name, &1.arity}, &1})
+    metas0 = saturate(initial_metas(roles, helpers0))
+    Enum.each(roles, fn {_, fn_ir, _, _} -> refuse_fn_guards(fn_ir, metas0) end)
+    Enum.each(helpers0, fn {_, fn_ir} -> refuse_fn_guards(fn_ir, metas0) end)
+
+    helpers1 =
+      Map.new(helpers0, fn {key, fn_ir} ->
+        {key, inline_fn(fn_ir, helpers0, metas0)}
+      end)
+
+    roles1 =
+      Enum.map(roles, fn {role, fn_ir, def_name, arity} ->
+        {role, inline_fn(fn_ir, helpers0, metas0), def_name, arity}
+      end)
+
+    metas1 = saturate(initial_metas(roles1, helpers1))
+    Process.put(:muro_beam_helpers, metas1)
+    Process.put(:muro_beam_conts, [])
+    Process.put(:muro_beam_cont_id, 0)
+
+    helper_defs =
+      mod_ir.helpers
+      |> Enum.map(fn h -> Map.fetch!(helpers1, {h.name, h.arity}) end)
+      |> Enum.flat_map(fn h ->
+        meta = Map.fetch!(metas1, {h.name, h.arity})
+
+        cond do
+          meta.sync? -> []
+          meta.effect? -> [lower_helper_fx(h, meta.self?)]
+          meta.self? -> [lower_helper_self(h)]
+          true -> [lower_helper(h)]
+        end
+      end)
+
+    cb_defs =
+      Enum.map(roles1, fn {role, fn_ir, def_name, arity} ->
+        emit_callback(fn_ir, def_name, arity, Map.fetch!(metas1, {:cb, role}))
+      end)
+
+    cont_defs = Enum.reverse(Process.get(:muro_beam_conts, []))
+    user_defs = helper_defs ++ cb_defs ++ cont_defs
+    named_book = runtime_book() ++ user_defs
+
+    with :ok <- check_lowered_book(mod_ir, named_book, fuel),
+         {:ok, db_book} <- Ast.book_to_db(named_book) do
+      self_params =
+        Map.new(roles1, fn {role, _, _, _} ->
+          {role, Map.fetch!(metas1, {:cb, role}).self?}
+        end)
+
+      {:ok,
+       %{
+         module: mod_ir.module,
+         file: mod_ir.file,
+         input_format: Map.get(mod_ir, :input_format, :core_v1),
+         input_ast: Map.get(mod_ir, :input_ast, :c_module),
+         has_code_change?: not is_nil(cc_ir),
+         code_change_exported?: Map.get(mod_ir, :code_change_exported?, false),
+         has_handle_info?: not is_nil(info_ir),
+         uses_effects?: Enum.any?(metas1, fn {_, meta} -> meta.effect? end),
+         suspends?: Enum.any?(metas1, fn {_, meta} -> meta.sync? end),
+         passes_self?: Enum.any?(self_params, fn {_, self?} -> self? end),
+         may_extended?: any_extended?(Enum.map(roles1, &elem(&1, 1)) ++ Map.values(helpers1)),
+         self_params: self_params,
+         named_book: named_book,
+         user_defs: user_defs,
+         db_book: db_book,
+         clauses: build_clause_map(mod_ir, cc_ir)
+       }}
+    end
+  end
+
+  defp emit_callback(fn_ir, def_name, arity, meta) do
+    cond do
+      meta.sync? -> lower_callback_cps(fn_ir, def_name, arity, meta.self?)
+      meta.effect? -> lower_callback_fx(fn_ir, def_name, arity, meta.self?)
+      meta.self? -> lower_callback_self(fn_ir, def_name, arity)
+      true -> lower_callback(fn_ir, def_name, arity)
+    end
+  end
+
+  defp callback_frame(fn_ir, arity, pass_self?) do
+    arg_vars = for i <- 0..(arity - 1)//1, do: "arg#{i}"
+    env = Map.new(Enum.zip(fn_ir.params, arg_vars))
+    env = if pass_self?, do: Map.put(env, :"$self", "self"), else: env
+    lams = if pass_self?, do: ["self" | arg_vars], else: arg_vars
+    {arg_vars, env, lams}
+  end
+
+  defp lower_callback_self(fn_ir, def_name, arity) do
+    {arg_vars, env, lams} = callback_frame(fn_ir, arity, true)
+
+    {body, _} =
+      compile_clauses(fn_ir.clauses, arg_vars, env, @bstep_ty, :callback, "function_clause", 0)
+
+    %{
+      name: def_name,
+      mode: :run,
+      type: fun_type(lams, @bstep_ty),
+      body: wrap_lams(lams, body)
+    }
+  end
+
+  defp lower_callback_fx(fn_ir, def_name, arity, pass_self?) do
+    {arg_vars, env, lams} = callback_frame(fn_ir, arity, pass_self?)
+
+    {body, _} =
+      compile_clauses(
+        fn_ir.clauses,
+        arg_vars,
+        env,
+        @bstep_ty,
+        :callback_fx,
+        "function_clause",
+        0
+      )
+
+    %{
+      name: def_name,
+      mode: :run,
+      type: fun_type(lams, @bstep_ty),
+      body: wrap_lams(lams, body)
+    }
+  end
+
+  defp lower_callback_cps(fn_ir, def_name, arity, pass_self?) do
+    {arg_vars, env, lams} = callback_frame(fn_ir, arity, pass_self?)
+    Process.put(:muro_beam_clause, 0)
+
+    {body, _} =
+      compile_clauses(
+        fn_ir.clauses,
+        arg_vars,
+        env,
+        @bstep_ty,
+        :callback_step,
+        "function_clause",
+        0
+      )
+
+    %{
+      name: def_name,
+      mode: :run,
+      type: fun_type(lams, @bstep_ty),
+      body: wrap_lams(lams, body)
+    }
+  end
+
+  defp lower_helper_self(fn_ir) do
+    arg_vars = for i <- 0..(fn_ir.arity - 1)//1, do: "arg#{i}"
+    lams = arg_vars ++ ["self"]
+    env = Map.new(Enum.zip(fn_ir.params, arg_vars)) |> Map.put(:"$self", "self")
+
+    {body, _} =
+      compile_clauses(fn_ir.clauses, arg_vars, env, @bval_ty, :helper, "function_clause", 0)
+
+    %{
+      name: helper_def_name(fn_ir.name, fn_ir.arity),
+      mode: :run,
+      type: fun_type(lams, @bval_ty),
+      body: wrap_lams(lams, body)
+    }
+  end
+
+  defp lower_helper_fx(fn_ir, pass_self?) do
+    arg_vars = for i <- 0..(fn_ir.arity - 1)//1, do: "arg#{i}"
+    lams = if pass_self?, do: arg_vars ++ ["self"], else: arg_vars
+    env = Map.new(Enum.zip(fn_ir.params, arg_vars))
+    env = if pass_self?, do: Map.put(env, :"$self", "self"), else: env
+
+    {body, _} =
+      compile_clauses(fn_ir.clauses, arg_vars, env, @bval_ty, :fx, "function_clause", 0)
+
+    %{
+      name: helper_def_name(fn_ir.name, fn_ir.arity),
+      mode: :run,
+      type: fun_type(lams, @bval_ty),
+      body: wrap_lams(lams, body)
+    }
+  end
+
+  defp finish_clause_body(:callback, clause, env, ctr) do
+    {body_tm, ctr1} = lower_expr(clause.body, env, ctr)
+    {step_term(clause.index, body_tm), ctr1}
+  end
+
+  defp finish_clause_body(kind, clause, env, ctr) when kind in [:helper, :expr] do
+    lower_expr(clause.body, env, ctr)
+  end
+
+  defp finish_clause_body(:fx, clause, env, ctr) do
+    lower_fx(clause.body, env, ctr)
+  end
+
+  defp finish_clause_body(:callback_fx, clause, env, ctr) do
+    Process.put(:muro_beam_clause, clause.index)
+    wrap_step_fx(clause.index, clause.body, env, ctr)
+  end
+
+  defp finish_clause_body(:callback_step, clause, env, ctr) do
+    Process.put(:muro_beam_clause, clause.index)
+
+    cps_expr(clause.body, env, ctr, fn v, f, ctr1 ->
+      {step_fx_term(clause.index, {:var, v}, {:var, f}), ctr1}
+    end)
+  end
+
+  defp finish_clause_body(:step, clause, env, ctr) do
+    case Process.get(:muro_beam_step_k) do
+      nil ->
+        throw(
+          {:beam_refuse, "#{clause.file}:#{clause.line}: internal error: missing case continuation"}
+        )
+
+      k ->
+        cps_expr(clause.body, env, ctr, k)
+    end
+  end
+
+  defp finish_clause_err(:callback, clause, err_tm), do: step_term(clause.index, err_tm)
+
+  defp finish_clause_err(kind, clause, err_tm) when kind in [:callback_fx, :callback_step] do
+    step_fx_term(clause.index, err_tm, {:def, "b_nil"})
+  end
+
+  defp finish_clause_err(:step, _clause, err_tm) do
+    step_fx_term(clause_idx(), err_tm, {:def, "b_nil"})
+  end
+
+  defp finish_clause_err(:fx, _clause, err_tm), do: fx_pair(err_tm, {:def, "b_nil"})
+  defp finish_clause_err(_kind, _clause, err_tm), do: err_tm
+
+  defp wrap_step_fx(idx, body, env, ctr) do
+    {pair, ctr} = lower_fx(body, env, ctr)
+    {pv, ctr} = fresh("pv", ctr)
+    {vv, ctr} = fresh("vv", ctr)
+    {fv, ctr} = fresh("fv", ctr)
+
+    term =
+      bind_step(
+        idx,
+        pair,
+        pv,
+        bind_step(
+          idx,
+          app1({:def, "b_fx_val"}, {:var, pv}),
+          vv,
+          bind_step(
+            idx,
+            app1({:def, "b_fx_effects"}, {:var, pv}),
+            fv,
+            step_fx_term(idx, {:var, vv}, {:var, fv})
+          )
+        )
+      )
+
+    {term, ctr}
+  end
+
+  defp initial_metas(roles, helpers) do
+    cbs = Map.new(roles, fn {role, fn_ir, _, _} -> {{:cb, role}, analyze_fn(fn_ir)} end)
+    hs = Map.new(helpers, fn {key, fn_ir} -> {key, analyze_fn(fn_ir)} end)
+    Map.merge(cbs, hs)
+  end
+
+  defp analyze_fn(fn_ir) do
+    Enum.reduce(fn_ir.clauses, empty_flags(), fn clause, acc ->
+      acc
+      |> merge_flags(analyze_node(clause.guard, empty_flags()))
+      |> merge_flags(analyze_node(clause.body, empty_flags()))
+    end)
+  end
+
+  defp empty_flags, do: %{effect?: false, sync?: false, self?: false, calls: []}
+
+  defp merge_flags(a, b) do
+    %{
+      effect?: a.effect? or b.effect?,
+      sync?: a.sync? or b.sync?,
+      self?: a.self? or b.self?,
+      calls: b.calls ++ a.calls
+    }
+  end
+
+  defp saturate(map), do: saturate(map, map)
+
+  defp saturate(orig, cur) do
+    next =
+      Map.new(cur, fn {key, meta} ->
+        extra =
+          Enum.reduce(Map.fetch!(orig, key).calls, meta, fn call, acc ->
+            case Map.get(cur, call) do
+              nil ->
+                acc
+
+              other ->
+                %{
+                  acc
+                  | effect?: acc.effect? or other.effect?,
+                    sync?: acc.sync? or other.sync?,
+                    self?: acc.self? or other.self?
+                }
+            end
+          end)
+
+        {key, extra}
+      end)
+
+    if next == cur, do: cur, else: saturate(orig, next)
+  end
+
+  defp analyze_node({:effect, _, :call, args}, acc) do
+    %{walk_nodes(args, acc) | sync?: true}
+  end
+
+  defp analyze_node({:effect, _, _kind, args}, acc) do
+    %{walk_nodes(args, acc) | effect?: true}
+  end
+
+  defp analyze_node({:self, _}, acc), do: %{acc | self?: true}
+
+  defp analyze_node({:local_call, _, name, args}, acc) do
+    acc = %{acc | calls: [{name, length(args)} | acc.calls]}
+    walk_nodes(args, acc)
+  end
+
+  defp analyze_node({:case, _, scruts, clauses}, acc) do
+    acc = walk_nodes(scruts, acc)
+
+    Enum.reduce(clauses, acc, fn clause, acc ->
+      acc
+      |> then(&analyze_node(clause.guard, &1))
+      |> then(&analyze_node(clause.body, &1))
+    end)
+  end
+
+  defp analyze_node(node, acc) when is_tuple(node) do
+    walk_nodes(Tuple.to_list(node), acc)
+  end
+
+  defp analyze_node(_, acc), do: acc
+
+  defp walk_nodes(nodes, acc) when is_list(nodes) do
+    Enum.reduce(nodes, acc, &walk_child/2)
+  end
+
+  defp walk_child(child, acc) when is_tuple(child), do: analyze_node(child, acc)
+  defp walk_child(child, acc) when is_list(child), do: walk_nodes(child, acc)
+  defp walk_child(_, acc), do: acc
+
+  defp refuse_fn_guards(fn_ir, metas) do
+    Enum.each(fn_ir.clauses, fn clause ->
+      flags = analyze_node(clause.guard, empty_flags())
+
+      bad_call =
+        Enum.any?(flags.calls, fn key ->
+          case Map.get(metas, key) do
+            %{effect?: effect?, sync?: sync?, self?: self?} -> effect? or sync? or self?
+            _ -> false
+          end
+        end)
+
+      if flags.effect? or flags.sync? or flags.self? or bad_call do
+        throw(
+          {:beam_refuse,
+           "#{clause.file}:#{clause.line}: effects and GenServer.call/2 inside a guard are not supported"}
+        )
+      end
+    end)
+  end
+
+  defp refuse_effectful_guard(guard) do
+    flags = analyze_node(guard, empty_flags())
+    metas = Process.get(:muro_beam_helpers) || %{}
+
+    bad_call =
+      Enum.any?(flags.calls, fn key ->
+        case Map.get(metas, key) do
+          %{effect?: effect?, sync?: sync?, self?: self?} -> effect? or sync? or self?
+          _ -> false
+        end
+      end)
+
+    if flags.effect? or flags.sync? or flags.self? or bad_call do
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(node_loc(guard))}: GenServer.call/2 or send inside a guard is not supported"}
+      )
+    end
+  end
+
+  defp inline_fn(fn_ir, helpers, metas) do
+    %{
+      fn_ir
+      | clauses:
+          Enum.map(fn_ir.clauses, fn clause ->
+            %{
+              clause
+              | guard: inline_node(clause.guard, helpers, metas, []),
+                body: inline_node(clause.body, helpers, metas, [])
+            }
+          end)
+    }
+  end
+
+  defp inline_node({:local_call, loc, name, args}, helpers, metas, stack) do
+    args = Enum.map(args, &inline_node(&1, helpers, metas, stack))
+    key = {name, length(args)}
+
+    case Map.get(metas, key) do
+      %{sync?: true} ->
+        if key in stack do
+          throw({:beam_sync_cycle, name, length(args), loc})
+        end
+
+        helper = Map.fetch!(helpers, key)
+
+        clauses =
+          Enum.map(helper.clauses, fn clause ->
+            %{
+              clause
+              | guard: inline_node(clause.guard, helpers, metas, [key | stack]),
+                body: inline_node(clause.body, helpers, metas, [key | stack])
+            }
+          end)
+
+        {:case, loc, args, clauses}
+
+      _ ->
+        {:local_call, loc, name, args}
+    end
+  end
+
+  defp inline_node({:case, loc, scruts, clauses}, helpers, metas, stack) do
+    {:case, loc, Enum.map(scruts, &inline_node(&1, helpers, metas, stack)),
+     Enum.map(clauses, fn clause ->
+       %{
+         clause
+         | guard: inline_node(clause.guard, helpers, metas, stack),
+           body: inline_node(clause.body, helpers, metas, stack)
+       }
+     end)}
+  end
+
+  defp inline_node(node, helpers, metas, stack) when is_tuple(node) do
+    node
+    |> Tuple.to_list()
+    |> Enum.map(&inline_child(&1, helpers, metas, stack))
+    |> List.to_tuple()
+  end
+
+  defp inline_node(other, _helpers, _metas, _stack), do: other
+
+  defp inline_child(child, helpers, metas, stack) when is_tuple(child) do
+    inline_node(child, helpers, metas, stack)
+  end
+
+  defp inline_child(child, helpers, metas, stack) when is_list(child) do
+    Enum.map(child, &inline_child(&1, helpers, metas, stack))
+  end
+
+  defp inline_child(other, _helpers, _metas, _stack), do: other
+
+  defp any_extended?(fn_irs) do
+    Enum.any?(fn_irs, fn fn_ir ->
+      Enum.any?(fn_ir.clauses, fn clause ->
+        extended_node?(clause.body) or extended_node?(clause.guard)
+      end)
+    end)
+  end
+
+  defp extended_node?({:tuple, _, [{:atom, _, :noreply}, _, _]}), do: true
+  defp extended_node?({:tuple, _, [{:atom, _, :reply}, _, _, _]}), do: true
+  defp extended_node?({:tuple, _, [{:atom, _, :stop} | _]}), do: true
+
+  defp extended_node?(node) when is_tuple(node) do
+    node |> Tuple.to_list() |> Enum.any?(&extended_child?/1)
+  end
+
+  defp extended_node?(_), do: false
+
+  defp extended_child?(%{body: body, guard: guard}) do
+    extended_node?(body) or extended_node?(guard)
+  end
+
+  defp extended_child?(child) when is_tuple(child), do: extended_node?(child)
+  defp extended_child?(child) when is_list(child), do: Enum.any?(child, &extended_child?/1)
+  defp extended_child?(_), do: false
+
+  defp helper_meta(key) do
+    case Process.get(:muro_beam_helpers) do
+      nil -> nil
+      map -> Map.get(map, key)
+    end
+  end
+
+  defp needs_fx?(expr) do
+    flags = analyze_node(expr, empty_flags())
+    flags.effect? or Enum.any?(flags.calls, &helper_flag?(&1, :effect?))
+  end
+
+  defp has_sync?(expr) do
+    flags = analyze_node(expr, empty_flags())
+    flags.sync? or Enum.any?(flags.calls, &helper_flag?(&1, :sync?))
+  end
+
+  defp helper_flag?(key, flag) do
+    case helper_meta(key) do
+      nil -> false
+      meta -> Map.get(meta, flag, false)
+    end
+  end
+
+  defp append_self_arg(loc, name, arity, arg_tms, env) do
+    case helper_meta({name, arity}) do
+      %{self?: true, sync?: false} ->
+        case Map.fetch(env, :"$self") do
+          {:ok, mvar} ->
+            arg_tms ++ [{:var, mvar}]
+
+          :error ->
+            throw(
+              {:beam_refuse,
+               "#{format_ir_loc(loc)}: self/0 is not available for #{name}/#{arity}"}
+            )
+        end
+
+      _ ->
+        arg_tms
+    end
+  end
+
+  defp lower_fx(expr, env, ctr) do
+    if needs_fx?(expr) do
+      lower_fx_real(expr, env, ctr)
+    else
+      {tm, ctr} = lower_expr(expr, env, ctr)
+      {fx_pair(tm, {:def, "b_nil"}), ctr}
+    end
+  end
+
+  defp lower_fx_real({:effect, loc, :call, _args}, _env, _ctr) do
+    throw({:beam_refuse, "#{format_ir_loc(loc)}: GenServer.call/2 must suspend the callback"})
+  end
+
+  defp lower_fx_real({:effect, _loc, kind, args}, env, ctr) do
+    chain_fx(args, env, ctr, fn vars, ctr ->
+      val = effect_value(kind, vars)
+      fx = app2({:def, "b_mk_cons"}, muro_fx_tuple(kind, vars), {:def, "b_nil"})
+      {fx_pair(val, fx), ctr}
+    end)
+  end
+
+  defp lower_fx_real({:let, _, [v], {:var, _, src}, body}, env, ctr) do
+    case Map.fetch(env, src) do
+      {:ok, mvar} -> lower_fx(body, Map.put(env, v, mvar), ctr)
+      :error -> lower_fx(body, Map.put(env, v, "missing"), ctr)
+    end
+  end
+
+  defp lower_fx_real({:let, _, [v], arg, body}, env, ctr) do
+    {arg_pair, ctr} = lower_fx(arg, env, ctr)
+    {vv, ctr} = fresh("let", ctr)
+    {body_pair, ctr} = lower_fx(body, Map.put(env, v, vv), ctr)
+    {seq_fx(arg_pair, vv, body_pair), ctr}
+  end
+
+  defp lower_fx_real({:let, _, [], arg, body}, env, ctr) do
+    {arg_pair, ctr} = lower_fx(arg, env, ctr)
+    {vv, ctr} = fresh("let0", ctr)
+    {body_pair, ctr} = lower_fx(body, env, ctr)
+    {seq_fx(arg_pair, vv, body_pair), ctr}
+  end
+
+  defp lower_fx_real({:let, loc, vars, arg, body}, env, ctr) when length(vars) >= 2 do
+    {arg_pair, ctr} = lower_fx(arg, env, ctr)
+    {pack, ctr} = fresh("mv", ctr)
+    {fail_k, ctr} = fresh("mvf", ctr)
+    fail_ty = {:pi, :affine, @unit_ty, "_", @bval_ty}
+    tuple_pat = {:tuple, loc, Enum.map(vars, &{:var, loc, &1})}
+
+    {cont, ctr} =
+      compile_pat(tuple_pat, pack, env, fail_k, @bval_ty, ctr, fn env1, ctr1 ->
+        lower_fx(body, env1, ctr1)
+      end)
+
+    wrapped =
+      app2(
+        {:def, "b_try_val"},
+        {:lam, :affine, @unit_ty, "_u", fx_pair(err_term("badmatch"), {:def, "b_nil"})},
+        {:lam, :reuse, fail_ty, fail_k, cont}
+      )
+
+    {seq_fx(arg_pair, pack, wrapped), ctr}
+  end
+
+  defp lower_fx_real({:seq, _, e1, e2}, env, ctr) do
+    {p1, ctr} = lower_fx(e1, env, ctr)
+    {unused, ctr} = fresh("seq", ctr)
+    {p2, ctr} = lower_fx(e2, env, ctr)
+    {seq_fx(p1, unused, p2), ctr}
+  end
+
+  defp lower_fx_real({:try_guard, _, inner}, env, ctr) do
+    {pair, ctr} = lower_fx(inner, env, ctr)
+    {vv, ctr} = fresh("tg", ctr)
+    caught = fx_pair(app1({:def, "b_catch_false"}, {:var, vv}), {:def, "b_nil"})
+    {seq_fx(pair, vv, caught), ctr}
+  end
+
+  defp lower_fx_real({:case, _, scruts, clauses}, env, ctr) do
+    default_err = if scruts == [], do: "if_clause", else: "case_clause"
+
+    chain_fx(scruts, env, ctr, fn vars, ctr ->
+      compile_clauses(clauses, vars, env, @bval_ty, :fx, default_err, ctr)
+    end)
+  end
+
+  defp lower_fx_real({:local_call, loc, name, args}, env, ctr) do
+    key = {name, length(args)}
+    meta = helper_meta(key)
+
+    if meta && meta.sync? do
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(loc)}: GenServer.call/2 inside local helper #{name}/#{length(args)} was not inlined"}
+      )
+    end
+
+    chain_fx(args, env, ctr, fn vars, ctr ->
+      arg_tms = Enum.map(vars, &{:var, &1})
+      arg_tms = append_self_arg(loc, name, length(args), arg_tms, env)
+      {call, ctr} = call_strict(helper_def_name(name, length(args)), arg_tms, ctr)
+
+      if meta && meta.effect? do
+        {call, ctr}
+      else
+        {fx_pair(call, {:def, "b_nil"}), ctr}
+      end
+    end)
+  end
+
+  defp lower_fx_real({:tuple, _, elems}, env, ctr) do
+    chain_fx(elems, env, ctr, fn vars, ctr ->
+      val = app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(vars, &{:var, &1})))
+      {fx_pair(val, {:def, "b_nil"}), ctr}
+    end)
+  end
+
+  defp lower_fx_real({:cons, _, h, t}, env, ctr) do
+    chain_fx([h, t], env, ctr, fn [hv, tv], ctr ->
+      val = app2({:def, "b_mk_cons"}, {:var, hv}, {:var, tv})
+      {fx_pair(val, {:def, "b_nil"}), ctr}
+    end)
+  end
+
+  defp lower_fx_real({:values, _, []}, _env, ctr) do
+    {fx_pair({:def, "b_nil"}, {:def, "b_nil"}), ctr}
+  end
+
+  defp lower_fx_real({:values, _, [single]}, env, ctr), do: lower_fx(single, env, ctr)
+
+  defp lower_fx_real({:values, _, elems}, env, ctr) do
+    chain_fx(elems, env, ctr, fn vars, ctr ->
+      val = app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(vars, &{:var, &1})))
+      {fx_pair(val, {:def, "b_nil"}), ctr}
+    end)
+  end
+
+  defp lower_fx_real({:map, _, fields}, env, ctr) do
+    lower_fx_map(app1({:def, "b_map"}, {:def, "b_nil"}), fields, env, ctr)
+  end
+
+  defp lower_fx_real({:map, _, base, fields}, env, ctr) do
+    {base_pair, ctr} = lower_fx(base, env, ctr)
+    {bv, ctr} = fresh("map", ctr)
+    {rest, ctr} = lower_fx_map({:var, bv}, fields, env, ctr)
+    {seq_fx(base_pair, bv, rest), ctr}
+  end
+
+  defp lower_fx_real({:bif_call, _, :erlang, fun, args}, env, ctr) do
+    lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
+      lower_erlang_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp lower_fx_real({:bif_call, _, :maps, fun, args}, env, ctr) do
+    lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
+      lower_maps_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp lower_fx_real({:bif_call, _, Map, fun, args}, env, ctr) do
+    lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
+      lower_elixir_map_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp lower_fx_real(other, env, ctr) do
+    if needs_fx?(other) do
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(node_loc(other))}: effects in this expression are not supported"}
+      )
+    else
+      {tm, ctr} = lower_expr(other, env, ctr)
+      {fx_pair(tm, {:def, "b_nil"}), ctr}
+    end
+  end
+
+  defp lower_fx_map(map_tm, [], _env, ctr), do: {fx_pair(map_tm, {:def, "b_nil"}), ctr}
+
+  defp lower_fx_map(map_tm, [{tag, _, key, val} | rest], env, ctr) do
+    chain_fx([key, val], env, ctr, fn [kv, vv], ctr ->
+      helper = if tag == :map_field_exact, do: "b_map_update_exact", else: "b_map_put"
+      updated = app3({:def, helper}, {:var, kv}, {:var, vv}, map_tm)
+      lower_fx_map(updated, rest, env, ctr)
+    end)
+  end
+
+  defp lower_fx_bif(args, env, ctr, builder) do
+    chain_fx(args, env, ctr, fn vars, ctr ->
+      fake = Enum.map(vars, &{:var, nil, String.to_atom(&1)})
+      env2 = Map.merge(env, Map.new(vars, &{String.to_atom(&1), &1}))
+      {tm, ctr} = builder.(fake, env2, ctr)
+      {fx_pair(tm, {:def, "b_nil"}), ctr}
+    end)
+  end
+
+  defp chain_fx(exprs, env, ctr, produce), do: chain_fx(exprs, [], env, ctr, produce)
+
+  defp chain_fx([], acc, _env, ctr, produce), do: produce.(Enum.reverse(acc), ctr)
+
+  defp chain_fx([expr | rest], acc, env, ctr, produce) do
+    {pair, ctr} = lower_fx(expr, env, ctr)
+    {vv, ctr} = fresh("vx", ctr)
+    {body, ctr} = chain_fx(rest, [vv | acc], env, ctr, produce)
+    {seq_fx(pair, vv, body), ctr}
+  end
+
+  defp effect_value(:send, [_dest, msg | _]), do: {:var, msg}
+  defp effect_value(_kind, _vars), do: atom_term(:ok)
+
+  defp cps_expr(expr, env, ctr, k) do
+    if has_sync?(expr) do
+      cps_sync(expr, env, ctr, k)
+    else
+      cps_value(expr, env, ctr, k)
+    end
+  end
+
+  defp cps_value(expr, env, ctr, k) do
+    idx = clause_idx()
+    {pair, ctr} = lower_fx(expr, env, ctr)
+    {pv, ctr} = fresh("pv", ctr)
+    {vv, ctr} = fresh("vv", ctr)
+    {fv, ctr} = fresh("fv", ctr)
+    {inner, ctr} = k.(vv, fv, ctr)
+
+    term =
+      bind_step(
+        idx,
+        pair,
+        pv,
+        bind_step(
+          idx,
+          app1({:def, "b_fx_val"}, {:var, pv}),
+          vv,
+          bind_step(idx, app1({:def, "b_fx_effects"}, {:var, pv}), fv, inner)
+        )
+      )
+
+    {term, ctr}
+  end
+
+  defp cps_sync({:effect, loc, :call, args}, env, ctr, k) do
+    case args do
+      [target, msg] ->
+        cps_expr(target, env, ctr, fn tv, tf, ctr ->
+          cps_expr(msg, env, ctr, fn mv, mf, ctr ->
+            suspend_call(env, tv, tf, mv, mf, ctr, k)
+          end)
+        end)
+
+      _ ->
+        throw(
+          {:beam_refuse,
+           "#{format_ir_loc(loc)}: GenServer.call/2 expects a target and a message"}
+        )
+    end
+  end
+
+  defp cps_sync({:effect, _loc, kind, args}, env, ctr, k) do
+    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+      val = effect_value(kind, vars)
+      extra = app2({:def, "b_mk_cons"}, muro_fx_tuple(kind, vars), {:def, "b_nil"})
+      idx = clause_idx()
+      {ev, ctr} = fresh("ev", ctr)
+      {cf, ctr} = fresh("cf", ctr)
+      {inner, ctr} = k.(ev, cf, ctr)
+
+      term =
+        bind_step(
+          idx,
+          val,
+          ev,
+          bind_step(idx, append_fx_term_with(fxs, extra), cf, inner)
+        )
+
+      {term, ctr}
+    end)
+  end
+
+  defp cps_sync({:let, _, [v], {:var, _, src}, body}, env, ctr, k) do
+    case Map.fetch(env, src) do
+      {:ok, mvar} -> cps_expr(body, Map.put(env, v, mvar), ctr, k)
+      :error -> cps_expr(body, env, ctr, k)
+    end
+  end
+
+  defp cps_sync({:let, _, [v], arg, body}, env, ctr, k) do
+    cps_expr(arg, env, ctr, fn av, af, ctr ->
+      cps_expr(body, Map.put(env, v, av), ctr, fn bv, bf, ctr ->
+        join_fx(bv, [af, bf], ctr, k)
+      end)
+    end)
+  end
+
+  defp cps_sync({:let, _, [], arg, body}, env, ctr, k) do
+    cps_expr(arg, env, ctr, fn _av, af, ctr ->
+      cps_expr(body, env, ctr, fn bv, bf, ctr ->
+        join_fx(bv, [af, bf], ctr, k)
+      end)
+    end)
+  end
+
+  defp cps_sync({:let, loc, vars, arg, body}, env, ctr, k) when length(vars) >= 2 do
+    cps_expr(arg, env, ctr, fn av, af, ctr ->
+      {fail_k, ctr} = fresh("mvf", ctr)
+      fail_ty = {:pi, :affine, @unit_ty, "_", @bstep_ty}
+      tuple_pat = {:tuple, loc, Enum.map(vars, &{:var, loc, &1})}
+      idx = clause_idx()
+
+      {cont, ctr} =
+        compile_pat(tuple_pat, av, env, fail_k, @bstep_ty, ctr, fn env1, ctr1 ->
+          cps_expr(body, env1, ctr1, fn bv, bf, ctr2 ->
+            join_fx(bv, [af, bf], ctr2, k)
+          end)
+        end)
+
+      wrapped =
+        app2(
+          {:def, "b_try_step"},
+          {:lam, :affine, @unit_ty, "_u", step_fx_term(idx, err_term("badmatch"), {:def, "b_nil"})},
+          {:lam, :reuse, fail_ty, fail_k, cont}
+        )
+
+      {wrapped, ctr}
+    end)
+  end
+
+  defp cps_sync({:seq, _, e1, e2}, env, ctr, k) do
+    cps_expr(e1, env, ctr, fn _v, f1, ctr ->
+      cps_expr(e2, env, ctr, fn v2, f2, ctr ->
+        join_fx(v2, [f1, f2], ctr, k)
+      end)
+    end)
+  end
+
+  defp cps_sync({:case, _, scruts, clauses}, env, ctr, k) do
+    default_err = if scruts == [], do: "if_clause", else: "case_clause"
+
+    cps_list_vals(scruts, env, ctr, fn vars, fxs, ctr ->
+      with_step_k(
+        fn v, f, ctr2 -> join_fx(v, fxs ++ [f], ctr2, k) end,
+        fn -> compile_clauses(clauses, vars, env, @bstep_ty, :step, default_err, ctr) end
+      )
+    end)
+  end
+
+  defp cps_sync({:local_call, loc, name, args}, env, ctr, k) do
+    meta = helper_meta({name, length(args)})
+
+    if meta && meta.sync? do
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(loc)}: GenServer.call/2 inside local helper #{name}/#{length(args)} was not inlined"}
+      )
+    end
+
+    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+      arg_tms = append_self_arg(loc, name, length(args), Enum.map(vars, &{:var, &1}), env)
+      {call, ctr} = call_strict(helper_def_name(name, length(args)), arg_tms, ctr)
+
+      if meta && meta.effect? do
+        cps_unpair(call, fxs, ctr, k)
+      else
+        cps_inject(call, fxs, ctr, k)
+      end
+    end)
+  end
+
+  defp cps_sync({:tuple, _, elems}, env, ctr, k) do
+    cps_list_vals(elems, env, ctr, fn vars, fxs, ctr ->
+      val = app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(vars, &{:var, &1})))
+      cps_inject(val, fxs, ctr, k)
+    end)
+  end
+
+  defp cps_sync({:cons, _, h, t}, env, ctr, k) do
+    cps_list_vals([h, t], env, ctr, fn [hv, tv], fxs, ctr ->
+      val = app2({:def, "b_mk_cons"}, {:var, hv}, {:var, tv})
+      cps_inject(val, fxs, ctr, k)
+    end)
+  end
+
+  defp cps_sync({:values, _, elems}, env, ctr, k) do
+    cps_list_vals(elems, env, ctr, fn vars, fxs, ctr ->
+      val =
+        case vars do
+          [] -> {:def, "b_nil"}
+          [one] -> {:var, one}
+          _ -> app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(vars, &{:var, &1})))
+        end
+
+      cps_inject(val, fxs, ctr, k)
+    end)
+  end
+
+  defp cps_sync({:try_guard, _, inner}, env, ctr, k) do
+    cps_expr(inner, env, ctr, fn v, f, ctr ->
+      cps_inject(app1({:def, "b_catch_false"}, {:var, v}), [f], ctr, k)
+    end)
+  end
+
+  defp cps_sync({:bif_call, _, :erlang, fun, args}, env, ctr, k) do
+    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+      lower_erlang_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp cps_sync({:bif_call, _, :maps, fun, args}, env, ctr, k) do
+    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+      lower_maps_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp cps_sync({:bif_call, _, Map, fun, args}, env, ctr, k) do
+    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+      lower_elixir_map_bif(fun, fake, env2, ctr)
+    end)
+  end
+
+  defp cps_sync({:map, _, fields}, env, ctr, k) do
+    cps_map(app1({:def, "b_map"}, {:def, "b_nil"}), fields, [], env, ctr, k)
+  end
+
+  defp cps_sync({:map, _, base, fields}, env, ctr, k) do
+    cps_expr(base, env, ctr, fn bv, bf, ctr ->
+      cps_map({:var, bv}, fields, [bf], env, ctr, k)
+    end)
+  end
+
+  defp cps_sync(other, env, ctr, k) do
+    if has_sync?(other) do
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(node_loc(other))}: GenServer.call/2 in this expression is not supported"}
+      )
+    else
+      cps_value(other, env, ctr, k)
+    end
+  end
+
+  defp cps_map(map_tm, [], fxs, _env, ctr, k), do: cps_inject(map_tm, fxs, ctr, k)
+
+  defp cps_map(map_tm, [{tag, _, key, val} | rest], fxs, env, ctr, k) do
+    cps_list_vals([key, val], env, ctr, fn [kv, vv], more, ctr ->
+      helper = if tag == :map_field_exact, do: "b_map_update_exact", else: "b_map_put"
+      updated = app3({:def, helper}, {:var, kv}, {:var, vv}, map_tm)
+      cps_map(updated, rest, fxs ++ more, env, ctr, k)
+    end)
+  end
+
+  defp cps_call_bif(args, env, ctr, k, builder) do
+    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+      fake = Enum.map(vars, &{:var, nil, String.to_atom(&1)})
+      env2 = Map.merge(env, Map.new(vars, &{String.to_atom(&1), &1}))
+      {tm, ctr} = builder.(fake, env2, ctr)
+      cps_inject(tm, fxs, ctr, k)
+    end)
+  end
+
+  defp cps_list_vals(exprs, env, ctr, k), do: cps_list_go(exprs, [], [], env, ctr, k)
+
+  defp cps_list_go([], vs, fs, _env, ctr, k), do: k.(Enum.reverse(vs), Enum.reverse(fs), ctr)
+
+  defp cps_list_go([expr | rest], vs, fs, env, ctr, k) do
+    cps_expr(expr, env, ctr, fn v, f, ctr ->
+      cps_list_go(rest, [v | vs], [f | fs], env, ctr, k)
+    end)
+  end
+
+  defp cps_inject(val_tm, fx_names, ctr, k) do
+    idx = clause_idx()
+    {vv, ctr} = fresh("cv", ctr)
+    {cf, ctr} = fresh("cf", ctr)
+    {inner, ctr} = k.(vv, cf, ctr)
+    term = bind_step(idx, val_tm, vv, bind_step(idx, append_fx_term(fx_names), cf, inner))
+    {term, ctr}
+  end
+
+  defp cps_unpair(pair_tm, fx_names, ctr, k) do
+    idx = clause_idx()
+    {pv, ctr} = fresh("pv", ctr)
+    {vv, ctr} = fresh("vv", ctr)
+    {fv, ctr} = fresh("fv", ctr)
+    {cf, ctr} = fresh("cf", ctr)
+    {inner, ctr} = k.(vv, cf, ctr)
+
+    term =
+      bind_step(
+        idx,
+        pair_tm,
+        pv,
+        bind_step(
+          idx,
+          app1({:def, "b_fx_val"}, {:var, pv}),
+          vv,
+          bind_step(
+            idx,
+            app1({:def, "b_fx_effects"}, {:var, pv}),
+            fv,
+            bind_step(idx, append_fx_term(fx_names ++ [fv]), cf, inner)
+          )
+        )
+      )
+
+    {term, ctr}
+  end
+
+  defp join_fx(val_var, fx_names, ctr, k) do
+    idx = clause_idx()
+    {cf, ctr} = fresh("cf", ctr)
+    {inner, ctr} = k.(val_var, cf, ctr)
+    {bind_step(idx, append_fx_term(fx_names), cf, inner), ctr}
+  end
+
+  defp suspend_call(env, tv, tf, mv, mf, ctr, k) do
+    idx = clause_idx()
+    names = env |> Map.values() |> Enum.uniq() |> Enum.sort()
+    id = next_cont_id()
+    reply_param = fresh_param("beam_reply", names)
+    locals_param = fresh_param("beam_locals", names)
+    {post, ctr} = fresh("post", ctr)
+    {cont_body, ctr} = k.(reply_param, post, ctr)
+    scoped = bind_step(idx, {:def, "b_nil"}, post, cont_body)
+    unpacked = unpack_locals(names, locals_param, idx, scoped)
+
+    push_cont(%{
+      name: "beam_cont_#{id}",
+      mode: :run,
+      type: fun_type([reply_param, locals_param], @bstep_ty),
+      body: wrap_lams([reply_param, locals_param], unpacked)
+    })
+
+    {af, ctr} = fresh("afx", ctr)
+    suspend = suspend_term(idx, {:var, af}, {:var, tv}, {:var, mv}, id, pack_locals(names))
+    {bind_step(idx, append_fx_term([tf, mf]), af, suspend), ctr}
+  end
+
+  defp unpack_locals(names, locals_param, idx, inner) do
+    names
+    |> Enum.with_index(1)
+    |> Enum.reduce(inner, fn {name, i}, body ->
+      elem = app2({:def, "b_element"}, int_term(i), {:var, locals_param})
+      bind_step(idx, elem, name, body)
+    end)
+  end
+
+  defp pack_locals(names) do
+    app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(names, &{:var, &1})))
+  end
+
+  defp with_step_k(k, fun) do
+    old = Process.get(:muro_beam_step_k)
+    Process.put(:muro_beam_step_k, k)
+
+    try do
+      fun.()
+    after
+      if is_nil(old), do: Process.delete(:muro_beam_step_k), else: Process.put(:muro_beam_step_k, old)
+    end
+  end
+
+  defp next_cont_id do
+    id = Process.get(:muro_beam_cont_id, 0)
+    Process.put(:muro_beam_cont_id, id + 1)
+    id
+  end
+
+  defp push_cont(def) do
+    Process.put(:muro_beam_conts, [def | Process.get(:muro_beam_conts, [])])
+  end
+
+  defp clause_idx, do: Process.get(:muro_beam_clause, 0)
+
+  defp fresh_param(base, taken) do
+    if base in taken, do: fresh_param(base <> "_", taken), else: base
+  end
+
+  defp muro_fx_tuple(kind, arg_vars) do
+    parts = [atom_term(:muro_fx), atom_term(kind) | Enum.map(arg_vars, &{:var, &1})]
+    app1({:def, "b_mk_tuple"}, spine_terms(parts))
+  end
+
+  defp spine_terms(terms) do
+    Enum.reduce(Enum.reverse(terms), {:def, "b_nil"}, fn term, acc ->
+      app2({:def, "b_mk_cons"}, term, acc)
+    end)
+  end
+
+  defp append_fx_term(names) do
+    Enum.reduce(names, {:def, "b_nil"}, fn name, acc ->
+      app2({:def, "b_fx_append"}, acc, {:var, name})
+    end)
+  end
+
+  defp append_fx_term_with(names, extra) do
+    app2({:def, "b_fx_append"}, append_fx_term(names), extra)
+  end
+
+  defp pid_term(name_tm) do
+    app1(
+      {:def, "b_mk_tuple"},
+      app2(
+        {:def, "b_mk_cons"},
+        atom_term(:muro_pid),
+        app2({:def, "b_mk_cons"}, name_tm, {:def, "b_nil"})
+      )
+    )
+  end
+
+  defp fx_pair(val, fx), do: app2({:def, "b_fx_pair"}, val, fx)
+  defp seq_fx(pair, var, body), do: app2({:def, "b_seq_fx"}, pair, {:lam, :reuse, @bval_ty, var, body})
+
+  defp step_fx_term(idx, val, fx), do: app3({:def, "b_step_fx"}, {:nat, idx}, val, fx)
+
+  defp suspend_term(idx, fx, target, msg, cont_id, locals) do
+    appn({:def, "b_suspend"}, [{:nat, idx}, fx, target, msg, {:nat, cont_id}, locals])
+  end
+
+  defp bind_step(idx, val, var, body) do
+    app3({:def, "b_bind_step"}, {:nat, idx}, val, {:lam, :reuse, @bval_ty, var, body})
+  end
+
+  defp appn(f, args), do: Enum.reduce(args, f, fn arg, acc -> {:app, acc, arg} end)
+
+  defp effect_label(:call), do: "GenServer.call/2"
+  defp effect_label(:cast), do: "GenServer.cast/2"
+  defp effect_label(:send), do: "send"
+  defp effect_label(:send_after), do: "send_after"
+  defp effect_label(other), do: to_string(other)
+
+  defp format_ir_loc(%{file: file, line: line}), do: "#{file}:#{line}"
+  defp format_ir_loc(_), do: "?:0"
+
+  defp node_loc(node) when is_tuple(node) and tuple_size(node) >= 2 do
+    case elem(node, 1) do
+      %{file: _, line: _} = loc -> loc
+      _ -> %{file: "?", line: 0}
+    end
+  end
+
+  defp node_loc(_), do: %{file: "?", line: 0}
 end

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.19
+
+`muro lower --from beam` checks `handle_info/2`, `send_after` timers, callback timeouts, and several named servers. This is bounded model checking of the lowered terms, not a proof.
+
+- **Effects as data (`lib/muro/beam/lower.ex`, `lib/muro/beam/runtime.muro`, `lib/muro/beam/reader.ex`).** A lowered callback stays a pure Muro term checked by `Muro.Check.check_sig/2`. `gen_server` / `GenServer` cast and call, `send` / `!`, and `send_after` return as data (`b_step_fx` or `b_suspend` plus a continuation). `self/0` is a pid token for the server running the callback. `call/3` is accepted only with literal `infinity`. `send/3` and `send_after/4` options, monitors, `receive`, and `spawn` stay refused. User `handle_info/2` is kept. The injected `GenServer` default is still skipped. Timeout and stop return tuples are accepted. `{noreply, ...}` from `handle_call/3` and `{continue, ...}` stay refused.
+- **Mailbox explorer (`lib/muro/beam/world.ex`, `lib/muro/beam/spec.ex`, `lib/muro/beam.ex`).** A spec may start several named servers. Client steps `{:info, msg}`, `{:info, server, msg}`, `{:call, server, msg}`, and `{:cast, server, msg}` enqueue on that server. A call inside a callback blocks the caller until the reply, so a call cycle is a shortest-trace violation `deadlock (...)`. A `send_after` message may arrive at any later point and is delivered before a run is complete. An integer timeout (including 0) is a `:timeout` info only while that mailbox is empty. `:hibernate` and `infinity` do not arm one. A negative time is `negative timeout`. A send to an unknown name is `no server registered as ...`. A send to a stopped server is `server NAME is down`. Pure one-server `init` / `handle_call` / `handle_cast` modules, including hot upgrade, stay on the previous explorer. Upgrade together with `handle_info`, timers, or several servers is refused.
+- **Fixtures and manual (`test/fixtures/beam/`, `test/muro_beam_test.exs`, `manual/beam.md`).** A release timer that arms itself again drives the counter negative. Two servers that call each other deadlock. Two pickers that check stock and then reserve lose a unit. Passing variants cover a one-shot timer, a call that replies without calling back, and one atomic reserve. Pure `handle_info/2` returns are compared with the BEAM VM.
+- **Pins** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`). The package pin is 0.29.19.
+
 ## 0.29.18
 
 `--backend js` represents `U8` and `U32` values internally as unsigned JavaScript `Number` residues (`& 255`, `>>> 0`, `Math.imul`, and direct `<`, `<=`, `===` comparisons) instead of `BigInt`, while keeping `BigInt` for `U64`, `I64`, and `Nat` and preserving the `BigInt` host boundary contract (and identical `.d.ts` / `.d.mts` declarations).

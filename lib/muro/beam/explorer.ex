@@ -29,7 +29,7 @@ defmodule Muro.Beam.Explorer do
     in the explored transition graph.
   """
 
-  alias Muro.Beam.{Lower, Reader, Spec}
+  alias Muro.Beam.{Lower, Reader, Spec, World}
 
   @default_max_states 100_000
 
@@ -59,6 +59,57 @@ defmodule Muro.Beam.Explorer do
     `--max-states` is exceeded.
   """
   def check(lowered, spec, opts \\ []) when is_map(lowered) and is_map(spec) do
+    file = Map.get(spec, :file, Map.get(lowered, :file, "spec"))
+
+    cond do
+      is_list(Map.get(spec, :servers)) ->
+        {:error,
+         "#{file}: spec starts several servers; pass every module .beam to muro lower --from beam"}
+
+      world?(lowered, spec) and upgrade?(spec, opts) ->
+        {:error,
+         "#{file}: hot upgrade with handle_info, timers, timeouts, or effects is not supported"}
+
+      world?(lowered, spec) ->
+        World.check(lowered, spec, opts)
+
+      true ->
+        check_classic(lowered, spec, opts)
+    end
+  end
+
+  defp world?(lowered, spec) do
+    Lower.needs_world?(lowered) or spec_world?(spec)
+  end
+
+  defp spec_world?(spec) do
+    Enum.any?(Map.get(spec, :clients, []), fn client ->
+      Enum.any?(client.steps, &step_world?/1)
+    end)
+  end
+
+  defp step_world?({:info, _}), do: true
+  defp step_world?({:info, _, _}), do: true
+  defp step_world?({:call, _, _, _}), do: true
+  defp step_world?({:cast, _, _}), do: true
+  defp step_world?({:branch, left, right}), do: steps_world?(left) or steps_world?(right)
+
+  defp step_world?({:if_reply, _, _, then_s, else_s}),
+    do: steps_world?(then_s) or steps_world?(else_s)
+
+  defp step_world?({:case_reply, clauses}) do
+    Enum.any?(clauses, fn {_, _, steps} -> steps_world?(steps) end)
+  end
+
+  defp step_world?(_), do: false
+
+  defp steps_world?(steps), do: Enum.any?(steps, &step_world?/1)
+
+  defp upgrade?(spec, opts) do
+    not is_nil(Keyword.get(opts, :upgrade_to)) or not is_nil(Map.get(spec, :upgrade))
+  end
+
+  defp check_classic(lowered, spec, opts) do
     fuel = Keyword.get(opts, :fuel, Lower.default_fuel())
     max_states = Keyword.get(opts, :max_states, @default_max_states)
     upgrade_to = Keyword.get(opts, :upgrade_to)
@@ -878,6 +929,10 @@ defmodule Muro.Beam.Explorer do
     }
   end
 
+  defp format_target_label(%{server_names: names}) when is_list(names) and names != [] do
+    Enum.map_join(names, ", ", &Reader.format_module/1)
+  end
+
   defp format_target_label(%{module: mod} = report) do
     case Map.get(report, :upgrade_module) do
       nil ->
@@ -896,36 +951,152 @@ defmodule Muro.Beam.Explorer do
   end
 
   defp visible_step?(%{kind: kind})
-       when kind in [:init, :call, :cast, :code_change, :branch, :client_error],
+       when kind in [
+              :init,
+              :call,
+              :cast,
+              :info,
+              :code_change,
+              :branch,
+              :client_error,
+              :deadlock,
+              :call_out,
+              :resume
+            ],
        do: true
 
   defp visible_step?(_), do: false
 
-  defp format_step(%{kind: :init, arg: arg, state: state, clause: clause}, idx) do
-    [
-      "  #{idx}. init(#{format_val(arg)}) [#{format_loc(clause)}]",
-      "     state: #{format_val(state)}"
-    ]
+  defp format_step(%{kind: :init, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{name} init(#{format_val(step.arg)}) [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :call, server: name, origin: :server} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{name} call #{format_val(step.message)} from #{step.from} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :call, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{step.client} call #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :cast, server: name, origin: :server} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{name} cast #{format_val(step.message)} from #{step.from} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :cast, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{step.client} cast #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :info, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{step.client} info #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :call_out, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{name} #{step.verb} #{format_val(step.message)} calls #{step.target} #{format_val(step.call)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :resume, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{name} resumes #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :deadlock, detail: detail}, idx) do
+    ["  #{idx}. #{detail}"]
+  end
+
+  defp format_step(%{kind: :info} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{step.client} info #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :init, arg: arg, state: state, clause: clause} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. init(#{format_val(arg)}) [#{format_loc(clause)}]",
+        "     state: #{format_val(state)}"
+      ],
+      step
+    )
   end
 
   defp format_step(
-         %{kind: :call, client: client, message: msg, reply: reply, state: state, clause: clause},
+         %{kind: :call, client: client, message: msg, reply: reply, state: state, clause: clause} =
+           step,
          idx
        ) do
-    [
-      "  #{idx}. #{client} call #{format_val(msg)} -> #{format_val(reply)} [#{format_loc(clause)}]",
-      "     state: #{format_val(state)}"
-    ]
+    with_effects(
+      [
+        "  #{idx}. #{client} call #{format_val(msg)} -> #{format_val(reply)} [#{format_loc(clause)}]",
+        "     state: #{format_val(state)}"
+      ],
+      step
+    )
   end
 
   defp format_step(
-         %{kind: :cast, client: client, message: msg, reply: reply, state: state, clause: clause},
+         %{kind: :cast, client: client, message: msg, reply: reply, state: state, clause: clause} =
+           step,
          idx
        ) do
-    [
-      "  #{idx}. #{client} cast #{format_val(msg)} -> #{format_val(reply)} [#{format_loc(clause)}]",
-      "     state: #{format_val(state)}"
-    ]
+    with_effects(
+      [
+        "  #{idx}. #{client} cast #{format_val(msg)} -> #{format_val(reply)} [#{format_loc(clause)}]",
+        "     state: #{format_val(state)}"
+      ],
+      step
+    )
   end
 
   defp format_step(
@@ -948,6 +1119,32 @@ defmodule Muro.Beam.Explorer do
       "     state: #{format_val(state)}"
     ]
   end
+
+  defp with_effects(lines, step) do
+    case Map.get(step, :effects) do
+      list when is_list(list) and list != [] ->
+        lines ++ ["     effects: #{format_effects(list)}"]
+
+      _ ->
+        lines
+    end
+  end
+
+  defp format_effects(list) do
+    Enum.map_join(list, ", ", &format_effect/1)
+  end
+
+  defp format_effect({:cast, dest, msg}), do: "cast #{format_dest(dest)} #{format_val(msg)}"
+  defp format_effect({:send, dest, msg}), do: "send #{format_dest(dest)} #{format_val(msg)}"
+
+  defp format_effect({:send_after, dest, msg, _time}),
+    do: "send_after #{format_dest(dest)} #{format_val(msg)}"
+
+  defp format_effect(other), do: inspect(other, charlists: :as_lists)
+
+  defp format_dest({:muro_pid, name}), do: Reader.format_module(name)
+  defp format_dest(name) when is_atom(name), do: Reader.format_module(name)
+  defp format_dest(other), do: inspect(other, charlists: :as_lists)
 
   defp format_loc(%{file: file, line: line}) when is_binary(file) and is_integer(line) do
     "#{file}:#{line}"

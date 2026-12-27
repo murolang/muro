@@ -5,8 +5,8 @@
 init(S) ->
     {ok, S}.
 
-handle_call(timeout_reply, _From, S) ->
-    {reply, ok, S, 5000}.
+handle_call(continue_reply, _From, S) ->
+    {continue, S}.
 
 handle_cast(noop, S) ->
     {noreply, S}.
