@@ -658,6 +658,14 @@ nil-inv {ty = ty@(word op ts)} rec σ eq with layoutOf σ ty
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok _ = nil-goal (ok-inj eq)
 nil-inv {ty = f32 _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = ivl} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = i0} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = i1} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = ty@(pathP _ _ _)} rec σ eq = nil-goal (ok-inj eq)
+nil-inv {ty = plam _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = papp _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = coe _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = hcom _ _ _ _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- Spines. `collect` puts the first source argument at the head.

@@ -541,14 +541,82 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp adapt_match(env, p_scrut, arms, span) do
-    expanded = expand_top_or_arms(arms)
+    with :ok <- reject_binding_or_patterns(arms) do
+      expanded = expand_top_or_arms(arms)
 
-    if option_arms?(expanded) do
-      adapt_opt_match(env, p_scrut, expanded, span)
-    else
-      adapt_int_match(env, p_scrut, expanded, span)
+      if option_arms?(expanded) do
+        adapt_opt_match(env, p_scrut, expanded, span)
+      else
+        adapt_int_match(env, p_scrut, expanded, span)
+      end
     end
   end
+
+  # The #544 lowerer rejects an or-pattern alternative that binds a name
+  # (`0 | k`, `Some(v) | None`). A wildcard alternative does not bind: `0 | _`
+  # is exhaustive, and `build_int_arms` stops at that catch-all. That matches
+  # rustc's reachable behavior (later arms are unreachable). The #544 lowerer
+  # still emits a test of those unreachable literals.
+  defp reject_binding_or_patterns(arms) do
+    Enum.reduce_while(arms, :ok, fn %{pat: pat}, :ok ->
+      case binding_or_span(pat) do
+        nil ->
+          {:cont, :ok}
+
+        span ->
+          {:halt, err(span, "or-patterns ('|') with variable bindings are not supported")}
+      end
+    end)
+  end
+
+  defp binding_or_span({:or_pat, subpats, span}) do
+    option? = option_or?(subpats)
+
+    Enum.find_value(subpats, &binding_or_span/1) ||
+      if Enum.any?(subpats, &pat_binds?(&1, option?)), do: span, else: nil
+  end
+
+  defp binding_or_span({:tuple_struct_pat, _, subs, _}),
+    do: Enum.find_value(subs, &binding_or_span/1)
+
+  defp binding_or_span({:variant_tuple_pat, _, _, subs, _}),
+    do: Enum.find_value(subs, &binding_or_span/1)
+
+  defp binding_or_span({:tuple_pat, subs, _}), do: Enum.find_value(subs, &binding_or_span/1)
+  defp binding_or_span(_), do: nil
+
+  defp option_or?(subpats) do
+    Enum.any?(subpats, fn
+      {:tuple_struct_pat, "Some", _, _} -> true
+      {:variant_tuple_pat, "Option", "Some", _, _} -> true
+      {:variant_unit_pat, "Option", "None", _} -> true
+      _ -> false
+    end) or
+      (Enum.any?(subpats, &match?({:ident_pat, "None", _}, &1)) and
+         not Enum.any?(subpats, &int_like_pat?/1))
+  end
+
+  defp int_like_pat?({:int_pat, _, _, _}), do: true
+  defp int_like_pat?({:neg_int_pat, _, _, _}), do: true
+  defp int_like_pat?(_), do: false
+
+  defp pat_binds?({:wild, _}, _option?), do: false
+  defp pat_binds?({:int_pat, _, _, _}, _option?), do: false
+  defp pat_binds?({:neg_int_pat, _, _, _}, _option?), do: false
+  defp pat_binds?({:bool_pat, _, _}, _option?), do: false
+  defp pat_binds?({:unit_pat, _}, _option?), do: false
+  defp pat_binds?({:ident_pat, "None", _}, true), do: false
+  defp pat_binds?({:ident_pat, _, _}, _option?), do: true
+  defp pat_binds?({:variant_unit_pat, "Option", "None", _}, _option?), do: false
+
+  defp pat_binds?({:tuple_struct_pat, "Some", subs, _}, option?),
+    do: Enum.any?(subs, &pat_binds?(&1, option?))
+
+  defp pat_binds?({:variant_tuple_pat, "Option", "Some", subs, _}, option?),
+    do: Enum.any?(subs, &pat_binds?(&1, option?))
+
+  defp pat_binds?({:or_pat, subs, _}, option?), do: Enum.any?(subs, &pat_binds?(&1, option?))
+  defp pat_binds?(_, _option?), do: false
 
   defp expand_top_or_arms(arms) do
     Enum.flat_map(arms, fn %{pat: pat, body: body, span: span} = arm ->

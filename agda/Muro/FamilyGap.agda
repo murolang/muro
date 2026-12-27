@@ -204,7 +204,7 @@ def2-not-unit (conv (t-def {d = d} lk _) c) with lk
 lam-seed-unit : ∀ {m q S B}
   → familyBook , ε ⊨[ m ] lam affine unit (pair rfl (def 2)) ∶ pi q S B
   → familyBook ⊢[ spec ] unit ≈ S
-lam-seed-unit (conv (t-lam {A′ = A′} _ cAnn _ _) cpi) with ≈-pi-inj cpi
+lam-seed-unit (conv (t-lam {A′ = A′} _ cAnn _ _ _) cpi) with ≈-pi-inj cpi
 ... | refl , cDom , _ = ≈-trans cAnn cDom
 
 wrapTail : Tm 0

@@ -467,10 +467,11 @@ defmodule Muro.Emit.Go.Pure do
   defp kind_label(:unsupported), do: "unsupported"
 
   defp build_env(book, funs, used, reprs) do
-    data =
-      book
-      |> Enum.filter(&(Map.get(&1, :kind) == :data))
-      |> Map.new(&{&1.name, &1})
+    # Source order, not map order. OTP 27 and OTP 29 iterate a large map
+    # differently, and `Name.claim` gives the first declaration the bare Go
+    # name. A later one that camel-cases to the same name gets a numeric suffix.
+    data_list = Enum.filter(book, &(Map.get(&1, :kind) == :data))
+    data = Map.new(data_list, &{&1.name, &1})
 
     atoms = Muro.Ast.atoms(book)
 
@@ -478,10 +479,10 @@ defmodule Muro.Emit.Go.Pure do
       {:error, "go: unsupported in Atom"}
     else
       reps = Rep.of_book(book)
-      needs = needs_of(funs, data)
+      needs = needs_of(funs, data_list, data)
 
       {runtime, used} = claim_runtime(used)
-      {type_go, ctor, tparams, used} = claim_data(data, used)
+      {type_go, ctor, tparams, used} = claim_data(data_list, data, used)
       {atom_type, atom_struct, used} = claim_atom_type(atoms, used)
       {fun_go, used} = claim_funs(funs, used)
       {atom_fun, used} = claim_atom_funs(atoms, atom_struct, used)
@@ -489,7 +490,7 @@ defmodule Muro.Emit.Go.Pure do
 
       {repr, used} =
         case reprs do
-          {:ok, plans} -> GoRepr.claim(plans, data, used)
+          {:ok, plans} -> GoRepr.claim(plans, data_list, used)
           :none -> {nil, used}
         end
 
@@ -497,6 +498,7 @@ defmodule Muro.Emit.Go.Pure do
        %{
          book: book,
          data: data,
+         data_list: data_list,
          reps: reps,
          atoms: atoms,
          funs: funs,
@@ -547,12 +549,12 @@ defmodule Muro.Emit.Go.Pure do
     {map, used}
   end
 
-  defp claim_data(data, used) do
-    Enum.reduce(data, {%{}, %{}, %{}, used}, fn {name, d}, {type_go, ctor, tparams, used} ->
-      {tgo, used} = Name.claim(Go.camel(name), used)
+  defp claim_data(data_list, data, used) do
+    Enum.reduce(data_list, {%{}, %{}, %{}, used}, fn d, {type_go, ctor, tparams, used} ->
+      {tgo, used} = Name.claim(Go.camel(d.name), used)
       params = claim_tparams(type_params(d))
       {ctor, used} = claim_ctors(data, d, tgo, params, ctor, used)
-      {Map.put(type_go, name, tgo), ctor, Map.put(tparams, name, params), used}
+      {Map.put(type_go, d.name, tgo), ctor, Map.put(tparams, d.name, params), used}
     end)
   end
 
@@ -674,21 +676,21 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp scan_data(env) do
-    Enum.reduce_while(env.data, :ok, fn {name, d}, :ok ->
+    Enum.reduce_while(env.data_list, :ok, fn d, :ok ->
       bad =
         Enum.find_value(d.ctors, fn c ->
-          info = Map.fetch!(env.ctor, {name, c.name})
+          info = Map.fetch!(env.ctor, {d.name, c.name})
 
           Enum.find_value(info.fields, fn field ->
             lay_problem(field.lay)
           end)
         end)
 
-      if bad, do: {:halt, {:error, "go: #{kind_label(bad)} in #{name}"}}, else: {:cont, :ok}
+      if bad, do: {:halt, {:error, "go: #{kind_label(bad)} in #{d.name}"}}, else: {:cont, :ok}
     end)
   end
 
-  defp needs_of(funs, data) do
+  defp needs_of(funs, data_list, data) do
     acc = MapSet.new()
 
     acc =
@@ -699,7 +701,7 @@ defmodule Muro.Emit.Go.Pure do
         Enum.reduce(fun.params, acc, fn p, a -> walk_needs(IR.param_lay(p), a) end)
       end)
 
-    Enum.reduce(data, acc, fn {_n, d}, acc ->
+    Enum.reduce(data_list, acc, fn d, acc ->
       Enum.reduce(d.ctors, acc, fn c, acc ->
         Enum.reduce(telescope(c.type), acc, fn {_q, ast, _x}, acc ->
           walk_needs(subst_layout(%{data: data, tparams: %{}}, ast, %{}), acc)

@@ -49,7 +49,7 @@ data ArgChk {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set whe
 
 -- inf, or miss when an argument check was not at F32.
 data F32Ans {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set where
-  f32-yes : ∀ {A′} → Frag A → σ , Γ ⊢[ m ] e ⇒ A′ ⊣ u → σ ⊢[ spec ] A′ ≈ A → F32Ans {σ} Γ m e A u
+  f32-yes : Frag A → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → F32Ans {σ} Γ m e A u
   f32-no  : F32Ans {σ} Γ m e A u
 
 ------------------------------------------------------------------------
@@ -115,7 +115,7 @@ private
   una-ans : ∀ {σ n} {Γ : Ctx n} {m} (ku : F32UnOp) (t : Tm n) (u′ : UseVec n)
     → ArgChk {σ} Γ m t f32ty u′
     → F32Ans {σ} Γ m (f32 (f32Un ku) (t ∷ [])) f32ty u′
-  una-ans ku t u′ (arg-ok D) = f32-yes f-f32ty (⇒-f32 (f32-un ku D)) ≈-refl
+  una-ans ku t u′ (arg-ok D) = f32-yes f-f32ty (⇒-f32 (f32-un ku D))
   una-ans ku t u′ arg-bad    = f32-no
 
   from-both : ∀ {σ n} {Γ : Ctx n} {m} (op : FOp) (x y R : Tm n) {A u ux uy uses}
@@ -131,7 +131,7 @@ private
     → ArgChk {σ} Γ m y f32ty uy
     → F32Ans {σ} Γ m (f32 op (x ∷ y ∷ [])) A u
   from-both op x y R FR eq shp pc (arg-ok Dx) (arg-ok Dy) =
-    castAns eq (f32-yes FR (⇒-f32 (shp Dx Dy pc)) ≈-refl)
+    castAns eq (f32-yes FR (⇒-f32 (shp Dx Dy pc)))
   from-both op x y R FR eq shp pc (arg-ok _) arg-bad = f32-no
   from-both op x y R FR eq shp pc arg-bad _          = f32-no
 
@@ -192,7 +192,7 @@ abstract
   ... | bv-f q = ⊥-elim (lit-no k σ rs Γ m hd b q eq)
   ... | bv-t q =
     castAns (lit-yes k σ rs Γ m hd b q eq)
-            (f32-yes f-f32ty (⇒-f32 (f32-lit {b = b} q)) ≈-refl)
+            (f32-yes f-f32ty (⇒-f32 (f32-lit {b = b} q)))
   f32-nil k σ rs m hd fneg eq = ⊥-elim (fail≢ok eq)
   f32-nil k σ rs m hd frsqrt eq = ⊥-elim (fail≢ok eq)
   f32-nil k σ rs m hd fadd eq = ⊥-elim (fail≢ok eq)

@@ -1,0 +1,23 @@
+def append-nil-right : evidence Π (+ xs : IntList) → {append xs int-list-nil ≡ xs : IntList} :=
+  λ (+ xs : IntList) →
+    match xs motive (λ ys → {append ys int-list-nil ≡ ys : IntList})
+      | int-list-nil => refl
+      | int-list-cons h t =>
+        rewrite append-nil-right t motive (λ z → {int-list-cons h z ≡ int-list-cons h t : IntList}) in refl
+
+def append-assoc : evidence Π (+ xs : IntList) → Π (+ ys : IntList) → Π (+ zs : IntList) → {append (append xs ys) zs ≡ append xs (append ys zs) : IntList} :=
+  λ (+ xs : IntList) → λ (+ ys : IntList) → λ (+ zs : IntList) →
+    match xs motive (λ ws → {append (append ws ys) zs ≡ append ws (append ys zs) : IntList})
+      | int-list-nil => refl
+      | int-list-cons h t =>
+        rewrite append-assoc t ys zs motive (λ z → {int-list-cons h z ≡ int-list-cons h (append t (append ys zs)) : IntList}) in refl
+
+def len-empty : evidence {len int-list-nil ≡ toU64 0 : U64} := refl
+
+def len-two : evidence {len (int-list-cons (toU64 10) (int-list-cons (toU64 20) int-list-nil)) ≡ toU64 2 : U64} := refl
+
+def sum-two : evidence {sum (int-list-cons (toU64 10) (int-list-cons (toU64 20) int-list-nil)) ≡ toU64 30 : U64} := refl
+
+def contains-hit : evidence {contains (int-list-cons (toU64 10) (int-list-cons (toU64 20) int-list-nil)) (toU64 20) ≡ wtrue : WBool} := refl
+
+def contains-miss : evidence {contains (int-list-cons (toU64 10) int-list-nil) (toU64 99) ≡ wfalse : WBool} := refl

@@ -306,4 +306,47 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:error, _msg} = RustVerified.lower(src)
     end
   end
+
+  test "rejects or-patterns that bind variables, with the #544 error" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { 0 | k => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(v) | None => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+      assert msg =~ "or-patterns ('|') with variable bindings are not supported"
+    end
+  end
+
+  test "wildcard or-pattern drops unreachable arms, matching rustc's reachable behavior" do
+    src = """
+    pub fn f(x: u64) -> u64 {
+        match x {
+            0 | _ => 1,
+            2 => 3,
+            _ => 4,
+        }
+    }
+    """
+
+    assert {:ok, items} = Parser.parse(src)
+    assert {:ok, reference} = Rust544Reference.lower(items)
+    assert {:ok, verified} = RustVerified.lower_items(items)
+
+    # `0 | _` matches every u64. rustc warns that `2 => 3` and `_ => 4` are
+    # unreachable and the function returns 1. The verified term is that test
+    # of 0. The #544 lowerer still emits a test of the unreachable literal 2.
+    assert verified =~ "match (eqi x (toU64 0))"
+    assert verified =~ "wtrue => toU64 1"
+    assert verified =~ "wfalse => toU64 1"
+    refute verified =~ "toU64 2"
+    refute verified =~ "toU64 3"
+    refute verified =~ "toU64 4"
+    assert reference =~ "match (eqi x (toU64 2))"
+    assert verified != reference
+    check_muro_source!(verified)
+  end
 end

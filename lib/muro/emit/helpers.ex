@@ -60,15 +60,13 @@ defmodule Muro.Emit.Helpers.Scan do
     order = order_helpers(fsm)
 
     runs =
-      fsm
-      |> MapSet.union(order)
+      order
       |> MapSet.union(nif)
       |> MapSet.union(elixir)
       |> MapSet.union(repr)
 
     %{
       otp: otp,
-      fsm: fsm,
       fsm_child: fsm_child,
       order: order,
       exunit: exunit,
@@ -107,7 +105,6 @@ defmodule Muro.Emit.Helpers.Scan do
     init step down done? expected trace
     g_init g_step g_done? g_expected g_trace
     cf_init cf_shared cf_step cf_expected_shared cf_expected cf_done? cf_keys cf_trace
-    host
   ))
 
   defp order_helpers(fsm) do
@@ -154,16 +151,15 @@ defmodule Muro.Emit.Helpers do
   # read from the template text, so a new helper is reserved when the
   # template starts defining it.
   #
-  # A run shares a module with the FSM interpreter, the NIF loader, and
+  # A run shares a module with the order-check helpers, the NIF loader, and
   # the repr helpers. It does not
   # share a module with an OTP meeting, a node call, an ExUnit suite, or
-  # the FSM child endpoint (`init`, `send`, `recv`). Those stay out of
+  # the order-check child endpoint (`init`, `send`, `recv`). Those stay out of
   # `runs/0`, so a run named `step` or `send` keeps that name.
 
   @sets Muro.Emit.Helpers.Scan.load(__MODULE__)
 
   def otp, do: @sets.otp
-  def fsm, do: @sets.fsm
   def fsm_child, do: @sets.fsm_child
   def order, do: @sets.order
   def exunit, do: @sets.exunit
@@ -171,10 +167,10 @@ defmodule Muro.Emit.Helpers do
   def node, do: @sets.node
   def runs, do: @sets.runs
 
-  # `muro_cls_pat_0`, `muro_cls_12`, `muro_hot_pat_0`, and `muro_fold_3`:
-  # helpers `class_attr_block/1` and the module extras of `Muro.Emit`
-  # write. A run of that spelling takes the `_2` form.
+  # `muro_cls_pat_0`, `muro_cls_12`, `muro_hot_pat_0`, `muro_needle_pat_0`,
+  # and `muro_fold_3`: helpers `class_attr_block/1` and the module extras
+  # of `Muro.Emit` write. A run of that spelling takes the `_2` form.
   def class_span?(name) when is_binary(name) do
-    String.match?(name, ~r/\Amuro_(?:cls(?:_pat)?|hot_pat|fold)_[0-9]+\z/)
+    String.match?(name, ~r/\Amuro_(?:cls(?:_pat)?|hot_pat|needle_pat|fold)_[0-9]+\z/)
   end
 end

@@ -1,0 +1,16 @@
+def mirror-involutive : evidence Π (+ t : Tree) → {mirror (mirror t) ≡ t : Tree} :=
+  λ (+ t : Tree) →
+    match t motive (λ s → {mirror (mirror s) ≡ s : Tree})
+      | tree-leaf v => refl
+      | tree-node l r =>
+        rewrite mirror-involutive l motive (λ z → {tree-node z (mirror (mirror r)) ≡ tree-node l r : Tree}) in
+        rewrite mirror-involutive r motive (λ z → {tree-node l z ≡ tree-node l r : Tree}) in
+        refl
+
+def count-single-leaf : evidence {count-leaves (tree-leaf (toU32 5)) ≡ toU32 1 : U32} := refl
+
+def count-three-leaves : evidence {count-leaves (tree-node (tree-leaf (toU32 1)) (tree-node (tree-leaf (toU32 2)) (tree-leaf (toU32 3)))) ≡ toU32 3 : U32} := refl
+
+def sum-three-leaves : evidence {sum-leaves (tree-node (tree-leaf (toU32 10)) (tree-node (tree-leaf (toU32 20)) (tree-leaf (toU32 30)))) ≡ toU32 60 : U32} := refl
+
+def mirror-node : evidence {mirror (tree-node (tree-leaf (toU32 1)) (tree-leaf (toU32 2))) ≡ tree-node (tree-leaf (toU32 2)) (tree-leaf (toU32 1)) : Tree} := refl
