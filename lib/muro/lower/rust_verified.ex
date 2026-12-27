@@ -987,6 +987,46 @@ defmodule Muro.Lower.RustVerified do
   # arms here would hide a pattern error behind "cannot infer" on the body.
   defp infer_error(env, {:match, scrut, _arms, _}), do: infer_error(env, scrut)
 
+  defp infer_error(env, {:not, inner, _span}) do
+    case infer_error(env, inner) do
+      :ok -> :ok
+      err -> err
+    end
+  end
+
+  defp infer_error(env, {:bin, op, lhs, rhs, span}) when is_map_key(@bit_bin_ops, op) do
+    case bit_infer(env, lhs, rhs, span) do
+      {:ok, _} -> :ok
+      :unknown -> :ok
+      err -> err
+    end
+  end
+
+  defp infer_error(env, {:bin, op, lhs, rhs, span}) when is_map_key(@cmp_ops, op) do
+    case cmp_outcome(env, op, lhs, rhs, span) do
+      {:ok, _} -> :ok
+      :unknown -> :ok
+      err -> err
+    end
+  end
+
+  defp infer_error(env, {:bin, op, lhs, rhs, _span}) when op in [:and, :or] do
+    case check_against(env, lhs, :bool) do
+      :ok ->
+        case check_against(env, rhs, :bool) do
+          :ok -> :ok
+          :skip -> :ok
+          err -> err
+        end
+
+      :skip ->
+        :ok
+
+      err ->
+        err
+    end
+  end
+
   defp infer_error(_env, _expr), do: :ok
 
   defp some_infer(env, arg, span) do
@@ -1097,6 +1137,9 @@ defmodule Muro.Lower.RustVerified do
   defp check_against(_env, {:int_lit, n, nil, span}, ty) when ty in @int_widths,
     do: check_pos_range(n, ty, span)
 
+  defp check_against(_env, {:int_lit, n, nil, span}, ty),
+    do: err(span, "integer literal '#{n}' does not match expected type '#{format_simple_ty(ty)}'")
+
   defp check_against(_env, {:neg_lit, n, suf, span}, ty), do: do_check_neg(n, suf, ty, span)
 
   defp check_against(env, {:var, name, span}, ty) when name != "None" do
@@ -1109,12 +1152,12 @@ defmodule Muro.Lower.RustVerified do
   defp check_against(_env, {:var, "None", _span}, {:option, _}), do: :ok
 
   defp check_against(_env, {:var, "None", span}, ty),
-    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got 'Option<...>'")
+    do: err(span, "type mismatch: expected #{format_simple_ty(ty)}, got Option<...>")
 
   defp check_against(_env, {:path, "Option", "None", _span}, {:option, _}), do: :ok
 
   defp check_against(_env, {:path, "Option", "None", span}, ty),
-    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got 'Option<...>'")
+    do: err(span, "type mismatch: expected #{format_simple_ty(ty)}, got Option<...>")
 
   defp check_against(_env, {:bool_lit, _, _span}, :bool), do: :ok
 
@@ -1156,6 +1199,23 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_against(env, {:method_call, recv, mname, [arg], span}, ty)
+       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] do
+    case bit_infer(env, recv, arg, span) do
+      {:ok, wty} -> expect_simple(ty, wty, span)
+      :unknown -> :skip
+      err -> err
+    end
+  end
+
+  defp check_against(env, {:method_call, recv, "wrapping_neg", [], span}, ty) do
+    case classify_int(env, recv, span) do
+      {:ok, wty} -> expect_simple(ty, wty, span)
+      :unknown -> :skip
+      err -> err
+    end
+  end
+
+  defp check_against(env, {:method_call, recv, mname, [arg], span}, ty)
        when mname in ["checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem"] do
     case ty do
       {:option, inner} when inner in @int_widths ->
@@ -1178,6 +1238,96 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
+  # A hint width checks both operands against that width, left then right.
+  # With no hint, an unsuffixed literal on the left adopts the right-hand
+  # width; otherwise the left-hand width is the guide. Operand errors are
+  # returned before the result is compared with the expected type.
+  defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when is_map_key(@bit_bin_ops, op) do
+    if ty in @int_widths do
+      case check_against(env, lhs, ty) do
+        :ok ->
+          check_against(env, rhs, ty)
+
+        :skip ->
+          if expr_ty(env, lhs) == ty, do: check_against(env, rhs, ty), else: :skip
+
+        err ->
+          err
+      end
+    else
+      case bit_infer(env, lhs, rhs, span) do
+        {:ok, wty} -> expect_simple(ty, wty, span)
+        :unknown -> :skip
+        err -> err
+      end
+    end
+  end
+
+  # The #544 lowerer checks that a comparison's result is `bool` before it
+  # types the operands, unless the expected type is already `bool`.
+  defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when is_map_key(@cmp_ops, op) do
+    if ty == :bool do
+      case cmp_outcome(env, op, lhs, rhs, span) do
+        {:ok, _} -> :ok
+        :unknown -> :skip
+        err -> err
+      end
+    else
+      expect_simple(ty, :bool, span)
+    end
+  end
+
+  defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when op in [:and, :or] do
+    if ty == :bool do
+      case check_against(env, lhs, :bool) do
+        :ok -> check_against(env, rhs, :bool)
+        other -> other
+      end
+    else
+      expect_simple(ty, :bool, span)
+    end
+  end
+
+  defp check_against(env, {:not, inner, span}, ty) do
+    if ty == :bool or ty in @int_widths do
+      case check_against(env, inner, ty) do
+        :ok ->
+          :ok
+
+        :skip ->
+          case expr_ty(env, inner) do
+            ^ty -> :ok
+            :unknown -> if ty == :bool and cond_is_bool?(env, inner), do: :ok, else: :skip
+            actual -> expect_simple(ty, actual, span)
+          end
+
+        err ->
+          err
+      end
+    else
+      case not_width(env, inner) do
+        {:ok, actual} -> expect_simple(ty, actual, span)
+        :unknown -> :skip
+        err -> err
+      end
+    end
+  end
+
+  # Scrutinee and pattern errors come before arm bodies. A leading wildcard
+  # or binding is exhaustive, so later arm bodies are not checked. That is
+  # the #544 order, and it is why `let y = match x { _ => 1u8, 0 => x }` is
+  # a `u8` whose use can fail, not a check of `x` against `u8`.
+  defp check_against(env, {:match, scrut, arms, _span}, ty) do
+    with :ok <- infer_error(env, scrut) do
+      sty = expr_ty(env, scrut)
+
+      case reject_or_patterns(arms, sty) do
+        :ok -> check_match_bodies(env, arms, sty, ty)
+        err -> err
+      end
+    end
+  end
+
   defp check_against(_env, _expr, _ty), do: :skip
 
   defp check_some_against(env, arg, _span, {:option, inner}) do
@@ -1187,7 +1337,10 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp check_some_against(_env, _arg, _span, _ty), do: :skip
+  # The #544 lowerer reports this at `Some` before it types the argument,
+  # and it does not quote the expected type.
+  defp check_some_against(_env, _arg, span, ty),
+    do: err(span, "type mismatch: expected #{format_simple_ty(ty)}, got Option<...>")
 
   defp check_if_against(env, then_b, nil, :unit, _span),
     do: check_against(env, then_b, :unit)
@@ -1258,12 +1411,14 @@ defmodule Muro.Lower.RustVerified do
     if neg_in_range?(n), do: :i64, else: :unknown
   end
 
-  # `if b { x } else { x }` has `x`'s width when `b` is bool and both branches
-  # agree. An unsuffixed literal adopts the other branch. A non-bool condition
-  # stays unknown so this recovery does not hide the condition error behind a
+  # `if b { x } else { x }` has `x`'s width when the condition is boolean and
+  # both branches agree. A comparison or `&&` / `||` / `!` counts when its
+  # operands are boolean, so `if x == 0 { x } else { x }` keeps `x`'s width.
+  # An unsuffixed literal adopts the other branch. A non-bool condition stays
+  # unknown so this recovery does not hide the condition error behind a
   # pattern error. `if b { () }` with no else is `()`.
   defp expr_ty(env, {:if, cond_e, then_b, else_b, _}) do
-    if expr_ty(env, cond_e) != :bool do
+    if not cond_is_bool?(env, cond_e) do
       :unknown
     else
       if is_nil(else_b) do
@@ -1331,6 +1486,23 @@ defmodule Muro.Lower.RustVerified do
   defp expr_ty(env, {:match, scrut, arms, _}),
     do: match_result_ty(env, arms, expr_ty(env, scrut))
 
+  # `x & 1`, `x | y`, and `x ^ 1` have the operand width. `!x` on an integer
+  # is that same width (bitwise not). A bool `!` stays unknown here so a
+  # boolean scrutinee keeps the documented slice rejection.
+  defp expr_ty(env, {:not, inner, _}) do
+    case expr_ty(env, inner) do
+      ty when ty in @int_widths -> ty
+      _ -> :unknown
+    end
+  end
+
+  defp expr_ty(env, {:bin, op, lhs, rhs, span}) when is_map_key(@bit_bin_ops, op) do
+    case bit_infer(env, lhs, rhs, span) do
+      {:ok, ty} -> ty
+      _ -> :unknown
+    end
+  end
+
   defp expr_ty(_env, _scrut), do: :unknown
 
   defp option_of(inner) when inner in @int_widths, do: {:option, inner}
@@ -1348,21 +1520,28 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # Integer matches take their type from the wildcard or binding arm, which
-  # the #544 lowerer types first. Option matches take it from the `Some` arm.
-  # An unsuffixed literal may adopt that type. A known disagreement stays
+  # Integer matches take their type from the first wildcard or binding arm,
+  # which the #544 lowerer types first. A leading wildcard or binding is
+  # exhaustive, so later arms are not part of that type. Otherwise only the
+  # arms the #544 lowerer still checks have to agree. Option matches take
+  # their type from the `Some` arm. An unsuffixed literal may adopt that
+  # type. `None` adopts an `Option` sibling. A known disagreement stays
   # unknown here; `infer_error/2` reports it when no type was expected.
   defp match_result_ty(env, arms, sty) when sty in @int_widths do
-    case Enum.find(arms, &catch_all_arm?/1) do
-      nil ->
+    case int_arm_split(arms) do
+      :none ->
         :unknown
 
-      arm ->
-        env2 = bind_arm_env(env, arm.pat, sty)
+      {:leading, arm} ->
+        arm_body_ty(env, arm, sty)
 
-        case expr_ty(env2, arm.body) do
-          :unknown -> :unknown
-          ty -> if arm_list_agrees?(env, arms, sty, ty), do: ty, else: :unknown
+      {:default, arm, others} ->
+        case arm_body_ty(env, arm, sty) do
+          :unknown ->
+            :unknown
+
+          ty ->
+            if Enum.all?(others, &arm_agrees?(env, &1, sty, ty)), do: ty, else: :unknown
         end
     end
   end
@@ -1413,11 +1592,323 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp adoptable?(env, {:if, cond_e, then_b, else_b, _}, ty) do
-    expr_ty(env, cond_e) == :bool and not is_nil(else_b) and agrees?(env, then_b, ty) and
+    cond_is_bool?(env, cond_e) and not is_nil(else_b) and agrees?(env, then_b, ty) and
       agrees?(env, else_b, ty)
   end
 
+  # `None` has no type of its own. A sibling `Some` arm or branch supplies
+  # the `Option` type, which is how `None => None` keeps `Option<u64>`.
+  defp adoptable?(_env, {:var, "None", _}, {:option, _}), do: true
+  defp adoptable?(_env, {:path, "Option", "None", _}, {:option, _}), do: true
+
   defp adoptable?(_env, _expr, _ty), do: false
+
+  # Comparisons and `&&` / `||` stay out of `expr_ty/2` so a boolean scrutinee
+  # keeps the documented slice rejection. An `if` condition still counts.
+  defp cond_is_bool?(env, {:paren, inner, _}), do: cond_is_bool?(env, inner)
+
+  defp cond_is_bool?(env, {:not, inner, _}) do
+    case expr_ty(env, inner) do
+      ty when ty in @int_widths -> false
+      _ -> cond_is_bool?(env, inner)
+    end
+  end
+
+  defp cond_is_bool?(env, {:bin, op, lhs, rhs, _}) when op in [:and, :or],
+    do: cond_is_bool?(env, lhs) and cond_is_bool?(env, rhs)
+
+  defp cond_is_bool?(env, {:bin, op, lhs, rhs, span}) when is_map_key(@cmp_ops, op),
+    do: match?({:ok, _}, cmp_outcome(env, op, lhs, rhs, span))
+
+  defp cond_is_bool?(env, expr), do: expr_ty(env, expr) == :bool
+
+  defp unsuffixed_int?({:paren, inner, _}), do: unsuffixed_int?(inner)
+  defp unsuffixed_int?({:int_lit, _, nil, _}), do: true
+  defp unsuffixed_int?({:neg_lit, _, nil, _}), do: true
+  defp unsuffixed_int?(_), do: false
+
+  defp bit_infer(env, lhs, rhs, span) do
+    if unsuffixed_int?(lhs) and not unsuffixed_int?(rhs) do
+      int_then_check(env, rhs, lhs, span)
+    else
+      int_then_check(env, lhs, rhs, span)
+    end
+  end
+
+  defp int_then_check(env, lead, other, span) do
+    case classify_int(env, lead, span) do
+      {:ok, ty} ->
+        case check_against(env, other, ty) do
+          :ok -> {:ok, ty}
+          :skip -> if expr_ty(env, other) == ty, do: {:ok, ty}, else: :unknown
+          err -> err
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp classify_int(env, {:paren, inner, _}, span), do: classify_int(env, inner, span)
+
+  defp classify_int(env, {:bin, op, lhs, rhs, span}, _span) when is_map_key(@bit_bin_ops, op),
+    do: bit_infer(env, lhs, rhs, span)
+
+  defp classify_int(env, expr, span) do
+    case infer_operand(env, expr) do
+      :ok ->
+        case expr_ty(env, expr) do
+          ty when ty in @int_widths ->
+            {:ok, ty}
+
+          :unknown ->
+            :unknown
+
+          ty ->
+            err(span, "expected integer type (u8, u32, u64, i64), got '#{format_simple_ty(ty)}'")
+        end
+
+      :unknown ->
+        :unknown
+
+      err ->
+        err
+    end
+  end
+
+  # `infer_error/2` on a bitwise expression calls `bit_infer/4`. Classifying
+  # a bitwise lead goes through `bit_infer/4` directly so the two do not loop.
+  defp infer_operand(env, {:paren, inner, _}), do: infer_operand(env, inner)
+
+  defp infer_operand(env, {:bin, op, lhs, rhs, span}) when is_map_key(@bit_bin_ops, op) do
+    case bit_infer(env, lhs, rhs, span) do
+      {:ok, _} -> :ok
+      :unknown -> :unknown
+      err -> err
+    end
+  end
+
+  defp infer_operand(env, expr) do
+    case infer_error(env, expr) do
+      :ok -> :ok
+      err -> err
+    end
+  end
+
+  defp cmp_outcome(env, op, lhs, rhs, span) do
+    res =
+      if unsuffixed_int?(lhs) and not unsuffixed_int?(rhs) do
+        cmp_pair(env, rhs, lhs)
+      else
+        cmp_pair(env, lhs, rhs)
+      end
+
+    case res do
+      {:ok, ty} when ty in @int_widths ->
+        {:ok, ty}
+
+      {:ok, :bool} when op in [:eq, :ne] ->
+        {:ok, :bool}
+
+      {:ok, ty} ->
+        err(
+          span,
+          "comparison operator '#{cmp_op_str(op)}' is not supported on type '#{format_simple_ty(ty)}'"
+        )
+
+      other ->
+        other
+    end
+  end
+
+  defp cmp_pair(env, lead, other) do
+    case classify_cmp(env, lead) do
+      {:ok, ty} ->
+        case check_against(env, other, ty) do
+          :ok ->
+            {:ok, ty}
+
+          :skip ->
+            if expr_ty(env, other) == ty or (ty == :bool and cond_is_bool?(env, other)),
+              do: {:ok, ty},
+              else: :unknown
+
+          err ->
+            err
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp classify_cmp(env, {:paren, inner, _}), do: classify_cmp(env, inner)
+
+  defp classify_cmp(env, {:bin, op, lhs, rhs, span}) when is_map_key(@cmp_ops, op) do
+    case cmp_outcome(env, op, lhs, rhs, span) do
+      {:ok, _} -> {:ok, :bool}
+      other -> other
+    end
+  end
+
+  defp classify_cmp(env, {:bin, op, lhs, rhs, _span}) when op in [:and, :or] do
+    case check_against(env, lhs, :bool) do
+      :ok ->
+        case check_against(env, rhs, :bool) do
+          :ok -> {:ok, :bool}
+          :skip -> :unknown
+          err -> err
+        end
+
+      :skip ->
+        :unknown
+
+      err ->
+        err
+    end
+  end
+
+  defp classify_cmp(env, expr) do
+    case infer_operand(env, expr) do
+      :ok ->
+        case expr_ty(env, expr) do
+          ty when ty in @int_widths or ty == :bool -> {:ok, ty}
+          :unknown -> if cond_is_bool?(env, expr), do: {:ok, :bool}, else: :unknown
+          _ -> :unknown
+        end
+
+      :unknown ->
+        :unknown
+
+      err ->
+        err
+    end
+  end
+
+  defp cmp_op_str(:eq), do: "=="
+  defp cmp_op_str(:ne), do: "!="
+  defp cmp_op_str(:lt), do: "<"
+  defp cmp_op_str(:le), do: "<="
+  defp cmp_op_str(:gt), do: ">"
+  defp cmp_op_str(:ge), do: ">="
+
+  defp not_width(env, inner) do
+    case infer_error(env, inner) do
+      :ok ->
+        case expr_ty(env, inner) do
+          ty when ty in @int_widths -> {:ok, ty}
+          :bool -> {:ok, :bool}
+          :unknown -> if cond_is_bool?(env, inner), do: {:ok, :bool}, else: :unknown
+          _ -> :unknown
+        end
+
+      err ->
+        err
+    end
+  end
+
+  defp pure_catch_all?({:wild, _}), do: true
+  defp pure_catch_all?({:ident_pat, _, _}), do: true
+  defp pure_catch_all?(_), do: false
+
+  defp pure_arm?(%{pat: pat}), do: pure_catch_all?(pat)
+
+  # The first wildcard or binding arm is the #544 default. A leading pure
+  # wildcard or binding drops every later arm. An or-pattern that contains a
+  # wildcard is the default, but its body is still the live one, and later
+  # pure catch-alls are dropped. Arms before that default stay live.
+  defp int_arm_split(arms) do
+    case Enum.split_while(arms, fn arm -> not catch_all_arm?(arm) end) do
+      {_, []} ->
+        :none
+
+      {[], [first | after_arms]} ->
+        if pure_catch_all?(first.pat) do
+          {:leading, first}
+        else
+          {:default, first, Enum.reject(after_arms, &pure_arm?/1)}
+        end
+
+      {before, [first | after_arms]} ->
+        {:default, first, before ++ Enum.reject(after_arms, &pure_arm?/1)}
+    end
+  end
+
+  defp arm_body_ty(env, %{pat: pat, body: body}, sty),
+    do: expr_ty(bind_arm_env(env, pat, sty), body)
+
+  defp infer_arm_body(env, %{pat: pat, body: body}, sty),
+    do: infer_error(bind_arm_env(env, pat, sty), body)
+
+  defp arm_agrees?(env, %{pat: pat, body: body}, sty, ty),
+    do: agrees?(bind_arm_env(env, pat, sty), body, ty)
+
+  defp check_arm_body(env, %{pat: pat, body: body}, sty, ty),
+    do: check_against(bind_arm_env(env, pat, sty), body, ty)
+
+  defp check_match_bodies(env, arms, sty, ty) when sty in @int_widths do
+    case int_arm_split(arms) do
+      :none ->
+        :skip
+
+      {:leading, arm} ->
+        check_arm_body(env, arm, sty, ty)
+
+      {:default, arm, others} ->
+        case check_arm_body(env, arm, sty, ty) do
+          :ok -> check_arm_list(env, others, sty, ty)
+          other -> other
+        end
+    end
+  end
+
+  # A leading wildcard or binding on `Option` types only that body. Checking
+  # a later `Some` arm rejected `match x { _ => None, Some(v) => 1u8 }`, which
+  # the #544 lowerer accepts. A `Some`/`None` pair is typed `Some` first.
+  # Any other shape stays `:skip` so `adapt_opt_match` keeps its structure error.
+  defp check_match_bodies(env, arms, {:option, _} = sty, ty) do
+    case arms do
+      [%{pat: {:wild, _}} = first | _] ->
+        check_arm_body(env, first, sty, ty)
+
+      [%{pat: {:ident_pat, name, _}} = first | _] when name != "None" ->
+        check_arm_body(env, first, sty, ty)
+
+      [a1, a2 | rest] ->
+        cond do
+          some_arm?(a1) and (opt_none_arm?(a2) or wild_arm?(a2)) ->
+            check_option_pair(env, a1, a2, rest, sty, ty)
+
+          opt_none_arm?(a1) and some_arm?(a2) ->
+            check_option_pair(env, a2, a1, rest, sty, ty)
+
+          true ->
+            :skip
+        end
+
+      _ ->
+        :skip
+    end
+  end
+
+  defp check_match_bodies(_env, _arms, _sty, _ty), do: :skip
+
+  defp opt_none_arm?(%{pat: pat}), do: opt_none_pat?(pat)
+  defp wild_arm?(%{pat: {:wild, _}}), do: true
+  defp wild_arm?(_), do: false
+
+  defp check_option_pair(env, some_arm, other, rest, sty, ty) do
+    case check_arm_body(env, some_arm, sty, ty) do
+      :ok ->
+        case check_arm_body(env, other, sty, ty) do
+          :ok -> check_arm_list(env, rest, sty, ty)
+          other_res -> other_res
+        end
+
+      other_res ->
+        other_res
+    end
+  end
 
   defp arm_infer_if_nil(env, arms, ty) do
     if Map.get(env, :infer_arms, false) do
@@ -1427,20 +1918,30 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp match_arm_infer_error(env, arms, sty) when sty in @int_widths or is_tuple(sty) do
-    guide =
-      cond do
-        sty in @int_widths ->
-          Enum.find(arms, &catch_all_arm?/1)
+  defp match_arm_infer_error(env, arms, sty) when sty in @int_widths do
+    case int_arm_split(arms) do
+      :none ->
+        :ok
 
-        match?({:option, _}, sty) ->
-          Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1)
+      # A leading wildcard or binding drops later arms before their bodies
+      # are typed. Checking `0 => x` here rejected programs the #544 lowerer
+      # accepts, and inverted `let y = match x { _ => 1u8, 0 => x }`.
+      {:leading, arm} ->
+        infer_arm_body(env, arm, sty)
 
-        true ->
-          nil
-      end
+      {:default, arm, others} ->
+        case arm_body_ty(env, arm, sty) do
+          :unknown ->
+            infer_arm_body(env, arm, sty)
 
-    case guide do
+          ty ->
+            check_arm_list(env, others, sty, ty)
+        end
+    end
+  end
+
+  defp match_arm_infer_error(env, arms, sty) when is_tuple(sty) do
+    case Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1) do
       nil ->
         :ok
 
