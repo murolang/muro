@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.16
+## 0.29.17
 
 `--backend asm` (Cortex-M0 Thumb) lowers multi-constructor and recursive boxed `data`, pairs (`A × B`), polymorphic 64-bit slots (`:opaque`), and pinned `Nat` library operations (`compare`, `max`, `min`, `minus`) in both the register-allocating (`AsmSel`) and slot-based (`AsmProto`) lowerings, enabling `examples/tsort.muro` (as well as `examples/list.muro`, `examples/maybe.muro`, `examples/pair.muro`, `examples/tree.muro`, and other boxed-data books) to emit, assemble with `arm-none-eabi-as`, and run under `qemu-system-arm`.
 
@@ -9,6 +9,15 @@
 - **Pinned `Nat` operations.** Pinned library `max`, `min`, `minus` (`std:le.muro`), and `compare` (`std:ord.muro`) lower to O(1) 64-bit Thumb sequences alongside `plus` and `times`, avoiding Peano recursion depth on 64-bit values and byte comparisons in `examples/tsort.muro`.
 - **Refusals kept intact.** Unsupported constructs remain refused by name: `String` (`c:string`), `may fail` (`c:mayfail`), `Unit`, `Stream`, `Atom`, `F32`, `Tensor`, unapplied lambdas, multi-constructor `unboxed data`, `unboxed data` or `:mem` values in pairs or `:opaque` slots, boxed `data` with more than 256 constructors or erased fields, `Opt` of pairs or of heap-boxed `data`, `sliceUncons`, `bytesCat` on non-Bytes/Slice results, `toNat I64`, `addc U64`, `toI64` of open `Nat`, and open shift counts. Hosted OS CLI binaries (syscalls, file/stdio I/O, and unbounded OS heap growth) stay outside the bare-metal Cortex-M0 target.
 - **Verification and fixtures.** `test/muro_emit_asm_tsort_test.exs` verifies `examples/tsort.muro` (14 differential cases against `Muro.IR.Eval`), `muro_arena_init` custom buffers, arena OOM/null/misaligned traps, `examples/list.muro`, `examples/pair.muro`, `examples/tree.muro`, 64-bit `NatPrim` boundary values, boxed data with memory fields and `sliceFold`, opaque `U8` slice operations and `bytesCat` with pairs (including sound static buffer bounds in `AsmBcat`), `--asm-prefix`, `--asm-skip-unsupported` (including a zero-heap `Opt` of a flat boxed type skipped beside a pair, with the heap-image refusal kept), and `mix muro.emit --backend asm` on `qemu-system-arm -M microbit` in both `:alloc` and `:slots`. Regenerated `test/fixtures/emit-examples.digest`. See [Cortex-M](manual/cortex-m.md).
+
+## 0.29.16
+
+The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
+
+- **Outline (`lib/muro/emit.ex`).** `Muro.Emit.outline(:elixir, book, path)` builds the class-attribute block and the load-time pattern helpers from `active_class_plans/2`, the same list `emit_module/3` passes to `class_attr_block/1` and `extras_source/1`. A hot, needle, or class scan outlines. `drop_folded_internals/5` removes a folded-away internal run from `outline.clauses`, so those clauses are the clauses the module defines.
+- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. A closed unsigned `shli` or `shri` is that integer. An open unsigned value shifted by a constant amount from 1 to one less than the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. A shift by 0 is the value. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
+- **Tests (`test/muro_emit_elixir_perf_test.exs`).** The outline of a hot scan, a needle and class scan, and a folded internal run succeeds, and its clauses are the clauses of the emitted module. Closed `remi`, `addc`, `subc`, and `mulc` fold, including `:none` on overflow, and a closed `I64` operation stays a `Muro.Word` call.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
 
 ## 0.29.15
 
