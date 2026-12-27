@@ -103,6 +103,7 @@ defmodule Muro.Beam.Lower do
            "#{format_ir_loc(loc)}: GenServer.call/2 inside recursive local helper #{name}/#{arity} is not supported"}
       after
         Process.delete(:muro_beam_step_k)
+        Process.delete(:muro_beam_step_pending)
         Process.delete(:muro_beam_conts)
         Process.delete(:muro_beam_helpers)
         Process.delete(:muro_beam_clause)
@@ -127,7 +128,8 @@ defmodule Muro.Beam.Lower do
   def eval_call(lowered, req, state, fuel \\ default_fuel(), self_name \\ nil) do
     with {:ok, req_db} <- encode_val(req),
          {:ok, state_db} <- encode_val(state),
-         {:ok, term} <- cb_term(lowered, "beam_handle_call", [req_db, state_db], :handle_call, self_name) do
+         {:ok, term} <-
+           cb_term(lowered, "beam_handle_call", [req_db, state_db], :handle_call, self_name) do
       eval_step(lowered, :handle_call, term, fuel)
     end
   end
@@ -138,7 +140,8 @@ defmodule Muro.Beam.Lower do
   def eval_cast(lowered, msg, state, fuel \\ default_fuel(), self_name \\ nil) do
     with {:ok, msg_db} <- encode_val(msg),
          {:ok, state_db} <- encode_val(state),
-         {:ok, term} <- cb_term(lowered, "beam_handle_cast", [msg_db, state_db], :handle_cast, self_name) do
+         {:ok, term} <-
+           cb_term(lowered, "beam_handle_cast", [msg_db, state_db], :handle_cast, self_name) do
       eval_step(lowered, :handle_cast, term, fuel)
     end
   end
@@ -155,7 +158,13 @@ defmodule Muro.Beam.Lower do
            {:ok, state_db} <- encode_val(state),
            {:ok, extra_db} <- encode_val(extra),
            {:ok, term} <-
-             cb_term(lowered, "beam_code_change", [vsn_db, state_db, extra_db], :code_change, self_name) do
+             cb_term(
+               lowered,
+               "beam_code_change",
+               [vsn_db, state_db, extra_db],
+               :code_change,
+               self_name
+             ) do
         eval_step(lowered, :code_change, term, fuel)
       end
     end
@@ -166,8 +175,7 @@ defmodule Muro.Beam.Lower do
   """
   def eval_info(lowered, msg, state, fuel \\ default_fuel(), self_name \\ nil) do
     if not Map.get(lowered, :has_handle_info?, false) do
-      {:error,
-       "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: no handle_info/2"}
+      {:error, "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: no handle_info/2"}
     else
       with {:ok, msg_db} <- encode_val(msg),
            {:ok, state_db} <- encode_val(state),
@@ -1240,9 +1248,11 @@ defmodule Muro.Beam.Lower do
   #
   # Pure callbacks still lower through `lower_expr` and `b_step`. Sends, casts,
   # and timers become a list of `{:muro_fx, ...}` tuples beside the value.
-  # `GenServer.call/2` splits the callback: effects before the call ride on
-  # `b_suspend`, and the rest is a continuation the explorer resumes with the
-  # reply. Nothing here performs a BEAM side effect.
+  # `GenServer.call/2` splits the callback. Effects queued before the call ride
+  # on `b_suspend`. The continuation is a separate definition: it receives the
+  # reply and every other value it uses, and it does not mention effect-list
+  # binders from outside that definition. The explorer resumes it as a later
+  # transition. Nothing here performs a BEAM side effect.
 
   defp build_lowered(mod_ir, cc_ir, fuel) do
     info_ir = Map.get(mod_ir, :handle_info)
@@ -1458,7 +1468,7 @@ defmodule Muro.Beam.Lower do
   defp finish_clause_body(:callback_step, clause, env, ctr) do
     Process.put(:muro_beam_clause, clause.index)
 
-    cps_expr(clause.body, env, ctr, fn v, f, ctr1 ->
+    cps_expr(clause.body, env, [], ctr, fn v, f, ctr1 ->
       {step_fx_term(clause.index, {:var, v}, {:var, f}), ctr1}
     end)
   end
@@ -1467,11 +1477,12 @@ defmodule Muro.Beam.Lower do
     case Process.get(:muro_beam_step_k) do
       nil ->
         throw(
-          {:beam_refuse, "#{clause.file}:#{clause.line}: internal error: missing case continuation"}
+          {:beam_refuse,
+           "#{clause.file}:#{clause.line}: internal error: missing case continuation"}
         )
 
       k ->
-        cps_expr(clause.body, env, ctr, k)
+        cps_expr(clause.body, env, step_pending(), ctr, k)
     end
   end
 
@@ -1482,7 +1493,7 @@ defmodule Muro.Beam.Lower do
   end
 
   defp finish_clause_err(:step, _clause, err_tm) do
-    step_fx_term(clause_idx(), err_tm, {:def, "b_nil"})
+    step_fx_term(clause_idx(), err_tm, append_fx_term(step_pending()))
   end
 
   defp finish_clause_err(:fx, _clause, err_tm), do: fx_pair(err_tm, {:def, "b_nil"})
@@ -1999,21 +2010,24 @@ defmodule Muro.Beam.Lower do
   defp effect_value(:send, [_dest, msg | _]), do: {:var, msg}
   defp effect_value(_kind, _vars), do: atom_term(:ok)
 
-  defp cps_expr(expr, env, ctr, k) do
+  # `pending` is a list of effect-list names already in scope. A normal result
+  # prepends them to the effects passed to `k`. A suspend consumes them on
+  # `b_suspend` and does not mention them in the continuation.
+  defp cps_expr(expr, env, pending, ctr, k) do
     if has_sync?(expr) do
-      cps_sync(expr, env, ctr, k)
+      cps_sync(expr, env, pending, ctr, k)
     else
-      cps_value(expr, env, ctr, k)
+      cps_value(expr, env, pending, ctr, k)
     end
   end
 
-  defp cps_value(expr, env, ctr, k) do
+  defp cps_value(expr, env, pending, ctr, k) do
     idx = clause_idx()
     {pair, ctr} = lower_fx(expr, env, ctr)
     {pv, ctr} = fresh("pv", ctr)
     {vv, ctr} = fresh("vv", ctr)
     {fv, ctr} = fresh("fv", ctr)
-    {inner, ctr} = k.(vv, fv, ctr)
+    {inner, ctr} = join_fx(vv, pending ++ [fv], ctr, k)
 
     term =
       bind_step(
@@ -2031,25 +2045,24 @@ defmodule Muro.Beam.Lower do
     {term, ctr}
   end
 
-  defp cps_sync({:effect, loc, :call, args}, env, ctr, k) do
+  defp cps_sync({:effect, loc, :call, args}, env, pending, ctr, k) do
     case args do
       [target, msg] ->
-        cps_expr(target, env, ctr, fn tv, tf, ctr ->
-          cps_expr(msg, env, ctr, fn mv, mf, ctr ->
-            suspend_call(env, tv, tf, mv, mf, ctr, k)
+        cps_expr(target, env, pending, ctr, fn tv, tf, ctr ->
+          cps_expr(msg, env, [tf], ctr, fn mv, mf, ctr ->
+            suspend_call(tv, [mf], mv, ctr, k)
           end)
         end)
 
       _ ->
         throw(
-          {:beam_refuse,
-           "#{format_ir_loc(loc)}: GenServer.call/2 expects a target and a message"}
+          {:beam_refuse, "#{format_ir_loc(loc)}: GenServer.call/2 expects a target and a message"}
         )
     end
   end
 
-  defp cps_sync({:effect, _loc, kind, args}, env, ctr, k) do
-    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+  defp cps_sync({:effect, _loc, kind, args}, env, pending, ctr, k) do
+    cps_list_vals(args, env, pending, ctr, fn vars, fxs, ctr ->
       val = effect_value(kind, vars)
       extra = app2({:def, "b_mk_cons"}, muro_fx_tuple(kind, vars), {:def, "b_nil"})
       idx = clause_idx()
@@ -2069,31 +2082,31 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:let, _, [v], {:var, _, src}, body}, env, ctr, k) do
+  defp cps_sync({:let, _, [v], {:var, _, src}, body}, env, pending, ctr, k) do
     case Map.fetch(env, src) do
-      {:ok, mvar} -> cps_expr(body, Map.put(env, v, mvar), ctr, k)
-      :error -> cps_expr(body, env, ctr, k)
+      {:ok, mvar} -> cps_expr(body, Map.put(env, v, mvar), pending, ctr, k)
+      :error -> cps_expr(body, env, pending, ctr, k)
     end
   end
 
-  defp cps_sync({:let, _, [v], arg, body}, env, ctr, k) do
-    cps_expr(arg, env, ctr, fn av, af, ctr ->
-      cps_expr(body, Map.put(env, v, av), ctr, fn bv, bf, ctr ->
-        join_fx(bv, [af, bf], ctr, k)
+  defp cps_sync({:let, _, [v], arg, body}, env, pending, ctr, k) do
+    cps_expr(arg, env, pending, ctr, fn av, af, ctr ->
+      cps_expr(body, Map.put(env, v, av), [af], ctr, fn bv, bf, ctr ->
+        k.(bv, bf, ctr)
       end)
     end)
   end
 
-  defp cps_sync({:let, _, [], arg, body}, env, ctr, k) do
-    cps_expr(arg, env, ctr, fn _av, af, ctr ->
-      cps_expr(body, env, ctr, fn bv, bf, ctr ->
-        join_fx(bv, [af, bf], ctr, k)
+  defp cps_sync({:let, _, [], arg, body}, env, pending, ctr, k) do
+    cps_expr(arg, env, pending, ctr, fn _av, af, ctr ->
+      cps_expr(body, env, [af], ctr, fn bv, bf, ctr ->
+        k.(bv, bf, ctr)
       end)
     end)
   end
 
-  defp cps_sync({:let, loc, vars, arg, body}, env, ctr, k) when length(vars) >= 2 do
-    cps_expr(arg, env, ctr, fn av, af, ctr ->
+  defp cps_sync({:let, loc, vars, arg, body}, env, pending, ctr, k) when length(vars) >= 2 do
+    cps_expr(arg, env, pending, ctr, fn av, af, ctr ->
       {fail_k, ctr} = fresh("mvf", ctr)
       fail_ty = {:pi, :affine, @unit_ty, "_", @bstep_ty}
       tuple_pat = {:tuple, loc, Enum.map(vars, &{:var, loc, &1})}
@@ -2101,15 +2114,16 @@ defmodule Muro.Beam.Lower do
 
       {cont, ctr} =
         compile_pat(tuple_pat, av, env, fail_k, @bstep_ty, ctr, fn env1, ctr1 ->
-          cps_expr(body, env1, ctr1, fn bv, bf, ctr2 ->
-            join_fx(bv, [af, bf], ctr2, k)
+          cps_expr(body, env1, [af], ctr1, fn bv, bf, ctr2 ->
+            k.(bv, bf, ctr2)
           end)
         end)
 
       wrapped =
         app2(
           {:def, "b_try_step"},
-          {:lam, :affine, @unit_ty, "_u", step_fx_term(idx, err_term("badmatch"), {:def, "b_nil"})},
+          {:lam, :affine, @unit_ty, "_u",
+           step_fx_term(idx, err_term("badmatch"), {:def, "b_nil"})},
           {:lam, :reuse, fail_ty, fail_k, cont}
         )
 
@@ -2117,26 +2131,28 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:seq, _, e1, e2}, env, ctr, k) do
-    cps_expr(e1, env, ctr, fn _v, f1, ctr ->
-      cps_expr(e2, env, ctr, fn v2, f2, ctr ->
-        join_fx(v2, [f1, f2], ctr, k)
+  defp cps_sync({:seq, _, e1, e2}, env, pending, ctr, k) do
+    cps_expr(e1, env, pending, ctr, fn _v, f1, ctr ->
+      cps_expr(e2, env, [f1], ctr, fn v2, f2, ctr ->
+        k.(v2, f2, ctr)
       end)
     end)
   end
 
-  defp cps_sync({:case, _, scruts, clauses}, env, ctr, k) do
+  defp cps_sync({:case, _, scruts, clauses}, env, pending, ctr, k) do
     default_err = if scruts == [], do: "if_clause", else: "case_clause"
 
-    cps_list_vals(scruts, env, ctr, fn vars, fxs, ctr ->
-      with_step_k(
-        fn v, f, ctr2 -> join_fx(v, fxs ++ [f], ctr2, k) end,
-        fn -> compile_clauses(clauses, vars, env, @bstep_ty, :step, default_err, ctr) end
-      )
+    cps_list_vals(scruts, env, pending, ctr, fn vars, fxs, ctr ->
+      with_step_pending(fxs, fn ->
+        with_step_k(
+          fn v, f, ctr2 -> k.(v, f, ctr2) end,
+          fn -> compile_clauses(clauses, vars, env, @bstep_ty, :step, default_err, ctr) end
+        )
+      end)
     end)
   end
 
-  defp cps_sync({:local_call, loc, name, args}, env, ctr, k) do
+  defp cps_sync({:local_call, loc, name, args}, env, pending, ctr, k) do
     meta = helper_meta({name, length(args)})
 
     if meta && meta.sync? do
@@ -2146,7 +2162,7 @@ defmodule Muro.Beam.Lower do
       )
     end
 
-    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+    cps_list_vals(args, env, pending, ctr, fn vars, fxs, ctr ->
       arg_tms = append_self_arg(loc, name, length(args), Enum.map(vars, &{:var, &1}), env)
       {call, ctr} = call_strict(helper_def_name(name, length(args)), arg_tms, ctr)
 
@@ -2158,22 +2174,22 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:tuple, _, elems}, env, ctr, k) do
-    cps_list_vals(elems, env, ctr, fn vars, fxs, ctr ->
+  defp cps_sync({:tuple, _, elems}, env, pending, ctr, k) do
+    cps_list_vals(elems, env, pending, ctr, fn vars, fxs, ctr ->
       val = app1({:def, "b_mk_tuple"}, spine_terms(Enum.map(vars, &{:var, &1})))
       cps_inject(val, fxs, ctr, k)
     end)
   end
 
-  defp cps_sync({:cons, _, h, t}, env, ctr, k) do
-    cps_list_vals([h, t], env, ctr, fn [hv, tv], fxs, ctr ->
+  defp cps_sync({:cons, _, h, t}, env, pending, ctr, k) do
+    cps_list_vals([h, t], env, pending, ctr, fn [hv, tv], fxs, ctr ->
       val = app2({:def, "b_mk_cons"}, {:var, hv}, {:var, tv})
       cps_inject(val, fxs, ctr, k)
     end)
   end
 
-  defp cps_sync({:values, _, elems}, env, ctr, k) do
-    cps_list_vals(elems, env, ctr, fn vars, fxs, ctr ->
+  defp cps_sync({:values, _, elems}, env, pending, ctr, k) do
+    cps_list_vals(elems, env, pending, ctr, fn vars, fxs, ctr ->
       val =
         case vars do
           [] -> {:def, "b_nil"}
@@ -2185,63 +2201,63 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:try_guard, _, inner}, env, ctr, k) do
-    cps_expr(inner, env, ctr, fn v, f, ctr ->
+  defp cps_sync({:try_guard, _, inner}, env, pending, ctr, k) do
+    cps_expr(inner, env, pending, ctr, fn v, f, ctr ->
       cps_inject(app1({:def, "b_catch_false"}, {:var, v}), [f], ctr, k)
     end)
   end
 
-  defp cps_sync({:bif_call, _, :erlang, fun, args}, env, ctr, k) do
-    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+  defp cps_sync({:bif_call, _, :erlang, fun, args}, env, pending, ctr, k) do
+    cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
       lower_erlang_bif(fun, fake, env2, ctr)
     end)
   end
 
-  defp cps_sync({:bif_call, _, :maps, fun, args}, env, ctr, k) do
-    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+  defp cps_sync({:bif_call, _, :maps, fun, args}, env, pending, ctr, k) do
+    cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
       lower_maps_bif(fun, fake, env2, ctr)
     end)
   end
 
-  defp cps_sync({:bif_call, _, Map, fun, args}, env, ctr, k) do
-    cps_call_bif(args, env, ctr, k, fn fake, env2, ctr ->
+  defp cps_sync({:bif_call, _, Map, fun, args}, env, pending, ctr, k) do
+    cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
       lower_elixir_map_bif(fun, fake, env2, ctr)
     end)
   end
 
-  defp cps_sync({:map, _, fields}, env, ctr, k) do
-    cps_map(app1({:def, "b_map"}, {:def, "b_nil"}), fields, [], env, ctr, k)
+  defp cps_sync({:map, _, fields}, env, pending, ctr, k) do
+    cps_map(app1({:def, "b_map"}, {:def, "b_nil"}), fields, pending, env, ctr, k)
   end
 
-  defp cps_sync({:map, _, base, fields}, env, ctr, k) do
-    cps_expr(base, env, ctr, fn bv, bf, ctr ->
+  defp cps_sync({:map, _, base, fields}, env, pending, ctr, k) do
+    cps_expr(base, env, pending, ctr, fn bv, bf, ctr ->
       cps_map({:var, bv}, fields, [bf], env, ctr, k)
     end)
   end
 
-  defp cps_sync(other, env, ctr, k) do
+  defp cps_sync(other, env, pending, ctr, k) do
     if has_sync?(other) do
       throw(
         {:beam_refuse,
          "#{format_ir_loc(node_loc(other))}: GenServer.call/2 in this expression is not supported"}
       )
     else
-      cps_value(other, env, ctr, k)
+      cps_value(other, env, pending, ctr, k)
     end
   end
 
   defp cps_map(map_tm, [], fxs, _env, ctr, k), do: cps_inject(map_tm, fxs, ctr, k)
 
-  defp cps_map(map_tm, [{tag, _, key, val} | rest], fxs, env, ctr, k) do
-    cps_list_vals([key, val], env, ctr, fn [kv, vv], more, ctr ->
+  defp cps_map(map_tm, [{tag, _, key, val} | rest], pending, env, ctr, k) do
+    cps_list_vals([key, val], env, pending, ctr, fn [kv, vv], fxs, ctr ->
       helper = if tag == :map_field_exact, do: "b_map_update_exact", else: "b_map_put"
       updated = app3({:def, helper}, {:var, kv}, {:var, vv}, map_tm)
-      cps_map(updated, rest, fxs ++ more, env, ctr, k)
+      cps_map(updated, rest, fxs, env, ctr, k)
     end)
   end
 
-  defp cps_call_bif(args, env, ctr, k, builder) do
-    cps_list_vals(args, env, ctr, fn vars, fxs, ctr ->
+  defp cps_call_bif(args, env, pending, ctr, k, builder) do
+    cps_list_vals(args, env, pending, ctr, fn vars, fxs, ctr ->
       fake = Enum.map(vars, &{:var, nil, String.to_atom(&1)})
       env2 = Map.merge(env, Map.new(vars, &{String.to_atom(&1), &1}))
       {tm, ctr} = builder.(fake, env2, ctr)
@@ -2249,13 +2265,18 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_list_vals(exprs, env, ctr, k), do: cps_list_go(exprs, [], [], env, ctr, k)
+  # Each expression's effect name includes `pending`. The list passed to `k`
+  # is that accumulator (or the original `pending` when `exprs` is empty), so
+  # a suspend inside a later expression does not close over earlier names.
+  defp cps_list_vals(exprs, env, pending, ctr, k),
+    do: cps_list_go(exprs, [], env, pending, ctr, k)
 
-  defp cps_list_go([], vs, fs, _env, ctr, k), do: k.(Enum.reverse(vs), Enum.reverse(fs), ctr)
+  defp cps_list_go([], vs, _env, pending, ctr, k),
+    do: k.(Enum.reverse(vs), pending, ctr)
 
-  defp cps_list_go([expr | rest], vs, fs, env, ctr, k) do
-    cps_expr(expr, env, ctr, fn v, f, ctr ->
-      cps_list_go(rest, [v | vs], [f | fs], env, ctr, k)
+  defp cps_list_go([expr | rest], vs, env, pending, ctr, k) do
+    cps_expr(expr, env, pending, ctr, fn v, f, ctr ->
+      cps_list_go(rest, [v | vs], env, [f], ctr, k)
     end)
   end
 
@@ -2304,16 +2325,27 @@ defmodule Muro.Beam.Lower do
     {bind_step(idx, append_fx_term(fx_names), cf, inner), ctr}
   end
 
-  defp suspend_call(env, tv, tf, mv, mf, ctr, k) do
+  # `fx_names` are applied on this suspend and are not free in the continuation.
+  # The continuation starts from an empty effect list (`post`). Any other value
+  # it mentions is packed into the locals tuple and unpacked as a parameter.
+  defp suspend_call(target_var, fx_names, msg_var, ctr, k) do
     idx = clause_idx()
-    names = env |> Map.values() |> Enum.uniq() |> Enum.sort()
     id = next_cont_id()
-    reply_param = fresh_param("beam_reply", names)
-    locals_param = fresh_param("beam_locals", names)
+    # A fresh reply name so a nested continuation does not shadow the reply
+    # parameter of the continuation it is built inside.
+    {reply_param, ctr} = fresh("reply", ctr)
     {post, ctr} = fresh("post", ctr)
     {cont_body, ctr} = k.(reply_param, post, ctr)
     scoped = bind_step(idx, {:def, "b_nil"}, post, cont_body)
-    unpacked = unpack_locals(names, locals_param, idx, scoped)
+
+    captured =
+      scoped
+      |> free_var_set()
+      |> MapSet.delete(reply_param)
+      |> Enum.sort()
+
+    locals_param = fresh_param("beam_locals", [reply_param | captured])
+    unpacked = unpack_locals(captured, locals_param, idx, scoped)
 
     push_cont(%{
       name: "beam_cont_#{id}",
@@ -2323,8 +2355,67 @@ defmodule Muro.Beam.Lower do
     })
 
     {af, ctr} = fresh("afx", ctr)
-    suspend = suspend_term(idx, {:var, af}, {:var, tv}, {:var, mv}, id, pack_locals(names))
-    {bind_step(idx, append_fx_term([tf, mf]), af, suspend), ctr}
+
+    suspend =
+      suspend_term(
+        idx,
+        {:var, af},
+        {:var, target_var},
+        {:var, msg_var},
+        id,
+        pack_locals(captured)
+      )
+
+    {bind_step(idx, append_fx_term(fx_names), af, suspend), ctr}
+  end
+
+  defp free_var_set(term), do: fv_set(term, MapSet.new())
+
+  defp fv_set({:var, name}, bound) when is_binary(name) do
+    if MapSet.member?(bound, name), do: MapSet.new(), else: MapSet.new([name])
+  end
+
+  defp fv_set({:lam, _qty, ty, var, body}, bound) when is_binary(var) do
+    MapSet.union(fv_set(ty, bound), fv_set(body, MapSet.put(bound, var)))
+  end
+
+  defp fv_set({:pi, _qty, ty, var, body}, bound) when is_binary(var) do
+    MapSet.union(fv_set(ty, bound), fv_set(body, MapSet.put(bound, var)))
+  end
+
+  defp fv_set({:app, f, a}, bound), do: MapSet.union(fv_set(f, bound), fv_set(a, bound))
+
+  defp fv_set({tag, scrut, motive, ty, branches}, bound)
+       when tag in [:mdata, :mwbool, :mopt] and is_binary(motive) and is_list(branches) do
+    acc =
+      scrut
+      |> fv_set(bound)
+      |> MapSet.union(fv_set(ty, MapSet.put(bound, motive)))
+
+    Enum.reduce(branches, acc, fn {_ctor, binders, body}, acc ->
+      arm_bound = Enum.reduce(binders, bound, fn name, set -> MapSet.put(set, name) end)
+      MapSet.union(acc, fv_set(body, arm_bound))
+    end)
+  end
+
+  defp fv_set({:word, head, parts}, bound) when is_list(parts) do
+    MapSet.union(fv_set(head, bound), fv_list(parts, bound))
+  end
+
+  defp fv_set({:of, _}, _bound), do: MapSet.new()
+  defp fv_set({:lit, _, _}, _bound), do: MapSet.new()
+  defp fv_set({:nat, _}, _bound), do: MapSet.new()
+  defp fv_set({:slit, _}, _bound), do: MapSet.new()
+  defp fv_set({:def, _}, _bound), do: MapSet.new()
+  defp fv_set(list, bound) when is_list(list), do: fv_list(list, bound)
+  defp fv_set(other, _bound) when is_atom(other) or is_number(other), do: MapSet.new()
+
+  defp fv_set(other, _bound) do
+    raise "free_vars: unhandled term #{inspect(other, limit: 4)}"
+  end
+
+  defp fv_list(list, bound) do
+    Enum.reduce(list, MapSet.new(), fn el, acc -> MapSet.union(acc, fv_set(el, bound)) end)
   end
 
   defp unpack_locals(names, locals_param, idx, inner) do
@@ -2347,8 +2438,27 @@ defmodule Muro.Beam.Lower do
     try do
       fun.()
     after
-      if is_nil(old), do: Process.delete(:muro_beam_step_k), else: Process.put(:muro_beam_step_k, old)
+      if is_nil(old),
+        do: Process.delete(:muro_beam_step_k),
+        else: Process.put(:muro_beam_step_k, old)
     end
+  end
+
+  defp with_step_pending(pending, fun) do
+    old = Process.get(:muro_beam_step_pending)
+    Process.put(:muro_beam_step_pending, pending)
+
+    try do
+      fun.()
+    after
+      if is_nil(old),
+        do: Process.delete(:muro_beam_step_pending),
+        else: Process.put(:muro_beam_step_pending, old)
+    end
+  end
+
+  defp step_pending do
+    Process.get(:muro_beam_step_pending) || []
   end
 
   defp next_cont_id do
@@ -2400,7 +2510,9 @@ defmodule Muro.Beam.Lower do
   end
 
   defp fx_pair(val, fx), do: app2({:def, "b_fx_pair"}, val, fx)
-  defp seq_fx(pair, var, body), do: app2({:def, "b_seq_fx"}, pair, {:lam, :reuse, @bval_ty, var, body})
+
+  defp seq_fx(pair, var, body),
+    do: app2({:def, "b_seq_fx"}, pair, {:lam, :reuse, @bval_ty, var, body})
 
   defp step_fx_term(idx, val, fx), do: app3({:def, "b_step_fx"}, {:nat, idx}, val, fx)
 

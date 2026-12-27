@@ -2515,6 +2515,351 @@ defmodule Muro.BeamTest do
     assert multi_up =~ "hot upgrade with several servers"
   end
 
+  test "two calls in one callback lower for Erlang and Elixir", %{tmp: tmp} do
+    assert {:ok, erl} =
+             check_pair(
+               tmp,
+               "two_calls.beam",
+               :two_calls,
+               ":idle",
+               ":echo",
+               "{:call, :worker, :go, expect: :two}",
+               "st.worker == :echo and st.echo == :idle"
+             )
+
+    assert erl.states > 0
+
+    assert {:ok, ex} =
+             check_pair(
+               tmp,
+               "Elixir.Muro.BeamFixtures.TwoCallsEx.beam",
+               Muro.BeamFixtures.TwoCallsEx,
+               ":idle",
+               ":echo",
+               "{:call, :worker, :go, expect: :two}",
+               "st.worker == :echo and st.echo == :idle"
+             )
+
+    assert ex.states > 0
+  end
+
+  test "a send before a call is delivered before the call, and a send after the reply follows it",
+       %{tmp: tmp} do
+    assert {:ok, report} =
+             check_pair(
+               tmp,
+               "send_then_call.beam",
+               :send_then_call,
+               "[]",
+               ":echo",
+               "{:call, :worker, :go, expect: :pong}",
+               "st.echo == [:bye, :ping, :hi] and st.worker == :echo"
+             )
+
+    assert report.states > 0
+  end
+
+  test "a call in one case arm lowers, and the other arm does not call", %{tmp: tmp} do
+    beam = "case_call.beam"
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               :case_call,
+               ":up",
+               ":echo",
+               "{:call, :worker, {:go, true}, expect: :pong}",
+               "st.echo == :up and st.worker == :echo"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               :case_call,
+               ":up",
+               ":echo",
+               "{:call, :worker, {:go, false}, expect: :skip}",
+               "st.echo == :up and st.worker == :echo"
+             )
+  end
+
+  test "call continuations keep effect order across nested, repeated, and branched calls",
+       %{tmp: tmp} do
+    beam = "call_shapes.beam"
+    mod = :call_shapes
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:add_call, :echo}, expect: 2}",
+               "st.echo == [{:echo, 2}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:echo_call, :echo}, expect: :yes}",
+               "st.echo == [{:echo, :yes}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:case_scrut, :echo}, expect: :got}",
+               "st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:use_result, :echo}, expect: {:got, :ping}}",
+               "st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:three, :echo}, expect: :three}",
+               "st.echo == [{:echo, :three}, {:echo, :two}, {:echo, :one}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:pair, :echo}, expect: {:one, :two}}",
+               "st.echo == [{:echo, :two}, {:echo, :one}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nested, true, true, :echo}, expect: :ping}",
+               "st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nested, true, false, :echo}, expect: :inner}",
+               "st.echo == []"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nested, false, true, :echo}, expect: :outer}",
+               "st.echo == []"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:after_cast, :echo}, expect: :ping}",
+               "st.echo == [{:echo, :ping}, {:cast, :noticed}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:arm, true, :echo}, expect: :ping}",
+               "st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:arm, false, :echo}, expect: :sent}",
+               "st.echo == [{:info, :side}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nest_msg, :echo}, expect: :inner}",
+               "st.echo == [{:call, :inner}, {:echo, :inner}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:cast, :worker, {:ask, :echo}}",
+               "st.worker == {:asked, :ping} and st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:info, :worker, {:ask, :echo}}",
+               "st.worker == {:asked, :ping} and st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:violation, dead} =
+             check_src(
+               [Path.join(tmp, beam)],
+               """
+               %{
+                 servers: [
+                   self_call: %{module: :call_shapes, init: :self_call}
+                 ],
+                 clients: [c1: [{:call, :self_call, :self_ping}]]
+               }
+               """,
+               "self_call.exs"
+             )
+
+    assert dead.reason == "deadlock (self_call waits for self_call)"
+  end
+
+  test "Elixir call continuations cover send, nested case, cast, and info", %{tmp: tmp} do
+    beam = "Elixir.Muro.BeamFixtures.CallShapesEx.beam"
+    mod = Muro.BeamFixtures.CallShapesEx
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:send_then, :echo}, expect: :ping}",
+               "st.echo == [{:info, :bye}, {:echo, :ping}, {:info, :hi}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nested, true, true, :echo}, expect: :ping}",
+               "st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:nested, false, true, :echo}, expect: :outer}",
+               "st.echo == []"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:pair, :echo}, expect: {:one, :two}}",
+               "st.echo == [{:echo, :two}, {:echo, :one}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:cast, :worker, {:ask, :echo}}",
+               "st.worker == {:asked, :ping} and st.echo == [{:echo, :ping}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:info, :worker, {:ask, :echo}}",
+               "st.worker == {:asked, :ping} and st.echo == [{:echo, :ping}]"
+             )
+  end
+
+  defp check_pair(tmp, beam, mod, echo_init, worker_init, client, ensures) do
+    check_src(
+      [Path.join(tmp, beam)],
+      """
+      %{
+        servers: [
+          echo: %{module: #{inspect(mod)}, init: #{echo_init}},
+          worker: %{module: #{inspect(mod)}, init: #{worker_init}}
+        ],
+        clients: [c1: [#{client}]],
+        ensures: fn st -> #{ensures} end
+      }
+      """,
+      "pair.exs"
+    )
+  end
+
   defp check_src(beams, src, label, opts \\ []) do
     {:ok, spec} = Spec.parse_string(src, label)
     Beam.check_spec(beams, spec, opts)
