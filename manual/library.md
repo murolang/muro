@@ -2,22 +2,22 @@
 title: Library
 slug: library
 order: 16
-summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
+summary: The ordinary library, imported as std:. Bool, excluded middle, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and function extensionality, a proved priority queue, a binary successor, and unsigned word arithmetic.
 ---
 
 # Library
 
-In brief: eleven ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
+In brief: twelve ordinary `.muro` books ship inside the compiler. `import "std:list.muro"` loads that copy. The bytes are the same from a Hex package, from the self-contained executable, and from a checkout of this repository. `muro check` of a book that imports one of these files uses that copy. The executable runs the check and skips Mix startup. Several books can be named in one `muro check`, and `--fuel` applies to every book. See [The executable](binary.md).
 
 ```
 import "std:list.muro"
 ```
 
-The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
+The name after `std:` is a file in the library: `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `path.muro`, `pq.muro`, `suc_bin.muro`, or `word.muro`. A name that is not one of those is an error at the import, and the message lists the books:
 
 ```
 unknown standard library book "nope.muro"
-available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, pq.muro, suc_bin.muro, word.muro
+available books: bool.muro, classical.muro, gpu.muro, kernel.muro, le.muro, list.muro, maybe.muro, ord.muro, path.muro, pq.muro, suc_bin.muro, word.muro
 ```
 
 `..`, a leading `/`, a backslash, or any other path that leaves the library is refused: `import "std:../le.muro" leaves the standard library`. A relative import written inside a library book stays in the library. `pq.muro` imports `list.muro` and `ord.muro`, `suc_bin.muro` imports `list.muro`, `list.muro` imports `maybe.muro`, `maybe.muro` imports `bool.muro`, `ord.muro` imports `le.muro`, `word.muro` imports `le.muro`, and `kernel.muro` imports `gpu.muro`. A book reached by two imports, directly or through another book, joins once.
@@ -72,6 +72,16 @@ Evidence: `fromMaybe-nothing`, `fromMaybe-just`, `isJust-nothing`, `isJust-just`
 
 `compare-lex` is `run` on `Nat × Nat`. The first components are compared first. The second components are compared only when that ordering is `eq`. `lex-step` is evidence: the first ordering wins, unless it is `eq`, in which case the second decides. `compare-lex` inlines that match, so the second comparison is not an argument of a call. `LexAt` says what that pair result means, given the ordering of the first components, and `lex-sound` inhabits it. `LexSide` and `LexGt` are the two sides of that statement. Each of them matches the ordering already in hand.
 
+## path.muro
+
+Dependent paths `{a ≡ b : (i : I) → A}` over the interval `I`, and constructive function extensionality, with no axioms. Everything in the book is `evidence`; emit drops it.
+
+`reflP` is the constant path `λ (_ : I) → x`. `congP` applies an affine function `f : A → B` along a path with `λ (i : I) → f (p @ i)`. `idToPath` turns a propositional identity `{x ≡ y : A}` into a path `{x ≡ y : (_ : I) → A}` by `rewrite`.
+
+`funext` and `funextD` turn a pointwise family of paths `Π (x : A) → {f x ≡ g x : (_ : I) → B x}` into a path `{(λ (x : A) → f x) ≡ (λ (x : A) → g x) : (_ : I) → Π (x : A) → B x}` by `λ (i : I) → λ (x : A) → h x @ i`. The endpoints are η-expanded because `Π` has no judgmental η rule. `happly` and `happlyD` evaluate a path `{f ≡ g : (_ : I) → Π (x : A) → B x}` at an argument `x` (`λ (i : I) → (p @ i) x`). `symP` and `transP` invert and compose paths over any small type `A : Type` via connection-free Cartesian `hcom`, `symP_refl` and `transP_refl_r` build the reflexivity-inversion and right-unit 2-paths via open-direction `hcom i0 y`, and `congP2`, `funext2`, `symP2`, and `transP2` operate on 2-paths (`{p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}`). Propositional identity `{a ≡ b : A}` and `rewrite` remain unchanged (`rewrite` eliminates `{a ≡ b : A}`, not a path).
+
+`examples/path_funext.muro` imports `std:path.muro` and derives an axiom-free extensional path (plus symmetry, round-trip composition, and judgmental `coe` computations) between two `run` implementations of doubling on `Nat`. Check on disk with `mix muro.check lib/muro/std/path.muro`. Import it with `import "std:path.muro"`.
+
 ## pq.muro
 
 A proved min-priority queue, represented as a left-child right-sibling pairing heap. It imports `list.muro` and `ord.muro`. Priority keys are `Nat`, ordered by `Le` and `compare`, paired with a polymorphic payload `A`. Every `run` definition is first-order and structurally recursive, with no axioms.
@@ -118,7 +128,7 @@ A closed equation is still `refl`. `boundary-u64` is `addc` of `toU64 4294967295
 
 `wlaw` is the evidence that wrapping `addi`, `muli`, `andi`, `ori`, and `xori` are associative, commutative, and unital at `U8`, `U32`, `U64`, and `I64`. It takes no argument. The goal is the equation, matched as written. `std:gpu.muro` builds the `U32` monoids `add32`, `mul32`, `and32`, `or32`, and `xor32`, and the `U8` monoids `add8`, `mul8`, `and8`, `or8`, and `xor8`, from it.
 
-`coffee`, `tip`, and `tax` are `U64` amounts, 100, 25, and 10. `line` is the checked sum of coffee and tip, and `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the closed word 125. `bill` adds tax under the fit, and `bill-nat` cites `addc-val-u64` again.
+`cup` and `lid` are `run internal` `U8` amounts, 200 and 50. `cup-bound` is the fit of their sum, and `cup-sum` cites `addc-some-u8`. `coffee`, `tip`, and `tax` are `run internal` `U64` amounts, 100, 25, and 10. `line` is evidence: the checked sum of coffee and tip. `line-nat` cites `addc-val-u64` for that Nat total. `subtotal` is the `run internal` closed word 125. `bill` is evidence: it adds tax under the fit, and `bill-nat` cites `addc-val-u64` again. A generated module does not export these amounts. `times`, `quot`, and `rem` stay `run internal`.
 
 Check on disk with `mix muro.check lib/muro/std/word.muro`. Import it with `import "std:word.muro"`. See [Machine numbers](machine.md).
 

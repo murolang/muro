@@ -16,6 +16,12 @@ defmodule Muro.CheckTest do
     refute out =~ "plus_suc"
   end
 
+  test "parse and check half_ok.muro with CRLF line endings" do
+    src = File.read!("examples/half_ok.muro") |> String.replace("\n", "\r\n")
+    assert {:ok, book} = Parser.parse(src)
+    assert Check.check_sig(book) == :ok
+  end
+
   test "Muro.Check decides half_ok" do
     assert Check.check_sig(Example.book()) == :ok
   end
@@ -27,6 +33,28 @@ defmodule Muro.CheckTest do
     assert src =~ ~r/\bdefp step\b/
     assert src =~ ~r/\bdef inc\b/
     refute src =~ ~r/\bdef step\b/
+  end
+
+  test "an internal run is written only when a kept run calls it" do
+    assert {:ok, book} =
+             Parser.parse("""
+             def spare : run internal Π (n : Nat) → Nat := λ (n : Nat) → suc n
+             def spare2 : run internal Π (n : Nat) → Nat := λ (n : Nat) → spare n
+             def inner : run internal Π (n : Nat) → Nat := λ (n : Nat) → suc n
+             def outer : run internal Π (n : Nat) → Nat := λ (n : Nat) → inner n
+             def twice : run Π (n : Nat) → Nat := λ (n : Nat) → outer (outer n)
+             """)
+
+    assert Check.check_sig(book) == :ok
+    src = Emit.emit_module(Muro.InternalCalled, book)
+    assert src =~ ~r/\bdef twice\b/
+    assert src =~ ~r/\bdefp outer\b/
+    assert src =~ ~r/\bdefp inner\b/
+    refute src =~ "spare"
+
+    {_, diagnostics} = Code.with_diagnostics(fn -> Code.eval_string(src) end)
+    assert diagnostics == []
+    assert apply(Muro.InternalCalled, :twice, [3]) == 5
   end
 
   test "emit plus and half as def; omit spec and evidence" do

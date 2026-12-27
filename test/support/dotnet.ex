@@ -13,8 +13,67 @@ defmodule Muro.Test.Dotnet do
   # framework is `net<major>.<minor>` from stdout of `dotnet --version`
   # of that executable, with that same bound, so the suite does not
   # name a framework the installed SDK does not provide.
+  #
+  # `MURO_REQUIRE_DOTNET=1` does not skip. The suite fails when the SDK
+  # probe does not find one, and the CSharpier and Fantomas checks fail
+  # when those tools do not answer. Unset, a missing tool still skips.
 
   def sdk_available?, do: is_binary(target_framework())
+
+  def require?, do: System.get_env("MURO_REQUIRE_DOTNET") == "1"
+
+  # `:run` when the tool answers, `:fail` when `MURO_REQUIRE_DOTNET=1`
+  # and it does not, `:skip` otherwise.
+  def gate(available?) when is_boolean(available?) do
+    cond do
+      available? -> :run
+      require?() -> :fail
+      true -> :skip
+    end
+  end
+
+  def sdk_gate, do: gate(sdk_available?())
+
+  def skip_reason(:skip, reason) when is_binary(reason), do: reason
+  def skip_reason(_mode, _reason), do: false
+
+  def require_failure(:sdk) do
+    "MURO_REQUIRE_DOTNET=1 but the dotnet SDK was not found or its probe failed"
+  end
+
+  def require_failure(tool) when tool in ["csharpier", "fantomas"] do
+    "MURO_REQUIRE_DOTNET=1 but #{tool} was not found"
+  end
+
+  def formatter_gate(env_var, command)
+      when env_var in ["MURO_CSHARPIER", "MURO_FANTOMAS"] and
+             command in ["csharpier", "fantomas"] do
+    gate(formatter_available?(env_var, command))
+  end
+
+  def formatter_available?(env_var, command) do
+    path = resolve_formatter(env_var, command)
+
+    is_binary(path) and File.regular?(path) and
+      match?(
+        {_, 0},
+        System.cmd(path, ["--version"], stderr_to_stdout: true, env: env())
+      )
+  end
+
+  # `MURO_CSHARPIER` or `MURO_FANTOMAS` names the executable when it is
+  # set. Otherwise this is the command on `PATH`, then
+  # `~/.dotnet/tools/<command>`.
+  def resolve_formatter(env_var, command) do
+    case System.get_env(env_var) do
+      value when is_binary(value) and value != "" ->
+        if(File.regular?(value), do: value, else: System.find_executable(value))
+
+      _ ->
+        System.find_executable(command) ||
+          Path.join(System.user_home!(), ".dotnet/tools/#{command}")
+    end
+  end
 
   def target_framework do
     case :persistent_term.get({__MODULE__, :framework}, :unset) do
