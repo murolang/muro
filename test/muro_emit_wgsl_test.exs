@@ -702,6 +702,114 @@ defmodule Muro.EmitWgslTest do
     assert status == 0, out
   end
 
+  test "a curried fold argument keeps the outer binding the binder shadows" do
+    dir = tmp("capture")
+    assert {:ok, _paths} = emit_src(capture_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+    lane = %{xs: 3.0, ys: 0.0, scalars: %{}}
+    with_g = %{xs: 0.0, ys: 0.0, scalars: %{"s_g" => 5.0}}
+    flat = read!.("flatLane")
+    nest = read!.("nestLane")
+    helped = read!.("helpLane")
+    cont = read!.("contLane")
+    earlier = read!.("letLane")
+    scalar = read!.("scalarFold")
+    scalar_nest = read!.("scalarNest")
+    scalar_help = read!.("scalarHelp")
+    pair = read!.("pairLane")
+    outer = read!.("pairOuter")
+    arm = read!.("armLane")
+    three = read!.("threeLane")
+    under = read!.("underOp")
+    zero_help = read!.("zeroHelp")
+
+    assert flat =~ "let b = xs[muro_ix];"
+    refute flat =~ "let b = a;"
+    assert nest =~ "let b = a;"
+    assert helped =~ "xs[muro_ix]"
+    refute helped =~ "let b ="
+    assert cont =~ "let b = t;"
+    assert earlier =~ "let q = p;"
+    refute earlier =~ "let q = p_1;"
+    assert scalar =~ "let b = bitcast<f32>(params.s_g);"
+    refute scalar =~ "let b = g_1;"
+    assert scalar_nest =~ "let b = g_1;"
+    assert scalar_help =~ "params.s_g"
+    assert pair =~ "let b = a;"
+    assert pair =~ "let q = a;"
+    assert outer =~ "let b = xs[muro_ix];"
+    assert arm =~ "let b = a;"
+    assert arm =~ "let b_1 = a;"
+    assert three =~ "let b = a;"
+    assert three =~ "let c = a;"
+    assert under =~ "let b = xs[muro_ix];"
+    assert zero_help =~ "bitcast<f32>(params.s_g)"
+
+    for src <- [
+          flat,
+          nest,
+          helped,
+          cont,
+          earlier,
+          scalar,
+          scalar_nest,
+          scalar_help,
+          pair,
+          outer,
+          arm,
+          three,
+          under,
+          zero_help
+        ] do
+      assert unique_lets?(src)
+    end
+
+    four = checked_f32(flat_redex(), 4.0)
+    two = checked_f32(nest_redex(), 2.0)
+    nine = checked_f32(scalar_redex(), 9.0)
+    six = checked_f32(nest_scalar_redex(), 6.0)
+    seven = checked_f32(three_redex(), 7.0)
+
+    assert fold_lane(flat, lane) == four
+    assert fold_lane(helped, lane) == four
+    assert fold_lane(cont, lane) == four
+    assert fold_lane(earlier, lane) == four
+    assert fold_lane(outer, lane) == four
+    assert fold_lane(arm, lane) == four
+    assert fold_lane(under, lane) == four
+    assert fold_lane(nest, lane) == two
+    assert fold_lane(three, lane) == seven
+    assert fold_lane(pair, lane) == seven
+    assert fold_lane(scalar, with_g) == nine
+    assert fold_lane(scalar_help, with_g) == nine
+    assert fold_lane(scalar_nest, with_g) == six
+    assert fold_lane(zero_help, with_g) == nine
+    assert four != two
+    assert nine != six
+
+    assert text =~ "pub fn scalarFold(gpu: &Gpu, g: f32, xs: &[f32], ys: &[f32])"
+    assert text =~ "scalars: vec![f32_word(g)],"
+    assert text =~ "// refused zeroLam: non-scalar body is outside the U32 fragment"
+    assert text =~ "// refused zeroWrap: non-scalar body is outside the U32 fragment"
+    refute File.exists?(Path.join(dir, "kernels/zeroLam.wgsl"))
+    refute File.exists?(Path.join(dir, "kernels/zeroWrap.wgsl"))
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
   test "naga validates a gfold2 kernel" do
     dir = tmp("foldnaga")
     assert {:ok, paths} = emit_src(fold_book(), dir)
@@ -1045,6 +1153,350 @@ defmodule Muro.EmitWgslTest do
       Muro.emit_wgsl(path, out: out)
     else
       Muro.emit_wgsl(path)
+    end
+  end
+
+  defp capture_book do
+    """
+    import "std:gpu.muro"
+
+    def help2 : run Π (p : F32) → Π (q : F32) → F32 :=
+      λ (p : F32) → λ (q : F32) → fadd p q
+
+    def sqAdd : run Π (+p : F32) → Π (q : F32) → F32 :=
+      λ (+p : F32) → λ (q : F32) → fadd (fmul p p) q
+
+    def flatLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a)) (f32 0.0)
+
+    def nestLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) → (λ (+b : F32) → fadd a b) a) (f32 1.0))) (f32 0.0)
+
+    def helpLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (help2 (f32 1.0) a)) (f32 0.0)
+
+    def contLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+t : F32) → ((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) t) a)) (f32 0.0)
+
+    def letLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+p : F32) → ((λ (+p : F32) → λ (+q : F32) → fadd p q) (f32 1.0)) p) a)) (f32 0.0)
+
+    def scalarFold : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (((λ (+g : F32) → λ (+b : F32) → fadd (fmul g g) b) (f32 2.0)) g)) (f32 0.0)
+
+    def scalarNest : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+g : F32) → (λ (+b : F32) → fadd (fmul g g) b) g) (f32 2.0))) (f32 0.0)
+
+    def scalarHelp : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (sqAdd (f32 2.0) g)) (f32 0.0)
+
+    def pairLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            let (p, q) = ((((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a), a) in
+              fadd p q) a)) (f32 0.0)
+
+    def pairOuter : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          let (a, b) = ((f32 1.0), a) in fadd acc (fadd a b)) (f32 0.0)
+
+    def armLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            match (flt (f32 0.0) (f32 1.0)) motive (λ _ → F32)
+              | wtrue => (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a)
+              | wfalse => (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 2.0)) a)) a)) (f32 0.0)
+
+    def threeLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            (((λ (+a : F32) → λ (+b : F32) → λ (+c : F32) → fadd a (fadd b c)) (f32 1.0)) a) a) a)) (f32 0.0)
+
+    def underOp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (fadd (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a) (f32 0.0))) (f32 0.0)
+
+    def zeroLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) (f32 3.0))
+
+    def zeroHelp : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (sqAdd (f32 2.0) g)
+
+    def zeroWrap : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (((λ (+g : F32) → λ (+b : F32) → fadd (fmul g g) b) (f32 2.0)) g)
+    """
+  end
+
+  defp checked_f32(term, expect) do
+    assert {:ok, nf} = Muro.Check.normalize([], term, 50)
+    got = eval_nf(nf)
+    assert got == f32_round(expect)
+    got
+  end
+
+  defp flat_redex do
+    inner = lam(lam(fadd(v(1), v(0))))
+    app(lam(app(app(inner, f32_term(1.0)), v(0))), f32_term(3.0))
+  end
+
+  defp nest_redex do
+    app(lam(app(lam(fadd(v(1), v(0))), v(0))), f32_term(1.0))
+  end
+
+  defp scalar_redex do
+    inner = lam(lam(fadd(fmul(v(1), v(1)), v(0))))
+    app(app(inner, f32_term(2.0)), f32_term(5.0))
+  end
+
+  defp nest_scalar_redex do
+    app(lam(app(lam(fadd(fmul(v(1), v(1)), v(0))), v(0))), f32_term(2.0))
+  end
+
+  defp three_redex do
+    inner = lam(lam(lam(fadd(v(2), fadd(v(1), v(0))))))
+    app(lam(app(app(app(inner, f32_term(1.0)), v(0)), v(0))), f32_term(3.0))
+  end
+
+  defp lam(body), do: {:lam, :reuse, :f32ty, "x", body}
+  defp app(f, arg), do: {:app, f, arg}
+  defp v(i), do: {:var, i}
+  defp fadd(x, y), do: {:f32, :fadd, [x, y]}
+  defp fmul(x, y), do: {:f32, :fmul, [x, y]}
+
+  defp f32_term(f) do
+    <<bits::32-big>> = <<f::float-32-big>>
+    {:f32, {:flit, bits}, []}
+  end
+
+  defp f32_round(n) do
+    <<f::float-32-big>> = <<n::float-32-big>>
+    f
+  end
+
+  defp f32_bits(bits) do
+    <<f::float-32-big>> = <<bits::32-big>>
+    f
+  end
+
+  defp eval_nf({:f32, {:flit, bits}, []}), do: f32_bits(bits)
+  defp eval_nf({:f32, :fadd, [x, y]}), do: f32_round(eval_nf(x) + eval_nf(y))
+  defp eval_nf({:f32, :fmul, [x, y]}), do: f32_round(eval_nf(x) * eval_nf(y))
+  defp eval_nf({:f32, :fsub, [x, y]}), do: f32_round(eval_nf(x) - eval_nf(y))
+
+  # One iteration, n = 1. xs[muro_ix] and xs[muro_j] are the lane value.
+  defp fold_lane(src, env) do
+    [init] = Regex.run(~r/var muro_acc: f32 = (.*);/, src, capture: :all_but_first)
+    [_, loop] = String.split(src, "loop {", parts: 2)
+    [body | _] = String.split(loop, "\n    }", parts: 2)
+    acc0 = wgsl_eval(init, env, %{})
+
+    {acc, _} =
+      body
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reduce({acc0, %{"muro_acc" => acc0}}, fn
+        "let " <> rest, {acc, binds} ->
+          [name, expr] = String.split(rest, " = ", parts: 2)
+          expr = String.trim_trailing(expr, ";")
+          {acc, Map.put(binds, name, wgsl_eval(expr, env, binds))}
+
+        "muro_acc = " <> expr, {acc, binds} ->
+          expr = String.trim_trailing(expr, ";")
+          binds = Map.put(binds, "muro_acc", acc)
+          value = wgsl_eval(expr, env, binds)
+          {value, Map.put(binds, "muro_acc", value)}
+
+        _, acc_binds ->
+          acc_binds
+      end)
+
+    acc
+  end
+
+  defp wgsl_eval(src, env, binds) do
+    src = String.trim(src)
+
+    cond do
+      String.starts_with?(src, "select(") ->
+        [fals, tru, cond] = call_args(src, "select(")
+
+        if wgsl_eval(cond, env, binds),
+          do: wgsl_eval(tru, env, binds),
+          else: wgsl_eval(fals, env, binds)
+
+      String.starts_with?(src, "min(") ->
+        [x, y] = call_args(src, "min(")
+        min(wgsl_eval(x, env, binds), wgsl_eval(y, env, binds))
+
+      String.starts_with?(src, "max(") ->
+        [x, y] = call_args(src, "max(")
+        max(wgsl_eval(x, env, binds), wgsl_eval(y, env, binds))
+
+      String.starts_with?(src, "inverseSqrt(") ->
+        [x] = call_args(src, "inverseSqrt(")
+        1.0 / :math.sqrt(wgsl_eval(x, env, binds))
+
+      String.starts_with?(src, "bitcast<f32>(") ->
+        bitcast_f32(src, env)
+
+      String.starts_with?(src, "(") ->
+        case whole_paren(src) do
+          {:ok, inner} ->
+            case split_top_op(inner) do
+              {left, op, right} ->
+                apply_wgsl(op, wgsl_eval(left, env, binds), wgsl_eval(right, env, binds))
+
+              nil ->
+                wgsl_eval(inner, env, binds)
+            end
+
+          :no ->
+            raise "unbalanced wgsl expr"
+        end
+
+      String.starts_with?(src, "xs[") ->
+        env.xs
+
+      String.starts_with?(src, "ys[") ->
+        env.ys
+
+      true ->
+        Map.fetch!(binds, src)
+    end
+  end
+
+  defp bitcast_f32(src, env) do
+    inner = src |> String.trim_leading("bitcast<f32>(") |> String.trim_trailing(")")
+
+    cond do
+      String.starts_with?(inner, "0x") ->
+        hex = inner |> String.trim_leading("0x") |> String.trim_trailing("u")
+        {bits, ""} = Integer.parse(hex, 16)
+        f32_bits(bits)
+
+      String.starts_with?(inner, "params.") ->
+        field = String.trim_leading(inner, "params.")
+        Map.fetch!(env.scalars, field)
+    end
+  end
+
+  defp apply_wgsl("+", x, y), do: f32_round(x + y)
+  defp apply_wgsl("-", x, y), do: f32_round(x - y)
+  defp apply_wgsl("*", x, y), do: f32_round(x * y)
+  defp apply_wgsl("/", x, y), do: f32_round(x / y)
+  defp apply_wgsl("<", x, y), do: x < y
+  defp apply_wgsl("<=", x, y), do: x <= y
+
+  # The opening parenthesis is already consumed. The call ends at the
+  # matching close, which may follow other trailing parentheses.
+  defp call_args(src, prefix) do
+    src |> String.trim_leading(prefix) |> call_body() |> split_commas()
+  end
+
+  defp call_body(src) do
+    {body, _} =
+      Enum.reduce_while(String.to_charlist(src), {[], 1}, fn
+        ?(, {acc, d} -> {:cont, {[?( | acc], d + 1}}
+        ?), {acc, 1} -> {:halt, {Enum.reverse(acc), 0}}
+        ?), {acc, d} -> {:cont, {[?) | acc], d - 1}}
+        ch, {acc, d} -> {:cont, {[ch | acc], d}}
+      end)
+
+    to_string(body)
+  end
+
+  defp split_commas(src) do
+    {acc, cur, _depth} =
+      Enum.reduce(String.to_charlist(src), {[], [], 0}, fn
+        ?(, {acc, cur, d} -> {acc, [?( | cur], d + 1}
+        ?), {acc, cur, d} -> {acc, [?) | cur], d - 1}
+        ?,, {acc, cur, 0} -> {[to_string(Enum.reverse(cur)) | acc], [], 0}
+        ch, {acc, cur, d} -> {acc, [ch | cur], d}
+      end)
+
+    Enum.reverse([to_string(Enum.reverse(cur)) | acc])
+  end
+
+  defp whole_paren(src) do
+    case close_at(src, 0) do
+      i when i == byte_size(src) - 1 -> {:ok, binary_part(src, 1, byte_size(src) - 2)}
+      _ -> :no
+    end
+  end
+
+  defp close_at(src, from) do
+    src
+    |> String.to_charlist()
+    |> Enum.drop(from)
+    |> Enum.reduce_while({from, 0}, fn
+      ?(, {i, d} -> {:cont, {i + 1, d + 1}}
+      ?), {i, 1} -> {:halt, i}
+      ?), {i, d} -> {:cont, {i + 1, d - 1}}
+      _, {i, d} -> {:cont, {i + 1, d}}
+    end)
+  end
+
+  defp split_top_op(src) do
+    scan_op(src, [" <= ", " < ", " + ", " - ", " * ", " / "])
+  end
+
+  defp scan_op(src, ops) do
+    chars = String.to_charlist(src)
+
+    Enum.reduce_while(chars, {0, 0, nil}, fn
+      ?(, {i, d, _} ->
+        {:cont, {i + 1, d + 1, nil}}
+
+      ?), {i, d, _} ->
+        {:cont, {i + 1, d - 1, nil}}
+
+      _, {i, 0, _} ->
+        hit =
+          Enum.find(ops, fn op ->
+            String.slice(src, i, String.length(op)) == op
+          end)
+
+        if hit do
+          left = String.slice(src, 0, i)
+          right = String.slice(src, i + String.length(hit), String.length(src))
+          {:halt, {left, String.trim(hit), right}}
+        else
+          {:cont, {i + 1, 0, nil}}
+        end
+
+      _, {i, d, _} ->
+        {:cont, {i + 1, d, nil}}
+    end)
+    |> case do
+      {left, op, right} when is_binary(left) -> {left, op, right}
+      _ -> nil
     end
   end
 

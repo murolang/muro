@@ -10,10 +10,14 @@ defmodule Muro.Emit.Wgsl do
   from `j = 0` to `n - 1`. A lambda applied to values in that step,
   including a fully applied curried lambda and a lambda under an
   operator, and a pair `let`, are WGSL lets, so the right hand side is
-  computed once. Sibling lets take distinct names. A let that would hide
-  a predeclared WGSL name is freshened. Element kernels still inline a
-  pair `let`. Scalar uniform fields that would share a name are
-  freshened in source order, and each scalar reads its own word.
+  computed once. Each argument of one curried spine is compiled in the
+  environment outside those binders, and the body is compiled after the
+  binders are installed. A later argument that mentions a name an earlier
+  binder shadows reads the outer binding. Sibling lets take distinct
+  names. A let that would hide a predeclared WGSL name is freshened.
+  Element kernels still inline a pair `let`. Scalar uniform fields that
+  would share a name are freshened in source order, and each scalar
+  reads its own word.
   `greduce` and `gscan` of `F32` are refused. `gscan8`
   stays `U8`. The host crate (`Muro.Emit.WgslHost`) binds that shader
   to the `device` session. Anything outside the fragment is a comment
@@ -816,6 +820,10 @@ defmodule Muro.Emit.Wgsl do
   # `:taken` threads through sibling subtrees and is the only binding
   # that escapes a subtree: a name introduced under an argument is not
   # in scope beside it. Each use reads the let that binder owns.
+  # Arguments of one spine are compiled in the incoming environment.
+  # The binders are installed after those arguments, and the body is
+  # compiled in that extended environment. A later argument that names
+  # a binder of this spine reads the outer binding.
   # Element kernels do not use this function. They inline.
   defp fold_compile({:app, _, _} = app, env) do
     case spine(app) do
@@ -999,19 +1007,47 @@ defmodule Muro.Emit.Wgsl do
 
   defp fold_bound([], body, env), do: fold_compile(body, env)
 
-  defp fold_bound([{name, arg} | rest], body, env) do
-    with {:ok, al, ae, ak, taken} <- fold_compile(arg, env) do
-      {xn, env} = take_fold_name(name, Map.put(env, :taken, taken))
-      env = Map.put(env, name, {:word, xn, ak})
+  # `(λ a → λ b → e) x y` binds `a` and `b` only in `e`. `x` and `y`
+  # are compiled in the caller environment. `:taken` is threaded so
+  # sibling lets stay distinct. The body then sees every binder.
+  defp fold_bound(binds, body, env) do
+    case compile_spine_args(binds, env, []) do
+      {:ok, compiled, taken} ->
+        {lets, env} = install_spine(compiled, Map.put(env, :taken, taken))
 
-      case fold_bound(rest, body, env) do
-        {:ok, bl, expr, k, taken} ->
-          {:ok, al <> "let #{xn} = #{ae};\n" <> bl, expr, k, taken}
+        case fold_compile(body, env) do
+          {:ok, bl, expr, k, taken} ->
+            {:ok, lets <> bl, expr, k, taken}
 
-        other ->
-          other
-      end
+          other ->
+            other
+        end
+
+      other ->
+        other
     end
+  end
+
+  defp compile_spine_args([], env, acc) do
+    {:ok, Enum.reverse(acc), Map.get(env, :taken, MapSet.new())}
+  end
+
+  defp compile_spine_args([{name, arg} | rest], env, acc) do
+    case fold_compile(arg, env) do
+      {:ok, al, ae, ak, taken} ->
+        compile_spine_args(rest, Map.put(env, :taken, taken), [{name, al, ae, ak} | acc])
+
+      other ->
+        other
+    end
+  end
+
+  defp install_spine(compiled, env) do
+    Enum.reduce(compiled, {"", env}, fn {name, al, ae, ak}, {lets, env} ->
+      {xn, env} = take_fold_name(name, env)
+      env = Map.put(env, name, {:word, xn, ak})
+      {lets <> al <> "let #{xn} = #{ae};\n", env}
+    end)
   end
 
   defp fold_inline(name, args, env) do
