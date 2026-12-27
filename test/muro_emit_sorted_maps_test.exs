@@ -16,7 +16,7 @@ defmodule Muro.EmitSortedMapsTest do
 
   test "the state machine prints a declaration's keys in sorted order" do
     {:ok, book} = Muro.Parser.parse(@book)
-    assert {:ok, src} = Muro.Emit.Fsm.render(book, "report.muro", ReportFsm)
+    src = Muro.Emit.emit_module(Report, book, path: "report.muro")
     assert_sorted(src)
   end
 

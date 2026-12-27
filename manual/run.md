@@ -16,9 +16,9 @@ mix muro.run path.muro DEF [ARGS...] [--decimal N] [--fuel N]
 
 The book is type-checked first (`Muro.Load.file/2`). If it does not check, `muro run` prints the checker's diagnostics on standard error, prints nothing on standard output, and exits 1. `--fuel N` sets the checker's fuel (default 2000). `out of fuel` is not acceptance.
 
-`DEF` must name a public `run` definition in the file or its imports. `spec`, `evidence`, `data`, `axiom`, `session`, constructors, `run internal` (including prelude `plus` and `pred`), definitions taking an erased argument, and `F32` operator runs are refused.
+`DEF` must name a public `run` definition in the file or its imports. `spec`, `evidence`, `data`, `axiom`, `session`, constructors, `run internal` (including prelude `plus` and `pred`), definitions taking an erased argument, and `F32` operator runs (or runs that transitively call one) are refused. Unrelated `F32` definitions elsewhere in the book do not prevent running a non-`F32` definition.
 
-Evaluation emits the checked book to Elixir (`Muro.Emit.emit_module/2`), compiles the module in-process so pinned `Nat` operations (`pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, `compare`) run as native arbitrary-precision integer arithmetic, calls `DEF` on the parsed arguments, formats the result, and unloads the temporary module. There is no verified compilation; emit's omission of `spec` and `evidence` is trusted rather than proved.
+Evaluation emits `DEF` and its transitive dependencies to Elixir (`Muro.Emit.emit_module/2`), compiles the module in-process so pinned `Nat` operations (`pred`, `plus`, `times`, `max`, `min`, `minus`, `quot`, `rem`, `compare`) run as native arbitrary-precision integer arithmetic, calls `DEF` on the parsed arguments, formats the result, and unloads the temporary module. There is no verified compilation; emit's omission of `spec` and `evidence` is trusted rather than proved.
 
 ## Arguments
 
@@ -28,7 +28,7 @@ The number of arguments must match `DEF`'s arity. Each argument is parsed as a l
 - `U8`, `U32`, `U64`: unsigned decimal integer in range (`0..255`, `0..4294967295`, `0..18446744073709551615`), or `U8#n`, `U32#n`, `U64#n`.
 - `I64`: signed decimal integer in `-9223372036854775808..9223372036854775807`, or `I64#n` in the same signed range.
 - `WBool`: `wtrue` or `wfalse`.
-- Word `Opt` (`Opt U8`, `Opt U32`, `Opt U64`, `Opt I64`): `wnone` (`wsome` literal arguments and non-word `Opt` arguments are not accepted).
+- `Opt A`: `wnone`, or `wsome <literal>` when `<literal>` is accepted for `A` (with the same range and format checks as a direct argument of type `A`), including nested forms such as `wsome (wsome 3)` and `wsome wnone`. Quote arguments containing spaces for the shell (for example `'wsome 3'`).
 - `Unit`: `tt`.
 - `Atom`: `:name`.
 - `String`: valid UTF-8 CLI argument.

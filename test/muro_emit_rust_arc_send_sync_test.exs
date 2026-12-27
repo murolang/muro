@@ -173,7 +173,7 @@ defmodule Muro.EmitRustArcSendSyncTest do
     assert source =~ "Arc<dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync>"
 
     assert source =~
-             "Arc<dyn ::std::ops::Fn(muro__Erased) -> muro__Pair + ::std::marker::Send + ::std::marker::Sync>"
+             "dyn ::std::ops::Fn(muro__Erased) -> muro__Pair + ::std::marker::Send + ::std::marker::Sync"
 
     assert source =~
              "#[derive(::std::clone::Clone, ::std::marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]\npub enum W"

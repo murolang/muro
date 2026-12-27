@@ -490,7 +490,7 @@ defmodule Muro.IR do
     case bad_head(t) do
       nil ->
         with {:ok, e} <- elab_form(st, t, ctx, k),
-             {:ok, be} <- apply_value(st, e.tm, e.lay, nil, args, e.k) do
+             {:ok, be} <- apply_value(st, e.tm, e.lay, match_result_ty(t), args, e.k) do
           {:ok, %{be | steps: e.steps ++ be.steps}}
         end
 
@@ -499,10 +499,47 @@ defmodule Muro.IR do
     end
   end
 
-  defp apply(_st, t, _args, _ctx, _k) do
+  defp apply(st, t, args, ctx, k) when args != [] do
     case bad_head(t) do
-      nil -> {:error, "c:lambda"}
-      reason -> {:error, reason}
+      nil ->
+        case drop_erased_match_args(st, match_result_ty(t), args) do
+          {:ok, []} -> elab_form(st, t, ctx, k)
+          {:error, reason} -> {:error, reason}
+          _ -> {:error, "c:lambda"}
+        end
+
+      reason ->
+        {:error, reason}
+    end
+  end
+
+  defp match_result_ty({:mdata, e, mx, mot, _}), do: {mot, %{mx => e}}
+  defp match_result_ty({:mnat, e, mx, mot, _, _, _}), do: {mot, %{mx => e}}
+  defp match_result_ty({:matom, e, mx, mot, _}), do: {mot, %{mx => e}}
+  defp match_result_ty({:memp, e, mx, mot}), do: {mot, %{mx => e}}
+  defp match_result_ty({:munit, e, mx, mot, _}), do: {mot, %{mx => e}}
+  defp match_result_ty({:mwbool, e, mx, mot, _}), do: {mot, %{mx => e}}
+  defp match_result_ty({:mopt, e, mx, mot, _}), do: {mot, %{mx => e}}
+  defp match_result_ty(_), do: nil
+
+  defp drop_erased_match_args(_st, _ty, []), do: {:ok, []}
+
+  defp drop_erased_match_args(st, ty, [{arg, _} | rest] = args) do
+    case pi_view(ty) do
+      {:pi, q, dom, x, b, env} ->
+        cond do
+          erased_qty?(q) and st.type_params and type_type?(dom) ->
+            {:error, "c:poly_partial"}
+
+          erased_qty?(q) ->
+            drop_erased_match_args(st, {b, Map.put(env, x, arg)}, rest)
+
+          true ->
+            {:ok, args}
+        end
+
+      :none ->
+        {:ok, args}
     end
   end
 
@@ -1037,7 +1074,7 @@ defmodule Muro.IR do
 
   defp elab_form(_st, {:unf, _, _}, _ctx, _k), do: {:error, "c:lambda"}
 
-  defp elab_form(%{closures: true} = st, {:lam, q, dom, name, body}, ctx, k) do
+  defp elab_form(st, {:lam, q, dom, name, body}, ctx, k) do
     if erased_qty?(q) do
       if st.type_params and type_type?(dom) do
         {:error, "c:poly_partial"}
@@ -1045,14 +1082,16 @@ defmodule Muro.IR do
         elab(st, body, [{:gone, name} | ctx], k)
       end
     else
-      with {:ok, lay} <- layout_of(st_for_ctx(st, ctx), dom),
-           {:ok, be} <- elab(st, body, [live(st, name, lay, dom) | ctx], k) do
-        ok({:lam, name, lay, live_grade(q), be.tm}, {:fn, lay, be.lay}, be.steps, be.k)
+      if st.closures do
+        with {:ok, lay} <- layout_of(st_for_ctx(st, ctx), dom),
+             {:ok, be} <- elab(st, body, [live(st, name, lay, dom) | ctx], k) do
+          ok({:lam, name, lay, live_grade(q), be.tm}, {:fn, lay, be.lay}, be.steps, be.k)
+        end
+      else
+        {:error, "c:lambda"}
       end
     end
   end
-
-  defp elab_form(_st, {:lam, _, _, _, _}, _ctx, _k), do: {:error, "c:lambda"}
 
   defp elab_form(st, {:word, op, args}, ctx, k) do
     # A closed numeral converts in one step. Emitting it as a chain of
@@ -1364,24 +1403,28 @@ defmodule Muro.IR do
   defp layout_of(_st, :unit), do: {:ok, :unit}
   defp layout_of(_st, :typ), do: {:ok, :opaque}
 
-  defp layout_of(%{closures: true} = st, {:pi, q, a, _, b}) do
-    if erased_qty?(q) do
-      if st.type_params and type_type?(a) do
+  defp layout_of(st, {:pi, q, a, _, b}) do
+    cond do
+      erased_qty?(q) and st.type_params and type_type?(a) ->
         {:error, "c:poly_partial"}
-      else
+
+      erased_qty?(q) ->
         layout_of(st, b)
-      end
-    else
-      with {:ok, la} <- layout_of(st, a),
-           {:ok, lb} <- layout_of(st, b) do
-        {:ok, {:fn, la, lb}}
-      end
+
+      st.closures ->
+        with {:ok, la} <- layout_of(st, a),
+             {:ok, lb} <- layout_of(st, b) do
+          {:ok, {:fn, la, lb}}
+        end
+
+      true ->
+        {:ok, :opaque}
     end
   end
 
-  defp layout_of(_st, {:pi, _, _, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, :empty), do: {:ok, :opaque}
   defp layout_of(_st, {:idt, _, _, _}), do: {:ok, :opaque}
+  defp layout_of(_st, {:pathp, _, _, _, _}), do: {:ok, :opaque}
   defp layout_of(_st, :atom), do: {:ok, {:data, "Atom"}}
   defp layout_of(_st, :string), do: {:ok, :string}
   defp layout_of(_st, :bytes), do: {:ok, :slice}
@@ -1828,6 +1871,29 @@ defmodule Muro.IR do
 
   defp free_names({:rwt, e, x, p, t}, bound) do
     free_names(e, bound) ++ free_names(p, MapSet.put(bound, x)) ++ free_names(t, bound)
+  end
+
+  defp free_names({:pathp, x, ty, a, b}, bound) do
+    free_names(ty, MapSet.put(bound, x)) ++ free_names(a, bound) ++ free_names(b, bound)
+  end
+
+  defp free_names({:plam, x, t}, bound) do
+    free_names(t, MapSet.put(bound, x))
+  end
+
+  defp free_names({:coe, r, s, i, a, e}, bound) do
+    free_names(r, bound) ++
+      free_names(s, bound) ++ free_names(a, MapSet.put(bound, i)) ++ free_names(e, bound)
+  end
+
+  defp free_names({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound) do
+    free_names(r, bound) ++
+      free_names(s, bound) ++
+      free_names(a, MapSet.put(bound, j)) ++
+      free_names(x, bound) ++
+      free_names(u0, MapSet.put(bound, k0)) ++
+      free_names(u1, MapSet.put(bound, k1)) ++
+      free_names(c, MapSet.put(bound, jc))
   end
 
   defp free_names({:unf, s, {:lam, _, a, x, t}}, bound) do

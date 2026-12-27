@@ -33,8 +33,8 @@ defmodule Muro.EmitExamplesTest do
   end
 
   # `:elixir`, `:node`, and ExUnit `:source` are raw bytes, so a header
-  # comment and a line break both move the digest. `:fsm` and `:otp` are
-  # parsed: the line break is the same image, and the comment text is not.
+  # comment and a line break both move the digest. `:otp` is parsed:
+  # the line break is the same image, and the comment text is not.
   # See `test/emit_examples.exs`.
   test "a header comment stays in the image, and only the moving images are parsed" do
     source = """
@@ -53,7 +53,6 @@ defmodule Muro.EmitExamplesTest do
       otp: {:ok, source},
       node: {:ok, source},
       exunit: %{source: source, skips: [], tests: 0},
-      fsm: {:ok, source},
       c: {:ok, "h", "c"}
     }
 
@@ -72,8 +71,6 @@ defmodule Muro.EmitExamplesTest do
     assert hashed.(%{picture | exunit: %{source: retitled, skips: [], tests: 0}}) != base
     assert hashed.(%{picture | exunit: %{source: flat, skips: [], tests: 0}}) != base
 
-    assert hashed.(%{picture | fsm: {:ok, flat}}) == base
-    assert hashed.(%{picture | fsm: {:ok, retitled}}) != base
     assert hashed.(%{picture | c: {:ok, "h", "changed"}}) != base
   end
 end

@@ -31,7 +31,8 @@ defmodule Muro.ManifestTest do
                imports: false,
                c_prefix: nil,
                runtime: nil,
-               checker: nil
+               checker: nil,
+               namespace: nil
              }
            ]
   end
@@ -227,7 +228,8 @@ defmodule Muro.ManifestTest do
                imports: false,
                c_prefix: nil,
                runtime: nil,
-               checker: nil
+               checker: nil,
+               namespace: nil
              },
              %{
                book: "priv/muro/round.muro",
@@ -238,7 +240,8 @@ defmodule Muro.ManifestTest do
                imports: false,
                c_prefix: nil,
                runtime: nil,
-               checker: nil
+               checker: nil,
+               namespace: nil
              }
            ]
   end
@@ -361,7 +364,8 @@ defmodule Muro.ManifestTest do
                imports: false,
                c_prefix: "admit_",
                runtime: nil,
-               checker: nil
+               checker: nil,
+               namespace: nil
              }
            ]
   end
@@ -391,7 +395,8 @@ defmodule Muro.ManifestTest do
                imports: true,
                c_prefix: nil,
                runtime: nil,
-               checker: nil
+               checker: nil,
+               namespace: nil
              }
            ]
   end
@@ -516,11 +521,11 @@ defmodule Muro.ManifestTest do
     assert message =~ ":muro key in mix.exs"
   end
 
-  test "accepts a fsm entry and rejects impl and imports on it" do
+  test "rejects removed kind: :fsm and backend: :fsm entries" do
     dir = tmp_dir()
     write_book(dir, "ok.muro")
 
-    assert {:ok, manifest} =
+    assert {:error, kind_err} =
              Muro.Manifest.validate(
                [
                  muro: "1.0.0",
@@ -529,45 +534,99 @@ defmodule Muro.ManifestTest do
                dir
              )
 
-    assert manifest.modules == [
-             %{
-               book: "ok.muro",
-               module: Host.OkFsm,
-               target: "lib/ok_fsm.ex",
-               kind: :fsm,
-               impl: nil,
-               imports: false,
-               c_prefix: nil,
-               runtime: nil,
-               checker: nil
-             }
+    assert kind_err =~ "modules entry 1: unknown kind :fsm"
+
+    assert {:error, backend_err} =
+             Muro.Manifest.validate(
+               [
+                 muro: "1.0.0",
+                 backend: :fsm,
+                 modules: []
+               ],
+               dir
+             )
+
+    assert backend_err =~ "manifest backend: must be"
+  end
+
+  test "accepts namespace on csharp_test and fsharp_test, rejects bad names, wrong kinds, and module" do
+    dir = tmp_dir()
+    write_book(dir, "ok.muro")
+
+    assert {:ok, manifest} =
+             Muro.Manifest.validate(
+               [
+                 muro: "1.0.0",
+                 modules: [
+                   {"ok.muro", "test/cs_ok.cs", [kind: :csharp_test, namespace: "Acme.Billing"]},
+                   {"ok.muro", "test/cs_kw.cs", [kind: :csharp_test, namespace: "Acme.@class"]},
+                   {"ok.muro", "test/fs_ok.fs", [kind: :fsharp_test, namespace: "Acme.Billing"]},
+                   {"ok.muro", "test/fs_kw.fs", [kind: :fsharp_test, namespace: "Acme.``class``"]}
+                 ]
+               ],
+               dir
+             )
+
+    assert Enum.map(manifest.modules, &{&1.kind, &1.namespace}) == [
+             {:csharp_test, "Acme.Billing"},
+             {:csharp_test, "Acme.@class"},
+             {:fsharp_test, "Acme.Billing"},
+             {:fsharp_test, "Acme.``class``"}
            ]
 
-    assert {:error, impl} =
-             Muro.Manifest.validate(
-               [
-                 muro: "1.0.0",
-                 modules: [
-                   {"ok.muro", Host.OkFsm, "lib/ok_fsm.ex", [kind: :fsm, impl: Host.Impl]}
-                 ]
-               ],
-               dir
-             )
+    for bad <- ["", "class", "namespace", "1bad", ".Acme", "Acme.", "Acme-B", :Acme] do
+      assert {:error, msg} =
+               Muro.Manifest.validate(
+                 [
+                   muro: "1.0.0",
+                   modules: [{"ok.muro", "test/ok.cs", [kind: :csharp_test, namespace: bad]}]
+                 ],
+                 dir
+               )
 
-    assert impl =~ "modules entry 1: impl: is only valid for kind: :exunit"
+      assert msg =~ "modules entry 1: namespace must be a C# namespace name", msg
+    end
 
-    assert {:error, imports} =
-             Muro.Manifest.validate(
-               [
-                 muro: "1.0.0",
-                 modules: [
-                   {"ok.muro", Host.OkFsm, "lib/ok_fsm.ex", [kind: :fsm, imports: true]}
-                 ]
-               ],
-               dir
-             )
+    for bad <- ["", "class", "let", "params", "_", "__LINE__", "``open", "1bad", "Acme.", :Acme] do
+      assert {:error, msg} =
+               Muro.Manifest.validate(
+                 [
+                   muro: "1.0.0",
+                   modules: [{"ok.muro", "test/ok.fs", [kind: :fsharp_test, namespace: bad]}]
+                 ],
+                 dir
+               )
 
-    assert imports =~ "modules entry 1: imports: is only valid for kind: :exunit"
+      assert msg =~ "modules entry 1: namespace must be an F# namespace name", msg
+    end
+
+    for entry <- [
+          {"ok.muro", One, "lib/one.ex", [kind: :elixir, namespace: "Acme"]},
+          {"ok.muro", OneTest, "test/one_test.exs", [kind: :exunit, namespace: "Acme"]},
+          {"ok.muro", "test/one.py", [kind: :pytest, namespace: "Acme"]},
+          {"ok.muro", "test/one.rs", [kind: :rust_test, namespace: "Acme"]}
+        ] do
+      assert {:error, msg} = Muro.Manifest.validate([muro: "1.0.0", modules: [entry]], dir)
+
+      assert msg =~
+               "modules entry 1: namespace: is only valid for kind: :csharp_test or kind: :fsharp_test",
+             msg
+    end
+
+    for {kind, target} <- [{:csharp_test, "test/one.cs"}, {:fsharp_test, "test/one.fs"}] do
+      assert {:error, msg} =
+               Muro.Manifest.validate(
+                 [
+                   muro: "1.0.0",
+                   modules: [{"ok.muro", Ignored.Mod, target, [kind: kind]}]
+                 ],
+                 dir
+               )
+
+      assert msg =~
+               "modules entry 1: module is not valid for kind: #{inspect(kind)}; use namespace: instead",
+             msg
+    end
   end
 
   test "refuses pytest entries that fold to one MURO_IMPL variable" do

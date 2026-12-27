@@ -58,7 +58,7 @@ defmodule Muro.LexerTest do
   end
 
   test "operators and comments follow the parser" do
-    src = "n := 0 -- a comment\n-> => :: == ~"
+    src = "n := 0 -- a comment\n-> => :: == ~ @"
     tokens = Lexer.tokenize(src)
 
     assert Enum.map(tokens, fn {kind, a, b} -> {kind, binary_part(src, a, b - a)} end) == [
@@ -78,12 +78,14 @@ defmodule Muro.LexerTest do
              {:whitespace, " "},
              {:operator, "=="},
              {:whitespace, " "},
-             {:operator, "~"}
+             {:operator, "~"},
+             {:whitespace, " "},
+             {:operator, "@"}
            ]
   end
 
   test "unicode binders and an unknown codepoint are covered" do
-    src = "λ (n : Nat) → @@"
+    src = "λ (n : Nat) → $$"
     tokens = Lexer.tokenize(src)
     assert cover(src, tokens) == src
     lam = byte_size("λ")
@@ -91,7 +93,7 @@ defmodule Muro.LexerTest do
 
     {kind, start, stop} = List.last(tokens)
     assert kind == :text
-    assert binary_part(src, start, stop - start) == "@"
+    assert binary_part(src, start, stop - start) == "$"
   end
 
   test "an apostrophe stays inside a name" do

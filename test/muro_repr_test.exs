@@ -514,10 +514,14 @@ defmodule Muro.ReprTest do
 
     assert {:ok, {:gap, 1, 2, :tt}, table} = mod.decode_gap(%{"lo" => 1, "hi" => 2})
     assert mod.encode_gap({:gap, 1, 2, :tt}, table) == %{"lo" => 1, "hi" => 2}
-    assert mod.decode_gap(%{"lo" => 2, "hi" => 2}) == {:error, {[], {:constraint, :gap, 2}}}
+
+    assert mod.decode_gap(%{"lo" => 2, "hi" => 2}) ==
+             {:error, {[], {:constraint, :gap, 2, "ord"}}}
 
     assert {:ok, {:room, 3, 2, :tt}, _} = mod.decode_room(%{"lo" => 3, "hi" => 2})
-    assert mod.decode_room(%{"lo" => 4, "hi" => 2}) == {:error, {[], {:constraint, :room, 2}}}
+
+    assert mod.decode_room(%{"lo" => 4, "hi" => 2}) ==
+             {:error, {[], {:constraint, :room, 2, "ord"}}}
   end
 
   test "std Le of two earlier Nat fields is evidence" do
@@ -530,7 +534,7 @@ defmodule Muro.ReprTest do
     assert {:ok, {:span, 1, 4, :tt}, _} = mod.decode_span(wire)
 
     assert mod.decode_span(%{"lo" => 5, "hi" => 2}) ==
-             {:error, {[], {:constraint, :span, 2}}}
+             {:error, {[], {:constraint, :span, 2, "ord"}}}
 
     assert mod.decode_span(%{"lo" => "x", "hi" => 4}) ==
              {:error, {["lo"], {:not_integer, "x"}}}
@@ -539,7 +543,9 @@ defmodule Muro.ReprTest do
 
     assert {:ok, {:rev, 4, 1, :tt}, table} = mod.decode_rev(%{"lo" => 4, "hi" => 1})
     assert mod.encode_rev({:rev, 4, 1, :tt}, table) == %{"lo" => 4, "hi" => 1}
-    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) == {:error, {[], {:constraint, :rev, 2}}}
+
+    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) ==
+             {:error, {[], {:constraint, :rev, 2, "ord"}}}
 
     assert {:ok, {:same, 0, :tt}, table} = mod.decode_same(0)
     assert mod.encode_same({:same, 0, :tt}, table) == 0
@@ -552,7 +558,7 @@ defmodule Muro.ReprTest do
     assert mod.encode_pad({:pad, 1, 4, :tt, 9}, table) == %{"lo" => 1, "hi" => 4, "k" => 9}
 
     assert mod.decode_pad(%{"lo" => 5, "hi" => 2, "k" => 9}) ==
-             {:error, {[], {:constraint, :pad, 2}}}
+             {:error, {[], {:constraint, :pad, 2, "ord"}}}
 
     assert {:ok, {:chain, 1, 2, 3, :tt, :tt}, table} =
              mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 3})
@@ -561,18 +567,21 @@ defmodule Muro.ReprTest do
              %{"a" => 1, "b" => 2, "c" => 3}
 
     assert mod.decode_chain(%{"a" => 2, "b" => 1, "c" => 0}) ==
-             {:error, {[], {:constraint, :chain, 3}}}
+             {:error, {[], {:constraint, :chain, 3, "ab"}}}
 
     assert mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 0}) ==
-             {:error, {[], {:constraint, :chain, 4}}}
+             {:error, {[], {:constraint, :chain, 4, "bc"}}}
 
     assert {:ok, {:tup, 1, 4, :tt}, table} = mod.decode_tup({1, 4})
     assert mod.encode_tup({:tup, 1, 4, :tt}, table) == {1, 4}
-    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2}}}
+    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2, "ord"}}}
 
     assert {:ok, {:band, 1, 4, :tt}, table} = mod.decode_pick(%{"lo" => 1, "hi" => 4})
     assert mod.encode_pick({:band, 1, 4, :tt}, table) == %{"lo" => 1, "hi" => 4}
-    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) == {:error, {[], {:constraint, :band, 2}}}
+
+    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) ==
+             {:error, {[], {:constraint, :band, 2, "ord"}}}
+
     assert {:ok, :none, _} = mod.decode_pick(nil)
   end
 
@@ -2280,7 +2289,7 @@ defmodule Muro.ReprTest do
       )
 
     assert mod.decode_recipe(%{"baseQuantity" => 0}) ==
-             {:error, {[], {:constraint, :recipe, 1}}}
+             {:error, {[], {:constraint, :recipe, 1, "pos"}}}
 
     assert mod.decode_recipe(%{"baseQuantity" => "x"}) ==
              {:error, {["baseQuantity"], {:not_integer, "x"}}}
@@ -2292,7 +2301,7 @@ defmodule Muro.ReprTest do
     refute Map.has_key?(wire, "pos")
 
     assert mod.decode_wrap(%{"item" => %{"baseQuantity" => 0}}) ==
-             {:error, {["item"], {:constraint, :recipe, 1}}}
+             {:error, {["item"], {:constraint, :recipe, 1, "pos"}}}
 
     assert mod.decode_wrap(%{"item" => %{"baseQuantity" => "x"}}) ==
              {:error, {["item", "baseQuantity"], {:not_integer, "x"}}}
@@ -2303,7 +2312,7 @@ defmodule Muro.ReprTest do
     assert mod.encode_wrap({:wrap, {:recipe, 360, :tt}}, table) ==
              %{"item" => %{"baseQuantity" => 360}}
 
-    assert mod.decode_qty(0) == {:error, {[], {:constraint, :qty, 1}}}
+    assert mod.decode_qty(0) == {:error, {[], {:constraint, :qty, 1, "ok"}}}
     assert {:ok, {:qty, 4, :tt}, table} = mod.decode_qty(4)
     assert mod.encode_qty({:qty, 4, :tt}, table) == 4
 
@@ -2318,13 +2327,13 @@ defmodule Muro.ReprTest do
     assert mod.encode_sure({:yes, :tt}, table) == nil
     assert mod.decode_sure(%{}) == {:error, {[], {:expected, nil, %{}}}}
 
-    assert mod.decode_never(%{"n" => 9}) == {:error, {[], {:constraint, :never, 1}}}
+    assert mod.decode_never(%{"n" => 9}) == {:error, {[], {:constraint, :never, 1, "no"}}}
 
     assert {:ok, {:kept, 9, :tt}, table} = mod.decode_ok(%{"n" => 9})
     assert mod.encode_ok({:kept, 9, :tt}, table) == %{"n" => 9}
     refute Map.has_key?(mod.encode_ok({:kept, 9, :tt}, table), "yes")
 
-    assert mod.decode_shape(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1}}}
+    assert mod.decode_shape(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1, "ok"}}}
     assert {:ok, {:box, 3, :tt}, table} = mod.decode_shape(%{"n" => 3})
     assert mod.encode_shape({:box, 3, :tt}, table) == %{"n" => 3}
     assert {:ok, :none, _} = mod.decode_shape(nil)
@@ -2397,27 +2406,27 @@ defmodule Muro.ReprTest do
     on_exit(fn -> File.rm_rf!(dir) end)
 
     assert {:ok, ex} = Muro.emit_file(path, ReprSuc)
-    assert ex =~ "muro_repr_le(path, :box, 1, 1, f0)"
-    assert ex =~ "muro_repr_le(path, :deep, 1, 4, f0)"
-    assert ex =~ "muro_repr_le(path, :bare, 1, 2, f0)"
-    assert ex =~ "muro_repr_le(path, :dec, 1, 6, f0)"
-    assert ex =~ "muro_repr_le(path, :zd, 1, 1, f0)"
-    assert ex =~ "muro_repr_le(path, :gate, 1, f0 + 1, 4)"
-    assert ex =~ "muro_repr_le(path, :right, 1, f0, 2)"
-    assert ex =~ "muro_repr_le(path, :both, 1, f0 + 1, 6)"
-    assert ex =~ "muro_repr_le(path, :shift, 1, f0 + 2, 3)"
-    assert ex =~ "muro_repr_le(path, :lead, 0, 2, 1)"
-    assert ex =~ "muro_repr_le(path, :yes, 0, 1, 2)"
-    assert ex =~ "muro_repr_le(path, :er, 1, f0 + 2, 4)"
-    assert ex =~ "muro_repr_le(path, :two, 1, 1, f0)"
-    assert ex =~ "muro_repr_le(path, :two, 2, f0, 7)"
-    assert ex =~ "muro_repr_le(path, :mid, 2, f0 + 1, 3)"
-    assert ex =~ "muro_repr_le(path, :lh, 2, f1 + 1, 3)"
-    assert ex =~ "muro_repr_le(path, :rl, 2, 4, f1 + 1)"
+    assert ex =~ ~s|muro_repr_le(path, :box, 1, 1, f0, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :deep, 1, 4, f0, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :bare, 1, 2, f0, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :dec, 1, 6, f0, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :zd, 1, 1, f0, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :gate, 1, f0 + 1, 4, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :right, 1, f0, 2, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :both, 1, f0 + 1, 6, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :shift, 1, f0 + 2, 3, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :lead, 0, 2, 1, "bad")|
+    assert ex =~ ~s|muro_repr_le(path, :yes, 0, 1, 2, "ok")|
+    assert ex =~ ~s|muro_repr_le(path, :er, 1, f0 + 2, 4, "ok")|
+    assert ex =~ ~s|muro_repr_le(path, :two, 1, 1, f0, "lo")|
+    assert ex =~ ~s|muro_repr_le(path, :two, 2, f0, 7, "hi")|
+    assert ex =~ ~s|muro_repr_le(path, :mid, 2, f0 + 1, 3, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :lh, 2, f1 + 1, 3, "p")|
+    assert ex =~ ~s|muro_repr_le(path, :rl, 2, 4, f1 + 1, "p")|
 
     mod = compile_source(ex, ReprSuc)
 
-    assert mod.decode_box(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1}}}
+    assert mod.decode_box(%{"n" => 0}) == {:error, {[], {:constraint, :box, 1, "p"}}}
     assert mod.decode_box(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
     assert {:ok, {:box, 1, :tt}, table} = mod.decode_box(%{"n" => 1})
     wire = mod.encode_box({:box, 1, :tt}, table)
@@ -2426,52 +2435,52 @@ defmodule Muro.ReprTest do
     assert {:ok, {:box, 1, :tt}, _} = mod.decode_box(wire)
     assert {:ok, {:box, 8, :tt}, _} = mod.decode_box(%{"n" => 8})
 
-    assert mod.decode_deep(3) == {:error, {[], {:constraint, :deep, 1}}}
+    assert mod.decode_deep(3) == {:error, {[], {:constraint, :deep, 1, "p"}}}
     assert {:ok, {:deep, 4, :tt}, table} = mod.decode_deep(4)
     assert mod.encode_deep({:deep, 4, :tt}, table) == 4
 
-    assert mod.decode_bare(1) == {:error, {[], {:constraint, :bare, 1}}}
+    assert mod.decode_bare(1) == {:error, {[], {:constraint, :bare, 1, "p"}}}
     assert {:ok, {:bare, 2, :tt}, table} = mod.decode_bare(2)
     assert mod.encode_bare({:bare, 2, :tt}, table) == 2
 
-    assert mod.decode_dec(5) == {:error, {[], {:constraint, :dec, 1}}}
+    assert mod.decode_dec(5) == {:error, {[], {:constraint, :dec, 1, "p"}}}
     assert {:ok, {:dec, 6, :tt}, table} = mod.decode_dec(6)
     assert mod.encode_dec({:dec, 6, :tt}, table) == 6
 
-    assert mod.decode_zero_dec(0) == {:error, {[], {:constraint, :zd, 1}}}
+    assert mod.decode_zero_dec(0) == {:error, {[], {:constraint, :zd, 1, "p"}}}
     assert {:ok, {:zd, 1, :tt}, _} = mod.decode_zero_dec(1)
 
     assert mod.decode_gate(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
-    assert mod.decode_gate(%{"n" => 4}) == {:error, {[], {:constraint, :gate, 1}}}
+    assert mod.decode_gate(%{"n" => 4}) == {:error, {[], {:constraint, :gate, 1, "p"}}}
     assert {:ok, {:gate, 3, :tt}, table} = mod.decode_gate(%{"n" => 3})
     assert mod.encode_gate({:gate, 3, :tt}, table) == %{"n" => 3}
     assert {:ok, {:gate, 0, :tt}, _} = mod.decode_gate(%{"n" => 0})
 
-    assert mod.decode_right(%{"n" => 3}) == {:error, {[], {:constraint, :right, 1}}}
+    assert mod.decode_right(%{"n" => 3}) == {:error, {[], {:constraint, :right, 1, "p"}}}
     assert {:ok, {:right, 2, :tt}, table} = mod.decode_right(%{"n" => 2})
     assert mod.encode_right({:right, 2, :tt}, table) == %{"n" => 2}
 
-    assert mod.decode_both({6}) == {:error, {[], {:constraint, :both, 1}}}
+    assert mod.decode_both({6}) == {:error, {[], {:constraint, :both, 1, "p"}}}
     assert {:ok, {:both, 5, :tt}, table} = mod.decode_both({5})
     assert mod.encode_both({:both, 5, :tt}, table) == {5}
 
-    assert mod.decode_shift(2) == {:error, {[], {:constraint, :shift, 1}}}
+    assert mod.decode_shift(2) == {:error, {[], {:constraint, :shift, 1, "p"}}}
     assert {:ok, {:shift, 1, :tt}, table} = mod.decode_shift(1)
     assert mod.encode_shift({:shift, 1, :tt}, table) == 1
 
     assert mod.decode_lead(%{"n" => "x"}) == {:error, {["n"], {:not_integer, "x"}}}
-    assert mod.decode_lead(%{"n" => 9}) == {:error, {[], {:constraint, :lead, 0}}}
+    assert mod.decode_lead(%{"n" => 9}) == {:error, {[], {:constraint, :lead, 0, "bad"}}}
 
     assert {:ok, {:yes, :tt}, table} = mod.decode_yes(nil)
     assert mod.encode_yes({:yes, :tt}, table) == nil
 
-    assert mod.decode_er(3) == {:error, {[], {:constraint, :er, 1}}}
+    assert mod.decode_er(3) == {:error, {[], {:constraint, :er, 1, "ok"}}}
     assert {:ok, {:er, 2, :tt}, table} = mod.decode_er(2)
     assert mod.encode_er({:er, 2, :tt}, table) == 2
     assert {:ok, {:er, 0, :tt}, _} = mod.decode_er(0)
 
-    assert mod.decode_two(%{"n" => 0}) == {:error, {[], {:constraint, :two, 1}}}
-    assert mod.decode_two(%{"n" => 8}) == {:error, {[], {:constraint, :two, 2}}}
+    assert mod.decode_two(%{"n" => 0}) == {:error, {[], {:constraint, :two, 1, "lo"}}}
+    assert mod.decode_two(%{"n" => 8}) == {:error, {[], {:constraint, :two, 2, "hi"}}}
     assert {:ok, {:two, 3, :tt, :tt}, table} = mod.decode_two(%{"n" => 3})
     two = mod.encode_two({:two, 3, :tt, :tt}, table)
     assert two == %{"n" => 3}
@@ -2483,23 +2492,23 @@ defmodule Muro.ReprTest do
              {:error, {["a"], {:not_integer, "x"}}}
 
     assert mod.decode_mid(%{"a" => 3, "b" => 0, "c" => 9}) ==
-             {:error, {[], {:constraint, :mid, 2}}}
+             {:error, {[], {:constraint, :mid, 2, "p"}}}
 
     assert {:ok, {:mid, 2, 0, :tt, 9}, table} = mod.decode_mid(%{"a" => 2, "b" => 0, "c" => 9})
     assert mod.encode_mid({:mid, 2, 0, :tt, 9}, table) == %{"a" => 2, "b" => 0, "c" => 9}
 
-    assert mod.decode_later(%{"a" => 0, "b" => 3}) == {:error, {[], {:constraint, :lh, 2}}}
+    assert mod.decode_later(%{"a" => 0, "b" => 3}) == {:error, {[], {:constraint, :lh, 2, "p"}}}
     assert {:ok, {:lh, 7, 2, :tt}, table} = mod.decode_later(%{"a" => 7, "b" => 2})
     assert mod.encode_later({:lh, 7, 2, :tt}, table) == %{"a" => 7, "b" => 2}
 
     assert mod.decode_right_later(%{"a" => 0, "b" => 2}) ==
-             {:error, {[], {:constraint, :rl, 2}}}
+             {:error, {[], {:constraint, :rl, 2, "p"}}}
 
     assert {:ok, {:rl, 0, 3, :tt}, table} = mod.decode_right_later(%{"a" => 0, "b" => 3})
     assert mod.encode_right_later({:rl, 0, 3, :tt}, table) == %{"a" => 0, "b" => 3}
 
     assert mod.decode_wrap(%{"item" => %{"n" => 4}}) ==
-             {:error, {["item"], {:constraint, :gate, 1}}}
+             {:error, {["item"], {:constraint, :gate, 1, "p"}}}
 
     assert mod.decode_wrap(%{"item" => %{"n" => "x"}}) ==
              {:error, {["item", "n"], {:not_integer, "x"}}}
@@ -2508,7 +2517,7 @@ defmodule Muro.ReprTest do
 
     assert mod.encode_wrap({:wrap, {:gate, 3, :tt}}, table) == %{"item" => %{"n" => 3}}
 
-    assert mod.decode_shape(2) == {:error, {[], {:constraint, :sbox, 1}}}
+    assert mod.decode_shape(2) == {:error, {[], {:constraint, :sbox, 1, "ok"}}}
     assert {:ok, {:sbox, 1, :tt}, table} = mod.decode_shape(1)
     assert mod.encode_shape({:sbox, 1, :tt}, table) == 1
     assert {:ok, {:sbox, 0, :tt}, _} = mod.decode_shape(0)
@@ -2695,6 +2704,45 @@ defmodule Muro.ReprTest do
     assert digs.decode_nat("360.000 ") == {:error, {[], {:not_integer_string, "360.000 "}}}
     assert digs.decode_nat("") == {:error, {[], {:not_integer_string, ""}}}
     assert digs.decode_nat("+360") == {:error, {[], {:not_integer_string, "+360"}}}
+  end
+
+  test "a run named div or rem does not reach the minutes or the name table" do
+    mod =
+      compile_text(
+        """
+        data Bit : Type where
+          d1 : Bit → Bit
+          z : Bit
+          d2 : Bit → Bit
+        data Token : Type where
+          token : Bit → Token
+        data Slot : Type where
+          slot : Nat → Slot
+        repr Token := interned string
+        repr Slot := timestamp minutes
+
+        def div : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+
+        def rem : run Π (a : Nat) → Π (b : Nat) → Nat :=
+          λ (a : Nat) → λ (b : Nat) → 7
+        """,
+        ReprShadowDivRem
+      )
+
+    assert mod.div(1, 2) == 7
+    assert mod.rem(1, 2) == 7
+
+    assert {:ok, {:slot, 2}, table} = mod.decode_slot("1970-01-01T00:02:00Z")
+    assert mod.encode_slot({:slot, 2}, table) == "1970-01-01T00:02:00Z"
+
+    assert mod.decode_slot("1970-01-01T00:02:30Z") ==
+             {:error, {[], {:not_timestamp, "1970-01-01T00:02:30Z"}}}
+
+    preset = mod.muro_repr_table_new(["a", "b", "c", "d", "e"])
+    assert {:ok, {:token, term}, ^preset} = mod.decode_token("e", preset)
+    assert term == bin_term(4)
+    assert mod.encode_token({:token, term}, preset) == "e"
   end
 
   defp example do
