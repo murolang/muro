@@ -684,6 +684,78 @@ defmodule Muro.EmitAsmTsortTest do
     end
   end
 
+  test "skip keeps the heap refusal for a zero-heap Opt of a flat Cell" do
+    # wrapOpt fits the zero-heap image. pairU8 forces the heap image, where
+    # Opt of a boxed Cell has no protocol layout. The skip text is that
+    # sentence, and a kept caller repeats it.
+    reason = "asm:scope: run wrapOpt: result has Opt of Cell, which has no protocol layout"
+
+    alone =
+      book!("""
+      data Cell : Type where
+        cell : Π (n : U8) → Cell
+
+      def wrapOpt : run Π (n : U8) → Opt Cell :=
+        λ (n : U8) → wsome (cell n)
+      """)
+
+    mixed =
+      book!("""
+      data Cell : Type where
+        cell : Π (n : U8) → Cell
+
+      def wrapOpt : run Π (n : U8) → Opt Cell :=
+        λ (n : U8) → wsome (cell n)
+
+      def pairU8 : run Π (a : U8) → Π (b : U8) → U8 × U8 :=
+        λ (a : U8) → λ (b : U8) → (a, b)
+      """)
+
+    caller =
+      book!("""
+      data Cell : Type where
+        cell : Π (n : U8) → Cell
+
+      def wrapOpt : run Π (n : U8) → Opt Cell :=
+        λ (n : U8) → wsome (cell n)
+
+      def pairU8 : run Π (a : U8) → Π (b : U8) → U8 × U8 :=
+        λ (a : U8) → λ (b : U8) → (a, b)
+
+      def useOpt : run Π (n : U8) → U8 :=
+        λ (n : U8) →
+          match (wrapOpt n) motive (λ _ → U8)
+            | wsome c => (match c motive (λ _ → U8) | cell x => x)
+            | wnone => toU8 0
+      """)
+
+    for mode <- [:alloc, :slots] do
+      assert {:ok, alone_src} = Muro.Emit.Asm.render(alone, "cell", lowering: mode)
+      assert alone_src =~ ".global wrapOpt\n"
+      refute alone_src =~ "muro_alloc"
+      refute alone_src =~ "arena"
+
+      assert Muro.Emit.Asm.render(mixed, "mix", lowering: mode) == {:error, reason}
+
+      {res, err} =
+        with_io(:stderr, fn ->
+          Muro.Emit.Asm.render(mixed, "mix", lowering: mode, skip_unsupported: true)
+        end)
+
+      assert {:ok, src} = res
+      assert src =~ "@ skipped: wrapOpt: #{reason}\n"
+      assert err =~ "asm: skipped wrapOpt: #{reason}\n"
+      refute src =~ "outside the Cortex-M0 fragment"
+      refute err =~ "outside the Cortex-M0 fragment"
+      assert src =~ ".global pairU8\n"
+      refute src =~ ~r/(?m)^wrapOpt:/
+      assert src =~ "muro_alloc"
+
+      assert Muro.Emit.Asm.render(caller, "call", lowering: mode, skip_unsupported: true) ==
+               {:error, "asm: useOpt uses wrapOpt, skipped: #{reason}"}
+    end
+  end
+
   test "opaque U8 in sliceUntil/sliceAfter and bytesCat with pairs run on QEMU with sound bounds" do
     book =
       book!("""

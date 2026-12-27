@@ -4,10 +4,11 @@ defmodule Muro.Run do
   its value.
 
   The book is type-checked first (`Muro.Load.file/2`). If it does not check,
-  evaluation stops and returns the checker's diagnostics. Otherwise the book
-  is emitted to Elixir (`Muro.Emit.emit_module/2`), compiled in-process so
-  pinned `Nat` operations run as native arbitrary-precision integer arithmetic,
-  invoked on the parsed literal arguments, and unloaded.
+  evaluation stops and returns the checker's diagnostics. Otherwise the
+  requested `run` and its transitive dependencies are emitted to Elixir
+  (`Muro.Emit.emit_module/2`), compiled in-process so pinned `Nat` operations
+  run as native arbitrary-precision integer arithmetic, invoked on the parsed
+  literal arguments, and unloaded.
 
   Rationals (`Rq`, `Q`) print as reduced `p/q` (or `p` when the denominator is
   1) and intervals (`Iv`) print as `[lo, hi]`. With `decimal: n`, rationals
@@ -68,10 +69,11 @@ defmodule Muro.Run do
          {:ok, book} <- Load.file(path, fuel: fuel),
          {:ok, decl} <- find_run_def(book, name),
          emitted_book <- book |> Prelude.for_emit() |> Grade.erase_book(),
-         :ok <- check_f32(emitted_book, name),
+         scoped_book <- scope_book(emitted_book, name),
+         :ok <- check_f32(scoped_book, name),
          env <- build_type_env(book),
          {:ok, plan} <- prepare_call(decl, name, args, env, decimal) do
-      run_and_format(emitted_book, name, plan, env, decimal)
+      run_and_format(scoped_book, name, plan, env, decimal)
     end
   end
 
@@ -175,15 +177,63 @@ defmodule Muro.Run do
     end)
   end
 
-  defp check_f32(emitted_book, name) do
-    case Emit.F32Refuse.prepare(emitted_book, :elixir) do
-      {:error, msg} ->
-        {:error, msg}
+  defp scope_book(emitted_book, root) do
+    runs_by_name =
+      Enum.reduce(Emit.run_defs(emitted_book), %{}, fn d, acc ->
+        Map.put_new(acc, d.name, d)
+      end)
 
-      {:ok, _kept, notes} ->
-        case List.keyfind(notes, name, 0) do
-          nil -> :ok
-          note -> {:error, Emit.F32Refuse.line(:elixir, note)}
+    needed = reachable_runs([root], MapSet.new([root]), runs_by_name)
+
+    Enum.filter(emitted_book, fn d ->
+      kind = Map.get(d, :kind)
+
+      cond do
+        kind in [:data, :axiom] -> true
+        kind not in [nil, :def] -> false
+        Map.get(d, :mode) == :run -> MapSet.member?(needed, d.name)
+        true -> true
+      end
+    end)
+  end
+
+  defp reachable_runs([], seen, _runs_by_name), do: seen
+
+  defp reachable_runs([name | rest], seen, runs_by_name) do
+    case Map.fetch(runs_by_name, name) do
+      {:ok, decl} ->
+        {queue, seen} =
+          Enum.reduce(Emit.F32Refuse.refs(decl), {rest, seen}, fn ref, {q, s} ->
+            if Map.has_key?(runs_by_name, ref) and not MapSet.member?(s, ref) do
+              {[ref | q], MapSet.put(s, ref)}
+            else
+              {q, s}
+            end
+          end)
+
+        reachable_runs(queue, seen, runs_by_name)
+
+      :error ->
+        reachable_runs(rest, seen, runs_by_name)
+    end
+  end
+
+  defp check_f32(scoped_book, name) do
+    case Enum.find(Emit.run_defs(scoped_book), &(&1.name == name)) do
+      nil ->
+        :ok
+
+      target ->
+        case Emit.F32Refuse.note(target) do
+          nil ->
+            case Emit.F32Refuse.prepare(scoped_book, :elixir) do
+              {:error, msg} -> {:error, msg}
+              {:ok, _kept, []} -> :ok
+              {:ok, _kept, [note | _]} -> {:error, Emit.F32Refuse.line(:elixir, note)}
+            end
+
+          note ->
+            {:error, Emit.F32Refuse.line(:elixir, note)}
         end
     end
   end
@@ -287,6 +337,25 @@ defmodule Muro.Run do
     unfold_type(body, env, fuel - 1)
   end
 
+  defp unfold_type({:mopt, scrut, _p, arms} = term, env, fuel) do
+    case unfold_type(scrut, env, fuel - 1) do
+      {:word, :some, [a]} ->
+        case Enum.find(arms, fn {c, _, _} -> c == "wsome" end) do
+          {"wsome", 1, body} -> unfold_type(Subst.inst(body, a), env, fuel - 1)
+          _ -> term
+        end
+
+      {:word, :none, []} ->
+        case Enum.find(arms, fn {c, _, _} -> c == "wnone" end) do
+          {"wnone", 0, body} -> unfold_type(body, env, fuel - 1)
+          _ -> term
+        end
+
+      _ ->
+        term
+    end
+  end
+
   defp unfold_type({:prod, a, b}, env, fuel) do
     {:prod, unfold_type(a, env, fuel - 1), unfold_type(b, env, fuel - 1)}
   end
@@ -383,12 +452,7 @@ defmodule Muro.Run do
         dom1 = unfold_type(dom, env)
 
         with {:ok, host_val, db_term} <- parse_literal(raw, dom1, name, idx, env) do
-          atoms =
-            case db_term do
-              {:atom, aname} -> [aname | atoms]
-              _ -> atoms
-            end
-
+          atoms = collect_atoms(db_term, atoms)
           next_ty = Subst.inst(cod, db_term)
           parse_args(next_ty, name, rest, idx + 1, [host_val | acc], atoms, env)
         end
@@ -487,13 +551,12 @@ defmodule Muro.Run do
     end
   end
 
-  defp parse_literal("wnone", {:word, {:optk, _k}, []}, _name, _idx, _env) do
-    {:ok, :none, {:word, :none, []}}
+  defp parse_literal(raw, {:word, {:optk, k}, []} = ty, name, idx, env) do
+    parse_opt_literal(raw, Word.word_ty(k), ty, name, idx, env)
   end
 
-  defp parse_literal(raw, {:word, {:optk, k}, []}, name, idx, _env) do
-    {:error,
-     "argument #{idx} of #{name}: expected Opt #{word_label(k)} literal (wnone), got #{inspect(raw)}"}
+  defp parse_literal(raw, {:word, :opt, [inner]} = ty, name, idx, env) do
+    parse_opt_literal(raw, unfold_type(inner, env), ty, name, idx, env)
   end
 
   defp parse_literal(raw, :unit, name, idx, _env) do
@@ -566,6 +629,121 @@ defmodule Muro.Run do
          "argument #{idx} of #{name}: unsupported literal argument for type #{Print.term(ty)}"}
     end
   end
+
+  defp parse_opt_literal(raw, inner_ty, opt_ty, name, idx, env) do
+    case split_opt_literal(raw, inner_ty) do
+      :wnone ->
+        {:ok, :none, {:word, :none, []}}
+
+      :missing_arg ->
+        {:error,
+         "argument #{idx} of #{name}: expected literal after wsome for #{format_opt_type(opt_ty)}, got #{inspect(raw)}"}
+
+      {:wsome, payload} ->
+        inner_raw = if inner_ty == :string, do: payload, else: unwrap_parens(payload)
+
+        if inner_raw == "" and inner_ty != :string do
+          {:error,
+           "argument #{idx} of #{name}: expected literal after wsome for #{format_opt_type(opt_ty)}, got #{inspect(raw)}"}
+        else
+          with {:ok, host_val, db_term} <- parse_literal(inner_raw, inner_ty, name, idx, env) do
+            {:ok, {:some, host_val}, {:word, :some, [db_term]}}
+          end
+        end
+
+      :invalid ->
+        {:error,
+         "argument #{idx} of #{name}: expected #{format_opt_type(opt_ty)} literal (wnone or wsome <literal>), got #{inspect(raw)}"}
+    end
+  end
+
+  defp split_opt_literal(raw, inner_ty) do
+    trimmed = String.trim(raw)
+
+    cond do
+      trimmed == "wnone" ->
+        :wnone
+
+      trimmed == "wsome" ->
+        :missing_arg
+
+      true ->
+        source = if inner_ty == :string, do: String.trim_leading(raw), else: trimmed
+
+        case Regex.run(~r/\Awsome[ \t\r\n]+(.*)\z/s, source) do
+          [_, payload] -> {:wsome, payload}
+          nil -> :invalid
+        end
+    end
+  end
+
+  defp unwrap_parens(str) do
+    trimmed = String.trim(str)
+
+    if balanced_wrapped?(trimmed) do
+      trimmed
+      |> binary_part(1, byte_size(trimmed) - 2)
+      |> unwrap_parens()
+    else
+      trimmed
+    end
+  end
+
+  defp balanced_wrapped?(<<"(", rest::binary>>) when byte_size(rest) >= 1 do
+    balanced_wrapped_scan(rest, 1, false)
+  end
+
+  defp balanced_wrapped?(_), do: false
+
+  defp balanced_wrapped_scan(<<")">>, 1, false), do: true
+  defp balanced_wrapped_scan(<<")", _::binary>>, 1, false), do: false
+
+  defp balanced_wrapped_scan(<<"\\", _escaped, rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"\"", rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, false)
+  end
+
+  defp balanced_wrapped_scan(<<_, rest::binary>>, depth, true) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"\"", rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth, true)
+  end
+
+  defp balanced_wrapped_scan(<<"(", rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth + 1, false)
+  end
+
+  defp balanced_wrapped_scan(<<")", rest::binary>>, depth, false) when depth > 1 do
+    balanced_wrapped_scan(rest, depth - 1, false)
+  end
+
+  defp balanced_wrapped_scan(<<_, rest::binary>>, depth, false) do
+    balanced_wrapped_scan(rest, depth, false)
+  end
+
+  defp balanced_wrapped_scan(<<>>, _depth, _in_quote), do: false
+
+  defp format_opt_type({:word, {:optk, k}, []}), do: "Opt #{word_label(k)}"
+
+  defp format_opt_type({:word, :opt, [inner]}) do
+    case inner do
+      {:word, :opt, [_]} -> "Opt (#{format_opt_type(inner)})"
+      {:word, {:optk, _}, []} -> "Opt (#{format_opt_type(inner)})"
+      {:app, _, _} -> "Opt (#{Print.term(inner)})"
+      {:pi, _, _, _, _} -> "Opt (#{Print.term(inner)})"
+      {:prod, _, _} -> "Opt (#{Print.term(inner)})"
+      _ -> "Opt #{Print.term(inner)}"
+    end
+  end
+
+  defp collect_atoms({:atom, aname}, acc), do: [aname | acc]
+  defp collect_atoms({:word, :some, [inner]}, acc), do: collect_atoms(inner, acc)
+  defp collect_atoms(_term, acc), do: acc
 
   defp parse_i64_digits(raw, digits, name, idx) do
     if String.match?(digits, ~r/\A[+-]?[0-9]+\z/) do
@@ -784,35 +962,80 @@ defmodule Muro.Run do
 
     try do
       src = Emit.emit_module(module, emitted_book)
-
-      {compiled, _diagnostics} =
-        Code.with_diagnostics(fn ->
-          Code.compile_string(src)
-        end)
-
-      case List.keyfind(compiled, module, 0) do
-        {^module, _bytecode} ->
-          fun = String.to_atom(Map.fetch!(names, name))
-          {direct_args, extra_args} = Enum.split(plan.host_args, plan.syntactic_arity)
-          raw_val = apply(module, fun, direct_args)
-          val = Enum.reduce(extra_args, raw_val, fn arg, f -> f.(arg) end)
-          env = %{env | atoms: MapSet.union(env.atoms, MapSet.new(plan.extra_atoms))}
-          format_result(val, plan.ret_ty, env, decimal)
-
-        _ ->
-          {:error, "failed to compile emitted module for #{name}"}
-      end
+      compile_and_eval(module, src, names, name, plan, env, decimal)
     rescue
       e in [Emit.WordKindError] ->
         {:error, Exception.message(e)}
 
       e ->
         {:error, "evaluation failed: #{Exception.message(e)}"}
-    after
-      :code.purge(module)
-      :code.delete(module)
-      :code.purge(module)
     end
+  end
+
+  defp compile_and_eval(module, src, names, name, plan, env, decimal) do
+    try do
+      {compiled, _diagnostics} =
+        Code.with_diagnostics(fn ->
+          Code.compile_string(src)
+        end)
+
+      eval_compiled(module, compiled, names, name, plan, env, decimal)
+    after
+      unload_loaded_under(module)
+      Code.purge_compiler_modules()
+    end
+  end
+
+  defp eval_compiled(module, compiled, names, name, plan, env, decimal) do
+    try do
+      case List.keyfind(compiled, module, 0) do
+        {^module, _bytecode} ->
+          invoke_and_format(module, names, name, plan, env, decimal)
+
+        _ ->
+          {:error, "failed to compile emitted module for #{name}"}
+      end
+    after
+      unload_compiled(compiled, module)
+    end
+  end
+
+  defp invoke_and_format(module, names, name, plan, env, decimal) do
+    fun = String.to_atom(Map.fetch!(names, name))
+    {direct_args, extra_args} = Enum.split(plan.host_args, plan.syntactic_arity)
+    raw_val = apply(module, fun, direct_args)
+    val = Enum.reduce(extra_args, raw_val, fn arg, f -> f.(arg) end)
+    env = %{env | atoms: MapSet.union(env.atoms, MapSet.new(plan.extra_atoms))}
+    format_result(val, plan.ret_ty, env, decimal)
+  end
+
+  defp unload_compiled(compiled, parent) do
+    compiled
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> then(fn mods -> List.delete(mods, parent) ++ [parent] end)
+    |> Enum.each(&unload_module/1)
+  end
+
+  defp unload_loaded_under(parent) do
+    prefix = Atom.to_string(parent) <> "."
+
+    for {mod, _file} <- :code.all_loaded(),
+        mod == parent or String.starts_with?(Atom.to_string(mod), prefix) do
+      mod
+    end
+    |> Enum.sort_by(fn mod ->
+      name = Atom.to_string(mod)
+      {mod == parent, -byte_size(name), name}
+    end)
+    |> Enum.each(&unload_module/1)
+  end
+
+  defp unload_module(mod) do
+    :code.purge(mod)
+    :code.delete(mod)
+    :code.purge(mod)
+    :ok
   end
 
   # -- value formatting -------------------------------------------------------

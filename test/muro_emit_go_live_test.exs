@@ -1584,7 +1584,7 @@ defmodule Muro.EmitGoLiveTest do
 
   defp fsm!(path) do
     mod = Module.concat(GoLive, "M#{System.unique_integer([:positive])}")
-    {:ok, src} = Muro.emit_fsm(path, mod)
+    {:ok, src} = Muro.emit_file(path, mod)
     Code.compile_string(src)
     mod
   end

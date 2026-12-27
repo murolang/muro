@@ -891,7 +891,7 @@ defmodule Muro.Emit.Asm do
             {kept ++ [fun], skips}
 
           true ->
-            {kept, skips ++ [{fun.name, class_reason(class)}]}
+            {kept, skips ++ [{fun.name, class_reason(img, class)}]}
         end
       end)
 
@@ -903,7 +903,7 @@ defmodule Muro.Emit.Asm do
   end
 
   defp image_fit?({true, true}, {:proto_heap, _}), do: true
-  defp image_fit?({true, true}, {:proto, _, true}), do: true
+  defp image_fit?({true, true}, {:proto, _, heap}), do: proto_keep?(heap)
   defp image_fit?({true, true}, {:both, _}), do: true
   defp image_fit?({true, false}, {:proto, _, _}), do: true
   defp image_fit?({true, false}, {:both, _}), do: true
@@ -912,9 +912,13 @@ defmodule Muro.Emit.Asm do
   defp image_fit?({false, _}, {:both, _}), do: true
   defp image_fit?(_, _), do: false
 
-  defp class_reason({:skip, reason}) when is_binary(reason), do: reason
-  defp class_reason({:nat, reason}) when is_binary(reason), do: reason
-  defp class_reason(_), do: "asm:scope: outside the Cortex-M0 fragment"
+  # A zero-heap run that the heap image refuses keeps that refusal. The
+  # boolean used to drop the sentence, so the skip comment named only
+  # the generic fragment.
+  defp class_reason({true, true}, {:proto, _, heap}), do: error_reason(heap)
+  defp class_reason(_img, {:skip, reason}) when is_binary(reason), do: reason
+  defp class_reason(_img, {:nat, reason}) when is_binary(reason), do: reason
+  defp class_reason(_img, _), do: "asm:scope: outside the Cortex-M0 fragment"
 
   # `kept` is the generated steps a surviving run reaches, in discovery
   # order. `skipped` is a reached step that does not fit the image.
@@ -947,7 +951,7 @@ defmodule Muro.Emit.Asm do
             if image_fit?(img, class) do
               {rest ++ [gfun], seen, [gfun | kept], skipped}
             else
-              {rest, seen, kept, skipped ++ [{name, class_reason(class)}]}
+              {rest, seen, kept, skipped ++ [{name, class_reason(img, class)}]}
             end
         end
       end)
@@ -977,7 +981,7 @@ defmodule Muro.Emit.Asm do
             {:both, zero}
 
           proto_keep?(zero) ->
-            {:proto, zero, proto_keep?(heap)}
+            {:proto, zero, heap}
 
           proto_keep?(heap) ->
             {:proto_heap, heap}

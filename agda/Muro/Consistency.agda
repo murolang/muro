@@ -70,6 +70,7 @@ open import Muro.Env
 open import Muro.Spine
 open import Muro.Reduction
 open import Muro.Convert
+open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi)
 open import Muro.Check using (unfStepOf; unfSpine)
 open import Muro.Frag using (us-pair; us-id; us-step)
 open import Muro.Judgement
@@ -107,9 +108,10 @@ ctor-no-⇐ : ∀ {σ n} {Γ : Ctx n} {m i j as e A u s}
 ctor-no-⇐ sp hs (⇐-conv D c) = ctor-≠shape sp D hs c
 ctor-no-⇐ _ hs (⇐-ctor {di = di} {ps = ps} {idxs = idxs} _ cA _ _ _ _ _ _ _) =
   ≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ idxs)) hs (≈-sym cA)
-ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-lam _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-refl _ _ _)
-ctor-no-⇐ () _ (⇐-pair _ _ _ _)
+ctor-no-⇐ () _ (⇐-plam _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-pair _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-letp _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unf _ _ _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unfR _ _ _ _ _ _ _ _)
@@ -131,9 +133,10 @@ dty-no-⇐ : ∀ {σ n} {Γ : Ctx n} {i as e A u}
 dty-no-⇐ sp (⇐-conv D _) = dty-no-⇒ sp D
 dty-no-⇐ sp (⇐-ctor sp′ _ _ _ _ _ _ _ _) with Spine-unique head-dty head-ctor sp sp′
 ... | () , _
-dty-no-⇐ () (⇐-lam _ _ _ _ _ _)
+dty-no-⇐ () (⇐-lam _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-refl _ _ _)
-dty-no-⇐ () (⇐-pair _ _ _ _)
+dty-no-⇐ () (⇐-plam _ _ _ _ _ _)
+dty-no-⇐ () (⇐-pair _ _ _ _ _ _)
 dty-no-⇐ () (⇐-letp _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unf _ _ _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unfR _ _ _ _ _ _ _ _)
@@ -185,6 +188,9 @@ data Intro {n} : Tm n → Set where
   i-lam  : ∀ {q A t} → Intro (lam q A t)
   i-rfl  : Intro rfl
   i-pair : ∀ {a b} → Intro (pair a b)
+  i-i0   : Intro i0
+  i-i1   : Intro i1
+  i-plam : ∀ {t} → Intro (plam t)
 
 Empty-intro-⇒ : ∀ {σ n} {Γ : Ctx n} {m e B u} →
   Intro e → σ , Γ ⊢[ m ] e ⇒ B ⊣ u → σ ⊢[ spec ] B ≈ empty → ⊥
@@ -194,20 +200,27 @@ Empty-intro-⇒ i-su (⇒-su _) c with ≈-shape h-nat h-empty c
 ... | ()
 Empty-intro-⇒ i-one ⇒-one c with ≈-shape h-unit h-empty c
 ... | ()
-Empty-intro-⇒ i-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-empty c
+Empty-intro-⇒ i-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-empty c
 ... | ()
 Empty-intro-⇒ i-rfl () _
-Empty-intro-⇒ i-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-empty c
+Empty-intro-⇒ i-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-empty c
 ... | ()
+Empty-intro-⇒ i-i0 (⇒-i0 _) c with ≈-shape h-ivl h-empty c
+... | ()
+Empty-intro-⇒ i-i1 (⇒-i1 _) c with ≈-shape h-ivl h-empty c
+... | ()
+Empty-intro-⇒ i-plam () _
 
 Empty-intro : ∀ {σ n} {Γ : Ctx n} {m e u} →
   Intro e → σ , Γ ⊢[ m ] e ⇐ empty ⊣ u → ⊥
 Empty-intro i (⇐-conv D c) = Empty-intro-⇒ i D c
-Empty-intro i-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-empty h-pi c
+Empty-intro i-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-empty h-pi c
 ... | ()
 Empty-intro i-rfl (⇐-refl c _ _) with ≈-shape h-empty h-idt c
 ... | ()
-Empty-intro i-pair (⇐-pair c _ _ _) with ≈-shape h-empty h-prod c
+Empty-intro i-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-empty h-pathP c
+... | ()
+Empty-intro i-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-empty h-prod c
 ... | ()
 Empty-intro i-ze (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-su (⇐-ctor () _ _ _ _ _ _ _ _)
@@ -215,6 +228,9 @@ Empty-intro i-one (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-lam (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-rfl (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-pair (⇐-ctor () _ _ _ _ _ _ _ _)
+Empty-intro i-i0 (⇐-ctor () _ _ _ _ _ _ _ _)
+Empty-intro i-i1 (⇐-ctor () _ _ _ _ _ _ _ _)
+Empty-intro i-plam (⇐-ctor () _ _ _ _ _ _ _ _)
 
 ------------------------------------------------------------------------
 -- Closed neutral terms are not evidence. There is no variable in the
@@ -241,6 +257,14 @@ ne-untyped-⇒ (ne-rwt ne) (⇒-rwt D _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-mData ne) (⇒-mData D _ _ _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-letp ne) (⇒-letp D _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-ucons ne) (⇒-ucons D _ _) = ne-untyped-⇒ ne D
+ne-untyped-⇒ (ne-papp ne) (⇒-papp _ D _ _ _) = ne-untyped-⇒ ne D
+ne-untyped-⇒ (ne-coe-r ne) (⇒-coe _ _ Dr _ _ _ _ _) = ne-untyped-⇐ ne Dr
+ne-untyped-⇒ (ne-coe-s0 ne) (⇒-coe _ _ _ Ds _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-coe-s1 ne) (⇒-coe _ _ _ Ds _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-hcom-r ne) (⇒-hcom _ Dr _ _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Dr
+ne-untyped-⇒ (ne-hcom-s0 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-hcom-s1 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-hcom-x _ ne) (⇒-hcom _ _ _ _ Dx _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Dx
 ne-untyped-⇒ (ne-foreign f-i64) ()
 
 ne-untyped-⇒ (ne-foreign f-tensor) ()
@@ -252,9 +276,10 @@ ne-untyped-⇒ (ne-foreign f-packi) ()
 
 ne-untyped-⇐ ne (⇐-conv D _) = ne-untyped-⇒ ne D
 ne-untyped-⇐ ne (⇐-ctor sp _ _ _ _ _ _ _ _) = ne-Spine ne sp
-ne-untyped-⇐ (ne-foreign ()) (⇐-lam _ _ _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-lam _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-refl _ _ _)
-ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-plam _ _ _ _ _ _)
+ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _ _ _)
 ne-untyped-⇐ (ne-letp ne) (⇐-letp D _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇐ (ne-foreign ()) (⇐-unf _ _ _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-unfR _ _ _ _ _ _ _ _)
@@ -310,6 +335,14 @@ ok-nu-app {S = S} {G = G} {fam = fam} {f = f} {a = a} eq = go f a [] eq
   go (packi _ _) _ _ ()
   go (word _ _) _ _ ()
   go (f32 _ _) _ _ ()
+  go ivl _ _ ()
+  go i0 _ _ ()
+  go i1 _ _ ()
+  go (pathP _ _ _) _ _ ()
+  go (plam _) _ _ ()
+  go (papp _ _) _ _ ()
+  go (coe _ _ _ _) _ _ ()
+  go (hcom _ _ _ _ _ _ _) _ _ ()
 
 -- An application is not a shaped term. A bare ν is.
 shape-app : ∀ {n s} {t : Tm n}
@@ -369,6 +402,14 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
   side {packi _ _} () _ _
   side {word _ _} () _ _
   side {f32 _ _} () _ _
+  side {ivl} () _ _
+  side {i0} () _ _
+  side {i1} () _ _
+  side {pathP _ _ _} () _ _
+  side {plam _} () _ _
+  side {papp _ _} () _ _
+  side {coe _ _ _ _} () _ _
+  side {hcom _ _ _ _ _ _ _} () _ _
 
 -- The result of an F32 operator is f32ty or nullary WBool. Neither is
 -- Empty, a Π, a Nat, a product, or an identity. No equation is used.
@@ -434,6 +475,11 @@ Empty-nf nf-f32ty (⇐-conv () _)
 Empty-nf nf-wbool (⇐-conv () _)
 Empty-nf nf-f32 (⇐-conv (⇒-f32 sh) c) =
   ⊥-elim (F32-≠shape sh h-empty (λ ()) (λ ()) c)
+Empty-nf nf-ivl (⇐-conv () _)
+Empty-nf nf-i0 D = Empty-intro i-i0 D
+Empty-nf nf-i1 D = Empty-intro i-i1 D
+Empty-nf nf-pathP (⇐-conv () _)
+Empty-nf nf-plam D = Empty-intro i-plam D
 
 -- A data type does not convert to a term unfStepOf accepts. The join
 -- of dty is dty, and a ν spine does not reduce to a dty.
@@ -490,6 +536,14 @@ dty-no-unf {σ = σ} {i = i} {S = S} {G = G} {fam = fam} eq c with ≈→join c
   side {packi _ _} () _ _
   side {word _ _} () _ _
   side {f32 _ _} () _ _
+  side {ivl} () _ _
+  side {i0} () _ _
+  side {i1} () _ _
+  side {pathP _ _ _} () _ _
+  side {plam _} () _ _
+  side {papp _ _} () _ _
+  side {coe _ _ _ _} () _ _
+  side {hcom _ _ _ _ _ _ _} () _ _
 
 -- uncons reads a ν. A bare constructor is inferred at a dty, and an
 -- applied constructor spine is not inferred.
@@ -529,8 +583,8 @@ ucons-canon (nf-ne ne) _ _ _ = inj₁ (nf-ne (ne-ucons ne))
 ucons-canon nf-ze ⇒-ze c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
 ucons-canon nf-su (⇒-su _) c st = ⊥-elim (rigid-spine h-nat (λ ()) st c)
 ucons-canon nf-one ⇒-one c st = ⊥-elim (rigid-spine h-unit (λ ()) st c)
-ucons-canon nf-lam (⇒-lam _ _ _ _) c st = ⊥-elim (rigid-spine h-pi (λ ()) st c)
-ucons-canon nf-pair (⇒-pair _ _ _) c st = ⊥-elim (rigid-spine h-prod (λ ()) st c)
+ucons-canon nf-lam (⇒-lam _ _ _ _ _) c st = ⊥-elim (rigid-spine h-pi (λ ()) st c)
+ucons-canon nf-pair (⇒-pair _ _ _ _ _) c st = ⊥-elim (rigid-spine h-prod (λ ()) st c)
 ucons-canon nf-unf (⇒-unf _ _ _ us-pair _) _ _ = inj₂ (_ , ι-ucons-p)
 ucons-canon nf-unf (⇒-unf _ _ _ us-id _) _ _ = inj₂ (_ , ι-ucons-0)
 ucons-canon nf-unf (⇒-unf _ _ _ us-step _) _ _ = inj₂ (_ , ι-ucons-r)
@@ -552,6 +606,11 @@ ucons-canon nf-f32 (⇒-f32 sh) c st | s-f32ty , h-f32ty =
   ⊥-elim (rigid-spine h-f32ty (λ ()) st c)
 ucons-canon nf-f32 (⇒-f32 sh) c st | s-wbool , h-wbool =
   ⊥-elim (rigid-spine h-wbool (λ ()) st c)
+ucons-canon nf-ivl () _ _
+ucons-canon nf-i0 (⇒-i0 _) c st = ⊥-elim (rigid-spine h-ivl (λ ()) st c)
+ucons-canon nf-i1 (⇒-i1 _) c st = ⊥-elim (rigid-spine h-ivl (λ ()) st c)
+ucons-canon nf-pathP () _ _
+ucons-canon nf-plam () _ _
 
 data IsLam {n} : Tm n → Set where
   is-lam : ∀ {q A t} → IsLam (lam q A t)
@@ -579,7 +638,7 @@ nf-fun nf-empty () _
 nf-fun nf-idt () _
 nf-fun nf-rfl () _
 nf-fun nf-prod () _
-nf-fun nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-pi c
+nf-fun nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-pi c
 ... | ()
 nf-fun nf-nu ()
 nf-fun nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pi c
@@ -587,6 +646,13 @@ nf-fun nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pi c
 nf-fun nf-f32ty () _
 nf-fun nf-wbool () _
 nf-fun nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-pi (λ ()) (λ ()) c)
+nf-fun nf-ivl () _
+nf-fun nf-i0 (⇒-i0 _) c with ≈-shape h-ivl h-pi c
+... | ()
+nf-fun nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-pi c
+... | ()
+nf-fun nf-pathP () _
+nf-fun nf-plam () _
 
 nf-nat-prog : ∀ {σ e P z s u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ nat ⊣ u →
@@ -597,9 +663,9 @@ nf-nat-prog (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-nat D)
 nf-nat-prog (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
 nf-nat-prog nf-ze _ = inj₂ (_ , ιz)
 nf-nat-prog nf-su _ = inj₂ (_ , ιs)
-nf-nat-prog nf-lam (⇐-conv (⇒-lam _ _ _ _) c) with ≈-shape h-pi h-nat c
+nf-nat-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-nat c
 ... | ()
-nf-nat-prog nf-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-nat h-pi c
+nf-nat-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-nat h-pi c
 ... | ()
 nf-nat-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-nat h-idt c
 ... | ()
@@ -613,9 +679,9 @@ nf-nat-prog nf-empty (⇐-conv () _)
 nf-nat-prog nf-idt (⇐-conv () _)
 nf-nat-prog nf-rfl (⇐-conv () _)
 nf-nat-prog nf-prod (⇐-conv () _)
-nf-nat-prog nf-pair (⇐-conv (⇒-pair _ _ _) c) with ≈-shape h-prod h-nat c
+nf-nat-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-nat c
 ... | ()
-nf-nat-prog nf-pair (⇐-pair c _ _ _) with ≈-shape h-nat h-prod c
+nf-nat-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-nat h-prod c
 ... | ()
 nf-nat-prog nf-nu (⇐-conv () _)
 nf-nat-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-nat c
@@ -636,6 +702,15 @@ nf-nat-prog nf-f32ty (⇐-conv () _)
 nf-nat-prog nf-wbool (⇐-conv () _)
 nf-nat-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
   ⊥-elim (F32-≠shape sh h-nat (λ ()) (λ ()) c)
+nf-nat-prog nf-ivl (⇐-conv () _)
+nf-nat-prog nf-i0 (⇐-conv (⇒-i0 _) c) with ≈-shape h-ivl h-nat c
+... | ()
+nf-nat-prog nf-i1 (⇐-conv (⇒-i1 _) c) with ≈-shape h-ivl h-nat c
+... | ()
+nf-nat-prog nf-pathP (⇐-conv () _)
+nf-nat-prog nf-plam (⇐-conv () _)
+nf-nat-prog nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-nat h-pathP c
+... | ()
 
 nf-unit-prog : ∀ {σ e P t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ unit ⊣ u →
@@ -649,9 +724,9 @@ nf-unit-prog nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-unit c
 ... | ()
 nf-unit-prog nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-unit c
 ... | ()
-nf-unit-prog nf-lam (⇐-conv (⇒-lam _ _ _ _) c) with ≈-shape h-pi h-unit c
+nf-unit-prog nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-unit c
 ... | ()
-nf-unit-prog nf-lam (⇐-lam _ c _ _ _ _) with ≈-shape h-unit h-pi c
+nf-unit-prog nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-unit h-pi c
 ... | ()
 nf-unit-prog nf-rfl (⇐-refl c _ _) with ≈-shape h-unit h-idt c
 ... | ()
@@ -663,9 +738,9 @@ nf-unit-prog nf-empty (⇐-conv () _)
 nf-unit-prog nf-idt (⇐-conv () _)
 nf-unit-prog nf-rfl (⇐-conv () _)
 nf-unit-prog nf-prod (⇐-conv () _)
-nf-unit-prog nf-pair (⇐-conv (⇒-pair _ _ _) c) with ≈-shape h-prod h-unit c
+nf-unit-prog nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-unit c
 ... | ()
-nf-unit-prog nf-pair (⇐-pair c _ _ _) with ≈-shape h-unit h-prod c
+nf-unit-prog nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-unit h-prod c
 ... | ()
 nf-unit-prog nf-nu (⇐-conv () _)
 nf-unit-prog nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-unit c
@@ -686,6 +761,15 @@ nf-unit-prog nf-f32ty (⇐-conv () _)
 nf-unit-prog nf-wbool (⇐-conv () _)
 nf-unit-prog nf-f32 (⇐-conv (⇒-f32 sh) c) =
   ⊥-elim (F32-≠shape sh h-unit (λ ()) (λ ()) c)
+nf-unit-prog nf-ivl (⇐-conv () _)
+nf-unit-prog nf-i0 (⇐-conv (⇒-i0 _) c) with ≈-shape h-ivl h-unit c
+... | ()
+nf-unit-prog nf-i1 (⇐-conv (⇒-i1 _) c) with ≈-shape h-ivl h-unit c
+... | ()
+nf-unit-prog nf-pathP (⇐-conv () _)
+nf-unit-prog nf-plam (⇐-conv () _)
+nf-unit-prog nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-unit h-pathP c
+... | ()
 
 nf-eq-prog : ∀ {σ eq E A l r P t u} →
   Nf σ evid eq → σ , ε ⊢[ evid ] eq ⇒ E ⊣ u →
@@ -700,7 +784,7 @@ nf-eq-prog nf-su (⇒-su _) c with ≈-shape h-nat h-idt c
 ... | ()
 nf-eq-prog nf-one ⇒-one c with ≈-shape h-unit h-idt c
 ... | ()
-nf-eq-prog nf-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-idt c
+nf-eq-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-idt c
 ... | ()
 nf-eq-prog nf-typ () _
 nf-eq-prog nf-pi () _
@@ -709,7 +793,7 @@ nf-eq-prog nf-unit () _
 nf-eq-prog nf-empty () _
 nf-eq-prog nf-idt () _
 nf-eq-prog nf-prod () _
-nf-eq-prog nf-pair (⇒-pair _ _ _) c with ≈-shape h-prod h-idt c
+nf-eq-prog nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-idt c
 ... | ()
 nf-eq-prog nf-nu ()
 nf-eq-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-idt c
@@ -717,6 +801,13 @@ nf-eq-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-idt c
 nf-eq-prog nf-f32ty () _
 nf-eq-prog nf-wbool () _
 nf-eq-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-idt (λ ()) (λ ()) c)
+nf-eq-prog nf-ivl () _
+nf-eq-prog nf-i0 (⇒-i0 _) c with ≈-shape h-ivl h-idt c
+... | ()
+nf-eq-prog nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-idt c
+... | ()
+nf-eq-prog nf-pathP () _
+nf-eq-prog nf-plam () _
 
 nf-prod-prog : ∀ {σ e E A B t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
@@ -731,7 +822,7 @@ nf-prod-prog nf-su (⇒-su _) c with ≈-shape h-nat h-prod c
 ... | ()
 nf-prod-prog nf-one ⇒-one c with ≈-shape h-unit h-prod c
 ... | ()
-nf-prod-prog nf-lam (⇒-lam _ _ _ _) c with ≈-shape h-pi h-prod c
+nf-prod-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-prod c
 ... | ()
 nf-prod-prog nf-typ () _
 nf-prod-prog nf-pi () _
@@ -747,6 +838,115 @@ nf-prod-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-prod c
 nf-prod-prog nf-f32ty () _
 nf-prod-prog nf-wbool () _
 nf-prod-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-prod (λ ()) (λ ()) c)
+nf-prod-prog nf-ivl () _
+nf-prod-prog nf-i0 (⇒-i0 _) c with ≈-shape h-ivl h-prod c
+... | ()
+nf-prod-prog nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-prod c
+... | ()
+nf-prod-prog nf-pathP () _
+nf-prod-prog nf-plam () _
+
+nf-path-prog : ∀ {σ p E A a0 a1 r u} →
+  Nf σ evid p → σ , ε ⊢[ evid ] p ⇒ E ⊣ u →
+  σ ⊢[ spec ] E ≈ pathP A a0 a1 → Prog {σ} (papp p r)
+nf-path-prog (nf-ne ne) D _ = ⊥-elim (ne-untyped-⇒ ne D)
+nf-path-prog (nf-ctor sp) D c = ⊥-elim (ctor-≠shape sp D h-pathP c)
+nf-path-prog (nf-dty sp) D _ = ⊥-elim (dty-no-⇒ sp D)
+nf-path-prog nf-plam _ _ = inj₂ (_ , pβ)
+nf-path-prog nf-ze ⇒-ze c with ≈-shape h-nat h-pathP c
+... | ()
+nf-path-prog nf-su (⇒-su _) c with ≈-shape h-nat h-pathP c
+... | ()
+nf-path-prog nf-one ⇒-one c with ≈-shape h-unit h-pathP c
+... | ()
+nf-path-prog nf-lam (⇒-lam _ _ _ _ _) c with ≈-shape h-pi h-pathP c
+... | ()
+nf-path-prog nf-typ () _
+nf-path-prog nf-pi () _
+nf-path-prog nf-nat () _
+nf-path-prog nf-unit () _
+nf-path-prog nf-empty () _
+nf-path-prog nf-idt () _
+nf-path-prog nf-rfl () _
+nf-path-prog nf-prod () _
+nf-path-prog nf-pair (⇒-pair _ _ _ _ _) c with ≈-shape h-prod h-pathP c
+... | ()
+nf-path-prog nf-nu ()
+nf-path-prog nf-unf (⇒-unf _ _ _ _ _) c with ≈-shape h-nu h-pathP c
+... | ()
+nf-path-prog nf-f32ty () _
+nf-path-prog nf-wbool () _
+nf-path-prog nf-f32 (⇒-f32 sh) c = ⊥-elim (F32-≠shape sh h-pathP (λ ()) (λ ()) c)
+nf-path-prog nf-ivl () _
+nf-path-prog nf-i0 (⇒-i0 _) c with ≈-shape h-ivl h-pathP c
+... | ()
+nf-path-prog nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-pathP c
+... | ()
+nf-path-prog nf-pathP () _
+
+-- Closed normal terms of interval sort I are i0 or i1.
+nf-ivl-end : ∀ {σ r u} →
+  Nf σ evid r → σ , ε ⊢[ evid ] r ⇐ ivl ⊣ u →
+  (r ≡ i0) ⊎ (r ≡ i1)
+nf-ivl-end _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-ivl D)
+nf-ivl-end (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
+nf-ivl-end (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-ivl D)
+nf-ivl-end (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
+nf-ivl-end nf-i0 _ = inj₁ refl
+nf-ivl-end nf-i1 _ = inj₂ refl
+nf-ivl-end nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-ivl c
+... | ()
+nf-ivl-end nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-ivl c
+... | ()
+nf-ivl-end nf-one (⇐-conv ⇒-one c) with ≈-shape h-unit h-ivl c
+... | ()
+nf-ivl-end nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-ivl c
+... | ()
+nf-ivl-end nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-ivl h-pi c
+... | ()
+nf-ivl-end nf-rfl (⇐-refl c _ _) with ≈-shape h-ivl h-idt c
+... | ()
+nf-ivl-end nf-rfl (⇐-conv () _)
+nf-ivl-end nf-typ (⇐-conv () _)
+nf-ivl-end nf-pi (⇐-conv () _)
+nf-ivl-end nf-nat (⇐-conv () _)
+nf-ivl-end nf-unit (⇐-conv () _)
+nf-ivl-end nf-empty (⇐-conv () _)
+nf-ivl-end nf-idt (⇐-conv () _)
+nf-ivl-end nf-prod (⇐-conv () _)
+nf-ivl-end nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-ivl c
+... | ()
+nf-ivl-end nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-ivl h-prod c
+... | ()
+nf-ivl-end nf-nu (⇐-conv () _)
+nf-ivl-end nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-ivl c
+... | ()
+nf-ivl-end nf-unf (⇐-unf _ _ c _ refl _ _ _) with ≈-shape h-ivl h-nu c
+... | ()
+nf-ivl-end nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
+nf-ivl-end nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-ivl h-nu c
+... | ()
+nf-ivl-end nf-unf (⇐-unfRA _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
+nf-ivl-end nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
+nf-ivl-end nf-unf (⇐-unfC _ cT st _ _ _) =
+  ⊥-elim (rigid-spine h-ivl (λ ()) st cT)
+nf-ivl-end nf-f32ty (⇐-conv () _)
+nf-ivl-end nf-wbool (⇐-conv () _)
+nf-ivl-end nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-ivl (λ ()) (λ ()) c)
+nf-ivl-end nf-ivl (⇐-conv () _)
+nf-ivl-end nf-pathP (⇐-conv () _)
+nf-ivl-end nf-plam (⇐-conv () _)
+nf-ivl-end nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-ivl h-pathP c
+... | ()
+
+coe-opp-prog : ∀ {σ r s A e} → OppEnd r s → Kan σ A → Prog {σ} (coe r s A e)
+coe-opp-prog opp (kan-base cb) = inj₂ (_ , ι-coe-base opp cb)
+coe-opp-prog opp (kan-prod _ _) = inj₂ (_ , ι-coe-prod opp)
+coe-opp-prog opp (kan-pi _ _ _) = inj₂ (_ , ι-coe-pi opp)
 
 -- The j-th branch term, including a skipped arm: both brs-∷ and
 -- brs-skip keep the term in the list.
@@ -803,9 +1003,9 @@ mdata-canon {di = di} {ps = ps} {is = is} nf-su (⇒-su _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nat (≈-sym c))
 mdata-canon {di = di} {ps = ps} {is = is} nf-one ⇒-one c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-unit (≈-sym c))
-mdata-canon {di = di} {ps = ps} {is = is} nf-lam (⇒-lam _ _ _ _) c _ _ =
+mdata-canon {di = di} {ps = ps} {is = is} nf-lam (⇒-lam _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-pi (≈-sym c))
-mdata-canon {di = di} {ps = ps} {is = is} nf-pair (⇒-pair _ _ _) c _ _ =
+mdata-canon {di = di} {ps = ps} {is = is} nf-pair (⇒-pair _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-prod (≈-sym c))
 mdata-canon {di = di} {ps = ps} {is = is} nf-unf (⇒-unf _ _ _ _ _) c _ _ =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-nu (≈-sym c))
@@ -825,15 +1025,23 @@ mdata-canon {di = di} {ps = ps} {is = is} nf-f32 (⇒-f32 sh) c _ _ | s-f32ty , 
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-f32ty (≈-sym c))
 mdata-canon {di = di} {ps = ps} {is = is} nf-f32 (⇒-f32 sh) c _ _ | s-wbool , h-wbool =
   ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-wbool (≈-sym c))
+mdata-canon nf-ivl () _ _ _
+mdata-canon {di = di} {ps = ps} {is = is} nf-i0 (⇒-i0 _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-ivl (≈-sym c))
+mdata-canon {di = di} {ps = ps} {is = is} nf-i1 (⇒-i1 _) c _ _ =
+  ⊥-elim (≈-Spine-shape dh-dty (Spine-appsFrom (dty di) (ps ++ is)) h-ivl (≈-sym c))
+mdata-canon nf-pathP () _ _ _
+mdata-canon nf-plam () _ _ _
 
 progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
 progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
 
 progress-⇐ (⇐-conv D _) = progress-⇒ D
 progress-⇐ (⇐-ctor sp _ _ _ _ _ _ _ _) = inj₁ (nf-ctor sp)
-progress-⇐ (⇐-lam _ _ _ _ _ _) = inj₁ nf-lam
+progress-⇐ (⇐-lam _ _ _ _ _ _ _) = inj₁ nf-lam
 progress-⇐ (⇐-refl _ _ _) = inj₁ nf-rfl
-progress-⇐ (⇐-pair _ _ _ _) = inj₁ nf-pair
+progress-⇐ (⇐-plam _ _ _ _ _ _) = inj₁ nf-plam
+progress-⇐ (⇐-pair _ _ _ _ _ _) = inj₁ nf-pair
 progress-⇐ (⇐-letp De c _ _ _ _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
 ... | inj₁ nf = nf-prod-prog nf De c
@@ -848,7 +1056,7 @@ progress-⇒ (⇒-var-evid {x = ()} _)
 progress-⇒ ⇒-ze = inj₁ nf-ze
 progress-⇒ (⇒-su D) = inj₁ nf-su
 progress-⇒ ⇒-one = inj₁ nf-one
-progress-⇒ (⇒-lam _ _ _ _) = inj₁ nf-lam
+progress-⇒ (⇒-lam _ _ _ _ _) = inj₁ nf-lam
 progress-⇒ (⇒-app-aff Df c _ _) with progress-⇒ Df
 ... | inj₂ (_ , s) = inj₂ (_ , app-f s)
 ... | inj₁ nf with nf-fun nf Df c
@@ -883,7 +1091,7 @@ progress-⇒ (⇒-mData De c lk _ _ _ _ Bs _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , mData-e s)
 progress-⇒ (⇒-def lk al) = inj₂ (_ , δ lk al)
 progress-⇒ (⇒-ann _ _) = inj₂ (_ , ann-e)
-progress-⇒ (⇒-pair _ _ _) = inj₁ nf-pair
+progress-⇒ (⇒-pair _ _ _ _ _) = inj₁ nf-pair
 progress-⇒ (⇒-letp De c _ _ _ _ _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
 ... | inj₁ nf = nf-prod-prog nf De c
@@ -892,6 +1100,45 @@ progress-⇒ (⇒-ucons D c st) with progress-⇒ D
 ... | inj₂ (_ , s) = inj₂ (_ , ucons-e s)
 ... | inj₁ nf = ucons-canon nf D c st
 progress-⇒ (⇒-f32 _) = inj₁ nf-f32
+progress-⇒ (⇒-i0 _) = inj₁ nf-i0
+progress-⇒ (⇒-i1 _) = inj₁ nf-i1
+progress-⇒ (⇒-papp _ Dp c _ _) with progress-⇒ Dp
+... | inj₂ (_ , s) = inj₂ (_ , papp-p s)
+... | inj₁ nf = nf-path-prog nf Dp c
+progress-⇒ (⇒-coe _ kanA Dr Ds _ _ _ _) with progress-⇐ Dr
+... | inj₂ (_ , sr) = inj₂ (_ , coe-r sr)
+... | inj₁ nfr with nf-ivl-end nfr Dr
+...   | inj₁ refl with progress-⇐ Ds
+...     | inj₂ (_ , ss) = inj₂ (_ , coe-s0 ss)
+...     | inj₁ nfs with nf-ivl-end nfs Ds
+...       | inj₁ refl = inj₂ (_ , ι-coe00)
+...       | inj₂ refl = coe-opp-prog opp-01 kanA
+progress-⇒ (⇒-coe _ kanA Dr Ds _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
+...     | inj₂ (_ , ss) = inj₂ (_ , coe-s1 ss)
+...     | inj₁ nfs with nf-ivl-end nfs Ds
+...       | inj₂ refl = inj₂ (_ , ι-coe11)
+...       | inj₁ refl = coe-opp-prog opp-10 kanA
+progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) with progress-⇐ Dr
+... | inj₂ (_ , sr) = inj₂ (_ , hcom-r sr)
+... | inj₁ nfr with nf-ivl-end nfr Dr
+...   | inj₁ refl with progress-⇐ Ds
+...     | inj₂ (_ , ss) = inj₂ (_ , hcom-s0 ss)
+...     | inj₁ nfs with nf-ivl-end nfs Ds
+...       | inj₁ refl = inj₂ (_ , ι-hcom00)
+...       | inj₂ refl with progress-⇐ Dx
+...         | inj₂ (_ , sx) = inj₂ (_ , hcom-x opp-01 sx)
+...         | inj₁ nfx with nf-ivl-end nfx Dx
+...           | inj₁ refl = inj₂ (_ , ι-hcom01-0)
+...           | inj₂ refl = inj₂ (_ , ι-hcom01-1)
+progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
+...     | inj₂ (_ , ss) = inj₂ (_ , hcom-s1 ss)
+...     | inj₁ nfs with nf-ivl-end nfs Ds
+...       | inj₂ refl = inj₂ (_ , ι-hcom11)
+...       | inj₁ refl with progress-⇐ Dx
+...         | inj₂ (_ , sx) = inj₂ (_ , hcom-x opp-10 sx)
+...         | inj₁ nfx with nf-ivl-end nfx Dx
+...           | inj₁ refl = inj₂ (_ , ι-hcom10-0)
+...           | inj₂ refl = inj₂ (_ , ι-hcom10-1)
 
 ------------------------------------------------------------------------
 -- The same canonical-forms argument for the declarative judgment ⊨,
@@ -916,17 +1163,28 @@ ne-untyped⁰ (ne-rwt ne) (t-rwt Deq _ _) = ne-untyped⊨ ne Deq
 ne-untyped⁰ (ne-mData ne) (t-mData De _ _ _ _ _ _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-letp ne) (t-letp De _) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-ucons ne) (t-ucons Ds _ _) = ne-untyped⊨ ne Ds
+ne-untyped⁰ (ne-papp ne) (t-papp Dp _) = ne-untyped⊨ ne Dp
+ne-untyped⁰ (ne-coe-r ne) (t-coe _ Dr _ _ _) = ne-untyped⊨ ne Dr
+ne-untyped⁰ (ne-coe-s0 ne) (t-coe _ _ Ds _ _) = ne-untyped⊨ ne Ds
+ne-untyped⁰ (ne-coe-s1 ne) (t-coe _ _ Ds _ _) = ne-untyped⊨ ne Ds
+ne-untyped⁰ (ne-hcom-r ne) (t-hcom Dr _ _ _ _ _ _ _ _) = ne-untyped⊨ ne Dr
+ne-untyped⁰ (ne-hcom-s0 ne) (t-hcom _ Ds _ _ _ _ _ _ _) = ne-untyped⊨ ne Ds
+ne-untyped⁰ (ne-hcom-s1 ne) (t-hcom _ Ds _ _ _ _ _ _ _) = ne-untyped⊨ ne Ds
+ne-untyped⁰ (ne-hcom-x _ ne) (t-hcom _ _ _ Dx _ _ _ _ _) = ne-untyped⊨ ne Dx
 ne-untyped⁰ (ne-foreign ()) (t-unf _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfG _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfR _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) t-ze
 ne-untyped⁰ (ne-foreign ()) (t-su _)
 ne-untyped⁰ (ne-foreign ()) t-one
-ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _)
+ne-untyped⁰ (ne-foreign ()) (t-lam _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-rfl _)
 ne-untyped⁰ (ne-foreign ()) (t-ann _ _)
-ne-untyped⁰ (ne-foreign ()) (t-pair _ _)
+ne-untyped⁰ (ne-foreign ()) (t-pair _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-f32 _)
+ne-untyped⁰ (ne-foreign ()) t-i0
+ne-untyped⁰ (ne-foreign ()) t-i1
+ne-untyped⁰ (ne-foreign ()) (t-plam _ _ _)
 
 -- t-ctor is the one rule whose subject is a variable: the term must
 -- then be a constructor spine.
@@ -958,7 +1216,7 @@ Empty-nf⊨ (nf-ctor sp) (conv D c) with ctor-inv sp D
 Empty-nf⊨ (nf-dty sp) (conv D _) = dty-no⊨ sp D
 Empty-nf⊨ nf-typ (conv (t-ctor () _) _)
 Empty-nf⊨ nf-pi (conv (t-ctor () _) _)
-Empty-nf⊨ nf-lam (conv (t-lam _ _ _ _) c) with ≈-shape h-pi h-empty c
+Empty-nf⊨ nf-lam (conv (t-lam _ _ _ _ _) c) with ≈-shape h-pi h-empty c
 ... | ()
 Empty-nf⊨ nf-lam (conv (t-ctor () _) _)
 Empty-nf⊨ nf-nat (conv (t-ctor () _) _)
@@ -978,7 +1236,7 @@ Empty-nf⊨ nf-rfl (conv (t-rfl _) c) with ≈-shape h-idt h-empty c
 ... | ()
 Empty-nf⊨ nf-rfl (conv (t-ctor () _) _)
 Empty-nf⊨ nf-prod (conv (t-ctor () _) _)
-Empty-nf⊨ nf-pair (conv (t-pair _ _) c) with ≈-shape h-prod h-empty c
+Empty-nf⊨ nf-pair (conv (t-pair _ _ _ _) c) with ≈-shape h-prod h-empty c
 ... | ()
 Empty-nf⊨ nf-pair (conv (t-ctor () _) _)
 Empty-nf⊨ nf-nu (conv (t-ctor () _) _)
@@ -994,6 +1252,17 @@ Empty-nf⊨ nf-wbool (conv (t-ctor () _) _)
 Empty-nf⊨ nf-f32 (conv (t-f32 sh) c) =
   ⊥-elim (F32⊨-≠shape sh h-empty (λ ()) (λ ()) c)
 Empty-nf⊨ nf-f32 (conv (t-ctor () _) _)
+Empty-nf⊨ nf-ivl (conv (t-ctor () _) _)
+Empty-nf⊨ nf-i0 (conv t-i0 c) with ≈-shape h-ivl h-empty c
+... | ()
+Empty-nf⊨ nf-i0 (conv (t-ctor () _) _)
+Empty-nf⊨ nf-i1 (conv t-i1 c) with ≈-shape h-ivl h-empty c
+... | ()
+Empty-nf⊨ nf-i1 (conv (t-ctor () _) _)
+Empty-nf⊨ nf-pathP (conv (t-ctor () _) _)
+Empty-nf⊨ nf-plam (conv (t-plam _ _ _) c) with ≈-shape h-pathP h-empty c
+... | ()
+Empty-nf⊨ nf-plam (conv (t-ctor () _) _)
 
 ------------------------------------------------------------------------
 -- Preservation. A corollary of Muro.Typing.pres. The step keeps the
