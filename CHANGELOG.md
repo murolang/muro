@@ -1,13 +1,20 @@
 # Changelog
 
-## 0.29.15
+## 0.29.16
 
 The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
 
 - **Outline (`lib/muro/emit.ex`).** `Muro.Emit.outline(:elixir, book, path)` builds the class-attribute block and the load-time pattern helpers from `active_class_plans/2`, the same list `emit_module/3` passes to `class_attr_block/1` and `extras_source/1`. A hot, needle, or class scan outlines. `drop_folded_internals/5` removes a folded-away internal run from `outline.clauses`, so those clauses are the clauses the module defines.
-- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. An unsigned `shli` or `shri` with a constant amount below the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
+- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. A closed unsigned `shli` or `shri` is that integer. An open unsigned value shifted by a constant amount from 1 to one less than the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. A shift by 0 is the value. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
 - **Tests (`test/muro_emit_elixir_perf_test.exs`).** The outline of a hot scan, a needle and class scan, and a folded internal run succeeds, and its clauses are the clauses of the emitted module. Closed `remi`, `addc`, `subc`, and `mulc` fold, including `:none` on overflow, and a closed `I64` operation stays a `Muro.Word` call.
-- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.15. `emit-examples.digest` is regenerated for the headers carrying 0.29.15.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
+
+## 0.29.15
+
+Adds `examples/dijkstra.muro`, a proved implementation of Dijkstra's shortest-path algorithm on directed graphs with `Nat` edge weights (`List Edge`), using the pairing-heap priority queue in `std:pq.muro`. The public `run` operations are `dijkstra`, `shortestDist`, `distOf`, `pathWeight`, `edgeFrom`, `edgeTo`, `edgeWeight`, and `sampleGraph`, all first-order and structurally recursive with no axioms.
+
+- **Checked reachability and optimality evidence (`examples/dijkstra.muro`).** For any graph `g` and source `src`, proves reachability (`dijkstra-reach`, `dijkstra-reach-spec`: every finite computed distance `just d` is witnessed by a valid directed path `p` from `src` in `g` with `pathWeight p ≡ d`), optimality (`dijkstra-optimal`, `dijkstra-optimal-le`: for every valid path `p` from `src` to `t`, `distOf t (dijkstra g src)` is finite and satisfies `Le d (pathWeight p)`), and corollaries `dijkstra-unreachable` and `dijkstra-src-zero`, together with closed equations (`sample-dist-0` through `sample-dist-4`, `sample-dist-5-unreach`, `emptyGraph-dist-src`, and `emptyGraph-dist-other`).
+- **Tests, documentation, and digest (`test/muro_dijkstra_test.exs`, `test/muro_emit_bend_live_test.exs`, `manual/examples.md`, `test/fixtures/emit-examples.digest`).** Covers ties, unreachable nodes, zero-weight edges and cycles, self-loops, parallel edges, large weights, randomized small graphs checked against Bellman-Ford, downstream proof consumption, refusal cases, and C/Rust/ExUnit emission; documents the example in [Examples](manual/examples.md#dijkstramuro); and regenerates `emit-examples.digest` to include `examples/dijkstra.muro` and the headers carrying 0.29.15.
 
 ## 0.29.14
 
