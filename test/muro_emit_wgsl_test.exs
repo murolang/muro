@@ -927,6 +927,7 @@ defmodule Muro.EmitWgslTest do
       )
 
     assert status == 0, out
+    cargo_check_crate(dir)
   end
 
   test "duplicate parameters and underscore scalars emit distinct Params fields and valid host signatures" do
@@ -1045,6 +1046,59 @@ defmodule Muro.EmitWgslTest do
       )
 
     assert status == 0, out
+    cargo_check_crate(dir)
+  end
+
+  test "input-dispatched kernels assert lengths of active uploaded vectors with distinct length syntax" do
+    dir = tmp("difflen")
+    muro_path = Path.join(dir, "difflen.muro")
+    File.write!(muro_path, diff_len_syntax_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    for name <- ~w(zipPlusZero foldPlusZero foldPlusZeroRight zipAliasLit foldAliasLit) do
+      assert lib =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], ys: &[f32])"
+      assert lib =~ ~s[assert_eq!(ys.len(), xs.len(), "#{name}: input lengths differ");]
+    end
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate(dir)
+  end
+
+  test "Rust prelude variants and crate-root const names are freshened as host parameters" do
+    dir = tmp("hostreserved")
+    muro_path = Path.join(dir, "hostreserved.muro")
+    File.write!(muro_path, host_reserved_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~ "pub fn pErr(gpu: &Gpu, Err_1: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![f32_word(Err_1)],"
+
+    assert lib =~
+             "pub fn pPrelude(gpu: &Gpu, Ok_1: f32, Err_1: f32, Some_1: f32, None_1: f32, xs: &[f32])"
+
+    assert lib =~
+             "pub fn pCrateConstsF32(gpu: &Gpu, WORKGROUP_1: f32, MAX_GROUPS_1: f32, POLL_STEP_MS_1: f32, POLL_BUDGET_MS_1: f32, LAST_NONZERO_FOR_TEST_1: f32, LAST_NONZERO_SCAN_FOR_TEST_1: f32, LAST_NONZERO_SCAN_ADD_FOR_TEST_1: f32, xs: &[f32])"
+
+    assert lib =~
+             "pub fn pCrateConstsU32(gpu: &Gpu, WORKGROUP_1: u32, MAX_GROUPS_1: u32, POLL_STEP_MS_1: u32, POLL_BUDGET_MS_1: u32, xs: &[u32])"
+
+    assert lib =~ "pub fn pReservedVec(gpu: &Gpu, Err_1: &[f32], WORKGROUP_1: &[f32])"
+
+    assert lib =~
+             ~s[assert_eq!(WORKGROUP_1.len(), Err_1.len(), "pReservedVec: input lengths differ");]
+
+    assert lib =~ "inputs: vec![f32_words(Err_1), f32_words(WORKGROUP_1)],"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate(dir)
   end
 
   test "substitution renames a binder that is free in the substitute" do
@@ -2091,6 +2145,116 @@ defmodule Muro.EmitWgslTest do
       λ (-n : Nat) → λ (+unused : Vec F32 n) → λ (xs : Vec F32 n) →
         gmap F32 F32 n (λ (x : F32) → x) xs
     """
+  end
+
+  defp diff_len_syntax_book do
+    """
+    import "std:gpu.muro"
+
+    def Four : run Nat := 4
+
+    def zipPlusZero : run Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def foldPlusZero : run Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def foldPlusZeroRight : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 (plus 0 n)) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def zipAliasLit : run Π (xs : Vec F32 Four) → Π (ys : Vec F32 4) → Vec F32 4 :=
+      λ (xs : Vec F32 Four) → λ (ys : Vec F32 4) →
+        gzip F32 F32 F32 4 xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def foldAliasLit : run Π (xs : Vec F32 Four) → Π (ys : Vec F32 4) → Vec F32 4 :=
+      λ (xs : Vec F32 Four) → λ (ys : Vec F32 4) →
+        gfold2 4 xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+    """
+  end
+
+  defp host_reserved_book do
+    """
+    import "std:gpu.muro"
+
+    def pErr : run Π (+Err : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+Err : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd Err x) xs
+
+    def pPrelude : run Π (+Ok : F32) → Π (+Err : F32) → Π (+Some : F32) → Π (+None : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+Ok : F32) → λ (+Err : F32) → λ (+Some : F32) → λ (+None : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd Ok Err) (fadd (fadd Some None) x)) xs
+
+    def pCrateConstsF32 : run Π (+WORKGROUP : F32) → Π (+MAX_GROUPS : F32) → Π (+POLL_STEP_MS : F32) → Π (+POLL_BUDGET_MS : F32) → Π (+LAST_NONZERO_FOR_TEST : F32) → Π (+LAST_NONZERO_SCAN_FOR_TEST : F32) → Π (+LAST_NONZERO_SCAN_ADD_FOR_TEST : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+WORKGROUP : F32) → λ (+MAX_GROUPS : F32) → λ (+POLL_STEP_MS : F32) → λ (+POLL_BUDGET_MS : F32) → λ (+LAST_NONZERO_FOR_TEST : F32) → λ (+LAST_NONZERO_SCAN_FOR_TEST : F32) → λ (+LAST_NONZERO_SCAN_ADD_FOR_TEST : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) →
+          fadd (fadd (fadd WORKGROUP MAX_GROUPS) (fadd POLL_STEP_MS POLL_BUDGET_MS))
+            (fadd (fadd LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST) (fadd LAST_NONZERO_SCAN_ADD_FOR_TEST x))) xs
+
+    def pCrateConstsU32 : run Π (+WORKGROUP : U32) → Π (+MAX_GROUPS : U32) → Π (+POLL_STEP_MS : U32) → Π (+POLL_BUDGET_MS : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (+WORKGROUP : U32) → λ (+MAX_GROUPS : U32) → λ (+POLL_STEP_MS : U32) → λ (+POLL_BUDGET_MS : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi (addi WORKGROUP MAX_GROUPS) (addi (addi POLL_STEP_MS POLL_BUDGET_MS) x)) xs
+
+    def pReservedVec : run Π (-n : Nat) → Π (Err : Vec F32 n) → Π (WORKGROUP : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (Err : Vec F32 n) → λ (WORKGROUP : Vec F32 n) →
+        gfold2 n Err WORKGROUP (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+    """
+  end
+
+  defp naga_check!(files) do
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  defp cargo_check_crate(dir) do
+    case System.find_executable("cargo") do
+      nil ->
+        :ok
+
+      cargo ->
+        target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+        File.mkdir_p!(target)
+        env = [{"CARGO_TARGET_DIR", target}]
+
+        args =
+          if wgpu_cached?(),
+            do: ["check", "--offline", "--quiet"],
+            else: ["check", "--quiet"]
+
+        {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
+        assert status == 0, out
+    end
+  end
+
+  defp wgpu_cached? do
+    home = System.get_env("CARGO_HOME") || Path.join(System.user_home!(), ".cargo")
+    cache = Path.join(home, "registry/cache")
+
+    case File.ls(cache) do
+      {:ok, dirs} ->
+        Enum.any?(dirs, fn idx ->
+          File.regular?(Path.join([cache, idx, "wgpu-31.0.1.crate"])) and
+            File.regular?(Path.join([cache, idx, "pollster-0.4.0.crate"]))
+        end)
+
+      _ ->
+        false
+    end
   end
 
   # `let q` in muro_groups is a different function from a loop let.

@@ -3086,8 +3086,8 @@ defmodule Muro.Emit.Wgsl do
     {xn, yn}
   end
 
-  # The host function keeps the source parameter name. This is only the
-  # spelling of the WGSL binding that parameter is uploaded to.
+  # This is only the spelling of the WGSL binding that parameter is uploaded to.
+  # The host function keeps source parameter names except when freshened.
   defp buf_name(name, env) do
     case Map.get(env, :bufs) do
       %{^name => fresh} -> fresh

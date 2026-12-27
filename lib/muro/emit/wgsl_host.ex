@@ -954,9 +954,13 @@ defmodule Muro.Emit.WgslHost do
     Enum.map_join(ks, "\n\n", &kernel/1)
   end
 
-  @host_reserved MapSet.new(
-                   ~w(gpu muro_n muro_job run f32_word f32_words word_f32 words_f32 Ok Some None)
-                 )
+  @host_reserved MapSet.new(~w(
+                   gpu muro_n muro_job run f32_word f32_words word_f32 words_f32
+                   Ok Err Some None
+                   WORKGROUP MAX_GROUPS POLL_STEP_MS POLL_BUDGET_MS
+                   LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST
+                   LAST_NONZERO_SCAN_ADD_FOR_TEST
+                 ))
 
   defp kernel(k) do
     {params, rust_by_id} = assign_host_params(k.sig)
@@ -1082,14 +1086,15 @@ defmodule Muro.Emit.WgslHost do
           %{role: :vec, id: id} when id == disp_id ->
             []
 
-          %{role: :vec, rust: rust, len_ref: len_ref}
-          when not is_nil(len_ref) and len_ref == disp_entry.len_ref ->
-            [
-              "    assert_eq!(#{rust}.len(), #{disp_entry.rust}.len(), \"#{k.name}: input lengths differ\");"
-            ]
-
-          %{role: :vec, id: id, rust: rust} ->
-            if MapSet.member?(uploaded_ids, id), do: [], else: ["    let _ = #{rust};"]
+          %{role: :vec, id: id, rust: rust, len_ref: len_ref} ->
+            if MapSet.member?(uploaded_ids, id) or
+                 (not is_nil(len_ref) and len_ref == disp_entry.len_ref) do
+              [
+                "    assert_eq!(#{rust}.len(), #{disp_entry.rust}.len(), \"#{k.name}: input lengths differ\");"
+              ]
+            else
+              ["    let _ = #{rust};"]
+            end
 
           %{role: :nat, rust: rust} ->
             ["    let _ = #{rust};"]
