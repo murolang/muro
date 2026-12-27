@@ -1,13 +1,22 @@
 # Changelog
 
-## 0.29.19
+## 0.29.21
 
 `muro lower --from beam` checks `handle_info/2`, `send_after` timers, callback timeouts, and several named servers. This is bounded model checking of the lowered terms, not a proof.
 
 - **Effects as data (`lib/muro/beam/lower.ex`, `lib/muro/beam/runtime.muro`, `lib/muro/beam/reader.ex`).** A lowered callback stays a pure Muro term checked by `Muro.Check.check_sig/2`. `gen_server` / `GenServer` cast and call, `send` / `!`, and `send_after` return as data (`b_step_fx` or `b_suspend` plus a continuation). `self/0` is a pid token for the server running the callback. `call/3` is accepted only with literal `infinity`. `send/3` and `send_after/4` options, monitors, `receive`, and `spawn` stay refused. User `handle_info/2` is kept. The injected `GenServer` default is still skipped. Timeout and stop return tuples are accepted. `{noreply, ...}` from `handle_call/3` and `{continue, ...}` stay refused.
 - **Mailbox explorer (`lib/muro/beam/world.ex`, `lib/muro/beam/spec.ex`, `lib/muro/beam.ex`).** A spec may start several named servers. Client steps `{:info, msg}`, `{:info, server, msg}`, `{:call, server, msg}`, and `{:cast, server, msg}` enqueue on that server. A call inside a callback blocks the caller until the reply, so a call cycle is a shortest-trace violation `deadlock (...)`. A `send_after` message may arrive at any later point and is delivered before a run is complete. An integer timeout (including 0) is a `:timeout` info only while that mailbox is empty. `:hibernate` and `infinity` do not arm one. A negative time is `negative timeout`. A send to an unknown name is `no server registered as ...`. A send to a stopped server is `server NAME is down`. Pure one-server `init` / `handle_call` / `handle_cast` modules, including hot upgrade, stay on the previous explorer. Upgrade together with `handle_info`, timers, or several servers is refused.
 - **Fixtures and manual (`test/fixtures/beam/`, `test/muro_beam_test.exs`, `manual/beam.md`).** A release timer that arms itself again drives the counter negative. Two servers that call each other deadlock. Two pickers that check stock and then reserve lose a unit. Passing variants cover a one-shot timer, a call that replies without calling back, and one atomic reserve. Pure `handle_info/2` returns are compared with the BEAM VM.
-- **Pins** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`). The package pin is 0.29.19.
+- **Pins** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`). The package pin is 0.29.21.
+
+## 0.29.19
+
+`--backend rust` avoids `Arc` allocation on recursive boxed data types that are never shared or cloned in the book.
+
+- **Unshared recursive representation (`lib/muro/emit/rust.ex`, `manual/rust.md`).** A strongly connected component of recursive boxed data types whose values are never cloned by any run (including through containers, pairs, stream seeds/captures, non-borrowed `sliceFold` captures, or cloned erased values) is emitted as `Option<Box<muro__node_<T>>>` instead of `Arc<muro__node_<T>>`, keeping `Send + Sync + 'static` and zero `unsafe`. When such a type has a unique fieldless constructor (such as `nil` or `leaf`), that constructor collapses to `None` with zero heap allocations. Recursive types that are shared or cloned stay on `Arc`. See [Rust](manual/rust.md).
+- **In-place `Box` reuse and pair moves (`lib/muro/emit/rust.ex`).** Pattern matching on an unshared recursive value moves out of the `Box` and reuses its allocation in place for at most one rebuilt constructor of the same type on each mutually exclusive execution path, using a `muro__hole` sentinel only on types where reuse occurs. Pair destructuring (`let (a, b) = p in ...`) moves both components out of `muro__Pair` so uniquely owned values unwrap without cloning.
+- **Iterative stack-safe traits (`lib/muro/emit/rust.ex`).** Unshared recursive types emit iterative `Drop`, `Clone`, `PartialEq`, and `Debug` implementations (with `PartialEq` and `Debug` borrowing nodes directly without cloning and single-child linear lists dropping and comparing without allocating a work stack), preserving exact equality and 1024-byte capped `Debug` formatting on deep values.
+- **Tests, pins, and digest (`test/muro_emit_rust_owned_cyclic_test.exs`, `test/muro_emit_rust_arc_send_sync_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, `test/fixtures/emit-examples.digest`).** Covers zero-allocation `nil`, in-place and nested match reuse, zero leaks, 100,000-node iterative `Clone`/`PartialEq`/`Debug`/`Drop` on a 256 KB stack, shared `Arc` DAGs, transitive container/erasure sharing, `sliceFold` capture sharing, two fieldless constructors, mutual recursion with pairs, `--runtime-module` compatibility, and `rust-test`; updates package pins to 0.29.19 and regenerates `emit-examples.digest`.
 
 ## 0.29.18
 
