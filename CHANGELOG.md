@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.14
+
+The Elixir emitter caches compiled `:binary` patterns at module load time, folds closed unsigned word operations at emit time, and drops provably redundant 64-bit masks while preserving exact unsigned wrap-around semantics (#537).
+
+- **Precompiled binary patterns (`lib/muro/emit.ex`, `lib/muro/emit/fold_fast.ex`, `lib/muro/emit/helpers.ex`).** Needle scans (`Muro.Emit.FoldFast` border automata such as `crlfFold`), class scans (`muro_cls_pat_*`, alongside the short-input `muro_cls_scan_*` guard scanner), and hot-byte skips (`muro_hot_pat_*`) compile their `:binary.compile_pattern/1` terms once in an `@on_load :muro_init_pats` hook into `:persistent_term` and read them through `@compile {:inline, ...}` helpers (`muro_needle_pat_*`, `muro_cls_pat_*`, `muro_hot_pat_*`). Duplicate needle patterns within a module share one entry. `Muro.Emit.Helpers` reserves `muro_init_pats` and `muro_needle_pat_N` against colliding run names.
+- **Constant folding of unsigned words (`lib/muro/emit.ex`).** Closed `U8`, `U32`, and `U64` arithmetic, bitwise (`noti`, `andi`, `ori`, `xori`), shift (`shli`, `shri`), cast, comparison, division/remainder, and checked operations (including through nullary constant `run` definitions such as `noti leadStop`) fold at emit time using `Muro.Word`. Unused `run internal` nullary constants whose call sites were all folded away are omitted so emitted modules compile cleanly under `--warnings-as-errors`.
+- **Reduced 64-bit bignum masks and digest (`lib/muro/emit.ex`, `test/muro_emit_elixir_perf_test.exs`, `test/muro_emit_fold_fast_test.exs`, `test/fixtures/emit-examples.digest`).** `andi` drops the left mask whenever either operand is already proven within `0..2^w - 1`. Range analysis tracks constant word folds, `FoldFast` needle and class scan results (`{0, 2^64 - 1}`), constant-amount `shli`/`shri`, and inductive in-range accumulators in lifted byte folds. Regenerates `test/fixtures/emit-examples.digest` for the updated Elixir outputs and 0.29.14 headers.
+
 ## 0.29.13
 
 `agda/Muro/DescentWF.agda` (`--safe --without-K`, zero postulates, zero `TERMINATING` pragmas) proves mutual-component and earlier-index descent for the existing `Muro.Check` recursion check and proves that accepted `InWalk` descent under leading `λ` binders induces a well-founded inter-definition call relation (#420):
