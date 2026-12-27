@@ -81,6 +81,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/cshrl/envs/two_state.muro" => "bend: unsupported term in trace-le",
     "examples/cshrl/std/list.muro" => "bend: function f used more than once in map",
     "examples/cshrl/std/stream.muro" => "bend: unsupported stream in tabulate",
+    "examples/dijkstra.muro" => "bend: unsupported match position in distOf",
     "examples/dominance.muro" => "bend: unsupported stream in zeros",
     "examples/dual.muro" => "bend: session in ping",
     "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
