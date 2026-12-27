@@ -563,16 +563,20 @@ defmodule Muro.Lower.RustVerified do
   defp adapt_match(env, scrut, p_scrut, arms, span) do
     ty = scrutinee_ty(env, scrut)
 
-    with :ok <- reject_or_patterns(arms, ty) do
+    with :ok <- scrutinee_operand_error(env, scrut),
+         :ok <- reject_or_patterns(arms, ty) do
       expanded = expand_top_or_arms(arms)
 
       if option_arms?(expanded) do
-        adapt_opt_match(env, p_scrut, expanded, span)
+        adapt_opt_match(env, p_scrut, expanded, span, option_inner(ty))
       else
         adapt_int_match(env, p_scrut, expanded, span, ty)
       end
     end
   end
+
+  defp option_inner({:option, inner}), do: inner
+  defp option_inner(_ty), do: :unknown
 
   # The #544 lowerer type-checks each alternative of an or-pattern from left
   # to right, and stops at the first one that binds (`0 | k`, `k | true`,
@@ -582,8 +586,10 @@ defmodule Muro.Lower.RustVerified do
   # width before `build_int_arms` stops at `_`. `0 | _` is exhaustive, and
   # `build_int_arms` stops at that catch-all. That matches rustc's reachable
   # behavior (later arms are unreachable). The #544 lowerer still emits a
-  # test of those unreachable literals. Patterns this adapter does not
-  # classify may bind, so `pat_binds?` does not treat them as non-binding.
+  # test of those unreachable literals. A later arm is still type-checked:
+  # `0 | _ => 1, true => 2` is a boolean pattern error, not a dropped arm.
+  # Patterns this adapter does not classify may bind, so `pat_binds?` does
+  # not treat them as non-binding.
   defp reject_or_patterns(arms, ty) do
     Enum.reduce_while(arms, :ok, fn %{pat: pat}, :ok ->
       case check_pat(pat, ty) do
@@ -594,7 +600,10 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_pat({:or_pat, subpats, span}, ty) do
-    option? = match?({:option, _}, ty) or option_or?(subpats)
+    # `None` is a real binder on a known non-Option scrutinee (`None | _` on
+    # `u64`). It is Option's nullary constructor only when the scrutinee is
+    # Option, or when the type is still unknown and the or looks like one.
+    option? = match?({:option, _}, ty) or (ty == :unknown and option_or?(subpats))
 
     Enum.reduce_while(subpats, :ok, fn alt, :ok ->
       case check_alt(alt, ty) do
@@ -623,10 +632,25 @@ defmodule Muro.Lower.RustVerified do
   defp check_pat({:variant_tuple_pat, "Option", "Some", subs, span}, {:option, inner}),
     do: check_some_subs(subs, inner, span)
 
-  defp check_pat({:tuple_struct_pat, _, subs, _}, ty), do: check_pats(subs, ty)
-  defp check_pat({:variant_tuple_pat, _, _, subs, _}, ty), do: check_pats(subs, ty)
-  defp check_pat({:tuple_pat, subs, _}, ty), do: check_pats(subs, ty)
-  defp check_pat(_, _ty), do: :ok
+  defp check_pat({:variant_unit_pat, "Option", "None", _}, {:option, _}), do: :ok
+  defp check_pat({:wild, _}, _ty), do: :ok
+  defp check_pat({:ident_pat, _, _}, _ty), do: :ok
+
+  # A top-level boolean, tuple, struct, unit, or variant arm is the same shape
+  # error as that pattern inside an or. `build_int_arms` and `adapt_opt_match`
+  # never see a later arm once a wildcard or an exhaustive or has matched.
+  defp check_pat(pat, ty) do
+    if width_or_option?(ty) do
+      shape_error(pat, ty)
+    else
+      check_pat_rest(pat, ty)
+    end
+  end
+
+  defp check_pat_rest({:tuple_struct_pat, _, subs, _}, ty), do: check_pats(subs, ty)
+  defp check_pat_rest({:variant_tuple_pat, _, _, subs, _}, ty), do: check_pats(subs, ty)
+  defp check_pat_rest({:tuple_pat, subs, _}, ty), do: check_pats(subs, ty)
+  defp check_pat_rest(_, _ty), do: :ok
 
   defp check_pats(pats, ty) do
     Enum.reduce_while(pats, :ok, fn pat, :ok ->
@@ -678,12 +702,18 @@ defmodule Muro.Lower.RustVerified do
   defp optionish_pat?(_), do: false
 
   defp check_pos_int(n, suf, ty, span) do
-    if width_or_option?(ty), do: do_check_pos(n, suf, ty, span), else: :ok
+    if lit_checked?(ty), do: do_check_pos(n, suf, ty, span), else: :ok
   end
 
   defp check_neg_int(n, suf, ty, span) do
-    if width_or_option?(ty), do: do_check_neg(n, suf, ty, span), else: :ok
+    if lit_checked?(ty), do: do_check_neg(n, suf, ty, span), else: :ok
   end
+
+  # `bool` and `()` are not integer widths, but an integer literal against
+  # either is still the #544 "does not match expected type" error. Leaving
+  # them unchecked hands the arm to the verified core, which only says the
+  # program was rejected.
+  defp lit_checked?(ty), do: width_or_option?(ty) or ty in [:bool, :unit]
 
   defp width_or_option?(ty) when ty in @int_widths, do: true
   defp width_or_option?({:option, _}), do: true
@@ -811,19 +841,133 @@ defmodule Muro.Lower.RustVerified do
 
   defp scrutinee_ty(env, scrut), do: expr_ty(env, scrut)
 
+  # The scrutinee is lowered before its arms. A mismatched wrapping or checked
+  # operand is the #544 operand error, reported here so a pattern error does
+  # not hide it. An operand this adapter cannot classify is `:skip`: the
+  # method type stays unknown and the verified core still sees the call.
+  defp scrutinee_operand_error(env, {:paren, inner, _}),
+    do: scrutinee_operand_error(env, inner)
+
+  defp scrutinee_operand_error(env, {:method_call, recv, mname, [arg], _})
+       when mname in [
+              "wrapping_add",
+              "wrapping_sub",
+              "wrapping_mul",
+              "checked_add",
+              "checked_sub",
+              "checked_mul",
+              "checked_div",
+              "checked_rem"
+            ] do
+    case expr_ty(env, recv) do
+      ty when ty in @int_widths ->
+        case check_against(env, arg, ty) do
+          :skip -> :ok
+          other -> other
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp scrutinee_operand_error(_env, _scrut), do: :ok
+
+  defp check_against(env, {:paren, inner, _}, ty), do: check_against(env, inner, ty)
+
+  defp check_against(_env, {:int_lit, n, suf, span}, ty) when is_binary(suf) do
+    case suffix_width(suf) do
+      nil ->
+        unsupported_suffix(suf, span)
+
+      width ->
+        with :ok <- expect_simple(ty, width, span), do: check_pos_range(n, width, span)
+    end
+  end
+
+  defp check_against(_env, {:int_lit, n, nil, span}, ty) when ty in @int_widths,
+    do: check_pos_range(n, ty, span)
+
+  defp check_against(_env, {:neg_lit, n, suf, span}, ty), do: do_check_neg(n, suf, ty, span)
+
+  defp check_against(env, {:var, name, span}, ty) when name != "None" do
+    case lookup_var_ty(env.stack, name) do
+      :unknown -> :skip
+      actual -> expect_simple(ty, actual, span)
+    end
+  end
+
+  defp check_against(_env, _expr, _ty), do: :skip
+
   defp expr_ty(env, {:paren, inner, _}), do: expr_ty(env, inner)
 
   defp expr_ty(env, {:var, name, _}) when name != "None",
     do: lookup_var_ty(env.stack, name)
 
-  # `x.wrapping_add(1)` has the receiver's width when the other operand is an
-  # in-range literal of that width. A mismatched suffix stays unknown so the
-  # pattern check does not hide the operand error.
+  defp expr_ty(_env, {:bool_lit, _, _}), do: :bool
+  defp expr_ty(_env, {:unit_lit, _}), do: :unit
+
+  defp expr_ty(_env, {:int_lit, n, suf, _}) when is_binary(suf) do
+    case suffix_width(suf) do
+      width when width in @int_widths ->
+        if pos_in_range?(n, width), do: width, else: :unknown
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp expr_ty(_env, {:neg_lit, n, "i64", _}) do
+    if neg_in_range?(n), do: :i64, else: :unknown
+  end
+
+  # `if b { x } else { x }` has `x`'s width when `b` is bool and both branches
+  # agree. A non-bool condition stays unknown so this recovery does not hide
+  # the condition error behind a pattern error.
+  defp expr_ty(env, {:if, cond_e, then_b, else_b, _}) do
+    then_ty = expr_ty(env, then_b)
+    else_ty = if is_nil(else_b), do: :unit, else: expr_ty(env, else_b)
+
+    if expr_ty(env, cond_e) == :bool and then_ty != :unknown and then_ty == else_ty do
+      then_ty
+    else
+      :unknown
+    end
+  end
+
+  defp expr_ty(env, {:block, stmts, tail, _}) do
+    case block_ty_env(env, stmts) do
+      {:ok, env2} ->
+        case tail do
+          nil -> :unit
+          expr -> expr_ty(env2, expr)
+        end
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  # `x.wrapping_add(1)` and `x.wrapping_add(y)` have the receiver's width when
+  # the other operand is an in-range literal of that width, or an expression
+  # of that same width. A mismatched operand stays unknown here; the scrutinee
+  # check above reports it before any pattern error.
   defp expr_ty(env, {:method_call, recv, mname, [arg], _})
        when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] do
     case expr_ty(env, recv) do
       ty when ty in @int_widths ->
-        if operand_fits?(arg, ty), do: ty, else: :unknown
+        if operand_compatible?(env, arg, ty), do: ty, else: :unknown
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp expr_ty(env, {:method_call, recv, mname, [arg], _})
+       when mname in ["checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem"] do
+    case expr_ty(env, recv) do
+      ty when ty in @int_widths ->
+        if operand_compatible?(env, arg, ty), do: {:option, ty}, else: :unknown
 
       _ ->
         :unknown
@@ -838,6 +982,27 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp expr_ty(_env, _scrut), do: :unknown
+
+  defp block_ty_env(env, []), do: {:ok, env}
+
+  defp block_ty_env(env, [{:let, {:ident_pat, name, _}, ann, rhs, _} | rest]) do
+    ty = let_binding_ty(env, ann, rhs)
+    block_ty_env(%{env | stack: [{:var, name, ty} | env.stack]}, rest)
+  end
+
+  defp block_ty_env(env, [{:let, {:wild, _}, _ann, _rhs, _} | rest]) do
+    block_ty_env(%{env | stack: [:anon | env.stack]}, rest)
+  end
+
+  defp block_ty_env(env, [{:expr_stmt, _expr, _} | rest]), do: block_ty_env(env, rest)
+  defp block_ty_env(_env, _rest), do: :unknown
+
+  defp operand_compatible?(env, arg, ty) do
+    operand_fits?(arg, ty) or same_recovered_ty?(env, arg, ty)
+  end
+
+  defp same_recovered_ty?(env, {:paren, inner, _}, ty), do: same_recovered_ty?(env, inner, ty)
+  defp same_recovered_ty?(env, expr, ty), do: expr_ty(env, expr) == ty
 
   defp operand_fits?({:paren, inner, _}, ty), do: operand_fits?(inner, ty)
   defp operand_fits?({:int_lit, n, nil, _}, ty), do: pos_in_range?(n, ty)
@@ -929,10 +1094,11 @@ defmodule Muro.Lower.RustVerified do
   defp opt_none_pat?({:variant_unit_pat, "Option", "None", _}), do: true
   defp opt_none_pat?(_), do: false
 
-  defp adapt_opt_match(env, p_scrut, [arm1, arm2 | _], span) do
+  defp adapt_opt_match(env, p_scrut, [arm1, arm2 | _], span, inner) do
     cond do
       opt_some_pat?(arm1.pat) and (opt_none_pat?(arm2.pat) or match?({:wild, _}, arm2.pat)) ->
-        with {:ok, {has_var, vname, some_env}} <- extract_some_binder(env, arm1.pat, arm1.span),
+        with {:ok, {has_var, vname, some_env}} <-
+               extract_some_binder(env, arm1.pat, arm1.span, inner),
              {:ok, p_some} <- adapt_expr(some_env, arm1.body),
              {:ok, p_none} <- adapt_expr(env, arm2.body) do
           {:ok, {:pMatchOpt, p_scrut, has_var, vname, p_some, p_none}}
@@ -940,7 +1106,8 @@ defmodule Muro.Lower.RustVerified do
 
       opt_none_pat?(arm1.pat) and opt_some_pat?(arm2.pat) ->
         with {:ok, p_none} <- adapt_expr(env, arm1.body),
-             {:ok, {has_var, vname, some_env}} <- extract_some_binder(env, arm2.pat, arm2.span),
+             {:ok, {has_var, vname, some_env}} <-
+               extract_some_binder(env, arm2.pat, arm2.span, inner),
              {:ok, p_some} <- adapt_expr(some_env, arm2.body) do
           {:ok, {:pMatchOptRev, p_scrut, p_none, has_var, vname, p_some}}
         end
@@ -959,11 +1126,11 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp adapt_opt_match(_env, _p_scrut, _arms, span) do
+  defp adapt_opt_match(_env, _p_scrut, _arms, span, _inner) do
     err(span, "non-exhaustive match on Option; provide both Some(...) and None arms")
   end
 
-  defp extract_some_binder(env, pat, span) do
+  defp extract_some_binder(env, pat, span, inner) do
     subpats =
       case pat do
         {:tuple_struct_pat, "Some", ps, _} -> ps
@@ -978,7 +1145,9 @@ defmodule Muro.Lower.RustVerified do
         err(pspan, "nested Option pattern 'Some(None)' is outside the first verified slice")
 
       [{:ident_pat, name, _}] ->
-        {:ok, {true, name, %{env | stack: [{:var, name, :unknown} | env.stack]}}}
+        # `inner` is the Option payload when the scrutinee type is known, so
+        # `Some(v) => match v { ... }` sees `v`'s width. Unknown stays unknown.
+        {:ok, {true, name, %{env | stack: [{:var, name, inner} | env.stack]}}}
 
       [_] ->
         err(span, "nested patterns inside Some(...) are outside the first verified slice")

@@ -482,4 +482,90 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:ok, ^reference} = RustVerified.lower_items(items)
     end
   end
+
+  test "rejects a later boolean, tuple, or struct arm after an exhaustive or" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, true => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, (a, b) => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, Foo { y } => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, () => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, Color::Red(v) => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None => 1, true => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None => 1, (a, b) => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "keeps a later integer arm aligned with the #544 lowerer" do
+    sources = [
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None => 1, 0 => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, -1 => 2 } }",
+      "pub fn f(x: u64) -> u64 { let y: u64 = x; match y { _ | -1 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "rejects an ill-typed integer alternative when the scrutinee type is recovered" do
+    sources = [
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_add(y) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_add(y) { _ | 0u8 => 1, _ => 2 } }",
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_sub(y) { _ | 0u8 => 1, _ => 2 } }",
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_mul(y) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f() -> u64 { let y = 1u64; match y { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(b: bool, x: u64) -> u64 { match (if b { x } else { x }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x.checked_add(1) { Some(_) | None | 0 => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "keeps well-typed recovered scrutinees byte-identical to the #544 lowerer" do
+    sources = [
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_add(y) { 0 | 1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x.checked_add(1) { Some(_) | None => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "reports the #544 error when both sides reject a classified pattern" do
+    sources = [
+      "pub fn f(x: u64, y: u64) -> u64 { match x.wrapping_add(y) { _ | true => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x.checked_add(1) { Some(_) | None | true => 1 } }",
+      "pub fn f(x: u64) -> u64 { match x.wrapping_add(1u8) { _ | true => 1, _ => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(v) => match v { _ | true => 1, _ => 2 }, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match x { true => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { (a, b) => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { None | _ => 1 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | None => 1 } }",
+      "pub fn f(x: bool) -> u64 { match x { _ | 1 => 1, _ => 2 } }",
+      "pub fn f(x: bool) -> u64 { match x { 1 | _ => 1, _ => 2 } }",
+      "pub fn f(x: bool) -> u64 { match x { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: ()) -> u64 { match x { _ | 1 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
 end
