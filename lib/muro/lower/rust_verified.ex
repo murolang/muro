@@ -168,7 +168,8 @@ defmodule Muro.Lower.RustVerified do
       mname = Map.fetch!(const_names, name)
 
       with {:ok, rty} <- adapt_type(decl.type),
-           env = %{stack: [], tail?: false, top_decls: top_decls},
+           env = %{stack: [], tail?: false, infer_arms: false, top_decls: top_decls},
+           :ok <- body_check(env, decl.value, simple_ty(decl.type)),
            {:ok, body_p} <- adapt_expr(env, decl.value) do
         pfn = {:mkPFn, true, mname, :paramNil, rty, body_p}
         {:cont, {:ok, [pfn | acc]}}
@@ -192,7 +193,8 @@ defmodule Muro.Lower.RustVerified do
       with :ok <- check_unique_params(decl.params, name),
            {:ok, {rparams, stack}} <- adapt_params(decl.params),
            {:ok, ret_rty} <- adapt_type(decl.ret),
-           env = %{stack: stack, tail?: true, top_decls: top_decls},
+           env = %{stack: stack, tail?: true, infer_arms: false, top_decls: top_decls},
+           :ok <- body_check(env, decl.body, simple_ty(decl.ret)),
            {:ok, body_p} <- adapt_expr(env, decl.body) do
         pfn = {:mkPFn, false, mname, list_to_param_list(rparams), ret_rty, body_p}
         {:cont, {:ok, [pfn | acc]}}
@@ -472,7 +474,9 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp adapt_expr(env, {:match, scrut, arms, span}) do
-    with {:ok, p_scrut} <- adapt_expr(%{env | tail?: false}, scrut) do
+    # A scrutinee is typed with no expected type. `infer_arms` stays on for
+    # that nested match so its arm error is reported before the outer patterns.
+    with {:ok, p_scrut} <- adapt_expr(%{env | tail?: false, infer_arms: true}, scrut) do
       adapt_match(env, scrut, p_scrut, arms, span)
     end
   end
@@ -513,7 +517,10 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp adapt_block_stmts(env, [{:expr_stmt, expr, _} | rest], tail_expr, bspan) do
-    with {:ok, p_rhs} <- adapt_expr(%{env | tail?: false}, expr),
+    # A statement has no expected type. `adapt_expr` reports pattern errors
+    # before `infer_error` looks at a literal or an operand.
+    with {:ok, p_rhs} <- adapt_expr(%{env | tail?: false, infer_arms: true}, expr),
+         :ok <- infer_error(env, expr),
          env2 = %{env | stack: [:anon | env.stack]},
          {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
       {:ok, {:pLet, false, "_", :noRTy, p_rhs, p_body}}
@@ -527,8 +534,14 @@ defmodule Muro.Lower.RustVerified do
         ast -> with {:ok, rty} <- adapt_type(ast), do: {:ok, {:someRTy, rty}}
       end
 
+    # An annotated `let` checks the right-hand side against that type.
+    # An unannotated `let` infers it, so a nested match checks its arms
+    # only after its patterns.
+    rhs_env = %{env | tail?: false, infer_arms: is_nil(ann_ast)}
+
     with {:ok, opt_ann} <- ann_res,
-         {:ok, p_rhs} <- adapt_expr(%{env | tail?: false}, rhs) do
+         {:ok, p_rhs} <- adapt_expr(rhs_env, rhs),
+         :ok <- rhs_constraint(env, ann_ast, rhs) do
       case pat do
         {:ident_pat, "None", pspan} ->
           err(pspan, "refutable pattern 'None' in 'let' is not supported")
@@ -563,8 +576,13 @@ defmodule Muro.Lower.RustVerified do
   defp adapt_match(env, scrut, p_scrut, arms, span) do
     ty = scrutinee_ty(env, scrut)
 
-    with :ok <- scrutinee_operand_error(env, scrut),
-         :ok <- reject_or_patterns(arms, ty) do
+    # The scrutinee is typed with no expected type, before its arms. An
+    # operand or literal error there is reported before a pattern error.
+    # Arm bodies are checked only when this match itself has no expected
+    # type (`infer_arms`), and only after the patterns.
+    with :ok <- infer_error(env, scrut),
+         :ok <- reject_or_patterns(arms, ty),
+         :ok <- arm_infer_if_nil(env, arms, ty) do
       expanded = expand_top_or_arms(arms)
 
       if option_arms?(expanded) do
@@ -841,14 +859,97 @@ defmodule Muro.Lower.RustVerified do
 
   defp scrutinee_ty(env, scrut), do: expr_ty(env, scrut)
 
-  # The scrutinee is lowered before its arms. A mismatched wrapping or checked
-  # operand is the #544 operand error, reported here so a pattern error does
-  # not hide it. An operand this adapter cannot classify is `:skip`: the
-  # method type stays unknown and the verified core still sees the call.
-  defp scrutinee_operand_error(env, {:paren, inner, _}),
-    do: scrutinee_operand_error(env, inner)
+  # A function or const body is checked against its declared type before the
+  # core sees it. `:skip` leaves the core's generic rejection in place.
+  defp body_check(env, body, ret) do
+    if ret == :unknown do
+      :ok
+    else
+      case check_against(env, body, ret) do
+        :skip -> :ok
+        other -> other
+      end
+    end
+  end
 
-  defp scrutinee_operand_error(env, {:method_call, recv, mname, [arg], _})
+  # No annotation: the right-hand side is inferred with no expected type.
+  # An annotation checks the right-hand side before the `let` body, so a
+  # later pattern error cannot hide it.
+  defp rhs_constraint(env, nil, rhs), do: infer_error(env, rhs)
+
+  defp rhs_constraint(env, ast, rhs) do
+    case check_against(env, rhs, simple_ty(ast)) do
+      :skip -> :ok
+      other -> other
+    end
+  end
+
+  # Expected-nil typing for a scrutinee, statement, or unannotated `let`.
+  # Reports the #544 error for a literal, a wrapping or checked operand, an
+  # `if`, a `Some(...)` whose payload is not an integer width, and a nested
+  # `match` whose arms disagree. Anything this adapter cannot classify is
+  # `:ok` so the verified core still sees it.
+  defp infer_error(env, {:paren, inner, _}), do: infer_error(env, inner)
+
+  defp infer_error(_env, {:int_lit, n, nil, span}),
+    do:
+      err(
+        span,
+        "cannot infer type of integer literal '#{n}'; add a suffix (u8, u32, u64, or i64) or type annotation"
+      )
+
+  defp infer_error(_env, {:int_lit, n, suf, span}) when is_binary(suf) do
+    case suffix_width(suf) do
+      nil ->
+        unsupported_suffix(suf, span)
+
+      width ->
+        if pos_in_range?(n, width),
+          do: :ok,
+          else: err(span, "integer literal '#{n}' is out of range for #{format_simple_ty(width)}")
+    end
+  end
+
+  defp infer_error(_env, {:neg_lit, n, nil, span}),
+    do:
+      err(
+        span,
+        "cannot infer type of integer literal '-#{n}'; add an 'i64' suffix or type annotation"
+      )
+
+  defp infer_error(_env, {:neg_lit, n, "i64", span}) do
+    if neg_in_range?(n),
+      do: :ok,
+      else: err(span, "integer literal '-#{n}' is out of range for i64")
+  end
+
+  defp infer_error(_env, {:neg_lit, _n, suf, span}) when suf in ["u8", "u32", "u64"],
+    do: err(span, "cannot negate unsigned integer literal '#{suf}'")
+
+  defp infer_error(_env, {:neg_lit, _n, suf, span}) when is_binary(suf),
+    do: unsupported_suffix(suf, span)
+
+  defp infer_error(_env, {:var, "None", span}),
+    do: err(span, "cannot infer type of 'None'; add a type annotation")
+
+  defp infer_error(_env, {:path, "Option", "None", span}),
+    do: err(span, "cannot infer type of 'None'; add a type annotation")
+
+  defp infer_error(_env, {:bool_lit, _, _}), do: :ok
+  defp infer_error(_env, {:unit_lit, _}), do: :ok
+  defp infer_error(_env, {:var, _, _}), do: :ok
+
+  defp infer_error(env, {:block, stmts, tail, _}), do: infer_block(env, stmts, tail)
+
+  defp infer_error(env, {:if, cond_e, then_b, else_b, _span}) do
+    case check_against(env, cond_e, :bool) do
+      :ok -> infer_if_branches(env, then_b, else_b)
+      :skip -> :ok
+      err -> err
+    end
+  end
+
+  defp infer_error(env, {:method_call, recv, mname, [arg], _})
        when mname in [
               "wrapping_add",
               "wrapping_sub",
@@ -867,11 +968,119 @@ defmodule Muro.Lower.RustVerified do
         end
 
       _ ->
-        :ok
+        case infer_error(env, recv) do
+          :ok -> infer_error(env, arg)
+          err -> err
+        end
     end
   end
 
-  defp scrutinee_operand_error(_env, _scrut), do: :ok
+  defp infer_error(env, {:method_call, recv, "wrapping_neg", [], _}),
+    do: infer_error(env, recv)
+
+  defp infer_error(env, {:call, "Some", [arg], span}), do: some_infer(env, arg, span)
+
+  defp infer_error(env, {:path_call, "Option", "Some", [arg], span}),
+    do: some_infer(env, arg, span)
+
+  # Patterns are checked by `adapt_match` before arm bodies. Checking the
+  # arms here would hide a pattern error behind "cannot infer" on the body.
+  defp infer_error(env, {:match, scrut, _arms, _}), do: infer_error(env, scrut)
+
+  defp infer_error(_env, _expr), do: :ok
+
+  defp some_infer(env, arg, span) do
+    case infer_error(env, arg) do
+      :ok ->
+        case expr_ty(env, arg) do
+          ty when ty in @int_widths or ty == :unknown ->
+            :ok
+
+          ty ->
+            err(
+              span,
+              "Option<#{format_simple_ty(ty)}> is not supported (supported element types: u8, u32, u64, i64, and declared structs/enums)"
+            )
+        end
+
+      err ->
+        err
+    end
+  end
+
+  defp infer_block(_env, [], nil), do: :ok
+  defp infer_block(env, [], expr), do: infer_error(env, expr)
+
+  defp infer_block(env, [{:let, {:ident_pat, name, _}, ann, rhs, _} | rest], tail) do
+    case rhs_constraint(env, ann, rhs) do
+      :ok ->
+        ty = let_binding_ty(env, ann, rhs)
+        infer_block(%{env | stack: [{:var, name, ty} | env.stack]}, rest, tail)
+
+      err ->
+        err
+    end
+  end
+
+  defp infer_block(env, [{:let, {:wild, _}, ann, rhs, _} | rest], tail) do
+    case rhs_constraint(env, ann, rhs) do
+      :ok -> infer_block(%{env | stack: [:anon | env.stack]}, rest, tail)
+      err -> err
+    end
+  end
+
+  defp infer_block(env, [{:expr_stmt, expr, _} | rest], tail) do
+    case infer_error(env, expr) do
+      :ok -> infer_block(env, rest, tail)
+      err -> err
+    end
+  end
+
+  defp infer_block(_env, _rest, _tail), do: :ok
+
+  # `if b { 1 } else { x }` infers from whichever branch has a type, then
+  # checks the other against it. That is the #544 order when no type is expected.
+  defp infer_if_branches(env, then_b, nil) do
+    case check_against(env, then_b, :unit) do
+      :skip -> :ok
+      other -> other
+    end
+  end
+
+  defp infer_if_branches(env, then_b, else_b) do
+    then_err = infer_error(env, then_b)
+    then_ty = if then_err == :ok, do: expr_ty(env, then_b), else: :unknown
+
+    cond do
+      then_err == :ok and then_ty != :unknown ->
+        case check_against(env, else_b, then_ty) do
+          :skip -> infer_error(env, else_b)
+          other -> other
+        end
+
+      true ->
+        else_err = infer_error(env, else_b)
+        else_ty = if else_err == :ok, do: expr_ty(env, else_b), else: :unknown
+
+        cond do
+          else_err == :ok and else_ty != :unknown ->
+            case check_against(env, then_b, else_ty) do
+              :ok -> :ok
+              :skip -> if then_err == :ok, do: :ok, else: then_err
+              err -> err
+            end
+
+          then_err != :ok ->
+            then_err
+
+          else_err != :ok ->
+            else_err
+
+          true ->
+            :ok
+        end
+    end
+  end
 
   defp check_against(env, {:paren, inner, _}, ty), do: check_against(env, inner, ty)
 
@@ -897,7 +1106,135 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
+  defp check_against(_env, {:var, "None", _span}, {:option, _}), do: :ok
+
+  defp check_against(_env, {:var, "None", span}, ty),
+    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got 'Option<...>'")
+
+  defp check_against(_env, {:path, "Option", "None", _span}, {:option, _}), do: :ok
+
+  defp check_against(_env, {:path, "Option", "None", span}, ty),
+    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got 'Option<...>'")
+
+  defp check_against(_env, {:bool_lit, _, _span}, :bool), do: :ok
+
+  defp check_against(_env, {:bool_lit, _, span}, ty),
+    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got 'bool'")
+
+  defp check_against(_env, {:unit_lit, _span}, :unit), do: :ok
+
+  defp check_against(_env, {:unit_lit, span}, ty),
+    do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got '()'")
+
+  defp check_against(env, {:call, "Some", [arg], span}, ty),
+    do: check_some_against(env, arg, span, ty)
+
+  defp check_against(env, {:path_call, "Option", "Some", [arg], span}, ty),
+    do: check_some_against(env, arg, span, ty)
+
+  defp check_against(env, {:block, stmts, tail, span}, ty),
+    do: check_block(env, stmts, tail, ty, span)
+
+  defp check_against(env, {:if, cond_e, then_b, else_b, span}, ty) do
+    case check_against(env, cond_e, :bool) do
+      :ok -> check_if_against(env, then_b, else_b, ty, span)
+      other -> other
+    end
+  end
+
+  defp check_against(env, {:method_call, recv, mname, [arg], _span}, ty)
+       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] and ty in @int_widths do
+    case check_against(env, recv, ty) do
+      :ok -> check_against(env, arg, ty)
+      other -> other
+    end
+  end
+
+  defp check_against(env, {:method_call, recv, "wrapping_neg", [], _span}, ty)
+       when ty in @int_widths do
+    check_against(env, recv, ty)
+  end
+
+  defp check_against(env, {:method_call, recv, mname, [arg], span}, ty)
+       when mname in ["checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem"] do
+    case ty do
+      {:option, inner} when inner in @int_widths ->
+        case check_against(env, recv, inner) do
+          :ok -> check_against(env, arg, inner)
+          other -> other
+        end
+
+      _ ->
+        case expr_ty(env, recv) do
+          rty when rty in @int_widths ->
+            case check_against(env, arg, rty) do
+              :ok -> expect_simple(ty, {:option, rty}, span)
+              other -> other
+            end
+
+          _ ->
+            :skip
+        end
+    end
+  end
+
   defp check_against(_env, _expr, _ty), do: :skip
+
+  defp check_some_against(env, arg, _span, {:option, inner}) do
+    case check_against(env, arg, inner) do
+      :skip -> :skip
+      other -> other
+    end
+  end
+
+  defp check_some_against(_env, _arg, _span, _ty), do: :skip
+
+  defp check_if_against(env, then_b, nil, :unit, _span),
+    do: check_against(env, then_b, :unit)
+
+  defp check_if_against(_env, _then_b, nil, ty, span),
+    do:
+      err(
+        span,
+        "'if' without 'else' is not supported for non-unit type '#{format_simple_ty(ty)}'"
+      )
+
+  defp check_if_against(env, then_b, else_b, ty, _span) do
+    case check_against(env, then_b, ty) do
+      :ok -> check_against(env, else_b, ty)
+      other -> other
+    end
+  end
+
+  defp check_block(_env, [], nil, ty, span), do: expect_simple(ty, :unit, span)
+  defp check_block(env, [], tail, ty, _span), do: check_against(env, tail, ty)
+
+  defp check_block(env, [{:let, {:ident_pat, name, _}, ann, rhs, _} | rest], tail, ty, span) do
+    case rhs_constraint(env, ann, rhs) do
+      :ok ->
+        bty = let_binding_ty(env, ann, rhs)
+        check_block(%{env | stack: [{:var, name, bty} | env.stack]}, rest, tail, ty, span)
+
+      err ->
+        err
+    end
+  end
+
+  defp check_block(env, [{:let, {:wild, _}, ann, rhs, _} | rest], tail, ty, span) do
+    case rhs_constraint(env, ann, rhs) do
+      :ok -> check_block(%{env | stack: [:anon | env.stack]}, rest, tail, ty, span)
+      err -> err
+    end
+  end
+
+  defp check_block(env, [{:expr_stmt, expr, _} | rest], tail, ty, span) do
+    case infer_error(env, expr) do
+      :ok -> check_block(env, rest, tail, ty, span)
+      err -> err
+    end
+  end
+
+  defp check_block(_env, _rest, _tail, _ty, _span), do: :skip
 
   defp expr_ty(env, {:paren, inner, _}), do: expr_ty(env, inner)
 
@@ -922,16 +1259,18 @@ defmodule Muro.Lower.RustVerified do
   end
 
   # `if b { x } else { x }` has `x`'s width when `b` is bool and both branches
-  # agree. A non-bool condition stays unknown so this recovery does not hide
-  # the condition error behind a pattern error.
+  # agree. An unsuffixed literal adopts the other branch. A non-bool condition
+  # stays unknown so this recovery does not hide the condition error behind a
+  # pattern error. `if b { () }` with no else is `()`.
   defp expr_ty(env, {:if, cond_e, then_b, else_b, _}) do
-    then_ty = expr_ty(env, then_b)
-    else_ty = if is_nil(else_b), do: :unit, else: expr_ty(env, else_b)
-
-    if expr_ty(env, cond_e) == :bool and then_ty != :unknown and then_ty == else_ty do
-      then_ty
-    else
+    if expr_ty(env, cond_e) != :bool do
       :unknown
+    else
+      if is_nil(else_b) do
+        if expr_ty(env, then_b) == :unit, do: :unit, else: :unknown
+      else
+        if_type(env, then_b, else_b)
+      end
     end
   end
 
@@ -981,7 +1320,188 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
+  # `Some(x)` and `Option::Some(x)` are `Option` of `x` when `x` is an integer
+  # width. A nested `match` has the type of its arms when that width is the
+  # one the #544 lowerer infers with no expected type.
+  defp expr_ty(env, {:call, "Some", [arg], _}), do: option_of(expr_ty(env, arg))
+
+  defp expr_ty(env, {:path_call, "Option", "Some", [arg], _}),
+    do: option_of(expr_ty(env, arg))
+
+  defp expr_ty(env, {:match, scrut, arms, _}),
+    do: match_result_ty(env, arms, expr_ty(env, scrut))
+
   defp expr_ty(_env, _scrut), do: :unknown
+
+  defp option_of(inner) when inner in @int_widths, do: {:option, inner}
+  defp option_of(_inner), do: :unknown
+
+  defp if_type(env, then_b, else_b) do
+    then_ty = expr_ty(env, then_b)
+    else_ty = expr_ty(env, else_b)
+
+    cond do
+      then_ty != :unknown and then_ty == else_ty -> then_ty
+      then_ty != :unknown and adoptable?(env, else_b, then_ty) -> then_ty
+      else_ty != :unknown and adoptable?(env, then_b, else_ty) -> else_ty
+      true -> :unknown
+    end
+  end
+
+  # Integer matches take their type from the wildcard or binding arm, which
+  # the #544 lowerer types first. Option matches take it from the `Some` arm.
+  # An unsuffixed literal may adopt that type. A known disagreement stays
+  # unknown here; `infer_error/2` reports it when no type was expected.
+  defp match_result_ty(env, arms, sty) when sty in @int_widths do
+    case Enum.find(arms, &catch_all_arm?/1) do
+      nil ->
+        :unknown
+
+      arm ->
+        env2 = bind_arm_env(env, arm.pat, sty)
+
+        case expr_ty(env2, arm.body) do
+          :unknown -> :unknown
+          ty -> if arm_list_agrees?(env, arms, sty, ty), do: ty, else: :unknown
+        end
+    end
+  end
+
+  defp match_result_ty(env, arms, {:option, _} = sty) do
+    case Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1) do
+      nil ->
+        :unknown
+
+      arm ->
+        env2 = bind_arm_env(env, arm.pat, sty)
+
+        case expr_ty(env2, arm.body) do
+          :unknown -> :unknown
+          ty -> if arm_list_agrees?(env, arms, sty, ty), do: ty, else: :unknown
+        end
+    end
+  end
+
+  defp match_result_ty(_env, _arms, _sty), do: :unknown
+
+  defp arm_list_agrees?(env, arms, sty, ty) do
+    Enum.all?(arms, fn %{pat: pat, body: body} ->
+      agrees?(bind_arm_env(env, pat, sty), body, ty)
+    end)
+  end
+
+  defp agrees?(env, expr, ty) do
+    case expr_ty(env, expr) do
+      ^ty -> true
+      :unknown -> adoptable?(env, expr, ty)
+      _ -> false
+    end
+  end
+
+  defp adoptable?(env, {:paren, inner, _}, ty), do: adoptable?(env, inner, ty)
+
+  defp adoptable?(_env, {:int_lit, n, nil, _}, ty) when ty in @int_widths,
+    do: pos_in_range?(n, ty)
+
+  defp adoptable?(_env, {:neg_lit, n, nil, _}, :i64), do: neg_in_range?(n)
+
+  defp adoptable?(env, {:block, stmts, tail, _}, ty) do
+    case block_ty_env(env, stmts) do
+      {:ok, env2} -> not is_nil(tail) and agrees?(env2, tail, ty)
+      :unknown -> false
+    end
+  end
+
+  defp adoptable?(env, {:if, cond_e, then_b, else_b, _}, ty) do
+    expr_ty(env, cond_e) == :bool and not is_nil(else_b) and agrees?(env, then_b, ty) and
+      agrees?(env, else_b, ty)
+  end
+
+  defp adoptable?(_env, _expr, _ty), do: false
+
+  defp arm_infer_if_nil(env, arms, ty) do
+    if Map.get(env, :infer_arms, false) do
+      match_arm_infer_error(env, arms, ty)
+    else
+      :ok
+    end
+  end
+
+  defp match_arm_infer_error(env, arms, sty) when sty in @int_widths or is_tuple(sty) do
+    guide =
+      cond do
+        sty in @int_widths ->
+          Enum.find(arms, &catch_all_arm?/1)
+
+        match?({:option, _}, sty) ->
+          Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1)
+
+        true ->
+          nil
+      end
+
+    case guide do
+      nil ->
+        :ok
+
+      arm ->
+        env2 = bind_arm_env(env, arm.pat, sty)
+
+        case expr_ty(env2, arm.body) do
+          :unknown ->
+            infer_error(env2, arm.body)
+
+          ty ->
+            check_arm_list(env, arms, sty, ty)
+        end
+    end
+  end
+
+  defp match_arm_infer_error(_env, _arms, _sty), do: :ok
+
+  defp check_arm_list(env, arms, sty, ty) do
+    Enum.reduce_while(arms, :ok, fn %{pat: pat, body: body}, :ok ->
+      case check_against(bind_arm_env(env, pat, sty), body, ty) do
+        :ok -> {:cont, :ok}
+        :skip -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp catch_all_arm?(%{pat: pat}), do: catch_all_pat?(pat)
+  defp catch_all_pat?({:wild, _}), do: true
+  defp catch_all_pat?({:ident_pat, _, _}), do: true
+  defp catch_all_pat?({:or_pat, subs, _}), do: Enum.any?(subs, &catch_all_pat?/1)
+  defp catch_all_pat?(_), do: false
+
+  defp some_arm?(%{pat: pat}), do: some_pat?(pat)
+  defp some_pat?({:tuple_struct_pat, "Some", _, _}), do: true
+  defp some_pat?({:variant_tuple_pat, "Option", "Some", _, _}), do: true
+  defp some_pat?({:or_pat, subs, _}), do: Enum.any?(subs, &some_pat?/1)
+  defp some_pat?(_), do: false
+
+  defp covers_some_arm?(%{pat: pat}), do: covers_some_pat?(pat)
+  defp covers_some_pat?({:wild, _}), do: true
+  defp covers_some_pat?({:ident_pat, "None", _}), do: false
+  defp covers_some_pat?({:ident_pat, _, _}), do: true
+  defp covers_some_pat?(pat), do: some_pat?(pat)
+
+  defp bind_arm_env(env, {:ident_pat, "None", _}, {:option, _}), do: env
+
+  defp bind_arm_env(env, {:ident_pat, name, _}, sty),
+    do: %{env | stack: [{:var, name, sty} | env.stack]}
+
+  defp bind_arm_env(env, {:or_pat, subs, _}, sty),
+    do: Enum.reduce(subs, env, fn sub, acc -> bind_arm_env(acc, sub, sty) end)
+
+  defp bind_arm_env(env, {:tuple_struct_pat, "Some", [sub], _}, {:option, inner}),
+    do: bind_arm_env(env, sub, inner)
+
+  defp bind_arm_env(env, {:variant_tuple_pat, "Option", "Some", [sub], _}, {:option, inner}),
+    do: bind_arm_env(env, sub, inner)
+
+  defp bind_arm_env(env, _pat, _sty), do: env
 
   defp block_ty_env(env, []), do: {:ok, env}
 

@@ -568,4 +568,107 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:error, ^msg} = RustVerified.lower_items(items)
     end
   end
+
+  test "rejects an ill-typed alternative on a Some or nested match scrutinee" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) | None => 1, true => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Option::Some(x) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { let y = Some(x); match y { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (Some(x)) { Some(_) | None => 1, (a, b) => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Option::Some(x) { Some(_) | None => 1, Foo { y } => 2 } }",
+      "pub fn f(x: u64) -> u64 { match { Some(x) } { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => x, _ => x }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => x, _ => x }) { 0 | _ => 1, true => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => x, _ => x }) { _ | 0u8 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { 0 => x, _ => x }; match y { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match { match x { 0 => x, _ => x } } { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) | None | true => 1 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { 0 | Some(_) | None => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => x, _ => x }) { -1 | _ => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "rejects Some and nested match variants at the #544 span" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match Some(x) { true | Some(_) | None => 1 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { None | Some(_) | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match Option::Some(x) { Some(_) | Option::None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) | None => 1, () => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) | None => 1, Color::Red(v) => 2 } }",
+      "pub fn f(x: u8) -> u8 { match Some(x) { Some(_) | None | 256 => 1 } }",
+      "pub fn f(x: u32) -> u32 { match Some(x) { Some(_) | None => 1, true => 2 } }",
+      "pub fn f(x: i64) -> i64 { match (match x { 0 => x, _ => x }) { _ | 1u64 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Some(match x { 0 => x, _ => x }) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match (match x { 0 => x, _ => x }) { 0 => x, _ => x }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { Some(v) => v, None => 0 }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match (match x { Some(v) => v, None => 0 }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { _ | -1 => 1, _ => 2 }; y }",
+      "pub fn f(x: u64) -> u64 { match x { _ | -1 => 1, _ => 2 }; x }",
+      "pub fn f(x: u64, y: u64) -> u64 { match Some(x.wrapping_add(y)) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(b: bool, x: u64) -> u64 { match Some(if b { x } else { x }) { Some(_) | None | true => 1 } }",
+      "pub fn f(x: u64) -> u64 { let y = 1u8; let y = Some(x); match y { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u8) -> u8 { match (match x { 0 => x, _ => x }) { _ | 256 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "keeps legal Some and nested match scrutinees byte-identical to the #544 lowerer" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(v) => v, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match Option::Some(x) { Some(v) => v, None => 1 } }",
+      "pub fn f(x: u64) -> u64 { let y = Some(x); match y { Some(v) => v, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match { Some(x) } { Some(_) => 1, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match (Some(x)) { Some(v) => v, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => x, _ => x }) { 0 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { 0 => x, _ => x }; match y { 0 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match { match x { 0 => x, _ => x } } { 0 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => 1, _ => x }) { 0 => 1, _ => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match (match x { Some(v) => v, None => 0 }) { 0 => 1, _ => 2 } }",
+      "pub fn f() -> u64 { match Some(1u64) { Some(v) => v, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { match Some(x) { Some(_) => 1, Option::None => 0 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "reports the #544 operand or scrutinee error before a pattern error" do
+    sources = [
+      "pub fn f(b: bool, x: u64) -> u64 { match x.wrapping_add(if b { 1u8 } else { 1u8 }) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x.wrapping_add(x.wrapping_add(1u8)) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match { x.wrapping_add(1u8) } { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { x } }",
+      "pub fn f(x: u64) -> u64 { if x { x } else { x } }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { x } else { 1u8 } }",
+      "pub fn f(x: u64) -> u64 { match 1 { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match 256u8 { 0 => 1, _ => 2 } }",
+      "pub fn f() -> u64 { match Option::None { Some(_) => 1, None => 0 } }",
+      "pub fn f(x: u64) -> u64 { x.wrapping_add(-1) }",
+      "pub fn f(a: u32, b: u64) -> u64 { a.wrapping_add(b) }",
+      "pub fn f(b: bool) -> u64 { match Some(b) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { let y: Option<u8> = Some(x); match y { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => 1u8, _ => x }) { _ | -1 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
 end
