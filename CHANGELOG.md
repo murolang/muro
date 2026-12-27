@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.19
+
+`examples/two-nodes.muro` is a buyer and a seller. One generated GenServer runs each role, on one BEAM node or on two. The choreography monitor checks the trace you record.
+
+- **OTP (`lib/muro/emit/otp.ex`).** A book with a choreography, a place, and a process gives each process `open/0`, and the parent `introduce/2` and `go/1`. `open/0` starts the process with no peer. `introduce/2` names the peer pid, which may be a pid on another node. `go/1` monitors the process and sends `:muro_go`. Introduce both roles before either runs. Any other book keeps `start/1` only.
+- **Example and manual (`examples/two-nodes.muro`, `manual/two-nodes.md`).** The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The walkthrough emits the OTP module, starts two named shells, connects them, runs one role on each node, and checks the trace with `TwoNodes.Quote.check_trace/2`.
+- **Tests (`test/muro_two_node_test.exs`).** One node runs both roles. A second node, started with `:peer` when distribution is available, runs the seller. Both finish `:normal`, and the monitor accepts the trace. The test is skipped when distribution cannot start.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.19. `emit-examples.digest` is regenerated for the new example and the headers carrying this version.
+
 ## 0.29.18
 
 `--backend js` represents `U8` and `U32` values internally as unsigned JavaScript `Number` residues (`& 255`, `>>> 0`, `Math.imul`, and direct `<`, `<=`, `===` comparisons) instead of `BigInt`, while keeping `BigInt` for `U64`, `I64`, and `Nat` and preserving the `BigInt` host boundary contract (and identical `.d.ts` / `.d.mts` declarations).
