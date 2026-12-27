@@ -873,4 +873,68 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:ok, _verified} = RustVerified.lower_items(items)
     end
   end
+
+  @tag timeout: 180_000
+  test "a wildcard-or catch-all does not type-check later unreachable arms" do
+    # The #544 lowerer expands `_ | 0` and `0 | _`, sees the wildcard row,
+    # and does not type-check a later unreachable body. Bytes still differ:
+    # the verified term stops at the wildcard, and the reference still tests
+    # the unreachable literal.
+    sources = [
+      "pub fn f(x: u64) -> u8 { match x { _ | 0 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, 2 => true } }",
+      "pub fn f(x: u32) -> u8 { match x { _ | 0 => 1u8, 2 => x } }",
+      "pub fn f(x: i64) -> i64 { match x { 0 | _ => 1, 2 => true } }",
+      "pub fn f(x: i64) -> u8 { match x { _ | -1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { let y = match x { _ | 0 => 1u8, 2 => x }; y }",
+      "pub fn f(x: u64) -> u8 { let y: u8 = match x { _ | 0 => 1u8, 2 => x }; y }",
+      "pub fn f(x: u64) -> u8 { { match x { _ | 0 => 1u8, 2 => x } } }",
+      "pub fn f(x: u64) -> u8 { let y = { match x { 0 | _ => 1u8, 2 => x } }; y }",
+      "pub fn f(x: u64) -> u8 { match x { 0 => match x { _ | 0 => 1u8, 2 => x }, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { _ | 0 => 1u8, 2u64 => x } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, 2 | 3 => true } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | 0 => 1, 2u64 => true } }",
+      "pub fn f(x: u32) -> u32 { match x { 0 | _ => 1, 2 => true } }",
+      "pub fn f(x: u64) -> u8 { match x { 1 => 1, _ | 0 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { _ | 0 | 1 => 1u8, 2 => x } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | 1 | _ => 1, 2 | 4 => true } }",
+      "pub fn f(x: u64) -> u8 { match x { (_ | 0) => 1u8, 2 => x } }",
+      "pub const C: u8 = match 1u64 { _ | 0 => 1u8, 2 => 3u64 };",
+      "pub fn f(b: bool, x: u64) -> u8 { if b { match x { _ | 0 => 1u8, 2 => x } } else { 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match (match x { _ | 0 => 1u8, 2 => x }) { 0 => 1u8, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 => 1, _ => 2, 3 => true } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, _reference} = Rust544Reference.lower(items)
+      assert {:ok, verified} = RustVerified.lower_items(items)
+      check_muro_source!(verified)
+    end
+  end
+
+  test "later patterns after a wildcard-or still match the #544 error" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, true => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | 0 => 1, 2 | true => 3 } }",
+      "pub fn f(x: u64) -> u8 { match x { _ | 0 => 1u8, 2u8 => x } }",
+      "pub fn f(x: u64) -> u8 { match x { 1 => x, 0 | _ => 1u8, 2 => true } }",
+      "pub fn f(x: u64) -> u64 { match x { 1 => 1u8, _ | 0 => x, 2 => true } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 => 1, _ => 2, true => 3 } }",
+      "pub fn f(x: u64) -> u64 { match x { 1 => 2, 0 | _ => 3, true => 4 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { 0 | _ => 1, 2 => true }; y }",
+      "pub fn f(x: u64) -> u64 { match (x & 1) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (x ^ 1) { 0 | _ => 1, true => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { 0 => Some(x), _ => None }) { None | Some(_) | true => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (match x { _ => None, 0 => Some(x) }) { None | Some(_) | true => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match (match x { k => None }) { Some(_) | None | true => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
 end

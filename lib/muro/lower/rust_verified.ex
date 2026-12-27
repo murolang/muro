@@ -604,8 +604,9 @@ defmodule Muro.Lower.RustVerified do
   # width before `build_int_arms` stops at `_`. `0 | _` is exhaustive, and
   # `build_int_arms` stops at that catch-all. That matches rustc's reachable
   # behavior (later arms are unreachable). The #544 lowerer still emits a
-  # test of those unreachable literals. A later arm is still type-checked:
+  # test of those unreachable literals. A later pattern is still type-checked:
   # `0 | _ => 1, true => 2` is a boolean pattern error, not a dropped arm.
+  # The unreachable arm's body is not type-checked.
   # Patterns this adapter does not classify may bind, so `pat_binds?` does
   # not treat them as non-binding.
   defp reject_or_patterns(arms, ty) do
@@ -983,9 +984,20 @@ defmodule Muro.Lower.RustVerified do
   defp infer_error(env, {:path_call, "Option", "Some", [arg], span}),
     do: some_infer(env, arg, span)
 
-  # Patterns are checked by `adapt_match` before arm bodies. Checking the
-  # arms here would hide a pattern error behind "cannot infer" on the body.
-  defp infer_error(env, {:match, scrut, _arms, _}), do: infer_error(env, scrut)
+  # A match with no expected type (a scrutinee, a statement, or an
+  # unannotated `let`) types its patterns before its bodies. Only the bodies
+  # the #544 lowerer still reaches are inferred, so a bare `None` is reported
+  # before an outer pattern falls through to the slice message.
+  defp infer_error(env, {:match, scrut, arms, _span}) do
+    with :ok <- infer_error(env, scrut) do
+      sty = expr_ty(env, scrut)
+
+      case reject_or_patterns(arms, sty) do
+        :ok -> match_arm_infer_error(env, arms, sty)
+        err -> err
+      end
+    end
+  end
 
   defp infer_error(env, {:not, inner, _span}) do
     case infer_error(env, inner) do
@@ -1520,10 +1532,10 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # Integer matches take their type from the first wildcard or binding arm,
-  # which the #544 lowerer types first. A leading wildcard or binding is
-  # exhaustive, so later arms are not part of that type. Otherwise only the
-  # arms the #544 lowerer still checks have to agree. Option matches take
+  # Integer matches take their type from the first catch-all arm, which the
+  # #544 lowerer types first. A wildcard, a binding, or a wildcard-or
+  # (`_ | 0`, `0 | _`) is exhaustive, so later bodies are not part of that
+  # type. Arms before the catch-all still have to agree. Option matches take
   # their type from the `Some` arm. An unsuffixed literal may adopt that
   # type. `None` adopts an `Option` sibling. A known disagreement stays
   # unknown here; `infer_error/2` reports it when no type was expected.
@@ -1807,30 +1819,21 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp pure_catch_all?({:wild, _}), do: true
-  defp pure_catch_all?({:ident_pat, _, _}), do: true
-  defp pure_catch_all?(_), do: false
-
-  defp pure_arm?(%{pat: pat}), do: pure_catch_all?(pat)
-
-  # The first wildcard or binding arm is the #544 default. A leading pure
-  # wildcard or binding drops every later arm. An or-pattern that contains a
-  # wildcard is the default, but its body is still the live one, and later
-  # pure catch-alls are dropped. Arms before that default stay live.
+  # The first catch-all is the #544 default: a wildcard, a binding, or an or
+  # that contains one (`_ | 0`, `0 | _`). The #544 lowerer expands the or,
+  # sees that wildcard row, and does not type-check later bodies. Arms before
+  # the default stay live. Later patterns are still checked by
+  # `reject_or_patterns/2`, so `0 | _ => 1, true => 2` stays a pattern error.
   defp int_arm_split(arms) do
     case Enum.split_while(arms, fn arm -> not catch_all_arm?(arm) end) do
       {_, []} ->
         :none
 
-      {[], [first | after_arms]} ->
-        if pure_catch_all?(first.pat) do
-          {:leading, first}
-        else
-          {:default, first, Enum.reject(after_arms, &pure_arm?/1)}
-        end
+      {[], [first | _]} ->
+        {:leading, first}
 
-      {before, [first | after_arms]} ->
-        {:default, first, before ++ Enum.reject(after_arms, &pure_arm?/1)}
+      {before, [first | _]} ->
+        {:default, first, before}
     end
   end
 
