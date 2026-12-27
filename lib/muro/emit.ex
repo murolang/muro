@@ -234,24 +234,13 @@ defmodule Muro.Emit do
 
   defp elixir_outline(module, book, path) do
     reset_produce()
-    reset_extras()
-    names = elixir_names(book)
-    plans = Muro.Emit.FoldFast.plans(book, names)
-    put_plans(plans)
-    runs = book |> run_defs() |> called_runs(book, names, plans)
-    emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans)})
-    class_block = class_attr_block(Map.take(plans, Enum.map(runs, & &1.name)))
+    ctx = elixir_emit_context(module, book, path: path)
 
-    extras =
-      case extras_source() do
-        "" -> ""
-        src -> "\n" <> indent(src, 2) <> "\n"
-      end
-
-    codec = Muro.Repr.elixir(book, names)
+    %{names: names, codec: codec, extras: extras, class_block: class_block, emitted: emitted} =
+      ctx
 
     run_sigs =
-      Enum.map(runs, fn d ->
+      Enum.map(emitted, fn {d, _src} ->
         {:ok, ty_db} = Ast.to_db(d.type)
         {erased, arity} = telescope(ty_db, 0, [])
 
@@ -408,7 +397,10 @@ defmodule Muro.Emit do
     clear_extras()
   end
 
-  defp emit_module_body(module, book, opts) do
+  # The outline and the module read one picture: the same active class
+  # plans, the same load-time pattern helpers, and the same runs after
+  # folded-away internals are dropped.
+  defp elixir_emit_context(module, book, opts) do
     names = elixir_names(book)
     plans = Muro.Emit.FoldFast.plans(book, names)
     reset_extras()
@@ -432,6 +424,26 @@ defmodule Muro.Emit do
       end
 
     clashes = kernel_clashes(runs, names)
+    codec = Muro.Repr.elixir(book, names)
+    checks = order_checks(module, book, names, clashes, codec, extras, class_block, opts)
+    emitted = drop_folded_internals(emitted, names, extras_raw, codec, checks)
+
+    %{
+      names: names,
+      plans: plans,
+      clashes: clashes,
+      class_block: class_block,
+      extras: extras,
+      codec: codec,
+      checks: checks,
+      emitted: emitted
+    }
+  end
+
+  defp emit_module_body(module, book, opts) do
+    ctx = elixir_emit_context(module, book, opts)
+    %{names: names, plans: plans, clashes: clashes, emitted: emitted} = ctx
+    %{class_block: class_block, extras: extras, codec: codec, checks: checks} = ctx
 
     except =
       case clashes do
@@ -439,9 +451,6 @@ defmodule Muro.Emit do
         clashes -> "  import Kernel, except: #{inspect(clashes, limit: :infinity)}\n"
       end
 
-    codec = Muro.Repr.elixir(book, names)
-    checks = order_checks(module, book, names, clashes, codec, extras, class_block, opts)
-    emitted = drop_folded_internals(emitted, names, extras_raw, codec, checks)
     funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
     inline = inline_attr(emitted, book, names, plans)
 

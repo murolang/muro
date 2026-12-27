@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.29.16
+## 0.29.17
 
 `--backend bend` emits pair-opens of computed `match` expressions whose arms contain value lambdas or polymorphic constructors (such as `nil` inside `Nat × (Nat → List B)`).
 
 - **Pair-layout preservation in IR (`lib/muro/ir.ex`).** Under `type_params: true`, records the scrutinee pair layout on `:letp` (`{:letp, a, b, lay, e, body}`) and preserves the motive layout on `:munit`. Default and `closures: true` IR images keep the 5-tuple `:letp` unchanged.
 - **Bend pair-open propagation and lowering (`lib/muro/emit/bend.ex`, `manual/bend.md`).** Carries the pair layout through checking, type-parameter kind inference, `Data` argument checks, floating, and lifted pair-open helpers; pushes component layouts into floated `match`, `let`, and nested `letp` scrutinees; reduces literal pair scrutinees into typed `let` bindings with capture avoidance; and allows matches in the body of a `letp` while continuing to refuse matches in the scrutinee position.
-- **Tests and digest (`test/muro_ir_test.exs`, `test/muro_emit_bend_test.exs`, `test/muro_emit_bend_live_test.exs`, `test/fixtures/emit-examples.digest`).** Covers unused and called value lambdas, `Or A B`, direct `nil`, `fst`, `WBool` and `Data` matches, nested pair-opens, `let`/`letp` scrutinees, follow-up matches on pair components, outer binder shadowing, updates `examples/dijkstra.muro`'s expected Bend refusal to `bend: recursion in distOf is not structural`, and regenerates `emit-examples.digest` for the headers carrying 0.29.16.
+- **Tests and digest (`test/muro_ir_test.exs`, `test/muro_emit_bend_test.exs`, `test/muro_emit_bend_live_test.exs`, `test/fixtures/emit-examples.digest`).** Covers unused and called value lambdas, `Or A B`, direct `nil`, `fst`, `WBool` and `Data` matches, nested pair-opens, `let`/`letp` scrutinees, follow-up matches on pair components, outer binder shadowing, updates `examples/dijkstra.muro`'s expected Bend refusal to `bend: recursion in distOf is not structural`, and regenerates `emit-examples.digest` for the headers carrying 0.29.17.
+
+## 0.29.16
+
+The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
+
+- **Outline (`lib/muro/emit.ex`).** `Muro.Emit.outline(:elixir, book, path)` builds the class-attribute block and the load-time pattern helpers from `active_class_plans/2`, the same list `emit_module/3` passes to `class_attr_block/1` and `extras_source/1`. A hot, needle, or class scan outlines. `drop_folded_internals/5` removes a folded-away internal run from `outline.clauses`, so those clauses are the clauses the module defines.
+- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. A closed unsigned `shli` or `shri` is that integer. An open unsigned value shifted by a constant amount from 1 to one less than the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. A shift by 0 is the value. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
+- **Tests (`test/muro_emit_elixir_perf_test.exs`).** The outline of a hot scan, a needle and class scan, and a folded internal run succeeds, and its clauses are the clauses of the emitted module. Closed `remi`, `addc`, `subc`, and `mulc` fold, including `:none` on overflow, and a closed `I64` operation stays a `Muro.Word` call.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
 
 ## 0.29.15
 
