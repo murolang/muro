@@ -114,7 +114,7 @@ defmodule MuroVisor.MeetingViewTest do
     otp = text_of(html, "#outline")
 
     seen =
-      Enum.reduce([:rust, :fsm, :c, :zig, :otp], %{otp: otp}, fn backend, seen ->
+      Enum.reduce([:rust, :elixir, :c, :zig, :otp], %{otp: otp}, fn backend, seen ->
         view |> element("#backend-#{backend}") |> render_click()
         html = render(view)
         text = text_of(html, "#outline")
@@ -135,7 +135,7 @@ defmodule MuroVisor.MeetingViewTest do
       end)
 
     refute seen.rust == seen.otp
-    refute seen.fsm == seen.otp
+    refute seen.elixir == seen.otp
     assert seen.otp =~ "handle_info"
     refute seen.rust =~ "handle_info"
   end

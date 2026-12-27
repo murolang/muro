@@ -842,7 +842,7 @@ defmodule Muro.FamilySnapshotTest do
   defp compile!(src, family) do
     path = write_book(src)
     parent = Module.concat(["SnapFam#{System.unique_integer([:positive])}"])
-    assert {:ok, emitted} = Muro.emit_fsm(path, parent)
+    assert {:ok, emitted} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(emitted) end)
 
     warnings =

@@ -356,7 +356,7 @@ defmodule Muro.Emit.JS.Native do
   defp wire({:num, :int, _, _}, _plans, _seen), do: :nat
   defp wire({:num, :str, _, _}, _plans, _seen), do: :string
   defp wire({:num, :dec_str, _, _}, _plans, _seen), do: :string
-  defp wire({:num, :dec, _, _}, _plans, _seen), do: :decimal
+  defp wire({:num, wire, _, _}, _plans, _seen) when wire in [:dec, :dec_round], do: :decimal
   defp wire({:signed_num, _, _, inner}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:with_le, inner, _}, plans, seen), do: wire(inner, plans, seen)
   defp wire({:const, lit, _}, _plans, _seen), do: const_wire(lit)

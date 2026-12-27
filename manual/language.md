@@ -35,7 +35,7 @@ The string is the string a constructor doc uses. It is one line, with no interpo
 
 ## Session
 
-A `session` is a protocol. A `conform` is a process that follows a named session. The protocol is spec. The derivation is evidence. The run emitters omit `conform`. C, JavaScript, Go, and Rust emit the session as a machine the host drives. `--backend otp` writes the process as a GenServer. See [Emit](emit.md#otp).
+A `session` is a protocol. A `conform` is a process that follows a named session. The protocol is spec. The derivation is evidence. The run emitters omit `conform`. C, JavaScript, Go, and Rust emit the session as a machine the host drives. `--backend otp` writes the process as a GenServer. See [Elixir](elixir.md#otp).
 
 ```
 session ping := recv Nat (send Nat end)
@@ -78,7 +78,7 @@ Two processes are one exchange when a send is a receive of that type and each se
 meet wire : pong with peer
 ```
 
-`pong` is `get Nat (put 1 done)` on `ping`. `peer` is `put 1 (get Nat done)` on `back`. A choice meets the arm that was offered. A received bit meets the same way: both sides take the arm of that bit. Both ends close, or both abandon. A run term has no seat. `examples/meet.muro` is that book. `examples/indexed.muro` is the bit index. `--backend otp` starts the two processes as each other's peer. Each server still talks to one peer. See [Emit](emit.md#otp).
+`pong` is `get Nat (put 1 done)` on `ping`. `peer` is `put 1 (get Nat done)` on `back`. A choice meets the arm that was offered. A received bit meets the same way: both sides take the arm of that bit. Both ends close, or both abandon. A run term has no seat. `examples/meet.muro` is that book. `examples/indexed.muro` is the bit index. `--backend otp` starts the two processes as each other's peer. Each server still talks to one peer. See [Elixir](elixir.md#otp).
 
 A protocol may repeat. `session loop := rec X. recv Nat (send Nat X)` receives a nat and sends a nat, and then it is that protocol again. The other end is `rec` of the dual, and the variable stays. A process repeats with `rec X. … X`. The variable must sit under an action. `rec X. X` and a free name are refused. A jump does not finish, so `session %1` still refuses a loop. `rec X. recv (b : Bit) on (recv Nat (send Nat X)) end` repeats on `b0` and ends on `b1`. `examples/recursive.muro` is that book. The OTP image of a loop is a tail call.
 
@@ -92,7 +92,7 @@ session back := seen peer with pong in ping-exchange
 
 `say` is one party sending a value of one type to another, then one continuation. `offer` is one party choosing and the other offering both arms. On a `say`, the sender's session is `send` of that type and the receiver's session is `recv` of that type. On an `offer`, the sender's session is `choose` and the receiver's session is `branch`. `pong` receiving a nat and then sending `1` is `recv Nat (send Nat end)`. `peer` has `send Nat (recv Nat end)`. A party off a `say` has the continuation's session. A party off an `offer` has a session when both arms are the same description. A run term has no seat. `examples/talk.muro` is that book.
 
-A choreography names every role and one global type. `session ca := seen coordinator with alice in two-phase-commit` is the session `coordinator` has with `alice`. Projection is pairwise. A message is `send` for the sender and `recv` for the receiver. A choice by a role on that pair is `choose` or `branch`. A role that is neither end of the choice has a session only when every branch projects to the same session. The choreography is spec. The term emitters omit it from runs, while Elixir emit (and the deprecated `--backend fsm` alias) emits one monitor for the whole choreography, and each `seen` of it as a session state machine. `examples/two-phase-commit.muro` is that book. See [Choreography](choreography.md).
+A choreography names every role and one global type. `session ca := seen coordinator with alice in two-phase-commit` is the session `coordinator` has with `alice`. Projection is pairwise. A message is `send` for the sender and `recv` for the receiver. A choice by a role on that pair is `choose` or `branch`. A role that is neither end of the choice has a session only when every branch projects to the same session. The choreography is spec. The term emitters omit it from runs, while Elixir emit writes one monitor for the whole choreography, and each `seen` of it as a session state machine. `examples/two-phase-commit.muro` is that book. See [Choreography](choreography.md).
 
 A party of that description sits at a place.
 
@@ -108,7 +108,7 @@ The checker sees the whole book, so a `conform` may name a session declared late
 
 ## Place
 
-A `place` is ambient or a node. A `scheme` is a place in spec: `fixed` names one place, and `any` is instantiated where it is read. A `move` is the evidence that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit all three. JavaScript emits `create(host)` for each cross and writes no call for a stay. A run definition has no place. `--node` writes one call for each cross. See [Emit](emit.md#node) and [Emit](emit.md#javascript).
+A `place` is ambient or a node. A `scheme` is a place in spec: `fixed` names one place, and `any` is instantiated where it is read. A `move` is the evidence that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit all three. JavaScript emits `create(host)` for each cross and writes no call for a stay. A run definition has no place. `--node` writes one call for each cross. See [Emit](emit.md#node) and [JavaScript](javascript.md).
 
 ```
 place home := ambient
@@ -129,7 +129,7 @@ The checker sees the whole book, so a `move` may name a place or a scheme declar
 
 ## Endpoint
 
-An `endpoint` is a session at a scheme. The session's mark is the endpoint's mark. A `read` is the evidence that a process conforms to that session, and that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit both. JavaScript emits `create(host)` for each cross reading and writes no call for a stay. A run definition has no seat. `--node` writes one call for each cross reading. The call reads the scheme the endpoint names. The payload stays on the session. A reading that stays writes no call. See [Emit](emit.md#node). `--backend otp` writes each reading as a GenServer with one peer. See [Emit](emit.md#otp).
+An `endpoint` is a session at a scheme. The session's mark is the endpoint's mark. A `read` is the evidence that a process conforms to that session, and that reading the scheme at a place stays or crosses once. The Elixir, C, Rust, Zig, Go, and assembly emitters omit both. JavaScript emits `create(host)` for each cross reading and writes no call for a stay. A run definition has no seat. `--node` writes one call for each cross reading. The call reads the scheme the endpoint names. The payload stays on the session. A reading that stays writes no call. See [Emit](emit.md#node). `--backend otp` writes each reading as a GenServer with one peer. See [Elixir](elixir.md#otp).
 
 ```
 session ping := recv Nat (send Nat end)
@@ -152,7 +152,7 @@ The checker sees the whole book, so a `read` may name an endpoint declared later
 
 ## Import
 
-`import "list.muro"` names a file. The path is relative to the importing file, and the string is the whole path. The file is checked, and its data, constructors, and definitions come into scope. Evidence stays in scope for a proof and is erased on emit. There is no seal. A missing file is an error that prints the path. A name already declared in the importer is an error that prints both sites. A file reached by two imports, directly or through another file, is loaded once. A cycle of imports is an error. `examples/sort.muro` imports `std:list.muro` and does not declare `List`.
+`import "list.muro"` names a file. The path is relative to the importing file, and the string is the whole path. The file is checked, and its data, constructors, and definitions come into scope. Evidence stays in scope for a proof and is erased on emit. There is no seal. A public `run` from an imported file is emitted with the importer. A `run internal` is not exported. The prelude is the other rule: a prelude `run` is emitted only when a `run` term calls it. A missing file is an error that prints the path. A name already declared in the importer is an error that prints both sites. A file reached by two imports, directly or through another file, is loaded once. A cycle of imports is an error. `examples/sort.muro` imports `std:list.muro` and does not declare `List`. `examples/list.muro` is that import alone, and `length` and `ones2` are exports of the generated module.
 
 `import "std:list.muro"` loads a book of the ordinary library compiled into the compiler. The id is `std:list.muro`, not a path on disk, so the same import works from a Hex package, from the self-contained executable, and from this repository. The books are `bool.muro`, `classical.muro`, `gpu.muro`, `kernel.muro`, `le.muro`, `list.muro`, `maybe.muro`, `ord.muro`, `pq.muro`, `suc_bin.muro`, and `word.muro`. A name that is not one of them is an error at the import, and the message lists the books. `..`, a leading `/`, a backslash, or any path that leaves the library is refused. A relative import inside a library book stays in the library. A library book reached twice joins once. See [Library](library.md).
 
@@ -374,7 +374,7 @@ The escapes are `\\`, `\"`, `\n`, and `\u{…}`. `\u{…}` is one scalar, writte
 
 `String` is Data, so `+ s : String` is allowed. The type `String` itself is erased in run and evidence: writing it as a value is `no promotion: String is an erased term`. A string and an atom stay distinct. `:hello` does not inhabit `String`, and `"hello"` does not inhabit `Atom`. There is no function from one to the other.
 
-A `match` on a string literal is not part of this version, and neither is an index into one. `examples/string.muro` is the worked book. Elixir emits a binary. JavaScript emits `{ string: "hello" }` and leaves an atom as a string. `muro__canon` prints `"hello"` for the string and `hello` for the atom. C and Zig emit `muro__str`, a pointer and an octet length, passed by value. Rust emits `muro__str`, a `&'static str` or an `Arc<str>` with no raw pointer ([Emit](emit.md#rust)). The octets are UTF-8 and there is no trailing NUL, so a scalar 0 is an ordinary octet: `"\u{0}"` has length one and `"a\u{0}b"` is the three octets `61 00 62`. `strLen` counts scalars by walking lead bytes of those octets and assumes well-formed UTF-8. A string muro emits always is. A malformed host string, passed in over the C or Zig FFI, may be miscounted. A Rust string is a `str`, so it is always well-formed, and `strLen` counts its `chars()`. `strEq` compares the octet length and then the octets. `strCat` allocates the way `bytesCat` does. `strBytes` is that same pointer and length as a `Slice`. In Rust it is a view of the string's own buffer. Assembly refuses a string (`c:string`). A `repr` string and an import path stay a raw span of quotes; they are not this type.
+A `match` on a string literal is not part of this version, and neither is an index into one. `examples/string.muro` is the worked book. Elixir emits a binary. JavaScript emits `{ string: "hello" }` and leaves an atom as a string. `muro__canon` prints `"hello"` for the string and `hello` for the atom. C and Zig emit `muro__str`, a pointer and an octet length, passed by value. Rust emits `muro__str`, a `&'static str` or an `Arc<str>` with no raw pointer ([Rust](rust.md)). The octets are UTF-8 and there is no trailing NUL, so a scalar 0 is an ordinary octet: `"\u{0}"` has length one and `"a\u{0}b"` is the three octets `61 00 62`. `strLen` counts scalars by walking lead bytes of those octets and assumes well-formed UTF-8. A string muro emits always is. A malformed host string, passed in over the C or Zig FFI, may be miscounted. A Rust string is a `str`, so it is always well-formed, and `strLen` counts its `chars()`. `strEq` compares the octet length and then the octets. `strCat` allocates the way `bytesCat` does. `strBytes` is that same pointer and length as a `Slice`. In Rust it is a view of the string's own buffer. Assembly refuses a string (`c:string`). A `repr` string and an import path stay a raw span of quotes; they are not this type.
 
 ## Bytes
 

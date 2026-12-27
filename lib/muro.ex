@@ -47,10 +47,10 @@ defmodule Muro do
   or a keyed family that the order checker can prepare, the same module
   also carries those order checks beside the runs and `repr` codecs
   (and `down` for a `may fail` meeting). Public order-check functions
-  drop the `muro_fsm_` prefix (`init/2`, `step/4`, `down/3`, `done?/2`,
-  `expected/2`, `trace/4`, `g_*`, `cf_*`), and take `_2`, `_3`, ...
-  deterministically if a run already uses a name. Books without
-  emittable protocols keep their run-only output.
+  are `init/2`, `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`,
+  `g_*`, and `cf_*`, taking `_2`, `_3`, ... deterministically if a run
+  already uses a name. Books without emittable protocols keep their
+  run-only output.
 
   `module` is the name in the source (`MyApp.Billing.Rounding` is
   `defmodule MyApp.Billing.Rounding`). It is not taken from the file
@@ -220,10 +220,11 @@ defmodule Muro do
   With no `impl:`, a fact that reduces on both sides compares the two
   normal forms, and that file names no host type. A param equation,
   or a side that does not reduce to a value, still names a host type
-  (the file stem, unless `impl:` names one). A simple type name is
-  written `global::T`. `impl:` names a C# type and the left-hand
-  side is a call of that type. `opts` also accepts `fuel:`, `root:`,
-  `book:`, and `imports:`.
+  (the file stem, unless `impl:` names one). Every framework reference
+  and `impl:` call is written `global::`. `impl:` names a C# type and
+  the left-hand side is a call of that type. `namespace:` wraps the
+  test class in a file-scoped `namespace NAME;` declaration. `opts`
+  also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
   Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
   are the equations the suite lists and does not run. A book that does
@@ -251,10 +252,11 @@ defmodule Muro do
   With no `impl:`, a fact that reduces on both sides compares the two
   normal forms, and that file names no host module. A param equation,
   or a side that does not reduce to a value, still names a host module
-  (the file stem, unless `impl:` names one). A simple module name is
-  written `global.T`. `impl:` names an F# module and the left-hand
-  side is a call of that module. `opts` also accepts `fuel:`, `root:`,
-  `book:`, and `imports:`.
+  (the file stem, unless `impl:` names one). Every framework reference
+  and `impl:` call is written `global.`. `impl:` names an F# module
+  and the left-hand side is a call of that module. `namespace:`
+  prefixes the module declaration as `module NAME.<stem>Tests`. `opts`
+  also accepts `fuel:`, `root:`, `book:`, and `imports:`.
 
   Returns `{:ok, %{source: source, skips: skips, tests: n}}`. `skips`
   are the equations the suite lists and does not run. A book that does
@@ -359,6 +361,81 @@ defmodule Muro do
   end
 
   @doc """
+  Write `<name>.rt` next to `path` for its run definitions, or a full
+  Rattle crate at `out:` (`BUILD.bazel`, `src/lib.rt`, `specs/Lib.antt`,
+  `proofs/Lib.antt`, `proofs/Invariants.antt`).
+
+  By default, `<name>.rt` is homogeneous with `emit_rust/2`: closed runs,
+  typed session steps in `pub mod muro__sessions`, and typed choreography
+  role machines in `pub mod muro__choreographies`, adapted to Rattle's
+  explicit `Drop` / linear-by-default ownership rules and overflow-free
+  arithmetic and indexing helpers.
+
+  `runtime: "crate::muro_rt"` writes `use crate::muro_rt::*;` in place of
+  the embedded runtime, and `emit_runtime: true` also writes `muro_rt.rt`
+  beside the module (or under `src/` when `out:` is set).
+
+  `contracts: true` (`--contracts`) attaches `#[total]` and AnTT
+  `requires { ... }` / `ensures { ... }` contracts from proved,
+  axiom-free, hole-free evidence when preconditions are satisfiable and
+  the body stays in range. When no run gains a contract, the bytes match
+  the default output.
+  """
+  def emit_rattle(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+    runtime = Keyword.get(opts, :runtime)
+    emit_runtime? = Keyword.get(opts, :emit_runtime, false)
+    contracts? = Keyword.get(opts, :contracts, false) == true
+    out = Keyword.get(opts, :out)
+
+    with :ok <- rattle_runtime_opts(runtime, emit_runtime?),
+         {:ok, raw_book} <- Load.file(path, opts) do
+      erased = raw_book |> Prelude.for_emit() |> Grade.erase_book()
+
+      render_opts =
+        [runtime: runtime] ++
+          if(contracts?, do: [contracts: true, raw_book: raw_book], else: [])
+
+      case out do
+        out_dir when is_binary(out_dir) and out_dir != "" ->
+          Emit.Rattle.Crate.write(
+            raw_book,
+            erased,
+            path,
+            out_dir,
+            render_opts ++ [emit_runtime: emit_runtime?]
+          )
+
+        _ ->
+          with {:ok, source} <- Emit.Rattle.render(erased, stem, render_opts) do
+            rt_file = Path.join(dir, stem <> ".rt")
+            File.write!(rt_file, source)
+
+            if emit_runtime? do
+              shared = Path.join(dir, Emit.Rattle.runtime_file(runtime))
+              File.write!(shared, Emit.Rattle.runtime_source())
+              {:ok, [rt_file, shared]}
+            else
+              {:ok, [rt_file]}
+            end
+          end
+      end
+    end
+  end
+
+  defp rattle_runtime_opts(nil, true),
+    do: {:error, "--emit-runtime needs --runtime-module, the path the books use"}
+
+  defp rattle_runtime_opts(nil, _emit?), do: :ok
+
+  defp rattle_runtime_opts(path, _emit?) do
+    if Emit.Rattle.runtime_path?(path),
+      do: :ok,
+      else: {:error, Emit.Rattle.runtime_path_msg(path)}
+  end
+
+  @doc """
   Write `<name>.go` next to `path`.
 
   The file is one package: each session, each choreography monitor,
@@ -449,6 +526,30 @@ defmodule Muro do
     with {:ok, book} <- haskell_book(path, opts, linear),
          {:ok, source} <- Emit.Haskell.render(book, path, render_opts) do
       file = Path.join(dir, stem <> ".hs")
+      File.write!(file, source)
+      {:ok, [file]}
+    end
+  end
+
+  @doc """
+  Write `<name>.cob` next to `path`: one free-format GnuCOBOL file.
+  Each run is a subprogram (`IS RECURSIVE` with `LOCAL-STORAGE` when
+  recursive; `WORKING-STORAGE` for non-recursive and self-tail-recursive
+  runs). `Nat` is a checked 64-bit binary word and machine words are
+  native binary fields. A slice or a string is a length plus a fixed
+  buffer of 4096 octets. A longer literal is refused at emit time. A
+  concatenation past that stops the process with status 1. A session,
+  a choreography, a keyed family, a temporal formula, a stream, a
+  lambda, a fold, an F32 operator, polymorphic data, indexed data, or
+  recursive data is refused.
+  """
+  def emit_cobol(path, opts \\ []) do
+    stem = Path.basename(path, ".muro")
+    dir = Path.dirname(path)
+
+    with {:ok, book} <- checked_book(path, opts),
+         {:ok, source} <- Emit.Cobol.render(book, path, []) do
+      file = Path.join(dir, stem <> ".cob")
       File.write!(file, source)
       {:ok, [file]}
     end
@@ -604,30 +705,6 @@ defmodule Muro do
   end
 
   @doc """
-  Legacy standalone Elixir order-check module for `path` (`--backend fsm`,
-  deprecated for this release in favour of `emit_file/3`).
-
-  `module` is the parent (`MeetFsm`), with legacy `muro_fsm_*` names.
-  One child module per session is the API. A keyed family that checks
-  is one more child: `new/0`, `arrive/4`, `resolved/2`, `finish`, and
-  `check_trace/1`. `resolved` drops the instance. `finish` takes
-  `:resolve` or `:rerun`. `:rerun` keeps the row. Each end of the
-  meeting has `finish`. When one family uses that end, the outcome is
-  the same. When two families share it, the call names `finish` on the
-  family child.
-  Nothing is written
-  next to the book: a manifest entry needs the source as a string.
-  `opts` is `fuel:`, `root:`, and `book:` (the label printed in a step).
-  A book that does not check returns `{:error, message}`. A library of
-  unsupplied `param`s is refused, as for `emit_file/3`.
-  """
-  def emit_fsm(path, module, opts \\ []) when is_atom(module) do
-    with {:ok, book} <- checked_book(path, opts) do
-      Emit.Fsm.render(book, path, module, opts)
-    end
-  end
-
-  @doc """
   The hold graph of each family in `path`, as JSON.
 
   The text is the object `Muro.Emit.FamilyOutline.json/1` describes,
@@ -753,7 +830,7 @@ defmodule Muro do
     file = Path.join(dir, stem <> ".mbi")
 
     with {:ok, book} <- Load.file(path, opts) do
-      case Emit.Mbi.render(Prelude.for_emit(book)) do
+      case Emit.Mbi.render(Prelude.for_emit(book), opts) do
         {:ok, image, ""} ->
           write_image(file, image)
           {:ok, [file]}

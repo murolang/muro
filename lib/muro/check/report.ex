@@ -63,7 +63,9 @@ defmodule Muro.Check.Report do
   end
 
   defp definite?(text) do
-    not (String.contains?(text, "out of fuel") or String.contains?(text, "unsolved hole"))
+    not (String.contains?(text, "out of fuel") or
+           String.contains?(text, "unsolved hole") or
+           states_bound_text?(text))
   end
 
   defp definitions(survey, local) do
@@ -113,10 +115,26 @@ defmodule Muro.Check.Report do
   defp entry_decls(survey) do
     entry = survey.path
 
-    Enum.filter(survey.decls, fn decl ->
+    survey.decls
+    |> Enum.filter(fn decl ->
       Map.get(decl, :kind) not in [:import, :doc] and
         (entry == nil or Map.get(decl, :file) in [nil, entry])
     end)
+    |> sort_source_order()
+  end
+
+  # `Muro.Load.supply/2` moves unsupplied `param` entries after other
+  # declarations. Restore source order using the parser's byte extents
+  # when every entry declaration carries one.
+  defp sort_source_order(decls) do
+    if Enum.all?(decls, &match?(%{extent: {a, _b}} when is_integer(a), &1)) do
+      decls
+      |> Enum.with_index()
+      |> Enum.sort_by(fn {%{extent: {a, _b}}, idx} -> {a, idx} end)
+      |> Enum.map(&elem(&1, 0))
+    else
+      decls
+    end
   end
 
   defp doc_text(_local, name) when not is_binary(name), do: nil
@@ -155,6 +173,9 @@ defmodule Muro.Check.Report do
       fuel = Enum.find(messages, &fuel?/1) ->
         {"unknown", fuel["text"], messages}
 
+      bound = Enum.find(messages, &states_bound?/1) ->
+        {"unknown", bound["text"], messages}
+
       Enum.any?(messages, &hole?/1) ->
         {"unknown", "unsolved hole", messages}
 
@@ -173,7 +194,14 @@ defmodule Muro.Check.Report do
   end
 
   defp fuel?(message), do: String.contains?(message["text"], "out of fuel")
+  defp states_bound?(message), do: states_bound_text?(message["text"])
   defp hole?(message), do: String.contains?(message["text"], "unsolved hole")
+
+  defp states_bound_text?(text) when is_binary(text) do
+    String.contains?(text, "reachable states; the search stopped")
+  end
+
+  defp states_bound_text?(_other), do: false
 
   defp axiom_line(decl, survey) do
     name = Map.get(decl, :name)

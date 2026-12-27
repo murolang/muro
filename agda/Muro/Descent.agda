@@ -42,12 +42,20 @@
 --
 -- The Descends and At walks describe subterms. Muro.DescentAccept
 -- builds them from an accepting check of a term in InWalk, by
--- structural recursion on that witness, outside this module and
--- outside Check's mutual infer/check block. InWalk is the fragment
--- without data elimination, a ν, an unfold, or an uncons, and without
--- a constructor head, so a constructor-application check is not this
--- walk. Fuel is operational around whnf and conv and is not part of
--- either walk. Fuel exhaustion is not a descent failure.
+-- structural recursion on that witness (and InWalkL on match arms),
+-- outside this module and outside Check's mutual infer/check block.
+-- InWalk covers every inductive former of Muro.Frag except the F32
+-- scalars (f-f32ty, f-f32) and path, Kan, and interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp, f-coe, f-hcom):
+-- variables, Nat/Unit/Empty and their recursors, nullary WBool, Type,
+-- Π, λ, application, annotation, def, declared data types, constructors
+-- and constructor spines, match on declared data (tracking recursive
+-- constructor fields in RecSt.smaller), products, pairs, let (letp),
+-- identity, rfl, and rewrite. Coinductive forms (ν, unfold, uncons)
+-- stay with Muro.Productive, and path, Kan, and interval terms, other
+-- machine words, I64, F32 scalars, and Tensor stay outside InWalk.
+-- Fuel is operational around whnf and conv and is
+-- not part of either walk. Fuel exhaustion is not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
 -- caller already has. The certificate is DefDescends and CallsA.
@@ -62,8 +70,10 @@
 -- of _<_ along that height. Neither uses the lookup, the block, or
 -- acceptance, so the certificate returns neither. The height is not
 -- a constructor subterm of the call, and the certificate is not
--- accessibility of a number. This is not evaluation, not
--- normalisation, and not Empty-evid. The earlier-index case is open.
+-- accessibility of a number. Muro.DescentWF lifts NoEarlier to mutual
+-- blocks and earlier-index calls and proves well-foundedness of the
+-- lexicographic (argument size, definition index) call relation. This
+-- is not evaluation, not normalisation, and not Empty-evid.
 -- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
 --
@@ -294,6 +304,14 @@ defSpineGo rs (toi64 _) _ _ () _
 defSpineGo rs (packi _ _) _ _ () _
 defSpineGo rs (word _ _) _ _ () _
 defSpineGo rs (f32 _ _) _ _ () _
+defSpineGo rs ivl _ _ () _
+defSpineGo rs i0 _ _ () _
+defSpineGo rs i1 _ _ () _
+defSpineGo rs (pathP _ _ _) _ _ () _
+defSpineGo rs (plam _) _ _ () _
+defSpineGo rs (papp _ _) _ _ () _
+defSpineGo rs (coe _ _ _ _) _ _ () _
+defSpineGo rs (hcom _ _ _ _ _ _ _) _ _ () _
 
 -- The non-def clause of checkRecSpine does not inspect the head, so
 -- the proof that the head is not a def is the equation from def?.
@@ -421,6 +439,14 @@ smaller-ix rs (toi64 _) ()
 smaller-ix rs (packi _ _) ()
 smaller-ix rs (word _ _) ()
 smaller-ix rs (f32 _ _) ()
+smaller-ix rs ivl ()
+smaller-ix rs i0 ()
+smaller-ix rs i1 ()
+smaller-ix rs (pathP _ _ _) ()
+smaller-ix rs (plam _) ()
+smaller-ix rs (papp _ _) ()
+smaller-ix rs (coe _ _ _ _) ()
+smaller-ix rs (hcom _ _ _ _ _ _ _) ()
 
 -- An accepted leaf under NoEarlier. An in-block head stores the
 -- smaller variable. There is no constructor for the earlier disjunct.
@@ -602,6 +628,7 @@ mutual
     d-nat   : Descends σ m hd rs nat
     d-unit  : Descends σ m hd rs unit
     d-empty : Descends σ m hd rs empty
+    d-wbool : Descends σ m hd rs (word wbool [])
     d-typ   : Descends σ m hd rs typ
     d-dty   : ∀ {i} → Descends σ m hd rs (dty i)
     d-ctor  : ∀ {di ci} → Descends σ m hd rs (ctor di ci)
@@ -1034,6 +1061,7 @@ mutual
   dh d-nat = 0
   dh d-unit = 0
   dh d-empty = 0
+  dh d-wbool = 0
   dh d-typ = 0
   dh d-dty = 0
   dh d-ctor = 0
@@ -1123,6 +1151,7 @@ mutual
   CallsD d-nat = ⊤
   CallsD d-unit = ⊤
   CallsD d-empty = ⊤
+  CallsD d-wbool = ⊤
   CallsD d-typ = ⊤
   CallsD d-dty = ⊤
   CallsD d-ctor = ⊤
@@ -1190,6 +1219,7 @@ mutual
   callsD c d-nat = tt
   callsD c d-unit = tt
   callsD c d-empty = tt
+  callsD c d-wbool = tt
   callsD c d-typ = tt
   callsD c d-dty = tt
   callsD c d-ctor = tt
@@ -1332,6 +1362,7 @@ mutual
   CallBelowD d-nat = ⊤
   CallBelowD d-unit = ⊤
   CallBelowD d-empty = ⊤
+  CallBelowD d-wbool = ⊤
   CallBelowD d-typ = ⊤
   CallBelowD d-dty = ⊤
   CallBelowD d-ctor = ⊤
@@ -1396,6 +1427,7 @@ mutual
   callBelowD d-nat = tt
   callBelowD d-unit = tt
   callBelowD d-empty = tt
+  callBelowD d-wbool = tt
   callBelowD d-typ = tt
   callBelowD d-dty = tt
   callBelowD d-ctor = tt

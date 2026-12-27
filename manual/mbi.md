@@ -49,7 +49,7 @@ A variable is a de Bruijn index. `0` is the nearest binder. `(gvar 0)` is that v
 
 `(glam (c t) e)` is a function. It opens one binder. `e` is under that binder, and `(gvar 0)` is the variable. The domain type is not in the image. `(gpi (c t) e)` is a Π. It opens one binder the same way. The type grade is not a second binder, and the domain type is not in the image. A Π erases as `gpi`. `(gapp f a)` is an application. `gze` is zero. `(gsu e)` is successor. A closed numeral `n` is `n` successors of `gze`, the same term as `suc` written out. `(gmatch e z s)` is a match on Nat. The motive is not in the image. `s` binds the predecessor at `(gvar 0)`, one binder.
 
-The domain of `glam` and of `gpi` is dropped. An annotation is dropped. The motive of `gmatch` is dropped. The loader does not recover them. They stay in the book, and they are not part of the image the boundary accepts.
+The domain of `glam` and of `gpi` is dropped. An annotation is dropped. The motive of `gmatch` is dropped. At an application whose function synthesizes an erased `Π` type (`-`, `(0, …)`, or `([0, 0], …)` after fuelled weak-head type reduction through definitions, annotations, `β`, and `Nat` matches), the unread argument is replaced with `gze` (`(gapp f gze)`), keeping the binder slot of `(glam (0 …) …)` without reading the argument. The loader does not recover those dropped pieces. They stay in the book, and they are not part of the image the boundary accepts.
 
 `(gref n)` is definition `n`. The definitions are closed terms, in order, and the entry is not one of them. Definition `i` may name itself or an earlier definition. The entry may name any definition in the section.
 
@@ -65,7 +65,7 @@ That is `λ (n : (1, 0) Nat) → n`. An unmarked identity is `((iv 0 1) 0)`. A r
 
 ## Definitions
 
-A run the entry reaches is a definition. That includes a `run internal` and a prelude run. Spec, evidence, and data are not. A domain, an annotation, and a match motive do not pull a definition in.
+A run the entry reaches is a definition. That includes a `run internal` and a prelude run. Spec, evidence, and data are not. A domain, an annotation, a match motive, and an unread argument to an erased `Π` parameter do not pull a definition in.
 
 The order is the order in which each call is to itself or to an earlier definition. A run that calls itself uses its own index. The entry is a second copy of the exported run, so a recursive export is both a definition and the entry. A run that calls no definition is version 1, the same bytes as before.
 

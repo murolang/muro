@@ -1,4 +1,4 @@
-# Live comparison of the order checker inside --backend pytest with --backend fsm.
+# Live comparison of the order checker inside --backend pytest with Elixir order checks.
 defmodule Muro.PytestOrderCompare do
   @moduledoc false
   @drive Path.expand("fixtures/pytest_order/drive.py", __DIR__)
@@ -62,7 +62,7 @@ defmodule Muro.PytestOrderCompare do
     parent = Module.concat(FsmPy, "B#{n}")
     py_path = Path.join(out_root(), "b#{n}.py")
 
-    with {:ok, ex_src} <- Muro.emit_fsm(path, parent),
+    with {:ok, ex_src} <- Muro.emit_file(path, parent),
          {:ok, %{source: py_src, order: :emitted}} <- Muro.emit_pytest(path),
          :ok <- header(py_src),
          :ok <- compile_py(py_src, py_path),
@@ -122,13 +122,13 @@ defmodule Muro.PytestOrderCompare do
   end
 
   defp elixir_call(parent, %{op: "init", name: name, args: args} = op) do
-    call(fn -> apply(parent, :muro_fsm_init, [name, args]) end, op)
+    call(fn -> apply(parent, :init, [name, args]) end, op)
   end
 
   defp elixir_call(parent, %{op: "step"} = op) do
     call(
       fn ->
-        apply(parent, :muro_fsm_step, [op.name, String.to_atom(op.dir), state(op), op.value])
+        apply(parent, :step, [op.name, String.to_atom(op.dir), state(op), op.value])
       end,
       op
     )
@@ -136,80 +136,80 @@ defmodule Muro.PytestOrderCompare do
 
   defp elixir_call(parent, %{op: "down"} = op) do
     reason = if Map.has_key?(op, :reason), do: {:reason, op.reason}, else: nil
-    call(fn -> apply(parent, :muro_fsm_down, [op.name, state(op), reason]) end, op)
+    call(fn -> apply(parent, :down, [op.name, state(op), reason]) end, op)
   end
 
   defp elixir_call(parent, %{op: "expected"} = op) do
-    call(fn -> apply(parent, :muro_fsm_expected, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :expected, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "done"} = op) do
-    call(fn -> apply(parent, :muro_fsm_done?, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :done?, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "trace"} = op) do
     args = Map.get(op, :args, [])
 
     call(
-      fn -> apply(parent, :muro_fsm_trace, [op.name, args, op.events, op[:complete] == true]) end,
+      fn -> apply(parent, :trace, [op.name, args, op.events, op[:complete] == true]) end,
       op
     )
   end
 
   defp elixir_call(parent, %{op: "g_init"} = op) do
-    call(fn -> apply(parent, :muro_fsm_g_init, [op.name]) end, op)
+    call(fn -> apply(parent, :g_init, [op.name]) end, op)
   end
 
   defp elixir_call(parent, %{op: "g_step"} = op) do
-    call(fn -> apply(parent, :muro_fsm_g_step, [op.name, state(op), op.event]) end, op)
+    call(fn -> apply(parent, :g_step, [op.name, state(op), op.event]) end, op)
   end
 
   defp elixir_call(parent, %{op: "g_expected"} = op) do
-    call(fn -> apply(parent, :muro_fsm_g_expected, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :g_expected, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "g_done"} = op) do
-    call(fn -> apply(parent, :muro_fsm_g_done?, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :g_done?, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "g_trace"} = op) do
     call(
-      fn -> apply(parent, :muro_fsm_g_trace, [op.name, op.events, op[:complete] == true]) end,
+      fn -> apply(parent, :g_trace, [op.name, op.events, op[:complete] == true]) end,
       op
     )
   end
 
   defp elixir_call(parent, %{op: "cf_init"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_init, [op.name]) end, op)
+    call(fn -> apply(parent, :cf_init, [op.name]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_shared"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_shared, [op.name, state(op), op.event]) end, op)
+    call(fn -> apply(parent, :cf_shared, [op.name, state(op), op.event]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_step"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_step, [op.name, state(op), op.key, op.event]) end, op)
+    call(fn -> apply(parent, :cf_step, [op.name, state(op), op.key, op.event]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_expected_shared"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_expected_shared, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :cf_expected_shared, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_expected"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_expected, [op.name, state(op), op.key]) end, op)
+    call(fn -> apply(parent, :cf_expected, [op.name, state(op), op.key]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_done"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_done?, [op.name, state(op), op.key]) end, op)
+    call(fn -> apply(parent, :cf_done?, [op.name, state(op), op.key]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_keys"} = op) do
-    call(fn -> apply(parent, :muro_fsm_cf_keys, [op.name, state(op)]) end, op)
+    call(fn -> apply(parent, :cf_keys, [op.name, state(op)]) end, op)
   end
 
   defp elixir_call(parent, %{op: "cf_trace"} = op) do
     call(
-      fn -> apply(parent, :muro_fsm_cf_trace, [op.name, op.events, op[:complete] == true]) end,
+      fn -> apply(parent, :cf_trace, [op.name, op.events, op[:complete] == true]) end,
       op
     )
   end
