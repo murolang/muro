@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.17
+
+`--backend bend` emits pair-opens of computed `match` expressions whose arms contain value lambdas or polymorphic constructors (such as `nil` inside `Nat × (Nat → List B)`).
+
+- **Pair-layout preservation in IR (`lib/muro/ir.ex`).** Under `type_params: true`, records the scrutinee pair layout on `:letp` (`{:letp, a, b, lay, e, body}`) and preserves the motive layout on `:munit`. Default and `closures: true` IR images keep the 5-tuple `:letp` unchanged.
+- **Bend pair-open propagation and lowering (`lib/muro/emit/bend.ex`, `manual/bend.md`).** Carries the pair layout through checking, type-parameter kind inference, `Data` argument checks, floating, and lifted pair-open helpers; pushes component layouts into floated `match`, `let`, and nested `letp` scrutinees; reduces literal pair scrutinees into typed `let` bindings with capture avoidance; and allows matches in the body of a `letp` while continuing to refuse matches in the scrutinee position.
+- **Tests and digest (`test/muro_ir_test.exs`, `test/muro_emit_bend_test.exs`, `test/muro_emit_bend_live_test.exs`, `test/fixtures/emit-examples.digest`).** Covers unused and called value lambdas, `Or A B`, direct `nil`, `fst`, `WBool` and `Data` matches, nested pair-opens, `let`/`letp` scrutinees, follow-up matches on pair components, outer binder shadowing, updates `examples/dijkstra.muro`'s expected Bend refusal to `bend: recursion in distOf is not structural`, and regenerates `emit-examples.digest` for the headers carrying 0.29.17.
+
 ## 0.29.16
 
 The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
