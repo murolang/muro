@@ -921,8 +921,8 @@ defmodule Muro.Beam.Lower do
     {app1({:def, "b_catch_false"}, inner_tm), ctr}
   end
 
-  defp lower_expr({:case, _, scruts, clauses}, env, ctr) do
-    default_err = if scruts == [], do: "if_clause", else: "case_clause"
+  defp lower_expr({tag, _, scruts, clauses}, env, ctr) when tag in [:case, :inline_case] do
+    default_err = case_default_err(tag, scruts)
 
     bind_scruts(scruts, env, [], ctr, fn scrut_vars, ctr1 ->
       compile_clauses(clauses, scrut_vars, env, @bval_ty, :expr, default_err, ctr1)
@@ -1271,6 +1271,7 @@ defmodule Muro.Beam.Lower do
     metas0 = saturate(initial_metas(roles, helpers0))
     Enum.each(roles, fn {_, fn_ir, _, _} -> refuse_fn_guards(fn_ir, metas0) end)
     Enum.each(helpers0, fn {_, fn_ir} -> refuse_fn_guards(fn_ir, metas0) end)
+    refuse_init_sync(mod_ir.init, metas0)
 
     helpers1 =
       Map.new(helpers0, fn {key, fn_ir} ->
@@ -1595,7 +1596,7 @@ defmodule Muro.Beam.Lower do
     walk_nodes(args, acc)
   end
 
-  defp analyze_node({:case, _, scruts, clauses}, acc) do
+  defp analyze_node({tag, _, scruts, clauses}, acc) when tag in [:case, :inline_case] do
     acc = walk_nodes(scruts, acc)
 
     Enum.reduce(clauses, acc, fn clause, acc ->
@@ -1660,6 +1661,49 @@ defmodule Muro.Beam.Lower do
     end
   end
 
+  defp refuse_init_sync(init_ir, metas) do
+    if Map.fetch!(metas, {:cb, :init}).sync? do
+      loc =
+        Enum.find_value(init_ir.clauses, %{file: init_ir.file, line: init_ir.line}, fn clause ->
+          find_sync_loc(clause.body, metas)
+        end)
+
+      throw(
+        {:beam_refuse, "#{format_ir_loc(loc)}: GenServer.call/2 inside init/1 is not supported"}
+      )
+    end
+  end
+
+  defp find_sync_loc({:effect, loc, :call, _args}, _metas), do: loc
+
+  defp find_sync_loc({:local_call, loc, name, args}, metas) do
+    case Map.get(metas, {name, length(args)}) do
+      %{sync?: true} -> loc
+      _ -> find_sync_loc_list(args, metas)
+    end
+  end
+
+  defp find_sync_loc({tag, _, scruts, clauses}, metas) when tag in [:case, :inline_case] do
+    find_sync_loc_list(scruts, metas) ||
+      Enum.find_value(clauses, fn clause ->
+        find_sync_loc(clause.guard, metas) || find_sync_loc(clause.body, metas)
+      end)
+  end
+
+  defp find_sync_loc(node, metas) when is_tuple(node) do
+    find_sync_loc_list(Tuple.to_list(node), metas)
+  end
+
+  defp find_sync_loc(_, _metas), do: nil
+
+  defp find_sync_loc_list(nodes, metas) when is_list(nodes) do
+    Enum.find_value(nodes, fn
+      child when is_tuple(child) -> find_sync_loc(child, metas)
+      child when is_list(child) -> find_sync_loc_list(child, metas)
+      _ -> nil
+    end)
+  end
+
   defp inline_fn(fn_ir, helpers, metas) do
     %{
       fn_ir
@@ -1695,15 +1739,16 @@ defmodule Muro.Beam.Lower do
             }
           end)
 
-        {:case, loc, args, clauses}
+        {:inline_case, loc, args, clauses}
 
       _ ->
         {:local_call, loc, name, args}
     end
   end
 
-  defp inline_node({:case, loc, scruts, clauses}, helpers, metas, stack) do
-    {:case, loc, Enum.map(scruts, &inline_node(&1, helpers, metas, stack)),
+  defp inline_node({tag, loc, scruts, clauses}, helpers, metas, stack)
+       when tag in [:case, :inline_case] do
+    {tag, loc, Enum.map(scruts, &inline_node(&1, helpers, metas, stack)),
      Enum.map(clauses, fn clause ->
        %{
          clause
@@ -1756,7 +1801,8 @@ defmodule Muro.Beam.Lower do
     extended_tail?(single, role, helpers, seen, let_env)
   end
 
-  defp extended_tail?({:case, _loc, _scruts, clauses}, role, helpers, seen, let_env) do
+  defp extended_tail?({tag, _loc, _scruts, clauses}, role, helpers, seen, let_env)
+       when tag in [:case, :inline_case] do
     Enum.any?(clauses, fn clause ->
       case clause.body do
         {:runtime_err, _, _} ->
@@ -1945,8 +1991,8 @@ defmodule Muro.Beam.Lower do
     {seq_fx(pair, vv, caught), ctr}
   end
 
-  defp lower_fx_real({:case, _, scruts, clauses}, env, ctr) do
-    default_err = if scruts == [], do: "if_clause", else: "case_clause"
+  defp lower_fx_real({tag, _, scruts, clauses}, env, ctr) when tag in [:case, :inline_case] do
+    default_err = case_default_err(tag, scruts)
 
     chain_fx(scruts, env, ctr, fn vars, ctr ->
       compile_clauses(clauses, vars, env, @bval_ty, :fx, default_err, ctr)
@@ -2221,8 +2267,9 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:case, _, scruts, clauses}, env, pending, ctr, k) do
-    default_err = if scruts == [], do: "if_clause", else: "case_clause"
+  defp cps_sync({tag, _, scruts, clauses}, env, pending, ctr, k)
+       when tag in [:case, :inline_case] do
+    default_err = case_default_err(tag, scruts)
 
     cps_list_vals(scruts, env, pending, ctr, fn vars, fxs, ctr ->
       with_step_pending(fxs, fn ->
@@ -2327,6 +2374,10 @@ defmodule Muro.Beam.Lower do
       cps_value(other, env, pending, ctr, k)
     end
   end
+
+  defp case_default_err(:inline_case, _scruts), do: "function_clause"
+  defp case_default_err(:case, []), do: "if_clause"
+  defp case_default_err(:case, _scruts), do: "case_clause"
 
   defp cps_map(map_tm, [], fxs, _env, ctr, k), do: cps_inject(map_tm, fxs, ctr, k)
 

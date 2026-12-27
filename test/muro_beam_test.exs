@@ -3263,6 +3263,715 @@ defmodule Muro.BeamTest do
     assert text =~ "c1 cast :unknown -> error(function_clause) [no matching clause]"
   end
 
+  test "unmatched clauses in inlined GenServer.call/2 helpers report function_clause while real case keeps case_clause",
+       %{tmp: tmp} do
+    erl = Path.join(tmp, "sync_helper_clause.erl")
+
+    File.write!(erl, ~S"""
+    -module(sync_helper_clause).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call({pure, X}, _From, T) -> {reply, h_pure(X), T};
+    handle_call({fx, X}, _From, T) -> {reply, h_fx(X, T), T};
+    handle_call({sync, X}, _From, T) -> {reply, h_sync(X, T), T};
+    handle_call({sync_guard, X}, _From, T) -> {reply, h_sync_guard(X, T), T};
+    handle_call({sync_case, A, B}, _From, T) -> {reply, h_sync_case(A, B, T), T};
+    handle_call({sync_then_call, X}, _From, T) ->
+        A = h_sync(X, T),
+        B = gen_server:call(T, ping),
+        {reply, {A, B}, T};
+    handle_call({real_case, X}, _From, T) ->
+        R = case X of
+            ok -> gen_server:call(T, ping)
+        end,
+        {reply, R, T};
+    handle_call({real_if, X}, _From, T) ->
+        R = if
+            X == ok -> gen_server:call(T, ping)
+        end,
+        {reply, R, T};
+    handle_call(ping, _From, S) -> {reply, pong, S}.
+
+    handle_cast(_Msg, S) -> {noreply, S}.
+
+    h_pure(ok) -> done.
+
+    h_fx(ok, Target) ->
+        gen_server:cast(Target, hi),
+        done.
+
+    h_sync(ok, Target) ->
+        gen_server:call(Target, ping).
+
+    h_sync_guard(X, Target) when is_integer(X), X > 0 ->
+        gen_server:call(Target, ping).
+
+    h_sync_case(ok, X, Target) ->
+        case X of
+            good -> gen_server:call(Target, ping)
+        end.
+    """)
+
+    {:ok, :sync_helper_clause} =
+      :compile.file(String.to_charlist(erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "sync_helper_clause.beam")
+
+    assert {:ok, muro_src} = Beam.print_muro([beam])
+    assert {:ok, parsed} = Muro.Parser.parse(muro_src)
+    assert :ok == Muro.Check.check_sig(parsed, fuel: Beam.default_fuel())
+
+    {:ok, lowered} = Beam.lower_file(beam)
+
+    for msg <- [
+          {:pure, :bad},
+          {:fx, :bad},
+          {:sync, :bad},
+          {:sync_guard, 0},
+          {:sync_case, :bad, :good}
+        ] do
+      assert {:ok, %{value: {:beam_error, "function_clause"}}} =
+               Muro.Beam.Lower.eval_call(lowered, msg, :echo),
+             "expected function_clause for #{inspect(msg)}"
+    end
+
+    for msg <- [{:sync_case, :ok, :bad}, {:real_case, :bad}] do
+      assert {:ok, %{value: {:beam_error, "case_clause"}}} =
+               Muro.Beam.Lower.eval_call(lowered, msg, :echo),
+             "expected case_clause for #{inspect(msg)}"
+    end
+
+    assert {:ok, %{value: {:beam_error, "if_clause"}}} =
+             Muro.Beam.Lower.eval_call(lowered, {:real_if, :bad}, :echo)
+
+    assert {:violation, v} =
+             check_pair(
+               tmp,
+               "sync_helper_clause.beam",
+               :sync_helper_clause,
+               ":idle",
+               ":echo",
+               "{:call, :worker, {:sync, :bad}}",
+               "true"
+             )
+
+    assert v.reason == "handle_call/3 raised function_clause on {:sync, :bad}"
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               "sync_helper_clause.beam",
+               :sync_helper_clause,
+               ":idle",
+               ":echo",
+               "{:call, :worker, {:sync_then_call, :ok}, expect: {:pong, :pong}}",
+               "st.echo == :idle and st.worker == :echo"
+             )
+  end
+
+  test "multi-server traces report unstarted servers, failed suspend targets, and Elixir module names cleanly",
+       %{tmp: tmp} do
+    # 1. Sending a cast, info, or timer during init/1 to a server listed later reports "has not started".
+    init_later_erl = Path.join(tmp, "init_send_later.erl")
+
+    File.write!(init_later_erl, ~S"""
+    -module(init_send_later).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+    init({cast, Target}) ->
+        gen_server:cast(Target, hi),
+        {ok, ready};
+    init({send, Target}) ->
+        erlang:send(Target, hi),
+        {ok, ready};
+    init({timer, Target}) ->
+        erlang:send_after(1, Target, hi),
+        {ok, ready};
+    init(S) ->
+        {ok, S}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+    handle_info(_Msg, S) -> {noreply, S}.
+    """)
+
+    {:ok, :init_send_later} =
+      :compile.file(String.to_charlist(init_later_erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    init_later_beam = Path.join(tmp, "init_send_later.beam")
+
+    for kind <- [:cast, :send, :timer] do
+      assert {:violation, v} =
+               check_src(
+                 [init_later_beam],
+                 """
+                 %{
+                   servers: [
+                     a: %{module: :init_send_later, init: {#{inspect(kind)}, :b}},
+                     b: %{module: :init_send_later, init: :ok}
+                   ],
+                   clients: [c1: []]
+                 }
+                 """,
+                 "init_later_#{kind}.exs"
+               )
+
+      assert v.reason == "server b has not started"
+      assert v.final_state == %{a: :ready}
+    end
+
+    # 2. Failed effect before GenServer.call/2 preserves the call target in the trace (no blank target).
+    fail_sus_erl = Path.join(tmp, "fail_before_call.erl")
+
+    File.write!(fail_sus_erl, ~S"""
+    -module(fail_before_call).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(go, _From, Target) ->
+        gen_server:cast(missing_srv, hi),
+        R = gen_server:call(Target, ping),
+        {reply, R, Target};
+    handle_call(ping, _From, S) ->
+        {reply, pong, S}.
+
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    {:ok, :fail_before_call} =
+      :compile.file(String.to_charlist(fail_sus_erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    fail_sus_beam = Path.join(tmp, "fail_before_call.beam")
+
+    assert {:violation, sus_v} =
+             check_src(
+               [fail_sus_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :fail_before_call, init: :b},
+                   b: %{module: :fail_before_call, init: :idle}
+                 ],
+                 clients: [c1: [{:call, :a, :go}]]
+               }
+               """,
+               "fail_before_call.exs"
+             )
+
+    assert sus_v.reason == "no server registered as :missing_srv"
+    sus_text = Explorer.format_violation(sus_v)
+    assert sus_text =~ "a call :go calls b :ping"
+    refute sus_text =~ "calls  :ping"
+
+    # 3. Elixir module atoms in format_step/2 omit the Elixir. prefix (init, call, call_out, resume).
+    two_calls_ex_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.TwoCallsEx.beam")
+
+    assert {:violation, ex_v} =
+             check_src(
+               [two_calls_ex_beam],
+               """
+               %{
+                 servers: [
+                   {:"Elixir.Muro.BeamFixtures.EchoSrv",
+                    %{module: Muro.BeamFixtures.TwoCallsEx, init: :idle}},
+                   {:"Elixir.Muro.BeamFixtures.WorkSrv",
+                    %{module: Muro.BeamFixtures.TwoCallsEx, init: Muro.BeamFixtures.EchoSrv}}
+                 ],
+                 clients: [c1: [{:call, Muro.BeamFixtures.WorkSrv, :go}]],
+                 ensures: fn _ -> false end
+               }
+               """,
+               "ex_mod_names.exs"
+             )
+
+    ex_text = Explorer.format_violation(ex_v)
+    assert ex_text =~ "Muro.BeamFixtures.EchoSrv init(:idle)"
+    assert ex_text =~ "Muro.BeamFixtures.WorkSrv call :go calls Muro.BeamFixtures.EchoSrv :one"
+    assert ex_text =~ "Muro.BeamFixtures.EchoSrv call :one from Muro.BeamFixtures.WorkSrv -> :one"
+    assert ex_text =~ "Muro.BeamFixtures.WorkSrv resumes :go -> :two"
+    refute ex_text =~ "Elixir."
+
+    # Single-server Elixir module self-call also omits Elixir. in call_out and deadlock steps.
+    assert {:violation, self_v} =
+             check_src(
+               [two_calls_ex_beam],
+               """
+               %{
+                 module: Muro.BeamFixtures.TwoCallsEx,
+                 init: Muro.BeamFixtures.TwoCallsEx,
+                 clients: [c1: [{:call, :go}]]
+               }
+               """,
+               "ex_self_deadlock.exs"
+             )
+
+    self_text = Explorer.format_violation(self_v)
+
+    assert self_text =~
+             "Muro.BeamFixtures.TwoCallsEx call :go calls Muro.BeamFixtures.TwoCallsEx :one"
+
+    assert self_text =~
+             "deadlock (Muro.BeamFixtures.TwoCallsEx waits for Muro.BeamFixtures.TwoCallsEx)"
+
+    refute self_text =~ "Elixir."
+  end
+
+  test "GenServer.call/2 inside init/1, recursive sync helpers, and GenServer.call/3 timeouts", %{
+    tmp: tmp
+  } do
+    # 1. GenServer.call/2 in an untaken init/1 clause (direct and via helper) is refused statically.
+    init_call_direct = Path.join(tmp, "refuse_init_call_direct.erl")
+
+    File.write!(init_call_direct, ~S"""
+    -module(refuse_init_call_direct).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(ok) -> {ok, 0};
+    init(ask) ->
+        R = gen_server:call(other, ping),
+        {ok, R}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    init_call_helper = Path.join(tmp, "refuse_init_call_helper.erl")
+
+    File.write!(init_call_helper, ~S"""
+    -module(refuse_init_call_helper).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(ok) -> {ok, 0};
+    init(ask) -> {ok, ask_other(other)}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+
+    ask_other(Target) -> gen_server:call(Target, ping).
+    """)
+
+    # 2. GenServer.call/2 inside a recursive local helper is refused statically.
+    rec_sync = Path.join(tmp, "refuse_rec_sync.erl")
+
+    File.write!(rec_sync, ~S"""
+    -module(refuse_rec_sync).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call({each, Xs}, _From, Target) ->
+        {reply, call_all(Xs, Target), Target}.
+
+    handle_cast(_Msg, S) -> {noreply, S}.
+
+    call_all([], _Target) -> ok;
+    call_all([H | T], Target) ->
+        gen_server:call(Target, H),
+        call_all(T, Target).
+    """)
+
+    # 3. GenServer.call/3 with infinity is accepted; finite timeout is refused.
+    call3_ok = Path.join(tmp, "call3_inf_ok.erl")
+
+    File.write!(call3_ok, ~S"""
+    -module(call3_inf_ok).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(go, _From, Target) ->
+        R = gen_server:call(Target, ping, infinity),
+        {reply, R, Target};
+    handle_call(ping, _From, S) ->
+        {reply, pong, S}.
+
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    call3_bad = Path.join(tmp, "refuse_call3_finite.erl")
+
+    File.write!(call3_bad, ~S"""
+    -module(refuse_call3_finite).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(go, _From, Target) ->
+        R = gen_server:call(Target, ping, 5000),
+        {reply, R, Target}.
+
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    for erl <- [init_call_direct, init_call_helper, rec_sync, call3_ok, call3_bad] do
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(tmp)},
+          :return_errors
+        ])
+    end
+
+    assert {:error, init_direct_msg} =
+             Beam.lower_file(Path.join(tmp, "refuse_init_call_direct.beam"))
+
+    assert init_direct_msg =~ "GenServer.call/2 inside init/1 is not supported"
+    assert init_direct_msg =~ "refuse_init_call_direct.erl:7"
+
+    # Untaken init clause is still refused when running a spec whose init takes the first clause.
+    assert {:error, init_spec_msg} =
+             check_src(
+               [Path.join(tmp, "refuse_init_call_direct.beam")],
+               """
+               %{
+                 module: :refuse_init_call_direct,
+                 init: :ok,
+                 clients: [c1: [{:call, :get, expect: 0}]]
+               }
+               """,
+               "init_untaken.exs"
+             )
+
+    assert init_spec_msg =~ "GenServer.call/2 inside init/1 is not supported"
+
+    assert {:error, init_helper_msg} =
+             Beam.lower_file(Path.join(tmp, "refuse_init_call_helper.beam"))
+
+    assert init_helper_msg =~ "GenServer.call/2 inside init/1 is not supported"
+    assert init_helper_msg =~ "refuse_init_call_helper.erl:6"
+
+    assert {:error, rec_sync_msg} = Beam.lower_file(Path.join(tmp, "refuse_rec_sync.beam"))
+    assert rec_sync_msg =~ "GenServer.call/2 inside recursive local helper call_all/2"
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               "call3_inf_ok.beam",
+               :call3_inf_ok,
+               ":idle",
+               ":echo",
+               "{:call, :worker, :go, expect: :pong}",
+               "st.echo == :idle and st.worker == :echo"
+             )
+
+    assert {:error, call3_bad_msg} =
+             Reader.read_file(Path.join(tmp, "refuse_call3_finite.beam"))
+
+    assert call3_bad_msg =~ "GenServer.call/3 timeout is not supported"
+    assert call3_bad_msg =~ "refuse_call3_finite.erl:8"
+  end
+
+  test "handle_call stop without reply, missing handle_info/2, and send/send_after refusals", %{
+    tmp: tmp
+  } do
+    # 1. handle_call/3 returning {:stop, reason, state} without a reply applies prior effects first.
+    stop_noreply_erl = Path.join(tmp, "call_stop_noreply.erl")
+
+    File.write!(stop_noreply_erl, ~S"""
+    -module(call_stop_noreply).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call({halt_ok, Sink}, _From, _S) ->
+        gen_server:cast(Sink, before_stop),
+        {stop, normal, stopped};
+    handle_call(halt_bad_fx, _From, _S) ->
+        gen_server:cast(missing_srv, boom),
+        {stop, normal, stopped}.
+
+    handle_cast(Msg, S) when is_list(S) -> {noreply, [Msg | S]};
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    # 2. Server without handle_info/2 + timer/info delivery and non-integer send_after time.
+    no_info_erl = Path.join(tmp, "no_handle_info_srv.erl")
+
+    File.write!(no_info_erl, ~S"""
+    -module(no_handle_info_srv).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+    handle_call(arm_self, _From, S) ->
+        erlang:send_after(1, self(), tick),
+        {reply, ok, S};
+    handle_call(bad_time, _From, S) ->
+        erlang:send_after(later, self(), tick),
+        {reply, ok, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    # 3. erlang:send_after/4 and Process.send/3 refusals.
+    bad_send_after4_erl = Path.join(tmp, "refuse_erl_send_after4.erl")
+
+    File.write!(bad_send_after4_erl, ~S"""
+    -module(refuse_erl_send_after4).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+    handle_call(go, _From, S) ->
+        erlang:send_after(1, self(), tick, [{abs, true}]),
+        {reply, ok, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    bad_proc_send3_erl = Path.join(tmp, "refuse_proc_send3_erl.erl")
+
+    File.write!(bad_proc_send3_erl, ~S"""
+    -module(refuse_proc_send3_erl).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+    handle_call(go, _From, S) ->
+        'Elixir.Process':send(self(), hi, [noconnect]),
+        {reply, ok, S}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+    """)
+
+    for erl <- [stop_noreply_erl, no_info_erl, bad_send_after4_erl, bad_proc_send3_erl] do
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(tmp)},
+          :return_errors
+        ])
+    end
+
+    stop_beam = Path.join(tmp, "call_stop_noreply.beam")
+
+    assert {:violation, stop_v} =
+             check_src(
+               [stop_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :call_stop_noreply, init: :up},
+                   sink: %{module: :call_stop_noreply, init: []}
+                 ],
+                 clients: [c1: [{:call, :a, {:halt_ok, :sink}}]]
+               }
+               """,
+               "call_stop_noreply_ok_fx.exs"
+             )
+
+    assert stop_v.reason == "server a stopped (:normal) without a reply"
+    assert Explorer.format_violation(stop_v) =~ "effects: cast sink :before_stop"
+
+    assert {:violation, stop_bad_fx} =
+             check_src(
+               [stop_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :call_stop_noreply, init: :up}
+                 ],
+                 clients: [c1: [{:call, :a, :halt_bad_fx}]]
+               }
+               """,
+               "call_stop_noreply_bad_fx.exs"
+             )
+
+    assert stop_bad_fx.reason == "no server registered as :missing_srv"
+
+    no_info_beam = Path.join(tmp, "no_handle_info_srv.beam")
+
+    assert {:violation, info_v} =
+             check_src(
+               [no_info_beam],
+               """
+               %{
+                 module: :no_handle_info_srv,
+                 init: 0,
+                 clients: [c1: [{:info, :ping}]]
+               }
+               """,
+               "no_info_direct.exs"
+             )
+
+    assert info_v.reason == "no handle_info/2"
+
+    assert {:violation, timer_v} =
+             check_src(
+               [no_info_beam],
+               """
+               %{
+                 module: :no_handle_info_srv,
+                 init: 0,
+                 clients: [c1: [{:call, :arm_self, expect: :ok}]]
+               }
+               """,
+               "no_info_timer.exs"
+             )
+
+    assert timer_v.reason == "no handle_info/2"
+
+    # Elixir `use GenServer` skips default handle_info/2, so delivering info is a violation.
+    assert {:violation, ex_info_v} =
+             check_src(
+               [Path.join(tmp, "Elixir.Muro.BeamFixtures.CounterOk.beam")],
+               """
+               %{
+                 module: Muro.BeamFixtures.CounterOk,
+                 init: 0,
+                 clients: [c1: [{:info, :unexpected}]]
+               }
+               """,
+               "ex_no_info.exs"
+             )
+
+    assert ex_info_v.reason == "no handle_info/2"
+
+    assert {:violation, bad_time_v} =
+             check_src(
+               [no_info_beam],
+               """
+               %{
+                 module: :no_handle_info_srv,
+                 init: 0,
+                 clients: [c1: [{:call, :bad_time}]]
+               }
+               """,
+               "bad_send_after_time.exs"
+             )
+
+    assert bad_time_v.reason == "unsupported timeout :later"
+
+    assert {:error, erl_sa4_msg} =
+             Reader.read_file(Path.join(tmp, "refuse_erl_send_after4.beam"))
+
+    assert erl_sa4_msg =~ "erlang:send_after/4 options are not supported"
+
+    assert {:error, proc_s3_erl_msg} =
+             Reader.read_file(Path.join(tmp, "refuse_proc_send3_erl.beam"))
+
+    assert proc_s3_erl_msg =~ "Process.send/3 options are not supported"
+
+    # 4. Elixir Process.send/3, Process.send/2, Process.send_after/4, and GenServer.call/3 refusals.
+    ex_refusals_src = Path.join(tmp, "refuse_process_ops.ex")
+
+    File.write!(ex_refusals_src, ~S"""
+    defmodule Muro.BeamFixtures.RefuseProcSend3 do
+      use GenServer
+      @impl true
+      def init(s), do: {:ok, s}
+      @impl true
+      def handle_call(:go, _from, s) do
+        Process.send(self(), :hi, [:noconnect])
+        {:reply, :ok, s}
+      end
+    end
+
+    defmodule Muro.BeamFixtures.RefuseProcSend2 do
+      use GenServer
+      @impl true
+      def init(s), do: {:ok, s}
+      @impl true
+      def handle_call(:go, _from, s) do
+        Process.send(self(), :hi)
+        {:reply, :ok, s}
+      end
+    end
+
+    defmodule Muro.BeamFixtures.RefuseProcSendAfter4 do
+      use GenServer
+      @impl true
+      def init(s), do: {:ok, s}
+      @impl true
+      def handle_call(:go, _from, s) do
+        Process.send_after(self(), :tick, 1, abs: true)
+        {:reply, :ok, s}
+      end
+    end
+
+    defmodule Muro.BeamFixtures.RefuseCall3Ex do
+      use GenServer
+      @impl true
+      def init(s), do: {:ok, s}
+      @impl true
+      def handle_call(:go, _from, target) do
+        {:reply, GenServer.call(target, :ping, 5000), target}
+      end
+    end
+    """)
+
+    prev_debug_info = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    {:ok, ex_mods, _} =
+      try do
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          send(
+            self(),
+            {:compiled,
+             Kernel.ParallelCompiler.compile_to_path([ex_refusals_src], tmp,
+               return_diagnostics: true
+             )}
+          )
+        end)
+
+        assert_received {:compiled, res}
+        res
+      after
+        Code.put_compiler_option(:debug_info, prev_debug_info)
+      end
+
+    on_exit(fn ->
+      for m <- ex_mods do
+        :code.purge(m)
+        :code.delete(m)
+      end
+    end)
+
+    assert {:error, ps3_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseProcSend3.beam"))
+
+    assert ps3_msg =~ "send/3 options are not supported"
+
+    assert {:error, ps2_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseProcSend2.beam"))
+
+    assert ps2_msg =~ "remote call Process:send/2 is not supported"
+
+    assert {:error, psa4_msg} =
+             Reader.read_file(
+               Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseProcSendAfter4.beam")
+             )
+
+    assert psa4_msg =~ "Process.send_after/4 options are not supported"
+
+    assert {:error, call3_ex_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseCall3Ex.beam"))
+
+    assert call3_ex_msg =~ "GenServer.call/3 timeout is not supported"
+  end
+
   defp check_pair(tmp, beam, mod, echo_init, worker_init, client, ensures) do
     check_src(
       [Path.join(tmp, beam)],

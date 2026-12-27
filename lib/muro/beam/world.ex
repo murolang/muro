@@ -603,7 +603,8 @@ defmodule Muro.Beam.World do
 
       {:violation, reason} ->
         state = public_state(ctx, conf)
-        step = call_out_step(ctx, name, outer, res, nil, state)
+        target = if res.suspend, do: party_of(res.suspend.target), else: nil
+        step = call_out_step(ctx, name, outer, res, target, state)
         {:violation, reason, step, state, cache}
 
       {:ok, conf1} ->
@@ -840,6 +841,7 @@ defmodule Muro.Beam.World do
   defp resolve_dest(srvs, name) when is_atom(name) do
     case Map.fetch(srvs, name) do
       :error -> {:error, "no server registered as #{inspect(name)}"}
+      {:ok, %{booted: false}} -> {:error, "server #{party(name)} has not started"}
       {:ok, %{alive: false}} -> {:error, "server #{party(name)} is down"}
       {:ok, _} -> {:ok, name}
     end

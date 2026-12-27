@@ -974,7 +974,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :init, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{name} init(#{format_val(step.arg)}) [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(name)} init(#{format_val(step.arg)}) [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -984,7 +984,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :call, server: name, origin: :server} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{name} call #{format_val(step.message)} from #{step.from} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(name)} call #{format_val(step.message)} from #{format_party(step.from)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -994,7 +994,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :call, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{step.client} call #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{step.client} call #{format_party(name)} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1004,7 +1004,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :cast, server: name, origin: :server} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{name} cast #{format_val(step.message)} from #{step.from} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(name)} cast #{format_val(step.message)} from #{format_party(step.from)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1014,7 +1014,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :cast, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{step.client} cast #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{step.client} cast #{format_party(name)} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1024,7 +1024,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :info, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{step.client} info #{name} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(step.client)} info #{format_party(name)} #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1034,7 +1034,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :call_out, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{name} #{step.verb} #{format_val(step.message)} calls #{step.target} #{format_val(step.call)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(name)} #{step.verb} #{format_val(step.message)} calls #{format_party(step.target)} #{format_val(step.call)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1044,7 +1044,7 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :resume, server: name} = step, idx) do
     with_effects(
       [
-        "  #{idx}. #{name} resumes #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
+        "  #{idx}. #{format_party(name)} resumes #{format_val(step.message)} -> #{format_val(step.reply)} [#{format_loc(step.clause)}]",
         "     state: #{format_val(step.state)}"
       ],
       step
@@ -1126,7 +1126,7 @@ defmodule Muro.Beam.Explorer do
 
   defp format_step(%{kind: :server_down, server: server, state: state}, idx) do
     [
-      "  #{idx}. #{server} is down",
+      "  #{idx}. #{format_party(server)} is down",
       "     state: #{format_val(state)}"
     ]
   end
@@ -1152,6 +1152,11 @@ defmodule Muro.Beam.Explorer do
     do: "send_after #{format_dest(dest)} #{format_val(msg)}"
 
   defp format_effect(other), do: inspect(other, charlists: :as_lists)
+
+  defp format_party(name) when is_binary(name), do: name
+  defp format_party({:muro_pid, name}) when is_atom(name), do: Reader.format_module(name)
+  defp format_party(name) when is_atom(name), do: Reader.format_module(name)
+  defp format_party(other), do: inspect(other, charlists: :as_lists)
 
   defp format_dest({:muro_pid, name}), do: Reader.format_module(name)
   defp format_dest(name) when is_atom(name), do: Reader.format_module(name)
