@@ -1678,6 +1678,10 @@ defmodule Muro.EmitJSTest do
     refute source =~ "function wide__r"
     refute source =~ "function signed__r"
     refute source =~ "function natty__r"
+    [bump] = Regex.run(~r/export function bump\(b\) \{.*?\n\}/s, source)
+    assert bump =~ "bump__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute bump =~ "bump__r(b)"
+    assert bump =~ "BigInt.asUintN(8, muro__ret)"
 
     File.write!(Path.join(dir, "_drv_aliaswords.mjs"), """
     import * as M from "./aliaswords.mjs";
@@ -1697,8 +1701,13 @@ defmodule Muro.EmitJSTest do
 
     eq("one", M.one(), 1n);
     eq("bump", M.bump(4n), 4n);
+    eq("bump256", M.bump(256n), 0n);
+    eq("bump257", M.bump(257n), 1n);
+    eq("bumpneg", M.bump(-1n), 255n);
     eq("bump_arith", M.bump(4n) + 1n, 5n);
     eq("inc", M.inc(1n), 2n);
+    eq("inc255", M.inc(255n), 0n);
+    eq("inc256", M.inc(256n), 1n);
     eq("inc_arith", M.inc(1n) + 1n, 3n);
     const p = M.pairb(7n);
     eq("pair0", p[0], 7n);
@@ -1730,6 +1739,99 @@ defmodule Muro.EmitJSTest do
     """)
 
     {out, status} = node("_drv_aliaswords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  test "spec functions and beta redexes that reduce to U8 or U32 cross the host boundary as bigint" do
+    dir = tmp()
+
+    write_book(dir, "specfun", """
+    def Byte : spec Type := U8
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def Via : spec Type := (λ (-A : Type) → A) U8
+    def Four : spec Type := Id U8
+    def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
+
+    def id8 : run Id U8 := toU8 2
+    def idByte : run Id Byte := toU8 3
+    def nest : run Id (Id U32) := toU32 9
+    def via : run Via := toU8 4
+    def four : run Four := toU8 4
+    def picked : run K U8 U32 := toU32 6
+    def both : run Id (U8 × U32) := (toU8 1, toU32 2)
+    def idNat : run Id Nat := 1
+    def incByte : run Π (b : Id Byte) → Byte := λ (b : Id Byte) → b
+    def idFun : run Π (b : Id U8) → Id U8 := λ (b : Id U8) → b
+    """)
+
+    path = Path.join(dir, "specfun.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+
+    assert types =~ "export function id8(): U8;"
+    assert types =~ "export function idByte(): U8;"
+    assert types =~ "export function nest(): U32;"
+    assert types =~ "export function via(): U8;"
+    assert types =~ "export function four(): U8;"
+    assert types =~ "export function picked(): U32;"
+    assert types =~ "export function both(): Pair<U8, U32>;"
+    assert types =~ "export function idNat(): unknown;"
+    assert types =~ "export function incByte(b: U8): U8;"
+    assert types =~ "export function idFun(b: U8): U8;"
+
+    [inc_byte] = Regex.run(~r/export function incByte\(b\) \{.*?\n\}/s, source)
+    assert inc_byte =~ "incByte__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute inc_byte =~ "incByte__r(b)"
+    assert inc_byte =~ "BigInt.asUintN(8, muro__ret)"
+    [id_fun] = Regex.run(~r/export function idFun\(b\) \{.*?\n\}/s, source)
+    assert id_fun =~ "idFun__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute id_fun =~ "idFun__r(b)"
+    assert id_fun =~ "BigInt.asUintN(8, muro__ret)"
+    assert source =~ "BigInt.asUintN(32, muro__ret)"
+    refute source =~ "function idNat__r"
+
+    File.write!(Path.join(dir, "_drv_specfun.mjs"), """
+    import * as M from "./specfun.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+
+    eq("id8", M.id8(), 2n);
+    eq("idByte", M.idByte(), 3n);
+    eq("nest", M.nest(), 9n);
+    eq("via", M.via(), 4n);
+    eq("four", M.four(), 4n);
+    eq("picked", M.picked(), 6n);
+    const both = M.both();
+    eq("both0", both[0], 1n);
+    eq("both1", both[1], 2n);
+    eq("idNat", M.idNat(), 1n);
+    eq("inc1", M.incByte(1n), 1n);
+    eq("inc256", M.incByte(256n), 0n);
+    eq("inc257", M.incByte(257n), 1n);
+    eq("incneg", M.incByte(-1n), 255n);
+    eq("id1", M.idFun(1n), 1n);
+    eq("id256", M.idFun(256n), 0n);
+    eq("id257", M.idFun(257n), 1n);
+    eq("idneg", M.idFun(-1n), 255n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_specfun.mjs", dir)
     assert status == 0, out
     assert String.trim(out) == "ok"
   end

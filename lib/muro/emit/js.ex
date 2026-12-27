@@ -13,6 +13,8 @@ defmodule Muro.Emit.JS do
   `I64` is a signed bigint and an unsigned word is an unsigned bigint.
   Inside the module, `U8` and `U32` are unsigned `Number` residues,
   while `U64` and `I64` stay unsigned `BigInt` residues.
+  A spec alias is reduced before that boundary, including a spec
+  function and a beta redex. A type that does not reduce stays a bigint.
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
@@ -701,8 +703,10 @@ defmodule Muro.Emit.JS do
 
   # A spec alias is opaque in the IR image. U8 and U32 aliases still have
   # to cross the host boundary as bigint, because the module stores them
-  # as Number. U64, I64, and Nat aliases are already bigint, so they keep
-  # the layout the image gave them.
+  # as Number. The checker's weak-head form resolves those aliases,
+  # including a spec function of any arity and a beta redex. U64, I64,
+  # and Nat aliases are already bigint, so they keep the layout the image
+  # gave them. A type that does not reduce keeps that bigint path.
   defp boundary_parts(fun, book) do
     ir_params = Enum.map(fun.params, &IR.param_lay/1)
 
@@ -843,6 +847,10 @@ defmodule Muro.Emit.JS do
       {:stream, a} ->
         {:ok, strip_ty(a)}
 
+      # `to_db` writes `Stream A` as `ν (wk A, 0)`. The binder is the index.
+      {:nu, {:prod, a, {:var, 0}}} ->
+        {:ok, strip_ty(a)}
+
       {:nu, x, {:prod, a, {:var, y}}} when x == y ->
         {:ok, strip_ty(a)}
 
@@ -868,7 +876,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp unfold_app(ty, book, seen) do
-    {head, args} = spine(strip_ty(ty), [])
+    {head, args} = spine(strip_ty(boundary_whnf(ty, book)), [])
 
     case strip_ty(head) do
       {:var, name} -> unfold_alias_head(name, args, book, seen)
@@ -903,7 +911,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp expose_ty(ty, book, seen) do
-    case strip_ty(ty) do
+    case strip_ty(boundary_whnf(ty, book)) do
       {:var, name} = var ->
         if MapSet.member?(seen, name) do
           var
@@ -925,7 +933,101 @@ defmodule Muro.Emit.JS do
   # Layout of a type, keeping only structure that can hold a U8 or U32.
   # A data name is not walked here. The caller's seen set does that, so
   # an alias of a data type cannot loop back through its own fields.
+  # `Muro.Check.reduce/3` is the checker's weak-head form (`:all` unfolds
+  # spec definitions). The boundary agrees with that form: a spec function
+  # of any arity, a beta redex, and an alias unwrap before the layout is
+  # read. Out of fuel, a term that will not convert, or a book that will
+  # not lower to de Bruijn keeps the original type, which stays on the
+  # bigint path rather than a Number.
+  # A product, a function, a stream, and a word are already weak-head
+  # forms. Reducing them spends a walk over the book and does not change
+  # the constructor. Their parts are reduced when the layout reads them.
+  # A name, an application, a lambda, and a let still reduce. A term that
+  # does not reduce stays on the bigint path.
+  defp boundary_whnf(ty, book) do
+    if needs_whnf?(strip_ty(ty)), do: boundary_whnf_go(ty, book), else: ty
+  end
+
+  defp needs_whnf?({:var, _}), do: true
+  defp needs_whnf?({:def, _}), do: true
+  defp needs_whnf?({:app, _, _}), do: true
+  defp needs_whnf?({:lam, _, _, _, _}), do: true
+  defp needs_whnf?({:plam, _, _}), do: true
+  defp needs_whnf?({:letp, _, _}), do: true
+  defp needs_whnf?({:letp, _, _, _, _}), do: true
+  defp needs_whnf?({:ann, t, _}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?(_), do: false
+
+  defp boundary_whnf_go(ty, book) do
+    case boundary_db(book) do
+      nil ->
+        ty
+
+      {db_book, scope} ->
+        case boundary_db_term(ty, scope) do
+          {:ok, db} ->
+            case Muro.Check.reduce(db_book, db) do
+              {:ok, nf} -> nf
+              {:error, _} -> ty
+            end
+
+          :error ->
+            ty
+        end
+    end
+  end
+
+  # A named term lowers with the book scope. A term that is already de
+  # Bruijn (a previous weak-head result) is reduced as it stands: running
+  # `to_db` again would read a bound index as a definition name.
+  defp boundary_db_term(ty, scope) do
+    ty = strip_ty(ty)
+
+    if db_term?(ty) do
+      {:ok, ty}
+    else
+      case Muro.Ast.to_db(ty, [], scope) do
+        {:ok, db} -> {:ok, db}
+        {:error, _} -> :error
+      end
+    end
+  end
+
+  defp db_term?({:var, i}) when is_integer(i), do: true
+  defp db_term?({:var, name}) when is_binary(name), do: false
+  defp db_term?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.all?(&db_term?/1)
+  defp db_term?(t) when is_list(t), do: Enum.all?(t, &db_term?/1)
+  defp db_term?(t) when is_atom(t) or is_integer(t) or is_binary(t), do: true
+  defp db_term?(_), do: false
+
+  # The same book term is the whole render. A pin match is then a
+  # pointer check. Hashing the book on every type walked the file again.
+  defp boundary_db(book) do
+    key = {__MODULE__, :boundary_db}
+
+    case Process.get(key) do
+      {cached_book, cached} when cached_book == book ->
+        cached
+
+      _ ->
+        cached =
+          case Muro.Ast.book_to_db(book) do
+            {:ok, db} -> {db, Muro.Ast.book_scope(book)}
+            {:error, _} -> nil
+          end
+
+        Process.put(key, {book, cached})
+        cached
+    end
+  end
+
   defp small_layout(ty, book, seen) do
+    small_layout_form(boundary_whnf(ty, book), book, seen)
+  end
+
+  defp small_layout_form(ty, book, seen) do
     case strip_ty(ty) do
       {:word, {:ty, k}, []} when k in [:u8, :u32] ->
         k
@@ -947,6 +1049,10 @@ defmodule Muro.Emit.JS do
         end
 
       {:stream, a} ->
+        join_stream(small_layout(a, book, seen))
+
+      # `to_db` writes `Stream A` as `ν (wk A, 0)`. The binder is the index.
+      {:nu, {:prod, a, {:var, 0}}} ->
         join_stream(small_layout(a, book, seen))
 
       {:nu, x, {:prod, a, {:var, y}}} when x == y ->
@@ -1244,7 +1350,7 @@ defmodule Muro.Emit.JS do
       :error ->
         case data_decl(book, name) do
           nil ->
-            small_name(name, args, book, MapSet.new())
+            small_layout(apply_head({:var, name}, args), book, MapSet.new())
 
           _d ->
             if args == [] do
@@ -2172,10 +2278,24 @@ defmodule Muro.Emit.JS do
   defp conv_expr(js, :i64, :in, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
   defp conv_expr(js, :i64, :out, :full, _convs, _book, _d), do: "BigInt.asIntN(64, #{js})"
   defp conv_expr(js, :u64, _dir, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
-  defp conv_expr(js, :u8, :in, _mode, _convs, _book, _d), do: "Number(BigInt.asUintN(8, #{js}))"
-  defp conv_expr(js, :u8, :out, _mode, _convs, _book, _d), do: "BigInt((#{js}) & 255)"
-  defp conv_expr(js, :u32, :in, _mode, _convs, _book, _d), do: "Number(BigInt.asUintN(32, #{js}))"
-  defp conv_expr(js, :u32, :out, _mode, _convs, _book, _d), do: "BigInt((#{js}) >>> 0)"
+  # A host bigint and an in-module Number both have to mask. The input
+  # and the output of one U8 or U32 are the same residue either way, so a
+  # wrapper that sees the other representation still pairs with its partner.
+  defp conv_expr(js, :u8, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(8, #{js})) : ((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u8, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(8, #{js}) : BigInt((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u32, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(32, #{js})) : ((#{js}) >>> 0))"
+  end
+
+  defp conv_expr(js, :u32, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(32, #{js}) : BigInt((#{js}) >>> 0))"
+  end
 
   defp conv_expr(js, {:opt, inner}, dir, mode, convs, book, d) do
     if converts_mode?(inner, mode, book) do
@@ -3741,6 +3861,8 @@ defmodule Muro.Emit.JS do
   defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
   defp spine(head, acc), do: {head, acc}
 
+  defp apply_head(head, args), do: Enum.reduce(args, head, fn a, f -> {:app, f, a} end)
+
   defp rough_applied(book, {:ann, e, _}, args, tparams), do: rough_applied(book, e, args, tparams)
 
   defp rough_applied(book, {:rwt, _, _, _, t}, args, tparams),
@@ -3751,7 +3873,11 @@ defmodule Muro.Emit.JS do
 
   defp rough_applied(book, {:var, name}, args, tparams), do: var_lay(book, name, args, tparams)
   defp rough_applied(book, {:def, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(_book, _head, _args, _tparams), do: :opaque
+
+  defp rough_applied(book, head, args, _tparams) do
+    lay = small_layout(apply_head(head, args), book, MapSet.new())
+    if has_small?(lay, book), do: lay, else: :opaque
+  end
 
   defp rough_form(_book, :nat, _tparams), do: :nat
   defp rough_form(_book, :unit, _tparams), do: :unit
@@ -3798,7 +3924,7 @@ defmodule Muro.Emit.JS do
       true ->
         case data_decl(book, name) do
           nil ->
-            lay = small_name(name, args, book, MapSet.new())
+            lay = small_layout(apply_head({:var, name}, args), book, MapSet.new())
             if has_small?(lay, book), do: lay, else: :opaque
 
           d ->
