@@ -324,6 +324,61 @@ defmodule Muro.WordLinkTest do
     assert msg =~ "no promotion: wlink in run mode"
   end
 
+  # The amounts exist so the closed fit checks in std:word.muro have
+  # names. They are run internal. line and bill are evidence.
+  @word_examples ~w(cup lid coffee tip tax subtotal)
+
+  test "importing std:word.muro for rem does not export the worked examples" do
+    src = """
+    import "std:word.muro"
+
+    def leftover : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → rem n 50
+    """
+
+    dir = tmp("import")
+    path = Path.join(dir, "lots.muro")
+    File.write!(path, src)
+
+    assert {:ok, ex} = Muro.emit_file(path, Muro.WordLeftoverLots)
+    assert ex =~ ~r/\bdef leftover\b/
+    assert ex =~ ~r/\bdefp rem\b/
+
+    # leftover calls rem, and rem is a host operation that calls nothing.
+    for name <- @word_examples ++ ~w(quot quotGo remGo times plus line bill) do
+      refute ex =~ ~r/\bdefp? #{name}\b/
+    end
+
+    {_, diagnostics} =
+      Code.with_diagnostics(fn ->
+        Code.eval_string(ex)
+      end)
+
+    assert diagnostics == []
+
+    assert apply(Muro.WordLeftoverLots, :leftover, [120]) == 20
+    assert apply(Muro.WordLeftoverLots, :leftover, [50]) == 0
+
+    assert_raise UndefinedFunctionError, fn ->
+      apply(Muro.WordLeftoverLots, :coffee, [])
+    end
+
+    assert {:ok, files} = Muro.emit_js(path)
+    js = files |> Enum.sort() |> Enum.map_join("\n", &File.read!/1)
+    assert js =~ "export function leftover("
+    assert js =~ "leftover__js"
+    assert js =~ "function rem("
+    refute js =~ "export function rem"
+    refute js =~ "export function quot"
+
+    for name <- @word_examples do
+      refute js =~ "export function #{name}", "#{name} is a JavaScript export"
+      refute js =~ "#{name}__js"
+      refute js =~ "#{name}():"
+      refute js =~ "function #{name}("
+    end
+  end
+
   defp check_src(src) do
     dir = tmp("check")
     path = Path.join(dir, "book.muro")

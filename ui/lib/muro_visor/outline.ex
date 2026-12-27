@@ -19,7 +19,7 @@ defmodule MuroVisor.Outline do
     end
   end
 
-  defp fetch(book, path, :fsm), do: Muro.Emit.outline(:fsm, book, path)
+  defp fetch(book, path, :elixir), do: Muro.Emit.outline(:elixir, book, path)
 
   defp fetch(book, path, backend) do
     stem =
