@@ -2459,6 +2459,8 @@ defmodule Muro.BeamTest do
              )
 
     assert dead.reason == "deadlock (a waits for b; b waits for a)"
+    assert dead.states == 4
+    assert dead.transitions == 3
     text = Explorer.format_violation(dead)
     assert text =~ "beam a, b:"
     assert text =~ "a call :ping calls b :ping"
@@ -2903,6 +2905,8 @@ defmodule Muro.BeamTest do
              )
 
     assert dead.reason == "deadlock (self_call waits for self_call)"
+    assert dead.states == 3
+    assert dead.transitions == 2
   end
 
   test "Elixir call continuations cover send, nested case, cast, and info", %{tmp: tmp} do
@@ -3970,6 +3974,415 @@ defmodule Muro.BeamTest do
              Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseCall3Ex.beam"))
 
     assert call3_ex_msg =~ "GenServer.call/3 timeout is not supported"
+  end
+
+  test "wait-graph cycle detection catches call deadlocks alongside looping or unrelated servers",
+       %{tmp: tmp} do
+    bg_erl = Path.join(tmp, "cycle_bg_srv.erl")
+
+    File.write!(bg_erl, ~S"""
+    -module(cycle_bg_srv).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+    init(arm_timer) ->
+        erlang:send_after(1, self(), tick),
+        {ok, idle};
+    init(arm_spin) ->
+        gen_server:cast(self(), spin),
+        {ok, idle};
+    init(S) ->
+        {ok, S}.
+
+    handle_call(self_ping, _From, S) ->
+        gen_server:call(self(), self_ping),
+        {reply, ok, S};
+    handle_call(arm_timeout, _From, S) ->
+        {reply, ok, S, 0};
+    handle_call(arm_timer, _From, S) ->
+        erlang:send_after(1, self(), tick),
+        {reply, ok, S};
+    handle_call({ask, Target}, _From, S) ->
+        R = gen_server:call(Target, ping),
+        {reply, R, S};
+    handle_call(ping, _From, S) ->
+        {reply, pong, S}.
+
+    handle_cast(spin, S) ->
+        gen_server:cast(self(), spin),
+        {noreply, S};
+    handle_cast(bump, N) ->
+        {noreply, N + 1};
+    handle_cast({cast_and_wait, A, Slow}, S) ->
+        gen_server:cast(A, start_cycle),
+        R = gen_server:call(Slow, ping),
+        {noreply, {S, R}};
+    handle_cast(start_cycle, Other) ->
+        gen_server:call(Other, ping),
+        {noreply, Other}.
+
+    handle_info(timeout, S) ->
+        {noreply, S, 0};
+    handle_info(tick, S) ->
+        erlang:send_after(1, self(), tick),
+        {noreply, S}.
+    """)
+
+    {:ok, :cycle_bg_srv} =
+      :compile.file(String.to_charlist(bg_erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    bg_beam = Path.join(tmp, "cycle_bg_srv.beam")
+    cycle_beam = Path.join(tmp, "ping_cycle.beam")
+
+    # 1. Self-call deadlock + timeout-0 heartbeat (both concurrent and pre-armed).
+    assert {:violation, self_conc} =
+             check_src(
+               [bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :cycle_bg_srv, init: :idle},
+                   ticker: %{module: :cycle_bg_srv, init: :idle}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :self_ping}],
+                   c2: [{:call, :ticker, :arm_timeout}]
+                 ]
+               }
+               """,
+               "self_call_timeout_concurrent.exs"
+             )
+
+    assert self_conc.reason == "deadlock (a waits for a)"
+
+    assert {:violation, self_seq} =
+             check_src(
+               [bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :cycle_bg_srv, init: :idle},
+                   ticker: %{module: :cycle_bg_srv, init: :idle}
+                 ],
+                 clients: [
+                   c1: [{:call, :ticker, :arm_timeout, expect: :ok}, {:call, :a, :self_ping}]
+                 ]
+               }
+               """,
+               "self_call_timeout_armed.exs"
+             )
+
+    assert self_seq.reason == "deadlock (a waits for a)"
+    refute Explorer.format_violation(self_seq) =~ "timeout info"
+
+    # 2. Mutual cycle a <-> b + periodic send_after (init-armed and client-armed).
+    assert {:violation, timer_init} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a},
+                   ticker: %{module: :cycle_bg_srv, init: :arm_timer}
+                 ],
+                 clients: [c1: [{:call, :a, :ping}]]
+               }
+               """,
+               "cycle_send_after_init.exs"
+             )
+
+    assert timer_init.reason == "deadlock (a waits for b; b waits for a)"
+    timer_init_text = Explorer.format_violation(timer_init)
+    assert timer_init_text =~ "counterexample (6 steps):"
+    refute timer_init_text =~ "timer info"
+
+    assert {:violation, timer_client} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a},
+                   ticker: %{module: :cycle_bg_srv, init: :idle}
+                 ],
+                 clients: [
+                   c1: [{:call, :ticker, :arm_timer, expect: :ok}, {:call, :a, :ping}]
+                 ]
+               }
+               """,
+               "cycle_send_after_client.exs"
+             )
+
+    assert timer_client.reason == "deadlock (a waits for b; b waits for a)"
+
+    # 3. Mutual cycle a <-> b + self-cast loop with ensures: fn _ -> false end.
+    assert {:violation, spin_client} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a},
+                   spinner: %{module: :cycle_bg_srv, init: :idle}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :ping}],
+                   c2: [{:cast, :spinner, :spin}]
+                 ],
+                 ensures: fn _ -> false end
+               }
+               """,
+               "cycle_spin_client.exs"
+             )
+
+    assert spin_client.reason == "deadlock (a waits for b; b waits for a)"
+
+    assert {:violation, spin_init} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a},
+                   spinner: %{module: :cycle_bg_srv, init: :arm_spin}
+                 ],
+                 clients: [c1: [{:call, :a, :ping}]],
+                 ensures: fn _ -> false end
+               }
+               """,
+               "cycle_spin_init.exs"
+             )
+
+    assert spin_init.reason == "deadlock (a waits for b; b waits for a)"
+
+    # 4. Mutual cycle a <-> b + finite unrelated casts keeps the shortest trace.
+    assert {:violation, finite} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a},
+                   other: %{module: :cycle_bg_srv, init: 0}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :ping}],
+                   c2: [
+                     {:cast, :other, :bump},
+                     {:cast, :other, :bump},
+                     {:cast, :other, :bump}
+                   ]
+                 ]
+               }
+               """,
+               "cycle_finite_unrelated.exs"
+             )
+
+    assert finite.reason == "deadlock (a waits for b; b waits for a)"
+    assert finite.final_state == %{a: :b, b: :a, other: 0}
+    finite_text = Explorer.format_violation(finite)
+    assert finite_text =~ "counterexample (6 steps):"
+    refute finite_text =~ ":bump"
+    refute finite_text =~ "c2"
+
+    # 5. Cycle reason excludes unrelated waiting servers (lasso aa -> a -> b -> a and disjoint w -> slow).
+    assert {:violation, lasso} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   aa: %{module: :cycle_bg_srv, init: :idle},
+                   a: %{module: :ping_cycle, init: :b},
+                   b: %{module: :ping_cycle, init: :a}
+                 ],
+                 clients: [c1: [{:call, :aa, {:ask, :a}}]]
+               }
+               """,
+               "cycle_lasso.exs"
+             )
+
+    assert lasso.reason == "deadlock (a waits for b; b waits for a)"
+    refute lasso.reason =~ "aa waits for"
+
+    assert {:violation, disjoint} =
+             check_src(
+               [cycle_beam, bg_beam],
+               """
+               %{
+                 servers: [
+                   w: %{module: :cycle_bg_srv, init: :idle},
+                   slow: %{module: :cycle_bg_srv, init: :idle},
+                   a: %{module: :cycle_bg_srv, init: :b},
+                   b: %{module: :ping_cycle, init: :a}
+                 ],
+                 clients: [c1: [{:cast, :w, {:cast_and_wait, :a, :slow}}]]
+               }
+               """,
+               "cycle_disjoint_waiter.exs"
+             )
+
+    assert disjoint.reason == "deadlock (a waits for b; b waits for a)"
+    refute disjoint.reason =~ "w waits for"
+  end
+
+  test "servers: accepts Elixir module alias keys, and nested or mutually recursive sync helpers behave cleanly",
+       %{tmp: tmp} do
+    two_calls_ex_beam = Path.join(tmp, "Elixir.Muro.BeamFixtures.TwoCallsEx.beam")
+
+    # 1. servers: accepts Elixir module alias keys in both list-of-tuples and map forms.
+    for {src, label} <- [
+          {"""
+           %{
+             servers: [
+               {Muro.BeamFixtures.EchoSrv,
+                %{module: Muro.BeamFixtures.TwoCallsEx, init: :idle}},
+               {Muro.BeamFixtures.WorkSrv,
+                %{module: Muro.BeamFixtures.TwoCallsEx, init: Muro.BeamFixtures.EchoSrv}}
+             ],
+             clients: [c1: [{:call, Muro.BeamFixtures.WorkSrv, :go, expect: :two}]],
+             ensures: fn st ->
+               Map.get(st, Muro.BeamFixtures.EchoSrv) == :idle and
+                 Map.get(st, Muro.BeamFixtures.WorkSrv) == Muro.BeamFixtures.EchoSrv
+             end
+           }
+           """, "alias_servers_list.exs"},
+          {"""
+           %{
+             servers: %{
+               Muro.BeamFixtures.EchoSrv => %{module: Muro.BeamFixtures.TwoCallsEx, init: :idle},
+               Muro.BeamFixtures.WorkSrv => %{
+                 module: Muro.BeamFixtures.TwoCallsEx,
+                 init: Muro.BeamFixtures.EchoSrv
+               }
+             },
+             clients: [c1: [{:call, Muro.BeamFixtures.WorkSrv, :go, expect: :two}]],
+             ensures: fn st ->
+               Map.get(st, Muro.BeamFixtures.EchoSrv) == :idle and
+                 Map.get(st, Muro.BeamFixtures.WorkSrv) == Muro.BeamFixtures.EchoSrv
+             end
+           }
+           """, "alias_servers_map.exs"}
+        ] do
+      assert {:ok, _} = check_src([two_calls_ex_beam], src, label)
+    end
+
+    assert {:error, dup_msg} =
+             Spec.parse_string(
+               """
+               %{
+                 servers: [
+                   {Muro.BeamFixtures.EchoSrv, %{module: :ping_ok, init: :a}},
+                   {:"Elixir.Muro.BeamFixtures.EchoSrv", %{module: :ping_ok, init: :a}}
+                 ],
+                 clients: [c1: [{:call, Muro.BeamFixtures.EchoSrv, :ping}]]
+               }
+               """,
+               "dup_alias_server.exs"
+             )
+
+    assert dup_msg =~ "duplicate server name"
+
+    assert {:error, bad_key_msg} =
+             Spec.parse_string(
+               """
+               %{
+                 servers: [{123, %{module: :ping_ok, init: :a}}],
+                 clients: [c1: [{:call, :a, :ping}]]
+               }
+               """,
+               "bad_server_key.exs"
+             )
+
+    assert bad_key_msg =~ "server name must be an atom, got 123"
+
+    # 2. Mutually recursive sync helpers are refused without extra unrolling.
+    mutual_sync_erl = Path.join(tmp, "refuse_mutual_sync.erl")
+
+    File.write!(mutual_sync_erl, ~S"""
+    -module(refuse_mutual_sync).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+    handle_call({go, N}, _From, Target) -> {reply, sync_a(N, Target), Target}.
+    handle_cast(_Msg, S) -> {noreply, S}.
+
+    sync_a(0, Target) -> gen_server:call(Target, ping);
+    sync_a(N, Target) -> sync_b(N - 1, Target).
+
+    sync_b(0, Target) -> gen_server:call(Target, ping);
+    sync_b(N, Target) -> sync_a(N - 1, Target).
+    """)
+
+    # 3. Nested non-recursive sync helpers and self/0 captured across GenServer.call/2.
+    nested_self_erl = Path.join(tmp, "nested_sync_self.erl")
+
+    File.write!(nested_self_erl, ~S"""
+    -module(nested_sync_self).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call({run, Target}, _From, S) ->
+        Me = self(),
+        R = outer_sync(Target),
+        gen_server:cast(Me, {got, R}),
+        {reply, R, S};
+    handle_call(ping, _From, S) ->
+        {reply, pong, S}.
+
+    handle_cast({got, R}, S) -> {noreply, {done, R, S}}.
+
+    outer_sync(Target) -> inner_sync(Target).
+    inner_sync(Target) -> gen_server:call(Target, ping).
+    """)
+
+    for erl <- [mutual_sync_erl, nested_self_erl] do
+      {:ok, _} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(tmp)},
+          :return_errors
+        ])
+    end
+
+    assert {:error, mutual_msg} =
+             Beam.lower_file(Path.join(tmp, "refuse_mutual_sync.beam"))
+
+    assert mutual_msg =~ "GenServer.call/2 inside recursive local helper"
+
+    assert {:ok, _} =
+             check_src(
+               [Path.join(tmp, "nested_sync_self.beam")],
+               """
+               %{
+                 servers: [
+                   echo: %{module: :nested_sync_self, init: :idle},
+                   w1: %{module: :nested_sync_self, init: :s1},
+                   w2: %{module: :nested_sync_self, init: :s2}
+                 ],
+                 clients: [
+                   c1: [{:call, :w1, {:run, :echo}, expect: :pong}],
+                   c2: [{:call, :w2, {:run, :echo}, expect: :pong}]
+                 ],
+                 ensures: fn st ->
+                   st.w1 == {:done, :pong, :s1} and st.w2 == {:done, :pong, :s2}
+                 end
+               }
+               """,
+               "nested_sync_self.exs"
+             )
   end
 
   defp check_pair(tmp, beam, mod, echo_init, worker_init, client, ensures) do

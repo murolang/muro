@@ -281,27 +281,35 @@ defmodule Muro.Beam.World do
   end
 
   defp expand(ctx, conf, cache) do
-    with {:ok, client_nexts} <- expand_clients(ctx, conf),
-         {:ok, timer_nexts} <- expand_timers(ctx, conf),
-         {:ok, server_nexts, cache1} <- expand_servers(ctx, conf, cache) do
-      nexts = client_nexts ++ timer_nexts ++ server_nexts
-
-      if nexts == [] and not quiet?(conf) do
-        reason = deadlock_reason(conf)
+    case wait_cycle(conf) do
+      edges when is_list(edges) ->
+        reason = format_deadlock(edges)
         state = public_state(ctx, conf)
-        {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache1}
-      else
-        {:ok, nexts, cache1}
-      end
-    else
-      {:violation, reason, step, state} ->
-        {:violation, reason, step, state, cache}
+        {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache}
 
-      {:violation, reason, step, state, cache1} ->
-        {:violation, reason, step, state, cache1}
+      nil ->
+        with {:ok, client_nexts} <- expand_clients(ctx, conf),
+             {:ok, timer_nexts} <- expand_timers(ctx, conf),
+             {:ok, server_nexts, cache1} <- expand_servers(ctx, conf, cache) do
+          nexts = client_nexts ++ timer_nexts ++ server_nexts
 
-      {:error, _} = err ->
-        err
+          if nexts == [] and not quiet?(conf) do
+            reason = deadlock_reason(conf)
+            state = public_state(ctx, conf)
+            {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state, cache1}
+          else
+            {:ok, nexts, cache1}
+          end
+        else
+          {:violation, reason, step, state} ->
+            {:violation, reason, step, state, cache}
+
+          {:violation, reason, step, state, cache1} ->
+            {:violation, reason, step, state, cache1}
+
+          {:error, _} = err ->
+            err
+        end
     end
   end
 
@@ -1047,15 +1055,75 @@ defmodule Muro.Beam.World do
     end
   end
 
-  defp deadlock_reason(conf) do
+  defp wait_cycle(conf) do
     waits =
-      conf.srvs
-      |> Enum.flat_map(fn {name, srv} ->
-        case srv.status do
-          {:wait, w} -> ["#{party(name)} waits for #{party(w.target)}"]
-          _ -> []
+      for {name, %{status: {:wait, %{target: target}}}} <- conf.srvs, into: %{} do
+        {name, target}
+      end
+
+    if map_size(waits) == 0 do
+      nil
+    else
+      waits
+      |> Map.keys()
+      |> Enum.sort()
+      |> find_wait_cycle(waits, MapSet.new())
+    end
+  end
+
+  defp find_wait_cycle([], _waits, _done), do: nil
+
+  defp find_wait_cycle([start | rest], waits, done) do
+    if MapSet.member?(done, start) do
+      find_wait_cycle(rest, waits, done)
+    else
+      case walk_wait(start, waits, done, [], MapSet.new()) do
+        {:cycle, nodes} ->
+          Enum.map(nodes, fn name -> {name, Map.fetch!(waits, name)} end)
+
+        {:done, done1} ->
+          find_wait_cycle(rest, waits, done1)
+      end
+    end
+  end
+
+  defp walk_wait(node, waits, done, path, in_path) do
+    cond do
+      MapSet.member?(in_path, node) ->
+        {:cycle, extract_wait_cycle(path, node, [])}
+
+      MapSet.member?(done, node) ->
+        {:done, Enum.reduce(path, done, &MapSet.put(&2, &1))}
+
+      true ->
+        case Map.fetch(waits, node) do
+          {:ok, next} ->
+            walk_wait(next, waits, done, [node | path], MapSet.put(in_path, node))
+
+          :error ->
+            {:done, Enum.reduce([node | path], done, &MapSet.put(&2, &1))}
         end
-      end)
+    end
+  end
+
+  defp extract_wait_cycle([node | _rest], node, acc), do: [node | acc]
+  defp extract_wait_cycle([x | rest], node, acc), do: extract_wait_cycle(rest, node, [x | acc])
+
+  defp deadlock_reason(conf) do
+    conf.srvs
+    |> Enum.flat_map(fn {name, srv} ->
+      case srv.status do
+        {:wait, w} -> [{name, w.target}]
+        _ -> []
+      end
+    end)
+    |> format_deadlock()
+  end
+
+  defp format_deadlock(edges) do
+    waits =
+      edges
+      |> Enum.map(fn {name, target} -> "#{party(name)} waits for #{party(target)}" end)
       |> Enum.sort()
 
     detail =

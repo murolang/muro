@@ -240,8 +240,10 @@ defmodule Muro.Beam.Spec do
       :error ->
         {:ok, nil}
 
-      {:ok, {:%{}, _meta, pairs}} when is_list(pairs) ->
-        parse_server_entries(pairs, label)
+      {:ok, {:%{}, meta, pairs}} when is_list(pairs) ->
+        with :ok <- map_update_error(meta, pairs, label) do
+          parse_server_entries(pairs, label)
+        end
 
       {:ok, list} when is_list(list) and list != [] ->
         parse_server_entries(list, label)
@@ -281,8 +283,9 @@ defmodule Muro.Beam.Spec do
     end
   end
 
-  defp parse_server_entry({name, cfg}, label) when is_atom(name) do
-    with {:ok, module, init} <- parse_server_cfg(cfg, label) do
+  defp parse_server_entry({name_ast, cfg}, label) do
+    with {:ok, name} <- parse_server_name(name_ast, label),
+         {:ok, module, init} <- parse_server_cfg(cfg, label) do
       {:ok, %{name: name, module: module, init: init}}
     end
   end

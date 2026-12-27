@@ -1275,12 +1275,12 @@ defmodule Muro.Beam.Lower do
 
     helpers1 =
       Map.new(helpers0, fn {key, fn_ir} ->
-        {key, inline_fn(fn_ir, helpers0, metas0)}
+        {key, inline_fn(fn_ir, helpers0, metas0, [key])}
       end)
 
     roles1 =
       Enum.map(roles, fn {role, fn_ir, def_name, arity} ->
-        {role, inline_fn(fn_ir, helpers0, metas0), def_name, arity}
+        {role, inline_fn(fn_ir, helpers0, metas0, []), def_name, arity}
       end)
 
     metas1 = saturate(initial_metas(roles1, helpers1))
@@ -1704,15 +1704,15 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp inline_fn(fn_ir, helpers, metas) do
+  defp inline_fn(fn_ir, helpers, metas, stack) do
     %{
       fn_ir
       | clauses:
           Enum.map(fn_ir.clauses, fn clause ->
             %{
               clause
-              | guard: inline_node(clause.guard, helpers, metas, []),
-                body: inline_node(clause.body, helpers, metas, [])
+              | guard: inline_node(clause.guard, helpers, metas, stack),
+                body: inline_node(clause.body, helpers, metas, stack)
             }
           end)
     }
