@@ -954,15 +954,21 @@ defmodule Muro.Emit.WgslHost do
     Enum.map_join(ks, "\n\n", &kernel/1)
   end
 
+  @host_reserved MapSet.new(
+                   ~w(gpu muro_n muro_job run f32_word f32_words word_f32 words_f32 Ok Some None)
+                 )
+
   defp kernel(k) do
-    args = Enum.map_join(k.sig, ", ", &sig_arg(&1, k))
+    {params, rust_by_id} = assign_host_params(k.sig)
+    args = Enum.map_join(params, ", ", &sig_arg/1)
     ret = rust_ret(k)
     name = rfn(k.name)
-    n_src = n_expr(k)
+    pre = pre_checks(k, params)
+    n_src = n_expr(k, rust_by_id)
     early = early_return(k)
     kind = kind_name(k.form)
-    entry_inputs = input_vec(k)
-    scalars = scalar_vec(k)
+    entry_inputs = input_vec(k, rust_by_id)
+    scalars = scalar_vec(params)
 
     add =
       if k.wgsl_add do
@@ -972,17 +978,18 @@ defmodule Muro.Emit.WgslHost do
       end
 
     finish = rust_finish(k)
+    allow_args = if length(params) >= 7, do: "#[allow(clippy::too_many_arguments)]\n", else: ""
 
     """
-    pub fn #{name}(gpu: &Gpu#{if args == "", do: "", else: ", " <> args}) -> #{ret} {
-    #{length_asserts(k)}
+    #{allow_args}pub fn #{name}(gpu: &Gpu#{if args == "", do: "", else: ", " <> args}) -> #{ret} {
+    #{pre}
     #{n_src}
     #{early}
-        let job = Job {
+        let muro_job = Job {
             kind: Kind::#{kind},
             shader: include_str!("../kernels/#{k.name}.wgsl"),
             shader_add: #{add},
-            n,
+            n: muro_n,
             out_len: #{out_len(k)},
             identity: #{k.identity || 0},
             scalars: vec![#{scalars}],
@@ -993,82 +1000,149 @@ defmodule Muro.Emit.WgslHost do
     """
   end
 
-  defp sig_arg({:word, name}, k) do
-    ty = if kind_at(k.scalars, name) == :f32, do: "f32", else: "u32"
-    "#{rfn(name)}: #{ty}"
+  defp assign_host_params(sig) do
+    {params, _taken} =
+      Enum.map_reduce(sig, @host_reserved, fn entry, taken ->
+        rust = fresh_rparam(rparam_base(entry.name), 0, taken)
+        {Map.put(entry, :rust, rust), MapSet.put(taken, rust)}
+      end)
+
+    rust_by_id = Map.new(params, &{&1.id, &1.rust})
+    {params, rust_by_id}
   end
 
-  defp sig_arg({:vec, name}, k) do
-    ty = if kind_at(k.inputs, name) == :f32, do: "&[f32]", else: "&[u32]"
-    "#{rfn(name)}: #{ty}"
+  defp rparam_base("_"), do: "arg"
+
+  defp rparam_base(name) do
+    base = rfn(name)
+    if base == "_", do: "arg", else: base
   end
 
-  defp sig_arg({:nat, name}, _k), do: "#{rfn(name)}: u64"
-
-  defp kind_at(pairs, name) do
-    Enum.find_value(pairs, fn
-      {^name, kind} -> kind
-      _ -> nil
-    end)
+  defp fresh_rparam(base, 0, taken) do
+    if MapSet.member?(taken, base), do: fresh_rparam(base, 1, taken), else: base
   end
+
+  defp fresh_rparam(base, i, taken) do
+    cand = "#{base}_#{i}"
+    if MapSet.member?(taken, cand), do: fresh_rparam(base, i + 1, taken), else: cand
+  end
+
+  defp sig_arg(%{role: :word, kind: :f32, rust: rust}), do: "#{rust}: f32"
+  defp sig_arg(%{role: :word, rust: rust}), do: "#{rust}: u32"
+  defp sig_arg(%{role: :vec, kind: :f32, rust: rust}), do: "#{rust}: &[f32]"
+  defp sig_arg(%{role: :vec, rust: rust}), do: "#{rust}: &[u32]"
+  defp sig_arg(%{role: :nat, rust: rust}), do: "#{rust}: u64"
 
   defp rust_ret(%{out: :scalar, elem: :f32}), do: "Result<f32, GpuError>"
   defp rust_ret(%{out: :scalar}), do: "Result<u32, GpuError>"
   defp rust_ret(%{elem: :f32}), do: "Result<Vec<f32>, GpuError>"
   defp rust_ret(_), do: "Result<Vec<u32>, GpuError>"
 
-  defp rust_finish(%{out: :scalar, elem: :f32}), do: "    Ok(word_f32(run(gpu, job)?[0]))"
-  defp rust_finish(%{out: :scalar}), do: "    Ok(run(gpu, job)?[0])"
-  defp rust_finish(%{elem: :f32}), do: "    run(gpu, job).map(words_f32)"
-  defp rust_finish(_), do: "    run(gpu, job)"
+  defp rust_finish(%{out: :scalar, elem: :f32}), do: "    Ok(word_f32(run(gpu, muro_job)?[0]))"
+  defp rust_finish(%{out: :scalar}), do: "    Ok(run(gpu, muro_job)?[0])"
+  defp rust_finish(%{elem: :f32}), do: "    run(gpu, muro_job).map(words_f32)"
+  defp rust_finish(_), do: "    run(gpu, muro_job)"
 
-  defp n_expr(%{dispatch: {:input, name}, name: kname}) do
-    "    let n = u32::try_from(#{rfn(name)}.len()).expect(\"#{kname}: length fits in u32\");"
+  defp n_expr(%{dispatch: {:input, id}, name: kname}, rust_by_id) do
+    src = Map.fetch!(rust_by_id, id)
+    "    let muro_n = u32::try_from(#{src}.len()).expect(\"#{kname}: length fits in u32\");"
   end
 
-  defp n_expr(%{dispatch: {:nat, name}, name: kname}) do
-    "    let n = u32::try_from(#{rfn(name)}).expect(\"#{kname}: length fits in u32\");"
+  defp n_expr(%{dispatch: {:nat, id}, name: kname}, rust_by_id) do
+    src = Map.fetch!(rust_by_id, id)
+    "    let muro_n = u32::try_from(#{src}).expect(\"#{kname}: length fits in u32\");"
   end
 
   defp early_return(%{out: :scalar, identity: ident, form: :reduce}) do
-    "    if n == 0 {\n        return Ok(#{ident});\n    }"
+    "    if muro_n == 0 {\n        return Ok(#{ident});\n    }"
   end
 
   defp early_return(%{out: :vec}) do
-    "    if n == 0 {\n        return Ok(Vec::new());\n    }"
+    "    if muro_n == 0 {\n        return Ok(Vec::new());\n    }"
   end
 
-  defp early_return(_), do: "    if n == 0 {\n        return Ok(Vec::new());\n    }"
+  defp early_return(_), do: "    if muro_n == 0 {\n        return Ok(Vec::new());\n    }"
 
   defp out_len(%{form: :reduce}), do: "1"
-  defp out_len(_), do: "n"
+  defp out_len(_), do: "muro_n"
 
   defp kind_name(:element), do: "Element"
   defp kind_name(:reduce), do: "Reduce"
   defp kind_name(:scan), do: "Scan"
 
-  defp length_asserts(%{dispatch: {:input, name}, sig: sig, name: kname}) do
-    sig
-    |> Enum.flat_map(fn
-      {:vec, other} when other != name ->
-        [
-          "    assert_eq!(#{rfn(other)}.len(), #{rfn(name)}.len(), \"#{kname}: input lengths differ\");"
-        ]
+  defp pre_checks(k, params) do
+    uploaded_ids = k.input_ids |> Map.values() |> MapSet.new()
 
-      _ ->
-        []
-    end)
-    |> Enum.join("\n")
+    case k.dispatch do
+      {:input, disp_id} ->
+        disp_entry = Enum.find(params, &(&1.id == disp_id))
+
+        params
+        |> Enum.flat_map(fn
+          %{role: :vec, id: id} when id == disp_id ->
+            []
+
+          %{role: :vec, rust: rust, len_ref: len_ref}
+          when not is_nil(len_ref) and len_ref == disp_entry.len_ref ->
+            [
+              "    assert_eq!(#{rust}.len(), #{disp_entry.rust}.len(), \"#{k.name}: input lengths differ\");"
+            ]
+
+          %{role: :vec, id: id, rust: rust} ->
+            if MapSet.member?(uploaded_ids, id), do: [], else: ["    let _ = #{rust};"]
+
+          %{role: :nat, rust: rust} ->
+            ["    let _ = #{rust};"]
+
+          _ ->
+            []
+        end)
+        |> Enum.join("\n")
+
+      {:nat, disp_id} ->
+        uploaded_vecs =
+          Enum.filter(params, fn entry ->
+            entry.role == :vec and MapSet.member?(uploaded_ids, entry.id)
+          end)
+
+        params
+        |> Enum.flat_map(fn
+          %{role: :nat, id: id} when id == disp_id ->
+            []
+
+          %{role: :nat, rust: rust} ->
+            ["    let _ = #{rust};"]
+
+          %{role: :vec, id: id, rust: rust, len_ref: len_ref} ->
+            if MapSet.member?(uploaded_ids, id) do
+              []
+            else
+              case Enum.find(uploaded_vecs, &(not is_nil(&1.len_ref) and &1.len_ref == len_ref)) do
+                %{rust: peer} ->
+                  [
+                    "    assert_eq!(#{rust}.len(), #{peer}.len(), \"#{k.name}: input lengths differ\");"
+                  ]
+
+                nil ->
+                  ["    let _ = #{rust};"]
+              end
+            end
+
+          _ ->
+            []
+        end)
+        |> Enum.join("\n")
+    end
   end
 
-  defp length_asserts(_), do: ""
-
   # A repeated source name is one upload. The shader binds it once.
-  defp input_vec(k) do
+  # Each unique combinator input uploads the innermost parameter of that name.
+  defp input_vec(k, rust_by_id) do
     k.spec.inputs
     |> Enum.uniq_by(&elem(&1, 0))
     |> Enum.map_join(", ", fn {name, kind} ->
-      src = rfn(name)
+      id = Map.fetch!(k.input_ids, name)
+      src = Map.fetch!(rust_by_id, id)
 
       cond do
         kind == :u8 -> "#{src}.iter().map(|w| w & 255).collect()"
@@ -1078,10 +1152,10 @@ defmodule Muro.Emit.WgslHost do
     end)
   end
 
-  defp scalar_vec(k) do
-    Enum.map_join(k.scalars, ", ", fn {name, kind} ->
-      src = rfn(name)
-
+  defp scalar_vec(params) do
+    params
+    |> Enum.filter(&(&1.role == :word))
+    |> Enum.map_join(", ", fn %{rust: src, kind: kind} ->
       cond do
         kind == :u8 -> "#{src} & 255"
         kind == :f32 -> "f32_word(#{src})"
@@ -1093,7 +1167,7 @@ defmodule Muro.Emit.WgslHost do
   # Byte copy between f32 and the u32 job. Emitted only when a kernel uses it.
   defp f32_helpers(ks) do
     word_in = Enum.any?(ks, &Enum.any?(&1.scalars, fn {_, kind} -> kind == :f32 end))
-    vec_in = Enum.any?(ks, &Enum.any?(&1.inputs, fn {_, kind} -> kind == :f32 end))
+    vec_in = Enum.any?(ks, &Enum.any?(&1.spec.inputs, fn {_, kind} -> kind == :f32 end))
     word_out = Enum.any?(ks, &(&1.elem == :f32 and &1.out == :scalar))
     vec_out = Enum.any?(ks, &(&1.elem == :f32 and &1.out != :scalar))
 
@@ -1238,6 +1312,10 @@ defmodule Muro.Emit.WgslHost do
       |> String.replace(~r/[^A-Za-z0-9_]/, "_")
       |> then(fn n -> if n =~ ~r/^[0-9]/, do: "k_" <> n, else: n end)
 
-    if name in @rust_kw, do: name <> "_k", else: name
+    cond do
+      name == "_" -> "k__"
+      name in @rust_kw -> name <> "_k"
+      true -> name
+    end
   end
 end

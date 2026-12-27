@@ -313,7 +313,7 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp spec("ggen", [a, _n, f], _defs) do
+  defp spec("ggen", [a, n, f], _defs) do
     with {:ok, ak} <- as_kind(a),
          {:ok, pname, body} <- one_lam(f) do
       {:ok,
@@ -323,6 +323,7 @@ defmodule Muro.Emit.Wgsl do
          elem: ak,
          inputs: [],
          index: pname,
+         out_len: n,
          fun: {:gen, pname, body},
          monoid: nil
        }}
@@ -464,25 +465,27 @@ defmodule Muro.Emit.Wgsl do
   defp chase(term, _), do: term
 
   defp host_params(params, spec) do
-    live = Enum.reject(params, fn {qty, _, _} -> qty == :erased end)
-    lengths = length_vars(live)
+    {entries, final_scope} = index_params(params)
+    live = Enum.reject(entries, &(&1.qty == :erased))
+    length_ids = vec_len_param_ids(live)
 
     {scalars, inputs, nats} =
-      Enum.reduce(live, {[], [], []}, fn {_, ty, name}, {sc, inp, nat} ->
+      Enum.reduce(live, {[], [], []}, fn entry, {sc, inp, nat} ->
         cond do
-          match?({:ok, _}, as_kind(ty)) ->
-            {:ok, k} = as_kind(ty)
-            {sc ++ [{name, k}], inp, nat}
+          match?({:ok, _}, as_kind(entry.ty)) ->
+            {:ok, k} = as_kind(entry.ty)
+            {sc ++ [%{id: entry.id, name: entry.name, kind: k}], inp, nat}
 
-          vec_elem(ty) ->
-            {:ok, k} = as_kind(vec_elem(ty))
-            {sc, inp ++ [{name, k}], nat}
+          vec_elem(entry.ty) ->
+            {:ok, k} = as_kind(vec_elem(entry.ty))
 
-          ty == :nat and name in lengths ->
+            {sc, inp ++ [%{id: entry.id, name: entry.name, kind: k, len_ref: entry.len_ref}], nat}
+
+          entry.ty == :nat and MapSet.member?(length_ids, entry.id) ->
             {sc, inp, nat}
 
-          ty == :nat ->
-            {sc, inp, nat ++ [name]}
+          entry.ty == :nat ->
+            {sc, inp, nat ++ [%{id: entry.id, name: entry.name}]}
 
           true ->
             {sc, inp, nat}
@@ -490,27 +493,53 @@ defmodule Muro.Emit.Wgsl do
       end)
 
     spec_inputs = Enum.map(spec.inputs, &elem(&1, 0))
-    host_names = Enum.map(inputs, &elem(&1, 0))
+    host_names = Enum.map(inputs, & &1.name)
+    inputs_by_id = Map.new(inputs, &{&1.id, &1})
+
+    # Each unique combinator input resolves to the innermost parameter of
+    # that spelling. It must be a live vector with a matching element kind.
+    active_inputs =
+      Enum.reduce_while(Enum.uniq_by(spec.inputs, &elem(&1, 0)), {:ok, %{}}, fn
+        {name, kind}, {:ok, acc} ->
+          with {:ok, id} <- Map.fetch(final_scope, name),
+               %{kind: ^kind} <- Map.get(inputs_by_id, id) do
+            {:cont, {:ok, Map.put(acc, name, id)}}
+          else
+            _ -> {:halt, :error}
+          end
+      end)
+
+    active_scalar_ids =
+      scalars
+      |> Enum.filter(fn %{id: id, name: name} -> Map.get(final_scope, name) == id end)
+      |> Enum.map(& &1.id)
+      |> MapSet.new()
 
     # A repeated combinator argument (`gfold2 n xs xs`) is one host
     # vector. The shader binds it once. A name that is not a parameter
-    # is still refused.
+    # is still refused. Duplicate host parameter names are tracked by
+    # position and freshened by the host emitter.
     cond do
-      Enum.any?(live, fn {_, ty, _} -> not host_ty?(ty, lengths) end) ->
+      Enum.any?(live, fn %{ty: ty} -> not host_ty?(ty, length_ids) end) ->
         {:error, "non-scalar body is outside the U32 fragment"}
 
       MapSet.new(spec_inputs) != MapSet.new(host_names) ->
         {:error, "not a combinator kernel"}
 
+      active_inputs == :error ->
+        {:error, "not a combinator kernel"}
+
       true ->
-        dispatch = dispatch_of(spec, nats, inputs, live)
-        # A nat the dispatch does not read is an index of a buffer length.
-        # The host takes the buffer, not that predecessor.
-        host_nats =
-          case dispatch do
-            {:nat, name} -> [name]
-            _ -> []
-          end
+        {:ok, input_ids} = active_inputs
+        dispatch = dispatch_of(spec, nats, inputs_by_id, input_ids, final_scope)
+
+        # A nat referenced by a buffer length is omitted because the host
+        # reads the length from the buffer. Any other live nat stays in the
+        # host signature (and is freshened if its spelling repeats).
+        host_nat_ids =
+          nats
+          |> Enum.map(& &1.id)
+          |> MapSet.new()
 
         if dispatch == :missing do
           {:error, "not a combinator kernel"}
@@ -520,10 +549,13 @@ defmodule Muro.Emit.Wgsl do
              form: spec.form,
              out: spec.out,
              elem: spec.elem,
-             scalars: scalars,
-             inputs: inputs,
-             extra_nats: host_nats,
-             sig: sig_of(live, lengths, host_nats),
+             scalars: Enum.map(scalars, fn %{name: name, kind: k} -> {name, k} end),
+             scalar_entries: scalars,
+             active_scalar_ids: active_scalar_ids,
+             inputs: Enum.map(inputs, fn %{name: name, kind: k} -> {name, k} end),
+             input_ids: input_ids,
+             extra_nats: Enum.map(nats, & &1.name),
+             sig: sig_of(live, length_ids, host_nat_ids),
              identity: identity_of(spec),
              dispatch: dispatch
            }}
@@ -531,14 +563,64 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp sig_of(live, lengths, host_nats) do
-    Enum.flat_map(live, fn {_, ty, name} ->
+  defp index_params(params) do
+    {rev, scope} =
+      params
+      |> Enum.with_index()
+      |> Enum.reduce({[], %{}}, fn {{qty, ty, name}, id}, {acc, scope} ->
+        len_ref =
+          case vec_len(ty) do
+            nil -> nil
+            len -> resolve_len(len, scope)
+          end
+
+        entry = %{id: id, qty: qty, ty: ty, name: name, len_ref: len_ref}
+        {[entry | acc], Map.put(scope, name, id)}
+      end)
+
+    {Enum.reverse(rev), scope}
+  end
+
+  defp resolve_len({:var, name}, scope) do
+    case Map.fetch(scope, name) do
+      {:ok, id} -> {:param, id}
+      :error -> {:var, name}
+    end
+  end
+
+  defp resolve_len({:su, inner}, scope), do: {:su, resolve_len(inner, scope)}
+  defp resolve_len(other, _scope), do: other
+
+  defp vec_len_param_ids(live) do
+    Enum.reduce(live, MapSet.new(), fn entry, acc ->
+      collect_len_params(entry.len_ref, acc)
+    end)
+  end
+
+  defp collect_len_params({:param, id}, acc), do: MapSet.put(acc, id)
+  defp collect_len_params({:su, inner}, acc), do: collect_len_params(inner, acc)
+  defp collect_len_params(_, acc), do: acc
+
+  defp sig_of(live, length_ids, host_nat_ids) do
+    Enum.flat_map(live, fn entry ->
       cond do
-        match?({:ok, _}, as_kind(ty)) -> [{:word, name}]
-        vec_elem(ty) -> [{:vec, name}]
-        ty == :nat and (name in lengths or name not in host_nats) -> []
-        ty == :nat -> [{:nat, name}]
-        true -> []
+        match?({:ok, _}, as_kind(entry.ty)) ->
+          {:ok, k} = as_kind(entry.ty)
+          [%{id: entry.id, role: :word, name: entry.name, kind: k}]
+
+        vec_elem(entry.ty) ->
+          {:ok, k} = as_kind(vec_elem(entry.ty))
+          [%{id: entry.id, role: :vec, name: entry.name, kind: k, len_ref: entry.len_ref}]
+
+        entry.ty == :nat and
+            (MapSet.member?(length_ids, entry.id) or not MapSet.member?(host_nat_ids, entry.id)) ->
+          []
+
+        entry.ty == :nat ->
+          [%{id: entry.id, role: :nat, name: entry.name}]
+
+        true ->
+          []
       end
     end)
   end
@@ -555,48 +637,68 @@ defmodule Muro.Emit.Wgsl do
     word? or vec? or ty == :nat
   end
 
-  defp length_vars(params) do
-    Enum.flat_map(params, fn {_, ty, _} ->
-      case vec_len(ty) do
-        {:var, n} -> [n]
-        _ -> []
-      end
-    end)
-  end
-
   # Gather dispatches on the output length. When that length is the
   # input buffer's length, including `suc k` on both sides, the count is
   # the buffer. A bare nat that is not that length is not the count.
-  defp dispatch_of(%{fun: :gather, out_len: out}, nats, [{name, _} | _], params) do
-    in_len = param_vec_len(params, name)
+  defp dispatch_of(
+         %{fun: :gather, out_len: out, inputs: [{name, _} | _]},
+         nats,
+         inputs_by_id,
+         input_ids,
+         scope
+       ) do
+    active_id = Map.fetch!(input_ids, name)
+    in_len = inputs_by_id[active_id].len_ref
+    out_ref = resolve_len(out, scope)
+    nat_ids = MapSet.new(Enum.map(nats, & &1.id))
 
     cond do
-      in_len != nil and in_len == out ->
-        {:input, name}
+      in_len != nil and in_len == out_ref ->
+        {:input, active_id}
 
-      match?({:var, _}, out) and elem(out, 1) in nats ->
-        {:nat, elem(out, 1)}
+      match?({:param, _}, out_ref) and MapSet.member?(nat_ids, elem(out_ref, 1)) ->
+        {:nat, elem(out_ref, 1)}
 
       nats == [] ->
-        {:input, name}
+        {:input, active_id}
 
       true ->
         :missing
     end
   end
 
-  defp dispatch_of(%{fun: :gather}, _nats, _inputs, _params), do: :missing
-  defp dispatch_of(%{form: :element, inputs: []}, [n | _], _, _), do: {:nat, n}
-  defp dispatch_of(_spec, _nats, [{name, _} | _], _), do: {:input, name}
-  defp dispatch_of(_, [n | _], _, _), do: {:nat, n}
-  defp dispatch_of(_, _, _, _), do: :missing
+  defp dispatch_of(%{fun: :gather}, _nats, _inputs_by_id, _input_ids, _scope), do: :missing
 
-  defp param_vec_len(params, name) do
-    Enum.find_value(params, fn
-      {_, ty, ^name} -> vec_len(ty)
-      _ -> nil
-    end)
+  defp dispatch_of(
+         %{form: :element, inputs: [], out_len: out},
+         nats,
+         _inputs_by_id,
+         _input_ids,
+         scope
+       ) do
+    out_ref = resolve_len(out, scope)
+    nat_ids = MapSet.new(Enum.map(nats, & &1.id))
+
+    cond do
+      match?({:param, _}, out_ref) and MapSet.member?(nat_ids, elem(out_ref, 1)) ->
+        {:nat, elem(out_ref, 1)}
+
+      nats != [] ->
+        {:nat, hd(nats).id}
+
+      true ->
+        :missing
+    end
   end
+
+  defp dispatch_of(%{form: :element, inputs: []}, [n | _], _inputs_by_id, _input_ids, _scope),
+    do: {:nat, n.id}
+
+  defp dispatch_of(%{inputs: [{name, _} | _]}, _nats, _inputs_by_id, input_ids, _scope),
+    do: {:input, Map.fetch!(input_ids, name)}
+
+  defp dispatch_of(_, [n | _], _inputs_by_id, _input_ids, _scope), do: {:nat, n.id}
+  defp dispatch_of(_, _, _, _, _), do: :missing
 
   defp identity_of(%{monoid: {_op, n}}), do: n
   defp identity_of(_), do: nil
@@ -1089,6 +1191,9 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp fresh_fold(base, 0, taken) do
+    base =
+      if base == "" or base == "_" or String.starts_with?(base, "__"), do: "fv", else: base
+
     if MapSet.member?(taken, base), do: fresh_fold(base, 1, taken), else: base
   end
 
@@ -1341,11 +1446,12 @@ defmodule Muro.Emit.Wgsl do
   defp param_fields(host, identity?) do
     base = [{"n", :n}]
     base = if identity?, do: base ++ [{"identity", :identity}], else: base
-    renames = scalar_renames(host.scalars)
 
     scalars =
-      Enum.map(host.scalars, fn {name, _} ->
-        {Map.fetch!(renames, name), {:scalar, name}}
+      host.scalars
+      |> scalar_fields()
+      |> Enum.map(fn {name, _kind, field} ->
+        {field, {:scalar, name}}
       end)
 
     pad(base ++ scalars)
@@ -1381,32 +1487,45 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp scalar_env(host, defs) do
-    renames = scalar_renames(host.scalars)
+    entries =
+      Map.get(
+        host,
+        :scalar_entries,
+        Enum.with_index(host.scalars, fn {n, k}, i -> %{id: i, name: n, kind: k} end)
+      )
 
-    host.scalars
-    |> Map.new(fn {name, k} ->
-      slot = "params.#{Map.fetch!(renames, name)}"
-      expr = if k == :f32, do: "bitcast<f32>(#{slot})", else: slot
-      {name, {:word, expr, k}}
+    active = Map.get(host, :active_scalar_ids)
+
+    entries
+    |> Enum.zip(scalar_fields(host.scalars))
+    |> Enum.reduce(%{}, fn {%{id: id}, {name, k, field}}, acc ->
+      if active == nil or MapSet.member?(active, id) do
+        slot = "params.#{field}"
+        expr = if k == :f32, do: "bitcast<f32>(#{slot})", else: slot
+        Map.put(acc, name, {:word, expr, k})
+      else
+        acc
+      end
     end)
     |> Map.put(:defs, defs)
     |> Map.put(:stack, [])
     |> Map.put(:clone_counter, :counters.new(1, [:atomics]))
   end
 
-  # One field per scalar, in source order. The host uploads that order.
-  # `n`, `identity`, and the padding names stay reserved. Two scalars
-  # that would print one spelling, such as a keyword and `s`, get a suffix.
-  defp scalar_renames(scalars) do
+  # One field per scalar occurrence, in source order. The host uploads
+  # that order. `n`, `identity`, and the padding names stay reserved.
+  # Repeated source names and scalars that fold to one WGSL spelling
+  # each take a distinct field.
+  defp scalar_fields(scalars) do
     taken = MapSet.new(~w(n identity _pad0 _pad1 _pad2))
 
-    {pairs, _} =
-      Enum.map_reduce(scalars, taken, fn {name, _kind}, acc ->
-        fresh = fresh_fold("s_#{wgsl_ident(name, "s")}", 0, acc)
-        {{name, fresh}, MapSet.put(acc, fresh)}
+    {entries, _} =
+      Enum.map_reduce(scalars, taken, fn {name, kind}, acc ->
+        field = fresh_fold("s_#{wgsl_ident(name, "s")}", 0, acc)
+        {{name, kind, field}, MapSet.put(acc, field)}
       end)
 
-    Map.new(pairs)
+    entries
   end
 
   defp shift_helpers(%{shr: shr, shl: shl}) do
@@ -2852,8 +2971,15 @@ defmodule Muro.Emit.Wgsl do
     alias while for true false as
   )
 
+  # WGSL forbids a lone `_` and any identifier starting with `__`.
   defp wgsl_ident(name, fallback) do
-    ok = name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/ and name not in @wgsl_kw
+    ok =
+      is_binary(name) and
+        name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/ and
+        name != "_" and
+        not String.starts_with?(name, "__") and
+        name not in @wgsl_kw
+
     if ok, do: name, else: fallback
   end
 
