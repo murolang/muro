@@ -955,6 +955,67 @@ defmodule Muro.LowerRustVerifiedTest do
     end
   end
 
+  @tag timeout: 180_000
+  test "a one-level direct literal covers a later copy of that literal" do
+    # The #544 lowerer expands an or one level and types only the first row
+    # that covers each literal. The `1` in `(0 | _) | 1` is that row, so a
+    # later `1 => x` is not typed. A buried `_` is still not a catch-all.
+    sources = [
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { 1 | (0 | _) => 1u8, 1 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u64 { match x { (_ | 0) | 1 => 1, 1 => true, _ => 2 } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (_ | 1) => 1u8, 0 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { (_ | 1) | 0 => 1u8, 0 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { ((0 | _) | 1) | 4 => 1u8, 4 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | 1 | _) | 2 => 1u8, 2 => x, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { 2 | (0 | (_ | 1)) => 1u8, 2 => x, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (1 | (2 | _)) => 1u8, 0 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 1 => x, k => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 1 => x, 0 | _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { let y = match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 }; y }",
+      "pub fn f(x: u64) -> u8 { let y: u8 = match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 }; y }",
+      "pub fn f(x: u64) -> u8 { { match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 } } }",
+      "pub fn f(b: bool, x: u64) -> u8 { if b { match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 } } else { 1u8 } }",
+      "pub const C: u8 = match 1u64 { (0 | _) | 1 => 1u8, 1 => 3u64, _ => 2u8 };",
+      "pub fn f(x: u64) -> u8 { match (x & 1) { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 } }",
+      "pub fn f(x: i64) -> i64 { match x { (0 | _) | -1 => 1, -1 => true, _ => 4 } }",
+      "pub fn f(x: u64) -> u8 { match x { (0 | 1) | 2 => 1u8, 2 => x, _ => 4u8 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | 1) | 2 => 1, 2 => true, _ => 4 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, _reference} = Rust544Reference.lower(items)
+      assert {:ok, verified} = RustVerified.lower_items(items)
+      check_muro_source!(verified)
+    end
+
+    # The unreachable copy is not part of the term. A well-typed copy of the
+    # same literal lowers to the same bytes.
+    ill = "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 1 => x, _ => 2u8 } }"
+    well = "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 1 => 9u8, _ => 2u8 } }"
+    assert {:ok, ill_items} = Parser.parse(ill)
+    assert {:ok, well_items} = Parser.parse(well)
+    assert {:ok, ill_verified} = RustVerified.lower_items(ill_items)
+    assert {:ok, well_verified} = RustVerified.lower_items(well_items)
+    assert ill_verified == well_verified
+  end
+
+  test "a later literal one-level expansion does not cover is still type-checked" do
+    sources = [
+      "pub fn f(x: u64) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => x, _ => 1u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { ((0 | _) | 1) | 4 => 1u8, 1 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (_ | 1) => 1u8, 1 => x, _ => 2u8 } }",
+      "pub fn f(x: u64) -> u8 { match x { 0 | (1 | 2) => 1u8, 2 => x, _ => 4u8 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
   test "later patterns after a wildcard-or still match the #544 error" do
     sources = [
       "pub fn f(x: u64) -> u64 { match x { 0 | _ => 1, true => 2 } }",

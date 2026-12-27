@@ -20,6 +20,7 @@ defmodule Muro.Lower.RustVerified do
   @u8_max 255
   @u32_max 4_294_967_295
   @u64_max 18_446_744_073_709_551_615
+  @u64_mod 18_446_744_073_709_551_616
   @i64_max 9_223_372_036_854_775_807
   @i64_min_abs 9_223_372_036_854_775_808
   @int_widths [:u8, :u32, :u64, :i64]
@@ -1537,7 +1538,9 @@ defmodule Muro.Lower.RustVerified do
   # #544 lowerer types first. A wildcard, a binding, or a flat wildcard-or
   # (`_ | 0`, `0 | _`) is exhaustive, so later bodies are not part of that
   # type. A nested or that only contains `_` is not. Arms before the
-  # catch-all still have to agree. Option matches take
+  # catch-all still have to agree, except a later copy of a literal that
+  # one-level expansion already covered: the #544 lowerer does not type that
+  # body, so it does not change the match type. Option matches take
   # their type from the `Some` arm. An unsuffixed literal may adopt that
   # type. `None` adopts an `Option` sibling. A known disagreement stays
   # unknown here; `infer_error/2` reports it when no type was expected.
@@ -1555,7 +1558,8 @@ defmodule Muro.Lower.RustVerified do
             :unknown
 
           ty ->
-            if Enum.all?(others, &arm_agrees?(env, &1, sty, ty)), do: ty, else: :unknown
+            live = live_before_arms(others, sty)
+            if Enum.all?(live, &arm_agrees?(env, &1, sty, ty)), do: ty, else: :unknown
         end
     end
   end
@@ -1826,9 +1830,11 @@ defmodule Muro.Lower.RustVerified do
   # (`_ | 0`, `0 | _`, `(_ | 0)`). The #544 lowerer expands an or one level
   # and treats only that wildcard or binding row as the default, so later
   # bodies are not type-checked. A nested or such as `(0 | _) | 1` is not a
-  # default row. Arms before the default stay live. Later patterns are still
-  # checked by `reject_or_patterns/2`, so `0 | _ => 1, true => 2` stays a
-  # pattern error.
+  # default row. A direct literal alternative of that one-level expansion
+  # covers a later copy of the same literal, so the copy's body is not
+  # type-checked either. A later literal the expansion does not cover stays
+  # live. Later patterns are still checked by `reject_or_patterns/2`, so
+  # `0 | _ => 1, true => 2` stays a pattern error.
   defp int_arm_split(arms) do
     case Enum.split_while(arms, fn arm -> not catch_all_arm?(arm) end) do
       {_, []} ->
@@ -1840,6 +1846,121 @@ defmodule Muro.Lower.RustVerified do
       {before, [first | _]} ->
         {:default, first, before}
     end
+  end
+
+  # Arms before the catch-all whose bodies the #544 lowerer types, plus any
+  # arm `build_int_arms/5` still adapts. One-level expansion types only the
+  # first row that covers each literal. A nested or is not a literal and not
+  # a default, so it does not cover a later copy of a direct literal such as
+  # the `1` in `(0 | _) | 1`. The emitter flattens every level, so an inner
+  # literal the reference drops can still be emitted. That body stays
+  # type-checked. A body neither side uses is not.
+  defp live_before_arms(arms, sty) do
+    ref_ix = reference_cover_indexes(arms, sty)
+    emit_ix = emitter_adapted_indexes(arms)
+
+    arms
+    |> Enum.with_index()
+    |> Enum.filter(fn {_arm, i} -> MapSet.member?(ref_ix, i) or MapSet.member?(emit_ix, i) end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp reference_cover_indexes(arms, sty) do
+    rows =
+      arms
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {arm, i} -> one_level_rows(arm.pat, i, sty) end)
+
+    lits =
+      rows
+      |> Enum.flat_map(fn
+        {:lit, key, _i} -> [key]
+        _ -> []
+      end)
+      |> Enum.uniq()
+
+    Enum.reduce(lits, MapSet.new(), fn key, acc ->
+      case Enum.find(rows, fn
+             {:lit, ^key, _} -> true
+             _ -> false
+           end) do
+        {:lit, _, i} -> MapSet.put(acc, i)
+        _ -> acc
+      end
+    end)
+  end
+
+  defp one_level_rows({:or_pat, subs, _}, i, sty) do
+    Enum.flat_map(subs, fn sub ->
+      case lit_key(sub, sty) do
+        {:ok, key} -> [{:lit, key, i}]
+        :none -> [{:other, i}]
+      end
+    end)
+  end
+
+  defp one_level_rows(pat, i, sty) do
+    case lit_key(pat, sty) do
+      {:ok, key} -> [{:lit, key, i}]
+      :none -> [{:other, i}]
+    end
+  end
+
+  defp lit_key({:int_pat, n, _, _}, sty) when sty in @int_widths do
+    if pos_in_range?(n, sty), do: {:ok, n}, else: :none
+  end
+
+  defp lit_key({:neg_int_pat, n, _, _}, :i64) do
+    if neg_in_range?(n), do: {:ok, rem(@u64_mod - n, @u64_mod)}, else: :none
+  end
+
+  defp lit_key(_, _), do: :none
+
+  # Same seen-set as `build_int_arms/5` after a full flatten. A duplicate
+  # literal does not adapt its body. A wildcard or binding stops the walk,
+  # so later arms are not adapted either.
+  defp emitter_adapted_indexes(arms) do
+    expanded =
+      arms
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {arm, i} ->
+        case flatten_or(arm.pat) do
+          {:alts, alts} -> Enum.map(alts, &{&1, i})
+          :one -> [{arm.pat, i}]
+        end
+      end)
+
+    walk_emitter(expanded, MapSet.new(), MapSet.new())
+  end
+
+  defp walk_emitter([], _seen, live), do: live
+
+  defp walk_emitter([{{:wild, _}, i} | _], _seen, live), do: MapSet.put(live, i)
+
+  defp walk_emitter([{{:ident_pat, _, _}, i} | _], _seen, live), do: MapSet.put(live, i)
+
+  defp walk_emitter([{{:int_pat, n, _, _}, i} | rest], seen, live) do
+    key = {:pos, n}
+
+    if MapSet.member?(seen, key) do
+      walk_emitter(rest, seen, live)
+    else
+      walk_emitter(rest, MapSet.put(seen, key), MapSet.put(live, i))
+    end
+  end
+
+  defp walk_emitter([{{:neg_int_pat, n, _, _}, i} | rest], seen, live) do
+    key = if n == 0, do: {:pos, 0}, else: {:neg, n}
+
+    if MapSet.member?(seen, key) do
+      walk_emitter(rest, seen, live)
+    else
+      walk_emitter(rest, MapSet.put(seen, key), MapSet.put(live, i))
+    end
+  end
+
+  defp walk_emitter([{_pat, i} | rest], seen, live) do
+    walk_emitter(rest, seen, MapSet.put(live, i))
   end
 
   defp arm_body_ty(env, %{pat: pat, body: body}, sty),
@@ -1864,7 +1985,7 @@ defmodule Muro.Lower.RustVerified do
 
       {:default, arm, others} ->
         case check_arm_body(env, arm, sty, ty) do
-          :ok -> check_arm_list(env, others, sty, ty)
+          :ok -> check_arm_list(env, live_before_arms(others, sty), sty, ty)
           other -> other
         end
     end
@@ -1943,7 +2064,7 @@ defmodule Muro.Lower.RustVerified do
             infer_arm_body(env, arm, sty)
 
           ty ->
-            check_arm_list(env, others, sty, ty)
+            check_arm_list(env, live_before_arms(others, sty), sty, ty)
         end
     end
   end
