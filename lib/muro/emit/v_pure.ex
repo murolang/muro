@@ -467,6 +467,7 @@ defmodule Muro.Emit.V.Pure do
   defp builds?({:call, name, _}, set), do: MapSet.member?(set, name)
   defp builds?({:let, _, _, _, _, body}, set), do: builds?(body, set)
   defp builds?({:letp, _, _, _, body}, set), do: builds?(body, set)
+  defp builds?({:letp, _, _, _, body, _lay}, set), do: builds?(body, set)
 
   defp builds?({:match, _, _, arms}, set),
     do: Enum.any?(arms, fn {:arm, _, _, body} -> builds?(body, set) end)
@@ -876,7 +877,11 @@ defmodule Muro.Emit.V.Pure do
   defp emit_append({:let, name, lay, grade, val, body}, st, ind),
     do: emit_let(name, lay, grade, val, body, st, ind)
 
-  defp emit_append({:letp, a, b, e, body}, st, ind), do: emit_letp(a, b, e, body, st, ind)
+  defp emit_append({:letp, a, b, e, body}, st, ind),
+    do: emit_letp(a, b, e, body, nil, st, ind)
+
+  defp emit_append({:letp, a, b, e, body, lay}, st, ind),
+    do: emit_letp(a, b, e, body, lay, st, ind)
 
   defp emit_append({:match, scrut, kind, arms}, st, ind),
     do: emit_match(scrut, kind, arms, st, ind)
@@ -964,7 +969,11 @@ defmodule Muro.Emit.V.Pure do
   defp emit_value({:let, name, lay, grade, val, body}, st, ind),
     do: emit_let(name, lay, grade, val, body, st, ind)
 
-  defp emit_value({:letp, a, b, e, body}, st, ind), do: emit_letp(a, b, e, body, st, ind)
+  defp emit_value({:letp, a, b, e, body}, st, ind),
+    do: emit_letp(a, b, e, body, nil, st, ind)
+
+  defp emit_value({:letp, a, b, e, body, lay}, st, ind),
+    do: emit_letp(a, b, e, body, lay, st, ind)
 
   defp emit_value({:match, scrut, kind, arms}, st, ind),
     do: emit_match(scrut, kind, arms, st, ind)
@@ -1389,15 +1398,18 @@ defmodule Muro.Emit.V.Pure do
   defp better_lay(nil, lay), do: lay
   defp better_lay(play, _lay), do: play
 
-  # `letp` does not store the scrutinee's type. The scrutinee is
-  # inferred, so `wnone` and a nullary generic constructor in it have
-  # no payload of their own. Uses of the two binders under the body's
-  # expected type are that type, and the scrutinee is emitted at the
-  # pair of those uses.
-  defp emit_letp(a, b, e, body, st, ind) do
+  # Uses of the two binders under the body's expected type name the
+  # scrutinee. A half the body does not use has no such use. The
+  # layout stored on the pair open is that half's instantiation, so
+  # a nullary `lnil` is still `List[u8](Lnil[u8]{})`. A later match
+  # result is not that layout.
+  defp emit_letp(a, b, e, body, scrut_lay, st, ind) do
     saved_mode = st.mode
     saved_expect = st.expect
-    scrut_expect = letp_scrut_expect(a, b, body, saved_expect, st)
+
+    scrut_expect =
+      letp_scrut_expect(a, b, body, saved_expect, st)
+      |> fill_scrut_lay(scrut_lay, st)
 
     with {:ok, p, st} <- emit_value(e, %{st | mode: :value, expect: scrut_expect}, ind) do
       st = %{st | mode: saved_mode, expect: saved_expect}
@@ -1441,9 +1453,28 @@ defmodule Muro.Emit.V.Pure do
 
   # A missing half is a hole, not a payload. Callers still pass the
   # pair through so the known half keeps its type. The hole is filled
-  # from the scrutinee's own constructors, not from a later match result.
+  # from the scrutinee layout, not from a later match result. A
+  # constructor field can still name a parameter the layout left open.
   defp pair_or_nil(nil, nil), do: nil
   defp pair_or_nil(a, b), do: {:pair, a, b}
+
+  defp fill_scrut_lay(expect, nil, _st), do: expect
+
+  defp fill_scrut_lay(nil, stored, st) do
+    if ground_lay?(stored, st), do: stored, else: nil
+  end
+
+  defp fill_scrut_lay({:pair, a, b}, {:pair, sa, sb}, st) do
+    {:pair, fill_hole(a, sa, st), fill_hole(b, sb, st)}
+  end
+
+  defp fill_scrut_lay(expect, _stored, _st), do: expect
+
+  defp fill_hole(nil, stored, st) do
+    if ground_lay?(stored, st), do: stored, else: nil
+  end
+
+  defp fill_hole(found, _stored, _st), do: found
 
   defp demand_lays({:var, name}, lay, acc, shadowed, st) do
     note_lay(acc, name, lay, shadowed, st)
@@ -1467,6 +1498,10 @@ defmodule Muro.Emit.V.Pure do
   # A nested pair open's binders hide an outer name of the same
   # spelling. Uses in its body type this scrutinee. The scrutinee
   # itself is still outside those binders.
+  defp demand_lays({:letp, a, b, e, body, _lay}, expect, acc, shadowed, st) do
+    demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st)
+  end
+
   defp demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st) do
     open = shadowed |> MapSet.delete(a) |> MapSet.delete(b)
     found = demand_lays(body, expect, %{}, open, st)
@@ -1521,8 +1556,10 @@ defmodule Muro.Emit.V.Pure do
   # A bare `{:data, Name}` or an `{:opt, :opaque}` still has no payload.
   # Arm binders recover that instantiation. The match result does not:
   # `List Nat` does not turn a `List U8` scrutinee into `List[u64]`.
-  # A parameter whose only witness is a binder hidden by an outer name
-  # stays open. The scrutinee layout is not a stand-in for that use.
+  # A ground kind argument stays, including when the only use is a
+  # binder hidden by an outer name (`toNat` and `eqi` do not name it).
+  # An open kind is not a stand-in for that use. `unshadow` still reads
+  # the arm when the kind is not concrete.
   defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
     lay = binder_scrut_lay(scrut, kind, arms, expect, shadowed, st)
     acc = demand_lays(scrut, lay, acc, shadowed, st)
@@ -1709,7 +1746,16 @@ defmodule Muro.Emit.V.Pure do
 
         args =
           Enum.map(0..(k - 1), fn i ->
-            kind = if MapSet.member?(blocked, i), do: nil, else: Enum.at(kind_args, i)
+            kind = Enum.at(kind_args, i)
+
+            # A hidden field's use is not visible until `unshadow`. An
+            # open kind argument must not stand in for it. A ground
+            # argument is already the scrutinee's instantiation.
+            kind =
+              if MapSet.member?(blocked, i) and not ground_lay?(kind, st),
+                do: nil,
+                else: kind
+
             prefer_lay(kind, Map.get(solved, i), st)
           end)
 
@@ -1718,8 +1764,9 @@ defmodule Muro.Emit.V.Pure do
   end
 
   # `unshadow` drops these names before the arm body is read. Until
-  # then the use is invisible, so the scrutinee layout must not fill
-  # the parameter that field would have named.
+  # then the use is invisible, so an open kind argument must not fill
+  # the parameter that field would have named. A ground kind argument
+  # is kept in `recover_data`.
   defp blocked_params(name, arms, shadowed, st) do
     Enum.reduce(arms, MapSet.new(), fn {:arm, cname, binders, body}, acc ->
       case Map.get(st.ctors, {name, cname}) do
@@ -1756,12 +1803,17 @@ defmodule Muro.Emit.V.Pure do
   defp tparam_ix({:stream, a, b}), do: MapSet.union(tparam_ix(a), tparam_ix(b))
   defp tparam_ix(_), do: MapSet.new()
 
+  # A ground kind is the scrutinee's instantiation. Hiding a binder
+  # does not drop it. An open kind is still dropped, so `unshadow`
+  # can read the use. The open kind is not a stand-in for that use.
+  defp open_hidden?({:data, name, args} = lay, arms, recovered, shadowed, st)
+       when is_binary(name) and is_list(args) do
+    not ground_lay?(lay, st) and open_hidden?({:data, name}, arms, recovered, shadowed, st)
+  end
+
   defp open_hidden?({:data, name}, arms, recovered, shadowed, st) when is_binary(name) do
     not ground_lay?(recovered, st) and MapSet.size(blocked_params(name, arms, shadowed, st)) > 0
   end
-
-  defp open_hidden?({:data, name, _args}, arms, recovered, shadowed, st),
-    do: open_hidden?({:data, name}, arms, recovered, shadowed, st)
 
   defp open_hidden?(_, _, _, _, _), do: false
 
@@ -1915,6 +1967,7 @@ defmodule Muro.Emit.V.Pure do
 
   defp infer_term({:let, _, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
   defp infer_term({:letp, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
+  defp infer_term({:letp, _, _, _, body, _lay}, expect, st), do: infer_term(body, expect, st)
   defp infer_term(_tm, expect, _st), do: {expect, false}
 
   defp infer_con_lay(dname, fields, args, expect, st) do
@@ -3298,6 +3351,10 @@ defmodule Muro.Emit.V.Pure do
 
   defp free?(name, {:letp, a, b, e, body}, bound) do
     free?(name, e, bound) or free?(name, body, bound |> MapSet.put(a) |> MapSet.put(b))
+  end
+
+  defp free?(name, {:letp, a, b, e, body, _lay}, bound) do
+    free?(name, {:letp, a, b, e, body}, bound)
   end
 
   defp free?(name, {:match, s, _, arms}, bound) do

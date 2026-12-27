@@ -1339,6 +1339,209 @@ defmodule Muro.EmitVTest do
     """)
   end
 
+  @tag timeout: 180_000
+  test "an unused pair-open half built only from lnil keeps List U8" do
+    # Both arms are `lnil` and `xs` is unused, so no field and no use
+    # names U8. The scrutinee was still built at List U8.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def drop : run Π (ys : List Nat) → List Nat × Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          (ys, n)
+    """
+
+    assert {:ok, _} = load_text("nullhalf.muro", text)
+    src = render_text!("nullhalf.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(1)}"
+
+    assert src =~ "return MuroPair[List[u64], u64]{fst: ys, snd: n}"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    assert times(src, "MuroPair[List[u64], u64]{") == 1
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+    refute src =~ "_muro__u_"
+
+    v_run!(src, "nullhalf.muro", """
+    \tys := List[u64](Lnil[u64]{})
+    \tassert drop(ys) == MuroPair[List[u64], u64]{fst: ys, snd: u64(0)}
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "a hidden binder used only at toNat keeps List U8" do
+    # Outer `suc h` hides the arm binder. `toNat h` does not record a
+    # layout for `h`. The match kind is already List U8.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def ton : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | lnil => 0
+                  | lcons h t => toNat h
+    """
+
+    assert {:ok, _} = load_text("tonshadow.muro", text)
+    src = render_text!("tonshadow.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(1)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+    refute src =~ "Lnil[u64]"
+    refute src =~ "Lcons[u64]"
+
+    v_run!(src, "tonshadow.muro", """
+    \tassert ton(u64(0)) == u64(0)
+    \tassert ton(u64(1)) == u64(0)
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "a hidden binder used only at eqi keeps List U8" do
+    # Same shadow as `toNat`. `eqi h (toU8 1)` does not record a layout
+    # for `h` either.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def eqnat : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | lnil => 0
+                  | lcons h t =>
+                      match (eqi h (toU8 1)) motive (λ _ → Nat)
+                        | wtrue => 1
+                        | wfalse => 0
+    """
+
+    assert {:ok, _} = load_text("eqshadow.muro", text)
+    src = render_text!("eqshadow.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(1)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+    refute src =~ "Lnil[u64]"
+    refute src =~ "Lcons[u64]"
+
+    v_run!(src, "eqshadow.muro", """
+    \tassert eqnat(u64(0)) == u64(0)
+    \tassert eqnat(u64(1)) == u64(0)
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "a hidden map key used only at toNat keeps Map U8 Nat" do
+    # Both builder arms are `empty`. The key binder is hidden by an
+    # outer `suc h` and used only at `toNat`. The module name is not
+    # `map_nullary`: that stem clashes in V's C output.
+    text = """
+    data Map (K : Type) (V : Type) : Type where
+      empty : Map K V
+      cons : K → V → Map K V → Map K V
+
+    def keynat : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → Map U8 Nat × Nat)
+                         | wtrue => (empty, 0)
+                         | wfalse => (empty, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | empty => 0
+                  | cons h _ _ => toNat h
+    """
+
+    assert {:ok, _} = load_text("dictnull.muro", text)
+    src = render_text!("dictnull.muro", text)
+
+    assert src =~
+             "MuroPair[Map[u8, u64], u64]{fst: Map[u8, u64](Empty[u8, u64]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[Map[u8, u64], u64]{fst: Map[u8, u64](Empty[u8, u64]{}), snd: u64(1)}"
+
+    assert src =~ "Empty[u8, u64] {"
+    assert src =~ "Cons[u8, u64] {"
+    assert times(src, "MuroPair[Map[u8, u64], u64]{") == 2
+    refute src =~ "Map[T, U]("
+    refute src =~ "Empty[T, U]{}"
+    refute src =~ "Cons[T, U]{"
+    refute src =~ "Map(Empty{})"
+    refute src =~ "MuroPair[Map,"
+    refute src =~ "MuroPair[Map]"
+    refute src =~ "Empty {"
+    refute src =~ "Cons {"
+    refute src =~ "Map[u64, u8]"
+    refute src =~ "Empty[u64, u8]"
+    refute src =~ "Cons[u64, u8]"
+
+    v_run!(src, "dictnull.muro", """
+    \tassert keynat(u64(0)) == u64(0)
+    \tassert keynat(u64(1)) == u64(0)
+    """)
+  end
+
   defp times(src, needle), do: length(String.split(src, needle)) - 1
 
   defp render!(path) do

@@ -89,7 +89,8 @@ defmodule Muro.IR do
       opt_payload: Keyword.get(opts, :opt_payload, false),
       # A data match kind is `{:data, Name}` unless `type_params` is set.
       # V sets `match_args` so a concrete scrutinee layout stays on the
-      # kind (`{:data, "List", [:u8]}`). Other images keep the bare name.
+      # kind (`{:data, "List", [:u8]}`) and on a pair open. Other images
+      # keep the bare name and the five-element pair open.
       match_args: Keyword.get(opts, :match_args, false)
     }
 
@@ -966,7 +967,7 @@ defmodule Muro.IR do
       bctx = [{:live, b, lb}, {:live, a, la} | ctx]
 
       with {:ok, be} <- elab(st, body, bctx, ee.k) do
-        ok({:letp, a, b, ee.tm, be.tm}, be.lay, ee.steps ++ be.steps, be.k)
+        ok(letp_tm(st, a, b, ee.tm, be.tm, ee.lay), be.lay, ee.steps ++ be.steps, be.k)
       end
     end
   end
@@ -1749,6 +1750,14 @@ defmodule Muro.IR do
   defp word_image(:none, [], []), do: {:ok, {{:wrd, :u8, :none, []}, {:opt, :opaque}}}
   defp word_image(_op, _ts, _ls), do: {:error, "c:unsupported"}
 
+  # The scrutinee layout is not otherwise on the term. V reads it when
+  # a pair-open half is unused, so a nullary `lnil` still has `List[u8]`.
+  # Other images never set `match_args` and keep the five-element term.
+  defp letp_tm(%{match_args: true}, a, b, e, body, lay),
+    do: {:letp, a, b, e, body, lay}
+
+  defp letp_tm(_st, a, b, e, body, _lay), do: {:letp, a, b, e, body}
+
   defp pair_halves({:pair, a, b}), do: {a, b}
   defp pair_halves(_), do: {:opaque, :opaque}
 
@@ -2101,6 +2110,9 @@ defmodule Muro.IR do
 
   defp normalize_tm({:letp, a, b, e, body}),
     do: {:letp, a, b, normalize_tm(e), normalize_tm(body)}
+
+  defp normalize_tm({:letp, a, b, e, body, lay}),
+    do: {:letp, a, b, normalize_tm(e), normalize_tm(body), normalize_tm(lay)}
 
   defp normalize_tm({:match, s, arms}) when is_list(arms) do
     {:match, normalize_tm(s), Enum.map(arms, &normalize_arm/1)}

@@ -1052,6 +1052,106 @@ defmodule Muro.EmitVLiveTest do
     vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "nullary unused halves and hidden toNat or eqi stay instantiated" do
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Map (K : Type) (V : Type) : Type where
+      empty : Map K V
+      cons : K → V → Map K V → Map K V
+
+    def drop : run Π (ys : List Nat) → List Nat × Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          (ys, n)
+
+    def ton : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | lnil => 0
+                  | lcons h t => toNat h
+
+    def eqnat : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | lnil => 0
+                  | lcons h t =>
+                      match (eqi h (toU8 1)) motive (λ _ → Nat)
+                        | wtrue => 1
+                        | wfalse => 0
+
+    def keynat : run Π (k : Nat) → Nat :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → Map U8 Nat × Nat)
+                         | wtrue => (empty, 0)
+                         | wfalse => (empty, 1)) in
+          match k motive (λ _ → Nat)
+            | 0 => 0
+            | suc h =>
+                match xs motive (λ _ → Nat)
+                  | empty => 0
+                  | cons h _ _ => toNat h
+    """
+
+    dir = emit_text!("dictnull.muro", text)
+    src = File.read!(Path.join(dir, "dictnull.v"))
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[Map[u8, u64], u64]{fst: Map[u8, u64](Empty[u8, u64]{}), snd: u64(0)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert src =~ "Empty[u8, u64] {"
+    assert src =~ "Cons[u8, u64] {"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "Map(Empty{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[Map,"
+    refute src =~ "List[T]("
+    refute src =~ "Map[T, U]("
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+    refute src =~ "Empty {"
+    refute src =~ "Cons {"
+    refute src =~ "Map[u64, u8]"
+
+    File.write!(Path.join(dir, "dictnull_test.v"), """
+    module dictnull
+
+    fn test_nullary_hidden() {
+    \tys := List[u64](Lnil[u64]{})
+    \tassert drop(ys) == MuroPair[List[u64], u64]{fst: ys, snd: u64(0)}
+    \tassert ton(u64(0)) == u64(0)
+    \tassert ton(u64(1)) == u64(0)
+    \tassert eqnat(u64(0)) == u64(0)
+    \tassert eqnat(u64(1)) == u64(0)
+    \tassert keynat(u64(0)) == u64(0)
+    \tassert keynat(u64(1)) == u64(0)
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   defp word_shapes do
     binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
     binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]
