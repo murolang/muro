@@ -192,7 +192,7 @@ defmodule Muro.IR.Session do
   `%{name: role, params: [], proto: proto}`, one per role in role-list
   order, and `machine/2` lowers it. A step reads
   `<file>:<line> choreography <name>: <ordinal> <interaction>`, the
-  step `--backend fsm` gives that interaction in the choreography
+  step the Elixir order checker gives that interaction in the choreography
   monitor.
   """
   def choreography(%{name: name, roles: roles, body: body} = chor, book, file)

@@ -43,7 +43,7 @@ defmodule Muro.EmitAsmSessionTest do
   }
   """
 
-  # -- traces against --backend fsm ------------------------------------------
+  # -- traces against Elixir order checks ------------------------------------
 
   @trace_books [
     Path.join(@fixtures, "sessions.muro"),
@@ -55,7 +55,7 @@ defmodule Muro.EmitAsmSessionTest do
     "examples/two-phase-commit.muro"
   ]
 
-  test "every emitted session agrees with --backend fsm on seeded traces, refusals included" do
+  test "every emitted session agrees with Elixir order checks on seeded traces, refusals included" do
     for {src, n} <- Enum.with_index(@trace_books) do
       dir = tmp_dir()
       stem = Path.basename(src, ".muro")
@@ -72,7 +72,7 @@ defmodule Muro.EmitAsmSessionTest do
       assert sessions != [], "#{src}: no session emitted"
 
       mod = Module.concat(__MODULE__, "Fsm#{n}")
-      {:ok, fsm} = Muro.emit_fsm(path, mod)
+      {:ok, fsm} = Muro.emit_file(path, mod)
       Code.compile_string(fsm)
       reps = reps!(path)
 
@@ -275,7 +275,7 @@ defmodule Muro.EmitAsmSessionTest do
     path = Path.join(dir, "ws_server.muro")
     {funs, reps} = image!(path)
     mod = Module.concat(__MODULE__, "WsFsm")
-    {:ok, fsm} = Muro.emit_fsm(path, mod)
+    {:ok, fsm} = Muro.emit_file(path, mod)
     Code.compile_string(fsm)
 
     frames =
@@ -332,13 +332,13 @@ defmodule Muro.EmitAsmSessionTest do
 
     {:word, :u64, status} = call!(funs, "upgradeStatus", [u])
     ut = tag(reps, u)
-    st = m.muro_fsm_init(key, [])
+    st = m.init(key, [])
     out = "upgrade #{h32(ut)} status #{h32(status)}\n"
 
     # A wrong direction and an out-of-range word are refused first.
     out = out <> "probe #{1} #{2}\n"
-    {:ok, st} = m.muro_fsm_step(key, :recv, st, con_atom(u))
-    exp = expect_word(m.muro_fsm_expected(key, st), reps)
+    {:ok, st} = m.step(key, :recv, st, con_atom(u))
+    exp = expect_word(m.expected(key, st), reps)
     out = out <> "step 0 expect #{h32(exp)}\n"
 
     {resp, sent} =
@@ -356,8 +356,8 @@ defmodule Muro.EmitAsmSessionTest do
           {"HTTP/1.1 #{status} Refused\r\nSec-WebSocket-Version: 13\r\n\r\n", :refusal}
       end
 
-    {:ok, st} = m.muro_fsm_step(key, :send, st, sent)
-    exp = expect_word(m.muro_fsm_expected(key, st), reps)
+    {:ok, st} = m.step(key, :send, st, sent)
+    exp = expect_word(m.expected(key, st), reps)
     out = out <> "out #{hex(resp)}\nstep 0 expect #{h32(exp)}\n"
     ws_frames(funs, reps, m, key, st, frames, out)
   end
@@ -377,12 +377,12 @@ defmodule Muro.EmitAsmSessionTest do
     ev = call!(funs, "frameEvent", [head])
     out = out <> "head #{h32(kind)} #{h32(op)} #{h32(len)} #{h32(hlen)}\n"
 
-    case m.muro_fsm_step(key, :recv, st, con_atom(ev)) do
+    case m.step(key, :recv, st, con_atom(ev)) do
       {:error, _} ->
         out <> "event #{h32(tag(reps, ev))} step 1 unexpected\nend\n"
 
       {:ok, st} ->
-        exp = expect_word(m.muro_fsm_expected(key, st), reps)
+        exp = expect_word(m.expected(key, st), reps)
         out = out <> "event #{h32(tag(reps, ev))} step 0 expect #{h32(exp)}\n"
 
         payload =
@@ -406,8 +406,8 @@ defmodule Muro.EmitAsmSessionTest do
           end
 
         if reply do
-          {:ok, st} = m.muro_fsm_step(key, :send, st, value)
-          exp = expect_word(m.muro_fsm_expected(key, st), reps)
+          {:ok, st} = m.step(key, :send, st, value)
+          exp = expect_word(m.expected(key, st), reps)
           out = out <> "out #{hex(reply)}\nstep 0 expect #{h32(exp)}\n"
 
           rest =
@@ -485,12 +485,12 @@ defmodule Muro.EmitAsmSessionTest do
 
   defp gen_trace(mod, name, reps, max) do
     len = :rand.uniform(max)
-    st = mod.muro_fsm_init(name, [])
+    st = mod.init(name, [])
 
     {events, _} =
       Enum.map_reduce(1..len, st, fn _, st ->
         ev =
-          case mod.muro_fsm_expected(name, st) do
+          case mod.expected(name, st) do
             :done ->
               random_event()
 
@@ -526,13 +526,13 @@ defmodule Muro.EmitAsmSessionTest do
   end
 
   defp ref_line(mod, reps, {{name, events}, i}) do
-    st = mod.muro_fsm_init(name, [])
-    first = h32(expect_word(mod.muro_fsm_expected(name, st), reps))
+    st = mod.init(name, [])
+    first = h32(expect_word(mod.expected(name, st), reps))
 
     {parts, _} =
       Enum.map_reduce(events, st, fn ev, st ->
         {status, st2} = ref_step(mod, name, reps, st, ev)
-        {" #{status}:" <> h32(expect_word(mod.muro_fsm_expected(name, st2), reps)), st2}
+        {" #{status}:" <> h32(expect_word(mod.expected(name, st2), reps)), st2}
       end)
 
     "T#{h32(i)} #{first}#{Enum.join(parts)}\n"
@@ -541,7 +541,7 @@ defmodule Muro.EmitAsmSessionTest do
   # The documented status of one event, with the fsm machine deciding
   # every event the word rules leave to the protocol.
   defp ref_step(mod, name, reps, st, {dir, kind, word}) do
-    exp = mod.muro_fsm_expected(name, st)
+    exp = mod.expected(name, st)
     w = expect_word(exp, reps)
 
     cond do
@@ -578,7 +578,7 @@ defmodule Muro.EmitAsmSessionTest do
         true -> data_value(exp, word)
       end
 
-    mod.muro_fsm_step(name, if(dir == 1, do: :send, else: :recv), st, value)
+    mod.step(name, if(dir == 1, do: :send, else: :recv), st, value)
   end
 
   defp data_value({_dir, {:data, d, []}}, word) do

@@ -23,7 +23,7 @@ defmodule Muro.FamilyOnceTest do
 
   setup_all do
     parent = Module.concat(["OncePub#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Muro.emit_fsm("examples/keyed-publish.muro", parent)
+    assert {:ok, src} = Muro.emit_file("examples/keyed-publish.muro", parent)
     assert src =~ "def close_keys(state)"
     assert src =~ "closed: false"
     assert src =~ "once_met?(st"
@@ -361,7 +361,7 @@ defmodule Muro.FamilyOnceTest do
            )
 
     parent = Module.concat(["OncePlain#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
     assert unexpected_warnings(diags) == []
     disp = Module.concat(parent, Rollout)
@@ -432,7 +432,7 @@ defmodule Muro.FamilyOnceTest do
     assert "publish: an empty closed set opens it" in Check.temporal_lines()
 
     parent = Module.concat(["OnceNever#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     refute src =~ "once_met?"
     assert src =~ "def close_keys(state)"
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(src) end)
@@ -552,7 +552,7 @@ defmodule Muro.FamilyOnceTest do
     assert "announce: an empty closed set opens it" in Check.temporal_lines()
 
     parent = Module.concat(["OncePair#{System.unique_integer([:positive])}"])
-    assert {:ok, emitted} = Muro.emit_fsm(path, parent)
+    assert {:ok, emitted} = Muro.emit_file(path, parent)
     {mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(emitted) end)
     assert unexpected_warnings(diags) == []
     disp = Module.concat(parent, Rollout)

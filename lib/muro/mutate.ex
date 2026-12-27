@@ -206,6 +206,7 @@ defmodule Muro.Mutate do
       fuel: fuel,
       db: db,
       named: check,
+      scope: Ast.book_scope(check),
       earlier: earlier_runs(check, d.name),
       block: mutual_block(db, d.name),
       fallback: line_col(Map.get(d, :loc)),
@@ -469,6 +470,54 @@ defmodule Muro.Mutate do
     spans = child_spans(span, 3)
     acc = walk(a, Enum.at(spans, 1), plain_child(st, 1, false), acc)
     walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
+  end
+
+  defp walk({:pathp, _, _, a, b}, span, st, acc) do
+    spans = child_spans(span, 3)
+    acc = walk(a, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    walk(b, Enum.at(spans, 2), plain_child(st, 2, false), acc)
+  end
+
+  defp walk({:plam, x, t}, span, st, acc) do
+    spans = child_spans(span, 1)
+    walk(t, Enum.at(spans, 0), plain_child(%{st | env: [{x, :unknown} | st.env]}, 0, false), acc)
+  end
+
+  defp walk({:coe, r, s, _, _a, e}, span, st, acc) do
+    spans = child_spans(span, 4)
+    acc = walk(r, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+    acc = walk(s, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    walk(e, Enum.at(spans, 3), plain_child(st, 3, false), acc)
+  end
+
+  defp walk({:hcom, r, s, _, _a, x, k0, u0, k1, u1, jc, c}, span, st, acc) do
+    spans = child_spans(span, 7)
+    acc = walk(r, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+    acc = walk(s, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    acc = walk(x, Enum.at(spans, 3), plain_child(st, 3, false), acc)
+
+    acc =
+      walk(
+        u0,
+        Enum.at(spans, 4),
+        plain_child(%{st | env: [{k0, :unknown} | st.env]}, 4, false),
+        acc
+      )
+
+    acc =
+      walk(
+        u1,
+        Enum.at(spans, 5),
+        plain_child(%{st | env: [{k1, :unknown} | st.env]}, 5, false),
+        acc
+      )
+
+    walk(
+      c,
+      Enum.at(spans, 6),
+      plain_child(%{st | env: [{jc, :unknown} | st.env]}, 6, false),
+      acc
+    )
   end
 
   defp walk({:pi, _, _, _, _}, _span, _st, acc), do: acc
@@ -890,7 +939,7 @@ defmodule Muro.Mutate do
   # The domain of argument `index`, shifted back to the call's context.
   # A domain that mentions an earlier argument is not swappable.
   defp pure_domain(named_ty, index, st) do
-    with {:ok, dbty} <- Ast.to_db(named_ty, env_names(st.env)),
+    with {:ok, dbty} <- Ast.to_db(named_ty, env_names(st.env), st.scope),
          {:ok, dom} <- peel_domain(dbty, index, st.db, st.fuel) do
       if depends_on_earlier?(dom, index), do: :no, else: {:ok, shift_down(dom, index)}
     else
@@ -970,8 +1019,8 @@ defmodule Muro.Mutate do
   defp add_if(list, false, _), do: list
 
   defp types_conv?(a, b, st) do
-    with {:ok, da} <- Ast.to_db(a, env_names(st.env)),
-         {:ok, db} <- Ast.to_db(b, env_names(st.env)) do
+    with {:ok, da} <- Ast.to_db(a, env_names(st.env), st.scope),
+         {:ok, db} <- Ast.to_db(b, env_names(st.env), st.scope) do
       case Check.conv(st.db, da, db, st.fuel) do
         :ok -> :yes
         {:error, msg} -> if Check.out_of_fuel?(msg), do: :fuel, else: :no
@@ -1096,6 +1145,38 @@ defmodule Muro.Mutate do
     {:pi, q, apply_subst(a, subst, bound), x, apply_subst(b, subst, MapSet.put(bound, x))}
   end
 
+  defp apply_subst({:pathp, x, ty, a, b}, subst, bound) do
+    {:pathp, x, apply_subst(ty, subst, MapSet.put(bound, x)), apply_subst(a, subst, bound),
+     apply_subst(b, subst, bound)}
+  end
+
+  defp apply_subst({:plam, x, t}, subst, bound) do
+    {:plam, x, apply_subst(t, subst, MapSet.put(bound, x))}
+  end
+
+  defp apply_subst({:coe, r, s, i, a, e}, subst, bound) do
+    {:coe, apply_subst(r, subst, bound), apply_subst(s, subst, bound), i,
+     apply_subst(a, subst, MapSet.put(bound, i)), apply_subst(e, subst, bound)}
+  end
+
+  defp apply_subst({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst, bound) do
+    {:hcom, apply_subst(r, subst, bound), apply_subst(s, subst, bound), j,
+     apply_subst(a, subst, MapSet.put(bound, j)), apply_subst(x, subst, bound), k0,
+     apply_subst(u0, subst, MapSet.put(bound, k0)), k1,
+     apply_subst(u1, subst, MapSet.put(bound, k1)), jc,
+     apply_subst(c, subst, MapSet.put(bound, jc))}
+  end
+
+  defp apply_subst({:letp, e, a, b, t}, subst, bound) do
+    {:letp, apply_subst(e, subst, bound), a, b,
+     apply_subst(t, subst, bound |> MapSet.put(a) |> MapSet.put(b))}
+  end
+
+  defp apply_subst({:rwt, eq, x, p, t}, subst, bound) do
+    {:rwt, apply_subst(eq, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
+     apply_subst(t, subst, bound)}
+  end
+
   defp apply_subst(t, subst, bound) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&apply_subst(&1, subst, bound)) |> List.to_tuple()
   end
@@ -1136,6 +1217,60 @@ defmodule Muro.Mutate do
   defp subst_name({:mnat, e, x, p, z, y, s}, name, rep, bound) do
     {:mnat, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
      subst_name(z, name, rep, bound), y, subst_name(s, name, rep, MapSet.put(bound, y))}
+  end
+
+  defp subst_name({:mdata, e, x, p, bs}, name, rep, bound) do
+    {:mdata, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
+     Enum.map(bs, fn {c, binders, body} ->
+       bbound = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
+       {c, binders, subst_name(body, name, rep, bbound)}
+     end)}
+  end
+
+  defp subst_name({:matom, e, x, p, bs}, name, rep, bound) do
+    {:matom, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
+     Enum.map(bs, fn {aname, body} -> {aname, subst_name(body, name, rep, bound)} end)}
+  end
+
+  defp subst_name({:munit, e, x, p, u}, name, rep, bound) do
+    {:munit, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
+     subst_name(u, name, rep, bound)}
+  end
+
+  defp subst_name({:memp, e, x, p}, name, rep, bound) do
+    {:memp, subst_name(e, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x))}
+  end
+
+  defp subst_name({:letp, e, a, b, t}, name, rep, bound) do
+    {:letp, subst_name(e, name, rep, bound), a, b,
+     subst_name(t, name, rep, bound |> MapSet.put(a) |> MapSet.put(b))}
+  end
+
+  defp subst_name({:rwt, eq, x, p, t}, name, rep, bound) do
+    {:rwt, subst_name(eq, name, rep, bound), x, subst_name(p, name, rep, MapSet.put(bound, x)),
+     subst_name(t, name, rep, bound)}
+  end
+
+  defp subst_name({:pathp, x, ty, a, b}, name, rep, bound) do
+    {:pathp, x, subst_name(ty, name, rep, MapSet.put(bound, x)), subst_name(a, name, rep, bound),
+     subst_name(b, name, rep, bound)}
+  end
+
+  defp subst_name({:plam, x, t}, name, rep, bound) do
+    {:plam, x, subst_name(t, name, rep, MapSet.put(bound, x))}
+  end
+
+  defp subst_name({:coe, r, s, i, a, e}, name, rep, bound) do
+    {:coe, subst_name(r, name, rep, bound), subst_name(s, name, rep, bound), i,
+     subst_name(a, name, rep, MapSet.put(bound, i)), subst_name(e, name, rep, bound)}
+  end
+
+  defp subst_name({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, rep, bound) do
+    {:hcom, subst_name(r, name, rep, bound), subst_name(s, name, rep, bound), j,
+     subst_name(a, name, rep, MapSet.put(bound, j)), subst_name(x, name, rep, bound), k0,
+     subst_name(u0, name, rep, MapSet.put(bound, k0)), k1,
+     subst_name(u1, name, rep, MapSet.put(bound, k1)), jc,
+     subst_name(c, name, rep, MapSet.put(bound, jc))}
   end
 
   defp subst_name(t, name, rep, bound) when is_tuple(t) do
@@ -1188,6 +1323,47 @@ defmodule Muro.Mutate do
   defp mentions_any?({:matom, e, x, p, bs}, names, bound) do
     mentions_any?(e, names, bound) or mentions_any?(p, names, MapSet.put(bound, x)) or
       Enum.any?(bs, fn {_, body} -> mentions_any?(body, names, bound) end)
+  end
+
+  defp mentions_any?({:munit, e, x, p, u}, names, bound) do
+    mentions_any?(e, names, bound) or mentions_any?(p, names, MapSet.put(bound, x)) or
+      mentions_any?(u, names, bound)
+  end
+
+  defp mentions_any?({:memp, e, x, p}, names, bound) do
+    mentions_any?(e, names, bound) or mentions_any?(p, names, MapSet.put(bound, x))
+  end
+
+  defp mentions_any?({:letp, e, a, b, t}, names, bound) do
+    mentions_any?(e, names, bound) or
+      mentions_any?(t, names, bound |> MapSet.put(a) |> MapSet.put(b))
+  end
+
+  defp mentions_any?({:rwt, eq, x, p, t}, names, bound) do
+    mentions_any?(eq, names, bound) or mentions_any?(p, names, MapSet.put(bound, x)) or
+      mentions_any?(t, names, bound)
+  end
+
+  defp mentions_any?({:pathp, x, ty, a, b}, names, bound) do
+    mentions_any?(ty, names, MapSet.put(bound, x)) or mentions_any?(a, names, bound) or
+      mentions_any?(b, names, bound)
+  end
+
+  defp mentions_any?({:plam, x, t}, names, bound) do
+    mentions_any?(t, names, MapSet.put(bound, x))
+  end
+
+  defp mentions_any?({:coe, r, s, i, a, e}, names, bound) do
+    mentions_any?(r, names, bound) or mentions_any?(s, names, bound) or
+      mentions_any?(a, names, MapSet.put(bound, i)) or mentions_any?(e, names, bound)
+  end
+
+  defp mentions_any?({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, names, bound) do
+    mentions_any?(r, names, bound) or mentions_any?(s, names, bound) or
+      mentions_any?(a, names, MapSet.put(bound, j)) or mentions_any?(x, names, bound) or
+      mentions_any?(u0, names, MapSet.put(bound, k0)) or
+      mentions_any?(u1, names, MapSet.put(bound, k1)) or
+      mentions_any?(c, names, MapSet.put(bound, jc))
   end
 
   defp mentions_any?(t, names, bound) when is_tuple(t) do
@@ -1265,7 +1441,7 @@ defmodule Muro.Mutate do
       acc
     else
       db_body =
-        case Ast.to_db(new_body) do
+        case Ast.to_db(new_body, [], st.scope) do
           {:ok, t} -> t
           _ -> :error
         end
@@ -1277,8 +1453,8 @@ defmodule Muro.Mutate do
         def: st.def_name,
         operator: op,
         location: loc,
-        before: show_term(before, st.env),
-        after: show_term(later, st.env),
+        before: show_term(before, st.env, st.scope),
+        after: show_term(later, st.env, st.scope),
         db_body: db_body,
         index: st.index,
         deps: st.deps,
@@ -1293,10 +1469,10 @@ defmodule Muro.Mutate do
   defp focus_loc({loc, _}, _fallback) when is_tuple(loc), do: line_col(loc)
   defp focus_loc(_, fallback), do: fallback
 
-  defp show_term(named, env) do
+  defp show_term(named, env, scope) do
     names = env_names(env)
 
-    case Ast.to_db(named, names) do
+    case Ast.to_db(named, names, scope) do
       {:ok, db} -> db |> Print.term(names) |> String.replace(~r/[\r\n]+/, " ")
       _ -> "?"
     end
@@ -1324,6 +1500,14 @@ defmodule Muro.Mutate do
   defp rebuild({:letp, _, x, y, _}, [e, b]), do: {:letp, e, x, y, b}
   defp rebuild({:idt, _, _, _}, [ty, a, b]), do: {:idt, ty, a, b}
   defp rebuild({:rwt, _, x, _, _}, [e, p, t]), do: {:rwt, e, x, p, t}
+  defp rebuild({:pathp, x, _, _, _}, [ty, a, b]), do: {:pathp, x, ty, a, b}
+  defp rebuild({:plam, x, _}, [t]), do: {:plam, x, t}
+  defp rebuild({:papp, _, _}, [p, r]), do: {:papp, p, r}
+  defp rebuild({:coe, _, _, i, _, _}, [r, s, a, e]), do: {:coe, r, s, i, a, e}
+
+  defp rebuild({:hcom, _, _, j, _, _, k0, _, k1, _, jc, _}, [r, s, a, x, u0, u1, c]),
+    do: {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}
+
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
   defp rebuild({:memp, _, x, _}, [e, p]), do: {:memp, e, x, p}

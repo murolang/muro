@@ -9,7 +9,7 @@ defmodule Muro.FamilyOneWayTest do
 
   @example "examples/keyed-rollback.muro"
   @unmarked "test/fixtures/keyed-rollback-unmarked.muro"
-  @publish "test/fixtures/fsm-unmarked/keyed-publish.fsm.ex.golden"
+  @publish "test/fixtures/fsm-unmarked/keyed-publish.ex.golden"
 
   @meet """
   data Report : Type where
@@ -273,7 +273,7 @@ defmodule Muro.FamilyOneWayTest do
   end
 
   test "an unmarked may revert dispatcher is the text it had before this mark" do
-    assert {:ok, src} = Muro.emit_fsm("examples/keyed-publish.muro", :Golden)
+    assert {:ok, src} = Muro.emit_file("examples/keyed-publish.muro", :Golden)
     assert src == File.read!(@publish)
     refute src =~ "one_way"
     refute src =~ "never reverted"
@@ -387,7 +387,7 @@ defmodule Muro.FamilyOneWayTest do
     parent =
       parent || Module.concat(["OneWay#{System.unique_integer([:positive])}"])
 
-    Muro.emit_fsm(path, parent)
+    Muro.emit_file(path, parent)
   end
 
   defp compile!(src) do

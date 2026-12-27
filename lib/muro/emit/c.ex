@@ -17,8 +17,10 @@ defmodule Muro.Emit.C do
   slot. Storing one into a polymorphic slot, or loading one out of a
   match on that slot, is `c:unboxed: buffer in a polymorphic slot`.
   An unboxed struct that contains a buffer is that same refusal: the
-  struct does not fit in the slot either. An unboxed struct with no
-  buffer is `c:unboxed: unboxed value in a polymorphic slot`. A
+  struct does not fit in the slot either. Storing an unboxed struct
+  with no buffer is `c:unboxed: unboxed value in a polymorphic slot`.
+  A match that reads that struct back out of the slot is refused while
+  elaborating (`c:unsupported: run <name>`) and does not emit C. A
   monomorphic `Buf` field stays the struct, passed by value. Erased arguments
   are dropped. `run internal` is `static`. Which of the three a data
   type is, enum, by-value struct, or boxed, is `Muro.IR.Rep`, and so

@@ -1356,9 +1356,14 @@ defmodule Muro.BufTest do
       assert {:ok, [_otp]} = Muro.emit_otp(path)
       assert {:ok, [_node]} = Muro.emit_node(path, :a)
 
-      assert {:error, fsm} = Muro.emit_fsm(path, TouchFsm)
-      assert is_binary(fsm)
+      # The standalone fsm backend is gone. The order planner still does
+      # not name a buffer: a book with no session is the old refusal.
+      {:ok, loaded} = Muro.Load.file(path)
+      book = Muro.Prelude.for_emit(loaded)
+
+      assert {:error, fsm} = Muro.Emit.Fsm.prepare(book, path, [])
       assert fsm =~ "has no session to emit"
+      refute fsm =~ "Buf"
     end
 
     test "asm skip keeps a Nat run beside a buffer run" do

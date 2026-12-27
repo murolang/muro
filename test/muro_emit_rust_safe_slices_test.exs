@@ -219,10 +219,13 @@ defmodule Muro.EmitRustSafeSlicesTest do
     assert {:ok, [rs]} = Muro.emit_rust(path)
     source = File.read!(rs)
     assert_safe(source)
-    assert source =~ "pub struct muro__slice { buf: muro__bytes_buf, off: usize, n: usize }"
+
+    assert source =~
+             "pub struct muro__slice {\n    buf: muro__bytes_buf,\n    off: usize,\n    n: usize,\n}"
+
     assert source =~ "Shared(::std::sync::Arc<[u8]>)"
     assert source =~ "Static(&'static [u8])"
-    assert source =~ "pub struct muro__str { buf: muro__str_buf }"
+    assert source =~ "pub struct muro__str {\n    buf: muro__str_buf,\n}"
     assert source =~ "Shared(::std::sync::Arc<str>)"
     assert source =~ "pub fn muro__slice_of(b: &[u8]) -> muro__slice"
     assert source =~ "pub fn muro__slice_static(b: &'static [u8]) -> muro__slice"
