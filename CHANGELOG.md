@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.20
+
+`--backend wgsl` emits `gfold2`, a sequential per-lane fold of two `F32` vectors.
+
+- **Fold (`lib/muro/std/gpu.muro`, `lib/muro/emit/wgsl.ex`).** `gfold2` starts each lane at `zero` and applies `step(xs[i], ys[i], xs[j], ys[j], acc)` for `j` from 0 through `n - 1`, in that order. The length is erased and the host reads it from the buffer. The shader keeps the element binding layout and writes only `out[muro_ix]`. A one-argument lambda in the step, and a pair `let` in the step, is a WGSL `let`, so the right hand side is computed once. Element kernels still inline a pair `let`. This is not a monoid and not a tree. `greduce` and `gscan` of `F32` stay refused. A storage name that is a WGSL keyword, such as `as`, is emitted as `buf_as`. A plain name such as `xs` stays `xs`. `agda/Muro/Gpu.agda` is unchanged. The fold is tested, not extracted.
+- **Manual (`manual/gpu.md`, `manual/library.md`, `manual/machine.md`).** The combinator list, the F32 fragment, and the `wgsl` row name `gfold2`.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.20. `emit-examples.digest` is regenerated for the headers carrying 0.29.20 and for the extra refused runs a book imports from `std:gpu.muro`.
+
 ## 0.29.19
 
 `--backend rust` avoids `Arc` allocation on recursive boxed data types that are never shared or cloned in the book.

@@ -64,6 +64,9 @@ defmodule Muro.IRDiffTest do
   # to a value that still contains that function. `greduce` and `gscan`
   # take the record, so every input is skipped. `gpu_kernels.muro`
   # imports the same definitions, and the corpus checks both books.
+  # `gfold2` takes an `F32` zero. The generator has no `F32` value, so
+  # `gfold2`, `gfold2-acc`, and `gfold2-row` skip every input in each
+  # book that imports `std:gpu.muro`.
   # `gpu_f32_kernels.muro` imports them too. `saxpy` takes an `F32`
   # scalar, and the generator has no `F32` value, so every input is
   # skipped. `identf` is `ggatherf`. `hold` is the identity at `F32`
@@ -91,6 +94,9 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_kernels.muro", "addX"},
     {"examples/gpu_kernels.muro", "and32"},
     {"examples/gpu_kernels.muro", "and8"},
+    {"examples/gpu_kernels.muro", "gfold2"},
+    {"examples/gpu_kernels.muro", "gfold2-acc"},
+    {"examples/gpu_kernels.muro", "gfold2-row"},
     {"examples/gpu_kernels.muro", "greduce"},
     {"examples/gpu_kernels.muro", "gscan"},
     {"examples/gpu_kernels.muro", "gscan8"},
@@ -104,6 +110,9 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_f32_kernels.muro", "add8"},
     {"examples/gpu_f32_kernels.muro", "and32"},
     {"examples/gpu_f32_kernels.muro", "and8"},
+    {"examples/gpu_f32_kernels.muro", "gfold2"},
+    {"examples/gpu_f32_kernels.muro", "gfold2-acc"},
+    {"examples/gpu_f32_kernels.muro", "gfold2-row"},
     {"examples/gpu_f32_kernels.muro", "ggatherf"},
     {"examples/gpu_f32_kernels.muro", "greduce"},
     {"examples/gpu_f32_kernels.muro", "gscan"},
@@ -120,6 +129,9 @@ defmodule Muro.IRDiffTest do
     {"examples/gpu_kernel_logic.muro", "add8"},
     {"examples/gpu_kernel_logic.muro", "and32"},
     {"examples/gpu_kernel_logic.muro", "and8"},
+    {"examples/gpu_kernel_logic.muro", "gfold2"},
+    {"examples/gpu_kernel_logic.muro", "gfold2-acc"},
+    {"examples/gpu_kernel_logic.muro", "gfold2-row"},
     {"examples/gpu_kernel_logic.muro", "fsq"},
     {"examples/gpu_kernel_logic.muro", "greduce"},
     {"examples/gpu_kernel_logic.muro", "gscan"},
@@ -149,6 +161,9 @@ defmodule Muro.IRDiffTest do
     {"lib/muro/std/gpu.muro", "add8"},
     {"lib/muro/std/gpu.muro", "and32"},
     {"lib/muro/std/gpu.muro", "and8"},
+    {"lib/muro/std/gpu.muro", "gfold2"},
+    {"lib/muro/std/gpu.muro", "gfold2-acc"},
+    {"lib/muro/std/gpu.muro", "gfold2-row"},
     {"lib/muro/std/gpu.muro", "greduce"},
     {"lib/muro/std/gpu.muro", "gscan"},
     {"lib/muro/std/gpu.muro", "gscan8"},
@@ -162,6 +177,9 @@ defmodule Muro.IRDiffTest do
     {"lib/muro/std/kernel.muro", "add8"},
     {"lib/muro/std/kernel.muro", "and32"},
     {"lib/muro/std/kernel.muro", "and8"},
+    {"lib/muro/std/kernel.muro", "gfold2"},
+    {"lib/muro/std/kernel.muro", "gfold2-acc"},
+    {"lib/muro/std/kernel.muro", "gfold2-row"},
     {"lib/muro/std/kernel.muro", "greduce"},
     {"lib/muro/std/kernel.muro", "gscan"},
     {"lib/muro/std/kernel.muro", "gscan8"},
@@ -179,6 +197,9 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/f32_greduce.muro", "add8"},
     {"test/fixtures/f32_greduce.muro", "and32"},
     {"test/fixtures/f32_greduce.muro", "and8"},
+    {"test/fixtures/f32_greduce.muro", "gfold2"},
+    {"test/fixtures/f32_greduce.muro", "gfold2-acc"},
+    {"test/fixtures/f32_greduce.muro", "gfold2-row"},
     {"test/fixtures/f32_greduce.muro", "greduce"},
     {"test/fixtures/f32_greduce.muro", "gscan"},
     {"test/fixtures/f32_greduce.muro", "gscan8"},

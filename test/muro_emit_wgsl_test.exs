@@ -349,6 +349,70 @@ defmodule Muro.EmitWgslTest do
     assert status == 0, out
   end
 
+  test "gfold2 is a sequential F32 loop and a pair let stays inlined on element kernels" do
+    assert {:ok, text} = emit_src(fold_book())
+    src = kernel_src(text, "pullX")
+    assert src =~ "array<f32>"
+    assert src =~ "var muro_acc: f32 = bitcast<f32>(0x00000000u);"
+    assert src =~ "var muro_j: u32 = 0u;"
+    assert src =~ "if (muro_j >= params.n) { break; }"
+    assert src =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert src =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert src =~ "let inv = inverseSqrt("
+
+    assert src =~
+             "muro_acc = (muro_acc + (bitcast<f32>(params.s_g) * (dx * (inv * (inv * inv)))));"
+
+    assert src =~ "out[muro_ix] = muro_acc;"
+    assert length(String.split(src, "inverseSqrt")) == 2
+
+    bare = kernel_src(text, "sumAll")
+    assert bare =~ "muro_acc = (muro_acc + (xs[muro_ix] + xs[muro_j]));"
+    refute bare =~ "let dx"
+
+    assert text =~ "// refused named: non-scalar body is outside the U32 fragment"
+    assert text =~ "// refused idstep: F32 is outside the U32 fragment"
+  end
+
+  test "a storage name that is a WGSL keyword is prefixed" do
+    text =
+      refuse("""
+      import "std:gpu.muro"
+      def moved : run Π (-n : Nat) → Π (as : Vec U32 n) → Vec U32 n :=
+        λ (-n : Nat) → λ (as : Vec U32 n) →
+          gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) as
+      """)
+
+    src = kernel_src(text, "moved")
+    assert src =~ "var<storage, read> buf_as: array<u32>"
+    assert src =~ "buf_as[muro_ix]"
+    refute src =~ "read> as:"
+  end
+
+  test "naga validates a gfold2 kernel" do
+    dir = tmp("foldnaga")
+    assert {:ok, paths} = emit_src(fold_book(), dir)
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert Enum.any?(files, &String.ends_with?(&1, "/pullX.wgsl"))
+    assert Enum.any?(files, &String.ends_with?(&1, "/sumAll.wgsl"))
+
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    # The erased length is not a Rust argument. The buffer carries n.
+    assert lib =~ "pub fn pullX(gpu: &Gpu, g: f32, eps: f32, xs: &[f32], ys: &[f32])"
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
   test "substitution renames a binder that is free in the substitute" do
     free_b = {:var, "b"}
 
@@ -669,6 +733,35 @@ defmodule Muro.EmitWgslTest do
     else
       Muro.emit_wgsl(path)
     end
+  end
+
+  defp fold_book do
+    """
+    import "std:gpu.muro"
+
+    def pullX : run Π (+g : F32) → Π (+eps : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (+eps : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          (λ (+dx : F32) →
+            (λ (+dy : F32) →
+              (λ (+inv : F32) →
+                fadd acc (fmul g (fmul dx (fmul inv (fmul inv inv)))))
+              (frsqrt (fadd (fadd (fmul dx dx) (fmul dy dy)) eps)))
+            (fsub yj yi))
+          (fsub xj xi)) (f32 0.0)
+
+    def sumAll : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def idstep : run Π (a : F32) → Π (b : F32) → Π (c : F32) → Π (d : F32) → Π (e : F32) → F32 :=
+      λ (a : F32) → λ (b : F32) → λ (c : F32) → λ (d : F32) → λ (e : F32) → a
+
+    def named : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys idstep (f32 0.0)
+    """
   end
 
   defp f32_book do

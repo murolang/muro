@@ -2,18 +2,18 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators. --backend wgsl emits U32 and U8 kernels and F32 element kernels as WGSL, and a wgpu crate. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators except gfold2. --backend wgsl emits U32 and U8 kernels, F32 element kernels, and the F32 fold gfold2 as WGSL, and a wgpu crate. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of those combinators, and an `F32` element body of `gmap`, `gzip`, `ggen`, and `ggatherf`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library. The emitter is unchanged.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `gfold2`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again, except `gfold2`, and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of the combinators it already emitted, and an `F32` body of `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
 
 ## The library
 
 Import `std:gpu.muro`. `Fin n` and `Vec A n` are indexed data. `Monoid A` carries an operation, an identity, and erased associativity and left and right identity. `add32`, `mul32`, `and32`, `or32`, and `xor32` cite `wlaw` for those laws at `U32`. `add8`, `mul8`, `and8`, `or8`, and `xor8` cite the same laws at `U8`. See [Library](library.md#gpumuro) and [Limits](limits.md).
 
-`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. An abstract element is not copyable, so those four name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
+`gmap`, `gzip`, `ggen`, and `greduce` are structural recursion and stay polymorphic. `ggather` and `gscan` copy a `U32`. `ggatherf` copies an `F32`. `gscan8` copies a `U8`. `gfold2` copies an `F32`: every output lane reads every lane of both vectors. An abstract element is not copyable, so those five name the element. `gscatter` is absent: an injective `Fin n → Fin m` does not write every output slot when `n` is smaller than `m`.
 
 The device session is `device`:
 
@@ -27,7 +27,7 @@ That is alloc, copy in, launch, wait, read back, and free.
 
 ## The fragment
 
-A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `greduce`, `gscan`, or `gscan8`, and whose scalar body stays in this fragment:
+A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `gfold2`, `greduce`, `gscan`, or `gscan8`, and whose scalar body stays in this fragment:
 
 - word literals, and `toU32` or `toU8` of a closed numeral
 - `addi`, `subi`, `muli`, `andi`, `ori`, `xori`, `noti`, `shli`, `shri`, `eqi`, `lti`, `lei`
@@ -35,7 +35,7 @@ A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `
 - a call of a non-recursive definition in the same fragment
 - `fin32` of the index, read as the dispatch id
 
-`U32` is WGSL `u32`. Wrapping arithmetic is modulo 2^32 on both sides. `U8` is stored as `u32` and masked with `& 255u` on every load and at every combine, including the workgroup tree, the padding lanes, each scan phase, and the carry across workgroups. The identity is an identity of that masked operation: `0` for `addi`, `ori`, and `xori`, `1` for `muli`, and `255` for `andi`. A shift at or past the width is the guarded value on Muro, which for these unsigned shifts is zero. WGSL masks the shift amount, so the kernel writes the Muro test: if the amount is at least the width, the result is zero. Inlining a helper computes that use from the expanded body, so a shift hidden in a definition still splices the helper into the map, the reduce, the scan tile, and `scan_add`. Each binder of the cloned helper gets a fresh name, and only the uses that binder owns are rewritten. A free name stays the definition it named where the helper was written, even when the caller binds the same spelling. The inline is refused when that free name is not a definition and the caller uses the spelling (`capture is outside the U32 fragment`).
+`U32` is WGSL `u32`. Wrapping arithmetic is modulo 2^32 on both sides. `U8` is stored as `u32` and masked with `& 255u` on every load and at every combine, including the workgroup tree, the padding lanes, each scan phase, and the carry across workgroups. The identity is an identity of that masked operation: `0` for `addi`, `ori`, and `xori`, `1` for `muli`, and `255` for `andi`. A shift at or past the width is the guarded value on Muro, which for these unsigned shifts is zero. WGSL masks the shift amount, so the kernel writes the Muro test: if the amount is at least the width, the result is zero. Inlining a helper computes that use from the expanded body, so a shift hidden in a definition still splices the helper into the map, the reduce, the scan tile, and `scan_add`. Each binder of the cloned helper gets a fresh name, and only the uses that binder owns are rewritten. A free name stays the definition it named where the helper was written, even when the caller binds the same spelling. The inline is refused when that free name is not a definition and the caller uses the spelling (`capture is outside the U32 fragment`). A storage buffer whose name is a WGSL keyword is prefixed with `buf_`. `xs` stays `xs`. `as` is emitted as `buf_as`.
 
 The kernel does not check data bounds. The length guard is `muro_ix >= params.n`. The linear index is `muro_g * 64 + lid.x`. `muro_g` is `group.y * 65535 + group.x`. A group id at or past the group count returns before that multiply, so the product does not wrap in `u32`. The workgroup size is 64. A dispatch wider than 65535 workgroups uses two dimensions. The host reconstructs the same linear group id. Reduce and scan keep their cross-workgroup order under that shape, because the group id is still the tile index.
 
@@ -54,7 +54,7 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 
 ## F32 element kernels
 
-`gmap`, `gzip`, `ggen`, and a simple `ggatherf` may carry `F32`. `examples/gpu_f32_kernels.muro` is that book.
+`gmap`, `gzip`, `ggen`, a simple `ggatherf`, and `gfold2` may carry `F32`. `examples/gpu_f32_kernels.muro` is the element book. `gfold2` is the sequential fold below.
 
 - Storage is `array<f32>`.
 - `fadd`, `fsub`, `fmul`, and `fdiv` are `+`, `-`, `*`, and `/`. `fneg` is unary minus. `frsqrt` is `inverseSqrt`. `fmin` and `fmax` are `min` and `max`.
@@ -65,6 +65,16 @@ Anything else is refused by name, in a comment, and is not written as a shader:
 - The host crate types an `F32` vector as `Vec<f32>` and `&[f32]`. Upload is `f32::to_le_bytes` into the existing byte buffer. Readback is `f32::from_le_bytes`. The byte length is `4 * n`. There is no `unsafe`.
 
 `agda/Muro/Gpu.agda` is unchanged. It does not model these operators. The kernels are tested, not extracted. This is not verified compilation of floats.
+
+## A sequential fold
+
+`gfold2` writes one `F32` per lane. Lane `i` starts at `zero` and applies `step(xs[i], ys[i], xs[j], ys[j], acc)` for `j` from 0 through `n - 1`, in that order. `n` is erased. The host reads the length from the first buffer. The bindings are the element-kernel bindings. The body is a loop on `muro_j`. After the loop the lane writes `out[muro_ix]` and no other slot.
+
+This is not a monoid and not a tree. Float add is not reassociated, which is why `greduce` of `F32` stays refused. The reference in `std:gpu.muro` is `gfold2-row` and `gfold2-acc`, ordinary structural recursion. The emitter recognises the name `gfold2` and does not compile that reference.
+
+A one-argument lambda applied to a value in the step, and a pair `let` in the step, becomes a WGSL `let`. The right hand side is computed once, so `frsqrt` of a shared distance is one `inverseSqrt`. An element kernel still inlines a pair `let`. The step's own binders are affine in the library type. A reusable `F32` inside the step is a lambda marked `+`, which is how a distance can be squared and also multiplied into the force.
+
+The kernel does not check data bounds. `muro_ix >= params.n` returns before the index is used, and `muro_j >= params.n` ends the loop. Those tests are the same trusted emitter pattern as the other kernels. `agda/Muro/Gpu.agda` does not model this loop or `F32`. There is no proof that the shader text matches the reference, and no proof of the step's arithmetic. `F32` operators are uninterpreted. The checker refuses an identity at `F32`.
 
 ## Reduce and scan
 
