@@ -15,7 +15,10 @@ defmodule Muro.Emit.C do
   field is a `muro__slot`, so a `Nat` stored in it is the integer and
   a pointer is packed. A `Buf` is two words and does not fit in that
   slot. Storing one into a polymorphic slot, or loading one out of a
-  match on that slot, is `c:unboxed: buffer in a polymorphic slot`. A
+  match on that slot, is `c:unboxed: buffer in a polymorphic slot`.
+  An unboxed struct that contains a buffer is that same refusal: the
+  struct does not fit in the slot either. An unboxed struct with no
+  buffer is `c:unboxed: unboxed value in a polymorphic slot`. A
   monomorphic `Buf` field stays the struct, passed by value. Erased arguments
   are dropped. `run internal` is `static`. Which of the three a data
   type is, enum, by-value struct, or boxed, is `Muro.IR.Rep`, and so
@@ -1332,7 +1335,8 @@ defmodule Muro.Emit.C do
     d = Map.get(st, :dest)
     saved_lay = Map.get(st, :scrut_lay)
 
-    with {:ok, {pre, ex, _lay, st}} <-
+    with :ok <- value_slot_scrut(kind, slay, st),
+         {:ok, {pre, ex, _lay, st}} <-
            emit_ir(scrut, env, Map.put(st, :dest, nil), scrut_ty(kind, st.book, st.prefix)),
          {:ok, {stmt, name, st}} <-
            emit_switch(
@@ -1825,8 +1829,9 @@ defmodule Muro.Emit.C do
   # A pair field, a stream seed, and an environment capture are
   # `muro__slot`. A `Nat` or a word is the integer. A pointer is packed
   # through `uintptr_t`. A value that is already a slot passes through.
-  # A `Buf` is a two-word struct. `muro__slot_ptr` takes `const void *`,
-  # so callers refuse `{:buf, _}` before this function sees it.
+  # A `Buf` and an unboxed struct are not pointers. `muro__slot_ptr`
+  # takes `const void *`, so callers refuse those layouts before this
+  # function sees them.
   defp slot_store(ex, :slot, _st), do: ex
   defp slot_store(ex, :string, _st), do: "#{g("slot_ptr")}(#{g("box_str")}(#{ex}))"
   defp slot_store(ex, :nat, _st), do: "(#{g("slot")})(#{ex})"
@@ -2016,10 +2021,12 @@ defmodule Muro.Emit.C do
     Enum.reduce_while(paired, {:ok, [], [], st}, fn {arg, ty}, {:ok, pres, exprs, st} ->
       case emit_ir(arg, env, st, ty) do
         {:ok, {pre, ex, lay, st}} ->
-          if slot_expect?(ty) and buf_lay?(lay) do
-            {:halt, {:error, buf_slot_error()}}
-          else
-            {:cont, {:ok, pres ++ [pre], exprs ++ [store_as(ex, lay, ty, st)], st}}
+          case slot_guard(ty, lay, st) do
+            {:error, msg} ->
+              {:halt, {:error, msg}}
+
+            :ok ->
+              {:cont, {:ok, pres ++ [pre], exprs ++ [store_as(ex, lay, ty, st)], st}}
           end
 
         {:error, _} = err ->
@@ -2418,9 +2425,9 @@ defmodule Muro.Emit.C do
   end
 
   # A polymorphic field is stored as `muro__slot`. The scrutinee may know
-  # that field is a `Buf`. Loading that struct out of the slot does not
-  # compile, so the arm is refused before the load is printed. An unused
-  # binder is not loaded.
+  # that field is a `Buf`, or an unboxed struct. Loading that value out
+  # of the slot does not compile, so the arm is refused before the load
+  # is printed. An unused binder is not loaded.
   defp buf_slot_arm(dname, cname, binders, fields, body, st) do
     case data_match_args(Map.get(st, :scrut_lay), dname) do
       nil ->
@@ -2433,15 +2440,17 @@ defmodule Muro.Emit.C do
             _ -> []
           end
 
-        loaded =
-          binders
-          |> Enum.zip(fields)
-          |> Enum.zip(pad_list(inst, length(binders)))
-          |> Enum.any?(fn {{bname, {ty, _lay, _k}}, ilay} ->
-            uses?(body, bname) and buf_lay?(ilay) and slot_expect?(ty)
-          end)
-
-        if loaded, do: {:error, buf_slot_error()}, else: :ok
+        binders
+        |> Enum.zip(fields)
+        |> Enum.zip(pad_list(inst, length(binders)))
+        |> Enum.find_value(fn {{bname, {ty, _lay, _k}}, ilay} ->
+          if uses?(body, bname) and slot_expect?(ty) do
+            case slot_lay_error(ilay, st) do
+              :ok -> nil
+              {:error, _} = err -> err
+            end
+          end
+        end) || :ok
     end
   end
 
@@ -3895,14 +3904,14 @@ defmodule Muro.Emit.C do
 
   # A match arm writes its value into the temporary of the expected C
   # type. A `muro__slot` becomes a `Nat`, a word, or a pointer there.
-  # A `Buf` does not fit in a polymorphic slot.
+  # A `Buf` and an unboxed struct do not fit in a polymorphic slot, and
+  # a slot is not an unboxed struct.
   defp fit_ok(:return, _lay, _expect, _st), do: {:ok, :return}
 
   defp fit_ok(ex, lay, expect, st) do
-    if slot_expect?(expect) and buf_lay?(lay) do
-      {:error, buf_slot_error()}
-    else
-      {:ok, store_as(ex, lay, expect, st)}
+    case slot_guard(expect, lay, st) do
+      {:error, _} = err -> err
+      :ok -> {:ok, store_as(ex, lay, expect, st)}
     end
   end
 
@@ -3915,7 +3924,61 @@ defmodule Muro.Emit.C do
   defp buf_lay?({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: true
   defp buf_lay?(_), do: false
 
+  # `muro__slot_ptr` takes a pointer. A bare buffer, and an unboxed
+  # struct (whether or not a field holds a buffer), are values.
+  defp slot_guard(ty, lay, st) do
+    cond do
+      slot_expect?(ty) -> slot_lay_error(lay, st)
+      lay == :slot and value_struct_ctype?(ty, st) -> value_from_slot_error(ty, st)
+      true -> :ok
+    end
+  end
+
+  defp slot_lay_error(lay, st) do
+    cond do
+      buf_slot_lay?(lay, st) -> {:error, buf_slot_error()}
+      Rep.value_lay?(st.book, lay) -> {:error, value_slot_error()}
+      true -> :ok
+    end
+  end
+
+  defp buf_slot_lay?(lay, st) do
+    buf_lay?(lay) or
+      (Rep.value_lay?(st.book, lay) and
+         Muro.IR.Check.contains_buf_lay?(lay, %{book: st.book}))
+  end
+
+  # A match on a polymorphic field sees a slot. The arm may still name
+  # an unboxed struct, which would initialize that struct from the slot.
+  defp value_slot_scrut({:data, name}, :slot, st) do
+    if Rep.value?(st.book, name), do: slot_lay_error({:data, name}, st), else: :ok
+  end
+
+  defp value_slot_scrut(_, _, _), do: :ok
+
+  defp value_from_slot_error(ty, st) do
+    case value_struct_name(ty, st) do
+      nil -> {:error, value_slot_error()}
+      name -> slot_lay_error({:data, name}, st)
+    end
+  end
+
+  defp value_struct_ctype?(ty, st), do: value_struct_name(ty, st) != nil
+
+  defp value_struct_name(ty, st) when is_binary(ty) do
+    want = String.trim(ty)
+
+    Enum.find_value(data_defs(st.book), fn d ->
+      if Rep.value?(st.book, d.name) and struct_name(d.name, st.prefix) == want do
+        d.name
+      end
+    end)
+  end
+
+  defp value_struct_name(_, _), do: nil
+
   defp buf_slot_error, do: "c:unboxed: buffer in a polymorphic slot"
+  defp value_slot_error, do: "c:unboxed: unboxed value in a polymorphic slot"
 
   defp strings_image?(funs) do
     Enum.any?(funs, fn fun ->

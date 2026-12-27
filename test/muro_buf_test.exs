@@ -1153,6 +1153,93 @@ defmodule Muro.BufTest do
       assert run_bin!(dir, "keep_bin") == ""
     end
 
+    test "an unboxed struct in a polymorphic slot is refused, and a boxed struct still runs" do
+      dir = tmp_dir("slot-struct")
+
+      boxed = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      data Row : Type where
+        row : Buf U32 → Row
+
+      def pack : run Π (b : Buf U32) → Box Row :=
+        λ (b : Buf U32) → box (row b)
+
+      def go : run U64 :=
+        withBuf U32 (toU64 4) (toU32 9) U64 (λ (b : Buf U32) →
+          match (pack b) motive (λ _ → U64)
+            | box r =>
+              match r motive (λ _ → U64)
+                | row b2 => let (n, _b3) = bufLen b2 in n)
+      """
+
+      boxed_path = write_muro!(dir, "boxed.muro", boxed)
+      assert :ok = Muro.check_file(boxed_path)
+      assert {:ok, [_bh, bc]} = Muro.emit_c(boxed_path, nif: false)
+
+      File.write!(Path.join(dir, "boxed_main.c"), """
+      #include <stdint.h>
+      #include "boxed.h"
+      int main(void) {
+        if (go() != 4) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(bc), "boxed_main.c"], "boxed_bin")
+      assert run_bin!(dir, "boxed_bin") == ""
+
+      unboxed =
+        String.replace(boxed, "data Row : Type where", "unboxed data Row : Type where",
+          global: false
+        )
+
+      unboxed_path = write_muro!(dir, "unboxed.muro", unboxed)
+      assert :ok = Muro.check_file(unboxed_path)
+
+      assert {:error, "c:unboxed: run pack: buffer in a polymorphic slot"} =
+               Muro.emit_c(unboxed_path, nif: false)
+
+      buf_load = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      unboxed data Row : Type where
+        row : Buf U32 → Row
+
+      def unmk : run Π (x : Box Row) → U64 :=
+        λ (x : Box Row) →
+          match x motive (λ _ → U64)
+            | box r =>
+              match r motive (λ _ → U64)
+                | row b2 => let (n, _b3) = bufLen b2 in n
+      """
+
+      buf_load_path = write_muro!(dir, "buf_load.muro", buf_load)
+      assert :ok = Muro.check_file(buf_load_path)
+
+      assert {:error, "c:unboxed: run unmk: buffer in a polymorphic slot"} =
+               Muro.emit_c(buf_load_path, nif: false)
+
+      word = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      unboxed data Row : Type where
+        row : U64 → Row
+
+      def pack : run Π (n : U64) → Box Row :=
+        λ (n : U64) → box (row n)
+      """
+
+      word_path = write_muro!(dir, "word.muro", word)
+      assert :ok = Muro.check_file(word_path)
+
+      assert {:error, "c:unboxed: run pack: unboxed value in a polymorphic slot"} =
+               Muro.emit_c(word_path, nif: false)
+    end
+
     test "compiled C matches the four element kinds and the Levenshtein cases" do
       dir = tmp_dir("c")
       kinds = write_muro!(dir, "kinds.muro", @kinds_src)
@@ -1252,7 +1339,7 @@ defmodule Muro.BufTest do
       assert {:error, "python: unsupported Buf in touch"} = Muro.emit_python(path)
       assert {:error, "lean: unsupported Buf in touch"} = Muro.emit_lean(path)
       assert {:error, "v: unsupported Buf in touch"} = Muro.emit_v(path)
-      assert {:error, "haskell: unsupported in touch"} = Muro.emit_haskell(path)
+      assert {:error, "haskell: unsupported Buf in touch"} = Muro.emit_haskell(path)
       assert {:error, "bend: unsupported Buf in touch"} = Muro.emit_bend(path)
       assert {:error, "asm:scope: run touch: Buf"} = Muro.emit_asm(path)
       assert {:error, "mbi:buf in touch"} = Muro.emit_mbi(path)

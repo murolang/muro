@@ -20,7 +20,6 @@ defmodule Muro.Emit.BufRefuse do
   end
 
   @doc "The refusal line for `kind` and one definition name."
-  def line(:haskell, name) when is_binary(name), do: "haskell: unsupported in #{name}"
   def line(:bend, name) when is_binary(name), do: "bend: unsupported Buf in #{name}"
   def line(:mbi, name) when is_binary(name), do: "mbi:buf in #{name}"
   def line(:elixir, name) when is_binary(name), do: "elixir: unsupported Buf in #{name}"
