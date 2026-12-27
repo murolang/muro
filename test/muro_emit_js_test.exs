@@ -1837,6 +1837,355 @@ defmodule Muro.EmitJSTest do
   end
 
   @tag skip: @node_skip
+  @tag timeout: 120_000
+  test "a spec alias of a data parameter converts U8 and U32 inside a constructor" do
+    dir = tmp()
+
+    write_book(dir, "paramalias", """
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def Id2 : spec Π (-A : Type) → Type := λ (-A : Type) → Id (Id A)
+    def Open : spec Π (-A : Type) → Type := λ (-A : Type) → (λ (-B : Type) → Id B) A
+    def PairA : spec Π (-A : Type) → Type := λ (-A : Type) → A × U32
+
+    data Box (A : Type) : Type where
+      mkb : Id A → Box A
+
+    data Nest (A : Type) : Type where
+      mkn : Id2 A → Nest A
+
+    data Redex (A : Type) : Type where
+      rx : Open A → Redex A
+
+    data Lam (A : Type) : Type where
+      lm : (λ (-B : Type) → Id B) A → Lam A
+
+    data Rec (A : Type) : Type where
+      rec : PairA A → Id A → Rec A
+
+    data Sum (A : Type) : Type where
+      left : Id A → Sum A
+      right : Nat → Sum A
+
+    data PairBox (A : Type) : Type where
+      pb : (Box A × Id A) → PairBox A
+
+    data List (A : Type) : Type where
+      nil : List A
+      cons : Id A → List A → List A
+
+    data Vec (A : Type) : Nat → Type where
+      vnil : Vec A 0
+      vcons : Π (n : Nat) → Id A → Vec A n → Vec A (suc n)
+
+    data Tok : Type where
+      byte : Id U8 → Tok
+
+    data Holder (A : Type) : Type where
+      hold : A → Holder A
+
+    data Wrap (A : Type) : Type where
+      wr : Box (Id A) → Wrap A
+
+    def add8 : run Π (a : U8) → Π (b : U8) → U8 :=
+      λ (a : U8) → λ (b : U8) → addi a b
+    def add32 : run Π (a : U32) → Π (b : U32) → U32 :=
+      λ (a : U32) → λ (b : U32) → addi a b
+
+    def box8 : run Π (a : U8) → Box U8 := λ (a : U8) → mkb a
+    def unbox8 : run Π (b : Box U8) → U8 :=
+      λ (b : Box U8) →
+        match b motive (λ (_ : Box U8) → U8)
+          | mkb a => a
+    def bumpBox : run Π (b : Box U8) → U8 :=
+      λ (b : Box U8) → add8 (unbox8 b) (toU8 1)
+
+    def box32 : run Π (a : U32) → Box U32 := λ (a : U32) → mkb a
+    def unbox32 : run Π (b : Box U32) → U32 :=
+      λ (b : Box U32) →
+        match b motive (λ (_ : Box U32) → U32)
+          | mkb a => a
+    def bump32 : run Π (b : Box U32) → U32 :=
+      λ (b : Box U32) → add32 (unbox32 b) (toU32 1)
+
+    def nest8 : run Π (a : U8) → Nest U8 := λ (a : U8) → mkn a
+    def bumpNest : run Π (b : Nest U8) → U8 :=
+      λ (b : Nest U8) →
+        match b motive (λ (_ : Nest U8) → U8)
+          | mkn a => add8 a (toU8 1)
+
+    def lam8 : run Π (a : U8) → Lam U8 := λ (a : U8) → lm a
+
+    def redex8 : run Π (a : U8) → Redex U8 := λ (a : U8) → rx a
+    def bumpRx : run Π (b : Redex U8) → U8 :=
+      λ (b : Redex U8) →
+        match b motive (λ (_ : Redex U8) → U8)
+          | rx a => add8 a (toU8 1)
+
+    def rec8 : run Π (+ a : U8) → Π (w : U32) → Rec U8 :=
+      λ (+ a : U8) → λ (w : U32) → rec (a, w) a
+    def recHead : run Π (r : Rec U8) → U8 :=
+      λ (r : Rec U8) →
+        match r motive (λ (_ : Rec U8) → U8)
+          | rec _p h => h
+    def recSnd : run Π (r : Rec U8) → U32 :=
+      λ (r : Rec U8) →
+        match r motive (λ (_ : Rec U8) → U32)
+          | rec p _h => let (_a, w) = p in w
+
+    def bumpSum : run Π (s : Sum U8) → U8 :=
+      λ (s : Sum U8) →
+        match s motive (λ (_ : Sum U8) → U8)
+          | left a => add8 a (toU8 1)
+          | right _ => toU8 0
+
+    def pb8 : run Π (+ a : U8) → PairBox U8 := λ (+ a : U8) → pb (mkb a, a)
+    def pbHead : run Π (p : PairBox U8) → U8 :=
+      λ (p : PairBox U8) →
+        match p motive (λ (_ : PairBox U8) → U8)
+          | pb pair => let (_b, a) = pair in a
+
+    def list8 : run List U8 := cons (toU8 255) (cons (toU8 1) nil)
+    def sumList : run Π (xs : List U8) → U8 :=
+      λ (xs : List U8) →
+        match xs motive (λ (_ : List U8) → U8)
+          | nil => toU8 0
+          | cons b rest => add8 b (sumList rest)
+
+    def vec1 : run Vec U8 (suc 0) := vcons 0 (toU8 9) vnil
+    def vecHead : run Π (xs : Vec U8 (suc 0)) → U8 :=
+      λ (xs : Vec U8 (suc 0)) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec U8 k) → U8)
+          | vnil => toU8 0
+          | vcons _p a _as => a
+
+    def nestBox : run Box (Box U8) := mkb (box8 (toU8 4))
+    def inner : run Π (b : Box (Box U8)) → U8 :=
+      λ (b : Box (Box U8)) →
+        match b motive (λ (_ : Box (Box U8)) → U8)
+          | mkb innerb => unbox8 innerb
+
+    def tok : run Tok := byte (toU8 7)
+    def fromTok : run Π (t : Tok) → U8 :=
+      λ (t : Tok) →
+        match t motive (λ (_ : Tok) → U8)
+          | byte a => a
+
+    def held : run Holder U8 := hold (toU8 6)
+    def fromHeld : run Π (h : Holder U8) → U8 :=
+      λ (h : Holder U8) →
+        match h motive (λ (_ : Holder U8) → U8)
+          | hold a => a
+
+    def wrap8 : run Π (a : U8) → Wrap U8 := λ (a : U8) → wr (box8 a)
+    def fromWrap : run Π (w : Wrap U8) → U8 :=
+      λ (w : Wrap U8) →
+        match w motive (λ (_ : Wrap U8) → U8)
+          | wr b => unbox8 b
+    """)
+
+    path = Path.join(dir, "paramalias.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    assert types =~ """
+           export type Box<A> =
+             | { readonly tag: "mkb"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Nest<A> =
+             | { readonly tag: "mkn"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Redex<A> =
+             | { readonly tag: "rx"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Lam<A> =
+             | { readonly tag: "lm"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Rec<A> =
+             | { readonly tag: "rec"; readonly fields: readonly [Pair<A, U32>, A] };
+           """
+
+    assert types =~ """
+           export type Sum<A> =
+             | { readonly tag: "left"; readonly fields: readonly [A] }
+             | { readonly tag: "right"; readonly fields: readonly [Nat] };
+           """
+
+    assert types =~ """
+           export type PairBox<A> =
+             | { readonly tag: "pb"; readonly fields: readonly [Pair<Box<A>, A>] };
+           """
+
+    assert types =~ """
+           export type List<A> =
+             | { readonly tag: "nil"; readonly fields: readonly [] }
+             | { readonly tag: "cons"; readonly fields: readonly [A, List<A>] };
+           """
+
+    assert types =~ """
+           export type Vec<A> =
+             | { readonly tag: "vnil"; readonly fields: readonly [] }
+             | { readonly tag: "vcons"; readonly fields: readonly [Nat, A, Vec<A>] };
+           """
+
+    assert types =~ """
+           export type Tok =
+             | { readonly tag: "byte"; readonly fields: readonly [U8] };
+           """
+
+    assert types =~ """
+           export type Holder<A> =
+             | { readonly tag: "hold"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Wrap<A> =
+             | { readonly tag: "wr"; readonly fields: readonly [Box<A>] };
+           """
+
+    assert types =~ "export function box8(a: U8): Box<U8>;"
+    assert types =~ "export function bumpBox(b: Box<U8>): U8;"
+    assert types =~ "export function box32(a: U32): Box<U32>;"
+    assert types =~ "export function nestBox(): Box<Box<U8>>;"
+    assert types =~ "export function vec1(): Vec<U8>;"
+    assert types =~ "export function wrap8(a: U8): Wrap<U8>;"
+    refute types =~ "readonly [unknown]"
+
+    [box8] = Regex.run(~r/export function box8\(a\) \{.*?\n\}/s, source)
+    assert box8 =~ "muro__out_"
+    [bump_box] = Regex.run(~r/export function bumpBox\(b\) \{.*?\n\}/s, source)
+    assert bump_box =~ "muro__in_"
+    assert bump_box =~ "BigInt.asUintN(8, muro__ret)"
+
+    File.write!(Path.join(dir, "_drv_paramalias.mjs"), """
+    import * as M from "./paramalias.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+    function tag(name, v, exp) {
+      if (!v || v.tag !== exp) {
+        console.log(name + " tag " + (v && v.tag));
+        process.exit(1);
+      }
+    }
+
+    const b255 = M.box8(255n);
+    eq("box8", b255.fields[0], 255n);
+    eq("box8_256", M.box8(256n).fields[0], 0n);
+    eq("unbox", M.unbox8(b255), 255n);
+    eq("bump_made", M.bumpBox(b255), 0n);
+    eq("bump_host1", M.bumpBox({ tag: "mkb", fields: [1n] }), 2n);
+    eq("bump_host255", M.bumpBox({ tag: "mkb", fields: [255n] }), 0n);
+    eq("box32", M.box32(4294967295n).fields[0], 4294967295n);
+    eq("box32_wrap", M.box32(4294967296n).fields[0], 0n);
+    eq("bump32_host", M.bump32({ tag: "mkb", fields: [4294967295n] }), 0n);
+    eq("bump32_one", M.bump32({ tag: "mkb", fields: [1n] }), 2n);
+    eq("unbox32", M.unbox32(M.box32(7n)), 7n);
+    eq("nest", M.nest8(255n).fields[0], 255n);
+    eq("bumpNest", M.bumpNest({ tag: "mkn", fields: [255n] }), 0n);
+    eq("lam", M.lam8(255n).fields[0], 255n);
+    eq("lam256", M.lam8(256n).fields[0], 0n);
+    eq("rx", M.redex8(9n).fields[0], 9n);
+    eq("bumpRx", M.bumpRx({ tag: "rx", fields: [255n] }), 0n);
+    const rec = M.rec8(255n, 9n);
+    eq("rec0", rec.fields[0][0], 255n);
+    eq("rec1", rec.fields[0][1], 9n);
+    eq("recH", rec.fields[1], 255n);
+    eq("recHead", M.recHead({ tag: "rec", fields: [[1n, 2n], 1n] }), 1n);
+    eq("recSnd", M.recSnd({ tag: "rec", fields: [[3n, 8n], 3n] }), 8n);
+    eq("bumpSum1", M.bumpSum({ tag: "left", fields: [1n] }), 2n);
+    eq("bumpSum255", M.bumpSum({ tag: "left", fields: [255n] }), 0n);
+    eq("bumpSumR", M.bumpSum({ tag: "right", fields: [3n] }), 0n);
+    const pb = M.pb8(9n);
+    tag("pbBox", pb.fields[0][0], "mkb");
+    eq("pbBoxF", pb.fields[0][0].fields[0], 9n);
+    eq("pbA", pb.fields[0][1], 9n);
+    eq("pbHead", M.pbHead({ tag: "pb", fields: [[{ tag: "mkb", fields: [9n] }, 9n]] }), 9n);
+    const xs = M.list8();
+    eq("list0", xs.fields[0], 255n);
+    eq("list1", xs.fields[1].fields[0], 1n);
+    tag("listNil", xs.fields[1].fields[1], "nil");
+    const nil = { tag: "nil", fields: [] };
+    eq("sumList0", M.sumList({ tag: "cons", fields: [255n, { tag: "cons", fields: [1n, nil] }] }), 0n);
+    eq("sumList250", M.sumList({ tag: "cons", fields: [200n, { tag: "cons", fields: [50n, nil] }] }), 250n);
+    const v = M.vec1();
+    eq("vecN", v.fields[0], 0n);
+    eq("vecA", v.fields[1], 9n);
+    tag("vecTail", v.fields[2], "vnil");
+    eq("vecHead", M.vecHead({ tag: "vcons", fields: [0n, 9n, { tag: "vnil", fields: [] }] }), 9n);
+    const nb = M.nestBox();
+    tag("nestTag", nb.fields[0], "mkb");
+    eq("innerF", nb.fields[0].fields[0], 4n);
+    eq("inner", M.inner({ tag: "mkb", fields: [{ tag: "mkb", fields: [4n] }] }), 4n);
+    eq("innerMade", M.inner(nb), 4n);
+    eq("tok", M.tok().fields[0], 7n);
+    eq("fromTok", M.fromTok({ tag: "byte", fields: [255n] }), 255n);
+    eq("fromTokMade", M.fromTok(M.tok()), 7n);
+    eq("held", M.held().fields[0], 6n);
+    eq("fromHeld", M.fromHeld({ tag: "hold", fields: [4n] }), 4n);
+    eq("wrap", M.wrap8(8n).fields[0].fields[0], 8n);
+    eq("fromWrap", M.fromWrap({ tag: "wr", fields: [{ tag: "mkb", fields: [8n] }] }), 8n);
+    eq("fromWrap256", M.fromWrap({ tag: "wr", fields: [{ tag: "mkb", fields: [256n] }] }), 0n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_paramalias.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+
+    {_js, ex, mod} = load_pair(path)
+    assert apply(mod, fun_atom(ex, "bumpBox"), [{:mkb, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "bumpBox"), [{:mkb, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "unbox8"), [{:mkb, 255}]) == 255
+    assert apply(mod, fun_atom(ex, "box8"), [255]) == {:mkb, 255}
+    assert apply(mod, fun_atom(ex, "bump32"), [{:mkb, 4_294_967_295}]) == 0
+    assert apply(mod, fun_atom(ex, "unbox32"), [apply(mod, fun_atom(ex, "box32"), [7])]) == 7
+    assert apply(mod, fun_atom(ex, "bumpNest"), [{:mkn, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "bumpRx"), [{:rx, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "lam8"), [255]) == {:lm, 255}
+    assert apply(mod, fun_atom(ex, "rec8"), [255, 9]) == {:rec, {255, 9}, 255}
+    assert apply(mod, fun_atom(ex, "recHead"), [{:rec, {1, 2}, 1}]) == 1
+    assert apply(mod, fun_atom(ex, "recSnd"), [{:rec, {3, 8}, 3}]) == 8
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:left, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:left, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:right, 3}]) == 0
+    assert apply(mod, fun_atom(ex, "pb8"), [9]) == {:pb, {{:mkb, 9}, 9}}
+    assert apply(mod, fun_atom(ex, "pbHead"), [{:pb, {{:mkb, 9}, 9}}]) == 9
+    assert apply(mod, fun_atom(ex, "list8"), []) == {:cons, 255, {:cons, 1, nil}}
+    assert apply(mod, fun_atom(ex, "sumList"), [{:cons, 200, {:cons, 50, nil}}]) == 250
+    assert apply(mod, fun_atom(ex, "vec1"), []) == {:vcons, 0, 9, :vnil}
+    assert apply(mod, fun_atom(ex, "vecHead"), [{:vcons, 0, 9, :vnil}]) == 9
+    assert apply(mod, fun_atom(ex, "nestBox"), []) == {:mkb, {:mkb, 4}}
+    assert apply(mod, fun_atom(ex, "inner"), [{:mkb, {:mkb, 4}}]) == 4
+    assert apply(mod, fun_atom(ex, "tok"), []) == {:byte, 7}
+    assert apply(mod, fun_atom(ex, "fromTok"), [{:byte, 7}]) == 7
+    assert apply(mod, fun_atom(ex, "held"), []) == {:hold, 6}
+    assert apply(mod, fun_atom(ex, "fromHeld"), [{:hold, 4}]) == 4
+    assert apply(mod, fun_atom(ex, "wrap8"), [8]) == {:wr, {:mkb, 8}}
+    assert apply(mod, fun_atom(ex, "fromWrap"), [{:wr, {:mkb, 8}}]) == 8
+  end
+
+  @tag skip: @node_skip
   @tag timeout: 180_000
   test "a million-step tail recursion agrees with Elixir" do
     dir = tmp()

@@ -14,7 +14,8 @@ defmodule Muro.Emit.JS do
   Inside the module, `U8` and `U32` are unsigned `Number` residues,
   while `U64` and `I64` stay unsigned `BigInt` residues.
   A spec alias is reduced before that boundary, including a spec
-  function and a beta redex. A type that does not reduce stays a bigint.
+  function, a beta redex, and a constructor field that aliases a data
+  parameter. A type that does not reduce stays a bigint.
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
@@ -109,6 +110,11 @@ defmodule Muro.Emit.JS do
   @session_kinds ~w(session conform meet endpoint read choreography talk seat link relay)a
 
   @unsigned_words [:u8, :u32, :u64]
+
+  # A layout that small_layout collapsed has no type to substitute.
+  # The name cannot be a source identifier, so reduction does not unfold it.
+  @stuck_ty " muro__stuck"
+  @field_depth_key {__MODULE__, :field_depth}
 
   @refusal_codes ~w(c:unsupported c:machine c:stream c:erased c:session c:host c:lambda)
 
@@ -1300,7 +1306,11 @@ defmodule Muro.Emit.JS do
 
   defp field_applied(book, {:var, name}, args, subst), do: field_var(book, name, args, subst)
   defp field_applied(book, {:def, name}, args, subst), do: field_var(book, name, args, subst)
-  defp field_applied(_book, _head, _args, _subst), do: :opaque
+
+  # A redex is an application whose head is a lambda. Reduce it, then
+  # classify. `(λ B → Id B) A` at `U8` is `U8`.
+  defp field_applied(book, head, args, subst),
+    do: reduce_field(book, apply_head(head, args), subst)
 
   defp field_form(_book, :nat, _subst), do: :nat
   defp field_form(_book, :unit, _subst), do: :unit
@@ -1344,13 +1354,16 @@ defmodule Muro.Emit.JS do
 
   defp field_var(book, name, args, subst) do
     case Map.fetch(subst, name) do
-      {:ok, lay} ->
-        if args == [], do: lay, else: :opaque
+      {:ok, lay} when args == [] ->
+        lay
+
+      {:ok, _lay} ->
+        reduce_field(book, apply_head({:var, name}, args), subst)
 
       :error ->
         case data_decl(book, name) do
           nil ->
-            small_layout(apply_head({:var, name}, args), book, MapSet.new())
+            reduce_field(book, apply_head({:var, name}, args), subst)
 
           _d ->
             if args == [] do
@@ -1361,6 +1374,143 @@ defmodule Muro.Emit.JS do
         end
     end
   end
+
+  # Substitute data parameters, reduce spec aliases and beta redexes,
+  # then classify. `Id A` at `Box U8` is `U8`. A parameter that reduction
+  # leaves in place is the layout from `subst`. A term that does not
+  # reduce stays opaque, which keeps the bigint path.
+  #
+  # Substitution runs on the named term only. The weak-head result is de
+  # Bruijn, and `to_db` would read a bound index as a definition name.
+  defp reduce_field(book, ty, subst) do
+    case field_depth_enter() do
+      :overflow ->
+        :opaque
+
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          substituted = if db_term?(ty), do: ty, else: subst_field(ty, subst)
+          reduced = strip_ty(boundary_whnf(substituted, book))
+
+          if canon_ty(reduced) == canon_ty(substituted) do
+            lay = small_layout(substituted, book, MapSet.new())
+            if has_small?(lay, book), do: lay, else: stuck_param(reduced, subst)
+          else
+            field_lay(book, reduced, subst)
+          end
+        after
+          field_depth_leave()
+        end
+    end
+  end
+
+  defp stuck_param(ty, subst) do
+    case spine(strip_ty(ty), []) do
+      {{kind, name}, []} when kind in [:var, :def] and is_binary(name) ->
+        Map.get(subst, name, :opaque)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  defp field_depth_enter do
+    depth = Process.get(@field_depth_key, 0)
+
+    if depth > 200 do
+      :overflow
+    else
+      Process.put(@field_depth_key, depth + 1)
+      :ok
+    end
+  end
+
+  defp field_depth_leave do
+    Process.put(@field_depth_key, max(Process.get(@field_depth_key, 1) - 1, 0))
+  end
+
+  defp subst_field(ty, subst) when map_size(subst) == 0, do: ty
+  defp subst_field({:var, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
+  defp subst_field({:def, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
+
+  defp subst_field({:pi, q, a, x, b}, subst) do
+    {:pi, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:lam, q, a, x, b}, subst) do
+    {:lam, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:plam, x, b}, subst) do
+    {:plam, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:nu, x, b}, subst) do
+    {:nu, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:letp, e, a, b, t}, subst) do
+    next = subst |> drop_binder(a) |> drop_binder(b)
+    {:letp, subst_field(e, subst), a, b, subst_field(t, next)}
+  end
+
+  defp subst_field(t, subst) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst_field(&1, subst)) |> List.to_tuple()
+  end
+
+  defp subst_field(t, subst) when is_list(t), do: Enum.map(t, &subst_field(&1, subst))
+  defp subst_field(t, _subst), do: t
+
+  defp subst_name(t, name, subst) do
+    case Map.fetch(subst, name) do
+      {:ok, :opaque} -> t
+      {:ok, lay} -> lay_term(lay)
+      :error -> t
+    end
+  end
+
+  defp drop_binder(subst, x) when is_binary(x), do: Map.delete(subst, x)
+  defp drop_binder(subst, _x), do: subst
+
+  # Rebuild a type term from a layout so reduction sees the instantiated
+  # parameter. `:opaque` has no type. A stuck name keeps that component
+  # off the `U8` and `U32` path.
+  defp lay_term(:u8), do: {:word, {:ty, :u8}, []}
+  defp lay_term(:u32), do: {:word, {:ty, :u32}, []}
+  defp lay_term(:u64), do: {:word, {:ty, :u64}, []}
+  defp lay_term(:i64), do: :i64
+  defp lay_term(:nat), do: :nat
+  defp lay_term(:unit), do: :unit
+  defp lay_term(:string), do: :string
+  defp lay_term(:bytes), do: :bytes
+  defp lay_term(:slice), do: :slice
+  defp lay_term(:wbool), do: {:word, :bool, []}
+  defp lay_term({:data, "Atom"}), do: :atom
+  defp lay_term({:opt, k}) when k in [:u8, :u32, :u64, :i64], do: {:word, {:optk, k}, []}
+  defp lay_term({:opt, a}), do: {:word, :opt, [lay_term(a)]}
+  defp lay_term({:pair, a, b}), do: {:prod, lay_term(a), lay_term(b)}
+  defp lay_term({:fn, a, b}), do: {:pi, :many, lay_term(a), nil, lay_term(b)}
+  defp lay_term({:stream, a}), do: {:stream, lay_term(a)}
+  defp lay_term({:data, name}) when is_binary(name), do: {:var, name}
+
+  defp lay_term({:data, name, args}) when is_binary(name) and is_list(args) do
+    apply_head({:var, name}, Enum.map(args, &lay_term/1))
+  end
+
+  defp lay_term({:tyvar, name}) when is_binary(name), do: {:var, name}
+  defp lay_term(:opaque), do: {:var, @stuck_ty}
+  defp lay_term(_lay), do: {:var, @stuck_ty}
+
+  defp canon_ty({:var, n}), do: {:nm, n}
+  defp canon_ty({:def, n}), do: {:nm, n}
+
+  defp canon_ty(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&canon_ty/1) |> List.to_tuple()
+  end
+
+  defp canon_ty(t) when is_list(t), do: Enum.map(t, &canon_ty/1)
+  defp canon_ty(t), do: t
 
   defp build_conv_helpers(funs, book, used) do
     acc0 = {%{}, [], used, 0, 0}
@@ -3874,9 +4024,8 @@ defmodule Muro.Emit.JS do
   defp rough_applied(book, {:var, name}, args, tparams), do: var_lay(book, name, args, tparams)
   defp rough_applied(book, {:def, name}, args, tparams), do: var_lay(book, name, args, tparams)
 
-  defp rough_applied(book, head, args, _tparams) do
-    lay = small_layout(apply_head(head, args), book, MapSet.new())
-    if has_small?(lay, book), do: lay, else: :opaque
+  defp rough_applied(book, head, args, tparams) do
+    reduce_decl(book, apply_head(head, args), tparams)
   end
 
   defp rough_form(_book, :nat, _tparams), do: :nat
@@ -3912,24 +4061,101 @@ defmodule Muro.Emit.JS do
   defp rough_form(_book, _ty, _tparams), do: :opaque
 
   # A sort-Type parameter stays its name. An index is not a parameter:
-  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`.
+  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
+  # of a parameter is reduced first, so `Id A` is that parameter.
   defp var_lay(book, name, args, tparams) do
     cond do
       args == [] and MapSet.member?(tparams, name) ->
         {:tyvar, name}
 
       MapSet.member?(tparams, name) ->
-        :opaque
+        reduce_decl(book, apply_head({:var, name}, args), tparams)
 
       true ->
         case data_decl(book, name) do
           nil ->
-            lay = small_layout(apply_head({:var, name}, args), book, MapSet.new())
-            if has_small?(lay, book), do: lay, else: :opaque
+            reduce_decl(book, apply_head({:var, name}, args), tparams)
 
           d ->
             apply_data(book, d, args, tparams)
         end
+    end
+  end
+
+  # Name the reduced field. `Id A` on `Box A` is the parameter `A`, and
+  # `Id U8` is `U8`. A term that does not reduce keeps a `U8` or `U32`
+  # layout when it has one, and `unknown` otherwise.
+  defp reduce_decl(book, ty, tparams) do
+    case field_depth_enter() do
+      :overflow ->
+        :opaque
+
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          reduced = strip_ty(boundary_whnf(ty, book))
+
+          if canon_ty(reduced) == canon_ty(ty) do
+            lay = small_layout(ty, book, MapSet.new())
+            if has_small?(lay, book), do: lay, else: decl_param(reduced, tparams)
+          else
+            seal_decl(rough_lay(book, reduced, tparams), book)
+          end
+        after
+          field_depth_leave()
+        end
+    end
+  end
+
+  # A parameter and a `U8` or `U32` are named. `U64`, `I64`, `Nat`, and
+  # `String` stay `unknown`: they are already host bigints, or the
+  # declaration has no name for them. A pair keeps a component that is
+  # named and drops one that is not, so `A × U32` is `Pair<A, U32>`.
+  defp seal_decl(lay, book) do
+    sealed = seal_lay(lay, book)
+    if decl_visible?(sealed, book), do: sealed, else: :opaque
+  end
+
+  defp seal_lay(k, _book) when k in [:nat, :i64, :u64, :string, :unit, :bytes, :slice, :wbool],
+    do: :opaque
+
+  defp seal_lay({:data, "Atom"}, _book), do: :opaque
+  defp seal_lay({:opt, a}, book), do: join_opt(seal_lay(a, book))
+  defp seal_lay({:pair, a, b}, book), do: join_pair(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:fn, a, b}, book), do: join_fn(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:stream, a}, book), do: join_stream(seal_lay(a, book))
+
+  defp seal_lay({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    {:data, name, Enum.map(args, &seal_lay(&1, book))}
+  end
+
+  defp seal_lay(lay, _book), do: lay
+
+  defp decl_visible?(:u8, _book), do: true
+  defp decl_visible?(:u32, _book), do: true
+  defp decl_visible?({:tyvar, name}, _book) when is_binary(name), do: true
+  defp decl_visible?({:opt, a}, book), do: decl_visible?(a, book)
+  defp decl_visible?({:pair, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:fn, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:stream, a}, book), do: decl_visible?(a, book)
+
+  defp decl_visible?({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    Enum.any?(args, &decl_visible?(&1, book)) or data_has_small?(name, args, book, MapSet.new())
+  end
+
+  defp decl_visible?({:data, name}, book) when is_binary(name) do
+    data_has_small?(name, [], book, MapSet.new())
+  end
+
+  defp decl_visible?(_lay, _book), do: false
+
+  defp decl_param(ty, tparams) do
+    case spine(strip_ty(ty), []) do
+      {{kind, name}, []} when kind in [:var, :def] and is_binary(name) ->
+        if MapSet.member?(tparams, name), do: {:tyvar, name}, else: :opaque
+
+      _ ->
+        :opaque
     end
   end
 
