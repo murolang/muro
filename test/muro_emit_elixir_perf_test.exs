@@ -347,6 +347,59 @@ defmodule Muro.EmitElixirPerfTest do
     assert call(ProbeClash, :muro_fold_0_2, ["ab"]) == 97 + 98
   end
 
+  test "closed remi, checked addc subc mulc, and a closed I64 op fold as emitted" do
+    src = emit!("checked_fold", const_fold_book(), ProbeCheckedFold)
+
+    assert fun_src(src, "u64RemZero") =~ ~r/\A do\s+:none\s+end/
+    assert fun_src(src, "u64RemOk") =~ ~r/\A do\s+\{:some, 1\}\s+end/
+    assert fun_src(src, "u64AddcOk") =~ ~r/\A do\s+\{:some, 5\}\s+end/
+    assert fun_src(src, "u64AddcOver") =~ ~r/\A do\s+:none\s+end/
+    assert fun_src(src, "u8AddcOver") =~ ~r/\A do\s+:none\s+end/
+    assert fun_src(src, "u64SubcOk") =~ ~r/\A do\s+\{:some, 3\}\s+end/
+    assert fun_src(src, "u64SubcUnder") =~ ~r/\A do\s+:none\s+end/
+    assert fun_src(src, "u64MulcOk") =~ ~r/\A do\s+\{:some, 42\}\s+end/
+    assert fun_src(src, "u64MulcOver") =~ ~r/\A do\s+:none\s+end/
+
+    for name <- [
+          "u64RemZero",
+          "u64RemOk",
+          "u64AddcOk",
+          "u64AddcOver",
+          "u64SubcUnder",
+          "u64MulcOver"
+        ] do
+      refute fun_src(src, name) =~ "Muro.Word.",
+             "#{name} stayed a Muro.Word call:\n#{fun_src(src, name)}"
+    end
+
+    add_body = fun_src(src, "i64Add")
+    assert add_body =~ "Muro.Word.add(:i64,"
+    refute add_body =~ ~r/\A do\s+\d+\s+end/
+
+    not_body = fun_src(src, "i64Not")
+    assert not_body =~ "Muro.Word.bnot(:i64,"
+    refute not_body =~ ~r/\A do\s+\d+\s+end/
+
+    [{ProbeCheckedFold, _}] = Code.compile_string(src)
+    assert call(ProbeCheckedFold, :u64RemZero, []) == :none
+    assert call(ProbeCheckedFold, :u64RemOk, []) == {:some, 1}
+    assert call(ProbeCheckedFold, :u64AddcOk, []) == {:some, 5}
+    assert call(ProbeCheckedFold, :u64AddcOver, []) == :none
+    assert call(ProbeCheckedFold, :u8AddcOver, []) == :none
+    assert call(ProbeCheckedFold, :u64SubcOk, []) == {:some, 3}
+    assert call(ProbeCheckedFold, :u64SubcUnder, []) == :none
+    assert call(ProbeCheckedFold, :u64MulcOk, []) == {:some, 42}
+    assert call(ProbeCheckedFold, :u64MulcOver, []) == :none
+    assert call(ProbeCheckedFold, :i64Add, []) == Muro.Word.add(:i64, 1, 2)
+    assert call(ProbeCheckedFold, :i64Not, []) == Muro.Word.bnot(:i64, 0)
+  end
+
+  test "the elixir outline of a FoldFast book and a folded internal matches the module" do
+    assert_outline_matches!(hot_book(), :hot)
+    assert_outline_matches!(masks_book(), :class)
+    assert_outline_matches!(const_fold_book(), :folded)
+  end
+
   # ---- inlining ------------------------------------------------------------
 
   test "small non-recursive runs are inlined and recursive ones are not" do
@@ -388,6 +441,63 @@ defmodule Muro.EmitElixirPerfTest do
   end
 
   defp call(mod, fun, args), do: apply(mod, fun, args)
+
+  # Every outline clause is a clause of the emitted module, and every
+  # emitted run is listed. A hot, needle, or class scan must outline,
+  # and a folded-away internal must be absent from both.
+  defp assert_outline_matches!(book_src, kind) do
+    dir = Path.join(System.tmp_dir!(), "muro-outline-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      path = Path.join(dir, "#{kind}.muro")
+      File.write!(path, book_src)
+      assert {:ok, user} = Muro.Load.file(path)
+      book = Muro.Prelude.for_emit(user)
+      assert {:ok, outline} = Muro.Emit.outline(:elixir, book, path)
+      src = Muro.Emit.emit_module(Muro.Emit.elixir_module(path), book, path: path)
+
+      heads =
+        src
+        |> String.split("\n")
+        |> Enum.map(&String.trim/1)
+        |> Enum.filter(&String.match?(&1, ~r/\Adefp? /))
+
+      outline_heads = Enum.reject(outline.clauses, &String.starts_with?(&1, "defmodule "))
+
+      assert outline_heads -- heads == [],
+             "#{kind} outline clause is not in the module:\n#{inspect(outline_heads -- heads)}"
+
+      for {_source, fun} <- Muro.Emit.elixir_names(book),
+          head <- Enum.filter(heads, &def_head?(&1, fun)) do
+        assert head in outline_heads, "#{kind} emitted #{head} and the outline omitted it"
+      end
+
+      case kind do
+        :hot ->
+          assert src =~ "defp muro_hot_pat_0"
+          assert Enum.any?(outline_heads, &String.starts_with?(&1, "def countLf"))
+
+        :class ->
+          assert src =~ "defp muro_needle_pat_0"
+          assert src =~ "defp muro_cls_pat_"
+          assert src =~ "@on_load :muro_init_pats"
+          assert Enum.any?(outline_heads, &String.starts_with?(&1, "def spanAll"))
+          assert Enum.any?(outline_heads, &String.starts_with?(&1, "def crlfFold"))
+
+        :folded ->
+          refute src =~ "defp privStop"
+          refute Enum.any?(outline.clauses, &String.contains?(&1, "privStop"))
+          assert Enum.any?(outline_heads, &String.starts_with?(&1, "def notStopPriv"))
+      end
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp def_head?(head, fun) do
+    String.match?(head, ~r/\Adefp? #{Regex.escape(fun)}(?:\(|\s|\z)/)
+  end
 
   defp fold_oracle(bin), do: bin |> :binary.bin_to_list() |> Enum.sum()
 
@@ -518,6 +628,28 @@ defmodule Muro.EmitElixirPerfTest do
     def u64DivOk : run Opt U64 := divi (toU64 10) (toU64 2)
 
     def u64LtTrue : run WBool := lti (toU64 1) (toU64 2)
+
+    def u64RemZero : run Opt U64 := remi (toU64 10) (toU64 0)
+
+    def u64RemOk : run Opt U64 := remi (toU64 10) (toU64 3)
+
+    def u64AddcOk : run Opt U64 := addc (toU64 2) (toU64 3)
+
+    def u64AddcOver : run Opt U64 := addc (toU64 18446744073709551615) (toU64 1)
+
+    def u8AddcOver : run Opt U8 := addc (toU8 255) (toU8 1)
+
+    def u64SubcOk : run Opt U64 := subc (toU64 5) (toU64 2)
+
+    def u64SubcUnder : run Opt U64 := subc (toU64 1) (toU64 2)
+
+    def u64MulcOk : run Opt U64 := mulc (toU64 6) (toU64 7)
+
+    def u64MulcOver : run Opt U64 := mulc (toU64 4294967296) (toU64 4294967296)
+
+    def i64Add : run I64 := addi (toI64 1) (toI64 2)
+
+    def i64Not : run I64 := noti (toI64 0)
     """
   end
 

@@ -1,11 +1,20 @@
 # Changelog
 
-## 0.29.16
+## 0.29.17
 
 `--backend v` emits recursive and mutually recursive `data` types in a form V accepts (fixing #499). Any constructor field that can reach its enclosing `data` type directly, mutually through other `data` types, or through a pair, `Opt`, stream, or generic type argument is stored as a single-element slice `[]T` boxed through a generated `muro__box[T]` helper and read at `[0]` on match, preserving V's structural equality (`==`) and string formatting (`str()`) for both monomorphic and generic recursive types. Single-constructor recursive types stay `struct` declarations (avoiding invalid V single-variant type-alias matches), sum-type constructor expressions are cast to their declared sum type so `match` and `if` branches type-check consistently across V 0.5.2 and V 0.5.3, and `emit_args`, `emit_let`, `emit_match`, `emit_bunc`, and `Opt` of data preserve expected type arguments. Non-recursive `data` declarations and non-recursive fields keep their unboxed emission. Non-regular generic recursion with growing type arguments along a cycle is refused with `v: non-regular recursive data in <name>`. The page is [V](manual/v.md).
 
 A generic scrutinee keeps the instantiation of its own type when the match that consumes it asks for a different instantiation of the same data type, including a `Map` whose key and value types differ. A nullary constructor keeps that instantiation too, so `lnil` at `List U8` is `List[u8]` and `Lnil[u8]` when the consuming match returns `List Nat` and its arms do not name the element. An unused half of a pair open does not drop that instantiation, so both arms of the generated `if` share one type. A constructor is not emitted as `List[T]` with `T` out of scope. An arm binder that shadows an outer binder, including one inside the pair-open body, still recovers the instantiation from its use.
 
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.17. `emit-examples.digest` is regenerated for the headers carrying 0.29.17.
+
+## 0.29.16
+
+The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
+
+- **Outline (`lib/muro/emit.ex`).** `Muro.Emit.outline(:elixir, book, path)` builds the class-attribute block and the load-time pattern helpers from `active_class_plans/2`, the same list `emit_module/3` passes to `class_attr_block/1` and `extras_source/1`. A hot, needle, or class scan outlines. `drop_folded_internals/5` removes a folded-away internal run from `outline.clauses`, so those clauses are the clauses the module defines.
+- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. A closed unsigned `shli` or `shri` is that integer. An open unsigned value shifted by a constant amount from 1 to one less than the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. A shift by 0 is the value. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
+- **Tests (`test/muro_emit_elixir_perf_test.exs`).** The outline of a hot scan, a needle and class scan, and a folded internal run succeeds, and its clauses are the clauses of the emitted module. Closed `remi`, `addc`, `subc`, and `mulc` fold, including `:none` on overflow, and a closed `I64` operation stays a `Muro.Word` call.
 - **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
 
 ## 0.29.15
