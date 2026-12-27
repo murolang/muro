@@ -1,12 +1,21 @@
 # Changelog
 
-## 0.29.16
+## 0.29.17
 
 `Buf E` is a fixed-length buffer of `U8`, `U32`, `U64`, or `I64`, indexed by `U64`, not by a length index. `withBuf` allocates the buffer, passes it to the callback, and frees it when the callback returns. The callback result must be plain `Data`. `bufGet` returns `Opt E`. An index past the end on `bufSet` or `bufSwap` does not write. `sliceFold`, `bytesFold`, and `unfold` refuse a step that captures a buffer. Phase 1 has no length-indexed `Buf E n`, no `Idx n`, no `forIdx`, no `forU64`, no `F32` elements, and no `bufPush`, `bufNew`, `bufFree`, or `bufToBytes`. A data type counts as `Data` only when every live constructor field is `Data`. A field whose type is a function is copyable, and `+` on a wrapper of that field is still refused. A declaration that stores a `Stream` is accepted. Using that type where `Data` is required (`+`, a `:reuse` binder, or `Opt`) is refused.
 
 C lowers a buffer to `{ T *p; size_t n; }` and frees that allocation with `muro__FREE` when `withBuf` returns. A `Buf` stored in a polymorphic slot, or loaded from a match on that slot, is `c:unboxed: run <name>: buffer in a polymorphic slot`. An unboxed struct stored in that slot is the same refusal when one of its fields holds a buffer, and `c:unboxed: run <name>: unboxed value in a polymorphic slot` when it does not. A match that reads the no-buffer struct back out of the slot is refused while elaborating (`c:unsupported: run <name>`) and does not emit C. A monomorphic `Buf` field stays the struct, passed by value. A boxed struct that holds a buffer still passes the pointer. A book with no buffer keeps the previous `muro__ALLOC` macro. Rust, Zig, JavaScript, Go, Python, Lean, V, Haskell, Bend, Elixir, assembly, and the MBI image refuse a buffer term by name. WGSL prints `Buf is outside the U32 fragment`. `examples/levenshtein_buf.muro` is Wagner-Fischer edit distance on one `Buf U32` row. The pages are [Terms](manual/language.md#buffers) and [C](manual/c.md).
 
 `examples/cshrl/lib/synth.muro` checked with its parameters left open already refused `+` on the abstract parameters `Feature` and `Carrier`. A live field of `PredProg` stores a `Feature`, so that check also refuses `+` on `PredProg` and on data that stores it, including `VersionSpace`. `examples/cshrl/envs/synth_bit.muro` supplies those parameters as data and still checks. The exunit picture in `test/fixtures/emit-examples.digest` records the longer diagnostic.
+
+## 0.29.16
+
+The Elixir outline follows the module `emit_module/3` writes for a FoldFast book.
+
+- **Outline (`lib/muro/emit.ex`).** `Muro.Emit.outline(:elixir, book, path)` builds the class-attribute block and the load-time pattern helpers from `active_class_plans/2`, the same list `emit_module/3` passes to `class_attr_block/1` and `extras_source/1`. A hot, needle, or class scan outlines. `drop_folded_internals/5` removes a folded-away internal run from `outline.clauses`, so those clauses are the clauses the module defines.
+- **Manual (`manual/machine.md`, `manual/emit.md`).** A closed unsigned operation is the integer it computes. A closed unsigned `addc`, `subc`, `mulc`, `divi`, or `remi` is `:none` or `{:some, n}`. A closed unsigned `shli` or `shri` is that integer. An open unsigned value shifted by a constant amount from 1 to one less than the width is `Bitwise.bsl` or `Bitwise.bsr`, masked again when the result can leave the width. A shift by 0 is the value. `I64`, a checked operation that is not a closed unsigned fold, and any other shift stay calls to `Muro.Word`. A class-scan pattern is compiled in `@on_load` when the module loads.
+- **Tests (`test/muro_emit_elixir_perf_test.exs`).** The outline of a hot scan, a needle and class scan, and a folded internal run succeeds, and its clauses are the clauses of the emitted module. Closed `remi`, `addc`, `subc`, and `mulc` fold, including `:none` on overflow, and a closed `I64` operation stays a `Muro.Word` call.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
 
 ## 0.29.15
 
