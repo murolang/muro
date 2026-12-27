@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.19
+
+`--backend rust` avoids `Arc` allocation on recursive boxed data types that are never shared or cloned in the book.
+
+- **Unshared recursive representation (`lib/muro/emit/rust.ex`, `manual/rust.md`).** A strongly connected component of recursive boxed data types whose values are never cloned by any run (including through containers, pairs, stream seeds/captures, non-borrowed `sliceFold` captures, or cloned erased values) is emitted as `Option<Box<muro__node_<T>>>` instead of `Arc<muro__node_<T>>`, keeping `Send + Sync + 'static` and zero `unsafe`. When such a type has a unique fieldless constructor (such as `nil` or `leaf`), that constructor collapses to `None` with zero heap allocations. Recursive types that are shared or cloned stay on `Arc`. See [Rust](manual/rust.md).
+- **In-place `Box` reuse and pair moves (`lib/muro/emit/rust.ex`).** Pattern matching on an unshared recursive value moves out of the `Box` and reuses its allocation in place for at most one rebuilt constructor of the same type on each mutually exclusive execution path, using a `muro__hole` sentinel only on types where reuse occurs. Pair destructuring (`let (a, b) = p in ...`) moves both components out of `muro__Pair` so uniquely owned values unwrap without cloning.
+- **Iterative stack-safe traits (`lib/muro/emit/rust.ex`).** Unshared recursive types emit iterative `Drop`, `Clone`, `PartialEq`, and `Debug` implementations (with `PartialEq` and `Debug` borrowing nodes directly without cloning and single-child linear lists dropping and comparing without allocating a work stack), preserving exact equality and 1024-byte capped `Debug` formatting on deep values.
+- **Tests, pins, and digest (`test/muro_emit_rust_owned_cyclic_test.exs`, `test/muro_emit_rust_arc_send_sync_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, `test/fixtures/emit-examples.digest`).** Covers zero-allocation `nil`, in-place and nested match reuse, zero leaks, 100,000-node iterative `Clone`/`PartialEq`/`Debug`/`Drop` on a 256 KB stack, shared `Arc` DAGs, transitive container/erasure sharing, `sliceFold` capture sharing, two fieldless constructors, mutual recursion with pairs, `--runtime-module` compatibility, and `rust-test`; updates package pins to 0.29.19 and regenerates `emit-examples.digest`.
+
 ## 0.29.18
 
 `--backend js` represents `U8` and `U32` values internally as unsigned JavaScript `Number` residues (`& 255`, `>>> 0`, `Math.imul`, and direct `<`, `<=`, `===` comparisons) instead of `BigInt`, while keeping `BigInt` for `U64`, `I64`, and `Nat` and preserving the `BigInt` host boundary contract (and identical `.d.ts` / `.d.mts` declarations).
