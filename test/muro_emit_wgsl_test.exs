@@ -370,6 +370,14 @@ defmodule Muro.EmitWgslTest do
     assert bare =~ "muro_acc = (muro_acc + (xs[muro_ix] + xs[muro_j]));"
     refute bare =~ "let dx"
 
+    # The pair let is inlined into the store. The template's own lets
+    # (muro_g, muro_ix, and q inside muro_groups) stay.
+    elem = kernel_src(text, "elemLet")
+    assert elem =~ "out[muro_ix] = (inverseSqrt(xs[muro_ix]) + bitcast<f32>(0x3F800000u));"
+    refute elem =~ "let dx"
+    refute elem =~ "let dy"
+    assert length(String.split(elem, "inverseSqrt")) == 2
+
     assert text =~ "// refused named: non-scalar body is outside the U32 fragment"
     assert text =~ "// refused idstep: F32 is outside the U32 fragment"
   end
@@ -387,6 +395,105 @@ defmodule Muro.EmitWgslTest do
     assert src =~ "var<storage, read> buf_as: array<u32>"
     assert src =~ "buf_as[muro_ix]"
     refute src =~ "read> as:"
+  end
+
+  test "sibling fold lets, a nested lambda, and buffer names are unique" do
+    dir = tmp("names")
+    assert {:ok, _paths} = emit_src(name_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    # Shaders are embedded. Read the files so the lets are not wrapped.
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    shadow = read!.("shadowArg")
+
+    assert shadow =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert shadow =~ "let dx_1 = (dx * dx);"
+    assert shadow =~ "muro_acc = (muro_acc + (dx_1 * (ys[muro_j] - ys[muro_ix])));"
+    assert length(String.split(shadow, "let dx =")) == 2
+    assert unique_lets?(shadow)
+
+    pair = read!.("shadowPair")
+    assert pair =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert pair =~ "let dx_1 = (ys[muro_j] - ys[muro_ix]);"
+    assert pair =~ "let p = (dx * dx);"
+    assert pair =~ "let q = (dx_1 * dx_1);"
+    assert pair =~ "muro_acc = (muro_acc + (p + q));"
+    assert unique_lets?(pair)
+
+    kw = read!.("kwPair")
+    assert kw =~ "let fv = (xs[muro_j] - xs[muro_ix]);"
+    assert kw =~ "let fv_1 = (ys[muro_j] - ys[muro_ix]);"
+    assert kw =~ "let p = (fv * fv);"
+    assert kw =~ "let q = (fv_1 * fv_1);"
+    assert unique_lets?(kw)
+
+    under = read!.("underLam")
+    assert under =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert under =~ "muro_acc = (muro_acc + (dx * dx));"
+    assert unique_lets?(under)
+
+    nested = read!.("underPair")
+    assert nested =~ "let p = (xs[muro_j] - xs[muro_ix]);"
+    assert nested =~ "let q = (ys[muro_j] - ys[muro_ix]);"
+    assert nested =~ "muro_acc = (muro_acc + (p + q));"
+    refute nested =~ "let p = (xs[muro_j] - xs[muro_ix]);\n        let p ="
+
+    arms = read!.("underMatch")
+    assert arms =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert arms =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert arms =~ "let p = dx;"
+    assert arms =~ "let p_1 = dy;"
+
+    assert arms =~
+             "muro_acc = (muro_acc + select((p_1 * p_1), (p * p), (dx < dy)));"
+
+    assert unique_lets?(arms)
+
+    helped = read!.("underHelp")
+    assert helped =~ "let v_0_2 = (xs[muro_j] - xs[muro_ix]);"
+    assert helped =~ "muro_acc = (muro_acc + (v_0_2 * v_0_2));"
+    assert length(String.split(helped, "xs[muro_j] - xs[muro_ix]")) == 2
+
+    buf = read!.("shadowBuf")
+    assert buf =~ "let xs_1 = (xs[muro_j] - xs[muro_ix]);"
+    assert buf =~ "muro_acc = (muro_acc + (xs_1 * xs_1));"
+    assert unique_lets?(buf)
+
+    same = read!.("sameXs")
+    assert same =~ "var<storage, read> xs: array<f32>;"
+    refute same =~ "xs_1"
+    assert same =~ "muro_acc = (muro_acc + (xs[muro_ix] + xs[muro_j]));"
+    assert length(Regex.scan(~r/var<storage, read>/, same)) == 1
+    assert text =~ "pub fn sameXs(gpu: &Gpu, xs: &[f32])"
+    assert text =~ "inputs: vec![f32_words(xs)],"
+
+    clash = read!.("clash")
+    assert clash =~ "var<storage, read> buf_as: array<u32>;"
+    assert clash =~ "var<storage, read> buf_as_1: array<u32>;"
+    assert clash =~ "out[muro_ix] = (buf_as[muro_ix] + buf_as_1[muro_ix]);"
+    assert text =~ "pub fn clash(gpu: &Gpu, as_k: &[u32], buf_as: &[u32])"
+    assert text =~ "inputs: vec![as_k.to_vec(), buf_as.to_vec()],"
+
+    hit = read!.("hitOut")
+    assert hit =~ "var<storage, read> out_1: array<u32>;"
+    assert hit =~ "var<storage, read_write> out: array<u32>;"
+    assert hit =~ "out[muro_ix] = (out_1[muro_ix] + 1u);"
+    assert text =~ "pub fn hitOut(gpu: &Gpu, out: &[u32])"
+    assert text =~ "inputs: vec![out.to_vec()],"
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
   end
 
   test "naga validates a gfold2 kernel" do
@@ -761,7 +868,102 @@ defmodule Muro.EmitWgslTest do
     def named : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
       λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
         gfold2 n xs ys idstep (f32 0.0)
+
+    def elemLet : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) →
+          let (dx, dy) = (frsqrt x, f32 1.0) in fadd dx dy) xs
     """
+  end
+
+  defp name_book do
+    """
+    import "std:gpu.muro"
+
+    def shadowArg : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          (λ (+dx : F32) →
+            fadd acc (fmul dx (fsub yj yi)))
+          ((λ (+dx : F32) → fmul dx dx) (fsub xj xi))) (f32 0.0)
+
+    def shadowPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (p, q) = (
+            ((λ (+dx : F32) → fmul dx dx) (fsub xj xi)),
+            ((λ (+dx : F32) → fmul dx dx) (fsub yj yi))
+          ) in fadd acc (fadd p q)) (f32 0.0)
+
+    def kwPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (p, q) = (
+            ((λ (+as : F32) → fmul as as) (fsub xj xi)),
+            ((λ (+fn : F32) → fmul fn fn) (fsub yj yi))
+          ) in fadd acc (fadd p q)) (f32 0.0)
+
+    def underLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc ((λ (+dx : F32) → fmul dx dx) (fsub xj xi))) (f32 0.0)
+
+    def underPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (let (p, q) = (fsub xj xi, fsub yj yi) in fadd p q)) (f32 0.0)
+
+    def underMatch : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          ((λ (+dx : F32) →
+            ((λ (+dy : F32) →
+              fadd acc (match (flt dx dy) motive (λ _ → F32)
+                | wtrue => ((λ (+p : F32) → fmul p p) dx)
+                | wfalse => ((λ (+p : F32) → fmul p p) dy)))
+             (fsub yj yi)))
+           (fsub xj xi))) (f32 0.0)
+
+    def sqDist : run Π (a : F32) → Π (b : F32) → F32 :=
+      λ (a : F32) → λ (b : F32) →
+        (λ (+dx : F32) → fmul dx dx) (fsub a b)
+
+    def underHelp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (sqDist xj xi)) (f32 0.0)
+
+    def shadowBuf : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+xs : F32) → fadd acc (fmul xs xs)) (fsub xj xi)) (f32 0.0)
+
+    def sameXs : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def clash : run Π (-n : Nat) → Π (as : Vec U32 n) → Π (buf_as : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (as : Vec U32 n) → λ (buf_as : Vec U32 n) →
+        gzip U32 U32 U32 n as (λ (x : U32) → λ (y : U32) → addi x y) buf_as
+
+    def hitOut : run Π (-n : Nat) → Π (out : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (out : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) out
+    """
+  end
+
+  # `let q` in muro_groups is a different function from a loop let.
+  # WGSL rejects a second let only in the same block.
+  defp unique_lets?(src) do
+    [_, loop] = String.split(src, "loop {", parts: 2)
+    [body | _] = String.split(loop, "\n    }", parts: 2)
+
+    names =
+      Regex.scan(~r/^\s*let ([A-Za-z_][A-Za-z0-9_]*) =/m, body)
+      |> Enum.map(fn [_, name] -> name end)
+
+    names == Enum.uniq(names)
   end
 
   defp f32_book do

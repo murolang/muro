@@ -1063,8 +1063,11 @@ defmodule Muro.Emit.WgslHost do
 
   defp length_asserts(_), do: ""
 
+  # A repeated source name is one upload. The shader binds it once.
   defp input_vec(k) do
-    Enum.map_join(k.spec.inputs, ", ", fn {name, kind} ->
+    k.spec.inputs
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.map_join(", ", fn {name, kind} ->
       src = rfn(name)
 
       cond do

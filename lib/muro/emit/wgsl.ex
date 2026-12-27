@@ -7,9 +7,11 @@ defmodule Muro.Emit.Wgsl do
   shader. `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2` do the same
   for a scalar `F32` expression: storage is `array<f32>`, and a literal
   is `bitcast<f32>` of the stored bits. `gfold2` is a sequential loop
-  from `j = 0` to `n - 1`. A pair `let` in that loop is one WGSL `let`,
-  so the right hand side is computed once. Element kernels still inline
-  a pair `let`. `greduce` and `gscan` of `F32` are refused. `gscan8`
+  from `j = 0` to `n - 1`. A one-argument lambda applied to a value in
+  that step, including under an operator, and a pair `let` in the step,
+  are WGSL lets, so the right hand side is computed once. Sibling lets
+  take distinct names. Element kernels still inline a pair `let`.
+  `greduce` and `gscan` of `F32` are refused. `gscan8`
   stays `U8`. The host crate (`Muro.Emit.WgslHost`) binds that shader
   to the `device` session. Anything outside the fragment is a comment
   that names the definition and the reason. It is not approximated.
@@ -481,12 +483,16 @@ defmodule Muro.Emit.Wgsl do
       end)
 
     spec_inputs = Enum.map(spec.inputs, &elem(&1, 0))
+    host_names = Enum.map(inputs, &elem(&1, 0))
 
+    # A repeated combinator argument (`gfold2 n xs xs`) is one host
+    # vector. The shader binds it once. A name that is not a parameter
+    # is still refused.
     cond do
       Enum.any?(live, fn {_, ty, _} -> not host_ty?(ty, lengths) end) ->
         {:error, "non-scalar body is outside the U32 fragment"}
 
-      Enum.sort(spec_inputs) != Enum.sort(Enum.map(inputs, &elem(&1, 0))) ->
+      MapSet.new(spec_inputs) != MapSet.new(host_names) ->
         {:error, "not a combinator kernel"}
 
       true ->
@@ -669,12 +675,12 @@ defmodule Muro.Emit.Wgsl do
   defp ident_src(%{monoid: {_, n}}), do: "#{n}u"
 
   defp element_shader(name, spec, host, shifts, defs) do
-    env = scalar_env(host, defs)
+    env = host |> scalar_env(defs) |> bind_bufs(spec)
 
     with {:ok, expr, binds} <- element_expr(spec, env) do
       fields = param_fields(host, nil)
       input_bs = input_bindings(spec, 1)
-      out_at = 1 + length(spec.inputs)
+      out_at = out_binding(spec)
 
       src = """
       // #{name}: element kernel. Workgroup 64. Guard: muro_ix >= n.
@@ -682,7 +688,7 @@ defmodule Muro.Emit.Wgsl do
       #{groups_fn()}
       #{params_struct(fields)}
       @group(0) @binding(0) var<uniform> params: Params;
-      #{input_decls(input_bs)}
+      #{input_decls(input_bs, env)}
       @group(0) @binding(#{out_at}) var<storage, read_write> out: #{array_ty(spec.elem)};
 
       @compute @workgroup_size(#{@wg})
@@ -707,12 +713,12 @@ defmodule Muro.Emit.Wgsl do
   # once, after folding j from 0 to n-1. A pair let on this path is a
   # WGSL let. Element kernels do not use this function.
   defp fold_shader(name, spec, host, shifts, defs) do
-    env = scalar_env(host, defs)
+    env = host |> scalar_env(defs) |> bind_bufs(spec)
 
     with {:ok, zero, lets, expr} <- fold_body(spec, env) do
       fields = param_fields(host, nil)
       input_bs = input_bindings(spec, 1)
-      out_at = 1 + length(spec.inputs)
+      out_at = out_binding(spec)
       ty = wgsl_ty(spec.elem)
 
       src = """
@@ -721,7 +727,7 @@ defmodule Muro.Emit.Wgsl do
       #{groups_fn()}
       #{params_struct(fields)}
       @group(0) @binding(0) var<uniform> params: Params;
-      #{input_decls(input_bs)}
+      #{input_decls(input_bs, env)}
       @group(0) @binding(#{out_at}) var<storage, read_write> out: #{array_ty(spec.elem)};
 
       @compute @workgroup_size(#{@wg})
@@ -771,15 +777,15 @@ defmodule Muro.Emit.Wgsl do
          :ok <- same(zk, ek) do
       env =
         env
-        |> Map.put(xi, {:word, load_at(x, kx, "muro_ix"), kx})
-        |> Map.put(yi, {:word, load_at(y, ky, "muro_ix"), ky})
-        |> Map.put(xj, {:word, load_at(x, kx, "muro_j"), kx})
-        |> Map.put(yj, {:word, load_at(y, ky, "muro_j"), ky})
+        |> Map.put(xi, {:word, load_at(x, kx, "muro_ix", env), kx})
+        |> Map.put(yi, {:word, load_at(y, ky, "muro_ix", env), ky})
+        |> Map.put(xj, {:word, load_at(x, kx, "muro_j", env), kx})
+        |> Map.put(yj, {:word, load_at(y, ky, "muro_j", env), ky})
         |> Map.put(acc, {:word, "muro_acc", ek})
-        |> Map.put(:taken, fold_taken([wgsl_buf(x), wgsl_buf(y) | Map.keys(env)]))
+        |> Map.put(:taken, fold_taken([buf_name(x, env), buf_name(y, env) | Map.keys(env)]))
 
       case fold_compile(body, env) do
-        {:ok, lets, expr, rk} ->
+        {:ok, lets, expr, rk, _taken} ->
           if accept_stored?(rk, ek) do
             {:ok, mask(zexpr, zk), lets, mask(expr, rk)}
           else
@@ -794,8 +800,8 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp load_at(buf, :u8, ix), do: "(#{wgsl_buf(buf)}[#{ix}] & 255u)"
-  defp load_at(buf, _, ix), do: "#{wgsl_buf(buf)}[#{ix}]"
+  defp load_at(buf, :u8, ix, env), do: "(#{buf_name(buf, env)}[#{ix}] & 255u)"
+  defp load_at(buf, _, ix, env), do: "#{buf_name(buf, env)}[#{ix}]"
 
   defp fold_taken(names) do
     reserved = ~w(muro_acc muro_j muro_ix muro_g params out group lid main)
@@ -806,23 +812,26 @@ defmodule Muro.Emit.Wgsl do
     |> MapSet.new()
   end
 
-  # A lambda applied to one argument is a WGSL let on this path, so a
-  # reusable F32 name (dx, inv) is computed once. compile/1 still inlines.
+  # A one-argument lambda applied to a value, and a pair let, are WGSL
+  # lets anywhere in the step. `:taken` threads through sibling subtrees
+  # and is the only binding that escapes a subtree: a name introduced
+  # under an argument is not in scope beside it. Each use reads the let
+  # that binder owns. Element kernels do not use this function.
   defp fold_compile({:app, {:lam, _, _, x, body}, arg}, env) do
-    with {:ok, al, ae, ak} <- fold_compile(arg, env) do
-      {xn, env} = take_fold_name(x, env)
+    with {:ok, al, ae, ak, taken} <- fold_compile(arg, env) do
+      {xn, env} = take_fold_name(x, Map.put(env, :taken, taken))
       env = Map.put(env, x, {:word, xn, ak})
 
-      with {:ok, bl, expr, k} <- fold_compile(body, env) do
-        {:ok, al <> "let #{xn} = #{ae};\n" <> bl, expr, k}
+      with {:ok, bl, expr, k, taken} <- fold_compile(body, env) do
+        {:ok, al <> "let #{xn} = #{ae};\n" <> bl, expr, k, taken}
       end
     end
   end
 
   defp fold_compile({:letp, {:pair, a, b}, x, y, body}, env) do
-    with {:ok, al, ae, ak} <- fold_compile(a, env),
-         {:ok, bl, be, bk} <- fold_compile(b, env) do
-      {xn, env} = take_fold_name(x, env)
+    with {:ok, al, ae, ak, taken} <- fold_compile(a, env),
+         {:ok, bl, be, bk, taken} <- fold_compile(b, Map.put(env, :taken, taken)) do
+      {xn, env} = take_fold_name(x, Map.put(env, :taken, taken))
       {yn, env} = take_fold_name(y, env)
 
       env =
@@ -830,16 +839,175 @@ defmodule Muro.Emit.Wgsl do
         |> Map.put(x, {:word, xn, ak})
         |> Map.put(y, {:word, yn, bk})
 
-      with {:ok, cl, expr, k} <- fold_compile(body, env) do
-        {:ok, al <> bl <> "let #{xn} = #{ae};\n" <> "let #{yn} = #{be};\n" <> cl, expr, k}
+      with {:ok, cl, expr, k, taken} <- fold_compile(body, env) do
+        lets = al <> bl <> "let #{xn} = #{ae};\n" <> "let #{yn} = #{be};\n" <> cl
+        {:ok, lets, expr, k, taken}
       end
     end
   end
 
   defp fold_compile(term, env) do
+    case term do
+      {:var, _} ->
+        fold_leaf(term, env)
+
+      {:open, name} ->
+        fold_inline(name, [], env)
+
+      {:def, name} ->
+        fold_inline(name, [], env)
+
+      {:word, {:of, k}, _} when k in [:u8, :u32, :u64, :i64] ->
+        fold_leaf(term, env)
+
+      {:word, :not, [x]} ->
+        with {:ok, xl, xe, k, taken} <- fold_compile(x, env) do
+          {:ok, xl, mask("(~#{xe})", k), k, taken}
+        end
+
+      {:word, op, [x, y]} when op in [:add, :sub, :mul, :and, :or, :xor] ->
+        fold_pair(x, y, env, fn xe, kx, ye, ky ->
+          case same(kx, ky) do
+            :ok -> {:ok, mask("(#{xe} #{bin(op)} #{ye})", kx), kx}
+            other -> other
+          end
+        end)
+
+      {:word, op, [x, n]} when op in [:shl, :shr] ->
+        with {:ok, xl, xe, k, taken} <- fold_compile(x, env),
+             {:ok, amt} <- shift_amount(n) do
+          width = if k == :u8, do: 8, else: 32
+          stem = if op == :shl, do: "muro_shl", else: "muro_shr"
+          {:ok, xl, mask("#{stem}_#{width}(#{xe}, #{amt})", k), k, taken}
+        end
+
+      {:word, op, [x, y]} when op in [:eq, :lt, :le] ->
+        fold_pair(x, y, env, fn xe, kx, ye, ky ->
+          case same(kx, ky) do
+            :ok -> {:ok, "(#{xe} #{cmp(op)} #{ye})", :bool}
+            other -> other
+          end
+        end)
+
+      {:word, bool, []} when bool in [true, false] ->
+        fold_leaf(term, env)
+
+      {:f32, {:flit, bits}, []} when is_integer(bits) and bits >= 0 ->
+        fold_leaf(term, env)
+
+      {:f32, op, [x]} when op in [:fneg, :frsqrt] ->
+        fold_f32_un(op, x, env)
+
+      {:f32, op, [x, y]}
+      when op in [:fadd, :fsub, :fmul, :fdiv, :fmin, :fmax, :flt, :fle] ->
+        fold_pair(x, y, env, fn xe, kx, ye, ky ->
+          if kx == :f32 and ky == :f32 do
+            {:ok, f32_bin_src(op, xe, ye), f32_bin_kind(op)}
+          else
+            {:error, "non-scalar body is outside the U32 fragment"}
+          end
+        end)
+
+      {:mwbool, scrut, _mv, _mot, branches} ->
+        fold_match(scrut, branches, env)
+
+      {:app, _, _} = app ->
+        fold_app(app, env)
+
+      _ ->
+        {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
+
+  defp fold_leaf(term, env) do
     case compile(term, env) do
-      {:ok, expr, k} -> {:ok, "", expr, k}
+      {:ok, expr, k} -> {:ok, "", expr, k, Map.get(env, :taken, MapSet.new())}
       other -> other
+    end
+  end
+
+  # Lets of the left child are emitted before lets of the right child.
+  # The right child sees the names the left child claimed, not its binders.
+  defp fold_pair(x, y, env, build) do
+    with {:ok, xl, xe, kx, taken} <- fold_compile(x, env),
+         {:ok, yl, ye, ky, taken} <- fold_compile(y, Map.put(env, :taken, taken)),
+         {:ok, expr, k} <- build.(xe, kx, ye, ky) do
+      {:ok, xl <> yl, expr, k, taken}
+    end
+  end
+
+  defp fold_f32_un(op, x, env) do
+    case fold_compile(x, env) do
+      {:ok, xl, xe, :f32, taken} ->
+        {:ok, xl, f32_un_src(op, xe), :f32, taken}
+
+      {:ok, _, _, _, _} ->
+        {:error, "non-scalar body is outside the U32 fragment"}
+
+      other ->
+        other
+    end
+  end
+
+  defp fold_match(scrut, branches, env) do
+    with {:ok, sl, se, :bool, taken} <- fold_compile(scrut, env),
+         {:ok, tl, te, tk, taken} <-
+           fold_branch(branches, "wtrue", Map.put(env, :taken, taken)),
+         {:ok, fl, fe, fk, taken} <-
+           fold_branch(branches, "wfalse", Map.put(env, :taken, taken)),
+         :ok <- same(tk, fk) do
+      {:ok, sl <> tl <> fl, "select(#{fe}, #{te}, #{se})", tk, taken}
+    else
+      {:ok, _, _, _, _} -> {:error, "non-scalar body is outside the U32 fragment"}
+      other -> other
+    end
+  end
+
+  defp fold_branch(branches, ctor, env) do
+    case Enum.find(branches, fn {c, _, _} -> c == ctor end) do
+      {_, [], body} -> fold_compile(body, env)
+      _ -> {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
+
+  defp fold_app(app, env) do
+    case spine(app) do
+      {"fin32", _} ->
+        fold_leaf(app, env)
+
+      {name, []} ->
+        fold_compile({:var, name}, env)
+
+      {name, args} when is_binary(name) ->
+        fold_inline(name, args, env)
+
+      _ ->
+        {:error, "non-scalar body is outside the U32 fragment"}
+    end
+  end
+
+  defp fold_inline(name, args, env) do
+    defs = Map.get(env, :defs, %{})
+    stack = Map.get(env, :stack, [])
+
+    cond do
+      name in stack ->
+        {:error, "recursion is outside the U32 fragment"}
+
+      not is_map_key(defs, name) ->
+        {:error, "non-scalar body is outside the U32 fragment"}
+
+      true ->
+        case beta(defs[name].body, args, env) do
+          {:ok, body, env} ->
+            fold_compile(body, Map.put(env, :stack, [name | stack]))
+
+          {:error, reason} ->
+            {:error, reason}
+
+          :error ->
+            {:error, "non-scalar body is outside the U32 fragment"}
+        end
     end
   end
 
@@ -866,7 +1034,7 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp element_expr(%{fun: {:map, pname, body}, inputs: [{x, k}], elem: ek}, env) do
-    src = load_src(x, k)
+    src = load_named(buf_name(x, env), k)
     env = Map.put(env, pname, {:word, src, k})
     stored(compile(body, env), ek)
   end
@@ -874,8 +1042,8 @@ defmodule Muro.Emit.Wgsl do
   defp element_expr(%{fun: {:zip, px, py, body}, inputs: [{x, kx}, {y, ky}], elem: ek}, env) do
     env =
       env
-      |> Map.put(px, {:word, load_src(x, kx), kx})
-      |> Map.put(py, {:word, load_src(y, ky), ky})
+      |> Map.put(px, {:word, load_named(buf_name(x, env), kx), kx})
+      |> Map.put(py, {:word, load_named(buf_name(y, env), ky), ky})
 
     stored(compile(body, env), ek)
   end
@@ -885,8 +1053,8 @@ defmodule Muro.Emit.Wgsl do
     stored(compile(body, env), ek)
   end
 
-  defp element_expr(%{fun: :gather, index: ix, inputs: [{x, _}]}, _env) do
-    {:ok, "#{wgsl_buf(x)}[#{ix}]", ""}
+  defp element_expr(%{fun: :gather, index: ix, inputs: [{x, _}]}, env) do
+    {:ok, "#{buf_name(x, env)}[#{ix}]", ""}
   end
 
   defp element_expr(_, _), do: {:error, "non-scalar body is outside the U32 fragment"}
@@ -1094,8 +1262,12 @@ defmodule Muro.Emit.Wgsl do
     """
   end
 
-  defp load_src(buf, :u8), do: "(#{wgsl_buf(buf)}[muro_ix] & 255u)"
-  defp load_src(buf, _), do: "#{wgsl_buf(buf)}[muro_ix]"
+  # Reduce and scan hardcode the binding name `xs`. Element and fold
+  # loads go through `buf_name/2`, which is the freshened spelling.
+  defp load_src(buf, kind), do: load_named(wgsl_buf_raw(buf), kind)
+
+  defp load_named(name, :u8), do: "(#{name}[muro_ix] & 255u)"
+  defp load_named(name, _), do: "#{name}[muro_ix]"
 
   defp params_struct(fields) do
     rows = Enum.map_join(fields, "\n", fn {n, _} -> "    #{n}: u32," end)
@@ -1117,16 +1289,28 @@ defmodule Muro.Emit.Wgsl do
     fields ++ Enum.map(0..(extra - 1)//1, fn i -> {"_pad#{i}", :pad} end)
   end
 
+  # One source name is one binding, even when the combinator names it
+  # twice. The output binding follows that unique list.
+  defp storage_inputs(spec), do: Enum.uniq_by(spec.inputs, &elem(&1, 0))
+
+  defp out_binding(spec), do: 1 + length(storage_inputs(spec))
+
   defp input_bindings(spec, start) do
-    spec.inputs
+    spec
+    |> storage_inputs()
     |> Enum.with_index(start)
     |> Enum.map(fn {{name, k}, i} -> {i, name, k} end)
   end
 
-  defp input_decls(bs) do
+  defp input_decls(bs, env) do
     Enum.map_join(bs, "\n", fn {i, name, k} ->
-      "@group(0) @binding(#{i}) var<storage, read> #{wgsl_buf(name)}: #{array_ty(k)};"
+      "@group(0) @binding(#{i}) var<storage, read> #{buf_name(name, env)}: #{array_ty(k)};"
     end)
+  end
+
+  defp bind_bufs(env, spec) do
+    names = Enum.map(storage_inputs(spec), &elem(&1, 0))
+    Map.put(env, :bufs, buffer_renames(names))
   end
 
   defp scalar_env(host, defs) do
@@ -2591,13 +2775,40 @@ defmodule Muro.Emit.Wgsl do
 
   # A buffer name is a WGSL identifier. `as` is reserved, so the binding
   # becomes buf_as. A plain name such as xs stays xs.
-  defp wgsl_buf(name) do
+  defp wgsl_buf_raw(name) do
     case wgsl_ident(name, "") do
       "" ->
         "buf_" <> String.replace(name, ~r/[^A-Za-z0-9_]/, "_")
 
       kept ->
         kept
+    end
+  end
+
+  # Names the element and fold shaders declare beside the storage
+  # bindings. A binding must not reuse one of these, or another binding.
+  @shader_names ~w(
+    Params params out main muro_groups
+    muro_shr_8 muro_shr_32 muro_shl_8 muro_shl_32
+    group lid muro_g muro_ix muro_acc muro_j
+  )
+
+  defp buffer_renames(names) do
+    {pairs, _} =
+      Enum.map_reduce(names, MapSet.new(@shader_names), fn name, taken ->
+        fresh = fresh_fold(wgsl_buf_raw(name), 0, taken)
+        {{name, fresh}, MapSet.put(taken, fresh)}
+      end)
+
+    Map.new(pairs)
+  end
+
+  # The host function keeps the source parameter name. This is only the
+  # spelling of the WGSL binding that parameter is uploaded to.
+  defp buf_name(name, env) do
+    case Map.get(env, :bufs) do
+      %{^name => fresh} -> fresh
+      _ -> wgsl_buf_raw(name)
     end
   end
 end
