@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.15
+
+Adds `examples/dijkstra.muro`, a proved implementation of Dijkstra's shortest-path algorithm on directed graphs with `Nat` edge weights (`List Edge`), using the pairing-heap priority queue in `std:pq.muro`. The public `run` operations are `dijkstra`, `shortestDist`, `distOf`, `pathWeight`, `edgeFrom`, `edgeTo`, `edgeWeight`, and `sampleGraph`, all first-order and structurally recursive with no axioms.
+
+- **Checked reachability and optimality evidence (`examples/dijkstra.muro`).** For any graph `g` and source `src`, proves reachability (`dijkstra-reach`, `dijkstra-reach-spec`: every finite computed distance `just d` is witnessed by a valid directed path `p` from `src` in `g` with `pathWeight p ≡ d`), optimality (`dijkstra-optimal`, `dijkstra-optimal-le`: for every valid path `p` from `src` to `t`, `distOf t (dijkstra g src)` is finite and satisfies `Le d (pathWeight p)`), and corollaries `dijkstra-unreachable` and `dijkstra-src-zero`, together with closed equations (`sample-dist-0` through `sample-dist-4`, `sample-dist-5-unreach`, `emptyGraph-dist-src`, and `emptyGraph-dist-other`).
+- **Tests, documentation, and digest (`test/muro_dijkstra_test.exs`, `test/muro_emit_bend_live_test.exs`, `manual/examples.md`, `test/fixtures/emit-examples.digest`).** Covers ties, unreachable nodes, zero-weight edges and cycles, self-loops, parallel edges, large weights, randomized small graphs checked against Bellman-Ford, downstream proof consumption, refusal cases, and C/Rust/ExUnit emission; documents the example in [Examples](manual/examples.md#dijkstramuro); and regenerates `emit-examples.digest` to include `examples/dijkstra.muro` and the headers carrying 0.29.15.
+
 ## 0.29.14
 
 The Elixir emitter caches compiled `:binary` patterns at module load time, folds closed unsigned word operations at emit time, and drops provably redundant 64-bit masks while preserving exact unsigned wrap-around semantics (#537).
