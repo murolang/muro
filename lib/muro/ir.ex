@@ -86,7 +86,11 @@ defmodule Muro.IR do
       # `wsome` of an `Opt` (including `wnone`) stores `{:opt, :opaque}`.
       # The V emitter fills the payload from the expected type. Other
       # images keep refusing that payload.
-      opt_payload: Keyword.get(opts, :opt_payload, false)
+      opt_payload: Keyword.get(opts, :opt_payload, false),
+      # A data match kind is `{:data, Name}` unless `type_params` is set.
+      # V sets `match_args` so a concrete scrutinee layout stays on the
+      # kind (`{:data, "List", [:u8]}`). Other images keep the bare name.
+      match_args: Keyword.get(opts, :match_args, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -110,7 +114,8 @@ defmodule Muro.IR do
       closures: Keyword.get(opts, :closures, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
       type_params: Keyword.get(opts, :type_params, false),
-      opt_payload: Keyword.get(opts, :opt_payload, false)
+      opt_payload: Keyword.get(opts, :opt_payload, false),
+      match_args: Keyword.get(opts, :match_args, false)
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -1979,7 +1984,29 @@ defmodule Muro.IR do
   defp match_data_kind(%{type_params: true}, dname, {:data, dname, args}) when is_list(args),
     do: {:data, dname, args}
 
+  # Same shape as the Opt kind, which keeps its payload from `ee.lay`.
+  # Only a concrete layout is kept. `:opaque` would print as `MuroUnit`.
+  defp match_data_kind(%{match_args: true}, dname, {:data, dname, args} = lay)
+       when is_list(args) do
+    if match_arg_lay?(lay), do: lay, else: {:data, dname}
+  end
+
   defp match_data_kind(_st, dname, _lay), do: {:data, dname}
+
+  defp match_arg_lay?(k)
+       when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
+       do: true
+
+  defp match_arg_lay?({:opt, p}), do: match_arg_lay?(p)
+  defp match_arg_lay?({:pair, a, b}), do: match_arg_lay?(a) and match_arg_lay?(b)
+  defp match_arg_lay?({:data, n}) when is_binary(n), do: true
+
+  defp match_arg_lay?({:data, _n, args}) when is_list(args),
+    do: Enum.all?(args, &match_arg_lay?/1)
+
+  defp match_arg_lay?({:stream, a}), do: match_arg_lay?(a)
+  defp match_arg_lay?({:stream, a, b}), do: match_arg_lay?(a) and match_arg_lay?(b)
+  defp match_arg_lay?(_), do: false
 
   defp wbool_arms([{"wtrue", [], _}, {"wfalse", [], _}]), do: :ok
   defp wbool_arms(_), do: {:error, "c:unsupported"}

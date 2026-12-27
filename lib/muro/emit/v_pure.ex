@@ -21,7 +21,8 @@ defmodule Muro.Emit.V.Pure do
       case IR.elaborate(if(has_run, do: book, else: strip_runs(book)),
              closures: true,
              refuse_f32: true,
-             opt_payload: true
+             opt_payload: true,
+             match_args: true
            ) do
         {:ok, funs} ->
           funs = funs |> Enum.map(&IR.normalize_fun/1) |> NatPrim.refine_funs(book)
@@ -1516,13 +1517,12 @@ defmodule Muro.Emit.V.Pure do
     zip_demand(args, lays, acc, shadowed, st)
   end
 
-  # A pair-open binder matched here has no payload in the IR kind: a
-  # generic data scrutinee is `{:data, Name}` and an Opt scrutinee is
-  # `{:opt, :opaque}`. Arm binders, read at the motive's result type,
-  # recover `{:data, Name, args}` or `{:opt, payload}`. The match
-  # result is not that instantiation: `List Nat` does not turn a
-  # `List U8` scrutinee into `List[u64]`. A ground use of the binder
-  # still wins when it is more specific than the recovery.
+  # The V image stores a concrete data scrutinee as `{:data, Name, args}`.
+  # A bare `{:data, Name}` or an `{:opt, :opaque}` still has no payload.
+  # Arm binders recover that instantiation. The match result does not:
+  # `List Nat` does not turn a `List U8` scrutinee into `List[u64]`.
+  # A parameter whose only witness is a binder hidden by an outer name
+  # stays open. The scrutinee layout is not a stand-in for that use.
   defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
     lay = binder_scrut_lay(scrut, kind, arms, expect, shadowed, st)
     acc = demand_lays(scrut, lay, acc, shadowed, st)
@@ -1637,9 +1637,17 @@ defmodule Muro.Emit.V.Pure do
       scrut_lay(kind)
     else
       base = scrut_lay(kind)
+      recovered = arms_scrut_lay(base, arms, expect, shadowed, st)
+
+      base =
+        if open_hidden?(base, arms, recovered, shadowed, st) do
+          opened_kind(base)
+        else
+          base
+        end
 
       base
-      |> prefer_lay(arms_scrut_lay(base, arms, expect, shadowed, st), st)
+      |> prefer_lay(recovered, st)
       |> prefer_lay(motive_scrut_lay(base, expect, st), st)
     end
   end
@@ -1685,20 +1693,80 @@ defmodule Muro.Emit.V.Pure do
 
   defp recover_data(name, kind_args, arms, expect, shadowed, st) do
     k = param_count(name, st)
+    blocked = blocked_params(name, arms, shadowed, st)
 
     cond do
       k == 0 ->
         nil
 
-      ground_lay?({:data, name, kind_args}, st) ->
+      # The layout already names every parameter, and no free arm
+      # binder is hidden. A nullary `lnil` has nothing else to ask.
+      ground_lay?({:data, name, kind_args}, st) and MapSet.size(blocked) == 0 ->
         nil
 
       true ->
         solved = solve_params(name, arms, expect, shadowed, st)
-        args = Enum.map(0..(k - 1), &prefer_lay(Enum.at(kind_args, &1), Map.get(solved, &1), st))
+
+        args =
+          Enum.map(0..(k - 1), fn i ->
+            kind = if MapSet.member?(blocked, i), do: nil, else: Enum.at(kind_args, i)
+            prefer_lay(kind, Map.get(solved, i), st)
+          end)
+
         if Enum.all?(args, &ground_lay?(&1, st)), do: {:data, name, args}, else: nil
     end
   end
+
+  # `unshadow` drops these names before the arm body is read. Until
+  # then the use is invisible, so the scrutinee layout must not fill
+  # the parameter that field would have named.
+  defp blocked_params(name, arms, shadowed, st) do
+    Enum.reduce(arms, MapSet.new(), fn {:arm, cname, binders, body}, acc ->
+      case Map.get(st.ctors, {name, cname}) do
+        %{fields: fields} ->
+          binders
+          |> Enum.zip(fields)
+          |> Enum.reduce(acc, fn {bname, %{lay: flay}}, acc ->
+            if hidden_free?(bname, body, shadowed) do
+              MapSet.union(acc, tparam_ix(flay))
+            else
+              acc
+            end
+          end)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp hidden_free?(name, body, shadowed) do
+    is_binary(name) and name != "_" and MapSet.member?(shadowed, name) and free?(name, body)
+  end
+
+  defp tparam_ix({:tparam, i}), do: MapSet.new([i])
+  defp tparam_ix({:pair, a, b}), do: MapSet.union(tparam_ix(a), tparam_ix(b))
+  defp tparam_ix({:opt, a}), do: tparam_ix(a)
+
+  defp tparam_ix({:data, _, args}) when is_list(args) do
+    Enum.reduce(args, MapSet.new(), &MapSet.union(tparam_ix(&1), &2))
+  end
+
+  defp tparam_ix({:stream, a}), do: tparam_ix(a)
+  defp tparam_ix({:stream, a, b}), do: MapSet.union(tparam_ix(a), tparam_ix(b))
+  defp tparam_ix(_), do: MapSet.new()
+
+  defp open_hidden?({:data, name}, arms, recovered, shadowed, st) when is_binary(name) do
+    not ground_lay?(recovered, st) and MapSet.size(blocked_params(name, arms, shadowed, st)) > 0
+  end
+
+  defp open_hidden?({:data, name, _args}, arms, recovered, shadowed, st),
+    do: open_hidden?({:data, name}, arms, recovered, shadowed, st)
+
+  defp open_hidden?(_, _, _, _, _), do: false
+
+  defp opened_kind({:data, name, _args}) when is_binary(name), do: {:data, name}
+  defp opened_kind(other), do: other
 
   defp solve_params(name, arms, expect, shadowed, st) do
     Enum.reduce(arms, %{}, fn {:arm, cname, binders, body}, acc ->

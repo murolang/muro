@@ -997,6 +997,61 @@ defmodule Muro.EmitVLiveTest do
     vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "a nullary generic scrutinee and an inner shadowed binder keep List U8" do
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def keep : run Π (ys : List Nat) → List Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match xs motive (λ _ → List Nat)
+            | lnil => ys
+            | lcons _ _ => ys
+
+    def shadow : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → U8)
+            | 0 => toU8 0
+            | suc h =>
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons h t => h
+    """
+
+    dir = emit_text!("motive_nullary_live.muro", text)
+    src = File.read!(Path.join(dir, "motive_nullary_live.v"))
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+
+    File.write!(Path.join(dir, "motive_nullary_live_test.v"), """
+    module motive_nullary_live
+
+    fn test_nullary_and_shadow() {
+    \tys := List[u64](Lnil[u64]{})
+    \tassert keep(ys) == ys
+    \tassert shadow(u64(0)) == u8(0)
+    \tassert shadow(u64(1)) == u8(0)
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   defp word_shapes do
     binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
     binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]

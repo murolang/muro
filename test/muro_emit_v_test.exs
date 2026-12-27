@@ -1240,6 +1240,105 @@ defmodule Muro.EmitVTest do
     """)
   end
 
+  @tag timeout: 180_000
+  test "a nullary generic scrutinee keeps the type it was built at" do
+    # Both arms are `lnil`, so no constructor argument names U8. The
+    # consuming match returns List Nat and its binders are wildcards.
+    # The scrutinee is still List U8.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def keep : run Π (ys : List Nat) → List Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match xs motive (λ _ → List Nat)
+            | lnil => ys
+            | lcons _ _ => ys
+    """
+
+    assert {:ok, _} = load_text("motive_nullary.muro", text)
+    src = render_text!("motive_nullary.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(1)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil[u64]"
+    refute src =~ "Lcons[u64]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+
+    v_run!(src, "motive_nullary.muro", """
+    \tys := List[u64](Lnil[u64]{})
+    \tassert keep(ys) == ys
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "a shadowed binder inside a pair open still names the list" do
+    # `suc h` is inside the pair-open body, both builder arms are
+    # `lnil`, and the only U8 use is `lcons h t => h`. That use is
+    # invisible until the arm binder is unshadowed.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def shadow : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lnil, 1)) in
+          match k motive (λ _ → U8)
+            | 0 => toU8 0
+            | suc h =>
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons h t => h
+    """
+
+    assert {:ok, _} = load_text("motive_unshadow.muro", text)
+    src = render_text!("motive_unshadow.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(1)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+
+    v_run!(src, "motive_unshadow.muro", """
+    \tassert shadow(u64(0)) == u8(0)
+    \tassert shadow(u64(1)) == u8(0)
+    """)
+  end
+
   defp times(src, needle), do: length(String.split(src, needle)) - 1
 
   defp render!(path) do
