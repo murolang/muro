@@ -1,13 +1,22 @@
 # Changelog
 
-## 0.29.19
+## 0.29.20
 
 `examples/two-nodes.muro` is a buyer and a seller. One generated GenServer runs each role, on one BEAM node or on two. The choreography monitor checks the trace you record.
 
 - **OTP (`lib/muro/emit/otp.ex`).** A book with a choreography, a place, and a process gives each process `open/0`, and the parent `introduce/2` and `go/1`. `open/0` starts the process with no peer. `introduce/2` names the peer pid, which may be a pid on another node. `go/1` monitors the process and sends `:muro_go`. Introduce both roles before either runs. Any other book keeps `start/1` only.
 - **Example and manual (`examples/two-nodes.muro`, `manual/two-nodes.md`).** The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The walkthrough emits the OTP module, starts two named shells, connects them, runs one role on each node, and checks the trace with `TwoNodes.Quote.check_trace/2`.
 - **Tests (`test/muro_two_node_test.exs`).** One node runs both roles. A second node, started with `:peer` when distribution is available, runs the seller. Both finish `:normal`, and the monitor accepts the trace. The test is skipped when distribution cannot start.
-- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.19. `emit-examples.digest` is regenerated for the new example and the headers carrying this version.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.20. `emit-examples.digest` is regenerated for the new example and the headers carrying this version.
+
+## 0.29.19
+
+`--backend rust` avoids `Arc` allocation on recursive boxed data types that are never shared or cloned in the book.
+
+- **Unshared recursive representation (`lib/muro/emit/rust.ex`, `manual/rust.md`).** A strongly connected component of recursive boxed data types whose values are never cloned by any run (including through containers, pairs, stream seeds/captures, non-borrowed `sliceFold` captures, or cloned erased values) is emitted as `Option<Box<muro__node_<T>>>` instead of `Arc<muro__node_<T>>`, keeping `Send + Sync + 'static` and zero `unsafe`. When such a type has a unique fieldless constructor (such as `nil` or `leaf`), that constructor collapses to `None` with zero heap allocations. Recursive types that are shared or cloned stay on `Arc`. See [Rust](manual/rust.md).
+- **In-place `Box` reuse and pair moves (`lib/muro/emit/rust.ex`).** Pattern matching on an unshared recursive value moves out of the `Box` and reuses its allocation in place for at most one rebuilt constructor of the same type on each mutually exclusive execution path, using a `muro__hole` sentinel only on types where reuse occurs. Pair destructuring (`let (a, b) = p in ...`) moves both components out of `muro__Pair` so uniquely owned values unwrap without cloning.
+- **Iterative stack-safe traits (`lib/muro/emit/rust.ex`).** Unshared recursive types emit iterative `Drop`, `Clone`, `PartialEq`, and `Debug` implementations (with `PartialEq` and `Debug` borrowing nodes directly without cloning and single-child linear lists dropping and comparing without allocating a work stack), preserving exact equality and 1024-byte capped `Debug` formatting on deep values.
+- **Tests, pins, and digest (`test/muro_emit_rust_owned_cyclic_test.exs`, `test/muro_emit_rust_arc_send_sync_test.exs`, `test/muro_emit_rust_test_suite_test.exs`, `test/fixtures/emit-examples.digest`).** Covers zero-allocation `nil`, in-place and nested match reuse, zero leaks, 100,000-node iterative `Clone`/`PartialEq`/`Debug`/`Drop` on a 256 KB stack, shared `Arc` DAGs, transitive container/erasure sharing, `sliceFold` capture sharing, two fieldless constructors, mutual recursion with pairs, `--runtime-module` compatibility, and `rust-test`; updates package pins to 0.29.19 and regenerates `emit-examples.digest`.
 
 ## 0.29.18
 
