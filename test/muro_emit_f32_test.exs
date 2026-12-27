@@ -172,7 +172,7 @@ defmodule Muro.EmitF32Test do
     mixed: mixed,
     mixed_path: mixed_path
   } do
-    assert_quiet(Muro.Emit.Fsm.render(pure, pure_path, MuroF32Pure))
+    assert_quiet(Muro.Emit.emit_module(MuroF32Pure, pure, path: pure_path))
     assert_quiet(Muro.Emit.Otp.render(pure, "pure"))
     assert_quiet(Muro.Emit.Node.render(pure, "pure", :a))
     assert_quiet(Muro.Emit.FamilyOutline.json(pure))
@@ -182,9 +182,9 @@ defmodule Muro.EmitF32Test do
     assert_quiet(Muro.Emit.CSharpTest.render(pure_path, pure))
     assert_quiet(Muro.Emit.ExUnitSuite.render(pure_path, MuroF32PureTest, pure))
 
-    fsm = Muro.Emit.Fsm.render(mixed, mixed_path, MuroF32Mixed)
-    assert flatten(fsm) =~ "ping"
-    assert_quiet(fsm)
+    elx = Muro.Emit.emit_module(MuroF32Mixed, mixed, path: mixed_path)
+    assert elx =~ "ping"
+    assert_quiet(elx)
 
     # A session with no conformance is the generic server. The operator
     # is not a step.

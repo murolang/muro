@@ -33,19 +33,19 @@ defmodule Muro.EmitPythonReprTest do
     {le_py, le_pyi} = emit_py!(dir, "le", le_book())
     {book_py, book_pyi} = emit_py!(dir, "book", book_book())
 
-    assert le_py =~ ~s|muro_repr_le(path, "mkSpan", 2, f0, f1)|
-    assert le_py =~ ~s|muro_repr_le(path, "gap", 2, (f0 + 1), f1)|
-    assert le_py =~ ~s|muro_repr_le(path, "room", 2, f0, (f1 + 1))|
-    assert le_py =~ ~s|muro_repr_le(path, "chain", 3, f0, f1)|
-    assert le_py =~ ~s|muro_repr_le(path, "chain", 4, f1, f2)|
-    assert le_py =~ ~s|muro_repr_le(path, "gate", 1, (f0 + 1), 4)|
-    assert le_py =~ ~s|muro_repr_le(path, "box", 1, 1, f0)|
-    assert le_py =~ ~s|muro_repr_le(path, "deep", 1, (f0 + 2), 4)|
-    assert le_py =~ ~s|muro_repr_le(path, "lead", 0, 2, 1)|
-    assert le_py =~ ~s|muro_repr_le(path, "head", 0, 0, 1)|
-    assert le_py =~ ~s|muro_repr_le(path, "yes", 0, 1, 2)|
-    assert le_py =~ ~s|muro_repr_le(path, "never", 0, 5, 3)|
-    assert le_py =~ ~s|muro_repr_le(path, "pad", 2, f0, f1)|
+    assert le_py =~ ~s|muro_repr_le(path, "mkSpan", 2, f0, f1, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "gap", 2, (f0 + 1), f1, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "room", 2, f0, (f1 + 1), "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "chain", 3, f0, f1, "ab")|
+    assert le_py =~ ~s|muro_repr_le(path, "chain", 4, f1, f2, "bc")|
+    assert le_py =~ ~s|muro_repr_le(path, "gate", 1, (f0 + 1), 4, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "box", 1, 1, f0, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "deep", 1, (f0 + 2), 4, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "lead", 0, 2, 1, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "head", 0, 0, 1, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "yes", 0, 1, 2, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "never", 0, 5, 3, "ok")|
+    assert le_py =~ ~s|muro_repr_le(path, "pad", 2, f0, f1, "ord")|
     refute le_py =~ "_muro_float"
     refute le_py =~ "muro_repr_decode_num"
     assert le_py =~ "def decode_span(value: _muro_object"
@@ -383,7 +383,9 @@ defmodule Muro.EmitPythonReprTest do
     {:ok, {:mkSpan, 2, 2, :tt}, _} = mod.decode_span(%{"lo" => 2, "hi" => 2})
     assert mod.encode_span({:mkSpan, 1, 4, :tt}, empty) == %{"lo" => 1, "hi" => 4}
     assert mod.encode_span({:mkSpan, 9, 1, :tt}, empty) == %{"lo" => 9, "hi" => 1}
-    assert mod.decode_span(%{"lo" => 5, "hi" => 2}) == {:error, {[], {:constraint, :mkSpan, 2}}}
+
+    assert mod.decode_span(%{"lo" => 5, "hi" => 2}) ==
+             {:error, {[], {:constraint, :mkSpan, 2, "ok"}}}
 
     assert mod.decode_span(%{"lo" => -1, "hi" => 0}) ==
              {:error, {["lo"], {:negative_integer, -1}}}
@@ -403,60 +405,66 @@ defmodule Muro.EmitPythonReprTest do
 
     {:ok, {:gap, 1, 2, :tt}, _} = mod.decode_gap(%{"lo" => 1, "hi" => 2})
     {:ok, {:gap, 0, 1, :tt}, _} = mod.decode_gap(%{"lo" => 0, "hi" => 1})
-    assert mod.decode_gap(%{"lo" => 2, "hi" => 2}) == {:error, {[], {:constraint, :gap, 2}}}
+    assert mod.decode_gap(%{"lo" => 2, "hi" => 2}) == {:error, {[], {:constraint, :gap, 2, "ok"}}}
     {:ok, {:room, 3, 2, :tt}, _} = mod.decode_room(%{"lo" => 3, "hi" => 2})
-    assert mod.decode_room(%{"lo" => 4, "hi" => 2}) == {:error, {[], {:constraint, :room, 2}}}
+
+    assert mod.decode_room(%{"lo" => 4, "hi" => 2}) ==
+             {:error, {[], {:constraint, :room, 2, "ok"}}}
 
     {:ok, {:chain, 1, 2, 3, :tt, :tt}, _} = mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 3})
 
     assert mod.decode_chain(%{"a" => 2, "b" => 1, "c" => 0}) ==
-             {:error, {[], {:constraint, :chain, 3}}}
+             {:error, {[], {:constraint, :chain, 3, "ab"}}}
 
     assert mod.decode_chain(%{"a" => 1, "b" => 2, "c" => 0}) ==
-             {:error, {[], {:constraint, :chain, 4}}}
+             {:error, {[], {:constraint, :chain, 4, "bc"}}}
 
     {:ok, {:same, 7, :tt}, _} = mod.decode_same(7)
     assert mod.encode_same({:same, 7, :tt}, empty) == 7
-    assert mod.decode_qty(0) == {:error, {[], {:constraint, :qty, 1}}}
+    assert mod.decode_qty(0) == {:error, {[], {:constraint, :qty, 1, "ok"}}}
     {:ok, {:qty, 1, :tt}, _} = mod.decode_qty(1)
     {:ok, {:qty, 4, :tt}, _} = mod.decode_qty(4)
     {:ok, {:gate, 3, :tt}, _} = mod.decode_gate(3)
-    assert mod.decode_gate(4) == {:error, {[], {:constraint, :gate, 1}}}
-    assert mod.decode_box(0) == {:error, {[], {:constraint, :box, 1}}}
+    assert mod.decode_gate(4) == {:error, {[], {:constraint, :gate, 1, "ok"}}}
+    assert mod.decode_box(0) == {:error, {[], {:constraint, :box, 1, "ok"}}}
     {:ok, {:box, 1, :tt}, _} = mod.decode_box(1)
     {:ok, {:deep, 2, :tt}, _} = mod.decode_deep(2)
-    assert mod.decode_deep(3) == {:error, {[], {:constraint, :deep, 1}}}
+    assert mod.decode_deep(3) == {:error, {[], {:constraint, :deep, 1, "ok"}}}
 
     {:ok, {:head, :tt, 4}, _} = mod.decode_head(%{"n" => 4})
     assert mod.encode_head({:head, :tt, 4}, empty) == %{"n" => 4}
-    assert mod.decode_lead(%{"n" => 3}) == {:error, {[], {:constraint, :lead, 0}}}
+    assert mod.decode_lead(%{"n" => 3}) == {:error, {[], {:constraint, :lead, 0, "ok"}}}
     assert mod.decode_lead(%{"n" => -1}) == {:error, {["n"], {:negative_integer, -1}}}
     {:ok, {:yes, :tt}, _} = mod.decode_yes(nil)
     assert mod.encode_yes({:yes, :tt}, empty) == nil
-    assert mod.decode_never(nil) == {:error, {[], {:constraint, :never, 0}}}
+    assert mod.decode_never(nil) == {:error, {[], {:constraint, :never, 0, "ok"}}}
 
     {:ok, {:pad, 1, 4, :tt, 9}, _} = mod.decode_pad(%{"lo" => 1, "hi" => 4, "k" => 9})
 
     assert mod.decode_pad(%{"lo" => 5, "hi" => 1, "k" => 0}) ==
-             {:error, {[], {:constraint, :pad, 2}}}
+             {:error, {[], {:constraint, :pad, 2, "ord"}}}
 
     {:ok, {:tup, 1, 4, :tt}, _} = mod.decode_tup({1, 4})
-    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2}}}
+    assert mod.decode_tup({5, 2}) == {:error, {[], {:constraint, :tup, 2, "ord"}}}
     {:ok, {:rev, 4, 1, :tt}, _} = mod.decode_rev(%{"lo" => 4, "hi" => 1})
-    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) == {:error, {[], {:constraint, :rev, 2}}}
+
+    assert mod.decode_rev(%{"lo" => 1, "hi" => 4}) ==
+             {:error, {[], {:constraint, :rev, 2, "ord"}}}
 
     {:ok, {:band, 1, 4, :tt}, _} = mod.decode_pick(%{"lo" => 1, "hi" => 4})
     {:ok, :none, _} = mod.decode_pick(nil)
     assert mod.decode_pick(3) == {:error, {[], {:no_variant, [:band, :none], 3}}}
-    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) == {:error, {[], {:constraint, :band, 2}}}
+
+    assert mod.decode_pick(%{"lo" => 5, "hi" => 1}) ==
+             {:error, {[], {:constraint, :band, 2, "ord"}}}
 
     assert mod.decode_closed(%{"lo" => 1, "hi" => 2, "z" => 0}) ==
              {:error, {[], {:unexpected_key, "z"}}}
 
     good = %{"lo" => 1, "hi" => 2}
     bad = %{"lo" => 5, "hi" => 1}
-    assert mod.decode_nest({bad, good}) == {:error, {[0], {:constraint, :mkSpan, 2}}}
-    assert mod.decode_nest({good, bad}) == {:error, {[1], {:constraint, :mkSpan, 2}}}
+    assert mod.decode_nest({bad, good}) == {:error, {[0], {:constraint, :mkSpan, 2, "ok"}}}
+    assert mod.decode_nest({good, bad}) == {:error, {[1], {:constraint, :mkSpan, 2, "ok"}}}
 
     {:ok, {:nest, {:mkSpan, 1, 2, :tt}, {:mkSpan, 0, 0, :tt}}, _} =
       mod.decode_nest({good, %{"lo" => 0, "hi" => 0}})
@@ -910,8 +918,8 @@ defmodule Muro.EmitPythonReprTest do
 
   defp dump_shown(other), do: dump_wire(other)
 
-  defp dump_reason({:constraint, ctor, idx}) do
-    %{"k" => "constraint", "ctor" => atom_name(ctor), "field" => idx}
+  defp dump_reason({:constraint, ctor, idx, name}) do
+    %{"k" => "constraint", "ctor" => atom_name(ctor), "field" => idx, "name" => name}
   end
 
   defp dump_reason({:keys_collide, a, b}) do

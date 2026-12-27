@@ -507,7 +507,7 @@ defmodule Muro.EmitVContractsTest do
     refute plain =~ "requires and ensures"
 
     assert {:raise, _, msg} = Muro.CLI.Emit.run([path, "--backend", "go", "--contracts"])
-    assert msg == "--contracts is only valid with --backend v"
+    assert msg == "--contracts is only valid with --backend v or --backend rattle"
 
     help = Muro.CLI.Emit.help()
     assert help =~ "--contracts"

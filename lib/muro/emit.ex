@@ -32,12 +32,11 @@ defmodule Muro.Emit do
   When the book has a session, a choreography, a choreography family,
   or a keyed family that `Muro.Emit.Fsm.prepare/3` can build, the same
   module carries those order checks beside the runs and `repr` codecs.
-  Public order-check functions drop the `muro_fsm_` prefix (`init/2`,
-  `step/4`, `down/3`, `done?/2`, `expected/2`, `trace/4`, `g_*`,
-  `cf_*`); runs keep their names and colliding order-check names take
-  `_2`, `_3`, ... deterministically. Private order-check helpers use
-  the `muro_order_` prefix. Books without emittable protocols keep
-  their run-only output.
+  Public order-check functions are `init/2`, `step/4`, `down/3`,
+  `done?/2`, `expected/2`, `trace/4`, `g_*`, and `cf_*`; runs keep
+  their names and colliding order-check names take `_2`, `_3`, ...
+  deterministically. Private order-check helpers use the `muro_order_`
+  prefix. Books without emittable protocols keep their run-only output.
   """
 
   alias Muro.Ast
@@ -54,9 +53,8 @@ defmodule Muro.Emit do
   Run definitions in book order. Data, spec, and evidence are omitted.
   A temporal declaration has mode evidence, so it is omitted here and in
   every backend that reads this list, including Zig. A family is spec,
-  so it is omitted from this list; Elixir emit (and the deprecated
-  `--backend fsm` alias) emits a dispatcher child for a family that
-  checks beside the runs.
+  so it is omitted from this list; Elixir emit emits a dispatcher child
+  for a family that checks beside the runs.
   `run internal` stays in the list; its `export` flag is false.
   """
   def run_defs(book) when is_list(book) do
@@ -82,8 +80,8 @@ defmodule Muro.Emit do
   rust-test, csharp-test, and fsharp-test call this. ExUnit,
   rust-test, csharp-test, and fsharp-test share the call through
   `Muro.Emit.Equations.collect/3`.
-  Elixir emit (when order checks prepare), OTP, pytest, and the
-  deprecated `--backend fsm` alias emit the mark (`down`). The
+  Elixir emit (when order checks prepare), OTP, and pytest emit the mark
+  (`down`). The
   declaration is not erased.
   """
   def refuse_may_fail(book) when is_list(book), do: Muro.Fail.refuse_emit(book)
@@ -181,50 +179,6 @@ defmodule Muro.Emit do
     Module.concat([elixir_stem(path) <> "Test"])
   end
 
-  @doc """
-  Module name the deprecated `mix muro.emit --backend fsm` alias gives
-  a file. The stem plus `Fsm`: `meet.muro` is `MeetFsm`.
-  """
-  def fsm_module(path) when is_binary(path) do
-    Module.concat([elixir_stem(path) <> "Fsm"])
-  end
-
-  @doc false
-  def emit_private_runs(book, wanted) when is_list(book) and is_list(wanted) do
-    reset_produce()
-    reset_extras()
-    names = elixir_names(book)
-    plans = Muro.Emit.FoldFast.plans(book, names)
-    put_plans(plans)
-    want = MapSet.new(wanted)
-
-    runs =
-      book
-      |> run_defs()
-      |> Enum.filter(&MapSet.member?(want, &1.name))
-
-    funs =
-      runs
-      |> Enum.map(&emit_def(Map.put(&1, :export, false), book, names, plans))
-      |> Enum.join("\n\n")
-
-    except =
-      case kernel_clashes(runs, names) do
-        [] -> ""
-        clashes -> "import Kernel, except: #{inspect(clashes, limit: :infinity)}\n"
-      end
-
-    funs =
-      case extras_source() do
-        "" -> funs
-        extras -> funs <> "\n\n" <> extras
-      end
-
-    String.trim(except <> "\n" <> funs)
-  after
-    clear_extras()
-  end
-
   defp elixir_stem(path) do
     path
     |> Path.basename(".muro")
@@ -238,8 +192,8 @@ defmodule Muro.Emit do
   The spelling is `elixir_base/1`. Every run is claimed, in book order,
   before a backend drops internal or non-`Nat` runs. `taken` is the
   host functions that share a module with those runs: the NIF loader,
-  the FSM interpreter, and the repr helpers.
-  Elixir, NIF, OTP, FSM, and ExUnit all read this map.
+  the order-check helpers, and the repr helpers.
+  Elixir, NIF, OTP, and ExUnit all read this map.
   """
   def elixir_names(book) when is_list(book) do
     def_names(
@@ -251,11 +205,11 @@ defmodule Muro.Emit do
   end
 
   @doc """
-  The outline of one backend. `:c`, `:rust`, `:zig`, `:js`, and `:otp`
-  take a stem. `:fsm` takes the book path and uses `fsm_module/1`. The
-  result is `{:ok, outline}` or `{:error, reason}`. An outline names the
-  signatures, layouts, and clause heads that backend emits. It does not
-  write source.
+  The outline of one backend. `:c`, `:rust`, `:zig`, `:js`, `:python`,
+  and `:otp` take a stem. `:elixir` takes the book path and uses
+  `elixir_module/1`. The result is `{:ok, outline}` or `{:error, reason}`.
+  An outline names the signatures, layouts, and clause heads that backend
+  emits. It does not write source.
   """
   def outline(:otp, book, stem), do: Muro.Emit.Otp.outline(book, stem)
   def outline(:c, book, stem), do: Muro.Emit.C.outline(book, stem)
@@ -264,8 +218,107 @@ defmodule Muro.Emit do
   def outline(:js, book, stem), do: Muro.Emit.JS.outline(book, stem)
   def outline(:python, book, stem), do: Muro.Emit.Python.outline(book, stem)
 
-  def outline(:fsm, book, path) when is_binary(path) do
-    Muro.Emit.Fsm.outline(book, path, fsm_module(path))
+  def outline(:elixir, book, path) when is_list(book) and is_binary(path) do
+    with :ok <- refuse_elixir_may_fail(book, path) do
+      erased = Muro.Grade.erase_book(book)
+
+      case Muro.Emit.F32Refuse.prepare(erased, :elixir) do
+        {:error, msg} ->
+          {:error, msg}
+
+        {:ok, _kept, _notes} ->
+          {:ok, elixir_outline(elixir_module(path), erased, path)}
+      end
+    end
+  end
+
+  defp elixir_outline(module, book, path) do
+    reset_produce()
+    ctx = elixir_emit_context(module, book, path: path)
+
+    %{names: names, codec: codec, extras: extras, class_block: class_block, emitted: emitted} =
+      ctx
+
+    run_sigs =
+      Enum.map(emitted, fn {d, _src} ->
+        {:ok, ty_db} = Ast.to_db(d.type)
+        {erased, arity} = telescope(ty_db, 0, [])
+
+        params =
+          0..(arity - 1)//1
+          |> Enum.reject(&(&1 in erased))
+          |> Enum.map(&"x#{&1}")
+
+        %{
+          source: d.name,
+          name: Map.fetch!(names, d.name),
+          layout: :run,
+          param_layouts: [],
+          params: params,
+          ret: :run,
+          export: Map.get(d, :export, true)
+        }
+      end)
+
+    run_clauses =
+      emitted
+      |> Enum.map(fn {_d, src} -> src |> String.split("\n", parts: 2) |> hd() end)
+      |> Enum.reject(&String.starts_with?(&1, "#"))
+
+    codec_clauses =
+      codec
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.filter(&String.starts_with?(&1, "def "))
+
+    order =
+      if has_protocol?(book) do
+        case Muro.Emit.Fsm.prepare(book, path, []) do
+          {:ok, st} ->
+            used =
+              names
+              |> Map.values()
+              |> MapSet.new()
+              |> MapSet.union(Muro.Emit.Helpers.runs())
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+
+            api = Muro.Emit.Fsm.order_api(book, st, used)
+            Muro.Emit.Fsm.order_outline(module, book, st, api)
+
+          {:error, _reason} ->
+            nil
+        end
+      else
+        nil
+      end
+
+    base_names = [inspect(module) | Enum.map(run_sigs, & &1.name)]
+
+    case order do
+      nil ->
+        %{
+          names: Enum.uniq(base_names),
+          elixir: names,
+          signatures: run_sigs,
+          layouts: [],
+          clauses: ["defmodule #{inspect(module)} do" | run_clauses ++ codec_clauses]
+        }
+
+      ord ->
+        %{
+          names: Enum.uniq(base_names ++ ord.names),
+          elixir: names,
+          signatures: run_sigs ++ ord.signatures,
+          layouts: ord.layouts,
+          clauses: [
+            "defmodule #{inspect(module)} do" | run_clauses ++ codec_clauses ++ ord.clauses
+          ]
+        }
+    end
+  after
+    clear_extras()
   end
 
   @doc """
@@ -325,7 +378,7 @@ defmodule Muro.Emit do
 
   def emit_module(module, book, opts \\ []) when is_atom(module) and is_list(opts) do
     reset_produce()
-    reset_extras()
+    clear_extras()
     book = Muro.Grade.erase_book(book)
 
     case Muro.Emit.F32Refuse.prepare(book, :elixir) do
@@ -344,29 +397,62 @@ defmodule Muro.Emit do
     clear_extras()
   end
 
-  defp emit_module_body(module, book, opts) do
-    runs = run_defs(book)
+  # The outline and the module read one picture: the same active class
+  # plans, the same load-time pattern helpers, and the same runs after
+  # folded-away internals are dropped.
+  defp elixir_emit_context(module, book, opts) do
     names = elixir_names(book)
     plans = Muro.Emit.FoldFast.plans(book, names)
+    reset_extras()
     put_plans(plans)
+    runs = book |> run_defs() |> called_runs(book, names, plans)
     emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans)})
-    funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
-    inline = inline_attr(emitted, book, names, plans)
-    class_block = class_attr_block(plans)
+    class_plans = active_class_plans(plans, runs)
+
+    class_block =
+      case class_attr_block(class_plans) do
+        "" -> ""
+        src -> indent(src, 2) <> "\n"
+      end
+
+    extras_raw = extras_source(class_plans)
 
     extras =
-      case extras_source() do
+      case extras_raw do
         "" -> ""
         src -> "\n" <> indent(src, 2) <> "\n"
       end
 
     clashes = kernel_clashes(runs, names)
+    codec = Muro.Repr.elixir(book, names)
+    checks = order_checks(module, book, names, clashes, codec, extras, class_block, opts)
+    emitted = drop_folded_internals(emitted, names, extras_raw, codec, checks)
+
+    %{
+      names: names,
+      plans: plans,
+      clashes: clashes,
+      class_block: class_block,
+      extras: extras,
+      codec: codec,
+      checks: checks,
+      emitted: emitted
+    }
+  end
+
+  defp emit_module_body(module, book, opts) do
+    ctx = elixir_emit_context(module, book, opts)
+    %{names: names, plans: plans, clashes: clashes, emitted: emitted} = ctx
+    %{class_block: class_block, extras: extras, codec: codec, checks: checks} = ctx
 
     except =
       case clashes do
         [] -> ""
         clashes -> "  import Kernel, except: #{inspect(clashes, limit: :infinity)}\n"
       end
+
+    funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
+    inline = inline_attr(emitted, book, names, plans)
 
     source = """
     defmodule #{inspect(module)} do
@@ -377,8 +463,6 @@ defmodule Muro.Emit do
     end
     """
 
-    codec = Muro.Repr.elixir(book, names)
-
     source =
       case codec do
         "" ->
@@ -388,7 +472,7 @@ defmodule Muro.Emit do
           String.replace_suffix(source, "end\n", indent(codec, 2) <> "\nend\n")
       end
 
-    case order_checks(module, book, names, clashes, codec, extras, class_block, opts) do
+    case checks do
       "" ->
         source
 
@@ -430,6 +514,46 @@ defmodule Muro.Emit do
     Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography]))
   end
 
+  # Elixir warns on a private function nothing calls, so an internal run
+  # is written only when the text of an exported run, or of an internal
+  # run already kept, names it. The emitted text decides, not the Muro
+  # body: `rem` written as a host operation no longer calls `remGo`. The
+  # order checks of a session or choreography call runs by name, so that
+  # book keeps every run.
+  defp called_runs(runs, book, names, plans) do
+    {exported, internal} = Enum.split_with(runs, &Map.get(&1, :export, true))
+
+    if internal == [] or has_protocol?(book) do
+      runs
+    else
+      texts = Map.new(runs, &{&1.name, run_text(&1, book, names, plans)})
+      reset_extras()
+      called = exported |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
+      Enum.filter(runs, &MapSet.member?(called, &1.name))
+    end
+  end
+
+  # The run and the module helpers it brings, such as a fold loop.
+  defp run_text(d, book, names, plans) do
+    reset_extras()
+    emit_def(d, book, names, plans) <> "\n" <> extras_source()
+  end
+
+  defp grow_called(called, waiting, texts, names) do
+    text = Enum.map_join(called, "\n", &Map.fetch!(texts, &1.name))
+    {more, waiting} = Enum.split_with(waiting, &names_run?(text, Map.fetch!(names, &1.name)))
+
+    case more do
+      [] -> called
+      _ -> called ++ grow_called(more, waiting, texts, names)
+    end
+  end
+
+  # `Kernel.rem(`, `:rem`, and `@rem` do not name the run `rem`.
+  defp names_run?(text, fun) do
+    Regex.match?(~r/(?<![A-Za-z0-9_.:@])#{Regex.escape(fun)}(?![A-Za-z0-9_?!])/, text)
+  end
+
   defp default_book_path(module) when is_atom(module) do
     raw =
       case Atom.to_string(module) do
@@ -459,36 +583,102 @@ defmodule Muro.Emit do
     end
   end
 
-  # `:binary.compile_pattern/1` returns a reference, which a module
-  # attribute cannot store. The attribute holds the octet list. The
-  # first call compiles it into `:persistent_term`; later calls read
-  # that term. Empty complement is `byte_size` and needs no pattern.
-  defp class_attr_block(plans) do
-    plans
-    |> Map.values()
-    |> Enum.flat_map(fn
-      {:class, %{id: id, complement: ks}} when is_list(ks) and ks != [] ->
-        bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
+  defp active_class_plans(plans, runs) do
+    active = MapSet.new(runs, & &1.name)
 
-        [
-          """
-            @muro_cls_#{id} [#{bins}]
-            defp muro_cls_pat_#{id} do
-              case :persistent_term.get({__MODULE__, #{id}}, :muro_miss) do
-                :muro_miss ->
-                  pat = :binary.compile_pattern(@muro_cls_#{id})
-                  :persistent_term.put({__MODULE__, #{id}}, pat)
-                  pat
-                pat -> pat
-              end
-            end
-          """
-        ]
+    plans
+    |> Enum.flat_map(fn
+      {name, {:class, %{complement: ks} = plan}} when is_list(ks) and ks != [] ->
+        if MapSet.member?(active, name), do: [plan], else: []
 
       _ ->
         []
     end)
-    |> Enum.join("")
+    |> Enum.sort_by(& &1.id)
+  end
+
+  defp class_guard(ranges) do
+    Enum.map_join(ranges, " or ", fn
+      {b, b} -> "muro__b == #{b}"
+      {lo, hi} -> "(muro__b >= #{lo} and muro__b <= #{hi})"
+    end)
+  end
+
+  # `:binary.compile_pattern/1` returns a VM-local NIF reference, which
+  # cannot be serialized into a `.beam` literal pool or injected from a
+  # module attribute. The attribute holds the octet list, `@on_load`
+  # compiles each pattern once into `:persistent_term` when the module
+  # loads, and the inlined helper reads it directly. Empty complement is
+  # `byte_size` and needs no pattern.
+  defp class_attr_block(class_plans) do
+    class_plans
+    |> Enum.map(fn %{id: id, stop: stop, complement: ks} ->
+      bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
+      ranges = Muro.Emit.FoldFast.class_ranges(ks)
+
+      scan_fn =
+        if ranges != [] and length(ranges) <= 12 do
+          guard = class_guard(ranges)
+
+          """
+
+          defp muro_cls_scan_#{id}(<<muro__b, muro__r::binary>>, muro__i) when #{guard},
+            do: muro_cls_scan_#{id}(muro__r, muro__i + 1)
+
+          defp muro_cls_scan_#{id}(<<>>, muro__i), do: muro__i
+          defp muro_cls_scan_#{id}(_, muro__i), do: Bitwise.bor(muro__i, #{stop})
+          """
+        else
+          ""
+        end
+
+      """
+      @muro_cls_#{id} [#{bins}]
+      @compile {:inline, muro_cls_pat_#{id}: 0}
+      defp muro_cls_pat_#{id} do
+        :persistent_term.get({__MODULE__, #{id}})
+      end
+      #{scan_fn}
+      """
+      |> String.trim_trailing()
+    end)
+    |> Enum.join("\n\n")
+  end
+
+  # Drop a `run internal` nullary constant whose uses were all folded
+  # away during emit, so the emitted module triggers no unused-defp warning.
+  defp drop_folded_internals(emitted, names, extras_raw, codec, checks) do
+    folded = folded_defs()
+
+    if MapSet.size(folded) == 0 do
+      emitted
+    else
+      external = extras_raw <> "\n" <> codec <> "\n" <> checks
+      prune_folded(emitted, names, folded, external)
+    end
+  end
+
+  defp prune_folded(emitted, names, folded, external) do
+    kept =
+      Enum.filter(emitted, fn {d, _src} ->
+        if Map.get(d, :export, true) == false and MapSet.member?(folded, d.name) do
+          fun = Map.fetch!(names, d.name)
+          re = ~r/(?<![A-Za-z0-9_])#{Regex.escape(fun)}\(\)/
+
+          Regex.match?(re, external) or
+            Enum.any?(emitted, fn {other, src} ->
+              other.name != d.name and Regex.match?(re, src)
+            end)
+        else
+          true
+        end
+      end)
+
+    if length(kept) == length(emitted) do
+      kept
+    else
+      prune_folded(kept, names, folded, external)
+    end
   end
 
   # A library Nat run, emitted as the integer operation it computes. The
@@ -631,7 +821,7 @@ defmodule Muro.Emit do
     |> String.trim()
   end
 
-  defp emit_db({:lam, :erased, _, a, t}, d, book, names) do
+  defp emit_db({:lam, :erased, a, _, t}, d, book, names) do
     with_typed([kind_of_annot(a)], [a], fn -> emit_db(t, d + 1, book, names) end)
   end
 
@@ -777,8 +967,12 @@ defmodule Muro.Emit do
     {h, args} = spine(t, [])
 
     case h do
-      {:def, n} -> emit_ref(n, args, d, book, names)
-      _ -> apply_rest(emit_db(h, d, book, names), args, d, book, names)
+      {:def, n} ->
+        emit_ref(n, args, d, book, names)
+
+      _ ->
+        live_args = drop_erased_head_args(h, args, book)
+        apply_rest(emit_db(h, d, book, names), live_args, d, book, names)
     end
   end
 
@@ -967,13 +1161,124 @@ defmodule Muro.Emit do
     end
   end
 
-  defp full_call(n, args, d, book, names),
-    do: "#{ename(names, n)}(#{Enum.join(live_args(book, n, args, d, names), ", ")})"
+  defp full_call(n, args, d, book, names) do
+    case ieq_literal_call(n, args, d, book, names) do
+      {:ok, inline} ->
+        inline
+
+      :no ->
+        "#{ename(names, n)}(#{Enum.join(live_args(book, n, args, d, names), ", ")})"
+    end
+  end
+
+  defp ieq_literal_call(n, args, d, book, names) do
+    with %{^n => {:ieq, _}} <- Process.get({Muro.Emit, :plans}),
+         [a0, a1] <- live_arg_terms(book, n, args) do
+      case {unwrap_ann(a0), unwrap_ann(a1)} do
+        {other, {:blit, lit}} when is_binary(lit) and byte_size(lit) <= 32 ->
+          {:ok, emit_ieq_literal(emit_db(other, d, book, names), lit)}
+
+        {{:blit, lit}, other} when is_binary(lit) and byte_size(lit) <= 32 ->
+          {:ok, emit_ieq_literal(emit_db(other, d, book, names), lit)}
+
+        _ ->
+          :no
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp live_arg_terms(book, name, args) do
+    case Enum.find(
+           book,
+           &(Map.get(&1, :kind, :def) not in [:data, :repr] and Map.get(&1, :name) == name)
+         ) do
+      nil ->
+        args
+
+      dfn ->
+        {:ok, ty} = Ast.to_db(dfn.type)
+        qtys = qty_spine(ty)
+
+        args
+        |> Enum.zip(qtys ++ List.duplicate(:affine, length(args)))
+        |> Enum.reject(fn {_, q} -> q == :erased end)
+        |> Enum.map(&elem(&1, 0))
+    end
+  end
+
+  defp unwrap_ann({:ann, t, _}), do: unwrap_ann(t)
+  defp unwrap_ann(t), do: t
+
+  defp emit_ieq_literal(expr, <<>>), do: "(#{expr}) == <<>>"
+
+  defp emit_ieq_literal(expr, lit) do
+    bytes = :binary.bin_to_list(lit)
+
+    {pats, guards} =
+      bytes
+      |> Enum.with_index()
+      |> Enum.map_reduce([], fn {c, i}, gs ->
+        if (c >= ?a and c <= ?z) or (c >= ?A and c <= ?Z) do
+          var = "muro__c#{i}"
+          low = Bitwise.bor(c, 32)
+          {var, ["Bitwise.bor(#{var}, 32) == #{low}" | gs]}
+        else
+          {Integer.to_string(c), gs}
+        end
+      end)
+
+    pat = "<<" <> Enum.join(pats, ", ") <> ">>"
+
+    head =
+      case Enum.reverse(guards) do
+        [] -> pat
+        gs -> "#{pat} when #{Enum.join(gs, " and ")}"
+      end
+
+    """
+    (case #{expr} do
+      #{head} -> true
+      _ -> false
+    end)
+    """
+    |> String.trim()
+  end
 
   defp apply_rest(head, [], _d, _book, _names), do: head
 
   defp apply_rest(head, args, d, book, names) do
     Enum.reduce(args, callable(head), fn a, acc -> "#{acc}.(#{emit_db(a, d, book, names)})" end)
+  end
+
+  defp drop_erased_head_args(h, args, book) do
+    case head_qtys(h, book) do
+      nil -> args
+      qtys -> drop_by_qtys(args, qtys)
+    end
+  end
+
+  defp drop_by_qtys([], _qtys), do: []
+  defp drop_by_qtys(args, []), do: args
+  defp drop_by_qtys([_ | rest], [:erased | qrest]), do: drop_by_qtys(rest, qrest)
+  defp drop_by_qtys([a | rest], [_ | qrest]), do: [a | drop_by_qtys(rest, qrest)]
+
+  defp head_qtys({:mdata, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mnat, _e, p, _z, _s}, _book), do: qty_spine(p)
+  defp head_qtys({:matom, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:memp, _e, p}, _book), do: qty_spine(p)
+  defp head_qtys({:munit, _e, p, _u}, _book), do: qty_spine(p)
+  defp head_qtys({:mwbool, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:mopt, _e, p, _bs}, _book), do: qty_spine(p)
+  defp head_qtys({:lam, q, _, _, b}, book), do: [q | head_qtys(b, book) || []]
+  defp head_qtys({:ann, t, _}, book), do: head_qtys(t, book)
+
+  defp head_qtys(h, book) do
+    case synth_type(h, book) do
+      nil -> nil
+      ty -> qty_spine(ty)
+    end
   end
 
   # `case … end.(x)` does not parse; a head that is not a name or a call
@@ -1232,7 +1537,10 @@ defmodule Muro.Emit do
     end
   end
 
-  defp reset_produce, do: Process.put({__MODULE__, :produce}, %{})
+  defp reset_produce do
+    Process.put({__MODULE__, :produce}, %{})
+    Process.delete({Muro.Emit, :def_const})
+  end
 
   defp produce_get(name) do
     case Process.get({__MODULE__, :produce}) do
@@ -2118,12 +2426,17 @@ defmodule Muro.Emit do
   end
 
   defp emit_word({:of, k}, [t], d, book, names) do
-    src = emit_db(t, d, book, names)
-
     if k in [:u8, :u32, :u64] do
-      unsigned_box(k, t, src, book)
+      case const_nat(t, book) do
+        {:ok, n, used} ->
+          note_folded(used)
+          Integer.to_string(Muro.Word.residue(k, n))
+
+        :error ->
+          unsigned_box(k, t, emit_db(t, d, book, names), book)
+      end
     else
-      "Muro.Word.of(#{inspect(k)}, #{src})"
+      "Muro.Word.of(#{inspect(k)}, #{emit_db(t, d, book, names)})"
     end
   end
 
@@ -2131,55 +2444,118 @@ defmodule Muro.Emit do
   defp emit_word(:ton, [t], d, book, names), do: emit_db(t, d, book, names)
 
   defp emit_word(op, [x, y], d, book, names) when op in [:add, :sub, :mul] do
-    fun = %{add: "add", sub: "sub", mul: "mul"}
-    word_bin(fun[op], x, y, d, book, names, op)
+    case const_word({:word, op, [x, y]}, book) do
+      {:ok, _k, v, used} ->
+        note_folded(used)
+        Integer.to_string(v)
+
+      :error ->
+        fun = %{add: "add", sub: "sub", mul: "mul"}
+        word_bin(fun[op], x, y, d, book, names, op)
+    end
   end
 
   defp emit_word(op, [x, y], d, book, names) when op in [:and, :or, :xor] do
-    fun = %{and: "band", or: "bor", xor: "bxor"}
-    word_bin(fun[op], x, y, d, book, names, op)
+    case const_word({:word, op, [x, y]}, book) do
+      {:ok, _k, v, used} ->
+        note_folded(used)
+        Integer.to_string(v)
+
+      :error ->
+        fun = %{and: "band", or: "bor", xor: "bxor"}
+        word_bin(fun[op], x, y, d, book, names, op)
+    end
   end
 
   defp emit_word(:not, [x], d, book, names) do
-    k = need_kind(x, book, :not)
-    src = emit_db(x, d, book, names)
+    case const_word({:word, :not, [x]}, book) do
+      {:ok, _k, v, used} ->
+        note_folded(used)
+        Integer.to_string(v)
 
-    if k in [:u8, :u32, :u64] do
-      "Bitwise.bxor(#{operand(k, {x, src}, book)}, #{unsigned_mask(k)})"
-    else
-      "Muro.Word.bnot(#{inspect(k)}, #{src})"
+      :error ->
+        k = need_kind(x, book, :not)
+        src = emit_db(x, d, book, names)
+
+        if k in [:u8, :u32, :u64] do
+          "Bitwise.bxor(#{operand(k, {x, src}, book)}, #{unsigned_mask(k)})"
+        else
+          "Muro.Word.bnot(#{inspect(k)}, #{src})"
+        end
     end
   end
 
   defp emit_word(op, [x, y], d, book, names) when op in [:eq, :lt, :le] do
-    fun = %{eq: "eq?", lt: "lt?", le: "le?"}
-    word_bin(fun[op], x, y, d, book, names, op)
+    case const_cmp(op, x, y, book) do
+      {:ok, b, used} ->
+        note_folded(used)
+        if b, do: "true", else: "false"
+
+      :error ->
+        fun = %{eq: "eq?", lt: "lt?", le: "le?"}
+        word_bin(fun[op], x, y, d, book, names, op)
+    end
   end
 
   defp emit_word(op, [x, y], d, book, names) when op in [:cadd, :csub, :cmul] do
-    fun = %{cadd: "checked_add", csub: "checked_sub", cmul: "checked_mul"}
-    word_bin(fun[op], x, y, d, book, names, op)
+    case const_opt(op, x, y, book) do
+      {:ok, res, used} ->
+        note_folded(used)
+        emit_const_opt(res)
+
+      :error ->
+        fun = %{cadd: "checked_add", csub: "checked_sub", cmul: "checked_mul"}
+        word_bin(fun[op], x, y, d, book, names, op)
+    end
   end
 
-  defp emit_word(:div, [x, y], d, book, names),
-    do: word_bin("divide", x, y, d, book, names, :div)
+  defp emit_word(:div, [x, y], d, book, names) do
+    case const_opt(:div, x, y, book) do
+      {:ok, res, used} ->
+        note_folded(used)
+        emit_const_opt(res)
 
-  defp emit_word(:rem, [x, y], d, book, names),
-    do: word_bin("remainder", x, y, d, book, names, :rem)
+      :error ->
+        word_bin("divide", x, y, d, book, names, :div)
+    end
+  end
+
+  defp emit_word(:rem, [x, y], d, book, names) do
+    case const_opt(:rem, x, y, book) do
+      {:ok, res, used} ->
+        note_folded(used)
+        emit_const_opt(res)
+
+      :error ->
+        word_bin("remainder", x, y, d, book, names, :rem)
+    end
+  end
 
   defp emit_word(op, [x, amt], d, book, names) when op in [:shl, :shr] do
-    fun = if op == :shl, do: "shl", else: "shr"
+    case const_word({:word, op, [x, amt]}, book) do
+      {:ok, _k, v, used} ->
+        note_folded(used)
+        Integer.to_string(v)
 
-    "Muro.Word.#{fun}(#{inspect(need_kind(x, book, op))}, #{emit_db(x, d, book, names)}, #{emit_db(amt, d, book, names)})"
+      :error ->
+        k = need_kind(x, book, op)
+        xs = emit_db(x, d, book, names)
+        emit_shift(op, k, {x, xs}, amt, d, book, names)
+    end
   end
 
   defp emit_word({:cast, k}, [x], d, book, names) do
-    src = emit_db(x, d, book, names)
-
     if k in [:u8, :u32, :u64] do
-      unsigned_box(k, x, src, book)
+      case const_word({:word, {:cast, k}, [x]}, book) do
+        {:ok, _k, v, used} ->
+          note_folded(used)
+          Integer.to_string(v)
+
+        :error ->
+          unsigned_box(k, x, emit_db(x, d, book, names), book)
+      end
     else
-      "Muro.Word.cast(#{inspect(k)}, #{src})"
+      "Muro.Word.cast(#{inspect(k)}, #{emit_db(x, d, book, names)})"
     end
   end
 
@@ -2188,6 +2564,234 @@ defmodule Muro.Emit do
   end
 
   defp emit_word(_op, _args, _d, _book, _names), do: "raise \"erased term\""
+
+  defp emit_const_opt(:none), do: ":none"
+  defp emit_const_opt({:some, n}), do: "{:some, #{n}}"
+
+  defp emit_shift(op, k, {x, xs}, amt, d, book, names) when k in [:u8, :u32, :u64] do
+    case const_nat(amt, book) do
+      {:ok, 0, used} ->
+        note_folded(used)
+        operand(k, {x, xs}, book)
+
+      {:ok, n, used} when n > 0 ->
+        if n < Muro.Word.bits(k) do
+          note_folded(used)
+          op_x = operand(k, {x, xs}, book)
+
+          case op do
+            :shr ->
+              "Bitwise.bsr(#{op_x}, #{n})"
+
+            :shl ->
+              r = shl_range(residue_range(k, word_range(x, book)), n)
+              box_range(k, r, "Bitwise.bsl(#{op_x}, #{n})")
+          end
+        else
+          fun = if op == :shl, do: "shl", else: "shr"
+          "Muro.Word.#{fun}(#{inspect(k)}, #{xs}, #{emit_db(amt, d, book, names)})"
+        end
+
+      :error ->
+        fun = if op == :shl, do: "shl", else: "shr"
+        "Muro.Word.#{fun}(#{inspect(k)}, #{xs}, #{emit_db(amt, d, book, names)})"
+    end
+  end
+
+  defp emit_shift(op, k, {_x, xs}, amt, d, book, names) do
+    fun = if op == :shl, do: "shl", else: "shr"
+    "Muro.Word.#{fun}(#{inspect(k)}, #{xs}, #{emit_db(amt, d, book, names)})"
+  end
+
+  # ---- constant folding for unsigned words -------------------------------
+  #
+  # Closed unsigned word expressions (and nullary constant run definitions)
+  # evaluate with exact `Muro.Word` semantics at emit time, avoiding runtime
+  # bitwise/arithmetic calls on constants such as `noti leadStop`. Signed
+  # words stay on `Muro.Word`.
+
+  defp const_word(t, book), do: const_word(t, book, MapSet.new())
+
+  defp const_word({:ann, e, _}, book, seen), do: const_word(e, book, seen)
+  defp const_word({:rwt, _, _, u}, book, seen), do: const_word(u, book, seen)
+
+  defp const_word({:word, {:lit, k, n}, []}, _book, _seen)
+       when k in [:u8, :u32, :u64] and is_integer(n) do
+    {:ok, k, Muro.Word.residue(k, n), []}
+  end
+
+  defp const_word({:word, {:of, k}, [t]}, book, seen) when k in [:u8, :u32, :u64] do
+    case const_nat(t, book, seen) do
+      {:ok, n, used} -> {:ok, k, Muro.Word.of(k, n), used}
+      :error -> :error
+    end
+  end
+
+  defp const_word({:word, {:cast, k}, [x]}, book, seen) when k in [:u8, :u32, :u64] do
+    case const_word(x, book, seen) do
+      {:ok, _k0, v, used} -> {:ok, k, Muro.Word.cast(k, v), used}
+      :error -> :error
+    end
+  end
+
+  defp const_word({:word, :not, [x]}, book, seen) do
+    case const_word(x, book, seen) do
+      {:ok, k, v, used} -> {:ok, k, Muro.Word.bnot(k, v), used}
+      :error -> :error
+    end
+  end
+
+  defp const_word({:word, op, [x, y]}, book, seen)
+       when op in [:add, :sub, :mul, :and, :or, :xor] do
+    with {:ok, k, vx, ux} <- const_word(x, book, seen),
+         {:ok, ^k, vy, uy} <- const_word(y, book, seen) do
+      {:ok, k, apply_const_bin(op, k, vx, vy), ux ++ uy}
+    else
+      _ -> :error
+    end
+  end
+
+  defp const_word({:word, op, [x, amt]}, book, seen) when op in [:shl, :shr] do
+    with {:ok, k, vx, ux} <- const_word(x, book, seen),
+         {:ok, n, ua} <- const_nat(amt, book, seen) do
+      v = if op == :shl, do: Muro.Word.shl(k, vx, n), else: Muro.Word.shr(k, vx, n)
+      {:ok, k, v, ux ++ ua}
+    else
+      _ -> :error
+    end
+  end
+
+  defp const_word({:def, n}, book, seen) when is_binary(n) do
+    def_const(:word, n, book, seen)
+  end
+
+  defp const_word(_, _book, _seen), do: :error
+
+  defp const_nat(t, book), do: const_nat(t, book, MapSet.new())
+
+  defp const_nat(:ze, _book, _seen), do: {:ok, 0, []}
+  defp const_nat({:nat, n}, _book, _seen) when is_integer(n) and n >= 0, do: {:ok, n, []}
+  defp const_nat({:ann, e, _}, book, seen), do: const_nat(e, book, seen)
+  defp const_nat({:rwt, _, _, u}, book, seen), do: const_nat(u, book, seen)
+
+  defp const_nat({:su, u}, book, seen) do
+    case const_nat(u, book, seen) do
+      {:ok, n, used} -> {:ok, n + 1, used}
+      :error -> :error
+    end
+  end
+
+  defp const_nat({:word, :ton, [w]}, book, seen) do
+    case const_word(w, book, seen) do
+      {:ok, _k, v, used} -> {:ok, v, used}
+      :error -> :error
+    end
+  end
+
+  defp const_nat({:def, n}, book, seen) when is_binary(n) do
+    def_const(:nat, n, book, seen)
+  end
+
+  defp const_nat(_, _book, _seen), do: :error
+
+  defp const_cmp(op, x, y, book) do
+    with {:ok, k, vx, ux} <- const_word(x, book),
+         {:ok, ^k, vy, uy} <- const_word(y, book) do
+      b =
+        case op do
+          :eq -> Muro.Word.eq?(k, vx, vy)
+          :lt -> Muro.Word.lt?(k, vx, vy)
+          :le -> Muro.Word.le?(k, vx, vy)
+        end
+
+      {:ok, b, ux ++ uy}
+    else
+      _ -> :error
+    end
+  end
+
+  defp const_opt(op, x, y, book) do
+    with {:ok, k, vx, ux} <- const_word(x, book),
+         {:ok, ^k, vy, uy} <- const_word(y, book) do
+      res =
+        case op do
+          :cadd -> Muro.Word.checked_add(k, vx, vy)
+          :csub -> Muro.Word.checked_sub(k, vx, vy)
+          :cmul -> Muro.Word.checked_mul(k, vx, vy)
+          :div -> Muro.Word.divide(k, vx, vy)
+          :rem -> Muro.Word.remainder(k, vx, vy)
+        end
+
+      {:ok, res, ux ++ uy}
+    else
+      _ -> :error
+    end
+  end
+
+  defp apply_const_bin(:add, k, x, y), do: Muro.Word.add(k, x, y)
+  defp apply_const_bin(:sub, k, x, y), do: Muro.Word.sub(k, x, y)
+  defp apply_const_bin(:mul, k, x, y), do: Muro.Word.mul(k, x, y)
+  defp apply_const_bin(:and, k, x, y), do: Muro.Word.band(k, x, y)
+  defp apply_const_bin(:or, k, x, y), do: Muro.Word.bor(k, x, y)
+  defp apply_const_bin(:xor, k, x, y), do: Muro.Word.bxor(k, x, y)
+
+  defp def_const(kind, n, book, seen) do
+    if MapSet.member?(seen, n) do
+      :error
+    else
+      key = {Muro.Emit, :def_const}
+      memo = Process.get(key) || %{}
+      entry = {kind, n}
+
+      case memo do
+        %{^entry => res} ->
+          res
+
+        _ ->
+          res =
+            case nullary_run_body(n, book) do
+              {:ok, body_db} ->
+                seen2 = MapSet.put(seen, n)
+
+                case kind do
+                  :word ->
+                    case const_word(body_db, book, seen2) do
+                      {:ok, k, v, used} -> {:ok, k, v, [n | used]}
+                      :error -> :error
+                    end
+
+                  :nat ->
+                    case const_nat(body_db, book, seen2) do
+                      {:ok, v, used} -> {:ok, v, [n | used]}
+                      :error -> :error
+                    end
+                end
+
+              :error ->
+                :error
+            end
+
+          Process.put(key, Map.put(Process.get(key) || %{}, entry, res))
+          res
+      end
+    end
+  end
+
+  defp nullary_run_body(n, book) do
+    plans = Process.get({Muro.Emit, :plans}) || %{}
+
+    with false <- Map.has_key?(plans, n),
+         %{type: ty, body: body} = d <- Enum.find(run_defs(book), &(&1.name == n)),
+         nil <- Muro.Emit.F32Refuse.note(d),
+         :error <- Muro.Emit.NatPrim.body(d, book),
+         {:ok, ty_db} <- Ast.to_db(ty),
+         {[], 0} <- telescope(ty_db, 0, []),
+         {:ok, body_db} <- Ast.to_db(body) do
+      {:ok, body_db}
+    else
+      _ -> :error
+    end
+  end
 
   # An unsigned residue is the low bits of the integer, including a
   # negative one (two's complement). `Bitwise.band` compiles to the
@@ -2200,6 +2804,11 @@ defmodule Muro.Emit do
   # small integer on a 64-bit BEAM, so `Bitwise.band` with it is a
   # bignum operation. `muro_u64/1` returns a small non-negative integer
   # as itself and calls the same `Bitwise.band` on anything else.
+  # The guard is strict `< 2^59 - 1`. The helper is inlined, and a
+  # later use turns `<= 2^59 - 1` around into `>= 2^59`, a bignum, so
+  # the test leaves the small-integer path. `<` keeps both forms on
+  # small integers. `2^59 - 1` falls through to `Bitwise.band`, which
+  # returns it unchanged.
   defp word_bin(fun, x, y, d, book, names, op) do
     k = operand_kind(x, y, book, op)
     xs = emit_db(x, d, book, names)
@@ -2241,8 +2850,17 @@ defmodule Muro.Emit do
     box_range(k, r, "(#{xs}) #{sym} (#{ys})")
   end
 
-  defp unsigned_word("band", k, x, {_y, ys}, book) do
-    "Bitwise.band(#{operand(k, x, book)}, (#{ys}))"
+  # In two's complement, `band(x, y)` only needs at least one operand in
+  # `[0, 2^w - 1]` to clear all bits at or above `w` for any integer on the
+  # other side.
+  defp unsigned_word("band", k, {x, xs}, {y, ys}, book) do
+    m = unsigned_mask(k)
+
+    if within?(word_range(x, book), m) or within?(word_range(y, book), m) do
+      "Bitwise.band(#{paren(xs)}, #{paren(ys)})"
+    else
+      "Bitwise.band(#{masked(k, xs)}, #{paren(ys)})"
+    end
   end
 
   defp unsigned_word(fun, k, x, y, book) when fun in ["bor", "bxor"] do
@@ -2288,6 +2906,12 @@ defmodule Muro.Emit do
   defp arith_range("sub", {a, b}, {c, e}) when is_integer(a) and is_integer(c), do: {a - e, b - c}
   defp arith_range("mul", {a, b}, {c, e}) when is_integer(a) and is_integer(c), do: {a * c, b * e}
   defp arith_range(_, _, _), do: nil
+
+  defp shl_range({a, b}, n) when is_integer(a) and is_integer(b) and is_integer(n) and n >= 0 do
+    {Bitwise.bsl(a, n), Bitwise.bsl(b, n)}
+  end
+
+  defp shl_range(_, _), do: nil
 
   # The range of the residue the emitter returns for an op whose exact
   # value is in `r`.
@@ -2342,13 +2966,9 @@ defmodule Muro.Emit do
         {r, r}
 
       {:word, {tag, k}, [a]} when tag in [:of, :cast] and k in [:u8, :u32, :u64] ->
-        case a do
-          {:nat, n} when tag == :of and is_integer(n) and n >= 0 ->
-            r = Muro.Word.residue(k, n)
-            {r, r}
-
-          _ ->
-            residue_range(k, word_range(a, book))
+        case const_word(t, book) do
+          {:ok, _k, v, _} -> {v, v}
+          :error -> residue_range(k, word_range(a, book))
         end
 
       {:word, :ton, [a]} ->
@@ -2361,22 +2981,97 @@ defmodule Muro.Emit do
         {:opt, :bot}
 
       {:word, op, [x, y]} when op in [:add, :sub, :mul, :and, :or, :xor] ->
-        case either_word_kind(x, y, book) do
-          k when k in [:u8, :u32, :u64] -> binop_range(op, k, x, y, book)
-          _ -> nil
+        case const_word(t, book) do
+          {:ok, _k, v, _} ->
+            {v, v}
+
+          :error ->
+            case either_word_kind(x, y, book) do
+              k when k in [:u8, :u32, :u64] -> binop_range(op, k, x, y, book)
+              _ -> nil
+            end
         end
 
       {:word, op, [x, y]} when op in [:div, :rem, :cadd, :csub, :cmul] ->
-        case either_word_kind(x, y, book) do
-          k when k in [:u8, :u32, :u64] -> {:opt, {0, unsigned_mask(k)}}
-          _ -> nil
+        case const_opt(op, x, y, book) do
+          {:ok, {:some, v}, _} ->
+            {:opt, {v, v}}
+
+          {:ok, :none, _} ->
+            {:opt, :bot}
+
+          :error ->
+            case either_word_kind(x, y, book) do
+              k when k in [:u8, :u32, :u64] -> {:opt, {0, unsigned_mask(k)}}
+              _ -> nil
+            end
         end
 
-      {:word, op, [x, _]} when op in [:shl, :shr] ->
-        unsigned_full(x, book)
+      {:word, :shr, [x, amt]} ->
+        case const_word(t, book) do
+          {:ok, _k, v, _} ->
+            {v, v}
+
+          :error ->
+            case term_kind(x, book) do
+              k when k in [:u8, :u32, :u64] ->
+                m = unsigned_mask(k)
+                bits = Muro.Word.bits(k)
+
+                case const_nat(amt, book) do
+                  {:ok, n, _} when n < bits ->
+                    case residue_range(k, word_range(x, book)) do
+                      {lo, hi} when is_integer(lo) and is_integer(hi) ->
+                        {Bitwise.bsr(lo, n), Bitwise.bsr(hi, n)}
+
+                      _ ->
+                        {0, Bitwise.bsr(m, n)}
+                    end
+
+                  {:ok, _n, _} ->
+                    {0, 0}
+
+                  :error ->
+                    {0, m}
+                end
+
+              _ ->
+                nil
+            end
+        end
+
+      {:word, :shl, [x, amt]} ->
+        case const_word(t, book) do
+          {:ok, _k, v, _} ->
+            {v, v}
+
+          :error ->
+            case term_kind(x, book) do
+              k when k in [:u8, :u32, :u64] ->
+                m = unsigned_mask(k)
+                bits = Muro.Word.bits(k)
+
+                case const_nat(amt, book) do
+                  {:ok, n, _} when n < bits ->
+                    residue_range(k, shl_range(residue_range(k, word_range(x, book)), n))
+
+                  {:ok, _n, _} ->
+                    {0, 0}
+
+                  :error ->
+                    {0, m}
+                end
+
+              _ ->
+                nil
+            end
+        end
 
       {:word, :not, [x]} ->
-        unsigned_full(x, book)
+        case const_word(t, book) do
+          {:ok, _k, v, _} -> {v, v}
+          :error -> unsigned_full(x, book)
+        end
 
       {tag, _} when tag in [:blen, :xlen] ->
         {0, @u64_mask}
@@ -2443,7 +3138,10 @@ defmodule Muro.Emit do
             step =
               with_frame(kinds, [nil, nil, {0, 255}], tys, fn -> word_range(body, book) end)
 
-            join(word_range(z, book), step)
+            case join(word_range(z, book), step) do
+              nil -> fold_acc_range(kinds, tys, z, body, book)
+              r -> r
+            end
 
           :error ->
             nil
@@ -2468,19 +3166,35 @@ defmodule Muro.Emit do
     end
   end
 
+  # If a fold starts in `[0, m]` and one step preserves `[0, m]` for any
+  # accumulator in `[0, m]` and byte in `[0, 255]`, then by induction on
+  # the binary length both the running accumulator and the final result
+  # stay in `[0, m]`.
+  defp fold_acc_range([acc_k | _] = kinds, tys, z, body, book)
+       when acc_k in [:u8, :u32, :u64] do
+    m = unsigned_mask(acc_k)
+
+    if within?(word_range(z, book), m) do
+      step =
+        with_frame(kinds, [{0, m}, nil, {0, 255}], tys, fn -> word_range(body, book) end)
+
+      if within?(step, m), do: {0, m}, else: nil
+    else
+      nil
+    end
+  end
+
+  defp fold_acc_range(_kinds, _tys, _z, _body, _book), do: nil
+
   # Mirrors `unsigned_word/5`: the emitted value, mask or no mask.
   defp binop_range(op, k, x, y, book) when op in [:add, :sub, :mul] do
     fun = %{add: "add", sub: "sub", mul: "mul"}[op]
     residue_range(k, arith_range(fun, word_range(x, book), word_range(y, book)))
   end
 
-  defp binop_range(:and, k, _x, y, book) do
+  defp binop_range(:and, k, x, y, book) do
     m = unsigned_mask(k)
-
-    case word_range(y, book) do
-      {_, hi} = r when is_integer(hi) -> if within?(r, m), do: {0, hi}, else: {0, m}
-      _ -> {0, m}
-    end
+    {0, min(band_hi(word_range(x, book), m), band_hi(word_range(y, book), m))}
   end
 
   defp binop_range(_or_xor, k, x, y, book) do
@@ -2493,6 +3207,11 @@ defmodule Muro.Emit do
       _ -> {0, m}
     end
   end
+
+  defp band_hi({lo, hi}, m) when is_integer(lo) and is_integer(hi) and lo >= 0 and hi <= m,
+    do: hi
+
+  defp band_hi(_, m), do: m
 
   # The result of a run applied to all of its binders (erased ones too).
   defp call_range({:def, n}, nargs, book) do
@@ -2523,8 +3242,23 @@ defmodule Muro.Emit do
   defp compute_def_range(n, book) do
     plans = Process.get({Muro.Emit, :plans}) || %{}
 
-    with false <- Map.has_key?(plans, n),
-         %{type: ty, body: body} = d <- Enum.find(run_defs(book), &(&1.name == n)),
+    case Map.fetch(plans, n) do
+      {:ok, {:needle, _}} ->
+        {0, @u64_mask}
+
+      {:ok, {:class, _}} ->
+        {0, @u64_mask}
+
+      {:ok, _other_plan} ->
+        nil
+
+      :error ->
+        compute_def_range_body(n, book)
+    end
+  end
+
+  defp compute_def_range_body(n, book) do
+    with %{type: ty, body: body} = d <- Enum.find(run_defs(book), &(&1.name == n)),
          :error <- Muro.Emit.NatPrim.body(d, book),
          {:ok, ty_db} <- Ast.to_db(ty),
          {:ok, body_db} <- Ast.to_db(body) do
@@ -2565,19 +3299,47 @@ defmodule Muro.Emit do
       bytes: MapSet.new(),
       folds: [],
       pats: %{},
+      needles: %{},
+      folded: MapSet.new(),
       n: 0
     })
 
     Process.delete({Muro.Emit, :def_range})
+    Process.delete({Muro.Emit, :def_const})
   end
 
   defp clear_extras do
     Process.delete({Muro.Emit, :extras})
     Process.delete({Muro.Emit, :def_range})
+    Process.delete({Muro.Emit, :def_const})
     Process.delete({Muro.Emit, :plans})
   end
 
   defp put_plans(plans), do: Process.put({Muro.Emit, :plans}, plans)
+
+  defp note_folded([]), do: :ok
+
+  defp note_folded(names) when is_list(names) do
+    case Process.get({Muro.Emit, :extras}) do
+      nil ->
+        :ok
+
+      ex ->
+        Process.put(
+          {Muro.Emit, :extras},
+          %{ex | folded: Enum.reduce(names, ex.folded, &MapSet.put(&2, &1))}
+        )
+
+        :ok
+    end
+  end
+
+  defp folded_defs do
+    case Process.get({Muro.Emit, :extras}) do
+      %{folded: folded} -> folded
+      _ -> MapSet.new()
+    end
+  end
 
   # True when a module registry is open, so the helper will be written.
   defp note_extra(:u64) do
@@ -2606,8 +3368,8 @@ defmodule Muro.Emit do
 
   @doc false
   # The compiled pattern for the octets `ks`, as an expression. Inside
-  # `emit_module/2` it is a module helper that compiles once; outside it
-  # the pattern is compiled where it is used.
+  # `emit_module/2` it is a module helper that compiles once at load;
+  # outside it the pattern is compiled where it is used.
   def hot_pattern(ks) when is_list(ks) do
     case Process.get({Muro.Emit, :extras}) do
       nil ->
@@ -2626,19 +3388,121 @@ defmodule Muro.Emit do
     end
   end
 
-  defp extras_source do
+  @doc false
+  # The compiled single-needle pattern for `bytes`, as an expression.
+  # Inside `emit_module/2` it is a module helper compiled once at load;
+  # outside it the raw binary literal stays inline.
+  def needle_pattern(bytes) when is_list(bytes) do
+    case Process.get({Muro.Emit, :extras}) do
+      nil ->
+        "<<#{Enum.join(bytes, ", ")}>>"
+
+      %{needles: needles} = ex ->
+        case Map.fetch(needles, bytes) do
+          {:ok, id} ->
+            "muro_needle_pat_#{id}()"
+
+          :error ->
+            id = map_size(needles)
+            Process.put({Muro.Emit, :extras}, %{ex | needles: Map.put(needles, bytes, id)})
+            "muro_needle_pat_#{id}()"
+        end
+    end
+  end
+
+  @doc false
+  def ieq_call(a0, a1) do
+    if note_bytes(:ieq) do
+      "muro_ieq(#{a0}, #{a1})"
+    else
+      "(String.downcase(#{a0}, :ascii) == String.downcase(#{a1}, :ascii))"
+    end
+  end
+
+  @doc false
+  def lift_hot_loop(arg, pat, z, args, stop, body, bind_rest) do
+    case Process.get({Muro.Emit, :extras}) do
+      nil ->
+        nil
+
+      ex ->
+        id = ex.n
+        fun = "muro_hot_loop_#{id}"
+        refs = body <> " " <> (stop || "")
+
+        live_args =
+          args
+          |> Enum.filter(fn a ->
+            is_binary(a) and a != "_" and
+              Regex.match?(~r/(?<![A-Za-z0-9_])#{Regex.escape(a)}(?![A-Za-z0-9_])/, refs)
+          end)
+          |> Enum.uniq()
+
+        fv = Enum.map_join(live_args, "", &(", " <> &1))
+        blank = Enum.map_join(live_args, "", fn _ -> ", _" end)
+
+        {match_pat, next_cur} =
+          if bind_rest do
+            {"<<_::binary-size(^muro__rel), muro__b, muro__r::binary>> = muro__cur", "muro__r"}
+          else
+            {"<<_::binary-size(^muro__rel), muro__b, muro__next::binary>> = muro__cur",
+             "muro__next"}
+          end
+
+        body_block =
+          """
+          case :binary.match(muro__cur, muro__pat) do
+            :nomatch ->
+              muro__acc
+
+            {muro__rel, 1} ->
+              #{match_pat}
+              muro__acc2 = #{body}
+              #{fun}(#{next_cur}, muro__pat, muro__acc2#{fv})
+          end
+          """
+          |> String.trim()
+
+        clause_body =
+          if stop do
+            """
+            if (#{stop}) == 1 do
+              muro__acc
+            else
+              #{body_block}
+            end
+            """
+            |> String.trim()
+          else
+            body_block
+          end
+
+        helper = """
+        defp #{fun}(<<>>, _muro__pat, muro__acc#{blank}), do: muro__acc
+
+        defp #{fun}(muro__cur, muro__pat, muro__acc#{fv}) do
+          #{indent_tail(clause_body, 2)}
+        end
+        """
+
+        Process.put({Muro.Emit, :extras}, %{ex | n: id + 1, folds: [helper | ex.folds]})
+        "#{fun}(#{arg}, #{pat}, #{z}#{fv})"
+    end
+  end
+
+  defp extras_source(class_plans \\ []) do
     case Process.get({Muro.Emit, :extras}) do
       nil ->
         ""
 
-      %{u64: u64, bytes: bytes, folds: folds, pats: pats} ->
+      %{u64: u64, bytes: bytes, folds: folds, pats: pats, needles: needles} ->
         u64_src =
           if u64 do
             [
               """
               @compile {:inline, muro_u64: 1}
               defp muro_u64(muro__x)
-                   when is_integer(muro__x) and muro__x >= 0 and muro__x <= 576_460_752_303_423_487,
+                   when is_integer(muro__x) and muro__x >= 0 and muro__x < 576_460_752_303_423_487,
                    do: muro__x
 
               defp muro_u64(muro__x), do: Bitwise.band(muro__x, 18_446_744_073_709_551_615)
@@ -2648,28 +3512,62 @@ defmodule Muro.Emit do
             []
           end
 
-        pat_src =
-          pats
-          |> Enum.sort_by(fn {_, id} -> id end)
-          |> Enum.map(fn {ks, id} ->
-            bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
+        needle_list = Enum.sort_by(needles, fn {_, id} -> id end)
 
+        needle_src =
+          Enum.map(needle_list, fn {_bytes, id} ->
             """
-            defp muro_hot_pat_#{id} do
-              case :persistent_term.get({__MODULE__, :muro_hot, #{id}}, :muro_miss) do
-                :muro_miss ->
-                  pat = :binary.compile_pattern([#{bins}])
-                  :persistent_term.put({__MODULE__, :muro_hot, #{id}}, pat)
-                  pat
-
-                pat ->
-                  pat
-              end
+            @compile {:inline, muro_needle_pat_#{id}: 0}
+            defp muro_needle_pat_#{id} do
+              :persistent_term.get({__MODULE__, :muro_needle, #{id}})
             end
             """
           end)
 
-        (u64_src ++ bytes_source(bytes) ++ Enum.reverse(folds) ++ pat_src)
+        hot_list = Enum.sort_by(pats, fn {_, id} -> id end)
+
+        pat_src =
+          Enum.map(hot_list, fn {_ks, id} ->
+            """
+            @compile {:inline, muro_hot_pat_#{id}: 0}
+            defp muro_hot_pat_#{id} do
+              :persistent_term.get({__MODULE__, :muro_hot, #{id}})
+            end
+            """
+          end)
+
+        init_lines =
+          Enum.map(class_plans, fn %{id: id} ->
+            "  :persistent_term.put({__MODULE__, #{id}}, :binary.compile_pattern(@muro_cls_#{id}))"
+          end) ++
+            Enum.map(needle_list, fn {bytes, id} ->
+              lit = Enum.join(bytes, ", ")
+
+              "  :persistent_term.put({__MODULE__, :muro_needle, #{id}}, :binary.compile_pattern(<<#{lit}>>))"
+            end) ++
+            Enum.map(hot_list, fn {ks, id} ->
+              bins = Enum.map_join(ks, ", ", &"<<#{&1}>>")
+
+              "  :persistent_term.put({__MODULE__, :muro_hot, #{id}}, :binary.compile_pattern([#{bins}]))"
+            end)
+
+        init_src =
+          if init_lines == [] do
+            []
+          else
+            [
+              """
+              @on_load :muro_init_pats
+              defp muro_init_pats do
+              #{Enum.join(init_lines, "\n")}
+                :ok
+              end
+              """
+            ]
+          end
+
+        (u64_src ++
+           bytes_source(bytes) ++ Enum.reverse(folds) ++ needle_src ++ pat_src ++ init_src)
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.join("\n\n")
     end
@@ -2745,6 +3643,16 @@ defmodule Muro.Emit do
             :none
           end
         end
+        """,
+        ieq: """
+        defp muro_ieq(<<muro__a, muro__ra::binary>>, <<muro__b, muro__rb::binary>>)
+             when muro__a == muro__b or
+                    (muro__a >= 65 and muro__a <= 90 and muro__a + 32 == muro__b) or
+                    (muro__b >= 65 and muro__b <= 90 and muro__b + 32 == muro__a),
+             do: muro_ieq(muro__ra, muro__rb)
+
+        defp muro_ieq(<<>>, <<>>), do: true
+        defp muro_ieq(_, _), do: false
         """
       ]
       |> Enum.filter(fn {k, _} -> MapSet.member?(bytes, k) end)
@@ -2803,6 +3711,290 @@ defmodule Muro.Emit do
   defp simple_arg?(_), do: false
 
   defp lift_fold(kinds, tys, body, z, s, d, book, names) do
+    case try_unboxed_fold(tys, body, z, s, d, book, names) do
+      {:ok, call_src} ->
+        call_src
+
+      :no ->
+        lift_fold_boxed(kinds, tys, body, z, s, d, book, names)
+    end
+  end
+
+  defp try_unboxed_fold([acc_ty | _], body, z, s, d, book, names) do
+    with {data_name, _} <- data_spine(acc_ty, book),
+         %{kind: :data, unboxed: true, ctors: [%{name: ctor_name} = ctor]} <-
+           data_decl(book, data_name),
+         {:ok, ctor_ty} <- Ast.to_db(ctor.type),
+         qtys = qty_spine(ctor_ty),
+         k when k >= 2 <- length(qtys),
+         true <- Enum.all?(qtys, &(&1 != :erased)),
+         false <- emitted_occurs?(1, body, book),
+         {:ok, step_name, acc_first?} <- unboxed_step_call(body),
+         %{body: step_raw, type: step_ty_raw} <- find_run_def(book, step_name),
+         {:ok, step_db} <- Ast.to_db(step_raw),
+         {:ok, step_ty} <- Ast.to_db(step_ty_raw),
+         [q0, q1] when q0 != :erased and q1 != :erased <- qty_spine(step_ty),
+         {:lam, _, _, _, {:lam, _, _, _, step_inner}} <- step_db,
+         acc_var_idx = if(acc_first?, do: 1, else: 0),
+         {:mdata, {:var, ^acc_var_idx}, _motive, [{^ctor_name, ^k, arm_body}]} <-
+           unwrap_ann(step_inner) do
+      ex = Process.get({Muro.Emit, :extras})
+      id = ex.n
+      Process.put({Muro.Emit, :extras}, %{ex | n: id + 1})
+
+      zs = emit_db(z, d, book, names)
+      ss = emit_db(s, d, book, names)
+      fun = "muro_fold_#{id}"
+      tag = elixir_atom(ctor_name)
+
+      byte_var = if acc_first?, do: "x1", else: "x0"
+      field_vars = for i <- 0..(k - 1), do: "x#{2 + i}"
+      field_list = Enum.join(field_vars, ", ")
+
+      param_pats =
+        for {v, i} <- Enum.with_index(field_vars) do
+          if emitted_occurs?(k - 1 - i, arm_body, book) or
+               emitted_occurs?(acc_var_idx + k, arm_body, book) do
+            v
+          else
+            "_" <> v
+          end
+        end
+
+      byte_pat =
+        if emitted_occurs?(if(acc_first?, do: 0, else: 1) + k, arm_body, book),
+          do: byte_var,
+          else: "_"
+
+      ctx = %{
+        fun: fun,
+        tag: tag,
+        ctor_name: ctor_name,
+        data_name: data_name,
+        k: k,
+        field_vars: field_vars,
+        acc_var_db: acc_var_idx + k,
+        book: book,
+        names: names,
+        seen: MapSet.new([step_name]),
+        depth: 0
+      }
+
+      {step_ks, step_tys} = pi_param_binders(step_ty, 2)
+
+      tail_src =
+        with_typed(step_ks, step_tys, fn ->
+          {ctor_ks, ctor_tys} = ctor_binders(book, ctor_name, k, {:var, acc_var_idx})
+
+          with_typed(ctor_ks, ctor_tys, fn ->
+            emit_unboxed_tail(arm_body, 2 + k, ctx)
+          end)
+        end)
+
+      blanks = Enum.map_join(1..k, ", ", fn _ -> "_" end)
+      zvars = Enum.map_join(0..(k - 1), ", ", &"muro__z#{&1}")
+
+      helper = """
+      defp #{fun}(#{Enum.join(param_pats, ", ")}, <<#{byte_pat}, muro__rest::binary>>) do
+        #{indent_tail(tail_src, 2)}
+      end
+
+      defp #{fun}(#{field_list}, <<>>), do: {#{tag}, #{field_list}}
+      defp #{fun}(#{blanks}, muro__cur), do: raise(CaseClauseError, term: muro__cur)
+      """
+
+      ex = Process.get({Muro.Emit, :extras})
+      Process.put({Muro.Emit, :extras}, %{ex | folds: [helper | ex.folds]})
+      {:ok, "(fn {#{tag}, #{zvars}} -> #{fun}(#{zvars}, #{ss}) end).(#{zs})"}
+    else
+      _ -> :no
+    end
+  end
+
+  defp try_unboxed_fold(_, _, _, _, _, _, _), do: :no
+
+  defp unboxed_step_call({:app, {:app, {:def, name}, {:var, 0}}, {:var, 2}}),
+    do: {:ok, name, true}
+
+  defp unboxed_step_call({:app, {:app, {:def, name}, {:var, 2}}, {:var, 0}}),
+    do: {:ok, name, false}
+
+  defp unboxed_step_call({:ann, t, _}), do: unboxed_step_call(t)
+  defp unboxed_step_call(_), do: :no
+
+  defp find_run_def(book, name) do
+    Enum.find(book, fn d ->
+      Map.get(d, :kind, :def) == :def and Map.get(d, :name) == name and
+        Map.get(d, :phase, :run) == :run
+    end)
+  end
+
+  defp ast_size({:app, f, a}), do: 1 + ast_size(f) + ast_size(a)
+  defp ast_size({:lam, _, _, _, b}), do: 1 + ast_size(b)
+  defp ast_size({:ann, e, _}), do: ast_size(e)
+
+  defp ast_size({:mdata, e, _, bs}),
+    do: 1 + ast_size(e) + Enum.sum(Enum.map(bs, fn {_, _, b} -> ast_size(b) end))
+
+  defp ast_size({tag, e, _, bs}) when tag in [:mwbool, :mopt],
+    do: 1 + ast_size(e) + Enum.sum(Enum.map(bs, fn {_, _, b} -> ast_size(b) end))
+
+  defp ast_size({:mnat, e, _, z, s}), do: 1 + ast_size(e) + ast_size(z) + ast_size(s)
+  defp ast_size({:word, _, as}), do: 1 + Enum.sum(Enum.map(as, &ast_size/1))
+  defp ast_size(_), do: 1
+
+  defp emit_unboxed_tail({:ann, e, _}, d, ctx), do: emit_unboxed_tail(e, d, ctx)
+
+  defp emit_unboxed_tail({:var, i}, _d, ctx) when i == ctx.acc_var_db and ctx.depth == 0 do
+    "#{ctx.fun}(#{Enum.join(ctx.field_vars, ", ")}, muro__rest)"
+  end
+
+  defp emit_unboxed_tail({:mwbool, e, _p, bs}, d, ctx) do
+    t = word_arm(bs, "wtrue")
+    f = word_arm(bs, "wfalse")
+
+    """
+    case #{emit_db(e, d, ctx.book, ctx.names)} do
+      true -> #{indent_tail(emit_unboxed_tail(t, d, ctx), 2)}
+      false -> #{indent_tail(emit_unboxed_tail(f, d, ctx), 2)}
+    end
+    """
+    |> String.trim()
+  end
+
+  defp emit_unboxed_tail({:mdata, e, _p, bs}, d, ctx) do
+    clauses =
+      Enum.map_join(bs, "
+", fn {name, ar, body} ->
+        pat = emit_ctor_pat(name, ar, d, body, ctx.book)
+
+        {ks, tys} = ctor_binders(ctx.book, name, ar, e)
+
+        arm =
+          with_typed(ks, tys, fn ->
+            next_ctx = %{ctx | acc_var_db: ctx.acc_var_db + ar}
+            emit_unboxed_tail(body, d + ar, next_ctx)
+          end)
+
+        "  #{pat} -> #{indent_tail(arm, 4)}"
+      end)
+
+    """
+    case #{emit_db(e, d, ctx.book, ctx.names)} do
+    #{clauses}
+    end
+    """
+    |> String.trim()
+  end
+
+  defp emit_unboxed_tail({:app, _, _} = term, d, ctx) do
+    {h, args} = spine(term, [])
+
+    case h do
+      {:def, name} when name == ctx.ctor_name and length(args) == ctx.k ->
+        vals = Enum.map_join(args, ", ", &emit_db(&1, d, ctx.book, ctx.names))
+        "#{ctx.fun}(#{vals}, muro__rest)"
+
+      {:def, helper_name} ->
+        case inline_unboxed_helper(helper_name, args, d, ctx) do
+          {:ok, src} -> src
+          :no -> emit_unboxed_fallback(term, d, ctx)
+        end
+
+      _ ->
+        emit_unboxed_fallback(term, d, ctx)
+    end
+  end
+
+  defp emit_unboxed_tail({:def, helper_name} = term, d, ctx) do
+    case inline_unboxed_helper(helper_name, [], d, ctx) do
+      {:ok, src} -> src
+      :no -> emit_unboxed_fallback(term, d, ctx)
+    end
+  end
+
+  defp emit_unboxed_tail(term, d, ctx), do: emit_unboxed_fallback(term, d, ctx)
+
+  defp emit_unboxed_fallback(term, d, ctx) do
+    nvars = Enum.map_join(0..(ctx.k - 1), ", ", &"muro__n#{&1}")
+    expr = emit_db(term, d, ctx.book, ctx.names)
+
+    """
+    {#{ctx.tag}, #{nvars}} = #{expr}
+    #{ctx.fun}(#{nvars}, muro__rest)
+    """
+    |> String.trim()
+  end
+
+  defp inline_unboxed_helper(name, args, d, ctx) do
+    with true <- ctx.depth < 2,
+         false <- MapSet.member?(ctx.seen, name),
+         %{body: raw_body, type: raw_ty} <- find_run_def(ctx.book, name),
+         {:ok, db_body} <- Ast.to_db(raw_body),
+         {:ok, db_ty} <- Ast.to_db(raw_ty),
+         qtys = qty_spine(db_ty),
+         true <- length(qtys) == length(args),
+         true <- Enum.all?(qtys, &(&1 != :erased)),
+         {ret_data, _} when ret_data == ctx.data_name <- data_spine(return_type(db_ty), ctx.book),
+         {:ok, inner} <- strip_lams(db_body, length(args)),
+         true <- ast_size(inner) <= 80 do
+      n = length(args)
+      arg_srcs = Enum.map(args, &emit_db(&1, d, ctx.book, ctx.names))
+
+      binds =
+        arg_srcs
+        |> Enum.with_index()
+        |> Enum.map(fn {s, i} ->
+          v = "x#{d + i}"
+          if emitted_occurs?(n - 1 - i, inner, ctx.book), do: "#{v} = #{s}", else: "_ = #{s}"
+        end)
+
+      next_ctx = %{
+        ctx
+        | depth: ctx.depth + 1,
+          seen: MapSet.put(ctx.seen, name),
+          acc_var_db: -1
+      }
+
+      {helper_ks, helper_tys} = pi_param_binders(db_ty, n)
+
+      body_src =
+        with_typed(helper_ks, helper_tys, fn ->
+          emit_unboxed_tail(inner, d + n, next_ctx)
+        end)
+
+      case binds do
+        [] -> {:ok, body_src}
+        _ -> {:ok, Enum.join(binds, "
+") <> "
+" <> body_src}
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp pi_param_binders(t, n), do: pi_param_binders(t, n, [], [])
+  defp pi_param_binders(_t, 0, ks, tys), do: {ks, tys}
+  defp pi_param_binders({:ann, t, _}, n, ks, tys), do: pi_param_binders(t, n, ks, tys)
+
+  defp pi_param_binders({:pi, _, a, _, b}, n, ks, tys) when n > 0 do
+    pi_param_binders(b, n - 1, [kind_of_annot(a) | ks], [a | tys])
+  end
+
+  defp pi_param_binders(_, n, ks, tys) do
+    {List.duplicate(nil, n) ++ ks, List.duplicate(nil, n) ++ tys}
+  end
+
+  defp return_type({:pi, _, _, _, b}), do: return_type(b)
+  defp return_type(t), do: t
+
+  defp strip_lams(t, 0), do: {:ok, t}
+  defp strip_lams({:lam, _, _, _, b}, n) when n > 0, do: strip_lams(b, n - 1)
+  defp strip_lams({:ann, t, _}, n), do: strip_lams(t, n)
+  defp strip_lams(_, _), do: :no
+
+  defp lift_fold_boxed(kinds, tys, body, z, s, d, book, names) do
     ex = Process.get({Muro.Emit, :extras})
     id = ex.n
     Process.put({Muro.Emit, :extras}, %{ex | n: id + 1})
@@ -2820,8 +4012,12 @@ defmodule Muro.Emit do
     rest = if emitted_occurs?(1, body, book), do: "x#{d + 1}", else: "muro__rest"
     acc = if emitted_occurs?(0, body, book), do: "x#{d + 2}", else: "_"
 
+    acc_range = fold_acc_range(kinds, tys, z, body, book)
+
     src =
-      with_frame(kinds, [nil, nil, {0, 255}], tys, fn -> emit_db(body, d + 3, book, names) end)
+      with_frame(kinds, [acc_range, nil, {0, 255}], tys, fn ->
+        emit_db(body, d + 3, book, names)
+      end)
 
     fun = "muro_fold_#{id}"
     fv = Enum.map(free, &(", " <> &1)) |> Enum.join()

@@ -25,14 +25,17 @@ defmodule Muro.OutlineTest do
     assert otp.clauses |> Enum.any?(&String.contains?(&1, "handle_call"))
 
     path = "examples/meet.muro"
-    assert {:ok, fsm} = Emit.outline(:fsm, meet, path)
-    assert {:ok, fsm_src} = Muro.Emit.Fsm.render(meet, path, Emit.fsm_module(path))
-    assert fsm.elixir == Emit.elixir_names(meet)
-    assert_substrings(fsm, fsm_src, "fsm meet")
-    assert fsm_src =~ "unquote(:send)"
+    assert {:ok, elx} = Emit.outline(:elixir, meet, path)
+    elx_src = Emit.emit_module(Emit.elixir_module(path), meet, path: path)
+    assert elx.elixir == Emit.elixir_names(meet)
+    assert_substrings(elx, elx_src, "elixir meet")
+    assert elx_src =~ "unquote(:send)"
 
-    assert {:error, msg} = Emit.outline(:fsm, half, "examples/half_ok.muro")
-    assert msg =~ "no session"
+    half_path = "examples/half_ok.muro"
+    assert {:ok, half_elx} = Emit.outline(:elixir, half, half_path)
+    half_src = Emit.emit_module(Emit.elixir_module(half_path), half, path: half_path)
+    assert half_elx.elixir == Emit.elixir_names(half)
+    assert_substrings(half_elx, half_src, "elixir half_ok")
   end
 
   defp book(path) do
