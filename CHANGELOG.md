@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.20
+
+Adds `std:ct.muro` (branch-free compare-exchange on `U8`, `U32`, `U64`, and `I64`, and Batcher odd-even mergesort of 2, 4, and 8 `U32` lanes) and lowers closed word shifts below the bit width directly to host shift operators in C, Rust, and Zig.
+
+- **Closed word shifts in C, Rust, and Zig (`lib/muro/emit/c.ex`, `lib/muro/emit/rust.ex`, `lib/muro/emit/zig.ex`, `manual/emit.md`, `manual/machine.md`).** A shift by a closed numeral strictly below the width emits the host operator without a width test; open shift amounts and amounts at or above the width keep the width test. A constant `I64` `shri` in C evaluates its operand once into a `uint64_t` temporary and performs a branch-free arithmetic shift with unsigned shifts and a sign mask. An `i64` left shift in Zig operates on the unsigned bit pattern. A constant `I64` `divi` or `remi` in C binds both operands to locals before `/` or `%` so a guarded `INT64_MIN / -1` is not an integer constant expression.
+- **Standard library `std:ct.muro` (`lib/muro/std/ct.muro`, `lib/muro/std.ex`, `manual/library.md`, `manual/language.md`).** Provides first-order, axiom-free `ctGtBit`, `ctMask`, `ctSelect`, `ctMin`, `ctMax`, and `ctCswap` over `U8`, `U32`, `U64`, and `I64` (using arithmetic and bitwise operations with no `WBool` matches) and Batcher odd-even mergesort networks `sort2`, `sort4`, and `sort8` over unboxed `SwapU*`, `V4`, and `V8` records, with checked `sort2-is-cswap`, exhaustive 0-1 input equations (`sort2-01-*`, `sort4-01-*`, `sort8-01-*`), and boundary/non-boolean closed equations. See [Library](manual/library.md#ctmuro).
+- **Tests, pins, and digest (`test/muro_emit_ct_test.exs`, `test/muro_emit_shift_const_test.exs`, `test/muro_std_test.exs`, `test/fixtures/emit-examples.digest`).** Scans emitted C, Rust, Zig, and assembly for data branches, tests value agreement against ordinary host ordering across C, Rust, Zig, and QEMU assembly samples, updates package pins to 0.29.20, and regenerates `emit-examples.digest`.
+
 ## 0.29.19
 
 `--backend rust` avoids `Arc` allocation on recursive boxed data types that are never shared or cloned in the book.
