@@ -957,13 +957,13 @@ defmodule Muro.GenTest do
     dir
   end
 
-  test "gen writes a fsm module, is stable, and reports stale and hand edits" do
+  test "gen writes an elixir protocol module, is stable, and reports stale and hand edits" do
     dir = tmp_dir()
     src = File.read!("examples/meet.muro")
     write_book(dir, "priv/muro/meet.muro", src)
 
     write_manifest(dir, [
-      {"priv/muro/meet.muro", Host.MeetFsm, "lib/host/meet_fsm.ex", [kind: :fsm]}
+      {"priv/muro/meet.muro", Host.Meet, "lib/host/meet.ex"}
     ])
 
     output =
@@ -971,10 +971,10 @@ defmodule Muro.GenTest do
         capture(fn -> Mix.Tasks.Muro.Gen.run([]) end)
       end)
 
-    assert output =~ "written lib/host/meet_fsm.ex\n"
-    target = Path.join(dir, "lib/host/meet_fsm.ex")
+    assert output =~ "written lib/host/meet.ex\n"
+    target = Path.join(dir, "lib/host/meet.ex")
     body = File.read!(target)
-    assert body =~ "defmodule Host.MeetFsm do\n"
+    assert body =~ "defmodule Host.Meet do\n"
     assert body =~ "defmodule Ping do\n"
     assert body =~ "priv/muro/meet.muro:"
     refute body =~ Path.basename(dir)
@@ -984,7 +984,7 @@ defmodule Muro.GenTest do
         capture(fn -> Mix.Tasks.Muro.Gen.run([]) end)
       end)
 
-    assert again == "unchanged lib/host/meet_fsm.ex\n"
+    assert again == "unchanged lib/host/meet.ex\n"
 
     check =
       in_dir(dir, fn ->
@@ -995,7 +995,7 @@ defmodule Muro.GenTest do
 
     File.write!(Path.join(dir, "priv/muro/meet.muro"), src <> "\n")
     stale = check_error(dir)
-    assert stale =~ "lib/host/meet_fsm.ex: stale target; priv/muro/meet.muro changed"
+    assert stale =~ "lib/host/meet.ex: stale target; priv/muro/meet.muro changed"
     refute stale =~ "hand-edited target"
 
     File.write!(Path.join(dir, "priv/muro/meet.muro"), src)
@@ -1010,7 +1010,7 @@ defmodule Muro.GenTest do
     )
 
     edited = check_error(dir)
-    assert edited =~ "lib/host/meet_fsm.ex: hand-edited target; priv/muro/meet.muro"
+    assert edited =~ "lib/host/meet.ex: hand-edited target; priv/muro/meet.muro"
     refute edited =~ "stale target"
   end
 
@@ -1242,27 +1242,27 @@ defmodule Muro.GenTest do
     assert skip_n == 0
   end
 
-  test "--skip-check emits the same fsm bytes as a checked generate" do
+  test "--skip-check emits the same elixir protocol bytes as a checked generate" do
     dir = tmp_dir()
     src = File.read!("examples/meet.muro")
     write_book(dir, "priv/muro/meet.muro", src)
 
     write_manifest(dir, [
-      {"priv/muro/meet.muro", Host.MeetFsm, "lib/host/meet_fsm.ex", [kind: :fsm]}
+      {"priv/muro/meet.muro", Host.Meet, "lib/host/meet.ex"}
     ])
 
     in_dir(dir, fn ->
       capture(fn -> Mix.Tasks.Muro.Gen.run([]) end)
     end)
 
-    checked = File.read!(Path.join(dir, "lib/host/meet_fsm.ex"))
-    File.rm!(Path.join(dir, "lib/host/meet_fsm.ex"))
+    checked = File.read!(Path.join(dir, "lib/host/meet.ex"))
+    File.rm!(Path.join(dir, "lib/host/meet.ex"))
 
     in_dir(dir, fn ->
       capture(fn -> Mix.Tasks.Muro.Gen.run(["--skip-check"]) end)
     end)
 
-    assert File.read!(Path.join(dir, "lib/host/meet_fsm.ex")) == checked
+    assert File.read!(Path.join(dir, "lib/host/meet.ex")) == checked
   end
 
   defp count_checks(fun) do
@@ -1395,6 +1395,37 @@ defmodule Muro.GenTest do
     refute message =~ "stale target"
     refute message =~ "hand-edited target"
     assert File.read!(target) == drifted
+  end
+
+  test "--check reports CRLF line endings and UTF-8 BOM explicitly" do
+    dir = generated()
+    target = Path.join(dir, "lib/my_app/billing/rounding.ex")
+    original = File.read!(target)
+
+    File.write!(target, String.replace(original, "\n", "\r\n"))
+    crlf_msg = check_error(dir)
+    assert crlf_msg =~ "lib/my_app/billing/rounding.ex: uses CRLF line endings; expected LF"
+    refute crlf_msg =~ "differs from what"
+
+    File.write!(target, <<0xEF, 0xBB, 0xBF>> <> original)
+    bom_msg = check_error(dir)
+
+    assert bom_msg =~
+             "lib/my_app/billing/rounding.ex: starts with a UTF-8 BOM; expected UTF-8 without BOM"
+
+    refute bom_msg =~ "differs from what"
+
+    File.write!(target, <<0xEF, 0xBB, 0xBF>> <> String.replace(original, "\n", "\r\n"))
+    both_msg = check_error(dir)
+    assert both_msg =~ "starts with a UTF-8 BOM and uses CRLF line endings"
+    refute both_msg =~ "differs from what"
+
+    {:ok, header} = Muro.Gen.parse_header(original)
+    lf_header = String.slice(original, 0, byte_size(original) - byte_size(header.body))
+    File.write!(target, lf_header <> String.replace(header.body, "\n", "\r\n"))
+    body_crlf_msg = check_error(dir)
+    assert body_crlf_msg =~ "lib/my_app/billing/rounding.ex: uses CRLF line endings; expected LF"
+    refute body_crlf_msg =~ "hand-edited target"
   end
 
   defp project do

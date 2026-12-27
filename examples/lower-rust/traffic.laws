@@ -1,0 +1,21 @@
+def cycle-three : evidence Π (+ l : Light) → {next-light (next-light (next-light l)) ≡ l : Light} :=
+  λ (+ l : Light) →
+    match l motive (λ x → {next-light (next-light (next-light x)) ≡ x : Light})
+      | light-red => refl
+      | light-yellow => refl
+      | light-green => refl
+
+def emergency-proceeds : evidence Π (+ l : Light) → {can-proceed l wtrue ≡ wtrue : WBool} :=
+  λ (+ l : Light) → refl
+
+def red-to-green : evidence {next-light light-red ≡ light-green : Light} := refl
+
+def green-to-yellow : evidence {next-light light-green ≡ light-yellow : Light} := refl
+
+def yellow-to-red : evidence {next-light light-yellow ≡ light-red : Light} := refl
+
+def red-signal-stop : evidence {to-signal light-red ≡ signal-stop : Signal} := refl
+
+def normal-red-blocked : evidence {can-proceed light-red wfalse ≡ wfalse : WBool} := refl
+
+def normal-green-allowed : evidence {can-proceed light-green wfalse ≡ wtrue : WBool} := refl

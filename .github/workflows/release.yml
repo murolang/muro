@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - "mix.exs"
+      - "mix.lock"
+      - ".github/workflows/release.yml"
+      - "scripts/release-*smoke*"
   workflow_dispatch:
     inputs:
       tag:
@@ -22,19 +28,26 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     name: Self-contained binaries
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 75
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      cache_id: ${{ steps.version.outputs.cache_id }}
     steps:
       - uses: actions/checkout@v5
         with:
           # workflow_call keeps the caller's event_name (push), so key off
-          # inputs.tag. A tag push has no input and uses github.sha.
+          # inputs.tag. A tag push or pull_request has no input and uses github.sha.
           ref: ${{ inputs.tag || github.sha }}
 
       # Burrito unwraps each release into `burrito_build_<id>` and
@@ -47,6 +60,9 @@ jobs:
 
       - name: Read the package version
         id: version
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^[[:space:]]*version: "\([^"]*\)".*/\1/p' mix.exs | head -1)
@@ -56,6 +72,7 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "cache_id=${RUN_ID}-${RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
           echo "package version ${version}"
 
       - name: Require the tag to match mix.exs
@@ -76,11 +93,15 @@ jobs:
 
       - uses: jdx/mise-action@v4
 
-      - name: Install zig 0.15.2 and xz
+      - name: Install zig 0.15.2, xz, and 7z
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y xz-utils
+          if ! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1; then
+            sudo apt-get install -y 7zip || sudo apt-get install -y p7zip-full
+          fi
+          command -v 7zz >/dev/null 2>&1 || command -v 7z >/dev/null 2>&1
           case "$(uname -m)" in
             x86_64) zarch=x86_64 ;;
             aarch64|arm64) zarch=aarch64 ;;
@@ -95,7 +116,7 @@ jobs:
       - name: Fetch the release dependencies
         run: MIX_ENV=burrito mix deps.get
 
-      - name: Build the four targets
+      - name: Build the five targets
         run: MIX_ENV=burrito mix release
 
       - name: Name the assets
@@ -104,7 +125,8 @@ jobs:
         run: |
           set -euo pipefail
           version="$VERSION"
-          mkdir -p dist
+          rm -rf dist dist-win
+          mkdir -p dist dist-win
           name_one() {
             src="$1"
             dest="muro-${version}-$2"
@@ -117,6 +139,8 @@ jobs:
           name_one burrito_out/muro_macos_x86_64 macos-x86_64
           name_one burrito_out/muro_linux_x86_64 linux-x86_64
           name_one burrito_out/muro_linux_aarch64 linux-aarch64
+          name_one burrito_out/muro_windows_x86_64.exe windows-x86_64.exe
+          cp "dist/muro-${version}-windows-x86_64.exe" "dist/muro-${version}-windows-x86_64.exe.sha256" dist-win/
 
       # On a hand rebuild, use the smoke scripts from the commit that
       # dispatched the workflow. A tag push and a Publish workflow_call
@@ -134,8 +158,81 @@ jobs:
       - name: Smoke the matching Linux binary
         run: bash scripts/release-linux-smoke.sh dist
 
-      - name: Install GitHub CLI
+      # Hand the binaries to the Windows smoke job and the publish job
+      # through Actions cache rather than Actions artifacts, which
+      # previously hit the organization's artifact storage quota.
+      - name: Cache the Windows binary for smoke
+        uses: actions/cache/save@v5
+        with:
+          path: dist-win
+          key: release-win-${{ steps.version.outputs.cache_id }}
+          enableCrossOsArchive: true
+
+      - name: Cache the release assets for publish
         if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        uses: actions/cache/save@v5
+        with:
+          path: dist
+          key: release-dist-${{ steps.version.outputs.cache_id }}
+
+  smoke-windows:
+    name: Smoke the Windows binary
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore the Windows binary
+        uses: actions/cache/restore@v5
+        with:
+          path: dist-win
+          key: release-win-${{ needs.release.outputs.cache_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Smoke the Windows binary
+        shell: pwsh
+        run: pwsh -File scripts/release-windows-smoke.ps1 dist-win
+
+  publish:
+    name: Publish the GitHub release
+    needs: [release, smoke-windows]
+    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Clean any leftover dist directory
+        run: rm -rf dist
+
+      - name: Restore the release assets
+        uses: actions/cache/restore@v5
+        with:
+          path: dist
+          key: release-dist-${{ needs.release.outputs.cache_id }}
+          fail-on-cache-miss: true
+
+      - name: Verify the cached release assets
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          test -n "$version"
+          for name in \
+            "muro-${version}-macos-aarch64" \
+            "muro-${version}-macos-x86_64" \
+            "muro-${version}-linux-x86_64" \
+            "muro-${version}-linux-aarch64" \
+            "muro-${version}-windows-x86_64.exe"; do
+            test -f "dist/${name}"
+            test -f "dist/${name}.sha256"
+          done
+          (cd dist && sha256sum -c ./*.sha256)
+
+      - name: Install GitHub CLI
         run: |
           set -euo pipefail
           if command -v gh >/dev/null 2>&1; then
@@ -160,10 +257,9 @@ jobs:
           gh --version
 
       - name: Attach the assets to the GitHub release
-        if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
           version="$VERSION"

@@ -66,7 +66,7 @@ defmodule Muro.FamilyUnheldOnceTest do
     """)
 
     parent = Module.concat(["UnheldOnce#{System.unique_integer([:positive])}"])
-    assert {:ok, src} = Muro.emit_fsm(path, parent)
+    assert {:ok, src} = Muro.emit_file(path, parent)
     refute src =~ "def close_keys(state)"
     assert src =~ "0 => {:released, nil, :open}"
     assert src =~ "once_met?(st"
@@ -347,7 +347,7 @@ defmodule Muro.FamilyUnheldOnceTest do
 
     path = write_tmp("one-way.muro", src)
     parent = Module.concat(["UnheldOneWay#{System.unique_integer([:positive])}"])
-    assert {:ok, code} = Muro.emit_fsm(path, parent)
+    assert {:ok, code} = Muro.emit_file(path, parent)
     {_mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
     assert unexpected_warnings(diags) == []
     disp = Module.concat(parent, Rollout)
@@ -369,7 +369,7 @@ defmodule Muro.FamilyUnheldOnceTest do
       """)
 
     parent = Module.concat(["UnheldPlain#{System.unique_integer([:positive])}"])
-    assert {:ok, code} = Muro.emit_fsm(path, parent)
+    assert {:ok, code} = Muro.emit_file(path, parent)
     refute code =~ "def close_keys(state)"
     {_mods, diags} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
     assert unexpected_warnings(diags) == []

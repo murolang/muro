@@ -1,0 +1,18 @@
+-- Values for the Core Erlang semantics.
+-- The term universe is BVal from the BEAM lowering runtime, so a value
+-- here is the same value the lowered book evaluates.
+-- An environment is a list. Index 0 is the most recently bound value.
+import "../lib/muro/beam/runtime.muro"
+
+data Env : Type where
+  env_nil : Env
+  env_cons : Π (+ v : BVal) → Π (+ rest : Env) → Env
+
+def env_get : run Π (+ env : Env) → Π (i : Nat) → BVal :=
+  λ (+ env : Env) → λ (i : Nat) →
+    match env motive (λ _ → BVal)
+      | env_nil => b_err "unbound"
+      | env_cons v rest =>
+        (match i motive (λ _ → BVal)
+          | 0 => v
+          | suc j => env_get rest j)

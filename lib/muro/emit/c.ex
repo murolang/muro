@@ -1291,7 +1291,8 @@ defmodule Muro.Emit.C do
     case const_word_shift(k, op, args) do
       {:ok, x, n} ->
         with {:ok, {pre, ex, _lay, st}} <- emit_ir(x, env, st, "void *") do
-          {:ok, {pre, shift_const_c(k, op, ex, n), k, st}}
+          {more, expr, st} = shift_const_c(k, op, ex, n, st)
+          {:ok, {squash([pre, more]), expr, k, st}}
         end
 
       :no ->
@@ -2880,15 +2881,16 @@ defmodule Muro.Emit.C do
 
   defp const_word_shift(_, _, _), do: :no
 
-  defp shift_const_c(:i64, :shr, x, 0), do: "(#{x})"
+  defp shift_const_c(:i64, :shr, x, 0, st), do: {"", "(#{x})", st}
 
-  defp shift_const_c(:i64, :shr, x, n) when is_integer(n) and n > 0 and n < 64 do
+  defp shift_const_c(:i64, :shr, x, n, st) when is_integer(n) and n > 0 and n < 64 do
     fill = 64 - n
-
-    "(int64_t)(((uint64_t)(#{x}) >> #{n}) | ((UINT64_C(0) - ((uint64_t)(#{x}) >> 63)) << #{fill}))"
+    {u, st} = news(st)
+    pre = "uint64_t #{u} = (uint64_t)(#{x});\n"
+    {pre, "(int64_t)((#{u} >> #{n}) | ((UINT64_C(0) - (#{u} >> 63)) << #{fill}))", st}
   end
 
-  defp shift_const_c(k, op, x, n), do: shift_in(k, op, x, Integer.to_string(n))
+  defp shift_const_c(k, op, x, n, st), do: {"", shift_in(k, op, x, Integer.to_string(n)), st}
 
   defp cast_c(:u8, x), do: "(uint8_t)(uint64_t)(#{x})"
   defp cast_c(:u32, x), do: "(uint32_t)(uint64_t)(#{x})"

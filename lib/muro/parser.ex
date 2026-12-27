@@ -113,7 +113,9 @@ defmodule Muro.Parser do
     "lam" => :lam,
     "matchEmpty" => :match_empty,
     "match" => :match,
-    "rewrite" => :rewrite
+    "rewrite" => :rewrite,
+    "coe" => :coe,
+    "hcom" => :hcom
   }
 
   def parse(src) when is_binary(src) do
@@ -910,7 +912,7 @@ defmodule Muro.Parser do
   defp take_mult(_), do: :error
 
   defp close_mult(mult, more) do
-    if more == "" or not ident_char?(String.first(more)),
+    if more == "" or not ident_char?(more),
       do: {:ok, mult, more},
       else: :error
   end
@@ -2735,6 +2737,9 @@ defmodule Muro.Parser do
       word_kw?(s, "boolean") ->
         {:ok, {:boolean}, after_kw(s, "boolean")}
 
+      word_kw?(s, "string") ->
+        {:ok, {:text}, after_kw(s, "string")}
+
       word_kw?(s, "integer") ->
         parse_repr_integer(s)
 
@@ -2800,7 +2805,9 @@ defmodule Muro.Parser do
   end
 
   # `decimal 3` counts units of 10^-3. `decimal string 3` is the string form.
-  # The scale is a numeral. The bound is the same one an integer takes.
+  # The scale is a numeral. `rounded` is the host-number reading, and it
+  # comes after the scale and before the bound. The bound is the same one
+  # an integer takes.
   defp parse_repr_decimal(s) do
     rest = after_kw(s, "decimal")
     looked = skip(rest)
@@ -2838,13 +2845,72 @@ defmodule Muro.Parser do
 
   defp parse_repr_scale(rest, tag) do
     with {:ok, scale, tail} <- parse_numeral(rest) do
-      case parse_repr_bound_only(tail) do
-        {:ok, nil, after_b} -> {:ok, {tag, scale, :cap}, after_b}
-        {:ok, bound, after_b} -> {:ok, {tag, scale, bound}, after_b}
-        {:error, _} = err -> err
+      {mode, after_mode} = take_repr_rounded(tail)
+
+      case rounded_on_string(tag, mode, tail) do
+        {:error, _} = err ->
+          err
+
+        :ok ->
+          case parse_repr_bound_only(after_mode) do
+            {:ok, bound, after_b} ->
+              case rounded_after_bound(tag, mode, bound, after_b) do
+                :ok -> {:ok, decimal_ast(tag, scale, bound || :cap, mode), after_b}
+                {:error, _} = err -> err
+              end
+
+            {:error, _} = err ->
+              err
+          end
       end
     end
   end
+
+  # `rounded` is a word of `decimal`, in the same place `wide` is a word of
+  # the bound: after the scale. A second `rounded`, or one after the bound,
+  # is an error here so the message names the word.
+  defp take_repr_rounded(rest) do
+    looked = skip(rest)
+
+    if word_kw?(looked, "rounded") do
+      {:rounded, after_kw(looked, "rounded")}
+    else
+      {:exact, rest}
+    end
+  end
+
+  defp rounded_on_string(:decimal_string, :rounded, tail),
+    do: {:error, err(skip(tail), "rounded is for a host number; a decimal string is exact")}
+
+  defp rounded_on_string(_tag, _mode, _tail), do: :ok
+
+  defp rounded_after_bound(tag, mode, bound, after_b) do
+    looked = skip(after_b)
+
+    cond do
+      not word_kw?(looked, "rounded") ->
+        :ok
+
+      tag == :decimal_string ->
+        {:error, err(looked, "rounded is for a host number; a decimal string is exact")}
+
+      mode == :rounded ->
+        {:error, err(looked, "rounded is written once, after the scale")}
+
+      bound == :wide ->
+        {:error, err(looked, "rounded comes before wide")}
+
+      match?({:to, _}, bound) ->
+        {:error, err(looked, "rounded comes before to")}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp decimal_ast(:decimal, scale, bound, :exact), do: {:decimal, scale, bound}
+  defp decimal_ast(:decimal, scale, bound, :rounded), do: {:decimal_rounded, scale, bound}
+  defp decimal_ast(:decimal_string, scale, bound, :exact), do: {:decimal_string, scale, bound}
 
   # No bound returns the unskipped rest, so `integer else 0` is unchanged.
   defp parse_repr_bound(rest, tag) do
@@ -5638,7 +5704,7 @@ defmodule Muro.Parser do
 
   defp ident_continue?(s, w) do
     rest = after_kw(s, w)
-    rest != "" and ident_char?(String.first(rest)) and not String.starts_with?(rest, "->")
+    rest != "" and ident_char?(rest) and not String.starts_with?(rest, "->")
   end
 
   # Pratt-ish: apps are juxtaposition, arrows bind looser via Π/λ.
@@ -5688,6 +5754,14 @@ defmodule Muro.Parser do
              {:ok, right, rest} <- parse_term(skip(rest), 11) do
           push_span(start_loc, 2)
           parse_infix(rest, {:bisim, left, right}, min_bp, start_loc)
+        end
+
+      has_prefix?(s0, "@") and min_bp <= 20 ->
+        rest = after_kw(s0, "@")
+
+        with {:ok, arg, rest} <- parse_atom(skip(rest)) do
+          push_span(start_loc, 2)
+          parse_infix(rest, {:papp, left, arg}, min_bp, start_loc)
         end
 
       starts_atom?(s0) and min_bp <= 20 and not ctor_decl_start?(s, s0) and
@@ -5745,7 +5819,7 @@ defmodule Muro.Parser do
     end
   end
 
-  defp bisim_tok?(s), do: has_prefix?(s, "~") and not ident_char?(after_kw(s, "~"))
+  defp bisim_tok?(s), do: has_prefix?(s, "~")
 
   defp eat_bisim(s) do
     if bisim_tok?(s), do: {:ok, after_kw(s, "~")}, else: {:error, "expected ~"}
@@ -5984,6 +6058,12 @@ defmodule Muro.Parser do
 
       :rewrite ->
         parse_rwt(s)
+
+      :coe ->
+        parse_coe(s)
+
+      :hcom ->
+        parse_hcom(s)
     end
   end
 
@@ -6621,6 +6701,75 @@ defmodule Muro.Parser do
     end
   end
 
+  defp parse_ivl_line(s) do
+    with {:ok, rest} <- tok(skip(s), "("),
+         {:ok, rest} <- req_lam(skip(rest)),
+         {:ok, x, rest} <- parse_ivl_binder(skip(rest)),
+         {:ok, rest} <- either_tok(skip(rest), Words.arrow_words()),
+         {:ok, body, rest} <- parse_term(skip(rest), 0),
+         {:ok, rest} <- tok(skip(rest), ")") do
+      {:ok, x, body, rest}
+    end
+  end
+
+  defp req_lam(s) do
+    cond do
+      word_kw?(s, "λ") -> {:ok, after_kw(s, "λ")}
+      word_kw?(s, "lam") -> {:ok, after_kw(s, "lam")}
+      true -> {:error, err(s, "expected λ")}
+    end
+  end
+
+  defp parse_ivl_binder(s) do
+    s = skip(s)
+
+    if has_prefix?(s, "(") do
+      with {:ok, rest} <- tok(s, "("),
+           {:ok, x, rest} <- ident(skip(rest)),
+           {:ok, rest} <- tok(skip(rest), ":"),
+           {:ok, rest} <- parse_ivl_sort(skip(rest)),
+           {:ok, rest} <- tok(skip(rest), ")") do
+        {:ok, x, rest}
+      end
+    else
+      ident(s)
+    end
+  end
+
+  defp parse_ivl_sort(s) do
+    case ident(s) do
+      {:ok, "I", rest} -> {:ok, rest}
+      _ -> {:error, err(s, "expected I")}
+    end
+  end
+
+  defp parse_coe(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "coe"),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, s1, rest} <- parse_atom(skip(rest)),
+         {:ok, i, a, rest} <- parse_ivl_line(rest),
+         {:ok, e, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:coe, r, s1, i, a, e}, 4, rest)
+    end
+  end
+
+  defp parse_hcom(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "hcom"),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, s1, rest} <- parse_atom(skip(rest)),
+         {:ok, j, a, rest} <- parse_ivl_line(rest),
+         {:ok, x, rest} <- parse_atom(skip(rest)),
+         {:ok, k0, u0, rest} <- parse_ivl_line(rest),
+         {:ok, k1, u1, rest} <- parse_ivl_line(rest),
+         {:ok, jc, c, rest} <- parse_ivl_line(rest) do
+      ok_node(loc, {:hcom, r, s1, j, a, x, k0, u0, k1, u1, jc, c}, 7, rest)
+    end
+  end
+
   defp fst_sugar(e), do: {:letp, e, "a", "b", {:var, "a"}}
   defp snd_sugar(e), do: {:letp, e, "a", "b", {:var, "b"}}
 
@@ -6642,7 +6791,7 @@ defmodule Muro.Parser do
     end
   end
 
-  # Written `{a ≡ b : ty}`, stored with the type first.
+  # Written `{a ≡ b : ty}` or `{a ≡ b : (i : I) → ty}`, stored with the type first.
   defp parse_idt(s) do
     loc = here(skip(s))
 
@@ -6650,11 +6799,38 @@ defmodule Muro.Parser do
          {:ok, a, rest} <- parse_term(skip(rest), 0),
          {:ok, rest} <- either_tok(skip(rest), Words.equiv_words()),
          {:ok, b, rest} <- parse_term(skip(rest), 0),
+         {:ok, rest} <- tok(skip(rest), ":") do
+      case try_path_binder(skip(rest)) do
+        {:ok, x, rest} ->
+          with {:ok, ty, rest} <- parse_term(skip(rest), 0),
+               {:ok, rest} <- tok(skip(rest), "}") do
+            push_idt(loc)
+            {:ok, {:pathp, x, ty, a, b}, rest}
+          end
+
+        :none ->
+          with {:ok, ty, rest} <- parse_term(skip(rest), 0),
+               {:ok, rest} <- tok(skip(rest), "}") do
+            push_idt(loc)
+            {:ok, {:idt, ty, a, b}, rest}
+          end
+      end
+    end
+  end
+
+  @ivl_sort "I"
+
+  defp try_path_binder(s) do
+    with {:ok, rest} <- tok(s, "("),
+         {:ok, x, rest} <- ident(skip(rest)),
          {:ok, rest} <- tok(skip(rest), ":"),
-         {:ok, ty, rest} <- parse_term(skip(rest), 0),
-         {:ok, rest} <- tok(skip(rest), "}") do
-      push_idt(loc)
-      {:ok, {:idt, ty, a, b}, rest}
+         {:ok, sort, rest} <- ident(skip(rest)),
+         true <- sort == @ivl_sort,
+         {:ok, rest} <- tok(skip(rest), ")"),
+         {:ok, rest} <- either_tok(skip(rest), Words.arrow_words()) do
+      {:ok, x, rest}
+    else
+      _ -> :none
     end
   end
 
@@ -6716,7 +6892,7 @@ defmodule Muro.Parser do
     if has_prefix?(s, w) do
       rest = after_kw(s, w)
 
-      if rest == "" or not ident_char?(String.first(rest)) do
+      if rest == "" or not ident_char?(rest) do
         {:ok, rest}
       else
         {:error, err(s, "expected #{w}")}
@@ -6755,11 +6931,10 @@ defmodule Muro.Parser do
   defp take_ident(s, acc), do: {acc, s}
 
   defp ident_char?(nil), do: false
+  defp ident_char?(""), do: false
 
-  defp ident_char?(<<c>>),
+  defp ident_char?(<<c, _::binary>>),
     do: c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c == ?- or c == ?'
-
-  defp ident_char?(s) when is_binary(s), do: ident_char?(String.first(s))
 
   defp first_char(<<c, _::binary>>), do: c
   defp first_char(_), do: nil

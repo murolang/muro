@@ -22,6 +22,12 @@ defmodule Muro.EmitShiftConstTest do
   def shr0 : run Π (x : I64) → I64 :=
     λ (x : I64) → shri x 0
 
+  def bumpI : run Π (x : I64) → I64 :=
+    λ (x : I64) → addi x (toI64 1)
+
+  def shrCall : run Π (x : I64) → I64 :=
+    λ (x : I64) → shri (bumpI x) 1
+
   def openSh : run Π (x : U32) → Π (n : Nat) → U32 :=
     λ (x : U32) → λ (n : Nat) → shli x n
 
@@ -32,7 +38,7 @@ defmodule Muro.EmitShiftConstTest do
     λ (x : I64) → shri x 64
   """
 
-  @const ~w(shl31 shr7 shr1 shr63 shlI shr0)
+  @const ~w(shl31 shr7 shr1 shr63 shlI shr0 shrCall)
   @tested ~w(openSh oob32 oobI)
 
   test "a closed shift below the width emits no width test" do
@@ -47,6 +53,7 @@ defmodule Muro.EmitShiftConstTest do
 
     assert c_fun(src, "shr1") =~ "UINT64_C(0)"
     assert c_fun(src, "shr0") =~ "return (x);"
+    assert length(String.split(c_fun(src, "shrCall"), "bumpI(")) == 2
 
     for name <- @tested do
       assert c_fun(src, name) =~ "if", name
