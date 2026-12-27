@@ -321,6 +321,25 @@ defmodule Muro.LowerRustVerifiedTest do
     end
   end
 
+  test "rejects or-alternatives the integer slice does not accept, in either order" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { _ | (a, b) => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | Foo { y } => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | Color::Red(v) => 1, 2 => 3 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | true => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { (a, b) | _ => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { Foo { y } | _ => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { Color::Red(v) | _ => 1, 2 => 3 } }",
+      "pub fn f(x: u64) -> u64 { match x { true | _ => 1, 2 => 3, _ => 4 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
   test "wildcard or-pattern drops unreachable arms, matching rustc's reachable behavior" do
     src = """
     pub fn f(x: u64) -> u64 {
