@@ -496,6 +496,212 @@ defmodule Muro.EmitWgslTest do
     assert status == 0, out
   end
 
+  test "a fold let or scalar field that would hide a WGSL name is freshened" do
+    dir = tmp("avoid")
+    assert {:ok, _paths} = emit_src(avoid_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    clamp = read!.("clampMM")
+    assert clamp =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert clamp =~ "let max_1 = bitcast<f32>(0x3F800000u);"
+    assert clamp =~ "muro_acc = min(max(muro_acc, min_1), max_1);"
+    refute clamp =~ "let min ="
+    refute clamp =~ "let max ="
+
+    bit = read!.("nameBit")
+    assert bit =~ "let bitcast_1 = bitcast<f32>(0x3F800000u);"
+    assert bit =~ "muro_acc = (muro_acc + (bitcast_1 + bitcast<f32>(0x40000000u)));"
+    refute bit =~ "let bitcast ="
+
+    sel = read!.("nameSel")
+    assert sel =~ "let select_1 = (xs[muro_j] - xs[muro_ix]);"
+
+    assert sel =~
+             "muro_acc = (muro_acc + select(bitcast<f32>(0x3F800000u), select_1, (select_1 < bitcast<f32>(0x00000000u))));"
+
+    refute sel =~ "let select ="
+
+    inv = read!.("nameInv")
+    assert inv =~ "let inverseSqrt_1 = (xs[muro_j] - xs[muro_ix]);"
+
+    assert inv =~
+             "muro_acc = (muro_acc + (inverseSqrt_1 * inverseSqrt(bitcast<f32>(0x40800000u))));"
+
+    refute inv =~ "let inverseSqrt ="
+
+    use_min = read!.("useMin")
+    assert use_min =~ "let min_1 = bitcast<f32>(0x3F800000u);"
+    assert use_min =~ "muro_acc = (muro_acc + min_1);"
+    refute use_min =~ "let min ="
+
+    abs = read!.("nameAbs")
+    assert abs =~ "let abs_1 = bitcast<f32>(0x3F800000u);"
+    assert abs =~ "let clamp_1 = bitcast<f32>(0x00000000u);"
+    assert abs =~ "muro_acc = ((muro_acc + abs_1) + clamp_1);"
+    refute abs =~ "let abs ="
+    refute abs =~ "let clamp ="
+
+    arms = read!.("armMin")
+    assert arms =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert arms =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert arms =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert arms =~ "let min_2 = bitcast<f32>(0x3F800000u);"
+
+    assert arms =~
+             "muro_acc = (muro_acc + select(min(min_2, dy), min(min_1, dx), (dx < dy)));"
+
+    refute arms =~ "let min ="
+
+    pair = read!.("pairMM")
+    assert pair =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert pair =~ "let max_1 = bitcast<f32>(0x3F800000u);"
+    assert pair =~ "muro_acc = min(max(muro_acc, min_1), max_1);"
+
+    flat = read!.("flat2")
+    assert flat =~ "let a = (xs[muro_j] - xs[muro_ix]);"
+    assert flat =~ "let b = (ys[muro_j] - ys[muro_ix]);"
+    assert flat =~ "muro_acc = (muro_acc + ((a * a) + b));"
+    refute text =~ "refused flat2"
+
+    typed = read!.("nameType")
+    assert typed =~ "let type_1 = bitcast<f32>(0x3F800000u);"
+    assert typed =~ "muro_acc = (muro_acc + type_1);"
+    refute typed =~ "let type ="
+    refute typed =~ "let fv ="
+
+    both = read!.("bothMin")
+    assert both =~ "var<storage, read> min_1: array<f32>;"
+    assert both =~ "let min_2 = bitcast<f32>(0x00000000u);"
+    assert both =~ "muro_acc = min(max(muro_acc, min_2), bitcast<f32>(0x3F800000u));"
+    refute both =~ "var<storage, read> min:"
+    refute both =~ "let min ="
+    assert text =~ "pub fn bothMin(gpu: &Gpu, min: &[f32], ys: &[f32])"
+
+    for name <-
+          ~w(clampMM nameBit nameSel nameInv useMin nameAbs armMin pairMM flat2 nameType bothMin) do
+      assert unique_lets?(read!.(name)), "#{name} redeclares a let"
+    end
+
+    as_s = read!.("scAsS")
+    assert as_s =~ "s_s: u32,"
+    assert as_s =~ "s_s_1: u32,"
+
+    assert as_s =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert length(String.split(as_s, "s_s: u32")) == 2
+    assert text =~ "pub fn scAsS(gpu: &Gpu, as_k: f32, s: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(s)],"
+
+    as_fn = read!.("scAsFn")
+
+    assert as_fn =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert text =~ "pub fn scAsFn(gpu: &Gpu, as_k: f32, fn_k: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(fn_k)],"
+
+    fn_s = read!.("scFnS")
+
+    assert fn_s =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert text =~ "pub fn scFnS(gpu: &Gpu, fn_k: f32, s: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(fn_k), f32_word(s)],"
+
+    lone = read!.("scAs")
+    assert lone =~ "s_s: u32,"
+    assert lone =~ "out[muro_ix] = (bitcast<f32>(params.s_s) * xs[muro_ix]);"
+    refute lone =~ "s_s_1"
+    assert text =~ "pub fn scAs(gpu: &Gpu, as_k: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k)],"
+
+    many = read!.("scMany")
+
+    assert many =~ """
+               n: u32,
+               s_s: u32,
+               s_s_1: u32,
+               s_s_2: u32,
+               s_s_3: u32,
+           """
+
+    assert many =~
+             "out[muro_ix] = (((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1)) + (bitcast<f32>(params.s_s_2) + bitcast<f32>(params.s_s_3)));"
+
+    assert text =~ "pub fn scMany(gpu: &Gpu, as_k: f32, fn_k: f32, if_k: f32, s: f32, xs: &[f32])"
+
+    assert text =~
+             "scalars: vec![f32_word(as_k), f32_word(fn_k), f32_word(if_k), f32_word(s)],"
+
+    chain = read!.("scChain")
+    assert chain =~ "s_s: u32,"
+    assert chain =~ "s_s_1: u32,"
+    assert chain =~ "s_s_1_1: u32,"
+
+    assert chain =~
+             "out[muro_ix] = (((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1)) + bitcast<f32>(params.s_s_1_1));"
+
+    assert text =~ "pub fn scChain(gpu: &Gpu, as_k: f32, fn_k: f32, s_1: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(fn_k), f32_word(s_1)],"
+
+    scn = read!.("scN")
+    assert scn =~ "n: u32,"
+    assert scn =~ "s_n: u32,"
+    assert scn =~ "out[muro_ix] = (bitcast<f32>(params.s_n) * xs[muro_ix]);"
+    assert scn =~ "muro_ix >= params.n"
+    assert text =~ "pub fn scN(gpu: &Gpu, n: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(n)],"
+
+    elem = read!.("elemMin")
+    assert elem =~ "out[muro_ix] = min(xs[muro_ix], bitcast<f32>(0x00000000u));"
+    refute elem =~ "let min"
+
+    buf = read!.("bufMin")
+    assert buf =~ "var<storage, read> min_1: array<f32>;"
+    assert buf =~ "out[muro_ix] = min(min_1[muro_ix], bitcast<f32>(0x00000000u));"
+    refute buf =~ "var<storage, read> min:"
+    assert text =~ "pub fn bufMin(gpu: &Gpu, min: &[f32])"
+    assert text =~ "inputs: vec![f32_words(min)],"
+
+    store = read!.("bufStore")
+    assert store =~ "var<storage, read> storage_1: array<u32>;"
+    assert store =~ "out[muro_ix] = (storage_1[muro_ix] + 1u);"
+    refute store =~ "var<storage, read> storage:"
+    assert text =~ "pub fn bufStore(gpu: &Gpu, storage: &[u32])"
+    assert text =~ "inputs: vec![storage.to_vec()],"
+
+    readb = read!.("bufRead")
+    assert readb =~ "var<storage, read> read_1: array<u32>;"
+    assert readb =~ "out[muro_ix] = (read_1[muro_ix] + 1u);"
+    refute readb =~ "var<storage, read> read:"
+    assert text =~ "pub fn bufRead(gpu: &Gpu, read: &[u32])"
+    assert text =~ "inputs: vec![read.to_vec()],"
+
+    kw = read!.("kwRed")
+    assert kw =~ "fn op(a: u32, a_1: u32) -> u32 {\n    return (a + a_1);\n}"
+    refute kw =~ "fn op(a: u32, a: u32)"
+
+    min_red = read!.("minRed")
+    assert min_red =~ "fn op(min_1: u32, max_1: u32) -> u32 {\n    return (min_1 + max_1);\n}"
+    refute min_red =~ "fn op(min: u32, max: u32)"
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
   test "naga validates a gfold2 kernel" do
     dir = tmp("foldnaga")
     assert {:ok, paths} = emit_src(fold_book(), dir)
@@ -950,6 +1156,138 @@ defmodule Muro.EmitWgslTest do
     def hitOut : run Π (-n : Nat) → Π (out : Vec U32 n) → Vec U32 n :=
       λ (-n : Nat) → λ (out : Vec U32 n) →
         gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) out
+    """
+  end
+
+  defp avoid_book do
+    """
+    import "std:gpu.muro"
+
+    def clampMM : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) →
+            (λ (+max : F32) → fmin (fmax acc min) max)
+            (f32 1.0))
+          (f32 0.0)) (f32 0.0)
+
+    def nameBit : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+bitcast : F32) → fadd acc (fadd bitcast (f32 2.0))) (f32 1.0)) (f32 0.0)
+
+    def nameSel : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+select : F32) →
+            fadd acc (match (flt select (f32 0.0)) motive (λ _ → F32)
+              | wtrue => select
+              | wfalse => (f32 1.0)))
+          (fsub xj xi)) (f32 0.0)
+
+    def nameInv : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+inverseSqrt : F32) → fadd acc (fmul inverseSqrt (frsqrt (f32 4.0)))) (fsub xj xi)) (f32 0.0)
+
+    def useMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) → fadd acc min) (f32 1.0)) (f32 0.0)
+
+    def nameAbs : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          let (abs, clamp) = (f32 1.0, f32 0.0) in fadd (fadd acc abs) clamp) (f32 0.0)
+
+    def armMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          ((λ (+dx : F32) →
+            ((λ (+dy : F32) →
+              fadd acc (match (flt dx dy) motive (λ _ → F32)
+                | wtrue => ((λ (+min : F32) → fmin min dx) (f32 0.0))
+                | wfalse => ((λ (+min : F32) → fmin min dy) (f32 1.0))))
+             (fsub yj yi)))
+           (fsub xj xi))) (f32 0.0)
+
+    def pairMM : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          let (min, max) = (f32 0.0, f32 1.0) in fmin (fmax acc min) max) (f32 0.0)
+
+    def flat2 : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (((λ (+a : F32) → λ (+b : F32) → fadd (fmul a a) b) (fsub xj xi)) (fsub yj yi))) (f32 0.0)
+
+    def nameType : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+type : F32) → fadd acc type) (f32 1.0)) (f32 0.0)
+
+    def bothMin : run Π (-n : Nat) → Π (min : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (min : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n min ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) → fmin (fmax acc min) (f32 1.0)) (f32 0.0)) (f32 0.0)
+
+    def scAsS : run Π (+as : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul as x) s) xs
+
+    def scAsFn : run Π (+as : F32) → Π (+fn : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul as x) fn) xs
+
+    def scFnS : run Π (+fn : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+fn : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul fn x) s) xs
+
+    def scAs : run Π (+as : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fmul as x) xs
+
+    def scMany : run Π (+as : F32) → Π (+fn : F32) → Π (+if : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (+if : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd (fmul as x) fn) (fadd if s)) xs
+
+    def scChain : run Π (+as : F32) → Π (+fn : F32) → Π (+s_1 : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (+s_1 : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd (fmul as x) fn) s_1) xs
+
+    def scN : run Π (+n : F32) → Π (-m : Nat) → Π (xs : Vec F32 m) → Vec F32 m :=
+      λ (+n : F32) → λ (-m : Nat) → λ (xs : Vec F32 m) →
+        gmap F32 F32 m (λ (x : F32) → fmul n x) xs
+
+    def elemMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (min : F32) → fmin min (f32 0.0)) xs
+
+    def bufMin : run Π (-n : Nat) → Π (min : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (min : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fmin x (f32 0.0)) min
+
+    def bufStore : run Π (-n : Nat) → Π (storage : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (storage : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) storage
+
+    def bufRead : run Π (-n : Nat) → Π (read : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (read : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) read
+
+    def kwOp : run Monoid U32 :=
+      monoid (λ (fn : U32) → λ (a : U32) → addi fn a) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def kwRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n kwOp xs
+
+    def minOp : run Monoid U32 :=
+      monoid (λ (min : U32) → λ (max : U32) → addi min max) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def minRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n minOp xs
     """
   end
 

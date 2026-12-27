@@ -7,10 +7,13 @@ defmodule Muro.Emit.Wgsl do
   shader. `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2` do the same
   for a scalar `F32` expression: storage is `array<f32>`, and a literal
   is `bitcast<f32>` of the stored bits. `gfold2` is a sequential loop
-  from `j = 0` to `n - 1`. A one-argument lambda applied to a value in
-  that step, including under an operator, and a pair `let` in the step,
-  are WGSL lets, so the right hand side is computed once. Sibling lets
-  take distinct names. Element kernels still inline a pair `let`.
+  from `j = 0` to `n - 1`. A lambda applied to values in that step,
+  including a fully applied curried lambda and a lambda under an
+  operator, and a pair `let`, are WGSL lets, so the right hand side is
+  computed once. Sibling lets take distinct names. A let that would hide
+  a predeclared WGSL name is freshened. Element kernels still inline a
+  pair `let`. Scalar uniform fields that would share a name are
+  freshened in source order, and each scalar reads its own word.
   `greduce` and `gscan` of `F32` are refused. `gscan8`
   stays `U8`. The host crate (`Muro.Emit.WgslHost`) binds that shader
   to the `device` session. Anything outside the fragment is a comment
@@ -643,20 +646,19 @@ defmodule Muro.Emit.Wgsl do
 
   defp op_src(%{monoid: {lam, _ident}, elem: elem}, host, defs) do
     with {:ok, px, py, body} <- two_lam(lam) do
+      {xn, yn} = take_op_names(px, py)
+
       env =
         host
         |> scalar_env(defs)
-        |> Map.put(px, {:word, wgsl_ident(px, "a"), elem})
-        |> Map.put(py, {:word, wgsl_ident(py, "b"), elem})
+        |> Map.put(px, {:word, xn, elem})
+        |> Map.put(py, {:word, yn, elem})
 
       case compile(body, env) do
         {:ok, expr, ^elem} ->
-          px = wgsl_ident(px, "a")
-          py = wgsl_ident(py, "b")
-
           {:ok,
            """
-           fn op(#{px}: u32, #{py}: u32) -> u32 {
+           fn op(#{xn}: u32, #{yn}: u32) -> u32 {
                return #{mask(expr, elem)};
            }
            """}
@@ -804,27 +806,33 @@ defmodule Muro.Emit.Wgsl do
   defp load_at(buf, _, ix, env), do: "#{buf_name(buf, env)}[#{ix}]"
 
   defp fold_taken(names) do
-    reserved = ~w(muro_acc muro_j muro_ix muro_g params out group lid main)
-
     names
     |> Enum.filter(&is_binary/1)
-    |> Enum.concat(reserved)
-    |> MapSet.new()
+    |> Enum.reduce(decl_taken(), &MapSet.put(&2, &1))
   end
 
-  # A one-argument lambda applied to a value, and a pair let, are WGSL
-  # lets anywhere in the step. `:taken` threads through sibling subtrees
-  # and is the only binding that escapes a subtree: a name introduced
-  # under an argument is not in scope beside it. Each use reads the let
-  # that binder owns. Element kernels do not use this function.
-  defp fold_compile({:app, {:lam, _, _, x, body}, arg}, env) do
-    with {:ok, al, ae, ak, taken} <- fold_compile(arg, env) do
-      {xn, env} = take_fold_name(x, Map.put(env, :taken, taken))
-      env = Map.put(env, x, {:word, xn, ak})
+  # A lambda applied to values, including a fully applied curried
+  # lambda, and a pair let, are WGSL lets anywhere in the step.
+  # `:taken` threads through sibling subtrees and is the only binding
+  # that escapes a subtree: a name introduced under an argument is not
+  # in scope beside it. Each use reads the let that binder owns.
+  # Element kernels do not use this function. They inline.
+  defp fold_compile({:app, _, _} = app, env) do
+    case spine(app) do
+      {"fin32", _} ->
+        fold_leaf(app, env)
 
-      with {:ok, bl, expr, k, taken} <- fold_compile(body, env) do
-        {:ok, al <> "let #{xn} = #{ae};\n" <> bl, expr, k, taken}
-      end
+      {name, []} ->
+        fold_compile({:var, name}, env)
+
+      {name, args} when is_binary(name) ->
+        fold_inline(name, args, env)
+
+      _ ->
+        case curry_binds(app) do
+          {:ok, body, binds} -> fold_bound(binds, body, env)
+          :error -> {:error, "non-scalar body is outside the U32 fragment"}
+        end
     end
   end
 
@@ -911,9 +919,6 @@ defmodule Muro.Emit.Wgsl do
       {:mwbool, scrut, _mv, _mot, branches} ->
         fold_match(scrut, branches, env)
 
-      {:app, _, _} = app ->
-        fold_app(app, env)
-
       _ ->
         {:error, "non-scalar body is outside the U32 fragment"}
     end
@@ -970,19 +975,42 @@ defmodule Muro.Emit.Wgsl do
     end
   end
 
-  defp fold_app(app, env) do
-    case spine(app) do
-      {"fin32", _} ->
-        fold_leaf(app, env)
+  # Left-associated applications of nested lambdas, outer binder first.
+  # A partial application is not a scalar. The body compile reports that.
+  defp curry_binds(app) do
+    case collect_apps(app, []) do
+      {{:lam, _, _, _, _} = lam, args} -> bind_lams(lam, args)
+      _ -> :error
+    end
+  end
 
-      {name, []} ->
-        fold_compile({:var, name}, env)
+  defp collect_apps({:app, fun, arg}, acc), do: collect_apps(fun, [arg | acc])
+  defp collect_apps(head, acc), do: {head, acc}
 
-      {name, args} when is_binary(name) ->
-        fold_inline(name, args, env)
+  defp bind_lams({:lam, _, _, name, body}, [arg | rest]) do
+    case bind_lams(body, rest) do
+      {:ok, inner, binds} -> {:ok, inner, [{name, arg} | binds]}
+      :error -> :error
+    end
+  end
 
-      _ ->
-        {:error, "non-scalar body is outside the U32 fragment"}
+  defp bind_lams(body, []), do: {:ok, body, []}
+  defp bind_lams(_, _), do: :error
+
+  defp fold_bound([], body, env), do: fold_compile(body, env)
+
+  defp fold_bound([{name, arg} | rest], body, env) do
+    with {:ok, al, ae, ak, taken} <- fold_compile(arg, env) do
+      {xn, env} = take_fold_name(name, Map.put(env, :taken, taken))
+      env = Map.put(env, name, {:word, xn, ak})
+
+      case fold_bound(rest, body, env) do
+        {:ok, bl, expr, k, taken} ->
+          {:ok, al <> "let #{xn} = #{ae};\n" <> bl, expr, k, taken}
+
+        other ->
+          other
+      end
     end
   end
 
@@ -1277,9 +1305,12 @@ defmodule Muro.Emit.Wgsl do
   defp param_fields(host, identity?) do
     base = [{"n", :n}]
     base = if identity?, do: base ++ [{"identity", :identity}], else: base
+    renames = scalar_renames(host.scalars)
 
     scalars =
-      Enum.map(host.scalars, fn {name, _} -> {"s_#{wgsl_ident(name, "s")}", {:scalar, name}} end)
+      Enum.map(host.scalars, fn {name, _} ->
+        {Map.fetch!(renames, name), {:scalar, name}}
+      end)
 
     pad(base ++ scalars)
   end
@@ -1314,15 +1345,32 @@ defmodule Muro.Emit.Wgsl do
   end
 
   defp scalar_env(host, defs) do
+    renames = scalar_renames(host.scalars)
+
     host.scalars
     |> Map.new(fn {name, k} ->
-      slot = "params.s_#{wgsl_ident(name, "s")}"
+      slot = "params.#{Map.fetch!(renames, name)}"
       expr = if k == :f32, do: "bitcast<f32>(#{slot})", else: slot
       {name, {:word, expr, k}}
     end)
     |> Map.put(:defs, defs)
     |> Map.put(:stack, [])
     |> Map.put(:clone_counter, :counters.new(1, [:atomics]))
+  end
+
+  # One field per scalar, in source order. The host uploads that order.
+  # `n`, `identity`, and the padding names stay reserved. Two scalars
+  # that would print one spelling, such as a keyword and `s`, get a suffix.
+  defp scalar_renames(scalars) do
+    taken = MapSet.new(~w(n identity _pad0 _pad1 _pad2))
+
+    {pairs, _} =
+      Enum.map_reduce(scalars, taken, fn {name, _kind}, acc ->
+        fresh = fresh_fold("s_#{wgsl_ident(name, "s")}", 0, acc)
+        {{name, fresh}, MapSet.put(acc, fresh)}
+      end)
+
+    Map.new(pairs)
   end
 
   defp shift_helpers(%{shr: shr, shl: shl}) do
@@ -2793,14 +2841,87 @@ defmodule Muro.Emit.Wgsl do
     group lid muro_g muro_ix muro_acc muro_j
   )
 
+  # WGSL reserved words and predeclared names (naga 31.0.1). A fold let,
+  # a storage binding, or a reduce parameter that uses one is freshened.
+  # A keyword in @wgsl_kw still falls back through wgsl_ident first.
+  # Scalar fields are struct members and are not in this set.
+  @wgsl_avoid ~w(
+    alias break case const const_assert continue continuing default diagnostic discard
+    else enable false fn for if let loop override requires return struct switch true
+    var while NULL Self abstract active alignas alignof as asm asm_fragment async
+    attribute auto await become cast catch class co_await co_return co_yield coherent
+    column_major common compile compile_fragment concept const_cast consteval constexpr
+    constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast
+    enum explicit export extends extern external fallthrough filter final finally
+    friend from fxgroup get goto groupshared highp impl implements import inline
+    instanceof interface layout lowp macro macro_rules match mediump meta mod module
+    move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent
+    noncoherent noperspective null nullptr of operator package packoffset partition
+    pass patch pixelfragment precise precision premerge priv protected pub public
+    readonly ref regardless register reinterpret_cast require resource restrict self
+    set shared sizeof smooth snorm static static_assert static_cast std subroutine
+    super target template this thread_local throw trait try type typedef typeid
+    typename typeof union unless unorm unsafe unsized use using varying virtual
+    volatile wgsl where with writeonly yield bool i32 u32 f32 f16 array atomic vec2
+    vec3 vec4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3 mat3x4 mat4x2 mat4x3 mat4x4 ptr
+    sampler sampler_comparison texture_1d texture_2d texture_2d_array texture_3d
+    texture_cube texture_cube_array texture_multisampled_2d
+    texture_depth_multisampled_2d texture_external texture_storage_1d
+    texture_storage_2d texture_storage_2d_array texture_storage_3d texture_depth_2d
+    texture_depth_2d_array texture_depth_cube texture_depth_cube_array read write
+    read_write function private workgroup uniform storage rgba8unorm rgba8snorm
+    rgba8uint rgba8sint rgba16unorm rgba16snorm rgba16uint rgba16sint rgba16float
+    rg8unorm rg8snorm rg8uint rg8sint rg16unorm rg16snorm rg16uint rg16sint rg16float
+    r32uint r32sint r32float rg32uint rg32sint rg32float rgba32uint rgba32sint
+    rgba32float bgra8unorm r8unorm r8snorm r8uint r8sint r16unorm r16snorm r16uint
+    r16sint r16float rgb10a2unorm rgb10a2uint rg11b10ufloat bitcast all any select
+    arrayLength abs acos acosh asin asinh atan atanh atan2 ceil clamp cos cosh
+    countLeadingZeros countOneBits countTrailingZeros cross degrees determinant
+    distance dot dot4U8Packed dot4I8Packed exp exp2 extractBits faceForward
+    firstLeadingBit firstTrailingBit floor fma fract frexp insertBits inverseSqrt ldexp
+    length log log2 max min mix modf normalize pow quantizeToF16 radians reflect
+    refract reverseBits round saturate sign sin sinh smoothstep sqrt step tan tanh
+    transpose trunc dpdx dpdxCoarse dpdxFine dpdy dpdyCoarse dpdyFine fwidth
+    fwidthCoarse fwidthFine textureDimensions textureGather textureGatherCompare
+    textureLoad textureNumLayers textureNumLevels textureNumSamples textureSample
+    textureSampleBias textureSampleCompare textureSampleCompareLevel textureSampleGrad
+    textureSampleLevel textureSampleBaseClampToEdge textureStore atomicLoad atomicStore
+    atomicAdd atomicSub atomicMax atomicMin atomicAnd atomicOr atomicXor atomicExchange
+    atomicCompareExchangeWeak pack4x8snorm pack4x8unorm pack4xI8 pack4xU8 pack4xI8Clamp
+    pack4xU8Clamp pack2x16snorm pack2x16unorm pack2x16float unpack4x8snorm
+    unpack4x8unorm unpack4xI8 unpack4xU8 unpack2x16snorm unpack2x16unorm
+    unpack2x16float storageBarrier textureBarrier workgroupBarrier workgroupUniformLoad
+    subgroupAdd subgroupExclusiveAdd subgroupInclusiveAdd subgroupAll subgroupAnd
+    subgroupAny subgroupBallot subgroupBroadcast subgroupBroadcastFirst subgroupElect
+    subgroupMax subgroupMin subgroupMul subgroupExclusiveMul subgroupInclusiveMul
+    subgroupOr subgroupShuffle subgroupShuffleDown subgroupShuffleUp subgroupShuffleXor
+    subgroupXor quadBroadcast quadSwapDiagonal quadSwapX quadSwapY debugPrintf i64 u64
+    f64 push_constant r64uint
+  )
+
+  defp decl_taken do
+    MapSet.union(MapSet.new(@shader_names), MapSet.new(@wgsl_avoid))
+  end
+
+  # A predeclared name would hide a call or a type the shader writes,
+  # such as `min`, `array`, `storage`, or `read`.
   defp buffer_renames(names) do
     {pairs, _} =
-      Enum.map_reduce(names, MapSet.new(@shader_names), fn name, taken ->
+      Enum.map_reduce(names, decl_taken(), fn name, taken ->
         fresh = fresh_fold(wgsl_buf_raw(name), 0, taken)
         {{name, fresh}, MapSet.put(taken, fresh)}
       end)
 
     Map.new(pairs)
+  end
+
+  # The two parameters of `fn op` are locals of that function. A name
+  # the body calls, or a name the other parameter already took, is freshened.
+  defp take_op_names(px, py) do
+    taken = decl_taken()
+    xn = fresh_fold(wgsl_ident(px, "a"), 0, taken)
+    yn = fresh_fold(wgsl_ident(py, "b"), 0, MapSet.put(taken, xn))
+    {xn, yn}
   end
 
   # The host function keeps the source parameter name. This is only the
