@@ -142,8 +142,8 @@ Effects, returned as data and applied by the explorer (not executed while the ca
 
 - `gen_server:cast/2` and `GenServer.cast/2`.
 - `gen_server:call/2` and `GenServer.call/2`. `call/3` is accepted only when the timeout argument is the literal atom `infinity`. A finite client timeout is refused (`GenServer.call/3 timeout is not supported`).
-- `erlang:'!'/2`, `erlang:send/2`, and `Process.send/2`. `send/3` options are refused.
-- `erlang:send_after/3` (time, destination, message) and `Process.send_after/3` (destination, message, time). `send_after/4` options are refused. The time expression is evaluated. A negative time is `negative timeout`. Any other non-integer time is `unsupported timeout`. The magnitude is ignored: the message may arrive at any later explored point, and it is delivered before a run counts as complete.
+- `erlang:'!'/2`, `erlang:send/2`, and `send/2`. `send/3` options are refused.
+- `erlang:send_after/3` (time, destination, message) and `Process.send_after/3` (destination, message, time). `send_after/4` options are refused. The time expression is evaluated. A negative time is `negative timeout`. Any other non-integer time is `unsupported timeout`. The return value is modeled as `:ok` rather than a timer reference. The magnitude is ignored: the message may arrive at any later explored point, and it is delivered before a run counts as complete.
 - `erlang:self/0`, lowered as a pid token `{:muro_pid, Name}` for the server that is running the callback. On a one-server spec the name is the module atom.
 
 A cast or send to a name or pid that is not one of the spec's servers is a violation (`no server registered as ...`). The same operation aimed at a server that has already stopped is `server NAME is down`. A cast or info that was already in the mailbox when the server stopped is discarded, not that error. `erlang:monitor/2`, `demonitor`, `link`, `unlink`, `receive`, `spawn`, ETS, I/O, the process dictionary, `try`/`catch` in expressions, `fun`, comprehensions / `letrec`, arbitrary `primop`, dynamic or higher-order calls, and any other remote call are refused.

@@ -1965,7 +1965,7 @@ defmodule Muro.Beam.Reader do
       mod == :erlang and fun == :! and arity == 2 ->
         {:ok, :send, args}
 
-      (mod == :erlang or process?) and fun == :send and arity == 2 ->
+      mod == :erlang and fun == :send and arity == 2 ->
         {:ok, :send, args}
 
       mod == :erlang and fun == :send and arity == 3 ->

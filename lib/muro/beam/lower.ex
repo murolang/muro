@@ -576,7 +576,8 @@ defmodule Muro.Beam.Lower do
 
   # -- Private: clauses, patterns, guards -------------------------------------
 
-  defp compile_clauses([], _arg_vars, _env, @bstep_ty, :callback, default_err, ctr) do
+  defp compile_clauses([], _arg_vars, _env, @bstep_ty, kind, default_err, ctr)
+       when kind in [:callback, :callback_fx, :callback_step] do
     {step_term(0, err_term(default_err)), ctr}
   end
 
@@ -1328,7 +1329,7 @@ defmodule Muro.Beam.Lower do
          uses_effects?: Enum.any?(metas1, fn {_, meta} -> meta.effect? end),
          suspends?: Enum.any?(metas1, fn {_, meta} -> meta.sync? end),
          passes_self?: Enum.any?(self_params, fn {_, self?} -> self? end),
-         may_extended?: any_extended?(Enum.map(roles1, &elem(&1, 1)) ++ Map.values(helpers1)),
+         may_extended?: any_extended?(roles1, helpers1),
          self_params: self_params,
          named_book: named_book,
          user_defs: user_defs,
@@ -1371,6 +1372,7 @@ defmodule Muro.Beam.Lower do
 
   defp lower_callback_fx(fn_ir, def_name, arity, pass_self?) do
     {arg_vars, env, lams} = callback_frame(fn_ir, arity, pass_self?)
+    Process.put(:muro_beam_clause, 0)
 
     {body, _} =
       compile_clauses(
@@ -1730,31 +1732,97 @@ defmodule Muro.Beam.Lower do
 
   defp inline_child(other, _helpers, _metas, _stack), do: other
 
-  defp any_extended?(fn_irs) do
-    Enum.any?(fn_irs, fn fn_ir ->
+  defp any_extended?(roles, helpers) do
+    Enum.any?(roles, fn {role, fn_ir, _def_name, _arity} ->
       Enum.any?(fn_ir.clauses, fn clause ->
-        extended_node?(clause.body) or extended_node?(clause.guard)
+        extended_tail?(clause.body, role, helpers, MapSet.new(), %{})
       end)
     end)
   end
 
-  defp extended_node?({:tuple, _, [{:atom, _, :noreply}, _, _]}), do: true
-  defp extended_node?({:tuple, _, [{:atom, _, :reply}, _, _, _]}), do: true
-  defp extended_node?({:tuple, _, [{:atom, _, :stop} | _]}), do: true
-
-  defp extended_node?(node) when is_tuple(node) do
-    node |> Tuple.to_list() |> Enum.any?(&extended_child?/1)
+  defp extended_tail?({:let, _loc, [v], rhs, body}, role, helpers, seen, let_env) do
+    extended_tail?(body, role, helpers, seen, Map.put(let_env, v, rhs))
   end
 
-  defp extended_node?(_), do: false
-
-  defp extended_child?(%{body: body, guard: guard}) do
-    extended_node?(body) or extended_node?(guard)
+  defp extended_tail?({:let, _loc, vars, _rhs, body}, role, helpers, seen, let_env) do
+    extended_tail?(body, role, helpers, seen, Map.drop(let_env, vars))
   end
 
-  defp extended_child?(child) when is_tuple(child), do: extended_node?(child)
-  defp extended_child?(child) when is_list(child), do: Enum.any?(child, &extended_child?/1)
-  defp extended_child?(_), do: false
+  defp extended_tail?({:seq, _loc, _e1, e2}, role, helpers, seen, let_env) do
+    extended_tail?(e2, role, helpers, seen, let_env)
+  end
+
+  defp extended_tail?({:values, _loc, [single]}, role, helpers, seen, let_env) do
+    extended_tail?(single, role, helpers, seen, let_env)
+  end
+
+  defp extended_tail?({:case, _loc, _scruts, clauses}, role, helpers, seen, let_env) do
+    Enum.any?(clauses, fn clause ->
+      case clause.body do
+        {:runtime_err, _, _} ->
+          false
+
+        body ->
+          bound = pat_var_names(clause.patterns)
+          extended_tail?(body, role, helpers, seen, Map.drop(let_env, bound))
+      end
+    end)
+  end
+
+  defp extended_tail?({:local_call, _loc, name, args}, role, helpers, seen, _let_env) do
+    key = {name, length(args)}
+
+    if MapSet.member?(seen, key) do
+      false
+    else
+      case Map.get(helpers, key) do
+        nil ->
+          false
+
+        helper ->
+          seen1 = MapSet.put(seen, key)
+
+          Enum.any?(helper.clauses, fn clause ->
+            extended_tail?(clause.body, role, helpers, seen1, %{})
+          end)
+      end
+    end
+  end
+
+  defp extended_tail?({:var, _loc, v}, role, helpers, seen, let_env) do
+    case Map.fetch(let_env, v) do
+      {:ok, rhs} -> extended_tail?(rhs, role, helpers, seen, Map.delete(let_env, v))
+      :error -> false
+    end
+  end
+
+  defp extended_tail?({:tuple, _, [{:atom, _, :reply}, _, _, _]}, :handle_call, _, _, _),
+    do: true
+
+  defp extended_tail?({:tuple, _, [{:atom, _, :stop}, _, _, _]}, :handle_call, _, _, _),
+    do: true
+
+  defp extended_tail?({:tuple, _, [{:atom, _, :stop}, _, _]}, role, _, _, _)
+       when role in [:handle_call, :handle_cast, :handle_info],
+       do: true
+
+  defp extended_tail?({:tuple, _, [{:atom, _, :noreply}, _, _]}, role, _, _, _)
+       when role in [:handle_cast, :handle_info],
+       do: true
+
+  defp extended_tail?(_, _role, _helpers, _seen, _let_env), do: false
+
+  defp pat_var_names(pats) when is_list(pats), do: Enum.flat_map(pats, &pat_var_names/1)
+  defp pat_var_names({:var, _, name}), do: [name]
+  defp pat_var_names({:alias, _, v, p}), do: pat_var_names(v) ++ pat_var_names(p)
+  defp pat_var_names({:cons, _, h, t}), do: pat_var_names(h) ++ pat_var_names(t)
+  defp pat_var_names({:tuple, _, es}), do: pat_var_names(es)
+
+  defp pat_var_names({:map, _, fs}) do
+    Enum.flat_map(fs, fn {:map_field_exact, _, _k, v} -> pat_var_names(v) end)
+  end
+
+  defp pat_var_names(_), do: []
 
   defp helper_meta(key) do
     case Process.get(:muro_beam_helpers) do
@@ -2000,7 +2068,21 @@ defmodule Muro.Beam.Lower do
 
   defp chain_fx([], acc, _env, ctr, produce), do: produce.(Enum.reverse(acc), ctr)
 
+  defp chain_fx([{:var, _, name} = expr | rest], acc, env, ctr, produce) do
+    case Map.fetch(env, name) do
+      {:ok, mvar} ->
+        chain_fx(rest, [mvar | acc], env, ctr, produce)
+
+      :error ->
+        chain_fx_expr(expr, rest, acc, env, ctr, produce)
+    end
+  end
+
   defp chain_fx([expr | rest], acc, env, ctr, produce) do
+    chain_fx_expr(expr, rest, acc, env, ctr, produce)
+  end
+
+  defp chain_fx_expr(expr, rest, acc, env, ctr, produce) do
     {pair, ctr} = lower_fx(expr, env, ctr)
     {vv, ctr} = fresh("vx", ctr)
     {body, ctr} = chain_fx(rest, [vv | acc], env, ctr, produce)

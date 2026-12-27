@@ -60,17 +60,18 @@ defmodule Muro.Beam.Explorer do
   """
   def check(lowered, spec, opts \\ []) when is_map(lowered) and is_map(spec) do
     file = Map.get(spec, :file, Map.get(lowered, :file, "spec"))
+    upgrade_to = Keyword.get(opts, :upgrade_to)
 
     cond do
       is_list(Map.get(spec, :servers)) ->
         {:error,
          "#{file}: spec starts several servers; pass every module .beam to muro lower --from beam"}
 
-      world?(lowered, spec) and upgrade?(spec, opts) ->
+      world?(lowered, spec, upgrade_to) and upgrade?(spec, opts) ->
         {:error,
          "#{file}: hot upgrade with handle_info, timers, timeouts, or effects is not supported"}
 
-      world?(lowered, spec) ->
+      world?(lowered, spec, upgrade_to) ->
         World.check(lowered, spec, opts)
 
       true ->
@@ -78,8 +79,10 @@ defmodule Muro.Beam.Explorer do
     end
   end
 
-  defp world?(lowered, spec) do
-    Lower.needs_world?(lowered) or spec_world?(spec)
+  defp world?(lowered, spec, upgrade_to) do
+    Lower.needs_world?(lowered) or
+      spec_world?(spec) or
+      (is_map(upgrade_to) and Lower.needs_world?(upgrade_to))
   end
 
   defp spec_world?(spec) do

@@ -89,7 +89,7 @@ defmodule Muro.Beam.World do
 
     srvs =
       Map.new(entries, fn e ->
-        {e.name, %{state: nil, mb: [], status: :ready, timeout: nil, alive: false}}
+        {e.name, %{state: nil, mb: [], status: :ready, timeout: nil, alive: false, booted: false}}
       end)
 
     ctx = %{
@@ -149,7 +149,15 @@ defmodule Muro.Beam.World do
             {:error, "#{file}: GenServer.call/2 inside init/1 is not supported"}
 
           {:beam_error, err} ->
-            srv = %{state: {:beam_error, err}, mb: [], status: :ready, timeout: nil, alive: false}
+            srv = %{
+              state: {:beam_error, err},
+              mb: [],
+              status: :ready,
+              timeout: nil,
+              alive: false,
+              booted: true
+            }
+
             conf = put_srv(conf, entry.name, srv)
             step = init_step(ctx, conf, entry, res, [])
 
@@ -157,7 +165,7 @@ defmodule Muro.Beam.World do
              public_state(ctx, conf), cache1}
 
           {:ok, state} ->
-            srv = %{state: state, mb: [], status: :ready, timeout: nil, alive: true}
+            srv = %{state: state, mb: [], status: :ready, timeout: nil, alive: true, booted: true}
             conf = put_srv(conf, entry.name, srv)
 
             case apply_effects(conf, entry.name, res.effects) do
@@ -665,7 +673,13 @@ defmodule Muro.Beam.World do
           {:ok, timeout} ->
             conf2 =
               update_srv(conf1, name, fn srv ->
-                %{srv | state: new_state, status: :ready, timeout: timeout, alive: true}
+                %{
+                  srv
+                  | state: new_state,
+                    status: :ready,
+                    timeout: if(srv.mb == [], do: timeout, else: nil),
+                    alive: true
+                }
               end)
 
             deliver(ctx, conf2, name, outer, res, reply, cache, phase, new_state)
@@ -991,10 +1005,7 @@ defmodule Muro.Beam.World do
 
   defp public_state(%{mode: :multi, order: names}, conf) do
     names
-    |> Enum.filter(fn name ->
-      srv = conf.srvs[name]
-      srv.alive or srv.state != nil
-    end)
+    |> Enum.filter(fn name -> conf.srvs[name].booted end)
     |> Map.new(fn name -> {name, conf.srvs[name].state} end)
   end
 
@@ -1150,10 +1161,6 @@ defmodule Muro.Beam.World do
   defp needs_reply?([]), do: false
   defp needs_reply?([{:call, _, _} | _]), do: false
   defp needs_reply?([{:call, _, _, _} | _]), do: false
-  defp needs_reply?([{:cast, _} | _]), do: false
-  defp needs_reply?([{:cast, _, _} | _]), do: false
-  defp needs_reply?([{:info, _} | _]), do: false
-  defp needs_reply?([{:info, _, _} | _]), do: false
   defp needs_reply?([{:if_reply, _, _, _, _} | _]), do: true
   defp needs_reply?([{:case_reply, _} | _]), do: true
 

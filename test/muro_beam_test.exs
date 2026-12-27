@@ -2976,6 +2976,293 @@ defmodule Muro.BeamTest do
              )
   end
 
+  test "World preserves last_reply across cast and info before if_reply and case_reply", %{
+    tmp: tmp
+  } do
+    info_beam = Path.join(tmp, "info_ok.beam")
+
+    # Single-server World: call -> cast -> if_reply and call -> info -> case_reply.
+    # Also verify a later call overwrites last_reply.
+    assert {:ok, _} =
+             check_src(
+               [info_beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [
+                   c1: [
+                     {:call, :get},
+                     {:cast, :noop},
+                     {:if_reply, 1, [{:info, {:bump, 5}}], [{:info, {:bump, 99}}]},
+                     {:call, :get},
+                     {:info, {:bump, 4}},
+                     {:case_reply, [
+                       {6, [{:call, :get, expect: 10}]},
+                       {_, [{:call, :get, expect: -1}]}
+                     ]}
+                   ]
+                 ],
+                 ensures: fn s -> s == 10 end
+               }
+               """,
+               "reply_across_cast_info.exs"
+             )
+
+    # Multi-server World: addressed call -> cast -> if_reply and info -> case_reply.
+    assert {:ok, _} =
+             check_src(
+               [info_beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :info_ok, init: 1},
+                   b: %{module: :info_ok, init: 10}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :a, :get},
+                     {:cast, :b, :noop},
+                     {:if_reply, 1, [{:info, :a, {:bump, 2}}], []},
+                     {:info, :b, {:bump, 5}},
+                     {:case_reply, [
+                       {1, [{:call, :a, :get, expect: 3}]},
+                       {_, [{:call, :a, :get, expect: -1}]}
+                     ]}
+                   ]
+                 ],
+                 ensures: fn st -> st.a == 3 and st.b == 15 end
+               }
+               """,
+               "multi_reply_across.exs"
+             )
+
+    # Without a prior call, cast/info before if_reply is still a violation.
+    assert {:violation, before_call} =
+             check_src(
+               [info_beam],
+               """
+               %{
+                 module: :info_ok,
+                 init: 1,
+                 clients: [
+                   c1: [
+                     {:cast, :noop},
+                     {:if_reply, 1, [], []}
+                   ]
+                 ]
+               }
+               """,
+               "cast_before_call.exs"
+             )
+
+    assert before_call.reason == "client c1 used if_reply before any call"
+  end
+
+  test "structurally recursive effectful local helpers type-check and preserve effect order", %{
+    tmp: tmp
+  } do
+    erl = Path.join(tmp, "rec_fx.erl")
+
+    File.write!(erl, ~S"""
+    -module(rec_fx).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+
+    handle_cast({fanout, Items, Target}, S) ->
+        notify_all(Items, Target),
+        {noreply, S};
+    handle_cast({ordered, Items, Target}, S) ->
+        notify_ordered(Items, Target),
+        {noreply, S};
+    handle_cast({item, X}, S) ->
+        {noreply, [X | S]}.
+
+    notify_all([], _Target) -> ok;
+    notify_all([H | T], Target) ->
+        gen_server:cast(Target, {item, H}),
+        notify_all(T, Target).
+
+    notify_ordered([], _Target) -> ok;
+    notify_ordered([H | T], Target) ->
+        notify_ordered(T, begin gen_server:cast(Target, {item, {step, H}}), Target end).
+    """)
+
+    {:ok, :rec_fx} =
+      :compile.file(String.to_charlist(erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "rec_fx.beam")
+
+    assert {:ok, muro_src} = Beam.print_muro([beam])
+    assert {:ok, parsed} = Muro.Parser.parse(muro_src)
+    assert :ok == Muro.Check.check_sig(parsed, fuel: Beam.default_fuel())
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   sender: %{module: :rec_fx, init: :ok},
+                   sink: %{module: :rec_fx, init: []}
+                 ],
+                 clients: [
+                   c1: [{:cast, :sender, {:fanout, [1, 2, 3], :sink}}]
+                 ],
+                 ensures: fn st -> st.sink == [3, 2, 1] end
+               }
+               """,
+               "rec_fx_fanout.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   sender: %{module: :rec_fx, init: :ok},
+                   sink: %{module: :rec_fx, init: []}
+                 ],
+                 clients: [
+                   c1: [{:cast, :sender, {:ordered, [:a, :b], :sink}}]
+                 ],
+                 ensures: fn st -> st.sink == [{:step, :b}, {:step, :a}] end
+               }
+               """,
+               "rec_fx_ordered.exs"
+             )
+  end
+
+  test "multi-server public_state keeps stopped servers with nil state visible and hides unbooted servers",
+       %{tmp: tmp} do
+    erl = Path.join(tmp, "nil_stop.erl")
+
+    File.write!(erl, ~S"""
+    -module(nil_stop).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(fail_fx) ->
+        gen_server:cast(missing_srv, boom),
+        {ok, nil};
+    init(S) ->
+        {ok, S}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+
+    handle_cast(halt, _S) -> {stop, normal, nil};
+    handle_cast(noop, S) -> {noreply, S}.
+    """)
+
+    {:ok, :nil_stop} =
+      :compile.file(String.to_charlist(erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "nil_stop.beam")
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :nil_stop, init: nil},
+                   b: %{module: :nil_stop, init: :alive}
+                 ],
+                 clients: [c1: [{:cast, :a, :halt}]],
+                 invariant: fn st -> Map.has_key?(st, :a) and st.a == nil and st.b == :alive end,
+                 ensures: fn st -> Map.has_key?(st, :a) and st.a == nil and st.b == :alive end
+               }
+               """,
+               "nil_stop_ok.exs"
+             )
+
+    # Server `b` has not booted when server `a`'s init effect fails, so `b` stays hidden while `a` is visible.
+    assert {:violation, boot_fail} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   a: %{module: :nil_stop, init: :fail_fx},
+                   b: %{module: :nil_stop, init: :never_booted}
+                 ],
+                 clients: [c1: []]
+               }
+               """,
+               "nil_stop_unbooted.exs"
+             )
+
+    assert boot_fail.reason == "no server registered as :missing_srv"
+    assert boot_fail.final_state == %{a: nil}
+  end
+
+  test "unmatched function_clause in an effectful callback reports no matching clause", %{
+    tmp: tmp
+  } do
+    erl = Path.join(tmp, "stale_clause_fx.erl")
+
+    File.write!(erl, ~S"""
+    -module(stale_clause_fx).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+    init(S) ->
+        erlang:send(self(), hi),
+        {ok, S}.
+
+    handle_call(get, _From, S) -> {reply, S, S}.
+
+    handle_cast(known, S) ->
+        erlang:send(self(), note),
+        {noreply, S}.
+
+    handle_info(_Msg, S) -> {noreply, S}.
+    """)
+
+    {:ok, :stale_clause_fx} =
+      :compile.file(String.to_charlist(erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(tmp)},
+        :return_errors
+      ])
+
+    beam = Path.join(tmp, "stale_clause_fx.beam")
+    {:ok, lowered} = Beam.lower_file(beam)
+
+    assert {:ok, %{value: {:beam_error, "function_clause"}, clause_index: 0, clause: nil}} =
+             Muro.Beam.Lower.eval_cast(lowered, :unknown, 0)
+
+    assert {:violation, report} =
+             check_src(
+               [beam],
+               """
+               %{
+                 module: :stale_clause_fx,
+                 init: 0,
+                 clients: [c1: [{:cast, :unknown}]]
+               }
+               """,
+               "stale_clause_fx.exs"
+             )
+
+    assert report.reason == "handle_cast/2 raised function_clause on :unknown"
+    text = Explorer.format_violation(report)
+    assert text =~ "c1 cast :unknown -> error(function_clause) [no matching clause]"
+  end
+
   defp check_pair(tmp, beam, mod, echo_init, worker_init, client, ensures) do
     check_src(
       [Path.join(tmp, beam)],
