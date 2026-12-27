@@ -853,20 +853,22 @@ defmodule Muro.Emit.JS do
       {:stream, a} ->
         {:ok, strip_ty(a)}
 
-      # `to_db` writes `Stream A` as `ν (wk A, 0)`. The binder is the index.
-      {:nu, {:prod, a, {:var, 0}}} ->
-        {:ok, strip_ty(a)}
-
-      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
-        {:ok, strip_ty(a)}
-
-      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
-        {:ok, strip_ty(a)}
-
-      _ ->
-        :none
+      other ->
+        case stream_nu_elem(other) do
+          {:ok, a} -> {:ok, strip_ty(a)}
+          :error -> :none
+        end
     end
   end
+
+  # `to_db` writes `Stream A` as the 2-tuple `ν (wk A, 0)`. The binder is
+  # the index. A named `ν` is a 3-tuple whose tail is that binder, as a
+  # var or as a def of the same name. The layout walk, the field walk,
+  # and the declaration walk all read these shapes.
+  defp stream_nu_elem({:nu, {:prod, a, {:var, 0}}}), do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:var, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:def, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem(_), do: :error
 
   defp data_app_view(ty, book, seen) do
     case unfold_app(ty, book, seen) do
@@ -1034,7 +1036,16 @@ defmodule Muro.Emit.JS do
   end
 
   defp small_layout_form(ty, book, seen) do
-    case strip_ty(ty) do
+    ty = strip_ty(ty)
+
+    case stream_nu_elem(ty) do
+      {:ok, a} -> join_stream(small_layout(a, book, seen))
+      :error -> small_layout_head(ty, book, seen)
+    end
+  end
+
+  defp small_layout_head(ty, book, seen) do
+    case ty do
       {:word, {:ty, k}, []} when k in [:u8, :u32] ->
         k
 
@@ -1057,16 +1068,6 @@ defmodule Muro.Emit.JS do
       {:stream, a} ->
         join_stream(small_layout(a, book, seen))
 
-      # `to_db` writes `Stream A` as `ν (wk A, 0)`. The binder is the index.
-      {:nu, {:prod, a, {:var, 0}}} ->
-        join_stream(small_layout(a, book, seen))
-
-      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
-        join_stream(small_layout(a, book, seen))
-
-      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
-        join_stream(small_layout(a, book, seen))
-
       {:app, _, _} = app ->
         {head, args} = spine(app, [])
         small_head(head, args, book, seen)
@@ -1080,6 +1081,14 @@ defmodule Muro.Emit.JS do
       _ ->
         :opaque
     end
+  end
+
+  # A head the field walk or the declaration walk does not name can still
+  # be a shape `small_layout/3` reads. Use that layout when it carries a
+  # `U8` or `U32`, so a new weak-head form keeps the host boundary.
+  defp small_when_word(book, ty) do
+    lay = small_layout(ty, book, MapSet.new())
+    if has_small?(lay, book), do: lay, else: :opaque
   end
 
   defp small_head(head, args, book, seen) do
@@ -1345,12 +1354,20 @@ defmodule Muro.Emit.JS do
 
   defp field_form(book, {:stream, a}, subst), do: {:stream, field_lay(book, a, subst)}
 
-  defp field_form(book, {:nu, x, {:prod, a, {:var, x}}}, subst) do
-    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
-    {:stream, field_lay(book, a, next_subst)}
+  defp field_form(book, ty, subst) do
+    case stream_nu_elem(ty) do
+      {:ok, a} ->
+        {:stream, field_lay(book, a, nu_field_subst(ty, subst))}
+
+      :error ->
+        :opaque
+    end
   end
 
-  defp field_form(_book, _ty, _subst), do: :opaque
+  # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
+  # no such name: its element is already weakened.
+  defp nu_field_subst({:nu, x, _body}, subst) when is_binary(x), do: Map.delete(subst, x)
+  defp nu_field_subst(_ty, subst), do: subst
 
   defp field_var(book, name, args, subst) do
     case Map.fetch(subst, name) do
@@ -1397,13 +1414,20 @@ defmodule Muro.Emit.JS do
             lay = small_layout(substituted, book, MapSet.new())
             if has_small?(lay, book), do: lay, else: stuck_param(reduced, subst)
           else
-            field_lay(book, reduced, subst)
+            # `field_lay` names a parameter inside a shape it knows, including
+            # the 2-tuple `ν` of `Stream`. A head it calls opaque is a shape
+            # `small_layout` may still read, and that layout keeps the
+            # `U8` or `U32` boundary.
+            reveal_reduced(field_lay(book, reduced, subst), reduced, book)
           end
         after
           field_depth_leave()
         end
     end
   end
+
+  defp reveal_reduced(:opaque, ty, book), do: small_when_word(book, ty)
+  defp reveal_reduced(lay, _ty, _book), do: lay
 
   defp stuck_param(ty, subst) do
     case spine(strip_ty(ty), []) do
@@ -4058,7 +4082,13 @@ defmodule Muro.Emit.JS do
   end
 
   defp rough_form(book, {:stream, a}, tparams), do: {:stream, rough_lay(book, a, tparams)}
-  defp rough_form(_book, _ty, _tparams), do: :opaque
+
+  defp rough_form(book, ty, tparams) do
+    case stream_nu_elem(ty) do
+      {:ok, a} -> {:stream, rough_lay(book, a, tparams)}
+      :error -> :opaque
+    end
+  end
 
   # A sort-Type parameter stays its name. An index is not a parameter:
   # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
@@ -4099,7 +4129,10 @@ defmodule Muro.Emit.JS do
             lay = small_layout(ty, book, MapSet.new())
             if has_small?(lay, book), do: lay, else: decl_param(reduced, tparams)
           else
-            seal_decl(rough_lay(book, reduced, tparams), book)
+            # Same split as `reduce_field`: a `ν` stream keeps its element,
+            # including a type parameter, and any other opaque weak-head
+            # form falls through to `small_layout`.
+            reveal_reduced(seal_decl(rough_lay(book, reduced, tparams), book), reduced, book)
           end
         after
           field_depth_leave()
