@@ -904,6 +904,99 @@ defmodule Muro.EmitVLiveTest do
     vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "generic scrutinee motives survive a different result, an unused half, and a reused arm name" do
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Map (K : Type) (V : Type) : Type where
+      empty : Map K V
+      cons : K → V → Map K V → Map K V
+
+    def keep : run Π (ys : List Nat) → List Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lcons (toU8 1) lnil, 1)) in
+          match xs motive (λ _ → List Nat)
+            | lnil => ys
+            | lcons _ _ => ys
+
+    def keepMap : run Π (ys : Map Nat U8) → Map Nat U8 :=
+      λ (ys : Map Nat U8) →
+        let (xs, n) = (match wtrue motive (λ _ → Map U8 Nat × Nat)
+                         | wtrue => (empty, 0)
+                         | wfalse => (cons (toU8 1) 2 empty, 1)) in
+          match xs motive (λ _ → Map Nat U8)
+            | empty => ys
+            | cons _ _ _ => ys
+
+    def drop : run Π (ys : List Nat) → List Nat × Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lcons (toU8 1) lnil, 1)) in
+          (ys, n)
+
+    def shadow : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        match k motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc h =>
+              let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                               | wtrue => (lnil, 0)
+                               | wfalse => (lcons (toU8 1) lnil, 1)) in
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons h t => h
+
+    def clear : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        match k motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc h =>
+              let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                               | wtrue => (lnil, 0)
+                               | wfalse => (lcons (toU8 1) lnil, 1)) in
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons x t => x
+    """
+
+    dir = emit_text!("motive_live.muro", text)
+    src = File.read!(Path.join(dir, "motive_live.v"))
+    assert src =~ "MuroPair[List[u8], u64]{"
+    assert src =~ "MuroPair[Map[u8, u64], u64]{"
+    assert src =~ "Cons[u8, u64]{"
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Cons[u64, u8]"
+    refute src =~ "Empty[u64, u8]"
+
+    File.write!(Path.join(dir, "motive_live_test.v"), """
+    module motive_live
+
+    fn test_motives() {
+    \tys := List[u64](Lnil[u64]{})
+    \tassert keep(ys) == ys
+    \tym := Map[u64, u8](Empty[u64, u8]{})
+    \tassert keep_map(ym) == ym
+    \tassert drop(ys) == MuroPair[List[u64], u64]{fst: ys, snd: u64(0)}
+    \tassert shadow(u64(0)) == u8(0)
+    \tassert shadow(u64(1)) == u8(0)
+    \tassert clear(u64(0)) == u8(0)
+    \tassert clear(u64(1)) == u8(0)
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   defp word_shapes do
     binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
     binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]

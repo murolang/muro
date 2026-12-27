@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.29.16
 
 `--backend v` emits recursive and mutually recursive `data` types in a form V accepts (fixing #499). Any constructor field that can reach its enclosing `data` type directly, mutually through other `data` types, or through a pair, `Opt`, stream, or generic type argument is stored as a single-element slice `[]T` boxed through a generated `muro__box[T]` helper and read at `[0]` on match, preserving V's structural equality (`==`) and string formatting (`str()`) for both monomorphic and generic recursive types. Single-constructor recursive types stay `struct` declarations (avoiding invalid V single-variant type-alias matches), sum-type constructor expressions are cast to their declared sum type so `match` and `if` branches type-check consistently across V 0.5.2 and V 0.5.3, and `emit_args`, `emit_let`, `emit_match`, `emit_bunc`, and `Opt` of data preserve expected type arguments. Non-recursive `data` declarations and non-recursive fields keep their unboxed emission. Non-regular generic recursion with growing type arguments along a cycle is refused with `v: non-regular recursive data in <name>`. The page is [V](manual/v.md).
+
+A generic scrutinee keeps the instantiation named by its own constructors when the match that consumes it asks for a different instantiation of the same data type, including a `Map` whose key and value types differ. An unused half of a pair open does not drop that instantiation, so both arms of the generated `if` share one type and no constructor is emitted as a bare `List` or as `List[T]` with `T` out of scope. An arm binder that reuses an outer binder name still recovers the instantiation.
+
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.16. `emit-examples.digest` is regenerated for the headers carrying 0.29.16.
 
 ## 0.29.15
 

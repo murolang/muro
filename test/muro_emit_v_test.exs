@@ -1005,6 +1005,243 @@ defmodule Muro.EmitVTest do
     """)
   end
 
+  @tag timeout: 180_000
+  test "a scrutinee motive wins over a different match result" do
+    # The built list is List U8 and the built map is Map U8 Nat. The
+    # match that consumes them asks for List Nat and Map Nat U8. Those
+    # results must not rebuild the scrutinee.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Map (K : Type) (V : Type) : Type where
+      empty : Map K V
+      cons : K → V → Map K V → Map K V
+
+    def keep : run Π (ys : List Nat) → List Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lcons (toU8 1) lnil, 1)) in
+          match xs motive (λ _ → List Nat)
+            | lnil => ys
+            | lcons _ _ => ys
+
+    def keepMap : run Π (ys : Map Nat U8) → Map Nat U8 :=
+      λ (ys : Map Nat U8) →
+        let (xs, n) = (match wtrue motive (λ _ → Map U8 Nat × Nat)
+                         | wtrue => (empty, 0)
+                         | wfalse => (cons (toU8 1) 2 empty, 1)) in
+          match xs motive (λ _ → Map Nat U8)
+            | empty => ys
+            | cons _ _ _ => ys
+    """
+
+    assert {:ok, _} = load_text("motive_keep.muro", text)
+    src = render_text!("motive_keep.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lcons[u8]{muro__f_0: u8(1), muro__f_1: muro__box(List[u8](Lnil[u8]{}))}), snd: u64(1)}"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+
+    assert src =~
+             "MuroPair[Map[u8, u64], u64]{fst: Map[u8, u64](Empty[u8, u64]{}), snd: u64(0)}"
+
+    assert src =~
+             "Cons[u8, u64]{muro__f_0_2: u8(1), muro__f_1_2: u64(2), muro__f_2: muro__box(Map[u8, u64](Empty[u8, u64]{}))}"
+
+    assert src =~ "Empty[u8, u64] {"
+    assert src =~ "Cons[u8, u64] {"
+    assert times(src, "MuroPair[Map[u8, u64], u64]{") == 2
+
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil[u64]"
+    refute src =~ "Lcons[u64]"
+    refute src =~ "Cons[u64, u8]"
+    refute src =~ "Empty[u64, u8]"
+    refute src =~ "Map[u64, u8](Empty"
+    refute src =~ "Map[u64, u8](Cons"
+
+    v_run!(src, "motive_keep.muro", """
+    \tys := List[u64](Lnil[u64]{})
+    \tassert keep(ys) == ys
+    \tym := Map[u64, u8](Empty[u64, u8]{})
+    \tassert keep_map(ym) == ym
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "an unused pair-open half keeps a motive that is not the u8 placeholder" do
+    # `xs` is unused, so the body cannot name List U8. The scrutinee
+    # motive is that type. Opt U8 would not show it: wnone is already u8.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def drop : run Π (ys : List Nat) → List Nat × Nat :=
+      λ (ys : List Nat) →
+        let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                         | wtrue => (lnil, 0)
+                         | wfalse => (lcons (toU8 1) lnil, 1)) in
+          (ys, n)
+    """
+
+    assert {:ok, _} = load_text("motive_drop.muro", text)
+    src = render_text!("motive_drop.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lcons[u8]{muro__f_0: u8(1), muro__f_1: muro__box(List[u8](Lnil[u8]{}))}), snd: u64(1)}"
+
+    assert src =~ "return MuroPair[List[u64], u64]{fst: ys, snd: n}"
+    assert times(src, "MuroPair[List[u8], u64]{") == 2
+    assert times(src, "MuroPair[List[u64], u64]{") == 1
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "_muro__u_"
+
+    v_run!(src, "motive_drop.muro", """
+    \tys := List[u64](Lnil[u64]{})
+    \tassert drop(ys) == MuroPair[List[u64], u64]{fst: ys, snd: u64(0)}
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "an arm binder that reuses an outer name still recovers the list" do
+    # Outer `suc h` and inner `lcons h t` are one legal name. The inner
+    # use of `h` at type U8 is what names List U8. `clear` renames it.
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def shadow : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        match k motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc h =>
+              let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                               | wtrue => (lnil, 0)
+                               | wfalse => (lcons (toU8 1) lnil, 1)) in
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons h t => h
+
+    def clear : run Π (k : Nat) → U8 :=
+      λ (k : Nat) →
+        match k motive (λ _ → U8)
+          | 0 => toU8 0
+          | suc h =>
+              let (xs, n) = (match wtrue motive (λ _ → List U8 × Nat)
+                               | wtrue => (lnil, 0)
+                               | wfalse => (lcons (toU8 1) lnil, 1)) in
+                match xs motive (λ _ → U8)
+                  | lnil => toU8 0
+                  | lcons x t => x
+    """
+
+    assert {:ok, _} = load_text("motive_shadow.muro", text)
+    src = render_text!("motive_shadow.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], u64]{fst: List[u8](Lnil[u8]{}), snd: u64(0)}"
+
+    assert src =~
+             "muro__box(List[u8](Lnil[u8]{}))"
+
+    assert src =~ "Lnil[u8] {"
+    assert src =~ "Lcons[u8] {"
+    assert times(src, "MuroPair[List[u8], u64]{") == 4
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+
+    v_run!(src, "motive_shadow.muro", """
+    \tassert shadow(u64(0)) == u8(0)
+    \tassert shadow(u64(1)) == u8(0)
+    \tassert clear(u64(0)) == u8(0)
+    \tassert clear(u64(1)) == u8(0)
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "a shadowed arm binder still builds the pair the match returns" do
+    # The checker refuses this book: `lnil` has no expected data type.
+    # Rendering the parse is the path the pair-open match test uses.
+    # Outer `suc h` must not hide the inner `lcons h`.
+    raw = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def pack : run Π (k : Nat) → List Nat × Nat :=
+      λ (k : Nat) →
+        match k motive (λ _ → List Nat × Nat)
+          | 0 => (lnil, 0)
+          | suc h =>
+              let (xs, n) = (lnil, 0) in
+                match xs motive (λ _ → List Nat × Nat)
+                  | lnil => (lnil, n)
+                  | lcons h t => (lcons h t, n)
+    """
+
+    assert {:error, refused} = load_text("motive_pack.muro", raw)
+    assert refused =~ "constructor requires an expected data type"
+
+    src = render_parsed!("motive_pack.muro", raw)
+
+    assert src =~
+             "MuroPair[List[u64], u64]{fst: List[u64](Lnil[u64]{}), snd: u64(0)}"
+
+    assert src =~ "Lnil[u64] {"
+    assert src =~ "Lcons[u64] {"
+
+    assert src =~
+             "List[u64](Lcons[u64]{muro__f_0: h, muro__f_1: muro__box(t)})"
+
+    assert times(src, "MuroPair[List[u64], u64]{") == 4
+    refute src =~ "List[T]("
+    refute src =~ "Lnil[T]{}"
+    refute src =~ "Lcons[T]{"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroPair[List,"
+    refute src =~ "MuroPair[List]"
+    refute src =~ "Lnil {"
+    refute src =~ "Lcons {"
+
+    v_run!(src, "motive_pack.muro", """
+    \twant := MuroPair[List[u64], u64]{fst: List[u64](Lnil[u64]{}), snd: u64(0)}
+    \tassert pack(u64(0)) == want
+    \tassert pack(u64(1)) == want
+    """)
+  end
+
+  defp times(src, needle), do: length(String.split(src, needle)) - 1
+
   defp render!(path) do
     case render_path(path) do
       {:ok, src} -> src

@@ -1151,15 +1151,11 @@ defmodule Muro.Emit.V.Pure do
         if length(fields) != length(args) do
           {:error, refuse(st, "unsupported")}
         else
-          eargs = expect_args(st.expect, dname)
-          lays = Enum.map(fields, fn %{lay: lay} -> subst(lay, eargs) end)
-
-          with {:ok, parts, st} <- emit_args(args, lays, st, ind) do
+          with {:ok, parts, targs, st} <- emit_con_parts(dname, fields, args, st, ind) do
             if Enum.any?(parts, &(&1.expr == :halt)) do
               {:ok, %{lines: Enum.flat_map(parts, & &1.lines), expr: :halt, lay: :never}, st}
             else
               shape = Map.fetch!(st.shapes, dname)
-              targs = resolve_targs(st, dname, fields, parts)
               lines = Enum.flat_map(parts, & &1.lines)
               {expr, st} = con_expr(st, dname, v, fields, parts, shape, targs)
 
@@ -1173,6 +1169,34 @@ defmodule Muro.Emit.V.Pure do
           end
         end
     end
+  end
+
+  # Field expects are substituted with the instantiation we already
+  # know. After the arguments are emitted, a parameter learned from an
+  # argument replaces that guess, and the arguments are emitted again
+  # so a nullary tail is `List[u8](Lnil[u8]{})` rather than `List[T]`.
+  defp emit_con_parts(dname, fields, args, st, ind) do
+    k = param_count(dname, st)
+    slots = ground_slot_args(st.expect, dname, k, st)
+
+    with {:ok, parts, st} <- emit_args(args, field_lays(fields, slots), st, ind) do
+      targs = resolve_targs(st, dname, fields, parts)
+      learned = field_lays(fields, targs)
+
+      if targs != [] and learned != field_lays(fields, slots) and
+           not Enum.any?(parts, &(&1.expr == :halt)) do
+        with {:ok, parts, st} <- emit_args(args, learned, st, ind) do
+          again = resolve_targs(st, dname, fields, parts)
+          {:ok, parts, if(again == [], do: targs, else: again), st}
+        end
+      else
+        {:ok, parts, targs, st}
+      end
+    end
+  end
+
+  defp field_lays(fields, args) do
+    Enum.map(fields, fn %{lay: lay} -> subst(lay, args) end)
   end
 
   defp con_expr(st, dname, v, _fields, _parts, {:enum, _}, _targs) do
@@ -1206,53 +1230,100 @@ defmodule Muro.Emit.V.Pure do
     {"#{head}{#{Enum.join(inits, ", ")}}", st}
   end
 
+  # Constructor arguments are this value's instantiation. A match
+  # result type fills only parameters those arguments leave open.
+  # A ground argument replaces the expected one, so `lcons (toU8 1)`
+  # under an expected `List Nat` is `Lcons[u8]`. An erased parameter
+  # is `:opaque` and still prints (`MuroUnit`). A bare letter does
+  # not: it would be `List[T]` with `T` out of scope.
   defp resolve_targs(st, dname, fields, parts) do
-    params = Map.get(st.tparams, dname, [])
-    k = length(params)
+    k = param_count(dname, st)
 
-    cond do
-      k == 0 ->
+    if k == 0 do
+      []
+    else
+      inferred =
+        fields
+        |> Enum.zip(parts)
+        |> Enum.reduce(%{}, fn {%{lay: flay}, p}, acc ->
+          learn_tparam(flay, p.lay, acc, st)
+        end)
+
+      expected = ground_slot_map(st.expect, dname, k, st)
+      merged = Map.merge(expected, inferred, fn _i, _from_expect, from_arg -> from_arg end)
+
+      if Enum.all?(0..(k - 1), &Map.has_key?(merged, &1)) do
+        Enum.map(0..(k - 1), &Map.fetch!(merged, &1))
+      else
         []
-
-      match?({:data, ^dname, args} when length(args) >= k, st.expect) ->
-        {:data, ^dname, args} = st.expect
-        Enum.take(args, k)
-
-      true ->
-        inferred =
-          fields
-          |> Enum.zip(parts)
-          |> Enum.reduce(%{}, fn {%{lay: flay}, p}, acc ->
-            match_tparam(flay, p.lay, acc)
-          end)
-
-        if map_size(inferred) == k do
-          Enum.map(0..(k - 1), &Map.fetch!(inferred, &1))
-        else
-          []
-        end
+      end
     end
   end
 
-  defp match_tparam({:tparam, i}, lay, acc) when lay not in [nil, :never],
-    do: Map.put_new(acc, i, lay)
-
-  defp match_tparam({:pair, a, b}, {:pair, la, lb}, acc),
-    do: acc |> match_tparam(a, la) |> match_tparam(b, lb)
-
-  defp match_tparam({:opt, p}, {:opt, lp}, acc), do: match_tparam(p, lp, acc)
-
-  defp match_tparam({:data, n, as}, {:data, n, las}, acc) when length(as) <= length(las) do
-    Enum.zip(as, las)
-    |> Enum.reduce(acc, fn {a, la}, acc -> match_tparam(a, la, acc) end)
+  defp learn_tparam({:tparam, i}, lay, acc, st) do
+    if ground_lay?(lay, st), do: Map.put(acc, i, lay), else: acc
   end
 
-  defp match_tparam({:stream, s}, {:stream, ls}, acc), do: match_tparam(s, ls, acc)
+  defp learn_tparam({:pair, a, b}, {:pair, la, lb}, acc, st),
+    do: acc |> learn_tparam(a, la, st) |> learn_tparam(b, lb, st)
 
-  defp match_tparam({:stream, s, e}, {:stream, ls, le}, acc),
-    do: acc |> match_tparam(s, ls) |> match_tparam(e, le)
+  defp learn_tparam({:opt, p}, {:opt, lp}, acc, st), do: learn_tparam(p, lp, acc, st)
 
-  defp match_tparam(_, _, acc), do: acc
+  defp learn_tparam({:data, n, as}, {:data, n, las}, acc, st)
+       when is_list(as) and is_list(las) and length(as) <= length(las) do
+    Enum.zip(as, las)
+    |> Enum.reduce(acc, fn {a, la}, acc -> learn_tparam(a, la, acc, st) end)
+  end
+
+  defp learn_tparam({:stream, s}, {:stream, ls}, acc, st), do: learn_tparam(s, ls, acc, st)
+
+  defp learn_tparam({:stream, s, e}, {:stream, ls, le}, acc, st),
+    do: acc |> learn_tparam(s, ls, st) |> learn_tparam(e, le, st)
+
+  defp learn_tparam(_, _, acc, _st), do: acc
+
+  defp ground_slot_map(expect, dname, k, st) do
+    expect
+    |> ground_slot_args(dname, k, st)
+    |> Enum.with_index()
+    |> Enum.reduce(%{}, fn
+      {nil, _i}, acc -> acc
+      {lay, i}, acc -> Map.put(acc, i, lay)
+    end)
+  end
+
+  defp ground_slot_args({:data, dname, args}, dname, k, st) when is_list(args) do
+    taken =
+      args
+      |> Enum.take(k)
+      |> Enum.map(fn lay -> if slot_arg?(lay, st), do: lay, else: nil end)
+
+    pad_slots(taken, k)
+  end
+
+  defp ground_slot_args(_, _, k, _st), do: List.duplicate(nil, k)
+
+  # `:opaque` is the image of an erased parameter. A free `{:tparam, i}`
+  # is not a slot: printing it names a letter that this function does
+  # not bind.
+  defp slot_arg?(k, _st)
+       when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64, :opaque],
+       do: true
+
+  defp slot_arg?({:opt, p}, st), do: slot_arg?(p, st)
+  defp slot_arg?({:pair, a, b}, st), do: slot_arg?(a, st) and slot_arg?(b, st)
+  defp slot_arg?({:data, n}, st) when is_binary(n), do: not generic?(n, st)
+
+  defp slot_arg?({:data, n, args}, st) when is_binary(n) and is_list(args) do
+    length(args) >= param_count(n, st) and Enum.all?(args, &slot_arg?(&1, st))
+  end
+
+  defp slot_arg?({:stream, a}, st), do: slot_arg?(a, st)
+  defp slot_arg?({:stream, a, b}, st), do: slot_arg?(a, st) and slot_arg?(b, st)
+  defp slot_arg?(_, _), do: false
+
+  defp pad_slots(list, k) when length(list) >= k, do: Enum.take(list, k)
+  defp pad_slots(list, k), do: list ++ List.duplicate(nil, k - length(list))
 
   defp generic_head(st, head, dname, targs) do
     params = Map.get(st.tparams, dname, [])
@@ -1298,9 +1369,12 @@ defmodule Muro.Emit.V.Pure do
         {:ok, p, st}
       else
         saved = st.locals
-        {v, st} = if free?(name, body), do: claim_local(st, name), else: unused_local(st)
-        st = if free?(name, body), do: put_local(st, name, v, better_lay(p.lay, lay)), else: st
-        line = {ind, "#{v} := #{p.expr}"}
+        used = free?(name, body)
+        {v, st} = if used, do: claim_local(st, name), else: unused_local(st)
+        st = if used, do: put_local(st, name, v, better_lay(p.lay, lay)), else: st
+        # A local may not start with `_`. The blank `_` still evaluates
+        # the binding, which is what an unused `let` has to do.
+        line = {ind, "#{if used, do: v, else: "_"} := #{p.expr}"}
 
         with {:ok, b, st} <- emit_tm(body, st, ind) do
           {:ok, %{b | lines: p.lines ++ [line | b.lines]}, %{st | locals: saved}}
@@ -1333,15 +1407,20 @@ defmodule Muro.Emit.V.Pure do
         saved = st.locals
         {pv, st} = fresh(st, "p")
         {la, lb} = pair_halves(p.lay)
-        {va, st} = if free?(a, body), do: claim_local(st, a), else: unused_local(st)
-        {vb, st} = if free?(b, body), do: claim_local(st, b), else: unused_local(st)
-        st = if free?(a, body), do: put_local(st, a, va, la), else: st
-        st = if free?(b, body), do: put_local(st, b, vb, lb), else: st
+        a_used = free?(a, body)
+        b_used = free?(b, body)
+        {va, st} = if a_used, do: claim_local(st, a), else: unused_local(st)
+        {vb, st} = if b_used, do: claim_local(st, b), else: unused_local(st)
+        st = if a_used, do: put_local(st, a, va, la), else: st
+        st = if b_used, do: put_local(st, b, vb, lb), else: st
+        # Same blank as `emit_let`: V rejects `_muro__u_N` as a local.
+        fa = if a_used, do: va, else: "_"
+        fb = if b_used, do: vb, else: "_"
 
         lines = [
           {ind, "#{pv} := #{p.expr}"},
-          {ind, "#{va} := #{pv}.fst"},
-          {ind, "#{vb} := #{pv}.snd"}
+          {ind, "#{fa} := #{pv}.fst"},
+          {ind, "#{fb} := #{pv}.snd"}
         ]
 
         with {:ok, body_p, st} <- emit_tm(body, st, ind) do
@@ -1359,6 +1438,9 @@ defmodule Muro.Emit.V.Pure do
     pair_or_nil(Map.get(found, a), Map.get(found, b))
   end
 
+  # A missing half is a hole, not a payload. Callers still pass the
+  # pair through so the known half keeps its type. The hole is filled
+  # from the scrutinee's own constructors, not from a later match result.
   defp pair_or_nil(nil, nil), do: nil
   defp pair_or_nil(a, b), do: {:pair, a, b}
 
@@ -1437,9 +1519,10 @@ defmodule Muro.Emit.V.Pure do
   # A pair-open binder matched here has no payload in the IR kind: a
   # generic data scrutinee is `{:data, Name}` and an Opt scrutinee is
   # `{:opt, :opaque}`. Arm binders, read at the motive's result type,
-  # recover `{:data, Name, args}` or `{:opt, payload}`. The motive
-  # result and any other use of the binder still win when they are
-  # more specific than that recovery.
+  # recover `{:data, Name, args}` or `{:opt, payload}`. The match
+  # result is not that instantiation: `List Nat` does not turn a
+  # `List U8` scrutinee into `List[u64]`. A ground use of the binder
+  # still wins when it is more specific than the recovery.
   defp demand_lays({:match, scrut, kind, arms}, expect, acc, shadowed, st) do
     lay = binder_scrut_lay(scrut, kind, arms, expect, shadowed, st)
     acc = demand_lays(scrut, lay, acc, shadowed, st)
@@ -1563,6 +1646,12 @@ defmodule Muro.Emit.V.Pure do
 
   defp binder_scrut_lay(_scrut, kind, _arms, _expect, _shadowed, _st), do: scrut_lay(kind)
 
+  # The match result does not instantiate a bare generic scrutinee.
+  # Arm binders recover that instantiation. A non-generic scrutinee is
+  # already `{:data, Name}`, and a result of some other shape does not
+  # replace it.
+  defp motive_scrut_lay({:data, name}, _expect, _st) when is_binary(name), do: nil
+
   defp motive_scrut_lay(base, expect, st) do
     if refines_lay?(expect, base, st), do: expect, else: nil
   end
@@ -1573,7 +1662,9 @@ defmodule Muro.Emit.V.Pure do
     else
       case find_arm(arms, "wsome") do
         {:arm, "wsome", [name], body} when is_binary(name) ->
-          lay = demand_lays(body, expect, %{}, shadowed, st) |> Map.get(name)
+          # The arm binder hides an outer binder of the same name.
+          open = unshadow(shadowed, [name])
+          lay = demand_lays(body, expect, %{}, open, st) |> Map.get(name)
           if ground_lay?(lay, st), do: {:opt, lay}, else: nil
 
         _ ->
@@ -1613,7 +1704,10 @@ defmodule Muro.Emit.V.Pure do
     Enum.reduce(arms, %{}, fn {:arm, cname, binders, body}, acc ->
       case Map.get(st.ctors, {name, cname}) do
         %{fields: fields} ->
-          found = demand_lays(body, expect, %{}, shadowed, st)
+          # Drop the arm binders from the shadowed set first. An outer
+          # `suc h` must not hide `lcons h t`, or the use of `h` never
+          # recovers the element type.
+          found = demand_lays(body, expect, %{}, unshadow(shadowed, binders), st)
           got = Enum.map(binders, &Map.get(found, &1))
 
           fields
@@ -1658,6 +1752,209 @@ defmodule Muro.Emit.V.Pure do
 
   defp unify_field(_field, _got, acc, _st), do: acc
 
+  defp unshadow(shadowed, binders) do
+    Enum.reduce(binders, shadowed, fn
+      name, acc when is_binary(name) and name != "_" -> MapSet.delete(acc, name)
+      _, acc -> acc
+    end)
+  end
+
+  defp shared_arm_expect(arms, expect, st) do
+    merged = infer_arms(arms, expect, st)
+    lay = unwrap_lay(merged)
+
+    cond do
+      lay in [nil, :opaque] ->
+        expect
+
+      forced_lay?(merged) ->
+        lay
+
+      refines_lay?(lay, expect, st) ->
+        lay
+
+      expect in [nil, :opaque] and ground_lay?(lay, st) ->
+        lay
+
+      true ->
+        expect
+    end
+  end
+
+  defp infer_arms(arms, expect, st) do
+    Enum.reduce(arms, seed_lay(expect), fn
+      {:arm, _, _, body}, acc -> combine_lay(acc, infer_term(body, expect, st), st)
+      _, acc -> acc
+    end)
+  end
+
+  defp seed_lay({:pair, a, b}), do: {:components, [seed_lay(a), seed_lay(b)]}
+  defp seed_lay(expect), do: {expect, false}
+
+  defp infer_term({:pair, a, b}, expect, st) do
+    {ea, eb} = pair_expect(expect)
+    {:components, [infer_term(a, ea, st), infer_term(b, eb, st)]}
+  end
+
+  defp infer_term({:con, dname, cname, args}, expect, st) do
+    case Map.get(st.ctors, {dname, cname}) do
+      %{fields: fields} when length(fields) == length(args) ->
+        infer_con_lay(dname, fields, args, expect, st)
+
+      _ ->
+        {expect, false}
+    end
+  end
+
+  defp infer_term({:wrd, k, {:of, _}, _}, _expect, _st), do: {word_lay(k), false}
+  defp infer_term({:wrd, k, {:lit, _, _}, _}, _expect, _st), do: {word_lay(k), false}
+  defp infer_term({:wrd, _, true, _}, _expect, _st), do: {:wbool, false}
+  defp infer_term({:wrd, _, false, _}, _expect, _st), do: {:wbool, false}
+
+  defp infer_term({:wrd, _k, :none, _}, expect, _st),
+    do: {{:opt, none_inner(:u8, expect)}, false}
+
+  defp infer_term({:wrd, _, :some, [arg]}, expect, st) do
+    inner =
+      case expect do
+        {:opt, p} -> p
+        _ -> nil
+      end
+
+    {lay, forced} = normalize_infer(infer_term(arg, inner, st))
+    learned = forced or (ground_lay?(lay, st) and not ground_lay?(inner, st))
+    {{:opt, lay}, learned}
+  end
+
+  defp infer_term({:wrd, k, _, _}, _expect, _st), do: {word_lay(k), false}
+
+  defp infer_term(:ze, _expect, _st), do: {:nat, false}
+  defp infer_term({:nat, n}, _expect, _st) when is_integer(n), do: {:nat, false}
+  defp infer_term({:su, _}, _expect, _st), do: {:nat, false}
+  defp infer_term(:tt, _expect, _st), do: {:unit, false}
+
+  defp infer_term({:var, name}, expect, st) do
+    case lookup(st, name) do
+      {:ok, _, lay} -> {prefer_concrete(lay, expect, st), false}
+      _ -> {expect, false}
+    end
+  end
+
+  defp infer_term({:match, _, _, arms}, expect, st), do: infer_arms(arms, expect, st)
+
+  defp infer_term({:match, _, arms}, expect, st) when is_list(arms),
+    do: infer_arms(arms, expect, st)
+
+  defp infer_term({:let, _, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
+  defp infer_term({:letp, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
+  defp infer_term(_tm, expect, _st), do: {expect, false}
+
+  defp infer_con_lay(dname, fields, args, expect, st) do
+    if param_count(dname, st) == 0 do
+      {{:data, dname}, false}
+    else
+      infer_generic_con(dname, fields, args, expect, st)
+    end
+  end
+
+  defp infer_generic_con(dname, fields, args, expect, st) do
+    k = param_count(dname, st)
+    eargs = ground_slot_args(expect, dname, k, st)
+
+    {inferred, forced} =
+      Enum.zip(fields, args)
+      |> Enum.reduce({%{}, false}, fn {%{lay: flay}, arg}, {acc, forced} ->
+        slot = subst(flay, eargs)
+        {alay, _} = normalize_infer(infer_term(arg, slot, st))
+        learn_forced(flay, alay, eargs, acc, forced, st)
+      end)
+
+    args_out = Enum.map(0..(k - 1), fn i -> Map.get(inferred, i) || Enum.at(eargs, i) end)
+
+    if Enum.all?(args_out, &ground_lay?(&1, st)) do
+      {{:data, dname, args_out}, forced}
+    else
+      {expect || {:data, dname}, false}
+    end
+  end
+
+  defp learn_forced({:tparam, i}, lay, eargs, acc, forced, st) do
+    if ground_lay?(lay, st) and Enum.at(eargs, i) != lay do
+      {Map.put(acc, i, lay), true}
+    else
+      {acc, forced}
+    end
+  end
+
+  defp learn_forced({:pair, a, b}, {:pair, la, lb}, eargs, acc, forced, st) do
+    {acc, forced} = learn_forced(a, la, eargs, acc, forced, st)
+    learn_forced(b, lb, eargs, acc, forced, st)
+  end
+
+  defp learn_forced({:opt, a}, {:opt, la}, eargs, acc, forced, st),
+    do: learn_forced(a, la, eargs, acc, forced, st)
+
+  defp learn_forced({:data, n, as}, {:data, n, las}, eargs, acc, forced, st)
+       when is_list(as) and is_list(las) do
+    Enum.zip(as, las)
+    |> Enum.reduce({acc, forced}, fn {a, la}, {acc, forced} ->
+      learn_forced(a, la, eargs, acc, forced, st)
+    end)
+  end
+
+  defp learn_forced({:stream, a}, {:stream, la}, eargs, acc, forced, st),
+    do: learn_forced(a, la, eargs, acc, forced, st)
+
+  defp learn_forced({:stream, a, b}, {:stream, la, lb}, eargs, acc, forced, st) do
+    {acc, forced} = learn_forced(a, la, eargs, acc, forced, st)
+    learn_forced(b, lb, eargs, acc, forced, st)
+  end
+
+  defp learn_forced(_flay, _alay, _eargs, acc, forced, _st), do: {acc, forced}
+
+  defp prefer_concrete(lay, expect, st) do
+    cond do
+      ground_lay?(lay, st) -> lay
+      refines_lay?(expect, lay, st) -> expect
+      lay not in [nil, :opaque] -> lay
+      true -> expect
+    end
+  end
+
+  defp normalize_infer({:components, _} = c), do: {unwrap_lay(c), forced_lay?(c)}
+  defp normalize_infer({lay, forced}) when is_boolean(forced), do: {lay, forced}
+
+  defp combine_lay({:components, as}, {:components, bs}, st) when length(as) == length(bs) do
+    {:components, Enum.zip(as, bs) |> Enum.map(fn {a, b} -> combine_lay(a, b, st) end)}
+  end
+
+  defp combine_lay(a, b, st), do: combine_tagged(as_tagged(a), as_tagged(b), st)
+
+  defp combine_tagged({l1, f1}, {l2, f2}, st) do
+    cond do
+      l1 == l2 -> {l1, f1 or f2}
+      hole_lay?(l2) -> {l1, f1}
+      hole_lay?(l1) -> {l2, f2}
+      refines_lay?(l2, l1, st) -> {l2, f2}
+      refines_lay?(l1, l2, st) -> {l1, f1}
+      f2 and not f1 -> {l2, true}
+      f1 and not f2 -> {l1, true}
+      true -> {l1, f1}
+    end
+  end
+
+  defp as_tagged({:components, _} = c), do: {unwrap_lay(c), forced_lay?(c)}
+  defp as_tagged({_lay, forced} = tagged) when is_boolean(forced), do: tagged
+
+  defp unwrap_lay({:components, [a, b]}), do: {:pair, unwrap_lay(a), unwrap_lay(b)}
+  defp unwrap_lay({:components, [a | _]}), do: unwrap_lay(a)
+  defp unwrap_lay({lay, forced}) when is_boolean(forced), do: lay
+
+  defp forced_lay?({:components, xs}), do: Enum.any?(xs, &forced_lay?/1)
+  defp forced_lay?({_lay, forced}) when is_boolean(forced), do: forced
+
+  defp hole_lay?(lay), do: lay in [nil, :opaque]
+
   defp emit_match(scrut, kind, arms, st, ind) do
     saved_mode = st.mode
     saved_expect = st.expect
@@ -1671,6 +1968,11 @@ defmodule Muro.Emit.V.Pure do
       else
         {sv, lines, st} = as_name(p, st, ind)
         kind = kind || infer_kind(p.lay, arms)
+        # Arms of one `if` must share a type. A nullary `lnil` has no
+        # argument to name `U8`; the `lcons` beside it does. That
+        # instantiation wins over a hole and over a match result that
+        # names a different instantiation of the same data type.
+        st = %{st | expect: shared_arm_expect(arms, saved_expect, st)}
         emit_match_kind(sv, lines, kind, p.lay, arms, st, ind)
       end
     end
