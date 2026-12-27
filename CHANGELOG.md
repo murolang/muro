@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.18
+
+`--backend js` represents `U8` and `U32` values internally as unsigned JavaScript `Number` residues (`& 255`, `>>> 0`, `Math.imul`, and direct `<`, `<=`, `===` comparisons) instead of `BigInt`, while keeping `BigInt` for `U64`, `I64`, and `Nat` and preserving the `BigInt` host boundary contract (and identical `.d.ts` / `.d.mts` declarations).
+
+- **Arithmetic, shifts, comparisons, and mixed-width casts (`lib/muro/emit/js.ex`).** `U8` and `U32` wrapping arithmetic, bitwise ops, comparisons, constant-amount shifts, and known-source casts emit inline `Number` operations; dynamic shifts, checked arithmetic, division, remainder, and unknown-source casts use dedicated `Number` runtime helpers (`muro__shl8`, `muro__shr8`, `muro__shl32`, `muro__shr32`, `muro__cadd8`, `muro__cmul8`, `muro__cadd32`, `muro__cmul32`, `muro__csubu`, `muro__divu`, `muro__remu`, `muro__cast8`, `muro__cast32`, `muro__cast64`). 64-bit `U64` / `I64` helpers also switch from modulo division to `BigInt.asUintN(64, ...)`.
+- **Byte indexing and host boundaries (`lib/muro/emit/js.ex`, `manual/javascript.md`, `docs/js-backend.md`).** `muro__bget`, `muro__bunc`, and `sliceFold` produce `U8` octets directly as `Number` without per-byte `BigInt` boxing, and `muro__bget` / `muro__bsub` avoid allocating `BigInt(s.length)` on bounds checks. Exported functions convert `U8` and `U32` between `BigInt` and `Number` at the module boundary (including inside `Opt`, pairs, data constructors, closures, and streams), keeping `name__js` wrappers and all existing host callers unchanged. See [JavaScript](manual/javascript.md) and [JavaScript backend](docs/js-backend.md).
+- **Tests, fixtures, pins, and digest (`test/muro_emit_js_test.exs`, `test/fixtures/`).** Covers U8/U32 wraparound, shifts, checked arithmetic, division/remainder, mixed-width casts, and composite boundaries (data, closures, streams, byte indexing); regenerates the five JS golden `.mjs` fixtures (`test/fixtures/js-main/half_ok.mjs` and `test/fixtures/native-main/{ping,bytes,half_ok,fnv_slice}/*.mjs`) and `test/fixtures/emit-examples.digest` for the updated JS output and 0.29.18 headers.
+
 ## 0.29.17
 
 `--backend bend` emits pair-opens of computed `match` expressions whose arms contain value lambdas or polymorphic constructors (such as `nil` inside `Nat × (Nat → List B)`).
