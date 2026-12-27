@@ -2278,6 +2278,128 @@ defmodule Muro.BeamTest do
              )
   end
 
+  test "residual cast and info after stop are discarded, and a leftover call is refused",
+       %{tmp: tmp} do
+    beam = Path.join(tmp, "residual_mail.beam")
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:cast, :stopper, :stop_send}]],
+                 ensures: fn st -> st.stopper == 0 end
+               }
+               """,
+               "stop_send.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:cast, :stopper, :stop_cast}]],
+                 ensures: fn st -> st.stopper == 0 end
+               }
+               """,
+               "stop_cast.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:call, :stopper, :stop_send, expect: :stopped}]],
+                 ensures: fn st -> st.stopper == 0 end
+               }
+               """,
+               "stop_call.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:cast, :stopper, :ping}, {:cast, :stopper, :halt}]],
+                 ensures: fn st -> st.stopper == 0 or st.stopper == {:got, :note, 0} end
+               }
+               """,
+               "note_behind_halt.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   stopper: %{module: :residual_mail, init: 0},
+                   echo: %{module: :residual_mail, init: []}
+                 ],
+                 clients: [c1: [{:cast, :stopper, :stop_other}]],
+                 ensures: fn st -> st.stopper == 0 and st.echo == {:got, :bye, []} end
+               }
+               """,
+               "stop_other.exs"
+             )
+
+    assert {:violation, stuck} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [
+                   coord: %{module: :residual_mail, init: 0},
+                   stopper: %{module: :residual_mail, init: 0}
+                 ],
+                 clients: [c1: [{:cast, :coord, :go}]]
+               }
+               """,
+               "stuck_call.exs"
+             )
+
+    assert stuck.reason == "server stopper is down"
+    stuck_text = Explorer.format_violation(stuck)
+    assert stuck_text =~ ~r/^\s+\d+\. stopper is down$/m
+    refute stuck_text =~ "client step error"
+
+    assert {:violation, later} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:cast, :stopper, :halt}, {:cast, :stopper, :later}]]
+               }
+               """,
+               "later_cast.exs"
+             )
+
+    assert later.reason == "server stopper is down"
+    assert Explorer.format_violation(later) =~ "c1 client step error"
+
+    assert {:violation, timed} =
+             check_src(
+               [beam],
+               """
+               %{
+                 servers: [stopper: %{module: :residual_mail, init: 0}],
+                 clients: [c1: [{:cast, :stopper, :stop_timer}]]
+               }
+               """,
+               "stop_timer.exs"
+             )
+
+    assert timed.reason == "server stopper is down"
+  end
+
   test "a rescheduled release timer goes negative, and the one-shot variant holds", %{tmp: tmp} do
     bug = Path.join(tmp, "Elixir.Muro.BeamFixtures.ReleaseBug.beam")
     ok = Path.join(tmp, "Elixir.Muro.BeamFixtures.ReleaseOk.beam")
@@ -2599,6 +2721,17 @@ defmodule Muro.BeamTest do
                ":echo",
                "{:call, :worker, {:add_call, :echo}, expect: 2}",
                "st.echo == [{:echo, 2}]"
+             )
+
+    assert {:ok, _} =
+             check_pair(
+               tmp,
+               beam,
+               mod,
+               "[]",
+               ":echo",
+               "{:call, :worker, {:keep_n, :echo}, expect: {2, :ping}}",
+               "st.echo == [{:echo, :ping}] and st.worker == :echo"
              )
 
     assert {:ok, _} =

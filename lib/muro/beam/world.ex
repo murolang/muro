@@ -482,11 +482,16 @@ defmodule Muro.Beam.World do
     srv = conf.srvs[name]
 
     cond do
-      not srv.alive and srv.mb != [] ->
+      # Mail queued while the server was alive stays in the mailbox after
+      # `{:stop, ...}`. OTP discards that cast or info. A call stays a refusal:
+      # the caller is blocked, and this model has no `:DOWN`. Clearing the
+      # mailbox here would hide that call. A cast, call, send, or info aimed
+      # at a server that is already down is refused at enqueue time.
+      not srv.alive and blocked_call?(srv.mb) ->
         state = public_state(ctx, conf)
 
         {:violation, "server #{party(name)} is down",
-         %{kind: :client_error, client: party(name), state: state}, state, cache}
+         %{kind: :server_down, server: party(name), state: state}, state, cache}
 
       not srv.alive ->
         {:ok, [], cache}
@@ -552,12 +557,27 @@ defmodule Muro.Beam.World do
       value ->
         case classify(outer.callback, value) do
           {:stop_noreply, reason, new_state} ->
-            conf1 = replace_state(conf, name, new_state)
-            state = public_state(ctx, conf1)
-            step = result_step(ctx, conf1, name, outer, :no_reply, res, state, phase)
+            # The trace lists `res.effects`. Apply them, as on any other
+            # callback return, then still refuse: the caller never gets a reply.
+            case apply_effects(conf, name, res.effects) do
+              {:error, msg} ->
+                {:error, msg}
 
-            {:violation, "server #{party(name)} stopped (#{format_val(reason)}) without a reply",
-             step, state, cache}
+              {:violation, fx_reason} ->
+                conf1 = replace_state(conf, name, new_state)
+                state = public_state(ctx, conf1)
+                step = result_step(ctx, conf1, name, outer, :no_reply, res, state, phase)
+                {:violation, fx_reason, step, state, cache}
+
+              {:ok, conf1} ->
+                conf2 = replace_state(conf1, name, new_state)
+                state = public_state(ctx, conf2)
+                step = result_step(ctx, conf2, name, outer, :no_reply, res, state, phase)
+
+                {:violation,
+                 "server #{party(name)} stopped (#{format_val(reason)}) without a reply", step,
+                 state, cache}
+            end
 
           {:ok, reply, new_state, timeout_spec} ->
             finish(ctx, conf, name, outer, res, reply, new_state, timeout_spec, cache, phase)
@@ -868,6 +888,13 @@ defmodule Muro.Beam.World do
   defp callback_of(:call), do: :handle_call
   defp callback_of(:cast), do: :handle_cast
   defp callback_of(:info), do: :handle_info
+
+  defp blocked_call?(mb) do
+    Enum.any?(mb, fn
+      {:call, _from, _msg} -> true
+      _ -> false
+    end)
+  end
 
   defp mail_step(ctx, _conf, name, kind, from, msg, reply, clause, effects, state) do
     {origin, client} = origin_of(ctx, from)

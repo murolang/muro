@@ -959,6 +959,7 @@ defmodule Muro.Beam.Explorer do
               :code_change,
               :branch,
               :client_error,
+              :server_down,
               :deadlock,
               :call_out,
               :resume
@@ -1116,6 +1117,13 @@ defmodule Muro.Beam.Explorer do
   defp format_step(%{kind: :client_error, client: client, state: state}, idx) do
     [
       "  #{idx}. #{client} client step error",
+      "     state: #{format_val(state)}"
+    ]
+  end
+
+  defp format_step(%{kind: :server_down, server: server, state: state}, idx) do
+    [
+      "  #{idx}. #{server} is down",
       "     state: #{format_val(state)}"
     ]
   end

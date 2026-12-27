@@ -11,6 +11,10 @@ handle_call({add_call, Other}, _From, S) ->
     N = 1 + 1,
     R = gen_server:call(Other, {echo, N}),
     {reply, R, S};
+handle_call({keep_n, Other}, _From, S) ->
+    N = 1 + 1,
+    R = gen_server:call(Other, {echo, ping}),
+    {reply, {N, R}, S};
 handle_call({echo_call, Other}, _From, S) ->
     R = gen_server:call(Other, {echo, yes}),
     {reply, R, S};
