@@ -17,8 +17,12 @@ defmodule Muro.Lower.RustVerified do
   alias Muro.Lower.Rust.{Names, Parser}
   alias Muro.Lower.RustVerified.RustCore
 
+  @u8_max 255
+  @u32_max 4_294_967_295
   @u64_max 18_446_744_073_709_551_615
+  @i64_max 9_223_372_036_854_775_807
   @i64_min_abs 9_223_372_036_854_775_808
+  @int_widths [:u8, :u32, :u64, :i64]
   @unsupported_int_suffixes MapSet.new(~w(i8 i16 i32 i128 isize u16 u128 usize))
 
   @wrapping_bin_ops %{
@@ -287,8 +291,10 @@ defmodule Muro.Lower.RustVerified do
   defp simple_ty({:option, inner, _}), do: {:option, simple_ty(inner)}
   defp simple_ty(_), do: :unknown
 
-  defp let_binding_ty(nil), do: :unknown
-  defp let_binding_ty(ast), do: simple_ty(ast)
+  # An annotation wins. A bare `let y = x` copies `x`'s width so a later
+  # match on `y` sees the same scrutinee type as the #544 lowerer.
+  defp let_binding_ty(_env, ast, _rhs) when not is_nil(ast), do: simple_ty(ast)
+  defp let_binding_ty(env, nil, rhs), do: expr_ty(env, rhs)
 
   defp adapt_expr(env, {:paren, inner, _}), do: adapt_expr(env, inner)
   defp adapt_expr(_env, {:bool_lit, b, _}), do: {:ok, {:pBool, b}}
@@ -528,7 +534,7 @@ defmodule Muro.Lower.RustVerified do
           err(pspan, "refutable pattern 'None' in 'let' is not supported")
 
         {:ident_pat, name, _} ->
-          env2 = %{env | stack: [{:var, name, let_binding_ty(ann_ast)} | env.stack]}
+          env2 = %{env | stack: [{:var, name, let_binding_ty(env, ann_ast, rhs)} | env.stack]}
 
           with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
             {:ok, {:pLet, true, name, opt_ann, p_rhs, p_body}}
@@ -568,14 +574,16 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # The #544 lowerer type-checks every alternative of an or-pattern, then
-  # rejects one that binds (`0 | k`, `Some(v) | None`). A wildcard does not
-  # skip the other alternatives: `_ | (a, b)` is a type error, not a successful
-  # catch-all. `0 | _` is exhaustive, and `build_int_arms` stops at that
-  # catch-all. That matches rustc's reachable behavior (later arms are
-  # unreachable). The #544 lowerer still emits a test of those unreachable
-  # literals. Patterns this adapter does not classify may bind, so `pat_binds?`
-  # does not treat them as non-binding.
+  # The #544 lowerer type-checks each alternative of an or-pattern from left
+  # to right, and stops at the first one that binds (`0 | k`, `k | true`,
+  # `Some(v) | None`). A wildcard does not skip the other alternatives:
+  # `_ | (a, b)` and `_ | -1` on `u64` are type errors, not a successful
+  # catch-all. Suffix, sign, and range are checked against the scrutinee
+  # width before `build_int_arms` stops at `_`. `0 | _` is exhaustive, and
+  # `build_int_arms` stops at that catch-all. That matches rustc's reachable
+  # behavior (later arms are unreachable). The #544 lowerer still emits a
+  # test of those unreachable literals. Patterns this adapter does not
+  # classify may bind, so `pat_binds?` does not treat them as non-binding.
   defp reject_or_patterns(arms, ty) do
     Enum.reduce_while(arms, :ok, fn %{pat: pat}, :ok ->
       case check_pat(pat, ty) do
@@ -586,32 +594,34 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_pat({:or_pat, subpats, span}, ty) do
-    option? = option_or?(subpats)
+    option? = match?({:option, _}, ty) or option_or?(subpats)
 
     Enum.reduce_while(subpats, :ok, fn alt, :ok ->
-      cond do
-        bad_int_alt?(ty, alt) ->
-          {:halt, int_alt_type_error(alt, ty)}
-
-        true ->
-          case check_pat(alt, ty) do
-            :ok -> {:cont, :ok}
-            {:error, _} = e -> {:halt, e}
+      case check_alt(alt, ty) do
+        :ok ->
+          if pat_binds?(alt, option?) do
+            {:halt, err(span, "or-patterns ('|') with variable bindings are not supported")}
+          else
+            {:cont, :ok}
           end
+
+        {:error, _} = e ->
+          {:halt, e}
       end
     end)
-    |> case do
-      :ok ->
-        if Enum.any?(subpats, &pat_binds?(&1, option?)) do
-          err(span, "or-patterns ('|') with variable bindings are not supported")
-        else
-          :ok
-        end
-
-      {:error, _} = e ->
-        e
-    end
   end
+
+  # A bare integer arm (`256` on `u8`, `-1i64` on `u64`) is checked here, not
+  # only when it sits inside an or-pattern. `build_int_arms` would otherwise
+  # hand it to the verified core, which reports a generic rejection.
+  defp check_pat({:int_pat, n, suf, span}, ty), do: check_pos_int(n, suf, ty, span)
+  defp check_pat({:neg_int_pat, n, suf, span}, ty), do: check_neg_int(n, suf, ty, span)
+
+  defp check_pat({:tuple_struct_pat, "Some", subs, span}, {:option, inner}),
+    do: check_some_subs(subs, inner, span)
+
+  defp check_pat({:variant_tuple_pat, "Option", "Some", subs, span}, {:option, inner}),
+    do: check_some_subs(subs, inner, span)
 
   defp check_pat({:tuple_struct_pat, _, subs, _}, ty), do: check_pats(subs, ty)
   defp check_pat({:variant_tuple_pat, _, _, subs, _}, ty), do: check_pats(subs, ty)
@@ -627,71 +637,166 @@ defmodule Muro.Lower.RustVerified do
     end)
   end
 
-  # Nested or-patterns are checked by `check_pat/2`. A leading `_` must not
-  # hide an alternative `build_int_arms` would reject.
-  defp bad_int_alt?(_ty, {:or_pat, _, _}), do: false
+  defp check_alt({:or_pat, _, _} = pat, ty), do: check_pat(pat, ty)
+  defp check_alt({:int_pat, n, suf, span}, ty), do: check_pos_int(n, suf, ty, span)
+  defp check_alt({:neg_int_pat, n, suf, span}, ty), do: check_neg_int(n, suf, ty, span)
+  defp check_alt({:wild, _}, _ty), do: :ok
+  defp check_alt({:ident_pat, _, _}, _ty), do: :ok
 
-  defp bad_int_alt?(ty, alt) when ty in [:u8, :u32, :u64, :i64],
-    do: not int_slice_pat?(alt)
+  defp check_alt({:tuple_struct_pat, "Some", subs, span}, {:option, inner}),
+    do: check_some_subs(subs, inner, span)
 
-  defp bad_int_alt?(:unknown, alt),
-    do: not int_slice_pat?(alt) and not optionish_pat?(alt)
+  defp check_alt({:variant_tuple_pat, "Option", "Some", subs, span}, {:option, inner}),
+    do: check_some_subs(subs, inner, span)
 
-  defp bad_int_alt?(_ty, _alt), do: false
+  defp check_alt({:variant_unit_pat, "Option", "None", _}, {:option, _}), do: :ok
 
-  defp int_slice_pat?({:wild, _}), do: true
-  defp int_slice_pat?({:int_pat, _, _, _}), do: true
-  defp int_slice_pat?({:neg_int_pat, _, _, _}), do: true
-  defp int_slice_pat?({:ident_pat, _, _}), do: true
-  defp int_slice_pat?(_), do: false
+  defp check_alt(pat, ty) when ty in @int_widths, do: shape_error(pat, ty)
+  defp check_alt(pat, {:option, _} = ty), do: shape_error(pat, ty)
 
-  # Called only after `int_slice_pat?/1` has failed, so `_` and `None`
-  # (both integer-slice patterns) are not listed here.
+  # Integer literals, wildcards, and bindings are handled above. What remains
+  # for an unknown scrutinee is an Option pattern, which stays in slice, or
+  # something this adapter does not classify.
+  defp check_alt(pat, :unknown) do
+    if optionish_pat?(pat) do
+      :ok
+    else
+      err(pat_span(pat), "pattern in match is outside the first verified slice")
+    end
+  end
+
+  defp check_alt(_pat, _ty), do: :ok
+
+  defp check_some_subs([sub], inner, _span), do: check_alt(sub, inner)
+
+  defp check_some_subs(subs, _inner, span),
+    do: err(span, "Some pattern expects 1 sub-pattern, got #{length(subs)}")
+
   defp optionish_pat?({:tuple_struct_pat, "Some", _, _}), do: true
   defp optionish_pat?({:variant_tuple_pat, "Option", "Some", _, _}), do: true
   defp optionish_pat?({:variant_unit_pat, "Option", "None", _}), do: true
   defp optionish_pat?(_), do: false
 
-  defp int_alt_type_error(pat, :unknown),
-    do: err(pat_span(pat), "pattern in match is outside the first verified slice")
+  defp check_pos_int(n, suf, ty, span) do
+    if width_or_option?(ty), do: do_check_pos(n, suf, ty, span), else: :ok
+  end
 
-  defp int_alt_type_error({:bool_pat, b, span}, ty),
+  defp check_neg_int(n, suf, ty, span) do
+    if width_or_option?(ty), do: do_check_neg(n, suf, ty, span), else: :ok
+  end
+
+  defp width_or_option?(ty) when ty in @int_widths, do: true
+  defp width_or_option?({:option, _}), do: true
+  defp width_or_option?(_), do: false
+
+  defp do_check_pos(n, suf, ty, span) when is_binary(suf) do
+    case suffix_width(suf) do
+      nil ->
+        unsupported_suffix(suf, span)
+
+      width ->
+        with :ok <- expect_simple(ty, width, span) do
+          check_pos_range(n, width, span)
+        end
+    end
+  end
+
+  defp do_check_pos(n, nil, ty, span) when ty in @int_widths, do: check_pos_range(n, ty, span)
+
+  defp do_check_pos(n, nil, ty, span),
+    do: err(span, "integer literal '#{n}' does not match expected type '#{format_simple_ty(ty)}'")
+
+  defp do_check_neg(n, "i64", ty, span) do
+    with :ok <- expect_simple(ty, :i64, span), do: check_neg_range(n, span)
+  end
+
+  defp do_check_neg(_n, suf, _ty, span) when suf in ["u8", "u32", "u64"],
+    do: err(span, "cannot negate unsigned integer literal '#{suf}'")
+
+  defp do_check_neg(_n, suf, _ty, span) when is_binary(suf), do: unsupported_suffix(suf, span)
+
+  defp do_check_neg(_n, nil, ty, span) when ty in [:u8, :u32, :u64],
+    do: err(span, "cannot negate unsigned integer type '#{format_simple_ty(ty)}'")
+
+  defp do_check_neg(n, nil, :i64, span), do: check_neg_range(n, span)
+
+  defp do_check_neg(n, nil, ty, span),
+    do:
+      err(span, "integer literal '-#{n}' does not match expected type '#{format_simple_ty(ty)}'")
+
+  defp suffix_width("u8"), do: :u8
+  defp suffix_width("u32"), do: :u32
+  defp suffix_width("u64"), do: :u64
+  defp suffix_width("i64"), do: :i64
+  defp suffix_width(_), do: nil
+
+  defp unsupported_suffix(suf, span) do
+    if MapSet.member?(@unsupported_int_suffixes, suf) do
+      err(span, "integer type '#{suf}' is not supported (supported: u8, u32, u64, i64)")
+    else
+      err(span, "unsupported integer literal suffix '#{suf}'")
+    end
+  end
+
+  defp expect_simple(same, same, _span), do: :ok
+
+  defp expect_simple(expected, actual, span),
+    do:
+      err(
+        span,
+        "type mismatch: expected '#{format_simple_ty(expected)}', got '#{format_simple_ty(actual)}'"
+      )
+
+  defp check_pos_range(n, :u8, _span) when n >= 0 and n <= @u8_max, do: :ok
+  defp check_pos_range(n, :u32, _span) when n >= 0 and n <= @u32_max, do: :ok
+  defp check_pos_range(n, :u64, _span) when n >= 0 and n <= @u64_max, do: :ok
+  defp check_pos_range(n, :i64, _span) when n >= 0 and n <= @i64_max, do: :ok
+
+  defp check_pos_range(n, ty, span),
+    do: err(span, "integer literal '#{n}' is out of range for #{format_simple_ty(ty)}")
+
+  defp check_neg_range(n, _span) when n >= 0 and n <= @i64_min_abs, do: :ok
+
+  defp check_neg_range(n, span),
+    do: err(span, "integer literal '-#{n}' is out of range for i64")
+
+  defp shape_error({:bool_pat, b, span}, ty),
     do: err(span, "boolean pattern '#{b}' does not match type '#{format_simple_ty(ty)}'")
 
-  defp int_alt_type_error({:unit_pat, span}, ty),
+  defp shape_error({:unit_pat, span}, ty),
     do: err(span, "unit pattern '()' does not match type '#{format_simple_ty(ty)}'")
 
-  defp int_alt_type_error({:tuple_pat, _, span}, ty),
+  defp shape_error({:tuple_pat, _, span}, ty),
     do: err(span, "tuple pattern does not match type '#{format_simple_ty(ty)}'")
 
-  defp int_alt_type_error({:struct_pat, name, _, _, span}, ty),
+  defp shape_error({:struct_pat, name, _, _, span}, ty),
     do: err(span, "struct pattern '#{name}' does not match type '#{format_simple_ty(ty)}'")
 
-  defp int_alt_type_error({:tuple_struct_pat, name, _, span}, ty),
+  defp shape_error({:tuple_struct_pat, name, _, span}, ty),
     do: err(span, "pattern '#{name}(...)' does not match type '#{format_simple_ty(ty)}'")
 
-  defp int_alt_type_error({:variant_unit_pat, ename, vname, span}, ty),
+  defp shape_error({:variant_unit_pat, ename, vname, span}, ty),
     do:
       err(
         span,
         "variant pattern '#{ename}::#{vname}' does not match type '#{format_simple_ty(ty)}'"
       )
 
-  defp int_alt_type_error({:variant_tuple_pat, ename, vname, _, span}, ty),
+  defp shape_error({:variant_tuple_pat, ename, vname, _, span}, ty),
     do:
       err(
         span,
         "variant pattern '#{ename}::#{vname}' does not match type '#{format_simple_ty(ty)}'"
       )
 
-  defp int_alt_type_error({:variant_struct_pat, ename, vname, _, _, span}, ty),
+  defp shape_error({:variant_struct_pat, ename, vname, _, _, span}, ty),
     do:
       err(
         span,
         "variant pattern '#{ename}::#{vname}' does not match type '#{format_simple_ty(ty)}'"
       )
 
-  defp int_alt_type_error(pat, _ty),
+  defp shape_error(pat, _ty),
     do: err(pat_span(pat), "pattern in match is outside the first verified slice")
 
   defp pat_span(pat), do: pat |> Tuple.to_list() |> List.last()
@@ -700,13 +805,62 @@ defmodule Muro.Lower.RustVerified do
   defp format_simple_ty(:u32), do: "u32"
   defp format_simple_ty(:u64), do: "u64"
   defp format_simple_ty(:i64), do: "i64"
+  defp format_simple_ty(:bool), do: "bool"
+  defp format_simple_ty(:unit), do: "()"
+  defp format_simple_ty({:option, inner}), do: "Option<#{format_simple_ty(inner)}>"
 
-  defp scrutinee_ty(env, {:paren, inner, _}), do: scrutinee_ty(env, inner)
+  defp scrutinee_ty(env, scrut), do: expr_ty(env, scrut)
 
-  defp scrutinee_ty(env, {:var, name, _}) when name != "None",
+  defp expr_ty(env, {:paren, inner, _}), do: expr_ty(env, inner)
+
+  defp expr_ty(env, {:var, name, _}) when name != "None",
     do: lookup_var_ty(env.stack, name)
 
-  defp scrutinee_ty(_env, _scrut), do: :unknown
+  # `x.wrapping_add(1)` has the receiver's width when the other operand is an
+  # in-range literal of that width. A mismatched suffix stays unknown so the
+  # pattern check does not hide the operand error.
+  defp expr_ty(env, {:method_call, recv, mname, [arg], _})
+       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] do
+    case expr_ty(env, recv) do
+      ty when ty in @int_widths ->
+        if operand_fits?(arg, ty), do: ty, else: :unknown
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp expr_ty(env, {:method_call, recv, "wrapping_neg", [], _}) do
+    case expr_ty(env, recv) do
+      ty when ty in @int_widths -> ty
+      _ -> :unknown
+    end
+  end
+
+  defp expr_ty(_env, _scrut), do: :unknown
+
+  defp operand_fits?({:paren, inner, _}, ty), do: operand_fits?(inner, ty)
+  defp operand_fits?({:int_lit, n, nil, _}, ty), do: pos_in_range?(n, ty)
+
+  defp operand_fits?({:int_lit, n, suf, _}, ty),
+    do: suf == width_suffix(ty) and pos_in_range?(n, ty)
+
+  defp operand_fits?({:neg_lit, n, suf, _}, :i64) when suf in [nil, "i64"],
+    do: neg_in_range?(n)
+
+  defp operand_fits?(_arg, _ty), do: false
+
+  defp width_suffix(:u8), do: "u8"
+  defp width_suffix(:u32), do: "u32"
+  defp width_suffix(:u64), do: "u64"
+  defp width_suffix(:i64), do: "i64"
+
+  defp pos_in_range?(n, :u8), do: n >= 0 and n <= @u8_max
+  defp pos_in_range?(n, :u32), do: n >= 0 and n <= @u32_max
+  defp pos_in_range?(n, :u64), do: n >= 0 and n <= @u64_max
+  defp pos_in_range?(n, :i64), do: n >= 0 and n <= @i64_max
+
+  defp neg_in_range?(n), do: n >= 0 and n <= @i64_min_abs
 
   defp option_or?(subpats) do
     Enum.any?(subpats, fn
@@ -743,17 +897,25 @@ defmodule Muro.Lower.RustVerified do
   # They may bind. Classifying them as non-binding lets a leading `_` drop them.
   defp pat_binds?(_, _option?), do: true
 
+  # Parentheses in `0 | (1 | 2)` and `(0 | 1) | 2` are nested or-patterns.
+  # Flatten every level so each literal reaches `build_int_arms`. One level
+  # leaves an inner or, which that builder rejects.
   defp expand_top_or_arms(arms) do
-    Enum.flat_map(arms, fn %{pat: pat, body: body, span: span} = arm ->
-      case pat do
-        {:or_pat, subpats, _} ->
-          Enum.map(subpats, fn sp -> %{pat: sp, body: body, span: span} end)
-
-        _ ->
-          [arm]
+    Enum.flat_map(arms, fn %{pat: pat} = arm ->
+      case flatten_or(pat) do
+        {:alts, alts} -> Enum.map(alts, fn sp -> %{arm | pat: sp} end)
+        :one -> [arm]
       end
     end)
   end
+
+  defp flatten_or({:or_pat, subpats, _}),
+    do: {:alts, Enum.flat_map(subpats, &or_alts/1)}
+
+  defp flatten_or(_pat), do: :one
+
+  defp or_alts({:or_pat, subpats, _}), do: Enum.flat_map(subpats, &or_alts/1)
+  defp or_alts(pat), do: [pat]
 
   defp option_arms?(arms) do
     Enum.any?(arms, fn %{pat: pat} -> opt_some_pat?(pat) or opt_none_pat?(pat) end)

@@ -368,4 +368,118 @@ defmodule Muro.LowerRustVerifiedTest do
     assert verified != reference
     check_muro_source!(verified)
   end
+
+  test "rejects ill-typed integer alternatives in either order, including a bare arm" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { _ | -1 => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { -1 | _ => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | -1i64 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { -1i64 | _ => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | 1i64 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 1i64 | _ => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { _ | 0u8 => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0u8 | _ => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: u8) -> u8 { match x { _ | 1u32 => 1, _ => 2 } }",
+      "pub fn f(x: u8) -> u8 { match x { 1u32 | _ => 1, _ => 2 } }",
+      "pub fn f(x: u8) -> u8 { match x { _ | 256 => 1, _ => 2 } }",
+      "pub fn f(x: u8) -> u8 { match x { 256 | _ => 1, _ => 2 } }",
+      "pub fn f(x: u8) -> u8 { match x { 256 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { -1i64 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "rejects an ill-typed Option alternative in either order" do
+    sources = [
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | true => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { true | Some(_) | None => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { 0 | Some(_) | None => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | Some(true) => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(true) | None => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "reports a binding or-pattern before a later ill-typed alternative" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { k | true => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | k | true => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { true | k => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "recovers a u64 scrutinee from a bare let and from wrapping_add" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { let y = x; match y { _ | true => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x.wrapping_add(1) { _ | true => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "flattens parenthesized integer or-patterns to the flat or" do
+    flat = "pub fn f(x: u64) -> u64 { match x { 0 | 1 | 2 => 1, 3 => 4, _ => 5 } }"
+
+    nested = [
+      "pub fn f(x: u64) -> u64 { match x { 0 | (1 | 2) => 1, 3 => 4, _ => 5 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | 1) | 2 => 1, 3 => 4, _ => 5 } }"
+    ]
+
+    assert {:ok, flat_items} = Parser.parse(flat)
+    assert {:ok, flat_ref} = Rust544Reference.lower(flat_items)
+    assert {:ok, flat_ver} = RustVerified.lower_items(flat_items)
+    assert flat_ver == flat_ref
+
+    for src <- nested do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, _ref} = Rust544Reference.lower(items)
+      assert {:ok, ver} = RustVerified.lower_items(items)
+      # The #544 lowerer expands one level and drops the inner literal.
+      # Flattening keeps every literal, so the term matches the flat or.
+      assert ver == flat_ver
+      check_muro_source!(ver)
+    end
+  end
+
+  test "keeps legal integer and Option or-patterns byte-identical to the #544 lowerer" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { match x { 0 | 1 => 1, 2 => 3, _ => 4 } }",
+      "pub fn f(x: i64) -> i64 { match x { -1 | 0 => 1, _ => 2 } }",
+      "pub fn f(x: i64) -> i64 { match x { 0 | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0u64 | 1 => 1, _ => 2 } }",
+      "pub fn f(x: u8) -> u8 { match x { 1 | 2 => 1, _ => 2 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | Some(1) => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { None | Some(_) => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | _ => 1 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { None | _ => 1 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+    end
+  end
 end
