@@ -341,18 +341,19 @@ A call cycle (exits 1):
 
 ```
 beam a, b: violation (deadlock (a waits for b; b waits for a))
+explored 4 reachable states, 3 transitions
 counterexample (5 steps):
   0. a init(:b) [test/fixtures/beam/ping_cycle.erl:5]
      state: %{a: :b}
   1. b init(:a) [test/fixtures/beam/ping_cycle.erl:5]
-     state: %{a: :b, b: :a}
+     state: %{b: :a, a: :b}
   2. a call :ping calls b :ping [test/fixtures/beam/ping_cycle.erl:8]
-     state: %{a: :b, b: :a}
+     state: %{b: :a, a: :b}
   3. b call :ping calls a :ping [test/fixtures/beam/ping_cycle.erl:8]
-     state: %{a: :b, b: :a}
+     state: %{b: :a, a: :b}
   4. deadlock (a waits for b; b waits for a)
 violation: deadlock (a waits for b; b waits for a)
-  state: %{a: :b, b: :a}
+  state: %{b: :a, a: :b}
 ```
 
 ## Trust and limits
