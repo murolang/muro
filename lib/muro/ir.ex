@@ -79,7 +79,8 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
-      specs: spec_defs(book),
+      all_specs: spec_defs(book),
+      spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
@@ -105,7 +106,8 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
-      specs: spec_defs(book),
+      all_specs: spec_defs(book),
+      spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
@@ -456,44 +458,50 @@ defmodule Muro.IR do
   end
 
   defp put_subst(st, name, lay) when is_binary(name) do
-    st
-    |> del_spec(name)
-    |> Map.put(:subst, Map.put(Map.get(st, :subst, %{}), name, lay))
+    %{st | spec_env: Map.put(st.spec_env, name, {:lay, lay})}
   end
 
   defp put_subst(st, _name, _lay), do: st
 
-  defp del_subst(st, name) when is_binary(name) do
-    st =
-      case st do
-        %{subst: subst} -> %{st | subst: Map.delete(subst, name)}
-        _ -> st
-      end
+  defp put_substs(st, subst) when is_map(subst) and map_size(subst) > 0 do
+    env =
+      Enum.reduce(subst, st.spec_env, fn {k, v}, acc ->
+        if is_binary(k), do: Map.put(acc, k, {:lay, v}), else: acc
+      end)
 
-    del_spec(st, name)
+    %{st | spec_env: env}
+  end
+
+  defp put_substs(st, _subst), do: st
+
+  defp del_subst(st, name) when is_binary(name) do
+    %{st | spec_env: Map.put(st.spec_env, name, :opaque)}
   end
 
   defp del_subst(st, _name), do: st
 
-  defp del_spec(%{specs: specs} = st, name) when is_binary(name) and map_size(specs) > 0 do
-    %{st | specs: Map.delete(specs, name)}
-  end
+  defp del_spec(st, name), do: del_subst(st, name)
 
-  defp del_spec(st, _name), do: st
-
-  defp del_data_params(%{specs: specs} = st, data) when map_size(specs) > 0 do
+  defp del_data_params(st, data) do
     Enum.reduce(Map.get(data, :params, []), st, fn
-      {_q, x, _a}, acc -> del_spec(acc, x)
+      {_q, x, _a}, acc -> del_subst(acc, x)
       _, acc -> acc
     end)
   end
 
-  defp del_data_params(st, _data), do: st
+  @doc false
+  def spec_defs(book) when is_list(book) do
+    datas =
+      Enum.reduce(book, MapSet.new(), fn d, acc ->
+        if Map.get(d, :kind) == :data and is_binary(Map.get(d, :name)),
+          do: MapSet.put(acc, d.name),
+          else: acc
+      end)
 
-  defp spec_defs(book) do
     Enum.reduce(book, %{}, fn d, acc ->
-      if Map.get(d, :kind, :def) == :def and Map.get(d, :mode) == :spec and Map.has_key?(d, :body) do
-        Map.put(acc, d.name, d.body)
+      if Map.get(d, :kind, :def) == :def and Map.get(d, :mode) == :spec and
+           Map.has_key?(d, :body) and not MapSet.member?(datas, d.name) do
+        Map.put_new(acc, d.name, d.body)
       else
         acc
       end
@@ -501,37 +509,29 @@ defmodule Muro.IR do
   end
 
   defp st_for_ctx(st, ctx) do
-    st = drop_ctx_specs(st, ctx)
-    if st.type_params, do: Map.put(st, :subst, ctx_subst(ctx)), else: st
-  end
+    env =
+      ctx
+      |> Enum.reverse()
+      |> Enum.reduce(%{}, fn
+        {:tparam, name, lay}, acc when is_binary(name) ->
+          if st.type_params,
+            do: Map.put(acc, name, {:lay, lay}),
+            else: Map.put(acc, name, :opaque)
 
-  defp drop_ctx_specs(%{specs: specs} = st, _ctx) when map_size(specs) == 0, do: st
+        {:live, name, _}, acc when is_binary(name) ->
+          Map.put(acc, name, :opaque)
 
-  defp drop_ctx_specs(%{specs: specs} = st, ctx) do
-    specs2 =
-      Enum.reduce(ctx, specs, fn
-        {:tparam, name, _}, acc when is_binary(name) -> Map.delete(acc, name)
-        {:live, name, _}, acc when is_binary(name) -> Map.delete(acc, name)
-        {:live, name, _, _}, acc when is_binary(name) -> Map.delete(acc, name)
-        {:gone, name}, acc when is_binary(name) -> Map.delete(acc, name)
-        _, acc -> acc
+        {:live, name, _, _}, acc when is_binary(name) ->
+          Map.put(acc, name, :opaque)
+
+        {:gone, name}, acc when is_binary(name) ->
+          Map.put(acc, name, :opaque)
+
+        _, acc ->
+          acc
       end)
 
-    %{st | specs: specs2}
-  end
-
-  defp drop_ctx_specs(st, _ctx), do: st
-
-  defp ctx_subst(ctx) do
-    ctx
-    |> Enum.reverse()
-    |> Enum.reduce(%{}, fn
-      {:tparam, name, lay}, acc when is_binary(name) -> Map.put(acc, name, lay)
-      {:live, name, _}, acc -> Map.delete(acc, name)
-      {:live, name, _, _}, acc -> Map.delete(acc, name)
-      {:gone, name}, acc -> Map.delete(acc, name)
-      _, acc -> acc
-    end)
+    %{st | spec_env: env}
   end
 
   defp type_type?(:typ), do: true
@@ -831,8 +831,8 @@ defmodule Muro.IR do
           {tm, lay} = pack.(ts, ls, lay)
           ok(tm, lay, steps, k1)
 
-        {:partial, ts, ls, steps, k1, rest, tenv, rest_ty_st} ->
-          with {:ok, {tm, lay}} <- wrap_inner(rest_ty_st, ts, ls, rest, tenv, pack) do
+        {:partial, ts, ls, steps, k1, rest, rest_ty_st} ->
+          with {:ok, {tm, lay}} <- wrap_inner(rest_ty_st, ts, ls, rest, pack) do
             ok(tm, lay, steps, k1)
           end
 
@@ -851,22 +851,19 @@ defmodule Muro.IR do
   # top-level spec scope for call-site arguments; `ty_st` shadows callee
   # data parameters and Π binders while walking `ty`.
   defp consume(st, ty_st, ty, args, keep_targs, k),
-    do: consume(st, ty_st, ty, args, %{}, %{}, keep_targs, k)
+    do: consume(st, ty_st, ty, args, %{}, keep_targs, k)
 
-  defp consume(st, ty_st, {:pi, q, a, x, b}, [{arg, actx} | rest], env, tenv, keep_targs, k) do
-    next_ty_st = del_spec(ty_st, x)
-
+  defp consume(st, ty_st, {:pi, q, a, x, b}, [{arg, actx} | rest], env, keep_targs, k) do
     if erased_qty?(q) do
       if st.type_params and type_type?(a) do
         with {:ok, arg_lay} <- layout_of(st_for_ctx(st, actx), arg),
              {:ok, consumed} <-
                consume(
                  st,
-                 next_ty_st,
+                 put_subst(ty_st, x, arg_lay),
                  b,
                  rest,
                  Map.put(env, x, arg),
-                 Map.put(tenv, x, arg_lay),
                  keep_targs,
                  k
                ) do
@@ -875,7 +872,7 @@ defmodule Muro.IR do
             else: {:ok, consumed}
         end
       else
-        consume(st, next_ty_st, b, rest, Map.put(env, x, arg), tenv, keep_targs, k)
+        consume(st, del_subst(ty_st, x), b, rest, Map.put(env, x, arg), keep_targs, k)
       end
     else
       if ty_st.refuse_f32 and f32_dom?(ty_st, a) do
@@ -885,11 +882,10 @@ defmodule Muro.IR do
              {:ok, consumed} <-
                consume(
                  st,
-                 next_ty_st,
+                 del_subst(ty_st, x),
                  b,
                  rest,
                  Map.put(env, x, arg),
-                 tenv,
                  keep_targs,
                  e.k
                ) do
@@ -899,21 +895,17 @@ defmodule Muro.IR do
     end
   end
 
-  defp consume(_st, ty_st, {:pi, _, _, _, _} = ty, [], _env, tenv, _keep_targs, k),
-    do: {:ok, {:partial, [], [], [], k, ty, tenv, ty_st}}
+  defp consume(_st, ty_st, {:pi, _, _, _, _} = ty, [], _env, _keep_targs, k),
+    do: {:ok, {:partial, [], [], [], k, ty, ty_st}}
 
-  defp consume(_st, ty_st, ty, [], _env, tenv, _keep_targs, k) do
-    lay_st = if ty_st.type_params, do: Map.put(ty_st, :subst, tenv), else: ty_st
-
-    with {:ok, lay} <- layout_of(lay_st, ty) do
+  defp consume(_st, ty_st, ty, [], _env, _keep_targs, k) do
+    with {:ok, lay} <- layout_of(ty_st, ty) do
       {:ok, {:done, [], [], [], k, lay}}
     end
   end
 
-  defp consume(_st, ty_st, ty, args, env, tenv, _keep_targs, k) when args != [] do
-    lay_st = if ty_st.type_params, do: Map.put(ty_st, :subst, tenv), else: ty_st
-
-    with {:ok, lay} <- layout_of(lay_st, ty) do
+  defp consume(_st, ty_st, ty, args, env, _keep_targs, k) when args != [] do
+    with {:ok, lay} <- layout_of(ty_st, ty) do
       {:ok, {:over, [], [], [], k, lay, {ty, env}, args}}
     end
   end
@@ -921,8 +913,8 @@ defmodule Muro.IR do
   defp push_arg({:done, ts, ls, steps, k, lay}, tm, alay, more),
     do: {:done, [tm | ts], [alay | ls], more ++ steps, k, lay}
 
-  defp push_arg({:partial, ts, ls, steps, k, rest, tenv, ty_st}, tm, alay, more),
-    do: {:partial, [tm | ts], [alay | ls], more ++ steps, k, rest, tenv, ty_st}
+  defp push_arg({:partial, ts, ls, steps, k, rest, ty_st}, tm, alay, more),
+    do: {:partial, [tm | ts], [alay | ls], more ++ steps, k, rest, ty_st}
 
   defp push_arg({:over, ts, ls, steps, k, lay, ty, extra}, tm, alay, more),
     do: {:over, [tm | ts], [alay | ls], more ++ steps, k, lay, ty, extra}
@@ -930,37 +922,33 @@ defmodule Muro.IR do
   defp push_targ({:done, ts, ls, steps, k, lay}, tm),
     do: {:done, [tm | ts], ls, steps, k, lay}
 
-  defp push_targ({:partial, ts, ls, steps, k, rest, tenv, ty_st}, tm),
-    do: {:partial, [tm | ts], ls, steps, k, rest, tenv, ty_st}
+  defp push_targ({:partial, ts, ls, steps, k, rest, ty_st}, tm),
+    do: {:partial, [tm | ts], ls, steps, k, rest, ty_st}
 
   defp push_targ({:over, ts, ls, steps, k, lay, ty, extra}, tm),
     do: {:over, [tm | ts], ls, steps, k, lay, ty, extra}
 
-  defp wrap_inner(st, ts, ls, {:pi, q, a, name, b}, tenv, pack) do
+  defp wrap_inner(st, ts, ls, {:pi, q, a, name, b}, pack) do
     if erased_qty?(q) do
       if st.type_params and type_type?(a) do
         {:error, "c:poly_partial"}
       else
-        wrap_inner(del_spec(st, name), ts, ls, b, tenv, pack)
+        wrap_inner(del_subst(st, name), ts, ls, b, pack)
       end
     else
-      lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
-
-      with {:ok, lay} <- layout_of(lay_st, a) do
+      with {:ok, lay} <- layout_of(st, a) do
         fresh = freshen(name, ts)
 
         with {:ok, {body, ret}} <-
-               wrap_inner(del_spec(st, name), ts ++ [{:var, fresh}], ls ++ [lay], b, tenv, pack) do
+               wrap_inner(del_subst(st, name), ts ++ [{:var, fresh}], ls ++ [lay], b, pack) do
           {:ok, {{:lam, fresh, lay, live_grade(q), body}, {:fn, lay, ret}}}
         end
       end
     end
   end
 
-  defp wrap_inner(st, ts, ls, ty, tenv, pack) do
-    lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
-
-    with {:ok, lay} <- layout_of(lay_st, ty) do
+  defp wrap_inner(st, ts, ls, ty, pack) do
+    with {:ok, lay} <- layout_of(st, ty) do
       {tm, lay} = pack.(ts, ls, lay)
       {:ok, {tm, lay}}
     end
@@ -1074,50 +1062,212 @@ defmodule Muro.IR do
 
   defp zip_live(_st, _ty_st, _ty, _args, _k), do: {:error, "c:lambda"}
 
-  defp f32_dom?(st, t), do: f32_dom?(st, t, MapSet.new())
+  @spec_whnf_fuel 64
 
-  defp f32_dom?(_st, :f32ty, _seen), do: true
-  defp f32_dom?(st, {:ann, t, _}, seen), do: f32_dom?(st, t, seen)
-  defp f32_dom?(st, {:rwt, _, _, _, t}, seen), do: f32_dom?(st, t, seen)
-  defp f32_dom?(st, {:rwt, _, _, t}, seen), do: f32_dom?(st, t, seen)
-  defp f32_dom?(st, {:prod, a, b}, seen), do: f32_dom?(st, a, seen) or f32_dom?(st, b, seen)
-  defp f32_dom?(st, {:stream, a}, seen), do: f32_dom?(st, a, seen)
-
-  defp f32_dom?(st, {:nu, x, {:prod, a, {:var, x}}}, seen),
-    do: f32_dom?(del_subst(st, x), a, seen)
-
-  defp f32_dom?(st, {:word, :opt, [a]}, seen), do: f32_dom?(st, a, seen)
-
-  defp f32_dom?(st, {:pi, q, a, x, b}, seen) do
-    if erased_qty?(q) do
-      f32_dom?(del_subst(st, x), b, seen)
-    else
-      st.closures and (f32_dom?(st, a, seen) or f32_dom?(del_subst(st, x), b, seen))
-    end
+  @doc false
+  # Capture-avoiding weak-head normal form for spec type aliases.
+  # Local binders live in `env` (`:opaque`, `{:lay, lay}`, or
+  # `{:val, term, val_env, val_seen}`). Unfolding a top-level spec from
+  # `all_specs` resets the local `env` to `%{}` so top-level spec bodies
+  # never capture local binders, while applied arguments keep their own
+  # call-site lexical environments.
+  def whnf_spec(term, env, all_specs, seen \\ MapSet.new(), fuel \\ @spec_whnf_fuel) do
+    whnf_app(term, env, [], all_specs, seen, fuel)
   end
 
-  defp f32_dom?(st, {:var, name}, seen) do
-    case Map.fetch(Map.get(st, :subst, %{}), name) do
-      {:ok, :f32} ->
-        true
+  defp whnf_app({:ann, t, _}, env, args, all_specs, seen, fuel),
+    do: whnf_app(t, env, args, all_specs, seen, fuel)
 
-      {:ok, _} ->
-        false
+  defp whnf_app({:rwt, _, _, _, t}, env, args, all_specs, seen, fuel),
+    do: whnf_app(t, env, args, all_specs, seen, fuel)
+
+  defp whnf_app({:rwt, _, _, t}, env, args, all_specs, seen, fuel),
+    do: whnf_app(t, env, args, all_specs, seen, fuel)
+
+  defp whnf_app({:app, f, a}, env, args, all_specs, seen, fuel) do
+    whnf_app(f, env, [{a, env, seen} | args], all_specs, seen, fuel)
+  end
+
+  defp whnf_app(
+         {:lam, _q, _dom, x, body},
+         env,
+         [{arg_t, arg_env, arg_seen} | rest],
+         all_specs,
+         seen,
+         fuel
+       )
+       when fuel > 0 do
+    next_env =
+      if is_binary(x) and x != "_",
+        do: Map.put(env, x, {:val, arg_t, arg_env, arg_seen}),
+        else: env
+
+    whnf_app(body, next_env, rest, all_specs, seen, fuel - 1)
+  end
+
+  defp whnf_app({tag, name}, env, args, all_specs, seen, fuel) when tag in [:var, :def] do
+    case Map.fetch(env, name) do
+      {:ok, {:val, val_t, val_env, val_seen}} when fuel > 0 ->
+        whnf_app(val_t, val_env, args, all_specs, val_seen, fuel - 1)
+
+      {:ok, {:val, _, _, _}} ->
+        {:bound_opaque, name, args, seen, fuel}
+
+      {:ok, {:lay, lay}} ->
+        {:bound_lay, lay, args, seen, fuel}
+
+      {:ok, :opaque} ->
+        {:bound_opaque, name, args, seen, fuel}
 
       :error ->
-        if data?(st.book, name) or MapSet.member?(seen, name) do
-          false
+        if fuel > 0 and not MapSet.member?(seen, name) and Map.has_key?(all_specs, name) do
+          body = Map.fetch!(all_specs, name)
+          whnf_app(body, %{}, args, all_specs, MapSet.put(seen, name), fuel - 1)
         else
-          case Map.fetch(Map.get(st, :specs, %{}), name) do
-            {:ok, body} -> f32_dom?(st, body, MapSet.put(seen, name))
-            :error -> false
-          end
+          {:free, name, args, seen, fuel}
         end
     end
   end
 
-  defp f32_dom?(st, {:def, name}, seen), do: f32_dom?(st, {:var, name}, seen)
-  defp f32_dom?(_st, _t, _seen), do: false
+  defp whnf_app(head, env, args, _all_specs, seen, fuel) do
+    {:head, head, env, args, seen, fuel}
+  end
+
+  @doc false
+  def whnf_is_f32?(term, env, all_specs, seen \\ MapSet.new(), fuel \\ @spec_whnf_fuel) do
+    case whnf_spec(term, env, all_specs, seen, fuel) do
+      {:head, :f32ty, _env, [], _seen, _fuel} -> true
+      {:bound_lay, :f32, [], _seen, _fuel} -> true
+      _ -> false
+    end
+  end
+
+  @doc false
+  def gfold2_alias_kind(term, book, all_specs, env, seen \\ MapSet.new(), fuel \\ @spec_whnf_fuel) do
+    case whnf_spec(term, env, all_specs, seen, fuel) do
+      {:head, :nat, _env, [], _seen, _fuel} ->
+        {:ok, :nat}
+
+      {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
+        {:ok, k}
+
+      {:head, :i64, _env, [], _seen, _fuel} ->
+        {:ok, :i64}
+
+      {:head, {:word, :bool, []}, _env, [], _seen, _fuel} ->
+        {:ok, :wbool}
+
+      {:free, "Vec", [{elem_t, elem_env, elem_seen}, _len], _seen, rem_fuel} ->
+        if data?(book, "Vec") and
+             whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) do
+          {:ok, {:vec, :f32}}
+        else
+          :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  @doc false
+  def gfold2_alias_ast(term, book, all_specs, env) do
+    case gfold2_alias_kind(term, book, all_specs, env) do
+      {:ok, :nat} -> {:ok, :nat}
+      {:ok, k} when k in [:u8, :u32, :u64] -> {:ok, {:word, {:ty, k}, []}}
+      {:ok, :i64} -> {:ok, :i64}
+      {:ok, :wbool} -> {:ok, {:word, :bool, []}}
+      {:ok, {:vec, :f32}} -> {:ok, {:app, {:app, {:var, "Vec"}, :f32ty}, :ze}}
+      :none -> :none
+    end
+  end
+
+  defp gfold2_alias_layout(term, book, all_specs, env, closures?) do
+    case gfold2_alias_kind(term, book, all_specs, env) do
+      {:ok, {:vec, :f32}} -> {:ok, Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?)}
+      {:ok, scalar} -> {:ok, scalar}
+      :none -> :none
+    end
+  end
+
+  defp eval_scalar_alias_layout(term, all_specs, env) do
+    case whnf_spec(term, env, all_specs) do
+      {:head, :f32ty, _env, [], _seen, _fuel} ->
+        {:ok, :f32}
+
+      {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
+        {:ok, k}
+
+      {:head, :i64, _env, [], _seen, _fuel} ->
+        {:ok, :i64}
+
+      {:head, {:word, :bool, []}, _env, [], _seen, _fuel} ->
+        {:ok, :wbool}
+
+      _ ->
+        :none
+    end
+  end
+
+  defp f32_dom?(st, t), do: f32_dom_in?(st, t, st.spec_env, MapSet.new(), @spec_whnf_fuel)
+
+  defp f32_dom_in?(_st, _t, _env, _seen, fuel) when fuel <= 0, do: false
+
+  defp f32_dom_in?(st, t, env, seen, fuel) do
+    case whnf_spec(t, env, st.all_specs, seen, fuel) do
+      {:bound_lay, lay, _args, _seen, _rem} ->
+        lay_has_f32?(lay, st.closures)
+
+      {:bound_opaque, _name, _args, _seen, _rem} ->
+        false
+
+      {:free, _name, _args, _seen, _rem} ->
+        false
+
+      {:head, head, head_env, _args, head_seen, rem} ->
+        case head do
+          :f32ty ->
+            true
+
+          {:prod, a, b} ->
+            f32_dom_in?(st, a, head_env, head_seen, rem) or
+              f32_dom_in?(st, b, head_env, head_seen, rem)
+
+          {:stream, a} ->
+            f32_dom_in?(st, a, head_env, head_seen, rem)
+
+          {:nu, x, {:prod, a, {:var, x}}} ->
+            f32_dom_in?(st, a, shadow_spec_env(head_env, x), head_seen, rem)
+
+          {:word, :opt, [a]} ->
+            f32_dom_in?(st, a, head_env, head_seen, rem)
+
+          {:pi, q, a, x, b} ->
+            next_env = shadow_spec_env(head_env, x)
+
+            if erased_qty?(q) do
+              f32_dom_in?(st, b, next_env, head_seen, rem)
+            else
+              st.closures and
+                (f32_dom_in?(st, a, head_env, head_seen, rem) or
+                   f32_dom_in?(st, b, next_env, head_seen, rem))
+            end
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp shadow_spec_env(env, x) when is_binary(x), do: Map.put(env, x, :opaque)
+  defp shadow_spec_env(env, _x), do: env
+
+  defp lay_has_f32?(:f32, _closures), do: true
+  defp lay_has_f32?({:pair, a, b}, c), do: lay_has_f32?(a, c) or lay_has_f32?(b, c)
+  defp lay_has_f32?({:stream, a}, c), do: lay_has_f32?(a, c)
+  defp lay_has_f32?({:opt, a}, c), do: lay_has_f32?(a, c)
+  defp lay_has_f32?({:fn, a, b}, true), do: lay_has_f32?(a, true) or lay_has_f32?(b, true)
+  defp lay_has_f32?(_, _), do: false
 
   defp elab_form(_st, :ze, _ctx, k), do: ok(:ze, :nat, [], k)
   defp elab_form(_st, :one, _ctx, k), do: ok(:tt, :unit, [], k)
@@ -1515,7 +1665,7 @@ defmodule Muro.IR do
     if length(pis) != length(binders) do
       {:error, "c:unsupported"}
     else
-      open_fields(Map.put(ty_st, :subst, subst), Enum.zip(pis, binders), ctx, [])
+      open_fields(put_substs(ty_st, subst), Enum.zip(pis, binders), ctx, [])
     end
   end
 
@@ -1631,21 +1781,27 @@ defmodule Muro.IR do
   defp layout_of(_st, :slice), do: {:ok, :slice}
 
   defp layout_of(st, {:var, name}) do
-    case Map.get(Map.get(st, :subst, %{}), name) do
-      nil ->
+    case Map.fetch(st.spec_env, name) do
+      {:ok, {:lay, lay}} ->
+        {:ok, lay}
+
+      {:ok, :opaque} ->
+        {:ok, :opaque}
+
+      {:ok, {:val, _, _, _}} ->
+        layout_of_spec_expr(st, {:var, name})
+
+      :error ->
         cond do
           data?(st.book, name) ->
             {:ok, {:data, name}}
 
-          Map.has_key?(Map.get(st, :specs, %{}), name) ->
-            spec_layout_of(st, name)
+          Map.has_key?(st.all_specs, name) ->
+            layout_of_spec_expr(st, {:var, name})
 
           true ->
             {:ok, :opaque}
         end
-
-      lay ->
-        {:ok, lay}
     end
   end
 
@@ -1655,25 +1811,28 @@ defmodule Muro.IR do
   # scrutinee was built at (`Bool2`). The closure image substitutes that
   # parameter so a match on the element is a data match. An argument
   # with no layout (`suc m`) stays opaque and does not refuse the
-  # application. The default image still drops the arguments.
-  defp layout_of(%{closures: true} = st, {:app, _, _} = t) do
+  # application. The default image still drops the arguments. Applied
+  # spec aliases and beta-redexes reduce capture-avoidingly.
+  defp layout_of(st, {:app, _, _} = t) do
     {head, args} = app_spine(t, [])
 
-    with {:ok, hl} <- layout_of(st, head) do
-      case hl do
-        {:data, name} when is_binary(name) ->
-          {:ok, {:data, name, Enum.map(args, &arg_lay(st, &1))}}
+    case head do
+      {:var, name} ->
+        layout_of_app_var(st, t, name, args)
 
-        {:data, name, prev_args} when is_binary(name) and is_list(prev_args) ->
-          {:ok, {:data, name, prev_args ++ Enum.map(args, &arg_lay(st, &1))}}
+      {:def, name} ->
+        layout_of_app_var(st, t, name, args)
 
-        other ->
-          {:ok, other}
-      end
+      {:lam, _, _, _, _} ->
+        layout_of_spec_expr(st, t)
+
+      _ ->
+        with {:ok, hl} <- layout_of(st, head) do
+          apply_data_args(st, hl, args)
+        end
     end
   end
 
-  defp layout_of(st, {:app, f, _}), do: layout_of(st, f)
   defp layout_of(st, {:ann, e, _}), do: layout_of(st, e)
   defp layout_of(st, {:rwt, _, _, _, t}), do: layout_of(st, t)
   defp layout_of(st, {:rwt, _, _, t}), do: layout_of(st, t)
@@ -1718,25 +1877,61 @@ defmodule Muro.IR do
   defp layout_of(_st, {:word, _, _}), do: {:error, "c:unsupported"}
   defp layout_of(_st, t), do: head_refusal(t)
 
-  defp spec_layout_of(st, name) do
-    cond do
-      map_size(st.gfold2) > 0 ->
-        body = Map.fetch!(st.specs, name)
+  defp layout_of_app_var(st, t, name, args) do
+    case Map.fetch(st.spec_env, name) do
+      {:ok, {:lay, lay}} ->
+        apply_data_args(st, lay, args)
 
-        case layout_of(del_spec(st, name), body) do
-          {:error, "c:unsupported"} -> {:ok, :opaque}
-          other -> other
+      {:ok, :opaque} ->
+        {:ok, :opaque}
+
+      {:ok, {:val, _, _, _}} ->
+        layout_of_spec_expr(st, t)
+
+      :error ->
+        cond do
+          data?(st.book, name) ->
+            apply_data_args(st, {:data, name}, args)
+
+          Map.has_key?(st.all_specs, name) ->
+            layout_of_spec_expr(st, t)
+
+          true ->
+            {:ok, :opaque}
         end
+    end
+  end
 
-      st.refuse_f32 and f32_dom?(st, {:var, name}) ->
+  defp apply_data_args(%{closures: true} = st, {:data, name}, args) when is_binary(name) do
+    {:ok, {:data, name, Enum.map(args, &arg_lay(st, &1))}}
+  end
+
+  defp apply_data_args(%{closures: true} = st, {:data, name, prev}, args)
+       when is_binary(name) and is_list(prev) do
+    {:ok, {:data, name, prev ++ Enum.map(args, &arg_lay(st, &1))}}
+  end
+
+  defp apply_data_args(_st, lay, _args), do: {:ok, lay}
+
+  # Restrict spec alias unfolding to the exact non-F32 scalar and Vec F32
+  # subset that gfold2 parameters use (while refusing F32-bearing aliases
+  # under refuse_f32: true), so unrelated data wrappers (Opt32, PolyId,
+  # etc.) stay opaque and in agreement across all backends.
+  defp layout_of_spec_expr(st, t) do
+    cond do
+      st.refuse_f32 and f32_dom?(st, t) ->
         {:error, "c:machine"}
 
-      not st.refuse_f32 ->
-        body = Map.fetch!(st.specs, name)
+      map_size(st.gfold2) > 0 ->
+        case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
+          {:ok, lay} -> {:ok, lay}
+          :none -> {:ok, :opaque}
+        end
 
-        case layout_of(del_spec(st, name), body) do
-          {:ok, lay} when lay in [:u8, :u32, :u64, :i64, :wbool, :f32] -> {:ok, lay}
-          _ -> {:ok, :opaque}
+      not st.refuse_f32 ->
+        case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
+          {:ok, lay} -> {:ok, lay}
+          :none -> {:ok, :opaque}
         end
 
       true ->
@@ -1745,6 +1940,9 @@ defmodule Muro.IR do
   end
 
   defp app_spine({:app, f, a}, acc), do: app_spine(f, [a | acc])
+  defp app_spine({:ann, f, _}, acc), do: app_spine(f, acc)
+  defp app_spine({:rwt, _, _, _, f}, acc), do: app_spine(f, acc)
+  defp app_spine({:rwt, _, _, f}, acc), do: app_spine(f, acc)
   defp app_spine(head, acc), do: {head, acc}
 
   defp arg_lay(st, t) do
@@ -1753,7 +1951,7 @@ defmodule Muro.IR do
         lay
 
       {:error, "c:machine"} when st.type_params or map_size(st.gfold2) > 0 ->
-        if f32_dom?(st, t), do: :f32, else: :opaque
+        if whnf_is_f32?(t, st.spec_env, st.all_specs), do: :f32, else: :opaque
 
       {:error, _} ->
         :opaque

@@ -44,7 +44,7 @@ defmodule Muro.Emit.Gfold2 do
     defs = Map.new(Emit.run_defs(book), &{&1.name, &1})
 
     if has_std_gfold2?(defs) do
-      specs = spec_defs(book)
+      specs = Muro.IR.spec_defs(book)
 
       Enum.reduce(Emit.run_defs(book), %{}, fn d, acc ->
         case match_def(d, defs, specs) do
@@ -154,37 +154,240 @@ defmodule Muro.Emit.Gfold2 do
       gfold_names = MapSet.new(Map.keys(plans))
       drop_internal = internal_only_helpers(book, plans)
 
-      if not drop_gpu? do
-        Enum.reject(book, fn d ->
-          Map.get(d, :mode) == :run and MapSet.member?(drop_internal, d.name)
-        end)
-      else
-        runs_by_name = Map.new(Emit.run_defs(book), &{&1.name, &1})
-
-        non_gpu_roots =
-          book
-          |> Emit.run_defs()
-          |> Enum.reject(fn d ->
-            std_gpu_file?(Map.get(d, :file)) or
-              MapSet.member?(gfold_names, d.name) or
-              MapSet.member?(drop_internal, d.name)
+      filtered =
+        if not drop_gpu? do
+          Enum.reject(book, fn d ->
+            Map.get(d, :mode) == :run and MapSet.member?(drop_internal, d.name)
           end)
-          |> Enum.map(& &1.name)
+        else
+          runs_by_name = Map.new(Emit.run_defs(book), &{&1.name, &1})
 
-        keep_runs =
-          non_gpu_roots
-          |> reachable_from(runs_by_name, gfold_names)
-          |> MapSet.union(gfold_names)
-          |> MapSet.difference(drop_internal)
+          non_gpu_roots =
+            book
+            |> Emit.run_defs()
+            |> Enum.reject(fn d ->
+              std_gpu_file?(Map.get(d, :file)) or
+                MapSet.member?(gfold_names, d.name) or
+                MapSet.member?(drop_internal, d.name)
+            end)
+            |> Enum.map(& &1.name)
 
-        Enum.filter(book, fn d ->
-          if Map.get(d, :kind, :def) not in [:data, :axiom] and Map.get(d, :mode) == :run do
-            MapSet.member?(keep_runs, d.name)
-          else
-            true
-          end
+          keep_runs =
+            non_gpu_roots
+            |> reachable_from(runs_by_name, gfold_names)
+            |> MapSet.union(gfold_names)
+            |> MapSet.difference(drop_internal)
+
+          Enum.filter(book, fn d ->
+            if Map.get(d, :kind, :def) not in [:data, :axiom] and Map.get(d, :mode) == :run do
+              MapSet.member?(keep_runs, d.name)
+            else
+              true
+            end
+          end)
+        end
+
+      normalize_gfold2_data_fields(filtered)
+    end
+  end
+
+  @doc """
+  Drop unreachable imported F32 type-only runs from `std:gpu.muro`
+  (such as `gfold2`, `gfold2-row`, `gfold2-acc`, `ggatherf`) while
+  keeping entry-file runs and any imported run reachable from them.
+  """
+  def drop_unreachable_std_gpu_f32(book) when is_list(book) do
+    entry = Enum.find_value(book, &Map.get(&1, :file))
+    runs_by_name = Map.new(Emit.run_defs(book), &{&1.name, &1})
+
+    candidates =
+      book
+      |> Emit.run_defs()
+      |> Enum.filter(fn d ->
+        file = Map.get(d, :file)
+
+        is_binary(file) and file != entry and std_gpu_file?(file) and
+          mentions_f32_type?(d) and Emit.F32Refuse.note(d) == nil
+      end)
+      |> MapSet.new(& &1.name)
+
+    if MapSet.size(candidates) == 0 do
+      book
+    else
+      roots =
+        book
+        |> Emit.run_defs()
+        |> Enum.reject(&MapSet.member?(candidates, &1.name))
+        |> Enum.map(& &1.name)
+
+      reached = reachable_from(roots, runs_by_name, MapSet.new())
+      drop = MapSet.difference(candidates, reached)
+
+      Enum.reject(book, fn d ->
+        Map.get(d, :kind, :def) not in [:data, :axiom] and
+          Map.get(d, :mode) == :run and
+          MapSet.member?(drop, d.name)
+      end)
+    end
+  end
+
+  defp mentions_f32_type?(d) do
+    has_f32_type?(Map.get(d, :type)) or has_f32_type?(Map.get(d, :body))
+  end
+
+  defp has_f32_type?(:f32ty), do: true
+  defp has_f32_type?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&has_f32_type?/1)
+  defp has_f32_type?(t) when is_list(t), do: Enum.any?(t, &has_f32_type?/1)
+  defp has_f32_type?(_), do: false
+
+  # Resolve the exact gfold2 non-F32 scalar and Vec F32 spec-alias subset
+  # inside data constructor field types so C, Rust, Zig, Go, and Muro.IR
+  # agree on every constructor field layout when gfold2 runs are present.
+  defp normalize_gfold2_data_fields(book) do
+    all_specs = Muro.IR.spec_defs(book)
+
+    if map_size(all_specs) == 0 do
+      book
+    else
+      data_names =
+        Enum.reduce(book, MapSet.new(), fn d, acc ->
+          if Map.get(d, :kind) == :data and is_binary(Map.get(d, :name)),
+            do: MapSet.put(acc, d.name),
+            else: acc
         end)
+
+      Enum.map(book, fn
+        %{kind: :data, ctors: ctors} = d when is_list(ctors) ->
+          base_env =
+            Enum.reduce(Map.get(d, :params, []), %{}, fn
+              {_q, x, _a}, acc when is_binary(x) -> Map.put(acc, x, :opaque)
+              _, acc -> acc
+            end)
+
+          ctors =
+            Enum.map(ctors, fn c ->
+              %{c | type: rewrite_ctor_type(c.type, book, data_names, all_specs, base_env)}
+            end)
+
+          %{d | ctors: ctors}
+
+        other ->
+          other
+      end)
+    end
+  end
+
+  defp rewrite_ctor_type({:pi, q, a, x, b}, book, data_names, all_specs, env) do
+    next_env = if is_binary(x), do: Map.put(env, x, :opaque), else: env
+
+    if Muro.IR.erased_qty?(q) do
+      {:pi, q, a, x, rewrite_ctor_type(b, book, data_names, all_specs, next_env)}
+    else
+      {:pi, q, rewrite_field_ty(a, book, data_names, all_specs, env), x,
+       rewrite_ctor_type(b, book, data_names, all_specs, next_env)}
+    end
+  end
+
+  defp rewrite_ctor_type({:ann, t, ann}, book, data_names, all_specs, env) do
+    {:ann, rewrite_ctor_type(t, book, data_names, all_specs, env), ann}
+  end
+
+  defp rewrite_ctor_type(ty, _book, _data_names, _all_specs, _env), do: ty
+
+  defp rewrite_field_ty({:ann, t, ann}, book, data_names, all_specs, env) do
+    {:ann, rewrite_field_ty(t, book, data_names, all_specs, env), ann}
+  end
+
+  defp rewrite_field_ty({:rwt, a, b, c, t}, book, data_names, all_specs, env) do
+    {:rwt, a, b, c, rewrite_field_ty(t, book, data_names, all_specs, env)}
+  end
+
+  defp rewrite_field_ty({:rwt, a, b, t}, book, data_names, all_specs, env) do
+    {:rwt, a, b, rewrite_field_ty(t, book, data_names, all_specs, env)}
+  end
+
+  defp rewrite_field_ty({:prod, a, b}, book, data_names, all_specs, env) do
+    {:prod, rewrite_field_ty(a, book, data_names, all_specs, env),
+     rewrite_field_ty(b, book, data_names, all_specs, env)}
+  end
+
+  defp rewrite_field_ty({:word, :opt, [a]}, book, data_names, all_specs, env) do
+    {:word, :opt, [rewrite_field_ty(a, book, data_names, all_specs, env)]}
+  end
+
+  defp rewrite_field_ty({:stream, a}, book, data_names, all_specs, env) do
+    {:stream, rewrite_field_ty(a, book, data_names, all_specs, env)}
+  end
+
+  defp rewrite_field_ty({:nu, x, {:prod, a, {:var, x}}}, book, data_names, all_specs, env) do
+    next_env = if is_binary(x), do: Map.put(env, x, :opaque), else: env
+    {:nu, x, {:prod, rewrite_field_ty(a, book, data_names, all_specs, next_env), {:var, x}}}
+  end
+
+  defp rewrite_field_ty({:pi, q, a, x, b}, book, data_names, all_specs, env) do
+    next_env = if is_binary(x), do: Map.put(env, x, :opaque), else: env
+
+    if Muro.IR.erased_qty?(q) do
+      {:pi, q, a, x, rewrite_field_ty(b, book, data_names, all_specs, next_env)}
+    else
+      {:pi, q, rewrite_field_ty(a, book, data_names, all_specs, env), x,
+       rewrite_field_ty(b, book, data_names, all_specs, next_env)}
+    end
+  end
+
+  defp rewrite_field_ty({tag, name} = ty, book, _data_names, all_specs, env)
+       when tag in [:var, :def] do
+    if not Map.has_key?(env, name) and Map.has_key?(all_specs, name) do
+      case Muro.IR.gfold2_alias_ast(ty, book, all_specs, env) do
+        {:ok, ast} -> ast
+        :none -> ty
       end
+    else
+      ty
+    end
+  end
+
+  defp rewrite_field_ty({:app, _, _} = ty, book, data_names, all_specs, env) do
+    {head, args} = collect_apps(ty, [])
+
+    case head do
+      {tag, name} when tag in [:var, :def] ->
+        cond do
+          Map.has_key?(env, name) ->
+            ty
+
+          MapSet.member?(data_names, name) ->
+            args2 = Enum.map(args, &rewrite_data_arg_ty(&1, book, data_names, all_specs, env))
+            Enum.reduce(args2, head, fn a, acc -> {:app, acc, a} end)
+
+          Map.has_key?(all_specs, name) ->
+            case Muro.IR.gfold2_alias_ast(ty, book, all_specs, env) do
+              {:ok, ast} -> ast
+              :none -> ty
+            end
+
+          true ->
+            ty
+        end
+
+      {:lam, _, _, _, _} ->
+        case Muro.IR.gfold2_alias_ast(ty, book, all_specs, env) do
+          {:ok, ast} -> ast
+          :none -> ty
+        end
+
+      _ ->
+        ty
+    end
+  end
+
+  defp rewrite_field_ty(ty, _book, _data_names, _all_specs, _env), do: ty
+
+  defp rewrite_data_arg_ty(arg, book, data_names, all_specs, env) do
+    if Muro.IR.whnf_is_f32?(arg, env, all_specs) do
+      :f32ty
+    else
+      rewrite_field_ty(arg, book, data_names, all_specs, env)
     end
   end
 
@@ -289,16 +492,6 @@ defmodule Muro.Emit.Gfold2 do
 
   defp std_gpu_file?(_), do: false
 
-  defp spec_defs(book) do
-    Enum.reduce(book, %{}, fn d, acc ->
-      if Map.get(d, :kind, :def) == :def and Map.get(d, :mode) == :spec and Map.has_key?(d, :body) do
-        Map.put(acc, d.name, d.body)
-      else
-        acc
-      end
-    end)
-  end
-
   defp reachable_from(roots, runs_by_name, stop_names) do
     walk_reach(roots, MapSet.new(roots), runs_by_name, stop_names)
   end
@@ -332,109 +525,77 @@ defmodule Muro.Emit.Gfold2 do
   # Run telescope peeling
   # --------------------------------------------------------------------
 
-  defp peel_run(ty, body, specs) do
-    peel_run(unwrap(ty), unwrap(body), specs, [], %{}, 0)
+  defp peel_run(ty, body, all_specs) do
+    peel_run(ty, %{}, unwrap(body), all_specs, [], %{}, 0)
   end
 
-  defp peel_run({:pi, q, dom, x, cod}, {:lam, _lq, _lty, lname, lbody}, specs, params, env, idx) do
-    kq = Grade.kernel_qty(q)
-    next_specs = Map.delete(specs, x)
+  defp peel_run(ty, ty_env, body, all_specs, params, env, idx) do
+    case {Muro.IR.whnf_spec(ty, ty_env, all_specs), body} do
+      {{:head, {:pi, q, dom, x, cod}, pi_env, [], _seen, _fuel}, {:lam, _lq, _lty, lname, lbody}} ->
+        kq = Grade.kernel_qty(q)
+        next_ty_env = if is_binary(x), do: Map.put(pi_env, x, :opaque), else: pi_env
 
-    if kq == :erased do
-      peel_run(
-        unwrap(cod),
-        unwrap(lbody),
-        next_specs,
-        params,
-        Map.delete(env, lname),
-        idx
-      )
-    else
-      case param_lay(dom, specs) do
-        {:ok, lay} ->
-          entry = %{id: idx, name: lname, lay: lay, grade: kq}
-          env = Map.put(env, lname, {:param, idx, lay})
-
+        if kq == :erased do
           peel_run(
-            unwrap(cod),
+            cod,
+            next_ty_env,
             unwrap(lbody),
-            next_specs,
-            [entry | params],
-            env,
-            idx + 1
+            all_specs,
+            params,
+            Map.delete(env, lname),
+            idx
           )
-
-        :error ->
-          :error
-      end
-    end
-  end
-
-  defp peel_run(ret_ty, body, specs, rev_params, env, _idx) do
-    case param_lay(ret_ty, specs) do
-      {:ok, ret_lay} -> {:ok, Enum.reverse(rev_params), env, ret_lay, body}
-      :error -> :error
-    end
-  end
-
-  defp unfold_ty({:var, name}, specs, seen) do
-    if not MapSet.member?(seen, name) and Map.has_key?(specs, name) do
-      unfold_ty(Map.fetch!(specs, name), specs, MapSet.put(seen, name))
-    else
-      {:var, name}
-    end
-  end
-
-  defp unfold_ty({:def, name}, specs, seen), do: unfold_ty({:var, name}, specs, seen)
-  defp unfold_ty({:ann, t, _}, specs, seen), do: unfold_ty(t, specs, seen)
-  defp unfold_ty({:rwt, _, _, _, t}, specs, seen), do: unfold_ty(t, specs, seen)
-  defp unfold_ty({:rwt, _, _, t}, specs, seen), do: unfold_ty(t, specs, seen)
-  defp unfold_ty(t, _specs, _seen), do: t
-
-  defp unfold_app(ty, specs), do: unfold_app(ty, specs, MapSet.new())
-
-  defp unfold_app(ty, specs, seen) do
-    case unwrap(ty) do
-      {:var, name} ->
-        if not MapSet.member?(seen, name) and Map.has_key?(specs, name) do
-          unfold_app(Map.fetch!(specs, name), specs, MapSet.put(seen, name))
         else
-          {{:var, name}, []}
+          case param_lay(dom, pi_env, all_specs) do
+            {:ok, lay} ->
+              entry = %{id: idx, name: lname, lay: lay, grade: kq}
+              env = Map.put(env, lname, {:param, idx, lay})
+
+              peel_run(
+                cod,
+                next_ty_env,
+                unwrap(lbody),
+                all_specs,
+                [entry | params],
+                env,
+                idx + 1
+              )
+
+            :error ->
+              :error
+          end
         end
 
-      {:def, name} ->
-        unfold_app({:var, name}, specs, seen)
-
-      {:app, f, a} ->
-        {head, args} = unfold_app(f, specs, seen)
-        {head, args ++ [a]}
-
-      other ->
-        {other, []}
+      _ ->
+        case param_lay(ty, ty_env, all_specs) do
+          {:ok, ret_lay} -> {:ok, Enum.reverse(params), env, ret_lay, body}
+          :error -> :error
+        end
     end
   end
 
-  defp param_lay(ty, specs) do
-    case unfold_app(ty, specs) do
-      {:f32ty, []} ->
+  defp param_lay(ty, ty_env, all_specs) do
+    case Muro.IR.whnf_spec(ty, ty_env, all_specs) do
+      {:head, :f32ty, _env, [], _seen, _fuel} ->
         {:ok, :f32}
 
-      {{:word, {:ty, k}, []}, []} when k in [:u8, :u32, :u64] ->
+      {:head, {:word, {:ty, k}, []}, _env, [], _seen, _fuel} when k in [:u8, :u32, :u64] ->
         {:ok, k}
 
-      {:i64, []} ->
+      {:head, :i64, _env, [], _seen, _fuel} ->
         {:ok, :i64}
 
-      {{:word, :bool, []}, []} ->
+      {:head, {:word, :bool, []}, _env, [], _seen, _fuel} ->
         {:ok, :wbool}
 
-      {:nat, []} ->
+      {:head, :nat, _env, [], _seen, _fuel} ->
         {:ok, :nat}
 
-      {head, [elem, _len]} when head in [{:var, "Vec"}, {:def, "Vec"}] ->
-        case unfold_ty(elem, specs, MapSet.new()) do
-          :f32ty -> {:ok, {:vec, :f32}}
-          _ -> :error
+      {:free, "Vec", [{elem_t, elem_env, elem_seen}, _len], _seen, rem_fuel} ->
+        if Muro.IR.whnf_is_f32?(elem_t, elem_env, all_specs, elem_seen, rem_fuel) do
+          {:ok, {:vec, :f32}}
+        else
+          :error
         end
 
       _ ->
@@ -783,7 +944,7 @@ defmodule Muro.Emit.Gfold2 do
         defn = Map.fetch!(st.defs, name)
 
         with {:ok, binds, body} <-
-               peel_def_args(defn.type, unwrap(defn.body), args, st.specs, []),
+               peel_def_args(defn.type, %{}, unwrap(defn.body), args, st.specs, []),
              {:ok, compiled_binds, st1} <- compile_bind_args(binds, env, st, []) do
           {callee_env, let_entries, st2} =
             Enum.reduce(compiled_binds, {%{}, [], st1}, fn
@@ -805,19 +966,23 @@ defmodule Muro.Emit.Gfold2 do
     end
   end
 
-  defp peel_def_args(_ty, body, [], _specs, acc), do: {:ok, Enum.reverse(acc), body}
+  defp peel_def_args(_ty, _ty_env, body, [], _all_specs, acc), do: {:ok, Enum.reverse(acc), body}
 
-  defp peel_def_args(ty, {:lam, lq, _lty, name, body}, [arg | rest], specs, acc) do
-    {qty, next_ty, next_specs} =
-      case unfold_ty(ty, specs, MapSet.new()) do
-        {:pi, pq, _dom, x, cod} -> {Grade.kernel_qty(pq), cod, Map.delete(specs, x)}
-        other -> {Grade.kernel_qty(lq), other, specs}
+  defp peel_def_args(ty, ty_env, {:lam, lq, _lty, name, body}, [arg | rest], all_specs, acc) do
+    {qty, next_ty, next_ty_env} =
+      case Muro.IR.whnf_spec(ty, ty_env, all_specs) do
+        {:head, {:pi, pq, _dom, x, cod}, pi_env, [], _seen, _fuel} ->
+          next_env = if is_binary(x), do: Map.put(pi_env, x, :opaque), else: pi_env
+          {Grade.kernel_qty(pq), cod, next_env}
+
+        _ ->
+          {Grade.kernel_qty(lq), ty, ty_env}
       end
 
-    peel_def_args(next_ty, unwrap(body), rest, next_specs, [{qty, name, arg} | acc])
+    peel_def_args(next_ty, next_ty_env, unwrap(body), rest, all_specs, [{qty, name, arg} | acc])
   end
 
-  defp peel_def_args(_, _, _, _, _), do: :error
+  defp peel_def_args(_, _, _, _, _, _), do: :error
 
   defp wrap_lets([], body), do: body
   defp wrap_lets([{id, ty, rhs} | rest], body), do: {:let, id, ty, rhs, wrap_lets(rest, body)}

@@ -2223,10 +2223,7 @@ defmodule Muro.Emit.Zig do
   defp word_lay(_k, _op), do: :opaque
 
   defp param_discards(lines, params, {:gfold2, plan}) do
-    used =
-      MapSet.new([plan.xs_idx, plan.ys_idx])
-      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.zero))
-      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.step))
+    used = Muro.Emit.Gfold2.used_param_ids(plan)
 
     params
     |> Enum.with_index()

@@ -601,10 +601,7 @@ defmodule Muro.Emit do
     note_gfold2()
     kw = if Map.get(d, :export, true), do: "def", else: "defp"
 
-    used_params =
-      MapSet.new([plan.xs_idx, plan.ys_idx])
-      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.zero))
-      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.step))
+    used_params = Muro.Emit.Gfold2.used_param_ids(plan)
 
     param_names =
       plan.params

@@ -2090,7 +2090,7 @@ defmodule Muro.EmitGfold2CpuTest do
     end
   end
 
-  test "js reserves Float32Array, ArrayBuffer, and Uint32Array for parameters and top-level definitions" do
+  test "js reserves Float32Array, ArrayBuffer, Uint32Array, Uint8Array, and TextEncoder for parameters and top-level definitions" do
     src = """
     import "std:gpu.muro"
 
@@ -2103,10 +2103,20 @@ defmodule Muro.EmitGfold2CpuTest do
     def Uint32Array : run Π (n : Nat) → Nat :=
       λ (n : Nat) → n
 
-    def collParam : run Π (+Float32Array : U32) → Π (+ArrayBuffer : U32) → Π (+Uint32Array : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
-      λ (+Float32Array : U32) → λ (+ArrayBuffer : U32) → λ (+Uint32Array : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+    def Uint8Array : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def TextEncoder : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def encLen : run Π (Uint8Array : String) → Π (TextEncoder : Bytes) → U64 :=
+      λ (Uint8Array : String) → λ (TextEncoder : Bytes) →
+        bytesLen (bytesCat (strBytes Uint8Array) TextEncoder)
+
+    def collParam : run Π (+Float32Array : U32) → Π (+ArrayBuffer : U32) → Π (+Uint32Array : U32) → Π (+Uint8Array : U32) → Π (+TextEncoder : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (+Float32Array : U32) → λ (+ArrayBuffer : U32) → λ (+Uint32Array : U32) → λ (+Uint8Array : U32) → λ (+TextEncoder : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
         gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
-          match (eqi (addi Float32Array ArrayBuffer) Uint32Array) motive (λ _ → F32)
+          match (eqi (addi (addi Float32Array ArrayBuffer) (addi Uint8Array TextEncoder)) Uint32Array) motive (λ _ → F32)
             | wtrue => fadd acc (fadd xi xj)
             | wfalse => fadd acc xi) (f32 0.0)
 
@@ -2126,9 +2136,13 @@ defmodule Muro.EmitGfold2CpuTest do
     refute mjs =~ "export function Float32Array("
     refute mjs =~ "export function ArrayBuffer("
     refute mjs =~ "export function Uint32Array("
+    refute mjs =~ "export function Uint8Array("
+    refute mjs =~ "export function TextEncoder("
     assert mjs =~ "export function Float32Array_k("
     assert mjs =~ "export function ArrayBuffer_k("
     assert mjs =~ "export function Uint32Array_k("
+    assert mjs =~ "export function Uint8Array_k("
+    assert mjs =~ "export function TextEncoder_k("
 
     {:ok, eval_funs} = Muro.IR.elaborate(book, closures: true, refuse_f32: false)
     xs_one = bits_list([1.5])
@@ -2138,7 +2152,9 @@ defmodule Muro.EmitGfold2CpuTest do
       Muro.IR.Eval.call(eval_funs, "collParam", [
         {:word, :u32, 2},
         {:word, :u32, 3},
-        {:word, :u32, 5},
+        {:word, :u32, 12},
+        {:word, :u32, 4},
+        {:word, :u32, 3},
         mk_ir_vec(xs_two)
       ])
 
@@ -2175,8 +2191,9 @@ defmodule Muro.EmitGfold2CpuTest do
           console.log(`${label}=${out.join(",")}`);
         }
         show("sum_one", m.sumFold(mkVec([#{zig_u32_list(xs_one)}])));
-        show("coll_param", m.collParam(2n, 3n, 5n, mkVec([#{zig_u32_list(xs_two)}])));
-        console.log(`fns=${m.Float32Array_k(5n)},${m.ArrayBuffer_k(7n)},${m.Uint32Array_k(9n)}`);
+        show("coll_param", m.collParam(2n, 3n, 12n, 4n, 3n, mkVec([#{zig_u32_list(xs_two)}])));
+        console.log(`fns=${m.Float32Array_k(5n)},${m.ArrayBuffer_k(7n)},${m.Uint32Array_k(9n)},${m.Uint8Array_k(11n)},${m.TextEncoder_k(13n)}`);
+        console.log(`enc=${m.encLen({ string: "hi" }, new Uint8Array([1, 2, 3]))}`);
         """
       )
 
@@ -2184,7 +2201,8 @@ defmodule Muro.EmitGfold2CpuTest do
       assert rstatus == 0, rout
       kv = parse_kv(rout)
       assert_kv_bits!(kv, refs)
-      assert kv["fns"] == "5,7,9"
+      assert kv["fns"] == "5,7,9,11,13"
+      assert kv["enc"] == "5"
     end
   end
 
@@ -3256,6 +3274,1277 @@ defmodule Muro.EmitGfold2CpuTest do
     [oob_shared, keep_shared] = Muro.IR.Share.funs([oob_fun, keep_fun])
     assert [{"renamed_k", :u32, :affine}, {"xs", {:data, "Vec"}, :reuse}] = oob_shared.params
     assert [{"renamed_m", :u32, :linear}, {"xs", {:data, "Vec"}, :reuse}] = keep_shared.params
+  end
+
+  test "spec-alias data wrappers (Word32, Opt32, V3) and Go PolyId compile and run with and without gfold2" do
+    dir = tmp_dir!("gfold2-data-wrappers")
+
+    common_decls = """
+    def Word32 : spec Type := U32
+    def Opt32 : spec Type := Opt U32
+    def V3 : spec Type := Vec F32 3
+    def Scalar : spec Type := F32
+    def V3S : spec Type := Vec Scalar 3
+    def VecF32 : spec Π (n : Nat) → Type := Vec F32
+    def PolyId : spec Type := Π (-A : Type) → Π (x : A) → A
+    def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+    def ConstU32 : spec Π (_ : Nat) → Type := λ (_ : Nat) → U32
+
+    data WrapW : Type where
+      wrapW : Word32 → WrapW
+
+    data WrapOpt : Type where
+      wrapOpt : Opt32 → WrapOpt
+
+    data WrapV3 : Type where
+      wrapV3 : V3 → WrapV3
+
+    data WrapV3S : Type where
+      wrapV3S : V3S → WrapV3S
+
+    data WrapVF : Type where
+      wrapVF : VecF32 3 → WrapVF
+
+    data WrapOptW : Type where
+      wrapOptW : Opt Word32 → WrapOptW
+
+    data WrapId : Type where
+      wrapId : IdTy U32 → WrapId
+
+    data WrapConst : Type where
+      wrapConst : ConstU32 0 → WrapConst
+
+    data ShadowW (Word32 : Type) : Type where
+      shadowW : Word32 → ShadowW Word32
+
+    data ShadowPi : Type where
+      shadowPi : Π (-Word32 : Nat) → Nat → ShadowPi
+
+    def MyU32 : spec Type := U32
+    def AliasU32 : spec Type := MyU32
+
+    data ChainPi : Type where
+      chainPi : Π (-MyU32 : Nat) → AliasU32 → ChainPi
+
+    def mkWrapW : run Π (x : Word32) → WrapW := λ (x : Word32) → wrapW x
+    def unWrapW : run Π (w : WrapW) → Word32 := λ (w : WrapW) → match w motive (λ _ → Word32) | wrapW x => x
+
+    def mkWrapOpt : run Π (x : Opt32) → WrapOpt := λ (x : Opt32) → wrapOpt x
+    def unWrapOpt : run Π (w : WrapOpt) → Opt32 := λ (w : WrapOpt) → match w motive (λ _ → Opt32) | wrapOpt x => x
+
+    def mkWrapV3 : run Π (x : V3) → WrapV3 := λ (x : V3) → wrapV3 x
+    def unWrapV3 : run Π (w : WrapV3) → V3 := λ (w : WrapV3) → match w motive (λ _ → V3) | wrapV3 x => x
+
+    def mkWrapV3S : run Π (x : V3S) → WrapV3S := λ (x : V3S) → wrapV3S x
+    def unWrapV3S : run Π (w : WrapV3S) → V3S := λ (w : WrapV3S) → match w motive (λ _ → V3S) | wrapV3S x => x
+
+    def mkWrapVF : run Π (x : VecF32 3) → WrapVF := λ (x : VecF32 3) → wrapVF x
+    def unWrapVF : run Π (w : WrapVF) → VecF32 3 := λ (w : WrapVF) → match w motive (λ _ → VecF32 3) | wrapVF x => x
+
+    def mkWrapOptW : run Π (x : Opt Word32) → WrapOptW := λ (x : Opt Word32) → wrapOptW x
+    def unWrapOptW : run Π (w : WrapOptW) → Opt Word32 := λ (w : WrapOptW) → match w motive (λ _ → Opt Word32) | wrapOptW x => x
+
+    def mkWrapId : run Π (x : IdTy U32) → WrapId := λ (x : IdTy U32) → wrapId x
+    def unWrapId : run Π (w : WrapId) → IdTy U32 := λ (w : WrapId) → match w motive (λ _ → IdTy U32) | wrapId x => x
+
+    def mkWrapConst : run Π (x : ConstU32 0) → WrapConst := λ (x : ConstU32 0) → wrapConst x
+    def unWrapConst : run Π (w : WrapConst) → ConstU32 0 := λ (w : WrapConst) → match w motive (λ _ → ConstU32 0) | wrapConst x => x
+
+    def mkShadowW : run Π (n : Nat) → ShadowW Nat := λ (n : Nat) → shadowW n
+    def unShadowW : run Π (s : ShadowW Nat) → Nat := λ (s : ShadowW Nat) → match s motive (λ _ → Nat) | shadowW n => n
+
+    def mkShadowPi : run Π (n : Nat) → ShadowPi := λ (n : Nat) → shadowPi 0 n
+    def unShadowPi : run Π (s : ShadowPi) → Nat := λ (s : ShadowPi) → match s motive (λ _ → Nat) | shadowPi _ n => n
+
+    def mkChainPi : run Π (x : AliasU32) → ChainPi := λ (x : AliasU32) → chainPi 0 x
+    def unChainPi : run Π (c : ChainPi) → AliasU32 := λ (c : ChainPi) → match c motive (λ _ → AliasU32) | chainPi _ x => x
+
+    def takePoly : run Π (f : PolyId) → Nat := λ (f : PolyId) → 0
+    """
+
+    with_gf_src = """
+    import "std:gpu.muro"
+    #{common_decls}
+
+    def foldW : run Π (+k : Word32) → Π (+xs : V3) → V3 :=
+      λ (+k : Word32) → λ (+xs : V3) →
+        gfold2 3 xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          match (eqi k (toU32 0)) motive (λ _ → F32)
+            | wtrue => fadd acc xi
+            | wfalse => fadd acc xj) (f32 0.0)
+
+    def callFromWraps : run Π (w : WrapW) → Π (v : WrapV3) → V3 :=
+      λ (w : WrapW) → λ (v : WrapV3) → foldW (unWrapW w) (unWrapV3 v)
+    """
+
+    no_gf_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+    #{common_decls}
+    """
+
+    with_path = Path.join(dir, "wrap_with_gf.muro")
+    no_path = Path.join(dir, "wrap_no_gf.muro")
+    File.write!(with_path, with_gf_src)
+    File.write!(no_path, no_gf_src)
+
+    assert :ok == Muro.check_file(with_path)
+    assert :ok == Muro.check_file(no_path)
+
+    {:ok, with_loaded} = Muro.Load.file(with_path)
+    with_book = with_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    {:ok, no_loaded} = Muro.Load.file(no_path)
+    no_book = no_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    plans = Muro.Emit.Gfold2.plans(with_book)
+    assert Map.has_key?(plans, "foldW")
+    filtered = Muro.Emit.Gfold2.filter_book(with_book, plans)
+
+    for closures? <- [false, true] do
+      assert {:ok, funs} =
+               Muro.IR.elaborate(filtered, closures: closures?, refuse_f32: true, gfold2: plans)
+
+      assert :ok == Muro.IR.Check.check(funs, book: filtered, closures: closures?)
+      assert Enum.find(funs, &(&1.name == "takePoly")).params == [{"f", :opaque, :affine}]
+      assert Enum.find(funs, &(&1.name == "mkWrapOpt")).params == [{"x", :opaque, :affine}]
+      assert Enum.find(funs, &(&1.name == "unWrapOpt")).ret == :opaque
+      assert Enum.find(funs, &(&1.name == "mkWrapW")).params == [{"x", :u32, :affine}]
+      assert Enum.find(funs, &(&1.name == "unWrapW")).ret == :u32
+
+      assert {:ok, no_funs} =
+               Muro.IR.elaborate(no_book, closures: closures?, refuse_f32: true)
+
+      assert :ok == Muro.IR.Check.check(no_funs, book: no_book, closures: closures?)
+      assert Enum.find(no_funs, &(&1.name == "takePoly")).params == [{"f", :opaque, :affine}]
+      assert Enum.find(no_funs, &(&1.name == "mkWrapOpt")).params == [{"x", :opaque, :affine}]
+      assert Enum.find(no_funs, &(&1.name == "mkWrapW")).params == [{"x", :opaque, :affine}]
+    end
+
+    xs = bits_list([1.0, -2.5, 0.25])
+    {:ok, eval_funs} = Muro.IR.elaborate(with_book, closures: true, refuse_f32: false)
+
+    {:ok, w_ir} = Muro.IR.Eval.call(eval_funs, "mkWrapW", [{:word, :u32, 0}])
+    {:ok, v_ir} = Muro.IR.Eval.call(eval_funs, "mkWrapV3", [mk_ir_vec(xs)])
+    {:ok, fold_ir} = Muro.IR.Eval.call(eval_funs, "callFromWraps", [w_ir, v_ir])
+    refs = %{wrapped_fold: read_ir_vec(fold_ir)}
+
+    assert {:ok, {hw, cw}} = Muro.Emit.C.render(with_book, "wrap_with_gf", path: with_path)
+    assert {:ok, {hn, cn}} = Muro.Emit.C.render(no_book, "wrap_no_gf", path: no_path)
+    assert {:ok, rsw} = Muro.Emit.Rust.render(with_book, "wrap_with_gf")
+    assert {:ok, rsn} = Muro.Emit.Rust.render(no_book, "wrap_no_gf")
+    assert {:ok, zigw} = Muro.Emit.Zig.render(with_book, "wrap_with_gf")
+    assert {:ok, zign} = Muro.Emit.Zig.render(no_book, "wrap_no_gf")
+    assert {:ok, mjsw, _} = Muro.Emit.JS.render(with_book, "wrap_with_gf", path: with_path)
+    assert {:ok, mjsn, _} = Muro.Emit.JS.render(no_book, "wrap_no_gf", path: no_path)
+    assert {:ok, gow} = Muro.Emit.Go.render(with_book, with_path, package: "wrapwithgf")
+    assert {:ok, gon} = Muro.Emit.Go.render(no_book, no_path, package: "wrapnogf")
+
+    if cc = find_exe("cc") do
+      c_dir = tmp_dir!("gfold2-wrap-c")
+      File.write!(Path.join(c_dir, "wrap_with_gf.h"), hw)
+      File.write!(Path.join(c_dir, "wrap_with_gf.c"), cw)
+      File.write!(Path.join(c_dir, "wrap_no_gf.h"), hn)
+      File.write!(Path.join(c_dir, "wrap_no_gf.c"), cn)
+
+      File.write!(
+        Path.join(c_dir, "main_with.c"),
+        """
+        #include "wrap_with_gf.h"
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <stdint.h>
+        static Vec *mk(const uint32_t *bs, size_t n) {
+          Vec *acc = (Vec *)malloc(sizeof(Vec));
+          acc->muro__field_tag = muro__tag_Vec_vnil;
+          for (size_t k = 0; k < n; k++) {
+            Vec *node = (Vec *)malloc(sizeof(Vec));
+            node->muro__field_tag = muro__tag_Vec_vcons;
+            node->muro__as.vcons.muro__f_0 = (muro__nat)k;
+            node->muro__as.vcons.muro__f_1 = (muro__slot)bs[n - 1 - k];
+            node->muro__as.vcons.muro__f_2 = acc;
+            acc = node;
+          }
+          return acc;
+        }
+        static void show(const char *label, Vec *v) {
+          printf("%s=", label);
+          int first = 1;
+          for (Vec *cur = v; cur->muro__field_tag == muro__tag_Vec_vcons; cur = cur->muro__as.vcons.muro__f_2) {
+            if (!first) putchar(',');
+            first = 0;
+            printf("%08X", (uint32_t)cur->muro__as.vcons.muro__f_1);
+          }
+          putchar('\\n');
+        }
+        int main(void) {
+          uint32_t bs[] = { #{c_u32_list(xs)} };
+          Vec *xs = mk(bs, 3);
+          WrapW *w0 = mkWrapW(0u);
+          if (unWrapW(mkWrapW(42u)) != 42u) return 1;
+          if (unWrapId(mkWrapId(77u)) != 77u) return 2;
+          if (unWrapConst(mkWrapConst(88u)) != 88u) return 3;
+          muro__opt_u32 ow = { 1, 99u };
+          if (!unWrapOptW(mkWrapOptW(ow)).tag || unWrapOptW(mkWrapOptW(ow)).val != 99u) return 4;
+          int sentinel = 7;
+          if (unWrapOpt(mkWrapOpt(&sentinel)) != &sentinel) return 5;
+          if (unShadowW(mkShadowW(123ull)) != 123ull) return 6;
+          if (unShadowPi(mkShadowPi(5ull)) != 5ull) return 7;
+          if (unChainPi(mkChainPi(66u)) != 66u) return 8;
+          if (takePoly(&sentinel) != 0ull) return 9;
+          WrapV3 *wv = mkWrapV3(xs);
+          (void)unWrapV3S(mkWrapV3S(xs));
+          (void)unWrapVF(mkWrapVF(xs));
+          show("wrapped_fold", callFromWraps(w0, wv));
+          return 0;
+        }
+        """
+      )
+
+      File.write!(
+        Path.join(c_dir, "main_no.c"),
+        """
+        #include "wrap_no_gf.h"
+        int main(void) {
+          int s = 5;
+          if (unWrapW(mkWrapW(&s)) != &s) return 1;
+          if (unWrapOpt(mkWrapOpt(&s)) != &s) return 2;
+          if (unWrapV3(mkWrapV3(&s)) != &s) return 3;
+          if (takePoly(&s) != 0ull) return 4;
+          return 0;
+        }
+        """
+      )
+
+      {out, st} =
+        System.cmd(
+          cc,
+          ~w(-Wall -Wextra -Werror -std=c11 -Wpedantic wrap_with_gf.c main_with.c -o run_with),
+          cd: c_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(c_dir, "run_with"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+
+      {out2, st2} =
+        System.cmd(
+          cc,
+          ~w(-Wall -Wextra -Werror -std=c11 -Wpedantic wrap_no_gf.c main_no.c -o run_no),
+          cd: c_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st2 == 0, out2
+      {_, 0} = System.cmd(Path.join(c_dir, "run_no"), [], stderr_to_stdout: true)
+    end
+
+    if rustc = find_exe("rustc") do
+      rs_dir = tmp_dir!("gfold2-wrap-rs")
+
+      File.write!(
+        Path.join(rs_dir, "main_with.rs"),
+        rsw <>
+          """
+
+          fn test_mk_vec(bs: &[u32]) -> Vec {
+              let mut acc = vnil();
+              for (k, &b) in bs.iter().rev().enumerate() {
+                  acc = vcons(k as u64, muro__erase(f32::from_bits(b)), acc);
+              }
+              acc
+          }
+          fn test_show(label: &str, v: &Vec) {
+              let mut out = ::std::vec::Vec::new();
+              let mut cur = v;
+              while let Some(node) = &cur.0 {
+                  match &**node {
+                      muro__node_Vec::vcons(_, elem, next) => {
+                          let f: f32 = muro__try_reveal::<f32>(elem).unwrap();
+                          out.push(format!("{:08X}", f.to_bits()));
+                          cur = next;
+                      }
+                  }
+              }
+              println!("{}={}", label, out.join(","));
+          }
+          fn main() {
+              assert_eq!(unWrapW(mkWrapW(42)), 42);
+              assert_eq!(unWrapId(mkWrapId(77)), 77);
+              assert_eq!(unWrapConst(mkWrapConst(88)), 88);
+              assert_eq!(unWrapOptW(mkWrapOptW(Some(99))), Some(99));
+              let _ = unWrapOpt(mkWrapOpt(muro__erase(Some(1u32))));
+              assert_eq!(unShadowW(mkShadowW(123)), 123);
+              assert_eq!(unShadowPi(mkShadowPi(5)), 5);
+              assert_eq!(unChainPi(mkChainPi(66)), 66);
+              assert_eq!(takePoly(muro__erase(0u64)), 0);
+              let bs = [#{rust_u32_list(xs)}];
+              let _ = unWrapV3S(mkWrapV3S(test_mk_vec(&bs)));
+              let _ = unWrapVF(mkWrapVF(test_mk_vec(&bs)));
+              let res = callFromWraps(mkWrapW(0), mkWrapV3(test_mk_vec(&bs)));
+              test_show("wrapped_fold", &res);
+          }
+          """
+      )
+
+      File.write!(
+        Path.join(rs_dir, "main_no.rs"),
+        rsn <>
+          """
+
+          fn main() {
+              let _ = unWrapW(mkWrapW(muro__erase(42u32)));
+              let _ = unWrapOpt(mkWrapOpt(muro__erase(Some(1u32))));
+              let _ = unWrapV3(mkWrapV3(muro__erase_opaque(vnil())));
+              assert_eq!(takePoly(muro__erase(0u64)), 0);
+          }
+          """
+      )
+
+      {out, st} =
+        System.cmd(rustc, ~w(--edition 2021 -D warnings main_with.rs -o run_with),
+          cd: rs_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(rs_dir, "run_with"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+
+      {out2, st2} =
+        System.cmd(rustc, ~w(--edition 2021 -D warnings main_no.rs -o run_no),
+          cd: rs_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st2 == 0, out2
+      {_, 0} = System.cmd(Path.join(rs_dir, "run_no"), [], stderr_to_stdout: true)
+    end
+
+    if zig = find_exe("zig") do
+      zig_dir = tmp_dir!("gfold2-wrap-zig")
+      File.write!(Path.join(zig_dir, "wrap_with_gf.zig"), zigw)
+      File.write!(Path.join(zig_dir, "wrap_no_gf.zig"), zign)
+
+      File.write!(
+        Path.join(zig_dir, "main_with.zig"),
+        """
+        const m = @import("wrap_with_gf.zig");
+        const std = @import("std");
+        const vnil_val: m.Vec = .vnil;
+        fn mk(a: std.mem.Allocator, bs: []const u32) !*const m.Vec {
+            var acc: *const m.Vec = &vnil_val;
+            var k: usize = 0;
+            while (k < bs.len) : (k += 1) {
+                const fv: f32 = @bitCast(bs[bs.len - 1 - k]);
+                const boxed = try m.muro__box_f32(a, fv);
+                const node = try a.create(m.Vec);
+                node.* = .{ .vcons = .{ .muro__f_0 = @as(u64, @intCast(k)), .muro__f_1 = m.muro__erase(boxed), .muro__f_2 = acc } };
+                acc = node;
+            }
+            return acc;
+        }
+        fn show(label: []const u8, v: *const m.Vec) void {
+            std.debug.print("{s}=", .{label});
+            var cur = v;
+            var first = true;
+            while (true) {
+                switch (cur.*) {
+                    .vnil => break,
+                    .vcons => |c| {
+                        if (!first) std.debug.print(",", .{});
+                        first = false;
+                        const fv = m.muro__unbox_f32(c.muro__f_1);
+                        std.debug.print("{X:0>8}", .{@as(u32, @bitCast(fv))});
+                        cur = c.muro__f_2;
+                    },
+                }
+            }
+            std.debug.print("\\n", .{});
+        }
+        pub fn main() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            if (m.unWrapW(try m.mkWrapW(a, 42)) != 42) return error.BadWrapW;
+            if (m.unWrapId(try m.mkWrapId(a, 77)) != 77) return error.BadWrapId;
+            if (m.unWrapConst(try m.mkWrapConst(a, 88)) != 88) return error.BadWrapConst;
+            if (m.unWrapOptW(try m.mkWrapOptW(a, @as(?u32, 99))) != @as(?u32, 99)) return error.BadWrapOptW;
+            var dummy: u8 = 7;
+            const op: *const anyopaque = @ptrCast(&dummy);
+            if (m.unWrapOpt(try m.mkWrapOpt(a, op)) != op) return error.BadWrapOpt;
+            if (m.unShadowW(try m.mkShadowW(a, 123)) != 123) return error.BadShadowW;
+            if (m.unShadowPi(try m.mkShadowPi(a, 5)) != 5) return error.BadShadowPi;
+            if (m.unChainPi(try m.mkChainPi(a, 66)) != 66) return error.BadChainPi;
+            if (m.takePoly(op) != 0) return error.BadPoly;
+            const bs = [_]u32{ #{zig_u32_list(xs)} };
+            const xs = try mk(a, &bs);
+            _ = m.unWrapV3S(try m.mkWrapV3S(a, xs));
+            _ = m.unWrapVF(try m.mkWrapVF(a, xs));
+            const res = try m.callFromWraps(a, try m.mkWrapW(a, 0), try m.mkWrapV3(a, xs));
+            show("wrapped_fold", res);
+        }
+        """
+      )
+
+      File.write!(
+        Path.join(zig_dir, "main_no.zig"),
+        """
+        const m = @import("wrap_no_gf.zig");
+        const std = @import("std");
+        pub fn main() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var d: u32 = 42;
+            const p: *const anyopaque = @ptrCast(&d);
+            if (m.unWrapW(try m.mkWrapW(a, p)) != p) return error.BadWrapW;
+            if (m.unWrapOpt(try m.mkWrapOpt(a, p)) != p) return error.BadWrapOpt;
+            if (m.unWrapV3(try m.mkWrapV3(a, p)) != p) return error.BadWrapV3;
+            if (m.takePoly(p) != 0) return error.BadPoly;
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(zig, ~w(run main_with.zig), cd: zig_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+
+      {rout2, st2} = System.cmd(zig, ~w(run main_no.zig), cd: zig_dir, stderr_to_stdout: true)
+      assert st2 == 0, rout2
+    end
+
+    if go = find_go() do
+      go_dir = tmp_dir!("gfold2-wrap-go")
+      File.write!(Path.join(go_dir, "go.mod"), "module wraptest\n\ngo 1.21\n")
+      File.mkdir_p!(Path.join(go_dir, "wrapwithgf"))
+      File.mkdir_p!(Path.join(go_dir, "wrapnogf"))
+      File.write!(Path.join(go_dir, "wrapwithgf/wrap_with_gf.go"), gow)
+      File.write!(Path.join(go_dir, "wrapnogf/wrap_no_gf.go"), gon)
+
+      File.write!(
+        Path.join(go_dir, "main.go"),
+        """
+        package main
+        import (
+            "fmt"
+            "math"
+            "math/big"
+            "strings"
+            w "wraptest/wrapwithgf"
+            n "wraptest/wrapnogf"
+        )
+        func mk(bs []uint32) w.Vec_2[float32] {
+            var acc w.Vec_2[float32] = w.Vnil[float32]()
+            for k := 0; k < len(bs); k++ {
+                b := bs[len(bs)-1-k]
+                acc = w.Vcons[float32](big.NewInt(int64(k)), math.Float32frombits(b), acc)
+            }
+            return acc
+        }
+        func show(label string, v w.Vec_2[float32]) {
+            var out []string
+            for cur := v; ; {
+                c, ok := cur.(w.Vec_2Vcons[float32])
+                if !ok { break }
+                out = append(out, fmt.Sprintf("%08X", math.Float32bits(c.F1)))
+                cur = c.F2
+            }
+            fmt.Printf("%s=%s\\n", label, strings.Join(out, ","))
+        }
+        func must[T any](v T, err error) T {
+            if err != nil { panic(err) }
+            return v
+        }
+        func main() {
+            if must(w.UnWrapW(must(w.MkWrapW(42)))) != 42 { panic("wrapW") }
+            if must(w.UnWrapId(must(w.MkWrapId(77)))) != 77 { panic("wrapId") }
+            if must(w.UnWrapConst(must(w.MkWrapConst(88)))) != 88 { panic("wrapConst") }
+            ow := must(w.UnWrapOptW(must(w.MkWrapOptW(w.MuroOpt[uint32]{Ok: true, Val: 99}))))
+            if !ow.Ok || ow.Val != 99 { panic("wrapOptW") }
+            if must(w.UnWrapOpt(must(w.MkWrapOpt("ok")))) != "ok" { panic("wrapOpt") }
+            if must(w.UnShadowW(must(w.MkShadowW(big.NewInt(123))))).Int64() != 123 { panic("shadowW") }
+            if must(w.UnShadowPi(must(w.MkShadowPi(big.NewInt(5))))).Int64() != 5 { panic("shadowPi") }
+            if must(w.UnChainPi(must(w.MkChainPi(66)))) != 66 { panic("chainPi") }
+            if must(w.TakePoly("fn")).Int64() != 0 { panic("poly") }
+            xs := mk([]uint32{#{zig_u32_list(xs)}})
+            _ = must(w.UnWrapV3S(must(w.MkWrapV3S(xs))))
+            _ = must(w.UnWrapVF(must(w.MkWrapVF(xs))))
+            res := must(w.CallFromWraps(must(w.MkWrapW(0)), must(w.MkWrapV3(xs))))
+            show("wrapped_fold", res)
+
+            if must(n.UnWrapW(must(n.MkWrapW("w")))) != "w" { panic("no wrapW") }
+            if must(n.UnWrapOpt(must(n.MkWrapOpt("o")))) != "o" { panic("no wrapOpt") }
+            if must(n.UnWrapV3(must(n.MkWrapV3("v")))) != "v" { panic("no wrapV3") }
+            if must(n.TakePoly("p")).Int64() != 0 { panic("no poly") }
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(go, ~w(run main.go), cd: go_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-wrap-js")
+      File.write!(Path.join(js_dir, "wrap_with_gf.mjs"), mjsw)
+      File.write!(Path.join(js_dir, "wrap_no_gf.mjs"), mjsn)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as w from "./wrap_with_gf.mjs";
+        import * as n from "./wrap_no_gf.mjs";
+        const buf = new ArrayBuffer(4);
+        const f32 = new Float32Array(buf);
+        const u32 = new Uint32Array(buf);
+        function u2f(b) { u32[0] = b >>> 0; return f32[0]; }
+        function f2hex(x) { f32[0] = x; return u32[0].toString(16).toUpperCase().padStart(8, "0"); }
+        function mkVec(bits) {
+          let res = w.muro__data("vnil");
+          for (let k = 0; k < bits.length; k++) {
+            res = w.muro__data("vcons", BigInt(k), u2f(bits[bits.length - 1 - k]), res);
+          }
+          return res;
+        }
+        function show(label, v) {
+          const out = [];
+          for (let cur = v; cur && cur.tag === "vcons"; cur = cur.fields[2]) out.push(f2hex(cur.fields[1]));
+          console.log(`${label}=${out.join(",")}`);
+        }
+        if (w.unWrapW(w.mkWrapW(42n)) !== 42n) throw new Error("wrapW");
+        if (w.unWrapId(w.mkWrapId(77n)) !== 77n) throw new Error("wrapId");
+        if (w.unWrapConst(w.mkWrapConst(88n)) !== 88n) throw new Error("wrapConst");
+        if (w.takePoly(0n) !== 0n) throw new Error("poly");
+        if (n.unWrapW(n.mkWrapW(42n)) !== 42n) throw new Error("no wrapW");
+        if (n.takePoly(0n) !== 0n) throw new Error("no poly");
+        const xs = mkVec([#{zig_u32_list(xs)}]);
+        show("wrapped_fold", w.callFromWraps(w.mkWrapW(0n), w.mkWrapV3(xs)));
+        """
+      )
+
+      {rout, st} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+  end
+
+  test "js emits examples/gpu_kernels.muro and non-gfold2 std:gpu books while refusing entry F32 and unlowered gfold2" do
+    # 1. examples/gpu_kernels.muro emits and executes in node
+    {:ok, gpu_loaded} = Muro.Load.file("examples/gpu_kernels.muro")
+    gpu_book = gpu_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, gpu_mjs, _gpu_dts} =
+             Muro.Emit.JS.render(gpu_book, "gpu_kernels", path: "examples/gpu_kernels.muro")
+
+    assert {:ok, gpu_outline} = Muro.Emit.JS.outline(gpu_book, "gpu_kernels")
+    assert "saxpy" in gpu_outline.names
+    assert "sum32" in gpu_outline.names
+    refute gpu_mjs =~ "export function gfold2("
+    refute gpu_mjs =~ "export function gfold2_acc("
+    refute gpu_mjs =~ "export function gfold2_row("
+    refute gpu_mjs =~ "export function ggatherf("
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-gpu-kernels-js")
+      File.write!(Path.join(js_dir, "gpu_kernels.mjs"), gpu_mjs)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as m from "./gpu_kernels.mjs";
+        function mkU32Vec(vals) {
+          let res = m.muro__data("vnil");
+          for (let k = 0; k < vals.length; k++) {
+            res = m.muro__data("vcons", BigInt(k), BigInt(vals[vals.length - 1 - k]), res);
+          }
+          return res;
+        }
+        const xs = mkU32Vec([1, 2, 3]);
+        console.log(`sum=${m.sum32(xs)}`);
+        """
+      )
+
+      {rout, st} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert String.trim(rout) == "sum=6"
+    end
+
+    dir = tmp_dir!("gfold2-js-std-gpu")
+
+    # 2. Small non-gfold2 book importing std:gpu.muro emits on JS
+    ok_path = Path.join(dir, "u32_map.muro")
+
+    File.write!(
+      ok_path,
+      """
+      import "std:gpu.muro"
+
+      def incVec : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+        λ (-n : Nat) → λ (xs : Vec U32 n) →
+          gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) xs
+      """
+    )
+
+    {:ok, ok_loaded} = Muro.Load.file(ok_path)
+    ok_book = ok_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert {:ok, ok_mjs, _} = Muro.Emit.JS.render(ok_book, "u32_map", path: ok_path)
+    assert ok_mjs =~ "export function incVec("
+    refute ok_mjs =~ "export function gfold2("
+
+    # 3. Entry-file F32 type-only run importing std:gpu.muro is still refused by name
+    entry_f32_path = Path.join(dir, "entry_f32.muro")
+
+    File.write!(
+      entry_f32_path,
+      """
+      import "std:gpu.muro"
+
+      def hold : run Π (x : F32) → F32 := λ (x : F32) → x
+      """
+    )
+
+    {:ok, ef_loaded} = Muro.Load.file(entry_f32_path)
+    ef_book = ef_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:error, "c:machine in hold (F32)"} =
+             Muro.Emit.JS.render(ef_book, "entry_f32", path: entry_f32_path)
+
+    # 4. Entry-file run referencing gfold2 without lowering is still refused on JS
+    unlowered_path = Path.join(dir, "unlowered_gfold2.muro")
+
+    File.write!(
+      unlowered_path,
+      """
+      import "std:gpu.muro"
+
+      def badFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+f : F32 → F32 → F32 → F32 → F32 → F32) → Π (+z : F32) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+f : F32 → F32 → F32 → F32 → F32 → F32) → λ (+z : F32) →
+          gfold2 n xs xs f z
+      """
+    )
+
+    {:ok, ul_loaded} = Muro.Load.file(unlowered_path)
+    ul_book = ul_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:error, err} =
+             Muro.Emit.JS.render(ul_book, "unlowered_gfold2", path: unlowered_path)
+
+    assert err =~ "c:machine in badFold"
+
+    # 5. Entry-file run referencing gfold2 without lowering beside a lowered gfold2 run is still refused
+    mixed_path = Path.join(dir, "mixed_gfold2.muro")
+
+    File.write!(
+      mixed_path,
+      """
+      import "std:gpu.muro"
+
+      def goodFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def badFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+f : F32 → F32 → F32 → F32 → F32 → F32) → Π (+z : F32) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+f : F32 → F32 → F32 → F32 → F32 → F32) → λ (+z : F32) →
+          gfold2 n xs xs f z
+      """
+    )
+
+    {:ok, mx_loaded} = Muro.Load.file(mixed_path)
+    mx_book = mx_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:error, err2} =
+             Muro.Emit.JS.render(mx_book, "mixed_gfold2", path: mixed_path)
+
+    assert err2 =~ "c:machine in badFold"
+  end
+
+  test "chained aliases under shadows, parameterized lambda spec aliases, and FoldSig gfold2 work across backends" do
+    dir = tmp_dir!("gfold2-shadow-beta-sig")
+
+    gf_header = """
+    import "std:gpu.muro"
+
+    def sumFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc xj) (f32 0.0)
+    """
+
+    # 1. Refused F32 cases: chained alias under shadow + parameterized lambda aliases (with and without gfold2)
+    refused_cases = [
+      {"chain_shadow",
+       """
+       def Scalar : spec Type := F32
+       def AliasToScalar : spec Type := Scalar
+       def bad : run Π (-Scalar : Type) → Π (x : AliasToScalar) → Nat :=
+         λ (-Scalar : Type) → λ (x : AliasToScalar) → 0
+       """},
+      {"const_f32",
+       """
+       def ConstF32 : spec Π (_ : Nat) → Type := λ (_ : Nat) → F32
+       def bad : run Π (x : ConstF32 0) → Nat := λ (x : ConstF32 0) → 0
+       """},
+      {"id_f32",
+       """
+       def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+       def bad : run Π (x : IdTy F32) → Nat := λ (x : IdTy F32) → 0
+       """},
+      {"nested_id_f32",
+       """
+       def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+       def bad : run Π (x : IdTy (IdTy F32)) → Nat := λ (x : IdTy (IdTy F32)) → 0
+       """},
+      {"opt_ty_f32",
+       """
+       def OptTy : spec Π (A : Type) → Type := λ (A : Type) → Opt A
+       def bad : run Π (x : OptTy F32) → Nat := λ (x : OptTy F32) → 0
+       """},
+      {"const_scalar_shadow",
+       """
+       def Scalar : spec Type := F32
+       def ConstScalar : spec Π (_ : Type) → Type := λ (_ : Type) → Scalar
+       def bad : run Π (-Scalar : Type) → Π (x : ConstScalar Nat) → Nat :=
+         λ (-Scalar : Type) → λ (x : ConstScalar Nat) → 0
+       """}
+    ]
+
+    for {cname, body} <- refused_cases,
+        {variant, src} <- [{"no_gf", body}, {"with_gf", gf_header <> "\n" <> body}] do
+      p = Path.join(dir, "#{cname}_#{variant}.muro")
+      File.write!(p, src)
+      assert :ok == Muro.check_file(p)
+      {:ok, loaded} = Muro.Load.file(p)
+      b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      assert {:error, "c:machine: run bad"} = Muro.Emit.C.render(b, cname, path: p)
+      assert {:error, "c:machine: run bad"} = Muro.Emit.Rust.render(b, cname)
+      assert {:error, "c:machine: run bad"} = Muro.Emit.Zig.render(b, cname)
+      assert {:error, js_err} = Muro.Emit.JS.render(b, cname, path: p)
+      assert js_err =~ "c:machine in bad"
+      assert {:error, "go: machine in bad"} = Muro.Emit.Go.render(b, p, package: "badpkg")
+
+      if variant == "no_gf" do
+        assert {:error, {:named, "c:machine", "bad"}} =
+                 Muro.IR.elaborate(b, closures: true, type_params: true, refuse_f32: true)
+      end
+    end
+
+    # 2. Shadowed FoldSig must not unfold
+    shadow_sig_path = Path.join(dir, "shadow_foldsig.muro")
+
+    File.write!(
+      shadow_sig_path,
+      """
+      import "std:gpu.muro"
+
+      def FoldSig : spec Type := Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+
+      def shadowFoldSig : run Π (-FoldSig : Type) → Π (x : FoldSig) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-FoldSig : Type) → λ (x : FoldSig) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+      """
+    )
+
+    assert :ok == Muro.check_file(shadow_sig_path)
+    {:ok, ss_loaded} = Muro.Load.file(shadow_sig_path)
+    ss_book = ss_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+    assert Muro.Emit.Gfold2.plans(ss_book) == %{}
+
+    # 3. Valid capture-avoiding cases (without gfold2) compile across all 5 backends
+    no_gf_ok_path = Path.join(dir, "capture_ok_no_gf.muro")
+
+    File.write!(
+      no_gf_ok_path,
+      """
+      def Scalar : spec Type := F32
+      def MyU32 : spec Type := U32
+      def AliasU32 : spec Type := MyU32
+      def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+      def Nest : spec Π (A : Type) → Π (B : Type) → Type := λ (A : Type) → λ (B : Type) → A
+
+      def idAlias : run Π (-MyU32 : Type) → Π (x : AliasU32) → AliasU32 :=
+        λ (-MyU32 : Type) → λ (x : AliasU32) → x
+
+      def okIdShadow : run Π (-Scalar : Type) → Π (x : IdTy Scalar) → Nat :=
+        λ (-Scalar : Type) → λ (x : IdTy Scalar) → 0
+
+      def okNestCapture : run Π (-B : Type) → Π (x : Nest B F32) → Nat :=
+        λ (-B : Type) → λ (x : Nest B F32) → 0
+      """
+    )
+
+    assert :ok == Muro.check_file(no_gf_ok_path)
+    {:ok, ngo_loaded} = Muro.Load.file(no_gf_ok_path)
+    ngo_book = ngo_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, {_, _}} = Muro.Emit.C.render(ngo_book, "cap_no_gf", path: no_gf_ok_path)
+    assert {:ok, _} = Muro.Emit.Rust.render(ngo_book, "cap_no_gf")
+    assert {:ok, _} = Muro.Emit.Zig.render(ngo_book, "cap_no_gf")
+    assert {:ok, _, _} = Muro.Emit.JS.render(ngo_book, "cap_no_gf", path: no_gf_ok_path)
+    assert {:ok, _} = Muro.Emit.Go.render(ngo_book, no_gf_ok_path, package: "capnogf")
+
+    # 4. Valid V3S under -Scalar, AliasU32 under -MyU32, capture-avoiding beta, and FoldSig (with gfold2)
+    ok_gf_path = Path.join(dir, "capture_ok_with_gf.muro")
+
+    File.write!(
+      ok_gf_path,
+      """
+      import "std:gpu.muro"
+
+      def Scalar : spec Type := F32
+      def V3S : spec Type := Vec Scalar 3
+      def MyU32 : spec Type := U32
+      def AliasU32 : spec Type := MyU32
+      def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+      def Nest : spec Π (A : Type) → Π (B : Type) → Type := λ (A : Type) → λ (B : Type) → A
+      def ConstF32 : spec Π (_ : Nat) → Type := λ (_ : Nat) → F32
+      def FoldSig : spec Type := Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+      def FoldSigOf : spec Π (T : Type) → Type := λ (T : Type) → Π (-n : Nat) → Π (+xs : Vec T n) → Vec T n
+      def FoldTail : spec Type := Π (-n : Nat) → Π (+xs : Vec Scalar n) → Vec Scalar n
+
+      def bumpAlias : run Π (-MyU32 : Type) → Π (+x : AliasU32) → U32 :=
+        λ (-MyU32 : Type) → λ (+x : AliasU32) → addi x (toU32 1)
+
+      def okIdShadow : run Π (-Scalar : Type) → Π (x : IdTy Scalar) → Nat :=
+        λ (-Scalar : Type) → λ (x : IdTy Scalar) → 0
+
+      def okNestCapture : run Π (-B : Type) → Π (x : Nest B F32) → Nat :=
+        λ (-B : Type) → λ (x : Nest B F32) → 0
+
+      def foldShadowV3S : run Π (-Scalar : Type) → Π (-x : Scalar) → Π (+xs : V3S) → V3S :=
+        λ (-Scalar : Type) → λ (-x : Scalar) → λ (+xs : V3S) →
+          gfold2 3 xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc (fadd xi xj)) (f32 0.0)
+
+      def callShadowV3S : run Π (+xs : V3S) → V3S :=
+        λ (+xs : V3S) → foldShadowV3S Nat 0 xs
+
+      def foldAliasU32 : run Π (-MyU32 : Type) → Π (+k : AliasU32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-MyU32 : Type) → λ (+k : AliasU32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            match (eqi k (toU32 0)) motive (λ _ → F32)
+              | wtrue => fadd acc xi
+              | wfalse => fadd acc xj) (f32 0.0)
+
+      def callAliasU32 : run Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) → foldAliasU32 Nat k n xs
+
+      def foldVecIdF32 : run Π (+xs : Vec (IdTy F32) 3) → Vec (ConstF32 0) 3 :=
+        λ (+xs : Vec (IdTy F32) 3) →
+          gfold2 3 xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc (fadd xi xj)) (f32 0.0)
+
+      def callVecIdF32 : run Π (+xs : Vec (IdTy F32) 3) → Vec (ConstF32 0) 3 :=
+        λ (+xs : Vec (IdTy F32) 3) → foldVecIdF32 xs
+
+      def refSum : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldBySig : run FoldSig :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldByParamSig : run FoldSigOf F32 :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldByTailUnderShadow : run Π (-Scalar : Type) → Π (-x : Scalar) → FoldTail :=
+        λ (-Scalar : Type) → λ (-x : Scalar) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+      """
+    )
+
+    assert :ok == Muro.check_file(ok_gf_path)
+    {:ok, ok_loaded} = Muro.Load.file(ok_gf_path)
+    ok_book = ok_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    plans = Muro.Emit.Gfold2.plans(ok_book)
+
+    for nm <- [
+          "foldShadowV3S",
+          "foldAliasU32",
+          "foldVecIdF32",
+          "foldBySig",
+          "foldByParamSig",
+          "foldByTailUnderShadow"
+        ] do
+      assert Map.has_key?(plans, nm), "expected #{nm} to be recognized as gfold2"
+    end
+
+    {:ok, eval_funs} = Muro.IR.elaborate(ok_book, closures: true, refuse_f32: false)
+    xs = bits_list([1.0, -2.5, 0.25])
+    {:ok, r_v3s} = Muro.IR.Eval.call(eval_funs, "callShadowV3S", [mk_ir_vec(xs)])
+
+    {:ok, r_u32} =
+      Muro.IR.Eval.call(eval_funs, "callAliasU32", [{:word, :u32, 0}, mk_ir_vec(xs)])
+
+    {:ok, r_vid} = Muro.IR.Eval.call(eval_funs, "callVecIdF32", [mk_ir_vec(xs)])
+    {:ok, r_sum} = Muro.IR.Eval.call(eval_funs, "refSum", [mk_ir_vec(xs)])
+
+    refs = %{
+      v3s: read_ir_vec(r_v3s),
+      u32: read_ir_vec(r_u32),
+      vid: read_ir_vec(r_vid),
+      sig: read_ir_vec(r_sum),
+      psig: read_ir_vec(r_sum),
+      tail: read_ir_vec(r_sum)
+    }
+
+    assert {:ok, {h, c}} = Muro.Emit.C.render(ok_book, "cap_with_gf", path: ok_gf_path)
+    assert {:ok, rs} = Muro.Emit.Rust.render(ok_book, "cap_with_gf")
+    assert {:ok, zig_src} = Muro.Emit.Zig.render(ok_book, "cap_with_gf")
+    assert {:ok, mjs, _} = Muro.Emit.JS.render(ok_book, "cap_with_gf", path: ok_gf_path)
+    assert {:ok, go_src} = Muro.Emit.Go.render(ok_book, ok_gf_path, package: "capwithgf")
+
+    mod = MuroGfold2CapShadowBetaElixir
+    assert {:ok, ex_src} = Muro.emit_file(ok_gf_path, mod)
+    compiled = Code.compile_string(ex_src)
+
+    on_exit(fn ->
+      for {m, _} <- compiled do
+        :code.purge(m)
+        :code.delete(m)
+      end
+    end)
+
+    ex_xs = mk_ex_vec(xs)
+    assert apply(mod, :bumpAlias, [41]) == 42
+    assert read_ex_vec(apply(mod, :callShadowV3S, [ex_xs])) == refs.v3s
+    assert read_ex_vec(apply(mod, :callAliasU32, [0, ex_xs])) == refs.u32
+    assert read_ex_vec(apply(mod, :callVecIdF32, [ex_xs])) == refs.vid
+    assert read_ex_vec(apply(mod, :foldBySig, [ex_xs])) == refs.sig
+    assert read_ex_vec(apply(mod, :foldByParamSig, [ex_xs])) == refs.psig
+    assert read_ex_vec(apply(mod, :foldByTailUnderShadow, [ex_xs])) == refs.tail
+
+    if cc = find_exe("cc") do
+      c_dir = tmp_dir!("gfold2-cap-c")
+      File.write!(Path.join(c_dir, "cap_with_gf.h"), h)
+      File.write!(Path.join(c_dir, "cap_with_gf.c"), c)
+
+      File.write!(
+        Path.join(c_dir, "main.c"),
+        """
+        #include "cap_with_gf.h"
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <stdint.h>
+        static Vec *mk(const uint32_t *bs, size_t n) {
+          Vec *acc = (Vec *)malloc(sizeof(Vec));
+          acc->muro__field_tag = muro__tag_Vec_vnil;
+          for (size_t k = 0; k < n; k++) {
+            Vec *node = (Vec *)malloc(sizeof(Vec));
+            node->muro__field_tag = muro__tag_Vec_vcons;
+            node->muro__as.vcons.muro__f_0 = (muro__nat)k;
+            node->muro__as.vcons.muro__f_1 = (muro__slot)bs[n - 1 - k];
+            node->muro__as.vcons.muro__f_2 = acc;
+            acc = node;
+          }
+          return acc;
+        }
+        static void show(const char *label, Vec *v) {
+          printf("%s=", label);
+          int first = 1;
+          for (Vec *cur = v; cur->muro__field_tag == muro__tag_Vec_vcons; cur = cur->muro__as.vcons.muro__f_2) {
+            if (!first) putchar(',');
+            first = 0;
+            printf("%08X", (uint32_t)cur->muro__as.vcons.muro__f_1);
+          }
+          putchar('\\n');
+        }
+        int main(void) {
+          uint32_t bs[] = { #{c_u32_list(xs)} };
+          Vec *xs = mk(bs, 3);
+          int s = 0;
+          if (bumpAlias(41u) != 42u) return 1;
+          if (okIdShadow(&s) != 0ull) return 2;
+          if (okNestCapture(&s) != 0ull) return 3;
+          show("v3s", callShadowV3S(xs));
+          show("u32", callAliasU32(0u, xs));
+          show("vid", callVecIdF32(xs));
+          show("sig", foldBySig(xs));
+          show("psig", foldByParamSig(xs));
+          show("tail", foldByTailUnderShadow(xs));
+          return 0;
+        }
+        """
+      )
+
+      {out, st} =
+        System.cmd(
+          cc,
+          ~w(-Wall -Wextra -Werror -std=c11 -Wpedantic cap_with_gf.c main.c -o run_c),
+          cd: c_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(c_dir, "run_c"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if rustc = find_exe("rustc") do
+      rs_dir = tmp_dir!("gfold2-cap-rs")
+
+      File.write!(
+        Path.join(rs_dir, "main.rs"),
+        rs <>
+          """
+
+          fn test_mk_vec(bs: &[u32]) -> Vec {
+              let mut acc = vnil();
+              for (k, &b) in bs.iter().rev().enumerate() {
+                  acc = vcons(k as u64, muro__erase(f32::from_bits(b)), acc);
+              }
+              acc
+          }
+          fn test_show(label: &str, v: &Vec) {
+              let mut out = ::std::vec::Vec::new();
+              let mut cur = v;
+              while let Some(node) = &cur.0 {
+                  match &**node {
+                      muro__node_Vec::vcons(_, elem, next) => {
+                          let f: f32 = muro__try_reveal::<f32>(elem).unwrap();
+                          out.push(format!("{:08X}", f.to_bits()));
+                          cur = next;
+                      }
+                  }
+              }
+              println!("{}={}", label, out.join(","));
+          }
+          fn main() {
+              assert_eq!(bumpAlias(41), 42);
+              assert_eq!(okIdShadow(muro__erase(0u64)), 0);
+              assert_eq!(okNestCapture(muro__erase(0u64)), 0);
+              let bs = [#{rust_u32_list(xs)}];
+              test_show("v3s", &callShadowV3S(test_mk_vec(&bs)));
+              test_show("u32", &callAliasU32(0, test_mk_vec(&bs)));
+              test_show("vid", &callVecIdF32(test_mk_vec(&bs)));
+              test_show("sig", &foldBySig(test_mk_vec(&bs)));
+              test_show("psig", &foldByParamSig(test_mk_vec(&bs)));
+              test_show("tail", &foldByTailUnderShadow(test_mk_vec(&bs)));
+          }
+          """
+      )
+
+      {out, st} =
+        System.cmd(rustc, ~w(--edition 2021 -D warnings main.rs -o run_rs),
+          cd: rs_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(rs_dir, "run_rs"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if zig = find_exe("zig") do
+      zig_dir = tmp_dir!("gfold2-cap-zig")
+      File.write!(Path.join(zig_dir, "cap_with_gf.zig"), zig_src)
+
+      File.write!(
+        Path.join(zig_dir, "main.zig"),
+        """
+        const m = @import("cap_with_gf.zig");
+        const std = @import("std");
+        const vnil_val: m.Vec = .vnil;
+        fn mk(a: std.mem.Allocator, bs: []const u32) !*const m.Vec {
+            var acc: *const m.Vec = &vnil_val;
+            var k: usize = 0;
+            while (k < bs.len) : (k += 1) {
+                const fv: f32 = @bitCast(bs[bs.len - 1 - k]);
+                const boxed = try m.muro__box_f32(a, fv);
+                const node = try a.create(m.Vec);
+                node.* = .{ .vcons = .{ .muro__f_0 = @as(u64, @intCast(k)), .muro__f_1 = m.muro__erase(boxed), .muro__f_2 = acc } };
+                acc = node;
+            }
+            return acc;
+        }
+        fn show(label: []const u8, v: *const m.Vec) void {
+            std.debug.print("{s}=", .{label});
+            var cur = v;
+            var first = true;
+            while (true) {
+                switch (cur.*) {
+                    .vnil => break,
+                    .vcons => |c| {
+                        if (!first) std.debug.print(",", .{});
+                        first = false;
+                        const fv = m.muro__unbox_f32(c.muro__f_1);
+                        std.debug.print("{X:0>8}", .{@as(u32, @bitCast(fv))});
+                        cur = c.muro__f_2;
+                    },
+                }
+            }
+            std.debug.print("\\n", .{});
+        }
+        pub fn main() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var d: u8 = 0;
+            const p: *const anyopaque = @ptrCast(&d);
+            if (m.bumpAlias(41) != 42) return error.BadBump;
+            if (m.okIdShadow(p) != 0) return error.BadIdShadow;
+            if (m.okNestCapture(p) != 0) return error.BadNest;
+            const bs = [_]u32{ #{zig_u32_list(xs)} };
+            const xs = try mk(a, &bs);
+            show("v3s", try m.callShadowV3S(a, xs));
+            show("u32", try m.callAliasU32(a, 0, xs));
+            show("vid", try m.callVecIdF32(a, xs));
+            show("sig", try m.foldBySig(a, xs));
+            show("psig", try m.foldByParamSig(a, xs));
+            show("tail", try m.foldByTailUnderShadow(a, xs));
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(zig, ~w(run main.zig), cd: zig_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if go = find_go() do
+      go_dir = tmp_dir!("gfold2-cap-go")
+      File.write!(Path.join(go_dir, "go.mod"), "module captest\n\ngo 1.21\n")
+      File.mkdir_p!(Path.join(go_dir, "capwithgf"))
+      File.write!(Path.join(go_dir, "capwithgf/cap_with_gf.go"), go_src)
+
+      File.write!(
+        Path.join(go_dir, "main.go"),
+        """
+        package main
+        import (
+            "fmt"
+            "math"
+            "math/big"
+            "strings"
+            m "captest/capwithgf"
+        )
+        func mk(bs []uint32) m.Vec_2[float32] {
+            var acc m.Vec_2[float32] = m.Vnil[float32]()
+            for k := 0; k < len(bs); k++ {
+                b := bs[len(bs)-1-k]
+                acc = m.Vcons[float32](big.NewInt(int64(k)), math.Float32frombits(b), acc)
+            }
+            return acc
+        }
+        func show(label string, v m.Vec_2[float32], err error) {
+            if err != nil { panic(err) }
+            var out []string
+            for cur := v; ; {
+                c, ok := cur.(m.Vec_2Vcons[float32])
+                if !ok { break }
+                out = append(out, fmt.Sprintf("%08X", math.Float32bits(c.F1)))
+                cur = c.F2
+            }
+            fmt.Printf("%s=%s\\n", label, strings.Join(out, ","))
+        }
+        func main() {
+            if b, err := m.BumpAlias(41); err != nil || b != 42 { panic("bump") }
+            if r, err := m.OkIdShadow("x"); err != nil || r.Int64() != 0 { panic("id") }
+            if r, err := m.OkNestCapture("x"); err != nil || r.Int64() != 0 { panic("nest") }
+            xs := mk([]uint32{#{zig_u32_list(xs)}})
+            r1, e1 := m.CallShadowV3S(xs); show("v3s", r1, e1)
+            r2, e2 := m.CallAliasU32(0, xs); show("u32", r2, e2)
+            r3, e3 := m.CallVecIdF32(xs); show("vid", r3, e3)
+            r4, e4 := m.FoldBySig(xs); show("sig", r4, e4)
+            r5, e5 := m.FoldByParamSig(xs); show("psig", r5, e5)
+            r6, e6 := m.FoldByTailUnderShadow(xs); show("tail", r6, e6)
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(go, ~w(run main.go), cd: go_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-cap-js")
+      File.write!(Path.join(js_dir, "cap_with_gf.mjs"), mjs)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as m from "./cap_with_gf.mjs";
+        const buf = new ArrayBuffer(4);
+        const f32 = new Float32Array(buf);
+        const u32 = new Uint32Array(buf);
+        function u2f(b) { u32[0] = b >>> 0; return f32[0]; }
+        function f2hex(x) { f32[0] = x; return u32[0].toString(16).toUpperCase().padStart(8, "0"); }
+        function mkVec(bits) {
+          let res = m.muro__data("vnil");
+          for (let k = 0; k < bits.length; k++) {
+            res = m.muro__data("vcons", BigInt(k), u2f(bits[bits.length - 1 - k]), res);
+          }
+          return res;
+        }
+        function show(label, v) {
+          const out = [];
+          for (let cur = v; cur && cur.tag === "vcons"; cur = cur.fields[2]) out.push(f2hex(cur.fields[1]));
+          console.log(`${label}=${out.join(",")}`);
+        }
+        if (m.bumpAlias(41n) !== 42n) throw new Error("bump");
+        if (m.okIdShadow(0n) !== 0n) throw new Error("id");
+        if (m.okNestCapture(0n) !== 0n) throw new Error("nest");
+        const xs = mkVec([#{zig_u32_list(xs)}]);
+        show("v3s", m.callShadowV3S(xs));
+        show("u32", m.callAliasU32(0n, xs));
+        show("vid", m.callVecIdF32(xs));
+        show("sig", m.foldBySig(xs));
+        show("psig", m.foldByParamSig(xs));
+        show("tail", m.foldByTailUnderShadow(xs));
+        """
+      )
+
+      {rout, st} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    # 5. Cyclic and non-terminating synthetic spec aliases terminate cleanly in Muro.IR.elaborate
+    cyclic_book = [
+      %{kind: :def, mode: :spec, name: "Loop", type: :typ, body: {:var, "Loop"}},
+      %{
+        kind: :def,
+        mode: :spec,
+        name: "SelfApp",
+        type: {:pi, :affine, :typ, "A", :typ},
+        body:
+          {:lam, :affine, :typ, "A",
+           {:app, {:var, "SelfApp"}, {:app, {:var, "SelfApp"}, {:var, "A"}}}}
+      },
+      %{
+        kind: :def,
+        mode: :run,
+        export: true,
+        name: "useLoop",
+        type: {:pi, :affine, {:var, "Loop"}, "x", :nat},
+        body: {:lam, :affine, {:var, "Loop"}, "x", :ze}
+      },
+      %{
+        kind: :def,
+        mode: :run,
+        export: true,
+        name: "useSelfApp",
+        type: {:pi, :affine, {:app, {:var, "SelfApp"}, :nat}, "x", :nat},
+        body: {:lam, :affine, {:app, {:var, "SelfApp"}, :nat}, "x", :ze}
+      }
+    ]
+
+    assert {:ok, [f1, f2]} = Muro.IR.elaborate(cyclic_book, refuse_f32: true)
+    assert f1.params == [{"x", :opaque, :affine}]
+    assert f2.params == [{"x", :opaque, :affine}]
   end
 
   # -- helpers ---------------------------------------------------------------

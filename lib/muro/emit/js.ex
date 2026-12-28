@@ -207,7 +207,11 @@ defmodule Muro.Emit.JS do
 
   defp compile(book, opts, gfold2_plans) do
     path = Keyword.get(opts, :path, "book.muro")
-    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
+
+    book =
+      book
+      |> Muro.Emit.Gfold2.filter_book(gfold2_plans)
+      |> Muro.Emit.Gfold2.drop_unreachable_std_gpu_f32()
 
     with :ok <- Emit.refuse_may_fail(book),
          {:ok, crosses} <- Host.crosses(book),
