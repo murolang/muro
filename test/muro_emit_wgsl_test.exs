@@ -1101,6 +1101,160 @@ defmodule Muro.EmitWgslTest do
     cargo_check_crate(dir)
   end
 
+  test "shadowed compound vector lengths do not emit spurious length assertions" do
+    dir = tmp("shadowlen")
+    muro_path = Path.join(dir, "shadowlen.muro")
+    File.write!(muro_path, shadow_compound_len_book())
+    assert Muro.check_file(muro_path) == :ok
+
+    # Muro accepts and normalizes calls whose shadowed vector has a different length.
+    {:ok, loaded} = Muro.Load.file(muro_path)
+    book = Muro.Prelude.for_check(loaded)
+    {:ok, db} = Muro.Ast.book_to_db(book)
+
+    for {call_name, expected} <- [
+          {"callShadowLenExpr", [1.0, 2.0, 3.0]},
+          {"callShadowLenExprFold", [5.0, 7.0]},
+          {"callShadowPlusN1", [1.0, 2.0, 3.0]},
+          {"callShadowPlusMN", [1.0, 2.0, 3.0]},
+          {"callGatherShadowLenExpr", [1.0, 1.0]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_f32_vec(nf) == expected
+    end
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    for name <- ~w(
+          shadowLenExpr shadowLenExprFold shadowPlusN1 shadowPlusMN
+          shadowLocalLamLen shadowGlobalLen
+        ) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+      assert fn_src =~ "    let _ = xs;"
+      refute fn_src =~ "assert_eq!"
+      assert fn_src =~ "u32::try_from(xs_1.len()).expect(\"#{name}: length fits in u32\")"
+      assert fn_src =~ "inputs: vec![f32_words(xs_1)],"
+    end
+
+    fold_wgsl = read!.("shadowLenExprFold")
+    assert length(Regex.scan(~r/var<storage, read>/, fold_wgsl)) == 1
+
+    gather_fn = rust_fn_src(lib, "gatherShadowLenExpr")
+
+    assert gather_fn =~
+             "pub fn gatherShadowLenExpr(gpu: &Gpu, xs: &[f32], k: u64, xs_1: &[f32], n: u64)"
+
+    assert gather_fn =~ "    let _ = xs;"
+    assert gather_fn =~ "    let _ = k;"
+    refute gather_fn =~ "assert_eq!"
+    assert gather_fn =~ "u32::try_from(n).expect(\"gatherShadowLenExpr: length fits in u32\")"
+    assert gather_fn =~ "inputs: vec![f32_words(xs_1)],"
+
+    for name <- ~w(shadowAndActivePlusZero shadowZipPlusZero) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32], ys: &[f32])"
+      assert fn_src =~ "    let _ = xs;"
+      refute fn_src =~ "assert_eq!(xs.len(),"
+      assert fn_src =~ ~s[assert_eq!(ys.len(), xs_1.len(), "#{name}: input lengths differ");]
+    end
+
+    for name <- ~w(sameBinderPlusN1 shadowClosedLamLen) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+      assert fn_src =~ ~s[assert_eq!(xs.len(), xs_1.len(), "#{name}: input lengths differ");]
+    end
+
+    gather_same = rust_fn_src(lib, "gatherSameCompoundLen")
+    assert gather_same =~ "pub fn gatherSameCompoundLen(gpu: &Gpu, k: u64, xs: &[f32])"
+    assert gather_same =~ "    let _ = k;"
+
+    assert gather_same =~
+             "u32::try_from(xs.len()).expect(\"gatherSameCompoundLen: length fits in u32\")"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 12
+    naga_check!(files)
+    cargo_check_crate(dir)
+    run_precheck_harness!(dir, lib)
+  end
+
+  test "resolve_len resolves compound parameter references capture-avoidingly" do
+    scope = %{"n" => 0, "m" => 1}
+    resolve = &Muro.Emit.Wgsl.resolve_len_for_test(&1, scope)
+
+    assert resolve.({:app, {:app, {:var, "plus"}, {:nat, 0}}, {:var, "n"}}) ==
+             {:app, {:app, {:var, "plus"}, {:nat, 0}}, {:param, 0}}
+
+    assert resolve.({:app, {:app, {:var, "plus"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:app, {:app, {:var, "plus"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.({:lam, :reuse, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:lam, :reuse, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:pi, :reuse, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:pi, :reuse, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:letp, {:var, "n"}, "n", "k", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:letp, {:param, 0}, "n", "k", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:nu, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:nu, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.(
+             {:mnat, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}, "m",
+              {:pair, {:var, "n"}, {:var, "m"}}}
+           ) ==
+             {:mnat, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}, "m",
+              {:pair, {:param, 0}, {:var, "m"}}}
+
+    for tag <- [:mdata, :mwbool, :mopt] do
+      assert resolve.(
+               {tag, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}},
+                [{"c", ["m"], {:pair, {:var, "n"}, {:var, "m"}}}]}
+             ) ==
+               {tag, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}},
+                [{"c", ["m"], {:pair, {:param, 0}, {:var, "m"}}}]}
+    end
+
+    assert resolve.({:memp, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:memp, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:munit, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:munit, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.({:rwt, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:rwt, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.(
+             {:matom, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, [{"c", {:var, "n"}}]}
+           ) ==
+             {:matom, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, [{"c", {:param, 0}}]}
+
+    assert resolve.({:pathp, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}, {:var, "m"}}) ==
+             {:pathp, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}, {:param, 1}}
+
+    assert resolve.({:plam, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:plam, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.(
+             {:coe, {:var, "n"}, {:var, "m"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}
+           ) ==
+             {:coe, {:param, 0}, {:param, 1}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.(
+             {:hcom, {:var, "n"}, {:var, "m"}, "n", {:pair, {:var, "n"}, {:var, "m"}},
+              {:var, "n"}, "m", {:pair, {:var, "n"}, {:var, "m"}}, "n",
+              {:pair, {:var, "n"}, {:var, "m"}}, "m", {:pair, {:var, "n"}, {:var, "m"}}}
+           ) ==
+             {:hcom, {:param, 0}, {:param, 1}, "n", {:pair, {:var, "n"}, {:param, 1}},
+              {:param, 0}, "m", {:pair, {:param, 0}, {:var, "m"}}, "n",
+              {:pair, {:var, "n"}, {:param, 1}}, "m", {:pair, {:param, 0}, {:var, "m"}}}
+  end
+
   test "substitution renames a binder that is free in the substitute" do
     free_b = {:var, "b"}
 
@@ -2205,6 +2359,235 @@ defmodule Muro.EmitWgslTest do
         gfold2 n Err WORKGROUP (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
           fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
     """
+  end
+
+  defp shadow_compound_len_book do
+    """
+    import "std:gpu.muro"
+
+    def Four : run Nat := 4
+
+    def shadowLenExpr : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def shadowLenExprFold : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def shadowPlusN1 : run Π (-n : Nat) → Π (+xs : Vec F32 (plus n 1)) → Π (-n : Nat) → Π (xs : Vec F32 (plus n 1)) → Vec F32 (plus n 1) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus n 1)) → λ (-n : Nat) → λ (xs : Vec F32 (plus n 1)) →
+        gmap F32 F32 (plus n 1) (λ (x : F32) → x) xs
+
+    def shadowPlusMN : run Π (-m : Nat) → Π (-n : Nat) → Π (+xs : Vec F32 (plus m n)) → Π (-m : Nat) → Π (xs : Vec F32 (plus m n)) → Vec F32 (plus m n) :=
+      λ (-m : Nat) → λ (-n : Nat) → λ (+xs : Vec F32 (plus m n)) → λ (-m : Nat) → λ (xs : Vec F32 (plus m n)) →
+        gmap F32 F32 (plus m n) (λ (x : F32) → x) xs
+
+    def gatherShadowLenExpr : run Π (-k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Π (+k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Π (+n : Nat) → Vec F32 n :=
+      λ (-k : Nat) → λ (+xs : Vec F32 (plus 1 k)) → λ (+k : Nat) → λ (+xs : Vec F32 (plus 1 k)) → λ (+n : Nat) →
+        ggatherf n (plus 1 k) xs (λ (_i : Fin n) → fzero k)
+
+    def shadowAndActivePlusZero : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (+ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (+ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def shadowZipPlusZero : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def sameBinderPlusN1 : run Π (-n : Nat) → Π (+xs : Vec F32 (plus n 1)) → Π (xs : Vec F32 (plus n 1)) → Vec F32 (plus n 1) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus n 1)) → λ (xs : Vec F32 (plus n 1)) →
+        gmap F32 F32 (plus n 1) (λ (x : F32) → x) xs
+
+    def gatherSameCompoundLen : run Π (+k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Vec F32 (plus 1 k) :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (plus 1 k)) →
+        ggatherf (plus 1 k) (plus 1 k) xs (λ (i : Fin (plus 1 k)) → i)
+
+    def shadowLocalLamLen : run Π (-n : Nat) → Π (+xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → Π (-n : Nat) → Π (xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → Vec F32 (plus 1 n) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → λ (-n : Nat) → λ (xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) →
+        gmap F32 F32 (plus 1 n) (λ (x : F32) → x) xs
+
+    def shadowClosedLamLen : run Π (-n : Nat) → Π (+xs : Vec F32 ((λ (n : Nat) → n) 2)) → Π (-n : Nat) → Π (xs : Vec F32 ((λ (n : Nat) → n) 2)) → Vec F32 2 :=
+      λ (-n : Nat) → λ (+xs : Vec F32 ((λ (n : Nat) → n) 2)) → λ (-n : Nat) → λ (xs : Vec F32 ((λ (n : Nat) → n) 2)) →
+        gmap F32 F32 2 (λ (x : F32) → x) xs
+
+    def shadowGlobalLen : run Π (+xs : Vec F32 (plus 0 Four)) → Π (-Four : Nat) → Π (xs : Vec F32 (plus 0 Four)) → Vec F32 Four :=
+      λ (+xs : Vec F32 (plus 0 Four)) → λ (-Four : Nat) → λ (xs : Vec F32 (plus 0 Four)) →
+        gmap F32 F32 Four (λ (x : F32) → x) xs
+
+    def callShadowLenExpr : run Vec F32 3 :=
+      shadowLenExpr 1 (vcons 0 (f32 99.0) vnil) 3 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callShadowLenExprFold : run Vec F32 2 :=
+      shadowLenExprFold 1 (vcons 0 (f32 99.0) vnil) 2 (vcons 1 (f32 1.0) (vcons 0 (f32 2.0) vnil))
+
+    def callShadowPlusN1 : run Vec F32 3 :=
+      shadowPlusN1 0 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callShadowPlusMN : run Vec F32 3 :=
+      shadowPlusMN 0 1 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callGatherShadowLenExpr : run Vec F32 2 :=
+      gatherShadowLenExpr 0 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil))) 2
+    """
+  end
+
+  defp nf_f32_vec({:app, {:app, {:app, {:def, "vcons"}, _}, elem}, tail}) do
+    [eval_nf(elem) | nf_f32_vec(tail)]
+  end
+
+  defp nf_f32_vec({:def, "vnil"}), do: []
+
+  defp rust_fn_src(lib, name) do
+    marker = "pub fn #{name}("
+    [_, rest] = String.split(lib, marker, parts: 2)
+    [body | _] = String.split(rest, "\n}\n", parts: 2)
+    marker <> body <> "\n}\n"
+  end
+
+  defp run_precheck_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn f32_word(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn last(&self) -> (u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+          }
+
+          #[derive(Debug)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              let out_len = job.out_len as usize;
+              *gpu.last.borrow_mut() = Some((job.n, job.inputs));
+              Ok(vec![0; out_len])
+          }
+
+          fn f32_word(#{emitted_fns}
+
+          #[test]
+          fn shadowed_compound_lengths_do_not_panic() {
+              let gpu = Gpu::mock();
+              let dead = [99.0f32];
+              let dead4 = [99.0f32, 98.0, 97.0, 96.0];
+              let live = [1.0f32, 2.0, 3.0];
+              let ys = [10.0f32, 20.0, 30.0];
+
+              assert!(shadowLenExpr(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowLenExprFold(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowPlusN1(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowPlusMN(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(gatherShadowLenExpr(&gpu, &dead, 2, &live, 4).is_ok());
+              assert_eq!(gpu.last(), (4, vec![f32_words(&live)]));
+
+              assert!(shadowLocalLamLen(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowGlobalLen(&gpu, &dead4, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowAndActivePlusZero(&gpu, &dead, &live, &ys).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live), f32_words(&ys)]));
+
+              assert!(shadowZipPlusZero(&gpu, &dead, &live, &ys).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live), f32_words(&ys)]));
+
+              assert!(gatherSameCompoundLen(&gpu, 2, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowAndActivePlusZero: input lengths differ")]
+          fn active_plus_zero_beside_n_still_asserts_fold() {
+              let gpu = Gpu::mock();
+              let _ = shadowAndActivePlusZero(&gpu, &[99.0], &[1.0, 2.0, 3.0], &[10.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowZipPlusZero: input lengths differ")]
+          fn active_plus_zero_beside_n_still_asserts_zip() {
+              let gpu = Gpu::mock();
+              let _ = shadowZipPlusZero(&gpu, &[99.0], &[1.0, 2.0, 3.0], &[10.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "sameBinderPlusN1: input lengths differ")]
+          fn same_binder_compound_length_still_asserts() {
+              let gpu = Gpu::mock();
+              let _ = sameBinderPlusN1(&gpu, &[99.0], &[1.0, 2.0, 3.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowClosedLamLen: input lengths differ")]
+          fn locally_shadowed_closed_length_still_asserts() {
+              let gpu = Gpu::mock();
+              let _ = shadowClosedLamLen(&gpu, &[99.0], &[1.0, 2.0]);
+          }
+          """
+
+          harness_path = Path.join(dir, "src/precheck_harness.rs")
+          bin_path = Path.join(dir, "precheck_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
   end
 
   defp naga_check!(files) do
