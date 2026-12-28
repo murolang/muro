@@ -467,7 +467,7 @@ defmodule Muro.Emit.V.Pure do
   defp builds?({:call, name, _}, set), do: MapSet.member?(set, name)
   defp builds?({:let, _, _, _, _, body}, set), do: builds?(body, set)
   defp builds?({:letp, _, _, _, body}, set), do: builds?(body, set)
-  defp builds?({:letp, _, _, _, body, _lay}, set), do: builds?(body, set)
+  defp builds?({:letp, _, _, _lay, _, body}, set), do: builds?(body, set)
 
   defp builds?({:match, _, _, arms}, set),
     do: Enum.any?(arms, fn {:arm, _, _, body} -> builds?(body, set) end)
@@ -880,7 +880,7 @@ defmodule Muro.Emit.V.Pure do
   defp emit_append({:letp, a, b, e, body}, st, ind),
     do: emit_letp(a, b, e, body, nil, st, ind)
 
-  defp emit_append({:letp, a, b, e, body, lay}, st, ind),
+  defp emit_append({:letp, a, b, lay, e, body}, st, ind),
     do: emit_letp(a, b, e, body, lay, st, ind)
 
   defp emit_append({:match, scrut, kind, arms}, st, ind),
@@ -972,7 +972,7 @@ defmodule Muro.Emit.V.Pure do
   defp emit_value({:letp, a, b, e, body}, st, ind),
     do: emit_letp(a, b, e, body, nil, st, ind)
 
-  defp emit_value({:letp, a, b, e, body, lay}, st, ind),
+  defp emit_value({:letp, a, b, lay, e, body}, st, ind),
     do: emit_letp(a, b, e, body, lay, st, ind)
 
   defp emit_value({:match, scrut, kind, arms}, st, ind),
@@ -1498,7 +1498,7 @@ defmodule Muro.Emit.V.Pure do
   # A nested pair open's binders hide an outer name of the same
   # spelling. Uses in its body type this scrutinee. The scrutinee
   # itself is still outside those binders.
-  defp demand_lays({:letp, a, b, e, body, _lay}, expect, acc, shadowed, st) do
+  defp demand_lays({:letp, a, b, _lay, e, body}, expect, acc, shadowed, st) do
     demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st)
   end
 
@@ -1967,7 +1967,7 @@ defmodule Muro.Emit.V.Pure do
 
   defp infer_term({:let, _, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
   defp infer_term({:letp, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
-  defp infer_term({:letp, _, _, _, body, _lay}, expect, st), do: infer_term(body, expect, st)
+  defp infer_term({:letp, _, _, _lay, _, body}, expect, st), do: infer_term(body, expect, st)
   defp infer_term(_tm, expect, _st), do: {expect, false}
 
   defp infer_con_lay(dname, fields, args, expect, st) do
@@ -3353,7 +3353,7 @@ defmodule Muro.Emit.V.Pure do
     free?(name, e, bound) or free?(name, body, bound |> MapSet.put(a) |> MapSet.put(b))
   end
 
-  defp free?(name, {:letp, a, b, e, body, _lay}, bound) do
+  defp free?(name, {:letp, a, b, _lay, e, body}, bound) do
     free?(name, {:letp, a, b, e, body}, bound)
   end
 

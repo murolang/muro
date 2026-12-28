@@ -967,7 +967,7 @@ defmodule Muro.IR do
       bctx = [{:live, b, lb}, {:live, a, la} | ctx]
 
       with {:ok, be} <- elab(st, body, bctx, ee.k) do
-        ok(letp_tm(st, a, b, ee.tm, be.tm, ee.lay), be.lay, ee.steps ++ be.steps, be.k)
+        ok(letp_tm(st, a, b, ee.lay, ee.tm, be.tm), be.lay, ee.steps ++ be.steps, be.k)
       end
     end
   end
@@ -1027,10 +1027,16 @@ defmodule Muro.IR do
     end
   end
 
-  defp elab_form(st, {:munit, e, _mx, _mot, u}, ctx, k) do
+  defp elab_form(st, {:munit, e, mx, mot, u}, ctx, k) do
     with {:ok, ee} <- elab(st, e, ctx, k),
          {:ok, ue} <- elab(st, u, ctx, ee.k) do
-      ok({:let, fresh(ctx), :unit, :affine, ee.tm, ue.tm}, ue.lay, ee.steps ++ ue.steps, ue.k)
+      if st.type_params do
+        with {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
+          ok({:let, fresh(ctx), :unit, :affine, ee.tm, ue.tm}, rlay, ee.steps ++ ue.steps, ue.k)
+        end
+      else
+        ok({:let, fresh(ctx), :unit, :affine, ee.tm, ue.tm}, ue.lay, ee.steps ++ ue.steps, ue.k)
+      end
     end
   end
 
@@ -1750,14 +1756,6 @@ defmodule Muro.IR do
   defp word_image(:none, [], []), do: {:ok, {{:wrd, :u8, :none, []}, {:opt, :opaque}}}
   defp word_image(_op, _ts, _ls), do: {:error, "c:unsupported"}
 
-  # The scrutinee layout is not otherwise on the term. V reads it when
-  # a pair-open half is unused, so a nullary `lnil` still has `List[u8]`.
-  # Other images never set `match_args` and keep the five-element term.
-  defp letp_tm(%{match_args: true}, a, b, e, body, lay),
-    do: {:letp, a, b, e, body, lay}
-
-  defp letp_tm(_st, a, b, e, body, _lay), do: {:letp, a, b, e, body}
-
   defp pair_halves({:pair, a, b}), do: {a, b}
   defp pair_halves(_), do: {:opaque, :opaque}
 
@@ -1985,6 +1983,12 @@ defmodule Muro.IR do
     end
   end
 
+  # The pair layout is only on the type_params image. Other backends and
+  # passes match `{:letp, a, b, e, body}` and keep seeing that tuple.
+  defp letp_tm(%{type_params: true}, a, b, lay, e, body), do: {:letp, a, b, lay, e, body}
+  defp letp_tm(%{match_args: true}, a, b, lay, e, body), do: {:letp, a, b, lay, e, body}
+  defp letp_tm(_st, a, b, _lay, e, body), do: {:letp, a, b, e, body}
+
   # The kind is only on the closure image. C, Rust, and Zig match
   # `{:match, scrut, arms}` and must keep seeing that tuple.
   defp match_tm(%{closures: true}, scrut, kind, arms), do: {:match, scrut, kind, arms}
@@ -2111,8 +2115,8 @@ defmodule Muro.IR do
   defp normalize_tm({:letp, a, b, e, body}),
     do: {:letp, a, b, normalize_tm(e), normalize_tm(body)}
 
-  defp normalize_tm({:letp, a, b, e, body, lay}),
-    do: {:letp, a, b, normalize_tm(e), normalize_tm(body), normalize_tm(lay)}
+  defp normalize_tm({:letp, a, b, lay, e, body}),
+    do: {:letp, a, b, lay, normalize_tm(e), normalize_tm(body)}
 
   defp normalize_tm({:match, s, arms}) when is_list(arms) do
     {:match, normalize_tm(s), Enum.map(arms, &normalize_arm/1)}

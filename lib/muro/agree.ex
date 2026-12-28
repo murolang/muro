@@ -204,7 +204,7 @@ defmodule Muro.Agree do
         indexed,
         fn {item, index} -> {index, judge_safe(item, fuel, checker)} end,
         max_concurrency: jobs,
-        ordered: true,
+        ordered: false,
         timeout: :infinity,
         zip_input_on_exit: true
       )

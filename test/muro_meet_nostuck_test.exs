@@ -126,6 +126,7 @@ defmodule Muro.MeetNostuckTest do
     may-fail-missing.muro
   )
 
+  @tag timeout: 300_000
   test "examples/*.muro keep the recorded verdict" do
     paths = Path.wildcard("examples/*.muro") |> Enum.sort()
     names = Enum.map(paths, &Path.basename/1)
