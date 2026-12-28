@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.28
+
+`--backend v` preserves ground `Opt` payload layouts on direct match scrutinees, prevents fallback `wnone` placeholders from overwriting learned generic type parameters, and handles shadowed duplicate binders in pair opens (`let (x, x) = e in body`).
+
+- **`Opt` match expectations and `wnone` fallback learning (`lib/muro/emit/v_pure.ex`, `lib/muro/ir.ex`).** Preserves ground `Opt` payload layouts on direct match scrutinees and infers concrete variable, call, and `wsome` arm layouts without letting fallback `wnone` placeholders override them; reports fallback `wnone` as `{:opt, :fallback}` so `learn_tparam/4` never overwrites a real `Opt` type parameter learned from another constructor argument; starts the second pass of `emit_con_parts/5` from the initial emitter state so discarded first-pass state does not leak; updates the `word_some_image/3` pair-payload comment in `lib/muro/ir.ex`.
+- **Duplicate pair-open binders (`lib/muro/emit/v_pure.ex`).** Treats the shadowed first binder in `let (x, x) = e in body` as unused in `letp_scrut_expect/5`, nested `demand_lays/5`, and `emit_letp/7` so `fill_scrut_lay/3` fills the unused first half cleanly.
+- **Tests, pins, and digest (`test/muro_emit_v_test.exs`, `test/muro_emit_v_live_test.exs`, `test/fixtures/emit-examples.digest`).** Adds regression coverage for `Opt` match expectations, `wnone` type-parameter learning, and duplicate pair-open binders, updates package pins to 0.29.28, and regenerates `emit-examples.digest`.
+
 ## 0.29.27
 
 The Elixir backend compiles matches whose scrutinee is itself a `Nat` match (`case ... end`) without producing invalid `case case ... end do` syntax, and keeps `Nat` matching on integer predecessor subtraction when `FoldFast` lowers nested cases.
