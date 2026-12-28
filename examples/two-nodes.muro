@@ -1,0 +1,41 @@
+-- two-nodes.muro
+-- A buyer and a seller. The buyer sends a catalog number, the seller
+-- answers a price, and the buyer accepts.
+-- The buyer sits at node a. The seller sits at node b.
+-- The choreography is spec. Each reading is one process.
+
+choreography quote
+  roles buyer, seller
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses
+    accept: buyer -> seller : accept
+    decline: buyer -> seller : decline
+
+session buy := seen buyer with seller in quote
+
+session sell := seen seller with buyer in quote
+
+place desk := node a
+
+place shop := node b
+
+scheme at-desk := fixed desk
+
+scheme at-shop := fixed shop
+
+endpoint buy-at := buy at at-desk
+
+endpoint sell-at := sell at at-shop
+
+read stay buyer : buy-at at desk := put 7 (get Nat (pick0 (put tt done)))
+
+read stay seller : sell-at at shop := get Nat (put 12 (cover (get Unit done) (get Unit done)))
+
+prefix accepted : quote :=
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses accept
+  buyer -> seller : accept
+
+def kept : run Nat := 0

@@ -56,6 +56,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/always.muro" => "bend: unsupported stream in zeros",
     "examples/async-meetings.muro" => "bend: session in out-frames",
     "examples/bisim.muro" => "bend: unsupported stream in zeros",
+    "examples/bmssp.muro" => "bend: recursion in chunkBlocksFuel is not structural",
     "examples/bounded-fields.muro" => "bend: session in ask",
     "examples/bounded-split.muro" => "bend: session in direct",
     "examples/bytes-uncons.muro" => "bend: unsupported U8 in one",
@@ -128,6 +129,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/temporal.muro" => "bend: session in out-frames",
     "examples/tsort.muro" =>
       "bend: mutual recursion in extract, extractCons, kahn, stepOf, afterExtract, sortTokens, tsort",
+    "examples/two-nodes.muro" => "bend: choreography in quote",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
