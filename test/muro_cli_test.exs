@@ -647,7 +647,7 @@ defmodule Muro.CliTest do
     assert ci =~ "echo \"agree=true\" >> \"$GITHUB_OUTPUT\""
     assert ci =~ "echo \"agree=false\" >> \"$GITHUB_OUTPUT\""
     assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)"
-    assert File.read!("Makefile") =~ "mix muro.agree --checker $(AGREE_BIN) --jobs 2"
+    assert File.read!("Makefile") =~ "mix muro.agree --checker $(AGREE_BIN) --jobs 3"
 
     for {paths, want} <- agreement_samples() do
       assert agree_decision(paths) == want, inspect(paths)

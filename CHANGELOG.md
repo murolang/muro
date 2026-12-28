@@ -1,13 +1,28 @@
 # Changelog
 
-## 0.29.20
+## 0.29.22
 
 `examples/two-nodes.muro` is a buyer and a seller. One generated GenServer runs each role, on one BEAM node or on two. The choreography monitor checks the trace you record.
 
 - **OTP (`lib/muro/emit/otp.ex`).** A book with a choreography, a place, and a process gives each process `open/0`, and the parent `introduce/2` and `go/1`. `open/0` starts the process with no peer. `introduce/2` names the peer pid, which may be a pid on another node. `go/1` monitors the process and sends `:muro_go`. Introduce both roles before either runs. Any other book keeps `start/1` only.
 - **Example and manual (`examples/two-nodes.muro`, `manual/two-nodes.md`).** The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The walkthrough emits the OTP module, starts two named shells, connects them, runs one role on each node, and checks the trace with `TwoNodes.Quote.check_trace/2`.
 - **Tests (`test/muro_two_node_test.exs`).** One node runs both roles. A second node, started with `:peer` when distribution is available, runs the seller. Both finish `:normal`, and the monitor accepts the trace. The test is skipped when distribution cannot start.
-- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.20. `emit-examples.digest` is regenerated for the new example and the headers carrying this version.
+- **Pins and digest** (`mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`). The package pin is 0.29.22. `emit-examples.digest` is regenerated for the new example and the headers carrying this version.
+
+## 0.29.21
+
+Adds `examples/bmssp.muro`, proved pieces of deterministic single-source shortest paths beyond Dijkstra on the directed graphs with `Nat` edge weights from `examples/dijkstra.muro` (following Duan, Mao, Mao, Shu and Yin, STOC 2025, arXiv:2504.17033), covering path labels, the partial-sorting block structure, and a ghost optimal-label table checked against Dijkstra with no axioms and no holes.
+
+- **Partial-sorting structure and optimal label evidence (`examples/bmssp.muro`, `manual/examples.md`).** Defines canonical path labels, extended bounds, backward paths, and public runs `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys`, proving `PartDSInv` preservation across all mutators. Defines the ghost table `optTable`, `optLabel`, and `optDist` (erased on emit), proving real-path realizability, `LabelLe` optimality against every path, `initLabel` at the source, unreachability for absent vertices, agreement with `distOf v (dijkstra g src)`, `EstInv`, and `OptChain`, along with closed equations on `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. See [Examples](manual/examples.md#bmsspmuro).
+- **Tests, agreement checker speedup, pins, and digest (`test/muro_bmssp_test.exs`, `test/muro_emit_bend_live_test.exs`, `agda/Muro/Agree/Fast.agda`, `agda/Muro/Agree.agda`, `lib/muro/agree.ex`, `Makefile`, `test/fixtures/emit-examples.digest`).** Verifies axiom-free checking, emitted Elixir runs, ExUnit closed equations, downstream proof consumption, refusal cases, and corpus-scan timeouts across the example suite; adds `Muro.Agree.Fast` with a `--safe --without-K` proved-equivalent (`checkSigFast k σ ≡ checkSig k σ`) worklist DFS reachability table for `Muro.Agree` so large DAG books check in linear time per definition instead of enumerating paths; removes head-of-line blocking in `Muro.Agree` (`ordered: false` in `Task.Supervisor.async_stream_nolink` while preserving index-sorted path order) and runs `make agda-agree` with `--jobs 3`; updates package pins to 0.29.21 and regenerates `emit-examples.digest` to include `examples/bmssp.muro`.
+
+## 0.29.20
+
+Adds `std:ct.muro` (branch-free compare-exchange on `U8`, `U32`, `U64`, and `I64`, and Batcher odd-even mergesort of 2, 4, and 8 `U32` lanes) and lowers closed word shifts below the bit width directly to host shift operators in C, Rust, and Zig.
+
+- **Closed word shifts in C, Rust, and Zig (`lib/muro/emit/c.ex`, `lib/muro/emit/rust.ex`, `lib/muro/emit/zig.ex`, `manual/emit.md`, `manual/machine.md`).** A shift by a closed numeral strictly below the width emits the host operator without a width test; open shift amounts and amounts at or above the width keep the width test. A constant `I64` `shri` in C evaluates its operand once into a `uint64_t` temporary and performs a branch-free arithmetic shift with unsigned shifts and a sign mask. An `i64` left shift in Zig operates on the unsigned bit pattern. A constant `I64` `divi` or `remi` in C binds both operands to locals before `/` or `%` so a guarded `INT64_MIN / -1` is not an integer constant expression.
+- **Standard library `std:ct.muro` (`lib/muro/std/ct.muro`, `lib/muro/std.ex`, `manual/library.md`, `manual/language.md`).** Provides first-order, axiom-free `ctGtBit`, `ctMask`, `ctSelect`, `ctMin`, `ctMax`, and `ctCswap` over `U8`, `U32`, `U64`, and `I64` (using arithmetic and bitwise operations with no `WBool` matches) and Batcher odd-even mergesort networks `sort2`, `sort4`, and `sort8` over unboxed `SwapU*`, `V4`, and `V8` records, with checked `sort2-is-cswap`, exhaustive 0-1 input equations (`sort2-01-*`, `sort4-01-*`, `sort8-01-*`), and boundary/non-boolean closed equations. See [Library](manual/library.md#ctmuro).
+- **Tests, pins, and digest (`test/muro_emit_ct_test.exs`, `test/muro_emit_shift_const_test.exs`, `test/muro_std_test.exs`, `test/fixtures/emit-examples.digest`).** Scans emitted C, Rust, Zig, and assembly for data branches, tests value agreement against ordinary host ordering across C, Rust, Zig, and QEMU assembly samples, updates package pins to 0.29.20, and regenerates `emit-examples.digest`.
 
 ## 0.29.19
 
