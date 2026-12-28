@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.21
+
+Adds `examples/bmssp.muro`, proved pieces of deterministic single-source shortest paths beyond Dijkstra on the directed graphs with `Nat` edge weights from `examples/dijkstra.muro` (following Duan, Mao, Mao, Shu and Yin, STOC 2025, arXiv:2504.17033), covering path labels, the partial-sorting block structure, and a ghost optimal-label table checked against Dijkstra with no axioms and no holes.
+
+- **Partial-sorting structure and optimal label evidence (`examples/bmssp.muro`, `manual/examples.md`).** Defines canonical path labels, extended bounds, backward paths, and public runs `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys`, proving `PartDSInv` preservation across all mutators. Defines the ghost table `optTable`, `optLabel`, and `optDist` (erased on emit), proving real-path realizability, `LabelLe` optimality against every path, `initLabel` at the source, unreachability for absent vertices, agreement with `distOf v (dijkstra g src)`, `EstInv`, and `OptChain`, along with closed equations on `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. See [Examples](manual/examples.md#bmsspmuro).
+- **Tests, agreement checker speedup, pins, and digest (`test/muro_bmssp_test.exs`, `test/muro_emit_bend_live_test.exs`, `agda/Muro/Agree/Fast.agda`, `agda/Muro/Agree.agda`, `lib/muro/agree.ex`, `Makefile`, `test/fixtures/emit-examples.digest`).** Verifies axiom-free checking, emitted Elixir runs, ExUnit closed equations, downstream proof consumption, refusal cases, and corpus-scan timeouts across the example suite; adds `Muro.Agree.Fast` with a `--safe --without-K` proved-equivalent (`checkSigFast k σ ≡ checkSig k σ`) worklist DFS reachability table for `Muro.Agree` so large DAG books check in linear time per definition instead of enumerating paths; removes head-of-line blocking in `Muro.Agree` (`ordered: false` in `Task.Supervisor.async_stream_nolink` while preserving index-sorted path order) and runs `make agda-agree` with `--jobs 3`; updates package pins to 0.29.21 and regenerates `emit-examples.digest` to include `examples/bmssp.muro`.
+
 ## 0.29.20
 
 Adds `std:ct.muro` (branch-free compare-exchange on `U8`, `U32`, `U64`, and `I64`, and Batcher odd-even mergesort of 2, 4, and 8 `U32` lanes) and lowers closed word shifts below the bit width directly to host shift operators in C, Rust, and Zig.
