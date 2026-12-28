@@ -362,6 +362,7 @@ defmodule Muro.Fill.Enum do
       {{:data, name, _}, {:data, name, _}} -> true
       {:idt, :idt} -> true
       {:pathp, :pathp} -> true
+      {:trunc, :trunc} -> true
       _ -> false
     end
   end
@@ -372,6 +373,7 @@ defmodule Muro.Fill.Enum do
   defp type_head(:typ), do: {:builtin, :typ}
   defp type_head({:idt, _, _, _}), do: :idt
   defp type_head({:pathp, _, _, _, _}), do: :pathp
+  defp type_head({:trunc, _}), do: :trunc
   defp type_head({:pi, _, _, _, _}), do: :pi
 
   defp type_head(term) do
@@ -450,6 +452,13 @@ defmodule Muro.Fill.Enum do
 
   def erase({:hcom, r, s, _j, a, x, _k0, u0, _k1, u1, _jc, c}),
     do: {:hcom, erase(r), erase(s), erase(a), erase(x), erase(u0), erase(u1), erase(c)}
+
+  def erase({:trunc, a}), do: {:trunc, erase(a)}
+  def erase({:tinc, a}), do: {:tinc, erase(a)}
+  def erase({:tsquash, x, y, r}), do: {:tsquash, erase(x), erase(y), erase(r)}
+
+  def erase({:trec, a, b, h, f, e}),
+    do: {:trec, erase(a), erase(b), erase(h), erase(f), erase(e)}
 
   def erase({:mnat, scrut, motive, zero, suc}),
     do: {:mnat, erase(scrut), erase(motive), erase(zero), erase(suc)}
@@ -532,6 +541,19 @@ defmodule Muro.Fill.Enum do
      subst_shadow(c, jc, name, replacement)}
   end
 
+  def subst({:trunc, a}, name, replacement), do: {:trunc, subst(a, name, replacement)}
+  def subst({:tinc, a}, name, replacement), do: {:tinc, subst(a, name, replacement)}
+
+  def subst({:tsquash, x, y, r}, name, replacement) do
+    {:tsquash, subst(x, name, replacement), subst(y, name, replacement),
+     subst(r, name, replacement)}
+  end
+
+  def subst({:trec, a, b, h, f, e}, name, replacement) do
+    {:trec, subst(a, name, replacement), subst(b, name, replacement), subst(h, name, replacement),
+     subst(f, name, replacement), subst(e, name, replacement)}
+  end
+
   def subst(term, _name, _replacement), do: term
 
   defp subst_shadow(term, binder, binder, _replacement), do: term
@@ -598,6 +620,17 @@ defmodule Muro.Fill.Enum do
       refers?(a, name, MapSet.put(bound, j)) or refers?(x, name, bound) or
       refers?(u0, name, MapSet.put(bound, k0)) or refers?(u1, name, MapSet.put(bound, k1)) or
       refers?(c, name, MapSet.put(bound, jc))
+  end
+
+  defp refers?({:trunc, a}, name, bound), do: refers?(a, name, bound)
+  defp refers?({:tinc, a}, name, bound), do: refers?(a, name, bound)
+
+  defp refers?({:tsquash, x, y, r}, name, bound),
+    do: refers?(x, name, bound) or refers?(y, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:trec, a, b, h, f, e}, name, bound) do
+    refers?(a, name, bound) or refers?(b, name, bound) or refers?(h, name, bound) or
+      refers?(f, name, bound) or refers?(e, name, bound)
   end
 
   defp refers?(_other, _name, _bound), do: false

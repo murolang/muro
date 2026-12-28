@@ -236,6 +236,10 @@ argVar-ix rs (plam _) ()
 argVar-ix rs (papp _ _) ()
 argVar-ix rs (coe _ _ _ _) ()
 argVar-ix rs (hcom _ _ _ _ _ _ _) ()
+argVar-ix rs (trunc _) ()
+argVar-ix rs (tinc _) ()
+argVar-ix rs (tsquash _ _ _) ()
+argVar-ix rs (trec _ _ _ _ _) ()
 
 -- Accepted argument at the callee's recursive position, with NoEarlier
 -- lifted: either a smaller variable, or the caller's own unchanged
@@ -1022,6 +1026,10 @@ argPositions-ok _ (plam _) _ ()
 argPositions-ok _ (papp _ _) _ ()
 argPositions-ok _ (coe _ _ _ _) _ ()
 argPositions-ok _ (hcom _ _ _ _ _ _ _) _ ()
+argPositions-ok _ (trunc _) _ ()
+argPositions-ok _ (tinc _) _ ()
+argPositions-ok _ (tsquash _ _ _) _ ()
+argPositions-ok _ (trec _ _ _ _ _) _ ()
 
 argsOf-nonErased : ∀ σ j d p
   → lookupDef σ j ≡ ok d
@@ -1197,6 +1205,10 @@ mutual
   tmSize (coe r s A e)            = suc (tmSize r + tmSize s + tmSize A + tmSize e)
   tmSize (hcom r s A x u0 u1 cap) =
     suc (tmSize r + tmSize s + tmSize A + tmSize x + tmSize u0 + tmSize u1 + tmSize cap)
+  tmSize (trunc A)                = suc (tmSize A)
+  tmSize (tinc a)                 = suc (tmSize a)
+  tmSize (tsquash x y r)          = suc (tmSize x + tmSize y + tmSize r)
+  tmSize (trec A B h f e)         = suc (tmSize A + tmSize B + tmSize h + tmSize f + tmSize e)
 
   tmSizeList : ∀ {n} → List (Tm n) → ℕ
   tmSizeList []       = 0
@@ -1317,6 +1329,10 @@ mutual
   hasLam (coe r s A e)          = hasLam r ∨ hasLam s ∨ hasLam A ∨ hasLam e
   hasLam (hcom r s A x u0 u1 c) =
     hasLam r ∨ hasLam s ∨ hasLam A ∨ hasLam x ∨ hasLam u0 ∨ hasLam u1 ∨ hasLam c
+  hasLam (trunc A)              = hasLam A
+  hasLam (tinc a)               = hasLam a
+  hasLam (tsquash x y r)        = hasLam x ∨ hasLam y ∨ hasLam r
+  hasLam (trec A B h f e)       = hasLam A ∨ hasLam B ∨ hasLam h ∨ hasLam f ∨ hasLam e
 
   hasLamList : ∀ {n} → List (Tm n) → Bool
   hasLamList []       = false
@@ -1811,6 +1827,10 @@ clearVars-scrutFalse (plam _) _ = refl
 clearVars-scrutFalse (papp _ _) _ = refl
 clearVars-scrutFalse (coe _ _ _ _) _ = refl
 clearVars-scrutFalse (hcom _ _ _ _ _ _ _) _ = refl
+clearVars-scrutFalse (trunc _) _ = refl
+clearVars-scrutFalse (tinc _) _ = refl
+clearVars-scrutFalse (tsquash _ _ _) _ = refl
+clearVars-scrutFalse (trec _ _ _ _ _) _ = refl
 
 clearVars-ext-scrut : ∀ {n} {blk : List ℕ} {rs : RecSt n} (e : Tm n)
   → ClearVars blk rs
@@ -2158,6 +2178,10 @@ scrutOk-size-≤ {e = plam _} _ () _
 scrutOk-size-≤ {e = papp _ _} _ () _
 scrutOk-size-≤ {e = coe _ _ _ _} _ () _
 scrutOk-size-≤ {e = hcom _ _ _ _ _ _ _} _ () _
+scrutOk-size-≤ {e = trunc _} _ () _
+scrutOk-size-≤ {e = tinc _} _ () _
+scrutOk-size-≤ {e = tsquash _ _ _} _ () _
+scrutOk-size-≤ {e = trec _ _ _ _ _} _ () _
 
 mutual
   emitsD-lex< : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}

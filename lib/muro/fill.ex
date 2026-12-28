@@ -621,6 +621,21 @@ defmodule Muro.Fill do
     )
   end
 
+  defp show({:trunc, a}, prec), do: wrap(prec, :app, "Trunc #{show_arg(a)}")
+  defp show({:tinc, a}, prec), do: wrap(prec, :app, "tinc #{show_arg(a)}")
+
+  defp show({:tsquash, x, y, r}, prec) do
+    wrap(prec, :app, "tsquash #{show_arg(x)} #{show_arg(y)} #{show_arg(r)}")
+  end
+
+  defp show({:trec, a, b, h, f, e}, prec) do
+    wrap(
+      prec,
+      :app,
+      "trec #{show_arg(a)} #{show_arg(b)} #{show_arg(h)} #{show_arg(f)} #{show_arg(e)}"
+    )
+  end
+
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
     text =
       "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | 0 => #{show_branch(zero)} | suc #{suc_name} => #{show_branch(suc)}"
