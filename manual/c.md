@@ -21,7 +21,7 @@ muro emit path.muro --backend c --prefix admit_
 To manage generated C files in a C or C++ project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.20"
+muro = "0.29.21"
 backend = "c"
 
 [[modules]]

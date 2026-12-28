@@ -957,6 +957,18 @@ A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and 
 mix muro.check examples/string.muro
 ```
 
+### rl_grid.muro and rl_grid_policy.muro
+
+A batched GPU reinforcement learning environment (`examples/rl_grid.muro`) and a policy proved optimal in the CSH-RL sense (`examples/rl_grid_policy.muro`), emitted to WGSL with the existing `--backend wgsl` backend so both policy selection and environment stepping run on the GPU with no host ML framework.
+
+- `examples/rl_grid.muro` defines a deterministic 4x4 gridworld MDP with four walls (cells 1, 5, 11, 13), an absorbing goal at cell 15 (reward 0), step reward -1, four actions (up, down, left, right), a polymorphic pure step record `StepOut S R` ready for continuous F32 state vectors, and length-typed batched GPU kernels (`batchNextStates`, `batchRewards` in `F32`, `batchDones`, and `batchInitStart`). Checked evidence proves states stay in bounds and outside walls (`step-preserves-valid`, `batch-next-preserves-valid`), rewards stay in `[-1, 0]` (`step-reward-bounded`), the goal is absorbing (`goal-absorbing-step`), done flags are binary (`step-done-binary`), and each batched lane agrees with the pure single-environment step (`batch-next-lane`, `batch-done-lane`).
+- `examples/rl_grid_policy.muro` imports `examples/rl_grid.muro` and `examples/dijkstra.muro`, computes the policy table in Muro from `dijkstra` on the reverse grid graph, and emits the GPU policy kernel `batchPolicy` proved bit-for-bit equal to the Dijkstra policy (`policy-u32-is-dijkstra`, `batch-policy-lane`). Checked evidence (zero axioms, postulates, or holes) proves full CSH-RL optimality via structure preservation lifted through an MDP homomorphism to the distance-to-goal quotient MDP (`q-coindHomo`, `abstraction-section`, `homo-trans`, `homo-reward`, `homo-value-bisim`, `homo-actionValue-bisim`, `lift-quotient-coindHomo`, `grid-coindHomo`, `restricted-coindHomo`, `grid-coinductiveHomomorphism`, `policy-cshrl-optimal`, `policy-subsumes-partial-sum`, `policy-dominates-all-policies`), value equal to negative shortest-path distance (`grid-value-is-neg-dist`), and shortest-path optimality via `dijkstra-optimal-le` (`policy-reaches-goal`, `no-faster-policy`).
+
+```
+mix muro.check examples/rl_grid.muro examples/rl_grid_policy.muro
+mix muro.emit examples/rl_grid_policy.muro --backend wgsl --out out
+```
+
 ## Adding a file
 
 1. Put it in `examples/`. Use only `run` / `run internal` / `spec` / `evidence`.

@@ -83,6 +83,9 @@ defmodule Muro.IRDiffTest do
   # value on the first `@cases` inputs and a value on later ones,
   # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
   # `lookup` does in `vec.muro`.
+  # `rl_grid.muro` and `rl_grid_policy.muro` import `std:gpu.muro`, so
+  # they carry those same monoid runs, and `ggatherf` in
+  # `rl_grid_policy.muro` hits the same untied F32-vector/index skip.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -144,6 +147,33 @@ defmodule Muro.IRDiffTest do
     {"examples/ramanujan.muro", "ramanujanAt"},
     {"examples/real_proj.muro", "hold"},
     {"examples/real_proj_nx.muro", "hold"},
+    {"examples/rl_grid.muro", "add32"},
+    {"examples/rl_grid.muro", "add8"},
+    {"examples/rl_grid.muro", "and32"},
+    {"examples/rl_grid.muro", "and8"},
+    {"examples/rl_grid.muro", "greduce"},
+    {"examples/rl_grid.muro", "gscan"},
+    {"examples/rl_grid.muro", "gscan8"},
+    {"examples/rl_grid.muro", "mul32"},
+    {"examples/rl_grid.muro", "mul8"},
+    {"examples/rl_grid.muro", "or32"},
+    {"examples/rl_grid.muro", "or8"},
+    {"examples/rl_grid.muro", "xor32"},
+    {"examples/rl_grid.muro", "xor8"},
+    {"examples/rl_grid_policy.muro", "add32"},
+    {"examples/rl_grid_policy.muro", "add8"},
+    {"examples/rl_grid_policy.muro", "and32"},
+    {"examples/rl_grid_policy.muro", "and8"},
+    {"examples/rl_grid_policy.muro", "ggatherf"},
+    {"examples/rl_grid_policy.muro", "greduce"},
+    {"examples/rl_grid_policy.muro", "gscan"},
+    {"examples/rl_grid_policy.muro", "gscan8"},
+    {"examples/rl_grid_policy.muro", "mul32"},
+    {"examples/rl_grid_policy.muro", "mul8"},
+    {"examples/rl_grid_policy.muro", "or32"},
+    {"examples/rl_grid_policy.muro", "or8"},
+    {"examples/rl_grid_policy.muro", "xor32"},
+    {"examples/rl_grid_policy.muro", "xor8"},
     {"examples/vec.muro", "lookup"},
     {"lib/muro/std/gpu.muro", "add32"},
     {"lib/muro/std/gpu.muro", "add8"},

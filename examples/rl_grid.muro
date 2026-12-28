@@ -251,12 +251,6 @@ def stepRewardU32 : run Π (+s : U32) → Π (+a : U32) → Reward :=
       | wtrue => rZero
       | wfalse => rMinus1
 
-def stepRewardF32 : run Π (+s : U32) → Π (+a : U32) → F32 :=
-  λ (+s : U32) → λ (+a : U32) →
-    match (isGoalU32 s) motive (λ _ → F32)
-      | wtrue => f32 0.0
-      | wfalse => f32 -1.0
-
 def stepDoneU32 : run Π (+s : U32) → Π (+a : U32) → U32 :=
   λ (+s : U32) → λ (+a : U32) →
     match (eqi (moveU32 s a) (toU32 15)) motive (λ _ → U32)
@@ -333,7 +327,10 @@ def batchNextStates : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (acti
 
 def batchRewards : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) → Vec F32 n :=
   λ (-n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) →
-    gzip U32 U32 F32 n states (λ (s : U32) → λ (a : U32) → stepRewardF32 s a) actions
+    gzip U32 U32 F32 n states (λ (s : U32) → λ (_ : U32) →
+      match (isGoalU32 s) motive (λ _ → F32)
+        | wtrue => f32 0.0
+        | wfalse => f32 -1.0) actions
 
 def batchDones : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) → Vec U32 n :=
   λ (-n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) →
