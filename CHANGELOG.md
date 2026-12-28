@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.27
+
+The Elixir backend compiles matches whose scrutinee is itself a `Nat` match (`case ... end`) without producing invalid `case case ... end do` syntax, and keeps `Nat` matching on integer predecessor subtraction when `FoldFast` lowers nested cases.
+
+- **Parenthesized case scrutinees (`lib/muro/emit.ex`).** Wraps emitted `case ... end` scrutinees in parentheses across `mdata`, `matom`, `mwbool`, `mopt`, `mnat`, `ieq`, and unboxed-tail matches so matching directly on the result of a `Nat` match compiles cleanly as valid Elixir.
+- **FoldFast nested cases and `Nat` matches (`lib/muro/emit/fold_fast.ex`).** Declines `:nat` matches (both tagged 4-tuple and untagged 3-tuple IR) so `Muro.Emit` emits integer matching with predecessor subtraction, and parenthesizes nested `case` scrutinees emitted by `FoldFast`.
+- **Tests, pins, and digest (`test/muro_emit_nat_test.exs`, `test/muro_emit_fold_fast_test.exs`, `test/muro_run_test.exs`, `test/fixtures/emit-examples.digest`).** Covers matching on the result of a `Nat` match (including `muro run`, `ieq`, and `FoldFast` nested cases), updates package pins to 0.29.27, and regenerates `emit-examples.digest`.
+
 ## 0.29.26
 
 `--backend asm` (Cortex-M0 Thumb) lowers multi-constructor and recursive boxed `data`, pairs (`A × B`), polymorphic 64-bit slots (`:opaque`), and pinned `Nat` library operations (`compare`, `max`, `min`, `minus`) in both the register-allocating (`AsmSel`) and slot-based (`AsmProto`) lowerings, enabling `examples/tsort.muro` (as well as `examples/list.muro`, `examples/maybe.muro`, `examples/pair.muro`, `examples/tree.muro`, and other boxed-data books) to emit, assemble with `arm-none-eabi-as`, and run under `qemu-system-arm`.
