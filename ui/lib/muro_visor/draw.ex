@@ -1140,11 +1140,6 @@ defmodule MuroVisor.Draw do
     tag_layer_keys(rest, i + 1, neighbor, rel, [{{key, id}, id} | acc])
   end
 
-  defp tag_layer_keys([id | rest], i, neighbor, rel, acc) when is_binary(id) do
-    key = neighbor_key(Map.get(rel, id, []), neighbor, i)
-    tag_layer_keys(rest, i + 1, neighbor, rel, [{{key, id}, id} | acc])
-  end
-
   defp tag_layer_keys([id | rest], i, neighbor, rel, acc) do
     key = neighbor_key(Map.get(rel, id, []), neighbor, i)
     tag_layer_keys(rest, i + 1, neighbor, rel, [{{key, {:node, id}}, id} | acc])
