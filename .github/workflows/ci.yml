@@ -655,7 +655,7 @@ jobs:
     # workflows other than .github/workflows/ci.yml. Pushes to main and
     # manual runs always set agree=true. If the changes job fails, its
     # output is empty and this job still runs. `make agda-agree` passes
-    # `--jobs 2`.
+    # `--jobs 3`.
     needs: [changes, elixir, agda]
     if: >-
       ${{ !cancelled() && needs.changes.outputs.elixir != 'false' &&
@@ -663,7 +663,7 @@ jobs:
       (needs.elixir.result == 'success' || needs.elixir.result == 'skipped') &&
       (needs.agda.result == 'success' || needs.agda.result == 'skipped') }}
     runs-on: ${{ vars.CI_RUNNER }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 

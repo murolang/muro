@@ -17,7 +17,7 @@ defmodule Mix.Tasks.Muro.Agree do
   `lib/muro/std/`, and `test/`, except the `muro check --json` fixtures
   under `test/fixtures/check-json/`, which are built to run out of fuel.
   `make agda-agree` compiles the checker, then runs this task with
-  `--jobs 2`.
+  `--jobs 3`.
 
   `--jobs N` judges up to N books at once. N is a positive integer.
   The default is 2. `--jobs 1` judges one book at a time, in the same
