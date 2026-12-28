@@ -16,6 +16,8 @@ data BOpt : Type where
 
 data BStep : Type where
   b_step : Π (+ clause : Nat) → Π (+ val : BVal) → BStep
+  b_step_fx : Π (+ clause : Nat) → Π (+ val : BVal) → Π (+ fx : BVal) → BStep
+  b_suspend : Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ target : BVal) → Π (+ msg : BVal) → Π (+ cont : Nat) → Π (+ locals : BVal) → BStep
 
 data BGuard : Type where
   b_pass  : BGuard
@@ -1293,4 +1295,51 @@ def b_mk_cons : run Π (+ h : BVal) → Π (+ t : BVal) → BVal :=
 
 def b_mk_tuple : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) → b_bind xs (λ (+ xs1 : BVal) → b_tuple xs1)
+
+-- Callbacks stay pure. Effects are a list of tuples carried beside the value.
+-- b_seq_fx runs the value, then appends the effect lists in program order.
+def b_bind_step : run Π (+ clause : Nat) → Π (+ v : BVal) → Π (k : Π (+ x : BVal) → BStep) → BStep :=
+  λ (+ clause : Nat) → λ (+ v : BVal) → λ (k : Π (+ x : BVal) → BStep) →
+    match v motive (λ _ → BStep)
+      | b_int _ => k v
+      | b_atom _ => k v
+      | b_nil => k v
+      | b_cons _ _ => k v
+      | b_tuple _ => k v
+      | b_map _ => k v
+      | b_kv _ _ _ => k v
+      | b_err e => b_step clause (b_err e)
+
+def b_fx_pair : run Π (+ v : BVal) → Π (+ fx : BVal) → BVal :=
+  λ (+ v : BVal) → λ (+ fx : BVal) →
+    b_mk_tuple (b_mk_cons v (b_mk_cons fx b_nil))
+
+def b_fx_val : run Π (+ p : BVal) → BVal :=
+  λ (+ p : BVal) → b_element (b_int (toI64 1)) p
+
+def b_fx_effects : run Π (+ p : BVal) → BVal :=
+  λ (+ p : BVal) → b_element (b_int (toI64 2)) p
+
+def b_fx_append_go : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
+  λ (+ a : BVal) → λ (+ b : BVal) →
+    match a motive (λ _ → BVal)
+      | b_int _ => b_err "badarg"
+      | b_atom _ => b_err "badarg"
+      | b_nil => b
+      | b_cons h t => b_mk_cons h (b_fx_append_go t b)
+      | b_tuple _ => b_err "badarg"
+      | b_map _ => b_err "badarg"
+      | b_kv _ _ _ => b_err "badarg"
+      | b_err e => b_err e
+
+def b_fx_append : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
+  λ (+ a : BVal) → λ (+ b : BVal) →
+    b_bind a (λ (+ a1 : BVal) → b_bind b (λ (+ b1 : BVal) → b_fx_append_go a1 b1))
+
+def b_seq_fx : run Π (+ p : BVal) → Π (k : Π (+ x : BVal) → BVal) → BVal :=
+  λ (+ p : BVal) → λ (k : Π (+ x : BVal) → BVal) →
+    b_bind p (λ (+ p1 : BVal) →
+      b_bind (b_fx_val p1) (λ (+ x : BVal) →
+        b_bind (k x) (λ (+ p2 : BVal) →
+          b_fx_pair (b_fx_val p2) (b_fx_append (b_fx_effects p1) (b_fx_effects p2)))))
 
