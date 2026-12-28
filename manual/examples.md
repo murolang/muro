@@ -181,6 +181,24 @@ A participant whose branches differ, and who was not told the choice, is refused
 
 `mix muro.emit examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography beside the runs. C and JavaScript emit the session images of the `seen` sessions.
 
+## two-nodes.muro
+
+A buyer and a seller on two places. The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The choreography is spec. Each reading is one process.
+
+```
+choreography quote
+  roles buyer, seller
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses
+    accept: buyer -> seller : accept
+    decline: buyer -> seller : decline
+```
+
+`buyer` with `seller` is `send Nat (recv Nat (choose (send Unit end) (send Unit end)))`. `seller` with `buyer` is the dual. `place desk := node a` and `place shop := node b` say where each reading sits. `prefix accepted` is the accept branch. `kept` is the run definition in the same file.
+
+`mix muro.emit examples/two-nodes.muro` emits `kept`, one state machine per `seen` session, and one monitor for `quote`. `mix muro.emit examples/two-nodes.muro --backend otp` writes `two-nodes_otp.ex`. `Buyer.open/0` and `Seller.open/0` start the two roles, and `introduce/2` names the peer pid. The walkthrough is [Two nodes, one choreography](two-nodes.md).
+
 ## release-plan.muro
 
 A release that spans two services. The front is deployed before the worker, and only the choreography says so: the session `release` has with `front` and the one it has with `worker` keep no order between them.
@@ -701,6 +719,19 @@ Checked evidence proves, for any graph `g : List Edge` and source `src : Nat`:
 - Closed equations (`sample-dist-0` through `sample-dist-4`, `sample-dist-5-unreach`, `emptyGraph-dist-src`, and `emptyGraph-dist-other`) on a small graph with ties, unreachable nodes, zero-weight edges, a zero-weight cycle, self-loops, and parallel edges.
 
 Running time is not proved, and lists are rebuilt cell by cell, so large graphs are slow. See [Library](library.md#pqmuro).
+
+## bmssp.muro
+
+Proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from [`dijkstra.muro`](#dijkstramuro). The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). This book does not contain the BMSSP recursion, a top-level shortest-path run, or a complexity bound.
+
+Checked evidence, with no axioms and no holes:
+
+- Path labels (`mkLabel` of distance, hop count, endpoint, and the reversed ancestor list), bounds (`bFin` and `bInf`), and backward paths (`BPath`).
+- The partial-sorting block structure. `dsInit`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys` preserve `PartDSInv`. Public runs: `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, `dsRemoveKeys`.
+- The ghost optimal label table `optTable` and `optLabel`. A recorded label is realized by a backward path from the source, and it is `LabelLe` every backward path to that vertex. Forward paths are covered through `pathToBPath`. The source entry is `initLabel`. `optLabel-unreachable` says an absent vertex has no path. `optDist` is the distance component, and `optDist-agrees-dijkstra` says it equals `distOf v (dijkstra g src)`. `EstInv` packages the table. `OptChain` says each one-edge extension of a backward path is strictly greater in the label order, including a zero-weight edge.
+- Closed equations for `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. Those cover a sparse path, a denser four-vertex graph, zero-weight edges and a zero-weight cycle, and unreachable vertices.
+
+`optTable`, `optLabel`, and `optDist` are evidence. Elixir emit writes the runs and omits that evidence. The C and Rust backends refuse the book with `c:unsupported: run kvLookup`. The Bend backend refuses it because `chunkBlocksFuel` is not structural recursion.
 
 ## dominance.muro
 

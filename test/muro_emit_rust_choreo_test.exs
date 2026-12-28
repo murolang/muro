@@ -442,6 +442,9 @@ defmodule Muro.EmitRustChoreoTest do
       assert run_host!(dir, @tpc_host) == "OK\n"
     end
 
+    # rustc of every choreography example exceeds the default 60s budget
+    # when the suite runs in parallel.
+    @tag timeout: 300_000
     test "every choreography example compiles as a library with -D warnings and -F unsafe_code" do
       dir = tmp_dir()
 
