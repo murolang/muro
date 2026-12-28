@@ -75,6 +75,7 @@ Current release: 0.29.23.
 
 - [Emit](https://muro-lang.dev/docs/emit): Backend overview and shared cross-backend rules (Nat representation, shared calls, nodes, Family JSON, Mermaid, visibility, and value layout). Spec and evidence are omitted from every run backend.
 - [Elixir](https://muro-lang.dev/docs/elixir): Default Elixir emit with runs, repr codecs, and order checks (sessions, choreographies, keyed families), plus `--backend otp` GenServers, `muro.exs`, and C NIFs via `elixir_make`.
+- [Two nodes, one choreography](https://muro-lang.dev/docs/two-nodes): Two BEAM nodes run one buyer and one seller from the same generated GenServer. The choreography monitor checks the trace.
 - [Rust](https://muro-lang.dev/docs/rust): Closed runs, typed session steps (`muro__sessions`), and typed choreography role machines (`muro__choreographies`), integrated via `Cargo.toml` `[package.metadata.muro]` and `muro gen`. Repr codecs are not emitted.
 - [C](https://muro-lang.dev/docs/c): Closed runs and pure session step functions as standalone `<name>.h` and `<name>.c` files with optional `--prefix`, integrated via `muro.toml` and `muro gen`. Repr codecs are not emitted.
 - [Cortex-M](https://muro-lang.dev/docs/cortex-m): Zero-heap ARM Cortex-M Thumb assembly (`--backend asm`) for Nat runs, zero-heap protocol runs, and session steppers, with `--asm-skip-unsupported`, `--asm-prefix`, and QEMU verification.
