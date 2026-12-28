@@ -472,7 +472,6 @@ defmodule Muro.Emit.Wgsl do
   defp host_params(params, spec) do
     {entries, final_scope} = index_params(params)
     live = Enum.reject(entries, &(&1.qty == :erased))
-    length_ids = vec_len_param_ids(live)
 
     {scalars, inputs, nats} =
       Enum.reduce(live, {[], [], []}, fn entry, {sc, inp, nat} ->
@@ -482,12 +481,14 @@ defmodule Muro.Emit.Wgsl do
             {sc ++ [%{id: entry.id, name: entry.name, kind: k}], inp, nat}
 
           vec_elem(entry.ty) ->
-            {:ok, k} = as_kind(vec_elem(entry.ty))
+            case as_kind(vec_elem(entry.ty)) do
+              {:ok, k} ->
+                {sc, inp ++ [%{id: entry.id, name: entry.name, kind: k, len_ref: entry.len_ref}],
+                 nat}
 
-            {sc, inp ++ [%{id: entry.id, name: entry.name, kind: k, len_ref: entry.len_ref}], nat}
-
-          entry.ty == :nat and MapSet.member?(length_ids, entry.id) ->
-            {sc, inp, nat}
+              {:error, _} ->
+                {sc, inp, nat}
+            end
 
           entry.ty == :nat ->
             {sc, inp, nat ++ [%{id: entry.id, name: entry.name}]}
@@ -525,7 +526,7 @@ defmodule Muro.Emit.Wgsl do
     # is still refused. Duplicate host parameter names are tracked by
     # position and freshened by the host emitter.
     cond do
-      Enum.any?(live, fn %{ty: ty} -> not host_ty?(ty, length_ids) end) ->
+      Enum.any?(live, fn %{ty: ty} -> not host_ty?(ty) end) ->
         {:error, "non-scalar body is outside the U32 fragment"}
 
       MapSet.new(spec_inputs) != MapSet.new(host_names) ->
@@ -538,17 +539,34 @@ defmodule Muro.Emit.Wgsl do
         {:ok, input_ids} = active_inputs
         dispatch = dispatch_of(spec, nats, inputs_by_id, input_ids, final_scope)
 
-        # A nat referenced by a buffer length is omitted because the host
-        # reads the length from the buffer. Any other live nat stays in the
-        # host signature (and is freshened if its spelling repeats).
-        host_nat_ids =
-          nats
-          |> Enum.map(& &1.id)
-          |> MapSet.new()
-
         if dispatch == :missing do
           {:error, "not a combinator kernel"}
         else
+          # Omit a live nat referenced by an active uploaded vector's length
+          # (never a dead shadowed vector's length, and never the dispatch nat).
+          # Any other live nat stays in the host signature (and is freshened
+          # if its spelling repeats).
+          active_vecs =
+            input_ids
+            |> Map.values()
+            |> Enum.uniq()
+            |> Enum.map(&Map.fetch!(inputs_by_id, &1))
+
+          length_ids = vec_len_param_ids(active_vecs)
+
+          omitted_nat_ids =
+            case dispatch do
+              {:nat, disp_id} -> MapSet.delete(length_ids, disp_id)
+              _ -> length_ids
+            end
+
+          host_nats = Enum.reject(nats, &MapSet.member?(omitted_nat_ids, &1.id))
+
+          host_nat_ids =
+            host_nats
+            |> Enum.map(& &1.id)
+            |> MapSet.new()
+
           {:ok,
            %{
              form: spec.form,
@@ -559,8 +577,8 @@ defmodule Muro.Emit.Wgsl do
              active_scalar_ids: active_scalar_ids,
              inputs: Enum.map(inputs, fn %{name: name, kind: k} -> {name, k} end),
              input_ids: input_ids,
-             extra_nats: Enum.map(nats, & &1.name),
-             sig: sig_of(live, length_ids, host_nat_ids),
+             extra_nats: Enum.map(host_nats, & &1.name),
+             sig: sig_of(live, omitted_nat_ids, host_nat_ids),
              identity: identity_of(spec),
              dispatch: dispatch
            }}
@@ -675,8 +693,8 @@ defmodule Muro.Emit.Wgsl do
   defp resolve_len(t, scope) when is_list(t), do: Enum.map(t, &resolve_len(&1, scope))
   defp resolve_len(other, _scope), do: other
 
-  defp vec_len_param_ids(live) do
-    Enum.reduce(live, MapSet.new(), fn entry, acc ->
+  defp vec_len_param_ids(vecs) do
+    Enum.reduce(vecs, MapSet.new(), fn entry, acc ->
       collect_len_params(entry.len_ref, acc)
     end)
   end
@@ -709,7 +727,7 @@ defmodule Muro.Emit.Wgsl do
     end)
   end
 
-  defp host_ty?(ty, _lengths) do
+  defp host_ty?(ty) do
     word? = match?({:ok, _}, as_kind(ty))
 
     vec? =
@@ -723,7 +741,9 @@ defmodule Muro.Emit.Wgsl do
 
   # Gather dispatches on the output length. When that length is the
   # input buffer's length, including `suc k` on both sides, the count is
-  # the buffer. A bare nat that is not that length is not the count.
+  # the buffer. Otherwise the output length must be a live Nat parameter;
+  # constant or growing output lengths that differ from the input length
+  # are refused rather than dispatching on the input buffer.
   defp dispatch_of(
          %{fun: :gather, out_len: out, inputs: [{name, _} | _]},
          nats,
@@ -742,9 +762,6 @@ defmodule Muro.Emit.Wgsl do
 
       match?({:param, _}, out_ref) and MapSet.member?(nat_ids, elem(out_ref, 1)) ->
         {:nat, elem(out_ref, 1)}
-
-      nats == [] ->
-        {:input, active_id}
 
       true ->
         :missing

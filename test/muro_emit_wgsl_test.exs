@@ -102,6 +102,8 @@ defmodule Muro.EmitWgslTest do
     refute lib =~ ".expect(\"wait"
     refute lib =~ ".expect(\"poll"
     refute lib =~ ".expect(\"map the staging"
+    assert lib =~ "pub fn capGather(gpu: &Gpu, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+    assert lib =~ "u32::try_from(xs.len()).expect(\"capGather: length fits in u32\")"
     assert Enum.any?(paths, &String.ends_with?(&1, "sum32.wgsl"))
     assert Enum.any?(paths, &String.ends_with?(&1, "prefixes_add.wgsl"))
     assert Enum.any?(paths, &String.ends_with?(&1, "sum8.wgsl"))
@@ -1180,6 +1182,124 @@ defmodule Muro.EmitWgslTest do
     naga_check!(files)
     cargo_check_crate(dir)
     run_precheck_harness!(dir, lib)
+  end
+
+  test "gather dispatch keeps live output-length Nats and refuses mismatched output lengths" do
+    dir = tmp("gatherdisp")
+    muro_path = Path.join(dir, "gatherdisp.muro")
+    File.write!(muro_path, gather_dispatch_book())
+    assert Muro.check_file(muro_path) == :ok
+
+    {:ok, loaded} = Muro.Load.file(muro_path)
+    book = Muro.Prelude.for_check(loaded)
+    {:ok, db} = Muro.Ast.book_to_db(book)
+
+    for {call_name, expected} <- [
+          {"callDropHead", [20.0, 30.0]},
+          {"callDropHeadZero", []},
+          {"callFirstN", [10.0, 10.0]},
+          {"callDropTwo", [30.0]},
+          {"callFirstKWithExtra", [10.0, 10.0]},
+          {"callGatherOne", [99.0, 99.0, 99.0, 99.0]},
+          {"callGatherShadowOuterN", [99.0, 99.0, 99.0, 99.0]},
+          {"callGatherConst4", [42.0, 42.0, 42.0, 42.0]},
+          {"callGatherGrowSuc", [42.0, 42.0]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_f32_vec(nf) == expected
+    end
+
+    for {call_name, expected} <- [
+          {"callFirstNU32", [10, 10]},
+          {"callCapGather", [10, 20, 30]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_u32_vec(nf) == expected
+    end
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    # Shrink gathers dispatch on the live output-length Nat k, not xs.len().
+    drop_head = rust_fn_src(lib, "dropHead")
+
+    assert drop_head =~
+             "pub fn dropHead(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert drop_head =~ "u32::try_from(k).expect(\"dropHead: length fits in u32\")"
+    assert drop_head =~ "inputs: vec![f32_words(xs)],"
+    assert read!.("dropHead") =~ "out[muro_ix] = xs[(muro_ix + 1u)];"
+
+    first_n = rust_fn_src(lib, "firstN")
+    assert first_n =~ "pub fn firstN(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+    assert first_n =~ "u32::try_from(k).expect(\"firstN: length fits in u32\")"
+    assert read!.("firstN") =~ "out[muro_ix] = xs[0u];"
+
+    first_n_u32 = rust_fn_src(lib, "firstNU32")
+
+    assert first_n_u32 =~
+             "pub fn firstNU32(gpu: &Gpu, k: u64, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+
+    assert first_n_u32 =~ "u32::try_from(k).expect(\"firstNU32: length fits in u32\")"
+    assert read!.("firstNU32") =~ "out[muro_ix] = xs[0u];"
+
+    drop_two = rust_fn_src(lib, "dropTwo")
+
+    assert drop_two =~
+             "pub fn dropTwo(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert drop_two =~ "u32::try_from(k).expect(\"dropTwo: length fits in u32\")"
+    assert read!.("dropTwo") =~ "out[muro_ix] = xs[((muro_ix + 1u) + 1u)];"
+
+    first_k_extra = rust_fn_src(lib, "firstKWithExtra")
+
+    assert first_k_extra =~
+             "pub fn firstKWithExtra(gpu: &Gpu, k: u64, xs: &[f32], unused: u64) -> Result<Vec<f32>, GpuError>"
+
+    assert first_k_extra =~ "    let _ = unused;"
+    assert first_k_extra =~ "u32::try_from(k).expect(\"firstKWithExtra: length fits in u32\")"
+
+    # Dead shadowed vectors do not steal the live output-length Nat n.
+    gather_one = rust_fn_src(lib, "gatherOne")
+
+    assert gather_one =~
+             "pub fn gatherOne(gpu: &Gpu, n: u64, xs: &[f32], xs_1: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert gather_one =~ "    let _ = xs;"
+    refute gather_one =~ "assert_eq!"
+    assert gather_one =~ "u32::try_from(n).expect(\"gatherOne: length fits in u32\")"
+    assert gather_one =~ "inputs: vec![f32_words(xs_1)],"
+
+    gather_outer = rust_fn_src(lib, "gatherShadowOuterN")
+
+    assert gather_outer =~
+             "pub fn gatherShadowOuterN(gpu: &Gpu, n: u64, xs: &[f32], xs_1: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert gather_outer =~ "    let _ = xs;"
+    refute gather_outer =~ "assert_eq!"
+    assert gather_outer =~ "u32::try_from(n).expect(\"gatherShadowOuterN: length fits in u32\")"
+    assert gather_outer =~ "inputs: vec![f32_words(xs_1)],"
+
+    # Matching input/output length still dispatches on xs and omits k.
+    cap_gather = rust_fn_src(lib, "capGather")
+    assert cap_gather =~ "pub fn capGather(gpu: &Gpu, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+    assert cap_gather =~ "u32::try_from(xs.len()).expect(\"capGather: length fits in u32\")"
+    assert read!.("capGather") =~ "out[muro_ix] = xs[muro_ix];"
+
+    # Mismatched constant or growing output lengths are refused, not miscompiled.
+    for refused_name <- ~w(gatherConst4 gatherGrowSuc gatherConst1To4) do
+      assert lib =~ "// refused #{refused_name}: not a combinator kernel"
+      refute File.exists?(Path.join(dir, "kernels/#{refused_name}.wgsl"))
+    end
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 8
+    naga_check!(files)
+    cargo_check_crate(dir)
+    run_gather_harness!(dir, lib)
   end
 
   test "resolve_len resolves compound parameter references capture-avoidingly" do
@@ -2439,6 +2559,248 @@ defmodule Muro.EmitWgslTest do
   end
 
   defp nf_f32_vec({:def, "vnil"}), do: []
+
+  defp nf_u32_vec({:app, {:app, {:app, {:def, "vcons"}, _}, {:word, {:lit, :u32, n}, []}}, tail}) do
+    [n | nf_u32_vec(tail)]
+  end
+
+  defp nf_u32_vec({:def, "vnil"}), do: []
+
+  defp gather_dispatch_book do
+    """
+    import "std:gpu.muro"
+
+    def pickFin : run Π (-m : Nat) → Π (a : Fin m) → Π (b : Fin m) → Fin m :=
+      λ (-m : Nat) → λ (a : Fin m) → λ (b : Fin m) → a
+
+    def dropHead : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf k (suc k) xs (λ (i : Fin k) → fsuc k i)
+
+    def firstN : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def firstNU32 : run Π (+k : Nat) → Π (+xs : Vec U32 (suc k)) → Vec U32 k :=
+      λ (+k : Nat) → λ (+xs : Vec U32 (suc k)) →
+        ggather k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def dropTwo : run Π (+k : Nat) → Π (+xs : Vec F32 (suc (suc k))) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc (suc k))) →
+        ggatherf k (suc (suc k)) xs (λ (i : Fin k) → fsuc (suc k) (fsuc k i))
+
+    def firstKWithExtra : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Π (+unused : Nat) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) → λ (+unused : Nat) →
+        ggatherf k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def gatherConst4 : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 4 :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf 4 (suc k) xs (λ (_i : Fin 4) → fzero k)
+
+    def gatherGrowSuc : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 (suc (suc k)) :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf (suc (suc k)) (suc k) xs (λ (_i : Fin (suc (suc k))) → fzero k)
+
+    def gatherConst1To4 : run Π (+xs : Vec F32 1) → Vec F32 4 :=
+      λ (+xs : Vec F32 1) →
+        ggatherf 4 1 xs (λ (_i : Fin 4) → fzero 0)
+
+    def gatherOne : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Π (+xs : Vec F32 1) → Vec F32 n :=
+      λ (+n : Nat) → λ (+xs : Vec F32 n) → λ (+xs : Vec F32 1) →
+        ggatherf n 1 xs (λ (_i : Fin n) → fzero 0)
+
+    def gatherShadowOuterN : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Π (+m : Nat) → Π (+xs : Vec F32 (suc m)) → Vec F32 n :=
+      λ (+n : Nat) → λ (+xs : Vec F32 n) → λ (+m : Nat) → λ (+xs : Vec F32 (suc m)) →
+        ggatherf n (suc m) xs (λ (_i : Fin n) → fzero m)
+
+    def capGather : run Π (+k : Nat) → Π (+xs : Vec U32 (suc k)) → Vec U32 (suc k) :=
+      λ (+k : Nat) → λ (+xs : Vec U32 (suc k)) →
+        ggather (suc k) (suc k) xs (λ (b : Fin (suc k)) → pickFin (suc k) b (fzero k))
+
+    def callDropHead : run Vec F32 2 :=
+      dropHead 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callDropHeadZero : run Vec F32 0 :=
+      dropHead 0 (vcons 0 (f32 10.0) vnil)
+
+    def callFirstN : run Vec F32 2 :=
+      firstN 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callFirstNU32 : run Vec U32 2 :=
+      firstNU32 2 (vcons 2 (toU32 10) (vcons 1 (toU32 20) (vcons 0 (toU32 30) vnil)))
+
+    def callDropTwo : run Vec F32 1 :=
+      dropTwo 1 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callFirstKWithExtra : run Vec F32 2 :=
+      firstKWithExtra 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil))) 99
+
+    def callGatherOne : run Vec F32 4 :=
+      gatherOne 4 (vcons 3 (f32 1.0) (vcons 2 (f32 2.0) (vcons 1 (f32 3.0) (vcons 0 (f32 4.0) vnil)))) (vcons 0 (f32 99.0) vnil)
+
+    def callGatherShadowOuterN : run Vec F32 4 :=
+      gatherShadowOuterN 4 (vcons 3 (f32 1.0) (vcons 2 (f32 2.0) (vcons 1 (f32 3.0) (vcons 0 (f32 4.0) vnil)))) 1 (vcons 1 (f32 99.0) (vcons 0 (f32 88.0) vnil))
+
+    def callGatherConst4 : run Vec F32 4 :=
+      gatherConst4 0 (vcons 0 (f32 42.0) vnil)
+
+    def callGatherGrowSuc : run Vec F32 2 :=
+      gatherGrowSuc 0 (vcons 0 (f32 42.0) vnil)
+
+    def callCapGather : run Vec U32 3 :=
+      capGather 2 (vcons 2 (toU32 10) (vcons 1 (toU32 20) (vcons 0 (toU32 30) vnil)))
+    """
+  end
+
+  defp run_gather_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn f32_word(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn clear(&self) {
+                  *self.last.borrow_mut() = None;
+              }
+              fn last(&self) -> (u32, u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+              fn was_called(&self) -> bool {
+                  self.last.borrow().is_some()
+              }
+          }
+
+          #[derive(Debug, PartialEq)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn eval_gather_ix(expr: &str, ix: usize) -> usize {
+              let e = expr.trim();
+              if e == "muro_ix" {
+                  ix
+              } else if e == "0u" {
+                  0
+              } else if let Some(inner) = e.strip_prefix('(').and_then(|s| s.strip_suffix(" + 1u)")) {
+                  eval_gather_ix(inner, ix) + 1
+              } else {
+                  panic!("unexpected gather index expression: {e}");
+              }
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              assert_eq!(job.n, job.out_len);
+              assert_eq!(job.inputs.len(), 1);
+              let marker = "out[muro_ix] = xs[";
+              let start = job.shader.find(marker).expect("missing gather store") + marker.len();
+              let end = job.shader[start..].find("];").expect("missing gather store end") + start;
+              let idx_expr = &job.shader[start..end];
+              let src = &job.inputs[0];
+              let mut out = Vec::with_capacity(job.out_len as usize);
+              for lane in 0..(job.n as usize) {
+                  let r = eval_gather_ix(idx_expr, lane);
+                  assert!(r < src.len(), "gather out of bounds: lane={lane} read={r} len={}", src.len());
+                  out.push(src[r]);
+              }
+              *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.inputs));
+              Ok(out)
+          }
+
+          fn f32_word(#{emitted_fns}
+
+          #[test]
+          fn gather_dispatch_lengths_and_bounds() {
+              let gpu = Gpu::mock();
+
+              assert_eq!(dropHead(&gpu, 2, &[10.0, 20.0, 30.0]).unwrap(), vec![20.0, 30.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              gpu.clear();
+              assert_eq!(dropHead(&gpu, 0, &[10.0]).unwrap(), Vec::<f32>::new());
+              assert!(!gpu.was_called());
+
+              assert_eq!(firstN(&gpu, 2, &[10.0, 20.0, 30.0]).unwrap(), vec![10.0, 10.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              assert_eq!(firstNU32(&gpu, 2, &[10, 20, 30]).unwrap(), vec![10, 10]);
+              assert_eq!(gpu.last(), (2, 2, vec![vec![10, 20, 30]]));
+
+              assert_eq!(dropTwo(&gpu, 1, &[10.0, 20.0, 30.0]).unwrap(), vec![30.0]);
+              assert_eq!(gpu.last(), (1, 1, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              gpu.clear();
+              assert_eq!(dropTwo(&gpu, 0, &[10.0, 20.0]).unwrap(), Vec::<f32>::new());
+              assert!(!gpu.was_called());
+
+              assert_eq!(firstKWithExtra(&gpu, 2, &[10.0, 20.0, 30.0], 99).unwrap(), vec![10.0, 10.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              assert_eq!(
+                  gatherOne(&gpu, 4, &[1.0, 2.0, 3.0, 4.0], &[99.0]).unwrap(),
+                  vec![99.0, 99.0, 99.0, 99.0]
+              );
+              assert_eq!(gpu.last(), (4, 4, vec![f32_words(&[99.0])]));
+
+              assert_eq!(
+                  gatherShadowOuterN(&gpu, 4, &[1.0, 2.0, 3.0, 4.0], &[99.0, 88.0]).unwrap(),
+                  vec![99.0, 99.0, 99.0, 99.0]
+              );
+              assert_eq!(gpu.last(), (4, 4, vec![f32_words(&[99.0, 88.0])]));
+
+              assert_eq!(capGather(&gpu, &[10, 20, 30]).unwrap(), vec![10, 20, 30]);
+              assert_eq!(gpu.last(), (3, 3, vec![vec![10, 20, 30]]));
+          }
+          """
+
+          harness_path = Path.join(dir, "src/gather_harness.rs")
+          bin_path = Path.join(dir, "gather_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
+  end
 
   defp rust_fn_src(lib, name) do
     marker = "pub fn #{name}("
