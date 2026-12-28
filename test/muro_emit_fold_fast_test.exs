@@ -471,6 +471,18 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeUnboxedAcc, :runAcc, [""]) == {:acc, 0, 0}
   end
 
+  test "an unboxed fold whose step matches on a match on zero and suc compiles" do
+    book = nested_nat_acc_book()
+    src = emit!("nested-nat-acc", book, ProbeNestedNatAcc)
+    assert src =~ "defp muro_fold_1("
+    [{ProbeNestedNatAcc, _}] = Code.compile_string(src)
+
+    for bin <- ["", "a", "abc", :binary.copy("x", 70)] do
+      assert call(ProbeNestedNatAcc, :byWord, [bin]) == {:acc, byte_size(bin), 5}
+      assert call(ProbeNestedNatAcc, :byData, [bin]) == {:acc, 0, 5 + byte_size(bin)}
+    end
+  end
+
   test "prefix-only case-insensitive compare does not emit muro_ieq and agrees with Eval" do
     book = prefix_ieq_book()
     src = emit!("prefix-ieq", book, ProbePrefixIeq)
@@ -1100,6 +1112,45 @@ defmodule Muro.EmitFoldFastTest do
       λ (+ s : Slice) →
         sliceFold U64 (packEnd (toU64 0) (toU64 0))
           (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → gatedByte b a)
+          s
+    """
+  end
+
+  defp nested_nat_acc_book do
+    """
+    import "std:bool.muro"
+
+    unboxed data Acc : Type where
+      acc : U64 → U64 → Acc
+
+    def wordStep : run Π (b : U8) → Π (a : Acc) → Acc :=
+      λ (b : U8) → λ (a : Acc) →
+        match a motive (λ _ → Acc)
+          | acc x y =>
+              (match (match 1 motive (λ _ → WBool) | 0 => wtrue | suc p => wfalse)
+                motive (λ _ → Acc)
+                | wtrue => acc x y
+                | wfalse => acc (addi x (toU64 1)) y)
+
+    def byWord : run Π (s : Slice) → Acc :=
+      λ (s : Slice) →
+        sliceFold Acc (acc (toU64 0) (toU64 5))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : Acc) → wordStep b a)
+          s
+
+    def dataStep : run Π (b : U8) → Π (a : Acc) → Acc :=
+      λ (b : U8) → λ (a : Acc) →
+        match a motive (λ _ → Acc)
+          | acc x y =>
+              (match (match 1 motive (λ _ → Bool) | 0 => true | suc p => false)
+                motive (λ _ → Acc)
+                | true => acc x y
+                | false => acc x (addi y (toU64 1)))
+
+    def byData : run Π (s : Slice) → Acc :=
+      λ (s : Slice) →
+        sliceFold Acc (acc (toU64 0) (toU64 5))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : Acc) → dataStep b a)
           s
     """
   end

@@ -73,6 +73,34 @@ defmodule Muro.EmitNatTest do
     assert mod.half(2_000_001) == 1_000_000
   end
 
+  test "a match on the result of a match on zero and suc compiles" do
+    mod =
+      compile!("""
+      import "std:maybe.muro"
+      def pick : run Π (n : Nat) → Π (m : Nat) → Nat :=
+        λ (n : Nat) → λ (m : Nat) →
+          match (match n motive (λ _ → Nat) | 0 => 0 | suc p => p) motive (λ _ → Nat)
+            | 0 => m
+            | suc q => q
+      def before : run Π (n : Nat) → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Maybe Nat) | 0 => nothing | suc p => just p)
+            motive (λ _ → Nat)
+            | nothing => 9
+            | just p => p
+      def isZero : run Π (n : Nat) → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → WBool) | 0 => wtrue | suc p => wfalse)
+            motive (λ _ → Nat)
+            | wtrue => 1
+            | wfalse => 0
+      """)
+
+    assert Enum.map(0..4, &mod.pick(&1, 7)) == [7, 7, 0, 1, 2]
+    assert Enum.map(0..3, &mod.before/1) == [9, 0, 1, 2]
+    assert Enum.map(0..2, &mod.isZero/1) == [1, 0, 0]
+  end
+
   # A host that passes something other than a Nat gets an error, not a
   # predecessor that keeps going down.
   test "a match on zero and suc refuses a negative integer and a float" do
