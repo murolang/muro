@@ -1184,23 +1184,25 @@ defmodule Muro.Emit.V.Pure do
   # Field expects are substituted with the instantiation we already
   # know. After the arguments are emitted, a parameter learned from an
   # argument replaces that guess, and the arguments are emitted again
-  # so a nullary tail is `List[u8](Lnil[u8]{})` rather than `List[T]`.
+  # from the initial state so a nullary tail is `List[u8](Lnil[u8]{})`
+  # rather than `List[T]` and discarded pass-1 state does not leak.
   defp emit_con_parts(dname, fields, args, st, ind) do
     k = param_count(dname, st)
     slots = ground_slot_args(st.expect, dname, k, st)
+    initial_lays = field_lays(fields, slots)
 
-    with {:ok, parts, st} <- emit_args(args, field_lays(fields, slots), st, ind) do
+    with {:ok, parts, st1} <- emit_args(args, initial_lays, st, ind) do
       targs = resolve_targs(st, dname, fields, parts)
       learned = field_lays(fields, targs)
 
-      if targs != [] and learned != field_lays(fields, slots) and
+      if targs != [] and learned != initial_lays and
            not Enum.any?(parts, &(&1.expr == :halt)) do
-        with {:ok, parts, st} <- emit_args(args, learned, st, ind) do
+        with {:ok, parts, st2} <- emit_args(args, learned, st, ind) do
           again = resolve_targs(st, dname, fields, parts)
-          {:ok, parts, if(again == [], do: targs, else: again), st}
+          {:ok, parts, if(again == [], do: targs, else: again), st2}
         end
       else
-        {:ok, parts, targs, st}
+        {:ok, parts, targs, st1}
       end
     end
   end
@@ -1271,7 +1273,9 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp learn_tparam({:tparam, i}, lay, acc, st) do
-    if ground_lay?(lay, st), do: Map.put(acc, i, lay), else: acc
+    if ground_lay?(lay, st),
+      do: Map.update(acc, i, lay, &prefer_lay(&1, lay, st)),
+      else: acc
   end
 
   defp learn_tparam({:pair, a, b}, {:pair, la, lb}, acc, st),
@@ -1394,7 +1398,9 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp better_lay({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
-  defp better_lay(:opaque, lay) when lay not in [nil, :opaque], do: lay
+  defp better_lay({:opt, a}, {:opt, b}), do: {:opt, better_lay(a, b)}
+  defp better_lay(:opaque, lay) when lay not in [nil, :opaque, :fallback], do: lay
+  defp better_lay(:fallback, lay) when lay not in [nil, :opaque, :fallback], do: lay
   defp better_lay(nil, lay), do: lay
   defp better_lay(play, _lay), do: play
 
@@ -1420,7 +1426,7 @@ defmodule Muro.Emit.V.Pure do
         saved = st.locals
         {pv, st} = fresh(st, "p")
         {la, lb} = pair_halves(p.lay)
-        a_used = free?(a, body)
+        a_used = a != b and free?(a, body)
         b_used = free?(b, body)
         {va, st} = if a_used, do: claim_local(st, a), else: unused_local(st)
         {vb, st} = if b_used, do: claim_local(st, b), else: unused_local(st)
@@ -1448,7 +1454,15 @@ defmodule Muro.Emit.V.Pure do
 
   defp letp_scrut_expect(a, b, body, expect, st) do
     found = demand_lays(body, expect, %{}, MapSet.new(), st)
-    pair_or_nil(Map.get(found, a), Map.get(found, b))
+    pair_demand(found, a, b)
+  end
+
+  # When both binders share one name (`let (x, x) = e in body`), the
+  # second binder shadows the first, so the first half has no use in
+  # `body` and keeps `nil` for `fill_scrut_lay/3` to fill.
+  defp pair_demand(found, a, b) do
+    la = if a == b, do: nil, else: Map.get(found, a)
+    pair_or_nil(la, Map.get(found, b))
   end
 
   # A missing half is a hole, not a payload. Callers still pass the
@@ -1505,7 +1519,7 @@ defmodule Muro.Emit.V.Pure do
   defp demand_lays({:letp, a, b, e, body}, expect, acc, shadowed, st) do
     open = shadowed |> MapSet.delete(a) |> MapSet.delete(b)
     found = demand_lays(body, expect, %{}, open, st)
-    acc = demand_lays(e, pair_or_nil(Map.get(found, a), Map.get(found, b)), acc, shadowed, st)
+    acc = demand_lays(e, pair_demand(found, a, b), acc, shadowed, st)
     found = Map.drop(found, [a, b])
     Map.merge(found, acc, fn _name, inner, outer -> prefer_lay(outer, inner, st) end)
   end
@@ -1634,6 +1648,7 @@ defmodule Muro.Emit.V.Pure do
   defp prefer_lay(nil, lay, _st), do: lay
   defp prefer_lay(lay, nil, _st), do: lay
   defp prefer_lay(:opaque, lay, st), do: if(ground_lay?(lay, st), do: lay, else: :opaque)
+  defp prefer_lay(:fallback, lay, st), do: if(ground_lay?(lay, st), do: lay, else: :fallback)
 
   defp prefer_lay(old, new, st) do
     if refines_lay?(new, old, st), do: new, else: old
@@ -1652,7 +1667,7 @@ defmodule Muro.Emit.V.Pure do
   end
 
   defp refines_lay?({:opt, n}, {:opt, o}, st) do
-    refines_lay?(n, o, st) or (o == :opaque and ground_lay?(n, st))
+    refines_lay?(n, o, st) or (o in [:opaque, :fallback] and ground_lay?(n, st))
   end
 
   defp refines_lay?({:pair, a, b}, {:pair, c, d}, st) do
@@ -1879,12 +1894,12 @@ defmodule Muro.Emit.V.Pure do
     end)
   end
 
-  defp shared_arm_expect(arms, expect, st) do
-    merged = infer_arms(arms, expect, st)
+  defp shared_arm_expect(arms, kind, expect, st) do
+    merged = infer_arms(arms, kind, expect, st)
     lay = unwrap_lay(merged)
 
     cond do
-      lay in [nil, :opaque] ->
+      lay in [nil, :opaque, :fallback] ->
         expect
 
       forced_lay?(merged) ->
@@ -1893,7 +1908,7 @@ defmodule Muro.Emit.V.Pure do
       refines_lay?(lay, expect, st) ->
         lay
 
-      expect in [nil, :opaque] and ground_lay?(lay, st) ->
+      expect in [nil, :opaque, :fallback] and ground_lay?(lay, st) ->
         lay
 
       true ->
@@ -1901,11 +1916,64 @@ defmodule Muro.Emit.V.Pure do
     end
   end
 
-  defp infer_arms(arms, expect, st) do
+  defp infer_arms(arms, kind, expect, st) do
     Enum.reduce(arms, seed_lay(expect), fn
-      {:arm, _, _, body}, acc -> combine_lay(acc, infer_term(body, expect, st), st)
-      _, acc -> acc
+      {:arm, cname, binders, body}, acc ->
+        st_arm = infer_arm_st(kind, cname, binders, st)
+        combine_lay(acc, infer_term(body, expect, st_arm), st)
+
+      _, acc ->
+        acc
     end)
+  end
+
+  defp infer_arm_st(kind, cname, binders, st) do
+    st = drop_locals(st, binders)
+
+    case {kind, cname, binders} do
+      {:nat, "suc", [name]} when is_binary(name) and name != "_" ->
+        put_local(st, name, name, :nat)
+
+      {{:opt, pay}, "wsome", [name]} when is_binary(name) and name != "_" ->
+        if ground_lay?(pay, st), do: put_local(st, name, name, pay), else: st
+
+      {{:data, dname}, cname, binders} ->
+        infer_ctor_locals(dname, [], cname, binders, st)
+
+      {{:data, dname, args}, cname, binders} when is_list(args) ->
+        infer_ctor_locals(dname, args, cname, binders, st)
+
+      _ ->
+        st
+    end
+  end
+
+  defp infer_ctor_locals(dname, args, cname, binders, st) do
+    case Map.get(st.ctors, {dname, cname}) do
+      %{fields: fields} ->
+        binders
+        |> Enum.zip(fields)
+        |> Enum.reduce(st, fn {name, %{lay: flay}}, st ->
+          lay = subst(flay, args)
+
+          if is_binary(name) and name != "_" and ground_lay?(lay, st) do
+            put_local(st, name, name, lay)
+          else
+            st
+          end
+        end)
+
+      _ ->
+        st
+    end
+  end
+
+  defp drop_locals(st, binders) do
+    %{
+      st
+      | locals: Map.drop(st.locals, binders),
+        erased: Enum.reduce(binders, st.erased, &MapSet.delete(&2, &1))
+    }
   end
 
   defp seed_lay({:pair, a, b}), do: {:components, [seed_lay(a), seed_lay(b)]}
@@ -1931,22 +1999,50 @@ defmodule Muro.Emit.V.Pure do
   defp infer_term({:wrd, _, true, _}, _expect, _st), do: {:wbool, false}
   defp infer_term({:wrd, _, false, _}, _expect, _st), do: {:wbool, false}
 
-  defp infer_term({:wrd, _k, :none, _}, expect, _st),
-    do: {{:opt, none_inner(:u8, expect)}, false}
+  defp infer_term({:wrd, _k, :none, _}, {:opt, inner}, st) do
+    if ground_lay?(inner, st), do: {{:opt, inner}, false}, else: {{:opt, :opaque}, false}
+  end
 
-  defp infer_term({:wrd, _, :some, [arg]}, expect, st) do
+  defp infer_term({:wrd, _k, :none, _}, _expect, _st), do: {{:opt, :opaque}, false}
+
+  defp infer_term({:wrd, k, :some, [arg]}, expect, st) do
     inner =
       case expect do
         {:opt, p} -> p
         _ -> nil
       end
 
-    {lay, forced} = normalize_infer(infer_term(arg, inner, st))
-    learned = forced or (ground_lay?(lay, st) and not ground_lay?(inner, st))
+    k_lay = if k == :opaque, do: nil, else: refine_lay(k, inner)
+    arg_expect = prefer_concrete(inner, k_lay, st)
+    {lay, forced} = normalize_infer(infer_term(arg, arg_expect, st))
+    lay = prefer_concrete(lay, k_lay, st)
+    learned = forced or (ground_lay?(lay, st) and lay != inner)
     {{:opt, lay}, learned}
   end
 
+  defp infer_term({:wrd, k, op, _}, expect, _st) when op in [:cadd, :csub, :cmul, :div, :rem] do
+    lay = {:opt, word_lay(k)}
+    {lay, lay != expect}
+  end
+
+  defp infer_term({:wrd, _k, op, _}, _expect, _st) when op in [:eq, :lt, :le], do: {:wbool, false}
+  defp infer_term({:wrd, _k, :ton, _}, _expect, _st), do: {:nat, false}
   defp infer_term({:wrd, k, _, _}, _expect, _st), do: {word_lay(k), false}
+
+  defp infer_term({:bget, _, _}, expect, _st), do: {{:opt, :u8}, {:opt, :u8} != expect}
+  defp infer_term({:str, _}, _expect, _st), do: {:string, false}
+  defp infer_term({:scat, _, _}, _expect, _st), do: {:string, false}
+  defp infer_term({:slen, _}, _expect, _st), do: {:nat, false}
+  defp infer_term({:seq, _, _}, _expect, _st), do: {:wbool, false}
+  defp infer_term({:beq, _, _}, _expect, _st), do: {:wbool, false}
+  defp infer_term({:blen, _}, _expect, _st), do: {:u64, false}
+
+  defp infer_term({tag, _, _}, _expect, _st) when tag in [:bcat, :btil, :baft],
+    do: {:slice, false}
+
+  defp infer_term({:bsub, _, _, _}, _expect, _st), do: {:slice, false}
+  defp infer_term({:byt, _}, _expect, _st), do: {:slice, false}
+  defp infer_term({:sbytes, _}, _expect, _st), do: {:slice, false}
 
   defp infer_term(:ze, _expect, _st), do: {:nat, false}
   defp infer_term({:nat, n}, _expect, _st) when is_integer(n), do: {:nat, false}
@@ -1955,19 +2051,58 @@ defmodule Muro.Emit.V.Pure do
 
   defp infer_term({:var, name}, expect, st) do
     case lookup(st, name) do
-      {:ok, _, lay} -> {prefer_concrete(lay, expect, st), false}
-      _ -> {expect, false}
+      {:ok, _, lay} ->
+        out = prefer_concrete(lay, expect, st)
+        {out, ground_lay?(lay, st) and lay != expect}
+
+      _ ->
+        {expect, false}
     end
   end
 
-  defp infer_term({:match, _, _, arms}, expect, st), do: infer_arms(arms, expect, st)
+  defp infer_term({:call, name, _args}, expect, st) do
+    case Map.get(st.fun_by, name) do
+      %{ret: ret} ->
+        out = prefer_concrete(ret, expect, st)
+        {out, ground_lay?(ret, st) and ret != expect}
+
+      _ ->
+        {expect, false}
+    end
+  end
+
+  defp infer_term({:match, _, kind, arms}, expect, st), do: infer_arms(arms, kind, expect, st)
 
   defp infer_term({:match, _, arms}, expect, st) when is_list(arms),
-    do: infer_arms(arms, expect, st)
+    do: infer_arms(arms, nil, expect, st)
 
-  defp infer_term({:let, _, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
-  defp infer_term({:letp, _, _, _, body}, expect, st), do: infer_term(body, expect, st)
-  defp infer_term({:letp, _, _, _lay, _, body}, expect, st), do: infer_term(body, expect, st)
+  defp infer_term({:let, name, :erased, _grade, _val, body}, expect, st) do
+    infer_term(body, expect, drop_locals(st, [name]))
+  end
+
+  defp infer_term({:let, name, lay, _grade, val, body}, expect, st) do
+    {vlay, _} = normalize_infer(infer_term(val, lay, st))
+    b_lay = better_lay(vlay, lay)
+    st_body = st |> drop_locals([name]) |> put_local(name, name, b_lay)
+    infer_term(body, expect, st_body)
+  end
+
+  defp infer_term({:letp, a, b, _e, body}, expect, st) do
+    infer_term(body, expect, drop_locals(st, [a, b]))
+  end
+
+  defp infer_term({:letp, a, b, lay, _e, body}, expect, st) do
+    {la, lb} = pair_halves(lay)
+
+    st_body =
+      st
+      |> drop_locals([a, b])
+      |> put_local(a, a, la)
+      |> put_local(b, b, lb)
+
+    infer_term(body, expect, st_body)
+  end
+
   defp infer_term(_tm, expect, _st), do: {expect, false}
 
   defp infer_con_lay(dname, fields, args, expect, st) do
@@ -2037,7 +2172,7 @@ defmodule Muro.Emit.V.Pure do
     cond do
       ground_lay?(lay, st) -> lay
       refines_lay?(expect, lay, st) -> expect
-      lay not in [nil, :opaque] -> lay
+      lay not in [nil, :opaque, :fallback] -> lay
       true -> expect
     end
   end
@@ -2074,12 +2209,12 @@ defmodule Muro.Emit.V.Pure do
   defp forced_lay?({:components, xs}), do: Enum.any?(xs, &forced_lay?/1)
   defp forced_lay?({_lay, forced}) when is_boolean(forced), do: forced
 
-  defp hole_lay?(lay), do: lay in [nil, :opaque]
+  defp hole_lay?(lay), do: lay in [nil, :opaque, :fallback]
 
   defp emit_match(scrut, kind, arms, st, ind) do
     saved_mode = st.mode
     saved_expect = st.expect
-    scrut_expect = if match?({:data, _, _}, kind), do: kind, else: nil
+    scrut_expect = scrut_expect(kind, st)
 
     with {:ok, p, st} <- emit_value(scrut, %{st | mode: :value, expect: scrut_expect}, ind) do
       st = %{st | mode: saved_mode, expect: saved_expect}
@@ -2089,15 +2224,24 @@ defmodule Muro.Emit.V.Pure do
       else
         {sv, lines, st} = as_name(p, st, ind)
         kind = kind || infer_kind(p.lay, arms)
+        arm_kind = prefer_lay(kind, p.lay, st)
         # Arms of one `if` must share a type. A nullary `lnil` has no
         # argument to name `U8`; the `lcons` beside it does. That
         # instantiation wins over a hole and over a match result that
         # names a different instantiation of the same data type.
-        st = %{st | expect: shared_arm_expect(arms, saved_expect, st)}
+        st = %{st | expect: shared_arm_expect(arms, arm_kind, saved_expect, st)}
         emit_match_kind(sv, lines, kind, p.lay, arms, st, ind)
       end
     end
   end
+
+  defp scrut_expect({:data, _, _} = kind, _st), do: kind
+
+  defp scrut_expect({:opt, pay} = kind, st) do
+    if ground_lay?(pay, st), do: kind, else: nil
+  end
+
+  defp scrut_expect(_kind, _st), do: nil
 
   defp infer_kind(:nat, _), do: :nat
   defp infer_kind(:wbool, _), do: :wbool
@@ -2279,7 +2423,7 @@ defmodule Muro.Emit.V.Pure do
 
   defp arm_lay(%{expr: :halt}, %{lay: lay}, _st), do: lay
   defp arm_lay(%{lay: lay}, %{expr: :halt}, _st), do: lay
-  defp arm_lay(%{lay: lay}, _, _st), do: lay
+  defp arm_lay(%{lay: l1}, %{lay: l2}, st), do: prefer_lay(l1, l2, st)
 
   defp arm_value(%{expr: :halt, lines: lines}, _ind), do: lines
 
@@ -2348,7 +2492,7 @@ defmodule Muro.Emit.V.Pure do
                   arm_block(part, st.mode, ind + 2) ++
                   [{ind + 1, "}"}]
 
-              {acc ++ block, restore(st, st_arm), pick_lay(lay, part),
+              {acc ++ block, restore(st, st_arm), pick_lay(lay, part, st_arm),
                halt_all and part.expr == :halt}
 
             {:error, msg} ->
@@ -2423,9 +2567,9 @@ defmodule Muro.Emit.V.Pure do
 
   defp arm_block(part, _mode, ind), do: arm_value(part, ind)
 
-  defp pick_lay(:opaque, %{lay: lay}), do: lay
-  defp pick_lay(lay, %{expr: :halt}), do: lay
-  defp pick_lay(lay, _), do: lay
+  defp pick_lay(:opaque, %{lay: lay}, _st), do: lay
+  defp pick_lay(lay, %{expr: :halt}, _st), do: lay
+  defp pick_lay(lay, %{lay: play}, st), do: prefer_lay(lay, play, st)
 
   defp bind_fields(sv, binders, fields, slay, dname, body, st, ind) do
     args =
@@ -2504,10 +2648,22 @@ defmodule Muro.Emit.V.Pure do
   # wnone is elaborated as {:wrd, :u8, :none, []}. That :u8 is a
   # placeholder, not the payload kind, so the expected Opt type names
   # the payload. A real Opt U8 still names u8 from that expected type.
+  # When no expected Opt payload is known, emit the u8 fallback literal
+  # but report `{:opt, :fallback}` so `learn_tparam/4` never treats the
+  # placeholder as a ground `Opt U8` that overwrites another argument.
   defp wrd_expr(k, :none, [], st, _ind) do
-    inner = none_inner(k, st.expect)
-    {ty, st} = typ(inner, need(st, :opt))
-    {"MuroOpt[#{ty}]{}", {:opt, inner}, [], st}
+    case st.expect do
+      {:opt, inner} ->
+        if slot_arg?(inner, st) do
+          {ty, st} = typ(inner, need(st, :opt))
+          {"MuroOpt[#{ty}]{}", {:opt, inner}, [], st}
+        else
+          none_fallback(k, st)
+        end
+
+      _ ->
+        none_fallback(k, st)
+    end
   end
 
   defp wrd_expr(k, {:of, _}, [n], st, _ind), do: {"#{word_ty(k)}(#{n})", word_lay(k), [], st}
@@ -2579,13 +2735,16 @@ defmodule Muro.Emit.V.Pure do
   defp wrd_expr(k, {:cast, _}, [x], st, _ind), do: {"#{word_ty(k)}(#{x})", word_lay(k), [], st}
   defp wrd_expr(_k, _op, _args, st, _ind), do: {"panic('muro abort')", :never, [], st}
 
-  defp none_inner(_k, {:opt, inner}), do: inner
-  defp none_inner(k, expect), do: opt_inner_lay(k, expect)
+  defp none_fallback(k, st) do
+    inner = opt_inner_lay(k, nil)
+    {ty, st} = typ(inner, need(st, :opt))
+    {"MuroOpt[#{ty}]{}", {:opt, :fallback}, [], st}
+  end
 
   # `k` is the payload layout elaboration stored. `wnone` inside
   # `wsome` is `{:opt, :opaque}`, which is a tuple, so the expected
   # `Opt` has to fill every opaque spot. A concrete word kind stays
-  # that kind: the `:u8` on a bare `wnone` is handled by `none_inner`.
+  # that kind: the `:u8` on a bare `wnone` is handled in `wrd_expr/5`.
   defp opt_inner_lay(k, {:opt, inner}), do: refine_lay(k, inner)
   defp opt_inner_lay(k, _expect) when k in [:wbool, :u8, :u32, :u64, :i64], do: k
   defp opt_inner_lay(k, _expect) when is_tuple(k) or k in [:nat, :unit, :slice, :string], do: k
@@ -2594,7 +2753,8 @@ defmodule Muro.Emit.V.Pure do
   defp refine_lay(k, _) when k in [:wbool, :u8, :u32, :u64, :i64, :nat, :unit, :slice, :string],
     do: k
 
-  defp refine_lay(:opaque, expect) when expect not in [nil, :opaque], do: expect
+  defp refine_lay(:opaque, expect) when expect not in [nil, :opaque, :fallback], do: expect
+  defp refine_lay(:fallback, expect) when expect not in [nil, :opaque, :fallback], do: expect
   defp refine_lay({:opt, k}, {:opt, e}), do: {:opt, refine_lay(k, e)}
 
   defp refine_lay({:pair, a, b}, {:pair, ea, eb}),
@@ -3202,6 +3362,7 @@ defmodule Muro.Emit.V.Pure do
   defp typ(:unit, st), do: {"MuroUnit", need(st, :unit)}
   defp typ(:never, st), do: {"void", st}
   defp typ(:opaque, st), do: {"MuroUnit", need(st, :unit)}
+  defp typ(:fallback, st), do: {"u8", st}
 
   defp typ({:opt, p}, st) do
     {inner, st} = typ(p, need(st, :opt))
