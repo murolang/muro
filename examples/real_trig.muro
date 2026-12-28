@@ -1,0 +1,2243 @@
+-- real_trig.muro: constructive sin and cos on Muro's Reals.
+--
+-- Imports exact_reals.muro (which imports real_proj.muro and std:ord.muro)
+-- so Q, EvReal, Cauchy, Near, AbsLe, proj_ok, hold, Rq, Iv, Fr, cmpR, and
+-- finishCmp are reused directly without duplication.
+--
+-- Construction (for |x| <= 1, represented as x = xn / (suc xd) with xn <= suc xd):
+--   cos(x) = sum_{j>=0} (-1)^j x^(2j) / (2j)!
+--   sin(x) = sum_{j>=0} (-1)^j x^(2j+1) / (2j+1)!
+--
+-- Key proved results (zero axioms, postulates, holes, or believe; structural
+-- recursion only):
+--   1. General alternating-series trap lemma (alt-trap, alt-split, alt-tail-bounds):
+--      for any non-increasing positive-denominator fraction sequence t, every
+--      tail partial sum stays trapped between the current partial sum and one
+--      next term (addFr or subFr).
+--   2. Monotone term halving and dyadic decay (cos-term-halves, sin-term-halves,
+--      cos-term-le-powHalf, sin-term-le-powHalf): each term is at most half the
+--      previous term, hence <= 1/2^j.
+--   3. Proved Taylor Lagrange remainder brackets for all 0 <= x <= 1:
+--      - cos-taylor2-bracket: 1 - x^2/2 <= cosSum (suc d) x <= (1 - x^2/2) + x^4/24
+--      - sin-taylor3-bracket: x - x^3/6 <= sinSum (suc d) x <= (x - x^3/6) + x^5/120
+--   4. Refinable rational interval enclosures cosAt / sinAt over Rq and Iv
+--      (even cos, odd sin), with proved ordering (cos-bracket-ordered,
+--      sin-bracket-ordered), nesting (cos-bracket-nested, sin-bracket-nested),
+--      tail containment (cos-tail-in-bracket, sin-tail-in-bracket), and
+--      dyadic width <= 1/2^(2k+1) (cos-bracket-width, sin-bracket-width).
+--   5. Constructive dyadic Cauchy sequences cosSeq / sinSeq with modulus
+--      cosMod k = k, sinMod k = k, proved Cauchy (cos-cauchy, sin-cauchy),
+--      inhabiting real_proj.muro's EvReal telescope (cosEvReal, sinEvReal),
+--      and projecting onto F32 via proj_ok and hold (cos-proj-ok, sin-proj-ok,
+--      holdCosF32, holdSinF32) with no F32 identity.
+
+import "exact_reals.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Nat and Shift Helpers
+-- ---------------------------------------------------------------------------
+
+def nat-reuse : evidence Π (n : Nat) → Π (-P : Nat → Type) → (Π (+m : Nat) → P m) → P n :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → Π (-P : Nat → Type) → (Π (+m : Nat) → P m) → P i)
+      | 0 => λ (-P : Nat → Type) → λ (k : Π (+m : Nat) → P m) → k 0
+      | suc n1 => λ (-P : Nat → Type) → λ (k : Π (+m : Nat) → P m) →
+          nat-reuse n1 (λ (j : Nat) → P (suc j)) (λ (+m : Nat) → k (suc m))
+
+def le-copy-nat : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le a b × Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (_ : Le i b) → Le i b × Le i b)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → (tt, tt)
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (j : Nat) → Π (_ : Le (suc a1) j) → Le (suc a1) j × Le (suc a1) j)
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty × Empty)
+            | suc b1 => λ (h : Le a1 b1) → le-copy-nat a1 b1 h)
+
+def le-total-nat : evidence Π (a : Nat) → Π (b : Nat) →
+                            Π (-P : Type) →
+                            (Π (_ : Le a b) → P) →
+                            (Π (_ : Le b a) → P) → P :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (-P : Type) →
+      (Π (_ : Le i b) → P) → (Π (_ : Le b i) → P) → P)
+      | 0 => λ (b : Nat) → λ (-P : Type) → λ (k1 : Π (_ : Le 0 b) → P) → λ (_ : Π (_ : Le b 0) → P) → k1 tt
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (j : Nat) → Π (-P : Type) →
+             (Π (_ : Le (suc a1) j) → P) → (Π (_ : Le j (suc a1)) → P) → P)
+            | 0 => λ (-P : Type) → λ (_ : Π (_ : Le (suc a1) 0) → P) → λ (k2 : Π (_ : Le 0 (suc a1)) → P) → k2 tt
+            | suc b1 => λ (-P : Type) → λ (k1 : Π (_ : Le a1 b1) → P) → λ (k2 : Π (_ : Le b1 a1) → P) →
+                le-total-nat a1 b1 P k1 k2)
+
+def le-add-gap : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) →
+                          Π (-P : Type) →
+                          (Π (+d : Nat) → Π (_ : {plus a d ≡ b : Nat}) → P) → P :=
+  λ (a : Nat) →
+    match a motive (λ (i : Nat) → Π (b : Nat) → Π (_ : Le i b) →
+      Π (-P : Type) → (Π (+d : Nat) → Π (_ : {plus i d ≡ b : Nat}) → P) → P)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → λ (-P : Type) →
+             λ (k : Π (+d : Nat) → Π (_ : {d ≡ b : Nat}) → P) → k b refl
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (j : Nat) → Π (_ : Le (suc a1) j) →
+             Π (-P : Type) → (Π (+d : Nat) → Π (_ : {suc (plus a1 d) ≡ j : Nat}) → P) → P)
+            | 0 => λ (h : Empty) → λ (-P : Type) → λ (_ : Π (+d : Nat) → Π (_ : {suc (plus a1 d) ≡ 0 : Nat}) → P) →
+                matchEmpty h motive (λ _ → P)
+            | suc b1 => λ (h : Le a1 b1) → λ (-P : Type) →
+                        λ (k : Π (+d : Nat) → Π (_ : {suc (plus a1 d) ≡ suc b1 : Nat}) → P) →
+                le-add-gap a1 b1 h P
+                  (λ (+d : Nat) → λ (e : {plus a1 d ≡ b1 : Nat}) →
+                    k d (cong Nat Nat (λ (z : Nat) → suc z) (plus a1 d) b1 e)))
+
+def times-mono-both : evidence Π (+a : Nat) → Π (+a2 : Nat) → Π (+b : Nat) → Π (+b2 : Nat) →
+                               Π (_ : Le a a2) → Π (_ : Le b b2) →
+                               Le (times a b) (times a2 b2) :=
+  λ (+a : Nat) → λ (+a2 : Nat) → λ (+b : Nat) → λ (+b2 : Nat) →
+  λ (ha : Le a a2) → λ (hb : Le b b2) →
+    le-trans (times a b) (times a2 b) (times a2 b2)
+      (times-mono-l a a2 b ha)
+      (times-mono-r a2 b b2 hb)
+
+def times-pos : evidence Π (+a : Nat) → Π (+b : Nat) →
+                         Π (_ : Le (suc 0) a) → Π (_ : Le (suc 0) b) →
+                         Le (suc 0) (times a b) :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (ha : Le (suc 0) a) → λ (hb : Le (suc 0) b) →
+    le-cast-l (suc 0) (times (suc 0) (suc 0)) (times a b) refl
+      (times-mono-both (suc 0) a (suc 0) b ha hb)
+
+def le-minus-right-add : evidence Π (+a : Nat) → Π (+b : Nat) → Π (+c : Nat) →
+                                  Π (_ : Le c b) →
+                                  Le a (minus (plus a b) c) :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+c : Nat) → λ (hcb : Le c b) →
+    plus-cancel-l c a (minus (plus a b) c)
+      (le-cast-r (plus c a) (plus (minus (plus a b) c) c) (plus c (minus (plus a b) c))
+        (plus-comm (minus (plus a b) c) c)
+        (le-cast-r (plus c a) (plus a b) (plus (minus (plus a b) c) c)
+          (sym Nat (plus (minus (plus a b) c) c) (plus a b)
+            (monus-inv (plus a b) c (le-trans c b (plus a b) hcb (le-plus-right a b))))
+          (le-cast-l (plus c a) (plus a c) (plus a b) (plus-comm c a)
+            (plus-mono-r a c b hcb))))
+
+def minus-times-dist-l : evidence Π (+a : Nat) → Π (+b : Nat) → Π (+c : Nat) →
+                                  Π (_ : Le b a) →
+                                  {times (minus a b) c ≡ minus (times a c) (times b c) : Nat} :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+c : Nat) → λ (hba : Le b a) →
+    eq-trans Nat
+      (times (minus a b) c)
+      (minus (plus (times (minus a b) c) (times b c)) (times b c))
+      (minus (times a c) (times b c))
+      (sym Nat (minus (plus (times (minus a b) c) (times b c)) (times b c)) (times (minus a b) c)
+        (monus-plus (times (minus a b) c) (times b c)))
+      (cong Nat Nat (λ (z : Nat) → minus z (times b c))
+        (plus (times (minus a b) c) (times b c)) (times a c)
+        (eq-trans Nat
+          (plus (times (minus a b) c) (times b c))
+          (times (plus (minus a b) b) c)
+          (times a c)
+          (sym Nat (times (plus (minus a b) b) c) (plus (times (minus a b) c) (times b c))
+            (times-dist-l (minus a b) b c))
+          (cong Nat Nat (λ (z : Nat) → times z c) (plus (minus a b) b) a (monus-inv a b hba))))
+
+def sh-one-eq-pow2 : evidence Π (k : Nat) → {sh (suc 0) k ≡ pow2 k : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → {sh (suc 0) i ≡ pow2 i : Nat})
+      | 0 => refl
+      | suc p =>
+          rewrite (sh-one-eq-pow2 p)
+            motive (λ z → {plus z z ≡ plus (pow2 p) (pow2 p) : Nat}) in
+          refl
+
+def sh-exp-mono : evidence Π (+n : Nat) → Π (a : Nat) → Π (b : Nat) →
+                           Π (_ : Le a b) → Le (sh n a) (sh n b) :=
+  λ (+n : Nat) → λ (a : Nat) → λ (b : Nat) → λ (hab : Le a b) →
+    le-add-gap a b hab (Le (sh n a) (sh n b))
+      (λ (+d : Nat) → λ (e : {plus a d ≡ b : Nat}) →
+        rewrite (sym Nat (plus a d) b e) motive (λ z → Le (sh n a) (sh n z)) in
+        rewrite (sym Nat (sh (sh n a) d) (sh n (plus a d)) (sh-sh n a d))
+          motive (λ z → Le (sh n a) z) in
+        le-cast-l (sh n a) (times (sh n a) (suc 0)) (sh (sh n a) d)
+          (sym Nat (times (sh n a) (suc 0)) (sh n a) (times-one (sh n a)))
+          (le-cast-r (times (sh n a) (suc 0)) (times (sh n a) (sh (suc 0) d)) (sh (sh n a) d)
+            (sh-times (sh n a) d)
+            (times-mono-r (sh n a) (suc 0) (sh (suc 0) d) (le-one-pow d))))
+
+def le-minus-bound : evidence Π (+a : Nat) → Π (+b : Nat) → Π (+r : Nat) →
+                              Π (_ : Le a (plus b r)) → Le (minus a b) r :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+r : Nat) → λ (h : Le a (plus b r)) →
+    le-total-nat b a (Le (minus a b) r)
+      (λ (hba : Le b a) →
+        plus-cancel-l b (minus a b) r
+          (le-cast-l (plus b (minus a b)) a (plus b r)
+            (eq-trans Nat (plus b (minus a b)) (plus (minus a b) b) a
+              (plus-comm b (minus a b)) (monus-inv a b hba))
+            h))
+      (λ (hab : Le a b) →
+        le-cast-l (minus a b) 0 r (minus-le-zero a b hab) tt)
+
+def nat-abs-from-bounds : evidence Π (+a : Nat) → Π (+b : Nat) → Π (+r : Nat) →
+                                   Π (_ : Le a (plus b r)) → Π (_ : Le b (plus a r)) →
+                                   Le (plus (minus a b) (minus b a)) r :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+r : Nat) →
+  λ (h1 : Le a (plus b r)) → λ (h2 : Le b (plus a r)) →
+    le-total-nat a b (Le (plus (minus a b) (minus b a)) r)
+      (λ (hab : Le a b) →
+        le-cast-l (plus (minus a b) (minus b a)) (minus b a) r
+          (rewrite (minus-le-zero a b hab) motive (λ z → {plus z (minus b a) ≡ minus b a : Nat}) in refl)
+          (le-minus-bound b a r h2))
+      (λ (hba : Le b a) →
+        le-cast-l (plus (minus a b) (minus b a)) (minus a b) r
+          (rewrite (minus-le-zero b a hba) motive (λ z → {plus (minus a b) z ≡ minus a b : Nat}) in
+           plus-right-zero (minus a b))
+          (le-minus-bound a b r h1))
+
+def powNat : run Π (+a : Nat) → Π (k : Nat) → Nat :=
+  λ (+a : Nat) → λ (k : Nat) →
+    match k motive (λ _ → Nat)
+      | 0 => suc 0
+      | suc k1 => times a (powNat a k1)
+
+def powNat-pos : evidence Π (+a : Nat) → Π (k : Nat) →
+                          Π (_ : Le (suc 0) a) → Le (suc 0) (powNat a k) :=
+  λ (+a : Nat) → λ (k : Nat) → λ (ha : Le (suc 0) a) →
+    match k motive (λ (i : Nat) → Le (suc 0) (powNat a i))
+      | 0 => tt
+      | suc k1 => times-pos a (powNat a k1) ha (powNat-pos a k1 ha)
+
+def powNat-mono-base : evidence Π (+a : Nat) → Π (+b : Nat) → Π (k : Nat) →
+                                Π (_ : Le a b) → Le (powNat a k) (powNat b k) :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (k : Nat) → λ (hab : Le a b) →
+    match k motive (λ (i : Nat) → Le (powNat a i) (powNat b i))
+      | 0 => tt
+      | suc k1 => times-mono-both a b (powNat a k1) (powNat b k1) hab (powNat-mono-base a b k1 hab)
+
+def fact-pos : evidence Π (n : Nat) → Le (suc 0) (fact n) :=
+  λ (n : Nat) →
+    match n motive (λ (i : Nat) → Le (suc 0) (fact i))
+      | 0 => tt
+      | suc n1 => times-pos (suc n1) (fact n1) tt (fact-pos n1)
+
+-- ---------------------------------------------------------------------------
+-- 2. Positive-Denominator Fraction Order and Arithmetic (reusing Fr)
+-- ---------------------------------------------------------------------------
+
+def PosFr : spec Π (a : Fr) → Type :=
+  λ (a : Fr) →
+    match a motive (λ _ → Type)
+      | fr _ d => Le (suc 0) d
+
+def LeFr : spec Π (a : Fr) → Π (b : Fr) → Type :=
+  λ (a : Fr) → λ (b : Fr) →
+    match a motive (λ _ → Type)
+      | fr na da =>
+          (match b motive (λ _ → Type)
+            | fr nb db => Le (times na db) (times nb da))
+
+def addFr : run Π (+a : Fr) → Π (+b : Fr) → Fr :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ _ → Fr)
+      | fr na da =>
+          (match b motive (λ _ → Fr)
+            | fr nb db => fr (plus (times na db) (times nb da)) (times da db))
+
+def posFr-add : evidence Π (+a : Fr) → Π (+b : Fr) →
+                         Π (_ : PosFr a) → Π (_ : PosFr b) → PosFr (addFr a b) :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (x : Fr) → Π (_ : PosFr x) → Π (_ : PosFr b) → PosFr (addFr x b))
+      | fr na da =>
+          (match b motive (λ (y : Fr) → Π (_ : Le (suc 0) da) → Π (_ : PosFr y) → PosFr (addFr (fr na da) y))
+            | fr nb db => λ (ha : Le (suc 0) da) → λ (hb : Le (suc 0) db) → times-pos da db ha hb)
+
+def posFr-sub : evidence Π (+a : Fr) → Π (+b : Fr) →
+                         Π (_ : PosFr a) → Π (_ : PosFr b) → PosFr (subFr a b) :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (x : Fr) → Π (_ : PosFr x) → Π (_ : PosFr b) → PosFr (subFr x b))
+      | fr na da =>
+          (match b motive (λ (y : Fr) → Π (_ : Le (suc 0) da) → Π (_ : PosFr y) → PosFr (subFr (fr na da) y))
+            | fr nb db => λ (ha : Le (suc 0) da) → λ (hb : Le (suc 0) db) → times-pos da db ha hb)
+
+def leFr-refl : evidence Π (+a : Fr) → LeFr a a :=
+  λ (+a : Fr) →
+    match a motive (λ (x : Fr) → LeFr x x)
+      | fr n d => le-refl (times n d)
+
+def leFr-trans : evidence Π (+a : Fr) → Π (+b : Fr) → Π (+c : Fr) →
+                          Π (_ : PosFr b) →
+                          Π (_ : LeFr a b) → Π (_ : LeFr b c) → LeFr a c :=
+  λ (+a : Fr) → λ (+b : Fr) → λ (+c : Fr) →
+    match a motive (λ (x : Fr) → Π (_ : PosFr b) → Π (_ : LeFr x b) → Π (_ : LeFr b c) → LeFr x c)
+      | fr na da =>
+          (match b motive (λ (y : Fr) → Π (_ : PosFr y) → Π (_ : LeFr (fr na da) y) → Π (_ : LeFr y c) → LeFr (fr na da) c)
+            | fr nb db =>
+                (match c motive (λ (z : Fr) → Π (_ : Le (suc 0) db) →
+                   Π (_ : Le (times na db) (times nb da)) →
+                   Π (_ : LeFr (fr nb db) z) → LeFr (fr na da) z)
+                  | fr nc dc => λ (hdb : Le (suc 0) db) →
+                      λ (hab : Le (times na db) (times nb da)) →
+                      λ (hbc : Le (times nb dc) (times nc db)) →
+                        cancel-pos db hdb (times na dc) (times nc da)
+                          (le-cast-l (times db (times na dc)) (times (times na db) dc) (times db (times nc da))
+                            (eq-trans Nat (times db (times na dc)) (times (times na dc) db) (times (times na db) dc)
+                              (times-comm db (times na dc))
+                              (mul-right-comm na dc db))
+                            (le-cast-r (times (times na db) dc) (times (times nc db) da) (times db (times nc da))
+                              (eq-trans Nat (times (times nc db) da) (times (times nc da) db) (times db (times nc da))
+                                (mul-right-comm nc db da)
+                                (times-comm (times nc da) db))
+                              (le-trans (times (times na db) dc) (times (times nb da) dc) (times (times nc db) da)
+                                (times-mono-l (times na db) (times nb da) dc hab)
+                                (le-cast-l (times (times nb da) dc) (times (times nb dc) da) (times (times nc db) da)
+                                  (mul-right-comm nb da dc)
+                                  (times-mono-l (times nb dc) (times nc db) da hbc)))))))
+
+def leFr-add-l : evidence Π (+a : Fr) → Π (+b : Fr) → LeFr a (addFr a b) :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (x : Fr) → LeFr x (addFr x b))
+      | fr na da =>
+          (match b motive (λ (y : Fr) → LeFr (fr na da) (addFr (fr na da) y))
+            | fr nb db =>
+                le-cast-l (times na (times da db)) (times (times na db) da)
+                  (times (plus (times na db) (times nb da)) da)
+                  (eq-trans Nat (times na (times da db)) (times (times na da) db) (times (times na db) da)
+                    (sym Nat (times (times na da) db) (times na (times da db)) (times-assoc na da db))
+                    (mul-right-comm na da db))
+                  (times-mono-l (times na db) (plus (times na db) (times nb da)) da
+                    (le-plus-l (times na db) (times nb da))))
+
+def leFr-add-r : evidence Π (+a : Fr) → Π (+b : Fr) → LeFr b (addFr a b) :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (x : Fr) → LeFr b (addFr x b))
+      | fr na da =>
+          (match b motive (λ (y : Fr) → LeFr y (addFr (fr na da) y))
+            | fr nb db =>
+                le-cast-l (times nb (times da db)) (times (times nb da) db)
+                  (times (plus (times na db) (times nb da)) db)
+                  (sym Nat (times (times nb da) db) (times nb (times da db)) (times-assoc nb da db))
+                  (times-mono-l (times nb da) (plus (times na db) (times nb da)) db
+                    (le-plus-right (times na db) (times nb da))))
+
+def leFr-sub-le : evidence Π (+a : Fr) → Π (+b : Fr) → LeFr (subFr a b) a :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (x : Fr) → LeFr (subFr x b) x)
+      | fr na da =>
+          (match b motive (λ (y : Fr) → LeFr (subFr (fr na da) y) (fr na da))
+            | fr nb db =>
+                le-cast-r (times (minus (times na db) (times nb da)) da)
+                  (times (times na db) da) (times na (times da db))
+                  (eq-trans Nat (times (times na db) da) (times (times na da) db) (times na (times da db))
+                    (mul-right-comm na db da)
+                    (times-assoc na da db))
+                  (times-mono-l (minus (times na db) (times nb da)) (times na db) da
+                    (minus-le (times na db) (times nb da))))
+
+def leFr-add-mono-r : evidence Π (+s : Fr) → Π (+a : Fr) → Π (+b : Fr) →
+                               Π (_ : LeFr a b) → LeFr (addFr s a) (addFr s b) :=
+  λ (+s : Fr) → λ (+a : Fr) → λ (+b : Fr) →
+    match s motive (λ (xs : Fr) → Π (_ : LeFr a b) → LeFr (addFr xs a) (addFr xs b))
+      | fr ns ds =>
+          (match a motive (λ (xa : Fr) → Π (_ : LeFr xa b) → LeFr (addFr (fr ns ds) xa) (addFr (fr ns ds) b))
+            | fr na da =>
+                (match b motive (λ (xb : Fr) → Π (_ : LeFr (fr na da) xb) → LeFr (addFr (fr ns ds) (fr na da)) (addFr (fr ns ds) xb))
+                  | fr nb db => λ (hab : Le (times na db) (times nb da)) →
+                      le-cast-l
+                        (times (plus (times ns da) (times na ds)) (times ds db))
+                        (plus (times (times ns da) (times ds db)) (times (times na ds) (times ds db)))
+                        (times (plus (times ns db) (times nb ds)) (times ds da))
+                        (times-dist-l (times ns da) (times na ds) (times ds db))
+                        (le-cast-r
+                          (plus (times (times ns da) (times ds db)) (times (times na ds) (times ds db)))
+                          (plus (times (times ns db) (times ds da)) (times (times nb ds) (times ds da)))
+                          (times (plus (times ns db) (times nb ds)) (times ds da))
+                          (sym Nat (times (plus (times ns db) (times nb ds)) (times ds da))
+                                   (plus (times (times ns db) (times ds da)) (times (times nb ds) (times ds da)))
+                                   (times-dist-l (times ns db) (times nb ds) (times ds da)))
+                          (plus-mono
+                            (times (times ns da) (times ds db)) (times (times ns db) (times ds da))
+                            (times (times na ds) (times ds db)) (times (times nb ds) (times ds da))
+                            (le-cast-l (times (times ns da) (times ds db)) (times (times ns db) (times ds da))
+                              (times (times ns db) (times ds da))
+                              (eq-trans Nat (times (times ns da) (times ds db))
+                                (times ns (times da (times ds db)))
+                                (times (times ns db) (times ds da))
+                                (times-assoc ns da (times ds db))
+                                (eq-trans Nat (times ns (times da (times ds db)))
+                                  (times ns (times db (times ds da)))
+                                  (times (times ns db) (times ds da))
+                                  (cong Nat Nat (λ (z : Nat) → times ns z)
+                                    (times da (times ds db)) (times db (times ds da))
+                                    (eq-trans Nat (times da (times ds db))
+                                      (times ds (times da db))
+                                      (times db (times ds da))
+                                      (times-comm-mid da ds db)
+                                      (eq-trans Nat (times ds (times da db))
+                                        (times ds (times db da))
+                                        (times db (times ds da))
+                                        (cong Nat Nat (λ (z : Nat) → times ds z) (times da db) (times db da) (times-comm da db))
+                                        (times-comm-mid ds db da))))
+                                  (sym Nat (times (times ns db) (times ds da)) (times ns (times db (times ds da)))
+                                    (times-assoc ns db (times ds da)))))
+                              (le-refl (times (times ns db) (times ds da))))
+                            (le-cast-l (times (times na ds) (times ds db)) (times (times na db) (times ds ds))
+                              (times (times nb ds) (times ds da))
+                              (eq-trans Nat (times (times na ds) (times ds db))
+                                (times (times na (times ds db)) ds)
+                                (times (times na db) (times ds ds))
+                                (mul-right-comm na ds (times ds db))
+                                (eq-trans Nat (times (times na (times ds db)) ds)
+                                  (times (times (times na db) ds) ds)
+                                  (times (times na db) (times ds ds))
+                                  (cong Nat Nat (λ (z : Nat) → times z ds)
+                                    (times na (times ds db)) (times (times na db) ds)
+                                    (eq-trans Nat (times na (times ds db)) (times na (times db ds)) (times (times na db) ds)
+                                      (cong Nat Nat (λ (z : Nat) → times na z) (times ds db) (times db ds) (times-comm ds db))
+                                      (sym Nat (times (times na db) ds) (times na (times db ds)) (times-assoc na db ds))))
+                                  (times-assoc (times na db) ds ds)))
+                              (le-cast-r (times (times na db) (times ds ds)) (times (times nb da) (times ds ds))
+                                (times (times nb ds) (times ds da))
+                                (sym Nat (times (times nb ds) (times ds da)) (times (times nb da) (times ds ds))
+                                  (eq-trans Nat (times (times nb ds) (times ds da))
+                                    (times (times nb (times ds da)) ds)
+                                    (times (times nb da) (times ds ds))
+                                    (mul-right-comm nb ds (times ds da))
+                                    (eq-trans Nat (times (times nb (times ds da)) ds)
+                                      (times (times (times nb da) ds) ds)
+                                      (times (times nb da) (times ds ds))
+                                      (cong Nat Nat (λ (z : Nat) → times z ds)
+                                        (times nb (times ds da)) (times (times nb da) ds)
+                                        (eq-trans Nat (times nb (times ds da)) (times nb (times da ds)) (times (times nb da) ds)
+                                          (cong Nat Nat (λ (z : Nat) → times nb z) (times ds da) (times da ds) (times-comm ds da))
+                                          (sym Nat (times (times nb da) ds) (times nb (times da ds)) (times-assoc nb da ds))))
+                                      (times-assoc (times nb da) ds ds))))
+                                (times-mono-l (times na db) (times nb da) (times ds ds) hab)))))))
+
+def leFr-add-mono-l : evidence Π (+a : Fr) → Π (+b : Fr) → Π (+s : Fr) →
+                               Π (_ : LeFr a b) → LeFr (addFr a s) (addFr b s) :=
+  λ (+a : Fr) → λ (+b : Fr) → λ (+s : Fr) →
+    match a motive (λ (xa : Fr) → Π (_ : LeFr xa b) → LeFr (addFr xa s) (addFr b s))
+      | fr na da =>
+          (match b motive (λ (xb : Fr) → Π (_ : LeFr (fr na da) xb) → LeFr (addFr (fr na da) s) (addFr xb s))
+            | fr nb db =>
+                (match s motive (λ (xs : Fr) → Π (_ : Le (times na db) (times nb da)) →
+                   LeFr (addFr (fr na da) xs) (addFr (fr nb db) xs))
+                  | fr ns ds => λ (hab : Le (times na db) (times nb da)) →
+                      le-cast-l
+                        (times (plus (times na ds) (times ns da)) (times db ds))
+                        (times (plus (times ns da) (times na ds)) (times ds db))
+                        (times (plus (times nb ds) (times ns db)) (times da ds))
+                        (eq-trans Nat
+                          (times (plus (times na ds) (times ns da)) (times db ds))
+                          (times (plus (times ns da) (times na ds)) (times db ds))
+                          (times (plus (times ns da) (times na ds)) (times ds db))
+                          (cong Nat Nat (λ (z : Nat) → times z (times db ds))
+                            (plus (times na ds) (times ns da)) (plus (times ns da) (times na ds))
+                            (plus-comm (times na ds) (times ns da)))
+                          (cong Nat Nat (λ (z : Nat) → times (plus (times ns da) (times na ds)) z)
+                            (times db ds) (times ds db) (times-comm db ds)))
+                        (le-cast-r
+                          (times (plus (times ns da) (times na ds)) (times ds db))
+                          (times (plus (times ns db) (times nb ds)) (times ds da))
+                          (times (plus (times nb ds) (times ns db)) (times da ds))
+                          (eq-trans Nat
+                            (times (plus (times ns db) (times nb ds)) (times ds da))
+                            (times (plus (times nb ds) (times ns db)) (times ds da))
+                            (times (plus (times nb ds) (times ns db)) (times da ds))
+                            (cong Nat Nat (λ (z : Nat) → times z (times ds da))
+                              (plus (times ns db) (times nb ds)) (plus (times nb ds) (times ns db))
+                              (plus-comm (times ns db) (times nb ds)))
+                            (cong Nat Nat (λ (z : Nat) → times (plus (times nb ds) (times ns db)) z)
+                              (times ds da) (times da ds) (times-comm ds da)))
+                          (leFr-add-mono-r (fr ns ds) (fr na da) (fr nb db) hab))))
+
+-- Key alternating step 1: if t1 <= t0, then s <= (s + t0) - t1.
+def leFr-add-sub-ge : evidence Π (+s : Fr) → Π (+t0 : Fr) → Π (+t1 : Fr) →
+                               Π (_ : LeFr t1 t0) →
+                               LeFr s (subFr (addFr s t0) t1) :=
+  λ (+s : Fr) → λ (+t0 : Fr) → λ (+t1 : Fr) →
+    match s motive (λ (xs : Fr) → Π (_ : LeFr t1 t0) → LeFr xs (subFr (addFr xs t0) t1))
+      | fr ns ds =>
+          (match t0 motive (λ (x0 : Fr) → Π (_ : LeFr t1 x0) → LeFr (fr ns ds) (subFr (addFr (fr ns ds) x0) t1))
+            | fr n0 d0 =>
+                (match t1 motive (λ (x1 : Fr) → Π (_ : LeFr x1 (fr n0 d0)) → LeFr (fr ns ds) (subFr (addFr (fr ns ds) (fr n0 d0)) x1))
+                  | fr n1 d1 => λ (ht : Le (times n1 d0) (times n0 d1)) →
+                      le-cast-l (times ns (times (times ds d0) d1))
+                        (times (times (times ns d0) d1) ds)
+                        (times (minus (times (plus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0))) ds)
+                        (eq-trans Nat (times ns (times (times ds d0) d1))
+                          (times (times ns (times ds d0)) d1)
+                          (times (times (times ns d0) d1) ds)
+                          (sym Nat (times (times ns (times ds d0)) d1) (times ns (times (times ds d0) d1))
+                            (times-assoc ns (times ds d0) d1))
+                          (eq-trans Nat (times (times ns (times ds d0)) d1)
+                            (times (times (times ns d0) ds) d1)
+                            (times (times (times ns d0) d1) ds)
+                            (cong Nat Nat (λ (z : Nat) → times z d1)
+                              (times ns (times ds d0)) (times (times ns d0) ds)
+                              (eq-trans Nat (times ns (times ds d0)) (times ns (times d0 ds)) (times (times ns d0) ds)
+                                (cong Nat Nat (λ (z : Nat) → times ns z) (times ds d0) (times d0 ds) (times-comm ds d0))
+                                (sym Nat (times (times ns d0) ds) (times ns (times d0 ds)) (times-assoc ns d0 ds))))
+                            (mul-right-comm (times ns d0) ds d1)))
+                        (times-mono-l (times (times ns d0) d1)
+                          (minus (times (plus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0))) ds
+                          (le-cast-r (times (times ns d0) d1)
+                            (minus (plus (times (times ns d0) d1) (times (times n0 ds) d1)) (times n1 (times ds d0)))
+                            (minus (times (plus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0)))
+                            (cong Nat Nat (λ (z : Nat) → minus z (times n1 (times ds d0)))
+                              (plus (times (times ns d0) d1) (times (times n0 ds) d1))
+                              (times (plus (times ns d0) (times n0 ds)) d1)
+                              (sym Nat (times (plus (times ns d0) (times n0 ds)) d1)
+                                       (plus (times (times ns d0) d1) (times (times n0 ds) d1))
+                                       (times-dist-l (times ns d0) (times n0 ds) d1)))
+                            (le-minus-right-add (times (times ns d0) d1) (times (times n0 ds) d1) (times n1 (times ds d0))
+                              (le-cast-l (times n1 (times ds d0)) (times (times n1 d0) ds) (times (times n0 ds) d1)
+                                (eq-trans Nat (times n1 (times ds d0)) (times n1 (times d0 ds)) (times (times n1 d0) ds)
+                                  (cong Nat Nat (λ (z : Nat) → times n1 z) (times ds d0) (times d0 ds) (times-comm ds d0))
+                                  (sym Nat (times (times n1 d0) ds) (times n1 (times d0 ds)) (times-assoc n1 d0 ds)))
+                                (le-cast-r (times (times n1 d0) ds) (times (times n0 d1) ds) (times (times n0 ds) d1)
+                                  (mul-right-comm n0 d1 ds)
+                                  (times-mono-l (times n1 d0) (times n0 d1) ds ht))))))))
+
+-- Key alternating step 2: if t1 <= t0 and t0 <= s, then (s - t0) + t1 <= s.
+def leFr-sub-add-le : evidence Π (+s : Fr) → Π (+t0 : Fr) → Π (+t1 : Fr) →
+                               Π (_ : LeFr t0 s) → Π (_ : LeFr t1 t0) →
+                               LeFr (addFr (subFr s t0) t1) s :=
+  λ (+s : Fr) → λ (+t0 : Fr) → λ (+t1 : Fr) →
+    match s motive (λ (xs : Fr) → Π (_ : LeFr t0 xs) → Π (_ : LeFr t1 t0) → LeFr (addFr (subFr xs t0) t1) xs)
+      | fr ns ds =>
+          (match t0 motive (λ (x0 : Fr) → Π (_ : LeFr x0 (fr ns ds)) → Π (_ : LeFr t1 x0) →
+             LeFr (addFr (subFr (fr ns ds) x0) t1) (fr ns ds))
+            | fr n0 d0 =>
+                (match t1 motive (λ (x1 : Fr) → Π (_ : Le (times n0 ds) (times ns d0)) →
+                   Π (_ : LeFr x1 (fr n0 d0)) → LeFr (addFr (subFr (fr ns ds) (fr n0 d0)) x1) (fr ns ds))
+                  | fr n1 d1 => λ (hs : Le (times n0 ds) (times ns d0)) →
+                      λ (ht : Le (times n1 d0) (times n0 d1)) →
+                        le-cast-r
+                          (times (plus (times (minus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0))) ds)
+                          (times (times (times ns d0) d1) ds)
+                          (times ns (times (times ds d0) d1))
+                          (sym Nat (times ns (times (times ds d0) d1)) (times (times (times ns d0) d1) ds)
+                            (eq-trans Nat (times ns (times (times ds d0) d1))
+                              (times (times ns (times ds d0)) d1)
+                              (times (times (times ns d0) d1) ds)
+                              (sym Nat (times (times ns (times ds d0)) d1) (times ns (times (times ds d0) d1))
+                                (times-assoc ns (times ds d0) d1))
+                              (eq-trans Nat (times (times ns (times ds d0)) d1)
+                                (times (times (times ns d0) ds) d1)
+                                (times (times (times ns d0) d1) ds)
+                                (cong Nat Nat (λ (z : Nat) → times z d1)
+                                  (times ns (times ds d0)) (times (times ns d0) ds)
+                                  (eq-trans Nat (times ns (times ds d0)) (times ns (times d0 ds)) (times (times ns d0) ds)
+                                    (cong Nat Nat (λ (z : Nat) → times ns z) (times ds d0) (times d0 ds) (times-comm ds d0))
+                                    (sym Nat (times (times ns d0) ds) (times ns (times d0 ds)) (times-assoc ns d0 ds))))
+                                (mul-right-comm (times ns d0) ds d1))))
+                          (times-mono-l
+                            (plus (times (minus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0)))
+                            (times (times ns d0) d1) ds
+                            (le-trans
+                              (plus (times (minus (times ns d0) (times n0 ds)) d1) (times n1 (times ds d0)))
+                              (plus (times (minus (times ns d0) (times n0 ds)) d1) (times (times n0 ds) d1))
+                              (times (times ns d0) d1)
+                              (plus-mono-r (times (minus (times ns d0) (times n0 ds)) d1)
+                                (times n1 (times ds d0)) (times (times n0 ds) d1)
+                                (le-cast-l (times n1 (times ds d0)) (times (times n1 d0) ds) (times (times n0 ds) d1)
+                                  (eq-trans Nat (times n1 (times ds d0)) (times n1 (times d0 ds)) (times (times n1 d0) ds)
+                                    (cong Nat Nat (λ (z : Nat) → times n1 z) (times ds d0) (times d0 ds) (times-comm ds d0))
+                                    (sym Nat (times (times n1 d0) ds) (times n1 (times d0 ds)) (times-assoc n1 d0 ds)))
+                                  (le-cast-r (times (times n1 d0) ds) (times (times n0 d1) ds) (times (times n0 ds) d1)
+                                    (mul-right-comm n0 d1 ds)
+                                    (times-mono-l (times n1 d0) (times n0 d1) ds ht))))
+                              (le-cast-l
+                                (plus (times (minus (times ns d0) (times n0 ds)) d1) (times (times n0 ds) d1))
+                                (times (times ns d0) d1) (times (times ns d0) d1)
+                                (eq-trans Nat
+                                  (plus (times (minus (times ns d0) (times n0 ds)) d1) (times (times n0 ds) d1))
+                                  (times (plus (minus (times ns d0) (times n0 ds)) (times n0 ds)) d1)
+                                  (times (times ns d0) d1)
+                                  (sym Nat (times (plus (minus (times ns d0) (times n0 ds)) (times n0 ds)) d1)
+                                           (plus (times (minus (times ns d0) (times n0 ds)) d1) (times (times n0 ds) d1))
+                                           (times-dist-l (minus (times ns d0) (times n0 ds)) (times n0 ds) d1))
+                                  (cong Nat Nat (λ (z : Nat) → times z d1)
+                                    (plus (minus (times ns d0) (times n0 ds)) (times n0 ds)) (times ns d0)
+                                    (monus-inv (times ns d0) (times n0 ds) hs)))
+                                (le-refl (times (times ns d0) d1)))))))
+
+-- If a >= b, then a <= (a - b) + b (and in fact =).
+def leFr-sub-recover : evidence Π (+a : Fr) → Π (+b : Fr) →
+                                Π (_ : LeFr b a) →
+                                LeFr a (addFr (subFr a b) b) :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (xa : Fr) → Π (_ : LeFr b xa) → LeFr xa (addFr (subFr xa b) b))
+      | fr na da =>
+          (match b motive (λ (xb : Fr) → Π (_ : LeFr xb (fr na da)) → LeFr (fr na da) (addFr (subFr (fr na da) xb) xb))
+            | fr nb db => λ (hba : Le (times nb da) (times na db)) →
+                le-cast-l (times na (times (times da db) db))
+                  (times (times (times na db) db) da)
+                  (times (plus (times (minus (times na db) (times nb da)) db) (times nb (times da db))) da)
+                  (eq-trans Nat (times na (times (times da db) db))
+                    (times (times na (times da db)) db)
+                    (times (times (times na db) db) da)
+                    (sym Nat (times (times na (times da db)) db) (times na (times (times da db) db))
+                      (times-assoc na (times da db) db))
+                    (eq-trans Nat (times (times na (times da db)) db)
+                      (times (times (times na db) da) db)
+                      (times (times (times na db) db) da)
+                      (cong Nat Nat (λ (z : Nat) → times z db)
+                        (times na (times da db)) (times (times na db) da)
+                        (eq-trans Nat (times na (times da db)) (times na (times db da)) (times (times na db) da)
+                          (cong Nat Nat (λ (z : Nat) → times na z) (times da db) (times db da) (times-comm da db))
+                          (sym Nat (times (times na db) da) (times na (times db da)) (times-assoc na db da))))
+                      (mul-right-comm (times na db) da db)))
+                  (times-mono-l (times (times na db) db)
+                    (plus (times (minus (times na db) (times nb da)) db) (times nb (times da db))) da
+                    (le-cast-r (times (times na db) db)
+                      (plus (times (minus (times na db) (times nb da)) db) (times (times nb da) db))
+                      (plus (times (minus (times na db) (times nb da)) db) (times nb (times da db)))
+                      (cong Nat Nat (λ (z : Nat) → plus (times (minus (times na db) (times nb da)) db) z)
+                        (times (times nb da) db) (times nb (times da db)) (times-assoc nb da db))
+                      (le-cast-l (times (times na db) db)
+                        (times (plus (minus (times na db) (times nb da)) (times nb da)) db)
+                        (plus (times (minus (times na db) (times nb da)) db) (times (times nb da) db))
+                        (cong Nat Nat (λ (z : Nat) → times z db) (times na db)
+                          (plus (minus (times na db) (times nb da)) (times nb da))
+                          (sym Nat (plus (minus (times na db) (times nb da)) (times nb da)) (times na db)
+                            (monus-inv (times na db) (times nb da) hba)))
+                        (le-cast-l
+                          (times (plus (minus (times na db) (times nb da)) (times nb da)) db)
+                          (plus (times (minus (times na db) (times nb da)) db) (times (times nb da) db))
+                          (plus (times (minus (times na db) (times nb da)) db) (times (times nb da) db))
+                          (times-dist-l (minus (times na db) (times nb da)) (times nb da) db)
+                          (le-refl (plus (times (minus (times na db) (times nb da)) db) (times (times nb da) db))))))))
+
+-- subFr a (subFr a b) <= b (used for bracket width = term).
+def leFr-sub-sub-eq : evidence Π (+a : Fr) → Π (+b : Fr) →
+                               Π (_ : LeFr b a) →
+                               LeFr (subFr a (subFr a b)) b :=
+  λ (+a : Fr) → λ (+b : Fr) →
+    match a motive (λ (xa : Fr) → Π (_ : LeFr b xa) → LeFr (subFr xa (subFr xa b)) b)
+      | fr na da =>
+          (match b motive (λ (xb : Fr) → Π (_ : LeFr xb (fr na da)) → LeFr (subFr (fr na da) (subFr (fr na da) xb)) xb)
+            | fr nb db => λ (hba : Le (times nb da) (times na db)) →
+                let (hba1, hba2) = le-copy-nat (times nb da) (times na db) hba in
+                le-cast-l
+                  (times (minus (times na (times da db)) (times (minus (times na db) (times nb da)) da)) db)
+                  (times (times (times nb da) da) db)
+                  (times nb (times da (times da db)))
+                  (cong Nat Nat (λ (z : Nat) → times z db)
+                    (minus (times na (times da db)) (times (minus (times na db) (times nb da)) da))
+                    (times (times nb da) da)
+                    (eq-trans Nat
+                      (minus (times na (times da db)) (times (minus (times na db) (times nb da)) da))
+                      (minus (times (times na db) da) (times (minus (times na db) (times nb da)) da))
+                      (times (times nb da) da)
+                      (cong Nat Nat (λ (z : Nat) → minus z (times (minus (times na db) (times nb da)) da))
+                        (times na (times da db)) (times (times na db) da)
+                        (eq-trans Nat (times na (times da db)) (times na (times db da)) (times (times na db) da)
+                          (cong Nat Nat (λ (z : Nat) → times na z) (times da db) (times db da) (times-comm da db))
+                          (sym Nat (times (times na db) da) (times na (times db da)) (times-assoc na db da))))
+                      (eq-trans Nat
+                        (minus (times (times na db) da) (times (minus (times na db) (times nb da)) da))
+                        (times (minus (times na db) (minus (times na db) (times nb da))) da)
+                        (times (times nb da) da)
+                        (sym Nat
+                          (times (minus (times na db) (minus (times na db) (times nb da))) da)
+                          (minus (times (times na db) da) (times (minus (times na db) (times nb da)) da))
+                          (minus-times-dist-l (times na db) (minus (times na db) (times nb da)) da
+                            (minus-le (times na db) (times nb da))))
+                        (cong Nat Nat (λ (z : Nat) → times z da)
+                          (minus (times na db) (minus (times na db) (times nb da))) (times nb da)
+                          (eq-trans Nat
+                            (minus (times na db) (minus (times na db) (times nb da)))
+                            (minus (plus (times nb da) (minus (times na db) (times nb da)))
+                                   (minus (times na db) (times nb da)))
+                            (times nb da)
+                            (cong Nat Nat (λ (z : Nat) → minus z (minus (times na db) (times nb da)))
+                              (times na db) (plus (times nb da) (minus (times na db) (times nb da)))
+                              (sym Nat (plus (times nb da) (minus (times na db) (times nb da))) (times na db)
+                                (eq-trans Nat (plus (times nb da) (minus (times na db) (times nb da)))
+                                  (plus (minus (times na db) (times nb da)) (times nb da)) (times na db)
+                                  (plus-comm (times nb da) (minus (times na db) (times nb da)))
+                                  (monus-inv (times na db) (times nb da) hba1))))
+                            (monus-plus (times nb da) (minus (times na db) (times nb da))))))))
+                  (le-cast-r (times (times (times nb da) da) db) (times nb (times (times da da) db))
+                    (times nb (times da (times da db)))
+                    (cong Nat Nat (λ (z : Nat) → times nb z) (times (times da da) db) (times da (times da db))
+                      (times-assoc da da db))
+                    (le-cast-l (times (times (times nb da) da) db) (times nb (times (times da da) db))
+                      (times nb (times (times da da) db))
+                      (eq-trans Nat (times (times (times nb da) da) db)
+                        (times (times nb (times da da)) db)
+                        (times nb (times (times da da) db))
+                        (cong Nat Nat (λ (z : Nat) → times z db) (times (times nb da) da) (times nb (times da da))
+                          (times-assoc nb da da))
+                        (times-assoc nb (times da da) db))
+                      (le-refl (times nb (times (times da da) db))))))
+
+-- ---------------------------------------------------------------------------
+-- 3. General Alternating Series Trap Lemma (Structural Descent on steps)
+-- ---------------------------------------------------------------------------
+
+data AltDir : Type where
+  dirAdd : AltDir
+  dirSub : AltDir
+
+def flipDir : run Π (d : AltDir) → AltDir :=
+  λ (d : AltDir) →
+    match d motive (λ _ → AltDir)
+      | dirAdd => dirSub
+      | dirSub => dirAdd
+
+def altFlipN : run Π (m : Nat) → Π (d : AltDir) → AltDir :=
+  λ (m : Nat) → λ (d : AltDir) →
+    match m motive (λ _ → AltDir)
+      | 0 => d
+      | suc m1 => altFlipN m1 (flipDir d)
+
+def altGo : run Π (steps : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+                Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) → Fr :=
+  λ (steps : Nat) →
+    match steps motive (λ _ → Π (dir : AltDir) → Π (+s : Fr) → Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) → Fr)
+      | 0 => λ (_ : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) → s
+      | suc st1 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+          (match dir motive (λ _ → Fr)
+            | dirAdd => altGo st1 dirSub (addFr s (t idx)) t (suc idx)
+            | dirSub => altGo st1 dirAdd (subFr s (t idx)) t (suc idx))
+
+def alt-split : evidence
+    Π (m : Nat) → Π (d : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+    Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+    {altGo (plus m d) dir s t idx
+     ≡ altGo d (altFlipN m dir) (altGo m dir s t idx) t (plus m idx) : Fr} :=
+  λ (m : Nat) →
+    match m motive (λ (i : Nat) →
+      Π (d : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+      Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+      {altGo (plus i d) dir s t idx
+       ≡ altGo d (altFlipN i dir) (altGo i dir s t idx) t (plus i idx) : Fr})
+      | 0 => λ (d : Nat) → λ (dir : AltDir) → λ (+s : Fr) →
+             λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) → refl
+      | suc m1 => λ (d : Nat) → λ (dir : AltDir) → λ (+s : Fr) →
+                  λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+          (match dir motive (λ (dr : AltDir) →
+             {altGo (suc (plus m1 d)) dr s t idx
+              ≡ altGo d (altFlipN (suc m1) dr) (altGo (suc m1) dr s t idx) t (suc (plus m1 idx)) : Fr})
+            | dirAdd =>
+                rewrite (sym Nat (plus m1 (suc idx)) (suc (plus m1 idx)) (plus_suc m1 idx))
+                  motive (λ z → {altGo (plus m1 d) dirSub (addFr s (t idx)) t (suc idx)
+                                 ≡ altGo d (altFlipN m1 dirSub) (altGo m1 dirSub (addFr s (t idx)) t (suc idx)) t z : Fr}) in
+                alt-split m1 d dirSub (addFr s (t idx)) t (suc idx)
+            | dirSub =>
+                rewrite (sym Nat (plus m1 (suc idx)) (suc (plus m1 idx)) (plus_suc m1 idx))
+                  motive (λ z → {altGo (plus m1 d) dirAdd (subFr s (t idx)) t (suc idx)
+                                 ≡ altGo d (altFlipN m1 dirAdd) (altGo m1 dirAdd (subFr s (t idx)) t (suc idx)) t z : Fr}) in
+                alt-split m1 d dirAdd (subFr s (t idx)) t (suc idx))
+
+def alt-pos : evidence
+    Π (steps : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+    Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+    Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    PosFr (altGo steps dir s t idx) :=
+  λ (steps : Nat) →
+    match steps motive (λ (k : Nat) →
+      Π (dir : AltDir) → Π (+s : Fr) → Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+      Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+      PosFr (altGo k dir s t idx))
+      | 0 => λ (_ : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+             λ (hs : PosFr s) → λ (+_ : Π (+j : Nat) → PosFr (t j)) → hs
+      | suc st1 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+                   λ (hs : PosFr s) → λ (+ht : Π (+j : Nat) → PosFr (t j)) →
+          (match dir motive (λ (dr : AltDir) → PosFr (altGo (suc st1) dr s t idx))
+            | dirAdd => alt-pos st1 dirSub (addFr s (t idx)) t (suc idx) (posFr-add s (t idx) hs (ht idx)) ht
+            | dirSub => alt-pos st1 dirAdd (subFr s (t idx)) t (suc idx) (posFr-sub s (t idx) hs (ht idx)) ht)
+
+def AltBound : spec Π (dir : AltDir) → Π (s : Fr) → Π (t0 : Fr) → Π (r : Fr) → Type :=
+  λ (dir : AltDir) → λ (s : Fr) → λ (t0 : Fr) → λ (r : Fr) →
+    match dir motive (λ _ → Type)
+      | dirAdd => LeFr s r × LeFr r (addFr s t0)
+      | dirSub => LeFr (subFr s t0) r × LeFr r s
+
+def AltReady : spec Π (dir : AltDir) → Π (s : Fr) → Π (t0 : Fr) → Type :=
+  λ (dir : AltDir) → λ (s : Fr) → λ (t0 : Fr) →
+    match dir motive (λ _ → Type)
+      | dirAdd => Unit
+      | dirSub => LeFr t0 s
+
+def alt-ready-next : evidence
+    Π (dir : AltDir) → Π (+s : Fr) → Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+    Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    Π (_ : AltReady dir s (t idx)) →
+    AltReady (flipDir dir)
+      (match dir motive (λ _ → Fr) | dirAdd => addFr s (t idx) | dirSub => subFr s (t idx))
+      (t (suc idx)) :=
+  λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+  λ (_ : PosFr s) → λ (+htp : Π (+j : Nat) → PosFr (t j)) →
+  λ (+hdec : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    match dir motive (λ (dr : AltDir) →
+      Π (_ : AltReady dr s (t idx)) →
+      AltReady (flipDir dr)
+        (match dr motive (λ _ → Fr) | dirAdd => addFr s (t idx) | dirSub => subFr s (t idx))
+        (t (suc idx)))
+      | dirAdd => λ (_ : Unit) →
+          leFr-trans (t (suc idx)) (t idx) (addFr s (t idx)) (htp idx)
+            (hdec idx) (leFr-add-r s (t idx))
+      | dirSub => λ (_ : LeFr (t idx) s) → tt
+
+def alt-ready-at : evidence
+    Π (m : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+    Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+    Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    Π (_ : AltReady dir s (t idx)) →
+    AltReady (altFlipN m dir) (altGo m dir s t idx) (t (plus m idx)) :=
+  λ (m : Nat) →
+    match m motive (λ (k : Nat) →
+      Π (dir : AltDir) → Π (+s : Fr) → Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+      Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+      Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+      Π (_ : AltReady dir s (t idx)) →
+      AltReady (altFlipN k dir) (altGo k dir s t idx) (t (plus k idx)))
+      | 0 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+             λ (_ : PosFr s) → λ (+_ : Π (+j : Nat) → PosFr (t j)) →
+             λ (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) → λ (hr : AltReady dir s (t idx)) → hr
+      | suc m1 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+                  λ (hs : PosFr s) → λ (+htp : Π (+j : Nat) → PosFr (t j)) →
+                  λ (+hdec : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+          (match dir motive (λ (dr : AltDir) →
+             Π (_ : AltReady dr s (t idx)) →
+             AltReady (altFlipN (suc m1) dr) (altGo (suc m1) dr s t idx) (t (suc (plus m1 idx))))
+            | dirAdd => λ (hr : Unit) →
+                rewrite (sym Nat (plus m1 (suc idx)) (suc (plus m1 idx)) (plus_suc m1 idx))
+                  motive (λ z → AltReady (altFlipN m1 dirSub) (altGo m1 dirSub (addFr s (t idx)) t (suc idx)) (t z)) in
+                alt-ready-at m1 dirSub (addFr s (t idx)) t (suc idx)
+                  (posFr-add s (t idx) hs (htp idx)) htp hdec
+                  (alt-ready-next dirAdd s t idx hs htp hdec hr)
+            | dirSub => λ (hr : LeFr (t idx) s) →
+                rewrite (sym Nat (plus m1 (suc idx)) (suc (plus m1 idx)) (plus_suc m1 idx))
+                  motive (λ z → AltReady (altFlipN m1 dirAdd) (altGo m1 dirAdd (subFr s (t idx)) t (suc idx)) (t z)) in
+                alt-ready-at m1 dirAdd (subFr s (t idx)) t (suc idx)
+                  (posFr-sub s (t idx) hs (htp idx)) htp hdec
+                  (alt-ready-next dirSub s t idx hs htp hdec hr))
+
+-- General Alternating Series Trap Theorem:
+-- Every future partial sum stays inside [s, s + t(idx)] (for dirAdd) or
+-- [s - t(idx), s] (for dirSub). Structural recursion on steps.
+def alt-trap : evidence
+    Π (steps : Nat) → Π (dir : AltDir) → Π (+s : Fr) →
+    Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+    Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    Π (_ : AltReady dir s (t idx)) →
+    AltBound dir s (t idx) (altGo steps dir s t idx) :=
+  λ (steps : Nat) →
+    match steps motive (λ (k : Nat) →
+      Π (dir : AltDir) → Π (+s : Fr) → Π (+t : Π (+j : Nat) → Fr) → Π (+idx : Nat) →
+      Π (_ : PosFr s) → Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+      Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+      Π (_ : AltReady dir s (t idx)) →
+      AltBound dir s (t idx) (altGo k dir s t idx))
+      | 0 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+             λ (_ : PosFr s) → λ (+_ : Π (+j : Nat) → PosFr (t j)) →
+             λ (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+          (match dir motive (λ (dr : AltDir) → Π (_ : AltReady dr s (t idx)) → AltBound dr s (t idx) s)
+            | dirAdd => λ (_ : Unit) → (leFr-refl s, leFr-add-l s (t idx))
+            | dirSub => λ (_ : LeFr (t idx) s) → (leFr-sub-le s (t idx), leFr-refl s))
+      | suc st1 => λ (dir : AltDir) → λ (+s : Fr) → λ (+t : Π (+j : Nat) → Fr) → λ (+idx : Nat) →
+                   λ (hs : PosFr s) → λ (+htp : Π (+j : Nat) → PosFr (t j)) →
+                   λ (+hdec : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+          (match dir motive (λ (dr : AltDir) →
+             Π (_ : AltReady dr s (t idx)) → AltBound dr s (t idx) (altGo (suc st1) dr s t idx))
+            | dirAdd => λ (_ : Unit) →
+                let (hlo, hhi) =
+                  alt-trap st1 dirSub (addFr s (t idx)) t (suc idx)
+                    (posFr-add s (t idx) hs (htp idx)) htp hdec
+                    (leFr-trans (t (suc idx)) (t idx) (addFr s (t idx)) (htp idx)
+                      (hdec idx) (leFr-add-r s (t idx))) in
+                (leFr-trans s (subFr (addFr s (t idx)) (t (suc idx)))
+                   (altGo st1 dirSub (addFr s (t idx)) t (suc idx))
+                   (posFr-sub (addFr s (t idx)) (t (suc idx)) (posFr-add s (t idx) hs (htp idx)) (htp (suc idx)))
+                   (leFr-add-sub-ge s (t idx) (t (suc idx)) (hdec idx)) hlo,
+                 hhi)
+            | dirSub => λ (hr : LeFr (t idx) s) →
+                let (hlo, hhi) =
+                  alt-trap st1 dirAdd (subFr s (t idx)) t (suc idx)
+                    (posFr-sub s (t idx) hs (htp idx)) htp hdec tt in
+                (hlo,
+                 leFr-trans (altGo st1 dirAdd (subFr s (t idx)) t (suc idx))
+                   (addFr (subFr s (t idx)) (t (suc idx))) s
+                   (posFr-add (subFr s (t idx)) (t (suc idx)) (posFr-sub s (t idx) hs (htp idx)) (htp (suc idx)))
+                   hhi (leFr-sub-add-le s (t idx) (t (suc idx)) hr (hdec idx))))
+
+-- Symmetric two-sided distance bound from AltBound:
+-- s <= r + t0 and r <= s + t0, regardless of direction dir.
+def alt-trap-sym : evidence
+    Π (dir : AltDir) → Π (+s : Fr) → Π (+t0 : Fr) → Π (+r : Fr) →
+    Π (_ : PosFr s) → Π (_ : PosFr t0) → Π (_ : PosFr r) →
+    Π (_ : AltReady dir s t0) →
+    Π (_ : AltBound dir s t0 r) →
+    LeFr s (addFr r t0) × LeFr r (addFr s t0) :=
+  λ (dir : AltDir) → λ (+s : Fr) → λ (+t0 : Fr) → λ (+r : Fr) →
+  λ (hs : PosFr s) → λ (ht0 : PosFr t0) → λ (hrp : PosFr r) →
+    match dir motive (λ (dr : AltDir) →
+      Π (_ : AltReady dr s t0) → Π (_ : AltBound dr s t0 r) →
+      LeFr s (addFr r t0) × LeFr r (addFr s t0))
+      | dirAdd => λ (_ : Unit) → λ (hb : LeFr s r × LeFr r (addFr s t0)) →
+          let (hlo, hhi) = hb in
+          (leFr-trans s r (addFr r t0) hrp hlo (leFr-add-l r t0), hhi)
+      | dirSub => λ (hready : LeFr t0 s) → λ (hb : LeFr (subFr s t0) r × LeFr r s) →
+          let (hlo, hhi) = hb in
+          (leFr-trans s (addFr (subFr s t0) t0) (addFr r t0)
+             (posFr-add (subFr s t0) t0 (posFr-sub s t0 hs ht0) ht0)
+             (leFr-sub-recover s t0 hready)
+             (leFr-add-mono-l (subFr s t0) r t0 hlo),
+           leFr-trans r s (addFr s t0) hs hhi (leFr-add-l s t0))
+
+-- ---------------------------------------------------------------------------
+-- 4. Constructive cos and sin Taylor Terms, Partial Sums, and Enclosures
+-- ---------------------------------------------------------------------------
+
+def cosTerm : run Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Fr :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    fr (powNat xn (dbl j)) (times (powNat (suc xd) (dbl j)) (fact (dbl j)))
+
+def sinTerm : run Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Fr :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    fr (powNat xn (suc (dbl j))) (times (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j))))
+
+def cosTerm-pos : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → PosFr (cosTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    times-pos (powNat (suc xd) (dbl j)) (fact (dbl j))
+      (powNat-pos (suc xd) (dbl j) tt) (fact-pos (dbl j))
+
+def sinTerm-pos : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → PosFr (sinTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    times-pos (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j)))
+      (powNat-pos (suc xd) (suc (dbl j)) tt) (fact-pos (suc (dbl j)))
+
+def powNat-step2 : evidence Π (+a : Nat) → Π (+k : Nat) →
+                            {powNat a (suc (suc k)) ≡ times (times a a) (powNat a k) : Nat} :=
+  λ (+a : Nat) → λ (+k : Nat) →
+    sym Nat (times (times a a) (powNat a k)) (times a (times a (powNat a k))) (times-assoc a a (powNat a k))
+
+def fact-step2 : evidence Π (+k : Nat) →
+                          {fact (suc (suc k)) ≡ times (times (suc (suc k)) (suc k)) (fact k) : Nat} :=
+  λ (+k : Nat) →
+    sym Nat (times (times (suc (suc k)) (suc k)) (fact k))
+            (times (suc (suc k)) (times (suc k) (fact k)))
+            (times-assoc (suc (suc k)) (suc k) (fact k))
+
+def two-le-step-mul : evidence Π (+k : Nat) → Le 2 (times (suc (suc k)) (suc k)) :=
+  λ (+k : Nat) →
+    le-cast-l 2 (times 2 (suc 0)) (times (suc (suc k)) (suc k)) refl
+      (times-mono-both 2 (suc (suc k)) (suc 0) (suc k) tt tt)
+
+-- 2 * (x^(k+2) / (d^(k+2) * (k+2)!)) <= x^k / (d^k * k!) whenever x <= d.
+def taylor-step2-halves : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+k : Nat) →
+    Π (_ : Le xn (suc xd)) →
+    Le (times (dbl (powNat xn (suc (suc k)))) (times (powNat (suc xd) k) (fact k)))
+       (times (powNat xn k) (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k))))) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+k : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+    le-cast-l
+      (times (dbl (powNat xn (suc (suc k)))) (times (powNat (suc xd) k) (fact k)))
+      (times (times 2 (times xn xn)) (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+      (times (powNat xn k) (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k)))))
+      (eq-trans Nat
+        (times (dbl (powNat xn (suc (suc k)))) (times (powNat (suc xd) k) (fact k)))
+        (times (times 2 (powNat xn (suc (suc k)))) (times (powNat (suc xd) k) (fact k)))
+        (times (times 2 (times xn xn)) (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+        (cong Nat Nat (λ (z : Nat) → times z (times (powNat (suc xd) k) (fact k)))
+          (dbl (powNat xn (suc (suc k)))) (times 2 (powNat xn (suc (suc k))))
+          (sym Nat (times 2 (powNat xn (suc (suc k)))) (dbl (powNat xn (suc (suc k))))
+            (eq-trans Nat (times 2 (powNat xn (suc (suc k))))
+              (plus (powNat xn (suc (suc k))) (times (suc 0) (powNat xn (suc (suc k)))))
+              (dbl (powNat xn (suc (suc k))))
+              (times-suc-l (suc 0) (powNat xn (suc (suc k))))
+              (cong Nat Nat (λ (z : Nat) → plus (powNat xn (suc (suc k))) z)
+                (times (suc 0) (powNat xn (suc (suc k)))) (powNat xn (suc (suc k)))
+                (times-one-l (powNat xn (suc (suc k))))))))
+        (eq-trans Nat
+          (times (times 2 (powNat xn (suc (suc k)))) (times (powNat (suc xd) k) (fact k)))
+          (times (times (times 2 (times xn xn)) (powNat xn k)) (times (powNat (suc xd) k) (fact k)))
+          (times (times 2 (times xn xn)) (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+          (cong Nat Nat (λ (z : Nat) → times z (times (powNat (suc xd) k) (fact k)))
+            (times 2 (powNat xn (suc (suc k)))) (times (times 2 (times xn xn)) (powNat xn k))
+            (eq-trans Nat (times 2 (powNat xn (suc (suc k))))
+              (times 2 (times (times xn xn) (powNat xn k)))
+              (times (times 2 (times xn xn)) (powNat xn k))
+              (cong Nat Nat (λ (z : Nat) → times 2 z) (powNat xn (suc (suc k))) (times (times xn xn) (powNat xn k))
+                (powNat-step2 xn k))
+              (sym Nat (times (times 2 (times xn xn)) (powNat xn k))
+                       (times 2 (times (times xn xn) (powNat xn k)))
+                       (times-assoc 2 (times xn xn) (powNat xn k)))))
+          (times-assoc (times 2 (times xn xn)) (powNat xn k) (times (powNat (suc xd) k) (fact k)))))
+      (le-cast-r
+        (times (times 2 (times xn xn)) (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+        (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+               (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+        (times (powNat xn k) (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k)))))
+        (eq-trans Nat
+          (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+                 (times (powNat xn k) (times (powNat (suc xd) k) (fact k))))
+          (times (powNat xn k)
+                 (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+                        (times (powNat (suc xd) k) (fact k))))
+          (times (powNat xn k) (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k)))))
+          (times-comm-mid
+            (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+            (powNat xn k)
+            (times (powNat (suc xd) k) (fact k)))
+          (cong Nat Nat (λ (z : Nat) → times (powNat xn k) z)
+            (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+                   (times (powNat (suc xd) k) (fact k)))
+            (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k))))
+            (eq-trans Nat
+              (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+                     (times (powNat (suc xd) k) (fact k)))
+              (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k))
+                     (times (times (suc (suc k)) (suc k)) (fact k)))
+              (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k))))
+              (eq-trans Nat
+                (times (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+                       (times (powNat (suc xd) k) (fact k)))
+                (times (times (suc (suc k)) (suc k))
+                       (times (times (suc xd) (suc xd)) (times (powNat (suc xd) k) (fact k))))
+                (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k))
+                       (times (times (suc (suc k)) (suc k)) (fact k)))
+                (times-assoc (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd))
+                  (times (powNat (suc xd) k) (fact k)))
+                (eq-trans Nat
+                  (times (times (suc (suc k)) (suc k))
+                         (times (times (suc xd) (suc xd)) (times (powNat (suc xd) k) (fact k))))
+                  (times (times (suc (suc k)) (suc k))
+                         (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k)) (fact k)))
+                  (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k))
+                         (times (times (suc (suc k)) (suc k)) (fact k)))
+                  (cong Nat Nat (λ (z : Nat) → times (times (suc (suc k)) (suc k)) z)
+                    (times (times (suc xd) (suc xd)) (times (powNat (suc xd) k) (fact k)))
+                    (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k)) (fact k))
+                    (sym Nat (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k)) (fact k))
+                             (times (times (suc xd) (suc xd)) (times (powNat (suc xd) k) (fact k)))
+                             (times-assoc (times (suc xd) (suc xd)) (powNat (suc xd) k) (fact k))))
+                  (times-comm-mid (times (suc (suc k)) (suc k))
+                    (times (times (suc xd) (suc xd)) (powNat (suc xd) k)) (fact k))))
+              (eq-trans Nat
+                (times (times (times (suc xd) (suc xd)) (powNat (suc xd) k))
+                       (times (times (suc (suc k)) (suc k)) (fact k)))
+                (times (powNat (suc xd) (suc (suc k)))
+                       (times (times (suc (suc k)) (suc k)) (fact k)))
+                (times (powNat (suc xd) (suc (suc k))) (fact (suc (suc k))))
+                (cong Nat Nat (λ (z : Nat) → times z (times (times (suc (suc k)) (suc k)) (fact k)))
+                  (times (times (suc xd) (suc xd)) (powNat (suc xd) k)) (powNat (suc xd) (suc (suc k)))
+                  (sym Nat (powNat (suc xd) (suc (suc k))) (times (times (suc xd) (suc xd)) (powNat (suc xd) k))
+                    (powNat-step2 (suc xd) k)))
+                (cong Nat Nat (λ (z : Nat) → times (powNat (suc xd) (suc (suc k))) z)
+                  (times (times (suc (suc k)) (suc k)) (fact k)) (fact (suc (suc k)))
+                  (sym Nat (fact (suc (suc k))) (times (times (suc (suc k)) (suc k)) (fact k))
+                    (fact-step2 k)))))))
+        (times-mono-l
+          (times 2 (times xn xn))
+          (times (times (suc (suc k)) (suc k)) (times (suc xd) (suc xd)))
+          (times (powNat xn k) (times (powNat (suc xd) k) (fact k)))
+          (times-mono-both 2 (times (suc (suc k)) (suc k)) (times xn xn) (times (suc xd) (suc xd))
+            (two-le-step-mul k)
+            (times-mono-both xn (suc xd) xn (suc xd) hx1 hx2))))
+
+def cos-term-halves : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (fr (dbl (powNat xn (dbl (suc j)))) (times (powNat (suc xd) (dbl (suc j))) (fact (dbl (suc j)))))
+         (cosTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) → λ (hx : Le xn (suc xd)) →
+    rewrite (dbl-suc j)
+      motive (λ z → Le (times (dbl (powNat xn z)) (times (powNat (suc xd) (dbl j)) (fact (dbl j))))
+                       (times (powNat xn (dbl j)) (times (powNat (suc xd) z) (fact z)))) in
+    taylor-step2-halves xn xd (dbl j) hx
+
+def sin-term-halves : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (fr (dbl (powNat xn (suc (dbl (suc j))))) (times (powNat (suc xd) (suc (dbl (suc j)))) (fact (suc (dbl (suc j))))))
+         (sinTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) → λ (hx : Le xn (suc xd)) →
+    rewrite (dbl-suc j)
+      motive (λ z → Le (times (dbl (powNat xn (suc z))) (times (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j)))))
+                       (times (powNat xn (suc (dbl j))) (times (powNat (suc xd) (suc z)) (fact (suc z))))) in
+    taylor-step2-halves xn xd (suc (dbl j)) hx
+
+def cos-term-dec : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+                            LeFr (cosTerm xn xd (suc j)) (cosTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) → λ (hx : Le xn (suc xd)) →
+    le-trans
+      (times (powNat xn (dbl (suc j))) (times (powNat (suc xd) (dbl j)) (fact (dbl j))))
+      (times (dbl (powNat xn (dbl (suc j)))) (times (powNat (suc xd) (dbl j)) (fact (dbl j))))
+      (times (powNat xn (dbl j)) (times (powNat (suc xd) (dbl (suc j))) (fact (dbl (suc j)))))
+      (times-mono-l (powNat xn (dbl (suc j))) (dbl (powNat xn (dbl (suc j))))
+        (times (powNat (suc xd) (dbl j)) (fact (dbl j)))
+        (le-plus-l (powNat xn (dbl (suc j))) (powNat xn (dbl (suc j)))))
+      (cos-term-halves xn xd j hx)
+
+def sin-term-dec : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+                            LeFr (sinTerm xn xd (suc j)) (sinTerm xn xd j) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) → λ (hx : Le xn (suc xd)) →
+    le-trans
+      (times (powNat xn (suc (dbl (suc j)))) (times (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j)))))
+      (times (dbl (powNat xn (suc (dbl (suc j))))) (times (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j)))))
+      (times (powNat xn (suc (dbl j))) (times (powNat (suc xd) (suc (dbl (suc j)))) (fact (suc (dbl (suc j))))))
+      (times-mono-l (powNat xn (suc (dbl (suc j)))) (dbl (powNat xn (suc (dbl (suc j)))))
+        (times (powNat (suc xd) (suc (dbl j))) (fact (suc (dbl j))))
+        (le-plus-l (powNat xn (suc (dbl (suc j)))) (powNat xn (suc (dbl (suc j))))))
+      (sin-term-halves xn xd j hx)
+
+-- From 2 * (a/b) <= c/d and c/d <= 1/2^j, derive a/b <= 1/2^(j+1).
+def half-step-pow : evidence
+    Π (+a : Nat) → Π (+b : Nat) → Π (+c : Nat) → Π (+d : Nat) → Π (+j : Nat) →
+    Π (_ : Le (suc 0) d) →
+    Π (_ : Le (times (dbl a) d) (times c b)) →
+    Π (_ : Le (times c (sh (suc 0) j)) (times (suc 0) d)) →
+    Le (times a (sh (suc 0) (suc j))) (times (suc 0) b) :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+c : Nat) → λ (+d : Nat) → λ (+j : Nat) →
+  λ (hd : Le (suc 0) d) →
+  λ (hh : Le (times (dbl a) d) (times c b)) →
+  λ (ih : Le (times c (sh (suc 0) j)) (times (suc 0) d)) →
+    cancel-pos d hd (times a (sh (suc 0) (suc j))) (times (suc 0) b)
+      (le-cast-l (times d (times a (sh (suc 0) (suc j))))
+        (times (times (dbl a) d) (sh (suc 0) j))
+        (times d (times (suc 0) b))
+        (eq-trans Nat (times d (times a (sh (suc 0) (suc j))))
+          (times (times a (dbl (sh (suc 0) j))) d)
+          (times (times (dbl a) d) (sh (suc 0) j))
+          (times-comm d (times a (dbl (sh (suc 0) j))))
+          (eq-trans Nat (times (times a (dbl (sh (suc 0) j))) d)
+            (times (times (dbl a) (sh (suc 0) j)) d)
+            (times (times (dbl a) d) (sh (suc 0) j))
+            (cong Nat Nat (λ (z : Nat) → times z d)
+              (times a (dbl (sh (suc 0) j))) (times (dbl a) (sh (suc 0) j))
+              (eq-trans Nat (times a (plus (sh (suc 0) j) (sh (suc 0) j)))
+                (plus (times a (sh (suc 0) j)) (times a (sh (suc 0) j)))
+                (times (plus a a) (sh (suc 0) j))
+                (times-dist a (sh (suc 0) j) (sh (suc 0) j))
+                (sym Nat (times (plus a a) (sh (suc 0) j))
+                         (plus (times a (sh (suc 0) j)) (times a (sh (suc 0) j)))
+                         (times-dist-l a a (sh (suc 0) j)))))
+            (mul-right-comm (dbl a) (sh (suc 0) j) d)))
+        (le-trans (times (times (dbl a) d) (sh (suc 0) j))
+          (times (times c b) (sh (suc 0) j))
+          (times d (times (suc 0) b))
+          (times-mono-l (times (dbl a) d) (times c b) (sh (suc 0) j) hh)
+          (le-cast-l (times (times c b) (sh (suc 0) j))
+            (times (times c (sh (suc 0) j)) b)
+            (times d (times (suc 0) b))
+            (mul-right-comm c b (sh (suc 0) j))
+            (le-cast-r (times (times c (sh (suc 0) j)) b)
+              (times (times (suc 0) d) b)
+              (times d (times (suc 0) b))
+              (eq-trans Nat (times (times (suc 0) d) b) (times d b) (times d (times (suc 0) b))
+                (cong Nat Nat (λ (z : Nat) → times z b) (times (suc 0) d) d (times-one-l d))
+                (cong Nat Nat (λ (z : Nat) → times d z) b (times (suc 0) b) (sym Nat (times (suc 0) b) b (times-one-l b))))
+              (times-mono-l (times c (sh (suc 0) j)) (times (suc 0) d) b ih)))))
+
+def cos-term-le-powHalf : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (cosTerm xn xd j) (fr (suc 0) (sh (suc 0) j)) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    match j motive (λ (i : Nat) → Π (_ : Le xn (suc xd)) → LeFr (cosTerm xn xd i) (fr (suc 0) (sh (suc 0) i)))
+      | 0 => λ (_ : Le xn (suc xd)) → tt
+      | suc j1 => λ (hx : Le xn (suc xd)) →
+          let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+          half-step-pow
+            (powNat xn (dbl (suc j1))) (times (powNat (suc xd) (dbl (suc j1))) (fact (dbl (suc j1))))
+            (powNat xn (dbl j1)) (times (powNat (suc xd) (dbl j1)) (fact (dbl j1)))
+            j1
+            (cosTerm-pos xn xd j1)
+            (cos-term-halves xn xd j1 hx1)
+            (cos-term-le-powHalf xn xd j1 hx2)
+
+def sin-term-le-powHalf : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+j : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (sinTerm xn xd j) (fr (suc 0) (sh (suc 0) j)) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+j : Nat) →
+    match j motive (λ (i : Nat) → Π (_ : Le xn (suc xd)) → LeFr (sinTerm xn xd i) (fr (suc 0) (sh (suc 0) i)))
+      | 0 => λ (hx : Le xn (suc xd)) →
+          le-cast-l (times (times xn (suc 0)) (suc 0)) xn (times (suc 0) (times (times (suc xd) (suc 0)) (suc 0)))
+            (eq-trans Nat (times (times xn (suc 0)) (suc 0)) (times xn (suc 0)) xn
+              (times-one (times xn (suc 0))) (times-one xn))
+            (le-cast-r xn (suc xd) (times (suc 0) (times (times (suc xd) (suc 0)) (suc 0)))
+              (sym Nat (times (suc 0) (times (times (suc xd) (suc 0)) (suc 0))) (suc xd)
+                (eq-trans Nat (times (suc 0) (times (times (suc xd) (suc 0)) (suc 0)))
+                  (times (times (suc xd) (suc 0)) (suc 0)) (suc xd)
+                  (times-one-l (times (times (suc xd) (suc 0)) (suc 0)))
+                  (eq-trans Nat (times (times (suc xd) (suc 0)) (suc 0)) (times (suc xd) (suc 0)) (suc xd)
+                    (times-one (times (suc xd) (suc 0))) (times-one (suc xd)))))
+              hx)
+      | suc j1 => λ (hx : Le xn (suc xd)) →
+          let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+          half-step-pow
+            (powNat xn (suc (dbl (suc j1)))) (times (powNat (suc xd) (suc (dbl (suc j1)))) (fact (suc (dbl (suc j1)))))
+            (powNat xn (suc (dbl j1))) (times (powNat (suc xd) (suc (dbl j1))) (fact (suc (dbl j1))))
+            j1
+            (sinTerm-pos xn xd j1)
+            (sin-term-halves xn xd j1 hx1)
+            (sin-term-le-powHalf xn xd j1 hx2)
+
+-- Partial sums of cos(xn/(suc xd)) and sin(xn/(suc xd)) through index n.
+-- n = 0: 1 (cos), x (sin)
+-- n = 1: 1 - x^2/2 (cos), x - x^3/6 (sin)
+-- n = 2: 1 - x^2/2 + x^4/24 (cos), x - x^3/6 + x^5/120 (sin)
+def cosSum : run Π (n : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (n : Nat) → λ (+xn : Nat) → λ (+xd : Nat) →
+    altGo n dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1
+
+def sinSum : run Π (n : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (n : Nat) → λ (+xn : Nat) → λ (+xd : Nat) →
+    altGo n dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1
+
+def cosSum-pos : evidence Π (n : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → PosFr (cosSum n xn xd) :=
+  λ (n : Nat) → λ (+xn : Nat) → λ (+xd : Nat) →
+    alt-pos n dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1
+      (cosTerm-pos xn xd 0) (λ (+j : Nat) → cosTerm-pos xn xd j)
+
+def sinSum-pos : evidence Π (n : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → PosFr (sinSum n xn xd) :=
+  λ (n : Nat) → λ (+xn : Nat) → λ (+xd : Nat) →
+    alt-pos n dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1
+      (sinTerm-pos xn xd 0) (λ (+j : Nat) → sinTerm-pos xn xd j)
+
+-- Proved Lagrange remainder brackets for EVERY future partial sum (all d : Nat):
+--   1 - x^2/2 <= cosSum (suc d) x <= (1 - x^2/2) + x^4/24
+--   x - x^3/6 <= sinSum (suc d) x <= (x - x^3/6) + x^5/120
+def cos-taylor2-bracket : evidence
+    Π (d : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (cosSum 1 xn xd) (cosSum (suc d) xn xd) ×
+    LeFr (cosSum (suc d) xn xd) (addFr (cosSum 1 xn xd) (cosTerm xn xd 2)) :=
+  λ (d : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    alt-trap d dirAdd (subFr (cosTerm xn xd 0) (cosTerm xn xd 1))
+      (λ (+j : Nat) → cosTerm xn xd j) 2
+      (posFr-sub (cosTerm xn xd 0) (cosTerm xn xd 1) (cosTerm-pos xn xd 0) (cosTerm-pos xn xd 1))
+      (λ (+j : Nat) → cosTerm-pos xn xd j)
+      (λ (+j : Nat) → cos-term-dec xn xd j hx)
+      tt
+
+def sin-taylor3-bracket : evidence
+    Π (d : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (sinSum 1 xn xd) (sinSum (suc d) xn xd) ×
+    LeFr (sinSum (suc d) xn xd) (addFr (sinSum 1 xn xd) (sinTerm xn xd 2)) :=
+  λ (d : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    alt-trap d dirAdd (subFr (sinTerm xn xd 0) (sinTerm xn xd 1))
+      (λ (+j : Nat) → sinTerm xn xd j) 2
+      (posFr-sub (sinTerm xn xd 0) (sinTerm xn xd 1) (sinTerm-pos xn xd 0) (sinTerm-pos xn xd 1))
+      (λ (+j : Nat) → sinTerm-pos xn xd j)
+      (λ (+j : Nat) → sin-term-dec xn xd j hx)
+      tt
+
+-- Alternating parity for even/odd indices.
+def altFlipN-dbl : evidence Π (k : Nat) → Π (dir : AltDir) → {altFlipN (dbl k) dir ≡ dir : AltDir} :=
+  λ (k : Nat) →
+    match k motive (λ (i : Nat) → Π (dir : AltDir) → {altFlipN (dbl i) dir ≡ dir : AltDir})
+      | 0 => λ (_ : AltDir) → refl
+      | suc k1 => λ (dir : AltDir) →
+          rewrite (dbl-suc k1) motive (λ z → {altFlipN z dir ≡ dir : AltDir}) in
+          (match dir motive (λ (dr : AltDir) → {altFlipN (dbl k1) (flipDir (flipDir dr)) ≡ dr : AltDir})
+            | dirAdd => altFlipN-dbl k1 dirAdd
+            | dirSub => altFlipN-dbl k1 dirSub)
+
+def altFlipN-suc-dbl : evidence Π (k : Nat) → Π (dir : AltDir) → {altFlipN (suc (dbl k)) dir ≡ flipDir dir : AltDir} :=
+  λ (k : Nat) → λ (dir : AltDir) →
+    altFlipN-dbl k (flipDir dir)
+
+-- Refinable rational brackets for cos and sin:
+-- cosBelow k = cosSum (2k+1) <= cos(x) <= cosSum (2k) = cosAbove k.
+def cosBelow : run Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → cosSum (suc (dbl k)) xn xd
+
+def cosAbove : run Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → cosSum (dbl k) xn xd
+
+def sinBelow : run Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → sinSum (suc (dbl k)) xn xd
+
+def sinAbove : run Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Fr :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → sinSum (dbl k) xn xd
+
+-- Signed interval enclosures cosAt (even) and sinAt (odd) over Rq and Iv.
+def cosAt : run Π (+k : Nat) → Π (+x : Rq) → Iv :=
+  λ (+k : Nat) → λ (+x : Rq) →
+    match x motive (λ _ → Iv)
+      | rq _ xn xd =>
+          let (xn1, xn2) = copyNat xn in
+          let (xd1, xd2) = copyNat xd in
+          iv (frRq (cosBelow k xn1 xd1)) (frRq (cosAbove k xn2 xd2))
+
+def sinAt : run Π (+k : Nat) → Π (+x : Rq) → Iv :=
+  λ (+k : Nat) → λ (+x : Rq) →
+    match x motive (λ _ → Iv)
+      | rq s xn xd =>
+          let (xn1, xn2) = copyNat xn in
+          let (xd1, xd2) = copyNat xd in
+          (match s motive (λ _ → Iv)
+            | posS => iv (frRq (sinBelow k xn1 xd1)) (frRq (sinAbove k xn2 xd2))
+            | negS => negIv (iv (frRq (sinBelow k xn1 xd1)) (frRq (sinAbove k xn2 xd2))))
+
+-- Every partial sum at or after 2k+1 stays inside [cosBelow k, cosAbove k].
+def cos-tail-in-bracket : evidence
+    Π (+k : Nat) → Π (d : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (cosBelow k xn xd) (cosSum (plus (suc (dbl k)) d) xn xd) ×
+    LeFr (cosSum (plus (suc (dbl k)) d) xn xd) (cosAbove k xn xd) :=
+  λ (+k : Nat) → λ (d : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hlo, hhi) =
+      rewrite (sym Nat (plus (dbl k) (suc d)) (suc (plus (dbl k) d)) (plus_suc (dbl k) d))
+        motive (λ z → LeFr (subFr (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))) (cosSum z xn xd) ×
+                      LeFr (cosSum z xn xd) (cosAbove k xn xd)) in
+      rewrite (alt-split (dbl k) (suc d) dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1)
+        motive (λ z → LeFr (subFr (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))) z ×
+                      LeFr z (cosAbove k xn xd)) in
+      rewrite (altFlipN-dbl k dirSub)
+        motive (λ dr → AltBound dirSub (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))
+                         (altGo (suc d) dr (cosAbove k xn xd) (λ (+j : Nat) → cosTerm xn xd j) (plus (dbl k) 1))) in
+      alt-trap (suc d) dirSub (cosAbove k xn xd) (λ (+j : Nat) → cosTerm xn xd j) (plus (dbl k) 1)
+        (cosSum-pos (dbl k) xn xd)
+        (λ (+j : Nat) → cosTerm-pos xn xd j)
+        (λ (+j : Nat) → cos-term-dec xn xd j hx)
+        (rewrite (sym AltDir (altFlipN (dbl k) dirSub) dirSub (altFlipN-dbl k dirSub))
+           motive (λ dr → AltReady dr (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))) in
+         alt-ready-at (dbl k) dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1
+           (cosTerm-pos xn xd 0)
+           (λ (+j : Nat) → cosTerm-pos xn xd j)
+           (λ (+j : Nat) → cos-term-dec xn xd j hx)
+           (cos-term-dec xn xd 0 hx)) in
+    (rewrite (sym Nat (plus (dbl k) 1) (suc (dbl k)) (plus-one (dbl k)))
+       motive (λ z → LeFr (cosSum z xn xd) (cosSum (plus (suc (dbl k)) d) xn xd)) in
+     rewrite (alt-split (dbl k) 1 dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1)
+       motive (λ z → LeFr z (cosSum (plus (suc (dbl k)) d) xn xd)) in
+     rewrite (altFlipN-dbl k dirSub)
+       motive (λ dr → LeFr (altGo 1 dr (cosAbove k xn xd) (λ (+j : Nat) → cosTerm xn xd j) (plus (dbl k) 1))
+                           (cosSum (plus (suc (dbl k)) d) xn xd)) in
+     hlo,
+     hhi)
+
+def sin-tail-in-bracket : evidence
+    Π (+k : Nat) → Π (d : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (sinBelow k xn xd) (sinSum (plus (suc (dbl k)) d) xn xd) ×
+    LeFr (sinSum (plus (suc (dbl k)) d) xn xd) (sinAbove k xn xd) :=
+  λ (+k : Nat) → λ (d : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hlo, hhi) =
+      rewrite (sym Nat (plus (dbl k) (suc d)) (suc (plus (dbl k) d)) (plus_suc (dbl k) d))
+        motive (λ z → LeFr (subFr (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))) (sinSum z xn xd) ×
+                      LeFr (sinSum z xn xd) (sinAbove k xn xd)) in
+      rewrite (alt-split (dbl k) (suc d) dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1)
+        motive (λ z → LeFr (subFr (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))) z ×
+                      LeFr z (sinAbove k xn xd)) in
+      rewrite (altFlipN-dbl k dirSub)
+        motive (λ dr → AltBound dirSub (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))
+                         (altGo (suc d) dr (sinAbove k xn xd) (λ (+j : Nat) → sinTerm xn xd j) (plus (dbl k) 1))) in
+      alt-trap (suc d) dirSub (sinAbove k xn xd) (λ (+j : Nat) → sinTerm xn xd j) (plus (dbl k) 1)
+        (sinSum-pos (dbl k) xn xd)
+        (λ (+j : Nat) → sinTerm-pos xn xd j)
+        (λ (+j : Nat) → sin-term-dec xn xd j hx)
+        (rewrite (sym AltDir (altFlipN (dbl k) dirSub) dirSub (altFlipN-dbl k dirSub))
+           motive (λ dr → AltReady dr (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))) in
+         alt-ready-at (dbl k) dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1
+           (sinTerm-pos xn xd 0)
+           (λ (+j : Nat) → sinTerm-pos xn xd j)
+           (λ (+j : Nat) → sin-term-dec xn xd j hx)
+           (sin-term-dec xn xd 0 hx)) in
+    (rewrite (sym Nat (plus (dbl k) 1) (suc (dbl k)) (plus-one (dbl k)))
+       motive (λ z → LeFr (sinSum z xn xd) (sinSum (plus (suc (dbl k)) d) xn xd)) in
+     rewrite (alt-split (dbl k) 1 dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1)
+       motive (λ z → LeFr z (sinSum (plus (suc (dbl k)) d) xn xd)) in
+     rewrite (altFlipN-dbl k dirSub)
+       motive (λ dr → LeFr (altGo 1 dr (sinAbove k xn xd) (λ (+j : Nat) → sinTerm xn xd j) (plus (dbl k) 1))
+                           (sinSum (plus (suc (dbl k)) d) xn xd)) in
+     hlo,
+     hhi)
+
+-- Bracket ordering: cosBelow k <= cosAbove k and sinBelow k <= sinAbove k.
+def cos-bracket-ordered : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (cosBelow k xn xd) (cosAbove k xn xd) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (_, hhi) = cos-tail-in-bracket k 0 xn xd hx in
+    rewrite (sym Nat (plus (suc (dbl k)) 0) (suc (dbl k)) (plus-right-zero (suc (dbl k))))
+      motive (λ z → LeFr (cosSum z xn xd) (cosAbove k xn xd)) in hhi
+
+def sin-bracket-ordered : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (sinBelow k xn xd) (sinAbove k xn xd) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (_, hhi) = sin-tail-in-bracket k 0 xn xd hx in
+    rewrite (sym Nat (plus (suc (dbl k)) 0) (suc (dbl k)) (plus-right-zero (suc (dbl k))))
+      motive (λ z → LeFr (sinSum z xn xd) (sinAbove k xn xd)) in hhi
+
+-- Enclosure nesting: bracket at (suc k) sits inside bracket at k.
+def cos-bracket-nested : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (cosBelow k xn xd) (cosBelow (suc k) xn xd) ×
+    LeFr (cosAbove (suc k) xn xd) (cosAbove k xn xd) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+    let (hlo2, _) = cos-tail-in-bracket k 2 xn xd hx1 in
+    let (_, hhi1) = cos-tail-in-bracket k 1 xn xd hx2 in
+    (rewrite (dbl-suc k) motive (λ z → LeFr (cosBelow k xn xd) (cosSum (suc z) xn xd)) in
+     rewrite (sym Nat (plus (suc (dbl k)) 2) (suc (suc (suc (dbl k))))
+                (eq-trans Nat (plus (suc (dbl k)) 2) (suc (plus (suc (dbl k)) 1)) (suc (suc (suc (dbl k))))
+                  (plus_suc (suc (dbl k)) 1)
+                  (cong Nat Nat (λ (z : Nat) → suc z) (plus (suc (dbl k)) 1) (suc (suc (dbl k)))
+                    (plus-one (suc (dbl k))))))
+       motive (λ z → LeFr (cosBelow k xn xd) (cosSum z xn xd)) in hlo2,
+     rewrite (dbl-suc k) motive (λ z → LeFr (cosSum z xn xd) (cosAbove k xn xd)) in
+     rewrite (sym Nat (plus (suc (dbl k)) 1) (suc (suc (dbl k))) (plus-one (suc (dbl k))))
+       motive (λ z → LeFr (cosSum z xn xd) (cosAbove k xn xd)) in hhi1)
+
+def sin-bracket-nested : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (sinBelow k xn xd) (sinBelow (suc k) xn xd) ×
+    LeFr (sinAbove (suc k) xn xd) (sinAbove k xn xd) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+    let (hlo2, _) = sin-tail-in-bracket k 2 xn xd hx1 in
+    let (_, hhi1) = sin-tail-in-bracket k 1 xn xd hx2 in
+    (rewrite (dbl-suc k) motive (λ z → LeFr (sinBelow k xn xd) (sinSum (suc z) xn xd)) in
+     rewrite (sym Nat (plus (suc (dbl k)) 2) (suc (suc (suc (dbl k))))
+                (eq-trans Nat (plus (suc (dbl k)) 2) (suc (plus (suc (dbl k)) 1)) (suc (suc (suc (dbl k))))
+                  (plus_suc (suc (dbl k)) 1)
+                  (cong Nat Nat (λ (z : Nat) → suc z) (plus (suc (dbl k)) 1) (suc (suc (dbl k)))
+                    (plus-one (suc (dbl k))))))
+       motive (λ z → LeFr (sinBelow k xn xd) (sinSum z xn xd)) in hlo2,
+     rewrite (dbl-suc k) motive (λ z → LeFr (sinSum z xn xd) (sinAbove k xn xd)) in
+     rewrite (sym Nat (plus (suc (dbl k)) 1) (suc (suc (dbl k))) (plus-one (suc (dbl k))))
+       motive (λ z → LeFr (sinSum z xn xd) (sinAbove k xn xd)) in hhi1)
+
+-- Bracket width: cosAbove k - cosBelow k <= 1 / 2^(2k+1), same for sin.
+def cos-bracket-width : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (subFr (cosAbove k xn xd) (cosBelow k xn xd)) (fr (suc 0) (sh (suc 0) (suc (dbl k)))) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+    rewrite (sym Nat (plus (dbl k) 1) (suc (dbl k)) (plus-one (dbl k)))
+      motive (λ z → LeFr (subFr (cosAbove k xn xd) (cosSum z xn xd)) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    rewrite (alt-split (dbl k) 1 dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1)
+      motive (λ z → LeFr (subFr (cosAbove k xn xd) z) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    rewrite (altFlipN-dbl k dirSub)
+      motive (λ dr → LeFr (subFr (cosAbove k xn xd) (altGo 1 dr (cosAbove k xn xd) (λ (+j : Nat) → cosTerm xn xd j) (plus (dbl k) 1)))
+                          (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    leFr-trans
+      (subFr (cosAbove k xn xd) (subFr (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))))
+      (cosTerm xn xd (plus (dbl k) 1))
+      (fr (suc 0) (sh (suc 0) (suc (dbl k))))
+      (cosTerm-pos xn xd (plus (dbl k) 1))
+      (leFr-sub-sub-eq (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))
+        (rewrite (sym AltDir (altFlipN (dbl k) dirSub) dirSub (altFlipN-dbl k dirSub))
+           motive (λ dr → AltReady dr (cosAbove k xn xd) (cosTerm xn xd (plus (dbl k) 1))) in
+         alt-ready-at (dbl k) dirSub (cosTerm xn xd 0) (λ (+j : Nat) → cosTerm xn xd j) 1
+           (cosTerm-pos xn xd 0)
+           (λ (+j : Nat) → cosTerm-pos xn xd j)
+           (λ (+j : Nat) → cos-term-dec xn xd j hx1)
+           (cos-term-dec xn xd 0 hx1)))
+      (rewrite (plus-one (dbl k))
+         motive (λ z → LeFr (cosTerm xn xd z) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+       cos-term-le-powHalf xn xd (suc (dbl k)) hx2)
+
+def sin-bracket-width : evidence
+    Π (+k : Nat) → Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    LeFr (subFr (sinAbove k xn xd) (sinBelow k xn xd)) (fr (suc 0) (sh (suc 0) (suc (dbl k)))) :=
+  λ (+k : Nat) → λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    let (hx1, hx2) = le-copy-nat xn (suc xd) hx in
+    rewrite (sym Nat (plus (dbl k) 1) (suc (dbl k)) (plus-one (dbl k)))
+      motive (λ z → LeFr (subFr (sinAbove k xn xd) (sinSum z xn xd)) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    rewrite (alt-split (dbl k) 1 dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1)
+      motive (λ z → LeFr (subFr (sinAbove k xn xd) z) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    rewrite (altFlipN-dbl k dirSub)
+      motive (λ dr → LeFr (subFr (sinAbove k xn xd) (altGo 1 dr (sinAbove k xn xd) (λ (+j : Nat) → sinTerm xn xd j) (plus (dbl k) 1)))
+                          (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+    leFr-trans
+      (subFr (sinAbove k xn xd) (subFr (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))))
+      (sinTerm xn xd (plus (dbl k) 1))
+      (fr (suc 0) (sh (suc 0) (suc (dbl k))))
+      (sinTerm-pos xn xd (plus (dbl k) 1))
+      (leFr-sub-sub-eq (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))
+        (rewrite (sym AltDir (altFlipN (dbl k) dirSub) dirSub (altFlipN-dbl k dirSub))
+           motive (λ dr → AltReady dr (sinAbove k xn xd) (sinTerm xn xd (plus (dbl k) 1))) in
+         alt-ready-at (dbl k) dirSub (sinTerm xn xd 0) (λ (+j : Nat) → sinTerm xn xd j) 1
+           (sinTerm-pos xn xd 0)
+           (λ (+j : Nat) → sinTerm-pos xn xd j)
+           (λ (+j : Nat) → sin-term-dec xn xd j hx1)
+           (sin-term-dec xn xd 0 hx1)))
+      (rewrite (plus-one (dbl k))
+         motive (λ z → LeFr (sinTerm xn xd z) (fr (suc 0) (sh (suc 0) (suc (dbl k))))) in
+       sin-term-le-powHalf xn xd (suc (dbl k)) hx2)
+
+-- ---------------------------------------------------------------------------
+-- 5. Constructive Dyadic Cauchy Reals (EvReal) and F32 Projection (proj_ok)
+-- ---------------------------------------------------------------------------
+
+def frToQ : run Π (+e : Nat) → Π (+f : Fr) → Q :=
+  λ (+e : Nat) → λ (+f : Fr) →
+    match f motive (λ _ → Q)
+      | fr n d => dyad (quot (times n (pow2 e)) d) e
+
+def qToFr : evidence Π (+q : Q) → Fr :=
+  λ (+q : Q) →
+    match q motive (λ _ → Fr)
+      | dyad n e => fr n (sh (suc 0) e)
+
+def qToFr-pos : evidence Π (+q : Q) → PosFr (qToFr q) :=
+  λ (+q : Q) →
+    match q motive (λ (x : Q) → PosFr (qToFr x))
+      | dyad _ e => le-one-pow e
+
+-- Rounding Fr to dyadic precision e satisfies:
+--   frToQ e f <= f <= frToQ e f + 1/2^e.
+def frToQ-bounds : evidence
+    Π (+e : Nat) → Π (+f : Fr) → Π (_ : PosFr f) →
+    LeFr (qToFr (frToQ e f)) f ×
+    LeFr f (addFr (qToFr (frToQ e f)) (fr (suc 0) (sh (suc 0) e))) :=
+  λ (+e : Nat) → λ (+f : Fr) →
+    match f motive (λ (x : Fr) → Π (_ : PosFr x) →
+      LeFr (qToFr (frToQ e x)) x ×
+      LeFr x (addFr (qToFr (frToQ e x)) (fr (suc 0) (sh (suc 0) e))))
+      | fr n d =>
+          (match d motive (λ (d0 : Nat) → Π (_ : Le (suc 0) d0) →
+             LeFr (fr (quot (times n (pow2 e)) d0) (sh (suc 0) e)) (fr n d0) ×
+             LeFr (fr n d0) (addFr (fr (quot (times n (pow2 e)) d0) (sh (suc 0) e)) (fr (suc 0) (sh (suc 0) e))))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ →
+                LeFr (fr (quot (times n (pow2 e)) 0) (sh (suc 0) e)) (fr n 0) ×
+                LeFr (fr n 0) (addFr (fr (quot (times n (pow2 e)) 0) (sh (suc 0) e)) (fr (suc 0) (sh (suc 0) e))))
+            | suc d1 => λ (_ : Le 0 d1) →
+                rewrite (sym Nat (sh (suc 0) e) (pow2 e) (sh-one-eq-pow2 e))
+                  motive (λ p2 →
+                    LeFr (fr (quot (times n p2) (suc d1)) (sh (suc 0) e)) (fr n (suc d1)) ×
+                    LeFr (fr n (suc d1)) (addFr (fr (quot (times n p2) (suc d1)) (sh (suc 0) e)) (fr (suc 0) (sh (suc 0) e)))) in
+                (le-cast-l (times (quot (times n (sh (suc 0) e)) (suc d1)) (suc d1))
+                   (times (suc d1) (quot (times n (sh (suc 0) e)) (suc d1))) (times n (sh (suc 0) e))
+                   (times-comm (quot (times n (sh (suc 0) e)) (suc d1)) (suc d1))
+                   (quot-le-d (times n (sh (suc 0) e)) d1),
+                 le-cast-l
+                   (times n (times (sh (suc 0) e) (sh (suc 0) e)))
+                   (times (times n (sh (suc 0) e)) (sh (suc 0) e))
+                   (times (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e))
+                                (times (suc 0) (sh (suc 0) e))) (suc d1))
+                   (sym Nat (times (times n (sh (suc 0) e)) (sh (suc 0) e))
+                            (times n (times (sh (suc 0) e) (sh (suc 0) e)))
+                            (times-assoc n (sh (suc 0) e) (sh (suc 0) e)))
+                   (le-cast-r (times (times n (sh (suc 0) e)) (sh (suc 0) e))
+                     (times (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (suc d1)) (sh (suc 0) e))
+                     (times (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e))
+                                  (times (suc 0) (sh (suc 0) e))) (suc d1))
+                     (eq-trans Nat
+                       (times (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (suc d1)) (sh (suc 0) e))
+                       (times (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (sh (suc 0) e)) (suc d1))
+                       (times (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e))
+                                    (times (suc 0) (sh (suc 0) e))) (suc d1))
+                       (mul-right-comm (suc (quot (times n (sh (suc 0) e)) (suc d1))) (suc d1) (sh (suc 0) e))
+                       (cong Nat Nat (λ (z : Nat) → times z (suc d1))
+                         (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (sh (suc 0) e))
+                         (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)) (times (suc 0) (sh (suc 0) e)))
+                         (eq-trans Nat
+                           (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (sh (suc 0) e))
+                           (plus (sh (suc 0) e) (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)))
+                           (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)) (times (suc 0) (sh (suc 0) e)))
+                           (times-suc-l (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e))
+                           (eq-trans Nat
+                             (plus (sh (suc 0) e) (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)))
+                             (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)) (sh (suc 0) e))
+                             (plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)) (times (suc 0) (sh (suc 0) e)))
+                             (plus-comm (sh (suc 0) e) (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)))
+                             (cong Nat Nat (λ (z : Nat) → plus (times (quot (times n (sh (suc 0) e)) (suc d1)) (sh (suc 0) e)) z)
+                               (sh (suc 0) e) (times (suc 0) (sh (suc 0) e))
+                               (sym Nat (times (suc 0) (sh (suc 0) e)) (sh (suc 0) e) (times-one-l (sh (suc 0) e))))))))
+                     (times-mono-l (times n (sh (suc 0) e)) (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (suc d1)) (sh (suc 0) e)
+                       (le-trans (times n (sh (suc 0) e)) (suc (times n (sh (suc 0) e)))
+                         (times (suc (quot (times n (sh (suc 0) e)) (suc d1))) (suc d1))
+                         (le-step (times n (sh (suc 0) e))) (rem-room (times n (sh (suc 0) e)) d1))))))
+
+-- 1/2^a <= 1/2^b when b <= a.
+def powHalf-fr-antitone : evidence Π (+b : Nat) → Π (+a : Nat) → Π (_ : Le b a) →
+                                   LeFr (fr (suc 0) (sh (suc 0) a)) (fr (suc 0) (sh (suc 0) b)) :=
+  λ (+b : Nat) → λ (+a : Nat) → λ (hba : Le b a) →
+    le-cast-l (times (suc 0) (sh (suc 0) b)) (sh (suc 0) b) (times (suc 0) (sh (suc 0) a))
+      (times-one-l (sh (suc 0) b))
+      (le-cast-r (sh (suc 0) b) (sh (suc 0) a) (times (suc 0) (sh (suc 0) a))
+        (sym Nat (times (suc 0) (sh (suc 0) a)) (sh (suc 0) a) (times-one-l (sh (suc 0) a)))
+        (sh-exp-mono (suc 0) b a hba))
+
+-- (x + 1/2^(k+1)) + 1/2^(k+1) <= x + 1/2^k.
+def fr-add-two-halves : evidence Π (+x : Fr) → Π (+k : Nat) →
+                                 LeFr (addFr (addFr x (fr (suc 0) (sh (suc 0) (suc k))))
+                                             (fr (suc 0) (sh (suc 0) (suc k))))
+                                      (addFr x (fr (suc 0) (sh (suc 0) k))) :=
+  λ (+x : Fr) → λ (+k : Nat) →
+    match x motive (λ (xf : Fr) →
+      LeFr (addFr (addFr xf (fr (suc 0) (sh (suc 0) (suc k))))
+                  (fr (suc 0) (sh (suc 0) (suc k))))
+           (addFr xf (fr (suc 0) (sh (suc 0) k))))
+      | fr nx dx =>
+          le-cast-l
+            (times (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                         (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                   (times dx (sh (suc 0) k)))
+            (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                   (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0)))
+            (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                   (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+            (eq-trans Nat
+              (times (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                           (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                     (times dx (sh (suc 0) k)))
+              (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                     (times dx (sh (suc 0) (suc k))))
+              (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                     (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0)))
+              (eq-trans Nat
+                (times (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                             (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                       (times dx (sh (suc 0) k)))
+                (times (times (plus (times nx (sh (suc 0) (suc k))) (dbl dx)) (sh (suc 0) (suc k)))
+                       (times dx (sh (suc 0) k)))
+                (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                       (times dx (sh (suc 0) (suc k))))
+                (cong Nat Nat (λ (z : Nat) → times z (times dx (sh (suc 0) k)))
+                  (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                        (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                  (times (plus (times nx (sh (suc 0) (suc k))) (dbl dx)) (sh (suc 0) (suc k)))
+                  (eq-trans Nat
+                    (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                          (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                    (plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k)))
+                          (times dx (sh (suc 0) (suc k))))
+                    (times (plus (times nx (sh (suc 0) (suc k))) (dbl dx)) (sh (suc 0) (suc k)))
+                    (eq-trans Nat
+                      (plus (times (plus (times nx (sh (suc 0) (suc k))) (times (suc 0) dx)) (sh (suc 0) (suc k)))
+                            (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                      (plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k)))
+                            (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                      (plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k)))
+                            (times dx (sh (suc 0) (suc k))))
+                      (cong Nat Nat (λ (z : Nat) → plus (times (plus (times nx (sh (suc 0) (suc k))) z) (sh (suc 0) (suc k)))
+                                                        (times (suc 0) (times dx (sh (suc 0) (suc k)))))
+                        (times (suc 0) dx) dx (times-one-l dx))
+                      (cong Nat Nat (λ (z : Nat) → plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k))) z)
+                        (times (suc 0) (times dx (sh (suc 0) (suc k)))) (times dx (sh (suc 0) (suc k)))
+                        (times-one-l (times dx (sh (suc 0) (suc k))))))
+                    (eq-trans Nat
+                      (plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k)))
+                            (times dx (sh (suc 0) (suc k))))
+                      (times (plus (plus (times nx (sh (suc 0) (suc k))) dx) dx) (sh (suc 0) (suc k)))
+                      (times (plus (times nx (sh (suc 0) (suc k))) (dbl dx)) (sh (suc 0) (suc k)))
+                      (sym Nat (times (plus (plus (times nx (sh (suc 0) (suc k))) dx) dx) (sh (suc 0) (suc k)))
+                               (plus (times (plus (times nx (sh (suc 0) (suc k))) dx) (sh (suc 0) (suc k)))
+                                     (times dx (sh (suc 0) (suc k))))
+                               (times-dist-l (plus (times nx (sh (suc 0) (suc k))) dx) dx (sh (suc 0) (suc k))))
+                      (cong Nat Nat (λ (z : Nat) → times z (sh (suc 0) (suc k)))
+                        (plus (plus (times nx (sh (suc 0) (suc k))) dx) dx)
+                        (plus (times nx (sh (suc 0) (suc k))) (dbl dx))
+                        (plus-assoc (times nx (sh (suc 0) (suc k))) dx dx)))))
+                (eq-trans Nat
+                  (times (times (plus (times nx (sh (suc 0) (suc k))) (dbl dx)) (sh (suc 0) (suc k)))
+                         (times dx (sh (suc 0) k)))
+                  (times (times (dbl (plus (times nx (sh (suc 0) k)) dx)) (sh (suc 0) (suc k)))
+                         (times dx (sh (suc 0) k)))
+                  (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                         (times dx (sh (suc 0) (suc k))))
+                  (cong Nat Nat (λ (z : Nat) → times (times z (sh (suc 0) (suc k))) (times dx (sh (suc 0) k)))
+                    (plus (times nx (sh (suc 0) (suc k))) (dbl dx))
+                    (dbl (plus (times nx (sh (suc 0) k)) dx))
+                    (eq-trans Nat
+                      (plus (times nx (plus (sh (suc 0) k) (sh (suc 0) k))) (plus dx dx))
+                      (plus (plus (times nx (sh (suc 0) k)) (times nx (sh (suc 0) k))) (plus dx dx))
+                      (plus (plus (times nx (sh (suc 0) k)) dx) (plus (times nx (sh (suc 0) k)) dx))
+                      (cong Nat Nat (λ (z : Nat) → plus z (plus dx dx))
+                        (times nx (plus (sh (suc 0) k) (sh (suc 0) k)))
+                        (plus (times nx (sh (suc 0) k)) (times nx (sh (suc 0) k)))
+                        (times-dist nx (sh (suc 0) k) (sh (suc 0) k)))
+                      (sym Nat
+                        (plus (plus (times nx (sh (suc 0) k)) dx) (plus (times nx (sh (suc 0) k)) dx))
+                        (plus (plus (times nx (sh (suc 0) k)) (times nx (sh (suc 0) k))) (plus dx dx))
+                        (dbl-plus (times nx (sh (suc 0) k)) dx))))
+                  (eq-trans Nat
+                    (times (times (dbl (plus (times nx (sh (suc 0) k)) dx)) (sh (suc 0) (suc k)))
+                           (times dx (sh (suc 0) k)))
+                    (times (dbl (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))))
+                           (times dx (sh (suc 0) k)))
+                    (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                           (times dx (sh (suc 0) (suc k))))
+                    (cong Nat Nat (λ (z : Nat) → times z (times dx (sh (suc 0) k)))
+                      (times (dbl (plus (times nx (sh (suc 0) k)) dx)) (sh (suc 0) (suc k)))
+                      (dbl (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))))
+                      (times-dist-l (plus (times nx (sh (suc 0) k)) dx) (plus (times nx (sh (suc 0) k)) dx)
+                        (sh (suc 0) (suc k))))
+                    (eq-trans Nat
+                      (times (dbl (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))))
+                             (times dx (sh (suc 0) k)))
+                      (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                             (dbl (times dx (sh (suc 0) k))))
+                      (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                             (times dx (sh (suc 0) (suc k))))
+                      (eq-trans Nat
+                        (times (plus (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                                     (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))))
+                               (times dx (sh (suc 0) k)))
+                        (plus (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))) (times dx (sh (suc 0) k)))
+                              (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))) (times dx (sh (suc 0) k))))
+                        (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                               (plus (times dx (sh (suc 0) k)) (times dx (sh (suc 0) k))))
+                        (times-dist-l
+                          (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                          (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                          (times dx (sh (suc 0) k)))
+                        (sym Nat
+                          (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                                 (plus (times dx (sh (suc 0) k)) (times dx (sh (suc 0) k))))
+                          (plus (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))) (times dx (sh (suc 0) k)))
+                                (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))) (times dx (sh (suc 0) k))))
+                          (times-dist
+                            (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                            (times dx (sh (suc 0) k)) (times dx (sh (suc 0) k)))))
+                      (cong Nat Nat (λ (z : Nat) → times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k))) z)
+                        (dbl (times dx (sh (suc 0) k))) (times dx (sh (suc 0) (suc k)))
+                        (sym Nat (times dx (plus (sh (suc 0) k) (sh (suc 0) k)))
+                                 (plus (times dx (sh (suc 0) k)) (times dx (sh (suc 0) k)))
+                                 (times-dist dx (sh (suc 0) k) (sh (suc 0) k))))))))
+              (eq-trans Nat
+                (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                       (times dx (sh (suc 0) (suc k))))
+                (times (plus (times nx (sh (suc 0) k)) dx)
+                       (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+                (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                       (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0)))
+                (eq-trans Nat
+                  (times (times (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)))
+                         (times dx (sh (suc 0) (suc k))))
+                  (times (plus (times nx (sh (suc 0) k)) dx)
+                         (times (sh (suc 0) (suc k)) (times dx (sh (suc 0) (suc k)))))
+                  (times (plus (times nx (sh (suc 0) k)) dx)
+                         (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+                  (times-assoc (plus (times nx (sh (suc 0) k)) dx) (sh (suc 0) (suc k)) (times dx (sh (suc 0) (suc k))))
+                  (cong Nat Nat (λ (z : Nat) → times (plus (times nx (sh (suc 0) k)) dx) z)
+                    (times (sh (suc 0) (suc k)) (times dx (sh (suc 0) (suc k))))
+                    (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))
+                    (times-comm (sh (suc 0) (suc k)) (times dx (sh (suc 0) (suc k))))))
+                (eq-trans Nat
+                  (times (plus (times nx (sh (suc 0) k)) dx)
+                         (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+                  (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                         (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+                  (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                         (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0)))
+                  (cong Nat Nat (λ (z : Nat) → times (plus (times nx (sh (suc 0) k)) z)
+                                                     (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+                    dx (times (suc 0) dx) (sym Nat (times (suc 0) dx) dx (times-one-l dx)))
+                  (cong Nat Nat (λ (z : Nat) → times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx)) z)
+                    (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))
+                    (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0))
+                    (sym Nat (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0))
+                             (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))
+                             (times-one (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))))))))
+            (le-cast-l
+              (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                     (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0)))
+              (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                     (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+              (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                     (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))
+              (cong Nat Nat (λ (z : Nat) → times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx)) z)
+                (times (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))) (suc 0))
+                (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))
+                (times-one (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k)))))
+              (le-refl (times (plus (times nx (sh (suc 0) k)) (times (suc 0) dx))
+                              (times (times dx (sh (suc 0) (suc k))) (sh (suc 0) (suc k))))))
+
+-- Convert two-sided Fr distance bound on dyadics to real_proj.muro's LeQ (absDiff a b) (powHalf k).
+def fr-bounds-to-leQ-one : evidence
+    Π (+na : Nat) → Π (+ea : Nat) → Π (+nb : Nat) → Π (+eb : Nat) → Π (+k : Nat) →
+    Π (_ : LeFr (fr na (sh (suc 0) ea)) (addFr (fr nb (sh (suc 0) eb)) (fr (suc 0) (sh (suc 0) k)))) →
+    Le (sh (sh na eb) k) (plus (sh (sh nb ea) k) (sh (suc 0) (plus ea eb))) :=
+  λ (+na : Nat) → λ (+ea : Nat) → λ (+nb : Nat) → λ (+eb : Nat) → λ (+k : Nat) →
+  λ (h : Le (times na (times (sh (suc 0) eb) (sh (suc 0) k)))
+            (times (plus (times nb (sh (suc 0) k)) (times (suc 0) (sh (suc 0) eb))) (sh (suc 0) ea))) →
+    le-cast-l (sh (sh na eb) k) (times na (times (sh (suc 0) eb) (sh (suc 0) k)))
+      (plus (sh (sh nb ea) k) (sh (suc 0) (plus ea eb)))
+      (eq-trans Nat (sh (sh na eb) k) (times (sh na eb) (sh (suc 0) k)) (times na (times (sh (suc 0) eb) (sh (suc 0) k)))
+        (sym Nat (times (sh na eb) (sh (suc 0) k)) (sh (sh na eb) k) (sh-times (sh na eb) k))
+        (eq-trans Nat (times (sh na eb) (sh (suc 0) k))
+          (times (times na (sh (suc 0) eb)) (sh (suc 0) k))
+          (times na (times (sh (suc 0) eb) (sh (suc 0) k)))
+          (cong Nat Nat (λ (z : Nat) → times z (sh (suc 0) k)) (sh na eb) (times na (sh (suc 0) eb))
+            (sym Nat (times na (sh (suc 0) eb)) (sh na eb) (sh-times na eb)))
+          (times-assoc na (sh (suc 0) eb) (sh (suc 0) k))))
+      (le-cast-r (times na (times (sh (suc 0) eb) (sh (suc 0) k)))
+        (times (plus (times nb (sh (suc 0) k)) (times (suc 0) (sh (suc 0) eb))) (sh (suc 0) ea))
+        (plus (sh (sh nb ea) k) (sh (suc 0) (plus ea eb)))
+        (eq-trans Nat
+          (times (plus (times nb (sh (suc 0) k)) (times (suc 0) (sh (suc 0) eb))) (sh (suc 0) ea))
+          (plus (times (times nb (sh (suc 0) k)) (sh (suc 0) ea)) (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea)))
+          (plus (sh (sh nb ea) k) (sh (suc 0) (plus ea eb)))
+          (times-dist-l (times nb (sh (suc 0) k)) (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea))
+          (eq-trans Nat
+            (plus (times (times nb (sh (suc 0) k)) (sh (suc 0) ea)) (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea)))
+            (plus (sh (sh nb ea) k) (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea)))
+            (plus (sh (sh nb ea) k) (sh (suc 0) (plus ea eb)))
+            (cong Nat Nat (λ (z : Nat) → plus z (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea)))
+              (times (times nb (sh (suc 0) k)) (sh (suc 0) ea)) (sh (sh nb ea) k)
+              (eq-trans Nat (times (times nb (sh (suc 0) k)) (sh (suc 0) ea))
+                (times (times nb (sh (suc 0) ea)) (sh (suc 0) k)) (sh (sh nb ea) k)
+                (mul-right-comm nb (sh (suc 0) k) (sh (suc 0) ea))
+                (eq-trans Nat (times (times nb (sh (suc 0) ea)) (sh (suc 0) k))
+                  (times (sh nb ea) (sh (suc 0) k)) (sh (sh nb ea) k)
+                  (cong Nat Nat (λ (z : Nat) → times z (sh (suc 0) k)) (times nb (sh (suc 0) ea)) (sh nb ea) (sh-times nb ea))
+                  (sh-times (sh nb ea) k))))
+            (cong Nat Nat (λ (z : Nat) → plus (sh (sh nb ea) k) z)
+              (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea)) (sh (suc 0) (plus ea eb))
+              (eq-trans Nat (times (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) ea))
+                (times (sh (suc 0) eb) (sh (suc 0) ea)) (sh (suc 0) (plus ea eb))
+                (cong Nat Nat (λ (z : Nat) → times z (sh (suc 0) ea)) (times (suc 0) (sh (suc 0) eb)) (sh (suc 0) eb)
+                  (times-one-l (sh (suc 0) eb)))
+                (eq-trans Nat (times (sh (suc 0) eb) (sh (suc 0) ea))
+                  (sh (sh (suc 0) eb) ea) (sh (suc 0) (plus ea eb))
+                  (sh-times (sh (suc 0) eb) ea)
+                  (eq-trans Nat (sh (sh (suc 0) eb) ea) (sh (suc 0) (plus eb ea)) (sh (suc 0) (plus ea eb))
+                    (sh-sh (suc 0) eb ea) (sh-comm (suc 0) eb ea)))))))
+        h)
+
+def fr-bounds-to-leQ : evidence
+    Π (+a : Q) → Π (+b : Q) → Π (+k : Nat) →
+    Π (_ : LeFr (qToFr a) (addFr (qToFr b) (fr (suc 0) (sh (suc 0) k)))) →
+    Π (_ : LeFr (qToFr b) (addFr (qToFr a) (fr (suc 0) (sh (suc 0) k)))) →
+    LeQ (absDiff a b) (powHalf k) :=
+  λ (+a : Q) → λ (+b : Q) → λ (+k : Nat) →
+    match a motive (λ (xa : Q) →
+      Π (_ : LeFr (qToFr xa) (addFr (qToFr b) (fr (suc 0) (sh (suc 0) k)))) →
+      Π (_ : LeFr (qToFr b) (addFr (qToFr xa) (fr (suc 0) (sh (suc 0) k)))) →
+      LeQ (absDiff xa b) (powHalf k))
+      | dyad na ea =>
+          (match b motive (λ (xb : Q) →
+             Π (_ : LeFr (fr na (sh (suc 0) ea)) (addFr (qToFr xb) (fr (suc 0) (sh (suc 0) k)))) →
+             Π (_ : LeFr (qToFr xb) (addFr (fr na (sh (suc 0) ea)) (fr (suc 0) (sh (suc 0) k)))) →
+             LeQ (absDiff (dyad na ea) xb) (powHalf k))
+            | dyad nb eb =>
+                λ (h1 : LeFr (fr na (sh (suc 0) ea)) (addFr (fr nb (sh (suc 0) eb)) (fr (suc 0) (sh (suc 0) k)))) →
+                λ (h2 : LeFr (fr nb (sh (suc 0) eb)) (addFr (fr na (sh (suc 0) ea)) (fr (suc 0) (sh (suc 0) k)))) →
+                  le-cast-l
+                    (sh (plus (minus (sh na eb) (sh nb ea)) (minus (sh nb ea) (sh na eb))) k)
+                    (plus (minus (sh (sh na eb) k) (sh (sh nb ea) k))
+                          (minus (sh (sh nb ea) k) (sh (sh na eb) k)))
+                    (sh (suc 0) (plus ea eb))
+                    (eq-trans Nat
+                      (sh (plus (minus (sh na eb) (sh nb ea)) (minus (sh nb ea) (sh na eb))) k)
+                      (plus (sh (minus (sh na eb) (sh nb ea)) k) (sh (minus (sh nb ea) (sh na eb)) k))
+                      (plus (minus (sh (sh na eb) k) (sh (sh nb ea) k))
+                            (minus (sh (sh nb ea) k) (sh (sh na eb) k)))
+                      (sh-plus (minus (sh na eb) (sh nb ea)) (minus (sh nb ea) (sh na eb)) k)
+                      (pair-monus-sh (sh na eb) (sh nb ea) k))
+                    (nat-abs-from-bounds (sh (sh na eb) k) (sh (sh nb ea) k) (sh (suc 0) (plus ea eb))
+                      (fr-bounds-to-leQ-one na ea nb eb k h1)
+                      (le-cast-r (sh (sh nb ea) k)
+                        (plus (sh (sh na eb) k) (sh (suc 0) (plus eb ea)))
+                        (plus (sh (sh na eb) k) (sh (suc 0) (plus ea eb)))
+                        (cong Nat Nat (λ (z : Nat) → plus (sh (sh na eb) k) z)
+                          (sh (suc 0) (plus eb ea)) (sh (suc 0) (plus ea eb)) (sh-comm (suc 0) eb ea))
+                        (fr-bounds-to-leQ-one nb eb na ea k h2))))
+
+-- Generic Cauchy proof for dyadic-rounded alternating partial sums:
+-- If term(j) <= 1/2^j and seq(n) = frToQ (suc n) (altGo n dirSub t0 t 1),
+-- then mod k = k is a valid Cauchy modulus for real_proj.muro's Cauchy.
+def alt-dyad-cauchy-ordered : evidence
+    Π (+t : Π (+j : Nat) → Fr) →
+    Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t j) (fr (suc 0) (sh (suc 0) j))) →
+    Π (+k : Nat) → Π (+u : Nat) → Π (+v : Nat) →
+    Π (_ : Le k u) → Π (_ : Le u v) →
+    LeQ (absDiff (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                 (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+        (powHalf k) :=
+  λ (+t : Π (+j : Nat) → Fr) →
+  λ (+htp : Π (+j : Nat) → PosFr (t j)) →
+  λ (+hdec : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+  λ (+hpow : Π (+j : Nat) → LeFr (t j) (fr (suc 0) (sh (suc 0) j))) →
+  λ (+k : Nat) → λ (+u : Nat) → λ (+v : Nat) →
+  λ (hku : Le k u) → λ (huv : Le u v) →
+    le-add-gap u v huv
+      (LeQ (absDiff (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                    (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+           (powHalf k))
+      (λ (+d : Nat) → λ (hev : {plus u d ≡ v : Nat}) →
+        let (hku1, hku2) = le-copy-nat k u hku in
+        let (huv1, huv2) = le-copy-nat u v huv in
+        let (hduLo, hduHi) =
+          frToQ-bounds (suc u) (altGo u dirSub (t 0) t 1)
+            (alt-pos u dirSub (t 0) t 1 (htp 0) htp) in
+        let (hdvLo, hdvHi) =
+          frToQ-bounds (suc v) (altGo v dirSub (t 0) t 1)
+            (alt-pos v dirSub (t 0) t 1 (htp 0) htp) in
+        let (hsu, hsv) =
+          alt-trap-sym (altFlipN u dirSub)
+            (altGo u dirSub (t 0) t 1) (t (plus u 1)) (altGo v dirSub (t 0) t 1)
+            (alt-pos u dirSub (t 0) t 1 (htp 0) htp)
+            (htp (plus u 1))
+            (alt-pos v dirSub (t 0) t 1 (htp 0) htp)
+            (alt-ready-at u dirSub (t 0) t 1 (htp 0) htp hdec (hdec 0))
+            (rewrite (sym Nat (plus u d) v hev)
+               motive (λ z → AltBound (altFlipN u dirSub) (altGo u dirSub (t 0) t 1) (t (plus u 1))
+                                      (altGo z dirSub (t 0) t 1)) in
+             rewrite (alt-split u d dirSub (t 0) t 1)
+               motive (λ z → AltBound (altFlipN u dirSub) (altGo u dirSub (t 0) t 1) (t (plus u 1)) z) in
+             alt-trap d (altFlipN u dirSub) (altGo u dirSub (t 0) t 1) t (plus u 1)
+               (alt-pos u dirSub (t 0) t 1 (htp 0) htp) htp hdec
+               (alt-ready-at u dirSub (t 0) t 1 (htp 0) htp hdec (hdec 0))) in
+        let (hku3, hku4) = le-copy-nat k u hku2 in
+        fr-bounds-to-leQ
+          (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+          (frToQ (suc v) (altGo v dirSub (t 0) t 1))
+          k
+          (leFr-trans
+            (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1)))
+            (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u)))
+            (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) k)))
+            (posFr-add (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u))
+              (qToFr-pos (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (le-one-pow u))
+            (leFr-trans
+              (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1)))
+              (addFr (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                     (fr (suc 0) (sh (suc 0) (suc u))))
+              (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u)))
+              (posFr-add
+                (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                (fr (suc 0) (sh (suc 0) (suc u)))
+                (posFr-add (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u)))
+                  (qToFr-pos (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (le-one-pow (suc u)))
+                (le-one-pow (suc u)))
+              (leFr-trans
+                (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1)))
+                (altGo u dirSub (t 0) t 1)
+                (addFr (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                       (fr (suc 0) (sh (suc 0) (suc u))))
+                (alt-pos u dirSub (t 0) t 1 (htp 0) htp)
+                hduLo
+                (leFr-trans
+                  (altGo u dirSub (t 0) t 1)
+                  (addFr (altGo v dirSub (t 0) t 1) (t (plus u 1)))
+                  (addFr (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                         (fr (suc 0) (sh (suc 0) (suc u))))
+                  (posFr-add (altGo v dirSub (t 0) t 1) (t (plus u 1))
+                    (alt-pos v dirSub (t 0) t 1 (htp 0) htp) (htp (plus u 1)))
+                  hsu
+                  (leFr-trans
+                    (addFr (altGo v dirSub (t 0) t 1) (t (plus u 1)))
+                    (addFr (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                           (t (plus u 1)))
+                    (addFr (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                           (fr (suc 0) (sh (suc 0) (suc u))))
+                    (posFr-add
+                      (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1))
+                      (posFr-add (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u)))
+                        (qToFr-pos (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (le-one-pow (suc u)))
+                      (htp (plus u 1)))
+                    (leFr-add-mono-l
+                      (altGo v dirSub (t 0) t 1)
+                      (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1))
+                      (leFr-trans
+                        (altGo v dirSub (t 0) t 1)
+                        (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc v))))
+                        (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                        (posFr-add (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc v)))
+                          (qToFr-pos (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (le-one-pow (suc v)))
+                        hdvHi
+                        (leFr-add-mono-r (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+                          (fr (suc 0) (sh (suc 0) (suc v))) (fr (suc 0) (sh (suc 0) (suc u)))
+                          (powHalf-fr-antitone (suc u) (suc v) huv1))))
+                    (leFr-add-mono-r
+                      (addFr (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1)) (fr (suc 0) (sh (suc 0) (suc u)))
+                      (rewrite (plus-one u)
+                         motive (λ z → LeFr (t z) (fr (suc 0) (sh (suc 0) (suc u)))) in
+                       hpow (suc u))))))
+              (fr-add-two-halves (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1))) u))
+            (leFr-add-mono-r (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+              (fr (suc 0) (sh (suc 0) u)) (fr (suc 0) (sh (suc 0) k))
+              (powHalf-fr-antitone k u hku1)))
+          (leFr-trans
+            (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+            (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u)))
+            (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) k)))
+            (posFr-add (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u))
+              (qToFr-pos (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (le-one-pow u))
+            (leFr-trans
+              (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+              (addFr (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                     (fr (suc 0) (sh (suc 0) (suc u))))
+              (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) u)))
+              (posFr-add
+                (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                (fr (suc 0) (sh (suc 0) (suc u)))
+                (posFr-add (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u)))
+                  (qToFr-pos (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (le-one-pow (suc u)))
+                (le-one-pow (suc u)))
+              (leFr-trans
+                (qToFr (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+                (altGo v dirSub (t 0) t 1)
+                (addFr (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                       (fr (suc 0) (sh (suc 0) (suc u))))
+                (alt-pos v dirSub (t 0) t 1 (htp 0) htp)
+                hdvLo
+                (leFr-trans
+                  (altGo v dirSub (t 0) t 1)
+                  (addFr (altGo u dirSub (t 0) t 1) (t (plus u 1)))
+                  (addFr (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                         (fr (suc 0) (sh (suc 0) (suc u))))
+                  (posFr-add (altGo u dirSub (t 0) t 1) (t (plus u 1))
+                    (alt-pos u dirSub (t 0) t 1 (htp 0) htp) (htp (plus u 1)))
+                  hsv
+                  (leFr-trans
+                    (addFr (altGo u dirSub (t 0) t 1) (t (plus u 1)))
+                    (addFr (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                           (t (plus u 1)))
+                    (addFr (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                           (fr (suc 0) (sh (suc 0) (suc u))))
+                    (posFr-add
+                      (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1))
+                      (posFr-add (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u)))
+                        (qToFr-pos (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (le-one-pow (suc u)))
+                      (htp (plus u 1)))
+                    (leFr-add-mono-l
+                      (altGo u dirSub (t 0) t 1)
+                      (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1))
+                      hduHi)
+                    (leFr-add-mono-r
+                      (addFr (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) (fr (suc 0) (sh (suc 0) (suc u))))
+                      (t (plus u 1)) (fr (suc 0) (sh (suc 0) (suc u)))
+                      (rewrite (plus-one u)
+                         motive (λ z → LeFr (t z) (fr (suc 0) (sh (suc 0) (suc u)))) in
+                       hpow (suc u))))))
+              (fr-add-two-halves (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1))) u))
+            (leFr-add-mono-r (qToFr (frToQ (suc u) (altGo u dirSub (t 0) t 1)))
+              (fr (suc 0) (sh (suc 0) u)) (fr (suc 0) (sh (suc 0) k))
+              (powHalf-fr-antitone k u hku3))))
+
+def alt-dyad-cauchy : evidence
+    Π (+t : Π (+j : Nat) → Fr) →
+    Π (+_ : Π (+j : Nat) → PosFr (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+    Π (+_ : Π (+j : Nat) → LeFr (t j) (fr (suc 0) (sh (suc 0) j))) →
+    Cauchy (λ (+n : Nat) → frToQ (suc n) (altGo n dirSub (t 0) t 1)) (λ (+k : Nat) → k) :=
+  λ (+t : Π (+j : Nat) → Fr) →
+  λ (+htp : Π (+j : Nat) → PosFr (t j)) →
+  λ (+hdec : Π (+j : Nat) → LeFr (t (suc j)) (t j)) →
+  λ (+hpow : Π (+j : Nat) → LeFr (t j) (fr (suc 0) (sh (suc 0) j))) →
+  λ (k0 : Nat) → λ (u0 : Nat) → λ (v0 : Nat) →
+    nat-reuse k0 (λ (k : Nat) → Π (_ : Le k u0) → Π (_ : Le k v0) →
+      LeQ (absDiff (frToQ (suc u0) (altGo u0 dirSub (t 0) t 1))
+                   (frToQ (suc v0) (altGo v0 dirSub (t 0) t 1))) (powHalf k))
+      (λ (+k : Nat) →
+        nat-reuse u0 (λ (u : Nat) → Π (_ : Le k u) → Π (_ : Le k v0) →
+          LeQ (absDiff (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                       (frToQ (suc v0) (altGo v0 dirSub (t 0) t 1))) (powHalf k))
+          (λ (+u : Nat) →
+            nat-reuse v0 (λ (v : Nat) → Π (_ : Le k u) → Π (_ : Le k v) →
+              LeQ (absDiff (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                           (frToQ (suc v) (altGo v dirSub (t 0) t 1))) (powHalf k))
+              (λ (+v : Nat) → λ (hku : Le k u) → λ (hkv : Le k v) →
+                le-total-nat u v
+                  (LeQ (absDiff (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                                (frToQ (suc v) (altGo v dirSub (t 0) t 1)))
+                       (powHalf k))
+                  (λ (huv : Le u v) → alt-dyad-cauchy-ordered t htp hdec hpow k u v hku huv)
+                  (λ (hvu : Le v u) →
+                    leq-abs-swap
+                      (frToQ (suc v) (altGo v dirSub (t 0) t 1))
+                      (frToQ (suc u) (altGo u dirSub (t 0) t 1))
+                      (powHalf k)
+                      (alt-dyad-cauchy-ordered t htp hdec hpow k v u hkv hvu)))))
+
+-- Dyadic Cauchy sequences and moduli for cos(x) and sin(x) on 0 <= x <= 1.
+def cosSeq : run Π (+xn : Nat) → Π (+xd : Nat) → Π (+n : Nat) → Q :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+n : Nat) →
+    frToQ (suc n) (cosSum n xn xd)
+
+def sinSeq : run Π (+xn : Nat) → Π (+xd : Nat) → Π (+n : Nat) → Q :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+n : Nat) →
+    frToQ (suc n) (sinSum n xn xd)
+
+def trigMod : run Π (+k : Nat) → Nat :=
+  λ (+k : Nat) → k
+
+def cos-cauchy : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    Cauchy (cosSeq xn xd) trigMod :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    alt-dyad-cauchy
+      (λ (+j : Nat) → cosTerm xn xd j)
+      (λ (+j : Nat) → cosTerm-pos xn xd j)
+      (λ (+j : Nat) → cos-term-dec xn xd j hx)
+      (λ (+j : Nat) → cos-term-le-powHalf xn xd j hx)
+
+def sin-cauchy : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    Cauchy (sinSeq xn xd) trigMod :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    alt-dyad-cauchy
+      (λ (+j : Nat) → sinTerm xn xd j)
+      (λ (+j : Nat) → sinTerm-pos xn xd j)
+      (λ (+j : Nat) → sin-term-dec xn xd j hx)
+      (λ (+j : Nat) → sin-term-le-powHalf xn xd j hx)
+
+-- Both inhabit real_proj.muro's EvReal telescope (codomain Mark).
+def cosEvReal : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) → Mark :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    asReal (cosSeq xn xd) trigMod (cos-cauchy xn xd hx)
+
+def sinEvReal : evidence Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) → Mark :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+    asReal (sinSeq xn xd) trigMod (sin-cauchy xn xd hx)
+
+-- Direct F32 absolute-error projections via real_proj.muro's proj_ok and hold.
+-- No F32 identity is used anywhere; qf is the dyadic reading beside erased f : F32.
+def cos-proj-ok : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    Π (+eps : Q) → Π (-f : F32) → Π (+qf : Q) →
+    Π (+w : Near (cosSeq xn xd) qf eps trigMod) →
+    AbsLe f qf (cosSeq xn xd) eps :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+  λ (+eps : Q) → λ (-f : F32) → λ (+qf : Q) →
+  λ (+w : Near (cosSeq xn xd) qf eps trigMod) →
+    proj_ok (cosSeq xn xd) trigMod (cos-cauchy xn xd hx) eps f qf w
+
+def sin-proj-ok : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (_ : Le xn (suc xd)) →
+    Π (+eps : Q) → Π (-f : F32) → Π (+qf : Q) →
+    Π (+w : Near (sinSeq xn xd) qf eps trigMod) →
+    AbsLe f qf (sinSeq xn xd) eps :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (hx : Le xn (suc xd)) →
+  λ (+eps : Q) → λ (-f : F32) → λ (+qf : Q) →
+  λ (+w : Near (sinSeq xn xd) qf eps trigMod) →
+    proj_ok (sinSeq xn xd) trigMod (sin-cauchy xn xd hx) eps f qf w
+
+def holdCosF32 : run
+    Π (-xn : Nat) → Π (-xd : Nat) → Π (-hx : Le xn (suc xd)) →
+    Π (-qf : Q) → Π (-eps : Q) →
+    Π (-w : Near (cosSeq xn xd) qf eps trigMod) →
+    Π (f : F32) → F32 :=
+  λ (-xn : Nat) → λ (-xd : Nat) → λ (-hx : Le xn (suc xd)) →
+  λ (-qf : Q) → λ (-eps : Q) →
+  λ (-w : Near (cosSeq xn xd) qf eps trigMod) →
+  λ (f : F32) →
+    hold asReal (cosSeq xn xd) qf eps trigMod w f
+
+def holdSinF32 : run
+    Π (-xn : Nat) → Π (-xd : Nat) → Π (-hx : Le xn (suc xd)) →
+    Π (-qf : Q) → Π (-eps : Q) →
+    Π (-w : Near (sinSeq xn xd) qf eps trigMod) →
+    Π (f : F32) → F32 :=
+  λ (-xn : Nat) → λ (-xd : Nat) → λ (-hx : Le xn (suc xd)) →
+  λ (-qf : Q) → λ (-eps : Q) →
+  λ (-w : Near (sinSeq xn xd) qf eps trigMod) →
+  λ (f : F32) →
+    hold asReal (sinSeq xn xd) qf eps trigMod w f
+
+-- ---------------------------------------------------------------------------
+-- 6. Closed Rational Checks (Zero, 1/5 ~= 0.2 rad, and F32 Near Witness)
+-- ---------------------------------------------------------------------------
+
+def cos-zero-0 : evidence {cosSum 0 0 0 ≡ fr 1 1 : Fr} := refl
+
+def sin-zero-0 : evidence {sinSum 0 0 0 ≡ fr 0 1 : Fr} := refl
+
+def cos-zero-1 : evidence {cosSum 1 0 0 ≡ fr 2 2 : Fr} := refl
+
+def sin-zero-1 : evidence {sinSum 1 0 0 ≡ fr 0 6 : Fr} := refl
+
+def cos-fifth-above-097 : evidence
+    {finishCmp (pt (rq posS 97 99)) (cosAt 0 (rq posS 1 4)) ≡ belowS : Side} := refl
+
+def sin-third-above-quarter : evidence
+    {finishCmp (pt (rq posS 1 3)) (sinAt 0 (rq posS 1 2)) ≡ belowS : Side} := refl
+
+def sin-neg-third-below-zero : evidence
+    {finishCmp (sinAt 0 (rq negS 1 2)) (pt zeroR) ≡ belowS : Side} := refl
+
+-- General Taylor remainder scaling: if m * xn <= k * (suc xd) (i.e. x <= k / m),
+-- then cosTerm xn xd 2 <= k^4 / (24 * m^4) and sinTerm xn xd 2 <= k^5 / (120 * m^5).
+def powNat-mul : evidence Π (+n : Nat) → Π (+a : Nat) → Π (+b : Nat) →
+                          {powNat (times a b) n ≡ times (powNat a n) (powNat b n) : Nat} :=
+  λ (+n : Nat) →
+    match n motive (λ (i : Nat) → Π (+a : Nat) → Π (+b : Nat) →
+      {powNat (times a b) i ≡ times (powNat a i) (powNat b i) : Nat})
+      | 0 => λ (+a : Nat) → λ (+b : Nat) → refl
+      | suc n1 => λ (+a : Nat) → λ (+b : Nat) →
+          rewrite (powNat-mul n1 a b)
+            motive (λ z → {times (times a b) z ≡ times (times a (powNat a n1)) (times b (powNat b n1)) : Nat}) in
+          eq-trans Nat
+            (times (times a b) (times (powNat a n1) (powNat b n1)))
+            (times a (times b (times (powNat a n1) (powNat b n1))))
+            (times (times a (powNat a n1)) (times b (powNat b n1)))
+            (times-assoc a b (times (powNat a n1) (powNat b n1)))
+            (eq-trans Nat
+              (times a (times b (times (powNat a n1) (powNat b n1))))
+              (times a (times (powNat a n1) (times b (powNat b n1))))
+              (times (times a (powNat a n1)) (times b (powNat b n1)))
+              (cong Nat Nat (λ (z : Nat) → times a z)
+                (times b (times (powNat a n1) (powNat b n1)))
+                (times (powNat a n1) (times b (powNat b n1)))
+                (times-comm-mid b (powNat a n1) (powNat b n1)))
+              (sym Nat (times (times a (powNat a n1)) (times b (powNat b n1)))
+                       (times a (times (powNat a n1) (times b (powNat b n1))))
+                       (times-assoc a (powNat a n1) (times b (powNat b n1)))))
+
+def taylor-rem-scale : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+k : Nat) → Π (+m : Nat) → Π (+p : Nat) →
+    Π (_ : Le (times m xn) (times k (suc xd))) →
+    LeFr (fr (powNat xn p) (times (powNat (suc xd) p) (fact p)))
+         (fr (powNat k p) (times (powNat m p) (fact p))) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+k : Nat) → λ (+m : Nat) → λ (+p : Nat) →
+  λ (hb : Le (times m xn) (times k (suc xd))) →
+    le-cast-l
+      (times (powNat xn p) (times (powNat m p) (fact p)))
+      (times (times (powNat m p) (powNat xn p)) (fact p))
+      (times (powNat k p) (times (powNat (suc xd) p) (fact p)))
+      (eq-trans Nat
+        (times (powNat xn p) (times (powNat m p) (fact p)))
+        (times (times (powNat xn p) (powNat m p)) (fact p))
+        (times (times (powNat m p) (powNat xn p)) (fact p))
+        (sym Nat (times (times (powNat xn p) (powNat m p)) (fact p))
+                 (times (powNat xn p) (times (powNat m p) (fact p)))
+                 (times-assoc (powNat xn p) (powNat m p) (fact p)))
+        (cong Nat Nat (λ (z : Nat) → times z (fact p))
+          (times (powNat xn p) (powNat m p)) (times (powNat m p) (powNat xn p))
+          (times-comm (powNat xn p) (powNat m p))))
+      (le-cast-r
+        (times (times (powNat m p) (powNat xn p)) (fact p))
+        (times (times (powNat k p) (powNat (suc xd) p)) (fact p))
+        (times (powNat k p) (times (powNat (suc xd) p) (fact p)))
+        (times-assoc (powNat k p) (powNat (suc xd) p) (fact p))
+        (times-mono-l (times (powNat m p) (powNat xn p)) (times (powNat k p) (powNat (suc xd) p)) (fact p)
+          (le-cast-l (times (powNat m p) (powNat xn p)) (powNat (times m xn) p) (times (powNat k p) (powNat (suc xd) p))
+            (sym Nat (powNat (times m xn) p) (times (powNat m p) (powNat xn p)) (powNat-mul p m xn))
+            (le-cast-r (powNat (times m xn) p) (powNat (times k (suc xd)) p) (times (powNat k p) (powNat (suc xd) p))
+              (powNat-mul p k (suc xd))
+              (powNat-mono-base (times m xn) (times k (suc xd)) p hb)))))
+
+def cos-taylor2-rem-scale : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+k : Nat) → Π (+m : Nat) →
+    Π (_ : Le (times m xn) (times k (suc xd))) →
+    LeFr (cosTerm xn xd 2) (fr (powNat k 4) (times (powNat m 4) 24)) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+k : Nat) → λ (+m : Nat) →
+  λ (hb : Le (times m xn) (times k (suc xd))) →
+    taylor-rem-scale xn xd k m 4 hb
+
+def sin-taylor3-rem-scale : evidence
+    Π (+xn : Nat) → Π (+xd : Nat) → Π (+k : Nat) → Π (+m : Nat) →
+    Π (_ : Le (times m xn) (times k (suc xd))) →
+    LeFr (sinTerm xn xd 2) (fr (powNat k 5) (times (powNat m 5) 120)) :=
+  λ (+xn : Nat) → λ (+xd : Nat) → λ (+k : Nat) → λ (+m : Nat) →
+  λ (hb : Le (times m xn) (times k (suc xd))) →
+    taylor-rem-scale xn xd k m 5 hb
+
+-- Concrete Near witness for cos(0) against dyadic 1 (error <= 1/2^1 = 1/2):
+-- at k = 1, n = 1, cosSeq 0 0 1 = dyad 4 2 = 1, |1 - 1| + 1/2 = 1/2 <= 1/2.
+def cos-zero-near-one : evidence
+    Near (cosSeq 0 0) (dyad 1 0) (powHalf 1) trigMod :=
+  λ (P : Type) →
+  λ (k : Π (+pk : Nat) → Π (+pn : Nat) →
+         Π (_ : Le (trigMod pk) pn) →
+         Π (_ : LeQ (addQ (absDiff (cosSeq 0 0 pn) (dyad 1 0)) (powHalf pk)) (powHalf 1)) → P) →
+    k 1 1 tt tt
+
+def cos-zero-absle-one : evidence
+    Π (-f : F32) → AbsLe f (dyad 1 0) (cosSeq 0 0) (powHalf 1) :=
+  λ (-f : F32) → cos-proj-ok 0 0 tt (powHalf 1) f (dyad 1 0) cos-zero-near-one
