@@ -5,9 +5,9 @@
 -- to WGSL, and proves full CSH-RL optimality with zero axioms, postulates,
 -- or holes:
 --
---   1. Streams, coinductive dominance Dom, and the stream isomorphism
---      (dom-to-pointwise, pointwise-to-dom), mirroring CSHRL.Core and
---      appendix/StreamIsomorphism.agda.
+--   1. Streams, coinductive dominance Dom, and the dominance equivalence
+--      between coinductive Dom and pointwise dominance (dom-to-pointwise,
+--      pointwise-to-dom), mirroring CSHRL.Core.
 --   2. Concrete gridworld MDP (mdpStep, solve, value, actionValue,
 --      successorValue, CoindHomo, CoinductiveHomomorphism, partialSum),
 --      mirroring CSHRL.Core, CSHRL.Core.CoinductiveHomomorphism, and
@@ -16,9 +16,8 @@
 --      qStay | qFarther, qStep, qSolve, qValue, qActionValue, qRank), with
 --      QCoindHomo proved directly on the quotient (q-coindHomo) and exact
 --      value = negative distance (q-value-is-neg-dist).
---   4. StateAbstraction (QClass, projectClass, embedClass, abstraction-section)
---      mirroring CSHRL.Core.Abstraction, plus the MDP homomorphism
---      (projState, projAction) satisfying transition preservation (homo-trans),
+--   4. MDP homomorphism (projState, projAction) from the concrete gridworld
+--      to the quotient MDP, satisfying transition preservation (homo-trans),
 --      reward preservation (homo-reward), value-stream bisimulation
 --      (homo-value-bisim), action-value bisimulation (homo-actionValue-bisim),
 --      and grid value = negative distance (grid-value-is-neg-dist).
@@ -66,7 +65,7 @@ def minus-zero-left : evidence Π (n : Nat) → {minus 0 n ≡ 0 : Nat} :=
       | suc _ => refl
 
 -- ---------------------------------------------------------------------------
--- 1. Coinductive streams, dominance, and stream isomorphism (CSHRL.Core)
+-- 1. Coinductive streams, dominance, and dominance equivalence (CSHRL.Core)
 -- ---------------------------------------------------------------------------
 
 ν Stream (A : Type) : Type where
@@ -101,7 +100,7 @@ def dom-at : evidence Π (-R : Type) → Π (-le : R → R → Type) → Π (n :
       | suc m => λ (-x : Stream R) → λ (-y : Stream R) → λ (d : Dom R le x y) →
           dom-at R le m (tail x) (tail y) (tail d)
 
--- Stream isomorphism, direction 1: coinductive Dom -> pointwise dominance.
+-- Dominance equivalence, direction 1: coinductive Dom -> pointwise dominance.
 def dom-to-pointwise : evidence Π (-R : Type) → Π (-le : R → R → Type) →
                                 Π (-x : Stream R) → Π (-y : Stream R) →
                                 Π (d : Dom R le x y) → PointwiseDominance R le x y :=
@@ -109,7 +108,7 @@ def dom-to-pointwise : evidence Π (-R : Type) → Π (-le : R → R → Type) �
   λ (-x : Stream R) → λ (-y : Stream R) → λ (d : Dom R le x y) →
     λ (n : Nat) → dom-at R le n x y d
 
--- Stream isomorphism, direction 2: pointwise dominance -> coinductive Dom.
+-- Dominance equivalence, direction 2: pointwise dominance -> coinductive Dom.
 def pointwise-to-dom : evidence Π (-R : Type) → Π (-le : R → R → Type) →
                                 Π (-x : Stream R) → Π (-y : Stream R) →
                                 Π (+pw : PointwiseDominance R le x y) → Dom R le x y :=
@@ -176,9 +175,11 @@ def bisim-dom-right : evidence Π (-R : Type) → Π (-le : R → R → Type) �
 -- 2. Reverse graph, Dijkstra distances, and GPU policy kernel
 -- ---------------------------------------------------------------------------
 
--- Reverse transition graph of the 4x4 gridworld (24 unit-weight directed edges
--- between adjacent valid cells). A shortest path in gridRevGraph from goal (15)
--- to cell c corresponds to a shortest action sequence from c to goal (15).
+-- Reverse transition graph of the 4x4 gridworld (23 unit-weight directed edges
+-- for all non-self transitions between adjacent valid cells; goal 15 is
+-- absorbing so there is no forward 15 -> 14 edge and no reverse 14 -> 15 edge).
+-- A shortest path in gridRevGraph from goal (15) to cell c corresponds to a
+-- shortest action sequence from c to goal (15).
 def gridRevGraph : run List Edge :=
   cons (edge 2 3 1)
     (cons (edge 3 2 1)
@@ -188,22 +189,21 @@ def gridRevGraph : run List Edge :=
             (cons (edge 9 8 1)
               (cons (edge 9 10 1)
                 (cons (edge 10 9 1)
-                  (cons (edge 14 15 1)
-                    (cons (edge 15 14 1)
-                      (cons (edge 0 4 1)
-                        (cons (edge 4 0 1)
-                          (cons (edge 4 8 1)
-                            (cons (edge 8 4 1)
-                              (cons (edge 8 12 1)
-                                (cons (edge 12 8 1)
-                                  (cons (edge 2 6 1)
-                                    (cons (edge 6 2 1)
-                                      (cons (edge 6 10 1)
-                                        (cons (edge 10 6 1)
-                                          (cons (edge 10 14 1)
-                                            (cons (edge 14 10 1)
-                                              (cons (edge 3 7 1)
-                                                (cons (edge 7 3 1) nil)))))))))))))))))))))))
+                  (cons (edge 15 14 1)
+                    (cons (edge 0 4 1)
+                      (cons (edge 4 0 1)
+                        (cons (edge 4 8 1)
+                          (cons (edge 8 4 1)
+                            (cons (edge 8 12 1)
+                              (cons (edge 12 8 1)
+                                (cons (edge 2 6 1)
+                                  (cons (edge 6 2 1)
+                                    (cons (edge 6 10 1)
+                                      (cons (edge 10 6 1)
+                                        (cons (edge 10 14 1)
+                                          (cons (edge 14 10 1)
+                                            (cons (edge 3 7 1)
+                                              (cons (edge 7 3 1) nil))))))))))))))))))))))
 
 def gridDists : run List DistEntry := dijkstra gridRevGraph 15
 
@@ -785,46 +785,8 @@ def q-value-is-neg-dist : evidence Π (+k : Nat) → Π (+N : Nat) → Π (h : L
       (partialSum-thresh N k 0 h)
 
 -- ---------------------------------------------------------------------------
--- 5. StateAbstraction (CSHRL.Core.Abstraction) and MDP Homomorphism
+-- 5. MDP Homomorphism from Concrete Gridworld to Quotient MDP
 -- ---------------------------------------------------------------------------
-
--- The 7 finite distance equivalence classes of the 4x4 gridworld (distances 0..6).
-data QClass : Type where
-  q0 : QClass
-  q1 : QClass
-  q2 : QClass
-  q3 : QClass
-  q4 : QClass
-  q5 : QClass
-  q6 : QClass
-
-def qClassToNat : run Π (q : QClass) → Nat :=
-  λ (q : QClass) →
-    match q motive (λ _ → Nat)
-      | q0 => 0 | q1 => 1 | q2 => 2 | q3 => 3 | q4 => 4 | q5 => 5 | q6 => 6
-
-def projectClass : run Π (c : Cell) → QClass :=
-  λ (c : Cell) →
-    match c motive (λ _ → QClass)
-      | c0 => q6 | c2 => q4 | c3 => q5 | c4 => q5 | c6 => q3 | c7 => q4
-      | c8 => q4 | c9 => q3 | c10 => q2 | c12 => q5 | c14 => q1 | c15 => q0
-
-def embedClass : run Π (q : QClass) → Cell :=
-  λ (q : QClass) →
-    match q motive (λ _ → Cell)
-      | q0 => c15 | q1 => c14 | q2 => c10 | q3 => c9 | q4 => c8 | q5 => c4 | q6 => c0
-
--- CSHRL.Core.Abstraction.StateAbstraction section law: project (embed q) = q.
-def abstraction-section : evidence Π (+q : QClass) → {projectClass (embedClass q) ≡ q : QClass} :=
-  λ (+q : QClass) →
-    match q motive (λ (x : QClass) → {projectClass (embedClass x) ≡ x : QClass})
-      | q0 => refl | q1 => refl | q2 => refl | q3 => refl | q4 => refl | q5 => refl | q6 => refl
-
-def projectClass-dist : evidence Π (+c : Cell) → {qClassToNat (projectClass c) ≡ cellDist c : Nat} :=
-  λ (+c : Cell) →
-    match c motive (λ (x : Cell) → {qClassToNat (projectClass x) ≡ cellDist x : Nat})
-      | c0 => refl | c2 => refl | c3 => refl | c4 => refl | c6 => refl | c7 => refl
-      | c8 => refl | c9 => refl | c10 => refl | c12 => refl | c14 => refl | c15 => refl
 
 -- MDP homomorphism (projState, projAction) from the 4x4 gridworld to the
 -- distance-to-goal Quotient MDP.
@@ -1372,37 +1334,37 @@ def step-rev-witness : evidence Π (+c : Cell) → Π (+a : Action) → StepRevW
     match c motive (λ (x : Cell) → StepRevWitness x a)
       | c0 => (match a motive (λ (y : Action) → StepRevWitness c0 y)
                 | up => yes refl
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))
                 | left => yes refl
                 | right => yes refl)
       | c2 => (match a motive (λ (y : Action) → StepRevWitness c2 y)
                 | up => yes refl
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))
                 | left => yes refl
                 | right => no (no (yes refl)))
       | c3 => (match a motive (λ (y : Action) → StepRevWitness c3 y)
                 | up => yes refl
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))))
                 | left => no (yes refl)
                 | right => yes refl)
       | c4 => (match a motive (λ (y : Action) → StepRevWitness c4 y)
-                | up => no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))
+                | up => no (no (no (no (no (no (no (no (no (no (yes refl))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))
                 | left => yes refl
                 | right => yes refl)
       | c6 => (match a motive (λ (y : Action) → StepRevWitness c6 y)
-                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))
                 | left => yes refl
                 | right => no (no (no (no (yes refl)))))
       | c7 => (match a motive (λ (y : Action) → StepRevWitness c7 y)
-                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))))
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))))
                 | down => yes refl
                 | left => no (no (no (yes refl)))
                 | right => yes refl)
       | c8 => (match a motive (λ (y : Action) → StepRevWitness c8 y)
-                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))
-                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))
                 | left => yes refl
                 | right => no (no (no (no (no (no (yes refl)))))))
       | c9 => (match a motive (λ (y : Action) → StepRevWitness c9 y)
@@ -1411,20 +1373,20 @@ def step-rev-witness : evidence Π (+c : Cell) → Π (+a : Action) → StepRevW
                 | left => no (no (no (no (no (yes refl)))))
                 | right => no (no (no (no (no (no (no (no (yes refl)))))))))
       | c10 => (match a motive (λ (y : Action) → StepRevWitness c10 y)
-                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))
-                 | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))))
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))
+                 | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))
                  | left => no (no (no (no (no (no (no (yes refl)))))))
                  | right => yes refl)
       | c12 => (match a motive (λ (y : Action) → StepRevWitness c12 y)
-                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))
                  | down => yes refl
                  | left => yes refl
                  | right => yes refl)
       | c14 => (match a motive (λ (y : Action) → StepRevWitness c14 y)
-                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))
                  | down => yes refl
                  | left => yes refl
-                 | right => no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))
+                 | right => no (no (no (no (no (no (no (no (no (yes refl))))))))))
       | c15 => yes refl
 
 -- Constructive witness of a reverse path in gridRevGraph of weight <= bound.

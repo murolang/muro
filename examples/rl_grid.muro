@@ -24,9 +24,16 @@
 --      goal-absorbing-reward, goal-absorbing-done, goal-absorbing-step).
 --   4. Done flags are binary (0 or 1) for every U32 state and action
 --      (step-done-binary).
---   5. Each lane of the batched kernels agrees with the single-environment
---      pure step function (batch-next-lane, batch-done-lane,
---      batch-next-preserves-valid).
+--   5. Each lane of the batched U32 and Reward kernels agrees with the
+--      single-environment pure step function and start state
+--      (batch-next-lane, batch-done-lane, batch-reward-lane,
+--      batch-reward-code-lane, batch-init-lane, batch-next-preserves-valid,
+--      via gmap-lane, gzip-lane, and ggen-lane). F32-level lane equality for
+--      batchRewards (Vec F32 n) is not proved because Muro's kernel does not
+--      define identity on F32 ("kernel identity is not defined on F32");
+--      reward lane agreement is proved at the Reward level
+--      (batchRewardsExact, batch-reward-lane) and at the U32 reward-code GPU
+--      kernel level (batchRewardCodes, batch-reward-code-lane).
 
 import "std:gpu.muro"
 import "std:le.muro"
@@ -227,6 +234,8 @@ def candRight : run Π (+s : U32) → U32 :=
       | wtrue => s
       | wfalse => addi s (toU32 1)
 
+-- Actions 0..3 move Up/Down/Left/Right (with wall and boundary bounce); any
+-- out-of-range action (a >= 4) leaves the state unchanged.
 def moveU32 : run Π (+s : U32) → Π (+a : U32) → U32 :=
   λ (+s : U32) → λ (+a : U32) →
     match (isGoalU32 s) motive (λ _ → U32)
@@ -250,6 +259,22 @@ def stepRewardU32 : run Π (+s : U32) → Π (+a : U32) → Reward :=
     match (isGoalU32 s) motive (λ _ → Reward)
       | wtrue => rZero
       | wfalse => rMinus1
+
+-- U32 encoding of non-positive rewards: 0 for rZero (at goal), 1 for negative
+-- step rewards (rMinus1 and other negNat (suc _) values).
+def rewardToCodeU32 : run Π (r : Reward) → U32 :=
+  λ (r : Reward) →
+    match r motive (λ _ → U32)
+      | negNat k =>
+          (match k motive (λ _ → U32)
+            | 0 => toU32 0
+            | suc _ => toU32 1)
+
+def stepRewardCodeU32 : run Π (+s : U32) → Π (+a : U32) → U32 :=
+  λ (+s : U32) → λ (+a : U32) →
+    match (isGoalU32 s) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => toU32 1
 
 def stepDoneU32 : run Π (+s : U32) → Π (+a : U32) → U32 :=
   λ (+s : U32) → λ (+a : U32) →
@@ -331,6 +356,16 @@ def batchRewards : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions
       match (isGoalU32 s) motive (λ _ → F32)
         | wtrue => f32 0.0
         | wfalse => f32 -1.0) actions
+
+-- U32 GPU kernel encoding each lane's step reward (0 at goal, 1 otherwise).
+def batchRewardCodes : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) →
+    gzip U32 U32 U32 n states (λ (s : U32) → λ (a : U32) → stepRewardCodeU32 s a) actions
+
+-- Exact Reward-level batched step reward reference (not emitted to WGSL).
+def batchRewardsExact : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) → Vec Reward n :=
+  λ (-n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) →
+    gzip U32 U32 Reward n states (λ (s : U32) → λ (a : U32) → stepRewardU32 s a) actions
 
 def batchDones : run Π (-n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) → Vec U32 n :=
   λ (-n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) →
@@ -523,6 +558,48 @@ def gzip-lane : evidence Π (-A : Type) → Π (-B : Type) → Π (-C : Type) �
                             f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
           gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
 
+def vlookup-map-fsuc : evidence Π (+m : Nat) → Π (k : Nat) → Π (i : Fin k) →
+                                Π (js : Vec (Fin m) k) →
+                                {vlookup (Fin (suc m)) k i (map-fsuc m k js) ≡
+                                 fsuc m (vlookup (Fin m) k i js) : Fin (suc m)} :=
+  λ (+m : Nat) → λ (k : Nat) → λ (i : Fin k) →
+    match i motive (λ (q : Nat) → λ (j : Fin q) →
+      Π (js : Vec (Fin m) q) →
+      {vlookup (Fin (suc m)) q j (map-fsuc m q js) ≡
+       fsuc m (vlookup (Fin m) q j js) : Fin (suc m)})
+      | fzero p => λ (js : Vec (Fin m) (suc p)) →
+          rewrite (vec-suc-eta (Fin m) p js)
+            motive (λ z → {vhead (Fin (suc m)) p (map-fsuc m (suc p) z) ≡
+                           fsuc m (vhead (Fin m) p z) : Fin (suc m)}) in
+          refl
+      | fsuc p j => λ (js : Vec (Fin m) (suc p)) →
+          rewrite (vec-suc-eta (Fin m) p js)
+            motive (λ z → {vlookup (Fin (suc m)) p j (vtail (Fin (suc m)) p (map-fsuc m (suc p) z)) ≡
+                           fsuc m (vlookup (Fin m) p j (vtail (Fin m) p z)) : Fin (suc m)}) in
+          vlookup-map-fsuc m p j (vtail (Fin m) p js)
+
+def vlookup-fins : evidence Π (n : Nat) → Π (i : Fin n) →
+                            {vlookup (Fin n) n i (fins n) ≡ i : Fin n} :=
+  λ (n : Nat) → λ (i : Fin n) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) → {vlookup (Fin k) k j (fins k) ≡ j : Fin k})
+      | fzero m => refl
+      | fsuc m j =>
+          rewrite (vlookup-map-fsuc m m j (fins m))
+            motive (λ z → {z ≡ fsuc m j : Fin (suc m)}) in
+          rewrite (vlookup-fins m j)
+            motive (λ x → {fsuc m x ≡ fsuc m j : Fin (suc m)}) in
+          refl
+
+def ggen-lane : evidence Π (-A : Type) → Π (n : Nat) → Π (i : Fin n) →
+                         Π (+f : Fin n → A) →
+                         {vlookup A n i (ggen A n f) ≡ f i : A} :=
+  λ (-A : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : Fin n → A) →
+    rewrite (gmap-lane (Fin n) A n i f (fins n))
+      motive (λ z → {z ≡ f i : A}) in
+    rewrite (vlookup-fins n i)
+      motive (λ j → {f j ≡ f i : A}) in
+    refl
+
 def batch-next-lane : evidence Π (n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) →
                                Π (i : Fin n) →
                                {vlookup U32 n i (batchNextStates n states actions) ≡
@@ -536,6 +613,42 @@ def batch-done-lane : evidence Π (n : Nat) → Π (states : Vec U32 n) → Π (
                                 stepDoneU32 (vlookup U32 n i states) (vlookup U32 n i actions) : U32} :=
   λ (n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) → λ (i : Fin n) →
     gzip-lane U32 U32 U32 n i (λ (s : U32) → λ (a : U32) → stepDoneU32 s a) states actions
+
+def step-reward-code-agrees : evidence Π (+s : U32) → Π (+a : U32) →
+                                       {stepRewardCodeU32 s a ≡ rewardToCodeU32 (stepRewardU32 s a) : U32} :=
+  λ (+s : U32) → λ (+a : U32) →
+    match (isGoalU32 s) motive (λ (b : WBool) →
+      {(match b motive (λ _ → U32) | wtrue => toU32 0 | wfalse => toU32 1)
+       ≡ rewardToCodeU32 (match b motive (λ _ → Reward) | wtrue => rZero | wfalse => rMinus1) : U32})
+      | wtrue => refl
+      | wfalse => refl
+
+-- Lane agreement for rewards at the exact Reward level (stepRewardU32 s a is
+-- definitionally outReward U32 Reward (envStep s a)).
+def batch-reward-lane : evidence Π (n : Nat) → Π (states : Vec U32 n) → Π (actions : Vec U32 n) →
+                                 Π (i : Fin n) →
+                                 {vlookup Reward n i (batchRewardsExact n states actions) ≡
+                                  stepRewardU32 (vlookup U32 n i states) (vlookup U32 n i actions) : Reward} :=
+  λ (n : Nat) → λ (states : Vec U32 n) → λ (actions : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 Reward n i (λ (s : U32) → λ (a : U32) → stepRewardU32 s a) states actions
+
+-- Lane agreement for the U32 reward-code GPU kernel batchRewardCodes.
+-- F32-level equality for batchRewards (Vec F32 n) is not proved because Muro
+-- refuses kernel identity on F32.
+def batch-reward-code-lane : evidence Π (n : Nat) → Π (+states : Vec U32 n) → Π (+actions : Vec U32 n) →
+                                      Π (+i : Fin n) →
+                                      {vlookup U32 n i (batchRewardCodes n states actions) ≡
+                                       rewardToCodeU32 (stepRewardU32 (vlookup U32 n i states) (vlookup U32 n i actions)) : U32} :=
+  λ (n : Nat) → λ (+states : Vec U32 n) → λ (+actions : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (gzip-lane U32 U32 U32 n i (λ (s : U32) → λ (a : U32) → stepRewardCodeU32 s a) states actions)
+      motive (λ z → {z ≡ rewardToCodeU32 (stepRewardU32 (vlookup U32 n i states) (vlookup U32 n i actions)) : U32}) in
+    step-reward-code-agrees (vlookup U32 n i states) (vlookup U32 n i actions)
+
+-- Every lane of batchInitStart n equals the start cell 0.
+def batch-init-lane : evidence Π (n : Nat) → Π (i : Fin n) →
+                               {vlookup U32 n i (batchInitStart n) ≡ toU32 0 : U32} :=
+  λ (n : Nat) → λ (i : Fin n) →
+    ggen-lane U32 n i (λ (_ : Fin n) → toU32 0)
 
 -- If lane i holds a valid Cell and an Action, stepping the batch keeps lane i valid.
 def batch-next-preserves-valid : evidence
@@ -576,3 +689,14 @@ def sample-dones-2 : evidence
   {batchDones 2 (vcons 1 (toU32 0) (vcons 0 (toU32 14) vnil))
                 (vcons 1 actDown (vcons 0 actRight vnil))
    ≡ vcons 1 (toU32 0) (vcons 0 (toU32 1) vnil) : Vec U32 2} := refl
+
+def sample-reward-codes-2 : evidence
+  {batchRewardCodes 2 (vcons 1 (toU32 0) (vcons 0 (toU32 15) vnil))
+                      (vcons 1 actDown (vcons 0 actRight vnil))
+   ≡ vcons 1 (toU32 1) (vcons 0 (toU32 0) vnil) : Vec U32 2} := refl
+
+def sample-init-2 : evidence
+  {batchInitStart 2 ≡ vcons 1 (toU32 0) (vcons 0 (toU32 0) vnil) : Vec U32 2} := refl
+
+def sample-oob-action : evidence
+  {envStep (toU32 0) (toU32 4) ≡ stepOut (toU32 0) rMinus1 (toU32 0) : StepOut U32 Reward} := refl

@@ -4,8 +4,8 @@ defmodule Muro.RlGridTest do
   @env_path "examples/rl_grid.muro"
   @policy_path "examples/rl_grid_policy.muro"
 
-  @env_kernels ~w(batchNextStates batchRewards batchDones batchInitStart)
-  @policy_kernels ~w(batchPolicy batchNextStates batchRewards batchDones batchInitStart)
+  @env_kernels ~w(batchNextStates batchRewards batchRewardCodes batchDones batchInitStart)
+  @policy_kernels ~w(batchPolicy batchNextStates batchRewards batchRewardCodes batchDones batchInitStart)
 
   @walls MapSet.new([1, 5, 11, 13])
   @goal 15
@@ -33,7 +33,9 @@ defmodule Muro.RlGridTest do
           cell-valid move-agrees reward-agrees step-preserves-valid
           step-reward-bounded goal-absorbing-state goal-absorbing-reward
           goal-absorbing-done goal-absorbing-step step-done-binary
-          gmap-lane gzip-lane batch-next-lane batch-done-lane
+          gmap-lane gzip-lane vlookup-map-fsuc vlookup-fins ggen-lane
+          step-reward-code-agrees batch-next-lane batch-done-lane
+          batch-reward-lane batch-reward-code-lane batch-init-lane
           batch-next-preserves-valid
         ) do
       defn = Enum.find(env_parsed, &(&1[:name] == name))
@@ -45,7 +47,7 @@ defmodule Muro.RlGridTest do
           dom-to-pointwise pointwise-to-dom dijkstra-agrees
           policy-computed-by-dijkstra policy-u32-agrees policy-u32-is-dijkstra
           batch-policy-lane qSolve-closed q-coindHomo q-value-is-neg-dist
-          abstraction-section homo-trans homo-reward homo-policy-closer
+          homo-trans homo-reward homo-policy-closer
           homo-solve-eq homo-value-bisim homo-actionValue-bisim
           grid-value-is-neg-dist lift-quotient-coindHomo grid-coindHomo
           restricted-coindHomo grid-coinductiveHomomorphism policy-is-top
@@ -79,6 +81,10 @@ defmodule Muro.RlGridTest do
     assert rewards_src =~ "bitcast<f32>(0xBF800000u)"
     assert rewards_src =~ "bitcast<f32>(0x00000000u)"
 
+    reward_codes_src = File.read!(Path.join(pol_dir, "kernels/batchRewardCodes.wgsl"))
+    assert reward_codes_src =~ "array<u32>"
+    assert reward_codes_src =~ "select(1u, 0u"
+
     policy_src = File.read!(Path.join(pol_dir, "kernels/batchPolicy.wgsl"))
     assert policy_src =~ "@workgroup_size(64)"
     assert policy_src =~ "var<storage, read> states: array<u32>;"
@@ -93,6 +99,9 @@ defmodule Muro.RlGridTest do
 
     assert lib_src =~
              "pub fn batchRewards(gpu: &Gpu, states: &[u32], actions: &[u32]) -> Result<Vec<f32>, GpuError>"
+
+    assert lib_src =~
+             "pub fn batchRewardCodes(gpu: &Gpu, states: &[u32], actions: &[u32]) -> Result<Vec<u32>, GpuError>"
 
     assert lib_src =~
              "pub fn batchDones(gpu: &Gpu, states: &[u32], actions: &[u32]) -> Result<Vec<u32>, GpuError>"
@@ -132,12 +141,15 @@ defmodule Muro.RlGridTest do
 
     got_next = eval_u32_vec(funs, "batchNextStates", [vec_u32(st_in), vec_u32(ac_in)])
     got_rew = eval_f32_vec(funs, "batchRewards", [vec_u32(st_in), vec_u32(ac_in)])
+    got_rew_code = eval_u32_vec(funs, "batchRewardCodes", [vec_u32(st_in), vec_u32(ac_in)])
     got_done = eval_u32_vec(funs, "batchDones", [vec_u32(st_in), vec_u32(ac_in)])
 
     for {{s, a}, i} <- Enum.with_index(pairs) do
       {exp_next, exp_rew, exp_done} = ref_step(s, a)
+      exp_code = if s == @goal, do: 0, else: 1
       assert Enum.at(got_next, i) == exp_next, "next mismatch at (#{s}, #{a})"
       assert Enum.at(got_rew, i) == exp_rew, "reward mismatch at (#{s}, #{a})"
+      assert Enum.at(got_rew_code, i) == exp_code, "reward code mismatch at (#{s}, #{a})"
       assert Enum.at(got_done, i) == exp_done, "done mismatch at (#{s}, #{a})"
       assert exp_next < 16 and not MapSet.member?(@walls, exp_next)
     end
@@ -191,12 +203,75 @@ defmodule Muro.RlGridTest do
     end
   end
 
+  test "out-of-range actions (a >= 4) leave state unchanged and reward depends only on goal" do
+    # Documented behavior in rl_grid.muro (moveU32, stepRewardU32, stepRewardCodeU32,
+    # stepDoneU32): actions outside 0..3 leave the state unchanged (no movement),
+    # reward depends solely on whether the current state is the goal (0.0 / code 0 at
+    # cell 15, -1.0 / code 1 on non-goal states), and done is 1 iff the resulting
+    # state is the goal.
+    funs = eval_image(@policy_path)
+    oob_actions = [4, 5, 7, 15, 255, 1024, 0xFFFFFFFF]
+    pairs = for s <- @valid_cells, a <- oob_actions, do: {s, a}
+    st_in = Enum.map(pairs, &elem(&1, 0))
+    ac_in = Enum.map(pairs, &elem(&1, 1))
+
+    got_next = eval_u32_vec(funs, "batchNextStates", [vec_u32(st_in), vec_u32(ac_in)])
+    got_rew = eval_f32_vec(funs, "batchRewards", [vec_u32(st_in), vec_u32(ac_in)])
+    got_rew_code = eval_u32_vec(funs, "batchRewardCodes", [vec_u32(st_in), vec_u32(ac_in)])
+    got_rew_exact = eval_reward_vec(funs, "batchRewardsExact", [vec_u32(st_in), vec_u32(ac_in)])
+    got_done = eval_u32_vec(funs, "batchDones", [vec_u32(st_in), vec_u32(ac_in)])
+
+    for {{s, a}, i} <- Enum.with_index(pairs) do
+      exp_rew = if s == @goal, do: @f32_zero, else: @f32_neg_one
+      exp_code = if s == @goal, do: 0, else: 1
+      exp_done = if s == @goal, do: 1, else: 0
+
+      assert Enum.at(got_next, i) == s, "expected unchanged state for (#{s}, #{a})"
+      assert Enum.at(got_rew, i) == exp_rew, "unexpected F32 reward for (#{s}, #{a})"
+      assert Enum.at(got_rew_code, i) == exp_code, "unexpected U32 reward code for (#{s}, #{a})"
+      assert Enum.at(got_rew_exact, i) == exp_code, "unexpected Reward for (#{s}, #{a})"
+      assert Enum.at(got_done, i) == exp_done, "unexpected done flag for (#{s}, #{a})"
+    end
+  end
+
   test "emitted Elixir module omits proofs and matches the shortest-path oracle" do
     mod = Module.concat(Muro.RlGridPolicyElixir, "N#{System.unique_integer([:positive])}")
     assert {:ok, src} = Muro.emit_file(@policy_path, mod)
+    assert {:ok, book} = Muro.Load.file(@policy_path)
 
-    # Spec and evidence stay out of emitted code.
-    refute src =~ "def coindhomo"
+    # Extract every emitted def/defp name and verify no spec or evidence
+    # declaration from the loaded book (or its emitted spelling) is emitted.
+    emitted_defs =
+      Regex.scan(~r/^[ \t]*defp?[ \t]+([A-Za-z_][A-Za-z0-9_]*[?!]?)/m, src)
+      |> Enum.map(&Enum.at(&1, 1))
+      |> MapSet.new()
+
+    non_run_names =
+      for d <- book, d[:mode] in [:spec, :evidence], do: d.name
+
+    assert "CoindHomo" in non_run_names
+    assert "grid-coindHomo" in non_run_names
+    assert "dijkstra-optimal-le" in non_run_names
+    assert "policy-dominates-all-policies" in non_run_names
+    assert "batch-reward-lane" in non_run_names
+    assert "batch-reward-code-lane" in non_run_names
+    assert "batch-init-lane" in non_run_names
+
+    for name <- non_run_names do
+      emitted_name = Muro.Emit.elixir_base(name)
+      snake_name = String.replace(name, "-", "_")
+
+      refute MapSet.member?(emitted_defs, emitted_name),
+             "spec/evidence #{name} leaked into emitted Elixir as #{emitted_name}"
+
+      refute MapSet.member?(emitted_defs, name),
+             "spec/evidence #{name} leaked into emitted Elixir"
+
+      refute MapSet.member?(emitted_defs, snake_name),
+             "spec/evidence #{name} leaked into emitted Elixir as #{snake_name}"
+    end
+
+    refute src =~ "muro__CoindHomo"
     refute src =~ "grid_coindHomo"
     refute src =~ "dijkstra_optimal"
     refute src =~ "policy_dominates_all_policies"
@@ -210,10 +285,21 @@ defmodule Muro.RlGridTest do
         Enum.reduce(1..8, {start, if(start == @goal, do: 0, else: nil), 0}, fn t,
                                                                                {s, hit, cost} ->
           a = apply(mod, :policyU32, [s])
-          ns = apply(mod, :moveU32, [s, a])
-          done = apply(mod, :stepDoneU32, [s, a])
+          step = apply(mod, :envStep, [s, a])
+          ns = apply(mod, :outNext, [step])
+          rew = apply(mod, :outReward, [step])
+          done = apply(mod, :outDone, [step])
+
+          assert ns == apply(mod, :moveU32, [s, a])
+          assert rew == apply(mod, :stepRewardU32, [s, a])
+          assert done == apply(mod, :stepDoneU32, [s, a])
           assert done == if(ns == @goal, do: 1, else: 0)
-          step_cost = if s == @goal, do: 0, else: 1
+
+          step_cost = apply(mod, :rewardNeg, [rew])
+          assert rew == {:negNat, step_cost}
+          assert apply(mod, :rewardToCodeU32, [rew]) == apply(mod, :stepRewardCodeU32, [s, a])
+          assert apply(mod, :stepRewardCodeU32, [s, a]) == step_cost
+
           new_hit = if hit == nil and ns == @goal, do: t, else: hit
           {ns, new_hit, cost + step_cost}
         end)
@@ -346,6 +432,11 @@ defmodule Muro.RlGridTest do
     flatten_f32(value)
   end
 
+  defp eval_reward_vec(funs, name, args) do
+    assert {:ok, value} = Muro.IR.Eval.call(funs, name, args, fuel: 4_000_000)
+    flatten_reward(value)
+  end
+
   defp vec_u32(words) do
     Enum.reduce(Enum.reverse(words), {:con, "Vec", "vnil", []}, fn w, tail ->
       {:con, "Vec", "vcons", [{:nat, vlen(tail)}, {:word, :u32, w}, tail]}
@@ -362,6 +453,11 @@ defmodule Muro.RlGridTest do
 
   defp flatten_f32({:con, "Vec", "vnil", []}), do: []
   defp flatten_f32({:con, "Vec", "vcons", [_, {:f32, w}, tail]}), do: [w | flatten_f32(tail)]
+
+  defp flatten_reward({:con, "Vec", "vnil", []}), do: []
+
+  defp flatten_reward({:con, "Vec", "vcons", [_, {:con, "Reward", "negNat", [{:nat, k}]}, tail]}),
+    do: [k | flatten_reward(tail)]
 
   defp has_hole?({:hole, _}), do: true
   defp has_hole?(:hole), do: true

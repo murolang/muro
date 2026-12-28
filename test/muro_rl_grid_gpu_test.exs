@@ -74,6 +74,7 @@ defmodule Muro.RlGridGpuTest do
       end
 
       assert out =~ "TRANSITIONS_48_OK"
+      assert out =~ "OOB_ACTIONS_OK"
 
       for n <- [0, 12, 64, 65, 256, 4096] do
         assert out =~ "BATCH_OK #{n}"
@@ -151,14 +152,45 @@ defmodule Muro.RlGridGpuTest do
         }
         let gpu_next = rl_grid_policy::batchNextStates(&gpu, &t_states, &t_actions).expect("next");
         let gpu_rew = rl_grid_policy::batchRewards(&gpu, &t_states, &t_actions).expect("rew");
+        let gpu_rew_code =
+            rl_grid_policy::batchRewardCodes(&gpu, &t_states, &t_actions).expect("rew_code");
         let gpu_done = rl_grid_policy::batchDones(&gpu, &t_states, &t_actions).expect("done");
         for i in 0..48 {
             let (es, er, ed) = ref_step(t_states[i], t_actions[i]);
+            let ec = if t_states[i] == GOAL { 0u32 } else { 1u32 };
             assert_eq!(gpu_next[i], es, "next mismatch at index {i}");
             assert_eq!(gpu_rew[i].to_bits(), er.to_bits(), "reward mismatch at index {i}");
+            assert_eq!(gpu_rew_code[i], ec, "reward code mismatch at index {i}");
             assert_eq!(gpu_done[i], ed, "done mismatch at index {i}");
         }
         println!("TRANSITIONS_48_OK");
+
+        // 1b. Verify out-of-range actions (a >= 4) leave state unchanged and
+        // reward depends only on whether the current state is the goal.
+        let oob_acts: [u32; 5] = [4, 5, 7, 255, u32::MAX];
+        let mut oob_s = Vec::with_capacity(VALID_CELLS.len() * oob_acts.len());
+        let mut oob_a = Vec::with_capacity(VALID_CELLS.len() * oob_acts.len());
+        for &s in &VALID_CELLS {
+            for &a in &oob_acts {
+                oob_s.push(s);
+                oob_a.push(a);
+            }
+        }
+        let oob_next = rl_grid_policy::batchNextStates(&gpu, &oob_s, &oob_a).expect("oob_next");
+        let oob_rew = rl_grid_policy::batchRewards(&gpu, &oob_s, &oob_a).expect("oob_rew");
+        let oob_code = rl_grid_policy::batchRewardCodes(&gpu, &oob_s, &oob_a).expect("oob_code");
+        let oob_done = rl_grid_policy::batchDones(&gpu, &oob_s, &oob_a).expect("oob_done");
+        for i in 0..oob_s.len() {
+            let s = oob_s[i];
+            let er: f32 = if s == GOAL { 0.0 } else { -1.0 };
+            let ec: u32 = if s == GOAL { 0 } else { 1 };
+            let ed: u32 = if s == GOAL { 1 } else { 0 };
+            assert_eq!(oob_next[i], s, "oob next mismatch at index {i}");
+            assert_eq!(oob_rew[i].to_bits(), er.to_bits(), "oob reward mismatch at index {i}");
+            assert_eq!(oob_code[i], ec, "oob reward code mismatch at index {i}");
+            assert_eq!(oob_done[i], ed, "oob done mismatch at index {i}");
+        }
+        println!("OOB_ACTIONS_OK");
 
         // 2. Verify batchInitStart on 4096 parallel environments.
         let init_4096 = rl_grid_policy::batchInitStart(&gpu, 4096).expect("init");
