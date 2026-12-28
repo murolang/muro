@@ -2558,18 +2558,24 @@ defmodule Muro.Emit.C do
   end
 
   defp live_ctypes(st, name) do
-    book = st.book
+    case Map.get(st.funs, name) do
+      %{params: params} ->
+        Enum.map(params, fn p -> ctype(IR.param_lay(p), st.book, st.prefix) end)
 
-    type =
-      cond do
-        d = find_def(book, name) -> d.type
-        c = find_ctor(book, name) -> c.type
-        true -> nil
-      end
+      nil ->
+        book = st.book
 
-    case type do
-      nil -> []
-      ty -> live_ctypes_of(ty, book, st.prefix)
+        type =
+          cond do
+            d = find_def(book, name) -> d.type
+            c = find_ctor(book, name) -> c.type
+            true -> nil
+          end
+
+        case type do
+          nil -> []
+          ty -> live_ctypes_of(ty, book, st.prefix)
+        end
     end
   end
 

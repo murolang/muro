@@ -2425,16 +2425,30 @@ defmodule Muro.IR.Share do
   # including a parameter whose only use was a dropped fresh let.
   # Check then agrees with a valid Share rewrite.
   defp relax_fun(%{body: {:gfold2, plan}} = fun) do
-    used = Muro.Emit.Gfold2.used_param_names(plan)
+    used = Muro.Emit.Gfold2.used_param_ids(plan)
 
     params =
-      Enum.map(fun.params, fn
-        {n, lay, :linear} ->
-          {n, lay, if(MapSet.member?(used, n), do: :linear, else: :affine)}
+      if length(fun.params) == length(plan.params) do
+        fun.params
+        |> Enum.zip(plan.params)
+        |> Enum.map(fn
+          {{n, lay, :linear}, p} ->
+            {n, lay, if(MapSet.member?(used, p.id), do: :linear, else: :affine)}
 
-        p ->
-          p
-      end)
+          {param, _p} ->
+            param
+        end)
+      else
+        used_names = Muro.Emit.Gfold2.used_param_names(plan)
+
+        Enum.map(fun.params, fn
+          {n, lay, :linear} ->
+            {n, lay, if(MapSet.member?(used_names, n), do: :linear, else: :affine)}
+
+          p ->
+            p
+        end)
+      end
 
     %{fun | params: params}
   end

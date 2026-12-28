@@ -333,17 +333,18 @@ defmodule Muro.Emit.Gfold2 do
   # --------------------------------------------------------------------
 
   defp peel_run(ty, body, specs) do
-    peel_run(unfold_ty(ty, specs, MapSet.new()), unwrap(body), specs, [], %{}, 0)
+    peel_run(unwrap(ty), unwrap(body), specs, [], %{}, 0)
   end
 
-  defp peel_run({:pi, q, dom, _x, cod}, {:lam, _lq, _lty, lname, lbody}, specs, params, env, idx) do
+  defp peel_run({:pi, q, dom, x, cod}, {:lam, _lq, _lty, lname, lbody}, specs, params, env, idx) do
     kq = Grade.kernel_qty(q)
+    next_specs = Map.delete(specs, x)
 
     if kq == :erased do
       peel_run(
-        unfold_ty(cod, specs, MapSet.new()),
+        unwrap(cod),
         unwrap(lbody),
-        specs,
+        next_specs,
         params,
         Map.delete(env, lname),
         idx
@@ -355,9 +356,9 @@ defmodule Muro.Emit.Gfold2 do
           env = Map.put(env, lname, {:param, idx, lay})
 
           peel_run(
-            unfold_ty(cod, specs, MapSet.new()),
+            unwrap(cod),
             unwrap(lbody),
-            specs,
+            next_specs,
             [entry | params],
             env,
             idx + 1
@@ -386,29 +387,53 @@ defmodule Muro.Emit.Gfold2 do
 
   defp unfold_ty({:def, name}, specs, seen), do: unfold_ty({:var, name}, specs, seen)
   defp unfold_ty({:ann, t, _}, specs, seen), do: unfold_ty(t, specs, seen)
+  defp unfold_ty({:rwt, _, _, _, t}, specs, seen), do: unfold_ty(t, specs, seen)
+  defp unfold_ty({:rwt, _, _, t}, specs, seen), do: unfold_ty(t, specs, seen)
   defp unfold_ty(t, _specs, _seen), do: t
 
+  defp unfold_app(ty, specs), do: unfold_app(ty, specs, MapSet.new())
+
+  defp unfold_app(ty, specs, seen) do
+    case unwrap(ty) do
+      {:var, name} ->
+        if not MapSet.member?(seen, name) and Map.has_key?(specs, name) do
+          unfold_app(Map.fetch!(specs, name), specs, MapSet.put(seen, name))
+        else
+          {{:var, name}, []}
+        end
+
+      {:def, name} ->
+        unfold_app({:var, name}, specs, seen)
+
+      {:app, f, a} ->
+        {head, args} = unfold_app(f, specs, seen)
+        {head, args ++ [a]}
+
+      other ->
+        {other, []}
+    end
+  end
+
   defp param_lay(ty, specs) do
-    case unfold_ty(ty, specs, MapSet.new()) do
-      :f32ty ->
+    case unfold_app(ty, specs) do
+      {:f32ty, []} ->
         {:ok, :f32}
 
-      {:word, {:ty, k}, []} when k in [:u8, :u32, :u64] ->
+      {{:word, {:ty, k}, []}, []} when k in [:u8, :u32, :u64] ->
         {:ok, k}
 
-      :i64 ->
+      {:i64, []} ->
         {:ok, :i64}
 
-      {:word, :bool, []} ->
+      {{:word, :bool, []}, []} ->
         {:ok, :wbool}
 
-      :nat ->
+      {:nat, []} ->
         {:ok, :nat}
 
-      {:app, {:app, head, elem}, _len} ->
-        case {unfold_ty(head, specs, MapSet.new()), unfold_ty(elem, specs, MapSet.new())} do
-          {{:var, "Vec"}, :f32ty} -> {:ok, {:vec, :f32}}
-          {{:def, "Vec"}, :f32ty} -> {:ok, {:vec, :f32}}
+      {head, [elem, _len]} when head in [{:var, "Vec"}, {:def, "Vec"}] ->
+        case unfold_ty(elem, specs, MapSet.new()) do
+          :f32ty -> {:ok, {:vec, :f32}}
           _ -> :error
         end
 
@@ -783,19 +808,13 @@ defmodule Muro.Emit.Gfold2 do
   defp peel_def_args(_ty, body, [], _specs, acc), do: {:ok, Enum.reverse(acc), body}
 
   defp peel_def_args(ty, {:lam, lq, _lty, name, body}, [arg | rest], specs, acc) do
-    qty =
+    {qty, next_ty, next_specs} =
       case unfold_ty(ty, specs, MapSet.new()) do
-        {:pi, pq, _dom, _x, _cod} -> Grade.kernel_qty(pq)
-        _ -> Grade.kernel_qty(lq)
+        {:pi, pq, _dom, x, cod} -> {Grade.kernel_qty(pq), cod, Map.delete(specs, x)}
+        other -> {Grade.kernel_qty(lq), other, specs}
       end
 
-    next_ty =
-      case unfold_ty(ty, specs, MapSet.new()) do
-        {:pi, _pq, _dom, _x, cod} -> cod
-        other -> other
-      end
-
-    peel_def_args(next_ty, unwrap(body), rest, specs, [{qty, name, arg} | acc])
+    peel_def_args(next_ty, unwrap(body), rest, next_specs, [{qty, name, arg} | acc])
   end
 
   defp peel_def_args(_, _, _, _, _), do: :error
