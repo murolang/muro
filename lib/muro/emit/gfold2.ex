@@ -215,6 +215,18 @@ defmodule Muro.Emit.Gfold2 do
   @doc "Set of variable IDs referenced in a compiled scalar expression."
   def used_ids(expr), do: collect_used_ids(expr, MapSet.new())
 
+  @doc "Set of source parameter names used by a `gfold2` plan."
+  def used_param_names(plan) when is_map(plan) do
+    used =
+      MapSet.new([plan.xs_idx, plan.ys_idx])
+      |> MapSet.union(used_ids(plan.zero))
+      |> MapSet.union(used_ids(plan.step))
+
+    plan.params
+    |> Enum.filter(&MapSet.member?(used, &1.id))
+    |> MapSet.new(& &1.name)
+  end
+
   defp collect_used_ids({:var, id, _ty}, acc), do: MapSet.put(acc, id)
   defp collect_used_ids({:fop1, _, a}, acc), do: collect_used_ids(a, acc)
   defp collect_used_ids({:fop2, _, a, b}, acc), do: collect_used_ids(b, collect_used_ids(a, acc))
@@ -227,7 +239,13 @@ defmodule Muro.Emit.Gfold2 do
   defp collect_used_ids({:wcmp, _, _, a, b}, acc),
     do: collect_used_ids(b, collect_used_ids(a, acc))
 
-  defp collect_used_ids({:wshift, _, _, a, _}, acc), do: collect_used_ids(a, acc)
+  defp collect_used_ids({:wshift, k, op, a, amt}, acc) do
+    if amt < word_width(k) or (op == :shr and k == :i64) do
+      collect_used_ids(a, acc)
+    else
+      acc
+    end
+  end
 
   defp collect_used_ids({:if, c, t, f, _}, acc) do
     acc
@@ -236,8 +254,14 @@ defmodule Muro.Emit.Gfold2 do
     |> then(&collect_used_ids(f, &1))
   end
 
-  defp collect_used_ids({:let, _id, _ty, rhs, body}, acc) do
-    collect_used_ids(body, collect_used_ids(rhs, acc))
+  defp collect_used_ids({:let, id, _ty, rhs, body}, acc) do
+    body_used = collect_used_ids(body, MapSet.new())
+
+    if MapSet.member?(body_used, id) do
+      collect_used_ids(rhs, MapSet.union(acc, MapSet.delete(body_used, id)))
+    else
+      MapSet.union(acc, body_used)
+    end
   end
 
   defp collect_used_ids(_, acc), do: acc

@@ -295,7 +295,7 @@ defmodule Muro.Emit.C do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: map_size(gfold2_plans) == 0,
+           refuse_f32: true,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -382,7 +382,7 @@ defmodule Muro.Emit.C do
     with :ok <- validate_c_prefix(prefix),
          {:ok, funs} <-
            IR.elaborate(book,
-             refuse_f32: map_size(gfold2_plans) == 0,
+             refuse_f32: true,
              gfold2: gfold2_plans
            ),
          :ok <- Rep.check(funs, book) do
@@ -3425,7 +3425,6 @@ defmodule Muro.Emit.C do
     tag_f = g("field_tag")
     as_f = g("as")
     vcons_m = spell("vcons")
-    f0 = g("f", 0)
     f1 = g("f", 1)
     f2 = g("f", 2)
 
@@ -3446,12 +3445,40 @@ defmodule Muro.Emit.C do
       (step_stmts ++ ["#{acc_v} = #{step_expr};"])
       |> Enum.map_join("\n", &("    " <> &1))
 
+    nat_t = g("nat")
+    same_vec? = plan.xs_idx == plan.ys_idx
+
+    count_loop =
+      if same_vec? do
+        """
+        #{nat_t} muro__n = 0;
+        for (#{vec_s} *muro__cx = #{xs_c};
+             muro__cx->#{tag_f} == #{vcons_tag};
+             muro__cx = muro__cx->#{as_f}.#{vcons_m}.#{f2}) {
+          muro__n++;
+        }
+        """
+      else
+        """
+        #{nat_t} muro__n = 0;
+        for (#{vec_s} *muro__cx = #{xs_c}, *muro__cy = #{ys_c};
+             muro__cx->#{tag_f} == #{vcons_tag} && muro__cy->#{tag_f} == #{vcons_tag};
+             muro__cx = muro__cx->#{as_f}.#{vcons_m}.#{f2},
+             muro__cy = muro__cy->#{as_f}.#{vcons_m}.#{f2}) {
+          muro__n++;
+        }
+        """
+      end
+
     pre =
       """
-      #{vec_s} *muro__head = #{vnil_fn}();
+      #{String.trim_trailing(count_loop)}
+      #{vec_s} *muro__head = NULL;
       #{vec_s} **muro__tail = &muro__head;
-      for (#{vec_s} *muro__rx = #{xs_c}, *muro__ry = #{ys_c};
-           muro__rx->#{tag_f} == #{vcons_tag} && muro__ry->#{tag_f} == #{vcons_tag};
+      #{vec_s} *muro__rx = #{xs_c};
+      #{vec_s} *muro__ry = #{ys_c};
+      for (#{nat_t} muro__i = 0; muro__i < muro__n;
+           muro__i++,
            muro__rx = muro__rx->#{as_f}.#{vcons_m}.#{f2},
            muro__ry = muro__ry->#{as_f}.#{vcons_m}.#{f2}) {
         float #{xi_v} = muro__f32_from_bits((uint32_t)(muro__rx->#{as_f}.#{vcons_m}.#{f1}));
@@ -3459,8 +3486,10 @@ defmodule Muro.Emit.C do
         (void)#{xi_v};
         (void)#{yi_v};
       #{zero_block}
-        for (#{vec_s} *muro__jx = #{xs_c}, *muro__jy = #{ys_c};
-             muro__jx->#{tag_f} == #{vcons_tag} && muro__jy->#{tag_f} == #{vcons_tag};
+        #{vec_s} *muro__jx = #{xs_c};
+        #{vec_s} *muro__jy = #{ys_c};
+        for (#{nat_t} muro__j = 0; muro__j < muro__n;
+             muro__j++,
              muro__jx = muro__jx->#{as_f}.#{vcons_m}.#{f2},
              muro__jy = muro__jy->#{as_f}.#{vcons_m}.#{f2}) {
           float #{xj_v} = muro__f32_from_bits((uint32_t)(muro__jx->#{as_f}.#{vcons_m}.#{f1}));
@@ -3469,10 +3498,11 @@ defmodule Muro.Emit.C do
           (void)#{yj_v};
       #{step_block}
         }
-        #{vec_s} *muro__node = #{vcons_fn}(muro__rx->#{as_f}.#{vcons_m}.#{f0}, (#{g("slot")})muro__f32_to_bits(#{acc_v}), #{vnil_fn}());
+        #{vec_s} *muro__node = #{vcons_fn}(muro__n - 1 - muro__i, (#{g("slot")})muro__f32_to_bits(#{acc_v}), NULL);
         *muro__tail = muro__node;
         muro__tail = &muro__node->#{as_f}.#{vcons_m}.#{f2};
       }
+      *muro__tail = #{vnil_fn}();
       """
       |> String.trim_trailing()
 
@@ -3551,50 +3581,61 @@ defmodule Muro.Emit.C do
     {sa ++ sb, bit_bin(op, k, ea, eb), tmp}
   end
 
-  defp c_gf_emit({:wcmp, _k, op, a, b}, pv, tmp) do
+  defp c_gf_emit({:wcmp, k, op, a, b}, pv, tmp) do
     {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
     {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
 
-    sym =
-      case op do
-        :eq -> "=="
-        :lt -> "<"
-        :le -> "<="
-      end
+    case op do
+      :eq ->
+        {sa ++ sb, "(uint8_t)((#{ea}) == (#{eb}))", tmp}
 
-    {sa ++ sb, "(uint8_t)((#{ea}) #{sym} (#{eb}))", tmp}
+      op when op in [:lt, :le] ->
+        sym = if op == :lt, do: "<", else: "<="
+        va = "muro__gfc_#{tmp}"
+        vb = "muro__gfc_#{tmp + 1}"
+        ty = cty(k)
+
+        {sa ++ sb ++ ["#{ty} #{va} = #{ea};", "#{ty} #{vb} = #{eb};"],
+         "(uint8_t)(#{va} #{sym} #{vb})", tmp + 2}
+    end
   end
 
   defp c_gf_emit({:wshift, k, op, a, amt}, pv, tmp) do
-    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
     w = Muro.Emit.Gfold2.word_width(k)
 
-    cond do
-      amt == 0 ->
-        {sa, "(#{ea})", tmp}
+    if amt >= w and not (op == :shr and k == :i64) do
+      {[], "(#{cty(k)})0", tmp}
+    else
+      {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
 
-      amt < w and k == :i64 and op == :shr ->
-        v = "muro__gfs_#{tmp}"
-        mask = "((uint64_t)0 - (#{v} >> 63))"
-        shifted = "(int64_t)((#{v} >> #{amt}) | (#{mask} << #{64 - amt}))"
-        {sa ++ ["uint64_t #{v} = (uint64_t)(#{ea});"], shifted, tmp + 1}
+      cond do
+        amt == 0 ->
+          {sa, "(#{ea})", tmp}
 
-      amt < w ->
-        {sa, shift_in(k, op, ea, amt), tmp}
+        amt < w and k == :i64 and op == :shr ->
+          v = "muro__gfs_#{tmp}"
+          mask = "((uint64_t)0 - (#{v} >> 63))"
+          shifted = "(int64_t)((#{v} >> #{amt}) | (#{mask} << #{64 - amt}))"
+          {sa ++ ["uint64_t #{v} = (uint64_t)(#{ea});"], shifted, tmp + 1}
 
-      op == :shr and k == :i64 ->
-        {sa, "((#{ea}) < 0 ? (int64_t)-1 : (int64_t)0)", tmp}
+        amt < w ->
+          {sa, shift_in(k, op, ea, amt), tmp}
 
-      true ->
-        {sa, "(#{cty(k)})0", tmp}
+        true ->
+          {sa, "((#{ea}) < 0 ? (int64_t)-1 : (int64_t)0)", tmp}
+      end
     end
   end
 
   defp c_gf_emit({:let, id, ty, rhs, body}, pv, tmp) do
-    {sr, er, tmp} = c_gf_emit(rhs, pv, tmp)
-    {sb, eb, tmp} = c_gf_emit(body, pv, tmp)
-    v = "muro__gf_#{id}"
-    {sr ++ ["#{c_gf_ty(ty)} #{v} = #{er};", "(void)#{v};"] ++ sb, eb, tmp}
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      {sr, er, tmp} = c_gf_emit(rhs, pv, tmp)
+      {sb, eb, tmp} = c_gf_emit(body, pv, tmp)
+      v = "muro__gf_#{id}"
+      {sr ++ ["#{c_gf_ty(ty)} #{v} = #{er};", "(void)#{v};"] ++ sb, eb, tmp}
+    else
+      c_gf_emit(body, pv, tmp)
+    end
   end
 
   defp c_gf_emit({:if, cond_e, then_e, else_e, ty}, pv, tmp) do

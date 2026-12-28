@@ -189,7 +189,7 @@ defmodule Muro.Emit.Rust do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: map_size(gfold2_plans) == 0,
+           refuse_f32: true,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -224,7 +224,7 @@ defmodule Muro.Emit.Rust do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: map_size(gfold2_plans) == 0,
+           refuse_f32: true,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -5790,25 +5790,29 @@ defmodule Muro.Emit.Rust do
   end
 
   defp rust_gf_expr({:wcmp, _k, op, a, b}, pv) do
-    sym =
-      case op do
-        :eq -> "=="
-        :lt -> "<"
-        :le -> "<="
-      end
+    ae = rust_gf_expr(a, pv)
+    be = rust_gf_expr(b, pv)
 
-    "((#{rust_gf_expr(a, pv)}) #{sym} (#{rust_gf_expr(b, pv)}))"
+    case op do
+      :eq -> "((#{ae}) == (#{be}))"
+      :lt -> "({ let muro__a = #{ae}; let muro__b = #{be}; muro__a < muro__b })"
+      :le -> "({ let muro__a = #{ae}; let muro__b = #{be}; muro__a <= muro__b })"
+    end
   end
 
   defp rust_gf_expr({:wshift, k, op, a, amt}, pv) do
     w = Muro.Emit.Gfold2.word_width(k)
-    ae = rust_gf_expr(a, pv)
 
-    cond do
-      amt < w and op == :shl -> "((#{ae}) << #{amt})"
-      amt < w and op == :shr -> "((#{ae}) >> #{amt})"
-      op == :shr and k == :i64 -> "(if (#{ae}) < 0i64 { -1i64 } else { 0i64 })"
-      true -> r_lit(k, 0)
+    if amt >= w and not (op == :shr and k == :i64) do
+      r_lit(k, 0)
+    else
+      ae = rust_gf_expr(a, pv)
+
+      cond do
+        amt < w and op == :shl -> "((#{ae}) << #{amt})"
+        amt < w and op == :shr -> "((#{ae}) >> #{amt})"
+        true -> "(if (#{ae}) < 0i64 { -1i64 } else { 0i64 })"
+      end
     end
   end
 
@@ -5817,7 +5821,11 @@ defmodule Muro.Emit.Rust do
   end
 
   defp rust_gf_expr({:let, id, ty, rhs, body}, pv) do
-    "{ let muro__gf_#{id}: #{rust_gf_ty(ty)} = #{rust_gf_expr(rhs, pv)}; #{rust_gf_expr(body, pv)} }"
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      "{ let muro__gf_#{id}: #{rust_gf_ty(ty)} = #{rust_gf_expr(rhs, pv)}; #{rust_gf_expr(body, pv)} }"
+    else
+      rust_gf_expr(body, pv)
+    end
   end
 
   defp bytes_image?(book, funs) do

@@ -135,7 +135,7 @@ defmodule Muro.Emit.Zig do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: map_size(gfold2_plans) == 0,
+           refuse_f32: true,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -171,7 +171,7 @@ defmodule Muro.Emit.Zig do
     book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     case IR.elaborate(book,
-           refuse_f32: map_size(gfold2_plans) == 0,
+           refuse_f32: true,
            gfold2: gfold2_plans
          ) do
       {:ok, funs} ->
@@ -2982,18 +2982,22 @@ defmodule Muro.Emit.Zig do
   end
 
   defp zig_gf_expr({:wshift, k, op, a, amt}, pv, blk) do
-    {ea, blk} = zig_gf_expr(a, pv, blk)
     w = z_width(k)
 
-    expr =
-      cond do
-        amt == 0 -> "(#{ea})"
-        amt < w -> z_shift_const(k, op, ea, amt)
-        op == :shr and k == :i64 -> z_shift_oob(:i64, :shr, ea)
-        true -> z_lit(k, 0)
-      end
+    if amt >= w and not (op == :shr and k == :i64) do
+      {z_lit(k, 0), blk}
+    else
+      {ea, blk} = zig_gf_expr(a, pv, blk)
 
-    {expr, blk}
+      expr =
+        cond do
+          amt == 0 -> "(#{ea})"
+          amt < w -> z_shift_const(k, op, ea, amt)
+          true -> "(#{z_shift_oob(:i64, :shr, ea)})"
+        end
+
+      {expr, blk}
+    end
   end
 
   defp zig_gf_expr({:if, c, t, f, _ty}, pv, blk) do
@@ -3004,18 +3008,16 @@ defmodule Muro.Emit.Zig do
   end
 
   defp zig_gf_expr({:let, id, ty, rhs, body}, pv, blk) do
-    label = "muro__gfb_#{blk}"
-    {er, blk} = zig_gf_expr(rhs, pv, blk + 1)
-    {eb, blk} = zig_gf_expr(body, pv, blk)
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      label = "muro__gfb_#{blk}"
+      {er, blk} = zig_gf_expr(rhs, pv, blk + 1)
+      {eb, blk} = zig_gf_expr(body, pv, blk)
 
-    bind =
-      if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
-        "const muro__gf_#{id}: #{zig_gf_ty(ty)} = #{er};"
-      else
-        "_ = #{er};"
-      end
-
-    {"#{label}: { #{bind} break :#{label} #{eb}; }", blk}
+      {"#{label}: { const muro__gf_#{id}: #{zig_gf_ty(ty)} = #{er}; break :#{label} #{eb}; }",
+       blk}
+    else
+      zig_gf_expr(body, pv, blk)
+    end
   end
 
   defp data_field_lays(book) do

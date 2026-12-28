@@ -732,10 +732,10 @@ defmodule Muro.Emit do
         "((#{ea}) == (#{eb}))"
 
       {:i64, :lt} ->
-        "((if (#{ea}) >= 9223372036854775808, do: (#{ea}) - 18446744073709551616, else: (#{ea})) < (if (#{eb}) >= 9223372036854775808, do: (#{eb}) - 18446744073709551616, else: (#{eb})))"
+        "(#{elixir_gf_signed64(ea)} < #{elixir_gf_signed64(eb)})"
 
       {:i64, :le} ->
-        "((if (#{ea}) >= 9223372036854775808, do: (#{ea}) - 18446744073709551616, else: (#{ea})) <= (if (#{eb}) >= 9223372036854775808, do: (#{eb}) - 18446744073709551616, else: (#{eb})))"
+        "(#{elixir_gf_signed64(ea)} <= #{elixir_gf_signed64(eb)})"
 
       {_, :lt} ->
         "((#{ea}) < (#{eb}))"
@@ -746,28 +746,30 @@ defmodule Muro.Emit do
   end
 
   defp elixir_gf_expr({:wshift, k, op, a, amt}, pv) do
-    ea = elixir_gf_expr(a, pv)
     w = Muro.Emit.Gfold2.word_width(k)
-    m = elixir_gf_mask(k)
 
-    cond do
-      amt == 0 ->
-        "(#{ea})"
+    if amt >= w and not (op == :shr and k == :i64) do
+      "0"
+    else
+      ea = elixir_gf_expr(a, pv)
+      m = elixir_gf_mask(k)
 
-      amt < w and op == :shl ->
-        "Bitwise.band(Bitwise.bsl(#{ea}, #{amt}), #{m})"
+      cond do
+        amt == 0 ->
+          "(#{ea})"
 
-      amt < w and op == :shr and k == :i64 ->
-        "Bitwise.band(Bitwise.bsr((if (#{ea}) >= 9223372036854775808, do: (#{ea}) - 18446744073709551616, else: (#{ea})), #{amt}), #{m})"
+        amt < w and op == :shl ->
+          "Bitwise.band(Bitwise.bsl(#{ea}, #{amt}), #{m})"
 
-      amt < w and op == :shr ->
-        "Bitwise.bsr(#{ea}, #{amt})"
+        amt < w and op == :shr and k == :i64 ->
+          "Bitwise.band(Bitwise.bsr(#{elixir_gf_signed64(ea)}, #{amt}), #{m})"
 
-      op == :shr and k == :i64 ->
-        "(if (#{ea}) >= 9223372036854775808, do: #{m}, else: 0)"
+        amt < w and op == :shr ->
+          "Bitwise.bsr(#{ea}, #{amt})"
 
-      true ->
-        "0"
+        true ->
+          "(if (#{ea}) >= 9223372036854775808, do: #{m}, else: 0)"
+      end
     end
   end
 
@@ -776,8 +778,15 @@ defmodule Muro.Emit do
   end
 
   defp elixir_gf_expr({:let, id, _ty, rhs, body}, pv) do
-    v = elixir_gf_binder(id, Muro.Emit.Gfold2.used_ids(body))
-    "(#{v} = #{elixir_gf_expr(rhs, pv)}; #{elixir_gf_expr(body, pv)})"
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      "(muro__gf_#{id} = #{elixir_gf_expr(rhs, pv)}; #{elixir_gf_expr(body, pv)})"
+    else
+      elixir_gf_expr(body, pv)
+    end
+  end
+
+  defp elixir_gf_signed64(expr) do
+    "(case (#{expr}) do muro__s when muro__s >= 9223372036854775808 -> muro__s - 18446744073709551616; muro__s -> muro__s end)"
   end
 
   defp elixir_gf_mask(:u8), do: "255"

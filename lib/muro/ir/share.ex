@@ -547,6 +547,7 @@ defmodule Muro.IR.Share do
   defp node_work({:bfold, _, _, _, _}), do: 1
   defp node_work({:stream, _, _, _}), do: 1
   defp node_work({:uncons, _}), do: 1
+  defp node_work({:gfold2, _}), do: 1
   defp node_work(t), do: if(slice_scan?(t), do: 1, else: 0)
 
   # `sliceUntil`, `sliceAfter`, and `sliceEq` (`bytesEq` is the same
@@ -1184,6 +1185,7 @@ defmodule Muro.IR.Share do
       {:bfold, _, _, _, _} -> true
       {:stream, _, _, _} -> true
       {:uncons, _} -> true
+      {:gfold2, _} -> true
       {:let, _, :erased, _, _, _} -> true
       _ -> false
     end)
@@ -2422,6 +2424,8 @@ defmodule Muro.IR.Share do
   # A `:linear` binder unused after pruning or inlining is `:affine`,
   # including a parameter whose only use was a dropped fresh let.
   # Check then agrees with a valid Share rewrite.
+  defp relax_fun(%{body: {:gfold2, _}} = fun), do: fun
+
   defp relax_fun(fun) do
     body = relax_tm(fun.body)
 
@@ -2606,6 +2610,9 @@ defmodule Muro.IR.Share do
       {:data, _, args} when is_list(args) ->
         args
 
+      {:gfold2, _} ->
+        []
+
       _ ->
         throw(:unknown)
     end
@@ -2761,6 +2768,9 @@ defmodule Muro.IR.Share do
 
   defp fv({:lam, name, _, _, body}, bound) when is_binary(name),
     do: fv(body, MapSet.put(bound, name))
+
+  defp fv({:gfold2, plan}, bound),
+    do: MapSet.difference(Muro.Emit.Gfold2.used_param_names(plan), bound)
 
   defp fv(t, bound), do: Enum.reduce(children(t), MapSet.new(), &MapSet.union(&2, fv(&1, bound)))
 

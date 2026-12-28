@@ -105,8 +105,10 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
+      refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      gfold2: Keyword.get(opts, :gfold2, %{})
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -174,6 +176,8 @@ defmodule Muro.IR do
 
   defp closed_lit(_), do: nil
 
+  defp subst_closed({:gfold2, _} = t, _env), do: t
+
   defp subst_closed({:call, name, []}, env) do
     case Map.fetch(env, name) do
       {:ok, body} -> body
@@ -191,6 +195,8 @@ defmodule Muro.IR do
   defp called_names(funs) do
     Enum.reduce(funs, MapSet.new(), fn f, acc -> calls_in(f.body, acc) end)
   end
+
+  defp calls_in({:gfold2, _}, acc), do: acc
 
   defp calls_in({:call, name, args}, acc) do
     Enum.reduce(args, MapSet.put(acc, name), &calls_in/2)
@@ -774,10 +780,14 @@ defmodule Muro.IR do
         consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, k)
       end
     else
-      with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, consumed} <-
-             consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, e.k) do
-        {:ok, push_arg(consumed, e.tm, e.lay, e.steps)}
+      if st.refuse_f32 and f32_dom?(a) do
+        {:error, "c:machine"}
+      else
+        with {:ok, e} <- elab(st, arg, actx, k),
+             {:ok, consumed} <-
+               consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, e.k) do
+          {:ok, push_arg(consumed, e.tm, e.lay, e.steps)}
+        end
       end
     end
   end
@@ -930,13 +940,17 @@ defmodule Muro.IR do
     end
   end
 
-  defp zip_live(st, {:pi, q, _, _, b}, [{arg, actx} | rest], k) do
+  defp zip_live(st, {:pi, q, dom, _, b}, [{arg, actx} | rest], k) do
     if erased_qty?(q) do
       zip_live(st, b, rest, k)
     else
-      with {:ok, e} <- elab(st, arg, actx, k),
-           {:ok, {ts, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
-        {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
+      if st.refuse_f32 and f32_dom?(dom) do
+        {:error, "c:machine"}
+      else
+        with {:ok, e} <- elab(st, arg, actx, k),
+             {:ok, {ts, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
+          {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
+        end
       end
     end
   end
@@ -950,6 +964,10 @@ defmodule Muro.IR do
   end
 
   defp zip_live(_st, _ty, _args, _k), do: {:error, "c:lambda"}
+
+  defp f32_dom?(:f32ty), do: true
+  defp f32_dom?({:ann, t, _}), do: f32_dom?(t)
+  defp f32_dom?(_), do: false
 
   defp elab_form(_st, :ze, _ctx, k), do: ok(:ze, :nat, [], k)
   defp elab_form(_st, :one, _ctx, k), do: ok(:tt, :unit, [], k)
@@ -1542,7 +1560,7 @@ defmodule Muro.IR do
   defp arg_lay(st, t) do
     case layout_of(st, t) do
       {:ok, lay} -> lay
-      {:error, "c:machine"} when st.type_params -> :f32
+      {:error, "c:machine"} when st.type_params or map_size(st.gfold2) > 0 -> :f32
       {:error, _} -> :opaque
     end
   end
@@ -2076,6 +2094,8 @@ defmodule Muro.IR do
 
   defp normalize_param({n, _lay, _g} = p) when is_binary(n), do: p
   defp normalize_param({n, lay}) when is_binary(n), do: {n, lay, :reuse}
+
+  defp normalize_tm({:gfold2, _} = t), do: t
 
   defp normalize_tm({:let, x, lay, g, v, b}) when is_atom(g),
     do: {:let, x, lay, g, normalize_tm(v), normalize_tm(b)}
