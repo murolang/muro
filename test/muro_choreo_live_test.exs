@@ -72,6 +72,7 @@ defmodule Muro.ChoreoLiveTest do
     assert paths == [
              "examples/release-plan.muro",
              "examples/release-rollout.muro",
+             "examples/two-nodes.muro",
              "examples/two-phase-commit.muro"
            ]
 

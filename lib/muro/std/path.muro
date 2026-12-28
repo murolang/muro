@@ -1,4 +1,4 @@
--- path.muro — dependent paths over the Cartesian interval I, function extensionality,
+-- path.muro: dependent paths over the Cartesian interval I, function extensionality,
 -- and propositional truncation.
 -- Path and Trunc types live in spec; interval endpoints, path abstraction, path
 -- application, Kan operations, and truncation terms live in evidence and spec, never in run.

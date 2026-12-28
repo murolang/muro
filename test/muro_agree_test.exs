@@ -326,6 +326,52 @@ defmodule Muro.AgreeTest do
     end
   end
 
+  test "a slow first book does not head-of-line block remaining books" do
+    dir = Path.join(File.cwd!(), "tmp/muro-agree-hol-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+
+    try do
+      [small, big, mid, _other] = sample_books(dir)
+      allow = Path.join(dir, "allow.txt")
+      File.write!(allow, "# none\n")
+      done_file = Path.join(dir, "small_done")
+      done_q = shell_quote(done_file)
+
+      # Largest-first order starts `big` and `mid` first. `big` waits until
+      # `small` finishes and touches `done_file`; with head-of-line blocking,
+      # `small` could never start while `big` is still running.
+      checker =
+        install_checker(dir, """
+        #!/bin/sh
+        sig="$1"
+        if grep -q '"b40"' "$sig"; then
+          i=0
+          while [ ! -f #{done_q} ] && [ "$i" -lt 40 ]; do
+            sleep 0.05
+            i=$((i + 1))
+          done
+          test -f #{done_q} || exit 7
+        elif grep -q '"id"' "$sig"; then
+          touch #{done_q}
+        fi
+        printf 'accept\\n'
+        """)
+
+      out = report!(paths: [small, big, mid], allow: allow, checker: checker, jobs: 2)
+      assert File.exists?(done_file)
+
+      accepts =
+        out
+        |> String.split("\n", trim: true)
+        |> Enum.filter(&String.starts_with?(&1, "accept "))
+
+      assert accepts == Enum.sort(accepts)
+      assert out =~ "3 books: 3 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
   test "a worker exit is a bad row for that book" do
     {0, row} =
       Agree.stream_row({:exit, {{{:not_covered, "examples/a.muro", "session"}, 0}, :boom}})
