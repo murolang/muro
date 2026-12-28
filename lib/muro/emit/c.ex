@@ -280,17 +280,24 @@ defmodule Muro.Emit.C do
   run. No source is written.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :c) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, _notes} ->
-        outline_kept(book, stem)
+        outline_kept(book, stem, gfold2_plans)
     end
   end
 
-  defp outline_kept(book, _stem) do
-    case IR.elaborate(book, refuse_f32: true) do
+  defp outline_kept(book, _stem, gfold2_plans) do
+    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
+
+    case IR.elaborate(book,
+           refuse_f32: map_size(gfold2_plans) == 0,
+           gfold2: gfold2_plans
+         ) do
       {:ok, funs} ->
         nm = name_map(book)
 
@@ -349,12 +356,14 @@ defmodule Muro.Emit.C do
   `grow_max:`, `cost:`, `spec:`, `dup_max:`, and `inline_small:`.
   """
   def prepare(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :c) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, notes} ->
-        case prepare_book(book, stem, opts) do
+        case prepare_book(book, stem, opts, gfold2_plans) do
           {:ok, header, source, sigs} ->
             {:ok, header, Muro.Emit.F32Refuse.banner(:c, notes) <> source, sigs}
 
@@ -364,12 +373,18 @@ defmodule Muro.Emit.C do
     end
   end
 
-  defp prepare_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
+  defp prepare_book(book, stem, opts, gfold2_plans)
+       when is_list(book) and is_binary(stem) and is_list(opts) do
     prefix = Keyword.get(opts, :c_prefix, "")
     path = Keyword.get(opts, :path, stem <> ".muro")
+    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
 
     with :ok <- validate_c_prefix(prefix),
-         {:ok, funs} <- IR.elaborate(book, refuse_f32: true),
+         {:ok, funs} <-
+           IR.elaborate(book,
+             refuse_f32: map_size(gfold2_plans) == 0,
+             gfold2: gfold2_plans
+           ),
          :ok <- Rep.check(funs, book) do
       nm = name_map(book, prefix)
 
@@ -380,9 +395,14 @@ defmodule Muro.Emit.C do
 
       case compile_funs(looped, book, nm, prefix) do
         {:ok, sigs, texts, extras} ->
-          runs = Emit.run_defs(book)
+          runs =
+            book
+            |> Emit.run_defs()
+            |> Enum.reject(&Map.has_key?(gfold2_plans, &1.name))
+
           bytes? = bytes_image?(funs) or data_field_bytes?(book)
           strings? = strings_image?(funs) or data_field_string?(book)
+          f32? = Muro.Emit.Gfold2.any_in_funs?(looped)
 
           with :ok <- Emit.refuse_may_fail(book),
                {:ok, opt_src} <- opt_typedefs(funs, book, bytes?, prefix),
@@ -394,7 +414,20 @@ defmodule Muro.Emit.C do
             header = header(book, sigs, stem, nm, opt_src, bytes?, strings?, prefix)
 
             source =
-              source(book, runs, sigs, texts, extras, stem, nm, opt_src, bytes?, strings?, prefix)
+              source(
+                book,
+                runs,
+                sigs,
+                texts,
+                extras,
+                stem,
+                nm,
+                opt_src,
+                bytes?,
+                strings?,
+                f32?,
+                prefix
+              )
 
             {:ok, splice_session(header, sess_h), source <> sess_c, sigs}
           end
@@ -899,6 +932,7 @@ defmodule Muro.Emit.C do
       fun_state(names, book, by_name, step_map, nm, prefix, io, file_scope, scope)
       |> Map.put(:dest, if(fun.ret == :string, do: nil, else: :return))
       |> Map.put(:f32_def, fun.name)
+      |> Map.put(:fun_bound, bound)
 
     with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, sig.ret) do
       expr =
@@ -1526,6 +1560,10 @@ defmodule Muro.Emit.C do
 
   defp emit_ir0({:f32, op, _}, _env, st, _expect) do
     {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
+  end
+
+  defp emit_ir0({:gfold2, plan}, _env, st, _expect) do
+    emit_gfold2_c(plan, st)
   end
 
   defp emit_ir0({:seq, a, b}, env, st, _expect) do
@@ -3068,6 +3106,8 @@ defmodule Muro.Emit.C do
   defp ctype(:u32, _book, _prefix), do: "uint32_t "
   defp ctype(:u64, _book, _prefix), do: "uint64_t "
   defp ctype(:i64, _book, _prefix), do: "int64_t "
+  defp ctype(:f32, _book, _prefix), do: "float "
+  defp ctype(:f32ty, _book, _prefix), do: "float "
   defp ctype(:wbool, _book, _prefix), do: "uint8_t "
   defp ctype(:slice, _book, _prefix), do: g("slice") <> " "
   defp ctype(:bytes, _book, _prefix), do: g("slice") <> " "
@@ -3208,13 +3248,21 @@ defmodule Muro.Emit.C do
     |> String.trim()
   end
 
-  defp source(book, runs, sigs, funs, extras, stem, nm, _opts, bytes?, strings?, prefix) do
+  defp source(book, runs, sigs, funs, extras, stem, nm, _opts, bytes?, strings?, f32?, prefix) do
     {funs, extras, helpers} = inline_hot(funs, extras, book, prefix)
 
     internals =
       sigs
       |> Enum.reject(& &1.export)
       |> Enum.map_join("\n", &"#{decl(&1)};")
+
+    f32_block =
+      if f32? do
+        inc = if(bytes? or strings?, do: "", else: "#include <string.h>\n")
+        inc <> f32_helpers()
+      else
+        ""
+      end
 
     parts = [
       "/* generated by muro — do not edit */",
@@ -3225,6 +3273,7 @@ defmodule Muro.Emit.C do
       nat_helpers(),
       unit_helpers(),
       if(strings?, do: "#include <string.h>\n" <> string_helpers(bytes?), else: ""),
+      f32_block,
       pair_helpers(runs),
       stream_helpers(runs, stream_declared?(sigs, book)),
       data_ctors(book, nm, sigs, prefix),
@@ -3235,6 +3284,336 @@ defmodule Muro.Emit.C do
     ]
 
     join_parts(parts)
+  end
+
+  defp f32_helpers do
+    """
+    __attribute__((unused)) static uint32_t muro__f32_to_bits(float muro__a) {
+      uint32_t muro__b;
+      memcpy(&muro__b, &muro__a, sizeof muro__b);
+      return muro__b;
+    }
+
+    __attribute__((unused)) static float muro__f32_from_bits(uint32_t muro__b) {
+      float muro__a;
+      memcpy(&muro__a, &muro__b, sizeof muro__a);
+      return muro__a;
+    }
+
+    __attribute__((unused)) static float muro__f32_canon(float muro__a) {
+      if ((muro__f32_to_bits(muro__a) & 0x7FFFFFFFu) > 0x7F800000u) {
+        return muro__f32_from_bits(0x7FC00000u);
+      }
+      return muro__a;
+    }
+
+    __attribute__((unused)) static float muro__f32_neg(float muro__a) {
+      return muro__f32_from_bits(muro__f32_to_bits(muro__a) ^ 0x80000000u);
+    }
+
+    __attribute__((unused)) static float muro__f32_add(float muro__a, float muro__b) {
+      return muro__f32_canon(muro__a + muro__b);
+    }
+
+    __attribute__((unused)) static float muro__f32_sub(float muro__a, float muro__b) {
+      return muro__f32_canon(muro__a - muro__b);
+    }
+
+    __attribute__((unused)) static float muro__f32_mul(float muro__a, float muro__b) {
+      return muro__f32_canon(muro__a * muro__b);
+    }
+
+    __attribute__((unused)) static float muro__f32_div(float muro__a, float muro__b) {
+      return muro__f32_canon(muro__a / muro__b);
+    }
+
+    __attribute__((unused)) static float muro__f32_min(float muro__a, float muro__b) {
+      uint32_t muro__ab = muro__f32_to_bits(muro__a);
+      uint32_t muro__bb = muro__f32_to_bits(muro__b);
+      int muro__an = (muro__ab & 0x7FFFFFFFu) > 0x7F800000u;
+      int muro__bn = (muro__bb & 0x7FFFFFFFu) > 0x7F800000u;
+      if (muro__an && muro__bn) return muro__f32_from_bits(0x7FC00000u);
+      if (muro__an) return muro__b;
+      if (muro__bn) return muro__a;
+      if (muro__a < muro__b) return muro__a;
+      if (muro__b < muro__a) return muro__b;
+      return ((muro__ab >> 31) == 1u) ? muro__a : muro__b;
+    }
+
+    __attribute__((unused)) static float muro__f32_max(float muro__a, float muro__b) {
+      uint32_t muro__ab = muro__f32_to_bits(muro__a);
+      uint32_t muro__bb = muro__f32_to_bits(muro__b);
+      int muro__an = (muro__ab & 0x7FFFFFFFu) > 0x7F800000u;
+      int muro__bn = (muro__bb & 0x7FFFFFFFu) > 0x7F800000u;
+      if (muro__an && muro__bn) return muro__f32_from_bits(0x7FC00000u);
+      if (muro__an) return muro__b;
+      if (muro__bn) return muro__a;
+      if (muro__a > muro__b) return muro__a;
+      if (muro__b > muro__a) return muro__b;
+      return ((muro__ab >> 31) == 0u) ? muro__a : muro__b;
+    }
+
+    __attribute__((unused)) static float muro__f32_rsqrt(float muro__a) {
+      uint32_t muro__bits = muro__f32_to_bits(muro__a);
+      uint32_t muro__mag = muro__bits & 0x7FFFFFFFu;
+      if (muro__mag > 0x7F800000u) return muro__f32_from_bits(0x7FC00000u);
+      if (muro__mag == 0u) {
+        return muro__f32_from_bits(((muro__bits >> 31) == 1u) ? 0xFF800000u : 0x7F800000u);
+      }
+      if ((muro__bits >> 31) == 1u) return muro__f32_from_bits(0x7FC00000u);
+      if (muro__mag == 0x7F800000u) return muro__f32_from_bits(0u);
+      double muro__x = (double)muro__a;
+      uint64_t muro__xb;
+      memcpy(&muro__xb, &muro__x, sizeof muro__xb);
+      int muro__exp = (int)((muro__xb >> 52) & 0x7FFu) - 1023;
+      uint64_t muro__sig = (muro__xb & 0x000FFFFFFFFFFFFFULL) | 0x0010000000000000ULL;
+      uint64_t muro__m;
+      int muro__qexp;
+      if ((muro__exp % 2) != 0) {
+        muro__m = muro__sig << 1;
+        muro__qexp = (muro__exp > 0) ? (muro__exp / 2) : ((muro__exp - 1) / 2);
+      } else {
+        muro__m = muro__sig;
+        muro__qexp = muro__exp / 2;
+      }
+      uint64_t muro__q = 0ULL;
+      uint64_t muro__rem = 0ULL;
+      for (int muro__k = 53; muro__k >= 0; muro__k--) {
+        uint64_t muro__pair = (muro__k >= 27) ? ((muro__m >> (2 * muro__k - 54)) & 3ULL) : 0ULL;
+        muro__rem = (muro__rem << 2) | muro__pair;
+        uint64_t muro__trial = (muro__q << 2) | 1ULL;
+        if (muro__rem >= muro__trial) {
+          muro__rem -= muro__trial;
+          muro__q = (muro__q << 1) | 1ULL;
+        } else {
+          muro__q <<= 1;
+        }
+      }
+      uint64_t muro__mant = muro__q >> 1;
+      if ((muro__q & 1ULL) != 0ULL) {
+        muro__mant += 1ULL;
+      }
+      if (muro__mant == (1ULL << 53)) {
+        muro__mant >>= 1;
+        muro__qexp += 1;
+      }
+      uint64_t muro__sb =
+        ((uint64_t)(muro__qexp + 1023) << 52) | (muro__mant & 0x000FFFFFFFFFFFFFULL);
+      double muro__s;
+      memcpy(&muro__s, &muro__sb, sizeof muro__s);
+      return muro__f32_canon((float)(1.0 / muro__s));
+    }
+    """
+    |> String.trim()
+  end
+
+  defp emit_gfold2_c(plan, st) do
+    bound = Map.fetch!(st, :fun_bound)
+
+    param_vars =
+      bound
+      |> Enum.with_index()
+      |> Map.new(fn {{_src, cname, _lay}, idx} -> {idx, cname} end)
+
+    xs_c = Map.fetch!(param_vars, plan.xs_idx)
+    ys_c = Map.fetch!(param_vars, plan.ys_idx)
+
+    vec_s = Map.fetch!(st.nm.structs, "Vec")
+    vnil_fn = Map.fetch!(st.nm.ctors, {"Vec", "vnil"})
+    vcons_fn = Map.fetch!(st.nm.ctors, {"Vec", "vcons"})
+    vcons_tag = ctor_tag("Vec", "vcons", st.prefix)
+    tag_f = g("field_tag")
+    as_f = g("as")
+    vcons_m = spell("vcons")
+    f0 = g("f", 0)
+    f1 = g("f", 1)
+    f2 = g("f", 2)
+
+    xi_v = c_gf_var(plan.xi_id, param_vars)
+    yi_v = c_gf_var(plan.yi_id, param_vars)
+    xj_v = c_gf_var(plan.xj_id, param_vars)
+    yj_v = c_gf_var(plan.yj_id, param_vars)
+    acc_v = c_gf_var(plan.acc_id, param_vars)
+
+    {zero_stmts, zero_expr, tmp0} = c_gf_emit(plan.zero, param_vars, 0)
+    {step_stmts, step_expr, _tmp1} = c_gf_emit(plan.step, param_vars, tmp0)
+
+    zero_block =
+      (zero_stmts ++ ["float #{acc_v} = #{zero_expr};"])
+      |> Enum.map_join("\n", &("  " <> &1))
+
+    step_block =
+      (step_stmts ++ ["#{acc_v} = #{step_expr};"])
+      |> Enum.map_join("\n", &("    " <> &1))
+
+    pre =
+      """
+      #{vec_s} *muro__head = #{vnil_fn}();
+      #{vec_s} **muro__tail = &muro__head;
+      for (#{vec_s} *muro__rx = #{xs_c}, *muro__ry = #{ys_c};
+           muro__rx->#{tag_f} == #{vcons_tag} && muro__ry->#{tag_f} == #{vcons_tag};
+           muro__rx = muro__rx->#{as_f}.#{vcons_m}.#{f2},
+           muro__ry = muro__ry->#{as_f}.#{vcons_m}.#{f2}) {
+        float #{xi_v} = muro__f32_from_bits((uint32_t)(muro__rx->#{as_f}.#{vcons_m}.#{f1}));
+        float #{yi_v} = muro__f32_from_bits((uint32_t)(muro__ry->#{as_f}.#{vcons_m}.#{f1}));
+        (void)#{xi_v};
+        (void)#{yi_v};
+      #{zero_block}
+        for (#{vec_s} *muro__jx = #{xs_c}, *muro__jy = #{ys_c};
+             muro__jx->#{tag_f} == #{vcons_tag} && muro__jy->#{tag_f} == #{vcons_tag};
+             muro__jx = muro__jx->#{as_f}.#{vcons_m}.#{f2},
+             muro__jy = muro__jy->#{as_f}.#{vcons_m}.#{f2}) {
+          float #{xj_v} = muro__f32_from_bits((uint32_t)(muro__jx->#{as_f}.#{vcons_m}.#{f1}));
+          float #{yj_v} = muro__f32_from_bits((uint32_t)(muro__jy->#{as_f}.#{vcons_m}.#{f1}));
+          (void)#{xj_v};
+          (void)#{yj_v};
+      #{step_block}
+        }
+        #{vec_s} *muro__node = #{vcons_fn}(muro__rx->#{as_f}.#{vcons_m}.#{f0}, (#{g("slot")})muro__f32_to_bits(#{acc_v}), #{vnil_fn}());
+        *muro__tail = muro__node;
+        muro__tail = &muro__node->#{as_f}.#{vcons_m}.#{f2};
+      }
+      """
+      |> String.trim_trailing()
+
+    {:ok, {pre, "muro__head", {:data, "Vec"}, st}}
+  end
+
+  defp c_gf_var(id, pv) do
+    case Map.fetch(pv, id) do
+      {:ok, cname} -> cname
+      :error -> "muro__gf_#{id}"
+    end
+  end
+
+  defp c_gf_ty(:f32), do: "float"
+  defp c_gf_ty(:wbool), do: "uint8_t"
+  defp c_gf_ty(:u8), do: "uint8_t"
+  defp c_gf_ty(:u32), do: "uint32_t"
+  defp c_gf_ty(:u64), do: "uint64_t"
+  defp c_gf_ty(:i64), do: "int64_t"
+
+  defp c_gf_emit({:var, id, _ty}, pv, tmp), do: {[], c_gf_var(id, pv), tmp}
+
+  defp c_gf_emit({:flit, bits}, _pv, tmp) do
+    hex = bits |> Integer.to_string(16) |> String.pad_leading(8, "0")
+    {[], "muro__f32_from_bits(0x#{hex}u)", tmp}
+  end
+
+  defp c_gf_emit({:fop1, op, a}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    fn_name = if op == :fneg, do: "muro__f32_neg", else: "muro__f32_rsqrt"
+    {sa, "#{fn_name}(#{ea})", tmp}
+  end
+
+  defp c_gf_emit({:fop2, op, a, b}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
+
+    fn_name =
+      case op do
+        :fadd -> "muro__f32_add"
+        :fsub -> "muro__f32_sub"
+        :fmul -> "muro__f32_mul"
+        :fdiv -> "muro__f32_div"
+        :fmin -> "muro__f32_min"
+        :fmax -> "muro__f32_max"
+      end
+
+    {sa ++ sb, "#{fn_name}(#{ea}, #{eb})", tmp}
+  end
+
+  defp c_gf_emit({:fcmp, op, a, b}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
+    sym = if op == :flt, do: "<", else: "<="
+    {sa ++ sb, "(uint8_t)((#{ea}) #{sym} (#{eb}))", tmp}
+  end
+
+  defp c_gf_emit({:wbool, true}, _pv, tmp), do: {[], "(uint8_t)1", tmp}
+  defp c_gf_emit({:wbool, false}, _pv, tmp), do: {[], "(uint8_t)0", tmp}
+  defp c_gf_emit({:wlit, k, n}, _pv, tmp), do: {[], c_word_lit(k, n), tmp}
+
+  defp c_gf_emit({:wop1, k, :not, a}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sa, bit_not(k, ea), tmp}
+  end
+
+  defp c_gf_emit({:wop2, k, op, a, b}, pv, tmp) when op in [:add, :sub, :mul] do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
+    {sa ++ sb, wrap_bin(op, k, ea, eb), tmp}
+  end
+
+  defp c_gf_emit({:wop2, k, op, a, b}, pv, tmp) when op in [:and, :or, :xor] do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
+    {sa ++ sb, bit_bin(op, k, ea, eb), tmp}
+  end
+
+  defp c_gf_emit({:wcmp, _k, op, a, b}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(b, pv, tmp)
+
+    sym =
+      case op do
+        :eq -> "=="
+        :lt -> "<"
+        :le -> "<="
+      end
+
+    {sa ++ sb, "(uint8_t)((#{ea}) #{sym} (#{eb}))", tmp}
+  end
+
+  defp c_gf_emit({:wshift, k, op, a, amt}, pv, tmp) do
+    {sa, ea, tmp} = c_gf_emit(a, pv, tmp)
+    w = Muro.Emit.Gfold2.word_width(k)
+
+    cond do
+      amt == 0 ->
+        {sa, "(#{ea})", tmp}
+
+      amt < w and k == :i64 and op == :shr ->
+        v = "muro__gfs_#{tmp}"
+        mask = "((uint64_t)0 - (#{v} >> 63))"
+        shifted = "(int64_t)((#{v} >> #{amt}) | (#{mask} << #{64 - amt}))"
+        {sa ++ ["uint64_t #{v} = (uint64_t)(#{ea});"], shifted, tmp + 1}
+
+      amt < w ->
+        {sa, shift_in(k, op, ea, amt), tmp}
+
+      op == :shr and k == :i64 ->
+        {sa, "((#{ea}) < 0 ? (int64_t)-1 : (int64_t)0)", tmp}
+
+      true ->
+        {sa, "(#{cty(k)})0", tmp}
+    end
+  end
+
+  defp c_gf_emit({:let, id, ty, rhs, body}, pv, tmp) do
+    {sr, er, tmp} = c_gf_emit(rhs, pv, tmp)
+    {sb, eb, tmp} = c_gf_emit(body, pv, tmp)
+    v = "muro__gf_#{id}"
+    {sr ++ ["#{c_gf_ty(ty)} #{v} = #{er};", "(void)#{v};"] ++ sb, eb, tmp}
+  end
+
+  defp c_gf_emit({:if, cond_e, then_e, else_e, ty}, pv, tmp) do
+    {sc, ec, tmp} = c_gf_emit(cond_e, pv, tmp)
+    {st_l, et, tmp} = c_gf_emit(then_e, pv, tmp)
+    {sf_l, ef, tmp} = c_gf_emit(else_e, pv, tmp)
+    out = "muro__gft_#{tmp}"
+
+    if_stmts =
+      [
+        "#{c_gf_ty(ty)} #{out};",
+        "if (#{ec}) {"
+      ] ++
+        Enum.map(st_l ++ ["#{out} = #{et};"], &("  " <> &1)) ++
+        ["} else {"] ++
+        Enum.map(sf_l ++ ["#{out} = #{ef};"], &("  " <> &1)) ++
+        ["}"]
+
+    {sc ++ if_stmts, out, tmp + 1}
   end
 
   # A scalar run the byte loops reach, with no loop of its own and a

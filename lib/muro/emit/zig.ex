@@ -116,20 +116,28 @@ defmodule Muro.Emit.Zig do
   `inline_small:`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :zig) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, notes} ->
-        case render_book(book, stem, opts) do
+        case render_book(book, stem, opts, gfold2_plans) do
           {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:zig, notes) <> src}
           other -> other
         end
     end
   end
 
-  defp render_book(book, stem, opts) when is_list(book) and is_binary(stem) and is_list(opts) do
-    case IR.elaborate(book, refuse_f32: true) do
+  defp render_book(book, stem, opts, gfold2_plans)
+       when is_list(book) and is_binary(stem) and is_list(opts) do
+    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
+
+    case IR.elaborate(book,
+           refuse_f32: map_size(gfold2_plans) == 0,
+           gfold2: gfold2_plans
+         ) do
       {:ok, funs} ->
         with :ok <- Emit.refuse_may_fail(book),
              :ok <- Rep.check(funs, book) do
@@ -148,17 +156,24 @@ defmodule Muro.Emit.Zig do
   source is written.
   """
   def outline(book, stem) when is_list(book) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :zig) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, _notes} ->
-        outline_kept(book, stem)
+        outline_kept(book, stem, gfold2_plans)
     end
   end
 
-  defp outline_kept(book, _stem) do
-    case IR.elaborate(book, refuse_f32: true) do
+  defp outline_kept(book, _stem, gfold2_plans) do
+    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
+
+    case IR.elaborate(book,
+           refuse_f32: map_size(gfold2_plans) == 0,
+           gfold2: gfold2_plans
+         ) do
       {:ok, funs} ->
         funs = Muro.Emit.NatPrim.refine_funs(funs, book)
 
@@ -386,7 +401,7 @@ defmodule Muro.Emit.Zig do
 
   defp emit_run_ir(fun, st0) do
     {head, env, st, params} = run_open(fun, st0)
-    st = Map.put(st, :f32_def, fun.name)
+    st = st |> Map.put(:f32_def, fun.name) |> Map.put(:fun_params, params)
 
     with {:ok, {lines, ex, lay, eff, _st}} <- emit_tm(fun.body, env, st) do
       expr = coerce(force(ex, eff), lay, fun.ret, st)
@@ -993,6 +1008,10 @@ defmodule Muro.Emit.Zig do
     {:error, Muro.Emit.F32Refuse.line(:c, {Map.get(st, :f32_def, "run"), op})}
   end
 
+  defp emit_tm({:gfold2, plan}, _env, st) do
+    emit_gfold2_zig(plan, st)
+  end
+
   defp emit_tm({:seq, a, b}, env, st) do
     with {:ok, {la, ea, laya, eaeff, st}} <- emit_tm(a, env, st),
          {:ok, {lb, eb, layb, ebeff, st}} <- emit_tm(b, env, st) do
@@ -1587,7 +1606,7 @@ defmodule Muro.Emit.Zig do
   defp z_from_u64(:u64, bits), do: "(#{bits})"
   defp z_from_u64(:i64, bits), do: "@as(i64, @bitCast(#{bits}))"
 
-  defp pty(lay, st) when lay in [:nat, :u8, :u32, :u64, :i64, :wbool, :slice, :string],
+  defp pty(lay, st) when lay in [:nat, :u8, :u32, :u64, :i64, :f32, :wbool, :slice, :string],
     do: zty(lay, st)
 
   defp pty({:opt, _} = lay, st), do: zty(lay, st)
@@ -1604,6 +1623,7 @@ defmodule Muro.Emit.Zig do
   defp zty(:u32, _st), do: "u32"
   defp zty(:u64, _st), do: "u64"
   defp zty(:i64, _st), do: "i64"
+  defp zty(:f32, _st), do: "f32"
   defp zty(:wbool, _st), do: "u8"
   defp zty({:opt, pay}, st), do: "?" <> pty(pay, st)
   defp zty(:nat, _st), do: g("Nat")
@@ -1677,6 +1697,7 @@ defmodule Muro.Emit.Zig do
 
   defp type_layout(book, {:ann, e, _}), do: type_layout(book, e)
   defp type_layout(_book, :i64), do: :i64
+  defp type_layout(_book, :f32ty), do: :f32
   defp type_layout(_book, {:word, {:ty, :u8}, []}), do: :u8
   defp type_layout(_book, {:word, {:ty, :u32}, []}), do: :u32
   defp type_layout(_book, {:word, {:ty, :u64}, []}), do: :u64
@@ -2085,6 +2106,8 @@ defmodule Muro.Emit.Zig do
     {cd or zd or sd or missing, calls, zlay}
   end
 
+  defp alloc_walk({:gfold2, _plan}, _env, _ctx), do: {true, MapSet.new(), {:data, "Vec"}}
+
   defp alloc_walk({:str, bin}, _env, _ctx) when is_binary(bin),
     do: {false, MapSet.new(), :string}
 
@@ -2198,6 +2221,19 @@ defmodule Muro.Emit.Zig do
   defp word_lay(k, {:cast, k}), do: k
   defp word_lay(k, :some), do: {:opt, k}
   defp word_lay(_k, _op), do: :opaque
+
+  defp param_discards(lines, params, {:gfold2, plan}) do
+    used =
+      MapSet.new([plan.xs_idx, plan.ys_idx])
+      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.zero))
+      |> MapSet.union(Muro.Emit.Gfold2.used_ids(plan.step))
+
+    params
+    |> Enum.with_index()
+    |> Enum.reduce(lines, fn {{_src, rn, _lay}, i}, lines ->
+      if MapSet.member?(used, i), do: lines, else: lines ++ ["_ = #{rn};"]
+    end)
+  end
 
   defp param_discards(lines, params, body) do
     params
@@ -2588,7 +2624,9 @@ defmodule Muro.Emit.Zig do
       lays?(funs, &string_lay?/1) or Enum.any?(fields, &string_lay?/1) or
         Enum.any?(funs, &zig_string?(&1.body))
 
-    %{pair: pair?, stream: stream?, bytes: bytes?, strings: strings?}
+    f32? = Muro.Emit.Gfold2.any_in_funs?(funs)
+
+    %{pair: pair?, stream: stream?, bytes: bytes?, strings: strings?, f32: f32?}
   end
 
   defp runtime(flags) do
@@ -2599,10 +2637,385 @@ defmodule Muro.Emit.Zig do
       if(flags.pair, do: pair_runtime(), else: ""),
       if(flags.stream, do: stream_runtime(), else: ""),
       if(flags.bytes, do: bytes_runtime(), else: ""),
-      if(flags.strings, do: string_runtime(flags.bytes), else: "")
+      if(flags.strings, do: string_runtime(flags.bytes), else: ""),
+      if(flags.f32, do: f32_runtime(), else: "")
     ]
 
     parts |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+  end
+
+  defp f32_runtime do
+    """
+    pub fn muro__box_f32(#{al()}: #{alloc_ty()}, muro__v: f32) !*const f32 {
+        const muro__p = try #{al()}.create(f32);
+        muro__p.* = muro__v;
+        return muro__p;
+    }
+
+    pub fn muro__unbox_f32(muro__p: *const anyopaque) f32 {
+        return #{g("reveal")}(f32, muro__p).*;
+    }
+
+    fn muro__f32_canon(muro__a: f32) f32 {
+        if ((@as(u32, @bitCast(muro__a)) & 0x7FFF_FFFF) > 0x7F80_0000) {
+            return @as(f32, @bitCast(@as(u32, 0x7FC0_0000)));
+        }
+        return muro__a;
+    }
+
+    fn muro__f32_neg(muro__a: f32) f32 {
+        return @as(f32, @bitCast(@as(u32, @bitCast(muro__a)) ^ 0x8000_0000));
+    }
+
+    fn muro__f32_add(muro__a: f32, muro__b: f32) f32 {
+        return muro__f32_canon(muro__a + muro__b);
+    }
+
+    fn muro__f32_sub(muro__a: f32, muro__b: f32) f32 {
+        return muro__f32_canon(muro__a - muro__b);
+    }
+
+    fn muro__f32_mul(muro__a: f32, muro__b: f32) f32 {
+        return muro__f32_canon(muro__a * muro__b);
+    }
+
+    fn muro__f32_div(muro__a: f32, muro__b: f32) f32 {
+        return muro__f32_canon(muro__a / muro__b);
+    }
+
+    fn muro__f32_min(muro__a: f32, muro__b: f32) f32 {
+        const muro__ab: u32 = @bitCast(muro__a);
+        const muro__bb: u32 = @bitCast(muro__b);
+        const muro__an = (muro__ab & 0x7FFF_FFFF) > 0x7F80_0000;
+        const muro__bn = (muro__bb & 0x7FFF_FFFF) > 0x7F80_0000;
+        if (muro__an and muro__bn) return @as(f32, @bitCast(@as(u32, 0x7FC0_0000)));
+        if (muro__an) return muro__b;
+        if (muro__bn) return muro__a;
+        if (muro__a < muro__b) return muro__a;
+        if (muro__b < muro__a) return muro__b;
+        return if ((muro__ab >> 31) == 1) muro__a else muro__b;
+    }
+
+    fn muro__f32_max(muro__a: f32, muro__b: f32) f32 {
+        const muro__ab: u32 = @bitCast(muro__a);
+        const muro__bb: u32 = @bitCast(muro__b);
+        const muro__an = (muro__ab & 0x7FFF_FFFF) > 0x7F80_0000;
+        const muro__bn = (muro__bb & 0x7FFF_FFFF) > 0x7F80_0000;
+        if (muro__an and muro__bn) return @as(f32, @bitCast(@as(u32, 0x7FC0_0000)));
+        if (muro__an) return muro__b;
+        if (muro__bn) return muro__a;
+        if (muro__a > muro__b) return muro__a;
+        if (muro__b > muro__a) return muro__b;
+        return if ((muro__ab >> 31) == 0) muro__a else muro__b;
+    }
+
+    fn muro__f32_rsqrt(muro__a: f32) f32 {
+        const muro__bits: u32 = @bitCast(muro__a);
+        const muro__mag = muro__bits & 0x7FFF_FFFF;
+        if (muro__mag > 0x7F80_0000) return @as(f32, @bitCast(@as(u32, 0x7FC0_0000)));
+        if (muro__mag == 0) {
+            return if ((muro__bits >> 31) == 1)
+                @as(f32, @bitCast(@as(u32, 0xFF80_0000)))
+            else
+                @as(f32, @bitCast(@as(u32, 0x7F80_0000)));
+        }
+        if ((muro__bits >> 31) == 1) return @as(f32, @bitCast(@as(u32, 0x7FC0_0000)));
+        if (muro__mag == 0x7F80_0000) return @as(f32, @bitCast(@as(u32, 0)));
+        return muro__f32_canon(@as(f32, @floatCast(1.0 / @sqrt(@as(f64, @floatCast(muro__a))))));
+    }
+    """
+    |> String.trim()
+  end
+
+  defp emit_gfold2_zig(plan, st) do
+    params = Map.fetch!(st, :fun_params)
+
+    param_vars =
+      params
+      |> Enum.with_index()
+      |> Map.new(fn {{_src, rn, _lay}, idx} -> {idx, rn} end)
+
+    xs_z = Map.fetch!(param_vars, plan.xs_idx)
+    ys_z = Map.fetch!(param_vars, plan.ys_idx)
+    same_vec? = plan.xs_idx == plan.ys_idx
+
+    vec_ty = Map.fetch!(st.types, "Vec")
+    vnil_fn = Map.fetch!(st.ctor_fns, {"Vec", "vnil"})
+    vcons_fn = Map.fetch!(st.ctor_fns, {"Vec", "vcons"})
+    vnil_tag = Map.fetch!(st.variants, {"Vec", "vnil"})
+    vcons_tag = Map.fetch!(st.variants, {"Vec", "vcons"})
+    f1 = g("f", 1)
+    f2 = g("f", 2)
+
+    step_used = Muro.Emit.Gfold2.used_ids(plan.step)
+    xi_v = zig_gf_var(plan.xi_id, param_vars)
+    yi_v = zig_gf_var(plan.yi_id, param_vars)
+    xj_v = zig_gf_var(plan.xj_id, param_vars)
+    yj_v = zig_gf_var(plan.yj_id, param_vars)
+    acc_v = zig_gf_var(plan.acc_id, param_vars)
+
+    {zero_expr, blk1} = zig_gf_expr(plan.zero, param_vars, 0)
+    {step_expr, _blk2} = zig_gf_expr(plan.step, param_vars, blk1)
+
+    count_lines =
+      if same_vec? do
+        [
+          "var muro__n: usize = 0;",
+          "{",
+          "    var muro__c: *const #{vec_ty} = #{xs_z};",
+          "    while (true) {",
+          "        switch (muro__c.*) {",
+          "            .#{vnil_tag} => break,",
+          "            .#{vcons_tag} => |muro__p| {",
+          "                muro__n += 1;",
+          "                muro__c = muro__p.#{f2};",
+          "            },",
+          "        }",
+          "    }",
+          "}"
+        ]
+      else
+        [
+          "var muro__n: usize = 0;",
+          "{",
+          "    var muro__cx: *const #{vec_ty} = #{xs_z};",
+          "    var muro__cy: *const #{vec_ty} = #{ys_z};",
+          "    while (true) {",
+          "        switch (muro__cx.*) {",
+          "            .#{vnil_tag} => break,",
+          "            .#{vcons_tag} => |muro__px| switch (muro__cy.*) {",
+          "                .#{vnil_tag} => break,",
+          "                .#{vcons_tag} => |muro__py| {",
+          "                    muro__n += 1;",
+          "                    muro__cx = muro__px.#{f2};",
+          "                    muro__cy = muro__py.#{f2};",
+          "                },",
+          "            },",
+          "        }",
+          "    }",
+          "}"
+        ]
+      end
+
+    fill_xs = zig_fill_vec(xs_z, "muro__xs", vec_ty, vnil_tag, vcons_tag, f1, f2)
+
+    fill_ys =
+      if same_vec? do
+        []
+      else
+        zig_fill_vec(ys_z, "muro__ys", vec_ty, vnil_tag, vcons_tag, f1, f2)
+      end
+
+    ys_arr = if same_vec?, do: "muro__xs", else: "muro__ys"
+
+    xi_bind =
+      if MapSet.member?(step_used, plan.xi_id),
+        do: ["    const #{xi_v}: f32 = muro__xs[muro__i];"],
+        else: []
+
+    yi_bind =
+      if MapSet.member?(step_used, plan.yi_id),
+        do: ["    const #{yi_v}: f32 = #{ys_arr}[muro__i];"],
+        else: []
+
+    xj_bind =
+      if MapSet.member?(step_used, plan.xj_id),
+        do: ["        const #{xj_v}: f32 = muro__xs[muro__j];"],
+        else: []
+
+    yj_bind =
+      if MapSet.member?(step_used, plan.yj_id),
+        do: ["        const #{yj_v}: f32 = #{ys_arr}[muro__j];"],
+        else: []
+
+    loop_lines =
+      [
+        "const muro__out = try #{al()}.alloc(f32, muro__n);",
+        "defer #{al()}.free(muro__out);",
+        "var muro__i: usize = 0;",
+        "while (muro__i < muro__n) : (muro__i += 1) {"
+      ] ++
+        xi_bind ++
+        yi_bind ++
+        [
+          "    var #{acc_v}: f32 = #{zero_expr};",
+          "    var muro__j: usize = 0;",
+          "    while (muro__j < muro__n) : (muro__j += 1) {"
+        ] ++
+        xj_bind ++
+        yj_bind ++
+        [
+          "        #{acc_v} = #{step_expr};",
+          "    }",
+          "    muro__out[muro__i] = #{acc_v};",
+          "}",
+          "var muro__res: *const #{vec_ty} = #{vnil_fn}();",
+          "var muro__k: usize = 0;",
+          "while (muro__k < muro__n) : (muro__k += 1) {",
+          "    const muro__box = try muro__box_f32(#{al()}, muro__out[muro__n - 1 - muro__k]);",
+          "    muro__res = try #{vcons_fn}(#{al()}, @as(#{g("Nat")}, @intCast(muro__k)), #{g("erase")}(muro__box), muro__res);",
+          "}"
+        ]
+
+    {:ok,
+     {count_lines ++ fill_xs ++ fill_ys ++ loop_lines, "muro__res", {:data, "Vec"}, :pure, st}}
+  end
+
+  defp zig_fill_vec(src_z, dst, vec_ty, vnil_tag, vcons_tag, f1, f2) do
+    [
+      "const #{dst} = try #{al()}.alloc(f32, muro__n);",
+      "defer #{al()}.free(#{dst});",
+      "{",
+      "    var muro__c: *const #{vec_ty} = #{src_z};",
+      "    var muro__idx: usize = 0;",
+      "    while (muro__idx < muro__n) : (muro__idx += 1) {",
+      "        switch (muro__c.*) {",
+      "            .#{vnil_tag} => break,",
+      "            .#{vcons_tag} => |muro__p| {",
+      "                #{dst}[muro__idx] = muro__unbox_f32(muro__p.#{f1});",
+      "                muro__c = muro__p.#{f2};",
+      "            },",
+      "        }",
+      "    }",
+      "}"
+    ]
+  end
+
+  defp zig_gf_var(id, pv) do
+    case Map.fetch(pv, id) do
+      {:ok, rn} -> rn
+      :error -> "muro__gf_#{id}"
+    end
+  end
+
+  defp zig_gf_ty(:f32), do: "f32"
+  defp zig_gf_ty(:wbool), do: "u8"
+  defp zig_gf_ty(:u8), do: "u8"
+  defp zig_gf_ty(:u32), do: "u32"
+  defp zig_gf_ty(:u64), do: "u64"
+  defp zig_gf_ty(:i64), do: "i64"
+
+  defp zig_gf_expr({:var, id, _ty}, pv, b), do: {zig_gf_var(id, pv), b}
+
+  defp zig_gf_expr({:flit, bits}, _pv, b) do
+    hex = bits |> Integer.to_string(16) |> String.pad_leading(8, "0")
+    {"@as(f32, @bitCast(@as(u32, 0x#{hex})))", b}
+  end
+
+  defp zig_gf_expr({:fop1, op, a}, pv, b) do
+    {ea, b} = zig_gf_expr(a, pv, b)
+    fn_name = if op == :fneg, do: "muro__f32_neg", else: "muro__f32_rsqrt"
+    {"#{fn_name}(#{ea})", b}
+  end
+
+  defp zig_gf_expr({:fop2, op, a, b_tm}, pv, blk) do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    {eb, blk} = zig_gf_expr(b_tm, pv, blk)
+
+    fn_name =
+      case op do
+        :fadd -> "muro__f32_add"
+        :fsub -> "muro__f32_sub"
+        :fmul -> "muro__f32_mul"
+        :fdiv -> "muro__f32_div"
+        :fmin -> "muro__f32_min"
+        :fmax -> "muro__f32_max"
+      end
+
+    {"#{fn_name}(#{ea}, #{eb})", blk}
+  end
+
+  defp zig_gf_expr({:fcmp, op, a, b_tm}, pv, blk) do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    {eb, blk} = zig_gf_expr(b_tm, pv, blk)
+    sym = if op == :flt, do: "<", else: "<="
+    {"@as(u8, @intFromBool((#{ea}) #{sym} (#{eb})))", blk}
+  end
+
+  defp zig_gf_expr({:wbool, true}, _pv, b), do: {"@as(u8, 1)", b}
+  defp zig_gf_expr({:wbool, false}, _pv, b), do: {"@as(u8, 0)", b}
+  defp zig_gf_expr({:wlit, k, n}, _pv, b), do: {z_lit(k, n), b}
+
+  defp zig_gf_expr({:wop1, k, :not, a}, pv, blk) do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+
+    expr =
+      if k == :i64,
+        do: "@as(i64, @bitCast(~@as(u64, @bitCast(#{ea}))))",
+        else: "(~(#{ea}))"
+
+    {expr, blk}
+  end
+
+  defp zig_gf_expr({:wop2, _k, op, a, b_tm}, pv, blk) when op in [:add, :sub, :mul] do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    {eb, blk} = zig_gf_expr(b_tm, pv, blk)
+
+    sym =
+      case op do
+        :add -> "+%"
+        :sub -> "-%"
+        :mul -> "*%"
+      end
+
+    {"((#{ea}) #{sym} (#{eb}))", blk}
+  end
+
+  defp zig_gf_expr({:wop2, k, op, a, b_tm}, pv, blk) when op in [:and, :or, :xor] do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    {eb, blk} = zig_gf_expr(b_tm, pv, blk)
+    {z_bit(op, k, ea, eb), blk}
+  end
+
+  defp zig_gf_expr({:wcmp, _k, op, a, b_tm}, pv, blk) do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    {eb, blk} = zig_gf_expr(b_tm, pv, blk)
+
+    sym =
+      case op do
+        :eq -> "=="
+        :lt -> "<"
+        :le -> "<="
+      end
+
+    {"@as(u8, @intFromBool((#{ea}) #{sym} (#{eb})))", blk}
+  end
+
+  defp zig_gf_expr({:wshift, k, op, a, amt}, pv, blk) do
+    {ea, blk} = zig_gf_expr(a, pv, blk)
+    w = z_width(k)
+
+    expr =
+      cond do
+        amt == 0 -> "(#{ea})"
+        amt < w -> z_shift_const(k, op, ea, amt)
+        op == :shr and k == :i64 -> z_shift_oob(:i64, :shr, ea)
+        true -> z_lit(k, 0)
+      end
+
+    {expr, blk}
+  end
+
+  defp zig_gf_expr({:if, c, t, f, _ty}, pv, blk) do
+    {ec, blk} = zig_gf_expr(c, pv, blk)
+    {et, blk} = zig_gf_expr(t, pv, blk)
+    {ef, blk} = zig_gf_expr(f, pv, blk)
+    {"(if ((#{ec}) != 0) #{et} else #{ef})", blk}
+  end
+
+  defp zig_gf_expr({:let, id, ty, rhs, body}, pv, blk) do
+    label = "muro__gfb_#{blk}"
+    {er, blk} = zig_gf_expr(rhs, pv, blk + 1)
+    {eb, blk} = zig_gf_expr(body, pv, blk)
+
+    bind =
+      if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+        "const muro__gf_#{id}: #{zig_gf_ty(ty)} = #{er};"
+      else
+        "_ = #{er};"
+      end
+
+    {"#{label}: { #{bind} break :#{label} #{eb}; }", blk}
   end
 
   defp data_field_lays(book) do
@@ -2786,6 +3199,11 @@ defmodule Muro.Emit.Zig do
   defp scan_tm({:con, d, c, args}, acc) do
     acc = %{acc | ctors: MapSet.put(acc.ctors, {d, c})}
     Enum.reduce(args, acc, &scan_tm/2)
+  end
+
+  defp scan_tm({:gfold2, _plan}, acc) do
+    ctors = acc.ctors |> MapSet.put({"Vec", "vnil"}) |> MapSet.put({"Vec", "vcons"})
+    %{acc | ctors: ctors}
   end
 
   defp scan_tm({:match, s, arms}, acc) do

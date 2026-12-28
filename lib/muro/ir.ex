@@ -82,7 +82,8 @@ defmodule Muro.IR do
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      gfold2: Keyword.get(opts, :gfold2, %{})
     }
 
     case elab_runs(st, book, 0) do
@@ -274,16 +275,39 @@ defmodule Muro.IR do
         elab_runs(st, ds, k)
 
       true ->
-        case elab_fun(st, d, k) do
-          {:ok, {fun, steps, k1}} ->
-            with {:ok, rest} <- elab_runs(st, ds, k1) do
-              {:ok, [fun | steps ++ rest]}
+        case Map.fetch(Map.get(st, :gfold2, %{}), d.name) do
+          {:ok, plan} ->
+            fun = gfold2_ir_fun(plan, st.closures)
+
+            with {:ok, rest} <- elab_runs(st, ds, k) do
+              {:ok, [fun | rest]}
             end
 
-          {:error, reason} ->
-            {:error, named_closure(st, d, reason)}
+          :error ->
+            case elab_fun(st, d, k) do
+              {:ok, {fun, steps, k1}} ->
+                with {:ok, rest} <- elab_runs(st, ds, k1) do
+                  {:ok, [fun | steps ++ rest]}
+                end
+
+              {:error, reason} ->
+                {:error, named_closure(st, d, reason)}
+            end
         end
     end
+  end
+
+  defp gfold2_ir_fun(plan, closures?) do
+    %{
+      name: plan.name,
+      export: plan.export,
+      params:
+        Enum.map(plan.params, fn p ->
+          {p.name, Muro.Emit.Gfold2.ir_layout(p.lay, closures?), p.grade}
+        end),
+      ret: Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?),
+      body: {:gfold2, plan}
+    }
   end
 
   # A later definition's tagged error passes through `with` above.

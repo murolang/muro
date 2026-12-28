@@ -94,8 +94,8 @@ defmodule Muro.Emit.Go.Pure do
   ]
 
   @doc false
-  def compile(book, used) when is_list(book) and is_struct(used, MapSet) do
-    case prepare(book, used) do
+  def compile(book, used, gfold2_plans \\ nil) when is_list(book) and is_struct(used, MapSet) do
+    case prepare(book, used, gfold2_plans) do
       :skip ->
         :skip
 
@@ -109,7 +109,7 @@ defmodule Muro.Emit.Go.Pure do
 
   @doc false
   def outline(book) when is_list(book) do
-    case prepare(book, Go.initial_used(false)) do
+    case prepare(book, Go.initial_used(false), nil) do
       {:ok, env} ->
         {:ok,
          Enum.map(env.funs, fn fun ->
@@ -128,8 +128,8 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   @doc false
-  def bind(book, used) when is_list(book) and is_struct(used, MapSet) do
-    prepare(book, used)
+  def bind(book, used, gfold2_plans \\ nil) when is_list(book) and is_struct(used, MapSet) do
+    prepare(book, used, gfold2_plans)
   end
 
   # One live argument, and a data result whose constructors name the arms.
@@ -380,14 +380,23 @@ defmodule Muro.Emit.Go.Pure do
     end
   end
 
-  defp prepare(book, used) do
+  defp prepare(book, used, nil) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :go) do
       {:error, msg} -> {:error, msg}
-      {:ok, book, _notes} -> prepare_kept(book, used)
+      {:ok, book, _notes} -> prepare_kept(book, used, gfold2_plans)
     end
   end
 
-  defp prepare_kept(book, used) do
+  defp prepare(book, used, gfold2_plans) when is_map(gfold2_plans) do
+    prepare_kept(book, used, gfold2_plans)
+  end
+
+  defp prepare_kept(book, used, gfold2_plans) do
+    book = Muro.Emit.Gfold2.filter_book(book, gfold2_plans)
+    book = drop_unused_gpu_monoid(book, gfold2_plans)
+
     case GoRepr.plans(book) do
       {:error, msg} ->
         {:error, msg}
@@ -401,7 +410,11 @@ defmodule Muro.Emit.Go.Pure do
             not Enum.any?(book, &(Map.get(&1, :kind) in [:session, :choreography, :family]))
 
         if reprs != :none or Enum.any?(book, &(Map.get(&1, :mode) == :run)) or data_only? do
-          case IR.elaborate(book, closures: true, refuse_f32: true) do
+          case IR.elaborate(book,
+                 closures: true,
+                 refuse_f32: map_size(gfold2_plans) == 0,
+                 gfold2: gfold2_plans
+               ) do
             {:ok, funs} ->
               with :ok <- scan(funs),
                    {:ok, env} <- build_env(book, funs, used, reprs),
@@ -415,6 +428,27 @@ defmodule Muro.Emit.Go.Pure do
         else
           :skip
         end
+    end
+  end
+
+  # `std:gpu.muro` declares `data Monoid` with a function field. When a book
+  # uses lowered `gfold2` and no kept run mentions `Monoid`, drop that
+  # unused imported data declaration so `scan_data` does not reject it.
+  defp drop_unused_gpu_monoid(book, gfold2_plans) when map_size(gfold2_plans) == 0, do: book
+
+  defp drop_unused_gpu_monoid(book, _gfold2_plans) do
+    used_monoid? =
+      book
+      |> Enum.filter(&(Map.get(&1, :mode) == :run))
+      |> Enum.any?(fn d -> "Monoid" in Muro.Emit.F32Refuse.refs(d) end)
+
+    if used_monoid? do
+      book
+    else
+      Enum.reject(book, fn d ->
+        Map.get(d, :kind) == :data and Map.get(d, :name) == "Monoid" and
+          Map.get(d, :file) == "std:gpu.muro"
+      end)
     end
   end
 
@@ -448,6 +482,7 @@ defmodule Muro.Emit.Go.Pure do
   defp lay_problem(t) when is_list(t), do: Enum.find_value(t, &lay_problem/1)
   defp lay_problem(_), do: nil
 
+  defp term_problem({:gfold2, _}), do: nil
   defp term_problem({:lam, _, _, _, _}), do: :lambda
   defp term_problem({:appv, _, _}), do: :lambda
   defp term_problem({:fn, _, _}), do: :lambda
@@ -708,6 +743,7 @@ defmodule Muro.Emit.Go.Pure do
     end)
   end
 
+  defp walk_needs({:gfold2, _}, acc), do: acc |> MapSet.put(:nat) |> MapSet.put({:pkg, "math"})
   defp walk_needs(:nat, acc), do: MapSet.put(acc, :nat)
   defp walk_needs(:unit, acc), do: MapSet.put(acc, :unit)
   defp walk_needs(:ze, acc), do: MapSet.put(acc, :nat)
@@ -750,10 +786,13 @@ defmodule Muro.Emit.Go.Pure do
             do: %{env | needs: MapSet.put(env.needs, :nat)},
             else: env
 
+        f32_src = if Muro.Emit.Gfold2.any_in_funs?(env.funs), do: f32_runtime_go(), else: ""
+
         src =
           [
             section_comment(),
             runtime_src(env),
+            f32_src,
             data_src(env),
             atom_src(env),
             env.nat_helper_text,
@@ -768,6 +807,7 @@ defmodule Muro.Emit.Go.Pure do
           env.needs
           |> maybe_need(:big, MapSet.member?(env.needs, :nat) or big_helper?(env))
           |> maybe_need(:utf8, MapSet.member?(env.needs, :utf8))
+          |> maybe_need({:pkg, "math"}, f32_src != "")
           |> MapSet.union(MapSet.new(pkgs, &{:pkg, &1}))
 
         {:ok, src, needs}
@@ -845,12 +885,18 @@ defmodule Muro.Emit.Go.Pure do
 
     {env, guards} = bind_params(env, fun.params, fun.body)
 
-    case go_nat(env, fun) do
-      {:ok, lines} ->
-        {:ok, %{env | src: nil}, fun_text(fun, go, env, guards ++ lines)}
+    case fun.body do
+      {:gfold2, plan} ->
+        emit_gfold2_go(env, fun, go, guards, plan)
 
-      :error ->
-        emit_fun_body(env, fun, go, guards)
+      _ ->
+        case go_nat(env, fun) do
+          {:ok, lines} ->
+            {:ok, %{env | src: nil}, fun_text(fun, go, env, guards ++ lines)}
+
+          :error ->
+            emit_fun_body(env, fun, go, guards)
+        end
     end
   end
 
@@ -983,12 +1029,20 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp fun_text(fun, go, env, lines) do
+    param_gos = Map.get(env, :param_gos)
+
     params =
-      Enum.map_join(fun.params, ", ", fn p ->
-        src = IR.param_name(p)
-        %{go: g} = Map.fetch!(env.locals, src)
-        "#{g} #{go_type(env, IR.param_lay(p))}"
-      end)
+      if is_list(param_gos) and length(param_gos) == length(fun.params) do
+        fun.params
+        |> Enum.zip(param_gos)
+        |> Enum.map_join(", ", fn {p, g} -> "#{g} #{go_type(env, IR.param_lay(p))}" end)
+      else
+        Enum.map_join(fun.params, ", ", fn p ->
+          src = IR.param_name(p)
+          %{go: g} = Map.fetch!(env.locals, src)
+          "#{g} #{go_type(env, IR.param_lay(p))}"
+        end)
+      end
 
     note =
       if Map.get(fun, :export, true) == false do
@@ -1008,13 +1062,16 @@ defmodule Muro.Emit.Go.Pure do
   end
 
   defp bind_params(env, params, body) do
-    Enum.reduce(params, {env, []}, fn p, {env, guards} ->
-      src = IR.param_name(p)
-      lay = IR.param_lay(p)
-      go = param_go(env, src, lay, body)
-      {go, env} = put_param(env, src, go, lay)
-      {env, guards ++ param_guard(env, go, lay)}
-    end)
+    {env, guards, pgos} =
+      Enum.reduce(params, {env, [], []}, fn p, {env, guards, pgos} ->
+        src = IR.param_name(p)
+        lay = IR.param_lay(p)
+        go = param_go(env, src, lay, body)
+        {go, env} = put_param(env, src, go, lay)
+        {env, guards ++ param_guard(env, go, lay), [go | pgos]}
+      end)
+
+    {Map.put(env, :param_gos, Enum.reverse(pgos)), guards}
   end
 
   # An unused `_` is Go's blank identifier. A nat or a data value still
@@ -2592,6 +2649,7 @@ defmodule Muro.Emit.Go.Pure do
   defp go_type(_env, :u32), do: "uint32"
   defp go_type(_env, :u64), do: "uint64"
   defp go_type(_env, :i64), do: "int64"
+  defp go_type(_env, :f32), do: "float32"
   defp go_type(_env, :wbool), do: "bool"
   defp go_type(_env, {:tparam, go}), do: go
 
@@ -2637,6 +2695,7 @@ defmodule Muro.Emit.Go.Pure do
   defp zero_expr(_env, :u32), do: "uint32(0)"
   defp zero_expr(_env, :u64), do: "uint64(0)"
   defp zero_expr(_env, :i64), do: "int64(0)"
+  defp zero_expr(_env, :f32), do: "float32(0)"
   defp zero_expr(_env, :wbool), do: "false"
   defp zero_expr(env, {:opt, p}), do: "#{env.runtime.opt}[#{go_type(env, p)}]{}"
 
@@ -2790,6 +2849,7 @@ defmodule Muro.Emit.Go.Pure do
   defp subst_layout(_env, :bytes, _), do: :slice
   defp subst_layout(_env, :slice, _), do: :slice
   defp subst_layout(_env, :i64, _), do: :i64
+  defp subst_layout(_env, :f32ty, _), do: :f32
   defp subst_layout(_env, :atom, _), do: {:data, "Atom"}
   defp subst_layout(_env, :typ, _), do: :opaque
   defp subst_layout(_env, {:word, {:ty, k}, []}, _) when k in [:u8, :u32, :u64], do: k
@@ -3098,6 +3158,380 @@ defmodule Muro.Emit.Go.Pure do
     @helper_keys
     |> Enum.filter(&MapSet.member?(env.helper_used, &1))
     |> Enum.map_join("\n", &helper_src(env, &1))
+  end
+
+  defp f32_runtime_go do
+    """
+    func muroF32Canon(a float32) float32 {
+    \tif (math.Float32bits(a) & 0x7FFFFFFF) > 0x7F800000 {
+    \t\treturn math.Float32frombits(0x7FC00000)
+    \t}
+    \treturn a
+    }
+
+    func muroF32Neg(a float32) float32 {
+    \treturn math.Float32frombits(math.Float32bits(a) ^ 0x80000000)
+    }
+
+    func muroF32Add(a, b float32) float32 {
+    \treturn muroF32Canon(a + b)
+    }
+
+    func muroF32Sub(a, b float32) float32 {
+    \treturn muroF32Canon(a - b)
+    }
+
+    func muroF32Mul(a, b float32) float32 {
+    \treturn muroF32Canon(a * b)
+    }
+
+    func muroF32Div(a, b float32) float32 {
+    \treturn muroF32Canon(a / b)
+    }
+
+    func muroF32Min(a, b float32) float32 {
+    \tab := math.Float32bits(a)
+    \tbb := math.Float32bits(b)
+    \tan := (ab & 0x7FFFFFFF) > 0x7F800000
+    \tbn := (bb & 0x7FFFFFFF) > 0x7F800000
+    \tif an && bn {
+    \t\treturn math.Float32frombits(0x7FC00000)
+    \t}
+    \tif an {
+    \t\treturn b
+    \t}
+    \tif bn {
+    \t\treturn a
+    \t}
+    \tif a < b {
+    \t\treturn a
+    \t}
+    \tif b < a {
+    \t\treturn b
+    \t}
+    \tif (ab >> 31) == 1 {
+    \t\treturn a
+    \t}
+    \treturn b
+    }
+
+    func muroF32Max(a, b float32) float32 {
+    \tab := math.Float32bits(a)
+    \tbb := math.Float32bits(b)
+    \tan := (ab & 0x7FFFFFFF) > 0x7F800000
+    \tbn := (bb & 0x7FFFFFFF) > 0x7F800000
+    \tif an && bn {
+    \t\treturn math.Float32frombits(0x7FC00000)
+    \t}
+    \tif an {
+    \t\treturn b
+    \t}
+    \tif bn {
+    \t\treturn a
+    \t}
+    \tif a > b {
+    \t\treturn a
+    \t}
+    \tif b > a {
+    \t\treturn b
+    \t}
+    \tif (ab >> 31) == 0 {
+    \t\treturn a
+    \t}
+    \treturn b
+    }
+
+    func muroF32Rsqrt(a float32) float32 {
+    \tbits := math.Float32bits(a)
+    \tmag := bits & 0x7FFFFFFF
+    \tif mag > 0x7F800000 {
+    \t\treturn math.Float32frombits(0x7FC00000)
+    \t}
+    \tif mag == 0 {
+    \t\tif (bits >> 31) == 1 {
+    \t\t\treturn math.Float32frombits(0xFF800000)
+    \t\t}
+    \t\treturn math.Float32frombits(0x7F800000)
+    \t}
+    \tif (bits >> 31) == 1 {
+    \t\treturn math.Float32frombits(0x7FC00000)
+    \t}
+    \tif mag == 0x7F800000 {
+    \t\treturn math.Float32frombits(0)
+    \t}
+    \treturn muroF32Canon(float32(1.0 / math.Sqrt(float64(a))))
+    }
+    """
+  end
+
+  defp emit_gfold2_go(env, fun, go, guards, plan) do
+    param_vars =
+      env.param_gos
+      |> Enum.with_index()
+      |> Map.new(fn {gname, idx} -> {idx, gname} end)
+
+    xs_g = Map.fetch!(param_vars, plan.xs_idx)
+    ys_g = Map.fetch!(param_vars, plan.ys_idx)
+    same_vec? = plan.xs_idx == plan.ys_idx
+
+    vec_ty = go_type(env, {:data, "Vec", [:f32, :opaque]})
+    vnil_info = Map.fetch!(env.ctor, {"Vec", "vnil"})
+    vcons_info = Map.fetch!(env.ctor, {"Vec", "vcons"})
+    vnil_struct = struct_type(env, vnil_info, [:f32])
+    vcons_struct = struct_type(env, vcons_info, [:f32])
+    [f0, f1, f2] = vcons_info.fields
+
+    step_used = Muro.Emit.Gfold2.used_ids(plan.step)
+    xi_v = "muroGF#{plan.xi_id}"
+    yi_v = "muroGF#{plan.yi_id}"
+    xj_v = "muroGF#{plan.xj_id}"
+    yj_v = "muroGF#{plan.yj_id}"
+    acc_v = "muroGF#{plan.acc_id}"
+
+    {zero_stmts, zero_expr, tmp0} = go_gf_emit(plan.zero, param_vars, 0, 2)
+    {step_stmts, step_expr, _tmp1} = go_gf_emit(plan.step, param_vars, tmp0, 3)
+
+    extract_xs = [
+      {1, "var muroXS []float32"},
+      {1, "for muroC := #{xs_g}; ; {"},
+      {2, "switch muroNode := muroC.(type) {"},
+      {2, "case #{vcons_struct}:"},
+      {3, "muroXS = append(muroXS, muroNode.#{f1.go})"},
+      {3, "muroC = muroNode.#{f2.go}"},
+      {2, "default:"},
+      {3, "muroC = nil"},
+      {2, "}"},
+      {2, "if muroC == nil {"},
+      {3, "break"},
+      {2, "}"},
+      {1, "}"}
+    ]
+
+    extract_ys =
+      if same_vec? do
+        []
+      else
+        [
+          {1, "var muroYS []float32"},
+          {1, "for muroC := #{ys_g}; ; {"},
+          {2, "switch muroNode := muroC.(type) {"},
+          {2, "case #{vcons_struct}:"},
+          {3, "muroYS = append(muroYS, muroNode.#{f1.go})"},
+          {3, "muroC = muroNode.#{f2.go}"},
+          {2, "default:"},
+          {3, "muroC = nil"},
+          {2, "}"},
+          {2, "if muroC == nil {"},
+          {3, "break"},
+          {2, "}"},
+          {1, "}"}
+        ]
+      end
+
+    ys_arr = if same_vec?, do: "muroXS", else: "muroYS"
+
+    len_lines =
+      if same_vec? do
+        [{1, "muroN := len(muroXS)"}]
+      else
+        [
+          {1, "muroN := len(muroXS)"},
+          {1, "if len(muroYS) < muroN {"},
+          {2, "muroN = len(muroYS)"},
+          {1, "}"}
+        ]
+      end
+
+    xi_line =
+      if MapSet.member?(step_used, plan.xi_id), do: [{2, "#{xi_v} := muroXS[muroI]"}], else: []
+
+    yi_line =
+      if MapSet.member?(step_used, plan.yi_id), do: [{2, "#{yi_v} := #{ys_arr}[muroI]"}], else: []
+
+    xj_line =
+      if MapSet.member?(step_used, plan.xj_id), do: [{3, "#{xj_v} := muroXS[muroJ]"}], else: []
+
+    yj_line =
+      if MapSet.member?(step_used, plan.yj_id), do: [{3, "#{yj_v} := #{ys_arr}[muroJ]"}], else: []
+
+    loop_lines =
+      [
+        {1, "muroOut := make([]float32, muroN)"},
+        {1, "for muroI := 0; muroI < muroN; muroI++ {"}
+      ] ++
+        xi_line ++
+        yi_line ++
+        zero_stmts ++
+        [
+          {2, "#{acc_v} := #{zero_expr}"},
+          {2, "for muroJ := 0; muroJ < muroN; muroJ++ {"}
+        ] ++
+        xj_line ++
+        yj_line ++
+        step_stmts ++
+        [
+          {3, "#{acc_v} = #{step_expr}"},
+          {2, "}"},
+          {2, "muroOut[muroI] = #{acc_v}"},
+          {1, "}"},
+          {1, "var muroRes #{vec_ty} = #{vnil_struct}{}"},
+          {1, "for muroK := 0; muroK < muroN; muroK++ {"},
+          {2,
+           "muroRes = #{vcons_struct}{#{f0.go}: big.NewInt(int64(muroK)), #{f1.go}: muroOut[muroN-1-muroK], #{f2.go}: muroRes}"},
+          {1, "}"},
+          {1, "return muroRes, nil"}
+        ]
+
+    lines = guards ++ extract_xs ++ extract_ys ++ len_lines ++ loop_lines
+    env = mark(env, :nat)
+    {:ok, %{env | src: nil}, fun_text(fun, go, env, lines)}
+  end
+
+  defp go_gf_var(id, pv) do
+    case Map.fetch(pv, id) do
+      {:ok, gname} -> gname
+      :error -> "muroGF#{id}"
+    end
+  end
+
+  defp go_gf_ty(:f32), do: "float32"
+  defp go_gf_ty(:wbool), do: "bool"
+  defp go_gf_ty(:u8), do: "uint8"
+  defp go_gf_ty(:u32), do: "uint32"
+  defp go_gf_ty(:u64), do: "uint64"
+  defp go_gf_ty(:i64), do: "int64"
+
+  defp go_gf_emit({:var, id, _ty}, pv, tmp, _ind), do: {[], go_gf_var(id, pv), tmp}
+
+  defp go_gf_emit({:flit, bits}, _pv, tmp, _ind) do
+    hex = bits |> Integer.to_string(16) |> String.pad_leading(8, "0")
+    {[], "math.Float32frombits(0x#{hex})", tmp}
+  end
+
+  defp go_gf_emit({:fop1, op, a}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    fn_name = if op == :fneg, do: "muroF32Neg", else: "muroF32Rsqrt"
+    {sa, "#{fn_name}(#{ea})", tmp}
+  end
+
+  defp go_gf_emit({:fop2, op, a, b}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    {sb, eb, tmp} = go_gf_emit(b, pv, tmp, ind)
+
+    fn_name =
+      case op do
+        :fadd -> "muroF32Add"
+        :fsub -> "muroF32Sub"
+        :fmul -> "muroF32Mul"
+        :fdiv -> "muroF32Div"
+        :fmin -> "muroF32Min"
+        :fmax -> "muroF32Max"
+      end
+
+    {sa ++ sb, "#{fn_name}(#{ea}, #{eb})", tmp}
+  end
+
+  defp go_gf_emit({:fcmp, op, a, b}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    {sb, eb, tmp} = go_gf_emit(b, pv, tmp, ind)
+    sym = if op == :flt, do: "<", else: "<="
+    {sa ++ sb, "((#{ea}) #{sym} (#{eb}))", tmp}
+  end
+
+  defp go_gf_emit({:wbool, true}, _pv, tmp, _ind), do: {[], "true", tmp}
+  defp go_gf_emit({:wbool, false}, _pv, tmp, _ind), do: {[], "false", tmp}
+
+  defp go_gf_emit({:wlit, :i64, n}, _pv, tmp, _ind) do
+    if n >= 9_223_372_036_854_775_808,
+      do: {[], "int64(uint64(#{n}))", tmp},
+      else: {[], "int64(#{n})", tmp}
+  end
+
+  defp go_gf_emit({:wlit, k, n}, _pv, tmp, _ind), do: {[], "#{go_gf_ty(k)}(#{n})", tmp}
+
+  defp go_gf_emit({:wop1, _k, :not, a}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    {sa, "(^(#{ea}))", tmp}
+  end
+
+  defp go_gf_emit({:wop2, k, op, a, b}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    {sb, eb, tmp} = go_gf_emit(b, pv, tmp, ind)
+    sym = %{add: "+", sub: "-", mul: "*", and: "&", or: "|", xor: "^"}[op]
+
+    expr =
+      if k == :i64 and op in [:add, :sub, :mul] do
+        "int64(uint64(#{ea}) #{sym} uint64(#{eb}))"
+      else
+        "((#{ea}) #{sym} (#{eb}))"
+      end
+
+    {sa ++ sb, expr, tmp}
+  end
+
+  defp go_gf_emit({:wcmp, _k, op, a, b}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    {sb, eb, tmp} = go_gf_emit(b, pv, tmp, ind)
+    sym = %{eq: "==", lt: "<", le: "<="}[op]
+    {sa ++ sb, "((#{ea}) #{sym} (#{eb}))", tmp}
+  end
+
+  defp go_gf_emit({:wshift, k, op, a, amt}, pv, tmp, ind) do
+    {sa, ea, tmp} = go_gf_emit(a, pv, tmp, ind)
+    w = Muro.Emit.Gfold2.word_width(k)
+
+    expr =
+      cond do
+        amt == 0 ->
+          "(#{ea})"
+
+        amt < w and k == :i64 and op == :shl ->
+          "int64(uint64(#{ea}) << #{amt})"
+
+        amt < w and op == :shl ->
+          "((#{ea}) << #{amt})"
+
+        amt < w and op == :shr ->
+          "((#{ea}) >> #{amt})"
+
+        op == :shr and k == :i64 ->
+          "((#{ea}) >> 63)"
+
+        true ->
+          "#{go_gf_ty(k)}(0)"
+      end
+
+    {sa, expr, tmp}
+  end
+
+  defp go_gf_emit({:let, id, _ty, rhs, body}, pv, tmp, ind) do
+    {sr, er, tmp} = go_gf_emit(rhs, pv, tmp, ind)
+    {sb, eb, tmp} = go_gf_emit(body, pv, tmp, ind)
+
+    bind =
+      if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+        [{ind, "muroGF#{id} := #{er}"}]
+      else
+        [{ind, "_ = #{er}"}]
+      end
+
+    {sr ++ bind ++ sb, eb, tmp}
+  end
+
+  defp go_gf_emit({:if, c, t, f, ty}, pv, tmp, ind) do
+    {sc, ec, tmp} = go_gf_emit(c, pv, tmp, ind)
+    {st_l, et, tmp} = go_gf_emit(t, pv, tmp, ind + 1)
+    {sf_l, ef, tmp} = go_gf_emit(f, pv, tmp, ind + 1)
+    out = "muroGFT#{tmp}"
+
+    if_lines =
+      [{ind, "var #{out} #{go_gf_ty(ty)}"}, {ind, "if #{ec} {"}] ++
+        st_l ++
+        [{ind + 1, "#{out} = #{et}"}, {ind, "} else {"}] ++
+        sf_l ++
+        [{ind + 1, "#{out} = #{ef}"}, {ind, "}"}]
+
+    {sc ++ if_lines, out, tmp + 1}
   end
 
   defp helper_src(env, key), do: helper_body(env, key, Map.fetch!(env.helpers, key))

@@ -38,6 +38,8 @@ A function takes `muro__allocator` first only if it allocates, directly or throu
 
 The text is Zig 0.15. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
 
+`gfold2` runs from `std:gpu.muro` lower to nested `while` loops over `Vec` in `j = 0..n - 1` order with `f32` bit helpers matching `Muro.F32` (canonical NaN `0x7FC00000`, signed-zero `fmin`/`fmax`, and binary64 `@sqrt` for `frsqrt`). Other `F32` operator runs follow the refusal rules in [Machine numbers](machine.md#f32-and-tensor).
+
 ## Limits
 
 - Repr codecs (`repr` declarations) are not emitted by `--backend zig`.
