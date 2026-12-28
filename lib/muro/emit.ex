@@ -814,7 +814,7 @@ defmodule Muro.Emit do
       |> Enum.join("\n")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
     #{clauses}
     end)
     """
@@ -847,7 +847,7 @@ defmodule Muro.Emit do
       |> Enum.join("\n")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
     #{clauses}
     end)
     """
@@ -859,7 +859,7 @@ defmodule Muro.Emit do
     f = word_arm(bs, "wfalse")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
       true -> #{emit_db(t, d, book, names)}
       false -> #{emit_db(f, d, book, names)}
     end)
@@ -886,7 +886,7 @@ defmodule Muro.Emit do
       end)
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
       {:some, #{bound_name(s, 0, d, book)}} -> #{some}
       :none -> #{emit_db(n, d, book, names)}
     end)
@@ -909,7 +909,7 @@ defmodule Muro.Emit do
       end
 
     """
-    case #{emit_db(e, d, book, names)} do
+    case #{emit_scrut(e, d, book, names)} do
       0 -> #{emit_db(z, d, book, names)}
       #{arm}
     end
@@ -1054,6 +1054,15 @@ defmodule Muro.Emit do
   end
 
   defp emit_db(_, _, _book, _names), do: "raise \"erased term\""
+
+  # A match on zero and suc is the one match printed without parentheses,
+  # and Elixir does not parse `case case … end do`.
+  defp emit_scrut(e, d, book, names) do
+    case emit_db(e, d, book, names) do
+      "case " <> _ = src -> "(#{src})"
+      src -> src
+    end
+  end
 
   defp closed_numeral(:ze), do: {:ok, 0}
   defp closed_numeral({:nat, n}), do: {:ok, n}
@@ -3854,7 +3863,7 @@ defmodule Muro.Emit do
     f = word_arm(bs, "wfalse")
 
     """
-    case #{emit_db(e, d, ctx.book, ctx.names)} do
+    case #{emit_scrut(e, d, ctx.book, ctx.names)} do
       true -> #{indent_tail(emit_unboxed_tail(t, d, ctx), 2)}
       false -> #{indent_tail(emit_unboxed_tail(f, d, ctx), 2)}
     end
@@ -3880,7 +3889,7 @@ defmodule Muro.Emit do
       end)
 
     """
-    case #{emit_db(e, d, ctx.book, ctx.names)} do
+    case #{emit_scrut(e, d, ctx.book, ctx.names)} do
     #{clauses}
     end
     """
