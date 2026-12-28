@@ -2424,7 +2424,20 @@ defmodule Muro.IR.Share do
   # A `:linear` binder unused after pruning or inlining is `:affine`,
   # including a parameter whose only use was a dropped fresh let.
   # Check then agrees with a valid Share rewrite.
-  defp relax_fun(%{body: {:gfold2, _}} = fun), do: fun
+  defp relax_fun(%{body: {:gfold2, plan}} = fun) do
+    used = Muro.Emit.Gfold2.used_param_names(plan)
+
+    params =
+      Enum.map(fun.params, fn
+        {n, lay, :linear} ->
+          {n, lay, if(MapSet.member?(used, n), do: :linear, else: :affine)}
+
+        p ->
+          p
+      end)
+
+    %{fun | params: params}
+  end
 
   defp relax_fun(fun) do
     body = relax_tm(fun.body)

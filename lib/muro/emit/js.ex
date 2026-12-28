@@ -70,6 +70,7 @@ defmodule Muro.Emit.JS do
   @host ~w(
     undefined NaN Infinity
     Array Object Promise Map Set Symbol BigInt
+    ArrayBuffer Float32Array Uint32Array Uint8Array TextEncoder
     console globalThis window process module exports require
     Function Number String Boolean Date Math JSON Error Reflect Proxy
     WeakMap WeakSet parseInt parseFloat isNaN isFinite
@@ -3311,7 +3312,7 @@ defmodule Muro.Emit.JS do
       params
       |> Enum.with_index()
       |> Map.new(fn {{_src, rn, lay}, idx} ->
-        # Narrow incoming F32 scalars once to binary32.
+        # Narrow incoming F32 scalar parameters to binary32 at each use site.
         if lay == :f32, do: {idx, "Math.fround(#{rn})"}, else: {idx, rn}
       end)
 

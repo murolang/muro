@@ -79,6 +79,7 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
+      specs: spec_defs(book),
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
@@ -104,6 +105,7 @@ defmodule Muro.IR do
     st = %{
       book: book,
       atoms: Ast.atoms(book),
+      specs: spec_defs(book),
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
@@ -217,12 +219,19 @@ defmodule Muro.IR do
         elab_partial(st, ds, k, funs, skipped)
 
       true ->
-        case elab_fun(st, d, k) do
-          {:ok, {fun, steps, k1}} ->
-            elab_partial(st, ds, k1, Enum.reverse(steps) ++ [fun | funs], skipped)
+        case Map.fetch(Map.get(st, :gfold2, %{}), d.name) do
+          {:ok, plan} ->
+            fun = gfold2_ir_fun(plan, st.closures)
+            elab_partial(st, ds, k, [fun | funs], skipped)
 
-          {:error, reason} ->
-            elab_partial(st, ds, k, funs, [{d.name, skip_reason(st, d, reason)} | skipped])
+          :error ->
+            case elab_fun(st, d, k) do
+              {:ok, {fun, steps, k1}} ->
+                elab_partial(st, ds, k1, Enum.reverse(steps) ++ [fun | funs], skipped)
+
+              {:error, reason} ->
+                elab_partial(st, ds, k, funs, [{d.name, skip_reason(st, d, reason)} | skipped])
+            end
         end
     end
   end
@@ -304,12 +313,21 @@ defmodule Muro.IR do
   end
 
   defp gfold2_ir_fun(plan, closures?) do
+    used = Muro.Emit.Gfold2.used_param_ids(plan)
+
     %{
       name: plan.name,
       export: plan.export,
       params:
         Enum.map(plan.params, fn p ->
-          {p.name, Muro.Emit.Gfold2.ir_layout(p.lay, closures?), p.grade}
+          grade =
+            if p.grade == :linear and not MapSet.member?(used, p.id) do
+              :affine
+            else
+              p.grade
+            end
+
+          {p.name, Muro.Emit.Gfold2.ir_layout(p.lay, closures?), grade}
         end),
       ret: Muro.Emit.Gfold2.ir_layout({:vec, :f32}, closures?),
       body: {:gfold2, plan}
@@ -443,11 +461,33 @@ defmodule Muro.IR do
 
   defp put_subst(st, _name, _lay), do: st
 
-  defp del_subst(%{subst: subst} = st, name) when is_binary(name) do
-    %{st | subst: Map.delete(subst, name)}
+  defp del_subst(st, name) when is_binary(name) do
+    st =
+      case st do
+        %{subst: subst} -> %{st | subst: Map.delete(subst, name)}
+        _ -> st
+      end
+
+    del_spec(st, name)
   end
 
   defp del_subst(st, _name), do: st
+
+  defp del_spec(%{specs: specs} = st, name) when is_binary(name) and map_size(specs) > 0 do
+    %{st | specs: Map.delete(specs, name)}
+  end
+
+  defp del_spec(st, _name), do: st
+
+  defp spec_defs(book) do
+    Enum.reduce(book, %{}, fn d, acc ->
+      if Map.get(d, :kind, :def) == :def and Map.get(d, :mode) == :spec and Map.has_key?(d, :body) do
+        Map.put(acc, d.name, d.body)
+      else
+        acc
+      end
+    end)
+  end
 
   defp st_for_ctx(%{type_params: true} = st, ctx), do: Map.put(st, :subst, ctx_subst(ctx))
   defp st_for_ctx(st, _ctx), do: st
@@ -614,18 +654,36 @@ defmodule Muro.IR do
   end
 
   defp finish_def(%{closures: true} = st, %{mode: :run, name: name, type: ty}, args, k) do
-    finish_closure(st, ty, args, k, st.type_params, fn ts, _ls, lay ->
-      {{:call, name, ts}, lay}
-    end)
+    if gfold2_f32_call?(st, name) do
+      {:error, "c:machine"}
+    else
+      finish_closure(st, ty, args, k, st.type_params, fn ts, _ls, lay ->
+        {{:call, name, ts}, lay}
+      end)
+    end
   end
 
   defp finish_def(st, %{mode: :run, name: name, type: ty}, args, k) do
-    with {:ok, {ts, steps, k1, lay}} <- zip_live(st, ty, args, k) do
-      ok({:call, name, ts}, lay, steps, k1)
+    if gfold2_f32_call?(st, name) do
+      {:error, "c:machine"}
+    else
+      with {:ok, {ts, steps, k1, lay}} <- zip_live(st, ty, args, k) do
+        ok({:call, name, ts}, lay, steps, k1)
+      end
     end
   end
 
   defp finish_def(_st, _d, _args, _k), do: {:error, "c:unsupported"}
+
+  defp gfold2_f32_call?(%{refuse_f32: true, gfold2: gfold2}, name)
+       when is_map(gfold2) and map_size(gfold2) > 0 do
+    case Map.fetch(gfold2, name) do
+      {:ok, plan} -> Enum.any?(plan.params, &(&1.lay == :f32))
+      :error -> false
+    end
+  end
+
+  defp gfold2_f32_call?(_st, _name), do: false
 
   defp finish_ctor(%{closures: true} = st, data, ctor, args, k) do
     finish_closure(st, ctor.type, args, k, false, fn ts, ls, _lay ->
@@ -764,7 +822,7 @@ defmodule Muro.IR do
         with {:ok, arg_lay} <- layout_of(st_for_ctx(st, actx), arg),
              {:ok, consumed} <-
                consume(
-                 st,
+                 del_spec(st, x),
                  b,
                  rest,
                  Map.put(env, x, arg),
@@ -777,15 +835,23 @@ defmodule Muro.IR do
             else: {:ok, consumed}
         end
       else
-        consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, k)
+        consume(del_spec(st, x), b, rest, Map.put(env, x, arg), tenv, keep_targs, k)
       end
     else
-      if st.refuse_f32 and f32_dom?(a) do
+      if st.refuse_f32 and f32_dom?(st, a) do
         {:error, "c:machine"}
       else
         with {:ok, e} <- elab(st, arg, actx, k),
              {:ok, consumed} <-
-               consume(st, b, rest, Map.put(env, x, arg), tenv, keep_targs, e.k) do
+               consume(
+                 del_spec(st, x),
+                 b,
+                 rest,
+                 Map.put(env, x, arg),
+                 tenv,
+                 keep_targs,
+                 e.k
+               ) do
           {:ok, push_arg(consumed, e.tm, e.lay, e.steps)}
         end
       end
@@ -834,7 +900,7 @@ defmodule Muro.IR do
       if st.type_params and type_type?(a) do
         {:error, "c:poly_partial"}
       else
-        wrap_inner(st, ts, ls, b, tenv, pack)
+        wrap_inner(del_spec(st, name), ts, ls, b, tenv, pack)
       end
     else
       lay_st = if st.type_params, do: Map.put(st, :subst, tenv), else: st
@@ -843,7 +909,7 @@ defmodule Muro.IR do
         fresh = freshen(name, ts)
 
         with {:ok, {body, ret}} <-
-               wrap_inner(st, ts ++ [{:var, fresh}], ls ++ [lay], b, tenv, pack) do
+               wrap_inner(del_spec(st, name), ts ++ [{:var, fresh}], ls ++ [lay], b, tenv, pack) do
           {:ok, {{:lam, fresh, lay, live_grade(q), body}, {:fn, lay, ret}}}
         end
       end
@@ -940,15 +1006,15 @@ defmodule Muro.IR do
     end
   end
 
-  defp zip_live(st, {:pi, q, dom, _, b}, [{arg, actx} | rest], k) do
+  defp zip_live(st, {:pi, q, dom, x, b}, [{arg, actx} | rest], k) do
     if erased_qty?(q) do
-      zip_live(st, b, rest, k)
+      zip_live(del_spec(st, x), b, rest, k)
     else
-      if st.refuse_f32 and f32_dom?(dom) do
+      if st.refuse_f32 and f32_dom?(st, dom) do
         {:error, "c:machine"}
       else
         with {:ok, e} <- elab(st, arg, actx, k),
-             {:ok, {ts, steps, k1, lay}} <- zip_live(st, b, rest, e.k) do
+             {:ok, {ts, steps, k1, lay}} <- zip_live(del_spec(st, x), b, rest, e.k) do
           {:ok, {[e.tm | ts], e.steps ++ steps, k1, lay}}
         end
       end
@@ -965,9 +1031,35 @@ defmodule Muro.IR do
 
   defp zip_live(_st, _ty, _args, _k), do: {:error, "c:lambda"}
 
-  defp f32_dom?(:f32ty), do: true
-  defp f32_dom?({:ann, t, _}), do: f32_dom?(t)
-  defp f32_dom?(_), do: false
+  defp f32_dom?(st, t), do: f32_dom?(st, t, MapSet.new())
+
+  defp f32_dom?(_st, :f32ty, _seen), do: true
+  defp f32_dom?(st, {:ann, t, _}, seen), do: f32_dom?(st, t, seen)
+  defp f32_dom?(st, {:rwt, _, _, _, t}, seen), do: f32_dom?(st, t, seen)
+  defp f32_dom?(st, {:rwt, _, _, t}, seen), do: f32_dom?(st, t, seen)
+
+  defp f32_dom?(st, {:var, name}, seen) do
+    case Map.fetch(Map.get(st, :subst, %{}), name) do
+      {:ok, :f32} ->
+        true
+
+      {:ok, _} ->
+        false
+
+      :error ->
+        if MapSet.member?(seen, name) do
+          false
+        else
+          case Map.fetch(Map.get(st, :specs, %{}), name) do
+            {:ok, body} -> f32_dom?(st, body, MapSet.put(seen, name))
+            :error -> false
+          end
+        end
+    end
+  end
+
+  defp f32_dom?(st, {:def, name}, seen), do: f32_dom?(st, {:var, name}, seen)
+  defp f32_dom?(_st, _t, _seen), do: false
 
   defp elab_form(_st, :ze, _ctx, k), do: ok(:ze, :nat, [], k)
   defp elab_form(_st, :one, _ctx, k), do: ok(:tt, :unit, [], k)
@@ -1451,17 +1543,17 @@ defmodule Muro.IR do
   defp layout_of(_st, :unit), do: {:ok, :unit}
   defp layout_of(_st, :typ), do: {:ok, :opaque}
 
-  defp layout_of(st, {:pi, q, a, _, b}) do
+  defp layout_of(st, {:pi, q, a, x, b}) do
     cond do
       erased_qty?(q) and st.type_params and type_type?(a) ->
         {:error, "c:poly_partial"}
 
       erased_qty?(q) ->
-        layout_of(st, b)
+        layout_of(del_spec(st, x), b)
 
       st.closures ->
         with {:ok, la} <- layout_of(st, a),
-             {:ok, lb} <- layout_of(st, b) do
+             {:ok, lb} <- layout_of(del_spec(st, x), b) do
           {:ok, {:fn, la, lb}}
         end
 
@@ -1481,7 +1573,11 @@ defmodule Muro.IR do
   defp layout_of(st, {:var, name}) do
     case Map.get(Map.get(st, :subst, %{}), name) do
       nil ->
-        if data?(st.book, name), do: {:ok, {:data, name}}, else: {:ok, :opaque}
+        cond do
+          data?(st.book, name) -> {:ok, {:data, name}}
+          st.refuse_f32 and f32_dom?(st, {:var, name}) -> {:error, "c:machine"}
+          true -> {:ok, :opaque}
+        end
 
       lay ->
         {:ok, lay}

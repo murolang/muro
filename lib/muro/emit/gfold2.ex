@@ -215,12 +215,16 @@ defmodule Muro.Emit.Gfold2 do
   @doc "Set of variable IDs referenced in a compiled scalar expression."
   def used_ids(expr), do: collect_used_ids(expr, MapSet.new())
 
+  @doc "Set of parameter IDs used by a `gfold2` plan."
+  def used_param_ids(plan) when is_map(plan) do
+    MapSet.new([plan.xs_idx, plan.ys_idx])
+    |> MapSet.union(used_ids(plan.zero))
+    |> MapSet.union(used_ids(plan.step))
+  end
+
   @doc "Set of source parameter names used by a `gfold2` plan."
   def used_param_names(plan) when is_map(plan) do
-    used =
-      MapSet.new([plan.xs_idx, plan.ys_idx])
-      |> MapSet.union(used_ids(plan.zero))
-      |> MapSet.union(used_ids(plan.step))
+    used = used_param_ids(plan)
 
     plan.params
     |> Enum.filter(&MapSet.member?(used, &1.id))

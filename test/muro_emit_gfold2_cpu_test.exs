@@ -2090,6 +2090,378 @@ defmodule Muro.EmitGfold2CpuTest do
     end
   end
 
+  test "js reserves Float32Array, ArrayBuffer, and Uint32Array for parameters and top-level definitions" do
+    src = """
+    import "std:gpu.muro"
+
+    def Float32Array : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def ArrayBuffer : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def Uint32Array : run Π (n : Nat) → Nat :=
+      λ (n : Nat) → n
+
+    def collParam : run Π (+Float32Array : U32) → Π (+ArrayBuffer : U32) → Π (+Uint32Array : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (+Float32Array : U32) → λ (+ArrayBuffer : U32) → λ (+Uint32Array : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          match (eqi (addi Float32Array ArrayBuffer) Uint32Array) motive (λ _ → F32)
+            | wtrue => fadd acc (fadd xi xj)
+            | wfalse => fadd acc xi) (f32 0.0)
+
+    def sumFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc xj) (f32 0.0)
+    """
+
+    dir = tmp_dir!("gfold2-js-typed-arrays")
+    path = Path.join(dir, "typed_arrays.muro")
+    File.write!(path, src)
+    {:ok, loaded} = Muro.Load.file(path)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, mjs, _dts} = Muro.Emit.JS.render(book, "typed_arrays", path: path)
+    refute mjs =~ "export function Float32Array("
+    refute mjs =~ "export function ArrayBuffer("
+    refute mjs =~ "export function Uint32Array("
+    assert mjs =~ "export function Float32Array_k("
+    assert mjs =~ "export function ArrayBuffer_k("
+    assert mjs =~ "export function Uint32Array_k("
+
+    {:ok, eval_funs} = Muro.IR.elaborate(book, closures: true, refuse_f32: false)
+    xs_one = bits_list([1.5])
+    xs_two = bits_list([1.5, -0.25])
+
+    {:ok, cp_val} =
+      Muro.IR.Eval.call(eval_funs, "collParam", [
+        {:word, :u32, 2},
+        {:word, :u32, 3},
+        {:word, :u32, 5},
+        mk_ir_vec(xs_two)
+      ])
+
+    refs = %{
+      sum_one: eval_gfold2_one(eval_funs, "sumFold", xs_one),
+      coll_param: read_ir_vec(cp_val)
+    }
+
+    assert refs.sum_one == [f32_bits(1.5)]
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-js-typed-arrays-run")
+      File.write!(Path.join(js_dir, "typed_arrays.mjs"), mjs)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as m from "./typed_arrays.mjs";
+        const buf = new ArrayBuffer(4);
+        const f32 = new Float32Array(buf);
+        const u32 = new Uint32Array(buf);
+        function u2f(b) { u32[0] = b >>> 0; return f32[0]; }
+        function f2hex(x) { f32[0] = x; return u32[0].toString(16).toUpperCase().padStart(8, "0"); }
+        function mkVec(bits) {
+          let res = m.muro__data("vnil");
+          for (let k = 0; k < bits.length; k++) {
+            res = m.muro__data("vcons", BigInt(k), u2f(bits[bits.length - 1 - k]), res);
+          }
+          return res;
+        }
+        function show(label, v) {
+          const out = [];
+          for (let cur = v; cur && cur.tag === "vcons"; cur = cur.fields[2]) out.push(f2hex(cur.fields[1]));
+          console.log(`${label}=${out.join(",")}`);
+        }
+        show("sum_one", m.sumFold(mkVec([#{zig_u32_list(xs_one)}])));
+        show("coll_param", m.collParam(2n, 3n, 5n, mkVec([#{zig_u32_list(xs_two)}])));
+        console.log(`fns=${m.Float32Array_k(5n)},${m.ArrayBuffer_k(7n)},${m.Uint32Array_k(9n)}`);
+        """
+      )
+
+      {rout, rstatus} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert rstatus == 0, rout
+      kv = parse_kv(rout)
+      assert_kv_bits!(kv, refs)
+      assert kv["fns"] == "5,7,9"
+    end
+  end
+
+  test "spec alias for F32 refuses non-gfold2 callers and type-only runs while preserving standalone gfold2 and Vec Scalar callers" do
+    base = """
+    import "std:gpu.muro"
+
+    def Scalar : spec Type := F32
+    def Scalar2 : spec Type := Scalar
+
+    def foldAlias : run Π (-n : Nat) → Π (+eps : Scalar) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+eps : Scalar) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fmul eps (fadd xi xj))) (f32 0.0)
+    """
+
+    refused_cases = [
+      {"callAlias", "c:machine in callAlias (F32)",
+       """
+       def callAlias : run Π (-n : Nat) → Π (+xs : Vec F32 (suc n)) → Vec F32 (suc n) :=
+         λ (-n : Nat) → λ (+xs : Vec F32 (suc n)) →
+           foldAlias (suc n) (vhead F32 n xs) xs
+       """},
+      {"callAliasDirect", "c:machine in callAliasDirect (F32)",
+       """
+       def callAliasDirect : run Π (-n : Nat) → Π (+eps : Scalar) → Π (+xs : Vec F32 n) → Vec F32 n :=
+         λ (-n : Nat) → λ (+eps : Scalar) → λ (+xs : Vec F32 n) →
+           foldAlias n eps xs
+       """},
+      {"holdAlias", "c:machine in holdAlias",
+       """
+       def holdAlias : run Π (+x : Scalar2) → Scalar2 :=
+         λ (+x : Scalar2) → x
+       """}
+    ]
+
+    dir = tmp_dir!("gfold2-spec-alias-f32")
+
+    for {name, js_err, decl} <- refused_cases do
+      path = Path.join(dir, "#{name}.muro")
+      File.write!(path, base <> "\n" <> decl <> "\n")
+      {:ok, loaded} = Muro.Load.file(path)
+      book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      c_err = "c:machine: run #{name}"
+      go_err = "go: machine in #{name}"
+
+      assert {:error, ^c_err} = Muro.Emit.C.render(book, name, path: path)
+      assert {:error, ^c_err} = Muro.Emit.C.outline(book, name)
+      assert {:error, ^c_err} = Muro.Emit.Rust.render(book, name)
+      assert {:error, ^c_err} = Muro.Emit.Rust.outline(book, name)
+      assert {:error, ^c_err} = Muro.Emit.Zig.render(book, name)
+      assert {:error, ^c_err} = Muro.Emit.Zig.outline(book, name)
+      assert {:error, ^js_err} = Muro.Emit.JS.render(book, name, path: path)
+      assert {:error, ^js_err} = Muro.Emit.JS.outline(book, name)
+      assert {:error, ^go_err} = Muro.Emit.Go.render(book, path, [])
+      assert {:error, ^go_err} = Muro.Emit.Go.Pure.outline(book)
+    end
+
+    # Partial application of a gfold2 run with an aliased F32 parameter is also refused on closure backends.
+    partial_path = Path.join(dir, "partial_alias.muro")
+
+    File.write!(
+      partial_path,
+      base <>
+        """
+
+        def partialAlias : run Π (-n : Nat) → Π (+eps : Scalar) → Π (+xs : Vec F32 n) → Vec F32 n :=
+          λ (-n : Nat) → foldAlias n
+        """
+    )
+
+    {:ok, p_loaded} = Muro.Load.file(partial_path)
+    p_book = p_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:error, "c:machine in partialAlias (F32)"} =
+             Muro.Emit.JS.render(p_book, "partial_alias", path: partial_path)
+
+    assert {:error, "go: machine in partialAlias"} =
+             Muro.Emit.Go.render(p_book, partial_path, [])
+
+    # Standalone foldAlias + Vec Scalar caller (no scalar F32 param) + binder shadowing Scalar stay accepted.
+    ok_path = Path.join(dir, "alias_ok.muro")
+
+    File.write!(
+      ok_path,
+      base <>
+        """
+
+        def foldVecAlias : run Π (-n : Nat) → Π (+xs : Vec Scalar n) → Vec Scalar n :=
+          λ (-n : Nat) → λ (+xs : Vec Scalar n) →
+            gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+              fadd acc (fadd xi xj)) (f32 0.0)
+
+        def callVecAlias : run Π (-n : Nat) → Π (+xs : Vec Scalar n) → Vec Scalar n :=
+          λ (-n : Nat) → λ (+xs : Vec Scalar n) →
+            foldVecAlias n xs
+
+        def idShadow : run Π (-Scalar : Type) → Π (x : Scalar) → Scalar :=
+          λ (-Scalar : Type) → λ (x : Scalar) → x
+        """
+    )
+
+    {:ok, ok_loaded} = Muro.Load.file(ok_path)
+    ok_book = ok_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, {h, c}} = Muro.Emit.C.render(ok_book, "alias_ok", path: ok_path)
+    assert {:ok, rs} = Muro.Emit.Rust.render(ok_book, "alias_ok")
+    assert {:ok, zig_src} = Muro.Emit.Zig.render(ok_book, "alias_ok")
+    assert {:ok, _mjs, _dts} = Muro.Emit.JS.render(ok_book, "alias_ok", path: ok_path)
+    assert {:ok, go_src} = Muro.Emit.Go.render(ok_book, ok_path, package: "aliasok")
+
+    if cc = find_exe("cc") do
+      c_dir = tmp_dir!("gfold2-alias-ok-c")
+      File.write!(Path.join(c_dir, "alias_ok.h"), h)
+      File.write!(Path.join(c_dir, "alias_ok.c"), c)
+
+      {out, status} =
+        System.cmd(cc, ~w(-Wall -Wextra -Werror -std=c11 -Wpedantic -c alias_ok.c -o alias_ok.o),
+          cd: c_dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+    end
+
+    if rustc = find_exe("rustc") do
+      rs_dir = tmp_dir!("gfold2-alias-ok-rs")
+      File.write!(Path.join(rs_dir, "alias_ok.rs"), rs)
+
+      {out, status} =
+        System.cmd(rustc, ~w(--crate-type lib --edition 2021 -D warnings alias_ok.rs),
+          cd: rs_dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+    end
+
+    if go = find_go() do
+      go_dir = tmp_dir!("gfold2-alias-ok-go")
+      File.write!(Path.join(go_dir, "go.mod"), "module aliasoktest\n\ngo 1.21\n")
+      File.mkdir_p!(Path.join(go_dir, "aliasok"))
+      File.write!(Path.join(go_dir, "aliasok/alias_ok.go"), go_src)
+
+      {out, status} = System.cmd(go, ["build", "./..."], cd: go_dir, stderr_to_stdout: true)
+      assert status == 0, out
+    end
+
+    if zig = find_exe("zig") do
+      zig_dir = tmp_dir!("gfold2-alias-ok-zig")
+      File.write!(Path.join(zig_dir, "alias_ok.zig"), zig_src)
+
+      File.write!(
+        Path.join(zig_dir, "main.zig"),
+        """
+        const m = @import("alias_ok.zig");
+        const std = @import("std");
+        pub fn main() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const nil = try a.create(m.Vec);
+            nil.* = .vnil;
+            _ = try m.foldAlias(a, 1.0, nil);
+            _ = try m.callVecAlias(a, nil);
+        }
+        """
+      )
+
+      {out, status} = System.cmd(zig, ~w(run main.zig), cd: zig_dir, stderr_to_stdout: true)
+      assert status == 0, out
+    end
+  end
+
+  test "legal %1 linear gfold2 parameter dropped by OOB shift passes Muro.IR.Check across all IR passes" do
+    src = """
+    import "std:gpu.muro"
+
+    def linOob : run Π (%1 k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (%1 k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj))
+          (match (eqi (shli k 32) (toU32 0)) motive (λ _ → F32)
+            | wtrue => f32 1.0
+            | wfalse => f32 2.0)
+
+    def linKeep : run Π (%1 m : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (%1 m : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj))
+          (match (eqi (shli m 1) (toU32 2)) motive (λ _ → F32)
+            | wtrue => f32 1.0
+            | wfalse => f32 2.0)
+    """
+
+    dir = tmp_dir!("gfold2-linear-oob")
+    path = Path.join(dir, "lin_oob.muro")
+    File.write!(path, src)
+    {:ok, loaded} = Muro.Load.file(path)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    plans = Muro.Emit.Gfold2.plans(book)
+    filtered = Muro.Emit.Gfold2.filter_book(book, plans)
+
+    for closures? <- [false, true] do
+      assert {:ok, funs} =
+               Muro.IR.elaborate(filtered,
+                 closures: closures?,
+                 refuse_f32: true,
+                 gfold2: plans
+               )
+
+      lin_oob = Enum.find(funs, &(&1.name == "linOob"))
+      lin_keep = Enum.find(funs, &(&1.name == "linKeep"))
+      assert [{"k", :u32, :affine}, {"xs", _, :reuse}] = lin_oob.params
+      assert [{"m", :u32, :linear}, {"xs", _, :reuse}] = lin_keep.params
+
+      assert :ok == Muro.IR.Check.check(funs, book: filtered, closures: closures?)
+
+      if not closures? do
+        shared = Muro.IR.Share.funs(funs)
+        looped = Muro.IR.Loop.funs(shared, book: filtered)
+        anf = Muro.IR.Anf.funs(shared, book: filtered)
+        assert :ok == Muro.IR.Check.check(shared, book: filtered)
+        assert :ok == Muro.IR.Check.check(looped, book: filtered)
+        assert :ok == Muro.IR.Check.check(anf, book: filtered)
+        assert :ok == Muro.IR.Rep.check(shared, filtered)
+
+        # Share also relaxes a hand-built {:gfold2, plan} with an unused :linear param.
+        raw_linear = %{lin_oob | params: [{"k", :u32, :linear} | tl(lin_oob.params)]}
+        assert :ok == Muro.IR.Check.check(Muro.IR.Share.funs([raw_linear]), book: filtered)
+      end
+    end
+  end
+
+  test "Muro.IR.elaborate_partial/2 threads gfold2 plans while keeping skipped runs" do
+    src = """
+    import "std:gpu.muro"
+
+    def sumFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc xj) (f32 0.0)
+
+    def hold : run Π (x : F32) → F32 :=
+      λ (x : F32) → x
+    """
+
+    dir = tmp_dir!("gfold2-elab-partial")
+    path = Path.join(dir, "partial.muro")
+    File.write!(path, src)
+    {:ok, loaded} = Muro.Load.file(path)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    plans = Muro.Emit.Gfold2.plans(book)
+    filtered = Muro.Emit.Gfold2.filter_book(book, plans)
+
+    assert {:ok, funs, skipped} =
+             Muro.IR.elaborate_partial(filtered, refuse_f32: true, gfold2: plans)
+
+    assert Enum.any?(funs, &match?(%{name: "sumFold", body: {:gfold2, _}}, &1))
+    assert {"hold", "c:machine: run hold"} in skipped
+    refute Enum.any?(skipped, &(elem(&1, 0) == "sumFold"))
+
+    assert {:ok, cfuns, cskipped} =
+             Muro.IR.elaborate_partial(filtered,
+               closures: true,
+               refuse_f32: true,
+               gfold2: plans
+             )
+
+    assert Enum.any?(cfuns, &match?(%{name: "sumFold", body: {:gfold2, _}}, &1))
+    assert {"hold", "c:machine"} in cskipped
+    refute Enum.any?(cskipped, &(elem(&1, 0) == "sumFold"))
+  end
+
   # -- helpers ---------------------------------------------------------------
 
   defp assert_kv_bits!(kv, refs) do
