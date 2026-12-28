@@ -9507,7 +9507,7 @@ def real-pole-inv-forever : evidence
               (real-pole-inv-step-witness (trajR 0) (trajR 1) (actOf 0) hpi0 hdz0 hw0)
               (λ (k : Nat) → λ (hk : Le (suc k) t1) → hsteps (suc k) hk)
 
--- Corollary: RealPoleInv keeps pole angle strictly below 12 deg (429/2048).
+-- Corollary: RealPoleInv keeps pole angle below 25/128 (~= 11.19 deg < 12 deg < 429/2048 ~= 12.0019 deg).
 def real-pole-inv-no-angle-fail : evidence
     Π (+st : RealState) → Π (_ : RealPoleInv st) → AbsLeQR (rsTh st) (qrPos 429 2047) :=
   λ (+st : RealState) → λ (hpi : RealPoleInv st) →

@@ -70,14 +70,17 @@ defmodule MuroVisor.Pack do
 
     nodes =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
+        y_off = dy + Map.get(picture, :shift_y, 0)
+
         Enum.map(picture.nodes, fn node ->
-          node |> shift_node(dx, dy) |> Map.put(:cluster, picture.name)
+          node |> shift_node(dx, y_off) |> Map.put(:cluster, picture.name)
         end)
       end)
 
     edges =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
-        Enum.map(picture.edges, &shift_edge(&1, dx, dy))
+        y_off = dy + Map.get(picture, :shift_y, 0)
+        Enum.map(picture.edges, &shift_edge(&1, dx, y_off))
       end)
 
     clusters =
@@ -93,7 +96,13 @@ defmodule MuroVisor.Pack do
         Map.has_key?(by_id, edge.from) and Map.has_key?(by_id, edge.to)
       end)
 
-    {nodes, edges ++ route_cross(foreign, by_id, occupied(edges)), clusters, width, height}
+    routed_cross =
+      case foreign do
+        [] -> []
+        _ -> route_cross(foreign, by_id, occupied(edges))
+      end
+
+    {nodes, edges ++ routed_cross, clusters, width, height}
   end
 
   defp members(base, nodes, edges, assigned) do
@@ -561,7 +570,7 @@ defmodule MuroVisor.Pack do
     pts =
       Enum.flat_map(nodes, fn node ->
         [{node.x, node.y}, {node.x + node.w, node.y + node.h}]
-      end) ++ Enum.flat_map(edges, &path_points(&1.d))
+      end) ++ Enum.flat_map(edges, &MuroVisor.Draw.path_pairs(&1.d))
 
     min_x = pts |> Enum.map(&elem(&1, 0)) |> Enum.min(fn -> 0 end)
     min_y = pts |> Enum.map(&elem(&1, 1)) |> Enum.min(fn -> 0 end)
@@ -692,56 +701,83 @@ defmodule MuroVisor.Pack do
 
   defp occupied(edges) do
     Enum.reduce(edges, MapSet.new(), fn edge, acc ->
-      case path_points(edge.d) do
-        [{x1, y1} | rest] ->
-          {x2, y2} = List.last(rest) || {x1, y1}
-
+      case path_endpoints(edge.d) do
+        {{x1, y1}, {x2, y2}} ->
           acc
           |> MapSet.put({edge.from, {x1, y1}})
           |> MapSet.put({edge.to, {x2, y2}})
 
-        _ ->
+        :none ->
           acc
       end
     end)
   end
 
-  defp path_points(d) do
-    Regex.scan(~r/-?\d+/, d)
-    |> Enum.map(fn [n] -> String.to_integer(n) end)
-    |> Enum.chunk_every(2)
-    |> Enum.flat_map(fn
-      [x, y] -> [{x, y}]
-      _ -> []
-    end)
+  defp path_endpoints(d) when is_binary(d) do
+    with {:ok, x1, rest1} <- next_int(d),
+         {:ok, y1, _rest2} <- next_int(rest1),
+         {:ok, y2, pos1} <- last_int(d, byte_size(d) - 1),
+         {:ok, x2, _pos2} <- last_int(d, pos1) do
+      {{x1, y1}, {x2, y2}}
+    else
+      _ -> :none
+    end
+  end
+
+  defp next_int(<<c, rest::binary>>) when c in ?0..?9, do: parse_uint(rest, c - ?0, 1)
+  defp next_int(<<?-, c, rest::binary>>) when c in ?0..?9, do: parse_uint(rest, c - ?0, -1)
+  defp next_int(<<_, rest::binary>>), do: next_int(rest)
+  defp next_int(<<>>), do: :done
+
+  defp parse_uint(<<c, rest::binary>>, acc, sign) when c in ?0..?9 do
+    parse_uint(rest, acc * 10 + (c - ?0), sign)
+  end
+
+  defp parse_uint(rest, acc, sign), do: {:ok, acc * sign, rest}
+
+  defp last_int(_bin, pos) when pos < 0, do: :done
+
+  defp last_int(bin, pos) do
+    c = :binary.at(bin, pos)
+
+    if c in ?0..?9 do
+      scan_digits_back(bin, pos - 1, pos)
+    else
+      last_int(bin, pos - 1)
+    end
+  end
+
+  defp scan_digits_back(bin, pos, end_pos) when pos >= 0 do
+    if :binary.at(bin, pos) in ?0..?9 do
+      scan_digits_back(bin, pos - 1, end_pos)
+    else
+      start_pos = if :binary.at(bin, pos) == ?-, do: pos, else: pos + 1
+      n = bin |> binary_part(start_pos, end_pos - start_pos + 1) |> String.to_integer()
+      {:ok, n, start_pos - 1}
+    end
+  end
+
+  defp scan_digits_back(bin, _pos, end_pos) do
+    n = bin |> binary_part(0, end_pos + 1) |> String.to_integer()
+    {:ok, n, -1}
   end
 
   defp shift_node(node, dx, dy), do: %{node | x: node.x + dx, y: node.y + dy}
 
+  defp shift_edge(edge, 0, 0), do: edge
+
   defp shift_edge(edge, dx, dy) do
-    edge = %{edge | d: shift_path(edge.d, dx, dy), lx: edge.lx + dx, ly: edge.ly + dy}
+    edge = %{
+      edge
+      | d: MuroVisor.Draw.shift_path(edge.d, dx, dy),
+        lx: edge.lx + dx,
+        ly: edge.ly + dy
+    }
 
     if Map.has_key?(edge, :bx) do
       %{edge | bx: edge.bx + dx, by: edge.by + dy, tx: edge.tx + dx, ty: edge.ty + dy}
     else
       edge
     end
-  end
-
-  defp shift_path(d, dx, dy) do
-    {iodata, _axis} =
-      Regex.split(~r/-?\d+/, d, include_captures: true)
-      |> Enum.reduce({[], :x}, fn token, {acc, axis} ->
-        case Integer.parse(token) do
-          {n, ""} ->
-            add = if axis == :x, do: dx, else: dy
-            {[Integer.to_string(n + add) | acc], if(axis == :x, do: :y, else: :x)}
-
-          _ ->
-            {[token | acc], axis}
-        end
-      end)
-
-    iodata |> Enum.reverse() |> IO.iodata_to_binary()
   end
 end
