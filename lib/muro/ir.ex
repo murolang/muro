@@ -82,7 +82,16 @@ defmodule Muro.IR do
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      # `wsome` of an `Opt` (including `wnone`) stores `{:opt, :opaque}`.
+      # The V emitter fills the payload from the expected type. Other
+      # images keep refusing that payload.
+      opt_payload: Keyword.get(opts, :opt_payload, false),
+      # A data match kind is `{:data, Name}` unless `type_params` is set.
+      # V sets `match_args` so a concrete scrutinee layout stays on the
+      # kind (`{:data, "List", [:u8]}`) and on a pair open. Other images
+      # keep the bare name and the five-element pair open.
+      match_args: Keyword.get(opts, :match_args, false)
     }
 
     case elab_runs(st, book, 0) do
@@ -105,7 +114,9 @@ defmodule Muro.IR do
       atoms: Ast.atoms(book),
       closures: Keyword.get(opts, :closures, false),
       machine_detail: Keyword.get(opts, :machine_detail, false),
-      type_params: Keyword.get(opts, :type_params, false)
+      type_params: Keyword.get(opts, :type_params, false),
+      opt_payload: Keyword.get(opts, :opt_payload, false),
+      match_args: Keyword.get(opts, :match_args, false)
     }
 
     {rev, skipped} = elab_partial(st, book, 0, [], [])
@@ -1657,6 +1668,19 @@ defmodule Muro.IR do
     end
   end
 
+  # `wnone` elaborates as `{:opt, :opaque}`. V turns `opt_payload` on
+  # and reads the real payload from the expected `Opt` type. A pair
+  # payload stays `c:unsupported` on every image. `wsome` of a payload
+  # that is still opaque (the arm binder of that `wnone`) stays open
+  # the same way, and V fills it from the expected `Opt` type.
+  defp word_some_image(%{opt_payload: true}, [t], [{:opt, _} = lay]) do
+    {:ok, {{:wrd, lay, :some, [t]}, {:opt, lay}}}
+  end
+
+  defp word_some_image(%{opt_payload: true}, [t], [:opaque]) do
+    {:ok, {{:wrd, :opaque, :some, [t]}, {:opt, :opaque}}}
+  end
+
   defp word_some_image(_st, ts, ls), do: word_image(:some, ts, ls)
 
   defp word_image({:lit, k, n}, [], []), do: {:ok, {{:wrd, k, {:lit, k, n}, []}, word_lay(k)}}
@@ -1963,6 +1987,7 @@ defmodule Muro.IR do
   # The pair layout is only on the type_params image. Other backends and
   # passes match `{:letp, a, b, e, body}` and keep seeing that tuple.
   defp letp_tm(%{type_params: true}, a, b, lay, e, body), do: {:letp, a, b, lay, e, body}
+  defp letp_tm(%{match_args: true}, a, b, lay, e, body), do: {:letp, a, b, lay, e, body}
   defp letp_tm(_st, a, b, _lay, e, body), do: {:letp, a, b, e, body}
 
   # The kind is only on the closure image. C, Rust, and Zig match
@@ -1973,7 +1998,29 @@ defmodule Muro.IR do
   defp match_data_kind(%{type_params: true}, dname, {:data, dname, args}) when is_list(args),
     do: {:data, dname, args}
 
+  # Same shape as the Opt kind, which keeps its payload from `ee.lay`.
+  # Only a concrete layout is kept. `:opaque` would print as `MuroUnit`.
+  defp match_data_kind(%{match_args: true}, dname, {:data, dname, args} = lay)
+       when is_list(args) do
+    if match_arg_lay?(lay), do: lay, else: {:data, dname}
+  end
+
   defp match_data_kind(_st, dname, _lay), do: {:data, dname}
+
+  defp match_arg_lay?(k)
+       when k in [:nat, :unit, :string, :slice, :wbool, :u8, :u32, :u64, :i64],
+       do: true
+
+  defp match_arg_lay?({:opt, p}), do: match_arg_lay?(p)
+  defp match_arg_lay?({:pair, a, b}), do: match_arg_lay?(a) and match_arg_lay?(b)
+  defp match_arg_lay?({:data, n}) when is_binary(n), do: true
+
+  defp match_arg_lay?({:data, _n, args}) when is_list(args),
+    do: Enum.all?(args, &match_arg_lay?/1)
+
+  defp match_arg_lay?({:stream, a}), do: match_arg_lay?(a)
+  defp match_arg_lay?({:stream, a, b}), do: match_arg_lay?(a) and match_arg_lay?(b)
+  defp match_arg_lay?(_), do: false
 
   defp wbool_arms([{"wtrue", [], _}, {"wfalse", [], _}]), do: :ok
   defp wbool_arms(_), do: {:error, "c:unsupported"}
