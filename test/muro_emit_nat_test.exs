@@ -94,11 +94,25 @@ defmodule Muro.EmitNatTest do
             motive (λ _ → Nat)
             | wtrue => 1
             | wfalse => 0
+      def tagZero : run Π (n : Nat) → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Atom) | 0 => :z | suc p => :s)
+            motive (λ _ → Nat)
+            | :z => 10
+            | :s => 20
+      def optPred : run Π (n : Nat) → Nat :=
+        λ (n : Nat) →
+          match (match n motive (λ _ → Opt Nat) | 0 => wnone | suc p => wsome p)
+            motive (λ _ → Nat)
+            | wsome p => p
+            | wnone => 9
       """)
 
     assert Enum.map(0..4, &mod.pick(&1, 7)) == [7, 7, 0, 1, 2]
     assert Enum.map(0..3, &mod.before/1) == [9, 0, 1, 2]
     assert Enum.map(0..2, &mod.isZero/1) == [1, 0, 0]
+    assert Enum.map(0..2, &mod.tagZero/1) == [10, 20, 20]
+    assert Enum.map(0..3, &mod.optPred/1) == [9, 0, 1, 2]
   end
 
   # A host that passes something other than a Nat gets an error, not a

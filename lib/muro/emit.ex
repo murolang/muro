@@ -1057,12 +1057,10 @@ defmodule Muro.Emit do
 
   # A match on zero and suc is the one match printed without parentheses,
   # and Elixir does not parse `case case … end do`.
-  defp emit_scrut(e, d, book, names) do
-    case emit_db(e, d, book, names) do
-      "case " <> _ = src -> "(#{src})"
-      src -> src
-    end
-  end
+  defp emit_scrut(e, d, book, names), do: paren_scrut(emit_db(e, d, book, names))
+
+  defp paren_scrut("case " <> _ = src), do: "(#{src})"
+  defp paren_scrut(src), do: src
 
   defp closed_numeral(:ze), do: {:ok, 0}
   defp closed_numeral({:nat, n}), do: {:ok, n}
@@ -1247,7 +1245,7 @@ defmodule Muro.Emit do
       end
 
     """
-    (case #{expr} do
+    (case #{paren_scrut(expr)} do
       #{head} -> true
       _ -> false
     end)
