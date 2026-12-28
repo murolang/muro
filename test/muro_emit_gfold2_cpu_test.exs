@@ -4547,6 +4547,971 @@ defmodule Muro.EmitGfold2CpuTest do
     assert f2.params == [{"x", :opaque, :affine}]
   end
 
+  test "deep spec alias chains and branching aliases fail closed on fuel exhaustion and stay bounded" do
+    dir = tmp_dir!("gfold2-fuel-and-branching")
+
+    # 1. Direct whnf_spec out-of-fuel checks on reducible heads vs non-reducible heads
+    assert :out_of_fuel ==
+             Muro.IR.whnf_spec(
+               {:app, {:lam, :affine, :typ, "A", {:var, "A"}}, :f32ty},
+               %{},
+               %{},
+               MapSet.new(),
+               0
+             )
+
+    assert :out_of_fuel ==
+             Muro.IR.whnf_spec(
+               {:var, "A"},
+               %{"A" => {:val, :f32ty, %{}, MapSet.new()}},
+               %{},
+               MapSet.new(),
+               0
+             )
+
+    assert :out_of_fuel ==
+             Muro.IR.whnf_spec({:var, "S"}, %{}, %{"S" => :f32ty}, MapSet.new(), 0)
+
+    # Non-reducible heads at fuel == 0 do not return :out_of_fuel
+    assert {:head, {:lam, :affine, :typ, "A", {:var, "A"}}, %{}, [], _, 0} =
+             Muro.IR.whnf_spec({:lam, :affine, :typ, "A", {:var, "A"}}, %{}, %{}, MapSet.new(), 0)
+
+    assert {:bound_opaque, "A", [], _, 0} =
+             Muro.IR.whnf_spec({:var, "A"}, %{"A" => :opaque}, %{}, MapSet.new(), 0)
+
+    assert {:free, "Loop", [], _, 0} =
+             Muro.IR.whnf_spec(
+               {:var, "Loop"},
+               %{},
+               %{"Loop" => {:var, "Loop"}},
+               MapSet.new(["Loop"]),
+               0
+             )
+
+    # 2. Deep IdTy^22 F32, 65-step alias chain, and mkVecDeep beside gfold2 are refused across all 5 backends
+    gf_header = """
+    import "std:gpu.muro"
+
+    def sumFold : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc xj) (f32 0.0)
+    """
+
+    id22_f32 = Enum.reduce(1..22, "F32", fn _, acc -> "IdTy (#{acc})" end)
+    id22_nat = Enum.reduce(1..22, "Nat", fn _, acc -> "IdTy (#{acc})" end)
+
+    chain65_f32 =
+      (["def C0 : spec Type := F32"] ++
+         for(i <- 1..65, do: "def C#{i} : spec Type := C#{i - 1}"))
+      |> Enum.join("\n")
+
+    chain65_nat =
+      (["def N0 : spec Type := Nat"] ++
+         for(i <- 1..65, do: "def N#{i} : spec Type := N#{i - 1}"))
+      |> Enum.join("\n")
+
+    refused_deep_cases = [
+      {"deep_id22_no_gf", "leakDeep",
+       """
+       def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+       def DeepF32 : spec Type := #{id22_f32}
+       def leakDeep : run Π (x : DeepF32) → DeepF32 := λ (x : DeepF32) → x
+       """},
+      {"deep_id22_with_gf", "leakDeep",
+       gf_header <>
+         """
+         def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+         def DeepF32 : spec Type := #{id22_f32}
+         def leakDeep : run Π (x : DeepF32) → DeepF32 := λ (x : DeepF32) → x
+         """},
+      {"mkvec_deep_with_gf", "mkVecDeep",
+       gf_header <>
+         """
+         def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+         def DeepF32 : spec Type := #{id22_f32}
+         def mkVecDeep : run Π (x : DeepF32) → Vec F32 1 := λ (x : DeepF32) → vcons 0 x vnil
+         """},
+      {"chain65_no_gf", "leakChain",
+       chain65_f32 <> "\ndef leakChain : run Π (x : C65) → C65 := λ (x : C65) → x\n"},
+      {"chain65_with_gf", "leakChain",
+       gf_header <>
+         "\n" <>
+         chain65_f32 <> "\ndef leakChain : run Π (x : C65) → C65 := λ (x : C65) → x\n"}
+    ]
+
+    for {cname, fn_name, src} <- refused_deep_cases do
+      p = Path.join(dir, "#{cname}.muro")
+      File.write!(p, src)
+      assert :ok == Muro.check_file(p)
+      {:ok, loaded} = Muro.Load.file(p)
+      b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.C.render(b, cname, path: p)
+      assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.Rust.render(b, cname)
+      assert {:error, "c:machine: run " <> ^fn_name} = Muro.Emit.Zig.render(b, cname)
+      assert {:error, js_err} = Muro.Emit.JS.render(b, cname, path: p)
+      assert js_err =~ "c:machine in #{fn_name}"
+      assert {:error, "go: machine in " <> ^fn_name} = Muro.Emit.Go.render(b, p, package: "deep")
+    end
+
+    # Valid deep Nat chains succeed across all 5 backends
+    ok_deep_path = Path.join(dir, "deep_nat_ok.muro")
+
+    File.write!(
+      ok_deep_path,
+      """
+      def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+      def DeepNat : spec Type := #{id22_nat}
+      #{chain65_nat}
+      def okDeepNat : run Π (x : DeepNat) → Nat := λ (x : DeepNat) → 0
+      def okChainNat : run Π (x : N65) → Nat := λ (x : N65) → 0
+      """
+    )
+
+    assert :ok == Muro.check_file(ok_deep_path)
+    {:ok, dn_loaded} = Muro.Load.file(ok_deep_path)
+    dn_book = dn_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, {_, _}} = Muro.Emit.C.render(dn_book, "deep_nat_ok", path: ok_deep_path)
+    assert {:ok, _} = Muro.Emit.Rust.render(dn_book, "deep_nat_ok")
+    assert {:ok, _} = Muro.Emit.Zig.render(dn_book, "deep_nat_ok")
+    assert {:ok, _, _} = Muro.Emit.JS.render(dn_book, "deep_nat_ok", path: ok_deep_path)
+    assert {:ok, _} = Muro.Emit.Go.render(dn_book, ok_deep_path, package: "deepnat")
+
+    # 3. Synthetic fuel exhaustion fails closed under refuse_f32: true
+    omega =
+      {:app, {:lam, :affine, :typ, "x", {:app, {:var, "x"}, {:var, "x"}}},
+       {:lam, :affine, :typ, "x", {:app, {:var, "x"}, {:var, "x"}}}}
+
+    omega_book = [
+      %{kind: :def, mode: :spec, name: "Omega", type: :typ, body: omega},
+      %{
+        kind: :def,
+        mode: :run,
+        export: true,
+        name: "useOmega",
+        type: {:pi, :affine, {:var, "Omega"}, "x", :nat},
+        body: {:lam, :affine, {:var, "Omega"}, "x", :ze}
+      }
+    ]
+
+    assert {:error, {:named, "c:machine", "useOmega"}} =
+             Muro.IR.elaborate(omega_book, closures: true, refuse_f32: true)
+
+    assert {:error, "c:machine: run useOmega"} =
+             Muro.IR.elaborate(omega_book, closures: false, refuse_f32: true)
+
+    # Synthetic Vec Omega 1 fails closed in arg_lay when closures: true
+    vec_omega_book = [
+      %{
+        kind: :data,
+        name: "Vec",
+        params: [{:erased, "A", :typ}, {:erased, "n", :nat}],
+        ctors: [%{name: "vnil", type: {:app, {:app, {:var, "Vec"}, {:var, "A"}}, :ze}}]
+      },
+      %{kind: :def, mode: :spec, name: "Omega", type: :typ, body: omega},
+      %{
+        kind: :def,
+        mode: :run,
+        export: true,
+        name: "useVecOmega",
+        type: {:pi, :affine, {:app, {:app, {:var, "Vec"}, {:var, "Omega"}}, :ze}, "v", :nat},
+        body: {:lam, :affine, {:app, {:app, {:var, "Vec"}, {:var, "Omega"}}, :ze}, "v", :ze}
+      }
+    ]
+
+    assert {:error, {:named, "c:machine", "useVecOmega"}} =
+             Muro.IR.elaborate(vec_omega_book, closures: true, refuse_f32: true)
+
+    # 4. Branching Dup4^15 / Dup4^25 and nullary DAG P18 / P30 stay bounded in f32_dom_in?
+    dup4_expr = fn n, leaf ->
+      Enum.reduce(1..n, leaf, fn _, acc -> "Dup4 (#{acc})" end)
+    end
+
+    for {label, n, leaf, expect} <- [
+          {"dup4_15_nat", 15, "Nat", :ok},
+          {"dup4_25_nat", 25, "Nat", :ok},
+          {"dup4_15_f32", 15, "F32", :error}
+        ] do
+      p = Path.join(dir, "#{label}.muro")
+
+      File.write!(
+        p,
+        """
+        def Dup4 : spec Π (A : Type) → Type := λ (A : Type) → (A × A) × (A × A)
+        def D4 : spec Type := #{dup4_expr.(n, leaf)}
+        def f : run Π (x : D4) → Nat := λ (x : D4) → 0
+        """
+      )
+
+      assert :ok == Muro.check_file(p)
+      {:ok, loaded} = Muro.Load.file(p)
+      b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      {us, res} = :timer.tc(fn -> Muro.IR.elaborate(b, closures: true, refuse_f32: true) end)
+      assert us < 500_000, "#{label} took #{us}us"
+
+      if expect == :ok do
+        assert {:ok, _} = res
+        assert {:ok, {_, _}} = Muro.Emit.C.render(b, label, path: p)
+        assert {:ok, _} = Muro.Emit.Go.render(b, p, package: "d4")
+      else
+        assert {:error, {:named, "c:machine", "f"}} = res
+      end
+    end
+
+    dag_src = fn n, base ->
+      defs =
+        ["def P0 : spec Type := #{base}"] ++
+          for(i <- 1..n, do: "def P#{i} : spec Type := P#{i - 1} × P#{i - 1}")
+
+      Enum.join(defs, "\n") <> "\ndef f : run Π (x : P#{n}) → Nat := λ (x : P#{n}) → 0\n"
+    end
+
+    for {label, n, base, expect} <- [
+          {"dag_p18_nat", 18, "Nat", :ok},
+          {"dag_p30_nat", 30, "Nat", :ok},
+          {"dag_p18_f32", 18, "F32", :error}
+        ] do
+      p = Path.join(dir, "#{label}.muro")
+      File.write!(p, dag_src.(n, base))
+      assert :ok == Muro.check_file(p)
+      {:ok, loaded} = Muro.Load.file(p)
+      b = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+      {us, res} = :timer.tc(fn -> Muro.IR.elaborate(b, closures: true, refuse_f32: true) end)
+      assert us < 500_000, "#{label} took #{us}us"
+
+      if expect == :ok do
+        assert {:ok, _} = res
+        assert {:ok, _} = Muro.Emit.Go.render(b, p, package: "dag")
+      else
+        assert {:error, {:named, "c:machine", "f"}} = res
+      end
+    end
+
+    # Synthetic unmemoizable 2^16 branching tree hits shared total budget fast and fails closed
+    unmemo_specs =
+      [
+        %{
+          kind: :def,
+          mode: :spec,
+          name: "B0",
+          type: {:pi, :affine, :typ, "A", :typ},
+          body: {:lam, :affine, :typ, "A", {:var, "A"}}
+        }
+      ] ++
+        for k <- 1..16 do
+          %{
+            kind: :def,
+            mode: :spec,
+            name: "B#{k}",
+            type: {:pi, :affine, :typ, "A", :typ},
+            body:
+              {:lam, :affine, :typ, "A",
+               {:prod, {:app, {:var, "B#{k - 1}"}, {:prod, {:var, "A"}, :nat}},
+                {:app, {:var, "B#{k - 1}"}, {:prod, :nat, {:var, "A"}}}}}
+          }
+        end
+
+    unmemo_book =
+      unmemo_specs ++
+        [
+          %{
+            kind: :def,
+            mode: :run,
+            export: true,
+            name: "useUnmemo",
+            type: {:pi, :affine, {:app, {:var, "B16"}, :nat}, "x", :nat},
+            body: {:lam, :affine, {:app, {:var, "B16"}, :nat}, "x", :ze}
+          }
+        ]
+
+    {us_un, res_un} =
+      :timer.tc(fn -> Muro.IR.elaborate(unmemo_book, closures: true, refuse_f32: true) end)
+
+    assert us_un < 1_000_000, "unmemoizable tree took #{us_un}us"
+    assert {:error, {:named, "c:machine", "useUnmemo"}} = res_un
+  end
+
+  test "non-gfold2 callers invoking Pi-alias gfold2 runs compile and match across all six CPU backends" do
+    dir = tmp_dir!("gfold2-pi-alias-callers")
+    p = Path.join(dir, "fold_sig_callers.muro")
+
+    File.write!(
+      p,
+      """
+      import "std:gpu.muro"
+
+      def Scalar : spec Type := F32
+      def VecF : spec Π (n : Nat) → Type := λ (n : Nat) → Vec F32 n
+      def FoldSig : spec Type := Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+      def FoldSigOf : spec Π (T : Type) → Type := λ (T : Type) → Π (-n : Nat) → Π (+xs : Vec T n) → Vec T n
+      def FoldTail : spec Type := Π (-n : Nat) → Π (+xs : Vec Scalar n) → Vec Scalar n
+      def FoldSigU32 : spec Type := Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+
+      def refSum : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def refU32 : run Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            match (eqi k (toU32 0)) motive (λ _ → F32)
+              | wtrue => fadd acc xi
+              | wfalse => fadd acc xj) (f32 0.0)
+
+      def foldBySig : run FoldSig :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldByParamSig : run FoldSigOf F32 :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldByTailUnderShadow : run Π (-Scalar : Type) → Π (-x : Scalar) → FoldTail :=
+        λ (-Scalar : Type) → λ (-x : Scalar) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def foldU32Sig : run FoldSigU32 :=
+        λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            match (eqi k (toU32 0)) motive (λ _ → F32)
+              | wtrue => fadd acc xi
+              | wfalse => fadd acc xj) (f32 0.0)
+
+      def foldUnderVecShadow : run Π (-Vec : Type) → FoldSig :=
+        λ (-Vec : Type) → λ (-n : Nat) → λ (+xs : VecF n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def internalFoldBySig : run internal FoldSig :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def abs : run FoldSig :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (_xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc xj) (f32 0.0)
+
+      def callFoldBySigLit : run Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+xs : Vec F32 3) → foldBySig 3 xs
+
+      def callFoldBySigVar : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) → foldBySig n xs
+
+      def callFoldByParamSig : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) → foldByParamSig n xs
+
+      def callFoldByTailUnderShadow : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (+xs : Vec F32 n) → foldByTailUnderShadow Nat 0 n xs
+
+      def callFoldU32Sig : run Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+        λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) → foldU32Sig k n xs
+
+      def callFoldUnderVecShadow : run Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+xs : Vec F32 3) → foldUnderVecShadow Nat 3 xs
+
+      def callInternalFoldBySig : run Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+xs : Vec F32 3) → internalFoldBySig 3 xs
+
+      def callAbs : run Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+xs : Vec F32 3) → abs 3 xs
+      """
+    )
+
+    assert :ok == Muro.check_file(p)
+    {:ok, loaded} = Muro.Load.file(p)
+    book = loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    {:ok, eval_funs, _skipped} =
+      Muro.IR.elaborate_partial(book, closures: true, refuse_f32: false)
+
+    xs = bits_list([1.0, -2.5, 0.25])
+    {:ok, r_sum} = Muro.IR.Eval.call(eval_funs, "refSum", [mk_ir_vec(xs)])
+    {:ok, r_u0} = Muro.IR.Eval.call(eval_funs, "refU32", [{:word, :u32, 0}, mk_ir_vec(xs)])
+    {:ok, r_u1} = Muro.IR.Eval.call(eval_funs, "refU32", [{:word, :u32, 1}, mk_ir_vec(xs)])
+
+    sum_bits = read_ir_vec(r_sum)
+    u0_bits = read_ir_vec(r_u0)
+    u1_bits = read_ir_vec(r_u1)
+
+    refs = %{
+      lit: sum_bits,
+      var: sum_bits,
+      psig: sum_bits,
+      tail: sum_bits,
+      u32_0: u0_bits,
+      u32_1: u1_bits,
+      vsh: sum_bits,
+      int: sum_bits,
+      abs: sum_bits
+    }
+
+    assert {:ok, {h, c}} = Muro.Emit.C.render(book, "fsig_callers", path: p)
+    assert {:ok, rs} = Muro.Emit.Rust.render(book, "fsig_callers")
+    assert {:ok, zig_src} = Muro.Emit.Zig.render(book, "fsig_callers")
+    assert {:ok, mjs, dts} = Muro.Emit.JS.render(book, "fsig_callers", path: p)
+    assert {:ok, go_src} = Muro.Emit.Go.render(book, p, package: "fsigcallers")
+
+    # Elixir: compiles with Kernel clash guard, outline params match clauses, all callers match
+    mod = MuroGfold2PiAliasCallersElixir
+    assert {:ok, ex_src} = Muro.emit_file(p, mod)
+    assert ex_src =~ "import Kernel, except: [abs: 1]"
+
+    assert {:ok, ex_outline} = Muro.Emit.outline(:elixir, book, p)
+    u32_sig = Enum.find(ex_outline.signatures, &(&1.source == "foldU32Sig"))
+    abs_sig = Enum.find(ex_outline.signatures, &(&1.source == "abs"))
+    assert u32_sig.params == ["x0", "x1"]
+    assert abs_sig.params == ["x0"]
+
+    compiled = Code.compile_string(ex_src)
+
+    on_exit(fn ->
+      for {m, _} <- compiled do
+        :code.purge(m)
+        :code.delete(m)
+      end
+    end)
+
+    ex_xs = mk_ex_vec(xs)
+    assert read_ex_vec(apply(mod, :callFoldBySigLit, [ex_xs])) == refs.lit
+    assert read_ex_vec(apply(mod, :callFoldBySigVar, [ex_xs])) == refs.var
+    assert read_ex_vec(apply(mod, :callFoldByParamSig, [ex_xs])) == refs.psig
+    assert read_ex_vec(apply(mod, :callFoldByTailUnderShadow, [ex_xs])) == refs.tail
+    assert read_ex_vec(apply(mod, :callFoldU32Sig, [0, ex_xs])) == refs.u32_0
+    assert read_ex_vec(apply(mod, :callFoldU32Sig, [1, ex_xs])) == refs.u32_1
+    assert read_ex_vec(apply(mod, :callFoldUnderVecShadow, [ex_xs])) == refs.vsh
+    assert read_ex_vec(apply(mod, :callInternalFoldBySig, [ex_xs])) == refs.int
+    assert read_ex_vec(apply(mod, :abs, [ex_xs])) == refs.abs
+    assert read_ex_vec(apply(mod, :callAbs, [ex_xs])) == refs.abs
+
+    # JS .d.ts checks for Pi-alias gfold2 runs
+    assert dts =~ "export type F32 = number;"
+    assert dts =~ "export function foldBySig(xs: Vec<F32>): Vec<F32>;"
+    assert dts =~ "export function foldByParamSig(xs: Vec<F32>): Vec<F32>;"
+    assert dts =~ "export function foldByTailUnderShadow(xs: Vec<F32>): Vec<F32>;"
+    assert dts =~ "export function foldU32Sig(k: U32, xs: Vec<F32>): Vec<F32>;"
+    refute dts =~ "Vec<F32, unknown>"
+
+    if cc = find_exe("cc") do
+      c_dir = tmp_dir!("gfold2-fsig-c")
+      File.write!(Path.join(c_dir, "fsig_callers.h"), h)
+      File.write!(Path.join(c_dir, "fsig_callers.c"), c)
+
+      File.write!(
+        Path.join(c_dir, "main.c"),
+        """
+        #include "fsig_callers.h"
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <stdint.h>
+        static Vec *mk(const uint32_t *bs, size_t n) {
+          Vec *acc = (Vec *)malloc(sizeof(Vec));
+          acc->muro__field_tag = muro__tag_Vec_vnil;
+          for (size_t k = 0; k < n; k++) {
+            Vec *node = (Vec *)malloc(sizeof(Vec));
+            node->muro__field_tag = muro__tag_Vec_vcons;
+            node->muro__as.vcons.muro__f_0 = (muro__nat)k;
+            node->muro__as.vcons.muro__f_1 = (muro__slot)bs[n - 1 - k];
+            node->muro__as.vcons.muro__f_2 = acc;
+            acc = node;
+          }
+          return acc;
+        }
+        static void show(const char *label, Vec *v) {
+          printf("%s=", label);
+          int first = 1;
+          for (Vec *cur = v; cur->muro__field_tag == muro__tag_Vec_vcons; cur = cur->muro__as.vcons.muro__f_2) {
+            if (!first) putchar(',');
+            first = 0;
+            printf("%08X", (uint32_t)cur->muro__as.vcons.muro__f_1);
+          }
+          putchar('\\n');
+        }
+        int main(void) {
+          uint32_t bs[] = { #{c_u32_list(xs)} };
+          Vec *xs = mk(bs, 3);
+          show("lit", callFoldBySigLit(xs));
+          show("var", callFoldBySigVar(xs));
+          show("psig", callFoldByParamSig(xs));
+          show("tail", callFoldByTailUnderShadow(xs));
+          show("u32_0", callFoldU32Sig(0u, xs));
+          show("u32_1", callFoldU32Sig(1u, xs));
+          show("vsh", callFoldUnderVecShadow(xs));
+          show("int", callInternalFoldBySig(xs));
+          show("abs", callAbs(xs));
+          return 0;
+        }
+        """
+      )
+
+      {out, st} =
+        System.cmd(
+          cc,
+          ~w(-Wall -Wextra -Werror -std=c11 -Wpedantic fsig_callers.c main.c -o run_c),
+          cd: c_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(c_dir, "run_c"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if rustc = find_exe("rustc") do
+      rs_dir = tmp_dir!("gfold2-fsig-rs")
+
+      File.write!(
+        Path.join(rs_dir, "main.rs"),
+        rs <>
+          """
+
+          fn test_mk_vec(bs: &[u32]) -> Vec {
+              let mut acc = vnil();
+              for (k, &b) in bs.iter().rev().enumerate() {
+                  acc = vcons(k as u64, muro__erase(f32::from_bits(b)), acc);
+              }
+              acc
+          }
+          fn test_show(label: &str, v: &Vec) {
+              let mut out = ::std::vec::Vec::new();
+              let mut cur = v;
+              while let Some(node) = &cur.0 {
+                  match &**node {
+                      muro__node_Vec::vcons(_, elem, next) => {
+                          let f: f32 = muro__try_reveal::<f32>(elem).unwrap();
+                          out.push(format!("{:08X}", f.to_bits()));
+                          cur = next;
+                      }
+                  }
+              }
+              println!("{}={}", label, out.join(","));
+          }
+          fn main() {
+              let bs = [#{rust_u32_list(xs)}];
+              test_show("lit", &callFoldBySigLit(test_mk_vec(&bs)));
+              test_show("var", &callFoldBySigVar(test_mk_vec(&bs)));
+              test_show("psig", &callFoldByParamSig(test_mk_vec(&bs)));
+              test_show("tail", &callFoldByTailUnderShadow(test_mk_vec(&bs)));
+              test_show("u32_0", &callFoldU32Sig(0, test_mk_vec(&bs)));
+              test_show("u32_1", &callFoldU32Sig(1, test_mk_vec(&bs)));
+              test_show("vsh", &callFoldUnderVecShadow(test_mk_vec(&bs)));
+              test_show("int", &callInternalFoldBySig(test_mk_vec(&bs)));
+              test_show("abs", &callAbs(test_mk_vec(&bs)));
+          }
+          """
+      )
+
+      {out, st} =
+        System.cmd(rustc, ~w(--edition 2021 -D warnings main.rs -o run_rs),
+          cd: rs_dir,
+          stderr_to_stdout: true
+        )
+
+      assert st == 0, out
+      {rout, 0} = System.cmd(Path.join(rs_dir, "run_rs"), [], stderr_to_stdout: true)
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if zig = find_exe("zig") do
+      zig_dir = tmp_dir!("gfold2-fsig-zig")
+      File.write!(Path.join(zig_dir, "fsig_callers.zig"), zig_src)
+
+      File.write!(
+        Path.join(zig_dir, "main.zig"),
+        """
+        const m = @import("fsig_callers.zig");
+        const std = @import("std");
+        const vnil_val: m.Vec = .vnil;
+        fn mk(a: std.mem.Allocator, bs: []const u32) !*const m.Vec {
+            var acc: *const m.Vec = &vnil_val;
+            var k: usize = 0;
+            while (k < bs.len) : (k += 1) {
+                const fv: f32 = @bitCast(bs[bs.len - 1 - k]);
+                const boxed = try m.muro__box_f32(a, fv);
+                const node = try a.create(m.Vec);
+                node.* = .{ .vcons = .{ .muro__f_0 = @as(u64, @intCast(k)), .muro__f_1 = m.muro__erase(boxed), .muro__f_2 = acc } };
+                acc = node;
+            }
+            return acc;
+        }
+        fn show(label: []const u8, v: *const m.Vec) void {
+            std.debug.print("{s}=", .{label});
+            var cur = v;
+            var first = true;
+            while (true) {
+                switch (cur.*) {
+                    .vnil => break,
+                    .vcons => |c| {
+                        if (!first) std.debug.print(",", .{});
+                        first = false;
+                        const fv = m.muro__unbox_f32(c.muro__f_1);
+                        std.debug.print("{X:0>8}", .{@as(u32, @bitCast(fv))});
+                        cur = c.muro__f_2;
+                    },
+                }
+            }
+            std.debug.print("\\n", .{});
+        }
+        pub fn main() !void {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const bs = [_]u32{ #{zig_u32_list(xs)} };
+            const xs = try mk(a, &bs);
+            show("lit", try m.callFoldBySigLit(a, xs));
+            show("var", try m.callFoldBySigVar(a, xs));
+            show("psig", try m.callFoldByParamSig(a, xs));
+            show("tail", try m.callFoldByTailUnderShadow(a, xs));
+            show("u32_0", try m.callFoldU32Sig(a, 0, xs));
+            show("u32_1", try m.callFoldU32Sig(a, 1, xs));
+            show("vsh", try m.callFoldUnderVecShadow(a, xs));
+            show("int", try m.callInternalFoldBySig(a, xs));
+            show("abs", try m.callAbs(a, xs));
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(zig, ~w(run main.zig), cd: zig_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if go = find_go() do
+      go_dir = tmp_dir!("gfold2-fsig-go")
+      File.write!(Path.join(go_dir, "go.mod"), "module fsigtest\n\ngo 1.21\n")
+      File.mkdir_p!(Path.join(go_dir, "fsigcallers"))
+      File.write!(Path.join(go_dir, "fsigcallers/fsig_callers.go"), go_src)
+
+      File.write!(
+        Path.join(go_dir, "main.go"),
+        """
+        package main
+        import (
+            "fmt"
+            "math"
+            "math/big"
+            "strings"
+            m "fsigtest/fsigcallers"
+        )
+        func mk(bs []uint32) m.Vec_2[float32] {
+            var acc m.Vec_2[float32] = m.Vnil[float32]()
+            for k := 0; k < len(bs); k++ {
+                b := bs[len(bs)-1-k]
+                acc = m.Vcons[float32](big.NewInt(int64(k)), math.Float32frombits(b), acc)
+            }
+            return acc
+        }
+        func show(label string, v m.Vec_2[float32], err error) {
+            if err != nil { panic(err) }
+            var out []string
+            for cur := v; ; {
+                c, ok := cur.(m.Vec_2Vcons[float32])
+                if !ok { break }
+                out = append(out, fmt.Sprintf("%08X", math.Float32bits(c.F1)))
+                cur = c.F2
+            }
+            fmt.Printf("%s=%s\\n", label, strings.Join(out, ","))
+        }
+        func main() {
+            xs := mk([]uint32{#{zig_u32_list(xs)}})
+            r1, e1 := m.CallFoldBySigLit(xs); show("lit", r1, e1)
+            r2, e2 := m.CallFoldBySigVar(xs); show("var", r2, e2)
+            r3, e3 := m.CallFoldByParamSig(xs); show("psig", r3, e3)
+            r4, e4 := m.CallFoldByTailUnderShadow(xs); show("tail", r4, e4)
+            r5, e5 := m.CallFoldU32Sig(0, xs); show("u32_0", r5, e5)
+            r6, e6 := m.CallFoldU32Sig(1, xs); show("u32_1", r6, e6)
+            r7, e7 := m.CallFoldUnderVecShadow(xs); show("vsh", r7, e7)
+            r8, e8 := m.CallInternalFoldBySig(xs); show("int", r8, e8)
+            r9, e9 := m.CallAbs(xs); show("abs", r9, e9)
+        }
+        """
+      )
+
+      {rout, st} = System.cmd(go, ~w(run main.go), cd: go_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-fsig-js")
+      File.write!(Path.join(js_dir, "fsig_callers.mjs"), mjs)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as m from "./fsig_callers.mjs";
+        const buf = new ArrayBuffer(4);
+        const f32 = new Float32Array(buf);
+        const u32 = new Uint32Array(buf);
+        function u2f(b) { u32[0] = b >>> 0; return f32[0]; }
+        function f2hex(x) { f32[0] = x; return u32[0].toString(16).toUpperCase().padStart(8, "0"); }
+        function mkVec(bits) {
+          let res = m.muro__data("vnil");
+          for (let k = 0; k < bits.length; k++) {
+            res = m.muro__data("vcons", BigInt(k), u2f(bits[bits.length - 1 - k]), res);
+          }
+          return res;
+        }
+        function show(label, v) {
+          const out = [];
+          for (let cur = v; cur && cur.tag === "vcons"; cur = cur.fields[2]) out.push(f2hex(cur.fields[1]));
+          console.log(`${label}=${out.join(",")}`);
+        }
+        const xs = mkVec([#{zig_u32_list(xs)}]);
+        show("lit", m.callFoldBySigLit(xs));
+        show("var", m.callFoldBySigVar(xs));
+        show("psig", m.callFoldByParamSig(xs));
+        show("tail", m.callFoldByTailUnderShadow(xs));
+        show("u32_0", m.callFoldU32Sig(4294967296n, xs));
+        show("u32_1", m.callFoldU32Sig(1n, xs));
+        show("vsh", m.callFoldUnderVecShadow(xs));
+        show("int", m.callInternalFoldBySig(xs));
+        show("abs", m.callAbs(xs));
+        """
+      )
+
+      {rout, st} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), refs)
+    end
+
+    # Partial application of a Pi-alias gfold2 run compiles and runs on Elixir and JS
+    partial_path = Path.join(dir, "partial_fsig.muro")
+
+    File.write!(
+      partial_path,
+      """
+      import "std:gpu.muro"
+
+      def FoldSigU32 : spec Type := Π (+k : U32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+
+      def foldU32Sig : run FoldSigU32 :=
+        λ (+k : U32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            match (eqi k (toU32 0)) motive (λ _ → F32)
+              | wtrue => fadd acc xi
+              | wfalse => fadd acc xj) (f32 0.0)
+
+      def callPartial : run Π (+k : U32) → Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+k : U32) → foldU32Sig k 3
+      """
+    )
+
+    assert :ok == Muro.check_file(partial_path)
+    {:ok, pt_loaded} = Muro.Load.file(partial_path)
+    pt_book = pt_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    pt_mod = MuroGfold2PartialPiAliasElixir
+    assert {:ok, pt_ex} = Muro.emit_file(partial_path, pt_mod)
+    pt_compiled = Code.compile_string(pt_ex)
+
+    on_exit(fn ->
+      for {m, _} <- pt_compiled do
+        :code.purge(m)
+        :code.delete(m)
+      end
+    end)
+
+    assert read_ex_vec(apply(pt_mod, :callPartial, [0, ex_xs])) == refs.u32_0
+    assert read_ex_vec(apply(pt_mod, :callPartial, [1, ex_xs])) == refs.u32_1
+
+    assert {:ok, pt_mjs, pt_dts} =
+             Muro.Emit.JS.render(pt_book, "partial_fsig", path: partial_path)
+
+    assert pt_dts =~ "export type F32 = number;"
+    assert pt_dts =~ "export function foldU32Sig(k: U32, xs: Vec<F32>): Vec<F32>;"
+    refute pt_dts =~ "Vec<F32, unknown>"
+
+    if node = find_exe("node") do
+      pt_js_dir = tmp_dir!("gfold2-partial-js")
+      File.write!(Path.join(pt_js_dir, "partial_fsig.mjs"), pt_mjs)
+
+      File.write!(
+        Path.join(pt_js_dir, "run.mjs"),
+        """
+        import * as m from "./partial_fsig.mjs";
+        const buf = new ArrayBuffer(4);
+        const f32 = new Float32Array(buf);
+        const u32 = new Uint32Array(buf);
+        function u2f(b) { u32[0] = b >>> 0; return f32[0]; }
+        function f2hex(x) { f32[0] = x; return u32[0].toString(16).toUpperCase().padStart(8, "0"); }
+        function mkVec(bits) {
+          let res = m.muro__data("vnil");
+          for (let k = 0; k < bits.length; k++) {
+            res = m.muro__data("vcons", BigInt(k), u2f(bits[bits.length - 1 - k]), res);
+          }
+          return res;
+        }
+        function show(label, v) {
+          const out = [];
+          for (let cur = v; cur && cur.tag === "vcons"; cur = cur.fields[2]) out.push(f2hex(cur.fields[1]));
+          console.log(`${label}=${out.join(",")}`);
+        }
+        const xs = mkVec([#{zig_u32_list(xs)}]);
+        show("u32_0", m.callPartial(0n, xs));
+        show("u32_1", m.callPartial(1n, xs));
+        """
+      )
+
+      {rout, st} = System.cmd(node, ["run.mjs"], cd: pt_js_dir, stderr_to_stdout: true)
+      assert st == 0, rout
+      assert_kv_bits!(parse_kv(rout), %{u32_0: refs.u32_0, u32_1: refs.u32_1})
+    end
+
+    # Calling a Pi-alias gfold2 run with an F32 scalar parameter is still refused on C, Rust, Zig, JS, Go
+    f32_sig_path = Path.join(dir, "f32_sig_caller.muro")
+
+    File.write!(
+      f32_sig_path,
+      """
+      import "std:gpu.muro"
+
+      def ScaleSig : spec Type := Π (+s : F32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+
+      def scaleBySig : run ScaleSig :=
+        λ (+s : F32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc (fmul s xi)) (f32 0.0)
+
+      def badCaller : run Π (+xs : Vec F32 3) → Vec F32 3 :=
+        λ (+xs : Vec F32 3) → scaleBySig (f32 2.0) 3 xs
+      """
+    )
+
+    assert :ok == Muro.check_file(f32_sig_path)
+    {:ok, f32_loaded} = Muro.Load.file(f32_sig_path)
+    f32_book = f32_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:error, c_err} = Muro.Emit.C.render(f32_book, "f32_sig", path: f32_sig_path)
+    assert c_err =~ "c:machine" and c_err =~ "badCaller"
+    assert {:error, rs_err} = Muro.Emit.Rust.render(f32_book, "f32_sig")
+    assert rs_err =~ "c:machine" and rs_err =~ "badCaller"
+    assert {:error, zig_err} = Muro.Emit.Zig.render(f32_book, "f32_sig")
+    assert zig_err =~ "c:machine" and zig_err =~ "badCaller"
+    assert {:error, js_err} = Muro.Emit.JS.render(f32_book, "f32_sig", path: f32_sig_path)
+    assert js_err =~ "c:machine in badCaller"
+    assert {:error, go_err} = Muro.Emit.Go.render(f32_book, f32_sig_path, package: "f32sig")
+    assert go_err =~ "machine" and go_err =~ "badCaller"
+  end
+
+  test "JS .d.ts declares F32 whenever emitted declarations use F32 and keeps generic arity on Vec<F32>" do
+    dir = tmp_dir!("gfold2-js-dts")
+
+    assert MapSet.member?(Muro.Emit.JS.reserved_type_names(), "F32")
+
+    # 1. Non-gfold2 book with Vec F32 in a function signature declares export type F32 = number;
+    id_vec_path = Path.join(dir, "id_vec_f.muro")
+
+    File.write!(
+      id_vec_path,
+      """
+      import "std:gpu.muro"
+
+      def idVecF : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+        λ (-n : Nat) → λ (xs : Vec F32 n) → xs
+      """
+    )
+
+    assert :ok == Muro.check_file(id_vec_path)
+    {:ok, iv_loaded} = Muro.Load.file(id_vec_path)
+    iv_book = iv_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, iv_mjs, iv_dts} = Muro.Emit.JS.render(iv_book, "id_vec_f", path: id_vec_path)
+    assert iv_dts =~ "export type F32 = number;"
+    assert iv_dts =~ "export function idVecF(xs: Vec<F32>): Vec<F32>;"
+    refute iv_dts =~ "Vec<F32, unknown>"
+
+    # 2. Non-gfold2 book with Vec F32 inside a data constructor declares export type F32 = number;
+    box_v_path = Path.join(dir, "box_v.muro")
+
+    File.write!(
+      box_v_path,
+      """
+      import "std:gpu.muro"
+
+      data BoxV : Type where
+        mkBoxV : Vec F32 3 → BoxV
+
+      def idBoxV : run Π (b : BoxV) → BoxV :=
+        λ (b : BoxV) → b
+      """
+    )
+
+    assert :ok == Muro.check_file(box_v_path)
+    {:ok, bv_loaded} = Muro.Load.file(box_v_path)
+    bv_book = bv_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, bv_mjs, bv_dts} = Muro.Emit.JS.render(bv_book, "box_v", path: box_v_path)
+    assert bv_dts =~ "export type F32 = number;"
+    assert bv_dts =~ "readonly fields: readonly [Vec<F32>]"
+    refute bv_dts =~ "Vec<F32, unknown>"
+
+    # 3. Book without F32 omits export type F32
+    no_f32_path = Path.join(dir, "no_f32.muro")
+    File.write!(no_f32_path, "def idNat : run Π (x : Nat) → Nat := λ (x : Nat) → x\n")
+    assert :ok == Muro.check_file(no_f32_path)
+    {:ok, nf_loaded} = Muro.Load.file(no_f32_path)
+    nf_book = nf_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, _nf_mjs, nf_dts} = Muro.Emit.JS.render(nf_book, "no_f32", path: no_f32_path)
+    refute nf_dts =~ "export type F32"
+
+    # 4. Pi-alias gfold2 with F32 scalar parameter declares F32 and Vec<F32>
+    scale_path = Path.join(dir, "scale_sig.muro")
+
+    File.write!(
+      scale_path,
+      """
+      import "std:gpu.muro"
+
+      def ScaleSig : spec Type := Π (+s : F32) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n
+
+      def scaleBySig : run ScaleSig :=
+        λ (+s : F32) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+          gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+            fadd acc (fmul s xi)) (f32 0.0)
+      """
+    )
+
+    assert :ok == Muro.check_file(scale_path)
+    {:ok, sc_loaded} = Muro.Load.file(scale_path)
+    sc_book = sc_loaded |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
+
+    assert {:ok, _sc_mjs, sc_dts} = Muro.Emit.JS.render(sc_book, "scale_sig", path: scale_path)
+    assert sc_dts =~ "export type F32 = number;"
+    assert sc_dts =~ "export function scaleBySig(s: F32, xs: Vec<F32>): Vec<F32>;"
+    refute sc_dts =~ "Vec<F32, unknown>"
+
+    if node = find_exe("node") do
+      js_dir = tmp_dir!("gfold2-dts-node")
+      File.write!(Path.join(js_dir, "id_vec_f.mjs"), iv_mjs)
+      File.write!(Path.join(js_dir, "box_v.mjs"), bv_mjs)
+
+      File.write!(
+        Path.join(js_dir, "run.mjs"),
+        """
+        import * as iv from "./id_vec_f.mjs";
+        import * as bv from "./box_v.mjs";
+        const v = iv.muro__data("vcons", 0n, 1.5, iv.muro__data("vnil"));
+        if (iv.idVecF(v).fields[1] !== 1.5) throw new Error("idVecF");
+        const box = bv.muro__data("mkBoxV", v);
+        if (bv.idBoxV(box).tag !== "mkBoxV") throw new Error("idBoxV");
+        """
+      )
+
+      {out, st} = System.cmd(node, ["run.mjs"], cd: js_dir, stderr_to_stdout: true)
+      assert st == 0, out
+    end
+  end
+
   # -- helpers ---------------------------------------------------------------
 
   defp assert_kv_bits!(kv, refs) do

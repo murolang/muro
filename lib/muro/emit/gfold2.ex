@@ -67,8 +67,8 @@ defmodule Muro.Emit.Gfold2 do
       :none
     else
       case peel_run(d.type, d.body, specs) do
-        {:ok, params, env, {:vec, :f32}, body} ->
-          compile_gfold2(d, params, env, body, defs, specs)
+        {:ok, params, binders, env, {:vec, :f32}, body} ->
+          compile_gfold2(d, params, binders, env, body, defs, specs)
 
         _ ->
           :none
@@ -396,6 +396,56 @@ defmodule Muro.Emit.Gfold2 do
   def ir_layout({:vec, :f32}, false), do: {:data, "Vec"}
   def ir_layout(lay, _closures), do: lay
 
+  @doc """
+  Unfolded Π telescope AST for a matched `gfold2` plan. Used at call
+  sites and metadata passes when the source definition's declared type
+  is a `spec` Π alias.
+  """
+  def plan_type(%{binders: binders}) when is_list(binders) do
+    ret = plan_lay_ast({:vec, :f32})
+
+    binders
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.reduce(ret, fn
+      {{:erased, _name}, _idx}, acc ->
+        {:pi, :erased, :unit, "_", acc}
+
+      {{:live, grade, name, lay}, idx}, acc ->
+        safe = if is_binary(name) and name != "Vec", do: name, else: "muro__p#{idx}"
+        {:pi, grade, plan_lay_ast(lay), safe, acc}
+    end)
+  end
+
+  @doc """
+  Replace each matched `gfold2` run's declared type in `book` with its
+  unfolded Π telescope (`plan_type/1`) so call-site lowering, arity
+  checks, and outlines agree with the lowered function signature.
+  """
+  def unfold_plan_types(book, plans) when is_list(book) and is_map(plans) do
+    if map_size(plans) == 0 do
+      book
+    else
+      Enum.map(book, fn d ->
+        if Map.get(d, :kind, :def) not in [:data, :axiom] and Map.get(d, :mode) == :run do
+          case Map.fetch(plans, d.name) do
+            {:ok, plan} -> %{d | type: plan_type(plan)}
+            :error -> d
+          end
+        else
+          d
+        end
+      end)
+    end
+  end
+
+  defp plan_lay_ast(:f32), do: :f32ty
+  defp plan_lay_ast(:nat), do: :nat
+  defp plan_lay_ast(k) when k in [:u8, :u32, :u64], do: {:word, {:ty, k}, []}
+  defp plan_lay_ast(:i64), do: :i64
+  defp plan_lay_ast(:wbool), do: {:word, :bool, []}
+  defp plan_lay_ast({:vec, :f32}), do: {:app, {:app, {:var, "Vec"}, :f32ty}, :ze}
+
   @doc "Bit width of a Muro machine word kind."
   def word_width(:u8), do: 8
   def word_width(:u32), do: 32
@@ -526,10 +576,10 @@ defmodule Muro.Emit.Gfold2 do
   # --------------------------------------------------------------------
 
   defp peel_run(ty, body, all_specs) do
-    peel_run(ty, %{}, unwrap(body), all_specs, [], %{}, 0)
+    peel_run(ty, %{}, unwrap(body), all_specs, [], [], %{}, 0)
   end
 
-  defp peel_run(ty, ty_env, body, all_specs, params, env, idx) do
+  defp peel_run(ty, ty_env, body, all_specs, params, binders, env, idx) do
     case {Muro.IR.whnf_spec(ty, ty_env, all_specs), body} do
       {{:head, {:pi, q, dom, x, cod}, pi_env, [], _seen, _fuel}, {:lam, _lq, _lty, lname, lbody}} ->
         kq = Grade.kernel_qty(q)
@@ -542,6 +592,7 @@ defmodule Muro.Emit.Gfold2 do
             unwrap(lbody),
             all_specs,
             params,
+            [{:erased, lname} | binders],
             Map.delete(env, lname),
             idx
           )
@@ -557,6 +608,7 @@ defmodule Muro.Emit.Gfold2 do
                 unwrap(lbody),
                 all_specs,
                 [entry | params],
+                [{:live, kq, lname, lay} | binders],
                 env,
                 idx + 1
               )
@@ -568,7 +620,7 @@ defmodule Muro.Emit.Gfold2 do
 
       _ ->
         case param_lay(ty, ty_env, all_specs) do
-          {:ok, ret_lay} -> {:ok, Enum.reverse(params), env, ret_lay, body}
+          {:ok, ret_lay} -> {:ok, Enum.reverse(params), Enum.reverse(binders), env, ret_lay, body}
           :error -> :error
         end
     end
@@ -607,7 +659,7 @@ defmodule Muro.Emit.Gfold2 do
   # gfold2 body compilation into alpha-renamed scalar IR
   # --------------------------------------------------------------------
 
-  defp compile_gfold2(d, params, env, body, defs, specs) do
+  defp compile_gfold2(d, params, binders, env, body, defs, specs) do
     case spine(body) do
       {"gfold2", [_n, xs_tm, ys_tm, step_tm, zero_tm]} ->
         with {:ok, xs_idx} <- vec_param_idx(xs_tm, env),
@@ -646,6 +698,7 @@ defmodule Muro.Emit.Gfold2 do
                name: d.name,
                export: Map.get(d, :export, true),
                params: params,
+               binders: binders,
                xs_idx: xs_idx,
                ys_idx: ys_idx,
                xi_id: xi_id,

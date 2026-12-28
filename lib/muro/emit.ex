@@ -236,18 +236,32 @@ defmodule Muro.Emit do
     reset_produce()
     ctx = elixir_emit_context(module, book, path: path)
 
-    %{names: names, codec: codec, extras: extras, class_block: class_block, emitted: emitted} =
-      ctx
+    %{
+      names: names,
+      gfold2_plans: gfold2_plans,
+      codec: codec,
+      extras: extras,
+      class_block: class_block,
+      emitted: emitted
+    } = ctx
 
     run_sigs =
       Enum.map(emitted, fn {d, _src} ->
-        {:ok, ty_db} = Ast.to_db(d.type)
-        {erased, arity} = telescope(ty_db, 0, [])
-
         params =
-          0..(arity - 1)//1
-          |> Enum.reject(&(&1 in erased))
-          |> Enum.map(&"x#{&1}")
+          case Map.fetch(gfold2_plans, d.name) do
+            {:ok, gf_plan} ->
+              gf_plan.params
+              |> Enum.with_index()
+              |> Enum.map(fn {_p, i} -> "x#{i}" end)
+
+            :error ->
+              {:ok, ty_db} = Ast.to_db(d.type)
+              {erased, arity} = telescope(ty_db, 0, [])
+
+              0..(arity - 1)//1
+              |> Enum.reject(&(&1 in erased))
+              |> Enum.map(&"x#{&1}")
+          end
 
         %{
           source: d.name,
@@ -405,6 +419,7 @@ defmodule Muro.Emit do
     plans = Muro.Emit.FoldFast.plans(book, names)
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
     drop_internal = Muro.Emit.Gfold2.internal_only_helpers(book, gfold2_plans)
+    book = Muro.Emit.Gfold2.unfold_plan_types(book, gfold2_plans)
     reset_extras()
     put_plans(plans)
 
@@ -439,6 +454,8 @@ defmodule Muro.Emit do
     %{
       names: names,
       plans: plans,
+      gfold2_plans: gfold2_plans,
+      book: book,
       clashes: clashes,
       class_block: class_block,
       extras: extras,
@@ -460,7 +477,7 @@ defmodule Muro.Emit do
       end
 
     funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
-    inline = inline_attr(emitted, book, names, plans)
+    inline = inline_attr(emitted, ctx.book, names, plans)
 
     source = """
     defmodule #{inspect(module)} do
