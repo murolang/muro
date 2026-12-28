@@ -2,12 +2,12 @@
 title: BEAM lowering
 slug: beam
 order: 38
-summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules from Core Erlang into Muro terms and checks bounded client interleavings and quiescent code_change/3 hot upgrades under OTP mailbox semantics.
+summary: muro lower --from beam lowers compiled Erlang gen_server and Elixir GenServer modules from Core Erlang into Muro terms and checks bounded client interleavings, handle_info, timers, several servers, and quiescent code_change/3 hot upgrades under OTP mailbox semantics.
 ---
 
 # BEAM lowering
 
-`muro lower --from beam` reads compiled `.beam` files (Erlang `gen_server` or Elixir `GenServer`) as Core Erlang, lowers their pure state-transition callbacks into Muro terms, checks the lowered book with `Muro.Check.check_sig/2`, and checks every bounded interleaving of a client-behaviour spec (and optional hot code upgrade via `code_change/3`) under OTP mailbox semantics.
+`muro lower --from beam` reads compiled `.beam` files (Erlang `gen_server` or Elixir `GenServer`) as Core Erlang, lowers their callbacks into Muro terms, checks the lowered book with `Muro.Check.check_sig/2`, and checks every bounded interleaving of a client-behaviour spec (and optional hot code upgrade via `code_change/3`) under OTP mailbox semantics. Sends, casts, `send_after` timers, and `GenServer.call` from inside a callback are data returned by the lowered term. The explorer applies them. A single pure server still explores as before. Several named servers, `handle_info/2`, and timers use the same mailbox rules across processes.
 
 ```
 muro lower --from beam FILE.beam ... --spec SPEC.exs [--check] [--fuel N] [--max-states N]
@@ -32,7 +32,7 @@ This single Core Erlang path handles both Erlang (`erl_abstract_code`, compiled 
 - **Desugared control flow:** Erlang macros, `if`, non-linear patterns, variable-exporting `case`, and Elixir macros (`use GenServer`, `defstruct`, pipes, `if`, `cond`, `and`, `or`, `&&`, `||`, `!`) are already lowered into Core Erlang `case`, `let`, `seq`, `values`, `call`, and `apply` forms before `core_v1` is read.
 - **Erlang records:** a tuple record (`-record(st, {stock = 0}).`) is a tagged tuple. A constructor such as `#st{stock = N}` fills omitted fields from the record defaults and is that tuple. A record pattern in a clause head or in `case` is a tuple pattern: a failed head is `function_clause` or the next clause, and a `case` with no catch-all is `case_clause`. A field read (`S#st.stock`) and a record update (`S#st{stock = V}`, one field or several) are a `case` on that tuple. The update writes each field with `setelement`. The compiler-generated fallback is `primop 'match_fail'({'badrecord', S})`, accepted like the other `match_fail` tags and lowered to `b_err "badrecord"` (BEAM raises `{:badrecord, Term}`). A `match_fail` tagged `badrecord` that is not that compiler-generated clause is refused with `Erlang record field access or update (badrecord) is not supported`. `is_record/2` and `is_record/3` of a known tuple record lower to `erlang:is_record/3` with the tuple size, or stay as `erlang:is_record/2` or `/3` when the tag or the size is not a literal the compiler can rewrite. An integer size is true when the term is a tuple of that size whose first element is the tag. A size of `0` or less is false. A tag that is not an atom, or a size that is neither an integer nor an atom, is `badarg`. An atom size is the native-record test and is false for every term this front builds. A guard `is_record` that the compiler turns into a tuple pattern is that pattern. `#st.stock` used as an index is the integer field position (`element/2` with no record check). A native record (`-record #st{stock = 0}.`) is not a tuple. Construction and update are Core Erlang `record` forms, a field read is primop `record_field`, a pattern is a `record` pattern, and a native update is wrapped in `erlang:is_record/1` and primop `is_native_record`. Those are refused with a message that names native records. See #549.
 - **Source locations (`file:line`):** Core Erlang annotations carry `{:file, File}`, line numbers (`N`, `{N, Col}`, `{:line, N}`), and line comments (`"%% Line N"` when present). The front resolves the current source file from the nearest `{:file, _}` annotation (falling back to the module's `'file'` attribute) and carries `file:line` into the clause table, refusals, and counterexample traces.
-- **Skipping `use GenServer` defaults:** Elixir's `use GenServer` injects default implementations for `child_spec/1`, `code_change/3`, `terminate/2`, `handle_info/2`, `handle_cast/2`, and `handle_call/3` whose `c_fun` definition carries `{:file, ".../lib/elixir/lib/gen_server.ex"}` in its Core annotations (the Elixir standard-library source, or the installed `GenServer` source path), and injects a default `init/1` marked `:compiler_generated`. User-defined callbacks carry the user's own source file without `:compiler_generated`. A user file whose path ends in `lib/gen_server.ex` is not that standard-library file, so its `handle_call/3`, `handle_cast/2`, and `handle_info/2` are kept. The front skips injected boilerplate defaults in single-module lowering (and lowers `use GenServer`'s default `code_change/3` `{:ok, state}` when that module is an upgrade target without a user-defined `code_change/3`) while refusing any user-defined `handle_info/2`, `terminate/2`, `handle_continue/2`, or `format_status/1,2` in both `.erl` and `.ex` modules.
+- **Skipping `use GenServer` defaults:** Elixir's `use GenServer` injects default implementations for `child_spec/1`, `code_change/3`, `terminate/2`, `handle_info/2`, `handle_cast/2`, and `handle_call/3` whose `c_fun` definition carries `{:file, ".../lib/elixir/lib/gen_server.ex"}` in its Core annotations (the Elixir standard-library source, or the installed `GenServer` source path), and injects a default `init/1` marked `:compiler_generated`. User-defined callbacks carry the user's own source file without `:compiler_generated`. A user file whose path ends in `lib/gen_server.ex` is not that standard-library file, so its `handle_call/3`, `handle_cast/2`, and `handle_info/2` are kept. The front skips injected boilerplate defaults in single-module lowering (and lowers `use GenServer`'s default `code_change/3` `{:ok, state}` when that module is an upgrade target without a user-defined `code_change/3`) while refusing any user-defined `terminate/2`, `handle_continue/2`, or `format_status/1,2` in both `.erl` and `.ex` modules. A user-defined `handle_info/2` is kept and checked. The injected default `handle_info/2` is still skipped, and a message delivered to a server with no user `handle_info/2` is a violation (`no handle_info/2`), not a silent noreply.
 
 ## ELTE Core Erlang Formalization mapping
 
@@ -91,16 +91,17 @@ Any construct outside the subset below is refused before lowering or exploration
 
 ### Module and callbacks
 
-- Required: `init/1`, plus at least one of `handle_call/3` or `handle_cast/2`. Optional: exported `code_change/3` (required on an upgrade target; Elixir `use GenServer` supplies a default `{:ok, state}` when `code_change/3` is not overridden, whereas an Erlang `gen_server` upgrade target must export `code_change/3`).
+- Required: `init/1`, plus at least one of `handle_call/3` or `handle_cast/2`. Optional: user `handle_info/2`, and exported `code_change/3` (required on an upgrade target; Elixir `use GenServer` supplies a default `{:ok, state}` when `code_change/3` is not overridden, whereas an Erlang `gen_server` upgrade target must export `code_change/3`).
 - Return shapes (validated statically across every tail path, including `let`, `seq`, branches of `case`, and tail calls into local helpers):
   - `init/1` must return `{ok, State}`.
-  - `handle_call/3` must return `{reply, Reply, State}`.
-  - `handle_cast/2` must return `{noreply, State}`.
+  - `handle_call/3` may return `{reply, Reply, State}`, `{reply, Reply, State, Timeout}`, `{stop, Reason, Reply, State}`, or `{stop, Reason, State}`. `{noreply, ...}` from `handle_call/3` is refused. `{stop, Reason, State}` (no reply) is a violation when that call runs.
+  - `handle_cast/2` and `handle_info/2` may return `{noreply, State}`, `{noreply, State, Timeout}`, or `{stop, Reason, State}`.
   - `code_change/3` (when defined) must return `{ok, State}`.
-  - Any other return shape (such as `ignore`, `{stop, ...}`, `{error, Reason}` from `code_change/3`, `{noreply, State}` from `handle_call/3`, timeout tuples `{reply, R, S, Timeout}`, or `{continue, ...}`) is refused.
+  - Any other return shape (such as `ignore`, `{error, Reason}` from `code_change/3`, or `{continue, ...}`) is refused.
+  - `Timeout` is an integer `>= 0` (armed only while that server's mailbox is empty; `0` is included), `infinity`, or `hibernate`. A negative integer is a violation (`negative timeout`). Any other timeout term is a violation (`unsupported timeout ...`). `infinity` and `hibernate` do not arm a timeout. `:hibernate` does not deliver `:timeout`. The integer's magnitude is not a clock: the timeout may be the next thing that runs whenever the mailbox is empty.
 - The `From` argument of `handle_call/3` may only be an unused variable. Destructuring `From` or referencing it free in any guard, pattern, or body expression (including `gen_server:reply/2` or returning `From`) is refused.
-- User-defined `handle_info/2`, `handle_continue/2`, `terminate/2`, `format_status/1`, and `format_status/2` are refused.
-- Local helper functions in the same module that are transitively called via `apply 'f'/n(...)` by `init/1`, `handle_call/3`, `handle_cast/2`, or `code_change/3` are validated and lowered into the Muro book. Unreachable non-callback functions (such as `start_link/1`, `__info__/1`, `__struct__/0,1`, `module_info/0,1`) are ignored.
+- User-defined `handle_continue/2`, `terminate/2`, `format_status/1`, and `format_status/2` are refused.
+- Local helper functions in the same module that are transitively called via `apply 'f'/n(...)` by `init/1`, `handle_call/3`, `handle_cast/2`, `handle_info/2`, or `code_change/3` are validated and lowered into the Muro book. Unreachable non-callback functions (such as `start_link/1`, `__info__/1`, `__struct__/0,1`, `module_info/0,1`) are ignored. A helper that performs a `GenServer.call` is inlined when it is not recursive. `GenServer.call/2` inside a recursive local helper is refused. Effectful helpers must stay structurally recursive in the same way as pure helpers. Effects and `GenServer.call/2` inside a guard are refused. `GenServer.call/2` inside `init/1` is refused.
 
 ### Data
 
@@ -137,7 +138,15 @@ OTP's Core compiler and Elixir's compiler emit specific compiler-generated shape
   - `:maps`: `get`/2, `get`/3, `put`/3, `is_key`/2, `remove`/2, `size`/1.
   - `Map` (`Elixir.Map`): `get`/2, `get`/3, `put`/3, `has_key?`/2, `delete`/2.
 
-Everything else (`erlang:'!'/2`, `receive` / `letrec` receive loops, `spawn*`, `monitor`, `link`, `ets:*`, `gen_server:*`, `GenServer.*`, `IO.*`, process dictionary `put`/`get`/`erase`, `try`/`catch` in expressions, `fun`, comprehensions / `letrec`, arbitrary `primop`, dynamic or higher-order calls, and any other remote call) is refused.
+Effects, returned as data and applied by the explorer (not executed while the callback runs):
+
+- `gen_server:cast/2` and `GenServer.cast/2`.
+- `gen_server:call/2` and `GenServer.call/2`. `call/3` is accepted only when the timeout argument is the literal atom `infinity`. A finite client timeout is refused (`GenServer.call/3 timeout is not supported`).
+- `erlang:'!'/2`, `erlang:send/2`, and `send/2`. `send/3` options are refused.
+- `erlang:send_after/3` (time, destination, message) and `Process.send_after/3` (destination, message, time). `send_after/4` options are refused. The time expression is evaluated. A negative time is `negative timeout`. Any other non-integer time is `unsupported timeout`. The return value is modeled as `:ok` rather than a timer reference. The magnitude is ignored: the message may arrive at any later explored point, and it is delivered before a run counts as complete.
+- `erlang:self/0`, lowered as a pid token `{:muro_pid, Name}` for the server that is running the callback. On a one-server spec the name is the module atom.
+
+A cast or send to a name or pid that is not one of the spec's servers is a violation (`no server registered as ...`). Aimed at a server listed later in `servers:` that has not started yet during an earlier server's `init/1`, it is `server NAME has not started`. The same operation aimed at a server that has already stopped is `server NAME is down`. A cast or info that was already in the mailbox when the server stopped is discarded, not that error. `erlang:monitor/2`, `demonitor`, `link`, `unlink`, `receive`, `spawn`, ETS, I/O, the process dictionary, `try`/`catch` in expressions, `fun`, comprehensions / `letrec`, arbitrary `primop`, dynamic or higher-order calls, and any other remote call are refused.
 
 ## Refusal format
 
@@ -149,10 +158,10 @@ Every refusal names the source location, module, function/arity, and construct:
 
 Examples:
 
-- `refuse_handle_info.erl:14: refuse_handle_info:handle_info/2: callback handle_info/2 is not supported (only init/1, handle_call/3, handle_cast/2, and code_change/3 are supported)`
 - `refuse_ets.erl:9: refuse_ets:handle_call/3: ETS call ets:lookup/2 is not supported`
 - `refuse_from.erl:9: refuse_from:handle_call/3: use of From argument (From) in handle_call/3 is not supported`
-- `refuse_return_shape.erl:9: refuse_return_shape:handle_call/3: unsupported handle_call/3 return shape {:reply, :ok, S, 5000} (expected {reply, Reply, State})`
+- `refuse_return_shape.erl:9: refuse_return_shape:handle_call/3: unsupported handle_call/3 return shape {:continue, S} (expected {reply, Reply, State}, {reply, Reply, State, Timeout}, {stop, Reason, Reply, State}, or {stop, Reason, State})`
+- `refuse_send.erl:9: refuse_send:handle_call/3: erlang:send/3 options are not supported`
 
 ## Lowering to Muro
 
@@ -173,13 +182,15 @@ data BVal : Type where
 
 data BStep : Type where
   b_step : Π (+ clause : Nat) → Π (+ val : BVal) → BStep
+  b_step_fx : Π (+ clause : Nat) → Π (+ val : BVal) → Π (+ fx : BVal) → BStep
+  b_suspend : Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ target : BVal) → Π (+ msg : BVal) → Π (+ cont : Nat) → Π (+ locals : BVal) → BStep
 ```
 
 - Integers use Muro's `I64` word type. Arithmetic uses checked operations (`addc`, `subc`, `mulc`, `divi`, `remi`); signed 64-bit overflow returns `b_err "overflow"` and division by zero or `INT64_MIN div -1` returns `b_err "badarith"`, rather than wrapping silently.
 - Atoms use `String` with `strEq` and a `bytesFold` lexicographical comparison (`b_str_cmp`), covering arbitrary Erlang and Elixir atom spellings including module names.
 - Maps are stored as canonical `b_kv` chains sorted in Erlang term order (`number < atom < tuple < map < nil < list`, with equal-size tuples compared elementwise and equal-size maps compared by keys then values). Canonical ordering makes map equality structural and gives every state a unique representation for visited-state caching.
 - Strict evaluation and error propagation go through `b_bind`. Guard error traps (`try ... catch -> 'false'`) use `b_catch_false`. Guard exceptions other than signed overflow yield `b_atom "false"`. `b_err "overflow"` propagates out of the guard. Pattern-match fallbacks use continuation thunks (`b_try_val` and `b_try_step`) so multi-clause functions stay linear in term size while preserving Muro's structural recursion check for recursive local helpers.
-- Each lowered callback (`beam_init`, `beam_handle_call`, `beam_handle_cast`, and optional `beam_code_change` of arity 3 taking `old_vsn`, `state`, and `extra`) returns `b_step clause_index result_val`. `Muro.Beam.Lower` keeps a table mapping `{callback, clause_index}` to `{module, arity, file, line, col}`. When `Muro.Check.normalize/3` reduces a transition, the returned `clause_index` identifies the exact source clause that fired.
+- Each lowered callback (`beam_init`, `beam_handle_call`, `beam_handle_cast`, optional `beam_handle_info`, and optional `beam_code_change`) returns a `BStep`. A pure callback is `b_step`. A callback that sends, casts, or arms a timer is `b_step_fx` with those effects as a list of tuples. A `GenServer.call` inside a callback is `b_suspend` plus a continuation `beam_cont_N` that resumes when the reply is known. The callback itself stays pure: `Muro.Check.normalize/3` does not deliver messages. `Muro.Beam.Lower` keeps a table mapping `{callback, clause_index}` to `{module, arity, file, line, col}`. The returned `clause_index` identifies the source clause that fired.
 - `--print-muro` writes the complete lowered book for a single target module (with clause-to-`file:line` header comments, including `beam_code_change` when the module defines `code_change/3`) as valid Muro source that parses back with `Muro.Parser.parse/1` and passes `Muro.Check.check_sig/2`. `--print-muro` does not combine with `--to`.
 
 ## Client spec format
@@ -219,14 +230,18 @@ Fields:
 
 - `module` (optional when one `.beam` file is passed; required to select one module when several `.beam` files are passed): module atom or Elixir module alias.
 - `init` (required): literal argument passed to `init/1`.
+- `servers` (optional): keyword list or map of named servers, in source order. Each value is `%{module: Module, init: Arg}`. This replaces top-level `module` and `init` (`spec cannot set both :servers and :module`). The same module may be started under two names. Init runs in source order. With `servers`, every client step names its server. The invariant and `ensures` receive a map `%{name => state}`.
 - `clients` (required): non-empty list of `{name, steps}` entries (or plain `[steps]` lists, named `client_1`, `client_2`, ...). Each step is one of:
-  - `{:call, msg}` or `{:call, msg, expect: pattern}`: synchronous call with literal `msg`; optional `expect:` pattern checked against the reply.
-  - `{:cast, msg}`: asynchronous cast with literal `msg`.
+  - `{:call, msg}` or `{:call, msg, expect: pattern}`: synchronous call to the only server. With `servers`, this form is an error (`name the server`).
+  - `{:call, server, msg}` or `{:call, server, msg, expect: pattern}`: the same, addressed to a started name.
+  - `{:cast, msg}` and `{:cast, server, msg}`: asynchronous cast.
+  - `{:info, msg}` and `{:info, server, msg}`: a raw message, delivered to `handle_info/2` (not wrapped as a call or cast).
   - `{:branch, left_steps, right_steps}`: nondeterministic choice; the explorer searches both branches.
   - `{:if_reply, pattern, then_steps, else_steps}`: branch based on whether the most recent call's reply matches `pattern`.
   - `{:case_reply, [{pattern, steps}, ...]}`: multi-way branch based on whether the most recent call's reply matches each pattern; first matching pattern wins, and an unmatched reply is a violation.
-- `invariant` (optional): 1-argument pure predicate `fn state -> ... end` over the server state, checked after `init/1` and after every callback (overridden after a hot upgrade by `upgrade.invariant` when given).
-- `ensures` (optional): 1-argument pure predicate `fn state -> ... end` checked at the end of every complete run (empty mailbox and all clients finished).
+  - `[]` is a keyword list, so `{:call, server, []}` is an unaddressed call whose message is `server` and whose options are empty. An addressed call with an empty message is `{:call, server, [], opts}`.
+- `invariant` (optional): 1-argument pure predicate `fn state -> ... end` over the server state (or over the `%{name => state}` map when `servers` is set), checked after `init/1` and after every callback that finishes (overridden after a hot upgrade by `upgrade.invariant` when given). It is not checked in the middle of a callback that is blocked on `GenServer.call`.
+- `ensures` (optional): 1-argument pure predicate `fn state -> ... end` checked at the end of every complete run (empty mailboxes, no pending timer, no armed timeout, every server ready or stopped, and all clients finished). A pending `send_after` is delivered before the run is complete, so `ensures` does not see the state from before that timer.
 - `upgrade` (optional): map literal configuring an OTP hot code upgrade (`sys:suspend` → `sys:change_code` → `sys:resume`) when `--to V2.beam` is passed (or when multiple `.beam` files with distinct module names are passed and `upgrade.module` selects the target):
   - `module` (optional): expected target module atom or Elixir module alias. Selects the target module among positional `.beam` files when `--to` is omitted; when `--to V2.beam` is passed, `V2.beam` may share `v1`'s module name (the standard OTP release upgrade layout) or carry a distinct module name matching `upgrade.module`.
   - `old_vsn` (optional, default `:undefined`): literal passed as `OldVsn` to `code_change(OldVsn, State, Extra)` (including `{:down, vsn}` tuples for downgrades).
@@ -235,7 +250,28 @@ Fields:
   - `invariant` (optional): 1-argument pure predicate `fn new_state -> ... end` checked immediately after `code_change/3` and after every subsequent `v2` callback when `v2` changes the state representation (falls back to top-level `invariant` when omitted).
   - `ensures` (optional): 1-argument pure predicate `fn final_v2_state -> ... end` checked at complete upgraded runs (falls back to top-level `ensures` when omitted; top-level `ensures`, when set, is checked on complete pre-upgrade runs as well).
 
+Several servers:
+
+```elixir
+%{
+  servers: [
+    inventory: %{module: Muro.BeamFixtures.Inventory, init: 1},
+    o1: %{module: Muro.BeamFixtures.Picker, init: :inventory},
+    o2: %{module: Muro.BeamFixtures.Picker, init: :inventory}
+  ],
+  clients: [
+    c1: [{:cast, :o1, {:buy, 1}}],
+    c2: [{:cast, :o2, {:buy, 1}}]
+  ],
+  invariant: fn st -> st.inventory >= 0 end
+}
+```
+
+`GenServer.call`, `GenServer.cast`, and `send` inside a callback use a registered name or a pid previously stored in state (`{:muro_pid, name}`). A call blocks the caller until the reply, and the reply is its own transition, so two servers can both observe the same stock before either one reserves it.
+
 ## Explorer semantics
+
+A one-server module whose callbacks are pure `init` / `handle_call` / `handle_cast` (no `handle_info`, no send, no timer, no timeout or stop tuple) stays on `Muro.Beam.Explorer`. Anything else, and every `servers:` spec, is `Muro.Beam.World`. Hot upgrade is refused together with `handle_info`, timers, timeouts, effects, or several servers.
 
 `Muro.Beam.Explorer` performs a bounded breadth-first search (BFS) over configurations `{server_state, mailbox, clients}`:
 
@@ -251,6 +287,15 @@ Fields:
 - After every callback, any call `expect:` pattern and the `invariant` are checked. At every terminal configuration (empty mailbox and every client finished), `ensures` is checked.
 - Because the search is BFS, the first violation reported is a shortest counterexample schedule. Each step of the trace names the client, the message, the clause taken with its source `file:line`, the reply (or `:noreply`), and the resulting state, ending with the broken invariant, `ensures` condition, `expect` mismatch, or callback error.
 - `--max-states N` (default `100000`) bounds reachable states kept in memory. `--fuel N` (default `20000`) bounds `Muro.Check.check_sig/2` and each `Muro.Check.normalize/3` call. Hitting either bound exits 1 and is never acceptance.
+
+`Muro.Beam.World` uses the same BFS, with one mailbox per server:
+
+- Client `{:info, msg}` and a timer delivery are mailbox messages. The server runs `handle_info/2` when it is ready.
+- `Process.send_after(self(), Msg, Time)` (and the Erlang form) appends a pending timer. At any later point the explorer may move that timer into the destination mailbox. Pending timers are explored before a run is treated as finished. A server that arms the same timer on every `handle_info` can run until `--max-states`. Fixtures that should finish stop arming the timer.
+- An integer timeout on a callback return is enabled only when that server is ready and its mailbox is empty. Queueing a message cancels it. The next receive also clears it. `:hibernate` and `infinity` leave no timeout.
+- Effects of one callback are applied, in order, as part of that transition, before any other process runs. A `GenServer.call` suspends the caller (`status: wait`) and enqueues the call. The continuation runs as its own later transition, so other servers can run in between. A cycle of calls, or any state where every process is blocked and no mailbox can progress, is a violation `deadlock (...)` with a shortest trace naming who waits for whom.
+- `{:stop, Reason, ...}` marks that server down before the invariant check. A cast or info already in its mailbox is discarded. A call left in that mailbox is `server NAME is down`, because the caller is blocked. A later cast, call, send, or info aimed at a server that is already down is the same error. A call that stops without a reply is `server NAME stopped (REASON) without a reply`.
+- The label of a several-server report is the server names (`beam a, b:`). One-server traces keep the previous shape (`c1 call msg -> reply`). Internal calls are lines such as `o1 cast {:buy, 1} calls inventory {:available, 1}` and `inventory call {:available, 1} from o1 -> true`.
 
 ## CLI
 
@@ -268,7 +313,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run:
 
 ```
-Muro v0.29.24
+Muro v0.29.28
 beam stock_ok: holds in 10 reachable states, 12 transitions
 ```
 
@@ -292,21 +337,43 @@ violation: invariant failed: state.stock >= 0
   state: %{stock: -1}
 ```
 
+A call cycle (exits 1):
+
+```
+beam a, b: violation (deadlock (a waits for b; b waits for a))
+explored 4 reachable states, 3 transitions
+counterexample (5 steps):
+  0. a init(:b) [test/fixtures/beam/ping_cycle.erl:5]
+     state: %{a: :b}
+  1. b init(:a) [test/fixtures/beam/ping_cycle.erl:5]
+     state: %{b: :a, a: :b}
+  2. a call :ping calls b :ping [test/fixtures/beam/ping_cycle.erl:8]
+     state: %{b: :a, a: :b}
+  3. b call :ping calls a :ping [test/fixtures/beam/ping_cycle.erl:8]
+     state: %{b: :a, a: :b}
+  4. deadlock (a waits for b; b waits for a)
+violation: deadlock (a waits for b; b waits for a)
+  state: %{b: :a, a: :b}
+```
+
 ## Trust and limits
 
-- **What is checked:** the stated `invariant`, call `expect` patterns, and `ensures` condition, over all interleavings of the given client scripts within `--max-states` and `--fuel`, for the lowered Muro terms under the documented subset semantics.
-- **Elixir model checking, not a proof:** like the temporal and keyed-family searches in [Temporal](temporal.md), this explorer is finite model checking in Elixir. It does not prove safety or liveness for unbounded clients, arbitrary init arguments, or unbounded turns. `agda/Muro/Tower/Control.agda` (`--safe --without-K`) proves separated-authority token non-forgery, zero-IPC handler fusion soundness, and `Always` safety invariant transfer plus capability non-resurrection across quiescent live `code_change` hot-swaps with in-flight FIFO mailboxes and blocked callers over abstract `Sys`/`Span` models (`CoupledSys`, `UpgradeSys`, `upgradeSpan`, `ReservationUpgrade`); it does not model Core Erlang decoding, `Muro.Beam.Lower`, or `Muro.Beam.Explorer`.
-- **Unproved lowering:** the ELTE Core Erlang Formalization is the intended reference semantics, and reading `core_v1` aligns the front end with its Core Erlang syntax, but no proof relates this lowering to ELTE or to BEAM execution yet. The lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's compiled callbacks directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`. A Muro semantics of this subset is [Core Erlang semantics](core-erlang.md). In that model, `lower_agrees` is the checked agreement of the pure expression fragment. The Elixir lowering function is a different definition, and the correspondence with it is stated on that page and is unchecked.
+- **What is checked:** the stated `invariant`, call `expect` patterns, and `ensures` condition, over all interleavings of the given client scripts within `--max-states` and `--fuel`, for the lowered Muro terms under the documented subset semantics. That includes `handle_info/2`, raw `{:info, msg}` steps, `send_after` messages at a nondeterministic later point, integer timeouts while a mailbox is empty, stop returns, and calls and casts between the named servers. It is a finite search, not a proof that every schedule of a real node is safe.
+- **Elixir model checking, not a proof:** like the temporal and keyed-family searches in [Temporal](temporal.md), this explorer is finite model checking in Elixir. It does not prove safety or liveness for unbounded clients, arbitrary init arguments, unbounded turns, or a timer that is armed again on every message. `agda/Muro/Tower/Control.agda` (`--safe --without-K`) proves separated-authority token non-forgery, zero-IPC handler fusion soundness, and `Always` safety invariant transfer plus capability non-resurrection across quiescent live `code_change` hot-swaps with in-flight FIFO mailboxes and blocked callers over abstract `Sys`/`Span` models (`CoupledSys`, `UpgradeSys`, `upgradeSpan`, `ReservationUpgrade`); it does not model Core Erlang decoding, `Muro.Beam.Lower`, `Muro.Beam.Explorer`, or `Muro.Beam.World`.
+- **Unproved lowering:** the ELTE Core Erlang Formalization is the intended reference semantics, and reading `core_v1` aligns the front end with its Core Erlang syntax, but no proof relates this lowering to ELTE or to BEAM execution yet. The lowered Muro book is type-checked by `Muro.Check.check_sig/2`, and ExUnit agreement tests run each fixture's pure callbacks, including pure `handle_info/2`, directly on the BEAM VM and compare replies and states against `Muro.Check.normalize/3`. Callbacks that send, arm a timer, or suspend on `GenServer.call` are not replayed on the VM, because the VM would perform those effects. A Muro semantics of this subset is [Core Erlang semantics](core-erlang.md). In that model, `lower_agrees` is the checked agreement of the pure expression fragment. The Elixir lowering function is a different definition, and the correspondence with it is stated on that page and is unchecked.
 - **Integer width:** BEAM integers (and ELTE's `Integer`) are arbitrary precision; lowered integers are checked signed 64-bit (`I64`). Literals outside `[-2^63, 2^63 - 1]` are refused, and arithmetic overflow yields `b_err "overflow"` rather than silent wraparound.
 
 ## Out of scope (follow-ups)
 
 The following constructs and features are outside this slice and are refused or unimplemented:
 
-- `handle_info/2`, `handle_continue/2`, `terminate/2`, `format_status/1,2`
-- Monitors, links, process crashes, general exceptions (`try`/`catch`/`throw`/`exit` in expressions), and timeouts
-- Spawning processes, `send` (`!`), `receive`, and several servers talking to each other
-- Side effects: ETS, process dictionary, I/O, and remote calls outside the pure allowlist
+- `handle_continue/2`, `terminate/2`, `format_status/1,2`
+- Monitors, links, and `:DOWN` messages. A callback that returns `b_err` is a violation. It does not become an exit that other servers observe.
+- Finite `GenServer.call/3` timeouts (only `infinity` is accepted). Client-side call deadlines are not modeled.
+- `receive`, `spawn`, ETS, process dictionary, I/O, and remote calls outside the allowlist above
+- Hot upgrade combined with `handle_info`, timers, timeout or stop returns, effects, or several servers
+- `GenServer.call/2` inside `init/1`, inside a guard, or inside a recursive local helper
+- Clock time. Timer and timeout integers are not durations. A loop that arms another timer on every message is bounded only by `--max-states`.
 - Floats, binaries/bitstrings, anonymous functions (`fun`), comprehensions / `letrec`, and non-structural recursion
 - Erlang native records (`-record #name{...}`), which are not tagged tuples: construction, update, field access (`record_field`), record patterns, `is_record`/1, and the `is_native_record` / `is_record_accessible` wrappers around a native update (#549)
 - Unbounded clients or turns, and partial-order or symmetry state-space reduction
