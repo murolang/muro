@@ -13,6 +13,10 @@ defmodule Muro.Emit.JS do
   `I64` is a signed bigint and an unsigned word is an unsigned bigint.
   Inside the module, `U8` and `U32` are unsigned `Number` residues,
   while `U64` and `I64` stay unsigned `BigInt` residues.
+  A spec alias is reduced before that boundary, including a spec
+  function, a beta redex, and a constructor field that aliases a data
+  parameter. A global spec spelled like that parameter stays the global
+  spec. A type that does not reduce stays a bigint.
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
@@ -110,6 +114,11 @@ defmodule Muro.Emit.JS do
   @session_kinds ~w(session conform meet endpoint read choreography talk seat link relay)a
 
   @unsigned_words [:u8, :u32, :u64]
+
+  # A layout that small_layout collapsed has no type to substitute.
+  # The name cannot be a source identifier, so reduction does not unfold it.
+  @stuck_ty " muro__stuck"
+  @field_depth_key {__MODULE__, :field_depth}
 
   @refusal_codes ~w(c:unsupported c:machine c:stream c:erased c:session c:host c:lambda)
 
@@ -719,8 +728,10 @@ defmodule Muro.Emit.JS do
 
   # A spec alias is opaque in the IR image. U8 and U32 aliases still have
   # to cross the host boundary as bigint, because the module stores them
-  # as Number. U64, I64, and Nat aliases are already bigint, so they keep
-  # the layout the image gave them.
+  # as Number. The checker's weak-head form resolves those aliases,
+  # including a spec function of any arity and a beta redex. U64, I64,
+  # and Nat aliases are already bigint, so they keep the layout the image
+  # gave them. A type that does not reduce keeps that bigint path.
   defp boundary_parts(fun, book) do
     ir_params = Enum.map(fun.params, &IR.param_lay/1)
 
@@ -861,16 +872,22 @@ defmodule Muro.Emit.JS do
       {:stream, a} ->
         {:ok, strip_ty(a)}
 
-      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
-        {:ok, strip_ty(a)}
-
-      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
-        {:ok, strip_ty(a)}
-
-      _ ->
-        :none
+      other ->
+        case stream_nu_elem(other) do
+          {:ok, a} -> {:ok, strip_ty(a)}
+          :error -> :none
+        end
     end
   end
+
+  # `to_db` writes `Stream A` as the 2-tuple `ν (wk A, 0)`. The binder is
+  # the index. A named `ν` is a 3-tuple whose tail is that binder, as a
+  # var or as a def of the same name. The layout walk, the field walk,
+  # and the declaration walk all read these shapes.
+  defp stream_nu_elem({:nu, {:prod, a, {:var, 0}}}), do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:var, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:def, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem(_), do: :error
 
   defp data_app_view(ty, book, seen) do
     case unfold_app(ty, book, seen) do
@@ -886,7 +903,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp unfold_app(ty, book, seen) do
-    {head, args} = spine(strip_ty(ty), [])
+    {head, args} = spine(strip_ty(boundary_whnf(ty, book)), [])
 
     case strip_ty(head) do
       {:var, name} -> unfold_alias_head(name, args, book, seen)
@@ -921,7 +938,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp expose_ty(ty, book, seen) do
-    case strip_ty(ty) do
+    case strip_ty(boundary_whnf(ty, book)) do
       {:var, name} = var ->
         if MapSet.member?(seen, name) do
           var
@@ -943,8 +960,111 @@ defmodule Muro.Emit.JS do
   # Layout of a type, keeping only structure that can hold a U8 or U32.
   # A data name is not walked here. The caller's seen set does that, so
   # an alias of a data type cannot loop back through its own fields.
+  # `Muro.Check.reduce/3` is the checker's weak-head form (`:all` unfolds
+  # spec definitions). The boundary agrees with that form: a spec function
+  # of any arity, a beta redex, and an alias unwrap before the layout is
+  # read. Out of fuel, a term that will not convert, or a book that will
+  # not lower to de Bruijn keeps the original type, which stays on the
+  # bigint path rather than a Number.
+  # A product, a function, a stream, and a word are already weak-head
+  # forms. Reducing them spends a walk over the book and does not change
+  # the constructor. Their parts are reduced when the layout reads them.
+  # A name, an application, a lambda, and a let still reduce. A term that
+  # does not reduce stays on the bigint path.
+  defp boundary_whnf(ty, book) do
+    if needs_whnf?(strip_ty(ty)), do: boundary_whnf_go(ty, book), else: ty
+  end
+
+  defp needs_whnf?({:var, _}), do: true
+  defp needs_whnf?({:def, _}), do: true
+  defp needs_whnf?({:app, _, _}), do: true
+  defp needs_whnf?({:lam, _, _, _, _}), do: true
+  defp needs_whnf?({:plam, _, _}), do: true
+  defp needs_whnf?({:letp, _, _}), do: true
+  defp needs_whnf?({:letp, _, _, _, _}), do: true
+  defp needs_whnf?({:ann, t, _}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?(_), do: false
+
+  defp boundary_whnf_go(ty, book) do
+    case boundary_db(book) do
+      nil ->
+        ty
+
+      {db_book, scope} ->
+        case boundary_db_term(ty, scope) do
+          {:ok, db} ->
+            case Muro.Check.reduce(db_book, db) do
+              {:ok, nf} -> nf
+              {:error, _} -> ty
+            end
+
+          :error ->
+            ty
+        end
+    end
+  end
+
+  # A named term lowers with the book scope. A term that is already de
+  # Bruijn (a previous weak-head result) is reduced as it stands: running
+  # `to_db` again would read a bound index as a definition name.
+  defp boundary_db_term(ty, scope) do
+    ty = strip_ty(ty)
+
+    if db_term?(ty) do
+      {:ok, ty}
+    else
+      case Muro.Ast.to_db(ty, [], scope) do
+        {:ok, db} -> {:ok, db}
+        {:error, _} -> :error
+      end
+    end
+  end
+
+  defp db_term?({:var, i}) when is_integer(i), do: true
+  defp db_term?({:var, name}) when is_binary(name), do: false
+  defp db_term?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.all?(&db_term?/1)
+  defp db_term?(t) when is_list(t), do: Enum.all?(t, &db_term?/1)
+  defp db_term?(t) when is_atom(t) or is_integer(t) or is_binary(t), do: true
+  defp db_term?(_), do: false
+
+  # The same book term is the whole render. A pin match is then a
+  # pointer check. Hashing the book on every type walked the file again.
+  defp boundary_db(book) do
+    key = {__MODULE__, :boundary_db}
+
+    case Process.get(key) do
+      {cached_book, cached} when cached_book == book ->
+        cached
+
+      _ ->
+        cached =
+          case Muro.Ast.book_to_db(book) do
+            {:ok, db} -> {db, Muro.Ast.book_scope(book)}
+            {:error, _} -> nil
+          end
+
+        Process.put(key, {book, cached})
+        cached
+    end
+  end
+
   defp small_layout(ty, book, seen) do
-    case strip_ty(ty) do
+    small_layout_form(boundary_whnf(ty, book), book, seen)
+  end
+
+  defp small_layout_form(ty, book, seen) do
+    ty = strip_ty(ty)
+
+    case stream_nu_elem(ty) do
+      {:ok, a} -> join_stream(small_layout(a, book, seen))
+      :error -> small_layout_head(ty, book, seen)
+    end
+  end
+
+  defp small_layout_head(ty, book, seen) do
+    case ty do
       {:word, {:ty, k}, []} when k in [:u8, :u32] ->
         k
 
@@ -967,12 +1087,6 @@ defmodule Muro.Emit.JS do
       {:stream, a} ->
         join_stream(small_layout(a, book, seen))
 
-      {:nu, x, {:prod, a, {:var, y}}} when x == y ->
-        join_stream(small_layout(a, book, seen))
-
-      {:nu, x, {:prod, a, {:def, y}}} when x == y ->
-        join_stream(small_layout(a, book, seen))
-
       {:app, _, _} = app ->
         {head, args} = spine(app, [])
         small_head(head, args, book, seen)
@@ -986,6 +1100,14 @@ defmodule Muro.Emit.JS do
       _ ->
         :opaque
     end
+  end
+
+  # A head the field walk or the declaration walk does not name can still
+  # be a shape `small_layout/3` reads. Use that layout when it carries a
+  # `U8` or `U32`, so a new weak-head form keeps the host boundary.
+  defp small_when_word(book, ty) do
+    lay = small_layout(ty, book, MapSet.new())
+    if has_small?(lay, book), do: lay, else: :opaque
   end
 
   defp small_head(head, args, book, seen) do
@@ -1210,9 +1332,16 @@ defmodule Muro.Emit.JS do
   defp field_applied(book, {:rwt, _, _, t}, args, subst),
     do: field_applied(book, t, args, subst)
 
-  defp field_applied(book, {:var, name}, args, subst), do: field_var(book, name, args, subst)
-  defp field_applied(book, {:def, name}, args, subst), do: field_var(book, name, args, subst)
-  defp field_applied(_book, _head, _args, _subst), do: :opaque
+  defp field_applied(book, {:var, name}, args, subst),
+    do: field_var(book, :var, name, args, subst)
+
+  defp field_applied(book, {:def, name}, args, subst),
+    do: field_var(book, :def, name, args, subst)
+
+  # A redex is an application whose head is a lambda. Reduce it, then
+  # classify. `(λ B → Id B) A` at `U8` is `U8`.
+  defp field_applied(book, head, args, subst),
+    do: reduce_field(book, apply_head(head, args), subst)
 
   defp field_form(_book, :nat, _subst), do: :nat
   defp field_form(_book, :unit, _subst), do: :unit
@@ -1225,8 +1354,8 @@ defmodule Muro.Emit.JS do
   defp field_form(_book, {:word, :bool, []}, _subst), do: :wbool
   defp field_form(_book, {:word, {:optk, k}, []}, _subst), do: {:opt, rough_word(k)}
   defp field_form(book, {:word, :opt, [a]}, subst), do: {:opt, field_lay(book, a, subst)}
-  defp field_form(book, {:var, name}, subst), do: field_var(book, name, [], subst)
-  defp field_form(book, {:def, name}, subst), do: field_var(book, name, [], subst)
+  defp field_form(book, {:var, name}, subst), do: field_var(book, :var, name, [], subst)
+  defp field_form(book, {:def, name}, subst), do: field_var(book, :def, name, [], subst)
   defp field_form(book, {:ann, e, _}, subst), do: field_lay(book, e, subst)
   defp field_form(book, {:rwt, _, _, _, t}, subst), do: field_lay(book, t, subst)
   defp field_form(book, {:rwt, _, _, t}, subst), do: field_lay(book, t, subst)
@@ -1247,32 +1376,205 @@ defmodule Muro.Emit.JS do
 
   defp field_form(book, {:stream, a}, subst), do: {:stream, field_lay(book, a, subst)}
 
-  defp field_form(book, {:nu, x, {:prod, a, {:var, x}}}, subst) do
-    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
-    {:stream, field_lay(book, a, next_subst)}
-  end
-
-  defp field_form(_book, _ty, _subst), do: :opaque
-
-  defp field_var(book, name, args, subst) do
-    case Map.fetch(subst, name) do
-      {:ok, lay} ->
-        if args == [], do: lay, else: :opaque
+  defp field_form(book, ty, subst) do
+    case stream_nu_elem(ty) do
+      {:ok, a} ->
+        {:stream, field_lay(book, a, nu_field_subst(ty, subst))}
 
       :error ->
-        case data_decl(book, name) do
-          nil ->
-            small_name(name, args, book, MapSet.new())
+        :opaque
+    end
+  end
 
-          _d ->
-            if args == [] do
-              {:data, name}
-            else
-              {:data, name, Enum.map(args, &field_lay(book, &1, subst))}
-            end
+  # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
+  # no such name: its element is already weakened.
+  defp nu_field_subst({:nu, x, _body}, subst) when is_binary(x), do: Map.delete(subst, x)
+  defp nu_field_subst(_ty, subst), do: subst
+
+  # A named var in `subst` is the data parameter. A `{:def, name}` is
+  # still here after that parameter was substituted, so it is the global
+  # spec of the same spelling. Unfold the global. A name that reduction
+  # leaves neutral still uses `subst` (`stuck_param/2`).
+  defp field_var(book, :var, name, [], subst) do
+    case Map.fetch(subst, name) do
+      {:ok, lay} -> lay
+      :error -> field_global(book, :var, name, [], subst)
+    end
+  end
+
+  defp field_var(book, :var, name, args, subst) do
+    case Map.fetch(subst, name) do
+      {:ok, _lay} -> reduce_field(book, apply_head({:var, name}, args), subst)
+      :error -> field_global(book, :var, name, args, subst)
+    end
+  end
+
+  defp field_var(book, :def, name, args, subst),
+    do: field_global(book, :def, name, args, subst)
+
+  defp field_global(book, kind, name, args, subst) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_field(book, apply_head({kind, name}, args), subst)
+
+      _d ->
+        if args == [] do
+          {:data, name}
+        else
+          {:data, name, Enum.map(args, &field_lay(book, &1, subst))}
         end
     end
   end
+
+  # Substitute data parameters, reduce spec aliases and beta redexes,
+  # then classify. `Id A` at `Box U8` is `U8`. A parameter that reduction
+  # leaves in place is the layout from `subst`. A `{:def, name}` left
+  # after substitution is the global spec of that spelling. A term that
+  # does not reduce stays opaque, which keeps the bigint path.
+  #
+  # Substitution runs on the named term only. The weak-head result is de
+  # Bruijn, and `to_db` would read a bound index as a definition name.
+  defp reduce_field(book, ty, subst) do
+    case field_depth_enter() do
+      :overflow ->
+        :opaque
+
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          substituted = if db_term?(ty), do: ty, else: subst_field(ty, subst)
+          reduced = strip_ty(boundary_whnf(substituted, book))
+
+          if canon_ty(reduced) == canon_ty(substituted) do
+            lay = small_layout(substituted, book, MapSet.new())
+            if has_small?(lay, book), do: lay, else: stuck_param(reduced, subst)
+          else
+            # `field_lay` names a parameter inside a shape it knows, including
+            # the 2-tuple `ν` of `Stream`. A head it calls opaque is a shape
+            # `small_layout` may still read, and that layout keeps the
+            # `U8` or `U32` boundary.
+            reveal_reduced(field_lay(book, reduced, subst), reduced, book)
+          end
+        after
+          field_depth_leave()
+        end
+    end
+  end
+
+  defp reveal_reduced(:opaque, ty, book), do: small_when_word(book, ty)
+  defp reveal_reduced(lay, _ty, _book), do: lay
+
+  defp stuck_param(ty, subst) do
+    case spine(strip_ty(ty), []) do
+      {{kind, name}, []} when kind in [:var, :def] and is_binary(name) ->
+        Map.get(subst, name, :opaque)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  defp field_depth_enter do
+    depth = Process.get(@field_depth_key, 0)
+
+    if depth > 200 do
+      :overflow
+    else
+      Process.put(@field_depth_key, depth + 1)
+      :ok
+    end
+  end
+
+  defp field_depth_leave do
+    Process.put(@field_depth_key, max(Process.get(@field_depth_key, 1) - 1, 0))
+  end
+
+  defp subst_field(ty, subst) when map_size(subst) == 0, do: ty
+  defp subst_field({:var, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
+
+  # A def survived parameter substitution. It is the global spec, even
+  # when the data parameter uses the same spelling. Leave it for reduction.
+  defp subst_field({:def, _name} = t, _subst), do: t
+
+  defp subst_field({:pi, q, a, x, b}, subst) do
+    {:pi, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:lam, q, a, x, b}, subst) do
+    {:lam, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:plam, x, b}, subst) do
+    {:plam, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:nu, x, b}, subst) do
+    {:nu, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:letp, e, a, b, t}, subst) do
+    next = subst |> drop_binder(a) |> drop_binder(b)
+    {:letp, subst_field(e, subst), a, b, subst_field(t, next)}
+  end
+
+  defp subst_field(t, subst) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst_field(&1, subst)) |> List.to_tuple()
+  end
+
+  defp subst_field(t, subst) when is_list(t), do: Enum.map(t, &subst_field(&1, subst))
+  defp subst_field(t, _subst), do: t
+
+  defp subst_name(t, name, subst) do
+    case Map.fetch(subst, name) do
+      # The original name would lower to the same def as a global spec.
+      # A stuck marker cannot, and it stays off the `U8` and `U32` path.
+      {:ok, :opaque} -> {:var, @stuck_ty}
+      {:ok, lay} -> lay_term(lay)
+      :error -> t
+    end
+  end
+
+  defp drop_binder(subst, x) when is_binary(x), do: Map.delete(subst, x)
+  defp drop_binder(subst, _x), do: subst
+
+  # Rebuild a type term from a layout so reduction sees the instantiated
+  # parameter. `:opaque` has no type. A stuck name keeps that component
+  # off the `U8` and `U32` path.
+  defp lay_term(:u8), do: {:word, {:ty, :u8}, []}
+  defp lay_term(:u32), do: {:word, {:ty, :u32}, []}
+  defp lay_term(:u64), do: {:word, {:ty, :u64}, []}
+  defp lay_term(:i64), do: :i64
+  defp lay_term(:nat), do: :nat
+  defp lay_term(:unit), do: :unit
+  defp lay_term(:string), do: :string
+  defp lay_term(:bytes), do: :bytes
+  defp lay_term(:slice), do: :slice
+  defp lay_term(:wbool), do: {:word, :bool, []}
+  defp lay_term({:data, "Atom"}), do: :atom
+  defp lay_term({:opt, k}) when k in [:u8, :u32, :u64, :i64], do: {:word, {:optk, k}, []}
+  defp lay_term({:opt, a}), do: {:word, :opt, [lay_term(a)]}
+  defp lay_term({:pair, a, b}), do: {:prod, lay_term(a), lay_term(b)}
+  defp lay_term({:fn, a, b}), do: {:pi, :many, lay_term(a), nil, lay_term(b)}
+  defp lay_term({:stream, a}), do: {:stream, lay_term(a)}
+  defp lay_term({:data, name}) when is_binary(name), do: {:var, name}
+
+  defp lay_term({:data, name, args}) when is_binary(name) and is_list(args) do
+    apply_head({:var, name}, Enum.map(args, &lay_term/1))
+  end
+
+  defp lay_term({:tyvar, name}) when is_binary(name), do: {:var, name}
+  defp lay_term(:opaque), do: {:var, @stuck_ty}
+  defp lay_term(_lay), do: {:var, @stuck_ty}
+
+  defp canon_ty({:var, n}), do: {:nm, n}
+  defp canon_ty({:def, n}), do: {:nm, n}
+
+  defp canon_ty(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&canon_ty/1) |> List.to_tuple()
+  end
+
+  defp canon_ty(t) when is_list(t), do: Enum.map(t, &canon_ty/1)
+  defp canon_ty(t), do: t
 
   defp build_conv_helpers(funs, book, used) do
     acc0 = {%{}, [], used, 0, 0}
@@ -2194,10 +2496,24 @@ defmodule Muro.Emit.JS do
   defp conv_expr(js, :i64, :in, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
   defp conv_expr(js, :i64, :out, :full, _convs, _book, _d), do: "BigInt.asIntN(64, #{js})"
   defp conv_expr(js, :u64, _dir, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
-  defp conv_expr(js, :u8, :in, _mode, _convs, _book, _d), do: "Number(BigInt.asUintN(8, #{js}))"
-  defp conv_expr(js, :u8, :out, _mode, _convs, _book, _d), do: "BigInt((#{js}) & 255)"
-  defp conv_expr(js, :u32, :in, _mode, _convs, _book, _d), do: "Number(BigInt.asUintN(32, #{js}))"
-  defp conv_expr(js, :u32, :out, _mode, _convs, _book, _d), do: "BigInt((#{js}) >>> 0)"
+  # A host bigint and an in-module Number both have to mask. The input
+  # and the output of one U8 or U32 are the same residue either way, so a
+  # wrapper that sees the other representation still pairs with its partner.
+  defp conv_expr(js, :u8, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(8, #{js})) : ((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u8, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(8, #{js}) : BigInt((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u32, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(32, #{js})) : ((#{js}) >>> 0))"
+  end
+
+  defp conv_expr(js, :u32, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(32, #{js}) : BigInt((#{js}) >>> 0))"
+  end
 
   defp conv_expr(js, {:opt, inner}, dir, mode, convs, book, d) do
     if converts_mode?(inner, mode, book) do
@@ -4101,6 +4417,8 @@ defmodule Muro.Emit.JS do
   defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
   defp spine(head, acc), do: {head, acc}
 
+  defp apply_head(head, args), do: Enum.reduce(args, head, fn a, f -> {:app, f, a} end)
+
   defp rough_applied(book, {:ann, e, _}, args, tparams), do: rough_applied(book, e, args, tparams)
 
   defp rough_applied(book, {:rwt, _, _, _, t}, args, tparams),
@@ -4109,9 +4427,15 @@ defmodule Muro.Emit.JS do
   defp rough_applied(book, {:rwt, _, _, t}, args, tparams),
     do: rough_applied(book, t, args, tparams)
 
-  defp rough_applied(book, {:var, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(book, {:def, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(_book, _head, _args, _tparams), do: :opaque
+  defp rough_applied(book, {:var, name}, args, tparams),
+    do: var_lay(book, :var, name, args, tparams)
+
+  defp rough_applied(book, {:def, name}, args, tparams),
+    do: var_lay(book, :def, name, args, tparams)
+
+  defp rough_applied(book, head, args, tparams) do
+    reduce_decl(book, apply_head(head, args), tparams)
+  end
 
   defp rough_form(_book, :nat, _tparams), do: :nat
   defp rough_form(_book, :unit, _tparams), do: :unit
@@ -4127,8 +4451,8 @@ defmodule Muro.Emit.JS do
 
   defp rough_form(book, {:word, :opt, [a]}, tparams), do: {:opt, rough_lay(book, a, tparams)}
 
-  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, name, [], tparams)
-  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, name, [], tparams)
+  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, :var, name, [], tparams)
+  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, :def, name, [], tparams)
   defp rough_form(book, {:ann, e, _}, tparams), do: rough_lay(book, e, tparams)
   defp rough_form(book, {:rwt, _, _, _, t}, tparams), do: rough_lay(book, t, tparams)
   defp rough_form(book, {:rwt, _, _, t}, tparams), do: rough_lay(book, t, tparams)
@@ -4144,27 +4468,211 @@ defmodule Muro.Emit.JS do
   end
 
   defp rough_form(book, {:stream, a}, tparams), do: {:stream, rough_lay(book, a, tparams)}
-  defp rough_form(_book, _ty, _tparams), do: :opaque
+
+  defp rough_form(book, ty, tparams) do
+    case stream_nu_elem(ty) do
+      {:ok, a} -> {:stream, rough_lay(book, a, tparams)}
+      :error -> :opaque
+    end
+  end
 
   # A sort-Type parameter stays its name. An index is not a parameter:
-  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`.
-  defp var_lay(book, name, args, tparams) do
-    cond do
-      args == [] and MapSet.member?(tparams, name) ->
-        {:tyvar, name}
+  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
+  # of a parameter is reduced first, so `Id A` is that parameter.
+  # A `{:def, name}` is a global spec. Reduction marks the parameter
+  # first, so a def that shares the parameter's spelling is not that
+  # parameter.
+  defp var_lay(book, :var, name, [], tparams) do
+    if MapSet.member?(tparams, name),
+      do: {:tyvar, name},
+      else: decl_global(book, :var, name, [], tparams)
+  end
 
-      MapSet.member?(tparams, name) ->
+  defp var_lay(book, :var, name, args, tparams) do
+    if MapSet.member?(tparams, name) do
+      reduce_decl(book, apply_head({:var, name}, args), tparams)
+    else
+      decl_global(book, :var, name, args, tparams)
+    end
+  end
+
+  defp var_lay(book, :def, name, args, tparams),
+    do: decl_global(book, :def, name, args, tparams)
+
+  defp decl_global(book, kind, name, args, tparams) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_decl(book, apply_head({kind, name}, args), tparams)
+
+      d ->
+        apply_data(book, d, args, tparams)
+    end
+  end
+
+  # Name the reduced field. `Id A` on `Box A` is the parameter `A`, and
+  # `Id U8` is `U8`. A term that does not reduce keeps a `U8` or `U32`
+  # layout when it has one, and `unknown` otherwise.
+  # The parameter is marked before `to_db`, which would otherwise write
+  # both the parameter and a global spec of the same spelling as `{:def, name}`.
+  defp reduce_decl(book, ty, tparams) do
+    case field_depth_enter() do
+      :overflow ->
         :opaque
 
-      true ->
-        case data_decl(book, name) do
-          nil ->
-            lay = small_name(name, args, book, MapSet.new())
-            if has_small?(lay, book), do: lay, else: :opaque
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          marked = mark_params(ty, tparams)
+          reduced = strip_ty(boundary_whnf(marked, book))
 
-          d ->
-            apply_data(book, d, args, tparams)
+          if canon_ty(reduced) == canon_ty(marked) do
+            lay = small_layout(ty, book, MapSet.new())
+
+            if has_small?(lay, book),
+              do: lay,
+              else: decl_param(unmark_params(reduced, tparams), tparams)
+          else
+            restored = unmark_params(reduced, tparams)
+
+            # Same split as `reduce_field`: a `ν` stream keeps its element,
+            # including a type parameter, and any other opaque weak-head
+            # form falls through to `small_layout`.
+            reveal_reduced(seal_decl(rough_lay(book, restored, tparams), book), restored, book)
+          end
+        after
+          field_depth_leave()
         end
+    end
+  end
+
+  # Not a source spelling. `to_db` keeps it as a def, and reduction does
+  # not unfold it, so it stays distinct from a global spec.
+  @param_mark " muro__param:"
+
+  defp mark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: mark_free(ty, tparams, MapSet.new())
+  end
+
+  defp mark_free({:var, name}, tparams, bound) when is_binary(name) do
+    cond do
+      MapSet.member?(bound, name) -> {:var, name}
+      MapSet.member?(tparams, name) -> {:var, @param_mark <> name}
+      true -> {:var, name}
+    end
+  end
+
+  defp mark_free({:pi, q, a, x, b}, tparams, bound) do
+    {:pi, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:lam, q, a, x, b}, tparams, bound) do
+    {:lam, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:plam, x, b}, tparams, bound) do
+    {:plam, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:nu, x, b}, tparams, bound) when is_binary(x) do
+    {:nu, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:letp, e, a, b, t}, tparams, bound) do
+    next = bound |> bind_mark(a) |> bind_mark(b)
+    {:letp, mark_free(e, tparams, bound), a, b, mark_free(t, tparams, next)}
+  end
+
+  defp mark_free(t, tparams, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&mark_free(&1, tparams, bound)) |> List.to_tuple()
+  end
+
+  defp mark_free(t, tparams, bound) when is_list(t),
+    do: Enum.map(t, &mark_free(&1, tparams, bound))
+
+  defp mark_free(t, _tparams, _bound), do: t
+
+  defp bind_mark(bound, x) when is_binary(x), do: MapSet.put(bound, x)
+  defp bind_mark(bound, _x), do: bound
+
+  defp unmark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: unmark_free(ty, tparams)
+  end
+
+  defp unmark_free({:var, name}, tparams) when is_binary(name),
+    do: restore_mark(:var, name, tparams)
+
+  defp unmark_free({:def, name}, tparams) when is_binary(name),
+    do: restore_mark(:def, name, tparams)
+
+  defp unmark_free(t, tparams) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&unmark_free(&1, tparams)) |> List.to_tuple()
+  end
+
+  defp unmark_free(t, tparams) when is_list(t), do: Enum.map(t, &unmark_free(&1, tparams))
+  defp unmark_free(t, _tparams), do: t
+
+  # A marker is the parameter, whichever head reduction left. Any other
+  # name keeps the head it arrived with, so a global def stays a def.
+  defp restore_mark(kind, name, tparams) do
+    if String.starts_with?(name, @param_mark) do
+      orig = String.replace_prefix(name, @param_mark, "")
+      if MapSet.member?(tparams, orig), do: {:var, orig}, else: {kind, name}
+    else
+      {kind, name}
+    end
+  end
+
+  # A parameter and a `U8` or `U32` are named. `U64`, `I64`, `Nat`, and
+  # `String` stay `unknown`: they are already host bigints, or the
+  # declaration has no name for them. A pair keeps a component that is
+  # named and drops one that is not, so `A × U32` is `Pair<A, U32>`.
+  defp seal_decl(lay, book) do
+    sealed = seal_lay(lay, book)
+    if decl_visible?(sealed, book), do: sealed, else: :opaque
+  end
+
+  defp seal_lay(k, _book) when k in [:nat, :i64, :u64, :string, :unit, :bytes, :slice, :wbool],
+    do: :opaque
+
+  defp seal_lay({:data, "Atom"}, _book), do: :opaque
+  defp seal_lay({:opt, a}, book), do: join_opt(seal_lay(a, book))
+  defp seal_lay({:pair, a, b}, book), do: join_pair(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:fn, a, b}, book), do: join_fn(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:stream, a}, book), do: join_stream(seal_lay(a, book))
+
+  defp seal_lay({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    {:data, name, Enum.map(args, &seal_lay(&1, book))}
+  end
+
+  defp seal_lay(lay, _book), do: lay
+
+  defp decl_visible?(:u8, _book), do: true
+  defp decl_visible?(:u32, _book), do: true
+  defp decl_visible?({:tyvar, name}, _book) when is_binary(name), do: true
+  defp decl_visible?({:opt, a}, book), do: decl_visible?(a, book)
+  defp decl_visible?({:pair, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:fn, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:stream, a}, book), do: decl_visible?(a, book)
+
+  defp decl_visible?({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    Enum.any?(args, &decl_visible?(&1, book)) or data_has_small?(name, args, book, MapSet.new())
+  end
+
+  defp decl_visible?({:data, name}, book) when is_binary(name) do
+    data_has_small?(name, [], book, MapSet.new())
+  end
+
+  defp decl_visible?(_lay, _book), do: false
+
+  # A var in `tparams` is the parameter. A def of that spelling is the
+  # global spec, which reduction would have unfolded when it has a body.
+  defp decl_param(ty, tparams) do
+    case spine(strip_ty(ty), []) do
+      {{:var, name}, []} when is_binary(name) ->
+        if MapSet.member?(tparams, name), do: {:tyvar, name}, else: :opaque
+
+      _ ->
+        :opaque
     end
   end
 

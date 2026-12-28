@@ -244,7 +244,7 @@ function offset__r() {
 }
 export function offset() {
   const muro__ret = offset__r();
-  return BigInt((muro__ret) >>> 0);
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 function prime__r() {
@@ -252,15 +252,15 @@ function prime__r() {
 }
 export function prime() {
   const muro__ret = prime__r();
-  return BigInt((muro__ret) >>> 0);
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 function mix__r(h, b) {
   return ((Math.imul(((((h) ^ (b)) >>> 0)), (prime__r())) >>> 0));
 }
 export function mix(h, b) {
-  const muro__ret = mix__r(Number(BigInt.asUintN(32, h)), Number(BigInt.asUintN(8, b)));
-  return BigInt((muro__ret) >>> 0);
+  const muro__ret = mix__r((typeof (h) === "bigint" ? Number(BigInt.asUintN(32, h)) : ((h) >>> 0)), (typeof (b) === "bigint" ? Number(BigInt.asUintN(8, b)) : ((b) & 255)));
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 function hash__r(s) {
@@ -278,7 +278,7 @@ function hash__r(s) {
 }
 export function hash(s) {
   const muro__ret = hash__r(s);
-  return BigInt((muro__ret) >>> 0);
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 function hashEmpty__r() {
@@ -286,7 +286,7 @@ function hashEmpty__r() {
 }
 export function hashEmpty() {
   const muro__ret = hashEmpty__r();
-  return BigInt((muro__ret) >>> 0);
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 function hashA__r() {
@@ -294,7 +294,7 @@ function hashA__r() {
 }
 export function hashA() {
   const muro__ret = hashA__r();
-  return BigInt((muro__ret) >>> 0);
+  return (typeof (muro__ret) === "bigint" ? BigInt.asUintN(32, muro__ret) : BigInt((muro__ret) >>> 0));
 }
 
 // JavaScript values.
