@@ -11,7 +11,12 @@ defmodule Muro.Emit.JS do
   recursion, including mutual recursion, is a trampoline, so a deep
   `Nat` does not grow the JavaScript stack. At the host boundary an
   `I64` is a signed bigint and an unsigned word is an unsigned bigint.
-  Inside the module, word operations keep the unsigned residue.
+  Inside the module, `U8` and `U32` are unsigned `Number` residues,
+  while `U64` and `I64` stay unsigned `BigInt` residues.
+  A spec alias is reduced before that boundary, including a spec
+  function, a beta redex, and a constructor field that aliases a data
+  parameter. A global spec spelled like that parameter stays the global
+  spec. A type that does not reduce stays a bigint.
 
   A refusal is `c:machine`, `c:stream`, `c:erased`, `c:session`,
   `c:host`, or `c:unsupported`, and it names the definition. When the
@@ -91,11 +96,13 @@ defmodule Muro.Emit.JS do
   @ident ~r/^[A-Za-z_$][A-Za-z0-9_$]*$/
 
   @tags ~w(
-    mod bits half abort suc pred data stream uncons canon
-    res add sub mul band bnot bor bxor eq slt lt le pow2
+    mod half abort suc pred data stream uncons canon
+    res add sub mul band bnot bor bxor eq slt lt le
     shl ashr shr toZ fromZ inRange some none
     cadd csub cmul badDiv negBits absBits div rem
-    of ton cast scrut pair
+    of ton scrut pair
+    shl8 shr8 shl32 shr32 cadd8 cmul8 cadd32 cmul32 csubu divu remu
+    cast8 cast32 cast64
     scat slen seq qstr
     bcat blen beq bsub bget bunc btil baft sbytes qbyt
     bounce go hole ret stack
@@ -104,6 +111,11 @@ defmodule Muro.Emit.JS do
   @session_kinds ~w(session conform meet endpoint read choreography talk seat link relay)a
 
   @unsigned_words [:u8, :u32, :u64]
+
+  # A layout that small_layout collapsed has no type to substitute.
+  # The name cannot be a source identifier, so reduction does not unfold it.
+  @stuck_ty " muro__stuck"
+  @field_depth_key {__MODULE__, :field_depth}
 
   @refusal_codes ~w(c:unsupported c:machine c:stream c:erased c:session c:host c:lambda)
 
@@ -123,8 +135,8 @@ defmodule Muro.Emit.JS do
         opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
         case compile(book, opts) do
-          {:ok, compiled, types, session, codec, native, host} ->
-            mjs = mjs(stem, compiled, session, codec, native, host)
+          {:ok, compiled, types, session, codec, native, host, conv_src} ->
+            mjs = mjs(stem, compiled, session, codec, native, host, conv_src)
             banner = Muro.Emit.F32Refuse.banner(:js, notes)
 
             {:ok, banner <> mjs, dts(compiled, types, book, session, codec, native, host)}
@@ -151,7 +163,7 @@ defmodule Muro.Emit.JS do
 
   defp outline_kept(book, stem) do
     case compile(book, path: stem <> ".muro") do
-      {:ok, compiled, _types, session, codec, native, host} ->
+      {:ok, compiled, _types, session, codec, native, host, _conv_src} ->
         user = Enum.reject(compiled, &generated?/1)
         extra_names = if session, do: Map.values(session.idents), else: []
         extra_clauses = if session, do: session.clauses, else: []
@@ -235,6 +247,10 @@ defmodule Muro.Emit.JS do
           {%{}, used}
         end
 
+      ordered = steps ++ Enum.map(groups, fn {fun, _} -> fun end)
+
+      {conv_map, conv_src, used} = build_conv_helpers(ordered, book, used)
+      conv_names = Map.values(conv_map)
       visible = Name.open(used)
 
       # A library Nat run is one bigint operation, so it is not a
@@ -252,57 +268,60 @@ defmodule Muro.Emit.JS do
         file_scope: visible,
         scope: visible,
         vars: %{},
-        targets: build_targets(funs, names, step_names, rec),
+        var_lays: %{},
+        targets: build_targets(funs, names, step_names, rec, book),
         book: book,
+        convs: conv_map,
         rec: rec,
         k: 0,
         self: nil,
         params: []
       }
 
-      ordered = steps ++ Enum.map(groups, fn {fun, _} -> fun end)
-
       types = data_types(book)
 
       with {:ok, compiled} <- emit_all(ordered, st),
            {:ok, session} <- session_block(image, compiled, sess_var, idents),
-           {:ok, codec} <- repr_codec(book, compiled, session, types),
-           {:ok, native} <- native_block(book, compiled, types, session, codec) do
-        host = Host.finish(crosses, host_taken(compiled, session, codec, native))
-        {:ok, compiled, types, session, codec, native, host}
+           {:ok, codec} <- repr_codec(book, compiled, session, types, conv_names),
+           {:ok, native} <- native_block(book, compiled, types, session, codec, conv_names) do
+        host = Host.finish(crosses, host_taken(compiled, session, codec, native, conv_names))
+        {:ok, compiled, types, session, codec, native, host, conv_src}
       end
     end
   end
 
-  defp host_taken(compiled, session, codec, native) do
+  defp host_taken(compiled, session, codec, native, conv_names) do
     compiled
     |> Enum.map(& &1.name)
     |> MapSet.new()
     |> MapSet.union(MapSet.new(Map.values(helper_map())))
+    |> MapSet.union(MapSet.new(conv_names))
     |> MapSet.union(MapSet.new(if session, do: Map.values(session.idents), else: []))
     |> MapSet.union(MapSet.new(if codec, do: codec.names, else: []))
     |> MapSet.union(MapSet.new(if native, do: native.names, else: []))
   end
 
-  defp native_block(book, compiled, types, session, codec) do
+  defp native_block(book, compiled, types, session, codec, conv_names) do
     taken =
       compiled
       |> Enum.map(& &1.name)
       |> MapSet.new()
       |> MapSet.union(MapSet.new(Map.values(helper_map())))
+      |> MapSet.union(MapSet.new(conv_names))
       |> MapSet.union(MapSet.new(if session, do: Map.values(session.idents), else: []))
       |> MapSet.union(MapSet.new(if codec, do: codec.names, else: []))
 
     Native.render(book, compiled, types, taken)
   end
 
-  defp repr_codec(book, compiled, session, types) do
+  defp repr_codec(book, compiled, session, types, conv_names) do
     taken =
       compiled
       |> Enum.map(& &1.name)
       |> MapSet.new()
       |> MapSet.union(MapSet.new(if session, do: Map.values(session.idents), else: []))
       |> MapSet.union(MapSet.new(Map.values(helper_map())))
+      |> MapSet.union(MapSet.new(conv_names))
 
     Repr.render(book, taken, types)
   end
@@ -657,11 +676,11 @@ defmodule Muro.Emit.JS do
   defp calls_acc({:byt, _}, acc), do: acc
   defp calls_acc(_tm, acc), do: acc
 
-  defp build_targets(funs, names, step_names, rec) do
+  defp build_targets(funs, names, step_names, rec, book) do
     Map.new(funs, fn fun ->
       js = js_name(fun, names, step_names)
       recursive = MapSet.member?(rec, fun.name)
-      boundary = fun.export == true and boundary?(fun)
+      boundary = fun.export == true and boundary?(fun, book)
       call = if boundary, do: js <> "__r", else: js
       worker = if recursive, do: js <> "__w", else: nil
 
@@ -672,7 +691,8 @@ defmodule Muro.Emit.JS do
          boundary: boundary,
          call: call,
          worker: worker,
-         arity: length(fun.params)
+         arity: length(fun.params),
+         ret: fun.ret
        }}
     end)
   end
@@ -683,15 +703,987 @@ defmodule Muro.Emit.JS do
       else: Map.fetch!(names, fun.name)
   end
 
-  defp boundary?(fun) do
-    converts?(fun.ret) or Enum.any?(fun.params, fn p -> converts?(Muro.IR.param_lay(p)) end)
+  defp boundary?(fun, book) do
+    {lays, ret} = boundary_parts(fun, book)
+    converts?(ret, book) or Enum.any?(lays, &converts?(&1, book))
   end
 
-  defp converts?(:i64), do: true
-  defp converts?(kind) when kind in @unsigned_words, do: true
-  defp converts?({:opt, inner}), do: converts?(inner)
-  defp converts?({:pair, a, b}), do: converts?(a) or converts?(b)
-  defp converts?(_lay), do: false
+  # A spec alias is opaque in the IR image. U8 and U32 aliases still have
+  # to cross the host boundary as bigint, because the module stores them
+  # as Number. The checker's weak-head form resolves those aliases,
+  # including a spec function of any arity and a beta redex. U64, I64,
+  # and Nat aliases are already bigint, so they keep the layout the image
+  # gave them. A type that does not reduce keeps that bigint path.
+  defp boundary_parts(fun, book) do
+    ir_params = Enum.map(fun.params, &IR.param_lay/1)
+
+    case find_run(book, fun.name) do
+      nil ->
+        {ir_params, fun.ret}
+
+      d ->
+        {src_params, src_ret} = src_boundary(d.type, d.body)
+
+        if length(src_params) == length(ir_params) do
+          lays =
+            Enum.zip_with(ir_params, src_params, fn lay, src ->
+              refine_boundary(lay, src, book, MapSet.new())
+            end)
+
+          {lays, refine_boundary(fun.ret, src_ret, book, MapSet.new())}
+        else
+          {ir_params, fun.ret}
+        end
+    end
+  end
+
+  defp src_boundary(ty, body), do: src_peel(strip_ty(ty), strip_ty(body), [])
+
+  defp src_peel({:pi, q, a, _x, b}, {:lam, q2, _dom, _name, lam_body}, acc) do
+    if IR.erased_qty?(q) or IR.erased_qty?(q2) do
+      src_peel(strip_ty(b), strip_ty(lam_body), acc)
+    else
+      src_peel(strip_ty(b), strip_ty(lam_body), acc ++ [strip_ty(a)])
+    end
+  end
+
+  defp src_peel({:pi, q, a, _x, b}, body, acc) do
+    if IR.erased_qty?(q) do
+      src_peel(strip_ty(b), body, acc)
+    else
+      src_peel(strip_ty(b), body, acc ++ [strip_ty(a)])
+    end
+  end
+
+  defp src_peel(ty, _body, acc), do: {acc, ty}
+
+  defp refine_boundary(:opaque, ty, book, seen), do: opaque_reveal(ty, book, seen)
+
+  defp refine_boundary({:pair, a, b}, ty, book, seen) do
+    case prod_view(ty, book, seen) do
+      {sa, sb} ->
+        {:pair, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+
+      :none ->
+        {:pair, a, b}
+    end
+  end
+
+  defp refine_boundary({:opt, a}, ty, book, seen) do
+    case opt_view(ty, book, seen) do
+      {:ok, sa} -> {:opt, refine_boundary(a, sa, book, seen)}
+      :none -> {:opt, a}
+    end
+  end
+
+  defp refine_boundary({:fn, a, b}, ty, book, seen) do
+    case fn_view(ty, book, seen) do
+      {:ok, sa, sb} ->
+        {:fn, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+
+      :none ->
+        {:fn, a, b}
+    end
+  end
+
+  defp refine_boundary({:stream, a}, ty, book, seen) do
+    case stream_view(ty, book, seen) do
+      {:ok, sa} -> {:stream, refine_boundary(a, sa, book, seen)}
+      :none -> {:stream, a}
+    end
+  end
+
+  defp refine_boundary({:data, name}, ty, book, seen) when is_binary(name) do
+    refine_data(name, [], ty, book, seen)
+  end
+
+  defp refine_boundary({:data, name, args}, ty, book, seen)
+       when is_binary(name) and is_list(args) do
+    refine_data(name, args, ty, book, seen)
+  end
+
+  defp refine_boundary(lay, _ty, _book, _seen), do: lay
+
+  defp refine_data(name, args, ty, book, seen) do
+    case data_app_view(ty, book, seen) do
+      {:ok, ^name, src_args} when length(src_args) == length(args) ->
+        refined = Enum.zip_with(args, src_args, &refine_boundary(&1, &2, book, seen))
+        if refined == [], do: {:data, name}, else: {:data, name, refined}
+
+      _ ->
+        if args == [], do: {:data, name}, else: {:data, name, args}
+    end
+  end
+
+  defp opaque_reveal(ty, book, seen) do
+    lay = small_layout(ty, book, seen)
+    if has_small?(lay, book), do: lay, else: :opaque
+  end
+
+  defp prod_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:prod, a, b} -> {strip_ty(a), strip_ty(b)}
+      _ -> :none
+    end
+  end
+
+  defp opt_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:word, :opt, [a]} -> {:ok, strip_ty(a)}
+      {:word, {:optk, k}, []} -> {:ok, {:word, {:ty, k}, []}}
+      _ -> :none
+    end
+  end
+
+  defp fn_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:pi, q, a, _x, b} ->
+        if IR.erased_qty?(q) do
+          fn_view(b, book, seen)
+        else
+          {:ok, strip_ty(a), strip_ty(b)}
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp stream_view(ty, book, seen) do
+    case expose_ty(ty, book, seen) do
+      {:stream, a} ->
+        {:ok, strip_ty(a)}
+
+      other ->
+        case stream_nu_elem(other) do
+          {:ok, a} -> {:ok, strip_ty(a)}
+          :error -> :none
+        end
+    end
+  end
+
+  # `to_db` writes `Stream A` as the 2-tuple `ν (wk A, 0)`. The binder is
+  # the index. A named `ν` is a 3-tuple whose tail is that binder, as a
+  # var or as a def of the same name. The layout walk, the field walk,
+  # and the declaration walk all read these shapes.
+  defp stream_nu_elem({:nu, {:prod, a, {:var, 0}}}), do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:var, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem({:nu, x, {:prod, a, {:def, y}}}) when x == y, do: {:ok, a}
+  defp stream_nu_elem(_), do: :error
+
+  defp data_app_view(ty, book, seen) do
+    case unfold_app(ty, book, seen) do
+      {{:var, name}, args} ->
+        if data_decl(book, name), do: {:ok, name, args}, else: :error
+
+      {{:def, name}, args} ->
+        if data_decl(book, name), do: {:ok, name, args}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp unfold_app(ty, book, seen) do
+    {head, args} = spine(strip_ty(boundary_whnf(ty, book)), [])
+
+    case strip_ty(head) do
+      {:var, name} -> unfold_alias_head(name, args, book, seen)
+      {:def, name} -> unfold_alias_head(name, args, book, seen)
+      other -> {other, args}
+    end
+  end
+
+  defp unfold_alias_head(name, args, book, seen) do
+    cond do
+      MapSet.member?(seen, name) ->
+        {{:var, name}, args}
+
+      body = spec_alias_body(book, name) ->
+        seen = MapSet.put(seen, name)
+
+        case args do
+          [] ->
+            unfold_app(body, book, seen)
+
+          _ ->
+            case strip_ty(body) do
+              {:var, n} -> unfold_alias_head(n, args, book, seen)
+              {:def, n} -> unfold_alias_head(n, args, book, seen)
+              _ -> {{:var, name}, args}
+            end
+        end
+
+      true ->
+        {{:var, name}, args}
+    end
+  end
+
+  defp expose_ty(ty, book, seen) do
+    case strip_ty(boundary_whnf(ty, book)) do
+      {:var, name} = var ->
+        if MapSet.member?(seen, name) do
+          var
+        else
+          case spec_alias_body(book, name) do
+            nil -> var
+            body -> expose_ty(body, book, MapSet.put(seen, name))
+          end
+        end
+
+      {:def, name} ->
+        expose_ty({:var, name}, book, seen)
+
+      other ->
+        other
+    end
+  end
+
+  # Layout of a type, keeping only structure that can hold a U8 or U32.
+  # A data name is not walked here. The caller's seen set does that, so
+  # an alias of a data type cannot loop back through its own fields.
+  # `Muro.Check.reduce/3` is the checker's weak-head form (`:all` unfolds
+  # spec definitions). The boundary agrees with that form: a spec function
+  # of any arity, a beta redex, and an alias unwrap before the layout is
+  # read. Out of fuel, a term that will not convert, or a book that will
+  # not lower to de Bruijn keeps the original type, which stays on the
+  # bigint path rather than a Number.
+  # A product, a function, a stream, and a word are already weak-head
+  # forms. Reducing them spends a walk over the book and does not change
+  # the constructor. Their parts are reduced when the layout reads them.
+  # A name, an application, a lambda, and a let still reduce. A term that
+  # does not reduce stays on the bigint path.
+  defp boundary_whnf(ty, book) do
+    if needs_whnf?(strip_ty(ty)), do: boundary_whnf_go(ty, book), else: ty
+  end
+
+  defp needs_whnf?({:var, _}), do: true
+  defp needs_whnf?({:def, _}), do: true
+  defp needs_whnf?({:app, _, _}), do: true
+  defp needs_whnf?({:lam, _, _, _, _}), do: true
+  defp needs_whnf?({:plam, _, _}), do: true
+  defp needs_whnf?({:letp, _, _}), do: true
+  defp needs_whnf?({:letp, _, _, _, _}), do: true
+  defp needs_whnf?({:ann, t, _}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?({:rwt, _, _, t}), do: needs_whnf?(strip_ty(t))
+  defp needs_whnf?(_), do: false
+
+  defp boundary_whnf_go(ty, book) do
+    case boundary_db(book) do
+      nil ->
+        ty
+
+      {db_book, scope} ->
+        case boundary_db_term(ty, scope) do
+          {:ok, db} ->
+            case Muro.Check.reduce(db_book, db) do
+              {:ok, nf} -> nf
+              {:error, _} -> ty
+            end
+
+          :error ->
+            ty
+        end
+    end
+  end
+
+  # A named term lowers with the book scope. A term that is already de
+  # Bruijn (a previous weak-head result) is reduced as it stands: running
+  # `to_db` again would read a bound index as a definition name.
+  defp boundary_db_term(ty, scope) do
+    ty = strip_ty(ty)
+
+    if db_term?(ty) do
+      {:ok, ty}
+    else
+      case Muro.Ast.to_db(ty, [], scope) do
+        {:ok, db} -> {:ok, db}
+        {:error, _} -> :error
+      end
+    end
+  end
+
+  defp db_term?({:var, i}) when is_integer(i), do: true
+  defp db_term?({:var, name}) when is_binary(name), do: false
+  defp db_term?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.all?(&db_term?/1)
+  defp db_term?(t) when is_list(t), do: Enum.all?(t, &db_term?/1)
+  defp db_term?(t) when is_atom(t) or is_integer(t) or is_binary(t), do: true
+  defp db_term?(_), do: false
+
+  # The same book term is the whole render. A pin match is then a
+  # pointer check. Hashing the book on every type walked the file again.
+  defp boundary_db(book) do
+    key = {__MODULE__, :boundary_db}
+
+    case Process.get(key) do
+      {cached_book, cached} when cached_book == book ->
+        cached
+
+      _ ->
+        cached =
+          case Muro.Ast.book_to_db(book) do
+            {:ok, db} -> {db, Muro.Ast.book_scope(book)}
+            {:error, _} -> nil
+          end
+
+        Process.put(key, {book, cached})
+        cached
+    end
+  end
+
+  defp small_layout(ty, book, seen) do
+    small_layout_form(boundary_whnf(ty, book), book, seen)
+  end
+
+  defp small_layout_form(ty, book, seen) do
+    ty = strip_ty(ty)
+
+    case stream_nu_elem(ty) do
+      {:ok, a} -> join_stream(small_layout(a, book, seen))
+      :error -> small_layout_head(ty, book, seen)
+    end
+  end
+
+  defp small_layout_head(ty, book, seen) do
+    case ty do
+      {:word, {:ty, k}, []} when k in [:u8, :u32] ->
+        k
+
+      {:word, {:optk, k}, []} when k in [:u8, :u32] ->
+        {:opt, k}
+
+      {:word, :opt, [a]} ->
+        join_opt(small_layout(a, book, seen))
+
+      {:prod, a, b} ->
+        join_pair(small_layout(a, book, seen), small_layout(b, book, seen))
+
+      {:pi, q, a, _x, b} ->
+        if IR.erased_qty?(q) do
+          small_layout(b, book, seen)
+        else
+          join_fn(small_layout(a, book, seen), small_layout(b, book, seen))
+        end
+
+      {:stream, a} ->
+        join_stream(small_layout(a, book, seen))
+
+      {:app, _, _} = app ->
+        {head, args} = spine(app, [])
+        small_head(head, args, book, seen)
+
+      {:var, name} ->
+        small_name(name, [], book, seen)
+
+      {:def, name} ->
+        small_name(name, [], book, seen)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  # A head the field walk or the declaration walk does not name can still
+  # be a shape `small_layout/3` reads. Use that layout when it carries a
+  # `U8` or `U32`, so a new weak-head form keeps the host boundary.
+  defp small_when_word(book, ty) do
+    lay = small_layout(ty, book, MapSet.new())
+    if has_small?(lay, book), do: lay, else: :opaque
+  end
+
+  defp small_head(head, args, book, seen) do
+    case strip_ty(head) do
+      {:var, name} -> small_name(name, args, book, seen)
+      {:def, name} -> small_name(name, args, book, seen)
+      {:ann, t, _} -> small_head(t, args, book, seen)
+      {:rwt, _, _, _, t} -> small_head(t, args, book, seen)
+      {:rwt, _, _, t} -> small_head(t, args, book, seen)
+      _ -> :opaque
+    end
+  end
+
+  defp small_name(name, args, book, seen) do
+    cond do
+      not is_binary(name) or MapSet.member?(seen, name) ->
+        :opaque
+
+      body = spec_alias_body(book, name) ->
+        apply_alias(body, args, book, MapSet.put(seen, name))
+
+      data_decl(book, name) ->
+        small_data(name, args, book, seen)
+
+      true ->
+        :opaque
+    end
+  end
+
+  defp apply_alias(body, [], book, seen), do: small_layout(body, book, seen)
+
+  defp apply_alias(body, args, book, seen) do
+    case strip_ty(body) do
+      {:var, name} -> small_name(name, args, book, seen)
+      {:def, name} -> small_name(name, args, book, seen)
+      _ -> :opaque
+    end
+  end
+
+  defp small_data(name, [], _book, _seen), do: {:data, name}
+
+  defp small_data(name, args, book, seen) do
+    {:data, name, Enum.map(args, &small_layout(&1, book, seen))}
+  end
+
+  defp spec_alias_body(book, name) when is_binary(name) do
+    Enum.find_value(book, fn
+      %{name: ^name, mode: :spec, type: :typ, body: body} = d ->
+        if Map.get(d, :kind) == :data, do: nil, else: body
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp spec_alias_body(_book, _name), do: nil
+
+  defp join_opt(:opaque), do: :opaque
+  defp join_opt(a), do: {:opt, a}
+  defp join_stream(:opaque), do: :opaque
+  defp join_stream(a), do: {:stream, a}
+  defp join_pair(:opaque, :opaque), do: :opaque
+  defp join_pair(a, b), do: {:pair, a, b}
+  defp join_fn(:opaque, :opaque), do: :opaque
+  defp join_fn(a, b), do: {:fn, a, b}
+
+  defp strip_ty({:ann, t, _}), do: strip_ty(t)
+  defp strip_ty({:rwt, _, _, _, t}), do: strip_ty(t)
+  defp strip_ty({:rwt, _, _, t}), do: strip_ty(t)
+  defp strip_ty(t), do: t
+
+  defp converts?(:i64, _book), do: true
+  defp converts?(kind, _book) when kind in @unsigned_words, do: true
+  defp converts?({:opt, inner}, book), do: converts?(inner, book)
+  defp converts?({:pair, a, b}, book), do: converts?(a, book) or converts?(b, book)
+  defp converts?({:fn, a, b}, book), do: has_small?(a, book) or has_small?(b, book)
+  defp converts?({:stream, inner}, book), do: has_small?(inner, book)
+  defp converts?({:data, "Atom"}, _book), do: false
+  defp converts?({:data, name}, book), do: data_has_small?(name, [], book, MapSet.new())
+  defp converts?({:data, name, args}, book), do: data_has_small?(name, args, book, MapSet.new())
+  defp converts?(_lay, _book), do: false
+
+  defp converts_mode?(lay, :full, book), do: converts?(lay, book)
+  defp converts_mode?(lay, :small, book), do: has_small?(lay, book)
+
+  defp has_small?(lay, book), do: has_small?(lay, book, MapSet.new())
+  defp has_small?(:u8, _book, _seen), do: true
+  defp has_small?(:u32, _book, _seen), do: true
+  defp has_small?({:opt, inner}, book, seen), do: has_small?(inner, book, seen)
+
+  defp has_small?({:pair, a, b}, book, seen),
+    do: has_small?(a, book, seen) or has_small?(b, book, seen)
+
+  defp has_small?({:fn, a, b}, book, seen),
+    do: has_small?(a, book, seen) or has_small?(b, book, seen)
+
+  defp has_small?({:stream, inner}, book, seen), do: has_small?(inner, book, seen)
+  defp has_small?({:data, "Atom"}, _book, _seen), do: false
+  defp has_small?({:data, name}, book, seen), do: data_has_small?(name, [], book, seen)
+  defp has_small?({:data, name, args}, book, seen), do: data_has_small?(name, args, book, seen)
+  defp has_small?(_lay, _book, _seen), do: false
+
+  defp data_has_small?(name, args, book, seen) do
+    case data_decl(book, name) do
+      nil ->
+        false
+
+      d ->
+        key_args = data_key_args(d, args, book)
+        key = {name, key_args}
+
+        if MapSet.member?(seen, key) do
+          false
+        else
+          subst = data_param_subst(d, key_args)
+          seen2 = MapSet.put(seen, key)
+
+          Enum.any?(d.ctors, fn c ->
+            c.type
+            |> ctor_field_lays(book, subst)
+            |> Enum.any?(&has_small?(&1, book, seen2))
+          end)
+        end
+    end
+  end
+
+  defp data_key_args(d, args, book) do
+    d
+    |> Map.get(:params, [])
+    |> Enum.with_index()
+    |> Enum.map(fn
+      {{_q, _name, :typ}, i} -> args |> Enum.at(i, :opaque) |> norm_key_lay(book)
+      _ -> :opaque
+    end)
+  end
+
+  defp norm_key_lay({:opt, a}, book), do: {:opt, norm_key_lay(a, book)}
+
+  defp norm_key_lay({:pair, a, b}, book),
+    do: {:pair, norm_key_lay(a, book), norm_key_lay(b, book)}
+
+  defp norm_key_lay({:fn, a, b}, book), do: {:fn, norm_key_lay(a, book), norm_key_lay(b, book)}
+  defp norm_key_lay({:stream, a}, book), do: {:stream, norm_key_lay(a, book)}
+
+  defp norm_key_lay({:data, name, args}, book) do
+    case data_decl(book, name) do
+      nil -> {:data, name, args}
+      d -> {:data, name, data_key_args(d, args, book)}
+    end
+  end
+
+  defp norm_key_lay(lay, _book), do: lay
+
+  defp data_param_subst(d, key_args) do
+    d
+    |> Map.get(:params, [])
+    |> Enum.zip(key_args)
+    |> Enum.reduce(%{}, fn
+      {{_q, name, :typ}, lay}, acc when is_binary(name) -> Map.put(acc, name, lay)
+      _, acc -> acc
+    end)
+  end
+
+  defp ctor_field_lays(ty, book, subst), do: ctor_field_lays(ty, book, subst, [])
+  defp ctor_field_lays({:ann, t, _}, book, subst, acc), do: ctor_field_lays(t, book, subst, acc)
+
+  defp ctor_field_lays({:pi, q, a, x, b}, book, subst, acc) do
+    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
+
+    if IR.erased_qty?(q) do
+      ctor_field_lays(b, book, next_subst, acc)
+    else
+      lay = field_lay(book, a, subst)
+      ctor_field_lays(b, book, next_subst, acc ++ [lay])
+    end
+  end
+
+  defp ctor_field_lays(_ty, _book, _subst, acc), do: acc
+
+  defp ctor_lays_for(book, {:data, name}, cname) when is_binary(name) do
+    case data_decl(book, name) do
+      %{params: [], ctors: ctors} ->
+        case Enum.find(ctors, &(&1.name == cname)) do
+          nil -> []
+          c -> ctor_field_lays(c.type, book, %{})
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp ctor_lays_for(book, {:data, name, args}, cname) when is_binary(name) and is_list(args) do
+    case data_decl(book, name) do
+      nil ->
+        []
+
+      d ->
+        subst = data_param_subst(d, data_key_args(d, args, book))
+
+        case Enum.find(d.ctors, &(&1.name == cname)) do
+          nil -> []
+          c -> ctor_field_lays(c.type, book, subst)
+        end
+    end
+  end
+
+  defp ctor_lays_for(_book, _kind, _cname), do: []
+
+  defp field_lay(book, ty, subst) do
+    case spine(ty, []) do
+      {head, []} -> field_form(book, head, subst)
+      {head, args} -> field_applied(book, head, args, subst)
+    end
+  end
+
+  defp field_applied(book, {:ann, e, _}, args, subst), do: field_applied(book, e, args, subst)
+
+  defp field_applied(book, {:rwt, _, _, _, t}, args, subst),
+    do: field_applied(book, t, args, subst)
+
+  defp field_applied(book, {:rwt, _, _, t}, args, subst),
+    do: field_applied(book, t, args, subst)
+
+  defp field_applied(book, {:var, name}, args, subst),
+    do: field_var(book, :var, name, args, subst)
+
+  defp field_applied(book, {:def, name}, args, subst),
+    do: field_var(book, :def, name, args, subst)
+
+  # A redex is an application whose head is a lambda. Reduce it, then
+  # classify. `(λ B → Id B) A` at `U8` is `U8`.
+  defp field_applied(book, head, args, subst),
+    do: reduce_field(book, apply_head(head, args), subst)
+
+  defp field_form(_book, :nat, _subst), do: :nat
+  defp field_form(_book, :unit, _subst), do: :unit
+  defp field_form(_book, :i64, _subst), do: :i64
+  defp field_form(_book, :atom, _subst), do: {:data, "Atom"}
+  defp field_form(_book, :string, _subst), do: :string
+  defp field_form(_book, :bytes, _subst), do: :slice
+  defp field_form(_book, :slice, _subst), do: :slice
+  defp field_form(_book, {:word, {:ty, k}, []}, _subst) when k in [:u8, :u32, :u64], do: k
+  defp field_form(_book, {:word, :bool, []}, _subst), do: :wbool
+  defp field_form(_book, {:word, {:optk, k}, []}, _subst), do: {:opt, rough_word(k)}
+  defp field_form(book, {:word, :opt, [a]}, subst), do: {:opt, field_lay(book, a, subst)}
+  defp field_form(book, {:var, name}, subst), do: field_var(book, :var, name, [], subst)
+  defp field_form(book, {:def, name}, subst), do: field_var(book, :def, name, [], subst)
+  defp field_form(book, {:ann, e, _}, subst), do: field_lay(book, e, subst)
+  defp field_form(book, {:rwt, _, _, _, t}, subst), do: field_lay(book, t, subst)
+  defp field_form(book, {:rwt, _, _, t}, subst), do: field_lay(book, t, subst)
+
+  defp field_form(book, {:prod, a, b}, subst) do
+    {:pair, field_lay(book, a, subst), field_lay(book, b, subst)}
+  end
+
+  defp field_form(book, {:pi, q, a, x, b}, subst) do
+    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
+
+    if IR.erased_qty?(q) do
+      field_lay(book, b, next_subst)
+    else
+      {:fn, field_lay(book, a, subst), field_lay(book, b, next_subst)}
+    end
+  end
+
+  defp field_form(book, {:stream, a}, subst), do: {:stream, field_lay(book, a, subst)}
+
+  defp field_form(book, ty, subst) do
+    case stream_nu_elem(ty) do
+      {:ok, a} ->
+        {:stream, field_lay(book, a, nu_field_subst(ty, subst))}
+
+      :error ->
+        :opaque
+    end
+  end
+
+  # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
+  # no such name: its element is already weakened.
+  defp nu_field_subst({:nu, x, _body}, subst) when is_binary(x), do: Map.delete(subst, x)
+  defp nu_field_subst(_ty, subst), do: subst
+
+  # A named var in `subst` is the data parameter. A `{:def, name}` is
+  # still here after that parameter was substituted, so it is the global
+  # spec of the same spelling. Unfold the global. A name that reduction
+  # leaves neutral still uses `subst` (`stuck_param/2`).
+  defp field_var(book, :var, name, [], subst) do
+    case Map.fetch(subst, name) do
+      {:ok, lay} -> lay
+      :error -> field_global(book, :var, name, [], subst)
+    end
+  end
+
+  defp field_var(book, :var, name, args, subst) do
+    case Map.fetch(subst, name) do
+      {:ok, _lay} -> reduce_field(book, apply_head({:var, name}, args), subst)
+      :error -> field_global(book, :var, name, args, subst)
+    end
+  end
+
+  defp field_var(book, :def, name, args, subst),
+    do: field_global(book, :def, name, args, subst)
+
+  defp field_global(book, kind, name, args, subst) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_field(book, apply_head({kind, name}, args), subst)
+
+      _d ->
+        if args == [] do
+          {:data, name}
+        else
+          {:data, name, Enum.map(args, &field_lay(book, &1, subst))}
+        end
+    end
+  end
+
+  # Substitute data parameters, reduce spec aliases and beta redexes,
+  # then classify. `Id A` at `Box U8` is `U8`. A parameter that reduction
+  # leaves in place is the layout from `subst`. A `{:def, name}` left
+  # after substitution is the global spec of that spelling. A term that
+  # does not reduce stays opaque, which keeps the bigint path.
+  #
+  # Substitution runs on the named term only. The weak-head result is de
+  # Bruijn, and `to_db` would read a bound index as a definition name.
+  defp reduce_field(book, ty, subst) do
+    case field_depth_enter() do
+      :overflow ->
+        :opaque
+
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          substituted = if db_term?(ty), do: ty, else: subst_field(ty, subst)
+          reduced = strip_ty(boundary_whnf(substituted, book))
+
+          if canon_ty(reduced) == canon_ty(substituted) do
+            lay = small_layout(substituted, book, MapSet.new())
+            if has_small?(lay, book), do: lay, else: stuck_param(reduced, subst)
+          else
+            # `field_lay` names a parameter inside a shape it knows, including
+            # the 2-tuple `ν` of `Stream`. A head it calls opaque is a shape
+            # `small_layout` may still read, and that layout keeps the
+            # `U8` or `U32` boundary.
+            reveal_reduced(field_lay(book, reduced, subst), reduced, book)
+          end
+        after
+          field_depth_leave()
+        end
+    end
+  end
+
+  defp reveal_reduced(:opaque, ty, book), do: small_when_word(book, ty)
+  defp reveal_reduced(lay, _ty, _book), do: lay
+
+  defp stuck_param(ty, subst) do
+    case spine(strip_ty(ty), []) do
+      {{kind, name}, []} when kind in [:var, :def] and is_binary(name) ->
+        Map.get(subst, name, :opaque)
+
+      _ ->
+        :opaque
+    end
+  end
+
+  defp field_depth_enter do
+    depth = Process.get(@field_depth_key, 0)
+
+    if depth > 200 do
+      :overflow
+    else
+      Process.put(@field_depth_key, depth + 1)
+      :ok
+    end
+  end
+
+  defp field_depth_leave do
+    Process.put(@field_depth_key, max(Process.get(@field_depth_key, 1) - 1, 0))
+  end
+
+  defp subst_field(ty, subst) when map_size(subst) == 0, do: ty
+  defp subst_field({:var, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
+
+  # A def survived parameter substitution. It is the global spec, even
+  # when the data parameter uses the same spelling. Leave it for reduction.
+  defp subst_field({:def, _name} = t, _subst), do: t
+
+  defp subst_field({:pi, q, a, x, b}, subst) do
+    {:pi, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:lam, q, a, x, b}, subst) do
+    {:lam, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:plam, x, b}, subst) do
+    {:plam, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:nu, x, b}, subst) do
+    {:nu, x, subst_field(b, drop_binder(subst, x))}
+  end
+
+  defp subst_field({:letp, e, a, b, t}, subst) do
+    next = subst |> drop_binder(a) |> drop_binder(b)
+    {:letp, subst_field(e, subst), a, b, subst_field(t, next)}
+  end
+
+  defp subst_field(t, subst) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&subst_field(&1, subst)) |> List.to_tuple()
+  end
+
+  defp subst_field(t, subst) when is_list(t), do: Enum.map(t, &subst_field(&1, subst))
+  defp subst_field(t, _subst), do: t
+
+  defp subst_name(t, name, subst) do
+    case Map.fetch(subst, name) do
+      # The original name would lower to the same def as a global spec.
+      # A stuck marker cannot, and it stays off the `U8` and `U32` path.
+      {:ok, :opaque} -> {:var, @stuck_ty}
+      {:ok, lay} -> lay_term(lay)
+      :error -> t
+    end
+  end
+
+  defp drop_binder(subst, x) when is_binary(x), do: Map.delete(subst, x)
+  defp drop_binder(subst, _x), do: subst
+
+  # Rebuild a type term from a layout so reduction sees the instantiated
+  # parameter. `:opaque` has no type. A stuck name keeps that component
+  # off the `U8` and `U32` path.
+  defp lay_term(:u8), do: {:word, {:ty, :u8}, []}
+  defp lay_term(:u32), do: {:word, {:ty, :u32}, []}
+  defp lay_term(:u64), do: {:word, {:ty, :u64}, []}
+  defp lay_term(:i64), do: :i64
+  defp lay_term(:nat), do: :nat
+  defp lay_term(:unit), do: :unit
+  defp lay_term(:string), do: :string
+  defp lay_term(:bytes), do: :bytes
+  defp lay_term(:slice), do: :slice
+  defp lay_term(:wbool), do: {:word, :bool, []}
+  defp lay_term({:data, "Atom"}), do: :atom
+  defp lay_term({:opt, k}) when k in [:u8, :u32, :u64, :i64], do: {:word, {:optk, k}, []}
+  defp lay_term({:opt, a}), do: {:word, :opt, [lay_term(a)]}
+  defp lay_term({:pair, a, b}), do: {:prod, lay_term(a), lay_term(b)}
+  defp lay_term({:fn, a, b}), do: {:pi, :many, lay_term(a), nil, lay_term(b)}
+  defp lay_term({:stream, a}), do: {:stream, lay_term(a)}
+  defp lay_term({:data, name}) when is_binary(name), do: {:var, name}
+
+  defp lay_term({:data, name, args}) when is_binary(name) and is_list(args) do
+    apply_head({:var, name}, Enum.map(args, &lay_term/1))
+  end
+
+  defp lay_term({:tyvar, name}) when is_binary(name), do: {:var, name}
+  defp lay_term(:opaque), do: {:var, @stuck_ty}
+  defp lay_term(_lay), do: {:var, @stuck_ty}
+
+  defp canon_ty({:var, n}), do: {:nm, n}
+  defp canon_ty({:def, n}), do: {:nm, n}
+
+  defp canon_ty(t) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&canon_ty/1) |> List.to_tuple()
+  end
+
+  defp canon_ty(t) when is_list(t), do: Enum.map(t, &canon_ty/1)
+  defp canon_ty(t), do: t
+
+  defp build_conv_helpers(funs, book, used) do
+    acc0 = {%{}, [], used, 0, 0}
+
+    {conv_map, order, used, _in_i, _out_i} =
+      Enum.reduce(funs, acc0, fn fun, acc ->
+        if fun.export == true do
+          {lays, ret} = boundary_parts(fun, book)
+
+          acc =
+            Enum.reduce(lays, acc, fn lay, acc ->
+              collect_conv(:in, lay, book, acc)
+            end)
+
+          collect_conv(:out, ret, book, acc)
+        else
+          acc
+        end
+      end)
+
+    src =
+      order
+      |> Enum.reverse()
+      |> Enum.map_join("\n", fn {{dir, {name, key_args}}, fname} ->
+        render_conv_helper(dir, name, key_args, fname, conv_map, book)
+      end)
+
+    {conv_map, src, used}
+  end
+
+  defp collect_conv(dir, {:opt, a}, book, acc), do: collect_conv(dir, a, book, acc)
+
+  defp collect_conv(dir, {:pair, a, b}, book, acc) do
+    acc = collect_conv(dir, a, book, acc)
+    collect_conv(dir, b, book, acc)
+  end
+
+  defp collect_conv(dir, {:fn, a, b}, book, acc) do
+    opp = if dir == :in, do: :out, else: :in
+    acc = collect_conv(opp, a, book, acc)
+    collect_conv(dir, b, book, acc)
+  end
+
+  defp collect_conv(dir, {:stream, a}, book, acc), do: collect_conv(dir, a, book, acc)
+  defp collect_conv(_dir, {:data, "Atom"}, _book, acc), do: acc
+  defp collect_conv(dir, {:data, name}, book, acc), do: collect_data(dir, name, [], book, acc)
+
+  defp collect_conv(dir, {:data, name, args}, book, acc),
+    do: collect_data(dir, name, args, book, acc)
+
+  defp collect_conv(_dir, _lay, _book, acc), do: acc
+
+  defp collect_data(dir, name, args, book, {conv_map, order, used, in_i, out_i} = acc) do
+    case data_decl(book, name) do
+      nil ->
+        acc
+
+      d ->
+        if data_has_small?(name, args, book, MapSet.new()) do
+          key_args = data_key_args(d, args, book)
+          key = {dir, {name, key_args}}
+
+          if Map.has_key?(conv_map, key) do
+            acc
+          else
+            {fname, used, in_i, out_i} =
+              if dir == :in do
+                {rn, used} = Name.claim(Name.gen("in", in_i), used)
+                {rn, used, in_i + 1, out_i}
+              else
+                {rn, used} = Name.claim(Name.gen("out", out_i), used)
+                {rn, used, in_i, out_i + 1}
+              end
+
+            conv_map = Map.put(conv_map, key, fname)
+            order = [{key, fname} | order]
+            subst = data_param_subst(d, key_args)
+
+            Enum.reduce(d.ctors, {conv_map, order, used, in_i, out_i}, fn c, acc ->
+              c.type
+              |> ctor_field_lays(book, subst)
+              |> Enum.reduce(acc, fn flay, acc -> collect_conv(dir, flay, book, acc) end)
+            end)
+          end
+        else
+          acc
+        end
+    end
+  end
+
+  defp render_conv_helper(dir, name, key_args, fname, conv_map, book) do
+    d = data_decl(book, name)
+    subst = data_param_subst(d, key_args)
+
+    cases =
+      Enum.flat_map(d.ctors, fn c ->
+        flays = ctor_field_lays(c.type, book, subst)
+
+        if Enum.any?(flays, &has_small?(&1, book)) do
+          fields =
+            flays
+            |> Enum.with_index()
+            |> Enum.map_join(", ", fn {flay, i} ->
+              conv_expr("v.fields[#{i}]", flay, dir, :small, conv_map, book, 0)
+            end)
+
+          [
+            "  case #{js_str(c.name)}: return { tag: #{js_str(c.name)}, fields: [#{fields}] };"
+          ]
+        else
+          []
+        end
+      end)
+
+    lines =
+      [
+        "if (!v || typeof v !== \"object\") return v;",
+        "switch (v.tag) {"
+      ] ++
+        cases ++
+        [
+          "  default: return v;",
+          "}"
+        ]
+
+    block("function #{fname}(v)", lines)
+  end
 
   defp emit_all(funs, st) do
     Enum.reduce_while(funs, {:ok, []}, fn fun, {:ok, acc} ->
@@ -704,7 +1696,7 @@ defmodule Muro.Emit.JS do
 
   defp emit_fun(fun, st) do
     info = Map.fetch!(st.targets, fun.name)
-    base = %{st | scope: st.file_scope, vars: %{}, k: 0, self: nil, params: []}
+    base = %{st | scope: st.file_scope, vars: %{}, var_lays: %{}, k: 0, self: nil, params: []}
 
     case js_nat_op(fun, st) do
       nil -> emit_fun_shape(fun, base, info)
@@ -781,7 +1773,7 @@ defmodule Muro.Emit.JS do
 
     with {:ok, body} <- emit_tm(fun.body, fst) do
       residue = block("function #{info.call}(#{arg_names(params)})", ["return (#{body});"])
-      wrapper = wrapper_block(name, params, fun.ret, info, fst)
+      wrapper = wrapper_block(name, params, fun, info, fst)
       head = "export function #{name}(#{arg_names(params)})"
       {:ok, compiled(fun, name, "export function", params, head, residue <> "\n" <> wrapper)}
     end
@@ -808,7 +1800,7 @@ defmodule Muro.Emit.JS do
       bounce =
         if info.boundary do
           block("function #{info.call}(#{args})", bounce_body) <>
-            "\n" <> wrapper_block(name, params, fun.ret, info, fst)
+            "\n" <> wrapper_block(name, params, fun, info, fst)
         else
           block("#{kw} #{name}(#{args})", bounce_body)
         end
@@ -821,13 +1813,26 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp wrapper_block(host, params, ret, info, st) do
-    ins = Enum.map_join(params, ", ", fn {_src, rn, lay} -> in_expr(rn, lay) end)
+  defp wrapper_block(host, params, fun, info, st) do
+    {lays, ret} = boundary_parts(fun, st.book)
+
+    lays =
+      if length(lays) == length(params) do
+        lays
+      else
+        Enum.map(params, fn {_src, _rn, lay} -> lay end)
+      end
+
+    ins =
+      params
+      |> Enum.zip(lays)
+      |> Enum.map_join(", ", fn {{_src, rn, _lay}, lay} -> in_expr(rn, lay, st) end)
+
     retn = st.h.ret
 
     block("export function #{host}(#{arg_names(params)})", [
       "const #{retn} = #{info.call}(#{ins});",
-      "return #{out_expr(retn, ret)};"
+      "return #{out_expr(retn, ret, st)};"
     ])
   end
 
@@ -906,17 +1911,29 @@ defmodule Muro.Emit.JS do
   # An erased constructor field, marked `:erased`. The payload is ignored.
   defp cps_let_pure(name, :erased, _val, body, st, tail?) do
     {rn, scope} = bind_source(spell(name), st.scope)
-    st2 = %{st | scope: scope, vars: Map.put(st.vars, name, rn)}
+
+    st2 = %{
+      st
+      | scope: scope,
+        vars: Map.put(st.vars, name, rn),
+        var_lays: Map.delete(st.var_lays, name)
+    }
 
     with {:ok, lines, st3} <- cps(body, st2, tail?) do
       {:ok, ["const #{rn} = (undefined);" | lines], st3}
     end
   end
 
-  defp cps_let_pure(name, _lay, val, body, st, tail?) do
+  defp cps_let_pure(name, lay, val, body, st, tail?) do
     with {:ok, ve} <- emit_tm(val, st) do
       {rn, scope} = bind_source(spell(name), st.scope)
-      st2 = %{st | scope: scope, vars: Map.put(st.vars, name, rn)}
+
+      st2 = %{
+        st
+        | scope: scope,
+          vars: Map.put(st.vars, name, rn),
+          var_lays: Map.put(st.var_lays, name, lay)
+      }
 
       with {:ok, lines, st3} <- cps(body, st2, tail?) do
         {:ok, ["const #{rn} = (#{ve});" | lines], st3}
@@ -930,7 +1947,8 @@ defmodule Muro.Emit.JS do
       {rb, scope} = bind_source(spell(b), scope)
       {pn, st1} = fresh_name(%{st | scope: scope})
       vars = st.vars |> Map.put(a, ra) |> Map.put(b, rb)
-      st2 = %{st1 | vars: vars}
+      var_lays = st.var_lays |> Map.delete(a) |> Map.delete(b)
+      st2 = %{st1 | vars: vars, var_lays: var_lays}
 
       with {:ok, lines, st3} <- cps(body, st2, tail?) do
         {:ok,
@@ -990,7 +2008,7 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp cps_match(scrut, {:opt, _pay}, arms, st, tail?) do
+  defp cps_match(scrut, {:opt, pay}, arms, st, tail?) do
     with {:ok, se} <- emit_tm(scrut, st),
          {:arm, "wsome", [y], sbody} <- arm(arms, "wsome"),
          {:arm, "wnone", _, nbody} <- arm(arms, "wnone") do
@@ -999,7 +2017,14 @@ defmodule Muro.Emit.JS do
       {bind, st_some} =
         if occurs_bind?(y, sbody) do
           {rn, scope} = bind_source(spell(y), st1.scope)
-          {["const #{rn} = #{scr}.v;"], %{st1 | scope: scope, vars: Map.put(st1.vars, y, rn)}}
+
+          {["const #{rn} = #{scr}.v;"],
+           %{
+             st1
+             | scope: scope,
+               vars: Map.put(st1.vars, y, rn),
+               var_lays: Map.put(st1.var_lays, y, pay)
+           }}
         else
           {[], st1}
         end
@@ -1043,7 +2068,13 @@ defmodule Muro.Emit.JS do
 
   defp cps_suc(y, body, st, _scr, tail?) do
     {rn, scope} = bind_source(spell(y), st.scope)
-    st2 = %{st | scope: scope, vars: Map.put(st.vars, y, rn)}
+
+    st2 = %{
+      st
+      | scope: scope,
+        vars: Map.put(st.vars, y, rn),
+        var_lays: Map.put(st.var_lays, y, :nat)
+    }
 
     with {:ok, lines, _} <- cps(body, st2, tail?) do
       {:ok, lines, rn}
@@ -1060,7 +2091,10 @@ defmodule Muro.Emit.JS do
   end
 
   defp cps_one_case({:arm, cname, binders, body}, st, kind, tail?, scr) do
-    {names, st2} = if kind == :atom, do: {[], st}, else: bind_fields(binders, st)
+    {names, st2} =
+      if kind == :atom,
+        do: {[], st},
+        else: bind_fields(binders, st, ctor_lays_for(st.book, kind, cname))
 
     with {:ok, lines, _} <- cps(body, st2, tail?) do
       consts =
@@ -1434,51 +2468,101 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp in_expr(js, :i64), do: "BigInt.asUintN(64, #{js})"
-  defp in_expr(js, :u8), do: "BigInt.asUintN(8, #{js})"
-  defp in_expr(js, :u32), do: "BigInt.asUintN(32, #{js})"
-  defp in_expr(js, :u64), do: "BigInt.asUintN(64, #{js})"
+  defp in_expr(js, lay, st), do: conv_expr(js, lay, :in, :full, st.convs, st.book, 0)
+  defp out_expr(js, lay, st), do: conv_expr(js, lay, :out, :full, st.convs, st.book, 0)
 
-  defp in_expr(js, {:opt, inner}) do
-    if converts?(inner) do
-      "((#{js}) && (#{js}).k === \"some\" ? { k: \"some\", v: #{in_expr("(#{js}).v", inner)} } : (#{js}))"
+  defp conv_expr(js, :i64, :in, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
+  defp conv_expr(js, :i64, :out, :full, _convs, _book, _d), do: "BigInt.asIntN(64, #{js})"
+  defp conv_expr(js, :u64, _dir, :full, _convs, _book, _d), do: "BigInt.asUintN(64, #{js})"
+  # A host bigint and an in-module Number both have to mask. The input
+  # and the output of one U8 or U32 are the same residue either way, so a
+  # wrapper that sees the other representation still pairs with its partner.
+  defp conv_expr(js, :u8, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(8, #{js})) : ((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u8, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(8, #{js}) : BigInt((#{js}) & 255))"
+  end
+
+  defp conv_expr(js, :u32, :in, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? Number(BigInt.asUintN(32, #{js})) : ((#{js}) >>> 0))"
+  end
+
+  defp conv_expr(js, :u32, :out, _mode, _convs, _book, _d) do
+    "(typeof (#{js}) === \"bigint\" ? BigInt.asUintN(32, #{js}) : BigInt((#{js}) >>> 0))"
+  end
+
+  defp conv_expr(js, {:opt, inner}, dir, mode, convs, book, d) do
+    if converts_mode?(inner, mode, book) do
+      "((#{js}) && (#{js}).k === \"some\" ? { k: \"some\", v: #{conv_expr("(#{js}).v", inner, dir, mode, convs, book, d)} } : (#{js}))"
     else
       js
     end
   end
 
-  defp in_expr(js, {:pair, a, b}) do
-    if converts?(a) or converts?(b) do
-      "[#{in_expr("(#{js})[0]", a)}, #{in_expr("(#{js})[1]", b)}]"
+  defp conv_expr(js, {:pair, a, b}, dir, mode, convs, book, d) do
+    if converts_mode?(a, mode, book) or converts_mode?(b, mode, book) do
+      "[#{conv_expr("(#{js})[0]", a, dir, mode, convs, book, d)}, #{conv_expr("(#{js})[1]", b, dir, mode, convs, book, d)}]"
     else
       js
     end
   end
 
-  defp in_expr(js, _lay), do: js
+  defp conv_expr(js, {:fn, a, b}, dir, _mode, convs, book, d) do
+    if has_small?(a, book) or has_small?(b, book) do
+      opp = if dir == :in, do: :out, else: :in
+      arg = "muro__fa#{d}"
+      in_a = conv_expr(arg, a, opp, :small, convs, book, d + 1)
 
-  defp out_expr(js, :i64), do: "BigInt.asIntN(64, #{js})"
-  defp out_expr(js, :u8), do: "BigInt.asUintN(8, #{js})"
-  defp out_expr(js, :u32), do: "BigInt.asUintN(32, #{js})"
-  defp out_expr(js, :u64), do: "BigInt.asUintN(64, #{js})"
-
-  defp out_expr(js, {:opt, inner}) do
-    if converts?(inner) do
-      "((#{js}) && (#{js}).k === \"some\" ? { k: \"some\", v: #{out_expr("(#{js}).v", inner)} } : (#{js}))"
+      if has_small?(b, book) do
+        res = "muro__fr#{d}"
+        out_b = conv_expr(res, b, dir, :small, convs, book, d + 1)
+        "((#{arg}) => { const #{res} = (#{js})(#{in_a}); return #{out_b}; })"
+      else
+        "((#{arg}) => (#{js})(#{in_a}))"
+      end
     else
       js
     end
   end
 
-  defp out_expr(js, {:pair, a, b}) do
-    if converts?(a) or converts?(b) do
-      "[#{out_expr("(#{js})[0]", a)}, #{out_expr("(#{js})[1]", b)}]"
+  defp conv_expr(js, {:stream, inner}, dir, _mode, convs, book, d) do
+    if has_small?(inner, book) do
+      s = "muro__fs#{d}"
+      p = "muro__fp#{d}"
+      head = conv_expr("#{p}[0]", inner, dir, :small, convs, book, d + 1)
+
+      "((#{s}) => ({ seed: #{s}.seed, env: #{s}.env, step: (env, seed) => { const #{p} = #{s}.step(env, seed); return [#{head}, #{p}[1]]; } }))(#{js})"
     else
       js
     end
   end
 
-  defp out_expr(js, _lay), do: js
+  defp conv_expr(js, {:data, name}, dir, _mode, convs, book, _d) when name != "Atom" do
+    conv_data_expr(js, name, [], dir, convs, book)
+  end
+
+  defp conv_expr(js, {:data, name, args}, dir, _mode, convs, book, _d) do
+    conv_data_expr(js, name, args, dir, convs, book)
+  end
+
+  defp conv_expr(js, _lay, _dir, _mode, _convs, _book, _d), do: js
+
+  defp conv_data_expr(js, name, args, dir, convs, book) do
+    case data_decl(book, name) do
+      nil ->
+        js
+
+      d ->
+        key = {dir, {name, data_key_args(d, args, book)}}
+
+        case Map.fetch(convs, key) do
+          {:ok, fname} -> "#{fname}(#{js})"
+          :error -> js
+        end
+    end
+  end
 
   defp open_fun(fun, st) do
     {params, scope} =
@@ -1488,6 +2572,7 @@ defmodule Muro.Emit.JS do
       end)
 
     vars = Map.new(params, fn {src, rn, _lay} -> {src, rn} end)
+    var_lays = Map.new(params, fn {src, _rn, lay} -> {src, lay} end)
 
     name =
       if generated_fun?(fun),
@@ -1501,7 +2586,7 @@ defmodule Muro.Emit.JS do
         true -> "function"
       end
 
-    {%{st | scope: scope, vars: vars}, name, kw, params}
+    {%{st | scope: scope, vars: vars, var_lays: var_lays}, name, kw, params}
   end
 
   defp emit_tm({:var, name}, st) do
@@ -1574,7 +2659,7 @@ defmodule Muro.Emit.JS do
   # stays an arrow. It closes over `n`, and `plus` takes both arguments
   # at once. `(n) => (m) => f(n)(m)` stays too: applying it once must not
   # run `f`.
-  defp emit_tm({:lam, name, _lay, _g, body}, st) do
+  defp emit_tm({:lam, name, lay, _g, body}, st) do
     case contract_lam(name, body) do
       {:funref, fname} ->
         with {:ok, info} <- target(st, fname, 1), do: {:ok, info.call}
@@ -1582,11 +2667,11 @@ defmodule Muro.Emit.JS do
       {:var, _} = var ->
         emit_tm(var, st)
 
-      {:lam, ename, _, _, ebody} ->
-        emit_arrow(ename, ebody, st)
+      {:lam, ename, elay, _, ebody} ->
+        emit_arrow(ename, elay, ebody, st)
 
       :keep ->
-        emit_arrow(name, body, st)
+        emit_arrow(name, lay, body, st)
     end
   end
 
@@ -1601,17 +2686,29 @@ defmodule Muro.Emit.JS do
   # A Nat zero under a spec alias keeps that argument's layout.
   defp emit_tm({:let, name, :erased, _g, _val, body}, st) do
     {rn, scope} = bind_source(spell(name), st.scope)
-    st2 = %{st | scope: scope, vars: Map.put(st.vars, name, rn)}
+
+    st2 = %{
+      st
+      | scope: scope,
+        vars: Map.put(st.vars, name, rn),
+        var_lays: Map.delete(st.var_lays, name)
+    }
 
     with {:ok, be} <- emit_tm(body, st2) do
       {:ok, js_fn(["const #{rn} = (undefined);", "return (#{be});"])}
     end
   end
 
-  defp emit_tm({:let, name, _lay, _g, val, body}, st) do
+  defp emit_tm({:let, name, lay, _g, val, body}, st) do
     with {:ok, ve} <- emit_tm(val, st) do
       {rn, scope} = bind_source(spell(name), st.scope)
-      st2 = %{st | scope: scope, vars: Map.put(st.vars, name, rn)}
+
+      st2 = %{
+        st
+        | scope: scope,
+          vars: Map.put(st.vars, name, rn),
+          var_lays: Map.put(st.var_lays, name, lay)
+      }
 
       with {:ok, be} <- emit_tm(body, st2) do
         {:ok, js_fn(["const #{rn} = (#{ve});", "return (#{be});"])}
@@ -1624,7 +2721,8 @@ defmodule Muro.Emit.JS do
       {ra, scope} = bind_source(spell(a), st.scope)
       {rb, scope} = bind_source(spell(b), scope)
       vars = st.vars |> Map.put(a, ra) |> Map.put(b, rb)
-      st2 = %{st | scope: scope, vars: vars}
+      var_lays = st.var_lays |> Map.delete(a) |> Map.delete(b)
+      st2 = %{st | scope: scope, vars: vars, var_lays: var_lays}
       p = st.h.pair
 
       with {:ok, be} <- emit_tm(body, st2) do
@@ -1670,7 +2768,13 @@ defmodule Muro.Emit.JS do
          {:arm, "suc", [y], sbody} <- find_arm(arms, "suc"),
          {:ok, ze} <- emit_tm(zbody, st) do
       {rn, scope} = bind_source(spell(y), st.scope)
-      st2 = %{st | scope: scope, vars: Map.put(st.vars, y, rn)}
+
+      st2 = %{
+        st
+        | scope: scope,
+          vars: Map.put(st.vars, y, rn),
+          var_lays: Map.put(st.var_lays, y, :nat)
+      }
 
       with {:ok, se_body} <- emit_tm(sbody, st2) do
         scr = st.h.scrut
@@ -1692,9 +2796,10 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp emit_tm({:match, scrut, {:data, _}, arms}, st) do
+  defp emit_tm({:match, scrut, kind, arms}, st)
+       when is_tuple(kind) and elem(kind, 0) == :data do
     with {:ok, se} <- emit_tm(scrut, st),
-         {:ok, cases} <- arm_cases(arms, st, :data) do
+         {:ok, cases} <- arm_cases(arms, st, kind) do
       scr = st.h.scrut
 
       {:ok,
@@ -1731,7 +2836,7 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp emit_tm({:match, scrut, {:opt, _pay}, arms}, st) do
+  defp emit_tm({:match, scrut, {:opt, pay}, arms}, st) do
     with {:ok, se} <- emit_tm(scrut, st),
          {:arm, "wsome", [y], sbody} <- find_arm(arms, "wsome"),
          {:arm, "wnone", _, nbody} <- find_arm(arms, "wnone"),
@@ -1741,7 +2846,14 @@ defmodule Muro.Emit.JS do
       {bind, st_some} =
         if occurs_bind?(y, sbody) do
           {rn, scope} = bind_source(spell(y), st.scope)
-          {["  const #{rn} = #{scr}.v;"], %{st | scope: scope, vars: Map.put(st.vars, y, rn)}}
+
+          {["  const #{rn} = #{scr}.v;"],
+           %{
+             st
+             | scope: scope,
+               vars: Map.put(st.vars, y, rn),
+               var_lays: Map.put(st.var_lays, y, pay)
+           }}
         else
           {[], st}
         end
@@ -1865,7 +2977,7 @@ defmodule Muro.Emit.JS do
          "let #{acc} = (#{ze});",
          "let #{cur} = (#{se});",
          "while (#{cur}.length > 0) {",
-         "  const #{byte} = BigInt(#{cur}[0]);",
+         "  const #{byte} = #{cur}[0];",
          "  const #{rest} = #{cur}.subarray(1);",
          "  #{acc} = #{sname}(#{args});",
          "  #{cur} = #{rest};",
@@ -1881,9 +2993,15 @@ defmodule Muro.Emit.JS do
   defp no_js(tm) when is_atom(tm), do: "c:unsupported: #{tm} has no JavaScript lowering"
   defp no_js(_tm), do: "c:unsupported: term has no JavaScript lowering"
 
-  defp emit_arrow(name, body, st) do
+  defp emit_arrow(name, lay, body, st) do
     {rn, scope} = bind_source(spell(name), st.scope)
-    st2 = %{st | scope: scope, vars: Map.put(st.vars, name, rn)}
+
+    st2 = %{
+      st
+      | scope: scope,
+        vars: Map.put(st.vars, name, rn),
+        var_lays: Map.put(st.var_lays, name, lay)
+    }
 
     with {:ok, be} <- emit_tm(body, st2) do
       {:ok, "(#{rn}) => (#{be})"}
@@ -1977,47 +3095,168 @@ defmodule Muro.Emit.JS do
 
   defp emit_wrd(k, op, args, st) do
     h = st.h
-    # :some of ordinary data carries the data layout, not a word kind.
-    ks = if is_atom(k), do: js_str(Atom.to_string(k)), else: "\"\""
 
     with {:ok, es} <- emit_many(args, st) do
-      at = fn i -> Enum.at(es, i) end
-
-      text =
-        case op do
-          {:lit, _, n} -> bigint(n)
-          {:of, _} -> "#{h.of}(#{ks}, #{at.(0)})"
-          :ton -> "#{h.ton}(#{ks}, #{at.(0)})"
-          :add -> "#{h.add}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :sub -> "#{h.sub}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :mul -> "#{h.mul}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :and -> "#{h.band}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :or -> "#{h.bor}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :xor -> "#{h.bxor}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :not -> "#{h.bnot}(#{ks}, #{at.(0)})"
-          :cadd -> "#{h.cadd}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :csub -> "#{h.csub}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :cmul -> "#{h.cmul}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :div -> "#{h.div}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :rem -> "#{h.rem}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :eq -> "#{h.eq}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :lt -> "#{h.lt}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :le -> "#{h.le}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :shl -> "#{h.shl}(#{ks}, #{at.(0)}, #{at.(1)})"
-          :shr -> "#{h.shr}(#{ks}, #{at.(0)}, #{at.(1)})"
-          {:cast, _} -> "#{h.cast}(#{ks}, #{at.(0)})"
-          true -> "true"
-          false -> "false"
-          :some -> "#{h.some}(#{at.(0)})"
-          :none -> "#{h.none}()"
-          _ -> :bad
-        end
+      text = emit_wrd_op(k, op, args, es, h, st)
 
       if text == :bad,
         do: {:error, "c:unsupported: word operation has no JavaScript lowering"},
         else: {:ok, text}
     end
   end
+
+  defp emit_wrd_op(_k, true, _args, _es, _h, _st), do: "true"
+  defp emit_wrd_op(_k, false, _args, _es, _h, _st), do: "false"
+  defp emit_wrd_op(_k, :some, _args, [a], h, _st), do: "#{h.some}(#{a})"
+  defp emit_wrd_op(_k, :none, _args, [], h, _st), do: "#{h.none}()"
+
+  defp emit_wrd_op(_k, {:cast, dest}, [arg], [a], h, st) do
+    src = expr_word_kind(arg, st)
+
+    case {dest, src} do
+      {:u8, :u8} -> a
+      {:u8, :u32} -> "((#{a}) & 255)"
+      {:u8, s} when s in [:u64, :i64] -> "Number(BigInt.asUintN(8, #{a}))"
+      {:u8, _} -> "#{h.cast8}(#{a})"
+      {:u32, s} when s in [:u8, :u32] -> a
+      {:u32, s} when s in [:u64, :i64] -> "Number(BigInt.asUintN(32, #{a}))"
+      {:u32, _} -> "#{h.cast32}(#{a})"
+      {d, s} when d in [:u64, :i64] and s in [:u8, :u32] -> "BigInt(#{a})"
+      {d, s} when d in [:u64, :i64] and s in [:u64, :i64] -> a
+      {d, _} when d in [:u64, :i64] -> "#{h.cast64}(#{a})"
+      _ -> :bad
+    end
+  end
+
+  defp emit_wrd_op(:u8, {:lit, :u8, n}, _args, _es, _h, _st) do
+    Integer.to_string(Muro.Word.residue(:u8, n))
+  end
+
+  defp emit_wrd_op(:u32, {:lit, :u32, n}, _args, _es, _h, _st) do
+    Integer.to_string(Muro.Word.residue(:u32, n))
+  end
+
+  defp emit_wrd_op(:u8, {:of, :u8}, _args, [a], _h, _st), do: "Number(BigInt.asUintN(8, #{a}))"
+  defp emit_wrd_op(:u32, {:of, :u32}, _args, [a], _h, _st), do: "Number(BigInt.asUintN(32, #{a}))"
+  defp emit_wrd_op(k, :ton, _args, [a], _h, _st) when k in [:u8, :u32], do: "BigInt(#{a})"
+
+  defp emit_wrd_op(:u8, :add, _args, [a, b], _h, _st), do: "(((#{a}) + (#{b})) & 255)"
+  defp emit_wrd_op(:u8, :sub, _args, [a, b], _h, _st), do: "(((#{a}) - (#{b})) & 255)"
+  defp emit_wrd_op(:u8, :mul, _args, [a, b], _h, _st), do: "(((#{a}) * (#{b})) & 255)"
+  defp emit_wrd_op(:u8, :and, _args, [a, b], _h, _st), do: "((#{a}) & (#{b}))"
+  defp emit_wrd_op(:u8, :or, _args, [a, b], _h, _st), do: "((#{a}) | (#{b}))"
+  defp emit_wrd_op(:u8, :xor, _args, [a, b], _h, _st), do: "((#{a}) ^ (#{b}))"
+  defp emit_wrd_op(:u8, :not, _args, [a], _h, _st), do: "((~(#{a})) & 255)"
+  defp emit_wrd_op(:u8, :cadd, _args, [a, b], h, _st), do: "#{h.cadd8}(#{a}, #{b})"
+  defp emit_wrd_op(:u8, :csub, _args, [a, b], h, _st), do: "#{h.csubu}(#{a}, #{b})"
+  defp emit_wrd_op(:u8, :cmul, _args, [a, b], h, _st), do: "#{h.cmul8}(#{a}, #{b})"
+  defp emit_wrd_op(:u8, :div, _args, [a, b], h, _st), do: "#{h.divu}(#{a}, #{b})"
+  defp emit_wrd_op(:u8, :rem, _args, [a, b], h, _st), do: "#{h.remu}(#{a}, #{b})"
+  defp emit_wrd_op(:u8, :eq, _args, [a, b], _h, _st), do: "((#{a}) === (#{b}))"
+  defp emit_wrd_op(:u8, :lt, _args, [a, b], _h, _st), do: "((#{a}) < (#{b}))"
+  defp emit_wrd_op(:u8, :le, _args, [a, b], _h, _st), do: "((#{a}) <= (#{b}))"
+
+  defp emit_wrd_op(:u8, :shl, [_x, amt], [a, b], h, _st) do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when n >= 0 and n < 8 -> "(((#{a}) << #{n}) & 255)"
+      _ -> "#{h.shl8}(#{a}, #{b})"
+    end
+  end
+
+  defp emit_wrd_op(:u8, :shr, [_x, amt], [a, b], h, _st) do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when n >= 0 and n < 8 -> "((#{a}) >>> #{n})"
+      _ -> "#{h.shr8}(#{a}, #{b})"
+    end
+  end
+
+  defp emit_wrd_op(:u32, :add, _args, [a, b], _h, _st), do: "(((#{a}) + (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :sub, _args, [a, b], _h, _st), do: "(((#{a}) - (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :mul, _args, [a, b], _h, _st), do: "(Math.imul((#{a}), (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :and, _args, [a, b], _h, _st), do: "(((#{a}) & (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :or, _args, [a, b], _h, _st), do: "(((#{a}) | (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :xor, _args, [a, b], _h, _st), do: "(((#{a}) ^ (#{b})) >>> 0)"
+  defp emit_wrd_op(:u32, :not, _args, [a], _h, _st), do: "((~(#{a})) >>> 0)"
+  defp emit_wrd_op(:u32, :cadd, _args, [a, b], h, _st), do: "#{h.cadd32}(#{a}, #{b})"
+  defp emit_wrd_op(:u32, :csub, _args, [a, b], h, _st), do: "#{h.csubu}(#{a}, #{b})"
+  defp emit_wrd_op(:u32, :cmul, _args, [a, b], h, _st), do: "#{h.cmul32}(#{a}, #{b})"
+  defp emit_wrd_op(:u32, :div, _args, [a, b], h, _st), do: "#{h.divu}(#{a}, #{b})"
+  defp emit_wrd_op(:u32, :rem, _args, [a, b], h, _st), do: "#{h.remu}(#{a}, #{b})"
+  defp emit_wrd_op(:u32, :eq, _args, [a, b], _h, _st), do: "((#{a}) === (#{b}))"
+  defp emit_wrd_op(:u32, :lt, _args, [a, b], _h, _st), do: "((#{a}) < (#{b}))"
+  defp emit_wrd_op(:u32, :le, _args, [a, b], _h, _st), do: "((#{a}) <= (#{b}))"
+
+  defp emit_wrd_op(:u32, :shl, [_x, amt], [a, b], h, _st) do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when n >= 0 and n < 32 -> "(((#{a}) << #{n}) >>> 0)"
+      _ -> "#{h.shl32}(#{a}, #{b})"
+    end
+  end
+
+  defp emit_wrd_op(:u32, :shr, [_x, amt], [a, b], h, _st) do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when n >= 0 and n < 32 -> "((#{a}) >>> #{n})"
+      _ -> "#{h.shr32}(#{a}, #{b})"
+    end
+  end
+
+  defp emit_wrd_op(k, op, _args, es, h, _st) when k in [:u64, :i64] do
+    ks = js_str(Atom.to_string(k))
+    at = fn i -> Enum.at(es, i) end
+
+    case op do
+      {:lit, _, n} -> bigint(n)
+      {:of, _} -> "#{h.of}(#{ks}, #{at.(0)})"
+      :ton -> "#{h.ton}(#{ks}, #{at.(0)})"
+      :add -> "#{h.add}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :sub -> "#{h.sub}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :mul -> "#{h.mul}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :and -> "#{h.band}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :or -> "#{h.bor}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :xor -> "#{h.bxor}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :not -> "#{h.bnot}(#{ks}, #{at.(0)})"
+      :cadd -> "#{h.cadd}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :csub -> "#{h.csub}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :cmul -> "#{h.cmul}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :div -> "#{h.div}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :rem -> "#{h.rem}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :eq -> "#{h.eq}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :lt -> "#{h.lt}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :le -> "#{h.le}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :shl -> "#{h.shl}(#{ks}, #{at.(0)}, #{at.(1)})"
+      :shr -> "#{h.shr}(#{ks}, #{at.(0)}, #{at.(1)})"
+      _ -> :bad
+    end
+  end
+
+  defp emit_wrd_op(_k, _op, _args, _es, _h, _st), do: :bad
+
+  defp expr_word_kind({:var, name}, st) do
+    case Map.get(st.var_lays, name) do
+      k when k in [:u8, :u32, :u64, :i64] -> k
+      _ -> nil
+    end
+  end
+
+  defp expr_word_kind({:wrd, k, {:lit, k, _}, []}, _st) when k in [:u8, :u32, :u64, :i64], do: k
+  defp expr_word_kind({:wrd, k, {:of, k}, _}, _st) when k in [:u8, :u32, :u64, :i64], do: k
+  defp expr_word_kind({:wrd, k, {:cast, k}, _}, _st) when k in [:u8, :u32, :u64, :i64], do: k
+
+  defp expr_word_kind({:wrd, k, op, _}, _st)
+       when k in [:u8, :u32, :u64, :i64] and
+              op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+       do: k
+
+  defp expr_word_kind({:blen, _}, _st), do: :u64
+
+  defp expr_word_kind({:call, name, _}, st) do
+    case Map.get(st.targets, name) do
+      %{ret: k} when k in [:u8, :u32, :u64, :i64] -> k
+      _ -> nil
+    end
+  end
+
+  defp expr_word_kind(_tm, _st), do: nil
 
   defp arm_cases(arms, st, kind) do
     Enum.reduce_while(arms, {:ok, []}, fn arm, {:ok, acc} ->
@@ -2033,20 +3272,21 @@ defmodule Muro.Emit.JS do
   end
 
   defp one_case({:arm, cname, binders, body}, st, kind) do
-    {names, st2} = bind_fields(binders, st)
+    flays = if kind == :atom, do: [], else: ctor_lays_for(st.book, kind, cname)
+    {names, st2} = bind_fields(binders, st, flays)
 
     with {:ok, be} <- emit_tm(body, st2) do
       scr = st.h.scrut
 
       consts =
         case kind do
-          :data ->
+          :atom ->
+            []
+
+          _ ->
             names
             |> Enum.with_index()
             |> Enum.map(fn {rn, i} -> "    const #{rn} = #{scr}.fields[#{i}];" end)
-
-          :atom ->
-            []
         end
 
       lines =
@@ -2058,10 +3298,20 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp bind_fields(binders, st) do
-    Enum.map_reduce(binders, st, fn src, st ->
+  defp bind_fields(binders, st, flays) do
+    binders
+    |> Enum.with_index()
+    |> Enum.map_reduce(st, fn {src, i}, st ->
       {rn, scope} = bind_source(spell(src), st.scope)
-      {rn, %{st | scope: scope, vars: Map.put(st.vars, src, rn)}}
+
+      var_lays =
+        case Enum.at(flays, i) do
+          nil -> Map.delete(st.var_lays, src)
+          :opaque -> Map.delete(st.var_lays, src)
+          lay -> Map.put(st.var_lays, src, lay)
+        end
+
+      {rn, %{st | scope: scope, vars: Map.put(st.vars, src, rn), var_lays: var_lays}}
     end)
   end
 
@@ -2278,7 +3528,7 @@ defmodule Muro.Emit.JS do
     }
   end
 
-  defp mjs(stem, compiled, session, codec, native, host) do
+  defp mjs(stem, compiled, session, codec, native, host, conv_src) do
     h = helper_map()
     session_src = if session, do: session.source, else: ""
     codec_src = if codec, do: codec.source, else: ""
@@ -2290,6 +3540,7 @@ defmodule Muro.Emit.JS do
       "// #{stem}",
       "// There is no verified compilation. After the proved fragment, tests and trust take over.",
       runtime(h),
+      conv_src,
       Enum.map_join(compiled, "\n\n", & &1.text),
       session_src,
       codec_src,
@@ -2305,8 +3556,7 @@ defmodule Muro.Emit.JS do
     h = Map.new(h, fn {k, v} -> {Atom.to_string(k), v} end)
 
     """
-    const #{h["mod"]} = { u8: 256n, u32: 4294967296n, u64: 18446744073709551616n, i64: 18446744073709551616n };
-    const #{h["bits"]} = { u8: 8n, u32: 32n, u64: 64n, i64: 64n };
+    const #{h["mod"]} = 18446744073709551616n;
     const #{h["half"]} = 9223372036854775808n;
 
     function #{h["abort"]}() { throw new Error("Empty"); }
@@ -2351,6 +3601,7 @@ defmodule Muro.Emit.JS do
     function #{h["seq"]}(a, b) { return a.string === b.string; }
     export function #{h["canon"]}(v) {
       if (typeof v === "bigint") return (v < 0n ? BigInt.asUintN(64, v) : v).toString();
+      if (typeof v === "number") return String(v);
       if (v === null) return "tt";
       if (typeof v === "boolean") return v ? "true" : "false";
       if (typeof v === "string") return v;
@@ -2369,26 +3620,31 @@ defmodule Muro.Emit.JS do
       }
       return "unknown";
     }
-    function #{h["res"]}(k, n) {
-      const m = #{h["mod"]}[k];
-      let r = n % m;
-      if (r < 0n) r += m;
-      return r;
-    }
-    function #{h["add"]}(k, x, y) { return #{h["res"]}(k, #{h["res"]}(k, x) + #{h["res"]}(k, y)); }
-    function #{h["sub"]}(k, x, y) {
-      x = #{h["res"]}(k, x);
-      y = #{h["res"]}(k, y);
-      return #{h["res"]}(k, x + (#{h["mod"]}[k] - y));
-    }
-    function #{h["mul"]}(k, x, y) { return #{h["res"]}(k, #{h["res"]}(k, x) * #{h["res"]}(k, y)); }
-    function #{h["band"]}(k, x, y) { return #{h["res"]}(k, #{h["res"]}(k, x) & #{h["res"]}(k, y)); }
-    function #{h["bnot"]}(k, x) { return #{h["res"]}(k, #{h["mod"]}[k] - 1n - #{h["res"]}(k, x)); }
-    function #{h["bor"]}(k, x, y) { return #{h["bnot"]}(k, #{h["band"]}(k, #{h["bnot"]}(k, x), #{h["bnot"]}(k, y))); }
-    function #{h["bxor"]}(k, x, y) {
-      return #{h["bor"]}(k, #{h["band"]}(k, x, #{h["bnot"]}(k, y)), #{h["band"]}(k, #{h["bnot"]}(k, x), y));
-    }
-    function #{h["eq"]}(k, x, y) { return #{h["res"]}(k, x) === #{h["res"]}(k, y); }
+    function #{h["some"]}(v) { return { k: "some", v: v }; }
+    function #{h["none"]}() { return { k: "none" }; }
+    function #{h["shl8"]}(x, n) { return n < 0n || n >= 8n ? 0 : (x << Number(n)) & 255; }
+    function #{h["shr8"]}(x, n) { return n < 0n || n >= 8n ? 0 : x >>> Number(n); }
+    function #{h["shl32"]}(x, n) { return n < 0n || n >= 32n ? 0 : (x << Number(n)) >>> 0; }
+    function #{h["shr32"]}(x, n) { return n < 0n || n >= 32n ? 0 : x >>> Number(n); }
+    function #{h["cadd8"]}(x, y) { const s = x + y; return s < 256 ? #{h["some"]}(s) : #{h["none"]}(); }
+    function #{h["cmul8"]}(x, y) { const s = x * y; return s < 256 ? #{h["some"]}(s) : #{h["none"]}(); }
+    function #{h["cadd32"]}(x, y) { const s = x + y; return s < 4294967296 ? #{h["some"]}(s) : #{h["none"]}(); }
+    function #{h["cmul32"]}(x, y) { const s = x * y; return s < 4294967296 ? #{h["some"]}(s) : #{h["none"]}(); }
+    function #{h["csubu"]}(x, y) { return y <= x ? #{h["some"]}(x - y) : #{h["none"]}(); }
+    function #{h["divu"]}(x, y) { return y === 0 ? #{h["none"]}() : #{h["some"]}((x / y) >>> 0); }
+    function #{h["remu"]}(x, y) { return y === 0 ? #{h["none"]}() : #{h["some"]}(x % y); }
+    function #{h["cast8"]}(x) { return typeof x === "bigint" ? Number(BigInt.asUintN(8, x)) : x & 255; }
+    function #{h["cast32"]}(x) { return typeof x === "bigint" ? Number(BigInt.asUintN(32, x)) : x >>> 0; }
+    function #{h["cast64"]}(x) { return typeof x === "bigint" ? BigInt.asUintN(64, x) : BigInt(x >>> 0); }
+    function #{h["res"]}(k, n) { return BigInt.asUintN(64, n); }
+    function #{h["add"]}(k, x, y) { return BigInt.asUintN(64, x + y); }
+    function #{h["sub"]}(k, x, y) { return BigInt.asUintN(64, x - y); }
+    function #{h["mul"]}(k, x, y) { return BigInt.asUintN(64, x * y); }
+    function #{h["band"]}(k, x, y) { return BigInt.asUintN(64, x & y); }
+    function #{h["bnot"]}(k, x) { return BigInt.asUintN(64, ~x); }
+    function #{h["bor"]}(k, x, y) { return BigInt.asUintN(64, x | y); }
+    function #{h["bxor"]}(k, x, y) { return BigInt.asUintN(64, x ^ y); }
+    function #{h["eq"]}(k, x, y) { return BigInt.asUintN(64, x) === BigInt.asUintN(64, y); }
     function #{h["slt"]}(x, y) {
       const h = #{h["half"]};
       if (x < h && y < h) return x < y;
@@ -2396,54 +3652,45 @@ defmodule Muro.Emit.JS do
       return x >= h;
     }
     function #{h["lt"]}(k, x, y) {
-      x = #{h["res"]}(k, x);
-      y = #{h["res"]}(k, y);
+      x = BigInt.asUintN(64, x);
+      y = BigInt.asUintN(64, y);
       return k === "i64" ? #{h["slt"]}(x, y) : x < y;
     }
     function #{h["le"]}(k, x, y) { return #{h["eq"]}(k, x, y) || #{h["lt"]}(k, x, y); }
-    function #{h["pow2"]}(n) { return 1n << n; }
     function #{h["shl"]}(k, x, n) {
-      x = #{h["res"]}(k, x);
-      if (n < 0n || n >= #{h["bits"]}[k]) return 0n;
-      return #{h["res"]}(k, x * #{h["pow2"]}(n));
+      x = BigInt.asUintN(64, x);
+      if (n < 0n || n >= 64n) return 0n;
+      return BigInt.asUintN(64, x << n);
     }
     function #{h["ashr"]}(x, n) {
-      const u = #{h["mod"]}.u64;
-      if (n >= 64n) return x < #{h["half"]} ? 0n : u - 1n;
-      const q = x / #{h["pow2"]}(n);
-      if (x < #{h["half"]}) return q;
-      return (q + (u - #{h["pow2"]}(64n - n))) % u;
+      if (n >= 64n) return x < #{h["half"]} ? 0n : #{h["mod"]} - 1n;
+      return BigInt.asUintN(64, BigInt.asIntN(64, x) >> n);
     }
     function #{h["shr"]}(k, x, n) {
-      x = #{h["res"]}(k, x);
+      x = BigInt.asUintN(64, x);
       if (n < 0n) return 0n;
       if (k === "i64") return #{h["ashr"]}(x, n);
-      if (n >= #{h["bits"]}[k]) return 0n;
-      return x / #{h["pow2"]}(n);
+      if (n >= 64n) return 0n;
+      return x >> n;
     }
-    function #{h["toZ"]}(n) {
-      n = #{h["res"]}("i64", n);
-      return n < #{h["half"]} ? n : n - #{h["mod"]}.u64;
-    }
-    function #{h["fromZ"]}(z) { return z >= 0n ? z : z + #{h["mod"]}.u64; }
+    function #{h["toZ"]}(n) { return BigInt.asIntN(64, n); }
+    function #{h["fromZ"]}(z) { return BigInt.asUintN(64, z); }
     function #{h["inRange"]}(z) { return z >= -#{h["half"]} && z <= #{h["half"]} - 1n; }
-    function #{h["some"]}(v) { return { k: "some", v: v }; }
-    function #{h["none"]}() { return { k: "none" }; }
     function #{h["cadd"]}(k, x, y) {
       if (k === "i64") {
         const z = #{h["toZ"]}(x) + #{h["toZ"]}(y);
         return #{h["inRange"]}(z) ? #{h["some"]}(#{h["fromZ"]}(z)) : #{h["none"]}();
       }
-      const s = #{h["res"]}(k, x) + #{h["res"]}(k, y);
-      return s < #{h["mod"]}[k] ? #{h["some"]}(s) : #{h["none"]}();
+      const s = BigInt.asUintN(64, x) + BigInt.asUintN(64, y);
+      return s < #{h["mod"]} ? #{h["some"]}(s) : #{h["none"]}();
     }
     function #{h["csub"]}(k, x, y) {
       if (k === "i64") {
         const z = #{h["toZ"]}(x) - #{h["toZ"]}(y);
         return #{h["inRange"]}(z) ? #{h["some"]}(#{h["fromZ"]}(z)) : #{h["none"]}();
       }
-      x = #{h["res"]}(k, x);
-      y = #{h["res"]}(k, y);
+      x = BigInt.asUintN(64, x);
+      y = BigInt.asUintN(64, y);
       return y <= x ? #{h["some"]}(x - y) : #{h["none"]}();
     }
     function #{h["cmul"]}(k, x, y) {
@@ -2451,39 +3698,38 @@ defmodule Muro.Emit.JS do
         const z = #{h["toZ"]}(x) * #{h["toZ"]}(y);
         return #{h["inRange"]}(z) ? #{h["some"]}(#{h["fromZ"]}(z)) : #{h["none"]}();
       }
-      const s = #{h["res"]}(k, x) * #{h["res"]}(k, y);
-      return s < #{h["mod"]}[k] ? #{h["some"]}(s) : #{h["none"]}();
+      const s = BigInt.asUintN(64, x) * BigInt.asUintN(64, y);
+      return s < #{h["mod"]} ? #{h["some"]}(s) : #{h["none"]}();
     }
     function #{h["badDiv"]}(k, x, y) {
-      y = #{h["res"]}(k, y);
+      y = BigInt.asUintN(64, y);
       if (k === "i64") {
-        x = #{h["res"]}(k, x);
-        return y === 0n || (x === #{h["half"]} && y === #{h["mod"]}.u64 - 1n);
+        x = BigInt.asUintN(64, x);
+        return y === 0n || (x === #{h["half"]} && y === #{h["mod"]} - 1n);
       }
       return y === 0n;
     }
-    function #{h["negBits"]}(n) { return n === 0n ? 0n : #{h["mod"]}.u64 - n; }
-    function #{h["absBits"]}(n) { return n < #{h["half"]} ? n : #{h["mod"]}.u64 - n; }
+    function #{h["negBits"]}(n) { return n === 0n ? 0n : #{h["mod"]} - n; }
+    function #{h["absBits"]}(n) { return n < #{h["half"]} ? n : #{h["mod"]} - n; }
     function #{h["div"]}(k, x, y) {
       if (#{h["badDiv"]}(k, x, y)) return #{h["none"]}();
-      if (k !== "i64") return #{h["some"]}(#{h["res"]}(k, x) / #{h["res"]}(k, y));
-      x = #{h["res"]}(k, x);
-      y = #{h["res"]}(k, y);
+      if (k !== "i64") return #{h["some"]}(BigInt.asUintN(64, x) / BigInt.asUintN(64, y));
+      x = BigInt.asUintN(64, x);
+      y = BigInt.asUintN(64, y);
       const mag = #{h["absBits"]}(x) / #{h["absBits"]}(y);
       const neg = (x >= #{h["half"]}) !== (y >= #{h["half"]});
       return #{h["some"]}(neg ? #{h["negBits"]}(mag) : mag);
     }
     function #{h["rem"]}(k, x, y) {
       if (#{h["badDiv"]}(k, x, y)) return #{h["none"]}();
-      if (k !== "i64") return #{h["some"]}(#{h["res"]}(k, x) % #{h["res"]}(k, y));
-      x = #{h["res"]}(k, x);
-      y = #{h["res"]}(k, y);
+      if (k !== "i64") return #{h["some"]}(BigInt.asUintN(64, x) % BigInt.asUintN(64, y));
+      x = BigInt.asUintN(64, x);
+      y = BigInt.asUintN(64, y);
       const mag = #{h["absBits"]}(x) % #{h["absBits"]}(y);
       return #{h["some"]}(x >= #{h["half"]} ? #{h["negBits"]}(mag) : mag);
     }
-    function #{h["of"]}(k, n) { return #{h["res"]}(k, n); }
-    function #{h["ton"]}(k, x) { return #{h["res"]}(k, x); }
-    function #{h["cast"]}(k, n) { return #{h["res"]}(k, n); }
+    function #{h["of"]}(k, n) { return BigInt.asUintN(64, n); }
+    function #{h["ton"]}(k, x) { return BigInt.asUintN(64, x); }
     """
     |> String.trim()
     |> Kernel.<>(bytes_runtime(h))
@@ -2510,31 +3756,29 @@ defmodule Muro.Emit.JS do
       return true;
     }
     function #{h["bsub"]}(s, off, len) {
-      if (off < 0n || len < 0n) return new Uint8Array(0);
-      const n = BigInt(s.length);
-      if (off > n || len > n - off) return new Uint8Array(0);
+      if (off < 0n || len < 0n || off > s.length) return new Uint8Array(0);
       const o = Number(off);
+      if (len > s.length - o) return new Uint8Array(0);
       return s.subarray(o, o + Number(len));
     }
     function #{h["bget"]}(s, i) {
-      const n = BigInt(s.length);
-      if (i < 0n || i >= n) return #{h["none"]}();
-      return #{h["some"]}(BigInt(s[Number(i)]));
+      if (i < 0n || i >= s.length) return #{h["none"]}();
+      return #{h["some"]}(s[Number(i)]);
     }
     function #{h["btil"]}(s, b) {
-      const i = s.indexOf(Number(b));
+      const i = s.indexOf(b);
       if (i < 0) return s;
       return s.subarray(0, i);
     }
     function #{h["baft"]}(s, b) {
-      const i = s.indexOf(Number(b));
+      const i = s.indexOf(b);
       if (i < 0) return new Uint8Array(0);
       return s.subarray(i + 1);
     }
     function #{h["sbytes"]}(a) { return new TextEncoder().encode(a.string); }
     function #{h["bunc"]}(s) {
       if (s.length === 0) return #{h["data"]}("nothing");
-      return #{h["data"]}("just", [BigInt(s[0]), s.subarray(1)]);
+      return #{h["data"]}("just", [s[0], s.subarray(1)]);
     }
     function #{h["qbyt"]}(a) {
       const bs = String.fromCharCode(92);
@@ -2813,6 +4057,8 @@ defmodule Muro.Emit.JS do
   defp spine({:app, f, a}, acc), do: spine(f, [a | acc])
   defp spine(head, acc), do: {head, acc}
 
+  defp apply_head(head, args), do: Enum.reduce(args, head, fn a, f -> {:app, f, a} end)
+
   defp rough_applied(book, {:ann, e, _}, args, tparams), do: rough_applied(book, e, args, tparams)
 
   defp rough_applied(book, {:rwt, _, _, _, t}, args, tparams),
@@ -2821,9 +4067,15 @@ defmodule Muro.Emit.JS do
   defp rough_applied(book, {:rwt, _, _, t}, args, tparams),
     do: rough_applied(book, t, args, tparams)
 
-  defp rough_applied(book, {:var, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(book, {:def, name}, args, tparams), do: var_lay(book, name, args, tparams)
-  defp rough_applied(_book, _head, _args, _tparams), do: :opaque
+  defp rough_applied(book, {:var, name}, args, tparams),
+    do: var_lay(book, :var, name, args, tparams)
+
+  defp rough_applied(book, {:def, name}, args, tparams),
+    do: var_lay(book, :def, name, args, tparams)
+
+  defp rough_applied(book, head, args, tparams) do
+    reduce_decl(book, apply_head(head, args), tparams)
+  end
 
   defp rough_form(_book, :nat, _tparams), do: :nat
   defp rough_form(_book, :unit, _tparams), do: :unit
@@ -2838,8 +4090,8 @@ defmodule Muro.Emit.JS do
 
   defp rough_form(book, {:word, :opt, [a]}, tparams), do: {:opt, rough_lay(book, a, tparams)}
 
-  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, name, [], tparams)
-  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, name, [], tparams)
+  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, :var, name, [], tparams)
+  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, :def, name, [], tparams)
   defp rough_form(book, {:ann, e, _}, tparams), do: rough_lay(book, e, tparams)
   defp rough_form(book, {:rwt, _, _, _, t}, tparams), do: rough_lay(book, t, tparams)
   defp rough_form(book, {:rwt, _, _, t}, tparams), do: rough_lay(book, t, tparams)
@@ -2855,23 +4107,211 @@ defmodule Muro.Emit.JS do
   end
 
   defp rough_form(book, {:stream, a}, tparams), do: {:stream, rough_lay(book, a, tparams)}
-  defp rough_form(_book, _ty, _tparams), do: :opaque
+
+  defp rough_form(book, ty, tparams) do
+    case stream_nu_elem(ty) do
+      {:ok, a} -> {:stream, rough_lay(book, a, tparams)}
+      :error -> :opaque
+    end
+  end
 
   # A sort-Type parameter stays its name. An index is not a parameter:
-  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`.
-  defp var_lay(book, name, args, tparams) do
-    cond do
-      args == [] and MapSet.member?(tparams, name) ->
-        {:tyvar, name}
+  # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
+  # of a parameter is reduced first, so `Id A` is that parameter.
+  # A `{:def, name}` is a global spec. Reduction marks the parameter
+  # first, so a def that shares the parameter's spelling is not that
+  # parameter.
+  defp var_lay(book, :var, name, [], tparams) do
+    if MapSet.member?(tparams, name),
+      do: {:tyvar, name},
+      else: decl_global(book, :var, name, [], tparams)
+  end
 
-      MapSet.member?(tparams, name) ->
+  defp var_lay(book, :var, name, args, tparams) do
+    if MapSet.member?(tparams, name) do
+      reduce_decl(book, apply_head({:var, name}, args), tparams)
+    else
+      decl_global(book, :var, name, args, tparams)
+    end
+  end
+
+  defp var_lay(book, :def, name, args, tparams),
+    do: decl_global(book, :def, name, args, tparams)
+
+  defp decl_global(book, kind, name, args, tparams) do
+    case data_decl(book, name) do
+      nil ->
+        reduce_decl(book, apply_head({kind, name}, args), tparams)
+
+      d ->
+        apply_data(book, d, args, tparams)
+    end
+  end
+
+  # Name the reduced field. `Id A` on `Box A` is the parameter `A`, and
+  # `Id U8` is `U8`. A term that does not reduce keeps a `U8` or `U32`
+  # layout when it has one, and `unknown` otherwise.
+  # The parameter is marked before `to_db`, which would otherwise write
+  # both the parameter and a global spec of the same spelling as `{:def, name}`.
+  defp reduce_decl(book, ty, tparams) do
+    case field_depth_enter() do
+      :overflow ->
         :opaque
 
-      true ->
-        case data_decl(book, name) do
-          nil -> :opaque
-          d -> apply_data(book, d, args, tparams)
+      :ok ->
+        try do
+          ty = strip_ty(ty)
+          marked = mark_params(ty, tparams)
+          reduced = strip_ty(boundary_whnf(marked, book))
+
+          if canon_ty(reduced) == canon_ty(marked) do
+            lay = small_layout(ty, book, MapSet.new())
+
+            if has_small?(lay, book),
+              do: lay,
+              else: decl_param(unmark_params(reduced, tparams), tparams)
+          else
+            restored = unmark_params(reduced, tparams)
+
+            # Same split as `reduce_field`: a `ν` stream keeps its element,
+            # including a type parameter, and any other opaque weak-head
+            # form falls through to `small_layout`.
+            reveal_reduced(seal_decl(rough_lay(book, restored, tparams), book), restored, book)
+          end
+        after
+          field_depth_leave()
         end
+    end
+  end
+
+  # Not a source spelling. `to_db` keeps it as a def, and reduction does
+  # not unfold it, so it stays distinct from a global spec.
+  @param_mark " muro__param:"
+
+  defp mark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: mark_free(ty, tparams, MapSet.new())
+  end
+
+  defp mark_free({:var, name}, tparams, bound) when is_binary(name) do
+    cond do
+      MapSet.member?(bound, name) -> {:var, name}
+      MapSet.member?(tparams, name) -> {:var, @param_mark <> name}
+      true -> {:var, name}
+    end
+  end
+
+  defp mark_free({:pi, q, a, x, b}, tparams, bound) do
+    {:pi, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:lam, q, a, x, b}, tparams, bound) do
+    {:lam, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:plam, x, b}, tparams, bound) do
+    {:plam, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:nu, x, b}, tparams, bound) when is_binary(x) do
+    {:nu, x, mark_free(b, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({:letp, e, a, b, t}, tparams, bound) do
+    next = bound |> bind_mark(a) |> bind_mark(b)
+    {:letp, mark_free(e, tparams, bound), a, b, mark_free(t, tparams, next)}
+  end
+
+  defp mark_free(t, tparams, bound) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&mark_free(&1, tparams, bound)) |> List.to_tuple()
+  end
+
+  defp mark_free(t, tparams, bound) when is_list(t),
+    do: Enum.map(t, &mark_free(&1, tparams, bound))
+
+  defp mark_free(t, _tparams, _bound), do: t
+
+  defp bind_mark(bound, x) when is_binary(x), do: MapSet.put(bound, x)
+  defp bind_mark(bound, _x), do: bound
+
+  defp unmark_params(ty, tparams) do
+    if MapSet.size(tparams) == 0, do: ty, else: unmark_free(ty, tparams)
+  end
+
+  defp unmark_free({:var, name}, tparams) when is_binary(name),
+    do: restore_mark(:var, name, tparams)
+
+  defp unmark_free({:def, name}, tparams) when is_binary(name),
+    do: restore_mark(:def, name, tparams)
+
+  defp unmark_free(t, tparams) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&unmark_free(&1, tparams)) |> List.to_tuple()
+  end
+
+  defp unmark_free(t, tparams) when is_list(t), do: Enum.map(t, &unmark_free(&1, tparams))
+  defp unmark_free(t, _tparams), do: t
+
+  # A marker is the parameter, whichever head reduction left. Any other
+  # name keeps the head it arrived with, so a global def stays a def.
+  defp restore_mark(kind, name, tparams) do
+    if String.starts_with?(name, @param_mark) do
+      orig = String.replace_prefix(name, @param_mark, "")
+      if MapSet.member?(tparams, orig), do: {:var, orig}, else: {kind, name}
+    else
+      {kind, name}
+    end
+  end
+
+  # A parameter and a `U8` or `U32` are named. `U64`, `I64`, `Nat`, and
+  # `String` stay `unknown`: they are already host bigints, or the
+  # declaration has no name for them. A pair keeps a component that is
+  # named and drops one that is not, so `A × U32` is `Pair<A, U32>`.
+  defp seal_decl(lay, book) do
+    sealed = seal_lay(lay, book)
+    if decl_visible?(sealed, book), do: sealed, else: :opaque
+  end
+
+  defp seal_lay(k, _book) when k in [:nat, :i64, :u64, :string, :unit, :bytes, :slice, :wbool],
+    do: :opaque
+
+  defp seal_lay({:data, "Atom"}, _book), do: :opaque
+  defp seal_lay({:opt, a}, book), do: join_opt(seal_lay(a, book))
+  defp seal_lay({:pair, a, b}, book), do: join_pair(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:fn, a, b}, book), do: join_fn(seal_lay(a, book), seal_lay(b, book))
+  defp seal_lay({:stream, a}, book), do: join_stream(seal_lay(a, book))
+
+  defp seal_lay({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    {:data, name, Enum.map(args, &seal_lay(&1, book))}
+  end
+
+  defp seal_lay(lay, _book), do: lay
+
+  defp decl_visible?(:u8, _book), do: true
+  defp decl_visible?(:u32, _book), do: true
+  defp decl_visible?({:tyvar, name}, _book) when is_binary(name), do: true
+  defp decl_visible?({:opt, a}, book), do: decl_visible?(a, book)
+  defp decl_visible?({:pair, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:fn, a, b}, book), do: decl_visible?(a, book) or decl_visible?(b, book)
+  defp decl_visible?({:stream, a}, book), do: decl_visible?(a, book)
+
+  defp decl_visible?({:data, name, args}, book) when is_binary(name) and is_list(args) do
+    Enum.any?(args, &decl_visible?(&1, book)) or data_has_small?(name, args, book, MapSet.new())
+  end
+
+  defp decl_visible?({:data, name}, book) when is_binary(name) do
+    data_has_small?(name, [], book, MapSet.new())
+  end
+
+  defp decl_visible?(_lay, _book), do: false
+
+  # A var in `tparams` is the parameter. A def of that spelling is the
+  # global spec, which reduction would have unfolded when it has a body.
+  defp decl_param(ty, tparams) do
+    case spine(strip_ty(ty), []) do
+      {{:var, name}, []} when is_binary(name) ->
+        if MapSet.member?(tparams, name), do: {:tyvar, name}, else: :opaque
+
+      _ ->
+        :opaque
     end
   end
 

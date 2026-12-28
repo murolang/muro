@@ -503,6 +503,11 @@ defmodule Muro.Emit.Bend do
         check_term!(env, val, where)
         check_term!(env, body, where)
 
+      {:letp, _, _, lay, e, body} ->
+        check_term!(env, e, where)
+        check_lay!(env, lay, where)
+        check_term!(env, body, where)
+
       {:lam, _, lay, _, body} ->
         check_lay!(env, lay, where)
         check_term!(env, body, where)
@@ -768,6 +773,12 @@ defmodule Muro.Emit.Bend do
         |> collect_data_reqs_term(env, fun, val, tp_set, fkinds)
         |> collect_data_reqs_term(env, fun, body, tp_set, fkinds)
 
+      {:letp, _, _, lay, e, body} ->
+        acc
+        |> collect_data_reqs_lay(env, lay, tp_set)
+        |> collect_data_reqs_term(env, fun, e, tp_set, fkinds)
+        |> collect_data_reqs_term(env, fun, body, tp_set, fkinds)
+
       {:lam, _, lay, _, body} ->
         acc
         |> collect_data_reqs_lay(env, lay, tp_set)
@@ -834,9 +845,11 @@ defmodule Muro.Emit.Bend do
         con_lay = infer_term_lay(env, {:con, dname, cname, args}, locals)
         collect_data_reqs_lay(acc, env, con_lay, tp_set)
 
-      {:letp, a, b, e, body} ->
+      {:letp, a, b, lay, e, body} ->
         acc = walk_copy_reqs(acc, env, e, locals, tp_set)
         {elay, egrade} = pair_source_info(env, e, locals)
+        elay = refine_lay(env, lay, elay)
+        acc = collect_data_reqs_lay(acc, env, elay, tp_set)
         {la, lb} = pair_lays(elay)
         b_uses = uses(body)
         acc = maybe_copy_req(acc, Map.get(b_uses, a, 0), egrade, la, tp_set)
@@ -1073,6 +1086,11 @@ defmodule Muro.Emit.Bend do
       {:let, _, lay, _, val, body} ->
         check_lay_kinds!(env, lay, where)
         check_term_kinds!(env, val, where)
+        check_term_kinds!(env, body, where)
+
+      {:letp, _, _, lay, e, body} ->
+        check_lay_kinds!(env, lay, where)
+        check_term_kinds!(env, e, where)
         check_term_kinds!(env, body, where)
 
       {:lam, _, lay, _, body} ->
@@ -1646,7 +1664,7 @@ defmodule Muro.Emit.Bend do
             end)
         end
 
-      {:letp, a, b, {:var, v}, body} ->
+      {:letp, a, b, _lay, {:var, v}, body} ->
         case Map.fetch(param_idx, v) do
           {:ok, idx} ->
             acc =
@@ -1661,6 +1679,10 @@ defmodule Muro.Emit.Bend do
             pidx2 = Map.drop(param_idx, [a, b])
             collect_match_edges(body, pidx2, ancestors, acc)
         end
+
+      {:letp, a, b, _lay, e, body} ->
+        acc = collect_match_edges(e, param_idx, ancestors, acc)
+        collect_match_edges(body, Map.drop(param_idx, [a, b]), ancestors, acc)
 
       {:let, x, _, _, val, body} ->
         acc = collect_match_edges(val, param_idx, ancestors, acc)
@@ -1712,17 +1734,21 @@ defmodule Muro.Emit.Bend do
         self_shapes(val, name, params, smaller) ++
           self_shapes(body, name, params, Map.delete(smaller, x))
 
-      {:letp, a, b, {:var, v}, body} ->
+      {:letp, a, b, _lay, {:var, v}, body} ->
         origin = origin_of(v, params, smaller)
 
         smaller2 =
           if origin == nil do
-            smaller
+            smaller |> Map.delete(a) |> Map.delete(b)
           else
             smaller |> Map.put(a, origin) |> Map.put(b, origin)
           end
 
         self_shapes(body, name, params, smaller2)
+
+      {:letp, a, b, _lay, e, body} ->
+        self_shapes(e, name, params, smaller) ++
+          self_shapes(body, name, params, smaller |> Map.delete(a) |> Map.delete(b))
 
       {:lam, x, _, _, body} ->
         self_shapes(body, name, params, Map.delete(smaller, x))
@@ -1808,7 +1834,7 @@ defmodule Muro.Emit.Bend do
     end
   end
 
-  defp float_one({:letp, a, b, e, body}, d, taken) do
+  defp float_one({:letp, a, b, lay, e, body}, d, taken) do
     {e, taken} = float_one(e, d + 1, taken)
     {body, taken} = float_one(body, d + 1, taken)
 
@@ -1817,33 +1843,70 @@ defmodule Muro.Emit.Bend do
         {s, k, arms} = unpack(e)
 
         {arms, taken} =
-          shield(arms, body, [a, b], taken, fn ab -> {:letp, a, b, ab, body} end)
+          shield(arms, body, [a, b], taken, fn ab -> {:letp, a, b, lay, ab, body} end)
 
         float_one({:match, s, k, arms}, d + 1, taken)
+
+      match?({:let, _, _, _, _, _}, e) ->
+        {:let, x, xlay, g, val, inner} = e
+        {[x2], inner, taken} = avoid([x], inner, body, [], taken)
+        float_one({:let, x2, xlay, g, val, {:letp, a, b, lay, inner, body}}, d + 1, taken)
+
+      match?({:letp, _, _, _, _, _}, e) ->
+        {:letp, c, d2, elay, inner_e, inner_body} = e
+
+        {[c2, d3], inner_body, taken} =
+          if c == d2 do
+            {c2, taken} = freshen(c, taken)
+            {[d3], inner_body, taken} = avoid([d2], inner_body, body, [c2], taken)
+            {[c2, d3], inner_body, taken}
+          else
+            avoid([c, d2], inner_body, body, [], taken)
+          end
+
+        float_one(
+          {:letp, c2, d3, elay, inner_e, {:letp, a, b, lay, inner_body, body}},
+          d + 1,
+          taken
+        )
+
+      match?({:pair, _, _}, e) ->
+        {:pair, p, q} = e
+        {la, lb} = pair_lays(lay)
+
+        {a2, body, taken} =
+          if MapSet.member?(free_set(q), a) do
+            if a == b do
+              {fresh, taken} = freshen(a, taken)
+              {fresh, body, taken}
+            else
+              {[fresh], body, taken} = avoid([a], body, q, [b], taken)
+              {fresh, body, taken}
+            end
+          else
+            {a, body, taken}
+          end
+
+        float_one(
+          {:let, a2, la, :reuse, p, {:let, b, lb, :reuse, q, body}},
+          d + 1,
+          taken
+        )
 
       match?(body) ->
         {s, k, arms} = unpack(body)
 
         if mentions?(s, a) or mentions?(s, b) do
-          {{:letp, a, b, e, body}, taken}
+          {{:letp, a, b, lay, e, body}, taken}
         else
           {arms, taken} =
-            shield(arms, e, [a, b], taken, fn ab -> {:letp, a, b, e, ab} end)
+            shield(arms, e, [a, b], taken, fn ab -> {:letp, a, b, lay, e, ab} end)
 
           float_one({:match, s, k, arms}, d + 1, taken)
         end
 
-      match?({:pair, _, _}, e) ->
-        {:pair, p, q} = e
-
-        float_one(
-          {:let, a, :opaque, :reuse, p, {:let, b, :opaque, :reuse, q, body}},
-          d + 1,
-          taken
-        )
-
       true ->
-        {{:letp, a, b, e, body}, taken}
+        {{:letp, a, b, lay, e, body}, taken}
     end
   end
 
@@ -2031,16 +2094,16 @@ defmodule Muro.Emit.Bend do
     {{:lam, y2, lay, g, body}, taken}
   end
 
-  defp subst({:letp, a, b, e, body}, x, v, taken) when x in [a, b] do
+  defp subst({:letp, a, b, lay, e, body}, x, v, taken) when x in [a, b] do
     {e, taken} = subst(e, x, v, taken)
-    {{:letp, a, b, e, body}, taken}
+    {{:letp, a, b, lay, e, body}, taken}
   end
 
-  defp subst({:letp, a, b, e, body}, x, v, taken) do
+  defp subst({:letp, a, b, lay, e, body}, x, v, taken) do
     {e, taken} = subst(e, x, v, taken)
     {[a2, b2], body, taken} = avoid([a, b], body, v, [], taken)
     {body, taken} = subst(body, x, v, taken)
-    {{:letp, a2, b2, e, body}, taken}
+    {{:letp, a2, b2, lay, e, body}, taken}
   end
 
   defp subst({:match, s, k, arms}, x, v, taken) do
@@ -2086,11 +2149,11 @@ defmodule Muro.Emit.Bend do
   defp rename_var({:lam, x, lay, g, body}, x, _y), do: {:lam, x, lay, g, body}
   defp rename_var({:lam, z, lay, g, body}, x, y), do: {:lam, z, lay, g, rename_var(body, x, y)}
 
-  defp rename_var({:letp, a, b, e, body}, x, y) when x in [a, b],
-    do: {:letp, a, b, rename_var(e, x, y), body}
+  defp rename_var({:letp, a, b, lay, e, body}, x, y) when x in [a, b],
+    do: {:letp, a, b, lay, rename_var(e, x, y), body}
 
-  defp rename_var({:letp, a, b, e, body}, x, y),
-    do: {:letp, a, b, rename_var(e, x, y), rename_var(body, x, y)}
+  defp rename_var({:letp, a, b, lay, e, body}, x, y),
+    do: {:letp, a, b, lay, rename_var(e, x, y), rename_var(body, x, y)}
 
   defp rename_var({:match, s, k, arms}, x, y) do
     {:match, rename_var(s, x, y), k, Enum.map(arms, &rename_var(&1, x, y))}
@@ -2119,7 +2182,7 @@ defmodule Muro.Emit.Bend do
 
   defp free_set({:lam, n, _, _, body}, bound), do: free_set(body, MapSet.put(bound, n))
 
-  defp free_set({:letp, a, b, e, body}, bound) do
+  defp free_set({:letp, a, b, _lay, e, body}, bound) do
     MapSet.union(free_set(e, bound), free_set(body, bound |> MapSet.put(a) |> MapSet.put(b)))
   end
 
@@ -2151,7 +2214,7 @@ defmodule Muro.Emit.Bend do
 
   defp name_set({:lam, n, _, _, body}), do: MapSet.union(MapSet.new([n]), name_set(body))
 
-  defp name_set({:letp, a, b, e, body}),
+  defp name_set({:letp, a, b, _lay, e, body}),
     do: MapSet.union(MapSet.new([a, b]), MapSet.union(name_set(e), name_set(body)))
 
   defp name_set({:match, s, _, arms}) do
@@ -2203,7 +2266,7 @@ defmodule Muro.Emit.Bend do
     merge_sum(acc, body |> uses(%{}) |> Map.delete(name))
   end
 
-  defp uses({:letp, a, b, e, body}, acc) do
+  defp uses({:letp, a, b, _lay, e, body}, acc) do
     acc = uses(e, acc)
     merge_sum(acc, body |> uses(%{}) |> Map.drop([a, b]))
   end
@@ -2256,18 +2319,23 @@ defmodule Muro.Emit.Bend do
     {b, st} = bind_name(st, name)
     ann = if lay in [:opaque, nil], do: " ", else: ": #{ty(st.env, lay)} "
     line = "#{mark}#{b}#{ann}= #{vexpr}"
-    st = put_local(st, name, b, lay, grade)
+
+    st =
+      st
+      |> put_local(name, b, lay, grade)
+      |> Map.put(:legal, MapSet.delete(st.legal, name))
+
     {sstmts, sexpr, st} = emit_stmts(st, body, expected)
     {vstmts ++ [line | sstmts], sexpr, st}
   end
 
-  defp emit_stmts(st, {:letp, a, b, e, body}, expected) do
-    if match?(body), do: bend!("unsupported match position in #{st.fun}")
+  defp emit_stmts(st, {:letp, a, b, letp_lay, e, body}, expected) do
+    if match?(e), do: bend!("unsupported match position in #{st.fun}")
 
     case e do
       {:var, v} ->
         if legal?(st, v) do
-          lay = local_lay(st, v)
+          lay = refine_lay(st.env, local_lay(st, v), letp_lay)
           grade = local_grade(st, v)
           {la, lb} = pair_lays(lay)
           {am, st} = plus_mark(st, a, grade, la, body)
@@ -2277,21 +2345,27 @@ defmodule Muro.Emit.Bend do
           line = "(#{am}#{ba}, #{bm}#{bb}) = #{local_bend(st, v)}"
           pos = Map.get(st.var_pos, v, st.matched_after)
 
+          legal =
+            st.legal
+            |> MapSet.delete(v)
+            |> MapSet.delete(a)
+            |> MapSet.delete(b)
+
           st =
             st
             |> put_local(a, ba, la, grade)
             |> put_local(b, bb, lb, grade)
-            |> Map.put(:legal, MapSet.delete(st.legal, v))
+            |> Map.put(:legal, legal)
             |> Map.put(:matched_after, max(st.matched_after, pos))
 
           {sstmts, sexpr, st} = emit_stmts(st, body, expected)
           {[line | sstmts], sexpr, st}
         else
-          lift_letp(st, a, b, e, body, expected)
+          lift_letp(st, a, b, letp_lay, e, body, expected)
         end
 
       _ ->
-        lift_letp(st, a, b, e, body, expected)
+        lift_letp(st, a, b, letp_lay, e, body, expected)
     end
   end
 
@@ -2514,8 +2588,8 @@ defmodule Muro.Emit.Bend do
     {:let, x, lay, g, rewrite_self(val, name, order), rewrite_self(body, name, order)}
   end
 
-  defp rewrite_self({:letp, a, b, e, body}, name, order) do
-    {:letp, a, b, rewrite_self(e, name, order), rewrite_self(body, name, order)}
+  defp rewrite_self({:letp, a, b, lay, e, body}, name, order) do
+    {:letp, a, b, lay, rewrite_self(e, name, order), rewrite_self(body, name, order)}
   end
 
   defp rewrite_self({:match, s, k, arms}, name, order) do
@@ -2837,13 +2911,13 @@ defmodule Muro.Emit.Bend do
 
   # Bend rejects `(x, y) = f(p)` inline. A helper whose parameter is the
   # pair is accepted, and the open is then on that parameter.
-  defp lift_letp(st, a, b, e, body, expected) do
-    lay = pair_param_lay(st, e)
+  defp lift_letp(st, a, b, letp_lay, e, body, expected) do
+    lay = pair_param_lay(st, e, letp_lay)
     {la, lb} = pair_lays(lay)
     frees = body |> uses() |> Map.drop([a, b]) |> Map.keys()
     src = fresh_binder(frees ++ [a, b], "s")
     params = [{src, lay, scrut_grade(st, e)} | free_params(st, frees)]
-    helper_body = {:letp, a, b, {:var, src}, body}
+    helper_body = {:letp, a, b, lay, {:var, src}, body}
     call_args = [e | Enum.map(frees, &{:var, &1})]
     call_exps = [lay | Enum.map(frees, &local_lay(st, &1))]
     ret = refine_lay(st.env, expected, result_lay(st, body, %{a => la, b => lb}))
@@ -2852,8 +2926,8 @@ defmodule Muro.Emit.Bend do
     {[], expr, st}
   end
 
-  defp pair_param_lay(st, e) do
-    case result_lay(st, e, %{}) do
+  defp pair_param_lay(st, e, letp_lay) do
+    case refine_lay(st.env, letp_lay, result_lay(st, e, %{})) do
       {:pair, _, _} = lay -> lay
       _ -> bend!("unsupported pair in #{st.fun}")
     end
@@ -3287,8 +3361,8 @@ defmodule Muro.Emit.Bend do
 
         result_lay(st, body, Map.put(extra, n, vlay))
 
-      {:letp, a, b, e, body} ->
-        {la, lb} = pair_lays(result_lay(st, e, extra))
+      {:letp, a, b, letp_lay, e, body} ->
+        {la, lb} = pair_lays(refine_lay(st.env, letp_lay, result_lay(st, e, extra)))
         result_lay(st, body, extra |> Map.put(a, la) |> Map.put(b, lb))
 
       {:match, scrut, kind, arms} ->

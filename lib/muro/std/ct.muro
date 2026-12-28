@@ -1,0 +1,663 @@
+-- ct.muro: branch-free compare-exchange on machine words, and odd-even
+-- mergesort networks of 2, 4, and 8 U32 lanes.
+--
+-- Widths in this book are U8, U32, U64, and I64. The language has no
+-- I16, U16, I32, or F64. fmin and fmax exist for F32, and this book does
+-- not wrap them: the C, Rust, Zig, and assembly emitters refuse an F32
+-- operator, so a wrapper here would refuse the whole book on those
+-- backends. F32 has no float laws in the checker, and NaN is not specified.
+--
+-- ctGtBit returns 1 when the first word is greater and 0 otherwise,
+-- including when the two words are equal. ctMask of 0 is 0 and ctMask of
+-- 1 is the all-ones word. ctSelect then returns the first value when the
+-- condition is 1 and the second when it is 0. ctMin and ctMax are that
+-- select on the greater-than bit. ctCswap returns the pair ordered as
+-- (min, max). The condition of ctMask and ctSelect is a boolean only when
+-- it is 0 or 1. Another word is not that mask.
+--
+-- Signed order flips the sign bit and uses the unsigned comparison, so
+-- the arithmetic right shift of I64 is not used. The mask for I64 is the
+-- same 0 or all-ones bit pattern, read as I64.
+--
+-- These runs are arithmetic and bitwise operations. They do not match on
+-- WBool. A shift amount in this book is a closed numeral below the width.
+-- The C, Rust, and Zig emitters write that shift as the host operator and
+-- do not emit a width test. Assembly already lowers a closed shift with
+-- no conditional branch. Whether a given build of those compilers then
+-- keeps the code branch-free is checked by inspecting the emitted text
+-- in the test suite, not by a theorem. The same tests compare values
+-- with ordinary host ordering on every U8 pair, on boundary pairs of
+-- the wider words, and on these networks, and they run a sample of
+-- those values from the assembly image. That comparison is not a
+-- proof of the 0-1 principle. CPU time is not measured. The
+-- Elixir image calls the same word operations and is not claimed to be
+-- branch-free. There is no secret-tracking rule, and no SIMD lowering.
+--
+-- sort2, sort4, and sort8 are Batcher odd-even mergesort: 1, 5, and 19
+-- compare-exchanges on named lanes of an unboxed record. There is no
+-- index expression, so there is no separate in-bounds lemma. The lanes
+-- are the fields. Each compare-exchange is ctCswapU32, which places the
+-- smaller word in the lower lane.
+--
+-- Checked evidence, with no axioms:
+--   sort2-is-cswap is sort2 a b = ctCswapU32 a b for every U32 a and b.
+--     That is definitional. It is not a proof that the result is sorted.
+--   sort2-01-*, sort4-01-*, and sort8-01-* are every input whose lanes
+--     are 0 or 1. Each equation is the sorted vector of those same bits,
+--     so it is both sortedness and multiset preservation for that input.
+--   The remaining equations are closed examples: a few boundaries of
+--     ctMin, ctMax, ctSelect, ctMask, ctGtBit, and ctCswap, and four
+--     non-boolean vectors (sort4-rev, sort4-dup, sort8-rev, sort8-bounds).
+--
+-- Not proved here: the 0-1 principle (a network that sorts every 0-1
+-- input sorts every input), an open equation such as ctMin a b equals
+-- the mathematical minimum for every a and b, any width other than the
+-- four above, any length other than 2, 4, and 8, and any claim about
+-- secret flow or CPU timing. Word laws in the checker do not rewrite a
+-- variable under shri, so those open equations do not reduce.
+
+unboxed data SwapU8 : Type where
+  swapU8 : Π (x : U8) → Π (y : U8) → SwapU8
+
+unboxed data SwapU32 : Type where
+  swapU32 : Π (x : U32) → Π (y : U32) → SwapU32
+
+unboxed data SwapU64 : Type where
+  swapU64 : Π (x : U64) → Π (y : U64) → SwapU64
+
+unboxed data SwapI64 : Type where
+  swapI64 : Π (x : I64) → Π (y : I64) → SwapI64
+
+unboxed data V4 : Type where
+  v4 : Π (a : U32) → Π (b : U32) → Π (c : U32) → Π (d : U32) → V4
+
+unboxed data V8 : Type where
+  v8 : Π (a : U32) → Π (b : U32) → Π (c : U32) → Π (d : U32) → Π (e : U32) → Π (f : U32) → Π (g : U32) → Π (h : U32) → V8
+
+def ctGtBitU8 : run Π (+a : U8) → Π (+b : U8) → U8 :=
+  λ (+a : U8) → λ (+b : U8) →
+    shri (xori (subi b a) (andi (xori a b) (xori a (subi b a)))) 7
+
+def ctMaskU8 : run Π (c : U8) → U8 :=
+  λ (c : U8) → subi (toU8 0) c
+
+def ctSelectU8 : run Π (+c : U8) → Π (x : U8) → Π (y : U8) → U8 :=
+  λ (+c : U8) → λ (x : U8) → λ (y : U8) →
+    ori (andi x (ctMaskU8 c)) (andi y (noti (ctMaskU8 c)))
+
+def ctMinU8 : run Π (+a : U8) → Π (+b : U8) → U8 :=
+  λ (+a : U8) → λ (+b : U8) →
+    ctSelectU8 (ctGtBitU8 b a) a b
+
+def ctMaxU8 : run Π (+a : U8) → Π (+b : U8) → U8 :=
+  λ (+a : U8) → λ (+b : U8) →
+    ctSelectU8 (ctGtBitU8 a b) a b
+
+def ctCswapU8 : run Π (+a : U8) → Π (+b : U8) → SwapU8 :=
+  λ (+a : U8) → λ (+b : U8) →
+    swapU8
+      (xori a (andi (xori a b) (ctMaskU8 (ctGtBitU8 a b))))
+      (xori b (andi (xori a b) (ctMaskU8 (ctGtBitU8 a b))))
+
+def ctGtBitU32 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    shri (xori (subi b a) (andi (xori a b) (xori a (subi b a)))) 31
+
+def ctMaskU32 : run Π (c : U32) → U32 :=
+  λ (c : U32) → subi (toU32 0) c
+
+def ctSelectU32 : run Π (+c : U32) → Π (x : U32) → Π (y : U32) → U32 :=
+  λ (+c : U32) → λ (x : U32) → λ (y : U32) →
+    ori (andi x (ctMaskU32 c)) (andi y (noti (ctMaskU32 c)))
+
+def ctMinU32 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    ctSelectU32 (ctGtBitU32 b a) a b
+
+def ctMaxU32 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    ctSelectU32 (ctGtBitU32 a b) a b
+
+def ctCswapU32 : run Π (+a : U32) → Π (+b : U32) → SwapU32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    swapU32
+      (xori a (andi (xori a b) (ctMaskU32 (ctGtBitU32 a b))))
+      (xori b (andi (xori a b) (ctMaskU32 (ctGtBitU32 a b))))
+
+def ctGtBitU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    shri (xori (subi b a) (andi (xori a b) (xori a (subi b a)))) 63
+
+def ctMaskU64 : run Π (c : U64) → U64 :=
+  λ (c : U64) → subi (toU64 0) c
+
+def ctSelectU64 : run Π (+c : U64) → Π (x : U64) → Π (y : U64) → U64 :=
+  λ (+c : U64) → λ (x : U64) → λ (y : U64) →
+    ori (andi x (ctMaskU64 c)) (andi y (noti (ctMaskU64 c)))
+
+def ctMinU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    ctSelectU64 (ctGtBitU64 b a) a b
+
+def ctMaxU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    ctSelectU64 (ctGtBitU64 a b) a b
+
+def ctCswapU64 : run Π (+a : U64) → Π (+b : U64) → SwapU64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    swapU64
+      (xori a (andi (xori a b) (ctMaskU64 (ctGtBitU64 a b))))
+      (xori b (andi (xori a b) (ctMaskU64 (ctGtBitU64 a b))))
+
+def ctGtBitI64 : run Π (a : I64) → Π (b : I64) → U64 :=
+  λ (a : I64) → λ (b : I64) →
+    ctGtBitU64 (xori (asU64 a) (toU64 9223372036854775808)) (xori (asU64 b) (toU64 9223372036854775808))
+
+def ctMaskI64 : run Π (c : U64) → I64 :=
+  λ (c : U64) → asI64 (subi (toU64 0) c)
+
+def ctSelectI64 : run Π (+c : U64) → Π (x : I64) → Π (y : I64) → I64 :=
+  λ (+c : U64) → λ (x : I64) → λ (y : I64) →
+    ori (andi x (ctMaskI64 c)) (andi y (noti (ctMaskI64 c)))
+
+def ctMinI64 : run Π (+a : I64) → Π (+b : I64) → I64 :=
+  λ (+a : I64) → λ (+b : I64) →
+    ctSelectI64 (ctGtBitI64 b a) a b
+
+def ctMaxI64 : run Π (+a : I64) → Π (+b : I64) → I64 :=
+  λ (+a : I64) → λ (+b : I64) →
+    ctSelectI64 (ctGtBitI64 a b) a b
+
+def ctCswapI64 : run Π (+a : I64) → Π (+b : I64) → SwapI64 :=
+  λ (+a : I64) → λ (+b : I64) →
+    swapI64
+      (xori a (andi (xori a b) (ctMaskI64 (ctGtBitI64 a b))))
+      (xori b (andi (xori a b) (ctMaskI64 (ctGtBitI64 a b))))
+
+def sort2 : run Π (a : U32) → Π (b : U32) → SwapU32 :=
+  λ (a : U32) → λ (b : U32) → ctCswapU32 a b
+
+def step4_0 : run internal Π (v : V4) → V4 :=
+  λ (v : V4) →
+    match v motive (λ _ → V4)
+      | v4 a b c d =>
+          (match (ctCswapU32 a b) motive (λ _ → V4)
+            | swapU32 x y => v4 x y c d)
+
+def step4_1 : run internal Π (v : V4) → V4 :=
+  λ (v : V4) →
+    match v motive (λ _ → V4)
+      | v4 a b c d =>
+          (match (ctCswapU32 c d) motive (λ _ → V4)
+            | swapU32 x y => v4 a b x y)
+
+def step4_2 : run internal Π (v : V4) → V4 :=
+  λ (v : V4) →
+    match v motive (λ _ → V4)
+      | v4 a b c d =>
+          (match (ctCswapU32 a c) motive (λ _ → V4)
+            | swapU32 x y => v4 x b y d)
+
+def step4_3 : run internal Π (v : V4) → V4 :=
+  λ (v : V4) →
+    match v motive (λ _ → V4)
+      | v4 a b c d =>
+          (match (ctCswapU32 b d) motive (λ _ → V4)
+            | swapU32 x y => v4 a x c y)
+
+def step4_4 : run internal Π (v : V4) → V4 :=
+  λ (v : V4) →
+    match v motive (λ _ → V4)
+      | v4 a b c d =>
+          (match (ctCswapU32 b c) motive (λ _ → V4)
+            | swapU32 x y => v4 a x y d)
+
+def sort4 : run Π (a : U32) → Π (b : U32) → Π (c : U32) → Π (d : U32) → V4 :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → λ (d : U32) →
+    step4_4 (step4_3 (step4_2 (step4_1 (step4_0 (v4 a b c d)))))
+
+def step8_0 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 a b) motive (λ _ → V8)
+            | swapU32 x y => v8 x y c d e f g h)
+
+def step8_1 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 c d) motive (λ _ → V8)
+            | swapU32 x y => v8 a b x y e f g h)
+
+def step8_2 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 a c) motive (λ _ → V8)
+            | swapU32 x y => v8 x b y d e f g h)
+
+def step8_3 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 b d) motive (λ _ → V8)
+            | swapU32 x y => v8 a x c y e f g h)
+
+def step8_4 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 b c) motive (λ _ → V8)
+            | swapU32 x y => v8 a x y d e f g h)
+
+def step8_5 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 e f) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d x y g h)
+
+def step8_6 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 g h) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d e f x y)
+
+def step8_7 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 e g) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d x f y h)
+
+def step8_8 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 f h) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d e x g y)
+
+def step8_9 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 f g) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d e x y h)
+
+def step8_10 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 a e) motive (λ _ → V8)
+            | swapU32 x y => v8 x b c d y f g h)
+
+def step8_11 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 c g) motive (λ _ → V8)
+            | swapU32 x y => v8 a b x d e f y h)
+
+def step8_12 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 c e) motive (λ _ → V8)
+            | swapU32 x y => v8 a b x d y f g h)
+
+def step8_13 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 b f) motive (λ _ → V8)
+            | swapU32 x y => v8 a x c d e y g h)
+
+def step8_14 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 d h) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c x e f g y)
+
+def step8_15 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 d f) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c x e y g h)
+
+def step8_16 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 b c) motive (λ _ → V8)
+            | swapU32 x y => v8 a x y d e f g h)
+
+def step8_17 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 d e) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c x y f g h)
+
+def step8_18 : run internal Π (v : V8) → V8 :=
+  λ (v : V8) →
+    match v motive (λ _ → V8)
+      | v8 a b c d e f g h =>
+          (match (ctCswapU32 f g) motive (λ _ → V8)
+            | swapU32 x y => v8 a b c d e x y h)
+
+def sort8 : run Π (a : U32) → Π (b : U32) → Π (c : U32) → Π (d : U32) → Π (e : U32) → Π (f : U32) → Π (g : U32) → Π (h : U32) → V8 :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → λ (d : U32) → λ (e : U32) → λ (f : U32) → λ (g : U32) → λ (h : U32) →
+    step8_18 (step8_17 (step8_16 (step8_15 (step8_14 (step8_13 (step8_12 (step8_11 (step8_10 (step8_9 (step8_8 (step8_7 (step8_6 (step8_5 (step8_4 (step8_3 (step8_2 (step8_1 (step8_0 (v8 a b c d e f g h)))))))))))))))))))
+
+def sort2-is-cswap : evidence Π (a : U32) → Π (b : U32) → {sort2 a b ≡ ctCswapU32 a b : SwapU32} :=
+  λ (a : U32) → λ (b : U32) → refl
+
+-- The suffix lists the lanes from the left. sortN-01-10 is lane 0 = 1 and lane 1 = 0.
+def sort2-01-00 : evidence {sort2 (toU32 0) (toU32 0) ≡ swapU32 (toU32 0) (toU32 0) : SwapU32} := refl
+def sort2-01-10 : evidence {sort2 (toU32 1) (toU32 0) ≡ swapU32 (toU32 0) (toU32 1) : SwapU32} := refl
+def sort2-01-01 : evidence {sort2 (toU32 0) (toU32 1) ≡ swapU32 (toU32 0) (toU32 1) : SwapU32} := refl
+def sort2-01-11 : evidence {sort2 (toU32 1) (toU32 1) ≡ swapU32 (toU32 1) (toU32 1) : SwapU32} := refl
+
+def sort4-01-0000 : evidence {sort4 (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 0) (toU32 0) : V4} := refl
+def sort4-01-1000 : evidence {sort4 (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V4} := refl
+def sort4-01-0100 : evidence {sort4 (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V4} := refl
+def sort4-01-1100 : evidence {sort4 (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0010 : evidence {sort4 (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V4} := refl
+def sort4-01-1010 : evidence {sort4 (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0110 : evidence {sort4 (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-1110 : evidence {sort4 (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v4 (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0001 : evidence {sort4 (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v4 (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V4} := refl
+def sort4-01-1001 : evidence {sort4 (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0101 : evidence {sort4 (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-1101 : evidence {sort4 (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v4 (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0011 : evidence {sort4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v4 (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-1011 : evidence {sort4 (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v4 (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-0111 : evidence {sort4 (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v4 (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V4} := refl
+def sort4-01-1111 : evidence {sort4 (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v4 (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V4} := refl
+
+def sort8-01-00000000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) : V8} := refl
+def sort8-01-10000000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-01000000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-11000000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10100000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10010000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10001000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111000 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111000 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111000 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111000 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10000100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111100 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111100 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111100 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111100 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10000010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111010 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111010 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111010 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111010 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10000110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111110 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111110 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111110 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111110 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) : V8} := refl
+def sort8-01-10000001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111001 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111001 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111001 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111001 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10000101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111101 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111101 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111101 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111101 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10000011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111011 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111011 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111011 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111011 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00000111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10000111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01000111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11000111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00100111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10100111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01100111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11100111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00010111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10010111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01010111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11010111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00110111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10110111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01110111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11110111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00001111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10001111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01001111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11001111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00101111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10101111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01101111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11101111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00011111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10011111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01011111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11011111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-00111111 : evidence {sort8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-10111111 : evidence {sort8 (toU32 1) (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-01111111 : evidence {sort8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 0) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+def sort8-01-11111111 : evidence {sort8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) ≡ v8 (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) (toU32 1) : V8} := refl
+
+def ctGtBitU32-eq : evidence {ctGtBitU32 (toU32 2) (toU32 2) ≡ toU32 0 : U32} := refl
+def ctGtBitU32-gt : evidence {ctGtBitU32 (toU32 2) (toU32 1) ≡ toU32 1 : U32} := refl
+def ctGtBitU32-lt : evidence {ctGtBitU32 (toU32 1) (toU32 2) ≡ toU32 0 : U32} := refl
+def ctMaskU32-0 : evidence {ctMaskU32 (toU32 0) ≡ toU32 0 : U32} := refl
+def ctMaskU32-1 : evidence {ctMaskU32 (toU32 1) ≡ toU32 4294967295 : U32} := refl
+def ctSelectU32-0 : evidence {ctSelectU32 (toU32 0) (toU32 7) (toU32 9) ≡ toU32 9 : U32} := refl
+def ctSelectU32-1 : evidence {ctSelectU32 (toU32 1) (toU32 7) (toU32 9) ≡ toU32 7 : U32} := refl
+def ctMinU32-3-1 : evidence {ctMinU32 (toU32 3) (toU32 1) ≡ toU32 1 : U32} := refl
+def ctMaxU32-3-1 : evidence {ctMaxU32 (toU32 3) (toU32 1) ≡ toU32 3 : U32} := refl
+def ctMinU32-eq : evidence {ctMinU32 (toU32 4) (toU32 4) ≡ toU32 4 : U32} := refl
+def ctMinU8-255-1 : evidence {ctMinU8 (toU8 255) (toU8 1) ≡ toU8 1 : U8} := refl
+def ctMaxU8-255-1 : evidence {ctMaxU8 (toU8 255) (toU8 1) ≡ toU8 255 : U8} := refl
+def ctMaskU8-1 : evidence {ctMaskU8 (toU8 1) ≡ toU8 255 : U8} := refl
+def ctMaskU64-1 : evidence {ctMaskU64 (toU64 1) ≡ toU64 18446744073709551615 : U64} := refl
+def ctMinU64-hi : evidence {ctMinU64 (toU64 9223372036854775808) (toU64 1) ≡ toU64 1 : U64} := refl
+def ctCswapU32-3-1 : evidence {ctCswapU32 (toU32 3) (toU32 1) ≡ swapU32 (toU32 1) (toU32 3) : SwapU32} := refl
+def ctMinI64-neg : evidence {ctMinI64 (noti (toI64 0)) (toI64 0) ≡ noti (toI64 0) : I64} := refl
+def ctMinI64-min : evidence {ctMinI64 (shli (toI64 1) 63) (toI64 1) ≡ shli (toI64 1) 63 : I64} := refl
+def ctMaxI64-min : evidence {ctMaxI64 (shli (toI64 1) 63) (toI64 1) ≡ toI64 1 : I64} := refl
+def ctGtBitI64-min-gt0 : evidence {ctGtBitI64 (toI64 0) (shli (toI64 1) 63) ≡ toU64 1 : U64} := refl
+def ctCswapI64-1-neg : evidence {ctCswapI64 (toI64 1) (noti (toI64 0)) ≡ swapI64 (noti (toI64 0)) (toI64 1) : SwapI64} := refl
+def sort4-rev : evidence {sort4 (toU32 3) (toU32 2) (toU32 1) (toU32 0) ≡ v4 (toU32 0) (toU32 1) (toU32 2) (toU32 3) : V4} := refl
+def sort4-dup : evidence {sort4 (toU32 2) (toU32 2) (toU32 1) (toU32 2) ≡ v4 (toU32 1) (toU32 2) (toU32 2) (toU32 2) : V4} := refl
+def sort8-rev : evidence {sort8 (toU32 7) (toU32 6) (toU32 5) (toU32 4) (toU32 3) (toU32 2) (toU32 1) (toU32 0) ≡ v8 (toU32 0) (toU32 1) (toU32 2) (toU32 3) (toU32 4) (toU32 5) (toU32 6) (toU32 7) : V8} := refl
+def sort8-bounds : evidence {sort8 (toU32 4294967295) (toU32 0) (toU32 1) (toU32 4294967295) (toU32 2) (toU32 0) (toU32 8) (toU32 3) ≡ v8 (toU32 0) (toU32 0) (toU32 1) (toU32 2) (toU32 3) (toU32 8) (toU32 4294967295) (toU32 4294967295) : V8} := refl

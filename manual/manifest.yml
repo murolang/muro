@@ -131,6 +131,11 @@ pages:
     title: Elixir
     summary: Elixir modules, order checks (sessions, choreographies, and keyed families), OTP GenServer processes, Mix integration via muro.exs, repr codecs, and C NIFs via elixir_make.
     section: Backends
+  - file: two-nodes.md
+    slug: two-nodes
+    title: Two nodes, one choreography
+    summary: Two BEAM nodes run one buyer and one seller from the same generated GenServer, and the choreography monitor checks the trace.
+    section: Backends
   - file: rust.md
     slug: rust
     title: Rust

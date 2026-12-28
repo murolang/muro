@@ -56,6 +56,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/always.muro" => "bend: unsupported stream in zeros",
     "examples/async-meetings.muro" => "bend: session in out-frames",
     "examples/bisim.muro" => "bend: unsupported stream in zeros",
+    "examples/bmssp.muro" => "bend: recursion in chunkBlocksFuel is not structural",
     "examples/bounded-fields.muro" => "bend: session in ask",
     "examples/bounded-split.muro" => "bend: session in direct",
     "examples/bytes-uncons.muro" => "bend: unsupported U8 in one",
@@ -81,7 +82,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/cshrl/envs/two_state.muro" => "bend: unsupported term in trace-le",
     "examples/cshrl/std/list.muro" => "bend: function f used more than once in map",
     "examples/cshrl/std/stream.muro" => "bend: unsupported stream in tabulate",
-    "examples/dijkstra.muro" => "bend: unsupported match position in distOf",
+    "examples/dijkstra.muro" => "bend: recursion in distOf is not structural",
     "examples/dominance.muro" => "bend: unsupported stream in zeros",
     "examples/dual.muro" => "bend: session in ping",
     "examples/even_odd.muro" => "bend: mutual recursion in even, odd",
@@ -128,6 +129,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/temporal.muro" => "bend: session in out-frames",
     "examples/tsort.muro" =>
       "bend: mutual recursion in extract, extractCons, kahn, stepOf, afterExtract, sortTokens, tsort",
+    "examples/two-nodes.muro" => "bend: choreography in quote",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
@@ -501,6 +503,132 @@ defmodule Muro.EmitBendLiveTest do
         "def main() -> List_k<Nat>:\n  useMatchInsideLamNil()",
         "useMatchInsideLamNil",
         []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMatchNilUnused((Nat & Nat), Nat)",
+        "letpMatchNilUnused",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpMatchNilCall((Nat & Nat), Nat, 0n)",
+        "letpMatchNilCall",
+        [{:nat, 0}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpMatchNilCall((Nat & Nat), Nat, 2n)",
+        "letpMatchNilCall",
+        [{:nat, 2}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Or_k<Nat, Bool_k>:\n  letpMatchOrCall(Nat, Bool_k, 4n, Bool_k_true_k{}, 0n)",
+        "letpMatchOrCall",
+        [{:nat, 4}, {:con, "Bool", "true", []}, {:nat, 0}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Or_k<Nat, Bool_k>:\n  letpMatchOrCall(Nat, Bool_k, 4n, Bool_k_true_k{}, 1n)",
+        "letpMatchOrCall",
+        [{:nat, 4}, {:con, "Bool", "true", []}, {:nat, 1}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMatchDirectNil((Nat & Nat), Nat)",
+        "letpMatchDirectNil",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  fstMatchLamNil((Nat & Nat), Nat)",
+        "fstMatchLamNil",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpWboolLamNil(Nat, True{})",
+        "letpWboolLamNil",
+        [true]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpWboolLamNil(Nat, False{})",
+        "letpWboolLamNil",
+        [false]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpDataLamNil(Nat, List_k_nil{})",
+        "letpDataLamNil",
+        [{:con, "List", "nil", []}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> List_k<Nat>:\n  letpDataLamNil(Nat, List_k_cons{5n, List_k_nil{}})",
+        "letpDataLamNil",
+        [{:con, "List", "cons", [{:nat, 5}, {:con, "List", "nil", []}]}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpNestedMatchLamNil((Nat & Nat), Nat)",
+        "letpNestedMatchLamNil",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpLetMatchLamNil((Nat & Nat), Nat)",
+        "letpLetMatchLamNil",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpOfLetpMatch((Nat & Nat), Nat, (0n, 7n))",
+        "letpOfLetpMatch",
+        [{:pair, {:nat, 0}, {:nat, 7}}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpOfLetpMatch((Nat & Nat), Nat, (2n, 7n))",
+        "letpOfLetpMatch",
+        [{:pair, {:nat, 2}, {:nat, 7}}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMatchThenMatch(Nat, 0n)",
+        "letpMatchThenMatch",
+        [{:nat, 0}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMatchThenMatch(Nat, 3n)",
+        "letpMatchThenMatch",
+        [{:nat, 3}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMatchPolyArgLam((Nat & Nat), Nat)",
+        "letpMatchPolyArgLam",
+        []
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpShadowOuter(Nat, 10n)",
+        "letpShadowOuter",
+        [{:nat, 10}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMixedArms(Nat, 0n)",
+        "letpMixedArms",
+        [{:nat, 0}]
+      ),
+      nat.(
+        "poly",
+        "def main() -> Nat:\n  letpMixedArms(Nat, 1n)",
+        "letpMixedArms",
+        [{:nat, 1}]
       )
     ]
 
@@ -925,6 +1053,124 @@ defmodule Muro.EmitBendLiveTest do
 
     def useMatchInsideLamNil : run List Nat :=
       let (_, f) = matchInsideLamNil Nat in f 1
+
+    def letpMatchNilUnused : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in a
+
+    def letpMatchNilCall : run Π (-A : Type) → Π (-B : Type) → Π (n : Nat) → List B :=
+      λ (-A : Type) → λ (-B : Type) → λ (n : Nat) →
+        let (a, f) =
+          (match (pred n) motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in f a
+
+    def letpMatchOrCall : run Π (-A : Type) → Π (-B : Type) → Π (x : A) → Π (y : B) → Π (n : Nat) → Or A B :=
+      λ (-A : Type) → λ (-B : Type) → λ (x : A) → λ (y : B) → λ (n : Nat) →
+        let (a, f) =
+          (match n motive (λ _ → Nat × (Nat → Or A B))
+            | 0 => (0, λ (_ : Nat) → yes x)
+            | suc _ => (1, λ (_ : Nat) → no y))
+        in f a
+
+    def letpMatchDirectNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, xs) =
+          (match 0 motive (λ _ → Nat × List B)
+            | 0 => (0, nil)
+            | suc _ => (1, nil))
+        in a
+
+    def fstMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        fst
+          (match 0 motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+
+    def letpWboolLamNil : run Π (-B : Type) → Π (b : WBool) → List B :=
+      λ (-B : Type) → λ (b : WBool) →
+        let (a, f) =
+          (match b motive (λ _ → Nat × (Nat → List B))
+            | wtrue => (0, λ (_ : Nat) → nil)
+            | wfalse => (1, λ (_ : Nat) → nil))
+        in f a
+
+    def letpDataLamNil : run Π (-B : Type) → Π (xs : List B) → List B :=
+      λ (-B : Type) → λ (xs : List B) →
+        let (a, f) =
+          (match xs motive (λ _ → Nat × (Nat → List B))
+            | nil => (0, λ (_ : Nat) → nil)
+            | cons a rest => (1, λ (_ : Nat) → cons a rest))
+        in f a
+
+    def letpNestedMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, p) =
+          (match 0 motive (λ _ → Nat × (Nat × (Nat → List B)))
+            | 0 => (0, (1, λ (_ : Nat) → nil))
+            | suc _ => (2, (3, λ (_ : Nat) → nil)))
+        in
+          let (b, f) = p in plus a b
+
+    def letpLetMatchLamNil : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          ((λ (x : Nat) →
+            match x motive (λ _ → Nat × (Nat → List B))
+              | 0 => (0, λ (_ : Nat) → nil)
+              | suc _ => (1, λ (_ : Nat) → nil)) (pred 1))
+        in a
+
+    def letpOfLetpMatch : run Π (-A : Type) → Π (-B : Type) → Π (p : Nat × Nat) → Nat :=
+      λ (-A : Type) → λ (-B : Type) → λ (p : Nat × Nat) →
+        let (a, f) =
+          (let (x, y) = p in
+            match x motive (λ _ → Nat × (Nat → List B))
+              | 0 => (y, λ (_ : Nat) → nil)
+              | suc _ => (1, λ (_ : Nat) → nil))
+        in a
+
+    def letpMatchThenMatch : run Π (-B : Type) → Π (n : Nat) → Nat :=
+      λ (-B : Type) → λ (n : Nat) →
+        let (a, f) =
+          (match n motive (λ _ → Nat × (Nat → List B))
+            | 0 => (0, λ (_ : Nat) → nil)
+            | suc p => (suc p, λ (_ : Nat) → nil))
+        in
+          match a motive (λ _ → Nat)
+            | 0 => 0
+            | suc q => q
+
+    def letpMatchPolyArgLam : run Π (-A : Type) → Π (-B : Type) → Nat :=
+      λ (-A : Type) → λ (-B : Type) →
+        let (a, f) =
+          (match 0 motive (λ _ → Nat × (A → List B))
+            | 0 => (0, λ (_ : A) → nil)
+            | suc _ => (1, λ (_ : A) → nil))
+        in a
+
+    def letpShadowOuter : run Π (-B : Type) → Π (x : Nat) → Nat :=
+      λ (-B : Type) → λ (x : Nat) →
+        let (x, y) =
+          (match 0 motive (λ _ → Nat × (Nat × (Nat → List B)))
+            | 0 => (1, (x, λ (_ : Nat) → nil))
+            | suc _ => (2, (x, λ (_ : Nat) → nil)))
+        in
+          let (z, f) = y in plus x z
+
+    def letpMixedArms : run Π (-B : Type) → Π (n : Nat) → Nat :=
+      λ (-B : Type) → λ (n : Nat) →
+        let (a, f) =
+          (match n motive (λ _ → Nat × (Nat → List B))
+            | 0 => keep (Nat × (Nat → List B)) (0, λ (_ : Nat) → nil)
+            | suc _ => (1, λ (_ : Nat) → nil))
+        in a
     """
   end
 

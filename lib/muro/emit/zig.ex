@@ -774,19 +774,28 @@ defmodule Muro.Emit.Zig do
   end
 
   defp emit_tm({:wrd, k, op, args}, env, st) do
-    with {:ok, {lines, exprs, lays, effs, st}} <- emit_list(args, env, st) do
-      forced =
-        exprs
-        |> Enum.zip(effs)
-        |> Enum.map(fn {ex, eff} -> force(ex, eff) end)
+    case const_word_shift(k, op, args) do
+      {:ok, x, n} ->
+        with {:ok, {lines, ex, _lay, eff, st}} <- emit_tm(x, env, st) do
+          {lines, ex, st} = z_shift_operand(lines, ex, eff, st)
+          {:ok, {lines, z_shift_const(k, op, ex, n), k, :pure, st}}
+        end
 
-      case word_zig(k, op, forced, lays, st) do
-        {:ok, {more, expr, lay, eff, st}} ->
-          {:ok, {lines ++ more, expr, lay, eff, st}}
+      :no ->
+        with {:ok, {lines, exprs, lays, effs, st}} <- emit_list(args, env, st) do
+          forced =
+            exprs
+            |> Enum.zip(effs)
+            |> Enum.map(fn {ex, eff} -> force(ex, eff) end)
 
-        {:error, _} = err ->
-          err
-      end
+          case word_zig(k, op, forced, lays, st) do
+            {:ok, {more, expr, lay, eff, st}} ->
+              {:ok, {lines ++ more, expr, lay, eff, st}}
+
+            {:error, _} = err ->
+              err
+          end
+        end
     end
   end
 
@@ -1536,6 +1545,36 @@ defmodule Muro.Emit.Zig do
   defp z_shift_in(:i64, :shr, x, sh) do
     "#{x} >> @as(u6, @intCast(#{sh}))"
   end
+
+  # A closed amount below the width is the host operator. `>>` on `i64`
+  # is arithmetic. An `i64` left shift is the unsigned bit pattern.
+  # An open amount, or one at or above the width, keeps `z_shift`.
+  defp const_word_shift(k, op, [x, amt])
+       when op in [:shl, :shr] and k in [:u8, :u32, :u64, :i64] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, n} when is_integer(n) and n >= 0 ->
+        if n < z_width(k), do: {:ok, x, n}, else: :no
+
+      _ ->
+        :no
+    end
+  end
+
+  defp const_word_shift(_, _, _), do: :no
+
+  defp z_shift_operand(lines, ex, :pure, st), do: {lines, ex, st}
+
+  defp z_shift_operand(lines, ex, eff, st) do
+    {rn, st} = local(st, g("s"))
+    {lines ++ ["const #{rn} = #{force(ex, eff)};"], rn, st}
+  end
+
+  defp z_shift_const(k, :shl, x, n) when k != :i64, do: "((#{x}) << #{n})"
+
+  defp z_shift_const(:i64, :shl, x, n),
+    do: "@as(i64, @bitCast(@as(u64, @bitCast((#{x}))) << #{n}))"
+
+  defp z_shift_const(_k, :shr, x, n), do: "((#{x}) >> #{n})"
 
   defp z_cast(k, src, x), do: z_from_u64(k, z_as_u64(src, x))
 
