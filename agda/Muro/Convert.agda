@@ -43,9 +43,9 @@ module Muro.Convert where
 
 open import Data.Bool.Base using (Bool; true; false)
 open import Data.Empty using (⊥; ⊥-elim)
-open import Data.Fin.Base using (Fin; zero)
 open import Data.List.Base using (List; []; _∷_)
 open import Data.Nat.Base using (ℕ; suc)
+open import Data.Fin.Base using (Fin; zero; suc)
 open import Data.Product.Base using (Σ; _×_; _,_; ∃)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
 open import Relation.Binary.PropositionalEquality.Core
@@ -105,6 +105,8 @@ data Ne σ m where
   ne-hcom-s0 : ∀ {s A x u0 u1 c} → Ne σ m s → Ne σ m (hcom i0 s A x u0 u1 c)
   ne-hcom-s1 : ∀ {s A x u0 u1 c} → Ne σ m s → Ne σ m (hcom i1 s A x u0 u1 c)
   ne-hcom-x  : ∀ {r s A x u0 u1 c} → OppEnd r s → Ne σ m x → Ne σ m (hcom r s A x u0 u1 c)
+  ne-tsquash : ∀ {x y r} → Ne σ m r → Ne σ m (tsquash x y r)
+  ne-trec    : ∀ {A B h f e} → Ne σ m e → Ne σ m (trec A B h f e)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
 data Nf σ m where
@@ -136,6 +138,8 @@ data Nf σ m where
   nf-i1    : Nf σ m i1
   nf-pathP : ∀ {A a b} → Nf σ m (pathP A a b)
   nf-plam  : ∀ {t} → Nf σ m (plam t)
+  nf-trunc : ∀ {A} → Nf σ m (trunc A)
+  nf-tinc  : ∀ {a} → Nf σ m (tinc a)
 
 ------------------------------------------------------------------------
 -- One-step reduction.
@@ -250,6 +254,14 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → OppEnd r s
     → σ ⊢[ m ] coe r s (pi q B C) f ⟶ coePi r s q B C f
 
+  ι-coe-pathP : ∀ {r s B a0 a1 p}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (pathP B a0 a1) p ⟶ coePathP r s B a0 a1 p
+
+  ι-coe-trunc : ∀ {r s B e}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (trunc B) e ⟶ coeTrunc r s B e
+
   coe-r : ∀ {r r′ s A e}
     → σ ⊢[ m ] r ⟶ r′
     → σ ⊢[ m ] coe r s A e ⟶ coe r′ s A e
@@ -297,6 +309,23 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] x ⟶ x′
     → σ ⊢[ m ] hcom r s A x u0 u1 c ⟶ hcom r s A x′ u0 u1 c
 
+  ι-tsquash0 : ∀ {x y}
+    → σ ⊢[ m ] tsquash x y i0 ⟶ x
+
+  ι-tsquash1 : ∀ {x y}
+    → σ ⊢[ m ] tsquash x y i1 ⟶ y
+
+  tsquash-r : ∀ {x y r r′}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] tsquash x y r ⟶ tsquash x y r′
+
+  ι-trec : ∀ {A B h f a}
+    → σ ⊢[ m ] trec A B h f (tinc a) ⟶ app f a
+
+  trec-e : ∀ {A B h f e e′}
+    → σ ⊢[ m ] e ⟶ e′
+    → σ ⊢[ m ] trec A B h f e ⟶ trec A B h f e′
+
 ------------------------------------------------------------------------
 -- Normal forms do not step.
 ------------------------------------------------------------------------
@@ -339,6 +368,8 @@ ne-Spine (ne-hcom-r _) ()
 ne-Spine (ne-hcom-s0 _) ()
 ne-Spine (ne-hcom-s1 _) ()
 ne-Spine (ne-hcom-x _ _) ()
+ne-Spine (ne-tsquash _) ()
+ne-Spine (ne-trec _) ()
 
 ne-no-step ne-var ()
 ne-no-step (ne-def stuck) (δ lk al) = stuck lk al
@@ -370,6 +401,10 @@ ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-01)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-10)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-01)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pathP opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pathP opp-10)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-trunc opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-trunc opp-10)
 ne-no-step (ne-coe-r ne) (coe-r s) = ne-no-step ne s
 ne-no-step (ne-coe-r (ne-foreign ())) (coe-s0 _)
 ne-no-step (ne-coe-r (ne-foreign ())) (coe-s1 _)
@@ -377,12 +412,16 @@ ne-no-step (ne-coe-s0 (ne-foreign ())) ι-coe00
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-base opp-01 _)
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-prod opp-01)
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-pi opp-01)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-pathP opp-01)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-trunc opp-01)
 ne-no-step (ne-coe-s0 _) (coe-r ())
 ne-no-step (ne-coe-s0 ne) (coe-s0 s) = ne-no-step ne s
 ne-no-step (ne-coe-s1 (ne-foreign ())) ι-coe11
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-base opp-10 _)
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-prod opp-10)
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-pathP opp-10)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-trunc opp-10)
 ne-no-step (ne-coe-s1 _) (coe-r ())
 ne-no-step (ne-coe-s1 ne) (coe-s1 s) = ne-no-step ne s
 ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom00
@@ -417,6 +456,11 @@ ne-no-step (ne-hcom-x opp-10 _) (hcom-r ())
 ne-no-step (ne-hcom-x opp-01 _) (hcom-s0 ())
 ne-no-step (ne-hcom-x opp-10 _) (hcom-s1 ())
 ne-no-step (ne-hcom-x _ ne) (hcom-x _ s) = ne-no-step ne s
+ne-no-step (ne-tsquash (ne-foreign ())) ι-tsquash0
+ne-no-step (ne-tsquash (ne-foreign ())) ι-tsquash1
+ne-no-step (ne-tsquash ne) (tsquash-r s) = ne-no-step ne s
+ne-no-step (ne-trec (ne-foreign ())) ι-trec
+ne-no-step (ne-trec ne) (trec-e s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
 
 nf-no-step (nf-ne ne) s = ne-no-step ne s
@@ -445,6 +489,8 @@ nf-no-step nf-i0 ()
 nf-no-step nf-i1 ()
 nf-no-step nf-pathP ()
 nf-no-step nf-plam ()
+nf-no-step nf-trunc ()
+nf-no-step nf-tinc ()
 
 ------------------------------------------------------------------------
 -- Determinism.
@@ -508,6 +554,8 @@ det ι-coe11 (coe-s1 ())
 det (ι-coe-base _ _) (ι-coe-base _ _) = refl
 det (ι-coe-base _ ()) (ι-coe-prod _)
 det (ι-coe-base _ ()) (ι-coe-pi _)
+det (ι-coe-base _ ()) (ι-coe-pathP _)
+det (ι-coe-base _ ()) (ι-coe-trunc _)
 det (ι-coe-base opp-01 _) (coe-r ())
 det (ι-coe-base opp-10 _) (coe-r ())
 det (ι-coe-base opp-01 _) (coe-s0 ())
@@ -524,6 +572,18 @@ det (ι-coe-pi opp-01) (coe-r ())
 det (ι-coe-pi opp-10) (coe-r ())
 det (ι-coe-pi opp-01) (coe-s0 ())
 det (ι-coe-pi opp-10) (coe-s1 ())
+det (ι-coe-pathP _) (ι-coe-base _ ())
+det (ι-coe-pathP _) (ι-coe-pathP _) = refl
+det (ι-coe-pathP opp-01) (coe-r ())
+det (ι-coe-pathP opp-10) (coe-r ())
+det (ι-coe-pathP opp-01) (coe-s0 ())
+det (ι-coe-pathP opp-10) (coe-s1 ())
+det (ι-coe-trunc _) (ι-coe-base _ ())
+det (ι-coe-trunc _) (ι-coe-trunc _) = refl
+det (ι-coe-trunc opp-01) (coe-r ())
+det (ι-coe-trunc opp-10) (coe-r ())
+det (ι-coe-trunc opp-01) (coe-s0 ())
+det (ι-coe-trunc opp-10) (coe-s1 ())
 det (coe-r ()) ι-coe00
 det (coe-r ()) ι-coe11
 det (coe-r ()) (ι-coe-base opp-01 _)
@@ -532,6 +592,10 @@ det (coe-r ()) (ι-coe-prod opp-01)
 det (coe-r ()) (ι-coe-prod opp-10)
 det (coe-r ()) (ι-coe-pi opp-01)
 det (coe-r ()) (ι-coe-pi opp-10)
+det (coe-r ()) (ι-coe-pathP opp-01)
+det (coe-r ()) (ι-coe-pathP opp-10)
+det (coe-r ()) (ι-coe-trunc opp-01)
+det (coe-r ()) (ι-coe-trunc opp-10)
 det (coe-r s) (coe-r s′) = cong (λ r → coe r _ _ _) (det s s′)
 det (coe-r ()) (coe-s0 _)
 det (coe-r ()) (coe-s1 _)
@@ -539,12 +603,16 @@ det (coe-s0 ()) ι-coe00
 det (coe-s0 ()) (ι-coe-base opp-01 _)
 det (coe-s0 ()) (ι-coe-prod opp-01)
 det (coe-s0 ()) (ι-coe-pi opp-01)
+det (coe-s0 ()) (ι-coe-pathP opp-01)
+det (coe-s0 ()) (ι-coe-trunc opp-01)
 det (coe-s0 _) (coe-r ())
 det (coe-s0 s) (coe-s0 s′) = cong (λ u → coe i0 u _ _) (det s s′)
 det (coe-s1 ()) ι-coe11
 det (coe-s1 ()) (ι-coe-base opp-10 _)
 det (coe-s1 ()) (ι-coe-prod opp-10)
 det (coe-s1 ()) (ι-coe-pi opp-10)
+det (coe-s1 ()) (ι-coe-pathP opp-10)
+det (coe-s1 ()) (ι-coe-trunc opp-10)
 det (coe-s1 _) (coe-r ())
 det (coe-s1 s) (coe-s1 s′) = cong (λ u → coe i1 u _ _) (det s s′)
 det ι-hcom00 ι-hcom00 = refl
@@ -601,6 +669,17 @@ det (hcom-x opp-10 _) (hcom-r ())
 det (hcom-x opp-01 _) (hcom-s0 ())
 det (hcom-x opp-10 _) (hcom-s1 ())
 det (hcom-x _ s) (hcom-x _ s′) = cong (λ x → hcom _ _ _ x _ _ _) (det s s′)
+det ι-tsquash0 ι-tsquash0 = refl
+det ι-tsquash0 (tsquash-r ())
+det ι-tsquash1 ι-tsquash1 = refl
+det ι-tsquash1 (tsquash-r ())
+det (tsquash-r ()) ι-tsquash0
+det (tsquash-r ()) ι-tsquash1
+det (tsquash-r s) (tsquash-r s′) = cong (tsquash _ _) (det s s′)
+det ι-trec ι-trec = refl
+det ι-trec (trec-e ())
+det (trec-e ()) ι-trec
+det (trec-e s) (trec-e s′) = cong (trec _ _ _ _) (det s s′)
 
 ------------------------------------------------------------------------
 -- Reflexive-transitive closure.
@@ -681,6 +760,9 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ (ι-coe-base opp cb) = ≈-step (⇛-coe-base opp cb (⇛-refl _))
 ⟶→≈ (ι-coe-prod opp) = ≈-step (⇛-coe-prod opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ (ι-coe-pi opp) = ≈-step (⇛-coe-pi opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (ι-coe-pathP opp) =
+  ≈-step (⇛-coe-pathP opp (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (ι-coe-trunc opp) = ≈-step (⇛-coe-trunc opp (⇛-refl _) (⇛-refl _))
 ⟶→≈ (coe-r s) = ≈-map (λ r → coe r _ _ _) (λ d → ⇛-coe d (⇛-refl _) (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
 ⟶→≈ (coe-s0 s) = ≈-map (λ u → coe i0 u _ _) (λ d → ⇛-coe ⇛-i0 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
 ⟶→≈ (coe-s1 s) = ≈-map (λ u → coe i1 u _ _) (λ d → ⇛-coe ⇛-i1 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
@@ -706,6 +788,13 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
   ≈-map (λ x → hcom _ _ _ x _ _ _)
     (λ d → ⇛-hcom (⇛-refl _) (⇛-refl _) (⇛-refl _) d (⇛-refl _) (⇛-refl _) (⇛-refl _))
     (⟶→≈ s)
+⟶→≈ ι-tsquash0 = ≈-step (⇛-tsquash0 (⇛-refl _))
+⟶→≈ ι-tsquash1 = ≈-step (⇛-tsquash1 (⇛-refl _))
+⟶→≈ (tsquash-r s) =
+  ≈-map (tsquash _ _) (λ d → ⇛-tsquash (⇛-refl _) (⇛-refl _) d) (⟶→≈ s)
+⟶→≈ ι-trec = ≈-step (⇛-ιtrec (⇛-refl _) (⇛-refl _))
+⟶→≈ (trec-e s) =
+  ≈-map (trec _ _ _ _) (λ d → ⇛-trec (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d) (⟶→≈ s)
 
 ⟶*→≈ : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ⟶* u → σ ⊢[ m ] t ≈ u
 ⟶*→≈ ⟶*-refl = ≈-refl
@@ -787,7 +876,7 @@ join→≈ tv uv = ≈-trans (⇛*→≈ tv) (≈-sym (⇛*→≈ uv))
 data Shape : Set where
   s-typ s-pi s-nat s-unit s-empty s-idt s-lam s-ze s-su s-one s-rfl : Shape
   s-prod s-pair s-nu s-unf s-f32ty s-wbool : Shape
-  s-ivl s-i0 s-i1 s-pathP s-plam : Shape
+  s-ivl s-i0 s-i1 s-pathP s-plam s-trunc s-tinc : Shape
 
 data HasShape {n} : Tm n → Shape → Set where
   h-typ   : HasShape typ s-typ
@@ -812,6 +901,8 @@ data HasShape {n} : Tm n → Shape → Set where
   h-i1    : HasShape i1 s-i1
   h-pathP : ∀ {A a b} → HasShape (pathP A a b) s-pathP
   h-plam  : ∀ {t} → HasShape (plam t) s-plam
+  h-trunc : ∀ {A} → HasShape (trunc A) s-trunc
+  h-tinc  : ∀ {a} → HasShape (tinc a) s-tinc
 
 shape-⇛* : ∀ {σ m n} {t u : Tm n} {s}
   → HasShape t s → σ ⊢[ m ] t ⇛* u → HasShape u s
@@ -847,6 +938,10 @@ shape-⇛* h-pathP r with pathP-⇛* r
 ... | _ , _ , _ , refl , _ , _ , _ = h-pathP
 shape-⇛* h-plam r with plam-⇛* r
 ... | _ , refl , _ = h-plam
+shape-⇛* h-trunc r with trunc-⇛* r
+... | _ , refl , _ = h-trunc
+shape-⇛* h-tinc r with tinc-⇛* r
+... | _ , refl , _ = h-tinc
 
 shape-unique : ∀ {n} {t : Tm n} {s s′} → HasShape t s → HasShape t s′ → s ≡ s′
 shape-unique h-typ h-typ = refl
@@ -871,6 +966,8 @@ shape-unique h-i0 h-i0 = refl
 shape-unique h-i1 h-i1 = refl
 shape-unique h-pathP h-pathP = refl
 shape-unique h-plam h-plam = refl
+shape-unique h-trunc h-trunc = refl
+shape-unique h-tinc h-tinc = refl
 
 ≈-shape : ∀ {σ m n} {t u : Tm n} {s s′}
   → HasShape t s → HasShape u s′ → σ ⊢[ m ] t ≈ u → s ≡ s′
@@ -922,6 +1019,50 @@ shape-unique h-plam h-plam = refl
 ...   | _ , _ , _ , refl , rA , ra , rb with pathP-⇛* uv
 ...     | _ , _ , _ , refl , rA′ , ra′ , rb′ =
   join→≈ rA rA′ , join→≈ ra ra′ , join→≈ rb rb′
+
+≈-trunc-inj : ∀ {σ m n} {A A′ : Tm n}
+  → σ ⊢[ m ] trunc A ≈ trunc A′ → σ ⊢[ m ] A ≈ A′
+≈-trunc-inj c with ≈→join c
+... | v , tv , uv with trunc-⇛* tv
+...   | _ , refl , rA with trunc-⇛* uv
+...     | _ , refl , rA′ = join→≈ rA rA′
+
+≈-trunc : ∀ {σ m n} {A A′ : Tm n} → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] trunc A ≈ trunc A′
+≈-trunc (≈-step s) = ≈-step (⇛-trunc s)
+≈-trunc ≈-refl = ≈-refl
+≈-trunc (≈-sym c) = ≈-sym (≈-trunc c)
+≈-trunc (≈-trans c c′) = ≈-trans (≈-trunc c) (≈-trunc c′)
+
+≈-wk : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ≈ u → σ ⊢[ m ] wk t ≈ wk u
+≈-wk (≈-step s) = ≈-step (⇛-ren suc s)
+≈-wk ≈-refl = ≈-refl
+≈-wk (≈-sym c) = ≈-sym (≈-wk c)
+≈-wk (≈-trans c c′) = ≈-trans (≈-wk c) (≈-wk c′)
+
+pathP-b : ∀ {σ m n} {A : Tm (suc n)} {a b b′ : Tm n}
+  → σ ⊢[ m ] b ≈ b′ → σ ⊢[ m ] pathP A a b ≈ pathP A a b′
+pathP-b (≈-step s) = ≈-step (⇛-pathP (⇛-refl _) (⇛-refl _) s)
+pathP-b ≈-refl = ≈-refl
+pathP-b (≈-sym c) = ≈-sym (pathP-b c)
+pathP-b (≈-trans c c′) = ≈-trans (pathP-b c) (pathP-b c′)
+
+pathP-a : ∀ {σ m n} {A : Tm (suc n)} {a a′ b b′ : Tm n}
+  → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] b ≈ b′ → σ ⊢[ m ] pathP A a b ≈ pathP A a′ b′
+pathP-a (≈-step s) cb = ≈-trans (≈-step (⇛-pathP (⇛-refl _) s (⇛-refl _))) (pathP-a ≈-refl cb)
+pathP-a ≈-refl cb = pathP-b cb
+pathP-a (≈-sym c) cb = ≈-sym (pathP-a c (≈-sym cb))
+pathP-a (≈-trans c c′) cb = ≈-trans (pathP-a c ≈-refl) (pathP-a c′ cb)
+
+≈-pathPc : ∀ {σ m n} {A A′ : Tm (suc n)} {a a′ b b′ : Tm n}
+  → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] b ≈ b′
+  → σ ⊢[ m ] pathP A a b ≈ pathP A′ a′ b′
+≈-pathPc (≈-step sA) ca cb = ≈-trans (≈-step (⇛-pathP sA (⇛-refl _) (⇛-refl _))) (≈-pathPc ≈-refl ca cb)
+≈-pathPc ≈-refl ca cb = pathP-a ca cb
+≈-pathPc (≈-sym cA) ca cb = ≈-sym (≈-pathPc cA (≈-sym ca) (≈-sym cb))
+≈-pathPc (≈-trans cA cA′) ca cb = ≈-trans (≈-pathPc cA ≈-refl ≈-refl) (≈-pathPc cA′ ca cb)
+
+≈-isPropTy : ∀ {σ m n} {B B′ : Tm n} → σ ⊢[ m ] B ≈ B′ → σ ⊢[ m ] isPropTy B ≈ isPropTy B′
+≈-isPropTy c = ≈-pi c (≈-pi (≈-wk c) (≈-pathPc (≈-wk (≈-wk (≈-wk c))) ≈-refl ≈-refl))
 
 ------------------------------------------------------------------------
 -- Data types are rigid: a dty spine is not convertible to a form with

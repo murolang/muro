@@ -181,6 +181,24 @@ A participant whose branches differ, and who was not told the choice, is refused
 
 `mix muro.emit examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography beside the runs. C and JavaScript emit the session images of the `seen` sessions.
 
+## two-nodes.muro
+
+A buyer and a seller on two places. The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The choreography is spec. Each reading is one process.
+
+```
+choreography quote
+  roles buyer, seller
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses
+    accept: buyer -> seller : accept
+    decline: buyer -> seller : decline
+```
+
+`buyer` with `seller` is `send Nat (recv Nat (choose (send Unit end) (send Unit end)))`. `seller` with `buyer` is the dual. `place desk := node a` and `place shop := node b` say where each reading sits. `prefix accepted` is the accept branch. `kept` is the run definition in the same file.
+
+`mix muro.emit examples/two-nodes.muro` emits `kept`, one state machine per `seen` session, and one monitor for `quote`. `mix muro.emit examples/two-nodes.muro --backend otp` writes `two-nodes_otp.ex`. `Buyer.open/0` and `Seller.open/0` start the two roles, and `introduce/2` names the peer pid. The walkthrough is [Two nodes, one choreography](two-nodes.md).
+
 ## release-plan.muro
 
 A release that spans two services. The front is deployed before the worker, and only the choreography says so: the session `release` has with `front` and the one it has with `worker` keep no order between them.

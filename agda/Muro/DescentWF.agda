@@ -26,12 +26,14 @@
 --    lexicographic (size of the argument, index of the definition) order
 --    of Check.RecSt. BlockCall extracts the call edges of the block's At
 --    walks by constructor decomposition on mNat and mData scrutinees,
---    with no size premise in the relation. Under leadLams on each member
---    (so leading λs step nextArg to the member's recursive parameter,
---    matching Check's specification of lamRec; nonLeadLam-loops shows
---    why leadLams is required), blockCall-lex< proves every call step
---    lowers callMeasure in Lex<, lex-acc proves Acc Lex< for every pair,
---    and blockCall-acc / blockCall-wf (with accepted-component-wf,
+--    with no size premise in the relation. Because Check clears
+--    RecSt.nextArg on every non-leading subterm (clearNext) and uses
+--    extRec on inferred λs, only leading checked λs step nextArg to the
+--    member's recursive parameter (nonLeadLam-refused and boomSig-refused
+--    show that non-leading callback λs are rejected). blockCall-lex<
+--    proves unconditionally that every call step lowers callMeasure in
+--    Lex<, lex-acc proves Acc Lex< for every pair, and blockCall-acc /
+--    blockCall-wf (with accepted-component-wf,
 --    accepted-component-frag-wf, accepted-single-wf, and
 --    accepted-single-frag-wf) prove Acc and WellFounded.
 --
@@ -236,6 +238,10 @@ argVar-ix rs (plam _) ()
 argVar-ix rs (papp _ _) ()
 argVar-ix rs (coe _ _ _ _) ()
 argVar-ix rs (hcom _ _ _ _ _ _ _) ()
+argVar-ix rs (trunc _) ()
+argVar-ix rs (tinc _) ()
+argVar-ix rs (tsquash _ _ _) ()
+argVar-ix rs (trec _ _ _ _ _) ()
 
 -- Accepted argument at the callee's recursive position, with NoEarlier
 -- lifted: either a smaller variable, or the caller's own unchanged
@@ -438,7 +444,7 @@ mutual
   blockCallsD _ d-ctor = tt
   blockCallsD _ (d-def _) = tt
   blockCallsD {rs = rs} cf (d-lam dA dt) =
-    blockCallsD cf dA , blockCallsD (trans (lamRec-coind rs) cf) dt
+    blockCallsD cf dA , blockCallsD (trans (extRec-coind rs false false) cf) dt
   blockCallsD {rs = rs} cf (d-pi dA dB) =
     blockCallsD cf dA , blockCallsA (trans (extRec-coind rs false false) cf) dB
   blockCallsD {rs = rs} cf (d-knd dA dB) =
@@ -891,11 +897,11 @@ allOk-elem : ∀ k σ blk ps j
   → elemℕ j blk ≡ true
   → ∃ λ d → ∃ λ u →
       lookupDef σ j ≡ ok d
-      × check k σ (defRec σ j ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+      × check′ k σ (defRec σ j ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 allOk-elem _ _ [] _ _ _ ()
 allOk-elem k σ (i ∷ is) ps j okEq el with lookupDef σ i in lk
 ... | fail _ = ⊥-elim (false≢true okEq)
-... | ok d with check k σ (defRec σ i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) in ceq
+... | ok d with check′ k σ (defRec σ i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) in ceq
 ...   | fail _ = ⊥-elim (false≢true okEq)
 ...   | ok u with j ≡ᵇ i in ji
 ...     | true  rewrite ≡ᵇ-≡ j i ji = d , u , lk , ceq
@@ -1022,6 +1028,10 @@ argPositions-ok _ (plam _) _ ()
 argPositions-ok _ (papp _ _) _ ()
 argPositions-ok _ (coe _ _ _ _) _ ()
 argPositions-ok _ (hcom _ _ _ _ _ _ _) _ ()
+argPositions-ok _ (trunc _) _ ()
+argPositions-ok _ (tinc _) _ ()
+argPositions-ok _ (tsquash _ _ _) _ ()
+argPositions-ok _ (trec _ _ _ _ _) _ ()
 
 argsOf-nonErased : ∀ σ j d p
   → lookupDef σ j ≡ ok d
@@ -1197,6 +1207,10 @@ mutual
   tmSize (coe r s A e)            = suc (tmSize r + tmSize s + tmSize A + tmSize e)
   tmSize (hcom r s A x u0 u1 cap) =
     suc (tmSize r + tmSize s + tmSize A + tmSize x + tmSize u0 + tmSize u1 + tmSize cap)
+  tmSize (trunc A)                = suc (tmSize A)
+  tmSize (tinc a)                 = suc (tmSize a)
+  tmSize (tsquash x y r)          = suc (tmSize x + tmSize y + tmSize r)
+  tmSize (trec A B h f e)         = suc (tmSize A + tmSize B + tmSize h + tmSize f + tmSize e)
 
   tmSizeList : ∀ {n} → List (Tm n) → ℕ
   tmSizeList []       = 0
@@ -1267,67 +1281,6 @@ callMeasure (callAt i a) = (tmSize a , i)
 readVar : ∀ {v n} → Vec (Maybe (Tm v)) n → Tm n → Maybe (Tm v)
 readVar ρ (var x) = lookup ρ x
 readVar _ _       = nothing
-
-mutual
-  hasLam : ∀ {n} → Tm n → Bool
-  hasLam (lam _ _ _)            = true
-  hasLam (var _)                = false
-  hasLam typ                    = false
-  hasLam (pi _ A B)             = hasLam A ∨ hasLam B
-  hasLam (app f a)              = hasLam f ∨ hasLam a
-  hasLam nat                    = false
-  hasLam ze                     = false
-  hasLam (su t)                 = hasLam t
-  hasLam unit                   = false
-  hasLam one                    = false
-  hasLam empty                  = false
-  hasLam (dty _)                = false
-  hasLam (ctor _ _)             = false
-  hasLam (mData e P _ bs)       = hasLam e ∨ hasLam P ∨ hasLamList bs
-  hasLam (mNat e P z s)         = hasLam e ∨ hasLam P ∨ hasLam z ∨ hasLam s
-  hasLam (mEmp e P)             = hasLam e ∨ hasLam P
-  hasLam (mUnit e P u)          = hasLam e ∨ hasLam P ∨ hasLam u
-  hasLam (idt A a b)            = hasLam A ∨ hasLam a ∨ hasLam b
-  hasLam rfl                    = false
-  hasLam (rwt e P t)            = hasLam e ∨ hasLam P ∨ hasLam t
-  hasLam (def _)                = false
-  hasLam (ann e A)              = hasLam e ∨ hasLam A
-  hasLam (prod A B)             = hasLam A ∨ hasLam B
-  hasLam (pair a b)             = hasLam a ∨ hasLam b
-  hasLam (letp e t)             = hasLam e ∨ hasLam t
-  hasLam (nu F)                 = hasLam F
-  hasLam (unf s f)              = hasLam s ∨ hasLam f
-  hasLam (ucons s)              = hasLam s
-  hasLam i64                    = false
-  hasLam f32ty                  = false
-  hasLam (tensor d s)           = hasLam d ∨ hasLam s
-  hasLam (addi x y)             = hasLam x ∨ hasLam y
-  hasLam (muli x y)             = hasLam x ∨ hasLam y
-  hasLam (addt t u)             = hasLam t ∨ hasLam u
-  hasLam (toi64 t)              = hasLam t
-  hasLam (packi x y)            = hasLam x ∨ hasLam y
-  hasLam (word _ ts)            = hasLamList ts
-  hasLam (f32 _ ts)             = hasLamList ts
-  hasLam ivl                    = false
-  hasLam i0                     = false
-  hasLam i1                     = false
-  hasLam (pathP A a0 a1)        = hasLam A ∨ hasLam a0 ∨ hasLam a1
-  hasLam (plam t)               = hasLam t
-  hasLam (papp p r)             = hasLam p ∨ hasLam r
-  hasLam (coe r s A e)          = hasLam r ∨ hasLam s ∨ hasLam A ∨ hasLam e
-  hasLam (hcom r s A x u0 u1 c) =
-    hasLam r ∨ hasLam s ∨ hasLam A ∨ hasLam x ∨ hasLam u0 ∨ hasLam u1 ∨ hasLam c
-
-  hasLamList : ∀ {n} → List (Tm n) → Bool
-  hasLamList []       = false
-  hasLamList (t ∷ ts) = hasLam t ∨ hasLamList ts
-
--- A definition body opens with k leading λs whose binder domains contain
--- no λ, so nextArg is stepped only by those leading parameter binders.
-leadLams : ∀ {n} → ℕ → Tm n → Bool
-leadLams zero    _           = true
-leadLams (suc k) (lam _ A t) = not (hasLam A) ∧ leadLams k t
-leadLams (suc _) _           = false
 
 mutual
   data EmitsD (blk ps : List ℕ) {v : ℕ}
@@ -1616,36 +1569,28 @@ mutual
           → EmitsA blk ps (mb ∷ ρ) da target
           → EmitsM blk ps {v} {σ} {n} {rs} {di} {(q , T) ∷ rest} {params} {P} ρ (mot-∷ da) target
 
--- Leading-parameter peeling down to position k, binding the k-th leading
--- λ parameter to callerArg and including any calls in the leading binder
--- annotations as well as the body.
-mutual
-  data PeelD (blk ps : List ℕ) {v : ℕ} (callerArg : Tm v)
-    : ∀ {σ m n rs t} → ℕ → Vec (Maybe (Tm v)) n → Descends σ m false {n} rs t → CallNode v → Set where
-    pd-dom : ∀ {σ m n rs q A t k dA dt ρ target}
-           → EmitsD blk ps ρ dA target
-           → PeelD blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} k ρ (d-lam dA dt) target
-    pd-hit : ∀ {σ m n rs q A t dA dt ρ target}
-           → EmitsD blk ps (just callerArg ∷ ρ) dt target
-           → PeelD blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} zero ρ (d-lam dA dt) target
-    pd-step : ∀ {σ m n rs q A t k dA dt ρ mb target}
-            → PeelD blk ps callerArg k (mb ∷ ρ) dt target
-            → PeelD blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} (suc k) ρ (d-lam dA dt) target
+isAtLam : ∀ {σ m n rs e T} → At σ m {n} rs e T → Bool
+isAtLam (at-lam _ _ _) = true
+isAtLam _              = false
 
-  data PeelA (blk ps : List ℕ) {v : ℕ} (callerArg : Tm v)
-    : ∀ {σ m n rs e T} → ℕ → Vec (Maybe (Tm v)) n → At σ m {n} rs e T → CallNode v → Set where
-    pa-conv : ∀ {σ m n rs q A t T k d ρ target}
-            → PeelD blk ps callerArg k ρ d target
-            → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} k ρ (at-lam-conv d) target
-    pa-dom : ∀ {σ m n rs q A t T q′ A′ B k cv dA dt ρ target}
-           → EmitsD blk ps ρ dA target
-           → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} k ρ
-               (at-lam {q′ = q′} {A′ = A′} {B = B} cv dA dt) target
-    pa-hit : ∀ {σ m n rs q A t T q′ A′ B cv dA dt ρ target}
-           → EmitsA blk ps (just callerArg ∷ ρ) dt target
-           → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} zero ρ
-               (at-lam {q′ = q′} {A′ = A′} {B = B} cv dA dt) target
-    pa-step : ∀ {σ m n rs q A t T q′ A′ B k cv dA dt ρ mb target}
+-- Leading-parameter peeling down to position k, binding the k-th leading
+-- checked λ parameter to callerArg and including any calls in leading
+-- binder annotations or in a non-at-lam body.
+data PeelA (blk ps : List ℕ) {v : ℕ} (callerArg : Tm v)
+  : ∀ {σ m n rs e T} → ℕ → Vec (Maybe (Tm v)) n → At σ m {n} rs e T → CallNode v → Set where
+  pa-nonlam : ∀ {σ m n rs e T k ρ target} {δ : At σ m {n} rs e T}
+            → isAtLam δ ≡ false
+            → EmitsA blk ps ρ δ target
+            → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {e} {T} k ρ δ target
+  pa-dom    : ∀ {σ m n rs q A t T q′ A′ B k cv dA dt ρ target}
+            → EmitsD blk ps ρ dA target
+            → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} k ρ
+                (at-lam {q′ = q′} {A′ = A′} {B = B} cv dA dt) target
+  pa-hit    : ∀ {σ m n rs q A t T q′ A′ B cv dA dt ρ target}
+            → EmitsA blk ps (just callerArg ∷ ρ) dt target
+            → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} zero ρ
+                (at-lam {q′ = q′} {A′ = A′} {B = B} cv dA dt) target
+  pa-step   : ∀ {σ m n rs q A t T q′ A′ B k cv dA dt ρ mb target}
             → PeelA blk ps callerArg k (mb ∷ ρ) dt target
             → PeelA blk ps {v} callerArg {σ} {m} {n} {rs} {lam q A t} {T} (suc k) ρ
                 (at-lam {q′ = q′} {A′ = A′} {B = B} cv dA dt) target
@@ -1745,6 +1690,15 @@ record ClearVars {n} (blk : List ℕ) (rs : RecSt n) : Set where
     noSmall : ∀ (x : Fin n) → lookup (RecSt.smaller rs) x ≡ false
     noOk    : ∀ (x : Fin n) → lookup (RecSt.recOk rs) x ≡ false
 
+clearVars-clearNext : ∀ {n} {blk : List ℕ} {rs : RecSt n}
+  → ClearVars blk rs → ClearVars blk (clearNext rs)
+clearVars-clearNext cv = record
+  { blkEq   = ClearVars.blkEq cv
+  ; coindEq = ClearVars.coindEq cv
+  ; noSmall = ClearVars.noSmall cv
+  ; noOk    = ClearVars.noOk cv
+  }
+
 clearVars-ext : ∀ {n} {blk : List ℕ} {rs : RecSt n}
   → ClearVars blk rs → ClearVars blk (extRec rs false false)
 clearVars-ext {rs = rs} cv = record
@@ -1811,6 +1765,10 @@ clearVars-scrutFalse (plam _) _ = refl
 clearVars-scrutFalse (papp _ _) _ = refl
 clearVars-scrutFalse (coe _ _ _ _) _ = refl
 clearVars-scrutFalse (hcom _ _ _ _ _ _ _) _ = refl
+clearVars-scrutFalse (trunc _) _ = refl
+clearVars-scrutFalse (tinc _) _ = refl
+clearVars-scrutFalse (tsquash _ _ _) _ = refl
+clearVars-scrutFalse (trec _ _ _ _ _) _ = refl
 
 clearVars-ext-scrut : ∀ {n} {blk : List ℕ} {rs : RecSt n} (e : Tm n)
   → ClearVars blk rs
@@ -1820,15 +1778,45 @@ clearVars-ext-scrut {blk = blk} {rs = rs} e cv =
         (sym (clearVars-scrutFalse e cv))
         (clearVars-ext cv)
 
+lamRec-nextArg-nothing : ∀ {n} (rs : RecSt n)
+  → RecSt.nextArg rs ≡ nothing
+  → RecSt.nextArg (lamRec rs) ≡ nothing
+lamRec-nextArg-nothing rs eq =
+  trans (lamRec-nextArg rs) (cong stepArg′ eq)
+
+clearVars-lam-nothing : ∀ {n} {blk : List ℕ} {rs : RecSt n}
+  → ClearVars blk rs
+  → RecSt.nextArg rs ≡ nothing
+  → ClearVars blk (lamRec rs)
+clearVars-lam-nothing {rs = rs} cv naEq = record
+  { blkEq   = trans (lamRec-block rs) (ClearVars.blkEq cv)
+  ; coindEq = trans (lamRec-coind rs) (ClearVars.coindEq cv)
+  ; noSmall = goSm (RecSt.smaller (lamRec rs)) (lamRec-smaller rs)
+  ; noOk    = goOk (RecSt.recOk (lamRec rs))
+                   (trans (lamRec-recOk rs)
+                          (cong (λ na → isArg′ na ∷ RecSt.recOk rs) naEq))
+  }
+  where
+  goSm : ∀ (v : Vec Bool _) → v ≡ (false ∷ RecSt.smaller rs) → ∀ x → lookup v x ≡ false
+  goSm .(false ∷ RecSt.smaller rs) refl fzero    = refl
+  goSm .(false ∷ RecSt.smaller rs) refl (fsuc x) = ClearVars.noSmall cv x
+
+  goOk : ∀ (v : Vec Bool _) → v ≡ (false ∷ RecSt.recOk rs) → ∀ x → lookup v x ≡ false
+  goOk .(false ∷ RecSt.recOk rs) refl fzero    = refl
+  goOk .(false ∷ RecSt.recOk rs) refl (fsuc x) = ClearVars.noOk cv x
+
+-- Before the recursive parameter is bound, every variable has smaller and
+-- recOk clear, and non-leading subterms clear nextArg, so no Descends
+-- subterm (and no At subterm with nextArg ≡ nothing or non-at-lam head)
+-- can emit an in-block call, even if it contains arbitrary inner λs.
 mutual
-  noCall-noLamD : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}
+  noCall-clearD : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}
     {δ : Descends σ m hd {n} rs t} {target : CallNode v}
     → ClearVars blk rs
-    → hasLam t ≡ false
     → EmitsD blk ps ρ δ target
     → ⊥
-  noCall-noLamD {blk = blk} {rs = rs} cv nl
-    (em-call {m = m} {f = f} {a = a} {cok = cok} {i = i} {callArgs = callArgs} hdf _ spEq i∈ _ _ _)
+  noCall-clearD {blk = blk} {rs = rs} cv
+    (em-call {m = m} {f = f} {a = a} {cok = cok} {i = i} hdf _ spEq i∈ _ _ _)
     with subst (DescHead rs) spEq
                (app-descend m _ rs (app f a) (ClearVars.coindEq cv) hdf cok)
   ... | dh-out out =
@@ -1839,156 +1827,132 @@ mutual
     false≢true (trans (sym (ClearVars.noSmall cv x)) smEq)
   ... | dh-in _ _ _ (da-early x _ okEq _ _ _) =
     false≢true (trans (sym (ClearVars.noOk cv x)) okEq)
-  noCall-noLamD cv nl (em-app-fun em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-app-arg em) =
-    noCall-noLamA cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-su em) = noCall-noLamA cv nl em
-  noCall-noLamD _  () (em-lam-dom _)
-  noCall-noLamD _  () (em-lam-body _)
-  noCall-noLamD cv nl (em-pi-dom em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-pi-cod em) =
-    noCall-noLamA (clearVars-ext cv) (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-knd-dom em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-knd-cod em) =
-    noCall-noLamD (clearVars-ext cv) (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD {t = idt A a b} cv nl (em-idt-ty em) =
-    noCall-noLamD cv (proj₁ (∨-false₃ (hasLam A) (hasLam a) (hasLam b) nl)) em
-  noCall-noLamD {t = idt A a b} cv nl (em-idt-l em) =
-    noCall-noLamA cv (proj₁ (proj₂ (∨-false₃ (hasLam A) (hasLam a) (hasLam b) nl))) em
-  noCall-noLamD {t = idt A a b} cv nl (em-idt-r em) =
-    noCall-noLamA cv (proj₂ (proj₂ (∨-false₃ (hasLam A) (hasLam a) (hasLam b) nl))) em
-  noCall-noLamD {t = rwt e P t} cv nl (em-rwt-eq em) =
-    noCall-noLamD cv (proj₁ (∨-false₃ (hasLam e) (hasLam P) (hasLam t) nl)) em
-  noCall-noLamD {t = rwt e P t} cv nl (em-rwt-mot em) =
-    noCall-noLamD (clearVars-ext cv) (proj₁ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLam t) nl))) em
-  noCall-noLamD {t = rwt e P t} cv nl (em-rwt-body em) =
-    noCall-noLamA cv (proj₂ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLam t) nl))) em
-  noCall-noLamD cv nl (em-ann-ty em) =
-    noCall-noLamD cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-ann-tm em) =
-    noCall-noLamA cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-prod-l em) =
-    noCall-noLamA cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-prod-r em) =
-    noCall-noLamA cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-pair-l em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-pair-r em) =
-    noCall-noLamD cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-letp-scrut em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-letp-body em) =
-    noCall-noLamD (clearVars-ext (clearVars-ext cv)) (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-nu em) = noCall-noLamA (clearVars-ext cv) nl em
-  noCall-noLamD cv nl (em-unf-seed em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-unf-step em) =
-    noCall-noLamD cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-ucons em) = noCall-noLamD cv nl em
-  noCall-noLamD {t = mNat e P z s} cv nl (em-mNat-scrut em) =
-    noCall-noLamA cv (proj₁ (∨-false₄ (hasLam e) (hasLam P) (hasLam z) (hasLam s) nl)) em
-  noCall-noLamD {t = mNat e P z s} cv nl (em-mNat-mot em) =
-    noCall-noLamD (clearVars-ext cv)
-      (proj₁ (proj₂ (∨-false₄ (hasLam e) (hasLam P) (hasLam z) (hasLam s) nl))) em
-  noCall-noLamD {t = mNat e P z s} cv nl (em-mNat-ze em) =
-    noCall-noLamA cv
-      (proj₁ (proj₂ (proj₂ (∨-false₄ (hasLam e) (hasLam P) (hasLam z) (hasLam s) nl)))) em
-  noCall-noLamD {t = mNat e P z s} cv nl (em-mNat-su-free _ em) =
-    noCall-noLamA (clearVars-ext-scrut e cv)
-      (proj₂ (proj₂ (proj₂ (∨-false₄ (hasLam e) (hasLam P) (hasLam z) (hasLam s) nl)))) em
-  noCall-noLamD {t = mNat e _ _ _} cv _ (em-mNat-su scOk _ _) =
+  noCall-clearD cv (em-app-fun em)    = noCall-clearD cv em
+  noCall-clearD cv (em-app-arg em)    = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-su em)         = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-lam-dom em)    = noCall-clearD cv em
+  noCall-clearD cv (em-lam-body em)   = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-pi-dom em)     = noCall-clearD cv em
+  noCall-clearD cv (em-pi-cod em)     = noCall-clearA (clearVars-ext cv) refl em
+  noCall-clearD cv (em-knd-dom em)    = noCall-clearD cv em
+  noCall-clearD cv (em-knd-cod em)    = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-idt-ty em)     = noCall-clearD cv em
+  noCall-clearD cv (em-idt-l em)      = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-idt-r em)      = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-rwt-eq em)     = noCall-clearD cv em
+  noCall-clearD cv (em-rwt-mot em)    = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-rwt-body em)   = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-ann-ty em)     = noCall-clearD cv em
+  noCall-clearD cv (em-ann-tm em)     = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-prod-l em)     = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-prod-r em)     = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-pair-l em)     = noCall-clearD cv em
+  noCall-clearD cv (em-pair-r em)     = noCall-clearD cv em
+  noCall-clearD cv (em-letp-scrut em) = noCall-clearD cv em
+  noCall-clearD cv (em-letp-body em)  = noCall-clearD (clearVars-ext (clearVars-ext cv)) em
+  noCall-clearD cv (em-nu em)         = noCall-clearA (clearVars-ext cv) refl em
+  noCall-clearD cv (em-unf-seed em)   = noCall-clearD cv em
+  noCall-clearD cv (em-unf-step em)   = noCall-clearD cv em
+  noCall-clearD cv (em-ucons em)      = noCall-clearD cv em
+  noCall-clearD cv (em-mNat-scrut em) = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-mNat-mot em)   = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-mNat-ze em)    = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD {t = mNat e _ _ _} cv (em-mNat-su-free _ em) =
+    noCall-clearA (clearVars-ext-scrut e cv) refl em
+  noCall-clearD {t = mNat e _ _ _} cv (em-mNat-su scOk _ _) =
     false≢true (trans (sym (clearVars-scrutFalse e cv)) scOk)
-  noCall-noLamD cv nl (em-mEmp-scrut em) =
-    noCall-noLamA cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamD cv nl (em-mEmp-mot em) =
-    noCall-noLamD (clearVars-ext cv) (proj₂ (∨-false-elim nl)) em
-  noCall-noLamD {t = mUnit e P u} cv nl (em-mUnit-scrut em) =
-    noCall-noLamA cv (proj₁ (∨-false₃ (hasLam e) (hasLam P) (hasLam u) nl)) em
-  noCall-noLamD {t = mUnit e P u} cv nl (em-mUnit-mot em) =
-    noCall-noLamD (clearVars-ext cv) (proj₁ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLam u) nl))) em
-  noCall-noLamD {t = mUnit e P u} cv nl (em-mUnit-body em) =
-    noCall-noLamA cv (proj₂ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLam u) nl))) em
-  noCall-noLamD {t = mData e P _ bs} cv nl (em-mData-scrut em) =
-    noCall-noLamD cv (proj₁ (∨-false₃ (hasLam e) (hasLam P) (hasLamList bs) nl)) em
-  noCall-noLamD {t = mData e P _ bs} cv nl (em-mData-mot em) =
-    noCall-noLamM cv (proj₁ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLamList bs) nl))) em
-  noCall-noLamD {t = mData e P _ bs} cv nl (em-mData-free _ em) =
-    noCall-noLamBF cv (proj₂ (proj₂ (∨-false₃ (hasLam e) (hasLam P) (hasLamList bs) nl))) em
-  noCall-noLamD {t = mData e _ _ _} cv _ (em-mData-ctor scOk _ _) =
+  noCall-clearD cv (em-mEmp-scrut em) = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-mEmp-mot em)   = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-mUnit-scrut em) = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-mUnit-mot em)   = noCall-clearD (clearVars-ext cv) em
+  noCall-clearD cv (em-mUnit-body em)  = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearD cv (em-mData-scrut em) = noCall-clearD cv em
+  noCall-clearD cv (em-mData-mot em)   = noCall-clearM cv em
+  noCall-clearD cv (em-mData-free scFalse em) = noCall-clearBF cv scFalse em
+  noCall-clearD {t = mData e _ _ _} cv (em-mData-ctor scOk _ _) =
     false≢true (trans (sym (clearVars-scrutFalse e cv)) scOk)
 
-  noCall-noLamA : ∀ {blk ps v σ m n rs e T} {ρ : Vec (Maybe (Tm v)) n}
+  noCall-clearA : ∀ {blk ps v σ m n rs e T} {ρ : Vec (Maybe (Tm v)) n}
     {δ : At σ m {n} rs e T} {target : CallNode v}
     → ClearVars blk rs
-    → hasLam e ≡ false
+    → RecSt.nextArg rs ≡ nothing
     → EmitsA blk ps ρ δ target
     → ⊥
-  noCall-noLamA cv nl (ema-else em) = noCall-noLamD cv nl em
-  noCall-noLamA _  () (ema-lam-dom _)
-  noCall-noLamA _  () (ema-lam-body _)
-  noCall-noLamA _  () (ema-lam-conv _)
-  noCall-noLamA cv nl (ema-pair-l em) =
-    noCall-noLamA cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamA cv nl (ema-pair-r em) =
-    noCall-noLamA cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamA cv nl (ema-letp-scrut em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamA cv nl (ema-letp-body em) =
-    noCall-noLamA (clearVars-ext (clearVars-ext cv)) (proj₂ (∨-false-elim nl)) em
-  noCall-noLamA {e = unf seed _} _ nl (ema-unf-lam-inf-seed _)
-    with ∨-false-elim {a = hasLam seed} {b = true} nl
-  ... | _ , ()
-  noCall-noLamA {e = unf seed _} _ nl (ema-unf-lam-inf-step _)
-    with ∨-false-elim {a = hasLam seed} {b = true} nl
-  ... | _ , ()
-  noCall-noLamA {e = unf seed _} _ nl (ema-unf-lam-chk-seed _)
-    with ∨-false-elim {a = hasLam seed} {b = true} nl
-  ... | _ , ()
-  noCall-noLamA {e = unf seed _} _ nl (ema-unf-lam-chk-step _)
-    with ∨-false-elim {a = hasLam seed} {b = true} nl
-  ... | _ , ()
-  noCall-noLamA cv nl (ema-unf-seed em) =
-    noCall-noLamD cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamA cv nl (ema-unf-step em) =
-    noCall-noLamA cv (proj₂ (∨-false-elim nl)) em
+  noCall-clearA cv _ (ema-else em)    = noCall-clearD cv em
+  noCall-clearA cv _ (ema-lam-dom em) = noCall-clearD cv em
+  noCall-clearA {rs = rs} cv naEq (ema-lam-body em) =
+    noCall-clearA (clearVars-lam-nothing cv naEq) (lamRec-nextArg-nothing rs naEq) em
+  noCall-clearA cv _ (ema-lam-conv em) = noCall-clearD cv em
+  noCall-clearA cv _ (ema-pair-l em)   = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearA cv _ (ema-pair-r em)   = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearA cv _ (ema-letp-scrut em) = noCall-clearD cv em
+  noCall-clearA cv _ (ema-letp-body em) =
+    noCall-clearA (clearVars-ext (clearVars-ext cv)) refl em
+  noCall-clearA cv _ (ema-unf-lam-inf-seed em) = noCall-clearD cv em
+  noCall-clearA cv _ (ema-unf-lam-inf-step em) =
+    noCall-clearA (clearVars-ext cv) refl em
+  noCall-clearA cv _ (ema-unf-lam-chk-seed em) = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearA cv _ (ema-unf-lam-chk-step em) =
+    noCall-clearA (clearVars-ext cv) refl em
+  noCall-clearA cv _ (ema-unf-seed em) = noCall-clearD cv em
+  noCall-clearA cv _ (ema-unf-step em) = noCall-clearA (clearVars-clearNext cv) refl em
 
-  noCall-noLamRF : ∀ {blk ps v σ m n rs di sm np ci mot ty body args}
+  noCall-clearRF : ∀ {blk ps v σ m n rs di sm np ci mot ty body args}
     {ρ : Vec (Maybe (Tm v)) n}
     {δ : Arm σ m {n} rs di sm np ci mot ty body args} {target : CallNode v}
     → ClearVars blk rs
-    → hasLam body ≡ false
+    → sm ≡ false
     → EmitsRFree blk ps ρ δ target
     → ⊥
-  noCall-noLamRF cv nl (emrf-end em) = noCall-noLamA cv nl em
-  noCall-noLamRF _  () (emrf-dom _)
-  noCall-noLamRF _  () (emrf-body _)
+  noCall-clearRF cv _ (emrf-end em) = noCall-clearA (clearVars-clearNext cv) refl em
+  noCall-clearRF cv _ (emrf-dom em) = noCall-clearD cv em
+  noCall-clearRF {blk = blk} {rs = rs} {di = di} {sm = sm} cv smFalse (emrf-body {A = A} em) =
+    let flagFalse : (sm ∧ isDType di A) ≡ false
+        flagFalse = cong (_∧ isDType di A) smFalse
+    in noCall-clearRF
+         (subst (λ b → ClearVars blk (extRec rs b b)) (sym flagFalse) (clearVars-ext cv))
+         smFalse em
 
-  noCall-noLamBF : ∀ {blk ps v σ m n rs di sm np params idxs mot ci cs bs}
+  noCall-clearBF : ∀ {blk ps v σ m n rs di sm np params idxs mot ci cs bs}
     {ρ : Vec (Maybe (Tm v)) n}
     {δ : Brs σ m {n} rs di sm np params idxs mot ci cs bs} {target : CallNode v}
     → ClearVars blk rs
-    → hasLamList bs ≡ false
+    → sm ≡ false
     → EmitsBFree blk ps ρ δ target
     → ⊥
-  noCall-noLamBF cv nl (embf-clash em) =
-    noCall-noLamBF cv (proj₂ (∨-false-elim nl)) em
-  noCall-noLamBF cv nl (embf-here em) =
-    noCall-noLamRF cv (proj₁ (∨-false-elim nl)) em
-  noCall-noLamBF cv nl (embf-there em) =
-    noCall-noLamBF cv (proj₂ (∨-false-elim nl)) em
+  noCall-clearBF cv smFalse (embf-clash em) = noCall-clearBF cv smFalse em
+  noCall-clearBF cv smFalse (embf-here em)  = noCall-clearRF cv smFalse em
+  noCall-clearBF cv smFalse (embf-there em) = noCall-clearBF cv smFalse em
 
-  noCall-noLamM : ∀ {blk ps v σ n rs di ixs params P}
+  noCall-clearM : ∀ {blk ps v σ n rs di ixs params P}
     {ρ : Vec (Maybe (Tm v)) n}
     {δ : Mot σ {n} rs di ixs params P} {target : CallNode v}
     → ClearVars blk rs
-    → hasLam P ≡ false
     → EmitsM blk ps ρ δ target
     → ⊥
-  noCall-noLamM cv nl (emm-[] em) = noCall-noLamD (clearVars-ext cv) nl em
-  noCall-noLamM cv nl (emm-∷ em)  = noCall-noLamA (clearVars-ext cv) nl em
+  noCall-clearM cv (emm-[] em) = noCall-clearD (clearVars-ext cv) em
+  noCall-clearM cv (emm-∷ em)  = noCall-clearA (clearVars-ext cv) refl em
+
+noCall-nonlamA : ∀ {blk ps v σ m n rs e T} {ρ : Vec (Maybe (Tm v)) n}
+  {δ : At σ m {n} rs e T} {target : CallNode v}
+  → ClearVars blk rs
+  → isAtLam δ ≡ false
+  → EmitsA blk ps ρ δ target
+  → ⊥
+noCall-nonlamA cv _  (ema-else em)             = noCall-clearD cv em
+noCall-nonlamA _  () (ema-lam-dom _)
+noCall-nonlamA _  () (ema-lam-body _)
+noCall-nonlamA cv _  (ema-lam-conv em)         = noCall-clearD cv em
+noCall-nonlamA cv _  (ema-pair-l em)           = noCall-clearA (clearVars-clearNext cv) refl em
+noCall-nonlamA cv _  (ema-pair-r em)           = noCall-clearA (clearVars-clearNext cv) refl em
+noCall-nonlamA cv _  (ema-letp-scrut em)       = noCall-clearD cv em
+noCall-nonlamA cv _  (ema-letp-body em)        = noCall-clearA (clearVars-ext (clearVars-ext cv)) refl em
+noCall-nonlamA cv _  (ema-unf-lam-inf-seed em) = noCall-clearD cv em
+noCall-nonlamA cv _  (ema-unf-lam-inf-step em) = noCall-clearA (clearVars-ext cv) refl em
+noCall-nonlamA cv _  (ema-unf-lam-chk-seed em) = noCall-clearA (clearVars-clearNext cv) refl em
+noCall-nonlamA cv _  (ema-unf-lam-chk-step em) = noCall-clearA (clearVars-ext cv) refl em
+noCall-nonlamA cv _  (ema-unf-seed em)         = noCall-clearD cv em
+noCall-nonlamA cv _  (ema-unf-step em)         = noCall-clearA (clearVars-clearNext cv) refl em
 
 -- Environment invariant once caller s's recursive parameter is bound to
 -- callerArg and nextArg is nothing.
@@ -2006,6 +1970,19 @@ record EnvInv {v n : ℕ} (s : ℕ) (blk ps : List ℕ) (callerArg : Tm v)
              → lookup (RecSt.recOk rs) x ≡ true
              → lookup (RecSt.smaller rs) x ≡ false
              → lookup ρ x ≡ just callerArg
+
+envInv-clearNext : ∀ {v n s blk ps callerArg} {rs : RecSt n} {ρ : Vec (Maybe (Tm v)) n}
+  → EnvInv s blk ps callerArg rs ρ
+  → EnvInv s blk ps callerArg (clearNext rs) ρ
+envInv-clearNext inv = record
+  { selfEq   = EnvInv.selfEq inv
+  ; possEq   = EnvInv.possEq inv
+  ; blkEq    = EnvInv.blkEq inv
+  ; coindEq  = EnvInv.coindEq inv
+  ; nextEq   = refl
+  ; smallInv = EnvInv.smallInv inv
+  ; okInv    = EnvInv.okInv inv
+  }
 
 envInv-lam : ∀ {v n s blk ps callerArg} {rs : RecSt n} {ρ : Vec (Maybe (Tm v)) n}
   → (mb : Maybe (Tm v))
@@ -2158,6 +2135,10 @@ scrutOk-size-≤ {e = plam _} _ () _
 scrutOk-size-≤ {e = papp _ _} _ () _
 scrutOk-size-≤ {e = coe _ _ _ _} _ () _
 scrutOk-size-≤ {e = hcom _ _ _ _ _ _ _} _ () _
+scrutOk-size-≤ {e = trunc _} _ () _
+scrutOk-size-≤ {e = tinc _} _ () _
+scrutOk-size-≤ {e = tsquash _ _ _} _ () _
+scrutOk-size-≤ {e = trec _ _ _ _ _} _ () _
 
 mutual
   emitsD-lex< : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}
@@ -2200,11 +2181,11 @@ mutual
       in subst (λ z → Lex< (tmSize z , i) (tmSize callerArg , s)) (sym c≡ca)
                (lex-index (subst (i <_) s′≡s i<s′))
   emitsD-lex< inv (em-app-fun em)    = emitsD-lex< inv em
-  emitsD-lex< inv (em-app-arg em)    = emitsA-lex< inv em
-  emitsD-lex< inv (em-su em)         = emitsA-lex< inv em
+  emitsD-lex< inv (em-app-arg em)    = emitsA-lex< (envInv-clearNext inv) em
+  emitsD-lex< inv (em-su em)         = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-lam-dom em)    = emitsD-lex< inv em
   emitsD-lex< inv (em-lam-body {mb = mb} em) =
-    emitsD-lex< (envInv-lam mb inv) em
+    emitsD-lex< (envInv-ext-false mb inv) em
   emitsD-lex< inv (em-pi-dom em)     = emitsD-lex< inv em
   emitsD-lex< inv (em-pi-cod {mb = mb} em) =
     emitsA-lex< (envInv-ext-false mb inv) em
@@ -2212,16 +2193,16 @@ mutual
   emitsD-lex< inv (em-knd-cod {mb = mb} em) =
     emitsD-lex< (envInv-ext-false mb inv) em
   emitsD-lex< inv (em-idt-ty em)     = emitsD-lex< inv em
-  emitsD-lex< inv (em-idt-l em)      = emitsA-lex< inv em
-  emitsD-lex< inv (em-idt-r em)      = emitsA-lex< inv em
+  emitsD-lex< inv (em-idt-l em)      = emitsA-lex< (envInv-clearNext inv) em
+  emitsD-lex< inv (em-idt-r em)      = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-rwt-eq em)     = emitsD-lex< inv em
   emitsD-lex< inv (em-rwt-mot {mb = mb} em) =
     emitsD-lex< (envInv-ext-false mb inv) em
-  emitsD-lex< inv (em-rwt-body em)   = emitsA-lex< inv em
+  emitsD-lex< inv (em-rwt-body em)   = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-ann-ty em)     = emitsD-lex< inv em
-  emitsD-lex< inv (em-ann-tm em)     = emitsA-lex< inv em
-  emitsD-lex< inv (em-prod-l em)     = emitsA-lex< inv em
-  emitsD-lex< inv (em-prod-r em)     = emitsA-lex< inv em
+  emitsD-lex< inv (em-ann-tm em)     = emitsA-lex< (envInv-clearNext inv) em
+  emitsD-lex< inv (em-prod-l em)     = emitsA-lex< (envInv-clearNext inv) em
+  emitsD-lex< inv (em-prod-r em)     = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-pair-l em)     = emitsD-lex< inv em
   emitsD-lex< inv (em-pair-r em)     = emitsD-lex< inv em
   emitsD-lex< inv (em-letp-scrut em) = emitsD-lex< inv em
@@ -2232,10 +2213,10 @@ mutual
   emitsD-lex< inv (em-unf-seed em)   = emitsD-lex< inv em
   emitsD-lex< inv (em-unf-step em)   = emitsD-lex< inv em
   emitsD-lex< inv (em-ucons em)      = emitsD-lex< inv em
-  emitsD-lex< inv (em-mNat-scrut em) = emitsA-lex< inv em
+  emitsD-lex< inv (em-mNat-scrut em) = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-mNat-mot {mb = mb} em) =
     emitsD-lex< (envInv-ext-false mb inv) em
-  emitsD-lex< inv (em-mNat-ze em)    = emitsA-lex< inv em
+  emitsD-lex< inv (em-mNat-ze em)    = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< {blk = blk} {ps = ps} {rs = rs} {ρ = ρ} {s = s} {callerArg = callerArg}
     inv (em-mNat-su-free {mb = mb} scFalse em) =
     emitsA-lex<
@@ -2250,13 +2231,13 @@ mutual
          (subst (λ b → EnvInv s blk ps callerArg (extRec rs b b) (just u ∷ ρ))
                 (sym scTrue) (envInv-ext-small true u u< inv))
          em
-  emitsD-lex< inv (em-mEmp-scrut em) = emitsA-lex< inv em
+  emitsD-lex< inv (em-mEmp-scrut em) = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-mEmp-mot {mb = mb} em) =
     emitsD-lex< (envInv-ext-false mb inv) em
-  emitsD-lex< inv (em-mUnit-scrut em) = emitsA-lex< inv em
+  emitsD-lex< inv (em-mUnit-scrut em) = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-mUnit-mot {mb = mb} em) =
     emitsD-lex< (envInv-ext-false mb inv) em
-  emitsD-lex< inv (em-mUnit-body em)  = emitsA-lex< inv em
+  emitsD-lex< inv (em-mUnit-body em)  = emitsA-lex< (envInv-clearNext inv) em
   emitsD-lex< inv (em-mData-scrut em) = emitsD-lex< inv em
   emitsD-lex< inv (em-mData-mot em)   = emitsM-lex< inv em
   emitsD-lex< inv (em-mData-free scFalse em) =
@@ -2277,19 +2258,19 @@ mutual
   emitsA-lex< inv (ema-lam-body {mb = mb} em) =
     emitsA-lex< (envInv-lam mb inv) em
   emitsA-lex< inv (ema-lam-conv em) = emitsD-lex< inv em
-  emitsA-lex< inv (ema-pair-l em) = emitsA-lex< inv em
-  emitsA-lex< inv (ema-pair-r em) = emitsA-lex< inv em
+  emitsA-lex< inv (ema-pair-l em) = emitsA-lex< (envInv-clearNext inv) em
+  emitsA-lex< inv (ema-pair-r em) = emitsA-lex< (envInv-clearNext inv) em
   emitsA-lex< inv (ema-letp-scrut em) = emitsD-lex< inv em
   emitsA-lex< inv (ema-letp-body {mb₁ = mb₁} {mb₂ = mb₂} em) =
     emitsA-lex< (envInv-ext-false mb₂ (envInv-ext-false mb₁ inv)) em
   emitsA-lex< inv (ema-unf-lam-inf-seed em) = emitsD-lex< inv em
   emitsA-lex< inv (ema-unf-lam-inf-step {mb = mb} em) =
     emitsA-lex< (envInv-ext-false mb inv) em
-  emitsA-lex< inv (ema-unf-lam-chk-seed em) = emitsA-lex< inv em
+  emitsA-lex< inv (ema-unf-lam-chk-seed em) = emitsA-lex< (envInv-clearNext inv) em
   emitsA-lex< inv (ema-unf-lam-chk-step {mb = mb} em) =
     emitsA-lex< (envInv-ext-false mb inv) em
   emitsA-lex< inv (ema-unf-seed em) = emitsD-lex< inv em
-  emitsA-lex< inv (ema-unf-step em) = emitsA-lex< inv em
+  emitsA-lex< inv (ema-unf-step em) = emitsA-lex< (envInv-clearNext inv) em
 
   emitsRF-lex< : ∀ {blk ps v σ m n rs di sm np ci mot ty body args}
     {ρ : Vec (Maybe (Tm v)) n}
@@ -2298,7 +2279,7 @@ mutual
     → sm ≡ false
     → EmitsRFree blk ps ρ δ target
     → Lex< (callMeasure target) (callMeasure (callAt s callerArg))
-  emitsRF-lex< inv _ (emrf-end em) = emitsA-lex< inv em
+  emitsRF-lex< inv _ (emrf-end em) = emitsA-lex< (envInv-clearNext inv) em
   emitsRF-lex< inv _ (emrf-dom em) = emitsD-lex< inv em
   emitsRF-lex< {blk = blk} {ps = ps} {rs = rs} {di = di} {sm = sm} {ρ = ρ} {s = s} {callerArg = callerArg}
     inv smFalse (emrf-body {A = A} {mb = mb} em) =
@@ -2327,7 +2308,7 @@ mutual
     → (∀ u → ElemList u remFields → tmSize u < tmSize callerArg)
     → EmitsRAt blk ps remFields ρ δ target
     → Lex< (callMeasure target) (callMeasure (callAt s callerArg))
-  emitsRAt-lex< inv _ (emra-end em) = emitsA-lex< inv em
+  emitsRAt-lex< inv _ (emra-end em) = emitsA-lex< (envInv-clearNext inv) em
   emitsRAt-lex< inv _ (emra-dom em) = emitsD-lex< inv em
   emitsRAt-lex< {di = di} {sm = sm} inv allSmall (emra-body {A = A} {u = u} em) =
     emitsRAt-lex<
@@ -2436,78 +2417,49 @@ peelInv-hit {rs = rs} callerArg ρ pinv = record
   goOk .(true ∷ RecSt.recOk rs) refl (fsuc x) okEq _ =
     ⊥-elim (false≢true (trans (sym (ClearVars.noOk (PeelInv.clearV pinv) x)) okEq))
 
-mutual
-  peelD-lex< : ∀ {blk ps v σ m n rs t k} {ρ : Vec (Maybe (Tm v)) n}
-    {δ : Descends σ m false {n} rs t} {target : CallNode v} {s callerArg}
-    → PeelInv s blk ps k rs
-    → leadLams (suc k) t ≡ true
-    → PeelD blk ps callerArg k ρ δ target
-    → Lex< (callMeasure target) (callMeasure (callAt s callerArg))
-  peelD-lex< {t = lam _ A _} pinv ll (pd-dom em) =
-    let nlA = not-true⇒false (hasLam A) (proj₁ (∧-elim ll))
-    in ⊥-elim (noCall-noLamD (PeelInv.clearV pinv) nlA em)
-  peelD-lex< {ρ = ρ} {callerArg = callerArg} pinv _ (pd-hit em) =
-    emitsD-lex< (peelInv-hit callerArg ρ pinv) em
-  peelD-lex< pinv ll (pd-step em) =
-    peelD-lex< (peelInv-step pinv) (proj₂ (∧-elim ll)) em
-
-  peelA-lex< : ∀ {blk ps v σ m n rs e T k} {ρ : Vec (Maybe (Tm v)) n}
-    {δ : At σ m {n} rs e T} {target : CallNode v} {s callerArg}
-    → PeelInv s blk ps k rs
-    → leadLams (suc k) e ≡ true
-    → PeelA blk ps callerArg k ρ δ target
-    → Lex< (callMeasure target) (callMeasure (callAt s callerArg))
-  peelA-lex< pinv ll (pa-conv em) = peelD-lex< pinv ll em
-  peelA-lex< {e = lam _ A _} pinv ll (pa-dom em) =
-    let nlA = not-true⇒false (hasLam A) (proj₁ (∧-elim ll))
-    in ⊥-elim (noCall-noLamD (PeelInv.clearV pinv) nlA em)
-  peelA-lex< {ρ = ρ} {callerArg = callerArg} pinv _ (pa-hit em) =
-    emitsA-lex< (peelInv-hit callerArg ρ pinv) em
-  peelA-lex< pinv ll (pa-step em) =
-    peelA-lex< (peelInv-step pinv) (proj₂ (∧-elim ll)) em
-
-BlockLeadLams : Sig → List ℕ → List ℕ → Set
-BlockLeadLams σ blk ps =
-  ∀ j d p
-  → elemℕ j blk ≡ true
-  → lookupDef σ j ≡ ok d
-  → posOf blk ps j ≡ just p
-  → leadLams (suc p) (Def.dbody d) ≡ true
+peelA-lex< : ∀ {blk ps v σ m n rs e T k} {ρ : Vec (Maybe (Tm v)) n}
+  {δ : At σ m {n} rs e T} {target : CallNode v} {s callerArg}
+  → PeelInv s blk ps k rs
+  → PeelA blk ps callerArg k ρ δ target
+  → Lex< (callMeasure target) (callMeasure (callAt s callerArg))
+peelA-lex< pinv (pa-nonlam nl em) =
+  ⊥-elim (noCall-nonlamA (PeelInv.clearV pinv) nl em)
+peelA-lex< pinv (pa-dom em) =
+  ⊥-elim (noCall-clearD (PeelInv.clearV pinv) em)
+peelA-lex< {ρ = ρ} {callerArg = callerArg} pinv (pa-hit em) =
+  emitsA-lex< (peelInv-hit callerArg ρ pinv) em
+peelA-lex< pinv (pa-step em) =
+  peelA-lex< (peelInv-step pinv) em
 
 -- Fundamental decrease theorem: every BlockCall lowers the computed
--- lexicographic measure (tmSize arg , callee).
+-- lexicographic measure (tmSize arg , callee), unconditionally.
 blockCall-lex< : ∀ {σ blk ps} (bw : BlockWalks σ blk ps)
-  → BlockLeadLams σ blk ps
   → ∀ {v} {c′ c : CallNode v}
   → BlockCall bw c′ c
   → Lex< (callMeasure c′) (callMeasure c)
-blockCall-lex< {σ = σ} {blk = blk} {ps = ps} bw ll
+blockCall-lex< {σ = σ} {blk = blk} {ps = ps} bw
   (mkBlockCall {s = s} {pₛ = pₛ} el posEq peel) =
   let mc   = bw s el
       pinv = peelInv-init σ s blk ps pₛ (MemberCert.compEq mc) posEq
-      llₛ  = ll s (MemberCert.defEntry mc) pₛ el (MemberCert.lookEq mc) posEq
-  in peelA-lex< pinv llₛ peel
+  in peelA-lex< pinv peel
 
 -- Accessibility of every call site in the block, by structural recursion
 -- on Acc Lex< of its computed (tmSize arg , callee) measure.
 blockCall-acc-go : ∀ {σ blk ps} (bw : BlockWalks σ blk ps)
-  → BlockLeadLams σ blk ps
   → ∀ {v} (c : CallNode v)
   → Acc Lex< (callMeasure c)
   → Acc (BlockCall bw) c
-blockCall-acc-go bw ll c (acc rec) =
-  acc (λ step → blockCall-acc-go bw ll _ (rec (blockCall-lex< bw ll step)))
+blockCall-acc-go bw c (acc rec) =
+  acc (λ step → blockCall-acc-go bw _ (rec (blockCall-lex< bw step)))
 
 blockCall-acc : ∀ {σ blk ps} (bw : BlockWalks σ blk ps)
-  → BlockLeadLams σ blk ps
   → ∀ {v} (c : CallNode v)
   → Acc (BlockCall bw) c
-blockCall-acc bw ll c = blockCall-acc-go bw ll c (lex-acc (callMeasure c))
+blockCall-acc bw c = blockCall-acc-go bw c (lex-acc (callMeasure c))
 
 blockCall-wf : ∀ {σ blk ps} (bw : BlockWalks σ blk ps)
-  → BlockLeadLams σ blk ps
   → ∀ {v} → WellFounded (BlockCall bw {v = v})
-blockCall-wf bw ll = blockCall-acc bw ll
+blockCall-wf bw = blockCall-acc bw
 
 ------------------------------------------------------------------------
 -- End-to-end well-founded call theorems for mutual components and for
@@ -2519,12 +2471,11 @@ accepted-block-wf : ∀ k σ blk ps
   → (∀ j → elemℕ j blk ≡ true → component σ j ≡ blk)
   → GoodSig σ
   → BlockInWalk σ blk
-  → BlockLeadLams σ blk ps
   → Σ (BlockWalks σ blk ps) λ bw →
       ∀ {v} → WellFounded (BlockCall bw {v = v})
-accepted-block-wf k σ blk ps okAll sameComp G biw ll =
+accepted-block-wf k σ blk ps okAll sameComp G biw =
   let bw = accepted-block k σ blk ps okAll sameComp G biw
-  in bw , (λ {v} → blockCall-wf bw ll {v = v})
+  in bw , (λ {v} → blockCall-wf bw {v = v})
 
 accepted-block-frag-wf : ∀ k σ blk ps
   → allOk k σ blk ps ≡ true
@@ -2532,43 +2483,40 @@ accepted-block-frag-wf : ∀ k σ blk ps
   → FragSig σ
   → (biw : BlockInWalk σ blk)
   → BlockNoMData σ blk biw
-  → BlockLeadLams σ blk ps
   → Σ (BlockWalks σ blk ps) λ bw →
       ∀ {v} → WellFounded (BlockCall bw {v = v})
-accepted-block-frag-wf k σ blk ps okAll sameComp fs biw noMD ll =
+accepted-block-frag-wf k σ blk ps okAll sameComp fs biw noMD =
   let bw = accepted-block-frag k σ blk ps okAll sameComp fs biw noMD
-  in bw , (λ {v} → blockCall-wf bw ll {v = v})
+  in bw , (λ {v} → blockCall-wf bw {v = v})
 
 accepted-component-wf : ∀ k σ i₀ {ps}
   → findPos k σ (component σ i₀) (sharedArgs σ (component σ i₀)) ≡ just ps
   → GoodSig σ
   → BlockInWalk σ (component σ i₀)
-  → BlockLeadLams σ (component σ i₀) ps
   → Σ (BlockWalks σ (component σ i₀) ps) λ bw →
       (∀ j (el : elemℕ j (component σ i₀) ≡ true) →
         SharedPosCert σ (component σ i₀) ps j (MemberCert.defEntry (bw j el)))
       × (∀ {v} → WellFounded (BlockCall bw {v = v}))
-accepted-component-wf k σ i₀ {ps} fp G biw ll =
+accepted-component-wf k σ i₀ {ps} fp G biw =
   let full = accepted-component k σ i₀ fp G biw
       bw   = λ j el → proj₁ (full j el)
       sp   = λ j el → proj₂ (full j el)
-  in bw , sp , (λ {v} → blockCall-wf bw ll {v = v})
+  in bw , sp , (λ {v} → blockCall-wf bw {v = v})
 
 accepted-component-frag-wf : ∀ k σ i₀ {ps}
   → findPos k σ (component σ i₀) (sharedArgs σ (component σ i₀)) ≡ just ps
   → FragSig σ
   → (biw : BlockInWalk σ (component σ i₀))
   → BlockNoMData σ (component σ i₀) biw
-  → BlockLeadLams σ (component σ i₀) ps
   → Σ (BlockWalks σ (component σ i₀) ps) λ bw →
       (∀ j (el : elemℕ j (component σ i₀) ≡ true) →
         SharedPosCert σ (component σ i₀) ps j (MemberCert.defEntry (bw j el)))
       × (∀ {v} → WellFounded (BlockCall bw {v = v}))
-accepted-component-frag-wf k σ i₀ {ps} fp fs biw noMD ll =
+accepted-component-frag-wf k σ i₀ {ps} fp fs biw noMD =
   let full = accepted-component-frag k σ i₀ fp fs biw noMD
       bw   = λ j el → proj₁ (full j el)
       sp   = λ j el → proj₂ (full j el)
-  in bw , sp , (λ {v} → blockCall-wf bw ll {v = v})
+  in bw , sp , (λ {v} → blockCall-wf bw {v = v})
 
 -- Single-definition specialization (component σ i ≡ i ∷ [] and ps = p ∷ []).
 single-blockWalks : ∀ σ i (d : Def) p
@@ -2591,37 +2539,18 @@ single-blockWalks σ i d p lk blk δ j el =
          ; callCert = bc
          }
 
-single-leadLams : ∀ σ i (d : Def) p
-  → lookupDef σ i ≡ ok d
-  → leadLams (suc p) (Def.dbody d) ≡ true
-  → BlockLeadLams σ (i ∷ []) (p ∷ [])
-single-leadLams σ i d p lk ll j d′ p′ el lk′ posEq
-  rewrite elem-one j i el =
-  let d≡d′ = ok-inj (trans (sym lk) lk′)
-      p≡p′ = just-inj (trans (sym posI) posEq)
-  in subst₂ (λ k e → leadLams (suc k) (Def.dbody e) ≡ true) p≡p′ d≡d′ ll
-  where
-  posI : posOf (i ∷ []) (p ∷ []) i ≡ just p
-  posI rewrite ≡ᵇ-refl i = refl
-
-  subst₂ : ∀ {A B : Set} (P : A → B → Set) {a₁ a₂ b₁ b₂}
-         → a₁ ≡ a₂ → b₁ ≡ b₂ → P a₁ b₁ → P a₂ b₂
-  subst₂ _ refl refl x = x
-
 accepted-single-wf : ∀ k σ i (d : Def) p (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
   → component σ i ≡ i ∷ []
   → (G : GoodSig σ)
   → (iw : InWalk (Def.dbody d))
-  → leadLams (suc p) (Def.dbody d) ≡ true
-  → check k σ (defRec σ i (p ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → check′ k σ (defRec σ i (p ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
   → Σ (BlockWalks σ (i ∷ []) (p ∷ [])) λ bw →
       DefDescends σ i × (∀ {v} → WellFounded (BlockCall bw {v = v}))
-accepted-single-wf k σ i d p u lk blk G iw ll eq =
+accepted-single-wf k σ i d p u lk blk G iw eq =
   let δ , dd , _ = accepted-single k σ i d (p ∷ []) u lk blk G iw eq
       bw         = single-blockWalks σ i d p lk blk δ
-      bll        = single-leadLams σ i d p lk ll
-  in bw , dd , (λ {v} → blockCall-wf bw bll {v = v})
+  in bw , dd , (λ {v} → blockCall-wf bw {v = v})
 
 accepted-single-frag-wf : ∀ k σ i (d : Def) p (u : UseVec 0)
   → (lk : lookupDef σ i ≡ ok d)
@@ -2629,15 +2558,13 @@ accepted-single-frag-wf : ∀ k σ i (d : Def) p (u : UseVec 0)
   → (fs : FragSig σ)
   → (iw : InWalk (Def.dbody d))
   → hasMData iw ≡ false
-  → leadLams (suc p) (Def.dbody d) ≡ true
-  → check k σ (defRec σ i (p ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → check′ k σ (defRec σ i (p ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
   → Σ (BlockWalks σ (i ∷ []) (p ∷ [])) λ bw →
       DefDescends σ i × (∀ {v} → WellFounded (BlockCall bw {v = v}))
-accepted-single-frag-wf k σ i d p u lk blk fs iw noMD ll eq =
+accepted-single-frag-wf k σ i d p u lk blk fs iw noMD eq =
   let δ , dd , _ = accepted-single-frag k σ i d (p ∷ []) u lk blk fs iw noMD eq
       bw         = single-blockWalks σ i d p lk blk δ
-      bll        = single-leadLams σ i d p lk ll
-  in bw , dd , (λ {v} → blockCall-wf bw bll {v = v})
+  in bw , dd , (λ {v} → blockCall-wf bw {v = v})
 
 ------------------------------------------------------------------------
 -- 4. Closed mutual component witness exercising both da-small (calling a
@@ -2714,11 +2641,6 @@ stepSig-noMD zero       .stepADef _ refl = refl
 stepSig-noMD (suc zero) .stepBDef _ refl = refl
 stepSig-noMD (suc (suc _)) _      () _
 
-stepSig-leadLams : BlockLeadLams stepSig (component stepSig 0) (0 ∷ 0 ∷ [])
-stepSig-leadLams zero       .stepADef .0 _ refl refl = refl
-stepSig-leadLams (suc zero) .stepBDef .0 _ refl refl = refl
-stepSig-leadLams (suc (suc _)) _      _  () _   _
-
 step-component-wf :
   Σ (BlockWalks stepSig (0 ∷ 1 ∷ []) (0 ∷ 0 ∷ [])) λ bw →
     (∀ j (el : elemℕ j (0 ∷ 1 ∷ []) ≡ true) →
@@ -2726,7 +2648,7 @@ step-component-wf :
     × (∀ {v} → WellFounded (BlockCall bw {v = v}))
 step-component-wf =
   accepted-component-frag-wf 40 stepSig 0
-    stepSig-findPos stepSig-frag stepSig-biw stepSig-noMD stepSig-leadLams
+    stepSig-findPos stepSig-frag stepSig-biw stepSig-noMD
 
 stepBW : BlockWalks stepSig (0 ∷ 1 ∷ []) (0 ∷ 0 ∷ [])
 stepBW = proj₁ step-component-wf
@@ -2762,9 +2684,10 @@ step-chain-acc : Acc (BlockCall stepBW {v = 0}) (callAt 1 (su ze))
 step-chain-acc = proj₂ (proj₂ step-component-wf) (callAt 1 (su ze))
 
 ------------------------------------------------------------------------
--- 5. Sharpness of leadLams: Check leaves nextArg active inside arguments
---    when a body has no leading λ, allowing applyToBig (λ m → ...) to
---    pass checkSig! with component [1] while looping on ze in 4 ⟶ steps.
+-- 5. Refusal of non-leading callback λs: Check clears RecSt.nextArg on
+--    non-leading subterms (clearNext) and uses extRec on inferred λs,
+--    refusing both the looping callback applyToBig (λ m → ...) and the
+--    closed, axiom-free Empty-evidence exploit built from bad 0 ≡ su (bad 0).
 ------------------------------------------------------------------------
 
 private
@@ -2826,26 +2749,95 @@ private
           (⟶*-step ⟶-β
             (⟶*-step ⟶-ιs ⟶*-refl))))
 
-nonLeadLam-loops :
+  -- Closed, axiom-free Empty-evidence signature exploiting bad 0 ≡ su (bad 0)
+  -- if nextArg were not cleared across non-leading arguments.
+  boomApplyDef : Def
+  boomApplyDef =
+    mkDef "applyToBigSuc" run
+      (pi affine (pi affine nat nat) (pi affine nat nat))
+      (lam affine (pi affine nat nat)
+        (lam affine nat
+          (su (app (var (fsuc fzero)) (su (var fzero))))))
+
+  boomBadDef : Def
+  boomBadDef =
+    mkDef "bad" run
+      (pi affine nat nat)
+      (app (def 0)
+        (lam affine nat
+          (mNat (var fzero) nat ze (app (def 1) (var fzero)))))
+
+  boomPredDef : Def
+  boomPredDef =
+    mkDef "predNat" run
+      (pi affine nat nat)
+      (lam affine nat (mNat (var fzero) nat ze (var fzero)))
+
+  boomZeroNotOneDef : Def
+  boomZeroNotOneDef =
+    mkDef "zeroNotOne" evid
+      (pi affine (idt nat ze (su ze)) empty)
+      (lam affine (idt nat ze (su ze))
+        (rwt (var fzero)
+          (mNat (var fzero) typ empty unit)
+          one))
+
+  boomNoSelfSucDef : Def
+  boomNoSelfSucDef =
+    mkDef "noSelfSuc" evid
+      (pi reuse nat (pi affine (idt nat (var fzero) (su (var fzero))) empty))
+      (lam reuse nat
+        (mNat (var fzero)
+          (pi affine (idt nat (var fzero) (su (var fzero))) empty)
+          (lam affine (idt nat ze (su ze)) (app (def 3) (var fzero)))
+          (lam affine (idt nat (su (var fzero)) (su (su (var fzero))))
+            (app (app (def 4) (var (fsuc fzero)))
+              (rwt (var fzero)
+                (idt nat (app (def 2) (var fzero)) (su (var (fsuc (fsuc fzero)))))
+                rfl)))))
+
+  boomEmptyDef : Def
+  boomEmptyDef =
+    mkDef "boom" evid
+      empty
+      (app (app (def 4) (app (def 1) ze)) rfl)
+
+  boomSig : Sig
+  boomSig =
+    mkSig []
+      (boomApplyDef ∷ boomBadDef ∷ boomPredDef ∷ boomZeroNotOneDef ∷ boomNoSelfSucDef ∷ boomEmptyDef ∷ [])
+
+nonLeadLam-refused :
   ∃ λ σ → ∃ λ (d : Def) →
     (lookupDef σ 1 ≡ ok d)
     × (component σ 1 ≡ 1 ∷ [])
     × FragSig σ
     × InWalk (Def.dbody d)
-    × (checkSig! σ ≡ ok tt)
-    × (check 40 σ (defRec σ 1 (0 ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok Vec.[])
-    × (leadLams 1 (Def.dbody d) ≡ false)
+    × (∃ λ msg → checkSig! σ ≡ fail msg)
+    × (∃ λ msg → check′ 40 σ (defRec σ 1 (0 ∷ [])) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ fail msg)
     × (∃ λ (mid : Tm 0) → (σ ⊢[ run ] app (def 1) ze ⟶ mid) × (σ ⊢[ run ] mid ⟶* app (def 1) ze))
-nonLeadLam-loops =
+nonLeadLam-refused =
   loopSig , loop1Def
   , refl
   , refl
   , loopSig-frag
   , loop1-iw
-  , refl
-  , refl
-  , refl
+  , (_ , refl)
+  , (_ , refl)
   , app loop1Body ze , loop1-step₁ , loop1-rest
+
+boomSig-refused :
+  ∃ λ σ → ∃ λ (d : Def) →
+    (lookupDef σ 5 ≡ ok d)
+    × (Def.dmode d ≡ evid)
+    × (Def.dtype d ≡ empty)
+    × (∃ λ msg → checkSig! σ ≡ fail msg)
+boomSig-refused =
+  boomSig , boomEmptyDef
+  , refl
+  , refl
+  , refl
+  , (_ , refl)
 
 ------------------------------------------------------------------------
 -- 6. Closed single-definition and declared-data (mData, GoodSig) mutual
@@ -2857,14 +2849,14 @@ wbool-single-wf :
     DefDescends wboolRecSig 0 × (∀ {v} → WellFounded (BlockCall bw {v = v}))
 wbool-single-wf =
   accepted-single-wf 20 wboolRecSig 0 wboolRecDef 0 Vec.[]
-    refl refl wboolRec-good wboolRec-iw refl refl
+    refl refl wboolRec-good wboolRec-iw refl
 
 wbool-single-frag-wf :
   Σ (BlockWalks wboolRecSig (0 ∷ []) (0 ∷ [])) λ bw →
     DefDescends wboolRecSig 0 × (∀ {v} → WellFounded (BlockCall bw {v = v}))
 wbool-single-frag-wf =
   accepted-single-frag-wf 20 wboolRecSig 0 wboolRecDef 0 Vec.[]
-    refl refl wboolRec-frag wboolRec-iw refl refl refl
+    refl refl wboolRec-frag wboolRec-iw refl refl
 
 wbool-single-call :
   BlockCall (proj₁ wbool-single-wf) {v = 0} (callAt 0 ze) (callAt 0 (su ze))
@@ -2963,11 +2955,6 @@ boxMutSig-biw zero       .boxF0Def _ refl = boxF0-iw
 boxMutSig-biw (suc zero) .boxF1Def _ refl = boxF1-iw
 boxMutSig-biw (suc (suc _)) _      () _
 
-boxMutSig-leadLams : BlockLeadLams boxMutSig (component boxMutSig 0) (0 ∷ 1 ∷ [])
-boxMutSig-leadLams zero       .boxF0Def .0 _ refl refl = refl
-boxMutSig-leadLams (suc zero) .boxF1Def .1 _ refl refl = refl
-boxMutSig-leadLams (suc (suc _)) _      _  () _   _
-
 box-component-wf :
   Σ (BlockWalks boxMutSig (0 ∷ 1 ∷ []) (0 ∷ 1 ∷ [])) λ bw →
     (∀ j (el : elemℕ j (0 ∷ 1 ∷ []) ≡ true) →
@@ -2975,7 +2962,7 @@ box-component-wf :
     × (∀ {v} → WellFounded (BlockCall bw {v = v}))
 box-component-wf =
   accepted-component-wf 40 boxMutSig 0
-    boxMutSig-findPos boxMutSig-good boxMutSig-biw boxMutSig-leadLams
+    boxMutSig-findPos boxMutSig-good boxMutSig-biw
 
 boxBW : BlockWalks boxMutSig (0 ∷ 1 ∷ []) (0 ∷ 1 ∷ [])
 boxBW = proj₁ box-component-wf

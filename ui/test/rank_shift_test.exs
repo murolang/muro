@@ -45,6 +45,30 @@ defmodule MuroVisor.RankShiftTest do
     end
   end
 
+  test "merged-run boundaries and large dense ranks stay exact and fast" do
+    span = 2 * (gap() - 1) + 1
+
+    boundary_cases = [
+      {[0, span - 1], MapSet.new([0])},
+      {[0, span], MapSet.new([0])},
+      {[0, span + 1], MapSet.new([0])},
+      {[0, span, 2 * span], MapSet.new([0, 2 * span])},
+      {Enum.to_list(-40..0), MapSet.new([0, 12, 24])},
+      {Enum.map(0..15, &(&1 * 16)), MapSet.new(Enum.map(0..15, &(&1 * 17)))}
+    ]
+
+    for {ys, prev} <- boundary_cases do
+      assert MuroVisor.Draw.disjoint_shift(ys, prev) == scan(ys, prev)
+    end
+
+    assert MuroVisor.Draw.disjoint_shift(Enum.to_list(-5000..0), MapSet.new([0])) == 5000 + gap()
+
+    assert MuroVisor.Draw.disjoint_shift(
+             Enum.map(0..4999, &(&1 * 16)),
+             MapSet.new(Enum.map(0..4999, &(&1 * 16)))
+           ) == gap()
+  end
+
   defp scan(_ys, prev) when prev == %MapSet{}, do: 0
   defp scan([], _prev), do: 0
 

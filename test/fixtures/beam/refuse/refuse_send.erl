@@ -6,7 +6,7 @@ init(S) ->
     {ok, S}.
 
 handle_call({notify, Pid}, _From, S) ->
-    Pid ! ping,
+    erlang:send(Pid, ping, []),
     {reply, ok, S}.
 
 handle_cast(noop, S) ->

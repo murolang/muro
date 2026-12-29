@@ -179,6 +179,18 @@ defmodule Muro.Subst do
         {:hcom, ren(rho, r), ren(rho, s), j, ren(lr, a), ren(rho, x), k0, ren(lr, u0), k1,
          ren(lr, u1), jc, ren(lr, c)}
 
+      {:trunc, a} ->
+        {:trunc, ren(rho, a)}
+
+      {:tinc, a} ->
+        {:tinc, ren(rho, a)}
+
+      {:tsquash, x, y, r} ->
+        {:tsquash, ren(rho, x), ren(rho, y), ren(rho, r)}
+
+      {:trec, a, b, h, f, e} ->
+        {:trec, ren(rho, a), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, e)}
+
       :rfl ->
         :rfl
 
@@ -264,6 +276,41 @@ defmodule Muro.Subst do
     cod = sub(coe_dom_sigma(fill_dom), c)
     arg = {:coe, wk(s), wk(r), i_name, wk1(b), {:var, 0}}
     {:lam, q, inst(b, s), x_name, {:coe, wk(r), wk(s), i_name, cod, {:app, wk(f), arg}}}
+  end
+
+  defp coe_path_swap do
+    fn
+      0 -> 1
+      1 -> 0
+      v -> v + 1
+    end
+  end
+
+  def coe_pathp(r, s, i_name, j_name, b, a0, a1, p) do
+    {:plam, j_name,
+     {:hcom, wk(r), wk(s), "_", wk1(sub(lifts(inst_sigma(s)), b)), {:var, 0}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i0))), wk1(a0)}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i1))), wk1(a1)}, "_",
+      {:coe, wk(wk(r)), wk(wk(s)), i_name, ren(coe_path_swap(), b), {:papp, wk(wk(p)), {:var, 0}}}}}
+  end
+
+  def trunc_prop_tm(t) do
+    {:lam, :affine, {:trunc, t}, "u",
+     {:lam, :affine, wk({:trunc, t}), "v",
+      {:plam, "i", {:tsquash, {:var, 2}, {:var, 1}, {:var, 0}}}}}
+  end
+
+  def coe_trunc(r, s, i_name, b, e) do
+    br = inst(b, r)
+    bs = inst(b, s)
+
+    {:trec, br, {:trunc, bs}, trunc_prop_tm(bs),
+     {:lam, :affine, br, "x", {:tinc, {:coe, wk(r), wk(s), i_name, wk1(b), {:var, 0}}}}, e}
+  end
+
+  def is_prop_ty(b) do
+    {:pi, :affine, b, "x",
+     {:pi, :affine, wk(b), "y", {:pathp, "_", wk(wk(wk(b))), {:var, 1}, {:var, 0}}}}
   end
 
   # Undo a double weakening (Agda: strengthen₂ = renM unwk₂). The renaming
@@ -454,6 +501,18 @@ defmodule Muro.Subst do
 
         {:hcom, sub(sigma, r), sub(sigma, s), j, sub(ls, a), sub(sigma, x), k0, sub(ls, u0), k1,
          sub(ls, u1), jc, sub(ls, c)}
+
+      {:trunc, a} ->
+        {:trunc, sub(sigma, a)}
+
+      {:tinc, a} ->
+        {:tinc, sub(sigma, a)}
+
+      {:tsquash, x, y, r} ->
+        {:tsquash, sub(sigma, x), sub(sigma, y), sub(sigma, r)}
+
+      {:trec, a, b, h, f, e} ->
+        {:trec, sub(sigma, a), sub(sigma, b), sub(sigma, h), sub(sigma, f), sub(sigma, e)}
 
       :rfl ->
         :rfl

@@ -5,18 +5,25 @@ defmodule MuroVisor.LayoutTest do
 
   test "every book that checks has a stable layered layout" do
     root = Path.expand("../../examples", __DIR__)
+    concurrency = min(System.schedulers_online(), 4)
 
     loaded =
       root
       |> Path.join("**/*.muro")
       |> Path.wildcard()
       |> Enum.sort()
-      |> Enum.flat_map(fn path ->
-        case Muro.Load.file(path) do
-          {:ok, book} -> [{Path.relative_to(path, root), book}]
-          {:error, _} -> []
-        end
-      end)
+      |> Task.async_stream(
+        fn path ->
+          case Muro.Load.file(path) do
+            {:ok, book} -> [{Path.relative_to(path, root), book}]
+            {:error, _} -> []
+          end
+        end,
+        max_concurrency: concurrency,
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn {:ok, items} -> items end)
 
     assert loaded != []
 
@@ -24,7 +31,7 @@ defmodule MuroVisor.LayoutTest do
     |> Enum.sort_by(fn {_name, book} -> -length(book) end)
     |> Task.async_stream(
       fn {name, book} -> assert_layout(Muro.Explore.graph(book), name) end,
-      max_concurrency: min(System.schedulers_online(), 4),
+      max_concurrency: concurrency,
       ordered: false,
       timeout: :infinity
     )
@@ -265,35 +272,9 @@ defmodule MuroVisor.LayoutTest do
     assert on_boundary?(x2, y2, to), "#{label} arrives #{to.id} at #{x2},#{y2}"
   end
 
-  defp endpoints(d) when is_binary(d) do
-    {:ok, x1, r1} = scan_int(d)
-    {:ok, y1, _r2} = scan_int(r1)
-    {:ok, y2, p1} = scan_last_int(d, byte_size(d) - 1)
-    {:ok, x2, _p2} = scan_last_int(d, p1)
-    [{x1, y1}, {x2, y2}]
-  end
-
-  defp scan_last_int(bin, pos) when pos >= 0 do
-    if :binary.at(bin, pos) in ?0..?9 do
-      scan_last_digits(bin, pos - 1, pos)
-    else
-      scan_last_int(bin, pos - 1)
-    end
-  end
-
-  defp scan_last_digits(bin, pos, end_pos) when pos >= 0 do
-    if :binary.at(bin, pos) in ?0..?9 do
-      scan_last_digits(bin, pos - 1, end_pos)
-    else
-      start_pos = if :binary.at(bin, pos) == ?-, do: pos, else: pos + 1
-      n = bin |> binary_part(start_pos, end_pos - start_pos + 1) |> String.to_integer()
-      {:ok, n, start_pos - 1}
-    end
-  end
-
-  defp scan_last_digits(bin, _pos, end_pos) do
-    n = bin |> binary_part(0, end_pos + 1) |> String.to_integer()
-    {:ok, n, -1}
+  defp endpoints(d) do
+    {p1, p2} = MuroVisor.Draw.path_endpoints(d)
+    [p1, p2]
   end
 
   defp on_boundary?(x, y, rect) do

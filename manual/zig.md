@@ -20,7 +20,7 @@ muro emit path.muro --backend zig
 To manage generated Zig files in a Zig project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.25"
+muro = "0.29.36"
 backend = "zig"
 
 [[modules]]
@@ -37,6 +37,8 @@ Run `muro gen --check` in CI to verify the generated `.zig` files match the book
 A function takes `muro__allocator` first only if it allocates, directly or through a call; a function without it returns a plain type; a function with it returns an error union. The caller of a function that allocates can pass a `muro__std.heap.ArenaAllocator` and reset it. A stream step is called through `muro__Step`, so every stream step takes the allocator and returns `anyerror!*const muro__Pair`, because `uncons` does not know which step it calls. A fold step is a direct call and follows the same rule as a run. Checked `Nat` arithmetic still panics with `muro Nat overflow`. `muro__from_u64` is the integer. `muro__to_u64` reads it back. Identifiers use the same split as the C text. A source spelling contains no `__`. It gains `_k` when the encoding is a Zig keyword, a primitive such as `u64`, `bool`, `type`, or `anyopaque`, or a width such as `u8`, and a numeric suffix when that spelling is already taken. Zig has no path for a primitive, so the spelling is what keeps `u64` in scope. A binder is claimed against every name visible in its scope, including type names. A helper, a step, a constructor argument, or a temporary is `muro__` plus a tag, so a suffix cannot move it into the source spellings. A binder hidden by a later binder in the same pattern is discarded.
 
 The text is Zig 0.15. `zig` translates it. There is no verified compilation. After the proved fragment, tests and trust take over.
+
+`gfold2` runs from `std:gpu.muro` lower to nested `while` loops over `Vec` in `j = 0..n - 1` order with `f32` bit helpers matching `Muro.F32` (canonical NaN `0x7FC00000`, signed-zero `fmin`/`fmax`, and binary64 `@sqrt` for `frsqrt`). Other `F32` operator runs follow the refusal rules in [Machine numbers](machine.md#f32-and-tensor).
 
 ## Limits
 

@@ -21,6 +21,13 @@ defmodule Muro.Emit.Otp do
   `{:shutdown, :incompatible_wire}`. Another pid, and any other term, is
   ignored.
 
+  A book with a choreography, a place, and at least one process also
+  gives each process `open/0`, and the parent `introduce/2` and `go/1`.
+  `open/0` starts that process with no peer. `introduce/2` names the
+  peer pid. The pid may be a process on another node. `go/1` monitors
+  the process and sends `:muro_go`. Introduce both roles before either
+  runs. A book without all three keeps `start/1` only.
+
   A process whose skeleton has a failure arm monitors that same peer.
   A `:DOWN` that is not a halt takes the arm of the receive it is on,
   once, and only before the peer has halted. The reason on the arm is
@@ -95,12 +102,14 @@ defmodule Muro.Emit.Otp do
     parent = module_name(stem)
     mods = modules(book)
     meets = meetings(book, marked)
+    remote = remote_roles?(book)
     fragment = Session.run_fragment(book, run_names_in(mods, meets))
     decls = Session.payload_decls(book)
 
     {:ok,
-     source(parent, mods, decls, fragment, host_clauses(book), marked)
+     source(parent, mods, decls, fragment, host_clauses(book), marked, remote)
      |> with_meetings(meets)
+     |> with_remote(remote, meets)
      |> gate(marked)}
   end
 
@@ -119,6 +128,7 @@ defmodule Muro.Emit.Otp do
     parent = module_name(stem)
     mods = modules(book)
     meets = meetings(book, marked)
+    remote = remote_roles?(book)
     hosts = host_clauses(book)
 
     names =
@@ -135,8 +145,9 @@ defmodule Muro.Emit.Otp do
       ] ++
         host_lines(hosts) ++
         Enum.flat_map(mods, fn {name, skel} ->
-          ["defmodule #{name} do", "#{parent}.start(#{skel_text(skel, marked)}, peer)"]
-        end) ++ meeting_clauses(meets)
+          start = ["defmodule #{name} do", "#{parent}.start(#{skel_text(skel, marked)}, peer)"]
+          if remote, do: start ++ ["def open()"], else: start
+        end) ++ meeting_clauses(meets) ++ remote_clauses(remote, meets)
 
     signatures =
       Enum.map(mods, fn {name, skel} ->
@@ -180,6 +191,35 @@ defmodule Muro.Emit.Otp do
       Enum.flat_map(meets, fn {name, left, right, buffer, marked} ->
         ["def #{name} do", exchange_call(left, right, buffer, marked)]
       end)
+  end
+
+  # A placed choreography cannot pass both peer pids into `start/1`:
+  # each call needs the other pid, and the process runs at once.
+  # `open/0` waits. `introduce/2` names the peer. `go/1` starts the role.
+  defp remote_roles?(book) do
+    Enum.any?(book, &match?(%{kind: :choreography}, &1)) and
+      Enum.any?(book, &match?(%{kind: :place}, &1)) and
+      Enum.any?(book, &process?/1)
+  end
+
+  defp remote_clauses(false, _meets), do: []
+
+  defp remote_clauses(true, []) do
+    [
+      "def open()",
+      "def introduce(pid, peer) when is_pid(pid) and is_pid(peer)",
+      "def go(pid) when is_pid(pid)",
+      "def init({skel, :open})",
+      "def handle_call({:muro_peer, peer}, _from, %{peer: nil} = st)"
+    ]
+  end
+
+  defp remote_clauses(true, _meets) do
+    [
+      "def open()",
+      "def introduce(pid, peer) when is_pid(pid) and is_pid(peer)",
+      "def go(pid) when is_pid(pid)"
+    ]
   end
 
   defp modules(book) do
@@ -280,6 +320,47 @@ defmodule Muro.Emit.Otp do
       "  @impl true\n  def handle_info(:muro_go",
       peer_call() <> "  @impl true\n  def handle_info(:muro_go"
     )
+  end
+
+  defp with_remote(src, false, _meets), do: src
+
+  defp with_remote(src, true, []) do
+    src
+    |> splice(
+      "  @impl true\n  def init({skel, peer}) do\n",
+      "  @impl true\n" <> open_init() <> "  def init({skel, peer}) do\n"
+    )
+    |> splice(
+      "  @impl true\n  def handle_info(:muro_go",
+      peer_call() <> "  @impl true\n  def handle_info(:muro_go"
+    )
+    |> add_remote_api()
+  end
+
+  defp with_remote(src, true, _meets), do: add_remote_api(src)
+
+  # Keep every `init/1` clause together. A function between them warns.
+  defp add_remote_api(src) do
+    anchor = "  @impl true\n  def init({skel, :open}) do\n"
+    splice(src, anchor, remote_api() <> anchor)
+  end
+
+  defp remote_api do
+    """
+      # open/0 starts one role with no peer. introduce/2 names the peer
+      # pid, which may live on another node. go/1 monitors that process
+      # and sends its first action. Introduce both roles before either runs.
+      def introduce(pid, peer) when is_pid(pid) and is_pid(peer) do
+        GenServer.call(pid, {:muro_peer, peer})
+      end
+
+      def go(pid) when is_pid(pid) do
+        ref = Process.monitor(pid)
+        send(pid, :muro_go)
+        {:ok, pid, ref}
+      end
+
+    """
   end
 
   defp splice(src, anchor, replacement) do
@@ -433,8 +514,8 @@ defmodule Muro.Emit.Otp do
     |> String.trim()
   end
 
-  defp source(parent, mods, decls, fragment, hosts, marked) do
-    children = Enum.map_join(mods, "\n\n", &child(parent, &1, marked))
+  defp source(parent, mods, decls, fragment, hosts, marked, remote?) do
+    children = Enum.map_join(mods, "\n\n", &child(parent, &1, marked, remote?))
     eval_block = eval_block(Muro.Emit.HostRun.clauses(fragment))
     safe = safe_list(decls)
 
@@ -1618,11 +1699,27 @@ defmodule Muro.Emit.Otp do
     """
   end
 
-  defp child(parent, {name, skel}, marked) do
+  defp child(parent, {name, skel}, marked, false) do
     """
     defmodule #{name} do
       def start(peer) when is_pid(peer) do
         #{parent}.start(#{skel_text(skel, marked)}, peer)
+      end
+    end
+    """
+  end
+
+  defp child(parent, {name, skel}, marked, true) do
+    skel = skel_text(skel, marked)
+
+    """
+    defmodule #{name} do
+      def start(peer) when is_pid(peer) do
+        #{parent}.start(#{skel}, peer)
+      end
+
+      def open do
+        GenServer.start(#{parent}, {#{skel}, :open})
       end
     end
     """

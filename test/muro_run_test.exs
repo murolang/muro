@@ -159,6 +159,85 @@ defmodule Muro.RunTest do
                cli(["run", "examples/word_match.muro", "pickBytes", "wfalse"])
     end
 
+    test "evaluates matches on the result of a Nat match via Muro.Run.eval" do
+      dir = tmp_dir()
+
+      book =
+        write_book(dir, "nested_nat_run.muro", """
+        import "std:bool.muro"
+        import "std:maybe.muro"
+
+        def u8eq : run Π (x : U8) → Π (y : U8) → Bool :=
+          λ (x : U8) → λ (y : U8) →
+            match (eqi x y) motive (λ _ → Bool)
+              | wtrue => true
+              | wfalse => false
+
+        def u64eq : run Π (x : U64) → Π (y : U64) → Bool :=
+          λ (x : U64) → λ (y : U64) →
+            match (eqi x y) motive (λ _ → Bool)
+              | wtrue => true
+              | wfalse => false
+
+        def u8lt : run Π (x : U8) → Π (y : U8) → Bool :=
+          λ (x : U8) → λ (y : U8) →
+            match (lti x y) motive (λ _ → Bool)
+              | wtrue => true
+              | wfalse => false
+
+        def lower : run Π (+ b : U8) → U8 :=
+          λ (+ b : U8) →
+            match (and (not (u8lt b (toU8 65))) (not (u8lt (toU8 90) b))) motive (λ _ → U8)
+              | true => addi b (toU8 32)
+              | false => b
+
+        def u64nil : run Π (n : U64) → Bool :=
+          λ (n : U64) → u64eq n (toU64 0)
+
+        def byteAt : run Π (+ s : Slice) → Π (i : U64) → U8 :=
+          λ (+ s : Slice) → λ (i : U64) →
+            match (sliceGet s i) motive (λ _ → U8)
+              | wsome b => b
+              | wnone => toU8 0
+
+        def nameEqStep : run Π (a : Slice) → Π (target : Slice) → Π (b : U8) → Π (r : Slice) → Π (+ acc : U64) → U64 :=
+          λ (a : Slice) → λ (target : Slice) → λ (b : U8) → λ (r : Slice) → λ (+ acc : U64) →
+            match (u64nil acc) motive (λ _ → U64)
+              | true =>
+                  (match (u8eq (lower b) (lower (byteAt target (subi (sliceLen a) (addi (sliceLen r) (toU64 1)))))) motive (λ _ → U64)
+                    | true => toU64 0
+                    | false => toU64 1)
+              | false => acc
+
+        def nameEq : run Π (+ a : Slice) → Π (+ b : Slice) → Bool :=
+          λ (+ a : Slice) → λ (+ b : Slice) →
+            match (u64eq (sliceLen a) (sliceLen b)) motive (λ _ → Bool)
+              | true =>
+                  u64nil
+                    (sliceFold U64 (toU64 0)
+                      (λ (c : U8) → λ (r : Slice) → λ (acc : U64) → nameEqStep a b c r acc)
+                      a)
+              | false => false
+
+        def pick : run Π (n : Nat) → Π (m : Nat) → Nat :=
+          λ (n : Nat) → λ (m : Nat) →
+            match (match n motive (λ _ → Nat) | 0 => 0 | suc p => p) motive (λ _ → Nat)
+              | 0 => m
+              | suc q => q
+
+        def checkNatSlice : run Π (n : Nat) → Bool :=
+          λ (n : Nat) →
+            nameEq (match n motive (λ _ → Slice) | 0 => b"Host" | suc _ => b"Other") b"host"
+        """)
+
+      assert {:ok, "7"} == Muro.Run.eval(book, "pick", ["1", "7"])
+      assert {:ok, "1"} == Muro.Run.eval(book, "pick", ["3", "7"])
+      assert {:ok, "true"} == Muro.Run.eval(book, "checkNatSlice", ["0"])
+      assert {:ok, "false"} == Muro.Run.eval(book, "checkNatSlice", ["1"])
+      assert {"7\n", "", 0} == cli(["run", book, "pick", "0", "7"])
+      assert {"true\n", "", 0} == cli(["run", book, "checkNatSlice", "0"])
+    end
+
     test "evaluates rationals, intervals, dyadics, and outward decimal rounding" do
       dir = tmp_dir()
 

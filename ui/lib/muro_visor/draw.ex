@@ -382,6 +382,7 @@ defmodule MuroVisor.Draw do
     cols = min(6, max(1, ceil(:math.sqrt(length(ordered)))))
     col_w = ordered |> Enum.map(& &1.w) |> Enum.max()
     rows = Enum.chunk_every(ordered, cols)
+    loops_by_id = self_loop_counts(edges)
 
     pad = prof(:pad, @pad)
 
@@ -389,12 +390,12 @@ defmodule MuroVisor.Draw do
       Enum.reduce(rows, {%{}, pad}, fn row, {acc, y} ->
         row_h =
           row
-          |> Enum.map(fn node -> node.h + loop_count(node.id, edges) * @loop_band end)
+          |> Enum.map(fn node -> node.h + Map.get(loops_by_id, node.id, 0) * @loop_band end)
           |> Enum.max()
 
         acc =
           Enum.reduce(Enum.with_index(row), acc, fn {node, c}, acc ->
-            loops = loop_count(node.id, edges) * @loop_band
+            loops = Map.get(loops_by_id, node.id, 0) * @loop_band
             x = pad + c * (col_w + prof(:grid_gap, @grid_gap))
 
             Map.put(acc, node.id, %{node | x: x, y: y + loops})
@@ -407,7 +408,7 @@ defmodule MuroVisor.Draw do
     by_id = Map.new(placed, &{&1.id, &1})
     routed = Enum.map(edges, &route_self(&1, by_id, ports))
     routed = separate_labels(routed, placed)
-    %{nodes: placed, edges: routed, width: 0, height: 0}
+    %{width: 0, height: 0, nodes: placed, edges: routed}
   end
 
   defp columns(nodes, edges, rank) do
@@ -425,7 +426,7 @@ defmodule MuroVisor.Draw do
     routed = separate_labels(routed, placed.nodes)
     index = Map.new(Enum.with_index(nodes), fn {node, i} -> {node.id, i} end)
     stacked = Enum.sort_by(placed.nodes, &Map.fetch!(index, &1.id))
-    %{nodes: stacked, edges: routed, width: 0, height: 0}
+    %{width: 0, height: 0, nodes: stacked, edges: routed}
   end
 
   # A long edge is one segment per pair of adjacent ranks. The intermediate
@@ -484,15 +485,14 @@ defmodule MuroVisor.Draw do
           acc |> maybe_push(left, :right, id) |> maybe_push(right, :left, id)
       end)
 
-    edges
-    |> Enum.reduce(acc, fn edge, acc ->
+    Enum.reduce(edges, acc, fn edge, acc ->
       if edge.from == edge.to do
         acc |> push_port(edge.from, :top, edge.id) |> push_port(edge.from, :top, edge.id)
       else
         acc
       end
     end)
-    |> reverse_ports()
+    |> reverse_port_lists()
   end
 
   defp maybe_push(acc, {:bend, _, _}, _side, _edge), do: acc
@@ -506,38 +506,32 @@ defmodule MuroVisor.Draw do
 
     dummies_by_rank =
       Enum.reduce(segments, %{}, fn
-        %{kind: :cross, left: {:bend, _, r} = bend}, acc ->
-          Map.update(acc, r, [bend], &[bend | &1])
+        %{kind: :cross, left: left, right: right}, acc ->
+          acc |> prepend_bend(left) |> prepend_bend(right)
 
         _, acc ->
           acc
       end)
 
     ids =
-      Enum.reduce(dummies_by_rank, ids, fn {r, rev_bends}, ids ->
-        bends = Enum.reverse(rev_bends)
-        Map.update(ids, r, bends, &(&1 ++ bends))
+      Enum.reduce(dummies_by_rank, ids, fn {r, rev}, ids ->
+        rank_dummies = rev |> Enum.reverse() |> Enum.uniq()
+        Map.update(ids, r, rank_dummies, &(&1 ++ rank_dummies))
       end)
 
-    {bends, direct} =
-      Enum.reduce(segments, {[], []}, fn
-        %{kind: :cross, left: {:bend, _, _} = left, right: right}, {b, d} ->
-          {[{left, right} | b], d}
-
-        %{kind: :cross, left: left, right: {:bend, _, _} = right}, {b, d} ->
-          {[{left, right} | b], d}
-
-        %{kind: :cross, left: left, right: right}, {b, d} ->
-          {b, [{left, right} | d]}
-
-        _, acc ->
-          acc
+    dag =
+      segments
+      |> Enum.flat_map(fn
+        %{kind: :cross, left: left, right: right} -> [{left, right}]
+        _ -> []
       end)
-
-    dag = bends ++ Enum.uniq(direct)
+      |> Enum.uniq()
 
     bary_sweeps(ids, dag)
   end
+
+  defp prepend_bend(acc, {:bend, _, r} = id), do: Map.update(acc, r, [id], &[id | &1])
+  defp prepend_bend(acc, _id), do: acc
 
   defp bend?({:bend, _, _}), do: true
   defp bend?(_), do: false
@@ -555,23 +549,17 @@ defmodule MuroVisor.Draw do
   defp stack_ranks(order, by_id, edges, gaps) do
     ranks = order |> Map.keys() |> Enum.sort()
     last = List.last(ranks)
-    loops = loop_counts(edges)
+    loops_by_id = self_loop_counts(edges)
 
     Enum.reduce(ranks, {[], %{}, %{}, prof(:pad, @pad)}, fn r, {nodes, cols, ys, x} ->
       ids = Map.get(order, r, [])
       width = column_width(ids, by_id)
-      {col_nodes, ys, bottom} = stack_ids(ids, by_id, loops, ys, x)
+      {col_nodes, ys, bottom} = stack_ids(ids, by_id, loops_by_id, ys, x)
       gap = gap_width(gaps, r, r != last)
       col = %{left: x, right: x + width, bottom: bottom}
       {Enum.reverse(col_nodes, nodes), Map.put(cols, r, col), ys, x + width + gap}
     end)
     |> then(fn {nodes, cols, ys, _x} -> {Enum.reverse(nodes), cols, ys} end)
-  end
-
-  defp loop_counts(edges) do
-    Enum.reduce(edges, %{}, fn edge, acc ->
-      if edge.from == edge.to, do: Map.update(acc, edge.from, 1, &(&1 + 1)), else: acc
-    end)
   end
 
   defp column_width(ids, by_id) do
@@ -584,7 +572,7 @@ defmodule MuroVisor.Draw do
   # Dummies keep the crossing-reduction order. Ones the ordering places
   # past the first or last node move into the nearest gap, still in that
   # order, so a long edge crosses the column beside the nodes.
-  defp stack_ids(ids, by_id, loops, ys, x) do
+  defp stack_ids(ids, by_id, loops_by_id, ys, x) do
     {gaps, reals} = bucket_dummies(ids)
     n = length(reals)
     gaps = if n >= 2, do: tuck_outside(gaps, n), else: gaps
@@ -597,7 +585,7 @@ defmodule MuroVisor.Draw do
         y = y + used + if(above == [], do: 0, else: 4)
 
         node = Map.fetch!(by_id, id)
-        y = y + Map.get(loops, id, 0) * @loop_band
+        y = y + Map.get(loops_by_id, id, 0) * @loop_band
         node = %{node | x: x, y: y}
         bottom = y + node.h
         below = Map.get(gaps, i + 1, [])
@@ -621,7 +609,7 @@ defmodule MuroVisor.Draw do
         end
       end)
 
-    gaps = Map.new(gaps, fn {gi, list} -> {gi, Enum.reverse(list)} end)
+    gaps = Map.new(gaps, fn {gi, rev} -> {gi, Enum.reverse(rev)} end)
     {gaps, Enum.reverse(reals)}
   end
 
@@ -682,13 +670,13 @@ defmodule MuroVisor.Draw do
       Enum.flat_map(segments, fn
         %{kind: :same, id: id, a: a, b: b} ->
           [
-            {a, :right, id, vertex_pos(b, by_id, placed)},
-            {b, :right, id, vertex_pos(a, by_id, placed)}
+            {a, :right, id, vertex_pos(b, placed, by_id)},
+            {b, :right, id, vertex_pos(a, placed, by_id)}
           ]
 
         %{kind: :cross, id: id, left: left, right: right} ->
-          port_ends(left, :right, right, id, by_id, placed) ++
-            port_ends(right, :left, left, id, by_id, placed)
+          port_ends(left, :right, right, id, placed, by_id) ++
+            port_ends(right, :left, left, id, placed, by_id)
       end)
 
     loops =
@@ -710,17 +698,17 @@ defmodule MuroVisor.Draw do
     end)
   end
 
-  defp port_ends({:bend, _, _}, _side, _other, _id, _by_id, _placed), do: []
+  defp port_ends({:bend, _, _}, _side, _other, _id, _placed, _by_id), do: []
 
-  defp port_ends(node, side, other, id, by_id, placed) do
-    [{node, side, id, vertex_pos(other, by_id, placed)}]
+  defp port_ends(node, side, other, id, placed, by_id) do
+    [{node, side, id, vertex_pos(other, placed, by_id)}]
   end
 
-  defp vertex_pos({:bend, _, _} = id, _by_id, placed) do
+  defp vertex_pos({:bend, _, _} = id, placed, _by_id) do
     {Map.fetch!(placed.ys, id), vertex_sort_key(id)}
   end
 
-  defp vertex_pos(id, by_id, _placed) do
+  defp vertex_pos(id, _placed, by_id) do
     node = Map.fetch!(by_id, id)
     {node.y + div(node.h, 2), vertex_sort_key(id)}
   end
@@ -736,14 +724,14 @@ defmodule MuroVisor.Draw do
 
     ranks
     |> Enum.reduce({%{}, MapSet.new()}, fn r, {shifts, prev} ->
-      ys = rank_ys(r, order, by_id, placed, ports)
+      ys = rank_ys(r, order, placed, by_id, ports)
       k = disjoint_shift(ys, prev)
       {Map.put(shifts, r, k), MapSet.new(Enum.map(ys, &(&1 + k)))}
     end)
     |> elem(0)
   end
 
-  defp rank_ys(r, order, by_id, placed, ports) do
+  defp rank_ys(r, order, placed, by_id, ports) do
     Enum.flat_map(Map.get(order, r, []), fn
       {:bend, _, _} = id ->
         [Map.fetch!(placed.ys, id)]
@@ -767,66 +755,105 @@ defmodule MuroVisor.Draw do
   def disjoint_shift([], _prev), do: 0
 
   # Same shift as scanning 0..limit for the first k that leaves every port
-  # at least @min_track from the previous rank. Previous-rank ports merge
-  # into disjoint forbidden intervals `[p - (@min_track - 1), p + (@min_track - 1)]`.
-  # A two-pointer scan finds either a clear shift k or the first overlapping
-  # interval `[a, b]`, jumping directly past `b - y` since every shift in
-  # `k..(b - y)` places `y` inside `[a, b]`.
+  # at least @min_track from the previous rank. Adjacent ports in prev
+  # merge into closed forbidden intervals [p - r, p + r], and consecutive
+  # ports in ys within 2*r + 1 merge into closed runs [u, v], since every
+  # interval in prev has width at least 2*r so their forbidden k bands
+  # overlap without gaps. A linear two-pointer sweep over the merged runs
+  # and intervals jumps k past every blocking interval in one pass until
+  # an entire pass clears or k exceeds limit.
   def disjoint_shift(ys, prev) do
-    ys_s = ys |> Enum.uniq() |> Enum.sort()
-    prev_s = prev |> MapSet.to_list() |> Enum.sort()
+    runs = merge_shift_runs(ys)
+    {intervals, max_b} = merge_prev_intervals(prev)
+    {min_y, _} = hd(runs)
+    max_prev = max_b - (@min_track - 1)
 
     limit =
-      max(List.last(prev_s) - hd(ys_s) + @min_track * max(MapSet.size(prev), 1), @min_track)
+      max(max_prev - min_y + @min_track * max(MapSet.size(prev), 1), @min_track)
 
-    forb = merge_forbidden(prev_s, @min_track - 1, [])
-    find_open_shift(0, limit, ys_s, forb)
+    find_open_shift(0, runs, intervals, limit)
   end
 
-  defp merge_forbidden([], _margin, acc), do: Enum.reverse(acc)
+  defp merge_prev_intervals(prev) do
+    r = @min_track - 1
 
-  defp merge_forbidden([p | rest], margin, acc) do
-    lo = p - margin
-    hi = p + margin
+    rev =
+      prev
+      |> MapSet.to_list()
+      |> Enum.sort()
+      |> merge_closed_intervals(r, [])
 
-    acc =
-      case acc do
-        [] -> [{lo, hi}]
-        [{a, b} | tail] when lo <= b + 1 -> [{a, max(b, hi)} | tail]
-        _ -> [{lo, hi} | acc]
-      end
-
-    merge_forbidden(rest, margin, acc)
+    [{_, max_b} | _] = rev
+    {Enum.reverse(rev), max_b}
   end
 
-  defp find_open_shift(k, limit, _ys, _forb) when k >= limit, do: limit
-  defp find_open_shift(k, _limit, _ys, []), do: k
+  defp merge_closed_intervals([], _r, acc), do: acc
 
-  defp find_open_shift(k, limit, [y0 | _] = ys, forb) do
-    forb = drop_behind(forb, y0 + k)
+  defp merge_closed_intervals([p | rest], r, []),
+    do: merge_closed_intervals(rest, r, [{p - r, p + r}])
 
-    case scan_shift(ys, forb, k, limit, false) do
-      {:ok, final_k} -> final_k
-      {:bumped, next_k} -> find_open_shift(next_k, limit, ys, forb)
+  defp merge_closed_intervals([p | rest], r, [{a, b} | tail]) do
+    lo = p - r
+    hi = p + r
+
+    if lo <= b + 1 do
+      merge_closed_intervals(rest, r, [{a, max(b, hi)} | tail])
+    else
+      merge_closed_intervals(rest, r, [{lo, hi}, {a, b} | tail])
     end
   end
 
-  defp drop_behind([{_a, b} | rest], min_z) when b < min_z, do: drop_behind(rest, min_z)
-  defp drop_behind(forb, _min_z), do: forb
+  defp merge_shift_runs(ys) do
+    span = 2 * (@min_track - 1) + 1
 
-  defp scan_shift(_ys, _forb, k, limit, _bumped) when k >= limit, do: {:ok, limit}
-  defp scan_shift([], _forb, k, _limit, false), do: {:ok, k}
-  defp scan_shift([], _forb, k, _limit, true), do: {:bumped, k}
-  defp scan_shift(_ys, [], k, _limit, false), do: {:ok, k}
-  defp scan_shift(_ys, [], k, _limit, true), do: {:bumped, k}
+    ys
+    |> Enum.sort()
+    |> merge_runs(span, [])
+    |> Enum.reverse()
+  end
 
-  defp scan_shift([y | yt] = ys, [{a, b} | ft] = forb, k, limit, bumped) do
-    z = y + k
+  defp merge_runs([], _span, acc), do: acc
+  defp merge_runs([y | rest], span, []), do: merge_runs(rest, span, [{y, y}])
 
+  defp merge_runs([y | rest], span, [{u, v} | tail]) do
+    if y <= v + span do
+      merge_runs(rest, span, [{u, max(v, y)} | tail])
+    else
+      merge_runs(rest, span, [{y, y}, {u, v} | tail])
+    end
+  end
+
+  defp find_open_shift(k, _runs, _ps, limit) when k > limit, do: limit
+
+  defp find_open_shift(k, runs, ps, limit) do
+    case sweep_shift(runs, ps, k, limit, false) do
+      {:ok, ^k} -> k
+      {:bumped, k2} when k2 > limit -> limit
+      {:bumped, k2} -> find_open_shift(k2, runs, ps, limit)
+    end
+  end
+
+  defp sweep_shift([], _ps, k, _limit, false), do: {:ok, k}
+  defp sweep_shift(_runs, [], k, _limit, false), do: {:ok, k}
+  defp sweep_shift([], _ps, k, _limit, true), do: {:bumped, k}
+  defp sweep_shift(_runs, [], k, _limit, true), do: {:bumped, k}
+
+  defp sweep_shift([{u, v} | rest_r] = runs, [{a, b} | rest_p] = ps, k, limit, bumped?) do
     cond do
-      z < a -> scan_shift(yt, forb, k, limit, bumped)
-      z > b -> scan_shift(ys, ft, k, limit, bumped)
-      true -> scan_shift(ys, ft, b - y + 1, limit, true)
+      u + k > b ->
+        sweep_shift(runs, rest_p, k, limit, bumped?)
+
+      v + k < a ->
+        sweep_shift(rest_r, ps, k, limit, bumped?)
+
+      true ->
+        k2 = b - u + 1
+
+        if k2 > limit do
+          {:bumped, k2}
+        else
+          sweep_shift(runs, rest_p, k2, limit, true)
+        end
     end
   end
 
@@ -853,7 +880,7 @@ defmodule MuroVisor.Draw do
     by_id = Map.new(placed.nodes, &{&1.id, &1})
     grouped = Enum.group_by(segments, & &1.id)
     tracks = track_table(segments, placed, gaps, order)
-    port_index = build_port_index(ports)
+    port_idx = index_ports(ports)
 
     Enum.map(edges, fn edge ->
       if edge.from == edge.to do
@@ -863,30 +890,33 @@ defmodule MuroVisor.Draw do
           grouped
           |> Map.get(edge.id, [])
           |> Enum.sort_by(& &1.seq)
-          |> Enum.map(&segment_points(&1, by_id, placed, port_index, tracks))
+          |> Enum.map(&segment_points(&1, by_id, placed, port_idx, tracks))
           |> stitch()
 
-        polyline_points(edge, points)
+        {lx, ly} = track_point_from_points(points)
+        polyline_pairs(edge, points, lx, ly)
       end
     end)
   end
 
-  defp build_port_index(ports) do
-    Enum.reduce(ports, %{}, fn {node_id, sides}, acc ->
-      Enum.reduce(sides, acc, fn {side, list}, acc ->
-        n = max(length(list), 1)
+  defp index_ports(ports) do
+    Map.new(ports, fn {node_id, sides} ->
+      indexed =
+        Map.new(sides, fn {side, list} ->
+          total = max(length(list), 1)
 
-        {acc, _seen} =
-          list
-          |> Enum.with_index()
-          |> Enum.reduce({acc, %{}}, fn {edge_id, i}, {acc, seen} ->
-            nth = Map.get(seen, edge_id, 0)
+          pos =
+            list
+            |> Enum.with_index()
+            |> Enum.reduce(%{}, fn {edge_id, i}, acc ->
+              Map.update(acc, edge_id, [i], &[i | &1])
+            end)
+            |> Map.new(fn {edge_id, rev} -> {edge_id, Enum.reverse(rev)} end)
 
-            {Map.put(acc, {node_id, side, edge_id, nth}, {i, n}), Map.put(seen, edge_id, nth + 1)}
-          end)
+          {side, {total, pos}}
+        end)
 
-        acc
-      end)
+      {node_id, indexed}
     end)
   end
 
@@ -947,41 +977,39 @@ defmodule MuroVisor.Draw do
     end)
   end
 
-  defp segment_points(%{kind: :same} = seg, by_id, _placed, port_index, tracks) do
-    {ax, ay} = port_at_indexed(Map.fetch!(by_id, seg.a), port_index, :right, seg.id, 0)
-    {bx, by} = port_at_indexed(Map.fetch!(by_id, seg.b), port_index, :right, seg.id, 0)
+  defp segment_points(%{kind: :same} = seg, by_id, _placed, port_idx, tracks) do
+    {ax, ay} = port_at_indexed(Map.fetch!(by_id, seg.a), port_idx, :right, seg.id, 0)
+    {bx, by} = port_at_indexed(Map.fetch!(by_id, seg.b), port_idx, :right, seg.id, 0)
     x = Map.fetch!(tracks, {seg.id, seg.seq})
     [{ax, ay}, {x, ay}, {x, by}, {bx, by}]
   end
 
-  defp segment_points(%{kind: :cross} = seg, by_id, placed, port_index, tracks) do
-    {lx, ly} = anchor(seg.left, :right, seg.id, by_id, placed, port_index)
-    {rx, ry} = anchor(seg.right, :left, seg.id, by_id, placed, port_index)
+  defp segment_points(%{kind: :cross} = seg, by_id, placed, port_idx, tracks) do
+    {lx, ly} = anchor(seg.left, :right, seg.id, by_id, placed, port_idx)
+    {rx, ry} = anchor(seg.right, :left, seg.id, by_id, placed, port_idx)
     x = Map.fetch!(tracks, {seg.id, seg.seq})
     points = [{lx, ly}, {x, ly}, {x, ry}, {rx, ry}]
     if seg.dir == :back, do: Enum.reverse(points), else: points
   end
 
-  defp anchor({:bend, _, r} = id, side, _edge, _by_id, placed, _port_index) do
+  defp anchor({:bend, _, r} = id, side, _edge, _by_id, placed, _port_idx) do
     col = Map.fetch!(placed.cols, r)
     y = Map.fetch!(placed.ys, id)
     x = if side == :left, do: col.left, else: col.right
     {x, y}
   end
 
-  defp anchor(id, side, edge, by_id, _placed, port_index) do
-    port_at_indexed(Map.fetch!(by_id, id), port_index, side, edge, 0)
+  defp anchor(id, side, edge, by_id, _placed, port_idx) do
+    port_at_indexed(Map.fetch!(by_id, id), port_idx, side, edge, 0)
   end
 
   defp stitch([]), do: []
 
   defp stitch([first | rest]) do
     rest
-    |> Enum.reduce(Enum.reverse(first), fn [h | t], rev ->
-      case rev do
-        [^h | _] -> Enum.reverse(t, rev)
-        _ -> Enum.reverse([h | t], rev)
-      end
+    |> Enum.reduce(Enum.reverse(first), fn [h | t], rev_acc ->
+      rev_acc = if hd(rev_acc) == h, do: rev_acc, else: [h | rev_acc]
+      Enum.reverse(t, rev_acc)
     end)
     |> Enum.reverse()
   end
@@ -1002,32 +1030,32 @@ defmodule MuroVisor.Draw do
     }
   end
 
-  defp polyline_points(edge, [{x, y} | rest] = points) do
-    d =
-      ["M ", Integer.to_string(x), " ", Integer.to_string(y) | polyline_legs(rest)]
-      |> IO.iodata_to_binary()
+  defp polyline_pairs(edge, [{x, y} | rest], lx, ly) do
+    legs =
+      Enum.map(rest, fn {px, py} ->
+        [" L ", Integer.to_string(px), " ", Integer.to_string(py)]
+      end)
 
-    {lx, ly} = track_point_from_pairs(points)
-    %{edge | d: d, lx: lx, ly: ly}
+    d = IO.iodata_to_binary(["M ", Integer.to_string(x), " ", Integer.to_string(y) | legs])
+    %{edge | d: d, lx: lx, ly: max(ly, 12)}
   end
 
-  defp polyline_legs([]), do: []
-
-  defp polyline_legs([{px, py} | rest]) do
-    [" L ", Integer.to_string(px), " ", Integer.to_string(py) | polyline_legs(rest)]
-  end
-
-  defp polyline(edge, points, lx, ly) do
-    [x, y | rest] = points
+  defp polyline(edge, [x, y | rest], lx, ly) do
     legs = rest |> Enum.chunk_every(2) |> Enum.map_join(fn [px, py] -> " L #{px} #{py}" end)
     d = "M #{x} #{y}" <> legs
 
     %{edge | d: d, lx: lx, ly: max(ly, 12)}
   end
 
-  defp port_at_indexed(node, port_index, side, edge_id, nth) do
-    {i, n} = Map.fetch!(port_index, {node.id, side, edge_id, nth})
-    side_point(node, side, i, n)
+  defp port_at_indexed(node, port_idx, side, edge_id, nth) do
+    {total, pos} =
+      case Map.get(port_idx, node.id) do
+        %{^side => entry} -> entry
+        _ -> {1, %{}}
+      end
+
+    idx = pos |> Map.get(edge_id, []) |> Enum.at(nth)
+    side_point(node, side, idx, total)
   end
 
   defp port_at(node, ports, side, edge_id, nth) do
@@ -1049,8 +1077,7 @@ defmodule MuroVisor.Draw do
   end
 
   defp port_lists(edges, rank) do
-    edges
-    |> Enum.reduce(%{}, fn edge, acc ->
+    Enum.reduce(edges, %{}, fn edge, acc ->
       case orient(edge, rank) do
         :self ->
           acc |> push_port(edge.from, :top, edge.id) |> push_port(edge.from, :top, edge.id)
@@ -1065,7 +1092,7 @@ defmodule MuroVisor.Draw do
           acc |> push_port(edge.from, :right, edge.id) |> push_port(edge.to, :right, edge.id)
       end
     end)
-    |> reverse_ports()
+    |> reverse_port_lists()
   end
 
   defp push_port(acc, id, side, edge_id) do
@@ -1074,9 +1101,9 @@ defmodule MuroVisor.Draw do
     |> update_in([id, side], &[edge_id | &1])
   end
 
-  defp reverse_ports(ports) do
+  defp reverse_port_lists(ports) do
     Map.new(ports, fn {id, sides} ->
-      {id, Map.new(sides, fn {side, list} -> {side, Enum.reverse(list)} end)}
+      {id, Map.new(sides, fn {side, rev} -> {side, Enum.reverse(rev)} end)}
     end)
   end
 
@@ -1109,18 +1136,15 @@ defmodule MuroVisor.Draw do
     preds = Enum.group_by(dag, &elem(&1, 1), &elem(&1, 0))
     succs = Enum.group_by(dag, &elem(&1, 0), &elem(&1, 1))
 
-    Enum.reduce_while(1..@sweeps, order, fn _, order ->
-      next =
+    Enum.reduce(1..@sweeps, order, fn _, order ->
+      order =
         Enum.reduce(1..max_r, order, fn r, order ->
           Map.put(order, r, sort_layer(order[r], index_map(order[r - 1]), preds))
         end)
 
-      next =
-        Enum.reduce((max_r - 1)..0//-1, next, fn r, order ->
-          Map.put(order, r, sort_layer(order[r], index_map(order[r + 1] || []), succs))
-        end)
-
-      if next == order, do: {:halt, next}, else: {:cont, next}
+      Enum.reduce((max_r - 1)..0//-1, order, fn r, order ->
+        Map.put(order, r, sort_layer(order[r], index_map(order[r + 1] || []), succs))
+      end)
     end)
   end
 
@@ -1128,52 +1152,46 @@ defmodule MuroVisor.Draw do
 
   defp sort_layer(ids, neighbor, rel) do
     ids
-    |> tag_layer_keys(0, neighbor, rel, [])
+    |> sort_layer_keyed(0, neighbor, rel, [])
     |> then(&:lists.keysort(1, &1))
     |> Enum.map(&elem(&1, 1))
   end
 
-  defp tag_layer_keys([], _i, _neighbor, _rel, acc), do: acc
+  defp sort_layer_keyed([], _idx, _neighbor, _rel, acc), do: acc
 
-  defp tag_layer_keys([{:bend, _, _} = id | rest], i, neighbor, rel, acc) do
-    key = neighbor_key(Map.get(rel, id, []), neighbor, i)
-    tag_layer_keys(rest, i + 1, neighbor, rel, [{{key, id}, id} | acc])
+  defp sort_layer_keyed([id | rest], idx, neighbor, rel, acc) do
+    key =
+      case Map.get(rel, id) do
+        nil ->
+          idx * 1000
+
+        [single] ->
+          case Map.get(neighbor, single) do
+            nil -> idx * 1000
+            pos -> pos * 1000
+          end
+
+        list ->
+          neighbor_bary(list, neighbor, idx, 0, 0)
+      end
+
+    sort_layer_keyed(rest, idx + 1, neighbor, rel, [{{key, vertex_sort_key(id)}, id} | acc])
   end
 
-  defp tag_layer_keys([id | rest], i, neighbor, rel, acc) do
-    key = neighbor_key(Map.get(rel, id, []), neighbor, i)
-    tag_layer_keys(rest, i + 1, neighbor, rel, [{{key, {:node, id}}, id} | acc])
-  end
+  defp neighbor_bary([], _neighbor, idx, _sum, 0), do: idx * 1000
+  defp neighbor_bary([], _neighbor, _idx, sum, count), do: div(sum * 1000, count)
 
-  defp neighbor_key([], _neighbor, fallback), do: fallback * 1000
-
-  defp neighbor_key([n], neighbor, fallback) do
-    case Map.get(neighbor, n) do
-      nil -> fallback * 1000
-      idx -> idx * 1000
+  defp neighbor_bary([u | rest], neighbor, idx, sum, count) do
+    case Map.get(neighbor, u) do
+      nil -> neighbor_bary(rest, neighbor, idx, sum, count)
+      pos -> neighbor_bary(rest, neighbor, idx, sum + pos, count + 1)
     end
   end
 
-  defp neighbor_key(list, neighbor, fallback) do
-    case sum_present(list, neighbor, 0, 0) do
-      {0, 0} -> fallback * 1000
-      {sum, count} -> div(sum * 1000, count)
-    end
-  end
+  defp index_map(ids), do: build_index_map(ids, 0, %{})
 
-  defp sum_present([], _neighbor, sum, count), do: {sum, count}
-
-  defp sum_present([n | rest], neighbor, sum, count) do
-    case Map.get(neighbor, n) do
-      nil -> sum_present(rest, neighbor, sum, count)
-      idx -> sum_present(rest, neighbor, sum + idx, count + 1)
-    end
-  end
-
-  defp index_map(ids), do: ids |> index_pairs(0, []) |> :maps.from_list()
-
-  defp index_pairs([], _i, acc), do: acc
-  defp index_pairs([id | rest], i, acc), do: index_pairs(rest, i + 1, [{id, i} | acc])
+  defp build_index_map([], _i, acc), do: acc
+  defp build_index_map([id | rest], i, acc), do: build_index_map(rest, i + 1, Map.put(acc, id, i))
 
   defp rank_map(ids, pairs) do
     {_seen, rev} = walk(ids, adj(pairs))
@@ -1264,8 +1282,10 @@ defmodule MuroVisor.Draw do
     end
   end
 
-  defp loop_count(id, edges) do
-    Enum.count(edges, &(&1.from == id and &1.to == id))
+  defp self_loop_counts(edges) do
+    Enum.reduce(edges, %{}, fn edge, acc ->
+      if edge.from == edge.to, do: Map.update(acc, edge.from, 1, &(&1 + 1)), else: acc
+    end)
   end
 
   defp loop_index(ports, id, edge_id) do
@@ -1278,7 +1298,9 @@ defmodule MuroVisor.Draw do
   end
 
   defp separate_labels(edges, nodes) do
-    if Enum.any?(edges, &(&1.label != "")) do
+    if Enum.all?(edges, &(&1.label == "")) do
+      edges
+    else
       world = %{
         nodes: Enum.map(nodes, &%{x: &1.x, y: &1.y, w: &1.w, h: &1.h}),
         segs: segment_index(edges),
@@ -1287,18 +1309,31 @@ defmodule MuroVisor.Draw do
 
       {rev, _world} =
         Enum.reduce(edges, {[], world}, fn edge, {acc, world} ->
-          seated = nudge_label(edge, edge.lx, edge.ly, world, 0)
+          seated = seat_label(edge, world)
           {[seated | acc], add_label(world, seated)}
         end)
 
       Enum.reverse(rev)
-    else
-      Enum.map(edges, fn edge -> %{edge | ly: max(edge.ly, 12)} end)
     end
   end
 
-  defp track_point_from_pairs(pts) do
-    case best_track_seg(pts, nil, -1, nil, -1) do
+  defp seat_label(edge, world) do
+    {x, y} = label_anchor(edge)
+    nudge_label(edge, x, y, world, 0)
+  end
+
+  # The label sits on this edge's own track, beside the stroke, not on
+  # the midpoint where another edge crosses.
+  defp label_anchor(%{d: d, lx: lx, ly: ly}) do
+    if String.contains?(d, " C "), do: {lx, ly}, else: track_point(d)
+  end
+
+  defp track_point(d) do
+    d |> path_pairs() |> track_point_from_points()
+  end
+
+  defp track_point_from_points(pts) do
+    case best_track_segment(pts, nil, -1, nil, -1) do
       {{x, y1}, {x, y2}} ->
         {x + 8, div(y1 + y2, 2)}
 
@@ -1306,37 +1341,30 @@ defmodule MuroVisor.Draw do
         {div(x1 + x2, 2), min(y1, y2) - 10}
 
       nil ->
-        midpoint_from_pairs(pts)
+        points_midpoint(pts)
     end
   end
 
-  defp best_track_seg([a, b | rest], best_v, best_vl, best_any, best_al) do
+  defp best_track_segment([a, b | rest], best_v, v_len, best_any, any_len) do
     if a == b do
-      best_track_seg([b | rest], best_v, best_vl, best_any, best_al)
+      best_track_segment([b | rest], best_v, v_len, best_any, any_len)
     else
-      len = manhattan(a, b)
-      {best_any, best_al} = if len > best_al, do: {{a, b}, len}, else: {best_any, best_al}
+      dist = manhattan(a, b)
+      {ax, _} = a
+      {bx, _} = b
 
-      {best_v, best_vl} =
-        if elem(a, 0) == elem(b, 0) and len > best_vl do
-          {{a, b}, len}
-        else
-          {best_v, best_vl}
-        end
+      {best_v, v_len} =
+        if ax == bx and dist > v_len, do: {{a, b}, dist}, else: {best_v, v_len}
 
-      best_track_seg([b | rest], best_v, best_vl, best_any, best_al)
+      {best_any, any_len} =
+        if dist > any_len, do: {{a, b}, dist}, else: {best_any, any_len}
+
+      best_track_segment([b | rest], best_v, v_len, best_any, any_len)
     end
   end
 
-  defp best_track_seg(_tail, best_v, _best_vl, best_any, _best_al), do: best_v || best_any
-
-  defp midpoint_from_pairs([]), do: {0, 0}
-  defp midpoint_from_pairs([p]), do: p
-
-  defp midpoint_from_pairs(pts) do
-    segs = Enum.zip(pts, tl(pts))
-    total = Enum.reduce(segs, 0, fn {a, b}, n -> n + manhattan(a, b) end)
-    walk_mid(segs, div(total, 2))
+  defp best_track_segment(_pts, best_v, _v_len, best_any, _any_len) do
+    best_v || best_any
   end
 
   defp nudge_label(edge, x, y, _world, n) when n > 48 do
@@ -1439,21 +1467,15 @@ defmodule MuroVisor.Draw do
     {dx * ring * 8, dy * ring * 8}
   end
 
-  defp path_midpoint(d) do
-    pts = path_pairs(d)
+  defp path_midpoint(d), do: d |> path_pairs() |> points_midpoint()
 
-    case pts do
-      [] ->
-        {0, 0}
+  defp points_midpoint([]), do: {0, 0}
+  defp points_midpoint([p]), do: p
 
-      [p] ->
-        p
-
-      _ ->
-        segs = Enum.zip(pts, tl(pts))
-        total = Enum.reduce(segs, 0, fn {a, b}, n -> n + manhattan(a, b) end)
-        walk_mid(segs, div(total, 2))
-    end
+  defp points_midpoint(pts) do
+    segs = Enum.zip(pts, tl(pts))
+    total = Enum.reduce(segs, 0, fn {a, b}, n -> n + manhattan(a, b) end)
+    walk_mid(segs, div(total, 2))
   end
 
   defp walk_mid([], {x, y}), do: {x, y}
@@ -1492,9 +1514,8 @@ defmodule MuroVisor.Draw do
 
   defp lift(picture) do
     pad = prof(:pad, @pad)
-    clusters = Map.get(picture, :clusters, [])
 
-    case picture_extents(picture.nodes, picture.edges, clusters) do
+    case picture_bbox(picture.nodes, picture.edges, Map.get(picture, :clusters, [])) do
       nil ->
         Map.merge(picture, %{width: pad * 2, height: pad * 2})
 
@@ -1516,55 +1537,74 @@ defmodule MuroVisor.Draw do
     end
   end
 
-  defp picture_extents(nodes, edges, clusters) do
-    acc =
+  defp picture_bbox(nodes, edges, clusters) do
+    bbox =
       Enum.reduce(nodes, nil, fn n, acc ->
-        acc |> add_point(n.x, n.y) |> add_point(n.x + n.w, n.y + n.h)
+        acc |> extend_bbox(n.x, n.y) |> extend_bbox(n.x + n.w, n.y + n.h)
       end)
 
-    acc =
-      Enum.reduce(edges, acc, fn edge, acc ->
+    bbox =
+      Enum.reduce(edges, bbox, fn edge, acc ->
         box = label_box(edge)
 
         acc =
           acc
-          |> add_path_extents(edge.d)
-          |> add_point(box.x, box.y)
-          |> add_point(box.x + box.w, box.y + box.h)
+          |> extend_path_bbox(edge.d)
+          |> extend_bbox(box.x, box.y)
+          |> extend_bbox(box.x + box.w, box.y + box.h)
 
         if Map.has_key?(edge, :bw) do
-          acc |> add_point(edge.bx, edge.by) |> add_point(edge.bx + edge.bw, edge.by + edge.bh)
+          acc
+          |> extend_bbox(edge.bx, edge.by)
+          |> extend_bbox(edge.bx + edge.bw, edge.by + edge.bh)
         else
           acc
         end
       end)
 
-    Enum.reduce(clusters, acc, fn cluster, acc ->
-      acc
-      |> add_point(cluster.x, cluster.y)
-      |> add_point(cluster.x + cluster.w, cluster.y + cluster.h)
+    Enum.reduce(clusters, bbox, fn c, acc ->
+      acc |> extend_bbox(c.x, c.y) |> extend_bbox(c.x + c.w, c.y + c.h)
     end)
   end
 
-  defp add_point(nil, x, y), do: {x, y, x, y}
+  defp extend_bbox(nil, x, y), do: {x, y, x, y}
 
-  defp add_point({min_x, min_y, max_x, max_y}, x, y) do
+  defp extend_bbox({min_x, min_y, max_x, max_y}, x, y) do
     {min(min_x, x), min(min_y, y), max(max_x, x), max(max_y, y)}
   end
 
-  defp add_path_extents(acc, <<>>), do: acc
+  defp extend_path_bbox(acc, <<>>), do: acc
 
-  defp add_path_extents(acc, bin) do
+  defp extend_path_bbox(acc, bin) do
     case next_int(bin) do
       {:ok, x, rest1} ->
         case next_int(rest1) do
-          {:ok, y, rest2} -> add_path_extents(add_point(acc, x, y), rest2)
-          :done -> acc
+          {:ok, y, rest2} -> extend_path_bbox(extend_bbox(acc, x, y), rest2)
+          :eof -> acc
         end
 
-      :done ->
+      :eof ->
         acc
     end
+  end
+
+  defp extent_points(nodes, edges) do
+    Enum.flat_map(nodes, fn n ->
+      [{n.x, n.y}, {n.x + n.w, n.y + n.h}]
+    end) ++ Enum.flat_map(edges, &edge_points/1)
+  end
+
+  defp edge_points(edge) do
+    box = label_box(edge)
+
+    badge =
+      if Map.has_key?(edge, :bw) do
+        [{edge.bx, edge.by}, {edge.bx + edge.bw, edge.by + edge.bh}]
+      else
+        []
+      end
+
+    path_pairs(edge.d) ++ [{box.x, box.y}, {box.x + box.w, box.y + box.h}] ++ badge
   end
 
   defp reseat_meeting(picture) do
@@ -1709,12 +1749,11 @@ defmodule MuroVisor.Draw do
   end
 
   defp pad_meeting(picture, margin) do
-    {min_x, min_y, max_x, max_y} =
-      case picture_extents(picture.nodes, picture.edges, []) do
-        nil -> {0, 0, margin, margin}
-        extents -> extents
-      end
-
+    pts = extent_points(picture.nodes, picture.edges)
+    min_x = pts |> Enum.map(&elem(&1, 0)) |> Enum.min(fn -> 0 end)
+    min_y = pts |> Enum.map(&elem(&1, 1)) |> Enum.min(fn -> 0 end)
+    max_x = pts |> Enum.map(&elem(&1, 0)) |> Enum.max(fn -> margin end)
+    max_y = pts |> Enum.map(&elem(&1, 1)) |> Enum.max(fn -> margin end)
     dx = max(0, margin - min_x)
     dy = max(0, margin - min_y)
     nodes = Enum.map(picture.nodes, &shift_node(&1, dx, dy))
@@ -1911,8 +1950,6 @@ defmodule MuroVisor.Draw do
 
   defp shift_node(node, dx, dy), do: %{node | x: node.x + dx, y: node.y + dy}
 
-  defp shift_edge(edge, 0, 0), do: edge
-
   defp shift_edge(edge, dx, dy) do
     edge = %{edge | d: shift_path(edge.d, dx, dy), lx: edge.lx + dx, ly: edge.ly + dy}
 
@@ -1938,79 +1975,144 @@ defmodule MuroVisor.Draw do
 
   def shift_path(d, dx, dy) when is_binary(d) do
     d
-    |> shift_path_bin(dx, dy, :x, [])
+    |> scan_shift(dx, dy, :x, [])
     |> Enum.reverse()
     |> IO.iodata_to_binary()
   end
 
-  defp shift_path_bin(<<>>, _dx, _dy, _axis, acc), do: acc
+  defp scan_shift(<<>>, _dx, _dy, _axis, acc), do: acc
 
-  defp shift_path_bin(<<c, rest::binary>>, dx, dy, axis, acc) when c in ?0..?9 do
-    {:ok, n, tail} = parse_uint(rest, c - ?0, 1)
+  defp scan_shift(<<" L ", rest::binary>>, dx, dy, axis, acc) do
+    scan_shift(rest, dx, dy, axis, [" L " | acc])
+  end
+
+  defp scan_shift(<<" M ", rest::binary>>, dx, dy, axis, acc) do
+    scan_shift(rest, dx, dy, axis, [" M " | acc])
+  end
+
+  defp scan_shift(<<" C ", rest::binary>>, dx, dy, axis, acc) do
+    scan_shift(rest, dx, dy, axis, [" C " | acc])
+  end
+
+  defp scan_shift(<<"M ", rest::binary>>, dx, dy, axis, acc) do
+    scan_shift(rest, dx, dy, axis, ["M " | acc])
+  end
+
+  defp scan_shift(<<?-, c, rest::binary>>, dx, dy, axis, acc) when c in ?0..?9 do
+    {:ok, n, rest2} = read_int(rest, c - ?0, -1)
     {add, next_axis} = if axis == :x, do: {dx, :y}, else: {dy, :x}
-    shift_path_bin(tail, dx, dy, next_axis, [Integer.to_string(n + add) | acc])
+    scan_shift(rest2, dx, dy, next_axis, [Integer.to_string(n + add) | acc])
   end
 
-  defp shift_path_bin(<<?-, c, rest::binary>>, dx, dy, axis, acc) when c in ?0..?9 do
-    {:ok, n, tail} = parse_uint(rest, c - ?0, -1)
+  defp scan_shift(<<c, rest::binary>>, dx, dy, axis, acc) when c in ?0..?9 do
+    {:ok, n, rest2} = read_int(rest, c - ?0, 1)
     {add, next_axis} = if axis == :x, do: {dx, :y}, else: {dy, :x}
-    shift_path_bin(tail, dx, dy, next_axis, [Integer.to_string(n + add) | acc])
+    scan_shift(rest2, dx, dy, next_axis, [Integer.to_string(n + add) | acc])
   end
 
-  defp shift_path_bin(<<" L ", rest::binary>>, dx, dy, axis, acc) do
-    shift_path_bin(rest, dx, dy, axis, [" L " | acc])
-  end
-
-  defp shift_path_bin(<<"M ", rest::binary>>, dx, dy, axis, acc) do
-    shift_path_bin(rest, dx, dy, axis, ["M " | acc])
-  end
-
-  defp shift_path_bin(<<" C ", rest::binary>>, dx, dy, axis, acc) do
-    shift_path_bin(rest, dx, dy, axis, [" C " | acc])
-  end
-
-  defp shift_path_bin(<<" ", rest::binary>>, dx, dy, axis, acc) do
-    shift_path_bin(rest, dx, dy, axis, [" " | acc])
-  end
-
-  defp shift_path_bin(<<c, rest::binary>>, dx, dy, axis, acc) do
-    shift_path_bin(rest, dx, dy, axis, [c | acc])
+  defp scan_shift(<<c, rest::binary>>, dx, dy, axis, acc) do
+    scan_shift(rest, dx, dy, axis, [c | acc])
   end
 
   @doc false
-  def path_pairs(d) when is_binary(d), do: parse_path_pairs(d, [])
+  def path_endpoints(d) when is_binary(d) do
+    case next_int(d) do
+      {:ok, x1, rest1} ->
+        case next_int(rest1) do
+          {:ok, y1, _rest2} ->
+            case last_pair(d, byte_size(d) - 1) do
+              {:ok, last} -> {{x1, y1}, last}
+              :eof -> {{x1, y1}, {x1, y1}}
+            end
 
-  defp parse_path_pairs(<<>>, acc), do: Enum.reverse(acc)
+          :eof ->
+            nil
+        end
 
-  defp parse_path_pairs(bin, acc) do
+      :eof ->
+        nil
+    end
+  end
+
+  defp last_pair(bin, pos) do
+    case prev_int(bin, pos) do
+      {:ok, y, pos1} ->
+        case prev_int(bin, pos1) do
+          {:ok, x, _pos2} -> {:ok, {x, y}}
+          :eof -> :eof
+        end
+
+      :eof ->
+        :eof
+    end
+  end
+
+  defp prev_int(_bin, pos) when pos < 0, do: :eof
+
+  defp prev_int(bin, pos) do
+    c = :binary.at(bin, pos)
+
+    if c in ?0..?9 do
+      read_prev_int(bin, pos - 1, c - ?0, 10)
+    else
+      prev_int(bin, pos - 1)
+    end
+  end
+
+  defp read_prev_int(_bin, pos, acc, _mult) when pos < 0, do: {:ok, acc, -1}
+
+  defp read_prev_int(bin, pos, acc, mult) do
+    c = :binary.at(bin, pos)
+
+    cond do
+      c in ?0..?9 ->
+        read_prev_int(bin, pos - 1, acc + (c - ?0) * mult, mult * 10)
+
+      c == ?- ->
+        {:ok, -acc, pos - 1}
+
+      true ->
+        {:ok, acc, pos}
+    end
+  end
+
+  @doc false
+  def path_pairs(d) when is_binary(d) do
+    scan_pairs(d, [])
+  end
+
+  defp scan_pairs(<<>>, acc), do: Enum.reverse(acc)
+
+  defp scan_pairs(bin, acc) do
     case next_int(bin) do
       {:ok, x, rest1} ->
         case next_int(rest1) do
-          {:ok, y, rest2} -> parse_path_pairs(rest2, [{x, y} | acc])
-          :done -> Enum.reverse(acc)
+          {:ok, y, rest2} -> scan_pairs(rest2, [{x, y} | acc])
+          :eof -> Enum.reverse(acc)
         end
 
-      :done ->
+      :eof ->
         Enum.reverse(acc)
     end
   end
 
-  defp next_int(<<c, rest::binary>>) when c in ?0..?9 do
-    parse_uint(rest, c - ?0, 1)
-  end
+  defp next_int(<<>>), do: :eof
 
   defp next_int(<<?-, c, rest::binary>>) when c in ?0..?9 do
-    parse_uint(rest, c - ?0, -1)
+    read_int(rest, c - ?0, -1)
+  end
+
+  defp next_int(<<c, rest::binary>>) when c in ?0..?9 do
+    read_int(rest, c - ?0, 1)
   end
 
   defp next_int(<<_, rest::binary>>), do: next_int(rest)
-  defp next_int(<<>>), do: :done
 
-  defp parse_uint(<<c, rest::binary>>, acc, sign) when c in ?0..?9 do
-    parse_uint(rest, acc * 10 + (c - ?0), sign)
+  defp read_int(<<c, rest::binary>>, acc, sign) when c in ?0..?9 do
+    read_int(rest, acc * 10 + (c - ?0), sign)
   end
 
-  defp parse_uint(rest, acc, sign), do: {:ok, acc * sign, rest}
+  defp read_int(rest, acc, sign), do: {:ok, acc * sign, rest}
 
   defp text_w(text), do: max(String.length(to_string(text)), 1) * @char
 

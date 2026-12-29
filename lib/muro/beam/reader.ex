@@ -35,6 +35,8 @@ defmodule Muro.Beam.Reader do
                            {:is_integer, 1},
                            {:is_atom, 1},
                            {:is_boolean, 1},
+                           {:is_pid, 1},
+                           {:is_reference, 1},
                            {:is_tuple, 1},
                            {:is_list, 1},
                            {:is_map, 1},
@@ -69,9 +71,7 @@ defmodule Muro.Beam.Reader do
                           ])
 
   @unsupported_callbacks [
-    {:handle_info, 2},
     {:handle_continue, 2},
-    {:terminate, 2},
     {:format_status, 1},
     {:format_status, 2}
   ]
@@ -203,10 +203,22 @@ defmodule Muro.Beam.Reader do
     with :ok <- refuse_unsupported_callbacks(mod, funs),
          {:ok, init_fn} <- fetch_init(mod, funs, module_file),
          {:ok, call_fn, cast_fn} <- fetch_handlers(mod, funs, module_file),
+         {:ok, info_fn} <- fetch_info(funs),
+         {:ok, term_fn} <- fetch_terminate(funs),
          {:ok, cc_fn, default_cc_fn, cc_exported?} <-
            fetch_code_change(funs, exports, module_file),
          {:ok, validated} <-
-           validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
+           validate_module_graph(
+             mod,
+             funs,
+             init_fn,
+             call_fn,
+             cast_fn,
+             info_fn,
+             term_fn,
+             cc_fn,
+             default_cc_fn
+           ) do
       {:ok,
        %{
          module: mod,
@@ -217,6 +229,8 @@ defmodule Muro.Beam.Reader do
          init: validated.init,
          handle_call: validated.handle_call,
          handle_cast: validated.handle_cast,
+         handle_info: validated.handle_info,
+         terminate: validated.terminate,
          code_change: validated.code_change,
          default_code_change: validated.default_code_change,
          code_change_exported?: cc_exported?,
@@ -311,7 +325,7 @@ defmodule Muro.Beam.Reader do
               mod,
               name,
               arity,
-              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, handle_cast/2, and code_change/3 are supported)"
+              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, and code_change/3 are supported)"
             )}}
 
         _ ->
@@ -356,6 +370,20 @@ defmodule Muro.Beam.Reader do
       empty_call = empty_handler(:handle_call, 3, module_file)
       empty_cast = empty_handler(:handle_cast, 2, module_file)
       {:ok, call_fn || empty_call, cast_fn || empty_cast}
+    end
+  end
+
+  defp fetch_info(funs) do
+    case Map.get(funs, {:handle_info, 2}) do
+      %{boilerplate?: false} = entry -> {:ok, entry}
+      _ -> {:ok, nil}
+    end
+  end
+
+  defp fetch_terminate(funs) do
+    case Map.get(funs, {:terminate, 2}) do
+      %{boilerplate?: false} = entry -> {:ok, entry}
+      _ -> {:ok, nil}
     end
   end
 
@@ -406,7 +434,17 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
+  defp validate_module_graph(
+         mod,
+         funs,
+         init_fn,
+         call_fn,
+         cast_fn,
+         info_fn,
+         term_fn,
+         cc_fn,
+         default_cc_fn
+       ) do
     local_keys =
       funs
       |> Enum.reject(fn {_k, v} -> v.boilerplate? end)
@@ -415,6 +453,10 @@ defmodule Muro.Beam.Reader do
     with {:ok, init_v, calls1} <- validate_function(mod, init_fn, :init, local_keys),
          {:ok, call_v, calls2} <- validate_function(mod, call_fn, :handle_call, local_keys),
          {:ok, cast_v, calls3} <- validate_function(mod, cast_fn, :handle_cast, local_keys),
+         {:ok, info_v, calls_info} <-
+           validate_optional_function(mod, info_fn, :handle_info, local_keys),
+         {:ok, term_v, calls_term} <-
+           validate_optional_function(mod, term_fn, :terminate, local_keys),
          {:ok, cc_v, calls4} <- validate_optional_function(mod, cc_fn, :code_change, local_keys),
          {:ok, default_cc_v, calls5} <-
            validate_optional_function(mod, default_cc_fn, :code_change, local_keys),
@@ -422,12 +464,15 @@ defmodule Muro.Beam.Reader do
            calls1
            |> MapSet.union(calls2)
            |> MapSet.union(calls3)
+           |> MapSet.union(calls_info)
+           |> MapSet.union(calls_term)
            |> MapSet.union(calls4)
            |> MapSet.union(calls5),
          {:ok, helpers_map} <- validate_helpers(mod, initial_work, MapSet.new(), %{}, local_keys),
          :ok <- validate_callback_return(mod, init_v, :init, helpers_map),
          :ok <- validate_callback_return(mod, call_v, :handle_call, helpers_map),
          :ok <- validate_callback_return(mod, cast_v, :handle_cast, helpers_map),
+         :ok <- validate_optional_callback_return(mod, info_v, :handle_info, helpers_map),
          :ok <- validate_optional_callback_return(mod, cc_v, :code_change, helpers_map),
          :ok <- validate_optional_callback_return(mod, default_cc_v, :code_change, helpers_map) do
       helpers =
@@ -440,6 +485,8 @@ defmodule Muro.Beam.Reader do
          init: init_v,
          handle_call: call_v,
          handle_cast: cast_v,
+         handle_info: info_v,
+         terminate: term_v,
          code_change: cc_v,
          default_code_change: default_cc_v,
          helpers: helpers
@@ -514,6 +561,7 @@ defmodule Muro.Beam.Reader do
        line: entry.line,
        col: entry.col,
        params: params,
+       uses_from?: false,
        clauses: []
      }, MapSet.new()}
   end
@@ -544,16 +592,6 @@ defmodule Muro.Beam.Reader do
         local_keys: local_keys
       }
 
-      kept_params =
-        case role do
-          :handle_call ->
-            [p0, _p1, p2] = fun_var_names
-            [p0, p2]
-
-          _ ->
-            fun_var_names
-        end
-
       raw_clauses
       |> Enum.with_index(1)
       |> Enum.reduce_while({:ok, {[], MapSet.new()}}, fn {raw_clause, idx}, {:ok, {acc, calls}} ->
@@ -567,6 +605,28 @@ defmodule Muro.Beam.Reader do
       end)
       |> case do
         {:ok, {clauses_v, calls}} ->
+          uses_from? = role == :handle_call and Enum.any?(clauses_v, & &1.uses_from?)
+
+          kept_params =
+            case role do
+              :handle_call when not uses_from? ->
+                [p0, _p1, p2] = fun_var_names
+                [p0, p2]
+
+              _ ->
+                fun_var_names
+            end
+
+          final_clauses =
+            if role == :handle_call and not uses_from? do
+              Enum.map(clauses_v, fn c ->
+                [req_pat, _from_pat, state_pat] = c.patterns
+                c |> Map.put(:patterns, [req_pat, state_pat]) |> Map.delete(:uses_from?)
+              end)
+            else
+              Enum.map(clauses_v, &Map.delete(&1, :uses_from?))
+            end
+
           {:ok,
            %{
              name: entry.name,
@@ -575,7 +635,8 @@ defmodule Muro.Beam.Reader do
              line: entry.line,
              col: entry.col,
              params: kept_params,
-             clauses: clauses_v
+             uses_from?: uses_from?,
+             clauses: final_clauses
            }, calls}
 
         {:error, _} = err ->
@@ -665,35 +726,42 @@ defmodule Muro.Beam.Reader do
   defp validate_fun_clause(raw, idx, role, fun_var_names, ctx) do
     c_ctx = %{ctx | loc: raw.loc}
 
-    with :ok <- check_from_arg(role, fun_var_names, raw.pats, raw.guard, raw.body, c_ctx),
-         {:ok, pats_v} <- validate_patterns(raw.pats, c_ctx),
-         {:ok, guard_v} <- validate_guard(raw.guard, c_ctx),
-         {:ok, body_v, calls} <- validate_expr(raw.body, c_ctx, 1) do
-      kept_pats =
-        case role do
-          :handle_call ->
-            [req_pat, _from_pat, state_pat] = pats_v
-            [req_pat, state_pat]
-
-          _ ->
-            pats_v
-        end
-
+    with {:ok, pats1, guard1, body1, uses_from?} <-
+           check_and_rewrite_from_arg(
+             role,
+             fun_var_names,
+             raw.pats,
+             raw.guard,
+             raw.body,
+             c_ctx
+           ),
+         {:ok, pats_v} <- validate_patterns(pats1, c_ctx),
+         {:ok, guard_v} <- validate_guard(guard1, c_ctx),
+         {:ok, body_v, calls} <- validate_expr(body1, c_ctx, 1) do
       {:ok,
        %{
          index: idx,
          file: raw.loc.file,
          line: raw.loc.line,
          col: raw.loc.col,
-         patterns: kept_pats,
+         patterns: pats_v,
          guard: guard_v,
-         body: body_v
+         body: body_v,
+         uses_from?: uses_from?
        }, calls}
     end
   end
 
-  # The From argument of handle_call/3 may only be an unused variable.
-  defp check_from_arg(
+  # The From argument of handle_call/3 has OTP shape `{CallerPid, Tag}`.
+  # We model only the caller PID (`CallerPid`), obtained via:
+  #   - unused variable (`_From`)
+  #   - head destructuring `{PidPat, _UnusedTag}` (optionally aliased)
+  #   - body destructuring `{PidPat, _UnusedTag} = From` or `case From of ... end`
+  #   - `element(1, From)` / `elem(from, 0)`
+  # Any use of the reply tag, `gen_server:reply(From, ...)`, returning or storing
+  # `From` directly, inspecting `From` in a guard (other than `element(1, From)`),
+  # or non-2-tuple destructuring of `From` is refused.
+  defp check_and_rewrite_from_arg(
          :handle_call,
          [_p0, fun_from_var, _p2],
          [req_pat, from_pat, state_pat],
@@ -701,55 +769,707 @@ defmodule Muro.Beam.Reader do
          body,
          ctx
        ) do
-    if :cerl.type(from_pat) != :var or :cerl.is_c_fname(from_pat) do
-      floc = loc_from_ann(:cerl.get_ann(from_pat), ctx.loc)
+    caller_pid_var = :"$muro_from_pid"
 
-      {:error,
-       refusal(ctx, floc, "destructuring From argument in handle_call/3 is not supported")}
-    else
-      from_var = :cerl.var_name(from_pat)
-      other_pat_vars = collect_cerl_pat_vars([req_pat, state_pat])
+    case classify_from_pat(from_pat) do
+      {:var, from_var} ->
+        other_pat_vars = collect_cerl_pat_vars([req_pat, state_pat])
 
-      if MapSet.member?(other_pat_vars, from_var) do
+        if MapSet.member?(other_pat_vars, from_var) do
+          floc = loc_from_ann(:cerl.get_ann(from_pat), ctx.loc)
+
+          {:error,
+           refusal(
+             ctx,
+             floc,
+             "use of From argument (#{format_var_name(from_var)}) in handle_call/3 is not supported"
+           )}
+        else
+          from_vars =
+            if fun_from_var != from_var and not MapSet.member?(other_pat_vars, fun_from_var) do
+              MapSet.new([from_var, fun_from_var])
+            else
+              MapSet.new([from_var])
+            end
+
+          display =
+            if is_atom(from_var),
+              do: format_var_name(from_var),
+              else: format_var_name(fun_from_var)
+
+          with {:ok, guard1, g_used?} <-
+                 rewrite_from_uses(guard, from_vars, caller_pid_var, display, ctx, :guard),
+               {:ok, body1, b_used?} <-
+                 rewrite_from_uses(body, from_vars, caller_pid_var, display, ctx, :body) do
+            used? = g_used? or b_used?
+
+            new_from_pat =
+              if used? do
+                :cerl.ann_c_var(:cerl.get_ann(from_pat), caller_pid_var)
+              else
+                from_pat
+              end
+
+            {:ok, [req_pat, new_from_pat, state_pat], guard1, body1, used?}
+          end
+        end
+
+      {:pair, alias_var_opt, pid_pat, tag_pat} ->
+        if :cerl.type(tag_pat) != :var or :cerl.is_c_fname(tag_pat) do
+          floc = loc_from_ann(:cerl.get_ann(tag_pat), ctx.loc)
+
+          {:error,
+           refusal(ctx, floc, "destructuring From argument in handle_call/3 is not supported")}
+        else
+          tag_var = :cerl.var_name(tag_pat)
+          other_pat_vars = collect_cerl_pat_vars([req_pat, pid_pat, state_pat])
+
+          cond do
+            MapSet.member?(other_pat_vars, tag_var) ->
+              floc = loc_from_ann(:cerl.get_ann(tag_pat), ctx.loc)
+
+              {:error,
+               refusal(
+                 ctx,
+                 floc,
+                 "use of From argument (#{format_var_name(tag_var)}) in handle_call/3 is not supported"
+               )}
+
+            (use =
+               find_free_var_use(guard, MapSet.new([tag_var]), ctx.loc) ||
+                 find_free_var_use(body, MapSet.new([tag_var]), ctx.loc)) != nil ->
+              {:found, _, use_loc} = use
+
+              {:error,
+               refusal(
+                 ctx,
+                 use_loc,
+                 "use of From argument (#{format_var_name(tag_var)}) in handle_call/3 is not supported"
+               )}
+
+            true ->
+              alias_vars =
+                case alias_var_opt do
+                  nil -> MapSet.new()
+                  av -> MapSet.new([av])
+                end
+
+              from_vars =
+                alias_vars
+                |> then(fn set ->
+                  if MapSet.member?(other_pat_vars, fun_from_var),
+                    do: set,
+                    else: MapSet.put(set, fun_from_var)
+                end)
+                |> MapSet.difference(other_pat_vars)
+
+              display =
+                case alias_var_opt do
+                  av when is_atom(av) and not is_nil(av) -> format_var_name(av)
+                  _ -> format_var_name(fun_from_var)
+                end
+
+              with {:ok, guard1, g_used?} <-
+                     rewrite_from_uses(guard, from_vars, caller_pid_var, display, ctx, :guard),
+                   {:ok, body1, b_used?} <-
+                     rewrite_from_uses(body, from_vars, caller_pid_var, display, ctx, :body) do
+                new_from_pat =
+                  if g_used? or b_used? do
+                    :cerl.ann_c_alias(
+                      :cerl.get_ann(from_pat),
+                      :cerl.ann_c_var(:cerl.get_ann(from_pat), caller_pid_var),
+                      pid_pat
+                    )
+                  else
+                    pid_pat
+                  end
+
+                {:ok, [req_pat, new_from_pat, state_pat], guard1, body1, true}
+              end
+          end
+        end
+
+      :invalid ->
         floc = loc_from_ann(:cerl.get_ann(from_pat), ctx.loc)
 
         {:error,
-         refusal(
-           ctx,
-           floc,
-           "use of From argument (#{format_var_name(from_var)}) in handle_call/3 is not supported"
-         )}
-      else
-        forbidden =
-          if fun_from_var != from_var and not MapSet.member?(other_pat_vars, fun_from_var) do
-            MapSet.new([from_var, fun_from_var])
-          else
-            MapSet.new([from_var])
+         refusal(ctx, floc, "destructuring From argument in handle_call/3 is not supported")}
+    end
+  end
+
+  defp check_and_rewrite_from_arg(_role, _fun_vars, pats, guard, body, _ctx) do
+    {:ok, pats, guard, body, false}
+  end
+
+  defp classify_from_pat(pat) do
+    case :cerl.type(pat) do
+      :var ->
+        if :cerl.is_c_fname(pat), do: :invalid, else: {:var, :cerl.var_name(pat)}
+
+      :tuple ->
+        case :cerl.tuple_es(pat) do
+          [pid_pat, tag_pat] -> {:pair, nil, pid_pat, tag_pat}
+          _ -> :invalid
+        end
+
+      :alias ->
+        v = :cerl.alias_var(pat)
+        inner = :cerl.alias_pat(pat)
+
+        if :cerl.type(v) == :var and not :cerl.is_c_fname(v) and :cerl.type(inner) == :tuple do
+          case :cerl.tuple_es(inner) do
+            [pid_pat, tag_pat] -> {:pair, :cerl.var_name(v), pid_pat, tag_pat}
+            _ -> :invalid
           end
+        else
+          :invalid
+        end
 
-        case find_free_var_use(guard, forbidden, ctx.loc) ||
-               find_free_var_use(body, forbidden, ctx.loc) do
-          nil ->
-            :ok
+      _ ->
+        :invalid
+    end
+  end
 
-          {:found, found_var, use_loc} ->
-            shown =
-              if found_var == fun_from_var and is_atom(from_var),
-                do: format_var_name(from_var),
-                else: format_var_name(found_var)
+  defp rewrite_from_uses(node, from_vars, caller_pid_var, display, ctx, mode) do
+    if MapSet.size(from_vars) == 0 do
+      {:ok, node, false}
+    else
+      loc = loc_from_ann(:cerl.get_ann(node), ctx.loc)
+      ctx = %{ctx | loc: loc}
+
+      case :cerl.type(node) do
+        :var ->
+          if not :cerl.is_c_fname(node) and MapSet.member?(from_vars, :cerl.var_name(node)) do
+            vname = :cerl.var_name(node)
+            shown = if is_atom(vname), do: format_var_name(vname), else: display
 
             {:error,
              refusal(
                ctx,
-               use_loc,
+               loc,
                "use of From argument (#{shown}) in handle_call/3 is not supported"
              )}
-        end
+          else
+            {:ok, node, false}
+          end
+
+        :literal ->
+          {:ok, node, false}
+
+        :call ->
+          if from_element1_call?(node, from_vars) do
+            {:ok, :cerl.ann_c_var(:cerl.get_ann(node), caller_pid_var), true}
+          else
+            with {:ok, mod1, u1} <-
+                   rewrite_from_uses(
+                     :cerl.call_module(node),
+                     from_vars,
+                     caller_pid_var,
+                     display,
+                     ctx,
+                     mode
+                   ),
+                 {:ok, name1, u2} <-
+                   rewrite_from_uses(
+                     :cerl.call_name(node),
+                     from_vars,
+                     caller_pid_var,
+                     display,
+                     ctx,
+                     mode
+                   ),
+                 {:ok, args1, u3} <-
+                   rewrite_from_list(
+                     :cerl.call_args(node),
+                     from_vars,
+                     caller_pid_var,
+                     display,
+                     ctx,
+                     mode
+                   ) do
+              {:ok, :cerl.update_c_call(node, mod1, name1, args1), u1 or u2 or u3}
+            end
+          end
+
+        :case ->
+          arg = :cerl.case_arg(node)
+
+          if mode == :body and :cerl.type(arg) == :var and not :cerl.is_c_fname(arg) and
+               MapSet.member?(from_vars, :cerl.var_name(arg)) do
+            rewrite_from_case(node, arg, from_vars, caller_pid_var, display, ctx)
+          else
+            with {:ok, arg1, u1} <-
+                   rewrite_from_uses(arg, from_vars, caller_pid_var, display, ctx, mode),
+                 {:ok, clauses1, u2} <-
+                   rewrite_normal_case_clauses(
+                     :cerl.case_clauses(node),
+                     from_vars,
+                     caller_pid_var,
+                     display,
+                     ctx,
+                     mode
+                   ) do
+              {:ok, :cerl.update_c_case(node, arg1, clauses1), u1 or u2}
+            end
+          end
+
+        :let ->
+          vars = :cerl.let_vars(node)
+          arg = :cerl.let_arg(node)
+          body = :cerl.let_body(node)
+
+          if length(vars) == 1 and :cerl.type(arg) == :var and not :cerl.is_c_fname(arg) and
+               MapSet.member?(from_vars, :cerl.var_name(arg)) do
+            alias_var = :cerl.var_name(hd(vars))
+            inner_from = MapSet.put(from_vars, alias_var)
+
+            with {:ok, body1, u} <-
+                   rewrite_from_uses(body, inner_from, caller_pid_var, display, ctx, mode) do
+              {:ok, body1, u}
+            end
+          else
+            bound = MapSet.new(Enum.map(vars, &:cerl.var_name/1))
+
+            with {:ok, arg1, u1} <-
+                   rewrite_from_uses(arg, from_vars, caller_pid_var, display, ctx, mode),
+                 {:ok, body1, u2} <-
+                   rewrite_from_uses(
+                     body,
+                     MapSet.difference(from_vars, bound),
+                     caller_pid_var,
+                     display,
+                     ctx,
+                     mode
+                   ) do
+              {:ok, :cerl.update_c_let(node, vars, arg1, body1), u1 or u2}
+            end
+          end
+
+        :seq ->
+          with {:ok, a1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.seq_arg(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, b1, u2} <-
+                 rewrite_from_uses(
+                   :cerl.seq_body(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_seq(node, a1, b1), u1 or u2}
+          end
+
+        :tuple ->
+          with {:ok, es1, u} <-
+                 rewrite_from_list(
+                   :cerl.tuple_es(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_tuple(node, es1), u}
+          end
+
+        :cons ->
+          with {:ok, h1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.cons_hd(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, t1, u2} <-
+                 rewrite_from_uses(
+                   :cerl.cons_tl(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_cons(node, h1, t1), u1 or u2}
+          end
+
+        :values ->
+          with {:ok, es1, u} <-
+                 rewrite_from_list(
+                   :cerl.values_es(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_values(node, es1), u}
+          end
+
+        :map ->
+          with {:ok, arg1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.map_arg(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, es1, u2} <-
+                 rewrite_from_list(
+                   :cerl.map_es(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_map(node, arg1, es1), u1 or u2}
+          end
+
+        :map_pair ->
+          with {:ok, k1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.map_pair_key(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, v1, u2} <-
+                 rewrite_from_uses(
+                   :cerl.map_pair_val(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_map_pair(node, :cerl.map_pair_op(node), k1, v1), u1 or u2}
+          end
+
+        :apply ->
+          with {:ok, op1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.apply_op(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, args1, u2} <-
+                 rewrite_from_list(
+                   :cerl.apply_args(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_apply(node, op1, args1), u1 or u2}
+          end
+
+        :primop ->
+          with {:ok, args1, u} <-
+                 rewrite_from_list(
+                   :cerl.primop_args(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_primop(node, :cerl.primop_name(node), args1), u}
+          end
+
+        :try ->
+          tvars = MapSet.new(Enum.map(:cerl.try_vars(node), &:cerl.var_name/1))
+          evars = MapSet.new(Enum.map(:cerl.try_evars(node), &:cerl.var_name/1))
+
+          with {:ok, arg1, u1} <-
+                 rewrite_from_uses(
+                   :cerl.try_arg(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, body1, u2} <-
+                 rewrite_from_uses(
+                   :cerl.try_body(node),
+                   MapSet.difference(from_vars, tvars),
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ),
+               {:ok, handler1, u3} <-
+                 rewrite_from_uses(
+                   :cerl.try_handler(node),
+                   MapSet.difference(from_vars, evars),
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok,
+             :cerl.update_c_try(
+               node,
+               arg1,
+               :cerl.try_vars(node),
+               body1,
+               :cerl.try_evars(node),
+               handler1
+             ), u1 or u2 or u3}
+          end
+
+        :fun ->
+          bound = MapSet.new(Enum.map(:cerl.fun_vars(node), &:cerl.var_name/1))
+
+          with {:ok, body1, u} <-
+                 rewrite_from_uses(
+                   :cerl.fun_body(node),
+                   MapSet.difference(from_vars, bound),
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_fun(node, :cerl.fun_vars(node), body1), u}
+          end
+
+        :letrec ->
+          with {:ok, defs1, u1} <-
+                 Enum.reduce_while(:cerl.letrec_defs(node), {:ok, [], false}, fn {fnm, fdef},
+                                                                                 {:ok, acc, u} ->
+                   case rewrite_from_uses(fdef, from_vars, caller_pid_var, display, ctx, mode) do
+                     {:ok, fdef1, uf} -> {:cont, {:ok, acc ++ [{fnm, fdef1}], u or uf}}
+                     err -> {:halt, err}
+                   end
+                 end),
+               {:ok, body1, u2} <-
+                 rewrite_from_uses(
+                   :cerl.letrec_body(node),
+                   from_vars,
+                   caller_pid_var,
+                   display,
+                   ctx,
+                   mode
+                 ) do
+            {:ok, :cerl.update_c_letrec(node, defs1, body1), u1 or u2}
+          end
+
+        _other ->
+          case find_free_var_use(node, from_vars, loc) do
+            nil ->
+              {:ok, node, false}
+
+            {:found, found_var, use_loc} ->
+              shown = if is_atom(found_var), do: format_var_name(found_var), else: display
+
+              {:error,
+               refusal(
+                 ctx,
+                 use_loc,
+                 "use of From argument (#{shown}) in handle_call/3 is not supported"
+               )}
+          end
       end
     end
   end
 
-  defp check_from_arg(_role, _fun_vars, _pats, _guard, _body, _ctx), do: :ok
+  defp rewrite_from_list(nodes, from_vars, caller_pid_var, display, ctx, mode) do
+    Enum.reduce_while(nodes, {:ok, [], false}, fn n, {:ok, acc, used?} ->
+      case rewrite_from_uses(n, from_vars, caller_pid_var, display, ctx, mode) do
+        {:ok, n1, u} -> {:cont, {:ok, acc ++ [n1], used? or u}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp rewrite_normal_case_clauses(clauses, from_vars, caller_pid_var, display, ctx, mode) do
+    Enum.reduce_while(clauses, {:ok, [], false}, fn c, {:ok, acc, used?} ->
+      cloc = loc_from_ann(:cerl.get_ann(c), ctx.loc)
+      c_ctx = %{ctx | loc: cloc}
+      bound = collect_cerl_pat_vars(:cerl.clause_pats(c))
+      inner = MapSet.difference(from_vars, bound)
+
+      with {:ok, g1, ug} <-
+             rewrite_from_uses(
+               :cerl.clause_guard(c),
+               inner,
+               caller_pid_var,
+               display,
+               c_ctx,
+               :guard
+             ),
+           {:ok, b1, ub} <-
+             rewrite_from_uses(:cerl.clause_body(c), inner, caller_pid_var, display, c_ctx, mode) do
+        {:cont,
+         {:ok, acc ++ [:cerl.update_c_clause(c, :cerl.clause_pats(c), g1, b1)], used? or ug or ub}}
+      else
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp rewrite_from_case(node, arg, from_vars, caller_pid_var, display, ctx) do
+    clauses = :cerl.case_clauses(node)
+
+    Enum.reduce_while(clauses, {:ok, []}, fn c, {:ok, acc} ->
+      cloc = loc_from_ann(:cerl.get_ann(c), ctx.loc)
+      c_ctx = %{ctx | loc: cloc}
+      pats = :cerl.clause_pats(c)
+      guard = :cerl.clause_guard(c)
+      body = :cerl.clause_body(c)
+
+      cond do
+        compiler_generated?(:cerl.get_ann(c)) and literal_atom?(guard, true) and
+            match?({:ok, _}, match_fail_tag(body)) ->
+          {:cont, {:ok, acc ++ [c]}}
+
+        length(pats) == 1 ->
+          [p] = pats
+
+          case classify_from_pat(p) do
+            {:pair, alias_var_opt, pid_pat, tag_pat} ->
+              if :cerl.type(tag_pat) != :var or :cerl.is_c_fname(tag_pat) do
+                floc = loc_from_ann(:cerl.get_ann(tag_pat), cloc)
+
+                {:halt,
+                 {:error,
+                  refusal(
+                    c_ctx,
+                    floc,
+                    "destructuring From argument in handle_call/3 is not supported"
+                  )}}
+              else
+                tag_var = :cerl.var_name(tag_pat)
+                pid_vars = collect_cerl_pat_vars([pid_pat])
+
+                cond do
+                  MapSet.member?(pid_vars, tag_var) ->
+                    floc = loc_from_ann(:cerl.get_ann(tag_pat), cloc)
+
+                    {:halt,
+                     {:error,
+                      refusal(
+                        c_ctx,
+                        floc,
+                        "use of From argument (#{format_var_name(tag_var)}) in handle_call/3 is not supported"
+                      )}}
+
+                  (use =
+                     find_free_var_use(guard, MapSet.new([tag_var]), cloc) ||
+                       find_free_var_use(body, MapSet.new([tag_var]), cloc)) != nil ->
+                    {:found, _, use_loc} = use
+
+                    {:halt,
+                     {:error,
+                      refusal(
+                        c_ctx,
+                        use_loc,
+                        "use of From argument (#{format_var_name(tag_var)}) in handle_call/3 is not supported"
+                      )}}
+
+                  true ->
+                    inner_from =
+                      from_vars
+                      |> then(fn set ->
+                        if alias_var_opt, do: MapSet.put(set, alias_var_opt), else: set
+                      end)
+                      |> MapSet.difference(pid_vars)
+
+                    with {:ok, g1, _} <-
+                           rewrite_from_uses(
+                             guard,
+                             inner_from,
+                             caller_pid_var,
+                             display,
+                             c_ctx,
+                             :guard
+                           ),
+                         {:ok, b1, _} <-
+                           rewrite_from_uses(
+                             body,
+                             inner_from,
+                             caller_pid_var,
+                             display,
+                             c_ctx,
+                             :body
+                           ) do
+                      {:cont, {:ok, acc ++ [:cerl.update_c_clause(c, [pid_pat], g1, b1)]}}
+                    else
+                      err -> {:halt, err}
+                    end
+                end
+              end
+
+            {:var, vname} ->
+              inner_from = MapSet.put(from_vars, vname)
+              v_disp = if is_atom(vname), do: format_var_name(vname), else: display
+
+              with {:ok, g1, _} <-
+                     rewrite_from_uses(guard, inner_from, caller_pid_var, v_disp, c_ctx, :guard),
+                   {:ok, b1, _} <-
+                     rewrite_from_uses(body, inner_from, caller_pid_var, v_disp, c_ctx, :body) do
+                {:cont, {:ok, acc ++ [:cerl.update_c_clause(c, [p], g1, b1)]}}
+              else
+                err -> {:halt, err}
+              end
+
+            :invalid ->
+              floc = loc_from_ann(:cerl.get_ann(p), cloc)
+
+              {:halt,
+               {:error,
+                refusal(
+                  c_ctx,
+                  floc,
+                  "destructuring From argument in handle_call/3 is not supported"
+                )}}
+          end
+
+        true ->
+          {:halt,
+           {:error,
+            refusal(c_ctx, cloc, "destructuring From argument in handle_call/3 is not supported")}}
+      end
+    end)
+    |> case do
+      {:ok, new_clauses} ->
+        new_arg = :cerl.ann_c_var(:cerl.get_ann(arg), caller_pid_var)
+        {:ok, :cerl.update_c_case(node, new_arg, new_clauses), true}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp from_element1_call?(node, from_vars) do
+    case remote_call_parts(node) do
+      {:ok, :erlang, :element, [idx_node, target_node]} ->
+        :cerl.is_literal(idx_node) and :cerl.concrete(idx_node) === 1 and
+          :cerl.type(target_node) == :var and not :cerl.is_c_fname(target_node) and
+          MapSet.member?(from_vars, :cerl.var_name(target_node))
+
+      _ ->
+        false
+    end
+  end
 
   defp find_free_var_use(node, forbidden, loc) do
     if MapSet.size(forbidden) == 0 do
@@ -872,6 +1592,16 @@ defmodule Muro.Beam.Reader do
     check_tail_expr(body, role, ctx, helpers, seen, Map.drop(let_env, vars))
   end
 
+  defp check_tail_expr(
+         {:seq, _loc, {:effect, _, :exit1, [_]}, _e2},
+         _role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       ),
+       do: :ok
+
   defp check_tail_expr({:seq, _loc, _e1, e2}, role, ctx, helpers, seen, let_env) do
     check_tail_expr(e2, role, ctx, helpers, seen, let_env)
   end
@@ -924,6 +1654,16 @@ defmodule Muro.Beam.Reader do
   end
 
   defp check_tail_expr(
+         {:effect, _loc, :exit1, [_reason]},
+         _role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       ),
+       do: :ok
+
+  defp check_tail_expr(
          {:tuple, _loc, [{:atom, _, :ok}, _state]},
          :init,
          _ctx,
@@ -944,13 +1684,56 @@ defmodule Muro.Beam.Reader do
        do: :ok
 
   defp check_tail_expr(
-         {:tuple, _loc, [{:atom, _, :noreply}, _state]},
-         :handle_cast,
+         {:tuple, _loc, [{:atom, _, :reply}, _rep, _state, _timeout]},
+         :handle_call,
          _ctx,
          _helpers,
          _seen,
          _let_env
        ),
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :stop}, _reason, _reply, _state]},
+         :handle_call,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       ),
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :stop}, _reason, _state]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_call, :handle_cast, :handle_info],
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :noreply}, _state]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_cast, :handle_info],
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :noreply}, _state, _timeout]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_cast, :handle_info],
        do: :ok
 
   defp check_tail_expr(
@@ -985,7 +1768,7 @@ defmodule Muro.Beam.Reader do
     refusal(
       ctx,
       loc,
-      "unsupported handle_call/3 return shape #{desc} (expected {reply, Reply, State})"
+      "unsupported handle_call/3 return shape #{desc} (expected {reply, Reply, State}, {reply, Reply, State, Timeout}, {stop, Reason, Reply, State}, or {stop, Reason, State})"
     )
   end
 
@@ -993,7 +1776,15 @@ defmodule Muro.Beam.Reader do
     refusal(
       ctx,
       loc,
-      "unsupported handle_cast/2 return shape #{desc} (expected {noreply, State})"
+      "unsupported handle_cast/2 return shape #{desc} (expected {noreply, State}, {noreply, State, Timeout}, or {stop, Reason, State})"
+    )
+  end
+
+  defp bad_return_error(ctx, loc, :handle_info, desc) do
+    refusal(
+      ctx,
+      loc,
+      "unsupported handle_info/2 return shape #{desc} (expected {noreply, State}, {noreply, State, Timeout}, or {stop, Reason, State})"
     )
   end
 
@@ -1866,6 +2657,124 @@ defmodule Muro.Beam.Reader do
     end)
   end
 
+  # Sends, casts, calls, and timers stay data. The explorer applies them.
+  # erlang:send_after/3 is (Time, Dest, Msg). Process.send_after/3 is (Dest, Msg, Time).
+  defp effect_call(mod, fun, arity, args) do
+    gen_server? = mod in [:gen_server, GenServer]
+    process? = mod == Process
+
+    cond do
+      gen_server? and fun == :cast and arity == 2 ->
+        {:ok, :cast, args}
+
+      gen_server? and fun == :call and arity == 2 ->
+        {:ok, :call, args}
+
+      gen_server? and fun == :call and arity == 3 ->
+        [target, msg, timeout] = args
+
+        if literal_atom?(timeout, :infinity) do
+          {:ok, :call, [target, msg]}
+        else
+          {:error,
+           "GenServer.call/3 timeout is not supported (use call/2, or call/3 with infinity; a finite timeout is not modeled)"}
+        end
+
+      mod == :erlang and fun == :! and arity == 2 ->
+        {:ok, :send, args}
+
+      mod == :erlang and fun == :send and arity == 2 ->
+        {:ok, :send, args}
+
+      mod == :erlang and fun == :send and arity == 3 ->
+        {:error, "erlang:send/3 options are not supported"}
+
+      process? and fun == :send and arity == 3 ->
+        {:error, "Process.send/3 options are not supported"}
+
+      mod == :erlang and fun == :send_after and arity == 3 ->
+        [time, dest, msg] = args
+        {:ok, :send_after, [dest, msg, time]}
+
+      process? and fun == :send_after and arity == 3 ->
+        {:ok, :send_after, args}
+
+      mod == :erlang and fun == :send_after and arity == 4 ->
+        {:error, "erlang:send_after/4 options are not supported"}
+
+      process? and fun == :send_after and arity == 4 ->
+        {:error, "Process.send_after/4 options are not supported"}
+
+      mod == :erlang and fun == :self and arity == 0 ->
+        {:ok, :self, []}
+
+      mod == :erlang and fun == :monitor and arity == 2 ->
+        [type, target] = args
+
+        if :cerl.is_literal(type) and :cerl.concrete(type) != :process do
+          {:error,
+           "erlang:monitor/2 only supports :process monitors (got #{inspect(:cerl.concrete(type))})"}
+        else
+          {:ok, :monitor, [type, target]}
+        end
+
+      process? and fun == :monitor and arity == 1 ->
+        [target] = args
+        {:ok, :monitor, [:cerl.c_atom(:process), target]}
+
+      mod == :erlang and fun == :monitor and arity == 3 ->
+        {:error, "erlang:monitor/3 options are not supported"}
+
+      process? and fun == :monitor and arity == 2 ->
+        {:error, "Process.monitor/2 options are not supported"}
+
+      (mod == :erlang or process?) and fun == :demonitor and arity == 1 ->
+        [ref] = args
+        {:ok, :demonitor, [ref, :cerl.c_nil()]}
+
+      (mod == :erlang or process?) and fun == :demonitor and arity == 2 ->
+        {:ok, :demonitor, args}
+
+      (mod == :erlang or process?) and fun == :link and arity == 1 ->
+        {:ok, :link, args}
+
+      (mod == :erlang or process?) and fun == :unlink and arity == 1 ->
+        {:ok, :unlink, args}
+
+      ((mod == :erlang and fun == :process_flag) or (process? and fun == :flag)) and arity == 2 ->
+        [flag, val] = args
+
+        if :cerl.is_literal(flag) and :cerl.concrete(flag) != :trap_exit do
+          {:error,
+           "process_flag(#{inspect(:cerl.concrete(flag))}, ...) is not supported (only :trap_exit is supported)"}
+        else
+          {:ok, :process_flag, [flag, val]}
+        end
+
+      ((mod == :erlang and fun == :process_flag) or (process? and fun == :flag)) and arity == 3 ->
+        {:error, "process_flag/3 is not supported"}
+
+      mod == :erlang and fun == :exit and arity == 1 ->
+        {:ok, :exit1, args}
+
+      (mod == :erlang or process?) and fun == :exit and arity == 2 ->
+        {:ok, :exit2, args}
+
+      mod == :erlang and fun == :whereis and arity == 1 ->
+        {:ok, :whereis, args}
+
+      process? and fun == :whereis and arity == 1 ->
+        {:ok, :process_whereis, args}
+
+      ((mod == :erlang and fun == :is_process_alive) or (process? and fun == :alive?)) and
+          arity == 1 ->
+        {:ok, :is_process_alive, args}
+
+      true ->
+        :none
+    end
+  end
+
   defp validate_expr_call(node, ctx) do
     mod_node = :cerl.call_module(node)
     fun_node = :cerl.call_name(node)
@@ -1878,8 +2787,20 @@ defmodule Muro.Beam.Reader do
       fun = :cerl.concrete(fun_node)
 
       cond do
-        mod == :erlang and fun == :! and arity == 2 ->
-          {:error, refusal(ctx, ctx.loc, "send operator (!) is not supported")}
+        match?({:ok, _, _}, effect_call(mod, fun, arity, args)) ->
+          {:ok, kind, arg_nodes} = effect_call(mod, fun, arity, args)
+
+          if kind == :self do
+            {:ok, {:self, ctx.loc}, MapSet.new()}
+          else
+            with {:ok, args_v, calls} <- validate_expr_list(arg_nodes, ctx) do
+              {:ok, {:effect, ctx.loc, kind, args_v}, calls}
+            end
+          end
+
+        match?({:error, _}, effect_call(mod, fun, arity, args)) ->
+          {:error, msg} = effect_call(mod, fun, arity, args)
+          {:error, refusal(ctx, ctx.loc, msg)}
 
         mod == :erlang and fun == :is_record and arity == 1 ->
           refuse_native_record(ctx)
@@ -1897,7 +2818,7 @@ defmodule Muro.Beam.Reader do
         mod == :erlang and fun in [:spawn, :spawn_link, :spawn_monitor, :spawn_opt] ->
           {:error, refusal(ctx, ctx.loc, "spawn (erlang:#{fun}/#{arity}) is not supported")}
 
-        mod == :erlang and fun in [:send, :monitor, :demonitor, :link, :unlink, :self] ->
+        mod == :erlang and fun in [:monitor, :demonitor, :link, :unlink] ->
           {:error,
            refusal(ctx, ctx.loc, "process primitive erlang:#{fun}/#{arity} is not supported")}
 

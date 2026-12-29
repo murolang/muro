@@ -141,6 +141,18 @@ defmodule Muro.RlGridGpuTest do
         (ns, -1.0, done)
     }
 
+    // Mesa llvmpipe (LLVM 20) may compile `select(-1.0, 0.0, cond)` to
+    // `-f32(!cond)`, producing `-0.0` (`0x80000000`) when `cond` is true.
+    // Normalize signed zero before bit-exact comparison; non-zero floats
+    // (such as `-1.0`) and NaN remain checked bit-for-bit.
+    fn norm_zero_bits(x: f32) -> u32 {
+        if x == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            x.to_bits()
+        }
+    }
+
     fn main() {
         let Some(gpu) = rl_grid_policy::Gpu::open() else {
             eprintln!("skipped: no adapter found");
@@ -165,7 +177,7 @@ defmodule Muro.RlGridGpuTest do
             let (es, er, ed) = ref_step(t_states[i], t_actions[i]);
             let ec = if t_states[i] == GOAL { 0u32 } else { 1u32 };
             assert_eq!(gpu_next[i], es, "next mismatch at index {i}");
-            assert_eq!(gpu_rew[i].to_bits(), er.to_bits(), "reward mismatch at index {i}");
+            assert_eq!(norm_zero_bits(gpu_rew[i]), norm_zero_bits(er), "reward mismatch at index {i}");
             assert_eq!(gpu_rew_code[i], ec, "reward code mismatch at index {i}");
             assert_eq!(gpu_done[i], ed, "done mismatch at index {i}");
         }
@@ -192,7 +204,7 @@ defmodule Muro.RlGridGpuTest do
             let ec: u32 = if s == GOAL { 0 } else { 1 };
             let ed: u32 = if s == GOAL { 1 } else { 0 };
             assert_eq!(oob_next[i], s, "oob next mismatch at index {i}");
-            assert_eq!(oob_rew[i].to_bits(), er.to_bits(), "oob reward mismatch at index {i}");
+            assert_eq!(norm_zero_bits(oob_rew[i]), norm_zero_bits(er), "oob reward mismatch at index {i}");
             assert_eq!(oob_code[i], ec, "oob reward code mismatch at index {i}");
             assert_eq!(oob_done[i], ed, "oob done mismatch at index {i}");
         }
@@ -228,7 +240,7 @@ defmodule Muro.RlGridGpuTest do
                     assert!(ns < 16 && !is_wall(ns), "invalid state {ns}");
                     assert_eq!(d, if ns == GOAL { 1 } else { 0 }, "done mismatch");
                     let exp_r: f32 = if s == GOAL { 0.0 } else { -1.0 };
-                    assert_eq!(r.to_bits(), exp_r.to_bits(), "reward bits mismatch");
+                    assert_eq!(norm_zero_bits(r), norm_zero_bits(exp_r), "reward bits mismatch");
                     if s == GOAL {
                         assert_eq!(ns, GOAL, "goal not absorbing");
                     }
@@ -247,8 +259,8 @@ defmodule Muro.RlGridGpuTest do
                 assert_eq!(reached[i], Some(dist), "lane {i} start {s0} step count mismatch");
                 let exp_ret = if dist == 0 { 0.0f32 } else { -(dist as f32) };
                 assert_eq!(
-                    total_return[i].to_bits(),
-                    exp_ret.to_bits(),
+                    norm_zero_bits(total_return[i]),
+                    norm_zero_bits(exp_ret),
                     "lane {i} start {s0} return mismatch"
                 );
                 if n == 12 {

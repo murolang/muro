@@ -570,7 +570,7 @@ defmodule MuroVisor.Pack do
     pts =
       Enum.flat_map(nodes, fn node ->
         [{node.x, node.y}, {node.x + node.w, node.y + node.h}]
-      end) ++ Enum.flat_map(edges, &MuroVisor.Draw.path_pairs(&1.d))
+      end) ++ Enum.flat_map(edges, &path_points(&1.d))
 
     min_x = pts |> Enum.map(&elem(&1, 0)) |> Enum.min(fn -> 0 end)
     min_y = pts |> Enum.map(&elem(&1, 1)) |> Enum.min(fn -> 0 end)
@@ -701,66 +701,19 @@ defmodule MuroVisor.Pack do
 
   defp occupied(edges) do
     Enum.reduce(edges, MapSet.new(), fn edge, acc ->
-      case path_endpoints(edge.d) do
-        {{x1, y1}, {x2, y2}} ->
+      case MuroVisor.Draw.path_endpoints(edge.d) do
+        {p1, p2} ->
           acc
-          |> MapSet.put({edge.from, {x1, y1}})
-          |> MapSet.put({edge.to, {x2, y2}})
+          |> MapSet.put({edge.from, p1})
+          |> MapSet.put({edge.to, p2})
 
-        :none ->
+        nil ->
           acc
       end
     end)
   end
 
-  defp path_endpoints(d) when is_binary(d) do
-    with {:ok, x1, rest1} <- next_int(d),
-         {:ok, y1, _rest2} <- next_int(rest1),
-         {:ok, y2, pos1} <- last_int(d, byte_size(d) - 1),
-         {:ok, x2, _pos2} <- last_int(d, pos1) do
-      {{x1, y1}, {x2, y2}}
-    else
-      _ -> :none
-    end
-  end
-
-  defp next_int(<<c, rest::binary>>) when c in ?0..?9, do: parse_uint(rest, c - ?0, 1)
-  defp next_int(<<?-, c, rest::binary>>) when c in ?0..?9, do: parse_uint(rest, c - ?0, -1)
-  defp next_int(<<_, rest::binary>>), do: next_int(rest)
-  defp next_int(<<>>), do: :done
-
-  defp parse_uint(<<c, rest::binary>>, acc, sign) when c in ?0..?9 do
-    parse_uint(rest, acc * 10 + (c - ?0), sign)
-  end
-
-  defp parse_uint(rest, acc, sign), do: {:ok, acc * sign, rest}
-
-  defp last_int(_bin, pos) when pos < 0, do: :done
-
-  defp last_int(bin, pos) do
-    c = :binary.at(bin, pos)
-
-    if c in ?0..?9 do
-      scan_digits_back(bin, pos - 1, pos)
-    else
-      last_int(bin, pos - 1)
-    end
-  end
-
-  defp scan_digits_back(bin, pos, end_pos) when pos >= 0 do
-    if :binary.at(bin, pos) in ?0..?9 do
-      scan_digits_back(bin, pos - 1, end_pos)
-    else
-      start_pos = if :binary.at(bin, pos) == ?-, do: pos, else: pos + 1
-      n = bin |> binary_part(start_pos, end_pos - start_pos + 1) |> String.to_integer()
-      {:ok, n, start_pos - 1}
-    end
-  end
-
-  defp scan_digits_back(bin, _pos, end_pos) do
-    n = bin |> binary_part(0, end_pos + 1) |> String.to_integer()
-    {:ok, n, -1}
-  end
+  defp path_points(d), do: MuroVisor.Draw.path_pairs(d)
 
   defp shift_node(node, dx, dy), do: %{node | x: node.x + dx, y: node.y + dy}
 

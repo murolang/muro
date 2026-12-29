@@ -166,6 +166,34 @@ defmodule Muro.GradeTest do
     assert msg =~ "a grade interval is empty"
   end
 
+  test "reusable and linear kernel binders inherit their grade across Nat and Opt match" do
+    assert check("""
+           #{@plus}
+           def reuse-nat : run Π (+n : Nat) → Π (x : (1, 0) Nat) → Nat :=
+             λ (+n : Nat) → λ (x : (1, 0) Nat) →
+               plus x (match n motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)
+
+           def reuse-opt : run Π (+o : Opt U8) → Π (x : (1, 0) Nat) → Nat :=
+             λ (+o : Opt U8) → λ (x : (1, 0) Nat) →
+               plus x (match o motive (λ _ → Nat) | wsome v => plus (toNat v) (toNat v) | wnone => 0)
+           """) == :ok
+
+    assert {:error, msg} =
+             check("""
+             #{@plus}
+             def linear-drop : run Π (%1 n : Nat) → Π (x : (1, 0) Nat) → Nat :=
+               λ (%1 n : Nat) → λ (x : (1, 0) Nat) →
+                 plus x (match n motive (λ _ → Nat) | 0 => 0 | suc k => 0)
+             """)
+
+    assert msg =~ "linear variable unused"
+
+    # Direct Grade.check also enforces linear predecessor for %1 kernel binders.
+    ty = {:pi, :linear, :nat, "n", :nat}
+    body = {:lam, :linear, :nat, "n", {:mnat, {:var, 0}, :nat, :ze, :ze}}
+    assert {:error, "linear variable unused"} = Muro.Grade.check(:run, ty, body)
+  end
+
   defp check(src) do
     assert {:ok, book} = Parser.parse(src)
     Check.check_sig(book)

@@ -49,7 +49,8 @@ open import Muro.Check
          uconsWhnf; dataWhnf; synEq; synEqD; synEqList; eqNatList; conv; convGo; convStuck; convProgress;
          convWhnf; convN; convND; convArgs; eqFin; inSeen; isOOF; stuckForm; _orFuel_;
          EndTmView; etv-i0; etv-i1; etv-no; endTmView;
-         CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-no; coeTyView)
+         CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-pathP; ctv-trunc; ctv-no; coeTyView;
+         TincTmView; ttv-tinc; ttv-no; tincTmView)
 
 ------------------------------------------------------------------------
 -- Results.
@@ -155,6 +156,21 @@ hcom-x* ≈-refl = ≈-refl
 hcom-x* (≈-sym d) = ≈-sym (hcom-x* d)
 hcom-x* (≈-trans d e) = ≈-trans (hcom-x* d) (hcom-x* e)
 
+tsquash-r* : ∀ {σ m n} {r r′ x y : Tm n} → σ ⊢[ m ] r ≈ r′
+  → σ ⊢[ m ] tsquash x y r ≈ tsquash x y r′
+tsquash-r* {x = x} {y = y} (≈-step d) = ≈-step (⇛-tsquash (⇛-refl x) (⇛-refl y) d)
+tsquash-r* ≈-refl = ≈-refl
+tsquash-r* (≈-sym d) = ≈-sym (tsquash-r* d)
+tsquash-r* (≈-trans d e) = ≈-trans (tsquash-r* d) (tsquash-r* e)
+
+trec-e* : ∀ {σ m n} {e e′ : Tm n} {A B h f} → σ ⊢[ m ] e ≈ e′
+  → σ ⊢[ m ] trec A B h f e ≈ trec A B h f e′
+trec-e* {A = A} {B = B} {h = h} {f = f} (≈-step d) =
+  ≈-step (⇛-trec (⇛-refl A) (⇛-refl B) (⇛-refl h) (⇛-refl f) d)
+trec-e* ≈-refl = ≈-refl
+trec-e* (≈-sym d) = ≈-sym (trec-e* d)
+trec-e* (≈-trans d e) = ≈-trans (trec-e* d) (trec-e* e)
+
 ------------------------------------------------------------------------
 -- whnf. On a fragment term over a fragment signature, whnf k σ t is
 -- convertible to t in spec (all defs unfold) and is again in the
@@ -213,6 +229,10 @@ ucons-step k σ (f-plam Ft) refl = ≈-refl , f-ucons (f-plam Ft)
 ucons-step k σ (f-papp Fp Fr) refl = ≈-refl , f-ucons (f-papp Fp Fr)
 ucons-step k σ (f-coe Fr Fs FA Fe) refl = ≈-refl , f-ucons (f-coe Fr Fs FA Fe)
 ucons-step k σ (f-hcom Fr Fs FA Fx Fu0 Fu1 Fc) refl = ≈-refl , f-ucons (f-hcom Fr Fs FA Fx Fu0 Fu1 Fc)
+ucons-step k σ (f-trunc FA) refl = ≈-refl , f-ucons (f-trunc FA)
+ucons-step k σ (f-tinc Fa) refl = ≈-refl , f-ucons (f-tinc Fa)
+ucons-step k σ (f-tsquash Fx Fy Fr) refl = ≈-refl , f-ucons (f-tsquash Fx Fy Fr)
+ucons-step k σ (f-trec FA FB Fh Ff Fe) refl = ≈-refl , f-ucons (f-trec FA FB Fh Ff Fe)
 
 -- Nullary WBool is already a value. whnfList does not reduce while its
 -- fuel is a variable, so the two fuel cases are written out.
@@ -336,6 +356,14 @@ abstract
     ...   | r , F | refl = app-f* r , f-app F Fa
     go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (hcom _ _ _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
     ...   | r , F | refl = app-f* r , f-app F Fa
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (trunc _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (tinc _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (tsquash _ _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
+    go (suc k) (acc rs) σ fs (f-app Ff Fa) eq | ok (trec _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Ff feq | ok-inj eq
+    ...   | r , F | refl = app-f* r , f-app F Fa
     -- mNat: ι on ze / su
     go (suc k) (acc rs) σ fs (f-mNat {e} {P} {z} {s} Fe FP Fz Fs) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -433,6 +461,14 @@ abstract
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (hcom _ _ _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (trunc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (tinc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (tsquash _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
+    go (suc k) (acc rs) σ fs (f-mNat Fe FP Fz Fs) eq | ok (trec _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mNat-e* r , f-mNat F FP Fz Fs
     -- mUnit: ι on one
     go (suc k) (acc rs) σ fs (f-mUnit {e} {P} {u} Fe FP Fu) eq with whnf k σ e in eeq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -528,6 +564,14 @@ abstract
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (coe _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (hcom _ _ _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (trunc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (tinc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (tsquash _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
+    go (suc k) (acc rs) σ fs (f-mUnit Fe FP Fu) eq | ok (trec _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = mUnit-e* r , f-mUnit F FP Fu
     -- mEmp: the scrutinee only
     go (suc k) (acc rs) σ fs (f-mEmp {e} Fe FP) eq with whnf k σ e in eeq
@@ -643,6 +687,14 @@ abstract
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (coe _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = letp-e* r , f-letp F Ft
     go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (hcom _ _ _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (trunc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (tinc _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (tsquash _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
+    ...   | r , F | refl = letp-e* r , f-letp F Ft
+    go (suc k) (acc rs) σ fs (f-letp Fe Ft) eq | ok (trec _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fe eeq | ok-inj eq
     ...   | r , F | refl = letp-e* r , f-letp F Ft
     -- δ: every def unfolds in spec
     go (suc k) (acc rs) σ fs (f-def {i}) eq with lookupDef σ i in leq
@@ -785,6 +837,14 @@ abstract
     ...   | r , F | refl = papp-p* r , f-papp F Fa
     go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (hcom _ _ _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
     ...   | r , F | refl = papp-p* r , f-papp F Fa
+    go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (trunc _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
+    ...   | r , F | refl = papp-p* r , f-papp F Fa
+    go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (tinc _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
+    ...   | r , F | refl = papp-p* r , f-papp F Fa
+    go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (tsquash _ _ _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
+    ...   | r , F | refl = papp-p* r , f-papp F Fa
+    go (suc k) (acc rs) σ fs (f-papp Fp Fa) eq | ok (trec _ _ _ _ _) with go k (rs (n<1+n k)) σ fs Fp peq | ok-inj eq
+    ...   | r , F | refl = papp-p* r , f-papp F Fa
     -- coe: reduce r, then s, then dispatch on endpoints and CoeTyView A
     go (suc k) (acc rs) σ fs (f-coe {r = r₀} {s = s₀} {A = A} {e = e} Fr Fs FA Fe) eq with whnf k σ r₀ in req
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -829,6 +889,15 @@ abstract
                 ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pi opp-01)))
                 , Frag-coePi f-i0 f-i1 FB FC Fe
     go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
+            | ctv-pathP _ _ _ | f-pathP FB Fa0 Fa1 with ok-inj eq
+    ...       | refl =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pathP opp-01)))
+                , Frag-coePathP f-i0 f-i1 FB Fa0 Fa1 Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
+            | ctv-trunc _ | f-trunc FB with go k (rs (n<1+n k)) σ fs (Frag-coeTrunc f-i0 f-i1 FB Fe) eq
+    ...       | re , Fe′ =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (≈-trans (⟶→≈ (ι-coe-trunc opp-01)) re)) , Fe′
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
             | ctv-no A′ | FA′ with ok-inj eq
     ...       | refl = ≈-trans (coe-r* rr) (coe-s* rs′) , f-coe f-i0 f-i1 FA′ Fe
     go (suc k) (acc rs) σ fs (f-coe {s = s₀} {A = A} Fr Fs FA Fe) eq | ok .i1 | rr , _ | etv-i1 with whnf k σ s₀ in seq
@@ -868,6 +937,15 @@ abstract
     ...       | refl =
                 ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pi opp-10)))
                 , Frag-coePi f-i1 f-i0 FB FC Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
+            | ctv-pathP _ _ _ | f-pathP FB Fa0 Fa1 with ok-inj eq
+    ...       | refl =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pathP opp-10)))
+                , Frag-coePathP f-i1 f-i0 FB Fa0 Fa1 Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
+            | ctv-trunc _ | f-trunc FB with go k (rs (n<1+n k)) σ fs (Frag-coeTrunc f-i1 f-i0 FB Fe) eq
+    ...       | re , Fe′ =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (≈-trans (⟶→≈ (ι-coe-trunc opp-10)) re)) , Fe′
     go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
             | ctv-no A′ | FA′ with ok-inj eq
     ...       | refl = ≈-trans (coe-r* rr) (coe-s* rs′) , f-coe f-i1 f-i0 FA′ Fe
@@ -917,6 +995,29 @@ abstract
     go (suc k) (acc rs) σ fs (f-hcom Fr Fs FA Fx Fu0 Fu1 Fc) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
             | ok .i1 | rx , _ | etv-i1 with go k (rs (n<1+n k)) σ fs (Frag-inst Fu1 f-i0) eq
     ...         | ru , Fu′ = ≈-trans (hcom-r* rr) (≈-trans (hcom-s* rs′) (≈-trans (hcom-x* rx) (≈-trans (⟶→≈ ι-hcom10-1) ru))) , Fu′
+    go (suc k) (acc rs) σ fs (f-trunc FA) eq with ok-inj eq
+    ... | refl = ≈-refl , f-trunc FA
+    go (suc k) (acc rs) σ fs (f-tinc Fa) eq with ok-inj eq
+    ... | refl = ≈-refl , f-tinc Fa
+    go (suc k) (acc rs) σ fs (f-tsquash {r = r₀} Fx Fy Fr) eq with whnf k σ r₀ in req
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    ... | ok r′ with go k (rs (n<1+n k)) σ fs Fr req | endTmView r′
+    ...   | rr , Fr′ | etv-no .r′ with ok-inj eq
+    ...     | refl = tsquash-r* rr , f-tsquash Fx Fy Fr′
+    go (suc k) (acc rs) σ fs (f-tsquash Fx Fy Fr) eq | ok .i0 | rr , _ | etv-i0
+        with go k (rs (n<1+n k)) σ fs Fx eq
+    ...   | rx , Fx′ = ≈-trans (tsquash-r* rr) (≈-trans (⟶→≈ ι-tsquash0) rx) , Fx′
+    go (suc k) (acc rs) σ fs (f-tsquash Fx Fy Fr) eq | ok .i1 | rr , _ | etv-i1
+        with go k (rs (n<1+n k)) σ fs Fy eq
+    ...   | ry , Fy′ = ≈-trans (tsquash-r* rr) (≈-trans (⟶→≈ ι-tsquash1) ry) , Fy′
+    go (suc k) (acc rs) σ fs (f-trec {e = e₀} FA FB Fh Ff Fe) eq with whnf k σ e₀ in eeq
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    ... | ok e′ with go k (rs (n<1+n k)) σ fs Fe eeq | tincTmView e′
+    ...   | re , Fe′ | ttv-no .e′ with ok-inj eq
+    ...     | refl = trec-e* re , f-trec FA FB Fh Ff Fe′
+    go (suc k) (acc rs) σ fs (f-trec FA FB Fh Ff Fe) eq | ok .(tinc a) | re , f-tinc Fa | ttv-tinc a
+        with go k (rs (n<1+n k)) σ fs (f-app Ff Fa) eq
+    ...   | rf , Ff′ = ≈-trans (trec-e* re) (≈-trans (⟶→≈ ι-trec) rf) , Ff′
 
   whnf-≈ : ∀ k σ {n} {t u : Tm n} → FragSig σ → Frag t → whnf k σ t ≡ ok u → σ ⊢[ spec ] t ≈ u
   whnf-≈ k σ fs Ft eq = proj₁ (whnf-sound k σ fs Ft eq)
@@ -949,6 +1050,11 @@ abstract
   → (a ≡ true) × (b ≡ true) × (c ≡ true) × (d ≡ true)
 ∧-true₄ eq with ∧-true eq
 ... | e₁ , e = e₁ , ∧-true₃ e
+
+∧-true₅ : ∀ {a b c d e} → a ∧ b ∧ c ∧ d ∧ e ≡ true
+  → (a ≡ true) × (b ≡ true) × (c ≡ true) × (d ≡ true) × (e ≡ true)
+∧-true₅ eq with ∧-true eq
+... | e₁ , e = e₁ , ∧-true₄ e
 
 ∧-true₇ : ∀ {a b c d e f g} → a ∧ b ∧ c ∧ d ∧ e ∧ f ∧ g ≡ true
   → (a ≡ true) × (b ≡ true) × (c ≡ true) × (d ≡ true) × (e ≡ true) × (f ≡ true) × (g ≡ true)
@@ -998,6 +1104,15 @@ guard-ok {b = true} _ = refl
 ... | e , e₄ with >>-ok₂ (proj₂ e)
 ...   | e₁ , e₂ , e₃ = e₁ , e₂ , (_ , e₃) , e₄
 
+>>-ok₄ : ∀ {A B C D E : Set}
+  {r₁ : Result A} {r₂ : Result B} {r₃ : Result C} {r₄ : Result D} {r₅ : Result E} {x}
+  → (r₁ >> r₂ >> r₃ >> r₄ >> r₅) ≡ ok x
+  → (∃ λ y → r₁ ≡ ok y) × (∃ λ y → r₂ ≡ ok y) × (∃ λ y → r₃ ≡ ok y)
+  × (∃ λ y → r₄ ≡ ok y) × (r₅ ≡ ok x)
+>>-ok₄ eq with >>-ok eq
+... | e , e₅ with >>-ok₃ (proj₂ e)
+...   | e₁ , e₂ , e₃ , e₄ = e₁ , e₂ , e₃ , (_ , e₄) , e₅
+
 >>-ok₆ : ∀ {A B C D E F G : Set}
   {r₁ : Result A} {r₂ : Result B} {r₃ : Result C} {r₄ : Result D}
   {r₅ : Result E} {r₆ : Result F} {r₇ : Result G} {x}
@@ -1020,6 +1135,12 @@ cong₃ f refl refl refl = refl
 cong₄ : ∀ {A B C D E : Set} (f : A → B → C → D → E) {a a′ b b′ c c′ d d′}
   → a ≡ a′ → b ≡ b′ → c ≡ c′ → d ≡ d′ → f a b c d ≡ f a′ b′ c′ d′
 cong₄ f refl refl refl refl = refl
+
+cong₅ : ∀ {A B C D E F : Set} (f : A → B → C → D → E → F)
+  {a a′ b b′ c c′ d d′ e e′}
+  → a ≡ a′ → b ≡ b′ → c ≡ c′ → d ≡ d′ → e ≡ e′
+  → f a b c d e ≡ f a′ b′ c′ d′ e′
+cong₅ f refl refl refl refl refl = refl
 
 cong₇ : ∀ {A B C D E F G H : Set} (f : A → B → C → D → E → F → G → H)
   {a a′ b b′ c c′ d d′ e e′ g g′ h h′}
@@ -1172,6 +1293,15 @@ synEqD-sound (hcom a b c d e g h) (hcom a′ b′ c′ d′ e′ g′ h′) sh-h
 ... | e1 , e2 , e3 , e4 , e5 , e6 , e7 =
   cong₇ hcom (synEq-sound a a′ e1) (synEq-sound b b′ e2) (synEq-sound c c′ e3)
              (synEq-sound d d′ e4) (synEq-sound e e′ e5) (synEq-sound g g′ e6) (synEq-sound h h′ e7)
+synEqD-sound (trunc a) (trunc a′) sh-trunc sh-trunc eq = cong trunc (synEq-sound a a′ eq)
+synEqD-sound (tinc a) (tinc a′) sh-tinc sh-tinc eq = cong tinc (synEq-sound a a′ eq)
+synEqD-sound (tsquash a b c) (tsquash a′ b′ c′) sh-tsquash sh-tsquash eq with ∧-true₃ eq
+... | e1 , e2 , e3 =
+  cong₃ tsquash (synEq-sound a a′ e1) (synEq-sound b b′ e2) (synEq-sound c c′ e3)
+synEqD-sound (trec a b c d e) (trec a′ b′ c′ d′ e′) sh-trec sh-trec eq with ∧-true₅ eq
+... | e1 , e2 , e3 , e4 , e5 =
+  cong₅ trec (synEq-sound a a′ e1) (synEq-sound b b′ e2) (synEq-sound c c′ e3)
+             (synEq-sound d d′ e4) (synEq-sound e e′ e5)
 
 ------------------------------------------------------------------------
 -- ≈ is a congruence: it is generated by ⇛, which is.
@@ -1395,6 +1525,29 @@ f32-cons {σ} {m} {op = op} {t = t} {ts = ts} {ts′ = ts′} c with ≈→join 
   (≈-trans (≈-map (λ z → hcom r′ s′ A′ x′ z u1 c) (λ d → ⇛-hcom (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d (⇛-refl _) (⇛-refl _)) cu0)
   (≈-trans (≈-map (λ z → hcom r′ s′ A′ x′ u0′ z c) (λ d → ⇛-hcom (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d (⇛-refl _)) cu1)
            (≈-map (λ z → hcom r′ s′ A′ x′ u0′ u1′ z) (λ d → ⇛-hcom (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d) cc))))))
+
+≈-tinc : ∀ {σ m n} {a a′ : Tm n}
+  → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] tinc a ≈ tinc a′
+≈-tinc = ≈-map tinc ⇛-tinc
+
+≈-tsquash : ∀ {σ m n} {x x′ y y′ r r′ : Tm n}
+  → σ ⊢[ m ] x ≈ x′ → σ ⊢[ m ] y ≈ y′ → σ ⊢[ m ] r ≈ r′
+  → σ ⊢[ m ] tsquash x y r ≈ tsquash x′ y′ r′
+≈-tsquash {x′ = x′} {y = y} {y′ = y′} {r = r} cx cy cr =
+  ≈-trans (≈-map (λ z → tsquash z y r) (λ d → ⇛-tsquash d (⇛-refl _) (⇛-refl _)) cx)
+  (≈-trans (≈-map (λ z → tsquash x′ z r) (λ d → ⇛-tsquash (⇛-refl _) d (⇛-refl _)) cy)
+           (≈-map (λ z → tsquash x′ y′ z) (λ d → ⇛-tsquash (⇛-refl _) (⇛-refl _) d) cr))
+
+≈-trec : ∀ {σ m n} {A A′ B B′ h h′ f f′ e e′ : Tm n}
+  → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] B ≈ B′ → σ ⊢[ m ] h ≈ h′ → σ ⊢[ m ] f ≈ f′ → σ ⊢[ m ] e ≈ e′
+  → σ ⊢[ m ] trec A B h f e ≈ trec A′ B′ h′ f′ e′
+≈-trec {A′ = A′} {B = B} {B′ = B′} {h = h} {h′ = h′} {f = f} {f′ = f′} {e = e}
+       cA cB ch cf ce =
+  ≈-trans (≈-map (λ z → trec z B h f e) (λ d → ⇛-trec d (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _)) cA)
+  (≈-trans (≈-map (λ z → trec A′ z h f e) (λ d → ⇛-trec (⇛-refl _) d (⇛-refl _) (⇛-refl _) (⇛-refl _)) cB)
+  (≈-trans (≈-map (λ z → trec A′ B′ z f e) (λ d → ⇛-trec (⇛-refl _) (⇛-refl _) d (⇛-refl _) (⇛-refl _)) ch)
+  (≈-trans (≈-map (λ z → trec A′ B′ h′ z e) (λ d → ⇛-trec (⇛-refl _) (⇛-refl _) (⇛-refl _) d (⇛-refl _)) cf)
+           (≈-map (λ z → trec A′ B′ h′ f′ z) (λ d → ⇛-trec (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d) ce))))
 
 ⇛L-++ˡ : ∀ {σ m n} (pre : List (Tm n)) {xs ys}
   → σ ⊢[ m ] xs ⇛L ys → σ ⊢[ m ] pre ++ xs ⇛L pre ++ ys
@@ -1621,3 +1774,15 @@ convND-sound k σ seen sh-hcom sh-hcom fs
          (convGo-sound k σ seen fs FA FA′ cA) (convGo-sound k σ seen fs Fx Fx′ cx)
          (convGo-sound k σ seen fs Fu0 Fu0′ cu0) (convGo-sound k σ seen fs Fu1 Fu1′ cu1)
          (convGo-sound k σ seen fs Fc Fc′ cc)
+convND-sound k σ seen sh-trunc sh-trunc fs (f-trunc FA) (f-trunc FA′) eq =
+  ≈-trunc (convGo-sound k σ seen fs FA FA′ eq)
+convND-sound k σ seen sh-tinc sh-tinc fs (f-tinc Fa) (f-tinc Fa′) eq =
+  ≈-tinc (convGo-sound k σ seen fs Fa Fa′ eq)
+convND-sound k σ seen sh-tsquash sh-tsquash fs (f-tsquash Fx Fy Fr) (f-tsquash Fx′ Fy′ Fr′) eq with >>-ok₂ eq
+... | (_ , cx) , (_ , cy) , cr =
+  ≈-tsquash (convGo-sound k σ seen fs Fx Fx′ cx) (convGo-sound k σ seen fs Fy Fy′ cy) (convGo-sound k σ seen fs Fr Fr′ cr)
+convND-sound k σ seen sh-trec sh-trec fs (f-trec FA FB Fh Ff Fe) (f-trec FA′ FB′ Fh′ Ff′ Fe′) eq with >>-ok₄ eq
+... | (_ , cA) , (_ , cB) , (_ , ch) , (_ , cf) , ce =
+  ≈-trec (convGo-sound k σ seen fs FA FA′ cA) (convGo-sound k σ seen fs FB FB′ cB)
+         (convGo-sound k σ seen fs Fh Fh′ ch) (convGo-sound k σ seen fs Ff Ff′ cf)
+         (convGo-sound k σ seen fs Fe Fe′ ce)

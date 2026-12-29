@@ -112,6 +112,10 @@ specHead (plam _)       = false
 specHead (papp _ _)     = false
 specHead (coe _ _ _ _)  = false
 specHead (hcom _ _ _ _ _ _ _) = false
+specHead (trunc _)      = true
+specHead (tinc _)       = false
+specHead (tsquash _ _ _) = false
+specHead (trec _ _ _ _ _) = false
 
 -- A constructor spine is never spec-only.
 spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
@@ -129,6 +133,7 @@ no-spec-head-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u} →
 -- Every rule whose subject is a spec-only former is indexed by spec.
 no-spec-head-⇒ ns _ ⇒-var-spec = ns refl
 no-spec-head-⇒ ns _ ⇒-nat = ns refl
+no-spec-head-⇒ ns _ (⇒-trunc _) = ns refl
 no-spec-head-⇒ ns _ ⇒-unit = ns refl
 no-spec-head-⇒ ns _ ⇒-empty = ns refl
 no-spec-head-⇒ ns _ (⇒-pi _ _) = ns refl
@@ -167,14 +172,17 @@ no-spec-head-⇒ _ () (⇒-f32 _)
 no-spec-head-⇒ _ () (⇒-i0 _)
 no-spec-head-⇒ _ () (⇒-i1 _)
 no-spec-head-⇒ _ () (⇒-papp _ _ _ _ _)
-no-spec-head-⇒ _ () (⇒-coe _ _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-coe _ _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-hcom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-trec _ _ _ _ _ _ _ _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
 no-spec-head-⇐ _ () (⇐-lam _ _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-refl _ _ _)
 no-spec-head-⇐ _ () (⇐-plam _ _ _ _ _ _)
+no-spec-head-⇐ _ () (⇐-tinc _ _ _)
+no-spec-head-⇐ _ () (⇐-tsquash _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-pair _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-letp _ _ _ _ _ _)
 no-spec-head-⇐ _ () (⇐-unf _ _ _ _ _ _ _ _)
@@ -314,11 +322,27 @@ no-run-papp (⇒-papp () _ _ _ _)
 
 no-run-coe : ∀ {σ n} {Γ : Ctx n} {r s A e T u} →
   σ , Γ ⊢[ run ] coe r s A e ⇒ T ⊣ u → ⊥
-no-run-coe (⇒-coe () _ _ _ _ _ _ _)
+no-run-coe (⇒-coe () _ _ _ _ _ _ _ _ _)
 
 no-run-hcom : ∀ {σ n} {Γ : Ctx n} {r s A x u0 u1 c T u} →
   σ , Γ ⊢[ run ] hcom r s A x u0 u1 c ⇒ T ⊣ u → ⊥
 no-run-hcom (⇒-hcom () _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
+
+no-run-tinc : ∀ {σ n} {Γ : Ctx n} {a T u} →
+  σ , Γ ⊢[ run ] tinc a ⇐ T ⊣ u → ⊥
+no-run-tinc (⇐-conv () _)
+no-run-tinc (⇐-tinc _ () _)
+no-run-tinc (⇐-ctor () _ _ _ _ _ _ _ _)
+
+no-run-tsquash : ∀ {σ n} {Γ : Ctx n} {x y r T u} →
+  σ , Γ ⊢[ run ] tsquash x y r ⇐ T ⊣ u → ⊥
+no-run-tsquash (⇐-conv () _)
+no-run-tsquash (⇐-tsquash _ () _ _ _ _)
+no-run-tsquash (⇐-ctor () _ _ _ _ _ _ _ _)
+
+no-run-trec : ∀ {σ n} {Γ : Ctx n} {A B h f e T u} →
+  σ , Γ ⊢[ run ] trec A B h f e ⇒ T ⊣ u → ⊥
+no-run-trec (⇒-trec () _ _ _ _ _ _ _)
 
 no-run-i0 : ∀ {σ n} {Γ : Ctx n} {T u} →
   σ , Γ ⊢[ run ] i0 ⇒ T ⊣ u → ⊥
@@ -436,8 +460,10 @@ spec-⇒-uses (⇒-i0 _) = refl
 spec-⇒-uses (⇒-i1 _) = refl
 spec-⇒-uses (⇒-pathP _ _ _) = refl
 spec-⇒-uses (⇒-papp _ _ _ _ eq) = sym (ok-inj eq)
-spec-⇒-uses (⇒-coe _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
+spec-⇒-uses (⇒-coe _ _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-hcom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
+spec-⇒-uses (⇒-trunc _) = refl
+spec-⇒-uses (⇒-trec _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
 spec-⇐-uses (⇐-lam _ _ _ _ _ D _) with spec-⇐-uses D
@@ -445,6 +471,8 @@ spec-⇐-uses (⇐-lam _ _ _ _ _ D _) with spec-⇐-uses D
 spec-⇐-uses (⇐-refl _ _ _) = refl
 spec-⇐-uses (⇐-plam _ _ D _ _ _) with spec-⇐-uses D
 ... | refl = refl
+spec-⇐-uses (⇐-tinc _ _ D) = spec-⇐-uses D
+spec-⇐-uses (⇐-tsquash _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-ctor _ _ _ _ _ _ _ Ar _) = spec-args-uses Ar
 spec-⇐-uses (⇐-pair _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇐-uses (⇐-letp _ _ _ _ _ eq) = sym (ok-inj eq)
