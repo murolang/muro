@@ -99,8 +99,12 @@ defmodule Muro.BeamListsEnumTest do
 
     cases = [
       {:rev1, []},
+      {:rev1, [1]},
+      {:rev1, [1, 2]},
       {:rev1, [1, 2, 3]},
       {:rev1, [1 | 2]},
+      {:rev1, [1, 2 | 3]},
+      {:rev1, [1, 2, 3 | 4]},
       {:rev1, :bad},
       {:rev2, [1, 2], [3, 4]},
       {:rev2, [1, 2], :tail},
@@ -291,15 +295,24 @@ defmodule Muro.BeamListsEnumTest do
       {:sum, [1 | 2]},
       {:sum, %{}},
       {:sum, %{a: 1}},
+      {:sum, %{__struct__: 1}},
       {:sum, :bad},
       {:rev1, []},
+      {:rev1, [1]},
+      {:rev1, [1, 2]},
       {:rev1, [1, 2, 3]},
       {:rev1, [1 | 2]},
+      {:rev1, [1, 2 | 3]},
+      {:rev1, [1, 2, 3 | 4]},
       {:rev1, %{}},
       {:rev1, :bad},
       {:rev2, [1, 2], [3, 4]},
       {:rev2, [1, 2], [3 | 4]},
       {:rev2, [1 | 2], [3]},
+      {:rev2, [1 | 2], %{}},
+      {:rev2, [1 | 2], :bad},
+      {:rev2, %{}, [1 | 2]},
+      {:rev2, %{a: 1}, :bad},
       {:rev2, [1, 2], :tail},
       {:rev2, [], :tail},
       {:mem, [1, 2, 3], 2},
@@ -309,6 +322,8 @@ defmodule Muro.BeamListsEnumTest do
       {:mem, %{a: 1}, {:a, 1}},
       {:mem, %{a: 1}, {:a, 2}},
       {:mem, %{a: 1}, :a},
+      {:mem, %{__struct__: 1, a: 2}, {:__struct__, 1}},
+      {:mem, %{__struct__: 1, a: 2}, {:a, 2}},
       {:mem, :bad, 1},
       {:in_op, 2, [1, 2, 3]},
       {:in_op, 9, [1, 2, 3]},
@@ -316,17 +331,21 @@ defmodule Muro.BeamListsEnumTest do
       {:in_op, 3, [1 | 2]},
       {:in_op, {:a, 1}, %{a: 1}},
       {:in_op, :a, %{a: 1}},
+      {:in_op, {:__struct__, 1}, %{__struct__: 1}},
       {:in_op, 1, :bad},
       {:cnt1, []},
       {:cnt1, [1, 2, 3]},
       {:cnt1, [1 | 2]},
       {:cnt1, %{a: 1, b: 2}},
+      {:cnt1, %{__struct__: 1}},
+      {:cnt1, %{__struct__: 1, a: 2}},
       {:cnt1, :bad},
       {:empty, []},
       {:empty, [1]},
       {:empty, [1 | 2]},
       {:empty, %{}},
       {:empty, %{a: 1}},
+      {:empty, %{__struct__: 1}},
       {:empty, :bad},
       {:min, [3, 1, 2]},
       {:min, []},
@@ -339,7 +358,21 @@ defmodule Muro.BeamListsEnumTest do
       {:concat, [1, 2], [3, 4]},
       {:concat, [1, 2], [3 | 4]},
       {:concat, [], [1 | 2]},
+      {:concat, [1 | 2], []},
       {:concat, [1 | 2], [3]},
+      {:concat, [1 | 2], %{}},
+      {:concat, [1, 2 | 3], %{}},
+      {:concat, [1 | 2], %{a: 1}},
+      {:concat, [1 | 2], :bad},
+      {:concat, %{}, [1 | 2]},
+      {:concat, %{}, [1, 2 | 3]},
+      {:concat, %{a: 1}, [1 | 2]},
+      {:concat, %{a: 1}, :bad},
+      {:concat, %{}, [1, 2]},
+      {:concat, [1, 2], %{}},
+      {:concat, %{}, %{}},
+      {:concat, %{}, :bad},
+      {:concat, :bad, [1 | 2]},
       {:concat, [1, 2], :bad},
       {:at2, [10, 20, 30], 0},
       {:at2, [10, 20, 30], 2},
@@ -1021,6 +1054,468 @@ defmodule Muro.BeamListsEnumTest do
 
     assert {:error, unused_msg} = Reader.read_core(:unused_fun_mod, unused_mod)
     assert unused_msg =~ "anonymous function (fun) is not supported"
+  end
+
+  test "Elixir structs are never treated as plain maps by Enum while non-atom __struct__ maps stay plain maps",
+       %{tmp: tmp} do
+    ex_src = ~S"""
+    defmodule Muro.BeamFixtures.StructEnumServer do
+      use GenServer
+
+      defstruct stock: 10, items: [1, 2]
+
+      @impl true
+      def init(stock), do: {:ok, %__MODULE__{stock: stock, items: [1, 2]}}
+
+      @impl true
+      def handle_call(:read_struct, _from, %__MODULE__{stock: st} = s), do: {:reply, {st, s.stock}, s}
+      def handle_call({:set_stock, n}, _from, %__MODULE__{} = s), do: {:reply, :ok, %{s | stock: n}}
+      def handle_call({:count, x}, _from, s), do: {:reply, Enum.count(x), s}
+      def handle_call({:empty, x}, _from, s), do: {:reply, Enum.empty?(x), s}
+      def handle_call({:member, x, e}, _from, s), do: {:reply, Enum.member?(x, e), s}
+      def handle_call({:in_op, e, x}, _from, s), do: {:reply, e in x, s}
+      def handle_call({:sum, x}, _from, s), do: {:reply, Enum.sum(x), s}
+      def handle_call({:rev1, x}, _from, s), do: {:reply, Enum.reverse(x), s}
+      def handle_call({:rev2, x, tail}, _from, s), do: {:reply, Enum.reverse(x, tail), s}
+      def handle_call({:concat, a, b}, _from, s), do: {:reply, Enum.concat(a, b), s}
+      def handle_call({:min, x}, _from, s), do: {:reply, Enum.min(x), s}
+      def handle_call({:max, x}, _from, s), do: {:reply, Enum.max(x), s}
+      def handle_call({:at2, x, i}, _from, s), do: {:reply, Enum.at(x, i), s}
+      def handle_call({:any1, x}, _from, s), do: {:reply, Enum.any?(x), s}
+      def handle_call({:all1, x}, _from, s), do: {:reply, Enum.all?(x), s}
+      def handle_call({:map, x}, _from, s), do: {:reply, Enum.map(x, & &1), s}
+      def handle_call({:filter, x}, _from, s), do: {:reply, Enum.filter(x, & &1), s}
+      def handle_call({:reject, x}, _from, s), do: {:reply, Enum.reject(x, & &1), s}
+      def handle_call({:reduce3, x}, _from, s), do: {:reply, Enum.reduce(x, 0, fn _, a -> a end), s}
+      def handle_call({:reduce2, x}, _from, s), do: {:reply, Enum.reduce(x, fn v, _ -> v end), s}
+      def handle_call({:any2, x}, _from, s), do: {:reply, Enum.any?(x, & &1), s}
+      def handle_call({:all2, x}, _from, s), do: {:reply, Enum.all?(x, & &1), s}
+      def handle_call({:count2, x}, _from, s), do: {:reply, Enum.count(x, & &1), s}
+      def handle_call({:find2, x}, _from, s), do: {:reply, Enum.find(x, & &1), s}
+      def handle_call(:range_sum, _from, s), do: {:reply, Enum.sum(1..3), s}
+    end
+    """
+
+    {mod, beam} = compile_and_load_ex!(tmp, "struct_enum_server.ex", ex_src)
+    {:ok, lowered} = Beam.lower_file(beam)
+    plain_struct = struct!(mod, stock: 10, items: [1, 2])
+    nil_struct = %{__struct__: nil, a: 1}
+    false_struct = %{__struct__: false, a: 1}
+    true_struct = %{__struct__: true, a: 1}
+    range_struct = 1..3
+    non_struct = %{__struct__: 1, stock: 10}
+
+    # Positive: plain struct pattern match, field read, and update agree with BEAM
+    for msg <- [:read_struct, {:set_stock, 25}] do
+      assert {:ok, res} = Lower.eval_call(lowered, msg, plain_struct)
+      assert res.value == agree_beam(mod, {:call, msg, plain_struct})
+    end
+
+    # Positive: maps whose __struct__ value is not an atom remain plain maps and agree with BEAM
+    for msg <- [
+          {:count, non_struct},
+          {:empty, non_struct},
+          {:member, non_struct, {:__struct__, 1}},
+          {:member, non_struct, {:stock, 10}},
+          {:in_op, {:__struct__, 1}, non_struct},
+          {:sum, non_struct}
+        ] do
+      assert {:ok, res} = Lower.eval_call(lowered, msg, plain_struct)
+      assert res.value == agree_beam(mod, {:call, msg, plain_struct})
+    end
+
+    # Struct maps (plain defstruct, nil/false/true __struct__, Range) are never
+    # treated as plain maps by any Enum model: every Enum op returns unsupported_enumerable.
+    for s <- [plain_struct, nil_struct, false_struct, true_struct, range_struct] do
+      for msg <- [
+            {:count, s},
+            {:empty, s},
+            {:member, s, {:stock, 10}},
+            {:in_op, {:stock, 10}, s},
+            {:sum, s},
+            {:rev1, s},
+            {:rev2, s, []},
+            {:rev2, [], s},
+            {:concat, s, []},
+            {:concat, [], s},
+            {:min, s},
+            {:max, s},
+            {:at2, s, 0},
+            {:any1, s},
+            {:all1, s},
+            {:map, s},
+            {:filter, s},
+            {:reject, s},
+            {:reduce3, s},
+            {:reduce2, s},
+            {:any2, s},
+            {:all2, s},
+            {:count2, s},
+            {:find2, s}
+          ] do
+        assert {:ok, %{value: {:beam_error, "unsupported_enumerable"}}} =
+                 Lower.eval_call(lowered, msg, plain_struct),
+               "expected unsupported_enumerable for #{inspect(msg)}"
+      end
+    end
+
+    # Real BEAM raises Protocol.UndefinedError on plain defstruct and succeeds on Range 1..3
+    assert agree_beam(mod, {:call, {:count, plain_struct}, plain_struct}) ==
+             {:beam_error, "protocol_not_implemented"}
+
+    assert agree_beam(mod, {:call, {:empty, plain_struct}, plain_struct}) ==
+             {:beam_error, "protocol_not_implemented"}
+
+    assert agree_beam(mod, {:call, {:member, plain_struct, {:stock, 10}}, plain_struct}) ==
+             {:beam_error, "protocol_not_implemented"}
+
+    assert agree_beam(mod, {:call, {:in_op, {:stock, 10}, plain_struct}, plain_struct}) ==
+             {:beam_error, "protocol_not_implemented"}
+
+    assert agree_beam(mod, {:call, {:sum, plain_struct}, plain_struct}) ==
+             {:beam_error, "protocol_not_implemented"}
+
+    assert agree_beam(mod, {:call, :range_sum, plain_struct}) == {:reply, 6, plain_struct}
+
+    assert {:ok, %{value: {:beam_error, "unsupported_enumerable"}}} =
+             Lower.eval_call(lowered, :range_sum, plain_struct)
+
+    # Error-precedence cases that agree with BEAM for both plain structs and Range
+    for s <- [plain_struct, range_struct] do
+      for msg <- [
+            {:at2, s, :bad_idx},
+            {:concat, [1 | 2], s},
+            {:concat, :bad, s},
+            {:rev2, s, :bad}
+          ] do
+        assert {:ok, res} = Lower.eval_call(lowered, msg, plain_struct)
+        assert res.value == agree_beam(mod, {:call, msg, plain_struct})
+      end
+    end
+
+    # Even under may_crash: true, passing a struct to Enum stays a violation
+    # (never falsely treats Range as crashing or plain defstruct as succeeding).
+    for call_msg <- [
+          "{:count, %{__struct__: #{inspect(mod)}, stock: 10, items: [1, 2]}}",
+          ":range_sum"
+        ] do
+      {:ok, crash_spec} =
+        Spec.parse_string("""
+        %{
+          module: #{inspect(mod)},
+          init: 10,
+          may_crash: true,
+          clients: [c1: [{:call, #{call_msg}, expect_exit: :protocol_not_implemented}]]
+        }
+        """)
+
+      assert {:violation, report} = Beam.check_spec([beam], crash_spec)
+      assert report.reason =~ "unsupported_enumerable"
+    end
+  end
+
+  test "escaping fun-bound variables in guards are refused while shadowed guard bindings agree with BEAM",
+       %{tmp: tmp} do
+    guard_refusals = [
+      {"refuse_fun_in_guard_neq.ex",
+       """
+       defmodule Muro.BeamFixtures.RefuseFunInGuardNeq do
+         use GenServer
+         @impl true
+         def init(s), do: {:ok, s}
+         @impl true
+         def handle_call({:run, xs}, _from, s) do
+           f = fn x -> x + 1 end
+           res =
+             case :ok do
+               x when x != f -> Enum.map(xs, f)
+               _ -> :wrong_branch
+             end
+           {:reply, res, s}
+         end
+       end
+       """},
+      {"refuse_fun_in_guard_is_atom.ex",
+       """
+       defmodule Muro.BeamFixtures.RefuseFunInGuardIsAtom do
+         use GenServer
+         @impl true
+         def init(s), do: {:ok, s}
+         @impl true
+         def handle_call({:run, xs}, _from, s) do
+           f = fn x -> x + 1 end
+           res =
+             case :ok do
+               _ when not is_atom(f) -> Enum.map(xs, f)
+               _ -> :wrong_branch
+             end
+           {:reply, res, s}
+         end
+       end
+       """},
+      {"refuse_fun_in_guard_pin.ex",
+       """
+       defmodule Muro.BeamFixtures.RefuseFunInGuardPin do
+         use GenServer
+         @impl true
+         def init(s), do: {:ok, s}
+         @impl true
+         def handle_call({:run, xs, y}, _from, s) do
+           f = fn x -> x + 1 end
+           res =
+             case y do
+               ^f -> :matched_fun
+               _ -> Enum.map(xs, f)
+             end
+           {:reply, res, s}
+         end
+       end
+       """},
+      {"refuse_fun_alias_in_guard.ex",
+       """
+       defmodule Muro.BeamFixtures.RefuseFunAliasInGuard do
+         use GenServer
+         @impl true
+         def init(s), do: {:ok, s}
+         @impl true
+         def handle_call({:run, xs}, _from, s) do
+           f = fn x -> x + 1 end
+           g = f
+           res =
+             case :ok do
+               x when x != g -> Enum.map(xs, g)
+               _ -> :wrong_branch
+             end
+           {:reply, res, s}
+         end
+       end
+       """}
+    ]
+
+    for {filename, src} <- guard_refusals do
+      {_m, beam} = compile_and_load_ex!(tmp, filename, src, load?: false)
+      assert {:error, msg} = Beam.lower_file(beam), "expected refusal for #{filename}"
+      assert msg =~ "anonymous function (fun) is not supported", "unexpected error: #{msg}"
+    end
+
+    # Positive: shadowing a fun-bound variable in a case pattern or outer rebinding
+    # allows using the shadowed variable inside guards and agrees with BEAM.
+    ok_src = ~S"""
+    defmodule Muro.BeamFixtures.FunShadowGuardOk do
+      use GenServer
+      @impl true
+      def init(s), do: {:ok, s}
+      @impl true
+      def handle_call({:pat_shadow, xs, n}, _from, s) do
+        f = fn x -> x + 1 end
+        mapped = Enum.map(xs, f)
+        res =
+          case n do
+            f when is_integer(f) and f > 0 -> {:pos, f, mapped}
+            _ -> {:other, mapped}
+          end
+        {:reply, res, s}
+      end
+
+      def handle_call({:rebind_shadow, xs, n}, _from, s) do
+        f = fn x -> x + 1 end
+        mapped = Enum.map(xs, f)
+        f = 42
+        res =
+          case n do
+            x when x != f -> {:neq, mapped}
+            _ -> {:eq, mapped}
+          end
+        {:reply, res, s}
+      end
+    end
+    """
+
+    {ok_mod, ok_beam} = compile_and_load_ex!(tmp, "fun_shadow_guard_ok.ex", ok_src)
+    assert {:ok, ok_lowered} = Beam.lower_file(ok_beam)
+
+    for msg <- [
+          {:pat_shadow, [1, 2], 5},
+          {:pat_shadow, [1, 2], -1},
+          {:rebind_shadow, [1, 2], 7},
+          {:rebind_shadow, [1, 2], 42}
+        ] do
+      assert {:ok, res} = Lower.eval_call(ok_lowered, msg, :ok)
+      assert res.value == agree_beam(ok_mod, {:call, msg, :ok})
+    end
+
+    # Synthetic Core Erlang: guard `let` shadowing a fun-bound var succeeds when
+    # the guard body uses the newly bound var, and refuses when the guard `let`
+    # RHS references the outer fun-bound var.
+    v_xs = :cerl.c_var(:xs)
+    v_from = :cerl.c_var(:from)
+    v_s = :cerl.c_var(:s)
+    v_f = :cerl.c_var(:f)
+    v_x = :cerl.c_var(:x)
+    v_y = :cerl.c_var(:y)
+
+    build_guard_let_mod = fn mod_name, guard_expr ->
+      body =
+        :cerl.c_let(
+          [v_f],
+          :cerl.c_fun(
+            [v_x],
+            :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:+), [v_x, :cerl.c_int(1)])
+          ),
+          :cerl.c_case(
+            :cerl.c_atom(:ok),
+            [
+              :cerl.c_clause(
+                [v_x],
+                guard_expr,
+                :cerl.c_tuple([
+                  :cerl.c_atom(:reply),
+                  :cerl.c_call(:cerl.c_atom(Enum), :cerl.c_atom(:map), [v_xs, v_f]),
+                  v_s
+                ])
+              ),
+              :cerl.c_clause(
+                [v_x],
+                :cerl.c_atom(true),
+                :cerl.c_tuple([:cerl.c_atom(:reply), :cerl.c_atom(:other), v_s])
+              )
+            ]
+          )
+        )
+
+      :cerl.c_module(
+        :cerl.c_atom(mod_name),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"guard_let_fun.erl"}],
+             [v_s],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v_s])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"guard_let_fun.erl"}],
+             [v_xs, v_from, v_s],
+             body
+           )}
+        ]
+      )
+    end
+
+    # Positive: `let <f> = 1 in f =:= 1` shadows fun-bound f inside the guard body
+    guard_shadow_ok =
+      :cerl.c_let(
+        [v_f],
+        :cerl.c_int(1),
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:"=:="), [v_f, :cerl.c_int(1)])
+      )
+
+    assert {:ok, ir_gs} =
+             Reader.read_core(
+               :guard_let_shadow_ok,
+               build_guard_let_mod.(:guard_let_shadow_ok, guard_shadow_ok)
+             )
+
+    assert {:ok, l_gs} = Lower.lower(ir_gs)
+    assert {:ok, %{value: {:reply, [2, 3], :ok}}} = Lower.eval_call(l_gs, [1, 2], :ok)
+
+    # Refusal: `let <y> = f in y =:= 1` references fun-bound f in guard let RHS
+    guard_ref_rhs =
+      :cerl.c_let(
+        [v_y],
+        v_f,
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:"=:="), [v_y, :cerl.c_int(1)])
+      )
+
+    assert {:error, msg_gr} =
+             Reader.read_core(
+               :guard_let_ref_rhs,
+               build_guard_let_mod.(:guard_let_ref_rhs, guard_ref_rhs)
+             )
+
+    assert msg_gr =~ "anonymous function (fun) is not supported"
+
+    # Hygiene: unused let-bound fun inside higher-order fun argument expression is refused,
+    # while a used let-bound fun inside an HO argument is accepted.
+    v_g = :cerl.c_var(:g)
+    v_u = :cerl.c_var(:u)
+
+    unused_ho_let_body =
+      :cerl.c_tuple([
+        :cerl.c_atom(:reply),
+        :cerl.c_call(:cerl.c_atom(Enum), :cerl.c_atom(:map), [
+          v_xs,
+          :cerl.c_let(
+            [v_u],
+            :cerl.c_fun([v_y], v_y),
+            :cerl.c_fun(
+              [v_x],
+              :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:+), [v_x, :cerl.c_int(1)])
+            )
+          )
+        ]),
+        v_s
+      ])
+
+    used_ho_let_body =
+      :cerl.c_tuple([
+        :cerl.c_atom(:reply),
+        :cerl.c_call(:cerl.c_atom(Enum), :cerl.c_atom(:map), [
+          v_xs,
+          :cerl.c_let(
+            [v_g],
+            :cerl.c_fun(
+              [v_y],
+              :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:+), [v_y, :cerl.c_int(1)])
+            ),
+            :cerl.c_fun(
+              [v_x],
+              :cerl.c_call(:cerl.c_atom(Enum), :cerl.c_atom(:map), [v_x, v_g])
+            )
+          )
+        ]),
+        v_s
+      ])
+
+    build_ho_arg_mod = fn mod_name, body ->
+      :cerl.c_module(
+        :cerl.c_atom(mod_name),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"ho_let_arg.erl"}],
+             [v_s],
+             :cerl.c_tuple([:cerl.c_atom(:ok), v_s])
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"ho_let_arg.erl"}],
+             [v_xs, v_from, v_s],
+             body
+           )}
+        ]
+      )
+    end
+
+    assert {:error, msg_uho} =
+             Reader.read_core(
+               :unused_ho_let,
+               build_ho_arg_mod.(:unused_ho_let, unused_ho_let_body)
+             )
+
+    assert msg_uho =~ "anonymous function (fun) is not supported"
+
+    assert {:ok, ir_used_ho} =
+             Reader.read_core(:used_ho_let, build_ho_arg_mod.(:used_ho_let, used_ho_let_body))
+
+    assert {:ok, l_used_ho} = Lower.lower(ir_used_ho)
+
+    assert {:ok, %{value: {:reply, [[2, 3], [4]], :ok}}} =
+             Lower.eval_call(l_used_ho, [[1, 2], [3]], :ok)
   end
 
   # -- Helpers ---------------------------------------------------------------

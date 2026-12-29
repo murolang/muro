@@ -425,3 +425,21 @@ def frag_enum_sum_overflow_ok : evidence
 
 def frag_enum_in_ok : evidence
   {seval (s_bop o_enum_in (s_int (toI64 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
+
+def frag_enum_at3_neg_ok : evidence
+  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 1))) (s_atom "missing")) env_nil ≡ b_int (toI64 2) : BVal} := refl
+
+def frag_enum_at3_default_ok : evidence
+  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 5))) (s_atom "missing")) env_nil ≡ b_atom "missing" : BVal} := refl
+
+def frag_lists_rev_imp2_ok : evidence
+  {seval (s_uop u_lists_rev (s_cons (s_int (toI64 1)) (s_cons (s_int (toI64 2)) (s_int (toI64 3))))) env_nil ≡ b_err "badarg" : BVal} := refl
+
+def frag_enum_concat_map_imp_ok : evidence
+  {seval (s_bop o_enum_concat2 s_map (s_cons (s_int (toI64 1)) (s_int (toI64 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
+
+def frag_enum_count_struct_ok : evidence
+  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_atom "Elixir.S") s_map)) env_nil ≡ b_err "unsupported_enumerable" : BVal} := refl
+
+def frag_enum_count_non_atom_struct_ok : evidence
+  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_int (toI64 1)) s_map)) env_nil ≡ b_int (toI64 1) : BVal} := refl

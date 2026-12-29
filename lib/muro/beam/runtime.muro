@@ -1185,9 +1185,34 @@ def b_lists_reverse_acc : run Π (+ xs : BVal) → Π (+ acc : BVal) → Π (+ e
       | b_kv _ _ _ => b_err err
       | b_err e => b_err e
 
+def b_lists_reverse1_cons : run Π (+ h1 : BVal) → Π (+ t1 : BVal) → BVal :=
+  λ (+ h1 : BVal) → λ (+ t1 : BVal) →
+    match t1 motive (λ _ → BVal)
+      | b_int _ => b_err "function_clause"
+      | b_atom _ => b_err "function_clause"
+      | b_ref _ => b_err "function_clause"
+      | b_pid _ _ => b_err "function_clause"
+      | b_nil => b_cons h1 b_nil
+      | b_cons h2 t2 => b_lists_reverse_acc t2 (b_cons h2 (b_cons h1 b_nil)) "badarg"
+      | b_tuple _ => b_err "function_clause"
+      | b_map _ => b_err "function_clause"
+      | b_kv _ _ _ => b_err "function_clause"
+      | b_err e => b_err e
+
 def b_lists_reverse1 : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) →
-    b_bind xs (λ (+ xs1 : BVal) → b_lists_reverse_acc xs1 b_nil "function_clause")
+    b_bind xs (λ (+ xs1 : BVal) →
+      match xs1 motive (λ _ → BVal)
+        | b_int _ => b_err "function_clause"
+        | b_atom _ => b_err "function_clause"
+        | b_ref _ => b_err "function_clause"
+        | b_pid _ _ => b_err "function_clause"
+        | b_nil => b_nil
+        | b_cons h1 t1 => b_lists_reverse1_cons h1 t1
+        | b_tuple _ => b_err "function_clause"
+        | b_map _ => b_err "function_clause"
+        | b_kv _ _ _ => b_err "function_clause"
+        | b_err e => b_err e)
 
 def b_lists_reverse2 : run Π (+ xs : BVal) → Π (+ rest : BVal) → BVal :=
   λ (+ xs : BVal) → λ (+ rest : BVal) →
@@ -1645,9 +1670,63 @@ def b_lists_all : run Π (+ f : Π (+ x : BVal) → BVal) → Π (+ xs : BVal) �
         | b_kv _ _ _ => b_err "case_clause"
         | b_err e => b_err e)
 
--- Pure Enum operations (lists, plus order-independent map ops).
--- Order-dependent Enum operations on non-empty maps return
--- b_err "unsupported_enumerable" rather than approximating BEAM map order.
+-- Map lookup helper shared by Enum struct detection and map operations.
+
+def b_kv_find : run Π (+ es : BVal) → Π (+ k : BVal) → BOpt :=
+  λ (+ es : BVal) → λ (+ k : BVal) →
+    match es motive (λ _ → BOpt)
+      | b_int _ => b_none
+      | b_atom _ => b_none
+      | b_ref _ => b_none
+      | b_pid _ _ => b_none
+      | b_nil => b_none
+      | b_cons _ _ => b_none
+      | b_tuple _ => b_none
+      | b_map _ => b_none
+      | b_kv k1 v1 r =>
+        (match b_eq k1 k motive (λ _ → BOpt)
+          | wtrue => b_some v1
+          | wfalse => b_kv_find r k)
+      | b_err _ => b_none
+
+-- Elixir treats a map as a struct for protocol dispatch iff it carries
+-- :__struct__ mapped to an atom (including nil/true/false). Maps whose
+-- :__struct__ value is not an atom remain plain maps.
+def b_is_struct_map : run Π (+ es : BVal) → WBool :=
+  λ (+ es : BVal) →
+    match b_kv_find es (b_atom "__struct__") motive (λ _ → WBool)
+      | b_none => wfalse
+      | b_some v =>
+        (match v motive (λ _ → WBool)
+          | b_int _ => wfalse
+          | b_atom _ => wtrue
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
+          | b_nil => wfalse
+          | b_cons _ _ => wfalse
+          | b_tuple _ => wfalse
+          | b_map _ => wfalse
+          | b_kv _ _ _ => wfalse
+          | b_err _ => wfalse)
+
+def b_is_list_wbool : run Π (+ v : BVal) → WBool :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → WBool)
+      | b_int _ => wfalse
+      | b_atom _ => wfalse
+      | b_ref _ => wfalse
+      | b_pid _ _ => wfalse
+      | b_nil => wtrue
+      | b_cons _ _ => wtrue
+      | b_tuple _ => wfalse
+      | b_map _ => wfalse
+      | b_kv _ _ _ => wfalse
+      | b_err _ => wfalse
+
+-- Pure Enum operations (lists, plus order-independent plain map ops).
+-- Struct maps (%{__struct__: mod} with atom mod) and order-dependent Enum
+-- operations on non-empty plain maps return b_err "unsupported_enumerable"
+-- rather than approximating protocol dispatch or BEAM map order.
 
 def b_enum_sum : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) →
@@ -1661,17 +1740,20 @@ def b_enum_sum : run Π (+ xs : BVal) → BVal :=
         b_bind (b_add (b_int (toI64 0)) h) (λ (+ acc1 : BVal) → b_lists_sum_aux t acc1)
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "badarith"
-          | b_atom _ => b_err "badarith"
-          | b_ref _ => b_err "badarith"
-          | b_pid _ _ => b_err "badarith"
-          | b_nil => b_int (toI64 0)
-          | b_cons _ _ => b_err "badarith"
-          | b_tuple _ => b_err "badarith"
-          | b_map _ => b_err "badarith"
-          | b_kv _ _ _ => b_err "badarith"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "badarith"
+              | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
+              | b_nil => b_int (toI64 0)
+              | b_cons _ _ => b_err "badarith"
+              | b_tuple _ => b_err "badarith"
+              | b_map _ => b_err "badarith"
+              | b_kv _ _ _ => b_err "badarith"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1683,20 +1765,23 @@ def b_enum_reverse1 : run Π (+ xs : BVal) → BVal :=
       | b_ref _ => b_err "protocol_not_implemented"
       | b_pid _ _ => b_err "protocol_not_implemented"
       | b_nil => b_nil
-      | b_cons h t => b_lists_reverse_acc t (b_cons h b_nil) "function_clause"
+      | b_cons h1 t1 => b_lists_reverse1_cons h1 t1
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "unsupported_enumerable"
-          | b_atom _ => b_err "unsupported_enumerable"
-          | b_ref _ => b_err "unsupported_enumerable"
-          | b_pid _ _ => b_err "unsupported_enumerable"
-          | b_nil => b_nil
-          | b_cons _ _ => b_err "unsupported_enumerable"
-          | b_tuple _ => b_err "unsupported_enumerable"
-          | b_map _ => b_err "unsupported_enumerable"
-          | b_kv _ _ _ => b_err "unsupported_enumerable"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => b_nil
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1711,17 +1796,20 @@ def b_enum_norm_list : run Π (+ v : BVal) → BVal :=
       | b_cons h t => b_cons h t
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "unsupported_enumerable"
-          | b_atom _ => b_err "unsupported_enumerable"
-          | b_ref _ => b_err "unsupported_enumerable"
-          | b_pid _ _ => b_err "unsupported_enumerable"
-          | b_nil => b_nil
-          | b_cons _ _ => b_err "unsupported_enumerable"
-          | b_tuple _ => b_err "unsupported_enumerable"
-          | b_map _ => b_err "unsupported_enumerable"
-          | b_kv _ _ _ => b_err "unsupported_enumerable"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => b_nil
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1729,17 +1817,97 @@ def b_enum_reverse2 : run Π (+ xs : BVal) → Π (+ rest : BVal) → BVal :=
   λ (+ xs : BVal) → λ (+ rest : BVal) →
     b_bind xs (λ (+ xs1 : BVal) →
       b_bind rest (λ (+ rest1 : BVal) →
-        b_bind (b_enum_norm_list xs1) (λ (+ xs2 : BVal) →
-          b_bind (b_enum_norm_list rest1) (λ (+ rest2 : BVal) →
+        b_bind (b_enum_norm_list rest1) (λ (+ rest2 : BVal) →
+          b_bind (b_enum_norm_list xs1) (λ (+ xs2 : BVal) →
             b_lists_reverse_acc xs2 rest2 "badarg"))))
+
+def b_enum_concat_push : run Π (+ xs : BVal) → Π (+ acc : BVal) → BVal :=
+  λ (+ xs : BVal) → λ (+ acc : BVal) →
+    match xs motive (λ _ → BVal)
+      | b_int _ => b_err "protocol_not_implemented"
+      | b_atom _ => b_err "protocol_not_implemented"
+      | b_ref _ => b_err "protocol_not_implemented"
+      | b_pid _ _ => b_err "protocol_not_implemented"
+      | b_nil => acc
+      | b_cons h t => b_lists_reverse_acc t (b_cons h acc) "function_clause"
+      | b_tuple _ => b_err "protocol_not_implemented"
+      | b_map es =>
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => acc
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
+      | b_kv _ _ _ => b_err "protocol_not_implemented"
+      | b_err e => b_err e
+
+def b_enum_concat_after_plain_map : run Π (+ b : BVal) → BVal :=
+  λ (+ b : BVal) →
+    match b_enum_concat_push b b_nil motive (λ _ → BVal)
+      | b_int _ => b_err "unsupported_enumerable"
+      | b_atom _ => b_err "unsupported_enumerable"
+      | b_ref _ => b_err "unsupported_enumerable"
+      | b_pid _ _ => b_err "unsupported_enumerable"
+      | b_nil => b_err "unsupported_enumerable"
+      | b_cons _ _ => b_err "unsupported_enumerable"
+      | b_tuple _ => b_err "unsupported_enumerable"
+      | b_map _ => b_err "unsupported_enumerable"
+      | b_kv _ _ _ => b_err "unsupported_enumerable"
+      | b_err e => b_err e
+
+def b_enum_concat_reduce : run Π (+ a1 : BVal) → Π (+ b1 : BVal) → BVal :=
+  λ (+ a1 : BVal) → λ (+ b1 : BVal) →
+    match a1 motive (λ _ → BVal)
+      | b_int _ => b_err "protocol_not_implemented"
+      | b_atom _ => b_err "protocol_not_implemented"
+      | b_ref _ => b_err "protocol_not_implemented"
+      | b_pid _ _ => b_err "protocol_not_implemented"
+      | b_nil =>
+        b_bind (b_enum_concat_push b1 b_nil) (λ (+ acc : BVal) →
+          b_lists_reverse_acc acc b_nil "badarg")
+      | b_cons h t =>
+        b_bind (b_lists_reverse_acc t (b_cons h b_nil) "function_clause") (λ (+ acc1 : BVal) →
+          b_bind (b_enum_concat_push b1 acc1) (λ (+ acc2 : BVal) →
+            b_lists_reverse_acc acc2 b_nil "badarg"))
+      | b_tuple _ => b_err "protocol_not_implemented"
+      | b_map es =>
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_enum_concat_after_plain_map b1
+              | b_atom _ => b_enum_concat_after_plain_map b1
+              | b_ref _ => b_enum_concat_after_plain_map b1
+              | b_pid _ _ => b_enum_concat_after_plain_map b1
+              | b_nil =>
+                b_bind (b_enum_concat_push b1 b_nil) (λ (+ acc : BVal) →
+                  b_lists_reverse_acc acc b_nil "badarg")
+              | b_cons _ _ => b_enum_concat_after_plain_map b1
+              | b_tuple _ => b_enum_concat_after_plain_map b1
+              | b_map _ => b_enum_concat_after_plain_map b1
+              | b_kv _ _ _ => b_enum_concat_after_plain_map b1
+              | b_err e => b_err e))
+      | b_kv _ _ _ => b_err "protocol_not_implemented"
+      | b_err e => b_err e
 
 def b_enum_concat2 : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
       b_bind b (λ (+ b1 : BVal) →
-        b_bind (b_enum_norm_list a1) (λ (+ a2 : BVal) →
-          b_bind (b_enum_norm_list b1) (λ (+ b2 : BVal) →
-            b_list_append_go a2 b2))))
+        match b_is_list_wbool a1 motive (λ _ → BVal)
+          | wtrue =>
+            (match b_is_list_wbool b1 motive (λ _ → BVal)
+              | wtrue => b_list_append_go a1 b1
+              | wfalse => b_enum_concat_reduce a1 b1)
+          | wfalse => b_enum_concat_reduce a1 b1))
 
 def b_enum_count1 : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) →
@@ -1751,7 +1919,10 @@ def b_enum_count1 : run Π (+ xs : BVal) → BVal :=
       | b_nil => b_int (toI64 0)
       | b_cons _ t => b_length_aux t (toI64 1)
       | b_tuple _ => b_err "protocol_not_implemented"
-      | b_map es => b_int (b_seq_len es)
+      | b_map es =>
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse => b_int (b_seq_len es))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1766,17 +1937,20 @@ def b_enum_empty : run Π (+ xs : BVal) → BVal :=
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_atom "false"
-          | b_atom _ => b_atom "false"
-          | b_ref _ => b_atom "false"
-          | b_pid _ _ => b_atom "false"
-          | b_nil => b_atom "true"
-          | b_cons _ _ => b_atom "false"
-          | b_tuple _ => b_atom "false"
-          | b_map _ => b_atom "false"
-          | b_kv _ _ _ => b_atom "false"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_atom "false"
+              | b_atom _ => b_atom "false"
+              | b_ref _ => b_atom "false"
+              | b_pid _ _ => b_atom "false"
+              | b_nil => b_atom "true"
+              | b_cons _ _ => b_atom "false"
+              | b_tuple _ => b_atom "false"
+              | b_map _ => b_atom "false"
+              | b_kv _ _ _ => b_atom "false"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1791,17 +1965,20 @@ def b_enum_min : run Π (+ xs : BVal) → BVal :=
       | b_cons h t => b_lists_min_go h t
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "unsupported_enumerable"
-          | b_atom _ => b_err "unsupported_enumerable"
-          | b_ref _ => b_err "unsupported_enumerable"
-          | b_pid _ _ => b_err "unsupported_enumerable"
-          | b_nil => b_err "empty_error"
-          | b_cons _ _ => b_err "unsupported_enumerable"
-          | b_tuple _ => b_err "unsupported_enumerable"
-          | b_map _ => b_err "unsupported_enumerable"
-          | b_kv _ _ _ => b_err "unsupported_enumerable"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => b_err "empty_error"
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -1816,17 +1993,20 @@ def b_enum_max : run Π (+ xs : BVal) → BVal :=
       | b_cons h t => b_lists_max_go h t
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "unsupported_enumerable"
-          | b_atom _ => b_err "unsupported_enumerable"
-          | b_ref _ => b_err "unsupported_enumerable"
-          | b_pid _ _ => b_err "unsupported_enumerable"
-          | b_nil => b_err "empty_error"
-          | b_cons _ _ => b_err "unsupported_enumerable"
-          | b_tuple _ => b_err "unsupported_enumerable"
-          | b_map _ => b_err "unsupported_enumerable"
-          | b_kv _ _ _ => b_err "unsupported_enumerable"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => b_err "empty_error"
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -2005,17 +2185,20 @@ def b_enum_reduce2 : run Π (+ xs : BVal) →
       | b_cons h t => b_enum_reduce3 t h f
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
-        (match es motive (λ _ → BVal)
-          | b_int _ => b_err "unsupported_enumerable"
-          | b_atom _ => b_err "unsupported_enumerable"
-          | b_ref _ => b_err "unsupported_enumerable"
-          | b_pid _ _ => b_err "unsupported_enumerable"
-          | b_nil => b_err "empty_error"
-          | b_cons _ _ => b_err "unsupported_enumerable"
-          | b_tuple _ => b_err "unsupported_enumerable"
-          | b_map _ => b_err "unsupported_enumerable"
-          | b_kv _ _ _ => b_err "unsupported_enumerable"
-          | b_err e => b_err e)
+        (match b_is_struct_map es motive (λ _ → BVal)
+          | wtrue => b_err "unsupported_enumerable"
+          | wfalse =>
+            (match es motive (λ _ → BVal)
+              | b_int _ => b_err "unsupported_enumerable"
+              | b_atom _ => b_err "unsupported_enumerable"
+              | b_ref _ => b_err "unsupported_enumerable"
+              | b_pid _ _ => b_err "unsupported_enumerable"
+              | b_nil => b_err "empty_error"
+              | b_cons _ _ => b_err "unsupported_enumerable"
+              | b_tuple _ => b_err "unsupported_enumerable"
+              | b_map _ => b_err "unsupported_enumerable"
+              | b_kv _ _ _ => b_err "unsupported_enumerable"
+              | b_err e => b_err e))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -2327,23 +2510,6 @@ def b_is_record3 : run Π (+ term : BVal) → Π (+ tag : BVal) → Π (+ size :
 
 -- Maps (stored as sorted b_kv chains in Erlang term order)
 
-def b_kv_find : run Π (+ es : BVal) → Π (+ k : BVal) → BOpt :=
-  λ (+ es : BVal) → λ (+ k : BVal) →
-    match es motive (λ _ → BOpt)
-      | b_int _ => b_none
-      | b_atom _ => b_none
-      | b_ref _ => b_none
-      | b_pid _ _ => b_none
-      | b_nil => b_none
-      | b_cons _ _ => b_none
-      | b_tuple _ => b_none
-      | b_map _ => b_none
-      | b_kv k1 v1 r =>
-        (match b_eq k1 k motive (λ _ → BOpt)
-          | wtrue => b_some v1
-          | wfalse => b_kv_find r k)
-      | b_err _ => b_none
-
 def b_kv_put : run Π (+ es : BVal) → Π (+ k : BVal) → Π (+ v : BVal) → BVal :=
   λ (+ es : BVal) → λ (+ k : BVal) → λ (+ v : BVal) →
     match es motive (λ _ → BVal)
@@ -2599,7 +2765,10 @@ def b_enum_member : run Π (+ xs : BVal) → Π (+ elem : BVal) → BVal :=
               | wtrue => b_atom "true"
               | wfalse => b_lists_member_go elem1 t)
           | b_tuple _ => b_err "protocol_not_implemented"
-          | b_map es => b_enum_member_map es elem1
+          | b_map es =>
+            (match b_is_struct_map es motive (λ _ → BVal)
+              | wtrue => b_err "unsupported_enumerable"
+              | wfalse => b_enum_member_map es elem1)
           | b_kv _ _ _ => b_err "protocol_not_implemented"
           | b_err e => b_err e))
 

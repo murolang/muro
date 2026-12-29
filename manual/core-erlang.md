@@ -54,7 +54,7 @@ For every fragment expression and every environment, big-step evaluation equals 
 
 `bind_cong` proves that by matching every `BVal` constructor (including opaque `b_ref` and `b_pid`). On a value, `b_bind` sends the value to the continuation, and `eqk` is the goal. On `b_err`, both sides are that error, and the proof is `refl`.
 
-Closed equations check by `refl`: `1 + 2` is `3`, `let` of `1` in `var 0 + 2` is `3`, `try` of `1 div 0` is the atom `false`, `is_pid` on `b_pid` is `true`, `is_reference` on `b_ref` is `true`, `is_tuple` on `b_pid` is `false`, `lists:reverse/1` reverses a list, `lists:member/2` checks membership, `Enum.sum/1` sums a list, `Enum.__in__/2` checks membership with `(element, enumerable)` order, `Enum.at/3` handles negative indices and defaults, and `c_fail "badstruct"` yields `b_err "badstruct"`.
+Closed equations check by `refl`: `1 + 2` is `3`, `let` of `1` in `var 0 + 2` is `3`, `try` of `1 div 0` is the atom `false`, `is_pid` on `b_pid` is `true`, `is_reference` on `b_ref` is `true`, `is_tuple` on `b_pid` is `false`, `lists:reverse/1` reverses a list and yields `badarg` on `[1, 2 | 3]`, `lists:member/2` checks membership, `Enum.sum/1` sums a list, `Enum.__in__/2` checks membership with `(element, enumerable)` order, `Enum.at/3` handles negative indices and defaults, `Enum.concat/2` on `%{}` and `[1 | 2]` yields `function_clause`, `Enum.count/1` returns `unsupported_enumerable` on a struct map (`%{__struct__: mod}` with atom `mod`) while treating a non-atom `:__struct__` map as a plain map, and `c_fail "badstruct"` yields `b_err "badstruct"`.
 
 `slower` is a Muro function with the same shape as that fragment of the expression lowering. It is not the Elixir function `Muro.Beam.Lower`.
 
@@ -137,7 +137,7 @@ Clause indices, source locations, `expect`, `invariant`, and `ensures` stay with
 - Pattern aliases are in this semantics and in the lowering. ELTE's `Pattern` has no alias.
 - `==` and `=:=` are one operation, because this subset has no floats. The same is true of `/=` and `=/=`.
 - Tuple-record field reads, updates (`setelement` and `badrecord`), and `is_record`/2 and `is_record`/3 are in the subset; Erlang native records (`-record #name{...}`) stay outside.
-- First-order pure `:erlang` (`++`, `--`), `:lists`, and `Enum` operations are in `fragment.muro` and covered by `lower_agrees`. Higher-order `lists`/`Enum` calls (with static pure function arguments) and order-dependent `Enum` operations on non-empty maps (`b_err "unsupported_enumerable"`) are lowered by `Muro.Beam.Lower` and tested against the BEAM VM rather than modeled in `ceval`.
+- First-order pure `:erlang` (`++`, `--`), `:lists`, and `Enum` operations are in `fragment.muro` and covered by `lower_agrees`. Higher-order `lists`/`Enum` calls (with static pure function arguments), struct maps (`%{__struct__: mod}` with atom `mod`) passed to `Enum`, and order-dependent `Enum` operations on non-empty plain maps (`b_err "unsupported_enumerable"`) are lowered by `Muro.Beam.Lower` and tested against the BEAM VM rather than modeled in `ceval`.
 - `receive`, `letrec`, escaping/dynamic `fun`, expression `try`/`catch`, and every BIF outside the allowlist are outside this semantics, as they are outside the lowering.
 - The fuel bound is extra. Core Erlang evaluation and the Elixir normalizer do not return `b_err "out of fuel"`.
 

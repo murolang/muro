@@ -770,7 +770,7 @@ defmodule Muro.Beam.Reader do
         clauses != [] and function_clause_match_fail?(List.last(clauses), case_ann)
 
       multi_arg_dispatch? =
-        length(fun_var_names) != 1 and :cerl.type(:cerl.case_arg(inner)) == :values
+        length(fun_var_names) >= 2 and :cerl.type(:cerl.case_arg(inner)) == :values
 
       if has_function_ann?(case_ann, {name, arity}) or has_fc_tail? or multi_arg_dispatch? do
         {:ok, inner}
@@ -2208,10 +2208,15 @@ defmodule Muro.Beam.Reader do
         validate_concrete_literal(:cerl.concrete(node), ctx.loc, ctx, :guard)
 
       :var ->
-        if :cerl.is_c_fname(node) do
-          {:error, refusal(ctx, ctx.loc, "function identifier in guard is not supported")}
-        else
-          {:ok, {:var, ctx.loc, :cerl.var_name(node)}}
+        cond do
+          :cerl.is_c_fname(node) ->
+            {:error, refusal(ctx, ctx.loc, "function identifier in guard is not supported")}
+
+          Map.has_key?(ctx.fun_env, :cerl.var_name(node)) ->
+            {:error, refusal(ctx, ctx.loc, "anonymous function (fun) is not supported")}
+
+          true ->
+            {:ok, {:var, ctx.loc, :cerl.var_name(node)}}
         end
 
       :values ->
@@ -2243,9 +2248,10 @@ defmodule Muro.Beam.Reader do
 
         if length(vars) == 1 do
           v = :cerl.var_name(hd(vars))
+          body_ctx = %{ctx | fun_env: drop_and_shadow_fun_env(ctx.fun_env, [v])}
 
           with {:ok, arg_v} <- validate_guard(:cerl.let_arg(node), ctx),
-               {:ok, body_v} <- validate_guard(:cerl.let_body(node), ctx) do
+               {:ok, body_v} <- validate_guard(:cerl.let_body(node), body_ctx) do
             {:ok, {:let, ctx.loc, [v], arg_v, body_v}}
           end
         else
@@ -3237,13 +3243,25 @@ defmodule Muro.Beam.Reader do
 
   defp resolve_ho_fun_arg(node, expected_arity, mod, fun, arity, ctx) do
     ho_label = "#{format_module(mod)}:#{fun}/#{arity}"
-    {resolved, fun_ctx} = unwrap_ho_fun_lets(node, ctx)
+    {resolved, fun_ctx, local_refs} = unwrap_ho_fun_lets(node, ctx, [])
     floc = loc_from_ann(:cerl.get_ann(resolved), fun_ctx.loc)
 
     case extract_static_fun_binding(resolved, fun_ctx) do
       {:ok, entry, eloc} ->
         mark_fun_refs_used(Map.get(entry, :refs, []))
-        validate_resolved_ho_entry(entry, expected_arity, ho_label, eloc, fun_ctx)
+
+        with {:ok, ho_ir, calls} <-
+               validate_resolved_ho_entry(entry, expected_arity, ho_label, eloc, fun_ctx) do
+          used = Process.get(:muro_beam_used_funs, MapSet.new())
+
+          case Enum.find(local_refs, fn {ref, _loc} -> not MapSet.member?(used, ref) end) do
+            nil ->
+              {:ok, ho_ir, calls}
+
+            {_ref, rhs_loc} ->
+              {:error, refusal(ctx, rhs_loc, "anonymous function (fun) is not supported")}
+          end
+        end
 
       :none ->
         {:error,
@@ -3255,7 +3273,7 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp unwrap_ho_fun_lets(node, ctx) do
+  defp unwrap_ho_fun_lets(node, ctx, local_refs) do
     node1 = unwrap_single_values(node)
 
     if :cerl.type(node1) == :let do
@@ -3263,9 +3281,14 @@ defmodule Muro.Beam.Reader do
       arg = :cerl.let_arg(node1)
 
       case {vars, extract_static_fun_binding(arg, ctx)} do
-        {[v_node], {:ok, entry, _loc}} ->
+        {[v_node], {:ok, entry, rhs_loc}} ->
           v = :cerl.var_name(v_node)
-          entry1 = Map.put_new(entry, :shadowed, MapSet.new())
+          ref = make_ref()
+
+          entry1 =
+            entry
+            |> Map.put(:refs, [ref | Map.get(entry, :refs, [])])
+            |> Map.put_new(:shadowed, MapSet.new())
 
           next_ctx = %{
             ctx
@@ -3275,13 +3298,13 @@ defmodule Muro.Beam.Reader do
                 |> Map.put(v, entry1)
           }
 
-          unwrap_ho_fun_lets(:cerl.let_body(node1), next_ctx)
+          unwrap_ho_fun_lets(:cerl.let_body(node1), next_ctx, local_refs ++ [{ref, rhs_loc}])
 
         _ ->
-          {node1, ctx}
+          {node1, ctx, local_refs}
       end
     else
-      {node1, ctx}
+      {node1, ctx, local_refs}
     end
   end
 
@@ -3636,14 +3659,17 @@ defmodule Muro.Beam.Reader do
       badkey_error_call?(inner, env, field, expanded_targets) ->
         true
 
-      match?({:ok, _}, unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)) ->
-        {:ok, inner_case} = unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)
+      match?({:ok, _, _}, unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)) ->
+        {:ok, inner_case, body_env} =
+          unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)
+
         inner_ann = :cerl.get_ann(inner_case)
         inner_clauses = :cerl.case_clauses(inner_case)
+        inner_targets = expand_var_aliases(expanded_targets, body_env)
 
         (compiler_generated?(outer_case_ann) or compiler_generated?(inner_ann) or
            Enum.all?(inner_clauses, &clause_compiler_generated?(&1, inner_ann))) and
-          no_parens_remote_clauses?(inner_clauses, field, expanded_targets, inner_ann)
+          no_parens_remote_clauses?(inner_clauses, field, inner_targets, inner_ann)
 
       true ->
         false
@@ -3656,7 +3682,7 @@ defmodule Muro.Beam.Reader do
         arg = unwrap_single_values(:cerl.case_arg(node))
 
         if no_parens_remote_call?(arg, target_vars, field, env) do
-          {:ok, node}
+          {:ok, node, %{}}
         else
           :none
         end
@@ -3672,7 +3698,7 @@ defmodule Muro.Beam.Reader do
             scrut = resolve_pure_node(unwrap_single_values(:cerl.case_arg(body_inner)), body_env)
 
             if var_with_name?(scrut, tmp_name) do
-              {:ok, body_inner}
+              {:ok, body_inner, body_env}
             else
               :none
             end
@@ -3773,7 +3799,8 @@ defmodule Muro.Beam.Reader do
          true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat),
          {inner, env, _} = unwrap_pure_lets(:cerl.clause_body(clause)) do
-      badkey_error_call?(inner, env, field, expand_var_aliases(target_vars, env))
+      live_targets = MapSet.delete(target_vars, :cerl.var_name(pat))
+      badkey_error_call?(inner, env, field, expand_var_aliases(live_targets, env))
     else
       _ -> false
     end
@@ -3909,7 +3936,14 @@ defmodule Muro.Beam.Reader do
   end
 
   defp direct_map_update_on(body, guard_target) do
-    if :cerl.type(body) == :map and same_var_or_literal?(guard_target, :cerl.map_arg(body)) do
+    if :cerl.type(body) == :map and
+         same_var_or_literal?(guard_target, :cerl.map_arg(body)) and
+         :cerl.map_es(body) != [] and
+         Enum.all?(:cerl.map_es(body), fn pair ->
+           :cerl.type(pair) == :map_pair and
+             pure_term_node?(:cerl.map_pair_key(pair)) and
+             pure_term_node?(:cerl.map_pair_val(pair))
+         end) do
       {:ok, body}
     else
       :none
@@ -4272,7 +4306,10 @@ defmodule Muro.Beam.Reader do
         true
 
       :values ->
-        Enum.all?(:cerl.values_es(node), &pure_term_node?/1)
+        case :cerl.values_es(node) do
+          [single] -> pure_term_node?(single)
+          _ -> false
+        end
 
       :tuple ->
         Enum.all?(:cerl.tuple_es(node), &pure_term_node?/1)
@@ -4337,7 +4374,11 @@ defmodule Muro.Beam.Reader do
 
   defp expand_var_aliases(target_vars, env) do
     Enum.reduce(env, target_vars, fn {k, v}, acc ->
-      if var_in_set?(v, acc), do: MapSet.put(acc, k), else: acc
+      if var_in_set?(v, target_vars) do
+        MapSet.put(acc, k)
+      else
+        MapSet.delete(acc, k)
+      end
     end)
   end
 

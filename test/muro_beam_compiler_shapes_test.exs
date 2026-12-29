@@ -286,6 +286,111 @@ defmodule Muro.BeamCompilerShapesTest do
     assert {:ok, lowered_u} = Lower.lower(ir_u)
     assert {:ok, %{value: {:ok, 1}}} = Lower.eval_init(lowered_u, 1)
     assert {:ok, %{value: {:beam_error, "case_clause"}}} = Lower.eval_init(lowered_u, 2)
+
+    # 1c. 0-arity local helper whose body is an Erlang `if` (`case <>` ending in
+    #     `if_clause`) MUST NOT be treated as a function-head dispatch case.
+    h0_if_body =
+      :cerl.c_case(
+        :cerl.c_values([]),
+        [
+          :cerl.c_clause(
+            [],
+            :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:>), [:cerl.c_int(1), :cerl.c_int(2)]),
+            :cerl.c_atom(:a)
+          ),
+          :cerl.ann_c_clause(
+            [:compiler_generated],
+            [],
+            :cerl.c_atom(true),
+            :cerl.c_primop(:cerl.c_atom(:match_fail), [:cerl.c_atom(:if_clause)])
+          )
+        ]
+      )
+
+    h0_mod =
+      :cerl.c_module(
+        :cerl.c_atom(:s1_h0_if),
+        [:cerl.c_fname(:init, 1), :cerl.c_fname(:handle_call, 3)],
+        [],
+        [
+          {:cerl.c_fname(:init, 1),
+           :cerl.ann_c_fun(
+             [{:function, {:init, 1}}, 3, {:file, ~c"s1_h0.erl"}],
+             [v0],
+             init_identity()
+           )},
+          {:cerl.c_fname(:handle_call, 3),
+           :cerl.ann_c_fun(
+             [{:function, {:handle_call, 3}}, 5, {:file, ~c"s1_h0.erl"}],
+             [v0, v1, v2],
+             :cerl.c_tuple([
+               :cerl.c_atom(:reply),
+               :cerl.c_apply(:cerl.c_fname(:helper0, 0), []),
+               v2
+             ])
+           )},
+          {:cerl.c_fname(:helper0, 0),
+           :cerl.ann_c_fun(
+             [{:function, {:helper0, 0}}, 8, {:file, ~c"s1_h0.erl"}],
+             [],
+             h0_if_body
+           )}
+        ]
+      )
+
+    assert {:ok, ir_h0} = Reader.read_core(:s1_h0_if, h0_mod)
+    assert {:ok, lowered_h0} = Lower.lower(ir_h0)
+    assert {:ok, %{value: {:beam_error, "if_clause"}}} = Lower.eval_call(lowered_h0, :go, 0)
+  end
+
+  test "Shape 1: live compiled Erlang 0-arity helpers with if and guarded clauses agree with BEAM",
+       %{tmp: tmp} do
+    erl_src = ~S"""
+    -module(zero_arity_if_live).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(fail_if, _From, S) -> {reply, helper0_fail(), S};
+    handle_call(ok_if, _From, S) -> {reply, helper0_ok(), S};
+    handle_call(guarded, _From, S) -> {reply, helper0_guarded(), S}.
+
+    handle_cast(noop, S) -> {noreply, S}.
+
+    helper0_fail() ->
+        if 1 div 0 == 1 -> a end.
+
+    helper0_ok() ->
+        if 1 div 0 == 1 -> a; true -> b end.
+
+    helper0_guarded() when 1 div 0 == 1 -> a.
+    """
+
+    erl_path = Path.join(tmp, "zero_arity_if_live.erl")
+    File.write!(erl_path, erl_src)
+    erlc = System.find_executable("erlc") || raise "erlc not found on PATH"
+
+    {_out, 0} =
+      System.cmd(erlc, ["+debug_info", "-o", tmp, erl_path], stderr_to_stdout: true)
+
+    beam = Path.join(tmp, "zero_arity_if_live.beam")
+
+    {:module, :zero_arity_if_live} =
+      :code.load_binary(:zero_arity_if_live, String.to_charlist(beam), File.read!(beam))
+
+    on_exit(fn ->
+      :code.purge(:zero_arity_if_live)
+      :code.delete(:zero_arity_if_live)
+    end)
+
+    assert {:ok, ir} = Reader.read_file(beam)
+    assert {:ok, lowered} = Lower.lower(ir)
+
+    for msg <- [:fail_if, :ok_if, :guarded] do
+      assert {:ok, res} = Lower.eval_call(lowered, msg, :ok)
+      assert res.value == agree_beam(:zero_arity_if_live, {:call, msg, :ok})
+    end
   end
 
   # -- Shape 2: match_fail fallbacks ------------------------------------------
@@ -376,6 +481,32 @@ defmodule Muro.BeamCompilerShapesTest do
     mod_unann = make_mod(:s2_unann, "s2.erl", init_identity(), case_unann)
     assert {:error, msg_unann} = Reader.read_core(:s2_unann, mod_unann)
     assert msg_unann =~ "primitive operation match_fail/1 is not supported"
+
+    # 2d. Multi-element :values as RHS of a 1-var let is NOT treated as a pure let -> refused.
+    mf_bad_values_let =
+      :cerl.c_let(
+        [v_err],
+        :cerl.c_values([:cerl.c_atom(:case_clause), v0]),
+        :cerl.ann_c_primop([:compiler_generated], :cerl.c_atom(:match_fail), [
+          :cerl.c_tuple([:cerl.c_atom(:case_clause), v0])
+        ])
+      )
+
+    case_bad_vals =
+      :cerl.c_case(
+        v0,
+        [
+          :cerl.c_clause(
+            [:cerl.c_atom(:a)],
+            :cerl.c_atom(true),
+            :cerl.c_tuple([:cerl.c_atom(:reply), :cerl.c_int(1), v2])
+          ),
+          :cerl.ann_c_clause([:compiler_generated], [v0], :cerl.c_atom(true), mf_bad_values_let)
+        ]
+      )
+
+    mod_bad_vals = make_mod(:s2_bad_vals, "s2.erl", init_identity(), case_bad_vals)
+    assert {:error, _} = Reader.read_core(:s2_bad_vals, mod_bad_vals)
   end
 
   # -- Shape 3: Map update guard ----------------------------------------------
@@ -471,6 +602,106 @@ defmodule Muro.BeamCompilerShapesTest do
     assert {:ok, %{value: {:beam_error, "badmap"}}} = Lower.eval_call(l_3c, 0, :not_a_map)
     assert {:ok, %{value: {:beam_error, "badarith"}}} = Lower.eval_call(l_3c, 0, %{a: 1})
     assert {:ok, %{value: {:reply, :ok, %{a: 1}}}} = Lower.eval_call(l_3c, 1, %{a: 0})
+
+    # 3d. Impure map pair value directly inside ~{'a' := 1 div v0 | M}~ MUST NOT
+    #     collapse past is_map(M): when M is not a map and v0 == 0, badmap fires first!
+    impure_pair_map =
+      :cerl.ann_c_map([], v2, [
+        :cerl.c_map_pair_exact(
+          :cerl.c_atom(:a),
+          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:div), [:cerl.c_int(1), v0])
+        )
+      ])
+
+    guarded_impure_pair =
+      :cerl.ann_c_case(
+        [:compiler_generated],
+        :cerl.c_values([]),
+        [
+          :cerl.c_clause(
+            [],
+            :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_map), [v2]),
+            impure_pair_map
+          ),
+          :cerl.c_clause([], :cerl.c_atom(true), badmap_fail)
+        ]
+      )
+
+    body_3d = :cerl.c_tuple([:cerl.c_atom(:reply), :cerl.c_atom(:ok), guarded_impure_pair])
+
+    assert {:ok, ir_3d} =
+             Reader.read_core(:s3d, make_mod(:s3d, "s3.erl", init_identity(), body_3d))
+
+    assert {:ok, l_3d} = Lower.lower(ir_3d)
+    assert {:ok, %{value: {:beam_error, "badmap"}}} = Lower.eval_call(l_3d, 0, :not_a_map)
+    assert {:ok, %{value: {:beam_error, "badarith"}}} = Lower.eval_call(l_3d, 0, %{a: 1})
+    assert {:ok, %{value: {:reply, :ok, %{a: 1}}}} = Lower.eval_call(l_3d, 1, %{a: 0})
+
+    # 3e. Effectful map pair value directly inside ~{'a' := gen_server:cast(...) | M}~
+    #     MUST NOT execute the cast when M is not a map!
+    effectful_pair_map =
+      :cerl.ann_c_map([], v2, [
+        :cerl.c_map_pair_exact(
+          :cerl.c_atom(:a),
+          :cerl.c_call(:cerl.c_atom(:gen_server), :cerl.c_atom(:cast), [
+            :cerl.c_atom(:peer),
+            :cerl.c_atom(:ping)
+          ])
+        )
+      ])
+
+    guarded_effectful_pair =
+      :cerl.ann_c_case(
+        [:compiler_generated],
+        :cerl.c_values([]),
+        [
+          :cerl.c_clause(
+            [],
+            :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_map), [v2]),
+            effectful_pair_map
+          ),
+          :cerl.c_clause([], :cerl.c_atom(true), badmap_fail)
+        ]
+      )
+
+    body_3e = :cerl.c_tuple([:cerl.c_atom(:reply), :cerl.c_atom(:ok), guarded_effectful_pair])
+
+    assert {:ok, ir_3e} =
+             Reader.read_core(:s3e, make_mod(:s3e, "s3.erl", init_identity(), body_3e))
+
+    assert {:ok, l_3e} = Lower.lower(ir_3e)
+
+    assert {:ok, %{value: {:beam_error, "badmap"}, effects: []}} =
+             Lower.eval_call(l_3e, :go, :not_a_map)
+
+    assert {:ok, %{value: {:reply, :ok, %{a: :ok}}, effects: [{:cast, :peer, :ping}]}} =
+             Lower.eval_call(l_3e, :go, %{a: 0})
+
+    # 3f. 0-pair map update ~{ | M}~ MUST NOT drop the is_map(M) guard!
+    empty_pair_map = :cerl.ann_c_map([], v2, [])
+
+    guarded_empty_pair =
+      :cerl.ann_c_case(
+        [:compiler_generated],
+        :cerl.c_values([]),
+        [
+          :cerl.c_clause(
+            [],
+            :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_map), [v2]),
+            empty_pair_map
+          ),
+          :cerl.c_clause([], :cerl.c_atom(true), badmap_fail)
+        ]
+      )
+
+    body_3f = :cerl.c_tuple([:cerl.c_atom(:reply), :cerl.c_atom(:ok), guarded_empty_pair])
+
+    assert {:ok, ir_3f} =
+             Reader.read_core(:s3f, make_mod(:s3f, "s3.erl", init_identity(), body_3f))
+
+    assert {:ok, l_3f} = Lower.lower(ir_3f)
+    assert {:ok, %{value: {:beam_error, "badmap"}}} = Lower.eval_call(l_3f, :go, :not_a_map)
+    assert {:ok, %{value: {:reply, :ok, %{a: 1}}}} = Lower.eval_call(l_3f, :go, %{a: 1})
   end
 
   # -- Shape 4: Guard error trap try ------------------------------------------
@@ -915,6 +1146,116 @@ defmodule Muro.BeamCompilerShapesTest do
              )
 
     assert msg_6g =~ "erlang:error/1"
+
+    # 6h. Elixir 1.18 let-wrapped no_parens_remote threading body_env aliases and refusing shadowed targets
+    v_alias = :cerl.c_var(:target_alias)
+
+    inner_118_body_alias =
+      :cerl.c_let(
+        [vr],
+        :cerl.c_call(:cerl.c_atom(:elixir_erl_pass), :cerl.c_atom(:no_parens_remote), [
+          vm2,
+          :cerl.c_atom(:stock)
+        ]),
+        :cerl.c_let(
+          [v_alias],
+          vm2,
+          :cerl.c_case(
+            vr,
+            [
+              :cerl.c_clause(
+                [:cerl.c_tuple([:cerl.c_atom(:ok), vok])],
+                :cerl.c_atom(true),
+                vok
+              ),
+              :cerl.c_clause(
+                [:cerl.c_var(:_other)],
+                :cerl.c_atom(true),
+                :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
+                  :cerl.c_tuple([:cerl.c_atom(:badkey), :cerl.c_atom(:stock), v_alias])
+                ])
+              )
+            ]
+          )
+        )
+      )
+
+    dot_118_alias =
+      :cerl.ann_c_case(
+        [:compiler_generated],
+        v2,
+        [
+          :cerl.c_clause([map_pat], :cerl.c_atom(true), vm1),
+          :cerl.c_clause([vm2], :cerl.c_atom(true), inner_118_body_alias)
+        ]
+      )
+
+    assert {:ok, ir_6h} =
+             Reader.read_core(
+               :s6h,
+               make_mod(
+                 :s6h,
+                 "s6.ex",
+                 init_identity(),
+                 :cerl.c_tuple([:cerl.c_atom(:reply), dot_118_alias, v2])
+               )
+             )
+
+    assert {:ok, l_6h} = Lower.lower(ir_6h)
+    assert {:ok, %{value: {:reply, 12, %{stock: 12}}}} = Lower.eval_call(l_6h, :get, %{stock: 12})
+
+    inner_118_body_shadow =
+      :cerl.c_let(
+        [vr],
+        :cerl.c_call(:cerl.c_atom(:elixir_erl_pass), :cerl.c_atom(:no_parens_remote), [
+          vm2,
+          :cerl.c_atom(:stock)
+        ]),
+        :cerl.c_let(
+          [vm2],
+          :cerl.c_atom(:bogus),
+          :cerl.c_case(
+            vr,
+            [
+              :cerl.c_clause(
+                [:cerl.c_tuple([:cerl.c_atom(:ok), vok])],
+                :cerl.c_atom(true),
+                vok
+              ),
+              :cerl.c_clause(
+                [:cerl.c_var(:_other)],
+                :cerl.c_atom(true),
+                :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
+                  :cerl.c_tuple([:cerl.c_atom(:badkey), :cerl.c_atom(:stock), vm2])
+                ])
+              )
+            ]
+          )
+        )
+      )
+
+    dot_118_shadow =
+      :cerl.ann_c_case(
+        [:compiler_generated],
+        v2,
+        [
+          :cerl.c_clause([map_pat], :cerl.c_atom(true), vm1),
+          :cerl.c_clause([vm2], :cerl.c_atom(true), inner_118_body_shadow)
+        ]
+      )
+
+    assert {:error, msg_6i} =
+             Reader.read_core(
+               :s6i,
+               make_mod(
+                 :s6i,
+                 "s6.ex",
+                 init_identity(),
+                 :cerl.c_tuple([:cerl.c_atom(:reply), dot_118_shadow, v2])
+               )
+             )
+
+    assert msg_6i =~ "elixir_erl_pass:no_parens_remote/2"
   end
 
   # -- Shape 7: Elixir badbool, cond_clause, and badstruct fallbacks ----------
