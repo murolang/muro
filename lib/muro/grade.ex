@@ -393,7 +393,8 @@ defmodule Muro.Grade do
   defp walk_kan(gamma, {:pi, q, b, _x, c}) do
     with {:ok, ub} <- walk_kan(gamma, b),
          {:ok, uc_raw} <- walk_kan([kan_pi_grade(q) | gamma], c),
-         {_spent, uc} = pop(uc_raw) do
+         {spent, uc} = pop(uc_raw),
+         :ok <- constrain_kan_pi(q, spent) do
       {:ok, add(ub, uc)}
     end
   end
@@ -410,9 +411,29 @@ defmodule Muro.Grade do
   defp walk_kan(gamma, {:trunc, b}), do: walk_kan(gamma, b)
   defp walk_kan(_gamma, _other), do: {:ok, %{}}
 
-  defp kan_pi_grade(q) do
-    if kernel_qty(q) == :reuse, do: {:grade, :w, :w}, else: :absent
+  defp kan_pi_grade({:grade, c, _t} = q) do
+    if grade_upper(c) == :w, do: {:grade, :w, :w}, else: q
   end
+
+  defp kan_pi_grade(:reuse), do: :reuse
+  defp kan_pi_grade(:linear), do: :linear
+  defp kan_pi_grade(_q), do: :absent
+
+  # Under coePi, `f (coe s r B x)` can already spend up to the upper bound of
+  # `x`'s computational grade. Any additional computational use of `x` in the
+  # codomain's PathP endpoints can therefore exceed any finite upper bound.
+  defp constrain_kan_pi({:grade, c, _t}, {comp, _typ}) when comp != 0 do
+    case grade_upper(c) do
+      :w -> :ok
+      hi -> {:error, refuse(c, add_count(hi, comp))}
+    end
+  end
+
+  defp constrain_kan_pi(_q, _spent), do: :ok
+
+  defp grade_upper(:w), do: :w
+  defp grade_upper({:iv, _lo, hi}), do: hi
+  defp grade_upper(n) when is_integer(n), do: n
 
   defp comp_only(uses) do
     for {i, {c, _t}} <- uses, c != 0, into: %{}, do: {i, {c, 0}}

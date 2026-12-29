@@ -188,6 +188,14 @@ checkBound run  affine Uω = fail "affine variable used as reusable"
 checkBound evid affine Uω = fail "affine variable used as reusable"
 checkBound _    _      _  = ok tt
 
+-- coePi always consumes the Π binder once via `f (coe s r B x)`, so any
+-- computational use of that binder in the codomain's PathP endpoints
+-- combines with that call use before checkBound.
+coePiUse : Mode → Qty → Use → Result Use
+coePiUse spec _     _  = ok U0
+coePiUse _    reuse bC = addUse Uω bC
+coePiUse _    _     bC = addUse U1 bC
+
 -- Mode of a constructor argument (Check.checkCtorArgs): an erased field
 -- is checked in spec, the others in the mode of the application.
 fieldMode : Qty → Mode → Mode
