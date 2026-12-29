@@ -29,11 +29,12 @@ open import Muro.SubstLemmas using (inst-lifts)
 open import Muro.Env
 open import Muro.Frag
 open import Muro.Reduction
-open import Muro.Convert using (_⊢[_]_≈_; ≈-refl; ⟶→≈; ι-tsquash0; ι-tsquash1)
+open import Muro.Convert
+  using (_⊢[_]_≈_; ≈-refl; ⟶→≈; ι-tsquash0; ι-tsquash1; ι-qeq0; ι-qeq1; ι-qsquash0; ι-qsquash1)
 open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi; kan-pathP; kan-trunc)
 open import Muro.Check
   using (whnf; synEq; conv; checkKan; notCopy; infer′; check; check′; RecSt; extRec; neutralRec; headTailU;
-         IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryTsquash; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
+         IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryTsquash; bdryQeq; bdryQsquash; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
 open import Muro.Judgement
 open import Muro.Soundness.Conv
   using (fail≢ok; >>-ok; >>-ok₂; ok-tt; synEq-sound; whnf-≈; conv-sound)
@@ -282,7 +283,7 @@ abstract
          → Maybe (σ , ext Δ q B ⊢[ m ] C kan⊣ uCs))
     → Maybe (σ , Δ ⊢[ m ] pi q B C kan⊣ u)
   kan-pi-sound k σ rs {Δ} m q B C fs FB eq ihB ihC with bview (eqQty q erased)
-  ... | bv-t qeq = ⊥-elim (fail≢ok (trans (sym (step-t (eqQty q erased) qeq)) eq))
+  ... | bv-t qe = ⊥-elim (fail≢ok (trans (sym (step-t (eqQty q erased) qe)) eq))
   ... | bv-f qne with peel (trans (sym (step-f (eqQty q erased) qne)) eq)
   ...   | _ , ec , eq₁ with peel eq₁
   ...     | uB , eB , eq₂ with peelU eq₂
@@ -374,6 +375,11 @@ abstract
   kan-sound _ _ _ _ _ (f-tinc _)            _ eq = ⊥-elim (fail≢ok eq)
   kan-sound _ _ _ _ _ (f-tsquash _ _ _)     _ eq = ⊥-elim (fail≢ok eq)
   kan-sound _ _ _ _ _ (f-trec _ _ _ _ _)    _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-quot _ _)          _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-qcls _)            _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-qeq _ _ _ _)       _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-qsquash _ _ _)     _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-qind _ _ _ _ _ _ _) _ eq = ⊥-elim (fail≢ok eq)
 
   coe-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
       (r s : Tm n) (A : Tm (suc n)) (e : Tm n) {T u}
@@ -541,3 +547,98 @@ abstract
   ...                 | arg-ok _ | arg-ok _ | arg-bad  | _        | _       = cub-no
   ...                 | arg-ok _ | arg-bad  | _        | _        | _       = cub-no
   ...                 | arg-bad  | _        | _        | _        | _       = cub-no
+
+  bdryQeq-sound : ∀ k σ {n} {Δ : Ctx n}
+    {a₁ a′ b₁ b′ rel₁ rel′ r₁ r′ : Tm n}
+    → FragSig σ
+    → Maybe ((σ , Δ ⊢ a₁ ≈ᵇ a′) × Frag a′)
+    → Maybe ((σ , Δ ⊢ b₁ ≈ᵇ b′) × Frag b′)
+    → Maybe ((σ , Δ ⊢ rel₁ ≈ᵇ rel′) × Frag rel′)
+    → Maybe ((σ , Δ ⊢ r₁ ≈ᵇ r′) × Frag r′)
+    → Maybe ((σ , Δ ⊢ qeq a₁ b₁ rel₁ r₁ ≈ᵇ bdryQeq a′ b′ rel′ r′ (whnf k σ r′) (iEndView (whnf k σ r′)))
+           × Frag (bdryQeq a′ b′ rel′ r′ (whnf k σ r′) (iEndView (whnf k σ r′))))
+  bdryQeq-sound k σ {Δ = Δ} {a₁ = a₁} {a′ = a′} {b₁ = b₁} {b′ = b′} {rel₁ = rel₁} {rel′ = rel′} {r₁ = r₁} {r′ = r′} fs
+      (just (Da , Fa′)) (just (Db , Fb′)) (just (Drel , Frel′)) (just (Dr , Fr′)) =
+    goR (whnf k σ r′) (iEndView (whnf k σ r′)) refl
+    where
+      goR : ∀ w (v : IEndView w) → whnf k σ r′ ≡ w
+        → Maybe ((σ , Δ ⊢ qeq a₁ b₁ rel₁ r₁ ≈ᵇ bdryQeq a′ b′ rel′ r′ w v)
+               × Frag (bdryQeq a′ b′ rel′ r′ w v))
+      goR .(ok i0) iev-i0 wheq =
+        just (≈ᵇ-trans (≈ᵇ-qeq Da Db Drel (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-qeq0))
+             , f-qcls Fa′)
+      goR .(ok i1) iev-i1 wheq =
+        just (≈ᵇ-trans (≈ᵇ-qeq Da Db Drel (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-qeq1))
+             , f-qcls Fb′)
+      goR w (iev-no .w) _ =
+        just (≈ᵇ-qeq Da Db Drel Dr , f-qeq Fa′ Fb′ Frel′ Fr′)
+  bdryQeq-sound _ _ _ (just _) (just _) (just _) nothing  = nothing
+  bdryQeq-sound _ _ _ (just _) (just _) nothing  _        = nothing
+  bdryQeq-sound _ _ _ (just _) nothing  _        _        = nothing
+  bdryQeq-sound _ _ _ nothing  _        _        _        = nothing
+
+  bdryQsquash-sound : ∀ k σ {n} {Δ : Ctx n}
+    {p₁ p′ q₁ q′ r₁ r′ : Tm n}
+    → FragSig σ
+    → Maybe ((σ , Δ ⊢ p₁ ≈ᵇ p′) × Frag p′)
+    → Maybe ((σ , Δ ⊢ q₁ ≈ᵇ q′) × Frag q′)
+    → Maybe ((σ , Δ ⊢ r₁ ≈ᵇ r′) × Frag r′)
+    → Maybe ((σ , Δ ⊢ qsquash p₁ q₁ r₁ ≈ᵇ bdryQsquash p′ q′ r′ (whnf k σ r′) (iEndView (whnf k σ r′)))
+           × Frag (bdryQsquash p′ q′ r′ (whnf k σ r′) (iEndView (whnf k σ r′))))
+  bdryQsquash-sound k σ {Δ = Δ} {p₁ = p₁} {p′ = p′} {q₁ = q₁} {q′ = q′} {r₁ = r₁} {r′ = r′} fs
+      (just (Dp , Fp′)) (just (Dq , Fq′)) (just (Dr , Fr′)) =
+    goR (whnf k σ r′) (iEndView (whnf k σ r′)) refl
+    where
+      goR : ∀ w (v : IEndView w) → whnf k σ r′ ≡ w
+        → Maybe ((σ , Δ ⊢ qsquash p₁ q₁ r₁ ≈ᵇ bdryQsquash p′ q′ r′ w v)
+               × Frag (bdryQsquash p′ q′ r′ w v))
+      goR .(ok i0) iev-i0 wheq =
+        just (≈ᵇ-trans (≈ᵇ-qsquash Dp Dq (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-qsquash0))
+             , Fp′)
+      goR .(ok i1) iev-i1 wheq =
+        just (≈ᵇ-trans (≈ᵇ-qsquash Dp Dq (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-qsquash1))
+             , Fq′)
+      goR w (iev-no .w) _ =
+        just (≈ᵇ-qsquash Dp Dq Dr , f-qsquash Fp′ Fq′ Fr′)
+  bdryQsquash-sound _ _ _ (just _) (just _) nothing  = nothing
+  bdryQsquash-sound _ _ _ (just _) nothing  _        = nothing
+  bdryQsquash-sound _ _ _ nothing  _        _        = nothing
+
+  qind-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
+      (A R B h f resp e : Tm n) {T u}
+    → Frag B → Frag e
+    → infer′ k σ rs Γ (qind A R B h f resp e) m hd ≡ ok (T , u)
+    → (∀ {uA} → check k σ rs Γ spec A typ ≡ ok uA → ArgChk {σ} Γ spec A typ uA)
+    → (∀ {uR} → check k σ rs Γ spec R (quotRelKind A) ≡ ok uR → ArgChk {σ} Γ spec R (quotRelKind A) uR)
+    → (∀ {uB} → check k σ rs Γ spec B (qindMotKind A R) ≡ ok uB → ArgChk {σ} Γ spec B (qindMotKind A R) uB)
+    → (∀ {hu} → check k σ rs Γ m h (qindSetTy A R B) ≡ ok hu → ArgChk {σ} Γ m h (qindSetTy A R B) hu)
+    → (∀ {fu} → check k σ rs Γ m f (qindClsTy A B) ≡ ok fu → ArgChk {σ} Γ m f (qindClsTy A B) fu)
+    → (∀ {respu} → check k σ rs Γ m resp (qindRespTy A R B f) ≡ ok respu → ArgChk {σ} Γ m resp (qindRespTy A R B f) respu)
+    → (∀ {eu} → check k σ rs Γ m e (quot A R) ≡ ok eu → ArgChk {σ} Γ m e (quot A R) eu)
+    → CubAns {σ} Γ m (qind A R B h f resp e) T u
+  qind-infer k σ rs {Γ} m hd A R B h f resp e FB Fe eq ihA ihR ihB ihh ihf ihresp ihe with bview (eqMode m run)
+  ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
+  ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
+  ...   | hu , eq-ARBh , eq₁ with peel eq-ARBh
+  ...     | uB , eq-ARB , heq with peel eq-ARB
+  ...       | uR , eq-AR , Beq with peel eq-AR
+  ...         | uA , Aeq , Req with peel eq₁
+  ...           | fu , feq , eq₂ with peel eq₂
+  ...             | respu , respeq , eq₃ with peel eq₃
+  ...               | eu , eeq , eq₄ with peel eq₄
+  ...                 | hfru , chfru , eq₅ with peel eq₅
+  ...                   | uses , cuses , eq₆ with ihA Aeq | ihR Req | ihB Beq | ihh heq | ihf feq | ihresp respeq | ihe eeq
+  ...                     | arg-ok DA | arg-ok DR | arg-ok DB | arg-ok Dh | arg-ok Df | arg-ok Dresp | arg-ok De =
+                            castAns (ok-inj eq₆)
+                              (cub-yes (f-app FB Fe) (⇒-qind nr DA DR DB Dh Df Dresp De chfru cuses))
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad  | _       = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad  | _        | _       = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad  | _        | _        | _       = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-bad  | _        | _        | _        | _       = cub-no
+  ...                     | arg-ok _ | arg-bad  | _        | _        | _        | _        | _       = cub-no
+  ...                     | arg-bad  | _        | _        | _        | _        | _        | _       = cub-no

@@ -363,6 +363,33 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨[ m ] f ∶ pi affine A (wk B)
     → σ , Γ ⊨[ m ] e ∶ trunc A
     → σ , Γ ⊨⁰[ m ] trec A B h f e ∶ B
+  t-quot : ∀ {A R}
+    → σ , Γ ⊨[ spec ] A ∶ typ
+    → σ , Γ ⊨[ spec ] R ∶ quotRelKind A
+    → σ , Γ ⊨⁰[ spec ] quot A R ∶ typ
+  t-qcls : ∀ {m A R a}
+    → σ , Γ ⊨[ m ] a ∶ A
+    → σ , Γ ⊨⁰[ m ] qcls a ∶ quot A R
+  t-qeq : ∀ {m A R a b rel r}
+    → σ , Γ ⊨[ m ] a ∶ A
+    → σ , Γ ⊨[ m ] b ∶ A
+    → σ , Γ ⊨[ m ] rel ∶ app (app R a) b
+    → σ , Γ ⊨[ m ] r ∶ ivl
+    → σ , Γ ⊨⁰[ m ] qeq a b rel r ∶ quot A R
+  t-qsquash : ∀ {m A R x y p q r}
+    → σ , Γ ⊨[ m ] p ∶ pathP (wk (quot A R)) x y
+    → σ , Γ ⊨[ m ] q ∶ pathP (wk (quot A R)) x y
+    → σ , Γ ⊨[ m ] r ∶ ivl
+    → σ , Γ ⊨⁰[ m ] qsquash p q r ∶ pathP (wk (quot A R)) x y
+  t-qind : ∀ {m A R B h f resp e}
+    → σ , Γ ⊨[ spec ] A ∶ typ
+    → σ , Γ ⊨[ spec ] R ∶ quotRelKind A
+    → σ , Γ ⊨[ spec ] B ∶ qindMotKind A R
+    → σ , Γ ⊨[ m ] h ∶ qindSetTy A R B
+    → σ , Γ ⊨[ m ] f ∶ qindClsTy A B
+    → σ , Γ ⊨[ m ] resp ∶ qindRespTy A R B f
+    → σ , Γ ⊨[ m ] e ∶ quot A R
+    → σ , Γ ⊨⁰[ m ] qind A R B h f resp e ∶ app B e
 
 data _,_⊨[_]_kan σ Γ where
   kan⊨-base : ∀ {m A}
@@ -476,6 +503,20 @@ data _,_⊢_≈ᵇ⊨_ σ Γ where
     → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ B ≈ᵇ⊨ B′ → σ , Γ ⊢ h ≈ᵇ⊨ h′
     → σ , Γ ⊢ f ≈ᵇ⊨ f′ → σ , Γ ⊢ e ≈ᵇ⊨ e′
     → σ , Γ ⊢ trec A B h f e ≈ᵇ⊨ trec A′ B′ h′ f′ e′
+  ≈ᵇ⊨-quot : ∀ {A A′ R R′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ R ≈ᵇ⊨ R′ → σ , Γ ⊢ quot A R ≈ᵇ⊨ quot A′ R′
+  ≈ᵇ⊨-qcls : ∀ {a a′}
+    → σ , Γ ⊢ a ≈ᵇ⊨ a′ → σ , Γ ⊢ qcls a ≈ᵇ⊨ qcls a′
+  ≈ᵇ⊨-qeq : ∀ {a a′ b b′ rel rel′ r r′}
+    → σ , Γ ⊢ a ≈ᵇ⊨ a′ → σ , Γ ⊢ b ≈ᵇ⊨ b′ → σ , Γ ⊢ rel ≈ᵇ⊨ rel′ → σ , Γ ⊢ r ≈ᵇ⊨ r′
+    → σ , Γ ⊢ qeq a b rel r ≈ᵇ⊨ qeq a′ b′ rel′ r′
+  ≈ᵇ⊨-qsquash : ∀ {p p′ q q′ r r′}
+    → σ , Γ ⊢ p ≈ᵇ⊨ p′ → σ , Γ ⊢ q ≈ᵇ⊨ q′ → σ , Γ ⊢ r ≈ᵇ⊨ r′
+    → σ , Γ ⊢ qsquash p q r ≈ᵇ⊨ qsquash p′ q′ r′
+  ≈ᵇ⊨-qind : ∀ {A A′ R R′ B B′ h h′ f f′ resp resp′ e e′}
+    → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ R ≈ᵇ⊨ R′ → σ , Γ ⊢ B ≈ᵇ⊨ B′
+    → σ , Γ ⊢ h ≈ᵇ⊨ h′ → σ , Γ ⊢ f ≈ᵇ⊨ f′ → σ , Γ ⊢ resp ≈ᵇ⊨ resp′ → σ , Γ ⊢ e ≈ᵇ⊨ e′
+    → σ , Γ ⊢ qind A R B h f resp e ≈ᵇ⊨ qind A′ R′ B′ h′ f′ resp′ e′
 
 data _,_⊢_≈ᵇ⊨L_ σ Γ where
   ≈ᵇ⊨L-[] : σ , Γ ⊢ [] ≈ᵇ⊨L []
@@ -657,6 +698,14 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h (t-tsquash Dx Dy Dr) = t-tsquash (⊨-mode h Dx) (⊨-mode h Dy) (⊨-mode h Dr)
 ⊨⁰-mode h (t-trec DA DB Dh Df De) =
   t-trec DA DB (⊨-mode h Dh) (⊨-mode h Df) (⊨-mode h De)
+⊨⁰-mode ≤ᵐ-spec (t-quot DA DR) = t-quot DA DR
+⊨⁰-mode h (t-qcls Da) = t-qcls (⊨-mode h Da)
+⊨⁰-mode h (t-qeq Da Db Drel Dr) =
+  t-qeq (⊨-mode h Da) (⊨-mode h Db) (⊨-mode h Drel) (⊨-mode h Dr)
+⊨⁰-mode h (t-qsquash Dp Dq Dr) =
+  t-qsquash (⊨-mode h Dp) (⊨-mode h Dq) (⊨-mode h Dr)
+⊨⁰-mode h (t-qind DA DR DB Dh Df Dresp De) =
+  t-qind DA DR DB (⊨-mode h Dh) (⊨-mode h Df) (⊨-mode h Dresp) (⊨-mode h De)
 
 f32⊨-mode h (fs-lit p) = fs-lit p
 f32⊨-mode h (fs-un k D) = fs-un k (⊨-mode h D)
@@ -766,6 +815,12 @@ applyFam-ren ρ (trunc A) (i ∷ is) = applyFam-ren ρ (app (trunc A) i) is
 applyFam-ren ρ (tinc a) (i ∷ is) = applyFam-ren ρ (app (tinc a) i) is
 applyFam-ren ρ (tsquash x y r) (i ∷ is) = applyFam-ren ρ (app (tsquash x y r) i) is
 applyFam-ren ρ (trec A B h f e) (i ∷ is) = applyFam-ren ρ (app (trec A B h f e) i) is
+applyFam-ren ρ (quot A R) (i ∷ is) = applyFam-ren ρ (app (quot A R) i) is
+applyFam-ren ρ (qcls a) (i ∷ is) = applyFam-ren ρ (app (qcls a) i) is
+applyFam-ren ρ (qeq a b rel r) (i ∷ is) = applyFam-ren ρ (app (qeq a b rel r) i) is
+applyFam-ren ρ (qsquash p q r) (i ∷ is) = applyFam-ren ρ (app (qsquash p q r) i) is
+applyFam-ren ρ (qind A R B h f resp e) (i ∷ is) =
+  applyFam-ren ρ (app (qind A R B h f resp e) i) is
 
 unfFam-ren : ∀ {n m} (ρ : Fin n → Fin m) S F is {G fam}
   → unfFam S F is ≡ ok (G , fam)
@@ -825,6 +880,11 @@ unfFam-ren ρ S (trunc _) (_ ∷ _) ()
 unfFam-ren ρ S (tinc _) (_ ∷ _) ()
 unfFam-ren ρ S (tsquash _ _ _) (_ ∷ _) ()
 unfFam-ren ρ S (trec _ _ _ _ _) (_ ∷ _) ()
+unfFam-ren ρ S (quot _ _) (_ ∷ _) ()
+unfFam-ren ρ S (qcls _) (_ ∷ _) ()
+unfFam-ren ρ S (qeq _ _ _ _) (_ ∷ _) ()
+unfFam-ren ρ S (qsquash _ _ _) (_ ∷ _) ()
+unfFam-ren ρ S (qind _ _ _ _ _ _ _) (_ ∷ _) ()
 
 unfStepOf-ren : ∀ {n m} (ρ : Fin n → Fin m) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -885,6 +945,11 @@ unfStepOf-ren ρ S (app f a) eq = go f (a ∷ []) eq
   go (tinc _) _ ()
   go (tsquash _ _ _) _ ()
   go (trec _ _ _ _ _) _ ()
+  go (quot _ _) _ ()
+  go (qcls _) _ ()
+  go (qeq _ _ _ _) _ ()
+  go (qsquash _ _ _) _ ()
+  go (qind _ _ _ _ _ _ _) _ ()
 unfStepOf-ren ρ S (var _) ()
 unfStepOf-ren ρ S typ ()
 unfStepOf-ren ρ S (pi _ _ _) ()
@@ -933,6 +998,11 @@ unfStepOf-ren ρ S (trunc _) ()
 unfStepOf-ren ρ S (tinc _) ()
 unfStepOf-ren ρ S (tsquash _ _ _) ()
 unfStepOf-ren ρ S (trec _ _ _ _ _) ()
+unfStepOf-ren ρ S (quot _ _) ()
+unfStepOf-ren ρ S (qcls _) ()
+unfStepOf-ren ρ S (qeq _ _ _ _) ()
+unfStepOf-ren ρ S (qsquash _ _ _) ()
+unfStepOf-ren ρ S (qind _ _ _ _ _ _ _) ()
 
 Ren : ∀ {n k} → (Fin n → Fin k) → Ctx n → Ctx k → Set
 Ren ρ Γ Δ = ∀ x → (qtyOf Δ (ρ x) ≡ qtyOf Γ x) × (typOf Δ (ρ x) ≡ ren ρ (typOf Γ x))
@@ -1047,6 +1117,11 @@ ren-notIvl _ {trunc _} _ ()
 ren-notIvl _ {tinc _} _ ()
 ren-notIvl _ {tsquash _ _ _} _ ()
 ren-notIvl _ {trec _ _ _ _ _} _ ()
+ren-notIvl _ {quot _ _} _ ()
+ren-notIvl _ {qcls _} _ ()
+ren-notIvl _ {qeq _ _ _ _} _ ()
+ren-notIvl _ {qsquash _ _ _} _ ()
+ren-notIvl _ {qind _ _ _ _ _ _ _} _ ()
 
 ⊨-ren {ρ = ρ} r (conv D c) = conv (⊨⁰-ren r D) (≈-ren ρ c)
 
@@ -1190,6 +1265,22 @@ ren-notIvl _ {trec _ _ _ _ _} _ ()
     (⊨-≡ (ren-isPropTy ρ B) (⊨-ren r Dh))
     (⊨-≡ (cong (pi affine _) (ren-wk ρ B)) (⊨-ren r Df))
     (⊨-ren r De)
+⊨⁰-ren {ρ = ρ} r (t-quot {A = A} DA DR) =
+  t-quot (⊨-ren r DA) (⊨-≡ (ren-quotRelKind ρ A) (⊨-ren r DR))
+⊨⁰-ren r (t-qcls Da) = t-qcls (⊨-ren r Da)
+⊨⁰-ren r (t-qeq Da Db Drel Dr) =
+  t-qeq (⊨-ren r Da) (⊨-ren r Db) (⊨-ren r Drel) (⊨-ren r Dr)
+⊨⁰-ren {ρ = ρ} r (t-qsquash {A = A} {R = R} Dp Dq Dr)
+  with ⊨-ren r Dp | ⊨-ren r Dq
+... | Dp′ | Dq′ rewrite ren-wk ρ (quot A R) = t-qsquash Dp′ Dq′ (⊨-ren r Dr)
+⊨⁰-ren {ρ = ρ} r (t-qind {A = A} {R = R} {B = B} {f = f} DA DR DB Dh Df Dresp De) =
+  t-qind (⊨-ren r DA)
+    (⊨-≡ (ren-quotRelKind ρ A) (⊨-ren r DR))
+    (⊨-≡ (ren-qindMotKind ρ A R) (⊨-ren r DB))
+    (⊨-≡ (ren-qindSetTy ρ A R B) (⊨-ren r Dh))
+    (⊨-≡ (ren-qindClsTy ρ A B) (⊨-ren r Df))
+    (⊨-≡ (ren-qindRespTy ρ A R B f) (⊨-ren r Dresp))
+    (⊨-ren r De)
 
 ≈ᵇ⊨-ren {ρ = ρ} r (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-ren ρ c)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-sym b) = ≈ᵇ⊨-sym (≈ᵇ⊨-ren r b)
@@ -1239,6 +1330,15 @@ ren-notIvl _ {trec _ _ _ _ _} _ ()
   ≈ᵇ⊨-tsquash (≈ᵇ⊨-ren r bx) (≈ᵇ⊨-ren r by) (≈ᵇ⊨-ren r br)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-trec bA bB bh bf be) =
   ≈ᵇ⊨-trec (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bB) (≈ᵇ⊨-ren r bh) (≈ᵇ⊨-ren r bf) (≈ᵇ⊨-ren r be)
+≈ᵇ⊨-ren r (≈ᵇ⊨-quot bA bR) = ≈ᵇ⊨-quot (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bR)
+≈ᵇ⊨-ren r (≈ᵇ⊨-qcls ba) = ≈ᵇ⊨-qcls (≈ᵇ⊨-ren r ba)
+≈ᵇ⊨-ren r (≈ᵇ⊨-qeq ba bb brel br) =
+  ≈ᵇ⊨-qeq (≈ᵇ⊨-ren r ba) (≈ᵇ⊨-ren r bb) (≈ᵇ⊨-ren r brel) (≈ᵇ⊨-ren r br)
+≈ᵇ⊨-ren r (≈ᵇ⊨-qsquash bp bq br) =
+  ≈ᵇ⊨-qsquash (≈ᵇ⊨-ren r bp) (≈ᵇ⊨-ren r bq) (≈ᵇ⊨-ren r br)
+≈ᵇ⊨-ren r (≈ᵇ⊨-qind bA bR bB bh bf bresp be) =
+  ≈ᵇ⊨-qind (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bR) (≈ᵇ⊨-ren r bB)
+           (≈ᵇ⊨-ren r bh) (≈ᵇ⊨-ren r bf) (≈ᵇ⊨-ren r bresp) (≈ᵇ⊨-ren r be)
 
 ≈ᵇ⊨L-ren r ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
 ≈ᵇ⊨L-ren r (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-ren r bu) (≈ᵇ⊨L-ren r bus)
@@ -1358,6 +1458,12 @@ applyFam-apps (trunc A) (i ∷ is) = applyFam-apps (app (trunc A) i) is
 applyFam-apps (tinc a) (i ∷ is) = applyFam-apps (app (tinc a) i) is
 applyFam-apps (tsquash x y r) (i ∷ is) = applyFam-apps (app (tsquash x y r) i) is
 applyFam-apps (trec A B h f e) (i ∷ is) = applyFam-apps (app (trec A B h f e) i) is
+applyFam-apps (quot A R) (i ∷ is) = applyFam-apps (app (quot A R) i) is
+applyFam-apps (qcls a) (i ∷ is) = applyFam-apps (app (qcls a) i) is
+applyFam-apps (qeq a b rel r) (i ∷ is) = applyFam-apps (app (qeq a b rel r) i) is
+applyFam-apps (qsquash p q r) (i ∷ is) = applyFam-apps (app (qsquash p q r) i) is
+applyFam-apps (qind A R B h f resp e) (i ∷ is) =
+  applyFam-apps (app (qind A R B h f resp e) i) is
 
 applyFam-sub≈ : ∀ {σ n k} (τ : Fin n → Tm k) (t : Tm n) (is : List (Tm n))
   → σ ⊢[ spec ] sub τ (applyFam t is) ≈ applyFam (sub τ t) (subList τ is)
@@ -1429,6 +1535,11 @@ unfFam-sub τ S (trunc _) (_ ∷ _) ()
 unfFam-sub τ S (tinc _) (_ ∷ _) ()
 unfFam-sub τ S (tsquash _ _ _) (_ ∷ _) ()
 unfFam-sub τ S (trec _ _ _ _ _) (_ ∷ _) ()
+unfFam-sub τ S (quot _ _) (_ ∷ _) ()
+unfFam-sub τ S (qcls _) (_ ∷ _) ()
+unfFam-sub τ S (qeq _ _ _ _) (_ ∷ _) ()
+unfFam-sub τ S (qsquash _ _ _) (_ ∷ _) ()
+unfFam-sub τ S (qind _ _ _ _ _ _ _) (_ ∷ _) ()
 
 unfStepOf-sub : ∀ {σ n k} (τ : Fin n → Tm k) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -1492,6 +1603,11 @@ unfStepOf-sub {σ = σ} τ S (app f a) eq = go f (a ∷ []) eq
   go (tinc _) _ ()
   go (tsquash _ _ _) _ ()
   go (trec _ _ _ _ _) _ ()
+  go (quot _ _) _ ()
+  go (qcls _) _ ()
+  go (qeq _ _ _ _) _ ()
+  go (qsquash _ _ _) _ ()
+  go (qind _ _ _ _ _ _ _) _ ()
 unfStepOf-sub τ S (var _) ()
 unfStepOf-sub τ S typ ()
 unfStepOf-sub τ S (pi _ _ _) ()
@@ -1540,6 +1656,11 @@ unfStepOf-sub τ S (trunc _) ()
 unfStepOf-sub τ S (tinc _) ()
 unfStepOf-sub τ S (tsquash _ _ _) ()
 unfStepOf-sub τ S (trec _ _ _ _ _) ()
+unfStepOf-sub τ S (quot _ _) ()
+unfStepOf-sub τ S (qcls _) ()
+unfStepOf-sub τ S (qeq _ _ _ _) ()
+unfStepOf-sub τ S (qsquash _ _ _) ()
+unfStepOf-sub τ S (qind _ _ _ _ _ _ _) ()
 
 -- Substitution. τ maps Γ into Δ when each τ x has the (substituted)
 -- type of x, in mode m₀ if x is usable computationally and in spec if
@@ -1681,6 +1802,11 @@ sub-notIvl _ {trunc _} _ ()
 sub-notIvl _ {tinc _} _ ()
 sub-notIvl _ {tsquash _ _ _} _ ()
 sub-notIvl _ {trec _ _ _ _ _} _ ()
+sub-notIvl _ {quot _ _} _ ()
+sub-notIvl _ {qcls _} _ ()
+sub-notIvl _ {qeq _ _ _ _} _ ()
+sub-notIvl _ {qsquash _ _ _} _ ()
+sub-notIvl _ {qind _ _ _ _ _ _ _} _ ()
 
 lifts-notIvl : ∀ {n k} {τ : Fin n → Tm k}
   → (∀ x → τ x ≡ ivl → ⊥) → ∀ x → lifts τ x ≡ ivl → ⊥
@@ -1848,6 +1974,28 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
       (⊨-≡ (cong (pi affine _) (sub-wk τ B)) (⊨-sub lm s Df))
       (⊨-sub lm s De))
     ≈-refl
+⊨⁰-sub {τ = τ} lm s (t-quot {A = A} DA DR) =
+  conv
+    (t-quot (⊨-sub ≤ᵐ-spec-top s DA)
+      (⊨-≡ (sub-quotRelKind τ A) (⊨-sub ≤ᵐ-spec-top s DR)))
+    ≈-refl
+⊨⁰-sub lm s (t-qcls Da) = conv (t-qcls (⊨-sub lm s Da)) ≈-refl
+⊨⁰-sub lm s (t-qeq Da Db Drel Dr) =
+  conv (t-qeq (⊨-sub lm s Da) (⊨-sub lm s Db) (⊨-sub lm s Drel) (⊨-sub lm s Dr)) ≈-refl
+⊨⁰-sub {τ = τ} lm s (t-qsquash {A = A} {R = R} Dp Dq Dr)
+  with ⊨-sub lm s Dp | ⊨-sub lm s Dq
+... | Dp′ | Dq′ rewrite sub-wk τ (quot A R) =
+  conv (t-qsquash Dp′ Dq′ (⊨-sub lm s Dr)) ≈-refl
+⊨⁰-sub {τ = τ} lm s (t-qind {A = A} {R = R} {B = B} {f = f} DA DR DB Dh Df Dresp De) =
+  conv
+    (t-qind (⊨-sub ≤ᵐ-spec-top s DA)
+      (⊨-≡ (sub-quotRelKind τ A) (⊨-sub ≤ᵐ-spec-top s DR))
+      (⊨-≡ (sub-qindMotKind τ A R) (⊨-sub ≤ᵐ-spec-top s DB))
+      (⊨-≡ (sub-qindSetTy τ A R B) (⊨-sub lm s Dh))
+      (⊨-≡ (sub-qindClsTy τ A B) (⊨-sub lm s Df))
+      (⊨-≡ (sub-qindRespTy τ A R B f) (⊨-sub lm s Dresp))
+      (⊨-sub lm s De))
+    ≈-refl
 
 ≈ᵇ⊨-sub {τ = τ} s (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-sub τ c)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-sym b) = ≈ᵇ⊨-sym (≈ᵇ⊨-sub s b)
@@ -1897,6 +2045,15 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
   ≈ᵇ⊨-tsquash (≈ᵇ⊨-sub s bx) (≈ᵇ⊨-sub s by) (≈ᵇ⊨-sub s br)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-trec bA bB bh bf be) =
   ≈ᵇ⊨-trec (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bB) (≈ᵇ⊨-sub s bh) (≈ᵇ⊨-sub s bf) (≈ᵇ⊨-sub s be)
+≈ᵇ⊨-sub s (≈ᵇ⊨-quot bA bR) = ≈ᵇ⊨-quot (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bR)
+≈ᵇ⊨-sub s (≈ᵇ⊨-qcls ba) = ≈ᵇ⊨-qcls (≈ᵇ⊨-sub s ba)
+≈ᵇ⊨-sub s (≈ᵇ⊨-qeq ba bb brel br) =
+  ≈ᵇ⊨-qeq (≈ᵇ⊨-sub s ba) (≈ᵇ⊨-sub s bb) (≈ᵇ⊨-sub s brel) (≈ᵇ⊨-sub s br)
+≈ᵇ⊨-sub s (≈ᵇ⊨-qsquash bp bq br) =
+  ≈ᵇ⊨-qsquash (≈ᵇ⊨-sub s bp) (≈ᵇ⊨-sub s bq) (≈ᵇ⊨-sub s br)
+≈ᵇ⊨-sub s (≈ᵇ⊨-qind bA bR bB bh bf bresp be) =
+  ≈ᵇ⊨-qind (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bR) (≈ᵇ⊨-sub s bB)
+           (≈ᵇ⊨-sub s bh) (≈ᵇ⊨-sub s bf) (≈ᵇ⊨-sub s bresp) (≈ᵇ⊨-sub s be)
 
 ≈ᵇ⊨L-sub s ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
 ≈ᵇ⊨L-sub s (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-sub s bu) (≈ᵇ⊨L-sub s bus)
@@ -2079,6 +2236,11 @@ forget-⇒ (⇒-hcom _ Dr Ds DA Dx Du0 _ Du1 _ Dc _ b0 b1 _ _ _) =
 forget-⇒ (⇒-trunc DA) = conv (t-trunc (forget-⇐ DA)) ≈-refl
 forget-⇒ (⇒-trec _ DA DB Dh Df De _ _) =
   conv (t-trec (forget-⇐ DA) (forget-⇐ DB) (forget-⇐ Dh) (forget-⇐ Df) (forget-⇐ De)) ≈-refl
+forget-⇒ (⇒-quot DA DR) = conv (t-quot (forget-⇐ DA) (forget-⇐ DR)) ≈-refl
+forget-⇒ (⇒-qind _ DA DR DB Dh Df Dresp De _ _) =
+  conv (t-qind (forget-⇐ DA) (forget-⇐ DR) (forget-⇐ DB)
+               (forget-⇐ Dh) (forget-⇐ Df) (forget-⇐ Dresp) (forget-⇐ De))
+       ≈-refl
 
 forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
 forget-⇐ (⇐-lam W cT c rok ni D _) =
@@ -2089,6 +2251,11 @@ forget-⇐ (⇐-plam cT _ Dt _ b0 b1) =
 forget-⇐ (⇐-tinc cT _ Da) = conv (t-tinc (forget-⇐ Da)) (≈-sym cT)
 forget-⇐ (⇐-tsquash cT _ Dx Dy Dr _) =
   conv (t-tsquash (forget-⇐ Dx) (forget-⇐ Dy) (forget-⇐ Dr)) (≈-sym cT)
+forget-⇐ (⇐-qcls cT _ Da) = conv (t-qcls (forget-⇐ Da)) (≈-sym cT)
+forget-⇐ (⇐-qeq cT _ Da Db Drel Dr _) =
+  conv (t-qeq (forget-⇐ Da) (forget-⇐ Db) (forget-⇐ Drel) (forget-⇐ Dr)) (≈-sym cT)
+forget-⇐ (⇐-qsquash cT _ Dp Dq Dr _) =
+  conv (t-qsquash (forget-⇐ Dp) (forget-⇐ Dq) (forget-⇐ Dr)) (≈-sym cT)
 forget-⇐ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) =
   conv (t-ctor sp (ca lk lkc lps lidx ip (▹-R cR (forget-args Ar)))) (≈-sym c)
 forget-⇐ (⇐-pair cT niA niB Da Db _) = conv (t-pair niA niB (forget-⇐ Da) (forget-⇐ Db)) (≈-sym cT)
@@ -2173,6 +2340,15 @@ forget-≈ᵇ (≈ᵇ-tsquash bx by br) =
   ≈ᵇ⊨-tsquash (forget-≈ᵇ bx) (forget-≈ᵇ by) (forget-≈ᵇ br)
 forget-≈ᵇ (≈ᵇ-trec bA bB bh bf be) =
   ≈ᵇ⊨-trec (forget-≈ᵇ bA) (forget-≈ᵇ bB) (forget-≈ᵇ bh) (forget-≈ᵇ bf) (forget-≈ᵇ be)
+forget-≈ᵇ (≈ᵇ-quot bA bR) = ≈ᵇ⊨-quot (forget-≈ᵇ bA) (forget-≈ᵇ bR)
+forget-≈ᵇ (≈ᵇ-qcls ba) = ≈ᵇ⊨-qcls (forget-≈ᵇ ba)
+forget-≈ᵇ (≈ᵇ-qeq ba bb brel br) =
+  ≈ᵇ⊨-qeq (forget-≈ᵇ ba) (forget-≈ᵇ bb) (forget-≈ᵇ brel) (forget-≈ᵇ br)
+forget-≈ᵇ (≈ᵇ-qsquash bp bq br) =
+  ≈ᵇ⊨-qsquash (forget-≈ᵇ bp) (forget-≈ᵇ bq) (forget-≈ᵇ br)
+forget-≈ᵇ (≈ᵇ-qind bA bR bB bh bf bresp be) =
+  ≈ᵇ⊨-qind (forget-≈ᵇ bA) (forget-≈ᵇ bR) (forget-≈ᵇ bB)
+           (forget-≈ᵇ bh) (forget-≈ᵇ bf) (forget-≈ᵇ bresp) (forget-≈ᵇ be)
 
 forget-≈ᵇL ≈ᵇL-[] = ≈ᵇ⊨L-[]
 forget-≈ᵇL (≈ᵇL-∷ bu bus) = ≈ᵇ⊨L-∷ (forget-≈ᵇ bu) (forget-≈ᵇL bus)
@@ -2278,6 +2454,11 @@ ctor-inv () (t-trunc _)
 ctor-inv () (t-tinc _)
 ctor-inv () (t-tsquash _ _ _)
 ctor-inv () (t-trec _ _ _ _ _)
+ctor-inv () (t-quot _ _)
+ctor-inv () (t-qcls _)
+ctor-inv () (t-qeq _ _ _ _)
+ctor-inv () (t-qsquash _ _ _)
+ctor-inv () (t-qind _ _ _ _ _ _ _)
 
 ------------------------------------------------------------------------
 -- Branches: the branch for constructor k.
@@ -2525,6 +2706,11 @@ nu-app-body {σ = σ} {T = T} {G = G} {fam = fam} eq c with ≈→join c
     go (tinc _) _ _ () _
     go (tsquash _ _ _) _ _ () _
     go (trec _ _ _ _ _) _ _ () _
+    go (quot _ _) _ _ () _
+    go (qcls _) _ _ () _
+    go (qeq _ _ _ _) _ _ () _
+    go (qsquash _ _ _) _ _ () _
+    go (qind _ _ _ _ _ _ _) _ _ () _
 
 -- An inferred unfold's uncons goal is the element paired with the
 -- stream. The λ's tail is the next seed; wrapping it in the same λ
@@ -2592,6 +2778,11 @@ stream-goal {σ = σ} {Eh = Eh} {T = T} {G = G} {fam = fam} cU cT st = go _ st (
   go (tinc _) () _
   go (tsquash _ _ _) () _
   go (trec _ _ _ _ _) () _
+  go (quot _ _) () _
+  go (qcls _) () _
+  go (qeq _ _ _ _) () _
+  go (qsquash _ _ _) () _
+  go (qind _ _ _ _ _ _ _) () _
 
 pres-ι-unf : ∀ {σ n} {Γ : Ctx n} {m q q′ A S Eh s h t T T′ G fam}
   → σ , Γ ⊨[ m ] s ∶ S
@@ -2723,6 +2914,12 @@ apps-apply (trunc A) (i ∷ is) = apps-apply (app (trunc A) i) is
 apps-apply (tinc a) (i ∷ is) = apps-apply (app (tinc a) i) is
 apps-apply (tsquash x y r) (i ∷ is) = apps-apply (app (tsquash x y r) i) is
 apps-apply (trec A B h f e) (i ∷ is) = apps-apply (app (trec A B h f e) i) is
+apps-apply (quot A R) (i ∷ is) = apps-apply (app (quot A R) i) is
+apps-apply (qcls a) (i ∷ is) = apps-apply (app (qcls a) i) is
+apps-apply (qeq a b rel r) (i ∷ is) = apps-apply (app (qeq a b rel r) i) is
+apps-apply (qsquash p q r) (i ∷ is) = apps-apply (app (qsquash p q r) i) is
+apps-apply (qind A R B h f resp e) (i ∷ is) =
+  apps-apply (app (qind A R B h f resp e) i) is
 
 head-nu : ∀ {n} {F : Tm (suc n)} → Head (nu F)
 head-nu _ = refl
@@ -2823,6 +3020,11 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (nu (tinc _)) _ _ _ ()
   go (nu (tsquash _ _ _)) _ _ _ ()
   go (nu (trec _ _ _ _ _)) _ _ _ ()
+  go (nu (quot _ _)) _ _ _ ()
+  go (nu (qcls _)) _ _ _ ()
+  go (nu (qeq _ _ _ _)) _ _ _ ()
+  go (nu (qsquash _ _ _)) _ _ _ ()
+  go (nu (qind _ _ _ _ _ _ _)) _ _ _ ()
   go (var _) _ _ _ ()
   go typ _ _ _ ()
   go (pi _ _ _) _ _ _ ()
@@ -2871,6 +3073,11 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (tinc _) _ _ _ ()
   go (tsquash _ _ _) _ _ _ ()
   go (trec _ _ _ _ _) _ _ _ ()
+  go (quot _ _) _ _ _ ()
+  go (qcls _) _ _ _ ()
+  go (qeq _ _ _ _) _ _ _ ()
+  go (qsquash _ _ _) _ _ _ ()
+  go (qind _ _ _ _ _ _ _) _ _ _ ()
 
 -- Two ν spines that join have the same instantiated family goal.
 -- The λ lives under the ν binder: its domain is a term one level up.
@@ -2990,6 +3197,11 @@ fam-goal {T0 = app _ _} {T′ = trunc _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = tinc _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = tsquash _ _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = trec _ _ _ _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = quot _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = qcls _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = qeq _ _ _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = qsquash _ _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = qind _ _ _ _ _ _ _} _ _ _ ()
 fam-goal {T0 = nu _} st0 _ _ _ = ⊥-elim (false≢true (proj₂ (×2 (ok-inj st0))))
 fam-goal {T0 = var _} ()
 fam-goal {T0 = typ} ()
@@ -3039,6 +3251,11 @@ fam-goal {T0 = trunc _} ()
 fam-goal {T0 = tinc _} ()
 fam-goal {T0 = tsquash _ _ _} ()
 fam-goal {T0 = trec _ _ _ _ _} ()
+fam-goal {T0 = quot _ _} ()
+fam-goal {T0 = qcls _} ()
+fam-goal {T0 = qeq _ _ _ _} ()
+fam-goal {T0 = qsquash _ _ _} ()
+fam-goal {T0 = qind _ _ _ _ _ _ _} ()
 
 -- uncons of a family unfold reads the pair. The components are already
 -- the head obligation and the tail proof, so the reduct is that pair.
@@ -3606,6 +3823,22 @@ pres⁰ wf (t-trec {B = B} _ _ _ Df (conv (t-tinc Da) c)) ι-trec =
 pres⁰ wf (t-trec _ _ _ _ (conv (t-ctor () _) _)) ι-trec
 pres⁰ wf (t-trec DA DB Dh Df De) (trec-e st) =
   conv (t-trec DA DB Dh Df (pres wf De st)) ≈-refl
+pres⁰ wf (t-quot _ _) ()
+pres⁰ wf (t-qcls _) ()
+pres⁰ wf (t-qeq Da _ _ _) ι-qeq0 = conv (t-qcls Da) ≈-refl
+pres⁰ wf (t-qeq _ Db _ _) ι-qeq1 = conv (t-qcls Db) ≈-refl
+pres⁰ wf (t-qeq Da Db Drel Dr) (qeq-r st) =
+  conv (t-qeq Da Db Drel (pres wf Dr st)) ≈-refl
+pres⁰ wf (t-qsquash Dp _ _) ι-qsquash0 = Dp
+pres⁰ wf (t-qsquash _ Dq _) ι-qsquash1 = Dq
+pres⁰ wf (t-qsquash Dp Dq Dr) (qsquash-r st) =
+  conv (t-qsquash Dp Dq (pres wf Dr st)) ≈-refl
+pres⁰ wf (t-qind {B = B} _ _ _ _ Df _ (conv (t-qcls {a = a} Da) c)) ι-qind =
+  ⊨-≡ (cong (λ fn → app fn (qcls a)) (inst-wk B a))
+    (conv (t-app-aff Df (conv-≈ Da (proj₁ (≈-quot-inj c)))) ≈-refl)
+pres⁰ wf (t-qind _ _ _ _ _ _ (conv (t-ctor () _) _)) ι-qind
+pres⁰ wf (t-qind {B = B} DA DR DB Dh Df Dresp De) (qind-e st) =
+  conv (t-qind DA DR DB Dh Df Dresp (pres wf De st)) (≈-appc ≈-refl (step-≈ st))
 pres⁰ wf (t-unf _ _) ()
 pres⁰ wf (t-unfG _ _ _ _ _) ()
 pres⁰ wf (t-unfR _ _ _ _ _) ()

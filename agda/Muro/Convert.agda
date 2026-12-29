@@ -107,6 +107,9 @@ data Ne σ m where
   ne-hcom-x  : ∀ {r s A x u0 u1 c} → OppEnd r s → Ne σ m x → Ne σ m (hcom r s A x u0 u1 c)
   ne-tsquash : ∀ {x y r} → Ne σ m r → Ne σ m (tsquash x y r)
   ne-trec    : ∀ {A B h f e} → Ne σ m e → Ne σ m (trec A B h f e)
+  ne-qeq     : ∀ {a b rel r} → Ne σ m r → Ne σ m (qeq a b rel r)
+  ne-qsquash : ∀ {p q r} → Ne σ m r → Ne σ m (qsquash p q r)
+  ne-qind    : ∀ {A R B h f resp e} → Ne σ m e → Ne σ m (qind A R B h f resp e)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
 data Nf σ m where
@@ -140,6 +143,8 @@ data Nf σ m where
   nf-plam  : ∀ {t} → Nf σ m (plam t)
   nf-trunc : ∀ {A} → Nf σ m (trunc A)
   nf-tinc  : ∀ {a} → Nf σ m (tinc a)
+  nf-quot  : ∀ {A R} → Nf σ m (quot A R)
+  nf-qcls  : ∀ {a} → Nf σ m (qcls a)
 
 ------------------------------------------------------------------------
 -- One-step reduction.
@@ -326,6 +331,33 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] e ⟶ e′
     → σ ⊢[ m ] trec A B h f e ⟶ trec A B h f e′
 
+  ι-qeq0 : ∀ {a b rel}
+    → σ ⊢[ m ] qeq a b rel i0 ⟶ qcls a
+
+  ι-qeq1 : ∀ {a b rel}
+    → σ ⊢[ m ] qeq a b rel i1 ⟶ qcls b
+
+  qeq-r : ∀ {a b rel r r′}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] qeq a b rel r ⟶ qeq a b rel r′
+
+  ι-qsquash0 : ∀ {p q}
+    → σ ⊢[ m ] qsquash p q i0 ⟶ p
+
+  ι-qsquash1 : ∀ {p q}
+    → σ ⊢[ m ] qsquash p q i1 ⟶ q
+
+  qsquash-r : ∀ {p q r r′}
+    → σ ⊢[ m ] r ⟶ r′
+    → σ ⊢[ m ] qsquash p q r ⟶ qsquash p q r′
+
+  ι-qind : ∀ {A R B h f resp a}
+    → σ ⊢[ m ] qind A R B h f resp (qcls a) ⟶ app f a
+
+  qind-e : ∀ {A R B h f resp e e′}
+    → σ ⊢[ m ] e ⟶ e′
+    → σ ⊢[ m ] qind A R B h f resp e ⟶ qind A R B h f resp e′
+
 ------------------------------------------------------------------------
 -- Normal forms do not step.
 ------------------------------------------------------------------------
@@ -370,6 +402,9 @@ ne-Spine (ne-hcom-s1 _) ()
 ne-Spine (ne-hcom-x _ _) ()
 ne-Spine (ne-tsquash _) ()
 ne-Spine (ne-trec _) ()
+ne-Spine (ne-qeq _) ()
+ne-Spine (ne-qsquash _) ()
+ne-Spine (ne-qind _) ()
 
 ne-no-step ne-var ()
 ne-no-step (ne-def stuck) (δ lk al) = stuck lk al
@@ -461,6 +496,14 @@ ne-no-step (ne-tsquash (ne-foreign ())) ι-tsquash1
 ne-no-step (ne-tsquash ne) (tsquash-r s) = ne-no-step ne s
 ne-no-step (ne-trec (ne-foreign ())) ι-trec
 ne-no-step (ne-trec ne) (trec-e s) = ne-no-step ne s
+ne-no-step (ne-qeq (ne-foreign ())) ι-qeq0
+ne-no-step (ne-qeq (ne-foreign ())) ι-qeq1
+ne-no-step (ne-qeq ne) (qeq-r s) = ne-no-step ne s
+ne-no-step (ne-qsquash (ne-foreign ())) ι-qsquash0
+ne-no-step (ne-qsquash (ne-foreign ())) ι-qsquash1
+ne-no-step (ne-qsquash ne) (qsquash-r s) = ne-no-step ne s
+ne-no-step (ne-qind (ne-foreign ())) ι-qind
+ne-no-step (ne-qind ne) (qind-e s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
 
 nf-no-step (nf-ne ne) s = ne-no-step ne s
@@ -491,6 +534,8 @@ nf-no-step nf-pathP ()
 nf-no-step nf-plam ()
 nf-no-step nf-trunc ()
 nf-no-step nf-tinc ()
+nf-no-step nf-quot ()
+nf-no-step nf-qcls ()
 
 ------------------------------------------------------------------------
 -- Determinism.
@@ -680,6 +725,24 @@ det ι-trec ι-trec = refl
 det ι-trec (trec-e ())
 det (trec-e ()) ι-trec
 det (trec-e s) (trec-e s′) = cong (trec _ _ _ _) (det s s′)
+det ι-qeq0 ι-qeq0 = refl
+det ι-qeq0 (qeq-r ())
+det ι-qeq1 ι-qeq1 = refl
+det ι-qeq1 (qeq-r ())
+det (qeq-r ()) ι-qeq0
+det (qeq-r ()) ι-qeq1
+det (qeq-r s) (qeq-r s′) = cong (qeq _ _ _) (det s s′)
+det ι-qsquash0 ι-qsquash0 = refl
+det ι-qsquash0 (qsquash-r ())
+det ι-qsquash1 ι-qsquash1 = refl
+det ι-qsquash1 (qsquash-r ())
+det (qsquash-r ()) ι-qsquash0
+det (qsquash-r ()) ι-qsquash1
+det (qsquash-r s) (qsquash-r s′) = cong (qsquash _ _) (det s s′)
+det ι-qind ι-qind = refl
+det ι-qind (qind-e ())
+det (qind-e ()) ι-qind
+det (qind-e s) (qind-e s′) = cong (qind _ _ _ _ _ _) (det s s′)
 
 ------------------------------------------------------------------------
 -- Reflexive-transitive closure.
@@ -795,6 +858,19 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ ι-trec = ≈-step (⇛-ιtrec (⇛-refl _) (⇛-refl _))
 ⟶→≈ (trec-e s) =
   ≈-map (trec _ _ _ _) (λ d → ⇛-trec (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d) (⟶→≈ s)
+⟶→≈ ι-qeq0 = ≈-step (⇛-qeq0 (⇛-refl _))
+⟶→≈ ι-qeq1 = ≈-step (⇛-qeq1 (⇛-refl _))
+⟶→≈ (qeq-r s) =
+  ≈-map (qeq _ _ _) (λ d → ⇛-qeq (⇛-refl _) (⇛-refl _) (⇛-refl _) d) (⟶→≈ s)
+⟶→≈ ι-qsquash0 = ≈-step (⇛-qsquash0 (⇛-refl _))
+⟶→≈ ι-qsquash1 = ≈-step (⇛-qsquash1 (⇛-refl _))
+⟶→≈ (qsquash-r s) =
+  ≈-map (qsquash _ _) (λ d → ⇛-qsquash (⇛-refl _) (⇛-refl _) d) (⟶→≈ s)
+⟶→≈ ι-qind = ≈-step (⇛-ιqind (⇛-refl _) (⇛-refl _))
+⟶→≈ (qind-e s) =
+  ≈-map (qind _ _ _ _ _ _)
+    (λ d → ⇛-qind (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d)
+    (⟶→≈ s)
 
 ⟶*→≈ : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ⟶* u → σ ⊢[ m ] t ≈ u
 ⟶*→≈ ⟶*-refl = ≈-refl
@@ -876,7 +952,7 @@ join→≈ tv uv = ≈-trans (⇛*→≈ tv) (≈-sym (⇛*→≈ uv))
 data Shape : Set where
   s-typ s-pi s-nat s-unit s-empty s-idt s-lam s-ze s-su s-one s-rfl : Shape
   s-prod s-pair s-nu s-unf s-f32ty s-wbool : Shape
-  s-ivl s-i0 s-i1 s-pathP s-plam s-trunc s-tinc : Shape
+  s-ivl s-i0 s-i1 s-pathP s-plam s-trunc s-tinc s-quot s-qcls : Shape
 
 data HasShape {n} : Tm n → Shape → Set where
   h-typ   : HasShape typ s-typ
@@ -903,6 +979,8 @@ data HasShape {n} : Tm n → Shape → Set where
   h-plam  : ∀ {t} → HasShape (plam t) s-plam
   h-trunc : ∀ {A} → HasShape (trunc A) s-trunc
   h-tinc  : ∀ {a} → HasShape (tinc a) s-tinc
+  h-quot  : ∀ {A R} → HasShape (quot A R) s-quot
+  h-qcls  : ∀ {a} → HasShape (qcls a) s-qcls
 
 shape-⇛* : ∀ {σ m n} {t u : Tm n} {s}
   → HasShape t s → σ ⊢[ m ] t ⇛* u → HasShape u s
@@ -942,6 +1020,10 @@ shape-⇛* h-trunc r with trunc-⇛* r
 ... | _ , refl , _ = h-trunc
 shape-⇛* h-tinc r with tinc-⇛* r
 ... | _ , refl , _ = h-tinc
+shape-⇛* h-quot r with quot-⇛* r
+... | _ , _ , refl , _ , _ = h-quot
+shape-⇛* h-qcls r with qcls-⇛* r
+... | _ , refl , _ = h-qcls
 
 shape-unique : ∀ {n} {t : Tm n} {s s′} → HasShape t s → HasShape t s′ → s ≡ s′
 shape-unique h-typ h-typ = refl
@@ -968,6 +1050,8 @@ shape-unique h-pathP h-pathP = refl
 shape-unique h-plam h-plam = refl
 shape-unique h-trunc h-trunc = refl
 shape-unique h-tinc h-tinc = refl
+shape-unique h-quot h-quot = refl
+shape-unique h-qcls h-qcls = refl
 
 ≈-shape : ∀ {σ m n} {t u : Tm n} {s s′}
   → HasShape t s → HasShape u s′ → σ ⊢[ m ] t ≈ u → s ≡ s′
@@ -1063,6 +1147,49 @@ pathP-a (≈-trans c c′) cb = ≈-trans (pathP-a c ≈-refl) (pathP-a c′ cb)
 
 ≈-isPropTy : ∀ {σ m n} {B B′ : Tm n} → σ ⊢[ m ] B ≈ B′ → σ ⊢[ m ] isPropTy B ≈ isPropTy B′
 ≈-isPropTy c = ≈-pi c (≈-pi (≈-wk c) (≈-pathPc (≈-wk (≈-wk (≈-wk c))) ≈-refl ≈-refl))
+
+≈-quot-inj : ∀ {σ m n} {A A′ R R′ : Tm n}
+  → σ ⊢[ m ] quot A R ≈ quot A′ R′ → (σ ⊢[ m ] A ≈ A′) × (σ ⊢[ m ] R ≈ R′)
+≈-quot-inj c with ≈→join c
+... | v , tv , uv with quot-⇛* tv
+...   | _ , _ , refl , rA , rR with quot-⇛* uv
+...     | _ , _ , refl , rA′ , rR′ = join→≈ rA rA′ , join→≈ rR rR′
+
+≈-quot : ∀ {σ m n} {A A′ R R′ : Tm n}
+  → σ ⊢[ m ] A ≈ A′ → σ ⊢[ m ] R ≈ R′ → σ ⊢[ m ] quot A R ≈ quot A′ R′
+≈-quot {R = R} cA cR = ≈-trans (go-A cA) (go-R cR)
+  where
+    go-A : ∀ {A A′ : Tm _} → _ ⊢[ _ ] A ≈ A′ → _ ⊢[ _ ] quot A R ≈ quot A′ R
+    go-A (≈-step s) = ≈-step (⇛-quot s (⇛-refl _))
+    go-A ≈-refl = ≈-refl
+    go-A (≈-sym c) = ≈-sym (go-A c)
+    go-A (≈-trans c c′) = ≈-trans (go-A c) (go-A c′)
+    go-R : ∀ {A : Tm _} {R R′} → _ ⊢[ _ ] R ≈ R′ → _ ⊢[ _ ] quot A R ≈ quot A R′
+    go-R (≈-step s) = ≈-step (⇛-quot (⇛-refl _) s)
+    go-R ≈-refl = ≈-refl
+    go-R (≈-sym c) = ≈-sym (go-R c)
+    go-R (≈-trans c c′) = ≈-trans (go-R c) (go-R c′)
+
+≈-qcls : ∀ {σ m n} {a a′ : Tm n} → σ ⊢[ m ] a ≈ a′ → σ ⊢[ m ] qcls a ≈ qcls a′
+≈-qcls (≈-step s) = ≈-step (⇛-qcls s)
+≈-qcls ≈-refl = ≈-refl
+≈-qcls (≈-sym c) = ≈-sym (≈-qcls c)
+≈-qcls (≈-trans c c′) = ≈-trans (≈-qcls c) (≈-qcls c′)
+
+≈-appc : ∀ {σ m n} {f g a b : Tm n}
+  → σ ⊢[ m ] f ≈ g → σ ⊢[ m ] a ≈ b → σ ⊢[ m ] app f a ≈ app g b
+≈-appc {g = g} {a = a} cf ca = ≈-trans (go-f cf) (go-a ca)
+  where
+    go-f : ∀ {f g : Tm _} → _ ⊢[ _ ] f ≈ g → _ ⊢[ _ ] app f a ≈ app g a
+    go-f (≈-step s) = ≈-step (⇛-app s (⇛-refl _))
+    go-f ≈-refl = ≈-refl
+    go-f (≈-sym c) = ≈-sym (go-f c)
+    go-f (≈-trans c c′) = ≈-trans (go-f c) (go-f c′)
+    go-a : ∀ {a b : Tm _} → _ ⊢[ _ ] a ≈ b → _ ⊢[ _ ] app g a ≈ app g b
+    go-a (≈-step s) = ≈-step (⇛-app (⇛-refl _) s)
+    go-a ≈-refl = ≈-refl
+    go-a (≈-sym c) = ≈-sym (go-a c)
+    go-a (≈-trans c c′) = ≈-trans (go-a c) (go-a c′)
 
 ------------------------------------------------------------------------
 -- Data types are rigid: a dty spine is not convertible to a form with

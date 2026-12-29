@@ -119,7 +119,12 @@ defmodule Muro.Parser do
     "Trunc" => {:una, :trunc},
     "tinc" => {:una, :tinc},
     "tsquash" => {:tern, :tsquash},
-    "trec" => :trec
+    "trec" => :trec,
+    "Quot" => {:bin, :quot},
+    "qcls" => {:una, :qcls},
+    "qeq" => :qeq,
+    "qsquash" => {:tern, :qsquash},
+    "qind" => :qind
   }
 
   def parse(src) when is_binary(src) do
@@ -6071,6 +6076,12 @@ defmodule Muro.Parser do
 
       :trec ->
         parse_trec(s)
+
+      :qeq ->
+        parse_qeq(s)
+
+      :qind ->
+        parse_qind(s)
     end
   end
 
@@ -6772,6 +6783,33 @@ defmodule Muro.Parser do
          {:ok, f, rest} <- parse_atom(skip(rest)),
          {:ok, e, rest} <- parse_atom(skip(rest)) do
       ok_node(loc, {:trec, a, b, h, f, e}, 5, rest)
+    end
+  end
+
+  defp parse_qeq(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "qeq"),
+         {:ok, a, rest} <- parse_atom(skip(rest)),
+         {:ok, b, rest} <- parse_atom(skip(rest)),
+         {:ok, rel, rest} <- parse_atom(skip(rest)),
+         {:ok, r, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:qeq, a, b, rel, r}, 4, rest)
+    end
+  end
+
+  defp parse_qind(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "qind"),
+         {:ok, a, rest} <- parse_atom(skip(rest)),
+         {:ok, r, rest} <- parse_atom(skip(rest)),
+         {:ok, b, rest} <- parse_atom(skip(rest)),
+         {:ok, h, rest} <- parse_atom(skip(rest)),
+         {:ok, f, rest} <- parse_atom(skip(rest)),
+         {:ok, resp, rest} <- parse_atom(skip(rest)),
+         {:ok, e, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:qind, a, r, b, h, f, resp, e}, 7, rest)
     end
   end
 

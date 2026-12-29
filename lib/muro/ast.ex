@@ -46,6 +46,11 @@ defmodule Muro.Ast do
           | {:tinc, named}
           | {:tsquash, named, named, named}
           | {:trec, named, named, named, named, named}
+          | {:quot, named, named}
+          | {:qcls, named}
+          | {:qeq, named, named, named, named}
+          | {:qsquash, named, named, named}
+          | {:qind, named, named, named, named, named, named, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -130,6 +135,11 @@ defmodule Muro.Ast do
           | {:tinc, db}
           | {:tsquash, db, db, db}
           | {:trec, db, db, db, db, db}
+          | {:quot, db, db}
+          | {:qcls, db}
+          | {:qeq, db, db, db, db}
+          | {:qsquash, db, db, db}
+          | {:qind, db, db, db, db, db, db, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -262,6 +272,11 @@ defmodule Muro.Ast do
       {:tinc, a} -> [a]
       {:tsquash, x, y, r} -> [x, y, r]
       {:trec, a, b, h, f, e} -> [a, b, h, f, e]
+      {:quot, a, r} -> [a, r]
+      {:qcls, a} -> [a]
+      {:qeq, a, b, rel, r} -> [a, b, rel, r]
+      {:qsquash, p, q, r} -> [p, q, r]
+      {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -329,6 +344,11 @@ defmodule Muro.Ast do
       {:tinc, a} -> [a]
       {:tsquash, x, y, r} -> [x, y, r]
       {:trec, a, b, h, f, e} -> [a, b, h, f, e]
+      {:quot, a, r} -> [a, r]
+      {:qcls, a} -> [a]
+      {:qeq, a, b, rel, r} -> [a, b, rel, r]
+      {:qsquash, p, q, r} -> [p, q, r]
+      {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -448,6 +468,26 @@ defmodule Muro.Ast do
          {:ok, f1} <- to_db(f, env, declared),
          {:ok, e1} <- to_db(e, env, declared),
          do: {:ok, {:trec, a1, b1, h1, f1, e1}}
+  end
+
+  def to_db({:quot, a, r}, env, declared), do: map2(a, r, env, declared, &{:quot, &1, &2})
+  def to_db({:qcls, a}, env, declared), do: map1(a, env, declared, &{:qcls, &1})
+
+  def to_db({:qeq, a, b, rel, r}, env, declared),
+    do: map4(a, b, rel, r, env, declared, &{:qeq, &1, &2, &3, &4})
+
+  def to_db({:qsquash, p, q, r}, env, declared),
+    do: map3(p, q, r, env, declared, &{:qsquash, &1, &2, &3})
+
+  def to_db({:qind, a, r, b, h, f, resp, e}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, r1} <- to_db(r, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
+         {:ok, h1} <- to_db(h, env, declared),
+         {:ok, f1} <- to_db(f, env, declared),
+         {:ok, resp1} <- to_db(resp, env, declared),
+         {:ok, e1} <- to_db(e, env, declared),
+         do: {:ok, {:qind, a1, r1, b1, h1, f1, resp1, e1}}
   end
 
   def to_db({:mdata, e, x, p, branches}, env, declared) do
