@@ -95,7 +95,9 @@ defmodule Muro.Grade do
 
   # gamma is the nearest binder first. :absent carries no grade.
   # A count is a non-negative integer or :w.
-  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence], do: {:ok, %{x => {1, 0}}}
+  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence, :kan],
+    do: {:ok, %{x => {1, 0}}}
+
   defp walk(:spec, _gamma, {:var, x}), do: {:ok, %{x => {0, 1}}}
 
   defp walk(mode, gamma, {:lam, q, a, _x, t}) do
@@ -200,8 +202,9 @@ defmodule Muro.Grade do
 
   defp walk(mode, gamma, {:coe, r, s, _, a, e}) do
     with {:ok, au} <- under(:spec, gamma, a, 1),
+         {:ok, ku} <- under_kan(mode, gamma, a),
          {:ok, rseu} <- walk_add(mode, gamma, [r, s, e]) do
-      {:ok, add(au, rseu)}
+      {:ok, add(add(au, ku), rseu)}
     end
   end
 
@@ -366,6 +369,52 @@ defmodule Muro.Grade do
     end
   end
 
+  defp under_kan(:spec, _gamma, _a), do: {:ok, %{}}
+
+  defp under_kan(mode, gamma, a) when mode in [:run, :evidence, :kan] do
+    with {:ok, uses} <- walk_kan(gamma, a) do
+      pop_n(uses, 1)
+    end
+  end
+
+  # Mirrors check_kan in Muro.Check: counts computational uses in PathP
+  # endpoints inside coe's family; type mentions are already counted by
+  # the :spec walk of that family.
+  defp walk_kan(gamma, {:prod, b, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc} <- walk_kan(gamma, c) do
+      {:ok, add(ub, uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pi, q, b, _x, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc_raw} <- walk_kan([kan_pi_grade(q) | gamma], c),
+         {_spent, uc} = pop(uc_raw) do
+      {:ok, add(ub, uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pathp, _, b, a0, a1}) do
+    with {:ok, bu} <- walk_kan([:absent | gamma], b),
+         {_spent, ub} = pop(bu),
+         {:ok, u0} <- walk(:kan, gamma, a0),
+         {:ok, u1} <- walk(:kan, gamma, a1) do
+      {:ok, add(ub, max_uses(comp_only(u0), comp_only(u1)))}
+    end
+  end
+
+  defp walk_kan(gamma, {:trunc, b}), do: walk_kan(gamma, b)
+  defp walk_kan(_gamma, _other), do: {:ok, %{}}
+
+  defp kan_pi_grade(q) do
+    if kernel_qty(q) == :reuse, do: {:grade, :w, :w}, else: :absent
+  end
+
+  defp comp_only(uses) do
+    for {i, {c, _t}} <- uses, c != 0, into: %{}, do: {i, {c, 0}}
+  end
+
   defp push_absent(gamma, 0), do: gamma
   defp push_absent(gamma, n), do: push_absent([:absent | gamma], n - 1)
 
@@ -459,6 +508,7 @@ defmodule Muro.Grade do
   # Spec forgets the computational grade. A quantity that is not a grade
   # is the kernel's, and the kernel already accepted it.
   defp constrain(:spec, {:grade, _c, t}, {_comp, typ}), do: satisfy_type(t, typ)
+  defp constrain(:kan, {:grade, c, _t}, {comp, _typ}), do: satisfy(c, comp)
 
   defp constrain(mode, {:grade, c, t}, {comp, typ}) when mode in [:run, :evidence] do
     with :ok <- satisfy(c, comp), do: satisfy_type(t, typ)

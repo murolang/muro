@@ -74,7 +74,7 @@ Evidence: `fromMaybe-nothing`, `fromMaybe-just`, `isJust-nothing`, `isJust-just`
 
 ## path.muro
 
-Dependent paths `{a ≡ b : (i : I) → A}` over the interval `I`, constructive function extensionality, propositional truncation `Trunc A`, and `isSet` / Kraus–Hedberg theorems, with no axioms. `isProp`, `isContr`, and `isSet` are `spec`; everything else in the book is `evidence`, and emit drops all of it.
+Dependent paths `{a ≡ b : (i : I) → A}` over the interval `I`, constructive function extensionality, propositional truncation `Trunc A`, and `isSet` / Kraus-Hedberg theorems, with no axioms. `isProp`, `isContr`, and `isSet` are `spec`; everything else in the book is `evidence`, and emit drops all of it.
 
 `reflP` is the constant path `λ (_ : I) → x`. `congP` applies an affine function `f : A → B` along a path with `λ (i : I) → f (p @ i)`. `idToPath` turns a propositional identity `{x ≡ y : A}` into a path `{x ≡ y : (_ : I) → A}` by `rewrite`.
 
