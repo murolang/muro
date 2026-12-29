@@ -1925,6 +1925,7 @@ defmodule Muro.Emit.Cobol do
       mem_delims: MapSet.new(),
       mem_ptrs?: false,
       direct_ext: direct_ext,
+      direct_out_funs: MapSet.new(),
       need_ret_ptr?: false
     }
 
@@ -2219,30 +2220,27 @@ defmodule Muro.Emit.Cobol do
 
     entry_views = Map.new([host | others], fn g -> {g.name, slot_views(slots, g)} end)
 
-    comp_set = MapSet.new(comp, & &1.name)
+    {direct_ext_of, direct_out_funs} =
+      compute_packed_direct_ext(
+        comp,
+        known,
+        classes,
+        entry_views,
+        internal_funs,
+        outside_called,
+        schema
+      )
 
-    internal_called =
-      Enum.reduce(comp, MapSet.new(), fn f, acc ->
-        f.body
-        |> collect_callees(MapSet.new())
-        |> Enum.filter(&(MapSet.member?(comp_set, &1) and &1 != f.name))
-        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+    need_out_s? =
+      Enum.any?(direct_ext_of, fn
+        {_name, %{shared_out?: true, kind: :slice}} -> true
+        _ -> false
       end)
 
-    direct_ext_of =
-      Map.new(indexed, fn {f, i} ->
-        cls = Map.fetch!(classes, f.name)
-
-        dext =
-          if cls in [:plain, :tco] and not MapSet.member?(internal_called, f.name) and
-               Map.has_key?(entry_views, f.name) do
-            {_ps, ret_name} = Map.fetch!(entry_views, f.name)
-            direct_ext_spec(f, ret_name, "F#{i}-R", schema)
-          else
-            nil
-          end
-
-        {f.name, dext}
+    need_out_t? =
+      Enum.any?(direct_ext_of, fn
+        {_name, %{shared_out?: true, kind: :string}} -> true
+        _ -> false
       end)
 
     # Compile each member function into its internal paragraph(s).
@@ -2255,12 +2253,36 @@ defmodule Muro.Emit.Cobol do
 
         case Map.fetch!(classes, f.name) do
           :plain ->
-            {para, sh} = compile_packed_plain(f, i, dext, internal_funs, known, schema, sh)
+            {para, sh} =
+              compile_packed_plain(
+                f,
+                i,
+                dext,
+                direct_out_funs,
+                internal_funs,
+                known,
+                schema,
+                sh
+              )
+
             {[para | blocks], sh, done_scc}
 
           :tco ->
             tinfo = Map.fetch!(arena.tco_info, f.name)
-            {para, sh} = compile_packed_tco(f, i, dext, tinfo, internal_funs, known, schema, sh)
+
+            {para, sh} =
+              compile_packed_tco(
+                f,
+                i,
+                dext,
+                direct_out_funs,
+                tinfo,
+                internal_funs,
+                known,
+                schema,
+                sh
+              )
+
             {[para | blocks], sh, done_scc}
 
           {:mutual_tco, scc_id, members} ->
@@ -2273,6 +2295,8 @@ defmodule Muro.Emit.Cobol do
                 compile_packed_mutual_tco(
                   scc_id,
                   members,
+                  direct_ext_of,
+                  direct_out_funs,
                   tinfo,
                   idx_of,
                   internal_funs,
@@ -2294,7 +2318,7 @@ defmodule Muro.Emit.Cobol do
         host_info,
         host_ps,
         host_ret,
-        Map.get(direct_ext_of, host.name) != nil,
+        Map.get(direct_ext_of, host.name),
         shared,
         schema
       )
@@ -2312,7 +2336,7 @@ defmodule Muro.Emit.Cobol do
             g_info,
             g_ps,
             g_ret,
-            Map.get(direct_ext_of, g.name) != nil,
+            Map.get(direct_ext_of, g.name),
             sh,
             schema
           )
@@ -2328,6 +2352,7 @@ defmodule Muro.Emit.Cobol do
 
     host_link_items =
       based_view_items(shared.need_views, shared.arena_cap) ++
+        out_view_items(need_out_s?, need_out_t?) ++
         based_link_items ++
         slot_items(slots, schema)
 
@@ -2486,13 +2511,22 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp build_entry_block(fun, info, param_exts, ret_name, direct_ext?, sh, schema) do
+  defp build_entry_block(fun, info, param_exts, ret_name, direct_ext, sh, schema) do
     {arena_init, sh} =
       if sh.need_arena do
         {k1, sh} = intern_const_shared(sh, :u32, 1)
         {["SET MK-ARENA-P TO ADDRESS OF MK-ARENA", "MOVE #{k1} TO MK-ARENA-POS"], sh}
       else
         {[], sh}
+      end
+
+    out_bind =
+      case direct_ext do
+        %{shared_out?: true, ext: out_ext} ->
+          ["SET ADDRESS OF #{out_ext} TO ADDRESS OF #{ret_name}"]
+
+        _ ->
+          []
       end
 
     {import_ls, sh} =
@@ -2520,16 +2554,25 @@ defmodule Muro.Emit.Cobol do
     perf = ["PERFORM #{info.perform}"]
 
     {export_ls, sh} =
-      if direct_ext? do
+      if direct_ext != nil do
         {[], sh}
       else
         export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
       end
 
-    {arena_init ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
+    {arena_init ++ out_bind ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
   end
 
-  defp compile_packed_plain(fun, idx, direct_ext, internal_funs, known, schema, sh) do
+  defp compile_packed_plain(
+         fun,
+         idx,
+         direct_ext,
+         direct_out_funs,
+         internal_funs,
+         known,
+         schema,
+         sh
+       ) do
     info = Map.fetch!(internal_funs, fun.name)
 
     st =
@@ -2543,6 +2586,7 @@ defmodule Muro.Emit.Cobol do
         nil,
         nil,
         direct_ext,
+        direct_out_funs,
         internal_funs,
         known,
         schema,
@@ -2566,7 +2610,17 @@ defmodule Muro.Emit.Cobol do
     {para, extract_shared(st)}
   end
 
-  defp compile_packed_tco(fun, idx, direct_ext, tco_info, internal_funs, known, schema, sh) do
+  defp compile_packed_tco(
+         fun,
+         idx,
+         direct_ext,
+         direct_out_funs,
+         tco_info,
+         internal_funs,
+         known,
+         schema,
+         sh
+       ) do
     need_gc = sh.need_arena and tco_info.need_gc
     mark = if need_gc, do: "F#{idx}-M", else: nil
     hi_var = if need_gc, do: "F#{idx}-HI", else: nil
@@ -2582,6 +2636,7 @@ defmodule Muro.Emit.Cobol do
         mark,
         hi_var,
         direct_ext,
+        direct_out_funs,
         internal_funs,
         known,
         schema,
@@ -2618,6 +2673,8 @@ defmodule Muro.Emit.Cobol do
   defp compile_packed_mutual_tco(
          scc_id,
          members,
+         direct_ext_of,
+         direct_out_funs,
          tco_info,
          idx_of,
          internal_funs,
@@ -2641,6 +2698,7 @@ defmodule Muro.Emit.Cobol do
       Enum.reduce(members, {[], sh}, fn m, {acc, sh} ->
         mi = Map.fetch!(idx_of, m)
         fun = Map.fetch!(known, m)
+        dext = Map.get(direct_ext_of, m)
 
         st =
           packed_fun_state(
@@ -2652,7 +2710,8 @@ defmodule Muro.Emit.Cobol do
             need_gc,
             mark,
             hi_var,
-            nil,
+            dext,
+            direct_out_funs,
             internal_funs,
             known,
             schema,
@@ -2696,6 +2755,7 @@ defmodule Muro.Emit.Cobol do
          mark,
          hi_var,
          direct_ext,
+         direct_out_funs,
          internal_funs,
          known,
          schema,
@@ -2726,7 +2786,7 @@ defmodule Muro.Emit.Cobol do
       lits: sh.lits,
       lit_n: sh.lit_n,
       tco_mode: tco_mode,
-      tail: tco_mode != :none,
+      tail: tco_mode != :none or direct_ext != nil,
       loop_label: loop_label,
       self_targets: Enum.map(params, fn {p, pi} -> {"F#{idx}-A#{pi}", Muro.IR.param_lay(p)} end),
       scc_peers: scc_peers,
@@ -2739,8 +2799,174 @@ defmodule Muro.Emit.Cobol do
       mem_delims: Map.get(sh, :mem_delims, MapSet.new()),
       mem_ptrs?: Map.get(sh, :mem_ptrs?, false),
       direct_ext: direct_ext,
+      direct_out_funs: direct_out_funs,
       need_ret_ptr?: Map.get(sh, :need_ret_ptr?, false)
     }
+  end
+
+  # Compute direct external-buffer export specs for a packed component.
+  # A closed tail-call subcomponent returning `:slice` or `:string` (where no
+  # member is called in non-tail position or from outside the subcomponent) can
+  # write directly into the caller's external buffer through a BASED record
+  # (`MK-OUT-S` / `MK-OUT-T`), eliminating intermediate copies across helpers.
+  defp compute_packed_direct_ext(
+         comp,
+         known,
+         classes,
+         entry_views,
+         internal_funs,
+         outside_called,
+         schema
+       ) do
+    comp_set = MapSet.new(comp, & &1.name)
+
+    call_info =
+      Map.new(comp, fn f ->
+        {t, nt} = scan_calls(f.body, true, comp_set, MapSet.new(), MapSet.new())
+        {f.name, {t, nt}}
+      end)
+
+    internal_called =
+      Enum.reduce(comp, MapSet.new(), fn f, acc ->
+        {t, nt} = Map.fetch!(call_info, f.name)
+
+        MapSet.union(t, nt)
+        |> Enum.reject(&(&1 == f.name))
+        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+      end)
+
+    {dext_map, shared_set} =
+      Enum.reduce([:slice, :string], {%{}, MapSet.new()}, fn kind, {dacc, sacc} ->
+        out_name = if kind == :slice, do: "MK-OUT-S", else: "MK-OUT-T"
+
+        init_set =
+          comp
+          |> Enum.filter(fn f ->
+            f.ret == kind and not Map.get(f, :ws_trim, false) and
+              not MapSet.member?(outside_called, f.name)
+          end)
+          |> MapSet.new(& &1.name)
+
+        closed = prune_direct_out_set(init_set, comp, call_info)
+
+        # Undirected connected components over tail calls within `closed`.
+        undir =
+          Enum.reduce(closed, %{}, fn u, acc ->
+            {t, _nt} = Map.fetch!(call_info, u)
+
+            t
+            |> Enum.filter(&(MapSet.member?(closed, &1) and &1 != u))
+            |> Enum.reduce(acc, fn v, a ->
+              a
+              |> Map.update(u, MapSet.new([v]), &MapSet.put(&1, v))
+              |> Map.update(v, MapSet.new([u]), &MapSet.put(&1, u))
+            end)
+          end)
+
+        {subs, _vis} =
+          Enum.reduce(closed, {[], MapSet.new()}, fn u, {acc, vis} ->
+            if MapSet.member?(vis, u) do
+              {acc, vis}
+            else
+              {members, vis} = bfs_undirected([u], vis, undir, [])
+              {[members | acc], vis}
+            end
+          end)
+
+        Enum.reduce(subs, {dacc, sacc}, fn sub, {da, sa} ->
+          has_cat? = Enum.any?(sub, &has_tail_cat?(Map.fetch!(known, &1).body))
+          has_entry? = Enum.any?(sub, &Map.has_key?(entry_views, &1))
+
+          cond do
+            not has_cat? or not has_entry? ->
+              {da, sa}
+
+            length(sub) == 1 ->
+              [only] = sub
+              fun = Map.fetch!(known, only)
+              cls = Map.fetch!(classes, only)
+
+              if cls in [:plain, :tco] do
+                {_ps, ret_name} = Map.fetch!(entry_views, only)
+                info = Map.fetch!(internal_funs, only)
+                spec = direct_ext_spec(fun, ret_name, info.ret_slot, schema)
+                if spec, do: {Map.put(da, only, spec), sa}, else: {da, sa}
+              else
+                {da, sa}
+              end
+
+            true ->
+              entry_has_views? =
+                Enum.any?(sub, fn m ->
+                  Map.has_key?(entry_views, m) and
+                    Enum.any?(
+                      Map.fetch!(known, m).params,
+                      &has_view_lay?(Muro.IR.param_lay(&1), schema)
+                    )
+                end)
+
+              Enum.reduce(sub, {da, sa}, fn m, {d2, s2} ->
+                fun = Map.fetch!(known, m)
+                info = Map.fetch!(internal_funs, m)
+
+                m_has_views? =
+                  Enum.any?(fun.params, &has_view_lay?(Muro.IR.param_lay(&1), schema))
+
+                spec = %{
+                  ext: out_name,
+                  view_dest: info.ret_slot,
+                  kind: kind,
+                  has_slice_params?: entry_has_views? and m_has_views?,
+                  shared_out?: true
+                }
+
+                {Map.put(d2, m, spec), MapSet.put(s2, m)}
+              end)
+          end
+        end)
+      end)
+
+    # Preserve single-function direct export for outside-called entries that are
+    # not called internally and do not touch shared MK-OUT-S / MK-OUT-T.
+    dext_map =
+      Enum.reduce(comp, dext_map, fn f, acc ->
+        cls = Map.fetch!(classes, f.name)
+
+        if not Map.has_key?(acc, f.name) and cls in [:plain, :tco] and
+             not MapSet.member?(internal_called, f.name) and Map.has_key?(entry_views, f.name) do
+          {_ps, ret_name} = Map.fetch!(entry_views, f.name)
+          info = Map.fetch!(internal_funs, f.name)
+
+          case direct_ext_spec(f, ret_name, info.ret_slot, schema) do
+            nil -> acc
+            spec -> Map.put(acc, f.name, spec)
+          end
+        else
+          acc
+        end
+      end)
+
+    {dext_map, shared_set}
+  end
+
+  defp prune_direct_out_set(d_set, comp, call_info) do
+    bad =
+      Enum.reduce(comp, MapSet.new(), fn caller, acc ->
+        {t, nt} = Map.fetch!(call_info, caller.name)
+        acc = Enum.reduce(nt, acc, &MapSet.put(&2, &1))
+
+        if MapSet.member?(d_set, caller.name) do
+          acc
+        else
+          Enum.reduce(t, acc, &MapSet.put(&2, &1))
+        end
+      end)
+
+    next = MapSet.difference(d_set, bad)
+
+    if MapSet.size(next) == MapSet.size(d_set),
+      do: next,
+      else: prune_direct_out_set(next, comp, call_info)
   end
 
   defp direct_ext_spec(fun, ext_ret, view_dest, schema) do
@@ -2753,7 +2979,8 @@ defmodule Muro.Emit.Cobol do
         ext: ext_ret,
         view_dest: view_dest,
         kind: fun.ret,
-        has_slice_params?: has_slice_params?
+        has_slice_params?: has_slice_params?,
+        shared_out?: false
       }
     else
       nil
@@ -2882,7 +3109,9 @@ defmodule Muro.Emit.Cobol do
       scans: %{},
       dup_scans: dup_scan_keys(fun.body),
       mem_delims: MapSet.new(),
-      mem_ptrs?: false
+      mem_ptrs?: false,
+      direct_ext: nil,
+      direct_out_funs: MapSet.new()
     }
 
     st = comp!(fun.body, "RET", st)
@@ -3022,7 +3251,8 @@ defmodule Muro.Emit.Cobol do
       if Map.get(st, :need_ret_ptr?, false) do
         [
           "01 MK-RET-P USAGE POINTER.",
-          "01 MK-RET-PR REDEFINES MK-RET-P PIC X(8)."
+          "01 MK-RET-PR REDEFINES MK-RET-P PIC X(8).",
+          "01 MK-OUT-TMP PIC X(#{@cap})."
         ]
       else
         []
@@ -3048,6 +3278,33 @@ defmodule Muro.Emit.Cobol do
       "01 MK-VA PIC X(#{sz}) BASED.",
       "01 MK-VB PIC X(#{sz}) BASED."
     ]
+  end
+
+  defp out_view_items(need_out_s?, need_out_t?) do
+    s =
+      if need_out_s? do
+        [
+          "01 MK-OUT-S BASED.",
+          "   03 MK-OUT-S-L USAGE BINARY-LONG UNSIGNED.",
+          "   03 MK-OUT-S-B PIC X(#{@cap})."
+        ]
+      else
+        []
+      end
+
+    t =
+      if need_out_t? do
+        [
+          "01 MK-OUT-T BASED.",
+          "   03 MK-OUT-T-L USAGE BINARY-LONG UNSIGNED.",
+          "   03 MK-OUT-T-C USAGE BINARY-LONG UNSIGNED.",
+          "   03 MK-OUT-T-B PIC X(#{@cap})."
+        ]
+      else
+        []
+      end
+
+    s ++ t
   end
 
   defp pool_const_items(consts) do
@@ -4138,6 +4395,31 @@ defmodule Muro.Emit.Cobol do
     comp_inner!(tm, dest, st)
   end
 
+  defp comp_direct_ext!(
+         {:call, name, _} = tm,
+         dest,
+         _dext,
+         %{tail: true, tco_mode: :mutual, scc_peers: peers} = st
+       )
+       when is_map_key(peers, name) do
+    comp_inner!(tm, dest, st)
+  end
+
+  defp comp_direct_ext!(
+         {:call, name, args},
+         dest,
+         %{shared_out?: true} = dext,
+         %{tail: true, direct_out_funs: dof} = st
+       ) do
+    if MapSet.member?(dof, name) and Map.has_key?(st.internal_funs, name) do
+      comp_internal_perform_call(name, args, dest, st, true)
+    else
+      st = comp_inner!({:call, name, args}, dest, %{st | direct_ext: nil})
+      {exp_ls, st} = export_abi_lines(dest, dext.ext, dext.kind, st)
+      emit(%{st | direct_ext: dext}, exp_ls)
+    end
+  end
+
   defp comp_direct_ext!({:bcat, _, _} = tm, dest, %{kind: :slice} = dext, st) do
     bin_cat_direct(tm, dest, dext, st)
   end
@@ -4199,8 +4481,9 @@ defmodule Muro.Emit.Cobol do
   defp eval_ro(tm, lay, st) do
     {tmp, st} = alloc(lay, st)
     tail = st.tail
-    st = comp!(tm, tmp, %{st | tail: false})
-    {tmp, %{st | tail: tail}}
+    dext = Map.get(st, :direct_ext)
+    st = comp!(tm, tmp, %{st | tail: false, direct_ext: nil})
+    {tmp, %{st | tail: tail, direct_ext: dext}}
   end
 
   defp comp({:let, _name, :erased, _g, _val, body}, dest, st), do: {:ok, comp!(body, dest, st)}
@@ -4638,15 +4921,17 @@ defmodule Muro.Emit.Cobol do
     emit(%{st | tail: true}, moves ++ gc ++ ["GO TO #{label}"])
   end
 
-  defp comp_internal_perform_call(name, args, dest, st) do
+  defp comp_internal_perform_call(name, args, dest, st, direct_out? \\ false) do
     info = Map.fetch!(st.internal_funs, name)
     tail = st.tail
+    dext = Map.get(st, :direct_ext)
     pairs = Enum.zip(args, info.param_slots)
 
     {queued, ptr_srcs, st} =
       pairs
       |> Enum.with_index()
-      |> Enum.reduce({[], [], %{st | tail: false}}, fn {{arg, ps}, idx}, {q, psrcs, st} ->
+      |> Enum.reduce({[], [], %{st | tail: false, direct_ext: nil}}, fn {{arg, ps}, idx},
+                                                                        {q, psrcs, st} ->
         later_has_call? =
           pairs
           |> Enum.drop(idx + 1)
@@ -4707,27 +4992,36 @@ defmodule Muro.Emit.Cobol do
         |> forget_callee_scans()
       end
 
-    if info.ret_by_ptr do
-      alias? = Enum.any?(ptr_srcs, &same_place_root?(&1, dest))
+    cond do
+      direct_out? ->
+        emit(%{st | tail: tail, direct_ext: dext}, moves ++ ["PERFORM #{info.perform}"])
 
-      if alias? do
-        {rtmp, st} = alloc(info.fun.ret, st)
+      info.ret_by_ptr ->
+        alias? = Enum.any?(ptr_srcs, &same_place_root?(&1, dest))
+
+        if alias? do
+          {rtmp, st} = alloc(info.fun.ret, st)
+
+          emit(
+            %{st | tail: tail, direct_ext: dext},
+            moves ++
+              ["SET #{info.ret_ptr} TO ADDRESS OF #{rtmp}", "PERFORM #{info.perform}"] ++
+              move_lines(rtmp, dest, info.fun.ret, st)
+          )
+        else
+          emit(
+            %{st | tail: tail, direct_ext: dext},
+            moves ++ ["SET #{info.ret_ptr} TO ADDRESS OF #{dest}", "PERFORM #{info.perform}"]
+          )
+        end
+
+      true ->
+        ret_moves = move_lines(info.ret_slot, dest, info.fun.ret, st)
 
         emit(
-          %{st | tail: tail},
-          moves ++
-            ["SET #{info.ret_ptr} TO ADDRESS OF #{rtmp}", "PERFORM #{info.perform}"] ++
-            move_lines(rtmp, dest, info.fun.ret, st)
+          %{st | tail: tail, direct_ext: dext},
+          moves ++ ["PERFORM #{info.perform}"] ++ ret_moves
         )
-      else
-        emit(
-          %{st | tail: tail},
-          moves ++ ["SET #{info.ret_ptr} TO ADDRESS OF #{dest}", "PERFORM #{info.perform}"]
-        )
-      end
-    else
-      ret_moves = move_lines(info.ret_slot, dest, info.fun.ret, st)
-      emit(%{st | tail: tail}, moves ++ ["PERFORM #{info.perform}"] ++ ret_moves)
     end
   end
 
@@ -6480,10 +6774,11 @@ defmodule Muro.Emit.Cobol do
         c_zero_lines = if kind == :string, do: ["MOVE ZERO TO #{piece(ext, "C")}"], else: []
         c_store_lines = if kind == :string, do: ["MOVE MK-C TO #{piece(ext, "C")}"], else: []
 
-        {direct_ls, st} = copy_items_to_buf(items, eb, :view, st)
-
         {body_ls, st} =
           if has_slice_params? do
+            {k1, st} = intern_const(st, :u8, 1)
+            {copy_ls, st} = copy_items_to_buf(items, "MK-VB", :view, st)
+
             [first_cond | rest_conds] =
               Enum.map(dyn_places, fn p ->
                 "(#{piece(p, "L")} > 0 AND #{piece(p, "PR")} = MK-RET-PR)"
@@ -6491,30 +6786,30 @@ defmodule Muro.Emit.Cobol do
 
             alias_if = ["IF " <> first_cond] ++ Enum.map(rest_conds, &("    OR " <> &1))
 
-            fallback_ls =
-              [
-                "MOVE MK-ARENA-POS TO MK-J",
-                "ADD MK-I TO MK-J",
-                "IF MK-J > #{st.arena_cap}",
-                "PERFORM MURO-TRAP",
-                "END-IF",
-                "MOVE MK-ARENA-POS TO MK-E"
-              ] ++
-                arena_copy_items(items) ++
-                ["MOVE MK-ARENA(MK-E:MK-I) TO #{eb}(1:MK-I)"]
-
             ls =
               c_sum_lines ++
                 ["SET MK-RET-P TO ADDRESS OF #{eb}"] ++
                 alias_if ++
-                fallback_ls ++
-                ["ELSE"] ++
-                direct_ls ++
-                ["END-IF", "MOVE MK-I TO #{el}"] ++
+                [
+                  "SET ADDRESS OF MK-VB TO ADDRESS OF MK-OUT-TMP",
+                  "MOVE #{k1} TO MK-F",
+                  "ELSE",
+                  "SET ADDRESS OF MK-VB TO MK-RET-P",
+                  "MOVE ZERO TO MK-F",
+                  "END-IF"
+                ] ++
+                copy_ls ++
+                [
+                  "IF MK-F NOT = 0",
+                  "MOVE MK-OUT-TMP(1:MK-I) TO #{eb}(1:MK-I)",
+                  "END-IF",
+                  "MOVE MK-I TO #{el}"
+                ] ++
                 c_store_lines
 
-            {ls, %{st | need_ret_ptr?: true, need_views: true, need_arena: true}}
+            {ls, %{st | need_ret_ptr?: true, need_views: true}}
           else
+            {direct_ls, st} = copy_items_to_buf(items, eb, :view, st)
             ls = c_sum_lines ++ direct_ls ++ ["MOVE MK-I TO #{el}"] ++ c_store_lines
             {ls, st}
           end

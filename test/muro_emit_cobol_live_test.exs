@@ -2710,6 +2710,198 @@ defmodule Muro.Emit.CobolLiveTest do
     assert String.split(out_dbg, "\n", trim: true) == ["OUTER=64", "SCRUT=64", "EXIT=69"]
   end
 
+  @tag skip: @cobc_skip
+  test "caller-buffer direct export through tail helpers handles multi-entry, aliasing, UTF-8, mutual TCO, and mixed callers" do
+    src = """
+    def leafCat : run internal Π (+ hdr : Bytes) → Π (+ body : Bytes) → Bytes :=
+      λ (+ hdr : Bytes) → λ (+ body : Bytes) →
+        bytesCat hdr (bytesCat b"::" (bytesCat body b"::end"))
+
+    def tcoHop : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"ok" s
+          | suc k => tcoHop k s
+
+    def entryA : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b"empty"
+                | wfalse => leafCat b"ok" s)
+          | suc k => entryA k s
+
+    def entryB : run Π (flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => entryA n s
+          | wfalse => tcoHop n s
+
+    def evenOut : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"even" s
+          | suc k => oddOut k s
+
+    def oddOut : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"odd" s
+          | suc k => evenOut k s
+
+    def entryMut : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) → evenOut n s
+
+    def sharedMixed : run internal Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"<" (bytesCat s b">")
+
+    def mixedTail : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → sharedMixed s
+
+    def mixedNonTail : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat (sharedMixed s) b"!"
+
+    def strLeaf : run internal Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) →
+        strCat "α:" (strCat a (strCat ":" b))
+
+    def strLoop : run internal Π (n : Nat) → Π (+ a : String) → String :=
+      λ (n : Nat) → λ (+ a : String) →
+        match n motive (λ _ → String)
+          | 0 => strLeaf a "Ω"
+          | suc k => strLoop k a
+
+    def strEntry : run Π (+ a : String) → String :=
+      λ (+ a : String) → strLoop (suc 0) a
+    """
+
+    {dir, cob} = emit!(src)
+
+    drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED.
+    01 FLG USAGE BINARY-CHAR UNSIGNED.
+    01 BUF1.
+       03 BUF1-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF1-B PIC X(4096).
+    01 BUF2.
+       03 BUF2-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF2-B PIC X(4096).
+    01 S1.
+       03 S1-L USAGE BINARY-LONG UNSIGNED.
+       03 S1-C USAGE BINARY-LONG UNSIGNED.
+       03 S1-B PIC X(4096).
+    01 Z PIC Z(9)9.
+    PROCEDURE DIVISION.
+        MOVE 2 TO N
+        MOVE 0 TO BUF1-L
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF2
+        DISPLAY "A0=" BUF2-B(1:BUF2-L)
+
+        MOVE 2 TO N
+        MOVE 3 TO BUF1-L
+        MOVE "xyz" TO BUF1-B(1:3)
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF2
+        DISPLAY "A1=" BUF2-B(1:BUF2-L)
+
+        *> Aliased input and output through multi-hop TCO helper chain.
+        MOVE 2 TO N
+        MOVE 4 TO BUF1-L
+        MOVE "self" TO BUF1-B(1:4)
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "AA=" BUF1-B(1:BUF1-L)
+
+        MOVE 0 TO FLG
+        MOVE 1 TO N
+        MOVE 3 TO BUF1-L
+        MOVE "abc" TO BUF1-B(1:3)
+        CALL "ENTRYB" USING BY REFERENCE FLG N BUF1 BUF1
+        DISPLAY "BA0=" BUF1-B(1:BUF1-L)
+
+        MOVE 1 TO FLG
+        MOVE 1 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "hi" TO BUF1-B(1:2)
+        CALL "ENTRYB" USING BY REFERENCE FLG N BUF1 BUF1
+        DISPLAY "BA1=" BUF1-B(1:BUF1-L)
+
+        MOVE 4 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "m4" TO BUF1-B(1:2)
+        CALL "ENTRYMUT" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "M4=" BUF1-B(1:BUF1-L)
+
+        MOVE 5 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "m5" TO BUF1-B(1:2)
+        CALL "ENTRYMUT" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "M5=" BUF1-B(1:BUF1-L)
+
+        MOVE 3 TO BUF1-L
+        MOVE "mix" TO BUF1-B(1:3)
+        CALL "MIXEDTAIL" USING BY REFERENCE BUF1 BUF1
+        DISPLAY "MT=" BUF1-B(1:BUF1-L)
+
+        MOVE 3 TO BUF1-L
+        MOVE "mix" TO BUF1-B(1:3)
+        CALL "MIXEDNONTAIL" USING BY REFERENCE BUF1 BUF1
+        DISPLAY "MN=" BUF1-B(1:BUF1-L)
+
+        *> Aliased UTF-8 String through helper chain.
+        MOVE 5 TO S1-L
+        MOVE 4 TO S1-C
+        MOVE X"636166C3A9" TO S1-B(1:5)
+        CALL "STRENTRY" USING BY REFERENCE S1 S1
+        MOVE S1-L TO Z
+        DISPLAY "SL=" FUNCTION TRIM(Z)
+        MOVE S1-C TO Z
+        DISPLAY "SC=" FUNCTION TRIM(Z)
+        DISPLAY "SB=" S1-B(1:S1-L)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    want = [
+      "A0=empty",
+      "A1=ok::xyz::end",
+      "AA=ok::self::end",
+      "BA0=ok::abc::end",
+      "BA1=ok::hi::end",
+      "M4=even::m4::end",
+      "M5=odd::m5::end",
+      "MT=<mix>",
+      "MN=<mix>!",
+      "SL=11",
+      "SC=8",
+      "SB=α:café:Ω"
+    ]
+
+    for flags <- [["-O2"], ["-O2", "-fstatic-call"], ["-debug"]] do
+      out = compile_run(dir, cob, drv, flags)
+      assert String.split(out, "\n", trim: true) == want
+    end
+
+    # Verify zero cob_move in generated C for STRENTRY and ENTRYB.
+    cfile = Path.join(dir, "helpers.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["STRENTRY", "ENTRYB"] do
+      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+    end
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

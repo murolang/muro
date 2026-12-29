@@ -1033,17 +1033,23 @@ defmodule Muro.Emit.CobolTest do
     with_param = program_body(cob, "WITHPARAM")
     assert with_param =~ "SET MK-RET-P TO ADDRESS OF RET-B"
     assert with_param =~ "A1-PR = MK-RET-PR"
-    assert with_param =~ "MOVE MK-L1 TO RET-B(1:4)"
-    assert with_param =~ "MOVE MK-L2 TO RET-B(MK-J:5)"
+    assert with_param =~ "SET ADDRESS OF MK-VB TO ADDRESS OF MK-OUT-TMP"
+    assert with_param =~ "SET ADDRESS OF MK-VB TO MK-RET-P"
+    assert with_param =~ "MOVE MK-L1 TO MK-VB(1:4)"
+    assert with_param =~ "MOVE MK-L2 TO MK-VB(MK-J:5)"
+    assert with_param =~ "MOVE MK-OUT-TMP(1:MK-I) TO RET-B(1:MK-I)"
+    refute with_param =~ "MOVE MK-L1 TO MK-ARENA"
     refute with_param =~ "MOVE MK-VA(R0-O:R0-L) TO RET-B"
 
     full = program_body(cob, "FULLPLUSDYN")
-    assert full =~ "MOVE MK-L1 TO RET-B(1:4096)"
+    assert full =~ "MOVE MK-L1 TO MK-VB(1:4096)"
+    refute full =~ "MK-VB(4097:"
     refute full =~ "RET-B(4097:"
 
     packed = program_body(cob, "PACKEDTOP")
     assert packed =~ "SET MK-RET-P TO ADDRESS OF S2V1-B"
-    assert packed =~ "MOVE MK-L2 TO S2V1-B(1:4)"
+    assert packed =~ "MOVE MK-L2 TO MK-VB(1:4)"
+    refute packed =~ "MOVE MK-L2 TO MK-ARENA"
     refute packed =~ "MOVE MK-VA(F1-R-O:F1-R-L) TO S2V1-B"
   end
 
@@ -1219,6 +1225,94 @@ defmodule Muro.Emit.CobolTest do
     loop_let = program_body(cob, "LOOPLETALLOC")
     assert loop_let =~ "MK-GC-BUF"
     assert loop_let =~ "MK-ARENA-POS >"
+  end
+
+  test "packed tail-position helpers share MK-OUT-S and MK-OUT-T caller buffers without duplication" do
+    src = """
+    def fmtTag : run internal Π (n : Nat) → Bytes :=
+      λ (n : Nat) →
+        match n motive (λ _ → Bytes)
+          | 0 => b"0"
+          | suc k => bytesCat b"1" (fmtTag k)
+
+    def leafCat : run internal Π (+ hdr : Bytes) → Π (+ body : Bytes) → Bytes :=
+      λ (+ hdr : Bytes) → λ (+ body : Bytes) →
+        bytesCat hdr (bytesCat b"::" (bytesCat body b"::end"))
+
+    def tcoHop : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"ok" s
+          | suc k => tcoHop k s
+
+    def entryA : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b"empty"
+                | wfalse => leafCat b"ok" s)
+          | suc k => entryA k s
+
+    def entryB : run Π (flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => entryA n s
+          | wfalse => tcoHop n s
+
+    def strLeaf : run internal Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) →
+        strCat "α:" (strCat a (strCat ":" b))
+
+    def strLoop : run internal Π (n : Nat) → Π (+ a : String) → String :=
+      λ (n : Nat) → λ (+ a : String) →
+        match n motive (λ _ → String)
+          | 0 => strLeaf a "Ω"
+          | suc k => strLoop k a
+
+    def strEntry : run Π (+ a : String) → String :=
+      λ (+ a : String) → strLoop (suc 0) a
+
+    def noViewLeaf : run internal Π (flag : U8) → Bytes :=
+      λ (flag : U8) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"no" b"view"
+          | wfalse => b"alt"
+
+    def noViewLoop : run internal Π (n : Nat) → Π (flag : U8) → Bytes :=
+      λ (n : Nat) → λ (flag : U8) →
+        match n motive (λ _ → Bytes)
+          | 0 => noViewLeaf flag
+          | suc k => noViewLoop k flag
+
+    def noViewEntry : run Π (flag : U8) → Bytes :=
+      λ (flag : U8) → noViewLoop (suc 0) flag
+    """
+
+    dir = tmp()
+    path = write!(dir, "direct_helpers.muro", src)
+    assert {:ok, cob} = render(path)
+
+    packed_b = program_body(cob, "ENTRYB")
+    assert packed_b =~ "01 MK-OUT-S BASED."
+    assert packed_b =~ "ENTRY \"MI-ENTRYA\""
+    assert packed_b =~ "SET ADDRESS OF MK-OUT-S TO ADDRESS OF S3V1"
+    assert packed_b =~ "SET ADDRESS OF MK-OUT-S TO ADDRESS OF S4V1"
+    assert packed_b =~ "SET MK-RET-P TO ADDRESS OF MK-OUT-S-B"
+    assert packed_b =~ "MOVE MK-OUT-TMP(1:MK-I) TO MK-OUT-S-B(1:MK-I)"
+    assert packed_b =~ "MOVE MK-I TO MK-OUT-S-L"
+    refute packed_b =~ "MK-GC-BUF"
+
+    str_p = program_body(cob, "STRENTRY")
+    assert str_p =~ "01 MK-OUT-T BASED."
+    assert str_p =~ "SET ADDRESS OF MK-OUT-T TO ADDRESS OF S2V1"
+    assert str_p =~ "MOVE MK-I TO MK-OUT-T-L"
+    assert str_p =~ "MOVE MK-C TO MK-OUT-T-C"
+
+    no_view = program_body(cob, "NOVIEWENTRY")
+    assert no_view =~ "01 MK-OUT-S BASED."
+    refute no_view =~ "MK-RET-P"
+    refute no_view =~ "MK-OUT-TMP"
   end
 
   defp render(path) do
