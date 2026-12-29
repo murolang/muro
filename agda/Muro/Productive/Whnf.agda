@@ -35,7 +35,9 @@ open import Muro.Check
         ; EndTmView; etv-i0; etv-i1; etv-no; endTmView
         ; CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-no; coeTyView
         ; coeWhnfR; coeWhnfS0; coeWhnfS1; coeWhnfOpp
-        ; hcomWhnfR; hcomWhnfS0; hcomWhnfS1; hcomWhnfX01; hcomWhnfX10 )
+        ; hcomWhnfR; hcomWhnfS0; hcomWhnfS1; hcomWhnfX01; hcomWhnfX10
+        ; TincTmView; ttv-tinc; ttv-no; tincTmView
+        ; tsquashWhnf; trecWhnf )
 open import Muro.Word using (wordStep)
 open import Muro.Reduction
 
@@ -125,6 +127,19 @@ hcom-x-star {r = r} {s = s} {A = A} {u0 = u0} {u1 = u1} {c = c} (⇛*-step d res
   ⇛*-step (⇛-hcom (⇛-refl r) (⇛-refl s) (⇛-refl A) d (⇛-refl u0) (⇛-refl u1) (⇛-refl c))
           (hcom-x-star rest)
 
+tsquash-r-star : ∀ {σ n} {r r′ x y : Tm n}
+  → σ ⊢[ spec ] r ⇛* r′ → σ ⊢[ spec ] tsquash x y r ⇛* tsquash x y r′
+tsquash-r-star ⇛*-refl = ⇛*-refl
+tsquash-r-star {x = x} {y = y} (⇛*-step d rest) =
+  ⇛*-step (⇛-tsquash (⇛-refl x) (⇛-refl y) d) (tsquash-r-star rest)
+
+trec-e-star : ∀ {σ n} {e e′ : Tm n} {A B h f}
+  → σ ⊢[ spec ] e ⇛* e′ → σ ⊢[ spec ] trec A B h f e ⇛* trec A B h f e′
+trec-e-star ⇛*-refl = ⇛*-refl
+trec-e-star {A = A} {B = B} {h = h} {f = f} (⇛*-step d rest) =
+  ⇛*-step (⇛-trec (⇛-refl A) (⇛-refl B) (⇛-refl h) (⇛-refl f) d) (trec-e-star rest)
+
+
 stay : ∀ {n} (σ : Sig) (e v : Tm n)
   → ok (ucons e) ≡ ok v
   → σ ⊢[ spec ] ucons e ⇛* v
@@ -191,6 +206,10 @@ ucons-go k σ (unf (plam wt) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (pl
 ucons-go k σ (unf (papp wp wr) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (papp wp wr) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf (coe wr ws wA we) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (coe wr ws wA we) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf (hcom wr ws wA wx wu0 wu1 wc) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (hcom wr ws wA wx wu0 wu1 wc) (lam q1 A1 (var Fin.zero))) v eq
+ucons-go k σ (unf (trunc wA) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (trunc wA) (lam q1 A1 (var Fin.zero))) v eq
+ucons-go k σ (unf (tinc wa) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (tinc wa) (lam q1 A1 (var Fin.zero))) v eq
+ucons-go k σ (unf (tsquash wx wy wr) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (tsquash wx wy wr) (lam q1 A1 (var Fin.zero))) v eq
+ucons-go k σ (unf (trec wA wB wh wf we) (lam q1 A1 (var Fin.zero))) v eq = stay σ (unf (trec wA wB wh wf we) (lam q1 A1 (var Fin.zero))) v eq
 ucons-go k σ (unf s (lam q1 A1 (var (Fin.suc y)))) v eq =
   stay σ (unf s (lam q1 A1 (var (Fin.suc y)))) v eq
 ucons-go k σ (unf s (lam q1 A1 (typ))) v eq = stay σ (unf s (lam q1 A1 (typ))) v eq
@@ -237,6 +256,10 @@ ucons-go k σ (unf s (lam q1 A1 (plam wt))) v eq = stay σ (unf s (lam q1 A1 (pl
 ucons-go k σ (unf s (lam q1 A1 (papp wp wr))) v eq = stay σ (unf s (lam q1 A1 (papp wp wr))) v eq
 ucons-go k σ (unf s (lam q1 A1 (coe wr ws wA we))) v eq = stay σ (unf s (lam q1 A1 (coe wr ws wA we))) v eq
 ucons-go k σ (unf s (lam q1 A1 (hcom wr ws wA wx wu0 wu1 wc))) v eq = stay σ (unf s (lam q1 A1 (hcom wr ws wA wx wu0 wu1 wc))) v eq
+ucons-go k σ (unf s (lam q1 A1 (trunc wA))) v eq = stay σ (unf s (lam q1 A1 (trunc wA))) v eq
+ucons-go k σ (unf s (lam q1 A1 (tinc wa))) v eq = stay σ (unf s (lam q1 A1 (tinc wa))) v eq
+ucons-go k σ (unf s (lam q1 A1 (tsquash wx wy wr))) v eq = stay σ (unf s (lam q1 A1 (tsquash wx wy wr))) v eq
+ucons-go k σ (unf s (lam q1 A1 (trec wA wB wh wf we))) v eq = stay σ (unf s (lam q1 A1 (trec wA wB wh wf we))) v eq
 ucons-go k σ (unf s (var wx)) v eq = stay σ (unf s (var wx)) v eq
 ucons-go k σ (unf s (typ)) v eq = stay σ (unf s (typ)) v eq
 ucons-go k σ (unf s (pi wq wA wB)) v eq = stay σ (unf s (pi wq wA wB)) v eq
@@ -281,6 +304,10 @@ ucons-go k σ (unf s (plam wt)) v eq = stay σ (unf s (plam wt)) v eq
 ucons-go k σ (unf s (papp wp wr)) v eq = stay σ (unf s (papp wp wr)) v eq
 ucons-go k σ (unf s (coe wr ws wA we)) v eq = stay σ (unf s (coe wr ws wA we)) v eq
 ucons-go k σ (unf s (hcom wr ws wA wx wu0 wu1 wc)) v eq = stay σ (unf s (hcom wr ws wA wx wu0 wu1 wc)) v eq
+ucons-go k σ (unf s (trunc wA)) v eq = stay σ (unf s (trunc wA)) v eq
+ucons-go k σ (unf s (tinc wa)) v eq = stay σ (unf s (tinc wa)) v eq
+ucons-go k σ (unf s (tsquash wx wy wr)) v eq = stay σ (unf s (tsquash wx wy wr)) v eq
+ucons-go k σ (unf s (trec wA wB wh wf we)) v eq = stay σ (unf s (trec wA wB wh wf we)) v eq
 ucons-go k σ (var wx) v eq = stay σ (var wx) v eq
 ucons-go k σ (typ) v eq = stay σ (typ) v eq
 ucons-go k σ (pi wq wA wB) v eq = stay σ (pi wq wA wB) v eq
@@ -326,6 +353,10 @@ ucons-go k σ (plam wt) v eq = stay σ (plam wt) v eq
 ucons-go k σ (papp wp wr) v eq = stay σ (papp wp wr) v eq
 ucons-go k σ (coe wr ws wA we) v eq = stay σ (coe wr ws wA we) v eq
 ucons-go k σ (hcom wr ws wA wx wu0 wu1 wc) v eq = stay σ (hcom wr ws wA wx wu0 wu1 wc) v eq
+ucons-go k σ (trunc wA) v eq = stay σ (trunc wA) v eq
+ucons-go k σ (tinc wa) v eq = stay σ (tinc wa) v eq
+ucons-go k σ (tsquash wx wy wr) v eq = stay σ (tsquash wx wy wr) v eq
+ucons-go k σ (trec wA wB wh wf we) v eq = stay σ (trec wA wB wh wf we) v eq
 
 byRefl : ∀ {n} (σ : Sig) (t v : Tm n) → ok t ≡ ok v → σ ⊢[ spec ] t ⇛* v
 byRefl σ t v eq = subst (λ z → σ ⊢[ spec ] t ⇛* z) (ok-inj eq) ⇛*-refl
@@ -509,6 +540,14 @@ abstract
     ... | r | refl = app-star r
     go (suc k) (acc rs) σ (app f a) v eq | ok (hcom wr ws wA wx wu0 wu1 wc) with go k (rs (n<1+n k)) σ f (hcom wr ws wA wx wu0 wu1 wc) weq | ok-inj eq
     ... | r | refl = app-star r
+    go (suc k) (acc rs) σ (app f a) v eq | ok (trunc wA) with go k (rs (n<1+n k)) σ f (trunc wA) weq | ok-inj eq
+    ... | r | refl = app-star r
+    go (suc k) (acc rs) σ (app f a) v eq | ok (tinc wa) with go k (rs (n<1+n k)) σ f (tinc wa) weq | ok-inj eq
+    ... | r | refl = app-star r
+    go (suc k) (acc rs) σ (app f a) v eq | ok (tsquash wx wy wr) with go k (rs (n<1+n k)) σ f (tsquash wx wy wr) weq | ok-inj eq
+    ... | r | refl = app-star r
+    go (suc k) (acc rs) σ (app f a) v eq | ok (trec wA wB wh wf we) with go k (rs (n<1+n k)) σ f (trec wA wB wh wf we) weq | ok-inj eq
+    ... | r | refl = app-star r
     go (suc k) (acc rs) σ (mNat e P z s) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
     ... | ok ze =
@@ -608,6 +647,14 @@ abstract
     ... | r | refl = mNat-star r
     go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (hcom wr ws wA wx wu0 wu1 wc) with go k (rs (n<1+n k)) σ e (hcom wr ws wA wx wu0 wu1 wc) weq | ok-inj eq
     ... | r | refl = mNat-star r
+    go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (trunc wA) with go k (rs (n<1+n k)) σ e (trunc wA) weq | ok-inj eq
+    ... | r | refl = mNat-star r
+    go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (tinc wa) with go k (rs (n<1+n k)) σ e (tinc wa) weq | ok-inj eq
+    ... | r | refl = mNat-star r
+    go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (tsquash wx wy wr) with go k (rs (n<1+n k)) σ e (tsquash wx wy wr) weq | ok-inj eq
+    ... | r | refl = mNat-star r
+    go (suc k) (acc rs) σ (mNat e P z s) v eq | ok (trec wA wB wh wf we) with go k (rs (n<1+n k)) σ e (trec wA wB wh wf we) weq | ok-inj eq
+    ... | r | refl = mNat-star r
     go (suc k) (acc rs) σ (mUnit e P u) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
     ... | ok one =
@@ -704,6 +751,14 @@ abstract
     go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (coe wr ws wA we) with go k (rs (n<1+n k)) σ e (coe wr ws wA we) weq | ok-inj eq
     ... | r | refl = mUnit-star r
     go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (hcom wr ws wA wx wu0 wu1 wc) with go k (rs (n<1+n k)) σ e (hcom wr ws wA wx wu0 wu1 wc) weq | ok-inj eq
+    ... | r | refl = mUnit-star r
+    go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (trunc wA) with go k (rs (n<1+n k)) σ e (trunc wA) weq | ok-inj eq
+    ... | r | refl = mUnit-star r
+    go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (tinc wa) with go k (rs (n<1+n k)) σ e (tinc wa) weq | ok-inj eq
+    ... | r | refl = mUnit-star r
+    go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (tsquash wx wy wr) with go k (rs (n<1+n k)) σ e (tsquash wx wy wr) weq | ok-inj eq
+    ... | r | refl = mUnit-star r
+    go (suc k) (acc rs) σ (mUnit e P u) v eq | ok (trec wA wB wh wf we) with go k (rs (n<1+n k)) σ e (trec wA wB wh wf we) weq | ok-inj eq
     ... | r | refl = mUnit-star r
     go (suc k) (acc rs) σ (mEmp e P) v eq with whnf k σ e in weq
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -820,6 +875,14 @@ abstract
     go (suc k) (acc rs) σ (letp e t) v eq | ok (coe wr ws wA we) with go k (rs (n<1+n k)) σ e (coe wr ws wA we) weq | ok-inj eq
     ... | r | refl = letp-star r
     go (suc k) (acc rs) σ (letp e t) v eq | ok (hcom wr ws wA wx wu0 wu1 wc) with go k (rs (n<1+n k)) σ e (hcom wr ws wA wx wu0 wu1 wc) weq | ok-inj eq
+    ... | r | refl = letp-star r
+    go (suc k) (acc rs) σ (letp e t) v eq | ok (trunc wA) with go k (rs (n<1+n k)) σ e (trunc wA) weq | ok-inj eq
+    ... | r | refl = letp-star r
+    go (suc k) (acc rs) σ (letp e t) v eq | ok (tinc wa) with go k (rs (n<1+n k)) σ e (tinc wa) weq | ok-inj eq
+    ... | r | refl = letp-star r
+    go (suc k) (acc rs) σ (letp e t) v eq | ok (tsquash wx wy wr) with go k (rs (n<1+n k)) σ e (tsquash wx wy wr) weq | ok-inj eq
+    ... | r | refl = letp-star r
+    go (suc k) (acc rs) σ (letp e t) v eq | ok (trec wA wB wh wf we) with go k (rs (n<1+n k)) σ e (trec wA wB wh wf we) weq | ok-inj eq
     ... | r | refl = letp-star r
     go (suc k) (acc rs) σ (def i) v eq with lookupDef σ i in leq
     ... | fail _ = byRefl σ (def i) v eq
@@ -993,6 +1056,14 @@ abstract
     go (suc k) (acc rs) σ (papp p r) v eq | ok (coe wr ws wA we) with go k (rs (n<1+n k)) σ p (coe wr ws wA we) weq | ok-inj eq
     ... | rp | refl = papp-star rp
     go (suc k) (acc rs) σ (papp p r) v eq | ok (hcom wr ws wA wx wu0 wu1 wc) with go k (rs (n<1+n k)) σ p (hcom wr ws wA wx wu0 wu1 wc) weq | ok-inj eq
+    ... | r | refl = papp-star r
+    go (suc k) (acc rs) σ (papp p r) v eq | ok (trunc wA) with go k (rs (n<1+n k)) σ p (trunc wA) weq | ok-inj eq
+    ... | r | refl = papp-star r
+    go (suc k) (acc rs) σ (papp p r) v eq | ok (tinc wa) with go k (rs (n<1+n k)) σ p (tinc wa) weq | ok-inj eq
+    ... | r | refl = papp-star r
+    go (suc k) (acc rs) σ (papp p r) v eq | ok (tsquash wx wy wr) with go k (rs (n<1+n k)) σ p (tsquash wx wy wr) weq | ok-inj eq
+    ... | r | refl = papp-star r
+    go (suc k) (acc rs) σ (papp p r) v eq | ok (trec wA wB wh wf we) with go k (rs (n<1+n k)) σ p (trec wA wB wh wf we) weq | ok-inj eq
     ... | rp | refl = papp-star rp
     go (suc k) (acc rs) σ (coe r s A e) v eq with whnf k σ r in req
     ... | fail _ = ⊥-elim (fail≢ok eq)
@@ -1098,4 +1169,31 @@ abstract
         ⇛*-trans (hcom-s-star (go k (rs (n<1+n k)) σ s s′ seq))
                  (hcomS1 (endTmView s′) eq′)
       hcomR (etv-no _) eq′ = byRefl σ _ v eq′
+
+    go (suc k) (acc rs) σ (tsquash x y r) v eq with whnf k σ r in req
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    ... | ok r′ =
+      ⇛*-trans (tsquash-r-star (go k (rs (n<1+n k)) σ r r′ req))
+               (tsqR (endTmView r′) eq)
+      where
+      tsqR : ∀ {r2} (rv : EndTmView r2)
+        → tsquashWhnf k σ r2 rv x y ≡ ok v → σ ⊢[ spec ] tsquash x y r2 ⇛* v
+      tsqR etv-i0 eq′ = ⇛*-step (⇛-tsquash0 (⇛-refl x)) (go k (rs (n<1+n k)) σ x v eq′)
+      tsqR etv-i1 eq′ = ⇛*-step (⇛-tsquash1 (⇛-refl y)) (go k (rs (n<1+n k)) σ y v eq′)
+      tsqR (etv-no _) eq′ = byRefl σ _ v eq′
+
+    go (suc k) (acc rs) σ (trec A B h f e) v eq with whnf k σ e in eeq
+    ... | fail _ = ⊥-elim (fail≢ok eq)
+    ... | ok e′ =
+      ⇛*-trans (trec-e-star (go k (rs (n<1+n k)) σ e e′ eeq))
+               (trecE (tincTmView e′) eq)
+      where
+      trecE : ∀ {e2} (tv : TincTmView e2)
+        → trecWhnf k σ e2 tv A B h f ≡ ok v → σ ⊢[ spec ] trec A B h f e2 ⇛* v
+      trecE (ttv-tinc a) eq′ =
+        ⇛*-step (⇛-ιtrec (⇛-refl f) (⇛-refl a)) (go k (rs (n<1+n k)) σ (app f a) v eq′)
+      trecE (ttv-no _) eq′ = byRefl σ _ v eq′
+
+    go (suc k) (acc rs) σ (trunc A) v eq = byRefl σ (trunc A) v eq
+    go (suc k) (acc rs) σ (tinc a) v eq = byRefl σ (tinc a) v eq
 

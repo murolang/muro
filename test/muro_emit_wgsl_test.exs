@@ -102,6 +102,8 @@ defmodule Muro.EmitWgslTest do
     refute lib =~ ".expect(\"wait"
     refute lib =~ ".expect(\"poll"
     refute lib =~ ".expect(\"map the staging"
+    assert lib =~ "pub fn capGather(gpu: &Gpu, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+    assert lib =~ "u32::try_from(xs.len()).expect(\"capGather: length fits in u32\")"
     assert Enum.any?(paths, &String.ends_with?(&1, "sum32.wgsl"))
     assert Enum.any?(paths, &String.ends_with?(&1, "prefixes_add.wgsl"))
     assert Enum.any?(paths, &String.ends_with?(&1, "sum8.wgsl"))
@@ -347,6 +349,1030 @@ defmodule Muro.EmitWgslTest do
       )
 
     assert status == 0, out
+  end
+
+  test "gfold2 is a sequential F32 loop and a pair let stays inlined on element kernels" do
+    assert {:ok, text} = emit_src(fold_book())
+    src = kernel_src(text, "pullX")
+    assert src =~ "array<f32>"
+    assert src =~ "var muro_acc: f32 = bitcast<f32>(0x00000000u);"
+    assert src =~ "var muro_j: u32 = 0u;"
+    assert src =~ "if (muro_j >= params.n) { break; }"
+    assert src =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert src =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert src =~ "let inv = inverseSqrt("
+
+    assert src =~
+             "muro_acc = (muro_acc + (bitcast<f32>(params.s_g) * (dx * (inv * (inv * inv)))));"
+
+    assert src =~ "out[muro_ix] = muro_acc;"
+    assert length(String.split(src, "inverseSqrt")) == 2
+
+    bare = kernel_src(text, "sumAll")
+    assert bare =~ "muro_acc = (muro_acc + (xs[muro_ix] + xs[muro_j]));"
+    refute bare =~ "let dx"
+
+    # The pair let is inlined into the store. The template's own lets
+    # (muro_g, muro_ix, and q inside muro_groups) stay.
+    elem = kernel_src(text, "elemLet")
+    assert elem =~ "out[muro_ix] = (inverseSqrt(xs[muro_ix]) + bitcast<f32>(0x3F800000u));"
+    refute elem =~ "let dx"
+    refute elem =~ "let dy"
+    assert length(String.split(elem, "inverseSqrt")) == 2
+
+    assert text =~ "// refused named: non-scalar body is outside the U32 fragment"
+    assert text =~ "// refused idstep: F32 is outside the U32 fragment"
+  end
+
+  test "a storage name that is a WGSL keyword is prefixed" do
+    text =
+      refuse("""
+      import "std:gpu.muro"
+      def moved : run Π (-n : Nat) → Π (as : Vec U32 n) → Vec U32 n :=
+        λ (-n : Nat) → λ (as : Vec U32 n) →
+          gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) as
+      """)
+
+    src = kernel_src(text, "moved")
+    assert src =~ "var<storage, read> buf_as: array<u32>"
+    assert src =~ "buf_as[muro_ix]"
+    refute src =~ "read> as:"
+  end
+
+  test "sibling fold lets, a nested lambda, and buffer names are unique" do
+    dir = tmp("names")
+    assert {:ok, _paths} = emit_src(name_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    # Shaders are embedded. Read the files so the lets are not wrapped.
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    shadow = read!.("shadowArg")
+
+    assert shadow =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert shadow =~ "let dx_1 = (dx * dx);"
+    assert shadow =~ "muro_acc = (muro_acc + (dx_1 * (ys[muro_j] - ys[muro_ix])));"
+    assert length(String.split(shadow, "let dx =")) == 2
+    assert unique_lets?(shadow)
+
+    pair = read!.("shadowPair")
+    assert pair =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert pair =~ "let dx_1 = (ys[muro_j] - ys[muro_ix]);"
+    assert pair =~ "let p = (dx * dx);"
+    assert pair =~ "let q = (dx_1 * dx_1);"
+    assert pair =~ "muro_acc = (muro_acc + (p + q));"
+    assert unique_lets?(pair)
+
+    kw = read!.("kwPair")
+    assert kw =~ "let fv = (xs[muro_j] - xs[muro_ix]);"
+    assert kw =~ "let fv_1 = (ys[muro_j] - ys[muro_ix]);"
+    assert kw =~ "let p = (fv * fv);"
+    assert kw =~ "let q = (fv_1 * fv_1);"
+    assert unique_lets?(kw)
+
+    under = read!.("underLam")
+    assert under =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert under =~ "muro_acc = (muro_acc + (dx * dx));"
+    assert unique_lets?(under)
+
+    nested = read!.("underPair")
+    assert nested =~ "let p = (xs[muro_j] - xs[muro_ix]);"
+    assert nested =~ "let q = (ys[muro_j] - ys[muro_ix]);"
+    assert nested =~ "muro_acc = (muro_acc + (p + q));"
+    refute nested =~ "let p = (xs[muro_j] - xs[muro_ix]);\n        let p ="
+
+    arms = read!.("underMatch")
+    assert arms =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert arms =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert arms =~ "let p = dx;"
+    assert arms =~ "let p_1 = dy;"
+
+    assert arms =~
+             "muro_acc = (muro_acc + select((p_1 * p_1), (p * p), (dx < dy)));"
+
+    assert unique_lets?(arms)
+
+    helped = read!.("underHelp")
+    assert helped =~ "let v_0_2 = (xs[muro_j] - xs[muro_ix]);"
+    assert helped =~ "muro_acc = (muro_acc + (v_0_2 * v_0_2));"
+    assert length(String.split(helped, "xs[muro_j] - xs[muro_ix]")) == 2
+
+    buf = read!.("shadowBuf")
+    assert buf =~ "let xs_1 = (xs[muro_j] - xs[muro_ix]);"
+    assert buf =~ "muro_acc = (muro_acc + (xs_1 * xs_1));"
+    assert unique_lets?(buf)
+
+    same = read!.("sameXs")
+    assert same =~ "var<storage, read> xs: array<f32>;"
+    refute same =~ "xs_1"
+    assert same =~ "muro_acc = (muro_acc + (xs[muro_ix] + xs[muro_j]));"
+    assert length(Regex.scan(~r/var<storage, read>/, same)) == 1
+    assert text =~ "pub fn sameXs(gpu: &Gpu, xs: &[f32])"
+    assert text =~ "inputs: vec![f32_words(xs)],"
+
+    clash = read!.("clash")
+    assert clash =~ "var<storage, read> buf_as: array<u32>;"
+    assert clash =~ "var<storage, read> buf_as_1: array<u32>;"
+    assert clash =~ "out[muro_ix] = (buf_as[muro_ix] + buf_as_1[muro_ix]);"
+    assert text =~ "pub fn clash(gpu: &Gpu, as_k: &[u32], buf_as: &[u32])"
+    assert text =~ "inputs: vec![as_k.to_vec(), buf_as.to_vec()],"
+
+    hit = read!.("hitOut")
+    assert hit =~ "var<storage, read> out_1: array<u32>;"
+    assert hit =~ "var<storage, read_write> out: array<u32>;"
+    assert hit =~ "out[muro_ix] = (out_1[muro_ix] + 1u);"
+    assert text =~ "pub fn hitOut(gpu: &Gpu, out: &[u32])"
+    assert text =~ "inputs: vec![out.to_vec()],"
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "a fold let or scalar field that would hide a WGSL name is freshened" do
+    dir = tmp("avoid")
+    assert {:ok, _paths} = emit_src(avoid_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    clamp = read!.("clampMM")
+    assert clamp =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert clamp =~ "let max_1 = bitcast<f32>(0x3F800000u);"
+    assert clamp =~ "muro_acc = min(max(muro_acc, min_1), max_1);"
+    refute clamp =~ "let min ="
+    refute clamp =~ "let max ="
+
+    bit = read!.("nameBit")
+    assert bit =~ "let bitcast_1 = bitcast<f32>(0x3F800000u);"
+    assert bit =~ "muro_acc = (muro_acc + (bitcast_1 + bitcast<f32>(0x40000000u)));"
+    refute bit =~ "let bitcast ="
+
+    sel = read!.("nameSel")
+    assert sel =~ "let select_1 = (xs[muro_j] - xs[muro_ix]);"
+
+    assert sel =~
+             "muro_acc = (muro_acc + select(bitcast<f32>(0x3F800000u), select_1, (select_1 < bitcast<f32>(0x00000000u))));"
+
+    refute sel =~ "let select ="
+
+    inv = read!.("nameInv")
+    assert inv =~ "let inverseSqrt_1 = (xs[muro_j] - xs[muro_ix]);"
+
+    assert inv =~
+             "muro_acc = (muro_acc + (inverseSqrt_1 * inverseSqrt(bitcast<f32>(0x40800000u))));"
+
+    refute inv =~ "let inverseSqrt ="
+
+    use_min = read!.("useMin")
+    assert use_min =~ "let min_1 = bitcast<f32>(0x3F800000u);"
+    assert use_min =~ "muro_acc = (muro_acc + min_1);"
+    refute use_min =~ "let min ="
+
+    abs = read!.("nameAbs")
+    assert abs =~ "let abs_1 = bitcast<f32>(0x3F800000u);"
+    assert abs =~ "let clamp_1 = bitcast<f32>(0x00000000u);"
+    assert abs =~ "muro_acc = ((muro_acc + abs_1) + clamp_1);"
+    refute abs =~ "let abs ="
+    refute abs =~ "let clamp ="
+
+    arms = read!.("armMin")
+    assert arms =~ "let dx = (xs[muro_j] - xs[muro_ix]);"
+    assert arms =~ "let dy = (ys[muro_j] - ys[muro_ix]);"
+    assert arms =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert arms =~ "let min_2 = bitcast<f32>(0x3F800000u);"
+
+    assert arms =~
+             "muro_acc = (muro_acc + select(min(min_2, dy), min(min_1, dx), (dx < dy)));"
+
+    refute arms =~ "let min ="
+
+    pair = read!.("pairMM")
+    assert pair =~ "let min_1 = bitcast<f32>(0x00000000u);"
+    assert pair =~ "let max_1 = bitcast<f32>(0x3F800000u);"
+    assert pair =~ "muro_acc = min(max(muro_acc, min_1), max_1);"
+
+    flat = read!.("flat2")
+    assert flat =~ "let a = (xs[muro_j] - xs[muro_ix]);"
+    assert flat =~ "let b = (ys[muro_j] - ys[muro_ix]);"
+    assert flat =~ "muro_acc = (muro_acc + ((a * a) + b));"
+    refute text =~ "refused flat2"
+
+    typed = read!.("nameType")
+    assert typed =~ "let type_1 = bitcast<f32>(0x3F800000u);"
+    assert typed =~ "muro_acc = (muro_acc + type_1);"
+    refute typed =~ "let type ="
+    refute typed =~ "let fv ="
+
+    both = read!.("bothMin")
+    assert both =~ "var<storage, read> min_1: array<f32>;"
+    assert both =~ "let min_2 = bitcast<f32>(0x00000000u);"
+    assert both =~ "muro_acc = min(max(muro_acc, min_2), bitcast<f32>(0x3F800000u));"
+    refute both =~ "var<storage, read> min:"
+    refute both =~ "let min ="
+    assert text =~ "pub fn bothMin(gpu: &Gpu, min: &[f32], ys: &[f32])"
+
+    for name <-
+          ~w(clampMM nameBit nameSel nameInv useMin nameAbs armMin pairMM flat2 nameType bothMin) do
+      assert unique_lets?(read!.(name)), "#{name} redeclares a let"
+    end
+
+    as_s = read!.("scAsS")
+    assert as_s =~ "s_s: u32,"
+    assert as_s =~ "s_s_1: u32,"
+
+    assert as_s =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert length(String.split(as_s, "s_s: u32")) == 2
+    assert text =~ "pub fn scAsS(gpu: &Gpu, as_k: f32, s: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(s)],"
+
+    as_fn = read!.("scAsFn")
+
+    assert as_fn =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert text =~ "pub fn scAsFn(gpu: &Gpu, as_k: f32, fn_k: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(fn_k)],"
+
+    fn_s = read!.("scFnS")
+
+    assert fn_s =~
+             "out[muro_ix] = ((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1));"
+
+    assert text =~ "pub fn scFnS(gpu: &Gpu, fn_k: f32, s: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(fn_k), f32_word(s)],"
+
+    lone = read!.("scAs")
+    assert lone =~ "s_s: u32,"
+    assert lone =~ "out[muro_ix] = (bitcast<f32>(params.s_s) * xs[muro_ix]);"
+    refute lone =~ "s_s_1"
+    assert text =~ "pub fn scAs(gpu: &Gpu, as_k: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k)],"
+
+    many = read!.("scMany")
+
+    assert many =~ """
+               n: u32,
+               s_s: u32,
+               s_s_1: u32,
+               s_s_2: u32,
+               s_s_3: u32,
+           """
+
+    assert many =~
+             "out[muro_ix] = (((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1)) + (bitcast<f32>(params.s_s_2) + bitcast<f32>(params.s_s_3)));"
+
+    assert text =~ "pub fn scMany(gpu: &Gpu, as_k: f32, fn_k: f32, if_k: f32, s: f32, xs: &[f32])"
+
+    assert text =~
+             "scalars: vec![f32_word(as_k), f32_word(fn_k), f32_word(if_k), f32_word(s)],"
+
+    chain = read!.("scChain")
+    assert chain =~ "s_s: u32,"
+    assert chain =~ "s_s_1: u32,"
+    assert chain =~ "s_s_1_1: u32,"
+
+    assert chain =~
+             "out[muro_ix] = (((bitcast<f32>(params.s_s) * xs[muro_ix]) + bitcast<f32>(params.s_s_1)) + bitcast<f32>(params.s_s_1_1));"
+
+    assert text =~ "pub fn scChain(gpu: &Gpu, as_k: f32, fn_k: f32, s_1: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(as_k), f32_word(fn_k), f32_word(s_1)],"
+
+    scn = read!.("scN")
+    assert scn =~ "n: u32,"
+    assert scn =~ "s_n: u32,"
+    assert scn =~ "out[muro_ix] = (bitcast<f32>(params.s_n) * xs[muro_ix]);"
+    assert scn =~ "muro_ix >= params.n"
+    assert text =~ "pub fn scN(gpu: &Gpu, n: f32, xs: &[f32])"
+    assert text =~ "scalars: vec![f32_word(n)],"
+
+    elem = read!.("elemMin")
+    assert elem =~ "out[muro_ix] = min(xs[muro_ix], bitcast<f32>(0x00000000u));"
+    refute elem =~ "let min"
+
+    buf = read!.("bufMin")
+    assert buf =~ "var<storage, read> min_1: array<f32>;"
+    assert buf =~ "out[muro_ix] = min(min_1[muro_ix], bitcast<f32>(0x00000000u));"
+    refute buf =~ "var<storage, read> min:"
+    assert text =~ "pub fn bufMin(gpu: &Gpu, min: &[f32])"
+    assert text =~ "inputs: vec![f32_words(min)],"
+
+    store = read!.("bufStore")
+    assert store =~ "var<storage, read> storage_1: array<u32>;"
+    assert store =~ "out[muro_ix] = (storage_1[muro_ix] + 1u);"
+    refute store =~ "var<storage, read> storage:"
+    assert text =~ "pub fn bufStore(gpu: &Gpu, storage: &[u32])"
+    assert text =~ "inputs: vec![storage.to_vec()],"
+
+    readb = read!.("bufRead")
+    assert readb =~ "var<storage, read> read_1: array<u32>;"
+    assert readb =~ "out[muro_ix] = (read_1[muro_ix] + 1u);"
+    refute readb =~ "var<storage, read> read:"
+    assert text =~ "pub fn bufRead(gpu: &Gpu, read: &[u32])"
+    assert text =~ "inputs: vec![read.to_vec()],"
+
+    kw = read!.("kwRed")
+    assert kw =~ "fn op(a: u32, a_1: u32) -> u32 {\n    return (a + a_1);\n}"
+    refute kw =~ "fn op(a: u32, a: u32)"
+
+    min_red = read!.("minRed")
+    assert min_red =~ "fn op(min_1: u32, max_1: u32) -> u32 {\n    return (min_1 + max_1);\n}"
+    refute min_red =~ "fn op(min: u32, max: u32)"
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "a curried fold argument keeps the outer binding the binder shadows" do
+    dir = tmp("capture")
+    assert {:ok, _paths} = emit_src(capture_book(), dir)
+    text = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+    lane = %{xs: 3.0, ys: 0.0, scalars: %{}}
+    with_g = %{xs: 0.0, ys: 0.0, scalars: %{"s_g" => 5.0}}
+    flat = read!.("flatLane")
+    nest = read!.("nestLane")
+    helped = read!.("helpLane")
+    cont = read!.("contLane")
+    earlier = read!.("letLane")
+    scalar = read!.("scalarFold")
+    scalar_nest = read!.("scalarNest")
+    scalar_help = read!.("scalarHelp")
+    pair = read!.("pairLane")
+    outer = read!.("pairOuter")
+    arm = read!.("armLane")
+    three = read!.("threeLane")
+    under = read!.("underOp")
+    zero_help = read!.("zeroHelp")
+
+    assert flat =~ "let b = xs[muro_ix];"
+    refute flat =~ "let b = a;"
+    assert nest =~ "let b = a;"
+    assert helped =~ "xs[muro_ix]"
+    refute helped =~ "let b ="
+    assert cont =~ "let b = t;"
+    assert earlier =~ "let q = p;"
+    refute earlier =~ "let q = p_1;"
+    assert scalar =~ "let b = bitcast<f32>(params.s_g);"
+    refute scalar =~ "let b = g_1;"
+    assert scalar_nest =~ "let b = g_1;"
+    assert scalar_help =~ "params.s_g"
+    assert pair =~ "let b = a;"
+    assert pair =~ "let q = a;"
+    assert outer =~ "let b = xs[muro_ix];"
+    assert arm =~ "let b = a;"
+    assert arm =~ "let b_1 = a;"
+    assert three =~ "let b = a;"
+    assert three =~ "let c = a;"
+    assert under =~ "let b = xs[muro_ix];"
+    assert zero_help =~ "bitcast<f32>(params.s_g)"
+
+    for src <- [
+          flat,
+          nest,
+          helped,
+          cont,
+          earlier,
+          scalar,
+          scalar_nest,
+          scalar_help,
+          pair,
+          outer,
+          arm,
+          three,
+          under,
+          zero_help
+        ] do
+      assert unique_lets?(src)
+    end
+
+    four = checked_f32(flat_redex(), 4.0)
+    two = checked_f32(nest_redex(), 2.0)
+    nine = checked_f32(scalar_redex(), 9.0)
+    six = checked_f32(nest_scalar_redex(), 6.0)
+    seven = checked_f32(three_redex(), 7.0)
+
+    assert fold_lane(flat, lane) == four
+    assert fold_lane(helped, lane) == four
+    assert fold_lane(cont, lane) == four
+    assert fold_lane(earlier, lane) == four
+    assert fold_lane(outer, lane) == four
+    assert fold_lane(arm, lane) == four
+    assert fold_lane(under, lane) == four
+    assert fold_lane(nest, lane) == two
+    assert fold_lane(three, lane) == seven
+    assert fold_lane(pair, lane) == seven
+    assert fold_lane(scalar, with_g) == nine
+    assert fold_lane(scalar_help, with_g) == nine
+    assert fold_lane(scalar_nest, with_g) == six
+    assert fold_lane(zero_help, with_g) == nine
+    assert four != two
+    assert nine != six
+
+    assert text =~ "pub fn scalarFold(gpu: &Gpu, g: f32, xs: &[f32], ys: &[f32])"
+    assert text =~ "scalars: vec![f32_word(g)],"
+    assert text =~ "// refused zeroLam: non-scalar body is outside the U32 fragment"
+    assert text =~ "// refused zeroWrap: non-scalar body is outside the U32 fragment"
+    refute File.exists?(Path.join(dir, "kernels/zeroLam.wgsl"))
+    refute File.exists?(Path.join(dir, "kernels/zeroWrap.wgsl"))
+
+    files = Path.join(dir, "kernels/*.wgsl") |> Path.wildcard()
+    assert files != []
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "naga validates a gfold2 kernel" do
+    dir = tmp("foldnaga")
+    assert {:ok, paths} = emit_src(fold_book(), dir)
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert Enum.any?(files, &String.ends_with?(&1, "/pullX.wgsl"))
+    assert Enum.any?(files, &String.ends_with?(&1, "/sumAll.wgsl"))
+
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    # The erased length is not a Rust argument. The buffer carries n.
+    assert lib =~ "pub fn pullX(gpu: &Gpu, g: f32, eps: f32, xs: &[f32], ys: &[f32])"
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  test "lone underscore and double-underscore Muro names emit valid WGSL identifiers" do
+    dir = tmp("ident")
+    muro_path = Path.join(dir, "ident.muro")
+    File.write!(muro_path, underscore_ident_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    under_pair = read!.("underPair")
+    assert under_pair =~ "let fv = (xs[muro_j] - xs[muro_ix]);"
+    assert under_pair =~ "let q = (ys[muro_j] - ys[muro_ix]);"
+    refute under_pair =~ "let _ ="
+
+    two_under = read!.("twoUnder")
+    assert two_under =~ "let fv = xs[muro_j];"
+    assert two_under =~ "let fv_1 = ys[muro_j];"
+    refute two_under =~ "let _ ="
+    refute two_under =~ "let __"
+
+    under_lam = read!.("underLam")
+    assert under_lam =~ "let fv = xs[muro_j];"
+    refute under_lam =~ "let _ ="
+
+    two_under_lam = read!.("twoUnderLam")
+    assert two_under_lam =~ "let fv = xs[muro_j];"
+    assert two_under_lam =~ "let fv_1 = ys[muro_j];"
+    refute two_under_lam =~ "let __"
+
+    dbl_lam = read!.("dblUnderLam")
+    assert dbl_lam =~ "let fv = (xs[muro_j] - xs[muro_ix]);"
+    assert dbl_lam =~ "muro_acc = (muro_acc + (fv * fv));"
+    refute dbl_lam =~ "__x"
+
+    dbl_pair = read!.("dblUnderPair")
+    assert dbl_pair =~ "let fv = (xs[muro_j] - xs[muro_ix]);"
+    assert dbl_pair =~ "let fv_1 = (ys[muro_j] - ys[muro_ix]);"
+    assert dbl_pair =~ "muro_acc = (muro_acc + (fv + fv_1));"
+    refute dbl_pair =~ "__a"
+    refute dbl_pair =~ "__b"
+
+    single_lead = read!.("singleUnderLead")
+    assert single_lead =~ "let _x = (xs[muro_j] - xs[muro_ix]);"
+    assert single_lead =~ "let _y = (ys[muro_j] - ys[muro_ix]);"
+    assert single_lead =~ "let _x_1 = _x;"
+    assert single_lead =~ "muro_acc = (muro_acc + ((_x_1 * _x_1) + _y));"
+
+    dbl_buf = read!.("dblUnderBuf")
+    assert dbl_buf =~ "var<storage, read> buf___xs: array<f32>;"
+    assert dbl_buf =~ "buf___xs[muro_ix]"
+    refute dbl_buf =~ "read> __xs:"
+
+    under_buf = read!.("underBuf")
+    assert under_buf =~ "var<storage, read> buf__: array<f32>;"
+    assert under_buf =~ "buf__[muro_ix]"
+    refute under_buf =~ "read> _:"
+    assert lib =~ "pub fn underBuf(gpu: &Gpu, arg: &[f32])"
+    assert lib =~ "inputs: vec![f32_words(arg)],"
+
+    under_and_buf = read!.("underAndBuf")
+    assert under_and_buf =~ "var<storage, read> buf__: array<f32>;"
+    assert under_and_buf =~ "var<storage, read> buf___1: array<f32>;"
+    assert under_and_buf =~ "(buf__[muro_ix] + buf___1[muro_ix])"
+
+    dbl_red = read!.("dblRed")
+    assert dbl_red =~ "fn op(a: u32, b: u32) -> u32 {\n    return (a + b);\n}"
+    refute dbl_red =~ "__a"
+    refute dbl_red =~ "__b"
+
+    under_red = read!.("underRed")
+    assert under_red =~ "fn op(a: u32, b: u32) -> u32 {\n    return (a + b);\n}"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 12
+
+    for file <- files do
+      src = File.read!(file)
+      refute src =~ ~r/\blet\s+(_|__[A-Za-z0-9_]*)\s*=/, "invalid let in #{file}"
+      refute src =~ ~r/var<storage,\s*read>\s+(_|__[A-Za-z0-9_]*)\s*:/, "invalid buf in #{file}"
+      refute src =~ ~r/fn op\([^)]*\b(_|__[A-Za-z0-9_]*)\s*:/, "invalid op param in #{file}"
+    end
+
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    cargo_check_crate(dir)
+  end
+
+  test "duplicate parameters and underscore scalars emit distinct Params fields and valid host signatures" do
+    dir = tmp("dupparams")
+    muro_path = Path.join(dir, "dup.muro")
+    File.write!(muro_path, dup_param_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    single_under = read!.("singleUnderScalar")
+    assert single_under =~ "s_s: u32,"
+    assert single_under =~ "out[muro_ix] = (bitcast<f32>(params.s_s) + xs[muro_ix]);"
+    assert lib =~ "pub fn singleUnderScalar(gpu: &Gpu, arg: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![f32_word(arg)],"
+    refute lib =~ "f32_word(_)"
+
+    dup_under = read!.("dupUnderScalar")
+    assert dup_under =~ "s_s: u32,"
+    assert dup_under =~ "s_s_1: u32,"
+    assert dup_under =~ "out[muro_ix] = (bitcast<f32>(params.s_s_1) + xs[muro_ix]);"
+    assert lib =~ "pub fn dupUnderScalar(gpu: &Gpu, arg: f32, arg_1: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![f32_word(arg), f32_word(arg_1)],"
+
+    dup_named = read!.("dupNamedScalar")
+    assert dup_named =~ "s_a: u32,"
+    assert dup_named =~ "s_a_1: u32,"
+    assert dup_named =~ "out[muro_ix] = (bitcast<f32>(params.s_a_1) + xs[muro_ix]);"
+    assert lib =~ "pub fn dupNamedScalar(gpu: &Gpu, a: f32, a_1: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![f32_word(a), f32_word(a_1)],"
+
+    dup_named_fold = read!.("dupNamedScalarFold")
+    assert dup_named_fold =~ "s_a: u32,"
+    assert dup_named_fold =~ "s_a_1: u32,"
+    assert dup_named_fold =~ "bitcast<f32>(params.s_a_1)"
+
+    assert fold_lane(dup_named_fold, %{
+             xs: 1.0,
+             ys: 0.0,
+             scalars: %{"s_a" => 10.0, "s_a_1" => 20.0}
+           }) == 22.0
+
+    dup_mixed = read!.("dupScalarMixed")
+    assert dup_mixed =~ "s_a: u32,"
+    assert dup_mixed =~ "s_a_1: u32,"
+    assert dup_mixed =~ "out[muro_ix] = (bitcast<f32>(params.s_a_1) + xs[muro_ix]);"
+    assert lib =~ "pub fn dupScalarMixed(gpu: &Gpu, a: u32, a_1: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![a, f32_word(a_1)],"
+
+    dup_vec = read!.("dupVec")
+    assert length(Regex.scan(~r/var<storage, read>/, dup_vec)) == 1
+    assert lib =~ "pub fn dupVec(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+    assert lib =~ ~s[assert_eq!(xs.len(), xs_1.len(), "dupVec: input lengths differ");]
+    assert lib =~ "u32::try_from(xs_1.len()).expect(\"dupVec: length fits in u32\")"
+    assert lib =~ "inputs: vec![f32_words(xs_1)],"
+
+    dup_vec_map = read!.("dupVecMap")
+    assert length(Regex.scan(~r/var<storage, read>/, dup_vec_map)) == 1
+    assert lib =~ "pub fn dupVecMap(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+    assert lib =~ ~s[assert_eq!(xs.len(), xs_1.len(), "dupVecMap: input lengths differ");]
+    assert lib =~ "u32::try_from(xs_1.len()).expect(\"dupVecMap: length fits in u32\")"
+
+    assert lib =~ "pub fn dupVecMixed(gpu: &Gpu, xs: &[u32], xs_1: &[f32])"
+    assert lib =~ ~s[assert_eq!(xs.len(), xs_1.len(), "dupVecMixed: input lengths differ");]
+
+    assert lib =~ "pub fn dupVecDiffLen(gpu: &Gpu, xs: &[u32], xs_1: &[f32])"
+    assert lib =~ "let _ = xs;"
+    refute lib =~ ~s("dupVecDiffLen: input lengths differ")
+
+    dup_under_vec = read!.("dupUnderVec")
+    assert dup_under_vec =~ "var<storage, read> buf__: array<f32>;"
+    assert lib =~ "pub fn dupUnderVec(gpu: &Gpu, arg: &[f32], arg_1: &[f32])"
+    assert lib =~ "inputs: vec![f32_words(arg_1)],"
+
+    same_xs = read!.("sameXs")
+    assert length(Regex.scan(~r/var<storage, read>/, same_xs)) == 1
+    assert lib =~ "pub fn sameXs(gpu: &Gpu, xs: &[f32])"
+
+    assert lib =~
+             "pub fn rustCollide(gpu: &Gpu, a_b: f32, a_b_1: f32, as_k: f32, as_k_1: f32, gpu_1: f32, n: f32, xs: &[f32])"
+
+    assert lib =~
+             "scalars: vec![f32_word(a_b), f32_word(a_b_1), f32_word(as_k), f32_word(as_k_1), f32_word(gpu_1), f32_word(n)],"
+
+    assert lib =~ "pub fn genDupNat(gpu: &Gpu, n: u64, n_1: u64)"
+    assert lib =~ "let _ = n;"
+    assert lib =~ "u32::try_from(n_1).expect(\"genDupNat: length fits in u32\")"
+
+    assert lib =~ "pub fn shadowScalarByVec(gpu: &Gpu, xs: f32, xs_1: &[f32])"
+    assert lib =~ "// refused unusedVec: not a combinator kernel"
+    refute File.exists?(Path.join(dir, "kernels/unusedVec.wgsl"))
+
+    for [_, fn_name, sig] <- Regex.scan(~r/pub fn ([A-Za-z0-9_]+)\(([^)]*)\)/, lib) do
+      pnames =
+        sig
+        |> String.split(",", trim: true)
+        |> Enum.map(fn part -> part |> String.split(":", parts: 2) |> hd() |> String.trim() end)
+
+      assert pnames == Enum.uniq(pnames),
+             "duplicate Rust params in #{fn_name}: #{inspect(pnames)}"
+
+      refute "_" in pnames, "lone underscore Rust param in #{fn_name}: #{inspect(pnames)}"
+    end
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 14
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    cargo_check_crate(dir)
+  end
+
+  test "input-dispatched kernels assert lengths of active uploaded vectors with distinct length syntax" do
+    dir = tmp("difflen")
+    muro_path = Path.join(dir, "difflen.muro")
+    File.write!(muro_path, diff_len_syntax_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    for name <- ~w(zipPlusZero foldPlusZero foldPlusZeroRight zipAliasLit foldAliasLit) do
+      assert lib =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], ys: &[f32])"
+      assert lib =~ ~s[assert_eq!(ys.len(), xs.len(), "#{name}: input lengths differ");]
+    end
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate(dir)
+  end
+
+  test "Rust prelude variants and crate-root const names are freshened as host parameters" do
+    dir = tmp("hostreserved")
+    muro_path = Path.join(dir, "hostreserved.muro")
+    File.write!(muro_path, host_reserved_book())
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~ "pub fn pErr(gpu: &Gpu, Err_1: f32, xs: &[f32])"
+    assert lib =~ "scalars: vec![f32_word(Err_1)],"
+
+    assert lib =~
+             "pub fn pPrelude(gpu: &Gpu, Ok_1: f32, Err_1: f32, Some_1: f32, None_1: f32, xs: &[f32])"
+
+    assert lib =~
+             "pub fn pCrateConstsF32(gpu: &Gpu, WORKGROUP_1: f32, MAX_GROUPS_1: f32, POLL_STEP_MS_1: f32, POLL_BUDGET_MS_1: f32, LAST_NONZERO_FOR_TEST_1: f32, LAST_NONZERO_SCAN_FOR_TEST_1: f32, LAST_NONZERO_SCAN_ADD_FOR_TEST_1: f32, xs: &[f32])"
+
+    assert lib =~
+             "pub fn pCrateConstsU32(gpu: &Gpu, WORKGROUP_1: u32, MAX_GROUPS_1: u32, POLL_STEP_MS_1: u32, POLL_BUDGET_MS_1: u32, xs: &[u32])"
+
+    assert lib =~ "pub fn pReservedVec(gpu: &Gpu, Err_1: &[f32], WORKGROUP_1: &[f32])"
+
+    assert lib =~
+             ~s[assert_eq!(WORKGROUP_1.len(), Err_1.len(), "pReservedVec: input lengths differ");]
+
+    assert lib =~ "inputs: vec![f32_words(Err_1), f32_words(WORKGROUP_1)],"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate(dir)
+  end
+
+  test "shadowed compound vector lengths do not emit spurious length assertions" do
+    dir = tmp("shadowlen")
+    muro_path = Path.join(dir, "shadowlen.muro")
+    File.write!(muro_path, shadow_compound_len_book())
+    assert Muro.check_file(muro_path) == :ok
+
+    # Muro accepts and normalizes calls whose shadowed vector has a different length.
+    {:ok, loaded} = Muro.Load.file(muro_path)
+    book = Muro.Prelude.for_check(loaded)
+    {:ok, db} = Muro.Ast.book_to_db(book)
+
+    for {call_name, expected} <- [
+          {"callShadowLenExpr", [1.0, 2.0, 3.0]},
+          {"callShadowLenExprFold", [5.0, 7.0]},
+          {"callShadowPlusN1", [1.0, 2.0, 3.0]},
+          {"callShadowPlusMN", [1.0, 2.0, 3.0]},
+          {"callGatherShadowLenExpr", [1.0, 1.0]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_f32_vec(nf) == expected
+    end
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    for name <- ~w(
+          shadowLenExpr shadowLenExprFold shadowPlusN1 shadowPlusMN
+          shadowLocalLamLen shadowGlobalLen
+        ) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+      assert fn_src =~ "    let _ = xs;"
+      refute fn_src =~ "assert_eq!"
+      assert fn_src =~ "u32::try_from(xs_1.len()).expect(\"#{name}: length fits in u32\")"
+      assert fn_src =~ "inputs: vec![f32_words(xs_1)],"
+    end
+
+    fold_wgsl = read!.("shadowLenExprFold")
+    assert length(Regex.scan(~r/var<storage, read>/, fold_wgsl)) == 1
+
+    gather_fn = rust_fn_src(lib, "gatherShadowLenExpr")
+
+    assert gather_fn =~
+             "pub fn gatherShadowLenExpr(gpu: &Gpu, xs: &[f32], k: u64, xs_1: &[f32], n: u64)"
+
+    assert gather_fn =~ "    let _ = xs;"
+    assert gather_fn =~ "    let _ = k;"
+    refute gather_fn =~ "assert_eq!"
+    assert gather_fn =~ "u32::try_from(n).expect(\"gatherShadowLenExpr: length fits in u32\")"
+    assert gather_fn =~ "inputs: vec![f32_words(xs_1)],"
+
+    for name <- ~w(shadowAndActivePlusZero shadowZipPlusZero) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32], ys: &[f32])"
+      assert fn_src =~ "    let _ = xs;"
+      refute fn_src =~ "assert_eq!(xs.len(),"
+      assert fn_src =~ ~s[assert_eq!(ys.len(), xs_1.len(), "#{name}: input lengths differ");]
+    end
+
+    for name <- ~w(sameBinderPlusN1 shadowClosedLamLen) do
+      fn_src = rust_fn_src(lib, name)
+      assert fn_src =~ "pub fn #{name}(gpu: &Gpu, xs: &[f32], xs_1: &[f32])"
+      assert fn_src =~ ~s[assert_eq!(xs.len(), xs_1.len(), "#{name}: input lengths differ");]
+    end
+
+    gather_same = rust_fn_src(lib, "gatherSameCompoundLen")
+    assert gather_same =~ "pub fn gatherSameCompoundLen(gpu: &Gpu, k: u64, xs: &[f32])"
+    assert gather_same =~ "    let _ = k;"
+
+    assert gather_same =~
+             "u32::try_from(xs.len()).expect(\"gatherSameCompoundLen: length fits in u32\")"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 12
+    naga_check!(files)
+    cargo_check_crate(dir)
+    run_precheck_harness!(dir, lib)
+  end
+
+  test "gather dispatch keeps live output-length Nats and refuses mismatched output lengths" do
+    dir = tmp("gatherdisp")
+    muro_path = Path.join(dir, "gatherdisp.muro")
+    File.write!(muro_path, gather_dispatch_book())
+    assert Muro.check_file(muro_path) == :ok
+
+    {:ok, loaded} = Muro.Load.file(muro_path)
+    book = Muro.Prelude.for_check(loaded)
+    {:ok, db} = Muro.Ast.book_to_db(book)
+
+    for {call_name, expected} <- [
+          {"callDropHead", [20.0, 30.0]},
+          {"callDropHeadZero", []},
+          {"callFirstN", [10.0, 10.0]},
+          {"callDropTwo", [30.0]},
+          {"callFirstKWithExtra", [10.0, 10.0]},
+          {"callGatherOne", [99.0, 99.0, 99.0, 99.0]},
+          {"callGatherShadowOuterN", [99.0, 99.0, 99.0, 99.0]},
+          {"callGatherConst4", [42.0, 42.0, 42.0, 42.0]},
+          {"callGatherGrowSuc", [42.0, 42.0]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_f32_vec(nf) == expected
+    end
+
+    for {call_name, expected} <- [
+          {"callFirstNU32", [10, 10]},
+          {"callCapGather", [10, 20, 30]}
+        ] do
+      defn = Enum.find(db, &(Map.get(&1, :name) == call_name))
+      assert {:ok, nf} = Muro.Check.normalize(db, defn.body)
+      assert nf_u32_vec(nf) == expected
+    end
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    # Shrink gathers dispatch on the live output-length Nat k, not xs.len().
+    drop_head = rust_fn_src(lib, "dropHead")
+
+    assert drop_head =~
+             "pub fn dropHead(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert drop_head =~ "u32::try_from(k).expect(\"dropHead: length fits in u32\")"
+    assert drop_head =~ "inputs: vec![f32_words(xs)],"
+    assert read!.("dropHead") =~ "out[muro_ix] = xs[(muro_ix + 1u)];"
+
+    first_n = rust_fn_src(lib, "firstN")
+    assert first_n =~ "pub fn firstN(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+    assert first_n =~ "u32::try_from(k).expect(\"firstN: length fits in u32\")"
+    assert read!.("firstN") =~ "out[muro_ix] = xs[0u];"
+
+    first_n_u32 = rust_fn_src(lib, "firstNU32")
+
+    assert first_n_u32 =~
+             "pub fn firstNU32(gpu: &Gpu, k: u64, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+
+    assert first_n_u32 =~ "u32::try_from(k).expect(\"firstNU32: length fits in u32\")"
+    assert read!.("firstNU32") =~ "out[muro_ix] = xs[0u];"
+
+    drop_two = rust_fn_src(lib, "dropTwo")
+
+    assert drop_two =~
+             "pub fn dropTwo(gpu: &Gpu, k: u64, xs: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert drop_two =~ "u32::try_from(k).expect(\"dropTwo: length fits in u32\")"
+    assert read!.("dropTwo") =~ "out[muro_ix] = xs[((muro_ix + 1u) + 1u)];"
+
+    first_k_extra = rust_fn_src(lib, "firstKWithExtra")
+
+    assert first_k_extra =~
+             "pub fn firstKWithExtra(gpu: &Gpu, k: u64, xs: &[f32], unused: u64) -> Result<Vec<f32>, GpuError>"
+
+    assert first_k_extra =~ "    let _ = unused;"
+    assert first_k_extra =~ "u32::try_from(k).expect(\"firstKWithExtra: length fits in u32\")"
+
+    # Dead shadowed vectors do not steal the live output-length Nat n.
+    gather_one = rust_fn_src(lib, "gatherOne")
+
+    assert gather_one =~
+             "pub fn gatherOne(gpu: &Gpu, n: u64, xs: &[f32], xs_1: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert gather_one =~ "    let _ = xs;"
+    refute gather_one =~ "assert_eq!"
+    assert gather_one =~ "u32::try_from(n).expect(\"gatherOne: length fits in u32\")"
+    assert gather_one =~ "inputs: vec![f32_words(xs_1)],"
+
+    gather_outer = rust_fn_src(lib, "gatherShadowOuterN")
+
+    assert gather_outer =~
+             "pub fn gatherShadowOuterN(gpu: &Gpu, n: u64, xs: &[f32], xs_1: &[f32]) -> Result<Vec<f32>, GpuError>"
+
+    assert gather_outer =~ "    let _ = xs;"
+    refute gather_outer =~ "assert_eq!"
+    assert gather_outer =~ "u32::try_from(n).expect(\"gatherShadowOuterN: length fits in u32\")"
+    assert gather_outer =~ "inputs: vec![f32_words(xs_1)],"
+
+    # Matching input/output length still dispatches on xs and omits k.
+    cap_gather = rust_fn_src(lib, "capGather")
+    assert cap_gather =~ "pub fn capGather(gpu: &Gpu, xs: &[u32]) -> Result<Vec<u32>, GpuError>"
+    assert cap_gather =~ "u32::try_from(xs.len()).expect(\"capGather: length fits in u32\")"
+    assert read!.("capGather") =~ "out[muro_ix] = xs[muro_ix];"
+
+    # Mismatched constant or growing output lengths are refused, not miscompiled.
+    for refused_name <- ~w(gatherConst4 gatherGrowSuc gatherConst1To4) do
+      assert lib =~ "// refused #{refused_name}: not a combinator kernel"
+      refute File.exists?(Path.join(dir, "kernels/#{refused_name}.wgsl"))
+    end
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 8
+    naga_check!(files)
+    cargo_check_crate(dir)
+    run_gather_harness!(dir, lib)
+  end
+
+  test "resolve_len resolves compound parameter references capture-avoidingly" do
+    scope = %{"n" => 0, "m" => 1}
+    resolve = &Muro.Emit.Wgsl.resolve_len_for_test(&1, scope)
+
+    assert resolve.({:app, {:app, {:var, "plus"}, {:nat, 0}}, {:var, "n"}}) ==
+             {:app, {:app, {:var, "plus"}, {:nat, 0}}, {:param, 0}}
+
+    assert resolve.({:app, {:app, {:var, "plus"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:app, {:app, {:var, "plus"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.({:lam, :reuse, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:lam, :reuse, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:pi, :reuse, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:pi, :reuse, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:letp, {:var, "n"}, "n", "k", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:letp, {:param, 0}, "n", "k", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:nu, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:nu, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.(
+             {:mnat, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}, "m",
+              {:pair, {:var, "n"}, {:var, "m"}}}
+           ) ==
+             {:mnat, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}, "m",
+              {:pair, {:param, 0}, {:var, "m"}}}
+
+    for tag <- [:mdata, :mwbool, :mopt] do
+      assert resolve.(
+               {tag, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}},
+                [{"c", ["m"], {:pair, {:var, "n"}, {:var, "m"}}}]}
+             ) ==
+               {tag, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}},
+                [{"c", ["m"], {:pair, {:param, 0}, {:var, "m"}}}]}
+    end
+
+    assert resolve.({:memp, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:memp, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.({:munit, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:munit, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.({:rwt, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}) ==
+             {:rwt, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.(
+             {:matom, {:var, "n"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, [{"c", {:var, "n"}}]}
+           ) ==
+             {:matom, {:param, 0}, "n", {:pair, {:var, "n"}, {:param, 1}}, [{"c", {:param, 0}}]}
+
+    assert resolve.({:pathp, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}, {:var, "m"}}) ==
+             {:pathp, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}, {:param, 1}}
+
+    assert resolve.({:plam, "n", {:pair, {:var, "n"}, {:var, "m"}}}) ==
+             {:plam, "n", {:pair, {:var, "n"}, {:param, 1}}}
+
+    assert resolve.(
+             {:coe, {:var, "n"}, {:var, "m"}, "n", {:pair, {:var, "n"}, {:var, "m"}}, {:var, "n"}}
+           ) ==
+             {:coe, {:param, 0}, {:param, 1}, "n", {:pair, {:var, "n"}, {:param, 1}}, {:param, 0}}
+
+    assert resolve.(
+             {:hcom, {:var, "n"}, {:var, "m"}, "n", {:pair, {:var, "n"}, {:var, "m"}},
+              {:var, "n"}, "m", {:pair, {:var, "n"}, {:var, "m"}}, "n",
+              {:pair, {:var, "n"}, {:var, "m"}}, "m", {:pair, {:var, "n"}, {:var, "m"}}}
+           ) ==
+             {:hcom, {:param, 0}, {:param, 1}, "n", {:pair, {:var, "n"}, {:param, 1}},
+              {:param, 0}, "m", {:pair, {:param, 0}, {:var, "m"}}, "n",
+              {:pair, {:var, "n"}, {:param, 1}}, "m", {:pair, {:param, 0}, {:var, "m"}}}
   end
 
   test "substitution renames a binder that is free in the substitute" do
@@ -669,6 +1695,1324 @@ defmodule Muro.EmitWgslTest do
     else
       Muro.emit_wgsl(path)
     end
+  end
+
+  defp capture_book do
+    """
+    import "std:gpu.muro"
+
+    def help2 : run Π (p : F32) → Π (q : F32) → F32 :=
+      λ (p : F32) → λ (q : F32) → fadd p q
+
+    def sqAdd : run Π (+p : F32) → Π (q : F32) → F32 :=
+      λ (+p : F32) → λ (q : F32) → fadd (fmul p p) q
+
+    def flatLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a)) (f32 0.0)
+
+    def nestLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) → (λ (+b : F32) → fadd a b) a) (f32 1.0))) (f32 0.0)
+
+    def helpLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (help2 (f32 1.0) a)) (f32 0.0)
+
+    def contLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+t : F32) → ((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) t) a)) (f32 0.0)
+
+    def letLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+p : F32) → ((λ (+p : F32) → λ (+q : F32) → fadd p q) (f32 1.0)) p) a)) (f32 0.0)
+
+    def scalarFold : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (((λ (+g : F32) → λ (+b : F32) → fadd (fmul g g) b) (f32 2.0)) g)) (f32 0.0)
+
+    def scalarNest : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+g : F32) → (λ (+b : F32) → fadd (fmul g g) b) g) (f32 2.0))) (f32 0.0)
+
+    def scalarHelp : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (sqAdd (f32 2.0) g)) (f32 0.0)
+
+    def pairLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            let (p, q) = ((((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a), a) in
+              fadd p q) a)) (f32 0.0)
+
+    def pairOuter : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          let (a, b) = ((f32 1.0), a) in fadd acc (fadd a b)) (f32 0.0)
+
+    def armLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            match (flt (f32 0.0) (f32 1.0)) motive (λ _ → F32)
+              | wtrue => (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a)
+              | wfalse => (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 2.0)) a)) a)) (f32 0.0)
+
+    def threeLane : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc ((λ (+a : F32) →
+            (((λ (+a : F32) → λ (+b : F32) → λ (+c : F32) → fadd a (fadd b c)) (f32 1.0)) a) a) a)) (f32 0.0)
+
+    def underOp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          fadd acc (fadd (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) a) (f32 0.0))) (f32 0.0)
+
+    def zeroLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (((λ (+a : F32) → λ (+b : F32) → fadd a b) (f32 1.0)) (f32 3.0))
+
+    def zeroHelp : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (sqAdd (f32 2.0) g)
+
+    def zeroWrap : run Π (+g : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_a : F32) → λ (_b : F32) → λ (_c : F32) → λ (_d : F32) → λ (acc : F32) →
+          acc) (((λ (+g : F32) → λ (+b : F32) → fadd (fmul g g) b) (f32 2.0)) g)
+    """
+  end
+
+  defp checked_f32(term, expect) do
+    assert {:ok, nf} = Muro.Check.normalize([], term, 50)
+    got = eval_nf(nf)
+    assert got == f32_round(expect)
+    got
+  end
+
+  defp flat_redex do
+    inner = lam(lam(fadd(v(1), v(0))))
+    app(lam(app(app(inner, f32_term(1.0)), v(0))), f32_term(3.0))
+  end
+
+  defp nest_redex do
+    app(lam(app(lam(fadd(v(1), v(0))), v(0))), f32_term(1.0))
+  end
+
+  defp scalar_redex do
+    inner = lam(lam(fadd(fmul(v(1), v(1)), v(0))))
+    app(app(inner, f32_term(2.0)), f32_term(5.0))
+  end
+
+  defp nest_scalar_redex do
+    app(lam(app(lam(fadd(fmul(v(1), v(1)), v(0))), v(0))), f32_term(2.0))
+  end
+
+  defp three_redex do
+    inner = lam(lam(lam(fadd(v(2), fadd(v(1), v(0))))))
+    app(lam(app(app(app(inner, f32_term(1.0)), v(0)), v(0))), f32_term(3.0))
+  end
+
+  defp lam(body), do: {:lam, :reuse, :f32ty, "x", body}
+  defp app(f, arg), do: {:app, f, arg}
+  defp v(i), do: {:var, i}
+  defp fadd(x, y), do: {:f32, :fadd, [x, y]}
+  defp fmul(x, y), do: {:f32, :fmul, [x, y]}
+
+  defp f32_term(f) do
+    <<bits::32-big>> = <<f::float-32-big>>
+    {:f32, {:flit, bits}, []}
+  end
+
+  defp f32_round(n) do
+    <<f::float-32-big>> = <<n::float-32-big>>
+    f
+  end
+
+  defp f32_bits(bits) do
+    <<f::float-32-big>> = <<bits::32-big>>
+    f
+  end
+
+  defp eval_nf({:f32, {:flit, bits}, []}), do: f32_bits(bits)
+  defp eval_nf({:f32, :fadd, [x, y]}), do: f32_round(eval_nf(x) + eval_nf(y))
+  defp eval_nf({:f32, :fmul, [x, y]}), do: f32_round(eval_nf(x) * eval_nf(y))
+  defp eval_nf({:f32, :fsub, [x, y]}), do: f32_round(eval_nf(x) - eval_nf(y))
+
+  # One iteration, n = 1. xs[muro_ix] and xs[muro_j] are the lane value.
+  defp fold_lane(src, env) do
+    [init] = Regex.run(~r/var muro_acc: f32 = (.*);/, src, capture: :all_but_first)
+    [_, loop] = String.split(src, "loop {", parts: 2)
+    [body | _] = String.split(loop, "\n    }", parts: 2)
+    acc0 = wgsl_eval(init, env, %{})
+
+    {acc, _} =
+      body
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reduce({acc0, %{"muro_acc" => acc0}}, fn
+        "let " <> rest, {acc, binds} ->
+          [name, expr] = String.split(rest, " = ", parts: 2)
+          expr = String.trim_trailing(expr, ";")
+          {acc, Map.put(binds, name, wgsl_eval(expr, env, binds))}
+
+        "muro_acc = " <> expr, {acc, binds} ->
+          expr = String.trim_trailing(expr, ";")
+          binds = Map.put(binds, "muro_acc", acc)
+          value = wgsl_eval(expr, env, binds)
+          {value, Map.put(binds, "muro_acc", value)}
+
+        _, acc_binds ->
+          acc_binds
+      end)
+
+    acc
+  end
+
+  defp wgsl_eval(src, env, binds) do
+    src = String.trim(src)
+
+    cond do
+      String.starts_with?(src, "select(") ->
+        [fals, tru, cond] = call_args(src, "select(")
+
+        if wgsl_eval(cond, env, binds),
+          do: wgsl_eval(tru, env, binds),
+          else: wgsl_eval(fals, env, binds)
+
+      String.starts_with?(src, "min(") ->
+        [x, y] = call_args(src, "min(")
+        min(wgsl_eval(x, env, binds), wgsl_eval(y, env, binds))
+
+      String.starts_with?(src, "max(") ->
+        [x, y] = call_args(src, "max(")
+        max(wgsl_eval(x, env, binds), wgsl_eval(y, env, binds))
+
+      String.starts_with?(src, "inverseSqrt(") ->
+        [x] = call_args(src, "inverseSqrt(")
+        1.0 / :math.sqrt(wgsl_eval(x, env, binds))
+
+      String.starts_with?(src, "bitcast<f32>(") ->
+        bitcast_f32(src, env)
+
+      String.starts_with?(src, "(") ->
+        case whole_paren(src) do
+          {:ok, inner} ->
+            case split_top_op(inner) do
+              {left, op, right} ->
+                apply_wgsl(op, wgsl_eval(left, env, binds), wgsl_eval(right, env, binds))
+
+              nil ->
+                wgsl_eval(inner, env, binds)
+            end
+
+          :no ->
+            raise "unbalanced wgsl expr"
+        end
+
+      String.starts_with?(src, "xs[") ->
+        env.xs
+
+      String.starts_with?(src, "ys[") ->
+        env.ys
+
+      true ->
+        Map.fetch!(binds, src)
+    end
+  end
+
+  defp bitcast_f32(src, env) do
+    inner = src |> String.trim_leading("bitcast<f32>(") |> String.trim_trailing(")")
+
+    cond do
+      String.starts_with?(inner, "0x") ->
+        hex = inner |> String.trim_leading("0x") |> String.trim_trailing("u")
+        {bits, ""} = Integer.parse(hex, 16)
+        f32_bits(bits)
+
+      String.starts_with?(inner, "params.") ->
+        field = String.trim_leading(inner, "params.")
+        Map.fetch!(env.scalars, field)
+    end
+  end
+
+  defp apply_wgsl("+", x, y), do: f32_round(x + y)
+  defp apply_wgsl("-", x, y), do: f32_round(x - y)
+  defp apply_wgsl("*", x, y), do: f32_round(x * y)
+  defp apply_wgsl("/", x, y), do: f32_round(x / y)
+  defp apply_wgsl("<", x, y), do: x < y
+  defp apply_wgsl("<=", x, y), do: x <= y
+
+  # The opening parenthesis is already consumed. The call ends at the
+  # matching close, which may follow other trailing parentheses.
+  defp call_args(src, prefix) do
+    src |> String.trim_leading(prefix) |> call_body() |> split_commas()
+  end
+
+  defp call_body(src) do
+    {body, _} =
+      Enum.reduce_while(String.to_charlist(src), {[], 1}, fn
+        ?(, {acc, d} -> {:cont, {[?( | acc], d + 1}}
+        ?), {acc, 1} -> {:halt, {Enum.reverse(acc), 0}}
+        ?), {acc, d} -> {:cont, {[?) | acc], d - 1}}
+        ch, {acc, d} -> {:cont, {[ch | acc], d}}
+      end)
+
+    to_string(body)
+  end
+
+  defp split_commas(src) do
+    {acc, cur, _depth} =
+      Enum.reduce(String.to_charlist(src), {[], [], 0}, fn
+        ?(, {acc, cur, d} -> {acc, [?( | cur], d + 1}
+        ?), {acc, cur, d} -> {acc, [?) | cur], d - 1}
+        ?,, {acc, cur, 0} -> {[to_string(Enum.reverse(cur)) | acc], [], 0}
+        ch, {acc, cur, d} -> {acc, [ch | cur], d}
+      end)
+
+    Enum.reverse([to_string(Enum.reverse(cur)) | acc])
+  end
+
+  defp whole_paren(src) do
+    case close_at(src, 0) do
+      i when i == byte_size(src) - 1 -> {:ok, binary_part(src, 1, byte_size(src) - 2)}
+      _ -> :no
+    end
+  end
+
+  defp close_at(src, from) do
+    src
+    |> String.to_charlist()
+    |> Enum.drop(from)
+    |> Enum.reduce_while({from, 0}, fn
+      ?(, {i, d} -> {:cont, {i + 1, d + 1}}
+      ?), {i, 1} -> {:halt, i}
+      ?), {i, d} -> {:cont, {i + 1, d - 1}}
+      _, {i, d} -> {:cont, {i + 1, d}}
+    end)
+  end
+
+  defp split_top_op(src) do
+    scan_op(src, [" <= ", " < ", " + ", " - ", " * ", " / "])
+  end
+
+  defp scan_op(src, ops) do
+    chars = String.to_charlist(src)
+
+    Enum.reduce_while(chars, {0, 0, nil}, fn
+      ?(, {i, d, _} ->
+        {:cont, {i + 1, d + 1, nil}}
+
+      ?), {i, d, _} ->
+        {:cont, {i + 1, d - 1, nil}}
+
+      _, {i, 0, _} ->
+        hit =
+          Enum.find(ops, fn op ->
+            String.slice(src, i, String.length(op)) == op
+          end)
+
+        if hit do
+          left = String.slice(src, 0, i)
+          right = String.slice(src, i + String.length(hit), String.length(src))
+          {:halt, {left, String.trim(hit), right}}
+        else
+          {:cont, {i + 1, 0, nil}}
+        end
+
+      _, {i, d, _} ->
+        {:cont, {i + 1, d, nil}}
+    end)
+    |> case do
+      {left, op, right} when is_binary(left) -> {left, op, right}
+      _ -> nil
+    end
+  end
+
+  defp fold_book do
+    """
+    import "std:gpu.muro"
+
+    def pullX : run Π (+g : F32) → Π (+eps : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+g : F32) → λ (+eps : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          (λ (+dx : F32) →
+            (λ (+dy : F32) →
+              (λ (+inv : F32) →
+                fadd acc (fmul g (fmul dx (fmul inv (fmul inv inv)))))
+              (frsqrt (fadd (fadd (fmul dx dx) (fmul dy dy)) eps)))
+            (fsub yj yi))
+          (fsub xj xi)) (f32 0.0)
+
+    def sumAll : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def idstep : run Π (a : F32) → Π (b : F32) → Π (c : F32) → Π (d : F32) → Π (e : F32) → F32 :=
+      λ (a : F32) → λ (b : F32) → λ (c : F32) → λ (d : F32) → λ (e : F32) → a
+
+    def named : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys idstep (f32 0.0)
+
+    def elemLet : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) →
+          let (dx, dy) = (frsqrt x, f32 1.0) in fadd dx dy) xs
+    """
+  end
+
+  defp name_book do
+    """
+    import "std:gpu.muro"
+
+    def shadowArg : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          (λ (+dx : F32) →
+            fadd acc (fmul dx (fsub yj yi)))
+          ((λ (+dx : F32) → fmul dx dx) (fsub xj xi))) (f32 0.0)
+
+    def shadowPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (p, q) = (
+            ((λ (+dx : F32) → fmul dx dx) (fsub xj xi)),
+            ((λ (+dx : F32) → fmul dx dx) (fsub yj yi))
+          ) in fadd acc (fadd p q)) (f32 0.0)
+
+    def kwPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (p, q) = (
+            ((λ (+as : F32) → fmul as as) (fsub xj xi)),
+            ((λ (+fn : F32) → fmul fn fn) (fsub yj yi))
+          ) in fadd acc (fadd p q)) (f32 0.0)
+
+    def underLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc ((λ (+dx : F32) → fmul dx dx) (fsub xj xi))) (f32 0.0)
+
+    def underPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (let (p, q) = (fsub xj xi, fsub yj yi) in fadd p q)) (f32 0.0)
+
+    def underMatch : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          ((λ (+dx : F32) →
+            ((λ (+dy : F32) →
+              fadd acc (match (flt dx dy) motive (λ _ → F32)
+                | wtrue => ((λ (+p : F32) → fmul p p) dx)
+                | wfalse => ((λ (+p : F32) → fmul p p) dy)))
+             (fsub yj yi)))
+           (fsub xj xi))) (f32 0.0)
+
+    def sqDist : run Π (a : F32) → Π (b : F32) → F32 :=
+      λ (a : F32) → λ (b : F32) →
+        (λ (+dx : F32) → fmul dx dx) (fsub a b)
+
+    def underHelp : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (sqDist xj xi)) (f32 0.0)
+
+    def shadowBuf : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+xs : F32) → fadd acc (fmul xs xs)) (fsub xj xi)) (f32 0.0)
+
+    def sameXs : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def clash : run Π (-n : Nat) → Π (as : Vec U32 n) → Π (buf_as : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (as : Vec U32 n) → λ (buf_as : Vec U32 n) →
+        gzip U32 U32 U32 n as (λ (x : U32) → λ (y : U32) → addi x y) buf_as
+
+    def hitOut : run Π (-n : Nat) → Π (out : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (out : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) out
+    """
+  end
+
+  defp avoid_book do
+    """
+    import "std:gpu.muro"
+
+    def clampMM : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) →
+            (λ (+max : F32) → fmin (fmax acc min) max)
+            (f32 1.0))
+          (f32 0.0)) (f32 0.0)
+
+    def nameBit : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+bitcast : F32) → fadd acc (fadd bitcast (f32 2.0))) (f32 1.0)) (f32 0.0)
+
+    def nameSel : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+select : F32) →
+            fadd acc (match (flt select (f32 0.0)) motive (λ _ → F32)
+              | wtrue => select
+              | wfalse => (f32 1.0)))
+          (fsub xj xi)) (f32 0.0)
+
+    def nameInv : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+inverseSqrt : F32) → fadd acc (fmul inverseSqrt (frsqrt (f32 4.0)))) (fsub xj xi)) (f32 0.0)
+
+    def useMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) → fadd acc min) (f32 1.0)) (f32 0.0)
+
+    def nameAbs : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          let (abs, clamp) = (f32 1.0, f32 0.0) in fadd (fadd acc abs) clamp) (f32 0.0)
+
+    def armMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          ((λ (+dx : F32) →
+            ((λ (+dy : F32) →
+              fadd acc (match (flt dx dy) motive (λ _ → F32)
+                | wtrue => ((λ (+min : F32) → fmin min dx) (f32 0.0))
+                | wfalse => ((λ (+min : F32) → fmin min dy) (f32 1.0))))
+             (fsub yj yi)))
+           (fsub xj xi))) (f32 0.0)
+
+    def pairMM : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          let (min, max) = (f32 0.0, f32 1.0) in fmin (fmax acc min) max) (f32 0.0)
+
+    def flat2 : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (((λ (+a : F32) → λ (+b : F32) → fadd (fmul a a) b) (fsub xj xi)) (fsub yj yi))) (f32 0.0)
+
+    def nameType : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+type : F32) → fadd acc type) (f32 1.0)) (f32 0.0)
+
+    def bothMin : run Π (-n : Nat) → Π (min : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (min : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n min ys (λ (_xi : F32) → λ (_yi : F32) → λ (_xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+min : F32) → fmin (fmax acc min) (f32 1.0)) (f32 0.0)) (f32 0.0)
+
+    def scAsS : run Π (+as : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul as x) s) xs
+
+    def scAsFn : run Π (+as : F32) → Π (+fn : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul as x) fn) xs
+
+    def scFnS : run Π (+fn : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+fn : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fmul fn x) s) xs
+
+    def scAs : run Π (+as : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fmul as x) xs
+
+    def scMany : run Π (+as : F32) → Π (+fn : F32) → Π (+if : F32) → Π (+s : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (+if : F32) → λ (+s : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd (fmul as x) fn) (fadd if s)) xs
+
+    def scChain : run Π (+as : F32) → Π (+fn : F32) → Π (+s_1 : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+as : F32) → λ (+fn : F32) → λ (+s_1 : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd (fmul as x) fn) s_1) xs
+
+    def scN : run Π (+n : F32) → Π (-m : Nat) → Π (xs : Vec F32 m) → Vec F32 m :=
+      λ (+n : F32) → λ (-m : Nat) → λ (xs : Vec F32 m) →
+        gmap F32 F32 m (λ (x : F32) → fmul n x) xs
+
+    def elemMin : run Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (min : F32) → fmin min (f32 0.0)) xs
+
+    def bufMin : run Π (-n : Nat) → Π (min : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (min : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fmin x (f32 0.0)) min
+
+    def bufStore : run Π (-n : Nat) → Π (storage : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (storage : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) storage
+
+    def bufRead : run Π (-n : Nat) → Π (read : Vec U32 n) → Vec U32 n :=
+      λ (-n : Nat) → λ (read : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi x (toU32 1)) read
+
+    def kwOp : run Monoid U32 :=
+      monoid (λ (fn : U32) → λ (a : U32) → addi fn a) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def kwRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n kwOp xs
+
+    def minOp : run Monoid U32 :=
+      monoid (λ (min : U32) → λ (max : U32) → addi min max) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def minRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n minOp xs
+    """
+  end
+
+  defp underscore_ident_book do
+    """
+    import "std:gpu.muro"
+
+    def underPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (_, q) = (fsub xj xi, fsub yj yi) in fadd acc q) (f32 0.0)
+
+    def twoUnder : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (_, _) = (xj, yj) in fadd acc xi) (f32 0.0)
+
+    def underLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (_ : F32) → fadd acc xi) xj) (f32 0.0)
+
+    def twoUnderLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          ((λ (_ : F32) → λ (_ : F32) → fadd acc xi) xj) yj) (f32 0.0)
+
+    def dblUnderLam : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          (λ (+__x : F32) → fadd acc (fmul __x __x)) (fsub xj xi)) (f32 0.0)
+
+    def dblUnderPair : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (__a, __b) = (fsub xj xi, fsub yj yi) in fadd acc (fadd __a __b)) (f32 0.0)
+
+    def singleUnderLead : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          let (_x, _y) = (fsub xj xi, fsub yj yi) in
+            (λ (+_x : F32) → fadd acc (fadd (fmul _x _x) _y)) _x) (f32 0.0)
+
+    def dblUnderBuf : run Π (-n : Nat) → Π (__xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (__xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd x (f32 1.0)) __xs
+
+    def underBuf : run Π (-n : Nat) → Π (_ : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (_ : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd x (f32 1.0)) _
+
+    def underAndBuf : run Π (-n : Nat) → Π (_ : Vec F32 n) → Π (buf__ : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (_ : Vec F32 n) → λ (buf__ : Vec F32 n) →
+        gzip F32 F32 F32 n _ (λ (x : F32) → λ (y : F32) → fadd x y) buf__
+
+    def dblOp : run Monoid U32 :=
+      monoid (λ (__a : U32) → λ (__b : U32) → addi __a __b) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def dblRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n dblOp xs
+
+    def underOp : run Monoid U32 :=
+      monoid (λ (_ : U32) → λ (__b : U32) → addi _ __b) (toU32 0) add-assoc32 add-idl32 add-idr32
+
+    def underRed : run Π (-n : Nat) → Π (xs : Vec U32 n) → U32 :=
+      λ (-n : Nat) → λ (xs : Vec U32 n) →
+        greduce U32 n underOp xs
+    """
+  end
+
+  defp dup_param_book do
+    """
+    import "std:gpu.muro"
+
+    def singleUnderScalar : run Π (+_ : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+_ : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd _ x) xs
+
+    def dupUnderScalar : run Π (+_ : F32) → Π (+_ : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+_ : F32) → λ (+_ : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd _ x) xs
+
+    def dupNamedScalar : run Π (+a : F32) → Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+a : F32) → λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd a x) xs
+
+    def dupNamedScalarFold : run Π (+a : F32) → Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (+a : F32) → λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd a (fadd xi xj))) (f32 0.0)
+
+    def dupScalarMixed : run Π (+a : U32) → Π (+a : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+a : U32) → λ (+a : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd a x) xs
+
+    def dupVec : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def dupVecMap : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def dupVecMixed : run Π (-n : Nat) → Π (+xs : Vec U32 n) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec U32 n) → λ (+xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def dupVecDiffLen : run Π (-m : Nat) → Π (+xs : Vec U32 m) → Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-m : Nat) → λ (+xs : Vec U32 m) → λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def dupUnderVec : run Π (-n : Nat) → Π (+_ : Vec F32 n) → Π (+_ : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+_ : Vec F32 n) → λ (+_ : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) _
+
+    def sameXs : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 n) →
+        gfold2 n xs xs (λ (xi : F32) → λ (yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def rustCollide : run Π (+a-b : F32) → Π (+a_b : F32) → Π (+as : F32) → Π (+as_k : F32) → Π (+gpu : F32) → Π (+n : F32) → Π (-m : Nat) → Π (xs : Vec F32 m) → Vec F32 m :=
+      λ (+a-b : F32) → λ (+a_b : F32) → λ (+as : F32) → λ (+as_k : F32) → λ (+gpu : F32) → λ (+n : F32) → λ (-m : Nat) → λ (xs : Vec F32 m) →
+        gmap F32 F32 m (λ (x : F32) → fadd (fadd (fadd a-b a_b) (fadd as as_k)) (fadd (fadd gpu n) x)) xs
+
+    def genDupNat : run Π (+n : Nat) → Π (+n : Nat) → Vec F32 n :=
+      λ (+n : Nat) → λ (+n : Nat) →
+        ggen F32 n (λ (i : Fin n) → f32 1.0)
+
+    def shadowScalarByVec : run Π (+xs : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+xs : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def unusedVec : run Π (-n : Nat) → Π (+unused : Vec F32 n) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+unused : Vec F32 n) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+    """
+  end
+
+  defp diff_len_syntax_book do
+    """
+    import "std:gpu.muro"
+
+    def Four : run Nat := 4
+
+    def zipPlusZero : run Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def foldPlusZero : run Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def foldPlusZeroRight : run Π (-n : Nat) → Π (xs : Vec F32 n) → Π (ys : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (xs : Vec F32 n) → λ (ys : Vec F32 (plus 0 n)) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def zipAliasLit : run Π (xs : Vec F32 Four) → Π (ys : Vec F32 4) → Vec F32 4 :=
+      λ (xs : Vec F32 Four) → λ (ys : Vec F32 4) →
+        gzip F32 F32 F32 4 xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def foldAliasLit : run Π (xs : Vec F32 Four) → Π (ys : Vec F32 4) → Vec F32 4 :=
+      λ (xs : Vec F32 Four) → λ (ys : Vec F32 4) →
+        gfold2 4 xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+    """
+  end
+
+  defp host_reserved_book do
+    """
+    import "std:gpu.muro"
+
+    def pErr : run Π (+Err : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+Err : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd Err x) xs
+
+    def pPrelude : run Π (+Ok : F32) → Π (+Err : F32) → Π (+Some : F32) → Π (+None : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+Ok : F32) → λ (+Err : F32) → λ (+Some : F32) → λ (+None : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) → fadd (fadd Ok Err) (fadd (fadd Some None) x)) xs
+
+    def pCrateConstsF32 : run Π (+WORKGROUP : F32) → Π (+MAX_GROUPS : F32) → Π (+POLL_STEP_MS : F32) → Π (+POLL_BUDGET_MS : F32) → Π (+LAST_NONZERO_FOR_TEST : F32) → Π (+LAST_NONZERO_SCAN_FOR_TEST : F32) → Π (+LAST_NONZERO_SCAN_ADD_FOR_TEST : F32) → Π (-n : Nat) → Π (xs : Vec F32 n) → Vec F32 n :=
+      λ (+WORKGROUP : F32) → λ (+MAX_GROUPS : F32) → λ (+POLL_STEP_MS : F32) → λ (+POLL_BUDGET_MS : F32) → λ (+LAST_NONZERO_FOR_TEST : F32) → λ (+LAST_NONZERO_SCAN_FOR_TEST : F32) → λ (+LAST_NONZERO_SCAN_ADD_FOR_TEST : F32) → λ (-n : Nat) → λ (xs : Vec F32 n) →
+        gmap F32 F32 n (λ (x : F32) →
+          fadd (fadd (fadd WORKGROUP MAX_GROUPS) (fadd POLL_STEP_MS POLL_BUDGET_MS))
+            (fadd (fadd LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST) (fadd LAST_NONZERO_SCAN_ADD_FOR_TEST x))) xs
+
+    def pCrateConstsU32 : run Π (+WORKGROUP : U32) → Π (+MAX_GROUPS : U32) → Π (+POLL_STEP_MS : U32) → Π (+POLL_BUDGET_MS : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (+WORKGROUP : U32) → λ (+MAX_GROUPS : U32) → λ (+POLL_STEP_MS : U32) → λ (+POLL_BUDGET_MS : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → addi (addi WORKGROUP MAX_GROUPS) (addi (addi POLL_STEP_MS POLL_BUDGET_MS) x)) xs
+
+    def pReservedVec : run Π (-n : Nat) → Π (Err : Vec F32 n) → Π (WORKGROUP : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (Err : Vec F32 n) → λ (WORKGROUP : Vec F32 n) →
+        gfold2 n Err WORKGROUP (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+    """
+  end
+
+  defp shadow_compound_len_book do
+    """
+    import "std:gpu.muro"
+
+    def Four : run Nat := 4
+
+    def shadowLenExpr : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) →
+        gmap F32 F32 n (λ (x : F32) → x) xs
+
+    def shadowLenExprFold : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) →
+        gfold2 n xs xs (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (_yj : F32) → λ (acc : F32) →
+          fadd acc (fadd xi xj)) (f32 0.0)
+
+    def shadowPlusN1 : run Π (-n : Nat) → Π (+xs : Vec F32 (plus n 1)) → Π (-n : Nat) → Π (xs : Vec F32 (plus n 1)) → Vec F32 (plus n 1) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus n 1)) → λ (-n : Nat) → λ (xs : Vec F32 (plus n 1)) →
+        gmap F32 F32 (plus n 1) (λ (x : F32) → x) xs
+
+    def shadowPlusMN : run Π (-m : Nat) → Π (-n : Nat) → Π (+xs : Vec F32 (plus m n)) → Π (-m : Nat) → Π (xs : Vec F32 (plus m n)) → Vec F32 (plus m n) :=
+      λ (-m : Nat) → λ (-n : Nat) → λ (+xs : Vec F32 (plus m n)) → λ (-m : Nat) → λ (xs : Vec F32 (plus m n)) →
+        gmap F32 F32 (plus m n) (λ (x : F32) → x) xs
+
+    def gatherShadowLenExpr : run Π (-k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Π (+k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Π (+n : Nat) → Vec F32 n :=
+      λ (-k : Nat) → λ (+xs : Vec F32 (plus 1 k)) → λ (+k : Nat) → λ (+xs : Vec F32 (plus 1 k)) → λ (+n : Nat) →
+        ggatherf n (plus 1 k) xs (λ (_i : Fin n) → fzero k)
+
+    def shadowAndActivePlusZero : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (+ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (+ys : Vec F32 n) →
+        gfold2 n xs ys (λ (xi : F32) → λ (_yi : F32) → λ (xj : F32) → λ (yj : F32) → λ (acc : F32) →
+          fadd acc (fadd (fsub xj xi) yj)) (f32 0.0)
+
+    def shadowZipPlusZero : run Π (-n : Nat) → Π (+xs : Vec F32 (plus 0 n)) → Π (-n : Nat) → Π (xs : Vec F32 (plus 0 n)) → Π (ys : Vec F32 n) → Vec F32 n :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus 0 n)) → λ (-n : Nat) → λ (xs : Vec F32 (plus 0 n)) → λ (ys : Vec F32 n) →
+        gzip F32 F32 F32 n xs (λ (x : F32) → λ (y : F32) → fadd x y) ys
+
+    def sameBinderPlusN1 : run Π (-n : Nat) → Π (+xs : Vec F32 (plus n 1)) → Π (xs : Vec F32 (plus n 1)) → Vec F32 (plus n 1) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 (plus n 1)) → λ (xs : Vec F32 (plus n 1)) →
+        gmap F32 F32 (plus n 1) (λ (x : F32) → x) xs
+
+    def gatherSameCompoundLen : run Π (+k : Nat) → Π (+xs : Vec F32 (plus 1 k)) → Vec F32 (plus 1 k) :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (plus 1 k)) →
+        ggatherf (plus 1 k) (plus 1 k) xs (λ (i : Fin (plus 1 k)) → i)
+
+    def shadowLocalLamLen : run Π (-n : Nat) → Π (+xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → Π (-n : Nat) → Π (xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → Vec F32 (plus 1 n) :=
+      λ (-n : Nat) → λ (+xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) → λ (-n : Nat) → λ (xs : Vec F32 ((λ (k : Nat) → plus k n) 1)) →
+        gmap F32 F32 (plus 1 n) (λ (x : F32) → x) xs
+
+    def shadowClosedLamLen : run Π (-n : Nat) → Π (+xs : Vec F32 ((λ (n : Nat) → n) 2)) → Π (-n : Nat) → Π (xs : Vec F32 ((λ (n : Nat) → n) 2)) → Vec F32 2 :=
+      λ (-n : Nat) → λ (+xs : Vec F32 ((λ (n : Nat) → n) 2)) → λ (-n : Nat) → λ (xs : Vec F32 ((λ (n : Nat) → n) 2)) →
+        gmap F32 F32 2 (λ (x : F32) → x) xs
+
+    def shadowGlobalLen : run Π (+xs : Vec F32 (plus 0 Four)) → Π (-Four : Nat) → Π (xs : Vec F32 (plus 0 Four)) → Vec F32 Four :=
+      λ (+xs : Vec F32 (plus 0 Four)) → λ (-Four : Nat) → λ (xs : Vec F32 (plus 0 Four)) →
+        gmap F32 F32 Four (λ (x : F32) → x) xs
+
+    def callShadowLenExpr : run Vec F32 3 :=
+      shadowLenExpr 1 (vcons 0 (f32 99.0) vnil) 3 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callShadowLenExprFold : run Vec F32 2 :=
+      shadowLenExprFold 1 (vcons 0 (f32 99.0) vnil) 2 (vcons 1 (f32 1.0) (vcons 0 (f32 2.0) vnil))
+
+    def callShadowPlusN1 : run Vec F32 3 :=
+      shadowPlusN1 0 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callShadowPlusMN : run Vec F32 3 :=
+      shadowPlusMN 0 1 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil)))
+
+    def callGatherShadowLenExpr : run Vec F32 2 :=
+      gatherShadowLenExpr 0 (vcons 0 (f32 99.0) vnil) 2 (vcons 2 (f32 1.0) (vcons 1 (f32 2.0) (vcons 0 (f32 3.0) vnil))) 2
+    """
+  end
+
+  defp nf_f32_vec({:app, {:app, {:app, {:def, "vcons"}, _}, elem}, tail}) do
+    [eval_nf(elem) | nf_f32_vec(tail)]
+  end
+
+  defp nf_f32_vec({:def, "vnil"}), do: []
+
+  defp nf_u32_vec({:app, {:app, {:app, {:def, "vcons"}, _}, {:word, {:lit, :u32, n}, []}}, tail}) do
+    [n | nf_u32_vec(tail)]
+  end
+
+  defp nf_u32_vec({:def, "vnil"}), do: []
+
+  defp gather_dispatch_book do
+    """
+    import "std:gpu.muro"
+
+    def pickFin : run Π (-m : Nat) → Π (a : Fin m) → Π (b : Fin m) → Fin m :=
+      λ (-m : Nat) → λ (a : Fin m) → λ (b : Fin m) → a
+
+    def dropHead : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf k (suc k) xs (λ (i : Fin k) → fsuc k i)
+
+    def firstN : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def firstNU32 : run Π (+k : Nat) → Π (+xs : Vec U32 (suc k)) → Vec U32 k :=
+      λ (+k : Nat) → λ (+xs : Vec U32 (suc k)) →
+        ggather k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def dropTwo : run Π (+k : Nat) → Π (+xs : Vec F32 (suc (suc k))) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc (suc k))) →
+        ggatherf k (suc (suc k)) xs (λ (i : Fin k) → fsuc (suc k) (fsuc k i))
+
+    def firstKWithExtra : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Π (+unused : Nat) → Vec F32 k :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) → λ (+unused : Nat) →
+        ggatherf k (suc k) xs (λ (_i : Fin k) → fzero k)
+
+    def gatherConst4 : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 4 :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf 4 (suc k) xs (λ (_i : Fin 4) → fzero k)
+
+    def gatherGrowSuc : run Π (+k : Nat) → Π (+xs : Vec F32 (suc k)) → Vec F32 (suc (suc k)) :=
+      λ (+k : Nat) → λ (+xs : Vec F32 (suc k)) →
+        ggatherf (suc (suc k)) (suc k) xs (λ (_i : Fin (suc (suc k))) → fzero k)
+
+    def gatherConst1To4 : run Π (+xs : Vec F32 1) → Vec F32 4 :=
+      λ (+xs : Vec F32 1) →
+        ggatherf 4 1 xs (λ (_i : Fin 4) → fzero 0)
+
+    def gatherOne : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Π (+xs : Vec F32 1) → Vec F32 n :=
+      λ (+n : Nat) → λ (+xs : Vec F32 n) → λ (+xs : Vec F32 1) →
+        ggatherf n 1 xs (λ (_i : Fin n) → fzero 0)
+
+    def gatherShadowOuterN : run Π (+n : Nat) → Π (+xs : Vec F32 n) → Π (+m : Nat) → Π (+xs : Vec F32 (suc m)) → Vec F32 n :=
+      λ (+n : Nat) → λ (+xs : Vec F32 n) → λ (+m : Nat) → λ (+xs : Vec F32 (suc m)) →
+        ggatherf n (suc m) xs (λ (_i : Fin n) → fzero m)
+
+    def capGather : run Π (+k : Nat) → Π (+xs : Vec U32 (suc k)) → Vec U32 (suc k) :=
+      λ (+k : Nat) → λ (+xs : Vec U32 (suc k)) →
+        ggather (suc k) (suc k) xs (λ (b : Fin (suc k)) → pickFin (suc k) b (fzero k))
+
+    def callDropHead : run Vec F32 2 :=
+      dropHead 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callDropHeadZero : run Vec F32 0 :=
+      dropHead 0 (vcons 0 (f32 10.0) vnil)
+
+    def callFirstN : run Vec F32 2 :=
+      firstN 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callFirstNU32 : run Vec U32 2 :=
+      firstNU32 2 (vcons 2 (toU32 10) (vcons 1 (toU32 20) (vcons 0 (toU32 30) vnil)))
+
+    def callDropTwo : run Vec F32 1 :=
+      dropTwo 1 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil)))
+
+    def callFirstKWithExtra : run Vec F32 2 :=
+      firstKWithExtra 2 (vcons 2 (f32 10.0) (vcons 1 (f32 20.0) (vcons 0 (f32 30.0) vnil))) 99
+
+    def callGatherOne : run Vec F32 4 :=
+      gatherOne 4 (vcons 3 (f32 1.0) (vcons 2 (f32 2.0) (vcons 1 (f32 3.0) (vcons 0 (f32 4.0) vnil)))) (vcons 0 (f32 99.0) vnil)
+
+    def callGatherShadowOuterN : run Vec F32 4 :=
+      gatherShadowOuterN 4 (vcons 3 (f32 1.0) (vcons 2 (f32 2.0) (vcons 1 (f32 3.0) (vcons 0 (f32 4.0) vnil)))) 1 (vcons 1 (f32 99.0) (vcons 0 (f32 88.0) vnil))
+
+    def callGatherConst4 : run Vec F32 4 :=
+      gatherConst4 0 (vcons 0 (f32 42.0) vnil)
+
+    def callGatherGrowSuc : run Vec F32 2 :=
+      gatherGrowSuc 0 (vcons 0 (f32 42.0) vnil)
+
+    def callCapGather : run Vec U32 3 :=
+      capGather 2 (vcons 2 (toU32 10) (vcons 1 (toU32 20) (vcons 0 (toU32 30) vnil)))
+    """
+  end
+
+  defp run_gather_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn f32_word(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn clear(&self) {
+                  *self.last.borrow_mut() = None;
+              }
+              fn last(&self) -> (u32, u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+              fn was_called(&self) -> bool {
+                  self.last.borrow().is_some()
+              }
+          }
+
+          #[derive(Debug, PartialEq)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn eval_gather_ix(expr: &str, ix: usize) -> usize {
+              let e = expr.trim();
+              if e == "muro_ix" {
+                  ix
+              } else if e == "0u" {
+                  0
+              } else if let Some(inner) = e.strip_prefix('(').and_then(|s| s.strip_suffix(" + 1u)")) {
+                  eval_gather_ix(inner, ix) + 1
+              } else {
+                  panic!("unexpected gather index expression: {e}");
+              }
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              assert_eq!(job.n, job.out_len);
+              assert_eq!(job.inputs.len(), 1);
+              let marker = "out[muro_ix] = xs[";
+              let start = job.shader.find(marker).expect("missing gather store") + marker.len();
+              let end = job.shader[start..].find("];").expect("missing gather store end") + start;
+              let idx_expr = &job.shader[start..end];
+              let src = &job.inputs[0];
+              let mut out = Vec::with_capacity(job.out_len as usize);
+              for lane in 0..(job.n as usize) {
+                  let r = eval_gather_ix(idx_expr, lane);
+                  assert!(r < src.len(), "gather out of bounds: lane={lane} read={r} len={}", src.len());
+                  out.push(src[r]);
+              }
+              *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.inputs));
+              Ok(out)
+          }
+
+          fn f32_word(#{emitted_fns}
+
+          #[test]
+          fn gather_dispatch_lengths_and_bounds() {
+              let gpu = Gpu::mock();
+
+              assert_eq!(dropHead(&gpu, 2, &[10.0, 20.0, 30.0]).unwrap(), vec![20.0, 30.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              gpu.clear();
+              assert_eq!(dropHead(&gpu, 0, &[10.0]).unwrap(), Vec::<f32>::new());
+              assert!(!gpu.was_called());
+
+              assert_eq!(firstN(&gpu, 2, &[10.0, 20.0, 30.0]).unwrap(), vec![10.0, 10.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              assert_eq!(firstNU32(&gpu, 2, &[10, 20, 30]).unwrap(), vec![10, 10]);
+              assert_eq!(gpu.last(), (2, 2, vec![vec![10, 20, 30]]));
+
+              assert_eq!(dropTwo(&gpu, 1, &[10.0, 20.0, 30.0]).unwrap(), vec![30.0]);
+              assert_eq!(gpu.last(), (1, 1, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              gpu.clear();
+              assert_eq!(dropTwo(&gpu, 0, &[10.0, 20.0]).unwrap(), Vec::<f32>::new());
+              assert!(!gpu.was_called());
+
+              assert_eq!(firstKWithExtra(&gpu, 2, &[10.0, 20.0, 30.0], 99).unwrap(), vec![10.0, 10.0]);
+              assert_eq!(gpu.last(), (2, 2, vec![f32_words(&[10.0, 20.0, 30.0])]));
+
+              assert_eq!(
+                  gatherOne(&gpu, 4, &[1.0, 2.0, 3.0, 4.0], &[99.0]).unwrap(),
+                  vec![99.0, 99.0, 99.0, 99.0]
+              );
+              assert_eq!(gpu.last(), (4, 4, vec![f32_words(&[99.0])]));
+
+              assert_eq!(
+                  gatherShadowOuterN(&gpu, 4, &[1.0, 2.0, 3.0, 4.0], &[99.0, 88.0]).unwrap(),
+                  vec![99.0, 99.0, 99.0, 99.0]
+              );
+              assert_eq!(gpu.last(), (4, 4, vec![f32_words(&[99.0, 88.0])]));
+
+              assert_eq!(capGather(&gpu, &[10, 20, 30]).unwrap(), vec![10, 20, 30]);
+              assert_eq!(gpu.last(), (3, 3, vec![vec![10, 20, 30]]));
+          }
+          """
+
+          harness_path = Path.join(dir, "src/gather_harness.rs")
+          bin_path = Path.join(dir, "gather_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp rust_fn_src(lib, name) do
+    marker = "pub fn #{name}("
+    [_, rest] = String.split(lib, marker, parts: 2)
+    [body | _] = String.split(rest, "\n}\n", parts: 2)
+    marker <> body <> "\n}\n"
+  end
+
+  defp run_precheck_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn f32_word(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn last(&self) -> (u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+          }
+
+          #[derive(Debug)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              let out_len = job.out_len as usize;
+              *gpu.last.borrow_mut() = Some((job.n, job.inputs));
+              Ok(vec![0; out_len])
+          }
+
+          fn f32_word(#{emitted_fns}
+
+          #[test]
+          fn shadowed_compound_lengths_do_not_panic() {
+              let gpu = Gpu::mock();
+              let dead = [99.0f32];
+              let dead4 = [99.0f32, 98.0, 97.0, 96.0];
+              let live = [1.0f32, 2.0, 3.0];
+              let ys = [10.0f32, 20.0, 30.0];
+
+              assert!(shadowLenExpr(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowLenExprFold(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowPlusN1(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowPlusMN(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(gatherShadowLenExpr(&gpu, &dead, 2, &live, 4).is_ok());
+              assert_eq!(gpu.last(), (4, vec![f32_words(&live)]));
+
+              assert!(shadowLocalLamLen(&gpu, &dead, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowGlobalLen(&gpu, &dead4, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+
+              assert!(shadowAndActivePlusZero(&gpu, &dead, &live, &ys).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live), f32_words(&ys)]));
+
+              assert!(shadowZipPlusZero(&gpu, &dead, &live, &ys).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live), f32_words(&ys)]));
+
+              assert!(gatherSameCompoundLen(&gpu, 2, &live).is_ok());
+              assert_eq!(gpu.last(), (3, vec![f32_words(&live)]));
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowAndActivePlusZero: input lengths differ")]
+          fn active_plus_zero_beside_n_still_asserts_fold() {
+              let gpu = Gpu::mock();
+              let _ = shadowAndActivePlusZero(&gpu, &[99.0], &[1.0, 2.0, 3.0], &[10.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowZipPlusZero: input lengths differ")]
+          fn active_plus_zero_beside_n_still_asserts_zip() {
+              let gpu = Gpu::mock();
+              let _ = shadowZipPlusZero(&gpu, &[99.0], &[1.0, 2.0, 3.0], &[10.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "sameBinderPlusN1: input lengths differ")]
+          fn same_binder_compound_length_still_asserts() {
+              let gpu = Gpu::mock();
+              let _ = sameBinderPlusN1(&gpu, &[99.0], &[1.0, 2.0, 3.0]);
+          }
+
+          #[test]
+          #[should_panic(expected = "shadowClosedLamLen: input lengths differ")]
+          fn locally_shadowed_closed_length_still_asserts() {
+              let gpu = Gpu::mock();
+              let _ = shadowClosedLamLen(&gpu, &[99.0], &[1.0, 2.0]);
+          }
+          """
+
+          harness_path = Path.join(dir, "src/precheck_harness.rs")
+          bin_path = Path.join(dir, "precheck_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp naga_check!(files) do
+    root = Path.expand("test/support/naga_validate")
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | files],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+  end
+
+  defp cargo_check_crate(dir) do
+    case System.find_executable("cargo") do
+      nil ->
+        :ok
+
+      cargo ->
+        target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+        File.mkdir_p!(target)
+        env = [{"CARGO_TARGET_DIR", target}]
+
+        args =
+          if wgpu_cached?(),
+            do: ["check", "--offline", "--quiet"],
+            else: ["check", "--quiet"]
+
+        {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
+        assert status == 0, out
+    end
+  end
+
+  defp wgpu_cached? do
+    home = System.get_env("CARGO_HOME") || Path.join(System.user_home!(), ".cargo")
+    cache = Path.join(home, "registry/cache")
+
+    case File.ls(cache) do
+      {:ok, dirs} ->
+        Enum.any?(dirs, fn idx ->
+          File.regular?(Path.join([cache, idx, "wgpu-31.0.1.crate"])) and
+            File.regular?(Path.join([cache, idx, "pollster-0.4.0.crate"]))
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  # `let q` in muro_groups is a different function from a loop let.
+  # WGSL rejects a second let only in the same block.
+  defp unique_lets?(src) do
+    [_, loop] = String.split(src, "loop {", parts: 2)
+    [body | _] = String.split(loop, "\n    }", parts: 2)
+
+    names =
+      Regex.scan(~r/^\s*let ([A-Za-z_][A-Za-z0-9_]*) =/m, body)
+      |> Enum.map(fn [_, name] -> name end)
+
+    names == Enum.uniq(names)
   end
 
   defp f32_book do

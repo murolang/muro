@@ -29,11 +29,11 @@ open import Muro.SubstLemmas using (inst-lifts)
 open import Muro.Env
 open import Muro.Frag
 open import Muro.Reduction
-open import Muro.Convert using (_⊢[_]_≈_; ≈-refl)
+open import Muro.Convert using (_⊢[_]_≈_; ≈-refl; ⟶→≈; ι-tsquash0; ι-tsquash1)
 open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi)
 open import Muro.Check
   using (whnf; synEq; conv; checkKan; notCopy; infer′; check; check′; RecSt; extRec; neutralRec; headTailU;
-         IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
+         IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryTsquash; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
 open import Muro.Judgement
 open import Muro.Soundness.Conv
   using (fail≢ok; >>-ok; >>-ok₂; ok-tt; synEq-sound; whnf-≈; conv-sound)
@@ -91,6 +91,10 @@ checkKan-sound _ _ _ (f-plam _)       eq = ⊥-elim (fail≢ok eq)
 checkKan-sound _ _ _ (f-papp _ _)     eq = ⊥-elim (fail≢ok eq)
 checkKan-sound _ _ _ (f-coe _ _ _ _)  eq = ⊥-elim (fail≢ok eq)
 checkKan-sound _ _ _ (f-hcom _ _ _ _ _ _ _) eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-trunc _)      eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-tinc _)       eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-tsquash _ _ _) eq = ⊥-elim (fail≢ok eq)
+checkKan-sound _ _ _ (f-trec _ _ _ _ _) eq = ⊥-elim (fail≢ok eq)
 
 private
   data OrOk {A : Set} {x : A} (r₁ r₂ : Result A) : Set where
@@ -388,3 +392,61 @@ abstract
       goArgs (arg-ok _) (arg-ok _) arg-bad    _          _          _          _       = cub-no
       goArgs (arg-ok _) arg-bad    _          _          _          _          _       = cub-no
       goArgs arg-bad    _          _          _          _          _          _       = cub-no
+
+  bdryTsquash-sound : ∀ k σ {n} {Δ : Ctx n}
+    {x₁ x′ y₁ y′ r₁ r′ : Tm n}
+    → FragSig σ
+    → Maybe ((σ , Δ ⊢ x₁ ≈ᵇ x′) × Frag x′)
+    → Maybe ((σ , Δ ⊢ y₁ ≈ᵇ y′) × Frag y′)
+    → Maybe ((σ , Δ ⊢ r₁ ≈ᵇ r′) × Frag r′)
+    → Maybe ((σ , Δ ⊢ tsquash x₁ y₁ r₁ ≈ᵇ bdryTsquash x′ y′ r′ (whnf k σ r′) (iEndView (whnf k σ r′)))
+           × Frag (bdryTsquash x′ y′ r′ (whnf k σ r′) (iEndView (whnf k σ r′))))
+  bdryTsquash-sound k σ {Δ = Δ} {x₁ = x₁} {x′ = x′} {y₁ = y₁} {y′ = y′} {r₁ = r₁} {r′ = r′} fs
+      (just (Dx , Fx′)) (just (Dy , Fy′)) (just (Dr , Fr′)) =
+    goR (whnf k σ r′) (iEndView (whnf k σ r′)) refl
+    where
+      goR : ∀ w (v : IEndView w) → whnf k σ r′ ≡ w
+        → Maybe ((σ , Δ ⊢ tsquash x₁ y₁ r₁ ≈ᵇ bdryTsquash x′ y′ r′ w v)
+               × Frag (bdryTsquash x′ y′ r′ w v))
+      goR .(ok i0) iev-i0 wheq =
+        just (≈ᵇ-trans (≈ᵇ-tsquash Dx Dy (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-tsquash0))
+             , Fx′)
+      goR .(ok i1) iev-i1 wheq =
+        just (≈ᵇ-trans (≈ᵇ-tsquash Dx Dy (≈ᵇ-trans Dr (≈ᵇ-conv (whnf-≈ k σ fs Fr′ wheq))))
+                       (≈ᵇ-conv (⟶→≈ ι-tsquash1))
+             , Fy′)
+      goR w (iev-no .w) _ =
+        just (≈ᵇ-tsquash Dx Dy Dr , f-tsquash Fx′ Fy′ Fr′)
+  bdryTsquash-sound _ _ _ (just _) (just _) nothing  = nothing
+  bdryTsquash-sound _ _ _ (just _) nothing  _        = nothing
+  bdryTsquash-sound _ _ _ nothing  _        _        = nothing
+
+  trec-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
+      (A B h f e : Tm n) {T u}
+    → Frag B
+    → infer′ k σ rs Γ (trec A B h f e) m hd ≡ ok (T , u)
+    → (∀ {uA} → check k σ rs Γ spec A typ ≡ ok uA → ArgChk {σ} Γ spec A typ uA)
+    → (∀ {uB} → check k σ rs Γ spec B typ ≡ ok uB → ArgChk {σ} Γ spec B typ uB)
+    → (∀ {hu} → check k σ rs Γ m h (isPropTy B) ≡ ok hu → ArgChk {σ} Γ m h (isPropTy B) hu)
+    → (∀ {fu} → check k σ rs Γ m f (pi affine A (wk B)) ≡ ok fu → ArgChk {σ} Γ m f (pi affine A (wk B)) fu)
+    → (∀ {eu} → check k σ rs Γ m e (trunc A) ≡ ok eu → ArgChk {σ} Γ m e (trunc A) eu)
+    → CubAns {σ} Γ m (trec A B h f e) T u
+  trec-infer k σ rs {Γ} m hd A B h f e FB eq ihA ihB ihh ihf ihe with bview (eqMode m run)
+  ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
+  ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
+  ...   | hu , eq-ABh , eq₁ with peel eq-ABh
+  ...     | uB , eq-AB , heq with peel eq-AB
+  ...       | uA , Aeq , Beq with peel eq₁
+  ...         | fu , feq , eq₂ with peel eq₂
+  ...           | eu , eeq , eq₃ with peel eq₃
+  ...             | hfu , chfu , eq₄ with peel eq₄
+  ...               | uses , cuses , eq₅ with ihA Aeq | ihB Beq | ihh heq | ihf feq | ihe eeq
+  ...                 | arg-ok DA | arg-ok DB | arg-ok Dh | arg-ok Df | arg-ok De =
+                        castAns (ok-inj eq₅)
+                          (cub-yes FB (⇒-trec nr DA DB Dh Df De chfu cuses))
+  ...                 | arg-ok _ | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad = cub-no
+  ...                 | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad  | _       = cub-no
+  ...                 | arg-ok _ | arg-ok _ | arg-bad  | _        | _       = cub-no
+  ...                 | arg-ok _ | arg-bad  | _        | _        | _       = cub-no
+  ...                 | arg-bad  | _        | _        | _        | _       = cub-no

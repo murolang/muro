@@ -1589,10 +1589,19 @@ defmodule Muro.Emit.FoldFast do
     end
   end
 
+  # Host Nat values are integers, not `:zero` / `{:suc, _}` tuples.
+  # Decline `:nat` matches here (both tagged and untagged 3-tuple IR)
+  # so `Muro.Emit` emits integer matching with predecessor subtraction.
+  defp ex({:match, _scrut, :nat, _arms}, _env, _names), do: :no
+
   defp ex({:match, scrut, arms}, env, names) when is_list(arms) do
-    with {:ok, s} <- ex(scrut, env, names),
-         {:ok, rows} <- arm_rows(arms, env, names) do
-      {:ok, "case #{s} do #{rows} end"}
+    if nat_arms?(arms) do
+      :no
+    else
+      with {:ok, s} <- ex(scrut, env, names),
+           {:ok, rows} <- arm_rows(arms, env, names) do
+        {:ok, "case #{paren_case(s)} do #{rows} end"}
+      end
     end
   end
 
@@ -1600,6 +1609,13 @@ defmodule Muro.Emit.FoldFast do
     do: ex({:match, scrut, arms}, env, names)
 
   defp ex(_, _, _), do: :no
+
+  defp nat_arms?([{:arm, "zero", [], _}, {:arm, "suc", [_], _}]), do: true
+  defp nat_arms?([{:arm, "suc", [_], _}, {:arm, "zero", [], _}]), do: true
+  defp nat_arms?(_), do: false
+
+  defp paren_case("case " <> _ = s), do: "(#{s})"
+  defp paren_case(s), do: s
 
   defp exs(args, env, names) do
     Enum.reduce_while(args, {:ok, []}, fn a, {:ok, acc} ->

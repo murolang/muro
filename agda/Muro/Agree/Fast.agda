@@ -37,7 +37,7 @@ open import Muro.Check
         ; edge; edgeOf; reaches; compGo; component; posOf; argPositions
         ; sharedArgs; zeroPos; defRec; allOk; findPos; mutual?; pickPos
         ; checkAt; retryBody; refuseShared; checkBodyAt; checkBody
-        ; runDecl; checkTy; emptyRec; check; checkNu; checkDatas
+        ; runDecl; checkTy; emptyRec; check′; checkNu; checkDatas
         ; checkDef; checkDefs; checkSig; noDescent )
 open import Muro.Productive.Reach as Reach
   using ( true≢false; ≡ᵇ-≡; ≡ᵇ-refl; ≡ᵇ-sym
@@ -557,7 +557,7 @@ allOkWith : ℕ → Sig → List ℕ → List ℕ → List ℕ → Bool
 allOkWith _ _ _   []       _  = true
 allOkWith k σ blk (i ∷ is) ps with lookupDef σ i
 ... | fail _ = false
-... | ok d with check k σ (defRecWith blk i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
+... | ok d with check′ k σ (defRecWith blk i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
 ... | ok _   = allOkWith k σ blk is ps
 ... | fail _ = false
 
@@ -579,7 +579,7 @@ pickPosWith k σ blk d =
 
 checkAtWith : ℕ → Sig → List ℕ → ℕ → Def → List ℕ → Result (UseVec 0)
 checkAtWith k σ blk i d ps =
-  check k σ (defRecWith blk i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
+  check′ k σ (defRecWith blk i ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
 
 retryBodyWith : ℕ → Sig → List ℕ → ℕ → Def → String → List (List ℕ) → Result (UseVec 0)
 retryBodyWith _ _ _   _ _ msg []         = fail msg
@@ -648,7 +648,7 @@ allOkWith-≡ k σ blk (j ∷ js) ps h with lookupDef σ j
 ... | fail _ = refl
 ... | ok d
   rewrite defRecWith-≡ σ blk j ps (h j (elem-head j js))
-  with check k σ (defRec σ j ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
+  with check′ k σ (defRec σ j ps) Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d)
 ... | fail _ = refl
 ... | ok _   = allOkWith-≡ k σ blk js ps (λ m em → h m (elem-tail {j = m} {x = j} {xs = js} em))
 

@@ -215,6 +215,8 @@ defmodule Muro.IR.Anf do
     k.({:lam, x2, lay, g, body2}, env.chk, st)
   end
 
+  defp norm({:gfold2, _} = t, env, st, k), do: k.(t, env.chk, st)
+
   defp norm(t, env, st, k) do
     cond do
       atom?(t) ->
@@ -352,6 +354,7 @@ defmodule Muro.IR.Anf do
   defp binders({:match, s, _lay, arms}) when is_list(arms),
     do: binders(s) ++ arm_binders(arms)
 
+  defp binders({:gfold2, _}), do: []
   defp binders(t), do: Enum.flat_map(operands(t), &binders/1)
 
   defp arm_binders(arms),
@@ -377,6 +380,7 @@ defmodule Muro.IR.Anf do
   defp tail_bad(t), do: comp_bad(t)
 
   defp comp_bad(:abort), do: []
+  defp comp_bad({:gfold2, _}), do: []
 
   defp comp_bad({:lam, x, _lay, _g, body}) when is_binary(x), do: tail_bad(body)
 

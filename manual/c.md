@@ -21,7 +21,7 @@ muro emit path.muro --backend c --prefix admit_
 To manage generated C files in a C or C++ project, add `muro.toml` at the project root and run `muro gen`:
 
 ```toml
-muro = "0.29.25"
+muro = "0.29.33"
 backend = "c"
 
 [[modules]]
@@ -37,7 +37,7 @@ Run `muro gen --check` in CI to verify the generated files stay in sync with the
 
 A `run` stream is a struct: the seed, an environment for values the step closes over, and a function pointer for the step. `unfold n (λ k → (k, suc k))` is `muro__stream_new` of `n` and that step. `uncons` calls the step and returns the head together with a new struct for the tail. The original seed stays in place, as `Enum.take` plus `Stream.drop` does on the Elixir backend. `examples/zeros.muro` and `examples/nats.muro` are the drivers. `Always` and `~` are evidence, so they are omitted. A lambda applied on the spot is a local: the argument is evaluated once and the body uses it. An unapplied lambda, and a call of a local function, are refused (`c:lambda: run <name>`).
 
-A run of `U8`, `U32`, `U64`, or `I64` is passed by value on C, Rust, and Zig. Signed wrapping on C is unsigned arithmetic, cast back. A shift at or past the width is not a host shift. Division by zero, and signed division of the minimum by −1, are not evaluated. `Tensor`, `addt`, and `packI` are refused (`c:machine: run <name>`) and still emit on the Elixir backend. An F32 operator follows the table in [Machine numbers](machine.md#f32-and-tensor). Elixir omits it in the comment `# c:machine in <def> (<op>)`. C refuses an uncarried operator run with `c:machine in <def> (<op>)`. A parameter of type `F32`, with no operator, stays `c:machine: run <name>` on C, Rust, Zig, and assembly. A raw `ν`, `Always`, or `~` inside a `run` is refused (`c:stream: run <name>`). Evidence that mentions a string is omitted, the same way other evidence is. Elixir still emits a string as a binary, and JavaScript emits `{ string: "…" }`.
+A run of `U8`, `U32`, `U64`, or `I64` is passed by value on C, Rust, and Zig. Signed wrapping on C is unsigned arithmetic, cast back. A shift at or past the width is not a host shift. Division by zero, and signed division of the minimum by −1, are not evaluated. `Tensor`, `addt`, and `packI` are refused (`c:machine: run <name>`) and still emit on the Elixir backend. A `gfold2` run from `std:gpu.muro` lowers to nested `for` loops over `Vec *` in `j = 0..n - 1` order using standalone C11 `float` bit helpers matching `Muro.F32` (with no `<math.h>` or `-lm` dependency). Every other F32 operator follows the table in [Machine numbers](machine.md#f32-and-tensor): Elixir omits it in the comment `# c:machine in <def> (<op>)`, and C refuses an uncarried operator run with `c:machine in <def> (<op>)`. A parameter of type `F32`, with no operator, stays `c:machine: run <name>` on C, Rust, Zig, and assembly. A raw `ν`, `Always`, or `~` inside a `run` is refused (`c:stream: run <name>`). Evidence that mentions a string is omitted, the same way other evidence is. Elixir still emits a string as a binary, and JavaScript emits `{ string: "…" }`.
 
 `Bytes` and `Slice` are one C type, passed and returned by value:
 
