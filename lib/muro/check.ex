@@ -366,6 +366,8 @@ defmodule Muro.Check do
 
   defp shown(rs, gamma, t), do: Print.term(t, names_of(rs, gamma))
 
+  defp clear_next(rs), do: %{rs | next_arg: nil}
+
   defp ext_rec(rs, new_small, new_ok) do
     %{
       rs
@@ -3433,7 +3435,7 @@ defmodule Muro.Check do
   defp seed_walk(k, book, block, gamma, mode, {:mdata, e, p, bs}) do
     with :ok <- seed_walk(k, book, block, gamma, mode, e),
          :ok <- seed_walk(k, book, block, mdata_gamma(k, book, gamma, mode, e), mode, p),
-         do: seed_walk_list(k, book, block, gamma, mode, Enum.map(bs, fn {_, _, b} -> b end))
+         do: seed_data_arms(k, book, block, gamma, mode, e, bs)
   end
 
   defp seed_walk(k, book, block, gamma, mode, {:mwbool, e, p, bs}) do
@@ -3471,6 +3473,35 @@ defmodule Muro.Check do
   end
 
   defp seed_walk(_k, _book, _block, _gamma, _mode, _), do: :ok
+
+  defp seed_data_arms(k, book, block, gamma, mode, scrut, bs) do
+    rs = neutral_rec(gamma)
+
+    {d_opt, params} =
+      with {:ok, {et, _}} <- infer(k, book, rs, gamma, mode, scrut),
+           {:ok, {d, _dname, ps, _idxs}} <- view_data(k, book, et, names_of(rs, gamma)) do
+        {d, ps}
+      else
+        _ -> {nil, []}
+      end
+
+    Enum.reduce_while(bs, :ok, fn {cname, ar, body}, :ok ->
+      gamma1 =
+        with d when not is_nil(d) <- d_opt,
+             c when not is_nil(c) <- Enum.find(d.ctors, &(&1.name == cname)),
+             {:ok, rest} <- inst_params(k, book, c.type, params),
+             true <- pi_count(rest) == ar do
+          tel_gamma(gamma, rest)
+        else
+          _ -> ext_dummy(gamma, ar)
+        end
+
+      case seed_walk(k, book, block, gamma1, mode, body) do
+        :ok -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
+  end
 
   defp seed_word_arms(k, book, block, gamma, mode, scrut, bs, pay) do
     Enum.reduce_while(bs, :ok, fn
@@ -3612,11 +3643,18 @@ defmodule Muro.Check do
 
   defp check_nu(k, book, block, mode, ty, body) do
     with :ok <- members_run(book, block),
-         :ok <- seed_walk(k, book, block, [], mode, body),
-         {:ok, ty1} <- whnf(k, book, ty) do
+         :ok <- seed_walk(k, book, block, [], mode, body) do
+      check_nu_body(k, book, block, ty, body)
+    end
+  end
+
+  defp check_nu_body(0, _book, _block, _ty, _body), do: {:error, @out_of_fuel}
+
+  defp check_nu_body(k, book, block, ty, body) do
+    with {:ok, ty1} <- whnf(k, book, ty) do
       case {ty1, body} do
         {{:pi, _, _, _, b}, {:lam, _, _, _, t}} ->
-          check_nu(k - 1, book, block, mode, b, t)
+          check_nu_body(k - 1, book, block, b, t)
 
         {_ty1, {:unf, _, f}} ->
           with {:ok, f1} <- whnf(k, book, f), do: go_unfold(f1, block)
@@ -3970,7 +4008,7 @@ defmodule Muro.Check do
                  else: :ok
                ),
              {:ok, {b, [u0 | us]}} <-
-               infer(k, book, push_name(lam_rec(rs), x), ext(gamma, q, a), m, t1),
+               infer(k, book, push_name(ext_rec(rs, false, false), x), ext(gamma, q, a), m, t1),
              :ok <- not_ivl(k, book, b),
              :ok <- check_bound(m, q, u0) do
           {:ok, {{:pi, q, a, x, b}, us}}
@@ -4815,7 +4853,10 @@ defmodule Muro.Check do
     end
   end
 
-  defp check(k, book, rs, gamma, mode, e, a) do
+  defp check(k, book, rs, gamma, mode, e, a),
+    do: check_at_rec(k, book, clear_next(rs), gamma, mode, e, a)
+
+  defp check_at_rec(k, book, rs, gamma, mode, e, a) do
     case e do
       {:hole, loc} ->
         {:error, Print.hole_message(loc, gamma, names_of(rs, gamma), a)}
@@ -4834,7 +4875,7 @@ defmodule Muro.Check do
                    ),
                  :ok <- not_ivl(k, book, b),
                  {:ok, [u0 | us]} <-
-                   check(
+                   check_at_rec(
                      k,
                      book,
                      push_name(lam_rec(rs), x),
@@ -6922,7 +6963,7 @@ defmodule Muro.Check do
     Enum.all?(block_members(book, block), fn d ->
       match?(
         {:ok, _},
-        check(k, book, def_rec(d.name, poss, block, order), [], d.mode, d.body, d.type)
+        check_at_rec(k, book, def_rec(d.name, poss, block, order), [], d.mode, d.body, d.type)
       )
     end)
   end
@@ -6979,7 +7020,9 @@ defmodule Muro.Check do
         shared
       end
 
-    at = fn poss -> check(k, book, def_rec(name, poss, block, order), [], mode, body, ty) end
+    at = fn poss ->
+      check_at_rec(k, book, def_rec(name, poss, block, order), [], mode, body, ty)
+    end
 
     cond do
       rec_mode?(mode) and mutual_block?(block) and shared != [] and positions == [] ->
@@ -8708,17 +8751,18 @@ defmodule Muro.Check do
 
   defp check_tel_pos(0, _book, _dname, _np, _ni, _t), do: {:error, @out_of_fuel}
 
+  defp check_tel_pos(k, book, dname, np, ni, {:pi, _, a, _, b}) do
+    if field_pos?(k, book, dname, a) do
+      check_tel_pos(k - 1, book, dname, np, ni, b)
+    else
+      {:error, "constructor is not strictly positive"}
+    end
+  end
+
   defp check_tel_pos(k, book, dname, np, ni, t) do
     case whnf(k, book, t) do
       {:error, e} ->
         {:error, e}
-
-      {:ok, {:pi, _, a, _, b}} ->
-        if field_pos?(k, book, dname, a) do
-          check_tel_pos(k - 1, book, dname, np, ni, b)
-        else
-          {:error, "constructor is not strictly positive"}
-        end
 
       {:ok, t1} ->
         {_h, args} = apps(t1)
