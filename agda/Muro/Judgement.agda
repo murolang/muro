@@ -509,7 +509,7 @@ data _,_⊢[_]_kan⊣_ σ Γ where
     → σ , ext Γ q B ⊢[ m ] C kan⊣ (bC ∷ uC)
     → coePiUse m q bC ≡ ok bC′
     → checkBound m q bC′ ≡ ok tt
-    → combine m uB uC ≡ ok u
+    → combine m (coePiDomUses q uB) uC ≡ ok u
     → σ , Γ ⊢[ m ] pi q B C kan⊣ u
   kan⊢-pathP : ∀ {m B a0 a1 bB uB u0 u1 u}
     → σ , ext Γ reuse ivl ⊢[ m ] B kan⊣ (bB ∷ uB)

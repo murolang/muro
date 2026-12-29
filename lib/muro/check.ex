@@ -5436,7 +5436,7 @@ defmodule Muro.Check do
            {:ok, [bc | uc]} <- check_kan(k, book, rs_x, gamma_x, m, c),
            {:ok, bc_tot} <- coe_pi_use(m, kq, bc),
            :ok <- check_bound(m, kq, bc_tot),
-           do: combine(m, ub, uc)
+           do: combine(m, coe_pi_dom_uses(kq, ub), uc)
     end
   end
 
@@ -5465,6 +5465,14 @@ defmodule Muro.Check do
   defp coe_pi_use(:spec, _kq, _bc), do: {:ok, :u0}
   defp coe_pi_use(_m, :reuse, bc), do: add_use(:uw, bc)
   defp coe_pi_use(_m, _kq, bc), do: add_use(:u1, bc)
+
+  # When coercing across Π (+x : B) → C, coePi passes `coe s r B x` to a
+  # reusable parameter of f and substitutes `coeFillDom s B` for uses of x
+  # in C. Scaling domain uses by scale_omega mirrors Muro.Env.coePiDomUses
+  # (matching reuse_arg_uses on non-Data domains and leaving all-zero Data
+  # domain vectors unchanged).
+  defp coe_pi_dom_uses(:reuse, ub), do: scale_omega(ub)
+  defp coe_pi_dom_uses(_kq, ub), do: ub
 
   defp conv_or_bdry(k, book, names, u1, u2_fn, v) do
     case conv(k, book, names, u1, v) do

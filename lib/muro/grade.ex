@@ -395,7 +395,7 @@ defmodule Muro.Grade do
          {:ok, uc_raw} <- walk_kan([kan_pi_grade(q) | gamma], c),
          {spent, uc} = pop(uc_raw),
          :ok <- constrain_kan_pi(q, spent) do
-      {:ok, add(ub, uc)}
+      {:ok, add(scale_kan_pi_dom(q, spent, ub), uc)}
     end
   end
 
@@ -411,10 +411,7 @@ defmodule Muro.Grade do
   defp walk_kan(gamma, {:trunc, b}), do: walk_kan(gamma, b)
   defp walk_kan(_gamma, _other), do: {:ok, %{}}
 
-  defp kan_pi_grade({:grade, c, _t} = q) do
-    if grade_upper(c) == :w, do: {:grade, :w, :w}, else: q
-  end
-
+  defp kan_pi_grade({:grade, _, _} = q), do: q
   defp kan_pi_grade(:reuse), do: :reuse
   defp kan_pi_grade(:linear), do: :linear
   defp kan_pi_grade(_q), do: :absent
@@ -430,6 +427,39 @@ defmodule Muro.Grade do
   end
 
   defp constrain_kan_pi(_q, _spent), do: :ok
+
+  # When coercing across Π (q x : B) → C, a reusable binder (`kernel_qty(q) == :reuse`,
+  # including `+`, `(ω, _)`, `([lo, ω], _)`, and finite grades with upper bound >= 2)
+  # passes the closure `coe s r B x` to `f` and substitutes `coeFillDom s B` for
+  # computational uses of `x` in `C`. Scaling non-zero domain uses to `:w` mirrors
+  # `Muro.Check.coe_pi_dom_uses/2`, closing both upper-bound duplication and
+  # lower-bound drops on finite reusable outer variables while leaving `Data`
+  # domains (`ub == %{}`) and unbounded outer grades unaffected. For non-reusable `q`,
+  # multiplying by `1 + comp` accounts for `arg` plus any `coeFillDom` copies.
+  defp scale_kan_pi_dom(_q, _spent, ub) when map_size(ub) == 0, do: ub
+
+  defp scale_kan_pi_dom(q, {comp, _typ}, ub) do
+    factor =
+      if kernel_qty(q) == :reuse do
+        :w
+      else
+        add_count(1, comp)
+      end
+
+    scale_comp(ub, factor)
+  end
+
+  defp scale_comp(uses, 1), do: uses
+
+  defp scale_comp(uses, factor) do
+    Map.new(uses, fn {i, {c, t}} -> {i, {mul_count(factor, c), t}} end)
+  end
+
+  defp mul_count(0, _), do: 0
+  defp mul_count(_, 0), do: 0
+  defp mul_count(:w, _), do: :w
+  defp mul_count(_, :w), do: :w
+  defp mul_count(a, b), do: a * b
 
   defp grade_upper(:w), do: :w
   defp grade_upper({:iv, _lo, hi}), do: hi
