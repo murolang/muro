@@ -3552,25 +3552,28 @@ defmodule Muro.Emit.Cobol do
           _ ->
             member_set = MapSet.new(members)
 
-            {step_exit, step_peak, live_bytes} =
-              Enum.reduce(members, {0, 0, 0}, fn m, {se, sp, lb} ->
+            {step_exit, step_peak, live_bytes, loop_alloc?} =
+              Enum.reduce(members, {0, 0, 0, false}, fn m, {se, sp, lb, la} ->
                 fun = Map.fetch!(known, m)
 
                 {ex, pk} =
                   term_arena_bounds(fun.body, true, member_set, bacc, comp_set, known, schema)
 
+                {_rt, mla} =
+                  term_loop_alloc(fun.body, true, member_set, bacc, comp_set, known, schema)
+
                 mlive = count_slice_leaves_params(fun.params, schema) * @cap
-                {max(se, ex), max(sp, pk), max(lb, mlive)}
+                {max(se, ex), max(sp, pk), max(lb, mlive), la or mla}
               end)
 
-            need_gc = step_peak > 0
+            need_gc = loop_alloc?
 
             {gc_thresh, scc_exit, scc_peak} =
               if need_gc do
                 thresh = min(@max_arena_cap, live_bytes + @gc_slack)
                 {thresh, cap_bytes(thresh + step_exit), cap_bytes(thresh + step_peak)}
               else
-                {0, 0, 0}
+                {0, step_exit, step_peak}
               end
 
             info = %{need_gc: need_gc, gc_thresh: gc_thresh, live_bytes: live_bytes}
@@ -3745,6 +3748,90 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp term_arena_bounds(_, _tail?, _scc_set, _bacc, _comp_set, _known, _schema), do: {0, 0}
+
+  # Returns `{reaches_tail?, loop_alloc?}`: whether `tm` can reach a tail call
+  # into `scc_set`, and whether any path reaching such a tail call may allocate
+  # in `MK-ARENA`. Allocations that occur strictly on loop-exit paths execute at
+  # most once per loop entry and do not require TCO arena compaction.
+  defp term_loop_alloc(
+         {:let, _n, :erased, _g, _v, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    term_loop_alloc(body, tail?, scc_set, bacc, comp_set, known, schema)
+  end
+
+  defp term_loop_alloc(
+         {:let, _n, _lay, _g, val, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    {_vx, vp} = term_arena_bounds(val, false, scc_set, bacc, comp_set, known, schema)
+    {rt?, la?} = term_loop_alloc(body, tail?, scc_set, bacc, comp_set, known, schema)
+    {rt?, la? or (vp > 0 and rt?)}
+  end
+
+  defp term_loop_alloc(
+         {:letp, _a, _b, scrut, body},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    {_sx, sp} = term_arena_bounds(scrut, false, scc_set, bacc, comp_set, known, schema)
+    {rt?, la?} = term_loop_alloc(body, tail?, scc_set, bacc, comp_set, known, schema)
+    {rt?, la? or (sp > 0 and rt?)}
+  end
+
+  defp term_loop_alloc(
+         {:match, {:wrd, _k, :none, []}, arms},
+         tail?,
+         scc_set,
+         bacc,
+         comp_set,
+         known,
+         schema
+       ) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == "wnone" end) do
+      {:arm, _, _, body} -> term_loop_alloc(body, tail?, scc_set, bacc, comp_set, known, schema)
+      nil -> {false, false}
+    end
+  end
+
+  defp term_loop_alloc({:match, scrut, arms}, tail?, scc_set, bacc, comp_set, known, schema) do
+    {_sx, sp} = term_arena_bounds(scrut, false, scc_set, bacc, comp_set, known, schema)
+
+    {any_rt?, any_la?} =
+      Enum.reduce(arms, {false, false}, fn {:arm, _ctor, _binders, body}, {rt, la} ->
+        {brt, bla} = term_loop_alloc(body, tail?, scc_set, bacc, comp_set, known, schema)
+        {rt or brt, la or bla}
+      end)
+
+    {any_rt?, any_la? or (sp > 0 and any_rt?)}
+  end
+
+  defp term_loop_alloc({:call, name, args}, true, scc_set, bacc, comp_set, known, schema)
+       when is_binary(name) do
+    if MapSet.member?(scc_set, name) do
+      {_ax, ap} = seq_arena_bounds(args, false, scc_set, bacc, comp_set, known, schema)
+      {true, ap > 0}
+    else
+      {false, false}
+    end
+  end
+
+  defp term_loop_alloc(_tm, _tail?, _scc_set, _bacc, _comp_set, _known, _schema),
+    do: {false, false}
 
   defp fun_uses_views?(fun, schema) do
     Enum.any?(fun.params, &has_view_lay?(Muro.IR.param_lay(&1), schema)) or

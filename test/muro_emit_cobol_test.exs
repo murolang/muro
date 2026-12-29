@@ -1147,6 +1147,80 @@ defmodule Muro.Emit.CobolTest do
     end
   end
 
+  test "TCO loops omit arena GC compaction when only exit paths allocate" do
+    src = """
+    def exitOnly : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"done:" a
+          | suc k => exitOnly k a
+
+    def evenExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"even:" a
+          | suc k => oddExit k a
+
+    def oddExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"odd:" a
+          | suc k => evenExit k a
+
+    def mutExit : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) → evenExit n a
+
+    def innerExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"[" (bytesCat a b"]")
+          | suc k => innerExit k a
+
+    def outerCallsInner : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              let (r, _) = (innerExit (suc 0) a, toU8 0) in
+              match (eqi (bytesLen r) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => outerCallsInner k a
+
+    def loopLetAlloc : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              (λ (tmp : Bytes) →
+                match (eqi (bytesLen tmp) (toU64 0)) motive (λ _ → U64)
+                  | wtrue => toU64 0
+                  | wfalse => loopLetAlloc k a) (bytesCat a b"!")
+    """
+
+    dir = tmp()
+    path = write!(dir, "tco_exit_gc.muro", src)
+    assert {:ok, cob} = render(path)
+
+    exit_only = program_body(cob, "EXITONLY")
+    assert exit_only =~ "MK-ARENA"
+    refute exit_only =~ "MK-GC-BUF"
+    refute exit_only =~ "MK-M0"
+    refute exit_only =~ "MK-ARENA-POS >"
+
+    mut_exit = program_body(cob, "MUTEXIT")
+    assert mut_exit =~ "MK-ARENA"
+    refute mut_exit =~ "MK-GC-BUF"
+    refute mut_exit =~ "MK-ARENA-POS >"
+
+    outer = program_body(cob, "OUTERCALLSINNER")
+    assert outer =~ "MK-GC-BUF"
+    assert outer =~ "MK-ARENA-POS >"
+
+    loop_let = program_body(cob, "LOOPLETALLOC")
+    assert loop_let =~ "MK-GC-BUF"
+    assert loop_let =~ "MK-ARENA-POS >"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)

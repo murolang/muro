@@ -2608,6 +2608,108 @@ defmodule Muro.Emit.CobolLiveTest do
     end
   end
 
+  @tag skip: @cobc_skip
+  test "TCO loops with exit-only allocations skip GC while loop-path allocations still compact" do
+    src = """
+    def exitOnly : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"done:" a
+          | suc k => exitOnly k a
+
+    def exitOnlyLen : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) → bytesLen (exitOnly n a)
+
+    def evenExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"even:" a
+          | suc k => oddExit k a
+
+    def oddExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"odd:" a
+          | suc k => evenExit k a
+
+    def mutExitLen : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) → bytesLen (evenExit n a)
+
+    def innerExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"[" (bytesCat a b"]")
+          | suc k => innerExit k a
+
+    def outerStress : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              let (r, _) = (innerExit (suc 0) a, toU8 0) in
+              match (eqi (bytesLen r) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => outerStress k a
+
+    def scrutAlloc : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              match (eqi (bytesLen (bytesCat a b"!")) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => scrutAlloc k a
+    """
+
+    calls = [
+      {"exitOnlyLen", [{:nat, "0"}, {:slice, "abc"}], :u64},
+      {"exitOnlyLen", [{:nat, "50"}, {:slice, "abc"}], :u64},
+      {"mutExitLen", [{:nat, "0"}, {:slice, "xy"}], :u64},
+      {"mutExitLen", [{:nat, "7"}, {:slice, "xy"}], :u64},
+      {"mutExitLen", [{:nat, "8"}, {:slice, "xy"}], :u64},
+      {"outerStress", [{:nat, "10"}, {:slice, "hello"}], :u64},
+      {"scrutAlloc", [{:nat, "10"}, {:slice, "hello"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Drive 5000 iterations of outerStress and scrutAlloc on a 64-byte slice
+    # (~320 KB allocated, well past the 65536-byte arena) to confirm GC still compacts.
+    stress_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 5000.
+    01 REQ.
+       03 REQ-L USAGE BINARY-LONG UNSIGNED VALUE 64.
+       03 REQ-B PIC X(4096) VALUE ALL "x".
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    PROCEDURE DIVISION.
+        CALL "OUTERSTRESS" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "OUTER=" FUNCTION TRIM(Z)
+        CALL "SCRUTALLOC" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "SCRUT=" FUNCTION TRIM(Z)
+        CALL "EXITONLYLEN" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "EXIT=" FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    out = compile_run(dir, cob, stress_drv, ["-O2"])
+    assert String.split(out, "\n", trim: true) == ["OUTER=64", "SCRUT=64", "EXIT=69"]
+
+    out_dbg = compile_run(dir, cob, stress_drv, ["-debug"])
+    assert String.split(out_dbg, "\n", trim: true) == ["OUTER=64", "SCRUT=64", "EXIT=69"]
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
