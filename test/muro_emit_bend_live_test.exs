@@ -122,6 +122,8 @@ defmodule Muro.EmitBendLiveTest do
     "examples/release-plan.muro" => "bend: choreography in plan",
     "examples/release-rollout.muro" => "bend: choreography in plan",
     "examples/request-line.muro" => "bend: unsupported bytes in method",
+    "examples/rl_grid.muro" => "bend: session in device",
+    "examples/rl_grid_policy.muro" => "bend: session in device",
     "examples/seated.muro" => "bend: session in ping",
     "examples/session-calls.muro" => "bend: session in ack",
     "examples/sort.muro" => "bend: recursion in insert is not structural",
