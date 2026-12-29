@@ -931,6 +931,191 @@ defmodule Muro.Emit.CobolTest do
     assert ids == Enum.uniq(ids)
   end
 
+  test "bin_cat_parts copies literals directly with constant length in arena and recursive buffers" do
+    src = """
+    def innerCat : run Π (+ a : Bytes) → U64 :=
+      λ (+ a : Bytes) →
+        bytesLen (bytesCat b"head:" (bytesCat a b":tail"))
+
+    def recCat : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => a
+          | suc k => bytesCat b"[" (bytesCat (recCat k a) b"]")
+    """
+
+    dir = tmp()
+    path = write!(dir, "cat_lits.muro", src)
+    assert {:ok, cob} = render(path)
+
+    inner = program_body(cob, "INNERCAT")
+    assert inner =~ "MOVE MK-L1 TO MK-ARENA(MK-ARENA-POS:5)"
+    assert inner =~ "ADD 5 TO MK-ARENA-POS"
+    assert inner =~ "MOVE MK-L2 TO MK-ARENA(MK-ARENA-POS:5)"
+    refute inner =~ "ADDRESS OF MK-L"
+
+    rec =
+      cob
+      |> String.split("PROGRAM-ID. ")
+      |> Enum.find("", &String.starts_with?(&1, "RECCAT "))
+
+    assert rec =~ "MOVE MK-L1 TO RET-B(1:1)"
+    assert rec =~ "MOVE MK-L2 TO RET-B(MK-J:1)"
+  end
+
+  test "delimiter scans unroll 4 bytes at a time before the 1-byte tail" do
+    src = """
+    def litScan : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (sliceUntil s (toU8 44))
+
+    def dynScan : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceUntil s d)
+    """
+
+    dir = tmp()
+    path = write!(dir, "unroll_scan.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["LITSCAN", "DYNSCAN"] do
+      body = program_body(cob, id)
+      assert body =~ "IF A1-L >= 4"
+      assert body =~ "SUBTRACT 3 FROM MK-J"
+      assert body =~ "PERFORM UNTIL MK-I >= MK-J"
+      assert body =~ "MK-VA(MK-I + 3:1)"
+      assert body =~ "ADD 4 TO MK-I"
+      assert body =~ "PERFORM UNTIL MK-I >= MK-E"
+    end
+  end
+
+  test "top-level exported concatenations write directly into return buffers with alias guards" do
+    full4096 = String.duplicate("Z", 4096)
+
+    src = """
+    def noSliceParam : run Π (flag : U8) → Bytes :=
+      λ (flag : U8) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"ok:" b"done"
+          | wfalse => b"err"
+
+    def withParam : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"pre:" (bytesCat s b":post")
+
+    def fullPlusDyn : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"#{full4096}" s
+
+    def helper : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => s
+          | suc k => helper k s
+
+    def packedTop : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) →
+        match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => b"empty"
+          | wfalse => bytesCat b"top:" (bytesCat (helper (suc 0) s) b"!")
+    """
+
+    dir = tmp()
+    path = write!(dir, "direct_ret.muro", src)
+    assert {:ok, cob} = render(path)
+
+    no_param = program_body(cob, "NOSLICEPARAM")
+    assert no_param =~ "MOVE MK-L1 TO RET-B(1:3)"
+    assert no_param =~ "MOVE MK-L2 TO RET-B(4:4)"
+    refute no_param =~ "MK-RET-P"
+    refute no_param =~ "MOVE MK-VA(R0-O:R0-L) TO RET-B"
+
+    with_param = program_body(cob, "WITHPARAM")
+    assert with_param =~ "SET MK-RET-P TO ADDRESS OF RET-B"
+    assert with_param =~ "A1-PR = MK-RET-PR"
+    assert with_param =~ "MOVE MK-L1 TO RET-B(1:4)"
+    assert with_param =~ "MOVE MK-L2 TO RET-B(MK-J:5)"
+    refute with_param =~ "MOVE MK-VA(R0-O:R0-L) TO RET-B"
+
+    full = program_body(cob, "FULLPLUSDYN")
+    assert full =~ "MOVE MK-L1 TO RET-B(1:4096)"
+    refute full =~ "RET-B(4097:"
+
+    packed = program_body(cob, "PACKEDTOP")
+    assert packed =~ "SET MK-RET-P TO ADDRESS OF S2V1-B"
+    assert packed =~ "MOVE MK-L2 TO S2V1-B(1:4)"
+    refute packed =~ "MOVE MK-VA(F1-R-O:F1-R-L) TO S2V1-B"
+  end
+
+  test "comp_bsub and U64 add/sub avoid u64-to-u32 MOVE using MK-U-LO and MK-U-HI" do
+    src = """
+    def subS : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        sliceLen (slice s off len)
+
+    def add64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → addi a b
+
+    def sub64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → subi a b
+    """
+
+    dir = tmp()
+    path = write!(dir, "no_cob_move.muro", src)
+    assert {:ok, cob} = render(path)
+
+    sub_s = program_body(cob, "SUBS")
+    assert sub_s =~ "01 MK-U-R REDEFINES MK-U."
+    assert sub_s =~ "MOVE MK-U-LO TO MK-I"
+    assert sub_s =~ "ADD MK-U-HI TO MK-I"
+    refute sub_s =~ "MOVE P2 TO MK-I"
+    refute sub_s =~ "MOVE P3 TO T1-L"
+
+    add_p = program_body(cob, "ADD64")
+    assert add_p =~ "ADD MK-U-LO TO RET"
+    assert add_p =~ "ADD MK-U-HI TO RET"
+    refute add_p =~ "MOVE P2 TO MK-I"
+
+    sub_p = program_body(cob, "SUB64")
+    assert sub_p =~ "SUBTRACT MK-U-LO FROM RET"
+    assert sub_p =~ "SUBTRACT MK-U-HI FROM RET"
+    refute sub_p =~ "MOVE P2 TO MK-I"
+  end
+
+  test "U32 and U8 literal multiplies emit shift-add chains without MULTIPLY" do
+    src = """
+    def mul32R : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 10)
+    def mul32L : run Π (a : U32) → U32 := λ (a : U32) → muli (toU32 10) a
+    def mul32Pow2 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 8)
+    def mul8R : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 10)
+    def mul8Pow2 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 4)
+    """
+
+    dir = tmp()
+    path = write!(dir, "mul_lit.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["MUL32R", "MUL32L"] do
+      body = program_body(cob, id)
+      assert body =~ "MOVE MK-I TO MK-J"
+      assert body =~ "ADD MK-I TO MK-I"
+      assert body =~ "ADD MK-J TO MK-I"
+      refute body =~ "MULTIPLY "
+    end
+
+    pow32 = program_body(cob, "MUL32POW2")
+    assert pow32 =~ "ADD MK-I TO MK-I"
+    refute pow32 =~ "MOVE MK-I TO MK-J"
+    refute pow32 =~ "MULTIPLY "
+
+    m8 = program_body(cob, "MUL8R")
+    assert m8 =~ "MOVE MK-Q TO MK-W"
+    assert m8 =~ "ADD MK-Q TO MK-Q"
+    assert m8 =~ "ADD MK-W TO MK-Q"
+    refute m8 =~ "MULTIPLY "
+
+    pow8 = program_body(cob, "MUL8POW2")
+    assert pow8 =~ "ADD MK-Q TO MK-Q"
+    refute pow8 =~ "MOVE MK-Q TO MK-W"
+    refute pow8 =~ "MULTIPLY "
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
