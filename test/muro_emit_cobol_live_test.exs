@@ -2902,6 +2902,167 @@ defmodule Muro.Emit.CobolLiveTest do
     end
   end
 
+  @tag skip: @cobc_skip
+  test "direct GO TO tail calls, THRU exit returns, and guarded shared helpers match Muro.Run" do
+    src = """
+    def sharedWrap : run internal Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) →
+        bytesCat b"HTTP/1.1 " (bytesCat a (bytesCat b"\\r\\nLen: " (bytesCat b b"\\r\\n")))
+
+    def multiArm : run Π (+ code : U8) → Π (+ body : Bytes) → Bytes :=
+      λ (+ code : U8) → λ (+ body : Bytes) →
+        match (eqi code (toU8 1)) motive (λ _ → Bytes)
+          | wtrue => sharedWrap b"200" body
+          | wfalse =>
+              (match (eqi code (toU8 2)) motive (λ _ → Bytes)
+                | wtrue => sharedWrap b"201" body
+                | wfalse =>
+                    (match (eqi code (toU8 3)) motive (λ _ → Bytes)
+                      | wtrue => sharedWrap b"400" body
+                      | wfalse =>
+                          (match (eqi code (toU8 4)) motive (λ _ → Bytes)
+                            | wtrue => sharedWrap b"404" body
+                            | wfalse =>
+                                (match (eqi code (toU8 5)) motive (λ _ → Bytes)
+                                  | wtrue => sharedWrap b"406" body
+                                  | wfalse => sharedWrap b"418" body))))
+
+    def multiArmLen : run Π (code : U8) → Π (+ body : Bytes) → U64 :=
+      λ (code : U8) → λ (+ body : Bytes) → bytesLen (multiArm code body)
+
+    def leafLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => leafLoop k (addi acc (toU64 3))
+
+    def midLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => leafLoop (suc (suc 0)) acc
+          | suc k => midLoop k (addi acc (toU64 1))
+
+    def entryGoto : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → midLoop n (toU64 10)
+
+    def perfLeaf : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => perfLeaf k (addi acc (toU64 7))
+
+    def perfMid : run internal Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        let (x, _) = (sliceUntil s (toU8 44), sliceAfter s (toU8 44)) in
+        let (y, _) = (sliceUntil s (toU8 59), sliceAfter s (toU8 59)) in
+        perfLeaf n (addi (sliceLen x) (sliceLen y))
+
+    def perfCaller : run Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) → addi (perfMid n s) (perfMid (suc 0) s)
+
+    data BigRec : Type where
+      mkBig : Bytes → Bytes → Bytes → BigRec
+
+    def bigWrap : run internal Π (+ r : BigRec) → Bytes :=
+      λ (+ r : BigRec) →
+        match r motive (λ _ → Bytes)
+          | mkBig a b c => bytesCat a (bytesCat b":" (bytesCat b (bytesCat b":" c)))
+
+    def bigEntry : run Π (+ x : Bytes) → Π (+ y : Bytes) → Bytes :=
+      λ (+ x : Bytes) → λ (+ y : Bytes) →
+        match (eqi (bytesLen x) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => bigWrap (mkBig b"e1" y b"z")
+          | wfalse =>
+              (match (eqi (bytesLen x) (toU64 1)) motive (λ _ → Bytes)
+                | wtrue => bigWrap (mkBig x y b"1")
+                | wfalse =>
+                    (match (eqi (bytesLen x) (toU64 2)) motive (λ _ → Bytes)
+                      | wtrue => bigWrap (mkBig x y b"2")
+                      | wfalse =>
+                          (match (eqi (bytesLen x) (toU64 3)) motive (λ _ → Bytes)
+                            | wtrue => bigWrap (mkBig x y b"3")
+                            | wfalse =>
+                                (match (eqi (bytesLen x) (toU64 4)) motive (λ _ → Bytes)
+                                  | wtrue => bigWrap (mkBig x y b"4")
+                                  | wfalse => bigWrap (mkBig x y b"5")))))
+
+    def bigEntryLen : run Π (+ x : Bytes) → Π (+ y : Bytes) → U64 :=
+      λ (+ x : Bytes) → λ (+ y : Bytes) → bytesLen (bigEntry x y)
+    """
+
+    calls = [
+      {"multiArmLen", [{:u8, "1"}, {:slice, "ok"}], :u64},
+      {"multiArmLen", [{:u8, "4"}, {:slice, "missing"}], :u64},
+      {"multiArmLen", [{:u8, "9"}, {:slice, ""}], :u64},
+      {"entryGoto", [{:nat, "0"}], :u64},
+      {"entryGoto", [{:nat, "5"}], :u64},
+      {"perfCaller", [{:nat, "0"}, {:slice, "ab,cd;ef"}], :u64},
+      {"perfCaller", [{:nat, "4"}, {:slice, "ab,cd;ef"}], :u64},
+      {"bigEntryLen", [{:slice, ""}, {:slice, "yy"}], :u64},
+      {"bigEntryLen", [{:slice, "ab"}, {:slice, "cde"}], :u64},
+      {"bigEntryLen", [{:slice, "hello"}, {:slice, "world"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Also test aliased direct output through the guarded sharedWrap helper.
+    alias_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 CODEV USAGE BINARY-CHAR UNSIGNED.
+    01 BUF.
+       03 BUF-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF-B PIC X(4096).
+    01 Z PIC Z(9)9.
+    PROCEDURE DIVISION.
+        MOVE 2 TO CODEV
+        MOVE 4 TO BUF-L
+        MOVE "body" TO BUF-B(1:4)
+        CALL "MULTIARM" USING BY REFERENCE CODEV BUF BUF
+        MOVE BUF-L TO Z
+        DISPLAY "LEN=" FUNCTION TRIM(Z)
+        DISPLAY "HEAD=" BUF-B(1:12)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    for flags <- [["-O2"], ["-debug"]] do
+      out = compile_run(dir, cob, alias_drv, flags)
+      assert String.split(out, "\n", trim: true) == ["LEN=25", "HEAD=HTTP/1.1 201"]
+    end
+
+    # Also verify aliased by_ptr BigRec tail GO TO directly into caller buffer.
+    big_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 B1.
+       03 B1-L USAGE BINARY-LONG UNSIGNED VALUE 2.
+       03 B1-B PIC X(4096) VALUE "hi".
+    01 B2.
+       03 B2-L USAGE BINARY-LONG UNSIGNED VALUE 3.
+       03 B2-B PIC X(4096) VALUE "mid".
+    PROCEDURE DIVISION.
+        CALL "BIGENTRY" USING BY REFERENCE B1 B2 B1
+        DISPLAY "BIG=" B1-B(1:B1-L)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    for flags <- [["-O2"], ["-debug"]] do
+      out = compile_run(dir, cob, big_drv, flags)
+      assert String.split(out, "\n", trim: true) == ["BIG=hi:mid:2"]
+    end
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

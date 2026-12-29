@@ -36,6 +36,7 @@ defmodule Muro.Emit.Cobol do
   @inline_single_limit 240
   @inline_caller_cap 900
   @inline_tiny_limit 25
+  @inline_multi_budget 180
   @inline_rounds 4
   # A longer literal keeps the scanned loop. Header names sit under this.
   @eq_ci_unroll 48
@@ -824,7 +825,9 @@ defmodule Muro.Emit.Cobol do
 
         ok? =
           plain? and not ws_trim? and
-            (sz <= @inline_small_limit or (cnt == 1 and sz <= @inline_single_limit))
+            (sz <= @inline_tiny_limit or
+               (sz <= @inline_small_limit and cnt * sz <= @inline_multi_budget) or
+               (cnt == 1 and sz <= @inline_single_limit))
 
         {f.name, {ok?, sz}}
       end)
@@ -835,7 +838,7 @@ defmodule Muro.Emit.Cobol do
           {[f | acc], chg, ctr}
         else
           caller_sz = ir_size(f.body)
-          {body2, f_chg, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
+          {body2, f_chg, _csz, ctr} = inline_term(f.body, f.name, caller_sz, known, eligible, ctr)
           {body2, ctr} = if f_chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
           {[%{f | body: body2} | acc], chg or f_chg, ctr}
         end
@@ -893,10 +896,10 @@ defmodule Muro.Emit.Cobol do
             peers ->
               elig =
                 Map.new(funs, fn g ->
-                  {g.name, {MapSet.member?(peers, g.name), ir_size(g.body)}}
+                  {g.name, {MapSet.member?(peers, g.name), 0}}
                 end)
 
-              {body2, chg, ctr} = inline_term(f.body, f.name, 0, known, elig, ctr)
+              {body2, chg, _csz, ctr} = inline_term(f.body, f.name, 0, known, elig, ctr)
               {body2, ctr} = if chg, do: simplify_ir(body2, schema, ctr), else: {body2, ctr}
               {[%{f | body: body2} | acc], ctr}
           end
@@ -1063,31 +1066,32 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp inline_term({:let, name, lay, g, val, body}, self, csz, known, elig, ctr) do
-    {val2, c1, ctr} = inline_term(val, self, csz, known, elig, ctr)
-    {body2, c2, ctr} = inline_term(body, self, csz, known, elig, ctr)
-    {{:let, name, lay, g, val2, body2}, c1 or c2, ctr}
+    {val2, c1, csz, ctr} = inline_term(val, self, csz, known, elig, ctr)
+    {body2, c2, csz, ctr} = inline_term(body, self, csz, known, elig, ctr)
+    {{:let, name, lay, g, val2, body2}, c1 or c2, csz, ctr}
   end
 
   defp inline_term({:letp, a, b, scrut, body}, self, csz, known, elig, ctr) do
-    {scrut2, c1, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
-    {body2, c2, ctr} = inline_term(body, self, csz, known, elig, ctr)
-    {{:letp, a, b, scrut2, body2}, c1 or c2, ctr}
+    {scrut2, c1, csz, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
+    {body2, c2, csz, ctr} = inline_term(body, self, csz, known, elig, ctr)
+    {{:letp, a, b, scrut2, body2}, c1 or c2, csz, ctr}
   end
 
   defp inline_term({:match, scrut, arms}, self, csz, known, elig, ctr) do
-    {scrut2, c1, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
+    {scrut2, c1, csz, ctr} = inline_term(scrut, self, csz, known, elig, ctr)
 
-    {rev_arms, c2, ctr} =
-      Enum.reduce(arms, {[], false, ctr}, fn {:arm, ctor, binders, body}, {acc, chg, ctr} ->
-        {body2, bc, ctr} = inline_term(body, self, csz, known, elig, ctr)
-        {[{:arm, ctor, binders, body2} | acc], chg or bc, ctr}
+    {rev_arms, c2, csz, ctr} =
+      Enum.reduce(arms, {[], false, csz, ctr}, fn {:arm, ctor, binders, body},
+                                                  {acc, chg, sz, ctr} ->
+        {body2, bc, sz, ctr} = inline_term(body, self, sz, known, elig, ctr)
+        {[{:arm, ctor, binders, body2} | acc], chg or bc, sz, ctr}
       end)
 
-    {{:match, scrut2, Enum.reverse(rev_arms)}, c1 or c2, ctr}
+    {{:match, scrut2, Enum.reverse(rev_arms)}, c1 or c2, csz, ctr}
   end
 
   defp inline_term({:call, name, args}, self, csz, known, elig, ctr) when is_binary(name) do
-    {args2, c1, ctr} = inline_list(args, self, csz, known, elig, ctr)
+    {args2, c1, csz, ctr} = inline_list(args, self, csz, known, elig, ctr)
 
     case Map.get(elig, name) do
       {true, callee_sz}
@@ -1097,35 +1101,35 @@ defmodule Muro.Emit.Cobol do
 
         if length(callee.params) == length(args2) do
           {inlined, ctr} = instantiate_inline(callee, args2, ctr)
-          {inlined, true, ctr}
+          {inlined, true, csz + callee_sz, ctr}
         else
-          {{:call, name, args2}, c1, ctr}
+          {{:call, name, args2}, c1, csz, ctr}
         end
 
       _ ->
-        {{:call, name, args2}, c1, ctr}
+        {{:call, name, args2}, c1, csz, ctr}
     end
   end
 
   defp inline_term(t, self, csz, known, elig, ctr) when is_tuple(t) do
-    {list2, chg, ctr} = inline_list(Tuple.to_list(t), self, csz, known, elig, ctr)
-    {List.to_tuple(list2), chg, ctr}
+    {list2, chg, csz, ctr} = inline_list(Tuple.to_list(t), self, csz, known, elig, ctr)
+    {List.to_tuple(list2), chg, csz, ctr}
   end
 
   defp inline_term(t, self, csz, known, elig, ctr) when is_list(t) do
     inline_list(t, self, csz, known, elig, ctr)
   end
 
-  defp inline_term(t, _self, _csz, _known, _elig, ctr), do: {t, false, ctr}
+  defp inline_term(t, _self, csz, _known, _elig, ctr), do: {t, false, csz, ctr}
 
   defp inline_list(list, self, csz, known, elig, ctr) do
-    {rev, chg, ctr} =
-      Enum.reduce(list, {[], false, ctr}, fn el, {acc, c, ctr} ->
-        {el2, ec, ctr} = inline_term(el, self, csz, known, elig, ctr)
-        {[el2 | acc], c or ec, ctr}
+    {rev, chg, csz, ctr} =
+      Enum.reduce(list, {[], false, csz, ctr}, fn el, {acc, c, sz, ctr} ->
+        {el2, ec, sz, ctr} = inline_term(el, self, sz, known, elig, ctr)
+        {[el2 | acc], c or ec, sz, ctr}
       end)
 
-    {Enum.reverse(rev), chg, ctr}
+    {Enum.reverse(rev), chg, csz, ctr}
   end
 
   defp instantiate_inline(callee, args, ctr) do
@@ -1457,6 +1461,21 @@ defmodule Muro.Emit.Cobol do
   defp ir_size({:letp, _a, _b, scrut, body}), do: 1 + ir_size(scrut) + ir_size(body)
   defp ir_size({:call, _name, args}), do: 2 + Enum.reduce(args, 0, &(ir_size(&1) + &2))
   defp ir_size({:wrd, _k, _op, args}), do: 1 + Enum.reduce(args, 0, &(ir_size(&1) + &2))
+
+  defp ir_size({:bcat, _, _} = tm) do
+    parts = flatten_cat(tm, :slice)
+    base = if length(parts) >= 2, do: 14 + 4 * length(parts), else: 0
+    base + Enum.reduce(parts, 0, &(ir_size(&1) + &2))
+  end
+
+  defp ir_size({:scat, _, _} = tm) do
+    parts = flatten_cat(tm, :string)
+    base = if length(parts) >= 2, do: 14 + 4 * length(parts), else: 0
+    base + Enum.reduce(parts, 0, &(ir_size(&1) + &2))
+  end
+
+  defp ir_size({:btil, s, b}), do: 12 + ir_size(s) + ir_size(b)
+  defp ir_size({:baft, s, b}), do: 12 + ir_size(s) + ir_size(b)
 
   defp ir_size(t) when is_tuple(t) do
     1 + (t |> Tuple.to_list() |> Enum.reduce(0, &(ir_size(&1) + &2)))
@@ -2200,8 +2219,6 @@ defmodule Muro.Emit.Cobol do
     # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` linkage slots before
     # compiling paragraphs so exported entries not called internally by another
     # member can write top-level concatenations directly into their return slot.
-    host_info = Map.fetch!(internal_funs, host.name)
-
     others =
       Enum.filter(comp, fn g ->
         g.name != host.name and
@@ -2243,6 +2260,20 @@ defmodule Muro.Emit.Cobol do
         _ -> false
       end)
 
+    {exit_modes, tail_goto_callees_of, need_exit_label, internal_funs, shared} =
+      compute_packed_call_plan(
+        comp,
+        classes,
+        entry_views,
+        direct_ext_of,
+        direct_out_funs,
+        internal_funs,
+        shared,
+        schema
+      )
+
+    host_info = Map.fetch!(internal_funs, host.name)
+
     # Compile each member function into its internal paragraph(s).
     # Keep mutual-TCO SCC members grouped together right before their `S-{id}-X. EXIT.`.
     emitted_sccs = MapSet.new()
@@ -2250,6 +2281,9 @@ defmodule Muro.Emit.Cobol do
     {para_blocks, shared, _} =
       Enum.reduce(indexed, {[], shared, emitted_sccs}, fn {f, i}, {blocks, sh, done_scc} ->
         dext = Map.get(direct_ext_of, f.name)
+        emode = Map.fetch!(exit_modes, f.name)
+        tg_callees = Map.get(tail_goto_callees_of, f.name, MapSet.new())
+        need_x? = MapSet.member?(need_exit_label, f.name)
 
         case Map.fetch!(classes, f.name) do
           :plain ->
@@ -2259,6 +2293,9 @@ defmodule Muro.Emit.Cobol do
                 i,
                 dext,
                 direct_out_funs,
+                emode,
+                tg_callees,
+                need_x?,
                 internal_funs,
                 known,
                 schema,
@@ -2276,6 +2313,9 @@ defmodule Muro.Emit.Cobol do
                 i,
                 dext,
                 direct_out_funs,
+                emode,
+                tg_callees,
+                need_x?,
                 tinfo,
                 internal_funs,
                 known,
@@ -2319,6 +2359,7 @@ defmodule Muro.Emit.Cobol do
         host_ps,
         host_ret,
         Map.get(direct_ext_of, host.name),
+        Map.fetch!(exit_modes, host.name),
         shared,
         schema
       )
@@ -2337,6 +2378,7 @@ defmodule Muro.Emit.Cobol do
             g_ps,
             g_ret,
             Map.get(direct_ext_of, g.name),
+            Map.fetch!(exit_modes, g.name),
             sh,
             schema
           )
@@ -2511,7 +2553,7 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp build_entry_block(fun, info, param_exts, ret_name, direct_ext, sh, schema) do
+  defp build_entry_block(fun, info, param_exts, ret_name, direct_ext, exit_mode, sh, schema) do
     {arena_init, sh} =
       if sh.need_arena do
         {k1, sh} = intern_const_shared(sh, :u32, 1)
@@ -2551,16 +2593,22 @@ defmodule Muro.Emit.Cobol do
         {[], info.ret_slot}
       end
 
-    perf = ["PERFORM #{info.perform}"]
+    case exit_mode do
+      {:goback, _export_ls} ->
+        {arena_init ++ out_bind ++ import_ls ++ ret_setup ++ ["GO TO P-F#{info.idx}."], sh}
 
-    {export_ls, sh} =
-      if direct_ext != nil do
-        {[], sh}
-      else
-        export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
-      end
+      _ ->
+        perf = ["PERFORM #{info.perform}"]
 
-    {arena_init ++ out_bind ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
+        {export_ls, sh} =
+          if direct_ext != nil do
+            {[], sh}
+          else
+            export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
+          end
+
+        {arena_init ++ out_bind ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
+    end
   end
 
   defp compile_packed_plain(
@@ -2568,6 +2616,9 @@ defmodule Muro.Emit.Cobol do
          idx,
          direct_ext,
          direct_out_funs,
+         exit_mode,
+         tail_goto_callees,
+         need_exit_label?,
          internal_funs,
          known,
          schema,
@@ -2587,6 +2638,8 @@ defmodule Muro.Emit.Cobol do
         nil,
         direct_ext,
         direct_out_funs,
+        tail_goto_callees,
+        "F#{idx}-R",
         internal_funs,
         known,
         schema,
@@ -2601,12 +2654,18 @@ defmodule Muro.Emit.Cobol do
     st = compile_fun_body(fun, "F#{idx}-R", st)
     lines = Enum.reverse(st.lines)
 
-    body =
-      if lines == [],
-        do: ["    CONTINUE."],
-        else: [Enum.map_join(lines, "\n", &("    " <> &1)) <> "."]
+    para =
+      format_packed_paragraph(
+        ["P-F#{idx}."],
+        idx,
+        fun.ret,
+        lines,
+        exit_mode,
+        need_exit_label?,
+        false,
+        st
+      )
 
-    para = Enum.join(["P-F#{idx}." | body], "\n")
     {para, extract_shared(st)}
   end
 
@@ -2615,6 +2674,9 @@ defmodule Muro.Emit.Cobol do
          idx,
          direct_ext,
          direct_out_funs,
+         exit_mode,
+         tail_goto_callees,
+         need_exit_label?,
          tco_info,
          internal_funs,
          known,
@@ -2637,6 +2699,8 @@ defmodule Muro.Emit.Cobol do
         hi_var,
         direct_ext,
         direct_out_funs,
+        tail_goto_callees,
+        "F#{idx}-R",
         internal_funs,
         known,
         schema,
@@ -2659,15 +2723,43 @@ defmodule Muro.Emit.Cobol do
         ["P-F#{idx}.", "L-F#{idx}."]
       end
 
-    body =
-      if lines == [] do
-        ["    CONTINUE."]
-      else
-        [Enum.map_join(lines, "\n", &("    " <> &1)) <> "."]
-      end
+    para =
+      format_packed_paragraph(
+        head,
+        idx,
+        fun.ret,
+        lines,
+        exit_mode,
+        need_exit_label?,
+        true,
+        st
+      )
 
-    para = Enum.join(head ++ body ++ ["P-F#{idx}-X.", "    EXIT."], "\n")
     {para, extract_shared(st)}
+  end
+
+  defp format_packed_paragraph(head, idx, ret_lay, lines, exit_mode, need_exit_label?, tco?, st) do
+    format_body = fn
+      [] -> ["    CONTINUE."]
+      ls -> [Enum.map_join(ls, "\n", &("    " <> &1)) <> "."]
+    end
+
+    case exit_mode do
+      {:goback, export_ls} when need_exit_label? ->
+        exit_body = format_body.(export_ls ++ ["GOBACK"])
+        Enum.join(head ++ format_body.(lines) ++ ["P-F#{idx}-X." | exit_body], "\n")
+
+      {:goback, export_ls} ->
+        Enum.join(head ++ format_body.(lines ++ export_ls ++ ["GOBACK"]), "\n")
+
+      {:goto_ret, root_slot, root_exit} ->
+        epilogue = move_lines("F#{idx}-R", root_slot, ret_lay, st) ++ ["GO TO #{root_exit}"]
+        Enum.join(head ++ format_body.(lines ++ epilogue), "\n")
+
+      :perform ->
+        tail_x = if tco? or need_exit_label?, do: ["P-F#{idx}-X.", "    EXIT."], else: []
+        Enum.join(head ++ format_body.(lines) ++ tail_x, "\n")
+    end
   end
 
   defp compile_packed_mutual_tco(
@@ -2686,6 +2778,7 @@ defmodule Muro.Emit.Cobol do
     mark = if need_gc, do: "S#{scc_id}-M", else: nil
     hi_var = if need_gc, do: "S#{scc_id}-HI", else: nil
     ret_slot = "S#{scc_id}-R"
+    goback? = Enum.all?(members, &MapSet.member?(direct_out_funs, &1))
 
     scc_peers =
       Map.new(members, fn m ->
@@ -2712,6 +2805,8 @@ defmodule Muro.Emit.Cobol do
             hi_var,
             dext,
             direct_out_funs,
+            MapSet.new(),
+            ret_slot,
             internal_funs,
             known,
             schema,
@@ -2738,8 +2833,10 @@ defmodule Muro.Emit.Cobol do
         {[part | acc], extract_shared(st)}
       end)
 
+    exit_stmt = if goback?, do: "    GOBACK.", else: "    EXIT."
+
     full =
-      (Enum.reverse(rev_parts) ++ ["S-#{scc_id}-X.", "    EXIT."])
+      (Enum.reverse(rev_parts) ++ ["S-#{scc_id}-X.", exit_stmt])
       |> Enum.join("\n")
 
     {full, sh}
@@ -2756,6 +2853,8 @@ defmodule Muro.Emit.Cobol do
          hi_var,
          direct_ext,
          direct_out_funs,
+         tail_goto_callees,
+         tail_dest,
          internal_funs,
          known,
          schema,
@@ -2786,7 +2885,7 @@ defmodule Muro.Emit.Cobol do
       lits: sh.lits,
       lit_n: sh.lit_n,
       tco_mode: tco_mode,
-      tail: tco_mode != :none or direct_ext != nil,
+      tail: tco_mode != :none or direct_ext != nil or MapSet.size(tail_goto_callees) > 0,
       loop_label: loop_label,
       self_targets: Enum.map(params, fn {p, pi} -> {"F#{idx}-A#{pi}", Muro.IR.param_lay(p)} end),
       scc_peers: scc_peers,
@@ -2800,8 +2899,158 @@ defmodule Muro.Emit.Cobol do
       mem_ptrs?: Map.get(sh, :mem_ptrs?, false),
       direct_ext: direct_ext,
       direct_out_funs: direct_out_funs,
+      tail_goto_callees: tail_goto_callees,
+      tail_dest: tail_dest,
       need_ret_ptr?: Map.get(sh, :need_ret_ptr?, false)
     }
+  end
+
+  # Plan direct GO TO entry/tail transitions for packed paragraphs to avoid
+  # GnuCOBOL PERFORM indirect return jumps:
+  # 1. Closed `direct_out_funs` chains jump with GO TO and end in GOBACK.
+  # 2. Non-internally-called entries jump with GO TO and export before GOBACK.
+  # 3. Single-caller tail-only internal paragraphs jump with GO TO and return
+  #    directly to their root caller's exit label.
+  defp compute_packed_call_plan(
+         comp,
+         classes,
+         entry_views,
+         direct_ext_of,
+         direct_out_funs,
+         internal_funs,
+         sh,
+         schema
+       ) do
+    comp_set = MapSet.new(comp, & &1.name)
+
+    call_info =
+      Map.new(comp, fn f ->
+        {t, nt} = scan_calls(f.body, true, comp_set, MapSet.new(), MapSet.new())
+        {f.name, {t, nt}}
+      end)
+
+    internal_called =
+      Enum.reduce(comp, MapSet.new(), fn f, acc ->
+        {t, nt} = Map.fetch!(call_info, f.name)
+
+        MapSet.union(t, nt)
+        |> Enum.reject(&(&1 == f.name))
+        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+      end)
+
+    {direct_entry_exports, sh} =
+      Enum.reduce(comp, {%{}, sh}, fn f, {acc, sh} ->
+        cls = Map.fetch!(classes, f.name)
+
+        if Map.has_key?(entry_views, f.name) and not MapSet.member?(direct_out_funs, f.name) and
+             not MapSet.member?(internal_called, f.name) and cls in [:plain, :tco] do
+          if Map.get(direct_ext_of, f.name) != nil do
+            {Map.put(acc, f.name, []), sh}
+          else
+            info = Map.fetch!(internal_funs, f.name)
+            {_ps, ret_name} = Map.fetch!(entry_views, f.name)
+            export_src = if info.ret_by_ptr, do: "E#{info.idx}-RB", else: info.ret_slot
+            {exp_ls, sh} = export_abi_shared(export_src, ret_name, f.ret, sh, schema)
+            {Map.put(acc, f.name, exp_ls), sh}
+          end
+        else
+          {acc, sh}
+        end
+      end)
+
+    tail_goto_parent =
+      Enum.reduce(comp, %{}, fn g, acc ->
+        g_cls = Map.fetch!(classes, g.name)
+        g_info = Map.fetch!(internal_funs, g.name)
+
+        if not MapSet.member?(direct_out_funs, g.name) and
+             not Map.has_key?(entry_views, g.name) and
+             g_cls in [:plain, :tco] and
+             not Map.get(g, :ws_trim, false) and
+             not g_info.ret_by_ptr do
+          any_nontail? =
+            Enum.any?(comp, fn u ->
+              u.name != g.name and
+                MapSet.member?(elem(Map.fetch!(call_info, u.name), 1), g.name)
+            end)
+
+          tail_callers =
+            for u <- comp,
+                u.name != g.name,
+                MapSet.member?(elem(Map.fetch!(call_info, u.name), 0), g.name),
+                do: u.name
+
+          case {any_nontail?, tail_callers} do
+            {false, [caller]} ->
+              c_cls = Map.fetch!(classes, caller)
+              c_info = Map.fetch!(internal_funs, caller)
+
+              if c_cls in [:plain, :tco] and not MapSet.member?(direct_out_funs, caller) and
+                   not c_info.ret_by_ptr do
+                Map.put(acc, g.name, caller)
+              else
+                acc
+              end
+
+            _ ->
+              acc
+          end
+        else
+          acc
+        end
+      end)
+
+    tail_goto_callees_of =
+      Enum.reduce(tail_goto_parent, %{}, fn {callee, caller}, acc ->
+        Map.update(acc, caller, MapSet.new([callee]), &MapSet.put(&1, callee))
+      end)
+
+    {goto_ret_info, need_exit_label} =
+      Enum.reduce(tail_goto_parent, {%{}, MapSet.new()}, fn {g, _caller}, {gacc, nacc} ->
+        root = resolve_goto_root(g, tail_goto_parent)
+        root_info = Map.fetch!(internal_funs, root)
+        {Map.put(gacc, g, {root_info.ret_slot, "P-F#{root_info.idx}-X"}), MapSet.put(nacc, root)}
+      end)
+
+    exit_modes =
+      Map.new(comp, fn f ->
+        mode =
+          cond do
+            MapSet.member?(direct_out_funs, f.name) ->
+              {:goback, []}
+
+            Map.has_key?(direct_entry_exports, f.name) ->
+              {:goback, Map.fetch!(direct_entry_exports, f.name)}
+
+            Map.has_key?(goto_ret_info, f.name) ->
+              {root_slot, root_exit} = Map.fetch!(goto_ret_info, f.name)
+              {:goto_ret, root_slot, root_exit}
+
+            true ->
+              :perform
+          end
+
+        {f.name, mode}
+      end)
+
+    internal_funs =
+      Map.new(internal_funs, fn {name, info} ->
+        if info.class == :plain and MapSet.member?(need_exit_label, name) and
+             Map.fetch!(exit_modes, name) == :perform do
+          {name, %{info | perform: "P-F#{info.idx} THRU P-F#{info.idx}-X"}}
+        else
+          {name, info}
+        end
+      end)
+
+    {exit_modes, tail_goto_callees_of, need_exit_label, internal_funs, sh}
+  end
+
+  defp resolve_goto_root(name, parents) do
+    case Map.get(parents, name) do
+      nil -> name
+      parent -> resolve_goto_root(parent, parents)
+    end
   end
 
   # Compute direct external-buffer export specs for a packed component.
@@ -4412,7 +4661,7 @@ defmodule Muro.Emit.Cobol do
          %{tail: true, direct_out_funs: dof} = st
        ) do
     if MapSet.member?(dof, name) and Map.has_key?(st.internal_funs, name) do
-      comp_internal_perform_call(name, args, dest, st, true)
+      comp_internal_perform_call(name, args, dest, st, true, false)
     else
       st = comp_inner!({:call, name, args}, dest, %{st | direct_ext: nil})
       {exp_ls, st} = export_abi_lines(dest, dext.ext, dext.kind, st)
@@ -4921,7 +5170,7 @@ defmodule Muro.Emit.Cobol do
     emit(%{st | tail: true}, moves ++ gc ++ ["GO TO #{label}"])
   end
 
-  defp comp_internal_perform_call(name, args, dest, st, direct_out? \\ false) do
+  defp comp_internal_perform_call(name, args, dest, st, direct_out?, tail_goto?) do
     info = Map.fetch!(st.internal_funs, name)
     tail = st.tail
     dext = Map.get(st, :direct_ext)
@@ -4993,8 +5242,8 @@ defmodule Muro.Emit.Cobol do
       end
 
     cond do
-      direct_out? ->
-        emit(%{st | tail: tail, direct_ext: dext}, moves ++ ["PERFORM #{info.perform}"])
+      direct_out? or tail_goto? ->
+        emit(%{st | tail: tail, direct_ext: dext}, moves ++ ["GO TO P-F#{info.idx}"])
 
       info.ret_by_ptr ->
         alias? = Enum.any?(ptr_srcs, &same_place_root?(&1, dest))
@@ -7129,7 +7378,11 @@ defmodule Muro.Emit.Cobol do
         {:ok, comp_mutual_tco_call(name, args, st)}
 
       Map.has_key?(st.internal_funs, name) ->
-        {:ok, comp_internal_perform_call(name, args, dest, st)}
+        tail_goto? =
+          st.tail and dest == Map.get(st, :tail_dest) and
+            MapSet.member?(Map.get(st, :tail_goto_callees, MapSet.new()), name)
+
+        {:ok, comp_internal_perform_call(name, args, dest, st, false, tail_goto?)}
 
       true ->
         {:ok, comp_external_call(fun, args, lays, dest, st)}

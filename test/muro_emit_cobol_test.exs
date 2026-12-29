@@ -1315,6 +1315,93 @@ defmodule Muro.Emit.CobolTest do
     refute no_view =~ "MK-OUT-TMP"
   end
 
+  test "single-caller tail calls and direct-out chains emit GO TO without PERFORM and guard cascade inlining" do
+    src = """
+    def sharedWrap : run internal Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) →
+        bytesCat b"HTTP/1.1 " (bytesCat a (bytesCat b"\\r\\nContent-Length: " (bytesCat b b"\\r\\n\\r\\n")))
+
+    def multiArm : run Π (+ code : U8) → Π (+ body : Bytes) → Bytes :=
+      λ (+ code : U8) → λ (+ body : Bytes) →
+        match (eqi code (toU8 1)) motive (λ _ → Bytes)
+          | wtrue => sharedWrap b"200 OK" body
+          | wfalse =>
+              (match (eqi code (toU8 2)) motive (λ _ → Bytes)
+                | wtrue => sharedWrap b"201 Created" body
+                | wfalse =>
+                    (match (eqi code (toU8 3)) motive (λ _ → Bytes)
+                      | wtrue => sharedWrap b"400 Bad" body
+                      | wfalse =>
+                          (match (eqi code (toU8 4)) motive (λ _ → Bytes)
+                            | wtrue => sharedWrap b"404 Not Found" body
+                            | wfalse =>
+                                (match (eqi code (toU8 5)) motive (λ _ → Bytes)
+                                  | wtrue => sharedWrap b"406 No" body
+                                  | wfalse => sharedWrap b"418 Teapot" body))))
+
+    def leafLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => leafLoop k (addi acc (toU64 3))
+
+    def midLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => leafLoop (suc (suc 0)) acc
+          | suc k => midLoop k (addi acc (toU64 1))
+
+    def entryGoto : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → midLoop n (toU64 10)
+
+    def perfLeaf : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => perfLeaf k (addi acc (toU64 7))
+
+    def perfMid : run internal Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        let (x, _) = (sliceUntil s (toU8 44), sliceAfter s (toU8 44)) in
+        let (y, _) = (sliceUntil s (toU8 59), sliceAfter s (toU8 59)) in
+        perfLeaf n (addi (sliceLen x) (sliceLen y))
+
+    def perfCaller : run Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) → addi (perfMid n s) (perfMid (suc 0) s)
+    """
+
+    dir = tmp()
+    path = write!(dir, "goto_inline_guard.muro", src)
+    assert {:ok, cob} = render(path)
+
+    # sharedWrap (P-F1) has 6 call sites with a 5-part bytesCat: it stays one shared
+    # paragraph writing to MK-OUT-S and reached from multiArm (P-F2) via direct GO TO.
+    multi = program_body(cob, "MULTIARM")
+    assert multi =~ "01 MK-OUT-S BASED."
+    assert multi =~ "GO TO P-F2."
+    assert multi =~ "GO TO P-F1"
+    refute multi =~ "PERFORM P-F"
+    # Verify sharedWrap's concatenation was emitted once, not duplicated across all 6 arms.
+    assert length(String.split(multi, "MOVE MK-I TO MK-OUT-S-L")) == 2
+
+    # entryGoto (P-F3) -> midLoop (P-F2) -> leafLoop (P-F1): zero PERFORM P-F, single exit label.
+    eg = program_body(cob, "ENTRYGOTO")
+    assert eg =~ "GO TO P-F3."
+    assert eg =~ "GO TO P-F2"
+    assert eg =~ "GO TO P-F1"
+    assert eg =~ "GO TO P-F3-X"
+    refute eg =~ "PERFORM P-F"
+
+    # perfCaller (P-F3) calls perfMid (P-F2) twice (non-tail), so perfMid is PERFORM'd via
+    # THRU P-F2-X, while perfMid tail-calls single-caller perfLeaf (P-F1) via GO TO P-F1 -> P-F2-X.
+    pc = program_body(cob, "PERFCALLER")
+    assert pc =~ "GO TO P-F3."
+    assert pc =~ "PERFORM P-F2 THRU P-F2-X"
+    assert pc =~ "GO TO P-F1"
+    assert pc =~ "GO TO P-F2-X"
+    refute pc =~ "PERFORM P-F1"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
