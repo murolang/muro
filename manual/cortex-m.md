@@ -21,7 +21,7 @@ muro emit path.muro --backend asm --asm-skip-unsupported --asm-prefix ws_
 To manage generated assembly in an embedded project, configure `muro.toml` with `backend = "asm"` and run `muro gen`:
 
 ```toml
-muro = "0.29.32"
+muro = "0.29.33"
 backend = "asm"
 
 [[modules]]

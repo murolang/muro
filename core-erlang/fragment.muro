@@ -18,6 +18,8 @@ data UOp : Type where
   u_is_num : UOp
   u_is_atom : UOp
   u_is_bool : UOp
+  u_is_pid : UOp
+  u_is_ref : UOp
   u_is_tuple : UOp
   u_is_list : UOp
   u_is_map : UOp
@@ -108,6 +110,8 @@ def apply_uop : run Π (+ op : UOp) → Π (+ v : BVal) → BVal :=
       | u_is_num => b_is_int v
       | u_is_atom => b_is_atom v
       | u_is_bool => b_is_bool v
+      | u_is_pid => b_is_pid v
+      | u_is_ref => b_is_ref v
       | u_is_tuple => b_is_tuple v
       | u_is_list => b_is_list v
       | u_is_map => b_is_map v
@@ -236,6 +240,8 @@ def bind_cong : evidence Π (+ v : BVal) →
     match v motive (λ v1 → {b_bind v1 k1 ≡ b_bind v1 k2 : BVal})
       | b_int n => eqk (b_int n)
       | b_atom s => eqk (b_atom s)
+      | b_ref id => eqk (b_ref id)
+      | b_pid kind id => eqk (b_pid kind id)
       | b_nil => eqk b_nil
       | b_cons h t => eqk (b_cons h t)
       | b_tuple xs => eqk (b_tuple xs)
@@ -345,3 +351,9 @@ def frag_try_bad : run SExpr :=
   s_try (s_bop o_div frag_one (s_int (toI64 0)))
 
 def frag_try_ok : evidence {seval frag_try_bad env_nil ≡ b_atom "false" : BVal} := refl
+
+def frag_pid_ok : evidence {seval (s_uop u_is_pid (s_var 0)) (env_cons (b_pid "client" "c1") env_nil) ≡ b_atom "true" : BVal} := refl
+
+def frag_ref_ok : evidence {seval (s_uop u_is_ref (s_var 0)) (env_cons (b_ref (toI64 1)) env_nil) ≡ b_atom "true" : BVal} := refl
+
+def frag_pid_not_tuple_ok : evidence {seval (s_uop u_is_tuple (s_var 0)) (env_cons (b_pid "client" "c1") env_nil) ≡ b_atom "false" : BVal} := refl
