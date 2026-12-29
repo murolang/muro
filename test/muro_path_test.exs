@@ -168,6 +168,8 @@ defmodule Muro.PathTest do
          "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat}) f\n"},
         {"muro_coe_reuse_pi_dom_dup_#{uid}.muro",
          "def bad : evidence Π (z : Trunc Nat) → Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat) (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → (g 0 @ i1, g 0 @ i1))\n"},
+        {"muro_coe_reuse_pi_prod_dom_dup_#{uid}.muro",
+         "def bad : evidence Π (z : Trunc Nat) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat) (λ (+p : (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) × Nat) → (fst p 0 @ i1, fst p 0 @ i1))\n"},
         {"muro_coe_path_erased_end_#{uid}.muro",
          "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
         {"muro_coe_stream_#{uid}.muro",
@@ -194,7 +196,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "16 books: 0 accept, 16 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "17 books: 0 accept, 17 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
@@ -1926,6 +1928,24 @@ defmodule Muro.PathTest do
 
       assert msg =~ "affine variable used as reusable"
 
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-reuse-dom-dep-cod : evidence
+                 Π (z : Trunc Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ g 0 @ i0 : (_ : I) → Trunc Nat} :=
+                 λ (z : Trunc Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                         {tinc 0 ≡ tsquash (tinc 0) (g 0 @ i0) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
       # Linear %1 and (1, ω) outer variables captured in a reusable Pi domain cannot be dropped or duplicated.
       assert {:error, msg} =
                check_src("""
@@ -1939,6 +1959,23 @@ defmodule Muro.PathTest do
                        Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
                          Nat)
                      (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → 0)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-lin-reuse-dom : evidence
+                 Π (%1 z : Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (%1 z : Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
                """)
 
       assert msg =~ "affine variable used as reusable"
@@ -2164,6 +2201,17 @@ defmodule Muro.PathTest do
                  coe i0 i1
                    (λ (i : I) →
                      Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat})
+                   f
+
+             def iv02-outer-in-codomain-of-reuse-pi-ok : evidence
+               Π (z : ([0, 2], ω) Nat) →
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat} :=
+               λ (z : ([0, 2], ω) Nat) →
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})
                    f
 
              def spec-affine-outer-in-reuse-dom-ok : spec
