@@ -70,14 +70,17 @@ defmodule MuroVisor.Pack do
 
     nodes =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
+        y_off = dy + Map.get(picture, :shift_y, 0)
+
         Enum.map(picture.nodes, fn node ->
-          node |> shift_node(dx, dy) |> Map.put(:cluster, picture.name)
+          node |> shift_node(dx, y_off) |> Map.put(:cluster, picture.name)
         end)
       end)
 
     edges =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
-        Enum.map(picture.edges, &shift_edge(&1, dx, dy))
+        y_off = dy + Map.get(picture, :shift_y, 0)
+        Enum.map(picture.edges, &shift_edge(&1, dx, y_off))
       end)
 
     clusters =
@@ -93,7 +96,13 @@ defmodule MuroVisor.Pack do
         Map.has_key?(by_id, edge.from) and Map.has_key?(by_id, edge.to)
       end)
 
-    {nodes, edges ++ route_cross(foreign, by_id, occupied(edges)), clusters, width, height}
+    routed_cross =
+      case foreign do
+        [] -> []
+        _ -> route_cross(foreign, by_id, occupied(edges))
+      end
+
+    {nodes, edges ++ routed_cross, clusters, width, height}
   end
 
   defp members(base, nodes, edges, assigned) do
@@ -707,6 +716,8 @@ defmodule MuroVisor.Pack do
   defp path_points(d), do: MuroVisor.Draw.path_pairs(d)
 
   defp shift_node(node, dx, dy), do: %{node | x: node.x + dx, y: node.y + dy}
+
+  defp shift_edge(edge, 0, 0), do: edge
 
   defp shift_edge(edge, dx, dy) do
     edge = %{

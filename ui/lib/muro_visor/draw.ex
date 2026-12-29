@@ -136,12 +136,12 @@ defmodule MuroVisor.Draw do
   end
 
   # The title occupies a band inside the frame, clear of the nodes.
+  # Defer the vertical offset to Pack.arrange so cluster edges are shifted once.
   defp frame_cluster(picture) do
     height = picture.height + @title_band
 
     picture
-    |> Map.put(:nodes, Enum.map(picture.nodes, &shift_node(&1, 0, @title_band)))
-    |> Map.put(:edges, Enum.map(picture.edges, &shift_edge(&1, 0, @title_band)))
+    |> Map.put(:shift_y, @title_band)
     |> Map.put(:height, height)
     |> Map.put(:frame, %{
       name: picture.name || "other",
