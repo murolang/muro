@@ -21,7 +21,7 @@ To manage generated Rust modules inside a Cargo crate, add a `[package.metadata.
 
 ```toml
 [package.metadata.muro]
-muro = "0.29.29"
+muro = "0.29.30"
 backend = "rust"
 
 [[package.metadata.muro.modules]]
@@ -82,6 +82,7 @@ See [Choreography](choreography.md#rust).
 
 ## Limits
 
+- `gfold2` runs from `std:gpu.muro` lower to nested `for` loops over `Vec F32 n` with `Muro.F32`-exact `f32` helpers (including canonical NaN `0x7FC00000`, signed-zero `fmin`/`fmax`, and binary64-rounded `frsqrt`). Other `F32` operator runs keep the refusal rules in [Machine numbers](machine.md#f32-and-tensor).
 - Repr codecs (`repr` declarations) are not emitted by `--backend rust`.
 - A meeting that marks a party `may fail` is refused with `c:mayfail`.
 - A choreography whose payload cannot be named in the emitted Rust module is omitted with a comment giving the reason; the book's runs and sessions are still emitted.

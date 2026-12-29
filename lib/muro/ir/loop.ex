@@ -132,6 +132,7 @@ defmodule Muro.IR.Loop do
 
   @doc "Whether `t` holds a byte fold that `funs/2` did not lower."
   def bfold?({:bfold, _, _, _, _}), do: true
+  def bfold?({:gfold2, _}), do: false
   def bfold?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&bfold?/1)
   def bfold?(t) when is_list(t), do: Enum.any?(t, &bfold?/1)
   def bfold?(_), do: false
@@ -141,6 +142,7 @@ defmodule Muro.IR.Loop do
     1 + loops(Enum.map(caps, &elem(&1, 3))) + loops(z) + loops(s) + loops(body)
   end
 
+  def loops({:gfold2, _}), do: 0
   def loops(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.map(&loops/1) |> Enum.sum()
   def loops(t) when is_list(t), do: t |> Enum.map(&loops/1) |> Enum.sum()
   def loops(_), do: 0
@@ -163,6 +165,8 @@ defmodule Muro.IR.Loop do
       _ -> lower_children(t, ctx)
     end
   end
+
+  defp lower({:gfold2, _} = t, _ctx), do: t
 
   defp lower(t, ctx), do: lower_children(t, ctx)
 
@@ -221,6 +225,8 @@ defmodule Muro.IR.Loop do
 
     {{:loop, caps, o, r, a, z, s, stop, body}, chosen}
   end
+
+  defp io_walk({:gfold2, _} = t, _by_name, _book, chosen), do: {t, chosen}
 
   defp io_walk(t, by_name, book, chosen) when is_tuple(t) do
     {xs, chosen} = io_walk(Tuple.to_list(t), by_name, book, chosen)
@@ -301,18 +307,20 @@ defmodule Muro.IR.Loop do
 
       p ->
         IR.param_lay(p) == alay and callee.ret == alay and
-          not Map.get(callee, :generated, false) and Rep.value_lay?(book, alay) and
-          not stream?(callee.body)
+          not Map.get(callee, :generated, false) and not match?({:gfold2, _}, callee.body) and
+          Rep.value_lay?(book, alay) and not stream?(callee.body)
     end
   end
 
   defp stream?({:stream, _, _, _}), do: true
+  defp stream?({:gfold2, _}), do: false
   defp stream?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&stream?/1)
   defp stream?(t) when is_list(t), do: Enum.any?(t, &stream?/1)
   defp stream?(_), do: false
 
   # Syntactic, so a shadowed name still counts: that only declines.
   defp mentions?({:var, x}, x), do: true
+  defp mentions?({:gfold2, _}, _x), do: false
   defp mentions?(t, x) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&mentions?(&1, x))
   defp mentions?(t, x) when is_list(t), do: Enum.any?(t, &mentions?(&1, x))
   defp mentions?(_, _), do: false
@@ -347,6 +355,7 @@ defmodule Muro.IR.Loop do
   defp fold_names({:bfold, step, caps, z, s}, acc),
     do: fold_names([caps, z, s], [step | acc])
 
+  defp fold_names({:gfold2, _}, acc), do: acc
   defp fold_names(t, acc) when is_tuple(t), do: fold_names(Tuple.to_list(t), acc)
   defp fold_names(t, acc) when is_list(t), do: Enum.reduce(t, acc, &fold_names/2)
   defp fold_names(_, acc), do: acc
@@ -357,6 +366,8 @@ defmodule Muro.IR.Loop do
   # walked again. Call opening reads the lowered, unfused callees.
 
   @scalar [:u8, :u32, :u64, :i64, :nat, :unit, :wbool, :string, :slice, :atom]
+
+  defp fuse_tm({:gfold2, _} = t, _by_name), do: t
 
   defp fuse_tm(t, by_name) do
     t = fuse_children(t, by_name)
@@ -403,6 +414,7 @@ defmodule Muro.IR.Loop do
   # Syntactic, like `stream?/1`: any `:abort` in a participating term,
   # including a dead arm, declines a join.
   defp abort?(:abort), do: true
+  defp abort?({:gfold2, _}), do: false
   defp abort?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&abort?/1)
   defp abort?(t) when is_list(t), do: Enum.any?(t, &abort?/1)
   defp abort?(_), do: false
@@ -843,6 +855,7 @@ defmodule Muro.IR.Loop do
     if MapSet.member?(used, n), do: fresh_name(used, base, i + 1), else: n
   end
 
+  defp all_names({:gfold2, _}), do: []
   defp all_names(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.flat_map(&all_names/1)
   defp all_names(t) when is_list(t), do: Enum.flat_map(t, &all_names/1)
   defp all_names(t) when is_binary(t), do: [t]
@@ -889,6 +902,8 @@ defmodule Muro.IR.Loop do
     {:loop, caps, o, r, a, subst(z, map), subst(s, map), subst_stop(stop, map),
      subst(body, Map.drop(map, bound))}
   end
+
+  defp subst({:gfold2, _} = t, _map), do: t
 
   defp subst(t, map) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&subst(&1, map)) |> List.to_tuple()
@@ -956,6 +971,10 @@ defmodule Muro.IR.Loop do
     |> MapSet.union(free_names(body, inner))
   end
 
+  defp free_names({:gfold2, plan}, bound) do
+    MapSet.difference(Muro.Emit.Gfold2.used_param_names(plan), bound)
+  end
+
   defp free_names(t, bound) when is_tuple(t) do
     t
     |> Tuple.to_list()
@@ -997,6 +1016,7 @@ defmodule Muro.IR.Loop do
       binds_stop?(stop, n) or binds?(body, n)
   end
 
+  defp binds?({:gfold2, _}, _n), do: false
   defp binds?(t, n) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&binds?(&1, n))
   defp binds?(t, n) when is_list(t), do: Enum.any?(t, &binds?(&1, n))
   defp binds?(_, _), do: false

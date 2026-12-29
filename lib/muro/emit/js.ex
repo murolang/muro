@@ -74,6 +74,7 @@ defmodule Muro.Emit.JS do
   @host ~w(
     undefined NaN Infinity
     Array Object Promise Map Set Symbol BigInt
+    ArrayBuffer Float32Array Uint32Array Uint8Array TextEncoder
     console globalThis window process module exports require
     Function Number String Boolean Date Math JSON Error Reflect Proxy
     WeakMap WeakSet parseInt parseFloat isNaN isFinite
@@ -106,6 +107,8 @@ defmodule Muro.Emit.JS do
     scat slen seq qstr
     bcat blen beq bsub bget bunc btil baft sbytes qbyt
     bounce go hole ret stack
+    f32_buf f32_f f32_u f32_to_bits f32_from_bits f32_canon f32_neg
+    f32_add f32_sub f32_mul f32_div f32_min f32_max f32_rsqrt
   )
 
   @session_kinds ~w(session conform meet endpoint read choreography talk seat link relay)a
@@ -127,6 +130,8 @@ defmodule Muro.Emit.JS do
   `:book` uses the file name. The default path is `stem` plus `.muro`.
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :js) do
       {:error, msg} ->
         {:error, msg}
@@ -134,12 +139,13 @@ defmodule Muro.Emit.JS do
       {:ok, book, notes} ->
         opts = Keyword.put_new(opts, :path, stem <> ".muro")
 
-        case compile(book, opts) do
-          {:ok, compiled, types, session, codec, native, host, conv_src} ->
-            mjs = mjs(stem, compiled, session, codec, native, host, conv_src)
+        case compile(book, opts, gfold2_plans) do
+          {:ok, compiled, types, compiled_book, session, codec, native, host, conv_src, f32?} ->
+            mjs = mjs(stem, compiled, session, codec, native, host, conv_src, f32?)
             banner = Muro.Emit.F32Refuse.banner(:js, notes)
 
-            {:ok, banner <> mjs, dts(compiled, types, book, session, codec, native, host)}
+            {:ok, banner <> mjs,
+             dts(compiled, types, compiled_book, session, codec, native, host, f32?)}
 
           {:error, reason} ->
             {:error, reason}
@@ -152,18 +158,20 @@ defmodule Muro.Emit.JS do
   writes. No source is written. Session exports are `export const` names.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :js) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, _notes} ->
-        outline_kept(book, stem)
+        outline_kept(book, stem, gfold2_plans)
     end
   end
 
-  defp outline_kept(book, stem) do
-    case compile(book, path: stem <> ".muro") do
-      {:ok, compiled, _types, session, codec, native, host, _conv_src} ->
+  defp outline_kept(book, stem, gfold2_plans) do
+    case compile(book, [path: stem <> ".muro"], gfold2_plans) do
+      {:ok, compiled, _types, _book, session, codec, native, host, _conv_src, _f32?} ->
         user = Enum.reject(compiled, &generated?/1)
         extra_names = if session, do: Map.values(session.idents), else: []
         extra_clauses = if session, do: session.clauses, else: []
@@ -207,15 +215,21 @@ defmodule Muro.Emit.JS do
   @doc false
   def source_id(name) when is_binary(name), do: spell(name)
 
-  defp compile(book, opts) do
+  defp compile(book, opts, gfold2_plans) do
     path = Keyword.get(opts, :path, "book.muro")
+
+    book =
+      book
+      |> Muro.Emit.Gfold2.filter_book(gfold2_plans)
+      |> Muro.Emit.Gfold2.drop_unreachable_std_gpu_f32()
+      |> Muro.Emit.Gfold2.unfold_plan_types(gfold2_plans)
 
     with :ok <- Emit.refuse_may_fail(book),
          {:ok, crosses} <- Host.crosses(book),
          :ok <- refuse_run_session(book),
          {:ok, image} <- Session.prepare(book, path, opts),
          :ok <- clash_book(book, image),
-         {:ok, funs} <- elaborate_named(book),
+         {:ok, funs} <- elaborate_named(book, gfold2_plans),
          {:ok, groups, _} <- Emit.partition_funs(funs, Emit.run_defs(book)) do
       h = helper_map()
       taken = MapSet.new(Map.values(h))
@@ -280,12 +294,14 @@ defmodule Muro.Emit.JS do
 
       types = data_types(book)
 
+      f32? = Muro.Emit.Gfold2.any_in_funs?(funs)
+
       with {:ok, compiled} <- emit_all(ordered, st),
            {:ok, session} <- session_block(image, compiled, sess_var, idents),
            {:ok, codec} <- repr_codec(book, compiled, session, types, conv_names),
            {:ok, native} <- native_block(book, compiled, types, session, codec, conv_names) do
         host = Host.finish(crosses, host_taken(compiled, session, codec, native, conv_names))
-        {:ok, compiled, types, session, codec, native, host, conv_src}
+        {:ok, compiled, types, book, session, codec, native, host, conv_src, f32?}
       end
     end
   end
@@ -512,8 +528,12 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp elaborate_named(book) do
-    case IR.elaborate(book, closures: true, refuse_f32: true) do
+  defp elaborate_named(book, gfold2_plans) do
+    case IR.elaborate(book,
+           closures: true,
+           refuse_f32: true,
+           gfold2: gfold2_plans
+         ) do
       {:ok, funs} ->
         {:ok, funs}
 
@@ -1702,6 +1722,10 @@ defmodule Muro.Emit.JS do
       nil -> emit_fun_shape(fun, base, info)
       op -> emit_nat_fun(fun, base, info, op)
     end
+  end
+
+  defp emit_fun_shape(%{body: {:gfold2, plan}} = fun, base, info) do
+    emit_gfold2_js(fun, plan, base, info)
   end
 
   defp emit_fun_shape(fun, base, info) do
@@ -3419,7 +3443,8 @@ defmodule Muro.Emit.JS do
 
   defp image_aliases do
     MapSet.new(
-      Name.type_alias_names(dts_prelude()) ++
+      ["F32"] ++
+        Name.type_alias_names(dts_prelude()) ++
         Host.exported_type_names() ++
         Session.exported_type_names() ++
         Repr.exported_type_names()
@@ -3528,18 +3553,20 @@ defmodule Muro.Emit.JS do
     }
   end
 
-  defp mjs(stem, compiled, session, codec, native, host, conv_src) do
+  defp mjs(stem, compiled, session, codec, native, host, conv_src, f32?) do
     h = helper_map()
     session_src = if session, do: session.source, else: ""
     codec_src = if codec, do: codec.source, else: ""
     native_src = if native, do: native.source, else: ""
     host_src = if host, do: host.source, else: ""
+    f32_src = if f32?, do: f32_runtime_js(h), else: ""
 
     [
       "// generated by muro — do not edit",
       "// #{stem}",
       "// There is no verified compilation. After the proved fragment, tests and trust take over.",
       runtime(h),
+      f32_src,
       conv_src,
       Enum.map_join(compiled, "\n\n", & &1.text),
       session_src,
@@ -3550,6 +3577,340 @@ defmodule Muro.Emit.JS do
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
+  end
+
+  defp f32_runtime_js(h) do
+    """
+    const #{h.f32_buf} = new ArrayBuffer(4);
+    const #{h.f32_f} = new Float32Array(#{h.f32_buf});
+    const #{h.f32_u} = new Uint32Array(#{h.f32_buf});
+    function #{h.f32_to_bits}(a) { #{h.f32_f}[0] = a; return #{h.f32_u}[0]; }
+    function #{h.f32_from_bits}(b) { #{h.f32_u}[0] = b >>> 0; return #{h.f32_f}[0]; }
+    function #{h.f32_canon}(a) {
+      const b = #{h.f32_to_bits}(a);
+      return (b & 0x7FFFFFFF) > 0x7F800000 ? #{h.f32_from_bits}(0x7FC00000) : #{h.f32_from_bits}(b);
+    }
+    function #{h.f32_neg}(a) { return #{h.f32_from_bits}((#{h.f32_to_bits}(a) ^ 0x80000000) >>> 0); }
+    function #{h.f32_add}(a, b) { return #{h.f32_canon}(Math.fround(a + b)); }
+    function #{h.f32_sub}(a, b) { return #{h.f32_canon}(Math.fround(a - b)); }
+    function #{h.f32_mul}(a, b) { return #{h.f32_canon}(Math.fround(a * b)); }
+    function #{h.f32_div}(a, b) { return #{h.f32_canon}(Math.fround(a / b)); }
+    function #{h.f32_min}(a, b) {
+      const ab = #{h.f32_to_bits}(a), bb = #{h.f32_to_bits}(b);
+      const an = (ab & 0x7FFFFFFF) > 0x7F800000, bn = (bb & 0x7FFFFFFF) > 0x7F800000;
+      if (an && bn) return #{h.f32_from_bits}(0x7FC00000);
+      if (an) return #{h.f32_from_bits}(bb);
+      if (bn) return #{h.f32_from_bits}(ab);
+      if (a < b) return #{h.f32_from_bits}(ab);
+      if (b < a) return #{h.f32_from_bits}(bb);
+      return (ab >>> 31) === 1 ? #{h.f32_from_bits}(ab) : #{h.f32_from_bits}(bb);
+    }
+    function #{h.f32_max}(a, b) {
+      const ab = #{h.f32_to_bits}(a), bb = #{h.f32_to_bits}(b);
+      const an = (ab & 0x7FFFFFFF) > 0x7F800000, bn = (bb & 0x7FFFFFFF) > 0x7F800000;
+      if (an && bn) return #{h.f32_from_bits}(0x7FC00000);
+      if (an) return #{h.f32_from_bits}(bb);
+      if (bn) return #{h.f32_from_bits}(ab);
+      if (a > b) return #{h.f32_from_bits}(ab);
+      if (b > a) return #{h.f32_from_bits}(bb);
+      return (ab >>> 31) === 0 ? #{h.f32_from_bits}(ab) : #{h.f32_from_bits}(bb);
+    }
+    function #{h.f32_rsqrt}(a) {
+      const bits = #{h.f32_to_bits}(a);
+      const mag = bits & 0x7FFFFFFF;
+      if (mag > 0x7F800000) return #{h.f32_from_bits}(0x7FC00000);
+      if (mag === 0) return #{h.f32_from_bits}((bits >>> 31) === 1 ? 0xFF800000 : 0x7F800000);
+      if ((bits >>> 31) === 1) return #{h.f32_from_bits}(0x7FC00000);
+      if (mag === 0x7F800000) return #{h.f32_from_bits}(0);
+      return #{h.f32_canon}(Math.fround(1.0 / Math.sqrt(#{h.f32_from_bits}(bits))));
+    }
+    """
+    |> String.trim()
+  end
+
+  defp emit_gfold2_js(fun, plan, st, info) do
+    {fst, name, kw, params} = open_fun(fun, st)
+
+    param_vars =
+      params
+      |> Enum.with_index()
+      |> Map.new(fn {{_src, rn, lay}, idx} ->
+        # Narrow incoming F32 scalar parameters to binary32 at each use site.
+        if lay == :f32, do: {idx, "Math.fround(#{rn})"}, else: {idx, rn}
+      end)
+
+    xs_js = params |> Enum.at(plan.xs_idx) |> elem(1)
+    ys_js = params |> Enum.at(plan.ys_idx) |> elem(1)
+    same_vec? = plan.xs_idx == plan.ys_idx
+    data_fn = fst.h.data
+
+    scope = fst.scope
+    {xs_arr, scope} = Name.bind(Name.gen("xs"), scope)
+    {cx_v, scope} = Name.bind(Name.gen("c"), scope)
+
+    {ys_arr, cy_v, scope} =
+      if same_vec? do
+        {xs_arr, nil, scope}
+      else
+        {ys_a, scope} = Name.bind(Name.gen("ys"), scope)
+        {cy, scope} = Name.bind(Name.gen("c"), scope)
+        {ys_a, cy, scope}
+      end
+
+    {n_v, scope} = Name.bind(Name.gen("n"), scope)
+    {out_v, scope} = Name.bind(Name.gen("out"), scope)
+    {i_v, scope} = Name.bind(Name.gen("i"), scope)
+    {j_v, scope} = Name.bind(Name.gen("j"), scope)
+    {k_v, scope} = Name.bind(Name.gen("k"), scope)
+    {res_v, scope} = Name.bind(Name.gen("res"), scope)
+    {xi_v, scope} = Name.bind(Name.gen("gf", plan.xi_id), scope)
+    {yi_v, scope} = Name.bind(Name.gen("gf", plan.yi_id), scope)
+    {xj_v, scope} = Name.bind(Name.gen("gf", plan.xj_id), scope)
+    {yj_v, scope} = Name.bind(Name.gen("gf", plan.yj_id), scope)
+    {acc_v, scope} = Name.bind(Name.gen("gf", plan.acc_id), scope)
+
+    gf_vars =
+      param_vars
+      |> Map.put(plan.xi_id, xi_v)
+      |> Map.put(plan.yi_id, yi_v)
+      |> Map.put(plan.xj_id, xj_v)
+      |> Map.put(plan.yj_id, yj_v)
+      |> Map.put(plan.acc_id, acc_v)
+
+    extract_xs = [
+      "const #{xs_arr} = [];",
+      "for (let #{cx_v} = #{xs_js}; #{cx_v} && #{cx_v}.tag === \"vcons\"; #{cx_v} = #{cx_v}.fields[2]) {",
+      "  #{xs_arr}.push(Math.fround(#{cx_v}.fields[1]));",
+      "}"
+    ]
+
+    extract_ys =
+      if same_vec? do
+        []
+      else
+        [
+          "const #{ys_arr} = [];",
+          "for (let #{cy_v} = #{ys_js}; #{cy_v} && #{cy_v}.tag === \"vcons\"; #{cy_v} = #{cy_v}.fields[2]) {",
+          "  #{ys_arr}.push(Math.fround(#{cy_v}.fields[1]));",
+          "}"
+        ]
+      end
+
+    len_line =
+      if same_vec?,
+        do: "const #{n_v} = #{xs_arr}.length;",
+        else: "const #{n_v} = Math.min(#{xs_arr}.length, #{ys_arr}.length);"
+
+    {zero_stmts, zero_expr, scope, tmp0} = js_gf_emit(plan.zero, gf_vars, scope, 0, fst.h)
+    {step_stmts, step_expr, _scope, _tmp1} = js_gf_emit(plan.step, gf_vars, scope, tmp0, fst.h)
+
+    body_lines =
+      extract_xs ++
+        extract_ys ++
+        [
+          len_line,
+          "const #{out_v} = new Float32Array(#{n_v});",
+          "for (let #{i_v} = 0; #{i_v} < #{n_v}; #{i_v}++) {",
+          "  const #{xi_v} = #{xs_arr}[#{i_v}];",
+          "  const #{yi_v} = #{ys_arr}[#{i_v}];"
+        ] ++
+        Enum.map(zero_stmts, &("  " <> &1)) ++
+        [
+          "  let #{acc_v} = #{zero_expr};",
+          "  for (let #{j_v} = 0; #{j_v} < #{n_v}; #{j_v}++) {",
+          "    const #{xj_v} = #{xs_arr}[#{j_v}];",
+          "    const #{yj_v} = #{ys_arr}[#{j_v}];"
+        ] ++
+        Enum.map(step_stmts, &("    " <> &1)) ++
+        [
+          "    #{acc_v} = #{step_expr};",
+          "  }",
+          "  #{out_v}[#{i_v}] = #{acc_v};",
+          "}",
+          "let #{res_v} = #{data_fn}(\"vnil\");",
+          "for (let #{k_v} = 0; #{k_v} < #{n_v}; #{k_v}++) {",
+          "  #{res_v} = #{data_fn}(\"vcons\", BigInt(#{k_v}), #{out_v}[#{n_v} - 1 - #{k_v}], #{res_v});",
+          "}",
+          "return #{res_v};"
+        ]
+
+    if info.boundary do
+      residue = block("function #{info.call}(#{arg_names(params)})", body_lines)
+      wrapper = wrapper_block(name, params, fun, info, fst)
+      head = "export function #{name}(#{arg_names(params)})"
+      {:ok, compiled(fun, name, "export function", params, head, residue <> "\n" <> wrapper)}
+    else
+      head = "#{kw} #{name}(#{arg_names(params)})"
+      {:ok, compiled(fun, name, kw, params, head, block(head, body_lines))}
+    end
+  end
+
+  defp js_gf_emit({:var, id, _ty}, vars, scope, tmp, _h),
+    do: {[], Map.fetch!(vars, id), scope, tmp}
+
+  defp js_gf_emit({:flit, bits}, _vars, scope, tmp, h) do
+    hex = bits |> Integer.to_string(16) |> String.pad_leading(8, "0")
+    {[], "#{h.f32_from_bits}(0x#{hex})", scope, tmp}
+  end
+
+  defp js_gf_emit({:fop1, op, a}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    fn_name = if op == :fneg, do: h.f32_neg, else: h.f32_rsqrt
+    {sa, "#{fn_name}(#{ea})", scope, tmp}
+  end
+
+  defp js_gf_emit({:fop2, op, a, b}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sb, eb, scope, tmp} = js_gf_emit(b, vars, scope, tmp, h)
+
+    fn_name =
+      case op do
+        :fadd -> h.f32_add
+        :fsub -> h.f32_sub
+        :fmul -> h.f32_mul
+        :fdiv -> h.f32_div
+        :fmin -> h.f32_min
+        :fmax -> h.f32_max
+      end
+
+    {sa ++ sb, "#{fn_name}(#{ea}, #{eb})", scope, tmp}
+  end
+
+  defp js_gf_emit({:fcmp, op, a, b}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sb, eb, scope, tmp} = js_gf_emit(b, vars, scope, tmp, h)
+    sym = if op == :flt, do: "<", else: "<="
+    {sa ++ sb, "((#{ea}) #{sym} (#{eb}))", scope, tmp}
+  end
+
+  defp js_gf_emit({:wbool, true}, _vars, scope, tmp, _h), do: {[], "true", scope, tmp}
+  defp js_gf_emit({:wbool, false}, _vars, scope, tmp, _h), do: {[], "false", scope, tmp}
+
+  defp js_gf_emit({:wlit, k, n}, _vars, scope, tmp, _h) when k in [:u8, :u32],
+    do: {[], Integer.to_string(n), scope, tmp}
+
+  defp js_gf_emit({:wlit, _k, n}, _vars, scope, tmp, _h), do: {[], "#{n}n", scope, tmp}
+
+  defp js_gf_emit({:wop1, :u8, :not, a}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sa, "((~(#{ea})) & 255)", scope, tmp}
+  end
+
+  defp js_gf_emit({:wop1, :u32, :not, a}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sa, "((~(#{ea})) >>> 0)", scope, tmp}
+  end
+
+  defp js_gf_emit({:wop1, _k, :not, a}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sa, "BigInt.asUintN(64, ~(#{ea}))", scope, tmp}
+  end
+
+  defp js_gf_emit({:wop2, k, op, a, b}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sb, eb, scope, tmp} = js_gf_emit(b, vars, scope, tmp, h)
+    sym = %{add: "+", sub: "-", mul: "*", and: "&", or: "|", xor: "^"}[op]
+
+    expr =
+      case {k, op} do
+        {:u8, _} -> "(((#{ea}) #{sym} (#{eb})) & 255)"
+        {:u32, :mul} -> "(Math.imul((#{ea}), (#{eb})) >>> 0)"
+        {:u32, _} -> "(((#{ea}) #{sym} (#{eb})) >>> 0)"
+        {_, _} -> "BigInt.asUintN(64, (#{ea}) #{sym} (#{eb}))"
+      end
+
+    {sa ++ sb, expr, scope, tmp}
+  end
+
+  defp js_gf_emit({:wcmp, k, op, a, b}, vars, scope, tmp, h) do
+    {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+    {sb, eb, scope, tmp} = js_gf_emit(b, vars, scope, tmp, h)
+
+    expr =
+      case {k, op} do
+        {_, :eq} -> "((#{ea}) === (#{eb}))"
+        {:i64, :lt} -> "(BigInt.asIntN(64, #{ea}) < BigInt.asIntN(64, #{eb}))"
+        {:i64, :le} -> "(BigInt.asIntN(64, #{ea}) <= BigInt.asIntN(64, #{eb}))"
+        {_, :lt} -> "((#{ea}) < (#{eb}))"
+        {_, :le} -> "((#{ea}) <= (#{eb}))"
+      end
+
+    {sa ++ sb, expr, scope, tmp}
+  end
+
+  defp js_gf_emit({:wshift, k, op, a, amt}, vars, scope, tmp, h) do
+    w = Muro.Emit.Gfold2.word_width(k)
+
+    if amt >= w and not (op == :shr and k == :i64) do
+      {[], if(k in [:u8, :u32], do: "0", else: "0n"), scope, tmp}
+    else
+      {sa, ea, scope, tmp} = js_gf_emit(a, vars, scope, tmp, h)
+
+      expr =
+        cond do
+          amt == 0 ->
+            "(#{ea})"
+
+          amt < w and k == :u8 and op == :shl ->
+            "(((#{ea}) << #{amt}) & 255)"
+
+          amt < w and k == :u8 and op == :shr ->
+            "((#{ea}) >>> #{amt})"
+
+          amt < w and k == :u32 and op == :shl ->
+            "(((#{ea}) << #{amt}) >>> 0)"
+
+          amt < w and k == :u32 and op == :shr ->
+            "((#{ea}) >>> #{amt})"
+
+          amt < w and k == :u64 and op == :shl ->
+            "BigInt.asUintN(64, (#{ea}) << #{amt}n)"
+
+          amt < w and k == :u64 and op == :shr ->
+            "((#{ea}) >> #{amt}n)"
+
+          amt < w and k == :i64 and op == :shl ->
+            "BigInt.asUintN(64, (#{ea}) << #{amt}n)"
+
+          amt < w and k == :i64 and op == :shr ->
+            "BigInt.asUintN(64, BigInt.asIntN(64, #{ea}) >> #{amt}n)"
+
+          true ->
+            "(BigInt.asIntN(64, #{ea}) < 0n ? 18446744073709551615n : 0n)"
+        end
+
+      {sa, expr, scope, tmp}
+    end
+  end
+
+  defp js_gf_emit({:let, id, _ty, rhs, body}, vars, scope, tmp, h) do
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      {sr, er, scope, tmp} = js_gf_emit(rhs, vars, scope, tmp, h)
+      {v, scope} = Name.bind(Name.gen("gf", id), scope)
+      {sb, eb, scope, tmp} = js_gf_emit(body, Map.put(vars, id, v), scope, tmp, h)
+      {sr ++ ["const #{v} = #{er};"] ++ sb, eb, scope, tmp}
+    else
+      js_gf_emit(body, vars, scope, tmp, h)
+    end
+  end
+
+  defp js_gf_emit({:if, cond_e, then_e, else_e, _ty}, vars, scope, tmp, h) do
+    {sc, ec, scope, tmp} = js_gf_emit(cond_e, vars, scope, tmp, h)
+    {st_l, et, scope, tmp} = js_gf_emit(then_e, vars, scope, tmp, h)
+    {sf_l, ef, scope, tmp} = js_gf_emit(else_e, vars, scope, tmp, h)
+    {out, scope} = Name.bind(Name.gen("gft", tmp), scope)
+
+    if_stmts =
+      [
+        "let #{out};",
+        "if (#{ec}) {"
+      ] ++
+        Enum.map(st_l ++ ["#{out} = #{et};"], &("  " <> &1)) ++
+        ["} else {"] ++
+        Enum.map(sf_l ++ ["#{out} = #{ef};"], &("  " <> &1)) ++
+        ["}"]
+
+    {sc ++ if_stmts, out, scope, tmp + 1}
   end
 
   defp runtime(h) do
@@ -3799,14 +4160,16 @@ defmodule Muro.Emit.JS do
     """
   end
 
-  defp dts(compiled, types, book, session, codec, native, host) do
+  defp dts(compiled, types, book, session, codec, native, host, f32?) do
     h = helper_map()
     ctx = %{types: types, tyvars: %{}}
-    funs = compiled |> Enum.map(&dts_fun(&1, ctx, book)) |> Enum.reject(&is_nil/1)
+    {funs, funs_f32?} = dts_funs(compiled, ctx, book)
+    {data_dts, data_f32?} = dts_data(book, ctx)
     session_dts = if session, do: session.dts, else: ""
     codec_dts = if codec, do: codec.dts, else: ""
     native_dts = if native, do: native.dts, else: ""
     host_dts = if host, do: host.dts, else: ""
+    f32_dts = if f32? or funs_f32? or data_f32?, do: "export type F32 = number;", else: ""
 
     [
       "// generated by muro — do not edit",
@@ -3817,7 +4180,8 @@ defmodule Muro.Emit.JS do
       "// U8, U32, and U64 are unsigned (BigInt.asUintN).",
       "// Nat is a bigint. A host passes 4n, not 4.",
       dts_prelude(),
-      dts_data(book, ctx),
+      f32_dts,
+      data_dts,
       Enum.join(funs, "\n"),
       "export function #{h.data}(tag: string, ...fields: unknown[]): { readonly tag: string; readonly fields: readonly unknown[] };",
       "export function #{h.uncons}<A>(s: Stream<A>): readonly [A, Stream<A>];",
@@ -3856,19 +4220,89 @@ defmodule Muro.Emit.JS do
     |> String.trim()
   end
 
+  defp dts_funs(compiled, ctx, book) do
+    {rev, uses_f32?} =
+      Enum.reduce(compiled, {[], false}, fn rec, {acc, f32_acc} ->
+        case dts_fun(rec, ctx, book) do
+          nil -> {acc, f32_acc}
+          {line, line_f32?} -> {[line | acc], f32_acc or line_f32?}
+        end
+      end)
+
+    {Enum.reverse(rev), uses_f32?}
+  end
+
   defp dts_fun(rec, ctx, book) do
     if generated?(rec) or not rec.fun.export do
       nil
     else
       {lays, ret, tparams} =
         case rich_sig(book, rec.fun) do
-          %{params: lays, ret: ret, tparams: tparams} -> {lays, ret, tparams}
-          nil -> {Enum.map(rec.params, fn {_src, _rn, lay} -> lay end), rec.fun.ret, []}
+          %{params: lays, ret: ret, tparams: tparams} ->
+            {lays, ret, tparams}
+
+          nil ->
+            {
+              Enum.map(rec.params, fn {_src, _rn, lay} -> ir_lay_for_dts(lay, ctx.types) end),
+              ir_lay_for_dts(rec.fun.ret, ctx.types),
+              []
+            }
         end
 
-      write_sig(rec, ctx, lays, ret, tparams)
+      uses_f32? = Enum.any?([ret | lays], &lay_uses_f32?(&1, ctx.types))
+      {write_sig(rec, ctx, lays, ret, tparams), uses_f32?}
     end
   end
+
+  defp ir_lay_for_dts({:data, name, args}, types) when is_list(args) do
+    case Map.get(types, name) do
+      %{slots: []} ->
+        {:data, name}
+
+      %{slots: slots} ->
+        picked =
+          Enum.map(slots, fn i ->
+            case Enum.at(args, i) do
+              nil -> :opaque
+              arg -> ir_lay_for_dts(arg, types)
+            end
+          end)
+
+        {:data, name, picked}
+
+      nil ->
+        {:data, name}
+    end
+  end
+
+  defp ir_lay_for_dts({:pair, a, b}, types),
+    do: {:pair, ir_lay_for_dts(a, types), ir_lay_for_dts(b, types)}
+
+  defp ir_lay_for_dts({:opt, a}, types), do: {:opt, ir_lay_for_dts(a, types)}
+  defp ir_lay_for_dts({:stream, a}, types), do: {:stream, ir_lay_for_dts(a, types)}
+
+  defp ir_lay_for_dts({:fn, a, b}, types),
+    do: {:fn, ir_lay_for_dts(a, types), ir_lay_for_dts(b, types)}
+
+  defp ir_lay_for_dts(lay, _types), do: lay
+
+  defp lay_uses_f32?(:f32, _types), do: true
+  defp lay_uses_f32?({:pair, a, b}, types), do: lay_uses_f32?(a, types) or lay_uses_f32?(b, types)
+  defp lay_uses_f32?({:opt, a}, types), do: lay_uses_f32?(a, types)
+  defp lay_uses_f32?({:stream, a}, types), do: lay_uses_f32?(a, types)
+  defp lay_uses_f32?({:fn, a, b}, types), do: lay_uses_f32?(a, types) or lay_uses_f32?(b, types)
+
+  defp lay_uses_f32?({:data, name, args}, types) when is_list(args) do
+    case Map.get(types, name) do
+      %{params: [_ | _] = ps} ->
+        args |> Enum.take(length(ps)) |> Enum.any?(&lay_uses_f32?(&1, types))
+
+      _ ->
+        false
+    end
+  end
+
+  defp lay_uses_f32?(_lay, _types), do: false
 
   # The module drops an erased type parameter. The declaration keeps it,
   # so `length` is `length<A>(xs: List<A>)` and the JavaScript is `length(xs)`.
@@ -3971,28 +4405,34 @@ defmodule Muro.Emit.JS do
   end
 
   defp dts_data(book, ctx) do
-    book
-    |> Enum.filter(&(Map.get(&1, :kind) == :data))
-    |> Enum.map_join("\n\n", fn d ->
-      info = Map.fetch!(ctx.types, d.name)
-      pairs = spell_params(info.params, reserved_types(ctx))
-      head = info.spell <> angle_params(pairs)
-      field_ctx = %{ctx | tyvars: Map.new(pairs)}
-      tparams = MapSet.new(info.params)
+    {decls, uses_f32?} =
+      book
+      |> Enum.filter(&(Map.get(&1, :kind) == :data))
+      |> Enum.map_reduce(false, fn d, f32_acc ->
+        info = Map.fetch!(ctx.types, d.name)
+        pairs = spell_params(info.params, reserved_types(ctx))
+        head = info.spell <> angle_params(pairs)
+        field_ctx = %{ctx | tyvars: Map.new(pairs)}
+        tparams = MapSet.new(info.params)
 
-      if d.ctors == [] do
-        "export type #{head} = never;"
-      else
-        ctors =
-          Enum.map_join(d.ctors, "\n", fn c ->
-            lays = field_lays(book, c.type, tparams)
-            fields = Enum.map_join(lays, ", ", &render_lay(&1, field_ctx))
-            "  | { readonly tag: #{js_str(c.name)}; readonly fields: readonly [#{fields}] }"
-          end)
+        if d.ctors == [] do
+          {"export type #{head} = never;", f32_acc}
+        else
+          {ctors, ctor_f32?} =
+            Enum.map_reduce(d.ctors, f32_acc, fn c, c_acc ->
+              lays = field_lays(book, c.type, tparams)
+              fields = Enum.map_join(lays, ", ", &render_lay(&1, field_ctx))
+              has_f32? = c_acc or Enum.any?(lays, &lay_uses_f32?(&1, ctx.types))
 
-        "export type #{head} =\n#{ctors};"
-      end
-    end)
+              {"  | { readonly tag: #{js_str(c.name)}; readonly fields: readonly [#{fields}] }",
+               has_f32?}
+            end)
+
+          {"export type #{head} =\n#{Enum.join(ctors, "\n")};", ctor_f32?}
+        end
+      end)
+
+    {Enum.join(decls, "\n\n"), uses_f32?}
   end
 
   defp data_types(book) do
@@ -4000,7 +4440,7 @@ defmodule Muro.Emit.JS do
     |> Enum.filter(&(Map.get(&1, :kind) == :data))
     |> Enum.reduce({%{}, MapSet.new()}, fn d, {map, used} ->
       {rn, used} = Name.claim(type_spell(d.name), used)
-      info = %{spell: rn, params: type_param_names(d)}
+      info = %{spell: rn, params: type_param_names(d), slots: type_param_slots(d)}
       {Map.put(map, d.name, info), used}
     end)
     |> elem(0)
@@ -4080,6 +4520,7 @@ defmodule Muro.Emit.JS do
   defp rough_form(_book, :nat, _tparams), do: :nat
   defp rough_form(_book, :unit, _tparams), do: :unit
   defp rough_form(_book, :i64, _tparams), do: :i64
+  defp rough_form(_book, :f32ty, _tparams), do: :f32
   defp rough_form(_book, :atom, _tparams), do: {:data, "Atom"}
   defp rough_form(_book, :string, _tparams), do: :string
   defp rough_form(_book, :bytes, _tparams), do: :bytes
@@ -4358,6 +4799,7 @@ defmodule Muro.Emit.JS do
   defp render_lay(:u32, _ctx, _nested), do: "U32"
   defp render_lay(:u64, _ctx, _nested), do: "U64"
   defp render_lay(:i64, _ctx, _nested), do: "I64"
+  defp render_lay(:f32, _ctx, _nested), do: "F32"
   defp render_lay(:wbool, _ctx, _nested), do: "WordBool"
   defp render_lay(:opaque, _ctx, _nested), do: "unknown"
   defp render_lay(:never, _ctx, _nested), do: "never"
@@ -4369,8 +4811,16 @@ defmodule Muro.Emit.JS do
 
   defp render_lay({:data, name, args}, ctx, _nested) do
     case Map.get(ctx.types, name) do
-      %{spell: spell} ->
-        inner = Enum.map_join(args, ", ", &render_lay(&1, ctx, true))
+      %{spell: spell, params: []} ->
+        spell
+
+      %{spell: spell, params: ps} ->
+        shown =
+          args
+          |> Enum.take(length(ps))
+          |> then(fn xs -> xs ++ List.duplicate(:opaque, max(length(ps) - length(xs), 0)) end)
+
+        inner = Enum.map_join(shown, ", ", &render_lay(&1, ctx, true))
         "#{spell}<#{inner}>"
 
       nil ->

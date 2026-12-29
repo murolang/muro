@@ -29,7 +29,7 @@ For committed modules in a Mix project, declare your books in `muro.exs` (or und
 
 ```elixir
 [
-  muro: "0.29.29",
+  muro: "0.29.30",
   modules: [
     {"priv/muro/rounding.muro", MyApp.Billing.Rounding, "lib/my_app/billing/rounding.ex"},
     {"priv/muro/ping.muro", MyApp.PingOtp, "lib/my_app/ping_otp.ex", [kind: :otp]}
@@ -52,7 +52,7 @@ iex -S mix
 IO.puts(src)
 ```
 
-`Muro.emit_file/2` parses, checks (with the prelude in scope), then emits. If the book does not check, you get the error and no module. A prelude `run` the file calls is emitted as `defp`. One the file does not call is left out. The file's own `run` definitions are unchanged. A book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Word` from the emitted module. Compiling that module needs a muro dependency. The archive does not supply it. See [Machine numbers](machine.md).
+`Muro.emit_file/2` parses, checks (with the prelude in scope), then emits. If the book does not check, you get the error and no module. A prelude `run` the file calls is emitted as `defp`. One the file does not call is left out. A book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Word` from the emitted module. A `gfold2` run from `std:gpu.muro` lowers to nested loops calling `Muro.F32` in `j = 0..n - 1` order (while other `F32` operator runs stay commented out). Compiling a module that calls `Muro.Word` or `Muro.F32` needs a muro dependency. The archive does not supply it. See [Machine numbers](machine.md).
 
 The generated file starts with:
 
