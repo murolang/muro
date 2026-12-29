@@ -52,9 +52,9 @@ open import Muro.Convert
 open import Muro.Data hiding (subst₂)
 open import Muro.Check
   using (whnf; conv; convGo; apps; viewPi; viewId; viewProd; viewData; isData; isCopy; notCopy; fieldUses; instParams; isRunType;
-         infer; check; checkTy; checkKan; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
+         infer; check; check′; checkTy; checkKan; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
          checkLam; checkBr; checkBrPi; checkBranches; checkMotive; firstMotLam; nparamsOf; eqNatList;
-         clashes; RecSt; extRec; lamRec; scrutOk; checkRec; selfApplied;
+         clashes; RecSt; extRec; clearNext; lamRec; scrutOk; checkRec; selfApplied;
          infer′; floatIdOk; notIvl;
          viewPath; viewTrunc; noRunPath; IEndView; iev-i0; iev-i1; iev-no; iEndView;
          bdry; bdryList; bdryPapp; bdryTsquash; bdryHcom; bdryEnd; neutralRec; _orFuel_; isOOF;
@@ -1205,6 +1205,8 @@ ctorNotType {σ} {n} {i} k fs c eq =
 infer-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m hd {e A u} → GoodSig σ → FragCtx Γ → Frag e
   → infer′ k σ rs Γ e m hd ≡ ok (A , u)
   → Inf {σ} Γ m e A u
+check′-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m {e A u} → GoodSig σ → FragCtx Γ → Frag e → Frag A
+  → check′ k σ rs Γ m e A ≡ ok u → Chk {σ} Γ m e A u
 check-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m {e A u} → GoodSig σ → FragCtx Γ → Frag e → Frag A
   → check k σ rs Γ m e A ≡ ok u → Chk {σ} Γ m e A u
 data TyR (σ : Sig) {n} (Γ : Ctx n) (A : Tm n) : Set where
@@ -1340,15 +1342,15 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-lam {q = q} {A = A} {t = t} FA Ft) e
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt) in req
 ...   | fail _ = ⊥-elim (fail≢ok eq)
-...   | ok tt with infer k σ (lamRec rs) (ext Γ q A) m t in ieq
+...   | ok tt with infer k σ (extRec rs false false) (ext Γ q A) m t in ieq
 ...     | fail _ = ⊥-elim (fail≢ok eq)
 ...     | ok (B , u₀ Vec.∷ us) with lamPeel k σ B m q u₀ us eq
 ...       | neq , beq , refl = lamGo Ft ieq neq beq
   where
-    lamGo : Frag t → infer k σ (lamRec rs) (ext Γ q A) m t ≡ ok (B , u₀ Vec.∷ us)
+    lamGo : Frag t → infer k σ (extRec rs false false) (ext Γ q A) m t ≡ ok (B , u₀ Vec.∷ us)
       → notIvl k σ B ≡ ok tt → checkBound m q u₀ ≡ ok tt
       → Inf {σ} Γ m (lam q A t) (pi q A B) us
-    lamGo Ft′ ieq′ neq beq with infer-sound k σ (lamRec rs) m false G (FragCtx-ext FΓ FA) Ft′ ieq′
+    lamGo Ft′ ieq′ neq beq with infer-sound k σ (extRec rs false false) m false G (FragCtx-ext FΓ FA) Ft′ ieq′
     ... | inf FB D c lnk = lamInf (checkTy-sound k σ rs G FΓ FA teq) FB D c (ivlLink-notIvl k σ lnk neq)
       where
         lamInf : ∀ {B′} → TyR σ Γ A → Frag B → σ , ext Γ q A ⊢[ m ] t ⇒ B′ ⊣ (u₀ Vec.∷ us)
@@ -2007,16 +2009,19 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-trec {A = A} {B = B} {h = h} {f = f}
     (λ ceq → argChk (check-sound k σ rs m G FΓ Fe (f-trunc FA) ceq)))
 
 ------------------------------------------------------------------------
--- check
+-- check / check′
 ------------------------------------------------------------------------
+
+check-sound k σ rs {Γ = Γ} m G FΓ Fe FA eq =
+  check′-sound k σ (clearNext rs) {Γ = Γ} m G FΓ Fe FA eq
 
 -- λ against a type: viewPi, or infer and convert (checkLam-sound is
 -- split on the view so that the fragment witness is matched in a clause
 -- head)
-check-sound k σ rs m {e = lam q A t} {A = T} G FΓ Fe FT eq = checkLam-sound k σ rs m G FΓ Fe FT (viewPi k σ T) refl eq
+check′-sound k σ rs m {e = lam q A t} {A = T} G FΓ Fe FT eq = checkLam-sound k σ rs m G FΓ Fe FT (viewPi k σ T) refl eq
 
 -- refl against a type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewId k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2029,7 +2034,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in r
 ...           | FA , Fa , Fb = chk (⇐-refl (viewId-≈ k σ (GoodSig.frag G) FT veq) (conv-sound k σ (GoodSig.frag G) Fa Fb ceq) req)
 
 -- plam against a path type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewPath k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2075,7 +2080,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqM
     plamGo miss _ _ = miss
 
 -- tinc against a Trunc type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tinc Fa) FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tinc Fa) FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewTrunc k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2085,7 +2090,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tinc Fa) FT eq with eqMode m ru
 ...     | miss   = miss
 
 -- tsquash against a Trunc type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tsquash {x = x} {y = y} {r = r} Fx Fy Fr) FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tsquash {x = x} {y = y} {r = r} Fx Fy Fr) FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewTrunc k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2100,7 +2105,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tsquash {x = x} {y = y} {r = r}
 ...       | _ | _ | _ = miss
 
 -- pair against a type: viewProd, then the components
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT eq with viewProd k σ T in veq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT eq with viewProd k σ T in veq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (A , B)
     with pairChkPeel k σ m A B (check k σ rs Γ m a A) (check k σ rs Γ m b B) eq
@@ -2113,7 +2118,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT 
 
 -- let (a, b) = e in t against a type: the scrutinee is inferred and
 -- viewed as a product, the body checked under the two binders
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq with infer k σ rs Γ m e in ieq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq with infer k σ rs Γ m e in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (E , eu) with viewProd k σ E in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2131,53 +2136,53 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT 
 ...               | chk Dt = chk (⇐-letp De (≈-trans c (viewProd-≈ k σ (GoodSig.frag G) FE veq)) Dt bb ba eq)
 ...               | chk′ _ = miss
 ...               | miss = miss
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
     | ok (E , eu) | ok (A , B) | ok (ub Vec.∷ ua Vec.∷ tus) | ok tt | ok tt | inf′ _ = miss
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
     | ok (E , eu) | ok (A , B) | ok (ub Vec.∷ ua Vec.∷ tus) | ok tt | ok tt | miss = miss
 
 -- everything else: checkAgainst (the clauses match the term so that
 -- the witness stays a variable and is passed on whole)
-check-sound k σ rs m {e = var _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = typ} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = pi _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = app _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = nat} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ze} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = su _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = unit} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = one} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = empty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = dty _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ctor _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mData _ _ ars _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mNat _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mEmp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mUnit _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = idt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = rwt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = def _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ann _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ivl} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = i0} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = i1} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = pathP _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = papp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = coe _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = hcom _ _ _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = trunc _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = trec _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = var _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = typ} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = pi _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = app _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = nat} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ze} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = su _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = unit} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = one} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = empty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = dty _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ctor _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mData _ _ ars _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mNat _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mEmp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mUnit _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = idt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = rwt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = def _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ann _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ivl} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = i0} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = i1} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = pathP _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = papp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = coe _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = hcom _ _ _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = trunc _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = trec _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
 -- A pair step at a declared family is the source pair: ⇐-unfS when
 -- the seed infers, ⇐-unfC when it is checked at the head. A pair step
 -- at a bare stream is checked at a Π, which fails.
-check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
   with infer k σ rs Γ m seed in ieq
 ... | fail e = seedAtHead eq
   where
@@ -2326,7 +2331,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = 
 -- unfold seed (λ _ → (h, t)). A stream is the λ (⇐-unf, ⇐-unfA).
 -- A declared family refuses the λ. The accepted step there is the
 -- source pair (⇐-unfS, ⇐-unfC).
-check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
+check′-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     (f-unf {s = seed} Fs (f-lam {q = q} {A = A} {t = pair h t} FA (f-pair Fh Ft)) fs-pair) FT eq
   with infer k σ rs Γ m seed in ieq
 ... | fail _ = seedChk eq
@@ -2535,10 +2540,10 @@ checkLam-sound k σ rs {Γ = Γ} m {T = T} G FΓ (f-lam {q = q} {A = A} {t = t} 
 ...       | ok tt with (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt) in req
 ...         | fail _ = ⊥-elim (fail≢ok eq)
 ...         | ok tt
-            with lamChkPeel k σ m q B (check k σ (lamRec rs) (ext Γ q A′) m t B) eq
+            with lamChkPeel k σ m q B (check′ k σ (lamRec rs) (ext Γ q A′) m t B) eq
 ...           | u₀ , us , neq , beq , bq , refl
               with viewPi-Frag k σ (GoodSig.frag G) FT peq | checkTy-sound k σ rs G FΓ FA teq
-                 | check-sound k σ (lamRec rs) m G (FragCtx-ext FΓ (proj₁ (viewPi-Frag k σ (GoodSig.frag G) FT peq))) Ft (proj₂ (viewPi-Frag k σ (GoodSig.frag G) FT peq)) beq
+                 | check′-sound k σ (lamRec rs) m G (FragCtx-ext FΓ (proj₁ (viewPi-Frag k σ (GoodSig.frag G) FT peq))) Ft (proj₂ (viewPi-Frag k σ (GoodSig.frag G) FT peq)) beq
 ...             | FA′ , FB | ty WA | chk Dt = chk (⇐-lam WA (viewPi-≈ k σ (GoodSig.frag G) FT peq)
                   (conv-sound k σ (GoodSig.frag G) FA FA′ ceq) (copyOk-sound k σ q (GoodSig.frag G) FA′ req)
                   (notIvl-≡ k σ neq) Dt bq)
@@ -3292,7 +3297,7 @@ checkDef-sound : ∀ k σ i {d} → GoodSig σ → lookupDef σ i ≡ ok d
 -- checkBody tries the argument positions; whichever succeeds, the body
 -- was checked with some recursion state
 retryBody-sound : ∀ k σ i d msg ps {u} → retryBody k σ i d msg ps ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 retryBody-sound k σ i d msg [] eq = ⊥-elim (fail≢ok eq)
 retryBody-sound k σ i d msg (p ∷ ps) eq with checkAt k σ i d p in peq
 ... | ok u with ok-inj eq
@@ -3300,7 +3305,7 @@ retryBody-sound k σ i d msg (p ∷ ps) eq with checkAt k σ i d p in peq
 retryBody-sound k σ i d msg (p ∷ ps) eq | fail _ = retryBody-sound k σ i d msg ps eq
 
 checkBodyAt-sound : ∀ k σ i d ps {u} → checkBodyAt k σ i d ps ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 -- An empty assignment list checks with every member at index 0, except
 -- a mutual block that has candidates and no assignment that works: that
 -- path is fail, so it never arrives here with ok.
@@ -3317,7 +3322,7 @@ checkBodyAt-sound k σ i d (p ∷ ps) eq with checkAt k σ i d p in peq
 checkBodyAt-sound k σ i d (p ∷ ps) eq | fail msg = retryBody-sound k σ i d msg ps eq
 
 checkBody-sound : ∀ k σ i d {u} → checkBody k σ i d ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 checkBody-sound k σ i d eq = checkBodyAt-sound k σ i d (pickPos k σ i d) eq
 
 checkDef-sound k σ i {d} G leq eq with lookupDef σ i in leq′
@@ -3329,7 +3334,7 @@ checkDef-sound k σ i {d} G leq eq with lookupDef σ i in leq′
 ...         | rs , ceq =
   checkTy-sound k σ emptyRec G FragCtx-[] FT
     (ok-tt (proj₂ (proj₁ (>>-ok {r = checkTy k σ emptyRec Vec.[] (Def.dtype d′)} (tag-ok teq)))))
-  , _ , check-sound k σ rs (Def.dmode d′) G FragCtx-[] FB FT ceq
+  , _ , check′-sound k σ rs (Def.dmode d′) G FragCtx-[] FB FT ceq
 
 checkDefs-sound : ∀ k σ j ds → checkDefs k σ j ds ≡ ok tt
   → ∀ i d → lookupList ds i ≡ ok d → checkDef k σ (j + i) ≡ ok tt

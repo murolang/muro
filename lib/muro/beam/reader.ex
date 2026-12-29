@@ -69,7 +69,6 @@ defmodule Muro.Beam.Reader do
                           ])
 
   @unsupported_callbacks [
-    {:handle_info, 2},
     {:handle_continue, 2},
     {:terminate, 2},
     {:format_status, 1},
@@ -203,10 +202,20 @@ defmodule Muro.Beam.Reader do
     with :ok <- refuse_unsupported_callbacks(mod, funs),
          {:ok, init_fn} <- fetch_init(mod, funs, module_file),
          {:ok, call_fn, cast_fn} <- fetch_handlers(mod, funs, module_file),
+         {:ok, info_fn} <- fetch_info(funs),
          {:ok, cc_fn, default_cc_fn, cc_exported?} <-
            fetch_code_change(funs, exports, module_file),
          {:ok, validated} <-
-           validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
+           validate_module_graph(
+             mod,
+             funs,
+             init_fn,
+             call_fn,
+             cast_fn,
+             info_fn,
+             cc_fn,
+             default_cc_fn
+           ) do
       {:ok,
        %{
          module: mod,
@@ -217,6 +226,7 @@ defmodule Muro.Beam.Reader do
          init: validated.init,
          handle_call: validated.handle_call,
          handle_cast: validated.handle_cast,
+         handle_info: validated.handle_info,
          code_change: validated.code_change,
          default_code_change: validated.default_code_change,
          code_change_exported?: cc_exported?,
@@ -311,7 +321,7 @@ defmodule Muro.Beam.Reader do
               mod,
               name,
               arity,
-              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, handle_cast/2, and code_change/3 are supported)"
+              "callback #{name}/#{arity} is not supported (only init/1, handle_call/3, handle_cast/2, handle_info/2, and code_change/3 are supported)"
             )}}
 
         _ ->
@@ -356,6 +366,13 @@ defmodule Muro.Beam.Reader do
       empty_call = empty_handler(:handle_call, 3, module_file)
       empty_cast = empty_handler(:handle_cast, 2, module_file)
       {:ok, call_fn || empty_call, cast_fn || empty_cast}
+    end
+  end
+
+  defp fetch_info(funs) do
+    case Map.get(funs, {:handle_info, 2}) do
+      %{boilerplate?: false} = entry -> {:ok, entry}
+      _ -> {:ok, nil}
     end
   end
 
@@ -406,7 +423,7 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, cc_fn, default_cc_fn) do
+  defp validate_module_graph(mod, funs, init_fn, call_fn, cast_fn, info_fn, cc_fn, default_cc_fn) do
     local_keys =
       funs
       |> Enum.reject(fn {_k, v} -> v.boilerplate? end)
@@ -415,6 +432,8 @@ defmodule Muro.Beam.Reader do
     with {:ok, init_v, calls1} <- validate_function(mod, init_fn, :init, local_keys),
          {:ok, call_v, calls2} <- validate_function(mod, call_fn, :handle_call, local_keys),
          {:ok, cast_v, calls3} <- validate_function(mod, cast_fn, :handle_cast, local_keys),
+         {:ok, info_v, calls_info} <-
+           validate_optional_function(mod, info_fn, :handle_info, local_keys),
          {:ok, cc_v, calls4} <- validate_optional_function(mod, cc_fn, :code_change, local_keys),
          {:ok, default_cc_v, calls5} <-
            validate_optional_function(mod, default_cc_fn, :code_change, local_keys),
@@ -422,12 +441,14 @@ defmodule Muro.Beam.Reader do
            calls1
            |> MapSet.union(calls2)
            |> MapSet.union(calls3)
+           |> MapSet.union(calls_info)
            |> MapSet.union(calls4)
            |> MapSet.union(calls5),
          {:ok, helpers_map} <- validate_helpers(mod, initial_work, MapSet.new(), %{}, local_keys),
          :ok <- validate_callback_return(mod, init_v, :init, helpers_map),
          :ok <- validate_callback_return(mod, call_v, :handle_call, helpers_map),
          :ok <- validate_callback_return(mod, cast_v, :handle_cast, helpers_map),
+         :ok <- validate_optional_callback_return(mod, info_v, :handle_info, helpers_map),
          :ok <- validate_optional_callback_return(mod, cc_v, :code_change, helpers_map),
          :ok <- validate_optional_callback_return(mod, default_cc_v, :code_change, helpers_map) do
       helpers =
@@ -440,6 +461,7 @@ defmodule Muro.Beam.Reader do
          init: init_v,
          handle_call: call_v,
          handle_cast: cast_v,
+         handle_info: info_v,
          code_change: cc_v,
          default_code_change: default_cc_v,
          helpers: helpers
@@ -944,13 +966,56 @@ defmodule Muro.Beam.Reader do
        do: :ok
 
   defp check_tail_expr(
-         {:tuple, _loc, [{:atom, _, :noreply}, _state]},
-         :handle_cast,
+         {:tuple, _loc, [{:atom, _, :reply}, _rep, _state, _timeout]},
+         :handle_call,
          _ctx,
          _helpers,
          _seen,
          _let_env
        ),
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :stop}, _reason, _reply, _state]},
+         :handle_call,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       ),
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :stop}, _reason, _state]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_call, :handle_cast, :handle_info],
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :noreply}, _state]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_cast, :handle_info],
+       do: :ok
+
+  defp check_tail_expr(
+         {:tuple, _loc, [{:atom, _, :noreply}, _state, _timeout]},
+         role,
+         _ctx,
+         _helpers,
+         _seen,
+         _let_env
+       )
+       when role in [:handle_cast, :handle_info],
        do: :ok
 
   defp check_tail_expr(
@@ -985,7 +1050,7 @@ defmodule Muro.Beam.Reader do
     refusal(
       ctx,
       loc,
-      "unsupported handle_call/3 return shape #{desc} (expected {reply, Reply, State})"
+      "unsupported handle_call/3 return shape #{desc} (expected {reply, Reply, State}, {reply, Reply, State, Timeout}, {stop, Reason, Reply, State}, or {stop, Reason, State})"
     )
   end
 
@@ -993,7 +1058,15 @@ defmodule Muro.Beam.Reader do
     refusal(
       ctx,
       loc,
-      "unsupported handle_cast/2 return shape #{desc} (expected {noreply, State})"
+      "unsupported handle_cast/2 return shape #{desc} (expected {noreply, State}, {noreply, State, Timeout}, or {stop, Reason, State})"
+    )
+  end
+
+  defp bad_return_error(ctx, loc, :handle_info, desc) do
+    refusal(
+      ctx,
+      loc,
+      "unsupported handle_info/2 return shape #{desc} (expected {noreply, State}, {noreply, State, Timeout}, or {stop, Reason, State})"
     )
   end
 
@@ -1866,6 +1939,62 @@ defmodule Muro.Beam.Reader do
     end)
   end
 
+  # Sends, casts, calls, and timers stay data. The explorer applies them.
+  # erlang:send_after/3 is (Time, Dest, Msg). Process.send_after/3 is (Dest, Msg, Time).
+  defp effect_call(mod, fun, arity, args) do
+    gen_server? = mod in [:gen_server, GenServer]
+    process? = mod == Process
+
+    cond do
+      gen_server? and fun == :cast and arity == 2 ->
+        {:ok, :cast, args}
+
+      gen_server? and fun == :call and arity == 2 ->
+        {:ok, :call, args}
+
+      gen_server? and fun == :call and arity == 3 ->
+        [target, msg, timeout] = args
+
+        if literal_atom?(timeout, :infinity) do
+          {:ok, :call, [target, msg]}
+        else
+          {:error,
+           "GenServer.call/3 timeout is not supported (use call/2, or call/3 with infinity; a finite timeout is not modeled)"}
+        end
+
+      mod == :erlang and fun == :! and arity == 2 ->
+        {:ok, :send, args}
+
+      mod == :erlang and fun == :send and arity == 2 ->
+        {:ok, :send, args}
+
+      mod == :erlang and fun == :send and arity == 3 ->
+        {:error, "erlang:send/3 options are not supported"}
+
+      process? and fun == :send and arity == 3 ->
+        {:error, "Process.send/3 options are not supported"}
+
+      mod == :erlang and fun == :send_after and arity == 3 ->
+        [time, dest, msg] = args
+        {:ok, :send_after, [dest, msg, time]}
+
+      process? and fun == :send_after and arity == 3 ->
+        {:ok, :send_after, args}
+
+      mod == :erlang and fun == :send_after and arity == 4 ->
+        {:error, "erlang:send_after/4 options are not supported"}
+
+      process? and fun == :send_after and arity == 4 ->
+        {:error, "Process.send_after/4 options are not supported"}
+
+      mod == :erlang and fun == :self and arity == 0 ->
+        {:ok, :self, []}
+
+      true ->
+        :none
+    end
+  end
+
   defp validate_expr_call(node, ctx) do
     mod_node = :cerl.call_module(node)
     fun_node = :cerl.call_name(node)
@@ -1878,8 +2007,20 @@ defmodule Muro.Beam.Reader do
       fun = :cerl.concrete(fun_node)
 
       cond do
-        mod == :erlang and fun == :! and arity == 2 ->
-          {:error, refusal(ctx, ctx.loc, "send operator (!) is not supported")}
+        match?({:ok, _, _}, effect_call(mod, fun, arity, args)) ->
+          {:ok, kind, arg_nodes} = effect_call(mod, fun, arity, args)
+
+          if kind == :self do
+            {:ok, {:self, ctx.loc}, MapSet.new()}
+          else
+            with {:ok, args_v, calls} <- validate_expr_list(arg_nodes, ctx) do
+              {:ok, {:effect, ctx.loc, kind, args_v}, calls}
+            end
+          end
+
+        match?({:error, _}, effect_call(mod, fun, arity, args)) ->
+          {:error, msg} = effect_call(mod, fun, arity, args)
+          {:error, refusal(ctx, ctx.loc, msg)}
 
         mod == :erlang and fun == :is_record and arity == 1 ->
           refuse_native_record(ctx)
@@ -1897,7 +2038,7 @@ defmodule Muro.Beam.Reader do
         mod == :erlang and fun in [:spawn, :spawn_link, :spawn_monitor, :spawn_opt] ->
           {:error, refusal(ctx, ctx.loc, "spawn (erlang:#{fun}/#{arity}) is not supported")}
 
-        mod == :erlang and fun in [:send, :monitor, :demonitor, :link, :unlink, :self] ->
+        mod == :erlang and fun in [:monitor, :demonitor, :link, :unlink] ->
           {:error,
            refusal(ctx, ctx.loc, "process primitive erlang:#{fun}/#{arity} is not supported")}
 

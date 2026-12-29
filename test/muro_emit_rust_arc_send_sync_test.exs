@@ -184,7 +184,8 @@ defmodule Muro.EmitRustArcSendSyncTest do
     refute source =~ "marker::Copy, ::std::cmp::PartialEq, ::std::fmt::Debug)]\npub enum V"
     assert source =~ "pub fn some(n: u64) -> ::std::option::Option<W>"
     assert source =~ "pub fn both(n: u64) -> muro__Pair"
-    assert source =~ "pub struct L(::std::sync::Arc<muro__node_L>)"
+    assert source =~ "pub struct Holder(::std::sync::Arc<muro__node_Holder>)"
+    assert source =~ "pub struct L(::std::option::Option<::std::boxed::Box<muro__node_L>>)"
   end
 
   @tag skip: @rustc_skip

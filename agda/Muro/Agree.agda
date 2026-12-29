@@ -17,10 +17,11 @@ open import Data.Nat.Base using (ℕ; zero; suc; _+_; _*_; _∸_)
 open import Data.Product.Base using (_×_; _,_)
 open import Data.String.Base using (String; fromList; toList; _++_)
 open import Data.Unit.Base using (⊤)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Mode; run; spec; evid; Result; ok; fail)
 open import Muro.Check using (checkSig)
+open import Muro.Agree.Fast using (checkSigFast; checkSigFast-≡)
 open import Muro.Env using (Sig; mkSig; Def; mkDef; DataDecl; mkData; Ctor; mkCtor)
 open import Muro.Syntax
   using ( Tm; WOp; FOp; WKind; ku8; ku32; ku64; ki64
@@ -531,7 +532,10 @@ onResult (fail m) = refuse m
 
 onSig : ℕ → Maybe Sig → String
 onSig _ nothing  = bad "expected a signature"
-onSig k (just σ) = onResult (checkSig k σ)
+onSig k (just σ) = onResult (checkSigFast k σ)
+
+onSig-≡ : ∀ k σ → onSig k (just σ) ≡ onResult (checkSig k σ)
+onSig-≡ k σ = cong onResult (checkSigFast-≡ k σ)
 
 onSexp : ℕ → Maybe S → String
 onSexp _ nothing = bad "expected one s-expression"

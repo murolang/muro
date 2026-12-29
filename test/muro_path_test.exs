@@ -971,20 +971,33 @@ defmodule Muro.PathTest do
           def trunc-bind-beta : evidence
             {truncBind Nat Nat (λ (n : Nat) → tinc (suc n)) (tinc 2) ≡ tinc 3 : Trunc Nat} :=
             refl
+
+          def trec-bdry : evidence
+            Π (-A : Type) → Π (-B : Type) →
+            Π (h : isProp B) → Π (f : A → B) →
+            Π (x : A) → Π (y : A) →
+            {f x ≡ f y : (_ : I) → B} :=
+            λ (-A : Type) → λ (-B : Type) →
+            λ (h : isProp B) → λ (f : A → B) →
+            λ (x : A) → λ (y : A) →
+              λ (i : I) → trec A B h f (tsquash (tinc x) (tinc y) i)
           """
 
       assert check_src(src) == :ok
 
-      {:ok, [d]} =
-        Parser.parse(
-          "def sample : spec Trunc (Trunc Nat) := tsquash (tinc (tinc 0)) (trec Nat (Trunc (Trunc Nat)) h (λ (n : Nat) → tinc (tinc n)) (tinc 1)) i0\n"
-        )
-
-      {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
-      printed = Muro.Print.term(db_body, [])
-      {:ok, [d2]} = Parser.parse("def sample : spec Trunc (Trunc Nat) := " <> printed <> "\n")
-      {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
-      assert db_body2 == db_body
+      for {ty_s, body_s} <- [
+            {"Trunc (Trunc Nat)",
+             "tsquash (tinc (tinc 0)) (trec Nat (Trunc (Trunc Nat)) h (λ (n : Nat) → tinc (tinc n)) (tinc 1)) i0"},
+            {"Type", "Trunc (Nat × Nat)"},
+            {"Type", "Trunc (Nat → Nat)"}
+          ] do
+        {:ok, [d]} = Parser.parse("def sample : spec #{ty_s} := #{body_s}\n")
+        {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
+        printed = Muro.Print.term(db_body, [])
+        {:ok, [d2]} = Parser.parse("def sample : spec #{ty_s} := " <> printed <> "\n")
+        {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
+        assert db_body2 == db_body
+      end
     end
 
     test "propositional truncation enforces mode wall, Kan exclusion, positivity, descent, and affinity" do
@@ -999,6 +1012,14 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} = check_src("def bad : spec Type := Trunc I\n")
       assert msg =~ "I is the interval, not a type"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Π (+x : Trunc Nat) → Trunc Nat :=
+                 λ (+x : Trunc Nat) → x
+               """)
+
+      assert msg =~ "copy"
 
       assert check_src("def ok-era : run Nat := (λ (-x : Trunc Nat) → 0) (tinc 0)\n") == :ok
 
@@ -1024,6 +1045,13 @@ defmodule Muro.PathTest do
                )
 
       assert msg =~ "no promotion: trec in run mode"
+
+      assert {:error, msg} =
+               check_src(
+                 "def bad : evidence Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"
+               )
+
+      assert msg =~ "cannot convert"
 
       assert {:error, msg} =
                check_src("def bad : evidence Nat := (tinc 0) 0\n")
@@ -1074,6 +1102,31 @@ defmodule Muro.PathTest do
 
       assert msg =~ "used"
 
+      assert {:error, msg} =
+               check_src("""
+               def bad-trec-fe : evidence Π (x : Trunc Nat) → Trunc Nat :=
+                 λ (x : Trunc Nat) →
+                   trec Nat (Trunc Nat)
+                     (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (i : I) → tsquash a b i)
+                     (λ (_ : Nat) → x)
+                     x
+               """)
+
+      assert msg =~ "affine"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad-trec-hf : evidence
+                 Π (h : Π (a : Trunc Nat) → Π (b : Trunc Nat) → {a ≡ b : (_ : I) → Trunc Nat}) →
+                 Π (e : Trunc Nat) →
+                 Trunc Nat :=
+                 λ (h : Π (a : Trunc Nat) → Π (b : Trunc Nat) → {a ≡ b : (_ : I) → Trunc Nat}) →
+                 λ (e : Trunc Nat) →
+                   trec Nat (Trunc Nat) h (λ (n : Nat) → h (tinc n) (tinc n) @ i0) e
+               """)
+
+      assert msg =~ "affine"
+
       assert {:error, _} =
                check_src("""
                def loopA : evidence Π (n : Nat) → Trunc Nat :=
@@ -1084,7 +1137,156 @@ defmodule Muro.PathTest do
                """)
     end
 
-    test "erased Trunc arguments and fields work across IR, Emit, MBI, Mutate, Fill, Explore, and LSP" do
+    test "graded binders work with Trunc, tinc, tsquash, and trec" do
+      {:ok, path_std} = Muro.Std.source("path.muro")
+
+      graded_ok =
+        path_std <>
+          "\n" <>
+          """
+          data Vec (A : Type) : Nat → Type where
+            vnil : Vec A 0
+            vcons : Π (-n : Nat) → A → Vec A n → Vec A (suc n)
+
+          def trunc-type-grade : spec Type :=
+            Π (n : (0, 1) Nat) → Trunc (Vec Nat n)
+
+          def tinc-grade : evidence Π (n : (1, 0) Nat) → Trunc Nat :=
+            λ (n : (1, 0) Nat) → tinc n
+
+          def tsquash-grade : evidence Π (x : (1, 0) Trunc Nat) → Trunc Nat :=
+            λ (x : (1, 0) Trunc Nat) → tsquash x x i0
+
+          def tsquash-path-grade : evidence Π (x : (1, ω) Trunc Nat) → {x ≡ x : (_ : I) → Trunc Nat} :=
+            λ (x : (1, ω) Trunc Nat) → λ (i : I) → tsquash x x i
+
+          def trec-grade : evidence Π (e : (1, 0) Trunc Nat) → Trunc Nat :=
+            λ (e : (1, 0) Trunc Nat) →
+              trec Nat (Trunc Nat) (truncIsProp Nat) (λ (n : Nat) → tinc (suc n)) e
+
+          def trec-type-grade : evidence
+            Π (n : (0, ω) Nat) →
+            Π (h : isProp (Trunc (Vec Nat n))) →
+            Π (f : Vec Nat n → Trunc (Vec Nat n)) →
+            Π (e : (1, 0) Trunc (Vec Nat n)) →
+            Trunc (Vec Nat n) :=
+            λ (n : (0, ω) Nat) →
+            λ (h : isProp (Trunc (Vec Nat n))) →
+            λ (f : Vec Nat n → Trunc (Vec Nat n)) →
+            λ (e : (1, 0) Trunc (Vec Nat n)) →
+              trec (Vec Nat n) (Trunc (Vec Nat n)) h f e
+          """
+
+      assert check_src(graded_ok) == :ok
+
+      assert {:error, msg} =
+               check_src("""
+               data Vec (A : Type) : Nat → Type where
+                 vnil : Vec A 0
+
+               def bad-trunc-tgrade : spec Π (n : (0, 0) Nat) → Type :=
+                 λ (n : (0, 0) Nat) → Trunc (Vec Nat n)
+               """)
+
+      assert msg =~ "type grade 0 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad-tinc-cgrade : evidence Π (n : (2, 0) Nat) → Trunc Nat :=
+                 λ (n : (2, 0) Nat) → tinc n
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad-tsquash-cgrade : evidence Π (x : (1, 0) Trunc Nat) → Trunc Nat :=
+                 λ (x : (1, 0) Trunc Nat) → tinc 0
+               """)
+
+      assert msg =~ "linear"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad-trec-cgrade : evidence Π (e : (1, 0) Trunc Nat) → Trunc Nat :=
+                 λ (e : (1, 0) Trunc Nat) →
+                   trec Nat (Trunc Nat)
+                     (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (i : I) → tsquash a b i)
+                     (λ (n : Nat) → tinc n)
+                     (tinc 0)
+               """)
+
+      assert msg =~ "linear"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad-trec-tgrade : evidence Π (A : (0, 0) Type) → Π (e : (1, 0) Trunc A) → Trunc A :=
+                 λ (A : (0, 0) Type) → λ (e : (1, 0) Trunc A) →
+                   trec A (Trunc A)
+                     (λ (a : Trunc A) → λ (b : Trunc A) → λ (i : I) → tsquash a b i)
+                     (λ (x : A) → tinc x)
+                     e
+               """)
+
+      assert msg =~ "type grade 0 does not allow"
+    end
+
+    test "repr handles data types carrying erased Trunc fields" do
+      src = """
+      data Flag : Type where
+        yes : Flag
+        no : Flag
+
+      def Witness : spec Type → Type :=
+        λ (A : Type) → Trunc A
+
+      def PickTrunc : spec Flag → Type :=
+        λ (f : Flag) →
+          match f motive (λ _ → Type)
+            | yes => Trunc Nat
+            | no => Trunc Empty
+
+      data Stamped : Type where
+        mk : Π (+n : Nat) → Π (-w : Trunc Nat) → Stamped
+
+      repr Stamped := integer
+
+      data Aliased : Type where
+        amk : Π (+n : Nat) → Π (-w : Witness Nat) → Π (-p : PickTrunc yes) → Aliased
+
+      repr Aliased := integer
+      """
+
+      assert check_src(src) == :ok
+      assert {:ok, book} = Parser.parse(src)
+      full = Prelude.for_check(book)
+      assert {:ok, _} = Muro.Repr.plans(full, Muro.Emit.elixir_names(full))
+      assert {:ok, _} = Muro.Emit.Go.Repr.plans(full)
+
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_trunc_repr_#{System.unique_integer([:positive])}.muro"
+        )
+
+      mod_name = Module.concat(Muro, :"TruncReprOut#{System.unique_integer([:positive])}")
+
+      try do
+        File.write!(tmp, src)
+        assert {:ok, elixir_src} = Muro.emit_file(tmp, mod_name)
+        Code.compile_string(elixir_src)
+
+        assert {:ok, {:mk, 7}, table1} = mod_name.decode_stamped(7)
+        assert mod_name.encode_stamped({:mk, 7}, table1) == 7
+
+        assert {:ok, {:amk, 9}, table2} = mod_name.decode_aliased(9)
+        assert mod_name.encode_aliased({:amk, 9}, table2) == 9
+      after
+        File.rm(tmp)
+      end
+    end
+
+    test "erased Trunc arguments and fields work across IR, Emit, MBI, Mutate, Fill, Explore, WGSL, and LSP" do
       tmp =
         Path.join(
           System.tmp_dir!(),
@@ -1123,6 +1325,84 @@ defmodule Muro.PathTest do
         assert mut_report.mutants != []
       after
         File.rm(tmp)
+      end
+
+      # MBI: direct erase refuses truncation forms, and emit_mbi erases a Trunc parameter on a graded run.
+      assert Muro.Emit.Mbi.erase({:trunc, :nat}) == {:error, "trunc"}
+      assert Muro.Emit.Mbi.erase({:tinc, :ze}) == {:error, "trunc"}
+      assert Muro.Emit.Mbi.erase({:tsquash, :ze, :ze, :i0}) == {:error, "trunc"}
+      assert Muro.Emit.Mbi.erase({:trec, :nat, :nat, :ze, :ze, :ze}) == {:error, "trunc"}
+
+      mbi_dir =
+        Path.join(System.tmp_dir!(), "muro_trunc_mbi_#{System.unique_integer([:positive])}")
+
+      mbi_path = Path.join(mbi_dir, "graded_trunc.muro")
+
+      mbi_src = """
+      def bump : run Π (n : (1, 0) Nat) → Π (-w : Trunc Nat) → Nat :=
+        λ (n : (1, 0) Nat) → λ (-w : Trunc Nat) → suc n
+      """
+
+      try do
+        File.mkdir_p!(mbi_dir)
+        File.write!(mbi_path, mbi_src)
+        assert Muro.check_file(mbi_path) == :ok
+        assert {:ok, [mbi_file]} = Muro.emit_mbi(mbi_path)
+        assert File.read!(mbi_file) =~ "(glam (1 0) (glam (0 0) (gsu (gvar 1))))"
+      after
+        File.rm_rf(mbi_dir)
+      end
+
+      # Explore: dependency edges flow through Trunc, tinc, tsquash, and trec.
+      explore_src = """
+      def propNat : evidence Π (a : Trunc Nat) → Π (b : Trunc Nat) → {a ≡ b : (_ : I) → Trunc Nat} :=
+        λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (i : I) → tsquash a b i
+
+      def base : run Nat := 0
+
+      def use-trunc : evidence Trunc Nat :=
+        trec Nat (Trunc Nat) propNat (λ (n : Nat) → tinc n) (tsquash (tinc base) (tinc 1) i0)
+      """
+
+      assert {:ok, explore_book} = Parser.parse(explore_src)
+      graph = Muro.Explore.graph(explore_book)
+      use_id = Enum.find(graph.nodes, &(&1.name == "use-trunc")).id
+      prop_id = Enum.find(graph.nodes, &(&1.name == "propNat")).id
+      base_id = Enum.find(graph.nodes, &(&1.name == "base")).id
+      assert Enum.any?(graph.edges, &(&1.from == use_id and &1.to == prop_id))
+      assert Enum.any?(graph.edges, &(&1.from == use_id and &1.to == base_id))
+
+      # WGSL: Trunc in an erased type argument passes value_free/3 and seal/3 cleanly.
+      wgsl_src = """
+      import "std:gpu.muro"
+
+      data Tag : U32 → Type where
+        mkTag : Π (-v : U32) → Tag v
+
+      def base32 : run U32 := toU32 1
+
+      def ignoreType : run Π (-A : Type) → Π (z : U32) → U32 :=
+        λ (-A : Type) → λ (z : U32) → addi z base32
+
+      def withTrunc : run Π (-A : Type) → Π (z : U32) → U32 :=
+        λ (-A : Type) → λ (z : U32) → ignoreType (Trunc (Tag base32)) z
+
+      def truncArg : run Π (+base32 : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+        λ (+base32 : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+          gmap U32 U32 n (λ (x : U32) → withTrunc (Trunc (Tag x)) (addi x base32)) xs
+      """
+
+      wgsl_tmp =
+        Path.join(System.tmp_dir!(), "muro_trunc_wgsl_#{System.unique_integer([:positive])}.muro")
+
+      try do
+        File.write!(wgsl_tmp, wgsl_src)
+        assert Muro.check_file(wgsl_tmp) == :ok
+        assert {:ok, wgsl_text} = Muro.emit_wgsl(wgsl_tmp)
+        assert wgsl_text =~ "// kernel truncArg\n"
+        refute wgsl_text =~ "// refused truncArg:"
+      after
+        File.rm(wgsl_tmp)
       end
 
       fill_src = """

@@ -775,6 +775,164 @@ defmodule Muro.BeamUpgradeTest do
     assert err =~ "--to is only valid with --from beam"
   end
 
+  test "refuses hot upgrade when v2 introduces effects, handle_info, timers, or extended returns",
+       %{tmp: tmp, v1_beam: v1_beam} do
+    spec_src = """
+    %{
+      module: :res_server,
+      init: 1,
+      clients: [
+        c1: [{:call, :avail, expect: 1}, {:cast, :release}]
+      ],
+      upgrade: %{
+        old_vsn: 1,
+        extra: :migrate
+      }
+    }
+    """
+
+    {:ok, spec} = Spec.parse_string(spec_src, "up_v2_world.exs")
+
+    v2_variants = [
+      {"v2_fx_info",
+       ~S"""
+       -module(res_server).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3, handle_cast/2, handle_info/2, code_change/3]).
+       init(Cap) -> {ok, #{free => Cap, reserved => 0}}.
+       handle_call(avail, _From, #{free := F} = S) -> {reply, F, S}.
+       handle_cast(release, S) ->
+           erlang:send_after(-1, nonexistent_server, boom),
+           gen_server:cast(nonexistent_server, boom),
+           {noreply, S}.
+       handle_info(_Msg, S) -> {noreply, S}.
+       code_change(1, S, migrate) ->
+           gen_server:cast(nonexistent_server, boom),
+           {ok, S}.
+       """},
+      {"v2_cc_fx_only",
+       ~S"""
+       -module(res_server).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3, handle_cast/2, code_change/3]).
+       init(Cap) -> {ok, #{free => Cap, reserved => 0}}.
+       handle_call(avail, _From, #{free := F} = S) -> {reply, F, S}.
+       handle_cast(release, S) -> {noreply, S}.
+       code_change(1, S, migrate) ->
+           gen_server:cast(nonexistent_server, upgraded),
+           {ok, S}.
+       """},
+      {"v2_stop_return",
+       ~S"""
+       -module(res_server).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3, handle_cast/2, code_change/3]).
+       init(Cap) -> {ok, #{free => Cap, reserved => 0}}.
+       handle_call(avail, _From, #{free := F} = S) -> {reply, F, S}.
+       handle_cast(release, S) -> {stop, normal, S}.
+       code_change(1, S, migrate) -> {ok, S}.
+       """},
+      {"v2_timeout_via_helper",
+       ~S"""
+       -module(res_server).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3, handle_cast/2, code_change/3]).
+       init(Cap) -> {ok, #{free => Cap, reserved => 0}}.
+       handle_call(avail, _From, #{free := F} = S) -> reply_later(F, S).
+       handle_cast(release, S) -> {noreply, S}.
+       code_change(1, S, migrate) -> {ok, S}.
+       reply_later(F, S) ->
+           Res = {reply, F, S, 0},
+           Res.
+       """}
+    ]
+
+    for {dir_name, src} <- v2_variants do
+      dir = Path.join(tmp, dir_name)
+      File.mkdir_p!(dir)
+      erl = Path.join(dir, "res_server.erl")
+      File.write!(erl, src)
+
+      {:ok, :res_server} =
+        :compile.file(String.to_charlist(erl), [
+          :debug_info,
+          {:outdir, String.to_charlist(dir)},
+          :return_errors
+        ])
+
+      v2_beam = Path.join(dir, "res_server.beam")
+      {:ok, lowered_v2} = Beam.lower_file(v2_beam, upgrade_target: true)
+      assert Lower.needs_world?(lowered_v2), "expected #{dir_name} to require World"
+
+      assert {:error, msg} = Beam.check_spec([v1_beam], spec, to: v2_beam)
+      assert msg =~ "hot upgrade with handle_info, timers, timeouts, or effects is not supported"
+    end
+  end
+
+  test "pure hot upgrade accepts data tuples tagged :stop, :noreply, or :reply inside classic returns",
+       %{tmp: tmp} do
+    dir = Path.join(tmp, "pure_data_stop")
+    File.mkdir_p!(dir)
+    erl = Path.join(dir, "data_stop_srv.erl")
+
+    File.write!(erl, ~S"""
+    -module(data_stop_srv).
+    -behaviour(gen_server).
+    -export([init/1, handle_call/3, handle_cast/2, code_change/3]).
+
+    init(S) -> {ok, S}.
+
+    handle_call(status, _From, S) when S =/= {stop, 99} ->
+        Tag = make_tag(S),
+        {reply, Tag, S};
+    handle_call(extra, _From, S) ->
+        {reply, {reply, a, b, c}, S}.
+
+    handle_cast(mark, S) ->
+        {noreply, {noreply, S, 0}}.
+
+    code_change(1, S, _Extra) ->
+        {ok, S}.
+
+    make_tag(S) -> {stop, S}.
+    """)
+
+    {:ok, :data_stop_srv} =
+      :compile.file(String.to_charlist(erl), [
+        :debug_info,
+        {:outdir, String.to_charlist(dir)},
+        :return_errors
+      ])
+
+    beam = Path.join(dir, "data_stop_srv.beam")
+    {:ok, lowered} = Beam.lower_file(beam, upgrade_target: true)
+    refute lowered.may_extended?
+    refute Lower.needs_world?(lowered)
+
+    {:ok, spec} =
+      Spec.parse_string(
+        """
+        %{
+          module: :data_stop_srv,
+          init: 1,
+          clients: [
+            c1: [
+              {:call, :status, expect: {:stop, 1}},
+              {:call, :extra, expect: {:reply, :a, :b, :c}},
+              {:cast, :mark},
+              {:call, :status, expect: {:stop, {:noreply, 1, 0}}}
+            ]
+          ],
+          upgrade: %{old_vsn: 1, extra: []}
+        }
+        """,
+        "data_stop.exs"
+      )
+
+    assert {:ok, report} = Beam.check_spec([beam], spec, to: beam)
+    assert report.states > 0
+  end
+
   # -- Helpers ----------------------------------------------------------------
 
   defp load_beam_binary!(mod, path, bin) do

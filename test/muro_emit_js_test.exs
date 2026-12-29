@@ -1256,6 +1256,1531 @@ defmodule Muro.EmitJSTest do
   end
 
   @tag skip: @node_skip
+  test "U8 and U32 use Number arithmetic internally with exact boundary wraparound and mixed-width conversions" do
+    dir = tmp()
+
+    write_book(dir, "numwords", """
+    def add8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → addi x y
+    def sub8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → subi x y
+    def mul8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → muli x y
+    def and8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → andi x y
+    def or8  : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → ori x y
+    def xor8 : run Π (x : U8) → Π (y : U8) → U8 := λ (x : U8) → λ (y : U8) → xori x y
+    def not8 : run Π (x : U8) → U8 := λ (x : U8) → noti x
+    def eq8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → eqi x y
+    def lt8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → lti x y
+    def le8  : run Π (x : U8) → Π (y : U8) → WBool := λ (x : U8) → λ (y : U8) → lei x y
+    def shl8 : run Π (x : U8) → Π (n : Nat) → U8 := λ (x : U8) → λ (n : Nat) → shli x n
+    def shr8 : run Π (x : U8) → Π (n : Nat) → U8 := λ (x : U8) → λ (n : Nat) → shri x n
+    def shl8c : run Π (x : U8) → U8 := λ (x : U8) → shli x 7
+    def shr8c : run Π (x : U8) → U8 := λ (x : U8) → shri x 7
+    def cadd8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → addc x y
+    def csub8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → subc x y
+    def cmul8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → mulc x y
+    def div8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → divi x y
+    def rem8 : run Π (x : U8) → Π (y : U8) → Opt U8 := λ (x : U8) → λ (y : U8) → remi x y
+
+    def add32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → addi x y
+    def sub32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → subi x y
+    def mul32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → muli x y
+    def and32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → andi x y
+    def or32  : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → ori x y
+    def xor32 : run Π (x : U32) → Π (y : U32) → U32 := λ (x : U32) → λ (y : U32) → xori x y
+    def not32 : run Π (x : U32) → U32 := λ (x : U32) → noti x
+    def eq32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → eqi x y
+    def lt32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → lti x y
+    def le32  : run Π (x : U32) → Π (y : U32) → WBool := λ (x : U32) → λ (y : U32) → lei x y
+    def shl32 : run Π (x : U32) → Π (n : Nat) → U32 := λ (x : U32) → λ (n : Nat) → shli x n
+    def shr32 : run Π (x : U32) → Π (n : Nat) → U32 := λ (x : U32) → λ (n : Nat) → shri x n
+    def shl32c : run Π (x : U32) → U32 := λ (x : U32) → shli x 31
+    def shr32c : run Π (x : U32) → U32 := λ (x : U32) → shri x 31
+    def cadd32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → addc x y
+    def csub32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → subc x y
+    def cmul32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → mulc x y
+    def div32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → divi x y
+    def rem32 : run Π (x : U32) → Π (y : U32) → Opt U32 := λ (x : U32) → λ (y : U32) → remi x y
+
+    def lit8_0 : run U8 := toU8 0
+    def lit8_255 : run U8 := toU8 255
+    def lit8_256 : run U8 := toU8 256
+    def lit32_0 : run U32 := toU32 0
+    def lit32_max : run U32 := toU32 4294967295
+    def lit32_wrap : run U32 := toU32 4294967296
+
+    def natToU8 : run Π (n : Nat) → U8 := λ (n : Nat) → toU8 n
+    def natToU32 : run Π (n : Nat) → U32 := λ (n : Nat) → toU32 n
+    def u8ToNat : run Π (x : U8) → Nat := λ (x : U8) → toNat x
+    def u32ToNat : run Π (x : U32) → Nat := λ (x : U32) → toNat x
+
+    def u8ToU32 : run Π (x : U8) → U32 := λ (x : U8) → asU32 x
+    def u8ToU64 : run Π (x : U8) → U64 := λ (x : U8) → asU64 x
+    def u8ToI64 : run Π (x : U8) → I64 := λ (x : U8) → asI64 x
+    def u32ToU8 : run Π (x : U32) → U8 := λ (x : U32) → asU8 x
+    def u32ToU64 : run Π (x : U32) → U64 := λ (x : U32) → asU64 x
+    def u32ToI64 : run Π (x : U32) → I64 := λ (x : U32) → asI64 x
+    def u64ToU8 : run Π (x : U64) → U8 := λ (x : U64) → asU8 x
+    def u64ToU32 : run Π (x : U64) → U32 := λ (x : U64) → asU32 x
+    def i64ToU8 : run Π (x : I64) → U8 := λ (x : I64) → asU8 x
+    def i64ToU32 : run Π (x : I64) → U32 := λ (x : I64) → asU32 x
+
+    def pairCast : run Π (p : U32 × U64) → U8 × U32 :=
+      λ (p : U32 × U64) →
+        let (a, b) = p in
+        (asU8 a, asU32 b)
+
+    def pairCast64 : run Π (p : U32 × U8) → U64 × I64 :=
+      λ (p : U32 × U8) →
+        let (a, b) = p in
+        (asU64 a, asI64 b)
+    """)
+
+    path = Path.join(dir, "numwords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, _dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+
+    assert source =~ "Math.imul("
+    assert source =~ ">>> 0"
+    assert source =~ "& 255"
+    refute source =~ ~s|muro__add("u8"|
+    refute source =~ ~s|muro__add("u32"|
+    refute source =~ ~s|muro__mul("u32"|
+    refute source =~ ~s|muro__lt("u32"|
+    refute source =~ ~s|muro__eq("u8"|
+
+    File.write!(Path.join(dir, "_drv_numwords.mjs"), """
+    import * as M from "./numwords.mjs";
+    function eq(name, got, exp) {
+      if (typeof got !== typeof exp || got !== exp) {
+        console.log(name + ": got " + String(got) + " (" + typeof got + "), exp " + String(exp) + " (" + typeof exp + ")");
+        process.exit(1);
+      }
+    }
+    function eqOpt(name, got, exp) {
+      if (exp === null) {
+        if (got.k !== "none") { console.log(name + ": expected none, got " + JSON.stringify(got)); process.exit(1); }
+      } else {
+        if (got.k !== "some" || got.v !== exp || typeof got.v !== typeof exp) {
+          console.log(name + ": got " + JSON.stringify(got, (_, v) => typeof v === "bigint" ? v + "n" : v) + ", exp " + String(exp));
+          process.exit(1);
+        }
+      }
+    }
+
+    // Literals and boundary inputs
+    eq("lit8_0", M.lit8_0(), 0n);
+    eq("lit8_255", M.lit8_255(), 255n);
+    eq("lit8_256", M.lit8_256(), 0n);
+    eq("lit32_0", M.lit32_0(), 0n);
+    eq("lit32_max", M.lit32_max(), 4294967295n);
+    eq("lit32_wrap", M.lit32_wrap(), 0n);
+
+    // U8 wraparound and edge cases
+    eq("add8_wrap", M.add8(255n, 1n), 0n);
+    eq("add8_max", M.add8(255n, 255n), 254n);
+    eq("add8_host_wrap", M.add8(256n, -1n), 255n);
+    eq("sub8_wrap", M.sub8(0n, 1n), 255n);
+    eq("sub8_max", M.sub8(0n, 255n), 1n);
+    eq("sub8_same", M.sub8(255n, 255n), 0n);
+    eq("mul8_wrap", M.mul8(16n, 16n), 0n);
+    eq("mul8_max", M.mul8(255n, 255n), 1n);
+    eq("mul8_2", M.mul8(255n, 2n), 254n);
+    eq("and8", M.and8(255n, 170n), 170n);
+    eq("or8", M.or8(170n, 85n), 255n);
+    eq("xor8", M.xor8(255n, 170n), 85n);
+    eq("not8_0", M.not8(0n), 255n);
+    eq("not8_255", M.not8(255n), 0n);
+    eq("eq8_t", M.eq8(255n, 255n), true);
+    eq("eq8_f", M.eq8(255n, 0n), false);
+    eq("lt8_t", M.lt8(127n, 128n), true);
+    eq("lt8_f", M.lt8(255n, 0n), false);
+    eq("le8_eq", M.le8(255n, 255n), true);
+    eq("shl8_0", M.shl8(255n, 0n), 255n);
+    eq("shl8_7", M.shl8(1n, 7n), 128n);
+    eq("shl8_8", M.shl8(1n, 8n), 0n);
+    eq("shl8_huge", M.shl8(255n, 1n << 80n), 0n);
+    eq("shl8c", M.shl8c(1n), 128n);
+    eq("shr8_0", M.shr8(255n, 0n), 255n);
+    eq("shr8_7", M.shr8(255n, 7n), 1n);
+    eq("shr8_8", M.shr8(255n, 8n), 0n);
+    eq("shr8_huge", M.shr8(255n, 1n << 80n), 0n);
+    eq("shr8c", M.shr8c(255n), 1n);
+    eqOpt("cadd8_ok", M.cadd8(254n, 1n), 255n);
+    eqOpt("cadd8_ov", M.cadd8(255n, 1n), null);
+    eqOpt("csub8_ok", M.csub8(255n, 255n), 0n);
+    eqOpt("csub8_ov", M.csub8(0n, 1n), null);
+    eqOpt("cmul8_ok", M.cmul8(15n, 17n), 255n);
+    eqOpt("cmul8_ov", M.cmul8(16n, 16n), null);
+    eqOpt("div8_0", M.div8(10n, 0n), null);
+    eqOpt("div8_ok", M.div8(255n, 2n), 127n);
+    eqOpt("rem8_0", M.rem8(10n, 0n), null);
+    eqOpt("rem8_ok", M.rem8(255n, 2n), 1n);
+
+    // U32 wraparound, Math.imul exactness, unsigned high bit, shifts
+    const MAX32 = 4294967295n;
+    const SIGN32 = 2147483648n;
+    eq("add32_wrap", M.add32(MAX32, 1n), 0n);
+    eq("add32_max", M.add32(MAX32, MAX32), 4294967294n);
+    eq("add32_sign", M.add32(2147483647n, 1n), SIGN32);
+    eq("add32_host_wrap", M.add32(4294967296n, -1n), MAX32);
+    eq("sub32_wrap", M.sub32(0n, 1n), MAX32);
+    eq("sub32_max", M.sub32(0n, MAX32), 1n);
+    eq("sub32_sign", M.sub32(0n, SIGN32), SIGN32);
+    eq("mul32_max_max", M.mul32(MAX32, MAX32), 1n);
+    eq("mul32_65536", M.mul32(65536n, 65536n), 0n);
+    eq("mul32_65535_65537", M.mul32(65535n, 65537n), MAX32);
+    eq("mul32_max_2", M.mul32(MAX32, 2n), 4294967294n);
+    eq("mul32_large", M.mul32(0x12345678n, 0x9abcdef1n), BigInt.asUintN(32, 0x12345678n * 0x9abcdef1n));
+    eq("and32_hi", M.and32(MAX32, SIGN32), SIGN32);
+    eq("or32_hi", M.or32(SIGN32, 1n), 2147483649n);
+    eq("xor32_hi", M.xor32(MAX32, 1n), 4294967294n);
+    eq("not32_0", M.not32(0n), MAX32);
+    eq("not32_max", M.not32(MAX32), 0n);
+    eq("eq32_t", M.eq32(MAX32, MAX32), true);
+    eq("lt32_unsigned", M.lt32(2147483647n, SIGN32), true);
+    eq("lt32_unsigned2", M.lt32(SIGN32, 0n), false);
+    eq("le32_max", M.le32(MAX32, MAX32), true);
+    eq("shl32_0", M.shl32(MAX32, 0n), MAX32);
+    eq("shl32_31", M.shl32(1n, 31n), SIGN32);
+    eq("shl32_32", M.shl32(1n, 32n), 0n);
+    eq("shl32_huge", M.shl32(MAX32, 1n << 80n), 0n);
+    eq("shl32c", M.shl32c(1n), SIGN32);
+    eq("shr32_0", M.shr32(MAX32, 0n), MAX32);
+    eq("shr32_31", M.shr32(MAX32, 31n), 1n);
+    eq("shr32_32", M.shr32(MAX32, 32n), 0n);
+    eq("shr32_huge", M.shr32(MAX32, 1n << 80n), 0n);
+    eq("shr32c", M.shr32c(MAX32), 1n);
+    eqOpt("cadd32_ok", M.cadd32(MAX32 - 1n, 1n), MAX32);
+    eqOpt("cadd32_ov", M.cadd32(MAX32, 1n), null);
+    eqOpt("csub32_ok", M.csub32(MAX32, MAX32), 0n);
+    eqOpt("csub32_ov", M.csub32(0n, 1n), null);
+    eqOpt("cmul32_ok", M.cmul32(65535n, 65537n), MAX32);
+    eqOpt("cmul32_ov", M.cmul32(65536n, 65536n), null);
+    eqOpt("cmul32_ov_max", M.cmul32(MAX32, MAX32), null);
+    eqOpt("div32_0", M.div32(MAX32, 0n), null);
+    eqOpt("div32_1", M.div32(MAX32, 1n), MAX32);
+    eqOpt("div32_2", M.div32(MAX32, 2n), 2147483647n);
+    eqOpt("div32_lt", M.div32(MAX32 - 1n, MAX32), 0n);
+    eqOpt("rem32_0", M.rem32(MAX32, 0n), null);
+    eqOpt("rem32_2", M.rem32(MAX32, 2n), 1n);
+    eqOpt("rem32_lt", M.rem32(MAX32 - 1n, MAX32), MAX32 - 1n);
+
+    // Mixed U8 / U32 / U64 / I64 / Nat conversions
+    eq("natToU8_0", M.natToU8(0n), 0n);
+    eq("natToU8_255", M.natToU8(255n), 255n);
+    eq("natToU8_256", M.natToU8(256n), 0n);
+    eq("natToU8_huge", M.natToU8((1n << 100n) + 42n), 42n);
+    eq("natToU32_0", M.natToU32(0n), 0n);
+    eq("natToU32_max", M.natToU32(MAX32), MAX32);
+    eq("natToU32_wrap", M.natToU32(4294967296n), 0n);
+    eq("natToU32_huge", M.natToU32((1n << 100n) + 99n), 99n);
+    eq("u8ToNat_0", M.u8ToNat(0n), 0n);
+    eq("u8ToNat_255", M.u8ToNat(255n), 255n);
+    eq("u32ToNat_0", M.u32ToNat(0n), 0n);
+    eq("u32ToNat_max", M.u32ToNat(MAX32), MAX32);
+
+    eq("u8ToU32", M.u8ToU32(255n), 255n);
+    eq("u8ToU64", M.u8ToU64(255n), 255n);
+    eq("u8ToI64", M.u8ToI64(255n), 255n);
+    eq("u32ToU8_max", M.u32ToU8(MAX32), 255n);
+    eq("u32ToU8_256", M.u32ToU8(256n), 0n);
+    eq("u32ToU8_257", M.u32ToU8(257n), 1n);
+    eq("u32ToU64_max", M.u32ToU64(MAX32), MAX32);
+    eq("u32ToI64_max", M.u32ToI64(MAX32), MAX32);
+    eq("u64ToU8_max", M.u64ToU8((1n << 64n) - 1n), 255n);
+    eq("u64ToU8_hi", M.u64ToU8((1n << 40n) + 7n), 7n);
+    eq("u64ToU32_max", M.u64ToU32((1n << 64n) - 1n), MAX32);
+    eq("u64ToU32_hi", M.u64ToU32((1n << 32n) + 5n), 5n);
+    eq("i64ToU8_neg1", M.i64ToU8(-1n), 255n);
+    eq("i64ToU8_min", M.i64ToU8(-(1n << 63n)), 0n);
+    eq("i64ToU32_neg1", M.i64ToU32(-1n), MAX32);
+    eq("i64ToU32_min", M.i64ToU32(-(1n << 63n)), 0n);
+
+    const pc = M.pairCast([0x12345678n, (1n << 40n) + 0xdeadbeefn]);
+    eq("pairCast0", pc[0], 0x78n);
+    eq("pairCast1", pc[1], 0xdeadbeefn);
+    const pc64 = M.pairCast64([MAX32, 255n]);
+    eq("pairCast64_0", pc64[0], MAX32);
+    eq("pairCast64_1", pc64[1], 255n);
+
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_numwords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  test "U8 and U32 composite boundaries convert data, closures, streams, and byte indexing" do
+    dir = tmp()
+
+    write_book(dir, "compwords", """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data ByteList : Type where
+      bnil  : ByteList
+      bcons : U8 → ByteList → ByteList
+
+    data Maybe (A : Type) : Type where
+      nothing : Maybe A
+      just    : A → Maybe A
+
+    def sumBytes : run Π (xs : ByteList) → U32 :=
+      λ (xs : ByteList) →
+        match xs motive (λ _ → U32)
+          | bnil => toU32 0
+          | bcons b rest => addi (asU32 b) (sumBytes rest)
+
+    def makeBytes : run ByteList :=
+      bcons (toU8 255) (bcons (toU8 2) bnil)
+
+    def apply32 : run Π (f : U32 → U32) → Π (x : U32) → U32 :=
+      λ (f : U32 → U32) → λ (x : U32) → f (addi x (toU32 1))
+
+    def wrap32 : run Π (x : U32) → Maybe U32 :=
+      λ (x : U32) → just (addi x (toU32 1))
+
+    def getByte : run Π (s : Slice) → Π (i : U64) → Opt U8 :=
+      λ (s : Slice) → λ (i : U64) → sliceGet s i
+
+    def count32 : run Π (n : U32) → Stream U32 :=
+      λ (n : U32) →
+        unfold n (λ (+ k : U32) → (k, addi k (toU32 1)))
+
+    def headStream32 : run Π (s : Stream U32) → U32 :=
+      λ (s : Stream U32) →
+        let (h, _t) = uncons s in
+        h
+    """)
+
+    path = Path.join(dir, "compwords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [_mjs, _dts, _dmts]} = Muro.emit_js(path)
+
+    File.write!(Path.join(dir, "_drv_compwords.mjs"), """
+    import * as M from "./compwords.mjs";
+    function eq(name, got, exp) {
+      if (typeof got !== typeof exp || got !== exp) {
+        console.log(name + ": got " + String(got) + " (" + typeof got + "), exp " + String(exp) + " (" + typeof exp + ")");
+        process.exit(1);
+      }
+    }
+
+    const xs = M.makeBytes();
+    eq("makeBytes0", xs.fields[0], 255n);
+    eq("makeBytes1", xs.fields[1].fields[0], 2n);
+    eq("sumBytes_made", M.sumBytes(xs), 257n);
+    const hostList = M.muro__data("bcons", 200n, M.muro__data("bcons", 100n, M.muro__data("bnil")));
+    eq("sumBytes_host", M.sumBytes(hostList), 300n);
+    const hostWrap = M.muro__data("bcons", -1n, M.muro__data("bnil"));
+    eq("sumBytes_wrap", M.sumBytes(hostWrap), 255n);
+
+    eq("apply32", M.apply32((x) => {
+      if (typeof x !== "bigint") throw new Error("callback arg not bigint");
+      return x * 2n;
+    }, 4294967294n), 4294967294n);
+
+    const w = M.wrap32(4294967295n);
+    eq("wrap32_tag", w.tag, "just");
+    eq("wrap32_val", w.fields[0], 0n);
+
+    const raw = new Uint8Array([0, 255, 42]);
+    const g0 = M.getByte(raw, 0n);
+    const g1 = M.getByte(raw, 1n);
+    const g3 = M.getByte(raw, 3n);
+    const gBig = M.getByte(raw, (1n << 64n) - 1n);
+    eq("g0", g0.k === "some" ? g0.v : -1n, 0n);
+    eq("g1", g1.k === "some" ? g1.v : -1n, 255n);
+    eq("g3", g3.k, "none");
+    eq("gBig", gBig.k, "none");
+
+    const s0 = M.count32(4294967294n);
+    const [v0, s1] = M.muro__uncons(s0);
+    const [v1, s2] = M.muro__uncons(s1);
+    const [v2, _s3] = M.muro__uncons(s2);
+    eq("stream0", v0, 4294967294n);
+    eq("stream1", v1, 4294967295n);
+    eq("stream2", v2, 0n);
+    eq("headStream32", M.headStream32(s1), 4294967295n);
+    eq("headStream32_wrap", M.headStream32(s2), 0n);
+
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_compwords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  test "U8 and U32 spec aliases cross the host boundary as bigint" do
+    dir = tmp()
+
+    write_book(dir, "aliaswords", """
+    def Byte : spec Type := U8
+    def Word : spec Type := U32
+    def Wide : spec Type := U64
+    def Signed : spec Type := I64
+    def N : spec Type := Nat
+    def Octet : spec Type := Byte
+    def PairB : spec Type := U8 × Byte
+
+    data Box : Type where
+      box : Byte → Box
+
+    data Holder (A : Type) : Type where
+      hold : A → Holder A
+
+    def one : run Byte := toU8 1
+    def bump : run Π (b : Byte) → U8 := λ (b : Byte) → b
+    def inc : run Π (b : U8) → Byte := λ (b : U8) → addi b (toU8 1)
+    def pairb : run Π (b : U8) → U8 × Byte := λ (b : U8) → (b, toU8 9)
+    def paira : run PairB := (toU8 3, toU8 4)
+    def boxed : run Box := box (toU8 7)
+    def nest : run Octet := toU8 5
+    def word : run Word := toU32 1
+    def held : run Holder Byte := hold (toU8 6)
+    def optb : run Opt Byte := wsome (toU8 8)
+    def funb : run Π (f : Byte → Byte) → Byte := λ (f : Byte → Byte) → f (toU8 1)
+    def strm : run Stream Byte := unfold (toU8 2) (λ (+ k : Byte) → (k, k))
+    def wide : run Wide := toU64 9
+    def signed : run Signed := toI64 1
+    def natty : run N := 1
+    def direct : run U8 := toU8 1
+    """)
+
+    path = Path.join(dir, "aliaswords.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+
+    assert types =~ "export function one(): U8;"
+    assert types =~ "export function bump(b: U8): U8;"
+    assert types =~ "export function inc(b: U8): U8;"
+    assert types =~ "export function pairb(b: U8): Pair<U8, U8>;"
+    assert types =~ "export function nest(): U8;"
+    assert types =~ "export function word(): U32;"
+    assert types =~ "export function paira(): Pair<U8, U8>;"
+    assert types =~ "export function held(): Holder<U8>;"
+    assert types =~ "export function optb(): Opt<U8>;"
+    assert types =~ "export function funb(f: (arg: U8) => U8): U8;"
+    assert types =~ "export function strm(): Stream<U8>;"
+    assert types =~ "readonly fields: readonly [U8]"
+    assert types =~ "export function wide(): unknown;"
+    assert types =~ "export function signed(): unknown;"
+    assert types =~ "export function natty(): unknown;"
+    assert source =~ "export function wide() {\n  return (9n);\n}"
+    assert source =~ "export function signed() {\n  return (1n);\n}"
+    assert source =~ "export function natty() {\n  return (1n);\n}"
+    refute source =~ "function wide__r"
+    refute source =~ "function signed__r"
+    refute source =~ "function natty__r"
+    [bump] = Regex.run(~r/export function bump\(b\) \{.*?\n\}/s, source)
+    assert bump =~ "bump__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute bump =~ "bump__r(b)"
+    assert bump =~ "BigInt.asUintN(8, muro__ret)"
+
+    File.write!(Path.join(dir, "_drv_aliaswords.mjs"), """
+    import * as M from "./aliaswords.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+
+    eq("one", M.one(), 1n);
+    eq("bump", M.bump(4n), 4n);
+    eq("bump256", M.bump(256n), 0n);
+    eq("bump257", M.bump(257n), 1n);
+    eq("bumpneg", M.bump(-1n), 255n);
+    eq("bump_arith", M.bump(4n) + 1n, 5n);
+    eq("inc", M.inc(1n), 2n);
+    eq("inc255", M.inc(255n), 0n);
+    eq("inc256", M.inc(256n), 1n);
+    eq("inc_arith", M.inc(1n) + 1n, 3n);
+    const p = M.pairb(7n);
+    eq("pair0", p[0], 7n);
+    eq("pair1", p[1], 9n);
+    const pa = M.paira();
+    eq("paira0", pa[0], 3n);
+    eq("paira1", pa[1], 4n);
+    eq("box", M.boxed().fields[0], 7n);
+    eq("nest", M.nest(), 5n);
+    eq("word", M.word(), 1n);
+    eq("held", M.held().fields[0], 6n);
+    const o = M.optb();
+    if (o.k !== "some") { console.log("opt tag " + o.k); process.exit(1); }
+    eq("opt", o.v, 8n);
+    eq("funb", M.funb((x) => {
+      if (typeof x !== "bigint") {
+        console.log("fun arg typeof " + typeof x);
+        process.exit(1);
+      }
+      return x + 1n;
+    }), 2n);
+    const [h, _t] = M.muro__uncons(M.strm());
+    eq("stream", h, 2n);
+    eq("wide", M.wide(), 9n);
+    eq("signed", M.signed(), 1n);
+    eq("natty", M.natty(), 1n);
+    eq("direct", M.direct(), 1n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_aliaswords.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  test "spec functions and beta redexes that reduce to U8 or U32 cross the host boundary as bigint" do
+    dir = tmp()
+
+    write_book(dir, "specfun", """
+    def Byte : spec Type := U8
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def Via : spec Type := (λ (-A : Type) → A) U8
+    def Four : spec Type := Id U8
+    def K : spec Π (-A : Type) → Π (-B : Type) → Type := λ (-A : Type) → λ (-B : Type) → B
+
+    def id8 : run Id U8 := toU8 2
+    def idByte : run Id Byte := toU8 3
+    def nest : run Id (Id U32) := toU32 9
+    def via : run Via := toU8 4
+    def four : run Four := toU8 4
+    def picked : run K U8 U32 := toU32 6
+    def both : run Id (U8 × U32) := (toU8 1, toU32 2)
+    def idNat : run Id Nat := 1
+    def incByte : run Π (b : Id Byte) → Byte := λ (b : Id Byte) → b
+    def idFun : run Π (b : Id U8) → Id U8 := λ (b : Id U8) → b
+    """)
+
+    path = Path.join(dir, "specfun.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, _dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+
+    assert types =~ "export function id8(): U8;"
+    assert types =~ "export function idByte(): U8;"
+    assert types =~ "export function nest(): U32;"
+    assert types =~ "export function via(): U8;"
+    assert types =~ "export function four(): U8;"
+    assert types =~ "export function picked(): U32;"
+    assert types =~ "export function both(): Pair<U8, U32>;"
+    assert types =~ "export function idNat(): unknown;"
+    assert types =~ "export function incByte(b: U8): U8;"
+    assert types =~ "export function idFun(b: U8): U8;"
+
+    [inc_byte] = Regex.run(~r/export function incByte\(b\) \{.*?\n\}/s, source)
+    assert inc_byte =~ "incByte__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute inc_byte =~ "incByte__r(b)"
+    assert inc_byte =~ "BigInt.asUintN(8, muro__ret)"
+    [id_fun] = Regex.run(~r/export function idFun\(b\) \{.*?\n\}/s, source)
+    assert id_fun =~ "idFun__r((typeof (b) === \"bigint\" ? Number(BigInt.asUintN(8, b))"
+    refute id_fun =~ "idFun__r(b)"
+    assert id_fun =~ "BigInt.asUintN(8, muro__ret)"
+    assert source =~ "BigInt.asUintN(32, muro__ret)"
+    refute source =~ "function idNat__r"
+
+    File.write!(Path.join(dir, "_drv_specfun.mjs"), """
+    import * as M from "./specfun.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+
+    eq("id8", M.id8(), 2n);
+    eq("idByte", M.idByte(), 3n);
+    eq("nest", M.nest(), 9n);
+    eq("via", M.via(), 4n);
+    eq("four", M.four(), 4n);
+    eq("picked", M.picked(), 6n);
+    const both = M.both();
+    eq("both0", both[0], 1n);
+    eq("both1", both[1], 2n);
+    eq("idNat", M.idNat(), 1n);
+    eq("inc1", M.incByte(1n), 1n);
+    eq("inc256", M.incByte(256n), 0n);
+    eq("inc257", M.incByte(257n), 1n);
+    eq("incneg", M.incByte(-1n), 255n);
+    eq("id1", M.idFun(1n), 1n);
+    eq("id256", M.idFun(256n), 0n);
+    eq("id257", M.idFun(257n), 1n);
+    eq("idneg", M.idFun(-1n), 255n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_specfun.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+  end
+
+  @tag skip: @node_skip
+  @tag timeout: 120_000
+  test "a spec alias of a data parameter converts U8 and U32 inside a constructor" do
+    dir = tmp()
+
+    write_book(dir, "paramalias", """
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def Id2 : spec Π (-A : Type) → Type := λ (-A : Type) → Id (Id A)
+    def Open : spec Π (-A : Type) → Type := λ (-A : Type) → (λ (-B : Type) → Id B) A
+    def PairA : spec Π (-A : Type) → Type := λ (-A : Type) → A × U32
+
+    data Box (A : Type) : Type where
+      mkb : Id A → Box A
+
+    data Nest (A : Type) : Type where
+      mkn : Id2 A → Nest A
+
+    data Redex (A : Type) : Type where
+      rx : Open A → Redex A
+
+    data Lam (A : Type) : Type where
+      lm : (λ (-B : Type) → Id B) A → Lam A
+
+    data Rec (A : Type) : Type where
+      rec : PairA A → Id A → Rec A
+
+    data Sum (A : Type) : Type where
+      left : Id A → Sum A
+      right : Nat → Sum A
+
+    data PairBox (A : Type) : Type where
+      pb : (Box A × Id A) → PairBox A
+
+    data List (A : Type) : Type where
+      nil : List A
+      cons : Id A → List A → List A
+
+    data Vec (A : Type) : Nat → Type where
+      vnil : Vec A 0
+      vcons : Π (n : Nat) → Id A → Vec A n → Vec A (suc n)
+
+    data Tok : Type where
+      byte : Id U8 → Tok
+
+    data Holder (A : Type) : Type where
+      hold : A → Holder A
+
+    data Wrap (A : Type) : Type where
+      wr : Box (Id A) → Wrap A
+
+    def add8 : run Π (a : U8) → Π (b : U8) → U8 :=
+      λ (a : U8) → λ (b : U8) → addi a b
+    def add32 : run Π (a : U32) → Π (b : U32) → U32 :=
+      λ (a : U32) → λ (b : U32) → addi a b
+
+    def box8 : run Π (a : U8) → Box U8 := λ (a : U8) → mkb a
+    def unbox8 : run Π (b : Box U8) → U8 :=
+      λ (b : Box U8) →
+        match b motive (λ (_ : Box U8) → U8)
+          | mkb a => a
+    def bumpBox : run Π (b : Box U8) → U8 :=
+      λ (b : Box U8) → add8 (unbox8 b) (toU8 1)
+
+    def box32 : run Π (a : U32) → Box U32 := λ (a : U32) → mkb a
+    def unbox32 : run Π (b : Box U32) → U32 :=
+      λ (b : Box U32) →
+        match b motive (λ (_ : Box U32) → U32)
+          | mkb a => a
+    def bump32 : run Π (b : Box U32) → U32 :=
+      λ (b : Box U32) → add32 (unbox32 b) (toU32 1)
+
+    def nest8 : run Π (a : U8) → Nest U8 := λ (a : U8) → mkn a
+    def bumpNest : run Π (b : Nest U8) → U8 :=
+      λ (b : Nest U8) →
+        match b motive (λ (_ : Nest U8) → U8)
+          | mkn a => add8 a (toU8 1)
+
+    def lam8 : run Π (a : U8) → Lam U8 := λ (a : U8) → lm a
+
+    def redex8 : run Π (a : U8) → Redex U8 := λ (a : U8) → rx a
+    def bumpRx : run Π (b : Redex U8) → U8 :=
+      λ (b : Redex U8) →
+        match b motive (λ (_ : Redex U8) → U8)
+          | rx a => add8 a (toU8 1)
+
+    def rec8 : run Π (+ a : U8) → Π (w : U32) → Rec U8 :=
+      λ (+ a : U8) → λ (w : U32) → rec (a, w) a
+    def recHead : run Π (r : Rec U8) → U8 :=
+      λ (r : Rec U8) →
+        match r motive (λ (_ : Rec U8) → U8)
+          | rec _p h => h
+    def recSnd : run Π (r : Rec U8) → U32 :=
+      λ (r : Rec U8) →
+        match r motive (λ (_ : Rec U8) → U32)
+          | rec p _h => let (_a, w) = p in w
+
+    def bumpSum : run Π (s : Sum U8) → U8 :=
+      λ (s : Sum U8) →
+        match s motive (λ (_ : Sum U8) → U8)
+          | left a => add8 a (toU8 1)
+          | right _ => toU8 0
+
+    def pb8 : run Π (+ a : U8) → PairBox U8 := λ (+ a : U8) → pb (mkb a, a)
+    def pbHead : run Π (p : PairBox U8) → U8 :=
+      λ (p : PairBox U8) →
+        match p motive (λ (_ : PairBox U8) → U8)
+          | pb pair => let (_b, a) = pair in a
+
+    def list8 : run List U8 := cons (toU8 255) (cons (toU8 1) nil)
+    def sumList : run Π (xs : List U8) → U8 :=
+      λ (xs : List U8) →
+        match xs motive (λ (_ : List U8) → U8)
+          | nil => toU8 0
+          | cons b rest => add8 b (sumList rest)
+
+    def vec1 : run Vec U8 (suc 0) := vcons 0 (toU8 9) vnil
+    def vecHead : run Π (xs : Vec U8 (suc 0)) → U8 :=
+      λ (xs : Vec U8 (suc 0)) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec U8 k) → U8)
+          | vnil => toU8 0
+          | vcons _p a _as => a
+
+    def nestBox : run Box (Box U8) := mkb (box8 (toU8 4))
+    def inner : run Π (b : Box (Box U8)) → U8 :=
+      λ (b : Box (Box U8)) →
+        match b motive (λ (_ : Box (Box U8)) → U8)
+          | mkb innerb => unbox8 innerb
+
+    def tok : run Tok := byte (toU8 7)
+    def fromTok : run Π (t : Tok) → U8 :=
+      λ (t : Tok) →
+        match t motive (λ (_ : Tok) → U8)
+          | byte a => a
+
+    def held : run Holder U8 := hold (toU8 6)
+    def fromHeld : run Π (h : Holder U8) → U8 :=
+      λ (h : Holder U8) →
+        match h motive (λ (_ : Holder U8) → U8)
+          | hold a => a
+
+    def wrap8 : run Π (a : U8) → Wrap U8 := λ (a : U8) → wr (box8 a)
+    def fromWrap : run Π (w : Wrap U8) → U8 :=
+      λ (w : Wrap U8) →
+        match w motive (λ (_ : Wrap U8) → U8)
+          | wr b => unbox8 b
+    """)
+
+    path = Path.join(dir, "paramalias.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    assert types =~ """
+           export type Box<A> =
+             | { readonly tag: "mkb"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Nest<A> =
+             | { readonly tag: "mkn"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Redex<A> =
+             | { readonly tag: "rx"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Lam<A> =
+             | { readonly tag: "lm"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Rec<A> =
+             | { readonly tag: "rec"; readonly fields: readonly [Pair<A, U32>, A] };
+           """
+
+    assert types =~ """
+           export type Sum<A> =
+             | { readonly tag: "left"; readonly fields: readonly [A] }
+             | { readonly tag: "right"; readonly fields: readonly [Nat] };
+           """
+
+    assert types =~ """
+           export type PairBox<A> =
+             | { readonly tag: "pb"; readonly fields: readonly [Pair<Box<A>, A>] };
+           """
+
+    assert types =~ """
+           export type List<A> =
+             | { readonly tag: "nil"; readonly fields: readonly [] }
+             | { readonly tag: "cons"; readonly fields: readonly [A, List<A>] };
+           """
+
+    assert types =~ """
+           export type Vec<A> =
+             | { readonly tag: "vnil"; readonly fields: readonly [] }
+             | { readonly tag: "vcons"; readonly fields: readonly [Nat, A, Vec<A>] };
+           """
+
+    assert types =~ """
+           export type Tok =
+             | { readonly tag: "byte"; readonly fields: readonly [U8] };
+           """
+
+    assert types =~ """
+           export type Holder<A> =
+             | { readonly tag: "hold"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type Wrap<A> =
+             | { readonly tag: "wr"; readonly fields: readonly [Box<A>] };
+           """
+
+    assert types =~ "export function box8(a: U8): Box<U8>;"
+    assert types =~ "export function bumpBox(b: Box<U8>): U8;"
+    assert types =~ "export function box32(a: U32): Box<U32>;"
+    assert types =~ "export function nestBox(): Box<Box<U8>>;"
+    assert types =~ "export function vec1(): Vec<U8>;"
+    assert types =~ "export function wrap8(a: U8): Wrap<U8>;"
+    refute types =~ "readonly [unknown]"
+
+    [box8] = Regex.run(~r/export function box8\(a\) \{.*?\n\}/s, source)
+    assert box8 =~ "muro__out_"
+    [bump_box] = Regex.run(~r/export function bumpBox\(b\) \{.*?\n\}/s, source)
+    assert bump_box =~ "muro__in_"
+    assert bump_box =~ "BigInt.asUintN(8, muro__ret)"
+
+    File.write!(Path.join(dir, "_drv_paramalias.mjs"), """
+    import * as M from "./paramalias.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+    function tag(name, v, exp) {
+      if (!v || v.tag !== exp) {
+        console.log(name + " tag " + (v && v.tag));
+        process.exit(1);
+      }
+    }
+
+    const b255 = M.box8(255n);
+    eq("box8", b255.fields[0], 255n);
+    eq("box8_256", M.box8(256n).fields[0], 0n);
+    eq("unbox", M.unbox8(b255), 255n);
+    eq("bump_made", M.bumpBox(b255), 0n);
+    eq("bump_host1", M.bumpBox({ tag: "mkb", fields: [1n] }), 2n);
+    eq("bump_host255", M.bumpBox({ tag: "mkb", fields: [255n] }), 0n);
+    eq("box32", M.box32(4294967295n).fields[0], 4294967295n);
+    eq("box32_wrap", M.box32(4294967296n).fields[0], 0n);
+    eq("bump32_host", M.bump32({ tag: "mkb", fields: [4294967295n] }), 0n);
+    eq("bump32_one", M.bump32({ tag: "mkb", fields: [1n] }), 2n);
+    eq("unbox32", M.unbox32(M.box32(7n)), 7n);
+    eq("nest", M.nest8(255n).fields[0], 255n);
+    eq("bumpNest", M.bumpNest({ tag: "mkn", fields: [255n] }), 0n);
+    eq("lam", M.lam8(255n).fields[0], 255n);
+    eq("lam256", M.lam8(256n).fields[0], 0n);
+    eq("rx", M.redex8(9n).fields[0], 9n);
+    eq("bumpRx", M.bumpRx({ tag: "rx", fields: [255n] }), 0n);
+    const rec = M.rec8(255n, 9n);
+    eq("rec0", rec.fields[0][0], 255n);
+    eq("rec1", rec.fields[0][1], 9n);
+    eq("recH", rec.fields[1], 255n);
+    eq("recHead", M.recHead({ tag: "rec", fields: [[1n, 2n], 1n] }), 1n);
+    eq("recSnd", M.recSnd({ tag: "rec", fields: [[3n, 8n], 3n] }), 8n);
+    eq("bumpSum1", M.bumpSum({ tag: "left", fields: [1n] }), 2n);
+    eq("bumpSum255", M.bumpSum({ tag: "left", fields: [255n] }), 0n);
+    eq("bumpSumR", M.bumpSum({ tag: "right", fields: [3n] }), 0n);
+    const pb = M.pb8(9n);
+    tag("pbBox", pb.fields[0][0], "mkb");
+    eq("pbBoxF", pb.fields[0][0].fields[0], 9n);
+    eq("pbA", pb.fields[0][1], 9n);
+    eq("pbHead", M.pbHead({ tag: "pb", fields: [[{ tag: "mkb", fields: [9n] }, 9n]] }), 9n);
+    const xs = M.list8();
+    eq("list0", xs.fields[0], 255n);
+    eq("list1", xs.fields[1].fields[0], 1n);
+    tag("listNil", xs.fields[1].fields[1], "nil");
+    const nil = { tag: "nil", fields: [] };
+    eq("sumList0", M.sumList({ tag: "cons", fields: [255n, { tag: "cons", fields: [1n, nil] }] }), 0n);
+    eq("sumList250", M.sumList({ tag: "cons", fields: [200n, { tag: "cons", fields: [50n, nil] }] }), 250n);
+    const v = M.vec1();
+    eq("vecN", v.fields[0], 0n);
+    eq("vecA", v.fields[1], 9n);
+    tag("vecTail", v.fields[2], "vnil");
+    eq("vecHead", M.vecHead({ tag: "vcons", fields: [0n, 9n, { tag: "vnil", fields: [] }] }), 9n);
+    const nb = M.nestBox();
+    tag("nestTag", nb.fields[0], "mkb");
+    eq("innerF", nb.fields[0].fields[0], 4n);
+    eq("inner", M.inner({ tag: "mkb", fields: [{ tag: "mkb", fields: [4n] }] }), 4n);
+    eq("innerMade", M.inner(nb), 4n);
+    eq("tok", M.tok().fields[0], 7n);
+    eq("fromTok", M.fromTok({ tag: "byte", fields: [255n] }), 255n);
+    eq("fromTokMade", M.fromTok(M.tok()), 7n);
+    eq("held", M.held().fields[0], 6n);
+    eq("fromHeld", M.fromHeld({ tag: "hold", fields: [4n] }), 4n);
+    eq("wrap", M.wrap8(8n).fields[0].fields[0], 8n);
+    eq("fromWrap", M.fromWrap({ tag: "wr", fields: [{ tag: "mkb", fields: [8n] }] }), 8n);
+    eq("fromWrap256", M.fromWrap({ tag: "wr", fields: [{ tag: "mkb", fields: [256n] }] }), 0n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_paramalias.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+
+    {_js, ex, mod} = load_pair(path)
+    assert apply(mod, fun_atom(ex, "bumpBox"), [{:mkb, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "bumpBox"), [{:mkb, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "unbox8"), [{:mkb, 255}]) == 255
+    assert apply(mod, fun_atom(ex, "box8"), [255]) == {:mkb, 255}
+    assert apply(mod, fun_atom(ex, "bump32"), [{:mkb, 4_294_967_295}]) == 0
+    assert apply(mod, fun_atom(ex, "unbox32"), [apply(mod, fun_atom(ex, "box32"), [7])]) == 7
+    assert apply(mod, fun_atom(ex, "bumpNest"), [{:mkn, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "bumpRx"), [{:rx, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "lam8"), [255]) == {:lm, 255}
+    assert apply(mod, fun_atom(ex, "rec8"), [255, 9]) == {:rec, {255, 9}, 255}
+    assert apply(mod, fun_atom(ex, "recHead"), [{:rec, {1, 2}, 1}]) == 1
+    assert apply(mod, fun_atom(ex, "recSnd"), [{:rec, {3, 8}, 3}]) == 8
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:left, 1}]) == 2
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:left, 255}]) == 0
+    assert apply(mod, fun_atom(ex, "bumpSum"), [{:right, 3}]) == 0
+    assert apply(mod, fun_atom(ex, "pb8"), [9]) == {:pb, {{:mkb, 9}, 9}}
+    assert apply(mod, fun_atom(ex, "pbHead"), [{:pb, {{:mkb, 9}, 9}}]) == 9
+    assert apply(mod, fun_atom(ex, "list8"), []) == {:cons, 255, {:cons, 1, nil}}
+    assert apply(mod, fun_atom(ex, "sumList"), [{:cons, 200, {:cons, 50, nil}}]) == 250
+    assert apply(mod, fun_atom(ex, "vec1"), []) == {:vcons, 0, 9, :vnil}
+    assert apply(mod, fun_atom(ex, "vecHead"), [{:vcons, 0, 9, :vnil}]) == 9
+    assert apply(mod, fun_atom(ex, "nestBox"), []) == {:mkb, {:mkb, 4}}
+    assert apply(mod, fun_atom(ex, "inner"), [{:mkb, {:mkb, 4}}]) == 4
+    assert apply(mod, fun_atom(ex, "tok"), []) == {:byte, 7}
+    assert apply(mod, fun_atom(ex, "fromTok"), [{:byte, 7}]) == 7
+    assert apply(mod, fun_atom(ex, "held"), []) == {:hold, 6}
+    assert apply(mod, fun_atom(ex, "fromHeld"), [{:hold, 4}]) == 4
+    assert apply(mod, fun_atom(ex, "wrap8"), [8]) == {:wr, {:mkb, 8}}
+    assert apply(mod, fun_atom(ex, "fromWrap"), [{:wr, {:mkb, 8}}]) == 8
+  end
+
+  @tag skip: @node_skip
+  @tag timeout: 120_000
+  test "a spec alias or a beta redex of Stream converts U8 and U32 at the host boundary" do
+    dir = tmp()
+
+    write_book(dir, "streamalias", """
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def S : spec Π (-A : Type) → Type := λ (-A : Type) → Stream A
+    def S2 : spec Π (-A : Type) → Type := λ (-A : Type) → S (Id A)
+    def SB : spec Type := S U8
+
+    data StrB (A : Type) : Type where
+      sb : S A → StrB A
+
+    data Str2 (A : Type) : Type where
+      s2 : S (Id A) → Str2 A
+
+    data StrR (A : Type) : Type where
+      sr : (λ (-B : Type) → Stream (Id B)) A → StrR A
+
+    data TokS : Type where
+      tk : SB → TokS
+
+    data Raw : Type where
+      raw : Stream U8 → Raw
+
+    data PairS (A : Type) : Type where
+      ps : (S A × U32) → PairS A
+
+    data SumS (A : Type) : Type where
+      left : S A → SumS A
+      right : Nat → SumS A
+
+    data ListS (A : Type) : Type where
+      lnil : ListS A
+      lcons : S A → ListS A → ListS A
+
+    data RecS (A : Type) : Type where
+      rec : S A → U8 → RecS A
+
+    data Box (A : Type) : Type where
+      mkb : A → Box A
+
+    data NestB : Type where
+      nb : Box (S U8) → NestB
+
+    data SS (A : Type) : Type where
+      ss : S (S A) → SS A
+
+    data Str32 : Type where
+      s32 : S U32 → Str32
+
+    def count : run Π (n : U8) → Stream U8 :=
+      λ (n : U8) → unfold n (λ (+ k : U8) → (k, addi k (toU8 1)))
+
+    def countS : run Π (n : U8) → S U8 :=
+      λ (n : U8) → unfold n (λ (+ k : U8) → (k, addi k (toU8 1)))
+
+    def count32 : run Π (n : U32) → S U32 :=
+      λ (n : U32) → unfold n (λ (+ k : U32) → (k, addi k (toU32 1)))
+
+    def add8 : run Π (a : U8) → U8 := λ (a : U8) → addi a (toU8 1)
+    def add32 : run Π (a : U32) → U32 := λ (a : U32) → addi a (toU32 1)
+    def add8w : run Π (a : U8) → Π (b : U8) → U8 :=
+      λ (a : U8) → λ (b : U8) → addi a b
+
+    def headU8 : run Π (s : S U8) → U8 :=
+      λ (s : S U8) →
+        let (h, _t) = uncons s in
+        h
+
+    def headDirect : run Π (s : Stream U8) → U8 :=
+      λ (s : Stream U8) →
+        let (h, _t) = uncons s in
+        h
+
+    def bumpU8 : run Π (s : Stream U8) → U8 :=
+      λ (s : Stream U8) → add8 (headDirect s)
+
+    def head32 : run Π (s : S U32) → U32 :=
+      λ (s : S U32) →
+        let (h, _t) = uncons s in
+        h
+
+    def boxedStr : run StrB U8 := sb (count (toU8 255))
+    def boxed2 : run Str2 U8 := s2 (count (toU8 9))
+    def boxedR : run StrR U8 := sr (count (toU8 8))
+    def tokS : run TokS := tk (count (toU8 7))
+    def rawStr : run Raw := raw (count (toU8 255))
+
+    def bumpB : run Π (b : StrB U8) → U8 :=
+      λ (b : StrB U8) →
+        match b motive (λ (_ : StrB U8) → U8)
+          | sb s => add8 (headU8 s)
+
+    def headB : run Π (b : StrB U8) → U8 :=
+      λ (b : StrB U8) →
+        match b motive (λ (_ : StrB U8) → U8)
+          | sb s => headU8 s
+
+    def head2 : run Π (b : Str2 U8) → U8 :=
+      λ (b : Str2 U8) →
+        match b motive (λ (_ : Str2 U8) → U8)
+          | s2 s => headU8 s
+
+    def headTok : run Π (t : TokS) → U8 :=
+      λ (t : TokS) →
+        match t motive (λ (_ : TokS) → U8)
+          | tk s => headU8 s
+
+    def headRaw : run Π (r : Raw) → U8 :=
+      λ (r : Raw) →
+        match r motive (λ (_ : Raw) → U8)
+          | raw s =>
+            let (h, _t) = uncons s in
+            h
+
+    def pairS : run PairS U8 :=
+      ps (count (toU8 3), toU32 9)
+
+    def pairBump : run Π (p : PairS U8) → U8 :=
+      λ (p : PairS U8) →
+        match p motive (λ (_ : PairS U8) → U8)
+          | ps pair =>
+            let (s, _w) = pair in
+            add8 (headU8 s)
+
+    def pairWord : run Π (p : PairS U8) → U32 :=
+      λ (p : PairS U8) →
+        match p motive (λ (_ : PairS U8) → U32)
+          | ps pair =>
+            let (_s, w) = pair in
+            w
+
+    def sumS : run SumS U8 := left (count (toU8 8))
+
+    def sumBump : run Π (s : SumS U8) → U8 :=
+      λ (s : SumS U8) →
+        match s motive (λ (_ : SumS U8) → U8)
+          | left st => add8 (headU8 st)
+          | right _ => toU8 0
+
+    def listS : run ListS U8 := lcons (count (toU8 255)) lnil
+
+    def listBump : run Π (xs : ListS U8) → U8 :=
+      λ (xs : ListS U8) →
+        match xs motive (λ (_ : ListS U8) → U8)
+          | lnil => toU8 0
+          | lcons s _rest => add8 (headU8 s)
+
+    def recS : run RecS U8 := rec (count (toU8 6)) (toU8 1)
+
+    def recBump : run Π (r : RecS U8) → U8 :=
+      λ (r : RecS U8) →
+        match r motive (λ (_ : RecS U8) → U8)
+          | rec s w => add8w (headU8 s) w
+
+    def nestB : run NestB := nb (mkb (count (toU8 4)))
+
+    def nestBump : run Π (n : NestB) → U8 :=
+      λ (n : NestB) →
+        match n motive (λ (_ : NestB) → U8)
+          | nb b =>
+            match b motive (λ (_ : Box (S U8)) → U8)
+              | mkb s => add8 (headU8 s)
+
+    def ss8 : run SS U8 :=
+      ss (unfold (toU8 4) (λ (+ k : U8) → (count k, k)))
+
+    def ssBump : run Π (x : SS U8) → U8 :=
+      λ (x : SS U8) →
+        match x motive (λ (_ : SS U8) → U8)
+          | ss outer =>
+            let (inner, _ot) = uncons outer in
+            add8 (headU8 inner)
+
+    def box32 : run Str32 := s32 (count32 (toU32 7))
+
+    def bump32 : run Π (s : Str32) → U32 :=
+      λ (s : Str32) →
+        match s motive (λ (_ : Str32) → U32)
+          | s32 st => add32 (head32 st)
+    """)
+
+    path = Path.join(dir, "streamalias.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    assert types =~ """
+           export type StrB<A> =
+             | { readonly tag: "sb"; readonly fields: readonly [Stream<A>] };
+           """
+
+    assert types =~ """
+           export type Str2<A> =
+             | { readonly tag: "s2"; readonly fields: readonly [Stream<A>] };
+           """
+
+    assert types =~ """
+           export type StrR<A> =
+             | { readonly tag: "sr"; readonly fields: readonly [Stream<A>] };
+           """
+
+    assert types =~ """
+           export type TokS =
+             | { readonly tag: "tk"; readonly fields: readonly [Stream<U8>] };
+           """
+
+    assert types =~ """
+           export type Raw =
+             | { readonly tag: "raw"; readonly fields: readonly [Stream<U8>] };
+           """
+
+    assert types =~ """
+           export type PairS<A> =
+             | { readonly tag: "ps"; readonly fields: readonly [Pair<Stream<A>, U32>] };
+           """
+
+    assert types =~ """
+           export type SumS<A> =
+             | { readonly tag: "left"; readonly fields: readonly [Stream<A>] }
+             | { readonly tag: "right"; readonly fields: readonly [Nat] };
+           """
+
+    assert types =~ """
+           export type ListS<A> =
+             | { readonly tag: "lnil"; readonly fields: readonly [] }
+             | { readonly tag: "lcons"; readonly fields: readonly [Stream<A>, ListS<A>] };
+           """
+
+    assert types =~ """
+           export type RecS<A> =
+             | { readonly tag: "rec"; readonly fields: readonly [Stream<A>, U8] };
+           """
+
+    assert types =~ """
+           export type Box<A> =
+             | { readonly tag: "mkb"; readonly fields: readonly [A] };
+           """
+
+    assert types =~ """
+           export type NestB =
+             | { readonly tag: "nb"; readonly fields: readonly [Box<Stream<U8>>] };
+           """
+
+    assert types =~ """
+           export type SS<A> =
+             | { readonly tag: "ss"; readonly fields: readonly [Stream<Stream<A>>] };
+           """
+
+    assert types =~ """
+           export type Str32 =
+             | { readonly tag: "s32"; readonly fields: readonly [Stream<U32>] };
+           """
+
+    assert types =~ "export function count(n: U8): Stream<U8>;"
+    assert types =~ "export function countS(n: U8): Stream<U8>;"
+    assert types =~ "export function count32(n: U32): Stream<U32>;"
+    assert types =~ "export function bumpU8(s: Stream<U8>): U8;"
+    assert types =~ "export function boxedStr(): StrB<U8>;"
+    assert types =~ "export function bumpB(b: StrB<U8>): U8;"
+    assert types =~ "export function pairBump(p: PairS<U8>): U8;"
+    assert types =~ "export function bump32(s: Str32): U32;"
+    refute types =~ "readonly [unknown]"
+
+    [boxed] = Regex.run(~r/export function boxedStr\(\) \{.*?\n\}/s, source)
+    assert boxed =~ "muro__out_"
+    [bump_b] = Regex.run(~r/export function bumpB\(b\) \{.*?\n\}/s, source)
+    assert bump_b =~ "muro__in_"
+    [bump32] = Regex.run(~r/export function bump32\(s\) \{.*?\n\}/s, source)
+    assert bump32 =~ "muro__in_"
+
+    File.write!(Path.join(dir, "_drv_streamalias.mjs"), """
+    import * as M from "./streamalias.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+    function headOf(s) {
+      const pair = M.muro__uncons(s);
+      return pair[0];
+    }
+    function hostStream(n) {
+      return { seed: n, env: null, step: function (_env, seed) { return [seed, seed]; } };
+    }
+    function hostStreams(n) {
+      return {
+        seed: n,
+        env: null,
+        step: function (_env, seed) { return [hostStream(seed), seed]; }
+      };
+    }
+    function nil() { return { tag: "lnil", fields: [] }; }
+
+    const b = M.boxedStr();
+    eq("boxedStr", headOf(b.fields[0]), 255n);
+    eq("boxedStr1", headOf(b.fields[0]) + 1n, 256n);
+    eq("boxed2", headOf(M.boxed2().fields[0]), 9n);
+    eq("boxed2_1", headOf(M.boxed2().fields[0]) + 1n, 10n);
+    eq("boxedR", headOf(M.boxedR().fields[0]), 8n);
+    eq("boxedR1", headOf(M.boxedR().fields[0]) + 1n, 9n);
+    eq("tokS", headOf(M.tokS().fields[0]), 7n);
+    eq("tokS1", headOf(M.tokS().fields[0]) + 1n, 8n);
+    eq("raw", headOf(M.rawStr().fields[0]), 255n);
+    eq("raw1", headOf(M.rawStr().fields[0]) + 1n, 256n);
+    const cs = M.countS(255n);
+    eq("countS", headOf(cs), 255n);
+    eq("countS1", headOf(cs) + 1n, 256n);
+    const c = M.count(255n);
+    eq("count", headOf(c), 255n);
+    eq("count1", headOf(c) + 1n, 256n);
+
+    eq("bumpB", M.bumpB(b), 0n);
+    eq("in255", M.bumpB({ tag: "sb", fields: [hostStream(255n)] }), 0n);
+    eq("in256", M.bumpB({ tag: "sb", fields: [hostStream(256n)] }), 1n);
+    eq("inNeg", M.bumpB({ tag: "sb", fields: [hostStream(-1n)] }), 0n);
+    eq("inNum", M.bumpB({ tag: "sb", fields: [hostStream(4)] }), 5n);
+    eq("bumpS", M.bumpU8(hostStream(255n)), 0n);
+    eq("bumpS256", M.bumpU8(hostStream(256n)), 1n);
+
+    const p = M.pairS();
+    eq("pairH", headOf(p.fields[0][0]), 3n);
+    eq("pairH1", headOf(p.fields[0][0]) + 1n, 4n);
+    eq("pairW", p.fields[0][1], 9n);
+    eq("pairIn", M.pairBump({ tag: "ps", fields: [[hostStream(255n), 9n]] }), 0n);
+    eq("pairWord", M.pairWord({ tag: "ps", fields: [[hostStream(3n), 4294967296n]] }), 0n);
+
+    eq("sumH", headOf(M.sumS().fields[0]), 8n);
+    eq("sumH1", headOf(M.sumS().fields[0]) + 1n, 9n);
+    eq("sumIn", M.sumBump({ tag: "left", fields: [hostStream(255n)] }), 0n);
+    eq("sumRight", M.sumBump({ tag: "right", fields: [3n] }), 0n);
+
+    const xs = M.listS();
+    eq("listH", headOf(xs.fields[0]), 255n);
+    eq("listH1", headOf(xs.fields[0]) + 1n, 256n);
+    eq("listIn", M.listBump({ tag: "lcons", fields: [hostStream(1n), nil()] }), 2n);
+    eq("listNil", M.listBump(nil()), 0n);
+
+    const rec = M.recS();
+    eq("recH", headOf(rec.fields[0]), 6n);
+    eq("recW", rec.fields[1], 1n);
+    eq("recH1", headOf(rec.fields[0]) + 1n, 7n);
+    eq("recIn", M.recBump({ tag: "rec", fields: [hostStream(255n), 1n] }), 0n);
+
+    const nest = M.nestB();
+    eq("nestH", headOf(nest.fields[0].fields[0]), 4n);
+    eq("nestH1", headOf(nest.fields[0].fields[0]) + 1n, 5n);
+    eq("nestIn", M.nestBump({ tag: "nb", fields: [{ tag: "mkb", fields: [hostStream(255n)] }] }), 0n);
+
+    const ss = M.ss8();
+    const inner = headOf(ss.fields[0]);
+    eq("ssH", headOf(inner), 4n);
+    eq("ssH1", headOf(inner) + 1n, 5n);
+    eq("ssIn", M.ssBump({ tag: "ss", fields: [hostStreams(255n)] }), 0n);
+    eq("ssIn256", M.ssBump({ tag: "ss", fields: [hostStreams(256n)] }), 1n);
+
+    const w = M.box32();
+    eq("u32", headOf(w.fields[0]), 7n);
+    eq("u32_1", headOf(w.fields[0]) + 1n, 8n);
+    const c32 = M.count32(4294967295n);
+    eq("count32", headOf(c32), 4294967295n);
+    eq("count32_1", headOf(c32) + 1n, 4294967296n);
+    eq("bump32", M.bump32(w), 8n);
+    eq("in32max", M.bump32({ tag: "s32", fields: [hostStream(4294967295n)] }), 0n);
+    eq("in32wrap", M.bump32({ tag: "s32", fields: [hostStream(4294967296n)] }), 1n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_streamalias.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+
+    {_js, ex, mod} = load_pair(path)
+    assert apply(mod, fun_atom(ex, "headB"), [apply(mod, fun_atom(ex, "boxedStr"), [])]) == 255
+    assert apply(mod, fun_atom(ex, "bumpB"), [apply(mod, fun_atom(ex, "boxedStr"), [])]) == 0
+    assert apply(mod, fun_atom(ex, "head2"), [apply(mod, fun_atom(ex, "boxed2"), [])]) == 9
+    assert apply(mod, fun_atom(ex, "headTok"), [apply(mod, fun_atom(ex, "tokS"), [])]) == 7
+    assert apply(mod, fun_atom(ex, "headRaw"), [apply(mod, fun_atom(ex, "rawStr"), [])]) == 255
+    assert apply(mod, fun_atom(ex, "bumpU8"), [apply(mod, fun_atom(ex, "countS"), [255])]) == 0
+    assert apply(mod, fun_atom(ex, "bumpU8"), [apply(mod, fun_atom(ex, "count"), [1])]) == 2
+    assert apply(mod, fun_atom(ex, "pairWord"), [apply(mod, fun_atom(ex, "pairS"), [])]) == 9
+    assert apply(mod, fun_atom(ex, "pairBump"), [apply(mod, fun_atom(ex, "pairS"), [])]) == 4
+    assert apply(mod, fun_atom(ex, "sumBump"), [apply(mod, fun_atom(ex, "sumS"), [])]) == 9
+    assert apply(mod, fun_atom(ex, "sumBump"), [{:right, 3}]) == 0
+    assert apply(mod, fun_atom(ex, "listBump"), [apply(mod, fun_atom(ex, "listS"), [])]) == 0
+    assert apply(mod, fun_atom(ex, "listBump"), [:lnil]) == 0
+    assert apply(mod, fun_atom(ex, "recBump"), [apply(mod, fun_atom(ex, "recS"), [])]) == 7
+    assert apply(mod, fun_atom(ex, "nestBump"), [apply(mod, fun_atom(ex, "nestB"), [])]) == 5
+    assert apply(mod, fun_atom(ex, "ssBump"), [apply(mod, fun_atom(ex, "ss8"), [])]) == 5
+    assert apply(mod, fun_atom(ex, "bump32"), [apply(mod, fun_atom(ex, "box32"), [])]) == 8
+  end
+
+  @tag skip: @node_skip
+  @tag timeout: 120_000
+  test "a global spec spelled like the data parameter stays that global spec" do
+    dir = tmp()
+
+    write_book(dir, "collide", """
+    def Id : spec Π (-A : Type) → Type := λ (-A : Type) → A
+    def G32 : spec Type := Id U32
+    def G64 : spec Type := Id U64
+
+    def PairG : spec Π (-A : Type) → Type := λ (-A : Type) → G32 × A
+    def SG : spec Π (-A : Type) → Type := λ (-A : Type) → Stream G32
+    def SG64 : spec Π (-A : Type) → Type := λ (-A : Type) → Stream G64
+
+    data BoxG (G32 : Type) : Type where
+      mkG : PairG G32 → BoxG G32
+
+    data BoxH (A : Type) : Type where
+      mkH : PairG A → BoxH A
+
+    data StrG (G32 : Type) : Type where
+      mksg : SG G32 → StrG G32
+
+    data StrH (A : Type) : Type where
+      mksh : SG A → StrH A
+
+    data Str64 (G64 : Type) : Type where
+      mk64 : SG64 G64 → Str64 G64
+
+    data Str64H (A : Type) : Type where
+      mk64h : SG64 A → Str64H A
+
+    def wide32 : run U32 := toU32 256
+    def wide64 : run U64 := toU64 1099511627776
+    def byte : run U8 := toU8 7
+
+    def boxedG : run BoxG U8 := mkG (wide32, byte)
+    def fstG : run Π (b : BoxG U8) → U32 :=
+      λ (b : BoxG U8) →
+        match b motive (λ (_ : BoxG U8) → U32)
+          | mkG p => let (w, _a) = p in w
+    def sndG : run Π (b : BoxG U8) → U8 :=
+      λ (b : BoxG U8) →
+        match b motive (λ (_ : BoxG U8) → U8)
+          | mkG p => let (_w, a) = p in a
+
+    def boxedH : run BoxH U8 := mkH (wide32, byte)
+    def fstH : run Π (b : BoxH U8) → U32 :=
+      λ (b : BoxH U8) →
+        match b motive (λ (_ : BoxH U8) → U32)
+          | mkH p => let (w, _a) = p in w
+
+    def strG : run StrG U8 := mksg (unfold wide32 (λ (+ k : U32) → (k, k)))
+    def headG : run Π (b : StrG U8) → U32 :=
+      λ (b : StrG U8) →
+        match b motive (λ (_ : StrG U8) → U32)
+          | mksg s => let (h, _t) = uncons s in h
+
+    def strH : run StrH U8 := mksh (unfold wide32 (λ (+ k : U32) → (k, k)))
+    def headH : run Π (b : StrH U8) → U32 :=
+      λ (b : StrH U8) →
+        match b motive (λ (_ : StrH U8) → U32)
+          | mksh s => let (h, _t) = uncons s in h
+
+    def str64 : run Str64 U8 := mk64 (unfold wide64 (λ (+ k : U64) → (k, k)))
+    def head64 : run Π (b : Str64 U8) → U64 :=
+      λ (b : Str64 U8) →
+        match b motive (λ (_ : Str64 U8) → U64)
+          | mk64 s => let (h, _t) = uncons s in h
+
+    def str64H : run Str64H U8 := mk64h (unfold wide64 (λ (+ k : U64) → (k, k)))
+    def head64H : run Π (b : Str64H U8) → U64 :=
+      λ (b : Str64H U8) →
+        match b motive (λ (_ : Str64H U8) → U64)
+          | mk64h s => let (h, _t) = uncons s in h
+    """)
+
+    path = Path.join(dir, "collide.muro")
+    assert Muro.check_file(path) == :ok
+    {:ok, [mjs, dts, dmts]} = Muro.emit_js(path)
+    source = File.read!(mjs)
+    types = File.read!(dts)
+    assert File.read!(dmts) == types
+
+    assert types =~ """
+           export type BoxG<G32> =
+             | { readonly tag: "mkG"; readonly fields: readonly [Pair<U32, G32>] };
+           """
+
+    assert types =~ """
+           export type BoxH<A> =
+             | { readonly tag: "mkH"; readonly fields: readonly [Pair<U32, A>] };
+           """
+
+    assert types =~ """
+           export type StrG<G32> =
+             | { readonly tag: "mksg"; readonly fields: readonly [Stream<U32>] };
+           """
+
+    assert types =~ """
+           export type StrH<A> =
+             | { readonly tag: "mksh"; readonly fields: readonly [Stream<U32>] };
+           """
+
+    assert types =~ """
+           export type Str64<G64> =
+             | { readonly tag: "mk64"; readonly fields: readonly [unknown] };
+           """
+
+    assert types =~ """
+           export type Str64H<A> =
+             | { readonly tag: "mk64h"; readonly fields: readonly [unknown] };
+           """
+
+    refute types =~ "Pair<G32, G32>"
+    refute types =~ "Stream<G32>"
+    refute types =~ "Stream<G64>"
+    assert source =~ "asUintN(32,"
+    assert types =~ "export function fstG(b: BoxG<U8>): U32;"
+    assert types =~ "export function headG(b: StrG<U8>): U32;"
+    assert types =~ "export function head64(b: Str64<U8>): U64;"
+
+    File.write!(Path.join(dir, "_drv_collide.mjs"), """
+    import * as M from "./collide.mjs";
+    function big(name, v) {
+      if (typeof v !== "bigint") {
+        console.log(name + " typeof " + typeof v + " value " + String(v));
+        process.exit(1);
+      }
+    }
+    function eq(name, got, exp) {
+      big(name, got);
+      if (got !== exp) {
+        console.log(name + " got " + String(got) + " exp " + String(exp));
+        process.exit(1);
+      }
+    }
+    function headOf(s) {
+      return M.muro__uncons(s)[0];
+    }
+    function hostStream(n) {
+      return { seed: n, env: null, step: function (_env, seed) { return [seed, seed]; } };
+    }
+
+    const g = M.boxedG();
+    eq("boxedG0", g.fields[0][0], 256n);
+    eq("boxedG1", g.fields[0][1], 7n);
+    eq("boxedG0_1", g.fields[0][0] + 1n, 257n);
+    eq("fstG", M.fstG(g), 256n);
+    eq("sndG", M.sndG(g), 7n);
+    eq("fstIn", M.fstG({ tag: "mkG", fields: [[256n, 7n]] }), 256n);
+    eq("sndIn", M.sndG({ tag: "mkG", fields: [[256n, 7n]] }), 7n);
+    eq("fstH", M.fstH(M.boxedH()), 256n);
+    eq("fstHIn", M.fstH({ tag: "mkH", fields: [[256n, 7n]] }), 256n);
+
+    const sg = M.strG();
+    eq("strG", headOf(sg.fields[0]), 256n);
+    eq("strG1", headOf(sg.fields[0]) + 1n, 257n);
+    eq("headG", M.headG(sg), 256n);
+    eq("headIn", M.headG({ tag: "mksg", fields: [hostStream(256n)] }), 256n);
+    eq("strH", headOf(M.strH().fields[0]), 256n);
+    eq("headH", M.headH({ tag: "mksh", fields: [hostStream(256n)] }), 256n);
+
+    const s64 = M.str64();
+    eq("str64", headOf(s64.fields[0]), 1099511627776n);
+    eq("str64_1", headOf(s64.fields[0]) + 1n, 1099511627777n);
+    eq("head64", M.head64(s64), 1099511627776n);
+    eq("head64In", M.head64({ tag: "mk64", fields: [hostStream(1n << 40n)] }), 1099511627776n);
+    eq("str64H", headOf(M.str64H().fields[0]), 1099511627776n);
+    eq("head64H", M.head64H({ tag: "mk64h", fields: [hostStream(1n << 40n)] }), 1099511627776n);
+    console.log("ok");
+    """)
+
+    {out, status} = node("_drv_collide.mjs", dir)
+    assert status == 0, out
+    assert String.trim(out) == "ok"
+
+    {_js, ex, mod} = load_pair(path)
+    assert apply(mod, fun_atom(ex, "fstG"), [apply(mod, fun_atom(ex, "boxedG"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "sndG"), [apply(mod, fun_atom(ex, "boxedG"), [])]) == 7
+    assert apply(mod, fun_atom(ex, "fstH"), [apply(mod, fun_atom(ex, "boxedH"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "headG"), [apply(mod, fun_atom(ex, "strG"), [])]) == 256
+    assert apply(mod, fun_atom(ex, "headH"), [apply(mod, fun_atom(ex, "strH"), [])]) == 256
+
+    assert apply(mod, fun_atom(ex, "head64"), [apply(mod, fun_atom(ex, "str64"), [])]) ==
+             1_099_511_627_776
+
+    assert apply(mod, fun_atom(ex, "head64H"), [apply(mod, fun_atom(ex, "str64H"), [])]) ==
+             1_099_511_627_776
+  end
+
+  @tag skip: @node_skip
   @tag timeout: 180_000
   test "a million-step tail recursion agrees with Elixir" do
     dir = tmp()

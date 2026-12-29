@@ -3667,4 +3667,229 @@ defmodule Muro.CheckTest do
 
     IO.iodata_to_binary([layers, bottoms])
   end
+
+  test "non-leading callback lambda cannot consume next_arg to pass descent or forge Empty" do
+    loop_src = """
+    def applyToBig : run Π (g : Π (n : Nat) → Nat) → Π (x : Nat) → Nat :=
+      λ (g : Π (n : Nat) → Nat) → λ (x : Nat) → g (suc x)
+
+    def loop1 : run Π (n : Nat) → Nat :=
+      applyToBig (λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => loop1 k)
+    """
+
+    assert {:ok, loop_book} = Parser.parse(loop_src)
+    assert {:error, loop_msg} = Check.check_sig(loop_book)
+    assert loop_msg =~ "loop1 body: recursive call does not descend on a smaller argument"
+
+    boom_src = """
+    def applyToBigSuc : run Π (g : Π (n : Nat) → Nat) → Π (x : Nat) → Nat :=
+      λ (g : Π (n : Nat) → Nat) → λ (x : Nat) → suc (g (suc x))
+
+    def bad : run Π (n : Nat) → Nat :=
+      applyToBigSuc (λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => bad k)
+
+    def predNat : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => k
+
+    def zeroNotOne : evidence Π (p : {0 ≡ suc 0 : Nat}) → Empty :=
+      λ (p : {0 ≡ suc 0 : Nat}) →
+        rewrite p motive (λ k →
+          match k motive (λ _ → Type)
+            | 0 => Empty
+            | suc _ => Unit) in tt
+
+    def noSelfSuc : evidence Π (+ n : Nat) → Π (p : {n ≡ suc n : Nat}) → Empty :=
+      λ (+ n : Nat) →
+        match n motive (λ m → Π (p : {m ≡ suc m : Nat}) → Empty)
+          | 0 => λ (p : {0 ≡ suc 0 : Nat}) → zeroNotOne p
+          | suc k => λ (p : {suc k ≡ suc (suc k) : Nat}) →
+              noSelfSuc k
+                (rewrite p motive (λ z → {predNat z ≡ suc k : Nat}) in refl)
+
+    def boom : evidence Empty :=
+      noSelfSuc (bad 0) refl
+    """
+
+    assert {:ok, boom_book} = Parser.parse(boom_src)
+    assert {:error, boom_msg} = Check.check_sig(boom_book)
+    assert boom_msg =~ "bad body: recursive call does not descend on a smaller argument"
+  end
+
+  test "non-leading lambdas in annotation, letp, pair, match arm, or domain annotation do not bind rec_ok" do
+    ann_src = """
+    def f : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => f k
+    """
+
+    assert {:ok, base_book} = Parser.parse(ann_src)
+    assert Check.check_sig(base_book) == :ok
+
+    ann_book =
+      Enum.map(base_book, fn
+        %{name: "f", body: body, type: ty} = d -> %{d | body: {:ann, body, ty}}
+        d -> d
+      end)
+
+    assert {:error, ann_msg} = Check.check_sig(ann_book)
+    assert ann_msg =~ "f body: recursive call does not descend on a smaller argument"
+
+    letp_src = """
+    def feed : run (Π (n : Nat) → Nat) × Nat :=
+      (λ (n : Nat) → n, 0)
+
+    def f : run Π (n : Nat) → Nat :=
+      let (g, z) = (λ (m : Nat) →
+        match m motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => f k, 0) in
+      λ (x : Nat) → g (suc x)
+    """
+
+    assert {:ok, letp_book} = Parser.parse(letp_src)
+    assert {:error, letp_msg} = Check.check_sig(letp_book)
+    assert letp_msg =~ "f body: recursive call does not descend on a smaller argument"
+
+    pair_src = """
+    def f : run (Π (n : Nat) → Nat) × (Π (n : Nat) → Nat) :=
+      (λ (m : Nat) →
+         match m motive (λ _ → Nat)
+           | 0 => 0
+           | suc k => fst f k,
+       λ (n : Nat) → n)
+    """
+
+    assert {:ok, pair_book} = Parser.parse(pair_src)
+    assert {:error, pair_msg} = Check.check_sig(pair_book)
+    assert pair_msg =~ "f body:"
+
+    arm_src = """
+    data Tag : Type where
+      tag : Tag
+
+    def f : run Π (u : Tag) → Π (n : Nat) → Nat :=
+      λ (u : Tag) →
+        match u motive (λ _ → Π (n : Nat) → Nat)
+          | tag => λ (m : Nat) →
+              match m motive (λ _ → Nat)
+                | 0 => 0
+                | suc k => f tag k
+    """
+
+    assert {:ok, arm_book} = Parser.parse(arm_src)
+    assert {:error, arm_msg} = Check.check_sig(arm_book)
+    assert arm_msg =~ "f body: recursive call does not descend on a smaller argument"
+
+    dom_ok_src = """
+    def descendAfterDomLam : run Π (- p : {(λ (x : Nat) → x) 0 ≡ 0 : Nat}) → Π (n : Nat) → Nat :=
+      λ (- p : {(λ (x : Nat) → x) 0 ≡ 0 : Nat}) →
+        λ (n : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => 0
+            | suc k => descendAfterDomLam p k
+    """
+
+    assert {:ok, dom_ok_book} = Parser.parse(dom_ok_src)
+    assert Check.check_sig(dom_ok_book) == :ok
+  end
+
+  test "constructor telescope must be syntactic Pi chain targeting the data type" do
+    large_src = """
+    def SupTy : spec Type :=
+      Π (- A : Type) → Π (f : Π (x : A) → Tree) → Tree
+
+    data Tree : Type where
+      sup : SupTy
+    """
+
+    assert {:ok, large_book} = Parser.parse(large_src)
+    assert {:error, large_msg} = Check.check_sig(large_book)
+    assert large_msg =~ "constructor does not target the data type"
+
+    alias_src = """
+    def MkTy : spec Type :=
+      Π (n : Nat) → Box
+
+    data Box : Type where
+      mk : MkTy
+    """
+
+    assert {:ok, alias_book} = Parser.parse(alias_src)
+    assert {:error, alias_msg} = Check.check_sig(alias_book)
+    assert alias_msg =~ "constructor does not target the data type"
+
+    tail_alias_src = """
+    def RestTy : spec Type :=
+      Π (n : Nat) → Box
+
+    data Box : Type where
+      mk : Π (m : Nat) → RestTy
+    """
+
+    assert {:ok, tail_book} = Parser.parse(tail_alias_src)
+    assert {:error, tail_msg} = Check.check_sig(tail_book)
+    assert tail_msg =~ "constructor does not target the data type"
+
+    target_alias_src = """
+    data Box : Type where
+      mk : Π (Box : Nat) → R
+
+    def R : spec Type := Box
+    """
+
+    assert {:ok, target_book} = Parser.parse(target_alias_src)
+    assert Check.check_sig(target_book) == :ok
+  end
+
+  test "bare stream inside a fieldful data match arm is checked for productivity" do
+    bad_src = """
+    data Wrap : Type where
+      wrap : Π (+ n : Nat) → Wrap
+
+    def f : run Π (+ w : Wrap) → Π (n : Nat) → Nat :=
+      λ (+ w : Wrap) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc m => head (snd (s w m))
+
+    def s : run Π (+ w : Wrap) → Π (+ n : Nat) → Nat × Stream Nat :=
+      λ (+ w : Wrap) → λ (+ n : Nat) →
+        match w motive (λ _ → Nat × Stream Nat)
+          | wrap x => (0, unfold x (λ (k : Nat) → (k, f w n)))
+    """
+
+    assert {:ok, bad_book} = Parser.parse(bad_src)
+    assert {:error, bad_msg} = Check.check_sig(bad_book)
+    assert bad_msg =~ "s productivity: unguarded recursive call"
+
+    ok_src = """
+    data Wrap : Type where
+      wrap : Π (+ n : Nat) → Wrap
+
+    def f : run Π (+ w : Wrap) → Π (n : Nat) → Nat :=
+      λ (+ w : Wrap) → λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc m => head (snd (s w m))
+
+    def s : run Π (+ w : Wrap) → Π (+ n : Nat) → Nat × Stream Nat :=
+      λ (+ w : Wrap) → λ (+ n : Nat) →
+        match w motive (λ _ → Nat × Stream Nat)
+          | wrap x => (0, unfold x (λ (_ : Nat) → (0, f w n)))
+    """
+
+    assert {:ok, ok_book} = Parser.parse(ok_src)
+    assert Check.check_sig(ok_book) == :ok
+  end
 end
