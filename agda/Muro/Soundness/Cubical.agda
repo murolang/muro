@@ -287,12 +287,13 @@ abstract
   ...   | _ , ec , eq₁ with peel eq₁
   ...     | uB , eB , eq₂ with peelU eq₂
   ...       | bC , uC , eC , eq₃ with peel eq₃
-  ...         | _ , bnd , cBC with ihB eB | ihC eC
-  ...           | just kB | just kC =
-                  just (kan⊢-pi (notErasedQty qne) (copyOk-sound k σ {s = notCopy} q fs FB ec)
-                                kB kC (ok-tt bnd) cBC)
-  ...           | just _  | nothing = nothing
-  ...           | nothing | _       = nothing
+  ...         | bC′ , eUse , eq₄ with peel eq₄
+  ...           | _ , bnd , cBC with ihB eB | ihC eC
+  ...             | just kB | just kC =
+                    just (kan⊢-pi (notErasedQty qne) (copyOk-sound k σ {s = notCopy} q fs FB ec)
+                                  kB kC eUse (ok-tt bnd) cBC)
+  ...             | just _  | nothing = nothing
+  ...             | nothing | _       = nothing
 
   kan-pathP-sound : ∀ k (σ : Sig) {n} (rs : RecSt n) {Δ : Ctx n} (m : Mode)
       (B : Tm (suc n)) (a0 a1 : Tm n) {u}

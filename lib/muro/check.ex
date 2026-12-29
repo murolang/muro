@@ -5428,16 +5428,14 @@ defmodule Muro.Check do
        "coe requires a Kan fibrant type family, got #{Print.term(ty, names_of(rs, gamma))}"}
     else
       copy_ok = if kq == :reuse, do: guard_copy(k, book, b), else: :ok
-      # Mark %1 / grade 1 sits on the affine quantity (Muro.Arrow.qty-affine);
-      # coePi always consumes the binder via `f (coe s r B x)`, so C need not use it.
-      bound_q = if kq == :linear, do: :affine, else: kq
       rs_x = push_name(ext_rec(rs, false, false), x)
-      gamma_x = ext(gamma, bound_q, b)
+      gamma_x = ext(gamma, kq, b)
 
       with :ok <- copy_ok,
            {:ok, ub} <- check_kan(k, book, rs, gamma, m, b),
            {:ok, [bc | uc]} <- check_kan(k, book, rs_x, gamma_x, m, c),
-           :ok <- check_bound(m, bound_q, bc),
+           {:ok, bc_tot} <- coe_pi_use(m, kq, bc),
+           :ok <- check_bound(m, kq, bc_tot),
            do: combine(m, ub, uc)
     end
   end
@@ -5460,6 +5458,13 @@ defmodule Muro.Check do
   defp check_kan(_k, _book, rs, gamma, _mode, a) do
     {:error, "coe requires a Kan fibrant type family, got #{Print.term(a, names_of(rs, gamma))}"}
   end
+
+  # coePi always consumes the Π binder once via `f (coe s r B x)`, so any
+  # computational use of that binder in the codomain's PathP endpoints
+  # combines with that call use before check_bound.
+  defp coe_pi_use(:spec, _kq, _bc), do: {:ok, :u0}
+  defp coe_pi_use(_m, :reuse, bc), do: add_use(:uw, bc)
+  defp coe_pi_use(_m, _kq, bc), do: add_use(:u1, bc)
 
   defp conv_or_bdry(k, book, names, u1, u2_fn, v) do
     case conv(k, book, names, u1, v) do

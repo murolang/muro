@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.37
+
+Closes an affine/linear binder duplication hole in `checkKan` across `coe` over `Π` types (`coePiUse` / `coe_pi_use`), enforces finite computational grade upper bounds on `Π` binders inside `Muro.Grade.walk_kan`, and updates tests, pins, and `emit-examples.digest`.
+
+- **Agda kernel and soundness (`agda/Muro/Env.agda`, `agda/Muro/Check.agda`, `agda/Muro/Judgement.agda`, `agda/Muro/Soundness/Cubical.agda`, `agda/Muro/Typing.agda`, `agda/Muro/Reduction.agda`).** Adds `coePiUse` in `Muro.Env` and threads it through `checkKan`, `kan⊢-pi`, `kan-pi-sound`, `kan⊢→Kan`, and `forget-kan` (`--safe --without-K`) so `coePi`'s call use of the `Π` binder combines with any computational use in the codomain's `PathP` endpoints before `checkBound`, refusing affine binder duplication under `coe` over `Π`; cleans up extraneous parentheses in `coeDevView` in `Muro.Reduction`.
+- **Elixir mirror and grade checker (`lib/muro/check.ex`, `lib/muro/grade.ex`).** Mirrors `coe_pi_use/3` in `check_kan/6` so non-dependent linear (`%1`) and grade-1 `Π` types are accepted natively via `check_bound` while affine and linear binder duplication in `PathP` endpoints under `coe` over `Π` is refused; adds `constrain_kan_pi/2` and tightens `kan_pi_grade/1` in `Muro.Grade` so finite computational grade upper bounds on `Π` binders under `coe` cannot be exceeded by `PathP` endpoint uses or leak `ω` into `match` predecessors.
+- **Tests, pins, and digest (`test/muro_path_test.exs`, `mix.exs`, `README.md`, `llms.txt`, `AGENTS.md`, `manual/`, `ui/`, `test/fixtures/emit-examples.digest`).** Adds regression coverage for affine/linear `Π` binder duplication under `coe` (including an Agda-agreement refusal case), reusable and `spec` dependent `Π` coercions, and finite vs. unbounded computational grades on `Π` binders under `coe`; bumps package pins to 0.29.37 and regenerates `emit-examples.digest`.
+
 ## 0.29.36
 
 Adds constructive trigonometry (`examples/real_trig.muro`) and a constructive Reals and F32/Q11 error-bound layer for CartPole (`examples/rl_cartpole_reals.muro`) on top of `examples/rl_cartpole.muro` and `examples/rl_cartpole_policy.muro`, emitting 18 SoA WGSL compute kernels with explicit absolute error bounds, rational enclosures, and `<` comparisons with zero `F32` identity, zero axioms, zero postulates, zero holes, and structural recursion only.
