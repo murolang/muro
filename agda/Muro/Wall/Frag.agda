@@ -224,7 +224,7 @@ ann-from-ty k σ rs Γ m e A eq rewrite eq = refl
 
 ann-from-body : ∀ {n msg} k σ rs (Γ : Ctx n) m (e A : Tm n) →
   checkTy k σ rs Γ A ≡ ok tt →
-  check′ k σ rs Γ m e A ≡ fail msg →
+  check′ k σ (clearNext rs) Γ m e A ≡ fail msg →
   infer′ k σ rs Γ (ann e A) m false ≡ fail msg
 ann-from-body k σ rs Γ m e A teq ceq rewrite teq | ceq = refl
 
@@ -311,7 +311,7 @@ infer-shape (sh-app {f} {a} s) k σ rs Γ m hd ns
 ... | msg , eq = msg , app-infer-fail k σ rs Γ m hd f a eq
 infer-shape (sh-ann {A = A} s) k σ rs Γ m hd ns with checkTy k σ rs Γ A
 ... | fail msg = msg , refl
-... | ok tt with check-shape s k σ rs Γ m ns A
+... | ok tt with check-shape s k σ (clearNext rs) Γ m ns A
 ... | msg , eq rewrite eq = msg , refl
 
 check-shape sh-typ k σ rs Γ run _ A =
@@ -405,7 +405,7 @@ check-shape (sh-ann {e = e} {A = A} s) k σ rs Γ m ns T
 ... | fail msg =
   msg , catch-fail k σ rs Γ m (ann e A) T refl refl
           (ann-from-ty k σ rs Γ m e A teq)
-... | ok tt with check-shape s k σ rs Γ m ns A
+... | ok tt with check-shape s k σ (clearNext rs) Γ m ns A
 ... | msg , eq =
   msg , catch-fail k σ rs Γ m (ann e A) T refl refl
           (ann-from-body k σ rs Γ m e A teq eq)
@@ -487,13 +487,13 @@ infer-lam-shape {q = q} {A = A} k σ rs Γ m hd s ns with checkTy k σ rs Γ A
 ... | fail msg = msg , refl
 ... | ok tt with (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt)
 ... | fail msg = msg , refl
-... | ok tt with infer-shape s k σ (lamRec rs) (ext Γ q A) m false ns
+... | ok tt with infer-shape s k σ (extRec rs false false) (ext Γ q A) m false ns
 ... | msg , eq rewrite eq = msg , refl
 
 infer-su-shape : ∀ {n t} k σ rs (Γ : Ctx n) m hd →
   SpecShape t → (m ≡ spec → ⊥) →
   Fails (infer′ k σ rs Γ (su t) m hd)
-infer-su-shape k σ rs Γ m hd s ns with check-shape s k σ rs Γ m ns nat
+infer-su-shape k σ rs Γ m hd s ns with check-shape s k σ (clearNext rs) Γ m ns nat
 ... | msg , eq rewrite eq = msg , refl
 
 check-su-shape : ∀ {n t} k σ rs (Γ : Ctx n) m A →
