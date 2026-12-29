@@ -2303,6 +2303,17 @@ defmodule Muro.Repr do
      subst_norm(u1, Map.delete(subst, k1)), jc, subst_norm(c, Map.delete(subst, jc))}
   end
 
+  defp subst_norm({:trunc, a}, subst), do: {:trunc, subst_norm(a, subst)}
+  defp subst_norm({:tinc, a}, subst), do: {:tinc, subst_norm(a, subst)}
+
+  defp subst_norm({:tsquash, x, y, r}, subst),
+    do: {:tsquash, subst_norm(x, subst), subst_norm(y, subst), subst_norm(r, subst)}
+
+  defp subst_norm({:trec, a, b, h, f, e}, subst) do
+    {:trec, subst_norm(a, subst), subst_norm(b, subst), subst_norm(h, subst),
+     subst_norm(f, subst), subst_norm(e, subst)}
+  end
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}
@@ -2755,6 +2766,16 @@ defmodule Muro.Repr do
      norm_db(u1, [{:binder, k1} | env]), jc, norm_db(c, [{:binder, jc} | env])}
   end
 
+  defp norm_db({:trunc, a}, env), do: {:trunc, norm_db(a, env)}
+  defp norm_db({:tinc, a}, env), do: {:tinc, norm_db(a, env)}
+
+  defp norm_db({:tsquash, x, y, r}, env),
+    do: {:tsquash, norm_db(x, env), norm_db(y, env), norm_db(r, env)}
+
+  defp norm_db({:trec, a, b, h, f, e}, env) do
+    {:trec, norm_db(a, env), norm_db(b, env), norm_db(h, env), norm_db(f, env), norm_db(e, env)}
+  end
+
   defp norm_db({:slen, a}, env), do: {:slen, norm_db(a, env)}
   defp norm_db({:seq, a, b}, env), do: {:seq, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:sbytes, a}, env), do: {:sbytes, norm_db(a, env)}
@@ -2838,6 +2859,20 @@ defmodule Muro.Repr do
      norm_named(c, pnames, [jc | binders])}
   end
 
+  defp norm_named({:trunc, a}, pnames, binders), do: {:trunc, norm_named(a, pnames, binders)}
+  defp norm_named({:tinc, a}, pnames, binders), do: {:tinc, norm_named(a, pnames, binders)}
+
+  defp norm_named({:tsquash, x, y, r}, pnames, binders) do
+    {:tsquash, norm_named(x, pnames, binders), norm_named(y, pnames, binders),
+     norm_named(r, pnames, binders)}
+  end
+
+  defp norm_named({:trec, a, b, h, f, e}, pnames, binders) do
+    {:trec, norm_named(a, pnames, binders), norm_named(b, pnames, binders),
+     norm_named(h, pnames, binders), norm_named(f, pnames, binders),
+     norm_named(e, pnames, binders)}
+  end
+
   defp norm_named({:slen, a}, pnames, binders), do: {:slen, norm_named(a, pnames, binders)}
 
   defp norm_named({:seq, a, b}, pnames, binders),
@@ -2907,6 +2942,18 @@ defmodule Muro.Repr do
      norm_named_subst(a, Map.delete(subst, j)), norm_named_subst(x, subst), k0,
      norm_named_subst(u0, Map.delete(subst, k0)), k1, norm_named_subst(u1, Map.delete(subst, k1)),
      jc, norm_named_subst(c, Map.delete(subst, jc))}
+  end
+
+  defp norm_named_subst({:trunc, a}, subst), do: {:trunc, norm_named_subst(a, subst)}
+  defp norm_named_subst({:tinc, a}, subst), do: {:tinc, norm_named_subst(a, subst)}
+
+  defp norm_named_subst({:tsquash, x, y, r}, subst) do
+    {:tsquash, norm_named_subst(x, subst), norm_named_subst(y, subst), norm_named_subst(r, subst)}
+  end
+
+  defp norm_named_subst({:trec, a, b, h, f, e}, subst) do
+    {:trec, norm_named_subst(a, subst), norm_named_subst(b, subst), norm_named_subst(h, subst),
+     norm_named_subst(f, subst), norm_named_subst(e, subst)}
   end
 
   defp norm_named_subst({:slen, a}, subst), do: {:slen, norm_named_subst(a, subst)}

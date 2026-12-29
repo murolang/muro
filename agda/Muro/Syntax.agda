@@ -257,6 +257,10 @@ data Tm (n : ℕ) : Set where
   papp   : Tm n → Tm n → Tm n
   coe    : (r s : Tm n) (A : Tm (suc n)) (e : Tm n) → Tm n
   hcom   : (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 cap : Tm (suc n)) → Tm n
+  trunc   : Tm n → Tm n
+  tinc    : Tm n → Tm n
+  tsquash : (x y r : Tm n) → Tm n
+  trec    : (A B h f e : Tm n) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -347,6 +351,12 @@ mutual
   showTm (hcom r s A x u0 u1 cap) =
     "hcom " ++ showTm r ++ " " ++ showTm s ++ " (" ++ showTm A ++ ") " ++ showTm x ++
     " (" ++ showTm u0 ++ ") (" ++ showTm u1 ++ ") (" ++ showTm cap ++ ")"
+  showTm (trunc A) = "Trunc(" ++ showTm A ++ ")"
+  showTm (tinc a)  = "tinc(" ++ showTm a ++ ")"
+  showTm (tsquash x y r) =
+    "tsquash(" ++ showTm x ++ " " ++ showTm y ++ " " ++ showTm r ++ ")"
+  showTm (trec A B h f e) =
+    "trec(" ++ showTm A ++ " " ++ showTm B ++ " " ++ showTm h ++ " " ++ showTm f ++ " " ++ showTm e ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

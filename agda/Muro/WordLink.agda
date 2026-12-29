@@ -509,6 +509,13 @@ mutual
     (λ { refl refl refl refl refl refl refl → refl })
     <$>ᵐ same r r′ <*>ᵐ same s s′ <*>ᵐ same A A′ <*>ᵐ same x x′
     <*>ᵐ same u0 u0′ <*>ᵐ same u1 u1′ <*>ᵐ same c c′
+  same (trunc A) (trunc A′) = cong trunc <$>ᵐ same A A′
+  same (tinc a) (tinc a′) = cong tinc <$>ᵐ same a a′
+  same (tsquash x y r) (tsquash x′ y′ r′) =
+    cong₃ tsquash <$>ᵐ same x x′ <*>ᵐ same y y′ <*>ᵐ same r r′
+  same (trec A B h f e) (trec A′ B′ h′ f′ e′) =
+    (λ { refl refl refl refl refl → refl })
+    <$>ᵐ same A A′ <*>ᵐ same B B′ <*>ᵐ same h h′ <*>ᵐ same f f′ <*>ᵐ same e e′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)

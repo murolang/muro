@@ -123,6 +123,10 @@ no-spec-head-⊨⁰ _ () (t-plam _ _ _)
 no-spec-head-⊨⁰ _ () (t-papp _ _)
 no-spec-head-⊨⁰ _ () (t-coe _ _ _ _ _)
 no-spec-head-⊨⁰ _ () (t-hcom _ _ _ _ _ _ _ _ _)
+no-spec-head-⊨⁰ ns _ (t-trunc _) = ns refl
+no-spec-head-⊨⁰ _ () (t-tinc _)
+no-spec-head-⊨⁰ _ () (t-tsquash _ _ _)
+no-spec-head-⊨⁰ _ () (t-trec _ _ _ _ _)
 
 no-run-spec-⊨ : ∀ {σ n} {Γ : Ctx n} {e A} →
   specHead e ≡ true → σ , Γ ⊨[ run ] e ∶ A → ⊥
@@ -231,6 +235,13 @@ data AtMode where
   at-hcom0 : ∀ {r s A x u0 u1 c} → AtMode u0 → AtMode (hcom r s A x u0 u1 c)
   at-hcom1 : ∀ {r s A x u0 u1 c} → AtMode u1 → AtMode (hcom r s A x u0 u1 c)
   at-hcomC : ∀ {r s A x u0 u1 c} → AtMode c → AtMode (hcom r s A x u0 u1 c)
+  at-tinc  : ∀ {a} → AtMode a → AtMode (tinc a)
+  at-tsqX  : ∀ {x y r} → AtMode x → AtMode (tsquash x y r)
+  at-tsqY  : ∀ {x y r} → AtMode y → AtMode (tsquash x y r)
+  at-tsqR  : ∀ {x y r} → AtMode r → AtMode (tsquash x y r)
+  at-trecH : ∀ {A B h f e} → AtMode h → AtMode (trec A B h f e)
+  at-trecF : ∀ {A B h f e} → AtMode f → AtMode (trec A B h f e)
+  at-trecE : ∀ {A B h f e} → AtMode e → AtMode (trec A B h f e)
 
 data AtList where
   at-hit  : ∀ {t ts} → AtMode t → AtList (t ∷ ts)
@@ -271,6 +282,13 @@ spine-not-at (at-hcomX _) ()
 spine-not-at (at-hcom0 _) ()
 spine-not-at (at-hcom1 _) ()
 spine-not-at (at-hcomC _) ()
+spine-not-at (at-tinc _) ()
+spine-not-at (at-tsqX _) ()
+spine-not-at (at-tsqY _) ()
+spine-not-at (at-tsqR _) ()
+spine-not-at (at-trecH _) ()
+spine-not-at (at-trecF _) ()
+spine-not-at (at-trecE _) ()
 
 at-mode-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A} →
   AtMode e → (m ≡ spec → ⊥) → σ , Γ ⊨[ m ] e ∶ A → ⊥
@@ -318,6 +336,13 @@ at-mode-⊨⁰ (at-hcomX a) ns (t-hcom _ _ _ D _ _ _ _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-hcom0 a) ns (t-hcom _ _ _ _ D _ _ _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-hcom1 a) ns (t-hcom _ _ _ _ _ D _ _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-hcomC a) ns (t-hcom _ _ _ _ _ _ D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-tinc a) ns (t-tinc D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-tsqX a) ns (t-tsquash D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-tsqY a) ns (t-tsquash _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-tsqR a) ns (t-tsquash _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-trecH a) ns (t-trec _ _ D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-trecF a) ns (t-trec _ _ _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-trecE a) ns (t-trec _ _ _ _ D) = at-mode-⊨ a ns D
 
 f32-at () ns (fs-lit _)
 f32-at (at-hit a) ns (fs-un _ D) = at-mode-⊨ a ns D
