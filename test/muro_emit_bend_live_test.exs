@@ -131,6 +131,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/temporal.muro" => "bend: session in out-frames",
     "examples/tsort.muro" =>
       "bend: mutual recursion in extract, extractCons, kahn, stepOf, afterExtract, sortTokens, tsort",
+    "examples/two-nodes.muro" => "bend: choreography in quote",
     "examples/two-phase-commit.muro" => "bend: choreography in two-phase-commit",
     "examples/unboxed.muro" => "bend: unsupported U64 in Acc",
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",

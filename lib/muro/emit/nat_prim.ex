@@ -275,7 +275,7 @@ defmodule Muro.Emit.NatPrim do
         fun
 
       ty ->
-        {alays, aret} = sig_lays(book, ty, [], slot?)
+        {alays, aret} = sig_lays(book, ty, [], slot?, MapSet.new())
 
         if length(alays) == length(params) do
           params =
@@ -296,30 +296,38 @@ defmodule Muro.Emit.NatPrim do
   defp host_lay(:opaque, :slot), do: :slot
   defp host_lay(lay, _mark), do: lay
 
-  defp sig_lays(book, {:pi, q, a, _x, b}, acc, slot?) do
+  defp sig_lays(book, {:pi, q, a, x, b}, acc, slot?, bound) do
+    next_bound = if is_binary(x), do: MapSet.put(bound, x), else: bound
+
     if Grade.kernel_qty(q) == :erased do
-      sig_lays(book, b, acc, slot?)
+      sig_lays(book, b, acc, slot?, next_bound)
     else
-      sig_lays(book, b, acc ++ [boundary_mark(book, a, slot?)], slot?)
+      sig_lays(book, b, acc ++ [boundary_mark(book, a, slot?, bound)], slot?, next_bound)
     end
   end
 
-  defp sig_lays(book, ret, acc, slot?), do: {acc, boundary_mark(book, ret, slot?)}
+  defp sig_lays(book, ret, acc, slot?, bound),
+    do: {acc, boundary_mark(book, ret, slot?, bound)}
 
-  defp boundary_mark(book, ty, slot?) do
+  defp boundary_mark(book, ty, slot?, bound) do
     cond do
-      nat_type?(book, ty, MapSet.new()) -> :nat
-      slot? and type_param?(book, ty) -> :slot
+      nat_type?(book, ty, MapSet.new(), bound) -> :nat
+      slot? and type_param?(book, ty, bound) -> :slot
       true -> :keep
     end
   end
 
   # A data parameter (`A`), not a spec alias and not a data type.
   # C stores that value in a `muro__slot`.
-  defp type_param?(book, {:ann, e, _}), do: type_param?(book, e)
-  defp type_param?(book, {:var, name}), do: type_param_name?(book, name)
-  defp type_param?(book, {:def, name}), do: type_param_name?(book, name)
-  defp type_param?(_book, _ty), do: false
+  defp type_param?(book, {:ann, e, _}, bound), do: type_param?(book, e, bound)
+
+  defp type_param?(book, {:var, name}, bound),
+    do: MapSet.member?(bound, name) or type_param_name?(book, name)
+
+  defp type_param?(book, {:def, name}, bound),
+    do: MapSet.member?(bound, name) or type_param_name?(book, name)
+
+  defp type_param?(_book, _ty, _bound), do: false
 
   defp type_param_name?(book, name) do
     not Enum.any?(book, fn d ->
@@ -339,13 +347,22 @@ defmodule Muro.Emit.NatPrim do
     end)
   end
 
-  defp nat_type?(_book, :nat, _seen), do: true
-  defp nat_type?(_book, {:var, "Nat"}, _seen), do: true
-  defp nat_type?(_book, {:def, "Nat"}, _seen), do: true
-  defp nat_type?(book, {:ann, e, _}, seen), do: nat_type?(book, e, seen)
-  defp nat_type?(book, {:var, name}, seen), do: nat_alias_body?(book, name, seen)
-  defp nat_type?(book, {:def, name}, seen), do: nat_alias_body?(book, name, seen)
-  defp nat_type?(_book, _ty, _seen), do: false
+  defp nat_type?(book, ty, seen), do: nat_type?(book, ty, seen, MapSet.new())
+
+  defp nat_type?(_book, :nat, _seen, _bound), do: true
+  defp nat_type?(_book, {:var, "Nat"}, _seen, _bound), do: true
+  defp nat_type?(_book, {:def, "Nat"}, _seen, _bound), do: true
+  defp nat_type?(book, {:ann, e, _}, seen, bound), do: nat_type?(book, e, seen, bound)
+
+  defp nat_type?(book, {:var, name}, seen, bound) do
+    if MapSet.member?(bound, name), do: false, else: nat_alias_body?(book, name, seen)
+  end
+
+  defp nat_type?(book, {:def, name}, seen, bound) do
+    if MapSet.member?(bound, name), do: false, else: nat_alias_body?(book, name, seen)
+  end
+
+  defp nat_type?(_book, _ty, _seen, _bound), do: false
 
   defp nat_alias_body?(book, name, seen) do
     if MapSet.member?(seen, name) do

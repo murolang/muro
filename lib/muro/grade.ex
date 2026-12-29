@@ -215,6 +215,24 @@ defmodule Muro.Grade do
     end
   end
 
+  defp walk(_mode, gamma, {:trunc, a}), do: walk(:spec, gamma, a)
+  defp walk(mode, gamma, {:tinc, a}), do: walk(mode, gamma, a)
+
+  defp walk(mode, gamma, {:tsquash, x, y, r}) do
+    with {:ok, xu} <- walk(mode, gamma, x),
+         {:ok, yu} <- walk(mode, gamma, y),
+         {:ok, ru} <- walk(mode, gamma, r) do
+      {:ok, add(max_uses(xu, yu), ru)}
+    end
+  end
+
+  defp walk(mode, gamma, {:trec, a, b, h, f, e}) do
+    with {:ok, abu} <- walk_add(:spec, gamma, [a, b]),
+         {:ok, hfeu} <- walk_add(mode, gamma, [h, f, e]) do
+      {:ok, add(abu, hfeu)}
+    end
+  end
+
   # The kernel discards the equation's uses. The motive is a type.
   defp walk(mode, gamma, {:rwt, _eq, p, t}) do
     with {:ok, pu} <- under(:spec, gamma, p, 1),

@@ -52,12 +52,12 @@ open import Muro.Convert
 open import Muro.Data hiding (subst₂)
 open import Muro.Check
   using (whnf; conv; convGo; apps; viewPi; viewId; viewProd; viewData; isData; isCopy; notCopy; fieldUses; instParams; isRunType;
-         infer; check; checkTy; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
+         infer; check; check′; checkTy; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
          checkLam; checkBr; checkBrPi; checkBranches; checkMotive; firstMotLam; nparamsOf; eqNatList;
-         clashes; RecSt; extRec; lamRec; scrutOk; checkRec; selfApplied;
+         clashes; RecSt; extRec; clearNext; lamRec; scrutOk; checkRec; selfApplied;
          infer′; floatIdOk; notIvl;
-         viewPath; noRunPath; IEndView; iev-i0; iev-i1; iev-no; iEndView;
-         bdry; bdryList; bdryPapp; bdryHcom; bdryEnd; neutralRec; _orFuel_; isOOF;
+         viewPath; viewTrunc; noRunPath; IEndView; iev-i0; iev-i1; iev-no; iEndView;
+         bdry; bdryList; bdryPapp; bdryTsquash; bdryHcom; bdryEnd; neutralRec; _orFuel_; isOOF;
          isDType; checkDef; checkBody; checkBodyAt; retryBody; checkAt; argPositions; pickPos; checkDefs; checkDatas; checkSig; emptyRec; defRec; zeroPos;
          recMode; mutual?; component; sharedArgs;
          nuKind; nuKindAt; nuBodyProd; strictPos; unfStep; unfStepOf; lamForm; setGuard; checkUnfold; headTailU; skipAt; famLam;
@@ -73,7 +73,7 @@ open import Muro.Soundness.F32
         ; f32-nil; f32-one; f32-two; f32-long)
 open import Muro.Soundness.Cubical
   using (CubAns; cub-yes; cub-no; bdryConv;
-         bdryCoe-sound; bdryHcom-sound; coe-infer; hcom-infer)
+         bdryCoe-sound; bdryHcom-sound; bdryTsquash-sound; coe-infer; hcom-infer; trec-infer)
 open import Data.List.Properties using (take++drop≡id; length-take; length-drop)
 open import Data.Nat.Properties using (m≤n⇒m⊓n≡m; m≤m+n; m+n∸m≡n; +-identityʳ; +-suc)
 
@@ -134,6 +134,15 @@ viewPath-Frag : ∀ k σ {n} {T : Tm n} {A a b} → FragSig σ → Frag T
   → viewPath k σ T ≡ ok (A , a , b) → Frag A × Frag a × Frag b
 viewPath-Frag k σ fs FT eq with whnf-Frag k σ fs FT (viewPath-sound k σ eq)
 ... | f-pathP FA Fa Fb = FA , Fa , Fb
+
+viewTrunc-≈ : ∀ k σ {n} {T : Tm n} {A} → FragSig σ → Frag T
+  → viewTrunc k σ T ≡ ok A → σ ⊢[ spec ] T ≈ trunc A
+viewTrunc-≈ k σ fs FT eq = whnf-≈ k σ fs FT (viewTrunc-sound k σ eq)
+
+viewTrunc-Frag : ∀ k σ {n} {T : Tm n} {A} → FragSig σ → Frag T
+  → viewTrunc k σ T ≡ ok A → Frag A
+viewTrunc-Frag k σ fs FT eq with whnf-Frag k σ fs FT (viewTrunc-sound k σ eq)
+... | f-trunc FA = FA
 
 data OrOk {A : Set} {x : A} (r₁ r₂ : Result A) : Set where
   or-l : r₁ ≡ ok x → OrOk {x = x} r₁ r₂
@@ -251,6 +260,15 @@ abstract
   ...     | fail _ = ⊥-elim (fail≢ok eq)
   ...     | ok tt = u₀ , us , refl , refl , bq , ok-inj eq
 
+  tsquashChkPeel : ∀ {n} m (rx ry rr : Result (UseVec n)) {u : UseVec n}
+    → (rx >>= λ xu → ry >>= λ yu → rr >>= λ ru → combine m (combineAlt m xu yu) ru) ≡ ok u
+    → ∃ λ xu → ∃ λ yu → ∃ λ ru
+      → (rx ≡ ok xu) × (ry ≡ ok yu) × (rr ≡ ok ru) × (combine m (combineAlt m xu yu) ru ≡ ok u)
+  tsquashChkPeel m (fail _) _ _ eq = ⊥-elim (fail≢ok eq)
+  tsquashChkPeel m (ok xu) (fail _) _ eq = ⊥-elim (fail≢ok eq)
+  tsquashChkPeel m (ok xu) (ok yu) (fail _) eq = ⊥-elim (fail≢ok eq)
+  tsquashChkPeel m (ok xu) (ok yu) (ok ru) eq = xu , yu , ru , refl , refl , refl , eq
+
 m1 : ∀ {A B : Set} → (A → B) → Maybe A → Maybe B
 m1 f (just a) = just (f a)
 m1 _ nothing  = nothing
@@ -270,6 +288,10 @@ m3 _ _        _        _        = nothing
 m4 : ∀ {A B C D E : Set} → (A → B → C → D → E) → Maybe A → Maybe B → Maybe C → Maybe D → Maybe E
 m4 f (just a) (just b) (just c) (just d) = just (f a b c d)
 m4 _ _        _        _        _        = nothing
+
+m5 : ∀ {A B C D E F : Set} → (A → B → C → D → E → F) → Maybe A → Maybe B → Maybe C → Maybe D → Maybe E → Maybe F
+m5 f (just a) (just b) (just c) (just d) (just e) = just (f a b c d e)
+m5 _ _        _        _        _        _        = nothing
 
 plamEnd : ∀ {σ n} {Γ : Ctx n} k (fs : FragSig σ) {t′ b′ a′ : Tm n}
   → Frag t′ → Frag a′
@@ -338,6 +360,10 @@ inst-notIvl-a (plam _) _ _ ()
 inst-notIvl-a (papp _ _) _ _ ()
 inst-notIvl-a (coe _ _ _ _) _ _ ()
 inst-notIvl-a (hcom _ _ _ _ _ _ _) _ _ ()
+inst-notIvl-a (trunc _) _ _ ()
+inst-notIvl-a (tinc _) _ _ ()
+inst-notIvl-a (tsquash _ _ _) _ _ ()
+inst-notIvl-a (trec _ _ _ _ _) _ _ ()
 
 motApp-notIvl : ∀ {n} (P : Tm (suc n)) (is : List (Tm n)) {a : Tm n}
   → (P ≡ ivl → ⊥) → (a ≡ ivl → ⊥) → motApp P is a ≡ ivl → ⊥
@@ -467,6 +493,10 @@ nuKindAt-Frag _ (plam _) (f-plam _) refl = f-typ
 nuKindAt-Frag _ (papp _ _) (f-papp _ _) refl = f-typ
 nuKindAt-Frag _ (coe _ _ _ _) (f-coe _ _ _ _) refl = f-typ
 nuKindAt-Frag _ (hcom _ _ _ _ _ _ _) (f-hcom _ _ _ _ _ _ _) refl = f-typ
+nuKindAt-Frag _ (trunc _) (f-trunc _) refl = f-typ
+nuKindAt-Frag _ (tinc _) (f-tinc _) refl = f-typ
+nuKindAt-Frag _ (tsquash _ _ _) (f-tsquash _ _ _) refl = f-typ
+nuKindAt-Frag _ (trec _ _ _ _ _) (f-trec _ _ _ _ _) refl = f-typ
 
 -- lamForm is true only for ν X. Eh × X with Eh free of X.
 false≢true : false ≡ true → ⊥
@@ -541,6 +571,10 @@ lamForm-inv (f-nu (f-plam _)) ()
 lamForm-inv (f-nu (f-papp _ _)) ()
 lamForm-inv (f-nu (f-coe _ _ _ _)) ()
 lamForm-inv (f-nu (f-hcom _ _ _ _ _ _ _)) ()
+lamForm-inv (f-nu (f-trunc _)) ()
+lamForm-inv (f-nu (f-tinc _)) ()
+lamForm-inv (f-nu (f-tsquash _ _ _)) ()
+lamForm-inv (f-nu (f-trec _ _ _ _ _)) ()
 lamForm-inv (f-nu (f-prod _ f-typ)) ()
 lamForm-inv (f-nu (f-prod _ (f-pi _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-lam _ _))) ()
@@ -579,6 +613,10 @@ lamForm-inv (f-nu (f-prod _ (f-plam _))) ()
 lamForm-inv (f-nu (f-prod _ (f-papp _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-coe _ _ _ _))) ()
 lamForm-inv (f-nu (f-prod _ (f-hcom _ _ _ _ _ _ _))) ()
+lamForm-inv (f-nu (f-prod _ (f-trunc _))) ()
+lamForm-inv (f-nu (f-prod _ (f-tinc _))) ()
+lamForm-inv (f-nu (f-prod _ (f-tsquash _ _ _))) ()
+lamForm-inv (f-nu (f-prod _ (f-trec _ _ _ _ _))) ()
 lamForm-inv (f-unf _ _ _) ()
 lamForm-inv (f-ucons _) ()
 lamForm-inv f-f32ty ()
@@ -592,6 +630,10 @@ lamForm-inv (f-plam _) ()
 lamForm-inv (f-papp _ _) ()
 lamForm-inv (f-coe _ _ _ _) ()
 lamForm-inv (f-hcom _ _ _ _ _ _ _) ()
+lamForm-inv (f-trunc _) ()
+lamForm-inv (f-tinc _) ()
+lamForm-inv (f-tsquash _ _ _) ()
+lamForm-inv (f-trec _ _ _ _ _) ()
 
 applyFam-Frag : ∀ {n} (t : Tm n) (is : List (Tm n)) → Frag t → FragL is → Frag (applyFam t is)
 applyFam-Frag t [] Ft fl-[] = Ft
@@ -642,6 +684,10 @@ applyFam-Frag (plam t) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (plam 
 applyFam-Frag (papp p r) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (papp p r) i) is (f-app Ft Fi) Fis
 applyFam-Frag (coe r s A e) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (coe r s A e) i) is (f-app Ft Fi) Fis
 applyFam-Frag (hcom r s A x u0 u1 c) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (hcom r s A x u0 u1 c) i) is (f-app Ft Fi) Fis
+applyFam-Frag (trunc A) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (trunc A) i) is (f-app Ft Fi) Fis
+applyFam-Frag (tinc a) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (tinc a) i) is (f-app Ft Fi) Fis
+applyFam-Frag (tsquash x y r) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (tsquash x y r) i) is (f-app Ft Fi) Fis
+applyFam-Frag (trec A B h f e) (i ∷ is) Ft (fl-∷ Fi Fis) = applyFam-Frag (app (trec A B h f e) i) is (f-app Ft Fi) Fis
 
 unfFam-Frag : ∀ {n} {S : Tm n} {F : Tm (suc n)} {as G fam} → Frag S → Frag F → FragL as
   → unfFam S F as ≡ ok (G , fam) → Frag G
@@ -687,6 +733,10 @@ unfFam-Frag _ (f-plam _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-papp _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-coe _ _ _ _) (fl-∷ _ _) ()
 unfFam-Frag _ (f-hcom _ _ _ _ _ _ _) (fl-∷ _ _) ()
+unfFam-Frag _ (f-trunc _) (fl-∷ _ _) ()
+unfFam-Frag _ (f-tinc _) (fl-∷ _ _) ()
+unfFam-Frag _ (f-tsquash _ _ _) (fl-∷ _ _) ()
+unfFam-Frag _ (f-trec _ _ _ _ _) (fl-∷ _ _) ()
 
 unspine-go-Frag : ∀ {n} (t : Tm n) (acc : List (Tm n)) → Frag t → FragL acc
   → ∃ λ h → ∃ λ as → unspine-go t acc ≡ (h , as) × Frag h × FragL as
@@ -737,6 +787,10 @@ unspine-go-Frag (plam t) acc Ft Facc = plam t , acc , refl , Ft , Facc
 unspine-go-Frag (papp p r) acc Ft Facc = papp p r , acc , refl , Ft , Facc
 unspine-go-Frag (coe r s A e) acc Ft Facc = coe r s A e , acc , refl , Ft , Facc
 unspine-go-Frag (hcom r s A x u0 u1 c) acc Ft Facc = hcom r s A x u0 u1 c , acc , refl , Ft , Facc
+unspine-go-Frag (trunc A) acc Ft Facc = trunc A , acc , refl , Ft , Facc
+unspine-go-Frag (tinc a) acc Ft Facc = tinc a , acc , refl , Ft , Facc
+unspine-go-Frag (tsquash x y r) acc Ft Facc = tsquash x y r , acc , refl , Ft , Facc
+unspine-go-Frag (trec A B h f e) acc Ft Facc = trec A B h f e , acc , refl , Ft , Facc
 
 unspine-Frag : ∀ {n} (t : Tm n) → Frag t
   → ∃ λ h → ∃ λ as → unspine t ≡ (h , as) × Frag h × FragL as
@@ -784,6 +838,10 @@ unfSpine-Frag _ (f-plam _) _ ()
 unfSpine-Frag _ (f-papp _ _) _ ()
 unfSpine-Frag _ (f-coe _ _ _ _) _ ()
 unfSpine-Frag _ (f-hcom _ _ _ _ _ _ _) _ ()
+unfSpine-Frag _ (f-trunc _) _ ()
+unfSpine-Frag _ (f-tinc _) _ ()
+unfSpine-Frag _ (f-tsquash _ _ _) _ ()
+unfSpine-Frag _ (f-trec _ _ _ _ _) _ ()
 
 unfStepOf-Frag : ∀ {n} (S T : Tm n) {G fam} → Frag S → Frag T
   → unfStepOf S T ≡ ok (G , fam) → Frag G
@@ -878,6 +936,14 @@ unfStepOf-Frag S (coe r s A e) FS Ft eq with unspine-Frag (coe r s A e) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 unfStepOf-Frag S (hcom r s A x u0 u1 c) FS Ft eq with unspine-Frag (hcom r s A x u0 u1 c) Ft
 ... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (trunc A) FS Ft eq with unspine-Frag (trunc A) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (tinc a) FS Ft eq with unspine-Frag (tinc a) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (tsquash x y r) FS Ft eq with unspine-Frag (tsquash x y r) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
+unfStepOf-Frag S (trec A B h f e) FS Ft eq with unspine-Frag (trec A B h f e) Ft
+... | h , as , refl , Fh , Fas = unfSpine-Frag FS Fh Fas eq
 
 -- famGoalSpine succeeds only for ν (λ …) applied to at least one index.
 -- That goal is the instantiated family body, which stays in the fragment.
@@ -927,6 +993,10 @@ famGoalSpine-Frag (f-nu (f-plam _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-papp _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-coe _ _ _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-nu (f-hcom _ _ _ _ _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-trunc _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-tinc _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-tsquash _ _ _)) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-nu (f-trec _ _ _ _ _)) (fl-∷ _ _) ()
 famGoalSpine-Frag f-var (fl-∷ _ _) ()
 famGoalSpine-Frag f-typ (fl-∷ _ _) ()
 famGoalSpine-Frag (f-pi _ _) (fl-∷ _ _) ()
@@ -965,6 +1035,10 @@ famGoalSpine-Frag (f-plam _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-papp _ _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-coe _ _ _ _) (fl-∷ _ _) ()
 famGoalSpine-Frag (f-hcom _ _ _ _ _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-trunc _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-tinc _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-tsquash _ _ _) (fl-∷ _ _) ()
+famGoalSpine-Frag (f-trec _ _ _ _ _) (fl-∷ _ _) ()
 
 famGoalOf-Frag : ∀ {n} {T G : Tm n} → Frag T → famGoalOf T ≡ ok G → Frag G
 famGoalOf-Frag {T = app f a} Ft eq with unspine-Frag (app f a) Ft
@@ -1014,6 +1088,10 @@ famGoalOf-Frag {T = plam _} _ ()
 famGoalOf-Frag {T = papp _ _} _ ()
 famGoalOf-Frag {T = coe _ _ _ _} _ ()
 famGoalOf-Frag {T = hcom _ _ _ _ _ _ _} _ ()
+famGoalOf-Frag {T = trunc _} _ ()
+famGoalOf-Frag {T = tinc _} _ ()
+famGoalOf-Frag {T = tsquash _ _ _} _ ()
+famGoalOf-Frag {T = trec _ _ _ _ _} _ ()
 
 -- hd: the term is inferred as the head of an application spine (Check
 -- then skips the descent tests, which have no bearing on ⊢); infer is
@@ -1126,6 +1204,8 @@ ctorNotType {σ} {n} {i} k fs c eq =
 infer-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m hd {e A u} → GoodSig σ → FragCtx Γ → Frag e
   → infer′ k σ rs Γ e m hd ≡ ok (A , u)
   → Inf {σ} Γ m e A u
+check′-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m {e A u} → GoodSig σ → FragCtx Γ → Frag e → Frag A
+  → check′ k σ rs Γ m e A ≡ ok u → Chk {σ} Γ m e A u
 check-sound : ∀ k σ {n} (rs : RecSt n) {Γ : Ctx n} m {e A u} → GoodSig σ → FragCtx Γ → Frag e → Frag A
   → check k σ rs Γ m e A ≡ ok u → Chk {σ} Γ m e A u
 data TyR (σ : Sig) {n} (Γ : Ctx n) (A : Tm n) : Set where
@@ -1258,15 +1338,15 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-lam {q = q} {A = A} {t = t} FA Ft) e
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok tt with (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt) in req
 ...   | fail _ = ⊥-elim (fail≢ok eq)
-...   | ok tt with infer k σ (lamRec rs) (ext Γ q A) m t in ieq
+...   | ok tt with infer k σ (extRec rs false false) (ext Γ q A) m t in ieq
 ...     | fail _ = ⊥-elim (fail≢ok eq)
 ...     | ok (B , u₀ Vec.∷ us) with lamPeel k σ B m q u₀ us eq
 ...       | neq , beq , refl = lamGo Ft ieq neq beq
   where
-    lamGo : Frag t → infer k σ (lamRec rs) (ext Γ q A) m t ≡ ok (B , u₀ Vec.∷ us)
+    lamGo : Frag t → infer k σ (extRec rs false false) (ext Γ q A) m t ≡ ok (B , u₀ Vec.∷ us)
       → notIvl k σ B ≡ ok tt → checkBound m q u₀ ≡ ok tt
       → Inf {σ} Γ m (lam q A t) (pi q A B) us
-    lamGo Ft′ ieq′ neq beq with infer-sound k σ (lamRec rs) m false G (FragCtx-ext FΓ FA) Ft′ ieq′
+    lamGo Ft′ ieq′ neq beq with infer-sound k σ (extRec rs false false) m false G (FragCtx-ext FΓ FA) Ft′ ieq′
     ... | inf FB D c lnk = lamInf (checkTy-sound k σ rs G FΓ FA teq) FB D c (ivlLink-notIvl k σ lnk neq)
       where
         lamInf : ∀ {B′} → TyR σ Γ A → Frag B → σ , ext Γ q A ⊢[ m ] t ⇒ B′ ⊣ (u₀ Vec.∷ us)
@@ -1902,18 +1982,39 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-hcom {r = r} {s = s} {A = A} {x = x}
        (bdry-sound k σ G FΓ′ (FragS-instσ f-i0) (sub-instI {m = spec} (⇐-conv (⇒-i0 refl) ≈-refl)) Fc)
        (λ Dr → bdry-sound k σ G FΓ′ (FragS-instσ Fr) (sub-instI Dr) Fu1)
        (bdry-sound k σ G FΓ′ (FragS-instσ f-i1) (sub-instI {m = spec} (⇐-conv (⇒-i1 refl) ≈-refl)) Fc))
+infer-sound k σ rs run  hd G FΓ (f-trunc _) eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs evid hd G FΓ (f-trunc _) eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs {Γ = Γ} spec hd G FΓ (f-trunc {A = A} FA) eq with check k σ rs Γ spec A typ in aeq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok uA with ok-inj eq
+...   | refl with check-sound k σ rs spec G FΓ FA f-typ aeq
+...     | chk DA = inf f-typ (⇒-trunc DA) ≈-refl ivl-same
+...     | chk′ _ = miss
+...     | miss   = miss
+infer-sound k σ rs m hd G FΓ (f-tinc _) eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs m hd G FΓ (f-tsquash _ _ _) eq = ⊥-elim (fail≢ok eq)
+infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-trec {A = A} {B = B} {h = h} {f = f} {e = e} FA FB Fh Ff Fe) eq =
+  cubAns (trec-infer k σ rs m hd A B h f e FB eq
+    (λ ceq → argChk (check-sound k σ rs spec G FΓ FA f-typ ceq))
+    (λ ceq → argChk (check-sound k σ rs spec G FΓ FB f-typ ceq))
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Fh (Frag-isPropTy FB) ceq))
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Ff (f-pi FA (Frag-wk FB)) ceq))
+    (λ ceq → argChk (check-sound k σ rs m G FΓ Fe (f-trunc FA) ceq)))
 
 ------------------------------------------------------------------------
--- check
+-- check / check′
 ------------------------------------------------------------------------
+
+check-sound k σ rs {Γ = Γ} m G FΓ Fe FA eq =
+  check′-sound k σ (clearNext rs) {Γ = Γ} m G FΓ Fe FA eq
 
 -- λ against a type: viewPi, or infer and convert (checkLam-sound is
 -- split on the view so that the fragment witness is matched in a clause
 -- head)
-check-sound k σ rs m {e = lam q A t} {A = T} G FΓ Fe FT eq = checkLam-sound k σ rs m G FΓ Fe FT (viewPi k σ T) refl eq
+check′-sound k σ rs m {e = lam q A t} {A = T} G FΓ Fe FT eq = checkLam-sound k σ rs m G FΓ Fe FT (viewPi k σ T) refl eq
 
 -- refl against a type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewId k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -1926,7 +2027,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ f-rfl FT eq with eqMode m run in r
 ...           | FA , Fa , Fb = chk (⇐-refl (viewId-≈ k σ (GoodSig.frag G) FT veq) (conv-sound k σ (GoodSig.frag G) Fa Fb ceq) req)
 
 -- plam against a path type
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqMode m run in req
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqMode m run in req
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewPath k σ T in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -1971,8 +2072,33 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-plam {t = t} Ft) FT eq with eqM
     plamGo (chk′ _) _ _ = miss
     plamGo miss _ _ = miss
 
+-- tinc against a Trunc type
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tinc Fa) FT eq with eqMode m run in req
+... | true = ⊥-elim (fail≢ok eq)
+... | false with viewTrunc k σ T in veq
+...   | fail _ = ⊥-elim (fail≢ok eq)
+...   | ok A with check-sound k σ rs m G FΓ Fa (viewTrunc-Frag k σ (GoodSig.frag G) FT veq) eq
+...     | chk Da = chk (⇐-tinc (viewTrunc-≈ k σ (GoodSig.frag G) FT veq) req Da)
+...     | chk′ _ = miss
+...     | miss   = miss
+
+-- tsquash against a Trunc type
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-tsquash {x = x} {y = y} {r = r} Fx Fy Fr) FT eq with eqMode m run in req
+... | true = ⊥-elim (fail≢ok eq)
+... | false with viewTrunc k σ T in veq
+...   | fail _ = ⊥-elim (fail≢ok eq)
+...   | ok A
+    with tsquashChkPeel m (check k σ rs Γ m x (trunc A)) (check k σ rs Γ m y (trunc A)) (check k σ rs Γ m r ivl) eq
+...     | xu , yu , ru , xeq , yeq , rreq , ceq
+      with check-sound k σ rs m G FΓ Fx (f-trunc (viewTrunc-Frag k σ (GoodSig.frag G) FT veq)) xeq
+         | check-sound k σ rs m G FΓ Fy (f-trunc (viewTrunc-Frag k σ (GoodSig.frag G) FT veq)) yeq
+         | check-sound k σ rs m G FΓ Fr f-ivl rreq
+...       | chk Dx | chk Dy | chk Dr =
+            chk (⇐-tsquash (viewTrunc-≈ k σ (GoodSig.frag G) FT veq) req Dx Dy Dr ceq)
+...       | _ | _ | _ = miss
+
 -- pair against a type: viewProd, then the components
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT eq with viewProd k σ T in veq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT eq with viewProd k σ T in veq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (A , B)
     with pairChkPeel k σ m A B (check k σ rs Γ m a A) (check k σ rs Γ m b B) eq
@@ -1985,7 +2111,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-pair {a = a} {b = b} Fa Fb) FT 
 
 -- let (a, b) = e in t against a type: the scrutinee is inferred and
 -- viewed as a product, the body checked under the two binders
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq with infer k σ rs Γ m e in ieq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq with infer k σ rs Γ m e in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (E , eu) with viewProd k σ E in veq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
@@ -2003,51 +2129,53 @@ check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT 
 ...               | chk Dt = chk (⇐-letp De (≈-trans c (viewProd-≈ k σ (GoodSig.frag G) FE veq)) Dt bb ba eq)
 ...               | chk′ _ = miss
 ...               | miss = miss
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
     | ok (E , eu) | ok (A , B) | ok (ub Vec.∷ ua Vec.∷ tus) | ok tt | ok tt | inf′ _ = miss
-check-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} G FΓ (f-letp {e = e} {t = t} Fe Ft) FT eq
     | ok (E , eu) | ok (A , B) | ok (ub Vec.∷ ua Vec.∷ tus) | ok tt | ok tt | miss = miss
 
 -- everything else: checkAgainst (the clauses match the term so that
 -- the witness stays a variable and is passed on whole)
-check-sound k σ rs m {e = var _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = typ} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = pi _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = app _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = nat} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ze} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = su _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = unit} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = one} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = empty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = dty _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ctor _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mData _ _ ars _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mNat _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mEmp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = mUnit _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = idt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = rwt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = def _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ann _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = ivl} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = i0} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = i1} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = pathP _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = papp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = coe _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
-check-sound k σ rs m {e = hcom _ _ _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = var _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = typ} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = pi _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = app _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = nat} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ze} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = su _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = unit} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = one} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = empty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = dty _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ctor _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mData _ _ ars _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mNat _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mEmp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = mUnit _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = idt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = rwt _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = def _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ann _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = prod _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = nu _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ucons _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = f32ty} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = word wbool []} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = f32 _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = ivl} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = i0} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = i1} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = pathP _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = papp _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = coe _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = hcom _ _ _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = trunc _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
+check′-sound k σ rs m {e = trec _ _ _ _ _} G FΓ Fe FA eq = checkAgainst-sound k σ rs m G FΓ Fe FA eq
 
 -- A pair step at a declared family is the source pair: ⇐-unfS when
 -- the seed infers, ⇐-unfC when it is checked at the head. A pair step
 -- at a bare stream is checked at a Π, which fails.
-check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
+check′-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = pair h t} Fs (f-pair Fh Ft) fs-step) FT eq
   with infer k σ rs Γ m seed in ieq
 ... | fail e = seedAtHead eq
   where
@@ -2196,7 +2324,7 @@ check-sound k σ rs {Γ = Γ} m {A = T} {u = uses} G FΓ (f-unf {s = seed} {f = 
 -- unfold seed (λ _ → (h, t)). A stream is the λ (⇐-unf, ⇐-unfA).
 -- A declared family refuses the λ. The accepted step there is the
 -- source pair (⇐-unfS, ⇐-unfC).
-check-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
+check′-sound k σ {n = n} rs {Γ = Γ} m {A = T} {u = uses} G FΓ
     (f-unf {s = seed} Fs (f-lam {q = q} {A = A} {t = pair h t} FA (f-pair Fh Ft)) fs-pair) FT eq
   with infer k σ rs Γ m seed in ieq
 ... | fail _ = seedChk eq
@@ -2405,10 +2533,10 @@ checkLam-sound k σ rs {Γ = Γ} m {T = T} G FΓ (f-lam {q = q} {A = A} {t = t} 
 ...       | ok tt with (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt) in req
 ...         | fail _ = ⊥-elim (fail≢ok eq)
 ...         | ok tt
-            with lamChkPeel k σ m q B (check k σ (lamRec rs) (ext Γ q A′) m t B) eq
+            with lamChkPeel k σ m q B (check′ k σ (lamRec rs) (ext Γ q A′) m t B) eq
 ...           | u₀ , us , neq , beq , bq , refl
               with viewPi-Frag k σ (GoodSig.frag G) FT peq | checkTy-sound k σ rs G FΓ FA teq
-                 | check-sound k σ (lamRec rs) m G (FragCtx-ext FΓ (proj₁ (viewPi-Frag k σ (GoodSig.frag G) FT peq))) Ft (proj₂ (viewPi-Frag k σ (GoodSig.frag G) FT peq)) beq
+                 | check′-sound k σ (lamRec rs) m G (FragCtx-ext FΓ (proj₁ (viewPi-Frag k σ (GoodSig.frag G) FT peq))) Ft (proj₂ (viewPi-Frag k σ (GoodSig.frag G) FT peq)) beq
 ...             | FA′ , FB | ty WA | chk Dt = chk (⇐-lam WA (viewPi-≈ k σ (GoodSig.frag G) FT peq)
                   (conv-sound k σ (GoodSig.frag G) FA FA′ ceq) (copyOk-sound k σ q (GoodSig.frag G) FA′ req)
                   (notIvl-≡ k σ neq) Dt bq)
@@ -2453,6 +2581,10 @@ checkLam-sound k σ rs m G FΓ (f-plam _) FT (ok _) peq eq = ⊥-elim (fail≢ok
 checkLam-sound k σ rs m G FΓ (f-papp _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-coe _ _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 checkLam-sound k σ rs m G FΓ (f-hcom _ _ _ _ _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-trunc _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-tinc _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-tsquash _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
+checkLam-sound k σ rs m G FΓ (f-trec _ _ _ _ _) FT (ok _) peq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkAgainst: a constructor spine against a data type, else infer.
@@ -2570,6 +2702,10 @@ inferCtorSpine-sound k σ rs m G FΓ (f-plam _) Fps leq eq = ⊥-elim (fail≢ok
 inferCtorSpine-sound k σ rs m G FΓ (f-papp _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-coe _ _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 inferCtorSpine-sound k σ rs m G FΓ (f-hcom _ _ _ _ _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-trunc _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-tinc _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-tsquash _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
+inferCtorSpine-sound k σ rs m G FΓ (f-trec _ _ _ _ _) Fps leq eq = ⊥-elim (fail≢ok eq)
 
 checkCtorApp-sound k σ rs {Γ = Γ} m {di} {ps} {e} {X} G FΓ Fe Fps FX leq eq
   with inferCtorSpine k σ rs Γ m di ps e in seq
@@ -2697,6 +2833,10 @@ checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-plam _) FD FP _ Fargs tl npeq 
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-papp _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-coe _ _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-hcom _ _ _ _ _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-trunc _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-tinc _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-tsquash _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
+checkBrPi-sound k σ rs m di ci sm G FΓ FA FB (f-trec _ _ _ _ _) FD FP _ Fargs tl npeq eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- checkBranches: one branch per constructor, in order.
@@ -2813,6 +2953,8 @@ checkTy-sound k σ {n} rs G FΓ (f-ctor {i = i} {j = j}) eq
 checkTy-sound k σ rs G FΓ f-rfl eq = ⊥-elim (fail≢ok eq)
 checkTy-sound k σ rs G FΓ f-ivl eq = ⊥-elim (fail≢ok eq)
 checkTy-sound k σ rs G FΓ (f-plam _) eq = ⊥-elim (fail≢ok eq)
+checkTy-sound k σ rs G FΓ (f-tinc _) eq = ⊥-elim (fail≢ok eq)
+checkTy-sound k σ rs G FΓ (f-tsquash _ _ _) eq = ⊥-elim (fail≢ok eq)
 -- infer is stuck on a subterm. The clauses match the term, not the
 -- fragment witness, which is passed on whole.
 checkTy-sound k σ rs {Γ = Γ} {A = A@(lam _ _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
@@ -2882,6 +3024,12 @@ checkTy-sound k σ rs {Γ = Γ} {A = A@(coe _ _ _ _)} G FΓ Fe eq with infer k �
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 checkTy-sound k σ rs {Γ = Γ} {A = A@(hcom _ _ _ _ _ _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
+checkTy-sound k σ rs {Γ = Γ} {A = A@(trunc _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
+checkTy-sound k σ rs {Γ = Γ} {A = A@(trec _ _ _ _ _)} G FΓ Fe eq with infer k σ rs Γ spec A in ieq
 ... | fail _ = ⊥-elim (fail≢ok eq)
 ... | ok (T , _) = checkTy-el k σ rs G FΓ Fe ieq eq
 
@@ -3044,6 +3192,23 @@ bdry-sound k σ {Γ′ = Γ′} {Δ = Δ} {τ = τ} G FΓ′ Fτ sok (f-hcom {r 
        (λ ceq → argChk (check-sound k σ neutralRec spec G FΓ′ Fs₀ f-ivl ceq))
        (λ Ds₀ → bdry-sound k σ G FΓ″ (FragS-consσ (Frag-sub Fτ Fs₀) Fτ) (sub-consI sok Ds₀) Fu0₀)
        (λ Ds₀ → bdry-sound k σ G FΓ″ (FragS-consσ (Frag-sub Fτ Fs₀) Fτ) (sub-consI sok Ds₀) Fu1₀)
+bdry-sound k σ G FΓ′ Fτ sok (f-trunc FA) =
+  m1 (λ (DA , FA′) → ≈ᵇ-trunc DA , f-trunc FA′) (bdry-sound k σ G FΓ′ Fτ sok FA)
+bdry-sound k σ G FΓ′ Fτ sok (f-tinc Fa) =
+  m1 (λ (Da , Fa′) → ≈ᵇ-tinc Da , f-tinc Fa′) (bdry-sound k σ G FΓ′ Fτ sok Fa)
+bdry-sound k σ G FΓ′ Fτ sok (f-tsquash Fx₀ Fy₀ Fr₀) =
+  bdryTsquash-sound k σ (GoodSig.frag G)
+    (bdry-sound k σ G FΓ′ Fτ sok Fx₀)
+    (bdry-sound k σ G FΓ′ Fτ sok Fy₀)
+    (bdry-sound k σ G FΓ′ Fτ sok Fr₀)
+bdry-sound k σ G FΓ′ Fτ sok (f-trec FA FB Fh Ff Fe) =
+  m5 (λ (DA , FA′) (DB , FB′) (Dh , Fh′) (Df , Ff′) (De , Fe′) →
+        ≈ᵇ-trec DA DB Dh Df De , f-trec FA′ FB′ Fh′ Ff′ Fe′)
+    (bdry-sound k σ G FΓ′ Fτ sok FA)
+    (bdry-sound k σ G FΓ′ Fτ sok FB)
+    (bdry-sound k σ G FΓ′ Fτ sok Fh)
+    (bdry-sound k σ G FΓ′ Fτ sok Ff)
+    (bdry-sound k σ G FΓ′ Fτ sok Fe)
 
 bdryList-sound _ _ _ _ _ _ fl-[] = just (≈ᵇL-[] , fl-[])
 bdryList-sound k σ G FΓ′ Fτ sok (fl-∷ Fu Fus) =
@@ -3074,7 +3239,7 @@ checkDef-sound : ∀ k σ i {d} → GoodSig σ → lookupDef σ i ≡ ok d
 -- checkBody tries the argument positions; whichever succeeds, the body
 -- was checked with some recursion state
 retryBody-sound : ∀ k σ i d msg ps {u} → retryBody k σ i d msg ps ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 retryBody-sound k σ i d msg [] eq = ⊥-elim (fail≢ok eq)
 retryBody-sound k σ i d msg (p ∷ ps) eq with checkAt k σ i d p in peq
 ... | ok u with ok-inj eq
@@ -3082,7 +3247,7 @@ retryBody-sound k σ i d msg (p ∷ ps) eq with checkAt k σ i d p in peq
 retryBody-sound k σ i d msg (p ∷ ps) eq | fail _ = retryBody-sound k σ i d msg ps eq
 
 checkBodyAt-sound : ∀ k σ i d ps {u} → checkBodyAt k σ i d ps ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 -- An empty assignment list checks with every member at index 0, except
 -- a mutual block that has candidates and no assignment that works: that
 -- path is fail, so it never arrives here with ok.
@@ -3099,7 +3264,7 @@ checkBodyAt-sound k σ i d (p ∷ ps) eq with checkAt k σ i d p in peq
 checkBodyAt-sound k σ i d (p ∷ ps) eq | fail msg = retryBody-sound k σ i d msg ps eq
 
 checkBody-sound : ∀ k σ i d {u} → checkBody k σ i d ≡ ok u
-  → ∃ λ rs → check k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
+  → ∃ λ rs → check′ k σ rs Vec.[] (Def.dmode d) (Def.dbody d) (Def.dtype d) ≡ ok u
 checkBody-sound k σ i d eq = checkBodyAt-sound k σ i d (pickPos k σ i d) eq
 
 checkDef-sound k σ i {d} G leq eq with lookupDef σ i in leq′
@@ -3111,7 +3276,7 @@ checkDef-sound k σ i {d} G leq eq with lookupDef σ i in leq′
 ...         | rs , ceq =
   checkTy-sound k σ emptyRec G FragCtx-[] FT
     (ok-tt (proj₂ (proj₁ (>>-ok {r = checkTy k σ emptyRec Vec.[] (Def.dtype d′)} (tag-ok teq)))))
-  , _ , check-sound k σ rs (Def.dmode d′) G FragCtx-[] FB FT ceq
+  , _ , check′-sound k σ rs (Def.dmode d′) G FragCtx-[] FB FT ceq
 
 checkDefs-sound : ∀ k σ j ds → checkDefs k σ j ds ≡ ok tt
   → ∀ i d → lookupList ds i ≡ ok d → checkDef k σ (j + i) ≡ ok tt
@@ -3196,6 +3361,10 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (nu (papp _ _)) (_ ∷ _) ()
   spine (nu (coe _ _ _ _)) (_ ∷ _) ()
   spine (nu (hcom _ _ _ _ _ _ _)) (_ ∷ _) ()
+  spine (nu (trunc _)) (_ ∷ _) ()
+  spine (nu (tinc _)) (_ ∷ _) ()
+  spine (nu (tsquash _ _ _)) (_ ∷ _) ()
+  spine (nu (trec _ _ _ _ _)) (_ ∷ _) ()
   spine (var _) _ ()
   spine typ _ ()
   spine (pi _ _ _) _ ()
@@ -3240,6 +3409,10 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   spine (papp _ _) _ ()
   spine (coe _ _ _ _) _ ()
   spine (hcom _ _ _ _ _ _ _) _ ()
+  spine (trunc _) _ ()
+  spine (tinc _) _ ()
+  spine (tsquash _ _ _) _ ()
+  spine (trec _ _ _ _ _) _ ()
 
   on : (t : Tm n) → unfStepOf S t ≡ ok (G , true) → unfStepOf S′ t ≡ ok (G , true)
   on (nu _) e = ⊥-elim (false≢true (cong proj₂ (ok-inj e)))
@@ -3288,6 +3461,10 @@ unfStepOf-fam {n = n} {S = S} {S′ = S′} {T = T} {G = G} eq = on T eq
   on (papp _ _) ()
   on (coe _ _ _ _) ()
   on (hcom _ _ _ _ _ _ _) ()
+  on (trunc _) ()
+  on (tinc _) ()
+  on (tsquash _ _ _) ()
+  on (trec _ _ _ _ _) ()
 
 ------------------------------------------------------------------------
 -- If a definition body is a family λ and the weakened pair checks,

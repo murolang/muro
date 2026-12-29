@@ -270,6 +270,20 @@ data _⊢[_]_⇛_ σ m where
     → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] x ⇛ x′
     → σ ⊢[ m ] u0 ⇛ u0′ → σ ⊢[ m ] u1 ⇛ u1′ → σ ⊢[ m ] c ⇛ c′
     → σ ⊢[ m ] hcom r s A x u0 u1 c ⇛ hcom r′ s′ A′ x′ u0′ u1′ c′
+  -- Propositional truncation redexes and congruence.
+  ⇛-trunc : ∀ {A A′} → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] trunc A ⇛ trunc A′
+  ⇛-tinc  : ∀ {a a′} → σ ⊢[ m ] a ⇛ a′ → σ ⊢[ m ] tinc a ⇛ tinc a′
+  ⇛-tsquash0 : ∀ {x x′ y} → σ ⊢[ m ] x ⇛ x′ → σ ⊢[ m ] tsquash x y i0 ⇛ x′
+  ⇛-tsquash1 : ∀ {x y y′} → σ ⊢[ m ] y ⇛ y′ → σ ⊢[ m ] tsquash x y i1 ⇛ y′
+  ⇛-tsquash : ∀ {x x′ y y′ r r′}
+    → σ ⊢[ m ] x ⇛ x′ → σ ⊢[ m ] y ⇛ y′ → σ ⊢[ m ] r ⇛ r′
+    → σ ⊢[ m ] tsquash x y r ⇛ tsquash x′ y′ r′
+  ⇛-ιtrec : ∀ {A B h f f′ a a′}
+    → σ ⊢[ m ] f ⇛ f′ → σ ⊢[ m ] a ⇛ a′
+    → σ ⊢[ m ] trec A B h f (tinc a) ⇛ app f′ a′
+  ⇛-trec : ∀ {A A′ B B′ h h′ f f′ e e′}
+    → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] h ⇛ h′ → σ ⊢[ m ] f ⇛ f′ → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] trec A B h f e ⇛ trec A′ B′ h′ f′ e′
 
 data _⊢[_]_⇛L_ σ m where
   ⇛L-[] : σ ⊢[ m ] [] ⇛L []
@@ -330,6 +344,10 @@ mutual
   ⇛-refl (hcom r s A x u0 u1 c) =
     ⇛-hcom (⇛-refl r) (⇛-refl s) (⇛-refl A) (⇛-refl x)
            (⇛-refl u0) (⇛-refl u1) (⇛-refl c)
+  ⇛-refl (trunc A) = ⇛-trunc (⇛-refl A)
+  ⇛-refl (tinc a) = ⇛-tinc (⇛-refl a)
+  ⇛-refl (tsquash x y r) = ⇛-tsquash (⇛-refl x) (⇛-refl y) (⇛-refl r)
+  ⇛-refl (trec A B h f e) = ⇛-trec (⇛-refl A) (⇛-refl B) (⇛-refl h) (⇛-refl f) (⇛-refl e)
 
   ⇛L-refl : ∀ {σ m n} (ts : List (Tm n)) → σ ⊢[ m ] ts ⇛L ts
   ⇛L-refl [] = ⇛L-[]
@@ -416,6 +434,14 @@ mutual
   ⇛-mode h (⇛-hcom r s A x u0 u1 c) =
     ⇛-hcom (⇛-mode h r) (⇛-mode h s) (⇛-mode h A) (⇛-mode h x)
            (⇛-mode h u0) (⇛-mode h u1) (⇛-mode h c)
+  ⇛-mode h (⇛-trunc A) = ⇛-trunc (⇛-mode h A)
+  ⇛-mode h (⇛-tinc a) = ⇛-tinc (⇛-mode h a)
+  ⇛-mode h (⇛-tsquash0 x) = ⇛-tsquash0 (⇛-mode h x)
+  ⇛-mode h (⇛-tsquash1 y) = ⇛-tsquash1 (⇛-mode h y)
+  ⇛-mode h (⇛-tsquash x y r) = ⇛-tsquash (⇛-mode h x) (⇛-mode h y) (⇛-mode h r)
+  ⇛-mode h (⇛-ιtrec f a) = ⇛-ιtrec (⇛-mode h f) (⇛-mode h a)
+  ⇛-mode h (⇛-trec A B hp f e) =
+    ⇛-trec (⇛-mode h A) (⇛-mode h B) (⇛-mode h hp) (⇛-mode h f) (⇛-mode h e)
 
   ⇛L-mode : ∀ {σ m m′ n} {ts us : List (Tm n)} → m ≤ᵐ m′
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m′ ] ts ⇛L us
@@ -518,6 +544,14 @@ mutual
   ⇛-ren ρ (⇛-hcom r s A x u0 u1 c) =
     ⇛-hcom (⇛-ren ρ r) (⇛-ren ρ s) (⇛-ren (lift ρ) A) (⇛-ren ρ x)
            (⇛-ren (lift ρ) u0) (⇛-ren (lift ρ) u1) (⇛-ren (lift ρ) c)
+  ⇛-ren ρ (⇛-trunc A) = ⇛-trunc (⇛-ren ρ A)
+  ⇛-ren ρ (⇛-tinc a) = ⇛-tinc (⇛-ren ρ a)
+  ⇛-ren ρ (⇛-tsquash0 x) = ⇛-tsquash0 (⇛-ren ρ x)
+  ⇛-ren ρ (⇛-tsquash1 y) = ⇛-tsquash1 (⇛-ren ρ y)
+  ⇛-ren ρ (⇛-tsquash x y r) = ⇛-tsquash (⇛-ren ρ x) (⇛-ren ρ y) (⇛-ren ρ r)
+  ⇛-ren ρ (⇛-ιtrec f a) = ⇛-ιtrec (⇛-ren ρ f) (⇛-ren ρ a)
+  ⇛-ren ρ (⇛-trec A B h f e) =
+    ⇛-trec (⇛-ren ρ A) (⇛-ren ρ B) (⇛-ren ρ h) (⇛-ren ρ f) (⇛-ren ρ e)
 
   ⇛L-ren : ∀ {σ m n k} (ρ : Fin n → Fin k) {ts us : List (Tm n)}
     → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] renList ρ ts ⇛L renList ρ us
@@ -637,6 +671,14 @@ mutual
   ⇛-sub h (⇛-hcom r s A x u0 u1 c) =
     ⇛-hcom (⇛-sub h r) (⇛-sub h s) (⇛-sub (⇛σ-lifts h) A) (⇛-sub h x)
            (⇛-sub (⇛σ-lifts h) u0) (⇛-sub (⇛σ-lifts h) u1) (⇛-sub (⇛σ-lifts h) c)
+  ⇛-sub h (⇛-trunc A) = ⇛-trunc (⇛-sub h A)
+  ⇛-sub h (⇛-tinc a) = ⇛-tinc (⇛-sub h a)
+  ⇛-sub h (⇛-tsquash0 x) = ⇛-tsquash0 (⇛-sub h x)
+  ⇛-sub h (⇛-tsquash1 y) = ⇛-tsquash1 (⇛-sub h y)
+  ⇛-sub h (⇛-tsquash x y r) = ⇛-tsquash (⇛-sub h x) (⇛-sub h y) (⇛-sub h r)
+  ⇛-sub h (⇛-ιtrec f a) = ⇛-ιtrec (⇛-sub h f) (⇛-sub h a)
+  ⇛-sub h (⇛-trec A B hp f e) =
+    ⇛-trec (⇛-sub h A) (⇛-sub h B) (⇛-sub h hp) (⇛-sub h f) (⇛-sub h e)
 
   ⇛L-sub : ∀ {σ m n k} {τ τ′ : Fin n → Tm k} {ts us : List (Tm n)}
     → σ ⊢[ m ] τ ⇛σ τ′ → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] subList τ ts ⇛L subList τ′ us
@@ -755,6 +797,21 @@ devHcom r s x r′ s′ A′ x′ u0′ u1′ c′ =
      else hcom r′ s′ A′ x′ u0′ u1′ c′)
   else hcom r′ s′ A′ x′ u0′ u1′ c′
 
+devTsquash : ∀ {n} → Tm n → Tm n → Tm n → Tm n → Tm n
+devTsquash r x′ y′ r′ =
+  if (tmTag r ≡ᵇ 41) then x′
+  else if (tmTag r ≡ᵇ 42) then y′
+  else tsquash x′ y′ r′
+
+devTrecOf : ∀ {n} → Tm n → Tm n → Tm n → Tm n → Tm n → Tm n → Tm n
+devTrecOf (tinc _) _  _  _  f′ (tinc a′) = app f′ a′
+devTrecOf _        A′ B′ h′ f′ e′        = trec A′ B′ h′ f′ e′
+
+devTrec : ∀ {n} → Tm n → Tm n → Tm n → Tm n → Tm n → Tm n → Tm n
+devTrec e A′ B′ h′ f′ e′ =
+  if (tmTag e ≡ᵇ 49) then devTrecOf e A′ B′ h′ f′ e′
+  else trec A′ B′ h′ f′ e′
+
 mutual
   -- The λ-body is split before the index, and the index is split by
   -- `with`, so a `suc` index reduces. A nested `var zero` pattern next
@@ -838,6 +895,11 @@ mutual
   dev σ m (coe r s A e) = devCoe r s A (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m e)
   dev σ m (hcom r s A x u0 u1 c) =
     devHcom r s x (dev σ m r) (dev σ m s) (dev σ m A) (dev σ m x) (dev σ m u0) (dev σ m u1) (dev σ m c)
+  dev σ m (trunc A) = trunc (dev σ m A)
+  dev σ m (tinc a) = tinc (dev σ m a)
+  dev σ m (tsquash x y r) = devTsquash r (dev σ m x) (dev σ m y) (dev σ m r)
+  dev σ m (trec A B h f e) =
+    devTrec e (dev σ m A) (dev σ m B) (dev σ m h) (dev σ m f) (dev σ m e)
 
   devL : ∀ {n} → Sig → Mode → List (Tm n) → List (Tm n)
   devL σ m [] = []
@@ -1166,6 +1228,15 @@ mutual
   tri (⇛-hcom10-1 u1) = ⇛-inst (tri u1) ⇛-i0
   tri (⇛-hcom {r = r₀} {s = s₀} {A = A₀} {x = x₀} {u0 = u0₀} {u1 = u1₀} {c = c₀} r s A x u0 u1 c) =
     tri-hcom r₀ s₀ A₀ x₀ u0₀ u1₀ c₀ r s x (tri r) (tri s) (tri A) (tri x) (tri u0) (tri u1) (tri c)
+  tri (⇛-trunc A) = ⇛-trunc (tri A)
+  tri (⇛-tinc a) = ⇛-tinc (tri a)
+  tri (⇛-tsquash0 x) = tri x
+  tri (⇛-tsquash1 y) = tri y
+  tri (⇛-tsquash {x = x₀} {y = y₀} {r = r₀} x y r) =
+    tri-tsquash x₀ y₀ r₀ r (tri x) (tri y) (tri r)
+  tri (⇛-ιtrec f a) = ⇛-app (tri f) (tri a)
+  tri (⇛-trec {A = A₀} {B = B₀} {h = h₀} {f = f₀} {e = e₀} A B h f e) =
+    tri-trec A₀ B₀ h₀ f₀ e₀ e (tri A) (tri B) (tri h) (tri f) (tri e)
 
   triL : ∀ {σ m n} {ts us : List (Tm n)} → σ ⊢[ m ] ts ⇛L us → σ ⊢[ m ] us ⇛L devL σ m ts
   triL ⇛L-[] = ⇛L-[]
@@ -1253,6 +1324,10 @@ mutual
   ... | (papp _ _ , _) = ⇛-mData e* P* bs*
   ... | (coe _ _ _ _ , _) = ⇛-mData e* P* bs*
   ... | (hcom _ _ _ _ _ _ _ , _) = ⇛-mData e* P* bs*
+  ... | (trunc _ , _) = ⇛-mData e* P* bs*
+  ... | (tinc _ , _) = ⇛-mData e* P* bs*
+  ... | (tsquash _ _ _ , _) = ⇛-mData e* P* bs*
+  ... | (trec _ _ _ _ _ , _) = ⇛-mData e* P* bs*
 
   -- app: the development contracts the redex iff the function is a λ.
   tri-app : ∀ {σ m n} {f f′ a a′ : Tm n}
@@ -1304,6 +1379,10 @@ mutual
   tri-app {f = papp _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = coe _ _ _ _} _ f* a* = ⇛-app f* a*
   tri-app {f = hcom _ _ _ _ _ _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = trunc _} _ f* a* = ⇛-app f* a*
+  tri-app {f = tinc _} _ f* a* = ⇛-app f* a*
+  tri-app {f = tsquash _ _ _} _ f* a* = ⇛-app f* a*
+  tri-app {f = trec _ _ _ _ _} _ f* a* = ⇛-app f* a*
 
   tri-papp : ∀ {σ m n} {p p′ r r′ : Tm n}
     → σ ⊢[ m ] p ⇛ p′ → σ ⊢[ m ] p′ ⇛ dev σ m p → σ ⊢[ m ] r′ ⇛ dev σ m r
@@ -1354,6 +1433,10 @@ mutual
   tri-papp {p = papp _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = coe _ _ _ _} _ p* r* = ⇛-papp p* r*
   tri-papp {p = hcom _ _ _ _ _ _ _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = trunc _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = tinc _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = tsquash _ _ _} _ p* r* = ⇛-papp p* r*
+  tri-papp {p = trec _ _ _ _ _} _ p* r* = ⇛-papp p* r*
 
   ⇛σ-coeDom : ∀ {σ m n} {xᵢ xᵢ′ : Tm (suc (suc n))}
     → σ ⊢[ m ] xᵢ ⇛ xᵢ′ → σ ⊢[ m ] coeDomσ xᵢ ⇛σ coeDomσ xᵢ′
@@ -1520,6 +1603,10 @@ mutual
   endDevView (papp _ _)   = edv-other _ refl refl
   endDevView (coe _ _ _ _) = edv-other _ refl refl
   endDevView (hcom _ _ _ _ _ _ _) = edv-other _ refl refl
+  endDevView (trunc _)    = edv-other _ refl refl
+  endDevView (tinc _)     = edv-other _ refl refl
+  endDevView (tsquash _ _ _) = edv-other _ refl refl
+  endDevView (trec _ _ _ _ _) = edv-other _ refl refl
 
   data CoeDevView {n} : Tm (suc n) → Set where
     cdv-pi    : ∀ q B C → CoeDevView (pi q B C)
@@ -1587,6 +1674,10 @@ mutual
   coeDevView (papp _ _)   = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (coe _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (hcom _ _ _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (trunc _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (tinc _)     = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (tsquash _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (trec _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
 
   tri-coe-opp-go : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
       (T : Tm (suc n)) (e : Tm n) {T′ : Tm (suc n)} {e′ : Tm n}
@@ -1653,6 +1744,81 @@ mutual
   tri-hcom _ _ _ _ _ _ _ _ _ _ r* s* A* x* u0* u1* c* | edv-other _ r41 r42 | _ | _
     rewrite r41 | r42 = ⇛-hcom r* s* A* x* u0* u1* c*
 
+  tri-tsquash : ∀ {σ m n} (x y r : Tm n) {x′ y′ r′ : Tm n}
+    → σ ⊢[ m ] r ⇛ r′
+    → σ ⊢[ m ] x′ ⇛ dev σ m x → σ ⊢[ m ] y′ ⇛ dev σ m y → σ ⊢[ m ] r′ ⇛ dev σ m r
+    → σ ⊢[ m ] tsquash x′ y′ r′ ⇛ devTsquash r (dev σ m x) (dev σ m y) (dev σ m r)
+  tri-tsquash x y r r⇛ x* y* r* with endDevView r
+  tri-tsquash _ _ .i0 ⇛-i0 x* _ _ | edv-i0 = ⇛-tsquash0 x*
+  tri-tsquash _ _ .i1 ⇛-i1 _ y* _ | edv-i1 = ⇛-tsquash1 y*
+  tri-tsquash _ _ _ _ x* y* r* | edv-other _ r41 r42
+    rewrite r41 | r42 = ⇛-tsquash x* y* r*
+
+  data TincDevView {n} : Tm n → Set where
+    tdv-tinc  : ∀ a → TincDevView (tinc a)
+    tdv-other : ∀ t → (tmTag t ≡ᵇ 49) ≡ false → TincDevView t
+
+  tincDevView : ∀ {n} (t : Tm n) → TincDevView t
+  tincDevView (tinc a)         = tdv-tinc a
+  tincDevView (var _)          = tdv-other _ refl
+  tincDevView typ              = tdv-other _ refl
+  tincDevView (pi _ _ _)       = tdv-other _ refl
+  tincDevView (lam _ _ _)      = tdv-other _ refl
+  tincDevView (app _ _)        = tdv-other _ refl
+  tincDevView nat              = tdv-other _ refl
+  tincDevView ze               = tdv-other _ refl
+  tincDevView (su _)           = tdv-other _ refl
+  tincDevView unit             = tdv-other _ refl
+  tincDevView one              = tdv-other _ refl
+  tincDevView empty            = tdv-other _ refl
+  tincDevView (dty _)          = tdv-other _ refl
+  tincDevView (ctor _ _)       = tdv-other _ refl
+  tincDevView (mData _ _ _ _)  = tdv-other _ refl
+  tincDevView (mNat _ _ _ _)   = tdv-other _ refl
+  tincDevView (mEmp _ _)       = tdv-other _ refl
+  tincDevView (mUnit _ _ _)    = tdv-other _ refl
+  tincDevView (idt _ _ _)      = tdv-other _ refl
+  tincDevView rfl              = tdv-other _ refl
+  tincDevView (rwt _ _ _)      = tdv-other _ refl
+  tincDevView (def _)          = tdv-other _ refl
+  tincDevView (ann _ _)        = tdv-other _ refl
+  tincDevView (prod _ _)       = tdv-other _ refl
+  tincDevView (pair _ _)       = tdv-other _ refl
+  tincDevView (letp _ _)       = tdv-other _ refl
+  tincDevView (nu _)           = tdv-other _ refl
+  tincDevView (unf _ _)        = tdv-other _ refl
+  tincDevView (ucons _)        = tdv-other _ refl
+  tincDevView i64              = tdv-other _ refl
+  tincDevView f32ty            = tdv-other _ refl
+  tincDevView (tensor _ _)     = tdv-other _ refl
+  tincDevView (addi _ _)       = tdv-other _ refl
+  tincDevView (muli _ _)       = tdv-other _ refl
+  tincDevView (addt _ _)       = tdv-other _ refl
+  tincDevView (toi64 _)        = tdv-other _ refl
+  tincDevView (packi _ _)      = tdv-other _ refl
+  tincDevView (word _ _)       = tdv-other _ refl
+  tincDevView (f32 _ _)        = tdv-other _ refl
+  tincDevView ivl              = tdv-other _ refl
+  tincDevView i0               = tdv-other _ refl
+  tincDevView i1               = tdv-other _ refl
+  tincDevView (pathP _ _ _)    = tdv-other _ refl
+  tincDevView (plam _)         = tdv-other _ refl
+  tincDevView (papp _ _)       = tdv-other _ refl
+  tincDevView (coe _ _ _ _)    = tdv-other _ refl
+  tincDevView (hcom _ _ _ _ _ _ _) = tdv-other _ refl
+  tincDevView (trunc _)        = tdv-other _ refl
+  tincDevView (tsquash _ _ _)  = tdv-other _ refl
+  tincDevView (trec _ _ _ _ _) = tdv-other _ refl
+
+  tri-trec : ∀ {σ m n} (A B h f e : Tm n) {A′ B′ h′ f′ e′ : Tm n}
+    → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] A′ ⇛ dev σ m A → σ ⊢[ m ] B′ ⇛ dev σ m B
+    → σ ⊢[ m ] h′ ⇛ dev σ m h → σ ⊢[ m ] f′ ⇛ dev σ m f → σ ⊢[ m ] e′ ⇛ dev σ m e
+    → σ ⊢[ m ] trec A′ B′ h′ f′ e′ ⇛ devTrec e (dev σ m A) (dev σ m B) (dev σ m h) (dev σ m f) (dev σ m e)
+  tri-trec A B h f e e⇛ A* B* h* f* e* with tincDevView e
+  tri-trec _ _ _ _ .(tinc _) (⇛-tinc _) _ _ _ f* (⇛-tinc a*) | tdv-tinc _ = ⇛-ιtrec f* a*
+  tri-trec _ _ _ _ _ _ A* B* h* f* e* | tdv-other _ e49 rewrite e49 = ⇛-trec A* B* h* f* e*
+
   -- mNat: the development contracts the redex iff the scrutinee is ze or su.
   tri-mNat : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {z z′ : Tm n} {s s′ : Tm (suc n)}
     → σ ⊢[ m ] e ⇛ e′ → σ ⊢[ m ] e′ ⇛ dev σ m e → σ ⊢[ m ] P′ ⇛ dev σ m P
@@ -1704,6 +1870,10 @@ mutual
   tri-mNat {e = papp _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = coe _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
   tri-mNat {e = hcom _ _ _ _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = trunc _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = tinc _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = tsquash _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
+  tri-mNat {e = trec _ _ _ _ _} _ e* P* z* s* = ⇛-mNat e* P* z* s*
 
   -- mUnit: the development contracts the redex iff the scrutinee is one.
   tri-mUnit : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {u u′ : Tm n}
@@ -1756,6 +1926,10 @@ mutual
   tri-mUnit {e = papp _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = coe _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
   tri-mUnit {e = hcom _ _ _ _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = trunc _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = tinc _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = tsquash _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
+  tri-mUnit {e = trec _ _ _ _ _} _ e* P* u* = ⇛-mUnit e* P* u*
 
   -- letp: the development contracts the redex iff the scrutinee is a pair.
   tri-letp : ∀ {σ m n} {e e′ : Tm n} {t t′ : Tm (suc (suc n))}
@@ -1807,6 +1981,10 @@ mutual
   tri-letp {e = papp _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = coe _ _ _ _} _ e* t* = ⇛-letp e* t*
   tri-letp {e = hcom _ _ _ _ _ _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = trunc _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = tinc _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = tsquash _ _ _} _ e* t* = ⇛-letp e* t*
+  tri-letp {e = trec _ _ _ _ _} _ e* t* = ⇛-letp e* t*
 
   -- rwt: the development contracts the redex iff the equation is rfl.
   tri-rwt : ∀ {σ m n} {e e′ : Tm n} {P P′ : Tm (suc n)} {t t′ : Tm n}
@@ -1859,6 +2037,10 @@ mutual
   tri-rwt {e = papp _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = coe _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
   tri-rwt {e = hcom _ _ _ _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = trunc _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = tinc _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = tsquash _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
+  tri-rwt {e = trec _ _ _ _ _} _ e* P* t* = ⇛-rwt e* P* t*
 
   -- uncons contracts exactly when the scrutinee is one of the two
   -- syntactic redexes. A congruence reduct of a redex is still a redex,
@@ -1915,6 +2097,10 @@ mutual
   tri-ucons {e = papp _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = coe _ _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = hcom _ _ _ _ _ _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = trunc _} _ e* = ⇛-ucons e*
+  tri-ucons {e = tinc _} _ e* = ⇛-ucons e*
+  tri-ucons {e = tsquash _ _ _} _ e* = ⇛-ucons e*
+  tri-ucons {e = trec _ _ _ _ _} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (var _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ typ} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (pi _ _ _)} _ e* = ⇛-ucons e*
@@ -1963,6 +2149,10 @@ mutual
   tri-ucons {e = unf _ (papp _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (coe _ _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (hcom _ _ _ _ _ _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (trunc _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (tinc _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (tsquash _ _ _)} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (trec _ _ _ _ _)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (var (suc _)))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ typ)} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (pi _ _ _))} _ e* = ⇛-ucons e*
@@ -2008,6 +2198,10 @@ mutual
   tri-ucons {e = unf _ (lam _ _ (papp _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (coe _ _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf _ (lam _ _ (hcom _ _ _ _ _ _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (trunc _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (tinc _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (tsquash _ _ _))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf _ (lam _ _ (trec _ _ _ _ _))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (var _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf typ (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (pi _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
@@ -2053,6 +2247,10 @@ mutual
   tri-ucons {e = unf (papp _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (coe _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
   tri-ucons {e = unf (hcom _ _ _ _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (trunc _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (tinc _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (tsquash _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
+  tri-ucons {e = unf (trec _ _ _ _ _) (lam _ _ (var zero))} _ e* = ⇛-ucons e*
 
 ------------------------------------------------------------------------
 -- Diamond, and confluence of the reflexive-transitive closure.
@@ -2241,6 +2439,20 @@ plam-⇛* : ∀ {σ m n} {t : Tm (suc n)} {u}
 plam-⇛* ⇛*-refl = _ , refl , ⇛*-refl
 plam-⇛* (⇛*-step (⇛-plam a) r) with plam-⇛* r
 ... | t′ , refl , rt = t′ , refl , ⇛*-step a rt
+
+trunc-⇛* : ∀ {σ m n} {A : Tm n} {u}
+  → σ ⊢[ m ] trunc A ⇛* u
+  → ∃ λ A′ → (u ≡ trunc A′) × (σ ⊢[ m ] A ⇛* A′)
+trunc-⇛* ⇛*-refl = _ , refl , ⇛*-refl
+trunc-⇛* (⇛*-step (⇛-trunc a) r) with trunc-⇛* r
+... | A′ , refl , rA = A′ , refl , ⇛*-step a rA
+
+tinc-⇛* : ∀ {σ m n} {a : Tm n} {u}
+  → σ ⊢[ m ] tinc a ⇛* u
+  → ∃ λ a′ → (u ≡ tinc a′) × (σ ⊢[ m ] a ⇛* a′)
+tinc-⇛* ⇛*-refl = _ , refl , ⇛*-refl
+tinc-⇛* (⇛*-step (⇛-tinc d) r) with tinc-⇛* r
+... | a′ , refl , ra = a′ , refl , ⇛*-step d ra
 
 ------------------------------------------------------------------------
 -- Spines with a data head along ⇛*: the head stays, the arguments

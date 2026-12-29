@@ -7,6 +7,9 @@
 -- a U8. An abstract element is not copyable, so those four name the
 -- element. gmap, gzip, ggen, and greduce use each element once and stay
 -- polymorphic.
+-- gfold2 copies F32. Every output lane reads every lane of both vectors,
+-- in order, so the element has to be Data. It is a sequential fold, not
+-- a monoid and not a tree.
 -- gscatter is absent. An injective index map does not write every slot.
 
 data Fin : Nat → Type where
@@ -104,6 +107,36 @@ def ggather : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec U32 m) → Π 
 def ggatherf : run Π (n : Nat) → Π (m : Nat) → Π (+xs : Vec F32 m) → Π (+p : Fin n → Fin m) → Vec F32 n :=
   λ (n : Nat) → λ (m : Nat) → λ (+xs : Vec F32 m) → λ (+p : Fin n → Fin m) →
     gmap (Fin n) F32 n (λ (i : Fin n) → vlookup F32 m (p i) xs) (fins n)
+
+-- One lane's accumulator. j runs from the head of jx to the end.
+-- xi and yi are the lane's own values and stay fixed. step sees
+-- (xi, yi, xj, yj, acc) and returns the next accumulator.
+def gfold2-acc : run Π (-m : Nat) → Π (+xi : F32) → Π (+yi : F32) → Π (+step : F32 → F32 → F32 → F32 → F32 → F32) → Π (+acc : F32) → Π (jx : Vec F32 m) → Π (jy : Vec F32 m) → F32 :=
+  λ (-m : Nat) → λ (+xi : F32) → λ (+yi : F32) → λ (+step : F32 → F32 → F32 → F32 → F32 → F32) → λ (+acc : F32) → λ (jx : Vec F32 m) → λ (jy : Vec F32 m) →
+    (match jx motive (λ (k : Nat) → λ (_ : Vec F32 k) → Vec F32 k → F32)
+      | vnil => λ (_ : Vec F32 0) → acc
+      | vcons p xj jx1 => λ (jy1 : Vec F32 (suc p)) →
+          let (yj, jy2) = vsplit F32 p jy1 in
+          gfold2-acc p xi yi step (step xi yi xj yj acc) jx1 jy2) jy
+
+-- One output lane per row of rx. The full vectors are passed again so
+-- the lane fold still sees every element, including those already
+-- visited as rows. Order is the vector order, head first.
+def gfold2-row : run Π (-n : Nat) → Π (-m : Nat) → Π (+xs : Vec F32 n) → Π (+ys : Vec F32 n) → Π (+step : F32 → F32 → F32 → F32 → F32 → F32) → Π (+zero : F32) → Π (rx : Vec F32 m) → Π (ry : Vec F32 m) → Vec F32 m :=
+  λ (-n : Nat) → λ (-m : Nat) → λ (+xs : Vec F32 n) → λ (+ys : Vec F32 n) → λ (+step : F32 → F32 → F32 → F32 → F32 → F32) → λ (+zero : F32) → λ (rx : Vec F32 m) → λ (ry : Vec F32 m) →
+    (match rx motive (λ (k : Nat) → λ (_ : Vec F32 k) → Vec F32 k → Vec F32 k)
+      | vnil => λ (_ : Vec F32 0) → vnil
+      | vcons p xi rx1 => λ (ry1 : Vec F32 (suc p)) →
+          let (yi, ry2) = vsplit F32 p ry1 in
+          vcons p (gfold2-acc n xi yi step zero xs ys) (gfold2-row n p xs ys step zero rx1 ry2)) ry
+
+-- Every lane i starts at zero and applies step(xs[i], ys[i], xs[j], ys[j], acc)
+-- for j from 0 to n-1, in that order. n is erased: the host reads the
+-- length from the buffer. F32 is named because every lane reads every
+-- lane, and an abstract element is not copyable.
+def gfold2 : run Π (-n : Nat) → Π (+xs : Vec F32 n) → Π (+ys : Vec F32 n) → Π (+step : F32 → F32 → F32 → F32 → F32 → F32) → Π (+zero : F32) → Vec F32 n :=
+  λ (-n : Nat) → λ (+xs : Vec F32 n) → λ (+ys : Vec F32 n) → λ (+step : F32 → F32 → F32 → F32 → F32 → F32) → λ (+zero : F32) →
+    gfold2-row n n xs ys step zero xs ys
 
 def fold-monoid : run Π (-A : Type) → Π (-n : Nat) → Π (+op : A → A → A) → Π (e : A) → Π (xs : Vec A n) → A :=
   λ (-A : Type) → λ (-n : Nat) → λ (+op : A → A → A) → λ (e : A) → λ (xs : Vec A n) →
