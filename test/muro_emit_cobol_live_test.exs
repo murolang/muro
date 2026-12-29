@@ -2269,6 +2269,14 @@ defmodule Muro.Emit.CobolLiveTest do
         match (sliceGet (sliceAfter s (toU8 44)) (toU64 0)) motive (λ _ → U8)
           | wsome b => b
           | wnone => toU8 0
+
+    def bothReused : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (muli (sliceLen (sliceUntil s (toU8 44))) (toU64 100)) (sliceLen (sliceAfter s (toU8 44)))
+
+    def aftFirstReused : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (muli (sliceLen (sliceAfter s (toU8 44))) (toU64 100)) (sliceLen (sliceUntil s (toU8 44)))
     """
 
     # Every length 0..10 with delimiter at every position plus missing delimiter,
@@ -2302,7 +2310,9 @@ defmodule Muro.Emit.CobolLiveTest do
         [
           {"tilComma", [{:slice, s}], :u64},
           {"aftComma", [{:slice, s}], :u64},
-          {"firstByteAfter", [{:slice, s}], :u8}
+          {"firstByteAfter", [{:slice, s}], :u8},
+          {"bothReused", [{:slice, s}], :u64},
+          {"aftFirstReused", [{:slice, s}], :u64}
         ]
       end) ++
         [
@@ -2365,6 +2375,22 @@ defmodule Muro.Emit.CobolLiveTest do
              "LAST4096=4095",
              "TAILLAST=3"
            ]
+
+    # Verify early-exit scan compiles to tight C with zero cob_move.
+    cfile = Path.join(dir, "scan.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["TILCOMMA", "AFTCOMMA", "TILDYN", "AFTDYN"] do
+      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+      assert body =~ "EXIT PERFORM"
+      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+    end
   end
 
   @tag skip: @cobc_skip

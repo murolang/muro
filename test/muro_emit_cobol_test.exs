@@ -963,7 +963,7 @@ defmodule Muro.Emit.CobolTest do
     assert rec =~ "MOVE MK-L2 TO RET-B(MK-J:1)"
   end
 
-  test "delimiter scans unroll 4 bytes at a time before the 1-byte tail" do
+  test "delimiter scans unroll 4 bytes at a time with single-pass early exit" do
     src = """
     def litScan : run Π (+ s : Slice) → U64 :=
       λ (+ s : Slice) → sliceLen (sliceUntil s (toU8 44))
@@ -980,9 +980,13 @@ defmodule Muro.Emit.CobolTest do
       body = program_body(cob, id)
       assert body =~ "IF A1-L >= 4"
       assert body =~ "SUBTRACT 3 FROM MK-J"
-      assert body =~ "PERFORM UNTIL MK-I >= MK-J"
+      assert body =~ "PERFORM FOREVER"
+      assert body =~ "IF MK-I >= MK-J"
       assert body =~ "MK-VA(MK-I + 3:1)"
+      assert body =~ "ADD 3 TO MK-I"
+      assert body =~ "EXIT PERFORM"
       assert body =~ "ADD 4 TO MK-I"
+      assert body =~ "ELSE"
       assert body =~ "PERFORM UNTIL MK-I >= MK-E"
     end
   end
@@ -1156,7 +1160,7 @@ defmodule Muro.Emit.CobolTest do
 
   defp scan_count(cob, id) do
     program_body(cob, id)
-    |> String.split("PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = X\"2C\"")
+    |> String.split("IF MK-VA(MK-I:1) = X\"2C\"")
     |> length()
     |> Kernel.-(1)
   end

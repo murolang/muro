@@ -7395,26 +7395,7 @@ defmodule Muro.Emit.Cobol do
     hex = byte |> Integer.to_string(16) |> String.pad_leading(2, "0")
     lit = "X\"#{hex}\""
 
-    scan = [
-      "SET ADDRESS OF MK-VA TO #{sp}",
-      "MOVE #{so} TO MK-I",
-      "MOVE #{so} TO MK-E",
-      "ADD #{sl} TO MK-E",
-      "IF #{sl} >= 4",
-      "MOVE MK-E TO MK-J",
-      "SUBTRACT 3 FROM MK-J",
-      "PERFORM UNTIL MK-I >= MK-J",
-      "    OR MK-VA(MK-I:1) = #{lit}",
-      "    OR MK-VA(MK-I + 1:1) = #{lit}",
-      "    OR MK-VA(MK-I + 2:1) = #{lit}",
-      "    OR MK-VA(MK-I + 3:1) = #{lit}",
-      "ADD 4 TO MK-I",
-      "END-PERFORM",
-      "END-IF",
-      "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{lit}",
-      "ADD 1 TO MK-I",
-      "END-PERFORM"
-    ]
+    scan = view_scan_lines(sp, so, sl, lit)
 
     save_pre =
       if u != nil and which == :aft,
@@ -7683,28 +7664,7 @@ defmodule Muro.Emit.Cobol do
           {["MOVE #{bb} TO MK-N"], "MK-X", st}
       end
 
-    scan =
-      prep_byte ++
-        [
-          "SET ADDRESS OF MK-VA TO #{sp}",
-          "MOVE #{so} TO MK-I",
-          "MOVE #{so} TO MK-E",
-          "ADD #{sl} TO MK-E",
-          "IF #{sl} >= 4",
-          "MOVE MK-E TO MK-J",
-          "SUBTRACT 3 FROM MK-J",
-          "PERFORM UNTIL MK-I >= MK-J",
-          "    OR MK-VA(MK-I:1) = #{cmp_rhs}",
-          "    OR MK-VA(MK-I + 1:1) = #{cmp_rhs}",
-          "    OR MK-VA(MK-I + 2:1) = #{cmp_rhs}",
-          "    OR MK-VA(MK-I + 3:1) = #{cmp_rhs}",
-          "ADD 4 TO MK-I",
-          "END-PERFORM",
-          "END-IF",
-          "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{cmp_rhs}",
-          "ADD 1 TO MK-I",
-          "END-PERFORM"
-        ]
+    scan = prep_byte ++ view_scan_lines(sp, so, sl, cmp_rhs)
 
     finish =
       case which do
@@ -7738,6 +7698,47 @@ defmodule Muro.Emit.Cobol do
       ] ++ scan ++ finish ++ ["END-IF"]
 
     emit(%{st | need_views: true}, lines)
+  end
+
+  defp view_scan_lines(sp, so, sl, cmp_rhs) do
+    [
+      "SET ADDRESS OF MK-VA TO #{sp}",
+      "MOVE #{so} TO MK-I",
+      "MOVE #{so} TO MK-E",
+      "ADD #{sl} TO MK-E",
+      "IF #{sl} >= 4",
+      "MOVE MK-E TO MK-J",
+      "SUBTRACT 3 FROM MK-J",
+      "PERFORM FOREVER",
+      "IF MK-I >= MK-J",
+      "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{cmp_rhs}",
+      "ADD 1 TO MK-I",
+      "END-PERFORM",
+      "EXIT PERFORM",
+      "END-IF",
+      "IF MK-VA(MK-I:1) = #{cmp_rhs}",
+      "EXIT PERFORM",
+      "END-IF",
+      "IF MK-VA(MK-I + 1:1) = #{cmp_rhs}",
+      "ADD 1 TO MK-I",
+      "EXIT PERFORM",
+      "END-IF",
+      "IF MK-VA(MK-I + 2:1) = #{cmp_rhs}",
+      "ADD 2 TO MK-I",
+      "EXIT PERFORM",
+      "END-IF",
+      "IF MK-VA(MK-I + 3:1) = #{cmp_rhs}",
+      "ADD 3 TO MK-I",
+      "EXIT PERFORM",
+      "END-IF",
+      "ADD 4 TO MK-I",
+      "END-PERFORM",
+      "ELSE",
+      "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{cmp_rhs}",
+      "ADD 1 TO MK-I",
+      "END-PERFORM",
+      "END-IF"
+    ]
   end
 
   defp emit_uncons(ss, dest, %{views?: true} = st) do
