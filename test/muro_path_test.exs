@@ -162,6 +162,8 @@ defmodule Muro.PathTest do
          "def bad : run Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"},
         {"muro_coe_erased_pi_#{uid}.muro",
          "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"},
+        {"muro_coe_affine_pi_dup_#{uid}.muro",
+         "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) f\n"},
         {"muro_coe_path_erased_end_#{uid}.muro",
          "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
         {"muro_coe_stream_#{uid}.muro",
@@ -188,7 +190,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "13 books: 0 accept, 13 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "14 books: 0 accept, 14 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
@@ -1636,6 +1638,114 @@ defmodule Muro.PathTest do
                """)
 
       assert msg =~ "affine variable used twice"
+
+      # coePi always consumes the Π binder once via `f (coe s r B x)`, so an affine
+      # or linear %1 Π binder cannot also be used computationally in a PathP endpoint
+      # (which would duplicate the binder on one step of coePi reduction), whereas a
+      # reusable + binder on a copyable domain is accepted.
+      assert {:error, msg} =
+               check_src("""
+               def affine-pi-dup : evidence
+                 Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def linear-fn-pi-dup : evidence
+                 Π (g : Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc (f 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (%1 f : Nat → Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (f 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert check_src("""
+             def reuse-pi-dep-ok : evidence
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                   f
+
+             def spec-affine-pi-dep-ok : spec
+               Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                   f
+             """) == :ok
+
+      # Finite computational grades on Π binders inside coe cannot also be used in PathP
+      # endpoints (f already has budget up to the grade's upper bound), while unbounded
+      # grades (ω, ω) and ([1, ω], ω) remain accepted.
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-end-use : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (plus y (plus y y)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y (plus y y))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 5 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv02-end-use : evidence
+                 Π (g : Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow 3 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      assert check_src("""
+             def pi-ww-dep-ok : evidence
+               Π (g : Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc (plus y y) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : (ω, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-iv1w-dep-ok : evidence
+               Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (plus y y) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
+                   g
+             """) == :ok
     end
 
     test "match and binders inside coe PathP endpoints keep gamma aligned" do
