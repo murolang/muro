@@ -195,18 +195,259 @@ defmodule MuroPrefixTest do
     refute msg =~ "unknown constructor"
   end
 
-  test "a bound that is not a numeral is not known" do
-    assert {:error, msg} =
-             check("""
-             session echo := recv (n : Nat) (send (d : Nat) {d ≤ n} end)
+  test "a received nat instantiates a later evidence bound, and an uninstantiated bound is still unknown" do
+    echo = """
+    session echo := recv (n : Nat) (send (d : Nat) {d ≤ n} end)
+    """
 
-             prefix open : echo :=
+    assert check(
+             echo <>
+               """
+               prefix fits : echo :=
+                 recv 1
+                 send 0
+
+               prefix equal : echo :=
+                 recv 2
+                 send 2
+               """
+           ) == :ok
+
+    assert {:error, over} =
+             check(
+               echo <>
+                 """
+                 prefix over : echo :=
+                   recv 1
+                   send 2
+                 """
+             )
+
+    assert over =~
+             "over: move 2 is not a legal continuation of echo at start: not enabled at start"
+
+    assert over =~ "wrote send 2"
+
+    {:ok, book} = Parser.parse(echo)
+    {:ok, %{nodes: nodes}} = Muro.Emit.C.Session.positions(book, "echo.muro")
+
+    {bound_id, _} =
+      Enum.find(nodes, fn {_id, node} ->
+        node.session == "echo" and String.contains?(node.step, "send (d : Nat)")
+      end)
+
+    assert {:error, open_msg} =
+             check(
+               echo <>
+                 """
+                 prefix open : echo at #{bound_id} :=
+                   send 0
+                 """
+             )
+
+    assert open_msg =~ "open: bound n is not known at #{bound_id}"
+  end
+
+  test "a received nat instantiates a later vector length with lexical shadowing" do
+    assert check("""
+           session sized := recv (n : Nat) (send (Vec Nat n) end)
+
+           prefix two : sized :=
+             recv 2
+             send (rep 2 0)
+
+           session shadowed :=
+             recv (n : Nat) (recv (n : Nat) (send (Vec Nat n) end))
+
+           prefix inner-wins : shadowed :=
+             recv 5
+             recv 1
+             send (rep 1 0)
+           """) == :ok
+
+    assert {:error, bad_len} =
+             check("""
+             session sized := recv (n : Nat) (send (Vec Nat n) end)
+
+             prefix wrong-len : sized :=
                recv 1
+               send (rep 2 0)
+             """)
+
+    assert bad_len =~ "wrong-len: move 2 is not a legal continuation of sized at start"
+
+    assert {:error, bad_shadow} =
+             check("""
+             session shadowed :=
+               recv (n : Nat) (recv (n : Nat) (send (Vec Nat n) end))
+
+             prefix outer-loses : shadowed :=
+               recv 5
+               recv 1
+               send (rep 5 0)
+             """)
+
+    assert bad_shadow =~ "outer-loses: move 3 is not a legal continuation of shadowed at start"
+  end
+
+  test "immediate case resolves on bit and bounded nat payloads" do
+    assert check("""
+           session by-bit :=
+             recv (b : Bit) (case b
+               | b0 => send Nat end
+               | b1 => end)
+
+           prefix bit-left : by-bit :=
+             recv b0
+             send 0
+
+           prefix bit-right : by-bit :=
+             recv b1
+
+           session by-nat :=
+             recv (d : Nat) {d ≤ 1} (case d
+               | 0 => end
+               | 1 => send Unit end)
+
+           prefix nat-zero : by-nat :=
+             recv 0
+
+           prefix nat-one : by-nat :=
+             recv 1
+             send tt
+           """) == :ok
+
+    assert {:error, bad_bit} =
+             check("""
+             session by-bit :=
+               recv (b : Bit) (case b
+                 | b0 => send Nat end
+                 | b1 => end)
+
+             prefix past-end : by-bit :=
+               recv b1
                send 0
              """)
 
-    assert msg =~
-             "open: move 2 is not a legal continuation of echo at start: bound n is not known at start"
+    assert bad_bit =~ "past-end: move 2 is not a legal continuation of by-bit at start"
+
+    assert {:error, bad_nat} =
+             check("""
+             session by-nat :=
+               recv (d : Nat) {d ≤ 1} (case d
+                 | 0 => end
+                 | 1 => send Unit end)
+
+             prefix past-zero : by-nat :=
+               recv 0
+               send tt
+             """)
+
+    assert bad_nat =~ "past-zero: move 2 is not a legal continuation of by-nat at start"
+  end
+
+  test "indexed bit payloads select left on b0 and right on b1" do
+    assert check("""
+           session route := send (b : Bit) on (recv Unit end) (send Nat end)
+
+           prefix left : route :=
+             send b0
+             recv tt
+
+           prefix right : route :=
+             send b1
+             send 0
+           """) == :ok
+
+    assert {:error, wrong} =
+             check("""
+             session route := send (b : Bit) on (recv Unit end) (send Nat end)
+
+             prefix bad-sel : route :=
+               send pick b0
+             """)
+
+    assert wrong =~ "bad-sel: not enabled at start, expected send Bit, wrote send pick b0"
+  end
+
+  test "nested shadowed recursion restores the outer binder frame" do
+    # Jumping to Z drops the inner Y binder, so a later jump to Y
+    # returns to the outer send Nat, not the inner send Bit.
+    src = """
+    session lex :=
+      rec Y. send Nat (rec Z. choose (recv Bit Y) (rec Y. send Bit Z))
+    """
+
+    assert check(
+             src <>
+               """
+               prefix outer-restored : lex :=
+                 send 0
+                 send pick b1
+                 send b0
+                 send pick b0
+                 recv b0
+                 send 1
+               """
+           ) == :ok
+
+    assert {:error, wrong} =
+             check(
+               src <>
+                 """
+                 prefix inner-leaked : lex :=
+                   send 0
+                   send pick b1
+                   send b0
+                   send pick b0
+                   recv b0
+                   send b0
+                 """
+             )
+
+    assert wrong =~ "inner-leaked: move 6 is not a legal continuation of lex at start"
+    assert wrong =~ "expected send Nat, wrote send b0"
+  end
+
+  test "guarded recursion combined with dependent nat and evidence instantiates per iteration" do
+    src = """
+    session win-loop :=
+      rec Loop.
+        recv (n : Nat)
+          (choose (send (d : Nat) {d ≤ n} Loop) end)
+    """
+
+    assert check(
+             src <>
+               """
+               prefix two-rounds : win-loop :=
+                 recv 2
+                 send pick b0
+                 send 2
+                 recv 1
+                 send pick b0
+                 send 1
+                 recv 0
+                 send pick b1
+               """
+           ) == :ok
+
+    assert {:error, over} =
+             check(
+               src <>
+                 """
+                 prefix second-round-over : win-loop :=
+                   recv 2
+                   send pick b0
+                   send 2
+                   recv 1
+                   send pick b0
+                   send 2
+                 """
+             )
+
+    assert over =~ "second-round-over: move 6 is not a legal continuation of win-loop at start"
+    assert over =~ "expected send (d : Nat) {d ≤ 1}, wrote send 2"
   end
 
   test "a case on a run is not a prefix step when a move remains" do
