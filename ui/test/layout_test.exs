@@ -5,24 +5,38 @@ defmodule MuroVisor.LayoutTest do
 
   test "every book that checks has a stable layered layout" do
     root = Path.expand("../../examples", __DIR__)
+    concurrency = min(System.schedulers_online(), 4)
 
     loaded =
       root
       |> Path.join("**/*.muro")
       |> Path.wildcard()
       |> Enum.sort()
-      |> Enum.flat_map(fn path ->
-        case Muro.Load.file(path) do
-          {:ok, book} -> [{Path.relative_to(path, root), book}]
-          {:error, _} -> []
-        end
-      end)
+      |> Task.async_stream(
+        fn path ->
+          case Muro.Load.file(path) do
+            {:ok, book} -> [{Path.relative_to(path, root), book}]
+            {:error, _} -> []
+          end
+        end,
+        max_concurrency: concurrency,
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn {:ok, items} -> items end)
 
     assert loaded != []
 
-    for {name, book} <- loaded do
-      assert_layout(Muro.Explore.graph(book), name)
-    end
+    loaded
+    |> Task.async_stream(
+      fn {name, book} ->
+        assert_layout(Muro.Explore.graph(book), name)
+      end,
+      max_concurrency: concurrency,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.each(fn {:ok, _} -> :ok end)
   end
 
   test "small graphs keep nodes apart and edges on their own paths" do
@@ -159,10 +173,23 @@ defmodule MuroVisor.LayoutTest do
       assert_label(edge, once, label)
     end
 
-    assert_within_layers(once, label)
+    trans_edges =
+      for node <- once.nodes, meet <- node.meetings, trans <- meet.transitions do
+        kids = Map.new(meet.children, &{&1.id, &1})
+        assert_endpoints(trans.d, Map.fetch!(kids, trans.from), Map.fetch!(kids, trans.to), label)
+        assert_label(trans, once, label)
+        trans
+      end
+
+    all_edges = once.edges ++ trans_edges
+    edge_segs = Enum.map(all_edges, &{&1, segments(&1.d)})
+    main_segs = Enum.take(edge_segs, length(once.edges))
+
+    assert_within_layers(once, main_segs, label)
 
     for node <- once.nodes, meet <- node.meetings do
-      assert_within_layers(%{nodes: meet.children, edges: meet.transitions}, label)
+      meet_segs = Enum.map(meet.transitions, &{&1, segments(&1.d)})
+      assert_within_layers(%{nodes: meet.children, edges: meet.transitions}, meet_segs, label)
     end
 
     for node <- once.nodes, meet <- node.meetings do
@@ -174,18 +201,10 @@ defmodule MuroVisor.LayoutTest do
       end
     end
 
-    trans_edges =
-      for node <- once.nodes, meet <- node.meetings, trans <- meet.transitions do
-        kids = Map.new(meet.children, &{&1.id, &1})
-        assert_endpoints(trans.d, Map.fetch!(kids, trans.from), Map.fetch!(kids, trans.to), label)
-        assert_label(trans, once, label)
-        trans
-      end
-
-    paths = Enum.map(once.edges, & &1.d) ++ Enum.map(trans_edges, & &1.d)
-    assert_distinct_paths(paths, label)
-    assert_no_collinear_overlap(once.edges ++ trans_edges, label)
-    assert_track_spacing(once.edges ++ trans_edges, layout_boxes(once), label)
+    paths = Enum.map(all_edges, & &1.d)
+    assert_distinct_paths(paths, edge_segs, label)
+    assert_no_collinear_overlap(edge_segs, label)
+    assert_track_spacing(edge_segs, layout_boxes(once), label)
     assert_distinct_ports(once.nodes, once.edges, label)
     assert_badges_clear(once, label)
 
@@ -238,8 +257,8 @@ defmodule MuroVisor.LayoutTest do
   end
 
   defp endpoints(d) do
-    pairs = numbers(d)
-    [List.first(pairs), List.last(pairs)]
+    {p1, p2} = MuroVisor.Draw.path_endpoints(d)
+    [p1, p2]
   end
 
   defp on_boundary?(x, y, rect) do
@@ -258,7 +277,7 @@ defmodule MuroVisor.LayoutTest do
     assert box.y + box.h <= picture.height, "#{name} clips #{label}"
   end
 
-  defp assert_within_layers(%{nodes: nodes, edges: edges}, label) when nodes != [] do
+  defp assert_within_layers(%{nodes: nodes}, edge_segs, label) when nodes != [] do
     layers = layers_of(nodes)
 
     index =
@@ -266,7 +285,7 @@ defmodule MuroVisor.LayoutTest do
         {node.id, layer_index(layers, node)}
       end)
 
-    for edge <- edges,
+    for {edge, segs} <- edge_segs,
         edge.from != edge.to,
         Map.has_key?(index, edge.from),
         Map.has_key?(index, edge.to) do
@@ -274,7 +293,7 @@ defmodule MuroVisor.LayoutTest do
       hi = max(index[edge.from], index[edge.to])
       box = layers |> Enum.slice(lo..hi) |> union_boxes() |> expand_box(160)
 
-      for {{x1, y1}, {x2, y2}} <- segments(edge.d) do
+      for {{x1, y1}, {x2, y2}} <- segs do
         assert in_box?(x1, y1, box),
                "#{label} #{edge.id} leaves its layers at #{x1},#{y1}"
 
@@ -284,7 +303,7 @@ defmodule MuroVisor.LayoutTest do
     end
   end
 
-  defp assert_within_layers(_picture, _label), do: :ok
+  defp assert_within_layers(_picture, _edge_segs, _label), do: :ok
 
   defp layers_of(nodes) do
     nodes
@@ -337,14 +356,14 @@ defmodule MuroVisor.LayoutTest do
     |> to_string()
   end
 
-  defp assert_distinct_paths(paths, label) do
+  defp assert_distinct_paths(paths, edge_segs, label) do
     assert length(paths) == length(Enum.uniq(paths)), "#{label} reuses a path"
 
     tagged =
-      paths
+      edge_segs
       |> Enum.with_index()
-      |> Enum.flat_map(fn {d, i} ->
-        for seg <- segments(d), do: {i, seg}
+      |> Enum.flat_map(fn {{_edge, segs}, i} ->
+        for seg <- segs, do: {i, seg}
       end)
 
     for {_line, spans} <- axis_spans(tagged, fn {i, _} -> i end) do
@@ -352,8 +371,8 @@ defmodule MuroVisor.LayoutTest do
     end
   end
 
-  defp assert_no_collinear_overlap(edges, label) do
-    tagged = for edge <- edges, seg <- segments(edge.d), do: {edge, seg}
+  defp assert_no_collinear_overlap(edge_segs, label) do
+    tagged = for {edge, segs} <- edge_segs, seg <- segs, do: {edge, seg}
 
     for {_line, spans} <- axis_spans(tagged, fn {edge, _} -> edge end) do
       refute_shared_span(spans, label, fn e1, e2 ->
@@ -371,8 +390,8 @@ defmodule MuroVisor.LayoutTest do
 
   # Channel tracks and stubs that leave different nodes stay a few pixels apart.
   # Stubs that share one node are the ports on that side.
-  defp assert_track_spacing(edges, nodes, label) do
-    indexed = for edge <- edges, seg <- segments(edge.d), do: {edge.id, seg}
+  defp assert_track_spacing(edge_segs, nodes, label) do
+    indexed = for {edge, segs} <- edge_segs, seg <- segs, do: {edge.id, seg}
 
     indexed
     |> axis_groups()
@@ -491,8 +510,8 @@ defmodule MuroVisor.LayoutTest do
 
     groups =
       for edge <- edges,
-          pts = numbers(edge.d),
-          {nid, {x, y}} <- [{edge.from, List.first(pts)}, {edge.to, List.last(pts)}],
+          [first, last] = endpoints(edge.d),
+          {nid, {x, y}} <- [{edge.from, first}, {edge.to, last}],
           node = Map.get(by_id, nid),
           side = port_side(x, y, node),
           side != nil do
@@ -516,34 +535,52 @@ defmodule MuroVisor.LayoutTest do
     end
   end
 
-  defp segments(d) do
-    tokens = Regex.scan(~r/[MLC]|-?\d+/, d) |> Enum.map(&hd/1)
-    walk(tokens, nil, [])
+  defp segments(d), do: scan_segments(d, nil, [])
+
+  defp scan_segments(<<>>, _cur, acc), do: acc
+
+  defp scan_segments(<<?M, rest::binary>>, _cur, acc) do
+    {:ok, x, rest1} = next_int(rest)
+    {:ok, y, rest2} = next_int(rest1)
+    scan_segments(rest2, {x, y}, acc)
   end
 
-  defp walk([], _cur, acc), do: acc
-  defp walk(["M", x, y | rest], _cur, acc), do: walk(rest, {int(x), int(y)}, acc)
-
-  defp walk(["L", x, y | rest], {px, py}, acc) do
-    nxt = {int(x), int(y)}
+  defp scan_segments(<<?L, rest::binary>>, {px, py}, acc) do
+    {:ok, x, rest1} = next_int(rest)
+    {:ok, y, rest2} = next_int(rest1)
+    nxt = {x, y}
     acc = if nxt == {px, py}, do: acc, else: [{{px, py}, nxt} | acc]
-    walk(rest, nxt, acc)
+    scan_segments(rest2, nxt, acc)
   end
 
-  defp walk(["C", _a, _b, _c, _d, x, y | rest], _cur, acc) do
-    walk(rest, {int(x), int(y)}, acc)
+  defp scan_segments(<<?C, rest::binary>>, _cur, acc) do
+    {:ok, _a, r1} = next_int(rest)
+    {:ok, _b, r2} = next_int(r1)
+    {:ok, _c, r3} = next_int(r2)
+    {:ok, _d, r4} = next_int(r3)
+    {:ok, x, r5} = next_int(r4)
+    {:ok, y, r6} = next_int(r5)
+    scan_segments(r6, {x, y}, acc)
   end
+
+  defp scan_segments(<<_, rest::binary>>, cur, acc), do: scan_segments(rest, cur, acc)
+
+  defp next_int(<<>>), do: :eof
+
+  defp next_int(<<?-, c, rest::binary>>) when c in ?0..?9,
+    do: read_int(rest, c - ?0, -1)
+
+  defp next_int(<<c, rest::binary>>) when c in ?0..?9,
+    do: read_int(rest, c - ?0, 1)
+
+  defp next_int(<<_, rest::binary>>), do: next_int(rest)
+
+  defp read_int(<<c, rest::binary>>, acc, sign) when c in ?0..?9,
+    do: read_int(rest, acc * 10 + (c - ?0), sign)
+
+  defp read_int(rest, acc, sign), do: {:ok, acc * sign, rest}
 
   defp ranges_overlap?(a1, a2, b1, b2), do: max(a1, b1) < min(a2, b2)
-
-  defp numbers(d) do
-    Regex.scan(~r/-?\d+/, d)
-    |> Enum.map(fn [n] -> String.to_integer(n) end)
-    |> Enum.chunk_every(2)
-    |> Enum.map(fn [x, y] -> {x, y} end)
-  end
-
-  defp int(n), do: String.to_integer(n)
 
   defp edge_path(html, id) do
     html

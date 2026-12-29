@@ -86,9 +86,12 @@ defmodule Muro.IRDiffTest do
   # value on the first `@cases` inputs and a value on later ones,
   # as `ggatherf` and `identf` do in `gpu_f32_kernels.muro` and
   # `lookup` does in `vec.muro`.
-  # `rl_grid.muro` and `rl_grid_policy.muro` import `std:gpu.muro`, so
-  # they carry those same monoid runs, and `ggatherf` in
-  # `rl_grid_policy.muro` hits the same untied F32-vector/index skip.
+  # `rl_cartpole.muro`, `rl_cartpole_policy.muro`, `rl_grid.muro`, and
+  # `rl_grid_policy.muro` import `std:gpu.muro`, so they carry those same
+  # monoid runs; `ggatherf` in `rl_grid_policy.muro` hits the same untied
+  # F32-vector/index skip, and `denomExact`, `invDenomMagExact`,
+  # `thetaAccExact`, and `batchStep*` in the CartPole books exceed the
+  # single-case normalization budget on generated inputs.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -159,6 +162,50 @@ defmodule Muro.IRDiffTest do
     {"examples/ramanujan.muro", "ramanujanAt"},
     {"examples/real_proj.muro", "hold"},
     {"examples/real_proj_nx.muro", "hold"},
+    {"examples/rl_cartpole.muro", "add32"},
+    {"examples/rl_cartpole.muro", "add8"},
+    {"examples/rl_cartpole.muro", "and32"},
+    {"examples/rl_cartpole.muro", "and8"},
+    {"examples/rl_cartpole.muro", "batchStep"},
+    {"examples/rl_cartpole.muro", "batchStepFromAccs"},
+    {"examples/rl_cartpole.muro", "batchStepFromTemp"},
+    {"examples/rl_cartpole.muro", "denomExact"},
+    {"examples/rl_cartpole.muro", "gfold2"},
+    {"examples/rl_cartpole.muro", "gfold2-acc"},
+    {"examples/rl_cartpole.muro", "gfold2-row"},
+    {"examples/rl_cartpole.muro", "greduce"},
+    {"examples/rl_cartpole.muro", "gscan"},
+    {"examples/rl_cartpole.muro", "gscan8"},
+    {"examples/rl_cartpole.muro", "invDenomMagExact"},
+    {"examples/rl_cartpole.muro", "mul32"},
+    {"examples/rl_cartpole.muro", "mul8"},
+    {"examples/rl_cartpole.muro", "or32"},
+    {"examples/rl_cartpole.muro", "or8"},
+    {"examples/rl_cartpole.muro", "thetaAccExact"},
+    {"examples/rl_cartpole.muro", "xor32"},
+    {"examples/rl_cartpole.muro", "xor8"},
+    {"examples/rl_cartpole_policy.muro", "add32"},
+    {"examples/rl_cartpole_policy.muro", "add8"},
+    {"examples/rl_cartpole_policy.muro", "and32"},
+    {"examples/rl_cartpole_policy.muro", "and8"},
+    {"examples/rl_cartpole_policy.muro", "batchStep"},
+    {"examples/rl_cartpole_policy.muro", "batchStepFromAccs"},
+    {"examples/rl_cartpole_policy.muro", "batchStepFromTemp"},
+    {"examples/rl_cartpole_policy.muro", "denomExact"},
+    {"examples/rl_cartpole_policy.muro", "gfold2"},
+    {"examples/rl_cartpole_policy.muro", "gfold2-acc"},
+    {"examples/rl_cartpole_policy.muro", "gfold2-row"},
+    {"examples/rl_cartpole_policy.muro", "greduce"},
+    {"examples/rl_cartpole_policy.muro", "gscan"},
+    {"examples/rl_cartpole_policy.muro", "gscan8"},
+    {"examples/rl_cartpole_policy.muro", "invDenomMagExact"},
+    {"examples/rl_cartpole_policy.muro", "mul32"},
+    {"examples/rl_cartpole_policy.muro", "mul8"},
+    {"examples/rl_cartpole_policy.muro", "or32"},
+    {"examples/rl_cartpole_policy.muro", "or8"},
+    {"examples/rl_cartpole_policy.muro", "thetaAccExact"},
+    {"examples/rl_cartpole_policy.muro", "xor32"},
+    {"examples/rl_cartpole_policy.muro", "xor8"},
     {"examples/rl_grid.muro", "add32"},
     {"examples/rl_grid.muro", "add8"},
     {"examples/rl_grid.muro", "and32"},

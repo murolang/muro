@@ -242,7 +242,8 @@ defmodule Muro.Emit do
       codec: codec,
       extras: extras,
       class_block: class_block,
-      emitted: emitted
+      emitted: emitted,
+      fsm: fsm
     } = ctx
 
     run_sigs =
@@ -286,26 +287,22 @@ defmodule Muro.Emit do
       |> Enum.filter(&String.starts_with?(&1, "def "))
 
     order =
-      if has_protocol?(book) do
-        case Muro.Emit.Fsm.prepare(book, path, []) do
-          {:ok, st} ->
-            used =
-              names
-              |> Map.values()
-              |> MapSet.new()
-              |> MapSet.union(Muro.Emit.Helpers.runs())
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+      case fsm do
+        {:ok, st} ->
+          used =
+            names
+            |> Map.values()
+            |> MapSet.new()
+            |> MapSet.union(Muro.Emit.Helpers.runs())
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
 
-            api = Muro.Emit.Fsm.order_api(book, st, used)
-            Muro.Emit.Fsm.order_outline(module, book, st, api)
+          api = Muro.Emit.Fsm.order_api(book, st, used)
+          Muro.Emit.Fsm.order_outline(module, book, st, api)
 
-          {:error, _reason} ->
-            nil
-        end
-      else
-        nil
+        _ ->
+          nil
       end
 
     base_names = [inspect(module) | Enum.map(run_sigs, & &1.name)]
@@ -422,12 +419,13 @@ defmodule Muro.Emit do
     book = Muro.Emit.Gfold2.unfold_plan_types(book, gfold2_plans)
     reset_extras()
     put_plans(plans)
+    fsm = prepare_protocol(module, book, opts)
 
     runs =
       book
       |> run_defs()
       |> Enum.reject(&MapSet.member?(drop_internal, &1.name))
-      |> called_runs(book, names, plans, gfold2_plans)
+      |> called_runs(book, names, plans, gfold2_plans, fsm)
 
     emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans, gfold2_plans)})
     class_plans = active_class_plans(plans, runs)
@@ -448,7 +446,7 @@ defmodule Muro.Emit do
 
     clashes = kernel_clashes(runs, names)
     codec = Muro.Repr.elixir(book, names)
-    checks = order_checks(module, book, names, clashes, codec, extras, class_block, opts)
+    checks = order_checks(module, book, fsm, names, clashes, codec, extras, class_block)
     emitted = drop_folded_internals(emitted, names, extras_raw, codec, checks)
 
     %{
@@ -461,7 +459,8 @@ defmodule Muro.Emit do
       extras: extras,
       codec: codec,
       checks: checks,
-      emitted: emitted
+      emitted: emitted,
+      fsm: fsm
     }
   end
 
@@ -507,31 +506,34 @@ defmodule Muro.Emit do
     end
   end
 
-  defp order_checks(module, book, names, clashes, codec, extras, class_block, opts) do
+  defp prepare_protocol(module, book, opts) do
     if has_protocol?(book) do
       path = Keyword.get(opts, :path) || default_book_path(module)
-
-      case Muro.Emit.Fsm.prepare(book, path, Keyword.take(opts, [:root, :book])) do
-        {:ok, st} ->
-          used =
-            names
-            |> Map.values()
-            |> MapSet.new()
-            |> MapSet.union(Muro.Emit.Helpers.runs())
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
-
-          Muro.Emit.Fsm.order_checks(module, book, st, names,
-            used: used,
-            kernel_clashes: clashes
-          )
-
-        {:error, _reason} ->
-          ""
-      end
+      Muro.Emit.Fsm.prepare(book, path, Keyword.take(opts, [:root, :book]))
     else
-      ""
+      :none
+    end
+  end
+
+  defp order_checks(module, book, fsm, names, clashes, codec, extras, class_block) do
+    case fsm do
+      {:ok, st} ->
+        used =
+          names
+          |> Map.values()
+          |> MapSet.new()
+          |> MapSet.union(Muro.Emit.Helpers.runs())
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+
+        Muro.Emit.Fsm.order_checks(module, book, st, names,
+          used: used,
+          kernel_clashes: clashes
+        )
+
+      _ ->
+        ""
     end
   end
 
@@ -540,20 +542,28 @@ defmodule Muro.Emit do
   end
 
   # Elixir warns on a private function nothing calls, so an internal run
-  # is written only when the text of an exported run, or of an internal
-  # run already kept, names it. The emitted text decides, not the Muro
-  # body: `rem` written as a host operation no longer calls `remGo`. The
-  # order checks of a session or choreography call runs by name, so that
-  # book keeps every run.
-  defp called_runs(runs, book, names, plans, gfold2_plans) do
-    {exported, internal} = Enum.split_with(runs, &Map.get(&1, :export, true))
+  # is written only when the text of an exported run, a run called by
+  # the order checks of a session or choreography, or an internal run
+  # already kept names it. The emitted text decides, not the Muro body:
+  # `rem` written as a host operation no longer calls `remGo`.
+  defp called_runs(runs, book, names, plans, gfold2_plans, fsm) do
+    proto_calls =
+      case fsm do
+        {:ok, %{results: results}} -> results
+        _ -> %{}
+      end
 
-    if internal == [] or has_protocol?(book) do
+    {roots, internal} =
+      Enum.split_with(runs, fn r ->
+        Map.get(r, :export, true) or Map.has_key?(proto_calls, r.name)
+      end)
+
+    if internal == [] do
       runs
     else
       texts = Map.new(runs, &{&1.name, run_text(&1, book, names, plans, gfold2_plans)})
       reset_extras()
-      called = exported |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
+      called = roots |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
       Enum.filter(runs, &MapSet.member?(called, &1.name))
     end
   end
