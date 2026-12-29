@@ -33,7 +33,16 @@ defmodule Muro.Beam.Spec do
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
 
-  @allowed_keys MapSet.new([:module, :init, :clients, :invariant, :ensures, :upgrade, :servers])
+  @allowed_keys MapSet.new([
+                  :module,
+                  :init,
+                  :may_crash,
+                  :clients,
+                  :invariant,
+                  :ensures,
+                  :upgrade,
+                  :servers
+                ])
   @allowed_upgrade_keys MapSet.new([:module, :old_vsn, :extra, :invariant, :ensures, :migrates])
 
   @doc """
@@ -119,6 +128,9 @@ defmodule Muro.Beam.Spec do
     if lit === val, do: {:ok, env}, else: :nomatch
   end
 
+  def match_pattern({:tuple, _}, {:muro_pid, _}, _env), do: :nomatch
+  def match_pattern({:tuple, _}, {:muro_ref, _}, _env), do: :nomatch
+
   def match_pattern({:tuple, pats}, val, env) when is_tuple(val) do
     if tuple_size(val) == length(pats) do
       match_list_elems(pats, Tuple.to_list(val), env)
@@ -185,6 +197,7 @@ defmodule Muro.Beam.Spec do
          {:ok, servers} <- parse_opt_servers(raw_map, label),
          {:ok, mod} <- parse_single_module(raw_map, label, servers),
          {:ok, init_arg} <- parse_init_field(raw_map, meta, label, servers),
+         {:ok, may_crash} <- parse_single_may_crash(raw_map, label, servers),
          {:ok, clients} <- parse_required_clients(raw_map, meta, label),
          :ok <- refuse_unaddressed(servers, clients, label),
          {:ok, invariant} <- parse_opt_pred(raw_map, :invariant, label),
@@ -195,6 +208,7 @@ defmodule Muro.Beam.Spec do
          file: label,
          module: mod,
          init: init_arg,
+         may_crash: may_crash,
          clients: clients,
          invariant: invariant,
          ensures: ensures,
@@ -285,8 +299,8 @@ defmodule Muro.Beam.Spec do
 
   defp parse_server_entry({name_ast, cfg}, label) do
     with {:ok, name} <- parse_server_name(name_ast, label),
-         {:ok, module, init} <- parse_server_cfg(cfg, label) do
-      {:ok, %{name: name, module: module, init: init}}
+         {:ok, module, init, may_crash} <- parse_server_cfg(cfg, label) do
+      {:ok, %{name: name, module: module, init: init, may_crash: may_crash}}
     end
   end
 
@@ -309,7 +323,7 @@ defmodule Muro.Beam.Spec do
   end
 
   defp parse_server_cfg_pairs(pairs, label) do
-    allowed = MapSet.new([:module, :init])
+    allowed = MapSet.new([:module, :init, :may_crash])
 
     Enum.reduce_while(pairs, {:ok, %{}}, fn
       {k, v}, {:ok, acc} when is_atom(k) ->
@@ -330,14 +344,23 @@ defmodule Muro.Beam.Spec do
     |> case do
       {:ok, cfg} ->
         with {:ok, module} <- parse_server_module(cfg, label),
-             {:ok, init} <- parse_server_init(cfg, label) do
-          {:ok, module, init}
+             {:ok, init} <- parse_server_init(cfg, label),
+             {:ok, may_crash} <- parse_server_may_crash(cfg, label) do
+          {:ok, module, init, may_crash}
         end
 
       {:error, _} = err ->
         err
     end
   end
+
+  defp parse_server_may_crash(%{may_crash: b}, _label) when is_boolean(b), do: {:ok, b}
+
+  defp parse_server_may_crash(%{may_crash: other}, label) do
+    {:error, spec_err(label, other, "server :may_crash must be a boolean")}
+  end
+
+  defp parse_server_may_crash(_cfg, _label), do: {:ok, false}
 
   defp parse_server_module(%{module: ast}, label) do
     case parse_module_ast(ast, label) do
@@ -392,6 +415,27 @@ defmodule Muro.Beam.Spec do
   defp parse_init_field(raw_map, meta, label, _servers),
     do: parse_required_init(raw_map, meta, label)
 
+  defp parse_single_may_crash(raw_map, label, servers) when is_list(servers) do
+    if Map.has_key?(raw_map, :may_crash) do
+      {:error,
+       spec_err(
+         label,
+         raw_map[:may_crash],
+         "spec cannot set both :servers and top-level :may_crash"
+       )}
+    else
+      {:ok, false}
+    end
+  end
+
+  defp parse_single_may_crash(raw_map, label, _servers) do
+    case Map.fetch(raw_map, :may_crash) do
+      :error -> {:ok, false}
+      {:ok, b} when is_boolean(b) -> {:ok, b}
+      {:ok, other} -> {:error, spec_err(label, other, ":may_crash must be a boolean")}
+    end
+  end
+
   defp refuse_unaddressed(nil, _clients, _label), do: :ok
 
   defp refuse_unaddressed(servers, clients, label) when is_list(servers) do
@@ -423,6 +467,9 @@ defmodule Muro.Beam.Spec do
   defp check_addressed({:info, _msg}, _known, label),
     do: {:error, "#{label}: name the server in {:info, msg}"}
 
+  defp check_addressed({:exit_signal, _reason}, _known, label),
+    do: {:error, "#{label}: name the server in {:exit_signal, reason}"}
+
   defp check_addressed({:call, server, _msg, _opts}, known, label),
     do: known_server(server, known, label)
 
@@ -430,6 +477,9 @@ defmodule Muro.Beam.Spec do
     do: known_server(server, known, label)
 
   defp check_addressed({:info, server, _msg}, known, label),
+    do: known_server(server, known, label)
+
+  defp check_addressed({:exit_signal, server, _reason}, known, label),
     do: known_server(server, known, label)
 
   defp check_addressed({:branch, left, right}, known, label) do
@@ -593,7 +643,7 @@ defmodule Muro.Beam.Spec do
 
   defp parse_step({:call, msg_ast}, label) do
     with {:ok, msg} <- parse_literal(msg_ast, label) do
-      {:ok, {:call, msg, %{expect: nil, expect_text: nil}}}
+      {:ok, {:call, msg, default_call_opts()}}
     end
   end
 
@@ -606,7 +656,7 @@ defmodule Muro.Beam.Spec do
     else
       with {:ok, server} <- parse_server_name(msg_ast, label),
            {:ok, msg} <- parse_literal(third, label) do
-        {:ok, {:call, server, msg, %{expect: nil, expect_text: nil}}}
+        {:ok, {:call, server, msg, default_call_opts()}}
       end
     end
   end
@@ -642,6 +692,40 @@ defmodule Muro.Beam.Spec do
     with {:ok, server} <- parse_server_name(server_ast, label),
          {:ok, msg} <- parse_literal(msg_ast, label) do
       {:ok, {:info, server, msg}}
+    end
+  end
+
+  defp parse_step(:exit, _label), do: {:ok, {:client_exit, :normal}}
+
+  defp parse_step({:exit, reason_ast}, label) do
+    with {:ok, reason} <- parse_literal(reason_ast, label) do
+      {:ok, {:client_exit, reason}}
+    end
+  end
+
+  defp parse_step(:crash, _label), do: {:ok, {:client_crash, :crash}}
+
+  defp parse_step({:crash, reason_ast}, label) do
+    with {:ok, reason} <- parse_literal(reason_ast, label) do
+      if reason == :normal do
+        {:error,
+         spec_err(label, reason_ast, "crash reason cannot be :normal; use {:exit, :normal}")}
+      else
+        {:ok, {:client_crash, reason}}
+      end
+    end
+  end
+
+  defp parse_step({:exit_signal, reason_ast}, label) do
+    with {:ok, reason} <- parse_literal(reason_ast, label) do
+      {:ok, {:exit_signal, reason}}
+    end
+  end
+
+  defp parse_step({:{}, _meta, [:exit_signal, server_ast, reason_ast]}, label) do
+    with {:ok, server} <- parse_server_name(server_ast, label),
+         {:ok, reason} <- parse_literal(reason_ast, label) do
+      {:ok, {:exit_signal, server, reason}}
     end
   end
 
@@ -686,19 +770,43 @@ defmodule Muro.Beam.Spec do
      spec_err(
        label,
        other,
-       "unsupported client step (expected {:call, msg}, {:call, msg, opts}, {:call, server, msg}, {:cast, msg}, {:cast, server, msg}, {:info, msg}, {:info, server, msg}, {:branch, a, b}, {:if_reply, pat, a, b}, or {:case_reply, [...]})"
+       "unsupported client step (expected {:call, msg}, {:call, msg, opts}, {:call, server, msg}, {:cast, msg}, {:cast, server, msg}, {:info, msg}, {:info, server, msg}, :exit, {:exit, reason}, :crash, {:crash, reason}, {:exit_signal, reason}, {:exit_signal, server, reason}, {:branch, a, b}, {:if_reply, pat, a, b}, or {:case_reply, [...]})"
      )}
   end
 
-  defp parse_call_opts(opts_ast, label) when is_list(opts_ast) do
-    Enum.reduce_while(opts_ast, {:ok, %{expect: nil, expect_text: nil}}, fn
-      {:expect, pat_ast}, {:ok, acc} ->
-        case parse_pattern(pat_ast, label) do
-          {:ok, pat} ->
-            {:cont, {:ok, %{acc | expect: pat, expect_text: Macro.to_string(pat_ast)}}}
+  defp default_call_opts do
+    %{expect: nil, expect_text: nil, expect_exit: nil, expect_exit_text: nil}
+  end
 
-          err ->
-            {:halt, err}
+  defp parse_call_opts(opts_ast, label) when is_list(opts_ast) do
+    Enum.reduce_while(opts_ast, {:ok, default_call_opts()}, fn
+      {:expect, pat_ast}, {:ok, acc} ->
+        if not is_nil(acc.expect_exit) do
+          {:halt,
+           {:error, spec_err(label, pat_ast, "call cannot set both :expect and :expect_exit")}}
+        else
+          case parse_pattern(pat_ast, label) do
+            {:ok, pat} ->
+              {:cont, {:ok, %{acc | expect: pat, expect_text: Macro.to_string(pat_ast)}}}
+
+            err ->
+              {:halt, err}
+          end
+        end
+
+      {:expect_exit, pat_ast}, {:ok, acc} ->
+        if not is_nil(acc.expect) do
+          {:halt,
+           {:error, spec_err(label, pat_ast, "call cannot set both :expect and :expect_exit")}}
+        else
+          case parse_pattern(pat_ast, label) do
+            {:ok, pat} ->
+              {:cont,
+               {:ok, %{acc | expect_exit: pat, expect_exit_text: Macro.to_string(pat_ast)}}}
+
+            err ->
+              {:halt, err}
+          end
         end
 
       {k, v}, _acc ->
@@ -1111,6 +1219,8 @@ defmodule Muro.Beam.Spec do
                      {:is_integer, 1},
                      {:is_atom, 1},
                      {:is_boolean, 1},
+                     {:is_pid, 1},
+                     {:is_reference, 1},
                      {:is_tuple, 1},
                      {:is_list, 1},
                      {:is_map, 1},
@@ -1451,9 +1561,21 @@ defmodule Muro.Beam.Spec do
   defp eval_local_fun(:min, [a, b]), do: {:ok, min(a, b)}
   defp eval_local_fun(:max, [a, b]), do: {:ok, max(a, b)}
 
+  defp eval_local_fun(:elem, [{:muro_pid, _} = t, i]),
+    do: {:error, "bad arguments to elem: #{inspect([t, i])}"}
+
+  defp eval_local_fun(:elem, [{:muro_ref, _} = t, i]),
+    do: {:error, "bad arguments to elem: #{inspect([t, i])}"}
+
   defp eval_local_fun(:elem, [t, i])
        when is_tuple(t) and is_integer(i) and i >= 0 and i < tuple_size(t),
        do: {:ok, elem(t, i)}
+
+  defp eval_local_fun(:tuple_size, [{:muro_pid, _} = t]),
+    do: {:error, "bad arguments to tuple_size: #{inspect([t])}"}
+
+  defp eval_local_fun(:tuple_size, [{:muro_ref, _} = t]),
+    do: {:error, "bad arguments to tuple_size: #{inspect([t])}"}
 
   defp eval_local_fun(:tuple_size, [t]) when is_tuple(t), do: {:ok, tuple_size(t)}
   defp eval_local_fun(:length, [l]) when is_list(l), do: {:ok, length(l)}
@@ -1463,6 +1585,12 @@ defmodule Muro.Beam.Spec do
   defp eval_local_fun(:is_integer, [x]), do: {:ok, is_integer(x)}
   defp eval_local_fun(:is_atom, [x]), do: {:ok, is_atom(x)}
   defp eval_local_fun(:is_boolean, [x]), do: {:ok, is_boolean(x)}
+  defp eval_local_fun(:is_pid, [{:muro_pid, _}]), do: {:ok, true}
+  defp eval_local_fun(:is_pid, [_]), do: {:ok, false}
+  defp eval_local_fun(:is_reference, [{:muro_ref, _}]), do: {:ok, true}
+  defp eval_local_fun(:is_reference, [_]), do: {:ok, false}
+  defp eval_local_fun(:is_tuple, [{:muro_pid, _}]), do: {:ok, false}
+  defp eval_local_fun(:is_tuple, [{:muro_ref, _}]), do: {:ok, false}
   defp eval_local_fun(:is_tuple, [x]), do: {:ok, is_tuple(x)}
   defp eval_local_fun(:is_list, [x]), do: {:ok, is_list(x)}
   defp eval_local_fun(:is_map, [x]), do: {:ok, is_map(x)}
@@ -1483,6 +1611,12 @@ defmodule Muro.Beam.Spec do
   defp eval_remote_fun(:maps, :get, [k, m, d]) when is_map(m), do: {:ok, Map.get(m, k, d)}
   defp eval_remote_fun(:maps, :is_key, [k, m]) when is_map(m), do: {:ok, Map.has_key?(m, k)}
   defp eval_remote_fun(:maps, :size, [m]) when is_map(m), do: {:ok, map_size(m)}
+
+  defp eval_remote_fun(:erlang, :element, [i, {:muro_pid, _} = t]),
+    do: {:error, "bad arguments to :erlang.element: #{inspect([i, t])}"}
+
+  defp eval_remote_fun(:erlang, :element, [i, {:muro_ref, _} = t]),
+    do: {:error, "bad arguments to :erlang.element: #{inspect([i, t])}"}
 
   defp eval_remote_fun(:erlang, :element, [i, t])
        when is_integer(i) and is_tuple(t) and i >= 1 and i <= tuple_size(t),

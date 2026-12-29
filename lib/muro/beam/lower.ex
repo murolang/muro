@@ -19,12 +19,26 @@ defmodule Muro.Beam.Lower do
   @bval_ctors [
     {"b_int", 1},
     {"b_atom", 1},
+    {"b_ref", 1},
+    {"b_pid", 2},
     {"b_nil", 0},
     {"b_cons", 2},
     {"b_tuple", 1},
     {"b_map", 1},
     {"b_kv", 3},
     {"b_err", 1}
+  ]
+
+  @world_ops [
+    :monitor,
+    :demonitor,
+    :link,
+    :unlink,
+    :process_flag,
+    :exit2,
+    :whereis,
+    :process_whereis,
+    :is_process_alive
   ]
 
   @bval_ty {:def, "BVal"}
@@ -44,9 +58,12 @@ defmodule Muro.Beam.Lower do
   def needs_world?(lowered) when is_map(lowered) do
     Map.get(lowered, :uses_effects?, false) or
       Map.get(lowered, :suspends?, false) or
+      Map.get(lowered, :uses_ops?, false) or
+      Map.get(lowered, :uses_from?, false) or
       Map.get(lowered, :passes_self?, false) or
       Map.get(lowered, :may_extended?, false) or
-      Map.get(lowered, :has_handle_info?, false)
+      Map.get(lowered, :has_handle_info?, false) or
+      Map.get(lowered, :has_terminate?, false)
   end
 
   @doc "The embedded Muro runtime source for BEAM values."
@@ -98,9 +115,9 @@ defmodule Muro.Beam.Lower do
         {:beam_refuse, msg} ->
           {:error, msg}
 
-        {:beam_sync_cycle, name, arity, loc} ->
+        {:beam_sync_cycle, name, arity, loc, op_desc} ->
           {:error,
-           "#{format_ir_loc(loc)}: GenServer.call/2 inside recursive local helper #{name}/#{arity} is not supported"}
+           "#{format_ir_loc(loc)}: #{op_desc} inside recursive local helper #{name}/#{arity} is not supported"}
       after
         Process.delete(:muro_beam_step_k)
         Process.delete(:muro_beam_step_pending)
@@ -123,14 +140,35 @@ defmodule Muro.Beam.Lower do
   end
 
   @doc """
-  Evaluate `beam_handle_call(req, state)` through `Muro.Check.normalize/3`.
+  Evaluate `beam_handle_call(req, state)` (or `beam_handle_call(req, caller_pid, state)`
+  when `handle_call/3` uses `From`) through `Muro.Check.normalize/3`.
   """
-  def eval_call(lowered, req, state, fuel \\ default_fuel(), self_name \\ nil) do
+  def eval_call(
+        lowered,
+        req,
+        state,
+        fuel \\ default_fuel(),
+        self_name \\ nil,
+        caller_pid \\ nil
+      ) do
     with {:ok, req_db} <- encode_val(req),
          {:ok, state_db} <- encode_val(state),
+         {:ok, args_db} <- call_args_db(lowered, req_db, state_db, caller_pid),
          {:ok, term} <-
-           cb_term(lowered, "beam_handle_call", [req_db, state_db], :handle_call, self_name) do
+           cb_term(lowered, "beam_handle_call", args_db, :handle_call, self_name) do
       eval_step(lowered, :handle_call, term, fuel)
+    end
+  end
+
+  defp call_args_db(lowered, req_db, state_db, caller_pid) do
+    if Map.get(lowered, :uses_from?, false) do
+      pid = caller_pid || {:muro_pid, {:client, :caller}}
+
+      with {:ok, pid_db} <- encode_val(pid) do
+        {:ok, [req_db, pid_db, state_db]}
+      end
+    else
+      {:ok, [req_db, state_db]}
     end
   end
 
@@ -182,6 +220,22 @@ defmodule Muro.Beam.Lower do
            {:ok, term} <-
              cb_term(lowered, "beam_handle_info", [msg_db, state_db], :handle_info, self_name) do
         eval_step(lowered, :handle_info, term, fuel)
+      end
+    end
+  end
+
+  @doc """
+  Evaluate `beam_terminate(reason, state)` through `Muro.Check.normalize/3`.
+  """
+  def eval_terminate(lowered, reason, state, fuel \\ default_fuel(), self_name \\ nil) do
+    if not Map.get(lowered, :has_terminate?, false) do
+      {:error, "#{lowered.file}:1: #{Reader.format_module(lowered.module)}: no terminate/2"}
+    else
+      with {:ok, reason_db} <- encode_val(reason),
+           {:ok, state_db} <- encode_val(state),
+           {:ok, term} <-
+             cb_term(lowered, "beam_terminate", [reason_db, state_db], :terminate, self_name) do
+        eval_step(lowered, :terminate, term, fuel)
       end
     end
   end
@@ -241,6 +295,26 @@ defmodule Muro.Beam.Lower do
     end
   end
 
+  def encode_val({:muro_ref, id}) when is_integer(id) do
+    if id >= -@i64_half and id < @i64_half do
+      {:ok, {:app, {:def, "b_ref"}, {:word, {:lit, :i64, Word.residue(:i64, id)}, []}}}
+    else
+      {:error, "reference id #{id} is outside signed 64-bit range"}
+    end
+  end
+
+  def encode_val({:muro_pid, name}) when is_atom(name) do
+    {:ok, {:app, {:app, {:def, "b_pid"}, {:slit, "server"}}, {:slit, Atom.to_string(name)}}}
+  end
+
+  def encode_val({:muro_pid, {:client, name}}) when is_atom(name) do
+    {:ok, {:app, {:app, {:def, "b_pid"}, {:slit, "client"}}, {:slit, Atom.to_string(name)}}}
+  end
+
+  def encode_val({:muro_pid, {:client, name}}) when is_binary(name) do
+    {:ok, {:app, {:app, {:def, "b_pid"}, {:slit, "client_s"}}, {:slit, name}}}
+  end
+
   def encode_val(tup) when is_tuple(tup) do
     with {:ok, list_db} <- encode_val(Tuple.to_list(tup)) do
       {:ok, {:app, {:def, "b_tuple"}, list_db}}
@@ -272,6 +346,25 @@ defmodule Muro.Beam.Lower do
 
   def decode_val({:app, {:def, "b_atom"}, {:slit, s}}) when is_binary(s) do
     {:ok, String.to_atom(s)}
+  end
+
+  def decode_val({:app, {:def, "b_ref"}, {:word, {:lit, :i64, r}, []}}) do
+    {:ok, {:muro_ref, decode_i64(r)}}
+  end
+
+  def decode_val({:app, {:app, {:def, "b_pid"}, {:slit, "server"}}, {:slit, s}})
+      when is_binary(s) do
+    {:ok, {:muro_pid, String.to_atom(s)}}
+  end
+
+  def decode_val({:app, {:app, {:def, "b_pid"}, {:slit, "client"}}, {:slit, s}})
+      when is_binary(s) do
+    {:ok, {:muro_pid, {:client, String.to_atom(s)}}}
+  end
+
+  def decode_val({:app, {:app, {:def, "b_pid"}, {:slit, "client_s"}}, {:slit, s}})
+      when is_binary(s) do
+    {:ok, {:muro_pid, {:client, s}}}
   end
 
   def decode_val({:def, "b_nil"}), do: {:ok, []}
@@ -342,7 +435,29 @@ defmodule Muro.Beam.Lower do
              value: :suspend,
              raw_val: nil,
              effects: effects,
-             suspend: %{target: target, msg: msg, cont: cont, locals: locals}
+             suspend: %{target: target, msg: msg, cont: cont, locals: locals},
+             op: nil
+           }}
+        end
+
+      {{:def, "b_op"}, [clause_nat, fx_db, {:slit, op_name}, args_db, cont_nat, locals_db]} ->
+        with {:ok, clause_idx} <- decode_nat(clause_nat),
+             {:ok, effects} <- decode_effects(fx_db),
+             {:ok, args} <- decode_val(args_db),
+             true <- is_list(args),
+             {:ok, cont} <- decode_nat(cont_nat),
+             {:ok, locals} <- decode_val(locals_db) do
+          clause_info = Map.get(lowered.clauses, {callback, clause_idx})
+
+          {:ok,
+           %{
+             clause_index: clause_idx,
+             clause: clause_info,
+             value: :op,
+             raw_val: nil,
+             effects: effects,
+             suspend: nil,
+             op: %{name: op_name, args: args, cont: cont, locals: locals}
            }}
         end
 
@@ -364,7 +479,8 @@ defmodule Muro.Beam.Lower do
          value: val,
          raw_val: val_db,
          effects: effects,
-         suspend: suspend
+         suspend: suspend,
+         op: nil
        }}
     end
   end
@@ -405,7 +521,7 @@ defmodule Muro.Beam.Lower do
     if self_param?(lowered, callback) do
       name = self_name || lowered.module
 
-      case encode_val(name) do
+      case encode_val({:muro_pid, name}) do
         {:ok, self_db} -> {:ok, [self_db | arg_dbs]}
         {:error, _} = err -> err
       end
@@ -452,7 +568,83 @@ defmodule Muro.Beam.Lower do
 
   defp decode_kv(other), do: {:error, "malformed b_kv chain: #{Print.term(other)}"}
 
-  defp erlang_term_le?(a, b), do: a <= b
+  defp erlang_term_le?(a, b), do: beam_term_cmp(a, b) <= 0
+
+  # Matches `b_cmp` in `runtime.muro`:
+  #   int < atom < reference < pid < tuple < map < nil < list
+  defp beam_term_cmp(a, b) do
+    ra = term_rank(a)
+    rb = term_rank(b)
+
+    cond do
+      ra < rb -> -1
+      ra > rb -> 1
+      true -> cmp_same_rank(ra, a, b)
+    end
+  end
+
+  defp term_rank(x) when is_integer(x), do: 0
+  defp term_rank(x) when is_atom(x), do: 1
+  defp term_rank({:muro_ref, _}), do: 2
+  defp term_rank({:muro_pid, _}), do: 3
+  defp term_rank(x) when is_tuple(x), do: 4
+  defp term_rank(x) when is_map(x), do: 5
+  defp term_rank([]), do: 6
+  defp term_rank([_ | _]), do: 7
+
+  defp cmp_same_rank(0, a, b), do: cmp_ord(a, b)
+  defp cmp_same_rank(1, a, b), do: cmp_ord(Atom.to_string(a), Atom.to_string(b))
+  defp cmp_same_rank(2, {:muro_ref, a}, {:muro_ref, b}), do: cmp_ord(a, b)
+  defp cmp_same_rank(3, {:muro_pid, a}, {:muro_pid, b}), do: cmp_ord(pid_parts(a), pid_parts(b))
+
+  defp cmp_same_rank(4, a, b) do
+    sa = tuple_size(a)
+    sb = tuple_size(b)
+    if sa != sb, do: cmp_ord(sa, sb), else: cmp_list_elems(Tuple.to_list(a), Tuple.to_list(b))
+  end
+
+  defp cmp_same_rank(5, a, b) do
+    sa = map_size(a)
+    sb = map_size(b)
+
+    if sa != sb do
+      cmp_ord(sa, sb)
+    else
+      ea = a |> Map.to_list() |> Enum.sort_by(fn {k, _} -> k end, &erlang_term_le?/2)
+      eb = b |> Map.to_list() |> Enum.sort_by(fn {k, _} -> k end, &erlang_term_le?/2)
+
+      case cmp_list_elems(Enum.map(ea, &elem(&1, 0)), Enum.map(eb, &elem(&1, 0))) do
+        0 -> cmp_list_elems(Enum.map(ea, &elem(&1, 1)), Enum.map(eb, &elem(&1, 1)))
+        ord -> ord
+      end
+    end
+  end
+
+  defp cmp_same_rank(6, [], []), do: 0
+
+  defp cmp_same_rank(7, [h1 | t1], [h2 | t2]) do
+    case beam_term_cmp(h1, h2) do
+      0 -> beam_term_cmp(t1, t2)
+      ord -> ord
+    end
+  end
+
+  defp cmp_list_elems([], []), do: 0
+
+  defp cmp_list_elems([a | as], [b | bs]) do
+    case beam_term_cmp(a, b) do
+      0 -> cmp_list_elems(as, bs)
+      ord -> ord
+    end
+  end
+
+  defp pid_parts(name) when is_atom(name), do: {"server", Atom.to_string(name)}
+  defp pid_parts({:client, name}) when is_atom(name), do: {"client", Atom.to_string(name)}
+  defp pid_parts({:client, name}) when is_binary(name), do: {"client_s", name}
+
+  defp cmp_ord(a, b) when a < b, do: -1
+  defp cmp_ord(a, b) when a > b, do: 1
+  defp cmp_ord(_, _), do: 0
 
   # -- Private: checking & clause table ---------------------------------------
 
@@ -469,6 +661,7 @@ defmodule Muro.Beam.Lower do
 
   defp build_clause_map(mod_ir, cc_ir) do
     info_ir = Map.get(mod_ir, :handle_info)
+    term_ir = Map.get(mod_ir, :terminate)
 
     callbacks =
       [
@@ -477,6 +670,7 @@ defmodule Muro.Beam.Lower do
         {:handle_cast, mod_ir.handle_cast}
       ] ++
         if(is_nil(info_ir), do: [], else: [{:handle_info, info_ir}]) ++
+        if(is_nil(term_ir), do: [], else: [{:terminate, term_ir}]) ++
         if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir}])
 
     entries =
@@ -817,7 +1011,7 @@ defmodule Muro.Beam.Lower do
   defp lower_expr({:self, loc}, env, ctr) do
     case Map.fetch(env, :"$self") do
       {:ok, mvar} ->
-        {pid_term({:var, mvar}), ctr}
+        {{:var, mvar}, ctr}
 
       :error ->
         throw({:beam_refuse, "#{format_ir_loc(loc)}: self/0 is not supported in this callback"})
@@ -996,6 +1190,8 @@ defmodule Muro.Beam.Lower do
   defp lower_erlang_bif(:is_number, [a], env, ctr), do: lower_unop("b_is_int", a, env, ctr)
   defp lower_erlang_bif(:is_atom, [a], env, ctr), do: lower_unop("b_is_atom", a, env, ctr)
   defp lower_erlang_bif(:is_boolean, [a], env, ctr), do: lower_unop("b_is_bool", a, env, ctr)
+  defp lower_erlang_bif(:is_pid, [a], env, ctr), do: lower_unop("b_is_pid", a, env, ctr)
+  defp lower_erlang_bif(:is_reference, [a], env, ctr), do: lower_unop("b_is_ref", a, env, ctr)
   defp lower_erlang_bif(:is_tuple, [a], env, ctr), do: lower_unop("b_is_tuple", a, env, ctr)
 
   defp lower_erlang_bif(:is_record, [t, tag], env, ctr),
@@ -1167,7 +1363,8 @@ defmodule Muro.Beam.Lower do
   defp cb_order(:handle_call), do: 1
   defp cb_order(:handle_cast), do: 2
   defp cb_order(:handle_info), do: 3
-  defp cb_order(:code_change), do: 4
+  defp cb_order(:terminate), do: 4
+  defp cb_order(:code_change), do: 5
 
   defp format_def(%{name: name, mode: mode, type: ty, body: body}) do
     "def #{name} : #{mode} #{fmt_named(ty, :none)} :=\n  #{fmt_named(body, :none)}"
@@ -1257,14 +1454,18 @@ defmodule Muro.Beam.Lower do
 
   defp build_lowered(mod_ir, cc_ir, fuel) do
     info_ir = Map.get(mod_ir, :handle_info)
+    term_ir = Map.get(mod_ir, :terminate)
+    uses_from? = Map.get(mod_ir.handle_call, :uses_from?, false)
+    call_arity = if uses_from?, do: 3, else: 2
 
     roles =
       [
         {:init, mod_ir.init, "beam_init", 1},
-        {:handle_call, mod_ir.handle_call, "beam_handle_call", 2},
+        {:handle_call, mod_ir.handle_call, "beam_handle_call", call_arity},
         {:handle_cast, mod_ir.handle_cast, "beam_handle_cast", 2}
       ] ++
         if(is_nil(info_ir), do: [], else: [{:handle_info, info_ir, "beam_handle_info", 2}]) ++
+        if(is_nil(term_ir), do: [], else: [{:terminate, term_ir, "beam_terminate", 2}]) ++
         if(is_nil(cc_ir), do: [], else: [{:code_change, cc_ir, "beam_code_change", 3}])
 
     helpers0 = Map.new(mod_ir.helpers, &{{&1.name, &1.arity}, &1})
@@ -1272,6 +1473,7 @@ defmodule Muro.Beam.Lower do
     Enum.each(roles, fn {_, fn_ir, _, _} -> refuse_fn_guards(fn_ir, metas0) end)
     Enum.each(helpers0, fn {_, fn_ir} -> refuse_fn_guards(fn_ir, metas0) end)
     refuse_init_sync(mod_ir.init, metas0)
+    if not is_nil(term_ir), do: refuse_terminate_sync(term_ir, metas0)
 
     helpers1 =
       Map.new(helpers0, fn {key, fn_ir} ->
@@ -1327,8 +1529,11 @@ defmodule Muro.Beam.Lower do
          has_code_change?: not is_nil(cc_ir),
          code_change_exported?: Map.get(mod_ir, :code_change_exported?, false),
          has_handle_info?: not is_nil(info_ir),
+         has_terminate?: not is_nil(term_ir),
+         uses_from?: uses_from?,
          uses_effects?: Enum.any?(metas1, fn {_, meta} -> meta.effect? end),
-         suspends?: Enum.any?(metas1, fn {_, meta} -> meta.sync? end),
+         suspends?: Enum.any?(metas1, fn {_, meta} -> meta.call_sync? end),
+         uses_ops?: Enum.any?(metas1, fn {_, meta} -> meta.op_sync? end),
          passes_self?: Enum.any?(self_params, fn {_, self?} -> self? end),
          may_extended?: any_extended?(roles1, helpers1),
          self_params: self_params,
@@ -1543,12 +1748,25 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp empty_flags, do: %{effect?: false, sync?: false, self?: false, calls: []}
+  defp empty_flags,
+    do: %{
+      effect?: false,
+      sync?: false,
+      call_sync?: false,
+      op_sync?: false,
+      self?: false,
+      calls: []
+    }
 
   defp merge_flags(a, b) do
+    call_sync? = a.call_sync? or b.call_sync?
+    op_sync? = a.op_sync? or b.op_sync?
+
     %{
       effect?: a.effect? or b.effect?,
-      sync?: a.sync? or b.sync?,
+      call_sync?: call_sync?,
+      op_sync?: op_sync?,
+      sync?: call_sync? or op_sync?,
       self?: a.self? or b.self?,
       calls: b.calls ++ a.calls
     }
@@ -1566,10 +1784,15 @@ defmodule Muro.Beam.Lower do
                 acc
 
               other ->
+                call_sync? = acc.call_sync? or other.call_sync?
+                op_sync? = acc.op_sync? or other.op_sync?
+
                 %{
                   acc
                   | effect?: acc.effect? or other.effect?,
-                    sync?: acc.sync? or other.sync?,
+                    call_sync?: call_sync?,
+                    op_sync?: op_sync?,
+                    sync?: call_sync? or op_sync?,
                     self?: acc.self? or other.self?
                 }
             end
@@ -1582,7 +1805,12 @@ defmodule Muro.Beam.Lower do
   end
 
   defp analyze_node({:effect, _, :call, args}, acc) do
-    %{walk_nodes(args, acc) | sync?: true}
+    %{walk_nodes(args, acc) | call_sync?: true, sync?: true}
+  end
+
+  defp analyze_node({:effect, _, kind, args}, acc)
+       when kind in @world_ops or kind == :exit1 do
+    %{walk_nodes(args, acc) | op_sync?: true, sync?: true}
   end
 
   defp analyze_node({:effect, _, _kind, args}, acc) do
@@ -1662,7 +1890,7 @@ defmodule Muro.Beam.Lower do
   end
 
   defp refuse_init_sync(init_ir, metas) do
-    if Map.fetch!(metas, {:cb, :init}).sync? do
+    if Map.fetch!(metas, {:cb, :init}).call_sync? do
       loc =
         Enum.find_value(init_ir.clauses, %{file: init_ir.file, line: init_ir.line}, fn clause ->
           find_sync_loc(clause.body, metas)
@@ -1674,11 +1902,25 @@ defmodule Muro.Beam.Lower do
     end
   end
 
+  defp refuse_terminate_sync(term_ir, metas) do
+    if Map.fetch!(metas, {:cb, :terminate}).call_sync? do
+      loc =
+        Enum.find_value(term_ir.clauses, %{file: term_ir.file, line: term_ir.line}, fn clause ->
+          find_sync_loc(clause.body, metas)
+        end)
+
+      throw(
+        {:beam_refuse,
+         "#{format_ir_loc(loc)}: GenServer.call/2 inside terminate/2 is not supported"}
+      )
+    end
+  end
+
   defp find_sync_loc({:effect, loc, :call, _args}, _metas), do: loc
 
   defp find_sync_loc({:local_call, loc, name, args}, metas) do
     case Map.get(metas, {name, length(args)}) do
-      %{sync?: true} -> loc
+      %{call_sync?: true} -> loc
       _ -> find_sync_loc_list(args, metas)
     end
   end
@@ -1723,9 +1965,14 @@ defmodule Muro.Beam.Lower do
     key = {name, length(args)}
 
     case Map.get(metas, key) do
-      %{sync?: true} ->
+      %{sync?: true} = meta ->
         if key in stack do
-          throw({:beam_sync_cycle, name, length(args), loc})
+          op_desc =
+            if meta.call_sync?,
+              do: "GenServer.call/2",
+              else: "process primitive (monitor/link/exit/process_flag/whereis)"
+
+          throw({:beam_sync_cycle, name, length(args), loc, op_desc})
         end
 
         helper = Map.fetch!(helpers, key)
@@ -1779,9 +2026,10 @@ defmodule Muro.Beam.Lower do
 
   defp any_extended?(roles, helpers) do
     Enum.any?(roles, fn {role, fn_ir, _def_name, _arity} ->
-      Enum.any?(fn_ir.clauses, fn clause ->
-        extended_tail?(clause.body, role, helpers, MapSet.new(), %{})
-      end)
+      role != :terminate and
+        Enum.any?(fn_ir.clauses, fn clause ->
+          extended_tail?(clause.body, role, helpers, MapSet.new(), %{})
+        end)
     end)
   end
 
@@ -1924,6 +2172,14 @@ defmodule Muro.Beam.Lower do
 
   defp lower_fx_real({:effect, loc, :call, _args}, _env, _ctr) do
     throw({:beam_refuse, "#{format_ir_loc(loc)}: GenServer.call/2 must suspend the callback"})
+  end
+
+  defp lower_fx_real({:effect, loc, kind, _args}, _env, _ctr)
+       when kind in @world_ops or kind == :exit1 do
+    throw(
+      {:beam_refuse,
+       "#{format_ir_loc(loc)}: #{effect_label(kind)} must run in a callback continuation"}
+    )
   end
 
   defp lower_fx_real({:effect, _loc, kind, args}, env, ctr) do
@@ -2187,6 +2443,22 @@ defmodule Muro.Beam.Lower do
           {:beam_refuse, "#{format_ir_loc(loc)}: GenServer.call/2 expects a target and a message"}
         )
     end
+  end
+
+  defp cps_sync({:effect, _loc, :exit1, [reason_expr]}, env, pending, ctr, _k) do
+    cps_expr(reason_expr, env, pending, ctr, fn rv, rf, ctr ->
+      idx = clause_idx()
+      {af, ctr} = fresh("afx", ctr)
+      args_tm = app2({:def, "b_mk_cons"}, {:var, rv}, {:def, "b_nil"})
+      op_tm = op_term(idx, {:var, af}, "exit1", args_tm, 0, {:def, "b_nil"})
+      {bind_step(idx, append_fx_term([rf]), af, op_tm), ctr}
+    end)
+  end
+
+  defp cps_sync({:effect, _loc, op, args}, env, pending, ctr, k) when op in @world_ops do
+    cps_list_vals(args, env, pending, ctr, fn vars, fxs, ctr ->
+      suspend_op(Atom.to_string(op), vars, fxs, ctr, k)
+    end)
   end
 
   defp cps_sync({:effect, _loc, kind, args}, env, pending, ctr, k) do
@@ -2502,6 +2774,36 @@ defmodule Muro.Beam.Lower do
     {bind_step(idx, append_fx_term(fx_names), af, suspend), ctr}
   end
 
+  defp suspend_op(op_name, arg_vars, fx_names, ctr, k) do
+    idx = clause_idx()
+    id = next_cont_id()
+    {reply_param, ctr} = fresh("reply", ctr)
+    {post, ctr} = fresh("post", ctr)
+    {cont_body, ctr} = k.(reply_param, post, ctr)
+    scoped = bind_step(idx, {:def, "b_nil"}, post, cont_body)
+
+    captured =
+      scoped
+      |> free_var_set()
+      |> MapSet.delete(reply_param)
+      |> Enum.sort()
+
+    locals_param = fresh_param("beam_locals", [reply_param | captured])
+    unpacked = unpack_locals(captured, locals_param, idx, scoped)
+
+    push_cont(%{
+      name: "beam_cont_#{id}",
+      mode: :run,
+      type: fun_type([reply_param, locals_param], @bstep_ty),
+      body: wrap_lams([reply_param, locals_param], unpacked)
+    })
+
+    {af, ctr} = fresh("afx", ctr)
+    args_tm = spine_terms(Enum.map(arg_vars, &{:var, &1}))
+    op_tm = op_term(idx, {:var, af}, op_name, args_tm, id, pack_locals(captured))
+    {bind_step(idx, append_fx_term(fx_names), af, op_tm), ctr}
+  end
+
   defp free_var_set(term), do: fv_set(term, MapSet.new())
 
   defp fv_set({:var, name}, bound) when is_binary(name) do
@@ -2631,17 +2933,6 @@ defmodule Muro.Beam.Lower do
     app2({:def, "b_fx_append"}, append_fx_term(names), extra)
   end
 
-  defp pid_term(name_tm) do
-    app1(
-      {:def, "b_mk_tuple"},
-      app2(
-        {:def, "b_mk_cons"},
-        atom_term(:muro_pid),
-        app2({:def, "b_mk_cons"}, name_tm, {:def, "b_nil"})
-      )
-    )
-  end
-
   defp fx_pair(val, fx), do: app2({:def, "b_fx_pair"}, val, fx)
 
   defp seq_fx(pair, var, body),
@@ -2651,6 +2942,10 @@ defmodule Muro.Beam.Lower do
 
   defp suspend_term(idx, fx, target, msg, cont_id, locals) do
     appn({:def, "b_suspend"}, [{:nat, idx}, fx, target, msg, {:nat, cont_id}, locals])
+  end
+
+  defp op_term(idx, fx, op_name, args_tm, cont_id, locals) do
+    appn({:def, "b_op"}, [{:nat, idx}, fx, {:slit, op_name}, args_tm, {:nat, cont_id}, locals])
   end
 
   defp bind_step(idx, val, var, body) do
@@ -2663,6 +2958,16 @@ defmodule Muro.Beam.Lower do
   defp effect_label(:cast), do: "GenServer.cast/2"
   defp effect_label(:send), do: "send"
   defp effect_label(:send_after), do: "send_after"
+  defp effect_label(:monitor), do: "monitor/2"
+  defp effect_label(:demonitor), do: "demonitor"
+  defp effect_label(:link), do: "link/1"
+  defp effect_label(:unlink), do: "unlink/1"
+  defp effect_label(:process_flag), do: "process_flag/2"
+  defp effect_label(:exit1), do: "exit/1"
+  defp effect_label(:exit2), do: "exit/2"
+  defp effect_label(:whereis), do: "whereis/1"
+  defp effect_label(:process_whereis), do: "Process.whereis/1"
+  defp effect_label(:is_process_alive), do: "is_process_alive/1"
   defp effect_label(other), do: to_string(other)
 
   defp format_ir_loc(%{file: file, line: line}), do: "#{file}:#{line}"
