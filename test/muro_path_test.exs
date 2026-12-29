@@ -2729,8 +2729,8 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} =
                check_src("""
-               def badTypeGrade : spec Π (A : (0, 0) Type) → Type :=
-                 λ (A : (0, 0) Type) → Quot A (λ (_ : Nat) → λ (_ : Nat) → Unit)
+               def badTypeGrade : spec Π (R : (0, 0) (Nat → Nat → Type)) → Type :=
+                 λ (R : (0, 0) (Nat → Nat → Type)) → Quot Nat R
                """)
 
       assert msg =~ "type grade 0 does not allow 1 uses"
