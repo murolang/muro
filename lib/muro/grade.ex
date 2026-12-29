@@ -352,11 +352,14 @@ defmodule Muro.Grade do
     end
   end
 
-  # The predecessor of a variable inherits that grade. Any other
-  # scrutinee is the affine interval, and its type grade is ω.
+  # The predecessor of a variable inherits that grade. Reusable and linear
+  # kernel binders inherit ω and 1. Any other scrutinee is the affine
+  # interval, and its type grade is ω.
   defp pred_grade(gamma, {:var, x}) do
     case Enum.at(gamma, x) do
       {:grade, _, _} = q -> q
+      :reuse -> {:grade, :w, :w}
+      :linear -> {:grade, 1, :w}
       _ -> {:grade, {:iv, 0, 1}, :w}
     end
   end
@@ -372,7 +375,7 @@ defmodule Muro.Grade do
   defp under_kan(:spec, _gamma, _a), do: {:ok, %{}}
 
   defp under_kan(mode, gamma, a) when mode in [:run, :evidence, :kan] do
-    with {:ok, uses} <- walk_kan(gamma, a) do
+    with {:ok, uses} <- walk_kan([:absent | gamma], a) do
       pop_n(uses, 1)
     end
   end
