@@ -19,9 +19,16 @@
 --       return [-3.0 + 6.0 * s / 7]
 --
 -- All four comparisons are strict (< 0); exact ties at 0 yield bit 0.
--- In Q11 biased U32 arithmetic (S = 2048, BIAS = 1048576), policyU32 and
--- batchPolicy implement this exact 3-bit policy without approximation on the
--- Q11 lattice (formally proved in policy-biased-exact and batch-policy-agrees-exact).
+-- In Q11 biased arithmetic (S = 2048, BIAS = 1048576), policy-biased-exact
+-- formally proves that policyExact on SInt equals the biased Nat (sVal /
+-- ltNatBool) formulas mirrored by policyU32 on |x| <= 65536, |th| <= 32768,
+-- |xd| <= 262144, |thd| <= 65536 (covering all of ValidExactState and
+-- step-next-in-envelope), policy-sums-no-overflow-u32 (in
+-- rl_inverted_pendulum.muro) proves via wlink that all 14 U32 arithmetic
+-- operations (including all 3 subi ops) in policyU32 fit without overflow or
+-- underflow on |x| <= 131072, |th| <= 65536, |xd| <= 524288, |thd| <= 131072,
+-- and batch-policy-agrees-exact proves lane-by-lane equality between GPU
+-- batchPolicy and policyU32 at U32.
 --
 -- Quantization boundary relative to real-valued inputs rounded to nearest Q11
 -- (per-coordinate error <= 1/4096):
@@ -36,18 +43,22 @@
 --   1. Exact policy characterization and tie-breaking (policy-origin-act0,
 --      bit0-tie-zero, bit1a-tie-zero, bit1b-tie-zero, bit2-tie-zero,
 --      bit0-biased-exact, bit1a-biased-exact, bit1b-biased-exact,
---      bit2-biased-exact, policy-biased-exact across all of ValidExactState,
---      and batch-policy-agrees-exact linking GPU batchPolicy to policyU32).
+--      bit2-biased-exact, policy-biased-exact linking policyExact to the biased
+--      Nat/sVal formulas on |x| <= 65536, |th| <= 32768, |xd| <= 262144,
+--      |thd| <= 65536, and batch-policy-agrees-exact linking GPU batchPolicy
+--      to policyU32 at U32).
 --   2. Symbolic infinite-horizon zero-drift 4D invariant ZeroDriftOrbit4D
 --      (50,904 concrete Q11 4D start states: Phase A x in [-502, 709], th = -1,
 --      xd in [736, 756], thd = -1760; Phase B x in [-502, 709], th = 0,
 --      xd in [-741, -721], thd = +1758; step = 0, done = 0): formally proved
 --      symbolically to follow an exact zero-drift period-2 orbit (act1, act6)
 --      staying within |th| <= 1/2048 (~= 0.00049 rad) and |x| <= 709/2048
---      (~= 0.346 m) forever on kinematics (zero-drift-phaseA-step,
---      zero-drift-phaseB-step, zero-drift-step2-A, zero-drift-step2-B,
---      zero-drift-cycle-A, zero-drift-cycle-B, zero-drift-never-falls,
---      zero-drift-survives-1000).
+--      (~= 0.346 m) forever on kinematics across both Phase A and Phase B
+--      (zero-drift-phaseA-step, zero-drift-phaseB-step, zero-drift-step2-A,
+--      zero-drift-step2-B, zero-drift-cycle-A, zero-drift-cycle-B,
+--      zero-drift-never-falls-phaseA, zero-drift-never-falls-phaseB,
+--      zero-drift-never-falls covering all 50,904 states of ZeroDriftOrbit4D,
+--      and zero-drift-survives-1000).
 --   3. Symbolic 1000-step 4D invariant OrbitRegion4D (56,600 concrete Q11 4D
 --      start states: ZeroDriftOrbit4D plus the +1-drift band x in [-502, 209],
 --      th = -1, xd in [757, 760], thd = -1760 and its Phase B x in [-502, 209],
@@ -62,7 +73,10 @@
 --      concrete-orbit-v5-dominates-all, concrete-orbit-v5-dominates-sum).
 --   4. Direct checked 1000-step U32 rollouts on stepStateU32 from the origin
 --      (0,0,0,0) and four extreme Gymnasium [-0.01, 0.01]^4 reset corners
---      (B = 20/2048 = 0.009766) (u32-origin-survives-999, u32-origin-1000-done,
+--      (B = 20/2048 = 0.009766), certifying done = 0 at step 999, done = 1 and
+--      physFailedU32 = 0 (upright) at step 1000, and U32 done persistence
+--      (stepPolicyU32-done-persists, rolloutU32N-done-persists,
+--      u32-done-zero-prefix, u32-origin-survives-999, u32-origin-1000-done,
 --      u32-corner-pppp-survives-999, u32-corner-mmmm-survives-999,
 --      u32-corner-pmpm-survives-999, u32-corner-mpmp-survives-999).
 --   5. Finite 4D abstraction AbsState (3 x 3 x 8 x 2 = 144 abstract states)
@@ -92,10 +106,19 @@
 --     is not proved (the 3-bit bang-bang switching controller exhibits large
 --     non-convex velocity excursions during transient capture from rest before
 --     entering its steady-state oscillation).
+--   - Symbolic wrapping-U32-to-ExactState equivalence for policyU32 and
+--     stepStateU32 relies on rl_inverted_pendulum.muro's checked wlink
+--     no-overflow/no-underflow proofs plus policy-biased-exact, closed refl
+--     checks, and CPU/GPU parity tests, because WGSL executes wrapping
+--     addi/subi/muli/shli/shri.
 --   - The abstract transition absMove is a sound survival abstraction on
 --     OrbitRegion4D, not an exact bisimulation of every concrete state: outside
 --     the orbit core (qDanger), absMove transitions pessimistically to qFail
---     even when concrete trajectories recover.
+--     even when concrete trajectories recover; inside qSafe, non-Synthex
+--     actions transition to qDanger -> qFail by construction; and absMove has
+--     no horizon-1000 cap (concrete optimality in Section 4 is proved
+--     independently on concrete stepExact without relying on absMove, and
+--     Section 7 restricts concrete-to-abstract reward matching to t < 1000).
 --   - The 1000/1000 score reported at https://synthex.fit/showcase is an
 --     empirical float64 MuJoCo / Gymnasium InvertedPendulum-v5 result, not a
 --     formally proved theorem about continuous physics or MuJoCo.
@@ -201,6 +224,55 @@ def rolloutU32_1000-unfold : evidence Π (+s : U32State) →
     {rolloutU32_1000 s ≡ stepPolicyU32 (rolloutU32_999 s) : U32State} :=
   λ (+s : U32State) → refl
 
+-- U32 done persistence: once u32Done s = 1, every subsequent stepPolicyU32 and
+-- rolloutU32N keeps u32Done = 1, so u32Done = 0 at step t + r rules out
+-- u32Done = 1 at every earlier step t.
+def stepPolicyU32-done-persists : evidence
+    Π (+s : U32State) → Π (_ : {u32Done s ≡ toU32 1 : U32}) →
+    {u32Done (stepPolicyU32 s) ≡ toU32 1 : U32} :=
+  λ (+s : U32State) →
+    match s motive (λ (st0 : U32State) → Π (_ : {u32Done st0 ≡ toU32 1 : U32}) →
+      {u32Done (stepPolicyU32 st0) ≡ toU32 1 : U32})
+      | u32State x th xd thd st dn => λ (hd : {dn ≡ toU32 1 : U32}) →
+          rewrite hd motive (λ z → {u32Done (stepPolicyU32 (u32State x th xd thd st z)) ≡ toU32 1 : U32}) in
+          refl
+
+def rolloutU32N-done-persists : evidence
+    Π (k : Nat) → Π (+s : U32State) → Π (_ : {u32Done s ≡ toU32 1 : U32}) →
+    {u32Done (rolloutU32N k s) ≡ toU32 1 : U32} :=
+  λ (k : Nat) →
+    match k motive (λ (n : Nat) → Π (+s : U32State) → Π (_ : {u32Done s ≡ toU32 1 : U32}) →
+      {u32Done (rolloutU32N n s) ≡ toU32 1 : U32})
+      | 0 => λ (+s : U32State) → λ (hd : {u32Done s ≡ toU32 1 : U32}) → hd
+      | suc k1 => λ (+s : U32State) → λ (hd : {u32Done s ≡ toU32 1 : U32}) →
+          rolloutU32N-done-persists k1 (stepPolicyU32 s) (stepPolicyU32-done-persists s hd)
+
+def rolloutU32N-add : evidence
+    Π (a : Nat) → Π (+b : Nat) → Π (+s : U32State) →
+    {rolloutU32N (plus a b) s ≡ rolloutU32N b (rolloutU32N a s) : U32State} :=
+  λ (a : Nat) →
+    match a motive (λ (n : Nat) → Π (+b : Nat) → Π (+s : U32State) →
+      {rolloutU32N (plus n b) s ≡ rolloutU32N b (rolloutU32N n s) : U32State})
+      | 0 => λ (+b : Nat) → λ (+s : U32State) → refl
+      | suc a1 => λ (+b : Nat) → λ (+s : U32State) →
+          rolloutU32N-add a1 b (stepPolicyU32 s)
+
+def u32-done-zero-prefix : evidence
+    Π (t : Nat) → Π (+r : Nat) → Π (+s : U32State) →
+    Π (_ : {u32Done (rolloutU32N (plus t r) s) ≡ toU32 0 : U32}) →
+    Π (_ : {u32Done (rolloutU32N t s) ≡ toU32 1 : U32}) → Empty :=
+  λ (t : Nat) → λ (+r : Nat) → λ (+s : U32State) →
+  λ (h0 : {u32Done (rolloutU32N (plus t r) s) ≡ toU32 0 : U32}) →
+  λ (h1 : {u32Done (rolloutU32N t s) ≡ toU32 1 : U32}) →
+    suc-not-zero 0
+      (cong U32 Nat (λ (w : U32) → toNat w) (toU32 1) (toU32 0)
+        (eq-trans U32 (toU32 1) (u32Done (rolloutU32N r (rolloutU32N t s))) (toU32 0)
+          (sym U32 (u32Done (rolloutU32N r (rolloutU32N t s))) (toU32 1)
+            (rolloutU32N-done-persists r (rolloutU32N t s) h1))
+          (rewrite (sym U32State (rolloutU32N (plus t r) s) (rolloutU32N r (rolloutU32N t s))
+                      (rolloutU32N-add t r s))
+             motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in h0)))
+
 def u32-origin-b0 : evidence {rolloutU32_200 initU32State ≡ u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0) : U32State} :=
   rolloutU32_200-step initU32State (u32State (toU32 1048588) (toU32 1048757) (toU32 1049143) (toU32 1047497) (toU32 50) (toU32 0)) (u32State (toU32 1048631) (toU32 1048536) (toU32 1048760) (toU32 1046797) (toU32 100) (toU32 0)) (u32State (toU32 1048631) (toU32 1048373) (toU32 1049071) (toU32 1048211) (toU32 150) (toU32 0)) (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) refl refl refl refl
 
@@ -229,11 +301,14 @@ def u32-origin-survives-999 : evidence
 
 def u32-origin-1000-done : evidence
   {u32Done (rolloutU32_1000 initU32State) ≡ toU32 1 : U32} ×
-  {u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} :=
+  ({u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} ×
+   {(match (rolloutU32_1000 initU32State) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) :=
   (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
    rewrite u32-origin-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
-   rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl)
+   (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
+    rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl,
+    rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {(match zs motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in
+    rewrite u32-origin-state999 motive (λ zs → {(match (stepPolicyU32 zs) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in refl))
 
 -- ---------------------------------------------------------------------------
 -- 1. Arithmetic Helpers and Biased Signed-Value Embedding (sVal)
@@ -2056,8 +2131,10 @@ def bit2-biased-exact : evidence
               (le-const-u32 (toU32 262144) (toU32 524288) (toU32 262144) refl))
             (le-trans (sMag thd) 65536 524288 hthd2 (le-const-u32 (toU32 65536) (toU32 524288) (toU32 458752) refl)))))
 
--- Combined exactness theorem linking the runnable biased-U32 Synthex 3-bit policy
--- comparisons to the exact SInt Synthex 3-bit policy on all ValidExactState states.
+-- Combined exactness theorem equating the exact SInt Synthex 3-bit policy
+-- (policyExact) to the biased Nat (sVal / ltNatBool) comparisons mirrored by
+-- policyU32 on |x| <= 65536, |th| <= 32768, |xd| <= 262144, |thd| <= 65536
+-- (covering all of ValidExactState and step-next-in-envelope).
 def policy-biased-exact : evidence
     Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
     Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) →
@@ -4592,10 +4669,13 @@ def u32-pppp-state999 : evidence {rolloutU32_999 gymCornerPPPP ≡ u32State (toU
 
 def u32-corner-pppp-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerPPPP) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerPPPP) ≡ toU32 1 : U32} :=
+  ({u32Done (rolloutU32_1000 gymCornerPPPP) ≡ toU32 1 : U32} ×
+   {(match (rolloutU32_1000 gymCornerPPPP) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) :=
   (rewrite u32-pppp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-pppp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
+   (rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+    rewrite u32-pppp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+    rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {(match zs motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in
+    rewrite u32-pppp-state999 motive (λ zs → {(match (stepPolicyU32 zs) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in refl))
 
 -- Full closed-loop ExactState step under the Synthex 3-bit policy.
 def rolloutExactPolicy : run Π (k : Nat) → Π (+s : ExactState) → ExactState :=
@@ -5079,7 +5159,7 @@ def zero-drift-kin-cycle-A : evidence
                             ≡ kinState x (sInt sneg 1) (sInt spos m) (sInt sneg 1760) : KinState}) in
           refl
 
-def zero-drift-never-falls : evidence
+def zero-drift-never-falls-phaseA : evidence
     Π (t : Nat) → Π (+x : SInt) → Π (+m : Nat) →
     Π (_ : CanonicalS x) → Π (_ : Le (sMag x) 709) →
     Π (_ : Le 1048074 (sVal x)) → Π (_ : Le (sVal x) 1049285) →
@@ -5125,6 +5205,47 @@ def zero-drift-never-falls : evidence
                      (le-trans m 756 760 hhi2b (le-const-u32 (toU32 756) (toU32 760) (toU32 4) refl)))
             motive (λ k → Le (sMag (ksX k)) 709 × Le (sMag (ksTh k)) 1) in
           (hx3b, tt)
+
+def zero-drift-never-falls-phaseB : evidence
+    Π (t : Nat) → Π (+x : SInt) → Π (+k : Nat) →
+    Π (_ : CanonicalS x) → Π (_ : Le (sMag x) 709) →
+    Π (_ : Le 1048074 (sVal x)) → Π (_ : Le (sVal x) 1049285) →
+    Π (_ : Le 721 k) → Π (_ : Le k 741) →
+    Le (sMag (ksX (rolloutKinPolicy t (kinState x sZero (sInt sneg k) (sInt spos 1758))))) 709 ×
+    Le (sMag (ksTh (rolloutKinPolicy t (kinState x sZero (sInt sneg k) (sInt spos 1758))))) 1 :=
+  λ (t : Nat) → λ (+x : SInt) → λ (+k : Nat) →
+  λ (hcx : CanonicalS x) → λ (hx : Le (sMag x) 709) →
+  λ (hxlo : Le 1048074 (sVal x)) → λ (hxhi : Le (sVal x) 1049285) →
+  λ (hlo : Le 721 k) → λ (hhi : Le k 741) →
+    match t motive (λ (t0 : Nat) →
+      Le (sMag (ksX (rolloutKinPolicy t0 (kinState x sZero (sInt sneg k) (sInt spos 1758))))) 709 ×
+      Le (sMag (ksTh (rolloutKinPolicy t0 (kinState x sZero (sInt sneg k) (sInt spos 1758))))) 1)
+      | 0 => (hx, tt)
+      | suc t1 =>
+          let (hcx1, hcx2) = canonicalS-copy x hcx in
+          let (hx1, hx2) = le-copy (sMag x) 709 hx in
+          let (hx2a, hx2b) = le-copy (sMag x) 709 hx2 in
+          let (hxlo1, hxlo2) = le-copy 1048074 (sVal x) hxlo in
+          let (hxhi1, hxhi2) = le-copy (sVal x) 1049285 hxhi in
+          let (hlo1, hlo2) = le-copy 721 k hlo in
+          let (hlo2a, hlo2b) = le-copy 721 k hlo2 in
+          let (hhi1, hhi2) = le-copy k 741 hhi in
+          let (hhi2a, hhi2b) = le-copy k 741 hhi2 in
+          rewrite (stepKinPolicy-unfold x sZero (sInt sneg k) (sInt spos 1758))
+            motive (λ ks → Le (sMag (ksX (rolloutKinPolicy t1 ks))) 709 ×
+                           Le (sMag (ksTh (rolloutKinPolicy t1 ks))) 1) in
+          rewrite (orbit-phaseB-policy x k hx1 hxlo1 hxhi1
+                     (le-trans 717 721 k (le-const-u32 (toU32 717) (toU32 721) (toU32 4) refl) hlo1) hhi1)
+            motive (λ a1 → Le (sMag (ksX (rolloutKinPolicy t1 (twoSubstepsExact (kinState x sZero (sInt sneg k) (sInt spos 1758)) (actionForceExact a1))))) 709 ×
+                           Le (sMag (ksTh (rolloutKinPolicy t1 (twoSubstepsExact (kinState x sZero (sInt sneg k) (sInt spos 1758)) (actionForceExact a1))))) 1) in
+          rewrite (orbit-phaseB-zero-kin x k hcx1 hx2a hlo2a hhi2a)
+            motive (λ ks → Le (sMag (ksX (rolloutKinPolicy t1 ks))) 709 ×
+                           Le (sMag (ksTh (rolloutKinPolicy t1 ks))) 1) in
+          zero-drift-never-falls-phaseA t1 x (minus 1477 k) hcx2 hx2b hxlo2 hxhi2
+            (rewrite (sym Nat (minus 1477 741) 736 (minus-const-u32 (toU32 1477) (toU32 741) (toU32 736) refl))
+               motive (λ z → Le z (minus 1477 k)) in minus-antitone-right 1477 k 741 hhi2b)
+            (rewrite (sym Nat (minus 1477 721) 756 (minus-const-u32 (toU32 1477) (toU32 721) (toU32 756) refl))
+               motive (λ z → Le (minus 1477 k) z) in minus-antitone-right 1477 721 k hlo2b)
 
 -- ZeroDriftOrbit4D (50,904 states) and OrbitRegion4D (56,600 states) specifications.
 def OrbitSafeState : spec Π (s : ExactState) → Type :=
@@ -5200,6 +5321,51 @@ def sInt-eta : evidence Π (+v : SInt) → {v ≡ sInt (sSign v) (sMag v) : SInt
   λ (+v : SInt) →
     match v motive (λ (x : SInt) → {x ≡ sInt (sSign x) (sMag x) : SInt})
       | sInt _ _ => refl
+
+-- Infinite-horizon kinematics survival across ALL 50,904 states of ZeroDriftOrbit4D
+-- (both Phase A and Phase B): for every t : Nat, |x(t)| <= 709/2048 and |th(t)| <= 1/2048.
+def zero-drift-never-falls : evidence
+    Π (t : Nat) → Π (+s : ExactState) → Π (_ : ZeroDriftOrbit4D s) →
+    Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) (esTh s) (esXd s) (esThd s))))) 709 ×
+    Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) (esTh s) (esXd s) (esThd s))))) 1 :=
+  λ (t : Nat) → λ (+s : ExactState) → λ (hz : ZeroDriftOrbit4D s) →
+    match hz motive (λ _ →
+      Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) (esTh s) (esXd s) (esThd s))))) 709 ×
+      Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) (esTh s) (esXd s) (esThd s))))) 1)
+      | inl hA =>
+          let (hcx, r1) = hA in let (hx, r2) = r1 in let (hxlo, r3) = r2 in let (hxhi, r4) = r3 in
+          let (hthEq, r5) = r4 in let (hxdSgn, r6) = r5 in let (hmlo, r7) = r6 in let (hmhi, r8) = r7 in
+          let (hthdEq, _) = r8 in
+          rewrite hthEq motive (λ zth →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) zth (esXd s) (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) zth (esXd s) (esThd s))))) 1) in
+          rewrite (sInt-eta (esXd s)) motive (λ zxd →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) zxd (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) zxd (esThd s))))) 1) in
+          rewrite hxdSgn motive (λ zsg →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) (sInt zsg (sMag (esXd s))) (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) (sInt zsg (sMag (esXd s))) (esThd s))))) 1) in
+          rewrite hthdEq motive (λ zthd →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) (sInt spos (sMag (esXd s))) zthd)))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) (sInt sneg 1) (sInt spos (sMag (esXd s))) zthd)))) 1) in
+          zero-drift-never-falls-phaseA t (esX s) (sMag (esXd s)) hcx hx hxlo hxhi hmlo hmhi
+      | inr hB =>
+          let (hcx, r1) = hB in let (hx, r2) = r1 in let (hxlo, r3) = r2 in let (hxhi, r4) = r3 in
+          let (hthEq, r5) = r4 in let (hxdSgn, r6) = r5 in let (hklo, r7) = r6 in let (hkhi, r8) = r7 in
+          let (hthdEq, _) = r8 in
+          rewrite hthEq motive (λ zth →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) zth (esXd s) (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) zth (esXd s) (esThd s))))) 1) in
+          rewrite (sInt-eta (esXd s)) motive (λ zxd →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) sZero zxd (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) sZero zxd (esThd s))))) 1) in
+          rewrite hxdSgn motive (λ zsg →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) sZero (sInt zsg (sMag (esXd s))) (esThd s))))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) sZero (sInt zsg (sMag (esXd s))) (esThd s))))) 1) in
+          rewrite hthdEq motive (λ zthd →
+            Le (sMag (ksX (rolloutKinPolicy t (kinState (esX s) sZero (sInt sneg (sMag (esXd s))) zthd)))) 709 ×
+            Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX s) sZero (sInt sneg (sMag (esXd s))) zthd)))) 1) in
+          zero-drift-never-falls-phaseB t (esX s) (sMag (esXd s)) hcx hx hxlo hxhi hklo hkhi
 
 -- k-cycle exact state lemmas for ZeroDriftOrbit4D (Phase A and Phase B).
 def zero-drift-cycle-A : evidence
@@ -5849,10 +6015,13 @@ def u32-mmmm-state999 : evidence {rolloutU32_999 gymCornerMMMM ≡ u32State (toU
 
 def u32-corner-mmmm-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerMMMM) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerMMMM) ≡ toU32 1 : U32} :=
+  ({u32Done (rolloutU32_1000 gymCornerMMMM) ≡ toU32 1 : U32} ×
+   {(match (rolloutU32_1000 gymCornerMMMM) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) :=
   (rewrite u32-mmmm-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerMMMM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-mmmm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
+   (rewrite (rolloutU32_1000-unfold gymCornerMMMM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+    rewrite u32-mmmm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+    rewrite (rolloutU32_1000-unfold gymCornerMMMM) motive (λ zs → {(match zs motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in
+    rewrite u32-mmmm-state999 motive (λ zs → {(match (stepPolicyU32 zs) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in refl))
 
 
 -- ---------------------------------------------------------------------------
@@ -6521,10 +6690,13 @@ def u32-pmpm-state999 : evidence {rolloutU32_999 gymCornerPMPM ≡ u32State (toU
 
 def u32-corner-pmpm-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerPMPM) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerPMPM) ≡ toU32 1 : U32} :=
+  ({u32Done (rolloutU32_1000 gymCornerPMPM) ≡ toU32 1 : U32} ×
+   {(match (rolloutU32_1000 gymCornerPMPM) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) :=
   (rewrite u32-pmpm-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-pmpm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
+   (rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+    rewrite u32-pmpm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+    rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {(match zs motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in
+    rewrite u32-pmpm-state999 motive (λ zs → {(match (stepPolicyU32 zs) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in refl))
 
 -- ---------------------------------------------------------------------------
 -- 5. Finite 144-State 4D Abstraction (CSH-RL:
@@ -8799,7 +8971,10 @@ def u32-mpmp-state999 : evidence {rolloutU32_999 gymCornerMPMP ≡ u32State (toU
 
 def u32-corner-mpmp-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerMPMP) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerMPMP) ≡ toU32 1 : U32} :=
+  ({u32Done (rolloutU32_1000 gymCornerMPMP) ≡ toU32 1 : U32} ×
+   {(match (rolloutU32_1000 gymCornerMPMP) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) :=
   (rewrite u32-mpmp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerMPMP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-mpmp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
+   (rewrite (rolloutU32_1000-unfold gymCornerMPMP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+    rewrite u32-mpmp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+    rewrite (rolloutU32_1000-unfold gymCornerMPMP) motive (λ zs → {(match zs motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in
+    rewrite u32-mpmp-state999 motive (λ zs → {(match (stepPolicyU32 zs) motive (λ _ → U32) | u32State _ th _ _ _ _ => physFailedU32 th) ≡ toU32 0 : U32}) in refl))

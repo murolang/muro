@@ -61,11 +61,14 @@
 --      - Perturbed 2-substep bound (step-err-perturbed) and same-state 1-step
 --        corollary (step-err-same-state: |dx| <= 1271e-6, |dth| <= 1409e-6,
 --        |dxd| <= 4144e-6, |dthd| <= 11535e-6), plus interior no-rail-hit
---        helper (no-rail-hit-of-interior for |xQ| <= 1800/2048).
+--        helpers (no-rail-hit-of-interior for 1 substep on |xQ| <= 1800/2048,
+--        and no-rail-hit-step-of-interior for a full 2-substep step on
+--        |xQ| <= 1638/2048 when both substep states lie in OpBoxQ11).
 --      - Closed-loop computable t-step error recurrence outside the 4-hyperplane
 --        deadzone (errSubstepIP, errStepIP, errAfter, multistep-tracking-step,
 --        multistep-tracking-err), plus the summary GPU lane link
---        (batch-ip-reals-link).
+--        (batch-ip-reals-link linking batchPolicyF32 to policyF32, batchPolicy
+--        to policyU32, and batchClosedLoopStep to stepStateU32 with policyU32).
 --
 -- Scope and what is NOT formally proved (explicit):
 --   - Muro's kernel leaves F32 scalar operations uninterpreted and forbids F32
@@ -73,13 +76,20 @@
 --     as a rational hypothesis beside the erased F32 (matching real_proj.muro),
 --     while Q11 arithmetic errors are formally proved unconditionally on
 --     SInt/ExactState.
+--   - Symbolic wrapping-U32-to-ExactState equivalence for policyU32 and
+--     stepStateU32 relies on rl_inverted_pendulum.muro's checked wlink
+--     no-overflow/no-underflow proofs plus policy-biased-exact, closed refl
+--     checks, and CPU/GPU parity tests, because WGSL executes wrapping
+--     addi/subi/muli/shli/shri.
 --   - The Real dynamics modeled here are the 2-substep Taylor2 discrete-time
 --     equations with compact rational MuJoCo capsule parameters (within 4e-6
 --     of the exact pi-derived inertia ratios), not continuous-time ODE flow,
 --     MuJoCo's RK4 solver, or MuJoCo's internal solver/contact iterations.
 --   - Substep and step tracking bounds assume the cart does not hit the rigid
---     [-1, 1] slider rail stop during the step (discharged automatically on
---     interior states |xQ| <= 1800/2048 by no-rail-hit-of-interior).
+--     [-1, 1] slider rail stop during the substep(s): no-rail-hit-of-interior
+--     discharges a single substep on interior states |xQ| <= 1800/2048 (under
+--     OpBoxQ11), and no-rail-hit-step-of-interior discharges a full 2-substep
+--     step on |xQ| <= 1638/2048 (when both substep states lie in OpBoxQ11).
 --   - Tight point-to-point tracking over all 1000 steps is NOT formally proved:
 --     InvertedPendulum is open-loop unstable with a 4-hyperplane discontinuous
 --     3-bit switching surface, so open-loop Lipschitz bounds grow across steps
@@ -6563,7 +6573,8 @@ def deadzone-b2-disagree : evidence
   ((tt, tt), (inr (inr (inr (tt, tt))), (refl, (refl, act0-ne-act4))))
 
 -- Deadzone witness 4 (tie agreement): at the exact origin (0, 0, 0, 0), all 4
--- hyperplanes are 0 (strictly inside every deadzone), and both policies choose act0.
+-- hyperplanes are 0 (strictly inside every deadzone), and both policies agree
+-- (policy-origin-act0 and policyReal-origin-act0 prove both equal act0).
 def deadzone-agree-origin : evidence
     AbsLeQR (l0R qrZero qrZero qrZero) (qrPos 8 4095) ×
     (AbsLeQR (l1aR qrZero qrZero qrZero) (qrPos 9 4095) ×
@@ -7382,7 +7393,7 @@ def invRatio-q11-err : evidence
           hcd1z tt tt tt tt))
       tt tt tt tt
 
--- Helper: Q11 signed multiply on sinExactSInt (unifies centrifugalExact and g*sin).
+-- Helper: Q11 signed multiply on sinExactSInt (unifies cent16Exact and g*sin).
 def sIntToQR-mkS-sin-mul-err : evidence
     Π (+th : SInt) → Π (+pm : Nat) →
     DistLeQR (sIntToQR (mkS (sSign th) (div2048 (times pm (sinMagExact (sMag th))))))
@@ -7637,7 +7648,10 @@ def opbox-midThd-bound : evidence
         tt)
 
 -- Rail-clamp elimination when |nxQ| <= X_LIM_N (2048), plus automatic interior
--- discharge whenever |xQ| <= 1800/2048 (~= 0.879 m) on the operating box.
+-- discharge: 1 substep on |xQ| <= 1800/2048 (~= 0.879 m) by
+-- no-rail-hit-of-interior, and a full 2-substep step on |xQ| <= 1638/2048
+-- (~= 0.800 m) when both substep states lie in OpBoxQ11 by
+-- no-rail-hit-step-of-interior.
 def railHit-of-le : evidence
     Π (+nx : SInt) → Π (_ : Le (sMag nx) X_LIM_N) → {railHitExact nx ≡ railNone : RailHit} :=
   λ (+nx : SInt) → λ (h : Le (sMag nx) X_LIM_N) →
@@ -7654,14 +7668,14 @@ def substepNxQ : run Π (+k : KinState) → Π (+u : SInt) → SInt :=
       | kinState x th xd thd =>
           addS x (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))
 
-def no-rail-hit-of-interior : evidence
+def substepNxQ-step-bound : evidence
     Π (+k : KinState) → Π (+u : SInt) →
-    Π (_ : Le (sMag (ksX k)) 1800) → Π (_ : OpBoxQ11 k) →
-    Le (sMag (substepNxQ k u)) X_LIM_N :=
+    Π (_ : OpBoxQ11 k) →
+    Le (sMag (substepNxQ k u)) (plus (sMag (ksX k)) 205) :=
   λ (+k : KinState) → λ (+u : SInt) →
-    match k motive (λ (k0 : KinState) → Π (_ : Le (sMag (ksX k0)) 1800) → Π (_ : OpBoxQ11 k0) →
-      Le (sMag (substepNxQ k0 u)) X_LIM_N)
-      | kinState x th xd thd => λ (hx : Le (sMag x) 1800) → λ (hb : OpBoxQ11 (kinState x th xd thd)) →
+    match k motive (λ (k0 : KinState) → Π (_ : OpBoxQ11 k0) →
+      Le (sMag (substepNxQ k0 u)) (plus (sMag (ksX k0)) 205))
+      | kinState x th xd thd => λ (hb : OpBoxQ11 (kinState x th xd thd)) →
           let (hmTh, hb1) = hb in
           let (hmXd, hmThd) = hb1 in
           let (hmTh1, hmTh2) = le-copy (sMag th) 409 hmTh in
@@ -7674,20 +7688,67 @@ def no-rail-hit-of-interior : evidence
                  (opbox-rth-bound th thd hmTh2 hmThd2)), tt) in
           le-trans (sMag (addS x (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))))
             (plus (sMag x) (sMag (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))))
-            X_LIM_N
+            (plus (sMag x) 205)
             (sMag-addS-le x (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))))
-            (le-trans
-              (plus (sMag x) (sMag (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))))
-              (plus 1800 205) X_LIM_N
-              (plus-mono (sMag x) 1800
-                (sMag (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))) 205
-                hx
-                (rewrite (sMag-mulPosS (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))) TAU_N)
-                   motive (λ z → Le z 205) in
-                 scaled-mul-ub (sMag (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))) TAU_N
-                   (toU32 10240) (toU32 41) (toU32 419840) (toU32 205) (toU32 421888) (toU32 2047)
-                   hmid tt refl refl refl refl refl))
-              tt)
+            (plus-mono-right
+              (sMag (mulTauExact (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))))) 205
+              (sMag x)
+              (rewrite (sMag-mulPosS (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd))))) TAU_N)
+                 motive (λ z → Le z 205) in
+               scaled-mul-ub (sMag (addS xd (halfS (mulTauExact (xAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))) TAU_N
+                 (toU32 10240) (toU32 41) (toU32 419840) (toU32 205) (toU32 421888) (toU32 2047)
+                 hmid tt refl refl refl refl refl))
+
+def no-rail-hit-of-interior : evidence
+    Π (+k : KinState) → Π (+u : SInt) →
+    Π (_ : Le (sMag (ksX k)) 1800) → Π (_ : OpBoxQ11 k) →
+    Le (sMag (substepNxQ k u)) X_LIM_N :=
+  λ (+k : KinState) → λ (+u : SInt) → λ (hx : Le (sMag (ksX k)) 1800) → λ (hb : OpBoxQ11 k) →
+    le-trans (sMag (substepNxQ k u)) (plus (sMag (ksX k)) 205) X_LIM_N
+      (substepNxQ-step-bound k u hb)
+      (le-trans (plus (sMag (ksX k)) 205) 2005 X_LIM_N
+        (sum-ub (sMag (ksX k)) 205 (toU32 1800) (toU32 205) (toU32 2005) hx (le-refl 205) refl)
+        (le-const-u32 (toU32 2005) (toU32 2048) (toU32 43) refl))
+
+def ksX-substep-no-rail : evidence
+    Π (+k : KinState) → Π (+u : SInt) →
+    Π (_ : Le (sMag (substepNxQ k u)) X_LIM_N) →
+    {ksX (substepWithForceExact k u) ≡ substepNxQ k u : SInt} :=
+  λ (+k : KinState) → λ (+u : SInt) →
+    match k motive (λ (k0 : KinState) → Π (_ : Le (sMag (substepNxQ k0 u)) X_LIM_N) →
+      {ksX (substepWithForceExact k0 u) ≡ substepNxQ k0 u : SInt})
+      | kinState x th xd thd => λ (hnr : Le (sMag (substepNxQ (kinState x th xd thd) u)) X_LIM_N) →
+          rewrite (railHit-of-le (substepNxQ (kinState x th xd thd) u) hnr)
+            motive (λ h → {clampRailXExact h (substepNxQ (kinState x th xd thd) u)
+                           ≡ substepNxQ (kinState x th xd thd) u : SInt}) in
+          refl
+
+def no-rail-hit-step-of-interior : evidence
+    Π (+k : KinState) → Π (+u : SInt) →
+    Π (_ : Le (sMag (ksX k)) 1638) →
+    Π (_ : OpBoxQ11 k) →
+    Π (_ : OpBoxQ11 (substepWithForceExact k u)) →
+    Le (sMag (substepNxQ k u)) X_LIM_N ×
+    Le (sMag (substepNxQ (substepWithForceExact k u) u)) X_LIM_N :=
+  λ (+k : KinState) → λ (+u : SInt) →
+  λ (hx : Le (sMag (ksX k)) 1638) →
+  λ (hb1 : OpBoxQ11 k) → λ (hb2 : OpBoxQ11 (substepWithForceExact k u)) →
+    let (h1843a, h1843b) =
+      le-copy (sMag (substepNxQ k u)) 1843
+        (le-trans (sMag (substepNxQ k u)) (plus (sMag (ksX k)) 205) 1843
+          (substepNxQ-step-bound k u hb1)
+          (sum-ub (sMag (ksX k)) 205 (toU32 1638) (toU32 205) (toU32 1843) hx (le-refl 205) refl)) in
+    let (hnr1a, hnr1b) =
+      le-copy (sMag (substepNxQ k u)) X_LIM_N
+        (le-trans (sMag (substepNxQ k u)) 1843 X_LIM_N h1843a
+          (le-const-u32 (toU32 1843) (toU32 2048) (toU32 205) refl)) in
+    (hnr1a,
+     le-trans (sMag (substepNxQ (substepWithForceExact k u) u))
+       (plus (sMag (ksX (substepWithForceExact k u))) 205) X_LIM_N
+       (substepNxQ-step-bound (substepWithForceExact k u) u hb2)
+       (sum-ub (sMag (ksX (substepWithForceExact k u))) 205 (toU32 1843) (toU32 205) (toU32 2048)
+         (rewrite (ksX-substep-no-rail k u hnr1b) motive (λ z → Le (sMag z) 1843) in h1843b)
+         (le-refl 205) refl))
 
 -- Euler tau multiply error helper (same pattern as CartPole).
 def mulTau-qr-err : evidence

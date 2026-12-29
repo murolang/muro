@@ -39,13 +39,13 @@ defmodule Muro.RlInvertedPendulumRealsTest do
   @tau 41
 
   # Rational Real Taylor2 constants matching Section 4 of examples/rl_inverted_pendulum_reals.muro.
-  @p16_r 47_049 / 500_000
-  @pg_r 14_769_697 / 1_000_000
-  @j16_d0_r 1_338_791 / 1_000_000
-  @p16_d0_r 157_369 / 50_000
-  @p_d0_r 196_711 / 1_000_000
-  @m_d0_r 1_011_961 / 500_000
-  @c_d1_r 74_041 / 250_000
+  @p16_r 59 / 627
+  @pg_r 2437 / 165
+  @j16_d0_r 1063 / 794
+  @p16_d0_r 2285 / 726
+  @p_d0_r 299 / 1520
+  @m_d0_r 423 / 209
+  @c_d1_r 85 / 287
   @f_gain16_r 25 / 4
   @damp16_r 1 / 16
   @tau_r 1 / 50
@@ -87,7 +87,8 @@ defmodule Muro.RlInvertedPendulumRealsTest do
           cos-q11-poly-err sin-q11-poly-err sin-q11-err cos-q11-err
           denomRatio-real-ge-1 invRatio-real-bounds invRatio-neumann-err invRatio-q11-err
           opbox-rx16-bound opbox-rth-bound opbox-xAcc-bound opbox-thAcc-bound
-          opbox-midXd-bound opbox-midThd-bound no-rail-hit-of-interior
+          opbox-midXd-bound opbox-midThd-bound
+          substepNxQ-step-bound no-rail-hit-of-interior ksX-substep-no-rail no-rail-hit-step-of-interior
           force16-q11-err damp16-q11-err cent16-q11-err rx16-q11-err rth-q11-err
           xAcc-q11-err thAcc-q11-err
           errSubstepIP-nonneg errStepIP-nonneg errAfter-nonneg
@@ -102,7 +103,7 @@ defmodule Muro.RlInvertedPendulumRealsTest do
     end
   end
 
-  test "WGSL emission produces 44 valid shaders (37 U32 + 7 F32) accepted by naga and omits all proofs" do
+  test "WGSL emission produces 44 valid shaders (35 U32 + 2 F32 reward + 7 F32 policy) accepted by naga and omits all proofs" do
     out_dir = tmp("wgsl")
     assert {:ok, paths} = Muro.emit_wgsl(@book, out: out_dir)
     wgsl_files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
@@ -241,7 +242,27 @@ defmodule Muro.RlInvertedPendulumRealsTest do
              def err2-thd-check : evidence LeQR (evThd (errAfter 2 errZero)) (qrPos 27945 999999) := tt
              """)
 
-    # 4. Empirical cross-check: float64 Real Taylor2 vs Q11 1-substep and 1-step
+    # 4. Verify Section 4 rational constants in the Muro book match the test reference exactly.
+    for {name, expected} <- [
+          {"p16_R", @p16_r},
+          {"pg_R", @pg_r},
+          {"j16D0_R", @j16_d0_r},
+          {"p16D0_R", @p16_d0_r},
+          {"pD0_R", @p_d0_r},
+          {"mD0_R", @m_d0_r},
+          {"cD1_R", @c_d1_r},
+          {"fGain16_R", @f_gain16_r},
+          {"damp16_R", @damp16_r},
+          {"tau_R", @tau_r}
+        ] do
+      assert {:ok, {:con, "QR", "qr", [{:nat, pos}, {:nat, neg}, {:nat, den}]}} =
+               Muro.IR.Eval.call(funs, name, [], fuel: 100_000)
+
+      assert abs((pos - neg) / (den + 1) - expected) < 1.0e-15,
+             "Section 4 constant #{name} drifted from test reference"
+    end
+
+    # 5. Empirical cross-check: float64 Real Taylor2 vs Q11 1-substep and 1-step
     # residuals stay strictly inside the formally proved substep-err-same-state and
     # step-err-same-state bounds across interior OpBox states and all 8 actions.
     opbox_samples = [
@@ -280,6 +301,24 @@ defmodule Muro.RlInvertedPendulumRealsTest do
         assert abs(rthd2 - qthd2 / @scale) <= 11_535 / 1_000_000
       end
     end
+
+    # 6. Confirm 1-substep vs 2-substep interior rail boundary:
+    # (1800, 0, 7000, 0) with act7 stays <= 2048 after substep 1 (1950),
+    # then exceeds 2048 on substep 2 (2120); (1638, 0, 7000, 0) stays <= 2048 on both.
+    {qx1_hi, qth1_hi, qxd1_hi, qthd1_hi} = ref_q11_substep_signed({1800, 0, 7000, 0}, 6144)
+    assert abs(qx1_hi) <= 2048
+    {qx2_hi, _, _, _} = ref_q11_substep_signed({qx1_hi, qth1_hi, qxd1_hi, qthd1_hi}, 6144)
+    assert abs(qx2_hi) > 2048
+
+    {qx1_safe, qth1_safe, qxd1_safe, qthd1_safe} =
+      ref_q11_substep_signed({1638, 0, 7000, 0}, 6144)
+
+    assert abs(qx1_safe) <= 2048
+
+    {qx2_safe, _, _, _} =
+      ref_q11_substep_signed({qx1_safe, qth1_safe, qxd1_safe, qthd1_safe}, 6144)
+
+    assert abs(qx2_safe) <= 2048
   end
 
   test "wall enforcement: promoting EvSReal or OpBoxReal to run, and F32 identity, are refused" do

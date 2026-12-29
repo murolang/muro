@@ -78,7 +78,9 @@ defmodule Muro.RlInvertedPendulumTest do
           done-absorbing-exact rail-x-bounded rail-xd-le-self rail-xd-zero-same-sign
           substep-rail-xd-bound substep1-bounds step-survive-valid
           step-preserves-bounds-or-done step-next-in-envelope
-          biased-add-no-overflow step-muls-no-overflow-u32
+          biased-add-no-overflow biased-sub-no-overflow fp-from-sign-mag-no-overflow
+          sin-corr-le-m trig-ops-no-overflow-u32 step-muls-no-overflow-u32
+          pol-thM2Thd-no-overflow-u32 pol-m6xM2Thd-no-overflow-u32 pol-8ThPThd-no-overflow-u32
           policy-sums-no-overflow-u32 thd-sq-no-overflow-u32 thd-sq-no-overflow-u64
           step-done-binary-exact step-done-binary-u32
           step-reward-bounded-exact step-reward-v5-bounded-exact
@@ -110,9 +112,11 @@ defmodule Muro.RlInvertedPendulumTest do
           batch-policy-agrees-exact
           orbit-phaseA-kin orbit-phaseB-zero-kin orbit-phaseB-drift-kin
           orbit-phaseA-policy orbit-phaseB-policy
-          zero-drift-step2-A zero-drift-step2-B zero-drift-never-falls
+          zero-drift-step2-A zero-drift-step2-B
+          zero-drift-never-falls-phaseA zero-drift-never-falls-phaseB zero-drift-never-falls
           zero-drift-cycle-A zero-drift-cycle-B drift-cycle-A drift-cycle-B
           zero-drift-survives-1000 orbit-4d-survives-1000
+          stepPolicyU32-done-persists rolloutU32N-done-persists u32-done-zero-prefix
           u32-origin-survives-999 u32-origin-1000-done
           u32-corner-pppp-survives-999 u32-corner-mmmm-survives-999
           u32-corner-pmpm-survives-999 u32-corner-mpmp-survives-999
@@ -628,6 +632,51 @@ defmodule Muro.RlInvertedPendulumTest do
       ref_step_u32({encode(0), encode(200), encode(0), encode(100), 0, 0}, 8)
 
     assert s_oob8 == {:u32State, rx, rth, rxd, rthd, rst, rdn}
+
+    # Boundary check on policy-sums-no-overflow-u32 domain (polM6XM2ThdU32 hits exact 0 without underflow).
+    assert apply(mod, :polM6XM2ThdU32, [1_179_648, 1_179_648]) == 0
+    assert apply(mod, :polThM2ThdU32, [983_040, 1_179_648]) == 720_896
+    assert apply(mod, :pol8ThPThdU32, [983_040, 917_504]) == 393_216
+  end
+
+  test "instantiating zero-drift-never-falls on both Phase A and Phase B and U32 no-overflow bounds checks" do
+    dir = tmp("inst")
+    File.cp!(@env_path, Path.join(dir, "rl_inverted_pendulum.muro"))
+    File.cp!(@policy_path, Path.join(dir, "rl_inverted_pendulum_policy.muro"))
+
+    inst_book = Path.join(dir, "inst_cases.muro")
+
+    File.write!(inst_book, """
+    import "rl_inverted_pendulum_policy.muro"
+
+    def phaseA-sample : run ExactState :=
+      exactState sZero (sInt sneg 1) (sInt spos 746) (sInt sneg 1760) 0 0
+
+    def phaseB-sample : run ExactState :=
+      exactState sZero sZero (sInt sneg 731) (sInt spos 1758) 0 0
+
+    def phaseA-infinite : evidence Π (t : Nat) →
+        Le (sMag (ksX (rolloutKinPolicy t (kinState (esX phaseA-sample) (esTh phaseA-sample) (esXd phaseA-sample) (esThd phaseA-sample))))) 709 ×
+        Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX phaseA-sample) (esTh phaseA-sample) (esXd phaseA-sample) (esThd phaseA-sample))))) 1 :=
+      λ (t : Nat) →
+        zero-drift-never-falls t phaseA-sample
+          (inl (tt, (tt, (le-const-u32 (toU32 1048074) BIAS (toU32 502) refl,
+                (le-const-u32 BIAS (toU32 1049285) (toU32 709) refl,
+                 (refl, (refl, (le-const-u32 (toU32 736) (toU32 746) (toU32 10) refl,
+                   (le-const-u32 (toU32 746) (toU32 756) (toU32 10) refl, (refl, (refl, refl)))))))))))
+
+    def phaseB-infinite : evidence Π (t : Nat) →
+        Le (sMag (ksX (rolloutKinPolicy t (kinState (esX phaseB-sample) (esTh phaseB-sample) (esXd phaseB-sample) (esThd phaseB-sample))))) 709 ×
+        Le (sMag (ksTh (rolloutKinPolicy t (kinState (esX phaseB-sample) (esTh phaseB-sample) (esXd phaseB-sample) (esThd phaseB-sample))))) 1 :=
+      λ (t : Nat) →
+        zero-drift-never-falls t phaseB-sample
+          (inr (tt, (tt, (le-const-u32 (toU32 1048074) BIAS (toU32 502) refl,
+                (le-const-u32 BIAS (toU32 1049285) (toU32 709) refl,
+                 (refl, (refl, (le-const-u32 (toU32 721) (toU32 731) (toU32 10) refl,
+                   (le-const-u32 (toU32 731) (toU32 741) (toU32 10) refl, (refl, (refl, refl)))))))))))
+    """)
+
+    assert Muro.check_file(inst_book) == :ok
   end
 
   test "refusal cases: wrong tie action and evidence-to-run promotion fail checking" do

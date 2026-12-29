@@ -41,8 +41,9 @@
 --      IEEE-754 float64.
 --   2. Explicit 2nd-order Taylor integrator (Taylor2, 2 substeps of dt = 0.02 s)
 --      instead of MuJoCo's float64 RK4; against a float64 RK4 reference over
---      |x| <= 0.5, |theta| <= 0.18, |x_dot| <= 2, |theta_dot| <= 2, 1-step
---      position error is < 1e-3 m and angle error is < 2.2e-3 rad.
+--      |x| <= 0.5, |theta| <= 0.18, |x_dot| <= 2, |theta_dot| <= 2 across all
+--      8 actions, empirical 1-step position error is < 1.2e-3 m and angle error
+--      is < 2.3e-3 rad.
 --   3. Symmetric vertical pole capsule (COM on (0, 0, 0.3)), omitting the
 --      0.001 m lateral offset in inverted_pendulum.xml's fromto="0 0 0 0.001 0 0.6"
 --      (~0.00167 rad nominal lean).
@@ -92,19 +93,27 @@
 --      |x| <= 2048 (1.0 m), |theta| <= 409 (0.1997 rad), |x_dot| <= 225280
 --      (110.0 m/s), |theta_dot| <= 50000 (24.41 rad/s), step <= 1000, done <= 1,
 --      uniformly for every clamped control input.
---   2. Absence of overflow (biased-add-no-overflow, step-muls-no-overflow-u32,
---      policy-sums-no-overflow-u32, thd-sq-no-overflow-u32, thd-sq-no-overflow-u64
---      via wlink on addc/subc/mulc) and absence of division by zero
---      (denom-positive, denom-nonzero), plus sin/cos/inv-ratio bounds and
---      Taylor/Neumann remainder bounds.
+--   2. Absence of overflow and underflow (biased-add-no-overflow,
+--      biased-sub-no-overflow, fp-from-sign-mag-no-overflow,
+--      trig-ops-no-overflow-u32, step-muls-no-overflow-u32,
+--      policy-sums-no-overflow-u32, thd-sq-no-overflow-u32,
+--      thd-sq-no-overflow-u64 via wlink on addc/subc/mulc covering every active
+--      substep 1/2 multiplication, biased add/sub/sign-mag operation, trig and
+--      Neumann-reciprocal operation, and Synthex 3-bit policy arithmetic
+--      operation including all subi operations on |x| <= 131072, |th| <= 65536,
+--      |xd| <= 524288, |thd| <= 131072; on terminated done = 1 states where
+--      |thd| <= 70340, cent16U32's ignored thd*thd wraps harmlessly in wrapping
+--      U32/WGSL before stepDeltaU32 discards the acceleration with BIAS) and
+--      absence of division by zero (denom-positive, denom-nonzero), plus
+--      sin/cos/inv-ratio bounds and Taylor/Neumann remainder bounds.
 --   3. Binary done flags, bounded rewards, and termination within the 1000-step
 --      horizon under every policy (step-done-binary-exact, step-done-binary-u32,
 --      step-reward-bounded-exact, step-reward-v5-bounded-exact,
 --      reward-code-binary-u32, healthy-reward-code-binary-u32,
 --      v5-reward-eq-active-when-upright, horizon-terminates, horizon-1000-done).
 --   4. Per-lane agreement of every batched WGSL kernel with the pure single-env
---      U32 functions, including batchReset, batchPolicy, batchSubstep, batchStep,
---      and batchClosedLoopStep (batch-*-lane).
+--      U32 functions, including batchReset, batchPolicy, batchSubstepForce,
+--      batchStep, and batchClosedLoopStep (batch-*-lane).
 --
 -- Proof boundary notes:
 --   - Muro forbids kernel identity on F32, so reward lane agreement is formally
@@ -3814,7 +3823,10 @@ def finishStepExact-kin-bounds : evidence
           λ (h : Le (sMag nx) 2048 × (Le (sMag nth) 2754 × (Le (sMag nxd) 225280 × Le (sMag nthd) 70340))) → h
 
 -- Even on a terminating step, every output state stays strictly inside the
--- non-overflowing biased Q11 envelope |v| <= 524288 (2^19 = BIAS / 2).
+-- proved post-step box (|x| <= 2048, |th| <= 2754, |xd| <= 225280,
+-- |thd| <= 70340), which lies strictly inside both the |v| <= 524288
+-- fpAdd/fpSub domain and the policy-sums-no-overflow-u32 domain (while
+-- terminated done = 1 states ignore cent16U32 via stepDeltaU32).
 def step-next-in-envelope : evidence
     Π (+s : ExactState) → Π (+u : SInt) →
     Π (_ : ValidExactState s) →
@@ -3858,91 +3870,652 @@ def step-next-in-envelope : evidence
                    le-trans (sMag thd) 50000 70340 hthd (le-const-u32 (toU32 50000) (toU32 70340) (toU32 20340) refl)))))
 
 -- ---------------------------------------------------------------------------
--- 9. Theorem 2: Absence of Arithmetic Overflow (U32 and U64 via wlink)
+-- 9. Theorem 2: Absence of Arithmetic Overflow and Underflow (U32 and U64 via wlink)
 -- ---------------------------------------------------------------------------
 
+def FitsMulU32 : spec Π (a : U32) → Π (b : U32) → Type :=
+  λ (a : U32) → λ (b : U32) →
+    {mulc a b ≡ wsome (toU32 (times (toNat a) (toNat b))) : Opt U32}
+
+def FitsAddU32 : spec Π (a : U32) → Π (b : U32) → Type :=
+  λ (a : U32) → λ (b : U32) →
+    {addc a b ≡ wsome (toU32 (plus (toNat a) (toNat b))) : Opt U32}
+
+def FitsSubU32 : spec Π (a : U32) → Π (b : U32) → Type :=
+  λ (a : U32) → λ (b : U32) →
+    {subc a b ≡ wsome (toU32 (minus (toNat a) (toNat b))) : Opt U32}
+
+def FitsMulU64 : spec Π (a : U64) → Π (b : U64) → Type :=
+  λ (a : U64) → λ (b : U64) →
+    {mulc a b ≡ wsome (toU64 (times (toNat a) (toNat b))) : Opt U64}
+
+-- Helper: a * b <= b * a and div2048(a * b) <= b (when a <= 2048) or <= a (when b <= 2048).
+def times-suc-le : evidence Π (+a : Nat) → Π (+b : Nat) → Le (times (suc a) b) (plus b (times a b)) :=
+  λ (+a : Nat) → λ (+b : Nat) →
+    match b motive (λ (k : Nat) → Le (times (suc a) k) (plus k (times a k)))
+      | 0 => tt
+      | suc b1 =>
+          le-trans (plus a (times (suc a) b1))
+            (plus a (plus b1 (times a b1)))
+            (plus b1 (plus a (times a b1)))
+            (plus-mono-right (times (suc a) b1) (plus b1 (times a b1)) a (times-suc-le a b1))
+            (rewrite (sym Nat (plus (plus a b1) (times a b1)) (plus a (plus b1 (times a b1)))
+                        (plus-assoc a b1 (times a b1)))
+               motive (λ z → Le z (plus b1 (plus a (times a b1)))) in
+             rewrite (plus-comm a b1)
+               motive (λ z → Le (plus z (times a b1)) (plus b1 (plus a (times a b1)))) in
+             rewrite (plus-assoc b1 a (times a b1))
+               motive (λ z → Le z (plus b1 (plus a (times a b1)))) in
+             le-refl (plus b1 (plus a (times a b1))))
+
+def times-le-rev : evidence Π (a : Nat) → Π (+b : Nat) → Le (times a b) (times b a) :=
+  λ (a : Nat) →
+    match a motive (λ (k : Nat) → Π (+b : Nat) → Le (times k b) (times b k))
+      | 0 => λ (+b : Nat) →
+          rewrite (times-zero-left b) motive (λ z → Le z 0) in tt
+      | suc a1 => λ (+b : Nat) →
+          le-trans (times (suc a1) b) (plus b (times a1 b)) (plus b (times b a1))
+            (times-suc-le a1 b)
+            (plus-mono-right (times a1 b) (times b a1) b (times-le-rev a1 b))
+
+def div2048-mul-le-r : evidence Π (+a : Nat) → Π (+b : Nat) → Π (_ : Le a 2048) → Le (div2048 (times a b)) b :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (ha : Le a 2048) →
+    div2048-le (times a b) b
+      (le-trans (suc (times a b)) (suc (times 2048 b)) (times 2048 (suc b))
+        (times-mono-left a 2048 b ha)
+        (plus-mono-left 1 2048 (times 2048 b) tt))
+
+def div2048-mul-le-l : evidence Π (+a : Nat) → Π (+b : Nat) → Π (_ : Le b 2048) → Le (div2048 (times a b)) a :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (hb : Le b 2048) →
+    le-trans (div2048 (times a b)) (div2048 (times b a)) a
+      (div2048-mono (times a b) (times b a) (times-le-rev a b))
+      (div2048-mul-le-r b a hb)
+
+-- Exact Nat bounds guaranteeing zero underflow in sinMagFromAbs, cosMagFromAbs,
+-- and invRatioFromCos across both substep 1 (|th| <= 409) and substep 2 (|th| <= 1480).
+def sin-corr-le-m : evidence
+    Π (+m : Nat) → Π (_ : Le m 1480) →
+    Le (div2048 (times (div2048 (times (div2048 (times m m)) m)) 341)) m :=
+  λ (+m : Nat) → λ (hm : Le m 1480) →
+    let (hm1, hm2) = le-copy m 1480 hm in
+    let (hm2048a, _) = (le-trans m 1480 2048 hm1 (le-const-u32 (toU32 1480) (toU32 2048) (toU32 568) refl), tt) in
+    let (hm2048b, _) = (le-trans m 1480 2048 hm2 (le-const-u32 (toU32 1480) (toU32 2048) (toU32 568) refl), tt) in
+    let (hth2, _) = (div2048-mul-le-r m m hm2048a, tt) in
+    let (hth3, _) = (div2048-mul-le-r (div2048 (times m m)) m (le-trans (div2048 (times m m)) m 2048 hth2 hm2048b), tt) in
+    le-trans (div2048 (times (div2048 (times (div2048 (times m m)) m)) 341))
+             (div2048 (times (div2048 (times m m)) m)) m
+      (div2048-mul-le-l (div2048 (times (div2048 (times m m)) m)) 341
+        (le-const-u32 (toU32 341) (toU32 2048) (toU32 1707) refl))
+      hth3
+
+-- fpAdd a b = subi (addi a b) BIAS: fits in U32 without overflow or underflow on [524288, 1572864]
+-- (|v| <= 524288 = BIAS / 2, strictly covering every fpAdd input in substep 1 and substep 2).
 def biased-add-no-overflow : evidence
-    Π (+a : Nat) → Π (+b : Nat) →
-    Π (_ : Le a 1750000) → Π (_ : Le b 1750000) →
-    Le (suc (plus a b)) 4294967296 :=
-  λ (+a : Nat) → λ (+b : Nat) → λ (ha : Le a 1750000) → λ (hb : Le b 1750000) →
-    sum-fits-u32 a b (toU32 1750000) (toU32 1750000) (toU32 3500000) ha hb refl
+    Π (+a : U32) → Π (+b : U32) →
+    Π (_ : Le 524288 (toNat a)) → Π (_ : Le (toNat a) 1572864) →
+    Π (_ : Le 524288 (toNat b)) → Π (_ : Le (toNat b) 1572864) →
+    FitsAddU32 a b × FitsSubU32 (toU32 (plus (toNat a) (toNat b))) BIAS :=
+  λ (+a : U32) → λ (+b : U32) →
+  λ (haLo : Le 524288 (toNat a)) → λ (haHi : Le (toNat a) 1572864) →
+  λ (hbLo : Le 524288 (toNat b)) → λ (hbHi : Le (toNat b) 1572864) →
+    let (ha1, ha2) = le-copy (toNat a) 1572864 haHi in
+    let (hb1, hb2) = le-copy (toNat b) 1572864 hbHi in
+    (addc-some-u32 a b
+       (sum-fits-u32 (toNat a) (toNat b) (toU32 1572864) (toU32 1572864) (toU32 3145728) ha1 hb1 refl),
+     subc-some-u32 (toU32 (plus (toNat a) (toNat b))) BIAS
+       (rewrite (addc-val-u32 a b (toU32 (plus (toNat a) (toNat b)))
+                  (addc-some-u32 a b
+                    (sum-fits-u32 (toNat a) (toNat b) (toU32 1572864) (toU32 1572864) (toU32 3145728)
+                      ha2 hb2 refl)))
+          motive (λ z → Le 1048576 z) in
+        rewrite (sym Nat (plus 524288 524288) 1048576
+                   (add-const-u32 (toU32 524288) (toU32 524288) (toU32 1048576) refl))
+          motive (λ z → Le z (plus (toNat a) (toNat b))) in
+        plus-mono 524288 (toNat a) 524288 (toNat b) haLo hbLo))
 
--- Every physics multiplication on both substep 1 and substep 2 fits strictly in U32.
+-- fpSub a b = subi (addi a BIAS) b: fits in U32 without overflow or underflow on [524288, 1572864]
+-- (strictly covering every fpSub input in substep 1 and substep 2, max input magnitude 505507).
+def biased-sub-no-overflow : evidence
+    Π (+a : U32) → Π (+b : U32) →
+    Π (_ : Le 524288 (toNat a)) → Π (_ : Le (toNat a) 1572864) →
+    Π (_ : Le 524288 (toNat b)) → Π (_ : Le (toNat b) 1572864) →
+    FitsAddU32 a BIAS × FitsSubU32 (toU32 (plus (toNat a) (toNat BIAS))) b :=
+  λ (+a : U32) → λ (+b : U32) →
+  λ (haLo : Le 524288 (toNat a)) → λ (haHi : Le (toNat a) 1572864) →
+  λ (_ : Le 524288 (toNat b)) → λ (hbHi : Le (toNat b) 1572864) →
+    let (ha1, ha2) = le-copy (toNat a) 1572864 haHi in
+    (addc-some-u32 a BIAS
+       (sum-fits-u32 (toNat a) 1048576 (toU32 1572864) BIAS (toU32 2621440) ha1
+         (le-const-u32 BIAS BIAS (toU32 0) refl) refl),
+     subc-some-u32 (toU32 (plus (toNat a) (toNat BIAS))) b
+       (rewrite (addc-val-u32 a BIAS (toU32 (plus (toNat a) (toNat BIAS)))
+                  (addc-some-u32 a BIAS
+                    (sum-fits-u32 (toNat a) 1048576 (toU32 1572864) BIAS (toU32 2621440) ha2
+                      (le-const-u32 BIAS BIAS (toU32 0) refl) refl)))
+          motive (λ z → Le (toNat b) z) in
+        le-trans (toNat b) 1572864 (plus (toNat a) 1048576) hbHi
+          (rewrite (sym Nat (plus 524288 1048576) 1572864
+                      (add-const-u32 (toU32 524288) BIAS (toU32 1572864) refl))
+             motive (λ z → Le z (plus (toNat a) 1048576)) in
+           plus-mono-left 524288 (toNat a) 1048576 haLo)))
+
+-- fpFromSignMag neg m: both subi BIAS m and addi BIAS m (= addi m BIAS) fit
+-- in U32 without underflow or overflow for every active substep 1/2 magnitude
+-- (m <= 665158 < BIAS).
+def fp-from-sign-mag-no-overflow : evidence
+    Π (+m : U32) → Π (_ : Le (toNat m) 665158) →
+    FitsSubU32 BIAS m × FitsAddU32 m BIAS :=
+  λ (+m : U32) → λ (hm : Le (toNat m) 665158) →
+    let (hm1, hm2) = le-copy (toNat m) 665158 hm in
+    (subc-some-u32 BIAS m
+       (le-trans (toNat m) 665158 1048576 hm1 (le-const-u32 (toU32 665158) BIAS (toU32 383418) refl)),
+     addc-some-u32 m BIAS
+       (sum-fits-u32 (toNat m) 1048576 (toU32 665158) BIAS (toU32 1713734)
+         hm2 (le-const-u32 BIAS BIAS (toU32 0) refl) refl))
+
+-- Every multiplication and subtraction inside sinMagFromAbs, cosMagFromAbs,
+-- and invRatioFromCos succeeds in U32 via wlink on both substep 1 and substep 2
+-- (|th| <= 1480, c <= 2048).
+def trig-ops-no-overflow-u32 : evidence
+    Π (+thM : U32) → Π (+th2M : U32) → Π (+th3M : U32) →
+    Π (+sinCorrM : U32) → Π (+halfTh2M : U32) →
+    Π (+cM : U32) → Π (+c2M : U32) → Π (+invCorrM : U32) →
+    Π (_ : Le (toNat thM) 1480) →
+    Π (_ : Le (toNat th2M) 1069) →
+    Π (_ : Le (toNat th3M) 772) →
+    Π (_ : Le (toNat sinCorrM) (toNat thM)) →
+    Π (_ : Le (toNat halfTh2M) 534) →
+    Π (_ : Le (toNat cM) 2048) →
+    Π (_ : Le (toNat c2M) 2048) →
+    Π (_ : Le (toNat invCorrM) 607) →
+    FitsMulU32 thM thM ×
+    (FitsMulU32 th2M thM ×
+     (FitsMulU32 th3M (toU32 341) ×
+      (FitsSubU32 thM sinCorrM ×
+       (FitsSubU32 SCALE halfTh2M ×
+        (FitsMulU32 cM cM ×
+         (FitsSubU32 SCALE c2M ×
+          (FitsMulU32 (toU32 607) (toU32 (minus 2048 (toNat c2M))) ×
+           FitsSubU32 SCALE invCorrM))))))) :=
+  λ (+thM : U32) → λ (+th2M : U32) → λ (+th3M : U32) →
+  λ (+sinCorrM : U32) → λ (+halfTh2M : U32) →
+  λ (+cM : U32) → λ (+c2M : U32) → λ (+invCorrM : U32) →
+  λ (hTh : Le (toNat thM) 1480) →
+  λ (hTh2 : Le (toNat th2M) 1069) →
+  λ (hTh3 : Le (toNat th3M) 772) →
+  λ (hSinCorr : Le (toNat sinCorrM) (toNat thM)) →
+  λ (hHalf : Le (toNat halfTh2M) 534) →
+  λ (hC : Le (toNat cM) 2048) →
+  λ (hC2 : Le (toNat c2M) 2048) →
+  λ (hInvCorr : Le (toNat invCorrM) 607) →
+    let (hTh1, hThRest) = le-copy (toNat thM) 1480 hTh in
+    let (hTh2a, hTh2b) = le-copy (toNat thM) 1480 hThRest in
+    let (hC1, hC2a) = le-copy (toNat cM) 2048 hC in
+    let (hC2b, hC2c) = le-copy (toNat c2M) 2048 hC2 in
+    (mulc-some-u32 thM thM
+       (prod-fits-u32 (toNat thM) (toNat thM) (toU32 1480) (toU32 1480) (toU32 2190400) hTh1 hTh2a refl),
+     (mulc-some-u32 th2M thM
+        (prod-fits-u32 (toNat th2M) (toNat thM) (toU32 1069) (toU32 1480) (toU32 1582120) hTh2 hTh2b refl),
+      (mulc-some-u32 th3M (toU32 341)
+         (prod-fits-u32 (toNat th3M) 341 (toU32 772) (toU32 341) (toU32 263252) hTh3 (le-refl 341) refl),
+       (subc-some-u32 thM sinCorrM hSinCorr,
+        (subc-some-u32 SCALE halfTh2M
+           (le-trans (toNat halfTh2M) 534 2048 hHalf (le-const-u32 (toU32 534) SCALE (toU32 1514) refl)),
+         (mulc-some-u32 cM cM
+            (prod-fits-u32 (toNat cM) (toNat cM) SCALE SCALE (toU32 4194304) hC1 hC2a refl),
+          (subc-some-u32 SCALE c2M hC2b,
+           (mulc-some-u32 (toU32 607) (toU32 (minus 2048 (toNat c2M)))
+              (rewrite (subc-val-u32 SCALE c2M (toU32 (minus 2048 (toNat c2M))) (subc-some-u32 SCALE c2M hC2c))
+                 motive (λ z → Le (suc (times 607 z)) 4294967296) in
+               prod-fits-u32 607 (minus 2048 (toNat c2M)) (toU32 607) SCALE (toU32 1243136)
+                 (le-refl 607) (minus-le-self 2048 (toNat c2M)) refl),
+            subc-some-u32 SCALE invCorrM
+              (le-trans (toNat invCorrM) 607 2048 hInvCorr (le-const-u32 (toU32 607) SCALE (toU32 1441) refl))))))))))
+
+-- Every physics multiplication on both active substep 1 and substep 2 (all 18
+-- remaining muli call sites outside trig-ops-no-overflow-u32, giving all 24
+-- active physics muli call sites total) succeeds in U32 via wlink.
 def step-muls-no-overflow-u32 : evidence
-    Π (+th : Nat) → Π (+xd : Nat) → Π (+thd : Nat) →
-    Π (+rx16 : Nat) → Π (+rth : Nat) → Π (+thacc : Nat) →
-    Π (_ : Le th 1480) → Π (_ : Le xd 225280) → Π (_ : Le thd 57024) →
-    Π (_ : Le rx16 160608) → Π (_ : Le rth 78882) → Π (_ : Le thacc 665158) →
-    Le (suc (times th th)) 4294967296 ×
-    (Le (suc (times thd thd)) 4294967296 ×
-     (Le (suc (times rx16 6446)) 4294967296 ×
-      (Le (suc (times rth 4145)) 4294967296 ×
-       (Le (suc (times thacc 2048)) 4294967296 ×
-        (Le (suc (times xd 128)) 4294967296 ×
-         Le (suc (times thacc 41)) 4294967296))))) :=
-  λ (+th : Nat) → λ (+xd : Nat) → λ (+thd : Nat) →
-  λ (+rx16 : Nat) → λ (+rth : Nat) → λ (+thacc : Nat) →
-  λ (hth : Le th 1480) → λ (hxd : Le xd 225280) → λ (hthd : Le thd 57024) →
-  λ (hrx : Le rx16 160608) → λ (hrt : Le rth 78882) → λ (hta : Le thacc 665158) →
-    let (hth1, hth2) = le-copy th 1480 hth in
-    let (hthd1, hthd2) = le-copy thd 57024 hthd in
-    let (hta1, hta2) = le-copy thacc 665158 hta in
-    (prod-fits-u32 th th (toU32 1480) (toU32 1480) (toU32 2190400) hth1 hth2 refl,
-     (prod-fits-u32 thd thd (toU32 57024) (toU32 57024) (toU32 3251736576) hthd1 hthd2 refl,
-      (prod-fits-u32 rx16 6446 (toU32 160608) (toU32 6446) (toU32 1035279168) hrx (le-refl 6446) refl,
-       (prod-fits-u32 rth 4145 (toU32 78882) (toU32 4145) (toU32 326965890) hrt (le-refl 4145) refl,
-        (prod-fits-u32 thacc 2048 (toU32 665158) (toU32 2048) (toU32 1362243584) hta1 (le-refl 2048) refl,
-         (prod-fits-u32 xd 128 (toU32 225280) (toU32 128) (toU32 28835840) hxd (le-refl 128) refl,
-          prod-fits-u32 thacc 41 (toU32 665158) (toU32 41) (toU32 27271478) hta2 (le-refl 41) refl))))))
+    Π (+uM : U32) → Π (+xdM : U32) → Π (+thdM : U32) →
+    Π (+thd2M : U32) → Π (+pwM : U32) → Π (+sinM : U32) →
+    Π (+rthM : U32) → Π (+rthPM : U32) → Π (+cosM : U32) →
+    Π (+rx16M : U32) → Π (+rxP16M : U32) →
+    Π (+xAccNumM : U32) → Π (+thAccNumM : U32) → Π (+invRM : U32) →
+    Π (+midXdM : U32) → Π (+midThdM : U32) →
+    Π (_ : Le (toNat uM) 6144) →
+    Π (_ : Le (toNat xdM) 225280) →
+    Π (_ : Le (toNat thdM) 57024) →
+    Π (_ : Le (toNat thd2M) 1587762) →
+    Π (_ : Le (toNat pwM) 149627) →
+    Π (_ : Le (toNat sinM) 1480) →
+    Π (_ : Le (toNat rthM) 78882) →
+    Π (_ : Le (toNat rthPM) 15522) →
+    Π (_ : Le (toNat cosM) 2048) →
+    Π (_ : Le (toNat rx16M) 160608) →
+    Π (_ : Le (toNat rxP16M) 505507) →
+    Π (_ : Le (toNat xAccNumM) 230554) →
+    Π (_ : Le (toNat thAccNumM) 665158) →
+    Π (_ : Le (toNat invRM) 2048) →
+    Π (_ : Le (toNat midXdM) 227587) →
+    Π (_ : Le (toNat midThdM) 63682) →
+    FitsMulU32 uM (toU32 12800) ×
+    (FitsMulU32 xdM (toU32 128) ×
+     (FitsMulU32 thdM thdM ×
+      (FitsMulU32 (toU32 193) thd2M ×
+       (FitsMulU32 pwM sinM ×
+        (FitsMulU32 (toU32 30248) sinM ×
+         (FitsMulU32 rthM (toU32 403) ×
+          (FitsMulU32 rthPM cosM ×
+           (FitsMulU32 rx16M (toU32 2742) ×
+            (FitsMulU32 rx16M (toU32 6446) ×
+             (FitsMulU32 rxP16M cosM ×
+              (FitsMulU32 rthM (toU32 4145) ×
+               (FitsMulU32 xAccNumM invRM ×
+                (FitsMulU32 thAccNumM invRM ×
+                 (FitsMulU32 xAccNumM (toU32 41) ×
+                  (FitsMulU32 thAccNumM (toU32 41) ×
+                   (FitsMulU32 midXdM (toU32 41) ×
+                    FitsMulU32 midThdM (toU32 41))))))))))))))))) :=
+  λ (+uM : U32) → λ (+xdM : U32) → λ (+thdM : U32) →
+  λ (+thd2M : U32) → λ (+pwM : U32) → λ (+sinM : U32) →
+  λ (+rthM : U32) → λ (+rthPM : U32) → λ (+cosM : U32) →
+  λ (+rx16M : U32) → λ (+rxP16M : U32) →
+  λ (+xAccNumM : U32) → λ (+thAccNumM : U32) → λ (+invRM : U32) →
+  λ (+midXdM : U32) → λ (+midThdM : U32) →
+  λ (hu : Le (toNat uM) 6144) →
+  λ (hxd : Le (toNat xdM) 225280) →
+  λ (hthd : Le (toNat thdM) 57024) →
+  λ (hthd2 : Le (toNat thd2M) 1587762) →
+  λ (hpw : Le (toNat pwM) 149627) →
+  λ (hsin : Le (toNat sinM) 1480) →
+  λ (hrth : Le (toNat rthM) 78882) →
+  λ (hrthP : Le (toNat rthPM) 15522) →
+  λ (hcos : Le (toNat cosM) 2048) →
+  λ (hrx : Le (toNat rx16M) 160608) →
+  λ (hrxP : Le (toNat rxP16M) 505507) →
+  λ (hxa : Le (toNat xAccNumM) 230554) →
+  λ (hta : Le (toNat thAccNumM) 665158) →
+  λ (hinv : Le (toNat invRM) 2048) →
+  λ (hmxd : Le (toNat midXdM) 227587) →
+  λ (hmthd : Le (toNat midThdM) 63682) →
+    let (hthd1, hthd2c) = le-copy (toNat thdM) 57024 hthd in
+    let (hsin1, hsin2) = le-copy (toNat sinM) 1480 hsin in
+    let (hrth1, hrth2) = le-copy (toNat rthM) 78882 hrth in
+    let (hcos1, hcos2) = le-copy (toNat cosM) 2048 hcos in
+    let (hrx1, hrx2) = le-copy (toNat rx16M) 160608 hrx in
+    let (hxa1, hxa2) = le-copy (toNat xAccNumM) 230554 hxa in
+    let (hta1, hta2) = le-copy (toNat thAccNumM) 665158 hta in
+    let (hinv1, hinv2) = le-copy (toNat invRM) 2048 hinv in
+    (mulc-some-u32 uM (toU32 12800)
+       (prod-fits-u32 (toNat uM) 12800 (toU32 6144) (toU32 12800) (toU32 78643200) hu (le-refl 12800) refl),
+     (mulc-some-u32 xdM (toU32 128)
+        (prod-fits-u32 (toNat xdM) 128 (toU32 225280) (toU32 128) (toU32 28835840) hxd (le-refl 128) refl),
+      (mulc-some-u32 thdM thdM
+         (prod-fits-u32 (toNat thdM) (toNat thdM) (toU32 57024) (toU32 57024) (toU32 3251736576) hthd1 hthd2c refl),
+       (mulc-some-u32 (toU32 193) thd2M
+          (prod-fits-u32 193 (toNat thd2M) (toU32 193) (toU32 1587762) (toU32 306438066) (le-refl 193) hthd2 refl),
+        (mulc-some-u32 pwM sinM
+           (prod-fits-u32 (toNat pwM) (toNat sinM) (toU32 149627) (toU32 1480) (toU32 221447960) hpw hsin1 refl),
+         (mulc-some-u32 (toU32 30248) sinM
+            (prod-fits-u32 30248 (toNat sinM) (toU32 30248) (toU32 1480) (toU32 44767040) (le-refl 30248) hsin2 refl),
+          (mulc-some-u32 rthM (toU32 403)
+             (prod-fits-u32 (toNat rthM) 403 (toU32 78882) (toU32 403) (toU32 31789446) hrth1 (le-refl 403) refl),
+           (mulc-some-u32 rthPM cosM
+              (prod-fits-u32 (toNat rthPM) (toNat cosM) (toU32 15522) SCALE (toU32 31789056) hrthP hcos1 refl),
+            (mulc-some-u32 rx16M (toU32 2742)
+               (prod-fits-u32 (toNat rx16M) 2742 (toU32 160608) (toU32 2742) (toU32 440387136) hrx1 (le-refl 2742) refl),
+             (mulc-some-u32 rx16M (toU32 6446)
+                (prod-fits-u32 (toNat rx16M) 6446 (toU32 160608) (toU32 6446) (toU32 1035279168) hrx2 (le-refl 6446) refl),
+              (mulc-some-u32 rxP16M cosM
+                 (prod-fits-u32 (toNat rxP16M) (toNat cosM) (toU32 505507) SCALE (toU32 1035278336) hrxP hcos2 refl),
+               (mulc-some-u32 rthM (toU32 4145)
+                  (prod-fits-u32 (toNat rthM) 4145 (toU32 78882) (toU32 4145) (toU32 326965890) hrth2 (le-refl 4145) refl),
+                (mulc-some-u32 xAccNumM invRM
+                   (prod-fits-u32 (toNat xAccNumM) (toNat invRM) (toU32 230554) SCALE (toU32 472174592) hxa1 hinv1 refl),
+                 (mulc-some-u32 thAccNumM invRM
+                    (prod-fits-u32 (toNat thAccNumM) (toNat invRM) (toU32 665158) SCALE (toU32 1362243584) hta1 hinv2 refl),
+                  (mulc-some-u32 xAccNumM (toU32 41)
+                     (prod-fits-u32 (toNat xAccNumM) 41 (toU32 230554) (toU32 41) (toU32 9452714) hxa2 (le-refl 41) refl),
+                   (mulc-some-u32 thAccNumM (toU32 41)
+                      (prod-fits-u32 (toNat thAccNumM) 41 (toU32 665158) (toU32 41) (toU32 27271478) hta2 (le-refl 41) refl),
+                    (mulc-some-u32 midXdM (toU32 41)
+                       (prod-fits-u32 (toNat midXdM) 41 (toU32 227587) (toU32 41) (toU32 9331067) hmxd (le-refl 41) refl),
+                     mulc-some-u32 midThdM (toU32 41)
+                       (prod-fits-u32 (toNat midThdM) 41 (toU32 63682) (toU32 41) (toU32 2610962) hmthd (le-refl 41) refl))))))))))))))))))
 
--- Every biased U32 linear combination inside the 3-bit Synthex policy fits in U32.
+def eq-copy-env : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
+                           Π (_ : {x ≡ y : A}) → {x ≡ y : A} × {x ≡ y : A} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) → λ (e : {x ≡ y : A}) →
+    rewrite e motive (λ z → {z ≡ y : A} × {z ≡ y : A}) in (refl, refl)
+
+def pol-thM2Thd-no-overflow-u32 : evidence
+    Π (+th : U32) → Π (+thd : U32) →
+    Π (_ : Le 983040 (toNat th)) → Π (_ : Le (toNat th) 1114112) →
+    Π (_ : Le (toNat thd) 1179648) →
+    FitsAddU32 th (toU32 2097152) ×
+    (FitsMulU32 (toU32 2) thd ×
+     (FitsSubU32 (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd))) ×
+      (FitsAddU32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 4194304) ×
+       FitsAddU32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 6291456)))) :=
+  λ (+th : U32) → λ (+thd : U32) →
+  λ (hthLo : Le 983040 (toNat th)) → λ (hthHi : Le (toNat th) 1114112) →
+  λ (hthdHi : Le (toNat thd) 1179648) →
+    let (hthHi1, hthHi2) = le-copy (toNat th) 1114112 hthHi in
+    let (hthdHi1, hthdHi2) = le-copy (toNat thd) 1179648 hthdHi in
+    let (hThP1, hThP2) =
+      eq-copy-env (Opt U32) (addc th (toU32 2097152)) (wsome (toU32 (plus (toNat th) 2097152)))
+        (addc-some-u32 th (toU32 2097152)
+          (sum-fits-u32 (toNat th) 2097152 (toU32 1114112) (toU32 2097152) (toU32 3211264) hthHi1
+            (le-const-u32 (toU32 2097152) (toU32 2097152) (toU32 0) refl) refl)) in
+    let (hThV1, hThV2) =
+      eq-copy-env Nat (toNat (toU32 (plus (toNat th) 2097152))) (plus (toNat th) 2097152)
+        (addc-val-u32 th (toU32 2097152) (toU32 (plus (toNat th) 2097152)) hThP2) in
+    let (hThV2a, hThV2b) =
+      eq-copy-env Nat (toNat (toU32 (plus (toNat th) 2097152))) (plus (toNat th) 2097152) hThV2 in
+    let (h2T1, h2T2) =
+      eq-copy-env (Opt U32) (mulc (toU32 2) thd) (wsome (toU32 (times 2 (toNat thd))))
+        (mulc-some-u32 (toU32 2) thd
+          (prod-fits-u32 2 (toNat thd) (toU32 2) (toU32 1179648) (toU32 2359296) (le-refl 2) hthdHi1 refl)) in
+    let (h2V1, h2V2) =
+      eq-copy-env Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd))
+        (mulc-val-u32 (toU32 2) thd (toU32 (times 2 (toNat thd))) h2T2) in
+    let (h2V2a, h2V2b) =
+      eq-copy-env Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd)) h2V2 in
+    let (hSub1, hSub2) =
+      eq-copy-env (Opt U32)
+        (subc (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd))))
+        (wsome (toU32 (minus (toNat (toU32 (plus (toNat th) 2097152))) (toNat (toU32 (times 2 (toNat thd)))))))
+        (subc-some-u32 (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd)))
+          (rewrite hThV1 motive (λ za → Le (toNat (toU32 (times 2 (toNat thd)))) za) in
+           rewrite h2V1 motive (λ zb → Le zb (plus (toNat th) 2097152)) in
+           le-trans (times 2 (toNat thd)) 2359296 (plus (toNat th) 2097152)
+             (rewrite (sym Nat (times 2 1179648) 2359296 (mul-const-u32 (toU32 2) (toU32 1179648) (toU32 2359296) refl))
+                motive (λ z → Le (times 2 (toNat thd)) z) in
+              times-mono-right 2 (toNat thd) 1179648 hthdHi2)
+             (le-trans 2359296 3080192 (plus (toNat th) 2097152)
+               (le-const-u32 (toU32 2359296) (toU32 3080192) (toU32 720896) refl)
+               (rewrite (sym Nat (plus 983040 2097152) 3080192 (add-const-u32 (toU32 983040) (toU32 2097152) (toU32 3080192) refl))
+                  motive (λ z → Le z (plus (toNat th) 2097152)) in
+                plus-mono-left 983040 (toNat th) 2097152 hthLo)))) in
+    let (hT0Val, _) =
+      (eq-trans Nat
+         (toNat (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))))
+         (minus (toNat (toU32 (plus (toNat th) 2097152))) (toNat (toU32 (times 2 (toNat thd)))))
+         (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))
+         (subc-val-u32 (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd)))
+           (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd))))
+           (rewrite (sym Nat (toNat (toU32 (plus (toNat th) 2097152))) (plus (toNat th) 2097152) hThV2a)
+              motive (λ za → {subc (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd)))
+                              ≡ wsome (toU32 (minus za (times 2 (toNat thd)))) : Opt U32}) in
+            rewrite (sym Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd)) h2V2a)
+              motive (λ zb → {subc (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd)))
+                              ≡ wsome (toU32 (minus (toNat (toU32 (plus (toNat th) 2097152))) zb)) : Opt U32}) in
+            hSub2))
+         (rewrite hThV2b motive (λ za → {minus za (toNat (toU32 (times 2 (toNat thd)))) ≡ minus (plus (toNat th) 2097152) (times 2 (toNat thd)) : Nat}) in
+          rewrite h2V2b motive (λ zb → {minus (plus (toNat th) 2097152) zb ≡ minus (plus (toNat th) 2097152) (times 2 (toNat thd)) : Nat}) in
+          refl), tt) in
+    let (hT0Ub1, hT0Ub2) =
+      le-copy (toNat (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd))))) 3211264
+        (rewrite hT0Val
+           motive (λ z → Le z 3211264) in
+         le-trans (minus (plus (toNat th) 2097152) (times 2 (toNat thd))) (plus (toNat th) 2097152) 3211264
+           (minus-le-self (plus (toNat th) 2097152) (times 2 (toNat thd)))
+           (sum-ub (toNat th) 2097152 (toU32 1114112) (toU32 2097152) (toU32 3211264) hthHi2
+             (le-const-u32 (toU32 2097152) (toU32 2097152) (toU32 0) refl) refl)) in
+    (hThP1,
+     (h2T1,
+      (hSub1,
+       (addc-some-u32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 4194304)
+          (sum-fits-u32 (toNat (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd))))) 4194304
+            (toU32 3211264) (toU32 4194304) (toU32 7405568) hT0Ub1
+            (le-const-u32 (toU32 4194304) (toU32 4194304) (toU32 0) refl) refl),
+        addc-some-u32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 6291456)
+          (sum-fits-u32 (toNat (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd))))) 6291456
+            (toU32 3211264) (toU32 6291456) (toU32 9502720) hT0Ub2
+            (le-const-u32 (toU32 6291456) (toU32 6291456) (toU32 0) refl) refl)))))
+
+def pol-m6xM2Thd-no-overflow-u32 : evidence
+    Π (+x : U32) → Π (+xd : U32) → Π (+thd : U32) →
+    Π (_ : Le (toNat x) 1179648) →
+    Π (_ : Le (toNat xd) 1572864) →
+    Π (_ : Le (toNat thd) 1179648) →
+    FitsMulU32 (toU32 6) x ×
+    (FitsAddU32 (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd))) ×
+     (FitsSubU32 (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))) ×
+      FitsAddU32 (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))) xd)) :=
+  λ (+x : U32) → λ (+xd : U32) → λ (+thd : U32) →
+  λ (hxHi : Le (toNat x) 1179648) →
+  λ (hxdHi : Le (toNat xd) 1572864) →
+  λ (hthdHi : Le (toNat thd) 1179648) →
+    let (hx1, hx2) = le-copy (toNat x) 1179648 hxHi in
+    let (hthd1, hthd2) = le-copy (toNat thd) 1179648 hthdHi in
+    let (h6x1, h6x2) =
+      eq-copy-env (Opt U32) (mulc (toU32 6) x) (wsome (toU32 (times 6 (toNat x))))
+        (mulc-some-u32 (toU32 6) x
+          (prod-fits-u32 6 (toNat x) (toU32 6) (toU32 1179648) (toU32 7077888) (le-refl 6) hx1 refl)) in
+    let (h6V1, h6V2) =
+      eq-copy-env Nat (toNat (toU32 (times 6 (toNat x)))) (times 6 (toNat x))
+        (mulc-val-u32 (toU32 6) x (toU32 (times 6 (toNat x))) h6x2) in
+    let (h6V2a, h6V2b) =
+      eq-copy-env Nat (toNat (toU32 (times 6 (toNat x)))) (times 6 (toNat x)) h6V2 in
+    let (h2V1, h2V2) =
+      eq-copy-env Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd))
+        (mulc-val-u32 (toU32 2) thd (toU32 (times 2 (toNat thd)))
+          (mulc-some-u32 (toU32 2) thd
+            (prod-fits-u32 2 (toNat thd) (toU32 2) (toU32 1179648) (toU32 2359296) (le-refl 2) hthd1 refl))) in
+    let (h2V2a, h2V2b) =
+      eq-copy-env Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd)) h2V2 in
+    let (hSumLe1, hSumLe2) =
+      le-copy (plus (times 6 (toNat x)) (times 2 (toNat thd))) 9437184
+        (sum-ub (times 6 (toNat x)) (times 2 (toNat thd)) (toU32 7077888) (toU32 2359296) (toU32 9437184)
+          (rewrite (sym Nat (times 6 1179648) 7077888 (mul-const-u32 (toU32 6) (toU32 1179648) (toU32 7077888) refl))
+             motive (λ z → Le (times 6 (toNat x)) z) in
+           times-mono-right 6 (toNat x) 1179648 hx2)
+          (rewrite (sym Nat (times 2 1179648) 2359296 (mul-const-u32 (toU32 2) (toU32 1179648) (toU32 2359296) refl))
+             motive (λ z → Le (times 2 (toNat thd)) z) in
+           times-mono-right 2 (toNat thd) 1179648 hthd2)
+          refl) in
+    let (hAdd1, hAdd2) =
+      eq-copy-env (Opt U32)
+        (addc (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd))))
+        (wsome (toU32 (plus (toNat (toU32 (times 6 (toNat x)))) (toNat (toU32 (times 2 (toNat thd)))))))
+        (addc-some-u32 (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd)))
+          (rewrite h6V1 motive (λ za → Le (suc (plus za (toNat (toU32 (times 2 (toNat thd)))))) 4294967296) in
+           rewrite h2V1 motive (λ zb → Le (suc (plus (times 6 (toNat x)) zb)) 4294967296) in
+           le-trans (suc (plus (times 6 (toNat x)) (times 2 (toNat thd)))) 9437185 4294967296
+             hSumLe1 (addc-fit-u32 (toU32 0) (toU32 9437184) (toU32 9437184) refl))) in
+    let (hSumVal1, hSumVal2) =
+      eq-copy-env Nat
+        (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+        (plus (times 6 (toNat x)) (times 2 (toNat thd)))
+        (eq-trans Nat
+          (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+          (plus (toNat (toU32 (times 6 (toNat x)))) (toNat (toU32 (times 2 (toNat thd)))))
+          (plus (times 6 (toNat x)) (times 2 (toNat thd)))
+          (addc-val-u32 (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd)))
+            (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+            (rewrite (sym Nat (toNat (toU32 (times 6 (toNat x)))) (times 6 (toNat x)) h6V2a)
+               motive (λ za → {addc (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd)))
+                               ≡ wsome (toU32 (plus za (times 2 (toNat thd)))) : Opt U32}) in
+             rewrite (sym Nat (toNat (toU32 (times 2 (toNat thd)))) (times 2 (toNat thd)) h2V2a)
+               motive (λ zb → {addc (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd)))
+                               ≡ wsome (toU32 (plus (toNat (toU32 (times 6 (toNat x)))) zb)) : Opt U32}) in
+             hAdd2))
+          (rewrite h6V2b motive (λ za → {plus za (toNat (toU32 (times 2 (toNat thd)))) ≡ plus (times 6 (toNat x)) (times 2 (toNat thd)) : Nat}) in
+           rewrite h2V2b motive (λ zb → {plus (times 6 (toNat x)) zb ≡ plus (times 6 (toNat x)) (times 2 (toNat thd)) : Nat}) in
+           refl)) in
+    let (hSumVal2a, hSumVal2b) =
+      eq-copy-env Nat
+        (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+        (plus (times 6 (toNat x)) (times 2 (toNat thd))) hSumVal2 in
+    let (hSub1, hSub2) =
+      eq-copy-env (Opt U32)
+        (subc (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+        (wsome (toU32 (minus 9437184 (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))))))
+        (subc-some-u32 (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+          (rewrite hSumVal1 motive (λ z → Le z 9437184) in hSumLe2)) in
+    let (hM6Val, _) =
+      (eq-trans Nat
+         (toNat (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))))
+         (minus 9437184 (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))))
+         (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+         (subc-val-u32 (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+           (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+           (rewrite (sym Nat (toNat (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))
+                             (plus (times 6 (toNat x)) (times 2 (toNat thd))) hSumVal2a)
+              motive (λ zb → {subc (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+                              ≡ wsome (toU32 (minus 9437184 zb)) : Opt U32}) in
+            hSub2))
+         (rewrite hSumVal2b motive (λ zb → {minus 9437184 zb ≡ minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))) : Nat}) in refl), tt) in
+    (h6x1,
+     (hAdd1,
+      (hSub1,
+       addc-some-u32 (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))) xd
+         (sum-fits-u32 (toNat (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd)))))) (toNat xd)
+           (toU32 9437184) (toU32 1572864) (toU32 11010048)
+           (rewrite hM6Val motive (λ z → Le z 9437184) in
+            minus-le-self 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))
+           hxdHi refl))))
+
+def pol-8ThPThd-no-overflow-u32 : evidence
+    Π (+th : U32) → Π (+thd : U32) →
+    Π (_ : Le 983040 (toNat th)) → Π (_ : Le (toNat th) 1114112) →
+    Π (_ : Le 917504 (toNat thd)) → Π (_ : Le (toNat thd) 1179648) →
+    FitsMulU32 (toU32 8) th ×
+    (FitsAddU32 (toU32 (times 8 (toNat th))) thd ×
+     FitsSubU32 (toU32 (plus (times 8 (toNat th)) (toNat thd))) (toU32 8388608)) :=
+  λ (+th : U32) → λ (+thd : U32) →
+  λ (hthLo : Le 983040 (toNat th)) → λ (hthHi : Le (toNat th) 1114112) →
+  λ (hthdLo : Le 917504 (toNat thd)) → λ (hthdHi : Le (toNat thd) 1179648) →
+    let (hthHi1, hthHi2) = le-copy (toNat th) 1114112 hthHi in
+    let (h8Th1, h8Th2) =
+      eq-copy-env (Opt U32) (mulc (toU32 8) th) (wsome (toU32 (times 8 (toNat th))))
+        (mulc-some-u32 (toU32 8) th
+          (prod-fits-u32 8 (toNat th) (toU32 8) (toU32 1114112) (toU32 8912896) (le-refl 8) hthHi1 refl)) in
+    let (h8V1, h8V2) =
+      eq-copy-env Nat (toNat (toU32 (times 8 (toNat th)))) (times 8 (toNat th))
+        (mulc-val-u32 (toU32 8) th (toU32 (times 8 (toNat th))) h8Th2) in
+    let (h8V2a, h8V2b) =
+      eq-copy-env Nat (toNat (toU32 (times 8 (toNat th)))) (times 8 (toNat th)) h8V2 in
+    let (hAdd1, hAdd2) =
+      eq-copy-env (Opt U32)
+        (addc (toU32 (times 8 (toNat th))) thd)
+        (wsome (toU32 (plus (toNat (toU32 (times 8 (toNat th)))) (toNat thd))))
+        (addc-some-u32 (toU32 (times 8 (toNat th))) thd
+          (rewrite h8V1 motive (λ za → Le (suc (plus za (toNat thd))) 4294967296) in
+           sum-fits-u32 (times 8 (toNat th)) (toNat thd) (toU32 8912896) (toU32 1179648) (toU32 10092544)
+             (rewrite (sym Nat (times 8 1114112) 8912896 (mul-const-u32 (toU32 8) (toU32 1114112) (toU32 8912896) refl))
+                motive (λ z → Le (times 8 (toNat th)) z) in
+              times-mono-right 8 (toNat th) 1114112 hthHi2)
+             hthdHi refl)) in
+    let (hAddVal, _) =
+      (eq-trans Nat
+         (toNat (toU32 (plus (times 8 (toNat th)) (toNat thd))))
+         (plus (toNat (toU32 (times 8 (toNat th)))) (toNat thd))
+         (plus (times 8 (toNat th)) (toNat thd))
+         (addc-val-u32 (toU32 (times 8 (toNat th))) thd
+           (toU32 (plus (times 8 (toNat th)) (toNat thd)))
+           (rewrite (sym Nat (toNat (toU32 (times 8 (toNat th)))) (times 8 (toNat th)) h8V2a)
+              motive (λ za → {addc (toU32 (times 8 (toNat th))) thd ≡ wsome (toU32 (plus za (toNat thd))) : Opt U32}) in
+            hAdd2))
+         (rewrite h8V2b motive (λ za → {plus za (toNat thd) ≡ plus (times 8 (toNat th)) (toNat thd) : Nat}) in refl), tt) in
+    (h8Th1,
+     (hAdd1,
+      subc-some-u32 (toU32 (plus (times 8 (toNat th)) (toNat thd))) (toU32 8388608)
+        (rewrite hAddVal motive (λ z → Le 8388608 z) in
+         le-trans 8388608 8781824 (plus (times 8 (toNat th)) (toNat thd))
+           (le-const-u32 (toU32 8388608) (toU32 8781824) (toU32 393216) refl)
+           (rewrite (sym Nat (plus 7864320 917504) 8781824 (add-const-u32 (toU32 7864320) (toU32 917504) (toU32 8781824) refl))
+              motive (λ z → Le z (plus (times 8 (toNat th)) (toNat thd))) in
+            plus-mono 7864320 (times 8 (toNat th)) 917504 (toNat thd)
+              (rewrite (sym Nat (times 8 983040) 7864320 (mul-const-u32 (toU32 8) (toU32 983040) (toU32 7864320) refl))
+                 motive (λ z → Le z (times 8 (toNat th))) in
+               times-mono-right 8 983040 (toNat th) hthLo)
+              hthdLo))))
+
+-- Every multiplication, addition, and subtraction inside policyU32 (all 14
+-- arithmetic operations across polThM2ThdU32, polBit0U32, polM6XM2ThdU32,
+-- polBit1aU32, polBit1bU32, and pol8ThPThdU32, including all 3 subi ops)
+-- fits in checked U32 without overflow or underflow via wlink on
+--   x in [917504, 1179648]   (|x|   <= 131072),
+--   th in [983040, 1114112]  (|th|  <= 65536),
+--   xd in [524288, 1572864]  (|xd|  <= 524288),
+--   thd in [917504, 1179648] (|thd| <= 131072),
+-- which strictly contains ValidExactState, step-next-in-envelope, and
+-- policy-biased-exact's domain.
 def policy-sums-no-overflow-u32 : evidence
-    Π (+x : Nat) → Π (+th : Nat) → Π (+xd : Nat) → Π (+thd : Nat) →
-    Π (_ : Le x 1572864) → Π (_ : Le th 1572864) →
-    Π (_ : Le xd 1572864) → Π (_ : Le thd 1572864) →
-    Le (suc (times 5 xd)) 4294967296 ×
-    (Le (suc (times 7 x)) 4294967296 ×
-     (Le (suc (plus (times 6 x) (times 2 thd))) 4294967296 ×
-      Le (suc (plus (times 8 th) thd)) 4294967296)) :=
-  λ (+x : Nat) → λ (+th : Nat) → λ (+xd : Nat) → λ (+thd : Nat) →
-  λ (hx : Le x 1572864) → λ (hth : Le th 1572864) →
-  λ (hxd : Le xd 1572864) → λ (hthd : Le thd 1572864) →
-    let (hx1, hx2) = le-copy x 1572864 hx in
-    let (hthd1, hthd2) = le-copy thd 1572864 hthd in
-    (prod-fits-u32 5 xd (toU32 5) (toU32 1572864) (toU32 7864320) (le-refl 5) hxd refl,
-     (prod-fits-u32 7 x (toU32 7) (toU32 1572864) (toU32 11010048) (le-refl 7) hx1 refl,
-      (sum-fits-u32 (times 6 x) (times 2 thd)
-         (toU32 9437184) (toU32 3145728) (toU32 12582912)
-         (rewrite (sym Nat (times 6 1572864) 9437184 (mul-const-u32 (toU32 6) (toU32 1572864) (toU32 9437184) refl))
-            motive (λ z → Le (times 6 x) z) in
-          times-mono-right 6 x 1572864 hx2)
-         (rewrite (sym Nat (times 2 1572864) 3145728 (mul-const-u32 (toU32 2) (toU32 1572864) (toU32 3145728) refl))
-            motive (λ z → Le (times 2 thd) z) in
-          times-mono-right 2 thd 1572864 hthd1)
-         refl,
-       sum-fits-u32 (times 8 th) thd
-         (toU32 12582912) (toU32 1572864) (toU32 14155776)
-         (rewrite (sym Nat (times 8 1572864) 12582912 (mul-const-u32 (toU32 8) (toU32 1572864) (toU32 12582912) refl))
-            motive (λ z → Le (times 8 th) z) in
-          times-mono-right 8 th 1572864 hth)
-         hthd2 refl)))
+    Π (+x : U32) → Π (+th : U32) → Π (+xd : U32) → Π (+thd : U32) →
+    Π (_ : Le 917504 (toNat x)) → Π (_ : Le (toNat x) 1179648) →
+    Π (_ : Le 983040 (toNat th)) → Π (_ : Le (toNat th) 1114112) →
+    Π (_ : Le 524288 (toNat xd)) → Π (_ : Le (toNat xd) 1572864) →
+    Π (_ : Le 917504 (toNat thd)) → Π (_ : Le (toNat thd) 1179648) →
+    FitsAddU32 th (toU32 2097152) ×
+    (FitsMulU32 (toU32 2) thd ×
+     (FitsSubU32 (toU32 (plus (toNat th) 2097152)) (toU32 (times 2 (toNat thd))) ×
+      (FitsAddU32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 4194304) ×
+       (FitsMulU32 (toU32 5) xd ×
+        (FitsMulU32 (toU32 6) x ×
+         (FitsAddU32 (toU32 (times 6 (toNat x))) (toU32 (times 2 (toNat thd))) ×
+          (FitsSubU32 (toU32 9437184) (toU32 (plus (times 6 (toNat x)) (times 2 (toNat thd)))) ×
+           (FitsAddU32 (toU32 (minus 9437184 (plus (times 6 (toNat x)) (times 2 (toNat thd))))) xd ×
+            (FitsAddU32 (toU32 (minus (plus (toNat th) 2097152) (times 2 (toNat thd)))) (toU32 6291456) ×
+             (FitsMulU32 (toU32 7) x ×
+              (FitsMulU32 (toU32 8) th ×
+               (FitsAddU32 (toU32 (times 8 (toNat th))) thd ×
+                FitsSubU32 (toU32 (plus (times 8 (toNat th)) (toNat thd))) (toU32 8388608))))))))))))) :=
+  λ (+x : U32) → λ (+th : U32) → λ (+xd : U32) → λ (+thd : U32) →
+  λ (_ : Le 917504 (toNat x)) → λ (hxHi : Le (toNat x) 1179648) →
+  λ (hthLo : Le 983040 (toNat th)) → λ (hthHi : Le (toNat th) 1114112) →
+  λ (_ : Le 524288 (toNat xd)) → λ (hxdHi : Le (toNat xd) 1572864) →
+  λ (hthdLo : Le 917504 (toNat thd)) → λ (hthdHi : Le (toNat thd) 1179648) →
+    let (hx1, hx2) = le-copy (toNat x) 1179648 hxHi in
+    let (hthLo1, hthLo2) = le-copy 983040 (toNat th) hthLo in
+    let (hthHi1, hthHi2) = le-copy (toNat th) 1114112 hthHi in
+    let (hxd1, hxd2) = le-copy (toNat xd) 1572864 hxdHi in
+    let (hthd1, hthdRest) = le-copy (toNat thd) 1179648 hthdHi in
+    let (hthd2, hthd3) = le-copy (toNat thd) 1179648 hthdRest in
+    let (hThP, rA1) = pol-thM2Thd-no-overflow-u32 th thd hthLo1 hthHi1 hthd1 in
+    let (h2T, rA2) = rA1 in
+    let (hT0Sub, rA3) = rA2 in
+    let (hT0P4B, hT0P6B) = rA3 in
+    let (h6x, rB1) = pol-m6xM2Thd-no-overflow-u32 x xd thd hx1 hxd2 hthd2 in
+    let (h6xP2t, rB2) = rB1 in
+    let (hM6Sub, hM6PXd) = rB2 in
+    let (h8Th, rC1) = pol-8ThPThd-no-overflow-u32 th thd hthLo2 hthHi2 hthdLo hthd3 in
+    let (h8ThPThd, hE8Sub) = rC1 in
+    (hThP,
+     (h2T,
+      (hT0Sub,
+       (hT0P4B,
+        (mulc-some-u32 (toU32 5) xd
+           (prod-fits-u32 5 (toNat xd) (toU32 5) (toU32 1572864) (toU32 7864320) (le-refl 5) hxd1 refl),
+         (h6x,
+          (h6xP2t,
+           (hM6Sub,
+            (hM6PXd,
+             (hT0P6B,
+              (mulc-some-u32 (toU32 7) x
+                 (prod-fits-u32 7 (toNat x) (toU32 7) (toU32 1179648) (toU32 8257536) (le-refl 7) hx2 refl),
+               (h8Th,
+                (h8ThPThd, hE8Sub)))))))))))))
 
 def thd-sq-no-overflow-u32 : evidence
-    Π (+thd : Nat) → Π (_ : Le thd 57024) →
-    Le (suc (times thd thd)) 4294967296 :=
-  λ (+thd : Nat) → λ (hthd : Le thd 57024) →
-    let (h1, h2) = le-copy thd 57024 hthd in
-    prod-fits-u32 thd thd (toU32 57024) (toU32 57024) (toU32 3251736576) h1 h2 refl
+    Π (+thd : U32) → Π (_ : Le (toNat thd) 57024) →
+    FitsMulU32 thd thd :=
+  λ (+thd : U32) → λ (hthd : Le (toNat thd) 57024) →
+    let (h1, h2) = le-copy (toNat thd) 57024 hthd in
+    mulc-some-u32 thd thd
+      (prod-fits-u32 (toNat thd) (toNat thd) (toU32 57024) (toU32 57024) (toU32 3251736576) h1 h2 refl)
 
 def thd-sq-no-overflow-u64 : evidence
-    Π (+thd : Nat) → Π (_ : Le thd 57024) →
-    Le (suc (times thd thd)) 18446744073709551616 :=
-  λ (+thd : Nat) → λ (hthd : Le thd 57024) →
-    let (h1, h2) = le-copy thd 57024 hthd in
-    le-trans (suc (times thd thd)) (suc (times 57024 57024)) 18446744073709551616
-      (times-mono thd 57024 thd 57024 h1 h2)
-      (mulc-fit-u64 (toU64 57024) (toU64 57024) (toU64 3251736576) refl)
+    Π (+thd : U64) → Π (_ : Le (toNat thd) 70340) →
+    FitsMulU64 thd thd :=
+  λ (+thd : U64) → λ (hthd : Le (toNat thd) 70340) →
+    let (h1, h2) = le-copy (toNat thd) 70340 hthd in
+    mulc-some-u64 thd thd
+      (le-trans (suc (times (toNat thd) (toNat thd))) (suc (times 70340 70340)) 18446744073709551616
+        (times-mono (toNat thd) 70340 (toNat thd) 70340 h1 h2)
+        (mulc-fit-u64 (toU64 70340) (toU64 70340) (toU64 4947715600) refl))
 
 -- ---------------------------------------------------------------------------
 -- 10. Theorem 4: Per-Lane Agreement of All Batched GPU Kernels
@@ -5022,7 +5595,7 @@ def batch-closed-loop-lane : evidence
             (batch-policy-lane m xs ths xds thds j)) i
 
 -- ---------------------------------------------------------------------------
--- 12. Closed Sample Equations (Dynamics, Out-of-Range Actions, Batch Step)
+-- 11. Closed Sample Equations (Dynamics, Out-of-Range Actions, Batch Step)
 -- ---------------------------------------------------------------------------
 
 -- At the upright origin (0, 0, 0, 0), all 4 linear forms equal 0; ties go to bit 0 -> action 0 (-3.0).

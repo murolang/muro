@@ -1,7 +1,8 @@
 defmodule Muro.RlInvertedPendulumGpuTest do
   @moduledoc """
-  Runs the batched GPU InvertedPendulum rollout (37 U32 environment + Synthex
-  3-bit policy SoA kernels and 7 F32 Synthex 3-bit policy kernels) emitted from
+  Runs the batched GPU InvertedPendulum rollout (37 environment, reward, and
+  Synthex 3-bit policy SoA kernels: 35 U32-output and 2 F32-output reward
+  kernels, plus 7 F32 Synthex 3-bit policy kernels; 44 total) emitted from
   `examples/rl_inverted_pendulum_reals.muro` on a live wgpu adapter.
 
   Verifies:
