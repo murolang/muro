@@ -1100,7 +1100,7 @@ defmodule Muro.BeamTest do
     end
   end
 
-  test "accepts user handle_info/2, refuses terminate/2, and refuses Core try/catch/fun/lc/From shapes",
+  test "accepts user handle_info/2 and terminate/2, refuses handle_continue/2 and unsupported Core try/catch/fun/lc/From shapes",
        %{tmp: tmp} do
     # 1. User-defined handle_info in both .erl and .ex is lowered and checked.
     erl_hi = Path.join(tmp, "refuse_handle_info.beam")
@@ -1134,12 +1134,12 @@ defmodule Muro.BeamTest do
     assert {:ok, ex_report} = Beam.check_spec([ex_hi], ex_spec)
     assert_beam_agrees(Muro.BeamFixtures.RefuseHandleInfoEx, ex_report)
 
-    # 2. User-defined terminate/2 in Elixir with `use GenServer` is refused (even though
-    #    the body `:ok` matches the default), while CounterOk's injected terminate/2 is skipped.
-    term_ex = Path.join(tmp, "refuse_term_ex.ex")
+    # 2. User-defined terminate/2 in Elixir with `use GenServer` is accepted (while CounterOk's
+    #    injected terminate/2 is still skipped), and user-defined handle_continue/2 is refused.
+    term_ex = Path.join(tmp, "accept_term_ex.ex")
 
     File.write!(term_ex, ~S"""
-    defmodule Muro.BeamFixtures.RefuseTermEx do
+    defmodule Muro.BeamFixtures.AcceptTermEx do
       use GenServer
 
       @impl true
@@ -1150,6 +1150,23 @@ defmodule Muro.BeamTest do
 
       @impl true
       def terminate(_reason, _state), do: :ok
+    end
+    """)
+
+    cont_ex = Path.join(tmp, "refuse_continue_ex.ex")
+
+    File.write!(cont_ex, ~S"""
+    defmodule Muro.BeamFixtures.RefuseContinueEx do
+      use GenServer
+
+      @impl true
+      def init(s), do: {:ok, s}
+
+      @impl true
+      def handle_call(:get, _from, s), do: {:reply, s, s}
+
+      @impl true
+      def handle_continue(_cont, s), do: {:noreply, s}
     end
     """)
 
@@ -1191,7 +1208,7 @@ defmodule Muro.BeamTest do
     {:ok, extra_ex_mods, _} =
       try do
         Kernel.ParallelCompiler.compile_to_path(
-          [term_ex, bad_dot_ex, single_from_ex],
+          [term_ex, cont_ex, bad_dot_ex, single_from_ex],
           tmp,
           return_diagnostics: true
         )
@@ -1206,11 +1223,16 @@ defmodule Muro.BeamTest do
       end
     end)
 
-    assert {:error, term_msg} =
-             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseTermEx.beam"))
+    assert {:ok, term_ir} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.AcceptTermEx.beam"))
 
-    assert term_msg =~ "callback terminate/2 is not supported"
-    assert term_msg =~ "refuse_term_ex.ex:11"
+    assert term_ir.terminate != nil
+
+    assert {:error, cont_msg} =
+             Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseContinueEx.beam"))
+
+    assert cont_msg =~ "callback handle_continue/2 is not supported"
+    assert cont_msg =~ "refuse_continue_ex.ex:11"
 
     assert {:error, dot_msg} =
              Reader.read_file(Path.join(tmp, "Elixir.Muro.BeamFixtures.RefuseRawNoParens.beam"))
@@ -1259,14 +1281,30 @@ defmodule Muro.BeamTest do
        init(S) -> {ok, S}.
        handle_call(Xs, _From, S) -> {reply, [X + 1 || X <- Xs], S}.
        """, ["list comprehension", "refuse_core_lc.erl:5"]},
-      {"refuse_core_from_destr",
+      {"refuse_core_from_tag",
        """
-       -module(refuse_core_from_destr).
+       -module(refuse_core_from_tag).
        -behaviour(gen_server).
        -export([init/1, handle_call/3]).
        init(S) -> {ok, S}.
-       handle_call(x, {Pid, _Tag}, S) -> {reply, Pid, S}.
-       """, ["destructuring From argument", "refuse_core_from_destr.erl:5"]},
+       handle_call(x, {_Pid, Tag}, S) -> {reply, Tag, S}.
+       """, ["use of From argument (Tag)", "refuse_core_from_tag.erl:5"]},
+      {"refuse_core_from_arity",
+       """
+       -module(refuse_core_from_arity).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, {A, B, C}, S) -> {reply, {A, B, C}, S}.
+       """, ["destructuring From argument", "refuse_core_from_arity.erl:5"]},
+      {"refuse_core_from_elem2",
+       """
+       -module(refuse_core_from_elem2).
+       -behaviour(gen_server).
+       -export([init/1, handle_call/3]).
+       init(S) -> {ok, S}.
+       handle_call(x, From, S) -> {reply, element(2, From), S}.
+       """, ["use of From argument", "refuse_core_from_elem2.erl:5"]},
       {"refuse_core_from_guard",
        """
        -module(refuse_core_from_guard).
