@@ -1785,6 +1785,104 @@ defmodule Muro.Emit.CobolLiveTest do
     assert_matches(dir, cob, calls, ["-debug", "-fstatic-call"])
   end
 
+  @tag skip: @cobc_skip
+  test "reused scans across plain internal PERFORM calls are not clobbered by callee parameter slots" do
+    src = """
+    def is-ws : run Π (+ b : U8) → WBool :=
+      λ (+ b : U8) →
+        match (eqi b (toU8 32)) motive (λ _ → WBool)
+          | wtrue => wtrue
+          | wfalse =>
+              (match (eqi b (toU8 9)) motive (λ _ → WBool)
+                | wtrue => wtrue
+                | wfalse => eqi b (toU8 13))
+
+    def trim-left : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (sliceGet s (toU64 0)) motive (λ _ → Slice)
+                | wsome c =>
+                    (match (is-ws c) motive (λ _ → Slice)
+                      | wtrue => trim-left f1 (slice s (toU64 1) (subi (sliceLen s) (toU64 1)))
+                      | wfalse => s)
+                | wnone => s)
+
+    def trim-right : run Π (fuel : Nat) → Π (+ s : Slice) → Slice :=
+      λ (fuel : Nat) → λ (+ s : Slice) →
+        match fuel motive (λ _ → Slice)
+          | 0 => s
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → Slice)
+                | wtrue => s
+                | wfalse =>
+                    (match (sliceGet s (subi (sliceLen s) (toU64 1))) motive (λ _ → Slice)
+                      | wsome c =>
+                          (match (is-ws c) motive (λ _ → Slice)
+                            | wtrue => trim-right f1 (slice s (toU64 0) (subi (sliceLen s) (toU64 1)))
+                            | wfalse => s)
+                      | wnone => s))
+
+    def trim : run Π (+ s : Slice) → Slice :=
+      λ (+ s : Slice) → trim-right (toNat (sliceLen s)) (trim-left (toNat (sliceLen s)) s)
+
+    def parseItem : run Π (+ item : Slice) → U64 :=
+      λ (+ item : Slice) →
+        match (sliceEq item b"") motive (λ _ → U64)
+          | wtrue => sliceLen (trim b"01234567890123456789")
+          | wfalse =>
+              (match (sliceEq (trim (sliceUntil item (toU8 59))) b"alpha") motive (λ _ → U64)
+                | wtrue => addi (sliceLen (trim b"01234567890123456789")) (toU64 100)
+                | wfalse =>
+                    (match (sliceEq (trim (sliceAfter item (toU8 59))) b"beta") motive (λ _ → U64)
+                      | wtrue => addi (sliceLen (trim b"01234567890123456789")) (toU64 200)
+                      | wfalse => sliceLen (trim b"01234567890123456789")))
+
+    def splitAround : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        (λ (+ part : Slice) →
+          (λ (+ v : U64) →
+            addi v (sliceLen (sliceAfter s (toU8 44))))
+          (parseItem part))
+        (trim (sliceUntil s (toU8 44)))
+
+    def splitLoop : run Π (fuel : Nat) → Π (+ s : Slice) → Π (+ acc : U64) → U64 :=
+      λ (fuel : Nat) → λ (+ s : Slice) → λ (+ acc : U64) →
+        match fuel motive (λ _ → U64)
+          | 0 => acc
+          | suc f1 =>
+              (match (eqi (sliceLen s) (toU64 0)) motive (λ _ → U64)
+                | wtrue => acc
+                | wfalse =>
+                    (λ (+ part : Slice) →
+                      (λ (+ v : U64) →
+                        splitLoop f1 (sliceAfter s (toU8 44)) (addi acc v))
+                      (parseItem part))
+                    (trim (sliceUntil s (toU8 44))))
+
+    def otherCaller : run Π (+ x : Slice) → U64 :=
+      λ (+ x : Slice) → parseItem x
+    """
+
+    calls = [
+      {"splitAround", [{:slice, "alpha,tail"}], :u64},
+      {"splitAround", [{:slice, " alpha ; x , tail "}], :u64},
+      {"splitAround", [{:slice, "x;beta,rest"}], :u64},
+      {"splitAround", [{:slice, "alpha"}], :u64},
+      {"splitAround", [{:slice, ",tail"}], :u64},
+      {"splitAround", [{:slice, ""}], :u64},
+      {"splitLoop", [{:nat, "5"}, {:slice, "alpha;x,y;beta,other"}, {:u64, "0"}], :u64},
+      {"splitLoop", [{:nat, "5"}, {:slice, " alpha , ;beta , "}, {:u64, "0"}], :u64},
+      {"otherCaller", [{:slice, "alpha;1"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug", "-fstatic-call"])
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

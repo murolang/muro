@@ -4436,22 +4436,18 @@ defmodule Muro.Emit.Cobol do
         {:val, src, target, lay} -> move_lines(src, target, lay, st)
       end)
 
-    # A plain paragraph writes its return slot and leaves its arguments.
-    # A tail-recursive paragraph overwrites its parameter slots before it exits.
-    # A by-pointer argument is the caller's own storage.
+    # Every PERFORM can overwrite its own parameter slots, its return slot,
+    # and transitively any other callee's slots. Keeping scan offsets in
+    # caller-owned temps lets cached scans survive across PERFORMs safely.
     st =
-      cond do
-        Enum.any?(info.param_slots, & &1.by_ptr) ->
-          %{st | scans: %{}}
-
-        info.class == :plain ->
-          st |> forget_scans(info.ret_slot) |> forget_scans(dest)
-
-        true ->
-          st
-          |> forget_scans(info.ret_slot)
-          |> forget_scans(dest)
-          |> forget_param_scans(info.param_slots)
+      if Enum.any?(info.param_slots, & &1.by_ptr) do
+        %{st | scans: %{}}
+      else
+        st
+        |> forget_scans(info.ret_slot)
+        |> forget_scans(dest)
+        |> forget_param_scans(info.param_slots)
+        |> forget_callee_scans()
       end
 
     if info.ret_by_ptr do
@@ -4498,8 +4494,9 @@ defmodule Muro.Emit.Cobol do
         end)
 
       arg_places = Enum.reverse(arg_places)
-      # The callee receives a copy of each slice. Only the return slot changes.
-      st = forget_scans(st, dest)
+      # The callee receives a copy of each slice. Only the return slot and
+      # any callee slots reachable through an ENTRY can change.
+      st = st |> forget_scans(dest) |> forget_callee_scans()
 
       if needs_abi_conv?(fun.ret) do
         {ext_ret, st} = alloc_ext(fun.ret, st)
@@ -6719,9 +6716,12 @@ defmodule Muro.Emit.Cobol do
 
   defp emit_memchr(s, byte, dest, st, which) do
     {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    owned_dest? = caller_owned_place?(dest, st)
+    can_cache? = scan_var?(s) and not same_slice?(ss, dest)
 
     save? =
-      which == :aft and scan_var?(s) and dup_scan?(s, byte, st) and not same_slice?(ss, dest)
+      can_cache? and dup_scan?(s, byte, st) and
+        (which == :aft or (which == :til and not owned_dest?))
 
     {u, st} = if save?, do: alloc(:u32, st), else: {nil, st}
     # GnuCOBOL 3.1.2 (Ubuntu noble) compiles CALL RETURNING a pointer
@@ -6731,11 +6731,11 @@ defmodule Muro.Emit.Cobol do
     st = emit(%{st | need_views: true}, memchr_lines(ss, dest, byte, which, u))
 
     cond do
-      which == :til and scan_var?(s) and not same_slice?(ss, dest) ->
-        put_scan(st, ss, byte, {:slice, dest})
-
       save? ->
         put_scan(st, ss, byte, {:off, u})
+
+      which == :til and can_cache? and owned_dest? ->
+        put_scan(st, ss, byte, {:slice, dest})
 
       true ->
         st
@@ -6760,8 +6760,15 @@ defmodule Muro.Emit.Cobol do
       "END-PERFORM"
     ]
 
-    save =
-      if u, do: ["MOVE MK-I TO #{u}", "SUBTRACT #{so} FROM #{u}"], else: []
+    save_pre =
+      if u != nil and which == :aft,
+        do: ["MOVE MK-I TO #{u}", "SUBTRACT #{so} FROM #{u}"],
+        else: []
+
+    save_post =
+      if u != nil and which == :til,
+        do: ["MOVE #{dl} TO #{u}"],
+        else: []
 
     finish =
       case which do
@@ -6793,8 +6800,9 @@ defmodule Muro.Emit.Cobol do
       save_empty ++
       ["MOVE ZERO TO #{dl}", "ELSE"] ++
       scan ++
-      save ++
+      save_pre ++
       finish ++
+      save_post ++
       ["END-IF"]
   end
 
@@ -6866,6 +6874,26 @@ defmodule Muro.Emit.Cobol do
   defp forget_param_scans(st, slots) do
     Enum.reduce(slots, st, fn ps, acc -> forget_scans(acc, ps.slot) end)
   end
+
+  defp forget_callee_scans(%{tmp_prefix: ""} = st), do: st
+
+  defp forget_callee_scans(st) do
+    scans =
+      scans_of(st)
+      |> Map.filter(fn {{src, _byte}, rec} ->
+        caller_owned_place?(src, st) and caller_owned_scan_rec?(rec, st)
+      end)
+
+    %{st | scans: scans}
+  end
+
+  defp caller_owned_scan_rec?({:slice, place}, st), do: caller_owned_place?(place, st)
+  defp caller_owned_scan_rec?({:off, u}, st), do: caller_owned_place?(u, st)
+
+  defp caller_owned_place?(_place, %{tmp_prefix: ""}), do: true
+
+  defp caller_owned_place?(place, %{tmp_prefix: prefix}),
+    do: String.starts_with?(place, prefix)
 
   defp scan_conflicts?(src, {:slice, place}, dest) do
     same_place_root?(src, dest) or same_place_root?(place, dest)
