@@ -52,9 +52,9 @@ For every fragment expression and every environment, big-step evaluation equals 
   {b_bind v k1 ≡ b_bind v k2 : BVal}
 ```
 
-`bind_cong` proves that by matching every `BVal` constructor. On a value, `b_bind` sends the value to the continuation, and `eqk` is the goal. On `b_err`, both sides are that error, and the proof is `refl`.
+`bind_cong` proves that by matching every `BVal` constructor (including opaque `b_ref` and `b_pid`). On a value, `b_bind` sends the value to the continuation, and `eqk` is the goal. On `b_err`, both sides are that error, and the proof is `refl`.
 
-Three closed equations check by `refl`: `1 + 2` is `3`, `let` of `1` in `var 0 + 2` is `3`, and `try` of `1 div 0` is the atom `false`.
+Closed equations check by `refl`: `1 + 2` is `3`, `let` of `1` in `var 0 + 2` is `3`, `try` of `1 div 0` is the atom `false`, `is_pid` on `b_pid` is `true`, `is_reference` on `b_ref` is `true`, and `is_tuple` on `b_pid` is `false`.
 
 `slower` is a Muro function with the same shape as that fragment of the expression lowering. It is not the Elixir function `Muro.Beam.Lower`.
 
@@ -117,7 +117,7 @@ Clauses are tried in order. The end of the list is `c_noclause`, which is `b_err
 
 `gs_init` evaluates `init/1` with the argument at index 0. The result must be a 2-tuple whose first element is the atom `ok`. Success is `g_noreply` of the state and an empty mailbox. Any other shape is `g_err "bad_return"`. An error result is `g_err` of that message.
 
-`gs_step` on an empty mailbox is `g_idle` of the state. A `call` evaluates `handle_call/3` with the message at index 2, the client name atom at index 1, and the state at index 0. The result must be a 3-tuple atom `reply`, reply, state, and the step is `g_reply`. A `cast` evaluates `handle_cast/2` with the message at index 1 and the state at index 0. The result must be a 2-tuple atom `noreply`, state, and the step is `g_noreply`. The lowering refuses a use of the `From` argument. This semantics still defines index 1 as that client-name atom, so a term that reads it gets the atom.
+`gs_step` on an empty mailbox is `g_idle` of the state. A `call` evaluates `handle_call/3` with the message at index 2, the client name atom at index 1, and the state at index 0. The result must be a 3-tuple atom `reply`, reply, state, and the step is `g_reply`. A `cast` evaluates `handle_cast/2` with the message at index 1 and the state at index 0. The result must be a 2-tuple atom `noreply`, state, and the step is `g_noreply`. In this pure single-mailbox cut, index 1 is that client-name atom (the full lowering models the caller PID from `From` and refuses the reply tag).
 
 `post` appends one message at the tail. `gs_cont` takes the state and the remaining mailbox from `g_reply` or `g_noreply` and steps again.
 

@@ -69,7 +69,7 @@ defmodule Muro.Beam.Explorer do
 
       world?(lowered, spec, upgrade_to) and upgrade?(spec, opts) ->
         {:error,
-         "#{file}: hot upgrade with handle_info, timers, timeouts, or effects is not supported"}
+         "#{file}: hot upgrade with handle_info, terminate, timers, timeouts, monitors, links, exits, From, or effects is not supported"}
 
       world?(lowered, spec, upgrade_to) ->
         World.check(lowered, spec, opts)
@@ -86,15 +86,21 @@ defmodule Muro.Beam.Explorer do
   end
 
   defp spec_world?(spec) do
-    Enum.any?(Map.get(spec, :clients, []), fn client ->
-      Enum.any?(client.steps, &step_world?/1)
-    end)
+    Map.get(spec, :may_crash, false) == true or
+      Enum.any?(Map.get(spec, :clients, []), fn client ->
+        Enum.any?(client.steps, &step_world?/1)
+      end)
   end
 
   defp step_world?({:info, _}), do: true
   defp step_world?({:info, _, _}), do: true
+  defp step_world?({:call, _, %{expect_exit: pat}}) when not is_nil(pat), do: true
   defp step_world?({:call, _, _, _}), do: true
   defp step_world?({:cast, _, _}), do: true
+  defp step_world?({:client_exit, _}), do: true
+  defp step_world?({:client_crash, _}), do: true
+  defp step_world?({:exit_signal, _}), do: true
+  defp step_world?({:exit_signal, _, _}), do: true
   defp step_world?({:branch, left, right}), do: steps_world?(left) or steps_world?(right)
 
   defp step_world?({:if_reply, _, _, then_s, else_s}),
@@ -959,10 +965,15 @@ defmodule Muro.Beam.Explorer do
               :call,
               :cast,
               :info,
+              :terminate,
               :code_change,
               :branch,
+              :client_exit,
+              :client_crash,
+              :exit_signal,
               :client_error,
               :server_down,
+              :server_exit,
               :deadlock,
               :call_out,
               :resume
@@ -1131,6 +1142,49 @@ defmodule Muro.Beam.Explorer do
     ]
   end
 
+  defp format_step(%{kind: :server_exit, server: server, reason: reason, state: state}, idx) do
+    [
+      "  #{idx}. #{format_party(server)} exited (#{format_val(reason)})",
+      "     state: #{format_val(state)}"
+    ]
+  end
+
+  defp format_step(%{kind: :terminate, server: name} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. #{format_party(name)} terminate(#{format_val(step.reason)}) [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :terminate} = step, idx) do
+    with_effects(
+      [
+        "  #{idx}. terminate(#{format_val(step.reason)}) [#{format_loc(step.clause)}]",
+        "     state: #{format_val(step.state)}"
+      ],
+      step
+    )
+  end
+
+  defp format_step(%{kind: :client_exit, client: client, reason: reason}, idx) do
+    ["  #{idx}. #{client} exit(#{format_val(reason)})"]
+  end
+
+  defp format_step(%{kind: :client_crash, client: client, reason: reason}, idx) do
+    ["  #{idx}. #{client} crash(#{format_val(reason)})"]
+  end
+
+  defp format_step(%{kind: :exit_signal, client: client, server: name, reason: reason}, idx) do
+    ["  #{idx}. #{client} exit_signal #{format_party(name)} #{format_val(reason)}"]
+  end
+
+  defp format_step(%{kind: :exit_signal, client: client, reason: reason}, idx) do
+    ["  #{idx}. #{client} exit_signal #{format_val(reason)}"]
+  end
+
   defp with_effects(lines, step) do
     case Map.get(step, :effects) do
       list when is_list(list) and list != [] ->
@@ -1151,13 +1205,31 @@ defmodule Muro.Beam.Explorer do
   defp format_effect({:send_after, dest, msg, _time}),
     do: "send_after #{format_dest(dest)} #{format_val(msg)}"
 
+  defp format_effect({:monitor, dest, ref}),
+    do: "monitor #{format_dest(dest)} -> #{format_val(ref)}"
+
+  defp format_effect({:demonitor, ref, []}), do: "demonitor #{format_val(ref)}"
+
+  defp format_effect({:demonitor, ref, opts}),
+    do: "demonitor #{format_val(ref)} #{format_val(opts)}"
+
+  defp format_effect({:link, dest}), do: "link #{format_dest(dest)}"
+  defp format_effect({:unlink, dest}), do: "unlink #{format_dest(dest)}"
+  defp format_effect({:trap_exit, val}), do: "trap_exit #{val}"
+  defp format_effect({:exit1, reason}), do: "exit #{format_val(reason)}"
+
+  defp format_effect({:exit2, dest, reason}),
+    do: "exit #{format_dest(dest)} #{format_val(reason)}"
+
   defp format_effect(other), do: inspect(other, charlists: :as_lists)
 
   defp format_party(name) when is_binary(name), do: name
+  defp format_party({:muro_pid, {:client, cname}}), do: to_string(cname)
   defp format_party({:muro_pid, name}) when is_atom(name), do: Reader.format_module(name)
   defp format_party(name) when is_atom(name), do: Reader.format_module(name)
   defp format_party(other), do: inspect(other, charlists: :as_lists)
 
+  defp format_dest({:muro_pid, {:client, cname}}), do: to_string(cname)
   defp format_dest({:muro_pid, name}), do: Reader.format_module(name)
   defp format_dest(name) when is_atom(name), do: Reader.format_module(name)
   defp format_dest(other), do: inspect(other, charlists: :as_lists)

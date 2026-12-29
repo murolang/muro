@@ -3,6 +3,8 @@
 data BVal : Type where
   b_int   : Π (+ n : I64) → BVal
   b_atom  : Π (+ s : String) → BVal
+  b_ref   : Π (+ id : I64) → BVal
+  b_pid   : Π (+ kind : String) → Π (+ id : String) → BVal
   b_nil   : BVal
   b_cons  : Π (+ h : BVal) → Π (+ t : BVal) → BVal
   b_tuple : Π (+ xs : BVal) → BVal
@@ -18,6 +20,7 @@ data BStep : Type where
   b_step : Π (+ clause : Nat) → Π (+ val : BVal) → BStep
   b_step_fx : Π (+ clause : Nat) → Π (+ val : BVal) → Π (+ fx : BVal) → BStep
   b_suspend : Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ target : BVal) → Π (+ msg : BVal) → Π (+ cont : Nat) → Π (+ locals : BVal) → BStep
+  b_op : Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ op : String) → Π (+ args : BVal) → Π (+ cont : Nat) → Π (+ locals : BVal) → BStep
 
 data BGuard : Type where
   b_pass  : BGuard
@@ -35,6 +38,8 @@ def b_bind : run Π (+ v : BVal) → Π (k : Π (+ x : BVal) → BVal) → BVal 
     match v motive (λ _ → BVal)
       | b_int _ => k v
       | b_atom _ => k v
+      | b_ref _ => k v
+      | b_pid _ _ => k v
       | b_nil => k v
       | b_cons _ _ => k v
       | b_tuple _ => k v
@@ -76,6 +81,8 @@ def b_is_true : run Π (+ v : BVal) → BGuard :=
         (match strEq s "true" motive (λ _ → BGuard)
           | wtrue => b_pass
           | wfalse => b_fail)
+      | b_ref _ => b_fail
+      | b_pid _ _ => b_fail
       | b_nil => b_fail
       | b_cons _ _ => b_fail
       | b_tuple _ => b_fail
@@ -91,6 +98,8 @@ def b_catch_false : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => v
       | b_atom _ => v
+      | b_ref _ => v
+      | b_pid _ _ => v
       | b_nil => v
       | b_cons _ _ => v
       | b_tuple _ => v
@@ -152,18 +161,22 @@ def b_rank : run Π (+ v : BVal) → I64 :=
     match v motive (λ _ → I64)
       | b_int _ => toI64 0
       | b_atom _ => toI64 1
-      | b_nil => toI64 4
-      | b_cons _ _ => toI64 5
-      | b_tuple _ => toI64 2
-      | b_map _ => toI64 3
-      | b_kv _ _ _ => toI64 6
-      | b_err _ => toI64 7
+      | b_ref _ => toI64 2
+      | b_pid _ _ => toI64 3
+      | b_nil => toI64 6
+      | b_cons _ _ => toI64 7
+      | b_tuple _ => toI64 4
+      | b_map _ => toI64 5
+      | b_kv _ _ _ => toI64 8
+      | b_err _ => toI64 9
 
 def b_seq_len : run Π (+ xs : BVal) → I64 :=
   λ (+ xs : BVal) →
     match xs motive (λ _ → I64)
       | b_int _ => toI64 0
       | b_atom _ => toI64 0
+      | b_ref _ => toI64 0
+      | b_pid _ _ => toI64 0
       | b_nil => toI64 0
       | b_cons _ t => addi (toI64 1) (b_seq_len t)
       | b_tuple _ => toI64 0
@@ -178,6 +191,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int y => eqi x y
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wfalse
           | b_cons _ _ => wfalse
           | b_tuple _ => wfalse
@@ -188,6 +203,35 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom y => strEq x y
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
+          | b_nil => wfalse
+          | b_cons _ _ => wfalse
+          | b_tuple _ => wfalse
+          | b_map _ => wfalse
+          | b_kv _ _ _ => wfalse
+          | b_err _ => wfalse)
+      | b_ref r1 =>
+        (match b motive (λ _ → WBool)
+          | b_int _ => wfalse
+          | b_atom _ => wfalse
+          | b_ref r2 => eqi r1 r2
+          | b_pid _ _ => wfalse
+          | b_nil => wfalse
+          | b_cons _ _ => wfalse
+          | b_tuple _ => wfalse
+          | b_map _ => wfalse
+          | b_kv _ _ _ => wfalse
+          | b_err _ => wfalse)
+      | b_pid k1 n1 =>
+        (match b motive (λ _ → WBool)
+          | b_int _ => wfalse
+          | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid k2 n2 =>
+            (match strEq k1 k2 motive (λ _ → WBool)
+              | wtrue => strEq n1 n2
+              | wfalse => wfalse)
           | b_nil => wfalse
           | b_cons _ _ => wfalse
           | b_tuple _ => wfalse
@@ -198,6 +242,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wtrue
           | b_cons _ _ => wfalse
           | b_tuple _ => wfalse
@@ -208,6 +254,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wfalse
           | b_cons h2 t2 =>
             (match b_eq h1 h2 motive (λ _ → WBool)
@@ -221,6 +269,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wfalse
           | b_cons _ _ => wfalse
           | b_tuple ys => b_eq xs ys
@@ -231,6 +281,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wfalse
           | b_cons _ _ => wfalse
           | b_tuple _ => wfalse
@@ -241,6 +293,8 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
         (match b motive (λ _ → WBool)
           | b_int _ => wfalse
           | b_atom _ => wfalse
+          | b_ref _ => wfalse
+          | b_pid _ _ => wfalse
           | b_nil => wfalse
           | b_cons _ _ => wfalse
           | b_tuple _ => wfalse
@@ -255,13 +309,15 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
           | b_err _ => wfalse)
       | b_err _ => wfalse
 
--- Erlang term comparison: number < atom < tuple < map < nil < list.
+-- Erlang term comparison: number < atom < reference < pid < tuple < map < nil < list.
 -- For maps of equal size, keys are compared first, then values (matching OTP).
 def b_cmp_keys : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
   λ (+ es : BVal) → λ (+ fs : BVal) →
     match es motive (λ _ → I64)
       | b_int _ => toI64 0
       | b_atom _ => toI64 0
+      | b_ref _ => toI64 0
+      | b_pid _ _ => toI64 0
       | b_nil => toI64 0
       | b_cons _ _ => toI64 0
       | b_tuple _ => toI64 0
@@ -270,6 +326,8 @@ def b_cmp_keys : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
         (match fs motive (λ _ → I64)
           | b_int _ => toI64 0
           | b_atom _ => toI64 0
+          | b_ref _ => toI64 0
+          | b_pid _ _ => toI64 0
           | b_nil => toI64 1
           | b_cons _ _ => toI64 0
           | b_tuple _ => toI64 0
@@ -286,6 +344,8 @@ def b_cmp_vals : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
     match es motive (λ _ → I64)
       | b_int _ => toI64 0
       | b_atom _ => toI64 0
+      | b_ref _ => toI64 0
+      | b_pid _ _ => toI64 0
       | b_nil => toI64 0
       | b_cons _ _ => toI64 0
       | b_tuple _ => toI64 0
@@ -294,6 +354,8 @@ def b_cmp_vals : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
         (match fs motive (λ _ → I64)
           | b_int _ => toI64 0
           | b_atom _ => toI64 0
+          | b_ref _ => toI64 0
+          | b_pid _ _ => toI64 0
           | b_nil => toI64 1
           | b_cons _ _ => toI64 0
           | b_tuple _ => toI64 0
@@ -312,6 +374,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int y => b_i64_cmp x y
           | b_atom _ => b_neg1
+          | b_ref _ => b_neg1
+          | b_pid _ _ => b_neg1
           | b_nil => b_neg1
           | b_cons _ _ => b_neg1
           | b_tuple _ => b_neg1
@@ -322,6 +386,35 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom y => b_str_cmp x y
+          | b_ref _ => b_neg1
+          | b_pid _ _ => b_neg1
+          | b_nil => b_neg1
+          | b_cons _ _ => b_neg1
+          | b_tuple _ => b_neg1
+          | b_map _ => b_neg1
+          | b_kv _ _ _ => b_neg1
+          | b_err _ => b_neg1)
+      | b_ref r1 =>
+        (match b motive (λ _ → I64)
+          | b_int _ => toI64 1
+          | b_atom _ => toI64 1
+          | b_ref r2 => b_i64_cmp r1 r2
+          | b_pid _ _ => b_neg1
+          | b_nil => b_neg1
+          | b_cons _ _ => b_neg1
+          | b_tuple _ => b_neg1
+          | b_map _ => b_neg1
+          | b_kv _ _ _ => b_neg1
+          | b_err _ => b_neg1)
+      | b_pid k1 n1 =>
+        (match b motive (λ _ → I64)
+          | b_int _ => toI64 1
+          | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid k2 n2 =>
+            (match eqi (b_str_cmp k1 k2) (toI64 0) motive (λ _ → I64)
+              | wtrue => b_str_cmp n1 n2
+              | wfalse => b_str_cmp k1 k2)
           | b_nil => b_neg1
           | b_cons _ _ => b_neg1
           | b_tuple _ => b_neg1
@@ -332,6 +425,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid _ _ => toI64 1
           | b_nil => toI64 0
           | b_cons _ _ => b_neg1
           | b_tuple _ => toI64 1
@@ -342,6 +437,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid _ _ => toI64 1
           | b_nil => toI64 1
           | b_cons h2 t2 =>
             (match eqi (b_cmp h1 h2) (toI64 0) motive (λ _ → I64)
@@ -355,6 +452,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid _ _ => toI64 1
           | b_nil => b_neg1
           | b_cons _ _ => b_neg1
           | b_tuple ys =>
@@ -368,6 +467,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid _ _ => toI64 1
           | b_nil => b_neg1
           | b_cons _ _ => b_neg1
           | b_tuple _ => toI64 1
@@ -384,6 +485,8 @@ def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
         (match b motive (λ _ → I64)
           | b_int _ => toI64 1
           | b_atom _ => toI64 1
+          | b_ref _ => toI64 1
+          | b_pid _ _ => toI64 1
           | b_nil => toI64 1
           | b_cons _ _ => toI64 1
           | b_tuple _ => toI64 1
@@ -405,6 +508,8 @@ def b_pos : run Π (+ a : BVal) → BVal :=
     match a motive (λ _ → BVal)
       | b_int n => b_int n
       | b_atom _ => b_err "badarith"
+      | b_ref _ => b_err "badarith"
+      | b_pid _ _ => b_err "badarith"
       | b_nil => b_err "badarith"
       | b_cons _ _ => b_err "badarith"
       | b_tuple _ => b_err "badarith"
@@ -420,6 +525,8 @@ def b_neg : run Π (+ a : BVal) → BVal :=
           | wsome r => b_int r
           | wnone => b_err "overflow")
       | b_atom _ => b_err "badarith"
+      | b_ref _ => b_err "badarith"
+      | b_pid _ _ => b_err "badarith"
       | b_nil => b_err "badarith"
       | b_cons _ _ => b_err "badarith"
       | b_tuple _ => b_err "badarith"
@@ -435,6 +542,8 @@ def b_abs : run Π (+ a : BVal) → BVal :=
           | wtrue => b_neg (b_int n)
           | wfalse => b_int n)
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
       | b_tuple _ => b_err "badarg"
@@ -454,6 +563,8 @@ def b_add : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                   | wsome r => b_int r
                   | wnone => b_err "overflow")
               | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
               | b_nil => b_err "badarith"
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
@@ -461,6 +572,8 @@ def b_add : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
               | b_kv _ _ _ => b_err "badarith"
               | b_err e => b_err e)
           | b_atom _ => b_err "badarith"
+          | b_ref _ => b_err "badarith"
+          | b_pid _ _ => b_err "badarith"
           | b_nil => b_err "badarith"
           | b_cons _ _ => b_err "badarith"
           | b_tuple _ => b_err "badarith"
@@ -480,6 +593,8 @@ def b_sub : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                   | wsome r => b_int r
                   | wnone => b_err "overflow")
               | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
               | b_nil => b_err "badarith"
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
@@ -487,6 +602,8 @@ def b_sub : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
               | b_kv _ _ _ => b_err "badarith"
               | b_err e => b_err e)
           | b_atom _ => b_err "badarith"
+          | b_ref _ => b_err "badarith"
+          | b_pid _ _ => b_err "badarith"
           | b_nil => b_err "badarith"
           | b_cons _ _ => b_err "badarith"
           | b_tuple _ => b_err "badarith"
@@ -506,6 +623,8 @@ def b_mul : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                   | wsome r => b_int r
                   | wnone => b_err "overflow")
               | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
               | b_nil => b_err "badarith"
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
@@ -513,6 +632,8 @@ def b_mul : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
               | b_kv _ _ _ => b_err "badarith"
               | b_err e => b_err e)
           | b_atom _ => b_err "badarith"
+          | b_ref _ => b_err "badarith"
+          | b_pid _ _ => b_err "badarith"
           | b_nil => b_err "badarith"
           | b_cons _ _ => b_err "badarith"
           | b_tuple _ => b_err "badarith"
@@ -532,6 +653,8 @@ def b_div : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                   | wsome r => b_int r
                   | wnone => b_err "badarith")
               | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
               | b_nil => b_err "badarith"
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
@@ -539,6 +662,8 @@ def b_div : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
               | b_kv _ _ _ => b_err "badarith"
               | b_err e => b_err e)
           | b_atom _ => b_err "badarith"
+          | b_ref _ => b_err "badarith"
+          | b_pid _ _ => b_err "badarith"
           | b_nil => b_err "badarith"
           | b_cons _ _ => b_err "badarith"
           | b_tuple _ => b_err "badarith"
@@ -558,6 +683,8 @@ def b_rem : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                   | wsome r => b_int r
                   | wnone => b_err "badarith")
               | b_atom _ => b_err "badarith"
+              | b_ref _ => b_err "badarith"
+              | b_pid _ _ => b_err "badarith"
               | b_nil => b_err "badarith"
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
@@ -565,6 +692,8 @@ def b_rem : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
               | b_kv _ _ _ => b_err "badarith"
               | b_err e => b_err e)
           | b_atom _ => b_err "badarith"
+          | b_ref _ => b_err "badarith"
+          | b_pid _ _ => b_err "badarith"
           | b_nil => b_err "badarith"
           | b_cons _ _ => b_err "badarith"
           | b_tuple _ => b_err "badarith"
@@ -635,6 +764,8 @@ def b_not : run Π (+ a : BVal) → BVal :=
             (match strEq s "false" motive (λ _ → BVal)
               | wtrue => b_atom "true"
               | wfalse => b_err "badarg"))
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
       | b_tuple _ => b_err "badarg"
@@ -660,6 +791,8 @@ def b_and : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                         (match strEq sb "false" motive (λ _ → BVal)
                           | wtrue => b_atom "false"
                           | wfalse => b_err "badarg"))
+                  | b_ref _ => b_err "badarg"
+                  | b_pid _ _ => b_err "badarg"
                   | b_nil => b_err "badarg"
                   | b_cons _ _ => b_err "badarg"
                   | b_tuple _ => b_err "badarg"
@@ -678,6 +811,8 @@ def b_and : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                             (match strEq sb "false" motive (λ _ → BVal)
                               | wtrue => b_atom "false"
                               | wfalse => b_err "badarg"))
+                      | b_ref _ => b_err "badarg"
+                      | b_pid _ _ => b_err "badarg"
                       | b_nil => b_err "badarg"
                       | b_cons _ _ => b_err "badarg"
                       | b_tuple _ => b_err "badarg"
@@ -685,6 +820,8 @@ def b_and : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                       | b_kv _ _ _ => b_err "badarg"
                       | b_err e => b_err e)
                   | wfalse => b_err "badarg"))
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
           | b_nil => b_err "badarg"
           | b_cons _ _ => b_err "badarg"
           | b_tuple _ => b_err "badarg"
@@ -710,6 +847,8 @@ def b_or : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                         (match strEq sb "false" motive (λ _ → BVal)
                           | wtrue => b_atom "true"
                           | wfalse => b_err "badarg"))
+                  | b_ref _ => b_err "badarg"
+                  | b_pid _ _ => b_err "badarg"
                   | b_nil => b_err "badarg"
                   | b_cons _ _ => b_err "badarg"
                   | b_tuple _ => b_err "badarg"
@@ -728,6 +867,8 @@ def b_or : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                             (match strEq sb "false" motive (λ _ → BVal)
                               | wtrue => b_atom "false"
                               | wfalse => b_err "badarg"))
+                      | b_ref _ => b_err "badarg"
+                      | b_pid _ _ => b_err "badarg"
                       | b_nil => b_err "badarg"
                       | b_cons _ _ => b_err "badarg"
                       | b_tuple _ => b_err "badarg"
@@ -735,6 +876,8 @@ def b_or : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                       | b_kv _ _ _ => b_err "badarg"
                       | b_err e => b_err e)
                   | wfalse => b_err "badarg"))
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
           | b_nil => b_err "badarg"
           | b_cons _ _ => b_err "badarg"
           | b_tuple _ => b_err "badarg"
@@ -755,6 +898,8 @@ def b_xor : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
                 (match strEq sa "false" motive (λ _ → BVal)
                   | wtrue => b_not (b_not b1)
                   | wfalse => b_err "badarg"))
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
           | b_nil => b_err "badarg"
           | b_cons _ _ => b_err "badarg"
           | b_tuple _ => b_err "badarg"
@@ -769,6 +914,8 @@ def b_is_int : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => b_atom "true"
       | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_atom "false"
@@ -781,6 +928,8 @@ def b_is_atom : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => b_atom "false"
       | b_atom _ => b_atom "true"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_atom "false"
@@ -796,6 +945,36 @@ def b_is_bool : run Π (+ v : BVal) → BVal :=
         (match strEq s "true" motive (λ _ → BVal)
           | wtrue => b_atom "true"
           | wfalse => b_bool (strEq s "false"))
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
+      | b_nil => b_atom "false"
+      | b_cons _ _ => b_atom "false"
+      | b_tuple _ => b_atom "false"
+      | b_map _ => b_atom "false"
+      | b_kv _ _ _ => b_atom "false"
+      | b_err e => b_err e
+
+def b_is_pid : run Π (+ v : BVal) → BVal :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BVal)
+      | b_int _ => b_atom "false"
+      | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "true"
+      | b_nil => b_atom "false"
+      | b_cons _ _ => b_atom "false"
+      | b_tuple _ => b_atom "false"
+      | b_map _ => b_atom "false"
+      | b_kv _ _ _ => b_atom "false"
+      | b_err e => b_err e
+
+def b_is_ref : run Π (+ v : BVal) → BVal :=
+  λ (+ v : BVal) →
+    match v motive (λ _ → BVal)
+      | b_int _ => b_atom "false"
+      | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "true"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_atom "false"
@@ -808,6 +987,8 @@ def b_is_tuple : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => b_atom "false"
       | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_atom "true"
@@ -822,6 +1003,8 @@ def b_is_list : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => b_atom "false"
       | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "true"
       | b_cons _ _ => b_atom "true"
       | b_tuple _ => b_atom "false"
@@ -834,6 +1017,8 @@ def b_is_map : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => b_atom "false"
       | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple _ => b_atom "false"
@@ -848,6 +1033,8 @@ def b_length_aux : run Π (+ xs : BVal) → Π (+ acc : I64) → BVal :=
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_int acc
       | b_cons _ t => b_length_aux t (addi acc (toI64 1))
       | b_tuple _ => b_err "badarg"
@@ -863,6 +1050,8 @@ def b_hd : run Π (+ xs : BVal) → BVal :=
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons h _ => h
       | b_tuple _ => b_err "badarg"
@@ -875,6 +1064,8 @@ def b_tl : run Π (+ xs : BVal) → BVal :=
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ t => t
       | b_tuple _ => b_err "badarg"
@@ -889,6 +1080,8 @@ def b_tuple_size : run Π (+ t : BVal) → BVal :=
     match t motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
       | b_tuple xs => b_int (b_seq_len xs)
@@ -901,6 +1094,8 @@ def b_nth : run Π (+ xs : BVal) → Π (+ i : I64) → BVal :=
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons h t =>
         (match eqi i (toI64 1) motive (λ _ → BVal)
@@ -923,6 +1118,8 @@ def b_element : run Π (+ idx : BVal) → Π (+ tup : BVal) → BVal :=
                 (match t1 motive (λ _ → BVal)
                   | b_int _ => b_err "badarg"
                   | b_atom _ => b_err "badarg"
+                  | b_ref _ => b_err "badarg"
+                  | b_pid _ _ => b_err "badarg"
                   | b_nil => b_err "badarg"
                   | b_cons _ _ => b_err "badarg"
                   | b_tuple xs => b_nth xs i
@@ -930,6 +1127,8 @@ def b_element : run Π (+ idx : BVal) → Π (+ tup : BVal) → BVal :=
                   | b_kv _ _ _ => b_err "badarg"
                   | b_err e => b_err e))
           | b_atom _ => b_err "badarg"
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
           | b_nil => b_err "badarg"
           | b_cons _ _ => b_err "badarg"
           | b_tuple _ => b_err "badarg"
@@ -942,6 +1141,8 @@ def b_set_nth : run Π (+ xs : BVal) → Π (+ i : I64) → Π (+ v : BVal) → 
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons h t =>
         (match eqi i (toI64 1) motive (λ _ → BVal)
@@ -965,6 +1166,8 @@ def b_setelement : run Π (+ idx : BVal) → Π (+ tup : BVal) → Π (+ val : B
                   (match t1 motive (λ _ → BVal)
                     | b_int _ => b_err "badarg"
                     | b_atom _ => b_err "badarg"
+                    | b_ref _ => b_err "badarg"
+                    | b_pid _ _ => b_err "badarg"
                     | b_nil => b_err "badarg"
                     | b_cons _ _ => b_err "badarg"
                     | b_tuple xs => b_bind (b_set_nth xs i v1) (λ (+ xs2 : BVal) → b_tuple xs2)
@@ -972,6 +1175,8 @@ def b_setelement : run Π (+ idx : BVal) → Π (+ tup : BVal) → Π (+ val : B
                     | b_kv _ _ _ => b_err "badarg"
                     | b_err e => b_err e))
             | b_atom _ => b_err "badarg"
+            | b_ref _ => b_err "badarg"
+            | b_pid _ _ => b_err "badarg"
             | b_nil => b_err "badarg"
             | b_cons _ _ => b_err "badarg"
             | b_tuple _ => b_err "badarg"
@@ -993,6 +1198,8 @@ def b_record_tag_is : run Π (+ xs : BVal) → Π (+ tag : String) → BVal :=
       match hd motive (λ _ → BVal)
         | b_int _ => b_atom "false"
         | b_atom s => b_bool (strEq s tag)
+        | b_ref _ => b_atom "false"
+        | b_pid _ _ => b_atom "false"
         | b_nil => b_atom "false"
         | b_cons _ _ => b_atom "false"
         | b_tuple _ => b_atom "false"
@@ -1005,6 +1212,8 @@ def b_tuple_record : run Π (+ term : BVal) → Π (+ tag : String) → Π (+ si
     match term motive (λ _ → BVal)
       | b_int _ => b_atom "false"
       | b_atom _ => b_atom "false"
+      | b_ref _ => b_atom "false"
+      | b_pid _ _ => b_atom "false"
       | b_nil => b_atom "false"
       | b_cons _ _ => b_atom "false"
       | b_tuple xs =>
@@ -1028,6 +1237,8 @@ def b_is_record2 : run Π (+ term : BVal) → Π (+ tag : BVal) → BVal :=
             (match t1 motive (λ _ → BVal)
               | b_int _ => b_atom "false"
               | b_atom _ => b_atom "false"
+              | b_ref _ => b_atom "false"
+              | b_pid _ _ => b_atom "false"
               | b_nil => b_atom "false"
               | b_cons _ _ => b_atom "false"
               | b_tuple xs =>
@@ -1037,6 +1248,8 @@ def b_is_record2 : run Π (+ term : BVal) → Π (+ tag : BVal) → BVal :=
               | b_map _ => b_atom "false"
               | b_kv _ _ _ => b_atom "false"
               | b_err e => b_err e)
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
           | b_nil => b_err "badarg"
           | b_cons _ _ => b_err "badarg"
           | b_tuple _ => b_err "badarg"
@@ -1055,12 +1268,16 @@ def b_is_record3 : run Π (+ term : BVal) → Π (+ tag : BVal) → Π (+ size :
               (match n1 motive (λ _ → BVal)
                 | b_int n => b_tuple_record t1 g n
                 | b_atom _ => b_atom "false"
+                | b_ref _ => b_err "badarg"
+                | b_pid _ _ => b_err "badarg"
                 | b_nil => b_err "badarg"
                 | b_cons _ _ => b_err "badarg"
                 | b_tuple _ => b_err "badarg"
                 | b_map _ => b_err "badarg"
                 | b_kv _ _ _ => b_err "badarg"
                 | b_err e => b_err e)
+            | b_ref _ => b_err "badarg"
+            | b_pid _ _ => b_err "badarg"
             | b_nil => b_err "badarg"
             | b_cons _ _ => b_err "badarg"
             | b_tuple _ => b_err "badarg"
@@ -1075,6 +1292,8 @@ def b_kv_find : run Π (+ es : BVal) → Π (+ k : BVal) → BOpt :=
     match es motive (λ _ → BOpt)
       | b_int _ => b_none
       | b_atom _ => b_none
+      | b_ref _ => b_none
+      | b_pid _ _ => b_none
       | b_nil => b_none
       | b_cons _ _ => b_none
       | b_tuple _ => b_none
@@ -1090,6 +1309,8 @@ def b_kv_put : run Π (+ es : BVal) → Π (+ k : BVal) → Π (+ v : BVal) → 
     match es motive (λ _ → BVal)
       | b_int _ => b_err "badmap"
       | b_atom _ => b_err "badmap"
+      | b_ref _ => b_err "badmap"
+      | b_pid _ _ => b_err "badmap"
       | b_nil => b_kv k v b_nil
       | b_cons _ _ => b_err "badmap"
       | b_tuple _ => b_err "badmap"
@@ -1108,6 +1329,8 @@ def b_kv_update_exact : run Π (+ es : BVal) → Π (+ k : BVal) → Π (+ v : B
     match es motive (λ _ → BVal)
       | b_int _ => b_err "badmap"
       | b_atom _ => b_err "badmap"
+      | b_ref _ => b_err "badmap"
+      | b_pid _ _ => b_err "badmap"
       | b_nil => b_err "badkey"
       | b_cons _ _ => b_err "badmap"
       | b_tuple _ => b_err "badmap"
@@ -1123,6 +1346,8 @@ def b_kv_remove : run Π (+ es : BVal) → Π (+ k : BVal) → BVal :=
     match es motive (λ _ → BVal)
       | b_int _ => b_err "badmap"
       | b_atom _ => b_err "badmap"
+      | b_ref _ => b_err "badmap"
+      | b_pid _ _ => b_err "badmap"
       | b_nil => b_nil
       | b_cons _ _ => b_err "badmap"
       | b_tuple _ => b_err "badmap"
@@ -1138,6 +1363,8 @@ def b_map_size : run Π (+ m : BVal) → BVal :=
     match m motive (λ _ → BVal)
       | b_int _ => b_err "badmap"
       | b_atom _ => b_err "badmap"
+      | b_ref _ => b_err "badmap"
+      | b_pid _ _ => b_err "badmap"
       | b_nil => b_err "badmap"
       | b_cons _ _ => b_err "badmap"
       | b_tuple _ => b_err "badmap"
@@ -1152,6 +1379,8 @@ def b_map_is_key : run Π (+ k : BVal) → Π (+ m : BVal) → BVal :=
         match m1 motive (λ _ → BVal)
           | b_int _ => b_err "badmap"
           | b_atom _ => b_err "badmap"
+          | b_ref _ => b_err "badmap"
+          | b_pid _ _ => b_err "badmap"
           | b_nil => b_err "badmap"
           | b_cons _ _ => b_err "badmap"
           | b_tuple _ => b_err "badmap"
@@ -1169,6 +1398,8 @@ def b_map_get2 : run Π (+ k : BVal) → Π (+ m : BVal) → BVal :=
         match m1 motive (λ _ → BVal)
           | b_int _ => b_err "badmap"
           | b_atom _ => b_err "badmap"
+          | b_ref _ => b_err "badmap"
+          | b_pid _ _ => b_err "badmap"
           | b_nil => b_err "badmap"
           | b_cons _ _ => b_err "badmap"
           | b_tuple _ => b_err "badmap"
@@ -1187,6 +1418,8 @@ def b_map_get3 : run Π (+ k : BVal) → Π (+ m : BVal) → Π (+ d : BVal) →
           match m1 motive (λ _ → BVal)
             | b_int _ => b_err "badmap"
             | b_atom _ => b_err "badmap"
+            | b_ref _ => b_err "badmap"
+            | b_pid _ _ => b_err "badmap"
             | b_nil => b_err "badmap"
             | b_cons _ _ => b_err "badmap"
             | b_tuple _ => b_err "badmap"
@@ -1205,6 +1438,8 @@ def b_map_put : run Π (+ k : BVal) → Π (+ v : BVal) → Π (+ m : BVal) → 
           match m1 motive (λ _ → BVal)
             | b_int _ => b_err "badmap"
             | b_atom _ => b_err "badmap"
+            | b_ref _ => b_err "badmap"
+            | b_pid _ _ => b_err "badmap"
             | b_nil => b_err "badmap"
             | b_cons _ _ => b_err "badmap"
             | b_tuple _ => b_err "badmap"
@@ -1220,6 +1455,8 @@ def b_map_update_exact : run Π (+ k : BVal) → Π (+ v : BVal) → Π (+ m : B
           match m1 motive (λ _ → BVal)
             | b_int _ => b_err "badmap"
             | b_atom _ => b_err "badmap"
+            | b_ref _ => b_err "badmap"
+            | b_pid _ _ => b_err "badmap"
             | b_nil => b_err "badmap"
             | b_cons _ _ => b_err "badmap"
             | b_tuple _ => b_err "badmap"
@@ -1234,6 +1471,8 @@ def b_map_remove : run Π (+ k : BVal) → Π (+ m : BVal) → BVal :=
         match m1 motive (λ _ → BVal)
           | b_int _ => b_err "badmap"
           | b_atom _ => b_err "badmap"
+          | b_ref _ => b_err "badmap"
+          | b_pid _ _ => b_err "badmap"
           | b_nil => b_err "badmap"
           | b_cons _ _ => b_err "badmap"
           | b_tuple _ => b_err "badmap"
@@ -1246,6 +1485,8 @@ def b_map_find : run Π (+ m : BVal) → Π (+ k : BVal) → BOpt :=
     match m motive (λ _ → BOpt)
       | b_int _ => b_none
       | b_atom _ => b_none
+      | b_ref _ => b_none
+      | b_pid _ _ => b_none
       | b_nil => b_none
       | b_cons _ _ => b_none
       | b_tuple _ => b_none
@@ -1264,6 +1505,8 @@ def b_andalso : run Π (+ a : BVal) → Π (b : Π (_ : Unit) → BVal) → BVal
             (match strEq s "false" motive (λ _ → BVal)
               | wtrue => b_atom "false"
               | wfalse => b_err "badarg"))
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
       | b_tuple _ => b_err "badarg"
@@ -1282,6 +1525,8 @@ def b_orelse : run Π (+ a : BVal) → Π (b : Π (_ : Unit) → BVal) → BVal 
             (match strEq s "false" motive (λ _ → BVal)
               | wtrue => b tt
               | wfalse => b_err "badarg"))
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
       | b_tuple _ => b_err "badarg"
@@ -1297,12 +1542,16 @@ def b_mk_tuple : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) → b_bind xs (λ (+ xs1 : BVal) → b_tuple xs1)
 
 -- Callbacks stay pure. Effects are a list of tuples carried beside the value.
+-- b_fx_pair preserves accumulated effects even when the value is b_err, so
+-- effects executed before a runtime error are never erased.
 -- b_seq_fx runs the value, then appends the effect lists in program order.
 def b_bind_step : run Π (+ clause : Nat) → Π (+ v : BVal) → Π (k : Π (+ x : BVal) → BStep) → BStep :=
   λ (+ clause : Nat) → λ (+ v : BVal) → λ (k : Π (+ x : BVal) → BStep) →
     match v motive (λ _ → BStep)
       | b_int _ => k v
       | b_atom _ => k v
+      | b_ref _ => k v
+      | b_pid _ _ => k v
       | b_nil => k v
       | b_cons _ _ => k v
       | b_tuple _ => k v
@@ -1310,21 +1559,92 @@ def b_bind_step : run Π (+ clause : Nat) → Π (+ v : BVal) → Π (k : Π (+ 
       | b_kv _ _ _ => k v
       | b_err e => b_step clause (b_err e)
 
+def b_bind_step_fx : run Π (+ clause : Nat) → Π (+ fx : BVal) → Π (+ v : BVal) → Π (k : Π (+ x : BVal) → BStep) → BStep :=
+  λ (+ clause : Nat) → λ (+ fx : BVal) → λ (+ v : BVal) → λ (k : Π (+ x : BVal) → BStep) →
+    match v motive (λ _ → BStep)
+      | b_int _ => k v
+      | b_atom _ => k v
+      | b_ref _ => k v
+      | b_pid _ _ => k v
+      | b_nil => k v
+      | b_cons _ _ => k v
+      | b_tuple _ => k v
+      | b_map _ => k v
+      | b_kv _ _ _ => k v
+      | b_err e => b_step_fx clause (b_err e) fx
+
 def b_fx_pair : run Π (+ v : BVal) → Π (+ fx : BVal) → BVal :=
   λ (+ v : BVal) → λ (+ fx : BVal) →
-    b_mk_tuple (b_mk_cons v (b_mk_cons fx b_nil))
+    b_bind fx (λ (+ fx1 : BVal) → b_tuple (b_cons v (b_cons fx1 b_nil)))
 
 def b_fx_val : run Π (+ p : BVal) → BVal :=
-  λ (+ p : BVal) → b_element (b_int (toI64 1)) p
+  λ (+ p : BVal) →
+    match p motive (λ _ → BVal)
+      | b_int _ => b_err "badarg"
+      | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
+      | b_nil => b_err "badarg"
+      | b_cons _ _ => b_err "badarg"
+      | b_tuple xs =>
+        (match xs motive (λ _ → BVal)
+          | b_int _ => b_err "badarg"
+          | b_atom _ => b_err "badarg"
+          | b_ref _ => b_err "badarg"
+          | b_pid _ _ => b_err "badarg"
+          | b_nil => b_err "badarg"
+          | b_cons v _ => v
+          | b_tuple _ => b_err "badarg"
+          | b_map _ => b_err "badarg"
+          | b_kv _ _ _ => b_err "badarg"
+          | b_err e => b_err e)
+      | b_map _ => b_err "badarg"
+      | b_kv _ _ _ => b_err "badarg"
+      | b_err e => b_err e
 
 def b_fx_effects : run Π (+ p : BVal) → BVal :=
-  λ (+ p : BVal) → b_element (b_int (toI64 2)) p
+  λ (+ p : BVal) →
+    match p motive (λ _ → BVal)
+      | b_int _ => b_nil
+      | b_atom _ => b_nil
+      | b_ref _ => b_nil
+      | b_pid _ _ => b_nil
+      | b_nil => b_nil
+      | b_cons _ _ => b_nil
+      | b_tuple xs =>
+        (match xs motive (λ _ → BVal)
+          | b_int _ => b_nil
+          | b_atom _ => b_nil
+          | b_ref _ => b_nil
+          | b_pid _ _ => b_nil
+          | b_nil => b_nil
+          | b_cons _ t =>
+            (match t motive (λ _ → BVal)
+              | b_int _ => b_nil
+              | b_atom _ => b_nil
+              | b_ref _ => b_nil
+              | b_pid _ _ => b_nil
+              | b_nil => b_nil
+              | b_cons fx _ => fx
+              | b_tuple _ => b_nil
+              | b_map _ => b_nil
+              | b_kv _ _ _ => b_nil
+              | b_err _ => b_nil)
+          | b_tuple _ => b_nil
+          | b_map _ => b_nil
+          | b_kv _ _ _ => b_nil
+          | b_err _ => b_nil)
+      | b_map _ => b_nil
+      | b_kv _ _ _ => b_nil
+      | b_err _ => b_nil
 
 def b_fx_append_go : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     match a motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
+      | b_ref _ => b_err "badarg"
+      | b_pid _ _ => b_err "badarg"
       | b_nil => b
       | b_cons h t => b_mk_cons h (b_fx_append_go t b)
       | b_tuple _ => b_err "badarg"
@@ -1336,10 +1656,62 @@ def b_fx_append : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) → b_bind b (λ (+ b1 : BVal) → b_fx_append_go a1 b1))
 
+def b_seq_fx_k : run Π (+ fx1 : BVal) → Π (+ p2 : BVal) → BVal :=
+  λ (+ fx1 : BVal) → λ (+ p2 : BVal) →
+    match p2 motive (λ _ → BVal)
+      | b_int _ => b_fx_pair (b_err "badarg") fx1
+      | b_atom _ => b_fx_pair (b_err "badarg") fx1
+      | b_ref _ => b_fx_pair (b_err "badarg") fx1
+      | b_pid _ _ => b_fx_pair (b_err "badarg") fx1
+      | b_nil => b_fx_pair (b_err "badarg") fx1
+      | b_cons _ _ => b_fx_pair (b_err "badarg") fx1
+      | b_tuple _ => b_fx_pair (b_fx_val p2) (b_fx_append fx1 (b_fx_effects p2))
+      | b_map _ => b_fx_pair (b_err "badarg") fx1
+      | b_kv _ _ _ => b_fx_pair (b_err "badarg") fx1
+      | b_err e => b_fx_pair (b_err e) fx1
+
+def b_seq_fx_val : run Π (+ v1 : BVal) → Π (+ fx1 : BVal) → Π (k : Π (+ x : BVal) → BVal) → BVal :=
+  λ (+ v1 : BVal) → λ (+ fx1 : BVal) → λ (k : Π (+ x : BVal) → BVal) →
+    match v1 motive (λ _ → BVal)
+      | b_int _ => b_seq_fx_k fx1 (k v1)
+      | b_atom _ => b_seq_fx_k fx1 (k v1)
+      | b_ref _ => b_seq_fx_k fx1 (k v1)
+      | b_pid _ _ => b_seq_fx_k fx1 (k v1)
+      | b_nil => b_seq_fx_k fx1 (k v1)
+      | b_cons _ _ => b_seq_fx_k fx1 (k v1)
+      | b_tuple _ => b_seq_fx_k fx1 (k v1)
+      | b_map _ => b_seq_fx_k fx1 (k v1)
+      | b_kv _ _ _ => b_seq_fx_k fx1 (k v1)
+      | b_err e => b_fx_pair (b_err e) fx1
+
 def b_seq_fx : run Π (+ p : BVal) → Π (k : Π (+ x : BVal) → BVal) → BVal :=
   λ (+ p : BVal) → λ (k : Π (+ x : BVal) → BVal) →
-    b_bind p (λ (+ p1 : BVal) →
-      b_bind (b_fx_val p1) (λ (+ x : BVal) →
-        b_bind (k x) (λ (+ p2 : BVal) →
-          b_fx_pair (b_fx_val p2) (b_fx_append (b_fx_effects p1) (b_fx_effects p2)))))
+    match p motive (λ _ → BVal)
+      | b_int _ => b_fx_pair (b_err "badarg") b_nil
+      | b_atom _ => b_fx_pair (b_err "badarg") b_nil
+      | b_ref _ => b_fx_pair (b_err "badarg") b_nil
+      | b_pid _ _ => b_fx_pair (b_err "badarg") b_nil
+      | b_nil => b_fx_pair (b_err "badarg") b_nil
+      | b_cons _ _ => b_fx_pair (b_err "badarg") b_nil
+      | b_tuple _ => b_seq_fx_val (b_fx_val p) (b_fx_effects p) k
+      | b_map _ => b_fx_pair (b_err "badarg") b_nil
+      | b_kv _ _ _ => b_fx_pair (b_err "badarg") b_nil
+      | b_err e => b_fx_pair (b_err e) b_nil
 
+def b_unpair_step : run Π (+ clause : Nat) → Π (+ pending : BVal) → Π (+ p : BVal) → Π (k : Π (+ v : BVal) → Π (+ fx : BVal) → BStep) → BStep :=
+  λ (+ clause : Nat) → λ (+ pending : BVal) → λ (+ p : BVal) → λ (k : Π (+ v : BVal) → Π (+ fx : BVal) → BStep) →
+    match p motive (λ _ → BStep)
+      | b_int _ => b_step_fx clause (b_err "badarg") pending
+      | b_atom _ => b_step_fx clause (b_err "badarg") pending
+      | b_ref _ => b_step_fx clause (b_err "badarg") pending
+      | b_pid _ _ => b_step_fx clause (b_err "badarg") pending
+      | b_nil => b_step_fx clause (b_err "badarg") pending
+      | b_cons _ _ => b_step_fx clause (b_err "badarg") pending
+      | b_tuple _ =>
+        b_bind_step clause (b_fx_append pending (b_fx_effects p))
+          (λ (+ fx1 : BVal) →
+            b_bind_step_fx clause fx1 (b_fx_val p)
+              (λ (+ v1 : BVal) → k v1 fx1))
+      | b_map _ => b_step_fx clause (b_err "badarg") pending
+      | b_kv _ _ _ => b_step_fx clause (b_err "badarg") pending
+      | b_err e => b_step_fx clause (b_err e) pending
