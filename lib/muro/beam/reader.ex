@@ -51,10 +51,15 @@ defmodule Muro.Beam.Reader do
                            {:tl, 1},
                            {:map_size, 1},
                            {:is_map_key, 2},
-                           {:map_get, 2}
+                           {:map_get, 2},
+                           {:++, 2},
+                           {:--, 2}
                          ])
 
-  @supported_guard_erlang_bifs MapSet.delete(@supported_erlang_bifs, {:setelement, 3})
+  @supported_guard_erlang_bifs @supported_erlang_bifs
+                               |> MapSet.delete({:setelement, 3})
+                               |> MapSet.delete({:++, 2})
+                               |> MapSet.delete({:--, 2})
 
   @supported_remote_calls MapSet.new([
                             {:maps, :get, 2},
@@ -67,8 +72,54 @@ defmodule Muro.Beam.Reader do
                             {Map, :get, 3},
                             {Map, :put, 3},
                             {Map, :has_key?, 2},
-                            {Map, :delete, 2}
+                            {Map, :delete, 2},
+                            {:lists, :reverse, 1},
+                            {:lists, :reverse, 2},
+                            {:lists, :member, 2},
+                            {:lists, :append, 2},
+                            {:lists, :sum, 1},
+                            {:lists, :last, 1},
+                            {:lists, :nth, 2},
+                            {:lists, :max, 1},
+                            {:lists, :min, 1},
+                            {:lists, :delete, 2},
+                            {Enum, :sum, 1},
+                            {Enum, :reverse, 1},
+                            {Enum, :reverse, 2},
+                            {Enum, :member?, 2},
+                            {Enum, :__in__, 2},
+                            {Enum, :count, 1},
+                            {Enum, :empty?, 1},
+                            {Enum, :min, 1},
+                            {Enum, :max, 1},
+                            {Enum, :concat, 2},
+                            {Enum, :at, 2},
+                            {Enum, :at, 3},
+                            {Enum, :any?, 1},
+                            {Enum, :all?, 1}
                           ])
+
+  # Higher-order pure lists/Enum calls whose function argument must resolve
+  # statically to a pure local function, pure allowlisted remote function, or
+  # pure local closure of the exact required arity.
+  @supported_ho_calls %{
+    {:lists, :foldl, 3} => %{fun_pos: 0, fun_arity: 2},
+    {:lists, :foldr, 3} => %{fun_pos: 0, fun_arity: 2},
+    {:lists, :map, 2} => %{fun_pos: 0, fun_arity: 1},
+    {:lists, :filter, 2} => %{fun_pos: 0, fun_arity: 1},
+    {:lists, :any, 2} => %{fun_pos: 0, fun_arity: 1},
+    {:lists, :all, 2} => %{fun_pos: 0, fun_arity: 1},
+    {Enum, :map, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :filter, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :reject, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :reduce, 3} => %{fun_pos: 2, fun_arity: 2},
+    {Enum, :reduce, 2} => %{fun_pos: 1, fun_arity: 2},
+    {Enum, :any?, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :all?, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :count, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :find, 2} => %{fun_pos: 1, fun_arity: 1},
+    {Enum, :find, 3} => %{fun_pos: 2, fun_arity: 1}
+  }
 
   @unsupported_callbacks [
     {:handle_continue, 2},
@@ -211,6 +262,7 @@ defmodule Muro.Beam.Reader do
            validate_module_graph(
              mod,
              funs,
+             exports,
              init_fn,
              call_fn,
              cast_fn,
@@ -437,6 +489,7 @@ defmodule Muro.Beam.Reader do
   defp validate_module_graph(
          mod,
          funs,
+         exports,
          init_fn,
          call_fn,
          cast_fn,
@@ -450,16 +503,19 @@ defmodule Muro.Beam.Reader do
       |> Enum.reject(fn {_k, v} -> v.boilerplate? end)
       |> Map.new()
 
-    with {:ok, init_v, calls1} <- validate_function(mod, init_fn, :init, local_keys),
-         {:ok, call_v, calls2} <- validate_function(mod, call_fn, :handle_call, local_keys),
-         {:ok, cast_v, calls3} <- validate_function(mod, cast_fn, :handle_cast, local_keys),
+    with {:ok, init_v, calls1} <- validate_function(mod, init_fn, :init, local_keys, exports),
+         {:ok, call_v, calls2} <-
+           validate_function(mod, call_fn, :handle_call, local_keys, exports),
+         {:ok, cast_v, calls3} <-
+           validate_function(mod, cast_fn, :handle_cast, local_keys, exports),
          {:ok, info_v, calls_info} <-
-           validate_optional_function(mod, info_fn, :handle_info, local_keys),
+           validate_optional_function(mod, info_fn, :handle_info, local_keys, exports),
          {:ok, term_v, calls_term} <-
-           validate_optional_function(mod, term_fn, :terminate, local_keys),
-         {:ok, cc_v, calls4} <- validate_optional_function(mod, cc_fn, :code_change, local_keys),
+           validate_optional_function(mod, term_fn, :terminate, local_keys, exports),
+         {:ok, cc_v, calls4} <-
+           validate_optional_function(mod, cc_fn, :code_change, local_keys, exports),
          {:ok, default_cc_v, calls5} <-
-           validate_optional_function(mod, default_cc_fn, :code_change, local_keys),
+           validate_optional_function(mod, default_cc_fn, :code_change, local_keys, exports),
          initial_work =
            calls1
            |> MapSet.union(calls2)
@@ -468,7 +524,8 @@ defmodule Muro.Beam.Reader do
            |> MapSet.union(calls_term)
            |> MapSet.union(calls4)
            |> MapSet.union(calls5),
-         {:ok, helpers_map} <- validate_helpers(mod, initial_work, MapSet.new(), %{}, local_keys),
+         {:ok, helpers_map} <-
+           validate_helpers(mod, initial_work, MapSet.new(), %{}, local_keys, exports),
          :ok <- validate_callback_return(mod, init_v, :init, helpers_map),
          :ok <- validate_callback_return(mod, call_v, :handle_call, helpers_map),
          :ok <- validate_callback_return(mod, cast_v, :handle_cast, helpers_map),
@@ -494,17 +551,18 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_optional_function(_mod, nil, _role, _local_keys), do: {:ok, nil, MapSet.new()}
+  defp validate_optional_function(_mod, nil, _role, _local_keys, _exports),
+    do: {:ok, nil, MapSet.new()}
 
-  defp validate_optional_function(mod, entry, role, local_keys),
-    do: validate_function(mod, entry, role, local_keys)
+  defp validate_optional_function(mod, entry, role, local_keys, exports),
+    do: validate_function(mod, entry, role, local_keys, exports)
 
   defp validate_optional_callback_return(_mod, nil, _role, _helpers), do: :ok
 
   defp validate_optional_callback_return(mod, fn_v, role, helpers),
     do: validate_callback_return(mod, fn_v, role, helpers)
 
-  defp validate_helpers(mod, worklist, visited, acc, local_keys) do
+  defp validate_helpers(mod, worklist, visited, acc, local_keys, exports) do
     pending = MapSet.difference(worklist, visited)
 
     if MapSet.size(pending) == 0 do
@@ -524,7 +582,7 @@ defmodule Muro.Beam.Reader do
                {:error, "#{format_module(mod)}:#{name}/#{arity}: undefined local function"}}
 
             entry ->
-              case validate_function(mod, entry, :helper, local_keys) do
+              case validate_function(mod, entry, :helper, local_keys, exports) do
                 {:ok, fn_v, calls} ->
                   {:cont, {:ok, {vis, Map.put(map, key, fn_v), MapSet.union(next_work, calls)}}}
 
@@ -536,7 +594,7 @@ defmodule Muro.Beam.Reader do
       )
       |> case do
         {:ok, {vis, map, next_work}} ->
-          validate_helpers(mod, next_work, vis, map, local_keys)
+          validate_helpers(mod, next_work, vis, map, local_keys, exports)
 
         {:error, _} = err ->
           err
@@ -546,7 +604,7 @@ defmodule Muro.Beam.Reader do
 
   # -- Function & clause extraction -------------------------------------------
 
-  defp validate_function(_mod, %{fdef: nil} = entry, role, _local_keys) do
+  defp validate_function(_mod, %{fdef: nil} = entry, role, _local_keys, _exports) do
     params =
       case role do
         :handle_call -> [:_arg0, :_arg2]
@@ -566,7 +624,7 @@ defmodule Muro.Beam.Reader do
      }, MapSet.new()}
   end
 
-  defp validate_function(mod, entry, role, local_keys) do
+  defp validate_function(mod, entry, role, local_keys, exports) do
     fdef = entry.fdef
 
     if :cerl.type(fdef) != :fun do
@@ -589,58 +647,70 @@ defmodule Muro.Beam.Reader do
         fn_name: entry.name,
         arity: entry.arity,
         loc: entry.loc,
-        local_keys: local_keys
+        local_keys: local_keys,
+        exports: exports,
+        fun_env: %{}
       }
 
-      raw_clauses
-      |> Enum.with_index(1)
-      |> Enum.reduce_while({:ok, {[], MapSet.new()}}, fn {raw_clause, idx}, {:ok, {acc, calls}} ->
-        case validate_fun_clause(raw_clause, idx, role, fun_var_names, ctx) do
-          {:ok, c_v, c_calls} ->
-            {:cont, {:ok, {acc ++ [c_v], MapSet.union(calls, c_calls)}}}
+      prev_used = Process.get(:muro_beam_used_funs)
+      Process.put(:muro_beam_used_funs, MapSet.new())
+
+      try do
+        raw_clauses
+        |> Enum.with_index(1)
+        |> Enum.reduce_while({:ok, {[], MapSet.new()}}, fn {raw_clause, idx},
+                                                           {:ok, {acc, calls}} ->
+          case validate_fun_clause(raw_clause, idx, role, fun_var_names, ctx) do
+            {:ok, c_v, c_calls} ->
+              {:cont, {:ok, {acc ++ [c_v], MapSet.union(calls, c_calls)}}}
+
+            {:error, _} = err ->
+              {:halt, err}
+          end
+        end)
+        |> case do
+          {:ok, {clauses_v, calls}} ->
+            uses_from? = role == :handle_call and Enum.any?(clauses_v, & &1.uses_from?)
+
+            kept_params =
+              case role do
+                :handle_call when not uses_from? ->
+                  [p0, _p1, p2] = fun_var_names
+                  [p0, p2]
+
+                _ ->
+                  fun_var_names
+              end
+
+            final_clauses =
+              if role == :handle_call and not uses_from? do
+                Enum.map(clauses_v, fn c ->
+                  [req_pat, _from_pat, state_pat] = c.patterns
+                  c |> Map.put(:patterns, [req_pat, state_pat]) |> Map.delete(:uses_from?)
+                end)
+              else
+                Enum.map(clauses_v, &Map.delete(&1, :uses_from?))
+              end
+
+            {:ok,
+             %{
+               name: entry.name,
+               arity: entry.arity,
+               file: entry.file,
+               line: entry.line,
+               col: entry.col,
+               params: kept_params,
+               uses_from?: uses_from?,
+               clauses: final_clauses
+             }, calls}
 
           {:error, _} = err ->
-            {:halt, err}
+            err
         end
-      end)
-      |> case do
-        {:ok, {clauses_v, calls}} ->
-          uses_from? = role == :handle_call and Enum.any?(clauses_v, & &1.uses_from?)
-
-          kept_params =
-            case role do
-              :handle_call when not uses_from? ->
-                [p0, _p1, p2] = fun_var_names
-                [p0, p2]
-
-              _ ->
-                fun_var_names
-            end
-
-          final_clauses =
-            if role == :handle_call and not uses_from? do
-              Enum.map(clauses_v, fn c ->
-                [req_pat, _from_pat, state_pat] = c.patterns
-                c |> Map.put(:patterns, [req_pat, state_pat]) |> Map.delete(:uses_from?)
-              end)
-            else
-              Enum.map(clauses_v, &Map.delete(&1, :uses_from?))
-            end
-
-          {:ok,
-           %{
-             name: entry.name,
-             arity: entry.arity,
-             file: entry.file,
-             line: entry.line,
-             col: entry.col,
-             params: kept_params,
-             uses_from?: uses_from?,
-             clauses: final_clauses
-           }, calls}
-
-        {:error, _} = err ->
-          err
+      after
+        if is_nil(prev_used),
+          do: Process.delete(:muro_beam_used_funs),
+          else: Process.put(:muro_beam_used_funs, prev_used)
       end
     end
   end
@@ -649,31 +719,107 @@ defmodule Muro.Beam.Reader do
     fun_var_names = Enum.map(fun_vars, &:cerl.var_name/1)
     body = :cerl.fun_body(fdef)
 
-    if :cerl.type(body) == :case and
-         has_function_ann?(:cerl.get_ann(body), {name, arity}) and
-         case_arg_matches_vars?(:cerl.case_arg(body), fun_var_names) do
-      body
-      |> :cerl.case_clauses()
-      |> strip_trailing_function_clause_fail()
-      |> Enum.map(fn c ->
-        cloc = loc_from_ann(:cerl.get_ann(c), fn_loc)
+    case match_dispatch_case(name, arity, fun_var_names, body) do
+      {:ok, case_node} ->
+        case_ann = :cerl.get_ann(case_node)
 
-        %{
-          loc: cloc,
-          pats: :cerl.clause_pats(c),
-          guard: :cerl.clause_guard(c),
-          body: :cerl.clause_body(c)
-        }
-      end)
+        case_node
+        |> :cerl.case_clauses()
+        |> strip_trailing_function_clause_fail(case_ann)
+        |> Enum.map(fn c ->
+          cloc = loc_from_ann(:cerl.get_ann(c), fn_loc)
+
+          %{
+            loc: cloc,
+            pats: :cerl.clause_pats(c),
+            guard: :cerl.clause_guard(c),
+            body: :cerl.clause_body(c)
+          }
+        end)
+
+      :none ->
+        [
+          %{
+            loc: fn_loc,
+            pats: fun_vars,
+            guard: :cerl.c_atom(true),
+            body: body
+          }
+        ]
+    end
+  end
+
+  # Recognize a function clause dispatch `case` over the formal parameters,
+  # tolerating:
+  # - `{:function, {name, arity}}` placed on `case`, or omitted when the case
+  #   ends in a compiler-generated `function_clause` `match_fail` (or is a
+  #   multi-value `case <p0, ..., pn>` over the formal parameters)
+  # - intermediate pure variable-renaming `let` bindings around the `case` when
+  #   none of those alias variables are referenced inside the clauses (so no
+  #   binding is ever discarded while still in use)
+  defp match_dispatch_case(name, arity, fun_var_names, body) do
+    {inner, alias_map, alias_vars} = unwrap_param_alias_lets(body, %{}, MapSet.new())
+
+    if :cerl.type(inner) == :case and
+         case_arg_matches_vars?(:cerl.case_arg(inner), fun_var_names, alias_map) and
+         not aliases_used_in_clauses?(:cerl.case_clauses(inner), alias_vars) do
+      case_ann = :cerl.get_ann(inner)
+      clauses = :cerl.case_clauses(inner)
+
+      has_fc_tail? =
+        clauses != [] and function_clause_match_fail?(List.last(clauses), case_ann)
+
+      multi_arg_dispatch? =
+        length(fun_var_names) != 1 and :cerl.type(:cerl.case_arg(inner)) == :values
+
+      if has_function_ann?(case_ann, {name, arity}) or has_fc_tail? or multi_arg_dispatch? do
+        {:ok, inner}
+      else
+        :none
+      end
     else
-      [
-        %{
-          loc: fn_loc,
-          pats: fun_vars,
-          guard: :cerl.c_atom(true),
-          body: body
-        }
-      ]
+      :none
+    end
+  end
+
+  defp unwrap_param_alias_lets(node, alias_map, alias_vars) do
+    case :cerl.type(node) do
+      :let ->
+        vars = :cerl.let_vars(node)
+        arg = unwrap_single_values(:cerl.let_arg(node))
+
+        if length(vars) == 1 and :cerl.type(arg) == :var and not :cerl.is_c_fname(arg) do
+          v = :cerl.var_name(hd(vars))
+          src = :cerl.var_name(arg)
+          resolved = Map.get(alias_map, src, src)
+
+          unwrap_param_alias_lets(
+            :cerl.let_body(node),
+            Map.put(alias_map, v, resolved),
+            MapSet.put(alias_vars, v)
+          )
+        else
+          {node, alias_map, alias_vars}
+        end
+
+      _ ->
+        {node, alias_map, alias_vars}
+    end
+  end
+
+  defp aliases_used_in_clauses?(clauses, alias_vars) do
+    if MapSet.size(alias_vars) == 0 do
+      false
+    else
+      dummy_loc = %{file: "", raw_file: "", line: 0, col: nil}
+
+      Enum.any?(clauses, fn c ->
+        bound = collect_cerl_pat_vars(:cerl.clause_pats(c))
+        live = MapSet.difference(alias_vars, bound)
+
+        find_free_var_use(:cerl.clause_guard(c), live, dummy_loc) != nil or
+          find_free_var_use(:cerl.clause_body(c), live, dummy_loc) != nil
+      end)
     end
   end
 
@@ -684,7 +830,7 @@ defmodule Muro.Beam.Reader do
     end)
   end
 
-  defp case_arg_matches_vars?(arg, var_names) do
+  defp case_arg_matches_vars?(arg, var_names, alias_map) do
     case :cerl.type(arg) do
       :values ->
         es = :cerl.values_es(arg)
@@ -692,34 +838,37 @@ defmodule Muro.Beam.Reader do
         length(es) == length(var_names) and
           Enum.zip(es, var_names)
           |> Enum.all?(fn {e, expected} ->
-            :cerl.type(e) == :var and not :cerl.is_c_fname(e) and :cerl.var_name(e) == expected
+            e1 = unwrap_single_values(e)
+
+            :cerl.type(e1) == :var and not :cerl.is_c_fname(e1) and
+              Map.get(alias_map, :cerl.var_name(e1), :cerl.var_name(e1)) == expected
           end)
 
       :var ->
         length(var_names) == 1 and not :cerl.is_c_fname(arg) and
-          :cerl.var_name(arg) == hd(var_names)
+          Map.get(alias_map, :cerl.var_name(arg), :cerl.var_name(arg)) == hd(var_names)
 
       _ ->
         false
     end
   end
 
-  defp strip_trailing_function_clause_fail([]), do: []
+  defp strip_trailing_function_clause_fail([], _case_ann), do: []
 
-  defp strip_trailing_function_clause_fail(clauses) do
+  defp strip_trailing_function_clause_fail(clauses, case_ann) do
     {init, [last]} = Enum.split(clauses, length(clauses) - 1)
 
-    if function_clause_match_fail?(last) do
+    if function_clause_match_fail?(last, case_ann) do
       init
     else
       clauses
     end
   end
 
-  defp function_clause_match_fail?(clause) do
-    compiler_generated?(:cerl.get_ann(clause)) and
-      literal_atom?(:cerl.clause_guard(clause), true) and
-      Enum.all?(:cerl.clause_pats(clause), &(:cerl.type(&1) == :var)) and
+  defp function_clause_match_fail?(clause, case_ann) do
+    clause_compiler_generated?(clause, case_ann) and
+      always_true_guard?(:cerl.clause_guard(clause)) and
+      Enum.all?(:cerl.clause_pats(clause), &(:cerl.type(&1) == :var and not :cerl.is_c_fname(&1))) and
       match_fail_tag(:cerl.clause_body(clause)) == {:ok, "function_clause"}
   end
 
@@ -1337,7 +1486,7 @@ defmodule Muro.Beam.Reader do
       body = :cerl.clause_body(c)
 
       cond do
-        compiler_generated?(:cerl.get_ann(c)) and literal_atom?(guard, true) and
+        clause_compiler_generated?(c, :cerl.get_ann(node)) and always_true_guard?(guard) and
             match?({:ok, _}, match_fail_tag(body)) ->
           {:cont, {:ok, acc ++ [c]}}
 
@@ -2028,6 +2177,10 @@ defmodule Muro.Beam.Reader do
     {:error, refusal(ctx, loc, "binary/bitstring is not supported")}
   end
 
+  defp validate_concrete_literal(val, loc, ctx, _kind) when is_function(val) do
+    {:error, refusal(ctx, loc, "anonymous function (fun) is not supported")}
+  end
+
   defp validate_concrete_literal(other, loc, ctx, kind) do
     cond do
       native_record_term?(other) and kind == :pattern ->
@@ -2106,9 +2259,16 @@ defmodule Muro.Beam.Reader do
 
       :try ->
         case recognize_guard_try(node) do
-          {:ok, arg_node} ->
+          {:ok, :plain, arg_node} ->
             with {:ok, arg_v} <- validate_guard(arg_node, ctx) do
               {:ok, {:try_guard, ctx.loc, arg_v}}
+            end
+
+          {:ok, :eq_true, arg_node} ->
+            with {:ok, arg_v} <- validate_guard(arg_node, ctx) do
+              {:ok,
+               {:bif_call, ctx.loc, :erlang, :"=:=",
+                [{:try_guard, ctx.loc, arg_v}, {:atom, ctx.loc, true}]}}
             end
 
           :none ->
@@ -2179,18 +2339,46 @@ defmodule Muro.Beam.Reader do
 
   # Compiler-generated guard error trap:
   #   try Arg of <Try> -> Try catch <T, R> -> 'false'
+  # Tolerates intermediate pure `let` bindings, single-element `values`, and
+  # `Try =:= 'true'` (or `'true' =:= Try`) in the `of` body, while still
+  # refusing any handler other than `'false'` or any body that changes meaning.
   defp recognize_guard_try(node) do
     try_vars = :cerl.try_vars(node)
     try_body = :cerl.try_body(node)
     try_handler = :cerl.try_handler(node)
 
     with [v] <- try_vars,
-         true <- :cerl.type(try_body) == :var and not :cerl.is_c_fname(try_body),
-         true <- :cerl.var_name(try_body) == :cerl.var_name(v),
-         true <- literal_atom?(try_handler, false) do
-      {:ok, :cerl.try_arg(node)}
+         true <- always_false_expr?(try_handler) do
+      vname = :cerl.var_name(v)
+      {inner_body, env, _} = unwrap_pure_lets(try_body)
+      resolved_body = resolve_pure_node(inner_body, env)
+
+      cond do
+        var_with_name?(resolved_body, vname) ->
+          {:ok, :plain, :cerl.try_arg(node)}
+
+        eq_true_of_var?(resolved_body, vname, env) ->
+          {:ok, :eq_true, :cerl.try_arg(node)}
+
+        true ->
+          :none
+      end
     else
       _ -> :none
+    end
+  end
+
+  defp eq_true_of_var?(node, vname, env) do
+    case remote_call_parts(node) do
+      {:ok, :erlang, :"=:=", [a, b]} ->
+        a1 = resolve_pure_node(a, env)
+        b1 = resolve_pure_node(b, env)
+
+        (var_with_name?(a1, vname) and literal_atom?(b1, true)) or
+          (literal_atom?(a1, true) and var_with_name?(b1, vname))
+
+      _ ->
+        false
     end
   end
 
@@ -2201,16 +2389,28 @@ defmodule Muro.Beam.Reader do
   #     (<'false'> when 'true' -> G2 -| ['compiler_generated'])
   #     (<V>       when 'true' -> call 'erlang':'error'({'badarg', V}) -| ['compiler_generated'])
   #   end
-  # (The 3rd badarg clause is optional when the compiler knows Scrut is boolean.)
+  # Tolerates annotation placement on the case or clauses, single-element
+  # `values` on the scrutinee, swapped `'true'`/`'false'` clause order, and
+  # intermediate pure `let` bindings in the error fallback. The optional 3rd
+  # catch-all error clause must stay last.
   defp validate_guard_case(node, ctx) do
-    scrut = :cerl.case_arg(node)
+    case_ann = :cerl.get_ann(node)
+    raw_scrut = :cerl.case_arg(node)
+    scrut = unwrap_single_values(raw_scrut)
     clauses = :cerl.case_clauses(node)
+
+    scrut_var =
+      if :cerl.type(scrut) == :var and not :cerl.is_c_fname(scrut),
+        do: :cerl.var_name(scrut),
+        else: nil
 
     with false <- :cerl.type(scrut) == :values,
          true <- length(clauses) in [2, 3],
-         true <- Enum.all?(clauses, &compiler_generated?(:cerl.get_ann(&1))),
+         true <-
+           compiler_generated?(case_ann) or
+             Enum.all?(clauses, &clause_compiler_generated?(&1, case_ann)),
          {:ok, scrut_v} <- validate_guard(scrut, ctx),
-         {:ok, clauses_v} <- validate_guard_case_clauses(clauses, ctx) do
+         {:ok, clauses_v} <- validate_guard_case_clauses(clauses, scrut_var, ctx) do
       {:ok, {:case, ctx.loc, [scrut_v], clauses_v}}
     else
       {:error, _} = err -> err
@@ -2218,12 +2418,12 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_guard_case_clauses(clauses, ctx) do
+  defp validate_guard_case_clauses(clauses, scrut_var, ctx) do
     {bool_clauses, tail} = Enum.split(clauses, 2)
 
     bool_pats =
       Enum.map(bool_clauses, fn c ->
-        case {:cerl.clause_pats(c), literal_atom?(:cerl.clause_guard(c), true)} do
+        case {:cerl.clause_pats(c), always_true_guard?(:cerl.clause_guard(c))} do
           {[p], true} ->
             if :cerl.is_literal(p) and :cerl.concrete(p) in [true, false] do
               {:ok, :cerl.concrete(p), c}
@@ -2240,7 +2440,7 @@ defmodule Muro.Beam.Reader do
          true <- b1 != b2,
          {:ok, g1} <- validate_guard(:cerl.clause_body(c1), update_loc(ctx, :cerl.get_ann(c1))),
          {:ok, g2} <- validate_guard(:cerl.clause_body(c2), update_loc(ctx, :cerl.get_ann(c2))),
-         {:ok, tail_v} <- validate_guard_case_tail(tail, ctx) do
+         {:ok, tail_v} <- validate_guard_case_tail(tail, scrut_var, ctx) do
       l1 = loc_from_ann(:cerl.get_ann(c1), ctx.loc)
       l2 = loc_from_ann(:cerl.get_ann(c2), ctx.loc)
 
@@ -2269,15 +2469,16 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp validate_guard_case_tail([], _ctx), do: {:ok, []}
+  defp validate_guard_case_tail([], _scrut_var, _ctx), do: {:ok, []}
 
-  defp validate_guard_case_tail([c3], ctx) do
+  defp validate_guard_case_tail([c3], scrut_var, ctx) do
     l3 = loc_from_ann(:cerl.get_ann(c3), ctx.loc)
 
     with [p] <- :cerl.clause_pats(c3),
          true <- :cerl.type(p) == :var and not :cerl.is_c_fname(p),
-         true <- literal_atom?(:cerl.clause_guard(c3), true),
-         true <- guard_badarg_error_call?(:cerl.clause_body(c3), :cerl.var_name(p)) do
+         true <- always_true_guard?(:cerl.clause_guard(c3)),
+         allowed_vars = MapSet.new(Enum.reject([:cerl.var_name(p), scrut_var], &is_nil/1)),
+         {:ok, err_tag} <- guard_bool_fallback_error(:cerl.clause_body(c3), allowed_vars) do
       v = :cerl.var_name(p)
 
       {:ok,
@@ -2288,7 +2489,7 @@ defmodule Muro.Beam.Reader do
            col: l3.col,
            patterns: [{:var, l3, v}],
            guard: {:atom, l3, true},
-           body: {:runtime_err, l3, "badarg"}
+           body: {:runtime_err, l3, err_tag}
          }
        ]}
     else
@@ -2296,26 +2497,41 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp guard_badarg_error_call?(node, var_name) do
-    case remote_call_parts(node) do
-      {:ok, :erlang, :error, [arg]} ->
-        case :cerl.type(arg) do
-          :tuple ->
-            case :cerl.tuple_es(arg) do
-              [tag, v] ->
-                literal_atom?(tag, :badarg) and :cerl.type(v) == :var and
-                  not :cerl.is_c_fname(v) and :cerl.var_name(v) == var_name
+  defp guard_bool_fallback_error(node, allowed_vars) do
+    {inner, env, _} = unwrap_pure_lets(node)
 
-              _ ->
-                false
-            end
+    case remote_call_parts(inner) do
+      {:ok, :erlang, :error, [raw_arg]} ->
+        arg = resolve_pure_node(raw_arg, env)
 
-          _ ->
-            false
+        cond do
+          literal_atom?(arg, :badarg) ->
+            {:ok, "badarg"}
+
+          match?({:ok, [_, _]}, tuple_elems_resolved(arg, env)) ->
+            {:ok, [tag, v]} = tuple_elems_resolved(arg, env)
+
+            if literal_atom?(tag, :badarg) and var_in_set?(v, allowed_vars),
+              do: {:ok, "badarg"},
+              else: :none
+
+          match?({:ok, [_, _, _]}, tuple_elems_resolved(arg, env)) ->
+            {:ok, [tag, op, v]} = tuple_elems_resolved(arg, env)
+
+            if literal_atom?(tag, :badbool) and :cerl.is_literal(op) and
+                 :cerl.concrete(op) in [:and, :or] and var_in_set?(v, allowed_vars),
+               do: {:ok, "badbool"},
+               else: :none
+
+          true ->
+            :none
         end
 
       _ ->
-        false
+        case match_fail_tag(node) do
+          {:ok, tag} when tag in ["case_clause", "badarg"] -> {:ok, tag}
+          _ -> :none
+        end
     end
   end
 
@@ -2372,10 +2588,15 @@ defmodule Muro.Beam.Reader do
         end
 
       :var ->
-        if :cerl.is_c_fname(node) do
-          {:error, refusal(ctx, ctx.loc, "anonymous function (fun) is not supported")}
-        else
-          {:ok, {:var, ctx.loc, :cerl.var_name(node)}, MapSet.new()}
+        cond do
+          :cerl.is_c_fname(node) ->
+            {:error, refusal(ctx, ctx.loc, "anonymous function (fun) is not supported")}
+
+          Map.has_key?(ctx.fun_env, :cerl.var_name(node)) ->
+            {:error, refusal(ctx, ctx.loc, "anonymous function (fun) is not supported")}
+
+          true ->
+            {:ok, {:var, ctx.loc, :cerl.var_name(node)}, MapSet.new()}
         end
 
       :values ->
@@ -2407,13 +2628,7 @@ defmodule Muro.Beam.Reader do
         validate_expr_map(node, ctx)
 
       :let ->
-        vars = :cerl.let_vars(node)
-        var_names = Enum.map(vars, &:cerl.var_name/1)
-
-        with {:ok, arg_v, c1} <- validate_expr(:cerl.let_arg(node), ctx, length(var_names)),
-             {:ok, body_v, c2} <- validate_expr(:cerl.let_body(node), ctx, 1) do
-          {:ok, {:let, ctx.loc, var_names, arg_v, body_v}, MapSet.union(c1, c2)}
-        end
+        validate_let_expr(node, ctx, 1)
 
       :seq ->
         with {:ok, arg_v, c1} <- validate_expr(:cerl.seq_arg(node), ctx, 1),
@@ -2484,13 +2699,7 @@ defmodule Muro.Beam.Reader do
         end
 
       :let ->
-        vars = :cerl.let_vars(node)
-        var_names = Enum.map(vars, &:cerl.var_name/1)
-
-        with {:ok, arg_v, c1} <- validate_expr(:cerl.let_arg(node), ctx, length(var_names)),
-             {:ok, body_v, c2} <- validate_expr(:cerl.let_body(node), ctx, expected_arity) do
-          {:ok, {:let, ctx.loc, var_names, arg_v, body_v}, MapSet.union(c1, c2)}
-        end
+        validate_let_expr(node, ctx, expected_arity)
 
       :seq ->
         with {:ok, arg_v, c1} <- validate_expr(:cerl.seq_arg(node), ctx, 1),
@@ -2516,6 +2725,123 @@ defmodule Muro.Beam.Reader do
       other ->
         {:error,
          refusal(ctx, ctx.loc, "expected #{expected_arity}-value expression, got #{other}")}
+    end
+  end
+
+  defp validate_let_expr(node, ctx, expected_arity) do
+    vars = :cerl.let_vars(node)
+    var_names = Enum.map(vars, &:cerl.var_name/1)
+    arg = :cerl.let_arg(node)
+    body = :cerl.let_body(node)
+
+    case {var_names, extract_static_fun_binding(arg, ctx)} do
+      {[v], {:ok, entry, rhs_loc}} ->
+        ref = make_ref()
+
+        bound_entry =
+          entry
+          |> Map.put(:refs, [ref | Map.get(entry, :refs, [])])
+          |> Map.put_new(:shadowed, MapSet.new())
+
+        fun_env1 =
+          ctx.fun_env
+          |> mark_shadowed_in_fun_env([v])
+          |> Map.put(v, bound_entry)
+
+        body_ctx = %{ctx | fun_env: fun_env1}
+
+        with {:ok, body_v, c2} <- validate_expr(body, body_ctx, expected_arity) do
+          used = Process.get(:muro_beam_used_funs, MapSet.new())
+
+          if MapSet.member?(used, ref) do
+            {:ok, body_v, c2}
+          else
+            {:error, refusal(ctx, rhs_loc, "anonymous function (fun) is not supported")}
+          end
+        end
+
+      _ ->
+        body_ctx = %{ctx | fun_env: drop_and_shadow_fun_env(ctx.fun_env, var_names)}
+
+        with {:ok, arg_v, c1} <- validate_expr(arg, ctx, length(var_names)),
+             {:ok, body_v, c2} <- validate_expr(body, body_ctx, expected_arity) do
+          {:ok, {:let, ctx.loc, var_names, arg_v, body_v}, MapSet.union(c1, c2)}
+        end
+    end
+  end
+
+  defp extract_static_fun_binding(node, ctx) do
+    node1 = unwrap_single_values(node)
+    loc = loc_from_ann(:cerl.get_ann(node1), ctx.loc)
+
+    case :cerl.type(node1) do
+      :var ->
+        if :cerl.is_c_fname(node1) do
+          {:ok,
+           %{
+             kind: :local,
+             name: :cerl.fname_id(node1),
+             arity: :cerl.fname_arity(node1),
+             loc: loc
+           }, loc}
+        else
+          case Map.fetch(ctx.fun_env, :cerl.var_name(node1)) do
+            {:ok, existing} -> {:ok, existing, loc}
+            :error -> :none
+          end
+        end
+
+      :fun ->
+        {:ok, %{kind: :anon, node: node1, loc: loc}, loc}
+
+      :literal ->
+        val = :cerl.concrete(node1)
+
+        if is_function(val) do
+          case external_fun_mfa(val) do
+            {:ok, m, f, a} -> {:ok, %{kind: :remote, mod: m, fun: f, arity: a, loc: loc}, loc}
+            :none -> :none
+          end
+        else
+          :none
+        end
+
+      :call ->
+        case remote_call_parts(node1) do
+          {:ok, :erlang, :make_fun, [m_node, f_node, a_node]} ->
+            if :cerl.is_literal(m_node) and is_atom(:cerl.concrete(m_node)) and
+                 :cerl.is_literal(f_node) and is_atom(:cerl.concrete(f_node)) and
+                 :cerl.is_literal(a_node) and is_integer(:cerl.concrete(a_node)) and
+                 :cerl.concrete(a_node) >= 0 do
+              {:ok,
+               %{
+                 kind: :remote,
+                 mod: :cerl.concrete(m_node),
+                 fun: :cerl.concrete(f_node),
+                 arity: :cerl.concrete(a_node),
+                 loc: loc
+               }, loc}
+            else
+              :none
+            end
+
+          _ ->
+            :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp external_fun_mfa(fun) when is_function(fun) do
+    info = :erlang.fun_info(fun)
+
+    if info[:type] == :external and is_atom(info[:module]) and is_atom(info[:name]) and
+         is_integer(info[:arity]) do
+      {:ok, info[:module], info[:name], info[:arity]}
+    else
+      :none
     end
   end
 
@@ -2589,16 +2915,46 @@ defmodule Muro.Beam.Reader do
 
         with {:ok, scruts_v, c1} <- validate_expr_list(scrut_nodes, ctx),
              {:ok, clauses_v, c2} <-
-               validate_case_clauses(clauses, length(scruts_v), ctx, expected_arity) do
+               validate_case_clauses(
+                 clauses,
+                 scrut_nodes,
+                 :cerl.get_ann(node),
+                 ctx,
+                 expected_arity
+               ) do
           {:ok, {:case, ctx.loc, scruts_v, clauses_v}, MapSet.union(c1, c2)}
         end
     end
   end
 
-  defp validate_case_clauses(clauses, scrut_arity, ctx, expected_arity) do
-    cond_shape? = cond_clause_case_shape?(clauses, scrut_arity)
+  defp validate_case_clauses(clauses, scrut_nodes, case_ann, ctx, expected_arity) do
+    scrut_arity = length(scrut_nodes)
 
-    Enum.reduce_while(clauses, {:ok, [], MapSet.new()}, fn clause, {:ok, acc, calls} ->
+    scrut_var =
+      case scrut_nodes do
+        [s] ->
+          s1 = unwrap_single_values(s)
+
+          if :cerl.type(s1) == :var and not :cerl.is_c_fname(s1),
+            do: :cerl.var_name(s1),
+            else: nil
+
+        _ ->
+          nil
+      end
+
+    case_shapes = %{
+      case_ann: case_ann,
+      scrut_var: scrut_var,
+      cond_shape?: cond_clause_case_shape?(clauses, scrut_arity),
+      badbool_shape?: badbool_case_shape?(clauses, scrut_arity, case_ann, scrut_var),
+      badstruct_mod: badstruct_case_mod(clauses, scrut_arity, case_ann, scrut_var),
+      clause_count: length(clauses)
+    }
+
+    clauses
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {clause, idx}, {:ok, acc, calls} ->
       if :cerl.type(clause) != :clause do
         {:halt, {:error, refusal(ctx, ctx.loc, "malformed case clause")}}
       else
@@ -2617,7 +2973,7 @@ defmodule Muro.Beam.Reader do
               "case clause pattern arity #{length(pats)} does not match scrutinee arity #{scrut_arity}"
             )}}
         else
-          case recognize_generated_error_clause(clause, pats, guard, body, cond_shape?) do
+          case recognize_generated_error_clause(clause, idx, pats, guard, body, case_shapes) do
             {:ok, err_tag} ->
               with {:ok, pats_v} <- validate_patterns(pats, c_ctx) do
                 clause_v = %{
@@ -2635,9 +2991,12 @@ defmodule Muro.Beam.Reader do
               end
 
             :none ->
+              bound = MapSet.to_list(collect_cerl_pat_vars(pats))
+              body_ctx = %{c_ctx | fun_env: drop_and_shadow_fun_env(c_ctx.fun_env, bound)}
+
               with {:ok, pats_v} <- validate_patterns(pats, c_ctx),
-                   {:ok, guard_v} <- validate_guard(guard, c_ctx),
-                   {:ok, body_v, c_calls} <- validate_expr(body, c_ctx, expected_arity) do
+                   {:ok, guard_v} <- validate_guard(guard, body_ctx),
+                   {:ok, body_v, c_calls} <- validate_expr(body, body_ctx, expected_arity) do
                 clause_v = %{
                   file: cloc.file,
                   line: cloc.line,
@@ -2815,6 +3174,16 @@ defmodule Muro.Beam.Reader do
             {:ok, {:bif_call, ctx.loc, mod, fun, args_v}, calls}
           end
 
+        Map.has_key?(@supported_ho_calls, {mod, fun, arity}) ->
+          validate_ho_call(
+            mod,
+            fun,
+            arity,
+            args,
+            Map.fetch!(@supported_ho_calls, {mod, fun, arity}),
+            ctx
+          )
+
         mod == :erlang and fun in [:spawn, :spawn_link, :spawn_monitor, :spawn_opt] ->
           {:error, refusal(ctx, ctx.loc, "spawn (erlang:#{fun}/#{arity}) is not supported")}
 
@@ -2851,6 +3220,199 @@ defmodule Muro.Beam.Reader do
       end
     else
       {:error, refusal(ctx, ctx.loc, "dynamic remote call (arity #{arity}) is not supported")}
+    end
+  end
+
+  defp validate_ho_call(mod, fun, arity, args, %{fun_pos: fun_pos, fun_arity: fun_arity}, ctx) do
+    fun_node = Enum.at(args, fun_pos)
+    data_nodes = List.delete_at(args, fun_pos)
+
+    with {:ok, fun_ir, fun_calls} <-
+           resolve_ho_fun_arg(fun_node, fun_arity, mod, fun, arity, ctx),
+         {:ok, data_v, data_calls} <- validate_expr_list(data_nodes, ctx) do
+      {:ok, {:ho_call, ctx.loc, mod, fun, arity, data_v, fun_ir},
+       MapSet.union(fun_calls, data_calls)}
+    end
+  end
+
+  defp resolve_ho_fun_arg(node, expected_arity, mod, fun, arity, ctx) do
+    ho_label = "#{format_module(mod)}:#{fun}/#{arity}"
+    {resolved, fun_ctx} = unwrap_ho_fun_lets(node, ctx)
+    floc = loc_from_ann(:cerl.get_ann(resolved), fun_ctx.loc)
+
+    case extract_static_fun_binding(resolved, fun_ctx) do
+      {:ok, entry, eloc} ->
+        mark_fun_refs_used(Map.get(entry, :refs, []))
+        validate_resolved_ho_entry(entry, expected_arity, ho_label, eloc, fun_ctx)
+
+      :none ->
+        {:error,
+         refusal(
+           ctx,
+           floc,
+           "function argument to #{ho_label} must be a statically known pure function"
+         )}
+    end
+  end
+
+  defp unwrap_ho_fun_lets(node, ctx) do
+    node1 = unwrap_single_values(node)
+
+    if :cerl.type(node1) == :let do
+      vars = :cerl.let_vars(node1)
+      arg = :cerl.let_arg(node1)
+
+      case {vars, extract_static_fun_binding(arg, ctx)} do
+        {[v_node], {:ok, entry, _loc}} ->
+          v = :cerl.var_name(v_node)
+          entry1 = Map.put_new(entry, :shadowed, MapSet.new())
+
+          next_ctx = %{
+            ctx
+            | fun_env:
+                ctx.fun_env
+                |> mark_shadowed_in_fun_env([v])
+                |> Map.put(v, entry1)
+          }
+
+          unwrap_ho_fun_lets(:cerl.let_body(node1), next_ctx)
+
+        _ ->
+          {node1, ctx}
+      end
+    else
+      {node1, ctx}
+    end
+  end
+
+  defp mark_shadowed_in_fun_env(fun_env, vars) when map_size(fun_env) == 0 or vars == [],
+    do: fun_env
+
+  defp mark_shadowed_in_fun_env(fun_env, vars) do
+    var_set = MapSet.new(vars)
+
+    Map.new(fun_env, fn {k, entry} ->
+      {k, Map.update(entry, :shadowed, var_set, &MapSet.union(&1, var_set))}
+    end)
+  end
+
+  defp drop_and_shadow_fun_env(fun_env, vars) do
+    fun_env
+    |> Map.drop(vars)
+    |> mark_shadowed_in_fun_env(vars)
+  end
+
+  defp mark_fun_refs_used([]), do: :ok
+
+  defp mark_fun_refs_used(refs) do
+    used = Process.get(:muro_beam_used_funs, MapSet.new())
+    Process.put(:muro_beam_used_funs, Enum.reduce(refs, used, &MapSet.put(&2, &1)))
+    :ok
+  end
+
+  defp validate_resolved_ho_entry(
+         %{kind: :local, name: name, arity: a},
+         expected_arity,
+         ho_label,
+         loc,
+         ctx
+       ) do
+    cond do
+      a != expected_arity ->
+        {:error,
+         refusal(
+           ctx,
+           loc,
+           "#{ho_label} expects a #{expected_arity}-arity function, got #{name}/#{a}"
+         )}
+
+      not Map.has_key?(ctx.local_keys, {name, a}) ->
+        {:error, refusal(ctx, loc, "unsupported call #{name}/#{a} in #{ho_label}")}
+
+      true ->
+        {:ok, {:ho_local, loc, name, a}, MapSet.new([{name, a}])}
+    end
+  end
+
+  defp validate_resolved_ho_entry(
+         %{kind: :remote, mod: m, fun: f, arity: a},
+         expected_arity,
+         ho_label,
+         loc,
+         ctx
+       ) do
+    cond do
+      a != expected_arity ->
+        {:error,
+         refusal(
+           ctx,
+           loc,
+           "#{ho_label} expects a #{expected_arity}-arity function, got #{format_module(m)}:#{f}/#{a}"
+         )}
+
+      m == ctx.mod ->
+        if Map.has_key?(ctx.local_keys, {f, a}) and MapSet.member?(ctx.exports, {f, a}) do
+          {:ok, {:ho_local, loc, f, a}, MapSet.new([{f, a}])}
+        else
+          {:error,
+           refusal(
+             ctx,
+             loc,
+             "unexported or undefined remote function #{format_module(m)}:#{f}/#{a} in #{ho_label} is not supported"
+           )}
+        end
+
+      (m == :erlang and MapSet.member?(@supported_erlang_bifs, {f, a})) or
+          MapSet.member?(@supported_remote_calls, {m, f, a}) ->
+        {:ok, {:ho_bif, loc, m, f, a}, MapSet.new()}
+
+      true ->
+        {:error,
+         refusal(
+           ctx,
+           loc,
+           "remote function #{format_module(m)}:#{f}/#{a} in #{ho_label} is not supported"
+         )}
+    end
+  end
+
+  defp validate_resolved_ho_entry(
+         %{kind: :anon, node: fun_node} = entry,
+         expected_arity,
+         ho_label,
+         loc,
+         ctx
+       ) do
+    fun_vars = :cerl.fun_vars(fun_node)
+    got_arity = length(fun_vars)
+    shadowed = Map.get(entry, :shadowed, MapSet.new())
+
+    cond do
+      got_arity != expected_arity ->
+        {:error,
+         refusal(
+           ctx,
+           loc,
+           "#{ho_label} expects a #{expected_arity}-arity function, got fun/#{got_arity}"
+         )}
+
+      (hit = find_free_var_use(fun_node, shadowed, loc)) != nil ->
+        {:found, v, vloc} = hit
+
+        {:error,
+         refusal(
+           ctx,
+           vloc,
+           "closure in #{ho_label} captures shadowed variable #{format_var_name(v)}, which is not supported"
+         )}
+
+      true ->
+        param_names = Enum.map(fun_vars, &:cerl.var_name/1)
+        inner_ctx = %{ctx | loc: loc, fun_env: drop_and_shadow_fun_env(ctx.fun_env, param_names)}
+
+        with {:ok, body_v, calls} <- validate_expr(:cerl.fun_body(fun_node), inner_ctx, 1) do
+          {:ok, {:ho_anon, loc, param_names, body_v}, calls}
+        end
     end
   end
 
@@ -3002,28 +3564,36 @@ defmodule Muro.Beam.Reader do
   # -- Compiler-generated shape recognizers -----------------------------------
 
   # 1. Elixir struct/map field read (`target.field`):
-  #    case Target of
-  #      (<~{'field' := V1}~> when 'true' -> V1 -| ['compiler_generated'])
-  #      (<V2> when 'true' ->
-  #         (case call 'elixir_erl_pass':'no_parens_remote'(V2, 'field') of
-  #            (<{'ok', V3}>    when 'true' -> V3 -| ['compiler_generated'])
-  #            (<{'error', V4}> when 'true' -> call 'erlang':'error'(V4) -| ['compiler_generated'])
-  #            (<V5>            when 'true' -> primop 'match_fail'({'case_clause', V5}) -| ['compiler_generated'])
-  #          end -| ['compiler_generated'])
-  #       -| ['compiler_generated'])
-  #    end
+  #    Accepts Elixir 1.20+ (3-clause `no_parens_remote` with `{ok, V}`,
+  #    `{error, V}`, optional `case_clause`), Elixir 1.17-1.19 (2-clause
+  #    `no_parens_remote` with `{ok, V}` and `erlang:error({badkey, field, V})`),
+  #    and direct 2-clause compiler-generated map field read ending in
+  #    `erlang:error({badkey, field, V})`.
+  #    Tolerates annotation placement on the outer/inner case or clauses,
+  #    single-element `values`, intermediate pure `let` bindings, and disjoint
+  #    clause order (`{ok, V}` vs `{error, V}` / `'error'`) in the inner case.
+  #    Outer clause order is fixed (map pattern must precede catch-all var).
   defp recognize_elixir_dot_access(node) do
-    scrut = :cerl.case_arg(node)
+    case_ann = :cerl.get_ann(node)
+    scrut = unwrap_single_values(:cerl.case_arg(node))
     clauses = :cerl.case_clauses(node)
+
+    scrut_var =
+      if :cerl.type(scrut) == :var and not :cerl.is_c_fname(scrut),
+        do: :cerl.var_name(scrut),
+        else: nil
 
     with false <- :cerl.type(scrut) == :values,
          [c1, c2] <- clauses,
-         true <- compiler_generated?(:cerl.get_ann(c1)),
-         true <- compiler_generated?(:cerl.get_ann(c2)),
+         true <-
+           compiler_generated?(case_ann) or
+             (clause_compiler_generated?(c1, case_ann) and
+                clause_compiler_generated?(c2, case_ann)),
          {:ok, field, v1} <- match_single_map_exact_clause(c1),
-         true <- var_with_name?(:cerl.clause_body(c1), v1),
+         true <- pure_resolves_to_var?(:cerl.clause_body(c1), v1),
          {:ok, v2} <- match_single_var_clause(c2),
-         true <- no_parens_remote_fallback?(:cerl.clause_body(c2), v2, field) do
+         target_vars = MapSet.new(Enum.reject([v2, scrut_var], &is_nil/1)),
+         true <- elixir_dot_fallback?(:cerl.clause_body(c2), target_vars, field, case_ann) do
       {:ok, scrut, field}
     else
       _ -> :none
@@ -3032,7 +3602,7 @@ defmodule Muro.Beam.Reader do
 
   defp match_single_map_exact_clause(clause) do
     with [pat] <- :cerl.clause_pats(clause),
-         true <- literal_atom?(:cerl.clause_guard(clause), true),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :map,
          true <- empty_map_node?(:cerl.map_arg(pat)),
          [pair] <- :cerl.map_es(pat),
@@ -3050,7 +3620,7 @@ defmodule Muro.Beam.Reader do
 
   defp match_single_var_clause(clause) do
     with [pat] <- :cerl.clause_pats(clause),
-         true <- literal_atom?(:cerl.clause_guard(clause), true),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat) do
       {:ok, :cerl.var_name(pat)}
     else
@@ -3058,21 +3628,34 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp no_parens_remote_fallback?(node, v2, field) do
-    case unwrap_single_let_for_remote(node, v2, field) do
-      {:ok, inner_case} ->
-        compiler_generated?(:cerl.get_ann(inner_case)) and
-          no_parens_remote_clauses?(:cerl.case_clauses(inner_case))
+  defp elixir_dot_fallback?(node, target_vars, field, outer_case_ann) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    expanded_targets = expand_var_aliases(target_vars, env)
 
-      :none ->
+    cond do
+      badkey_error_call?(inner, env, field, expanded_targets) ->
+        true
+
+      match?({:ok, _}, unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)) ->
+        {:ok, inner_case} = unwrap_let_for_no_parens_remote(inner, expanded_targets, field, env)
+        inner_ann = :cerl.get_ann(inner_case)
+        inner_clauses = :cerl.case_clauses(inner_case)
+
+        (compiler_generated?(outer_case_ann) or compiler_generated?(inner_ann) or
+           Enum.all?(inner_clauses, &clause_compiler_generated?(&1, inner_ann))) and
+          no_parens_remote_clauses?(inner_clauses, field, expanded_targets, inner_ann)
+
+      true ->
         false
     end
   end
 
-  defp unwrap_single_let_for_remote(node, v2, field) do
+  defp unwrap_let_for_no_parens_remote(node, target_vars, field, env) do
     case :cerl.type(node) do
       :case ->
-        if no_parens_remote_call?(:cerl.case_arg(node), v2, field) do
+        arg = unwrap_single_values(:cerl.case_arg(node))
+
+        if no_parens_remote_call?(arg, target_vars, field, env) do
           {:ok, node}
         else
           :none
@@ -3080,11 +3663,22 @@ defmodule Muro.Beam.Reader do
 
       :let ->
         with [tmp] <- :cerl.let_vars(node),
-             true <- no_parens_remote_call?(:cerl.let_arg(node), v2, field),
-             body = :cerl.let_body(node),
-             true <- :cerl.type(body) == :case,
-             true <- var_with_name?(:cerl.case_arg(body), :cerl.var_name(tmp)) do
-          {:ok, body}
+             arg = unwrap_single_values(:cerl.let_arg(node)),
+             true <- no_parens_remote_call?(arg, target_vars, field, env) do
+          tmp_name = :cerl.var_name(tmp)
+          {body_inner, body_env, _} = unwrap_pure_lets(:cerl.let_body(node))
+
+          if :cerl.type(body_inner) == :case do
+            scrut = resolve_pure_node(unwrap_single_values(:cerl.case_arg(body_inner)), body_env)
+
+            if var_with_name?(scrut, tmp_name) do
+              {:ok, body_inner}
+            else
+              :none
+            end
+          else
+            :none
+          end
         else
           _ -> :none
         end
@@ -3094,33 +3688,66 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp no_parens_remote_call?(node, v2, field) do
+  defp no_parens_remote_call?(node, target_vars, field, env) do
     case remote_call_parts(node) do
       {:ok, :elixir_erl_pass, :no_parens_remote, [arg1, arg2]} ->
-        var_with_name?(arg1, v2) and literal_atom?(arg2, field)
+        a1 = resolve_pure_node(arg1, env)
+        a2 = resolve_pure_node(arg2, env)
+        var_in_set?(a1, target_vars) and literal_atom?(a2, field)
 
       _ ->
         false
     end
   end
 
-  defp no_parens_remote_clauses?([c_ok, c_err, c_fail]) do
-    Enum.all?([c_ok, c_err, c_fail], &compiler_generated?(:cerl.get_ann(&1))) and
-      ok_passthrough_clause?(c_ok) and
-      error_reraise_clause?(c_err) and
-      case_clause_fail?(c_fail)
-  end
+  # Accepts:
+  # - Elixir 1.20+: `{ok, V}` and `{error, V}` (in either order), optionally
+  #   followed by a catch-all `case_clause` `match_fail`
+  # - Elixir 1.17-1.19: `{ok, V}` followed by catch-all `<_>` raising
+  #   `erlang:error({'badkey', field, target})`, OR `{ok, V}` and `'error'`
+  #   (in either order) raising `badkey`, with optional trailing `case_clause`
+  defp no_parens_remote_clauses?(clauses, field, target_vars, inner_ann) do
+    {core, has_tail?} =
+      case clauses do
+        [a, b, c] ->
+          if case_clause_fail?(c, inner_ann), do: {[a, b], true}, else: {nil, false}
 
-  defp no_parens_remote_clauses?(_), do: false
+        [a, b] ->
+          {[a, b], false}
+
+        _ ->
+          {nil, false}
+      end
+
+    case core do
+      [c1, c2] ->
+        v1_20 =
+          (ok_passthrough_clause?(c1) and error_reraise_clause?(c2)) or
+            (error_reraise_clause?(c1) and ok_passthrough_clause?(c2))
+
+        v1_18_catchall =
+          not has_tail? and ok_passthrough_clause?(c1) and
+            badkey_catchall_clause?(c2, field, target_vars)
+
+        v1_18_atom_err =
+          (ok_passthrough_clause?(c1) and badkey_error_atom_clause?(c2, field, target_vars)) or
+            (badkey_error_atom_clause?(c1, field, target_vars) and ok_passthrough_clause?(c2))
+
+        v1_20 or v1_18_catchall or v1_18_atom_err
+
+      _ ->
+        false
+    end
+  end
 
   defp ok_passthrough_clause?(clause) do
     with [pat] <- :cerl.clause_pats(clause),
-         true <- literal_atom?(:cerl.clause_guard(clause), true),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :tuple,
          [tag, val] <- :cerl.tuple_es(pat),
          true <- literal_atom?(tag, :ok),
          true <- :cerl.type(val) == :var and not :cerl.is_c_fname(val) do
-      var_with_name?(:cerl.clause_body(clause), :cerl.var_name(val))
+      pure_resolves_to_var?(:cerl.clause_body(clause), :cerl.var_name(val))
     else
       _ -> false
     end
@@ -3128,21 +3755,57 @@ defmodule Muro.Beam.Reader do
 
   defp error_reraise_clause?(clause) do
     with [pat] <- :cerl.clause_pats(clause),
-         true <- literal_atom?(:cerl.clause_guard(clause), true),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :tuple,
          [tag, val] <- :cerl.tuple_es(pat),
          true <- literal_atom?(tag, :error),
          true <- :cerl.type(val) == :var and not :cerl.is_c_fname(val),
-         {:ok, :erlang, :error, [err_arg]} <- remote_call_parts(:cerl.clause_body(clause)) do
-      var_with_name?(err_arg, :cerl.var_name(val))
+         {inner, env, _} = unwrap_pure_lets(:cerl.clause_body(clause)),
+         {:ok, :erlang, :error, [err_arg]} <- remote_call_parts(inner) do
+      var_with_name?(resolve_pure_node(err_arg, env), :cerl.var_name(val))
     else
       _ -> false
     end
   end
 
-  defp case_clause_fail?(clause) do
+  defp badkey_catchall_clause?(clause, field, target_vars) do
     with [pat] <- :cerl.clause_pats(clause),
-         true <- literal_atom?(:cerl.clause_guard(clause), true),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
+         true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat),
+         {inner, env, _} = unwrap_pure_lets(:cerl.clause_body(clause)) do
+      badkey_error_call?(inner, env, field, expand_var_aliases(target_vars, env))
+    else
+      _ -> false
+    end
+  end
+
+  defp badkey_error_atom_clause?(clause, field, target_vars) do
+    with [pat] <- :cerl.clause_pats(clause),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
+         true <- literal_atom?(pat, :error),
+         {inner, env, _} = unwrap_pure_lets(:cerl.clause_body(clause)) do
+      badkey_error_call?(inner, env, field, expand_var_aliases(target_vars, env))
+    else
+      _ -> false
+    end
+  end
+
+  defp badkey_error_call?(inner, env, field, target_vars) do
+    with {:ok, :erlang, :error, [raw_arg]} <- remote_call_parts(inner),
+         {:ok, [tag, key_arg, target_arg]} <- tuple_elems_resolved(raw_arg, env),
+         true <- literal_atom?(tag, :badkey),
+         true <- literal_atom?(key_arg, field),
+         true <- var_in_set?(target_arg, target_vars) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp case_clause_fail?(clause, case_ann) do
+    with true <- clause_compiler_generated?(clause, case_ann),
+         [pat] <- :cerl.clause_pats(clause),
+         true <- always_true_guard?(:cerl.clause_guard(clause)),
          true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat),
          {:ok, "case_clause"} <- match_fail_tag(:cerl.clause_body(clause)) do
       true
@@ -3152,29 +3815,163 @@ defmodule Muro.Beam.Reader do
   end
 
   # 2. Compiler-generated map update guard (`M#{k := v}` / `%{state | k: v}`):
-  #    case <> of
-  #      (<> when call 'erlang':'is_map'(M) -> ~{... | M}~ -| ['compiler_generated'])
-  #      (<> when 'true' -> primop 'match_fail'({'badmap', M}) -| ['compiler_generated'])
-  #    end
+  #    Accepts:
+  #    - `case <> of (<> when is_map(M) -> ~{... | M}~); (<> when 'true' -> match_fail({'badmap', M}))`
+  #    - `case <> of (<> when not is_map(M) -> match_fail({'badmap', M})); (<> when 'true' -> ~{... | M}~)`
+  #    - `case is_map(M) of (<'true'> -> ~{... | M}~); (<'false'> -> match_fail({'badmap', M}))`
+  #      (in either `'true'`/`'false'` clause order, with optional trailing catch-all)
+  #    Only collapses when the map update body is directly a map update on `M`
+  #    (with no potentially-failing intermediate `let`s hoisted outside the
+  #    `is_map(M)` guard); if intermediate non-pure `let`s appear inside the
+  #    guarded branch, returns `:none` so `validate_expr_case` keeps the guard
+  #    and preserves exact evaluation and error order.
   defp recognize_map_update_case(node) do
+    case_ann = :cerl.get_ann(node)
     scrut = :cerl.case_arg(node)
     clauses = :cerl.case_clauses(node)
 
-    with true <- :cerl.type(scrut) == :values and :cerl.values_es(scrut) == [],
-         [c1, c2] <- clauses,
-         true <- compiler_generated?(:cerl.get_ann(c1)),
-         true <- compiler_generated?(:cerl.get_ann(c2)),
+    cond do
+      :cerl.type(scrut) == :values and :cerl.values_es(scrut) == [] ->
+        recognize_empty_scrut_map_update(clauses, case_ann)
+
+      true ->
+        recognize_bool_scrut_map_update(unwrap_single_values(scrut), clauses, case_ann)
+    end
+  end
+
+  defp recognize_empty_scrut_map_update([c1, c2], case_ann) do
+    with true <-
+           compiler_generated?(case_ann) or
+             (clause_compiler_generated?(c1, case_ann) and
+                clause_compiler_generated?(c2, case_ann)),
          [] <- :cerl.clause_pats(c1),
-         [] <- :cerl.clause_pats(c2),
-         {:ok, :erlang, :is_map, [guard_target]} <- remote_call_parts(:cerl.clause_guard(c1)),
-         map_body = :cerl.clause_body(c1),
-         true <- :cerl.type(map_body) == :map,
-         true <- same_var_or_literal?(guard_target, :cerl.map_arg(map_body)),
-         true <- literal_atom?(:cerl.clause_guard(c2), true),
-         {:ok, "badmap"} <- match_fail_tag(:cerl.clause_body(c2)) do
-      {:ok, map_body}
+         [] <- :cerl.clause_pats(c2) do
+      cond do
+        match?({:ok, _}, is_map_guard_target(:cerl.clause_guard(c1))) and
+          always_true_guard?(:cerl.clause_guard(c2)) and
+            match_fail_tag(:cerl.clause_body(c2)) == {:ok, "badmap"} ->
+          {:ok, guard_target} = is_map_guard_target(:cerl.clause_guard(c1))
+          direct_map_update_on(:cerl.clause_body(c1), guard_target)
+
+        match?({:ok, _}, not_is_map_guard_target(:cerl.clause_guard(c1))) and
+          always_true_guard?(:cerl.clause_guard(c2)) and
+            match_fail_tag(:cerl.clause_body(c1)) == {:ok, "badmap"} ->
+          {:ok, guard_target} = not_is_map_guard_target(:cerl.clause_guard(c1))
+          direct_map_update_on(:cerl.clause_body(c2), guard_target)
+
+        true ->
+          :none
+      end
     else
       _ -> :none
+    end
+  end
+
+  defp recognize_empty_scrut_map_update(_, _), do: :none
+
+  defp recognize_bool_scrut_map_update(scrut, clauses, case_ann) do
+    with {:ok, guard_target} <- is_map_guard_target(scrut),
+         {pair, true} <- split_bool_map_update_clauses(clauses, case_ann),
+         {c_true, c_false} <- pair,
+         true <-
+           compiler_generated?(case_ann) or
+             (clause_compiler_generated?(c_true, case_ann) and
+                clause_compiler_generated?(c_false, case_ann)),
+         {:ok, "badmap"} <- match_fail_tag(:cerl.clause_body(c_false)) do
+      direct_map_update_on(:cerl.clause_body(c_true), guard_target)
+    else
+      _ -> :none
+    end
+  end
+
+  defp split_bool_map_update_clauses(clauses, case_ann) do
+    {pair_clauses, ok_tail?} =
+      case clauses do
+        [a, b] -> {[a, b], true}
+        [a, b, c] -> {[a, b], case_clause_fail?(c, case_ann)}
+        _ -> {nil, false}
+      end
+
+    with true <- ok_tail?,
+         [c1, c2] <- pair_clauses,
+         [p1] <- :cerl.clause_pats(c1),
+         [p2] <- :cerl.clause_pats(c2),
+         true <- always_true_guard?(:cerl.clause_guard(c1)),
+         true <- always_true_guard?(:cerl.clause_guard(c2)) do
+      cond do
+        literal_atom?(p1, true) and literal_atom?(p2, false) -> {{c1, c2}, true}
+        literal_atom?(p1, false) and literal_atom?(p2, true) -> {{c2, c1}, true}
+        true -> {nil, false}
+      end
+    else
+      _ -> {nil, false}
+    end
+  end
+
+  defp direct_map_update_on(body, guard_target) do
+    if :cerl.type(body) == :map and same_var_or_literal?(guard_target, :cerl.map_arg(body)) do
+      {:ok, body}
+    else
+      :none
+    end
+  end
+
+  defp is_map_guard_target(node) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    inner = unwrap_guard_try_expr(inner)
+    {inner2, env2, _} = unwrap_pure_lets(inner, env)
+
+    case remote_call_parts(inner2) do
+      {:ok, :erlang, :is_map, [arg]} ->
+        {:ok, resolve_pure_node(arg, env2)}
+
+      {:ok, :erlang, :"=:=", [a, b]} ->
+        a1 = resolve_pure_node(a, env2)
+        b1 = resolve_pure_node(b, env2)
+
+        cond do
+          literal_atom?(b1, true) -> is_map_guard_target(a1)
+          literal_atom?(a1, true) -> is_map_guard_target(b1)
+          true -> :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp not_is_map_guard_target(node) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    inner = unwrap_guard_try_expr(inner)
+    {inner2, env2, _} = unwrap_pure_lets(inner, env)
+
+    case remote_call_parts(inner2) do
+      {:ok, :erlang, :not, [arg]} ->
+        is_map_guard_target(resolve_pure_node(arg, env2))
+
+      {:ok, :erlang, :"=:=", [a, b]} ->
+        a1 = resolve_pure_node(a, env2)
+        b1 = resolve_pure_node(b, env2)
+
+        cond do
+          literal_atom?(b1, false) -> is_map_guard_target(a1)
+          literal_atom?(a1, false) -> is_map_guard_target(b1)
+          true -> :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp unwrap_guard_try_expr(node) do
+    if :cerl.type(node) == :try do
+      case recognize_guard_try(node) do
+        {:ok, _, arg_node} -> arg_node
+        :none -> node
+      end
+    else
+      node
     end
   end
 
@@ -3193,22 +3990,29 @@ defmodule Muro.Beam.Reader do
   end
 
   # 3. Compiler-generated error clauses inside case:
-  #    - `primop 'match_fail'(...)` in a `:compiler_generated` clause
-  #    - Elixir `and`/`or` `badbool`: `call 'erlang':'error'({'badbool', op, v})` in a `:compiler_generated` clause
-  #    - Elixir `cond` fallback: `<'false'> when 'true' -> call 'erlang':'error'('cond_clause')`
-  defp recognize_generated_error_clause(clause, pats, guard, body, cond_shape?) do
+  #    - `primop 'match_fail'(...)` in a compiler-generated clause/case/primop
+  #    - Elixir `and`/`or` `badbool`: final catch-all clause of a boolean `case`
+  #    - Elixir `cond` fallback: `<'false'>` or final catch-all raising `cond_clause`
+  #    - Elixir 1.18 struct update fallback: final catch-all raising `badstruct`
+  defp recognize_generated_error_clause(clause, idx, pats, guard, body, shapes) do
     c_ann = :cerl.get_ann(clause)
+    gen? = clause_compiler_generated?(clause, shapes.case_ann)
+    last? = idx == shapes.clause_count
 
     cond do
-      compiler_generated?(c_ann) and literal_atom?(guard, true) and
-          match?({:ok, _}, match_fail_tag(body)) ->
+      gen? and always_true_guard?(guard) and match?({:ok, _}, match_fail_tag(body)) ->
         match_fail_tag(body)
 
-      compiler_generated?(c_ann) and literal_atom?(guard, true) and
-          badbool_error_clause?(pats, body) ->
+      gen? and last? and shapes.badbool_shape? and always_true_guard?(guard) and
+          badbool_error_clause?(pats, body, shapes.scrut_var) ->
         {:ok, "badbool"}
 
-      literal_atom?(guard, true) and cond_clause_error_clause?(c_ann, pats, body, cond_shape?) ->
+      gen? and last? and not is_nil(shapes.badstruct_mod) and always_true_guard?(guard) and
+          badstruct_error_clause?(pats, body, shapes.badstruct_mod, shapes.scrut_var) ->
+        {:ok, "badstruct"}
+
+      always_true_guard?(guard) and
+          cond_clause_error_clause?(c_ann, shapes.case_ann, pats, body, shapes.cond_shape?, last?) ->
         {:ok, "cond_clause"}
 
       true ->
@@ -3216,31 +4020,113 @@ defmodule Muro.Beam.Reader do
     end
   end
 
-  defp badbool_error_clause?([pat], body) do
+  defp badbool_case_shape?([c1, c2, c3], 1, case_ann, scrut_var) do
+    with [p1] <- :cerl.clause_pats(c1),
+         [p2] <- :cerl.clause_pats(c2),
+         true <- always_true_guard?(:cerl.clause_guard(c1)),
+         true <- always_true_guard?(:cerl.clause_guard(c2)),
+         true <- :cerl.is_literal(p1) and :cerl.is_literal(p2),
+         b1 = :cerl.concrete(p1),
+         b2 = :cerl.concrete(p2),
+         true <- b1 in [true, false] and b2 in [true, false] and b1 != b2,
+         true <- clause_compiler_generated?(c3, case_ann),
+         true <- always_true_guard?(:cerl.clause_guard(c3)) do
+      badbool_error_clause?(:cerl.clause_pats(c3), :cerl.clause_body(c3), scrut_var)
+    else
+      _ -> false
+    end
+  end
+
+  defp badbool_case_shape?(_, _, _, _), do: false
+
+  defp badbool_error_clause?([pat], body, scrut_var) do
     with true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat),
-         {:ok, :erlang, :error, [arg]} <- remote_call_parts(body),
-         true <- :cerl.type(arg) == :tuple,
-         [tag, op, val] <- :cerl.tuple_es(arg),
+         {inner, env, _} = unwrap_pure_lets(body),
+         {:ok, :erlang, :error, [raw_arg]} <- remote_call_parts(inner),
+         {:ok, [tag, op, val]} <- tuple_elems_resolved(raw_arg, env),
          true <- literal_atom?(tag, :badbool),
          true <- :cerl.is_literal(op) and :cerl.concrete(op) in [:and, :or],
-         true <- var_with_name?(val, :cerl.var_name(pat)) do
+         allowed = MapSet.new(Enum.reject([:cerl.var_name(pat), scrut_var], &is_nil/1)),
+         true <- var_in_set?(val, allowed) do
       true
     else
       _ -> false
     end
   end
 
-  defp badbool_error_clause?(_, _), do: false
+  defp badbool_error_clause?(_, _, _), do: false
+
+  defp badstruct_case_mod([c1, c2], 1, case_ann, scrut_var) do
+    with [p1] <- :cerl.clause_pats(c1),
+         {:ok, struct_mod} <- extract_struct_pat_mod(p1),
+         true <- clause_compiler_generated?(c2, case_ann),
+         true <- always_true_guard?(:cerl.clause_guard(c2)),
+         true <-
+           badstruct_error_clause?(
+             :cerl.clause_pats(c2),
+             :cerl.clause_body(c2),
+             struct_mod,
+             scrut_var
+           ) do
+      struct_mod
+    else
+      _ -> nil
+    end
+  end
+
+  defp badstruct_case_mod(_, _, _, _), do: nil
+
+  defp extract_struct_pat_mod(pat) do
+    map_pat =
+      if :cerl.type(pat) == :alias do
+        :cerl.alias_pat(pat)
+      else
+        pat
+      end
+
+    if :cerl.type(map_pat) == :map and empty_map_node?(:cerl.map_arg(map_pat)) do
+      Enum.find_value(:cerl.map_es(map_pat), :none, fn pair ->
+        if :cerl.type(pair) == :map_pair and map_pair_op_tag(pair) == :exact and
+             literal_atom?(:cerl.map_pair_key(pair), :__struct__) and
+             :cerl.is_literal(:cerl.map_pair_val(pair)) and
+             is_atom(:cerl.concrete(:cerl.map_pair_val(pair))) do
+          {:ok, :cerl.concrete(:cerl.map_pair_val(pair))}
+        else
+          nil
+        end
+      end)
+    else
+      :none
+    end
+  end
+
+  defp badstruct_error_clause?([pat], body, expected_mod, scrut_var) do
+    with true <- :cerl.type(pat) == :var and not :cerl.is_c_fname(pat),
+         {inner, env, _} = unwrap_pure_lets(body),
+         {:ok, :erlang, :error, [raw_arg]} <- remote_call_parts(inner),
+         {:ok, [tag, mod_arg, val]} <- tuple_elems_resolved(raw_arg, env),
+         true <- literal_atom?(tag, :badstruct),
+         true <- literal_atom?(mod_arg, expected_mod),
+         allowed = MapSet.new(Enum.reject([:cerl.var_name(pat), scrut_var], &is_nil/1)),
+         true <- var_in_set?(val, allowed) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp badstruct_error_clause?(_, _, _, _), do: false
 
   defp cond_clause_case_shape?([c1, c2], 1) do
     bool_cond =
       with [p1] <- :cerl.clause_pats(c1),
            [p2] <- :cerl.clause_pats(c2),
-           true <- literal_atom?(p1, true) and literal_atom?(:cerl.clause_guard(c1), true),
-           true <- literal_atom?(p2, false) and literal_atom?(:cerl.clause_guard(c2), true),
-           {:ok, :erlang, :error, [arg]} <- remote_call_parts(:cerl.clause_body(c2)),
-           true <- literal_atom?(arg, :cond_clause) do
-        true
+           true <- always_true_guard?(:cerl.clause_guard(c1)),
+           true <- always_true_guard?(:cerl.clause_guard(c2)) do
+        (literal_atom?(p1, true) and literal_atom?(p2, false) and
+           cond_clause_error_call?(:cerl.clause_body(c2))) or
+          (literal_atom?(p1, false) and literal_atom?(p2, true) and
+             cond_clause_error_call?(:cerl.clause_body(c1)))
       else
         _ -> false
       end
@@ -3249,11 +4135,10 @@ defmodule Muro.Beam.Reader do
       with [p1] <- :cerl.clause_pats(c1),
            [p2] <- :cerl.clause_pats(c2),
            true <- :cerl.type(p1) == :var and not :cerl.is_c_fname(p1),
-           true <- :cerl.type(:cerl.clause_guard(c1)) == :try,
+           true <- not always_true_guard?(:cerl.clause_guard(c1)),
            true <- :cerl.type(p2) == :var and not :cerl.is_c_fname(p2),
-           true <- literal_atom?(:cerl.clause_guard(c2), true),
-           {:ok, :erlang, :error, [arg]} <- remote_call_parts(:cerl.clause_body(c2)),
-           true <- literal_atom?(arg, :cond_clause) do
+           true <- always_true_guard?(:cerl.clause_guard(c2)),
+           true <- cond_clause_error_call?(:cerl.clause_body(c2)) do
         true
       else
         _ -> false
@@ -3264,95 +4149,121 @@ defmodule Muro.Beam.Reader do
 
   defp cond_clause_case_shape?(_, _), do: false
 
-  defp cond_clause_error_clause?(c_ann, [pat], body, cond_shape?) do
-    with {:ok, :erlang, :error, [arg]} <- remote_call_parts(body),
+  defp cond_clause_error_call?(body) do
+    {inner, env, _} = unwrap_pure_lets(body)
+
+    with {:ok, :erlang, :error, [raw_arg]} <- remote_call_parts(inner),
+         arg = resolve_pure_node(raw_arg, env),
          true <- literal_atom?(arg, :cond_clause) do
-      cond do
-        literal_atom?(pat, false) -> cond_shape? or compiler_generated?(c_ann)
-        :cerl.type(pat) == :var and not :cerl.is_c_fname(pat) -> cond_shape?
-        true -> false
-      end
+      true
     else
       _ -> false
     end
   end
 
-  defp cond_clause_error_clause?(_, _, _, _), do: false
+  defp cond_clause_error_clause?(c_ann, case_ann, [pat], body, cond_shape?, last?) do
+    if cond_clause_error_call?(body) do
+      cond do
+        literal_atom?(pat, false) ->
+          cond_shape? or compiler_generated?(c_ann) or compiler_generated?(case_ann) or
+            node_compiler_generated?(body)
 
-  defp match_fail_tag(node) do
-    case :cerl.type(node) do
-      :let ->
-        # `v3_core` avoids allocating tuple scrutinees on the happy path and
-        # reconstructs them with pure `let` bindings right before `match_fail`.
-        if pure_match_fail_arg?(:cerl.let_arg(node)) do
-          match_fail_tag(:cerl.let_body(node))
-        else
-          :none
-        end
+        :cerl.type(pat) == :var and not :cerl.is_c_fname(pat) ->
+          cond_shape? and last?
 
-      :primop ->
-        if literal_atom?(:cerl.primop_name(node), :match_fail) do
-          case :cerl.primop_args(node) do
-            [arg] ->
-              cond do
-                literal_atom?(arg, :if_clause) ->
-                  {:ok, "if_clause"}
-
-                :cerl.type(arg) == :tuple ->
-                  case :cerl.tuple_es(arg) do
-                    [tag | _] ->
-                      if :cerl.is_literal(tag) and
-                           :cerl.concrete(tag) in [
-                             :function_clause,
-                             :case_clause,
-                             :badmatch,
-                             :badmap,
-                             :badkey,
-                             :badrecord
-                           ] do
-                        {:ok, Atom.to_string(:cerl.concrete(tag))}
-                      else
-                        :none
-                      end
-
-                    _ ->
-                      :none
-                  end
-
-                :cerl.is_literal(arg) and is_tuple(:cerl.concrete(arg)) ->
-                  case Tuple.to_list(:cerl.concrete(arg)) do
-                    [tag | _]
-                    when tag in [
-                           :function_clause,
-                           :case_clause,
-                           :badmatch,
-                           :badmap,
-                           :badkey,
-                           :badrecord
-                         ] ->
-                      {:ok, Atom.to_string(tag)}
-
-                    _ ->
-                      :none
-                  end
-
-                true ->
-                  :none
-              end
-
-            _ ->
-              :none
-          end
-        else
-          :none
-        end
-
-      _ ->
-        :none
+        true ->
+          false
+      end
+    else
+      false
     end
   end
 
-  defp pure_match_fail_arg?(node) do
+  defp cond_clause_error_clause?(_, _, _, _, _, _), do: false
+
+  defp match_fail_tag(node) do
+    {inner, env, _} = unwrap_pure_lets(node)
+
+    if :cerl.type(inner) == :primop and literal_atom?(:cerl.primop_name(inner), :match_fail) do
+      case :cerl.primop_args(inner) do
+        [raw_arg] ->
+          arg = resolve_pure_node(raw_arg, env)
+
+          cond do
+            literal_atom?(arg, :if_clause) ->
+              {:ok, "if_clause"}
+
+            match?({:ok, [_ | _]}, tuple_elems_resolved(arg, env)) ->
+              {:ok, [tag | _]} = tuple_elems_resolved(arg, env)
+
+              if :cerl.is_literal(tag) and
+                   :cerl.concrete(tag) in [
+                     :function_clause,
+                     :case_clause,
+                     :badmatch,
+                     :badmap,
+                     :badkey,
+                     :badrecord
+                   ] do
+                {:ok, Atom.to_string(:cerl.concrete(tag))}
+              else
+                :none
+              end
+
+            true ->
+              :none
+          end
+
+        _ ->
+          :none
+      end
+    else
+      :none
+    end
+  end
+
+  # Descend only through `let` bindings whose RHS is guaranteed pure and total
+  # (never raises an error and never has effects). Never discards or inlines
+  # calls, case, seq, primops, or non-empty map updates.
+  defp unwrap_pure_lets(node, env \\ %{}, gen? \\ false) do
+    node1 = unwrap_single_values(node)
+    gen1? = gen? or compiler_generated?(:cerl.get_ann(node1))
+
+    case :cerl.type(node1) do
+      :let ->
+        vars = :cerl.let_vars(node1)
+        rhs = :cerl.let_arg(node1)
+
+        cond do
+          length(vars) == 1 and pure_term_node?(rhs) ->
+            v = :cerl.var_name(hd(vars))
+            resolved = resolve_pure_node(unwrap_single_values(rhs), env)
+            unwrap_pure_lets(:cerl.let_body(node1), Map.put(env, v, resolved), gen1?)
+
+          :cerl.type(rhs) == :values and length(:cerl.values_es(rhs)) == length(vars) and
+              Enum.all?(:cerl.values_es(rhs), &pure_term_node?/1) ->
+            env1 =
+              Enum.zip(vars, :cerl.values_es(rhs))
+              |> Enum.reduce(env, fn {v_node, e_node}, acc ->
+                Map.put(
+                  acc,
+                  :cerl.var_name(v_node),
+                  resolve_pure_node(unwrap_single_values(e_node), env)
+                )
+              end)
+
+            unwrap_pure_lets(:cerl.let_body(node1), env1, gen1?)
+
+          true ->
+            {node1, env, gen1?}
+        end
+
+      _ ->
+        {node1, env, gen1?}
+    end
+  end
+
+  defp pure_term_node?(node) do
     case :cerl.type(node) do
       :var ->
         not :cerl.is_c_fname(node)
@@ -3360,24 +4271,108 @@ defmodule Muro.Beam.Reader do
       :literal ->
         true
 
+      :values ->
+        Enum.all?(:cerl.values_es(node), &pure_term_node?/1)
+
       :tuple ->
-        Enum.all?(:cerl.tuple_es(node), &pure_match_fail_arg?/1)
+        Enum.all?(:cerl.tuple_es(node), &pure_term_node?/1)
 
       :cons ->
-        pure_match_fail_arg?(:cerl.cons_hd(node)) and pure_match_fail_arg?(:cerl.cons_tl(node))
+        pure_term_node?(:cerl.cons_hd(node)) and pure_term_node?(:cerl.cons_tl(node))
 
       :map ->
-        pure_match_fail_arg?(:cerl.map_arg(node)) and
+        empty_map_node?(:cerl.map_arg(node)) and
           Enum.all?(:cerl.map_es(node), fn p ->
             :cerl.type(p) == :map_pair and
-              pure_match_fail_arg?(:cerl.map_pair_key(p)) and
-              pure_match_fail_arg?(:cerl.map_pair_val(p))
+              map_pair_op_tag(p) == :assoc and
+              pure_term_node?(:cerl.map_pair_key(p)) and
+              pure_term_node?(:cerl.map_pair_val(p))
           end)
 
       _ ->
         false
     end
   end
+
+  defp resolve_pure_node(node, env) do
+    node1 = unwrap_single_values(node)
+
+    if :cerl.type(node1) == :var and not :cerl.is_c_fname(node1) do
+      Map.get(env, :cerl.var_name(node1), node1)
+    else
+      node1
+    end
+  end
+
+  defp tuple_elems_resolved(node, env) do
+    node1 = resolve_pure_node(node, env)
+
+    cond do
+      :cerl.type(node1) == :tuple ->
+        {:ok, Enum.map(:cerl.tuple_es(node1), &resolve_pure_node(&1, env))}
+
+      :cerl.is_literal(node1) and is_tuple(:cerl.concrete(node1)) ->
+        {:ok, Enum.map(Tuple.to_list(:cerl.concrete(node1)), &:cerl.abstract/1)}
+
+      true ->
+        :none
+    end
+  end
+
+  defp unwrap_single_values(node) do
+    if :cerl.type(node) == :values do
+      case :cerl.values_es(node) do
+        [single] -> unwrap_single_values(single)
+        _ -> node
+      end
+    else
+      node
+    end
+  end
+
+  defp pure_resolves_to_var?(node, expected_var) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    var_with_name?(resolve_pure_node(inner, env), expected_var)
+  end
+
+  defp expand_var_aliases(target_vars, env) do
+    Enum.reduce(env, target_vars, fn {k, v}, acc ->
+      if var_in_set?(v, acc), do: MapSet.put(acc, k), else: acc
+    end)
+  end
+
+  defp var_in_set?(node, var_set) do
+    :cerl.type(node) == :var and not :cerl.is_c_fname(node) and
+      MapSet.member?(var_set, :cerl.var_name(node))
+  end
+
+  defp always_true_guard?(node) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    literal_atom?(resolve_pure_node(inner, env), true)
+  end
+
+  defp always_false_expr?(node) do
+    {inner, env, _} = unwrap_pure_lets(node)
+    literal_atom?(resolve_pure_node(inner, env), false)
+  end
+
+  defp clause_compiler_generated?(clause, case_ann) do
+    compiler_generated?(case_ann) or
+      compiler_generated?(:cerl.get_ann(clause)) or
+      node_compiler_generated?(:cerl.clause_body(clause))
+  end
+
+  defp node_compiler_generated?(node) do
+    {inner, _env, gen?} = unwrap_pure_lets(node)
+    ann = :cerl.get_ann(inner)
+    gen? or compiler_generated?(ann) or eval_failure_ann?(ann)
+  end
+
+  defp eval_failure_ann?(ann) when is_list(ann) do
+    Enum.any?(ann, &match?({:eval_failure, _}, &1))
+  end
+
+  defp eval_failure_ann?(_), do: false
 
   # -- Low-level cerl & annotation helpers ------------------------------------
 

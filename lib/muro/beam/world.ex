@@ -855,7 +855,7 @@ defmodule Muro.Beam.World do
         )
 
       {:beam_error, err, extra_steps, conf1, fx_acc, clause, cache1} ->
-        if err != "overflow" and ctx.may_crash[name] do
+        if err not in ["overflow", "unsupported_enumerable"] and ctx.may_crash[name] do
           reason = String.to_atom(err)
 
           handle_abrupt_callback_exit(
@@ -1869,7 +1869,7 @@ defmodule Muro.Beam.World do
               {:violation, vreason, [step | extra_steps], st, cache2}
 
             {:beam_error, err, extra_steps, conf1, fx_acc, clause, cache2} ->
-              if err != "overflow" and ctx.may_crash[name] do
+              if err not in ["overflow", "unsupported_enumerable"] and ctx.may_crash[name] do
                 new_reason = String.to_atom(err)
                 st = public_state(ctx, conf1)
                 step = terminate_step(ctx, name, reason, clause, fx_acc, st)

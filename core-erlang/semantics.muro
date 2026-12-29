@@ -1204,3 +1204,12 @@ def ex_ref_case : run CTerm :=
 
 def ex_ref_case_ok : evidence
   {ceval ex_fuel m_end ex_ref_case (env_cons (b_ref (toI64 1)) env_nil) ≡ b_int (toI64 3) : BVal} := refl
+
+def ex_lists_rev_improper_ok : evidence
+  {ceval ex_fuel m_end (c_uop u_lists_rev (c_cons (c_int (toI64 1)) (c_int (toI64 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
+
+def ex_enum_sum_ok : evidence
+  {ceval ex_fuel m_end (c_uop u_enum_sum (c_cons (c_int (toI64 4)) (c_cons (c_int (toI64 5)) c_nil))) env_nil ≡ b_int (toI64 9) : BVal} := refl
+
+def ex_badstruct_ok : evidence
+  {ceval ex_fuel m_end (c_fail "badstruct") env_nil ≡ b_err "badstruct" : BVal} := refl

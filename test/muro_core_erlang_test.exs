@@ -19,6 +19,8 @@ defmodule Muro.CoreErlangTest do
           guard_of catch_guard ceval pmatch try_clauses gs_init gs_step gs_cont
           ex_try_fuel_ok ex_rec_is2_ok ex_rec_is3_ok ex_rec_read_ok ex_rec_bad_ok
           frag_pid_ok frag_ref_ok frag_pid_not_tuple_ok ex_pid_case_ok ex_ref_case_ok
+          frag_lists_rev_ok frag_lists_mem_ok frag_enum_sum_ok frag_enum_sum_overflow_ok
+          frag_enum_in_ok ex_lists_rev_improper_ok ex_enum_sum_ok ex_badstruct_ok
         ) do
       assert required in names, "missing expected declaration #{required}"
     end
