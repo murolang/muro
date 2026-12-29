@@ -17,10 +17,11 @@ open import Data.Nat.Base using (ℕ; zero; suc; _+_; _*_; _∸_)
 open import Data.Product.Base using (_×_; _,_)
 open import Data.String.Base using (String; fromList; toList; _++_)
 open import Data.Unit.Base using (⊤)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Mode; run; spec; evid; Result; ok; fail)
 open import Muro.Check using (checkSig)
+open import Muro.Agree.Fast using (checkSigFast; checkSigFast-≡)
 open import Muro.Env using (Sig; mkSig; Def; mkDef; DataDecl; mkData; Ctor; mkCtor)
 open import Muro.Syntax
   using ( Tm; WOp; FOp; WKind; ku8; ku32; ku64; ki64
@@ -33,6 +34,7 @@ open import Muro.Syntax
         ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
         ; addi; muli; addt; toi64; packi; word; f32
         ; ivl; i0; i1; pathP; plam; papp; coe; hcom
+        ; trunc; tinc; tsquash; trec
         )
 
 ------------------------------------------------------------------------
@@ -339,6 +341,8 @@ mutual
     else if eqStr s "toi64" then mmap toi64 (term x n)
     else if eqStr s "nu" then mmap nu (term x (suc n))
     else if eqStr s "plam" then mmap plam (term x (suc n))
+    else if eqStr s "trunc" then mmap trunc (term x n)
+    else if eqStr s "tinc" then mmap tinc (term x n)
     else if eqStr s "var" then (numOf x >>= λ k → mmap var (natFin n k))
     else if eqStr s "dty" then mmap dty (numOf x)
     else if eqStr s "def" then mmap def (numOf x)
@@ -368,6 +372,7 @@ mutual
     else if eqStr s "lam" then seq3 (qtyOf x) (term y n) (term z (suc n)) lam
     else if eqStr s "idt" then seq3 (term x n) (term y n) (term z n) idt
     else if eqStr s "pathp" then seq3 (term x (suc n)) (term y n) (term z n) pathP
+    else if eqStr s "tsquash" then seq3 (term x n) (term y n) (term z n) tsquash
     else if eqStr s "munit" then seq3 (term x n) (term y (suc n)) (term z n) mUnit
     else if eqStr s "rwt" then seq3 (term x n) (term y (suc n)) (term z n) rwt
     else nothing
@@ -380,6 +385,17 @@ mutual
       seq4 (term x n) (term y (suc n)) (arsOf z) (bsOf w n) mData
     else if eqStr s "coe" then
       seq4 (term x n) (term y n) (term z (suc n)) (term w n) coe
+    else nothing
+  dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ []) n =
+    if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ []) n) word
+    else if eqStr s "f32" then seq2 (fop x) (terms (y ∷ z ∷ w ∷ v ∷ []) n) f32
+    else if eqStr s "trec" then
+      (term x n >>= λ A →
+       term y n >>= λ B →
+       term z n >>= λ h →
+       term w n >>= λ f →
+       term v n >>= λ e →
+       just (trec A B h f e))
     else nothing
   dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n =
     if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) word
@@ -516,7 +532,10 @@ onResult (fail m) = refuse m
 
 onSig : ℕ → Maybe Sig → String
 onSig _ nothing  = bad "expected a signature"
-onSig k (just σ) = onResult (checkSig k σ)
+onSig k (just σ) = onResult (checkSigFast k σ)
+
+onSig-≡ : ∀ k σ → onSig k (just σ) ≡ onResult (checkSig k σ)
+onSig-≡ k σ = cong onResult (checkSigFast-≡ k σ)
 
 onSexp : ℕ → Maybe S → String
 onSexp _ nothing = bad "expected one s-expression"

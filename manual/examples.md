@@ -181,6 +181,24 @@ A participant whose branches differ, and who was not told the choice, is refused
 
 `mix muro.emit examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography beside the runs. C and JavaScript emit the session images of the `seen` sessions.
 
+## two-nodes.muro
+
+A buyer and a seller on two places. The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The choreography is spec. Each reading is one process.
+
+```
+choreography quote
+  roles buyer, seller
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses
+    accept: buyer -> seller : accept
+    decline: buyer -> seller : decline
+```
+
+`buyer` with `seller` is `send Nat (recv Nat (choose (send Unit end) (send Unit end)))`. `seller` with `buyer` is the dual. `place desk := node a` and `place shop := node b` say where each reading sits. `prefix accepted` is the accept branch. `kept` is the run definition in the same file.
+
+`mix muro.emit examples/two-nodes.muro` emits `kept`, one state machine per `seen` session, and one monitor for `quote`. `mix muro.emit examples/two-nodes.muro --backend otp` writes `two-nodes_otp.ex`. `Buyer.open/0` and `Seller.open/0` start the two roles, and `introduce/2` names the peer pid. The walkthrough is [Two nodes, one choreography](two-nodes.md).
+
 ## release-plan.muro
 
 A release that spans two services. The front is deployed before the worker, and only the choreography says so: the session `release` has with `front` and the one it has with `worker` keep no order between them.
@@ -702,6 +720,19 @@ Checked evidence proves, for any graph `g : List Edge` and source `src : Nat`:
 
 Running time is not proved, and lists are rebuilt cell by cell, so large graphs are slow. See [Library](library.md#pqmuro).
 
+## bmssp.muro
+
+Proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from [`dijkstra.muro`](#dijkstramuro). The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). This book does not contain the BMSSP recursion, a top-level shortest-path run, or a complexity bound.
+
+Checked evidence, with no axioms and no holes:
+
+- Path labels (`mkLabel` of distance, hop count, endpoint, and the reversed ancestor list), bounds (`bFin` and `bInf`), and backward paths (`BPath`).
+- The partial-sorting block structure. `dsInit`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys` preserve `PartDSInv`. Public runs: `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, `dsRemoveKeys`.
+- The ghost optimal label table `optTable` and `optLabel`. A recorded label is realized by a backward path from the source, and it is `LabelLe` every backward path to that vertex. Forward paths are covered through `pathToBPath`. The source entry is `initLabel`. `optLabel-unreachable` says an absent vertex has no path. `optDist` is the distance component, and `optDist-agrees-dijkstra` says it equals `distOf v (dijkstra g src)`. `EstInv` packages the table. `OptChain` says each one-edge extension of a backward path is strictly greater in the label order, including a zero-weight edge.
+- Closed equations for `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. Those cover a sparse path, a denser four-vertex graph, zero-weight edges and a zero-weight cycle, and unreachable vertices.
+
+`optTable`, `optLabel`, and `optDist` are evidence. Elixir emit writes the runs and omits that evidence. The C and Rust backends refuse the book with `c:unsupported: run kvLookup`. The Bend backend refuses it because `chunkBlocksFuel` is not structural recursion.
+
 ## dominance.muro
 
 A declared ν family, `Dom f g`: every element of `f` is at most the element of `g` at the same position. `dom-refl` proves `Dom s s`, `zeros-below` proves `Dom zeros (natsFrom n)` with the tail obligation at `natsFrom (suc n)`, and `dom-head` reads the head obligation back with `head`. Evidence only; `zeros` and `natsFrom` are emitted.
@@ -955,6 +986,42 @@ A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and 
 
 ```
 mix muro.check examples/string.muro
+```
+
+### rl_grid.muro and rl_grid_policy.muro
+
+A batched GPU reinforcement learning environment (`examples/rl_grid.muro`) and a policy proved optimal in the CSH-RL sense (`examples/rl_grid_policy.muro`), emitted to WGSL with the existing `--backend wgsl` backend so both policy selection and environment stepping run on the GPU with no host ML framework.
+
+- `examples/rl_grid.muro` defines a deterministic 4x4 gridworld MDP with four walls (cells 1, 5, 11, 13), an absorbing goal at cell 15 (reward 0), step reward -1, four actions (up, down, left, right, with out-of-range actions `a >= 4` leaving the state unchanged), a polymorphic pure step record `StepOut S R` ready for continuous F32 state vectors, and length-typed batched GPU kernels (`batchNextStates`, `batchRewards` in `F32`, `batchRewardCodes` in `U32`, `batchDones`, and `batchInitStart`) plus `batchRewardsExact` (`Vec Reward n`). Checked evidence proves valid states stay in bounds and outside walls on valid actions (`step-preserves-valid`, `batch-next-preserves-valid`), rewards stay in `[-1, 0]` (`step-reward-bounded`), the goal is absorbing (`goal-absorbing-step`), done flags are binary (`step-done-binary`), and each batched lane agrees with the pure single-environment step and start state (`batch-next-lane`, `batch-done-lane`, `batch-reward-lane` at the `Reward` level, `batch-reward-code-lane` at the `U32` GPU kernel level, and `batch-init-lane` via `ggen-lane`). F32-level lane equality for `batchRewards` (`Vec F32 n`) is not proved because Muro's kernel does not define identity on `F32`.
+- `examples/rl_grid_policy.muro` imports `examples/rl_grid.muro` and `examples/dijkstra.muro`, computes the policy table in Muro from `dijkstra` on the 23-edge reverse grid graph, and emits the GPU policy kernel `batchPolicy` proved bit-for-bit equal to the Dijkstra policy (`policy-u32-is-dijkstra`, `batch-policy-lane`). Checked evidence (zero axioms, postulates, or holes) proves full CSH-RL optimality via structure preservation lifted through an MDP homomorphism to the distance-to-goal quotient MDP (`q-coindHomo`, `homo-trans`, `homo-reward`, `homo-value-bisim`, `homo-actionValue-bisim`, `lift-quotient-coindHomo`, `grid-coindHomo`, `restricted-coindHomo`, `grid-coinductiveHomomorphism`, `policy-cshrl-optimal`, `policy-subsumes-partial-sum`, `policy-dominates-all-policies`), value equal to negative shortest-path distance (`grid-value-is-neg-dist`), and shortest-path optimality via `dijkstra-optimal-le` (`policy-reaches-goal`, `no-faster-policy`).
+
+```
+mix muro.check examples/rl_grid.muro examples/rl_grid_policy.muro
+mix muro.emit examples/rl_grid_policy.muro --backend wgsl --out out
+```
+
+### rl_cartpole.muro and rl_cartpole_policy.muro: batched GPU fixed-point CartPole and CSH-RL Synthex policy
+
+A batched GPU CartPole environment in fixed-point integer arithmetic (`examples/rl_cartpole.muro`) and a policy proof book for the CSHRL-synthesized Synthex Boolean policy (`examples/rl_cartpole_policy.muro`), emitted to 17 WGSL compute kernels with `--backend wgsl` so both policy selection and environment stepping run on the GPU.
+
+- `examples/rl_cartpole.muro` encodes the Barto, Sutton and Anderson (1983) / Gymnasium CartPole-v1 dynamics (gravity 9.8, cart mass 1.0, pole mass 0.1, half pole length 0.5, force magnitude 10.0, Euler step tau 0.02, termination at `|x| > 2.4` or `|theta| > 12 deg` or `step >= 500`, reward +1 per active step, 0 when done, absorbing done states) in Q11 biased `U32` fixed-point arithmetic (`S = 2048`, `BIAS = 1048576`, zero at `1048576`, actions 0 = push left -10 N, 1 = push right +10 N, out-of-range actions `a >= 2` apply zero force 0 N). Sine, cosine, and the inertia reciprocal use division-free polynomial approximations (`sin(th) ~= th - th^3/6`, `cos(th) ~= 1 - th^2/2`, `1/denom(th) ~= (66/41)*(1 - (3/41)*(1 - cos^2(th)))`), keeping 1-step position and angle error below 5e-4 against float64 CartPole-v1. Checked evidence (zero axioms, postulates, or holes) proves Taylor and reciprocal error bounds (`sin-mag-bounded`, `cos-mag-bounded`, `inv-denom-bounded`, `sin-taylor-rem-bound`, `cos-taylor-rem-bound`, `inv-denom-rem-bound`), nonzero denominator (`denom-positive`, `denom-nonzero`), state bounds preserved or episode terminates (`step-survive-valid`, `step-preserves-bounds-or-done`, `step-next-in-envelope`, `done-absorbing-exact`), no overflow under the active envelope (`biased-add-no-overflow`, `step-muls-no-overflow-u32`, `policy-sum-no-overflow-u32`, `thd-sq-no-overflow-u64`), horizon termination under every policy (`horizon-terminates`, `horizon-500-done`), and per-lane agreement of all 17 batched WGSL kernels with the single-environment `U32` step and Synthex policy (`batch-reset-lane`, `batch-policy-lane`, `batch-step-lane`, `batch-reward-code-lane`, `batch-reward-exact-lane`). F32-level lane equality for `batchRewards` (`Vec F32 n`) is not proved because Muro's kernel does not define identity on `F32`, and symbolic no-overflow proofs use checked `addc`/`subc`/`mulc` via `wlink` while WGSL kernels use wrapping `U32` ops tied by closed `refl` checks and CPU/GPU tests.
+- `examples/rl_cartpole_policy.muro` imports `examples/rl_cartpole.muro` and proves properties of the exact Synthex CSHRL Boolean policy (`2 * theta + theta_dot < 0 ? 0 : 1`, tie at 0 going to 1 Right; bit-for-bit exact on the Q11 lattice and agreeing with the real-valued predicate everywhere outside `|2*theta_r + theta_dot_r| <= 3/4096`). Checked evidence (zero axioms, postulates, or holes) proves exact policy characterization (`policy-tie-right`, `policy-zero-surface-right`, `policy-biased-exact`, `batch-policy-agrees-exact`), the symbolic infinite-horizon pole invariant `PoleInv` (`|theta| <= 380/2048 ~= 10.63 deg`, `|2*theta + theta_dot| <= 750/2048`) covering all Gymnasium `[-0.05, 0.05]` pole resets (`pole-invariant-step`, `pole-invariant-forever`, `pole-invariant-no-angle-fail`, `gym-reset-in-pole-inv`), full 4D 500-step survival and concrete closed-loop coinductive trajectory dominance over every concrete policy on `OrbitRegion4D` (4,664,800 start states) and `ZeroDriftSlice4D` (9,823 zero-drift start states) (`orbit-4d-survives-500`, `concrete-orbit-return-500`, `concrete-orbit-dominates-all`, `zero-drift-step2`, `zero-drift-survives-500`, `concrete-zero-drift-dominates-all`), direct checked 500-step `U32` rollouts from the origin and four extreme `+-0.05` Gymnasium reset corners (`u32-origin-survives-499`, `u32-origin-500-done`, `u32-corner-*-survives-499`), a 512-state finite 4D bin abstraction `AbsState` mirroring `CSHRL.Core.Abstraction` (`StateAbstraction`, `project`, `embed`, `abs-section`, `policy-factors-through-abs`, `abs-reward-preserves`), CSH-RL homomorphism and coinductive survival optimality via the quotient survival MDP `QState` (`q-coindHomo`, `abs-homo-trans`, `abs-homo-reward`, `lift-quotient-coindHomo`, `abs-coindHomo`, `abs-coinductiveHomomorphism`, `abs-policy-cshrl-optimal`, `abs-policy-dominates-all-policies`, `abs-policy-500-return`), and sound concrete transfer (`concrete-pole-proj-safe`, `concrete-orbit-proj-qsafe`, `concrete-orbit-reward-matches-abs`). Symbolic cart-position boundedness across the full `[-0.05, 0.05]^4` reset box (outside `OrbitRegion4D`, `ZeroDriftSlice4D`, and the checked corners) and exact concrete bisimulation outside `PoleInv` remain unproved; the 500/500 Gymnasium CartPole-v1 score of the Synthex showcase is empirical on float64, while these proofs apply to the fixed-point Q11 Muro environment.
+
+```
+mix muro.check examples/rl_cartpole.muro examples/rl_cartpole_policy.muro
+mix muro.emit examples/rl_cartpole_policy.muro --backend wgsl --out out
+```
+
+### real_trig.muro and rl_cartpole_reals.muro: constructive sin/cos and Real/F32 error bounds for CartPole
+
+A reusable constructive trigonometry book (`examples/real_trig.muro`) and a constructive Reals + F32/Q11 error-bound layer for CartPole (`examples/rl_cartpole_reals.muro`) stacked on `examples/rl_cartpole.muro` and `examples/rl_cartpole_policy.muro`, using absolute error and rational interval bounds and `<` comparisons with zero `F32` identity, zero axioms, zero holes, and structural recursion only.
+
+- `examples/real_trig.muro` imports `examples/exact_reals.muro` (reusing `real_proj.muro`, `Q`, `Near`, `EvReal`, `proj_ok`, `Rq`, and `Iv`) and defines constructive alternating Taylor series `cosSum`/`sinSum` with proved Lagrange remainder brackets (`alt-trap`, `cos-taylor2-bracket`, `sin-taylor3-bracket`, `cos-taylor2-rem-scale`, `sin-taylor3-rem-scale`), refinable `Rq`/`Iv` enclosures `cosAt`/`sinAt` with ordering, nesting, and dyadic width bounds (`cos-bracket-ordered`, `cos-bracket-nested`, `cos-bracket-width`, `cos-tail-in-bracket`, and `sin-*`), Cauchy modulus `trigMod k = k` (`cos-cauchy`, `sin-cauchy`), `EvReal` witnesses (`cosEvReal`, `sinEvReal`), and `F32` projections (`cos-proj-ok`, `sin-proj-ok`, `holdCosF32`, `holdSinF32`).
+- `examples/rl_cartpole_reals.muro` imports `examples/rl_cartpole_policy.muro` and defines signed rationals `QR`, signed constructive Cauchy reals (`CauchyS`, `EvSReal`, `NearS`, `AbsLeS`, `proj_ok_s`, `holdF32`), and the runnable WGSL F32 Synthex policy kernel `policyF32`/`batchPolicyF32` (`2*theta + theta_dot < 0 ? 0 : 1`, tie at 0 going to 1 Right; 18 total WGSL kernels with `batch-policy-f32-lane` proved at `U32`). Checked evidence proves per-operation error propagation (`dist-add`, `dist-sub`, `dist-lincomb-2-1`, `abs-mul-bound`, `dist-mul`, `dist-sq`, `dist-recip`, `neumann-recip-err`, `sin-poly-lipschitz`, `cos-poly-lipschitz`), Policy Margin Lemmas for both Real+F32 (`real-f32-policy-margin-lt/gt`) and Real+Q11 (`policy-margin-lt/gt`, `policy-margin-q11-quant` with `eps = 3/4096`, `policy-margin-biased-u32-lt/gt`, `policy-margin-obs-lt/gt`), honest deadzone witnesses (`deadzone-disagree-neg`, `deadzone-disagree-zero`, `deadzone-agree-origin`) showing both agreement and disagreement occur inside `|2*theta + theta_dot| <= eps`, exact rounding proofs for all 9 Q11 constants (`err-const-*`) and trig/reciprocal errors (`sin/cos/invD-q11-err-pole/valid`), 1-step perturbed and same-state CartPole-v1 error bounds on `PoleInv` (`step-err-perturbed-pole`, `step-err-same-state-pole`, `step-err-same-state-pole-full`) and `ValidExactState` (`step-err-same-state-valid`), a computable multi-step tracking recurrence outside the deadzone (`errStepPole`, `errAfter`, `multistep-tracking-step`, `multistep-tracking-err`), the deadzone-robust infinite-horizon Real pole invariant `RealPoleInv` (`|theta| <= 25/128 < 12 deg`, `|2*theta + theta_dot| <= 25/64`, robust to arbitrary policy flips inside `|2*theta + theta_dot| <= 1/64`: `real-pole-inv-step`, `real-pole-inv-forever`, `q11-policy-satisfies-deadzone`, `real-gym-reset-in-pole-inv`), the uniform infinite-horizon closed-loop pole tube (`closed-loop-pole-tube-forever`: `|thR - thQ| <= 780/2048`, `|thdR - thdQ| <= 3110/2048`), and the GPU batch bridge (`batch-cartpole-reals-link`). F32 rounding of `fl(2*theta + theta_dot)` is carried as a rational hypothesis beside the erased F32 (because Muro leaves scalar F32 ops uninterpreted), tight 500-step point-to-point tracking across deadzone crossings and full 4D Real cart-position boundedness over `[-0.05, 0.05]^4` remain open, and the 500/500 Gymnasium score is an empirical float64 showcase result.
+
+```
+mix muro.check examples/real_trig.muro examples/rl_cartpole_reals.muro
+mix muro.emit examples/rl_cartpole_reals.muro --backend wgsl --out out
 ```
 
 ## lower-rust-verified/

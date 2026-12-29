@@ -59,6 +59,10 @@ tmTag (plam _) = 44
 tmTag (papp _ _) = 45
 tmTag (coe _ _ _ _) = 46
 tmTag (hcom _ _ _ _ _ _ _) = 47
+tmTag (trunc _) = 48
+tmTag (tinc _) = 49
+tmTag (tsquash _ _ _) = 50
+tmTag (trec _ _ _ _ _) = 51
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -107,6 +111,10 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-papp : ∀ {a b} → TmShape 45 (papp a b)
   sh-coe : ∀ {r s A e} → TmShape 46 (coe r s A e)
   sh-hcom : ∀ {r s A x u0 u1 cap} → TmShape 47 (hcom r s A x u0 u1 cap)
+  sh-trunc : ∀ {A} → TmShape 48 (trunc A)
+  sh-tinc : ∀ {a} → TmShape 49 (tinc a)
+  sh-tsquash : ∀ {x y r} → TmShape 50 (tsquash x y r)
+  sh-trec : ∀ {A B h f e} → TmShape 51 (trec A B h f e)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -155,3 +163,7 @@ shape (plam _) = sh-plam
 shape (papp _ _) = sh-papp
 shape (coe _ _ _ _) = sh-coe
 shape (hcom _ _ _ _ _ _ _) = sh-hcom
+shape (trunc _) = sh-trunc
+shape (tinc _) = sh-tinc
+shape (tsquash _ _ _) = sh-tsquash
+shape (trec _ _ _ _ _) = sh-trec

@@ -360,7 +360,7 @@ function at0__r() {
 }
 export function at0() {
   const muro__ret = at0__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: (typeof ((muro__ret).v) === "bigint" ? BigInt.asUintN(8, (muro__ret).v) : BigInt(((muro__ret).v) & 255)) } : (muro__ret));
 }
 
 function at1__r() {
@@ -368,7 +368,7 @@ function at1__r() {
 }
 export function at1() {
   const muro__ret = at1__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: (typeof ((muro__ret).v) === "bigint" ? BigInt.asUintN(8, (muro__ret).v) : BigInt(((muro__ret).v) & 255)) } : (muro__ret));
 }
 
 function miss__r() {
@@ -376,7 +376,7 @@ function miss__r() {
 }
 export function miss() {
   const muro__ret = miss__r();
-  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: BigInt(((muro__ret).v) & 255) } : (muro__ret));
+  return ((muro__ret) && (muro__ret).k === "some" ? { k: "some", v: (typeof ((muro__ret).v) === "bigint" ? BigInt.asUintN(8, (muro__ret).v) : BigInt(((muro__ret).v) & 255)) } : (muro__ret));
 }
 
 export function method() {

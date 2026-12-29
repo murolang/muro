@@ -221,6 +221,10 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:papp, _, _}), do: {:error, "path"}
   defp erase_refusal({:coe, _, _, _, _, _}), do: {:error, "path"}
   defp erase_refusal({:hcom, _, _, _, _, _, _, _, _, _, _, _}), do: {:error, "path"}
+  defp erase_refusal({:trunc, _}), do: {:error, "trunc"}
+  defp erase_refusal({:tinc, _}), do: {:error, "trunc"}
+  defp erase_refusal({:tsquash, _, _, _}), do: {:error, "trunc"}
+  defp erase_refusal({:trec, _, _, _, _, _}), do: {:error, "trunc"}
   defp erase_refusal({:prod, _, _}), do: {:error, "pair"}
   defp erase_refusal({:pair, _, _}), do: {:error, "pair"}
   defp erase_refusal({:letp, _, _}), do: {:error, "pair"}

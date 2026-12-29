@@ -201,6 +201,15 @@ mutual
       → AbsentD k σ i seen A → AbsentD k σ i seen x
       → AbsentD k σ i seen u0 → AbsentD k σ i seen u1 → AbsentD k σ i seen c
       → AbsentGo k σ i seen (hcom r s A x u0 u1 c)
+    ago-trunc : ∀ {A} → AbsentD k σ i seen A → AbsentGo k σ i seen (trunc A)
+    ago-tinc : ∀ {a} → AbsentD k σ i seen a → AbsentGo k σ i seen (tinc a)
+    ago-tsquash : ∀ {x y r}
+      → AbsentD k σ i seen x → AbsentD k σ i seen y → AbsentD k σ i seen r
+      → AbsentGo k σ i seen (tsquash x y r)
+    ago-trec : ∀ {A B h f e}
+      → AbsentD k σ i seen A → AbsentD k σ i seen B
+      → AbsentD k σ i seen h → AbsentD k σ i seen f → AbsentD k σ i seen e
+      → AbsentGo k σ i seen (trec A B h f e)
     ago-dty : ∀ {j} → AbsentData k σ i seen j → AbsentGo k σ i seen (dty j)
     ago-bare : ∀ {t} → bare t ≡ true → AbsentGo k σ i seen t
 
@@ -326,6 +335,10 @@ mutual
   absentTel-✓ (suc _) _ _ _ _ (papp _ _) _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (coe _ _ _ _) _ = at-end refl
   absentTel-✓ (suc _) _ _ _ _ (hcom _ _ _ _ _ _ _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (trunc _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (tinc _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (tsquash _ _ _) _ = at-end refl
+  absentTel-✓ (suc _) _ _ _ _ (trec _ _ _ _ _) _ = at-end refl
 
   absentGo-✓ k σ i seen (pi _ A B) eq =
     let p , q = ∧-✓ eq in ago-pi (absentD-✓ k σ i seen A p) (absentD-✓ k σ i seen B q)
@@ -397,9 +410,22 @@ mutual
     let p5 , rest5 = ∧-✓ rest4 in
     let p6 , p7 = ∧-✓ rest5 in
     ago-hcom (absentD-✓ k σ i seen r p1) (absentD-✓ k σ i seen s p2)
-             (absentD-✓ k σ i seen A p3) (absentD-✓ k σ i seen x p4)
-             (absentD-✓ k σ i seen u0 p5) (absentD-✓ k σ i seen u1 p6)
-             (absentD-✓ k σ i seen c p7)
+      (absentD-✓ k σ i seen A p3) (absentD-✓ k σ i seen x p4)
+      (absentD-✓ k σ i seen u0 p5) (absentD-✓ k σ i seen u1 p6)
+      (absentD-✓ k σ i seen c p7)
+  absentGo-✓ k σ i seen (trunc A) eq = ago-trunc (absentD-✓ k σ i seen A eq)
+  absentGo-✓ k σ i seen (tinc a) eq = ago-tinc (absentD-✓ k σ i seen a eq)
+  absentGo-✓ k σ i seen (tsquash x y r) eq =
+    let p1 , rest = ∧-✓ eq in
+    let p2 , p3 = ∧-✓ rest in
+    ago-tsquash (absentD-✓ k σ i seen x p1) (absentD-✓ k σ i seen y p2) (absentD-✓ k σ i seen r p3)
+  absentGo-✓ k σ i seen (trec A B h f e) eq =
+    let p1 , rest1 = ∧-✓ eq in
+    let p2 , rest2 = ∧-✓ rest1 in
+    let p3 , rest3 = ∧-✓ rest2 in
+    let p4 , p5 = ∧-✓ rest3 in
+    ago-trec (absentD-✓ k σ i seen A p1) (absentD-✓ k σ i seen B p2)
+             (absentD-✓ k σ i seen h p3) (absentD-✓ k σ i seen f p4) (absentD-✓ k σ i seen e p5)
   absentGo-✓ k σ i seen (dty j) eq = ago-dty (absentData-✓ k σ i seen j eq)
   absentGo-✓ _ _ _ _ (var _)    _ = ago-bare refl
   absentGo-✓ _ _ _ _ typ        _ = ago-bare refl
@@ -552,6 +578,14 @@ mutual
     pw-sp (posSp-✓ k σ i seen (coe r s A e) (dtyArgs (coe r s A e)) refl eq)
   posW-✓ k σ i seen (hcom r s A x u0 u1 c) eq =
     pw-sp (posSp-✓ k σ i seen (hcom r s A x u0 u1 c) (dtyArgs (hcom r s A x u0 u1 c)) refl eq)
+  posW-✓ k σ i seen (trunc A) eq =
+    pw-sp (posSp-✓ k σ i seen (trunc A) (dtyArgs (trunc A)) refl eq)
+  posW-✓ k σ i seen (tinc a) eq =
+    pw-sp (posSp-✓ k σ i seen (tinc a) (dtyArgs (tinc a)) refl eq)
+  posW-✓ k σ i seen (tsquash x y r) eq =
+    pw-sp (posSp-✓ k σ i seen (tsquash x y r) (dtyArgs (tsquash x y r)) refl eq)
+  posW-✓ k σ i seen (trec A B h f e) eq =
+    pw-sp (posSp-✓ k σ i seen (trec A B h f e) (dtyArgs (trec A B h f e)) refl eq)
 
   posSp-✓ k σ i seen t (just (j , args)) deq eq with i ≡ᵇ j in beq
   ... | true =
@@ -627,6 +661,10 @@ mutual
   posTel-✓ (suc _) _ _ _ (papp _ _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (coe _ _ _ _) _ = pt-end refl
   posTel-✓ (suc _) _ _ _ (hcom _ _ _ _ _ _ _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (trunc _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (tinc _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (tsquash _ _ _) _ = pt-end refl
+  posTel-✓ (suc _) _ _ _ (trec _ _ _ _ _) _ = pt-end refl
 
 posField-sound : ∀ {n} k σ i seen (t : Tm n) → posField k σ i seen t ≡ true → Pos k σ i seen t
 posField-sound = pos-✓
@@ -727,6 +765,10 @@ sposApp-✓ x t eq | (plam _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (papp _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (coe _ _ _ _) , _ = sa-occ (not-✓ eq)
 sposApp-✓ x t eq | (hcom _ _ _ _ _ _ _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (trunc _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (tinc _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (tsquash _ _ _) , _ = sa-occ (not-✓ eq)
+sposApp-✓ x t eq | (trec _ _ _ _ _) , _ = sa-occ (not-✓ eq)
 
 spos-✓ : ∀ {n} (x : Fin n) t → spos x t ≡ true → SPos x t
 spos-✓ x (var _) _ = s-var
@@ -778,6 +820,10 @@ spos-✓ _ (plam _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (papp _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (coe _ _ _ _) eq = s-rest refl (not-✓ eq)
 spos-✓ _ (hcom _ _ _ _ _ _ _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (trunc _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (tinc _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (tsquash _ _ _) eq = s-rest refl (not-✓ eq)
+spos-✓ _ (trec _ _ _ _ _) eq = s-rest refl (not-✓ eq)
 
 strictPos-sound : ∀ {n} (F : Tm (suc n)) → strictPos F ≡ true → SPos zero F
 strictPos-sound F eq = spos-✓ zero F eq
