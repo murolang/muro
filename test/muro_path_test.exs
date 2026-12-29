@@ -2704,8 +2704,13 @@ defmodule Muro.PathTest do
       assert msg =~ "affine"
 
       assert check_src("""
-             def quotTypeGrade : spec Π (A : (0, 1) Type) → Π (R : (0, 1) (A → A → Type)) → Type :=
-               λ (A : (0, 1) Type) → λ (R : (0, 1) (A → A → Type)) → Quot A R
+             def quotTypeGrade : evidence
+               Π (R : (0, [1, 2]) (Nat → Nat → Type)) →
+               Π (q : (1, 0) Quot Nat R) →
+               Quot Nat R :=
+               λ (R : (0, [1, 2]) (Nat → Nat → Type)) →
+               λ (q : (1, 0) Quot Nat R) →
+                 q
 
              def qclsGradeOk : evidence Π (n : (1, 0) Nat) → Quot Nat #{rel} :=
                λ (n : (1, 0) Nat) → qcls n
