@@ -2194,7 +2194,7 @@ forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
 
 forget-kan (kan⊢-base cb) = kan⊨-base cb
 forget-kan (kan⊢-prod kB kC _) = kan⊨-prod (forget-kan kB) (forget-kan kC)
-forget-kan (kan⊢-pi ne rok kB kC _ _) = kan⊨-pi ne rok (forget-kan kB) (forget-kan kC)
+forget-kan (kan⊢-pi ne rok kB kC _ _ _) = kan⊨-pi ne rok (forget-kan kB) (forget-kan kC)
 forget-kan (kan⊢-pathP kB _ Da0 Da1 _) =
   kan⊨-pathP (forget-kan kB) (forget-⇐ Da0) (forget-⇐ Da1)
 forget-kan (kan⊢-trunc kB) = kan⊨-trunc (forget-kan kB)
