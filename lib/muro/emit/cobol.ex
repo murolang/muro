@@ -1873,6 +1873,7 @@ defmodule Muro.Emit.Cobol do
 
     ret_needs_local? = needs_abi_conv?(fun.ret)
     ret_place = if ret_needs_local?, do: "R0", else: "RET"
+    direct_ext = direct_ext_spec(fun, "RET", "R0", schema)
 
     locals =
       for({_n, lay, _i, place, true} <- param_info, do: {place, lay}) ++
@@ -1922,7 +1923,9 @@ defmodule Muro.Emit.Cobol do
       scans: %{},
       dup_scans: dup_scan_keys(fun.body),
       mem_delims: MapSet.new(),
-      mem_ptrs?: false
+      mem_ptrs?: false,
+      direct_ext: direct_ext,
+      need_ret_ptr?: false
     }
 
     st = compile_fun_body(fun, ret_place, st)
@@ -1957,7 +1960,7 @@ defmodule Muro.Emit.Cobol do
       end
 
     {export_lines, st} =
-      if ret_needs_local? do
+      if ret_needs_local? and direct_ext == nil do
         export_abi_lines("R0", "RET", fun.ret, st)
       else
         {[], st}
@@ -2189,8 +2192,58 @@ defmodule Muro.Emit.Cobol do
       arena_cap: arena_cap,
       gc_buf_cap: gc_buf_cap,
       mem_delims: MapSet.new(),
-      mem_ptrs?: false
+      mem_ptrs?: false,
+      need_ret_ptr?: false
     }
+
+    # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` linkage slots before
+    # compiling paragraphs so exported entries not called internally by another
+    # member can write top-level concatenations directly into their return slot.
+    host_info = Map.fetch!(internal_funs, host.name)
+
+    others =
+      Enum.filter(comp, fn g ->
+        g.name != host.name and
+          (Map.get(g, :export, true) or MapSet.member?(outside_called, g.name))
+      end)
+
+    # GnuCOBOL 3.1.2 keeps the linkage items of every ENTRY of a program in one
+    # flat list and clears every item past the current call's argument count.
+    # Linkage items declared for a secondary ENTRY after the host's items would
+    # therefore be null when that ENTRY is called. Every ENTRY instead receives
+    # its arguments in the same leading positional slots `S1..Sk`, one slot per
+    # argument position (the return value is the last argument). Each slot is a
+    # `PIC X` area large enough for every layout that any ENTRY passes at that
+    # position, with one REDEFINES view per distinct layout.
+    slots = packed_linkage_slots([host | others])
+
+    entry_views = Map.new([host | others], fn g -> {g.name, slot_views(slots, g)} end)
+
+    comp_set = MapSet.new(comp, & &1.name)
+
+    internal_called =
+      Enum.reduce(comp, MapSet.new(), fn f, acc ->
+        f.body
+        |> collect_callees(MapSet.new())
+        |> Enum.filter(&(MapSet.member?(comp_set, &1) and &1 != f.name))
+        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+      end)
+
+    direct_ext_of =
+      Map.new(indexed, fn {f, i} ->
+        cls = Map.fetch!(classes, f.name)
+
+        dext =
+          if cls in [:plain, :tco] and not MapSet.member?(internal_called, f.name) and
+               Map.has_key?(entry_views, f.name) do
+            {_ps, ret_name} = Map.fetch!(entry_views, f.name)
+            direct_ext_spec(f, ret_name, "F#{i}-R", schema)
+          else
+            nil
+          end
+
+        {f.name, dext}
+      end)
 
     # Compile each member function into its internal paragraph(s).
     # Keep mutual-TCO SCC members grouped together right before their `S-{id}-X. EXIT.`.
@@ -2198,14 +2251,16 @@ defmodule Muro.Emit.Cobol do
 
     {para_blocks, shared, _} =
       Enum.reduce(indexed, {[], shared, emitted_sccs}, fn {f, i}, {blocks, sh, done_scc} ->
+        dext = Map.get(direct_ext_of, f.name)
+
         case Map.fetch!(classes, f.name) do
           :plain ->
-            {para, sh} = compile_packed_plain(f, i, internal_funs, known, schema, sh)
+            {para, sh} = compile_packed_plain(f, i, dext, internal_funs, known, schema, sh)
             {[para | blocks], sh, done_scc}
 
           :tco ->
             tinfo = Map.fetch!(arena.tco_info, f.name)
-            {para, sh} = compile_packed_tco(f, i, tinfo, internal_funs, known, schema, sh)
+            {para, sh} = compile_packed_tco(f, i, dext, tinfo, internal_funs, known, schema, sh)
             {[para | blocks], sh, done_scc}
 
           {:mutual_tco, scc_id, members} ->
@@ -2231,38 +2286,36 @@ defmodule Muro.Emit.Cobol do
         end
       end)
 
-    # Build host entry (`MURO-ENTRY.`) and secondary `ENTRY` blocks for other exported members.
-    host_info = Map.fetch!(internal_funs, host.name)
-
-    others =
-      Enum.filter(comp, fn g ->
-        g.name != host.name and
-          (Map.get(g, :export, true) or MapSet.member?(outside_called, g.name))
-      end)
-
-    # GnuCOBOL 3.1.2 keeps the linkage items of every ENTRY of a program in one
-    # flat list and clears every item past the current call's argument count.
-    # Linkage items declared for a secondary ENTRY after the host's items would
-    # therefore be null when that ENTRY is called. Every ENTRY instead receives
-    # its arguments in the same leading positional slots `S1..Sk`, one slot per
-    # argument position (the return value is the last argument). Each slot is a
-    # `PIC X` area large enough for every layout that any ENTRY passes at that
-    # position, with one REDEFINES view per distinct layout.
-    slots = packed_linkage_slots([host | others])
-
-    {host_ps, host_ret} = slot_views(slots, host)
+    {host_ps, host_ret} = Map.fetch!(entry_views, host.name)
 
     {host_entry_lines, shared} =
-      build_entry_block(host, host_info, host_ps, host_ret, shared, schema)
+      build_entry_block(
+        host,
+        host_info,
+        host_ps,
+        host_ret,
+        Map.get(direct_ext_of, host.name) != nil,
+        shared,
+        schema
+      )
 
     {sec_entries, shared} =
       Enum.reduce(others, {[], shared}, fn g, {eblocks, sh} ->
         g_info = Map.fetch!(internal_funs, g.name)
         eid = Map.fetch!(entry_map, g.name)
-        {g_ps, g_ret} = slot_views(slots, g)
+        {g_ps, g_ret} = Map.fetch!(entry_views, g.name)
         g_arity = length(g.params) + 1
 
-        {body_ls, sh} = build_entry_block(g, g_info, g_ps, g_ret, sh, schema)
+        {body_ls, sh} =
+          build_entry_block(
+            g,
+            g_info,
+            g_ps,
+            g_ret,
+            Map.get(direct_ext_of, g.name) != nil,
+            sh,
+            schema
+          )
 
         eblock =
           "ENTRY \"#{eid}\" USING BY REFERENCE #{Enum.join(slot_names(g_arity), " ")}.\n" <>
@@ -2433,7 +2486,7 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp build_entry_block(fun, info, param_exts, ret_name, sh, schema) do
+  defp build_entry_block(fun, info, param_exts, ret_name, direct_ext?, sh, schema) do
     {arena_init, sh} =
       if sh.need_arena do
         {k1, sh} = intern_const_shared(sh, :u32, 1)
@@ -2465,11 +2518,18 @@ defmodule Muro.Emit.Cobol do
       end
 
     perf = ["PERFORM #{info.perform}"]
-    {export_ls, sh} = export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
+
+    {export_ls, sh} =
+      if direct_ext? do
+        {[], sh}
+      else
+        export_abi_shared(export_src, ret_name, fun.ret, sh, schema)
+      end
+
     {arena_init ++ import_ls ++ ret_setup ++ perf ++ export_ls ++ ["GOBACK."], sh}
   end
 
-  defp compile_packed_plain(fun, idx, internal_funs, known, schema, sh) do
+  defp compile_packed_plain(fun, idx, direct_ext, internal_funs, known, schema, sh) do
     info = Map.fetch!(internal_funs, fun.name)
 
     st =
@@ -2482,6 +2542,7 @@ defmodule Muro.Emit.Cobol do
         false,
         nil,
         nil,
+        direct_ext,
         internal_funs,
         known,
         schema,
@@ -2505,7 +2566,7 @@ defmodule Muro.Emit.Cobol do
     {para, extract_shared(st)}
   end
 
-  defp compile_packed_tco(fun, idx, tco_info, internal_funs, known, schema, sh) do
+  defp compile_packed_tco(fun, idx, direct_ext, tco_info, internal_funs, known, schema, sh) do
     need_gc = sh.need_arena and tco_info.need_gc
     mark = if need_gc, do: "F#{idx}-M", else: nil
     hi_var = if need_gc, do: "F#{idx}-HI", else: nil
@@ -2520,6 +2581,7 @@ defmodule Muro.Emit.Cobol do
         need_gc,
         mark,
         hi_var,
+        direct_ext,
         internal_funs,
         known,
         schema,
@@ -2590,6 +2652,7 @@ defmodule Muro.Emit.Cobol do
             need_gc,
             mark,
             hi_var,
+            nil,
             internal_funs,
             known,
             schema,
@@ -2632,6 +2695,7 @@ defmodule Muro.Emit.Cobol do
          need_gc,
          mark,
          hi_var,
+         direct_ext,
          internal_funs,
          known,
          schema,
@@ -2673,9 +2737,45 @@ defmodule Muro.Emit.Cobol do
       scans: %{},
       dup_scans: dup_scan_keys(fun.body),
       mem_delims: Map.get(sh, :mem_delims, MapSet.new()),
-      mem_ptrs?: Map.get(sh, :mem_ptrs?, false)
+      mem_ptrs?: Map.get(sh, :mem_ptrs?, false),
+      direct_ext: direct_ext,
+      need_ret_ptr?: Map.get(sh, :need_ret_ptr?, false)
     }
   end
+
+  defp direct_ext_spec(fun, ext_ret, view_dest, schema) do
+    if fun.ret in [:slice, :string] and not Map.get(fun, :ws_trim, false) and
+         has_tail_cat?(fun.body) do
+      has_slice_params? =
+        Enum.any?(fun.params, &has_view_lay?(Muro.IR.param_lay(&1), schema))
+
+      %{
+        ext: ext_ret,
+        view_dest: view_dest,
+        kind: fun.ret,
+        has_slice_params?: has_slice_params?
+      }
+    else
+      nil
+    end
+  end
+
+  defp has_tail_cat?({:bcat, _, _} = tm), do: length(flatten_cat(tm, :slice)) >= 2
+  defp has_tail_cat?({:scat, _, _} = tm), do: length(flatten_cat(tm, :string)) >= 2
+  defp has_tail_cat?({:let, _, _, _, _, body}), do: has_tail_cat?(body)
+  defp has_tail_cat?({:letp, _, _, _, body}), do: has_tail_cat?(body)
+
+  defp has_tail_cat?({:match, {:wrd, _, :none, []}, arms}) do
+    case Enum.find(arms, fn {:arm, n, _, _} -> n == "wnone" end) do
+      {:arm, _, _, body} -> has_tail_cat?(body)
+      nil -> false
+    end
+  end
+
+  defp has_tail_cat?({:match, _, arms}),
+    do: Enum.any?(arms, fn {:arm, _, _, body} -> has_tail_cat?(body) end)
+
+  defp has_tail_cat?(_), do: false
 
   defp compile_fun_body(fun, dest, st) do
     if Map.get(fun, :ws_trim, false) and Map.get(st, :views?, false) do
@@ -2707,7 +2807,8 @@ defmodule Muro.Emit.Cobol do
       arena_cap: st.arena_cap,
       gc_buf_cap: st.gc_buf_cap,
       mem_delims: Map.get(st, :mem_delims, MapSet.new()),
-      mem_ptrs?: Map.get(st, :mem_ptrs?, false)
+      mem_ptrs?: Map.get(st, :mem_ptrs?, false),
+      need_ret_ptr?: Map.get(st, :need_ret_ptr?, false)
     }
   end
 
@@ -2853,6 +2954,9 @@ defmodule Muro.Emit.Cobol do
       "   03 MK-N USAGE BINARY-CHAR UNSIGNED.",
       "   03 MK-X REDEFINES MK-N PIC X.",
       "01 MK-U USAGE BINARY-DOUBLE UNSIGNED.",
+      "01 MK-U-R REDEFINES MK-U.",
+      "   03 MK-U-LO USAGE BINARY-LONG UNSIGNED.",
+      "   03 MK-U-HI USAGE BINARY-LONG UNSIGNED.",
       "01 MK-V USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-T USAGE BINARY-DOUBLE UNSIGNED.",
       "01 MK-S USAGE BINARY-DOUBLE SIGNED.",
@@ -2913,6 +3017,16 @@ defmodule Muro.Emit.Cobol do
         []
       end
 
+    ret_ptr =
+      if Map.get(st, :need_ret_ptr?, false) do
+        [
+          "01 MK-RET-P USAGE POINTER.",
+          "01 MK-RET-PR REDEFINES MK-RET-P PIC X(8)."
+        ]
+      else
+        []
+      end
+
     delims =
       st
       |> Map.get(:mem_delims, MapSet.new())
@@ -2921,7 +3035,7 @@ defmodule Muro.Emit.Cobol do
         "01 MK-D-#{n} USAGE BINARY-LONG UNSIGNED VALUE #{n}."
       end)
 
-    ptrs ++ delims
+    ptrs ++ ret_ptr ++ delims
   end
 
   defp based_view_items(false, _cap), do: []
@@ -3899,10 +4013,65 @@ defmodule Muro.Emit.Cobol do
     # compiles its argument into the same parameter slot.
     st = forget_scans_for(st, dest, tm)
 
+    case Map.get(st, :direct_ext) do
+      %{view_dest: ^dest} = dext ->
+        comp_direct_ext!(tm, dest, dext, st)
+
+      _ ->
+        comp_inner!(tm, dest, st)
+    end
+  end
+
+  defp comp_inner!(tm, dest, st) do
     case comp(tm, dest, st) do
       {:ok, st} -> st
       {:error, msg} -> boom(msg)
     end
+  end
+
+  defp comp_direct_ext!({:let, _, _, _, _, _} = tm, dest, _dext, st),
+    do: comp_inner!(tm, dest, st)
+
+  defp comp_direct_ext!({:letp, _, _, _, _} = tm, dest, _dext, st),
+    do: comp_inner!(tm, dest, st)
+
+  defp comp_direct_ext!({:match, _, _} = tm, dest, _dext, st),
+    do: comp_inner!(tm, dest, st)
+
+  defp comp_direct_ext!(:abort, dest, _dext, st),
+    do: comp_inner!(:abort, dest, st)
+
+  defp comp_direct_ext!(
+         {:call, name, _} = tm,
+         dest,
+         _dext,
+         %{tail: true, tco_mode: :self, fun: name} = st
+       ) do
+    comp_inner!(tm, dest, st)
+  end
+
+  defp comp_direct_ext!({:bcat, _, _} = tm, dest, %{kind: :slice} = dext, st) do
+    bin_cat_direct(tm, dest, dext, st)
+  end
+
+  defp comp_direct_ext!({:scat, _, _} = tm, dest, %{kind: :string} = dext, st) do
+    bin_cat_direct(tm, dest, dext, st)
+  end
+
+  defp comp_direct_ext!({:byt, bin}, _dest, %{ext: ext, kind: :slice}, st) when is_binary(bin) do
+    if byte_size(bin) > @cap, do: boom("cobol: slice literal exceeds #{@cap}")
+    emit_blob_ext(ext, bin, nil, st)
+  end
+
+  defp comp_direct_ext!({:str, bin}, _dest, %{ext: ext, kind: :string}, st) when is_binary(bin) do
+    if byte_size(bin) > @cap, do: boom("cobol: slice literal exceeds #{@cap}")
+    emit_blob_ext(ext, bin, Muro.Print.scalar_count(bin), st)
+  end
+
+  defp comp_direct_ext!(tm, dest, %{ext: ext, kind: kind} = dext, st) do
+    st = comp_inner!(tm, dest, %{st | direct_ext: nil})
+    {exp_ls, st} = export_abi_lines(dest, ext, kind, st)
+    emit(%{st | direct_ext: dext}, exp_ls)
   end
 
   defp forget_scans_for(st, dest, tm) do
@@ -3946,7 +4115,7 @@ defmodule Muro.Emit.Cobol do
     {tmp, %{st | tail: tail}}
   end
 
-  defp comp({:let, _name, :erased, _g, _val, body}, dest, st), do: comp(body, dest, st)
+  defp comp({:let, _name, :erased, _g, _val, body}, dest, st), do: {:ok, comp!(body, dest, st)}
 
   defp comp({:let, name, lay, _g, {:var, src_name}, body}, dest, st) do
     src = Map.get(st.env, src_name) || boom("cobol: unsupported in #{st.fun}")
@@ -3987,7 +4156,7 @@ defmodule Muro.Emit.Cobol do
 
   defp comp({:match, {:wrd, _k, :none, []}, arms}, dest, st) do
     none = arm!(arms, "wnone")
-    comp(arm_body(none), dest, st)
+    {:ok, comp!(arm_body(none), dest, st)}
   end
 
   # Fused match on sliceGet (avoids Opt U8 temp allocation and tag write/test).
@@ -4436,22 +4605,18 @@ defmodule Muro.Emit.Cobol do
         {:val, src, target, lay} -> move_lines(src, target, lay, st)
       end)
 
-    # A plain paragraph writes its return slot and leaves its arguments.
-    # A tail-recursive paragraph overwrites its parameter slots before it exits.
-    # A by-pointer argument is the caller's own storage.
+    # Every PERFORM can overwrite its own parameter slots, its return slot,
+    # and transitively any other callee's slots. Keeping scan offsets in
+    # caller-owned temps lets cached scans survive across PERFORMs safely.
     st =
-      cond do
-        Enum.any?(info.param_slots, & &1.by_ptr) ->
-          %{st | scans: %{}}
-
-        info.class == :plain ->
-          st |> forget_scans(info.ret_slot) |> forget_scans(dest)
-
-        true ->
-          st
-          |> forget_scans(info.ret_slot)
-          |> forget_scans(dest)
-          |> forget_param_scans(info.param_slots)
+      if Enum.any?(info.param_slots, & &1.by_ptr) do
+        %{st | scans: %{}}
+      else
+        st
+        |> forget_scans(info.ret_slot)
+        |> forget_scans(dest)
+        |> forget_param_scans(info.param_slots)
+        |> forget_callee_scans()
       end
 
     if info.ret_by_ptr do
@@ -4498,8 +4663,9 @@ defmodule Muro.Emit.Cobol do
         end)
 
       arg_places = Enum.reverse(arg_places)
-      # The callee receives a copy of each slice. Only the return slot changes.
-      st = forget_scans(st, dest)
+      # The callee receives a copy of each slice. Only the return slot and
+      # any callee slots reachable through an ENTRY can change.
+      st = st |> forget_scans(dest) |> forget_callee_scans()
 
       if needs_abi_conv?(fun.ret) do
         {ext_ret, st} = alloc_ext(fun.ret, st)
@@ -5055,7 +5221,20 @@ defmodule Muro.Emit.Cobol do
     emit(st, lines)
   end
 
-  # Literal multiplier fast paths (inline addition chain in 32-bit MK-I, zero GMP).
+  # Literal multiplier fast paths (inline shift-add chains, zero GMP).
+  defp comp_word(k, :mul, [{:wrd, k, {:lit, k, a}, []}, {:wrd, k, {:lit, k, b}, []}], dest, st)
+       when k in [:u8, :u32, :u64] and is_integer(a) and is_integer(b) do
+    mod =
+      case k do
+        :u8 -> 256
+        :u32 -> @u32max + 1
+        :u64 -> @u64
+      end
+
+    {ls, st} = move_const(st, word_lay(k), rem(a * b, mod), dest)
+    emit(st, ls)
+  end
+
   defp comp_word(:u64, :mul, [a, {:wrd, :u64, {:lit, :u64, n}, []}], dest, st)
        when n >= 0 and n <= 16_777_216 do
     comp_u64_mul_lit(a, n, dest, st)
@@ -5064,6 +5243,26 @@ defmodule Muro.Emit.Cobol do
   defp comp_word(:u64, :mul, [{:wrd, :u64, {:lit, :u64, n}, []}, b], dest, st)
        when n >= 0 and n <= 16_777_216 do
     comp_u64_mul_lit(b, n, dest, st)
+  end
+
+  defp comp_word(:u32, :mul, [a, {:wrd, :u32, {:lit, :u32, n}, []}], dest, st)
+       when is_integer(n) and n >= 0 and n <= @u32max do
+    comp_small_mul_lit(:u32, a, n, dest, st)
+  end
+
+  defp comp_word(:u32, :mul, [{:wrd, :u32, {:lit, :u32, n}, []}, b], dest, st)
+       when is_integer(n) and n >= 0 and n <= @u32max do
+    comp_small_mul_lit(:u32, b, n, dest, st)
+  end
+
+  defp comp_word(:u8, :mul, [a, {:wrd, :u8, {:lit, :u8, n}, []}], dest, st)
+       when is_integer(n) and n >= 0 and n <= 255 do
+    comp_small_mul_lit(:u8, a, n, dest, st)
+  end
+
+  defp comp_word(:u8, :mul, [{:wrd, :u8, {:lit, :u8, n}, []}, b], dest, st)
+       when is_integer(n) and n >= 0 and n <= 255 do
+    comp_small_mul_lit(:u8, b, n, dest, st)
   end
 
   defp comp_word(k, op, [a, b], dest, st) when op in [:add, :sub, :mul] do
@@ -5170,7 +5369,56 @@ defmodule Muro.Emit.Cobol do
   defp maybe_move(src, dst) when src == dst, do: []
   defp maybe_move(src, dst), do: ["MOVE #{src} TO #{dst}"]
 
-  defp comp_u64_mul_lit(_a, 0, dest, st), do: emit(st, ["MOVE ZERO TO #{dest}"])
+  # Endianness-independent 64-bit to 32-bit extraction when 0 <= src <= 2^32 - 1:
+  # the unused 32-bit half is zero on both little-endian and big-endian hosts, so
+  # MK-U-LO + MK-U-HI equals src without calling cob_move.
+  defp u64_to_u32_lines(src, dst) do
+    maybe_move(src, "MK-U") ++
+      [
+        "MOVE MK-U-LO TO #{dst}",
+        "ADD MK-U-HI TO #{dst}"
+      ]
+  end
+
+  defp comp_small_mul_lit(k, a, 0, dest, st) do
+    st =
+      if pure_no_trap?(a) do
+        st
+      else
+        {_ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+        st
+      end
+
+    emit(st, ["MOVE ZERO TO #{dest}"])
+  end
+
+  defp comp_small_mul_lit(_k, a, 1, dest, st), do: comp!(a, dest, st)
+
+  defp comp_small_mul_lit(k, a, n, dest, st) do
+    # Modulo 2^32 (U32) and 2^8 (U8) wrapping matches native cob_add_u32/u8
+    # across the full domain with no overflow guard or GMP fallback.
+    {reg, save_reg} = if k == :u8, do: {"MK-Q", "MK-W"}, else: {"MK-I", "MK-J"}
+    {ta, st} = eval_ro(a, word_lay(k), %{st | tail: false})
+
+    lines =
+      ["MOVE #{ta} TO #{reg}"] ++
+        mul_chain(reg, save_reg, n) ++
+        ["MOVE #{reg} TO #{dest}"]
+
+    emit(st, lines)
+  end
+
+  defp comp_u64_mul_lit(a, 0, dest, st) do
+    st =
+      if pure_no_trap?(a) do
+        st
+      else
+        {_ta, st} = eval_ro(a, :u64, %{st | tail: false})
+        st
+      end
+
+    emit(st, ["MOVE ZERO TO #{dest}"])
+  end
 
   defp comp_u64_mul_lit(a, 1, dest, st), do: comp!(a, dest, st)
 
@@ -5178,7 +5426,7 @@ defmodule Muro.Emit.Cobol do
     {ta, st} = eval_ro(a, :u64, %{st | tail: false})
     {kn, st} = intern_const(st, :u64, n)
     lim = div(@i32max, n)
-    chain = mul_chain_u32(n)
+    chain = mul_chain("MK-I", "MK-J", n)
 
     lines =
       [
@@ -5188,9 +5436,9 @@ defmodule Muro.Emit.Cobol do
         "IF #{ta} = 1",
         "MOVE #{kn} TO #{dest}",
         "ELSE",
-        "IF #{ta} <= #{lim}",
-        "MOVE #{ta} TO MK-I"
+        "IF #{ta} <= #{lim}"
       ] ++
+        u64_to_u32_lines(ta, "MK-I") ++
         chain ++
         [
           "MOVE ZERO TO #{dest}",
@@ -5206,16 +5454,20 @@ defmodule Muro.Emit.Cobol do
     emit(st, lines)
   end
 
-  defp mul_chain_u32(n) when n > 1 do
+  defp mul_chain(reg, save_reg, n) when is_integer(n) and n > 1 do
     [_msb | rest_bits] = Integer.digits(n, 2)
 
     steps =
       Enum.flat_map(rest_bits, fn
-        0 -> ["ADD MK-I TO MK-I"]
-        1 -> ["ADD MK-I TO MK-I", "ADD MK-J TO MK-I"]
+        0 -> ["ADD #{reg} TO #{reg}"]
+        1 -> ["ADD #{reg} TO #{reg}", "ADD #{save_reg} TO #{reg}"]
       end)
 
-    ["MOVE MK-I TO MK-J" | steps]
+    if 1 in rest_bits do
+      ["MOVE #{reg} TO #{save_reg}" | steps]
+    else
+      steps
+    end
   end
 
   defp checked_div_rem_lit(_op, _k, _a, 0, dest, st) do
@@ -5296,12 +5548,13 @@ defmodule Muro.Emit.Cobol do
 
   defp arith_lines(:add, :u64, a, b, dest) do
     [
-      "IF #{b} < 2147483648",
-      "MOVE #{b} TO MK-I"
+      "IF #{b} < 2147483648"
     ] ++
+      maybe_move(b, "MK-U") ++
       maybe_move(a, dest) ++
       [
-        "ADD MK-I TO #{dest}",
+        "ADD MK-U-LO TO #{dest}",
+        "ADD MK-U-HI TO #{dest}",
         "ELSE"
       ] ++
       maybe_move(a, dest) ++
@@ -5344,12 +5597,13 @@ defmodule Muro.Emit.Cobol do
     prep ++
       [
         "IF #{a} >= #{b_op}",
-        "IF #{b_op} < 2147483648",
-        "MOVE #{b_op} TO MK-I"
+        "IF #{b_op} < 2147483648"
       ] ++
+      maybe_move(b_op, "MK-U") ++
       maybe_move(a, dest) ++
       [
-        "SUBTRACT MK-I FROM #{dest}",
+        "SUBTRACT MK-U-LO FROM #{dest}",
+        "SUBTRACT MK-U-HI FROM #{dest}",
         "ELSE"
       ] ++
       maybe_move(a, dest) ++
@@ -5386,23 +5640,27 @@ defmodule Muro.Emit.Cobol do
       "IF #{b} = 1",
       "MOVE #{a} TO #{dest}",
       "ELSE",
-      "IF #{a} <= 64 AND #{b} < 33554432",
-      "MOVE #{a} TO MK-J",
-      "MOVE #{b} TO MK-I",
-      "MOVE ZERO TO #{dest}",
-      "PERFORM MK-J TIMES",
-      "ADD MK-I TO #{dest}",
-      "END-PERFORM",
-      "ELSE",
-      "IF #{b} <= 64 AND #{a} < 33554432",
-      "MOVE #{b} TO MK-J",
-      "MOVE #{a} TO MK-I",
-      "MOVE ZERO TO #{dest}",
-      "PERFORM MK-J TIMES",
-      "ADD MK-I TO #{dest}",
-      "END-PERFORM",
-      "ELSE"
+      "IF #{a} <= 64 AND #{b} < 33554432"
     ] ++
+      u64_to_u32_lines(a, "MK-J") ++
+      u64_to_u32_lines(b, "MK-I") ++
+      [
+        "MOVE ZERO TO #{dest}",
+        "PERFORM MK-J TIMES",
+        "ADD MK-I TO #{dest}",
+        "END-PERFORM",
+        "ELSE",
+        "IF #{b} <= 64 AND #{a} < 33554432"
+      ] ++
+      u64_to_u32_lines(b, "MK-J") ++
+      u64_to_u32_lines(a, "MK-I") ++
+      [
+        "MOVE ZERO TO #{dest}",
+        "PERFORM MK-J TIMES",
+        "ADD MK-I TO #{dest}",
+        "END-PERFORM",
+        "ELSE"
+      ] ++
       maybe_move(a, dest) ++
       [
         "MULTIPLY #{b} BY #{dest}",
@@ -5888,6 +6146,25 @@ defmodule Muro.Emit.Cobol do
     emit(st, l_lines ++ c_lines ++ copy)
   end
 
+  defp emit_blob_ext(ext, <<>>, cps, st) do
+    lines =
+      ["MOVE ZERO TO #{piece(ext, "L")}"] ++
+        if(cps == nil, do: [], else: ["MOVE ZERO TO #{piece(ext, "C")}"])
+
+    emit(st, lines)
+  end
+
+  defp emit_blob_ext(ext, bin, cps, st) do
+    len = byte_size(bin)
+    {lit, st} = intern_lit(st, bin)
+    {l_lines, st} = move_const(st, :u32, len, piece(ext, "L"))
+
+    {c_lines, st} =
+      if cps == nil, do: {[], st}, else: move_const(st, :u32, cps, piece(ext, "C"))
+
+    emit(st, l_lines ++ c_lines ++ ["MOVE #{lit} TO #{piece(ext, "B")}(1:#{len})"])
+  end
+
   defp flatten_cat({:bcat, a, b}, :slice), do: flatten_cat(a, :slice) ++ flatten_cat(b, :slice)
   defp flatten_cat({:scat, a, b}, :string), do: flatten_cat(a, :string) ++ flatten_cat(b, :string)
   defp flatten_cat({:byt, ""}, :slice), do: []
@@ -5909,25 +6186,188 @@ defmodule Muro.Emit.Cobol do
     end
   end
 
-  defp bin_cat_parts(parts, dest, %{views?: true} = st, kind) do
-    {places, st} =
+  defp eval_cat_items(parts, kind, st) do
+    {rev, st} =
       Enum.reduce(parts, {[], %{st | tail: false}}, fn part, {acc, st} ->
-        {p, st} = eval_ro(part, kind, st)
-        {[p | acc], st}
+        case extract_lit(part, kind) do
+          bin when is_binary(bin) ->
+            len = byte_size(bin)
+            if len > @cap, do: boom("cobol: slice literal exceeds #{@cap}")
+
+            if len == 0 do
+              {acc, st}
+            else
+              {lit, st} = intern_lit(st, bin)
+              cps = if kind == :string, do: Muro.Print.scalar_count(bin), else: 0
+              {[{:lit, lit, len, cps} | acc], st}
+            end
+
+          nil ->
+            {p, st} = eval_ro(part, kind, st)
+            {[{:dyn, p} | acc], st}
+        end
       end)
 
-    places = Enum.reverse(places)
+    {Enum.reverse(rev), st}
+  end
 
-    case places do
-      [ta, tb] ->
-        bin_cat_two_views(ta, tb, dest, st, kind)
+  defp cat_stats(items) do
+    const_len =
+      Enum.reduce(items, 0, fn
+        {:lit, _, len, _}, acc -> acc + len
+        {:dyn, _}, acc -> acc
+      end)
 
-      many ->
-        [first | rest] = many
+    const_cps =
+      Enum.reduce(items, 0, fn
+        {:lit, _, _, cps}, acc -> acc + cps
+        {:dyn, _}, acc -> acc
+      end)
+
+    dyn_places = for {:dyn, p} <- items, do: p
+    {const_len, const_cps, dyn_places}
+  end
+
+  defp arena_copy_items(items) do
+    Enum.flat_map(items, fn
+      {:lit, lit, len, _cps} ->
+        [
+          "MOVE #{lit} TO MK-ARENA(MK-ARENA-POS:#{len})",
+          "ADD #{len} TO MK-ARENA-POS"
+        ]
+
+      {:dyn, p} ->
+        pl = piece(p, "L")
+
+        [
+          "IF #{pl} > 0",
+          "SET ADDRESS OF MK-VA TO #{piece(p, "P")}",
+          "MOVE MK-VA(#{piece(p, "O")}:#{pl}) TO MK-ARENA(MK-ARENA-POS:#{pl})",
+          "ADD #{pl} TO MK-ARENA-POS",
+          "END-IF"
+        ]
+    end)
+  end
+
+  defp copy_items_to_buf(items, dst_buf, src_kind, st) do
+    total = length(items)
+
+    {rev_lines, _mode, st} =
+      items
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], {:const, 1}, st}, fn {item, idx}, {acc, mode, st} ->
+        last? = idx == total
+
+        case {item, mode} do
+          {{:lit, lit, len, _cps}, {:const, pos}} ->
+            line = "MOVE #{lit} TO #{dst_buf}(#{pos}:#{len})"
+            {[line | acc], {:const, pos + len}, st}
+
+          {{:dyn, _p}, {:const, pos}} when pos > @cap ->
+            # Leading literals already filled @cap; MK-I <= @cap guarantees this slice is empty.
+            {acc, {:const, pos}, st}
+
+          {{:dyn, p}, {:const, pos}} when last? ->
+            {copy, st} = copy_dyn_to_buf(p, dst_buf, pos, src_kind, false, st)
+            {Enum.reverse(copy) ++ acc, :done, st}
+
+          {{:dyn, p}, {:const, pos}} ->
+            {init_j, st} = move_const(st, :u32, pos, "MK-J")
+            {copy, st} = copy_dyn_to_buf(p, dst_buf, "MK-J", src_kind, true, st)
+            {Enum.reverse(init_j ++ copy) ++ acc, :var, st}
+
+          {{:lit, lit, len, _cps}, :var} ->
+            ls =
+              ["MOVE #{lit} TO #{dst_buf}(MK-J:#{len})"] ++
+                if(last?, do: [], else: ["ADD #{len} TO MK-J"])
+
+            {Enum.reverse(ls) ++ acc, :var, st}
+
+          {{:dyn, p}, :var} ->
+            {copy, st} = copy_dyn_to_buf(p, dst_buf, "MK-J", src_kind, not last?, st)
+            {Enum.reverse(copy) ++ acc, :var, st}
+        end
+      end)
+
+    {Enum.reverse(rev_lines), st}
+  end
+
+  defp copy_dyn_to_buf(p, dst_buf, off, :view, bump_j?, st) do
+    pl = piece(p, "L")
+
+    ls =
+      [
+        "IF #{pl} > 0",
+        "SET ADDRESS OF MK-VA TO #{piece(p, "P")}",
+        "MOVE MK-VA(#{piece(p, "O")}:#{pl}) TO #{dst_buf}(#{off}:#{pl})"
+      ] ++
+        if(bump_j?, do: ["ADD #{pl} TO MK-J"], else: []) ++
+        ["END-IF"]
+
+    {ls, %{st | need_views: true}}
+  end
+
+  defp copy_dyn_to_buf(p, dst_buf, off, :buf, bump_j?, st) do
+    pl = piece(p, "L")
+    pb = piece(p, "B")
+
+    ls =
+      [
+        "IF #{pl} > 0",
+        "MOVE #{pb}(1:#{pl}) TO #{dst_buf}(#{off}:#{pl})"
+      ] ++
+        if(bump_j?, do: ["ADD #{pl} TO MK-J"], else: []) ++
+        ["END-IF"]
+
+    {ls, st}
+  end
+
+  defp bin_cat_direct(tm, dest, %{ext: ext, kind: kind} = dext, st) do
+    parts = flatten_cat(tm, kind)
+
+    case parts do
+      [] ->
+        emit_blob_ext(ext, "", if(kind == :string, do: 0, else: nil), st)
+
+      [single] ->
+        comp!(single, dest, st)
+
+      _ ->
+        bin_cat_direct_parts(parts, dext, st)
+    end
+  end
+
+  defp bin_cat_direct_parts(
+         parts,
+         %{ext: ext, kind: kind, has_slice_params?: has_slice_params?} = dext,
+         st
+       ) do
+    {items, st} = eval_cat_items(parts, kind, %{st | direct_ext: nil, tail: false})
+    st = %{st | direct_ext: dext}
+    {const_len, const_cps, dyn_places} = cat_stats(items)
+    eb = piece(ext, "B")
+    el = piece(ext, "L")
+
+    cond do
+      const_len > @cap ->
+        emit(st, ["PERFORM MURO-TRAP"])
+
+      dyn_places == [] ->
+        {copy_lines, st} = copy_items_to_buf(items, eb, :view, st)
+        {l_lines, st} = move_const(st, :u32, const_len, el)
+
+        {c_lines, st} =
+          if kind == :string, do: move_const(st, :u32, const_cps, piece(ext, "C")), else: {[], st}
+
+        emit(st, copy_lines ++ l_lines ++ c_lines)
+
+      true ->
+        [first | rest] = dyn_places
 
         sum_lines =
           ["MOVE #{piece(first, "L")} TO MK-I"] ++
             Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
+            if(const_len > 0, do: ["ADD #{const_len} TO MK-I"], else: []) ++
             [
               "IF MK-I > #{@cap}",
               "PERFORM MURO-TRAP",
@@ -5937,7 +6377,126 @@ defmodule Muro.Emit.Cobol do
         c_sum_lines =
           if kind == :string do
             ["MOVE #{piece(first, "C")} TO MK-U"] ++
-              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U")
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U") ++
+              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-U"], else: [])
+          else
+            []
+          end
+
+        c_zero_lines = if kind == :string, do: ["MOVE ZERO TO #{piece(ext, "C")}"], else: []
+        c_store_lines = if kind == :string, do: ["MOVE MK-U TO #{piece(ext, "C")}"], else: []
+
+        {direct_ls, st} = copy_items_to_buf(items, eb, :view, st)
+
+        {body_ls, st} =
+          if has_slice_params? do
+            [first_cond | rest_conds] =
+              Enum.map(dyn_places, fn p ->
+                "(#{piece(p, "L")} > 0 AND #{piece(p, "PR")} = MK-RET-PR)"
+              end)
+
+            alias_if = ["IF " <> first_cond] ++ Enum.map(rest_conds, &("    OR " <> &1))
+
+            fallback_ls =
+              [
+                "MOVE MK-ARENA-POS TO MK-J",
+                "ADD MK-I TO MK-J",
+                "IF MK-J > #{st.arena_cap}",
+                "PERFORM MURO-TRAP",
+                "END-IF",
+                "MOVE MK-ARENA-POS TO MK-E"
+              ] ++
+                arena_copy_items(items) ++
+                ["MOVE MK-ARENA(MK-E:MK-I) TO #{eb}(1:MK-I)"]
+
+            ls =
+              c_sum_lines ++
+                ["SET MK-RET-P TO ADDRESS OF #{eb}"] ++
+                alias_if ++
+                fallback_ls ++
+                ["ELSE"] ++
+                direct_ls ++
+                ["END-IF", "MOVE MK-I TO #{el}"] ++
+                c_store_lines
+
+            {ls, %{st | need_ret_ptr?: true, need_views: true, need_arena: true}}
+          else
+            ls = c_sum_lines ++ direct_ls ++ ["MOVE MK-I TO #{el}"] ++ c_store_lines
+            {ls, st}
+          end
+
+        wrapped =
+          if const_len > 0 do
+            body_ls
+          else
+            ["IF MK-I = 0", "MOVE ZERO TO #{el}"] ++
+              c_zero_lines ++ ["ELSE"] ++ body_ls ++ ["END-IF"]
+          end
+
+        emit(st, sum_lines ++ wrapped)
+    end
+  end
+
+  defp bin_cat_parts(parts, dest, %{views?: true} = st, kind) do
+    {items, st} = eval_cat_items(parts, kind, st)
+    {const_len, const_cps, dyn_places} = cat_stats(items)
+
+    cond do
+      const_len > @cap ->
+        emit(%{st | need_views: true, need_arena: true}, ["PERFORM MURO-TRAP"])
+
+      match?([{:dyn, _}, {:dyn, _}], items) ->
+        [{:dyn, ta}, {:dyn, tb}] = items
+        bin_cat_two_views(ta, tb, dest, st, kind)
+
+      match?([{:lit, _, _, _}, {:dyn, _}], items) or match?([{:dyn, _}, {:lit, _, _, _}], items) ->
+        bin_cat_lit_and_view(items, dest, st, kind)
+
+      dyn_places == [] ->
+        {l_lines, st} = move_const(st, :u32, const_len, piece(dest, "L"))
+
+        {c_lines, st} =
+          if kind == :string,
+            do: move_const(st, :u32, const_cps, piece(dest, "C")),
+            else: {[], st}
+
+        lines =
+          [
+            "MOVE MK-ARENA-POS TO MK-J",
+            "ADD #{const_len} TO MK-J",
+            "IF MK-J > #{st.arena_cap}",
+            "PERFORM MURO-TRAP",
+            "END-IF",
+            "MOVE MK-ARENA-POS TO MK-E"
+          ] ++
+            arena_copy_items(items) ++
+            [
+              "SET #{piece(dest, "P")} TO MK-ARENA-P",
+              "MOVE MK-E TO #{piece(dest, "O")}"
+            ] ++
+            l_lines ++
+            c_lines
+
+        emit(%{st | need_views: true, need_arena: true}, lines)
+
+      true ->
+        [first | rest] = dyn_places
+
+        sum_lines =
+          ["MOVE #{piece(first, "L")} TO MK-I"] ++
+            Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
+            if(const_len > 0, do: ["ADD #{const_len} TO MK-I"], else: []) ++
+            [
+              "IF MK-I > #{@cap}",
+              "PERFORM MURO-TRAP",
+              "END-IF"
+            ]
+
+        c_sum_lines =
+          if kind == :string do
+            ["MOVE #{piece(first, "C")} TO MK-U"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U") ++
+              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-U"], else: [])
           else
             []
           end
@@ -5948,89 +6507,155 @@ defmodule Muro.Emit.Cobol do
         c_store_lines =
           if kind == :string, do: ["MOVE MK-U TO #{piece(dest, "C")}"], else: []
 
-        copy_lines =
-          Enum.flat_map(many, fn p ->
-            pl = piece(p, "L")
-
-            [
-              "IF #{pl} > 0",
-              "SET ADDRESS OF MK-VA TO #{piece(p, "P")}",
-              "MOVE MK-VA(#{piece(p, "O")}:#{pl}) TO MK-ARENA(MK-ARENA-POS:#{pl})",
-              "ADD #{pl} TO MK-ARENA-POS",
-              "END-IF"
-            ]
-          end)
-
-        alloc_and_copy =
+        copy_body =
           [
-            "IF MK-I = 0",
-            "MOVE ZERO TO #{piece(dest, "L")}"
+            "MOVE MK-ARENA-POS TO MK-J",
+            "ADD MK-I TO MK-J",
+            "IF MK-J > #{st.arena_cap}",
+            "PERFORM MURO-TRAP",
+            "END-IF",
+            "MOVE MK-ARENA-POS TO MK-E"
           ] ++
-            c_zero_lines ++
-            [
-              "ELSE",
-              "MOVE MK-ARENA-POS TO MK-J",
-              "ADD MK-I TO MK-J",
-              "IF MK-J > #{st.arena_cap}",
-              "PERFORM MURO-TRAP",
-              "END-IF",
-              "MOVE MK-ARENA-POS TO MK-E"
-            ] ++
             c_sum_lines ++
-            copy_lines ++
+            arena_copy_items(items) ++
             [
               "SET #{piece(dest, "P")} TO MK-ARENA-P",
               "MOVE MK-E TO #{piece(dest, "O")}",
               "MOVE MK-I TO #{piece(dest, "L")}"
             ] ++
-            c_store_lines ++
-            ["END-IF"]
+            c_store_lines
+
+        alloc_and_copy =
+          if const_len > 0 do
+            copy_body
+          else
+            ["IF MK-I = 0", "MOVE ZERO TO #{piece(dest, "L")}"] ++
+              c_zero_lines ++ ["ELSE"] ++ copy_body ++ ["END-IF"]
+          end
 
         emit(%{st | need_views: true, need_arena: true}, sum_lines ++ alloc_and_copy)
     end
   end
 
   defp bin_cat_parts(parts, dest, st, kind) do
-    {places, st} =
-      Enum.reduce(parts, {[], %{st | tail: false}}, fn part, {acc, st} ->
-        {p, st} = eval_ro(part, kind, st)
-        {[p | acc], st}
-      end)
-
-    [first | rest] = Enum.reverse(places)
+    {items, st} = eval_cat_items(parts, kind, st)
+    {const_len, const_cps, dyn_places} = cat_stats(items)
     db = piece(dest, "B")
     dl = piece(dest, "L")
 
-    sum_lines =
-      ["MOVE #{piece(first, "L")} TO MK-I"] ++
-        Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
-        ["IF MK-I > #{@cap}", "PERFORM MURO-TRAP", "END-IF", "MOVE MK-I TO #{dl}"]
+    cond do
+      const_len > @cap ->
+        emit(st, ["PERFORM MURO-TRAP"])
 
-    c_lines =
+      dyn_places == [] ->
+        {l_lines, st} = move_const(st, :u32, const_len, dl)
+
+        {c_lines, st} =
+          if kind == :string,
+            do: move_const(st, :u32, const_cps, piece(dest, "C")),
+            else: {[], st}
+
+        {copy_lines, st} = copy_items_to_buf(items, db, :buf, st)
+        emit(st, l_lines ++ c_lines ++ copy_lines)
+
+      true ->
+        [first | rest] = dyn_places
+
+        sum_lines =
+          ["MOVE #{piece(first, "L")} TO MK-I"] ++
+            Enum.map(rest, &"ADD #{piece(&1, "L")} TO MK-I") ++
+            if(const_len > 0, do: ["ADD #{const_len} TO MK-I"], else: []) ++
+            ["IF MK-I > #{@cap}", "PERFORM MURO-TRAP", "END-IF", "MOVE MK-I TO #{dl}"]
+
+        c_lines =
+          if kind == :string do
+            ["MOVE #{piece(first, "C")} TO #{piece(dest, "C")}"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO #{piece(dest, "C")}") ++
+              if(const_cps > 0, do: ["ADD #{const_cps} TO #{piece(dest, "C")}"], else: [])
+          else
+            []
+          end
+
+        {copy_lines, st} = copy_items_to_buf(items, db, :buf, st)
+        emit(st, sum_lines ++ c_lines ++ copy_lines)
+    end
+  end
+
+  defp bin_cat_lit_and_view(items, dest, st, kind) do
+    {{:lit, lit, len, cps}, {:dyn, dyn}} =
+      case items do
+        [{:lit, _, _, _} = l, {:dyn, _} = d] -> {l, d}
+        [{:dyn, _} = d, {:lit, _, _, _} = l] -> {l, d}
+      end
+
+    dl = piece(dyn, "L")
+    {k1, st} = intern_const(st, :u32, 1)
+    {klen, st} = intern_const(st, :u32, len)
+
+    {lit_c_lines, st} =
+      if kind == :string, do: move_const(st, :u32, cps, piece(dest, "C")), else: {[], st}
+
+    c_sum_lines =
       if kind == :string do
-        ["MOVE #{piece(first, "C")} TO #{piece(dest, "C")}"] ++
-          Enum.map(rest, &"ADD #{piece(&1, "C")} TO #{piece(dest, "C")}")
+        ["MOVE #{piece(dyn, "C")} TO MK-U"] ++
+          if(cps > 0, do: ["ADD #{cps} TO MK-U"], else: [])
       else
         []
       end
 
-    {k1, st} = intern_const(st, :u32, 1)
+    c_store_lines = if kind == :string, do: ["MOVE MK-U TO #{piece(dest, "C")}"], else: []
 
     copy_lines =
-      ["MOVE #{k1} TO MK-J"] ++
-        Enum.flat_map([first | rest], fn p ->
+      Enum.flat_map(items, fn
+        {:lit, l, n, _} ->
+          [
+            "MOVE #{l} TO MK-ARENA(MK-ARENA-POS:#{n})",
+            "ADD #{n} TO MK-ARENA-POS"
+          ]
+
+        {:dyn, p} ->
           pl = piece(p, "L")
-          pb = piece(p, "B")
 
           [
-            "IF #{pl} > 0",
-            "MOVE #{pb}(1:#{pl}) TO #{db}(MK-J:#{pl})",
-            "ADD #{pl} TO MK-J",
-            "END-IF"
+            "SET ADDRESS OF MK-VA TO #{piece(p, "P")}",
+            "MOVE MK-VA(#{piece(p, "O")}:#{pl}) TO MK-ARENA(MK-ARENA-POS:#{pl})",
+            "ADD #{pl} TO MK-ARENA-POS"
           ]
-        end)
+      end)
 
-    emit(st, sum_lines ++ c_lines ++ copy_lines)
+    lines =
+      [
+        "MOVE #{dl} TO MK-I",
+        "ADD #{len} TO MK-I",
+        "IF MK-I > #{@cap}",
+        "PERFORM MURO-TRAP",
+        "END-IF",
+        "IF #{dl} = 0",
+        "SET #{piece(dest, "P")} TO ADDRESS OF #{lit}",
+        "MOVE #{k1} TO #{piece(dest, "O")}",
+        "MOVE #{klen} TO #{piece(dest, "L")}"
+      ] ++
+        lit_c_lines ++
+        [
+          "ELSE",
+          "MOVE MK-ARENA-POS TO MK-J",
+          "ADD MK-I TO MK-J",
+          "IF MK-J > #{st.arena_cap}",
+          "PERFORM MURO-TRAP",
+          "END-IF",
+          "MOVE MK-ARENA-POS TO MK-E"
+        ] ++
+        c_sum_lines ++
+        copy_lines ++
+        [
+          "SET #{piece(dest, "P")} TO MK-ARENA-P",
+          "MOVE MK-E TO #{piece(dest, "O")}",
+          "MOVE MK-I TO #{piece(dest, "L")}"
+        ] ++
+        c_store_lines ++
+        ["END-IF"]
+
+    emit(%{st | need_views: true, need_arena: true}, lines)
   end
 
   defp bin_cat_two_views(ta, tb, dest, st, kind) do
@@ -6463,23 +7088,28 @@ defmodule Muro.Emit.Cobol do
     so = piece(ss, "O")
     sp = piece(ss, "P")
 
-    lines = [
-      "IF #{oo} > #{sl}",
-      "MOVE ZERO TO #{piece(dest, "L")}",
-      "ELSE",
-      "MOVE #{oo} TO MK-I",
-      "MOVE #{sl} TO MK-J",
-      "SUBTRACT MK-I FROM MK-J",
-      "IF #{ll} > MK-J",
-      "MOVE ZERO TO #{piece(dest, "L")}",
-      "ELSE",
-      "MOVE #{ll} TO #{piece(dest, "L")}",
-      "SET #{piece(dest, "P")} TO #{sp}",
-      "MOVE #{so} TO #{piece(dest, "O")}",
-      "ADD MK-I TO #{piece(dest, "O")}",
-      "END-IF",
-      "END-IF"
-    ]
+    lines =
+      [
+        "IF #{oo} > #{sl}",
+        "MOVE ZERO TO #{piece(dest, "L")}",
+        "ELSE"
+      ] ++
+        u64_to_u32_lines(oo, "MK-I") ++
+        [
+          "MOVE #{sl} TO MK-J",
+          "SUBTRACT MK-I FROM MK-J",
+          "IF #{ll} > MK-J",
+          "MOVE ZERO TO #{piece(dest, "L")}",
+          "ELSE"
+        ] ++
+        u64_to_u32_lines(ll, piece(dest, "L")) ++
+        [
+          "SET #{piece(dest, "P")} TO #{sp}",
+          "MOVE #{so} TO #{piece(dest, "O")}",
+          "ADD MK-I TO #{piece(dest, "O")}",
+          "END-IF",
+          "END-IF"
+        ]
 
     emit(%{st | need_views: true}, lines)
   end
@@ -6493,24 +7123,29 @@ defmodule Muro.Emit.Cobol do
     dl = piece(dest, "L")
     db = piece(dest, "B")
 
-    lines = [
-      "IF #{oo} > #{sl}",
-      "MOVE ZERO TO #{dl}",
-      "ELSE",
-      "MOVE #{oo} TO MK-J",
-      "MOVE #{sl} TO MK-I",
-      "SUBTRACT MK-J FROM MK-I",
-      "IF #{ll} > MK-I",
-      "MOVE ZERO TO #{dl}",
-      "ELSE",
-      "MOVE #{ll} TO #{dl}",
-      "IF #{dl} > 0",
-      "ADD 1 TO MK-J",
-      "MOVE #{sb}(MK-J:#{dl}) TO #{db}(1:#{dl})",
-      "END-IF",
-      "END-IF",
-      "END-IF"
-    ]
+    lines =
+      [
+        "IF #{oo} > #{sl}",
+        "MOVE ZERO TO #{dl}",
+        "ELSE"
+      ] ++
+        u64_to_u32_lines(oo, "MK-J") ++
+        [
+          "MOVE #{sl} TO MK-I",
+          "SUBTRACT MK-J FROM MK-I",
+          "IF #{ll} > MK-I",
+          "MOVE ZERO TO #{dl}",
+          "ELSE"
+        ] ++
+        u64_to_u32_lines(ll, dl) ++
+        [
+          "IF #{dl} > 0",
+          "ADD 1 TO MK-J",
+          "MOVE #{sb}(MK-J:#{dl}) TO #{db}(1:#{dl})",
+          "END-IF",
+          "END-IF",
+          "END-IF"
+        ]
 
     emit(st, lines)
   end
@@ -6719,9 +7354,12 @@ defmodule Muro.Emit.Cobol do
 
   defp emit_memchr(s, byte, dest, st, which) do
     {ss, st} = eval_ro(s, :slice, %{st | tail: false})
+    owned_dest? = caller_owned_place?(dest, st)
+    can_cache? = scan_var?(s) and not same_slice?(ss, dest)
 
     save? =
-      which == :aft and scan_var?(s) and dup_scan?(s, byte, st) and not same_slice?(ss, dest)
+      can_cache? and dup_scan?(s, byte, st) and
+        (which == :aft or (which == :til and not owned_dest?))
 
     {u, st} = if save?, do: alloc(:u32, st), else: {nil, st}
     # GnuCOBOL 3.1.2 (Ubuntu noble) compiles CALL RETURNING a pointer
@@ -6731,11 +7369,11 @@ defmodule Muro.Emit.Cobol do
     st = emit(%{st | need_views: true}, memchr_lines(ss, dest, byte, which, u))
 
     cond do
-      which == :til and scan_var?(s) and not same_slice?(ss, dest) ->
-        put_scan(st, ss, byte, {:slice, dest})
-
       save? ->
         put_scan(st, ss, byte, {:off, u})
+
+      which == :til and can_cache? and owned_dest? ->
+        put_scan(st, ss, byte, {:slice, dest})
 
       true ->
         st
@@ -6755,13 +7393,31 @@ defmodule Muro.Emit.Cobol do
       "MOVE #{so} TO MK-I",
       "MOVE #{so} TO MK-E",
       "ADD #{sl} TO MK-E",
+      "IF #{sl} >= 4",
+      "MOVE MK-E TO MK-J",
+      "SUBTRACT 3 FROM MK-J",
+      "PERFORM UNTIL MK-I >= MK-J",
+      "    OR MK-VA(MK-I:1) = #{lit}",
+      "    OR MK-VA(MK-I + 1:1) = #{lit}",
+      "    OR MK-VA(MK-I + 2:1) = #{lit}",
+      "    OR MK-VA(MK-I + 3:1) = #{lit}",
+      "ADD 4 TO MK-I",
+      "END-PERFORM",
+      "END-IF",
       "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{lit}",
       "ADD 1 TO MK-I",
       "END-PERFORM"
     ]
 
-    save =
-      if u, do: ["MOVE MK-I TO #{u}", "SUBTRACT #{so} FROM #{u}"], else: []
+    save_pre =
+      if u != nil and which == :aft,
+        do: ["MOVE MK-I TO #{u}", "SUBTRACT #{so} FROM #{u}"],
+        else: []
+
+    save_post =
+      if u != nil and which == :til,
+        do: ["MOVE #{dl} TO #{u}"],
+        else: []
 
     finish =
       case which do
@@ -6793,8 +7449,9 @@ defmodule Muro.Emit.Cobol do
       save_empty ++
       ["MOVE ZERO TO #{dl}", "ELSE"] ++
       scan ++
-      save ++
+      save_pre ++
       finish ++
+      save_post ++
       ["END-IF"]
   end
 
@@ -6866,6 +7523,26 @@ defmodule Muro.Emit.Cobol do
   defp forget_param_scans(st, slots) do
     Enum.reduce(slots, st, fn ps, acc -> forget_scans(acc, ps.slot) end)
   end
+
+  defp forget_callee_scans(%{tmp_prefix: ""} = st), do: st
+
+  defp forget_callee_scans(st) do
+    scans =
+      scans_of(st)
+      |> Map.filter(fn {{src, _byte}, rec} ->
+        caller_owned_place?(src, st) and caller_owned_scan_rec?(rec, st)
+      end)
+
+    %{st | scans: scans}
+  end
+
+  defp caller_owned_scan_rec?({:slice, place}, st), do: caller_owned_place?(place, st)
+  defp caller_owned_scan_rec?({:off, u}, st), do: caller_owned_place?(u, st)
+
+  defp caller_owned_place?(_place, %{tmp_prefix: ""}), do: true
+
+  defp caller_owned_place?(place, %{tmp_prefix: prefix}),
+    do: String.starts_with?(place, prefix)
 
   defp scan_conflicts?(src, {:slice, place}, dest) do
     same_place_root?(src, dest) or same_place_root?(place, dest)
@@ -7006,6 +7683,17 @@ defmodule Muro.Emit.Cobol do
           "MOVE #{so} TO MK-I",
           "MOVE #{so} TO MK-E",
           "ADD #{sl} TO MK-E",
+          "IF #{sl} >= 4",
+          "MOVE MK-E TO MK-J",
+          "SUBTRACT 3 FROM MK-J",
+          "PERFORM UNTIL MK-I >= MK-J",
+          "    OR MK-VA(MK-I:1) = #{cmp_rhs}",
+          "    OR MK-VA(MK-I + 1:1) = #{cmp_rhs}",
+          "    OR MK-VA(MK-I + 2:1) = #{cmp_rhs}",
+          "    OR MK-VA(MK-I + 3:1) = #{cmp_rhs}",
+          "ADD 4 TO MK-I",
+          "END-PERFORM",
+          "END-IF",
           "PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = #{cmp_rhs}",
           "ADD 1 TO MK-I",
           "END-PERFORM"
