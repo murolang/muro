@@ -2268,24 +2268,29 @@ check′-sound k σ rs {Γ = Γ} m {A = T} {u = u} G FΓ (f-qsquash {p = p} {q =
 ... | true = ⊥-elim (fail≢ok eq)
 ... | false with viewPath k σ T in vpeq
 ...   | fail _ = ⊥-elim (fail≢ok eq)
-...   | ok (Q , x , y) with strengthen Q in sqeq
+...   | ok (Q , x , y) with viewQuot k σ Q in vqeq
 ...     | fail _ = ⊥-elim (fail≢ok eq)
-...     | ok Q₀ with viewQuot k σ Q₀ in vqeq
+...     | ok (A₁ , R₁) with strengthen A₁ in saeq
 ...       | fail _ = ⊥-elim (fail≢ok eq)
-...       | ok (A , R)
+...       | ok A with strengthen R₁ in sreq
+...         | fail _ = ⊥-elim (fail≢ok eq)
+...         | ok R
         with tsquashChkPeel m
                (check k σ rs Γ m p (pathP (wk (quot A R)) x y))
                (check k σ rs Γ m q (pathP (wk (quot A R)) x y))
                (check k σ rs Γ m r ivl) eq
-...         | pu , qu , ru , peq , qeq′ , rreq , ceq =
+...           | pu , qu , ru , peq , qeq′ , rreq , ceq =
   let fs = GoodSig.frag G
       FQ , Fx , Fy = viewPath-Frag k σ fs FT vpeq
-      eqQ = strengthen-sound Q sqeq
-      FQ₀ = Frag-unren suc Q₀ (subst Frag eqQ FQ)
-      FA , FR = viewQuot-Frag k σ fs FQ₀ vqeq
+      FA₁ , FR₁ = viewQuot-Frag k σ fs FQ vqeq
+      eqA = strengthen-sound A₁ saeq
+      eqR = strengthen-sound R₁ sreq
+      FA = Frag-unren suc A (subst Frag eqA FA₁)
+      FR = Frag-unren suc R (subst Frag eqR FR₁)
       FP = f-pathP (Frag-wk (f-quot FA FR)) Fx Fy
-      cQ = subst (λ Z → σ ⊢[ spec ] Z ≈ wk (quot A R)) (sym eqQ)
-             (≈-wk (viewQuot-≈ k σ fs FQ₀ vqeq))
+      cQ = subst (λ X → σ ⊢[ spec ] Q ≈ quot X (wk R)) eqA
+             (subst (λ Y → σ ⊢[ spec ] Q ≈ quot A₁ Y) eqR
+               (viewQuot-≈ k σ fs FQ vqeq))
       cT = ≈-trans (viewPath-≈ k σ fs FT vpeq) (≈-pathPc cQ ≈-refl ≈-refl)
   in qsqGo cT
        (check-sound k σ rs m G FΓ Fp FP peq)

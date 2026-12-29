@@ -211,7 +211,39 @@ defmodule Muro.PathTest do
         end
 
         assert refuse_text =~ "19 books: 0 accept, 19 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+
+        qsquash_reducible = "muro_qsquash_reducible_#{uid}.muro"
+
+        File.write!(
+          Path.join(refuse_dir, qsquash_reducible),
+          """
+          def R0 : spec Nat → Nat → Type := λ (_ : Nat) → λ (_ : Nat) → Unit
+          def ConstQ : spec Π (_ : Nat) → Type := λ (_ : Nat) → Quot Nat R0
+          def ok : evidence
+            Π (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            Π (p : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            Π (q : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)} :=
+            λ (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            λ (p : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            λ (q : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+              qsquash p q i0
+          """
+        )
+
+        assert {:ok, accept_text} =
+                 Agree.run(
+                   root: refuse_dir,
+                   checker: Path.expand(checker),
+                   paths: [qsquash_reducible],
+                   allow: Path.expand("scripts/agda-agree/allow.txt")
+                 )
+
+        assert accept_text =~ "accept #{qsquash_reducible}\n"
+        assert accept_text =~ "1 books: 1 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
+        File.rm(Path.join(refuse_dir, "muro_qsquash_reducible_#{uid}.muro"))
+
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
         end
@@ -2536,12 +2568,26 @@ defmodule Muro.PathTest do
             λ (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
             λ (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
               λ (i : I) → qsquash p q i
+
+          def ConstQ : spec Π (_ : Nat) → Type :=
+            λ (_ : Nat) → QNat
+
+          def qsquash-reducible-line : evidence
+            Π (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            Π (p : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            Π (q : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)} :=
+            λ (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            λ (p : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            λ (q : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+              qsquash p q i0
           """
 
       assert check_src(src) == :ok
 
       for {ty_s, body_s} <- [
             {"Type", "Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)"},
+            {"Quot Nat R", "qcls (suc 0)"},
             {"Quot Nat R", "qeq 0 1 tt i0"},
             {"{qcls 0 ≡ qcls 1 : (_ : I) → Quot Nat R}", "qsquash p q i0"},
             {"B e",
@@ -2725,6 +2771,22 @@ defmodule Muro.PathTest do
                λ (p : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
                λ (q : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
                  qsquash p q i0
+
+             def qindGradeOk : evidence
+               Π (x : (1, 0) Quot Nat #{rel}) →
+               Π (e : (1, 0) Quot Nat #{rel}) →
+               Quot Nat #{rel} :=
+               λ (x : (1, 0) Quot Nat #{rel}) →
+               λ (e : (1, 0) Quot Nat #{rel}) →
+                 qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                   (λ (_ : Quot Nat #{rel}) →
+                     λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                     λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                     λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                   (λ (_ : Nat) → x)
+                   (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → x)
+                   e
              """) == :ok
 
       assert {:error, msg} =
@@ -2745,8 +2807,50 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} =
                check_src("""
+               def dropLinearQind : evidence
+                 Π (%1 x : Quot Nat #{rel}) →
+                 Π (e : Quot Nat #{rel}) →
+                 Quot Nat #{rel} :=
+                 λ (%1 x : Quot Nat #{rel}) →
+                 λ (e : Quot Nat #{rel}) →
+                   qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                     (λ (_ : Quot Nat #{rel}) →
+                       λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                       λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (_ : Nat) → qcls 0)
+                     (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → qcls 0)
+                     e
+               """)
+
+      assert msg =~ "linear variable unused"
+
+      assert {:error, msg} =
+               check_src("""
                def dupGradeQcls : evidence Π (n : (2, 0) Nat) → Quot Nat #{rel} :=
                  λ (n : (2, 0) Nat) → qcls n
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def dupGradeQind : evidence
+                 Π (x : (2, 0) Nat) →
+                 Π (e : Quot Nat #{rel}) →
+                 Quot Nat #{rel} :=
+                 λ (x : (2, 0) Nat) →
+                 λ (e : Quot Nat #{rel}) →
+                   qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                     (λ (_ : Quot Nat #{rel}) →
+                       λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                       λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (_ : Nat) → qcls x)
+                     (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → qcls x)
+                     e
                """)
 
       assert msg =~ "grade 2 does not allow 1 uses"
@@ -2759,6 +2863,22 @@ defmodule Muro.PathTest do
 
                def loopB : evidence Π (n : Nat) → Q :=
                  λ (n : Nat) → loopB n
+               """)
+
+      assert {:error, _} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def loopInQind : evidence Π (n : Nat) → Q :=
+                 λ (n : Nat) →
+                   qind Nat #{rel} (λ (_ : Q) → Q)
+                     (λ (_ : Q) →
+                       λ (x : Q) → λ (y : Q) →
+                       λ (p : {x ≡ y : (_ : I) → Q}) →
+                       λ (q : {x ≡ y : (_ : I) → Q}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (a : Nat) → qcls a)
+                     (λ (a : Nat) → λ (b : Nat) → λ (rel : Unit) → λ (i : I) → qeq a b rel i)
+                     (loopInQind n)
                """)
     end
 

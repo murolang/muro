@@ -113,6 +113,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/nats.muro" => "bend: unsupported stream in natsFrom",
     "examples/nx_add.muro" => "bend: unsupported tensor in addT",
     "examples/pair-bindings.muro" => "bend: session in pair-ping",
+    "examples/path_quot_bag.muro" => "bend: unsupported non-Data type argument in popMin",
     "examples/ping.muro" => "bend: session in ping",
     "examples/prefix.muro" => "bend: session in ack",
     "examples/real_proj.muro" => "bend: unsupported F32 in hold",

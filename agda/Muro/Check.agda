@@ -4146,8 +4146,9 @@ mutual
     if eqMode m run then fail "no promotion: qsquash in run mode"
     else
       viewPath k σ T >>= λ (Q , x , y) →
-      strengthen Q >>= λ Q₀ →
-      viewQuot k σ Q₀ >>= λ (A , R) →
+      viewQuot k σ Q >>= λ (A₁ , R₁) →
+      strengthen A₁ >>= λ A →
+      strengthen R₁ >>= λ R →
       let P = pathP (wk (quot A R)) x y in
       check k σ rs Γ m p P >>= λ pu →
       check k σ rs Γ m q P >>= λ qu →

@@ -5369,8 +5369,9 @@ defmodule Muro.Check do
         names = names_of(rs, gamma)
 
         with {:ok, {q_line, x, y}} <- view_path(k, book, a, names),
-             {:ok, q0} <- Subst.strengthen(q_line),
-             {:ok, {a_elem, r_rel}} <- view_quot(k, book, q0, names),
+             {:ok, {a1, r1}} <- view_quot(k, book, q_line, ["_" | names]),
+             {:ok, a_elem} <- Subst.strengthen(a1),
+             {:ok, r_rel} <- Subst.strengthen(r1),
              p_ty = {:pathp, "_", Subst.wk({:quot, a_elem, r_rel}), x, y},
              {:ok, pu} <- check(k, book, rs, gamma, mode, p, p_ty),
              {:ok, qu} <- check(k, book, rs, gamma, mode, q, p_ty),

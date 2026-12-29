@@ -109,6 +109,41 @@ def bagAppend-nil-r : evidence Π (-A : Type) →
             perm-refl (Entry A) xs))
       b
 
+def bagAppend-assoc : evidence Π (-A : Type) →
+                               Π (b1 : Bag (Entry A)) →
+                               Π (b2 : Bag (Entry A)) →
+                               Π (b3 : Bag (Entry A)) →
+                               {bagAppend A (bagAppend A b1 b2) b3 ≡
+                                bagAppend A b1 (bagAppend A b2 b3) :
+                                  (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) → λ (b1 : Bag (Entry A)) → λ (b2 : Bag (Entry A)) → λ (b3 : Bag (Entry A)) →
+    quotIndPath
+      (List (Entry A)) (Perm (Entry A))
+      (Bag (Entry A))
+      (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+      (λ (z1 : Bag (Entry A)) → bagAppend A (bagAppend A z1 b2) b3)
+      (λ (z1 : Bag (Entry A)) → bagAppend A z1 (bagAppend A b2 b3))
+      (λ (xs : List (Entry A)) →
+        quotIndPath2
+          (List (Entry A)) (Perm (Entry A))
+          (List (Entry A)) (Perm (Entry A))
+          (Bag (Entry A))
+          (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+          (λ (z2 : Bag (Entry A)) → λ (z3 : Bag (Entry A)) →
+            bagAppend A (bagAppend A (qcls xs) z2) z3)
+          (λ (z2 : Bag (Entry A)) → λ (z3 : Bag (Entry A)) →
+            bagAppend A (qcls xs) (bagAppend A z2 z3))
+          (λ (ys : List (Entry A)) → λ (zs : List (Entry A)) →
+            quotEqPath (List (Entry A)) (Perm (Entry A))
+              (pq-append A (pq-append A xs ys) zs)
+              (pq-append A xs (pq-append A ys zs))
+              (rewrite pq-append-assoc A xs ys zs
+                motive (λ w → Perm (Entry A) w (pq-append A xs (pq-append A ys zs))) in
+                perm-refl (Entry A) (pq-append A xs (pq-append A ys zs))))
+          b2
+          b3)
+      b1
+
 def bagAppend-comm : evidence Π (-A : Type) →
                               Π (b1 : Bag (Entry A)) →
                               Π (b2 : Bag (Entry A)) →
