@@ -72,13 +72,26 @@ record RecSt (n : ℕ) : Set where
     block   : List ℕ         -- indices of the recursive block, including self
 
 extRec : ∀ {n} → RecSt n → Bool → Bool → RecSt (suc n)
-extRec (recst sl p _ sm rok g blk) newSmall newOk =
-  recst sl p nothing (newSmall ∷ sm) (newOk ∷ rok) g blk
+extRec rs newSmall newOk =
+  recst (RecSt.self rs) (RecSt.poss rs) nothing
+        (newSmall ∷ RecSt.smaller rs) (newOk ∷ RecSt.recOk rs)
+        (RecSt.coind rs) (RecSt.block rs)
 
--- A leading λ of a definition body binds argument `pos` when nextArg
--- is just 0; erased binders count as positions too.
+-- Non-leading subterms do not bind a definition's recursive parameter:
+-- nextArg is cleared as soon as checking leaves the leading λ chain.
+clearNext : ∀ {n} → RecSt n → RecSt n
+clearNext rs =
+  recst (RecSt.self rs) (RecSt.poss rs) nothing
+        (RecSt.smaller rs) (RecSt.recOk rs)
+        (RecSt.coind rs) (RecSt.block rs)
+
+-- A leading checked λ of a definition body binds argument `pos` when
+-- nextArg is just 0; erased binders count as positions too.
 lamRec : ∀ {n} → RecSt n → RecSt (suc n)
-lamRec (recst sl p na sm rok g blk) = recst sl p (stepArg na) (false ∷ sm) (isArg na ∷ rok) g blk
+lamRec rs =
+  recst (RecSt.self rs) (RecSt.poss rs) (stepArg (RecSt.nextArg rs))
+        (false ∷ RecSt.smaller rs) (isArg (RecSt.nextArg rs) ∷ RecSt.recOk rs)
+        (RecSt.coind rs) (RecSt.block rs)
   where
     isArg : Maybe ℕ → Bool
     isArg (just zero) = true
@@ -2852,7 +2865,7 @@ mutual
   infer k σ rs Γ m t = infer′ k σ rs Γ t m false
 
   check : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → Tm n → Tm n → Result (UseVec n)
-  check k σ rs Γ m e A = check′ k σ rs Γ m e A
+  check k σ rs Γ m e A = check′ k σ (clearNext rs) Γ m e A
 
   -- A type is Type, a kind Π (x : A) → K, or a small type (⇒ Type).
   -- Kinds are not small: Π (x : A) → Type is wf but has no type.
@@ -3056,13 +3069,14 @@ mutual
     check k σ (extRec rs false false) (ext Γ q A) spec B typ >>
     ok (typ , u0s)
 
-  -- ⇒-lam
+  -- ⇒-lam: an inferred λ is never a leading definition-body λ, so it
+  -- extends RecSt with extRec rather than stepping nextArg via lamRec.
   infer′ k σ rs Γ (lam q A t) m _ =
     checkTy k σ rs Γ A >>
     (if eqQty q reuse
      then isCopy k σ A >>= guard notCopy
      else ok tt) >>
-    infer k σ (lamRec rs) (ext Γ q A) m t >>= λ (B , uses) →
+    infer k σ (extRec rs false false) (ext Γ q A) m t >>= λ (B , uses) →
     notIvl k σ B >>
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok (pi q A B , us)
@@ -3797,7 +3811,7 @@ mutual
     conv k σ A A′ >>
     (if eqQty q reuse then isCopy k σ A′ >>= guard notCopy else ok tt) >>
     notIvl k σ B >>
-    check k σ (lamRec rs) (ext Γ q A′) m t B >>= λ uses →
+    check′ k σ (lamRec rs) (ext Γ q A′) m t B >>= λ uses →
     let (u₀ , us) = headTailU uses
     in checkBound m q u₀ >> ok us
   checkLam k σ rs Γ m _ T (ok _) = fail "checkLam: not a λ"
@@ -4210,7 +4224,7 @@ allOk : ℕ → Sig → List ℕ → List ℕ → Bool
 allOk _ _ [] _ = true
 allOk k σ (i ∷ is) ps with lookupDef σ i
 ... | fail _ = false
-... | ok d with check k σ (defRec σ i ps) [] (Def.dmode d) (Def.dbody d) (Def.dtype d)
+... | ok d with check′ k σ (defRec σ i ps) [] (Def.dmode d) (Def.dbody d) (Def.dtype d)
 ... | ok _   = allOk k σ is ps
 ... | fail _ = false
 
@@ -4248,7 +4262,7 @@ pickPos k σ i d =
 -- first attempt. The assignment only affects the descent check, so a
 -- type error is the same for every one.
 checkAt : ℕ → Sig → ℕ → Def → List ℕ → Result (UseVec 0)
-checkAt k σ i d ps = check k σ (defRec σ i ps) [] (Def.dmode d) (Def.dbody d) (Def.dtype d)
+checkAt k σ i d ps = check′ k σ (defRec σ i ps) [] (Def.dmode d) (Def.dbody d) (Def.dtype d)
 
 retryBody : ℕ → Sig → ℕ → Def → String → List (List ℕ) → Result (UseVec 0)
 retryBody k σ i d msg []         = fail msg

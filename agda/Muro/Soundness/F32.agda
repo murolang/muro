@@ -33,7 +33,7 @@ open import Muro.Frag
 open import Muro.Judgement
 open import Muro.Convert using (_⊢[_]_≈_; ≈-refl)
 open import Muro.F32Bits using (finite32)
-open import Muro.Check using (infer′; check; check′; RecSt)
+open import Muro.Check using (infer′; check; check′; RecSt; clearNext)
 
 ok-inj : ∀ {A : Set} {x y : A} → ok x ≡ ok y → x ≡ y
 ok-inj refl = refl
@@ -146,7 +146,7 @@ private
       → (check k σ rs Γ m t f32ty >>= λ u′ → ok (f32ty , u′)) ≡ ok (A , u)
       → (∀ {u′} → check k σ rs Γ m t f32ty ≡ ok u′ → ArgChk {σ} Γ m t f32ty u′)
       → F32Ans {σ} Γ m (f32 (f32Un ku) (t ∷ [])) A u
-    una-from-check k σ rs {Γ} m ku t eq ih with res (check′ k σ rs Γ m t f32ty)
+    una-from-check k σ rs {Γ} m ku t eq ih with res (check′ k σ (clearNext rs) Γ m t f32ty)
     ... | res-fail _ q = ⊥-elim (fail≢ok (trans (sym (bind-fail q)) eq))
     ... | res-ok u′ p =
       castAns (ok-inj (trans (sym (bind-ok p)) eq)) (una-ans ku t u′ (ih p))
@@ -167,9 +167,9 @@ private
       → (∀ {uy} → check k σ rs Γ m y f32ty ≡ ok uy → ArgChk {σ} Γ m y f32ty uy)
       → F32Ans {σ} Γ m (f32 op (x ∷ y ∷ [])) A u
     two-from-checks k σ rs {Γ} m op x y R FR {A} {u} shp eq ihx ihy
-        with res (check′ k σ rs Γ m x f32ty)
+        with res (check′ k σ (clearNext rs) Γ m x f32ty)
     ... | res-fail _ q = ⊥-elim (fail≢ok (trans (sym (bind-fail q)) eq))
-    ... | res-ok ux px with res (check′ k σ rs Γ m y f32ty)
+    ... | res-ok ux px with res (check′ k σ (clearNext rs) Γ m y f32ty)
     ... | res-fail _ q =
       ⊥-elim (fail≢ok (trans (sym (trans (bind-ok px) (bind-fail q))) eq))
     ... | res-ok uy py with res (combine m ux uy)

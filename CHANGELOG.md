@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.29.29
+
+Hardens kernel descent, constructor-telescope checking, and bare-stream productivity in `Muro.Check`, making `Muro.DescentWF`'s lexicographic call-graph well-foundedness theorems unconditional.
+
+- **Non-leading `nextArg` clearing and unconditional `BlockCall` well-foundedness (`agda/Muro/Check.agda`, `agda/Muro/Agree/Fast.agda`, `agda/Muro/Soundness.agda`, `agda/Muro/Soundness/F32.agda`, `agda/Muro/Wall/Frag.agda`, `agda/Muro/Descent.agda`, `agda/Muro/DescentAccept.agda`, `agda/Muro/DescentWF.agda`, `lib/muro/check.ex`).** Clears `RecSt.nextArg` (`next_arg`) across every non-leading checked subterm (`clearNext` / `clear_next`) and uses `extRec rs false false` on inferred `λ` abstractions so only consecutive leading checked `λ` binders of a definition body step `nextArg` to bind `recOk`. Updates `Muro.Agree.Fast` (`allOkWith`, `checkAtWith`, `allOkWith-≡`) to mirror `check′` directly while preserving `checkSigFast-≡`. Removes `BlockLeadLams`, `leadLams`, and `hasLam` from `Muro.DescentWF`: `blockCall-lex<`, `blockCall-acc`, `blockCall-wf`, `accepted-block-wf`, `accepted-block-frag-wf`, `accepted-component-wf`, `accepted-component-frag-wf`, `accepted-single-wf`, and `accepted-single-frag-wf` now hold unconditionally, and `nonLeadLam-refused` and `boomSig-refused` verify that `checkSig!` rejects both the looping callback witness and the closed `Empty`-evidence callback exploit. Evaluation termination, head and strong normalisation, `Empty-evid`, `[self]` component derivation from non-mutuality, and tying descent into `checkSig-sound` remain unproved.
+- **Syntactic constructor-telescope `Π` check (`lib/muro/check.ex`).** Aligns Elixir `check_tel_pos` with `check_ctor_fields`, `drop_pis`, `absent_tel?`, `pi_count`, and `wrap_tel` by requiring every constructor field binder to be a syntactic `Π` rather than unfolding `Π` binders hidden behind definition aliases, while continuing to unfold field domain types in `field_pos?` and non-`Π` target aliases at the end of the telescope.
+- **Bare-stream productivity under `data` `match` arms (`lib/muro/check.ex`, `test/muro_check_test.exs`).** Extends `gamma` with instantiated constructor field telescopes in `seed_walk` on `:mdata` (`seed_data_arms`) and runs `seed_walk` once on the closed body in `check_nu` before `check_nu_body` peels leading binders, so bare-stream `unfold` expressions inside fieldful `data` `match` arms are type-inferred and checked by `bare_tail`.
+
 ## 0.29.28
 
 `--backend v` preserves ground `Opt` payload layouts on direct match scrutinees, prevents fallback `wnone` placeholders from overwriting learned generic type parameters, and handles shadowed duplicate binders in pair opens (`let (x, x) = e in body`).
