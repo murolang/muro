@@ -828,6 +828,607 @@ defmodule Muro.TraceDerivTest do
     end
   end
 
+  test "CRLF line endings work across batch checking, live mode, step_line, and save/restore" do
+    # Single CRLF-terminated event in batch mode.
+    single = "{\"action\":\"recv\",\"role\":\"window\",\"payload\":8}\r\n"
+
+    assert {:ok, rep1} = Muro.Trace.check("examples/window-trace.muro", {:text, single})
+    assert rep1.text =~ "events: 1\n"
+
+    # Blank CRLF lines do not crash with FunctionClauseError and preserve line numbering.
+    assert {:ok, blank1} = Muro.Trace.check("examples/window-trace.muro", {:text, "\r\n"})
+    assert blank1.text =~ "events: 0\n"
+
+    assert {:ok, blank2} = Muro.Trace.check("examples/window-trace.muro", {:text, "\r\n\r\n"})
+    assert blank2.text =~ "events: 0\n"
+
+    # Multi-line CRLF trace with comments and blank lines conforms cleanly.
+    crlf_lines = [
+      "# windows crlf trace",
+      ~s|{"action":"recv","role":"window","payload":8}|,
+      "",
+      ~s|{"action":"send","role":"window","payload":5}|,
+      ~s|{"action":"send","role":"window","payload":8}|,
+      ~s|{"action":"recv","role":"window","payload":0}|
+    ]
+
+    full_crlf = Enum.join(crlf_lines, "\r\n") <> "\r\n"
+
+    assert {:ok, full_rep} =
+             Muro.Trace.check("examples/window-trace.muro", {:text, full_crlf},
+               complete: true,
+               require_all_actions: true
+             )
+
+    assert full_rep.text =~ "events: 4\n"
+    assert full_rep.text =~ "actions: 4/4\n"
+    assert full_rep.text =~ "finished: 1/1\n"
+
+    # Mixed LF and CRLF without trailing newline also conforms.
+    mixed =
+      ~s|{"action":"recv","role":"window","payload":8}\r\n| <>
+        ~s|{"action":"send","role":"window","payload":5}\n| <>
+        ~s|{"action":"send","role":"window","payload":8}\r\n| <>
+        ~s|{"action":"recv","role":"window","payload":0}|
+
+    assert {:ok, mixed_rep} =
+             Muro.Trace.check("examples/window-trace.muro", {:text, mixed}, complete: true)
+
+    assert mixed_rep.text =~ "finished: 1/1\n"
+
+    # Split-save-restore over CRLF traces agrees with checking at once.
+    state_file = Path.join(tmp_dir(), "crlf.state.json")
+    part1 = Enum.join(Enum.take(crlf_lines, 3), "\r\n") <> "\r\n"
+    part2 = Enum.join(Enum.drop(crlf_lines, 3), "\r\n") <> "\r\n"
+
+    assert {:ok, _} =
+             Muro.Trace.check("examples/window-trace.muro", {:text, part1},
+               save_state: state_file
+             )
+
+    saved = state_file |> File.read!() |> JSON.decode!()
+    assert saved["line"] == 3
+
+    assert {:ok, resumed_rep} =
+             Muro.Trace.check("examples/window-trace.muro", {:text, part2},
+               load_state: state_file,
+               complete: true,
+               require_all_actions: true
+             )
+
+    assert resumed_rep.text == full_rep.text
+    assert resumed_rep.json == full_rep.json
+
+    # Live mode and step_line handle CRLF cleanly and reject embedded newlines.
+    {live_out, live_err, 0} =
+      cli_with_stdin(["trace", "examples/window-trace.muro", "--live", "--complete"], full_crlf)
+
+    assert live_err == ""
+    assert live_out =~ "line 2: ok"
+    assert live_out =~ "line 6: ok | remaining: end | done"
+    assert live_out =~ "finished: 1/1\n"
+
+    {:ok, s0} = Muro.Trace.start("examples/window-trace.muro")
+    assert {:skip, s1} = Muro.Trace.step_line(s0, "\r\n")
+    assert s1.line == 1
+
+    assert {:ok, s2, i2} = Muro.Trace.step_line(s1, single)
+    assert i2.line == 2
+    assert s2.events == 1
+
+    assert {:error, %{type: :malformed, line: 3, reason: "expected a single line"}, s3} =
+             Muro.Trace.step_line(
+               s2,
+               "# comment\n{\"action\":\"send\",\"role\":\"window\",\"payload\":99}\n"
+             )
+
+    assert s3.line == 3
+    assert s3.events == 1
+  end
+
+  test "non-canonical numeric labels and inconsistent labels/payloads are refused across entry points" do
+    # Non-canonical numeric labels on evidence-bound case steps must be refused,
+    # never corrupt static pos/coverage, and never misdiagnose out-of-bound values.
+    for bad_label <- ["01", "+1", "00", "+0", "-0", " 1", "1 ", "03", "+3"] do
+      ev = %{"action" => "recv", "role" => "direct", "label" => bad_label}
+      trace = JSON.encode!(ev) <> "\n" <> ~s|{"action":"send","role":"direct"}\n|
+
+      assert {:error, rep} =
+               Muro.Trace.check("examples/bounded-split.muro", {:text, trace}, protocol: "direct")
+
+      refute rep.stderr =~ "is above the bound",
+             "non-canonical #{inspect(bad_label)} should not be parsed as an integer bound violation"
+
+      {:ok, s0} = Muro.Trace.start("examples/bounded-split.muro", protocol: "direct")
+      assert {:error, _} = Muro.Trace.step(s0, ev)
+      assert {:error, %{type: :refusal}, _} = Muro.Trace.step_line(s0, JSON.encode!(ev) <> "\n")
+
+      # Tampered saved state containing a non-canonical label is refused on restore.
+      {:ok, clean_saved} = Muro.Trace.save(s0)
+
+      bad_saved =
+        clean_saved
+        |> Map.put("line", 1)
+        |> Map.put("instances", [
+          %{
+            "id" => "",
+            "events" => [%{"line" => 1, "event" => ev}],
+            "remaining" => "send Nat end",
+            "expected" => ["send Nat", "stop"],
+            "done" => false,
+            "stopped" => false
+          }
+        ])
+
+      assert {:error, msg} =
+               Muro.Trace.restore("examples/bounded-split.muro", bad_saved, protocol: "direct")
+
+      assert msg =~ "is not legal"
+    end
+
+    # Canonical out-of-bound numeric label still reports the bound error.
+    assert {:error, over3} =
+             Muro.Trace.check(
+               "examples/bounded-split.muro",
+               {:text, ~s|{"action":"recv","role":"direct","label":"3"}\n|},
+               protocol: "direct"
+             )
+
+    assert over3.stderr =~ "line 1: payload 3 is above the bound 2\n"
+
+    # Non-canonical label alongside a matching payload is refused as disagreeing.
+    for bad_label <- ["01", "+1"] do
+      assert {:error, dis} =
+               Muro.Trace.check(
+                 "examples/bounded-split.muro",
+                 {:text,
+                  ~s|{"action":"recv","role":"direct","label":"#{bad_label}","payload":1}\n|},
+                 protocol: "direct"
+               )
+
+      assert dis.stderr =~ "line 1: label and payload disagree\n"
+    end
+
+    # Canonical "1" continues to work with full accurate action and branch coverage.
+    canonical = """
+    {"action":"recv","role":"direct","label":"1"}
+    {"action":"send","role":"direct"}
+    """
+
+    assert {:ok, ok_rep} =
+             Muro.Trace.check("examples/bounded-split.muro", {:text, canonical},
+               protocol: "direct",
+               complete: true
+             )
+
+    assert ok_rep.text =~ "actions: 2/3\n"
+    assert ok_rep.text =~ "branches: 1/3\n"
+    assert ok_rep.text =~ "finished: 1/1\n"
+
+    # Sibling: Bit case (`case b | b0 => ... | b1 => ...`) requires written arm labels b0/b1
+    # and JSON Bit payload 0/1 (not numeric arm labels "0"/"1" and not string payloads "b0"/"b1").
+    for bad_bit_case <- [
+          ~s|{"action":"recv","role":"sized3","label":"0"}|,
+          ~s|{"action":"recv","role":"sized3","label":"1"}|,
+          ~s|{"action":"recv","role":"sized3","label":0}|,
+          ~s|{"action":"recv","role":"sized3","label":"00"}|,
+          ~s|{"action":"recv","role":"sized3","payload":"b0"}|,
+          ~s|{"action":"recv","role":"sized3","payload":"b1"}|,
+          ~s|{"action":"recv","role":"sized3","payload":0.0}|,
+          ~s|{"action":"recv","role":"sized3","label":"b0","payload":"b0"}|,
+          ~s|{"action":"recv","role":"sized3","label":"b0","payload":1}|,
+          ~s|{"action":"recv","role":"sized3","label":"0","payload":0}|
+        ] do
+      assert {:error, _} =
+               Muro.Trace.check("examples/value-protocols.muro", {:text, bad_bit_case <> "\n"},
+                 protocol: "sized3"
+               ),
+             "expected refusal for bit case event #{bad_bit_case}"
+    end
+
+    for good_bit_case <- [
+          ~s|{"action":"recv","role":"sized3","label":"b0"}|,
+          ~s|{"action":"recv","role":"sized3","label":"b0","payload":0}|,
+          ~s|{"action":"recv","role":"sized3","payload":0}|
+        ] do
+      assert {:ok, rep} =
+               Muro.Trace.check(
+                 "examples/value-protocols.muro",
+                 {:text,
+                  good_bit_case <>
+                    "\n" <> ~s|{"action":"send","role":"sized3","payload":[1,2,3]}\n|},
+                 protocol: "sized3",
+                 complete: true
+               )
+
+      assert rep.text =~ "actions: 2/2\n"
+      assert rep.text =~ "branches: 1/2\n"
+      assert rep.text =~ "finished: 1/1\n"
+    end
+
+    # Sibling: choose/branch refuses non-canonical labels and contradictory/malformed payloads.
+    pick = write("session pick := choose end (send Nat end)\n")
+
+    for bad_pick <- [
+          ~s|{"action":"choose","role":"pick","label":"00"}|,
+          ~s|{"action":"choose","role":"pick","label":"+0"}|,
+          ~s|{"action":"choose","role":"pick","label":"0","payload":1}|,
+          ~s|{"action":"choose","role":"pick","label":"0","payload":2}|,
+          ~s|{"action":"choose","role":"pick","label":"0","payload":"bad"}|,
+          ~s|{"action":"choose","role":"pick","label":"0","payload":null}|,
+          ~s|{"action":"choose","role":"pick","payload":0.0}|
+        ] do
+      assert {:error, _} = Muro.Trace.check(pick, {:text, bad_pick <> "\n"}),
+             "expected refusal for choose event #{bad_pick}"
+    end
+
+    assert {:ok, _} =
+             Muro.Trace.check(
+               pick,
+               {:text, ~s|{"action":"choose","role":"pick","label":"0","payload":0}\n|},
+               complete: true
+             )
+
+    # Wrong action (`choose` on a `recv` head) refuses without a spurious payload error.
+    recv_book = write("session r := recv Nat end\n")
+
+    assert {:error, wrong_act} =
+             Muro.Trace.check(
+               recv_book,
+               {:text, ~s|{"action":"choose","role":"r","payload":"bad"}\n|}
+             )
+
+    refute wrong_act.stderr =~ "payload must be 0 or 1"
+    assert wrong_act.stderr =~ "expected:\n  recv Nat\n"
+
+    # Sibling: choreography message refuses non-string role or from even when the other is a string.
+    assert {:error, bad_role} =
+             Muro.Trace.check(
+               "examples/two-phase-commit.muro",
+               {:text, ~s|{"action":"prepare","from":"coordinator","role":123,"to":"alice"}\n|},
+               protocol: "two-phase-commit"
+             )
+
+    assert bad_role.stderr =~ "line 1: role must be a string\n"
+
+    assert {:error, bad_from} =
+             Muro.Trace.check(
+               "examples/two-phase-commit.muro",
+               {:text, ~s|{"action":"prepare","from":123,"role":"coordinator","to":"alice"}\n|},
+               protocol: "two-phase-commit"
+             )
+
+    assert bad_from.stderr =~ "line 1: from must be a string\n"
+  end
+
+  test "labeled data case and constructor payloads fail closed without swallowing decode errors" do
+    book =
+      write("""
+      data Req : Type where
+        req : (slot : Nat) {slot ≤ 1} → Req
+        ping : Req
+
+      session ask := recv (r : Req) (case r
+        | req => end
+        | ping => end)
+
+      session send_req := send Req end
+      """)
+
+    bad_events = [
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req",2]}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req",-1]}|,
+       "payload must be a nat"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req",0.0]}|,
+       "payload must be a nat"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req","not_a_nat"]}|,
+       "payload must be a nat"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":{"ctor":"req","args":"bad"}}|,
+       "constructor args must be a list"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":{"ctor":"req","args":[2]}}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":{"ctor":"req","args":[0],"extra":1}}|,
+       "unexpected constructor payload key extra"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":"req"}|, nil},
+      {~s|{"action":"recv","role":"ask","payload":"req"}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req"]}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":["req",0,1]}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":null}|,
+       "payload does not match data type"},
+      {~s|{"action":"recv","role":"ask","label":"req","payload":"ping"}|,
+       "label and payload disagree"},
+      {~s|{"action":"recv","role":"ask","label":"ping","payload":{"ctor":"ping","extra":1}}|,
+       "unexpected constructor payload key extra"},
+      {~s|{"action":"recv","role":"ask","label":"ping","payload":["ping",0]}|, nil},
+      {~s|{"action":"recv","role":"ask","label":"unknown","payload":["req",0]}|, nil}
+    ]
+
+    {:ok, s0} = Muro.Trace.start(book, protocol: "ask")
+    {:ok, empty_saved} = Muro.Trace.save(s0)
+
+    for {raw, expected_reason} <- bad_events do
+      ev = JSON.decode!(raw)
+
+      assert {:error, rep} = Muro.Trace.check(book, {:text, raw <> "\n"}, protocol: "ask"),
+             "expected batch refusal for #{raw}"
+
+      if expected_reason do
+        assert rep.stderr =~ expected_reason, "expected #{expected_reason} in #{rep.stderr}"
+      end
+
+      assert {:error, refusal} = Muro.Trace.step(s0, ev)
+      if expected_reason, do: assert(refusal.reason == expected_reason)
+
+      assert {:error, %{type: :refusal}, _} = Muro.Trace.step_line(s0, raw <> "\n")
+
+      bad_saved =
+        empty_saved
+        |> Map.put("line", 1)
+        |> Map.put("instances", [
+          %{
+            "id" => "",
+            "events" => [%{"line" => 1, "event" => ev}],
+            "remaining" => "end",
+            "expected" => ["end"],
+            "done" => true,
+            "stopped" => false
+          }
+        ])
+
+      assert {:error, msg} = Muro.Trace.restore(book, bad_saved, protocol: "ask")
+      assert msg =~ "is not legal"
+    end
+
+    # Sibling: non-case constructor object payloads also reject unknown keys.
+    assert {:error, extra_plain} =
+             Muro.Trace.check(
+               book,
+               {:text,
+                ~s|{"action":"send","role":"send_req","payload":{"ctor":"ping","extra":1}}\n|},
+               protocol: "send_req"
+             )
+
+    assert extra_plain.stderr =~ "unexpected constructor payload key extra"
+
+    assert {:error, typo_args} =
+             Muro.Trace.check(
+               book,
+               {:text,
+                ~s|{"action":"send","role":"send_req","payload":{"ctor":"req","arg":[0]}}\n|},
+               protocol: "send_req"
+             )
+
+    assert typo_args.stderr =~ "unexpected constructor payload key arg"
+
+    # Valid omitted-payload and matching-payload labeled data events remain accepted.
+    good_events = [
+      ~s|{"action":"recv","role":"ask","label":"req"}|,
+      ~s|{"action":"recv","role":"ask","label":"req","payload":["req",0]}|,
+      ~s|{"action":"recv","role":"ask","label":"req","payload":["req",1]}|,
+      ~s|{"action":"recv","role":"ask","label":"req","payload":{"ctor":"req","args":[1]}}|,
+      ~s|{"action":"recv","role":"ask","payload":["req",1]}|,
+      ~s|{"action":"recv","role":"ask","label":"ping"}|,
+      ~s|{"action":"recv","role":"ask","label":"ping","payload":"ping"}|,
+      ~s|{"action":"recv","role":"ask","label":"ping","payload":["ping"]}|,
+      ~s|{"action":"recv","role":"ask","label":"ping","payload":{"ctor":"ping"}}|,
+      ~s|{"action":"recv","role":"ask","label":"ping","payload":{"ctor":"ping","args":[]}}|,
+      ~s|{"action":"recv","role":"ask","payload":"ping"}|
+    ]
+
+    for raw <- good_events do
+      assert {:ok, rep} =
+               Muro.Trace.check(book, {:text, raw <> "\n"}, protocol: "ask", complete: true),
+             "expected acceptance for #{raw}"
+
+      assert rep.text =~ "branches: 1/2\n"
+      assert rep.text =~ "finished: 1/1\n"
+    end
+
+    # Generated traces for bounded-field data case still round-trip cleanly.
+    assert {:ok, gen} = Muro.Trace.generate(book, protocol: "ask")
+
+    assert {:ok, gen_rep} =
+             Muro.Trace.check(book, {:text, gen},
+               protocol: "ask",
+               complete: true,
+               require_all_branches: true
+             )
+
+    assert gen_rep.text =~ "branches: 2/2\n"
+  end
+
+  test "witness construction never fabricates open vector lengths or uninhabited values" do
+    book =
+      write("""
+      data Void : Type where
+
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      data Maybe (A : Type) : Type where
+        nothing : Maybe A
+        just : A → Maybe A
+
+      session sized := recv (n : Nat) (send (Vec Nat n) end)
+      session pair_s := recv (n : Nat) (send (Nat × Vec Nat n) end)
+      session rec_s := recv (n : Nat) (send { a : Nat, v : Vec Nat n } end)
+      session box_s := recv (n : Nat) (send (Box (Vec Nat n)) end)
+      session nested_v := recv (n : Nat) (send (Vec (Vec Nat n) 2) end)
+      session nested_v0 := recv (n : Nat) (send (Vec (Vec Nat n) 0) end)
+      session maybe_s := recv (n : Nat) (recv (m : Maybe (Vec Nat n)) (case m
+        | nothing => end
+        | just => end))
+      session loop_v := rec X. recv (n : Nat) (send (Vec Nat n) X)
+      session void_s := send Void end
+      session void_v0 := send (Vec Void 0) end
+      """)
+
+    open_vec_cases = [
+      {"sized",
+       [
+         %{"action" => "recv", "role" => "sized"},
+         %{"action" => "send", "role" => "sized"}
+       ]},
+      {"pair_s",
+       [
+         %{"action" => "recv", "role" => "pair_s"},
+         %{"action" => "send", "role" => "pair_s"}
+       ]},
+      {"pair_s",
+       [
+         %{"action" => "recv", "role" => "pair_s"},
+         %{"action" => "send", "role" => "pair_s", "payload" => [0, [1, 2]]}
+       ]},
+      {"rec_s",
+       [
+         %{"action" => "recv", "role" => "rec_s"},
+         %{"action" => "send", "role" => "rec_s"}
+       ]},
+      {"rec_s",
+       [
+         %{"action" => "recv", "role" => "rec_s"},
+         %{"action" => "send", "role" => "rec_s", "payload" => %{"a" => 0, "v" => [1, 2]}}
+       ]},
+      {"box_s",
+       [
+         %{"action" => "recv", "role" => "box_s"},
+         %{"action" => "send", "role" => "box_s"}
+       ]},
+      {"box_s",
+       [
+         %{"action" => "recv", "role" => "box_s"},
+         %{"action" => "send", "role" => "box_s", "payload" => ["box", [1, 2]]}
+       ]},
+      {"nested_v",
+       [
+         %{"action" => "recv", "role" => "nested_v"},
+         %{"action" => "send", "role" => "nested_v"}
+       ]},
+      {"nested_v0",
+       [
+         %{"action" => "recv", "role" => "nested_v0"},
+         %{"action" => "send", "role" => "nested_v0"}
+       ]},
+      {"nested_v0",
+       [
+         %{"action" => "recv", "role" => "nested_v0"},
+         %{"action" => "send", "role" => "nested_v0", "payload" => []}
+       ]},
+      {"maybe_s",
+       [
+         %{"action" => "recv", "role" => "maybe_s"},
+         %{"action" => "recv", "role" => "maybe_s", "label" => "just"}
+       ]},
+      {"loop_v",
+       [
+         %{"action" => "recv", "role" => "loop_v", "payload" => 1},
+         %{"action" => "send", "role" => "loop_v", "payload" => [7]},
+         %{"action" => "recv", "role" => "loop_v"},
+         %{"action" => "send", "role" => "loop_v"}
+       ]}
+    ]
+
+    for {proto, events} <- open_vec_cases do
+      trace = Enum.map_join(events, "\n", &JSON.encode!/1) <> "\n"
+
+      assert {:error, rep} = Muro.Trace.check(book, {:text, trace}, protocol: proto),
+             "expected refusal for open vector in #{proto}"
+
+      assert rep.stderr =~ "payload for n required by vector length",
+             "expected clear vector length diagnostic for #{proto}, got: #{rep.stderr}"
+
+      # Also verify live step_line and tampered restore refuse the same sequence.
+      {:ok, st} = Muro.Trace.start(book, protocol: proto)
+      {prefix, [last]} = Enum.split(events, length(events) - 1)
+
+      st_before =
+        Enum.reduce(prefix, st, fn ev, acc ->
+          assert {:ok, next_acc, _} = Muro.Trace.step(acc, ev)
+          next_acc
+        end)
+
+      assert {:error, refusal} = Muro.Trace.step(st_before, last)
+      assert refusal.reason == "payload for n required by vector length"
+
+      assert {:error, %{type: :refusal, reason: "payload for n required by vector length"}, _} =
+               Muro.Trace.step_line(st_before, JSON.encode!(last) <> "\n")
+
+      {:ok, saved_before} = Muro.Trace.save(st_before)
+
+      bad_saved =
+        saved_before
+        |> Map.put("line", length(events))
+        |> update_in(["instances", Access.at(0), "events"], fn evs ->
+          evs ++ [%{"line" => length(events), "event" => last}]
+        end)
+
+      assert {:error, msg} = Muro.Trace.restore(book, bad_saved, protocol: proto)
+      assert msg =~ "is not legal"
+      assert msg =~ "payload for n required by vector length"
+    end
+
+    # When a constructor genuinely needs no vector (nothing : Maybe (Vec Nat n)),
+    # omitting n and selecting nothing remains valid because nothing is a closed inhabitant.
+    assert {:ok, _} =
+             Muro.Trace.check(
+               book,
+               {:text,
+                """
+                {"action":"recv","role":"maybe_s"}
+                {"action":"recv","role":"maybe_s","label":"nothing"}
+                """},
+               protocol: "maybe_s",
+               complete: true
+             )
+
+    # When n is concretely supplied, intentionally omitted payloads with concrete vector
+    # lengths remain accepted, and trace generation still round-trips.
+    for {proto, tr} <- [
+          {"sized",
+           ~s|{"action":"recv","role":"sized","payload":2}\n{"action":"send","role":"sized"}\n|},
+          {"box_s",
+           ~s|{"action":"recv","role":"box_s","payload":2}\n{"action":"send","role":"box_s"}\n|},
+          {"maybe_s",
+           ~s|{"action":"recv","role":"maybe_s","payload":2}\n{"action":"recv","role":"maybe_s","label":"just"}\n|}
+        ] do
+      assert {:ok, _} = Muro.Trace.check(book, {:text, tr}, protocol: proto, complete: true)
+    end
+
+    assert {:ok, gen_sized} = Muro.Trace.generate(book, protocol: "sized")
+
+    assert {:ok, _} =
+             Muro.Trace.check(book, {:text, gen_sized}, protocol: "sized", complete: true)
+
+    # Uninhabited data types fail closed on omitted payloads, empty vectors, and generation.
+    assert {:error, _} =
+             Muro.Trace.check(book, {:text, ~s|{"action":"send","role":"void_s"}\n|},
+               protocol: "void_s"
+             )
+
+    assert {:error, _} =
+             Muro.Trace.check(
+               book,
+               {:text, ~s|{"action":"send","role":"void_v0","payload":[]}\n|},
+               protocol: "void_v0"
+             )
+
+    assert {:error, _} = Muro.Trace.generate(book, protocol: "void_s")
+  end
+
+  test "rec X. end formats remaining protocol as end when done" do
+    rend = write("session rend := rec X. end\n")
+    {:ok, s0} = Muro.Trace.start(rend)
+    assert Muro.Trace.done?(s0)
+    assert {:ok, ["end"]} = Muro.Trace.expected(s0)
+    assert {:ok, rem0} = Muro.Trace.remaining(s0)
+    assert rem0.engine == :rec_table
+    assert rem0.text == "end"
+    assert rem0.done
+
+    assert {:ok, saved} = Muro.Trace.save(s0)
+    assert {:ok, s0_restored} = Muro.Trace.restore(rend, saved)
+    assert Muro.Trace.done?(s0_restored)
+  end
+
   defp mix_with_stdin(args, stdin) do
     parent = self()
 

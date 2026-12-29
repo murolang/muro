@@ -164,11 +164,15 @@ defmodule Muro.Trace do
   """
   def step_line(%__MODULE__{} = state, raw_line) when is_binary(raw_line) do
     line_no = state.line + 1
-    clean = raw_line |> String.trim_trailing("\n") |> String.trim_trailing("\r")
+    clean = strip_one_eol(raw_line)
     trimmed = String.trim(clean)
     bumped = %{state | line: line_no}
 
     cond do
+      String.contains?(clean, "\n") ->
+        {:error, %{type: :malformed, line: line_no, reason: "expected a single line", raw: clean},
+         bumped}
+
       trimmed == "" or String.starts_with?(trimmed, "#") ->
         {:skip, bumped}
 
@@ -631,7 +635,7 @@ defmodule Muro.Trace do
   defp collect_reachable_sessions(proto, book, acc) do
     targets =
       proto
-      |> jump_targets([])
+      |> session_targets([])
       |> Enum.map(&jump_name/1)
       |> Enum.uniq()
 
@@ -656,6 +660,21 @@ defmodule Muro.Trace do
       end
     end)
   end
+
+  defp session_targets({:sjump, target, _args}, acc), do: [target | acc]
+  defp session_targets({:sess, target, _args}, acc), do: [target | acc]
+  defp session_targets({:dual, name}, acc) when is_binary(name), do: [name | acc]
+  defp session_targets({:dual, inner}, acc), do: session_targets(inner, acc)
+
+  defp session_targets(term, acc) when is_tuple(term) do
+    Enum.reduce(Tuple.to_list(term), acc, &session_targets/2)
+  end
+
+  defp session_targets(terms, acc) when is_list(terms) do
+    Enum.reduce(terms, acc, &session_targets/2)
+  end
+
+  defp session_targets(_other, acc), do: acc
 
   defp reset_state(%__MODULE__{} = state) do
     %{
@@ -979,14 +998,17 @@ defmodule Muro.Trace do
   defp split_trace_lines(""), do: []
 
   defp split_trace_lines(text) do
-    trimmed =
-      cond do
-        String.ends_with?(text, "\r\n") -> String.slice(text, 0, String.length(text) - 2)
-        String.ends_with?(text, "\n") -> String.slice(text, 0, String.length(text) - 1)
-        true -> text
-      end
+    text
+    |> strip_one_eol()
+    |> String.split(~r/\r?\n/)
+  end
 
-    String.split(trimmed, ~r/\r?\n/)
+  defp strip_one_eol(text) do
+    cond do
+      String.ends_with?(text, "\r\n") -> String.replace_suffix(text, "\r\n", "")
+      String.ends_with?(text, "\n") -> String.replace_suffix(text, "\n", "")
+      true -> text
+    end
   end
 
   defp id_of(obj) do
@@ -1213,24 +1235,26 @@ defmodule Muro.Trace do
   end
 
   defp message_from(obj, _line) do
+    has_from = Map.has_key?(obj, "from")
+    has_role = Map.has_key?(obj, "role")
     from = Map.get(obj, "from")
     role = Map.get(obj, "role")
 
     cond do
-      is_binary(from) and is_binary(role) and from != role ->
-        {:error, "from and role disagree"}
-
-      is_binary(from) ->
-        {:ok, from}
-
-      is_binary(role) ->
-        {:ok, role}
-
-      Map.has_key?(obj, "from") and not is_binary(from) ->
+      has_from and not is_binary(from) ->
         {:error, "from must be a string"}
 
-      Map.has_key?(obj, "role") and not is_binary(role) ->
+      has_role and not is_binary(role) ->
         {:error, "role must be a string"}
+
+      has_from and has_role and from != role ->
+        {:error, "from and role disagree"}
+
+      has_from ->
+        {:ok, from}
+
+      has_role ->
+        {:ok, role}
 
       true ->
         {:error, "missing from"}
@@ -1434,14 +1458,27 @@ defmodule Muro.Trace do
   # Translating NDJSON events into `Muro.Deriv` moves
   # ------------------------------------------------------------------------
 
-  defp event_to_deriv(_head, %{action: action} = ev, _decls)
+  defp event_to_deriv(head, %{action: action} = ev, _decls)
        when action in ["choose", "branch"] do
     dir = if action == "choose", do: :send, else: :recv
+    expected_tag = if action == "choose", do: :choose, else: :branch
 
-    case select_choice_bit(ev) do
-      {:ok, :b0} -> {:move, {:sel, dir, :b0}, %{arm_idx: 0, bound_name: nil, omitted_name: nil}}
-      {:ok, :b1} -> {:move, {:sel, dir, :b1}, %{arm_idx: 1, bound_name: nil, omitted_name: nil}}
-      :none -> {:move, {:sel, dir, :invalid}, %{arm_idx: nil, bound_name: nil, omitted_name: nil}}
+    if match?({^expected_tag, _, _}, head) do
+      case select_choice_bit(ev) do
+        {:ok, :b0} ->
+          {:move, {:sel, dir, :b0}, %{arm_idx: 0, bound_name: nil, omitted_name: nil}}
+
+        {:ok, :b1} ->
+          {:move, {:sel, dir, :b1}, %{arm_idx: 1, bound_name: nil, omitted_name: nil}}
+
+        {:error, reason} ->
+          {:bad_event, reason}
+
+        :none ->
+          {:move, {:sel, dir, :invalid}, %{arm_idx: nil, bound_name: nil, omitted_name: nil}}
+      end
+    else
+      {:move, {:sel, dir, :invalid}, %{arm_idx: nil, bound_name: nil, omitted_name: nil}}
     end
   end
 
@@ -1455,11 +1492,30 @@ defmodule Muro.Trace do
     end
   end
 
-  defp select_choice_bit(%{label: "0"}), do: {:ok, :b0}
-  defp select_choice_bit(%{label: "1"}), do: {:ok, :b1}
-  defp select_choice_bit(%{label: nil, has_payload: true, payload: 0}), do: {:ok, :b0}
-  defp select_choice_bit(%{label: nil, has_payload: true, payload: 1}), do: {:ok, :b1}
-  defp select_choice_bit(_), do: :none
+  defp select_choice_bit(ev) do
+    cond do
+      ev.has_payload and ev.payload not in [0, 1] ->
+        {:error, "payload must be 0 or 1"}
+
+      ev.has_payload and ev.label != nil and ev.label != Integer.to_string(ev.payload) ->
+        {:error, "label and payload disagree"}
+
+      ev.label == "0" ->
+        {:ok, :b0}
+
+      ev.label == "1" ->
+        {:ok, :b1}
+
+      ev.label == nil and ev.has_payload and ev.payload === 0 ->
+        {:ok, :b0}
+
+      ev.label == nil and ev.has_payload and ev.payload === 1 ->
+        {:ok, :b1}
+
+      true ->
+        :none
+    end
+  end
 
   defp head_dir({:send, _, _}), do: :send
   defp head_dir({:dsend, _, _, _}), do: :send
@@ -1522,14 +1578,14 @@ defmodule Muro.Trace do
         {:move, {:say, dir, :any, :invalid}, %{arm_idx: nil, bound_name: nil, omitted_name: nil}}
 
       is_binary(ev.label) ->
-        case Integer.parse(ev.label) do
-          {n, ""} when n >= 0 ->
+        case parse_canonical_nat(ev.label) do
+          {:ok, n} ->
             arm_idx = find_arm_index(arms, ev.label)
 
             {:move, {:say, dir, :any, {:nat, n}},
              %{arm_idx: arm_idx, bound_name: nil, omitted_name: nil}}
 
-          _ ->
+          :error ->
             {:move, {:say, dir, :any, :invalid},
              %{arm_idx: nil, bound_name: nil, omitted_name: nil}}
         end
@@ -1611,10 +1667,10 @@ defmodule Muro.Trace do
       ev.has_payload and ev.label != nil and ev.label != Integer.to_string(ev.payload) ->
         {:error, "label and payload disagree"}
 
-      ev.has_payload and ev.payload == 0 ->
+      ev.has_payload and ev.payload === 0 ->
         {:ok, :b0}
 
-      ev.has_payload and ev.payload == 1 ->
+      ev.has_payload and ev.payload === 1 ->
         {:ok, :b1}
 
       ev.label == "0" ->
@@ -1658,9 +1714,7 @@ defmodule Muro.Trace do
     lbl_bit =
       case ev.label do
         "b0" -> :b0
-        "0" -> :b0
         "b1" -> :b1
-        "1" -> :b1
         nil -> nil
         _ -> :invalid
       end
@@ -1668,8 +1722,8 @@ defmodule Muro.Trace do
     pay_bit =
       cond do
         not ev.has_payload -> nil
-        ev.payload in [0, "b0"] -> :b0
-        ev.payload in [1, "b1"] -> :b1
+        ev.payload === 0 -> :b0
+        ev.payload === 1 -> :b1
         true -> :invalid
       end
 
@@ -1699,42 +1753,24 @@ defmodule Muro.Trace do
       %{ctors: ctors} ->
         case Map.fetch(ctors, label) do
           {:ok, field_tmpls} ->
-            cond do
-              not ev.has_payload ->
-                with {:ok, args} <- witness_ctor_fields(dname, targs, field_tmpls, decls) do
-                  {:ok, {:con, label, args}, label}
-                else
-                  :none -> :none
-                end
-
-              is_binary(ev.payload) ->
-                if ev.payload == label do
-                  with {:ok, args} <- witness_ctor_fields(dname, targs, field_tmpls, decls) do
-                    {:ok, {:con, label, args}, label}
+            if ev.has_payload do
+              case json_to_val(ev.payload, {:dat, dname, targs}, nil, decls) do
+                {:ok, {:con, cname, _} = val} ->
+                  if to_string(cname) == label do
+                    {:ok, val, label}
                   else
-                    :none -> :none
+                    {:error, "label and payload disagree"}
                   end
-                else
-                  {:error, "label and payload disagree"}
-                end
 
-              true ->
-                case json_to_val(ev.payload, {:dat, dname, targs}, nil, decls) do
-                  {:ok, {:con, cname, _} = val} ->
-                    if to_string(cname) == label do
-                      {:ok, val, label}
-                    else
-                      {:error, "label and payload disagree"}
-                    end
-
-                  {:error, _} ->
-                    # Allow opaque metadata in `payload` when `label` names a valid constructor.
-                    with {:ok, args} <- witness_ctor_fields(dname, targs, field_tmpls, decls) do
-                      {:ok, {:con, label, args}, label}
-                    else
-                      :none -> :none
-                    end
-                end
+                {:error, reason} ->
+                  {:error, reason}
+              end
+            else
+              with {:ok, args} <- witness_ctor_fields(dname, targs, field_tmpls, decls) do
+                {:ok, {:con, label, args}, label}
+              else
+                :none -> :none
+              end
             end
 
           :error ->
@@ -1847,12 +1883,19 @@ defmodule Muro.Trace do
 
   defp json_to_val(%{"ctor" => cname} = map, {:dat, dname, targs}, _label, decls)
        when is_binary(cname) do
-    raw_args = Map.get(map, "args", [])
+    extra = Map.keys(map) -- ["ctor", "args"]
 
-    if is_list(raw_args) do
-      decode_data_args(dname, targs, cname, raw_args, decls)
-    else
-      {:error, "constructor args must be a list"}
+    cond do
+      extra != [] ->
+        bad_key = hd(Enum.sort(extra))
+        bad_key_str = if is_binary(bad_key), do: bad_key, else: inspect(bad_key)
+        {:error, "unexpected constructor payload key #{bad_key_str}"}
+
+      Map.has_key?(map, "args") and not is_list(map["args"]) ->
+        {:error, "constructor args must be a list"}
+
+      true ->
+        decode_data_args(dname, targs, cname, Map.get(map, "args", []), decls)
     end
   end
 
@@ -1891,7 +1934,10 @@ defmodule Muro.Trace do
   end
 
   defp witness_val(:nat, _decls, _seen), do: {:ok, {:nat, 0}}
-  defp witness_val({:bnat, _w}, _decls, _seen), do: {:ok, {:nat, 0}}
+
+  defp witness_val({:bnat, w}, _decls, _seen) when is_integer(w) and w >= 0,
+    do: {:ok, {:nat, 0}}
+
   defp witness_val(:bit, _decls, _seen), do: {:ok, :b0}
   defp witness_val(:unit, _decls, _seen), do: {:ok, :tt}
 
@@ -1916,18 +1962,13 @@ defmodule Muro.Trace do
     end
   end
 
-  defp witness_val({:vec, ety, e}, decls, seen) do
-    ix =
-      case e do
-        {:lit, n} -> {:nat, n}
-        {:var, x} -> {:var, x}
-        other -> other
-      end
-
+  defp witness_val({:vec, ety, {:lit, n}}, decls, seen) when is_integer(n) and n >= 0 do
     with {:ok, elem} <- witness_val(ety, decls, seen) do
-      {:ok, {:rep, ix, elem}}
+      {:ok, {:rep, {:nat, n}, elem}}
     end
   end
+
+  defp witness_val({:vec, _ety, _e}, _decls, _seen), do: :none
 
   defp witness_val({:dat, dname, targs}, decls, seen) do
     key = {to_string(dname), targs}
@@ -1996,11 +2037,23 @@ defmodule Muro.Trace do
 
   defp nat_payload?(n), do: is_integer(n) and n >= 0
 
+  defp parse_canonical_nat(str) when is_binary(str) do
+    case Integer.parse(str) do
+      {n, ""} when n >= 0 ->
+        if Integer.to_string(n) == str, do: {:ok, n}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_canonical_nat(_), do: :error
+
   # ------------------------------------------------------------------------
   # Refusal diagnostics (only reached after `Muro.Deriv` returns `:none`)
   # ------------------------------------------------------------------------
 
-  defp diagnose_deriv_refusal(head, ev, inst, _state) do
+  defp diagnose_deriv_refusal(head, ev, inst, state) do
     dir = action_dir(ev.action)
 
     cond do
@@ -2011,7 +2064,7 @@ defmodule Muro.Trace do
         nil
 
       true ->
-        diagnose_payload_head(head, ev, inst)
+        diagnose_payload_head(head, ev, inst, state.decls)
     end
   end
 
@@ -2021,7 +2074,7 @@ defmodule Muro.Trace do
   defp action_dir("branch"), do: :recv
   defp action_dir(_), do: nil
 
-  defp diagnose_payload_head({tag, name, bound, cont}, ev, inst)
+  defp diagnose_payload_head({tag, name, bound, cont}, ev, inst, _decls)
        when tag in [:esend, :erecv] do
     case bound do
       {:var, missing} ->
@@ -2047,8 +2100,8 @@ defmodule Muro.Trace do
           not ev.has_payload ->
             case cont do
               {:case, {:name, ^name}, _} ->
-                case ev.label && Integer.parse(ev.label) do
-                  {n, ""} when n > w -> "payload #{n} is above the bound #{w}"
+                case parse_canonical_nat(ev.label) do
+                  {:ok, n} when n > w -> "payload #{n} is above the bound #{w}"
                   _ -> nil
                 end
 
@@ -2065,16 +2118,25 @@ defmodule Muro.Trace do
     end
   end
 
-  defp diagnose_payload_head({tag, {:vec, _ety, e}, _}, ev, inst) when tag in [:send, :recv] do
-    diagnose_vec(e, ev, inst)
+  defp diagnose_payload_head({tag, {:vec, _ety, e} = ty, _}, ev, inst, decls)
+       when tag in [:send, :recv] do
+    diagnose_vec(e, ev, inst) || diagnose_nested_vec(ty, ev, inst, decls)
   end
 
-  defp diagnose_payload_head({tag, _name, {:vec, _ety, e}, _}, ev, inst)
+  defp diagnose_payload_head({tag, _name, {:vec, _ety, e} = ty, _}, ev, inst, decls)
        when tag in [:dsend, :drecv] do
-    diagnose_vec(e, ev, inst)
+    diagnose_vec(e, ev, inst) || diagnose_nested_vec(ty, ev, inst, decls)
   end
 
-  defp diagnose_payload_head(_head, _ev, _inst), do: nil
+  defp diagnose_payload_head({tag, ty, _}, ev, inst, decls) when tag in [:send, :recv] do
+    diagnose_nested_vec(ty, ev, inst, decls)
+  end
+
+  defp diagnose_payload_head({tag, _name, ty, _}, ev, inst, decls) when tag in [:dsend, :drecv] do
+    diagnose_nested_vec(ty, ev, inst, decls)
+  end
+
+  defp diagnose_payload_head(_head, _ev, _inst, _decls), do: nil
 
   defp diagnose_vec({:lit, n}, %{has_payload: true, payload: list}, _inst) when is_list(list) do
     if length(list) != n do
@@ -2086,6 +2148,16 @@ defmodule Muro.Trace do
 
   defp diagnose_vec({:var, missing}, %{has_payload: true, payload: list}, inst)
        when is_list(list) do
+    diagnose_open_vec_var(missing, inst)
+  end
+
+  defp diagnose_vec({:var, missing}, %{has_payload: false}, inst) do
+    diagnose_open_vec_var(missing, inst)
+  end
+
+  defp diagnose_vec(_e, _ev, _inst), do: nil
+
+  defp diagnose_open_vec_var(missing, inst) do
     if MapSet.member?(inst.omitted, to_string(missing)) do
       "payload for #{missing} required by vector length"
     else
@@ -2093,7 +2165,146 @@ defmodule Muro.Trace do
     end
   end
 
-  defp diagnose_vec(_e, _ev, _inst), do: nil
+  defp diagnose_nested_vec(ty, ev, inst, decls) do
+    case open_vec_var_in_ty(ty, ev, decls, MapSet.new()) do
+      {:ok, missing} -> diagnose_open_vec_var(missing, inst)
+      :none -> nil
+    end
+  end
+
+  defp open_vec_var_in_ty({:vec, _ety, {:var, missing}}, _ev, _decls, _seen),
+    do: {:ok, missing}
+
+  defp open_vec_var_in_ty({:vec, ety, _e}, _ev, decls, seen),
+    do: open_vec_var_in_ty(ety, nil, decls, seen)
+
+  defp open_vec_var_in_ty({:pair, a, b}, ev, decls, seen) do
+    {ea, eb} =
+      case ev do
+        %{has_payload: true, payload: [pa, pb]} ->
+          {%{has_payload: true, payload: pa, label: nil},
+           %{has_payload: true, payload: pb, label: nil}}
+
+        _ ->
+          {nil, nil}
+      end
+
+    case open_vec_var_in_ty(a, ea, decls, seen) do
+      {:ok, _} = found -> found
+      :none -> open_vec_var_in_ty(b, eb, decls, seen)
+    end
+  end
+
+  defp open_vec_var_in_ty({:rec, fields}, ev, decls, seen) when is_list(fields) do
+    Enum.find_value(fields, :none, fn {fname, fty} ->
+      sub_ev =
+        case ev do
+          %{has_payload: true, payload: map} when is_map(map) ->
+            case Map.fetch(map, to_string(fname)) do
+              {:ok, fv} -> %{has_payload: true, payload: fv, label: nil}
+              :error -> nil
+            end
+
+          _ ->
+            nil
+        end
+
+      case open_vec_var_in_ty(fty, sub_ev, decls, seen) do
+        {:ok, _} = found -> found
+        :none -> nil
+      end
+    end)
+  end
+
+  defp open_vec_var_in_ty({:dat, dname, targs}, ev, decls, seen) do
+    key = {to_string(dname), targs}
+
+    if MapSet.member?(seen, key) do
+      :none
+    else
+      seen2 = MapSet.put(seen, key)
+
+      case Map.get(decls, to_string(dname)) do
+        %{order: order, ctors: ctors} ->
+          case chosen_ctor(ev) do
+            {:ctor, cname, :any} ->
+              case Map.fetch(ctors, cname) do
+                {:ok, tmpls} ->
+                  open_vec_var_in_tmpls(dname, targs, tmpls, nil, decls, seen2)
+
+                :error ->
+                  :none
+              end
+
+            {:ctor, cname, raw_args} when is_list(raw_args) ->
+              case Map.fetch(ctors, cname) do
+                {:ok, tmpls} when length(raw_args) == length(tmpls) ->
+                  open_vec_var_in_tmpls(dname, targs, tmpls, raw_args, decls, seen2)
+
+                _ ->
+                  :none
+              end
+
+            :none when order != [] ->
+              vars =
+                Enum.map(order, fn cname ->
+                  open_vec_var_in_tmpls(dname, targs, Map.fetch!(ctors, cname), nil, decls, seen2)
+                end)
+
+              if Enum.all?(vars, &match?({:ok, _}, &1)), do: hd(vars), else: :none
+
+            :none ->
+              :none
+          end
+
+        _ ->
+          :none
+      end
+    end
+  end
+
+  defp open_vec_var_in_ty(_ty, _ev, _decls, _seen), do: :none
+
+  defp open_vec_var_in_tmpls(dname, targs, tmpls, nil, decls, seen) do
+    Enum.find_value(tmpls, :none, fn tmpl ->
+      fty = inst_tmpl(tmpl, dname, targs)
+
+      case open_vec_var_in_ty(fty, nil, decls, seen) do
+        {:ok, _} = found -> found
+        :none -> nil
+      end
+    end)
+  end
+
+  defp open_vec_var_in_tmpls(dname, targs, tmpls, raw_args, decls, seen) when is_list(raw_args) do
+    Enum.zip(tmpls, raw_args)
+    |> Enum.find_value(:none, fn {tmpl, raw} ->
+      fty = inst_tmpl(tmpl, dname, targs)
+      sub_ev = %{has_payload: true, payload: raw, label: nil}
+
+      case open_vec_var_in_ty(fty, sub_ev, decls, seen) do
+        {:ok, _} = found -> found
+        :none -> nil
+      end
+    end)
+  end
+
+  defp chosen_ctor(%{has_payload: true, payload: cname}) when is_binary(cname),
+    do: {:ctor, cname, []}
+
+  defp chosen_ctor(%{has_payload: true, payload: [cname | raw_args]}) when is_binary(cname),
+    do: {:ctor, cname, raw_args}
+
+  defp chosen_ctor(%{has_payload: true, payload: %{"ctor" => cname} = map})
+       when is_binary(cname) do
+    args = Map.get(map, "args", [])
+    if is_list(args), do: {:ctor, cname, args}, else: :none
+  end
+
+  defp chosen_ctor(%{has_payload: false, label: label}) when is_binary(label),
+    do: {:ctor, label, :any}
+
+  defp chosen_ctor(_), do: :none
 
   # ------------------------------------------------------------------------
   # Exposure through `Muro.Deriv`
@@ -2409,6 +2620,7 @@ defmodule Muro.Trace do
   defp residual_of(head, _inst), do: head
 
   defp format_remaining(_head, %{stopped: true}), do: "stopped"
+  defp format_remaining(:end, %{stopped: false}), do: "end"
 
   defp format_remaining(_head, %{engine: :rec_table, idx: idx, slot_meta: slot_meta}) do
     slot_meta |> Map.fetch!(idx) |> Map.fetch!(:proto) |> format_session_proto()
@@ -3191,9 +3403,9 @@ defmodule Muro.Trace do
       event = %{"role" => name, "action" => verb, "label" => label}
 
       event =
-        case Integer.parse(label) do
-          {n, ""} -> Map.put(event, "payload", n)
-          _ -> event
+        case parse_canonical_nat(label) do
+          {:ok, n} -> Map.put(event, "payload", n)
+          :error -> event
         end
 
       %{arm: i, event: event}
