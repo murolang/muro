@@ -246,6 +246,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree/Deriv.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree/DerivRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentWF.agda
@@ -287,6 +289,7 @@ agda-agree:
 	  printf '%s\n' "$$stamp" > $(AGREE_STAMP); \
 	fi
 	mix muro.agree --checker $(AGREE_BIN) --jobs 3
+	mix muro.agree --deriv --checker $(AGREE_BIN)
 
 elixir:
 	mix test
