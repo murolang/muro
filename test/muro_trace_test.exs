@@ -57,9 +57,8 @@ defmodule Muro.TraceTest do
   def one : run Nat := 0
   """
 
-  # Two `rec` binders of one name sit at one position. The checker accepts
-  # the book. Expose reports the second binder as an unguarded session call.
-  # A protocol whose head is only a jump to itself is refused before a trace.
+  # Two leading `rec` binders of one name collapse to one guarded loop in
+  # `Muro.Rec.elabC` and `Muro.DerivRec.loadS` (`[{:s_send, :nat, 0}]`).
   @nested_rec """
   session nest := rec X. rec X. send Nat X
   """
@@ -344,27 +343,42 @@ defmodule Muro.TraceTest do
            ).text =~ "finished:"
   end
 
-  test "an evidence bound uses the innermost binding of a shadowed name" do
+  test "an evidence bound resolves against the outer binder, and nested drecv shadows" do
+    # In `Muro.Prefix.subProto` and `Muro.Deriv.delta/3`, the bound `e` in
+    # `esend y e S` refers to the outer `w` bound by `recv (w : Nat)`, not
+    # to the value sent for `y`.
     shadow = """
     session shadow := recv (w : Nat) (send (w : Nat) {w ≤ w} end)
     """
 
-    assert {:ok, _} =
-             check(
-               shadow,
-               """
-               {"action":"recv","role":"shadow"}
-               {"action":"send","payload":9,"role":"shadow"}
-               """,
-               complete: true
-             )
+    {:error, omitted} =
+      check(
+        shadow,
+        """
+        {"action":"recv","role":"shadow"}
+        {"action":"send","payload":9,"role":"shadow"}
+        """
+      )
+
+    assert omitted.stderr =~ "line 2: payload for w required by evidence bound\n"
+
+    {:error, above} =
+      check(
+        shadow,
+        """
+        {"action":"recv","payload":1,"role":"shadow"}
+        {"action":"send","payload":9,"role":"shadow"}
+        """
+      )
+
+    assert above.stderr =~ "line 2: payload 9 is above the bound 1\n"
 
     assert {:ok, _} =
              check(
                shadow,
                """
                {"action":"recv","payload":1,"role":"shadow"}
-               {"action":"send","payload":9,"role":"shadow"}
+               {"action":"send","payload":1,"role":"shadow"}
                """,
                complete: true
              )
@@ -378,7 +392,7 @@ defmodule Muro.TraceTest do
         """
       )
 
-    assert missing.stderr =~ "line 2: payload for w required by evidence bound\n"
+    assert missing.stderr =~ "line 2: payload required\n"
 
     nest = """
     session nest := recv (w : Nat) (recv (w : Nat) (send (d : Nat) {d ≤ w} end))
@@ -1021,37 +1035,21 @@ defmodule Muro.TraceTest do
              Muro.Trace.check("examples/session-calls.muro", {:text, sends}, protocol: "stream0")
   end
 
-  test "an expose failure is a structured error from check and generate" do
+  test "leading rec binders conform to Muro.DerivRec, and expose failures are structured errors" do
+    # `rec X. rec X. send Nat X` is a valid guarded loop in `Muro.DerivRec`.
     path = write(@nested_rec)
     event = ~s|{"action":"send","payload":0,"role":"nest"}\n|
-    trace = write_text("nest.ndjson", event)
 
-    assert {:error, report} = Muro.Trace.check(path, {:text, event})
-    assert is_map(report)
-    assert report.stderr =~ "line 1: unguarded session call\n"
-    decoded = JSON.decode!(report.json)
-    assert decoded["ok"] == false
-    assert decoded["reason"] == "unguarded session call"
-    assert decoded["expected"] == ["end"]
+    assert {:ok, report} = Muro.Trace.check(path, {:text, event}, require_all_actions: true)
+    assert report.text =~ "events: 1\n"
+    assert report.text =~ "actions: 1/1\n"
 
-    assert {:error, "unguarded session call"} = Muro.Trace.generate(path)
+    assert {:ok, gen_nest} = Muro.Trace.generate(path, max_steps: 4)
+    assert event_count(gen_nest) == 1
+    assert {:ok, _} = Muro.Trace.check(path, {:text, gen_nest})
 
-    refused = compare(["trace", path, trace])
-    assert refused.code == 1
-    assert refused.stderr =~ "unguarded session call"
-    refute refused.stdout =~ "CaseClauseError"
-    refute refused.stderr =~ "CaseClauseError"
-
-    {body, err, 1} = cli(["trace", path, trace, "--json"])
-    assert err == ""
-    assert JSON.decode!(body)["reason"] == "unguarded session call"
-    refute body =~ "CaseClauseError"
-
-    generated = compare(["trace", "--generate", path])
-    assert generated.code == 1
-    assert generated.stderr =~ "unguarded session call"
-    refute generated.stderr =~ "CaseClauseError"
-
+    # An uninstantiated jump argument produces a structured expose error on
+    # the step that attempts to open the jump, never a CaseClauseError.
     rebound = write(@rebind)
 
     omitted = """
@@ -1059,12 +1057,25 @@ defmodule Muro.TraceTest do
     {"action":"recv","payload":0,"role":"s0"}
     """
 
+    omitted_file = write_text("rebind_omitted.ndjson", omitted)
+
     assert {:error, open} =
              Muro.Trace.check(rebound, {:text, omitted}, protocol: "s0")
 
     assert is_map(open)
     assert open.stderr =~ "line 2: argument n is not a nat\n"
     assert JSON.decode!(open.json)["reason"] == "argument n is not a nat"
+
+    refused = compare(["trace", rebound, omitted_file, "--protocol", "s0"])
+    assert refused.code == 1
+    assert refused.stderr =~ "argument n is not a nat"
+    refute refused.stdout =~ "CaseClauseError"
+    refute refused.stderr =~ "CaseClauseError"
+
+    {body, err, 1} = cli(["trace", rebound, omitted_file, "--protocol", "s0", "--json"])
+    assert err == ""
+    assert JSON.decode!(body)["reason"] == "argument n is not a nat"
+    refute body =~ "CaseClauseError"
 
     kept = """
     {"action":"recv","payload":4,"role":"s0"}
