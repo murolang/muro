@@ -169,8 +169,15 @@ defmodule Muro.Lower.RustVerified do
       mname = Map.fetch!(const_names, name)
 
       with {:ok, rty} <- adapt_type(decl.type),
-           env = %{stack: [], tail?: false, infer_arms: false, top_decls: top_decls},
-           :ok <- body_check(env, decl.value, simple_ty(decl.type)),
+           ret_ty = simple_ty(decl.type),
+           env = %{
+             stack: [],
+             tail?: false,
+             ret_ty: ret_ty,
+             infer_arms: false,
+             top_decls: top_decls
+           },
+           :ok <- body_check(env, decl.value, ret_ty),
            {:ok, body_p} <- adapt_expr(env, decl.value) do
         pfn = {:mkPFn, true, mname, :paramNil, rty, body_p}
         {:cont, {:ok, [pfn | acc]}}
@@ -194,8 +201,15 @@ defmodule Muro.Lower.RustVerified do
       with :ok <- check_unique_params(decl.params, name),
            {:ok, {rparams, stack}} <- adapt_params(decl.params),
            {:ok, ret_rty} <- adapt_type(decl.ret),
-           env = %{stack: stack, tail?: true, infer_arms: false, top_decls: top_decls},
-           :ok <- body_check(env, decl.body, simple_ty(decl.ret)),
+           ret_ty = simple_ty(decl.ret),
+           env = %{
+             stack: stack,
+             tail?: true,
+             ret_ty: ret_ty,
+             infer_arms: false,
+             top_decls: top_decls
+           },
+           :ok <- body_check(env, decl.body, ret_ty),
            {:ok, body_p} <- adapt_expr(env, decl.body) do
         pfn = {:mkPFn, false, mname, list_to_param_list(rparams), ret_rty, body_p}
         {:cont, {:ok, [pfn | acc]}}
@@ -520,8 +534,10 @@ defmodule Muro.Lower.RustVerified do
   defp adapt_block_stmts(env, [{:expr_stmt, expr, _} | rest], tail_expr, bspan) do
     # A statement has no expected type. `adapt_expr` reports pattern errors
     # before `infer_error` looks at a literal or an operand.
-    with {:ok, p_rhs} <- adapt_expr(%{env | tail?: false, infer_arms: true}, expr),
-         :ok <- infer_error(env, expr),
+    stmt_env = %{env | tail?: false}
+
+    with {:ok, p_rhs} <- adapt_expr(%{stmt_env | infer_arms: true}, expr),
+         :ok <- infer_error(stmt_env, expr),
          env2 = %{env | stack: [:anon | env.stack]},
          {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
       {:ok, {:pLet, false, "_", :noRTy, p_rhs, p_body}}
@@ -538,17 +554,21 @@ defmodule Muro.Lower.RustVerified do
     # An annotated `let` checks the right-hand side against that type.
     # An unannotated `let` infers it, so a nested match checks its arms
     # only after its patterns.
-    rhs_env = %{env | tail?: false, infer_arms: is_nil(ann_ast)}
+    rhs_check_env = %{env | tail?: false}
+    rhs_env = %{rhs_check_env | infer_arms: is_nil(ann_ast)}
 
     with {:ok, opt_ann} <- ann_res,
          {:ok, p_rhs} <- adapt_expr(rhs_env, rhs),
-         :ok <- rhs_constraint(env, ann_ast, rhs) do
+         :ok <- rhs_constraint(rhs_check_env, ann_ast, rhs) do
       case pat do
         {:ident_pat, "None", pspan} ->
           err(pspan, "refutable pattern 'None' in 'let' is not supported")
 
         {:ident_pat, name, _} ->
-          env2 = %{env | stack: [{:var, name, let_binding_ty(env, ann_ast, rhs)} | env.stack]}
+          env2 = %{
+            env
+            | stack: [{:var, name, let_binding_ty(rhs_check_env, ann_ast, rhs)} | env.stack]
+          }
 
           with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
             {:ok, {:pLet, true, name, opt_ann, p_rhs, p_body}}
@@ -561,11 +581,13 @@ defmodule Muro.Lower.RustVerified do
             {:ok, {:pLet, false, "_", opt_ann, p_rhs, p_body}}
           end
 
-        {:unit_pat, _} ->
-          env2 = %{env | stack: [:anon | env.stack]}
+        {:unit_pat, pspan} ->
+          with :ok <- check_unit_pat(rhs_check_env, ann_ast, rhs, pspan) do
+            env2 = %{env | stack: [:anon | env.stack]}
 
-          with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
-            {:ok, {:pLet, false, "_", opt_ann, p_rhs, p_body}}
+            with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
+              {:ok, {:pLet, false, "_", {:someRTy, :rtyUnit}, p_rhs, p_body}}
+            end
           end
 
         _ ->
@@ -575,13 +597,14 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp adapt_match(env, scrut, p_scrut, arms, span) do
-    ty = scrutinee_ty(env, scrut)
+    scrut_env = %{env | tail?: false}
+    ty = scrutinee_ty(scrut_env, scrut)
 
     # The scrutinee is typed with no expected type, before its arms. An
     # operand or literal error there is reported before a pattern error.
     # Arm bodies are checked only when this match itself has no expected
     # type (`infer_arms`), and only after the patterns.
-    with :ok <- infer_error(env, scrut),
+    with :ok <- infer_error(scrut_env, scrut),
          :ok <- reject_or_patterns(arms, ty),
          :ok <- arm_infer_if_nil(env, arms, ty),
          :ok <- int_exhaustive(arms, ty, span) do
@@ -881,9 +904,44 @@ defmodule Muro.Lower.RustVerified do
   defp rhs_constraint(env, nil, rhs), do: infer_error(env, rhs)
 
   defp rhs_constraint(env, ast, rhs) do
-    case check_against(env, rhs, simple_ty(ast)) do
-      :skip -> :ok
-      other -> other
+    ty = simple_ty(ast)
+
+    if known_slice_ty?(ty) do
+      case check_against(env, rhs, ty) do
+        :skip -> :ok
+        other -> other
+      end
+    else
+      :ok
+    end
+  end
+
+  defp known_slice_ty?(ty) when ty in @int_widths, do: true
+  defp known_slice_ty?(ty) when ty in [:bool, :unit], do: true
+  defp known_slice_ty?({:option, inner}) when inner in @int_widths, do: true
+  defp known_slice_ty?(_), do: false
+
+  defp check_unit_pat(env, ann_ast, rhs, pspan) do
+    ty = unit_rhs_ty(env, ann_ast, rhs)
+
+    cond do
+      ty == :unit ->
+        :ok
+
+      known_slice_ty?(ty) ->
+        err(pspan, "unit pattern '()' does not match type '#{format_simple_ty(ty)}'")
+
+      true ->
+        :ok
+    end
+  end
+
+  defp unit_rhs_ty(_env, ast, _rhs) when not is_nil(ast), do: simple_ty(ast)
+
+  defp unit_rhs_ty(env, nil, rhs) do
+    case expr_ty(env, rhs) do
+      :unknown -> if cond_is_bool?(env, rhs), do: :bool, else: :unknown
+      ty -> ty
     end
   end
 
@@ -942,74 +1000,73 @@ defmodule Muro.Lower.RustVerified do
   defp infer_error(_env, {:unit_lit, _}), do: :ok
   defp infer_error(_env, {:var, _, _}), do: :ok
 
-  defp infer_error(env, {:block, stmts, tail, _}), do: infer_block(env, stmts, tail)
+  defp infer_error(_env, {:return, _, span}),
+    do: err(span, "non-tail 'return' is not supported")
+
+  defp infer_error(env, {:block, stmts, tail, _}) do
+    {stmts, tail} = promote_trailing_return(stmts, tail)
+    infer_block(%{env | tail?: false}, stmts, tail)
+  end
 
   defp infer_error(env, {:if, cond_e, then_b, else_b, _span}) do
-    case check_against(env, cond_e, :bool) do
-      :ok -> infer_if_branches(env, then_b, else_b)
+    sub_env = %{env | tail?: false}
+
+    case check_against(sub_env, cond_e, :bool) do
+      :ok -> infer_if_branches(sub_env, then_b, else_b)
       :skip -> :ok
       err -> err
     end
   end
 
-  defp infer_error(env, {:method_call, recv, mname, [arg], _})
-       when mname in [
-              "wrapping_add",
-              "wrapping_sub",
-              "wrapping_mul",
-              "checked_add",
-              "checked_sub",
-              "checked_mul",
-              "checked_div",
-              "checked_rem"
-            ] do
-    case expr_ty(env, recv) do
-      ty when ty in @int_widths ->
-        case check_against(env, arg, ty) do
-          :skip -> :ok
-          other -> other
-        end
-
-      _ ->
-        case infer_error(env, recv) do
-          :ok -> infer_error(env, arg)
-          err -> err
-        end
+  defp infer_error(env, {:method_call, recv, mname, [arg], span})
+       when is_map_key(@wrapping_bin_ops, mname) or is_map_key(@checked_bin_ops, mname) do
+    case bit_infer(%{env | tail?: false}, recv, arg, span) do
+      {:ok, _} -> :ok
+      :unknown -> :ok
+      err -> err
     end
   end
 
-  defp infer_error(env, {:method_call, recv, "wrapping_neg", [], _}),
-    do: infer_error(env, recv)
+  defp infer_error(env, {:method_call, recv, "wrapping_neg", [], span}) do
+    case classify_int(%{env | tail?: false}, recv, span) do
+      {:ok, _} -> :ok
+      :unknown -> :ok
+      err -> err
+    end
+  end
 
-  defp infer_error(env, {:call, "Some", [arg], span}), do: some_infer(env, arg, span)
+  defp infer_error(env, {:call, "Some", [arg], span}),
+    do: some_infer(%{env | tail?: false}, arg, span)
 
   defp infer_error(env, {:path_call, "Option", "Some", [arg], span}),
-    do: some_infer(env, arg, span)
+    do: some_infer(%{env | tail?: false}, arg, span)
 
   # A match with no expected type (a scrutinee, a statement, or an
   # unannotated `let`) types its patterns before its bodies. Only the bodies
   # the #544 lowerer still reaches are inferred, so a bare `None` is reported
   # before an outer pattern falls through to the slice message.
   defp infer_error(env, {:match, scrut, arms, _span}) do
-    with :ok <- infer_error(env, scrut) do
-      sty = expr_ty(env, scrut)
+    sub_env = %{env | tail?: false}
+
+    with :ok <- infer_error(sub_env, scrut) do
+      sty = expr_ty(sub_env, scrut)
 
       case reject_or_patterns(arms, sty) do
-        :ok -> match_arm_infer_error(env, arms, sty)
+        :ok -> match_arm_infer_error(sub_env, arms, sty)
         err -> err
       end
     end
   end
 
   defp infer_error(env, {:not, inner, _span}) do
-    case infer_error(env, inner) do
+    case infer_error(%{env | tail?: false}, inner) do
       :ok -> :ok
       err -> err
     end
   end
 
   defp infer_error(env, {:bin, op, lhs, rhs, span}) when is_map_key(@bit_bin_ops, op) do
-    case bit_infer(env, lhs, rhs, span) do
+    case bit_infer(%{env | tail?: false}, lhs, rhs, span) do
       {:ok, _} -> :ok
       :unknown -> :ok
       err -> err
@@ -1017,7 +1074,7 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp infer_error(env, {:bin, op, lhs, rhs, span}) when is_map_key(@cmp_ops, op) do
-    case cmp_outcome(env, op, lhs, rhs, span) do
+    case cmp_outcome(%{env | tail?: false}, op, lhs, rhs, span) do
       {:ok, _} -> :ok
       :unknown -> :ok
       err -> err
@@ -1025,9 +1082,11 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp infer_error(env, {:bin, op, lhs, rhs, _span}) when op in [:and, :or] do
-    case check_against(env, lhs, :bool) do
+    sub_env = %{env | tail?: false}
+
+    case check_against(sub_env, lhs, :bool) do
       :ok ->
-        case check_against(env, rhs, :bool) do
+        case check_against(sub_env, rhs, :bool) do
           :ok -> :ok
           :skip -> :ok
           err -> err
@@ -1065,10 +1124,15 @@ defmodule Muro.Lower.RustVerified do
   defp infer_block(_env, [], nil), do: :ok
   defp infer_block(env, [], expr), do: infer_error(env, expr)
 
+  defp infer_block(_env, [{:expr_stmt, {:return, _, rspan}, _} | _], _tail),
+    do: err(rspan, "non-tail 'return' is not supported")
+
   defp infer_block(env, [{:let, {:ident_pat, name, _}, ann, rhs, _} | rest], tail) do
-    case rhs_constraint(env, ann, rhs) do
+    rhs_env = %{env | tail?: false}
+
+    case rhs_constraint(rhs_env, ann, rhs) do
       :ok ->
-        ty = let_binding_ty(env, ann, rhs)
+        ty = let_binding_ty(rhs_env, ann, rhs)
         infer_block(%{env | stack: [{:var, name, ty} | env.stack]}, rest, tail)
 
       err ->
@@ -1077,14 +1141,23 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp infer_block(env, [{:let, {:wild, _}, ann, rhs, _} | rest], tail) do
-    case rhs_constraint(env, ann, rhs) do
+    case rhs_constraint(%{env | tail?: false}, ann, rhs) do
       :ok -> infer_block(%{env | stack: [:anon | env.stack]}, rest, tail)
       err -> err
     end
   end
 
+  defp infer_block(env, [{:let, {:unit_pat, pspan}, ann, rhs, _} | rest], tail) do
+    rhs_env = %{env | tail?: false}
+
+    with :ok <- rhs_constraint(rhs_env, ann, rhs),
+         :ok <- check_unit_pat(rhs_env, ann, rhs, pspan) do
+      infer_block(%{env | stack: [:anon | env.stack]}, rest, tail)
+    end
+  end
+
   defp infer_block(env, [{:expr_stmt, expr, _} | rest], tail) do
-    case infer_error(env, expr) do
+    case infer_error(%{env | tail?: false}, expr) do
       :ok -> infer_block(env, rest, tail)
       err -> err
     end
@@ -1184,37 +1257,59 @@ defmodule Muro.Lower.RustVerified do
     do: err(span, "type mismatch: expected '#{format_simple_ty(ty)}', got '()'")
 
   defp check_against(env, {:call, "Some", [arg], span}, ty),
-    do: check_some_against(env, arg, span, ty)
+    do: check_some_against(%{env | tail?: false}, arg, span, ty)
 
   defp check_against(env, {:path_call, "Option", "Some", [arg], span}, ty),
-    do: check_some_against(env, arg, span, ty)
+    do: check_some_against(%{env | tail?: false}, arg, span, ty)
 
-  defp check_against(env, {:block, stmts, tail, span}, ty),
-    do: check_block(env, stmts, tail, ty, span)
+  defp check_against(env, {:return, expr_or_nil, span}, ty) do
+    if not env.tail? do
+      err(span, "non-tail 'return' is not supported")
+    else
+      case expr_or_nil do
+        nil ->
+          with :ok <- expect_simple(env.ret_ty, :unit, span) do
+            expect_simple(ty, :unit, span)
+          end
+
+        expr ->
+          with :ok <- expect_simple(ty, env.ret_ty, span) do
+            check_against(%{env | tail?: false}, expr, env.ret_ty)
+          end
+      end
+    end
+  end
+
+  defp check_against(env, {:block, stmts, tail, span}, ty) do
+    {stmts, tail} = promote_trailing_return(stmts, tail)
+    check_block(env, stmts, tail, ty, span)
+  end
 
   defp check_against(env, {:if, cond_e, then_b, else_b, span}, ty) do
-    case check_against(env, cond_e, :bool) do
+    case check_against(%{env | tail?: false}, cond_e, :bool) do
       :ok -> check_if_against(env, then_b, else_b, ty, span)
       other -> other
     end
   end
 
   defp check_against(env, {:method_call, recv, mname, [arg], _span}, ty)
-       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] and ty in @int_widths do
-    case check_against(env, recv, ty) do
-      :ok -> check_against(env, arg, ty)
+       when is_map_key(@wrapping_bin_ops, mname) and ty in @int_widths do
+    arg_env = %{env | tail?: false}
+
+    case check_against(arg_env, recv, ty) do
+      :ok -> check_against(arg_env, arg, ty)
       other -> other
     end
   end
 
   defp check_against(env, {:method_call, recv, "wrapping_neg", [], _span}, ty)
        when ty in @int_widths do
-    check_against(env, recv, ty)
+    check_against(%{env | tail?: false}, recv, ty)
   end
 
   defp check_against(env, {:method_call, recv, mname, [arg], span}, ty)
-       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] do
-    case bit_infer(env, recv, arg, span) do
+       when is_map_key(@wrapping_bin_ops, mname) do
+    case bit_infer(%{env | tail?: false}, recv, arg, span) do
       {:ok, wty} -> expect_simple(ty, wty, span)
       :unknown -> :skip
       err -> err
@@ -1222,7 +1317,7 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_against(env, {:method_call, recv, "wrapping_neg", [], span}, ty) do
-    case classify_int(env, recv, span) do
+    case classify_int(%{env | tail?: false}, recv, span) do
       {:ok, wty} -> expect_simple(ty, wty, span)
       :unknown -> :skip
       err -> err
@@ -1230,24 +1325,21 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_against(env, {:method_call, recv, mname, [arg], span}, ty)
-       when mname in ["checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem"] do
+       when is_map_key(@checked_bin_ops, mname) do
+    arg_env = %{env | tail?: false}
+
     case ty do
       {:option, inner} when inner in @int_widths ->
-        case check_against(env, recv, inner) do
-          :ok -> check_against(env, arg, inner)
+        case check_against(arg_env, recv, inner) do
+          :ok -> check_against(arg_env, arg, inner)
           other -> other
         end
 
       _ ->
-        case expr_ty(env, recv) do
-          rty when rty in @int_widths ->
-            case check_against(env, arg, rty) do
-              :ok -> expect_simple(ty, {:option, rty}, span)
-              other -> other
-            end
-
-          _ ->
-            :skip
+        case bit_infer(arg_env, recv, arg, span) do
+          {:ok, rty} -> expect_simple(ty, {:option, rty}, span)
+          :unknown -> :skip
+          err -> err
         end
     end
   end
@@ -1257,19 +1349,21 @@ defmodule Muro.Lower.RustVerified do
   # width; otherwise the left-hand width is the guide. Operand errors are
   # returned before the result is compared with the expected type.
   defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when is_map_key(@bit_bin_ops, op) do
+    arg_env = %{env | tail?: false}
+
     if ty in @int_widths do
-      case check_against(env, lhs, ty) do
+      case check_against(arg_env, lhs, ty) do
         :ok ->
-          check_against(env, rhs, ty)
+          check_against(arg_env, rhs, ty)
 
         :skip ->
-          if expr_ty(env, lhs) == ty, do: check_against(env, rhs, ty), else: :skip
+          if expr_ty(arg_env, lhs) == ty, do: check_against(arg_env, rhs, ty), else: :skip
 
         err ->
           err
       end
     else
-      case bit_infer(env, lhs, rhs, span) do
+      case bit_infer(arg_env, lhs, rhs, span) do
         {:ok, wty} -> expect_simple(ty, wty, span)
         :unknown -> :skip
         err -> err
@@ -1281,7 +1375,7 @@ defmodule Muro.Lower.RustVerified do
   # types the operands, unless the expected type is already `bool`.
   defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when is_map_key(@cmp_ops, op) do
     if ty == :bool do
-      case cmp_outcome(env, op, lhs, rhs, span) do
+      case cmp_outcome(%{env | tail?: false}, op, lhs, rhs, span) do
         {:ok, _} -> :ok
         :unknown -> :skip
         err -> err
@@ -1292,9 +1386,11 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_against(env, {:bin, op, lhs, rhs, span}, ty) when op in [:and, :or] do
+    arg_env = %{env | tail?: false}
+
     if ty == :bool do
-      case check_against(env, lhs, :bool) do
-        :ok -> check_against(env, rhs, :bool)
+      case check_against(arg_env, lhs, :bool) do
+        :ok -> check_against(arg_env, rhs, :bool)
         other -> other
       end
     else
@@ -1303,15 +1399,17 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_against(env, {:not, inner, span}, ty) do
+    arg_env = %{env | tail?: false}
+
     if ty == :bool or ty in @int_widths do
-      case check_against(env, inner, ty) do
+      case check_against(arg_env, inner, ty) do
         :ok ->
           :ok
 
         :skip ->
-          case expr_ty(env, inner) do
+          case expr_ty(arg_env, inner) do
             ^ty -> :ok
-            :unknown -> if ty == :bool and cond_is_bool?(env, inner), do: :ok, else: :skip
+            :unknown -> if ty == :bool and cond_is_bool?(arg_env, inner), do: :ok, else: :skip
             actual -> expect_simple(ty, actual, span)
           end
 
@@ -1319,7 +1417,7 @@ defmodule Muro.Lower.RustVerified do
           err
       end
     else
-      case not_width(env, inner) do
+      case not_width(arg_env, inner) do
         {:ok, actual} -> expect_simple(ty, actual, span)
         :unknown -> :skip
         err -> err
@@ -1332,8 +1430,10 @@ defmodule Muro.Lower.RustVerified do
   # the #544 order, and it is why `let y = match x { _ => 1u8, 0 => x }` is
   # a `u8` whose use can fail, not a check of `x` against `u8`.
   defp check_against(env, {:match, scrut, arms, _span}, ty) do
-    with :ok <- infer_error(env, scrut) do
-      sty = expr_ty(env, scrut)
+    scrut_env = %{env | tail?: false}
+
+    with :ok <- infer_error(scrut_env, scrut) do
+      sty = expr_ty(scrut_env, scrut)
 
       case reject_or_patterns(arms, sty) do
         :ok -> check_match_bodies(env, arms, sty, ty)
@@ -1376,10 +1476,15 @@ defmodule Muro.Lower.RustVerified do
   defp check_block(_env, [], nil, ty, span), do: expect_simple(ty, :unit, span)
   defp check_block(env, [], tail, ty, _span), do: check_against(env, tail, ty)
 
+  defp check_block(_env, [{:expr_stmt, {:return, _, rspan}, _} | _], _tail, _ty, _span),
+    do: err(rspan, "non-tail 'return' is not supported")
+
   defp check_block(env, [{:let, {:ident_pat, name, _}, ann, rhs, _} | rest], tail, ty, span) do
-    case rhs_constraint(env, ann, rhs) do
+    rhs_env = %{env | tail?: false}
+
+    case rhs_constraint(rhs_env, ann, rhs) do
       :ok ->
-        bty = let_binding_ty(env, ann, rhs)
+        bty = let_binding_ty(rhs_env, ann, rhs)
         check_block(%{env | stack: [{:var, name, bty} | env.stack]}, rest, tail, ty, span)
 
       err ->
@@ -1388,14 +1493,23 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp check_block(env, [{:let, {:wild, _}, ann, rhs, _} | rest], tail, ty, span) do
-    case rhs_constraint(env, ann, rhs) do
+    case rhs_constraint(%{env | tail?: false}, ann, rhs) do
       :ok -> check_block(%{env | stack: [:anon | env.stack]}, rest, tail, ty, span)
       err -> err
     end
   end
 
+  defp check_block(env, [{:let, {:unit_pat, pspan}, ann, rhs, _} | rest], tail, ty, span) do
+    rhs_env = %{env | tail?: false}
+
+    with :ok <- rhs_constraint(rhs_env, ann, rhs),
+         :ok <- check_unit_pat(rhs_env, ann, rhs, pspan) do
+      check_block(%{env | stack: [:anon | env.stack]}, rest, tail, ty, span)
+    end
+  end
+
   defp check_block(env, [{:expr_stmt, expr, _} | rest], tail, ty, span) do
-    case infer_error(env, expr) do
+    case infer_error(%{env | tail?: false}, expr) do
       :ok -> check_block(env, rest, tail, ty, span)
       err -> err
     end
@@ -1456,34 +1570,28 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # `x.wrapping_add(1)` and `x.wrapping_add(y)` have the receiver's width when
-  # the other operand is an in-range literal of that width, or an expression
-  # of that same width. A mismatched operand stays unknown here; the scrutinee
-  # check above reports it before any pattern error.
-  defp expr_ty(env, {:method_call, recv, mname, [arg], _})
-       when mname in ["wrapping_add", "wrapping_sub", "wrapping_mul"] do
-    case expr_ty(env, recv) do
-      ty when ty in @int_widths ->
-        if operand_compatible?(env, arg, ty), do: ty, else: :unknown
-
-      _ ->
-        :unknown
+  # `x.wrapping_add(1)`, `(1).wrapping_add(x)`, and `x.wrapping_add(y)` have
+  # the resolved integer width when both operands agree. A mismatched operand
+  # stays unknown here; the scrutinee or statement check reports it before
+  # any pattern error.
+  defp expr_ty(env, {:method_call, recv, mname, [arg], span})
+       when is_map_key(@wrapping_bin_ops, mname) do
+    case bit_infer(%{env | tail?: false}, recv, arg, span) do
+      {:ok, ty} -> ty
+      _ -> :unknown
     end
   end
 
-  defp expr_ty(env, {:method_call, recv, mname, [arg], _})
-       when mname in ["checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem"] do
-    case expr_ty(env, recv) do
-      ty when ty in @int_widths ->
-        if operand_compatible?(env, arg, ty), do: {:option, ty}, else: :unknown
-
-      _ ->
-        :unknown
+  defp expr_ty(env, {:method_call, recv, mname, [arg], span})
+       when is_map_key(@checked_bin_ops, mname) do
+    case bit_infer(%{env | tail?: false}, recv, arg, span) do
+      {:ok, ty} -> {:option, ty}
+      _ -> :unknown
     end
   end
 
   defp expr_ty(env, {:method_call, recv, "wrapping_neg", [], _}) do
-    case expr_ty(env, recv) do
+    case expr_ty(%{env | tail?: false}, recv) do
       ty when ty in @int_widths -> ty
       _ -> :unknown
     end
@@ -1638,6 +1746,18 @@ defmodule Muro.Lower.RustVerified do
   defp cond_is_bool?(env, {:bin, op, lhs, rhs, span}) when is_map_key(@cmp_ops, op),
     do: match?({:ok, _}, cmp_outcome(env, op, lhs, rhs, span))
 
+  defp cond_is_bool?(env, {:block, stmts, tail, _}) do
+    case block_ty_env(env, stmts) do
+      {:ok, env2} when not is_nil(tail) -> cond_is_bool?(env2, tail)
+      _ -> false
+    end
+  end
+
+  defp cond_is_bool?(env, {:if, cond_e, then_b, else_b, _}) do
+    not is_nil(else_b) and cond_is_bool?(env, cond_e) and
+      cond_is_bool?(env, then_b) and cond_is_bool?(env, else_b)
+  end
+
   defp cond_is_bool?(env, expr), do: expr_ty(env, expr) == :bool
 
   defp unsuffixed_int?({:paren, inner, _}), do: unsuffixed_int?(inner)
@@ -1670,7 +1790,14 @@ defmodule Muro.Lower.RustVerified do
   defp classify_int(env, {:paren, inner, _}, span), do: classify_int(env, inner, span)
 
   defp classify_int(env, {:bin, op, lhs, rhs, span}, _span) when is_map_key(@bit_bin_ops, op),
-    do: bit_infer(env, lhs, rhs, span)
+    do: bit_infer(%{env | tail?: false}, lhs, rhs, span)
+
+  defp classify_int(env, {:method_call, recv, mname, [arg], span}, _span)
+       when is_map_key(@wrapping_bin_ops, mname),
+       do: bit_infer(%{env | tail?: false}, recv, arg, span)
+
+  defp classify_int(env, {:method_call, recv, "wrapping_neg", [], span}, _span),
+    do: classify_int(%{env | tail?: false}, recv, span)
 
   defp classify_int(env, expr, span) do
     case infer_operand(env, expr) do
@@ -1680,7 +1807,11 @@ defmodule Muro.Lower.RustVerified do
             {:ok, ty}
 
           :unknown ->
-            :unknown
+            if cond_is_bool?(env, expr) do
+              err(span, "expected integer type (u8, u32, u64, i64), got 'bool'")
+            else
+              :unknown
+            end
 
           ty ->
             err(span, "expected integer type (u8, u32, u64, i64), got '#{format_simple_ty(ty)}'")
@@ -1694,12 +1825,30 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  # `infer_error/2` on a bitwise expression calls `bit_infer/4`. Classifying
-  # a bitwise lead goes through `bit_infer/4` directly so the two do not loop.
+  # `infer_error/2` on bitwise and wrapping/checked expressions calls
+  # `bit_infer/4` or `classify_int/3`, so classifying those leads dispatches
+  # directly without looping back through `infer_error/2`.
   defp infer_operand(env, {:paren, inner, _}), do: infer_operand(env, inner)
 
   defp infer_operand(env, {:bin, op, lhs, rhs, span}) when is_map_key(@bit_bin_ops, op) do
-    case bit_infer(env, lhs, rhs, span) do
+    case bit_infer(%{env | tail?: false}, lhs, rhs, span) do
+      {:ok, _} -> :ok
+      :unknown -> :unknown
+      err -> err
+    end
+  end
+
+  defp infer_operand(env, {:method_call, recv, mname, [arg], span})
+       when is_map_key(@wrapping_bin_ops, mname) or is_map_key(@checked_bin_ops, mname) do
+    case bit_infer(%{env | tail?: false}, recv, arg, span) do
+      {:ok, _} -> :ok
+      :unknown -> :unknown
+      err -> err
+    end
+  end
+
+  defp infer_operand(env, {:method_call, recv, "wrapping_neg", [], span}) do
+    case classify_int(%{env | tail?: false}, recv, span) do
       {:ok, _} -> :ok
       :unknown -> :unknown
       err -> err
@@ -2170,31 +2319,12 @@ defmodule Muro.Lower.RustVerified do
     block_ty_env(%{env | stack: [:anon | env.stack]}, rest)
   end
 
-  defp block_ty_env(env, [{:expr_stmt, _expr, _} | rest]), do: block_ty_env(env, rest)
-  defp block_ty_env(_env, _rest), do: :unknown
-
-  defp operand_compatible?(env, arg, ty) do
-    operand_fits?(arg, ty) or same_recovered_ty?(env, arg, ty)
+  defp block_ty_env(env, [{:let, {:unit_pat, _}, _ann, _rhs, _} | rest]) do
+    block_ty_env(%{env | stack: [:anon | env.stack]}, rest)
   end
 
-  defp same_recovered_ty?(env, {:paren, inner, _}, ty), do: same_recovered_ty?(env, inner, ty)
-  defp same_recovered_ty?(env, expr, ty), do: expr_ty(env, expr) == ty
-
-  defp operand_fits?({:paren, inner, _}, ty), do: operand_fits?(inner, ty)
-  defp operand_fits?({:int_lit, n, nil, _}, ty), do: pos_in_range?(n, ty)
-
-  defp operand_fits?({:int_lit, n, suf, _}, ty),
-    do: suf == width_suffix(ty) and pos_in_range?(n, ty)
-
-  defp operand_fits?({:neg_lit, n, suf, _}, :i64) when suf in [nil, "i64"],
-    do: neg_in_range?(n)
-
-  defp operand_fits?(_arg, _ty), do: false
-
-  defp width_suffix(:u8), do: "u8"
-  defp width_suffix(:u32), do: "u32"
-  defp width_suffix(:u64), do: "u64"
-  defp width_suffix(:i64), do: "i64"
+  defp block_ty_env(env, [{:expr_stmt, _expr, _} | rest]), do: block_ty_env(env, rest)
+  defp block_ty_env(_env, _rest), do: :unknown
 
   defp pos_in_range?(n, :u8), do: n >= 0 and n <= @u8_max
   defp pos_in_range?(n, :u32), do: n >= 0 and n <= @u32_max

@@ -1,6 +1,7 @@
 defmodule Muro.LowerRustVerifiedTest do
   use ExUnit.Case, async: true
 
+  alias Muro.Lower.Rust.Lowerer
   alias Muro.Lower.Rust.Parser
   alias Muro.Lower.Rust544Reference
   alias Muro.Lower.RustVerified
@@ -1037,6 +1038,209 @@ defmodule Muro.LowerRustVerifiedTest do
     for src <- sources do
       assert {:ok, items} = Parser.parse(src)
       assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "accepts trailing return statements in non-unit functions, if branches, and match arms" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { return x; }",
+      "pub fn f() -> u64 { return 42; }",
+      "pub fn f(x: u64) -> u64 { let y = x.wrapping_add(1); return y; }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { return x; } else { return 0; } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 => { return 1; }, _ => { return x; } } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 => return 1, _ => return x } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(v) => { return v; }, None => { return 0; } } }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { { let y = x; return y; } } else { return 0; } }",
+      "pub fn f(x: u64) -> Option<u64> { return Some(x); }",
+      "pub fn f() -> Option<u64> { return None; }",
+      "pub fn f(b: bool) -> () { if b { return; } }",
+      "pub fn f() -> () { return (); }",
+      "pub fn f(x: u64) -> u64 { (return x) }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = Lowerer.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+      check_muro_source!(reference)
+    end
+  end
+
+  test "rejects ill-typed and non-tail return expressions with the #544 error" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { return true; }",
+      "pub fn f(x: u64) -> u64 { return true }",
+      "pub fn f(x: u64) -> u64 { return; }",
+      "pub fn f(x: u64) -> u64 { return }",
+      "pub fn f(x: u64) -> () { return x; }",
+      "pub fn f(b: bool, x: u64) -> () { if b { return x; } }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { return x; } else { return true; } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 => { return true; }, _ => { return x; } } }",
+      "pub fn f(x: u64) -> u64 { return x; x }",
+      "pub fn f(x: u64) -> u64 { return x; true }",
+      "pub fn f(x: u64) -> u64 { return return x; }",
+      "pub fn f(x: u64) -> u64 { let y = return x; y }",
+      "pub fn f(x: u64) -> u64 { let y: u64 = return x; y }",
+      "pub fn f(x: u64) -> u64 { let y = { return x; }; y }",
+      "pub fn f(b: bool, x: u64) -> u64 { let y = if b { return x; } else { x }; y }",
+      "pub fn f(b: bool, x: u64) -> u64 { if b { return x; } x }",
+      "pub fn f(x: u64) -> u64 { { return x; }; x }",
+      "pub const C: u64 = return 1;",
+      "pub const C: u64 = { return 1; };",
+      "pub fn f(x: u64) -> u64 { (return x).wrapping_add(1) }",
+      "pub fn f(x: u64) -> u64 { match return x { 0 => 1, _ => 2 } }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = Lowerer.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "accepts valid unit let bindings and stays definitionally equal to #544" do
+    sources = [
+      "pub fn f() -> u64 { let () = (); 1 }",
+      "pub fn f() -> () { let (): () = (); }",
+      "pub fn f(u: (), x: u64) -> u64 { let () = u; x }",
+      "pub fn f(b: bool, x: u64) -> u64 { let () = if b { () }; x }",
+      "pub fn f(x: u64) -> u64 { let () = { let y = x; }; let y = { let () = (); x }; y }",
+      "pub fn f(x: u64) -> u64 { let () = match x { 0 => (), _ => () }; return x; }",
+      "pub const C: u64 = { let () = (); 2 };"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, _reference} = Rust544Reference.lower(items)
+      assert {:ok, _live} = Lowerer.lower(items)
+      assert {:ok, verified} = RustVerified.lower_items(items)
+      check_muro_source!(verified)
+    end
+
+    unit_src = "pub fn f(u: (), x: u64) -> u64 { let () = u; x }"
+    assert {:ok, items} = Parser.parse(unit_src)
+    assert {:ok, pr544_muro} = Lowerer.lower(items)
+    assert {:ok, verified_muro} = RustVerified.lower_items(items)
+
+    renamed_544 = String.replace(pr544_muro, "def f :", "def f-544 :")
+
+    equivalence_book = """
+    #{verified_muro}
+
+    #{renamed_544}
+
+    def f-unit-let-agrees : evidence
+      Π (+ u : Unit) → Π (+ x : U64) → {f u x ≡ f-544 u x : U64} :=
+      λ (+ u : Unit) → λ (+ x : U64) → refl
+    """
+
+    check_muro_source!(equivalence_book)
+  end
+
+  test "rejects non-unit let () bindings and preserves block scrutinee type recovery" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { let () = x; x }",
+      "pub fn f(x: u64) -> u64 { let (): u64 = x; x }",
+      "pub fn f(x: u64) -> u64 { let () = true; x }",
+      "pub const C: u64 = { let () = 1u64; 2 };",
+      "pub fn f(b: bool, x: u64) -> () { if b { let () = x; () } }",
+      "pub fn f(x: u64) -> u64 { let y = { let () = (); x }; match y { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match Some({ let () = (); x }) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match { let () = (); x } { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(b: bool, x: u64) -> u64 { let y = if b { x } else { let () = (); 0 }; match y { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { let (): () = x; x }",
+      "pub fn f(x: u64) -> u64 { let (): u64 = true; x }",
+      "pub fn f(x: u64) -> u64 { let () = 1; x }",
+      "pub fn f(x: u64) -> u64 { let () = None; x }",
+      "pub fn f(x: u64) -> u64 { let (): Option<u64> = None; x }",
+      "pub fn f(x: u64) -> u64 { let () = Some(x); x }",
+      "pub fn f(x: u64) -> u64 { let () = x == 0; x }",
+      "pub fn f(b: bool, x: u64) -> u64 { let () = !b; x }",
+      "pub fn f(b: bool, x: u64) -> u64 { let () = b && true; x }",
+      "pub fn f(x: u64) -> u64 { let () = (1).wrapping_add(x); x }",
+      "pub fn f(x: u64) -> u64 { let () = (1).checked_add(x); x }",
+      "pub fn f(x: u64) -> u64 { { let () = x; () }; x }",
+      "pub fn f(x: u64) -> u64 { let y = { let () = x; x }; y }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = Lowerer.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+
+    # Even when the adapter cannot recover a comparison-bound local or sees an
+    # out-of-slice annotation, both cases are still cleanly rejected.
+    extra_rejected = [
+      "pub fn f(x: u64) -> u64 { let () = { let y = x == 0; y }; x }",
+      "pub fn f(x: u64) -> u64 { let (): Box<u64> = x; x }",
+      "pub fn f(x: u64) -> u64 { let (): Option<bool> = None; x }"
+    ]
+
+    for src <- extra_rejected do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, _} = Lowerer.lower(items)
+      assert {:error, _} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "accepts unsuffixed integer literal receivers on wrapping and checked methods" do
+    sources = [
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x); y }",
+      "pub fn f(x: u64) -> Option<u64> { let y = (1).checked_add(x); y }",
+      "pub fn f(x: u64) -> u64 { match (1).wrapping_add(x) { 0 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (1).checked_add(x) { Some(v) => v, None => 0 } }",
+      "pub fn f(x: i64) -> i64 { let y = (-1).wrapping_add(x); y }",
+      "pub fn f(x: u64) -> u64 { (1).wrapping_add(x); x }",
+      "pub fn f(x: u8) -> u8 { let y = (1).wrapping_sub(x); y }",
+      "pub fn f(x: u32) -> u32 { let y = (2).wrapping_mul(x); y }",
+      "pub fn f(x: i64) -> Option<i64> { let y = (-1).checked_sub(x); y }",
+      "pub fn f(x: i64) -> Option<i64> { let y = (-2).checked_mul(x); y }",
+      "pub fn f(x: i64) -> Option<i64> { let y = (-10).checked_div(x); y }",
+      "pub fn f(x: u32) -> Option<u32> { let y = (10).checked_rem(x); y }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add((2).wrapping_mul(x)); y }",
+      "pub fn f(x: u64) -> u64 { let y = ((1)).wrapping_add(x).wrapping_sub(2); y }",
+      "pub fn f(x: u64) -> u64 { (1).checked_add(x); x }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x); return y; }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = Lowerer.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+      check_muro_source!(reference)
+    end
+  end
+
+  test "rejects ill-typed unsuffixed literal receivers and recovers width for patterns" do
+    sources = [
+      "pub fn f(x: u8) -> u8 { let y = (256).wrapping_add(x); y }",
+      "pub fn f(x: u64) -> u64 { let y = (-1).wrapping_add(x); y }",
+      "pub fn f(x: u64) -> Option<u64> { let y = (-1).checked_add(x); y }",
+      "pub fn f() -> u64 { let y = (1).wrapping_add(2); y }",
+      "pub fn f() -> Option<u64> { let y = (1).checked_add(2); y }",
+      "pub fn f(b: bool) -> u64 { let y = (1).wrapping_add(b); 1 }",
+      "pub fn f(b: bool) -> u64 { let y = (1).checked_add(b); 1 }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x == 0); 1 }",
+      "pub fn f(x: u64) -> u64 { (1).checked_add(x) }",
+      "pub fn f(x: u64) -> u64 { match (1).wrapping_add(x) { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x); match y { _ | -1 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match (1).checked_add(x) { Some(_) | None | 0 => 1 } }",
+      "pub fn f(x: u64) -> u64 { match (1).checked_add(x) { Some(v) => match v { _ | -1 => 1, _ => 2 }, None => 0 } }",
+      "pub fn f(b: bool) -> u64 { let y = b.wrapping_neg(); 1 }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x.checked_add(1)); 1 }",
+      "pub fn f(x: u64) -> u64 { let y = (1).wrapping_add(x.wrapping_add(1u8)); y }"
+    ]
+
+    for src <- sources do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = Lowerer.lower(items)
       assert {:error, ^msg} = RustVerified.lower_items(items)
     end
   end
