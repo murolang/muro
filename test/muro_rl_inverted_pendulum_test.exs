@@ -468,7 +468,9 @@ defmodule Muro.RlInvertedPendulumTest do
              Muro.IR.Eval.call(
                funs,
                "stepStateForceU32",
-               [origin_term, {:word, :u32, encode(10_000)}], fuel: 8_000_000)
+               [origin_term, {:word, :u32, encode(10_000)}],
+               fuel: 8_000_000
+             )
 
     assert {:ok, s_min_act} =
              Muro.IR.Eval.call(funs, "stepStateU32", [origin_term, {:word, :u32, 0}],

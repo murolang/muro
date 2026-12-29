@@ -1725,6 +1725,244 @@ def envStepV5U32 : run Π (+s : U32State) → Π (+a : U32) → StepOut U32State
                         ndn)
 
 -- ---------------------------------------------------------------------------
+-- 4b. Theorem 3: Binary Done, Bounded Rewards, and Horizon-1000 Termination
+-- ---------------------------------------------------------------------------
+
+def nextDoneExact-binary : evidence Π (+th : SInt) → Π (+st : Nat) → Le (nextDoneExact th st) 1 :=
+  λ (+th : SInt) → λ (+st : Nat) →
+    match (physFailedExact th) motive (λ (b : WBool) →
+      Le (match b motive (λ _ → Nat)
+            | wtrue => 1
+            | wfalse => (match (leNatBool HORIZON_N st) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)) 1)
+      | wtrue => tt
+      | wfalse =>
+          (match (leNatBool HORIZON_N st) motive (λ (bh : WBool) →
+             Le (match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) 1)
+            | wtrue => tt
+            | wfalse => tt)
+
+def finishStepExact-done-binary : evidence Π (k : KinState) → Π (+st : Nat) →
+                                           Le (esDone (finishStepExact k st)) 1 :=
+  λ (k : KinState) → λ (+st : Nat) →
+    match k motive (λ (k0 : KinState) → Le (esDone (finishStepExact k0 st)) 1)
+      | kinState _ nth _ _ => nextDoneExact-binary nth (suc st)
+
+def step-done-binary-exact : evidence Π (+s : ExactState) → Π (+u : SInt) →
+                                      Le (esDone (stepWithForceExact s u)) 1 :=
+  λ (+s : ExactState) → λ (+u : SInt) →
+    match s motive (λ (st0 : ExactState) → Le (esDone (stepWithForceExact st0 u)) 1)
+      | exactState x th xd thd st dn =>
+          (match dn motive (λ (d0 : Nat) → Le (esDone (stepWithForceExact (exactState x th xd thd st d0) u)) 1)
+            | 0 => finishStepExact-done-binary (twoSubstepsExact (kinState x th xd thd) u) st
+            | suc _ => tt)
+
+def step-done-binary-u32 : evidence
+    Π (+prev : U32) → Π (+failed : U32) → Π (+st : U32) →
+    Or {orDoneU32 prev (nextDoneU32 failed st) ≡ toU32 0 : U32}
+       {orDoneU32 prev (nextDoneU32 failed st) ≡ toU32 1 : U32} :=
+  λ (+prev : U32) → λ (+failed : U32) → λ (+st : U32) →
+    match (eqi prev (toU32 0)) motive (λ (b1 : WBool) →
+      Or {(match b1 motive (λ _ → U32) | wtrue => nextDoneU32 failed st | wfalse => toU32 1) ≡ toU32 0 : U32}
+         {(match b1 motive (λ _ → U32) | wtrue => nextDoneU32 failed st | wfalse => toU32 1) ≡ toU32 1 : U32})
+      | wtrue =>
+          (match (eqi failed (toU32 0)) motive (λ (b2 : WBool) →
+             Or {(match b2 motive (λ _ → U32)
+                    | wtrue => (match (lei HORIZON_U32 st) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
+                    | wfalse => toU32 1) ≡ toU32 0 : U32}
+                {(match b2 motive (λ _ → U32)
+                    | wtrue => (match (lei HORIZON_U32 st) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
+                    | wfalse => toU32 1) ≡ toU32 1 : U32})
+            | wtrue =>
+                (match (lei HORIZON_U32 st) motive (λ (b3 : WBool) →
+                   Or {(match b3 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
+                      {(match b3 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
+                  | wtrue => inr refl
+                  | wfalse => inl refl)
+            | wfalse => inr refl)
+      | wfalse => inr refl
+
+def step-reward-bounded-exact : evidence Π (+s : ExactState) → Le (stepRewardExact s) 1 :=
+  λ (+s : ExactState) →
+    match (esDone s) motive (λ (d0 : Nat) → Le (match d0 motive (λ _ → Nat) | 0 => 1 | suc _ => 0) 1)
+      | 0 => tt
+      | suc _ => tt
+
+def step-reward-v5-bounded-exact : evidence Π (+s : ExactState) → Π (+a : Action) → Le (stepRewardV5Exact s a) 1 :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match (esDone s) motive (λ (d0 : Nat) →
+      Le (match d0 motive (λ _ → Nat)
+            | 0 => (match (physFailedExact (esTh (stepExact s a))) motive (λ _ → Nat) | wtrue => 0 | wfalse => 1)
+            | suc _ => 0) 1)
+      | 0 =>
+          (match (physFailedExact (esTh (stepExact s a))) motive (λ (b : WBool) →
+             Le (match b motive (λ _ → Nat) | wtrue => 0 | wfalse => 1) 1)
+            | wtrue => tt
+            | wfalse => tt)
+      | suc _ => tt
+
+def v5-reward-eq-active-when-upright : evidence
+    Π (+s : ExactState) → Π (+a : Action) →
+    Π (_ : Le (sMag (esTh (stepExact s a))) TH_TH_N) →
+    {stepRewardV5Exact s a ≡ stepRewardExact s : Nat} :=
+  λ (+s : ExactState) → λ (+a : Action) → λ (hup : Le (sMag (esTh (stepExact s a))) TH_TH_N) →
+    match (esDone s) motive (λ (d0 : Nat) →
+      {(match d0 motive (λ _ → Nat)
+          | 0 => (match (physFailedExact (esTh (stepExact s a))) motive (λ _ → Nat) | wtrue => 0 | wfalse => 1)
+          | suc _ => 0)
+       ≡ (match d0 motive (λ _ → Nat) | 0 => 1 | suc _ => 0) : Nat})
+      | 0 =>
+          rewrite (leNatBool-of-le (sMag (esTh (stepExact s a))) TH_TH_N hup)
+            motive (λ wb →
+              {(match (match wb motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+                  motive (λ _ → Nat) | wtrue => 0 | wfalse => 1) ≡ 1 : Nat}) in
+          refl
+      | suc _ => refl
+
+def reward-code-binary-u32 : evidence
+    Π (+dn : U32) → Or {rewardCodeU32 dn ≡ toU32 0 : U32} {rewardCodeU32 dn ≡ toU32 1 : U32} :=
+  λ (+dn : U32) →
+    match (eqi dn (toU32 0)) motive (λ (b : WBool) →
+      Or {(match b motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
+         {(match b motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
+      | wtrue => inr refl
+      | wfalse => inl refl
+
+def healthy-reward-code-binary-u32 : evidence
+    Π (+dn : U32) → Π (+f : U32) →
+    Or {healthyRewardU32 dn f ≡ toU32 0 : U32} {healthyRewardU32 dn f ≡ toU32 1 : U32} :=
+  λ (+dn : U32) → λ (+f : U32) →
+    match (eqi dn (toU32 0)) motive (λ (b1 : WBool) →
+      Or {(match b1 motive (λ _ → U32)
+             | wtrue => (match (eqi f (toU32 0)) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
+             | wfalse => toU32 0) ≡ toU32 0 : U32}
+         {(match b1 motive (λ _ → U32)
+             | wtrue => (match (eqi f (toU32 0)) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
+             | wfalse => toU32 0) ≡ toU32 1 : U32})
+      | wtrue =>
+          (match (eqi f (toU32 0)) motive (λ (b2 : WBool) →
+             Or {(match b2 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
+                {(match b2 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
+            | wtrue => inr refl
+            | wfalse => inl refl)
+      | wfalse => inl refl
+
+-- Closed-loop rollout under an arbitrary policy (leading-index structural recursion on k).
+def rolloutExact : run Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) → ExactState :=
+  λ (+pol : ExactState → Action) → λ (k : Nat) →
+    match k motive (λ _ → Π (+s : ExactState) → ExactState)
+      | 0 => λ (+s : ExactState) → s
+      | suc k1 => λ (+s : ExactState) → rolloutExact pol k1 (stepExact s (pol s))
+
+def DoneAtHorizon : spec Π (s : ExactState) → Type :=
+  λ (s : ExactState) → Π (_ : Le HORIZON_N (esStep s)) → {esDone s ≡ 1 : Nat}
+
+def nextDoneExact-at-horizon : evidence Π (+th : SInt) → Π (+st : Nat) →
+                                        Π (_ : Le HORIZON_N st) → {nextDoneExact th st ≡ 1 : Nat} :=
+  λ (+th : SInt) → λ (+st : Nat) → λ (h : Le HORIZON_N st) →
+    match (physFailedExact th) motive (λ (b : WBool) →
+      {(match b motive (λ _ → Nat)
+          | wtrue => 1
+          | wfalse => (match (leNatBool HORIZON_N st) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)) ≡ 1 : Nat})
+      | wtrue => refl
+      | wfalse =>
+          rewrite (leNatBool-of-le HORIZON_N st h)
+            motive (λ wb → {(match wb motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) ≡ 1 : Nat}) in
+          refl
+
+def finishStepExact-doneAtHorizon : evidence Π (k : KinState) → Π (+st : Nat) →
+                                             DoneAtHorizon (finishStepExact k st) :=
+  λ (k : KinState) → λ (+st : Nat) →
+    match k motive (λ (k0 : KinState) → DoneAtHorizon (finishStepExact k0 st))
+      | kinState _ nth _ _ => λ (h : Le HORIZON_N (suc st)) →
+          nextDoneExact-at-horizon nth (suc st) h
+
+def finishStepExact-esStep : evidence Π (k : KinState) → Π (+st : Nat) →
+                                      {esStep (finishStepExact k st) ≡ suc st : Nat} :=
+  λ (k : KinState) → λ (+st : Nat) →
+    match k motive (λ (k0 : KinState) → {esStep (finishStepExact k0 st) ≡ suc st : Nat})
+      | kinState _ _ _ _ => refl
+
+def step-preserves-doneAtHorizon : evidence Π (+s : ExactState) → Π (+a : Action) →
+                                            DoneAtHorizon (stepExact s a) :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match s motive (λ (st0 : ExactState) → DoneAtHorizon (stepExact st0 a))
+      | exactState x th xd thd st dn =>
+          (match dn motive (λ (d0 : Nat) → DoneAtHorizon (stepExact (exactState x th xd thd st d0) a))
+            | 0 => finishStepExact-doneAtHorizon (twoSubstepsExact (kinState x th xd thd) (actionForceExact a)) st
+            | suc _ => λ (_ : Le HORIZON_N st) → refl)
+
+def rollout-done-persists : evidence
+    Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) →
+    Π (_ : {esDone s ≡ 1 : Nat}) →
+    {esDone (rolloutExact pol k s) ≡ 1 : Nat} :=
+  λ (+pol : ExactState → Action) → λ (k : Nat) →
+    match k motive (λ (n : Nat) → Π (+s : ExactState) → Π (_ : {esDone s ≡ 1 : Nat}) →
+      {esDone (rolloutExact pol n s) ≡ 1 : Nat})
+      | 0 => λ (+s : ExactState) → λ (hd : {esDone s ≡ 1 : Nat}) → hd
+      | suc k1 => λ (+s : ExactState) →
+          (match s motive (λ (st0 : ExactState) → Π (_ : {esDone st0 ≡ 1 : Nat}) →
+             {esDone (rolloutExact pol k1 (stepExact st0 (pol st0))) ≡ 1 : Nat})
+            | exactState x th xd thd st dn =>
+                (match dn motive (λ (d0 : Nat) → Π (_ : {d0 ≡ 1 : Nat}) →
+                   {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st d0)
+                             (pol (exactState x th xd thd st d0)))) ≡ 1 : Nat})
+                  | 0 => λ (h0 : {0 ≡ 1 : Nat}) →
+                      matchEmpty (suc-not-zero 0 (sym Nat 0 1 h0))
+                        motive (λ _ → {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st 0)
+                                        (pol (exactState x th xd thd st 0)))) ≡ 1 : Nat})
+                  | suc _ => λ (_ : {suc _ ≡ 1 : Nat}) →
+                      rollout-done-persists pol k1 (exactState x th xd thd st 1) refl))
+
+-- Theorem 3: Under ANY policy, once step + k >= 1000, the rollout is done (= 1).
+def horizon-terminates : evidence
+    Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) →
+    Π (_ : DoneAtHorizon s) →
+    Π (_ : Le HORIZON_N (plus (esStep s) k)) →
+    {esDone (rolloutExact pol k s) ≡ 1 : Nat} :=
+  λ (+pol : ExactState → Action) → λ (k : Nat) →
+    match k motive (λ (n : Nat) → Π (+s : ExactState) → Π (_ : DoneAtHorizon s) →
+      Π (_ : Le HORIZON_N (plus (esStep s) n)) →
+      {esDone (rolloutExact pol n s) ≡ 1 : Nat})
+      | 0 => λ (+s : ExactState) → λ (hd : DoneAtHorizon s) → λ (h : Le HORIZON_N (plus (esStep s) 0)) →
+          hd (rewrite (sym Nat (plus (esStep s) 0) (esStep s) (plus-zero (esStep s)))
+                motive (λ z → Le HORIZON_N z) in h)
+      | suc k1 => λ (+s : ExactState) →
+          (match s motive (λ (st0 : ExactState) → Π (_ : DoneAtHorizon st0) →
+             Π (_ : Le HORIZON_N (plus (esStep st0) (suc k1))) →
+             {esDone (rolloutExact pol k1 (stepExact st0 (pol st0))) ≡ 1 : Nat})
+            | exactState x th xd thd st dn =>
+                (match dn motive (λ (d0 : Nat) → Π (_ : DoneAtHorizon (exactState x th xd thd st d0)) →
+                   Π (_ : Le HORIZON_N (plus st (suc k1))) →
+                   {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st d0)
+                             (pol (exactState x th xd thd st d0)))) ≡ 1 : Nat})
+                  | 0 => λ (_ : DoneAtHorizon (exactState x th xd thd st 0)) →
+                         λ (h : Le HORIZON_N (plus st (suc k1))) →
+                      horizon-terminates pol k1
+                        (stepExact (exactState x th xd thd st 0) (pol (exactState x th xd thd st 0)))
+                        (step-preserves-doneAtHorizon (exactState x th xd thd st 0)
+                          (pol (exactState x th xd thd st 0)))
+                        (rewrite (finishStepExact-esStep
+                                   (twoSubstepsExact (kinState x th xd thd)
+                                     (actionForceExact (pol (exactState x th xd thd st 0)))) st)
+                           motive (λ z → Le HORIZON_N (plus z k1)) in
+                         rewrite (sym Nat (plus st (suc k1)) (suc (plus st k1)) (plus_suc st k1))
+                           motive (λ z → Le HORIZON_N z) in h)
+                  | suc _ => λ (_ : DoneAtHorizon (exactState x th xd thd st (suc _))) →
+                             λ (_ : Le HORIZON_N (plus st (suc k1))) →
+                      rollout-done-persists pol k1 (exactState x th xd thd st 1) refl))
+
+-- Corollary: Every episode started at step = 0 terminates within 1000 steps under any policy.
+def horizon-1000-done : evidence
+    Π (+pol : ExactState → Action) →
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) → Π (+dn : Nat) →
+    {esDone (rolloutExact pol HORIZON_N (exactState x th xd thd 0 dn)) ≡ 1 : Nat} :=
+  λ (+pol : ExactState → Action) →
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) → λ (+dn : Nat) →
+    horizon-terminates pol HORIZON_N (exactState x th xd thd 0 dn)
+      (λ (h : Le 1000 0) → matchEmpty h motive (λ _ → {dn ≡ 1 : Nat}))
+      (le-refl HORIZON_N)
+
+-- ---------------------------------------------------------------------------
 -- 5. Batched SoA GPU Kernels (emitted to WGSL)
 -- ---------------------------------------------------------------------------
 
@@ -3238,51 +3476,59 @@ def thd-stay-bound : evidence
 -- Surviving branch helper abstracted over substep-1 intermediate values so
 -- twoSubstepsExact is not repeatedly unfolded during conversion.
 def step-survive-valid-aux : evidence
-    Π (+th : SInt) → Π (+thd : SInt) → Π (+st : Nat) → Π (+u : SInt) →
-    Π (+x1 : SInt) → Π (+xd1 : SInt) → Π (+dthd1 : SInt) →
-    Π (+dxd2 : SInt) → Π (+dthd2 : SInt) →
+    Π (+th : SInt) → Π (+thd : SInt) → Π (+st : Nat) →
+    Π (+x1 : SInt) → Π (+th1 : SInt) → Π (+xd1 : SInt) → Π (+thd1 : SInt) →
+    Π (+dthd1 : SInt) → Π (+dxd2 : SInt) → Π (+dthd2 : SInt) →
     Π (_ : Le (sMag th) 409) →
     Π (_ : Le (sMag x1) 2048) →
     Π (_ : Le (sMag dthd1) 7024) →
     Π (_ : Le (sMag dxd2) 4615) →
     Π (_ : Le (sMag dthd2) 13316) →
-    Π (_ : {leNatBool (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
-                                  (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
+    Π (_ : {th1 ≡ addS th (mulTauExact (addS thd (halfS dthd1))) : SInt}) →
+    Π (_ : {thd1 ≡ addS thd dthd1 : SInt}) →
+    Π (_ : {thd1 ≡ addS thd dthd1 : SInt}) →
+    Π (_ : {leNatBool (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
     Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
     ValidExactState
       (exactState
         (clampRailXExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
                          (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
-        (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
-              (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))
+        (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))
         (clampRailXdExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
                           (addS xd1 dxd2))
-        (addS (addS thd dthd1) dthd2)
+        (addS thd1 dthd2)
         (suc st)
         0) :=
-  λ (+th : SInt) → λ (+thd : SInt) → λ (+st : Nat) → λ (+u : SInt) →
-  λ (+x1 : SInt) → λ (+xd1 : SInt) → λ (+dthd1 : SInt) →
-  λ (+dxd2 : SInt) → λ (+dthd2 : SInt) →
+  λ (+th : SInt) → λ (+thd : SInt) → λ (+st : Nat) →
+  λ (+x1 : SInt) → λ (+th1 : SInt) → λ (+xd1 : SInt) → λ (+thd1 : SInt) →
+  λ (+dthd1 : SInt) → λ (+dxd2 : SInt) → λ (+dthd2 : SInt) →
   λ (hth : Le (sMag th) 409) →
   λ (hx1 : Le (sMag x1) 2048) →
   λ (hd1 : Le (sMag dthd1) 7024) →
   λ (hdxd2 : Le (sMag dxd2) 4615) →
   λ (hd2 : Le (sMag dthd2) 13316) →
-  λ (hbth : {leNatBool (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
-                                   (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
+  λ (hth1eq : {th1 ≡ addS th (mulTauExact (addS thd (halfS dthd1))) : SInt}) →
+  λ (hthd1eq1 : {thd1 ≡ addS thd dthd1 : SInt}) →
+  λ (hthd1eq2 : {thd1 ≡ addS thd dthd1 : SInt}) →
+  λ (hbth : {leNatBool (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
   λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
     let (hd1a, hd1b) = le-copy (sMag dthd1) 7024 hd1 in
     let (hd2a, hd2b) = le-copy (sMag dthd2) 13316 hd2 in
     let (hnth1, hnth2) =
-      le-copy (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
-                          (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) 409
-        (leNatBool-true-le (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
-                                       (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) 409 hbth) in
-    let (hthdStay, _) = (thd-stay-bound th thd dthd1 dthd2 hth hd1a hd2a hnth1, tt) in
+      le-copy (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))) 409
+        (leNatBool-true-le (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))) 409 hbth) in
+    let (hnthExp, _) =
+      (rewrite (sym SInt th1 (addS th (mulTauExact (addS thd (halfS dthd1)))) hth1eq)
+         motive (λ z1 → Le (sMag (addS z1 (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) 409) in
+       rewrite (sym SInt thd1 (addS thd dthd1) hthd1eq1)
+         motive (λ z2 → Le (sMag (addS th1 (mulTauExact (addS z2 (halfS dthd2))))) 409) in
+       hnth1, tt) in
+    let (hthdStay, _) = (thd-stay-bound th thd dthd1 dthd2 hth hd1a hd2a hnthExp, tt) in
     (rail-x-bounded (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))),
      (hnth2,
       (substep-rail-xd-bound x1 xd1 dxd2 hx1 hdxd2,
-       (le-trans (sMag (addS (addS thd dthd1) dthd2))
+       (rewrite hthd1eq2 motive (λ z → Le (sMag (addS z dthd2)) 50000) in
+        le-trans (sMag (addS (addS thd dthd1) dthd2))
                  (plus (sMag (addS thd dthd1)) (sMag dthd2)) 50000
           (sMag-addS-le (addS thd dthd1) dthd2)
           (sum-ub (sMag (addS thd dthd1)) (sMag dthd2)
@@ -3294,6 +3540,74 @@ def step-survive-valid-aux : evidence
         (le-trans (suc st) (suc (suc st)) HORIZON_N (le-suc-step (suc st))
            (leNatBool-false-gt HORIZON_N (suc st) hbh),
          tt)))))
+
+def step-survive-valid-k1 : evidence
+    Π (+th : SInt) → Π (+thd : SInt) → Π (+st : Nat) → Π (+u : SInt) →
+    Π (k1 : KinState) → Π (+dthd1 : SInt) →
+    Π (_ : Le (sMag th) 409) →
+    Π (_ : Le (sMag (ksX k1)) 2048) →
+    Π (_ : Le (sMag (ksTh k1)) 1480) →
+    Π (_ : Le (sMag (ksXd k1)) 225280) →
+    Π (_ : Le (sMag (ksThd k1)) 57024) →
+    Π (_ : Le (sMag dthd1) 7024) →
+    Π (_ : {ksTh k1 ≡ addS th (mulTauExact (addS thd (halfS dthd1))) : SInt}) →
+    Π (_ : {ksThd k1 ≡ addS thd dthd1 : SInt}) →
+    Π (_ : {ksThd k1 ≡ addS thd dthd1 : SInt}) →
+    Π (_ : {leNatBool (sMag (ksTh (substepWithForceExact k1 u))) TH_TH_N ≡ wtrue : WBool}) →
+    Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+    ValidExactState
+      (exactState
+        (ksX (substepWithForceExact k1 u))
+        (ksTh (substepWithForceExact k1 u))
+        (ksXd (substepWithForceExact k1 u))
+        (ksThd (substepWithForceExact k1 u))
+        (suc st)
+        0) :=
+  λ (+th : SInt) → λ (+thd : SInt) → λ (+st : Nat) → λ (+u : SInt) →
+  λ (k1 : KinState) →
+    match k1 motive (λ (k0 : KinState) →
+      Π (+dthd1 : SInt) →
+      Π (_ : Le (sMag th) 409) →
+      Π (_ : Le (sMag (ksX k0)) 2048) →
+      Π (_ : Le (sMag (ksTh k0)) 1480) →
+      Π (_ : Le (sMag (ksXd k0)) 225280) →
+      Π (_ : Le (sMag (ksThd k0)) 57024) →
+      Π (_ : Le (sMag dthd1) 7024) →
+      Π (_ : {ksTh k0 ≡ addS th (mulTauExact (addS thd (halfS dthd1))) : SInt}) →
+      Π (_ : {ksThd k0 ≡ addS thd dthd1 : SInt}) →
+      Π (_ : {ksThd k0 ≡ addS thd dthd1 : SInt}) →
+      Π (_ : {leNatBool (sMag (ksTh (substepWithForceExact k0 u))) TH_TH_N ≡ wtrue : WBool}) →
+      Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+      ValidExactState
+        (exactState
+          (ksX (substepWithForceExact k0 u))
+          (ksTh (substepWithForceExact k0 u))
+          (ksXd (substepWithForceExact k0 u))
+          (ksThd (substepWithForceExact k0 u))
+          (suc st)
+          0))
+      | kinState x1 th1 xd1 thd1 => λ (+dthd1 : SInt) →
+          λ (hth : Le (sMag th) 409) →
+          λ (hx1 : Le (sMag x1) 2048) →
+          λ (hth1 : Le (sMag th1) 1480) →
+          λ (hxd1 : Le (sMag xd1) 225280) →
+          λ (hthd1 : Le (sMag thd1) 57024) →
+          λ (hd1 : Le (sMag dthd1) 7024) →
+          λ (hth1eq : {th1 ≡ addS th (mulTauExact (addS thd (halfS dthd1))) : SInt}) →
+          λ (hthd1eq1 : {thd1 ≡ addS thd dthd1 : SInt}) →
+          λ (hthd1eq2 : {thd1 ≡ addS thd dthd1 : SInt}) →
+          λ (hbth : {leNatBool (sMag (ksTh (substepWithForceExact (kinState x1 th1 xd1 thd1) u))) TH_TH_N ≡ wtrue : WBool}) →
+          λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+            let (hth1a, hth1b) = le-copy (sMag th1) 1480 hth1 in
+            let (hxd1a, hxd1b) = le-copy (sMag xd1) 225280 hxd1 in
+            let (hthd1a, hthd1b) = le-copy (sMag thd1) 57024 hthd1 in
+            step-survive-valid-aux th thd st x1 th1 xd1 thd1 dthd1
+              (mulTauExact (xAccExact th1 (rx16Exact u th1 xd1 thd1) (rthExact th1 thd1)))
+              (mulTauExact (thAccExact th1 (rx16Exact u th1 xd1 thd1) (rthExact th1 thd1)))
+              hth hx1 hd1
+              (dxd-bound-2 u th1 xd1 thd1 hth1a hxd1a hthd1a)
+              (dthd-bound-2 u th1 xd1 thd1 hth1b hxd1b hthd1b)
+              hth1eq hthd1eq1 hthd1eq2 hbth hbh
 
 -- Surviving branch of Theorem 1: if a 2-substep transition stays within
 -- |th2| <= 409 and step < 1000, then ValidExactState holds on the next state.
@@ -3325,40 +3639,54 @@ def step-survive-valid : evidence
     let (hx1, r1) = substep1-bounds x th xd thd u hx hth1 hxd1 hthd1 in
     let (hthMid, r2) = r1 in
     let (hxdMid, hthdMid) = r2 in
-    let (hthMid1, hthMid2) = le-copy (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u))) 1480 hthMid in
-    let (hxdMid1, hxdMid2) = le-copy (sMag (ksXd (substepWithForceExact (kinState x th xd thd) u))) 225280 hxdMid in
-    let (hthdMid1, hthdMid2) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid in
-    step-survive-valid-aux th thd st u
-      (ksX (substepWithForceExact (kinState x th xd thd) u))
-      (ksXd (substepWithForceExact (kinState x th xd thd) u))
+    step-survive-valid-k1 th thd st u
+      (substepWithForceExact (kinState x th xd thd) u)
       (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))
-      (mulTauExact (xAccExact
-        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-      (mulTauExact (thAccExact
-        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-      hth2b hx1
+      hth2b hx1 hthMid hxdMid hthdMid
       (dthd-bound-1 u th xd thd hth2a hxd2 hthd2)
-      (dxd-bound-2 u
-        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-        (ksXd (substepWithForceExact (kinState x th xd thd) u))
-        (ksThd (substepWithForceExact (kinState x th xd thd) u))
-        hthMid1 hxdMid1 hthdMid1)
-      (dthd-bound-2 u
-        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-        (ksXd (substepWithForceExact (kinState x th xd thd) u))
-        (ksThd (substepWithForceExact (kinState x th xd thd) u))
-        hthMid2 hxdMid2 hthdMid2)
-      hbth hbh
+      refl refl refl hbth hbh
+
+def finishStepExact-case : evidence
+    Π (+k : KinState) → Π (+st : Nat) →
+    Π (_ : Π (_ : {leNatBool (sMag (ksTh k)) TH_TH_N ≡ wtrue : WBool}) →
+           Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+           ValidExactState (exactState (ksX k) (ksTh k) (ksXd k) (ksThd k) (suc st) 0)) →
+    Or (ValidExactState (finishStepExact k st))
+       {esDone (finishStepExact k st) ≡ 1 : Nat} :=
+  λ (+k : KinState) → λ (+st : Nat) →
+    match k motive (λ (k0 : KinState) →
+      Π (_ : Π (_ : {leNatBool (sMag (ksTh k0)) TH_TH_N ≡ wtrue : WBool}) →
+             Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+             ValidExactState (exactState (ksX k0) (ksTh k0) (ksXd k0) (ksThd k0) (suc st) 0)) →
+      Or (ValidExactState (finishStepExact k0 st))
+         {esDone (finishStepExact k0 st) ≡ 1 : Nat})
+      | kinState nx nth nxd nthd => λ (hsurv : Π (_ : {leNatBool (sMag nth) TH_TH_N ≡ wtrue : WBool}) →
+                                               Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+                                               ValidExactState (exactState nx nth nxd nthd (suc st) 0)) →
+          (match (leNatBool (sMag nth) TH_TH_N)
+             motive (λ (bth : WBool) →
+               Π (_ : {leNatBool (sMag nth) TH_TH_N ≡ bth : WBool}) →
+               Or (ValidExactState (exactState nx nth nxd nthd (suc st)
+                     (match (match bth motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+                        motive (λ _ → Nat)
+                       | wtrue => 1
+                       | wfalse => (match (leNatBool HORIZON_N (suc st)) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0))))
+                  {(match (match bth motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+                      motive (λ _ → Nat)
+                     | wtrue => 1
+                     | wfalse => (match (leNatBool HORIZON_N (suc st)) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0))
+                   ≡ 1 : Nat})
+            | wtrue => λ (hbth : {leNatBool (sMag nth) TH_TH_N ≡ wtrue : WBool}) →
+                (match (leNatBool HORIZON_N (suc st)) motive (λ (bh : WBool) →
+                   Π (_ : {leNatBool HORIZON_N (suc st) ≡ bh : WBool}) →
+                   Or (ValidExactState (exactState nx nth nxd nthd (suc st)
+                         (match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)))
+                      {(match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) ≡ 1 : Nat})
+                  | wtrue => λ (_ : {leNatBool HORIZON_N (suc st) ≡ wtrue : WBool}) → inr refl
+                  | wfalse => λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+                      inl (hsurv hbth hbh)) refl
+            | wfalse => λ (_ : {leNatBool (sMag nth) TH_TH_N ≡ wfalse : WBool}) →
+                inr refl) refl
 
 -- Theorem 1: From any ValidExactState and ANY control input u : SInt (clamped
 -- to [-3, 3] = [-6144, 6144]), either the step preserves ValidExactState or
@@ -3383,40 +3711,10 @@ def step-preserves-bounds-or-done : evidence
                 let (hth, r2) = r1 in
                 let (hxd, r3) = r2 in
                 let (hthd, _) = r3 in
-                (match (leNatBool (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) TH_TH_N)
-                   motive (λ (bth : WBool) →
-                     Π (_ : {leNatBool (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) TH_TH_N ≡ bth : WBool}) →
-                     Or (ValidExactState (exactState
-                           (ksX (twoSubstepsExact (kinState x th xd thd) u))
-                           (ksTh (twoSubstepsExact (kinState x th xd thd) u))
-                           (ksXd (twoSubstepsExact (kinState x th xd thd) u))
-                           (ksThd (twoSubstepsExact (kinState x th xd thd) u))
-                           (suc st)
-                           (match (match bth motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
-                              motive (λ _ → Nat)
-                             | wtrue => 1
-                             | wfalse => (match (leNatBool HORIZON_N (suc st)) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0))))
-                        {(match (match bth motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
-                            motive (λ _ → Nat)
-                           | wtrue => 1
-                           | wfalse => (match (leNatBool HORIZON_N (suc st)) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0))
-                         ≡ 1 : Nat})
-                  | wtrue => λ (hbth : {leNatBool (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) TH_TH_N ≡ wtrue : WBool}) →
-                      (match (leNatBool HORIZON_N (suc st)) motive (λ (bh : WBool) →
-                         Π (_ : {leNatBool HORIZON_N (suc st) ≡ bh : WBool}) →
-                         Or (ValidExactState (exactState
-                               (ksX (twoSubstepsExact (kinState x th xd thd) u))
-                               (ksTh (twoSubstepsExact (kinState x th xd thd) u))
-                               (ksXd (twoSubstepsExact (kinState x th xd thd) u))
-                               (ksThd (twoSubstepsExact (kinState x th xd thd) u))
-                               (suc st)
-                               (match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)))
-                            {(match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) ≡ 1 : Nat})
-                        | wtrue => λ (_ : {leNatBool HORIZON_N (suc st) ≡ wtrue : WBool}) → inr refl
-                        | wfalse => λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
-                            inl (step-survive-valid x th xd thd st u hx hth hxd hthd hbth hbh)) refl
-                  | wfalse => λ (_ : {leNatBool (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) TH_TH_N ≡ wfalse : WBool}) →
-                      inr refl) refl
+                finishStepExact-case (twoSubstepsExact (kinState x th xd thd) u) st
+                  (λ (hbth : {leNatBool (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) TH_TH_N ≡ wtrue : WBool}) →
+                   λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+                     step-survive-valid x th xd thd st u hx hth hxd hthd hbth hbh)
             | suc _ => λ (_ : ValidExactState (exactState x th xd thd st (suc _))) → inr refl)
 
 -- Envelope helper abstracted over substep-1 intermediate values.
@@ -3463,6 +3761,58 @@ def step-next-in-envelope-aux : evidence
          (sMag-addS-le thd1 dthd2)
          (sum-ub (sMag thd1) (sMag dthd2) (toU32 57024) (toU32 13316) (toU32 70340) hthd1b hd2b refl))))
 
+def step-next-in-envelope-k1 : evidence
+    Π (k1 : KinState) → Π (+u : SInt) →
+    Π (_ : Le (sMag (ksX k1)) 2048) → Π (_ : Le (sMag (ksTh k1)) 1480) →
+    Π (_ : Le (sMag (ksXd k1)) 225280) → Π (_ : Le (sMag (ksThd k1)) 57024) →
+    Le (sMag (ksX (substepWithForceExact k1 u))) 2048 ×
+    (Le (sMag (ksTh (substepWithForceExact k1 u))) 2754 ×
+     (Le (sMag (ksXd (substepWithForceExact k1 u))) 225280 ×
+      Le (sMag (ksThd (substepWithForceExact k1 u))) 70340)) :=
+  λ (k1 : KinState) → λ (+u : SInt) →
+    match k1 motive (λ (k0 : KinState) →
+      Π (_ : Le (sMag (ksX k0)) 2048) → Π (_ : Le (sMag (ksTh k0)) 1480) →
+      Π (_ : Le (sMag (ksXd k0)) 225280) → Π (_ : Le (sMag (ksThd k0)) 57024) →
+      Le (sMag (ksX (substepWithForceExact k0 u))) 2048 ×
+      (Le (sMag (ksTh (substepWithForceExact k0 u))) 2754 ×
+       (Le (sMag (ksXd (substepWithForceExact k0 u))) 225280 ×
+        Le (sMag (ksThd (substepWithForceExact k0 u))) 70340)))
+      | kinState x1 th1 xd1 thd1 =>
+          λ (hx1 : Le (sMag x1) 2048) → λ (hth1 : Le (sMag th1) 1480) →
+          λ (hxd1 : Le (sMag xd1) 225280) → λ (hthd1 : Le (sMag thd1) 57024) →
+            let (hth1a, hth1rest) = le-copy (sMag th1) 1480 hth1 in
+            let (hth1b, hth1c) = le-copy (sMag th1) 1480 hth1rest in
+            let (hxd1a, hxd1b) = le-copy (sMag xd1) 225280 hxd1 in
+            let (hthd1a, hthd1rest) = le-copy (sMag thd1) 57024 hthd1 in
+            let (hthd1b, hthd1c) = le-copy (sMag thd1) 57024 hthd1rest in
+            step-next-in-envelope-aux x1 th1 xd1 thd1
+              (mulTauExact (xAccExact th1 (rx16Exact u th1 xd1 thd1) (rthExact th1 thd1)))
+              (mulTauExact (thAccExact th1 (rx16Exact u th1 xd1 thd1) (rthExact th1 thd1)))
+              hx1 hth1c hthd1c
+              (dxd-bound-2 u th1 xd1 thd1 hth1a hxd1a hthd1a)
+              (dthd-bound-2 u th1 xd1 thd1 hth1b hxd1b hthd1b)
+
+def finishStepExact-kin-bounds : evidence
+    Π (k : KinState) → Π (+st : Nat) →
+    Π (_ : Le (sMag (ksX k)) 2048 ×
+           (Le (sMag (ksTh k)) 2754 ×
+            (Le (sMag (ksXd k)) 225280 × Le (sMag (ksThd k)) 70340))) →
+    Le (sMag (esX (finishStepExact k st))) 2048 ×
+    (Le (sMag (esTh (finishStepExact k st))) 2754 ×
+     (Le (sMag (esXd (finishStepExact k st))) 225280 ×
+      Le (sMag (esThd (finishStepExact k st))) 70340)) :=
+  λ (k : KinState) → λ (+st : Nat) →
+    match k motive (λ (k0 : KinState) →
+      Π (_ : Le (sMag (ksX k0)) 2048 ×
+             (Le (sMag (ksTh k0)) 2754 ×
+              (Le (sMag (ksXd k0)) 225280 × Le (sMag (ksThd k0)) 70340))) →
+      Le (sMag (esX (finishStepExact k0 st))) 2048 ×
+      (Le (sMag (esTh (finishStepExact k0 st))) 2754 ×
+       (Le (sMag (esXd (finishStepExact k0 st))) 225280 ×
+        Le (sMag (esThd (finishStepExact k0 st))) 70340)))
+      | kinState nx nth nxd nthd =>
+          λ (h : Le (sMag nx) 2048 × (Le (sMag nth) 2754 × (Le (sMag nxd) 225280 × Le (sMag nthd) 70340))) → h
+
 -- Even on a terminating step, every output state stays strictly inside the
 -- non-overflowing biased Q11 envelope |v| <= 524288 (2^19 = BIAS / 2).
 def step-next-in-envelope : evidence
@@ -3494,41 +3844,9 @@ def step-next-in-envelope : evidence
                 let (hx1, rm1) = substep1-bounds x th xd thd u hx hth hxd hthd in
                 let (hthMid, rm2) = rm1 in
                 let (hxdMid, hthdMid) = rm2 in
-                let (hthMid1, hthMid2) = le-copy (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u))) 1480 hthMid in
-                let (hthMid2a, hthMid2b) = le-copy (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u))) 1480 hthMid2 in
-                let (hxdMid1, hxdMid2) = le-copy (sMag (ksXd (substepWithForceExact (kinState x th xd thd) u))) 225280 hxdMid in
-                let (hthdMid1, hthdMid2) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid in
-                let (hthdMid2a, hthdMid2b) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid2 in
-                step-next-in-envelope-aux
-                  (ksX (substepWithForceExact (kinState x th xd thd) u))
-                  (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                  (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                  (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                  (mulTauExact (xAccExact
-                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                    (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                 (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                    (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                              (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-                  (mulTauExact (thAccExact
-                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                    (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                 (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                    (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                              (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-                  hx1 hthMid2b hthdMid2b
-                  (dxd-bound-2 u
-                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                    (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                    (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                    hthMid1 hxdMid1 hthdMid1)
-                  (dthd-bound-2 u
-                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                    (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                    (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                    hthMid2a hxdMid2 hthdMid2a)
+                finishStepExact-kin-bounds (twoSubstepsExact (kinState x th xd thd) u) st
+                  (step-next-in-envelope-k1 (substepWithForceExact (kinState x th xd thd) u) u
+                    hx1 hthMid hxdMid hthdMid)
             | suc _ => λ (hv : ValidExactState (exactState x th xd thd st (suc _))) →
                 let (hx, r1) = hv in
                 let (hth, r2) = r1 in
@@ -3627,223 +3945,7 @@ def thd-sq-no-overflow-u64 : evidence
       (mulc-fit-u64 (toU64 57024) (toU64 57024) (toU64 3251736576) refl)
 
 -- ---------------------------------------------------------------------------
--- 10. Theorem 3: Binary Done, Bounded Rewards, and Horizon-1000 Termination
--- ---------------------------------------------------------------------------
-
-def nextDoneExact-binary : evidence Π (+th : SInt) → Π (+st : Nat) → Le (nextDoneExact th st) 1 :=
-  λ (+th : SInt) → λ (+st : Nat) →
-    match (physFailedExact th) motive (λ (b : WBool) →
-      Le (match b motive (λ _ → Nat)
-            | wtrue => 1
-            | wfalse => (match (leNatBool HORIZON_N st) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)) 1)
-      | wtrue => tt
-      | wfalse =>
-          (match (leNatBool HORIZON_N st) motive (λ (bh : WBool) →
-             Le (match bh motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) 1)
-            | wtrue => tt
-            | wfalse => tt)
-
-def step-done-binary-exact : evidence Π (+s : ExactState) → Π (+u : SInt) →
-                                      Le (esDone (stepWithForceExact s u)) 1 :=
-  λ (+s : ExactState) → λ (+u : SInt) →
-    match s motive (λ (st0 : ExactState) → Le (esDone (stepWithForceExact st0 u)) 1)
-      | exactState x th xd thd st dn =>
-          (match dn motive (λ (d0 : Nat) → Le (esDone (stepWithForceExact (exactState x th xd thd st d0) u)) 1)
-            | 0 => nextDoneExact-binary (ksTh (twoSubstepsExact (kinState x th xd thd) u)) (suc st)
-            | suc _ => tt)
-
-def step-done-binary-u32 : evidence
-    Π (+prev : U32) → Π (+failed : U32) → Π (+st : U32) →
-    Or {orDoneU32 prev (nextDoneU32 failed st) ≡ toU32 0 : U32}
-       {orDoneU32 prev (nextDoneU32 failed st) ≡ toU32 1 : U32} :=
-  λ (+prev : U32) → λ (+failed : U32) → λ (+st : U32) →
-    match (eqi prev (toU32 0)) motive (λ (b1 : WBool) →
-      Or {(match b1 motive (λ _ → U32) | wtrue => nextDoneU32 failed st | wfalse => toU32 1) ≡ toU32 0 : U32}
-         {(match b1 motive (λ _ → U32) | wtrue => nextDoneU32 failed st | wfalse => toU32 1) ≡ toU32 1 : U32})
-      | wtrue =>
-          (match (eqi failed (toU32 0)) motive (λ (b2 : WBool) →
-             Or {(match b2 motive (λ _ → U32)
-                    | wtrue => (match (lei HORIZON_U32 st) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
-                    | wfalse => toU32 1) ≡ toU32 0 : U32}
-                {(match b2 motive (λ _ → U32)
-                    | wtrue => (match (lei HORIZON_U32 st) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
-                    | wfalse => toU32 1) ≡ toU32 1 : U32})
-            | wtrue =>
-                (match (lei HORIZON_U32 st) motive (λ (b3 : WBool) →
-                   Or {(match b3 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
-                      {(match b3 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
-                  | wtrue => inr refl
-                  | wfalse => inl refl)
-            | wfalse => inr refl)
-      | wfalse => inr refl
-
-def step-reward-bounded-exact : evidence Π (+s : ExactState) → Le (stepRewardExact s) 1 :=
-  λ (+s : ExactState) →
-    match (esDone s) motive (λ (d0 : Nat) → Le (match d0 motive (λ _ → Nat) | 0 => 1 | suc _ => 0) 1)
-      | 0 => tt
-      | suc _ => tt
-
-def step-reward-v5-bounded-exact : evidence Π (+s : ExactState) → Π (+a : Action) → Le (stepRewardV5Exact s a) 1 :=
-  λ (+s : ExactState) → λ (+a : Action) →
-    match (esDone s) motive (λ (d0 : Nat) →
-      Le (match d0 motive (λ _ → Nat)
-            | 0 => (match (physFailedExact (esTh (stepExact s a))) motive (λ _ → Nat) | wtrue => 0 | wfalse => 1)
-            | suc _ => 0) 1)
-      | 0 =>
-          (match (physFailedExact (esTh (stepExact s a))) motive (λ (b : WBool) →
-             Le (match b motive (λ _ → Nat) | wtrue => 0 | wfalse => 1) 1)
-            | wtrue => tt
-            | wfalse => tt)
-      | suc _ => tt
-
-def v5-reward-eq-active-when-upright : evidence
-    Π (+s : ExactState) → Π (+a : Action) →
-    Π (_ : Le (sMag (esTh (stepExact s a))) TH_TH_N) →
-    {stepRewardV5Exact s a ≡ stepRewardExact s : Nat} :=
-  λ (+s : ExactState) → λ (+a : Action) → λ (hup : Le (sMag (esTh (stepExact s a))) TH_TH_N) →
-    match (esDone s) motive (λ (d0 : Nat) →
-      {(match d0 motive (λ _ → Nat)
-          | 0 => (match (physFailedExact (esTh (stepExact s a))) motive (λ _ → Nat) | wtrue => 0 | wfalse => 1)
-          | suc _ => 0)
-       ≡ (match d0 motive (λ _ → Nat) | 0 => 1 | suc _ => 0) : Nat})
-      | 0 =>
-          rewrite (leNatBool-of-le (sMag (esTh (stepExact s a))) TH_TH_N hup)
-            motive (λ wb →
-              {(match (match wb motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
-                  motive (λ _ → Nat) | wtrue => 0 | wfalse => 1) ≡ 1 : Nat}) in
-          refl
-      | suc _ => refl
-
-def reward-code-binary-u32 : evidence
-    Π (+dn : U32) → Or {rewardCodeU32 dn ≡ toU32 0 : U32} {rewardCodeU32 dn ≡ toU32 1 : U32} :=
-  λ (+dn : U32) →
-    match (eqi dn (toU32 0)) motive (λ (b : WBool) →
-      Or {(match b motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
-         {(match b motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
-      | wtrue => inr refl
-      | wfalse => inl refl
-
-def healthy-reward-code-binary-u32 : evidence
-    Π (+dn : U32) → Π (+f : U32) →
-    Or {healthyRewardU32 dn f ≡ toU32 0 : U32} {healthyRewardU32 dn f ≡ toU32 1 : U32} :=
-  λ (+dn : U32) → λ (+f : U32) →
-    match (eqi dn (toU32 0)) motive (λ (b1 : WBool) →
-      Or {(match b1 motive (λ _ → U32)
-             | wtrue => (match (eqi f (toU32 0)) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
-             | wfalse => toU32 0) ≡ toU32 0 : U32}
-         {(match b1 motive (λ _ → U32)
-             | wtrue => (match (eqi f (toU32 0)) motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0)
-             | wfalse => toU32 0) ≡ toU32 1 : U32})
-      | wtrue =>
-          (match (eqi f (toU32 0)) motive (λ (b2 : WBool) →
-             Or {(match b2 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 0 : U32}
-                {(match b2 motive (λ _ → U32) | wtrue => toU32 1 | wfalse => toU32 0) ≡ toU32 1 : U32})
-            | wtrue => inr refl
-            | wfalse => inl refl)
-      | wfalse => inl refl
-
--- Closed-loop rollout under an arbitrary policy (leading-index structural recursion on k).
-def rolloutExact : run Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) → ExactState :=
-  λ (+pol : ExactState → Action) → λ (k : Nat) →
-    match k motive (λ _ → Π (+s : ExactState) → ExactState)
-      | 0 => λ (+s : ExactState) → s
-      | suc k1 => λ (+s : ExactState) → rolloutExact pol k1 (stepExact s (pol s))
-
-def DoneAtHorizon : spec Π (s : ExactState) → Type :=
-  λ (s : ExactState) → Π (_ : Le HORIZON_N (esStep s)) → {esDone s ≡ 1 : Nat}
-
-def nextDoneExact-at-horizon : evidence Π (+th : SInt) → Π (+st : Nat) →
-                                        Π (_ : Le HORIZON_N st) → {nextDoneExact th st ≡ 1 : Nat} :=
-  λ (+th : SInt) → λ (+st : Nat) → λ (h : Le HORIZON_N st) →
-    match (physFailedExact th) motive (λ (b : WBool) →
-      {(match b motive (λ _ → Nat)
-          | wtrue => 1
-          | wfalse => (match (leNatBool HORIZON_N st) motive (λ _ → Nat) | wtrue => 1 | wfalse => 0)) ≡ 1 : Nat})
-      | wtrue => refl
-      | wfalse =>
-          rewrite (leNatBool-of-le HORIZON_N st h)
-            motive (λ wb → {(match wb motive (λ _ → Nat) | wtrue => 1 | wfalse => 0) ≡ 1 : Nat}) in
-          refl
-
-def step-preserves-doneAtHorizon : evidence Π (+s : ExactState) → Π (+a : Action) →
-                                            DoneAtHorizon (stepExact s a) :=
-  λ (+s : ExactState) → λ (+a : Action) →
-    match s motive (λ (st0 : ExactState) → DoneAtHorizon (stepExact st0 a))
-      | exactState x th xd thd st dn =>
-          (match dn motive (λ (d0 : Nat) → DoneAtHorizon (stepExact (exactState x th xd thd st d0) a))
-            | 0 => λ (h : Le HORIZON_N (suc st)) →
-                nextDoneExact-at-horizon (ksTh (twoSubstepsExact (kinState x th xd thd) (actionForceExact a))) (suc st) h
-            | suc _ => λ (_ : Le HORIZON_N st) → refl)
-
-def rollout-done-persists : evidence
-    Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) →
-    Π (_ : {esDone s ≡ 1 : Nat}) →
-    {esDone (rolloutExact pol k s) ≡ 1 : Nat} :=
-  λ (+pol : ExactState → Action) → λ (k : Nat) →
-    match k motive (λ (n : Nat) → Π (+s : ExactState) → Π (_ : {esDone s ≡ 1 : Nat}) →
-      {esDone (rolloutExact pol n s) ≡ 1 : Nat})
-      | 0 => λ (+s : ExactState) → λ (hd : {esDone s ≡ 1 : Nat}) → hd
-      | suc k1 => λ (+s : ExactState) →
-          (match s motive (λ (st0 : ExactState) → Π (_ : {esDone st0 ≡ 1 : Nat}) →
-             {esDone (rolloutExact pol k1 (stepExact st0 (pol st0))) ≡ 1 : Nat})
-            | exactState x th xd thd st dn =>
-                (match dn motive (λ (d0 : Nat) → Π (_ : {d0 ≡ 1 : Nat}) →
-                   {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st d0)
-                             (pol (exactState x th xd thd st d0)))) ≡ 1 : Nat})
-                  | 0 => λ (h0 : {0 ≡ 1 : Nat}) →
-                      matchEmpty (suc-not-zero 0 (sym Nat 0 1 h0))
-                        motive (λ _ → {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st 0)
-                                        (pol (exactState x th xd thd st 0)))) ≡ 1 : Nat})
-                  | suc _ => λ (_ : {suc _ ≡ 1 : Nat}) →
-                      rollout-done-persists pol k1 (exactState x th xd thd st 1) refl))
-
--- Theorem 3: Under ANY policy, once step + k >= 1000, the rollout is done (= 1).
-def horizon-terminates : evidence
-    Π (+pol : ExactState → Action) → Π (k : Nat) → Π (+s : ExactState) →
-    Π (_ : DoneAtHorizon s) →
-    Π (_ : Le HORIZON_N (plus (esStep s) k)) →
-    {esDone (rolloutExact pol k s) ≡ 1 : Nat} :=
-  λ (+pol : ExactState → Action) → λ (k : Nat) →
-    match k motive (λ (n : Nat) → Π (+s : ExactState) → Π (_ : DoneAtHorizon s) →
-      Π (_ : Le HORIZON_N (plus (esStep s) n)) →
-      {esDone (rolloutExact pol n s) ≡ 1 : Nat})
-      | 0 => λ (+s : ExactState) → λ (hd : DoneAtHorizon s) → λ (h : Le HORIZON_N (plus (esStep s) 0)) →
-          hd (rewrite (sym Nat (plus (esStep s) 0) (esStep s) (plus-zero (esStep s)))
-                motive (λ z → Le HORIZON_N z) in h)
-      | suc k1 => λ (+s : ExactState) →
-          (match s motive (λ (st0 : ExactState) → Π (_ : DoneAtHorizon st0) →
-             Π (_ : Le HORIZON_N (plus (esStep st0) (suc k1))) →
-             {esDone (rolloutExact pol k1 (stepExact st0 (pol st0))) ≡ 1 : Nat})
-            | exactState x th xd thd st dn =>
-                (match dn motive (λ (d0 : Nat) → Π (_ : DoneAtHorizon (exactState x th xd thd st d0)) →
-                   Π (_ : Le HORIZON_N (plus st (suc k1))) →
-                   {esDone (rolloutExact pol k1 (stepExact (exactState x th xd thd st d0)
-                             (pol (exactState x th xd thd st d0)))) ≡ 1 : Nat})
-                  | 0 => λ (_ : DoneAtHorizon (exactState x th xd thd st 0)) →
-                         λ (h : Le HORIZON_N (plus st (suc k1))) →
-                      horizon-terminates pol k1
-                        (stepExact (exactState x th xd thd st 0) (pol (exactState x th xd thd st 0)))
-                        (step-preserves-doneAtHorizon (exactState x th xd thd st 0)
-                          (pol (exactState x th xd thd st 0)))
-                        (rewrite (sym Nat (plus st (suc k1)) (suc (plus st k1)) (plus_suc st k1))
-                           motive (λ z → Le HORIZON_N z) in h)
-                  | suc _ => λ (_ : DoneAtHorizon (exactState x th xd thd st (suc _))) →
-                             λ (_ : Le HORIZON_N (plus st (suc k1))) →
-                      rollout-done-persists pol k1 (exactState x th xd thd st 1) refl))
-
--- Corollary: Every episode started at step = 0 terminates within 1000 steps under any policy.
-def horizon-1000-done : evidence
-    Π (+pol : ExactState → Action) →
-    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) → Π (+dn : Nat) →
-    {esDone (rolloutExact pol HORIZON_N (exactState x th xd thd 0 dn)) ≡ 1 : Nat} :=
-  λ (+pol : ExactState → Action) →
-  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) → λ (+dn : Nat) →
-    horizon-terminates pol HORIZON_N (exactState x th xd thd 0 dn)
-      (λ (h : Le 1000 0) → matchEmpty h motive (λ _ → {dn ≡ 1 : Nat}))
-      (le-refl HORIZON_N)
-
--- ---------------------------------------------------------------------------
--- 11. Theorem 4: Per-Lane Agreement of All Batched GPU Kernels
+-- 10. Theorem 4: Per-Lane Agreement of All Batched GPU Kernels
 -- ---------------------------------------------------------------------------
 
 def vec-suc-eta : evidence Π (-A : Type) → Π (-m : Nat) → Π (xs : Vec A (suc m)) →
@@ -4883,6 +4985,21 @@ def batch-step-lane : evidence
                       ≡ stepStateU32 (batchLaneState n i bs) (vlookup U32 n i actions) : U32State}) in
     refl
 
+def batch-closed-loop-lane-aux : evidence
+    Π (+n : Nat) → Π (+i : Fin n) → Π (+bs : BatchState n) → Π (+actions : Vec U32 n) →
+    Π (+act : U32) →
+    Π (_ : {vlookup U32 n i actions ≡ act : U32}) →
+    {batchLaneState n i (batchStep n bs actions)
+     ≡ stepStateU32 (batchLaneState n i bs) act : U32State} :=
+  λ (+n : Nat) → λ (+i : Fin n) → λ (+bs : BatchState n) → λ (+actions : Vec U32 n) →
+  λ (+act : U32) → λ (hact : {vlookup U32 n i actions ≡ act : U32}) →
+    rewrite (batch-step-lane n i bs actions)
+      motive (λ z → {z ≡ stepStateU32 (batchLaneState n i bs) act : U32State}) in
+    rewrite hact
+      motive (λ za → {stepStateU32 (batchLaneState n i bs) za
+                      ≡ stepStateU32 (batchLaneState n i bs) act : U32State}) in
+    refl
+
 def batch-closed-loop-lane : evidence
     Π (+n : Nat) → Π (+i : Fin n) → Π (bs : BatchState n) →
     {batchLaneState n i (batchClosedLoopStep n bs)
@@ -4897,24 +5014,12 @@ def batch-closed-loop-lane : evidence
             (match (batchLaneState k j b0) motive (λ _ → U32)
               | u32State x th xd thd _ _ => policyU32 x th xd thd) : U32State})
       | batchState m xs ths xds thds sts dns => λ (+j : Fin m) →
-          rewrite (batch-step-lane m j (batchState m xs ths xds thds sts dns) (batchPolicy m xs ths xds thds))
-            motive (λ z →
-              {z ≡ stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
-                                          (vlookup U32 m j xds) (vlookup U32 m j thds)
-                                          (vlookup U32 m j sts) (vlookup U32 m j dns))
-                                (policyU32 (vlookup U32 m j xs) (vlookup U32 m j ths)
-                                           (vlookup U32 m j xds) (vlookup U32 m j thds)) : U32State}) in
-          rewrite (batch-policy-lane m xs ths xds thds j)
-            motive (λ za →
-              {stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
-                                      (vlookup U32 m j xds) (vlookup U32 m j thds)
-                                      (vlookup U32 m j sts) (vlookup U32 m j dns)) za
-               ≡ stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
-                                        (vlookup U32 m j xds) (vlookup U32 m j thds)
-                                        (vlookup U32 m j sts) (vlookup U32 m j dns))
-                              (policyU32 (vlookup U32 m j xs) (vlookup U32 m j ths)
-                                         (vlookup U32 m j xds) (vlookup U32 m j thds)) : U32State}) in
-          refl) i
+          batch-closed-loop-lane-aux m j
+            (batchState m xs ths xds thds sts dns)
+            (batchPolicy m xs ths xds thds)
+            (policyU32 (vlookup U32 m j xs) (vlookup U32 m j ths)
+                       (vlookup U32 m j xds) (vlookup U32 m j thds))
+            (batch-policy-lane m xs ths xds thds j)) i
 
 -- ---------------------------------------------------------------------------
 -- 12. Closed Sample Equations (Dynamics, Out-of-Range Actions, Batch Step)
@@ -5040,4 +5145,7 @@ def sample-exact-u32-passive-origin : evidence
 
 def sample-batch-closed-loop-lane0 : evidence
   {batchLaneState 2 (fzero 1) (batchClosedLoopStep 2 (batchReset 2))
-   ≡ stepStateU32 initU32State (toU32 0) : U32State} := refl
+   ≡ stepStateU32 initU32State (toU32 0) : U32State} :=
+  rewrite (batch-closed-loop-lane 2 (fzero 1) (batchReset 2))
+    motive (λ z → {z ≡ stepStateU32 initU32State (toU32 0) : U32State}) in
+  refl

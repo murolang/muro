@@ -45,7 +45,7 @@
 --      deadzone-agree-origin) showing both agreement and bit-flip disagreement
 --      inside the 4-hyperplane deadzone.
 --   4. Constructive Real MuJoCo InvertedPendulum-v5 Taylor2 specification over
---      QR (rational constants within 5e-7 of exact MuJoCo capsule+cylinder
+--      QR (compact rational constants within 4e-6 of exact MuJoCo capsule
 --      inertia parameters, 2 substeps of tau = 0.02 s for frame_skip = 2),
 --      formally proved rounding bounds for all 12 Q11 constants (err-const-*)
 --      and all 8 Synthex action forces (err-action-force: exact on act0/act7,
@@ -74,7 +74,7 @@
 --     while Q11 arithmetic errors are formally proved unconditionally on
 --     SInt/ExactState.
 --   - The Real dynamics modeled here are the 2-substep Taylor2 discrete-time
---     equations with rational MuJoCo capsule+cylinder parameters (within 5e-7
+--     equations with compact rational MuJoCo capsule parameters (within 4e-6
 --     of the exact pi-derived inertia ratios), not continuous-time ODE flow,
 --     MuJoCo's RK4 solver, or MuJoCo's internal solver/contact iterations.
 --   - Substep and step tracking bounds assume the cart does not hit the rigid
@@ -6578,14 +6578,14 @@ def deadzone-agree-origin : evidence
 -- ---------------------------------------------------------------------------
 
 -- High-precision rational Real MuJoCo InvertedPendulum-v5 constants (within
--- 5e-7 of exact pi-derived capsule+cylinder inertia ratios; tau = 0.02 s exact).
-def p16_R     : run QR := qrPos 47049 499999     -- P / 16       ~= 0.094098
-def pg_R      : run QR := qrPos 14769697 999999  -- P * g        ~= 14.769697
-def j16D0_R   : run QR := qrPos 1338791 999999   -- 16 * J / D0  ~= 1.338791
-def p16D0_R   : run QR := qrPos 157369 49999     -- 16 * P / D0  ~= 3.147380
-def pD0_R     : run QR := qrPos 196711 999999    -- P / D0       ~= 0.196711
-def mD0_R     : run QR := qrPos 1011961 499999   -- M / D0       ~= 2.023922
-def cD1_R     : run QR := qrPos 74041 249999     -- P^2 / D0     ~= 0.296164
+-- 4e-6 of exact pi-derived capsule inertia ratios; tau = 0.02 s exact).
+def p16_R     : run QR := qrPos 59 626           -- 59/627     = 0.0940989 (P/16,       err 4.1e-7)
+def pg_R      : run QR := qrPos 2437 164         -- 2437/165   = 14.769697 (P*g,        err 2.7e-7)
+def j16D0_R   : run QR := qrPos 1063 793         -- 1063/794   = 1.3387909 (16*J/D0,    err 2.5e-7)
+def p16D0_R   : run QR := qrPos 2285 725         -- 2285/726   = 3.1473829 (16*P/D0,    err 2.9e-6)
+def pD0_R     : run QR := qrPos 299 1519         -- 299/1520   = 0.1967105 (P/D0,       err 7.2e-7)
+def mD0_R     : run QR := qrPos 423 208          -- 423/209    = 2.0239234 (M/D0,       err 1.5e-6)
+def cD1_R     : run QR := qrPos 85 286           -- 85/287     = 0.2961672 (P^2/D0,     err 3.6e-6)
 def fGain16_R : run QR := qrPos 25 3             -- 100 / 16 = 6.25 exact
 def damp16_R  : run QR := qrPos 1 15             -- 1 / 16 = 0.0625 exact
 def inv6_R    : run QR := qrPos 1 5              -- 1 / 6 exact
@@ -9092,6 +9092,74 @@ def stateErrBound-finishStep : evidence
     match k motive (λ (k0 : KinState) → Π (_ : KinErrBound stR k0 ev) → StateErrBound stR (finishStepExact k0 stQ) ev)
       | kinState x th xd thd => λ (h : KinErrBound stR (kinState x th xd thd) ev) → h
 
+def stateErrBound-to-kin : evidence
+    Π (+stR : RealState) → Π (+sQ : ExactState) → Π (+ev : ErrVec) →
+    Π (_ : StateErrBound stR sQ ev) → KinErrBound stR (esKin sQ) ev :=
+  λ (+stR : RealState) → λ (+sQ : ExactState) → λ (+ev : ErrVec) →
+    match sQ motive (λ (q : ExactState) → Π (_ : StateErrBound stR q ev) → KinErrBound stR (esKin q) ev)
+      | exactState x th xd thd st dn =>
+          λ (h : StateErrBound stR (exactState x th xd thd st dn) ev) → h
+
+def stepExact-eq-finishStep : evidence
+    Π (+s : ExactState) → Π (+a : Action) → Π (_ : {esDone s ≡ 0 : Nat}) →
+    {stepExact s a ≡ finishStepExact (twoSubstepsExact (esKin s) (actionForceExact a)) (esStep s) : ExactState} :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match s motive (λ (q : ExactState) → Π (_ : {esDone q ≡ 0 : Nat}) →
+      {stepExact q a ≡ finishStepExact (twoSubstepsExact (esKin q) (actionForceExact a)) (esStep q) : ExactState})
+      | exactState x th xd thd st dn =>
+          (match dn motive (λ (d0 : Nat) → Π (_ : {d0 ≡ 0 : Nat}) →
+             {stepExact (exactState x th xd thd st d0) a
+              ≡ finishStepExact (twoSubstepsExact (kinState x th xd thd) (actionForceExact a)) st : ExactState})
+            | 0 => λ (_ : {0 ≡ 0 : Nat}) → refl
+            | suc d1 => λ (h0 : {suc d1 ≡ 0 : Nat}) →
+                matchEmpty (suc-not-zero d1 h0) motive (λ _ →
+                  {stepExact (exactState x th xd thd st (suc d1)) a
+                   ≡ finishStepExact (twoSubstepsExact (kinState x th xd thd) (actionForceExact a)) st : ExactState}))
+
+def step-err-perturbed-kin : evidence
+    Π (+stR : RealState) → Π (+kQ : KinState) → Π (+a : Action) →
+    Π (+s1 : QR) → Π (+c1 : QR) → Π (+invR1 : QR) →
+    Π (+s2 : QR) → Π (+c2 : QR) → Π (+invR2 : QR) →
+    Π (+ev : ErrVec) →
+    Π (_ : ErrNonNeg ev) →
+    Π (_ : KinErrBound stR kQ ev) →
+    Π (_ : OpBoxReal stR) → Π (_ : OpBoxQ11 kQ) →
+    Π (_ : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
+    Π (_ : OpBoxQ11 (substepWithForceExact kQ (actionForceExact a))) →
+    Π (_ : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
+    Π (_ : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
+    Π (_ : Le (sMag (substepNxQ kQ (actionForceExact a))) X_LIM_N) →
+    Π (_ : Le (sMag (substepNxQ (substepWithForceExact kQ (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
+    KinErrBound (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2)
+                (twoSubstepsExact kQ (actionForceExact a)) (errStepIP ev) :=
+  λ (+stR : RealState) → λ (+kQ : KinState) → λ (+a : Action) →
+  λ (+s1 : QR) → λ (+c1 : QR) → λ (+invR1 : QR) →
+  λ (+s2 : QR) → λ (+c2 : QR) → λ (+invR2 : QR) →
+  λ (+ev : ErrVec) →
+  λ (hev : ErrNonNeg ev) → λ (hkb : KinErrBound stR kQ ev) →
+  λ (hobR1 : OpBoxReal stR) → λ (hobQ1 : OpBoxQ11 kQ) →
+  λ (hobR2 : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
+  λ (hobQ2 : OpBoxQ11 (substepWithForceExact kQ (actionForceExact a))) →
+  λ (htrig1 : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
+  λ (htrig2 : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
+  λ (hnr1 : Le (sMag (substepNxQ kQ (actionForceExact a))) X_LIM_N) →
+  λ (hnr2 : Le (sMag (substepNxQ (substepWithForceExact kQ (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
+    let (hev1, hev2) =
+      (let (hx, hr1) = hev in
+       let (hth, hr2) = hr1 in
+       let (hxd, hthd) = hr2 in
+       let (hx1, hx2) = leQR-copy qrZero (evX ev) hx in
+       let (hth1, hth2) = leQR-copy qrZero (evTh ev) hth in
+       let (hxd1, hxd2) = leQR-copy qrZero (evXd ev) hxd in
+       let (hthd1, hthd2) = leQR-copy qrZero (evThd ev) hthd in
+       ((hx1, (hth1, (hxd1, hthd1))), (hx2, (hth2, (hxd2, hthd2))))) in
+    substep-err-perturbed
+      (realSubstepFromTrig stR a s1 c1 invR1)
+      (substepWithForceExact kQ (actionForceExact a))
+      a s2 c2 invR2 (errSubstepIP ev) (errSubstepIP-nonneg ev hev2)
+      (substep-err-perturbed stR kQ a s1 c1 invR1 ev hev1 hkb hobR1 hobQ1 htrig1 hnr1)
+      hobR2 hobQ2 htrig2 hnr2
+
 -- Perturbed 2-substep (frame_skip = 2, 0.04 s) error bound on active ExactState.
 def step-err-perturbed : evidence
     Π (+stR : RealState) → Π (+sQ : ExactState) → Π (+a : Action) →
@@ -9113,70 +9181,23 @@ def step-err-perturbed : evidence
   λ (+s1 : QR) → λ (+c1 : QR) → λ (+invR1 : QR) →
   λ (+s2 : QR) → λ (+c2 : QR) → λ (+invR2 : QR) →
   λ (+ev : ErrVec) →
-    match sQ motive (λ (q0 : ExactState) →
-      Π (_ : ErrNonNeg ev) → Π (_ : StateErrBound stR q0 ev) → Π (_ : {esDone q0 ≡ 0 : Nat}) →
-      Π (_ : OpBoxReal stR) → Π (_ : OpBoxQ11 (esKin q0)) →
-      Π (_ : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
-      Π (_ : OpBoxQ11 (substepWithForceExact (esKin q0) (actionForceExact a))) →
-      Π (_ : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
-      Π (_ : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
-      Π (_ : Le (sMag (substepNxQ (esKin q0) (actionForceExact a))) X_LIM_N) →
-      Π (_ : Le (sMag (substepNxQ (substepWithForceExact (esKin q0) (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
-      StateErrBound (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2) (stepExact q0 a) (errStepIP ev))
-      | exactState xQ thQ xdQ thdQ stQ dnQ =>
-          (match dnQ motive (λ (d0 : Nat) →
-             Π (_ : ErrNonNeg ev) → Π (_ : StateErrBound stR (exactState xQ thQ xdQ thdQ stQ d0) ev) →
-             Π (_ : {d0 ≡ 0 : Nat}) →
-             Π (_ : OpBoxReal stR) → Π (_ : OpBoxQ11 (kinState xQ thQ xdQ thdQ)) →
-             Π (_ : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
-             Π (_ : OpBoxQ11 (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a))) →
-             Π (_ : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
-             Π (_ : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
-             Π (_ : Le (sMag (substepNxQ (kinState xQ thQ xdQ thdQ) (actionForceExact a))) X_LIM_N) →
-             Π (_ : Le (sMag (substepNxQ (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
-             StateErrBound (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2) (stepExact (exactState xQ thQ xdQ thdQ stQ d0) a) (errStepIP ev))
-            | 0 =>
-                λ (hev : ErrNonNeg ev) → λ (hsb : StateErrBound stR (exactState xQ thQ xdQ thdQ stQ 0) ev) →
-                λ (_ : {0 ≡ 0 : Nat}) →
-                λ (hobR1 : OpBoxReal stR) → λ (hobQ1 : OpBoxQ11 (kinState xQ thQ xdQ thdQ)) →
-                λ (hobR2 : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
-                λ (hobQ2 : OpBoxQ11 (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a))) →
-                λ (htrig1 : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
-                λ (htrig2 : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
-                λ (hnr1 : Le (sMag (substepNxQ (kinState xQ thQ xdQ thdQ) (actionForceExact a))) X_LIM_N) →
-                λ (hnr2 : Le (sMag (substepNxQ (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
-                  let (hev1, hev2) =
-                    (let (hx, hr1) = hev in
-                     let (hth, hr2) = hr1 in
-                     let (hxd, hthd) = hr2 in
-                     let (hx1, hx2) = leQR-copy qrZero (evX ev) hx in
-                     let (hth1, hth2) = leQR-copy qrZero (evTh ev) hth in
-                     let (hxd1, hxd2) = leQR-copy qrZero (evXd ev) hxd in
-                     let (hthd1, hthd2) = leQR-copy qrZero (evThd ev) hthd in
-                     ((hx1, (hth1, (hxd1, hthd1))), (hx2, (hth2, (hxd2, hthd2))))) in
-                  stateErrBound-finishStep
-                    (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2)
-                    (twoSubstepsExact (kinState xQ thQ xdQ thdQ) (actionForceExact a))
-                    stQ (errStepIP ev)
-                    (substep-err-perturbed
-                       (realSubstepFromTrig stR a s1 c1 invR1)
-                       (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a))
-                       a s2 c2 invR2 (errSubstepIP ev) (errSubstepIP-nonneg ev hev2)
-                       (substep-err-perturbed stR (kinState xQ thQ xdQ thdQ) a s1 c1 invR1 ev hev1 hsb hobR1 hobQ1 htrig1 hnr1)
-                       hobR2 hobQ2 htrig2 hnr2)
-            | suc d1 =>
-                λ (_ : ErrNonNeg ev) → λ (_ : StateErrBound stR (exactState xQ thQ xdQ thdQ stQ (suc d1)) ev) →
-                λ (h0 : {suc d1 ≡ 0 : Nat}) →
-                λ (_ : OpBoxReal stR) → λ (_ : OpBoxQ11 (kinState xQ thQ xdQ thdQ)) →
-                λ (_ : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
-                λ (_ : OpBoxQ11 (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a))) →
-                λ (_ : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
-                λ (_ : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
-                λ (_ : Le (sMag (substepNxQ (kinState xQ thQ xdQ thdQ) (actionForceExact a))) X_LIM_N) →
-                λ (_ : Le (sMag (substepNxQ (substepWithForceExact (kinState xQ thQ xdQ thdQ) (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
-                  matchEmpty (suc-not-zero d1 h0) motive (λ _ →
-                    StateErrBound (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2)
-                                  (stepExact (exactState xQ thQ xdQ thdQ stQ (suc d1)) a) (errStepIP ev)))
+  λ (hev : ErrNonNeg ev) → λ (hsb : StateErrBound stR sQ ev) →
+  λ (hdn : {esDone sQ ≡ 0 : Nat}) →
+  λ (hobR1 : OpBoxReal stR) → λ (hobQ1 : OpBoxQ11 (esKin sQ)) →
+  λ (hobR2 : OpBoxReal (realSubstepFromTrig stR a s1 c1 invR1)) →
+  λ (hobQ2 : OpBoxQ11 (substepWithForceExact (esKin sQ) (actionForceExact a))) →
+  λ (htrig1 : TrigWitness (rsTh stR) thTh_R s1 c1 invR1) →
+  λ (htrig2 : TrigWitness (rsTh (realSubstepFromTrig stR a s1 c1 invR1)) thTh_R s2 c2 invR2) →
+  λ (hnr1 : Le (sMag (substepNxQ (esKin sQ) (actionForceExact a))) X_LIM_N) →
+  λ (hnr2 : Le (sMag (substepNxQ (substepWithForceExact (esKin sQ) (actionForceExact a)) (actionForceExact a))) X_LIM_N) →
+    rewrite (stepExact-eq-finishStep sQ a hdn)
+      motive (λ z → StateErrBound (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2) z (errStepIP ev)) in
+    stateErrBound-finishStep
+      (realStepFromTrig stR a s1 c1 invR1 s2 c2 invR2)
+      (twoSubstepsExact (esKin sQ) (actionForceExact a))
+      (esStep sQ) (errStepIP ev)
+      (step-err-perturbed-kin stR (esKin sQ) a s1 c1 invR1 s2 c2 invR2 ev hev
+        (stateErrBound-to-kin stR sQ ev hsb) hobR1 hobQ1 hobR2 hobQ2 htrig1 htrig2 hnr1 hnr2)
 
 -- Same-state 1-step (frame_skip = 2, 0.04 s) error bound on the operating box:
 --   |x'|   <= 1271/1000000  (0.001271 m)

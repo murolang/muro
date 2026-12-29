@@ -103,11 +103,11 @@ defmodule Muro.IRDiffTest do
   # `batchF32ThM2Thd`, `batchSubstep*`, `batchFinalizeStep`, `batchStep*`,
   # `batchClosedLoopStep`, `denomExact`, `invRatioExact`, `rthExact`,
   # `xAccExact`, `thAccExact`, `substepWithForceExact`, `twoSubstepsExact`,
-  # `stepKinPolicy`, `rolloutU32_999`, `rolloutU32_1000`, `denomRatioR`,
-  # `cent16Real`, `rx16Real`, `rthReal`, `xAccNumReal`, `thAccNumReal`,
-  # `xAccReal`, `thAccReal`, `realSubstepFromTrig`, `realStepFromTrig`,
-  # `invRatioExactQR`, `substepNxQ`, `errSubstepIP`, and `errStepIP` either
-  # draw untied vector lengths or exceed the single-case evaluation budget.
+  # `stepKinPolicy`, `rolloutU32_999`, `rolloutU32_1000`, `rx16Real`,
+  # `xAccNumReal`, `thAccNumReal`, `xAccReal`, `thAccReal`,
+  # `realSubstepFromTrig`, `realStepFromTrig`, `invRatioExactQR`, `substepNxQ`,
+  # `errSubstepIP`, and `errStepIP` either draw untied vector lengths or exceed
+  # the single-case evaluation budget.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -371,9 +371,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_inverted_pendulum_reals.muro", "batchSubstepForce"},
     {"examples/rl_inverted_pendulum_reals.muro", "batchSubstepFromDvels"},
     {"examples/rl_inverted_pendulum_reals.muro", "batchSubstepFromRhs"},
-    {"examples/rl_inverted_pendulum_reals.muro", "cent16Real"},
     {"examples/rl_inverted_pendulum_reals.muro", "denomExact"},
-    {"examples/rl_inverted_pendulum_reals.muro", "denomRatioR"},
     {"examples/rl_inverted_pendulum_reals.muro", "errStepIP"},
     {"examples/rl_inverted_pendulum_reals.muro", "errSubstepIP"},
     {"examples/rl_inverted_pendulum_reals.muro", "f32Bit0"},
@@ -402,7 +400,6 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_inverted_pendulum_reals.muro", "rolloutU32_1000"},
     {"examples/rl_inverted_pendulum_reals.muro", "rolloutU32_999"},
     {"examples/rl_inverted_pendulum_reals.muro", "rthExact"},
-    {"examples/rl_inverted_pendulum_reals.muro", "rthReal"},
     {"examples/rl_inverted_pendulum_reals.muro", "rx16Real"},
     {"examples/rl_inverted_pendulum_reals.muro", "stepKinPolicy"},
     {"examples/rl_inverted_pendulum_reals.muro", "substepNxQ"},

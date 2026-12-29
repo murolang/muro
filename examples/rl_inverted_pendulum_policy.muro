@@ -103,6 +103,139 @@
 import "rl_inverted_pendulum.muro"
 
 -- ---------------------------------------------------------------------------
+-- 0. Direct Checked 1000-Step U32 Rollout Harness and Origin Certificate
+-- ---------------------------------------------------------------------------
+-- Four extreme corners of Gymnasium's [-0.01, 0.01]^4 reset box
+-- (B = 20/2048 = 0.009766) are certified across later sections alongside
+-- the symbolic 4D invariant proofs so checker workers stay evenly balanced.
+
+def u32Step : run Π (s : U32State) → U32 :=
+  λ (s : U32State) → match s motive (λ _ → U32) | u32State _ _ _ _ st _ => st
+
+def u32Done : run Π (s : U32State) → U32 :=
+  λ (s : U32State) → match s motive (λ _ → U32) | u32State _ _ _ _ _ dn => dn
+
+def stepPolicyU32 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) →
+    match s motive (λ _ → U32State)
+      | u32State x th xd thd st dn =>
+          stepStateU32 (u32State x th xd thd st dn) (policyU32 x th xd thd)
+
+def rolloutU32N : run Π (k : Nat) → Π (s : U32State) → U32State :=
+  λ (k : Nat) →
+    match k motive (λ _ → U32State → U32State)
+      | 0 => λ (s : U32State) → s
+      | suc k1 => λ (s : U32State) → rolloutU32N k1 (stepPolicyU32 s)
+
+def rolloutU32_50 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) →
+    match s motive (λ _ → U32State)
+      | u32State x th xd thd st dn => rolloutU32N 50 (u32State x th xd thd st dn)
+
+def rolloutU32_49 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) →
+    match s motive (λ _ → U32State)
+      | u32State x th xd thd st dn => rolloutU32N 49 (u32State x th xd thd st dn)
+
+def rolloutU32_200 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → rolloutU32_50 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
+
+def rolloutU32_199 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → rolloutU32_49 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
+
+def rolloutU32_999 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 s))))
+
+def rolloutU32_1000 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → stepPolicyU32 (rolloutU32_999 s)
+
+def rolloutU32_200-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
+    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_50 s3 ≡ s4 : U32State}) →
+    {rolloutU32_200 s0 ≡ s4 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
+  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_50 s3 ≡ s4 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_50 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_50 (rolloutU32_50 z) ≡ s4 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_50 z ≡ s4 : U32State}) in
+    h4
+
+def rolloutU32_199-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
+    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_49 s3 ≡ s4 : U32State}) →
+    {rolloutU32_199 s0 ≡ s4 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
+  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_49 s3 ≡ s4 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_49 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_49 (rolloutU32_50 z) ≡ s4 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_49 z ≡ s4 : U32State}) in
+    h4
+
+def rolloutU32_999-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) → Π (+s5 : U32State) →
+    Π (_ : {rolloutU32_200 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_200 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_200 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_200 s3 ≡ s4 : U32State}) →
+    Π (_ : {rolloutU32_199 s4 ≡ s5 : U32State}) →
+    {rolloutU32_999 s0 ≡ s5 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) → λ (+s5 : U32State) →
+  λ (h1 : {rolloutU32_200 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_200 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_200 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_200 s3 ≡ s4 : U32State}) →
+  λ (h5 : {rolloutU32_199 s4 ≡ s5 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 z))) ≡ s5 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 z)) ≡ s5 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_199 (rolloutU32_200 z) ≡ s5 : U32State}) in
+    rewrite h4 motive (λ z → {rolloutU32_199 z ≡ s5 : U32State}) in
+    h5
+
+def rolloutU32_1000-unfold : evidence Π (+s : U32State) →
+    {rolloutU32_1000 s ≡ stepPolicyU32 (rolloutU32_999 s) : U32State} :=
+  λ (+s : U32State) → refl
+
+def u32-origin-b0 : evidence {rolloutU32_200 initU32State ≡ u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step initU32State (u32State (toU32 1048588) (toU32 1048757) (toU32 1049143) (toU32 1047497) (toU32 50) (toU32 0)) (u32State (toU32 1048631) (toU32 1048536) (toU32 1048760) (toU32 1046797) (toU32 100) (toU32 0)) (u32State (toU32 1048631) (toU32 1048373) (toU32 1049071) (toU32 1048211) (toU32 150) (toU32 0)) (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-origin-b1 : evidence {rolloutU32_200 (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048428) (toU32 1048498) (toU32 1048509) (toU32 1049234) (toU32 250) (toU32 0)) (u32State (toU32 1048525) (toU32 1048386) (toU32 1047434) (toU32 1050847) (toU32 300) (toU32 0)) (u32State (toU32 1048069) (toU32 1048613) (toU32 1048727) (toU32 1047093) (toU32 350) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-origin-b2 : evidence {rolloutU32_200 (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048189) (toU32 1048497) (toU32 1048485) (toU32 1049335) (toU32 450) (toU32 0)) (u32State (toU32 1048281) (toU32 1048698) (toU32 1048615) (toU32 1047870) (toU32 500) (toU32 0)) (u32State (toU32 1048534) (toU32 1048637) (toU32 1048346) (toU32 1050438) (toU32 550) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-origin-b3 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048629) (toU32 1048654) (toU32 1046831) (toU32 1051955) (toU32 650) (toU32 0)) (u32State (toU32 1048773) (toU32 1048490) (toU32 1047777) (toU32 1051469) (toU32 700) (toU32 0)) (u32State (toU32 1048719) (toU32 1048548) (toU32 1047465) (toU32 1050092) (toU32 750) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-origin-b4 : evidence {rolloutU32_199 (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048735) (toU32 1048531) (toU32 1048413) (toU32 1049588) (toU32 850) (toU32 0)) (u32State (toU32 1048571) (toU32 1048611) (toU32 1046852) (toU32 1051761) (toU32 900) (toU32 0)) (u32State (toU32 1048653) (toU32 1048660) (toU32 1048418) (toU32 1049542) (toU32 950) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0)) refl refl refl refl
+
+def u32-origin-state999 : evidence {rolloutU32_999 initU32State ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_999-step initU32State
+    (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0))
+    u32-origin-b0 u32-origin-b1 u32-origin-b2 u32-origin-b3 u32-origin-b4
+
+def u32-origin-survives-999 : evidence
+  {u32Done (rolloutU32_999 initU32State) ≡ toU32 0 : U32} ×
+  {u32Step (rolloutU32_999 initU32State) ≡ toU32 999 : U32} :=
+  (rewrite u32-origin-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
+   rewrite u32-origin-state999 motive (λ zs → {u32Step zs ≡ toU32 999 : U32}) in refl)
+
+def u32-origin-1000-done : evidence
+  {u32Done (rolloutU32_1000 initU32State) ≡ toU32 1 : U32} ×
+  {u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} :=
+  (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+   rewrite u32-origin-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+   rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
+   rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl)
+
+-- ---------------------------------------------------------------------------
 -- 1. Arithmetic Helpers and Biased Signed-Value Embedding (sVal)
 -- ---------------------------------------------------------------------------
 
@@ -4432,6 +4565,38 @@ def orbit-phaseB-policy : evidence
       motive (λ b2 → {actFromBits wfalse wtrue b2 ≡ act6 : Action}) in
     refl
 
+-- Checked 1000-step U32 rollout for Gymnasium corner (+0.01, +0.01, +0.01, +0.01).
+def gymCornerPPPP : run U32State :=
+  u32State (addi BIAS (toU32 20)) (addi BIAS (toU32 20))
+           (addi BIAS (toU32 20)) (addi BIAS (toU32 20)) (toU32 0) (toU32 0)
+
+def u32-pppp-b0 : evidence {rolloutU32_200 gymCornerPPPP ≡ u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerPPPP (u32State (toU32 1048431) (toU32 1048600) (toU32 1048152) (toU32 1048541) (toU32 50) (toU32 0)) (u32State (toU32 1048256) (toU32 1048658) (toU32 1048744) (toU32 1047159) (toU32 100) (toU32 0)) (u32State (toU32 1048225) (toU32 1048589) (toU32 1047923) (toU32 1050878) (toU32 150) (toU32 0)) (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048498) (toU32 1048457) (toU32 1046860) (toU32 1052034) (toU32 250) (toU32 0)) (u32State (toU32 1048294) (toU32 1048651) (toU32 1049589) (toU32 1047330) (toU32 300) (toU32 0)) (u32State (toU32 1048896) (toU32 1048490) (toU32 1047944) (toU32 1049905) (toU32 350) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b2 : evidence {rolloutU32_200 (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048855) (toU32 1048665) (toU32 1048475) (toU32 1049252) (toU32 450) (toU32 0)) (u32State (toU32 1048804) (toU32 1048715) (toU32 1046877) (toU32 1051847) (toU32 500) (toU32 0)) (u32State (toU32 1048570) (toU32 1048814) (toU32 1048648) (toU32 1047923) (toU32 550) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) ≡ u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1048334) (toU32 1048743) (toU32 1048614) (toU32 1048428) (toU32 650) (toU32 0)) (u32State (toU32 1048941) (toU32 1048559) (toU32 1048900) (toU32 1049741) (toU32 700) (toU32 0)) (u32State (toU32 1049399) (toU32 1048510) (toU32 1047954) (toU32 1050051) (toU32 750) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b4 : evidence {rolloutU32_199 (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049238) (toU32 1048525) (toU32 1050333) (toU32 1044581) (toU32 850) (toU32 0)) (u32State (toU32 1049241) (toU32 1048715) (toU32 1049214) (toU32 1046924) (toU32 900) (toU32 0)) (u32State (toU32 1049304) (toU32 1048603) (toU32 1049263) (toU32 1046553) (toU32 950) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0)) refl refl refl refl
+
+def u32-pppp-state999 : evidence {rolloutU32_999 gymCornerPPPP ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_999-step gymCornerPPPP
+    (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0))
+    u32-pppp-b0 u32-pppp-b1 u32-pppp-b2 u32-pppp-b3 u32-pppp-b4
+
+def u32-corner-pppp-survives-999 : evidence
+  {u32Done (rolloutU32_999 gymCornerPPPP) ≡ toU32 0 : U32} ×
+  {u32Done (rolloutU32_1000 gymCornerPPPP) ≡ toU32 1 : U32} :=
+  (rewrite u32-pppp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
+   rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+   rewrite u32-pppp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
+
 -- Full closed-loop ExactState step under the Synthex 3-bit policy.
 def rolloutExactPolicy : run Π (k : Nat) → Π (+s : ExactState) → ExactState :=
   λ (k : Nat) → λ (+s : ExactState) → rolloutExact policyExactState k s
@@ -5657,176 +5822,10 @@ def orbit-4d-survives-1000 : evidence
   λ (t : Nat) → λ (+s : ExactState) → λ (ht : Le (suc t) HORIZON_N) → λ (horb : OrbitRegion4D s) →
     let (hs, _) = orbit-4d-step-safe-1000 t s ht horb in hs
 
--- Direct checked 1000-step U32 rollouts on the GPU stepStateU32 dynamics.
-def u32Step : run Π (s : U32State) → U32 :=
-  λ (s : U32State) → match s motive (λ _ → U32) | u32State _ _ _ _ st _ => st
-
-def u32Done : run Π (s : U32State) → U32 :=
-  λ (s : U32State) → match s motive (λ _ → U32) | u32State _ _ _ _ _ dn => dn
-
-def stepPolicyU32 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) →
-    match s motive (λ _ → U32State)
-      | u32State x th xd thd st dn =>
-          stepStateU32 (u32State x th xd thd st dn) (policyU32 x th xd thd)
-
-def rolloutU32N : run Π (k : Nat) → Π (s : U32State) → U32State :=
-  λ (k : Nat) →
-    match k motive (λ _ → U32State → U32State)
-      | 0 => λ (s : U32State) → s
-      | suc k1 => λ (s : U32State) → rolloutU32N k1 (stepPolicyU32 s)
-
-def rolloutU32_50 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) →
-    match s motive (λ _ → U32State)
-      | u32State x th xd thd st dn => rolloutU32N 50 (u32State x th xd thd st dn)
-
-def rolloutU32_49 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) →
-    match s motive (λ _ → U32State)
-      | u32State x th xd thd st dn => rolloutU32N 49 (u32State x th xd thd st dn)
-
-def rolloutU32_200 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) → rolloutU32_50 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
-
-def rolloutU32_199 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) → rolloutU32_49 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
-
-def rolloutU32_999 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) → rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 s))))
-
-def rolloutU32_1000 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) → stepPolicyU32 (rolloutU32_999 s)
-
-def rolloutU32_200-step : evidence
-    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
-    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
-    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
-    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
-    Π (_ : {rolloutU32_50 s3 ≡ s4 : U32State}) →
-    {rolloutU32_200 s0 ≡ s4 : U32State} :=
-  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
-  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
-  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_50 s3 ≡ s4 : U32State}) →
-    rewrite h1 motive (λ z → {rolloutU32_50 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
-    rewrite h2 motive (λ z → {rolloutU32_50 (rolloutU32_50 z) ≡ s4 : U32State}) in
-    rewrite h3 motive (λ z → {rolloutU32_50 z ≡ s4 : U32State}) in
-    h4
-
-def rolloutU32_199-step : evidence
-    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
-    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
-    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
-    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
-    Π (_ : {rolloutU32_49 s3 ≡ s4 : U32State}) →
-    {rolloutU32_199 s0 ≡ s4 : U32State} :=
-  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
-  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
-  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_49 s3 ≡ s4 : U32State}) →
-    rewrite h1 motive (λ z → {rolloutU32_49 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
-    rewrite h2 motive (λ z → {rolloutU32_49 (rolloutU32_50 z) ≡ s4 : U32State}) in
-    rewrite h3 motive (λ z → {rolloutU32_49 z ≡ s4 : U32State}) in
-    h4
-
-def rolloutU32_999-step : evidence
-    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) → Π (+s5 : U32State) →
-    Π (_ : {rolloutU32_200 s0 ≡ s1 : U32State}) →
-    Π (_ : {rolloutU32_200 s1 ≡ s2 : U32State}) →
-    Π (_ : {rolloutU32_200 s2 ≡ s3 : U32State}) →
-    Π (_ : {rolloutU32_200 s3 ≡ s4 : U32State}) →
-    Π (_ : {rolloutU32_199 s4 ≡ s5 : U32State}) →
-    {rolloutU32_999 s0 ≡ s5 : U32State} :=
-  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) → λ (+s5 : U32State) →
-  λ (h1 : {rolloutU32_200 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_200 s1 ≡ s2 : U32State}) →
-  λ (h3 : {rolloutU32_200 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_200 s3 ≡ s4 : U32State}) →
-  λ (h5 : {rolloutU32_199 s4 ≡ s5 : U32State}) →
-    rewrite h1 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 z))) ≡ s5 : U32State}) in
-    rewrite h2 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 z)) ≡ s5 : U32State}) in
-    rewrite h3 motive (λ z → {rolloutU32_199 (rolloutU32_200 z) ≡ s5 : U32State}) in
-    rewrite h4 motive (λ z → {rolloutU32_199 z ≡ s5 : U32State}) in
-    h5
-
-def rolloutU32_1000-unfold : evidence Π (+s : U32State) →
-    {rolloutU32_1000 s ≡ stepPolicyU32 (rolloutU32_999 s) : U32State} :=
-  λ (+s : U32State) → refl
-
--- Four extreme corners of Gymnasium's [-0.01, 0.01]^4 reset box (B = 20/2048 = 0.009766).
-def gymCornerPPPP : run U32State :=
-  u32State (addi BIAS (toU32 20)) (addi BIAS (toU32 20))
-           (addi BIAS (toU32 20)) (addi BIAS (toU32 20)) (toU32 0) (toU32 0)
-
+-- Checked 1000-step U32 rollout for Gymnasium corner (-0.01, -0.01, -0.01, -0.01).
 def gymCornerMMMM : run U32State :=
   u32State (subi BIAS (toU32 20)) (subi BIAS (toU32 20))
            (subi BIAS (toU32 20)) (subi BIAS (toU32 20)) (toU32 0) (toU32 0)
-
-def gymCornerPMPM : run U32State :=
-  u32State (addi BIAS (toU32 20)) (subi BIAS (toU32 20))
-           (addi BIAS (toU32 20)) (subi BIAS (toU32 20)) (toU32 0) (toU32 0)
-
-def gymCornerMPMP : run U32State :=
-  u32State (subi BIAS (toU32 20)) (addi BIAS (toU32 20))
-           (subi BIAS (toU32 20)) (addi BIAS (toU32 20)) (toU32 0) (toU32 0)
-
-def u32-origin-b0 : evidence {rolloutU32_200 initU32State ≡ u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0) : U32State} :=
-  rolloutU32_200-step initU32State (u32State (toU32 1048588) (toU32 1048757) (toU32 1049143) (toU32 1047497) (toU32 50) (toU32 0)) (u32State (toU32 1048631) (toU32 1048536) (toU32 1048760) (toU32 1046797) (toU32 100) (toU32 0)) (u32State (toU32 1048631) (toU32 1048373) (toU32 1049071) (toU32 1048211) (toU32 150) (toU32 0)) (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) refl refl refl refl
-
-def u32-origin-b1 : evidence {rolloutU32_200 (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048428) (toU32 1048498) (toU32 1048509) (toU32 1049234) (toU32 250) (toU32 0)) (u32State (toU32 1048525) (toU32 1048386) (toU32 1047434) (toU32 1050847) (toU32 300) (toU32 0)) (u32State (toU32 1048069) (toU32 1048613) (toU32 1048727) (toU32 1047093) (toU32 350) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) refl refl refl refl
-
-def u32-origin-b2 : evidence {rolloutU32_200 (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048189) (toU32 1048497) (toU32 1048485) (toU32 1049335) (toU32 450) (toU32 0)) (u32State (toU32 1048281) (toU32 1048698) (toU32 1048615) (toU32 1047870) (toU32 500) (toU32 0)) (u32State (toU32 1048534) (toU32 1048637) (toU32 1048346) (toU32 1050438) (toU32 550) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) refl refl refl refl
-
-def u32-origin-b3 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048629) (toU32 1048654) (toU32 1046831) (toU32 1051955) (toU32 650) (toU32 0)) (u32State (toU32 1048773) (toU32 1048490) (toU32 1047777) (toU32 1051469) (toU32 700) (toU32 0)) (u32State (toU32 1048719) (toU32 1048548) (toU32 1047465) (toU32 1050092) (toU32 750) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) refl refl refl refl
-
-def u32-origin-b4 : evidence {rolloutU32_199 (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_199-step (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048735) (toU32 1048531) (toU32 1048413) (toU32 1049588) (toU32 850) (toU32 0)) (u32State (toU32 1048571) (toU32 1048611) (toU32 1046852) (toU32 1051761) (toU32 900) (toU32 0)) (u32State (toU32 1048653) (toU32 1048660) (toU32 1048418) (toU32 1049542) (toU32 950) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0)) refl refl refl refl
-
-def u32-origin-state999 : evidence {rolloutU32_999 initU32State ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_999-step initU32State
-    (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0))
-    u32-origin-b0 u32-origin-b1 u32-origin-b2 u32-origin-b3 u32-origin-b4
-
-def u32-origin-survives-999 : evidence
-  {u32Done (rolloutU32_999 initU32State) ≡ toU32 0 : U32} ×
-  {u32Step (rolloutU32_999 initU32State) ≡ toU32 999 : U32} :=
-  (rewrite u32-origin-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite u32-origin-state999 motive (λ zs → {u32Step zs ≡ toU32 999 : U32}) in refl)
-
-def u32-origin-1000-done : evidence
-  {u32Done (rolloutU32_1000 initU32State) ≡ toU32 1 : U32} ×
-  {u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} :=
-  (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-origin-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
-   rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl)
-
-def u32-pppp-b0 : evidence {rolloutU32_200 gymCornerPPPP ≡ u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0) : U32State} :=
-  rolloutU32_200-step gymCornerPPPP (u32State (toU32 1048431) (toU32 1048600) (toU32 1048152) (toU32 1048541) (toU32 50) (toU32 0)) (u32State (toU32 1048256) (toU32 1048658) (toU32 1048744) (toU32 1047159) (toU32 100) (toU32 0)) (u32State (toU32 1048225) (toU32 1048589) (toU32 1047923) (toU32 1050878) (toU32 150) (toU32 0)) (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) refl refl refl refl
-
-def u32-pppp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048498) (toU32 1048457) (toU32 1046860) (toU32 1052034) (toU32 250) (toU32 0)) (u32State (toU32 1048294) (toU32 1048651) (toU32 1049589) (toU32 1047330) (toU32 300) (toU32 0)) (u32State (toU32 1048896) (toU32 1048490) (toU32 1047944) (toU32 1049905) (toU32 350) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) refl refl refl refl
-
-def u32-pppp-b2 : evidence {rolloutU32_200 (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048855) (toU32 1048665) (toU32 1048475) (toU32 1049252) (toU32 450) (toU32 0)) (u32State (toU32 1048804) (toU32 1048715) (toU32 1046877) (toU32 1051847) (toU32 500) (toU32 0)) (u32State (toU32 1048570) (toU32 1048814) (toU32 1048648) (toU32 1047923) (toU32 550) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) refl refl refl refl
-
-def u32-pppp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) ≡ u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1048334) (toU32 1048743) (toU32 1048614) (toU32 1048428) (toU32 650) (toU32 0)) (u32State (toU32 1048941) (toU32 1048559) (toU32 1048900) (toU32 1049741) (toU32 700) (toU32 0)) (u32State (toU32 1049399) (toU32 1048510) (toU32 1047954) (toU32 1050051) (toU32 750) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) refl refl refl refl
-
-def u32-pppp-b4 : evidence {rolloutU32_199 (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_199-step (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049238) (toU32 1048525) (toU32 1050333) (toU32 1044581) (toU32 850) (toU32 0)) (u32State (toU32 1049241) (toU32 1048715) (toU32 1049214) (toU32 1046924) (toU32 900) (toU32 0)) (u32State (toU32 1049304) (toU32 1048603) (toU32 1049263) (toU32 1046553) (toU32 950) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0)) refl refl refl refl
-
-def u32-pppp-state999 : evidence {rolloutU32_999 gymCornerPPPP ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_999-step gymCornerPPPP
-    (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0))
-    u32-pppp-b0 u32-pppp-b1 u32-pppp-b2 u32-pppp-b3 u32-pppp-b4
-
-def u32-corner-pppp-survives-999 : evidence
-  {u32Done (rolloutU32_999 gymCornerPPPP) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerPPPP) ≡ toU32 1 : U32} :=
-  (rewrite u32-pppp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-pppp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
 def u32-mmmm-b0 : evidence {rolloutU32_200 gymCornerMMMM ≡ u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0) : U32State} :=
   rolloutU32_200-step gymCornerMMMM (u32State (toU32 1048721) (toU32 1048552) (toU32 1049000) (toU32 1048611) (toU32 50) (toU32 0)) (u32State (toU32 1048799) (toU32 1048615) (toU32 1047507) (toU32 1049944) (toU32 100) (toU32 0)) (u32State (toU32 1048524) (toU32 1048649) (toU32 1048471) (toU32 1049511) (toU32 150) (toU32 0)) (u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0)) refl refl refl refl
@@ -5854,60 +5853,6 @@ def u32-corner-mmmm-survives-999 : evidence
   (rewrite u32-mmmm-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
    rewrite (rolloutU32_1000-unfold gymCornerMMMM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
    rewrite u32-mmmm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
-
-def u32-pmpm-b0 : evidence {rolloutU32_200 gymCornerPMPM ≡ u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0) : U32State} :=
-  rolloutU32_200-step gymCornerPMPM (u32State (toU32 1048776) (toU32 1048476) (toU32 1046906) (toU32 1051833) (toU32 50) (toU32 0)) (u32State (toU32 1048434) (toU32 1048760) (toU32 1048611) (toU32 1048510) (toU32 100) (toU32 0)) (u32State (toU32 1048454) (toU32 1048643) (toU32 1048682) (toU32 1047696) (toU32 150) (toU32 0)) (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) refl refl refl refl
-
-def u32-pmpm-b1 : evidence {rolloutU32_200 (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1048328) (toU32 1048754) (toU32 1048620) (toU32 1048239) (toU32 250) (toU32 0)) (u32State (toU32 1048547) (toU32 1048545) (toU32 1048638) (toU32 1047822) (toU32 300) (toU32 0)) (u32State (toU32 1048636) (toU32 1048476) (toU32 1048644) (toU32 1047615) (toU32 350) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) refl refl refl refl
-
-def u32-pmpm-b2 : evidence {rolloutU32_200 (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1049024) (toU32 1048495) (toU32 1048011) (toU32 1049432) (toU32 450) (toU32 0)) (u32State (toU32 1048884) (toU32 1048558) (toU32 1049173) (toU32 1046972) (toU32 500) (toU32 0)) (u32State (toU32 1048828) (toU32 1048682) (toU32 1048631) (toU32 1048044) (toU32 550) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) refl refl refl refl
-
-def u32-pmpm-b3 : evidence {rolloutU32_200 (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048784) (toU32 1048616) (toU32 1047506) (toU32 1050514) (toU32 650) (toU32 0)) (u32State (toU32 1049143) (toU32 1048406) (toU32 1048535) (toU32 1049134) (toU32 700) (toU32 0)) (u32State (toU32 1048687) (toU32 1048635) (toU32 1047507) (toU32 1050749) (toU32 750) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) refl refl refl refl
-
-def u32-pmpm-b4 : evidence {rolloutU32_199 (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_199-step (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048622) (toU32 1048393) (toU32 1050364) (toU32 1044681) (toU32 850) (toU32 0)) (u32State (toU32 1048238) (toU32 1048802) (toU32 1048670) (toU32 1048288) (toU32 900) (toU32 0)) (u32State (toU32 1048602) (toU32 1048354) (toU32 1048622) (toU32 1048486) (toU32 950) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0)) refl refl refl refl
-
-def u32-pmpm-state999 : evidence {rolloutU32_999 gymCornerPMPM ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_999-step gymCornerPMPM
-    (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0))
-    u32-pmpm-b0 u32-pmpm-b1 u32-pmpm-b2 u32-pmpm-b3 u32-pmpm-b4
-
-def u32-corner-pmpm-survives-999 : evidence
-  {u32Done (rolloutU32_999 gymCornerPMPM) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerPMPM) ≡ toU32 1 : U32} :=
-  (rewrite u32-pmpm-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-pmpm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
-
-def u32-mpmp-b0 : evidence {rolloutU32_200 gymCornerMPMP ≡ u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0) : U32State} :=
-  rolloutU32_200-step gymCornerMPMP (u32State (toU32 1048559) (toU32 1048610) (toU32 1047788) (toU32 1051803) (toU32 50) (toU32 0)) (u32State (toU32 1048955) (toU32 1048425) (toU32 1048993) (toU32 1048570) (toU32 100) (toU32 0)) (u32State (toU32 1048813) (toU32 1048481) (toU32 1047971) (toU32 1049951) (toU32 150) (toU32 0)) (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) refl refl refl refl
-
-def u32-mpmp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049025) (toU32 1048511) (toU32 1048494) (toU32 1049308) (toU32 250) (toU32 0)) (u32State (toU32 1048931) (toU32 1048496) (toU32 1046898) (toU32 1051879) (toU32 300) (toU32 0)) (u32State (toU32 1049027) (toU32 1048685) (toU32 1049206) (toU32 1046800) (toU32 350) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) refl refl refl refl
-
-def u32-mpmp-b2 : evidence {rolloutU32_200 (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1049203) (toU32 1048651) (toU32 1049245) (toU32 1046644) (toU32 450) (toU32 0)) (u32State (toU32 1049044) (toU32 1048537) (toU32 1047033) (toU32 1050942) (toU32 500) (toU32 0)) (u32State (toU32 1048623) (toU32 1048657) (toU32 1049243) (toU32 1047150) (toU32 550) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) refl refl refl refl
-
-def u32-mpmp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0) : U32State} :=
-  rolloutU32_200-step (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048652) (toU32 1048422) (toU32 1047527) (toU32 1050724) (toU32 650) (toU32 0)) (u32State (toU32 1048416) (toU32 1048710) (toU32 1049243) (toU32 1047213) (toU32 700) (toU32 0)) (u32State (toU32 1048844) (toU32 1048355) (toU32 1048106) (toU32 1049381) (toU32 750) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) refl refl refl refl
-
-def u32-mpmp-b4 : evidence {rolloutU32_199 (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_199-step (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048566) (toU32 1048586) (toU32 1047442) (toU32 1051857) (toU32 850) (toU32 0)) (u32State (toU32 1048640) (toU32 1048509) (toU32 1048572) (toU32 1049502) (toU32 900) (toU32 0)) (u32State (toU32 1048599) (toU32 1048500) (toU32 1050918) (toU32 1044102) (toU32 950) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0)) refl refl refl refl
-
-def u32-mpmp-state999 : evidence {rolloutU32_999 gymCornerMPMP ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
-  rolloutU32_999-step gymCornerMPMP
-    (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0))
-    u32-mpmp-b0 u32-mpmp-b1 u32-mpmp-b2 u32-mpmp-b3 u32-mpmp-b4
-
-def u32-corner-mpmp-survives-999 : evidence
-  {u32Done (rolloutU32_999 gymCornerMPMP) ≡ toU32 0 : U32} ×
-  {u32Done (rolloutU32_1000 gymCornerMPMP) ≡ toU32 1 : U32} :=
-  (rewrite u32-mpmp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold gymCornerMPMP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-mpmp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
 
 -- ---------------------------------------------------------------------------
@@ -6548,6 +6493,38 @@ def concrete-orbit-v5-dominates-sum : evidence
   λ (N : Nat) →
     partialSumNat-dom-mono N (concreteReturnsV5 other s) (concreteReturnsV5 policyExactState s)
       (concrete-orbit-v5-dominates-all other s horb)
+
+-- Checked 1000-step U32 rollout for Gymnasium corner (+0.01, -0.01, +0.01, -0.01).
+def gymCornerPMPM : run U32State :=
+  u32State (addi BIAS (toU32 20)) (subi BIAS (toU32 20))
+           (addi BIAS (toU32 20)) (subi BIAS (toU32 20)) (toU32 0) (toU32 0)
+
+def u32-pmpm-b0 : evidence {rolloutU32_200 gymCornerPMPM ≡ u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerPMPM (u32State (toU32 1048776) (toU32 1048476) (toU32 1046906) (toU32 1051833) (toU32 50) (toU32 0)) (u32State (toU32 1048434) (toU32 1048760) (toU32 1048611) (toU32 1048510) (toU32 100) (toU32 0)) (u32State (toU32 1048454) (toU32 1048643) (toU32 1048682) (toU32 1047696) (toU32 150) (toU32 0)) (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b1 : evidence {rolloutU32_200 (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1048328) (toU32 1048754) (toU32 1048620) (toU32 1048239) (toU32 250) (toU32 0)) (u32State (toU32 1048547) (toU32 1048545) (toU32 1048638) (toU32 1047822) (toU32 300) (toU32 0)) (u32State (toU32 1048636) (toU32 1048476) (toU32 1048644) (toU32 1047615) (toU32 350) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b2 : evidence {rolloutU32_200 (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1049024) (toU32 1048495) (toU32 1048011) (toU32 1049432) (toU32 450) (toU32 0)) (u32State (toU32 1048884) (toU32 1048558) (toU32 1049173) (toU32 1046972) (toU32 500) (toU32 0)) (u32State (toU32 1048828) (toU32 1048682) (toU32 1048631) (toU32 1048044) (toU32 550) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b3 : evidence {rolloutU32_200 (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048784) (toU32 1048616) (toU32 1047506) (toU32 1050514) (toU32 650) (toU32 0)) (u32State (toU32 1049143) (toU32 1048406) (toU32 1048535) (toU32 1049134) (toU32 700) (toU32 0)) (u32State (toU32 1048687) (toU32 1048635) (toU32 1047507) (toU32 1050749) (toU32 750) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b4 : evidence {rolloutU32_199 (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048622) (toU32 1048393) (toU32 1050364) (toU32 1044681) (toU32 850) (toU32 0)) (u32State (toU32 1048238) (toU32 1048802) (toU32 1048670) (toU32 1048288) (toU32 900) (toU32 0)) (u32State (toU32 1048602) (toU32 1048354) (toU32 1048622) (toU32 1048486) (toU32 950) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-state999 : evidence {rolloutU32_999 gymCornerPMPM ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_999-step gymCornerPMPM
+    (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0))
+    u32-pmpm-b0 u32-pmpm-b1 u32-pmpm-b2 u32-pmpm-b3 u32-pmpm-b4
+
+def u32-corner-pmpm-survives-999 : evidence
+  {u32Done (rolloutU32_999 gymCornerPMPM) ≡ toU32 0 : U32} ×
+  {u32Done (rolloutU32_1000 gymCornerPMPM) ≡ toU32 1 : U32} :=
+  (rewrite u32-pmpm-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
+   rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+   rewrite u32-pmpm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
 -- ---------------------------------------------------------------------------
 -- 5. Finite 144-State 4D Abstraction (CSH-RL:
@@ -8794,3 +8771,35 @@ def concrete-orbit-v5-reward-matches-abs : evidence
         (concrete-orbit-v5-reward-at t s ht horb1))
       (sym Nat (streamAt Nat t (absReturns absPolicy (project s))) 1
         (abs-qsafe-return-at t (project s) (concrete-orbit-proj-qsafe 0 s tt horb2)))
+
+-- Checked 1000-step U32 rollout for Gymnasium corner (-0.01, +0.01, -0.01, +0.01).
+def gymCornerMPMP : run U32State :=
+  u32State (subi BIAS (toU32 20)) (addi BIAS (toU32 20))
+           (subi BIAS (toU32 20)) (addi BIAS (toU32 20)) (toU32 0) (toU32 0)
+
+def u32-mpmp-b0 : evidence {rolloutU32_200 gymCornerMPMP ≡ u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerMPMP (u32State (toU32 1048559) (toU32 1048610) (toU32 1047788) (toU32 1051803) (toU32 50) (toU32 0)) (u32State (toU32 1048955) (toU32 1048425) (toU32 1048993) (toU32 1048570) (toU32 100) (toU32 0)) (u32State (toU32 1048813) (toU32 1048481) (toU32 1047971) (toU32 1049951) (toU32 150) (toU32 0)) (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049025) (toU32 1048511) (toU32 1048494) (toU32 1049308) (toU32 250) (toU32 0)) (u32State (toU32 1048931) (toU32 1048496) (toU32 1046898) (toU32 1051879) (toU32 300) (toU32 0)) (u32State (toU32 1049027) (toU32 1048685) (toU32 1049206) (toU32 1046800) (toU32 350) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b2 : evidence {rolloutU32_200 (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1049203) (toU32 1048651) (toU32 1049245) (toU32 1046644) (toU32 450) (toU32 0)) (u32State (toU32 1049044) (toU32 1048537) (toU32 1047033) (toU32 1050942) (toU32 500) (toU32 0)) (u32State (toU32 1048623) (toU32 1048657) (toU32 1049243) (toU32 1047150) (toU32 550) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048652) (toU32 1048422) (toU32 1047527) (toU32 1050724) (toU32 650) (toU32 0)) (u32State (toU32 1048416) (toU32 1048710) (toU32 1049243) (toU32 1047213) (toU32 700) (toU32 0)) (u32State (toU32 1048844) (toU32 1048355) (toU32 1048106) (toU32 1049381) (toU32 750) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b4 : evidence {rolloutU32_199 (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048566) (toU32 1048586) (toU32 1047442) (toU32 1051857) (toU32 850) (toU32 0)) (u32State (toU32 1048640) (toU32 1048509) (toU32 1048572) (toU32 1049502) (toU32 900) (toU32 0)) (u32State (toU32 1048599) (toU32 1048500) (toU32 1050918) (toU32 1044102) (toU32 950) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-state999 : evidence {rolloutU32_999 gymCornerMPMP ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_999-step gymCornerMPMP
+    (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0))
+    u32-mpmp-b0 u32-mpmp-b1 u32-mpmp-b2 u32-mpmp-b3 u32-mpmp-b4
+
+def u32-corner-mpmp-survives-999 : evidence
+  {u32Done (rolloutU32_999 gymCornerMPMP) ≡ toU32 0 : U32} ×
+  {u32Done (rolloutU32_1000 gymCornerMPMP) ≡ toU32 1 : U32} :=
+  (rewrite u32-mpmp-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
+   rewrite (rolloutU32_1000-unfold gymCornerMPMP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+   rewrite u32-mpmp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
