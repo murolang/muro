@@ -1883,6 +1883,660 @@ defmodule Muro.Emit.CobolLiveTest do
     assert_matches(dir, cob, calls, ["-debug", "-fstatic-call"])
   end
 
+  @tag skip: @cobc_skip
+  test "constant-length literal concatenations, direct RET-B exports, aliasing, and capacity limits match Muro.Run" do
+    full4096 = String.duplicate("Z", 4096)
+    half2048 = String.duplicate("A", 2048)
+    long_lit = "0123456789abcdef0123456789abcdef-extra-bytes-past-32"
+
+    src =
+      ~S"""
+      def innerCat : run Π (+ a : Bytes) → Π (+ b : Bytes) → U64 :=
+        λ (+ a : Bytes) → λ (+ b : Bytes) →
+          bytesLen (bytesCat b"pre:" (bytesCat a (bytesCat b"\r\n\"'\\" (bytesCat b b":end"))))
+
+      def twoLitLeft : run Π (+ a : Bytes) → U64 :=
+        λ (+ a : Bytes) → bytesLen (bytesCat b"HDR:" a)
+
+      def twoLitRight : run Π (+ a : Bytes) → U64 :=
+        λ (+ a : Bytes) → bytesLen (bytesCat a b"\r\n")
+
+      def directResp : run Π (+ body : Bytes) → Bytes :=
+        λ (+ body : Bytes) →
+          bytesCat b"HTTP/1.1 200 OK\r\n\r\n" (bytesCat body b"\r\n")
+
+      def directJoin : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+        λ (+ a : Bytes) → λ (+ b : Bytes) →
+          bytesCat (bytesCat a b": ") b
+
+      def directPairJoin : run Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+        λ (+ a : Bytes) → λ (+ b : Bytes) →
+          bytesCat b"[" (bytesCat a (bytesCat b"|" (bytesCat b b"]")))
+
+      def directBranch : run Π (+ s : Bytes) → Π (+ mode : U8) → Bytes :=
+        λ (+ s : Bytes) → λ (+ mode : U8) →
+          match (eqi mode (toU8 0)) motive (λ _ → Bytes)
+            | wtrue => bytesCat b"CAT:" (bytesCat s b"!")
+            | wfalse =>
+                (match (eqi mode (toU8 1)) motive (λ _ → Bytes)
+                  | wtrue => b"CONST-LIT"
+                  | wfalse =>
+                      (match (eqi mode (toU8 2)) motive (λ _ → Bytes)
+                        | wtrue => b""
+                        | wfalse => s))
+
+      def directNoSliceParam : run Π (flag : U8) → Bytes :=
+        λ (flag : U8) →
+          match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+            | wtrue => bytesCat b"alpha" (bytesCat b"-" b"omega")
+            | wfalse => b"solo"
+
+      def directStr : run Π (+ s : String) → String :=
+        λ (+ s : String) → strCat "λ:" (strCat s ":→")
+
+      def directStrEmpty : run Π (+ a : String) → Π (+ b : String) → String :=
+        λ (+ a : String) → λ (+ b : String) → strCat a b
+
+      def innerStrLen : run Π (+ s : String) → Nat :=
+        λ (+ s : String) → strLen (strCat "café:" (strCat s ":λ"))
+
+      def helperPart : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+        λ (n : Nat) → λ (+ s : Bytes) →
+          match n motive (λ _ → Bytes)
+            | 0 => s
+            | suc k => helperPart k s
+
+      def packedDirect : run Π (+ s : Bytes) → Bytes :=
+        λ (+ s : Bytes) →
+          match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+            | wtrue => b"NONE"
+            | wfalse => bytesCat b"PK:" (bytesCat (helperPart (suc 0) s) b":END")
+
+      def tcoDirect : run Π (n : Nat) → Π (+ acc : Bytes) → Bytes :=
+        λ (n : Nat) → λ (+ acc : Bytes) →
+          match n motive (λ _ → Bytes)
+            | 0 => bytesCat b"<" (bytesCat acc b">")
+            | suc k => tcoDirect k (bytesCat acc b"x")
+
+      def recLitCat : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+        λ (n : Nat) → λ (+ s : Bytes) →
+          match n motive (λ _ → Bytes)
+            | 0 => s
+            | suc k => bytesCat b"(" (bytesCat (recLitCat k s) b")")
+
+      def recLitCatEq : run Π (+ n : Nat) → Π (+ s : Bytes) → U64 :=
+        λ (+ n : Nat) → λ (+ s : Bytes) →
+          (λ (+ r : Bytes) →
+            match (bytesEq r b"((hi))") motive (λ _ → U64)
+              | wtrue => toU64 1
+              | wfalse => bytesLen r)
+          (recLitCat n s)
+      """ <>
+        """
+        def longCatEq : run Π (+ s : Bytes) → U64 :=
+          λ (+ s : Bytes) →
+            match (bytesEq (bytesCat b"#{long_lit}" s) b"#{long_lit}OK") motive (λ _ → U64)
+              | wtrue => toU64 1
+              | wfalse => toU64 0
+
+        def fullPlusDyn : run Π (+ s : Bytes) → Bytes :=
+          λ (+ s : Bytes) → bytesCat b"#{full4096}" s
+
+        def halfPlusHalf : run Bytes :=
+          bytesCat b"#{half2048}" b"#{half2048}"
+
+        def overCapLits : run Bytes :=
+          bytesCat b"#{half2048}" (bytesCat b"#{half2048}" b"!")
+        """
+
+    calls = [
+      {"innerCat", [{:slice, "ab"}, {:slice, "cd"}], :u64},
+      {"innerCat", [{:slice, ""}, {:slice, ""}], :u64},
+      {"twoLitLeft", [{:slice, ""}], :u64},
+      {"twoLitLeft", [{:slice, "xyz"}], :u64},
+      {"twoLitRight", [{:slice, ""}], :u64},
+      {"twoLitRight", [{:slice, "xyz"}], :u64},
+      {"innerStrLen", [{:string, "a→b"}], :nat},
+      {"innerStrLen", [{:string, ""}], :nat},
+      {"recLitCatEq", [{:nat, "2"}, {:slice, "hi"}], :u64},
+      {"recLitCatEq", [{:nat, "0"}, {:slice, "hi"}], :u64},
+      {"longCatEq", [{:slice, "OK"}], :u64},
+      {"longCatEq", [{:slice, "NO"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Direct COBOL driver verifying exact output bytes, UTF-8 scalar counts,
+    # caller-side buffer aliasing (same buffer for input and output), and
+    # packed / TCO / 4096-byte boundary direct exports.
+    drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 B1.
+       03 B1-L USAGE BINARY-LONG UNSIGNED.
+       03 B1-B PIC X(4096).
+    01 B2.
+       03 B2-L USAGE BINARY-LONG UNSIGNED.
+       03 B2-B PIC X(4096).
+    01 OUTB.
+       03 OUTB-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTB-B PIC X(4096).
+    01 S1.
+       03 S1-L USAGE BINARY-LONG UNSIGNED.
+       03 S1-C USAGE BINARY-LONG UNSIGNED.
+       03 S1-B PIC X(4096).
+    01 S2.
+       03 S2-L USAGE BINARY-LONG UNSIGNED.
+       03 S2-C USAGE BINARY-LONG UNSIGNED.
+       03 S2-B PIC X(4096).
+    01 OUTS.
+       03 OUTS-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-C USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-B PIC X(4096).
+    01 FLG USAGE BINARY-CHAR UNSIGNED.
+    01 N USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z1 PIC Z(9)9.
+    01 Z2 PIC Z(9)9.
+    PROCEDURE DIVISION.
+        *> Non-aliased directResp
+        MOVE 5 TO B1-L
+        MOVE "hello" TO B1-B(1:5)
+        CALL "DIRECTRESP" USING BY REFERENCE B1 OUTB
+        MOVE OUTB-L TO Z1
+        DISPLAY "R1|" FUNCTION TRIM(Z1) "|" OUTB-B(1:OUTB-L)
+
+        *> Aliased directResp: same buffer B1 for input and output
+        MOVE 5 TO B1-L
+        MOVE "hello" TO B1-B(1:5)
+        CALL "DIRECTRESP" USING BY REFERENCE B1 B1
+        MOVE B1-L TO Z1
+        DISPLAY "R2|" FUNCTION TRIM(Z1) "|" B1-B(1:B1-L)
+
+        *> Aliased directJoin: same buffer for a, b, and RET
+        MOVE 3 TO B1-L
+        MOVE "abc" TO B1-B(1:3)
+        CALL "DIRECTJOIN" USING BY REFERENCE B1 B1 B1
+        MOVE B1-L TO Z1
+        DISPLAY "R3|" FUNCTION TRIM(Z1) "|" B1-B(1:B1-L)
+
+        *> Aliased directPairJoin: second argument aliases RET
+        MOVE 3 TO B1-L
+        MOVE "foo" TO B1-B(1:3)
+        MOVE 3 TO B2-L
+        MOVE "bar" TO B2-B(1:3)
+        CALL "DIRECTPAIRJOIN" USING BY REFERENCE B1 B2 B2
+        MOVE B2-L TO Z1
+        DISPLAY "R4|" FUNCTION TRIM(Z1) "|" B2-B(1:B2-L)
+
+        *> directBranch across all 4 arms
+        MOVE 2 TO B1-L
+        MOVE "hi" TO B1-B(1:2)
+        MOVE 0 TO FLG
+        CALL "DIRECTBRANCH" USING BY REFERENCE B1 FLG OUTB
+        DISPLAY "B0|" OUTB-B(1:OUTB-L)
+        MOVE 1 TO FLG
+        CALL "DIRECTBRANCH" USING BY REFERENCE B1 FLG OUTB
+        DISPLAY "B1|" OUTB-B(1:OUTB-L)
+        MOVE 2 TO FLG
+        CALL "DIRECTBRANCH" USING BY REFERENCE B1 FLG OUTB
+        MOVE OUTB-L TO Z1
+        DISPLAY "B2|" FUNCTION TRIM(Z1)
+        MOVE 3 TO FLG
+        CALL "DIRECTBRANCH" USING BY REFERENCE B1 FLG OUTB
+        DISPLAY "B3|" OUTB-B(1:OUTB-L)
+
+        *> directNoSliceParam
+        MOVE 0 TO FLG
+        CALL "DIRECTNOSLICEPARAM" USING BY REFERENCE FLG OUTB
+        DISPLAY "NS0|" OUTB-B(1:OUTB-L)
+        MOVE 1 TO FLG
+        CALL "DIRECTNOSLICEPARAM" USING BY REFERENCE FLG OUTB
+        DISPLAY "NS1|" OUTB-B(1:OUTB-L)
+
+        *> directStr (UTF-8 multibyte, non-aliased and aliased)
+        MOVE 4 TO S1-L
+        MOVE 3 TO S1-C
+        MOVE X"61C3A962" TO S1-B(1:4)
+        CALL "DIRECTSTR" USING BY REFERENCE S1 OUTS
+        MOVE OUTS-L TO Z1
+        MOVE OUTS-C TO Z2
+        DISPLAY "ST1|" FUNCTION TRIM(Z1) "|" FUNCTION TRIM(Z2)
+        CALL "DIRECTSTR" USING BY REFERENCE S1 S1
+        MOVE S1-L TO Z1
+        MOVE S1-C TO Z2
+        DISPLAY "ST2|" FUNCTION TRIM(Z1) "|" FUNCTION TRIM(Z2)
+        IF S1-B(1:S1-L) = OUTS-B(1:OUTS-L)
+            DISPLAY "STEQ|OK"
+        ELSE
+            DISPLAY "STEQ|BAD"
+        END-IF
+
+        *> directStrEmpty when both inputs are empty
+        MOVE 0 TO S1-L
+        MOVE 0 TO S1-C
+        MOVE 0 TO S2-L
+        MOVE 0 TO S2-C
+        CALL "DIRECTSTREMPTY" USING BY REFERENCE S1 S2 OUTS
+        MOVE OUTS-L TO Z1
+        MOVE OUTS-C TO Z2
+        DISPLAY "STE|" FUNCTION TRIM(Z1) "|" FUNCTION TRIM(Z2)
+
+        *> packedDirect (packed host writing directly into S2V1)
+        MOVE 3 TO B1-L
+        MOVE "foo" TO B1-B(1:3)
+        CALL "PACKEDDIRECT" USING BY REFERENCE B1 OUTB
+        DISPLAY "PK1|" OUTB-B(1:OUTB-L)
+        CALL "PACKEDDIRECT" USING BY REFERENCE B1 B1
+        DISPLAY "PK2|" B1-B(1:B1-L)
+        MOVE 2 TO N
+        MOVE 1 TO B1-L
+        MOVE "A" TO B1-B(1:1)
+        CALL "HELPERPART" USING BY REFERENCE N B1 OUTB
+        DISPLAY "PKH|" OUTB-B(1:OUTB-L)
+        MOVE 0 TO B1-L
+        CALL "PACKEDDIRECT" USING BY REFERENCE B1 OUTB
+        DISPLAY "PK3|" OUTB-B(1:OUTB-L)
+
+        *> tcoDirect (self-TCO base case writing directly to RET)
+        MOVE 3 TO N
+        MOVE 2 TO B1-L
+        MOVE "go" TO B1-B(1:2)
+        CALL "TCODIRECT" USING BY REFERENCE N B1 OUTB
+        DISPLAY "TC1|" OUTB-B(1:OUTB-L)
+        MOVE 0 TO N
+        MOVE 2 TO B1-L
+        MOVE "go" TO B1-B(1:2)
+        CALL "TCODIRECT" USING BY REFERENCE N B1 B1
+        DISPLAY "TC2|" B1-B(1:B1-L)
+
+        *> Exact 4096-byte boundary with empty dynamic suffix and 2048+2048 literals
+        MOVE 0 TO B1-L
+        CALL "FULLPLUSDYN" USING BY REFERENCE B1 OUTB
+        MOVE OUTB-L TO Z1
+        DISPLAY "F4096|" FUNCTION TRIM(Z1) "|" OUTB-B(1:1) "|" OUTB-B(4096:1)
+        CALL "HALFPLUSHALF" USING BY REFERENCE OUTB
+        MOVE OUTB-L TO Z1
+        DISPLAY "H4096|" FUNCTION TRIM(Z1) "|" OUTB-B(1:1) "|" OUTB-B(4096:1)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    for flags <- [["-O2"], ["-debug"]] do
+      out = compile_run(dir, cob, drv, flags)
+      lines = String.split(out, "\n", trim: true)
+
+      assert lines == [
+               "R1|26|HTTP/1.1 200 OK\r",
+               "\r",
+               "hello\r",
+               "R2|26|HTTP/1.1 200 OK\r",
+               "\r",
+               "hello\r",
+               "R3|8|abc: abc",
+               "R4|9|[foo|bar]",
+               "B0|CAT:hi!",
+               "B1|CONST-LIT",
+               "B2|0",
+               "B3|hi",
+               "NS0|alpha-omega",
+               "NS1|solo",
+               "ST1|11|7",
+               "ST2|11|7",
+               "STEQ|OK",
+               "STE|0|0",
+               "PK1|PK:foo:END",
+               "PK2|PK:foo:END",
+               "PKH|A",
+               "PK3|NONE",
+               "TC1|<goxxx>",
+               "TC2|<go>",
+               "F4096|4096|Z|Z",
+               "H4096|4096|A|A"
+             ]
+    end
+
+    # Verify capacity overflow traps cleanly with status 1 for both literal-only
+    # and literal+dynamic concatenations past 4096 bytes.
+    for {prog, setup} <- [
+          {"OVERCAPLITS", "CALL \"OVERCAPLITS\" USING BY REFERENCE OUTB"},
+          {"FULLPLUSDYN",
+           "MOVE 1 TO B1-L\n        MOVE \"!\" TO B1-B(1:1)\n        CALL \"FULLPLUSDYN\" USING BY REFERENCE B1 OUTB"}
+        ] do
+      trap_drv = """
+      >>SOURCE FORMAT FREE
+      IDENTIFICATION DIVISION.
+      PROGRAM-ID. DRV.
+      DATA DIVISION.
+      WORKING-STORAGE SECTION.
+      01 B1.
+         03 B1-L USAGE BINARY-LONG UNSIGNED.
+         03 B1-B PIC X(4096).
+      01 OUTB.
+         03 OUTB-L USAGE BINARY-LONG UNSIGNED.
+         03 OUTB-B PIC X(4096).
+      PROCEDURE DIVISION.
+          #{setup}
+          STOP RUN.
+      END PROGRAM DRV.
+      """
+
+      drv_path = Path.join(dir, "trap_#{prog}.cob")
+      bin_path = Path.join(dir, "trap_#{prog}")
+      File.write!(drv_path, trap_drv)
+
+      {comp_out, comp_st} =
+        System.cmd(cobc!(), ["-x", "-free", "-O2", "-o", bin_path, drv_path, cob],
+          stderr_to_stdout: true
+        )
+
+      assert comp_st == 0, comp_out
+      {run_out, run_st} = System.cmd(bin_path, [], stderr_to_stdout: true)
+      assert run_st == 1
+      assert run_out =~ "cobol: slice capacity"
+    end
+  end
+
+  @tag skip: @cobc_skip
+  test "4-byte unrolled delimiter scans handle all lengths, first match, sub-slice bounds, and NUL/high bytes" do
+    src = """
+    def tilComma : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (sliceUntil s (toU8 44))
+
+    def aftComma : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (sliceAfter s (toU8 44))
+
+    def tilDyn : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceUntil s d)
+
+    def aftDyn : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceAfter s d)
+
+    def subTil : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        sliceLen (sliceUntil (slice s off len) (toU8 44))
+
+    def subAft : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        sliceLen (sliceAfter (slice s off len) (toU8 44))
+
+    def firstByteAfter : run Π (+ s : Slice) → U8 :=
+      λ (+ s : Slice) →
+        match (sliceGet (sliceAfter s (toU8 44)) (toU64 0)) motive (λ _ → U8)
+          | wsome b => b
+          | wnone => toU8 0
+    """
+
+    # Every length 0..10 with delimiter at every position plus missing delimiter,
+    # and multiple delimiters inside the same 4-byte chunk.
+    edge_slices =
+      for len <- 0..10,
+          pos <- Enum.to_list(0..(len - 1)//1) ++ [:none] do
+        case pos do
+          :none ->
+            String.duplicate("a", len)
+
+          i ->
+            String.duplicate("a", i) <> "," <> String.duplicate("b", len - i - 1)
+        end
+      end
+
+    multi_delim = [
+      ",a,b",
+      "a,,b",
+      "ab,,",
+      "a,b,",
+      "0123,,67",
+      "0123,5,7",
+      "0123456,,9",
+      "0123456789abcdef,end",
+      "0123456789abcdef"
+    ]
+
+    calls =
+      Enum.flat_map(edge_slices ++ multi_delim, fn s ->
+        [
+          {"tilComma", [{:slice, s}], :u64},
+          {"aftComma", [{:slice, s}], :u64},
+          {"firstByteAfter", [{:slice, s}], :u8}
+        ]
+      end) ++
+        [
+          {"tilDyn", [{:slice, "01234567,9"}, {:u8, "44"}], :u64},
+          {"aftDyn", [{:slice, "01234567,9"}, {:u8, "44"}], :u64},
+          {"tilDyn", [{:slice, "01234567"}, {:u8, "44"}], :u64},
+          {"tilDyn", [{:slice, "ab"}, {:u8, "44"}], :u64},
+          {"tilDyn", [{:slice, <<1, 2, 3, 4, 0, 5, 6>>}, {:u8, "0"}], :u64},
+          {"aftDyn", [{:slice, <<1, 2, 3, 4, 0, 5, 6>>}, {:u8, "0"}], :u64},
+          {"tilDyn", [{:slice, <<1, 2, 3, 4, 255, 5>>}, {:u8, "255"}], :u64},
+          {"subTil", [{:slice, "abcd,efgh"}, {:u64, "0"}, {:u64, "4"}], :u64},
+          {"subAft", [{:slice, "abcd,efgh"}, {:u64, "0"}, {:u64, "4"}], :u64},
+          {"subTil", [{:slice, "01234567,"}, {:u64, "1"}, {:u64, "7"}], :u64},
+          {"subAft", [{:slice, "01234567,"}, {:u64, "1"}, {:u64, "7"}], :u64},
+          {"subTil", [{:slice, "01234567,"}, {:u64, "2"}, {:u64, "7"}], :u64},
+          {"subAft", [{:slice, "01234567,"}, {:u64, "2"}, {:u64, "7"}], :u64}
+        ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Verify scanning right up to byte 4096 of a 4096-byte slice under cobc -debug.
+    end_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 REQ.
+       03 REQ-L USAGE BINARY-LONG UNSIGNED VALUE 4096.
+       03 REQ-B PIC X(4096) VALUE ALL "a".
+    01 OFFV USAGE BINARY-DOUBLE UNSIGNED VALUE 4092.
+    01 LENV USAGE BINARY-DOUBLE UNSIGNED VALUE 4.
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    PROCEDURE DIVISION.
+        CALL "TILCOMMA" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "FULL4096=" FUNCTION TRIM(Z)
+        CALL "SUBTIL" USING BY REFERENCE REQ OFFV LENV R
+        MOVE R TO Z
+        DISPLAY "TAIL4=" FUNCTION TRIM(Z)
+        MOVE "," TO REQ-B(4096:1)
+        CALL "TILCOMMA" USING BY REFERENCE REQ R
+        MOVE R TO Z
+        DISPLAY "LAST4096=" FUNCTION TRIM(Z)
+        CALL "SUBTIL" USING BY REFERENCE REQ OFFV LENV R
+        MOVE R TO Z
+        DISPLAY "TAILLAST=" FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    out = compile_run(dir, cob, end_drv, ["-debug"])
+
+    assert String.split(out, "\n", trim: true) == [
+             "FULL4096=4096",
+             "TAIL4=4",
+             "LAST4096=4095",
+             "TAILLAST=3"
+           ]
+  end
+
+  @tag skip: @cobc_skip
+  test "comp_bsub, U64 add/sub, and U32/U8 shift-add literal multiplies match Muro.Run with zero cob_move/cob_mul" do
+    src = """
+    def subS : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        sliceLen (slice s off len)
+
+    def subByte : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U8 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        match (sliceGet (slice s off len) (toU64 0)) motive (λ _ → U8)
+          | wsome b => b
+          | wnone => toU8 0
+
+    def recSub : run Π (n : Nat) → Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        match n motive (λ _ → U64)
+          | 0 => sliceLen (slice s off len)
+          | suc k => addi (recSub k s off len) (toU64 0)
+
+    def add64 : run Π (a : U64) → Π (b : U64) → U64 := λ (a : U64) → λ (b : U64) → addi a b
+    def add64Self : run Π (+ a : U64) → U64 := λ (+ a : U64) → addi a a
+    def sub64 : run Π (a : U64) → Π (b : U64) → U64 := λ (a : U64) → λ (b : U64) → subi a b
+    def sub64Self : run Π (+ a : U64) → U64 := λ (+ a : U64) → subi a a
+
+    def mul32_0 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 0)
+    def mul32_1 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 1)
+    def mul32_2 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 2)
+    def mul32_3 : run Π (a : U32) → U32 := λ (a : U32) → muli (toU32 3) a
+    def mul32_8 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 8)
+    def mul32_10 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 10)
+    def mul32_10L : run Π (a : U32) → U32 := λ (a : U32) → muli (toU32 10) a
+    def mul32_1000 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 1000)
+    def mul32_65535 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 65535)
+    def mul32_1e9 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 1000000000)
+    def mul32_hi : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 2147483648)
+    def mul32_max : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 4294967295)
+
+    def mul8_0 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 0)
+    def mul8_1 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 1)
+    def mul8_4 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 4)
+    def mul8_10 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 10)
+    def mul8_10L : run Π (a : U8) → U8 := λ (a : U8) → muli (toU8 10) a
+    def mul8_255 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 255)
+
+    def mul0Trap : run Π (n : Nat) → U32 :=
+      λ (n : Nat) → muli (toU32 (suc n)) (toU32 0)
+    """
+
+    calls = [
+      # comp_bsub boundaries (views?: true and views?: false)
+      {"subS", [{:slice, "abcdef"}, {:u64, "0"}, {:u64, "0"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "0"}, {:u64, "6"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "2"}, {:u64, "4"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "6"}, {:u64, "0"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "7"}, {:u64, "0"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "2"}, {:u64, "5"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "2147483648"}, {:u64, "1"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "4294967296"}, {:u64, "1"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "18446744073709551615"}, {:u64, "1"}], :u64},
+      {"subS", [{:slice, "abcdef"}, {:u64, "1"}, {:u64, "4294967296"}], :u64},
+      {"subByte", [{:slice, "abcdef"}, {:u64, "3"}, {:u64, "2"}], :u8},
+      {"subByte", [{:slice, "abcdef"}, {:u64, "5"}, {:u64, "1"}], :u8},
+      {"subByte", [{:slice, "abcdef"}, {:u64, "6"}, {:u64, "0"}], :u8},
+      {"recSub", [{:nat, "1"}, {:slice, "abcdef"}, {:u64, "2"}, {:u64, "3"}], :u64},
+      {"recSub", [{:nat, "1"}, {:slice, "abcdef"}, {:u64, "4294967296"}, {:u64, "1"}], :u64},
+      # U64 add/sub boundaries across 2^31-1, 2^31, 2^32, 2^64-1
+      {"add64", [{:u64, "0"}, {:u64, "0"}], :u64},
+      {"add64", [{:u64, "10"}, {:u64, "2147483647"}], :u64},
+      {"add64", [{:u64, "10"}, {:u64, "2147483648"}], :u64},
+      {"add64", [{:u64, "18446744073709551615"}, {:u64, "2147483647"}], :u64},
+      {"add64", [{:u64, "18446744073709551615"}, {:u64, "2147483648"}], :u64},
+      {"add64", [{:u64, "4294967296"}, {:u64, "2147483647"}], :u64},
+      {"add64Self", [{:u64, "2147483647"}], :u64},
+      {"add64Self", [{:u64, "9223372036854775808"}], :u64},
+      {"sub64", [{:u64, "2147483648"}, {:u64, "2147483647"}], :u64},
+      {"sub64", [{:u64, "2147483647"}, {:u64, "2147483648"}], :u64},
+      {"sub64", [{:u64, "4294967296"}, {:u64, "2147483647"}], :u64},
+      {"sub64", [{:u64, "0"}, {:u64, "2147483647"}], :u64},
+      {"sub64Self", [{:u64, "2147483647"}], :u64},
+      {"sub64Self", [{:u64, "18446744073709551615"}], :u64},
+      # U32 literal multiplies including wrapping past 2^31 and 2^32
+      {"mul32_0", [{:u32, "4294967295"}], :u32},
+      {"mul32_1", [{:u32, "4294967295"}], :u32},
+      {"mul32_2", [{:u32, "2147483648"}], :u32},
+      {"mul32_3", [{:u32, "1431655766"}], :u32},
+      {"mul32_8", [{:u32, "536870913"}], :u32},
+      {"mul32_10", [{:u32, "0"}], :u32},
+      {"mul32_10", [{:u32, "429496729"}], :u32},
+      {"mul32_10", [{:u32, "429496730"}], :u32},
+      {"mul32_10", [{:u32, "4294967295"}], :u32},
+      {"mul32_10L", [{:u32, "2147483648"}], :u32},
+      {"mul32_1000", [{:u32, "4294968"}], :u32},
+      {"mul32_65535", [{:u32, "65537"}], :u32},
+      {"mul32_1e9", [{:u32, "5"}], :u32},
+      {"mul32_hi", [{:u32, "3"}], :u32},
+      {"mul32_max", [{:u32, "1"}], :u32},
+      {"mul32_max", [{:u32, "4294967295"}], :u32},
+      # U8 literal multiplies including wrapping past 128 and 256
+      {"mul8_0", [{:u8, "255"}], :u8},
+      {"mul8_1", [{:u8, "255"}], :u8},
+      {"mul8_4", [{:u8, "64"}], :u8},
+      {"mul8_10", [{:u8, "0"}], :u8},
+      {"mul8_10", [{:u8, "25"}], :u8},
+      {"mul8_10", [{:u8, "200"}], :u8},
+      {"mul8_10L", [{:u8, "255"}], :u8},
+      {"mul8_255", [{:u8, "255"}], :u8},
+      {"mul0Trap", [{:nat, "5"}], :u32}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Verify generated C PROCEDURE DIVISION has zero cob_move in SUBS/ADD64/SUB64
+    # and zero cob_mul in MUL32_*/MUL8_*.
+    cfile = Path.join(dir, "book.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- [
+          "SUBS",
+          "ADD64",
+          "SUB64",
+          "MUL32-10",
+          "MUL32-10L",
+          "MUL32-MAX",
+          "MUL8-10",
+          "MUL8-255"
+        ] do
+      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+      refute body =~ ~r/\bcob_mul\b/, "#{id} unexpectedly emitted cob_mul:\n#{body}"
+    end
+
+    # Verify multiplying a trapping expression by 0 still traps on Nat overflow.
+    trap_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 18446744073709551615.
+    01 R USAGE BINARY-LONG UNSIGNED.
+    PROCEDURE DIVISION.
+        CALL "MUL0TRAP" USING BY REFERENCE N R
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    drv_path = Path.join(dir, "trap_mul0.cob")
+    bin_path = Path.join(dir, "trap_mul0")
+    File.write!(drv_path, trap_drv)
+
+    {comp_out, comp_st} =
+      System.cmd(cobc!(), ["-x", "-free", "-O2", "-o", bin_path, drv_path, cob],
+        stderr_to_stdout: true
+      )
+
+    assert comp_st == 0, comp_out
+    {run_out, run_st} = System.cmd(bin_path, [], stderr_to_stdout: true)
+    assert run_st == 1
+    assert run_out =~ "cobol: nat overflow"
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
@@ -1919,12 +2573,21 @@ defmodule Muro.Emit.CobolLiveTest do
   defp literal({:slice, bin}) do
     body =
       bin
-      |> String.replace("\\", "\\\\")
-      |> String.replace("\"", "\\\"")
-      |> String.replace("\n", "\\n")
+      |> :binary.bin_to_list()
+      |> Enum.map_join(fn
+        ?\\ -> "\\\\"
+        ?" -> "\\\""
+        ?\n -> "\\n"
+        ?\r -> "\\r"
+        ?\t -> "\\t"
+        b when b >= 32 and b <= 126 -> <<b>>
+        b -> "\\x" <> (b |> Integer.to_string(16) |> String.pad_leading(2, "0"))
+      end)
 
     "b\"" <> body <> "\""
   end
+
+  defp literal({:string, text}), do: text
 
   defp literal({_kind, text}), do: text
 
@@ -1938,13 +2601,13 @@ defmodule Muro.Emit.CobolLiveTest do
         using = (arg_names(args) ++ [ret_name(ret)]) |> Enum.join(" ")
 
         """
-        C#{i}.
+        P-#{i}.
             #{args_sql}CALL "#{id}" USING BY REFERENCE #{using}
             #{show(ret, "C#{i}")}
         """
       end)
 
-    performs = Enum.map_join(parts, "\n", fn {_, i} -> "    PERFORM C#{i}" end)
+    performs = Enum.map_join(parts, "\n", fn {_, i} -> "    PERFORM P-#{i}" end)
 
     """
     >>SOURCE FORMAT FREE
@@ -1969,11 +2632,23 @@ defmodule Muro.Emit.CobolLiveTest do
     01 A64 USAGE BINARY-DOUBLE UNSIGNED.
     01 B64 USAGE BINARY-DOUBLE UNSIGNED.
     01 C64 USAGE BINARY-DOUBLE UNSIGNED.
+    01 D64 USAGE BINARY-DOUBLE UNSIGNED.
     01 A32 USAGE BINARY-LONG UNSIGNED.
     01 B32 USAGE BINARY-LONG UNSIGNED.
-    01 REQ.
-       03 REQ-L USAGE BINARY-LONG UNSIGNED.
-       03 REQ-B PIC X(4096).
+    01 REQ1.
+       03 REQ1-L USAGE BINARY-LONG UNSIGNED.
+       03 REQ1-B PIC X(4096).
+    01 REQ2.
+       03 REQ2-L USAGE BINARY-LONG UNSIGNED.
+       03 REQ2-B PIC X(4096).
+    01 STR1.
+       03 STR1-L USAGE BINARY-LONG UNSIGNED.
+       03 STR1-C USAGE BINARY-LONG UNSIGNED.
+       03 STR1-B PIC X(4096).
+    01 STR2.
+       03 STR2-L USAGE BINARY-LONG UNSIGNED.
+       03 STR2-C USAGE BINARY-LONG UNSIGNED.
+       03 STR2-B PIC X(4096).
     PROCEDURE DIVISION.
     MAIN-PARA.
     #{performs}
@@ -1995,21 +2670,35 @@ defmodule Muro.Emit.CobolLiveTest do
   defp move({:u8, n}, i), do: "MOVE #{n} TO #{nth(:u8, i)}\n    "
   defp move({:i64, n}, i), do: "MOVE #{n} TO #{nth(:i64, i)}\n    "
 
-  defp move({:slice, bin}, _i) do
+  defp move({:slice, bin}, i) do
+    slot = nth(:slice, i)
     hex = Base.encode16(bin)
     n = byte_size(bin)
 
     if n == 0 do
-      "MOVE 0 TO REQ-L\n    "
+      "MOVE 0 TO #{slot}-L\n    "
     else
-      "MOVE #{n} TO REQ-L\n    MOVE X\"#{hex}\" TO REQ-B(1:#{n})\n    "
+      "MOVE #{n} TO #{slot}-L\n    MOVE X\"#{hex}\" TO #{slot}-B(1:#{n})\n    "
+    end
+  end
+
+  defp move({:string, text}, i) do
+    slot = nth(:string, i)
+    hex = Base.encode16(text)
+    n = byte_size(text)
+    c = Muro.Print.scalar_count(text)
+
+    if n == 0 do
+      "MOVE 0 TO #{slot}-L\n    MOVE 0 TO #{slot}-C\n    "
+    else
+      "MOVE #{n} TO #{slot}-L\n    MOVE #{c} TO #{slot}-C\n    MOVE X\"#{hex}\" TO #{slot}-B(1:#{n})\n    "
     end
   end
 
   defp arg_names(args) do
     args
     |> Enum.with_index(1)
-    |> Enum.map(fn {{kind, _}, i} -> if kind == :slice, do: "REQ", else: nth(kind, i) end)
+    |> Enum.map(fn {{kind, _}, i} -> nth(kind, i) end)
   end
 
   defp nth(:nat, 1), do: "AN"
@@ -2018,12 +2707,17 @@ defmodule Muro.Emit.CobolLiveTest do
   defp nth(:u64, 1), do: "A64"
   defp nth(:u64, 2), do: "B64"
   defp nth(:u64, 3), do: "C64"
+  defp nth(:u64, 4), do: "D64"
   defp nth(:u32, 1), do: "A32"
   defp nth(:u32, 2), do: "B32"
   defp nth(:u8, 1), do: "AU"
   defp nth(:u8, 2), do: "BU"
   defp nth(:i64, 1), do: "AI"
   defp nth(:i64, 2), do: "BI"
+  defp nth(:slice, 1), do: "REQ1"
+  defp nth(:slice, 2), do: "REQ2"
+  defp nth(:string, 1), do: "STR1"
+  defp nth(:string, 2), do: "STR2"
 
   defp ret_name(:nat), do: "NATV"
   defp ret_name(:u64), do: "U64V"
