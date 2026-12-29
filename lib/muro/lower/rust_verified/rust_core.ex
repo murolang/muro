@@ -54,7 +54,8 @@ defmodule Muro.Lower.RustVerified.RustCore do
               check_expected: 2,
               keep_if_typed: 3,
               int_hint_from_opt: 1,
-              int_hint_only: 1
+              int_hint_only: 1,
+              opt_bind_ctx: 2
             ]}
 
   def width_eq(x0, x1) do
@@ -3000,6 +3001,16 @@ defmodule Muro.Lower.RustVerified.RustCore do
 
       {:pIntBind, _, _} ->
         false
+
+      {:pCheckArm, _, _, _} ->
+        false
+    end
+  end
+
+  def opt_bind_ctx(x0, x1) do
+    case x0 do
+      :noRTy -> x1
+      {:someRTy, x2} -> {:tyCons, x2, x1}
     end
   end
 
@@ -3376,6 +3387,54 @@ defmodule Muro.Lower.RustVerified.RustCore do
 
       {:pIntBind, _, _} ->
         :noRExpr
+
+      {:pCheckArm, x3, x4, x5} ->
+        case x2 do
+          :noRTy ->
+            case resolve_pexpr(x5, x1, :noRTy) do
+              :noRExpr ->
+                case resolve_pexpr(x4, opt_bind_ctx(x3, x1), :noRTy) do
+                  :noRExpr ->
+                    :noRExpr
+
+                  {:someRExpr, x6} ->
+                    case infer_rust(x6, opt_bind_ctx(x3, x1)) do
+                      :noRTy ->
+                        :noRExpr
+
+                      {:someRTy, x7} ->
+                        case resolve_pexpr(x5, x1, {:someRTy, x7}) do
+                          :noRExpr -> :noRExpr
+                          {:someRExpr, x8} -> keep_if_typed(x1, x8, :noRTy)
+                        end
+                    end
+                end
+
+              {:someRExpr, x6} ->
+                case infer_rust(x6, x1) do
+                  :noRTy ->
+                    :noRExpr
+
+                  {:someRTy, x7} ->
+                    case resolve_pexpr(x4, opt_bind_ctx(x3, x1), {:someRTy, x7}) do
+                      :noRExpr -> :noRExpr
+                      {:someRExpr, _} -> keep_if_typed(x1, x6, :noRTy)
+                    end
+                end
+            end
+
+          {:someRTy, x6} ->
+            case resolve_pexpr(x5, x1, {:someRTy, x6}) do
+              :noRExpr ->
+                :noRExpr
+
+              {:someRExpr, x7} ->
+                case resolve_pexpr(x4, opt_bind_ctx(x3, x1), {:someRTy, x6}) do
+                  :noRExpr -> :noRExpr
+                  {:someRExpr, _} -> keep_if_typed(x1, x7, {:someRTy, x6})
+                end
+            end
+        end
     end
   end
 
@@ -3515,6 +3574,9 @@ defmodule Muro.Lower.RustVerified.RustCore do
           :noRExpr -> :noRExpr
           {:someRExpr, x6} -> {:someRExpr, {:rIntBind, x4, x6}}
         end
+
+      {:pCheckArm, _, _, _} ->
+        :noRExpr
     end
   end
 

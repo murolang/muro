@@ -139,6 +139,9 @@ defmodule Muro.Lower.RustVerified do
                   fns: Map.put(acc.fns, name, decl)
               }}}
           end
+
+        other ->
+          {:halt, err(ast_span(other), "unsupported top-level item in the first verified slice")}
       end
     end)
   end
@@ -308,6 +311,9 @@ defmodule Muro.Lower.RustVerified do
   defp adapt_type({:named, name, span}),
     do: err(span, "user-defined type '#{name}' is outside the first verified slice")
 
+  defp adapt_type(other),
+    do: err(ast_span(other), "unsupported type in the first verified slice")
+
   defp simple_ty({:u8, _}), do: :u8
   defp simple_ty({:u32, _}), do: :u32
   defp simple_ty({:u64, _}), do: :u64
@@ -419,13 +425,15 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp adapt_expr(_env, {:var, "None", _}), do: {:ok, :pNone}
   defp adapt_expr(_env, {:path, "Option", "None", _}), do: {:ok, :pNone}
 
   defp adapt_expr(env, {:var, name, span}) do
     case lookup_de_bruijn(env.stack, name, 0) do
       {:ok, idx} ->
         {:ok, {:pVar, idx}}
+
+      :none when name == "None" ->
+        {:ok, :pNone}
 
       :none ->
         if MapSet.member?(env.top_decls, name) do
@@ -507,6 +515,10 @@ defmodule Muro.Lower.RustVerified do
     with {:ok, {pl, pr}} <- adapt_cmp_pair(%{env | tail?: false}, lhs, rhs) do
       {:ok, {:pCmp, rop, pl, pr}}
     end
+  end
+
+  defp adapt_expr(_env, {:bin, op, _lhs, _rhs, span}) do
+    err(span, "binary operator '#{op}' is outside the first verified slice")
   end
 
   defp adapt_expr(env, {:method_call, recv, mname, args, span}) do
@@ -602,6 +614,9 @@ defmodule Muro.Lower.RustVerified do
 
   defp adapt_expr(_env, {tag, _, _, _, span}) when tag in [:struct_lit, :variant_struct_lit],
     do: err(span, "'#{tag}' is outside the first verified slice")
+
+  defp adapt_expr(_env, other),
+    do: err(ast_span(other), "unsupported expression in the first verified slice")
 
   defp adapt_some_call(env, [arg], _span) do
     with {:ok, p_arg} <- adapt_expr(env, arg) do
@@ -776,7 +791,8 @@ defmodule Muro.Lower.RustVerified do
           end
 
         {:unit_pat, pspan} ->
-          with :ok <- check_unit_pat(rhs_check_env, ann_ast, rhs, pspan, p_rhs) do
+          with :ok <- check_unit_pat(rhs_check_env, ann_ast, rhs, pspan, p_rhs),
+               :ok <- ensure_unit_opt_ann(opt_ann, pspan) do
             env2 = %{env | stack: [:anon | env.stack], ty_env: push_ty_env(env.ty_env, :rtyUnit)}
 
             with {:ok, p_body} <- adapt_block_stmts(env2, rest, tail_expr, bspan) do
@@ -789,6 +805,17 @@ defmodule Muro.Lower.RustVerified do
       end
     end
   end
+
+  defp adapt_block_stmts(_env, [stmt | _], _tail_expr, bspan) do
+    err(ast_span(stmt, bspan), "unsupported statement in the first verified slice")
+  end
+
+  defp ensure_unit_opt_ann(:noRTy, _span), do: :ok
+  defp ensure_unit_opt_ann({:someRTy, :rtyUnit}, _span), do: :ok
+
+  defp ensure_unit_opt_ann({:someRTy, rty}, span),
+    do:
+      err(span, "unit pattern '()' does not match type '#{format_simple_ty(rty_to_simple(rty))}'")
 
   defp resolve_let_binding(env, _ann_ast, {:someRTy, rty}, _rhs, _p_rhs) do
     {rty_to_simple(rty), push_ty_env(env.ty_env, rty)}
@@ -808,19 +835,21 @@ defmodule Muro.Lower.RustVerified do
     # The scrutinee is typed with no expected type, before its arms. An
     # operand or literal error there is reported before a pattern error.
     # Every arm and or-alternative is validated against the concrete scrutinee
-    # type recovered via RustCore before any arm or alternative is dropped.
+    # type recovered via RustCore, and every live arm (including arms not
+    # emitted at runtime) is preserved in the PExpr via `pCheckArm` so
+    # RustCore verifies every live arm before acceptance.
     with :ok <- infer_error(scrut_env, scrut),
          :ok <- ensure_known_scrutinee_ty(ty, span),
          :ok <- reject_or_patterns(arms, ty),
          :ok <- ensure_matchable_scrutinee_ty(ty, span),
          :ok <- int_exhaustive(arms, ty, span),
          :ok <- check_arms_in_adapt(env, arms, ty) do
-      expanded = expand_top_or_arms(arms)
+      case ty do
+        {:option, inner} ->
+          adapt_opt_match_preserving(env, p_scrut, arms, span, inner)
 
-      if match?({:option, _}, ty) or option_arms?(expanded) do
-        adapt_opt_match(env, p_scrut, expanded, span, option_inner(ty))
-      else
-        adapt_int_match(env, p_scrut, expanded, span, ty)
+        int_ty when int_ty in @int_widths ->
+          adapt_int_match_preserving(env, p_scrut, arms, span, int_ty)
       end
     end
   end
@@ -838,9 +867,6 @@ defmodule Muro.Lower.RustVerified do
 
   defp ensure_matchable_scrutinee_ty(ty, span),
     do: err(span, "match on '#{format_simple_ty(ty)}' is outside the first verified slice")
-
-  defp option_inner({:option, inner}), do: inner
-  defp option_inner(_ty), do: :unknown
 
   # The #544 lowerer type-checks each alternative of an or-pattern from left
   # to right, and stops at the first one that binds (`0 | k`, `k | true`,
@@ -901,14 +927,24 @@ defmodule Muro.Lower.RustVerified do
   defp check_pat({:neg_int_pat, n, suf, span}, ty), do: check_neg_int(n, suf, ty, span)
 
   defp check_pat({:tuple_struct_pat, "Some", subs, span}, {:option, inner}),
-    do: check_some_top_subs(subs, inner, span)
+    do: check_some_top_subs(subs, inner, span, "Some")
 
   defp check_pat({:variant_tuple_pat, "Option", "Some", subs, span}, {:option, inner}),
-    do: check_some_top_subs(subs, inner, span)
+    do: check_some_top_subs(subs, inner, span, "Option::Some")
 
   defp check_pat({:variant_unit_pat, "Option", "None", _}, {:option, _}), do: :ok
-  defp check_pat({:wild, _}, _ty), do: :ok
-  defp check_pat({:ident_pat, _, _}, _ty), do: :ok
+
+  defp check_pat({:wild, span}, ty) do
+    if known_slice_ty?(ty),
+      do: :ok,
+      else: err(span, "cannot check match pattern with unknown scrutinee type")
+  end
+
+  defp check_pat({:ident_pat, _, span}, ty) do
+    if known_slice_ty?(ty),
+      do: :ok,
+      else: err(span, "cannot check match pattern with unknown scrutinee type")
+  end
 
   defp check_pat({:bool_pat, _, span}, :bool),
     do: err(span, "pattern in match is outside the first verified slice")
@@ -930,14 +966,24 @@ defmodule Muro.Lower.RustVerified do
   defp check_alt({:or_pat, _, _} = pat, ty), do: check_pat(pat, ty)
   defp check_alt({:int_pat, n, suf, span}, ty), do: check_pos_int(n, suf, ty, span)
   defp check_alt({:neg_int_pat, n, suf, span}, ty), do: check_neg_int(n, suf, ty, span)
-  defp check_alt({:wild, _}, _ty), do: :ok
-  defp check_alt({:ident_pat, _, _}, _ty), do: :ok
+
+  defp check_alt({:wild, span}, ty) do
+    if known_slice_ty?(ty),
+      do: :ok,
+      else: err(span, "cannot check match pattern with unknown scrutinee type")
+  end
+
+  defp check_alt({:ident_pat, _, span}, ty) do
+    if known_slice_ty?(ty),
+      do: :ok,
+      else: err(span, "cannot check match pattern with unknown scrutinee type")
+  end
 
   defp check_alt({:tuple_struct_pat, "Some", subs, span}, {:option, inner}),
-    do: check_some_subs(subs, inner, span)
+    do: check_some_subs(subs, inner, span, "Some")
 
   defp check_alt({:variant_tuple_pat, "Option", "Some", subs, span}, {:option, inner}),
-    do: check_some_subs(subs, inner, span)
+    do: check_some_subs(subs, inner, span, "Option::Some")
 
   defp check_alt({:variant_unit_pat, "Option", "None", _}, {:option, _}), do: :ok
 
@@ -955,16 +1001,16 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp check_some_top_subs([{:ident_pat, "None", pspan}], _inner, _span),
+  defp check_some_top_subs([{:ident_pat, "None", pspan}], _inner, _span, _label),
     do: err(pspan, "nested Option pattern 'Some(None)' is outside the first verified slice")
 
-  defp check_some_top_subs(subs, inner, span),
-    do: check_some_subs(subs, inner, span)
+  defp check_some_top_subs(subs, inner, span, label),
+    do: check_some_subs(subs, inner, span, label)
 
-  defp check_some_subs([sub], inner, _span), do: check_alt(sub, inner)
+  defp check_some_subs([sub], inner, _span, _label), do: check_alt(sub, inner)
 
-  defp check_some_subs(subs, _inner, span),
-    do: err(span, "Some pattern expects 1 sub-pattern, got #{length(subs)}")
+  defp check_some_subs(subs, _inner, span, label),
+    do: err(span, "#{label} pattern expects 1 sub-pattern, got #{length(subs)}")
 
   defp check_pos_int(n, suf, ty, span) do
     if known_slice_ty?(ty) do
@@ -1215,8 +1261,13 @@ defmodule Muro.Lower.RustVerified do
   defp infer_error(_env, {:neg_lit, _n, suf, span}) when is_binary(suf),
     do: unsupported_suffix(suf, span)
 
-  defp infer_error(_env, {:var, "None", span}),
-    do: err(span, "cannot infer type of 'None'; add a type annotation")
+  defp infer_error(env, {:var, "None", span}) do
+    if local_bound?(env.stack, "None") do
+      :ok
+    else
+      err(span, "cannot infer type of 'None'; add a type annotation")
+    end
+  end
 
   defp infer_error(_env, {:path, "Option", "None", span}),
     do: err(span, "cannot infer type of 'None'; add a type annotation")
@@ -1458,17 +1509,24 @@ defmodule Muro.Lower.RustVerified do
 
   defp check_against(_env, {:neg_lit, n, suf, span}, ty), do: do_check_neg(n, suf, ty, span)
 
-  defp check_against(env, {:var, name, span}, ty) when name != "None" do
-    case lookup_var_ty(env.stack, name) do
-      :unknown -> :skip
-      actual -> expect_simple(ty, actual, span)
+  defp check_against(env, {:var, name, span}, ty) do
+    cond do
+      local_bound?(env.stack, name) ->
+        case lookup_var_ty(env.stack, name) do
+          :unknown -> :skip
+          actual -> expect_simple(ty, actual, span)
+        end
+
+      name == "None" ->
+        case ty do
+          {:option, _} -> :ok
+          _ -> err(span, "type mismatch: expected #{format_simple_ty(ty)}, got Option<...>")
+        end
+
+      true ->
+        :skip
     end
   end
-
-  defp check_against(_env, {:var, "None", _span}, {:option, _}), do: :ok
-
-  defp check_against(_env, {:var, "None", span}, ty),
-    do: err(span, "type mismatch: expected #{format_simple_ty(ty)}, got Option<...>")
 
   defp check_against(_env, {:path, "Option", "None", _span}, {:option, _}), do: :ok
 
@@ -1752,8 +1810,7 @@ defmodule Muro.Lower.RustVerified do
 
   defp expr_ty(env, {:paren, inner, _}), do: expr_ty(env, inner)
 
-  defp expr_ty(env, {:var, name, _}) when name != "None",
-    do: lookup_var_ty(env.stack, name)
+  defp expr_ty(env, {:var, name, _}), do: lookup_var_ty(env.stack, name)
 
   defp expr_ty(_env, {:bool_lit, _, _}), do: :bool
   defp expr_ty(_env, {:unit_lit, _}), do: :unit
@@ -1908,7 +1965,7 @@ defmodule Muro.Lower.RustVerified do
   end
 
   defp match_result_ty(env, arms, {:option, _} = sty) do
-    case Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1) do
+    case Enum.find(arms, &covers_some_arm?/1) do
       nil ->
         :unknown
 
@@ -1959,7 +2016,9 @@ defmodule Muro.Lower.RustVerified do
 
   # `None` has no type of its own. A sibling `Some` arm or branch supplies
   # the `Option` type, which is how `None => None` keeps `Option<u64>`.
-  defp adoptable?(_env, {:var, "None", _}, {:option, _}), do: true
+  defp adoptable?(env, {:var, "None", _}, {:option, _}),
+    do: not local_bound?(env.stack, "None")
+
   defp adoptable?(_env, {:path, "Option", "None", _}, {:option, _}), do: true
 
   defp adoptable?(_env, _expr, _ty), do: false
@@ -2356,13 +2415,17 @@ defmodule Muro.Lower.RustVerified do
   defp arm_agrees?(env, %{pat: pat, body: body}, sty, ty),
     do: agrees?(bind_arm_env(env, pat, sty), body, ty)
 
+  # Diagnostic-only pre-pass to preserve #544 error messages and spans before
+  # adaptation. Returning :ok never accepts a match: every live arm is
+  # subsequently adapted into the PExpr (either in pMatchInt/pMatchOpt or via
+  # pCheckArm) and verified by RustCore.lower_pprog/1.
   defp check_arms_in_adapt(env, arms, sty) do
     cond do
       Map.get(env, :infer_arms, false) or is_nil(env.expected_ty) ->
-        match_arm_infer_error(env, arms, sty, true)
+        match_arm_infer_error(env, arms, sty)
 
       known_slice_ty?(env.expected_ty) ->
-        case check_match_bodies(env, arms, sty, env.expected_ty, true) do
+        case check_match_bodies(env, arms, sty, env.expected_ty) do
           :skip -> :ok
           other -> other
         end
@@ -2372,19 +2435,17 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp check_match_bodies(env, arms, sty, ty, strict? \\ false)
-
-  defp check_match_bodies(env, arms, sty, ty, strict?) when sty in @int_widths do
+  defp check_match_bodies(env, arms, sty, ty) when sty in @int_widths do
     case int_arm_split(arms) do
       :none ->
         :skip
 
       {:leading, arm} ->
-        check_arm_body(env, arm, sty, ty, strict?)
+        check_arm_body(env, arm, sty, ty)
 
       {:default, arm, others} ->
-        case check_arm_body(env, arm, sty, ty, strict?) do
-          :ok -> check_arm_list(env, live_before_arms(others, sty), sty, ty, strict?)
+        case check_arm_body(env, arm, sty, ty) do
+          :ok -> check_arm_list(env, live_before_arms(others, sty), sty, ty)
           other -> other
         end
     end
@@ -2394,21 +2455,21 @@ defmodule Muro.Lower.RustVerified do
   # a later `Some` arm rejected `match x { _ => None, Some(v) => 1u8 }`, which
   # the #544 lowerer accepts. A `Some`/`None` pair is typed `Some` first.
   # Any other shape stays `:skip` so `adapt_opt_match` keeps its structure error.
-  defp check_match_bodies(env, arms, {:option, _} = sty, ty, strict?) do
+  defp check_match_bodies(env, arms, {:option, _} = sty, ty) do
     case arms do
       [%{pat: {:wild, _}} = first | _] ->
-        check_arm_body(env, first, sty, ty, strict?)
+        check_arm_body(env, first, sty, ty)
 
       [%{pat: {:ident_pat, name, _}} = first | _] when name != "None" ->
-        check_arm_body(env, first, sty, ty, strict?)
+        check_arm_body(env, first, sty, ty)
 
       [a1, a2 | rest] ->
         cond do
           some_arm?(a1) and (opt_none_arm?(a2) or wild_arm?(a2)) ->
-            check_option_pair(env, a1, a2, rest, sty, ty, strict?)
+            check_option_pair(env, a1, a2, rest, sty, ty)
 
           opt_none_arm?(a1) and some_arm?(a2) ->
-            check_option_pair(env, a2, a1, rest, sty, ty, strict?)
+            check_option_pair(env, a2, a1, rest, sty, ty)
 
           true ->
             :skip
@@ -2419,17 +2480,17 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp check_match_bodies(_env, _arms, _sty, _ty, _strict?), do: :skip
+  defp check_match_bodies(_env, _arms, _sty, _ty), do: :skip
 
   defp opt_none_arm?(%{pat: pat}), do: opt_none_pat?(pat)
   defp wild_arm?(%{pat: {:wild, _}}), do: true
   defp wild_arm?(_), do: false
 
-  defp check_option_pair(env, some_arm, other, rest, sty, ty, strict?) do
-    case check_arm_body(env, some_arm, sty, ty, strict?) do
+  defp check_option_pair(env, some_arm, other, rest, sty, ty) do
+    case check_arm_body(env, some_arm, sty, ty) do
       :ok ->
-        case check_arm_body(env, other, sty, ty, strict?) do
-          :ok -> check_arm_list(env, rest, sty, ty, strict?)
+        case check_arm_body(env, other, sty, ty) do
+          :ok -> check_arm_list(env, rest, sty, ty)
           other_res -> other_res
         end
 
@@ -2438,34 +2499,11 @@ defmodule Muro.Lower.RustVerified do
     end
   end
 
-  defp check_arm_body(env, %{pat: pat, body: body}, sty, ty, strict?) do
-    arm_env = bind_arm_env(env, pat, sty)
-
-    case check_against(arm_env, body, ty) do
-      :skip when strict? ->
-        verify_arm_body_with_core(arm_env, body, ty)
-
-      other ->
-        other
-    end
+  defp check_arm_body(env, %{pat: pat, body: body}, sty, ty) do
+    check_against(bind_arm_env(env, pat, sty), body, ty)
   end
 
-  defp verify_arm_body_with_core(arm_env, body, ty) do
-    with {:ok, expected_rty} <- simple_to_rty(ty),
-         {:ok, p_body} <- adapt_expr(with_expected(arm_env, ty), body) do
-      case core_infer_ty(p_body, arm_env.ty_env, {:someRTy, expected_rty}) do
-        {:ok, _} -> :ok
-        :error -> {:error, "verified Muro type-checker/elaborator rejected program"}
-      end
-    else
-      {:error, _} = e -> e
-      :error -> :skip
-    end
-  end
-
-  defp match_arm_infer_error(env, arms, sty, strict? \\ false)
-
-  defp match_arm_infer_error(env, arms, sty, strict?) when sty in @int_widths do
+  defp match_arm_infer_error(env, arms, sty) when sty in @int_widths do
     case int_arm_split(arms) do
       :none ->
         :ok
@@ -2478,19 +2516,19 @@ defmodule Muro.Lower.RustVerified do
 
       {:default, arm, others} ->
         with :ok <- infer_arm_body(env, arm, sty) do
-          case infer_arm_body_ty(env, arm, sty, strict?) do
+          case arm_body_ty(env, arm, sty) do
             :unknown ->
               :ok
 
             ty ->
-              check_arm_list(env, live_before_arms(others, sty), sty, ty, strict?)
+              check_arm_list(env, live_before_arms(others, sty), sty, ty)
           end
         end
     end
   end
 
-  defp match_arm_infer_error(env, arms, sty, strict?) when is_tuple(sty) do
-    case Enum.find(arms, &some_arm?/1) || Enum.find(arms, &covers_some_arm?/1) do
+  defp match_arm_infer_error(env, arms, sty) when is_tuple(sty) do
+    case Enum.find(arms, &covers_some_arm?/1) do
       nil ->
         :ok
 
@@ -2498,34 +2536,19 @@ defmodule Muro.Lower.RustVerified do
         env2 = bind_arm_env(env, arm.pat, sty)
 
         with :ok <- infer_error(env2, arm.body) do
-          case infer_arm_body_ty(env, arm, sty, strict?) do
+          case arm_body_ty(env, arm, sty) do
             :unknown -> :ok
-            ty -> check_arm_list(env, arms, sty, ty, strict?)
+            ty -> check_arm_list(env, arms, sty, ty)
           end
         end
     end
   end
 
-  defp match_arm_infer_error(_env, _arms, _sty, _strict?), do: :ok
+  defp match_arm_infer_error(_env, _arms, _sty), do: :ok
 
-  defp infer_arm_body_ty(env, arm, sty, strict?) do
-    case arm_body_ty(env, arm, sty) do
-      :unknown when strict? ->
-        arm_env = bind_arm_env(env, arm.pat, sty)
-
-        case adapt_expr(with_expected(arm_env, nil), arm.body) do
-          {:ok, p_body} -> core_simple_ty(p_body, arm_env.ty_env, :noRTy)
-          {:error, _} -> :unknown
-        end
-
-      ty ->
-        ty
-    end
-  end
-
-  defp check_arm_list(env, arms, sty, ty, strict?) do
+  defp check_arm_list(env, arms, sty, ty) do
     Enum.reduce_while(arms, :ok, fn arm, :ok ->
-      case check_arm_body(env, arm, sty, ty, strict?) do
+      case check_arm_body(env, arm, sty, ty) do
         :ok -> {:cont, :ok}
         :skip -> {:cont, :ok}
         err -> {:halt, err}
@@ -2575,6 +2598,7 @@ defmodule Muro.Lower.RustVerified do
   defp covers_some_pat?({:wild, _}), do: true
   defp covers_some_pat?({:ident_pat, "None", _}), do: false
   defp covers_some_pat?({:ident_pat, _, _}), do: true
+  defp covers_some_pat?({:or_pat, subs, _}), do: Enum.any?(subs, &covers_some_pat?/1)
   defp covers_some_pat?(pat), do: some_pat?(pat)
 
   defp bind_arm_env(env, {:ident_pat, "None", _}, {:option, _}), do: env
@@ -2668,13 +2692,14 @@ defmodule Muro.Lower.RustVerified do
   defp pat_binds?(_, _option?), do: true
 
   # Parentheses in `0 | (1 | 2)` and `(0 | 1) | 2` are nested or-patterns.
-  # Flatten every level so each literal reaches `build_int_arms`. One level
-  # leaves an inner or, which that builder rejects.
-  defp expand_top_or_arms(arms) do
-    Enum.flat_map(arms, fn %{pat: pat} = arm ->
+  # Flatten every level while retaining each alternative's original arm index
+  # so every live arm not emitted into the runtime match is wrapped in
+  # `pCheckArm` and verified by RustCore.
+  defp expand_indexed_or_arms(indexed_arms) do
+    Enum.flat_map(indexed_arms, fn {%{pat: pat} = arm, i} ->
       case flatten_or(pat) do
-        {:alts, alts} -> Enum.map(alts, fn sp -> %{arm | pat: sp} end)
-        :one -> [arm]
+        {:alts, alts} -> Enum.map(alts, fn sp -> {%{arm | pat: sp}, i} end)
+        :one -> [{arm, i}]
       end
     end)
   end
@@ -2687,10 +2712,6 @@ defmodule Muro.Lower.RustVerified do
   defp or_alts({:or_pat, subpats, _}), do: Enum.flat_map(subpats, &or_alts/1)
   defp or_alts(pat), do: [pat]
 
-  defp option_arms?(arms) do
-    Enum.any?(arms, fn %{pat: pat} -> opt_some_pat?(pat) or opt_none_pat?(pat) end)
-  end
-
   defp opt_some_pat?({:tuple_struct_pat, "Some", _, _}), do: true
   defp opt_some_pat?({:variant_tuple_pat, "Option", "Some", _, _}), do: true
   defp opt_some_pat?(_), do: false
@@ -2699,28 +2720,56 @@ defmodule Muro.Lower.RustVerified do
   defp opt_none_pat?({:variant_unit_pat, "Option", "None", _}), do: true
   defp opt_none_pat?(_), do: false
 
-  defp adapt_opt_match(env, p_scrut, [arm1, arm2 | _], span, inner) do
+  defp adapt_opt_match_preserving(env, p_scrut, arms, span, inner) do
+    indexed_arms = Enum.with_index(arms)
+    expanded = expand_indexed_or_arms(indexed_arms)
+
+    with {:ok, p_match, emitted_ix} <- adapt_opt_match(env, p_scrut, expanded, span, inner) do
+      dropped =
+        for {arm, i} <- indexed_arms, not MapSet.member?(emitted_ix, i), do: {arm, i}
+
+      if dropped == [] do
+        {:ok, p_match}
+      else
+        drop_env_base =
+          if is_nil(env.expected_ty) do
+            match_ty = core_simple_ty(p_match, env.ty_env, :noRTy)
+            if known_slice_ty?(match_ty), do: with_expected(env, match_ty), else: env
+          else
+            env
+          end
+
+        wrap_dropped_arms(drop_env_base, dropped, %{}, p_match, fn base_env, pat, aspan ->
+          option_arm_bind(base_env, pat, inner, aspan)
+        end)
+      end
+    end
+  end
+
+  defp adapt_opt_match(env, p_scrut, [{arm1, i1}, {arm2, i2} | _], span, inner) do
+    emitted_ix = MapSet.new([i1, i2])
+
     cond do
       opt_some_pat?(arm1.pat) and (opt_none_pat?(arm2.pat) or match?({:wild, _}, arm2.pat)) ->
         with {:ok, {has_var, vname, some_env}} <-
                extract_some_binder(env, arm1.pat, arm1.span, inner),
-             {:ok, p_some} <- adapt_expr(some_env, arm1.body),
-             {:ok, p_none} <- adapt_expr(env, arm2.body) do
-          {:ok, {:pMatchOpt, p_scrut, has_var, vname, p_some, p_none}}
+             {:ok, {p_some, p_none}} <-
+               adapt_pair_with_fallback(some_env, arm1.body, env, arm2.body) do
+          {:ok, {:pMatchOpt, p_scrut, has_var, vname, p_some, p_none}, emitted_ix}
         end
 
       opt_none_pat?(arm1.pat) and opt_some_pat?(arm2.pat) ->
-        with {:ok, p_none} <- adapt_expr(env, arm1.body),
-             {:ok, {has_var, vname, some_env}} <-
+        with {:ok, {has_var, vname, some_env}} <-
                extract_some_binder(env, arm2.pat, arm2.span, inner),
-             {:ok, p_some} <- adapt_expr(some_env, arm2.body) do
-          {:ok, {:pMatchOptRev, p_scrut, p_none, has_var, vname, p_some}}
+             {:ok, {p_none, p_some}} <-
+               adapt_pair_with_fallback(env, arm1.body, some_env, arm2.body) do
+          {:ok, {:pMatchOptRev, p_scrut, p_none, has_var, vname, p_some}, emitted_ix}
         end
 
       opt_none_pat?(arm1.pat) and match?({:wild, _}, arm2.pat) ->
-        with {:ok, p_none} <- adapt_expr(env, arm1.body),
-             {:ok, p_some} <- adapt_expr(env, arm2.body) do
-          {:ok, {:pMatchOptRev, p_scrut, p_none, false, "v", p_some}}
+        with {:ok, {p_none, p_some}} <-
+               adapt_pair_with_fallback(env, arm1.body, env, arm2.body) do
+          {:ok, {:pMatchOptRev, p_scrut, p_none, false, "v", p_some}, emitted_ix}
         end
 
       true ->
@@ -2735,11 +2784,47 @@ defmodule Muro.Lower.RustVerified do
     err(span, "non-exhaustive match on Option; provide both Some(...) and None arms")
   end
 
+  defp adapt_pair_with_fallback(env1, body1, env2, body2) when not is_nil(env1.expected_ty) do
+    with {:ok, p1} <- adapt_expr(env1, body1),
+         {:ok, p2} <- adapt_expr(env2, body2) do
+      {:ok, {p1, p2}}
+    end
+  end
+
+  defp adapt_pair_with_fallback(env1, body1, env2, body2) do
+    case adapt_expr(env1, body1) do
+      {:ok, p1} ->
+        ty1 = core_simple_ty(p1, env1.ty_env, :noRTy)
+        env2_eff = if known_slice_ty?(ty1), do: with_expected(env2, ty1), else: env2
+
+        with {:ok, p2} <- adapt_expr(env2_eff, body2) do
+          {:ok, {p1, p2}}
+        end
+
+      {:error, _} = err1 ->
+        case adapt_expr(env2, body2) do
+          {:ok, p2} ->
+            ty2 = core_simple_ty(p2, env2.ty_env, :noRTy)
+
+            if known_slice_ty?(ty2) do
+              with {:ok, p1} <- adapt_expr(with_expected(env1, ty2), body1) do
+                {:ok, {p1, p2}}
+              end
+            else
+              err1
+            end
+
+          {:error, _} ->
+            err1
+        end
+    end
+  end
+
   defp extract_some_binder(env, pat, span, inner) do
-    subpats =
+    {label, subpats} =
       case pat do
-        {:tuple_struct_pat, "Some", ps, _} -> ps
-        {:variant_tuple_pat, "Option", "Some", ps, _} -> ps
+        {:tuple_struct_pat, "Some", ps, _} -> {"Some", ps}
+        {:variant_tuple_pat, "Option", "Some", ps, _} -> {"Option::Some", ps}
       end
 
     case subpats do
@@ -2758,32 +2843,198 @@ defmodule Muro.Lower.RustVerified do
         err(span, "nested patterns inside Some(...) are outside the first verified slice")
 
       _ ->
-        err(span, "Some pattern expects 1 sub-pattern, got #{length(subpats)}")
+        err(span, "#{label} pattern expects 1 sub-pattern, got #{length(subpats)}")
     end
   end
 
-  defp adapt_int_match(env, p_scrut, arms, span, ty) do
-    with {:ok, p_arms} <- build_int_arms(env, arms, MapSet.new(), span, ty) do
-      {:ok, {:pMatchInt, p_scrut, p_arms}}
+  defp adapt_int_match_preserving(env, p_scrut, arms, span, ty) do
+    indexed_arms = Enum.with_index(arms)
+    expanded = expand_indexed_or_arms(indexed_arms)
+
+    with {:ok, {arm_env_base, pre_adapted}} <- infer_int_match_env(env, arms, ty),
+         {:ok, p_arms, emitted_ix} <-
+           build_int_arms(
+             arm_env_base,
+             expanded,
+             MapSet.new(),
+             MapSet.new(),
+             pre_adapted,
+             span,
+             ty
+           ) do
+      p_match = {:pMatchInt, p_scrut, p_arms}
+      dropped_live = dropped_live_int_arms(arms, indexed_arms, emitted_ix, ty)
+
+      wrap_dropped_arms(arm_env_base, dropped_live, pre_adapted, p_match, fn base_env,
+                                                                             pat,
+                                                                             aspan ->
+        int_arm_bind(base_env, pat, ty, aspan)
+      end)
     end
   end
 
-  defp build_int_arms(_env, [], _seen, span, _ty) do
+  defp infer_int_match_env(env, _arms, _ty) when not is_nil(env.expected_ty) do
+    {:ok, {env, %{}}}
+  end
+
+  defp infer_int_match_env(env, arms, ty) do
+    lead =
+      case int_arm_split(arms) do
+        {:leading, arm} -> {arm, 0}
+        {:default, arm, before_arms} -> {arm, length(before_arms)}
+        :none -> nil
+      end
+
+    case lead do
+      nil ->
+        {:ok, {env, %{}}}
+
+      {lead_arm, lead_idx} ->
+        with {:ok, {_opt_bind, lead_env}} <- int_arm_bind(env, lead_arm.pat, ty, lead_arm.span),
+             {:ok, p_lead} <- adapt_expr(lead_env, lead_arm.body) do
+          lead_ty = core_simple_ty(p_lead, lead_env.ty_env, :noRTy)
+          arm_env_base = if known_slice_ty?(lead_ty), do: with_expected(env, lead_ty), else: env
+          {:ok, {arm_env_base, %{lead_idx => p_lead}}}
+        end
+    end
+  end
+
+  defp dropped_live_int_arms(arms, indexed_arms, emitted_ix, ty) do
+    case int_arm_split(arms) do
+      {:leading, first} ->
+        if MapSet.member?(emitted_ix, 0), do: [], else: [{first, 0}]
+
+      {:default, default_arm, before_arms} ->
+        default_idx = length(before_arms)
+        ref_ix = reference_cover_indexes(before_arms, ty)
+
+        dropped_default =
+          if MapSet.member?(emitted_ix, default_idx), do: [], else: [{default_arm, default_idx}]
+
+        dropped_before =
+          for {arm, i} <- Enum.with_index(before_arms),
+              MapSet.member?(ref_ix, i) and not MapSet.member?(emitted_ix, i),
+              do: {arm, i}
+
+        dropped_default ++ dropped_before
+
+      :none ->
+        for {arm, i} <- indexed_arms, not MapSet.member?(emitted_ix, i), do: {arm, i}
+    end
+  end
+
+  defp wrap_dropped_arms(_env, [], _pre_adapted, p_expr, _bind_fn), do: {:ok, p_expr}
+
+  defp wrap_dropped_arms(env, dropped, pre_adapted, p_expr, bind_fn) do
+    Enum.reduce_while(dropped, {:ok, p_expr}, fn {arm, i}, {:ok, acc} ->
+      with {:ok, {opt_bind, arm_env}} <- bind_fn.(env, arm.pat, arm.span),
+           {:ok, p_extra} <- adapt_or_cached(pre_adapted, i, arm_env, arm.body) do
+        {:cont, {:ok, {:pCheckArm, opt_bind, p_extra, acc}}}
+      else
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+  end
+
+  defp adapt_or_cached(pre_adapted, idx, arm_env, body) do
+    case Map.fetch(pre_adapted, idx) do
+      {:ok, p_cached} -> {:ok, p_cached}
+      :error -> adapt_expr(arm_env, body)
+    end
+  end
+
+  defp int_arm_bind(env, {:wild, _}, _ty, _span), do: {:ok, {:noRTy, env}}
+  defp int_arm_bind(env, {:int_pat, _, _, _}, _ty, _span), do: {:ok, {:noRTy, env}}
+  defp int_arm_bind(env, {:neg_int_pat, _, _, _}, _ty, _span), do: {:ok, {:noRTy, env}}
+  defp int_arm_bind(env, {:or_pat, _, _}, _ty, _span), do: {:ok, {:noRTy, env}}
+
+  defp int_arm_bind(env, {:ident_pat, name, _}, ty, span) do
+    case simple_to_rty(ty) do
+      {:ok, rty} ->
+        {:ok, {{:someRTy, rty}, push_var_env(env, name, ty)}}
+
+      :error ->
+        err(span, "cannot determine binder type for '#{name}' in the first verified slice")
+    end
+  end
+
+  defp int_arm_bind(_env, _pat, _ty, span),
+    do: err(span, "pattern in match is outside the first verified slice")
+
+  defp option_arm_bind(env, {:wild, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+  defp option_arm_bind(env, {:ident_pat, "None", _}, _inner, _span), do: {:ok, {:noRTy, env}}
+
+  defp option_arm_bind(env, {:variant_unit_pat, "Option", "None", _}, _inner, _span),
+    do: {:ok, {:noRTy, env}}
+
+  defp option_arm_bind(env, {:or_pat, _, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+
+  defp option_arm_bind(env, {:ident_pat, name, _}, inner, span) do
+    opt_ty = {:option, inner}
+
+    case simple_to_rty(opt_ty) do
+      {:ok, rty} ->
+        {:ok, {{:someRTy, rty}, push_var_env(env, name, opt_ty)}}
+
+      :error ->
+        err(span, "cannot determine binder type for '#{name}' in the first verified slice")
+    end
+  end
+
+  defp option_arm_bind(env, {:tuple_struct_pat, "Some", [sub], _}, inner, span),
+    do: option_some_sub_bind(env, sub, inner, span)
+
+  defp option_arm_bind(env, {:variant_tuple_pat, "Option", "Some", [sub], _}, inner, span),
+    do: option_some_sub_bind(env, sub, inner, span)
+
+  defp option_arm_bind(_env, _pat, _inner, span),
+    do: err(span, "pattern in match is outside the first verified slice")
+
+  defp option_some_sub_bind(env, {:wild, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+  defp option_some_sub_bind(env, {:int_pat, _, _, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+  defp option_some_sub_bind(env, {:neg_int_pat, _, _, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+  defp option_some_sub_bind(env, {:or_pat, _, _}, _inner, _span), do: {:ok, {:noRTy, env}}
+
+  defp option_some_sub_bind(_env, {:ident_pat, "None", pspan}, _inner, _span),
+    do: err(pspan, "nested Option pattern 'Some(None)' is outside the first verified slice")
+
+  defp option_some_sub_bind(env, {:ident_pat, name, _}, inner, span) do
+    case simple_to_rty(inner) do
+      {:ok, rty} ->
+        {:ok, {{:someRTy, rty}, push_var_env(env, name, inner)}}
+
+      :error ->
+        err(span, "cannot determine binder type for '#{name}' in the first verified slice")
+    end
+  end
+
+  defp option_some_sub_bind(_env, _sub, _inner, span),
+    do: err(span, "nested patterns inside Some(...) are outside the first verified slice")
+
+  defp build_int_arms(_env, [], _seen, _emitted, _pre_adapted, span, _ty) do
     err(span, "non-exhaustive match on integer; add a wildcard '_' or variable catch-all arm")
   end
 
-  defp build_int_arms(env, [%{pat: pat, body: body, span: aspan} | rest], seen, mspan, ty) do
+  defp build_int_arms(
+         env,
+         [{%{pat: pat, body: body, span: aspan}, idx} | rest],
+         seen,
+         emitted,
+         pre_adapted,
+         mspan,
+         ty
+       ) do
     case pat do
       {:wild, _} ->
-        with {:ok, p_def} <- adapt_expr(env, body) do
-          {:ok, {:pIntWild, p_def}}
+        with {:ok, p_def} <- adapt_or_cached(pre_adapted, idx, env, body) do
+          {:ok, {:pIntWild, p_def}, MapSet.put(emitted, idx)}
         end
 
       {:ident_pat, name, _} ->
         env2 = push_var_env(env, name, ty)
 
-        with {:ok, p_def} <- adapt_expr(env2, body) do
-          {:ok, {:pIntBind, name, p_def}}
+        with {:ok, p_def} <- adapt_or_cached(pre_adapted, idx, env2, body) do
+          {:ok, {:pIntBind, name, p_def}, MapSet.put(emitted, idx)}
         end
 
       {:int_pat, n, suf, pspan} ->
@@ -2796,12 +3047,20 @@ defmodule Muro.Lower.RustVerified do
           key = {:pos, n}
 
           if MapSet.member?(seen, key) do
-            build_int_arms(env, rest, seen, mspan, ty)
+            build_int_arms(env, rest, seen, emitted, pre_adapted, mspan, ty)
           else
-            with {:ok, p_arm} <- adapt_expr(env, body),
-                 {:ok, p_rest} <-
-                   build_int_arms(env, rest, MapSet.put(seen, key), mspan, ty) do
-              {:ok, {:pIntArmPos, opt_w, n, p_arm, p_rest}}
+            with {:ok, p_arm} <- adapt_or_cached(pre_adapted, idx, env, body),
+                 {:ok, p_rest, emitted2} <-
+                   build_int_arms(
+                     env,
+                     rest,
+                     MapSet.put(seen, key),
+                     MapSet.put(emitted, idx),
+                     pre_adapted,
+                     mspan,
+                     ty
+                   ) do
+              {:ok, {:pIntArmPos, opt_w, n, p_arm, p_rest}, emitted2}
             end
           end
         end
@@ -2816,12 +3075,20 @@ defmodule Muro.Lower.RustVerified do
           key = if n == 0, do: {:pos, 0}, else: {:neg, n}
 
           if MapSet.member?(seen, key) do
-            build_int_arms(env, rest, seen, mspan, ty)
+            build_int_arms(env, rest, seen, emitted, pre_adapted, mspan, ty)
           else
-            with {:ok, p_arm} <- adapt_expr(env, body),
-                 {:ok, p_rest} <-
-                   build_int_arms(env, rest, MapSet.put(seen, key), mspan, ty) do
-              {:ok, {:pIntArmNeg, opt_w, n, p_arm, p_rest}}
+            with {:ok, p_arm} <- adapt_or_cached(pre_adapted, idx, env, body),
+                 {:ok, p_rest, emitted2} <-
+                   build_int_arms(
+                     env,
+                     rest,
+                     MapSet.put(seen, key),
+                     MapSet.put(emitted, idx),
+                     pre_adapted,
+                     mspan,
+                     ty
+                   ) do
+              {:ok, {:pIntArmNeg, opt_w, n, p_arm, p_rest}, emitted2}
             end
           end
         end
@@ -2863,9 +3130,24 @@ defmodule Muro.Lower.RustVerified do
   defp lookup_de_bruijn([{:var, name, _ty} | _], name, idx), do: {:ok, idx}
   defp lookup_de_bruijn([_ | rest], name, idx), do: lookup_de_bruijn(rest, name, idx + 1)
 
+  defp local_bound?(stack, name), do: match?({:ok, _}, lookup_de_bruijn(stack, name, 0))
+
   defp lookup_var_ty([{:var, name, ty} | _], name), do: ty
   defp lookup_var_ty([_ | rest], name), do: lookup_var_ty(rest, name)
   defp lookup_var_ty([], _name), do: :unknown
+
+  defp ast_span(node, default \\ {1, 1})
+
+  defp ast_span({_, %{span: {l, c}}}, _default) when is_integer(l) and is_integer(c), do: {l, c}
+
+  defp ast_span(tuple, default) when is_tuple(tuple) and tuple_size(tuple) > 0 do
+    case elem(tuple, tuple_size(tuple) - 1) do
+      {l, c} when is_integer(l) and is_integer(c) -> {l, c}
+      _ -> default
+    end
+  end
+
+  defp ast_span(_other, default), do: default
 
   defp list_to_param_list(list) do
     List.foldr(list, :paramNil, fn p, acc -> {:paramCons, p, acc} end)

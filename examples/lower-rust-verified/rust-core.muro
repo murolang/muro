@@ -1998,6 +1998,7 @@ data PExpr : Type where
   pIntArmNeg   : Π (+ suf : OptWidth) → Π (+ mag : U64) → Π (+ armBr : PExpr) → Π (+ restArms : PExpr) → PExpr
   pIntWild     : Π (+ defBr : PExpr) → PExpr
   pIntBind     : Π (+ name : String) → Π (+ defBr : PExpr) → PExpr
+  pCheckArm    : Π (+ bind : OptRTy) → Π (+ extra : PExpr) → Π (+ main : PExpr) → PExpr
 
 data PFn : Type where
   mkPFn : Π (+ isConst : WBool) → Π (+ name : String) → Π (+ params : ParamList) → Π (+ ret : RTy) → Π (+ body : PExpr) → PFn
@@ -2114,6 +2115,13 @@ def is-unsuffixed-lit : run Π (+ pe : PExpr) → WBool :=
       | pIntArmNeg _ _ _ _ => wfalse
       | pIntWild _ => wfalse
       | pIntBind _ _ => wfalse
+      | pCheckArm _ _ _ => wfalse
+
+def opt-bind-ctx : run Π (+ bind : OptRTy) → Π (+ ctx : TyEnv) → TyEnv :=
+  λ (+ bind : OptRTy) → λ (+ ctx : TyEnv) →
+    match bind motive (λ _ → TyEnv)
+      | noRTy => ctx
+      | someRTy ty => tyCons ty ctx
 
 def resolve-pexpr : run Π (+ pe : PExpr) → Π (+ ctx : TyEnv) → Π (+ expected : OptRTy) → OptRExpr :=
   λ (+ pe : PExpr) → λ (+ ctx : TyEnv) → λ (+ expected : OptRTy) →
@@ -2324,6 +2332,34 @@ def resolve-pexpr : run Π (+ pe : PExpr) → Π (+ ctx : TyEnv) → Π (+ expec
       | pIntArmNeg _ _ _ _ => noRExpr
       | pIntWild _ => noRExpr
       | pIntBind _ _ => noRExpr
+      | pCheckArm bind extra main =>
+          (match expected motive (λ _ → OptRExpr)
+            | noRTy =>
+                (match (resolve-pexpr main ctx noRTy) motive (λ _ → OptRExpr)
+                  | noRExpr =>
+                      (match (resolve-pexpr extra (opt-bind-ctx bind ctx) noRTy) motive (λ _ → OptRExpr)
+                        | noRExpr => noRExpr
+                        | someRExpr eExtra =>
+                            (match (infer-rust eExtra (opt-bind-ctx bind ctx)) motive (λ _ → OptRExpr)
+                              | noRTy => noRExpr
+                              | someRTy extraTy =>
+                                  (match (resolve-pexpr main ctx (someRTy extraTy)) motive (λ _ → OptRExpr)
+                                    | noRExpr => noRExpr
+                                    | someRExpr eMain => keep-if-typed ctx eMain noRTy)))
+                  | someRExpr eMain =>
+                      (match (infer-rust eMain ctx) motive (λ _ → OptRExpr)
+                        | noRTy => noRExpr
+                        | someRTy mainTy =>
+                            (match (resolve-pexpr extra (opt-bind-ctx bind ctx) (someRTy mainTy)) motive (λ _ → OptRExpr)
+                              | noRExpr => noRExpr
+                              | someRExpr _ => keep-if-typed ctx eMain noRTy)))
+            | someRTy expTy =>
+                (match (resolve-pexpr main ctx (someRTy expTy)) motive (λ _ → OptRExpr)
+                  | noRExpr => noRExpr
+                  | someRExpr eMain =>
+                      (match (resolve-pexpr extra (opt-bind-ctx bind ctx) (someRTy expTy)) motive (λ _ → OptRExpr)
+                        | noRExpr => noRExpr
+                        | someRExpr _ => keep-if-typed ctx eMain (someRTy expTy))))
 
 def resolve-pint-arms : run Π (+ arms : PExpr) → Π (+ ctx : TyEnv) → Π (+ w : Width) → Π (+ expected : OptRTy) → OptRExpr :=
   λ (+ arms : PExpr) → λ (+ ctx : TyEnv) → λ (+ w : Width) → λ (+ expected : OptRTy) →
@@ -2393,6 +2429,7 @@ def resolve-pint-arms : run Π (+ arms : PExpr) → Π (+ ctx : TyEnv) → Π (+
           (match (resolve-pexpr defBr (tyCons (rtyInt w) ctx) expected) motive (λ _ → OptRExpr)
             | noRExpr => noRExpr
             | someRExpr edef => someRExpr (rIntBind name edef))
+      | pCheckArm _ _ _ => noRExpr
 
 def lower-pexpr : run Π (+ ctx : TyEnv) → Π (+ pe : PExpr) → Π (+ expected : OptRTy) → OptTExpr :=
   λ (+ ctx : TyEnv) → λ (+ pe : PExpr) → λ (+ expected : OptRTy) →
@@ -6752,4 +6789,38 @@ def ex-match-opt-rev-none : run RExpr :=
 
 def law-match-opt-rev-none : evidence
   {eval-target (translate-expr ex-match-opt-rev-none tyNil) valNil ≡ okVal (valI64 (toI64 99)) : EvalRes} :=
+  refl
+
+-- Preserved dropped live arms (pCheckArm) are type-checked alongside the emitted match.
+def law-check-arm-accepts-well-typed : evidence
+  {lower-pexpr
+     (tyCons (rtyInt wU64) tyNil)
+     (pCheckArm
+       (someRTy (rtyInt wU64))
+       (pWrapBin rwAdd (pVar 0) (pPosLit noWidth (toU64 1)))
+       (pPosLit (someWidth wU64) (toU64 1)))
+     (someRTy (rtyInt wU64))
+   ≡ someTExpr (tWord (wvU64 (toU64 1))) : OptTExpr} :=
+  refl
+
+def law-check-arm-rejects-ill-typed : evidence
+  {lower-pexpr
+     (tyCons (rtyInt wU64) tyNil)
+     (pCheckArm
+       noRTy
+       (pWrapBin rwAdd (pVar 0) (pPosLit (someWidth wU8) (toU64 1)))
+       (pPosLit (someWidth wU64) (toU64 1)))
+     (someRTy (rtyInt wU64))
+   ≡ noTExpr : OptTExpr} :=
+  refl
+
+def law-check-arm-infers-from-extra : evidence
+  {lower-pexpr
+     (tyCons (rtyInt wU64) tyNil)
+     (pCheckArm
+       noRTy
+       (pPosLit (someWidth wU64) (toU64 3))
+       (pPosLit noWidth (toU64 1)))
+     noRTy
+   ≡ someTExpr (tWord (wvU64 (toU64 1))) : OptTExpr} :=
   refl

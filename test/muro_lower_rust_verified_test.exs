@@ -10,6 +10,57 @@ defmodule Muro.LowerRustVerifiedTest do
   @book_path "examples/lower-rust-verified/rust-core.muro"
   @committed_module_path "lib/muro/lower/rust_verified/rust_core.ex"
 
+  @rustc (
+           path =
+             System.find_executable("rustc") ||
+               Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+           if is_binary(path) and File.regular?(path), do: path, else: nil
+         )
+
+  defp contains_pcheck_arm?({:pCheckArm, _, _, _}), do: true
+
+  defp contains_pcheck_arm?(term) when is_tuple(term) do
+    term |> Tuple.to_list() |> Enum.any?(&contains_pcheck_arm?/1)
+  end
+
+  defp contains_pcheck_arm?(term) when is_list(term) do
+    Enum.any?(term, &contains_pcheck_arm?/1)
+  end
+
+  defp contains_pcheck_arm?(_), do: false
+
+  defp rustc_compiles!(programs) do
+    assert is_binary(@rustc),
+           "rustc is required to validate programs accepted by RustVerified and rejected by #544"
+
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "rust_verified_rustc_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+
+    try do
+      for {src, idx} <- Enum.with_index(programs) do
+        rs = Path.join(dir, "case_#{idx}.rs")
+        out = Path.join(dir, "case_#{idx}.rmeta")
+        File.write!(rs, "#![allow(warnings)]\n" <> src <> "\n")
+
+        {output, code} =
+          System.cmd(@rustc, ["--crate-type=lib", "--emit=metadata", "-o", out, rs],
+            stderr_to_stdout: true
+          )
+
+        assert code == 0,
+               "unsound acceptance: rejected by #544 and rustc, accepted by RustVerified:\n#{src}\n#{output}"
+      end
+    after
+      File.rm_rf(dir)
+    end
+  end
+
   defp check_muro_source!(source) do
     dir =
       Path.join(
@@ -1433,6 +1484,242 @@ defmodule Muro.LowerRustVerifiedTest do
       assert {:ok, ^reference} = Lowerer.lower(items)
       assert {:ok, ^reference} = RustVerified.lower_items(items)
       check_muro_source!(reference)
+    end
+  end
+
+  test "rejects all 21 review reproducers for dropped live match arms via RustCore preservation" do
+    exact_match_544 = [
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { match (if true { Some(x) } else { Some(1) }) { Some(_) | None | 0 => 1u64 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { match (x == 0) { _ | 1 => 1u64, _ => 2u64 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { 0 | (1 | 2) => 1u64, 2 => { match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, _ => { match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }; 1u64 } } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => match x { 0 => match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }, _ => 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 } }; y }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => match (if true { Some(x) } else { Some(1) }) { Some(_) | None | 0 => 1u64 } }; y }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => match (x == 0) { _ | 1 => 1u64, _ => 2u64 } }; y }",
+      "pub fn f(x: u64) -> u64 { match (match x { (0 | _) | 1 => 1u64, _ => match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 } }) { 0 => 1, _ => 2 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { let () = if true { x } else { 1 & 2 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { let _ = no_such_var; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { match x { 0 => 1u64 }; 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => match x { 0 => no_such_var, _ => 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => match x { 0 => match x { 0 => 1u64 }, _ => 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => no_such_var }; y }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => match x { 0 => 1u64 } }; y }"
+    ]
+
+    for src <- exact_match_544 do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Rust544Reference.lower(items)
+      assert {:error, ^msg} = Lowerer.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+
+    # Rejected directly by RustCore via pCheckArm preservation
+    rust_core_rejected = [
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { let w = (if true { x } else { 1 & 2 }).wrapping_add(1u8); 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64, o: Option<u64>) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => match x { 0 => match o { None => 0, _ => true }, _ => 1u64 }, _ => 1u64 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1u64, _ => (if true { x } else { 1 & 2 }).wrapping_add(1u8) }; y }"
+    ]
+
+    for src <- rust_core_rejected do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, _} = Rust544Reference.lower(items)
+      assert {:error, _} = Lowerer.lower(items)
+      assert {:ok, {pprog, _}} = RustVerified.adapt_items(items)
+      assert contains_pcheck_arm?(pprog)
+      assert RustCore.lower_pprog(pprog) == :noTProg
+      assert {:error, _} = RustVerified.lower_items(items)
+    end
+
+    # Unknown function call inside a dropped live arm is refused at the first-slice boundary
+    unknown_fn_src =
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { unknown_fn(x); 1u64 }, _ => 1u64 } }"
+
+    assert {:ok, items} = Parser.parse(unknown_fn_src)
+    assert {:error, _} = Rust544Reference.lower(items)
+    assert {:error, _} = Lowerer.lower(items)
+    assert {:error, msg} = RustVerified.lower_items(items)
+    assert msg =~ "unknown_fn"
+  end
+
+  test "rejects dropped Option arms, dropped binder mismatches, shadowed None locals, and Option::Some arity" do
+    # Rejected by both #544 and rustc
+    both_rejected = [
+      "pub fn f(x: Option<u64>) -> u64 { match x { (Some(_) | None) | None => 1u64, Some(v) => true } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { (Some(_) | None) | Some(_) => 1u64, None => { no_such_var; 1u64 } } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { (Some(_) | None) | None => 1u64, Some(v) => v.wrapping_add(1u8) } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, k => k.wrapping_add(1u8) } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, k => match k { _ | -1 => 1u64, _ => 2u64 } } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 | _ => { let () = if true { x } else { 1 & 2 }; 1u64 } } }",
+      "pub fn f(x: i64) -> i64 { match x { 1 | (2 | -0) => 1i64, 0 => { no_such_var; 1i64 }, _ => 2i64 } }",
+      "pub fn f(x: i64) -> i64 { match x { 1 | (2 | -0) => 1i64, 0 => true, _ => 2i64 } }",
+      "pub fn f(x: u64) -> Option<u64> { match x { None => None } }",
+      "pub fn f(None: u64) -> Option<u64> { None }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | Option::Some(1, 2) => 1u64 } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) => 1u64, None => 2u64, Option::Some(1, 2) => 3u64 } }"
+    ]
+
+    for src <- both_rejected do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, _} = Rust544Reference.lower(items)
+      assert {:error, _} = Lowerer.lower(items)
+      assert {:error, _} = RustVerified.lower_items(items)
+    end
+
+    # Exact #544 diagnostic parity on shadowed None and Option::Some arity
+    exact_nits = [
+      "pub fn f(x: u64) -> Option<u64> { match x { None => None } }",
+      "pub fn f(None: u64) -> Option<u64> { None }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None | Option::Some(1, 2) => 1u64 } }"
+    ]
+
+    for src <- exact_nits do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, msg} = Lowerer.lower(items)
+      assert {:error, ^msg} = RustVerified.lower_items(items)
+    end
+
+    # Extra Option arms after exhaustive pairs are also checked through RustCore (matching rustc)
+    extra_option_arms_rejected = [
+      "pub fn f(x: Option<u64>) -> u64 { match x { None => 1u64, _ => 2u64, Some(_) => true } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | None => 1u64, Some(v) => true } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) => 1u64, None => 2u64, _ => { no_such_var; 3u64 } } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) => 1u64, None => 2u64, k => k } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) => 1u64, None => 2u64, Some(0) => true } }",
+      "pub fn f(x: Option<u64>) -> u64 { match x { Some(_) | _ => 1u64, None => { let () = x; 2u64 } } }"
+    ]
+
+    for src <- extra_option_arms_rejected do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:error, _} = RustVerified.lower_items(items)
+    end
+  end
+
+  test "accepts valid nested blocks, lets, matches, and dropped live arms with zero dead code emitted" do
+    valid_with_dropped_arms = [
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => { let y = x; y }, _ => 3u64 } }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1, 2 => 2, _ => 3u64 }; y }",
+      "pub fn f(x: u64) -> u64 { let y = match x { (0 | _) | 1 => 1, 2 => { let c = x == 0; if c { 2 } else { x } }, _ => 3u64 }; y }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, k => k.wrapping_add(1) } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => { return 1u64; }, 2 => { return 2u64; }, _ => { return x; } } }",
+      "pub fn f(x: u64) -> u64 { match x { (0 | _) | 1 => 1u64, 2 => match x { (0 | _) | 1 => 2u64, 2 => 3u64, _ => 4u64 }, _ => 5u64 } }",
+      "pub fn f(x: u64) -> u64 { let c = x == 0; let y = if c { x } else { 1 & 2 }; match y { (0 | _) | 1 => 1, 2 => y.wrapping_add(1), _ => { let () = (); y } } }",
+      "pub fn f(x: i64) -> i64 { match x { 1 | (2 | -0) => 1i64, 0 => x.wrapping_neg(), _ => -1i64 } }",
+      "pub fn f(x: u8) -> u8 { match x { (0 | _) | 1 => 1u8, 2 => { let y = if true { x } else { 1 & 2 }; y }, _ => 1u8 } }",
+      "pub fn f(x: u32) -> u32 { match x { (0 | _) | 1 => 1u32, k => k.wrapping_add(1) } }",
+      "pub fn f(o: Option<u64>) -> u64 { match o { (Some(_) | None) | None => 1u64, Some(v) => v.wrapping_add(1) } }",
+      "pub fn f(o: Option<u64>) -> u64 { match o { Some(_) => 1u64, None => 2u64, k => match k { Some(v) => v, None => 0 } } }",
+      "pub fn f(o: Option<u64>) -> u64 { let y = match o { None => 1u64, _ => 2u64, Some(v) => 1 }; y }",
+      "pub fn f(x: u64) -> u64 { let y = if true { match x { (0 | _) | 1 => 1, 2 => 2, _ => 3 } } else { 4u64 }; y }",
+      "pub fn f(x: u64, o: Option<u64>) -> u64 { let y = match o { None => match x { (0 | _) | 1 => 1, 2 => 2, _ => 3 }, Some(_) => 4u64 }; y }",
+      "pub const C: u64 = match 1u64 { (0 | _) | 1 => 1u64, 2 => 2u64, _ => 3u64 };"
+    ]
+
+    for src <- valid_with_dropped_arms do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, {pprog, _}} = RustVerified.adapt_items(items)
+      assert contains_pcheck_arm?(pprog)
+      assert {:someTProg, _} = RustCore.lower_pprog(pprog)
+      assert {:ok, verified} = RustVerified.lower_items(items)
+      check_muro_source!(verified)
+    end
+
+    # Previously rejected valid nested matches now stay accepted and byte-identical to #544
+    valid_nested_byte_exact = [
+      "pub fn f(x: u64) -> u64 { let a = match x { 0 => match x { 0 => 1, _ => 2 }, _ => 3u64 }; a }",
+      "pub fn f(x: Option<u64>) -> u64 { let y = match x { None => match 0u64 { 0 => 1, _ => 2 }, Some(v) => v }; y }",
+      "pub fn f(x: u64) -> u64 { let a = { let b = { let c = x.wrapping_add(1); c }; b }; match a { 0 => 1, _ => a } }"
+    ]
+
+    for src <- valid_nested_byte_exact do
+      assert {:ok, items} = Parser.parse(src)
+      assert {:ok, reference} = Rust544Reference.lower(items)
+      assert {:ok, ^reference} = Lowerer.lower(items)
+      assert {:ok, ^reference} = RustVerified.lower_items(items)
+      check_muro_source!(reference)
+    end
+  end
+
+  @tag timeout: 180_000
+  test "differential check against #544 and rustc over enumerated nested blocks, lets, and matches" do
+    shells = [
+      fn body -> "match x { (0 | _) | 1 => 1u64, 2 => #{body}, _ => 1u64 }" end,
+      fn body -> "match x { 0 | (1 | 2) => 1u64, 2 => #{body}, _ => 1u64 }" end,
+      fn body -> "match x { (0 | _) | 1 => 1u64, _ => #{body} }" end,
+      fn body -> "match x { (0 | _) | 1 => 1u64, k => #{body} }" end,
+      fn body -> "match x { (0 | _) | 1 => 1, 2 => #{body}, _ => 3u64 }" end,
+      fn body -> "match o { (Some(_) | None) | None => 1u64, Some(v) => #{body} }" end,
+      fn body -> "match o { (Some(_) | None) | Some(_) => 1u64, None => #{body} }" end,
+      fn body -> "match o { None => 1u64, _ => 2u64, Some(v) => #{body} }" end
+    ]
+
+    bodies = [
+      "1u64",
+      "1",
+      "x",
+      "{ let a = x; a }",
+      "{ let () = (); 1u64 }",
+      "{ let c = x == 0; if c { x } else { 1 & 2 } }",
+      "match x { 0 => 1, _ => 2 }",
+      "true",
+      "no_such_var",
+      "(if true { x } else { 1 & 2 }).wrapping_add(1u8)",
+      "match x { 0 => 1u64 }",
+      "match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }",
+      "match (if true { Some(x) } else { Some(1) }) { Some(_) | None | 0 => 1u64 }",
+      "match (x == 0) { _ | 1 => 1u64, _ => 2u64 }",
+      "{ let () = if true { x } else { 1 & 2 }; 1u64 }",
+      "{ let w = (if true { x } else { 1 & 2 }).wrapping_add(1u8); 1u64 }",
+      "{ let _ = no_such_var; 1u64 }",
+      "{ unknown_fn(x); 1u64 }",
+      "{ match x { 0 => 1u64 }; 1u64 }",
+      "{ match (if true { x } else { 1 & 2 }) { _ | -1 => 1u64, _ => 2u64 }; 1u64 }",
+      "{ return 1u64; }",
+      "{ return 1u64; 2u64 }",
+      "match x { 0 => match o { None => 0, _ => true }, _ => 1u64 }"
+    ]
+
+    contexts = [
+      fn expr -> "pub fn f(x: u64, o: Option<u64>) -> u64 { #{expr} }" end,
+      fn expr -> "pub fn f(x: u64, o: Option<u64>) -> u64 { let y = #{expr}; y }" end,
+      fn expr -> "pub fn f(x: u64, o: Option<u64>) -> u64 { #{expr}; x }" end,
+      fn expr ->
+        "pub fn f(x: u64, o: Option<u64>) -> u64 { match (#{expr}) { 0 => 1, _ => 2 } }"
+      end
+    ]
+
+    cases =
+      for ctx <- contexts, shell <- shells, body <- bodies do
+        ctx.(shell.(body))
+      end
+      |> Enum.uniq()
+
+    assert length(cases) == 736
+
+    results =
+      Enum.map(cases, fn src ->
+        assert {:ok, items} = Parser.parse(src)
+        r544 = Rust544Reference.lower(items)
+        rver = RustVerified.lower_items(items)
+        {src, elem(r544, 0), elem(rver, 0), rver}
+      end)
+
+    ok_both = Enum.filter(results, fn {_, a, b, _} -> a == :ok and b == :ok end)
+    err_both = Enum.filter(results, fn {_, a, b, _} -> a == :error and b == :error end)
+    ver_ok_544_err = Enum.filter(results, fn {_, a, b, _} -> a == :error and b == :ok end)
+
+    assert length(ok_both) > 150
+    assert length(err_both) > 450
+
+    # Every program accepted by RustVerified and rejected by #544 must compile cleanly with rustc.
+    if ver_ok_544_err != [] do
+      rustc_compiles!(Enum.map(ver_ok_544_err, &elem(&1, 0)))
+    end
+
+    # Spot-check lowered Muro terms across accepted cases with Muro.check_file.
+    for {_, _, :ok, {:ok, muro_src}} <- Enum.take_every(ok_both ++ ver_ok_544_err, 12) do
+      check_muro_source!(muro_src)
     end
   end
 end
