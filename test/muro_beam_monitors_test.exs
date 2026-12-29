@@ -4,6 +4,7 @@ defmodule Muro.BeamMonitorsTest do
   alias Muro.{Check, Parser}
   alias Muro.Beam
   alias Muro.Beam.{Explorer, Lower, Reader, Spec}
+  import ExUnit.CaptureLog
 
   setup do
     tmp =
@@ -2203,5 +2204,1159 @@ defmodule Muro.BeamMonitorsTest do
              Muro.CLI.Lower.run(["--from", "beam", beam, "--spec", spec_path])
 
     assert out =~ "beam cli_lease: holds in "
+  end
+
+  # -- 9. Regression tests for PR #643 review findings (with live OTP 29 checks)
+
+  test "regression #1: mid-resume and post-resume terminate/2 link-cascade death resolve callers without CaseClauseError",
+       %{tmp: tmp} do
+    mods =
+      compile_ex(
+        tmp,
+        "reg1_resume_kill.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg1Peer do
+          use GenServer
+          def init(s), do: {:ok, s}
+          def handle_call(:ping, _from, s), do: {:reply, :pong, s}
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg1Watcher do
+          use GenServer
+
+          def init(target) do
+            Process.monitor(target)
+            {:ok, %{downs: []}}
+          end
+
+          def handle_call(:downs, _from, %{downs: ds} = s), do: {:reply, ds, s}
+
+          def handle_info({:DOWN, _ref, :process, {name, _node}, reason}, %{downs: ds} = s) do
+            {:noreply, %{s | downs: [{name, reason} | ds]}}
+          end
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg1MidResume do
+          use GenServer
+
+          def init({peer, b}) do
+            Process.link(Process.whereis(peer))
+            {:ok, %{peer: peer, b: b}}
+          end
+
+          def handle_call(:go, _from, %{peer: peer, b: b} = s) do
+            :pong = GenServer.call(b, :ping)
+            Process.exit(Process.whereis(peer), :boom)
+            {:reply, :reply_ok, s}
+          end
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg1PostResumeTerm do
+          use GenServer
+
+          def init({peer, b}) do
+            Process.link(Process.whereis(peer))
+            {:ok, %{peer: peer, b: b}}
+          end
+
+          def handle_call(:go, _from, %{b: b} = s) do
+            :pong = GenServer.call(b, :ping)
+            {:stop, :normal, :reply_ok, s}
+          end
+
+          def terminate(_reason, %{peer: peer}) do
+            Process.exit(Process.whereis(peer), :boom)
+            :ok
+          end
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg1InnerStop do
+          use GenServer
+          def init(s), do: {:ok, s}
+          def handle_call(:stop_noreply, _from, s), do: {:stop, :shutdown, s}
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg1OuterCallFailTermKill do
+          use GenServer
+
+          def init({peer, inner}) do
+            Process.link(Process.whereis(peer))
+            {:ok, %{peer: peer, inner: inner}}
+          end
+
+          def handle_call(:go, _from, %{inner: inner} = s) do
+            res = GenServer.call(inner, :stop_noreply)
+            {:reply, res, s}
+          end
+
+          def terminate(_reason, %{peer: peer}) do
+            Process.exit(Process.whereis(peer), :boom)
+            :ok
+          end
+        end
+        """
+      )
+
+    peer_beam = mods[Muro.BeamMonitorsTest.Reg1Peer]
+    watch_beam = mods[Muro.BeamMonitorsTest.Reg1Watcher]
+    mid_beam = mods[Muro.BeamMonitorsTest.Reg1MidResume]
+    term_beam = mods[Muro.BeamMonitorsTest.Reg1PostResumeTerm]
+    inner_beam = mods[Muro.BeamMonitorsTest.Reg1InnerStop]
+    outer_beam = mods[Muro.BeamMonitorsTest.Reg1OuterCallFailTermKill]
+
+    # A. Server dies mid-resume via link cascade back to self.
+    assert {:ok, _} =
+             check_src(
+               [peer_beam, watch_beam, mid_beam],
+               """
+               %{
+                 servers: [
+                   peer: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   b: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   a: %{module: Muro.BeamMonitorsTest.Reg1MidResume, init: {:peer, :b}},
+                   w: %{module: Muro.BeamMonitorsTest.Reg1Watcher, init: :a}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :go, expect_exit: :boom}]
+                 ],
+                 ensures: fn st -> st.w.downs == [{:a, :boom}] end
+               }
+               """,
+               "reg1_mid_resume_ok.exs"
+             )
+
+    assert {:violation, v_mid} =
+             check_src(
+               [peer_beam, mid_beam],
+               """
+               %{
+                 servers: [
+                   peer: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   b: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   a: %{module: Muro.BeamMonitorsTest.Reg1MidResume, init: {:peer, :b}}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :go, expect: :reply_ok}]
+                 ]
+               }
+               """,
+               "reg1_mid_resume_viol.exs"
+             )
+
+    assert v_mid.reason == "server a exited (:boom) without a reply"
+
+    # B. Server resumes, returns {:stop, :normal, :reply_ok, s}, and dies in terminate/2 via link cascade.
+    assert {:ok, _} =
+             check_src(
+               [peer_beam, watch_beam, term_beam],
+               """
+               %{
+                 servers: [
+                   peer: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   b: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   a: %{module: Muro.BeamMonitorsTest.Reg1PostResumeTerm, init: {:peer, :b}},
+                   w: %{module: Muro.BeamMonitorsTest.Reg1Watcher, init: :a}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :go, expect_exit: :boom}]
+                 ],
+                 ensures: fn st -> st.w.downs == [{:a, :boom}] end
+               }
+               """,
+               "reg1_post_resume_term_ok.exs"
+             )
+
+    assert {:violation, v_term} =
+             check_src(
+               [peer_beam, term_beam],
+               """
+               %{
+                 servers: [
+                   peer: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   b: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   a: %{module: Muro.BeamMonitorsTest.Reg1PostResumeTerm, init: {:peer, :b}}
+                 ],
+                 clients: [
+                   c1: [{:call, :a, :go, expect: :reply_ok}]
+                 ]
+               }
+               """,
+               "reg1_post_resume_term_viol.exs"
+             )
+
+    assert v_term.reason == "server a exited (:boom) without a reply"
+
+    # C. Server failing a GenServer.call whose terminate/2 dies via link cascade resolves
+    #    its outer caller cleanly without CaseClauseError or duplicate :server_exit steps.
+    assert {:ok, _} =
+             check_src(
+               [peer_beam, watch_beam, inner_beam, outer_beam],
+               """
+               %{
+                 servers: [
+                   peer: %{module: Muro.BeamMonitorsTest.Reg1Peer, init: :ok},
+                   inner: %{module: Muro.BeamMonitorsTest.Reg1InnerStop, init: :ok},
+                   outer: %{module: Muro.BeamMonitorsTest.Reg1OuterCallFailTermKill, init: {:peer, :inner}, may_crash: true},
+                   w: %{module: Muro.BeamMonitorsTest.Reg1Watcher, init: :outer}
+                 ],
+                 clients: [
+                   c1: [{:call, :outer, :go, expect_exit: :boom}]
+                 ],
+                 ensures: fn st -> st.w.downs == [{:outer, :boom}] end
+               }
+               """,
+               "reg1_call_fail_term_kill_ok.exs"
+             )
+
+    # Live OTP 29 check: post-resume terminate/2 killed by linked peer exit signal
+    # never delivers :reply_ok; caller exits with {:boom, {GenServer, :call, ...}}.
+    live_mods =
+      compile_ex(
+        tmp,
+        "reg1_live_otp.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg1LivePostResumeTerm do
+          use GenServer
+
+          def init({peer, b}) do
+            Process.link(peer)
+            {:ok, %{peer: peer, b: b}}
+          end
+
+          def handle_call(:go, _from, %{b: b} = s) do
+            :pong = GenServer.call(b, :ping)
+            {:stop, :normal, :reply_ok, s}
+          end
+
+          def terminate(_reason, %{peer: peer}) do
+            Process.exit(peer, :boom)
+            receive do :never -> :ok after 500 -> :ok end
+          end
+        end
+        """
+      )
+
+    _ = live_mods
+    {:ok, peer_pid} = GenServer.start(Muro.BeamMonitorsTest.Reg1Peer, :ok)
+    {:ok, b_pid} = GenServer.start(Muro.BeamMonitorsTest.Reg1Peer, :ok)
+
+    {:ok, a_pid} =
+      GenServer.start(Muro.BeamMonitorsTest.Reg1LivePostResumeTerm, {peer_pid, b_pid})
+
+    on_exit(fn ->
+      for p <- [a_pid, b_pid, peer_pid], Process.alive?(p), do: GenServer.stop(p)
+    end)
+
+    mref = Process.monitor(a_pid)
+
+    call_res =
+      try do
+        {:reply, GenServer.call(a_pid, :go)}
+      catch
+        :exit, reason -> {:exit, reason}
+      end
+
+    assert {:exit, {:boom, {GenServer, :call, _}}} = call_res
+    assert_receive {:DOWN, ^mref, :process, ^a_pid, :boom}, 500
+  end
+
+  test "regression #2: may_crash preserves cast, send, and send_after before runtime errors across lower_fx, CPS, and terminate/2",
+       %{tmp: tmp} do
+    mods =
+      compile_ex(
+        tmp,
+        "reg2_fx_crash.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg2Audit do
+          use GenServer
+          def init(_), do: {:ok, []}
+          def handle_call(:events, _from, s), do: {:reply, s, s}
+          def handle_cast(ev, s), do: {:noreply, [ev | s]}
+          def handle_info(ev, s), do: {:noreply, [ev | s]}
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg2FxWorker do
+          use GenServer
+          def init(audit), do: {:ok, audit}
+
+          def handle_cast({:crash_fx, d}, audit) do
+            GenServer.cast(audit, :before_cast)
+            send(audit, :before_send)
+            Process.send_after(audit, :before_timer, 10)
+            _ = div(1, d)
+            GenServer.cast(audit, :after_unreachable)
+            {:noreply, audit}
+          end
+
+          def handle_call({:stop_crash_term, d}, _from, audit) do
+            {:stop, :normal, :ok, {audit, d}}
+          end
+
+          def terminate(_reason, {audit, d}) do
+            GenServer.cast(audit, :term_before)
+            _ = div(1, d)
+            GenServer.cast(audit, :term_unreachable)
+            :ok
+          end
+
+          def terminate(_reason, _audit), do: :ok
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg2CpsWorker do
+          use GenServer
+          def init(audit), do: {:ok, audit}
+
+          def handle_cast({:crash_after_op, d}, audit) do
+            _ref = Process.monitor(audit)
+            GenServer.cast(audit, :cps_cast)
+            send(audit, :cps_send)
+            _ = div(1, d)
+            GenServer.cast(audit, :cps_unreachable)
+            {:noreply, audit}
+          end
+
+          def handle_cast({:crash_case_clause, x}, audit) do
+            GenServer.cast(audit, :before_case)
+
+            case x do
+              :y ->
+                _ = Process.monitor(audit)
+                :ok
+            end
+
+            {:noreply, audit}
+          end
+
+          def handle_cast({:crash_bif_arg, tup, idx}, audit) do
+            _ref = Process.monitor(audit)
+            GenServer.cast(audit, :before_bif)
+            _ = elem(tup, idx)
+            {:noreply, audit}
+          end
+
+          def handle_cast({:crash_fx_helper, d}, audit) do
+            _ref = Process.monitor(audit)
+            GenServer.cast(audit, :before_helper)
+            _ = fx_crash_helper(audit, d)
+            GenServer.cast(audit, :after_helper_unreachable)
+            {:noreply, audit}
+          end
+
+          defp fx_crash_helper(audit, d) do
+            GenServer.cast(audit, :inside_helper)
+            div(1, d)
+          end
+        end
+        """
+      )
+
+    # Erlang fixture exercising case-based badmatch in CPS mode after a cast.
+    {erl_mod, erl_beam} =
+      compile_erl(
+        tmp,
+        "reg2_erl_cps_badmatch",
+        ~S"""
+        -module(reg2_erl_cps_badmatch).
+        -behaviour(gen_server).
+        -export([init/1, handle_call/3, handle_cast/2]).
+        init(Audit) -> {ok, Audit}.
+        handle_call(get, _From, S) -> {reply, S, S}.
+        handle_cast({go, Val}, Audit) ->
+            _Ref = erlang:monitor(process, Audit),
+            gen_server:cast(Audit, erl_before_badmatch),
+            {ok, _} = Val,
+            gen_server:cast(Audit, erl_unreachable),
+            {noreply, Audit}.
+        """
+      )
+
+    audit_beam = mods[Muro.BeamMonitorsTest.Reg2Audit]
+    fx_beam = mods[Muro.BeamMonitorsTest.Reg2FxWorker]
+    cps_beam = mods[Muro.BeamMonitorsTest.Reg2CpsWorker]
+
+    # A. lower_fx path: ensures st.audit == [] MUST be rejected (violation), and all 3 effects arrive.
+    assert {:violation, v_fx} =
+             check_src(
+               [audit_beam, fx_beam],
+               """
+               %{
+                 servers: [
+                   audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                   w: %{module: Muro.BeamMonitorsTest.Reg2FxWorker, init: :audit, may_crash: true}
+                 ],
+                 clients: [c1: [{:cast, :w, {:crash_fx, 0}}]],
+                 ensures: fn st -> st.audit == [] end
+               }
+               """,
+               "reg2_fx_empty_rejected.exs"
+             )
+
+    assert v_fx.reason == "ensures failed: st.audit == []"
+
+    assert {:ok, _} =
+             check_src(
+               [audit_beam, fx_beam],
+               """
+               %{
+                 servers: [
+                   audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                   w: %{module: Muro.BeamMonitorsTest.Reg2FxWorker, init: :audit, may_crash: true}
+                 ],
+                 clients: [c1: [{:cast, :w, {:crash_fx, 0}}]],
+                 ensures: fn st ->
+                   length(st.audit) == 3 and
+                     (hd(st.audit) == :before_timer or hd(st.audit) == :before_send)
+                 end
+               }
+               """,
+               "reg2_fx_preserved.exs"
+             )
+
+    # B. terminate/2 path: cast before div(1, 0) in terminate/2 is preserved.
+    assert {:violation, _} =
+             check_src(
+               [audit_beam, fx_beam],
+               """
+               %{
+                 servers: [
+                   audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                   w: %{module: Muro.BeamMonitorsTest.Reg2FxWorker, init: :audit, may_crash: true}
+                 ],
+                 clients: [c1: [{:call, :w, {:stop_crash_term, 0}, expect: :ok}]],
+                 ensures: fn st -> st.audit == [] end
+               }
+               """,
+               "reg2_term_empty_rejected.exs"
+             )
+
+    assert {:ok, _} =
+             check_src(
+               [audit_beam, fx_beam],
+               """
+               %{
+                 servers: [
+                   audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                   w: %{module: Muro.BeamMonitorsTest.Reg2FxWorker, init: :audit, may_crash: true}
+                 ],
+                 clients: [c1: [{:call, :w, {:stop_crash_term, 0}, expect: :ok}]],
+                 ensures: fn st -> st.audit == [:term_before] end
+               }
+               """,
+               "reg2_term_preserved.exs"
+             )
+
+    # C. CPS path: cast/send before div(1, 0), before case_clause, before BIF badarg,
+    #    before effectful helper crash (cps_unpair), and before Erlang badmatch.
+    for {label, msg, expected_audit} <- [
+          {:crash_after_op, {:crash_after_op, 0}, [:cps_send, :cps_cast]},
+          {:crash_case_clause, {:crash_case_clause, :x}, [:before_case]},
+          {:crash_bif_arg, {:crash_bif_arg, {:only_one}, 5}, [:before_bif]},
+          {:crash_fx_helper, {:crash_fx_helper, 0}, [:inside_helper, :before_helper]}
+        ] do
+      assert {:ok, _} =
+               check_src(
+                 [audit_beam, cps_beam],
+                 """
+                 %{
+                   servers: [
+                     audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                     w: %{module: Muro.BeamMonitorsTest.Reg2CpsWorker, init: :audit, may_crash: true}
+                   ],
+                   clients: [c1: [{:cast, :w, #{inspect(msg)}}]],
+                   ensures: fn st -> st.audit == #{inspect(expected_audit)} end
+                 }
+                 """,
+                 "reg2_cps_#{label}.exs"
+               )
+    end
+
+    assert {:ok, _} =
+             check_src(
+               [audit_beam, erl_beam],
+               """
+               %{
+                 servers: [
+                   audit: %{module: Muro.BeamMonitorsTest.Reg2Audit, init: :ok},
+                   w: %{module: :#{erl_mod}, init: :audit, may_crash: true}
+                 ],
+                 clients: [c1: [{:cast, :w, {:go, :not_a_tuple}}]],
+                 ensures: fn st -> st.audit == [:erl_before_badmatch] end
+               }
+               """,
+               "reg2_erl_cps_badmatch.exs"
+             )
+
+    # D. Verify --print-muro round-trips cleanly with the new runtime.muro helpers.
+    {:ok, lowered_cps} = Beam.lower_file(cps_beam)
+    muro_src = Lower.format_muro(lowered_cps)
+    assert {:ok, parsed_book} = Parser.parse(muro_src)
+    assert :ok = Check.check_sig(parsed_book, fuel: 50_000)
+
+    # E. Live OTP 29 agreement check for lower_fx, CPS, and terminate/2.
+    {:ok, aud} = GenServer.start(Muro.BeamMonitorsTest.Reg2Audit, :ok)
+    {:ok, fx_w} = GenServer.start(Muro.BeamMonitorsTest.Reg2FxWorker, aud)
+    {:ok, fx_term_w} = GenServer.start(Muro.BeamMonitorsTest.Reg2FxWorker, aud)
+    {:ok, cps_w} = GenServer.start(Muro.BeamMonitorsTest.Reg2CpsWorker, aud)
+
+    on_exit(fn ->
+      for p <- [cps_w, fx_term_w, fx_w, aud], Process.alive?(p), do: GenServer.stop(p)
+    end)
+
+    capture_log(fn ->
+      m1 = Process.monitor(fx_w)
+      GenServer.cast(fx_w, {:crash_fx, 0})
+      assert_receive {:DOWN, ^m1, :process, ^fx_w, {:badarith, _}}, 500
+
+      m2 = Process.monitor(fx_term_w)
+      assert :ok == GenServer.call(fx_term_w, {:stop_crash_term, 0})
+      assert_receive {:DOWN, ^m2, :process, ^fx_term_w, {:badarith, _}}, 500
+
+      m3 = Process.monitor(cps_w)
+      GenServer.cast(cps_w, {:crash_after_op, 0})
+      assert_receive {:DOWN, ^m3, :process, ^cps_w, {:badarith, _}}, 500
+    end)
+
+    Process.sleep(40)
+    events = GenServer.call(aud, :events)
+    assert :before_cast in events
+    assert :before_send in events
+    assert :before_timer in events
+    assert :term_before in events
+    assert :cps_cast in events
+    assert :cps_send in events
+    refute :after_unreachable in events
+    refute :term_unreachable in events
+    refute :cps_unreachable in events
+  end
+
+  test "regression #3: finish_stop skips reply when terminate/2 is killed by exit signal and delivers reply on caught exit/1",
+       %{tmp: tmp} do
+    mods =
+      compile_ex(
+        tmp,
+        "reg3_term_kill.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg3Target do
+          use GenServer
+
+          def init(mode), do: {:ok, mode}
+
+          def handle_call(:stop_reply, _from, mode) do
+            {:stop, :normal, :reply_ok, mode}
+          end
+
+          def terminate(_reason, :exit2_kill), do: Process.exit(self(), :kill)
+          def terminate(_reason, :exit2_boom), do: Process.exit(self(), :boom)
+          def terminate(_reason, :exit2_normal), do: Process.exit(self(), :normal)
+
+          def terminate(_reason, :exit2_boom_trapped) do
+            Process.flag(:trap_exit, true)
+            Process.exit(self(), :boom)
+            :ok
+          end
+
+          def terminate(_reason, :exit1_boom), do: exit(:boom)
+          def terminate(_reason, _), do: :ok
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg3Watcher do
+          use GenServer
+
+          def init(target) do
+            Process.monitor(target)
+            {:ok, %{downs: []}}
+          end
+
+          def handle_call(:downs, _from, %{downs: ds} = s), do: {:reply, ds, s}
+
+          def handle_info({:DOWN, _ref, :process, {name, _node}, reason}, %{downs: ds} = s) do
+            {:noreply, %{s | downs: [{name, reason} | ds]}}
+          end
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg3LinkedPeer do
+          use GenServer
+
+          def init(target) do
+            Process.link(Process.whereis(target))
+            {:ok, :alive}
+          end
+
+          def handle_call(:alive, _from, s), do: {:reply, :yes, s}
+        end
+        """
+      )
+
+    target_beam = mods[Muro.BeamMonitorsTest.Reg3Target]
+    watch_beam = mods[Muro.BeamMonitorsTest.Reg3Watcher]
+    peer_beam = mods[Muro.BeamMonitorsTest.Reg3LinkedPeer]
+
+    # A. Uncatchable exit/2 to self in terminate/2 skips :reply_ok delivery.
+    for {mode, expected_reason} <- [
+          {:exit2_kill, :killed},
+          {:exit2_boom, :boom},
+          {:exit2_normal, :normal}
+        ] do
+      assert {:violation, v_rep} =
+               check_src(
+                 [target_beam],
+                 """
+                 %{
+                   init: #{inspect(mode)},
+                   clients: [c1: [{:call, :stop_reply, expect: :reply_ok}]]
+                 }
+                 """,
+                 "reg3_#{mode}_no_reply.exs"
+               )
+
+      assert v_rep.reason ==
+               "server Muro.BeamMonitorsTest.Reg3Target exited (#{inspect(expected_reason)}) without a reply"
+
+      assert {:ok, _} =
+               check_src(
+                 [target_beam, watch_beam],
+                 """
+                 %{
+                   servers: [
+                     t: %{module: Muro.BeamMonitorsTest.Reg3Target, init: #{inspect(mode)}},
+                     w: %{module: Muro.BeamMonitorsTest.Reg3Watcher, init: :t}
+                   ],
+                   clients: [c1: [{:call, :t, :stop_reply, expect_exit: #{inspect(expected_reason)}}]],
+                   ensures: fn st -> st.w.downs == [{:t, #{inspect(expected_reason)}}] end
+                 }
+                 """,
+                 "reg3_#{mode}_expect_exit.exs"
+               )
+    end
+
+    # When terminate/2 calls untrapped exit(self(), :normal), t's own untrapped link survives
+    # while a client caller gets no reply and a may_crash server caller exits with
+    # {:normal, {GenServer, :call, [:t, :stop_reply]}} (killing the caller's linked peer).
+    assert {:ok, _} =
+             check_src(
+               [target_beam, peer_beam],
+               """
+               %{
+                 servers: [
+                   t: %{module: Muro.BeamMonitorsTest.Reg3Target, init: :exit2_normal},
+                   p: %{module: Muro.BeamMonitorsTest.Reg3LinkedPeer, init: :t}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :t, :stop_reply, expect_exit: :normal},
+                     {:call, :p, :alive, expect: :yes}
+                   ]
+                 ]
+               }
+               """,
+               "reg3_exit2_normal_link_survives.exs"
+             )
+
+    mods_caller =
+      compile_ex(
+        tmp,
+        "reg3_srv_caller.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg3SrvCaller do
+          use GenServer
+
+          def init(target), do: {:ok, target}
+
+          def handle_call(:go, _from, target) do
+            {:reply, GenServer.call(target, :stop_reply), target}
+          end
+        end
+        """
+      )
+
+    srv_caller_beam = mods_caller[Muro.BeamMonitorsTest.Reg3SrvCaller]
+
+    assert {:violation, v_caller_peer} =
+             check_src(
+               [target_beam, peer_beam, srv_caller_beam],
+               """
+               %{
+                 servers: [
+                   t: %{module: Muro.BeamMonitorsTest.Reg3Target, init: :exit2_normal},
+                   t_peer: %{module: Muro.BeamMonitorsTest.Reg3LinkedPeer, init: :t},
+                   c_srv: %{module: Muro.BeamMonitorsTest.Reg3SrvCaller, init: :t, may_crash: true},
+                   c_peer: %{module: Muro.BeamMonitorsTest.Reg3LinkedPeer, init: :c_srv}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :c_srv, :go, expect_exit: {:normal, {GenServer, :call, [:t, :stop_reply]}}},
+                     {:call, :t_peer, :alive, expect: :yes},
+                     {:call, :c_peer, :alive, expect: :yes}
+                   ]
+                 ]
+               }
+               """,
+               "reg3_exit2_normal_srv_caller_kills_peer.exs"
+             )
+
+    assert v_caller_peer.reason == "server c_peer is down"
+
+    # B. Caught 1-arity exit/1 and trapped exit/2 to self still deliver :reply_ok.
+    for {mode, expected_down} <- [{:exit1_boom, :boom}, {:exit2_boom_trapped, :normal}] do
+      assert {:ok, _} =
+               check_src(
+                 [target_beam, watch_beam],
+                 """
+                 %{
+                   servers: [
+                     t: %{module: Muro.BeamMonitorsTest.Reg3Target, init: #{inspect(mode)}},
+                     w: %{module: Muro.BeamMonitorsTest.Reg3Watcher, init: :t}
+                   ],
+                   clients: [c1: [{:call, :t, :stop_reply, expect: :reply_ok}]],
+                   ensures: fn st -> st.w.downs == [{:t, #{inspect(expected_down)}}] end
+                 }
+                 """,
+                 "reg3_#{mode}_delivers_reply.exs"
+               )
+    end
+
+    # C. Live OTP 29 agreement check across all five terminate/2 exit modes.
+    capture_log(fn ->
+      for {mode, expected_outcome, expected_down} <- [
+            {:exit2_kill, {:exit, :killed}, :killed},
+            {:exit2_boom, {:exit, :boom}, :boom},
+            {:exit2_normal, {:exit, :normal}, :normal},
+            {:exit1_boom, {:reply, :reply_ok}, :boom},
+            {:exit2_boom_trapped, {:reply, :reply_ok}, :normal}
+          ] do
+        {:ok, pid} = GenServer.start(Muro.BeamMonitorsTest.Reg3Target, mode)
+        mref = Process.monitor(pid)
+
+        outcome =
+          try do
+            {:reply, GenServer.call(pid, :stop_reply)}
+          catch
+            :exit, {r, {GenServer, :call, _}} -> {:exit, r}
+          end
+
+        assert outcome == expected_outcome
+        assert_receive {:DOWN, ^mref, :process, ^pid, ^expected_down}, 500
+      end
+    end)
+  end
+
+  test "regression #4: failed GenServer.call on :normal stop exits caller with non-normal reason and kills linked peers",
+       %{tmp: tmp} do
+    mods =
+      compile_ex(
+        tmp,
+        "reg4_normal_call_fail.ex",
+        ~S"""
+        defmodule Muro.BeamMonitorsTest.Reg4Target do
+          use GenServer
+          def init(s), do: {:ok, s}
+          def handle_call(:stop_noreply, _from, s), do: {:stop, :normal, s}
+          def handle_call(:ping, _from, s), do: {:reply, :pong, s}
+          def handle_cast(:stop_normal, s), do: {:stop, :normal, s}
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg4Peer do
+          use GenServer
+
+          def init(nil), do: {:ok, :alive}
+
+          def init(link_to) do
+            Process.link(Process.whereis(link_to))
+            {:ok, :alive}
+          end
+
+          def handle_call(:alive, _from, s), do: {:reply, :yes, s}
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg4Caller do
+          use GenServer
+
+          def init({target, peer, audit, override_normal?}) do
+            Process.link(Process.whereis(peer))
+            {:ok, %{target: target, audit: audit, override_normal?: override_normal?}}
+          end
+
+          def handle_call(:go_call, _from, %{target: target} = s) do
+            res = GenServer.call(target, :stop_noreply)
+            {:reply, res, s}
+          end
+
+          def handle_cast(:go, %{target: target} = s) do
+            _ = GenServer.call(target, :stop_noreply)
+            {:noreply, s}
+          end
+
+          def handle_cast(:go_ping, %{target: target} = s) do
+            _ = GenServer.call(target, :ping)
+            {:noreply, s}
+          end
+
+          def terminate(reason, %{audit: audit, override_normal?: override?}) do
+            if audit != nil do
+              GenServer.cast(audit, {:caller_term, reason})
+            end
+
+            if override? do
+              exit(:normal)
+            else
+              :ok
+            end
+          end
+        end
+
+        defmodule Muro.BeamMonitorsTest.Reg4Observer do
+          use GenServer
+
+          def init({target, link_trap?}) do
+            if link_trap? do
+              Process.flag(:trap_exit, true)
+              Process.link(Process.whereis(target))
+            else
+              Process.monitor(target)
+            end
+
+            {:ok, []}
+          end
+
+          def handle_cast(ev, s), do: {:noreply, [ev | s]}
+
+          def handle_info({:DOWN, _ref, :process, {name, _node}, reason}, s) do
+            {:noreply, [{:down, name, reason} | s]}
+          end
+
+          def handle_info({:EXIT, _pid, reason}, s) do
+            {:noreply, [{:exit, reason} | s]}
+          end
+        end
+        """
+      )
+
+    target_beam = mods[Muro.BeamMonitorsTest.Reg4Target]
+    peer_beam = mods[Muro.BeamMonitorsTest.Reg4Peer]
+    caller_beam = mods[Muro.BeamMonitorsTest.Reg4Caller]
+    obs_beam = mods[Muro.BeamMonitorsTest.Reg4Observer]
+
+    # A. Caller's untrapped linked peer (and transitive peer2) MUST die when target stops :normal
+    #    without replying, while target's own untrapped link survives.
+    assert {:violation, v_peer_dead} =
+             check_src(
+               [target_beam, peer_beam, caller_beam],
+               """
+               %{
+                 servers: [
+                   target: %{module: Muro.BeamMonitorsTest.Reg4Target, init: :ok},
+                   peer1: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: nil},
+                   caller: %{module: Muro.BeamMonitorsTest.Reg4Caller, init: {:target, :peer1, nil, false}, may_crash: true}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :caller, :go_call, expect_exit: {:normal, {GenServer, :call, [:target, :stop_noreply]}}},
+                     {:call, :peer1, :alive, expect: :yes}
+                   ]
+                 ]
+               }
+               """,
+               "reg4_peer_dies_viol.exs"
+             )
+
+    assert v_peer_dead.reason == "server peer1 is down"
+
+    # Full chain: caller -> peer1 -> peer2 all die with {:normal, {GenServer, :call, [:target, :stop_noreply]}},
+    # target_peer linked to target survives, monitor/trapper/terminate observe the wrapped reason.
+    assert {:ok, _} =
+             check_src(
+               [target_beam, peer_beam, caller_beam, obs_beam],
+               """
+               %{
+                 servers: [
+                   target: %{module: Muro.BeamMonitorsTest.Reg4Target, init: :ok},
+                   target_peer: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: :target},
+                   peer1: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: nil},
+                   peer2: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: :peer1},
+                   watcher: %{module: Muro.BeamMonitorsTest.Reg4Observer, init: {:target, false}},
+                   caller: %{module: Muro.BeamMonitorsTest.Reg4Caller, init: {:target, :peer1, :watcher, false}, may_crash: true},
+                   mon_caller: %{module: Muro.BeamMonitorsTest.Reg4Observer, init: {:caller, false}},
+                   mon_p2: %{module: Muro.BeamMonitorsTest.Reg4Observer, init: {:peer2, false}},
+                   trapper: %{module: Muro.BeamMonitorsTest.Reg4Observer, init: {:caller, true}}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :caller, :go_call, expect_exit: {:normal, {GenServer, :call, [:target, :stop_noreply]}}},
+                     {:call, :target_peer, :alive, expect: :yes}
+                   ]
+                 ],
+                 ensures: fn st ->
+                   st.mon_caller ==
+                     [{:down, :caller, {:normal, {GenServer, :call, [:target, :stop_noreply]}}}] and
+                     st.mon_p2 ==
+                       [{:down, :peer2, {:normal, {GenServer, :call, [:target, :stop_noreply]}}}] and
+                     st.trapper ==
+                       [{:exit, {:normal, {GenServer, :call, [:target, :stop_noreply]}}}] and
+                     st.watcher == [
+                       {:caller_term, {:normal, {GenServer, :call, [:target, :stop_noreply]}}},
+                       {:down, :target, :normal}
+                     ]
+                 end
+               }
+               """,
+               "reg4_full_chain_ok.exs"
+             )
+
+    # B. Also verify the queued-call path: target stops :normal from handle_cast while
+    #    caller's :ping call is queued in target's mailbox.
+    assert {:ok, _} =
+             check_src(
+               [target_beam, peer_beam, caller_beam, obs_beam],
+               """
+               %{
+                 servers: [
+                   target: %{module: Muro.BeamMonitorsTest.Reg4Target, init: :ok},
+                   peer1: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: nil},
+                   caller: %{module: Muro.BeamMonitorsTest.Reg4Caller, init: {:target, :peer1, nil, false}, may_crash: true},
+                   mon_p1: %{module: Muro.BeamMonitorsTest.Reg4Observer, init: {:peer1, false}}
+                 ],
+                 clients: [
+                   c1: [{:cast, :caller, :go_ping}],
+                   c2: [{:cast, :target, :stop_normal}]
+                 ],
+                 ensures: fn st ->
+                   st.mon_p1 == [] or
+                     st.mon_p1 == [{:down, :peer1, {:normal, {GenServer, :call, [:target, :ping]}}}] or
+                     st.mon_p1 == [{:down, :peer1, :noproc}]
+                 end
+               }
+               """,
+               "reg4_queued_call_normal_stop.exs"
+             )
+
+    # C. If caller's terminate/2 explicitly overrides with exit(:normal), peer1 survives.
+    assert {:ok, _} =
+             check_src(
+               [target_beam, peer_beam, caller_beam],
+               """
+               %{
+                 servers: [
+                   target: %{module: Muro.BeamMonitorsTest.Reg4Target, init: :ok},
+                   peer1: %{module: Muro.BeamMonitorsTest.Reg4Peer, init: nil},
+                   caller: %{module: Muro.BeamMonitorsTest.Reg4Caller, init: {:target, :peer1, nil, true}, may_crash: true}
+                 ],
+                 clients: [
+                   c1: [
+                     {:call, :caller, :go_call, expect_exit: :normal},
+                     {:call, :peer1, :alive, expect: :yes}
+                   ]
+                 ]
+               }
+               """,
+               "reg4_terminate_override_normal.exs"
+             )
+
+    # D. Live OTP 29 agreement check: caller linked to peer1 -> peer2 dies with
+    #    {:normal, {GenServer, :call, ...}}, killing peer1 and peer2, while target_peer survives.
+    {:ok, target} = GenServer.start(Muro.BeamMonitorsTest.Reg4Target, :ok)
+
+    target_peer =
+      spawn(fn ->
+        Process.link(target)
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    peer1 =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    peer2 =
+      spawn(fn ->
+        Process.link(peer1)
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    Process.register(peer1, :muro_reg4_live_peer1)
+
+    {:ok, caller} =
+      GenServer.start(
+        Muro.BeamMonitorsTest.Reg4Caller,
+        {target, :muro_reg4_live_peer1, nil, false}
+      )
+
+    on_exit(fn ->
+      for p <- [caller, peer2, peer1, target_peer, target] do
+        if Process.alive?(p), do: Process.exit(p, :kill)
+      end
+    end)
+
+    m_caller = Process.monitor(caller)
+    m_p1 = Process.monitor(peer1)
+    m_p2 = Process.monitor(peer2)
+    m_tp = Process.monitor(target_peer)
+
+    capture_log(fn ->
+      GenServer.cast(caller, :go)
+
+      assert_receive {:DOWN, ^m_caller, :process, ^caller, {:normal, {GenServer, :call, _}}}, 500
+      assert_receive {:DOWN, ^m_p1, :process, ^peer1, {:normal, {GenServer, :call, _}}}, 500
+      assert_receive {:DOWN, ^m_p2, :process, ^peer2, {:normal, {GenServer, :call, _}}}, 500
+      refute_receive {:DOWN, ^m_tp, :process, ^target_peer, _}, 50
+      assert Process.alive?(target_peer)
+    end)
+  end
+
+  test "regression #5: Spec predicate ordering (<, <=, >, >=, min, max) matches Erlang/OTP term order on PIDs and references",
+       %{tmp: tmp} do
+    # A. Direct Spec.eval_predicate checks on all pairwise Erlang term ranks,
+    #    nested structures, min/max, and fn-clause guards, compared against live OTP 29.
+    {:ok, spec} =
+      Spec.parse_string(
+        """
+        %{
+          init: :ok,
+          clients: [c1: [{:call, :get}]],
+          invariant: fn st ->
+            st.i < st.a and
+              st.a < st.r1 and
+              st.r1 < st.r2 and
+              st.r2 < st.p1 and
+              st.p1 < st.p2 and
+              st.p2 < st.t0 and
+              st.t0 < st.t1 and
+              st.t1 < st.m and
+              st.m < st.nil_list and
+              st.nil_list < st.cons_list and
+              st.r1 <= st.p1 and
+              st.p1 >= st.r1 and
+              st.p1 > st.r1 and
+              st.t1 > st.p2 and
+              min(st.r1, st.p1) == st.r1 and
+              max(st.r1, st.p1) == st.p1 and
+              min(st.p1, st.t1) == st.p1 and
+              max(st.p1, st.t1) == st.t1 and
+              min(st.a, st.r1) == st.a and
+              max(st.a, st.r1) == st.r1 and
+              {st.r1} < {st.p1} and
+              [st.r1] < [st.p1] and
+              %{k: st.r1} < %{k: st.p1}
+          end,
+          ensures: fn
+            %{r1: r, p1: p, t1: t} when r < p and p < t -> true
+            _ -> false
+          end
+        }
+        """,
+        "reg5_spec_order.exs"
+      )
+
+    state = %{
+      i: 0,
+      a: :z,
+      r1: {:muro_ref, 1},
+      r2: {:muro_ref, 2},
+      p1: {:muro_pid, {:client, :c1}},
+      p2: {:muro_pid, :srv},
+      t0: {},
+      t1: {1},
+      m: %{},
+      nil_list: [],
+      cons_list: [1]
+    }
+
+    assert {:ok, true} == Spec.eval_predicate(spec.invariant, state)
+    assert {:ok, true} == Spec.eval_predicate(spec.ensures, state)
+
+    # Compare every pairwise comparison against live OTP 29 term order.
+    live_terms = [0, :z, make_ref(), self(), {}, {1}, %{}, [], [1]]
+
+    muro_terms = [
+      0,
+      :z,
+      {:muro_ref, 1},
+      {:muro_pid, :a},
+      {},
+      {1},
+      %{},
+      [],
+      [1]
+    ]
+
+    {:ok, cmp_spec} =
+      Spec.parse_string(
+        """
+        %{
+          init: :ok,
+          clients: [c1: [{:call, :get}]],
+          invariant: fn st ->
+            (st.x < st.y) == st.lt and
+              (st.x <= st.y) == st.le and
+              (st.x > st.y) == st.gt and
+              (st.x >= st.y) == st.ge and
+              (min(st.x, st.y) == st.x) == st.mn and
+              (max(st.x, st.y) == st.x) == st.mx
+          end
+        }
+        """,
+        "reg5_pairwise.exs"
+      )
+
+    for {lx, mx} <- Enum.zip(live_terms, muro_terms),
+        {ly, my} <- Enum.zip(live_terms, muro_terms) do
+      st = %{
+        x: mx,
+        y: my,
+        lt: lx < ly,
+        le: lx <= ly,
+        gt: lx > ly,
+        ge: lx >= ly,
+        mn: min(lx, ly) == lx,
+        mx: max(lx, ly) == lx
+      }
+
+      assert {:ok, true} == Spec.eval_predicate(cmp_spec.invariant, st)
+    end
+
+    # B. End-to-end check_spec with invariant and ensures comparing ref, pid, and {1}.
+    {_mod, beam} =
+      compile_erl(
+        tmp,
+        "reg5_order_srv",
+        ~S"""
+        -module(reg5_order_srv).
+        -behaviour(gen_server).
+        -export([init/1, handle_call/3, handle_info/2]).
+        init(_) -> {ok, #{ref => none, pid => none}}.
+        handle_call(watch, {Pid, _Tag}, _S) ->
+            Ref = erlang:monitor(process, Pid),
+            {reply, ok, #{ref => Ref, pid => Pid}}.
+        handle_info({'DOWN', _Ref, process, _Pid, _Reason}, S) -> {noreply, S}.
+        """
+      )
+
+    assert {:ok, _} =
+             check_src(
+               [beam],
+               """
+               %{
+                 init: :ok,
+                 clients: [c1: [{:call, :watch, expect: :ok}]],
+                 invariant: fn s ->
+                   s.ref == :none or
+                     (s.ref < s.pid and s.pid < {1} and
+                        min(s.ref, s.pid) == s.ref and max(s.pid, {1}) == {1})
+                 end,
+                 ensures: fn s ->
+                   s.ref < s.pid and s.pid < {1} and
+                     min(s.pid, {1}) == s.pid and max(s.ref, s.pid) == s.pid
+                 end
+               }
+               """,
+               "reg5_e2e_order.exs"
+             )
   end
 end

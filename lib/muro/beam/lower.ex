@@ -570,9 +570,12 @@ defmodule Muro.Beam.Lower do
 
   defp erlang_term_le?(a, b), do: beam_term_cmp(a, b) <= 0
 
-  # Matches `b_cmp` in `runtime.muro`:
-  #   int < atom < reference < pid < tuple < map < nil < list
-  defp beam_term_cmp(a, b) do
+  @doc """
+  Compare two BEAM/Elixir terms in Erlang term order (`b_cmp` in `runtime.muro`):
+  `int < atom < reference < pid < tuple < map < nil < list < binary`.
+  Returns `-1`, `0`, or `1`.
+  """
+  def beam_term_cmp(a, b) do
     ra = term_rank(a)
     rb = term_rank(b)
 
@@ -591,6 +594,7 @@ defmodule Muro.Beam.Lower do
   defp term_rank(x) when is_map(x), do: 5
   defp term_rank([]), do: 6
   defp term_rank([_ | _]), do: 7
+  defp term_rank(x) when is_binary(x), do: 8
 
   defp cmp_same_rank(0, a, b), do: cmp_ord(a, b)
   defp cmp_same_rank(1, a, b), do: cmp_ord(Atom.to_string(a), Atom.to_string(b))
@@ -628,6 +632,8 @@ defmodule Muro.Beam.Lower do
       ord -> ord
     end
   end
+
+  defp cmp_same_rank(8, a, b), do: cmp_ord(a, b)
 
   defp cmp_list_elems([], []), do: 0
 
@@ -773,6 +779,10 @@ defmodule Muro.Beam.Lower do
   defp compile_clauses([], _arg_vars, _env, @bstep_ty, kind, default_err, ctr)
        when kind in [:callback, :callback_fx, :callback_step] do
     {step_term(0, err_term(default_err)), ctr}
+  end
+
+  defp compile_clauses([], _arg_vars, _env, @bstep_ty, :step, default_err, ctr) do
+    {step_fx_term(clause_idx(), err_term(default_err), append_fx_term(step_pending())), ctr}
   end
 
   defp compile_clauses([], _arg_vars, _env, @bstep_ty, _kind, default_err, ctr) do
@@ -1709,26 +1719,17 @@ defmodule Muro.Beam.Lower do
 
   defp wrap_step_fx(idx, body, env, ctr) do
     {pair, ctr} = lower_fx(body, env, ctr)
-    {pv, ctr} = fresh("pv", ctr)
     {vv, ctr} = fresh("vv", ctr)
     {fv, ctr} = fresh("fv", ctr)
 
     term =
-      bind_step(
+      unpair_step(
         idx,
+        {:def, "b_nil"},
         pair,
-        pv,
-        bind_step(
-          idx,
-          app1({:def, "b_fx_val"}, {:var, pv}),
-          vv,
-          bind_step(
-            idx,
-            app1({:def, "b_fx_effects"}, {:var, pv}),
-            fv,
-            step_fx_term(idx, {:var, vv}, {:var, fv})
-          )
-        )
+        vv,
+        fv,
+        step_fx_term(idx, {:var, vv}, {:var, fv})
       )
 
     {term, ctr}
@@ -2408,25 +2409,10 @@ defmodule Muro.Beam.Lower do
   defp cps_value(expr, env, pending, ctr, k) do
     idx = clause_idx()
     {pair, ctr} = lower_fx(expr, env, ctr)
-    {pv, ctr} = fresh("pv", ctr)
     {vv, ctr} = fresh("vv", ctr)
-    {fv, ctr} = fresh("fv", ctr)
-    {inner, ctr} = join_fx(vv, pending ++ [fv], ctr, k)
-
-    term =
-      bind_step(
-        idx,
-        pair,
-        pv,
-        bind_step(
-          idx,
-          app1({:def, "b_fx_val"}, {:var, pv}),
-          vv,
-          bind_step(idx, app1({:def, "b_fx_effects"}, {:var, pv}), fv, inner)
-        )
-      )
-
-    {term, ctr}
+    {cf, ctr} = fresh("cf", ctr)
+    {inner, ctr} = k.(vv, cf, ctr)
+    {unpair_step(idx, append_fx_term(pending), pair, vv, cf, inner), ctr}
   end
 
   defp cps_sync({:effect, loc, :call, args}, env, pending, ctr, k) do
@@ -2522,8 +2508,7 @@ defmodule Muro.Beam.Lower do
       wrapped =
         app2(
           {:def, "b_try_step"},
-          {:lam, :affine, @unit_ty, "_u",
-           step_fx_term(idx, err_term("badmatch"), {:def, "b_nil"})},
+          {:lam, :affine, @unit_ty, "_u", step_fx_term(idx, err_term("badmatch"), {:var, af})},
           {:lam, :reuse, fail_ty, fail_k, cont}
         )
 
@@ -2690,44 +2675,24 @@ defmodule Muro.Beam.Lower do
     {vv, ctr} = fresh("cv", ctr)
     {cf, ctr} = fresh("cf", ctr)
     {inner, ctr} = k.(vv, cf, ctr)
-    term = bind_step(idx, val_tm, vv, bind_step(idx, append_fx_term(fx_names), cf, inner))
-    {term, ctr}
-  end
-
-  defp cps_unpair(pair_tm, fx_names, ctr, k) do
-    idx = clause_idx()
-    {pv, ctr} = fresh("pv", ctr)
-    {vv, ctr} = fresh("vv", ctr)
-    {fv, ctr} = fresh("fv", ctr)
-    {cf, ctr} = fresh("cf", ctr)
-    {inner, ctr} = k.(vv, cf, ctr)
 
     term =
       bind_step(
         idx,
-        pair_tm,
-        pv,
-        bind_step(
-          idx,
-          app1({:def, "b_fx_val"}, {:var, pv}),
-          vv,
-          bind_step(
-            idx,
-            app1({:def, "b_fx_effects"}, {:var, pv}),
-            fv,
-            bind_step(idx, append_fx_term(fx_names ++ [fv]), cf, inner)
-          )
-        )
+        append_fx_term(fx_names),
+        cf,
+        bind_step_fx(idx, {:var, cf}, val_tm, vv, inner)
       )
 
     {term, ctr}
   end
 
-  defp join_fx(val_var, fx_names, ctr, k) do
+  defp cps_unpair(pair_tm, fx_names, ctr, k) do
     idx = clause_idx()
+    {vv, ctr} = fresh("vv", ctr)
     {cf, ctr} = fresh("cf", ctr)
-    {inner, ctr} = k.(val_var, cf, ctr)
-    {bind_step(idx, append_fx_term(fx_names), cf, inner), ctr}
+    {inner, ctr} = k.(vv, cf, ctr)
+    {unpair_step(idx, append_fx_term(fx_names), pair_tm, vv, cf, inner), ctr}
   end
 
   # `fx_names` are applied on this suspend and are not free in the continuation.
@@ -2950,6 +2915,24 @@ defmodule Muro.Beam.Lower do
 
   defp bind_step(idx, val, var, body) do
     app3({:def, "b_bind_step"}, {:nat, idx}, val, {:lam, :reuse, @bval_ty, var, body})
+  end
+
+  defp bind_step_fx(idx, fx_tm, val, var, body) do
+    appn({:def, "b_bind_step_fx"}, [
+      {:nat, idx},
+      fx_tm,
+      val,
+      {:lam, :reuse, @bval_ty, var, body}
+    ])
+  end
+
+  defp unpair_step(idx, pending_tm, pair_tm, val_var, fx_var, body) do
+    appn({:def, "b_unpair_step"}, [
+      {:nat, idx},
+      pending_tm,
+      pair_tm,
+      {:lam, :reuse, @bval_ty, val_var, {:lam, :reuse, @bval_ty, fx_var, body}}
+    ])
   end
 
   defp appn(f, args), do: Enum.reduce(args, f, fn arg, acc -> {:app, acc, arg} end)

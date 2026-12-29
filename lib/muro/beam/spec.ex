@@ -30,6 +30,8 @@ defmodule Muro.Beam.Spec do
       }
   """
 
+  alias Muro.Beam.Lower
+
   @i64_min -9_223_372_036_854_775_808
   @i64_max 9_223_372_036_854_775_807
 
@@ -1545,10 +1547,10 @@ defmodule Muro.Beam.Spec do
   defp eval_binop(:!=, a, b), do: {:ok, a != b}
   defp eval_binop(:===, a, b), do: {:ok, a === b}
   defp eval_binop(:!==, a, b), do: {:ok, a !== b}
-  defp eval_binop(:<, a, b), do: {:ok, a < b}
-  defp eval_binop(:<=, a, b), do: {:ok, a <= b}
-  defp eval_binop(:>, a, b), do: {:ok, a > b}
-  defp eval_binop(:>=, a, b), do: {:ok, a >= b}
+  defp eval_binop(:<, a, b), do: {:ok, Lower.beam_term_cmp(a, b) < 0}
+  defp eval_binop(:<=, a, b), do: {:ok, Lower.beam_term_cmp(a, b) <= 0}
+  defp eval_binop(:>, a, b), do: {:ok, Lower.beam_term_cmp(a, b) > 0}
+  defp eval_binop(:>=, a, b), do: {:ok, Lower.beam_term_cmp(a, b) >= 0}
   defp eval_binop(op, a, b), do: {:error, "bad arguments to #{op}: #{inspect(a)}, #{inspect(b)}"}
 
   defp eval_local_fun(:div, [a, b]) when is_integer(a) and is_integer(b) and b != 0,
@@ -1558,8 +1560,12 @@ defmodule Muro.Beam.Spec do
     do: {:ok, rem(a, b)}
 
   defp eval_local_fun(:abs, [a]) when is_integer(a), do: {:ok, abs(a)}
-  defp eval_local_fun(:min, [a, b]), do: {:ok, min(a, b)}
-  defp eval_local_fun(:max, [a, b]), do: {:ok, max(a, b)}
+
+  defp eval_local_fun(:min, [a, b]),
+    do: {:ok, if(Lower.beam_term_cmp(a, b) <= 0, do: a, else: b)}
+
+  defp eval_local_fun(:max, [a, b]),
+    do: {:ok, if(Lower.beam_term_cmp(a, b) >= 0, do: a, else: b)}
 
   defp eval_local_fun(:elem, [{:muro_pid, _} = t, i]),
     do: {:error, "bad arguments to elem: #{inspect([t, i])}"}

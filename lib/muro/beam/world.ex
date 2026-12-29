@@ -723,7 +723,8 @@ defmodule Muro.Beam.World do
 
       match?({:resume, _}, srv.status) ->
         {:resume, w} = srv.status
-        run_resume(ctx, conf, name, w, cache)
+        srv1 = %{srv | status: :ready, timeout: nil}
+        run_resume(ctx, put_srv(conf, name, srv1), name, w, cache)
 
       srv.status == :ready and srv.mb != [] ->
         [mail | tail] = srv.mb
@@ -778,7 +779,7 @@ defmodule Muro.Beam.World do
         {:error, msg}
 
       {:suspend, sus, extra_steps, conf1, fx_acc, clause, cache1} ->
-        suspend(ctx, conf1, name, outer, sus, fx_acc, clause, extra_steps, cache1)
+        suspend(ctx, conf1, name, outer, sus, fx_acc, clause, extra_steps, cache1, phase)
 
       {:op_violation, reason, extra_steps, state, conf1, fx_acc, clause, cache1} ->
         step = result_step(ctx, conf1, name, outer, :error, clause, fx_acc, state, phase)
@@ -941,7 +942,7 @@ defmodule Muro.Beam.World do
 
   defp classify_partial_state(_, _), do: :none
 
-  defp suspend(ctx, conf, name, outer, sus, fx_acc, clause, extra_steps, cache) do
+  defp suspend(ctx, conf, name, outer, sus, fx_acc, clause, extra_steps, cache, phase) do
     case resolve_dest(conf.srvs, sus.target) do
       {:refuse, reason} ->
         {:error, format_clause_refusal(ctx, name, clause, reason)}
@@ -961,7 +962,7 @@ defmodule Muro.Beam.World do
             extra_steps,
             clause,
             cache,
-            :mail,
+            phase,
             false
           )
         else
@@ -1109,6 +1110,29 @@ defmodule Muro.Beam.World do
 
         {:violation, vreason, [cb_step | extra_steps] ++ term_steps, state, cache1}
 
+      {:abrupt, final_reason, already_dead?, conf1, term_steps, cache1} ->
+        # terminate/2 was killed by an uncatchable exit signal (exit/2 to self or
+        # an untrapped link cascade). OTP never runs reply(From, Reply) in this case.
+        reply_tag = if outer.kind == :call, do: {:exit, final_reason}, else: reply
+
+        finish_abrupt_after_terminate(
+          ctx,
+          conf1,
+          name,
+          outer,
+          :exited,
+          final_reason,
+          new_state,
+          reply_tag,
+          fx_acc,
+          extra_steps,
+          term_steps,
+          clause,
+          cache1,
+          phase,
+          already_dead?
+        )
+
       {:ok, final_reason, conf1, term_steps, cache1} ->
         conf2 = mark_server_dead(conf1, name, new_state)
 
@@ -1199,65 +1223,120 @@ defmodule Muro.Beam.World do
         {:violation, vreason, [cb_step | extra_steps] ++ term_steps, state, cache1}
 
       {:ok, final_reason, conf1, term_steps, cache1} ->
-        conf2 = if already_dead?, do: conf1, else: mark_server_dead(conf1, name, term_state)
+        finish_abrupt_after_terminate(
+          ctx,
+          conf1,
+          name,
+          outer,
+          verb,
+          final_reason,
+          term_state,
+          reply_tag,
+          fx_acc,
+          extra_steps,
+          term_steps,
+          clause,
+          cache1,
+          phase,
+          already_dead?
+        )
 
-        # For handle_call/3 without reply, check whether the caller expects exit or is dead.
-        case resolve_abrupt_call_caller(ctx, conf2, name, outer, verb, final_reason, cache1) do
-          {:violation, vreason, cache2} ->
-            state = public_state(ctx, conf2)
+      {:abrupt, final_reason, term_already_dead?, conf1, term_steps, cache1} ->
+        finish_abrupt_after_terminate(
+          ctx,
+          conf1,
+          name,
+          outer,
+          :exited,
+          final_reason,
+          term_state,
+          {:exit, final_reason},
+          fx_acc,
+          extra_steps,
+          term_steps,
+          clause,
+          cache1,
+          phase,
+          already_dead? or term_already_dead?
+        )
+    end
+  end
+
+  defp finish_abrupt_after_terminate(
+         ctx,
+         conf1,
+         name,
+         outer,
+         verb,
+         final_reason,
+         term_state,
+         reply_tag,
+         fx_acc,
+         extra_steps,
+         term_steps,
+         clause,
+         cache1,
+         phase,
+         dead_now?
+       ) do
+    conf2 = if dead_now?, do: conf1, else: mark_server_dead(conf1, name, term_state)
+
+    # For handle_call/3 without reply, check whether the caller expects exit or is dead.
+    case resolve_abrupt_call_caller(ctx, conf2, name, outer, verb, final_reason, cache1) do
+      {:violation, vreason, cache2} ->
+        state = public_state(ctx, conf2)
+
+        cb_step =
+          result_step(ctx, conf2, name, outer, reply_tag, clause, fx_acc, state, phase)
+
+        {:violation, vreason, [cb_step | extra_steps] ++ term_steps, state, cache2}
+
+      {:ok, conf3, extra_signals, cache2} ->
+        prop_res =
+          if dead_now? do
+            deliver_signals(ctx, conf3, extra_signals, cache2)
+          else
+            with {:ok, conf4, psteps1, cache3} <-
+                   propagate_death(ctx, conf3, {:muro_pid, name}, final_reason, cache2),
+                 {:ok, conf5, psteps2, cache4} <-
+                   deliver_signals(ctx, conf4, extra_signals, cache3) do
+              {:ok, conf5, psteps1 ++ psteps2, cache4}
+            end
+          end
+
+        case prop_res do
+          {:error, msg} ->
+            {:error, msg}
+
+          {:violation, vreason, prop_steps, state, cache3} ->
+            cb_step =
+              result_step(ctx, conf3, name, outer, reply_tag, clause, fx_acc, state, phase)
+
+            {:violation, vreason, [cb_step | extra_steps] ++ term_steps ++ prop_steps, state,
+             cache3}
+
+          {:ok, conf_done, prop_steps, cache3} ->
+            conf_done = canon(conf_done)
+            state = public_state(ctx, conf_done)
 
             cb_step =
-              result_step(ctx, conf2, name, outer, reply_tag, clause, fx_acc, state, phase)
+              result_step(
+                ctx,
+                conf_done,
+                name,
+                outer,
+                reply_tag,
+                clause,
+                fx_acc,
+                state,
+                phase
+              )
 
-            {:violation, vreason, [cb_step | extra_steps] ++ term_steps, state, cache2}
+            steps = [cb_step | extra_steps] ++ term_steps ++ prop_steps
 
-          {:ok, conf3, extra_signals, cache2} ->
-            prop_res =
-              if already_dead? do
-                deliver_signals(ctx, conf3, extra_signals, cache2)
-              else
-                with {:ok, conf4, psteps1, cache3} <-
-                       propagate_death(ctx, conf3, {:muro_pid, name}, final_reason, cache2),
-                     {:ok, conf5, psteps2, cache4} <-
-                       deliver_signals(ctx, conf4, extra_signals, cache3) do
-                  {:ok, conf5, psteps1 ++ psteps2, cache4}
-                end
-              end
-
-            case prop_res do
-              {:error, msg} ->
-                {:error, msg}
-
-              {:violation, vreason, prop_steps, state, cache3} ->
-                cb_step =
-                  result_step(ctx, conf3, name, outer, reply_tag, clause, fx_acc, state, phase)
-
-                {:violation, vreason, [cb_step | extra_steps] ++ term_steps ++ prop_steps, state,
-                 cache3}
-
-              {:ok, conf_done, prop_steps, cache3} ->
-                conf_done = canon(conf_done)
-                state = public_state(ctx, conf_done)
-
-                cb_step =
-                  result_step(
-                    ctx,
-                    conf_done,
-                    name,
-                    outer,
-                    reply_tag,
-                    clause,
-                    fx_acc,
-                    state,
-                    phase
-                  )
-
-                steps = [cb_step | extra_steps] ++ term_steps ++ prop_steps
-
-                case check_pred(ctx.spec.invariant, state, "invariant") do
-                  :ok -> {:ok, [{conf_done, steps}], cache3}
-                  {:fail, vreason} -> {:violation, vreason, steps, state, cache3}
-                end
+            case check_pred(ctx.spec.invariant, state, "invariant") do
+              :ok -> {:ok, [{conf_done, steps}], cache3}
+              {:fail, vreason} -> {:violation, vreason, steps, state, cache3}
             end
         end
     end
@@ -1803,15 +1882,20 @@ defmodule Muro.Beam.World do
                  [step | extra_steps], st, cache2}
               end
 
-            {:self_exit, new_reason, _run_term?, extra_steps, conf1, fx_acc, clause, cache2} ->
+            {:self_exit, new_reason, true, extra_steps, conf1, fx_acc, clause, cache2} ->
               st = public_state(ctx, conf1)
               step = terminate_step(ctx, name, reason, clause, fx_acc, st)
               {:ok, new_reason, conf1, [step | extra_steps], cache2}
 
+            {:self_exit, new_reason, false, extra_steps, conf1, fx_acc, clause, cache2} ->
+              st = public_state(ctx, conf1)
+              step = terminate_step(ctx, name, reason, clause, fx_acc, st)
+              {:abrupt, new_reason, false, conf1, [step | extra_steps], cache2}
+
             {:killed_mid_callback, new_reason, extra_steps, conf1, fx_acc, clause, cache2} ->
               st = public_state(ctx, conf1)
               step = terminate_step(ctx, name, reason, clause, fx_acc, st)
-              {:ok, new_reason, conf1, [step | extra_steps], cache2}
+              {:abrupt, new_reason, true, conf1, [step | extra_steps], cache2}
 
             {:done, _ignored_val, extra_steps, conf1, fx_acc, clause, cache2} ->
               st = public_state(ctx, conf1)
@@ -1973,8 +2057,11 @@ defmodule Muro.Beam.World do
       deliver_signals(ctx, conf, rest, cache)
     else
       srv = conf.srvs[waiter]
+      old_status = srv.status
+      exit_reason = call_fail_reason(reason, old_status)
+      conf_ready = update_srv(conf, waiter, fn s -> %{s | status: :ready, timeout: nil} end)
 
-      case run_terminate_cb(ctx, conf, waiter, reason, srv.state, cache) do
+      case run_terminate_cb(ctx, conf_ready, waiter, exit_reason, srv.state, cache) do
         {:error, msg} ->
           {:error, msg}
 
@@ -1982,42 +2069,32 @@ defmodule Muro.Beam.World do
           {:violation, vreason, term_steps, state, cache1}
 
         {:ok, final_reason, conf1, term_steps, cache1} ->
-          old_status = conf1.srvs[waiter].status
-          conf2 = mark_server_dead(conf1, waiter, srv.state)
+          finish_server_call_fail(
+            ctx,
+            conf1,
+            waiter,
+            srv.state,
+            old_status,
+            final_reason,
+            false,
+            term_steps,
+            rest,
+            cache1
+          )
 
-          {conf3, next_sigs, _} =
-            collect_death_notifications(ctx, conf2, {:muro_pid, waiter}, final_reason)
-
-          with {:ok, conf4, active_sigs} <-
-                 resolve_active_caller_on_death(ctx, conf3, waiter, old_status, final_reason),
-               {:ok, conf5, queued_sigs} <-
-                 resolve_queued_callers_on_death(ctx, conf4, {:muro_pid, waiter}, final_reason) do
-            step = %{
-              kind: :server_exit,
-              server: waiter,
-              reason: final_reason,
-              state: public_state(ctx, conf5)
-            }
-
-            case deliver_signals(
-                   ctx,
-                   conf5,
-                   rest ++ next_sigs ++ active_sigs ++ queued_sigs,
-                   cache1
-                 ) do
-              {:ok, conf6, more_steps, cache2} ->
-                {:ok, conf6, term_steps ++ [step] ++ more_steps, cache2}
-
-              {:violation, vreason, more_steps, state, cache2} ->
-                {:violation, vreason, term_steps ++ [step] ++ more_steps, state, cache2}
-
-              {:error, _} = err ->
-                err
-            end
-          else
-            {:violation, vreason} ->
-              {:violation, vreason, term_steps, public_state(ctx, conf3), cache1}
-          end
+        {:abrupt, final_reason, already_dead?, conf1, term_steps, cache1} ->
+          finish_server_call_fail(
+            ctx,
+            conf1,
+            waiter,
+            srv.state,
+            old_status,
+            final_reason,
+            already_dead?,
+            term_steps,
+            rest,
+            cache1
+          )
       end
     end
   end
@@ -2062,6 +2139,105 @@ defmodule Muro.Beam.World do
     end
   end
 
+  defp finish_server_call_fail(
+         ctx,
+         conf1,
+         waiter,
+         _term_state,
+         old_status,
+         final_reason,
+         true,
+         term_steps,
+         rest,
+         cache1
+       ) do
+    case resolve_active_caller_on_death(ctx, conf1, waiter, old_status, final_reason) do
+      {:violation, vreason} ->
+        {:violation, vreason, term_steps, public_state(ctx, conf1), cache1}
+
+      {:ok, conf2, active_sigs} ->
+        case deliver_signals(ctx, conf2, rest ++ active_sigs, cache1) do
+          {:ok, conf3, more_steps, cache2} ->
+            {:ok, conf3, term_steps ++ more_steps, cache2}
+
+          {:violation, vreason, more_steps, state, cache2} ->
+            {:violation, vreason, term_steps ++ more_steps, state, cache2}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp finish_server_call_fail(
+         ctx,
+         conf1,
+         waiter,
+         term_state,
+         old_status,
+         final_reason,
+         false,
+         term_steps,
+         rest,
+         cache1
+       ) do
+    conf2 = mark_server_dead(conf1, waiter, term_state)
+
+    {conf3, next_sigs, _} =
+      collect_death_notifications(ctx, conf2, {:muro_pid, waiter}, final_reason)
+
+    with {:ok, conf4, active_sigs} <-
+           resolve_active_caller_on_death(ctx, conf3, waiter, old_status, final_reason),
+         {:ok, conf5, queued_sigs} <-
+           resolve_queued_callers_on_death(ctx, conf4, {:muro_pid, waiter}, final_reason) do
+      step = %{
+        kind: :server_exit,
+        server: waiter,
+        reason: final_reason,
+        state: public_state(ctx, conf5)
+      }
+
+      case deliver_signals(
+             ctx,
+             conf5,
+             rest ++ next_sigs ++ active_sigs ++ queued_sigs,
+             cache1
+           ) do
+        {:ok, conf6, more_steps, cache2} ->
+          {:ok, conf6, term_steps ++ [step] ++ more_steps, cache2}
+
+        {:violation, vreason, more_steps, state, cache2} ->
+          {:violation, vreason, term_steps ++ [step] ++ more_steps, state, cache2}
+
+        {:error, _} = err ->
+          err
+      end
+    else
+      {:violation, vreason} ->
+        step = %{
+          kind: :server_exit,
+          server: waiter,
+          reason: final_reason,
+          state: public_state(ctx, conf3)
+        }
+
+        {:violation, vreason, term_steps ++ [step], public_state(ctx, conf3), cache1}
+    end
+  end
+
+  # In OTP, a failed GenServer.call exits the caller with {Reason, {GenServer, :call, ...}}.
+  # When the callee stopped with :normal without replying, the wrapped reason is non-normal,
+  # so untrapped processes linked to the caller die instead of ignoring :normal.
+  defp call_fail_reason(:normal, {:wait, %{target: target, msg: msg}}) do
+    {:normal, {GenServer, :call, [target, msg]}}
+  end
+
+  defp call_fail_reason(:normal, _status) do
+    {:normal, {GenServer, :call, []}}
+  end
+
+  defp call_fail_reason(reason, _status), do: reason
+
   defp kill_process_by_signal(ctx, conf, {:muro_pid, tname} = target_pid, reason, rest, cache)
        when is_atom(tname) do
     # External exit signal / :kill kills without running terminate/2 (matching OTP).
@@ -2092,7 +2268,14 @@ defmodule Muro.Beam.World do
       end
     else
       {:violation, vreason} ->
-        {:violation, vreason, [], public_state(ctx, conf2), cache}
+        step = %{
+          kind: :server_exit,
+          server: tname,
+          reason: reason,
+          state: public_state(ctx, conf2)
+        }
+
+        {:violation, vreason, [step], public_state(ctx, conf2), cache}
     end
   end
 
