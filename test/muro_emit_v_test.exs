@@ -1542,6 +1542,304 @@ defmodule Muro.EmitVTest do
     """)
   end
 
+  @tag timeout: 180_000
+  test "direct match on an Opt-returning match preserves payload across arms" do
+    text = """
+    data Tag : Type where
+      ta : Tag
+      tb : Tag
+
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def mkOpt : run Opt Row := wsome rnil
+    def mkRow : run Row := rnil
+
+    def bothNone : run Row :=
+      match (match wtrue motive (λ _ → Opt Row)
+               | wtrue => wnone
+               | wfalse => wnone) motive (λ _ → Row)
+        | wsome r => r
+        | wnone => rnil
+
+    def bothNoneOpt : run Opt Row :=
+      match (match wtrue motive (λ _ → Opt Row)
+               | wtrue => wnone
+               | wfalse => wnone) motive (λ _ → Opt Row)
+        | wsome r => wsome r
+        | wnone => wnone
+
+    def bothNoneTag : run Tag :=
+      match (match wtrue motive (λ _ → Opt Tag)
+               | wtrue => wnone
+               | wfalse => wnone) motive (λ _ → Tag)
+        | wsome t => t
+        | wnone => ta
+
+    def noneVar : run Π (o : Opt Row) → Row :=
+      λ (o : Opt Row) →
+        match (match wfalse motive (λ _ → Opt Row)
+                 | wtrue => wnone
+                 | wfalse => o) motive (λ _ → Row)
+          | wsome r => r
+          | wnone => rnil
+
+    def noneCall : run Row :=
+      match (match wfalse motive (λ _ → Opt Row)
+               | wtrue => wnone
+               | wfalse => mkOpt) motive (λ _ → Row)
+        | wsome r => r
+        | wnone => rnil
+
+    def nestMatch : run Opt Row :=
+      match (match wtrue motive (λ _ → Opt (Opt Row))
+               | wtrue => wsome wnone
+               | wfalse => wnone) motive (λ _ → Opt Row)
+        | wsome inner => inner
+        | wnone => wnone
+
+    def optListNil : run List U8 :=
+      match (match wtrue motive (λ _ → Opt (List U8))
+               | wtrue => wsome lnil
+               | wfalse => wsome lnil) motive (λ _ → List U8)
+        | wsome xs => xs
+        | wnone => lnil
+
+    def optListCount : run Nat :=
+      match (match wtrue motive (λ _ → Opt (List U8))
+               | wtrue => wsome lnil
+               | wfalse => wsome lnil) motive (λ _ → Nat)
+        | wsome xs =>
+            (match xs motive (λ _ → Nat)
+              | lnil => 0
+              | lcons _ _ => 1)
+        | wnone => 2
+
+    def sumBesideNone : run Π (r : Row) → Row :=
+      λ (r : Row) →
+        match (match wtrue motive (λ _ → Opt Row)
+                 | wtrue => wsome (match r motive (λ _ → Row)
+                                     | rnil => mkRow
+                                     | rcons _ rest => rest)
+                 | wfalse => wnone) motive (λ _ → Row)
+          | wsome x => x
+          | wnone => rnil
+
+    def noneBesideSum : run Π (r : Row) → Row :=
+      λ (r : Row) →
+        match (match wfalse motive (λ _ → Opt Row)
+                 | wtrue => wnone
+                 | wfalse => wsome (match r motive (λ _ → Row)
+                                      | rnil => mkRow
+                                      | rcons _ rest => rest)) motive (λ _ → Row)
+          | wsome x => x
+          | wnone => rnil
+
+    def unusedNoneVar : run Π (o : Opt Row) → Nat :=
+      λ (o : Opt Row) →
+        let (p, n) = ((match wtrue motive (λ _ → Opt Row)
+                         | wtrue => wnone
+                         | wfalse => o), 1) in
+          n
+
+    def unusedNoneCall : run Nat :=
+      let (p, n) = ((match wtrue motive (λ _ → Opt Row)
+                       | wtrue => wnone
+                       | wfalse => mkOpt), 2) in
+        n
+    """
+
+    assert {:ok, _} = load_text("opt_direct.muro", text)
+    src = render_text!("opt_direct.muro", text)
+
+    assert src =~ "MuroOpt[Row]{}"
+    assert src =~ "MuroOpt[Tag]{}"
+    assert src =~ "MuroOpt[MuroOpt[Row]]{ok: true, val: MuroOpt[Row]{}}"
+    assert src =~ "MuroOpt[List[u8]]{ok: true, val: List[u8](Lnil[u8]{})}"
+    assert src =~ "MuroOpt[Row]{ok: true, val: muro__r_"
+    refute src =~ "MuroOpt[u8]"
+    refute src =~ "MuroOpt[List]"
+    refute src =~ "MuroOpt[MuroOpt[u8]]"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroUnit"
+
+    v_run!(src, "opt_direct.muro", """
+    \tassert both_none() == Row(Rnil{})
+    \tassert both_none_opt().ok == false
+    \tassert both_none_tag() == Tag.ta
+    \tr1 := Row(Rcons{v: u32(9), rest: [Row(Rnil{})]})
+    \tassert none_var(MuroOpt[Row]{ok: true, val: r1}) == r1
+    \tassert none_call() == Row(Rnil{})
+    \tassert nest_match().ok == false
+    \tassert opt_list_nil() == List[u8](Lnil[u8]{})
+    \tassert opt_list_count() == u64(0)
+    \tassert sum_beside_none(r1) == Row(Rnil{})
+    \tassert none_beside_sum(r1) == Row(Rnil{})
+    \tassert unused_none_var(MuroOpt[Row]{ok: true, val: r1}) == u64(1)
+    \tassert unused_none_call() == u64(2)
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "mixed wsome and wnone on a shared constructor type parameter keep the real Opt payload" do
+    text = """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Pair1 (A : Type) : Type where
+      mkp : A → A → Pair1 A
+
+    def listInOptMatch : run Nat :=
+      match (match wtrue motive (λ _ → Opt (List (Opt Row)))
+               | wtrue => wsome (lcons (wsome rnil) (lcons wnone lnil))
+               | wfalse => wnone) motive (λ _ → Nat)
+        | wsome xs =>
+            (match xs motive (λ _ → Nat)
+              | lnil => 0
+              | lcons h t =>
+                  (match h motive (λ _ → Nat)
+                    | wsome _ =>
+                        (match t motive (λ _ → Nat)
+                          | lnil => 1
+                          | lcons h2 _ =>
+                              (match h2 motive (λ _ → Nat)
+                                | wsome _ => 2
+                                | wnone => 3))
+                    | wnone => 4))
+        | wnone => 5
+
+    def listUnfold : run Stream (List (Opt Row)) :=
+      unfold (lcons (wsome rnil) (lcons wnone lnil))
+        (λ (+ xs : List (Opt Row)) → (xs, xs))
+
+    def listNoneFirst : run Stream (List (Opt Row)) :=
+      unfold (lcons wnone (lcons (wsome rnil) (lcons wnone lnil)))
+        (λ (+ xs : List (Opt Row)) → (xs, xs))
+
+    def pair1Unfold : run Stream (Pair1 (Opt Row)) :=
+      unfold (mkp (wsome rnil) wnone)
+        (λ (+ p : Pair1 (Opt Row)) → (p, p))
+
+    def pair1RevUnfold : run Stream (Pair1 (Opt Row)) :=
+      unfold (mkp wnone (wsome rnil))
+        (λ (+ p : Pair1 (Opt Row)) → (p, p))
+
+    def nestOptList : run Stream (List (Opt (Opt Row))) :=
+      unfold (lcons (wsome (wsome rnil)) (lcons (wsome wnone) lnil))
+        (λ (+ xs : List (Opt (Opt Row))) → (xs, xs))
+
+    def listPass2Clean : run Stream (List (Opt Row)) :=
+      unfold (lcons (match wtrue motive (λ _ → Opt Row)
+                       | wtrue => wsome rnil
+                       | wfalse => wnone)
+                    (lcons wnone lnil))
+        (λ (+ xs : List (Opt Row)) → (xs, xs))
+    """
+
+    assert {:ok, _} = load_text("tparam_opt_mix.muro", text)
+    src = render_text!("tparam_opt_mix.muro", text)
+
+    assert src =~
+             "List[MuroOpt[Row]](Lcons[MuroOpt[Row]]{muro__f_0: MuroOpt[Row]{ok: true, val: Row(Rnil{})}, muro__f_1: muro__box(List[MuroOpt[Row]](Lcons[MuroOpt[Row]]{muro__f_0: MuroOpt[Row]{}, muro__f_1: muro__box(List[MuroOpt[Row]](Lnil[MuroOpt[Row]]{}))}))})"
+
+    assert src =~
+             "Pair1[MuroOpt[Row]]{muro__f_0_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}, muro__f_1_2: MuroOpt[Row]{}}"
+
+    assert src =~
+             "Pair1[MuroOpt[Row]]{muro__f_0_2: MuroOpt[Row]{}, muro__f_1_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}}"
+
+    # Pass 2 starts from initial state, so pass 1 leaves neither MuroUnit nor bumped fresh ids.
+    assert src =~
+             "pub fn list_pass2_clean() MuroStream[List[MuroOpt[Row]], List[MuroOpt[Row]]] {\n\tmuro__r_0 := if true {"
+
+    refute src =~ "MuroOpt[u8]"
+    refute src =~ "MuroUnit"
+    refute src =~ "List[MuroOpt[u8]]"
+    refute src =~ "Pair1[MuroOpt[u8]]"
+
+    v_run!(src, "tparam_opt_mix.muro", """
+    \tassert list_in_opt_match() == u64(3)
+    \tlu := list_unfold()
+    \tl1 := lu.step(lu.seed).fst
+    \tassert l1 == List[MuroOpt[Row]](Lcons[MuroOpt[Row]]{muro__f_0: MuroOpt[Row]{ok: true, val: Row(Rnil{})}, muro__f_1: muro__box(List[MuroOpt[Row]](Lcons[MuroOpt[Row]]{muro__f_0: MuroOpt[Row]{}, muro__f_1: muro__box(List[MuroOpt[Row]](Lnil[MuroOpt[Row]]{}))}))})
+    \tlnf := list_none_first()
+    \tassert lnf.step(lnf.seed).fst != l1
+    \tpu := pair1_unfold()
+    \tassert pu.step(pu.seed).fst == Pair1[MuroOpt[Row]]{muro__f_0_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}, muro__f_1_2: MuroOpt[Row]{}}
+    \tpru := pair1_rev_unfold()
+    \tassert pru.step(pru.seed).fst == Pair1[MuroOpt[Row]]{muro__f_0_2: MuroOpt[Row]{}, muro__f_1_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}}
+    \tnol := nest_opt_list()
+    \tassert nol.step(nol.seed).fst == nol.seed
+    \tlpc := list_pass2_clean()
+    \tassert lpc.step(lpc.seed).fst == l1
+    """)
+  end
+
+  @tag timeout: 180_000
+  test "duplicate pair-open binder discards the shadowed first half and preserves its type" do
+    text = """
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    def dupBinder : run Π (xs : List U8) → List Nat :=
+      λ (xs : List U8) →
+        let (x, x) = (match wtrue motive (λ _ → List U8 × List Nat)
+                        | wtrue => (lnil, lnil)
+                        | wfalse => (xs, lnil)) in
+          x
+
+    def dupBinderFalse : run Π (xs : List U8) → List Nat :=
+      λ (xs : List U8) →
+        let (x, x) = (match wfalse motive (λ _ → List U8 × List Nat)
+                        | wtrue => (lnil, lcons 5 lnil)
+                        | wfalse => (xs, lcons 9 lnil)) in
+          x
+
+    def dupBinderNested : run Π (xs : List U8) → List Nat :=
+      λ (xs : List U8) →
+        let (p, n) = ((match wtrue motive (λ _ → List U8 × List Nat)
+                         | wtrue => (lnil, lnil)
+                         | wfalse => (xs, lnil)), 0) in
+          let (x, x) = p in
+            x
+    """
+
+    assert {:ok, _} = load_text("dup_letp.muro", text)
+    src = render_text!("dup_letp.muro", text)
+
+    assert src =~
+             "MuroPair[List[u8], List[u64]]{fst: List[u8](Lnil[u8]{}), snd: List[u64](Lnil[u64]{})}"
+
+    assert src =~
+             "MuroPair[List[u8], List[u64]]{fst: xs, snd: List[u64](Lnil[u64]{})}"
+
+    assert src =~ "_ := muro__p_2.fst\n\tx := muro__p_2.snd\n\treturn x"
+    refute src =~ "MuroPair[List[u64], List[u64]]"
+    refute src =~ "x_2 :="
+    refute src =~ "List(Lnil{})"
+
+    v_run!(src, "dup_letp.muro", """
+    \txs := List[u8](Lcons[u8]{muro__f_0: u8(3), muro__f_1: muro__box(List[u8](Lnil[u8]{}))})
+    \tassert dup_binder(xs) == List[u64](Lnil[u64]{})
+    \tassert dup_binder_false(xs) == List[u64](Lcons[u64]{muro__f_0: u64(9), muro__f_1: muro__box(List[u64](Lnil[u64]{}))})
+    \tassert dup_binder_nested(xs) == List[u64](Lnil[u64]{})
+    """)
+  end
+
   defp times(src, needle), do: length(String.split(src, needle)) - 1
 
   defp render!(path) do
