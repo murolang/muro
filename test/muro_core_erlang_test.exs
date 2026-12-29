@@ -18,6 +18,7 @@ defmodule Muro.CoreErlangTest do
           CTerm Mod PAns Msg Mail GStep
           guard_of catch_guard ceval pmatch try_clauses gs_init gs_step gs_cont
           ex_try_fuel_ok ex_rec_is2_ok ex_rec_is3_ok ex_rec_read_ok ex_rec_bad_ok
+          frag_pid_ok frag_ref_ok frag_pid_not_tuple_ok ex_pid_case_ok ex_ref_case_ok
         ) do
       assert required in names, "missing expected declaration #{required}"
     end

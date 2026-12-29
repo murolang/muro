@@ -4336,7 +4336,8 @@ mutual
       checkKan k σ rs Δ m B >>= λ uB →
       checkKan k σ (extRec rs false false) (ext Δ q B) m C >>= λ uCs →
       let (bC , uC) = headTailU uCs in
-      checkBound m q bC >>= λ _ →
+      coePiUse m q bC >>= λ bC′ →
+      checkBound m q bC′ >>= λ _ →
       combine m uB uC
   checkKan k σ rs Δ m (pathP B a0 a1) =
     checkKan k σ (extRec rs false false) (ext Δ reuse ivl) m B >>= λ uBs →

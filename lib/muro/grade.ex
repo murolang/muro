@@ -95,7 +95,9 @@ defmodule Muro.Grade do
 
   # gamma is the nearest binder first. :absent carries no grade.
   # A count is a non-negative integer or :w.
-  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence], do: {:ok, %{x => {1, 0}}}
+  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence, :kan],
+    do: {:ok, %{x => {1, 0}}}
+
   defp walk(:spec, _gamma, {:var, x}), do: {:ok, %{x => {0, 1}}}
 
   defp walk(mode, gamma, {:lam, q, a, _x, t}) do
@@ -200,8 +202,9 @@ defmodule Muro.Grade do
 
   defp walk(mode, gamma, {:coe, r, s, _, a, e}) do
     with {:ok, au} <- under(:spec, gamma, a, 1),
+         {:ok, ku} <- under_kan(mode, gamma, a),
          {:ok, rseu} <- walk_add(mode, gamma, [r, s, e]) do
-      {:ok, add(au, rseu)}
+      {:ok, add(add(au, ku), rseu)}
     end
   end
 
@@ -379,11 +382,14 @@ defmodule Muro.Grade do
     end
   end
 
-  # The predecessor of a variable inherits that grade. Any other
-  # scrutinee is the affine interval, and its type grade is ω.
+  # The predecessor of a variable inherits that grade. Reusable and linear
+  # kernel binders inherit ω and 1. Any other scrutinee is the affine
+  # interval, and its type grade is ω.
   defp pred_grade(gamma, {:var, x}) do
     case Enum.at(gamma, x) do
       {:grade, _, _} = q -> q
+      :reuse -> {:grade, :w, :w}
+      :linear -> {:grade, 1, :w}
       _ -> {:grade, {:iv, 0, 1}, :w}
     end
   end
@@ -394,6 +400,73 @@ defmodule Muro.Grade do
     with {:ok, uses} <- walk(mode, push_absent(gamma, n), term) do
       pop_n(uses, n)
     end
+  end
+
+  defp under_kan(:spec, _gamma, _a), do: {:ok, %{}}
+
+  defp under_kan(mode, gamma, a) when mode in [:run, :evidence, :kan] do
+    with {:ok, uses} <- walk_kan([:absent | gamma], a) do
+      pop_n(uses, 1)
+    end
+  end
+
+  # Mirrors check_kan in Muro.Check: counts computational uses in PathP
+  # endpoints inside coe's family; type mentions are already counted by
+  # the :spec walk of that family.
+  defp walk_kan(gamma, {:prod, b, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc} <- walk_kan(gamma, c) do
+      {:ok, add(ub, uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pi, q, b, _x, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc_raw} <- walk_kan([kan_pi_grade(q) | gamma], c),
+         {spent, uc} = pop(uc_raw),
+         :ok <- constrain_kan_pi(q, spent) do
+      {:ok, add(ub, uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pathp, _, b, a0, a1}) do
+    with {:ok, bu} <- walk_kan([:absent | gamma], b),
+         {_spent, ub} = pop(bu),
+         {:ok, u0} <- walk(:kan, gamma, a0),
+         {:ok, u1} <- walk(:kan, gamma, a1) do
+      {:ok, add(ub, max_uses(comp_only(u0), comp_only(u1)))}
+    end
+  end
+
+  defp walk_kan(gamma, {:trunc, b}), do: walk_kan(gamma, b)
+  defp walk_kan(_gamma, _other), do: {:ok, %{}}
+
+  defp kan_pi_grade({:grade, c, _t} = q) do
+    if grade_upper(c) == :w, do: {:grade, :w, :w}, else: q
+  end
+
+  defp kan_pi_grade(:reuse), do: :reuse
+  defp kan_pi_grade(:linear), do: :linear
+  defp kan_pi_grade(_q), do: :absent
+
+  # Under coePi, `f (coe s r B x)` can already spend up to the upper bound of
+  # `x`'s computational grade. Any additional computational use of `x` in the
+  # codomain's PathP endpoints can therefore exceed any finite upper bound.
+  defp constrain_kan_pi({:grade, c, _t}, {comp, _typ}) when comp != 0 do
+    case grade_upper(c) do
+      :w -> :ok
+      hi -> {:error, refuse(c, add_count(hi, comp))}
+    end
+  end
+
+  defp constrain_kan_pi(_q, _spent), do: :ok
+
+  defp grade_upper(:w), do: :w
+  defp grade_upper({:iv, _lo, hi}), do: hi
+  defp grade_upper(n) when is_integer(n), do: n
+
+  defp comp_only(uses) do
+    for {i, {c, _t}} <- uses, c != 0, into: %{}, do: {i, {c, 0}}
   end
 
   defp push_absent(gamma, 0), do: gamma
@@ -489,6 +562,7 @@ defmodule Muro.Grade do
   # Spec forgets the computational grade. A quantity that is not a grade
   # is the kernel's, and the kernel already accepted it.
   defp constrain(:spec, {:grade, _c, t}, {_comp, typ}), do: satisfy_type(t, typ)
+  defp constrain(:kan, {:grade, c, _t}, {comp, _typ}), do: satisfy(c, comp)
 
   defp constrain(mode, {:grade, c, t}, {comp, typ}) when mode in [:run, :evidence] do
     with :ok <- satisfy(c, comp), do: satisfy_type(t, typ)

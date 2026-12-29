@@ -172,8 +172,10 @@ defmodule Muro.PathTest do
          "def bad : run Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"},
         {"muro_coe_erased_pi_#{uid}.muro",
          "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"},
+        {"muro_coe_affine_pi_dup_#{uid}.muro",
+         "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) f\n"},
         {"muro_coe_path_erased_end_#{uid}.muro",
-         "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
+         "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
         {"muro_coe_stream_#{uid}.muro",
          "def bad : evidence Π (s : Stream Nat) → Stream Nat := λ (s : Stream Nat) → coe i0 i1 (λ _ → Stream Nat) s\n"},
         {"muro_trec_nonprop_#{uid}.muro",
@@ -208,7 +210,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "18 books: 0 accept, 18 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "19 books: 0 accept, 19 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
@@ -248,8 +250,21 @@ defmodule Muro.PathTest do
           {coe i0 i1 (λ _ → Trunc Flag) (tinc yes) ≡ tinc yes : Trunc Flag} :=
           refl
 
+        def coe-trunc-rev : evidence
+          {coe i1 i0 (λ _ → Trunc Flag) (tinc yes) ≡ tinc yes : Trunc Flag} :=
+          refl
+
         def coe-path : evidence
           {coe i0 i1 (λ _ → {5 ≡ 5 : (_ : I) → Nat}) (reflP Nat 5) @ i1 ≡ 5 : Nat} :=
+          refl
+
+        def coe-path-rev : evidence
+          {coe i1 i0 (λ _ → {5 ≡ 5 : (_ : I) → Nat}) (reflP Nat 5) @ i0 ≡ 5 : Nat} :=
+          refl
+
+        def coe-path-rev-dep : evidence
+          {coe i1 i0 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+             (λ (j : I) → tsquash (tinc 0) (tinc 1) j) @ i1 ≡ tinc 0 : Trunc Nat} :=
           refl
 
         def coe-nested-trunc-path : evidence
@@ -257,6 +272,69 @@ defmodule Muro.PathTest do
            tinc (coe i0 i1 (λ _ → {5 ≡ 5 : (_ : I) → Nat}) (reflP Nat 5)) :
              Trunc {5 ≡ 5 : (_ : I) → Nat}} :=
           refl
+
+        def coe-nested-trunc-path-rev : evidence
+          Trunc {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+          coe i1 i0
+            (λ (i : I) → Trunc {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+            (tinc (λ (j : I) → tsquash (tinc 0) (tinc 1) j))
+
+        def coe-2d-pathP-fwd : evidence
+          {(λ (k : I) → tsquash (tinc 1) (tinc 0) k) ≡
+           (λ (k : I) → tsquash (tinc 1) (tinc 2) k) :
+             (j : I) → {tinc 1 ≡ tsquash (tinc 0) (tinc 2) j : (_ : I) → Trunc Nat}} :=
+          coe i0 i1
+            (λ (i : I) →
+              {(λ (k : I) → tsquash (tsquash (tinc 0) (tinc 1) i) (tinc 0) k) ≡
+               (λ (k : I) → tsquash (tsquash (tinc 0) (tinc 1) i) (tinc 2) k) :
+                 (j : I) → {tsquash (tinc 0) (tinc 1) i ≡ tsquash (tinc 0) (tinc 2) j : (_ : I) → Trunc Nat}})
+            (λ (j : I) → λ (k : I) → tsquash (tinc 0) (tsquash (tinc 0) (tinc 2) j) k)
+
+        def coe-2d-pathP-rev : evidence
+          {(λ (k : I) → tsquash (tinc 0) (tinc 0) k) ≡
+           (λ (k : I) → tsquash (tinc 0) (tinc 2) k) :
+             (j : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc 2) j : (_ : I) → Trunc Nat}} :=
+          coe i1 i0
+            (λ (i : I) →
+              {(λ (k : I) → tsquash (tsquash (tinc 0) (tinc 1) i) (tinc 0) k) ≡
+               (λ (k : I) → tsquash (tsquash (tinc 0) (tinc 1) i) (tinc 2) k) :
+                 (j : I) → {tsquash (tinc 0) (tinc 1) i ≡ tsquash (tinc 0) (tinc 2) j : (_ : I) → Trunc Nat}})
+            (λ (j : I) → λ (k : I) → tsquash (tinc 1) (tsquash (tinc 0) (tinc 2) j) k)
+
+        def coe-trunc-tsquash-0 : evidence
+          {coe i0 i1 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) i0) ≡ tinc 0 : Trunc Nat} :=
+          refl
+
+        def coe-trunc-tsquash-1 : evidence
+          {coe i0 i1 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) i1) ≡ tinc 1 : Trunc Nat} :=
+          refl
+
+        def coe-trunc-tsquash-rev-0 : evidence
+          {coe i1 i0 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) i0) ≡ tinc 0 : Trunc Nat} :=
+          refl
+
+        def coe-trunc-tsquash-rev-1 : evidence
+          {coe i1 i0 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) i1) ≡ tinc 1 : Trunc Nat} :=
+          refl
+
+        def coe-trunc-tsquash-open : evidence {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+          λ (r : I) → coe i0 i1 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) r)
+
+        def coe-trunc-tsquash-open-rev : evidence {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+          λ (r : I) → coe i1 i0 (λ _ → Trunc Nat) (tsquash (tinc 0) (tinc 1) r)
+
+        def coe-trunc-dep-tsquash-open : evidence
+          {coe i0 i1
+             (λ (i : I) → Trunc {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+             (tinc (λ (_ : I) → tinc 0)) ≡
+           coe i0 i1
+             (λ (i : I) → Trunc {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+             (tinc (λ (_ : I) → tinc 0)) :
+             (_ : I) → Trunc {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat}} :=
+          λ (r : I) →
+            coe i0 i1
+              (λ (i : I) → Trunc {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+              (tsquash (tinc (λ (_ : I) → tinc 0)) (tinc (λ (_ : I) → tinc 0)) r)
 
         def flag-const-endo : evidence
           {(λ (j : I) → reflP Flag yes @ j) ≡ (λ (j : I) → reflP Flag yes @ j) :
@@ -266,6 +344,72 @@ defmodule Muro.PathTest do
             (reflP Flag yes)
             (reflP Flag yes)
             (reflP {yes ≡ yes : (_ : I) → Flag} (reflP Flag yes))
+
+        def use-transP-sym-r : evidence
+          {transP Flag yes yes yes (reflP Flag yes) (symP Flag yes yes (reflP Flag yes)) ≡
+           reflP Flag yes :
+             (_ : I) → {yes ≡ yes : (_ : I) → Flag}} :=
+          transP_sym_r Flag yes yes (reflP Flag yes)
+
+        def use-shiftP : evidence {yes ≡ yes : (_ : I) → Flag} :=
+          shiftP Flag yes yes (reflP Flag yes)
+
+        def use-shiftP-0 : evidence {use-shiftP @ i0 ≡ yes : Flag} :=
+          refl
+
+        def use-shiftP-1 : evidence {use-shiftP @ i1 ≡ yes : Flag} :=
+          refl
+
+        def use-singlPath : evidence
+          {reflP Flag yes ≡ (λ (z : I) → reflP Flag yes @ z) :
+            (m : I) → {yes ≡ shiftP Flag yes yes (reflP Flag yes) @ m : (_ : I) → Flag}} :=
+          singlPath Flag yes yes (reflP Flag yes)
+
+        def use-shiftP-inv : evidence
+          {shiftP Flag yes yes (shiftP Flag yes yes (reflP Flag yes)) ≡
+           (λ (j : I) → reflP Flag yes @ j) :
+             (_ : I) → {yes ≡ yes : (_ : I) → Flag}} :=
+          shiftP_inv Flag yes yes (reflP Flag yes)
+
+        def use-pairPath : evidence {(3, yes) ≡ (3, yes) : (_ : I) → Nat × Flag} :=
+          pairPath Nat Flag 3 3 yes yes (reflP Nat 3) (reflP Flag yes)
+
+        def use-pairPath-0 : evidence {use-pairPath @ i0 ≡ (3, yes) : Nat × Flag} :=
+          refl
+
+        def use-pairPath2 : evidence
+          {pairPath Nat Flag 3 3 yes yes (reflP Nat 3) (reflP Flag yes) ≡
+           pairPath Nat Flag 3 3 yes yes (reflP Nat 3) (reflP Flag yes) :
+             (_ : I) → {(3, yes) ≡ (3, yes) : (_ : I) → Nat × Flag}} :=
+          pairPath2 Nat Flag 3 3 yes yes
+            (reflP Nat 3) (reflP Nat 3) (reflP Flag yes) (reflP Flag yes)
+            (reflP {3 ≡ 3 : (_ : I) → Nat} (reflP Nat 3))
+            (reflP {yes ≡ yes : (_ : I) → Flag} (reflP Flag yes))
+
+        def use-isContr : evidence isContr (Trunc Flag) :=
+          (tinc yes, truncIsProp Flag)
+
+        def use-emptyIsSet : evidence isSet Empty :=
+          emptyIsSet
+
+        def use-constPathIsSet : evidence isSet Empty :=
+          constPathIsSet Empty
+            (λ (-x : Empty) → λ (-y : Empty) → λ (p : {x ≡ y : (_ : I) → Empty}) → p)
+            (λ (-x : Empty) → λ (-y : Empty) →
+             λ (u : {x ≡ y : (_ : I) → Empty}) → λ (v : {x ≡ y : (_ : I) → Empty}) →
+               matchEmpty (u @ i0) motive
+                 (λ _ → {u ≡ v : (_ : I) → {x ≡ y : (_ : I) → Empty}}))
+
+        def use-truncPathIsSet : evidence isSet Empty :=
+          truncPathIsSet Empty
+            (λ (-x : Empty) → λ (-y : Empty) →
+             λ (e : Trunc {x ≡ y : (_ : I) → Empty}) →
+               trec {x ≡ y : (_ : I) → Empty} {x ≡ y : (_ : I) → Empty}
+                 (λ (u : {x ≡ y : (_ : I) → Empty}) → λ (v : {x ≡ y : (_ : I) → Empty}) →
+                   matchEmpty (u @ i0) motive
+                     (λ _ → {u ≡ v : (_ : I) → {x ≡ y : (_ : I) → Empty}}))
+                 (λ (p : {x ≡ y : (_ : I) → Empty}) → p)
+                 e)
 
         def coe-open-diag : evidence Π (-A : Type) → Π (x : Nat) →
           {coe i0 i0 (λ _ → Nat) x ≡ coe i1 i1 (λ _ → Nat) x : (_ : I) → Nat} :=
@@ -328,14 +472,73 @@ defmodule Muro.PathTest do
 
     assert {:error, msg} =
              check_src(
-               "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
+               "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
              )
 
     assert msg =~ "erased"
 
     assert check_src(
+             "def ok-evid : evidence Π (y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
+           ) == :ok
+
+    assert check_src(
              "def ok-spec : spec Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
            ) == :ok
+
+    # Mode, use, and descent refusals inside check_kan on PathP endpoints.
+    assert {:error, msg} =
+             check_src("""
+             def s0 : spec Nat := 0
+             def bad : evidence {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+               coe i0 i1
+                 (λ (i : I) → {tinc 0 ≡ tsquash (tinc s0) (tinc 0) i : (_ : I) → Trunc Nat})
+                 (λ (_ : I) → tinc 0)
+             """)
+
+    assert msg =~ "no promotion"
+
+    assert {:error, msg} =
+             check_src("""
+             def bad : evidence Π (x : Nat) → {tinc x ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+               λ (x : Nat) →
+                 coe i0 i1
+                   (λ (i : I) → {tinc x ≡ tsquash (tinc x) (tinc 0) i : (_ : I) → Trunc Nat})
+                   (λ (_ : I) → tinc x)
+             """)
+
+    assert msg =~ "affine variable used twice"
+
+    assert {:error, msg} =
+             check_src("""
+             def bad : evidence Π (x : Nat) → {tinc 0 ≡ tinc (plus x x) : (_ : I) → Trunc Nat} :=
+               coe i0 i1
+                 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus x x)) i : (_ : I) → Trunc Nat})
+                 (λ (x : Nat) → λ (_ : I) → tinc 0)
+             """)
+
+    assert msg =~ "affine variable used twice"
+
+    assert {:error, msg} =
+             check_src("""
+             def use-fn-twice : run Π (+f : Nat → Nat) → Nat := λ (+f : Nat → Nat) → plus (f 0) (f 1)
+             def bad : evidence Π (f : Nat → Nat) → {tinc 0 ≡ tinc (use-fn-twice f) : (_ : I) → Trunc Nat} :=
+               coe i0 i1
+                 (λ (i : I) → Π (f : Nat → Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (use-fn-twice f)) i : (_ : I) → Trunc Nat})
+                 (λ (f : Nat → Nat) → λ (_ : I) → tinc 0)
+             """)
+
+    assert msg =~ "affine variable used as reusable"
+
+    assert {:error, msg} =
+             check_src("""
+             def bad-rec : evidence Π (n : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+               λ (n : Nat) →
+                 coe i0 i1
+                   (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (bad-rec n @ i0) i : (_ : I) → Trunc Nat})
+                   (λ (_ : I) → tinc 0)
+             """)
+
+    assert msg =~ "does not descend"
 
     assert {:error, msg} =
              check_src(
@@ -1249,6 +1452,794 @@ defmodule Muro.PathTest do
                """)
 
       assert msg =~ "type grade 0 does not allow"
+    end
+
+    test "linear %1 and graded binders interact accurately with coe over Pi and PathP" do
+      # Non-dependent linear and grade-1 function types are Kan-fibrant under coe.
+      assert check_src("""
+             def lin-fwd : evidence Π (%1 n : Nat) → Nat :=
+               coe i0 i1 (λ (_ : I) → Π (%1 n : Nat) → Nat) (λ (%1 n : Nat) → n)
+
+             def lin-rev : evidence Π (%1 n : Nat) → Nat :=
+               coe i1 i0 (λ (_ : I) → Π (%1 n : Nat) → Nat) (λ (%1 n : Nat) → n)
+
+             def g1 : evidence Π (n : (1, 0) Nat) → Nat :=
+               coe i0 i1 (λ (_ : I) → Π (n : (1, 0) Nat) → Nat) (λ (n : (1, 0) Nat) → n)
+
+             def g1-iv : evidence Π (n : ([1, 1], 0) Nat) → Nat :=
+               coe i0 i1 (λ (_ : I) → Π (n : ([1, 1], 0) Nat) → Nat) (λ (n : ([1, 1], 0) Nat) → n)
+
+             def g2 : evidence Π (n : (2, 0) Nat) → Nat :=
+               coe i0 i1 (λ (_ : I) → Π (n : (2, 0) Nat) → Nat) (λ (n : (2, 0) Nat) → plus n n)
+             """) == :ok
+
+      # Linear %1 binder under coe over Pi still refuses reusable or duplicate uses in PathP endpoints.
+      assert {:error, msg} =
+               check_src("""
+               def use-fn-twice : run Π (+f : Nat → Nat) → Nat := λ (+f : Nat → Nat) → plus (f 0) (f 1)
+               def drop-fn : evidence Π (f : Nat → Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+                 λ (f : Nat → Nat) → λ (_ : I) → tinc 0
+               def bad : evidence Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc (use-fn-twice f) : (_ : I) → Trunc Nat} :=
+                 coe i0 i1
+                   (λ (i : I) → Π (%1 f : Nat → Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (use-fn-twice f)) i : (_ : I) → Trunc Nat})
+                   (λ (%1 f : Nat → Nat) → drop-fn f)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def drop-nat : evidence Π (n : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} :=
+                 λ (n : Nat) → λ (_ : I) → tinc 0
+               def bad : evidence Π (%1 n : Nat) → {tinc 0 ≡ tinc (plus n n) : (_ : I) → Trunc Nat} :=
+                 coe i0 i1
+                   (λ (i : I) → Π (%1 n : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus n n)) i : (_ : I) → Trunc Nat})
+                   (λ (%1 n : Nat) → drop-nat n)
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      # Erased grade (0, ω) binder on Pi is still refused by check_kan.
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Π (n : (0, ω) Nat) → Nat :=
+                 coe i0 i1 (λ (_ : I) → Π (n : (0, ω) Nat) → Nat) (λ (n : (0, ω) Nat) → 0)
+               """)
+
+      assert msg =~ "coe requires a Kan fibrant type family"
+
+      # Grade checker counts computational uses in PathP endpoints inside coe.
+      assert check_src("""
+             def g1w : evidence
+               Π (x : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (x : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p
+
+             def g11 : evidence
+               Π (x : (1, 1) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (x : (1, 1) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p
+
+             def g1w-both-ends : evidence
+               Π (x : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc x ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (x : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tsquash (tinc 0) (tinc x) i ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                   p
+
+             def g2w2 : evidence
+               Π (x : (2, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} × Nat :=
+               λ (x : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p, x)
+
+             def g2w-pi-pathp : evidence
+               Π (x : (2, ω) Nat) →
+               Π (g : Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               (Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat}) × Nat :=
+               λ (x : (2, ω) Nat) →
+               λ (g : Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) → Π (y : (1, 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                    g,
+                  x)
+
+             data Vec (A : Type) : Nat → Type where
+               vnil : Vec A 0
+
+             def g01-type-only-in-end : evidence
+               Π (p : {0 ≡ 0 : (_ : I) → Nat}) →
+               {0 ≡ 0 : (_ : I) → Nat} :=
+               λ (p : {0 ≡ 0 : (_ : I) → Nat}) →
+                 (λ (x : (0, 1) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       {0 ≡ (λ (-A : Type) → 0) (Vec Nat x) : (_ : I) → Nat})
+                     p) 0
+             """) == :ok
+
+      # Type-only mention in a PathP endpoint counts once (not zero and not twice).
+      assert {:error, msg} =
+               check_src("""
+               data Vec (A : Type) : Nat → Type where
+                 vnil : Vec A 0
+
+               def g00-type-only-in-end : evidence
+                 Π (p : {0 ≡ 0 : (_ : I) → Nat}) →
+                 {0 ≡ 0 : (_ : I) → Nat} :=
+                 λ (p : {0 ≡ 0 : (_ : I) → Nat}) →
+                   (λ (x : (0, 0) Nat) →
+                     coe i0 i1
+                       (λ (i : I) →
+                         {0 ≡ (λ (-A : Type) → 0) (Vec Nat x) : (_ : I) → Nat})
+                       p) 0
+               """)
+
+      assert msg =~ "type grade 0 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               data Vec (A : Type) : Nat → Type where
+                 vnil : Vec A 0
+
+               def g02-type-only-in-end : evidence
+                 Π (p : {0 ≡ 0 : (_ : I) → Nat}) →
+                 {0 ≡ 0 : (_ : I) → Nat} :=
+                 λ (p : {0 ≡ 0 : (_ : I) → Nat}) →
+                   (λ (x : (0, 2) Nat) →
+                     coe i0 i1
+                       (λ (i : I) →
+                         {0 ≡ (λ (-A : Type) → 0) (Vec Nat x) : (_ : I) → Nat})
+                       p) 0
+               """)
+
+      assert msg =~ "type grade 2 does not allow 1 uses"
+
+      # Grade (2, ω) under coe over Pi + PathP also catches 3 computational uses.
+      assert {:error, msg} =
+               check_src("""
+               def g2w-pi-pathp-too-many : evidence
+                 Π (x : (2, ω) Nat) →
+                 Π (g : Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat}) × Nat :=
+                 λ (x : (2, ω) Nat) →
+                 λ (g : Π (y : (1, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) → Π (y : (1, 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                      g,
+                    plus x x)
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      # Grade (2, ω) must refuse 3 computational uses (1 in PathP endpoint + 2 in plus x x).
+      assert {:error, msg} =
+               check_src("""
+               def g2w-too-many : evidence
+                 Π (x : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p, plus x x)
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      # Grade (2, ω) must refuse 1 computational use (only in PathP endpoint).
+      assert {:error, msg} =
+               check_src("""
+               def g2w-too-few : evidence
+                 Π (x : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+                 λ (x : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      # Grade (1, ω) must refuse 2 computational uses (1 in PathP endpoint + 1 in pair component).
+      assert {:error, msg} =
+               check_src("""
+               def g1w-dup : evidence
+                 Π (x : (1, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) p, x)
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      # coePi always consumes the Π binder once via `f (coe s r B x)`, so an affine
+      # or linear %1 Π binder cannot also be used computationally in a PathP endpoint
+      # (which would duplicate the binder on one step of coePi reduction), whereas a
+      # reusable + binder on a copyable domain is accepted.
+      assert {:error, msg} =
+               check_src("""
+               def affine-pi-dup : evidence
+                 Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def linear-fn-pi-dup : evidence
+                 Π (g : Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc (f 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (%1 f : Nat → Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (%1 f : Nat → Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (f 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert check_src("""
+             def reuse-pi-dep-ok : evidence
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                   f
+
+             def spec-affine-pi-dep-ok : spec
+               Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} :=
+               λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat})
+                   f
+             """) == :ok
+
+      # Finite computational grades on Π binders inside coe cannot also be used in PathP
+      # endpoints (f already has budget up to the grade's upper bound), while unbounded
+      # grades (ω, ω) and ([1, ω], ω) remain accepted.
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-end-use : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (plus y (plus y y)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y (plus y y))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 5 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv02-end-use : evidence
+                 Π (g : Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([0, 2], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow 3 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      assert check_src("""
+             def pi-ww-dep-ok : evidence
+               Π (g : Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc (plus y y) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : (ω, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : (ω, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-iv1w-dep-ok : evidence
+               Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (plus y y) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
+                   g
+             """) == :ok
+    end
+
+    test "match and binders inside coe PathP endpoints keep gamma aligned" do
+      # Regression for under_kan off-by-one gamma shift: unsound Nat match acceptance
+      # when an outer (ω, ω) binder sits behind an inner (2, ω) binder.
+      assert {:error, msg} =
+               check_src("""
+               def nat-unsound-0 : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def nat-unsound-3 : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) k) : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) k)) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def nat-left-end-0 : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) ≡ tinc 0 : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i ≡ tinc 0 : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      # Regression for under_kan off-by-one gamma shift: unsound Opt wsome acceptance.
+      assert {:error, msg} =
+               check_src("""
+               def opt-unsound-0 : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (o : (2, ω) Opt U8) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (match o motive (λ _ → Nat) | wsome v => 0 | wnone => 0) : (_ : I) → Trunc Nat} × Opt U8 :=
+                 λ (x : (ω, ω) Nat) → λ (o : (2, ω) Opt U8) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match o motive (λ _ → Nat) | wsome v => 0 | wnone => 0)) i : (_ : I) → Trunc Nat})
+                      p,
+                    o)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def opt-unsound-3 : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (o : (2, ω) Opt U8) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (match o motive (λ _ → Nat) | wsome v => plus (plus (toNat v) (toNat v)) (toNat v) | wnone => 0) : (_ : I) → Trunc Nat} × Opt U8 :=
+                 λ (x : (ω, ω) Nat) → λ (o : (2, ω) Opt U8) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match o motive (λ _ → Nat) | wsome v => plus (plus (toNat v) (toNat v)) (toNat v) | wnone => 0)) i : (_ : I) → Trunc Nat})
+                      p,
+                    o)
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      # Regression for under_kan false rejections of valid Nat and Opt matches,
+      # plus pred_grade inheriting reusable (+n / +o) outer and inner binders.
+      assert check_src("""
+             def nat-valid-2 : evidence
+               Π (y : (2, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat} × Nat :=
+               λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                    p,
+                  y)
+
+             def nat-valid-omega : evidence
+               Π (y : (ω, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat} :=
+               λ (y : (ω, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                   p
+
+             def nat-valid-2-under-1 : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+
+             def opt-valid-2 : evidence
+               Π (x : (1, ω) Nat) →
+               Π (o : (2, ω) Opt U8) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (match o motive (λ _ → Nat) | wsome v => plus (toNat v) (toNat v) | wnone => 0) : (_ : I) → Trunc Nat} × (Nat × Opt U8) :=
+               λ (x : (1, ω) Nat) → λ (o : (2, ω) Opt U8) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (tinc (match o motive (λ _ → Nat) | wsome v => plus (toNat v) (toNat v) | wnone => 0)) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, o))
+
+             def outer-reuse-nat : evidence
+               Π (+n : Nat) →
+               Π (y : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (plus y (match n motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) : (_ : I) → Trunc Nat} :=
+               λ (+n : Nat) → λ (y : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y (match n motive (λ _ → Nat) | 0 => 0 | suc k => plus k k))) i : (_ : I) → Trunc Nat})
+                   p
+
+             def outer-reuse-opt : evidence
+               Π (+o : Opt U8) →
+               Π (y : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (plus y (match o motive (λ _ → Nat) | wsome v => plus (toNat v) (toNat v) | wnone => 0)) : (_ : I) → Trunc Nat} :=
+               λ (+o : Opt U8) → λ (y : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y (match o motive (λ _ → Nat) | wsome v => plus (toNat v) (toNat v) | wnone => 0))) i : (_ : I) → Trunc Nat})
+                   p
+
+             def inner-reuse-lam : evidence
+               Π (y : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc ((λ (+z : Nat) → match z motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) y) : (_ : I) → Trunc Nat} :=
+               λ (y : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+z : Nat) → match z motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) y)) i : (_ : I) → Trunc Nat})
+                   p
+
+             def nested-reuse-match : evidence
+               Π (+n : Nat) →
+               Π (y : (1, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (plus y (match n motive (λ _ → Nat) | 0 => 0 | suc k => match k motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) : (_ : I) → Trunc Nat} :=
+               λ (+n : Nat) → λ (y : (1, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y (match n motive (λ _ → Nat) | 0 => 0 | suc k => match k motive (λ _ → Nat) | 0 => 0 | suc m => plus m m))) i : (_ : I) → Trunc Nat})
+                   p
+             """) == :ok
+
+      # Additional binding forms inside coe PathP endpoints: inner graded λ, letp,
+      # mdata, nested coe, hcom, 2D PathP/plam, Pi (codomain and domain), and trec.
+      assert check_src("""
+             data PairN : Type where
+               mk : Π (a : Nat) → Π (b : Nat) → PairN
+
+             def inner-graded-lam-ok : evidence
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc ((λ (z : (2, ω) Nat) → plus z z) 0) : (_ : I) → Trunc Nat} :=
+               λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (z : (2, ω) Nat) → plus z z) 0)) i : (_ : I) → Trunc Nat})
+                   p
+
+             def letp-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (let (a, b) = (0, 0) in match y motive (λ _ → Nat) | 0 => a | suc k => plus b (plus k k)) : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (tinc (let (a, b) = (0, 0) in match y motive (λ _ → Nat) | 0 => a | suc k => plus b (plus k k))) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+
+             def mdata-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (d : PairN) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ tinc (match d motive (λ _ → Nat) | mk a b => match y motive (λ _ → Nat) | 0 => a | suc k => plus b (plus k k)) : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) → λ (d : PairN) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (tinc (match d motive (λ _ → Nat) | mk a b => match y motive (λ _ → Nat) | 0 => a | suc k => plus b (plus k k))) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+
+             def nested-coe-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ (coe i0 i1 (λ (j : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) j : (_ : I) → Trunc Nat}) q) @ i1 : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) →
+               λ (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) ((coe i0 i1 (λ (j : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) j : (_ : I) → Trunc Nat}) q) @ i1) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+
+             def hcom-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ hcom i0 i1 (λ (_ : I) → Trunc Nat) i1 (λ (_ : I) → tinc 0) (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) k) (λ (_ : I) → tinc 0) : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (hcom i0 i1 (λ (_ : I) → Trunc Nat) i1 (λ (_ : I) → tinc 0) (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) k) (λ (_ : I) → tinc 0)) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+
+             def path2d-plam-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (sq : {(λ (k : I) → tsquash (tinc 0) (tinc 0) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc 0) k) : (_ : I) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}}) →
+               {(λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) k)
+                : (_ : I) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m) : (_ : I) → Trunc Nat}} × Nat :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) →
+               λ (sq : {(λ (k : I) → tsquash (tinc 0) (tinc 0) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc 0) k) : (_ : I) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {(λ (k : I) → tsquash (tinc 0) (tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) i) k)
+                       ≡
+                       (λ (k : I) → tsquash (tinc 0) (tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) i) k)
+                       : (_ : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m)) i : (_ : I) → Trunc Nat}})
+                    sq,
+                  x)
+
+             def pi-cod-and-dom-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (g : Π (z : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               (Π (z : Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat}) × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) →
+               λ (g : Π (z : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      Π (z : Nat) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                    g,
+                  (x, y))
+
+             def pi-dom-pathp-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (g : Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Nat) →
+               (Π (q : {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat}) → Nat) × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) →
+               λ (g : Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Nat) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      Π (q : {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat}) → Nat)
+                    g,
+                  (x, y))
+
+             def trec-ok : evidence
+               Π (x : (1, ω) Nat) →
+               Π (y : (2, ω) Nat) →
+               Π (t : Trunc Nat) →
+               Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               {tinc 0 ≡ trec Nat (Trunc Nat) (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (k : I) → tsquash a b k) (λ (n : Nat) → tinc (plus n (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m))) t : (_ : I) → Trunc Nat} × (Nat × Nat) :=
+               λ (x : (1, ω) Nat) → λ (y : (2, ω) Nat) → λ (t : Trunc Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (coe i0 i1
+                    (λ (i : I) →
+                      {tinc 0 ≡ tsquash (tinc 0) (trec Nat (Trunc Nat) (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (k : I) → tsquash a b k) (λ (n : Nat) → tinc (plus n (match y motive (λ _ → Nat) | 0 => 0 | suc m => plus m m))) t) i : (_ : I) → Trunc Nat})
+                    p,
+                  (x, y))
+             """) == :ok
+
+      # Soundness refusals across nested coe, letp, mdata, hcom, 2D PathP/plam,
+      # Pi codomain/domain, inner graded λ, and trec.
+      assert {:error, msg} =
+               check_src("""
+               def nested-coe-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ (coe i0 i1 (λ (j : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) j : (_ : I) → Trunc Nat}) q) @ i1 : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) →
+                 λ (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) ((coe i0 i1 (λ (j : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) j : (_ : I) → Trunc Nat}) q) @ i1) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def letp-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (let (a, b) = (0, 0) in match y motive (λ _ → Nat) | 0 => a | suc k => b) : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (let (a, b) = (0, 0) in match y motive (λ _ → Nat) | 0 => a | suc k => b)) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               data PairN : Type where
+                 mk : Π (a : Nat) → Π (b : Nat) → PairN
+
+               def mdata-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (d : PairN) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc (match d motive (λ _ → Nat) | mk a b => match y motive (λ _ → Nat) | 0 => a | suc k => b) : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (d : PairN) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (tinc (match d motive (λ _ → Nat) | mk a b => match y motive (λ _ → Nat) | 0 => a | suc k => b)) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def hcom-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ hcom i0 i1 (λ (_ : I) → Trunc Nat) i1 (λ (_ : I) → tinc 0) (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) k) (λ (_ : I) → tinc 0) : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (hcom i0 i1 (λ (_ : I) → Trunc Nat) i1 (λ (_ : I) → tinc 0) (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) k) (λ (_ : I) → tinc 0)) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def path2d-plam-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (sq : {(λ (k : I) → tsquash (tinc 0) (tinc 0) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc 0) k) : (_ : I) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}}) →
+                 {(λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) k)
+                  : (_ : I) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0) : (_ : I) → Trunc Nat}} :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) →
+                 λ (sq : {(λ (k : I) → tsquash (tinc 0) (tinc 0) k) ≡ (λ (k : I) → tsquash (tinc 0) (tinc 0) k) : (_ : I) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       {(λ (k : I) → tsquash (tinc 0) (tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) i) k)
+                        ≡
+                        (λ (k : I) → tsquash (tinc 0) (tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) i) k)
+                        : (_ : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0)) i : (_ : I) → Trunc Nat}})
+                     sq
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-cod-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (g : Π (z : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (Π (z : Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat}) × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) →
+                 λ (g : Π (z : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        Π (z : Nat) →
+                          {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                      g,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-dom-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (g : Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Nat) →
+                 (Π (q : {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat}) → Nat) × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) →
+                 λ (g : Π (q : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Nat) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        Π (q : {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat}) → Nat)
+                      g,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def inner-graded-lam-bad : evidence
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ tinc ((λ (z : (2, ω) Nat) → plus z (match z motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) k)) 0) : (_ : I) → Trunc Nat} :=
+                 λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (z : (2, ω) Nat) → plus z (match z motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) k)) 0)) i : (_ : I) → Trunc Nat})
+                     p
+               """)
+
+      assert msg =~ "grade 2 does not allow 3 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def trec-bad : evidence
+                 Π (x : (ω, ω) Nat) →
+                 Π (y : (2, ω) Nat) →
+                 Π (t : Trunc Nat) →
+                 Π (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ trec Nat (Trunc Nat) (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (k : I) → tsquash a b k) (λ (n : Nat) → tinc (plus n (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0))) t : (_ : I) → Trunc Nat} × Nat :=
+                 λ (x : (ω, ω) Nat) → λ (y : (2, ω) Nat) → λ (t : Trunc Nat) → λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                      (λ (i : I) →
+                        {tinc 0 ≡ tsquash (tinc 0) (trec Nat (Trunc Nat) (λ (a : Trunc Nat) → λ (b : Trunc Nat) → λ (k : I) → tsquash a b k) (λ (n : Nat) → tinc (plus n (match y motive (λ _ → Nat) | 0 => 0 | suc m => 0))) t) i : (_ : I) → Trunc Nat})
+                      p,
+                    y)
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
     end
 
     test "repr handles data types carrying erased Trunc fields" do

@@ -117,6 +117,8 @@ def bind_spine : run Π (+ env : Env) → Π (+ spine : BVal) → Env :=
     match spine motive (λ _ → Env)
       | b_int _ => env
       | b_atom _ => env
+      | b_ref _ => env
+      | b_pid _ _ => env
       | b_nil => env
       | b_cons h t => bind_spine (env_cons h env) t
       | b_tuple _ => env
@@ -173,6 +175,8 @@ def guard_of : run Π (+ v : BVal) → BGuard :=
     match v motive (λ _ → BGuard)
       | b_int _ => b_is_true v
       | b_atom _ => b_is_true v
+      | b_ref _ => b_is_true v
+      | b_pid _ _ => b_is_true v
       | b_nil => b_is_true v
       | b_cons _ _ => b_is_true v
       | b_tuple _ => b_is_true v
@@ -192,6 +196,8 @@ def catch_guard : run Π (+ v : BVal) → BVal :=
     match v motive (λ _ → BVal)
       | b_int _ => v
       | b_atom _ => v
+      | b_ref _ => v
+      | b_pid _ _ => v
       | b_nil => v
       | b_cons _ _ => v
       | b_tuple _ => v
@@ -290,6 +296,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
                   | wtrue => p_yes env
                   | wfalse => p_no)
               | b_atom x0 => p_no
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_no
               | b_cons x0 x1 => p_no
               | b_tuple x0 => p_no
@@ -302,6 +310,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
                 (match strEq t s motive (λ _ → PAns)
                   | wtrue => p_yes env
                   | wfalse => p_no)
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_no
               | b_cons x0 x1 => p_no
               | b_tuple x0 => p_no
@@ -311,6 +321,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_pnil => (match val motive (λ _ → PAns)
               | b_int x0 => p_no
               | b_atom x0 => p_no
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_yes env
               | b_cons x0 x1 => p_no
               | b_tuple x0 => p_no
@@ -320,6 +332,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_pcons h t => (match val motive (λ _ → PAns)
               | b_int x0 => p_no
               | b_atom x0 => p_no
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_no
               | b_cons vh vt =>
                 (match pmatch f mod h vh env motive (λ _ → PAns)
@@ -333,6 +347,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_ptuple ps => (match val motive (λ _ → PAns)
               | b_int x0 => p_no
               | b_atom x0 => p_no
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_no
               | b_cons x0 x1 => p_no
               | b_tuple xs => pmatch_spine f mod ps xs env
@@ -344,6 +360,8 @@ def pmatch : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (pat : CTerm) →
           | c_pmap kvs => (match val motive (λ _ → PAns)
               | b_int x0 => p_no
               | b_atom x0 => p_no
+              | b_ref x0 => p_no
+              | b_pid x0 x1 => p_no
               | b_nil => p_no
               | b_cons x0 x1 => p_no
               | b_tuple x0 => p_no
@@ -466,6 +484,8 @@ def letn_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ v : BVal) →
         (match v motive (λ _ → BVal)
           | b_int _ => b_err "badmatch"
           | b_atom _ => b_err "badmatch"
+          | b_ref _ => b_err "badmatch"
+          | b_pid _ _ => b_err "badmatch"
           | b_nil => b_err "badmatch"
           | b_cons _ _ => b_err "badmatch"
           | b_tuple xs => ceval f mod body (bind_spine env xs)
@@ -481,6 +501,8 @@ def case_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ v : BVal) →
         (match v motive (λ _ → BVal)
           | b_int n => try_clauses f mod clauses (b_int n) env "case_clause"
           | b_atom s => try_clauses f mod clauses (b_atom s) env "case_clause"
+          | b_ref id => try_clauses f mod clauses (b_ref id) env "case_clause"
+          | b_pid kind id => try_clauses f mod clauses (b_pid kind id) env "case_clause"
           | b_nil => try_clauses f mod clauses b_nil env "case_clause"
           | b_cons h t => try_clauses f mod clauses (b_cons h t) env "case_clause"
           | b_tuple xs => try_clauses f mod clauses (b_tuple xs) env "case_clause"
@@ -496,6 +518,8 @@ def apply_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ name : Strin
         (match spine motive (λ _ → BVal)
           | b_int _ => b_err "bad_args"
           | b_atom _ => b_err "bad_args"
+          | b_ref _ => b_err "bad_args"
+          | b_pid _ _ => b_err "bad_args"
           | b_nil => ceval f mod (lookup_fun mod name arity) env_nil
           | b_cons h t => ceval f mod (lookup_fun mod name arity) (bind_spine env_nil (b_cons h t))
           | b_tuple _ => b_err "bad_args"
@@ -547,6 +571,8 @@ def pmatch_spine : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (ps : CTerm
           | c_pspine h t => (match xs motive (λ _ → PAns)
               | b_int _ => p_no
               | b_atom _ => p_no
+              | b_ref _ => p_no
+              | b_pid _ _ => p_no
               | b_nil => p_no
               | b_cons vh vt =>
                 (match pmatch f mod h vh env motive (λ _ → PAns)
@@ -560,6 +586,8 @@ def pmatch_spine : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (ps : CTerm
           | c_pend => (match xs motive (λ _ → PAns)
               | b_int _ => p_no
               | b_atom _ => p_no
+              | b_ref _ => p_no
+              | b_pid _ _ => p_no
               | b_nil => p_yes env
               | b_cons _ _ => p_no
               | b_tuple _ => p_no
@@ -733,6 +761,8 @@ def mcase_go : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ scruts : CTe
         (match eval_list f mod scruts env motive (λ _ → BVal)
           | b_int _ => b_err "bad_values"
           | b_atom _ => b_err "bad_values"
+          | b_ref _ => b_err "bad_values"
+          | b_pid _ _ => b_err "bad_values"
           | b_nil => try_mclauses f mod clauses b_nil env "case_clause"
           | b_cons h t => try_mclauses f mod clauses (b_cons h t) env "case_clause"
           | b_tuple _ => b_err "bad_values"
@@ -746,16 +776,22 @@ def split2_spine : run Π (+ xs : BVal) → Two :=
     match xs motive (λ _ → Two)
       | b_int _ => two_bad "bad_return"
       | b_atom _ => two_bad "bad_return"
+      | b_ref _ => two_bad "bad_return"
+      | b_pid _ _ => two_bad "bad_return"
       | b_nil => two_bad "bad_return"
       | b_cons a rest =>
         (match rest motive (λ _ → Two)
           | b_int _ => two_bad "bad_return"
           | b_atom _ => two_bad "bad_return"
+          | b_ref _ => two_bad "bad_return"
+          | b_pid _ _ => two_bad "bad_return"
           | b_nil => two_bad "bad_return"
           | b_cons b tl0 =>
             (match tl0 motive (λ _ → Two)
               | b_int _ => two_bad "bad_return"
               | b_atom _ => two_bad "bad_return"
+              | b_ref _ => two_bad "bad_return"
+              | b_pid _ _ => two_bad "bad_return"
               | b_nil => two_ok a b
               | b_cons _ _ => two_bad "bad_return"
               | b_tuple _ => two_bad "bad_return"
@@ -776,6 +812,8 @@ def split2 : run Π (+ v : BVal) → Two :=
     match v motive (λ _ → Two)
       | b_int _ => two_bad "bad_return"
       | b_atom _ => two_bad "bad_return"
+      | b_ref _ => two_bad "bad_return"
+      | b_pid _ _ => two_bad "bad_return"
       | b_nil => two_bad "bad_return"
       | b_cons _ _ => two_bad "bad_return"
       | b_tuple xs => split2_spine xs
@@ -788,21 +826,29 @@ def split3_spine : run Π (+ xs : BVal) → Three :=
     match xs motive (λ _ → Three)
       | b_int _ => three_bad "bad_return"
       | b_atom _ => three_bad "bad_return"
+      | b_ref _ => three_bad "bad_return"
+      | b_pid _ _ => three_bad "bad_return"
       | b_nil => three_bad "bad_return"
       | b_cons a rest =>
         (match rest motive (λ _ → Three)
           | b_int _ => three_bad "bad_return"
           | b_atom _ => three_bad "bad_return"
+          | b_ref _ => three_bad "bad_return"
+          | b_pid _ _ => three_bad "bad_return"
           | b_nil => three_bad "bad_return"
           | b_cons b rest2 =>
             (match rest2 motive (λ _ → Three)
               | b_int _ => three_bad "bad_return"
               | b_atom _ => three_bad "bad_return"
+              | b_ref _ => three_bad "bad_return"
+              | b_pid _ _ => three_bad "bad_return"
               | b_nil => three_bad "bad_return"
               | b_cons c tl0 =>
                 (match tl0 motive (λ _ → Three)
                   | b_int _ => three_bad "bad_return"
                   | b_atom _ => three_bad "bad_return"
+                  | b_ref _ => three_bad "bad_return"
+                  | b_pid _ _ => three_bad "bad_return"
                   | b_nil => three_ok a b c
                   | b_cons _ _ => three_bad "bad_return"
                   | b_tuple _ => three_bad "bad_return"
@@ -827,6 +873,8 @@ def split3 : run Π (+ v : BVal) → Three :=
     match v motive (λ _ → Three)
       | b_int _ => three_bad "bad_return"
       | b_atom _ => three_bad "bad_return"
+      | b_ref _ => three_bad "bad_return"
+      | b_pid _ _ => three_bad "bad_return"
       | b_nil => three_bad "bad_return"
       | b_cons _ _ => three_bad "bad_return"
       | b_tuple xs => split3_spine xs
@@ -839,6 +887,8 @@ def atom_is : run Π (+ v : BVal) → Π (+ s : String) → WBool :=
     match v motive (λ _ → WBool)
       | b_int _ => wfalse
       | b_atom t => strEq t s
+      | b_ref _ => wfalse
+      | b_pid _ _ => wfalse
       | b_nil => wfalse
       | b_cons _ _ => wfalse
       | b_tuple _ => wfalse
@@ -880,7 +930,7 @@ def gs_init : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ arg : BVal) �
 
 -- handle_call/3: message at index 2, client name at index 1, state at index 0.
 -- handle_cast/2: message at index 1, state at index 0.
--- The client name stands for From. The lowering refuses a use of From.
+-- In this pure single-mailbox cut, the client name stands for From.
 def gs_step : run Π (+ fuel : Nat) → Π (+ mod : Mod) → Π (+ state : BVal) → Π (+ box : Mail) → GStep :=
   λ (+ fuel : Nat) → λ (+ mod : Mod) → λ (+ state : BVal) → λ (+ box : Mail) →
     match box motive (λ _ → GStep)
@@ -1136,3 +1186,21 @@ def ex_rec_bad : run CTerm :=
         (c_noclause "case_clause")))
 
 def ex_rec_bad_ok : evidence {ceval ex_fuel m_end ex_rec_bad env_nil ≡ b_err "badrecord" : BVal} := refl
+
+def ex_pid_case : run CTerm :=
+  c_case (c_var 0)
+    (c_clauses (c_ptuple (c_pspine c_pwild (c_pspine c_pwild c_pend))) (c_atom "true") (c_int (toI64 1))
+      (c_clauses c_pvar (c_uop u_is_pid (c_var 0)) (c_int (toI64 2))
+        (c_noclause "case_clause")))
+
+def ex_pid_case_ok : evidence
+  {ceval ex_fuel m_end ex_pid_case (env_cons (b_pid "client" "c1") env_nil) ≡ b_int (toI64 2) : BVal} := refl
+
+def ex_ref_case : run CTerm :=
+  c_case (c_var 0)
+    (c_clauses (c_pint (toI64 1)) (c_atom "true") (c_int (toI64 1))
+      (c_clauses c_pvar (c_uop u_is_ref (c_var 0)) (c_int (toI64 3))
+        (c_noclause "case_clause")))
+
+def ex_ref_case_ok : evidence
+  {ceval ex_fuel m_end ex_ref_case (env_cons (b_ref (toI64 1)) env_nil) ≡ b_int (toI64 3) : BVal} := refl

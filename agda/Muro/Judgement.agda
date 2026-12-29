@@ -522,12 +522,13 @@ data _,_⊢[_]_kan⊣_ σ Γ where
     → σ , Γ ⊢[ m ] C kan⊣ uC
     → combine m uB uC ≡ ok u
     → σ , Γ ⊢[ m ] prod B C kan⊣ u
-  kan⊢-pi : ∀ {m q B C uB bC uC u}
+  kan⊢-pi : ∀ {m q B C uB bC bC′ uC u}
     → (q ≡ erased → ⊥)
     → CopyOk σ q B
     → σ , Γ ⊢[ m ] B kan⊣ uB
     → σ , ext Γ q B ⊢[ m ] C kan⊣ (bC ∷ uC)
-    → checkBound m q bC ≡ ok tt
+    → coePiUse m q bC ≡ ok bC′
+    → checkBound m q bC′ ≡ ok tt
     → combine m uB uC ≡ ok u
     → σ , Γ ⊢[ m ] pi q B C kan⊣ u
   kan⊢-pathP : ∀ {m B a0 a1 bB uB u0 u1 u}
@@ -544,7 +545,7 @@ data _,_⊢[_]_kan⊣_ σ Γ where
 kan⊢→Kan : ∀ {σ n} {Γ : Ctx n} {m A u} → σ , Γ ⊢[ m ] A kan⊣ u → Kan σ A
 kan⊢→Kan (kan⊢-base cb)            = kan-base cb
 kan⊢→Kan (kan⊢-prod kB kC _)       = kan-prod (kan⊢→Kan kB) (kan⊢→Kan kC)
-kan⊢→Kan (kan⊢-pi _ rok kB kC _ _) = kan-pi rok (kan⊢→Kan kB) (kan⊢→Kan kC)
+kan⊢→Kan (kan⊢-pi _ rok kB kC _ _ _) = kan-pi rok (kan⊢→Kan kB) (kan⊢→Kan kC)
 kan⊢→Kan (kan⊢-pathP kB _ _ _ _)   = kan-pathP (kan⊢→Kan kB)
 kan⊢→Kan (kan⊢-trunc kB)           = kan-trunc (kan⊢→Kan kB)
 

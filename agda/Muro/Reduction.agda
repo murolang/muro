@@ -1927,7 +1927,7 @@ mutual
   coeDevView (f32 _ _)    = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView ivl          = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView i0           = cdv-other _ (λ _ _ _ _ → refl)
-  coeDevView (i1)          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView i1          = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (pathP B a0 a1) = cdv-pathP B a0 a1
   coeDevView (plam _)     = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (papp _ _)   = cdv-other _ (λ _ _ _ _ → refl)

@@ -865,7 +865,9 @@ defmodule Muro.BeamUpgradeTest do
       assert Lower.needs_world?(lowered_v2), "expected #{dir_name} to require World"
 
       assert {:error, msg} = Beam.check_spec([v1_beam], spec, to: v2_beam)
-      assert msg =~ "hot upgrade with handle_info, timers, timeouts, or effects is not supported"
+
+      assert msg =~
+               "hot upgrade with handle_info, terminate, timers, timeouts, monitors, links, exits, From, or effects is not supported"
     end
   end
 
