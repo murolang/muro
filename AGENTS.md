@@ -61,7 +61,8 @@ mix muro.synth path.muro                    # version space; exit 0 is the check
 mix muro.synth path.muro --on traces        # that search; default when the book defines step
 mix muro.synth path.muro --out out.muro --oracle trace
 mix muro.fill path.muro --def name          # fill one ? body by search; the checker decides
-mix muro.trace path.muro trace.ndjson       # step one session or choreography against a recorded trace
+mix muro.trace path.muro trace.ndjson       # check a recorded NDJSON trace (sessions via Muro.Deriv, choreographies via Muro.Choreo.advance/2)
+mix muro.trace path.muro --live             # check live NDJSON messages on stdin; --save-state / --load-state persist muro.trace.state/v1
 mix muro.trace --generate path.muro         # write valid traces; --limit 16, --max-steps 32
 mix muro.lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]          # lower pure Rust into a Muro book; stdout or -o
 mix muro.lower --from beam FILE.beam ... --spec SPEC.exs [--check]      # lower BEAM gen_server to Muro and check interleavings
@@ -100,7 +101,7 @@ make agda                                   # Job B only; needs vendor/agda-stdl
 
 `mix muro.fill path.muro --def name` writes a body for a definition whose body is `?`. It tries terms in order of size. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. A spec is kept the same way. It is a search. It is not `mix muro.synth`. See [Fill](manual/fill.md).
 
-`mix muro.trace path.muro trace.ndjson` steps one session or one choreography against a recorded NDJSON trace. `mix muro.trace --generate path.muro` writes traces of that protocol. See [Traces](manual/trace.md).
+`mix muro.trace path.muro trace.ndjson` checks one session (via `Muro.Deriv`) or one choreography (`Muro.Choreo.advance/2`) against a recorded NDJSON trace. `mix muro.trace path.muro --live` reads NDJSON lines from stdin and reports each decision and remaining protocol immediately; `--save-state` and `--load-state` persist validated `muro.trace.state/v1` JSON between runs. `mix muro.trace --generate path.muro` writes traces of that protocol. See [Traces](manual/trace.md).
 
 `mix muro.check --json path.muro` writes one JSON document on standard output and leaves standard error empty. The schema is `muro.check/v1`. A definition may include `doc`, `equation`, and `refutes`. The file includes `docs` for a clause that names a definition from another file, a `std:` book, or the prelude. The entry's `book` is that file's path, the `std:` id such as `std:bool.muro`, or `prelude`. `--fuel` applies. `--json` does not combine with `--expect-refused` or `--against`. Exit codes are unchanged. See [Check JSON](manual/check-json.md).
 

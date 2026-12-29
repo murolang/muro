@@ -904,6 +904,24 @@ defmodule Muro.TraceTest do
     assert {_, err, 1} = cli(["trace", "--generate", book, "--require-all-branches"])
     assert err =~ "--require-all-branches does not apply to --generate\n"
 
+    assert {_, err, 1} = cli(["trace", "--generate", book, "--live"])
+    assert err =~ "--live does not apply to --generate\n"
+
+    assert {_, err, 1} = cli(["trace", "--generate", book, "--save-state", "s.json"])
+    assert err =~ "--save-state does not apply to --generate\n"
+
+    assert {_, err, 1} = cli(["trace", "--generate", book, "--load-state", "s.json"])
+    assert err =~ "--load-state does not apply to --generate\n"
+
+    assert {_, err, 1} = cli(["trace", book, trace, "--live"])
+    assert err =~ "--live reads standard input; do not pass a trace file\n"
+
+    assert {_, err, 1} = cli(["trace", book, "--live", "--limit", "1"])
+    assert err =~ "--limit does not apply without --generate\n"
+
+    assert {_, err, 1} = cli(["trace", book, "--live", "--max-steps", "1"])
+    assert err =~ "--max-steps does not apply without --generate\n"
+
     assert {_, err, 1} = cli(["trace", book, trace, "--limit", "1"])
     assert err =~ "--limit does not apply without --generate\n"
 

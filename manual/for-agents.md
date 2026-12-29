@@ -156,7 +156,7 @@ lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth
 lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank
 lib/muro/synth/procedure/traces.ex  the version-space search (`--on traces`)
 lib/muro/fill.ex        one definition body by search (`mix muro.fill`); the checker decides
-lib/muro/trace.ex       one session or one choreography, stepped against a recorded NDJSON trace, or written out as valid traces (`mix muro.trace`)
+lib/muro/trace.ex       one session (decided via `Muro.Deriv`: finite `delta/3`, guarded recursive `load/1` + `delta_rec/4`, and extended `expose_ext/6` + `delta_ext/4`) or one choreography (`Muro.Choreo.advance/2`), checked from recorded NDJSON or live stdin (`--live`), with incremental Elixir API (`start`/`step`/`step_line`/`expected`/`remaining`/`done?`/`save`/`restore`), validated `muro.trace.state/v1` persistence (`--save-state`/`--load-state`), and trace generation (`mix muro.trace`)
 lib/muro/run.ex         evaluate a checked public `run` definition on literal arguments and format the value (`mix muro.run`)
 lib/muro/words.ex       reserved and contextual word lists shared by parser, lexer, and `muro words` (`muro.words/v1`)
 lib/muro/lsp.ex         stdio Language Server Protocol server (`muro lsp`, `mix muro.lsp`)
@@ -336,6 +336,7 @@ mix muro.synth path.muro
 mix muro.synth path.muro --on traces
 mix muro.fill path.muro --def name
 mix muro.trace path.muro trace.ndjson
+mix muro.trace path.muro --live [--save-state FILE] [--load-state FILE]
 mix muro.trace --generate path.muro
 mix muro.lsp
 mix muro.words [--json]
@@ -494,7 +495,7 @@ Read every error. The checker reports each definition that fails, in book order,
 
 `muro fill path.muro --def name` writes a body for a definition whose body is `?`. It tries terms in order of size. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`. See [Fill](https://muro-lang.dev/docs/fill).
 
-`muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. See [Traces](https://muro-lang.dev/docs/trace).
+`muro trace SPEC.muro TRACE.ndjson` checks a recorded NDJSON trace against one session (through `Muro.Deriv`) or one choreography (`Muro.Choreo.advance/2`). `muro trace SPEC.muro --live` checks incoming NDJSON messages on stdin one line at a time, flushing each decision immediately, and `--save-state` / `--load-state` persist and validate `muro.trace.state/v1` JSON between runs. `muro trace --generate SPEC.muro` writes traces of that protocol. See [Traces](https://muro-lang.dev/docs/trace).
 <!-- muro-skill:check:end -->
 
 ## Agent skill: emitting a book
