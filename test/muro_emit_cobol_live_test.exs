@@ -2537,6 +2537,51 @@ defmodule Muro.Emit.CobolLiveTest do
     assert run_out =~ "cobol: nat overflow"
   end
 
+  @tag skip: @cobc_skip
+  test "String concatenations store scalar counts without cob_move and match Muro.Run" do
+    src = """
+    def directStr : run Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) → strCat "α:" (strCat a (strCat ":" b))
+
+    def innerStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat "β" (strCat a b))
+
+    def litViewStr : run Π (+ a : String) → Nat :=
+      λ (+ a : String) → strLen (strCat "γ" a)
+
+    def twoViewStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat a b)
+    """
+
+    calls = [
+      {"innerStr", [{:string, "café"}, {:string, "🚀"}], :nat},
+      {"innerStr", [{:string, ""}, {:string, ""}], :nat},
+      {"litViewStr", [{:string, "héllo"}], :nat},
+      {"litViewStr", [{:string, ""}], :nat},
+      {"twoViewStr", [{:string, "αβ"}, {:string, "γδ"}], :nat},
+      {"twoViewStr", [{:string, ""}, {:string, "é"}], :nat},
+      {"twoViewStr", [{:string, "é"}, {:string, ""}], :nat}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    cfile = Path.join(dir, "book.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["DIRECTSTR", "INNERSTR", "LITVIEWSTR", "TWOVIEWSTR"] do
+      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+    end
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)

@@ -2964,6 +2964,7 @@ defmodule Muro.Emit.Cobol do
       "01 MK-I USAGE BINARY-LONG UNSIGNED.",
       "01 MK-J USAGE BINARY-LONG UNSIGNED.",
       "01 MK-E USAGE BINARY-LONG UNSIGNED.",
+      "01 MK-C USAGE BINARY-LONG UNSIGNED.",
       "01 MK-Q USAGE BINARY-CHAR UNSIGNED.",
       "01 MK-W USAGE BINARY-CHAR UNSIGNED.",
       "01 MK-F USAGE BINARY-CHAR UNSIGNED."
@@ -5392,7 +5393,10 @@ defmodule Muro.Emit.Cobol do
     emit(st, ["MOVE ZERO TO #{dest}"])
   end
 
-  defp comp_small_mul_lit(_k, a, 1, dest, st), do: comp!(a, dest, st)
+  defp comp_small_mul_lit(_k, a, 1, dest, st) do
+    tail = st.tail
+    %{comp!(a, dest, %{st | tail: false}) | tail: tail}
+  end
 
   defp comp_small_mul_lit(k, a, n, dest, st) do
     # Modulo 2^32 (U32) and 2^8 (U8) wrapping matches native cob_add_u32/u8
@@ -5420,7 +5424,10 @@ defmodule Muro.Emit.Cobol do
     emit(st, ["MOVE ZERO TO #{dest}"])
   end
 
-  defp comp_u64_mul_lit(a, 1, dest, st), do: comp!(a, dest, st)
+  defp comp_u64_mul_lit(a, 1, dest, st) do
+    tail = st.tail
+    %{comp!(a, dest, %{st | tail: false}) | tail: tail}
+  end
 
   defp comp_u64_mul_lit(a, n, dest, st) do
     {ta, st} = eval_ro(a, :u64, %{st | tail: false})
@@ -6376,15 +6383,15 @@ defmodule Muro.Emit.Cobol do
 
         c_sum_lines =
           if kind == :string do
-            ["MOVE #{piece(first, "C")} TO MK-U"] ++
-              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U") ++
-              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-U"], else: [])
+            ["MOVE #{piece(first, "C")} TO MK-C"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-C") ++
+              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-C"], else: [])
           else
             []
           end
 
         c_zero_lines = if kind == :string, do: ["MOVE ZERO TO #{piece(ext, "C")}"], else: []
-        c_store_lines = if kind == :string, do: ["MOVE MK-U TO #{piece(ext, "C")}"], else: []
+        c_store_lines = if kind == :string, do: ["MOVE MK-C TO #{piece(ext, "C")}"], else: []
 
         {direct_ls, st} = copy_items_to_buf(items, eb, :view, st)
 
@@ -6443,7 +6450,7 @@ defmodule Muro.Emit.Cobol do
 
     cond do
       const_len > @cap ->
-        emit(%{st | need_views: true, need_arena: true}, ["PERFORM MURO-TRAP"])
+        emit(st, ["PERFORM MURO-TRAP"])
 
       match?([{:dyn, _}, {:dyn, _}], items) ->
         [{:dyn, ta}, {:dyn, tb}] = items
@@ -6494,9 +6501,9 @@ defmodule Muro.Emit.Cobol do
 
         c_sum_lines =
           if kind == :string do
-            ["MOVE #{piece(first, "C")} TO MK-U"] ++
-              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-U") ++
-              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-U"], else: [])
+            ["MOVE #{piece(first, "C")} TO MK-C"] ++
+              Enum.map(rest, &"ADD #{piece(&1, "C")} TO MK-C") ++
+              if(const_cps > 0, do: ["ADD #{const_cps} TO MK-C"], else: [])
           else
             []
           end
@@ -6505,7 +6512,7 @@ defmodule Muro.Emit.Cobol do
           if kind == :string, do: ["MOVE ZERO TO #{piece(dest, "C")}"], else: []
 
         c_store_lines =
-          if kind == :string, do: ["MOVE MK-U TO #{piece(dest, "C")}"], else: []
+          if kind == :string, do: ["MOVE MK-C TO #{piece(dest, "C")}"], else: []
 
         copy_body =
           [
@@ -6597,13 +6604,13 @@ defmodule Muro.Emit.Cobol do
 
     c_sum_lines =
       if kind == :string do
-        ["MOVE #{piece(dyn, "C")} TO MK-U"] ++
-          if(cps > 0, do: ["ADD #{cps} TO MK-U"], else: [])
+        ["MOVE #{piece(dyn, "C")} TO MK-C"] ++
+          if(cps > 0, do: ["ADD #{cps} TO MK-C"], else: [])
       else
         []
       end
 
-    c_store_lines = if kind == :string, do: ["MOVE MK-U TO #{piece(dest, "C")}"], else: []
+    c_store_lines = if kind == :string, do: ["MOVE MK-C TO #{piece(dest, "C")}"], else: []
 
     copy_lines =
       Enum.flat_map(items, fn
@@ -6665,8 +6672,8 @@ defmodule Muro.Emit.Cobol do
     c_sum_lines =
       if kind == :string do
         [
-          "MOVE #{piece(ta, "C")} TO MK-U",
-          "ADD #{piece(tb, "C")} TO MK-U"
+          "MOVE #{piece(ta, "C")} TO MK-C",
+          "ADD #{piece(tb, "C")} TO MK-C"
         ]
       else
         []
@@ -6674,7 +6681,7 @@ defmodule Muro.Emit.Cobol do
 
     c_store_lines =
       if kind == :string do
-        ["MOVE MK-U TO #{piece(dest, "C")}"]
+        ["MOVE MK-C TO #{piece(dest, "C")}"]
       else
         []
       end

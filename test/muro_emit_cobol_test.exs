@@ -1116,6 +1116,33 @@ defmodule Muro.Emit.CobolTest do
     refute pow8 =~ "MULTIPLY "
   end
 
+  test "String concatenations accumulate scalar counts in 32-bit MK-C instead of 64-bit MK-U" do
+    src = """
+    def directStr : run Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) → strCat "α:" (strCat a (strCat ":" b))
+
+    def innerStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat "β" (strCat a b))
+
+    def litViewStr : run Π (+ a : String) → Nat :=
+      λ (+ a : String) → strLen (strCat "γ" a)
+
+    def twoViewStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat a b)
+    """
+
+    dir = tmp()
+    path = write!(dir, "str_scalar_c.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["DIRECTSTR", "INNERSTR", "LITVIEWSTR", "TWOVIEWSTR"] do
+      body = program_body(cob, id)
+      assert body =~ "MK-C"
+      refute body =~ "TO MK-U"
+      refute body =~ "MOVE MK-U TO"
+    end
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
