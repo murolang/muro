@@ -49,7 +49,7 @@ open import Muro.Check
          uconsWhnf; dataWhnf; synEq; synEqD; synEqList; eqNatList; conv; convGo; convStuck; convProgress;
          convWhnf; convN; convND; convArgs; eqFin; inSeen; isOOF; stuckForm; _orFuel_;
          EndTmView; etv-i0; etv-i1; etv-no; endTmView;
-         CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-no; coeTyView;
+         CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-pathP; ctv-trunc; ctv-no; coeTyView;
          TincTmView; ttv-tinc; ttv-no; tincTmView)
 
 ------------------------------------------------------------------------
@@ -889,6 +889,15 @@ abstract
                 ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pi opp-01)))
                 , Frag-coePi f-i0 f-i1 FB FC Fe
     go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
+            | ctv-pathP _ _ _ | f-pathP FB Fa0 Fa1 with ok-inj eq
+    ...       | refl =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pathP opp-01)))
+                , Frag-coePathP f-i0 f-i1 FB Fa0 Fa1 Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
+            | ctv-trunc _ | f-trunc FB with go k (rs (n<1+n k)) σ fs (Frag-coeTrunc f-i0 f-i1 FB Fe) eq
+    ...       | re , Fe′ =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (≈-trans (⟶→≈ (ι-coe-trunc opp-01)) re)) , Fe′
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i0 | rr , _ | etv-i0 | ok .i1 | rs′ , _ | etv-i1
             | ctv-no A′ | FA′ with ok-inj eq
     ...       | refl = ≈-trans (coe-r* rr) (coe-s* rs′) , f-coe f-i0 f-i1 FA′ Fe
     go (suc k) (acc rs) σ fs (f-coe {s = s₀} {A = A} Fr Fs FA Fe) eq | ok .i1 | rr , _ | etv-i1 with whnf k σ s₀ in seq
@@ -928,6 +937,15 @@ abstract
     ...       | refl =
                 ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pi opp-10)))
                 , Frag-coePi f-i1 f-i0 FB FC Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
+            | ctv-pathP _ _ _ | f-pathP FB Fa0 Fa1 with ok-inj eq
+    ...       | refl =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (⟶→≈ (ι-coe-pathP opp-10)))
+                , Frag-coePathP f-i1 f-i0 FB Fa0 Fa1 Fe
+    go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
+            | ctv-trunc _ | f-trunc FB with go k (rs (n<1+n k)) σ fs (Frag-coeTrunc f-i1 f-i0 FB Fe) eq
+    ...       | re , Fe′ =
+                ≈-trans (coe-r* rr) (≈-trans (coe-s* rs′) (≈-trans (⟶→≈ (ι-coe-trunc opp-10)) re)) , Fe′
     go (suc k) (acc rs) σ fs (f-coe Fr Fs _ Fe) eq | ok .i1 | rr , _ | etv-i1 | ok .i0 | rs′ , _ | etv-i0
             | ctv-no A′ | FA′ with ok-inj eq
     ...       | refl = ≈-trans (coe-r* rr) (coe-s* rs′) , f-coe f-i1 f-i0 FA′ Fe

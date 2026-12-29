@@ -172,7 +172,7 @@ no-spec-head-⇒ _ () (⇒-f32 _)
 no-spec-head-⇒ _ () (⇒-i0 _)
 no-spec-head-⇒ _ () (⇒-i1 _)
 no-spec-head-⇒ _ () (⇒-papp _ _ _ _ _)
-no-spec-head-⇒ _ () (⇒-coe _ _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-coe _ _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-hcom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-trec _ _ _ _ _ _ _ _)
 
@@ -322,7 +322,7 @@ no-run-papp (⇒-papp () _ _ _ _)
 
 no-run-coe : ∀ {σ n} {Γ : Ctx n} {r s A e T u} →
   σ , Γ ⊢[ run ] coe r s A e ⇒ T ⊣ u → ⊥
-no-run-coe (⇒-coe () _ _ _ _ _ _ _)
+no-run-coe (⇒-coe () _ _ _ _ _ _ _ _ _)
 
 no-run-hcom : ∀ {σ n} {Γ : Ctx n} {r s A x u0 u1 c T u} →
   σ , Γ ⊢[ run ] hcom r s A x u0 u1 c ⇒ T ⊣ u → ⊥
@@ -460,7 +460,7 @@ spec-⇒-uses (⇒-i0 _) = refl
 spec-⇒-uses (⇒-i1 _) = refl
 spec-⇒-uses (⇒-pathP _ _ _) = refl
 spec-⇒-uses (⇒-papp _ _ _ _ eq) = sym (ok-inj eq)
-spec-⇒-uses (⇒-coe _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
+spec-⇒-uses (⇒-coe _ _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-hcom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-trunc _) = refl
 spec-⇒-uses (⇒-trec _ _ _ _ _ _ _ eq) = sym (ok-inj eq)

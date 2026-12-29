@@ -344,6 +344,38 @@ coePi r s q B C f =
     (coe (wk r) (wk s) (coeCod s B C)
       (app (wk f) (coe (wk s) (wk r) (wk₁ B) (var zero))))
 
+-- Swap the path binder (var 0) and coercion binder (var 1) while
+-- weakening under one outer interval binder (var 2).
+coePathSwap : ∀ {n} → Fin (suc (suc n)) → Fin (suc (suc (suc n)))
+coePathSwap zero          = suc zero
+coePathSwap (suc zero)    = zero
+coePathSwap (suc (suc v)) = suc (suc (suc v))
+
+-- Coercion across {a₀(i) ≡ a₁(i) : (j : I) → B(i, j)} from r to s on p.
+coePathP : ∀ {n} → Tm n → Tm n → Tm (suc (suc n)) → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+coePathP r s B a0 a1 p =
+  plam
+    (hcom (wk r) (wk s)
+      (wk₁ (sub (lifts (instσ s)) B))
+      (var zero)
+      (coe (var zero) (wk (wk s)) (wk₁ (wk₁ (inst B i0))) (wk₁ a0))
+      (coe (var zero) (wk (wk s)) (wk₁ (wk₁ (inst B i1))) (wk₁ a1))
+      (coe (wk (wk r)) (wk (wk s)) (ren coePathSwap B) (papp (wk (wk p)) (var zero))))
+
+-- Proof that Trunc T is a proposition: λ u v i → tsquash u v i.
+truncPropTm : ∀ {n} → Tm n → Tm n
+truncPropTm T =
+  lam affine (trunc T)
+    (lam affine (wk (trunc T))
+      (plam (tsquash (var (suc (suc zero))) (var (suc zero)) (var zero))))
+
+-- Coercion across Trunc (B(i)) from r to s on e.
+coeTrunc : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm n → Tm n
+coeTrunc r s B e =
+  trec (inst B r) (trunc (inst B s)) (truncPropTm (inst B s))
+    (lam affine (inst B r) (tinc (coe (wk r) (wk s) (wk₁ B) (var zero))))
+    e
+
 -- Propositional truncation witness type: Π (u : B) → Π (v : B) → {u ≡ v : (_ : I) → B}.
 isPropTy : ∀ {n} → Tm n → Tm n
 isPropTy B = pi affine B (pi affine (wk B) (pathP (wk (wk (wk B))) (var (suc zero)) (var zero)))

@@ -56,6 +56,7 @@ open import Data.List.Base using (List; []; _∷_; _++_; length; drop)
 open import Data.Nat.Base using (ℕ; zero; suc; _+_)
 open import Data.Nat.Properties using (+-identityʳ; +-suc)
 open import Data.Product.Base using (_×_; _,_; ∃; proj₁; proj₂)
+open import Data.Unit.Base using (tt)
 open import Data.Vec.Base as Vec using ([]; _∷_; lookup; map)
 open import Data.Vec.Properties using (lookup-map)
 open import Relation.Binary.PropositionalEquality.Core
@@ -96,12 +97,13 @@ VarOk-mono ≤ᵐ-spec v = v
 -- The judgment.
 ------------------------------------------------------------------------
 
-infix 3 _,_⊨[_]_∶_ _,_⊨⁰[_]_∶_ _,_⊨_wf _,_⊨[_]_▹_⇝_ _,_⊨[_]_brs⟨_,_,_,_,_⟩_
+infix 3 _,_⊨[_]_∶_ _,_⊨⁰[_]_∶_ _,_⊨_wf _,_⊨[_]_kan _,_⊨[_]_▹_⇝_ _,_⊨[_]_brs⟨_,_,_,_,_⟩_
 infix 3 _,_⊢_≈ᵇ⊨_ _,_⊢_≈ᵇ⊨L_
 
 data _,_⊨⁰[_]_∶_ (σ : Sig) {n} (Γ : Ctx n) : Mode → Tm n → Tm n → Set
 data _,_⊨[_]_∶_ (σ : Sig) {n} (Γ : Ctx n) : Mode → Tm n → Tm n → Set
 data _,_⊨_wf (σ : Sig) {n} (Γ : Ctx n) : Tm n → Set
+data _,_⊨[_]_kan (σ : Sig) {n} (Γ : Ctx n) : Mode → Tm n → Set
 data _,_⊢_≈ᵇ⊨_ (σ : Sig) {n} (Γ : Ctx n) : Tm n → Tm n → Set
 data _,_⊢_≈ᵇ⊨L_ (σ : Sig) {n} (Γ : Ctx n) : List (Tm n) → List (Tm n) → Set
 -- Arguments along a telescope: σ , Γ ⊨[ m ] T ▹ as ⇝ R consumes as
@@ -326,7 +328,7 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨[ m ] r ∶ ivl
     → σ , Γ ⊨⁰[ m ] papp p r ∶ inst A r
   t-coe : ∀ {m r s A e}
-    → Kan σ A
+    → σ , ext Γ reuse ivl ⊨[ m ] A kan
     → σ , Γ ⊨[ m ] r ∶ ivl
     → σ , Γ ⊨[ m ] s ∶ ivl
     → σ , ext Γ reuse ivl ⊨[ spec ] A ∶ typ
@@ -361,6 +363,29 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨[ m ] f ∶ pi affine A (wk B)
     → σ , Γ ⊨[ m ] e ∶ trunc A
     → σ , Γ ⊨⁰[ m ] trec A B h f e ∶ B
+
+data _,_⊨[_]_kan σ Γ where
+  kan⊨-base : ∀ {m A}
+    → CoeBase A
+    → σ , Γ ⊨[ m ] A kan
+  kan⊨-prod : ∀ {m B C}
+    → σ , Γ ⊨[ m ] B kan
+    → σ , Γ ⊨[ m ] C kan
+    → σ , Γ ⊨[ m ] prod B C kan
+  kan⊨-pi : ∀ {m q B C}
+    → (q ≡ erased → ⊥)
+    → CopyOk σ q B
+    → σ , Γ ⊨[ m ] B kan
+    → σ , ext Γ q B ⊨[ m ] C kan
+    → σ , Γ ⊨[ m ] pi q B C kan
+  kan⊨-pathP : ∀ {m B a0 a1}
+    → σ , ext Γ reuse ivl ⊨[ m ] B kan
+    → σ , Γ ⊨[ m ] a0 ∶ inst B i0
+    → σ , Γ ⊨[ m ] a1 ∶ inst B i1
+    → σ , Γ ⊨[ m ] pathP B a0 a1 kan
+  kan⊨-trunc : ∀ {m B}
+    → σ , Γ ⊨[ m ] B kan
+    → σ , Γ ⊨[ m ] trunc B kan
 
 data _,_⊢_≈ᵇ⊨_ σ Γ where
   ≈ᵇ⊨-conv  : ∀ {u v} → σ ⊢[ spec ] u ≈ v → σ , Γ ⊢ u ≈ᵇ⊨ v
@@ -572,6 +597,8 @@ brs-mode : ∀ {σ n} {Γ : Ctx n} {m m′ bs di ps is P ci cs}
   → σ , Γ ⊨[ m′ ] bs brs⟨ di , ps , is , P , ci ⟩ cs
 f32⊨-mode : ∀ {σ n} {Γ : Ctx n} {m m′ op ts R}
   → m ≤ᵐ m′ → F32Shape⊨ σ Γ m op ts R → F32Shape⊨ σ Γ m′ op ts R
+kan⊨-mode : ∀ {σ n} {Γ : Ctx n} {m m′ A}
+  → m ≤ᵐ m′ → σ , Γ ⊨[ m ] A kan → σ , Γ ⊨[ m′ ] A kan
 
 fieldMode-mono : ∀ q {m m′} → m ≤ᵐ m′ → fieldMode q m ≤ᵐ fieldMode q m′
 fieldMode-mono erased _ = ≤ᵐ-spec
@@ -621,7 +648,7 @@ fieldMode-mono reuse  h = h
 ⊨⁰-mode h (t-plam Dt b0 b1) = t-plam (⊨-mode h Dt) b0 b1
 ⊨⁰-mode h (t-papp Dp Dr) = t-papp (⊨-mode h Dp) (⊨-mode h Dr)
 ⊨⁰-mode h (t-coe kanA Dr Ds DA De) =
-  t-coe kanA (⊨-mode h Dr) (⊨-mode h Ds) DA (⊨-mode h De)
+  t-coe (kan⊨-mode h kanA) (⊨-mode h Dr) (⊨-mode h Ds) DA (⊨-mode h De)
 ⊨⁰-mode h (t-hcom Dr Ds DA Dx Du0 Du1 Dc b0 b1) =
   t-hcom (⊨-mode h Dr) (⊨-mode h Ds) DA (⊨-mode h Dx)
          (⊨-mode h Du0) (⊨-mode h Du1) (⊨-mode h Dc) b0 b1
@@ -635,6 +662,13 @@ f32⊨-mode h (fs-lit p) = fs-lit p
 f32⊨-mode h (fs-un k D) = fs-un k (⊨-mode h D)
 f32⊨-mode h (fs-bin k Dx Dy) = fs-bin k (⊨-mode h Dx) (⊨-mode h Dy)
 f32⊨-mode h (fs-cmp k Dx Dy) = fs-cmp k (⊨-mode h Dx) (⊨-mode h Dy)
+
+kan⊨-mode _ (kan⊨-base cb) = kan⊨-base cb
+kan⊨-mode h (kan⊨-prod kB kC) = kan⊨-prod (kan⊨-mode h kB) (kan⊨-mode h kC)
+kan⊨-mode h (kan⊨-pi ne rok kB kC) = kan⊨-pi ne rok (kan⊨-mode h kB) (kan⊨-mode h kC)
+kan⊨-mode h (kan⊨-pathP kB Da0 Da1) =
+  kan⊨-pathP (kan⊨-mode h kB) (⊨-mode h Da0) (⊨-mode h Da1)
+kan⊨-mode h (kan⊨-trunc kB) = kan⊨-trunc (kan⊨-mode h kB)
 
 ▹-mode h (a-[] c) = a-[] c
 ▹-mode h (a-∷ {q = q} c Da ar) = a-∷ c (⊨-mode (fieldMode-mono q h) Da) (▹-mode h ar)
@@ -959,6 +993,8 @@ f32⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m op ts R}
   → Ren ρ Γ Δ → σ , Γ ⊢ u ≈ᵇ⊨ v → σ , Δ ⊢ ren ρ u ≈ᵇ⊨ ren ρ v
 ≈ᵇ⊨L-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ us vs}
   → Ren ρ Γ Δ → σ , Γ ⊢ us ≈ᵇ⊨L vs → σ , Δ ⊢ renList ρ us ≈ᵇ⊨L renList ρ vs
+kan⊨-ren : ∀ {σ n k} {ρ : Fin n → Fin k} {Γ Δ m A}
+  → Ren ρ Γ Δ → σ , Γ ⊨[ m ] A kan → σ , Δ ⊨[ m ] ren ρ A kan
 
 ren-notIvl : ∀ {n m} (ρ : Fin n → Fin m) {T : Tm n} → (T ≡ ivl → ⊥) → ren ρ T ≡ ivl → ⊥
 ren-notIvl _ {ivl} h refl = h refl
@@ -1123,7 +1159,7 @@ ren-notIvl _ {trec _ _ _ _ _} _ ()
   t-papp (⊨-ren r Dp) (⊨-ren r Dr)
 ⊨⁰-ren {ρ = ρ} r (t-coe {r = r₀} {s = s₀} {A = A} kanA Dr Ds DA De)
   rewrite ren-inst ρ A s₀ =
-  t-coe (Kan-ren (lift ρ) kanA) (⊨-ren r Dr) (⊨-ren r Ds)
+  t-coe (kan⊨-ren (Ren-lift r reuse ivl) kanA) (⊨-ren r Dr) (⊨-ren r Ds)
     (⊨-ren (Ren-lift r reuse ivl) DA)
     (⊨-≡ (ren-inst ρ A r₀) (⊨-ren r De))
 ⊨⁰-ren {σ = σ} {ρ = ρ} {Δ = Δ} r
@@ -1246,6 +1282,16 @@ mot-ren {ρ = ρ} {di = di} {ps = ps} {ixs = (q , T) ∷ ixs} r D =
 wf-ren r wf-typ = wf-typ
 wf-ren r (wf-pi WA WB) = wf-pi (wf-ren r WA) (wf-ren (Ren-lift r _ _) WB)
 wf-ren r (wf-el D) = wf-el (⊨-ren r D)
+
+kan⊨-ren {ρ = ρ} _ (kan⊨-base cb) = kan⊨-base (CoeBase-ren ρ cb)
+kan⊨-ren r (kan⊨-prod kB kC) = kan⊨-prod (kan⊨-ren r kB) (kan⊨-ren r kC)
+kan⊨-ren {ρ = ρ} r (kan⊨-pi {q = q} {B = B} ne rok kB kC) =
+  kan⊨-pi ne (CopyOk-ren ρ q rok) (kan⊨-ren r kB) (kan⊨-ren (Ren-lift r q B) kC)
+kan⊨-ren {ρ = ρ} r (kan⊨-pathP {B = B} kB Da0 Da1) =
+  kan⊨-pathP (kan⊨-ren (Ren-lift r reuse ivl) kB)
+    (⊨-≡ (ren-inst ρ B i0) (⊨-ren r Da0))
+    (⊨-≡ (ren-inst ρ B i1) (⊨-ren r Da1))
+kan⊨-ren r (kan⊨-trunc kB) = kan⊨-trunc (kan⊨-ren r kB)
 
 -- A closed derivation holds in any context.
 closed-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A}
@@ -1572,6 +1618,8 @@ f32⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ op ts R}
   → Subst σ m₀ τ Γ Δ → σ , Γ ⊢ u ≈ᵇ⊨ v → σ , Δ ⊢ sub τ u ≈ᵇ⊨ sub τ v
 ≈ᵇ⊨L-sub : ∀ {σ n k m₀} {τ : Fin n → Tm k} {Γ Δ us vs}
   → Subst σ m₀ τ Γ Δ → σ , Γ ⊢ us ≈ᵇ⊨L vs → σ , Δ ⊢ subList τ us ≈ᵇ⊨L subList τ vs
+kan⊨-sub : ∀ {σ n k m₀ m} {τ : Fin n → Tm k} {Γ Δ A}
+  → m₀ ≤ᵐ m → Subst σ m₀ τ Γ Δ → σ , Γ ⊨[ m ] A kan → σ , Δ ⊨[ m ] sub τ A kan
 
 ≤-fieldMode : ∀ {m₀ m} → m₀ ≤ᵐ m → ∀ q → m₀ ≤ᵐ fieldMode q m
 ≤-fieldMode _  erased = ≤ᵐ-spec-top
@@ -1764,7 +1812,7 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
   conv (t-papp (⊨-sub lm s Dp) (⊨-sub lm s Dr)) (≈-≡ (sym (sub-inst τ A r)))
 ⊨⁰-sub {τ = τ} lm s (t-coe {r = r₀} {s = s₀} {A = A} kanA Dr Ds DA De) =
   conv
-    (t-coe (Kan-sub (lifts τ) kanA) (⊨-sub lm s Dr) (⊨-sub lm s Ds)
+    (t-coe (kan⊨-sub lm (Subst-lifts s reuse ivl) kanA) (⊨-sub lm s Dr) (⊨-sub lm s Ds)
       (⊨-sub ≤ᵐ-spec-top (Subst-lifts s reuse ivl) DA)
       (⊨-≡ (sub-inst τ A r₀) (⊨-sub lm s De)))
     (≈-≡ (sym (sub-inst τ A s₀)))
@@ -1893,6 +1941,18 @@ wf-sub s wf-typ = wf-typ
 wf-sub s (wf-pi WA WB) = wf-pi (wf-sub s WA) (wf-sub (Subst-lifts s _ _) WB)
 wf-sub s (wf-el D) = wf-el (⊨-sub ≤ᵐ-spec-top s D)
 
+kan⊨-sub {τ = τ} _ _ (kan⊨-base cb) = kan⊨-base (CoeBase-sub τ cb)
+kan⊨-sub lm s (kan⊨-prod kB kC) = kan⊨-sub lm s kB ,′ kan⊨-sub lm s kC
+  where
+    _,′_ = kan⊨-prod
+kan⊨-sub {τ = τ} lm s (kan⊨-pi {q = q} {B = B} ne rok kB kC) =
+  kan⊨-pi ne (CopyOk-sub τ q rok) (kan⊨-sub lm s kB) (kan⊨-sub lm (Subst-lifts s q B) kC)
+kan⊨-sub {τ = τ} lm s (kan⊨-pathP {B = B} kB Da0 Da1) =
+  kan⊨-pathP (kan⊨-sub lm (Subst-lifts s reuse ivl) kB)
+    (⊨-≡ (sub-inst τ B i0) (⊨-sub lm s Da0))
+    (⊨-≡ (sub-inst τ B i1) (⊨-sub lm s Da1))
+kan⊨-sub lm s (kan⊨-trunc kB) = kan⊨-trunc (kan⊨-sub lm s kB)
+
 -- Instantiating the last binder.
 Subst-inst : ∀ {σ n m₀} {Γ : Ctx n} q A {a}
   → σ , Γ ⊨[ modeFor q m₀ ] a ∶ A
@@ -1933,6 +1993,8 @@ forget-⇐ : ∀ {σ n} {Γ : Ctx n} {m e A u}
   → σ , Γ ⊢[ m ] e ⇐ A ⊣ u → σ , Γ ⊨[ m ] e ∶ A
 forget-wf : ∀ {σ n} {Γ : Ctx n} {A}
   → σ , Γ ⊢ A wf → σ , Γ ⊨ A wf
+forget-kan : ∀ {σ n} {Γ : Ctx n} {m A u}
+  → σ , Γ ⊢[ m ] A kan⊣ u → σ , Γ ⊨[ m ] A kan
 forget-SubOk : ∀ {σ m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ}
   → SubOk σ Γ′ Δ τ → Subst σ spec τ Γ′ Δ
 forget-≈ᵇ : ∀ {σ n} {Γ : Ctx n} {u v}
@@ -2008,8 +2070,8 @@ forget-⇒ (⇒-i0 _) = conv t-i0 ≈-refl
 forget-⇒ (⇒-i1 _) = conv t-i1 ≈-refl
 forget-⇒ (⇒-pathP DA Da0 Da1) = conv (t-pathP (forget-⇐ DA) (forget-⇐ Da0) (forget-⇐ Da1)) ≈-refl
 forget-⇒ (⇒-papp _ Dp c Dr _) = conv (t-papp (conv-≈ (forget-⇒ Dp) c) (forget-⇐ Dr)) ≈-refl
-forget-⇒ (⇒-coe _ kanA Dr Ds DA De _ _) =
-  conv (t-coe kanA (forget-⇐ Dr) (forget-⇐ Ds) (forget-⇐ DA) (forget-⇐ De)) ≈-refl
+forget-⇒ (⇒-coe _ kanA _ Dr Ds DA De _ _ _) =
+  conv (t-coe (forget-kan kanA) (forget-⇐ Dr) (forget-⇐ Ds) (forget-⇐ DA) (forget-⇐ De)) ≈-refl
 forget-⇒ (⇒-hcom _ Dr Ds DA Dx Du0 _ Du1 _ Dc _ b0 b1 _ _ _) =
   conv (t-hcom (forget-⇐ Dr) (forget-⇐ Ds) (forget-⇐ DA) (forget-⇐ Dx)
                (forget-⇐ Du0) (forget-⇐ Du1) (forget-⇐ Dc)
@@ -2129,6 +2191,13 @@ forget-mot {ixs = (q , T) ∷ ixs} (_ , D) = forget-⇐ D
 forget-wf type-Type = wf-typ
 forget-wf (type-pi WA WB) = wf-pi (forget-wf WA) (forget-wf WB)
 forget-wf (type-el D c) = wf-el (conv-≈ (forget-⇒ D) c)
+
+forget-kan (kan⊢-base cb) = kan⊨-base cb
+forget-kan (kan⊢-prod kB kC _) = kan⊨-prod (forget-kan kB) (forget-kan kC)
+forget-kan (kan⊢-pi ne rok kB kC _ _) = kan⊨-pi ne rok (forget-kan kB) (forget-kan kC)
+forget-kan (kan⊢-pathP kB _ Da0 Da1 _) =
+  kan⊨-pathP (forget-kan kB) (forget-⇐ Da0) (forget-⇐ Da1)
+forget-kan (kan⊢-trunc kB) = kan⊨-trunc (forget-kan kB)
 
 ------------------------------------------------------------------------
 -- Preservation.
@@ -3118,7 +3187,7 @@ pres⁰ wf (t-coe {A = A} kanA Dr Ds DA De) (coe-s0 st) =
   conv (t-coe kanA Dr (pres wf Ds st) DA De) (≈-inst A (step-≈ st))
 pres⁰ wf (t-coe {A = A} kanA Dr Ds DA De) (coe-s1 st) =
   conv (t-coe kanA Dr (pres wf Ds st) DA De) (≈-inst A (step-≈ st))
-pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-prod kB kC) Dr Ds DA De) (ι-coe-prod _) =
+pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan⊨-prod kB kC) Dr Ds DA De) (ι-coe-prod _) =
   pres-coe-prod kB kC Dr Ds DA De
   where
   prod-inv : ∀ {Δ B C T} → σ , Δ ⊨[ spec ] prod B C ∶ T
@@ -3134,7 +3203,7 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-prod kB kC) D
   snd-⊨ {X} {Y} De₀ =
     conv (t-letp De₀ (conv (t-var (varOk-modeFor affine m)) ≈-refl)) ≈-refl
 
-  pres-coe-prod : ∀ {B C} → Kan σ B → Kan σ C
+  pres-coe-prod : ∀ {B C} → σ , ext Γ reuse ivl ⊨[ m ] B kan → σ , ext Γ reuse ivl ⊨[ m ] C kan
     → σ , Γ ⊨[ m ] r ∶ ivl → σ , Γ ⊨[ m ] s ∶ ivl
     → σ , ext Γ reuse ivl ⊨[ spec ] prod B C ∶ typ
     → σ , Γ ⊨[ m ] _ ∶ prod (inst B r) (inst C r)
@@ -3149,19 +3218,19 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-prod kB kC) D
         D1    = conv (t-coe kB′ Dr′ Ds′ DB (fst-⊨ De′)) ≈-refl
         D2    = conv (t-coe kC′ Dr′ Ds′ DC (snd-⊨ De′)) ≈-refl
     in conv (t-pair niB niC D1 D2) ≈-refl
-pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-pi {q = q} rok kB kC) Dr Ds DA Df) (ι-coe-pi opp) =
-  pres-coe-pi opp rok kB kC Dr Ds DA Df
+pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan⊨-pi {q = q} ne rok kB kC) Dr Ds DA Df) (ι-coe-pi opp) =
+  pres-coe-pi opp ne rok kB kC Dr Ds DA Df
   where
   pi-inv : ∀ {Δ q₀ B₀ C₀ T} → σ , Δ ⊨[ spec ] pi q₀ B₀ C₀ ∶ T
     → (σ , Δ ⊨ B₀ wf) × (σ , ext Δ q₀ B₀ ⊨[ spec ] C₀ ∶ typ)
   pi-inv (conv (t-pi WB DC) _) = WB , DC
   pi-inv (conv (t-ctor () _) _)
 
-  Kan-wf→typ : ∀ {ℓ} {Δ : Ctx ℓ} {T : Tm ℓ} → Kan σ T → σ , Δ ⊨ T wf → σ , Δ ⊨[ spec ] T ∶ typ
-  Kan-wf→typ (kan-base cb) wf-typ with cb
+  Kan-wf→typ : ∀ {ℓ} {Δ : Ctx ℓ} {m₀} {T : Tm ℓ} → σ , Δ ⊨[ m₀ ] T kan → σ , Δ ⊨ T wf → σ , Δ ⊨[ spec ] T ∶ typ
+  Kan-wf→typ (kan⊨-base cb) wf-typ with cb
   ... | ()
   Kan-wf→typ _ (wf-el D) = D
-  Kan-wf→typ (kan-pi _ _ k₂) (wf-pi W₁ W₂) = conv (t-pi W₁ (Kan-wf→typ k₂ W₂)) ≈-refl
+  Kan-wf→typ (kan⊨-pi _ _ _ k₂) (wf-pi W₁ W₂) = conv (t-pi W₁ (Kan-wf→typ k₂ W₂)) ≈-refl
 
   ≤ᵐ-field : ∀ q₀ m₀ → m₀ ≤ᵐ fieldMode q₀ m₀
   ≤ᵐ-field erased _ = ≤ᵐ-spec-top
@@ -3176,6 +3245,11 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-pi {q = q} ro
   varOk-field reuse  run  = v-run (λ ())
   varOk-field reuse  evid = v-evid (λ ())
   varOk-field reuse  spec = v-spec
+
+  varOk-ne : ∀ q₀ m₀ → (q₀ ≡ erased → ⊥) → VarOk m₀ q₀
+  varOk-ne _ spec _   = v-spec
+  varOk-ne _ run  ne₀ = v-run ne₀
+  varOk-ne _ evid ne₀ = v-evid ne₀
 
   sub-coeDom-wk : ∀ {ℓ} (xᵢ : Tm (suc (suc ℓ))) (B₀ : Tm (suc ℓ))
     → sub (coeDomσ xᵢ) (wk B₀) ≡ wk₁ B₀
@@ -3201,11 +3275,11 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-pi {q = q} ro
   coe-refl-step opp-10 = ≈-step (⇛-coe00 (⇛-refl _))
 
   sDom-coe : ∀ (B : Tm (suc _))
-    → σ , ext (ext Γ q (inst B s)) reuse ivl ⊨[ spec ] coeFillDom s B ∶ wk₁ B
-    → Subst σ spec (coeDomσ (coeFillDom s B)) (ext (ext Γ reuse ivl) q B) (ext (ext Γ q (inst B s)) reuse ivl)
+    → σ , ext (ext Γ q (inst B s)) reuse ivl ⊨[ m ] coeFillDom s B ∶ wk₁ B
+    → Subst σ m (coeDomσ (coeFillDom s B)) (ext (ext Γ reuse ivl) q B) (ext (ext Γ q (inst B s)) reuse ivl)
   sDom-coe B Dxᵢ zero =
-    ⊨-mode (≤ᵐ-modeFor q spec) (⊨-≡ (sym (sub-coeDom-wk (coeFillDom s B) B)) Dxᵢ)
-  sDom-coe B _ (suc zero) = conv (t-var v-spec) ≈-refl
+    ⊨-mode (≤ᵐ-modeFor q m) (⊨-≡ (sym (sub-coeDom-wk (coeFillDom s B) B)) Dxᵢ)
+  sDom-coe B _ (suc zero) = conv (t-var (varOk-modeFor reuse m)) ≈-refl
   sDom-coe B _ (suc (suc v))
     rewrite qty-ext-suc (ext Γ reuse ivl) q B (suc v)
           | typ-ext-suc (ext Γ reuse ivl) q B (suc v)
@@ -3214,19 +3288,21 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-pi {q = q} ro
           | sub-coeDom-wk₂ (coeFillDom s B) (typOf Γ v) =
     conv
       (t-var
-        (subst (VarOk (modeFor (qtyOf Γ v) spec))
+        (subst (VarOk (modeFor (qtyOf Γ v) m))
           (sym (trans (qty-ext-suc (ext Γ q (inst B s)) reuse ivl (suc v))
                       (qty-ext-suc Γ q (inst B s) v)))
-          (varOk-modeFor (qtyOf Γ v) spec)))
+          (varOk-modeFor (qtyOf Γ v) m)))
       (≈-≡ (trans (typ-ext-suc (ext Γ q (inst B s)) reuse ivl (suc v))
              (cong wk (typ-ext-suc Γ q (inst B s) v))))
 
-  pres-coe-pi : ∀ {B C f} → OppEnd r s → CopyOk σ q B → Kan σ B → Kan σ C
+  pres-coe-pi : ∀ {B C f} → OppEnd r s → (q ≡ erased → ⊥) → CopyOk σ q B
+    → σ , ext Γ reuse ivl ⊨[ m ] B kan
+    → σ , ext (ext Γ reuse ivl) q B ⊨[ m ] C kan
     → σ , Γ ⊨[ m ] r ∶ ivl → σ , Γ ⊨[ m ] s ∶ ivl
     → σ , ext Γ reuse ivl ⊨[ spec ] pi q B C ∶ typ
     → σ , Γ ⊨[ m ] f ∶ pi q (inst B r) (sub (lifts (instσ r)) C)
     → σ , Γ ⊨[ m ] coePi r s q B C f ∶ pi q (inst B s) (sub (lifts (instσ s)) C)
-  pres-coe-pi {B} {C} {f} opp′ rok′ kB′ kC′ Dr′ Ds′ DA′ Df′ with pi-inv DA′
+  pres-coe-pi {B} {C} {f} opp′ ne′ rok′ kB′ kC′ Dr′ Ds′ DA′ Df′ with pi-inv DA′
   ... | WB , DC =
     let Ds-sp  = ⊨-mode ≤ᵐ-spec-top Ds′
         WBs    = wf-sub (Subst-inst reuse ivl Ds-sp) WB
@@ -3235,34 +3311,270 @@ pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan-pi {q = q} ro
         DB     = Kan-wf→typ kB′ WB
         Γ₁     = ext Γ q (inst B s)
         rw₁    = Ren-wk Γ q (inst B s)
+        rw₁L   = Ren-lift {Γ = Γ} {Δ = Γ₁} rw₁ reuse ivl
         Dr₁    = ⊨-ren rw₁ Dr′
         Ds₁    = ⊨-ren rw₁ Ds′
-        DB₁    = ⊨-ren (Ren-lift rw₁ reuse ivl) DB
+        DB₁    = ⊨-ren rw₁L DB
         Df₁    = ⊨-ren rw₁ Df′
-        fm     = fieldMode q m
         lmf    = ≤ᵐ-field q m
         Dx     = conv (t-var (varOk-field q m)) (≈-≡ (sym (inst-wk₁ B s)))
-        Dx₀⁰   = t-coe (Kan-ren (lift suc) kB′) (⊨-mode lmf Ds₁) (⊨-mode lmf Dr₁) DB₁ Dx
+        Dx₀⁰   = t-coe (kan⊨-ren rw₁L (kan⊨-mode lmf kB′))
+                   (⊨-mode lmf Ds₁) (⊨-mode lmf Dr₁) DB₁ Dx
         Dx₀    = ⊨-≡ (inst-wk₁ B r) (conv Dx₀⁰ ≈-refl)
         rok-r₁ = CopyOk-ren suc q (CopyOk-sub (instσ r) q rok′)
         Dapp   = app-q q Df₁ rok-r₁ Dx₀
         Dapp′  = ⊨-≡ (sym (inst-coeCod s r B C)) Dapp
         Γ₂     = ext Γ₁ reuse ivl
         rw₂    = Ren-wk Γ₁ reuse ivl
-        DB₂    = ⊨-ren (Ren-lift rw₂ reuse ivl) DB₁
-        Ds₂-sp = ⊨-mode ≤ᵐ-spec-top (⊨-ren rw₂ Ds₁)
-        Di₂-sp = conv (t-var v-spec) ≈-refl
-        Dx₂-sp = conv (t-var v-spec)
+        rw₂L   = Ren-lift {Γ = Γ₁} {Δ = Γ₂} rw₂ reuse ivl
+        DB₂    = ⊨-ren rw₂L DB₁
+        Ds₂-m  = ⊨-ren rw₂ Ds₁
+        Di₂-m  = conv (t-var (varOk-modeFor reuse m)) ≈-refl
+        Dx₂-m  = conv (t-var (varOk-ne q m ne′))
                    (≈-≡ (sym (trans (inst-wk₁ (wk₁ B) (wk s)) (cong wk (inst-wk₁ B s)))))
+        kB₂-m  = kan⊨-ren {Γ = Γ₂} {Δ = ext Γ₂ reuse ivl} rw₂L
+                   (kan⊨-ren {Γ = ext Γ reuse ivl} {Δ = Γ₂} rw₁L kB′)
         Dxᵢ    = ⊨-≡ (inst-wk₁-var0 (wk₁ B))
-                   (conv (t-coe (Kan-ren (lift suc) (Kan-ren (lift suc) kB′)) Ds₂-sp Di₂-sp DB₂ Dx₂-sp) ≈-refl)
+                   (conv (t-coe kB₂-m Ds₂-m Di₂-m DB₂ Dx₂-m) ≈-refl)
         DCod   = ⊨-sub ≤ᵐ-spec-top (sDom-coe B Dxᵢ) DC
-        Dbody₀ = conv (t-coe (Kan-sub (coeDomσ (coeFillDom s B)) kC′) Dr₁ Ds₁ DCod Dapp′) ≈-refl
+        kCod   = kan⊨-sub ≤ᵐ-refl (sDom-coe B Dxᵢ) kC′
+        Dbody₀ = conv (t-coe kCod Dr₁ Ds₁ DCod Dapp′) ≈-refl
         cEnd   = ≈-trans (≈-≡ (inst-coeCod s s B C))
                    (≈-trans (≈-inst (wk₁ (sub (lifts (instσ s)) C)) (coe-refl-step opp′))
                             (≈-≡ (inst-wk₁-var0 (sub (lifts (instσ s)) C))))
         Dbody  = conv-≈ Dbody₀ cEnd
     in conv (t-lam WBs ≈-refl (CopyOk-sub (instσ s) q rok′) niCs Dbody) ≈-refl
+pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan⊨-pathP kB Da0 Da1) Dr Ds DA Dp) (ι-coe-pathP _) =
+  pres-coe-pathP kB Da0 Da1 Dr Ds DA Dp
+  where
+  pathP-inv : ∀ {Δ B₀ u₀ v₀ T} → σ , Δ ⊨[ spec ] pathP B₀ u₀ v₀ ∶ T
+    → σ , ext Δ reuse ivl ⊨[ spec ] B₀ ∶ typ
+  pathP-inv (conv (t-pathP DB _ _) _) = DB
+  pathP-inv (conv (t-ctor () _) _)
+
+  ren-swap-wk₂ : ∀ {ℓ} (T : Tm ℓ) → wk (wk (wk T)) ≡ ren coePathSwap (wk (wk T))
+  ren-swap-wk₂ T =
+    trans (ren-ren suc suc (wk T))
+      (trans (ren-ren (λ x → suc (suc x)) suc T)
+        (sym (trans (ren-ren coePathSwap suc (wk T))
+                    (ren-ren (λ x → coePathSwap (suc x)) suc T))))
+
+  renSwap : Ren coePathSwap
+              (ext (ext Γ reuse ivl) reuse ivl)
+              (ext (ext (ext Γ reuse ivl) reuse ivl) reuse ivl)
+  renSwap zero          = refl , refl
+  renSwap (suc zero)    = refl , refl
+  renSwap (suc (suc v)) =
+    let Γ₁ = ext Γ reuse ivl
+        Γ₂ = ext Γ₁ reuse ivl
+        eqT₂ : typOf Γ₂ (suc (suc v)) ≡ wk (wk (typOf Γ v))
+        eqT₂ = trans (typ-ext-suc Γ₁ reuse ivl (suc v)) (cong wk (typ-ext-suc Γ reuse ivl v))
+    in qty-ext-suc Γ₂ reuse ivl (suc (suc v)) ,
+       trans (typ-ext-suc Γ₂ reuse ivl (suc (suc v)))
+         (trans (cong wk eqT₂) (trans (ren-swap-wk₂ (typOf Γ v)) (cong (ren coePathSwap) (sym eqT₂))))
+
+  inst-u-r : ∀ (T a : Tm (suc _))
+    → inst (coe (var zero) (wk (wk s)) (wk₁ (wk₁ T)) (wk₁ a)) (wk r)
+    ≡ coe (wk r) (wk s) (wk₁ T) (wk (inst a r))
+  inst-u-r T a
+    rewrite inst-wk (wk s) (wk r)
+          | sub-wk₁-inst T (wk r)
+          | inst-wk₁ a r = refl
+
+  inst-c-i0 : ∀ (B₀ : Tm (suc (suc _))) (p₀ : Tm _)
+    → inst (coe (wk (wk r)) (wk (wk s)) (ren coePathSwap B₀) (papp (wk (wk p₀)) (var zero))) i0
+    ≡ coe (wk r) (wk s) (wk₁ (inst B₀ i0)) (papp (wk p₀) i0)
+  inst-c-i0 B₀ p₀
+    rewrite inst-wk (wk r) i0
+          | inst-wk (wk s) i0
+          | sub-coePathSwap-i0 B₀
+          | inst-wk (wk p₀) i0 = refl
+
+  inst-c-i1 : ∀ (B₀ : Tm (suc (suc _))) (p₀ : Tm _)
+    → inst (coe (wk (wk r)) (wk (wk s)) (ren coePathSwap B₀) (papp (wk (wk p₀)) (var zero))) i1
+    ≡ coe (wk r) (wk s) (wk₁ (inst B₀ i1)) (papp (wk p₀) i1)
+  inst-c-i1 B₀ p₀
+    rewrite inst-wk (wk r) i1
+          | inst-wk (wk s) i1
+          | sub-coePathSwap-i1 B₀
+          | inst-wk (wk p₀) i1 = refl
+
+  inst-u-end : ∀ (T a : Tm (suc _)) (e : Tm _)
+    → inst (sub (lifts (instσ e)) (coe (var zero) (wk (wk s)) (wk₁ (wk₁ T)) (wk₁ a))) s
+    ≡ coe s s T (inst a s)
+  inst-u-end T a e
+    rewrite sub-wk (instσ e) (wk s)
+          | inst-wk s e
+          | sub-lifts₂-inst-wk₁₂ T e
+          | sub-lifts-inst-wk₁ a e
+          | inst-wk s s
+          | sub-lifts-inst-wk₁ T s = refl
+
+  pres-coe-pathP : ∀ {B a0 a1 p}
+    → σ , ext (ext Γ reuse ivl) reuse ivl ⊨[ m ] B kan
+    → σ , ext Γ reuse ivl ⊨[ m ] a0 ∶ inst B i0
+    → σ , ext Γ reuse ivl ⊨[ m ] a1 ∶ inst B i1
+    → σ , Γ ⊨[ m ] r ∶ ivl → σ , Γ ⊨[ m ] s ∶ ivl
+    → σ , ext Γ reuse ivl ⊨[ spec ] pathP B a0 a1 ∶ typ
+    → σ , Γ ⊨[ m ] p ∶ pathP (sub (lifts (instσ r)) B) (inst a0 r) (inst a1 r)
+    → σ , Γ ⊨[ m ] coePathP r s B a0 a1 p ∶ pathP (sub (lifts (instσ s)) B) (inst a0 s) (inst a1 s)
+  pres-coe-pathP {B} {a0} {a1} {p} kB′ Da0′ Da1′ Dr′ Ds′ DA′ Dp′ =
+    let DB     = pathP-inv DA′
+        Ds-sp  = ⊨-mode ≤ᵐ-spec-top Ds′
+        B_s    = sub (lifts (instσ s)) B
+        B_r    = sub (lifts (instσ r)) B
+        DB_s   = ⊨-sub ≤ᵐ-spec-top (Subst-lifts (Subst-inst reuse ivl Ds-sp) reuse ivl) DB
+        Γ₁     = ext Γ reuse ivl
+        rw₁    = Ren-wk Γ reuse ivl
+        Γ₂     = ext Γ₁ reuse ivl
+        rw₂    = Ren-wk Γ₁ reuse ivl
+        rw₁L   = Ren-lift {Γ = Γ} {Δ = Γ₁} rw₁ reuse ivl
+        rw₂L   = Ren-lift {Γ = Γ₁} {Δ = Γ₂} rw₂ reuse ivl
+        Dr₁    = ⊨-ren rw₁ Dr′
+        Ds₁    = ⊨-ren rw₁ Ds′
+        DA_h   = ⊨-ren rw₁L DB_s
+        Dj     = conv (t-var (varOk-modeFor reuse m)) ≈-refl
+        Dk     = conv (t-var (varOk-modeFor reuse m)) ≈-refl
+        Ds₂    = ⊨-ren rw₂ Ds₁
+        Dr₂    = ⊨-ren rw₂ Dr₁
+        B₀     = inst B i0
+        B₁     = inst B i1
+        kB_i0  = kan⊨-sub {Γ = Γ₂} {Δ = Γ₁} ≤ᵐ-refl (Subst-inst {Γ = Γ₁} reuse ivl (conv t-i0 ≈-refl)) kB′
+        DB_i0  = ⊨-inst {Γ = Γ₁} ≤ᵐ-refl DB (conv t-i0 ≈-refl)
+        kB_u0  = kan⊨-ren {Γ = Γ₂} {Δ = ext Γ₂ reuse ivl} rw₂L
+                   (kan⊨-ren {Γ = Γ₁} {Δ = Γ₂} rw₁L kB_i0)
+        DB_u0  = ⊨-ren {Γ = Γ₂} {Δ = ext Γ₂ reuse ivl} rw₂L
+                   (⊨-ren {Γ = Γ₁} {Δ = Γ₂} rw₁L DB_i0)
+        Da0₂   = ⊨-≡ (sym (inst-wk₁-var0 (wk₁ B₀))) (⊨-ren rw₁L Da0′)
+        eqU0   = trans (inst-wk₁ (wk₁ B₀) (wk s))
+                   (trans (cong wk (inst-wk₁ B₀ s))
+                     (trans (cong (λ z → wk (wk z)) (sym (inst-sub-lifts-i0 B s)))
+                            (cong wk (sym (inst-wk₁ B_s i0)))))
+        Du0    = ⊨-≡ eqU0 (conv (t-coe kB_u0 Dk Ds₂ DB_u0 Da0₂) ≈-refl)
+        kB_i1  = kan⊨-sub {Γ = Γ₂} {Δ = Γ₁} ≤ᵐ-refl (Subst-inst {Γ = Γ₁} reuse ivl (conv t-i1 ≈-refl)) kB′
+        DB_i1  = ⊨-inst {Γ = Γ₁} ≤ᵐ-refl DB (conv t-i1 ≈-refl)
+        kB_u1  = kan⊨-ren {Γ = Γ₂} {Δ = ext Γ₂ reuse ivl} rw₂L
+                   (kan⊨-ren {Γ = Γ₁} {Δ = Γ₂} rw₁L kB_i1)
+        DB_u1  = ⊨-ren {Γ = Γ₂} {Δ = ext Γ₂ reuse ivl} rw₂L
+                   (⊨-ren {Γ = Γ₁} {Δ = Γ₂} rw₁L DB_i1)
+        Da1₂   = ⊨-≡ (sym (inst-wk₁-var0 (wk₁ B₁))) (⊨-ren rw₁L Da1′)
+        eqU1   = trans (inst-wk₁ (wk₁ B₁) (wk s))
+                   (trans (cong wk (inst-wk₁ B₁ s))
+                     (trans (cong (λ z → wk (wk z)) (sym (inst-sub-lifts-i1 B s)))
+                            (cong wk (sym (inst-wk₁ B_s i1)))))
+        Du1    = ⊨-≡ eqU1 (conv (t-coe kB_u1 Dk Ds₂ DB_u1 Da1₂) ≈-refl)
+        Dp₁    = ⊨-ren rw₁ Dp′
+        Dp₂    = ⊨-ren rw₂ Dp₁
+        Dpapp  = ⊨-≡ (trans (inst-wk₁-var0 (wk₁ B_r)) (sym (inst-coePathSwap B r)))
+                   (conv (t-papp Dp₂ Dk) ≈-refl)
+        Dc     = ⊨-≡ (inst-coePathSwap B s)
+                   (conv (t-coe (kan⊨-ren renSwap kB′) Dr₂ Ds₂ (⊨-ren renSwap DB) Dpapp) ≈-refl)
+        u0-tm  = coe (var zero) (wk (wk s)) (wk₁ (wk₁ B₀)) (wk₁ a0)
+        u1-tm  = coe (var zero) (wk (wk s)) (wk₁ (wk₁ B₁)) (wk₁ a1)
+        c-tm   = coe (wk (wk r)) (wk (wk s)) (ren coePathSwap B) (papp (wk (wk p)) (var zero))
+        Dp₁-sp = ⊨-mode ≤ᵐ-spec-top Dp₁
+        b0-lhs = coe (wk r) (wk s) (wk₁ B₀) (wk (inst a0 r))
+        b0-rhs = coe (wk r) (wk s) (wk₁ B₀) (papp (wk p) i0)
+        b0-core : σ , Γ₁ ⊢ b0-lhs ≈ᵇ⊨ b0-rhs
+        b0-core = ≈ᵇ⊨-coe (≈ᵇ⊨-conv ≈-refl) (≈ᵇ⊨-conv ≈-refl) (≈ᵇ⊨-conv ≈-refl)
+                    (≈ᵇ⊨-sym (≈ᵇ⊨-p0 Dp₁-sp))
+        b0     = subst (λ lhs → σ , Γ₁ ⊢ lhs ≈ᵇ⊨ inst c-tm i0) (sym (inst-u-r B₀ a0))
+                   (subst (λ rhs → σ , Γ₁ ⊢ b0-lhs ≈ᵇ⊨ rhs) (sym (inst-c-i0 B p)) b0-core)
+        b1-lhs = coe (wk r) (wk s) (wk₁ B₁) (wk (inst a1 r))
+        b1-rhs = coe (wk r) (wk s) (wk₁ B₁) (papp (wk p) i1)
+        b1-core : σ , Γ₁ ⊢ b1-lhs ≈ᵇ⊨ b1-rhs
+        b1-core = ≈ᵇ⊨-coe (≈ᵇ⊨-conv ≈-refl) (≈ᵇ⊨-conv ≈-refl) (≈ᵇ⊨-conv ≈-refl)
+                    (≈ᵇ⊨-sym (≈ᵇ⊨-p1 Dp₁-sp))
+        b1     = subst (λ lhs → σ , Γ₁ ⊢ lhs ≈ᵇ⊨ inst c-tm i1) (sym (inst-u-r B₁ a1))
+                   (subst (λ rhs → σ , Γ₁ ⊢ b1-lhs ≈ᵇ⊨ rhs) (sym (inst-c-i1 B p)) b1-core)
+        Dhcom  = ⊨-≡ (inst-wk₁-var0 B_s)
+                   (conv (t-hcom Dr₁ Ds₁ DA_h Dj Du0 Du1 Dc b0 b1) ≈-refl)
+        h0-tm  = hcom r s (sub (lifts (instσ i0)) (wk₁ B_s)) i0
+                   (sub (lifts (instσ i0)) u0-tm)
+                   (sub (lifts (instσ i0)) u1-tm)
+                   (sub (lifts (instσ i0)) c-tm)
+        eqB0   = cong₂ (λ x y → hcom x y (sub (lifts (instσ i0)) (wk₁ B_s)) i0
+                                  (sub (lifts (instσ i0)) u0-tm)
+                                  (sub (lifts (instσ i0)) u1-tm)
+                                  (sub (lifts (instσ i0)) c-tm))
+                   (inst-wk r i0) (inst-wk s i0)
+        p0-mid : σ , Γ ⊢ h0-tm ≈ᵇ⊨ coe s s B₀ (inst a0 s)
+        p0-mid = subst (λ rhs → σ , Γ ⊢ h0-tm ≈ᵇ⊨ rhs) (inst-u-end B₀ a0 i0)
+                   (≈ᵇ⊨-hcom0 {r = r} {s = s} {A = sub (lifts (instσ i0)) (wk₁ B_s)}
+                     {u0 = sub (lifts (instσ i0)) u0-tm}
+                     {u1 = sub (lifts (instσ i0)) u1-tm}
+                     {c  = sub (lifts (instσ i0)) c-tm})
+        p0     = subst (λ lhs → σ , Γ ⊢ lhs ≈ᵇ⊨ inst a0 s) (sym eqB0)
+                   (≈ᵇ⊨-trans p0-mid ≈ᵇ⊨-coe-refl)
+        h1-tm  = hcom r s (sub (lifts (instσ i1)) (wk₁ B_s)) i1
+                   (sub (lifts (instσ i1)) u0-tm)
+                   (sub (lifts (instσ i1)) u1-tm)
+                   (sub (lifts (instσ i1)) c-tm)
+        eqB1   = cong₂ (λ x y → hcom x y (sub (lifts (instσ i1)) (wk₁ B_s)) i1
+                                  (sub (lifts (instσ i1)) u0-tm)
+                                  (sub (lifts (instσ i1)) u1-tm)
+                                  (sub (lifts (instσ i1)) c-tm))
+                   (inst-wk r i1) (inst-wk s i1)
+        p1-mid : σ , Γ ⊢ h1-tm ≈ᵇ⊨ coe s s B₁ (inst a1 s)
+        p1-mid = subst (λ rhs → σ , Γ ⊢ h1-tm ≈ᵇ⊨ rhs) (inst-u-end B₁ a1 i1)
+                   (≈ᵇ⊨-hcom1 {r = r} {s = s} {A = sub (lifts (instσ i1)) (wk₁ B_s)}
+                     {u0 = sub (lifts (instσ i1)) u0-tm}
+                     {u1 = sub (lifts (instσ i1)) u1-tm}
+                     {c  = sub (lifts (instσ i1)) c-tm})
+        p1     = subst (λ lhs → σ , Γ ⊢ lhs ≈ᵇ⊨ inst a1 s) (sym eqB1)
+                   (≈ᵇ⊨-trans p1-mid ≈ᵇ⊨-coe-refl)
+    in conv (t-plam Dhcom p0 p1) ≈-refl
+pres⁰ {σ = σ} {Γ = Γ} wf (t-coe {m = m} {r = r} {s = s} (kan⊨-trunc kB) Dr Ds DA De) (ι-coe-trunc _) =
+  pres-coe-trunc kB Dr Ds DA De
+  where
+  trunc-inv : ∀ {Δ B₀ T} → σ , Δ ⊨[ spec ] trunc B₀ ∶ T → σ , Δ ⊨[ spec ] B₀ ∶ typ
+  trunc-inv (conv (t-trunc DB) _) = DB
+  trunc-inv (conv (t-ctor () _) _)
+
+  varOk-aff : ∀ m₀ → VarOk m₀ affine
+  varOk-aff run  = v-run (λ ())
+  varOk-aff evid = v-evid (λ ())
+  varOk-aff spec = v-spec
+
+  pres-coe-trunc : ∀ {B e}
+    → σ , ext Γ reuse ivl ⊨[ m ] B kan
+    → σ , Γ ⊨[ m ] r ∶ ivl → σ , Γ ⊨[ m ] s ∶ ivl
+    → σ , ext Γ reuse ivl ⊨[ spec ] trunc B ∶ typ
+    → σ , Γ ⊨[ m ] e ∶ trunc (inst B r)
+    → σ , Γ ⊨[ m ] coeTrunc r s B e ∶ trunc (inst B s)
+  pres-coe-trunc {B} kB′ Dr′ Ds′ DA′ De′ =
+    let DB    = trunc-inv DA′
+        Dr-sp = ⊨-mode ≤ᵐ-spec-top Dr′
+        Ds-sp = ⊨-mode ≤ᵐ-spec-top Ds′
+        DBr   = ⊨-inst ≤ᵐ-spec-top DB Dr-sp
+        DBs   = ⊨-inst ≤ᵐ-spec-top DB Ds-sp
+        Tr    = trunc (inst B s)
+        DTs   = conv (t-trunc DBs) ≈-refl
+        Γu    = ext Γ affine Tr
+        Γv    = ext Γu affine (wk Tr)
+        Γi    = ext Γv reuse ivl
+        Du₃   = conv (t-var {Γ = Γi} {x = suc (suc zero)} (varOk-aff m)) ≈-refl
+        Dv₃   = conv (t-var {Γ = Γi} {x = suc zero} (varOk-aff m)) ≈-refl
+        Di₃   = conv (t-var {Γ = Γi} {x = zero} (varOk-modeFor reuse m)) ≈-refl
+        Dsq   = conv (t-tsquash Du₃ Dv₃ Di₃) ≈-refl
+        Dpl   = conv (t-plam Dsq
+                  (≈ᵇ⊨-conv (≈-step (⇛-tsquash0 (⇛-refl _))))
+                  (≈ᵇ⊨-conv (≈-step (⇛-tsquash1 (⇛-refl _))))) ≈-refl
+        WTr   = wf-el DTs
+        WTr₁  = wf-el (⊨-ren (Ren-wk Γ affine Tr) DTs)
+        Dlv   = conv (t-lam WTr₁ ≈-refl tt (λ ()) Dpl) ≈-refl
+        Dh    = conv (t-lam WTr ≈-refl tt (λ ()) Dlv) ≈-refl
+        Γa    = ext Γ affine (inst B r)
+        rwa   = Ren-wk Γ affine (inst B r)
+        Dr₁   = ⊨-ren rwa Dr′
+        Ds₁   = ⊨-ren rwa Ds′
+        DB₁   = ⊨-ren (Ren-lift rwa reuse ivl) DB
+        kB₁   = kan⊨-ren (Ren-lift rwa reuse ivl) kB′
+        Da    = conv (t-var (varOk-aff m)) (≈-≡ (sym (inst-wk₁ B r)))
+        Dcoe  = ⊨-≡ (inst-wk₁ B s) (conv (t-coe kB₁ Dr₁ Ds₁ DB₁ Da) ≈-refl)
+        Dtinc = conv (t-tinc Dcoe) ≈-refl
+        Df    = conv (t-lam (wf-el DBr) ≈-refl tt (λ ()) Dtinc) ≈-refl
+    in conv (t-trec DBr DTs Dh Df De′) ≈-refl
 pres⁰ wf (t-hcom _ _ _ Dx _ _ Dc _ _) ι-hcom00 = ⊨-inst ≤ᵐ-refl Dc Dx
 pres⁰ wf (t-hcom _ _ _ Dx _ _ Dc _ _) ι-hcom11 = ⊨-inst ≤ᵐ-refl Dc Dx
 pres⁰ wf (t-hcom _ Ds _ _ Du0 _ _ _ _) ι-hcom01-0 =

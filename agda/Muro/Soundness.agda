@@ -52,7 +52,7 @@ open import Muro.Convert
 open import Muro.Data hiding (subst₂)
 open import Muro.Check
   using (whnf; conv; convGo; apps; viewPi; viewId; viewProd; viewData; isData; isCopy; notCopy; fieldUses; instParams; isRunType;
-         infer; check; check′; checkTy; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
+         infer; check; check′; checkTy; checkKan; checkAgainst; checkCtorApp; inferCtorSpine; inferConv;
          checkLam; checkBr; checkBrPi; checkBranches; checkMotive; firstMotLam; nparamsOf; eqNatList;
          clashes; RecSt; extRec; clearNext; lamRec; scrutOk; checkRec; selfApplied;
          infer′; floatIdOk; notIvl;
@@ -72,8 +72,9 @@ open import Muro.Soundness.F32
   using (F32Ans; f32-yes; f32-no; ArgChk; arg-ok; arg-bad
         ; f32-nil; f32-one; f32-two; f32-long)
 open import Muro.Soundness.Cubical
-  using (CubAns; cub-yes; cub-no; bdryConv;
-         bdryCoe-sound; bdryHcom-sound; bdryTsquash-sound; coe-infer; hcom-infer; trec-infer)
+  using (CubAns; cub-yes; cub-no; bdryConv; AllKanEnds;
+         bdryCoe-sound; bdryHcom-sound; bdryTsquash-sound;
+         kan-sound; coe-infer; hcom-infer; trec-infer)
 open import Data.List.Properties using (take++drop≡id; length-take; length-drop)
 open import Data.Nat.Properties using (m≤n⇒m⊓n≡m; m≤m+n; m+n∸m≡n; +-identityʳ; +-suc)
 
@@ -1274,6 +1275,9 @@ bdry-sound : ∀ k σ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ : Fin m → Tm n} {
 bdryList-sound : ∀ k σ {m n} {Γ′ : Ctx m} {Δ : Ctx n} {τ : Fin m → Tm n} {us : List (Tm m)}
   → GoodSig σ → FragCtx Γ′ → FragS τ → SubOk σ Γ′ Δ τ → FragL us
   → Maybe ((σ , Δ ⊢ subList τ us ≈ᵇL bdryList k σ Γ′ τ us) × FragL (bdryList k σ Γ′ τ us))
+allKanEnds : ∀ k σ {n} (rs : RecSt n) {Δ : Ctx n} m {A}
+  → GoodSig σ → FragCtx Δ → (FA : Frag A)
+  → AllKanEnds {σ} k m rs Δ FA
 
 ------------------------------------------------------------------------
 -- inferConv: infer then convert (Check's default for ⇐).
@@ -1963,11 +1967,14 @@ infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-papp {p = p} {r = r} Fp Fr) eq with 
     ...     | chk′ _ = miss
     ...     | miss = miss
 infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-coe {r = r} {s = s} {A = A} {e = e} Fr Fs FA Fe) eq =
-  cubAns (coe-infer k σ rs m hd r s A e (GoodSig.frag G) Fs FA eq
-    (λ ceq → argChk (check-sound k σ rs m G FΓ Fr f-ivl ceq))
-    (λ ceq → argChk (check-sound k σ rs m G FΓ Fs f-ivl ceq))
-    (λ ceq → argChk (check-sound k σ (extRec rs false false) spec G (FragCtx-ext FΓ f-ivl) FA f-typ ceq))
-    (λ ceq → argChk (check-sound k σ rs m G FΓ Fe (Frag-inst FA Fr) ceq)))
+  let FΓ′ = FragCtx-ext FΓ f-ivl
+  in cubAns (coe-infer k σ rs m hd r s A e (GoodSig.frag G) Fs FA eq
+       (λ ceq → argChk (check-sound k σ rs m G FΓ Fr f-ivl ceq))
+       (λ ceq → argChk (check-sound k σ rs m G FΓ Fs f-ivl ceq))
+       (λ ceq → argChk (check-sound k σ (extRec rs false false) spec G FΓ′ FA f-typ ceq))
+       (kan-sound k σ m (GoodSig.frag G) (extRec rs false false) FA
+         (allKanEnds k σ (extRec rs false false) m G FΓ′ FA))
+       (λ ceq → argChk (check-sound k σ rs m G FΓ Fe (Frag-inst FA Fr) ceq)))
 infer-sound k σ rs {Γ = Γ} m hd G FΓ (f-hcom {r = r} {s = s} {A = A} {x = x} {u0 = u0} {u1 = u1} {c = c} Fr Fs FA Fx Fu0 Fu1 Fc) eq =
   let FΓ′ = FragCtx-ext FΓ f-ivl
   in cubAns (hcom-infer k σ rs m hd r s A x u0 u1 c (GoodSig.frag G) Fr FA Fx Fu0 Fu1 Fc eq
@@ -3215,6 +3222,57 @@ bdryList-sound k σ G FΓ′ Fτ sok (fl-∷ Fu Fus) =
   m2 (λ (Du , Fu′) (Dus , Fus′) → ≈ᵇL-∷ Du Dus , fl-∷ Fu′ Fus′)
     (bdry-sound k σ G FΓ′ Fτ sok Fu)
     (bdryList-sound k σ G FΓ′ Fτ sok Fus)
+
+allKanEnds k σ rs m G FΔ (f-prod FB FC) =
+  allKanEnds k σ rs m G FΔ FB , allKanEnds k σ rs m G FΔ FC
+allKanEnds k σ rs m G FΔ (f-pi FB FC) =
+  allKanEnds k σ rs m G FΔ FB ,
+  allKanEnds k σ (extRec rs false false) m G (FragCtx-ext FΔ FB) FC
+allKanEnds k σ rs m G FΔ (f-pathP FB Fa0 Fa1) =
+  allKanEnds k σ (extRec rs false false) m G (FragCtx-ext FΔ f-ivl) FB ,
+  (λ ceq → argChk (check-sound k σ rs m G FΔ Fa0 (Frag-inst FB f-i0) ceq)) ,
+  (λ ceq → argChk (check-sound k σ rs m G FΔ Fa1 (Frag-inst FB f-i1) ceq))
+allKanEnds k σ rs m G FΔ (f-trunc FB) =
+  allKanEnds k σ rs m G FΔ FB
+allKanEnds _ _ _ _ _ _ f-var                 = tt
+allKanEnds _ _ _ _ _ _ f-typ                 = tt
+allKanEnds _ _ _ _ _ _ (f-lam _ _)           = tt
+allKanEnds _ _ _ _ _ _ (f-app _ _)           = tt
+allKanEnds _ _ _ _ _ _ f-nat                 = tt
+allKanEnds _ _ _ _ _ _ f-ze                  = tt
+allKanEnds _ _ _ _ _ _ (f-su _)              = tt
+allKanEnds _ _ _ _ _ _ f-unit                = tt
+allKanEnds _ _ _ _ _ _ f-one                 = tt
+allKanEnds _ _ _ _ _ _ f-empty               = tt
+allKanEnds _ _ _ _ _ _ f-dty                 = tt
+allKanEnds _ _ _ _ _ _ f-ctor                = tt
+allKanEnds _ _ _ _ _ _ (f-mData _ _ _)       = tt
+allKanEnds _ _ _ _ _ _ (f-mNat _ _ _ _)      = tt
+allKanEnds _ _ _ _ _ _ (f-mEmp _ _)          = tt
+allKanEnds _ _ _ _ _ _ (f-mUnit _ _ _)       = tt
+allKanEnds _ _ _ _ _ _ (f-idt _ _ _)         = tt
+allKanEnds _ _ _ _ _ _ f-rfl                 = tt
+allKanEnds _ _ _ _ _ _ (f-rwt _ _ _)         = tt
+allKanEnds _ _ _ _ _ _ f-def                 = tt
+allKanEnds _ _ _ _ _ _ (f-ann _ _)           = tt
+allKanEnds _ _ _ _ _ _ (f-pair _ _)          = tt
+allKanEnds _ _ _ _ _ _ (f-letp _ _)          = tt
+allKanEnds _ _ _ _ _ _ (f-nu _)              = tt
+allKanEnds _ _ _ _ _ _ (f-unf _ _ _)         = tt
+allKanEnds _ _ _ _ _ _ (f-ucons _)           = tt
+allKanEnds _ _ _ _ _ _ f-f32ty               = tt
+allKanEnds _ _ _ _ _ _ f-wbool               = tt
+allKanEnds _ _ _ _ _ _ (f-f32 _)             = tt
+allKanEnds _ _ _ _ _ _ f-ivl                 = tt
+allKanEnds _ _ _ _ _ _ f-i0                  = tt
+allKanEnds _ _ _ _ _ _ f-i1                  = tt
+allKanEnds _ _ _ _ _ _ (f-plam _)            = tt
+allKanEnds _ _ _ _ _ _ (f-papp _ _)          = tt
+allKanEnds _ _ _ _ _ _ (f-coe _ _ _ _)       = tt
+allKanEnds _ _ _ _ _ _ (f-hcom _ _ _ _ _ _ _) = tt
+allKanEnds _ _ _ _ _ _ (f-tinc _)            = tt
+allKanEnds _ _ _ _ _ _ (f-tsquash _ _ _)     = tt
+allKanEnds _ _ _ _ _ _ (f-trec _ _ _ _ _)    = tt
 
 ------------------------------------------------------------------------
 -- The corollaries for a definition and for a signature.

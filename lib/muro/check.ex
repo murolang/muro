@@ -1258,6 +1258,12 @@ defmodule Muro.Check do
       {:pi, q, b, x_name, c} ->
         {:ok, Subst.coe_pi(r, s, i, q, b, x_name, c, e)}
 
+      {:pathp, j_name, b, a0, a1} ->
+        {:ok, Subst.coe_pathp(r, s, i, j_name, b, a0, a1, e)}
+
+      {:trunc, b} ->
+        whnf(k, book, Subst.coe_trunc(r, s, i, b, e), unfold)
+
       _ ->
         {:ok, {:coe, r, s, i, a, e}}
     end
@@ -4225,10 +4231,12 @@ defmodule Muro.Check do
         with {:ok, ru} <- check(k, book, rs, gamma, m, r, :ivl),
              {:ok, su} <- check(k, book, rs, gamma, m, s, :ivl),
              {:ok, _} <- check(k, book, rs_i, gamma_i, :spec, a, :typ),
-             :ok <- check_kan(k, book, a, [i | names_of(rs, gamma)]),
+             {:ok, [bk | ku]} <- check_kan(k, book, rs_i, gamma_i, m, a),
+             :ok <- check_bound(m, :reuse, bk),
              {:ok, eu} <- check(k, book, rs, gamma, m, e, Subst.inst(a, r)),
              {:ok, rsu} <- combine(m, ru, su),
-             {:ok, uses} <- combine(m, rsu, eu) do
+             {:ok, ksu} <- combine(m, rsu, ku),
+             {:ok, uses} <- combine(m, ksu, eu) do
           {:ok, {Subst.inst(a, s), uses}}
         end
 
@@ -5394,34 +5402,63 @@ defmodule Muro.Check do
     end
   end
 
-  defp check_kan(_k, _book, base, _names)
+  defp check_kan(_k, _book, _rs, gamma, _mode, base)
        when base in [:nat, :unit, :empty, :f32ty, {:word, :bool, []}],
-       do: :ok
+       do: {:ok, u0s(length(gamma))}
 
-  defp check_kan(_k, book, {:def, n}, names) do
+  defp check_kan(_k, book, rs, gamma, _mode, {:def, n}) do
     if data_name?(book, n),
-      do: :ok,
+      do: {:ok, u0s(length(gamma))},
       else:
-        {:error, "coe requires a Kan fibrant type family, got #{Print.term({:def, n}, names)}"}
+        {:error,
+         "coe requires a Kan fibrant type family, got #{Print.term({:def, n}, names_of(rs, gamma))}"}
   end
 
-  defp check_kan(k, book, {:prod, b, c}, names) do
-    with :ok <- check_kan(k, book, b, names), do: check_kan(k, book, c, names)
+  defp check_kan(k, book, rs, gamma, m, {:prod, b, c}) do
+    with {:ok, ub} <- check_kan(k, book, rs, gamma, m, b),
+         {:ok, uc} <- check_kan(k, book, rs, gamma, m, c),
+         do: combine(m, ub, uc)
   end
 
-  defp check_kan(k, book, {:pi, q, b, x, c}, names) do
-    copy_ok =
-      if Grade.kernel_qty(q) == :reuse,
-        do: guard_copy(k, book, b),
-        else: :ok
+  defp check_kan(k, book, rs, gamma, m, {:pi, q, b, x, c} = ty) do
+    kq = Grade.kernel_qty(q)
 
-    with :ok <- copy_ok,
-         :ok <- check_kan(k, book, b, names),
-         do: check_kan(k, book, c, [x | names])
+    if kq == :erased do
+      {:error,
+       "coe requires a Kan fibrant type family, got #{Print.term(ty, names_of(rs, gamma))}"}
+    else
+      copy_ok = if kq == :reuse, do: guard_copy(k, book, b), else: :ok
+      # Mark %1 / grade 1 sits on the affine quantity (Muro.Arrow.qty-affine);
+      # coePi always consumes the binder via `f (coe s r B x)`, so C need not use it.
+      bound_q = if kq == :linear, do: :affine, else: kq
+      rs_x = push_name(ext_rec(rs, false, false), x)
+      gamma_x = ext(gamma, bound_q, b)
+
+      with :ok <- copy_ok,
+           {:ok, ub} <- check_kan(k, book, rs, gamma, m, b),
+           {:ok, [bc | uc]} <- check_kan(k, book, rs_x, gamma_x, m, c),
+           :ok <- check_bound(m, bound_q, bc),
+           do: combine(m, ub, uc)
+    end
   end
 
-  defp check_kan(_k, _book, a, names) do
-    {:error, "coe requires a Kan fibrant type family, got #{Print.term(a, names)}"}
+  defp check_kan(k, book, rs, gamma, m, {:pathp, j, b, a0, a1}) do
+    rs_j = push_name(ext_rec(rs, false, false), j)
+    gamma_j = ext(gamma, :reuse, :ivl)
+
+    with {:ok, [bb | ub]} <- check_kan(k, book, rs_j, gamma_j, m, b),
+         :ok <- check_bound(m, :reuse, bb),
+         {:ok, u0} <- check(k, book, rs, gamma, m, a0, Subst.inst(b, :i0)),
+         {:ok, u1} <- check(k, book, rs, gamma, m, a1, Subst.inst(b, :i1)),
+         do: combine(m, ub, combine_alt(m, u0, u1))
+  end
+
+  defp check_kan(k, book, rs, gamma, m, {:trunc, b}) do
+    check_kan(k, book, rs, gamma, m, b)
+  end
+
+  defp check_kan(_k, _book, rs, gamma, _mode, a) do
+    {:error, "coe requires a Kan fibrant type family, got #{Print.term(a, names_of(rs, gamma))}"}
   end
 
   defp conv_or_bdry(k, book, names, u1, u2_fn, v) do

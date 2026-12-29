@@ -254,6 +254,14 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → OppEnd r s
     → σ ⊢[ m ] coe r s (pi q B C) f ⟶ coePi r s q B C f
 
+  ι-coe-pathP : ∀ {r s B a0 a1 p}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (pathP B a0 a1) p ⟶ coePathP r s B a0 a1 p
+
+  ι-coe-trunc : ∀ {r s B e}
+    → OppEnd r s
+    → σ ⊢[ m ] coe r s (trunc B) e ⟶ coeTrunc r s B e
+
   coe-r : ∀ {r r′ s A e}
     → σ ⊢[ m ] r ⟶ r′
     → σ ⊢[ m ] coe r s A e ⟶ coe r′ s A e
@@ -393,6 +401,10 @@ ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-01)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-prod opp-10)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-01)
 ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pathP opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-pathP opp-10)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-trunc opp-01)
+ne-no-step (ne-coe-r (ne-foreign ())) (ι-coe-trunc opp-10)
 ne-no-step (ne-coe-r ne) (coe-r s) = ne-no-step ne s
 ne-no-step (ne-coe-r (ne-foreign ())) (coe-s0 _)
 ne-no-step (ne-coe-r (ne-foreign ())) (coe-s1 _)
@@ -400,12 +412,16 @@ ne-no-step (ne-coe-s0 (ne-foreign ())) ι-coe00
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-base opp-01 _)
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-prod opp-01)
 ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-pi opp-01)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-pathP opp-01)
+ne-no-step (ne-coe-s0 (ne-foreign ())) (ι-coe-trunc opp-01)
 ne-no-step (ne-coe-s0 _) (coe-r ())
 ne-no-step (ne-coe-s0 ne) (coe-s0 s) = ne-no-step ne s
 ne-no-step (ne-coe-s1 (ne-foreign ())) ι-coe11
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-base opp-10 _)
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-prod opp-10)
 ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-pi opp-10)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-pathP opp-10)
+ne-no-step (ne-coe-s1 (ne-foreign ())) (ι-coe-trunc opp-10)
 ne-no-step (ne-coe-s1 _) (coe-r ())
 ne-no-step (ne-coe-s1 ne) (coe-s1 s) = ne-no-step ne s
 ne-no-step (ne-hcom-r (ne-foreign ())) ι-hcom00
@@ -538,6 +554,8 @@ det ι-coe11 (coe-s1 ())
 det (ι-coe-base _ _) (ι-coe-base _ _) = refl
 det (ι-coe-base _ ()) (ι-coe-prod _)
 det (ι-coe-base _ ()) (ι-coe-pi _)
+det (ι-coe-base _ ()) (ι-coe-pathP _)
+det (ι-coe-base _ ()) (ι-coe-trunc _)
 det (ι-coe-base opp-01 _) (coe-r ())
 det (ι-coe-base opp-10 _) (coe-r ())
 det (ι-coe-base opp-01 _) (coe-s0 ())
@@ -554,6 +572,18 @@ det (ι-coe-pi opp-01) (coe-r ())
 det (ι-coe-pi opp-10) (coe-r ())
 det (ι-coe-pi opp-01) (coe-s0 ())
 det (ι-coe-pi opp-10) (coe-s1 ())
+det (ι-coe-pathP _) (ι-coe-base _ ())
+det (ι-coe-pathP _) (ι-coe-pathP _) = refl
+det (ι-coe-pathP opp-01) (coe-r ())
+det (ι-coe-pathP opp-10) (coe-r ())
+det (ι-coe-pathP opp-01) (coe-s0 ())
+det (ι-coe-pathP opp-10) (coe-s1 ())
+det (ι-coe-trunc _) (ι-coe-base _ ())
+det (ι-coe-trunc _) (ι-coe-trunc _) = refl
+det (ι-coe-trunc opp-01) (coe-r ())
+det (ι-coe-trunc opp-10) (coe-r ())
+det (ι-coe-trunc opp-01) (coe-s0 ())
+det (ι-coe-trunc opp-10) (coe-s1 ())
 det (coe-r ()) ι-coe00
 det (coe-r ()) ι-coe11
 det (coe-r ()) (ι-coe-base opp-01 _)
@@ -562,6 +592,10 @@ det (coe-r ()) (ι-coe-prod opp-01)
 det (coe-r ()) (ι-coe-prod opp-10)
 det (coe-r ()) (ι-coe-pi opp-01)
 det (coe-r ()) (ι-coe-pi opp-10)
+det (coe-r ()) (ι-coe-pathP opp-01)
+det (coe-r ()) (ι-coe-pathP opp-10)
+det (coe-r ()) (ι-coe-trunc opp-01)
+det (coe-r ()) (ι-coe-trunc opp-10)
 det (coe-r s) (coe-r s′) = cong (λ r → coe r _ _ _) (det s s′)
 det (coe-r ()) (coe-s0 _)
 det (coe-r ()) (coe-s1 _)
@@ -569,12 +603,16 @@ det (coe-s0 ()) ι-coe00
 det (coe-s0 ()) (ι-coe-base opp-01 _)
 det (coe-s0 ()) (ι-coe-prod opp-01)
 det (coe-s0 ()) (ι-coe-pi opp-01)
+det (coe-s0 ()) (ι-coe-pathP opp-01)
+det (coe-s0 ()) (ι-coe-trunc opp-01)
 det (coe-s0 _) (coe-r ())
 det (coe-s0 s) (coe-s0 s′) = cong (λ u → coe i0 u _ _) (det s s′)
 det (coe-s1 ()) ι-coe11
 det (coe-s1 ()) (ι-coe-base opp-10 _)
 det (coe-s1 ()) (ι-coe-prod opp-10)
 det (coe-s1 ()) (ι-coe-pi opp-10)
+det (coe-s1 ()) (ι-coe-pathP opp-10)
+det (coe-s1 ()) (ι-coe-trunc opp-10)
 det (coe-s1 _) (coe-r ())
 det (coe-s1 s) (coe-s1 s′) = cong (λ u → coe i1 u _ _) (det s s′)
 det ι-hcom00 ι-hcom00 = refl
@@ -722,6 +760,9 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
 ⟶→≈ (ι-coe-base opp cb) = ≈-step (⇛-coe-base opp cb (⇛-refl _))
 ⟶→≈ (ι-coe-prod opp) = ≈-step (⇛-coe-prod opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
 ⟶→≈ (ι-coe-pi opp) = ≈-step (⇛-coe-pi opp (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (ι-coe-pathP opp) =
+  ≈-step (⇛-coe-pathP opp (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _))
+⟶→≈ (ι-coe-trunc opp) = ≈-step (⇛-coe-trunc opp (⇛-refl _) (⇛-refl _))
 ⟶→≈ (coe-r s) = ≈-map (λ r → coe r _ _ _) (λ d → ⇛-coe d (⇛-refl _) (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
 ⟶→≈ (coe-s0 s) = ≈-map (λ u → coe i0 u _ _) (λ d → ⇛-coe ⇛-i0 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
 ⟶→≈ (coe-s1 s) = ≈-map (λ u → coe i1 u _ _) (λ d → ⇛-coe ⇛-i1 d (⇛-refl _) (⇛-refl _)) (⟶→≈ s)
