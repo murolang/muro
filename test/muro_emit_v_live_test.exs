@@ -1152,6 +1152,118 @@ defmodule Muro.EmitVLiveTest do
     vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
   end
 
+  test "direct Opt match, mixed wsome/wnone constructors, and duplicate pair-open binders run" do
+    text = """
+    ν Stream (A : Type) : Type where
+      uncons : Stream A → A × Stream A
+
+    data Row : Type where
+      rnil : Row
+      rcons : Π (+ v : U32) → Π (rest : Row) → Row
+
+    data List (A : Type) : Type where
+      lnil : List A
+      lcons : A → List A → List A
+
+    data Pair1 (A : Type) : Type where
+      mkp : A → A → Pair1 A
+
+    def mkOpt : run Opt Row := wsome rnil
+    def mkRow : run Row := rnil
+
+    def bothNone : run Row :=
+      match (match wtrue motive (λ _ → Opt Row)
+               | wtrue => wnone
+               | wfalse => wnone) motive (λ _ → Row)
+        | wsome r => r
+        | wnone => rnil
+
+    def noneVar : run Π (o : Opt Row) → Row :=
+      λ (o : Opt Row) →
+        match (match wfalse motive (λ _ → Opt Row)
+                 | wtrue => wnone
+                 | wfalse => o) motive (λ _ → Row)
+          | wsome r => r
+          | wnone => rnil
+
+    def noneCall : run Row :=
+      match (match wfalse motive (λ _ → Opt Row)
+               | wtrue => wnone
+               | wfalse => mkOpt) motive (λ _ → Row)
+        | wsome r => r
+        | wnone => rnil
+
+    def nestMatch : run Opt Row :=
+      match (match wtrue motive (λ _ → Opt (Opt Row))
+               | wtrue => wsome wnone
+               | wfalse => wnone) motive (λ _ → Opt Row)
+        | wsome inner => inner
+        | wnone => wnone
+
+    def optListNil : run List U8 :=
+      match (match wtrue motive (λ _ → Opt (List U8))
+               | wtrue => wsome lnil
+               | wfalse => wsome lnil) motive (λ _ → List U8)
+        | wsome xs => xs
+        | wnone => lnil
+
+    def sumBesideNone : run Π (r : Row) → Row :=
+      λ (r : Row) →
+        match (match wtrue motive (λ _ → Opt Row)
+                 | wtrue => wsome (match r motive (λ _ → Row)
+                                     | rnil => mkRow
+                                     | rcons _ rest => rest)
+                 | wfalse => wnone) motive (λ _ → Row)
+          | wsome x => x
+          | wnone => rnil
+
+    def listUnfold : run Stream (List (Opt Row)) :=
+      unfold (lcons (wsome rnil) (lcons wnone lnil))
+        (λ (+ xs : List (Opt Row)) → (xs, xs))
+
+    def pair1Unfold : run Stream (Pair1 (Opt Row)) :=
+      unfold (mkp (wsome rnil) wnone)
+        (λ (+ p : Pair1 (Opt Row)) → (p, p))
+
+    def dupBinder : run Π (xs : List U8) → List Nat :=
+      λ (xs : List U8) →
+        let (x, x) = (match wtrue motive (λ _ → List U8 × List Nat)
+                        | wtrue => (lnil, lnil)
+                        | wfalse => (xs, lnil)) in
+          x
+    """
+
+    dir = emit_text!("opt_tparam_dup.muro", text)
+    src = File.read!(Path.join(dir, "opt_tparam_dup.v"))
+    refute src =~ "MuroOpt[u8]"
+    refute src =~ "MuroOpt[List]"
+    refute src =~ "MuroPair[List[u64], List[u64]]"
+    refute src =~ "List(Lnil{})"
+    refute src =~ "MuroUnit"
+
+    File.write!(Path.join(dir, "opt_tparam_dup_test.v"), """
+    module opt_tparam_dup
+
+    fn test_opt_tparam_dup() {
+    \tassert both_none() == Row(Rnil{})
+    \tr1 := Row(Rcons{v: u32(5), rest: muro__box(Row(Rnil{}))})
+    \tassert none_var(MuroOpt[Row]{ok: true, val: r1}) == r1
+    \tassert none_call() == Row(Rnil{})
+    \tassert nest_match().ok == false
+    \tassert opt_list_nil() == List[u8](Lnil[u8]{})
+    \tassert sum_beside_none(r1) == Row(Rnil{})
+    \tlu := list_unfold()
+    \tassert lu.step(lu.seed).fst == lu.seed
+    \tpu := pair1_unfold()
+    \tassert pu.step(pu.seed).fst == Pair1[MuroOpt[Row]]{muro__f_0_2: MuroOpt[Row]{ok: true, val: Row(Rnil{})}, muro__f_1_2: MuroOpt[Row]{}}
+    \txs := List[u8](Lcons[u8]{muro__f_0: u8(2), muro__f_1: muro__box(List[u8](Lnil[u8]{}))})
+    \tassert dup_binder(xs) == List[u64](Lnil[u64]{})
+    }
+    """)
+
+    vtest!(dir, ["-cc", "gcc", "-prod", "test", "."])
+  end
+
   defp word_shapes do
     binary = for {op, _} <- @plain ++ @opts ++ @cmps, do: {op, :bin}
     binary ++ [{:not, :un}, {:shl, :shift}, {:shr, :shift}]

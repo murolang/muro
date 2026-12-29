@@ -471,6 +471,63 @@ defmodule Muro.EmitFoldFastTest do
     assert call(ProbeUnboxedAcc, :runAcc, [""]) == {:acc, 0, 0}
   end
 
+  test "an unboxed fold whose step matches on a match on zero and suc compiles" do
+    book = nested_nat_acc_book()
+    src = emit!("nested-nat-acc", book, ProbeNestedNatAcc)
+    assert fun_src(src, "byWord") =~ "muro_fold_0(muro__z0, muro__z1, "
+    assert fun_src(src, "byData") =~ "muro_fold_1(muro__z0, muro__z1, "
+    assert src =~ ~r/defp muro_fold_0\(\w+, \w+, <<\w+, muro__rest::binary>>\)/
+    assert src =~ ~r/defp muro_fold_1\(\w+, \w+, <<\w+, muro__rest::binary>>\)/
+    [{ProbeNestedNatAcc, _}] = Code.compile_string(src)
+
+    bins = ["", <<0>>, "a", <<0, "a", 0, "bc">>, :binary.copy(<<0, "x">>, 35)]
+
+    for bin <- bins do
+      zeros = Enum.count(:binary.bin_to_list(bin), &(&1 == 0))
+      nonzeros = byte_size(bin) - zeros
+      assert call(ProbeNestedNatAcc, :byWord, [bin]) == {:acc, zeros, 5 + nonzeros}
+      assert call(ProbeNestedNatAcc, :byData, [bin]) == {:acc, zeros, 5 + nonzeros}
+    end
+
+    assert_eval_data(ProbeNestedNatAcc, :byWord, book, "byWord", bins)
+    assert_eval_data(ProbeNestedNatAcc, :byData, book, "byData", bins)
+  end
+
+  test "ieq inline literal match parenthesizes a Nat match scrutinee" do
+    book = ieq_nat_book()
+    src = emit!("ieq-nat", book, ProbeIeqNat)
+    assert src =~ "defp muro_ieq("
+    right_src = fun_src(src, "checkNatSlice")
+    left_src = fun_src(src, "checkNatSliceLeft")
+    empty_src = fun_src(src, "checkNatSliceEmpty")
+    assert right_src =~ "Bitwise.bor("
+    refute right_src =~ "nameEq("
+    assert left_src =~ "Bitwise.bor("
+    refute left_src =~ "nameEq("
+    assert empty_src =~ "== <<>>"
+    refute empty_src =~ "((case "
+    [{ProbeIeqNat, _}] = Code.compile_string(src)
+
+    assert Enum.map(0..2, &call(ProbeIeqNat, :checkNatSlice, [&1])) == [true, false, false]
+    assert Enum.map(0..2, &call(ProbeIeqNat, :checkNatSliceLeft, [&1])) == [true, false, false]
+    assert Enum.map(0..2, &call(ProbeIeqNat, :checkNatSliceEmpty, [&1])) == [true, false, false]
+  end
+
+  test "a hot fold step with a nested match compiles and agrees with Eval" do
+    book = hot_nested_match_book()
+    src = emit!("hot-nested", book, ProbeHotNested)
+    assert fun_src(src, "countNestedBool") =~ "muro_hot_loop_"
+    assert src =~ "case (case u8eq("
+    refute fun_src(src, "countNestedNat") =~ "muro_hot_loop_"
+    [{ProbeHotNested, _}] = Code.compile_string(src)
+
+    bins = ["", "a", "\n", "a\nb\n", :binary.copy("a", 64) <> "\n\n"]
+    assert_eval(ProbeHotNested, :countNestedBool, book, "countNestedBool", bins)
+    assert_eval(ProbeHotNested, :countNestedNat, book, "countNestedNat", bins)
+    assert call(ProbeHotNested, :countNestedBool, ["a\nb\n"]) == 2
+    assert call(ProbeHotNested, :countNestedNat, ["a\nb\n"]) == 2
+  end
+
   test "prefix-only case-insensitive compare does not emit muro_ieq and agrees with Eval" do
     book = prefix_ieq_book()
     src = emit!("prefix-ieq", book, ProbePrefixIeq)
@@ -1102,6 +1159,95 @@ defmodule Muro.EmitFoldFastTest do
           (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → gatedByte b a)
           s
     """
+  end
+
+  defp nested_nat_acc_book do
+    """
+    import "std:bool.muro"
+
+    unboxed data Acc : Type where
+      acc : U64 → U64 → Acc
+
+    def wordStep : run Π (b : U8) → Π (a : Acc) → Acc :=
+      λ (b : U8) → λ (a : Acc) →
+        match a motive (λ _ → Acc)
+          | acc x y =>
+              (match (match (toNat b) motive (λ _ → WBool) | 0 => wtrue | suc p => wfalse)
+                motive (λ _ → Acc)
+                | wtrue => acc (addi x (toU64 1)) y
+                | wfalse => acc x (addi y (toU64 1)))
+
+    def byWord : run Π (s : Slice) → Acc :=
+      λ (s : Slice) →
+        sliceFold Acc (acc (toU64 0) (toU64 5))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : Acc) → wordStep b a)
+          s
+
+    def dataStep : run Π (b : U8) → Π (a : Acc) → Acc :=
+      λ (b : U8) → λ (a : Acc) →
+        match a motive (λ _ → Acc)
+          | acc x y =>
+              (match (match (toNat b) motive (λ _ → Bool) | 0 => true | suc p => false)
+                motive (λ _ → Acc)
+                | true => acc (addi x (toU64 1)) y
+                | false => acc x (addi y (toU64 1)))
+
+    def byData : run Π (s : Slice) → Acc :=
+      λ (s : Slice) →
+        sliceFold Acc (acc (toU64 0) (toU64 5))
+          (λ (b : U8) → λ (_r : Slice) → λ (a : Acc) → dataStep b a)
+          s
+    """
+  end
+
+  defp ieq_nat_book do
+    ieq_book() <>
+      """
+      def checkNatSlice : run Π (n : Nat) → Bool :=
+        λ (n : Nat) →
+          nameEq (match n motive (λ _ → Slice) | 0 => b"Host" | suc _ => b"Other") b"host"
+
+      def checkNatSliceLeft : run Π (n : Nat) → Bool :=
+        λ (n : Nat) →
+          nameEq b"host" (match n motive (λ _ → Slice) | 0 => b"Host" | suc _ => b"Other")
+
+      def checkNatSliceEmpty : run Π (n : Nat) → Bool :=
+        λ (n : Nat) →
+          nameEq (match n motive (λ _ → Slice) | 0 => b"" | suc _ => b"Other") b""
+      """
+  end
+
+  defp hot_nested_match_book do
+    word_ops() <>
+      """
+      def bump : run Π (n : U64) → U64 :=
+        λ (n : U64) → addi n (toU64 1)
+
+      def oneNat : run Nat := 1
+
+      def countNestedBool : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) →
+              match (match (u8eq b (toU8 10)) motive (λ _ → Bool) | true => true | false => false)
+                motive (λ _ → U64)
+                | true => bump acc
+                | false => acc)
+            s
+
+      def countNestedNat : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) →
+              match (u8eq b (toU8 10)) motive (λ _ → U64)
+                | true =>
+                    (match (match oneNat motive (λ _ → Bool) | 0 => true | suc _ => false)
+                      motive (λ _ → U64)
+                      | true => acc
+                      | false => bump acc)
+                | false => acc)
+            s
+      """
   end
 
   defp named_book do
