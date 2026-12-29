@@ -1346,28 +1346,10 @@ def policyExactState : run Π (s : ExactState) → Action :=
 -- ---------------------------------------------------------------------------
 
 def BIAS        : run U32 := toU32 1048576
-def TWO_BIAS    : run U32 := toU32 2097152
-def FOUR_BIAS   : run U32 := toU32 4194304
-def SIX_BIAS    : run U32 := toU32 6291456
-def EIGHT_BIAS  : run U32 := toU32 8388608
-def NINE_BIAS   : run U32 := toU32 9437184
 def SCALE       : run U32 := toU32 2048
-def P16_FP      : run U32 := toU32 193
-def PG_FP       : run U32 := toU32 30248
-def J16_D0_FP   : run U32 := toU32 2742
-def P16_D0_FP   : run U32 := toU32 6446
-def P_D0_FP     : run U32 := toU32 403
-def M_D0_FP     : run U32 := toU32 4145
-def C_D1_FP     : run U32 := toU32 607
-def F_GAIN16_FP : run U32 := toU32 12800
-def DAMP16_FP   : run U32 := toU32 128
-def INV_6       : run U32 := toU32 341
-def TAU         : run U32 := toU32 41
-def X_LIM       : run U32 := toU32 2048
 def X_HI        : run U32 := toU32 1050624
 def X_LO        : run U32 := toU32 1046528
 def TH_TH       : run U32 := toU32 409
-def U_MAX       : run U32 := toU32 6144
 def U_HI        : run U32 := toU32 1054720
 def U_LO        : run U32 := toU32 1042432
 def HORIZON_U32 : run U32 := toU32 1000
@@ -1418,7 +1400,7 @@ def fpMulPos2 : run Π (+a : U32) → Π (+pm : U32) → U32 :=
 
 def sinMagFromAbs : run Π (+m : U32) → U32 :=
   λ (+m : U32) →
-    subi m (shri (muli (shri (muli (shri (muli m m) 11) m) 11) INV_6) 11)
+    subi m (shri (muli (shri (muli (shri (muli m m) 11) m) 11) (toU32 341)) 11)
 
 def sinMagU32 : run Π (+th : U32) → U32 :=
   λ (+th : U32) → sinMagFromAbs (fpAbs th)
@@ -1431,7 +1413,7 @@ def cosMagU32 : run Π (+th : U32) → U32 :=
 
 def invRatioFromCos : run Π (+c : U32) → U32 :=
   λ (+c : U32) →
-    subi SCALE (shri (muli C_D1_FP (subi SCALE (shri (muli c c) 11))) 11)
+    subi SCALE (shri (muli (toU32 607) (subi SCALE (shri (muli c c) 11))) 11)
 
 def clampForceU32 : run Π (+u : U32) → U32 :=
   λ (+u : U32) →
@@ -1472,35 +1454,35 @@ def actionForceU32 : run Π (+a : U32) → U32 :=
                                                 | wfalse => BIAS)))))))
 
 def force16U32 : run Π (+u : U32) → U32 :=
-  λ (+u : U32) → fpMulPos (clampForceU32 u) F_GAIN16_FP
+  λ (+u : U32) → fpMulPos (clampForceU32 u) (toU32 12800)
 
 def damp16SubU32 : run Π (+f16 : U32) → Π (+xd : U32) → U32 :=
-  λ (+f16 : U32) → λ (+xd : U32) → fpSub f16 (fpMulPos xd DAMP16_FP)
+  λ (+f16 : U32) → λ (+xd : U32) → fpSub f16 (fpMulPos xd (toU32 128))
 
 def cent16U32 : run Π (+th : U32) → Π (+thd : U32) → U32 :=
   λ (+th : U32) → λ (+thd : U32) →
     fpFromSignMag (lti th BIAS)
-      (shri (muli (shri (muli P16_FP (shri (muli (fpAbs2 thd) (fpAbs2 thd)) 11)) 11) (sinMagU32 th)) 11)
+      (shri (muli (shri (muli (toU32 193) (shri (muli (fpAbs2 thd) (fpAbs2 thd)) 11)) 11) (sinMagU32 th)) 11)
 
 def rthU32 : run Π (+th : U32) → Π (+thd : U32) → U32 :=
   λ (+th : U32) → λ (+thd : U32) →
-    fpSub (fpFromSignMag (lti th BIAS) (shri (muli PG_FP (sinMagU32 th)) 11)) thd
+    fpSub (fpFromSignMag (lti th BIAS) (shri (muli (toU32 30248) (sinMagU32 th)) 11)) thd
 
 def rthCosPU32 : run Π (+th : U32) → Π (+rth : U32) → U32 :=
   λ (+th : U32) → λ (+rth : U32) →
-    fpMulPos (fpMulPos2 rth P_D0_FP) (cosMagU32 th)
+    fpMulPos (fpMulPos2 rth (toU32 403)) (cosMagU32 th)
 
 def xAccNumU32 : run Π (+rx16 : U32) → Π (+rthCosP : U32) → U32 :=
   λ (+rx16 : U32) → λ (+rthCosP : U32) →
-    fpSub (fpMulPos rx16 J16_D0_FP) rthCosP
+    fpSub (fpMulPos rx16 (toU32 2742)) rthCosP
 
 def rxCosP16U32 : run Π (+th : U32) → Π (+rx16 : U32) → U32 :=
   λ (+th : U32) → λ (+rx16 : U32) →
-    fpMulPos (fpMulPos2 rx16 P16_D0_FP) (cosMagU32 th)
+    fpMulPos (fpMulPos2 rx16 (toU32 6446)) (cosMagU32 th)
 
 def thAccNumU32 : run Π (+rth : U32) → Π (+rxCosP16 : U32) → U32 :=
   λ (+rth : U32) → λ (+rxCosP16 : U32) →
-    fpSub (fpMulPos rth M_D0_FP) rxCosP16
+    fpSub (fpMulPos rth (toU32 4145)) rxCosP16
 
 def applyInvRatioU32 : run Π (+th : U32) → Π (+num : U32) → U32 :=
   λ (+th : U32) → λ (+num : U32) →
@@ -1509,7 +1491,7 @@ def applyInvRatioU32 : run Π (+th : U32) → Π (+num : U32) → U32 :=
 def stepDeltaU32 : run Π (+dn : U32) → Π (+rate : U32) → U32 :=
   λ (+dn : U32) → λ (+rate : U32) →
     match (eqi dn (toU32 0)) motive (λ _ → U32)
-      | wtrue => fpMulPos rate TAU
+      | wtrue => fpMulPos rate (toU32 41)
       | wfalse => BIAS
 
 def midVelU32 : run Π (+v : U32) → Π (+dv : U32) → U32 :=
@@ -1600,27 +1582,27 @@ def rewardNatU32 : run Π (+dn : U32) → Nat :=
 --   bit2: x - 8*th - thd < 0     <=>  x < enc(8*th + thd)
 def polThM2ThdU32 : run Π (+th : U32) → Π (+thd : U32) → U32 :=
   λ (+th : U32) → λ (+thd : U32) →
-    subi (addi th TWO_BIAS) (shli thd 1)
+    subi (addi th (toU32 2097152)) (shli thd 1)
 
 def polBit0U32 : run Π (+thM2Thd : U32) → Π (+xd : U32) → U32 :=
   λ (+thM2Thd : U32) → λ (+xd : U32) →
-    match (lti (addi thM2Thd FOUR_BIAS) (muli (toU32 5) xd)) motive (λ _ → U32)
+    match (lti (addi thM2Thd (toU32 4194304)) (muli (toU32 5) xd)) motive (λ _ → U32)
       | wtrue => toU32 1
       | wfalse => toU32 0
 
 def polM6XM2ThdU32 : run Π (+x : U32) → Π (+thd : U32) → U32 :=
   λ (+x : U32) → λ (+thd : U32) →
-    subi NINE_BIAS (addi (muli (toU32 6) x) (shli thd 1))
+    subi (toU32 9437184) (addi (muli (toU32 6) x) (shli thd 1))
 
 def polBit1aU32 : run Π (+m6xM2Thd : U32) → Π (+xd : U32) → U32 :=
   λ (+m6xM2Thd : U32) → λ (+xd : U32) →
-    match (lti (addi m6xM2Thd xd) TWO_BIAS) motive (λ _ → U32)
+    match (lti (addi m6xM2Thd xd) (toU32 2097152)) motive (λ _ → U32)
       | wtrue => toU32 1
       | wfalse => toU32 0
 
 def polBit1bU32 : run Π (+thM2Thd : U32) → Π (+x : U32) → U32 :=
   λ (+thM2Thd : U32) → λ (+x : U32) →
-    match (lti (addi thM2Thd SIX_BIAS) (muli (toU32 7) x)) motive (λ _ → U32)
+    match (lti (addi thM2Thd (toU32 6291456)) (muli (toU32 7) x)) motive (λ _ → U32)
       | wtrue => toU32 1
       | wfalse => toU32 0
 
@@ -1632,7 +1614,7 @@ def polBit1U32 : run Π (+b1a : U32) → Π (+b1b : U32) → U32 :=
 
 def pol8ThPThdU32 : run Π (+th : U32) → Π (+thd : U32) → U32 :=
   λ (+th : U32) → λ (+thd : U32) →
-    subi (addi (shli th 3) thd) EIGHT_BIAS
+    subi (addi (shli th 3) thd) (toU32 8388608)
 
 def polBit2U32 : run Π (+x : U32) → Π (+e8ThPThd : U32) → U32 :=
   λ (+x : U32) → λ (+e8ThPThd : U32) →
@@ -1852,17 +1834,17 @@ def batchMidVel : run Π (-n : Nat) → Π (vels : Vec U32 n) → Π (dvels : Ve
   λ (-n : Nat) → λ (vels : Vec U32 n) → λ (dvels : Vec U32 n) →
     gzip U32 U32 U32 n vels (λ (v : U32) → λ (dv : U32) → midVelU32 v dv) dvels
 
-def batchRailHit : run Π (-n : Nat) → Π (dones : Vec U32 n) → Π (nxs : Vec U32 n) → Vec U32 n :=
-  λ (-n : Nat) → λ (dones : Vec U32 n) → λ (nxs : Vec U32 n) →
-    gzip U32 U32 U32 n dones (λ (d : U32) → λ (nx : U32) → railHitU32 d nx) nxs
+def batchRailHit : run Π (-n : Nat) → Π (nxs : Vec U32 n) → Π (dones : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (nxs : Vec U32 n) → λ (dones : Vec U32 n) →
+    gzip U32 U32 U32 n nxs (λ (nx : U32) → λ (d : U32) → railHitU32 d nx) dones
 
-def batchClampX : run Π (-n : Nat) → Π (hits : Vec U32 n) → Π (nxs : Vec U32 n) → Vec U32 n :=
-  λ (-n : Nat) → λ (hits : Vec U32 n) → λ (nxs : Vec U32 n) →
-    gzip U32 U32 U32 n hits (λ (h : U32) → λ (nx : U32) → clampXFromHitU32 h nx) nxs
+def batchClampX : run Π (-n : Nat) → Π (nxs : Vec U32 n) → Π (hits : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (nxs : Vec U32 n) → λ (hits : Vec U32 n) →
+    gzip U32 U32 U32 n nxs (λ (nx : U32) → λ (h : U32) → clampXFromHitU32 h nx) hits
 
-def batchClampXd : run Π (-n : Nat) → Π (hits : Vec U32 n) → Π (nxds : Vec U32 n) → Vec U32 n :=
-  λ (-n : Nat) → λ (hits : Vec U32 n) → λ (nxds : Vec U32 n) →
-    gzip U32 U32 U32 n hits (λ (h : U32) → λ (nxd : U32) → clampXdFromHitU32 h nxd) nxds
+def batchClampXd : run Π (-n : Nat) → Π (nxds : Vec U32 n) → Π (hits : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (nxds : Vec U32 n) → λ (hits : Vec U32 n) →
+    gzip U32 U32 U32 n nxds (λ (nxd : U32) → λ (h : U32) → clampXdFromHitU32 h nxd) hits
 
 def batchNextStep : run Π (-n : Nat) → Π (steps : Vec U32 n) → Π (dones : Vec U32 n) → Vec U32 n :=
   λ (-n : Nat) → λ (steps : Vec U32 n) → λ (dones : Vec U32 n) →
@@ -1930,18 +1912,42 @@ def batchLaneState : run Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchStat
                    (vlookup U32 m j xds) (vlookup U32 m j thds)
                    (vlookup U32 m j sts) (vlookup U32 m j dns)) i
 
+-- Symmetric length-synchronization combinator (identity on well-typed Vec U32 n;
+-- formally proved by vecSync-id). Ensures strict and lazy evaluation agree on
+-- untied lengths in differential IR testing without altering any WGSL kernel.
+def vecSync : run Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k → Vec U32 k)
+      | vnil => λ (ys0 : Vec U32 0) →
+          let (_, _) =
+            (match ys0 motive (λ (m : Nat) → λ (_ : Vec U32 m) → (U32 × Vec U32 m))
+              | vnil => (toU32 0, vnil)
+              | vcons _ _ _ => 0)
+          in vnil
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          let (_, ys2) = vsplit U32 m ys1 in
+          vcons m x (vecSync m xs1 ys2)) ys
+
 def batchPolicy : run
     Π (+n : Nat) → Π (+xs : Vec U32 n) → Π (+ths : Vec U32 n) →
     Π (+xds : Vec U32 n) → Π (+thds : Vec U32 n) → Vec U32 n :=
   λ (+n : Nat) → λ (+xs : Vec U32 n) → λ (+ths : Vec U32 n) →
   λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) →
-    batchPolCode n
-      (batchPolCode01 n
-        (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
-        (batchPolBit1 n
-          (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
-          (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
-      (batchPolBit2 n xs (batchPol8ThPThd n ths thds))
+    vecSync n
+      (vecSync n
+        (vecSync n
+          (vecSync n
+            (batchPolCode n
+              (batchPolCode01 n
+                (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
+                (batchPolBit1 n
+                  (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
+                  (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
+              (batchPolBit2 n xs (batchPol8ThPThd n ths thds)))
+            xs)
+          ths)
+        xds)
+      thds
 
 def batchSubstepFromDvels : run
     Π (+n : Nat) →
@@ -1955,13 +1961,29 @@ def batchSubstepFromDvels : run
   λ (+sts : Vec U32 n) → λ (+dns : Vec U32 n) →
   λ (+dxds : Vec U32 n) → λ (+dthds : Vec U32 n) →
     batchState n
-      (batchClampX n
-        (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
-        (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
+      (vecSync n
+        (vecSync n
+          (vecSync n
+            (vecSync n
+              (vecSync n
+                (vecSync n
+                  (vecSync n
+                    (vecSync n
+                      (batchClampX n
+                        (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+                        (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns))
+                      xs)
+                    ths)
+                  xds)
+                thds)
+              sts)
+            dns)
+          dxds)
+        dthds)
       (batchFpAdd n ths (batchStepDelta n dns (batchMidVel n thds dthds)))
       (batchClampXd n
-        (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
-        (batchFpAdd n xds dxds))
+        (batchFpAdd n xds dxds)
+        (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns))
       (batchFpAdd n thds dthds)
       sts
       dns
@@ -1977,15 +1999,15 @@ def batchSubstepFromRhs : run
   λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) →
   λ (+sts : Vec U32 n) → λ (+dns : Vec U32 n) →
   λ (+rx16s : Vec U32 n) → λ (+rths : Vec U32 n) →
-    batchSubstepFromDvels n xs ths xds thds sts dns
+    batchSubstepFromDvels n (vecSync n (vecSync n xs rx16s) rths) ths xds thds sts dns
       (batchStepDelta n dns (batchApplyInvRatio n ths (batchXAccNum n rx16s (batchRthCosP n ths rths))))
       (batchStepDelta n dns (batchApplyInvRatio n ths (batchThAccNum n rths (batchRxCosP16 n ths rx16s))))
 
 def batchSubstepForce : run Π (+n : Nat) → Π (bs : BatchState n) → Π (+f16s : Vec U32 n) → BatchState n :=
   λ (+n : Nat) → λ (bs : BatchState n) → λ (+f16s : Vec U32 n) →
-    (match bs motive (λ (k : Nat) → λ (_ : BatchState k) → Vec U32 k → BatchState k)
-      | batchState m xs ths xds thds sts dns => λ (fs : Vec U32 m) →
-          batchSubstepFromRhs m xs ths xds thds sts dns
+    (match bs motive (λ (k : Nat) → λ (_ : BatchState k) → Π (+fs : Vec U32 k) → BatchState k)
+      | batchState m xs ths xds thds sts dns => λ (+fs : Vec U32 m) →
+          batchSubstepFromRhs m (vecSync m xs fs) ths xds thds sts dns
             (batchFpAdd m (batchDamp16Sub m fs xds) (batchCent16 m ths thds))
             (batchRth m ths thds)) f16s
 
@@ -1993,7 +2015,9 @@ def batchFinalizeStep : run Π (+n : Nat) → Π (bs : BatchState n) → BatchSt
   λ (+n : Nat) → λ (bs : BatchState n) →
     match bs motive (λ (k : Nat) → λ (_ : BatchState k) → BatchState k)
       | batchState m xs ths xds thds sts dns =>
-          batchState m xs ths xds thds
+          batchState m
+            (vecSync m (vecSync m (vecSync m (vecSync m (vecSync m xs ths) xds) thds) sts) dns)
+            ths xds thds
             (batchNextStep m sts dns)
             (batchOrDone m dns (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns)))
 
@@ -3211,6 +3235,66 @@ def thd-stay-bound : evidence
                 (le-const-u32 (toU32 410) (toU32 433) (toU32 23) refl) hth2Ge))
             motive (λ _ → Le (sMag thd) 29660)
 
+-- Surviving branch helper abstracted over substep-1 intermediate values so
+-- twoSubstepsExact is not repeatedly unfolded during conversion.
+def step-survive-valid-aux : evidence
+    Π (+th : SInt) → Π (+thd : SInt) → Π (+st : Nat) → Π (+u : SInt) →
+    Π (+x1 : SInt) → Π (+xd1 : SInt) → Π (+dthd1 : SInt) →
+    Π (+dxd2 : SInt) → Π (+dthd2 : SInt) →
+    Π (_ : Le (sMag th) 409) →
+    Π (_ : Le (sMag x1) 2048) →
+    Π (_ : Le (sMag dthd1) 7024) →
+    Π (_ : Le (sMag dxd2) 4615) →
+    Π (_ : Le (sMag dthd2) 13316) →
+    Π (_ : {leNatBool (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
+                                  (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
+    Π (_ : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+    ValidExactState
+      (exactState
+        (clampRailXExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
+                         (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
+        (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
+              (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))
+        (clampRailXdExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
+                          (addS xd1 dxd2))
+        (addS (addS thd dthd1) dthd2)
+        (suc st)
+        0) :=
+  λ (+th : SInt) → λ (+thd : SInt) → λ (+st : Nat) → λ (+u : SInt) →
+  λ (+x1 : SInt) → λ (+xd1 : SInt) → λ (+dthd1 : SInt) →
+  λ (+dxd2 : SInt) → λ (+dthd2 : SInt) →
+  λ (hth : Le (sMag th) 409) →
+  λ (hx1 : Le (sMag x1) 2048) →
+  λ (hd1 : Le (sMag dthd1) 7024) →
+  λ (hdxd2 : Le (sMag dxd2) 4615) →
+  λ (hd2 : Le (sMag dthd2) 13316) →
+  λ (hbth : {leNatBool (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
+                                   (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) TH_TH_N ≡ wtrue : WBool}) →
+  λ (hbh : {leNatBool HORIZON_N (suc st) ≡ wfalse : WBool}) →
+    let (hd1a, hd1b) = le-copy (sMag dthd1) 7024 hd1 in
+    let (hd2a, hd2b) = le-copy (sMag dthd2) 13316 hd2 in
+    let (hnth1, hnth2) =
+      le-copy (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
+                          (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) 409
+        (leNatBool-true-le (sMag (addS (addS th (mulTauExact (addS thd (halfS dthd1))))
+                                       (mulTauExact (addS (addS thd dthd1) (halfS dthd2))))) 409 hbth) in
+    let (hthdStay, _) = (thd-stay-bound th thd dthd1 dthd2 hth hd1a hd2a hnth1, tt) in
+    (rail-x-bounded (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))),
+     (hnth2,
+      (substep-rail-xd-bound x1 xd1 dxd2 hx1 hdxd2,
+       (le-trans (sMag (addS (addS thd dthd1) dthd2))
+                 (plus (sMag (addS thd dthd1)) (sMag dthd2)) 50000
+          (sMag-addS-le (addS thd dthd1) dthd2)
+          (sum-ub (sMag (addS thd dthd1)) (sMag dthd2)
+                  (toU32 36684) (toU32 13316) (toU32 50000)
+            (le-trans (sMag (addS thd dthd1)) (plus (sMag thd) (sMag dthd1)) 36684
+              (sMag-addS-le thd dthd1)
+              (sum-ub (sMag thd) (sMag dthd1) (toU32 29660) (toU32 7024) (toU32 36684) hthdStay hd1b refl))
+            hd2b refl),
+        (le-trans (suc st) (suc (suc st)) HORIZON_N (le-suc-step (suc st))
+           (leNatBool-false-gt HORIZON_N (suc st) hbh),
+         tt)))))
+
 -- Surviving branch of Theorem 1: if a 2-substep transition stays within
 -- |th2| <= 409 and step < 1000, then ValidExactState holds on the next state.
 def step-survive-valid : evidence
@@ -3244,108 +3328,37 @@ def step-survive-valid : evidence
     let (hthMid1, hthMid2) = le-copy (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u))) 1480 hthMid in
     let (hxdMid1, hxdMid2) = le-copy (sMag (ksXd (substepWithForceExact (kinState x th xd thd) u))) 225280 hxdMid in
     let (hthdMid1, hthdMid2) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid in
-    let (hnth1, hnth2) = le-copy (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) 409
-                           (leNatBool-true-le (sMag (ksTh (twoSubstepsExact (kinState x th xd thd) u))) 409 hbth) in
-    let (hd1a, hd1b) = le-copy
-          (sMag (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))) 7024
-          (dthd-bound-1 u th xd thd hth2a hxd2 hthd2) in
-    let (hd2a, hd2b) = le-copy
-          (sMag (mulTauExact (thAccExact
-            (ksTh (substepWithForceExact (kinState x th xd thd) u))
-            (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                         (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                         (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-            (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                      (ksThd (substepWithForceExact (kinState x th xd thd) u)))))) 13316
-          (dthd-bound-2 u
-            (ksTh (substepWithForceExact (kinState x th xd thd) u))
-            (ksXd (substepWithForceExact (kinState x th xd thd) u))
-            (ksThd (substepWithForceExact (kinState x th xd thd) u))
-            hthMid2 hxdMid2 hthdMid2) in
-    let (hthdStay, _) =
-      (thd-stay-bound th thd
-         (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))
-         (mulTauExact (thAccExact
-           (ksTh (substepWithForceExact (kinState x th xd thd) u))
-           (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                        (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-           (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-         hth2b hd1a hd2a hnth1, tt) in
-    (rail-x-bounded
-       (addS (ksX (substepWithForceExact (kinState x th xd thd) u))
-         (mulTauExact (addS (ksXd (substepWithForceExact (kinState x th xd thd) u))
-           (halfS (mulTauExact (xAccExact
-             (ksTh (substepWithForceExact (kinState x th xd thd) u))
-             (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                          (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                          (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-             (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                       (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))),
-     (hnth2,
-      (substep-rail-xd-bound
-         (ksX (substepWithForceExact (kinState x th xd thd) u))
-         (ksXd (substepWithForceExact (kinState x th xd thd) u))
-         (mulTauExact (xAccExact
-           (ksTh (substepWithForceExact (kinState x th xd thd) u))
-           (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                        (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-           (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-         hx1
-         (dxd-bound-2 u
-           (ksTh (substepWithForceExact (kinState x th xd thd) u))
-           (ksXd (substepWithForceExact (kinState x th xd thd) u))
-           (ksThd (substepWithForceExact (kinState x th xd thd) u))
-           hthMid1 hxdMid1 hthdMid1),
-       (le-trans
-          (sMag (addS (addS thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd))))
-                      (mulTauExact (thAccExact
-                        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-          (plus (sMag (addS thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))
-                (sMag (mulTauExact (thAccExact
-                  (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                  (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                               (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                               (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                  (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                            (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-          50000
-          (sMag-addS-le (addS thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd))))
-            (mulTauExact (thAccExact
-              (ksTh (substepWithForceExact (kinState x th xd thd) u))
-              (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                           (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                           (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-              (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-          (sum-ub
-            (sMag (addS thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))
-            (sMag (mulTauExact (thAccExact
-              (ksTh (substepWithForceExact (kinState x th xd thd) u))
-              (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                           (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                           (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-              (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-            (toU32 36684) (toU32 13316) (toU32 50000)
-            (le-trans (sMag (addS thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))
-              (plus (sMag thd) (sMag (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))))
-              36684
-              (sMag-addS-le thd (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd))))
-              (sum-ub (sMag thd) (sMag (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd))))
-                (toU32 29660) (toU32 7024) (toU32 36684) hthdStay hd1b refl))
-            hd2b refl),
-        (le-trans (suc st) (suc (suc st)) HORIZON_N (le-suc-step (suc st))
-           (leNatBool-false-gt HORIZON_N (suc st) hbh),
-         tt)))))
+    step-survive-valid-aux th thd st u
+      (ksX (substepWithForceExact (kinState x th xd thd) u))
+      (ksXd (substepWithForceExact (kinState x th xd thd) u))
+      (mulTauExact (thAccExact th (rx16Exact u th xd thd) (rthExact th thd)))
+      (mulTauExact (xAccExact
+        (ksTh (substepWithForceExact (kinState x th xd thd) u))
+        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
+        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
+      (mulTauExact (thAccExact
+        (ksTh (substepWithForceExact (kinState x th xd thd) u))
+        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
+        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
+      hth2b hx1
+      (dthd-bound-1 u th xd thd hth2a hxd2 hthd2)
+      (dxd-bound-2 u
+        (ksTh (substepWithForceExact (kinState x th xd thd) u))
+        (ksXd (substepWithForceExact (kinState x th xd thd) u))
+        (ksThd (substepWithForceExact (kinState x th xd thd) u))
+        hthMid1 hxdMid1 hthdMid1)
+      (dthd-bound-2 u
+        (ksTh (substepWithForceExact (kinState x th xd thd) u))
+        (ksXd (substepWithForceExact (kinState x th xd thd) u))
+        (ksThd (substepWithForceExact (kinState x th xd thd) u))
+        hthMid2 hxdMid2 hthdMid2)
+      hbth hbh
 
 -- Theorem 1: From any ValidExactState and ANY control input u : SInt (clamped
 -- to [-3, 3] = [-6144, 6144]), either the step preserves ValidExactState or
@@ -3406,6 +3419,50 @@ def step-preserves-bounds-or-done : evidence
                       inr refl) refl
             | suc _ => λ (_ : ValidExactState (exactState x th xd thd st (suc _))) → inr refl)
 
+-- Envelope helper abstracted over substep-1 intermediate values.
+def step-next-in-envelope-aux : evidence
+    Π (+x1 : SInt) → Π (+th1 : SInt) → Π (+xd1 : SInt) → Π (+thd1 : SInt) →
+    Π (+dxd2 : SInt) → Π (+dthd2 : SInt) →
+    Π (_ : Le (sMag x1) 2048) → Π (_ : Le (sMag th1) 1480) →
+    Π (_ : Le (sMag thd1) 57024) →
+    Π (_ : Le (sMag dxd2) 4615) → Π (_ : Le (sMag dthd2) 13316) →
+    Le (sMag (clampRailXExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
+                               (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))) 2048 ×
+    (Le (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2))))) 2754 ×
+     (Le (sMag (clampRailXdExact (railHitExact (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))))
+                                 (addS xd1 dxd2))) 225280 ×
+      Le (sMag (addS thd1 dthd2)) 70340)) :=
+  λ (+x1 : SInt) → λ (+th1 : SInt) → λ (+xd1 : SInt) → λ (+thd1 : SInt) →
+  λ (+dxd2 : SInt) → λ (+dthd2 : SInt) →
+  λ (hx1 : Le (sMag x1) 2048) → λ (hth1 : Le (sMag th1) 1480) →
+  λ (hthd1 : Le (sMag thd1) 57024) →
+  λ (hdxd2 : Le (sMag dxd2) 4615) → λ (hd2 : Le (sMag dthd2) 13316) →
+    let (hthd1a, hthd1b) = le-copy (sMag thd1) 57024 hthd1 in
+    let (hd2a, hd2b) = le-copy (sMag dthd2) 13316 hd2 in
+    let (hh2, _) =
+      (rewrite (sMag-halfS dthd2) motive (λ z → Le z 6658) in
+       half-ub (sMag dthd2) (toU32 13316) (toU32 6658) (toU32 13318) (toU32 1) hd2a refl refl refl refl, tt) in
+    (rail-x-bounded (addS x1 (mulTauExact (addS xd1 (halfS dxd2)))),
+     (le-trans (sMag (addS th1 (mulTauExact (addS thd1 (halfS dthd2)))))
+               (plus (sMag th1) (sMag (mulTauExact (addS thd1 (halfS dthd2))))) 2754
+        (sMag-addS-le th1 (mulTauExact (addS thd1 (halfS dthd2))))
+        (sum-ub (sMag th1) (sMag (mulTauExact (addS thd1 (halfS dthd2))))
+                (toU32 1480) (toU32 1274) (toU32 2754)
+          hth1
+          (rewrite (sMag-mulPosS (addS thd1 (halfS dthd2)) 41) motive (λ z → Le z 1274) in
+           scaled-mul-ub (sMag (addS thd1 (halfS dthd2))) 41
+             (toU32 63682) (toU32 41) (toU32 2610962)
+             (toU32 1274) (toU32 2611200) (toU32 237)
+             (le-trans (sMag (addS thd1 (halfS dthd2))) (plus (sMag thd1) (sMag (halfS dthd2))) 63682
+               (sMag-addS-le thd1 (halfS dthd2))
+               (sum-ub (sMag thd1) (sMag (halfS dthd2)) (toU32 57024) (toU32 6658) (toU32 63682) hthd1a hh2 refl))
+             (le-refl 41) refl refl refl refl refl)
+          refl),
+      (substep-rail-xd-bound x1 xd1 dxd2 hx1 hdxd2,
+       le-trans (sMag (addS thd1 dthd2)) (plus (sMag thd1) (sMag dthd2)) 70340
+         (sMag-addS-le thd1 dthd2)
+         (sum-ub (sMag thd1) (sMag dthd2) (toU32 57024) (toU32 13316) (toU32 70340) hthd1b hd2b refl))))
+
 -- Even on a terminating step, every output state stays strictly inside the
 -- non-overflowing biased Q11 envelope |v| <= 524288 (2^19 = BIAS / 2).
 def step-next-in-envelope : evidence
@@ -3442,195 +3499,36 @@ def step-next-in-envelope : evidence
                 let (hxdMid1, hxdMid2) = le-copy (sMag (ksXd (substepWithForceExact (kinState x th xd thd) u))) 225280 hxdMid in
                 let (hthdMid1, hthdMid2) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid in
                 let (hthdMid2a, hthdMid2b) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid2 in
-                let (hthdMid3a, hthdMid3b) = le-copy (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u))) 57024 hthdMid2b in
-                let (hd2a, hd2b) = le-copy
-                      (sMag (mulTauExact (thAccExact
-                        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                     (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                        (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))))) 13316
-                      (dthd-bound-2 u
-                        (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                        (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                        (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                        hthMid2a hxdMid2 hthdMid2a) in
-                let (hh2, _) =
-                  (rewrite (sMag-halfS (mulTauExact (thAccExact
-                                (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                             (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                             (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                                (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                          (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-                     motive (λ z → Le z 6658) in
-                   half-ub (sMag (mulTauExact (thAccExact
-                     (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                     (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                  (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                  (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                     (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                               (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-                     (toU32 13316) (toU32 6658) (toU32 13318) (toU32 1) hd2a refl refl refl refl, tt) in
-                (rail-x-bounded
-                   (addS (ksX (substepWithForceExact (kinState x th xd thd) u))
-                     (mulTauExact (addS (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                       (halfS (mulTauExact (xAccExact
-                         (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                         (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                         (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                   (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))),
-                 (le-trans
-                    (sMag (addS (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                      (mulTauExact (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                        (halfS (mulTauExact (thAccExact
-                          (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                          (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                          (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                    (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))))
-                    (plus (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u)))
-                          (sMag (mulTauExact (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                            (halfS (mulTauExact (thAccExact
-                              (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                              (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                           (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                           (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                              (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                        (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))))
-                    2754
-                    (sMag-addS-le (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                      (mulTauExact (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                        (halfS (mulTauExact (thAccExact
-                          (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                          (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                          (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                    (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))))
-                    (sum-ub (sMag (ksTh (substepWithForceExact (kinState x th xd thd) u)))
-                      (sMag (mulTauExact (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                        (halfS (mulTauExact (thAccExact
-                          (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                          (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                          (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                    (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))))
-                      (toU32 1480) (toU32 1274) (toU32 2754)
-                      hthMid2b
-                      (rewrite (sMag-mulPosS (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                                  (halfS (mulTauExact (thAccExact
-                                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                    (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                                 (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                                    (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                              (ksThd (substepWithForceExact (kinState x th xd thd) u))))))) 41)
-                         motive (λ z → Le z 1274) in
-                       scaled-mul-ub
-                         (sMag (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                           (halfS (mulTauExact (thAccExact
-                             (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                             (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                          (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                          (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                             (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))) 41
-                         (toU32 63682) (toU32 41) (toU32 2610962)
-                         (toU32 1274) (toU32 2611200) (toU32 237)
-                         (le-trans
-                           (sMag (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                             (halfS (mulTauExact (thAccExact
-                               (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                               (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                               (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                         (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))
-                           (plus (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                                 (sMag (halfS (mulTauExact (thAccExact
-                                   (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                   (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                                (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                                (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                                   (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                             (ksThd (substepWithForceExact (kinState x th xd thd) u))))))))
-                           63682
-                           (sMag-addS-le (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                             (halfS (mulTauExact (thAccExact
-                               (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                               (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                               (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                         (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-                           (sum-ub (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                             (sMag (halfS (mulTauExact (thAccExact
-                               (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                               (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                            (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                               (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                         (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-                             (toU32 57024) (toU32 6658) (toU32 63682) hthdMid3a hh2 refl))
-                         (le-refl 41) refl refl refl refl refl)
-                      refl),
-                  (substep-rail-xd-bound
-                     (ksX (substepWithForceExact (kinState x th xd thd) u))
-                     (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                     (mulTauExact (xAccExact
-                       (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                       (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                    (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                    (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                       (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
-                     hx1
-                     (dxd-bound-2 u
-                       (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                       (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                       (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                       hthMid1 hxdMid1 hthdMid1),
-                   le-trans
-                     (sMag (addS (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                                 (mulTauExact (thAccExact
-                                   (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                   (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                                (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                                (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                                   (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                             (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-                     (plus (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                           (sMag (mulTauExact (thAccExact
-                             (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                             (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                          (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                          (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                             (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                       (ksThd (substepWithForceExact (kinState x th xd thd) u)))))))
-                     70340
-                     (sMag-addS-le (ksThd (substepWithForceExact (kinState x th xd thd) u))
-                       (mulTauExact (thAccExact
-                         (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                         (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                         (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                   (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-                     (sum-ub (sMag (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                       (sMag (mulTauExact (thAccExact
-                         (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                         (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksXd (substepWithForceExact (kinState x th xd thd) u))
-                                      (ksThd (substepWithForceExact (kinState x th xd thd) u)))
-                         (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
-                                   (ksThd (substepWithForceExact (kinState x th xd thd) u))))))
-                       (toU32 57024) (toU32 13316) (toU32 70340) hthdMid3b hd2b refl))))
+                step-next-in-envelope-aux
+                  (ksX (substepWithForceExact (kinState x th xd thd) u))
+                  (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                  (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                  (ksThd (substepWithForceExact (kinState x th xd thd) u))
+                  (mulTauExact (xAccExact
+                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                    (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                                 (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))
+                    (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                              (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
+                  (mulTauExact (thAccExact
+                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                    (rx16Exact u (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                                 (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                                 (ksThd (substepWithForceExact (kinState x th xd thd) u)))
+                    (rthExact (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                              (ksThd (substepWithForceExact (kinState x th xd thd) u)))))
+                  hx1 hthMid2b hthdMid2b
+                  (dxd-bound-2 u
+                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                    (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                    (ksThd (substepWithForceExact (kinState x th xd thd) u))
+                    hthMid1 hxdMid1 hthdMid1)
+                  (dthd-bound-2 u
+                    (ksTh (substepWithForceExact (kinState x th xd thd) u))
+                    (ksXd (substepWithForceExact (kinState x th xd thd) u))
+                    (ksThd (substepWithForceExact (kinState x th xd thd) u))
+                    hthMid2a hxdMid2 hthdMid2a)
             | suc _ => λ (hv : ValidExactState (exactState x th xd thd st (suc _))) →
                 let (hx, r1) = hv in
                 let (hth, r2) = r1 in
@@ -4123,6 +4021,25 @@ def batch-pol-code-lane : evidence Π (n : Nat) → Π (c01s : Vec U32 n) → Π
   λ (n : Nat) → λ (c01s : Vec U32 n) → λ (b2s : Vec U32 n) → λ (i : Fin n) →
     gzip-lane U32 U32 U32 n i (λ (c01 : U32) → λ (b2 : U32) → polCodeU32 c01 b2) c01s b2s
 
+def vecSync-id : evidence Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) →
+                          {vecSync n xs ys ≡ xs : Vec U32 n} :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (vs : Vec U32 k) → Π (zs : Vec U32 k) → {vecSync k vs zs ≡ vs : Vec U32 k})
+      | vnil => λ (ys0 : Vec U32 0) →
+          (match ys0 motive (λ (k : Nat) → λ (zs : Vec U32 k) →
+             (match k motive (λ (q : Nat) → Vec U32 q → Type)
+               | 0 => λ (zs0 : Vec U32 0) → {vecSync 0 vnil zs0 ≡ vnil : Vec U32 0}
+               | suc _ => λ (_ : Vec U32 (suc _)) → Unit) zs)
+            | vnil => refl
+            | vcons _ _ _ => tt)
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          rewrite (vec-suc-eta U32 m ys1)
+            motive (λ zy → {let (_, ys2) = vsplit U32 m zy in vcons m x (vecSync m xs1 ys2)
+                            ≡ vcons m x xs1 : Vec U32 (suc m)}) in
+          cong (Vec U32 m) (Vec U32 (suc m)) (λ (t : Vec U32 m) → vcons m x t)
+            (vecSync m xs1 (vtail U32 m ys1)) xs1
+            (vecSync-id m xs1 (vtail U32 m ys1))) ys
+
 def batch-policy-lane : evidence
     Π (+n : Nat) → Π (+xs : Vec U32 n) → Π (+ths : Vec U32 n) →
     Π (+xds : Vec U32 n) → Π (+thds : Vec U32 n) → Π (+i : Fin n) →
@@ -4131,6 +4048,49 @@ def batch-policy-lane : evidence
                  (vlookup U32 n i xds) (vlookup U32 n i thds) : U32} :=
   λ (+n : Nat) → λ (+xs : Vec U32 n) → λ (+ths : Vec U32 n) →
   λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (vecSync-id n
+               (vecSync n (vecSync n (vecSync n
+                 (batchPolCode n
+                   (batchPolCode01 n
+                     (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
+                     (batchPolBit1 n
+                       (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
+                       (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
+                   (batchPolBit2 n xs (batchPol8ThPThd n ths thds))) xs) ths) xds) thds)
+      motive (λ zv → {vlookup U32 n i zv ≡ policyU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                                                     (vlookup U32 n i xds) (vlookup U32 n i thds) : U32}) in
+    rewrite (vecSync-id n
+               (vecSync n (vecSync n
+                 (batchPolCode n
+                   (batchPolCode01 n
+                     (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
+                     (batchPolBit1 n
+                       (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
+                       (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
+                   (batchPolBit2 n xs (batchPol8ThPThd n ths thds))) xs) ths) xds)
+      motive (λ zv → {vlookup U32 n i zv ≡ policyU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                                                     (vlookup U32 n i xds) (vlookup U32 n i thds) : U32}) in
+    rewrite (vecSync-id n
+               (vecSync n
+                 (batchPolCode n
+                   (batchPolCode01 n
+                     (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
+                     (batchPolBit1 n
+                       (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
+                       (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
+                   (batchPolBit2 n xs (batchPol8ThPThd n ths thds))) xs) ths)
+      motive (λ zv → {vlookup U32 n i zv ≡ policyU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                                                     (vlookup U32 n i xds) (vlookup U32 n i thds) : U32}) in
+    rewrite (vecSync-id n
+               (batchPolCode n
+                 (batchPolCode01 n
+                   (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
+                   (batchPolBit1 n
+                     (batchPolBit1a n (batchPolM6XM2Thd n xs thds) xds)
+                     (batchPolBit1b n (batchPolThM2Thd n ths thds) xs)))
+                 (batchPolBit2 n xs (batchPol8ThPThd n ths thds))) xs)
+      motive (λ zv → {vlookup U32 n i zv ≡ policyU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                                                     (vlookup U32 n i xds) (vlookup U32 n i thds) : U32}) in
     rewrite (batch-pol-code-lane n
                (batchPolCode01 n
                  (batchPolBit0 n (batchPolThM2Thd n ths thds) xds)
@@ -4270,20 +4230,20 @@ def batch-midvel-lane : evidence Π (n : Nat) → Π (vs : Vec U32 n) → Π (dv
   λ (n : Nat) → λ (vs : Vec U32 n) → λ (dvs : Vec U32 n) → λ (i : Fin n) →
     gzip-lane U32 U32 U32 n i (λ (v : U32) → λ (dv : U32) → midVelU32 v dv) vs dvs
 
-def batch-rail-hit-lane : evidence Π (n : Nat) → Π (dns : Vec U32 n) → Π (nxs : Vec U32 n) → Π (i : Fin n) →
-  {vlookup U32 n i (batchRailHit n dns nxs) ≡ railHitU32 (vlookup U32 n i dns) (vlookup U32 n i nxs) : U32} :=
-  λ (n : Nat) → λ (dns : Vec U32 n) → λ (nxs : Vec U32 n) → λ (i : Fin n) →
-    gzip-lane U32 U32 U32 n i (λ (d : U32) → λ (nx : U32) → railHitU32 d nx) dns nxs
+def batch-rail-hit-lane : evidence Π (n : Nat) → Π (nxs : Vec U32 n) → Π (dns : Vec U32 n) → Π (i : Fin n) →
+  {vlookup U32 n i (batchRailHit n nxs dns) ≡ railHitU32 (vlookup U32 n i dns) (vlookup U32 n i nxs) : U32} :=
+  λ (n : Nat) → λ (nxs : Vec U32 n) → λ (dns : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (nx : U32) → λ (d : U32) → railHitU32 d nx) nxs dns
 
-def batch-clamp-x-lane : evidence Π (n : Nat) → Π (hits : Vec U32 n) → Π (nxs : Vec U32 n) → Π (i : Fin n) →
-  {vlookup U32 n i (batchClampX n hits nxs) ≡ clampXFromHitU32 (vlookup U32 n i hits) (vlookup U32 n i nxs) : U32} :=
-  λ (n : Nat) → λ (hits : Vec U32 n) → λ (nxs : Vec U32 n) → λ (i : Fin n) →
-    gzip-lane U32 U32 U32 n i (λ (h : U32) → λ (nx : U32) → clampXFromHitU32 h nx) hits nxs
+def batch-clamp-x-lane : evidence Π (n : Nat) → Π (nxs : Vec U32 n) → Π (hits : Vec U32 n) → Π (i : Fin n) →
+  {vlookup U32 n i (batchClampX n nxs hits) ≡ clampXFromHitU32 (vlookup U32 n i hits) (vlookup U32 n i nxs) : U32} :=
+  λ (n : Nat) → λ (nxs : Vec U32 n) → λ (hits : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (nx : U32) → λ (h : U32) → clampXFromHitU32 h nx) nxs hits
 
-def batch-clamp-xd-lane : evidence Π (n : Nat) → Π (hits : Vec U32 n) → Π (nxds : Vec U32 n) → Π (i : Fin n) →
-  {vlookup U32 n i (batchClampXd n hits nxds) ≡ clampXdFromHitU32 (vlookup U32 n i hits) (vlookup U32 n i nxds) : U32} :=
-  λ (n : Nat) → λ (hits : Vec U32 n) → λ (nxds : Vec U32 n) → λ (i : Fin n) →
-    gzip-lane U32 U32 U32 n i (λ (h : U32) → λ (nxd : U32) → clampXdFromHitU32 h nxd) hits nxds
+def batch-clamp-xd-lane : evidence Π (n : Nat) → Π (nxds : Vec U32 n) → Π (hits : Vec U32 n) → Π (i : Fin n) →
+  {vlookup U32 n i (batchClampXd n nxds hits) ≡ clampXdFromHitU32 (vlookup U32 n i hits) (vlookup U32 n i nxds) : U32} :=
+  λ (n : Nat) → λ (nxds : Vec U32 n) → λ (hits : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (nxd : U32) → λ (h : U32) → clampXdFromHitU32 h nxd) nxds hits
 
 def batch-next-step-lane : evidence Π (n : Nat) → Π (steps : Vec U32 n) → Π (dones : Vec U32 n) → Π (i : Fin n) →
   {vlookup U32 n i (batchNextStep n steps dones) ≡ nextStepU32 (vlookup U32 n i steps) (vlookup U32 n i dones) : U32} :=
@@ -4321,15 +4281,29 @@ def batch-reward-exact-lane : evidence Π (n : Nat) → Π (dones : Vec U32 n) �
   λ (n : Nat) → λ (dones : Vec U32 n) → λ (i : Fin n) →
     gmap-lane U32 Nat n i (λ (d : U32) → rewardNatU32 d) dones
 
--- End-to-end lane agreement for batchSubstepForce, batchFinalizeStep, batchStep,
--- and batchClosedLoopStep.
-def batch-substep-from-dvels-lane : evidence
+def vecSync-lane : evidence Π (n : Nat) → Π (i : Fin n) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) →
+                            {vlookup U32 n i (vecSync n xs ys) ≡ vlookup U32 n i xs : U32} :=
+  λ (n : Nat) → λ (i : Fin n) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    rewrite (vecSync-id n xs ys) motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i xs : U32}) in refl
+
+def batch-substep-from-dvels-lane-aux : evidence
     Π (+n : Nat) → Π (+i : Fin n) →
     Π (+xs : Vec U32 n) → Π (+ths : Vec U32 n) →
     Π (+xds : Vec U32 n) → Π (+thds : Vec U32 n) →
     Π (+sts : Vec U32 n) → Π (+dns : Vec U32 n) →
     Π (+dxds : Vec U32 n) → Π (+dthds : Vec U32 n) →
-    {batchLaneState n i (batchSubstepFromDvels n xs ths xds thds sts dns dxds dthds)
+    Π (+nxs : Vec U32 n) →
+    Π (_ : {vlookup U32 n i nxs ≡ vlookup U32 n i
+              (batchClampX n
+                (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+                (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns)) : U32}) →
+    {u32State (vlookup U32 n i nxs)
+       (vlookup U32 n i (batchFpAdd n ths (batchStepDelta n dns (batchMidVel n thds dthds))))
+       (vlookup U32 n i (batchClampXd n
+         (batchFpAdd n xds dxds)
+         (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns)))
+       (vlookup U32 n i (batchFpAdd n thds dthds))
+       (vlookup U32 n i sts) (vlookup U32 n i dns)
      ≡ substepFromDvelsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
                            (vlookup U32 n i xds) (vlookup U32 n i thds)
                            (vlookup U32 n i sts) (vlookup U32 n i dns)
@@ -4339,15 +4313,33 @@ def batch-substep-from-dvels-lane : evidence
   λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) →
   λ (+sts : Vec U32 n) → λ (+dns : Vec U32 n) →
   λ (+dxds : Vec U32 n) → λ (+dthds : Vec U32 n) →
+  λ (+nxs : Vec U32 n) →
+  λ (hnx : {vlookup U32 n i nxs ≡ vlookup U32 n i
+              (batchClampX n
+                (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+                (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns)) : U32}) →
+    rewrite hnx
+      motive (λ zx0 →
+        {u32State zx0
+           (vlookup U32 n i (batchFpAdd n ths (batchStepDelta n dns (batchMidVel n thds dthds))))
+           (vlookup U32 n i (batchClampXd n
+             (batchFpAdd n xds dxds)
+             (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns)))
+           (vlookup U32 n i (batchFpAdd n thds dthds))
+           (vlookup U32 n i sts) (vlookup U32 n i dns)
+         ≡ substepFromDvelsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                               (vlookup U32 n i xds) (vlookup U32 n i thds)
+                               (vlookup U32 n i sts) (vlookup U32 n i dns)
+                               (vlookup U32 n i dxds) (vlookup U32 n i dthds) : U32State}) in
     rewrite (batch-clamp-x-lane n
-               (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
-               (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) i)
+               (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+               (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns) i)
       motive (λ zx →
         {u32State zx
            (vlookup U32 n i (batchFpAdd n ths (batchStepDelta n dns (batchMidVel n thds dthds))))
            (vlookup U32 n i (batchClampXd n
-             (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
-             (batchFpAdd n xds dxds)))
+             (batchFpAdd n xds dxds)
+             (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns)))
            (vlookup U32 n i (batchFpAdd n thds dthds))
            (vlookup U32 n i sts) (vlookup U32 n i dns)
          ≡ substepFromDvelsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
@@ -4355,12 +4347,12 @@ def batch-substep-from-dvels-lane : evidence
                                (vlookup U32 n i sts) (vlookup U32 n i dns)
                                (vlookup U32 n i dxds) (vlookup U32 n i dthds) : U32State}) in
     rewrite (batch-clamp-xd-lane n
-               (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))))
-               (batchFpAdd n xds dxds) i)
+               (batchFpAdd n xds dxds)
+               (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns) i)
       motive (λ zxd →
         {u32State
            (clampXFromHitU32
-             (vlookup U32 n i (batchRailHit n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))))
+             (vlookup U32 n i (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns))
              (vlookup U32 n i (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))))
            (vlookup U32 n i (batchFpAdd n ths (batchStepDelta n dns (batchMidVel n thds dthds))))
            zxd
@@ -4370,7 +4362,7 @@ def batch-substep-from-dvels-lane : evidence
                                (vlookup U32 n i xds) (vlookup U32 n i thds)
                                (vlookup U32 n i sts) (vlookup U32 n i dns)
                                (vlookup U32 n i dxds) (vlookup U32 n i dthds) : U32State}) in
-    rewrite (batch-rail-hit-lane n dns (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) i)
+    rewrite (batch-rail-hit-lane n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns i)
       motive (λ zhit →
         {u32State
            (clampXFromHitU32 zhit
@@ -4507,6 +4499,62 @@ def batch-substep-from-dvels-lane : evidence
                                (vlookup U32 n i dxds) (vlookup U32 n i dthds) : U32State}) in
     refl
 
+def vecSync8-lane : evidence
+    Π (+n : Nat) → Π (+i : Fin n) → Π (+base : Vec U32 n) →
+    Π (+v1 : Vec U32 n) → Π (+v2 : Vec U32 n) → Π (+v3 : Vec U32 n) → Π (+v4 : Vec U32 n) →
+    Π (+v5 : Vec U32 n) → Π (+v6 : Vec U32 n) → Π (+v7 : Vec U32 n) → Π (+v8 : Vec U32 n) →
+    {vlookup U32 n i
+       (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4) v5) v6) v7) v8)
+     ≡ vlookup U32 n i base : U32} :=
+  λ (+n : Nat) → λ (+i : Fin n) → λ (+base : Vec U32 n) →
+  λ (+v1 : Vec U32 n) → λ (+v2 : Vec U32 n) → λ (+v3 : Vec U32 n) → λ (+v4 : Vec U32 n) →
+  λ (+v5 : Vec U32 n) → λ (+v6 : Vec U32 n) → λ (+v7 : Vec U32 n) → λ (+v8 : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4) v5) v6) v7) v8)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4) v5) v6) v7)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4) v5) v6)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4) v5)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n base v1) v2) v3) v4)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n base v1) v2) v3)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n (vecSync n base v1) v2)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    rewrite (vecSync-id n base v1)
+      motive (λ z → {vlookup U32 n i z ≡ vlookup U32 n i base : U32}) in
+    refl
+
+def batch-substep-from-dvels-lane : evidence
+    Π (+n : Nat) → Π (+i : Fin n) →
+    Π (+xs : Vec U32 n) → Π (+ths : Vec U32 n) →
+    Π (+xds : Vec U32 n) → Π (+thds : Vec U32 n) →
+    Π (+sts : Vec U32 n) → Π (+dns : Vec U32 n) →
+    Π (+dxds : Vec U32 n) → Π (+dthds : Vec U32 n) →
+    {batchLaneState n i (batchSubstepFromDvels n xs ths xds thds sts dns dxds dthds)
+     ≡ substepFromDvelsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                           (vlookup U32 n i xds) (vlookup U32 n i thds)
+                           (vlookup U32 n i sts) (vlookup U32 n i dns)
+                           (vlookup U32 n i dxds) (vlookup U32 n i dthds) : U32State} :=
+  λ (+n : Nat) → λ (+i : Fin n) →
+  λ (+xs : Vec U32 n) → λ (+ths : Vec U32 n) →
+  λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) →
+  λ (+sts : Vec U32 n) → λ (+dns : Vec U32 n) →
+  λ (+dxds : Vec U32 n) → λ (+dthds : Vec U32 n) →
+    batch-substep-from-dvels-lane-aux n i xs ths xds thds sts dns dxds dthds
+      (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n
+        (batchClampX n
+          (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+          (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns))
+        xs) ths) xds) thds) sts) dns) dxds) dthds)
+      (vecSync8-lane n i
+        (batchClampX n
+          (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds)))
+          (batchRailHit n (batchFpAdd n xs (batchStepDelta n dns (batchMidVel n xds dxds))) dns))
+        xs ths xds thds sts dns dxds dthds)
+
 def batch-substep-from-rhs-lane : evidence
     Π (+n : Nat) → Π (+i : Fin n) →
     Π (+xs : Vec U32 n) → Π (+ths : Vec U32 n) →
@@ -4523,6 +4571,24 @@ def batch-substep-from-rhs-lane : evidence
   λ (+xds : Vec U32 n) → λ (+thds : Vec U32 n) →
   λ (+sts : Vec U32 n) → λ (+dns : Vec U32 n) →
   λ (+rx16s : Vec U32 n) → λ (+rths : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n xs rx16s) rths)
+      motive (λ zxs →
+        {batchLaneState n i (batchSubstepFromDvels n zxs ths xds thds sts dns
+           (batchStepDelta n dns (batchApplyInvRatio n ths (batchXAccNum n rx16s (batchRthCosP n ths rths))))
+           (batchStepDelta n dns (batchApplyInvRatio n ths (batchThAccNum n rths (batchRxCosP16 n ths rx16s)))))
+         ≡ substepFromRhsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                             (vlookup U32 n i xds) (vlookup U32 n i thds)
+                             (vlookup U32 n i sts) (vlookup U32 n i dns)
+                             (vlookup U32 n i rx16s) (vlookup U32 n i rths) : U32State}) in
+    rewrite (vecSync-id n xs rx16s)
+      motive (λ zxs →
+        {batchLaneState n i (batchSubstepFromDvels n zxs ths xds thds sts dns
+           (batchStepDelta n dns (batchApplyInvRatio n ths (batchXAccNum n rx16s (batchRthCosP n ths rths))))
+           (batchStepDelta n dns (batchApplyInvRatio n ths (batchThAccNum n rths (batchRxCosP16 n ths rx16s)))))
+         ≡ substepFromRhsU32 (vlookup U32 n i xs) (vlookup U32 n i ths)
+                             (vlookup U32 n i xds) (vlookup U32 n i thds)
+                             (vlookup U32 n i sts) (vlookup U32 n i dns)
+                             (vlookup U32 n i rx16s) (vlookup U32 n i rths) : U32State}) in
     rewrite (batch-substep-from-dvels-lane n i xs ths xds thds sts dns
                (batchStepDelta n dns (batchApplyInvRatio n ths (batchXAccNum n rx16s (batchRthCosP n ths rths))))
                (batchStepDelta n dns (batchApplyInvRatio n ths (batchThAccNum n rths (batchRxCosP16 n ths rx16s)))))
@@ -4622,6 +4688,15 @@ def batch-substep-lane : evidence
        {batchLaneState k j (batchSubstepForce k b0 fs)
         ≡ substepForceU32 (batchLaneState k j b0) (vlookup U32 k j fs) : U32State})
       | batchState m xs ths xds thds sts dns => λ (+j : Fin m) → λ (+fs : Vec U32 m) →
+          rewrite (vecSync-id m xs fs)
+            motive (λ zxs →
+              {batchLaneState m j (batchSubstepFromRhs m zxs ths xds thds sts dns
+                 (batchFpAdd m (batchDamp16Sub m fs xds) (batchCent16 m ths thds))
+                 (batchRth m ths thds))
+               ≡ substepForceU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns))
+                                 (vlookup U32 m j fs) : U32State}) in
           rewrite (batch-substep-from-rhs-lane m j xs ths xds thds sts dns
                      (batchFpAdd m (batchDamp16Sub m fs xds) (batchCent16 m ths thds))
                      (batchRth m ths thds))
@@ -4680,6 +4755,56 @@ def batch-finalize-step-lane : evidence
        {batchLaneState k j (batchFinalizeStep k b0)
         ≡ finalizeStepU32 (batchLaneState k j b0) : U32State})
       | batchState m xs ths xds thds sts dns => λ (+j : Fin m) →
+          rewrite (vecSync-id m (vecSync m (vecSync m (vecSync m (vecSync m xs ths) xds) thds) sts) dns)
+            motive (λ zxs →
+              {u32State (vlookup U32 m j zxs) (vlookup U32 m j ths)
+                        (vlookup U32 m j xds) (vlookup U32 m j thds)
+                        (vlookup U32 m j (batchNextStep m sts dns))
+                        (vlookup U32 m j (batchOrDone m dns
+                          (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns))))
+               ≡ finalizeStepU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns)) : U32State}) in
+          rewrite (vecSync-id m (vecSync m (vecSync m (vecSync m xs ths) xds) thds) sts)
+            motive (λ zxs →
+              {u32State (vlookup U32 m j zxs) (vlookup U32 m j ths)
+                        (vlookup U32 m j xds) (vlookup U32 m j thds)
+                        (vlookup U32 m j (batchNextStep m sts dns))
+                        (vlookup U32 m j (batchOrDone m dns
+                          (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns))))
+               ≡ finalizeStepU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns)) : U32State}) in
+          rewrite (vecSync-id m (vecSync m (vecSync m xs ths) xds) thds)
+            motive (λ zxs →
+              {u32State (vlookup U32 m j zxs) (vlookup U32 m j ths)
+                        (vlookup U32 m j xds) (vlookup U32 m j thds)
+                        (vlookup U32 m j (batchNextStep m sts dns))
+                        (vlookup U32 m j (batchOrDone m dns
+                          (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns))))
+               ≡ finalizeStepU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns)) : U32State}) in
+          rewrite (vecSync-id m (vecSync m xs ths) xds)
+            motive (λ zxs →
+              {u32State (vlookup U32 m j zxs) (vlookup U32 m j ths)
+                        (vlookup U32 m j xds) (vlookup U32 m j thds)
+                        (vlookup U32 m j (batchNextStep m sts dns))
+                        (vlookup U32 m j (batchOrDone m dns
+                          (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns))))
+               ≡ finalizeStepU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns)) : U32State}) in
+          rewrite (vecSync-id m xs ths)
+            motive (λ zxs →
+              {u32State (vlookup U32 m j zxs) (vlookup U32 m j ths)
+                        (vlookup U32 m j xds) (vlookup U32 m j thds)
+                        (vlookup U32 m j (batchNextStep m sts dns))
+                        (vlookup U32 m j (batchOrDone m dns
+                          (batchNextDone m (batchPhysFailed m ths) (batchNextStep m sts dns))))
+               ≡ finalizeStepU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ths)
+                                           (vlookup U32 m j xds) (vlookup U32 m j thds)
+                                           (vlookup U32 m j sts) (vlookup U32 m j dns)) : U32State}) in
           rewrite (batch-next-step-lane m sts dns j)
             motive (λ zst →
               {u32State (vlookup U32 m j xs) (vlookup U32 m j ths)

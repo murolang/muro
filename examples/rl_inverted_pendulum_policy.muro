@@ -5676,47 +5676,79 @@ def rolloutU32N : run Π (k : Nat) → Π (s : U32State) → U32State :=
       | 0 => λ (s : U32State) → s
       | suc k1 => λ (s : U32State) → rolloutU32N k1 (stepPolicyU32 s)
 
-def rolloutU32_333 : run Π (s : U32State) → U32State :=
+def rolloutU32_50 : run Π (s : U32State) → U32State :=
   λ (s : U32State) →
     match s motive (λ _ → U32State)
-      | u32State x th xd thd st dn => rolloutU32N 333 (u32State x th xd thd st dn)
+      | u32State x th xd thd st dn => rolloutU32N 50 (u32State x th xd thd st dn)
+
+def rolloutU32_49 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) →
+    match s motive (λ _ → U32State)
+      | u32State x th xd thd st dn => rolloutU32N 49 (u32State x th xd thd st dn)
+
+def rolloutU32_200 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → rolloutU32_50 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
+
+def rolloutU32_199 : run Π (s : U32State) → U32State :=
+  λ (s : U32State) → rolloutU32_49 (rolloutU32_50 (rolloutU32_50 (rolloutU32_50 s)))
 
 def rolloutU32_999 : run Π (s : U32State) → U32State :=
-  λ (s : U32State) → rolloutU32_333 (rolloutU32_333 (rolloutU32_333 s))
+  λ (s : U32State) → rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 s))))
 
 def rolloutU32_1000 : run Π (s : U32State) → U32State :=
   λ (s : U32State) → stepPolicyU32 (rolloutU32_999 s)
 
-def rolloutU32_999-unfold : evidence Π (+s : U32State) →
-    {rolloutU32_999 s ≡ rolloutU32_333 (rolloutU32_333 (rolloutU32_333 s)) : U32State} :=
-  λ (+s : U32State) → refl
+def rolloutU32_200-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
+    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_50 s3 ≡ s4 : U32State}) →
+    {rolloutU32_200 s0 ≡ s4 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
+  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_50 s3 ≡ s4 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_50 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_50 (rolloutU32_50 z) ≡ s4 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_50 z ≡ s4 : U32State}) in
+    h4
+
+def rolloutU32_199-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) →
+    Π (_ : {rolloutU32_50 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_50 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_49 s3 ≡ s4 : U32State}) →
+    {rolloutU32_199 s0 ≡ s4 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) →
+  λ (h1 : {rolloutU32_50 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_50 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_50 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_49 s3 ≡ s4 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_49 (rolloutU32_50 (rolloutU32_50 z)) ≡ s4 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_49 (rolloutU32_50 z) ≡ s4 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_49 z ≡ s4 : U32State}) in
+    h4
+
+def rolloutU32_999-step : evidence
+    Π (+s0 : U32State) → Π (+s1 : U32State) → Π (+s2 : U32State) → Π (+s3 : U32State) → Π (+s4 : U32State) → Π (+s5 : U32State) →
+    Π (_ : {rolloutU32_200 s0 ≡ s1 : U32State}) →
+    Π (_ : {rolloutU32_200 s1 ≡ s2 : U32State}) →
+    Π (_ : {rolloutU32_200 s2 ≡ s3 : U32State}) →
+    Π (_ : {rolloutU32_200 s3 ≡ s4 : U32State}) →
+    Π (_ : {rolloutU32_199 s4 ≡ s5 : U32State}) →
+    {rolloutU32_999 s0 ≡ s5 : U32State} :=
+  λ (+s0 : U32State) → λ (+s1 : U32State) → λ (+s2 : U32State) → λ (+s3 : U32State) → λ (+s4 : U32State) → λ (+s5 : U32State) →
+  λ (h1 : {rolloutU32_200 s0 ≡ s1 : U32State}) → λ (h2 : {rolloutU32_200 s1 ≡ s2 : U32State}) →
+  λ (h3 : {rolloutU32_200 s2 ≡ s3 : U32State}) → λ (h4 : {rolloutU32_200 s3 ≡ s4 : U32State}) →
+  λ (h5 : {rolloutU32_199 s4 ≡ s5 : U32State}) →
+    rewrite h1 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 (rolloutU32_200 z))) ≡ s5 : U32State}) in
+    rewrite h2 motive (λ z → {rolloutU32_199 (rolloutU32_200 (rolloutU32_200 z)) ≡ s5 : U32State}) in
+    rewrite h3 motive (λ z → {rolloutU32_199 (rolloutU32_200 z) ≡ s5 : U32State}) in
+    rewrite h4 motive (λ z → {rolloutU32_199 z ≡ s5 : U32State}) in
+    h5
 
 def rolloutU32_1000-unfold : evidence Π (+s : U32State) →
     {rolloutU32_1000 s ≡ stepPolicyU32 (rolloutU32_999 s) : U32State} :=
   λ (+s : U32State) → refl
-
-def u32-origin-chk333 : evidence {rolloutU32_333 initU32State ≡ u32State (toU32 1048413) (toU32 1048403) (toU32 1048240) (toU32 1049579) (toU32 333) (toU32 0) : U32State} := refl
-def u32-origin-chk666 : evidence {rolloutU32_333 (u32State (toU32 1048413) (toU32 1048403) (toU32 1048240) (toU32 1049579) (toU32 333) (toU32 0)) ≡ u32State (toU32 1048775) (toU32 1048419) (toU32 1047805) (toU32 1051150) (toU32 666) (toU32 0) : U32State} := refl
-def u32-origin-chk999 : evidence {rolloutU32_333 (u32State (toU32 1048775) (toU32 1048419) (toU32 1047805) (toU32 1051150) (toU32 666) (toU32 0)) ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} := refl
-def u32-origin-state999 : evidence {rolloutU32_999 initU32State ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
-  rewrite (rolloutU32_999-unfold initU32State) motive (λ zs → {zs ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-origin-chk333 motive (λ zs → {rolloutU32_333 (rolloutU32_333 zs) ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-origin-chk666 motive (λ zs → {rolloutU32_333 zs ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State}) in
-  u32-origin-chk999
-
-def u32-origin-survives-999 : evidence
-  {u32Done (rolloutU32_999 initU32State) ≡ toU32 0 : U32} ×
-  {u32Step (rolloutU32_999 initU32State) ≡ toU32 999 : U32} :=
-  (rewrite u32-origin-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
-   rewrite u32-origin-state999 motive (λ zs → {u32Step zs ≡ toU32 999 : U32}) in refl)
-
-def u32-origin-1000-done : evidence
-  {u32Done (rolloutU32_1000 initU32State) ≡ toU32 1 : U32} ×
-  {u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} :=
-  (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
-   rewrite u32-origin-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
-   rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
-   rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl)
 
 -- Four extreme corners of Gymnasium's [-0.01, 0.01]^4 reset box (B = 20/2048 = 0.009766).
 def gymCornerPPPP : run U32State :=
@@ -5735,14 +5767,59 @@ def gymCornerMPMP : run U32State :=
   u32State (subi BIAS (toU32 20)) (addi BIAS (toU32 20))
            (subi BIAS (toU32 20)) (addi BIAS (toU32 20)) (toU32 0) (toU32 0)
 
-def u32-pppp-chk333 : evidence {rolloutU32_333 gymCornerPPPP ≡ u32State (toU32 1048940) (toU32 1048592) (toU32 1047703) (toU32 1050035) (toU32 333) (toU32 0) : U32State} := refl
-def u32-pppp-chk666 : evidence {rolloutU32_333 (u32State (toU32 1048940) (toU32 1048592) (toU32 1047703) (toU32 1050035) (toU32 333) (toU32 0)) ≡ u32State (toU32 1048579) (toU32 1048537) (toU32 1050252) (toU32 1045383) (toU32 666) (toU32 0) : U32State} := refl
-def u32-pppp-chk999 : evidence {rolloutU32_333 (u32State (toU32 1048579) (toU32 1048537) (toU32 1050252) (toU32 1045383) (toU32 666) (toU32 0)) ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} := refl
+def u32-origin-b0 : evidence {rolloutU32_200 initU32State ≡ u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step initU32State (u32State (toU32 1048588) (toU32 1048757) (toU32 1049143) (toU32 1047497) (toU32 50) (toU32 0)) (u32State (toU32 1048631) (toU32 1048536) (toU32 1048760) (toU32 1046797) (toU32 100) (toU32 0)) (u32State (toU32 1048631) (toU32 1048373) (toU32 1049071) (toU32 1048211) (toU32 150) (toU32 0)) (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-origin-b1 : evidence {rolloutU32_200 (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048428) (toU32 1048498) (toU32 1048509) (toU32 1049234) (toU32 250) (toU32 0)) (u32State (toU32 1048525) (toU32 1048386) (toU32 1047434) (toU32 1050847) (toU32 300) (toU32 0)) (u32State (toU32 1048069) (toU32 1048613) (toU32 1048727) (toU32 1047093) (toU32 350) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-origin-b2 : evidence {rolloutU32_200 (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048189) (toU32 1048497) (toU32 1048485) (toU32 1049335) (toU32 450) (toU32 0)) (u32State (toU32 1048281) (toU32 1048698) (toU32 1048615) (toU32 1047870) (toU32 500) (toU32 0)) (u32State (toU32 1048534) (toU32 1048637) (toU32 1048346) (toU32 1050438) (toU32 550) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-origin-b3 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048629) (toU32 1048654) (toU32 1046831) (toU32 1051955) (toU32 650) (toU32 0)) (u32State (toU32 1048773) (toU32 1048490) (toU32 1047777) (toU32 1051469) (toU32 700) (toU32 0)) (u32State (toU32 1048719) (toU32 1048548) (toU32 1047465) (toU32 1050092) (toU32 750) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-origin-b4 : evidence {rolloutU32_199 (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048735) (toU32 1048531) (toU32 1048413) (toU32 1049588) (toU32 850) (toU32 0)) (u32State (toU32 1048571) (toU32 1048611) (toU32 1046852) (toU32 1051761) (toU32 900) (toU32 0)) (u32State (toU32 1048653) (toU32 1048660) (toU32 1048418) (toU32 1049542) (toU32 950) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0)) refl refl refl refl
+
+def u32-origin-state999 : evidence {rolloutU32_999 initU32State ≡ u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_999-step initU32State
+    (u32State (toU32 1048273) (toU32 1048643) (toU32 1048168) (toU32 1048291) (toU32 200) (toU32 0)) (u32State (toU32 1048198) (toU32 1048592) (toU32 1047875) (toU32 1050973) (toU32 400) (toU32 0)) (u32State (toU32 1048838) (toU32 1048434) (toU32 1047372) (toU32 1050971) (toU32 600) (toU32 0)) (u32State (toU32 1048424) (toU32 1048809) (toU32 1048599) (toU32 1047908) (toU32 800) (toU32 0)) (u32State (toU32 1048837) (toU32 1048594) (toU32 1047090) (toU32 1051456) (toU32 999) (toU32 0))
+    u32-origin-b0 u32-origin-b1 u32-origin-b2 u32-origin-b3 u32-origin-b4
+
+def u32-origin-survives-999 : evidence
+  {u32Done (rolloutU32_999 initU32State) ≡ toU32 0 : U32} ×
+  {u32Step (rolloutU32_999 initU32State) ≡ toU32 999 : U32} :=
+  (rewrite u32-origin-state999 motive (λ zs → {u32Done zs ≡ toU32 0 : U32}) in refl,
+   rewrite u32-origin-state999 motive (λ zs → {u32Step zs ≡ toU32 999 : U32}) in refl)
+
+def u32-origin-1000-done : evidence
+  {u32Done (rolloutU32_1000 initU32State) ≡ toU32 1 : U32} ×
+  {u32Step (rolloutU32_1000 initU32State) ≡ toU32 1000 : U32} :=
+  (rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
+   rewrite u32-origin-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl,
+   rewrite (rolloutU32_1000-unfold initU32State) motive (λ zs → {u32Step zs ≡ toU32 1000 : U32}) in
+   rewrite u32-origin-state999 motive (λ zs → {u32Step (stepPolicyU32 zs) ≡ toU32 1000 : U32}) in refl)
+
+def u32-pppp-b0 : evidence {rolloutU32_200 gymCornerPPPP ≡ u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerPPPP (u32State (toU32 1048431) (toU32 1048600) (toU32 1048152) (toU32 1048541) (toU32 50) (toU32 0)) (u32State (toU32 1048256) (toU32 1048658) (toU32 1048744) (toU32 1047159) (toU32 100) (toU32 0)) (u32State (toU32 1048225) (toU32 1048589) (toU32 1047923) (toU32 1050878) (toU32 150) (toU32 0)) (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048498) (toU32 1048457) (toU32 1046860) (toU32 1052034) (toU32 250) (toU32 0)) (u32State (toU32 1048294) (toU32 1048651) (toU32 1049589) (toU32 1047330) (toU32 300) (toU32 0)) (u32State (toU32 1048896) (toU32 1048490) (toU32 1047944) (toU32 1049905) (toU32 350) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b2 : evidence {rolloutU32_200 (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048855) (toU32 1048665) (toU32 1048475) (toU32 1049252) (toU32 450) (toU32 0)) (u32State (toU32 1048804) (toU32 1048715) (toU32 1046877) (toU32 1051847) (toU32 500) (toU32 0)) (u32State (toU32 1048570) (toU32 1048814) (toU32 1048648) (toU32 1047923) (toU32 550) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) ≡ u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1048334) (toU32 1048743) (toU32 1048614) (toU32 1048428) (toU32 650) (toU32 0)) (u32State (toU32 1048941) (toU32 1048559) (toU32 1048900) (toU32 1049741) (toU32 700) (toU32 0)) (u32State (toU32 1049399) (toU32 1048510) (toU32 1047954) (toU32 1050051) (toU32 750) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-pppp-b4 : evidence {rolloutU32_199 (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049238) (toU32 1048525) (toU32 1050333) (toU32 1044581) (toU32 850) (toU32 0)) (u32State (toU32 1049241) (toU32 1048715) (toU32 1049214) (toU32 1046924) (toU32 900) (toU32 0)) (u32State (toU32 1049304) (toU32 1048603) (toU32 1049263) (toU32 1046553) (toU32 950) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0)) refl refl refl refl
+
 def u32-pppp-state999 : evidence {rolloutU32_999 gymCornerPPPP ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State} :=
-  rewrite (rolloutU32_999-unfold gymCornerPPPP) motive (λ zs → {zs ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-pppp-chk333 motive (λ zs → {rolloutU32_333 (rolloutU32_333 zs) ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-pppp-chk666 motive (λ zs → {rolloutU32_333 zs ≡ u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0) : U32State}) in
-  u32-pppp-chk999
+  rolloutU32_999-step gymCornerPPPP
+    (u32State (toU32 1048301) (toU32 1048479) (toU32 1047940) (toU32 1050490) (toU32 200) (toU32 0)) (u32State (toU32 1048621) (toU32 1048816) (toU32 1049084) (toU32 1047722) (toU32 400) (toU32 0)) (u32State (toU32 1048275) (toU32 1048760) (toU32 1049720) (toU32 1046409) (toU32 600) (toU32 0)) (u32State (toU32 1049346) (toU32 1048507) (toU32 1048026) (toU32 1049432) (toU32 800) (toU32 0)) (u32State (toU32 1049061) (toU32 1048685) (toU32 1049047) (toU32 1046710) (toU32 999) (toU32 0))
+    u32-pppp-b0 u32-pppp-b1 u32-pppp-b2 u32-pppp-b3 u32-pppp-b4
 
 def u32-corner-pppp-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerPPPP) ≡ toU32 0 : U32} ×
@@ -5751,14 +5828,25 @@ def u32-corner-pppp-survives-999 : evidence
    rewrite (rolloutU32_1000-unfold gymCornerPPPP) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
    rewrite u32-pppp-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
-def u32-mmmm-chk333 : evidence {rolloutU32_333 gymCornerMMMM ≡ u32State (toU32 1048314) (toU32 1048740) (toU32 1048327) (toU32 1048577) (toU32 333) (toU32 0) : U32State} := refl
-def u32-mmmm-chk666 : evidence {rolloutU32_333 (u32State (toU32 1048314) (toU32 1048740) (toU32 1048327) (toU32 1048577) (toU32 333) (toU32 0)) ≡ u32State (toU32 1048718) (toU32 1048598) (toU32 1047466) (toU32 1050340) (toU32 666) (toU32 0) : U32State} := refl
-def u32-mmmm-chk999 : evidence {rolloutU32_333 (u32State (toU32 1048718) (toU32 1048598) (toU32 1047466) (toU32 1050340) (toU32 666) (toU32 0)) ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State} := refl
+def u32-mmmm-b0 : evidence {rolloutU32_200 gymCornerMMMM ≡ u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerMMMM (u32State (toU32 1048721) (toU32 1048552) (toU32 1049000) (toU32 1048611) (toU32 50) (toU32 0)) (u32State (toU32 1048799) (toU32 1048615) (toU32 1047507) (toU32 1049944) (toU32 100) (toU32 0)) (u32State (toU32 1048524) (toU32 1048649) (toU32 1048471) (toU32 1049511) (toU32 150) (toU32 0)) (u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-mmmm-b1 : evidence {rolloutU32_200 (u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0)) ≡ u32State (toU32 1048711) (toU32 1048564) (toU32 1049757) (toU32 1045227) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0)) (u32State (toU32 1048519) (toU32 1048398) (toU32 1050291) (toU32 1044731) (toU32 250) (toU32 0)) (u32State (toU32 1048375) (toU32 1048761) (toU32 1047588) (toU32 1049252) (toU32 300) (toU32 0)) (u32State (toU32 1048573) (toU32 1048459) (toU32 1047807) (toU32 1051388) (toU32 350) (toU32 0)) (u32State (toU32 1048711) (toU32 1048564) (toU32 1049757) (toU32 1045227) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-mmmm-b2 : evidence {rolloutU32_200 (u32State (toU32 1048711) (toU32 1048564) (toU32 1049757) (toU32 1045227) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048758) (toU32 1048562) (toU32 1049192) (toU32 1046545) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048711) (toU32 1048564) (toU32 1049757) (toU32 1045227) (toU32 400) (toU32 0)) (u32State (toU32 1048889) (toU32 1048656) (toU32 1046842) (toU32 1051787) (toU32 450) (toU32 0)) (u32State (toU32 1049051) (toU32 1048473) (toU32 1050199) (toU32 1045173) (toU32 500) (toU32 0)) (u32State (toU32 1048657) (toU32 1048788) (toU32 1049078) (toU32 1047694) (toU32 550) (toU32 0)) (u32State (toU32 1048758) (toU32 1048562) (toU32 1049192) (toU32 1046545) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-mmmm-b3 : evidence {rolloutU32_200 (u32State (toU32 1048758) (toU32 1048562) (toU32 1049192) (toU32 1046545) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048744) (toU32 1048452) (toU32 1049530) (toU32 1047810) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048758) (toU32 1048562) (toU32 1049192) (toU32 1046545) (toU32 600) (toU32 0)) (u32State (toU32 1048665) (toU32 1048546) (toU32 1048995) (toU32 1048626) (toU32 650) (toU32 0)) (u32State (toU32 1048559) (toU32 1048675) (toU32 1046344) (toU32 1052678) (toU32 700) (toU32 0)) (u32State (toU32 1048575) (toU32 1048795) (toU32 1048558) (toU32 1048553) (toU32 750) (toU32 0)) (u32State (toU32 1048744) (toU32 1048452) (toU32 1049530) (toU32 1047810) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-mmmm-b4 : evidence {rolloutU32_199 (u32State (toU32 1048744) (toU32 1048452) (toU32 1049530) (toU32 1047810) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048744) (toU32 1048452) (toU32 1049530) (toU32 1047810) (toU32 800) (toU32 0)) (u32State (toU32 1048644) (toU32 1048498) (toU32 1050248) (toU32 1045170) (toU32 850) (toU32 0)) (u32State (toU32 1048713) (toU32 1048399) (toU32 1047976) (toU32 1049727) (toU32 900) (toU32 0)) (u32State (toU32 1048535) (toU32 1048595) (toU32 1048477) (toU32 1049303) (toU32 950) (toU32 0)) (u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0)) refl refl refl refl
+
 def u32-mmmm-state999 : evidence {rolloutU32_999 gymCornerMMMM ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State} :=
-  rewrite (rolloutU32_999-unfold gymCornerMMMM) motive (λ zs → {zs ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-mmmm-chk333 motive (λ zs → {rolloutU32_333 (rolloutU32_333 zs) ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-mmmm-chk666 motive (λ zs → {rolloutU32_333 zs ≡ u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0) : U32State}) in
-  u32-mmmm-chk999
+  rolloutU32_999-step gymCornerMMMM
+    (u32State (toU32 1048728) (toU32 1048526) (toU32 1047505) (toU32 1049993) (toU32 200) (toU32 0)) (u32State (toU32 1048711) (toU32 1048564) (toU32 1049757) (toU32 1045227) (toU32 400) (toU32 0)) (u32State (toU32 1048758) (toU32 1048562) (toU32 1049192) (toU32 1046545) (toU32 600) (toU32 0)) (u32State (toU32 1048744) (toU32 1048452) (toU32 1049530) (toU32 1047810) (toU32 800) (toU32 0)) (u32State (toU32 1048643) (toU32 1048515) (toU32 1048366) (toU32 1048057) (toU32 999) (toU32 0))
+    u32-mmmm-b0 u32-mmmm-b1 u32-mmmm-b2 u32-mmmm-b3 u32-mmmm-b4
 
 def u32-corner-mmmm-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerMMMM) ≡ toU32 0 : U32} ×
@@ -5767,14 +5855,25 @@ def u32-corner-mmmm-survives-999 : evidence
    rewrite (rolloutU32_1000-unfold gymCornerMMMM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
    rewrite u32-mmmm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
-def u32-pmpm-chk333 : evidence {rolloutU32_333 gymCornerPMPM ≡ u32State (toU32 1048412) (toU32 1048724) (toU32 1047649) (toU32 1050984) (toU32 333) (toU32 0) : U32State} := refl
-def u32-pmpm-chk666 : evidence {rolloutU32_333 (u32State (toU32 1048412) (toU32 1048724) (toU32 1047649) (toU32 1050984) (toU32 333) (toU32 0)) ≡ u32State (toU32 1048785) (toU32 1048615) (toU32 1050817) (toU32 1044476) (toU32 666) (toU32 0) : U32State} := refl
-def u32-pmpm-chk999 : evidence {rolloutU32_333 (u32State (toU32 1048785) (toU32 1048615) (toU32 1050817) (toU32 1044476) (toU32 666) (toU32 0)) ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} := refl
+def u32-pmpm-b0 : evidence {rolloutU32_200 gymCornerPMPM ≡ u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerPMPM (u32State (toU32 1048776) (toU32 1048476) (toU32 1046906) (toU32 1051833) (toU32 50) (toU32 0)) (u32State (toU32 1048434) (toU32 1048760) (toU32 1048611) (toU32 1048510) (toU32 100) (toU32 0)) (u32State (toU32 1048454) (toU32 1048643) (toU32 1048682) (toU32 1047696) (toU32 150) (toU32 0)) (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b1 : evidence {rolloutU32_200 (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1048328) (toU32 1048754) (toU32 1048620) (toU32 1048239) (toU32 250) (toU32 0)) (u32State (toU32 1048547) (toU32 1048545) (toU32 1048638) (toU32 1047822) (toU32 300) (toU32 0)) (u32State (toU32 1048636) (toU32 1048476) (toU32 1048644) (toU32 1047615) (toU32 350) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b2 : evidence {rolloutU32_200 (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1049024) (toU32 1048495) (toU32 1048011) (toU32 1049432) (toU32 450) (toU32 0)) (u32State (toU32 1048884) (toU32 1048558) (toU32 1049173) (toU32 1046972) (toU32 500) (toU32 0)) (u32State (toU32 1048828) (toU32 1048682) (toU32 1048631) (toU32 1048044) (toU32 550) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b3 : evidence {rolloutU32_200 (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048784) (toU32 1048616) (toU32 1047506) (toU32 1050514) (toU32 650) (toU32 0)) (u32State (toU32 1049143) (toU32 1048406) (toU32 1048535) (toU32 1049134) (toU32 700) (toU32 0)) (u32State (toU32 1048687) (toU32 1048635) (toU32 1047507) (toU32 1050749) (toU32 750) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-pmpm-b4 : evidence {rolloutU32_199 (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048622) (toU32 1048393) (toU32 1050364) (toU32 1044681) (toU32 850) (toU32 0)) (u32State (toU32 1048238) (toU32 1048802) (toU32 1048670) (toU32 1048288) (toU32 900) (toU32 0)) (u32State (toU32 1048602) (toU32 1048354) (toU32 1048622) (toU32 1048486) (toU32 950) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0)) refl refl refl refl
+
 def u32-pmpm-state999 : evidence {rolloutU32_999 gymCornerPMPM ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State} :=
-  rewrite (rolloutU32_999-unfold gymCornerPMPM) motive (λ zs → {zs ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-pmpm-chk333 motive (λ zs → {rolloutU32_333 (rolloutU32_333 zs) ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-pmpm-chk666 motive (λ zs → {rolloutU32_333 zs ≡ u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0) : U32State}) in
-  u32-pmpm-chk999
+  rolloutU32_999-step gymCornerPMPM
+    (u32State (toU32 1048382) (toU32 1048733) (toU32 1049261) (toU32 1046345) (toU32 200) (toU32 0)) (u32State (toU32 1049261) (toU32 1048392) (toU32 1048480) (toU32 1048923) (toU32 400) (toU32 0)) (u32State (toU32 1048891) (toU32 1048742) (toU32 1048626) (toU32 1048179) (toU32 600) (toU32 0)) (u32State (toU32 1048605) (toU32 1048587) (toU32 1047535) (toU32 1050533) (toU32 800) (toU32 0)) (u32State (toU32 1048400) (toU32 1048604) (toU32 1048742) (toU32 1049573) (toU32 999) (toU32 0))
+    u32-pmpm-b0 u32-pmpm-b1 u32-pmpm-b2 u32-pmpm-b3 u32-pmpm-b4
 
 def u32-corner-pmpm-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerPMPM) ≡ toU32 0 : U32} ×
@@ -5783,14 +5882,25 @@ def u32-corner-pmpm-survives-999 : evidence
    rewrite (rolloutU32_1000-unfold gymCornerPMPM) motive (λ zs → {u32Done zs ≡ toU32 1 : U32}) in
    rewrite u32-pmpm-state999 motive (λ zs → {u32Done (stepPolicyU32 zs) ≡ toU32 1 : U32}) in refl)
 
-def u32-mpmp-chk333 : evidence {rolloutU32_333 gymCornerMPMP ≡ u32State (toU32 1049150) (toU32 1048469) (toU32 1048207) (toU32 1049958) (toU32 333) (toU32 0) : U32State} := refl
-def u32-mpmp-chk666 : evidence {rolloutU32_333 (u32State (toU32 1049150) (toU32 1048469) (toU32 1048207) (toU32 1049958) (toU32 333) (toU32 0)) ≡ u32State (toU32 1048294) (toU32 1048814) (toU32 1048703) (toU32 1048177) (toU32 666) (toU32 0) : U32State} := refl
-def u32-mpmp-chk999 : evidence {rolloutU32_333 (u32State (toU32 1048294) (toU32 1048814) (toU32 1048703) (toU32 1048177) (toU32 666) (toU32 0)) ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} := refl
+def u32-mpmp-b0 : evidence {rolloutU32_200 gymCornerMPMP ≡ u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0) : U32State} :=
+  rolloutU32_200-step gymCornerMPMP (u32State (toU32 1048559) (toU32 1048610) (toU32 1047788) (toU32 1051803) (toU32 50) (toU32 0)) (u32State (toU32 1048955) (toU32 1048425) (toU32 1048993) (toU32 1048570) (toU32 100) (toU32 0)) (u32State (toU32 1048813) (toU32 1048481) (toU32 1047971) (toU32 1049951) (toU32 150) (toU32 0)) (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b1 : evidence {rolloutU32_200 (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) ≡ u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049025) (toU32 1048511) (toU32 1048494) (toU32 1049308) (toU32 250) (toU32 0)) (u32State (toU32 1048931) (toU32 1048496) (toU32 1046898) (toU32 1051879) (toU32 300) (toU32 0)) (u32State (toU32 1049027) (toU32 1048685) (toU32 1049206) (toU32 1046800) (toU32 350) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b2 : evidence {rolloutU32_200 (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) ≡ u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1049203) (toU32 1048651) (toU32 1049245) (toU32 1046644) (toU32 450) (toU32 0)) (u32State (toU32 1049044) (toU32 1048537) (toU32 1047033) (toU32 1050942) (toU32 500) (toU32 0)) (u32State (toU32 1048623) (toU32 1048657) (toU32 1049243) (toU32 1047150) (toU32 550) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b3 : evidence {rolloutU32_200 (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) ≡ u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0) : U32State} :=
+  rolloutU32_200-step (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048652) (toU32 1048422) (toU32 1047527) (toU32 1050724) (toU32 650) (toU32 0)) (u32State (toU32 1048416) (toU32 1048710) (toU32 1049243) (toU32 1047213) (toU32 700) (toU32 0)) (u32State (toU32 1048844) (toU32 1048355) (toU32 1048106) (toU32 1049381) (toU32 750) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) refl refl refl refl
+
+def u32-mpmp-b4 : evidence {rolloutU32_199 (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
+  rolloutU32_199-step (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048566) (toU32 1048586) (toU32 1047442) (toU32 1051857) (toU32 850) (toU32 0)) (u32State (toU32 1048640) (toU32 1048509) (toU32 1048572) (toU32 1049502) (toU32 900) (toU32 0)) (u32State (toU32 1048599) (toU32 1048500) (toU32 1050918) (toU32 1044102) (toU32 950) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0)) refl refl refl refl
+
 def u32-mpmp-state999 : evidence {rolloutU32_999 gymCornerMPMP ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State} :=
-  rewrite (rolloutU32_999-unfold gymCornerMPMP) motive (λ zs → {zs ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-mpmp-chk333 motive (λ zs → {rolloutU32_333 (rolloutU32_333 zs) ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State}) in
-  rewrite u32-mpmp-chk666 motive (λ zs → {rolloutU32_333 zs ≡ u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0) : U32State}) in
-  u32-mpmp-chk999
+  rolloutU32_999-step gymCornerMPMP
+    (u32State (toU32 1048838) (toU32 1048447) (toU32 1047990) (toU32 1049790) (toU32 200) (toU32 0)) (u32State (toU32 1049156) (toU32 1048600) (toU32 1048643) (toU32 1048021) (toU32 400) (toU32 0)) (u32State (toU32 1048465) (toU32 1048549) (toU32 1048697) (toU32 1048162) (toU32 600) (toU32 0)) (u32State (toU32 1048817) (toU32 1048566) (toU32 1048721) (toU32 1047773) (toU32 800) (toU32 0)) (u32State (toU32 1048920) (toU32 1048327) (toU32 1048403) (toU32 1048745) (toU32 999) (toU32 0))
+    u32-mpmp-b0 u32-mpmp-b1 u32-mpmp-b2 u32-mpmp-b3 u32-mpmp-b4
 
 def u32-corner-mpmp-survives-999 : evidence
   {u32Done (rolloutU32_999 gymCornerMPMP) ≡ toU32 0 : U32} ×
@@ -7374,6 +7484,277 @@ def abs-section-th : evidence Π (xb : XBin) → Π (tb : ThetaBin) → Π (ab :
                   | act6 => projectTh-out-eval (sInt spos 410) tt
                   | act7 => projectTh-out-eval (sInt spos 410) tt))
 
+-- Compact helpers for abs-section-pol so each of the 72 embedded cases passes
+-- x, th, xd, thd once instead of repeating embedX/embedTh/embedXd/embedThd.
+def abs-pol-fff : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+    Π (_ : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+    Π (_ : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    {policyExact x th xd thd ≡ act0 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+  λ (h1a : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+  λ (h2 : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    let (mx1, mx2) = le-copy (sMag x) 65536 mx in
+    let (mt1, mt2) = le-copy (sMag th) 32768 mt in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtd3) = le-copy (sMag thd) 65536 mtdr in
+    policy-eval-helper x th xd thd wfalse wfalse wfalse
+      (bit0-eval-false th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-false-case x th xd thd (bit1a-eval-false x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a))
+      (bit2-eval-false x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h2)
+
+def abs-pol-tff : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+    Π (_ : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+    Π (_ : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    {policyExact x th xd thd ≡ act1 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+  λ (h1a : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+  λ (h2 : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    let (mx1, mx2) = le-copy (sMag x) 65536 mx in
+    let (mt1, mt2) = le-copy (sMag th) 32768 mt in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtd3) = le-copy (sMag thd) 65536 mtdr in
+    policy-eval-helper x th xd thd wtrue wfalse wfalse
+      (bit0-eval-true th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-false-case x th xd thd (bit1a-eval-false x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a))
+      (bit2-eval-false x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h2)
+
+def abs-pol-ftf : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+    Π (_ : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+    Π (_ : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    {policyExact x th xd thd ≡ act2 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+  λ (h1a : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+  λ (h1b : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+  λ (h2 : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    let (mx1, mxr) = le-copy (sMag x) 65536 mx in
+    let (mx2, mx3) = le-copy (sMag x) 65536 mxr in
+    let (mt1, mtr) = le-copy (sMag th) 32768 mt in
+    let (mt2, mt3) = le-copy (sMag th) 32768 mtr in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtdr2) = le-copy (sMag thd) 65536 mtdr in
+    let (mtd3, mtd4) = le-copy (sMag thd) 65536 mtdr2 in
+    policy-eval-helper x th xd thd wfalse wtrue wfalse
+      (bit0-eval-false th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-true-case x th xd thd wtrue
+        (bit1a-eval-true x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a)
+        (bit1b-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h1b))
+      (bit2-eval-false x th thd vx vth vthd mx3 mt3 mtd4 ex et etd h2)
+
+def abs-pol-ttf : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+    Π (_ : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    {policyExact x th xd thd ≡ act3 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+  λ (h1a : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+  λ (h1b : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+  λ (h2 : Le (plus (times 8 vth) vthd) (plus vx (times 8 BIAS_N))) →
+    let (mx1, mxr) = le-copy (sMag x) 65536 mx in
+    let (mx2, mx3) = le-copy (sMag x) 65536 mxr in
+    let (mt1, mtr) = le-copy (sMag th) 32768 mt in
+    let (mt2, mt3) = le-copy (sMag th) 32768 mtr in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtdr2) = le-copy (sMag thd) 65536 mtdr in
+    let (mtd3, mtd4) = le-copy (sMag thd) 65536 mtdr2 in
+    policy-eval-helper x th xd thd wtrue wtrue wfalse
+      (bit0-eval-true th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-true-case x th xd thd wtrue
+        (bit1a-eval-true x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a)
+        (bit1b-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h1b))
+      (bit2-eval-false x th thd vx vth vthd mx3 mt3 mtd4 ex et etd h2)
+
+def abs-pol-fft : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+    Π (_ : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+    Π (_ : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    {policyExact x th xd thd ≡ act4 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+  λ (h1a : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+  λ (h2 : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    let (mx1, mx2) = le-copy (sMag x) 65536 mx in
+    let (mt1, mt2) = le-copy (sMag th) 32768 mt in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtd3) = le-copy (sMag thd) 65536 mtdr in
+    policy-eval-helper x th xd thd wfalse wfalse wtrue
+      (bit0-eval-false th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-false-case x th xd thd (bit1a-eval-false x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a))
+      (bit2-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h2)
+
+def abs-pol-fft-1b : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+    Π (_ : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+    Π (_ : Le (plus (times 7 vx) (times 2 vthd)) (plus vth (times 8 BIAS_N))) →
+    Π (_ : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    {policyExact x th xd thd ≡ act4 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+  λ (h1a : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+  λ (h1b : Le (plus (times 7 vx) (times 2 vthd)) (plus vth (times 8 BIAS_N))) →
+  λ (h2 : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    let (mx1, mxr) = le-copy (sMag x) 65536 mx in
+    let (mx2, mx3) = le-copy (sMag x) 65536 mxr in
+    let (mt1, mtr) = le-copy (sMag th) 32768 mt in
+    let (mt2, mt3) = le-copy (sMag th) 32768 mtr in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtdr2) = le-copy (sMag thd) 65536 mtdr in
+    let (mtd3, mtd4) = le-copy (sMag thd) 65536 mtdr2 in
+    policy-eval-helper x th xd thd wfalse wfalse wtrue
+      (bit0-eval-false th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-true-case x th xd thd wfalse
+        (bit1a-eval-true x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a)
+        (bit1b-eval-false x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h1b))
+      (bit2-eval-true x th thd vx vth vthd mx3 mt3 mtd4 ex et etd h2)
+
+def abs-pol-tft : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+    Π (_ : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+    Π (_ : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    {policyExact x th xd thd ≡ act5 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+  λ (h1a : Le (plus (times 6 vx) (times 2 vthd)) (plus vxd (times 7 BIAS_N))) →
+  λ (h2 : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    let (mx1, mx2) = le-copy (sMag x) 65536 mx in
+    let (mt1, mt2) = le-copy (sMag th) 32768 mt in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtd3) = le-copy (sMag thd) 65536 mtdr in
+    policy-eval-helper x th xd thd wtrue wfalse wtrue
+      (bit0-eval-true th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-false-case x th xd thd (bit1a-eval-false x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a))
+      (bit2-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h2)
+
+def abs-pol-ftt : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+    Π (_ : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    {policyExact x th xd thd ≡ act6 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (plus (times 5 vxd) (times 2 vthd)) (plus vth (times 6 BIAS_N))) →
+  λ (h1a : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+  λ (h1b : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+  λ (h2 : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    let (mx1, mxr) = le-copy (sMag x) 65536 mx in
+    let (mx2, mx3) = le-copy (sMag x) 65536 mxr in
+    let (mt1, mtr) = le-copy (sMag th) 32768 mt in
+    let (mt2, mt3) = le-copy (sMag th) 32768 mtr in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtdr2) = le-copy (sMag thd) 65536 mtdr in
+    let (mtd3, mtd4) = le-copy (sMag thd) 65536 mtdr2 in
+    policy-eval-helper x th xd thd wfalse wtrue wtrue
+      (bit0-eval-false th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-true-case x th xd thd wtrue
+        (bit1a-eval-true x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a)
+        (bit1b-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h1b))
+      (bit2-eval-true x th thd vx vth vthd mx3 mt3 mtd4 ex et etd h2)
+
+def abs-pol-ttt : evidence
+    Π (+x : SInt) → Π (+th : SInt) → Π (+xd : SInt) → Π (+thd : SInt) →
+    Π (+vx : Nat) → Π (+vth : Nat) → Π (+vxd : Nat) → Π (+vthd : Nat) →
+    Π (_ : Le (sMag x) 65536) → Π (_ : Le (sMag th) 32768) → Π (_ : Le (sMag xd) 262144) → Π (_ : Le (sMag thd) 65536) →
+    Π (_ : {sVal x ≡ vx : Nat}) → Π (_ : {sVal th ≡ vth : Nat}) → Π (_ : {sVal xd ≡ vxd : Nat}) → Π (_ : {sVal thd ≡ vthd : Nat}) →
+    Π (_ : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+    Π (_ : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    {policyExact x th xd thd ≡ act7 : Action} :=
+  λ (+x : SInt) → λ (+th : SInt) → λ (+xd : SInt) → λ (+thd : SInt) →
+  λ (+vx : Nat) → λ (+vth : Nat) → λ (+vxd : Nat) → λ (+vthd : Nat) →
+  λ (mx : Le (sMag x) 65536) → λ (mt : Le (sMag th) 32768) → λ (mxd : Le (sMag xd) 262144) → λ (mtd : Le (sMag thd) 65536) →
+  λ (ex : {sVal x ≡ vx : Nat}) → λ (et : {sVal th ≡ vth : Nat}) → λ (exd : {sVal xd ≡ vxd : Nat}) → λ (etd : {sVal thd ≡ vthd : Nat}) →
+  λ (h0 : Le (suc (plus vth (times 6 BIAS_N))) (plus (times 5 vxd) (times 2 vthd))) →
+  λ (h1a : Le (suc (plus vxd (times 7 BIAS_N))) (plus (times 6 vx) (times 2 vthd))) →
+  λ (h1b : Le (suc (plus vth (times 8 BIAS_N))) (plus (times 7 vx) (times 2 vthd))) →
+  λ (h2 : Le (suc (plus vx (times 8 BIAS_N))) (plus (times 8 vth) vthd)) →
+    let (mx1, mxr) = le-copy (sMag x) 65536 mx in
+    let (mx2, mx3) = le-copy (sMag x) 65536 mxr in
+    let (mt1, mtr) = le-copy (sMag th) 32768 mt in
+    let (mt2, mt3) = le-copy (sMag th) 32768 mtr in
+    let (mxd1, mxd2) = le-copy (sMag xd) 262144 mxd in
+    let (mtd1, mtdr) = le-copy (sMag thd) 65536 mtd in
+    let (mtd2, mtdr2) = le-copy (sMag thd) 65536 mtdr in
+    let (mtd3, mtd4) = le-copy (sMag thd) 65536 mtdr2 in
+    policy-eval-helper x th xd thd wtrue wtrue wtrue
+      (bit0-eval-true th xd thd vth vxd vthd mt1 mxd1 mtd1 et exd etd h0)
+      (bit1-eval-true-case x th xd thd wtrue
+        (bit1a-eval-true x xd thd vx vxd vthd mx1 mxd2 mtd2 ex exd etd h1a)
+        (bit1b-eval-true x th thd vx vth vthd mx2 mt2 mtd3 ex et etd h1b))
+      (bit2-eval-true x th thd vx vth vthd mx3 mt3 mtd4 ex et etd h2)
+
 def abs-section-pol : evidence Π (xb : XBin) → Π (tb : ThetaBin) → Π (ab : Action) →
                                {policyExact (embedX xb tb ab) (embedTh xb tb ab)
                                             (embedXd xb tb ab) (embedThd xb tb ab) ≡ ab : Action} :=
@@ -7386,108 +7767,109 @@ def abs-section-pol : evidence Π (xb : XBin) → Π (tb : ThetaBin) → Π (ab 
             | thOrbit =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xCore thOrbit a0) (embedTh xCore thOrbit a0) (embedXd xCore thOrbit a0) (embedThd xCore thOrbit a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xCore thOrbit act0) (embedTh xCore thOrbit act0) (embedXd xCore thOrbit act0) (embedThd xCore thOrbit act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xCore thOrbit act0) (embedXd xCore thOrbit act0) (embedThd xCore thOrbit act0) 1048576 1048576 1048566 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOrbit act0) (embedTh xCore thOrbit act0) (embedXd xCore thOrbit act0) (embedThd xCore thOrbit act0) (bit1a-eval-false (embedX xCore thOrbit act0) (embedXd xCore thOrbit act0) (embedThd xCore thOrbit act0) 1048566 1048576 1048566 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOrbit act0) (embedTh xCore thOrbit act0) (embedThd xCore thOrbit act0) 1048566 1048576 1048566 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xCore thOrbit act1) (embedTh xCore thOrbit act1) (embedXd xCore thOrbit act1) (embedThd xCore thOrbit act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xCore thOrbit act1) (embedXd xCore thOrbit act1) (embedThd xCore thOrbit act1) 1048576 1048586 1048566 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOrbit act1) (embedTh xCore thOrbit act1) (embedXd xCore thOrbit act1) (embedThd xCore thOrbit act1) (bit1a-eval-false (embedX xCore thOrbit act1) (embedXd xCore thOrbit act1) (embedThd xCore thOrbit act1) 1048566 1048586 1048566 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOrbit act1) (embedTh xCore thOrbit act1) (embedThd xCore thOrbit act1) 1048566 1048576 1048566 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xCore thOrbit act2) (embedTh xCore thOrbit act2) (embedXd xCore thOrbit act2) (embedThd xCore thOrbit act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xCore thOrbit act2) (embedXd xCore thOrbit act2) (embedThd xCore thOrbit act2) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOrbit act2) (embedTh xCore thOrbit act2) (embedXd xCore thOrbit act2) (embedThd xCore thOrbit act2) wtrue (bit1a-eval-true (embedX xCore thOrbit act2) (embedXd xCore thOrbit act2) (embedThd xCore thOrbit act2) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOrbit act2) (embedTh xCore thOrbit act2) (embedThd xCore thOrbit act2) 1048586 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOrbit act2) (embedTh xCore thOrbit act2) (embedThd xCore thOrbit act2) 1048586 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xCore thOrbit act3) (embedTh xCore thOrbit act3) (embedXd xCore thOrbit act3) (embedThd xCore thOrbit act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xCore thOrbit act3) (embedXd xCore thOrbit act3) (embedThd xCore thOrbit act3) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOrbit act3) (embedTh xCore thOrbit act3) (embedXd xCore thOrbit act3) (embedThd xCore thOrbit act3) wtrue (bit1a-eval-true (embedX xCore thOrbit act3) (embedXd xCore thOrbit act3) (embedThd xCore thOrbit act3) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOrbit act3) (embedTh xCore thOrbit act3) (embedThd xCore thOrbit act3) 1048586 1048575 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOrbit act3) (embedTh xCore thOrbit act3) (embedThd xCore thOrbit act3) 1048586 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xCore thOrbit act4) (embedTh xCore thOrbit act4) (embedXd xCore thOrbit act4) (embedThd xCore thOrbit act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xCore thOrbit act4) (embedXd xCore thOrbit act4) (embedThd xCore thOrbit act4) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOrbit act4) (embedTh xCore thOrbit act4) (embedXd xCore thOrbit act4) (embedThd xCore thOrbit act4) (bit1a-eval-false (embedX xCore thOrbit act4) (embedXd xCore thOrbit act4) (embedThd xCore thOrbit act4) 1048566 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOrbit act4) (embedTh xCore thOrbit act4) (embedThd xCore thOrbit act4) 1048566 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xCore thOrbit act5) (embedTh xCore thOrbit act5) (embedXd xCore thOrbit act5) (embedThd xCore thOrbit act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xCore thOrbit act5) (embedXd xCore thOrbit act5) (embedThd xCore thOrbit act5) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOrbit act5) (embedTh xCore thOrbit act5) (embedXd xCore thOrbit act5) (embedThd xCore thOrbit act5) (bit1a-eval-false (embedX xCore thOrbit act5) (embedXd xCore thOrbit act5) (embedThd xCore thOrbit act5) 1048566 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOrbit act5) (embedTh xCore thOrbit act5) (embedThd xCore thOrbit act5) 1048566 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xCore thOrbit act6) (embedTh xCore thOrbit act6) (embedXd xCore thOrbit act6) (embedThd xCore thOrbit act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xCore thOrbit act6) (embedXd xCore thOrbit act6) (embedThd xCore thOrbit act6) 1048577 1048566 1048586 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOrbit act6) (embedTh xCore thOrbit act6) (embedXd xCore thOrbit act6) (embedThd xCore thOrbit act6) wtrue (bit1a-eval-true (embedX xCore thOrbit act6) (embedXd xCore thOrbit act6) (embedThd xCore thOrbit act6) 1048586 1048566 1048586 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOrbit act6) (embedTh xCore thOrbit act6) (embedThd xCore thOrbit act6) 1048586 1048577 1048586 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOrbit act6) (embedTh xCore thOrbit act6) (embedThd xCore thOrbit act6) 1048586 1048577 1048586 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xCore thOrbit act7) (embedTh xCore thOrbit act7) (embedXd xCore thOrbit act7) (embedThd xCore thOrbit act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xCore thOrbit act7) (embedXd xCore thOrbit act7) (embedThd xCore thOrbit act7) 1048577 1048576 1048586 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOrbit act7) (embedTh xCore thOrbit act7) (embedXd xCore thOrbit act7) (embedThd xCore thOrbit act7) wtrue (bit1a-eval-true (embedX xCore thOrbit act7) (embedXd xCore thOrbit act7) (embedThd xCore thOrbit act7) 1048586 1048576 1048586 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOrbit act7) (embedTh xCore thOrbit act7) (embedThd xCore thOrbit act7) 1048586 1048577 1048586 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOrbit act7) (embedTh xCore thOrbit act7) (embedThd xCore thOrbit act7) 1048586 1048577 1048586 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xCore thOrbit act0) (embedTh xCore thOrbit act0) (embedXd xCore thOrbit act0) (embedThd xCore thOrbit act0) 1048566 1048576 1048576 1048566 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xCore thOrbit act1) (embedTh xCore thOrbit act1) (embedXd xCore thOrbit act1) (embedThd xCore thOrbit act1) 1048566 1048576 1048586 1048566 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xCore thOrbit act2) (embedTh xCore thOrbit act2) (embedXd xCore thOrbit act2) (embedThd xCore thOrbit act2) 1048586 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xCore thOrbit act3) (embedTh xCore thOrbit act3) (embedXd xCore thOrbit act3) (embedThd xCore thOrbit act3) 1048586 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xCore thOrbit act4) (embedTh xCore thOrbit act4) (embedXd xCore thOrbit act4) (embedThd xCore thOrbit act4) 1048566 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xCore thOrbit act5) (embedTh xCore thOrbit act5) (embedXd xCore thOrbit act5) (embedThd xCore thOrbit act5) 1048566 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xCore thOrbit act6) (embedTh xCore thOrbit act6) (embedXd xCore thOrbit act6) (embedThd xCore thOrbit act6) 1048586 1048577 1048566 1048586 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xCore thOrbit act7) (embedTh xCore thOrbit act7) (embedXd xCore thOrbit act7) (embedThd xCore thOrbit act7) 1048586 1048577 1048576 1048586 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thMargin =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xCore thMargin a0) (embedTh xCore thMargin a0) (embedXd xCore thMargin a0) (embedThd xCore thMargin a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xCore thMargin act0) (embedTh xCore thMargin act0) (embedXd xCore thMargin act0) (embedThd xCore thMargin act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xCore thMargin act0) (embedXd xCore thMargin act0) (embedThd xCore thMargin act0) 1048574 1048566 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thMargin act0) (embedTh xCore thMargin act0) (embedXd xCore thMargin act0) (embedThd xCore thMargin act0) (bit1a-eval-false (embedX xCore thMargin act0) (embedXd xCore thMargin act0) (embedThd xCore thMargin act0) 1048566 1048566 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thMargin act0) (embedTh xCore thMargin act0) (embedThd xCore thMargin act0) 1048566 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xCore thMargin act1) (embedTh xCore thMargin act1) (embedXd xCore thMargin act1) (embedThd xCore thMargin act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xCore thMargin act1) (embedXd xCore thMargin act1) (embedThd xCore thMargin act1) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thMargin act1) (embedTh xCore thMargin act1) (embedXd xCore thMargin act1) (embedThd xCore thMargin act1) (bit1a-eval-false (embedX xCore thMargin act1) (embedXd xCore thMargin act1) (embedThd xCore thMargin act1) 1048566 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thMargin act1) (embedTh xCore thMargin act1) (embedThd xCore thMargin act1) 1048566 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xCore thMargin act2) (embedTh xCore thMargin act2) (embedXd xCore thMargin act2) (embedThd xCore thMargin act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xCore thMargin act2) (embedXd xCore thMargin act2) (embedThd xCore thMargin act2) 1048578 1048576 1048566 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thMargin act2) (embedTh xCore thMargin act2) (embedXd xCore thMargin act2) (embedThd xCore thMargin act2) wtrue (bit1a-eval-true (embedX xCore thMargin act2) (embedXd xCore thMargin act2) (embedThd xCore thMargin act2) 1048586 1048576 1048566 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thMargin act2) (embedTh xCore thMargin act2) (embedThd xCore thMargin act2) 1048586 1048578 1048566 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thMargin act2) (embedTh xCore thMargin act2) (embedThd xCore thMargin act2) 1048586 1048578 1048566 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xCore thMargin act3) (embedTh xCore thMargin act3) (embedXd xCore thMargin act3) (embedThd xCore thMargin act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xCore thMargin act3) (embedXd xCore thMargin act3) (embedThd xCore thMargin act3) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thMargin act3) (embedTh xCore thMargin act3) (embedXd xCore thMargin act3) (embedThd xCore thMargin act3) wtrue (bit1a-eval-true (embedX xCore thMargin act3) (embedXd xCore thMargin act3) (embedThd xCore thMargin act3) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thMargin act3) (embedTh xCore thMargin act3) (embedThd xCore thMargin act3) 1048586 1048574 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thMargin act3) (embedTh xCore thMargin act3) (embedThd xCore thMargin act3) 1048586 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xCore thMargin act4) (embedTh xCore thMargin act4) (embedXd xCore thMargin act4) (embedThd xCore thMargin act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xCore thMargin act4) (embedXd xCore thMargin act4) (embedThd xCore thMargin act4) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thMargin act4) (embedTh xCore thMargin act4) (embedXd xCore thMargin act4) (embedThd xCore thMargin act4) (bit1a-eval-false (embedX xCore thMargin act4) (embedXd xCore thMargin act4) (embedThd xCore thMargin act4) 1048566 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thMargin act4) (embedTh xCore thMargin act4) (embedThd xCore thMargin act4) 1048566 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xCore thMargin act5) (embedTh xCore thMargin act5) (embedXd xCore thMargin act5) (embedThd xCore thMargin act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xCore thMargin act5) (embedXd xCore thMargin act5) (embedThd xCore thMargin act5) 1048578 1048586 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thMargin act5) (embedTh xCore thMargin act5) (embedXd xCore thMargin act5) (embedThd xCore thMargin act5) (bit1a-eval-false (embedX xCore thMargin act5) (embedXd xCore thMargin act5) (embedThd xCore thMargin act5) 1048566 1048586 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thMargin act5) (embedTh xCore thMargin act5) (embedThd xCore thMargin act5) 1048566 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xCore thMargin act6) (embedTh xCore thMargin act6) (embedXd xCore thMargin act6) (embedThd xCore thMargin act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xCore thMargin act6) (embedXd xCore thMargin act6) (embedThd xCore thMargin act6) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thMargin act6) (embedTh xCore thMargin act6) (embedXd xCore thMargin act6) (embedThd xCore thMargin act6) wtrue (bit1a-eval-true (embedX xCore thMargin act6) (embedXd xCore thMargin act6) (embedThd xCore thMargin act6) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thMargin act6) (embedTh xCore thMargin act6) (embedThd xCore thMargin act6) 1048586 1048578 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thMargin act6) (embedTh xCore thMargin act6) (embedThd xCore thMargin act6) 1048586 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xCore thMargin act7) (embedTh xCore thMargin act7) (embedXd xCore thMargin act7) (embedThd xCore thMargin act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xCore thMargin act7) (embedXd xCore thMargin act7) (embedThd xCore thMargin act7) 1048578 1048586 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thMargin act7) (embedTh xCore thMargin act7) (embedXd xCore thMargin act7) (embedThd xCore thMargin act7) wtrue (bit1a-eval-true (embedX xCore thMargin act7) (embedXd xCore thMargin act7) (embedThd xCore thMargin act7) 1048586 1048586 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thMargin act7) (embedTh xCore thMargin act7) (embedThd xCore thMargin act7) 1048586 1048578 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thMargin act7) (embedTh xCore thMargin act7) (embedThd xCore thMargin act7) 1048586 1048578 1048576 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xCore thMargin act0) (embedTh xCore thMargin act0) (embedXd xCore thMargin act0) (embedThd xCore thMargin act0) 1048566 1048574 1048566 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xCore thMargin act1) (embedTh xCore thMargin act1) (embedXd xCore thMargin act1) (embedThd xCore thMargin act1) 1048566 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xCore thMargin act2) (embedTh xCore thMargin act2) (embedXd xCore thMargin act2) (embedThd xCore thMargin act2) 1048586 1048578 1048576 1048566 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xCore thMargin act3) (embedTh xCore thMargin act3) (embedXd xCore thMargin act3) (embedThd xCore thMargin act3) 1048586 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xCore thMargin act4) (embedTh xCore thMargin act4) (embedXd xCore thMargin act4) (embedThd xCore thMargin act4) 1048566 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xCore thMargin act5) (embedTh xCore thMargin act5) (embedXd xCore thMargin act5) (embedThd xCore thMargin act5) 1048566 1048578 1048586 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xCore thMargin act6) (embedTh xCore thMargin act6) (embedXd xCore thMargin act6) (embedThd xCore thMargin act6) 1048586 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xCore thMargin act7) (embedTh xCore thMargin act7) (embedXd xCore thMargin act7) (embedThd xCore thMargin act7) 1048586 1048578 1048586 1048576 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thOut =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xCore thOut a0) (embedTh xCore thOut a0) (embedXd xCore thOut a0) (embedThd xCore thOut a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xCore thOut act0) (embedTh xCore thOut act0) (embedXd xCore thOut act0) (embedThd xCore thOut act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xCore thOut act0) (embedXd xCore thOut act0) (embedThd xCore thOut act0) 1048166 1048566 1048376 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOut act0) (embedTh xCore thOut act0) (embedXd xCore thOut act0) (embedThd xCore thOut act0) (bit1a-eval-false (embedX xCore thOut act0) (embedXd xCore thOut act0) (embedThd xCore thOut act0) 1048586 1048566 1048376 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOut act0) (embedTh xCore thOut act0) (embedThd xCore thOut act0) 1048586 1048166 1048376 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xCore thOut act1) (embedTh xCore thOut act1) (embedXd xCore thOut act1) (embedThd xCore thOut act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xCore thOut act1) (embedXd xCore thOut act1) (embedThd xCore thOut act1) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOut act1) (embedTh xCore thOut act1) (embedXd xCore thOut act1) (embedThd xCore thOut act1) (bit1a-eval-false (embedX xCore thOut act1) (embedXd xCore thOut act1) (embedThd xCore thOut act1) 1048566 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOut act1) (embedTh xCore thOut act1) (embedThd xCore thOut act1) 1048566 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xCore thOut act2) (embedTh xCore thOut act2) (embedXd xCore thOut act2) (embedThd xCore thOut act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xCore thOut act2) (embedXd xCore thOut act2) (embedThd xCore thOut act2) 1048166 1048376 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOut act2) (embedTh xCore thOut act2) (embedXd xCore thOut act2) (embedThd xCore thOut act2) wtrue (bit1a-eval-true (embedX xCore thOut act2) (embedXd xCore thOut act2) (embedThd xCore thOut act2) 1048586 1048376 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOut act2) (embedTh xCore thOut act2) (embedThd xCore thOut act2) 1048586 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOut act2) (embedTh xCore thOut act2) (embedThd xCore thOut act2) 1048586 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xCore thOut act3) (embedTh xCore thOut act3) (embedXd xCore thOut act3) (embedThd xCore thOut act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xCore thOut act3) (embedXd xCore thOut act3) (embedThd xCore thOut act3) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOut act3) (embedTh xCore thOut act3) (embedXd xCore thOut act3) (embedThd xCore thOut act3) wtrue (bit1a-eval-true (embedX xCore thOut act3) (embedXd xCore thOut act3) (embedThd xCore thOut act3) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOut act3) (embedTh xCore thOut act3) (embedThd xCore thOut act3) 1048586 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xCore thOut act3) (embedTh xCore thOut act3) (embedThd xCore thOut act3) 1048586 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xCore thOut act4) (embedTh xCore thOut act4) (embedXd xCore thOut act4) (embedThd xCore thOut act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xCore thOut act4) (embedXd xCore thOut act4) (embedThd xCore thOut act4) 1048986 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOut act4) (embedTh xCore thOut act4) (embedXd xCore thOut act4) (embedThd xCore thOut act4) wfalse (bit1a-eval-true (embedX xCore thOut act4) (embedXd xCore thOut act4) (embedThd xCore thOut act4) 1048586 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-false (embedX xCore thOut act4) (embedTh xCore thOut act4) (embedThd xCore thOut act4) 1048586 1048986 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOut act4) (embedTh xCore thOut act4) (embedThd xCore thOut act4) 1048586 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xCore thOut act5) (embedTh xCore thOut act5) (embedXd xCore thOut act5) (embedThd xCore thOut act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xCore thOut act5) (embedXd xCore thOut act5) (embedThd xCore thOut act5) 1048986 1048776 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xCore thOut act5) (embedTh xCore thOut act5) (embedXd xCore thOut act5) (embedThd xCore thOut act5) (bit1a-eval-false (embedX xCore thOut act5) (embedXd xCore thOut act5) (embedThd xCore thOut act5) 1048586 1048776 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOut act5) (embedTh xCore thOut act5) (embedThd xCore thOut act5) 1048586 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xCore thOut act6) (embedTh xCore thOut act6) (embedXd xCore thOut act6) (embedThd xCore thOut act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xCore thOut act6) (embedXd xCore thOut act6) (embedThd xCore thOut act6) 1048986 1048576 1048776 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOut act6) (embedTh xCore thOut act6) (embedXd xCore thOut act6) (embedThd xCore thOut act6) wtrue (bit1a-eval-true (embedX xCore thOut act6) (embedXd xCore thOut act6) (embedThd xCore thOut act6) 1048586 1048576 1048776 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOut act6) (embedTh xCore thOut act6) (embedThd xCore thOut act6) 1048586 1048986 1048776 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOut act6) (embedTh xCore thOut act6) (embedThd xCore thOut act6) 1048586 1048986 1048776 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xCore thOut act7) (embedTh xCore thOut act7) (embedXd xCore thOut act7) (embedThd xCore thOut act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xCore thOut act7) (embedXd xCore thOut act7) (embedThd xCore thOut act7) 1048986 1048586 1048776 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xCore thOut act7) (embedTh xCore thOut act7) (embedXd xCore thOut act7) (embedThd xCore thOut act7) wtrue (bit1a-eval-true (embedX xCore thOut act7) (embedXd xCore thOut act7) (embedThd xCore thOut act7) 1048586 1048586 1048776 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xCore thOut act7) (embedTh xCore thOut act7) (embedThd xCore thOut act7) 1048586 1048986 1048776 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xCore thOut act7) (embedTh xCore thOut act7) (embedThd xCore thOut act7) 1048586 1048986 1048776 tt tt tt refl refl refl tt))))
+                  | act0 => abs-pol-fff (embedX xCore thOut act0) (embedTh xCore thOut act0) (embedXd xCore thOut act0) (embedThd xCore thOut act0) 1048586 1048166 1048566 1048376 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xCore thOut act1) (embedTh xCore thOut act1) (embedXd xCore thOut act1) (embedThd xCore thOut act1) 1048566 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xCore thOut act2) (embedTh xCore thOut act2) (embedXd xCore thOut act2) (embedThd xCore thOut act2) 1048586 1048166 1048376 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xCore thOut act3) (embedTh xCore thOut act3) (embedXd xCore thOut act3) (embedThd xCore thOut act3) 1048586 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft-1b (embedX xCore thOut act4) (embedTh xCore thOut act4) (embedXd xCore thOut act4) (embedThd xCore thOut act4) 1048586 1048986 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act5 => abs-pol-tft (embedX xCore thOut act5) (embedTh xCore thOut act5) (embedXd xCore thOut act5) (embedThd xCore thOut act5) 1048586 1048986 1048776 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xCore thOut act6) (embedTh xCore thOut act6) (embedXd xCore thOut act6) (embedThd xCore thOut act6) 1048586 1048986 1048576 1048776 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xCore thOut act7) (embedTh xCore thOut act7) (embedXd xCore thOut act7) (embedThd xCore thOut act7) 1048586 1048986 1048586 1048776 tt tt tt tt refl refl refl refl tt tt tt tt))
       | xEdge =>
           (match tb motive (λ (t0 : ThetaBin) →
              {policyExact (embedX xEdge t0 ab) (embedTh xEdge t0 ab) (embedXd xEdge t0 ab) (embedThd xEdge t0 ab) ≡ ab : Action})
             | thOrbit =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xEdge thOrbit a0) (embedTh xEdge thOrbit a0) (embedXd xEdge thOrbit a0) (embedThd xEdge thOrbit a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xEdge thOrbit act0) (embedTh xEdge thOrbit act0) (embedXd xEdge thOrbit act0) (embedThd xEdge thOrbit act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xEdge thOrbit act0) (embedXd xEdge thOrbit act0) (embedThd xEdge thOrbit act0) 1048576 1048576 1047576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOrbit act0) (embedTh xEdge thOrbit act0) (embedXd xEdge thOrbit act0) (embedThd xEdge thOrbit act0) (bit1a-eval-false (embedX xEdge thOrbit act0) (embedXd xEdge thOrbit act0) (embedThd xEdge thOrbit act0) 1047866 1048576 1047576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOrbit act0) (embedTh xEdge thOrbit act0) (embedThd xEdge thOrbit act0) 1047866 1048576 1047576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xEdge thOrbit act1) (embedTh xEdge thOrbit act1) (embedXd xEdge thOrbit act1) (embedThd xEdge thOrbit act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xEdge thOrbit act1) (embedXd xEdge thOrbit act1) (embedThd xEdge thOrbit act1) 1048576 1049576 1047576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOrbit act1) (embedTh xEdge thOrbit act1) (embedXd xEdge thOrbit act1) (embedThd xEdge thOrbit act1) (bit1a-eval-false (embedX xEdge thOrbit act1) (embedXd xEdge thOrbit act1) (embedThd xEdge thOrbit act1) 1047866 1049576 1047576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOrbit act1) (embedTh xEdge thOrbit act1) (embedThd xEdge thOrbit act1) 1047866 1048576 1047576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xEdge thOrbit act2) (embedTh xEdge thOrbit act2) (embedXd xEdge thOrbit act2) (embedThd xEdge thOrbit act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xEdge thOrbit act2) (embedXd xEdge thOrbit act2) (embedThd xEdge thOrbit act2) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOrbit act2) (embedTh xEdge thOrbit act2) (embedXd xEdge thOrbit act2) (embedThd xEdge thOrbit act2) wtrue (bit1a-eval-true (embedX xEdge thOrbit act2) (embedXd xEdge thOrbit act2) (embedThd xEdge thOrbit act2) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOrbit act2) (embedTh xEdge thOrbit act2) (embedThd xEdge thOrbit act2) 1049286 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOrbit act2) (embedTh xEdge thOrbit act2) (embedThd xEdge thOrbit act2) 1049286 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xEdge thOrbit act3) (embedTh xEdge thOrbit act3) (embedXd xEdge thOrbit act3) (embedThd xEdge thOrbit act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xEdge thOrbit act3) (embedXd xEdge thOrbit act3) (embedThd xEdge thOrbit act3) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOrbit act3) (embedTh xEdge thOrbit act3) (embedXd xEdge thOrbit act3) (embedThd xEdge thOrbit act3) wtrue (bit1a-eval-true (embedX xEdge thOrbit act3) (embedXd xEdge thOrbit act3) (embedThd xEdge thOrbit act3) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOrbit act3) (embedTh xEdge thOrbit act3) (embedThd xEdge thOrbit act3) 1049286 1048575 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOrbit act3) (embedTh xEdge thOrbit act3) (embedThd xEdge thOrbit act3) 1049286 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xEdge thOrbit act4) (embedTh xEdge thOrbit act4) (embedXd xEdge thOrbit act4) (embedThd xEdge thOrbit act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xEdge thOrbit act4) (embedXd xEdge thOrbit act4) (embedThd xEdge thOrbit act4) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOrbit act4) (embedTh xEdge thOrbit act4) (embedXd xEdge thOrbit act4) (embedThd xEdge thOrbit act4) (bit1a-eval-false (embedX xEdge thOrbit act4) (embedXd xEdge thOrbit act4) (embedThd xEdge thOrbit act4) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOrbit act4) (embedTh xEdge thOrbit act4) (embedThd xEdge thOrbit act4) 1047866 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xEdge thOrbit act5) (embedTh xEdge thOrbit act5) (embedXd xEdge thOrbit act5) (embedThd xEdge thOrbit act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xEdge thOrbit act5) (embedXd xEdge thOrbit act5) (embedThd xEdge thOrbit act5) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOrbit act5) (embedTh xEdge thOrbit act5) (embedXd xEdge thOrbit act5) (embedThd xEdge thOrbit act5) (bit1a-eval-false (embedX xEdge thOrbit act5) (embedXd xEdge thOrbit act5) (embedThd xEdge thOrbit act5) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOrbit act5) (embedTh xEdge thOrbit act5) (embedThd xEdge thOrbit act5) 1047866 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xEdge thOrbit act6) (embedTh xEdge thOrbit act6) (embedXd xEdge thOrbit act6) (embedThd xEdge thOrbit act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xEdge thOrbit act6) (embedXd xEdge thOrbit act6) (embedThd xEdge thOrbit act6) 1048576 1047576 1049576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOrbit act6) (embedTh xEdge thOrbit act6) (embedXd xEdge thOrbit act6) (embedThd xEdge thOrbit act6) wtrue (bit1a-eval-true (embedX xEdge thOrbit act6) (embedXd xEdge thOrbit act6) (embedThd xEdge thOrbit act6) 1049286 1047576 1049576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOrbit act6) (embedTh xEdge thOrbit act6) (embedThd xEdge thOrbit act6) 1049286 1048576 1049576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOrbit act6) (embedTh xEdge thOrbit act6) (embedThd xEdge thOrbit act6) 1049286 1048576 1049576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xEdge thOrbit act7) (embedTh xEdge thOrbit act7) (embedXd xEdge thOrbit act7) (embedThd xEdge thOrbit act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xEdge thOrbit act7) (embedXd xEdge thOrbit act7) (embedThd xEdge thOrbit act7) 1048576 1048576 1049576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOrbit act7) (embedTh xEdge thOrbit act7) (embedXd xEdge thOrbit act7) (embedThd xEdge thOrbit act7) wtrue (bit1a-eval-true (embedX xEdge thOrbit act7) (embedXd xEdge thOrbit act7) (embedThd xEdge thOrbit act7) 1049286 1048576 1049576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOrbit act7) (embedTh xEdge thOrbit act7) (embedThd xEdge thOrbit act7) 1049286 1048576 1049576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOrbit act7) (embedTh xEdge thOrbit act7) (embedThd xEdge thOrbit act7) 1049286 1048576 1049576 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xEdge thOrbit act0) (embedTh xEdge thOrbit act0) (embedXd xEdge thOrbit act0) (embedThd xEdge thOrbit act0) 1047866 1048576 1048576 1047576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xEdge thOrbit act1) (embedTh xEdge thOrbit act1) (embedXd xEdge thOrbit act1) (embedThd xEdge thOrbit act1) 1047866 1048576 1049576 1047576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xEdge thOrbit act2) (embedTh xEdge thOrbit act2) (embedXd xEdge thOrbit act2) (embedThd xEdge thOrbit act2) 1049286 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xEdge thOrbit act3) (embedTh xEdge thOrbit act3) (embedXd xEdge thOrbit act3) (embedThd xEdge thOrbit act3) 1049286 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xEdge thOrbit act4) (embedTh xEdge thOrbit act4) (embedXd xEdge thOrbit act4) (embedThd xEdge thOrbit act4) 1047866 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xEdge thOrbit act5) (embedTh xEdge thOrbit act5) (embedXd xEdge thOrbit act5) (embedThd xEdge thOrbit act5) 1047866 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xEdge thOrbit act6) (embedTh xEdge thOrbit act6) (embedXd xEdge thOrbit act6) (embedThd xEdge thOrbit act6) 1049286 1048576 1047576 1049576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xEdge thOrbit act7) (embedTh xEdge thOrbit act7) (embedXd xEdge thOrbit act7) (embedThd xEdge thOrbit act7) 1049286 1048576 1048576 1049576 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thMargin =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xEdge thMargin a0) (embedTh xEdge thMargin a0) (embedXd xEdge thMargin a0) (embedThd xEdge thMargin a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xEdge thMargin act0) (embedTh xEdge thMargin act0) (embedXd xEdge thMargin act0) (embedThd xEdge thMargin act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xEdge thMargin act0) (embedXd xEdge thMargin act0) (embedThd xEdge thMargin act0) 1048578 1048576 1047576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thMargin act0) (embedTh xEdge thMargin act0) (embedXd xEdge thMargin act0) (embedThd xEdge thMargin act0) (bit1a-eval-false (embedX xEdge thMargin act0) (embedXd xEdge thMargin act0) (embedThd xEdge thMargin act0) 1047866 1048576 1047576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thMargin act0) (embedTh xEdge thMargin act0) (embedThd xEdge thMargin act0) 1047866 1048578 1047576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xEdge thMargin act1) (embedTh xEdge thMargin act1) (embedXd xEdge thMargin act1) (embedThd xEdge thMargin act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xEdge thMargin act1) (embedXd xEdge thMargin act1) (embedThd xEdge thMargin act1) 1048578 1049576 1047576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thMargin act1) (embedTh xEdge thMargin act1) (embedXd xEdge thMargin act1) (embedThd xEdge thMargin act1) (bit1a-eval-false (embedX xEdge thMargin act1) (embedXd xEdge thMargin act1) (embedThd xEdge thMargin act1) 1047866 1049576 1047576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thMargin act1) (embedTh xEdge thMargin act1) (embedThd xEdge thMargin act1) 1047866 1048578 1047576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xEdge thMargin act2) (embedTh xEdge thMargin act2) (embedXd xEdge thMargin act2) (embedThd xEdge thMargin act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xEdge thMargin act2) (embedXd xEdge thMargin act2) (embedThd xEdge thMargin act2) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thMargin act2) (embedTh xEdge thMargin act2) (embedXd xEdge thMargin act2) (embedThd xEdge thMargin act2) wtrue (bit1a-eval-true (embedX xEdge thMargin act2) (embedXd xEdge thMargin act2) (embedThd xEdge thMargin act2) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thMargin act2) (embedTh xEdge thMargin act2) (embedThd xEdge thMargin act2) 1049286 1048578 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thMargin act2) (embedTh xEdge thMargin act2) (embedThd xEdge thMargin act2) 1049286 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xEdge thMargin act3) (embedTh xEdge thMargin act3) (embedXd xEdge thMargin act3) (embedThd xEdge thMargin act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xEdge thMargin act3) (embedXd xEdge thMargin act3) (embedThd xEdge thMargin act3) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thMargin act3) (embedTh xEdge thMargin act3) (embedXd xEdge thMargin act3) (embedThd xEdge thMargin act3) wtrue (bit1a-eval-true (embedX xEdge thMargin act3) (embedXd xEdge thMargin act3) (embedThd xEdge thMargin act3) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thMargin act3) (embedTh xEdge thMargin act3) (embedThd xEdge thMargin act3) 1049286 1048574 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thMargin act3) (embedTh xEdge thMargin act3) (embedThd xEdge thMargin act3) 1049286 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xEdge thMargin act4) (embedTh xEdge thMargin act4) (embedXd xEdge thMargin act4) (embedThd xEdge thMargin act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xEdge thMargin act4) (embedXd xEdge thMargin act4) (embedThd xEdge thMargin act4) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thMargin act4) (embedTh xEdge thMargin act4) (embedXd xEdge thMargin act4) (embedThd xEdge thMargin act4) (bit1a-eval-false (embedX xEdge thMargin act4) (embedXd xEdge thMargin act4) (embedThd xEdge thMargin act4) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thMargin act4) (embedTh xEdge thMargin act4) (embedThd xEdge thMargin act4) 1047866 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xEdge thMargin act5) (embedTh xEdge thMargin act5) (embedXd xEdge thMargin act5) (embedThd xEdge thMargin act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xEdge thMargin act5) (embedXd xEdge thMargin act5) (embedThd xEdge thMargin act5) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thMargin act5) (embedTh xEdge thMargin act5) (embedXd xEdge thMargin act5) (embedThd xEdge thMargin act5) (bit1a-eval-false (embedX xEdge thMargin act5) (embedXd xEdge thMargin act5) (embedThd xEdge thMargin act5) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thMargin act5) (embedTh xEdge thMargin act5) (embedThd xEdge thMargin act5) 1047866 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xEdge thMargin act6) (embedTh xEdge thMargin act6) (embedXd xEdge thMargin act6) (embedThd xEdge thMargin act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xEdge thMargin act6) (embedXd xEdge thMargin act6) (embedThd xEdge thMargin act6) 1048578 1047576 1049576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thMargin act6) (embedTh xEdge thMargin act6) (embedXd xEdge thMargin act6) (embedThd xEdge thMargin act6) wtrue (bit1a-eval-true (embedX xEdge thMargin act6) (embedXd xEdge thMargin act6) (embedThd xEdge thMargin act6) 1049286 1047576 1049576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thMargin act6) (embedTh xEdge thMargin act6) (embedThd xEdge thMargin act6) 1049286 1048578 1049576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thMargin act6) (embedTh xEdge thMargin act6) (embedThd xEdge thMargin act6) 1049286 1048578 1049576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xEdge thMargin act7) (embedTh xEdge thMargin act7) (embedXd xEdge thMargin act7) (embedThd xEdge thMargin act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xEdge thMargin act7) (embedXd xEdge thMargin act7) (embedThd xEdge thMargin act7) 1048578 1048576 1049576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thMargin act7) (embedTh xEdge thMargin act7) (embedXd xEdge thMargin act7) (embedThd xEdge thMargin act7) wtrue (bit1a-eval-true (embedX xEdge thMargin act7) (embedXd xEdge thMargin act7) (embedThd xEdge thMargin act7) 1049286 1048576 1049576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thMargin act7) (embedTh xEdge thMargin act7) (embedThd xEdge thMargin act7) 1049286 1048578 1049576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thMargin act7) (embedTh xEdge thMargin act7) (embedThd xEdge thMargin act7) 1049286 1048578 1049576 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xEdge thMargin act0) (embedTh xEdge thMargin act0) (embedXd xEdge thMargin act0) (embedThd xEdge thMargin act0) 1047866 1048578 1048576 1047576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xEdge thMargin act1) (embedTh xEdge thMargin act1) (embedXd xEdge thMargin act1) (embedThd xEdge thMargin act1) 1047866 1048578 1049576 1047576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xEdge thMargin act2) (embedTh xEdge thMargin act2) (embedXd xEdge thMargin act2) (embedThd xEdge thMargin act2) 1049286 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xEdge thMargin act3) (embedTh xEdge thMargin act3) (embedXd xEdge thMargin act3) (embedThd xEdge thMargin act3) 1049286 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xEdge thMargin act4) (embedTh xEdge thMargin act4) (embedXd xEdge thMargin act4) (embedThd xEdge thMargin act4) 1047866 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xEdge thMargin act5) (embedTh xEdge thMargin act5) (embedXd xEdge thMargin act5) (embedThd xEdge thMargin act5) 1047866 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xEdge thMargin act6) (embedTh xEdge thMargin act6) (embedXd xEdge thMargin act6) (embedThd xEdge thMargin act6) 1049286 1048578 1047576 1049576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xEdge thMargin act7) (embedTh xEdge thMargin act7) (embedXd xEdge thMargin act7) (embedThd xEdge thMargin act7) 1049286 1048578 1048576 1049576 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thOut =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xEdge thOut a0) (embedTh xEdge thOut a0) (embedXd xEdge thOut a0) (embedThd xEdge thOut a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xEdge thOut act0) (embedTh xEdge thOut act0) (embedXd xEdge thOut act0) (embedThd xEdge thOut act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xEdge thOut act0) (embedXd xEdge thOut act0) (embedThd xEdge thOut act0) 1048166 1048376 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOut act0) (embedTh xEdge thOut act0) (embedXd xEdge thOut act0) (embedThd xEdge thOut act0) (bit1a-eval-false (embedX xEdge thOut act0) (embedXd xEdge thOut act0) (embedThd xEdge thOut act0) 1047866 1048376 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOut act0) (embedTh xEdge thOut act0) (embedThd xEdge thOut act0) 1047866 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xEdge thOut act1) (embedTh xEdge thOut act1) (embedXd xEdge thOut act1) (embedThd xEdge thOut act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xEdge thOut act1) (embedXd xEdge thOut act1) (embedThd xEdge thOut act1) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOut act1) (embedTh xEdge thOut act1) (embedXd xEdge thOut act1) (embedThd xEdge thOut act1) (bit1a-eval-false (embedX xEdge thOut act1) (embedXd xEdge thOut act1) (embedThd xEdge thOut act1) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOut act1) (embedTh xEdge thOut act1) (embedThd xEdge thOut act1) 1047866 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xEdge thOut act2) (embedTh xEdge thOut act2) (embedXd xEdge thOut act2) (embedThd xEdge thOut act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xEdge thOut act2) (embedXd xEdge thOut act2) (embedThd xEdge thOut act2) 1048166 1048376 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOut act2) (embedTh xEdge thOut act2) (embedXd xEdge thOut act2) (embedThd xEdge thOut act2) wtrue (bit1a-eval-true (embedX xEdge thOut act2) (embedXd xEdge thOut act2) (embedThd xEdge thOut act2) 1049286 1048376 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOut act2) (embedTh xEdge thOut act2) (embedThd xEdge thOut act2) 1049286 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOut act2) (embedTh xEdge thOut act2) (embedThd xEdge thOut act2) 1049286 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xEdge thOut act3) (embedTh xEdge thOut act3) (embedXd xEdge thOut act3) (embedThd xEdge thOut act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xEdge thOut act3) (embedXd xEdge thOut act3) (embedThd xEdge thOut act3) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOut act3) (embedTh xEdge thOut act3) (embedXd xEdge thOut act3) (embedThd xEdge thOut act3) wtrue (bit1a-eval-true (embedX xEdge thOut act3) (embedXd xEdge thOut act3) (embedThd xEdge thOut act3) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOut act3) (embedTh xEdge thOut act3) (embedThd xEdge thOut act3) 1049286 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xEdge thOut act3) (embedTh xEdge thOut act3) (embedThd xEdge thOut act3) 1049286 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xEdge thOut act4) (embedTh xEdge thOut act4) (embedXd xEdge thOut act4) (embedThd xEdge thOut act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xEdge thOut act4) (embedXd xEdge thOut act4) (embedThd xEdge thOut act4) 1048986 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOut act4) (embedTh xEdge thOut act4) (embedXd xEdge thOut act4) (embedThd xEdge thOut act4) (bit1a-eval-false (embedX xEdge thOut act4) (embedXd xEdge thOut act4) (embedThd xEdge thOut act4) 1047866 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOut act4) (embedTh xEdge thOut act4) (embedThd xEdge thOut act4) 1047866 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xEdge thOut act5) (embedTh xEdge thOut act5) (embedXd xEdge thOut act5) (embedThd xEdge thOut act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xEdge thOut act5) (embedXd xEdge thOut act5) (embedThd xEdge thOut act5) 1048986 1048776 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xEdge thOut act5) (embedTh xEdge thOut act5) (embedXd xEdge thOut act5) (embedThd xEdge thOut act5) (bit1a-eval-false (embedX xEdge thOut act5) (embedXd xEdge thOut act5) (embedThd xEdge thOut act5) 1047866 1048776 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOut act5) (embedTh xEdge thOut act5) (embedThd xEdge thOut act5) 1047866 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xEdge thOut act6) (embedTh xEdge thOut act6) (embedXd xEdge thOut act6) (embedThd xEdge thOut act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xEdge thOut act6) (embedXd xEdge thOut act6) (embedThd xEdge thOut act6) 1048986 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOut act6) (embedTh xEdge thOut act6) (embedXd xEdge thOut act6) (embedThd xEdge thOut act6) wtrue (bit1a-eval-true (embedX xEdge thOut act6) (embedXd xEdge thOut act6) (embedThd xEdge thOut act6) 1049286 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOut act6) (embedTh xEdge thOut act6) (embedThd xEdge thOut act6) 1049286 1048986 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOut act6) (embedTh xEdge thOut act6) (embedThd xEdge thOut act6) 1049286 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xEdge thOut act7) (embedTh xEdge thOut act7) (embedXd xEdge thOut act7) (embedThd xEdge thOut act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xEdge thOut act7) (embedXd xEdge thOut act7) (embedThd xEdge thOut act7) 1048986 1048776 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xEdge thOut act7) (embedTh xEdge thOut act7) (embedXd xEdge thOut act7) (embedThd xEdge thOut act7) wtrue (bit1a-eval-true (embedX xEdge thOut act7) (embedXd xEdge thOut act7) (embedThd xEdge thOut act7) 1049286 1048776 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xEdge thOut act7) (embedTh xEdge thOut act7) (embedThd xEdge thOut act7) 1049286 1048986 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xEdge thOut act7) (embedTh xEdge thOut act7) (embedThd xEdge thOut act7) 1049286 1048986 1048576 tt tt tt refl refl refl tt))))
+                  | act0 => abs-pol-fff (embedX xEdge thOut act0) (embedTh xEdge thOut act0) (embedXd xEdge thOut act0) (embedThd xEdge thOut act0) 1047866 1048166 1048376 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xEdge thOut act1) (embedTh xEdge thOut act1) (embedXd xEdge thOut act1) (embedThd xEdge thOut act1) 1047866 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xEdge thOut act2) (embedTh xEdge thOut act2) (embedXd xEdge thOut act2) (embedThd xEdge thOut act2) 1049286 1048166 1048376 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xEdge thOut act3) (embedTh xEdge thOut act3) (embedXd xEdge thOut act3) (embedThd xEdge thOut act3) 1049286 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xEdge thOut act4) (embedTh xEdge thOut act4) (embedXd xEdge thOut act4) (embedThd xEdge thOut act4) 1047866 1048986 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xEdge thOut act5) (embedTh xEdge thOut act5) (embedXd xEdge thOut act5) (embedThd xEdge thOut act5) 1047866 1048986 1048776 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xEdge thOut act6) (embedTh xEdge thOut act6) (embedXd xEdge thOut act6) (embedThd xEdge thOut act6) 1049286 1048986 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xEdge thOut act7) (embedTh xEdge thOut act7) (embedXd xEdge thOut act7) (embedThd xEdge thOut act7) 1049286 1048986 1048776 1048576 tt tt tt tt refl refl refl refl tt tt tt tt))
       | xOut =>
           (match tb motive (λ (t0 : ThetaBin) →
              {policyExact (embedX xOut t0 ab) (embedTh xOut t0 ab) (embedXd xOut t0 ab) (embedThd xOut t0 ab) ≡ ab : Action})
             | thOrbit =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xOut thOrbit a0) (embedTh xOut thOrbit a0) (embedXd xOut thOrbit a0) (embedThd xOut thOrbit a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xOut thOrbit act0) (embedTh xOut thOrbit act0) (embedXd xOut thOrbit act0) (embedThd xOut thOrbit act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xOut thOrbit act0) (embedXd xOut thOrbit act0) (embedThd xOut thOrbit act0) 1048576 1048576 1044576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOrbit act0) (embedTh xOut thOrbit act0) (embedXd xOut thOrbit act0) (embedThd xOut thOrbit act0) (bit1a-eval-false (embedX xOut thOrbit act0) (embedXd xOut thOrbit act0) (embedThd xOut thOrbit act0) 1046527 1048576 1044576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOrbit act0) (embedTh xOut thOrbit act0) (embedThd xOut thOrbit act0) 1046527 1048576 1044576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xOut thOrbit act1) (embedTh xOut thOrbit act1) (embedXd xOut thOrbit act1) (embedThd xOut thOrbit act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xOut thOrbit act1) (embedXd xOut thOrbit act1) (embedThd xOut thOrbit act1) 1048576 1052576 1044576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOrbit act1) (embedTh xOut thOrbit act1) (embedXd xOut thOrbit act1) (embedThd xOut thOrbit act1) (bit1a-eval-false (embedX xOut thOrbit act1) (embedXd xOut thOrbit act1) (embedThd xOut thOrbit act1) 1046527 1052576 1044576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOrbit act1) (embedTh xOut thOrbit act1) (embedThd xOut thOrbit act1) 1046527 1048576 1044576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xOut thOrbit act2) (embedTh xOut thOrbit act2) (embedXd xOut thOrbit act2) (embedThd xOut thOrbit act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xOut thOrbit act2) (embedXd xOut thOrbit act2) (embedThd xOut thOrbit act2) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOrbit act2) (embedTh xOut thOrbit act2) (embedXd xOut thOrbit act2) (embedThd xOut thOrbit act2) wtrue (bit1a-eval-true (embedX xOut thOrbit act2) (embedXd xOut thOrbit act2) (embedThd xOut thOrbit act2) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOrbit act2) (embedTh xOut thOrbit act2) (embedThd xOut thOrbit act2) 1050625 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOrbit act2) (embedTh xOut thOrbit act2) (embedThd xOut thOrbit act2) 1050625 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xOut thOrbit act3) (embedTh xOut thOrbit act3) (embedXd xOut thOrbit act3) (embedThd xOut thOrbit act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xOut thOrbit act3) (embedXd xOut thOrbit act3) (embedThd xOut thOrbit act3) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOrbit act3) (embedTh xOut thOrbit act3) (embedXd xOut thOrbit act3) (embedThd xOut thOrbit act3) wtrue (bit1a-eval-true (embedX xOut thOrbit act3) (embedXd xOut thOrbit act3) (embedThd xOut thOrbit act3) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOrbit act3) (embedTh xOut thOrbit act3) (embedThd xOut thOrbit act3) 1050625 1048575 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOrbit act3) (embedTh xOut thOrbit act3) (embedThd xOut thOrbit act3) 1050625 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xOut thOrbit act4) (embedTh xOut thOrbit act4) (embedXd xOut thOrbit act4) (embedThd xOut thOrbit act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xOut thOrbit act4) (embedXd xOut thOrbit act4) (embedThd xOut thOrbit act4) 1048576 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOrbit act4) (embedTh xOut thOrbit act4) (embedXd xOut thOrbit act4) (embedThd xOut thOrbit act4) (bit1a-eval-false (embedX xOut thOrbit act4) (embedXd xOut thOrbit act4) (embedThd xOut thOrbit act4) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOrbit act4) (embedTh xOut thOrbit act4) (embedThd xOut thOrbit act4) 1046527 1048576 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xOut thOrbit act5) (embedTh xOut thOrbit act5) (embedXd xOut thOrbit act5) (embedThd xOut thOrbit act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xOut thOrbit act5) (embedXd xOut thOrbit act5) (embedThd xOut thOrbit act5) 1048575 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOrbit act5) (embedTh xOut thOrbit act5) (embedXd xOut thOrbit act5) (embedThd xOut thOrbit act5) (bit1a-eval-false (embedX xOut thOrbit act5) (embedXd xOut thOrbit act5) (embedThd xOut thOrbit act5) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOrbit act5) (embedTh xOut thOrbit act5) (embedThd xOut thOrbit act5) 1046527 1048575 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xOut thOrbit act6) (embedTh xOut thOrbit act6) (embedXd xOut thOrbit act6) (embedThd xOut thOrbit act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xOut thOrbit act6) (embedXd xOut thOrbit act6) (embedThd xOut thOrbit act6) 1048576 1044576 1052576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOrbit act6) (embedTh xOut thOrbit act6) (embedXd xOut thOrbit act6) (embedThd xOut thOrbit act6) wtrue (bit1a-eval-true (embedX xOut thOrbit act6) (embedXd xOut thOrbit act6) (embedThd xOut thOrbit act6) 1050625 1044576 1052576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOrbit act6) (embedTh xOut thOrbit act6) (embedThd xOut thOrbit act6) 1050625 1048576 1052576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOrbit act6) (embedTh xOut thOrbit act6) (embedThd xOut thOrbit act6) 1050625 1048576 1052576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xOut thOrbit act7) (embedTh xOut thOrbit act7) (embedXd xOut thOrbit act7) (embedThd xOut thOrbit act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xOut thOrbit act7) (embedXd xOut thOrbit act7) (embedThd xOut thOrbit act7) 1048576 1048576 1052576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOrbit act7) (embedTh xOut thOrbit act7) (embedXd xOut thOrbit act7) (embedThd xOut thOrbit act7) wtrue (bit1a-eval-true (embedX xOut thOrbit act7) (embedXd xOut thOrbit act7) (embedThd xOut thOrbit act7) 1050625 1048576 1052576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOrbit act7) (embedTh xOut thOrbit act7) (embedThd xOut thOrbit act7) 1050625 1048576 1052576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOrbit act7) (embedTh xOut thOrbit act7) (embedThd xOut thOrbit act7) 1050625 1048576 1052576 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xOut thOrbit act0) (embedTh xOut thOrbit act0) (embedXd xOut thOrbit act0) (embedThd xOut thOrbit act0) 1046527 1048576 1048576 1044576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xOut thOrbit act1) (embedTh xOut thOrbit act1) (embedXd xOut thOrbit act1) (embedThd xOut thOrbit act1) 1046527 1048576 1052576 1044576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xOut thOrbit act2) (embedTh xOut thOrbit act2) (embedXd xOut thOrbit act2) (embedThd xOut thOrbit act2) 1050625 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xOut thOrbit act3) (embedTh xOut thOrbit act3) (embedXd xOut thOrbit act3) (embedThd xOut thOrbit act3) 1050625 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xOut thOrbit act4) (embedTh xOut thOrbit act4) (embedXd xOut thOrbit act4) (embedThd xOut thOrbit act4) 1046527 1048576 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xOut thOrbit act5) (embedTh xOut thOrbit act5) (embedXd xOut thOrbit act5) (embedThd xOut thOrbit act5) 1046527 1048575 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xOut thOrbit act6) (embedTh xOut thOrbit act6) (embedXd xOut thOrbit act6) (embedThd xOut thOrbit act6) 1050625 1048576 1044576 1052576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xOut thOrbit act7) (embedTh xOut thOrbit act7) (embedXd xOut thOrbit act7) (embedThd xOut thOrbit act7) 1050625 1048576 1048576 1052576 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thMargin =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xOut thMargin a0) (embedTh xOut thMargin a0) (embedXd xOut thMargin a0) (embedThd xOut thMargin a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xOut thMargin act0) (embedTh xOut thMargin act0) (embedXd xOut thMargin act0) (embedThd xOut thMargin act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xOut thMargin act0) (embedXd xOut thMargin act0) (embedThd xOut thMargin act0) 1048578 1048576 1044576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thMargin act0) (embedTh xOut thMargin act0) (embedXd xOut thMargin act0) (embedThd xOut thMargin act0) (bit1a-eval-false (embedX xOut thMargin act0) (embedXd xOut thMargin act0) (embedThd xOut thMargin act0) 1046527 1048576 1044576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thMargin act0) (embedTh xOut thMargin act0) (embedThd xOut thMargin act0) 1046527 1048578 1044576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xOut thMargin act1) (embedTh xOut thMargin act1) (embedXd xOut thMargin act1) (embedThd xOut thMargin act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xOut thMargin act1) (embedXd xOut thMargin act1) (embedThd xOut thMargin act1) 1048578 1052576 1044576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thMargin act1) (embedTh xOut thMargin act1) (embedXd xOut thMargin act1) (embedThd xOut thMargin act1) (bit1a-eval-false (embedX xOut thMargin act1) (embedXd xOut thMargin act1) (embedThd xOut thMargin act1) 1046527 1052576 1044576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thMargin act1) (embedTh xOut thMargin act1) (embedThd xOut thMargin act1) 1046527 1048578 1044576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xOut thMargin act2) (embedTh xOut thMargin act2) (embedXd xOut thMargin act2) (embedThd xOut thMargin act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xOut thMargin act2) (embedXd xOut thMargin act2) (embedThd xOut thMargin act2) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thMargin act2) (embedTh xOut thMargin act2) (embedXd xOut thMargin act2) (embedThd xOut thMargin act2) wtrue (bit1a-eval-true (embedX xOut thMargin act2) (embedXd xOut thMargin act2) (embedThd xOut thMargin act2) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thMargin act2) (embedTh xOut thMargin act2) (embedThd xOut thMargin act2) 1050625 1048578 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thMargin act2) (embedTh xOut thMargin act2) (embedThd xOut thMargin act2) 1050625 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xOut thMargin act3) (embedTh xOut thMargin act3) (embedXd xOut thMargin act3) (embedThd xOut thMargin act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xOut thMargin act3) (embedXd xOut thMargin act3) (embedThd xOut thMargin act3) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thMargin act3) (embedTh xOut thMargin act3) (embedXd xOut thMargin act3) (embedThd xOut thMargin act3) wtrue (bit1a-eval-true (embedX xOut thMargin act3) (embedXd xOut thMargin act3) (embedThd xOut thMargin act3) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thMargin act3) (embedTh xOut thMargin act3) (embedThd xOut thMargin act3) 1050625 1048574 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thMargin act3) (embedTh xOut thMargin act3) (embedThd xOut thMargin act3) 1050625 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xOut thMargin act4) (embedTh xOut thMargin act4) (embedXd xOut thMargin act4) (embedThd xOut thMargin act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xOut thMargin act4) (embedXd xOut thMargin act4) (embedThd xOut thMargin act4) 1048578 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thMargin act4) (embedTh xOut thMargin act4) (embedXd xOut thMargin act4) (embedThd xOut thMargin act4) (bit1a-eval-false (embedX xOut thMargin act4) (embedXd xOut thMargin act4) (embedThd xOut thMargin act4) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thMargin act4) (embedTh xOut thMargin act4) (embedThd xOut thMargin act4) 1046527 1048578 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xOut thMargin act5) (embedTh xOut thMargin act5) (embedXd xOut thMargin act5) (embedThd xOut thMargin act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xOut thMargin act5) (embedXd xOut thMargin act5) (embedThd xOut thMargin act5) 1048574 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thMargin act5) (embedTh xOut thMargin act5) (embedXd xOut thMargin act5) (embedThd xOut thMargin act5) (bit1a-eval-false (embedX xOut thMargin act5) (embedXd xOut thMargin act5) (embedThd xOut thMargin act5) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thMargin act5) (embedTh xOut thMargin act5) (embedThd xOut thMargin act5) 1046527 1048574 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xOut thMargin act6) (embedTh xOut thMargin act6) (embedXd xOut thMargin act6) (embedThd xOut thMargin act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xOut thMargin act6) (embedXd xOut thMargin act6) (embedThd xOut thMargin act6) 1048578 1044576 1052576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thMargin act6) (embedTh xOut thMargin act6) (embedXd xOut thMargin act6) (embedThd xOut thMargin act6) wtrue (bit1a-eval-true (embedX xOut thMargin act6) (embedXd xOut thMargin act6) (embedThd xOut thMargin act6) 1050625 1044576 1052576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thMargin act6) (embedTh xOut thMargin act6) (embedThd xOut thMargin act6) 1050625 1048578 1052576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thMargin act6) (embedTh xOut thMargin act6) (embedThd xOut thMargin act6) 1050625 1048578 1052576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xOut thMargin act7) (embedTh xOut thMargin act7) (embedXd xOut thMargin act7) (embedThd xOut thMargin act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xOut thMargin act7) (embedXd xOut thMargin act7) (embedThd xOut thMargin act7) 1048578 1048576 1052576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thMargin act7) (embedTh xOut thMargin act7) (embedXd xOut thMargin act7) (embedThd xOut thMargin act7) wtrue (bit1a-eval-true (embedX xOut thMargin act7) (embedXd xOut thMargin act7) (embedThd xOut thMargin act7) 1050625 1048576 1052576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thMargin act7) (embedTh xOut thMargin act7) (embedThd xOut thMargin act7) 1050625 1048578 1052576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thMargin act7) (embedTh xOut thMargin act7) (embedThd xOut thMargin act7) 1050625 1048578 1052576 tt tt tt refl refl refl tt)))
+                  | act0 => abs-pol-fff (embedX xOut thMargin act0) (embedTh xOut thMargin act0) (embedXd xOut thMargin act0) (embedThd xOut thMargin act0) 1046527 1048578 1048576 1044576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xOut thMargin act1) (embedTh xOut thMargin act1) (embedXd xOut thMargin act1) (embedThd xOut thMargin act1) 1046527 1048578 1052576 1044576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xOut thMargin act2) (embedTh xOut thMargin act2) (embedXd xOut thMargin act2) (embedThd xOut thMargin act2) 1050625 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xOut thMargin act3) (embedTh xOut thMargin act3) (embedXd xOut thMargin act3) (embedThd xOut thMargin act3) 1050625 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xOut thMargin act4) (embedTh xOut thMargin act4) (embedXd xOut thMargin act4) (embedThd xOut thMargin act4) 1046527 1048578 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xOut thMargin act5) (embedTh xOut thMargin act5) (embedXd xOut thMargin act5) (embedThd xOut thMargin act5) 1046527 1048574 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xOut thMargin act6) (embedTh xOut thMargin act6) (embedXd xOut thMargin act6) (embedThd xOut thMargin act6) 1050625 1048578 1044576 1052576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xOut thMargin act7) (embedTh xOut thMargin act7) (embedXd xOut thMargin act7) (embedThd xOut thMargin act7) 1050625 1048578 1048576 1052576 tt tt tt tt refl refl refl refl tt tt tt tt)
             | thOut =>
                 (match ab motive (λ (a0 : Action) →
                    {policyExact (embedX xOut thOut a0) (embedTh xOut thOut a0) (embedXd xOut thOut a0) (embedThd xOut thOut a0) ≡ a0 : Action})
-                  | act0 => (policy-eval-helper (embedX xOut thOut act0) (embedTh xOut thOut act0) (embedXd xOut thOut act0) (embedThd xOut thOut act0) wfalse wfalse wfalse (bit0-eval-false (embedTh xOut thOut act0) (embedXd xOut thOut act0) (embedThd xOut thOut act0) 1048166 1048376 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOut act0) (embedTh xOut thOut act0) (embedXd xOut thOut act0) (embedThd xOut thOut act0) (bit1a-eval-false (embedX xOut thOut act0) (embedXd xOut thOut act0) (embedThd xOut thOut act0) 1046527 1048376 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOut act0) (embedTh xOut thOut act0) (embedThd xOut thOut act0) 1046527 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act1 => (policy-eval-helper (embedX xOut thOut act1) (embedTh xOut thOut act1) (embedXd xOut thOut act1) (embedThd xOut thOut act1) wtrue wfalse wfalse (bit0-eval-true (embedTh xOut thOut act1) (embedXd xOut thOut act1) (embedThd xOut thOut act1) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOut act1) (embedTh xOut thOut act1) (embedXd xOut thOut act1) (embedThd xOut thOut act1) (bit1a-eval-false (embedX xOut thOut act1) (embedXd xOut thOut act1) (embedThd xOut thOut act1) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOut act1) (embedTh xOut thOut act1) (embedThd xOut thOut act1) 1046527 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act2 => (policy-eval-helper (embedX xOut thOut act2) (embedTh xOut thOut act2) (embedXd xOut thOut act2) (embedThd xOut thOut act2) wfalse wtrue wfalse (bit0-eval-false (embedTh xOut thOut act2) (embedXd xOut thOut act2) (embedThd xOut thOut act2) 1048166 1048376 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOut act2) (embedTh xOut thOut act2) (embedXd xOut thOut act2) (embedThd xOut thOut act2) wtrue (bit1a-eval-true (embedX xOut thOut act2) (embedXd xOut thOut act2) (embedThd xOut thOut act2) 1050625 1048376 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOut act2) (embedTh xOut thOut act2) (embedThd xOut thOut act2) 1050625 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOut act2) (embedTh xOut thOut act2) (embedThd xOut thOut act2) 1050625 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act3 => (policy-eval-helper (embedX xOut thOut act3) (embedTh xOut thOut act3) (embedXd xOut thOut act3) (embedThd xOut thOut act3) wtrue wtrue wfalse (bit0-eval-true (embedTh xOut thOut act3) (embedXd xOut thOut act3) (embedThd xOut thOut act3) 1048166 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOut act3) (embedTh xOut thOut act3) (embedXd xOut thOut act3) (embedThd xOut thOut act3) wtrue (bit1a-eval-true (embedX xOut thOut act3) (embedXd xOut thOut act3) (embedThd xOut thOut act3) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOut act3) (embedTh xOut thOut act3) (embedThd xOut thOut act3) 1050625 1048166 1048576 tt tt tt refl refl refl tt)) (bit2-eval-false (embedX xOut thOut act3) (embedTh xOut thOut act3) (embedThd xOut thOut act3) 1050625 1048166 1048576 tt tt tt refl refl refl tt))
-                  | act4 => (policy-eval-helper (embedX xOut thOut act4) (embedTh xOut thOut act4) (embedXd xOut thOut act4) (embedThd xOut thOut act4) wfalse wfalse wtrue (bit0-eval-false (embedTh xOut thOut act4) (embedXd xOut thOut act4) (embedThd xOut thOut act4) 1048986 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOut act4) (embedTh xOut thOut act4) (embedXd xOut thOut act4) (embedThd xOut thOut act4) (bit1a-eval-false (embedX xOut thOut act4) (embedXd xOut thOut act4) (embedThd xOut thOut act4) 1046527 1048576 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOut act4) (embedTh xOut thOut act4) (embedThd xOut thOut act4) 1046527 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act5 => (policy-eval-helper (embedX xOut thOut act5) (embedTh xOut thOut act5) (embedXd xOut thOut act5) (embedThd xOut thOut act5) wtrue wfalse wtrue (bit0-eval-true (embedTh xOut thOut act5) (embedXd xOut thOut act5) (embedThd xOut thOut act5) 1048986 1048776 1048576 tt tt tt refl refl refl tt) (bit1-eval-false-case (embedX xOut thOut act5) (embedTh xOut thOut act5) (embedXd xOut thOut act5) (embedThd xOut thOut act5) (bit1a-eval-false (embedX xOut thOut act5) (embedXd xOut thOut act5) (embedThd xOut thOut act5) 1046527 1048776 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOut act5) (embedTh xOut thOut act5) (embedThd xOut thOut act5) 1046527 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act6 => (policy-eval-helper (embedX xOut thOut act6) (embedTh xOut thOut act6) (embedXd xOut thOut act6) (embedThd xOut thOut act6) wfalse wtrue wtrue (bit0-eval-false (embedTh xOut thOut act6) (embedXd xOut thOut act6) (embedThd xOut thOut act6) 1048986 1048576 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOut act6) (embedTh xOut thOut act6) (embedXd xOut thOut act6) (embedThd xOut thOut act6) wtrue (bit1a-eval-true (embedX xOut thOut act6) (embedXd xOut thOut act6) (embedThd xOut thOut act6) 1050625 1048576 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOut act6) (embedTh xOut thOut act6) (embedThd xOut thOut act6) 1050625 1048986 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOut act6) (embedTh xOut thOut act6) (embedThd xOut thOut act6) 1050625 1048986 1048576 tt tt tt refl refl refl tt))
-                  | act7 => (policy-eval-helper (embedX xOut thOut act7) (embedTh xOut thOut act7) (embedXd xOut thOut act7) (embedThd xOut thOut act7) wtrue wtrue wtrue (bit0-eval-true (embedTh xOut thOut act7) (embedXd xOut thOut act7) (embedThd xOut thOut act7) 1048986 1048776 1048576 tt tt tt refl refl refl tt) (bit1-eval-true-case (embedX xOut thOut act7) (embedTh xOut thOut act7) (embedXd xOut thOut act7) (embedThd xOut thOut act7) wtrue (bit1a-eval-true (embedX xOut thOut act7) (embedXd xOut thOut act7) (embedThd xOut thOut act7) 1050625 1048776 1048576 tt tt tt refl refl refl tt) (bit1b-eval-true (embedX xOut thOut act7) (embedTh xOut thOut act7) (embedThd xOut thOut act7) 1050625 1048986 1048576 tt tt tt refl refl refl tt)) (bit2-eval-true (embedX xOut thOut act7) (embedTh xOut thOut act7) (embedThd xOut thOut act7) 1050625 1048986 1048576 tt tt tt refl refl refl tt))))
+                  | act0 => abs-pol-fff (embedX xOut thOut act0) (embedTh xOut thOut act0) (embedXd xOut thOut act0) (embedThd xOut thOut act0) 1046527 1048166 1048376 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act1 => abs-pol-tff (embedX xOut thOut act1) (embedTh xOut thOut act1) (embedXd xOut thOut act1) (embedThd xOut thOut act1) 1046527 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act2 => abs-pol-ftf (embedX xOut thOut act2) (embedTh xOut thOut act2) (embedXd xOut thOut act2) (embedThd xOut thOut act2) 1050625 1048166 1048376 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act3 => abs-pol-ttf (embedX xOut thOut act3) (embedTh xOut thOut act3) (embedXd xOut thOut act3) (embedThd xOut thOut act3) 1050625 1048166 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act4 => abs-pol-fft (embedX xOut thOut act4) (embedTh xOut thOut act4) (embedXd xOut thOut act4) (embedThd xOut thOut act4) 1046527 1048986 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act5 => abs-pol-tft (embedX xOut thOut act5) (embedTh xOut thOut act5) (embedXd xOut thOut act5) (embedThd xOut thOut act5) 1046527 1048986 1048776 1048576 tt tt tt tt refl refl refl refl tt tt tt
+                  | act6 => abs-pol-ftt (embedX xOut thOut act6) (embedTh xOut thOut act6) (embedXd xOut thOut act6) (embedThd xOut thOut act6) 1050625 1048986 1048576 1048576 tt tt tt tt refl refl refl refl tt tt tt tt
+                  | act7 => abs-pol-ttt (embedX xOut thOut act7) (embedTh xOut thOut act7) (embedXd xOut thOut act7) (embedThd xOut thOut act7) 1050625 1048986 1048776 1048576 tt tt tt tt refl refl refl refl tt tt tt tt))
+
 
 def abs-section-done : evidence Π (db : DoneBin) → {projectDone (embedDone db) ≡ db : DoneBin} :=
   λ (db : DoneBin) →
