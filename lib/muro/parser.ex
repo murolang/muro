@@ -115,7 +115,11 @@ defmodule Muro.Parser do
     "match" => :match,
     "rewrite" => :rewrite,
     "coe" => :coe,
-    "hcom" => :hcom
+    "hcom" => :hcom,
+    "Trunc" => {:una, :trunc},
+    "tinc" => {:una, :tinc},
+    "tsquash" => {:tern, :tsquash},
+    "trec" => :trec
   }
 
   def parse(src) when is_binary(src) do
@@ -6064,6 +6068,9 @@ defmodule Muro.Parser do
 
       :hcom ->
         parse_hcom(s)
+
+      :trec ->
+        parse_trec(s)
     end
   end
 
@@ -6752,6 +6759,19 @@ defmodule Muro.Parser do
          {:ok, i, a, rest} <- parse_ivl_line(rest),
          {:ok, e, rest} <- parse_atom(skip(rest)) do
       ok_node(loc, {:coe, r, s1, i, a, e}, 4, rest)
+    end
+  end
+
+  defp parse_trec(s) do
+    loc = here(skip(s))
+
+    with {:ok, rest} <- kw(s, "trec"),
+         {:ok, a, rest} <- parse_atom(skip(rest)),
+         {:ok, b, rest} <- parse_atom(skip(rest)),
+         {:ok, h, rest} <- parse_atom(skip(rest)),
+         {:ok, f, rest} <- parse_atom(skip(rest)),
+         {:ok, e, rest} <- parse_atom(skip(rest)) do
+      ok_node(loc, {:trec, a, b, h, f, e}, 5, rest)
     end
   end
 

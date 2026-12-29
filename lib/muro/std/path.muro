@@ -1,6 +1,7 @@
--- path.muro — dependent paths over the Cartesian interval I, and function extensionality.
--- Path types live in spec; interval endpoints, path abstraction, and path
--- application live in evidence and spec, never in run.
+-- path.muro: dependent paths over the Cartesian interval I, function extensionality,
+-- and propositional truncation.
+-- Path and Trunc types live in spec; interval endpoints, path abstraction, path
+-- application, Kan operations, and truncation terms live in evidence and spec, never in run.
 
 def reflP : evidence Π (-A : Type) → Π (x : A) →
                      {x ≡ x : (_ : I) → A} :=
@@ -147,3 +148,54 @@ def transP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
   λ (s1 : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
   λ (s2 : {q ≡ r : (_ : I) → {x ≡ y : (_ : I) → A}}) →
     transP {x ≡ y : (_ : I) → A} p q r s1 s2
+
+def isProp : spec Π (B : Type) → Type :=
+  λ (B : Type) →
+    Π (x : B) → Π (y : B) → {x ≡ y : (_ : I) → B}
+
+def emptyIsProp : evidence isProp Empty :=
+  λ (x : Empty) →
+    matchEmpty x motive (λ u → Π (y : Empty) → {u ≡ y : (_ : I) → Empty})
+
+def truncEmpty : evidence Π (e : Trunc Empty) → Empty :=
+  λ (e : Trunc Empty) →
+    trec Empty Empty emptyIsProp (λ (x : Empty) → x) e
+
+def truncIsProp : evidence Π (-A : Type) → isProp (Trunc A) :=
+  λ (-A : Type) →
+  λ (x : Trunc A) → λ (y : Trunc A) →
+    λ (i : I) → tsquash x y i
+
+def truncMap : evidence Π (-A : Type) → Π (-B : Type) →
+                        Π (f : A → B) →
+                        Π (e : Trunc A) → Trunc B :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → B) →
+  λ (e : Trunc A) →
+    trec A (Trunc B) (truncIsProp B) (λ (a : A) → tinc (f a)) e
+
+def truncBind : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (f : A → Trunc B) →
+                         Π (e : Trunc A) → Trunc B :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → Trunc B) →
+  λ (e : Trunc A) →
+    trec A (Trunc B) (truncIsProp B) f e
+
+def truncJoin : evidence Π (-A : Type) →
+                         Π (e : Trunc (Trunc A)) → Trunc A :=
+  λ (-A : Type) →
+  λ (e : Trunc (Trunc A)) →
+    trec (Trunc A) (Trunc A) (truncIsProp A) (λ (x : Trunc A) → x) e
+
+def truncPair : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (ea : Trunc A) → Π (eb : Trunc B) →
+                         Trunc (A × B) :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (ea : Trunc A) → λ (eb : Trunc B) →
+    trec A (Trunc (A × B)) (truncIsProp (A × B))
+      (λ (a : A) →
+        trec B (Trunc (A × B)) (truncIsProp (A × B))
+          (λ (b : B) → tinc (a, b))
+          eb)
+      ea

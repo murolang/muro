@@ -42,6 +42,10 @@ defmodule Muro.Ast do
           | {:papp, named, named}
           | {:coe, named, named, name, named, named}
           | {:hcom, named, named, name, named, named, name, named, name, named, name, named}
+          | {:trunc, named}
+          | {:tinc, named}
+          | {:tsquash, named, named, named}
+          | {:trec, named, named, named, named, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -122,6 +126,10 @@ defmodule Muro.Ast do
           | {:papp, db, db}
           | {:coe, db, db, name, db, db}
           | {:hcom, db, db, name, db, db, name, db, name, db, name, db}
+          | {:trunc, db}
+          | {:tinc, db}
+          | {:tsquash, db, db, db}
+          | {:trec, db, db, db, db, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -250,6 +258,10 @@ defmodule Muro.Ast do
       {:papp, p, r} -> [p, r]
       {:coe, r, s, _, a, e} -> [r, s, a, e]
       {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> [r, s, a, x, u0, u1, c]
+      {:trunc, a} -> [a]
+      {:tinc, a} -> [a]
+      {:tsquash, x, y, r} -> [x, y, r]
+      {:trec, a, b, h, f, e} -> [a, b, h, f, e]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -313,6 +325,10 @@ defmodule Muro.Ast do
       {:papp, p, r} -> [p, r]
       {:coe, r, s, _, a, e} -> [r, s, a, e]
       {:hcom, r, s, _, a, x, _, u0, _, u1, _, c} -> [r, s, a, x, u0, u1, c]
+      {:trunc, a} -> [a]
+      {:tinc, a} -> [a]
+      {:tsquash, x, y, r} -> [x, y, r]
+      {:trec, a, b, h, f, e} -> [a, b, h, f, e]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -417,6 +433,21 @@ defmodule Muro.Ast do
          {:ok, u11} <- to_db(u1, [k1 | env], declared),
          {:ok, c1} <- to_db(c, [jc | env], declared),
          do: {:ok, {:hcom, r1, s1, j, a1, x1, k0, u01, k1, u11, jc, c1}}
+  end
+
+  def to_db({:trunc, a}, env, declared), do: map1(a, env, declared, &{:trunc, &1})
+  def to_db({:tinc, a}, env, declared), do: map1(a, env, declared, &{:tinc, &1})
+
+  def to_db({:tsquash, x, y, r}, env, declared),
+    do: map3(x, y, r, env, declared, &{:tsquash, &1, &2, &3})
+
+  def to_db({:trec, a, b, h, f, e}, env, declared) do
+    with {:ok, a1} <- to_db(a, env, declared),
+         {:ok, b1} <- to_db(b, env, declared),
+         {:ok, h1} <- to_db(h, env, declared),
+         {:ok, f1} <- to_db(f, env, declared),
+         {:ok, e1} <- to_db(e, env, declared),
+         do: {:ok, {:trec, a1, b1, h1, f1, e1}}
   end
 
   def to_db({:mdata, e, x, p, branches}, env, declared) do

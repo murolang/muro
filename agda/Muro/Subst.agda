@@ -71,6 +71,10 @@ mutual
   ren ρ (hcom r s A x u0 u1 c) =
     hcom (ren ρ r) (ren ρ s) (ren (lift ρ) A) (ren ρ x)
          (ren (lift ρ) u0) (ren (lift ρ) u1) (ren (lift ρ) c)
+  ren ρ (trunc A) = trunc (ren ρ A)
+  ren ρ (tinc a) = tinc (ren ρ a)
+  ren ρ (tsquash x y r) = tsquash (ren ρ x) (ren ρ y) (ren ρ r)
+  ren ρ (trec A B h f e) = trec (ren ρ A) (ren ρ B) (ren ρ h) (ren ρ f) (ren ρ e)
 
   renList : ∀ {n m} → (Fin n → Fin m) → List (Tm n) → List (Tm m)
   renList ρ []       = []
@@ -144,6 +148,10 @@ mutual
   renM ρ (hcom r s A x u0 u1 c) =
     hcom <$> renM ρ r ⊛ renM ρ s ⊛ renM (liftM ρ) A ⊛ renM ρ x
          ⊛ renM (liftM ρ) u0 ⊛ renM (liftM ρ) u1 ⊛ renM (liftM ρ) c
+  renM ρ (trunc A) = trunc <$> renM ρ A
+  renM ρ (tinc a) = tinc <$> renM ρ a
+  renM ρ (tsquash x y r) = tsquash <$> renM ρ x ⊛ renM ρ y ⊛ renM ρ r
+  renM ρ (trec A B h f e) = trec <$> renM ρ A ⊛ renM ρ B ⊛ renM ρ h ⊛ renM ρ f ⊛ renM ρ e
 
   renMList : ∀ {n m} → (Fin n → Result (Fin m)) → List (Tm n) → Result (List (Tm m))
   renMList ρ []       = ok []
@@ -261,6 +269,10 @@ mutual
   sub σ (hcom r s A x u0 u1 c) =
     hcom (sub σ r) (sub σ s) (sub (lifts σ) A) (sub σ x)
          (sub (lifts σ) u0) (sub (lifts σ) u1) (sub (lifts σ) c)
+  sub σ (trunc A) = trunc (sub σ A)
+  sub σ (tinc a) = tinc (sub σ a)
+  sub σ (tsquash x y r) = tsquash (sub σ x) (sub σ y) (sub σ r)
+  sub σ (trec A B h f e) = trec (sub σ A) (sub σ B) (sub σ h) (sub σ f) (sub σ e)
 
   subList : ∀ {n m} → (Fin n → Tm m) → List (Tm n) → List (Tm m)
   subList σ []       = []
@@ -331,3 +343,7 @@ coePi r s q B C f =
   lam q (inst B s)
     (coe (wk r) (wk s) (coeCod s B C)
       (app (wk f) (coe (wk s) (wk r) (wk₁ B) (var zero))))
+
+-- Propositional truncation witness type: Π (u : B) → Π (v : B) → {u ≡ v : (_ : I) → B}.
+isPropTy : ∀ {n} → Tm n → Tm n
+isPropTy B = pi affine B (pi affine (wk B) (pathP (wk (wk (wk B))) (var (suc zero)) (var zero)))

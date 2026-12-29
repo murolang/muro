@@ -523,6 +523,14 @@ defmodule Muro.Mutate do
   defp walk({:pi, _, _, _, _}, _span, _st, acc), do: acc
   defp walk({:prod, _, _}, _span, _st, acc), do: acc
   defp walk({:stream, _}, _span, _st, acc), do: acc
+  defp walk({:trunc, _}, _span, _st, acc), do: acc
+
+  defp walk({:trec, _a, _b, h, f, e}, span, st, acc) do
+    spans = child_spans(span, 5)
+    acc = walk(h, Enum.at(spans, 2), plain_child(st, 2, false), acc)
+    acc = walk(f, Enum.at(spans, 3), plain_child(st, 3, false), acc)
+    walk(e, Enum.at(spans, 4), plain_child(st, 4, false), acc)
+  end
 
   defp walk(t, span, st, acc) do
     kids = Ast.children(t)
@@ -1507,6 +1515,11 @@ defmodule Muro.Mutate do
 
   defp rebuild({:hcom, _, _, j, _, _, k0, _, k1, _, jc, _}, [r, s, a, x, u0, u1, c]),
     do: {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}
+
+  defp rebuild({:trunc, _}, [a]), do: {:trunc, a}
+  defp rebuild({:tinc, _}, [a]), do: {:tinc, a}
+  defp rebuild({:tsquash, _, _, _}, [x, y, r]), do: {:tsquash, x, y, r}
+  defp rebuild({:trec, _, _, _, _, _}, [a, b, h, f, e]), do: {:trec, a, b, h, f, e}
 
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
