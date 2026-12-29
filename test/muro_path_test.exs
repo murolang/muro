@@ -160,8 +160,12 @@ defmodule Muro.PathTest do
         {"muro_trunc_evid_#{uid}.muro", "def bad : evidence Type := Trunc Nat\n"},
         {"muro_trec_run_#{uid}.muro",
          "def bad : run Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"},
-        {"muro_coe_trunc_#{uid}.muro",
-         "def bad : evidence Trunc Nat := coe i0 i1 (λ _ → Trunc Nat) (tinc 0)\n"},
+        {"muro_coe_erased_pi_#{uid}.muro",
+         "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"},
+        {"muro_coe_path_erased_end_#{uid}.muro",
+         "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
+        {"muro_coe_stream_#{uid}.muro",
+         "def bad : evidence Π (s : Stream Nat) → Stream Nat := λ (s : Stream Nat) → coe i0 i1 (λ _ → Stream Nat) s\n"},
         {"muro_trec_nonprop_#{uid}.muro",
          "def bad : evidence Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"},
         {"muro_trunc_pos_#{uid}.muro", "data Bad : Type where\n  mkBad : Trunc Bad → Bad\n"}
@@ -184,7 +188,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "11 books: 0 accept, 11 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "13 books: 0 accept, 13 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
@@ -219,6 +223,29 @@ defmodule Muro.PathTest do
         def coe-fun : evidence
           {coe i0 i1 (λ _ → Π (+n : Nat) → Nat × Nat) (λ (+n : Nat) → (n, suc n)) 5 ≡ (5, 6) : Nat × Nat} :=
           refl
+
+        def coe-trunc : evidence
+          {coe i0 i1 (λ _ → Trunc Flag) (tinc yes) ≡ tinc yes : Trunc Flag} :=
+          refl
+
+        def coe-path : evidence
+          {coe i0 i1 (λ _ → {5 ≡ 5 : (_ : I) → Nat}) (reflP Nat 5) @ i1 ≡ 5 : Nat} :=
+          refl
+
+        def coe-nested-trunc-path : evidence
+          {coe i0 i1 (λ _ → Trunc {5 ≡ 5 : (_ : I) → Nat}) (tinc (reflP Nat 5)) ≡
+           tinc (coe i0 i1 (λ _ → {5 ≡ 5 : (_ : I) → Nat}) (reflP Nat 5)) :
+             Trunc {5 ≡ 5 : (_ : I) → Nat}} :=
+          refl
+
+        def flag-const-endo : evidence
+          {(λ (j : I) → reflP Flag yes @ j) ≡ (λ (j : I) → reflP Flag yes @ j) :
+            (_ : I) → {yes ≡ yes : (_ : I) → Flag}} :=
+          constPathAt Flag yes yes
+            (λ (-y : Flag) → λ (r : {yes ≡ y : (_ : I) → Flag}) → r)
+            (reflP Flag yes)
+            (reflP Flag yes)
+            (reflP {yes ≡ yes : (_ : I) → Flag} (reflP Flag yes))
 
         def coe-open-diag : evidence Π (-A : Type) → Π (x : Nat) →
           {coe i0 i0 (λ _ → Nat) x ≡ coe i1 i1 (λ _ → Nat) x : (_ : I) → Nat} :=
@@ -274,10 +301,21 @@ defmodule Muro.PathTest do
 
     assert {:error, msg} =
              check_src(
-               "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := coe i0 i1 (λ _ → {0 ≡ 0 : (_ : I) → Nat}) (λ (_ : I) → 0)\n"
+               "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"
              )
 
     assert msg =~ "coe requires a Kan fibrant type family"
+
+    assert {:error, msg} =
+             check_src(
+               "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
+             )
+
+    assert msg =~ "erased"
+
+    assert check_src(
+             "def ok-spec : spec Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"
+           ) == :ok
 
     assert {:error, msg} =
              check_src(
@@ -1007,10 +1045,9 @@ defmodule Muro.PathTest do
 
       assert msg =~ "expected Trunc type, got Nat"
 
-      assert {:error, msg} =
-               check_src("def bad : evidence Trunc Nat := coe i0 i1 (λ _ → Trunc Nat) (tinc 0)\n")
-
-      assert msg =~ "coe requires a Kan fibrant type family, got Trunc Nat"
+      assert check_src(
+               "def ok-coe-trunc : evidence {coe i0 i1 (λ _ → Trunc Nat) (tinc 0) ≡ tinc 0 : Trunc Nat} := refl\n"
+             ) == :ok
 
       assert {:error, msg} =
                check_src("""

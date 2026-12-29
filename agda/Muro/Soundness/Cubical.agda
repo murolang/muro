@@ -30,73 +30,39 @@ open import Muro.Env
 open import Muro.Frag
 open import Muro.Reduction
 open import Muro.Convert using (_⊢[_]_≈_; ≈-refl; ⟶→≈; ι-tsquash0; ι-tsquash1)
-open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi)
+open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi; kan-pathP; kan-trunc)
 open import Muro.Check
   using (whnf; synEq; conv; checkKan; notCopy; infer′; check; check′; RecSt; extRec; neutralRec; headTailU;
          IEndView; iev-i0; iev-i1; iev-no; iEndView; bdry; bdryTsquash; bdryHcomSub; bdryHcom; _orFuel_; isOOF)
 open import Muro.Judgement
 open import Muro.Soundness.Conv
   using (fail≢ok; >>-ok; >>-ok₂; ok-tt; synEq-sound; whnf-≈; conv-sound)
-open import Muro.Soundness.Views using (copyOk-sound)
+open import Muro.Soundness.Views using (copyOk-sound; FragCtx-ext)
 open import Muro.Soundness.F32 using (ArgChk; arg-ok; arg-bad; ok-inj)
 
 data CubAns {σ n} (Γ : Ctx n) (m : Mode) (e A : Tm n) (u : UseVec n) : Set where
   cub-yes : Frag A → σ , Γ ⊢[ m ] e ⇒ A ⊣ u → CubAns {σ} Γ m e A u
   cub-no  : CubAns {σ} Γ m e A u
 
-checkKan-sound : ∀ k σ {n} {A : Tm n} → FragSig σ → Frag A → checkKan k σ A ≡ ok tt → Kan σ A
-checkKan-sound _ _ _ f-nat   _ = kan-base cb-nat
-checkKan-sound _ _ _ f-unit  _ = kan-base cb-unit
-checkKan-sound _ _ _ f-empty _ = kan-base cb-empty
-checkKan-sound _ _ _ f-f32ty _ = kan-base cb-f32ty
-checkKan-sound _ _ _ f-wbool _ = kan-base cb-wbool
-checkKan-sound _ _ _ f-dty   _ = kan-base cb-dty
-checkKan-sound k σ fs (f-prod FB FC) eq with >>-ok eq
-... | (_ , eB) , eC =
-  kan-prod (checkKan-sound k σ fs FB (ok-tt eB)) (checkKan-sound k σ fs FC eC)
-checkKan-sound k σ fs (f-pi {q = q} FB FC) eq with >>-ok eq
-... | (_ , e12) , eC with >>-ok e12
-...   | (_ , ec) , eB =
-  kan-pi (copyOk-sound k σ {s = notCopy} q fs FB ec)
-         (checkKan-sound k σ fs FB (ok-tt eB))
-         (checkKan-sound k σ fs FC eC)
-checkKan-sound _ _ _ f-var            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-typ            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-lam _ _)      eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-app _ _)      eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-ze             eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-su _)         eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-one            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-ctor           eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-mData _ _ _)  eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-mNat _ _ _ _) eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-mEmp _ _)     eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-mUnit _ _ _)  eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-idt _ _ _)    eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-rfl            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-rwt _ _ _)    eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-def            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-ann _ _)      eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-pair _ _)     eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-letp _ _)     eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-nu _)         eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-unf _ _ _)    eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-ucons _)      eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-f32 _)        eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-ivl            eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-i0             eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ f-i1             eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-pathP _ _ _)  eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-plam _)       eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-papp _ _)     eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-coe _ _ _ _)  eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-hcom _ _ _ _ _ _ _) eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-trunc _)      eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-tinc _)       eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-tsquash _ _ _) eq = ⊥-elim (fail≢ok eq)
-checkKan-sound _ _ _ (f-trec _ _ _ _ _) eq = ⊥-elim (fail≢ok eq)
+AllKanEnds : ∀ {σ} (k : ℕ) (m : Mode) {n} (rs : RecSt n) (Δ : Ctx n) {A : Tm n} → Frag A → Set
+AllKanEnds {σ} k m rs Δ (f-prod FB FC) =
+  AllKanEnds {σ} k m rs Δ FB × AllKanEnds {σ} k m rs Δ FC
+AllKanEnds {σ} k m rs Δ (f-pi {q = q} {A = B} FB FC) =
+  AllKanEnds {σ} k m rs Δ FB × AllKanEnds {σ} k m (extRec rs false false) (ext Δ q B) FC
+AllKanEnds {σ} k m rs Δ (f-pathP {A = B} {a = a0} {b = a1} FB _ _) =
+  AllKanEnds {σ} k m (extRec rs false false) (ext Δ reuse ivl) FB
+  × (∀ {u0} → check k σ rs Δ m a0 (inst B i0) ≡ ok u0 → ArgChk {σ} Δ m a0 (inst B i0) u0)
+  × (∀ {u1} → check k σ rs Δ m a1 (inst B i1) ≡ ok u1 → ArgChk {σ} Δ m a1 (inst B i1) u1)
+AllKanEnds {σ} k m rs Δ (f-trunc FB) =
+  AllKanEnds {σ} k m rs Δ FB
+AllKanEnds _ _ _ _ _ = ⊤
 
 private
+  notErasedQty : ∀ {q} → eqQty q erased ≡ false → q ≡ erased → ⊥
+  notErasedQty {erased} () _
+  notErasedQty {affine} _  ()
+  notErasedQty {reuse}  _  ()
+
   data OrOk {A : Set} {x : A} (r₁ r₂ : Result A) : Set where
     or-l : r₁ ≡ ok x → OrOk {x = x} r₁ r₂
     or-r : r₂ ≡ ok x → OrOk {x = x} r₁ r₂
@@ -289,6 +255,126 @@ abstract
   bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ (just _) nothing  _        _        _        _        _        _ _ _ _ _ = nothing
   bdryHcom-sound _ _ _ _ _ _ _ _ _ _ _ _ _ nothing  _        _        _        _        _        _        _ _ _ _ _ = nothing
 
+  kan-base-sound : ∀ {σ n} {Δ : Ctx n} {m : Mode} {A : Tm n} {u}
+    → CoeBase A → ok u0s ≡ ok u → Maybe (σ , Δ ⊢[ m ] A kan⊣ u)
+  kan-base-sound {σ} {Δ = Δ} {m} {A} cb eq =
+    just (subst (λ z → σ , Δ ⊢[ m ] A kan⊣ z) (ok-inj eq) (kan⊢-base cb))
+
+  kan-prod-sound : ∀ k (σ : Sig) {n} (rs : RecSt n) {Δ : Ctx n} (m : Mode)
+      (B C : Tm n) {u}
+    → checkKan k σ rs Δ m (prod B C) ≡ ok u
+    → (∀ {uB} → checkKan k σ rs Δ m B ≡ ok uB → Maybe (σ , Δ ⊢[ m ] B kan⊣ uB))
+    → (∀ {uC} → checkKan k σ rs Δ m C ≡ ok uC → Maybe (σ , Δ ⊢[ m ] C kan⊣ uC))
+    → Maybe (σ , Δ ⊢[ m ] prod B C kan⊣ u)
+  kan-prod-sound k σ rs m B C eq ihB ihC with peel eq
+  ... | uB , eB , eq₁ with peel eq₁
+  ...   | uC , eC , cBC with ihB eB | ihC eC
+  ...     | just kB | just kC = just (kan⊢-prod kB kC cBC)
+  ...     | just _  | nothing = nothing
+  ...     | nothing | _       = nothing
+
+  kan-pi-sound : ∀ k (σ : Sig) {n} (rs : RecSt n) {Δ : Ctx n} (m : Mode)
+      (q : Qty) (B : Tm n) (C : Tm (suc n)) {u}
+    → FragSig σ → Frag B
+    → checkKan k σ rs Δ m (pi q B C) ≡ ok u
+    → (∀ {uB} → checkKan k σ rs Δ m B ≡ ok uB → Maybe (σ , Δ ⊢[ m ] B kan⊣ uB))
+    → (∀ {uCs} → checkKan k σ (extRec rs false false) (ext Δ q B) m C ≡ ok uCs
+         → Maybe (σ , ext Δ q B ⊢[ m ] C kan⊣ uCs))
+    → Maybe (σ , Δ ⊢[ m ] pi q B C kan⊣ u)
+  kan-pi-sound k σ rs {Δ} m q B C fs FB eq ihB ihC with bview (eqQty q erased)
+  ... | bv-t qeq = ⊥-elim (fail≢ok (trans (sym (step-t (eqQty q erased) qeq)) eq))
+  ... | bv-f qne with peel (trans (sym (step-f (eqQty q erased) qne)) eq)
+  ...   | _ , ec , eq₁ with peel eq₁
+  ...     | uB , eB , eq₂ with peelU eq₂
+  ...       | bC , uC , eC , eq₃ with peel eq₃
+  ...         | _ , bnd , cBC with ihB eB | ihC eC
+  ...           | just kB | just kC =
+                  just (kan⊢-pi (notErasedQty qne) (copyOk-sound k σ {s = notCopy} q fs FB ec)
+                                kB kC (ok-tt bnd) cBC)
+  ...           | just _  | nothing = nothing
+  ...           | nothing | _       = nothing
+
+  kan-pathP-sound : ∀ k (σ : Sig) {n} (rs : RecSt n) {Δ : Ctx n} (m : Mode)
+      (B : Tm (suc n)) (a0 a1 : Tm n) {u}
+    → checkKan k σ rs Δ m (pathP B a0 a1) ≡ ok u
+    → (∀ {uBs} → checkKan k σ (extRec rs false false) (ext Δ reuse ivl) m B ≡ ok uBs
+         → Maybe (σ , ext Δ reuse ivl ⊢[ m ] B kan⊣ uBs))
+    → (∀ {u0} → check k σ rs Δ m a0 (inst B i0) ≡ ok u0 → ArgChk {σ} Δ m a0 (inst B i0) u0)
+    → (∀ {u1} → check k σ rs Δ m a1 (inst B i1) ≡ ok u1 → ArgChk {σ} Δ m a1 (inst B i1) u1)
+    → Maybe (σ , Δ ⊢[ m ] pathP B a0 a1 kan⊣ u)
+  kan-pathP-sound k σ rs m B a0 a1 eq ihB iha0 iha1 with peelU eq
+  ... | bB , uB , eB , eq₁ with peel eq₁
+  ...   | _ , bnd , eq₂ with peel eq₂
+  ...     | u0 , ea0 , eq₃ with peel eq₃
+  ...       | u1 , ea1 , cBu with ihB eB | iha0 ea0 | iha1 ea1
+  ...         | just kB | arg-ok Da0 | arg-ok Da1 =
+                just (kan⊢-pathP kB (ok-tt bnd) Da0 Da1 cBu)
+  ...         | just _  | arg-ok _   | arg-bad    = nothing
+  ...         | just _  | arg-bad    | _          = nothing
+  ...         | nothing | _          | _          = nothing
+
+  kan-sound : ∀ k (σ : Sig) (m : Mode)
+    → FragSig σ
+    → ∀ {n} (rs : RecSt n) {Δ : Ctx n} {A u}
+    → (FA : Frag A) → AllKanEnds {σ} k m rs Δ FA
+    → checkKan k σ rs Δ m A ≡ ok u
+    → Maybe (σ , Δ ⊢[ m ] A kan⊣ u)
+  kan-sound _ _ _ _  _  f-nat   _ eq = kan-base-sound cb-nat eq
+  kan-sound _ _ _ _  _  f-unit  _ eq = kan-base-sound cb-unit eq
+  kan-sound _ _ _ _  _  f-empty _ eq = kan-base-sound cb-empty eq
+  kan-sound _ _ _ _  _  f-f32ty _ eq = kan-base-sound cb-f32ty eq
+  kan-sound _ _ _ _  _  f-wbool _ eq = kan-base-sound cb-wbool eq
+  kan-sound _ _ _ _  _  f-dty   _ eq = kan-base-sound cb-dty eq
+  kan-sound k σ m fs rs (f-prod {A = B} {B = C} FB FC) (eB , eC) eq =
+    kan-prod-sound k σ rs m B C eq
+      (kan-sound k σ m fs rs FB eB)
+      (kan-sound k σ m fs rs FC eC)
+  kan-sound k σ m fs rs (f-pi {q = q} {A = B} {B = C} FB FC) (eB , eC) eq =
+    kan-pi-sound k σ rs m q B C fs FB eq
+      (kan-sound k σ m fs rs FB eB)
+      (kan-sound k σ m fs (extRec rs false false) FC eC)
+  kan-sound k σ m fs rs (f-pathP {A = B} {a = a0} {b = a1} FB _ _) (eB , iha0 , iha1) eq =
+    kan-pathP-sound k σ rs m B a0 a1 eq
+      (kan-sound k σ m fs (extRec rs false false) FB eB)
+      iha0
+      iha1
+  kan-sound k σ m fs rs (f-trunc FB) eB eq with kan-sound k σ m fs rs FB eB eq
+  ... | nothing = nothing
+  ... | just kB = just (kan⊢-trunc kB)
+  kan-sound _ _ _ _ _ f-var                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-typ                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-lam _ _)           _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-app _ _)           _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-ze                  _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-su _)              _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-one                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-ctor                _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-mData _ _ _)       _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-mNat _ _ _ _)      _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-mEmp _ _)          _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-mUnit _ _ _)       _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-idt _ _ _)         _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-rfl                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-rwt _ _ _)         _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-def                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-ann _ _)           _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-pair _ _)          _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-letp _ _)          _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-nu _)              _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-unf _ _ _)         _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-ucons _)           _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-f32 _)             _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-ivl                 _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-i0                  _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ f-i1                  _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-plam _)            _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-papp _ _)          _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-coe _ _ _ _)       _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-hcom _ _ _ _ _ _ _) _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-tinc _)            _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-tsquash _ _ _)     _ eq = ⊥-elim (fail≢ok eq)
+  kan-sound _ _ _ _ _ (f-trec _ _ _ _ _)    _ eq = ⊥-elim (fail≢ok eq)
+
   coe-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
       (r s : Tm n) (A : Tm (suc n)) (e : Tm n) {T u}
     → FragSig σ → Frag s → Frag A
@@ -297,26 +383,31 @@ abstract
     → (∀ {su-u} → check k σ rs Γ m s ivl ≡ ok su-u → ArgChk {σ} Γ m s ivl su-u)
     → (∀ {uA} → check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ ≡ ok uA
          → ArgChk {σ} (ext Γ reuse ivl) spec A typ uA)
+    → (∀ {kus} → checkKan k σ (extRec rs false false) (ext Γ reuse ivl) m A ≡ ok kus
+         → Maybe (σ , ext Γ reuse ivl ⊢[ m ] A kan⊣ kus))
     → (∀ {eu} → check k σ rs Γ m e (inst A r) ≡ ok eu → ArgChk {σ} Γ m e (inst A r) eu)
     → CubAns {σ} Γ m (coe r s A e) T u
-  coe-infer k σ rs {Γ} m hd r s A e fs Fs FA eq ihr ihs ihA ihe with bview (eqMode m run)
+  coe-infer k σ rs {Γ} m hd r s A e fs Fs FA eq ihr ihs ihA ihKan ihe with bview (eqMode m run)
   ... | bv-t q = ⊥-elim (fail≢ok (trans (sym (step-t (eqMode m run) q)) eq))
   ... | bv-f nr with peel (trans (sym (step-f (eqMode m run) nr)) eq)
   ...   | ru , req , eq₁ with peel eq₁
   ...     | su-u , seq , eq₂ with peel eq₂
-  ...       | eu , eq-ake , eq₃ with peel eq-ake
-  ...         | _ , eq-ak , eeq with peel eq-ak
-  ...           | uA , Aeq , keq with peel eq₃
-  ...             | rsu , crsu , eq₄ with peel eq₄
-  ...               | uses , cuses , eq₅ with ihr req | ihs seq | ihA Aeq | ihe eeq
-  ...                 | arg-ok Dr | arg-ok Ds | arg-ok DA | arg-ok De =
-                        castAns (ok-inj eq₅)
-                          (cub-yes (Frag-inst FA Fs)
-                            (⇒-coe nr (checkKan-sound k σ fs FA (ok-tt keq)) Dr Ds DA De crsu cuses))
-  ...                 | arg-ok _ | arg-ok _ | arg-ok _ | arg-bad = cub-no
-  ...                 | arg-ok _ | arg-ok _ | arg-bad  | _       = cub-no
-  ...                 | arg-ok _ | arg-bad  | _        | _       = cub-no
-  ...                 | arg-bad  | _        | _        | _       = cub-no
+  ...       | uA , Aeq , eq₃ with peelU eq₃
+  ...         | bk , ku , keq , eq₄ with peel eq₄
+  ...           | _ , bnd , eq₅ with peel eq₅
+  ...             | eu , eeq , eq₆ with peel eq₆
+  ...               | rsu , crsu , eq₇ with peel eq₇
+  ...                 | ksu , cksu , eq₈ with peel eq₈
+  ...                   | uses , cuses , eq₉ with ihr req | ihs seq | ihA Aeq | ihKan keq | ihe eeq
+  ...                     | arg-ok Dr | arg-ok Ds | arg-ok DA | just kA | arg-ok De =
+                            castAns (ok-inj eq₉)
+                              (cub-yes (Frag-inst FA Fs)
+                                (⇒-coe nr kA (ok-tt bnd) Dr Ds DA De crsu cksu cuses))
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | just _  | arg-bad = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-ok _ | nothing | _       = cub-no
+  ...                     | arg-ok _ | arg-ok _ | arg-bad  | _       | _       = cub-no
+  ...                     | arg-ok _ | arg-bad  | _        | _       | _       = cub-no
+  ...                     | arg-bad  | _        | _        | _       | _       = cub-no
 
   hcom-infer : ∀ k (σ : Sig) {n} (rs : RecSt n) {Γ : Ctx n} (m : Mode) (hd : Bool)
       (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 c : Tm (suc n)) {T u}

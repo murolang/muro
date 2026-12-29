@@ -278,6 +278,36 @@ defmodule Muro.Subst do
     {:lam, q, inst(b, s), x_name, {:coe, wk(r), wk(s), i_name, cod, {:app, wk(f), arg}}}
   end
 
+  defp coe_path_swap do
+    fn
+      0 -> 1
+      1 -> 0
+      v -> v + 1
+    end
+  end
+
+  def coe_pathp(r, s, i_name, j_name, b, a0, a1, p) do
+    {:plam, j_name,
+     {:hcom, wk(r), wk(s), "_", wk1(sub(lifts(inst_sigma(s)), b)), {:var, 0}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i0))), wk1(a0)}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i1))), wk1(a1)}, "_",
+      {:coe, wk(wk(r)), wk(wk(s)), i_name, ren(coe_path_swap(), b), {:papp, wk(wk(p)), {:var, 0}}}}}
+  end
+
+  def trunc_prop_tm(t) do
+    {:lam, :affine, {:trunc, t}, "u",
+     {:lam, :affine, wk({:trunc, t}), "v",
+      {:plam, "i", {:tsquash, {:var, 2}, {:var, 1}, {:var, 0}}}}}
+  end
+
+  def coe_trunc(r, s, i_name, b, e) do
+    br = inst(b, r)
+    bs = inst(b, s)
+
+    {:trec, br, {:trunc, bs}, trunc_prop_tm(bs),
+     {:lam, :affine, br, "x", {:tinc, {:coe, wk(r), wk(s), i_name, wk1(b), {:var, 0}}}}, e}
+  end
+
   def is_prop_ty(b) do
     {:pi, :affine, b, "x",
      {:pi, :affine, wk(b), "y", {:pathp, "_", wk(wk(wk(b))), {:var, 1}, {:var, 0}}}}

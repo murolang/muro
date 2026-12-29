@@ -64,6 +64,7 @@ open import Muro.Syntax
 open import Muro.F32Bits using (finite32)
 open import Muro.Subst using (inst; instσ; consσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList; isPropTy)
 open import Muro.Env
+open import Muro.Reduction using (CoeBase)
 open import Muro.Convert using (_⊢[_]_≈_; ≈-trans; ≈-sym; ≈-ren)
 open import Muro.Spine using (Spine)
 open import Muro.Data
@@ -118,7 +119,7 @@ f32Cmp fc-le = fle
 closedAt : ∀ {n} → Ctx n → Tm 0 → Tm n
 closedAt _ t = closed t
 
-infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf _,_⊢_≈ᵇ_ _,_⊢_≈ᵇL_
+infix 3 _,_⊢[_]_⇒_⊣_ _,_⊢[_]_⇐_⊣_ _,_⊢_wf _,_⊢[_]_kan⊣_ _,_⊢_≈ᵇ_ _,_⊢_≈ᵇL_
 infix 3 _,_⊢[_]_▹_⇝_⊣_ _,_⊢[_]_brs⟨_,_,_,_,_⟩_⊣_
 
 data _,_⊢[_]_⇒_⊣_ (σ : Sig) {n} (Γ : Ctx n)
@@ -126,6 +127,8 @@ data _,_⊢[_]_⇒_⊣_ (σ : Sig) {n} (Γ : Ctx n)
 data _,_⊢[_]_⇐_⊣_ (σ : Sig) {n} (Γ : Ctx n)
     : Mode → Tm n → Tm n → UseVec n → Set
 data _,_⊢_wf (σ : Sig) {n} (Γ : Ctx n) : Tm n → Set
+data _,_⊢[_]_kan⊣_ (σ : Sig) {n} (Γ : Ctx n)
+    : Mode → Tm n → UseVec n → Set
 data SubOk (σ : Sig) : ∀ {m n} → Ctx m → Ctx n → (Fin m → Tm n) → Set
 data _,_⊢_≈ᵇ_ (σ : Sig) {n} (Γ : Ctx n) : Tm n → Tm n → Set
 data _,_⊢_≈ᵇL_ (σ : Sig) {n} (Γ : Ctx n) : List (Tm n) → List (Tm n) → Set
@@ -422,15 +425,17 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → combine m pu ru ≡ ok uses
     → σ , Γ ⊢[ m ] papp p r ⇒ inst A r ⊣ uses
 
-  ⇒-coe : ∀ {m r s A e ru su uA eu rsu uses}
+  ⇒-coe : ∀ {m r s A e ru su uA bk ku eu rsu ksu uses}
     → eqMode m run ≡ false
-    → Kan σ A
+    → σ , ext Γ reuse ivl ⊢[ m ] A kan⊣ (bk ∷ ku)
+    → checkBound m reuse bk ≡ ok tt
     → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
     → σ , Γ ⊢[ m ] s ⇐ ivl ⊣ su
     → σ , ext Γ reuse ivl ⊢[ spec ] A ⇐ typ ⊣ uA
     → σ , Γ ⊢[ m ] e ⇐ inst A r ⊣ eu
     → combine m ru su ≡ ok rsu
-    → combine m rsu eu ≡ ok uses
+    → combine m rsu ku ≡ ok ksu
+    → combine m ksu eu ≡ ok uses
     → σ , Γ ⊢[ m ] coe r s A e ⇒ inst A s ⊣ uses
 
   ⇒-hcom : ∀ {m r s A x u0 u1 c ru su uA xu b0 u0u b1 u1u bc cu rsu rsxu uses}
@@ -487,6 +492,41 @@ data F32Shape σ Γ where
     → σ , Γ ⊢[ m ] y ⇐ f32ty ⊣ uy
     → combine m ux uy ≡ ok uses
     → F32Shape σ Γ m (f32Cmp k) (x ∷ y ∷ []) (word wbool []) uses
+
+data _,_⊢[_]_kan⊣_ σ Γ where
+  kan⊢-base : ∀ {m A}
+    → CoeBase A
+    → σ , Γ ⊢[ m ] A kan⊣ u0s
+  kan⊢-prod : ∀ {m B C uB uC u}
+    → σ , Γ ⊢[ m ] B kan⊣ uB
+    → σ , Γ ⊢[ m ] C kan⊣ uC
+    → combine m uB uC ≡ ok u
+    → σ , Γ ⊢[ m ] prod B C kan⊣ u
+  kan⊢-pi : ∀ {m q B C uB bC uC u}
+    → (q ≡ erased → ⊥)
+    → CopyOk σ q B
+    → σ , Γ ⊢[ m ] B kan⊣ uB
+    → σ , ext Γ q B ⊢[ m ] C kan⊣ (bC ∷ uC)
+    → checkBound m q bC ≡ ok tt
+    → combine m uB uC ≡ ok u
+    → σ , Γ ⊢[ m ] pi q B C kan⊣ u
+  kan⊢-pathP : ∀ {m B a0 a1 bB uB u0 u1 u}
+    → σ , ext Γ reuse ivl ⊢[ m ] B kan⊣ (bB ∷ uB)
+    → checkBound m reuse bB ≡ ok tt
+    → σ , Γ ⊢[ m ] a0 ⇐ inst B i0 ⊣ u0
+    → σ , Γ ⊢[ m ] a1 ⇐ inst B i1 ⊣ u1
+    → combine m uB (combineAlt m u0 u1) ≡ ok u
+    → σ , Γ ⊢[ m ] pathP B a0 a1 kan⊣ u
+  kan⊢-trunc : ∀ {m B uB}
+    → σ , Γ ⊢[ m ] B kan⊣ uB
+    → σ , Γ ⊢[ m ] trunc B kan⊣ uB
+
+kan⊢→Kan : ∀ {σ n} {Γ : Ctx n} {m A u} → σ , Γ ⊢[ m ] A kan⊣ u → Kan σ A
+kan⊢→Kan (kan⊢-base cb)            = kan-base cb
+kan⊢→Kan (kan⊢-prod kB kC _)       = kan-prod (kan⊢→Kan kB) (kan⊢→Kan kC)
+kan⊢→Kan (kan⊢-pi _ rok kB kC _ _) = kan-pi rok (kan⊢→Kan kB) (kan⊢→Kan kC)
+kan⊢→Kan (kan⊢-pathP kB _ _ _ _)   = kan-pathP (kan⊢→Kan kB)
+kan⊢→Kan (kan⊢-trunc kB)           = kan-trunc (kan⊢→Kan kB)
 
 data _,_⊢[_]_⇐_⊣_ σ Γ where
   ⇐-conv : ∀ {m e A B u}

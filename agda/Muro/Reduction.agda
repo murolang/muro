@@ -244,6 +244,13 @@ data _⊢[_]_⇛_ σ m where
   ⇛-coe-pi : ∀ {r s q B B′ C C′ f f′}
     → OppEnd r s → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] C ⇛ C′ → σ ⊢[ m ] f ⇛ f′
     → σ ⊢[ m ] coe r s (pi q B C) f ⇛ coePi r s q B′ C′ f′
+  ⇛-coe-pathP : ∀ {r s B B′ a0 a0′ a1 a1′ p p′}
+    → OppEnd r s
+    → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] a0 ⇛ a0′ → σ ⊢[ m ] a1 ⇛ a1′ → σ ⊢[ m ] p ⇛ p′
+    → σ ⊢[ m ] coe r s (pathP B a0 a1) p ⇛ coePathP r s B′ a0′ a1′ p′
+  ⇛-coe-trunc : ∀ {r s B B′ e e′}
+    → OppEnd r s → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coe r s (trunc B) e ⇛ coeTrunc r s B′ e′
   ⇛-coe : ∀ {r r′ s s′ A A′ e e′}
     → σ ⊢[ m ] r ⇛ r′ → σ ⊢[ m ] s ⇛ s′ → σ ⊢[ m ] A ⇛ A′ → σ ⊢[ m ] e ⇛ e′
     → σ ⊢[ m ] coe r s A e ⇛ coe r′ s′ A′ e′
@@ -424,6 +431,9 @@ mutual
   ⇛-mode h (⇛-coe-base opp cb e) = ⇛-coe-base opp cb (⇛-mode h e)
   ⇛-mode h (⇛-coe-prod opp B C e) = ⇛-coe-prod opp (⇛-mode h B) (⇛-mode h C) (⇛-mode h e)
   ⇛-mode h (⇛-coe-pi opp B C f) = ⇛-coe-pi opp (⇛-mode h B) (⇛-mode h C) (⇛-mode h f)
+  ⇛-mode h (⇛-coe-pathP opp B a0 a1 p) =
+    ⇛-coe-pathP opp (⇛-mode h B) (⇛-mode h a0) (⇛-mode h a1) (⇛-mode h p)
+  ⇛-mode h (⇛-coe-trunc opp B e) = ⇛-coe-trunc opp (⇛-mode h B) (⇛-mode h e)
   ⇛-mode h (⇛-coe r s A e) = ⇛-coe (⇛-mode h r) (⇛-mode h s) (⇛-mode h A) (⇛-mode h e)
   ⇛-mode h (⇛-hcom00 x c) = ⇛-hcom00 (⇛-mode h x) (⇛-mode h c)
   ⇛-mode h (⇛-hcom11 x c) = ⇛-hcom11 (⇛-mode h x) (⇛-mode h c)
@@ -532,6 +542,12 @@ mutual
   ⇛-ren ρ (⇛-coe-pi {r = r} {s = s} {q = q} {B′ = B′} {C′ = C′} {f′ = f′} opp B C f)
     rewrite ren-coePi ρ r s q B′ C′ f′ =
     ⇛-coe-pi (OppEnd-ren ρ opp) (⇛-ren (lift ρ) B) (⇛-ren (lift (lift ρ)) C) (⇛-ren ρ f)
+  ⇛-ren ρ (⇛-coe-pathP {r = r} {s = s} {B′ = B′} {a0′ = a0′} {a1′ = a1′} {p′ = p′} opp B a0 a1 p)
+    rewrite ren-coePathP ρ r s B′ a0′ a1′ p′ =
+    ⇛-coe-pathP (OppEnd-ren ρ opp) (⇛-ren (lift (lift ρ)) B) (⇛-ren (lift ρ) a0) (⇛-ren (lift ρ) a1) (⇛-ren ρ p)
+  ⇛-ren ρ (⇛-coe-trunc {r = r} {s = s} {B′ = B′} {e′ = e′} opp B e)
+    rewrite ren-coeTrunc ρ r s B′ e′ =
+    ⇛-coe-trunc (OppEnd-ren ρ opp) (⇛-ren (lift ρ) B) (⇛-ren ρ e)
   ⇛-ren ρ (⇛-coe r s A e) = ⇛-coe (⇛-ren ρ r) (⇛-ren ρ s) (⇛-ren (lift ρ) A) (⇛-ren ρ e)
   ⇛-ren ρ (⇛-hcom00 {x′ = x′} {c′ = c′} x c) rewrite ren-inst ρ c′ x′ =
     ⇛-hcom00 (⇛-ren ρ x) (⇛-ren (lift ρ) c)
@@ -655,6 +671,16 @@ mutual
     ⇛-coe-pi opp-01 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) C) (⇛-sub h f)
   ... | opp-10 rewrite sub-coePi τ′ i1 i0 q B′ C′ f′ =
     ⇛-coe-pi opp-10 (⇛-sub (⇛σ-lifts h) B) (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) C) (⇛-sub h f)
+  ⇛-sub {τ′ = τ′} h (⇛-coe-pathP {B′ = B′} {a0′ = a0′} {a1′ = a1′} {p′ = p′} opp B a0 a1 p) with opp
+  ... | opp-01 rewrite sub-coePathP τ′ i0 i1 B′ a0′ a1′ p′ =
+    ⇛-coe-pathP opp-01 (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) B) (⇛-sub (⇛σ-lifts h) a0) (⇛-sub (⇛σ-lifts h) a1) (⇛-sub h p)
+  ... | opp-10 rewrite sub-coePathP τ′ i1 i0 B′ a0′ a1′ p′ =
+    ⇛-coe-pathP opp-10 (⇛-sub (⇛σ-lifts (⇛σ-lifts h)) B) (⇛-sub (⇛σ-lifts h) a0) (⇛-sub (⇛σ-lifts h) a1) (⇛-sub h p)
+  ⇛-sub {τ′ = τ′} h (⇛-coe-trunc {B′ = B′} {e′ = e′} opp B e) with opp
+  ... | opp-01 rewrite sub-coeTrunc τ′ i0 i1 B′ e′ =
+    ⇛-coe-trunc opp-01 (⇛-sub (⇛σ-lifts h) B) (⇛-sub h e)
+  ... | opp-10 rewrite sub-coeTrunc τ′ i1 i0 B′ e′ =
+    ⇛-coe-trunc opp-10 (⇛-sub (⇛σ-lifts h) B) (⇛-sub h e)
   ⇛-sub h (⇛-coe r s A e) = ⇛-coe (⇛-sub h r) (⇛-sub h s) (⇛-sub (⇛σ-lifts h) A) (⇛-sub h e)
   ⇛-sub {τ′ = τ′} h (⇛-hcom00 {x′ = x′} {c′ = c′} x c) rewrite sub-inst τ′ c′ x′ =
     ⇛-hcom00 (⇛-sub h x) (⇛-sub (⇛σ-lifts h) c)
@@ -749,6 +775,14 @@ devCoeProdOf r s (prod _ _) (prod B′ C′) e′ =
   pair (coe r s B′ (fstTm e′)) (coe r s C′ (sndTm e′))
 devCoeProdOf r s _ A′ e′ = coe r s A′ e′
 
+devCoePathPOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoePathPOf r s (pathP _ _ _) (pathP B′ a0′ a1′) p′ = coePathP r s B′ a0′ a1′ p′
+devCoePathPOf r s _             A′                 p′ = coe r s A′ p′
+
+devCoeTruncOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
+devCoeTruncOf r s (trunc _) (trunc B′) e′ = coeTrunc r s B′ e′
+devCoeTruncOf r s _         A′         e′ = coe r s A′ e′
+
 devCoeWordOf : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n → Tm n
 devCoeWordOf r s (word op ts) A′ e′ =
   if wop≡ᵇ op wbool then devCoeWBool r s ts A′ e′
@@ -759,6 +793,8 @@ devCoeOpp : ∀ {n} → Tm n → Tm n → Tm (suc n) → Tm (suc n) → Tm n →
 devCoeOpp r s A A′ e′ =
   if (tmTag A ≡ᵇ 2) then devCoePiOf r s A A′ e′
   else if (tmTag A ≡ᵇ 22) then devCoeProdOf r s A A′ e′
+  else if (tmTag A ≡ᵇ 43) then devCoePathPOf r s A A′ e′
+  else if (tmTag A ≡ᵇ 48) then devCoeTruncOf r s A A′ e′
   else if (tmTag A ≡ᵇ 38) then devCoeWordOf r s A A′ e′
   else if (tmTag A ≡ᵇ 5) then e′
   else if (tmTag A ≡ᵇ 8) then e′
@@ -1218,6 +1254,10 @@ mutual
            (⇛-coe ⇛-i1 ⇛-i0 (tri C) (⇛-letp (tri e) ⇛-var))
   tri (⇛-coe-pi opp-01 B C f) = ⇛-coePi i0 i1 (tri B) (tri C) (tri f)
   tri (⇛-coe-pi opp-10 B C f) = ⇛-coePi i1 i0 (tri B) (tri C) (tri f)
+  tri (⇛-coe-pathP opp-01 B a0 a1 p) = ⇛-coePathP i0 i1 (tri B) (tri a0) (tri a1) (tri p)
+  tri (⇛-coe-pathP opp-10 B a0 a1 p) = ⇛-coePathP i1 i0 (tri B) (tri a0) (tri a1) (tri p)
+  tri (⇛-coe-trunc opp-01 B e) = ⇛-coeTrunc i0 i1 (tri B) (tri e)
+  tri (⇛-coe-trunc opp-10 B e) = ⇛-coeTrunc i1 i0 (tri B) (tri e)
   tri (⇛-coe {r = r₀} {s = s₀} {A = A₀} {e = e₀} r s A e) =
     tri-coe r₀ s₀ A₀ e₀ r s A (tri r) (tri s) (tri A) (tri e)
   tri (⇛-hcom00 x c) = ⇛-inst (tri c) (tri x)
@@ -1457,6 +1497,41 @@ mutual
           (⇛-coe (⇛-refl (wk s)) (⇛-refl (wk r))
             (⇛-ren (lift suc) dB) ⇛-var)))
 
+  ⇛-coePathP : ∀ {σ m n} (r s : Tm n)
+      {B B′ : Tm (suc (suc n))} {a0 a0′ a1 a1′ : Tm (suc n)} {p p′ : Tm n}
+    → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] a0 ⇛ a0′ → σ ⊢[ m ] a1 ⇛ a1′ → σ ⊢[ m ] p ⇛ p′
+    → σ ⊢[ m ] coePathP r s B a0 a1 p ⇛ coePathP r s B′ a0′ a1′ p′
+  ⇛-coePathP r s dB da0 da1 dp =
+    ⇛-plam
+      (⇛-hcom (⇛-refl (wk r)) (⇛-refl (wk s))
+        (⇛-ren (lift suc) (⇛-sub (⇛σ-lifts (⇛σ-inst (⇛-refl s))) dB))
+        ⇛-var
+        (⇛-coe ⇛-var (⇛-refl (wk (wk s)))
+          (⇛-ren (lift suc) (⇛-ren (lift suc) (⇛-inst dB ⇛-i0)))
+          (⇛-ren (lift suc) da0))
+        (⇛-coe ⇛-var (⇛-refl (wk (wk s)))
+          (⇛-ren (lift suc) (⇛-ren (lift suc) (⇛-inst dB ⇛-i1)))
+          (⇛-ren (lift suc) da1))
+        (⇛-coe (⇛-refl (wk (wk r))) (⇛-refl (wk (wk s)))
+          (⇛-ren coePathSwap dB)
+          (⇛-papp (⇛-ren suc (⇛-ren suc dp)) ⇛-var)))
+
+  ⇛-truncPropTm : ∀ {σ m n} {T T′ : Tm n} → σ ⊢[ m ] T ⇛ T′ → σ ⊢[ m ] truncPropTm T ⇛ truncPropTm T′
+  ⇛-truncPropTm dT =
+    ⇛-lam (⇛-trunc dT)
+      (⇛-lam (⇛-ren suc (⇛-trunc dT))
+        (⇛-plam (⇛-tsquash ⇛-var ⇛-var ⇛-var)))
+
+  ⇛-coeTrunc : ∀ {σ m n} (r s : Tm n) {B B′ : Tm (suc n)} {e e′ : Tm n}
+    → σ ⊢[ m ] B ⇛ B′ → σ ⊢[ m ] e ⇛ e′
+    → σ ⊢[ m ] coeTrunc r s B e ⇛ coeTrunc r s B′ e′
+  ⇛-coeTrunc r s dB de =
+    ⇛-trec (⇛-inst dB (⇛-refl r)) (⇛-trunc (⇛-inst dB (⇛-refl s)))
+      (⇛-truncPropTm (⇛-inst dB (⇛-refl s)))
+      (⇛-lam (⇛-inst dB (⇛-refl r))
+        (⇛-tinc (⇛-coe (⇛-refl (wk r)) (⇛-refl (wk s)) (⇛-ren (lift suc) dB) ⇛-var)))
+      de
+
   nat≡ᵇ-≡ : ∀ a b → (a ≡ᵇ b) ≡ true → a ≡ b
   nat≡ᵇ-≡ zero    zero    _  = refl
   nat≡ᵇ-≡ zero    (suc _) ()
@@ -1502,6 +1577,13 @@ mutual
 
   prod-inj : ∀ {n} (A B C D : Tm n) → prod A B ≡ prod C D → (A ≡ C) × (B ≡ D)
   prod-inj _ _ _ _ refl = refl , refl
+
+  pathP-inj : ∀ {n} (A B : Tm (suc n)) (a0 b0 a1 b1 : Tm n)
+    → pathP A a0 a1 ≡ pathP B b0 b1 → (A ≡ B) × (a0 ≡ b0) × (a1 ≡ b1)
+  pathP-inj _ _ _ _ _ _ refl = refl , refl , refl
+
+  trunc-inj : ∀ {n} (A B : Tm n) → trunc A ≡ trunc B → A ≡ B
+  trunc-inj _ _ refl = refl
 
   tri-coe-pi : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
       (q : Qty) (B : Tm (suc n)) (C : Tm (suc (suc n))) (f : Tm n)
@@ -1549,6 +1631,53 @@ mutual
         ⇛-coe-prod opp
           (subst (λ z → σ ⊢[ m ] B₁ ⇛ z) (sym eqB) B*)
           (subst (λ z → σ ⊢[ m ] C₁ ⇛ z) (sym eqC) C*)
+          e*
+
+  tri-coe-pathP : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
+      (B : Tm (suc (suc n))) (a0 a1 : Tm (suc n)) (p : Tm n)
+      {A′ : Tm (suc n)} {p′ : Tm n}
+    → σ ⊢[ m ] pathP B a0 a1 ⇛ A′
+    → σ ⊢[ m ] A′ ⇛ dev σ m (pathP B a0 a1)
+    → σ ⊢[ m ] p′ ⇛ dev σ m p
+    → σ ⊢[ m ] coe r s A′ p′
+      ⇛ coePathP r s (dev σ m B) (dev σ m a0) (dev σ m a1) (dev σ m p)
+  tri-coe-pathP {σ} {m} {r = r} {s = s} opp B a0 a1 p {A′ = A′} {p′ = p′} A⇛ A* p* =
+    go (dev σ m (pathP B a0 a1)) refl A⇛ A*
+    where
+      go : ∀ D → dev σ m (pathP B a0 a1) ≡ D
+        → σ ⊢[ m ] pathP B a0 a1 ⇛ A′
+        → σ ⊢[ m ] A′ ⇛ D
+        → σ ⊢[ m ] coe r s A′ p′
+          ⇛ coePathP r s (dev σ m B) (dev σ m a0) (dev σ m a1) (dev σ m p)
+      go _ eq (⇛-pathP {A′ = B₁} {a′ = a0₁} {b′ = a1₁} _ _ _)
+              (⇛-pathP {A′ = B₂} {a′ = a0₂} {b′ = a1₂} B* a0* a1*)
+        with pathP-inj (dev σ m B) B₂ (dev σ m a0) a0₂ (dev σ m a1) a1₂ eq
+      ... | eqB , eq0 , eq1 =
+        ⇛-coe-pathP opp
+          (subst (λ z → σ ⊢[ m ] B₁ ⇛ z) (sym eqB) B*)
+          (subst (λ z → σ ⊢[ m ] a0₁ ⇛ z) (sym eq0) a0*)
+          (subst (λ z → σ ⊢[ m ] a1₁ ⇛ z) (sym eq1) a1*)
+          p*
+
+  tri-coe-trunc : ∀ {σ m n} {r s : Tm n} (opp : OppEnd r s)
+      (B : Tm (suc n)) (e : Tm n)
+      {A′ : Tm (suc n)} {e′ : Tm n}
+    → σ ⊢[ m ] trunc B ⇛ A′
+    → σ ⊢[ m ] A′ ⇛ dev σ m (trunc B)
+    → σ ⊢[ m ] e′ ⇛ dev σ m e
+    → σ ⊢[ m ] coe r s A′ e′ ⇛ coeTrunc r s (dev σ m B) (dev σ m e)
+  tri-coe-trunc {σ} {m} {r = r} {s = s} opp B e {A′ = A′} {e′ = e′} A⇛ A* e* =
+    go (dev σ m (trunc B)) refl A⇛ A*
+    where
+      go : ∀ D → dev σ m (trunc B) ≡ D
+        → σ ⊢[ m ] trunc B ⇛ A′
+        → σ ⊢[ m ] A′ ⇛ D
+        → σ ⊢[ m ] coe r s A′ e′ ⇛ coeTrunc r s (dev σ m B) (dev σ m e)
+      go _ eq (⇛-trunc {A′ = B₁} _) (⇛-trunc {A′ = B₂} B*)
+        with trunc-inj (dev σ m B) B₂ eq
+      ... | eqB =
+        ⇛-coe-trunc opp
+          (subst (λ z → σ ⊢[ m ] B₁ ⇛ z) (sym eqB) B*)
           e*
 
   data EndDevView {n} : Tm n → Set where
@@ -1611,6 +1740,8 @@ mutual
   data CoeDevView {n} : Tm (suc n) → Set where
     cdv-pi    : ∀ q B C → CoeDevView (pi q B C)
     cdv-prod  : ∀ B C → CoeDevView (prod B C)
+    cdv-pathP : ∀ B a0 a1 → CoeDevView (pathP B a0 a1)
+    cdv-trunc : ∀ B → CoeDevView (trunc B)
     cdv-wbool : CoeDevView (word wbool [])
     cdv-nat   : CoeDevView nat
     cdv-unit  : CoeDevView unit
@@ -1668,13 +1799,13 @@ mutual
   coeDevView (f32 _ _)    = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView ivl          = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView i0           = cdv-other _ (λ _ _ _ _ → refl)
-  coeDevView i1           = cdv-other _ (λ _ _ _ _ → refl)
-  coeDevView (pathP _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (i1)          = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (pathP B a0 a1) = cdv-pathP B a0 a1
   coeDevView (plam _)     = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (papp _ _)   = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (coe _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (hcom _ _ _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
-  coeDevView (trunc _)    = cdv-other _ (λ _ _ _ _ → refl)
+  coeDevView (trunc B)    = cdv-trunc B
   coeDevView (tinc _)     = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (tsquash _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
   coeDevView (trec _ _ _ _ _) = cdv-other _ (λ _ _ _ _ → refl)
@@ -1688,6 +1819,8 @@ mutual
   tri-coe-opp-go opp T e rr ss dT T* e* with coeDevView T
   ... | cdv-pi q B C = tri-coe-pi opp q B C e dT T* e*
   ... | cdv-prod B C = tri-coe-prod opp B C e dT T* e*
+  ... | cdv-pathP B a0 a1 = tri-coe-pathP opp B a0 a1 e dT T* e*
+  ... | cdv-trunc B = tri-coe-trunc opp B e dT T* e*
   ... | cdv-wbool with dT
   ...   | ⇛-word ⇛L-[] = ⇛-coe-base opp cb-wbool e*
   ...   | ⇛-wred ⇛L-[] ()

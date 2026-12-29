@@ -311,6 +311,8 @@ data CoeTyView {n} : Tm n → Set where
   ctv-dty   : ∀ i → CoeTyView (dty i)
   ctv-prod  : ∀ B C → CoeTyView (prod B C)
   ctv-pi    : ∀ q B C → CoeTyView (pi q B C)
+  ctv-pathP : ∀ B a0 a1 → CoeTyView (pathP B a0 a1)
+  ctv-trunc : ∀ B → CoeTyView (trunc B)
   ctv-no    : ∀ A → CoeTyView A
 
 coeWBoolView : ∀ {n} (ts : List (Tm n)) → CoeTyView (word wbool ts)
@@ -328,9 +330,11 @@ coeTyView empty        = ctv-empty
 coeTyView f32ty        = ctv-f32ty
 coeTyView (word op ts) = coeWordView op ts
 coeTyView (dty i)      = ctv-dty i
-coeTyView (prod B C)   = ctv-prod B C
-coeTyView (pi q B C)   = ctv-pi q B C
-coeTyView A            = ctv-no A
+coeTyView (prod B C)     = ctv-prod B C
+coeTyView (pi q B C)     = ctv-pi q B C
+coeTyView (pathP B a0 a1) = ctv-pathP B a0 a1
+coeTyView (trunc B)      = ctv-trunc B
+coeTyView A              = ctv-no A
 
 mutual
   whnf : ∀ {n} → ℕ → Sig → Tm n → Result (Tm n)
@@ -418,6 +422,10 @@ mutual
     ok (pair (coe r s B (fstTm e)) (coe r s C (sndTm e)))
   coeWhnfOpp _ _ r s .(pi q B C)       (ctv-pi q B C) f =
     ok (coePi r s q B C f)
+  coeWhnfOpp _ _ r s .(pathP B a0 a1)  (ctv-pathP B a0 a1) p =
+    ok (coePathP r s B a0 a1 p)
+  coeWhnfOpp k σ r s .(trunc B)        (ctv-trunc B) e =
+    whnf k σ (coeTrunc r s B e)
   coeWhnfOpp _ _ r s A                 (ctv-no .A) e = ok (coe r s A e)
 
   hcomWhnfR : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm (suc n) → Tm n → Tm (suc n) → Tm (suc n) → Tm (suc n) → Result (Tm n)
@@ -1512,24 +1520,9 @@ notIvl k σ T with whnf k σ T
 ... | ok ivl = fail "interval sort I is not a type"
 ... | ok _   = ok tt
 
-mutual
-  checkKan : ∀ {n} → ℕ → Sig → Tm n → Result ⊤
-  checkKan k σ A = checkKanOf k σ A (coeTyView A)
-
-  checkKanOf : ∀ {n} → ℕ → Sig → (A : Tm n) → CoeTyView A → Result ⊤
-  checkKanOf _ _ .nat              ctv-nat     = ok tt
-  checkKanOf _ _ .unit             ctv-unit    = ok tt
-  checkKanOf _ _ .empty            ctv-empty   = ok tt
-  checkKanOf _ _ .f32ty            ctv-f32ty   = ok tt
-  checkKanOf _ _ .(word wbool [])  ctv-wbool   = ok tt
-  checkKanOf _ _ .(dty _)          (ctv-dty _) = ok tt
-  checkKanOf k σ .(prod B C)       (ctv-prod B C) =
-    checkKan k σ B >> checkKan k σ C
-  checkKanOf k σ .(pi q B C)       (ctv-pi q B C) =
-    (if eqQty q reuse then isCopy k σ B >>= guard notCopy else ok tt) >>
-    checkKan k σ B >> checkKan k σ C
-  checkKanOf _ _ A                 (ctv-no .A) =
-    fail ("coe requires a Kan fibrant type family, got " ++ showTm A)
+isWBool0 : ∀ {n} → WOp → List (Tm n) → Bool
+isWBool0 wbool [] = true
+isWBool0 _     _  = false
 
 i64two : ∀ {n} → Tm n
 i64two = word (wlit ki64 2) []
@@ -3481,11 +3474,14 @@ mutual
     else
       check k σ rs Γ m r ivl >>= λ ru →
       check k σ rs Γ m s ivl >>= λ su-u →
-      check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>
-      checkKan k σ A >>
+      check k σ (extRec rs false false) (ext Γ reuse ivl) spec A typ >>= λ _ →
+      checkKan k σ (extRec rs false false) (ext Γ reuse ivl) m A >>= λ kus →
+      let (bk , ku) = headTailU kus in
+      checkBound m reuse bk >>= λ _ →
       check k σ rs Γ m e (inst A r) >>= λ eu →
       combine m ru su-u >>= λ rsu →
-      combine m rsu eu >>= λ uses →
+      combine m rsu ku >>= λ ksu →
+      combine m ksu eu >>= λ uses →
       ok (inst A s , uses)
 
   -- ⇒-hcom; not in run
@@ -4017,6 +4013,40 @@ mutual
            (appsFrom (dty di) (List._++_ params idxs))
     else inferConv k σ rs Γ m e A
   checkAgainst k σ rs Γ m e A _ _ = inferConv k σ rs Γ m e A
+
+  checkKan : ∀ {n} → ℕ → Sig → RecSt n → Ctx n → Mode → Tm n → Result (UseVec n)
+  checkKan _ _ _  _ _ nat          = ok u0s
+  checkKan _ _ _  _ _ unit         = ok u0s
+  checkKan _ _ _  _ _ empty        = ok u0s
+  checkKan _ _ _  _ _ f32ty        = ok u0s
+  checkKan _ _ _  _ _ (dty _)      = ok u0s
+  checkKan _ _ _  _ _ (word op ts) =
+    if isWBool0 op ts then ok u0s
+    else fail ("coe requires a Kan fibrant type family, got " ++ showTm (word op ts))
+  checkKan k σ rs Δ m (prod B C) =
+    checkKan k σ rs Δ m B >>= λ uB →
+    checkKan k σ rs Δ m C >>= λ uC →
+    combine m uB uC
+  checkKan k σ rs Δ m (pi q B C) =
+    if eqQty q erased then fail ("coe requires a Kan fibrant type family, got " ++ showTm (pi q B C))
+    else
+      (if eqQty q reuse then isCopy k σ B >>= guard notCopy else ok tt) >>= λ _ →
+      checkKan k σ rs Δ m B >>= λ uB →
+      checkKan k σ (extRec rs false false) (ext Δ q B) m C >>= λ uCs →
+      let (bC , uC) = headTailU uCs in
+      checkBound m q bC >>= λ _ →
+      combine m uB uC
+  checkKan k σ rs Δ m (pathP B a0 a1) =
+    checkKan k σ (extRec rs false false) (ext Δ reuse ivl) m B >>= λ uBs →
+    let (bB , uB) = headTailU uBs in
+    checkBound m reuse bB >>= λ _ →
+    check k σ rs Δ m a0 (inst B i0) >>= λ u0 →
+    check k σ rs Δ m a1 (inst B i1) >>= λ u1 →
+    combine m uB (combineAlt m u0 u1)
+  checkKan k σ rs Δ m (trunc B) =
+    checkKan k σ rs Δ m B
+  checkKan _ _ _  _ _ A =
+    fail ("coe requires a Kan fibrant type family, got " ++ showTm A)
 
 ------------------------------------------------------------------------
 -- Productivity walk. One traversal of the body. At every syntactic

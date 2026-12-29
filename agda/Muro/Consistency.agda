@@ -70,7 +70,7 @@ open import Muro.Env
 open import Muro.Spine
 open import Muro.Reduction
 open import Muro.Convert
-open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi)
+open import Muro.Data using (Kan; kan-base; kan-prod; kan-pi; kan-pathP; kan-trunc)
 open import Muro.Check using (unfStepOf; unfSpine)
 open import Muro.Frag using (us-pair; us-id; us-step)
 open import Muro.Judgement
@@ -267,9 +267,9 @@ ne-untyped-⇒ (ne-mData ne) (⇒-mData D _ _ _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-letp ne) (⇒-letp D _ _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-ucons ne) (⇒-ucons D _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇒ (ne-papp ne) (⇒-papp _ D _ _ _) = ne-untyped-⇒ ne D
-ne-untyped-⇒ (ne-coe-r ne) (⇒-coe _ _ Dr _ _ _ _ _) = ne-untyped-⇐ ne Dr
-ne-untyped-⇒ (ne-coe-s0 ne) (⇒-coe _ _ _ Ds _ _ _ _) = ne-untyped-⇐ ne Ds
-ne-untyped-⇒ (ne-coe-s1 ne) (⇒-coe _ _ _ Ds _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-coe-r ne) (⇒-coe _ _ _ Dr _ _ _ _ _ _) = ne-untyped-⇐ ne Dr
+ne-untyped-⇒ (ne-coe-s0 ne) (⇒-coe _ _ _ _ Ds _ _ _ _ _) = ne-untyped-⇐ ne Ds
+ne-untyped-⇒ (ne-coe-s1 ne) (⇒-coe _ _ _ _ Ds _ _ _ _ _) = ne-untyped-⇐ ne Ds
 ne-untyped-⇒ (ne-hcom-r ne) (⇒-hcom _ Dr _ _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Dr
 ne-untyped-⇒ (ne-hcom-s0 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Ds
 ne-untyped-⇒ (ne-hcom-s1 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Ds
@@ -995,6 +995,8 @@ coe-opp-prog : ∀ {σ r s A e} → OppEnd r s → Kan σ A → Prog {σ} (coe r
 coe-opp-prog opp (kan-base cb) = inj₂ (_ , ι-coe-base opp cb)
 coe-opp-prog opp (kan-prod _ _) = inj₂ (_ , ι-coe-prod opp)
 coe-opp-prog opp (kan-pi _ _ _) = inj₂ (_ , ι-coe-pi opp)
+coe-opp-prog opp (kan-pathP _) = inj₂ (_ , ι-coe-pathP opp)
+coe-opp-prog opp (kan-trunc _) = inj₂ (_ , ι-coe-trunc opp)
 
 -- The j-th branch term, including a skipped arm: both brs-∷ and
 -- brs-skip keep the term in the list.
@@ -1223,19 +1225,19 @@ progress-⇒ (⇒-i1 _) = inj₁ nf-i1
 progress-⇒ (⇒-papp _ Dp c _ _) with progress-⇒ Dp
 ... | inj₂ (_ , s) = inj₂ (_ , papp-p s)
 ... | inj₁ nf = nf-path-prog nf Dp c
-progress-⇒ (⇒-coe _ kanA Dr Ds _ _ _ _) with progress-⇐ Dr
+progress-⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) with progress-⇐ Dr
 ... | inj₂ (_ , sr) = inj₂ (_ , coe-r sr)
 ... | inj₁ nfr with nf-ivl-end nfr Dr
 ...   | inj₁ refl with progress-⇐ Ds
 ...     | inj₂ (_ , ss) = inj₂ (_ , coe-s0 ss)
 ...     | inj₁ nfs with nf-ivl-end nfs Ds
 ...       | inj₁ refl = inj₂ (_ , ι-coe00)
-...       | inj₂ refl = coe-opp-prog opp-01 kanA
-progress-⇒ (⇒-coe _ kanA Dr Ds _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
+...       | inj₂ refl = coe-opp-prog opp-01 (kan⊢→Kan kanA)
+progress-⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
 ...     | inj₂ (_ , ss) = inj₂ (_ , coe-s1 ss)
 ...     | inj₁ nfs with nf-ivl-end nfs Ds
 ...       | inj₂ refl = inj₂ (_ , ι-coe11)
-...       | inj₁ refl = coe-opp-prog opp-10 kanA
+...       | inj₁ refl = coe-opp-prog opp-10 (kan⊢→Kan kanA)
 progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) with progress-⇐ Dr
 ... | inj₂ (_ , sr) = inj₂ (_ , hcom-r sr)
 ... | inj₁ nfr with nf-ivl-end nfr Dr

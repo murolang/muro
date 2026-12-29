@@ -27,13 +27,13 @@ open import Relation.Binary.PropositionalEquality.Core
 
 open import Muro.Base using (Mode; run; evid; spec; ok; fail; Qty; affine; reuse; erased)
 open import Muro.Syntax
-open import Muro.Subst using (closed; inst; inst₂; appsFrom; fstTm; sndTm; coePi)
+open import Muro.Subst using (closed; inst; inst₂; appsFrom; fstTm; sndTm; coePi; coePathP; coeTrunc)
 open import Muro.Env using (Sig; Def; lookupDef; lookupList; allowedDef)
 open import Muro.Spine using (ctorSpine; ctorSpine-just)
 open import Muro.Check
   using ( whnf; whnfList; uconsWhnf; dataWhnf; fail≢ok; reuseWhnf; ReuseWhnf; cbn; shared
         ; EndTmView; etv-i0; etv-i1; etv-no; endTmView
-        ; CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-no; coeTyView
+        ; CoeTyView; ctv-nat; ctv-unit; ctv-empty; ctv-f32ty; ctv-wbool; ctv-dty; ctv-prod; ctv-pi; ctv-pathP; ctv-trunc; ctv-no; coeTyView
         ; coeWhnfR; coeWhnfS0; coeWhnfS1; coeWhnfOpp
         ; hcomWhnfR; hcomWhnfS0; hcomWhnfS1; hcomWhnfX01; hcomWhnfX10
         ; TincTmView; ttv-tinc; ttv-no; tincTmView
@@ -1091,6 +1091,12 @@ abstract
       coeOpp opp (ctv-pi q B C) eq′ =
         subst (λ z → σ ⊢[ spec ] coe _ _ (pi q B C) e ⇛* z) (ok-inj eq′)
           (⇛*-one (⇛-coe-pi opp (⇛-refl B) (⇛-refl C) (⇛-refl e)))
+      coeOpp opp (ctv-pathP B a0 a1) eq′ =
+        subst (λ z → σ ⊢[ spec ] coe _ _ (pathP B a0 a1) e ⇛* z) (ok-inj eq′)
+          (⇛*-one (⇛-coe-pathP opp (⇛-refl B) (⇛-refl a0) (⇛-refl a1) (⇛-refl e)))
+      coeOpp {r₀} {s₀} opp (ctv-trunc B) eq′ =
+        ⇛*-step (⇛-coe-trunc opp (⇛-refl B) (⇛-refl e))
+                (go k (rs (n<1+n k)) σ (coeTrunc r₀ s₀ B e) v eq′)
       coeOpp _ (ctv-no _) eq′ = byRefl σ _ v eq′
 
       coeS0 : ∀ {s′} (sv : EndTmView s′) → coeWhnfS0 k σ s′ sv A e ≡ ok v → σ ⊢[ spec ] coe i0 s′ A e ⇛* v

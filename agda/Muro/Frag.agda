@@ -401,3 +401,29 @@ Frag-coePi Fr Fs FB FC Ff =
     (f-coe (Frag-wk Fr) (Frag-wk Fs)
       (Frag-sub (FragS-coeDomσ (f-coe (Frag-wk (Frag-wk Fs)) f-var (Frag-wk₁ (Frag-wk₁ FB)) f-var)) FC)
       (f-app (Frag-wk Ff) (f-coe (Frag-wk Fs) (Frag-wk Fr) (Frag-wk₁ FB) f-var)))
+
+Frag-coePathP : ∀ {n} {r s : Tm n} {B : Tm (ℕ.suc (ℕ.suc n))} {a0 a1 : Tm (ℕ.suc n)} {p : Tm n}
+  → Frag r → Frag s → Frag B → Frag a0 → Frag a1 → Frag p → Frag (coePathP r s B a0 a1 p)
+Frag-coePathP Fr Fs FB Fa0 Fa1 Fp =
+  f-plam
+    (f-hcom (Frag-wk Fr) (Frag-wk Fs)
+      (Frag-wk₁ (Frag-sub (FragS-lifts (FragS-instσ Fs)) FB))
+      f-var
+      (f-coe f-var (Frag-wk (Frag-wk Fs)) (Frag-wk₁ (Frag-wk₁ (Frag-inst FB f-i0))) (Frag-wk₁ Fa0))
+      (f-coe f-var (Frag-wk (Frag-wk Fs)) (Frag-wk₁ (Frag-wk₁ (Frag-inst FB f-i1))) (Frag-wk₁ Fa1))
+      (f-coe (Frag-wk (Frag-wk Fr)) (Frag-wk (Frag-wk Fs)) (Frag-ren coePathSwap FB)
+        (f-papp (Frag-wk (Frag-wk Fp)) f-var)))
+
+Frag-truncPropTm : ∀ {n} {T : Tm n} → Frag T → Frag (truncPropTm T)
+Frag-truncPropTm FT =
+  f-lam (f-trunc FT)
+    (f-lam (Frag-wk (f-trunc FT))
+      (f-plam (f-tsquash f-var f-var f-var)))
+
+Frag-coeTrunc : ∀ {n} {r s : Tm n} {B : Tm (ℕ.suc n)} {e : Tm n}
+  → Frag r → Frag s → Frag B → Frag e → Frag (coeTrunc r s B e)
+Frag-coeTrunc Fr Fs FB Fe =
+  f-trec (Frag-inst FB Fr) (f-trunc (Frag-inst FB Fs)) (Frag-truncPropTm (Frag-inst FB Fs))
+    (f-lam (Frag-inst FB Fr)
+      (f-tinc (f-coe (Frag-wk Fr) (Frag-wk Fs) (Frag-wk₁ FB) f-var)))
+    Fe
