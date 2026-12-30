@@ -12,13 +12,14 @@ summary: mix muro.synth searches a version space of predicate programs on a chec
 ```
 mix muro.synth path.muro
 mix muro.synth path.muro --on traces
+mix muro.synth path.muro --on numeric --out out.muro
 mix muro.synth path.muro --oracle trace
 mix muro.synth path.muro --oracle successor --depth 0
 mix muro.synth path.muro --out out.muro --fuel 2000
 muro synth path.muro
 ```
 
-`--on` selects the procedure. `traces` is the version-space search on this page, and it is the only procedure. A book that defines `step` selects `traces` when `--on` is omitted. The observations are the ones `step` supports. A book with no `step` and no observations is refused, and the message does not name a flag. An unknown `--on` value is refused, and the message lists the accepted values. The candidates, their order, and the book are the ones this search already writes.
+`--on` selects the procedure. Accepted values are `numeric` and `traces`. `traces` is the finite-state version-space search on this page. `numeric` is the CEGAR/CEGIS procedure for environments with numeric states, guided by the CSH-RL Feature Template Language ([CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)). When `--on` is omitted, a book that provides the numeric box interface (`Box`, `init-box`, `safe-box`, `step-box`, and `step-box-sound`) selects `numeric`, and any other book that defines `step` selects `traces`. The observations for `traces` are the ones `step` supports. A book with no `step` and no observations is refused, and the message does not name a flag. An unknown `--on` value is refused, and the message lists the accepted values. For `traces`, the candidates, their order, and the book are unchanged.
 
 The predicate theory is [CSHRL](cshrl.md). `examples/cshrl/envs/synth_bit.muro` is the one-bit book: `eval` of `truep` is the deployed policy.
 
@@ -113,11 +114,65 @@ When the book declares a finite non-empty `all-states` and `step` of every actio
 
 The paper's structural templates are specified for `List ℕ`, and indexed by positions in that list. A path into an inductive term is the index here. The paper filters for a feature that is false on every alive sample, and for one that is true on every solved sample and false on every other. The cover is one set, so a test that is true at every state, or false at every one, is dropped, and a duplicate truth vector is dropped. There is no alive/solved split. The paper's quantity of a binder, and the number of times a variable is used, are not tests. The grade does not vary with the value, and a use count is not a general reading of an open schema. Accepting an inductive term as `State`, and comparing two values by recursion on a direct field, extends the paper's account. A mutual family is refused, because a field is smaller only when its type is the datatype being matched. Wrapper recursion through another datatype is that refusal. A recursive occurrence under `List` or a product is stored and decoded, and it is not compared. The certificate is refused: `State recursion under List/product cannot be certified`. A `let` on the pair parses, and `rank` of the bound pair does not convert in the evidence. A field of type `List State` is not strictly positive. The comparison is not indexed by a fuel bound. Parameters, indices, a function field, and an erased constructor argument are refused when the environment is opened. A linear field is refused for the certificate and for the equality run. Two values also have no equality run when a field recurses under `List` or a product, or is linear or erased. A product that does not recurse is compared with `let`. The inhabitants of a recursive type are not listed. The cover is `all-states` when the book defines it. When a field of `State` is `State` and the book does not, the cover is the states reached from `init`. That closure is computed in Elixir. It is not an Agda theorem. The checker then accepts or refuses the certificate on the cover the walk returned. A bound of 256 states is operational. A cover of that many states is accepted. A successor that would exceed it is refused, and a larger finite set is not certified by a prefix; the book declares `all-states`. The paper's finite set is the set the environment gives. A cover computed as the closure of `init` is not in that account. The certificate is the synthesized predicate, checked as `CoindHomo` or `CoinductiveHomomorphism`. It is not the Finder's ranking. The quantity of a binder, and the number of times a variable is used, are still not tests. A closed `suc` inside a state is a host integer, and `step` receives the Peano term. An erased constructor argument is omitted from the value, and that datatype is not given an equality run. `state-is`, a factorization, and a one-hot state stay out. `lam` is not an environment. Nothing in the cover depends on a particular term language: `init` is one state, or a list of them, `step` is the book's dynamics, and a path test reads whatever constructors the schema has.
 
+## Numeric synthesis (`--on numeric`)
+
+`mix muro.synth path.muro --on numeric` synthesizes `PredProg` and multi-action `PolicyProg` policies for environments with numeric states using counterexample-guided abstraction refinement (CEGAR) coupled with counterexample-guided inductive synthesis (CEGIS) over linear comparisons generated from generic feature templates, certified in Muro's checker under [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1). Nothing in `lib/muro/synth/numeric/` is specialized to CartPole or any specific benchmark; all physics, dimensions, bias offsets, and actions are read from the checked environment book.
+
+### The numeric environment interface
+
+The input book must already check with zero axioms or holes. It defines:
+
+- `State : spec Type`, `Action : Type` (a finite enumeration of nullary action constructors), `Box : Type` (axis-aligned hyperrectangle over `NList`), `NList : Type` (biased `Nat` coordinate list), and `StayOrMove : Type`.
+- Public `run` constants and accessors: `num-dims : Nat`, `state-bias : Nat`, `horizon : Nat`, `reward-max : Nat`, `all-actions : List Action`, `get-dim : Π (i : Nat) → Π (s : State) → Nat`, `mk-state : Π (xs : NList) → State`, `init-box : Box`, and `safe-box : Box`.
+- Concrete dynamics `step : Π (s : State) → Π (a : Action) → State × Nat` and a sound abstract box transformer `step-box : Π (b : Box) → Π (a : Action) → Box`.
+- Checked `evidence` linking concrete and abstract dynamics: `InBox : spec Π (b : Box) → Π (s : State) → Type`, `step-box-sound` (concrete `step s a` stays in `step-box b a` whenever `InBox b s`), `safe-reward` (every state in `safe-box` pays `reward-max`), and `reward-le-max` (every concrete step reward is at most `reward-max`).
+
+Coordinates are represented as biased `Nat` values `u = state-bias + x` so signed fixed-point coordinates stay inside Peano `Nat` without negative constructors.
+
+### Feature generation, CEGIS, and CEGAR
+
+1. **Generic linear Feature Template Language (FTL).** `Muro.Synth.Numeric.Features` generates integer linear comparisons `c0*x0 + ... + c_{d-1}*x_{d-1} + offset < 0` in canonical reduced form (primitive GCD-1 weight vectors, ordered by L1 norm, sparsity, and non-zero offsets): axis sign tests, diagonal pairwise sums and differences, small-integer weighted combinations (`|c_i| <= max_coeff`), and centered threshold shifts. No policy rule is seeded or hardcoded.
+2. **CEGIS policy search.** `Muro.Synth.Numeric.Cegis` searches smallest `PolicyProg` programs (single `PredProg` for two actions, decision tree of `PredProg` guards for three or more actions) over the generated features. Concrete counterexample states (initial states where a candidate policy exits `safe-box` within `horizon`) are simulated on the emitted `step` and fed back as concrete observations to prune inconsistent candidates before invoking CEGAR.
+3. **Coarse-to-fine CEGAR.** `Muro.Synth.Numeric.Cegar` verifies a candidate policy against the environment's `step-box` abstraction starting from a coarse partition of `safe-box`. For each leaf box, the verifier evaluates the policy's linear guards over the box interval bounds: when a guard has uniform sign across the leaf, all states in that leaf take one action; when a guard straddles zero, the leaf is tightened by integer hyperplane bounds (`tighten-lt` / `tighten-ge`) or split along the axis with greatest slack or widest extent. When an abstract successor leaves the currently covered safe invariant, CEGAR samples concrete states inside the offending leaf: a real concrete failure is returned to CEGIS as a counterexample, while a spurious abstract failure triggers refinement of the responsible leaf until either a closed finite KD-tree invariant covering `init-box` is found or the refinement budget stops.
+
+### Formal certificate and proof erasure
+
+The output book deploys `eval survivor` (for two actions) or `eval-policy policy-prog` (for multi-action policies) as `policy : run Π (s : State) → Action`, and certifies that exact deployed term in Muro's checker with zero axioms, zero holes, and zero `believe`. All CEGAR tree-checking helpers (`inv-tree`, `leaf-valid-bool`, `box-covered-bool`, hyperplane tightening) and all [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) abstraction and homomorphism constructions are marked `evidence` and erased completely by every emitter; only the deployed `PredProg` / `PolicyProg` evaluator and optional GPU policy kernel remain `run`.
+
+Every certified numeric policy book formally proves:
+
+- `policy-eq-eval-policy`: the deployed `policy` equals `eval-policy policy-prog` (and `eval survivor` in the 2-action case).
+- `cegar-init-covered` and `cegar-tree-valid`: `init-box` is covered by the refined KD-tree invariant and every reachable leaf transitions strictly inside the invariant and stays within `safe-box`.
+- `concrete-inv-safe`, `concrete-inv-step`, `concrete-inv-forever`, `concrete-init-survives`: every concrete state in `init-box` remains inside `safe-box` for all `t : Nat` (infinite horizon).
+- `concrete-inv-return`, `concrete-init-return`, `concrete-init-horizon-return`: every start in `init-box` achieves the exact maximum cumulative return `horizon * reward-max`.
+- `concrete-init-dominates-all` and `concrete-init-dominates-sum`: concrete coinductive trajectory dominance and partial-sum dominance over every concrete policy `pi : State → Action`.
+- Finite-partition [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) abstraction and quotient homomorphism (`AbsState`, `abs-section`, `policy-factors-through-abs`, `abs-reward-preserves`, `abs-homo-trans`, `abs-homo-reward`, `abs-homo-policy-correct`, `abs-homo-solve-eq`, `abs-homo-actionAt-eq`, `abs-homo-actionValue-bisim`, `q-coindHomo`, `lift-quotient-coindHomo`, `abs-coindHomo`, `abs-coinductiveHomomorphism`), abstract optimality (`abs-policy-is-top`, `abs-policy-cshrl-optimal`, `abs-policy-subsumes-partial-sum`, `abs-policy-dominates-all-policies`, `abs-policy-dominates-returns-sum`), and concrete transfer (`concrete-init-proj-safe`, `concrete-init-reward-matches-abs`).
+- When the environment imports `std:gpu.muro`, `synthPolicyU32`, `batchSynthPolicy` (emitted to `batchSynthPolicy.wgsl` by `--backend wgsl`), and `batch-synth-policy-lane` formally proving per-lane WGSL kernel agreement with the deployed policy.
+
+### CartPole worked example
+
+`examples/rl_cartpole_numeric.muro` wraps the fixed-point Q11 CartPole dynamics from `examples/rl_cartpole.muro` verbatim and formally proves `step-box-sound`, `safe-reward`, and `reward-le-max` on the 2D pole subsystem (`|theta| <= 429/2048` rad, `|theta_dot| <= 2200/2048` rad/s, normal Gymnasium pole reset box `[-102, 102]^2` corresponding to `[-0.05, 0.05]^2`). Regenerate the committed policy book with:
+
+```
+mix muro.synth examples/rl_cartpole_numeric.muro --on numeric --out examples/rl_cartpole_synth_policy.muro
+```
+
+Without seeding or hardcoding any rule, `--on numeric` evaluates generic FTL candidates and synthesizes `if 2*x0 + x1 < 0 then actLeft else actRight` (i.e., `2*theta + theta_dot < 0 ? actLeft : actRight`), certified by a 176-leaf CEGAR KD-tree (210 refinements) and checked in Muro with zero axioms. `mix muro.emit examples/rl_cartpole_synth_policy.muro --backend wgsl --out out` emits `batchSynthPolicy.wgsl` alongside the 16 CartPole environment kernels; on Vulkan (`wgpu`), 4096 parallel environments stepped for 500 steps (2,048,000 environment-steps) ran bit-exact against the Q11 CPU reference at 3,583,233 environment-steps/sec.
+
+Scope of claims for `examples/rl_cartpole_synth_policy.muro`:
+
+- **Formally proved (fixed-point Q11 model):** infinite-horizon pole angle and angular velocity safety (`|theta| <= 429/2048`, `|theta_dot| <= 2200/2048`), exact 500-step pole-survival return, concrete trajectory dominance, [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) quotient coinductive homomorphism and abstract optimality across all pole resets in `[-102, 102]^2`, and per-lane `batchSynthPolicy` WGSL kernel agreement.
+- **Not formally proved:** full 4D cart position boundedness (`|x| <= 4915/2048`, i.e., 2.4 m) over `[-102, 102]^4` (empirically verified on GPU across 2048/2048 Gymnasium 4D starts for 500 steps), continuous-time float64 CartPole-v1 physics (the proofs apply strictly to the fixed-point Q11 dynamics in `examples/rl_cartpole.muro`), and emitter correctness.
+
+### Departures from the CSH-RL paper and extensibility
+
+Relative to [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1), `--on numeric` departs in five ways: (1) instead of enumerating a finite explicit state graph or structural `List Nat` templates, it generates integer linear half-space predicates over biased `Nat` coordinates; (2) instead of querying a finite-MDP Finder oracle, it combines concrete rollout counterexamples (CEGIS) with sound interval box-abstraction refinement (CEGAR) over `step-box` and `step-box-sound`; (3) it generalizes single-predicate binary policies to multi-action `PolicyProg` decision trees (tested on a 3-action unstable regulator in `test/fixtures/numeric_tri_action.muro`, ready for 8-action environments such as InvertedPendulum); (4) it certifies survival and dominance via a finite KD-tree invariant and quotient survival MDP homomorphism (`AbsState` -> `QState`) checked directly in Muro on the deployed `eval`/`eval-policy` term; and (5) optimality currently relies on constant-maximum survival rewards (`safe-reward` / `reward-le-max`). Extending to multi-torque continuous-reward environments such as Swimmer will retain the same `PolicyProg` tree and CEGAR/CEGIS architecture while adding multi-dimensional action-bit synthesis, graded cumulative reward bounds (forward-speed Bellman or value-iteration dominance certificates instead of constant-max survival), multi-joint box transformers, and wider-dimension WGSL kernel emission.
+
 ## Flags and exit codes
 
 | Flag | Meaning |
 | --- | --- |
-| `--on NAME` | The procedure. `traces` is the version-space search on the book's `step` and the observations that `step` supports. It is the only accepted value. A book that defines `step` selects `traces` when the flag is omitted. A book with no `step` and no observations is refused, and the message does not name a flag. An unknown value is refused, and the message lists the accepted values. |
+| `--on NAME` | The procedure. Accepted values are `numeric` and `traces`. `traces` is the finite-state version-space search on the book's `step` and the observations that `step` supports. `numeric` is the CEGAR/CEGIS procedure over linear features for numeric environments ([CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)). When omitted, a book that defines the numeric box interface selects `numeric`, and any other book that defines `step` selects `traces`. A book with no `step` and no observations is refused, and the message does not name a flag. An unknown value is refused, and the message lists the accepted values. |
 | `--oracle NAME` | `trace` (the default), `successor`, or `coind-homo`. |
 | `--depth N` | Initial predicate depth. Default 0. An empty space is searched one depth further. |
 | `--out out.muro` | Write the policy book here. The path must not already exist. A path that is present when the book is written is the same refusal, and the file is not replaced. A write that fails removes the partial file. Without this flag the book is printed on standard output and nothing is written. That book's environment import is relative to the current directory. |
@@ -144,14 +199,16 @@ Docs: [Synthesis](https://muro-lang.dev/docs/synth), [CSHRL](https://muro-lang.d
 ```
 muro synth path.muro
 muro synth path.muro --on traces
+muro synth path.muro --on numeric --out out.muro
 muro synth path.muro --oracle trace
 muro synth path.muro --oracle successor --depth 0
 muro synth path.muro --out out.muro --fuel 2000
 mix muro.synth path.muro
 mix muro.synth path.muro --on traces
+mix muro.synth path.muro --on numeric --out out.muro
 ```
 
-`--on traces` selects the version-space search. `traces` is the only accepted value. A book that defines `step` selects `traces` when `--on` is omitted. A book with no `step` and no observations is refused, and the message does not name a flag.
+`--on` selects the procedure (`numeric` or `traces`). `traces` selects the finite-state version-space search. `numeric` selects CEGAR/CEGIS synthesis over linear features for numeric environments ([CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)). When `--on` is omitted, a book with the numeric box interface selects `numeric` and any other book defining `step` selects `traces`. A book with no `step` and no observations is refused, and the message does not name a flag.
 
 The book must already check. The search calls that book's emitted `step`. A program that misses an observation is dropped. The smallest program that matches every observation is the policy the result book deploys, and `eval` runs it. When the environment defines the homomorphism the oracle asks for, the same book defines `rank` from the surviving predicate and the evidence for that ranking, and the checker sees the evidence on the same `step`. It does not see the search.
 

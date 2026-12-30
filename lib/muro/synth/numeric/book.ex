@@ -457,7 +457,7 @@ defmodule Muro.Synth.Numeric.Book do
               | eq => false
               | gt => false))
 
-    def c-le-nat : run Π (a : Nat) → Π (+ b : Nat) → Bool :=
+    def c-le-nat : evidence Π (a : Nat) → Π (+ b : Nat) → Bool :=
       λ (a : Nat) → λ (+ b : Nat) →
         c-with-nat Bool a (λ (+ va : Nat) →
           c-with-nat Bool b (λ (+ vb : Nat) →
@@ -707,13 +707,13 @@ defmodule Muro.Synth.Numeric.Book do
       blnil  : BoxList
       blcons : Π (+ b : Box) → Π (+ rest : BoxList) → BoxList
 
-    def bl-append : run Π (xs : BoxList) → Π (ys : BoxList) → BoxList :=
+    def bl-append : evidence Π (xs : BoxList) → Π (ys : BoxList) → BoxList :=
       λ (xs : BoxList) → λ (ys : BoxList) →
         match xs motive (λ _ → BoxList)
           | blnil => ys
           | blcons b rest => blcons b (bl-append rest ys)
 
-    def bl-bind : run Π (+ f : Π (+ b : Box) → BoxList) → Π (bs : BoxList) → BoxList :=
+    def bl-bind : evidence Π (+ f : Π (+ b : Box) → BoxList) → Π (bs : BoxList) → BoxList :=
       λ (+ f : Π (+ b : Box) → BoxList) → λ (bs : BoxList) →
         match bs motive (λ _ → BoxList)
           | blnil => blnil
@@ -756,7 +756,7 @@ defmodule Muro.Synth.Numeric.Book do
                 | cinl hb => c-in-bl-append-l (f b) (bl-bind f rest) s (hf b hb)
                 | cinr hr => c-in-bl-append-r (f b) (bl-bind f rest) s (c-in-bl-bind f rest s hf hr)
 
-    def box-sub-bool : run Π (a : Box) → Π (b : Box) → Bool :=
+    def box-sub-bool : evidence Π (a : Box) → Π (b : Box) → Bool :=
       λ (a : Box) → λ (b : Box) →
         match b motive (λ _ → Bool)
           | bnil => true
@@ -792,7 +792,7 @@ defmodule Muro.Synth.Numeric.Book do
                         le-trans (get-dim s d) ahi bhi hauHi (c-le-true ahi bhi hhiB)),
                        c-box-sub-at-sound brest arest (suc d) s hRest hrest)
 
-    def box-nonempty-bool : run Π (b : Box) → Bool :=
+    def box-nonempty-bool : evidence Π (b : Box) → Bool :=
       λ (b : Box) →
         match b motive (λ _ → Bool)
           | bnil => true
@@ -821,7 +821,7 @@ defmodule Muro.Synth.Numeric.Book do
                              λ (_ : {false ≡ false : Bool}) →
                       c-le-not-gt lo hi (le-trans lo (get-dim s d) hi hlo hhi) (c-le-false lo hi hlf)) refl hf
 
-    def box-lin-min : run Π (ws : NList) → Π (b : Box) → Nat :=
+    def box-lin-min : evidence Π (ws : NList) → Π (b : Box) → Nat :=
       λ (ws : NList) → λ (b : Box) →
         match ws motive (λ _ → Nat)
           | nnil => 0
@@ -831,7 +831,7 @@ defmodule Muro.Synth.Numeric.Book do
                 | bcons lo _ br =>
                     c-with-nat Nat (box-lin-min wr br) (λ (+ r : Nat) → plus (times w lo) r))
 
-    def box-lin-max : run Π (ws : NList) → Π (b : Box) → Nat :=
+    def box-lin-max : evidence Π (ws : NList) → Π (b : Box) → Nat :=
       λ (ws : NList) → λ (b : Box) →
         match ws motive (λ _ → Nat)
           | nnil => 0
@@ -873,7 +873,7 @@ defmodule Muro.Synth.Numeric.Book do
                 | bnil => Empty
                 | bcons _ _ br => FitLen wr br)
 
-    def fit-len-bool : run Π (ws : NList) → Π (b : Box) → Bool :=
+    def fit-len-bool : evidence Π (ws : NList) → Π (b : Box) → Bool :=
       λ (ws : NList) → λ (b : Box) →
         match ws motive (λ _ → Bool)
           | nnil => true
@@ -919,25 +919,25 @@ defmodule Muro.Synth.Numeric.Book do
                         (c-times-mono-right w (get-dim s d) hi hhi)
                         (c-box-lin-max-ge wr br (suc d) s hfit hRest)
 
-    def tighten-hi-coord : run Π (+ wl : Nat) → Π (+ hi : Nat) → Π (+ rhsMax : Nat) → Π (+ otherMin : Nat) → Nat :=
+    def tighten-hi-coord : evidence Π (+ wl : Nat) → Π (+ hi : Nat) → Π (+ rhsMax : Nat) → Π (+ otherMin : Nat) → Nat :=
       λ (+ wl : Nat) → λ (+ hi : Nat) → λ (+ rhsMax : Nat) → λ (+ otherMin : Nat) →
         match wl motive (λ _ → Nat)
           | 0 => hi
           | suc w1 => min hi (quot (minus rhsMax otherMin) (suc w1))
 
-    def tighten-lo-coord : run Π (+ wr : Nat) → Π (+ lo : Nat) → Π (+ lhsMin : Nat) → Π (+ otherMax : Nat) → Nat :=
+    def tighten-lo-coord : evidence Π (+ wr : Nat) → Π (+ lo : Nat) → Π (+ lhsMin : Nat) → Π (+ otherMax : Nat) → Nat :=
       λ (+ wr : Nat) → λ (+ lo : Nat) → λ (+ lhsMin : Nat) → λ (+ otherMax : Nat) →
         match wr motive (λ _ → Nat)
           | 0 => lo
           | suc w1 => max lo (quot (plus (minus lhsMin otherMax) w1) (suc w1))
 
-    def nhead : run Π (ws : NList) → Nat :=
+    def nhead : evidence Π (ws : NList) → Nat :=
       λ (ws : NList) → match ws motive (λ _ → Nat) | nnil => 0 | ncons w _ => w
 
-    def ntail : run Π (ws : NList) → NList :=
+    def ntail : evidence Π (ws : NList) → NList :=
       λ (ws : NList) → match ws motive (λ _ → NList) | nnil => nnil | ncons _ r => r
 
-    def tighten-walk : run
+    def tighten-walk : evidence
         Π (b : Box) → Π (+ ls : NList) → Π (+ rs : NList) →
         Π (+ cL : Nat) → Π (+ cR : Nat) →
         Π (+ lhsMin : Nat) → Π (+ rhsMax : Nat) →
@@ -963,7 +963,7 @@ defmodule Muro.Synth.Numeric.Book do
                     (c-with-nat Nat (nhead ls) (λ (+ wl : Nat) → plus preLMin (times wl lo)))
                     (c-with-nat Nat (nhead rs) (λ (+ wr : Nat) → plus preRMax (times wr hi))))
 
-    def tighten-le-with-bounds : run
+    def tighten-le-with-bounds : evidence
         Π (+ ls : NList) → Π (+ cL : Nat) → Π (+ rs : NList) → Π (+ cR : Nat) →
         Π (+ b : Box) → Π (+ lhsMin : Nat) → Π (+ rhsMax : Nat) → BoxList :=
       λ (+ ls : NList) → λ (+ cL : Nat) → λ (+ rs : NList) → λ (+ cR : Nat) →
@@ -975,7 +975,7 @@ defmodule Muro.Synth.Numeric.Book do
                 | false => blnil)
           | false => blnil
 
-    def tighten-le-box : run Π (+ ls : NList) → Π (+ cL : Nat) → Π (+ rs : NList) → Π (+ cR : Nat) →
+    def tighten-le-box : evidence Π (+ ls : NList) → Π (+ cL : Nat) → Π (+ rs : NList) → Π (+ cR : Nat) →
                              Π (+ b : Box) → BoxList :=
       λ (+ ls : NList) → λ (+ cL : Nat) → λ (+ rs : NList) → λ (+ cR : Nat) → λ (+ b : Box) →
         match (and (fit-len-bool ls b) (fit-len-bool rs b)) motive (λ _ → BoxList)
@@ -1399,7 +1399,7 @@ defmodule Muro.Synth.Numeric.Book do
                       (c-le-false (plus (box-lin-min ls b) cL) (plus (box-lin-max rs b) cR) hfe)) refl
           | false => λ (_ : {and (fit-len-bool ls b) (fit-len-bool rs b) ≡ false : Bool}) → cinl hb) refl
 
-    def tighten-feat : run Π (+ f : Feature) → Π (bit : Bool) → Π (+ b : Box) → BoxList :=
+    def tighten-feat : evidence Π (+ f : Feature) → Π (bit : Bool) → Π (+ b : Box) → BoxList :=
       λ (+ f : Feature) → λ (bit : Bool) → λ (+ b : Box) →
         match f motive (λ _ → BoxList)
           | linFeat ps ns cl cr =>
@@ -1429,7 +1429,7 @@ defmodule Muro.Synth.Numeric.Book do
                       c-tighten-le-box-sound ns cr ps cl b s hb
                         (c-lt-false (plus (eval-lin ps 0 s) cl) (plus (eval-lin ns 0 s) cr) hf)
 
-    def tighten-pred : run Π (+ p : PredProg) → Π (+ bit : Bool) → Π (+ b : Box) → BoxList :=
+    def tighten-pred : evidence Π (+ p : PredProg) → Π (+ bit : Bool) → Π (+ b : Box) → BoxList :=
       λ (+ p : PredProg) → λ (+ bit : Bool) → λ (+ b : Box) →
         match p motive (λ _ → BoxList)
           | feat f => tighten-feat f bit b
@@ -1545,21 +1545,21 @@ defmodule Muro.Synth.Numeric.Book do
                 | gt => InTree right s)
           | cfail => Empty
 
-    def box-get-lo : run Π (d : Nat) → Π (b : Box) → Nat :=
+    def box-get-lo : evidence Π (d : Nat) → Π (b : Box) → Nat :=
       λ (d : Nat) → λ (b : Box) →
         match b motive (λ _ → Nat)
           | bnil => 0
           | bcons lo _ rest =>
               (match d motive (λ _ → Nat) | 0 => lo | suc d1 => box-get-lo d1 rest)
 
-    def box-get-hi : run Π (d : Nat) → Π (b : Box) → Nat :=
+    def box-get-hi : evidence Π (d : Nat) → Π (b : Box) → Nat :=
       λ (d : Nat) → λ (b : Box) →
         match b motive (λ _ → Nat)
           | bnil => 0
           | bcons _ hi rest =>
               (match d motive (λ _ → Nat) | 0 => hi | suc d1 => box-get-hi d1 rest)
 
-    def box-set-hi : run Π (d : Nat) → Π (+ nh : Nat) → Π (b : Box) → Box :=
+    def box-set-hi : evidence Π (d : Nat) → Π (+ nh : Nat) → Π (b : Box) → Box :=
       λ (d : Nat) → λ (+ nh : Nat) → λ (b : Box) →
         match b motive (λ _ → Box)
           | bnil => bnil
@@ -1568,7 +1568,7 @@ defmodule Muro.Synth.Numeric.Book do
                 | 0 => bcons lo nh rest
                 | suc d1 => bcons lo hi (box-set-hi d1 nh rest))
 
-    def box-set-lo : run Π (d : Nat) → Π (+ nl : Nat) → Π (b : Box) → Box :=
+    def box-set-lo : evidence Π (d : Nat) → Π (+ nl : Nat) → Π (b : Box) → Box :=
       λ (d : Nat) → λ (+ nl : Nat) → λ (b : Box) →
         match b motive (λ _ → Box)
           | bnil => bnil
@@ -1577,14 +1577,14 @@ defmodule Muro.Synth.Numeric.Book do
                 | 0 => bcons nl hi rest
                 | suc d1 => bcons lo hi (box-set-lo d1 nl rest))
 
-    def box-has-dim : run Π (d : Nat) → Π (b : Box) → Bool :=
+    def box-has-dim : evidence Π (d : Nat) → Π (b : Box) → Bool :=
       λ (d : Nat) → λ (b : Box) →
         match b motive (λ _ → Bool)
           | bnil => false
           | bcons _ _ rest =>
               (match d motive (λ _ → Bool) | 0 => true | suc d1 => box-has-dim d1 rest)
 
-    def box-covered-bool : run Π (+ b : Box) → Π (t : CellTree) → Bool :=
+    def box-covered-bool : evidence Π (+ b : Box) → Π (t : CellTree) → Bool :=
       λ (+ b : Box) → λ (t : CellTree) →
         match t motive (λ _ → Bool)
           | cleaf c => box-sub-bool b c
@@ -1809,7 +1809,7 @@ defmodule Muro.Synth.Numeric.Book do
           | cfail => λ (+ b : Box) → λ (+ s : State) → λ (_ : InBox b s) → λ (hf : {false ≡ true : Bool}) →
               c-neq-ft hf
 
-    def step-bl-covered-bool : run Π (bs : BoxList) → Π (+ a : Action) → Π (+ root : CellTree) → Bool :=
+    def step-bl-covered-bool : evidence Π (bs : BoxList) → Π (+ a : Action) → Π (+ root : CellTree) → Bool :=
       λ (bs : BoxList) → λ (+ a : Action) → λ (+ root : CellTree) →
         match bs motive (λ _ → Bool)
           | blnil => true
@@ -1817,7 +1817,7 @@ defmodule Muro.Synth.Numeric.Book do
               and (and (box-covered-bool (step-box b a) root) (box-covered-bool b root))
                   (step-bl-covered-bool rest a root)
 
-    def policy-bl-valid-bool : run Π (+ pp : PolicyProg) → Π (+ bs : BoxList) → Π (+ root : CellTree) → Bool :=
+    def policy-bl-valid-bool : evidence Π (+ pp : PolicyProg) → Π (+ bs : BoxList) → Π (+ root : CellTree) → Bool :=
       λ (+ pp : PolicyProg) → λ (+ bs : BoxList) → λ (+ root : CellTree) →
         match pp motive (λ _ → Bool)
           | paction a => step-bl-covered-bool bs a root
@@ -1825,7 +1825,7 @@ defmodule Muro.Synth.Numeric.Book do
               and (policy-bl-valid-bool tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs) root)
                   (policy-bl-valid-bool fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs) root)
 
-    def leaf-valid-bool : run Π (+ b : Box) → Π (+ root : CellTree) → Bool :=
+    def leaf-valid-bool : evidence Π (+ b : Box) → Π (+ root : CellTree) → Bool :=
       λ (+ b : Box) → λ (+ root : CellTree) →
         and (box-sub-bool b safe-box)
             (policy-bl-valid-bool policy-prog (blcons b blnil) root)
@@ -1884,7 +1884,7 @@ defmodule Muro.Synth.Numeric.Book do
         rewrite hstay motive (λ z → {and z (step-bl-covered-bool rest a root) ≡ true : Bool}) in
         hrest
 
-    def inv-tree : run CellTree :=
+    def inv-tree : evidence CellTree :=
       #{inv_tree_str}
 
     def cegar-init-covered : evidence {box-covered-bool init-box inv-tree ≡ true : Bool} := refl
@@ -2039,7 +2039,7 @@ defmodule Muro.Synth.Numeric.Book do
         end,
         unless MapSet.member?(env_names, "tabulate") do
           """
-          def tabulate : run Π (- R : Type) → Π (+ f : Nat → R) → Π (k : Nat) → Stream R :=
+          def tabulate : evidence Π (- R : Type) → Π (+ f : Nat → R) → Π (k : Nat) → Stream R :=
             λ (- R : Type) → λ (+ f : Nat → R) → λ (k : Nat) →
               unfold k (λ (+ j : Nat) → (f j, suc j))
           """
@@ -2089,13 +2089,13 @@ defmodule Muro.Synth.Numeric.Book do
               c-plus-mono (head x) (head y) (partialSumNat m (tail x)) (partialSumNat m (tail y))
                 hd (partialSumNat-dom-mono m (tail x) (tail y) tl)
 
-    def rollout : run Π (+ pol : Π (+ s : State) → Action) → Π (t : Nat) → Π (+ s : State) → State :=
+    def rollout : evidence Π (+ pol : Π (+ s : State) → Action) → Π (t : Nat) → Π (+ s : State) → State :=
       λ (+ pol : Π (+ s : State) → Action) → λ (t : Nat) →
         match t motive (λ _ → Π (+ s : State) → State)
           | 0 => λ (+ s : State) → s
           | suc t1 => λ (+ s : State) → rollout pol t1 (fst (step s (pol s)))
 
-    def concreteReturns : run Π (+ pol : Π (+ s : State) → Action) → Π (+ s : State) → Stream Nat :=
+    def concreteReturns : evidence Π (+ pol : Π (+ s : State) → Action) → Π (+ s : State) → Stream Nat :=
       λ (+ pol : Π (+ s : State) → Action) → λ (+ s : State) →
         unfold s (λ (+ x : State) → (snd (step x (pol x)), fst (step x (pol x))))
 
@@ -2227,13 +2227,13 @@ defmodule Muro.Synth.Numeric.Book do
             absSafe : Π (+ a : Action) → AbsState
             absOut  : AbsState
 
-          def project : run Π (+ s : State) → AbsState :=
+          def project : evidence Π (+ s : State) → AbsState :=
             λ (+ s : State) →
               match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
                 | true => absSafe (policy s)
                 | false => absOut
 
-          def embed : run Π (+ q : AbsState) → State :=
+          def embed : evidence Π (+ q : AbsState) → State :=
             λ (+ q : AbsState) →
               match q motive (λ _ → State)
                 | absSafe a =>
@@ -2241,13 +2241,13 @@ defmodule Muro.Synth.Numeric.Book do
           #{embed_arms})
                 | absOut => #{out_state}
 
-          def absPolicy : run Π (+ s : AbsState) → Action :=
+          def absPolicy : evidence Π (+ s : AbsState) → Action :=
             λ (+ s : AbsState) →
               match s motive (λ _ → Action)
                 | absSafe a => a
                 | absOut => #{default_act}
 
-          def absReward : run Π (+ s : AbsState) → Nat :=
+          def absReward : evidence Π (+ s : AbsState) → Nat :=
             λ (+ s : AbsState) →
               match s motive (λ _ → Nat)
                 | absSafe _ => reward-max
@@ -2281,14 +2281,14 @@ defmodule Muro.Synth.Numeric.Book do
               sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h2))
           """,
           """
-          def absToQ : run Π (+ s : AbsState) → QState :=
+          def absToQ : evidence Π (+ s : AbsState) → QState :=
             λ (+ s : AbsState) →
               match s motive (λ _ → QState)
                 | absSafe _ => qSafe
                 | absOut => qFail
           """,
           """
-          def absMove : run Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
+          def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
             λ (+ s : AbsState) → λ (+ a : Action) →
               match s motive (λ _ → AbsState)
                 | absSafe p =>
@@ -2351,25 +2351,25 @@ defmodule Muro.Synth.Numeric.Book do
             absSafe : AbsState
             absOut  : AbsState
 
-          def project : run Π (+ s : State) → AbsState :=
+          def project : evidence Π (+ s : State) → AbsState :=
             λ (+ s : State) →
               match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
                 | true => absSafe
                 | false => absOut
 
-          def embed : run Π (+ q : AbsState) → State :=
+          def embed : evidence Π (+ q : AbsState) → State :=
             λ (+ q : AbsState) →
               match q motive (λ _ → State)
                 | absSafe => mk-state #{Features.muro_nlist(safe_witness)}
                 | absOut => #{out_state}
 
-          def absPolicy : run Π (+ s : AbsState) → Action :=
+          def absPolicy : evidence Π (+ s : AbsState) → Action :=
             λ (+ s : AbsState) →
               match s motive (λ _ → Action)
                 | absSafe => #{safe_act}
                 | absOut => #{default_act}
 
-          def absReward : run Π (+ s : AbsState) → Nat :=
+          def absReward : evidence Π (+ s : AbsState) → Nat :=
             λ (+ s : AbsState) →
               match s motive (λ _ → Nat)
                 | absSafe => reward-max
@@ -2394,14 +2394,14 @@ defmodule Muro.Synth.Numeric.Book do
               sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h2))
           """,
           """
-          def absToQ : run Π (+ s : AbsState) → QState :=
+          def absToQ : evidence Π (+ s : AbsState) → QState :=
             λ (+ s : AbsState) →
               match s motive (λ _ → QState)
                 | absSafe => qSafe
                 | absOut => qFail
           """,
           """
-          def absMove : run Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
+          def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
             λ (+ s : AbsState) → λ (+ a : Action) →
               match s motive (λ _ → AbsState)
                 | absSafe =>
@@ -2467,7 +2467,7 @@ defmodule Muro.Synth.Numeric.Book do
     --    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
     -- ---------------------------------------------------------------------------
 
-    def c-in-box-at-bool : run Π (+ d : Nat) → Π (b : Box) → Π (+ s : State) → Bool :=
+    def c-in-box-at-bool : evidence Π (+ d : Nat) → Π (b : Box) → Π (+ s : State) → Bool :=
       λ (+ d : Nat) → λ (b : Box) → λ (+ s : State) →
         match b motive (λ _ → Bool)
           | bnil => true
@@ -2475,7 +2475,7 @@ defmodule Muro.Synth.Numeric.Book do
               and (and (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi))
                   (c-in-box-at-bool (suc d) rest s)
 
-    def in-tree-bool : run Π (t : CellTree) → Π (+ s : State) → Bool :=
+    def in-tree-bool : evidence Π (t : CellTree) → Π (+ s : State) → Bool :=
       λ (t : CellTree) → λ (+ s : State) →
         match t motive (λ _ → Bool)
           | cleaf b => c-in-box-at-bool 0 b s
@@ -2559,34 +2559,34 @@ defmodule Muro.Synth.Numeric.Book do
       qFollow  : QAction
       qDeviate : QAction
 
-    def qStateRank : run Π (q : QState) → Nat :=
+    def qStateRank : evidence Π (q : QState) → Nat :=
       λ (q : QState) → match q motive (λ _ → Nat) | qSafe => 1 | qFail => 0
 
-    def qReward : run Π (q : QState) → Nat :=
+    def qReward : evidence Π (q : QState) → Nat :=
       λ (q : QState) → match q motive (λ _ → Nat) | qSafe => reward-max | qFail => 0
 
-    def qMove : run Π (q : QState) → Π (a : QAction) → QState :=
+    def qMove : evidence Π (q : QState) → Π (a : QAction) → QState :=
       λ (q : QState) → λ (a : QAction) →
         match q motive (λ _ → QState)
           | qSafe => (match a motive (λ _ → QState) | qFollow => qSafe | qDeviate => qFail)
           | qFail => qFail
 
-    def qSolve : run Π (+ n : Nat) → Π (+ q : QState) → Nat :=
+    def qSolve : evidence Π (+ n : Nat) → Π (+ q : QState) → Nat :=
       λ (+ n : Nat) →
         match n motive (λ _ → Π (+ q : QState) → Nat)
           | 0 => λ (+ q : QState) → qReward q
           | suc m => λ (+ q : QState) → max (qSolve m (qMove q qFollow)) (qSolve m (qMove q qDeviate))
 
-    def qValue : run Π (+ q : QState) → Stream Nat :=
+    def qValue : evidence Π (+ q : QState) → Stream Nat :=
       λ (+ q : QState) → tabulate Nat (λ (n : Nat) → qSolve n q) 0
 
-    def qActionAt : run Π (+ q : QState) → Π (+ a : QAction) → Π (n : Nat) → Nat :=
+    def qActionAt : evidence Π (+ q : QState) → Π (+ a : QAction) → Π (n : Nat) → Nat :=
       λ (+ q : QState) → λ (+ a : QAction) → λ (n : Nat) →
         match n motive (λ _ → Nat)
           | 0 => qReward q
           | suc m => qSolve m (qMove q a)
 
-    def qActionValue : run Π (+ q : QState) → Π (+ a : QAction) → Stream Nat :=
+    def qActionValue : evidence Π (+ q : QState) → Π (+ a : QAction) → Stream Nat :=
       λ (+ q : QState) → λ (+ a : QAction) → tabulate Nat (λ (n : Nat) → qActionAt q a n) 0
 
     def qRank : spec Π (q : QState) → Π (a : QAction) → Π (b : QAction) → Type :=
@@ -2701,12 +2701,12 @@ defmodule Muro.Synth.Numeric.Book do
 
     #{String.trim_trailing(abs_to_q_def)}
 
-    def c-action-eq : run Π (a : Action) → Π (b : Action) → Bool :=
+    def c-action-eq : evidence Π (a : Action) → Π (b : Action) → Bool :=
       λ (a : Action) → λ (b : Action) →
         match a motive (λ _ → Bool)
     #{action_eq_arms}
 
-    def absActToQ : run Π (+ s : AbsState) → Π (+ a : Action) → QAction :=
+    def absActToQ : evidence Π (+ s : AbsState) → Π (+ a : Action) → QAction :=
       λ (+ s : AbsState) → λ (+ a : Action) →
         match (c-action-eq a (absPolicy s)) motive (λ _ → QAction)
           | true => qFollow
@@ -2753,25 +2753,25 @@ defmodule Muro.Synth.Numeric.Book do
                       | 0 => refl
                       | suc c1 => cong Nat Nat (λ (w : Nat) → suc w) (max (max a1 b1) c1) (max a1 (max b1 c1)) (c-max-assoc a1 b1 c1)
 
-    def absSolve : run Π (+ n : Nat) → Π (+ s : AbsState) → Nat :=
+    def absSolve : evidence Π (+ n : Nat) → Π (+ s : AbsState) → Nat :=
       λ (+ n : Nat) →
         match n motive (λ _ → Π (+ s : AbsState) → Nat)
           | 0 => λ (+ s : AbsState) → absReward s
           | suc m => λ (+ s : AbsState) → #{abs_solve_suc}
 
-    def absValue : run Π (+ s : AbsState) → Stream Nat :=
+    def absValue : evidence Π (+ s : AbsState) → Stream Nat :=
       λ (+ s : AbsState) → tabulate Nat (λ (n : Nat) → absSolve n s) 0
 
-    def absActionAt : run Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) → Nat :=
+    def absActionAt : evidence Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) → Nat :=
       λ (+ s : AbsState) → λ (+ a : Action) → λ (n : Nat) →
         match n motive (λ _ → Nat)
           | 0 => absReward s
           | suc m => absSolve m (absMove s a)
 
-    def absActionValue : run Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
+    def absActionValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
       λ (+ s : AbsState) → λ (+ a : Action) → tabulate Nat (λ (n : Nat) → absActionAt s a n) 0
 
-    def absSuccessorValue : run Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
+    def absSuccessorValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
       λ (+ s : AbsState) → λ (+ a : Action) → absValue (absMove s a)
 
     #{abs_homo_solve_eq}
@@ -2875,7 +2875,7 @@ defmodule Muro.Synth.Numeric.Book do
         partialSumNat-dom-mono N (absActionValue s a) (absActionValue s (absPolicy s))
           (abs-policy-cshrl-optimal s a)
 
-    def absReturns : run Π (+ pol : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Stream Nat :=
+    def absReturns : evidence Π (+ pol : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Stream Nat :=
       λ (+ pol : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
         unfold s (λ (+ x : AbsState) → (absReward x, absMove x (pol x)))
 

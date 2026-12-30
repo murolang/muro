@@ -153,8 +153,10 @@ lib/muro/ir/session/migrate.ex validated session checkpointing (`muro.session.ch
 lib/muro/example.ex     same book as Agda
 lib/muro/mutate.ex      mutants of run definitions (`mix muro.mutate`)
 lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth`)
-lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank
-lib/muro/synth/procedure/traces.ex  the version-space search (`--on traces`)
+lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank (`numeric`, `traces`)
+lib/muro/synth/procedure/traces.ex  the finite-state version-space search (`--on traces`)
+lib/muro/synth/procedure/numeric.ex  CEGAR/CEGIS synthesis over linear features for numeric environments (`--on numeric`, https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+lib/muro/synth/numeric/  numeric host bridge, generic linear FTL generator, KD-tree CEGAR verifier, CEGIS loop, and CSH-RL policy book emitter
 lib/muro/fill.ex        one definition body by search (`mix muro.fill`); the checker decides
 lib/muro/trace.ex       one session or one choreography, stepped against a recorded NDJSON trace, or written out as valid traces (`mix muro.trace`)
 lib/muro/run.ex         evaluate a checked public `run` definition on literal arguments and format the value (`mix muro.run`)
@@ -243,7 +245,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.41`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.42`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -256,7 +258,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.41.ez
+mix archive.install muro-0.29.42.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -357,7 +359,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.41
+Muro v0.29.42
 All terms check. Design rule: evidence never becomes a run.
 ```
 
