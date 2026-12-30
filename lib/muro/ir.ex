@@ -2484,6 +2484,10 @@ defmodule Muro.IR do
       free_names(c, MapSet.put(bound, jc))
   end
 
+  defp free_names({:nu, x, t}, bound) do
+    free_names(t, MapSet.put(bound, x))
+  end
+
   defp free_names({:unf, s, {:lam, _, a, x, t}}, bound) do
     free_names(s, bound) ++ free_names(a, bound) ++ free_names(t, MapSet.put(bound, x))
   end

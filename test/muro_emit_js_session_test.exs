@@ -226,6 +226,63 @@ defmodule Muro.EmitJSSessionTest do
     assert source =~ "export const ask ="
   end
 
+  test "a Unit match motive binder may shadow a session name without leaking" do
+    src = """
+    session ping := send Nat end
+    def idTy : spec Π (_ : Unit) → Type := λ (_ : Unit) → Nat
+    def useUnit : run Π (u : Unit) → Nat :=
+      λ (u : Unit) → match u motive (λ ping → idTy ping) | tt => 7
+    """
+
+    dir = tmp()
+    path = write!(dir, "shadow_unit.muro", src)
+    assert Muro.check_file(path) == :ok
+    assert {:ok, [mjs_path | _]} = Muro.emit_js(path)
+    source = File.read!(mjs_path)
+    assert source =~ "export function useUnit("
+    assert source =~ "export const ping ="
+
+    if @node do
+      script = """
+      import { useUnit } from "./shadow_unit.mjs";
+      if (useUnit(null) !== 7n) throw new Error("unexpected result");
+      console.log("ok");
+      """
+
+      assert node!([write!(dir, "drive.mjs", script)], dir) =~ "ok"
+    end
+
+    leak_scrut = """
+    session ping := send Nat end
+    def useUnit : run Nat :=
+      match ping motive (λ ping → Nat) | tt => 7
+    """
+
+    assert {:error, "c:session in useUnit (session)"} =
+             Emit.JS.render(parse!(leak_scrut), "leak_scrut", path: "leak_scrut.muro")
+
+    leak_body = """
+    session ping := send Nat end
+    def useUnit : run Π (u : Unit) → Nat :=
+      λ (u : Unit) → match u motive (λ ping → Nat) | tt => ping
+    """
+
+    assert {:error, "c:session in useUnit (session)"} =
+             Emit.JS.render(parse!(leak_body), "leak_body", path: "leak_body.muro")
+
+    nu_shadow = """
+    session ping := send Nat end
+    def s : run (ν ping → Nat × ping) :=
+      unfold 0 (λ (n : Nat) → (n, suc n))
+    """
+
+    assert {:ok, nu_source, _nu_types} =
+             Emit.JS.render(parse!(nu_shadow), "nu_shadow", path: "nu_shadow.muro")
+
+    assert nu_source =~ "export function s("
+    assert nu_source =~ "export const ping ="
+  end
+
   test "an omitted session does not claim a JavaScript identifier" do
     omitted = """
     session function := rec X. X

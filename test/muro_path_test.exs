@@ -3536,6 +3536,36 @@ defmodule Muro.PathTest do
 
       assert check_src(multi_tt_src) == :ok
 
+      # Single-arm `| tt x => ...` with field binders stays a data match.
+      one_arg_tt_src = """
+      data OneArg : Type where
+        tt : Nat → OneArg
+
+      def checkOneArg : run Π (v : OneArg) → Nat :=
+        λ (v : OneArg) →
+          match v motive (λ _ → Nat)
+            | tt n => n
+      """
+
+      assert check_src(one_arg_tt_src) == :ok
+
+      # Single-arm nullary `| tt => ...` always parses as a Unit match, so a
+      # single-constructor data type with sole nullary constructor `tt` is
+      # refused against Unit (documented in manual/grammar.md).
+      one_val_tt_src = """
+      data OneVal : Type where
+        tt : OneVal
+
+      def checkOneVal : run Π (v : OneVal) → Nat :=
+        λ (v : OneVal) →
+          match v motive (λ _ → Nat)
+            | tt => 0
+      """
+
+      assert {:error, one_val_msg} = check_src(one_val_tt_src)
+      assert one_val_msg =~ "cannot convert OneVal"
+      assert one_val_msg =~ "Unit"
+
       # Boundary projection walks under pdiscr cleanly.
       bdry_src = """
       def pdiscr-bdry : evidence
@@ -3709,6 +3739,173 @@ defmodule Muro.PathTest do
 
       hover_p = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 13})
       assert hover_p["contents"]["value"] =~ "Nat"
+    end
+
+    test "erased pdiscr argument checks, erases across runtime backends, and refuses axioms, non-positivity, and unused linear b" do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_pdiscr_edges_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        # 1. A run passing pdiscr b p as an erased argument checks and emits with zero pdiscr leakage.
+        erased_src = """
+        def keep : run Π (x : Nat) → Π (-e : Empty) → Nat :=
+          λ (x : Nat) → λ (-e : Empty) → x
+
+        def erasedProof : run Π (n : Nat) → Π (-p : {0 ≡ suc n : (_ : I) → Nat}) → Nat :=
+          λ (n : Nat) → λ (-p : {0 ≡ suc n : (_ : I) → Nat}) →
+            keep n (pdiscr n p)
+        """
+
+        erased_path = Path.join(dir, "erased_proof.muro")
+        File.write!(erased_path, erased_src)
+        assert Muro.check_file(erased_path) == :ok
+
+        assert {:ok, ex_src} = Muro.emit_file(erased_path, Muro.ErasedProofOut)
+        assert ex_src =~ "def erasedProof("
+        refute ex_src =~ "pdiscr"
+
+        for {backend, res} <- [
+              {:c, elem(ExUnit.CaptureIO.with_io(fn -> Muro.emit_c(erased_path) end), 0)},
+              {:rust, Muro.emit_rust(erased_path)},
+              {:zig, Muro.emit_zig(erased_path)},
+              {:go, Muro.emit_go(erased_path)},
+              {:js, Muro.emit_js(erased_path)},
+              {:python, Muro.emit_python(erased_path)},
+              {:haskell, Muro.emit_haskell(erased_path)},
+              {:v, Muro.emit_v(erased_path)},
+              {:bend, Muro.emit_bend(erased_path)},
+              {:cobol, Muro.emit_cobol(erased_path)},
+              {:rattle, Muro.emit_rattle(erased_path)},
+              {:lean, Muro.emit_lean(erased_path)},
+              {:asm, Muro.emit_asm(erased_path)}
+            ] do
+          assert {:ok, paths} = res, "#{backend} failed: #{inspect(res)}"
+
+          for out_path <- paths do
+            refute File.read!(out_path) =~ "pdiscr",
+                   "#{backend} leaked pdiscr in #{Path.basename(out_path)}"
+          end
+        end
+
+        # 2. A run reaching an axiom through b of pdiscr b p is refused.
+        ax_src = """
+        axiom axNat : evidence Nat
+
+        def keep : run Π (x : Nat) → Π (-e : Empty) → Nat :=
+          λ (x : Nat) → λ (-e : Empty) → x
+
+        def badAxRun : run Π (-p : {0 ≡ suc axNat : (_ : I) → Nat}) → Nat :=
+          λ (-p : {0 ≡ suc axNat : (_ : I) → Nat}) →
+            keep 0 (pdiscr axNat p)
+        """
+
+        ax_path = Path.join(dir, "ax_run.muro")
+        File.write!(ax_path, ax_src)
+        assert {:error, ax_msg} = Muro.check_file(ax_path)
+        assert ax_msg =~ "a run depends on"
+        assert ax_msg =~ "axNat"
+
+        # 3. Strict-positivity refusal when declared data type appears stuck in b or p of pdiscr b p.
+        assert {:error, pos_b_msg} =
+                 check_src("""
+                 data BadPdiscrB : Type where
+                   mk : Π (f : Π (-T : Type) → Nat) →
+                        Π (p : {0 ≡ suc (f BadPdiscrB) : (_ : I) → Nat}) →
+                        Π (q : {pdiscr (f BadPdiscrB) p ≡ pdiscr (f BadPdiscrB) p : (_ : I) → Empty}) →
+                        BadPdiscrB
+                 """)
+
+        assert pos_b_msg =~ "strictly positive"
+
+        assert {:error, pos_p_msg} =
+                 check_src("""
+                 data BadPdiscrP : Type where
+                   mk : Π (f : Π (-T : Type) → {0 ≡ 1 : (_ : I) → Nat}) →
+                        Π (q : {pdiscr 0 (f BadPdiscrP) ≡ pdiscr 0 (f BadPdiscrP) : (_ : I) → Empty}) →
+                        BadPdiscrP
+                 """)
+
+        assert pos_p_msg =~ "strictly positive"
+
+        # 4. Linear %1 b used only in the spec argument of pdiscr is refused, while affine b reused
+        # in both pdiscr b p and a computational result is accepted.
+        assert {:error, lin_b_msg} =
+                 check_src("""
+                 def badLinB : evidence
+                   Π (%1 b : Nat) →
+                   Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                   Empty :=
+                   λ (%1 b : Nat) →
+                   λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                     pdiscr b p
+                 """)
+
+        assert lin_b_msg =~ "linear variable unused"
+
+        assert check_src("""
+               def okAffineB : evidence
+                 Π (b : Nat) →
+                 Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                 Empty × Nat :=
+                 λ (b : Nat) →
+                 λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                   (pdiscr b p, b)
+               """) == :ok
+
+        # 5. Run-mode Unit match (:munit) checks and emits across backends, including JS motive-binder
+        # shadowing of a session name and linear Haskell mode.
+        unit_src = """
+        def useUnit : run Π (u : Unit) → Nat :=
+          λ (u : Unit) → match u motive (λ _ → Nat) | tt => 7
+
+        def useUnitLin : run Π (%1 u : Unit) → Nat :=
+          λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+        """
+
+        unit_path = Path.join(dir, "unit_match.muro")
+        File.write!(unit_path, unit_src)
+        assert Muro.check_file(unit_path) == :ok
+        assert {:ok, unit_ex} = Muro.emit_file(unit_path, Muro.UnitMatchOut)
+        assert unit_ex =~ "def useUnit("
+
+        for {backend, res} <- [
+              {:c, elem(ExUnit.CaptureIO.with_io(fn -> Muro.emit_c(unit_path) end), 0)},
+              {:rust, Muro.emit_rust(unit_path)},
+              {:zig, Muro.emit_zig(unit_path)},
+              {:go, Muro.emit_go(unit_path)},
+              {:js, Muro.emit_js(unit_path)},
+              {:python, Muro.emit_python(unit_path)},
+              {:haskell, Muro.emit_haskell(unit_path)},
+              {:haskell_linear, Muro.emit_haskell(unit_path, linear: true)},
+              {:v, Muro.emit_v(unit_path)},
+              {:bend, Muro.emit_bend(unit_path)},
+              {:cobol, Muro.emit_cobol(unit_path)},
+              {:rattle, Muro.emit_rattle(unit_path)},
+              {:lean, Muro.emit_lean(unit_path)}
+            ] do
+          assert {:ok, [_ | _]} = res, "#{backend} failed on run-mode Unit match: #{inspect(res)}"
+        end
+
+        shadow_src = """
+        session ping := send Nat end
+        def idTy : spec Π (_ : Unit) → Type := λ (_ : Unit) → Nat
+        def useUnit : run Π (u : Unit) → Nat :=
+          λ (u : Unit) → match u motive (λ ping → idTy ping) | tt => 7
+        """
+
+        shadow_path = Path.join(dir, "unit_shadow.muro")
+        File.write!(shadow_path, shadow_src)
+        assert Muro.check_file(shadow_path) == :ok
+        assert {:ok, [mjs_path | _]} = Muro.emit_js(shadow_path)
+        assert File.read!(mjs_path) =~ "export function useUnit("
+      after
+        File.rm_rf!(dir)
+      end
     end
   end
 end

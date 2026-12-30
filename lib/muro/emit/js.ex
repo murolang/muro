@@ -460,6 +460,12 @@ defmodule Muro.Emit.JS do
     session_use(scrut, index, bound) || session_use(motive, index, bind(bound, x))
   end
 
+  defp session_use({:munit, scrut, x, motive, body}, index, bound) do
+    session_use(scrut, index, bound) ||
+      session_use(motive, index, bind(bound, x)) ||
+      session_use(body, index, bound)
+  end
+
   defp session_use({:rwt, eq, x, motive, body}, index, bound) do
     session_use(eq, index, bound) ||
       session_use(motive, index, bind(bound, x)) ||
@@ -491,6 +497,10 @@ defmodule Muro.Emit.JS do
       session_use(u0, index, bind(bound, k0)) ||
       session_use(u1, index, bind(bound, k1)) ||
       session_use(c, index, bind(bound, jc))
+  end
+
+  defp session_use({:nu, name, body}, index, bound) when is_binary(name) or is_atom(name) do
+    session_use(body, index, bind(bound, name))
   end
 
   defp session_use({:rec, name, body}, index, bound) when is_binary(name) or is_atom(name) do
@@ -1517,6 +1527,11 @@ defmodule Muro.Emit.JS do
   defp subst_field({:letp, e, a, b, t}, subst) do
     next = subst |> drop_binder(a) |> drop_binder(b)
     {:letp, subst_field(e, subst), a, b, subst_field(t, next)}
+  end
+
+  defp subst_field({:munit, e, x, p, u}, subst) do
+    {:munit, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)),
+     subst_field(u, subst)}
   end
 
   defp subst_field(t, subst) when is_tuple(t) do
@@ -4660,6 +4675,11 @@ defmodule Muro.Emit.JS do
   defp mark_free({:letp, e, a, b, t}, tparams, bound) do
     next = bound |> bind_mark(a) |> bind_mark(b)
     {:letp, mark_free(e, tparams, bound), a, b, mark_free(t, tparams, next)}
+  end
+
+  defp mark_free({:munit, e, x, p, u}, tparams, bound) do
+    {:munit, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
+     mark_free(u, tparams, bound)}
   end
 
   defp mark_free(t, tparams, bound) when is_tuple(t) do

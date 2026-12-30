@@ -6633,6 +6633,10 @@ defmodule Muro.Parser do
     end
   end
 
+  # `tt` is the reserved kernel `Unit` value in term position, so a single
+  # nullary `| tt => u` arm always parses as `:munit` (matching how
+  # `wtrue`/`wfalse` and `wsome`/`wnone` choose the kernel word matches).
+  # Two or more arms, or a `tt` arm carrying field binders, stay `:mdata`.
   defp parse_mdata_cases(loc, e, x, p, rest) do
     with {:ok, branches, rest} <- parse_mdata_branches(rest, []) do
       case branches do
