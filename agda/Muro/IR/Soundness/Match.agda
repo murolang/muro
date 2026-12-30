@@ -124,6 +124,11 @@ data EndTy : ∀ {ℓ} → Tm ℓ → Set where
   eTinc  : ∀ {ℓ} {a : Tm ℓ} → EndTy (tinc a)
   eTsquash : ∀ {ℓ} {x y r : Tm ℓ} → EndTy (tsquash x y r)
   eTrec : ∀ {ℓ} {A B h f e : Tm ℓ} → EndTy (trec A B h f e)
+  eQuot : ∀ {ℓ} {A R : Tm ℓ} → EndTy (quot A R)
+  eQcls : ∀ {ℓ} {a : Tm ℓ} → EndTy (qcls a)
+  eQeq  : ∀ {ℓ} {a b rel r : Tm ℓ} → EndTy (qeq a b rel r)
+  eQsquash : ∀ {ℓ} {p q r : Tm ℓ} → EndTy (qsquash p q r)
+  eQind : ∀ {ℓ} {A R B h f resp e : Tm ℓ} → EndTy (qind A R B h f resp e)
 
 peel-end : ∀ σ bound {ℓ n} {ty : Tm ℓ} {body : Tm n}
     {sp : size body < bound} {ctx : ICtx} {ws : List Wrap} →
@@ -177,6 +182,11 @@ peel-end _ _ eTrunc = refl
 peel-end _ _ eTinc = refl
 peel-end _ _ eTsquash = refl
 peel-end _ _ eTrec = refl
+peel-end _ _ eQuot = refl
+peel-end _ _ eQcls = refl
+peel-end _ _ eQeq = refl
+peel-end _ _ eQsquash = refl
+peel-end _ _ eQind = refl
 
 -- A live field. The λ's own quantity is not the telescope's.
 peel-live : ∀ σ bound {ℓ n} (q qLam : Qty) (A : Tm ℓ) (B : Tm (suc ℓ))

@@ -516,6 +516,16 @@ mutual
   same (trec A B h f e) (trec A′ B′ h′ f′ e′) =
     (λ { refl refl refl refl refl → refl })
     <$>ᵐ same A A′ <*>ᵐ same B B′ <*>ᵐ same h h′ <*>ᵐ same f f′ <*>ᵐ same e e′
+  same (quot A R) (quot A′ R′) = cong₂ quot <$>ᵐ same A A′ <*>ᵐ same R R′
+  same (qcls a) (qcls a′) = cong qcls <$>ᵐ same a a′
+  same (qeq a b rel r) (qeq a′ b′ rel′ r′) =
+    cong₄ qeq <$>ᵐ same a a′ <*>ᵐ same b b′ <*>ᵐ same rel rel′ <*>ᵐ same r r′
+  same (qsquash p q r) (qsquash p′ q′ r′) =
+    cong₃ qsquash <$>ᵐ same p p′ <*>ᵐ same q q′ <*>ᵐ same r r′
+  same (qind A R B h f resp e) (qind A′ R′ B′ h′ f′ resp′ e′) =
+    (λ { refl refl refl refl refl refl refl → refl })
+    <$>ᵐ same A A′ <*>ᵐ same R R′ <*>ᵐ same B B′ <*>ᵐ same h h′
+    <*>ᵐ same f f′ <*>ᵐ same resp resp′ <*>ᵐ same e e′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)
