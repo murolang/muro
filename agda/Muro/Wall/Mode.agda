@@ -127,6 +127,11 @@ no-spec-head-⊨⁰ ns _ (t-trunc _) = ns refl
 no-spec-head-⊨⁰ _ () (t-tinc _)
 no-spec-head-⊨⁰ _ () (t-tsquash _ _ _)
 no-spec-head-⊨⁰ _ () (t-trec _ _ _ _ _)
+no-spec-head-⊨⁰ ns _ (t-quot _ _) = ns refl
+no-spec-head-⊨⁰ _ () (t-qcls _)
+no-spec-head-⊨⁰ _ () (t-qeq _ _ _ _)
+no-spec-head-⊨⁰ _ () (t-qsquash _ _ _)
+no-spec-head-⊨⁰ _ () (t-qind _ _ _ _ _ _ _)
 
 no-run-spec-⊨ : ∀ {σ n} {Γ : Ctx n} {e A} →
   specHead e ≡ true → σ , Γ ⊨[ run ] e ∶ A → ⊥
@@ -242,6 +247,18 @@ data AtMode where
   at-trecH : ∀ {A B h f e} → AtMode h → AtMode (trec A B h f e)
   at-trecF : ∀ {A B h f e} → AtMode f → AtMode (trec A B h f e)
   at-trecE : ∀ {A B h f e} → AtMode e → AtMode (trec A B h f e)
+  at-qcls  : ∀ {a} → AtMode a → AtMode (qcls a)
+  at-qeqA  : ∀ {a b rel r} → AtMode a → AtMode (qeq a b rel r)
+  at-qeqB  : ∀ {a b rel r} → AtMode b → AtMode (qeq a b rel r)
+  at-qeqL  : ∀ {a b rel r} → AtMode rel → AtMode (qeq a b rel r)
+  at-qeqR  : ∀ {a b rel r} → AtMode r → AtMode (qeq a b rel r)
+  at-qsqP  : ∀ {p q r} → AtMode p → AtMode (qsquash p q r)
+  at-qsqQ  : ∀ {p q r} → AtMode q → AtMode (qsquash p q r)
+  at-qsqR  : ∀ {p q r} → AtMode r → AtMode (qsquash p q r)
+  at-qindH : ∀ {A R B h f resp e} → AtMode h → AtMode (qind A R B h f resp e)
+  at-qindF : ∀ {A R B h f resp e} → AtMode f → AtMode (qind A R B h f resp e)
+  at-qindP : ∀ {A R B h f resp e} → AtMode resp → AtMode (qind A R B h f resp e)
+  at-qindE : ∀ {A R B h f resp e} → AtMode e → AtMode (qind A R B h f resp e)
 
 data AtList where
   at-hit  : ∀ {t ts} → AtMode t → AtList (t ∷ ts)
@@ -289,6 +306,18 @@ spine-not-at (at-tsqR _) ()
 spine-not-at (at-trecH _) ()
 spine-not-at (at-trecF _) ()
 spine-not-at (at-trecE _) ()
+spine-not-at (at-qcls _) ()
+spine-not-at (at-qeqA _) ()
+spine-not-at (at-qeqB _) ()
+spine-not-at (at-qeqL _) ()
+spine-not-at (at-qeqR _) ()
+spine-not-at (at-qsqP _) ()
+spine-not-at (at-qsqQ _) ()
+spine-not-at (at-qsqR _) ()
+spine-not-at (at-qindH _) ()
+spine-not-at (at-qindF _) ()
+spine-not-at (at-qindP _) ()
+spine-not-at (at-qindE _) ()
 
 at-mode-⊨ : ∀ {σ n} {Γ : Ctx n} {m e A} →
   AtMode e → (m ≡ spec → ⊥) → σ , Γ ⊨[ m ] e ∶ A → ⊥
@@ -343,6 +372,18 @@ at-mode-⊨⁰ (at-tsqR a) ns (t-tsquash _ _ D) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-trecH a) ns (t-trec _ _ D _ _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-trecF a) ns (t-trec _ _ _ D _) = at-mode-⊨ a ns D
 at-mode-⊨⁰ (at-trecE a) ns (t-trec _ _ _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qcls a) ns (t-qcls D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qeqA a) ns (t-qeq D _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qeqB a) ns (t-qeq _ D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qeqL a) ns (t-qeq _ _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qeqR a) ns (t-qeq _ _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qsqP a) ns (t-qsquash D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qsqQ a) ns (t-qsquash _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qsqR a) ns (t-qsquash _ _ D) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qindH a) ns (t-qind _ _ _ D _ _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qindF a) ns (t-qind _ _ _ _ D _ _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qindP a) ns (t-qind _ _ _ _ _ D _) = at-mode-⊨ a ns D
+at-mode-⊨⁰ (at-qindE a) ns (t-qind _ _ _ _ _ _ D) = at-mode-⊨ a ns D
 
 f32-at () ns (fs-lit _)
 f32-at (at-hit a) ns (fs-un _ D) = at-mode-⊨ a ns D

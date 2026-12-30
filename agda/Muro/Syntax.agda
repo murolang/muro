@@ -261,6 +261,11 @@ data Tm (n : ℕ) : Set where
   tinc    : Tm n → Tm n
   tsquash : (x y r : Tm n) → Tm n
   trec    : (A B h f e : Tm n) → Tm n
+  quot    : (A R : Tm n) → Tm n
+  qcls    : Tm n → Tm n
+  qeq     : (a b rel r : Tm n) → Tm n
+  qsquash : (p q r : Tm n) → Tm n
+  qind    : (A R B h f resp e : Tm n) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -357,6 +362,15 @@ mutual
     "tsquash(" ++ showTm x ++ " " ++ showTm y ++ " " ++ showTm r ++ ")"
   showTm (trec A B h f e) =
     "trec(" ++ showTm A ++ " " ++ showTm B ++ " " ++ showTm h ++ " " ++ showTm f ++ " " ++ showTm e ++ ")"
+  showTm (quot A R) = "Quot(" ++ showTm A ++ " " ++ showTm R ++ ")"
+  showTm (qcls a)   = "qcls(" ++ showTm a ++ ")"
+  showTm (qeq a b rel r) =
+    "qeq(" ++ showTm a ++ " " ++ showTm b ++ " " ++ showTm rel ++ " " ++ showTm r ++ ")"
+  showTm (qsquash p q r) =
+    "qsquash(" ++ showTm p ++ " " ++ showTm q ++ " " ++ showTm r ++ ")"
+  showTm (qind A R B h f resp e) =
+    "qind(" ++ showTm A ++ " " ++ showTm R ++ " " ++ showTm B ++ " " ++ showTm h ++
+    " " ++ showTm f ++ " " ++ showTm resp ++ " " ++ showTm e ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

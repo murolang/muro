@@ -524,12 +524,21 @@ defmodule Muro.Mutate do
   defp walk({:prod, _, _}, _span, _st, acc), do: acc
   defp walk({:stream, _}, _span, _st, acc), do: acc
   defp walk({:trunc, _}, _span, _st, acc), do: acc
+  defp walk({:quot, _, _}, _span, _st, acc), do: acc
 
   defp walk({:trec, _a, _b, h, f, e}, span, st, acc) do
     spans = child_spans(span, 5)
     acc = walk(h, Enum.at(spans, 2), plain_child(st, 2, false), acc)
     acc = walk(f, Enum.at(spans, 3), plain_child(st, 3, false), acc)
     walk(e, Enum.at(spans, 4), plain_child(st, 4, false), acc)
+  end
+
+  defp walk({:qind, _a, _r, _b, h, f, resp, e}, span, st, acc) do
+    spans = child_spans(span, 7)
+    acc = walk(h, Enum.at(spans, 3), plain_child(st, 3, false), acc)
+    acc = walk(f, Enum.at(spans, 4), plain_child(st, 4, false), acc)
+    acc = walk(resp, Enum.at(spans, 5), plain_child(st, 5, false), acc)
+    walk(e, Enum.at(spans, 6), plain_child(st, 6, false), acc)
   end
 
   defp walk(t, span, st, acc) do
@@ -1520,6 +1529,13 @@ defmodule Muro.Mutate do
   defp rebuild({:tinc, _}, [a]), do: {:tinc, a}
   defp rebuild({:tsquash, _, _, _}, [x, y, r]), do: {:tsquash, x, y, r}
   defp rebuild({:trec, _, _, _, _, _}, [a, b, h, f, e]), do: {:trec, a, b, h, f, e}
+  defp rebuild({:quot, _, _}, [a, r]), do: {:quot, a, r}
+  defp rebuild({:qcls, _}, [a]), do: {:qcls, a}
+  defp rebuild({:qeq, _, _, _, _}, [a, b, rel, r]), do: {:qeq, a, b, rel, r}
+  defp rebuild({:qsquash, _, _, _}, [p, q, r]), do: {:qsquash, p, q, r}
+
+  defp rebuild({:qind, _, _, _, _, _, _, _}, [a, r, b, h, f, resp, e]),
+    do: {:qind, a, r, b, h, f, resp, e}
 
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}
