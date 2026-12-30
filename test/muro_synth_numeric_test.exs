@@ -1,7 +1,7 @@
 defmodule Muro.SynthNumericTest do
   use ExUnit.Case, async: false
 
-  alias Muro.Synth.Numeric.{Features, Host}
+  alias Muro.Synth.Numeric.{Book, Cegar, Cegis, Features, Host}
   alias Muro.Synth.Procedure
   alias Muro.Synth.Procedure.Numeric
 
@@ -9,6 +9,14 @@ defmodule Muro.SynthNumericTest do
   @tri_action "test/fixtures/numeric_tri_action.muro"
   @cartpole_env "examples/rl_cartpole_numeric.muro"
   @cartpole_pol "examples/rl_cartpole_synth_policy.muro"
+
+  @gpu_theorems ~w(
+    synth-policy-nat-agrees
+    synth-policy-u32-no-overflow
+    synth-policy-u32-witness-agrees
+    batch-synth-policy-witness-agrees
+    batch-synth-policy-lane
+  )
 
   @required_theorems ~w(
     policy-eq-eval-policy
@@ -120,7 +128,8 @@ defmodule Muro.SynthNumericTest do
     assert payload_auto["program"] == payload["program"]
     assert payload_auto["cegar"] == payload["cegar"]
 
-    # Zero axioms/holes and all CSH-RL theorems present as evidence.
+    # Zero axioms/holes and all CSH-RL theorems
+    # (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) present as evidence.
     assert {:ok, parsed} = Muro.Parser.parse(File.read!(out))
     refute Enum.any?(parsed, &(&1[:kind] == :axiom))
     refute has_hole?(parsed)
@@ -213,7 +222,7 @@ defmodule Muro.SynthNumericTest do
     refute Enum.any?(parsed, &(&1[:kind] == :axiom))
     refute has_hole?(parsed)
 
-    for name <- @required_theorems ++ ["batch-synth-policy-lane"] do
+    for name <- @required_theorems ++ @gpu_theorems do
       assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
              "missing #{name} in #{@cartpole_pol}"
 
@@ -274,6 +283,11 @@ defmodule Muro.SynthNumericTest do
           "concrete-inv-forever",
           "abs-coindHomo",
           "abs-policy-cshrl-optimal",
+          "synthPolicyNat",
+          "synth-policy-nat-agrees",
+          "synth-policy-u32-no-overflow",
+          "synth-policy-u32-witness-agrees",
+          "batch-synth-policy-witness-agrees",
           "batch-synth-policy-lane"
         ] do
       refute ex_src =~ name
@@ -294,6 +308,463 @@ defmodule Muro.SynthNumericTest do
       expected_u32 = if act == :actLeft, do: 0, else: 1
       assert u32_act == expected_u32
     end
+  end
+
+  @tag timeout: 120_000
+  test "proper subset of declared actions keeps absPolicy tied to deployed policy and proves policy-factors-through-abs (no silent fallback)" do
+    dir = tmp("subset_actions")
+    env_path = Path.join(dir, "stab_extra_action.muro")
+    out_path = Path.join(dir, "stab_extra_action_pol.muro")
+    File.write!(env_path, stabilizer_with_extra_action())
+
+    assert {:exit, 0, "", report} =
+             Muro.CLI.Synth.run([env_path, "--on", "numeric", "--out", out_path, "--json"])
+
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "certified"
+    assert payload["program"] == "if -x0 - 2*x1 < 0 then actNeg else actPos"
+
+    assert Muro.check_file(out_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    book_src = File.read!(out_path)
+    assert {:ok, parsed} = Muro.Parser.parse(book_src)
+    refute Enum.any?(parsed, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed)
+
+    for name <- @required_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
+             "missing #{name} in subset-action certificate"
+
+      assert body != nil
+    end
+
+    # AbsState must carry one safe class per witnessed action (never collapsed to a constant).
+    assert book_src =~ "absSafe-actNeg : AbsState"
+    assert book_src =~ "absSafe-actPos : AbsState"
+    refute book_src =~ "absSafe-actIdle"
+
+    # Subcase B: a dead syntactic branch in PolicyProg proved unreachable on inv-tree
+    # by hyperplane tightening still proves policy-factors-through-abs with zero axioms.
+    assert {:ok, host} = Host.open(env_path)
+    dead_feat = Features.linear([1, 0], -50, 1000, :axis)
+    good_feat = Features.linear([-1, -2], 0, 1000, :diag)
+
+    pol_dead =
+      {:branch, {:feat, dead_feat}, {:action, "actIdle"},
+       {:branch, {:feat, good_feat}, {:action, "actNeg"}, {:action, "actPos"}}}
+
+    assert {:safe, cegar_dead} = Cegar.verify(host, pol_dead)
+    refute Map.has_key?(cegar_dead.witnesses, "actIdle")
+    assert {:ok, dead_src} = Book.render(host, pol_dead, cegar_dead, dir)
+    dead_path = Path.join(dir, "stab_dead_branch_pol.muro")
+    File.write!(dead_path, dead_src)
+    assert Muro.check_file(dead_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+    assert dead_src =~ "def TreeActionsOk"
+    assert dead_src =~ "def policy-factors-through-abs"
+
+    # Honest stop: never silently drop policy-factors-through-abs or emit a constant
+    # absPolicy when an action has a non-empty tightened box without a witness, or when
+    # witnesses / out_witness are missing.
+    bad_missing_act = %{cegar_dead | witnesses: Map.delete(cegar_dead.witnesses, "actPos")}
+    assert {:error, msg1} = Book.render(host, pol_dead, bad_missing_act, dir)
+    assert msg1 =~ "actPos"
+
+    bad_no_out = %{cegar_dead | out_witness: nil}
+    assert {:error, msg2} = Book.render(host, pol_dead, bad_no_out, dir)
+    assert msg2 =~ "outside inv-tree"
+
+    bad_empty = %{cegar_dead | witnesses: %{}}
+    assert {:error, msg3} = Book.render(host, pol_dead, bad_empty, dir)
+    assert msg3 =~ "inside inv-tree"
+  end
+
+  @tag timeout: 120_000
+  test "interior-only action witnesses are discovered in asymmetric boxes and narrow diagonal slices" do
+    # 1. Asymmetric 1D box [93, 106]: leaf midpoint is 99 and corners are 93, 106,
+    #    so naive leaf-corner/center sampling misses 100 (where actHold is selected).
+    dir = tmp("interior_witness")
+    env_path = Path.join(dir, "tri_asym.muro")
+    out_path = Path.join(dir, "tri_asym_pol.muro")
+    File.write!(env_path, tri_action_asymmetric())
+
+    assert {:exit, 0, "", report} =
+             Muro.CLI.Synth.run([env_path, "--on", "numeric", "--out", out_path, "--json"])
+
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "certified"
+    assert payload["program"] =~ "actHold"
+
+    assert Muro.check_file(out_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    book_src = File.read!(out_path)
+    assert {:ok, parsed} = Muro.Parser.parse(book_src)
+    refute Enum.any?(parsed, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed)
+
+    for name <- @required_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
+             "missing #{name} in asymmetric tri-action certificate"
+
+      assert body != nil
+    end
+
+    assert book_src =~ "absSafe : Π (+ a : Action) → AbsState"
+
+    # 2. 2D diagonal interior-only slice: 3*x + 7*y == 1 inside box x in [-10, -1],
+    #    y in [1, 10] (bias 100 -> [90..99] x [101..110]). Corners, center, clamped bias,
+    #    and +/-1 center neighbors all miss the two interior solutions (-2, 1) and (-9, 4),
+    #    exercising the sound branch-and-bound bisection witness search.
+    fake_host = %{
+      actions: ["actA", "actB", "actC"],
+      num_dims: 2,
+      bias: 100,
+      init_box: [{90, 99}, {101, 110}],
+      safe_box: [{90, 99}, {101, 110}],
+      horizon: 5,
+      reward_max: 1,
+      mk_state: fn coords -> coords end,
+      get_coords: fn coords -> coords end,
+      step: fn coords, _act -> {coords, 1} end,
+      step_box: fn box, _act -> box end
+    }
+
+    f_lt = Features.linear([3, 7], 1, 100, :linear)
+    f_gt = Features.linear([-3, -7], -1, 100, :linear)
+
+    diag_pol =
+      {:branch, {:feat, f_lt}, {:action, "actA"},
+       {:branch, {:feat, f_gt}, {:action, "actB"}, {:action, "actC"}}}
+
+    assert {:safe, cegar_diag} = Cegar.verify(fake_host, diag_pol)
+    assert Map.has_key?(cegar_diag.witnesses, "actA")
+    assert Map.has_key?(cegar_diag.witnesses, "actB")
+    assert Map.has_key?(cegar_diag.witnesses, "actC")
+
+    c_pt = Map.fetch!(cegar_diag.witnesses, "actC")
+    assert Cegar.in_tree?(cegar_diag.tree, c_pt)
+    assert Cegar.eval_policy(diag_pol, c_pt) == "actC"
+    assert c_pt in [[98, 101], [91, 104]]
+  end
+
+  test "missing InBoxAt exits 2 with a clear error and Cegar.verify rejects init_box outside safe_box" do
+    dir = tmp("missing_in_box_at")
+    env_path = Path.join(dir, "no_in_box_at.muro")
+    File.write!(env_path, tri_action_without_in_box_at())
+
+    assert Muro.check_file(env_path) == :ok
+
+    for args <- [[env_path, "--on", "numeric"], [env_path]] do
+      assert {:exit, 2, "", lines} = Muro.CLI.Synth.run(args)
+      assert Enum.join(lines, "\n") =~ "numeric environment book does not define InBoxAt"
+    end
+
+    # Direct Cegar.verify/3 call must refuse init_box extending outside safe_box.
+    assert {:ok, host} = Host.open(@tri_action)
+    bad_host = %{host | init_box: [{90, 104}]}
+
+    assert {:real_cex, %{fail_step: 0, start: [90]}} =
+             Cegar.verify(bad_host, {:action, "actHold"})
+  end
+
+  test "unwritable directory returns a clean CLI exit 2 storage error without raising File.Error" do
+    dir = tmp("unwritable")
+    ro = Path.join(dir, "ro")
+    File.mkdir_p!(ro)
+    File.chmod!(ro, 0o555)
+
+    try do
+      assert {:exit, 2, "", lines1} =
+               Muro.CLI.Synth.run([
+                 @tri_action,
+                 "--on",
+                 "numeric",
+                 "--out",
+                 Path.join(ro, "out.muro")
+               ])
+
+      assert Enum.join(lines1, "\n") =~ "could not write a temporary book"
+
+      assert {:exit, 2, "", lines2} =
+               Muro.CLI.Synth.run([
+                 @tri_action,
+                 "--on",
+                 "numeric",
+                 "--out",
+                 Path.join([ro, "nested", "out.muro"])
+               ])
+
+      assert Enum.join(lines2, "\n") =~ "could not write a temporary book"
+
+      # Simulates stdout mode when the anchor directory is read-only.
+      assert {:error, :storage, msg} = Cegis.run(@tri_action, anchor: ro)
+      assert msg =~ "could not write a temporary book"
+    after
+      File.chmod!(ro, 0o755)
+    end
+  end
+
+  @tag timeout: 180_000
+  test "GPU emission respects custom actToU32 encodings, formally proves deployed-policy agreement, validates via naga, and catches tampering" do
+    dir = tmp("gpu_custom_act")
+
+    # 1. 2D GPU environment with custom non-constructor-order actToU32 (7, 2, 9) and unused actIdle.
+    env2_path = Path.join(dir, "stab3_gpu.muro")
+    out2_path = Path.join(dir, "stab3_gpu_pol.muro")
+
+    env2_src =
+      stabilizer_with_extra_action()
+      |> String.replace(
+        "import \"std:word.muro\"\n",
+        "import \"std:gpu.muro\"\nimport \"std:word.muro\"\n"
+      )
+      |> String.replace(
+        "  actIdle : Action\n",
+        """
+          actIdle : Action
+
+        def actToU32 : run Π (a : Action) → U32 :=
+          λ (a : Action) →
+            match a motive (λ _ → U32)
+              | actNeg => toU32 7
+              | actPos => toU32 2
+              | actIdle => toU32 9
+        """
+      )
+
+    File.write!(env2_path, env2_src)
+
+    assert {:exit, 0, "", _report} =
+             Muro.CLI.Synth.run([env2_path, "--on", "numeric", "--out", out2_path, "--json"])
+
+    assert Muro.check_file(out2_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    pol2_src = File.read!(out2_path)
+    assert {:ok, parsed2} = Muro.Parser.parse(pol2_src)
+    refute Enum.any?(parsed2, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed2)
+
+    for name <- @required_theorems ++ @gpu_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed2, &(&1[:name] == name)),
+             "missing #{name} in 2D custom actToU32 GPU certificate"
+
+      assert body != nil
+    end
+
+    wgsl2_dir = Path.join(dir, "wgsl2")
+    assert {:ok, paths2} = Muro.emit_wgsl(out2_path, out: wgsl2_dir)
+    wgsl2_files = Enum.filter(paths2, &String.ends_with?(&1, ".wgsl"))
+    wgsl2 = File.read!(Path.join(wgsl2_dir, "kernels/batchSynthPolicy.wgsl"))
+    assert wgsl2 =~ "select(2u, 7u,"
+
+    {naga_out2, naga_status2} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | wgsl2_files],
+        cd: Path.expand("test/support/naga_validate"),
+        stderr_to_stdout: true
+      )
+
+    assert naga_status2 == 0, naga_out2
+
+    # Tampering with synthPolicyU32 action code (7 -> 0) must be refused by Muro's checker!
+    tampered_path = Path.join(dir, "stab3_gpu_pol_tampered.muro")
+
+    File.write!(
+      tampered_path,
+      String.replace(pol2_src, "| wtrue => toU32 7", "| wtrue => toU32 0")
+    )
+
+    assert {:error, tamper_msg} = Muro.check_file(tampered_path)
+    assert tamper_msg =~ "synth-policy-u32-witness-agrees"
+
+    # Tampering with synthPolicyNat action code (7 -> 0) must be refused on synth-policy-nat-agrees!
+    tampered_nat_path = Path.join(dir, "stab3_gpu_pol_tampered_nat.muro")
+
+    File.write!(
+      tampered_nat_path,
+      String.replace(pol2_src, "| true => (toU32 7)", "| true => (toU32 0)")
+    )
+
+    assert {:error, tamper_nat_msg} = Muro.check_file(tampered_nat_path)
+    assert tamper_nat_msg =~ "synth-policy-nat-agrees"
+
+    # Runtime check on emitted Elixir module: synthPolicyU32 agrees with actToU32(policy(s)).
+    assert {:ok, ex2_src} = Muro.emit_file(out2_path, SynthCustomAct2DTest)
+    compiled2 = Code.compile_string(ex2_src)
+    {mod2, _} = Enum.find(compiled2, fn {m, _} -> m == SynthCustomAct2DTest end)
+    assert {:ok, host2} = Host.open(env2_path)
+
+    for p <- [-4, 0, 4], v <- [-4, 0, 4] do
+      u0 = host2.bias + p
+      u1 = host2.bias + v
+      s = host2.mk_state.([u0, u1])
+      assert mod2.synthPolicyU32(u0, u1) == mod2.actToU32(mod2.policy(s))
+    end
+
+    # Compound PredProg (`andp` / `notp`) GPU certificate checks cleanly with zero axioms.
+    f1 = Features.linear([-1, -2], 0, 1000, :diag)
+    f_dead = Features.linear([1, 0], -50, 1000, :axis)
+
+    pol_equiv =
+      {:branch, {:and, {:feat, f1}, {:not, {:feat, f_dead}}}, {:action, "actNeg"},
+       {:action, "actPos"}}
+
+    assert {:safe, cegar_equiv} = Cegar.verify(host2, pol_equiv)
+    assert {:ok, comp_src} = Book.render(host2, pol_equiv, cegar_equiv, dir)
+    comp_path = Path.join(dir, "stab3_gpu_comp.muro")
+    File.write!(comp_path, comp_src)
+    assert Muro.check_file(comp_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    # 2. 1D GPU environment with custom reversed actToU32 (20, 10, 30) and asymmetric box.
+    env1_path = Path.join(dir, "tri_gpu.muro")
+    out1_path = Path.join(dir, "tri_gpu_pol.muro")
+
+    env1_src =
+      tri_action_asymmetric()
+      |> String.replace(
+        "import \"std:word.muro\"\n",
+        "import \"std:gpu.muro\"\nimport \"std:word.muro\"\n"
+      )
+      |> String.replace(
+        "  actUp   : Action\n",
+        """
+          actUp   : Action
+
+        def actToU32 : run Π (a : Action) → U32 :=
+          λ (a : Action) →
+            match a motive (λ _ → U32)
+              | actDown => toU32 20
+              | actHold => toU32 10
+              | actUp   => toU32 30
+        """
+      )
+
+    File.write!(env1_path, env1_src)
+
+    assert {:exit, 0, "", _report1} =
+             Muro.CLI.Synth.run([env1_path, "--on", "numeric", "--out", out1_path, "--json"])
+
+    assert Muro.check_file(out1_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    pol1_src = File.read!(out1_path)
+    assert {:ok, parsed1} = Muro.Parser.parse(pol1_src)
+
+    for name <- @required_theorems ++ @gpu_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed1, &(&1[:name] == name)),
+             "missing #{name} in 1D custom actToU32 GPU certificate"
+
+      assert body != nil
+    end
+
+    wgsl1_dir = Path.join(dir, "wgsl1")
+    assert {:ok, paths1} = Muro.emit_wgsl(out1_path, out: wgsl1_dir)
+    wgsl1_files = Enum.filter(paths1, &String.ends_with?(&1, ".wgsl"))
+    wgsl1 = File.read!(Path.join(wgsl1_dir, "kernels/batchSynthPolicy.wgsl"))
+    assert wgsl1 =~ "10u" and wgsl1 =~ "20u" and wgsl1 =~ "30u"
+
+    {naga_out1, naga_status1} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | wgsl1_files],
+        cd: Path.expand("test/support/naga_validate"),
+        stderr_to_stdout: true
+      )
+
+    assert naga_status1 == 0, naga_out1
+
+    # 3. GPU environment importing std:gpu.muro without declaring actToU32 emits synthActToU32
+    #    and checks all GPU theorems cleanly with zero axioms.
+    env_no_act_path = Path.join(dir, "tri_gpu_no_act.muro")
+    out_no_act_path = Path.join(dir, "tri_gpu_no_act_pol.muro")
+
+    env_no_act_src =
+      File.read!(@tri_action)
+      |> String.replace(
+        "import \"std:word.muro\"\n",
+        "import \"std:gpu.muro\"\nimport \"std:word.muro\"\n"
+      )
+
+    File.write!(env_no_act_path, env_no_act_src)
+
+    assert {:exit, 0, "", _report_na} =
+             Muro.CLI.Synth.run([env_no_act_path, "--on", "numeric", "--out", out_no_act_path])
+
+    assert Muro.check_file(out_no_act_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+    assert File.read!(out_no_act_path) =~ "def synthActToU32 : run"
+  end
+
+  defp stabilizer_with_extra_action do
+    File.read!(@stabilizer)
+    |> String.replace("  actPos : Action\n", "  actPos : Action\n  actIdle : Action\n")
+    |> String.replace(
+      "| actPos => mkStab (minus (plus (stPos s) (stVel s)) 1000) (plus (stVel s) 2)",
+      "| actPos => mkStab (minus (plus (stPos s) (stVel s)) 1000) (plus (stVel s) 2)\n      | actIdle => mkStab (minus (plus (stPos s) (stVel s)) 1000) (stVel s)"
+    )
+    |> String.replace(
+      "bcons (plus vLo 2) (plus vHi 2) bnil)))",
+      "bcons (plus vLo 2) (plus vHi 2) bnil)\n                  | actIdle =>\n                      bcons (minus (plus pLo vLo) 1000) (minus (plus pHi vHi) 1000)\n                        (bcons vLo vHi bnil)))"
+    )
+    |> String.replace(
+      "plus-mono-left (stVel s) vHi 2 hvHi2),\n                            tt))))",
+      "plus-mono-left (stVel s) vHi 2 hvHi2),\n                            tt))\n                    | actIdle =>\n                        moved\n                          ((stab-minus-mono 1000 (plus pLo vLo) (plus (stPos s) (stVel s))\n                              (stab-plus-mono pLo (stPos s) vLo (stVel s) hpLo hvLo1),\n                            stab-minus-mono 1000 (plus (stPos s) (stVel s)) (plus pHi vHi)\n                              (stab-plus-mono (stPos s) pHi (stVel s) vHi hpHi hvHi1)),\n                           ((hvLo2, hvHi2),\n                            tt))))"
+    )
+  end
+
+  defp tri_action_asymmetric do
+    File.read!(@tri_action)
+    |> String.replace("bcons 94 106 bnil", "bcons 93 106 bnil")
+    |> String.replace("le-bool-ord 94 (getPos s)", "le-bool-ord 93 (getPos s)")
+    |> String.replace("Le 94 (getPos s)", "Le 93 (getPos s)")
+    |> String.replace("tri-le-bool-of-le 94 (getPos s)", "tri-le-bool-of-le 93 (getPos s)")
+  end
+
+  defp tri_action_without_in_box_at do
+    File.read!(@tri_action)
+    |> String.replace(
+      """
+      def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+        λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+          match b motive (λ _ → Type)
+            | bnil => Unit
+            | bcons lo hi rest =>
+                (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+      def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+        λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+      """
+      |> String.trim_trailing(),
+      """
+      def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+        λ (b : Box) → λ (+ s : State) →
+          match b motive (λ _ → Type)
+            | bnil => Unit
+            | bcons lo hi _ => Le lo (getPos s) × Le (getPos s) hi
+      """
+      |> String.trim_trailing()
+    )
+    |> String.replace(
+      "λ (hb : (Le lo (getPos s) × Le (getPos s) hi) × InBoxAt 1 rest s) →",
+      "λ (hb : Le lo (getPos s) × Le (getPos s) hi) →"
+    )
+    |> String.replace(
+      "let (hp, _) = hb in\n            let (hlo, hhi) = hp in",
+      "let (hlo, hhi) = hb in"
+    )
+    |> String.replace("((tri-minus-mono 108", "(tri-minus-mono 108")
+    |> String.replace("((tri-minus-mono 100", "(tri-minus-mono 100")
+    |> String.replace("((tri-minus-mono 92", "(tri-minus-mono 92")
+    |> String.replace("hhi)), tt)", "hhi))")
+    |> String.replace(
+      "λ (hs : (Le 94 (getPos s) × Le (getPos s) 106) × Unit) →\n    let (hp, _) = hs in\n    let (hlo, hhi) = hp in",
+      "λ (hs : Le 94 (getPos s) × Le (getPos s) 106) →\n    let (hlo, hhi) = hs in"
+    )
   end
 
   defp strip_paths(text) do

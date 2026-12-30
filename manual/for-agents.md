@@ -156,7 +156,7 @@ lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth
 lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank (`numeric`, `traces`)
 lib/muro/synth/procedure/traces.ex  the finite-state version-space search (`--on traces`)
 lib/muro/synth/procedure/numeric.ex  CEGAR/CEGIS synthesis over linear features for numeric environments (`--on numeric`, https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
-lib/muro/synth/numeric/  numeric host bridge, generic linear FTL generator, KD-tree CEGAR verifier, CEGIS loop, and CSH-RL policy book emitter
+lib/muro/synth/numeric/  numeric host bridge, generic linear FTL generator, KD-tree CEGAR verifier, CEGIS loop, and [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) policy book emitter
 lib/muro/fill.ex        one definition body by search (`mix muro.fill`); the checker decides
 lib/muro/trace.ex       one session or one choreography, stepped against a recorded NDJSON trace, or written out as valid traces (`mix muro.trace`)
 lib/muro/run.ex         evaluate a checked public `run` definition on literal arguments and format the value (`mix muro.run`)

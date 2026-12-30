@@ -9,7 +9,7 @@ defmodule Muro.Synth.Numeric.Host do
   @required_defs ~w(
     State Action Box NList StayOrMove
     num-dims state-bias horizon reward-max
-    get-dim mk-state init-box safe-box InBox
+    get-dim mk-state init-box safe-box InBoxAt InBox
     step step-box step-box-sound safe-reward reward-le-max
   )
 
@@ -25,11 +25,17 @@ defmodule Muro.Synth.Numeric.Host do
 
   @doc false
   def open(path, opts \\ []) when is_binary(path) and is_list(opts) do
-    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    case Keyword.fetch(opts, :book) do
+      {:ok, book} when is_list(book) ->
+        compile(path, book)
 
-    case Muro.Load.file(path, fuel: fuel) do
-      {:error, msg} -> {:error, :book, msg}
-      {:ok, book} -> compile(path, book)
+      :error ->
+        fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+
+        case Muro.Load.file(path, fuel: fuel) do
+          {:error, msg} -> {:error, :book, msg}
+          {:ok, book} -> compile(path, book)
+        end
     end
   end
 
@@ -57,7 +63,7 @@ defmodule Muro.Synth.Numeric.Host do
 
       with :ok <- check_dimensions(num_dims, init_box, safe_box, horizon, reward_max) do
         names = MapSet.new(book, &Map.get(&1, :name))
-        gpu = detect_gpu(book, names)
+        gpu = detect_gpu(book, names, module, actions, action_atoms)
 
         host = %{
           path: Path.expand(path),
@@ -175,19 +181,38 @@ defmodule Muro.Synth.Numeric.Host do
   end
 
   # Detects generically whether the environment imports `std:gpu` U32 vector
-  # combinators (`Vec`, `gmap`, `gzip`, `vlookup`, `Fin`), so the synthesized
-  # policy book can also emit a batched WGSL policy kernel.
-  defp detect_gpu(book, names) do
+  # combinators (`Vec`, `gmap`, `gzip`, `vlookup`, `Fin`), and reads any public
+  # `actToU32 : run Π (a : Action) → U32` encoding from the compiled environment
+  # module so GPU policy emission respects the environment's action codes rather
+  # than assuming constructor declaration order.
+  defp detect_gpu(book, names, module, actions, action_atoms) do
     has_gpu =
       Enum.all?(~w(Vec Fin vlookup gmap gzip), &MapSet.member?(names, &1))
 
     has_action_u32 =
       case Enum.find(book, &(Map.get(&1, :name) == "actToU32")) do
-        %{mode: :run} -> true
-        _ -> false
+        %{
+          mode: :run,
+          type: {:pi, qty, {:var, "Action"}, _, {:word, {:ty, :u32}, []}}
+        } = d
+        when qty != :erased ->
+          Map.get(d, :export, true)
+
+        _ ->
+          false
       end
 
-    %{enabled: has_gpu, has_act_to_u32: has_action_u32}
+    action_u32 =
+      if has_gpu and has_action_u32 do
+        Map.new(actions, fn name ->
+          code = call(module, "actToU32", [Map.fetch!(action_atoms, name)])
+          {name, code}
+        end)
+      else
+        actions |> Enum.with_index() |> Map.new()
+      end
+
+    %{enabled: has_gpu, has_act_to_u32: has_action_u32, action_u32: action_u32}
   end
 
   defp find_data(book, name) do

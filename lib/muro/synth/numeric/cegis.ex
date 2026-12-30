@@ -162,10 +162,11 @@ defmodule Muro.Synth.Numeric.Cegis do
     anchor = Keyword.get(opts, :anchor, Path.dirname(Path.expand(path)))
     regen_cmd = Keyword.get(opts, :regen_cmd)
     checker = Keyword.get(opts, :checker, fn file, f -> Muro.check_file(file, fuel: f) end)
+    host_opts = Keyword.take(opts, [:fuel, :book])
 
     t0 = System.monotonic_time(:millisecond)
 
-    case Host.open(path, fuel: fuel) do
+    case Host.open(path, host_opts) do
       {:error, _kind, _msg} = err ->
         err
 
@@ -224,6 +225,9 @@ defmodule Muro.Synth.Numeric.Cegis do
       {:certified, result} ->
         {:ok, result}
 
+      {:storage_error, msg} ->
+        {:error, :storage, msg}
+
       {:exhausted, state2} ->
         search_rounds(state2, round + 1)
     end
@@ -274,6 +278,22 @@ defmodule Muro.Synth.Numeric.Cegis do
               case certify_book(st, pol, cegar, features) do
                 {:ok, result} ->
                   {:halt, {:certified, result}}
+
+                {:error, :storage, msg} ->
+                  {:halt, {:storage_error, msg}}
+
+                {:error, :render, reason} ->
+                  cex_entry = %{
+                    carrier: nil,
+                    predicted: Book.render_policy_comment(pol),
+                    oracle: nil,
+                    fed: false,
+                    pair: nil,
+                    agrees: nil,
+                    reason: "certificate generation refused: #{reason}"
+                  }
+
+                  {:cont, {:exhausted, %{st | cex_log: [cex_entry | st.cex_log]}}}
 
                 {:error, reason} ->
                   cex_entry = %{
@@ -329,59 +349,54 @@ defmodule Muro.Synth.Numeric.Cegis do
   end
 
   defp certify_book(state, pol, cegar, features) do
-    {:ok, book_text} =
-      Book.render(state.host, pol, cegar, state.anchor, regen_cmd: state.regen_cmd)
+    case Book.render(state.host, pol, cegar, state.anchor, regen_cmd: state.regen_cmd) do
+      {:error, reason} ->
+        {:error, :render, format_reason(reason)}
 
-    # Check the generated policy book in the anchor directory (using a unique
-    # temporary file) so relative imports resolve identically to the output book.
-    tmp_path =
-      Path.join(
-        state.anchor,
-        ".muro_synth_numeric_#{System.unique_integer([:positive])}_#{System.system_time(:nanosecond)}.muro"
-      )
+      {:ok, book_text} ->
+        # Check the generated policy book in the anchor directory using
+        # `Muro.Synth.Book.check/3` so relative imports resolve identically to
+        # the output book and unwritable directories return `{:error, :storage, msg}`.
+        case Muro.Synth.Book.check(book_text, state.anchor, fn tmp_path ->
+               state.checker.(tmp_path, state.fuel)
+             end) do
+          {:error, :storage, msg} ->
+            {:error, :storage, msg}
 
-    File.mkdir_p!(state.anchor)
+          result when result == :ok or (is_tuple(result) and elem(result, 0) == :ok) ->
+            elapsed = System.monotonic_time(:millisecond) - state.t0
+            pol_text = Book.render_policy_comment(pol)
 
-    try do
-      File.write!(tmp_path, book_text)
+            lines = [
+              "numeric CEGAR/CEGIS: certified #{pol_text}",
+              "features: #{length(features)} generated; candidates evaluated: #{state.considered}; CEGAR checks: #{state.cegar_attempts}",
+              "CEGAR invariant: #{cegar.reachable_leaves} reachable safe leaves (#{cegar.splits} refinements, #{elapsed} ms)",
+              "checker accepted policy book with CSH-RL certificate (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1, zero axioms)"
+            ]
 
-      case state.checker.(tmp_path, state.fuel) do
-        result when result == :ok or (is_tuple(result) and elem(result, 0) == :ok) ->
-          elapsed = System.monotonic_time(:millisecond) - state.t0
-          pol_text = Book.render_policy_comment(pol)
+            {:ok,
+             %{
+               status: :certified,
+               program: pol,
+               program_text: pol_text,
+               book: book_text,
+               versions: [state.considered, 1],
+               cex: Enum.reverse(state.cex_log),
+               certificate: "cegar-cshrl",
+               features: Enum.map(features, &Features.render/1),
+               considered: state.considered,
+               enum_ms: elapsed,
+               cegar: %{
+                 reachable_leaves: cegar.reachable_leaves,
+                 total_leaves: cegar.total_leaves,
+                 splits: cegar.splits
+               },
+               lines: lines
+             }}
 
-          lines = [
-            "numeric CEGAR/CEGIS: certified #{pol_text}",
-            "features: #{length(features)} generated; candidates evaluated: #{state.considered}; CEGAR checks: #{state.cegar_attempts}",
-            "CEGAR invariant: #{cegar.reachable_leaves} reachable safe leaves (#{cegar.splits} refinements, #{elapsed} ms)",
-            "checker accepted policy book with CSH-RL certificate (zero axioms)"
-          ]
-
-          {:ok,
-           %{
-             status: :certified,
-             program: pol,
-             program_text: pol_text,
-             book: book_text,
-             versions: [state.considered, 1],
-             cex: Enum.reverse(state.cex_log),
-             certificate: "cegar-cshrl",
-             features: Enum.map(features, &Features.render/1),
-             considered: state.considered,
-             enum_ms: elapsed,
-             cegar: %{
-               reachable_leaves: cegar.reachable_leaves,
-               total_leaves: cegar.total_leaves,
-               splits: cegar.splits
-             },
-             lines: lines
-           }}
-
-        {:error, reason} ->
-          {:error, format_reason(reason)}
-      end
-    after
-      File.rm(tmp_path)
+          {:error, reason} ->
+            {:error, format_reason(reason)}
+        end
     end
   end
 

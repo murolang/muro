@@ -1,4 +1,5 @@
--- Synthesized numeric PredProg policy and formal CSH-RL certificate.
+-- Synthesized numeric PredProg policy and formal CSH-RL certificate
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
 -- Method: CEGAR + CEGIS over generic CSH-RL Feature Template Language
 -- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
 --
@@ -201,6 +202,12 @@ def c-times-zero-left : evidence Π (n : Nat) → {times 0 n ≡ 0 : Nat} :=
     match n motive (λ (x : Nat) → {times 0 x ≡ 0 : Nat})
       | 0 => refl
       | suc m => c-times-zero-left m
+
+def c-times-one-left : evidence Π (n : Nat) → {times 1 n ≡ n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {times 1 x ≡ x : Nat})
+      | 0 => refl
+      | suc m => cong Nat Nat (λ (z : Nat) → suc z) (times 1 m) m (c-times-one-left m)
 
 def c-times-mono-right : evidence Π (+ a : Nat) → Π (b : Nat) → Π (b2 : Nat) →
                                   Π (_ : Le b b2) → Le (times a b) (times a b2) :=
@@ -2835,8 +2842,8 @@ def embed : evidence Π (+ q : AbsState) → State :=
     match q motive (λ _ → State)
       | absSafe a =>
           (match a motive (λ _ → State)
-            | actLeft => mk-state (ncons 1048147 (ncons 1049402 nnil))
-            | actRight => mk-state (ncons 1048254 (ncons 1049883 nnil)))
+            | actLeft => mk-state (ncons 1048154 (ncons 1049417 nnil))
+            | actRight => mk-state (ncons 1048162 (ncons 1049433 nnil)))
       | absOut => mk-state (ncons 1049006 (ncons 1050777 nnil))
 
 def absPolicy : evidence Π (+ s : AbsState) → Action :=
@@ -3043,6 +3050,10 @@ def absActToQ : evidence Π (+ s : AbsState) → Π (+ a : Action) → QAction :
       | true => qFollow
       | false => qDeviate
 
+-- Pessimistic quotient survival MDP transition on AbsState: following
+-- absPolicy stays in the safe class, while any deviating action moves to
+-- absOut. Concrete trajectory dominance over every concrete policy is
+-- proved directly in Section 5 from safe-reward and reward-le-max.
 def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
   λ (+ s : AbsState) → λ (+ a : Action) →
     match s motive (λ _ → AbsState)
@@ -3358,8 +3369,18 @@ def concrete-init-reward-matches-abs : evidence
         (c-abs-qsafe-return-at t (project s) (concrete-init-proj-safe 0 s hi2)))
 
 -- ---------------------------------------------------------------------------
--- 7. Batched GPU WGSL Policy Kernel (Compiled from Synthesized Policy)
+-- 7. Batched GPU WGSL Policy Kernel and Formal Agreement with Deployed Policy
 -- ---------------------------------------------------------------------------
+--
+-- Note on Muro's U32 proof boundary: Muro's wlink links checked unsigned
+-- addc/mulc to Nat arithmetic, while --backend wgsl requires wrapping
+-- addi/muli/lti. Therefore synth-policy-nat-agrees and
+-- synth-policy-u32-no-overflow establish symbolic Nat agreement with the
+-- deployed policy and absence of U32 overflow on safe-box,
+-- synth-policy-u32-witness-agrees and batch-synth-policy-witness-agrees
+-- certify direct U32/batch agreement on concrete witnesses by refl, and
+-- batch-synth-policy-lane proves symbolic per-lane batchSynthPolicy
+-- agreement with synthPolicyU32.
 
 def synthPolicyU32 : run Π (+ u0 : U32) → Π (+ u1 : U32) → U32 :=
   λ (+ u0 : U32) → λ (+ u1 : U32) →
@@ -3368,6 +3389,118 @@ def synthPolicyU32 : run Π (+ u0 : U32) → Π (+ u1 : U32) → U32 :=
 def batchSynthPolicy : run Π (- n : Nat) → Π (v0 : Vec U32 n) → Π (v1 : Vec U32 n) → Vec U32 n :=
   λ (- n : Nat) → λ (v0 : Vec U32 n) → λ (v1 : Vec U32 n) →
     gzip U32 U32 U32 n v0 (λ (u0 : U32) → λ (u1 : U32) → synthPolicyU32 u0 u1) v1
+
+def synthPolicyNat : evidence Π (+ u0 : Nat) → Π (+ u1 : Nat) → U32 :=
+  λ (+ u0 : Nat) → λ (+ u1 : Nat) →
+    (match (c-lt-nat (plus (times 2 u0) u1) 3145728) motive (λ _ → U32) | true => (toU32 0) | false => (toU32 1))
+
+def synth-policy-nat-agrees : evidence
+    Π (+ s : State) →
+    {synthPolicyNat (get-dim s 0) (get-dim s 1) ≡ actToU32 (policy s) : U32} :=
+  λ (+ s : State) →
+    rewrite (policy-eq-eval-policy s)
+      motive (λ a → {synthPolicyNat (get-dim s 0) (get-dim s 1) ≡ actToU32 a : U32}) in
+    (rewrite (c-eq-trans Bool (c-lt-nat (plus (eval-lin (ncons 2 (ncons 1 nnil)) 0 s) 0) (plus (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) 3145728)) (c-lt-nat (plus (times 2 (get-dim s 0)) (get-dim s 1)) (plus (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) 3145728)) (c-lt-nat (plus (times 2 (get-dim s 0)) (get-dim s 1)) 3145728) (cong Nat Bool (λ (z : Nat) → c-lt-nat z (plus (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) 3145728)) (plus (eval-lin (ncons 2 (ncons 1 nnil)) 0 s) 0) (plus (times 2 (get-dim s 0)) (get-dim s 1)) (c-eq-trans Nat (plus (eval-lin (ncons 2 (ncons 1 nnil)) 0 s) 0) (plus (plus (times 2 (get-dim s 0)) (get-dim s 1)) 0) (plus (times 2 (get-dim s 0)) (get-dim s 1)) (cong Nat Nat (λ (z : Nat) → plus z 0) (eval-lin (ncons 2 (ncons 1 nnil)) 0 s) (plus (times 2 (get-dim s 0)) (get-dim s 1)) (c-eq-trans Nat (eval-lin (ncons 2 (ncons 1 nnil)) 0 s) (plus (times 2 (get-dim s 0)) (eval-lin (ncons 1 nnil) 1 s)) (plus (times 2 (get-dim s 0)) (get-dim s 1)) (c-eval-lin-cons 2 (ncons 1 nnil) 0 s) (cong Nat Nat (λ (z : Nat) → plus (times 2 (get-dim s 0)) z) (eval-lin (ncons 1 nnil) 1 s) (get-dim s 1) (c-eq-trans Nat (eval-lin (ncons 1 nnil) 1 s) (plus (get-dim s 1) 0) (get-dim s 1) (c-eq-trans Nat (eval-lin (ncons 1 nnil) 1 s) (plus (times 1 (get-dim s 1)) (eval-lin nnil 2 s)) (plus (get-dim s 1) 0) (c-eval-lin-cons 1 nnil 1 s) (cong Nat Nat (λ (z : Nat) → plus z (eval-lin nnil 2 s)) (times 1 (get-dim s 1)) (get-dim s 1) (c-times-one-left (get-dim s 1)))) (c-plus-zero (get-dim s 1)))))) (c-plus-zero (plus (times 2 (get-dim s 0)) (get-dim s 1))))) (cong Nat Bool (λ (z : Nat) → c-lt-nat (plus (times 2 (get-dim s 0)) (get-dim s 1)) z) (plus (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) 3145728) 3145728 (cong Nat Nat (λ (z : Nat) → plus z 3145728) (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) 0 (c-eq-trans Nat (eval-lin (ncons 0 (ncons 0 nnil)) 0 s) (plus (times 0 (get-dim s 0)) (eval-lin (ncons 0 nnil) 1 s)) (plus 0 0) (c-eval-lin-cons 0 (ncons 0 nnil) 0 s) (c-eq-trans Nat (plus (times 0 (get-dim s 0)) (eval-lin (ncons 0 nnil) 1 s)) (plus 0 (eval-lin (ncons 0 nnil) 1 s)) (plus 0 0) (cong Nat Nat (λ (z : Nat) → plus z (eval-lin (ncons 0 nnil) 1 s)) (times 0 (get-dim s 0)) 0 (c-times-zero-left (get-dim s 0))) (cong Nat Nat (λ (z : Nat) → plus 0 z) (eval-lin (ncons 0 nnil) 1 s) 0 (c-eq-trans Nat (eval-lin (ncons 0 nnil) 1 s) (plus (times 0 (get-dim s 1)) (eval-lin nnil 2 s)) (plus 0 0) (c-eval-lin-cons 0 nnil 1 s) (cong Nat Nat (λ (z : Nat) → plus z (eval-lin nnil 2 s)) (times 0 (get-dim s 1)) 0 (c-times-zero-left (get-dim s 1)))))))))) motive (λ z → {(match (c-lt-nat (plus (times 2 (get-dim s 0)) (get-dim s 1)) 3145728) motive (λ _ → U32) | true => (toU32 0) | false => (toU32 1)) ≡ actToU32 (match z motive (λ _ → Action) | true => eval-policy (paction actLeft) s | false => eval-policy (paction actRight) s) : U32}) in (match (c-lt-nat (plus (times 2 (get-dim s 0)) (get-dim s 1)) 3145728) motive (λ (b : Bool) → {(match b motive (λ _ → U32) | true => (toU32 0) | false => (toU32 1)) ≡ actToU32 (match b motive (λ _ → Action) | true => eval-policy (paction actLeft) s | false => eval-policy (paction actRight) s) : U32}) | true => refl | false => refl))
+
+def c-u32-mul-fits : evidence
+    Π (+ w : Nat) → Π (+ u : U32) → Π (+ ub : Nat) →
+    Π (_ : {toNat (toU32 w) ≡ w : Nat}) →
+    Π (_ : Le (toNat u) ub) →
+    Π (_ : Le (suc (times w ub)) 4294967296) →
+    {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32} :=
+  λ (+ w : Nat) → λ (+ u : U32) → λ (+ ub : Nat) →
+  λ (hw : {toNat (toU32 w) ≡ w : Nat}) →
+  λ (hu : Le (toNat u) ub) →
+  λ (hfit : Le (suc (times w ub)) 4294967296) →
+    let (hw1, hw2) = c-eq-copy Nat (toNat (toU32 w)) w hw in
+    rewrite (sym Nat (toNat (toU32 w)) w hw1)
+      motive (λ z → {mulc (toU32 w) u ≡ wsome (toU32 (times z (toNat u))) : Opt U32}) in
+    mulc-some-u32 (toU32 w) u
+      (rewrite hw2 motive (λ z → Le (suc (times z (toNat u))) 4294967296) in
+       le-trans (suc (times w (toNat u))) (suc (times w ub)) 4294967296
+         (c-times-mono-right w (toNat u) ub hu) hfit)
+
+def c-u32-mul-tonat : evidence
+    Π (+ w : Nat) → Π (+ u : U32) →
+    Π (_ : {toNat (toU32 w) ≡ w : Nat}) →
+    Π (_ : {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32}) →
+    {toNat (toU32 (times w (toNat u))) ≡ times w (toNat u) : Nat} :=
+  λ (+ w : Nat) → λ (+ u : U32) →
+  λ (hw : {toNat (toU32 w) ≡ w : Nat}) →
+  λ (h : {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32}) →
+    rewrite (sym Nat (toNat (toU32 w)) w hw)
+      motive (λ z → {toNat (toU32 (times w (toNat u))) ≡ times z (toNat u) : Nat}) in
+    mulc-val-u32 (toU32 w) u (toU32 (times w (toNat u))) h
+
+def c-u32-add-fits : evidence
+    Π (+ a : U32) → Π (+ b : U32) →
+    Π (+ na : Nat) → Π (+ nb : Nat) →
+    Π (+ ua : Nat) → Π (+ ub : Nat) →
+    Π (_ : {toNat a ≡ na : Nat}) →
+    Π (_ : {toNat b ≡ nb : Nat}) →
+    Π (_ : Le na ua) →
+    Π (_ : Le nb ub) →
+    Π (_ : Le (suc (plus ua ub)) 4294967296) →
+    {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32} :=
+  λ (+ a : U32) → λ (+ b : U32) →
+  λ (+ na : Nat) → λ (+ nb : Nat) →
+  λ (+ ua : Nat) → λ (+ ub : Nat) →
+  λ (ha : {toNat a ≡ na : Nat}) →
+  λ (hb : {toNat b ≡ nb : Nat}) →
+  λ (hua : Le na ua) →
+  λ (hub : Le nb ub) →
+  λ (hfit : Le (suc (plus ua ub)) 4294967296) →
+    let (ha1, ha2) = c-eq-copy Nat (toNat a) na ha in
+    let (hb1, hb2) = c-eq-copy Nat (toNat b) nb hb in
+    rewrite (sym Nat (toNat a) na ha1)
+      motive (λ za → {addc a b ≡ wsome (toU32 (plus za nb)) : Opt U32}) in
+    rewrite (sym Nat (toNat b) nb hb1)
+      motive (λ zb → {addc a b ≡ wsome (toU32 (plus (toNat a) zb)) : Opt U32}) in
+    addc-some-u32 a b
+      (rewrite ha2 motive (λ za → Le (suc (plus za (toNat b))) 4294967296) in
+       rewrite hb2 motive (λ zb → Le (suc (plus na zb)) 4294967296) in
+       le-trans (suc (plus na nb)) (suc (plus ua ub)) 4294967296
+         (c-plus-mono na ua nb ub hua hub) hfit)
+
+def c-u32-add-tonat : evidence
+    Π (+ a : U32) → Π (+ b : U32) → Π (+ na : Nat) → Π (+ nb : Nat) →
+    Π (_ : {toNat a ≡ na : Nat}) → Π (_ : {toNat b ≡ nb : Nat}) →
+    Π (_ : {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32}) →
+    {toNat (toU32 (plus na nb)) ≡ plus na nb : Nat} :=
+  λ (+ a : U32) → λ (+ b : U32) → λ (+ na : Nat) → λ (+ nb : Nat) →
+  λ (ha : {toNat a ≡ na : Nat}) → λ (hb : {toNat b ≡ nb : Nat}) →
+  λ (h : {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32}) →
+    rewrite (sym Nat (toNat a) na ha)
+      motive (λ za → {toNat (toU32 (plus na nb)) ≡ plus za nb : Nat}) in
+    rewrite (sym Nat (toNat b) nb hb)
+      motive (λ zb → {toNat (toU32 (plus na nb)) ≡ plus (toNat a) zb : Nat}) in
+    addc-val-u32 a b (toU32 (plus na nb)) h
+
+def synth-policy-u32-no-overflow : evidence
+    Π (+ u0 : U32) → Π (+ u1 : U32) →
+    Π (_ : Le (toNat u0) 1049005) → Π (_ : Le (toNat u1) 1050776) →
+    {mulc (toU32 2) u0 ≡ wsome (toU32 (times 2 (toNat u0))) : Opt U32} ×
+        ({addc (toU32 (times 2 (toNat u0))) u1 ≡ wsome (toU32 (plus (times 2 (toNat u0)) (toNat u1))) : Opt U32}) :=
+  λ (+ u0 : U32) → λ (+ u1 : U32) →
+  λ (hu0 : Le (toNat u0) 1049005) → λ (hu1 : Le (toNat u1) 1050776) →
+        let (hu0_0, hu0_r1) = c-le-copy (toNat u0) 1049005 hu0 in
+    let (hu0_1, hu0_2) = c-le-copy (toNat u0) 1049005 hu0_r1 in
+    let (hu1_0, _) = c-le-copy (toNat u1) 1050776 hu1 in
+    ((c-u32-mul-fits 2 u0 1049005 refl hu0_0 tt), (c-u32-add-fits (toU32 (times 2 (toNat u0))) u1 (times 2 (toNat u0)) (toNat u1) 2098010 1050776 (c-u32-mul-tonat 2 u0 refl (c-u32-mul-fits 2 u0 1049005 refl hu0_1 tt)) refl (c-times-mono-right 2 (toNat u0) 1049005 hu0_2) hu1_0 tt))
+
+def synth-policy-u32-witness-agrees : evidence
+    {synthPolicyU32 (toU32 1048154) (toU32 1049417) ≡ actToU32 (policy (mk-state (ncons 1048154 (ncons 1049417 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048162) (toU32 1049433) ≡ actToU32 (policy (mk-state (ncons 1048162 (ncons 1049433 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048576) (toU32 1048576) ≡ actToU32 (policy (mk-state (ncons 1048576 (ncons 1048576 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048474) (toU32 1048474) ≡ actToU32 (policy (mk-state (ncons 1048474 (ncons 1048474 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048678) (toU32 1048678) ≡ actToU32 (policy (mk-state (ncons 1048678 (ncons 1048678 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048474) (toU32 1048678) ≡ actToU32 (policy (mk-state (ncons 1048474 (ncons 1048678 nnil)))) : U32} ×
+        ({synthPolicyU32 (toU32 1048678) (toU32 1048474) ≡ actToU32 (policy (mk-state (ncons 1048678 (ncons 1048474 nnil)))) : U32})))))) :=
+  (refl, (refl, (refl, (refl, (refl, (refl, refl))))))
+
+def batch-synth-policy-witness-agrees : evidence
+    {batchSynthPolicy 7 (vcons 6 (toU32 1048154) (vcons 5 (toU32 1048162) (vcons 4 (toU32 1048576) (vcons 3 (toU32 1048474) (vcons 2 (toU32 1048678) (vcons 1 (toU32 1048474) (vcons 0 (toU32 1048678) vnil))))))) (vcons 6 (toU32 1049417) (vcons 5 (toU32 1049433) (vcons 4 (toU32 1048576) (vcons 3 (toU32 1048474) (vcons 2 (toU32 1048678) (vcons 1 (toU32 1048678) (vcons 0 (toU32 1048474) vnil))))))) ≡ (vcons 6 (actToU32 (policy (mk-state (ncons 1048154 (ncons 1049417 nnil))))) (vcons 5 (actToU32 (policy (mk-state (ncons 1048162 (ncons 1049433 nnil))))) (vcons 4 (actToU32 (policy (mk-state (ncons 1048576 (ncons 1048576 nnil))))) (vcons 3 (actToU32 (policy (mk-state (ncons 1048474 (ncons 1048474 nnil))))) (vcons 2 (actToU32 (policy (mk-state (ncons 1048678 (ncons 1048678 nnil))))) (vcons 1 (actToU32 (policy (mk-state (ncons 1048474 (ncons 1048678 nnil))))) (vcons 0 (actToU32 (policy (mk-state (ncons 1048678 (ncons 1048474 nnil))))) vnil))))))) : Vec U32 7} :=
+  refl
 
 def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
     {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=

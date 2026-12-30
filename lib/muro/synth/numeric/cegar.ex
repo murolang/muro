@@ -14,7 +14,8 @@ defmodule Muro.Synth.Numeric.Cegar do
   #
   # When all reachable transitions stay inside `safe-box`, unreachable
   # leaves are pruned to `:fail` and concrete witnesses are collected for
-  # the CSH-RL finite abstraction section (`embed` / `abs-section`).
+  # the CSH-RL finite abstraction section (`embed` / `abs-section`,
+  # https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
 
   alias Muro.Synth.Numeric.Features
 
@@ -190,6 +191,22 @@ defmodule Muro.Synth.Numeric.Cegar do
   end
 
   @doc """
+  Distinct action names occurring in reachable syntactic branches of `policy_prog`.
+  """
+  @spec policy_actions(policy_prog()) :: [String.t()]
+  def policy_actions(pol) do
+    collect_policy_actions(pol, []) |> Enum.reverse() |> Enum.uniq()
+  end
+
+  defp collect_policy_actions({:action, a}, acc), do: [a | acc]
+  defp collect_policy_actions({:branch, true, tb, _fb}, acc), do: collect_policy_actions(tb, acc)
+  defp collect_policy_actions({:branch, false, _tb, fb}, acc), do: collect_policy_actions(fb, acc)
+
+  defp collect_policy_actions({:branch, _pred, tb, fb}, acc) do
+    collect_policy_actions(fb, collect_policy_actions(tb, acc))
+  end
+
+  @doc """
   Run concrete simulation of `policy_prog` from `start_coords` for up to `steps`.
   Returns `:ok` with `{total_reward, visited_coords}` or `{:fail, step, coords}`.
   """
@@ -242,9 +259,31 @@ defmodule Muro.Synth.Numeric.Cegar do
     max_splits = Keyword.get(opts, :max_splits, @default_max_splits)
     fuel = Keyword.get(opts, :fuel, :infinity)
 
-    init_tree = {:leaf, 0, host.safe_box}
-    cache = %{0 => compute_next_boxes(host, policy_prog, host.safe_box)}
-    cegar_loop(host, policy_prog, init_tree, 1, cache, 0, max_splits, fuel)
+    if not box_sub?(host.init_box, host.safe_box) do
+      bad_start =
+        Enum.zip(host.init_box, host.safe_box)
+        |> Enum.map(fn {{lo, hi}, {slo, shi}} ->
+          cond do
+            lo < slo -> lo
+            hi > shi -> hi
+            true -> div(lo + hi, 2)
+          end
+        end)
+
+      {:real_cex,
+       %{
+         start: bad_start,
+         fail_step: 0,
+         fail_coords: bad_start,
+         splits: 0,
+         path_len: 1,
+         fuel_left: fuel
+       }}
+    else
+      init_tree = {:leaf, 0, host.safe_box}
+      cache = %{0 => compute_next_boxes(host, policy_prog, host.safe_box)}
+      cegar_loop(host, policy_prog, init_tree, 1, cache, 0, max_splits, fuel)
+    end
   end
 
   defp cegar_loop(_host, _pol, _tree, _next_id, _cache, splits, _max_splits, 0) do
@@ -511,26 +550,57 @@ defmodule Muro.Synth.Numeric.Cegar do
 
   # Collect one concrete witness coordinate vector in `tree` for each action
   # reachable by `pol`, plus one concrete coordinate vector outside `tree`
-  # for CSH-RL `embed` and `abs-section`.
+  # for CSH-RL `embed` and `abs-section`
+  # (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
+  #
+  # Samples inside each tightened branch box from `policy_branches(pol, [box])`
+  # (not just untightened leaf corners/centers) and runs a sound branch-and-bound
+  # box bisection search for any remaining action with a non-empty tightened
+  # branch box, so interior-only action witnesses are found reliably.
   defp collect_witnesses(host, pol, tree) do
     boxes = collect_pruned_boxes(tree, [])
 
-    witnesses =
+    branch_boxes_by_action =
       Enum.reduce(boxes, %{}, fn box, acc ->
-        if map_size(acc) == length(host.actions) do
+        Enum.reduce(policy_branches(pol, [box]), acc, fn {tb, act}, m ->
+          Map.update(m, act, [tb], &[tb | &1])
+        end)
+      end)
+
+    target_actions =
+      host.actions
+      |> Enum.filter(&Map.has_key?(branch_boxes_by_action, &1))
+
+    # Pass 1: fast sampling inside each tightened branch box (center, corners,
+    # clamped bias point, and +/- 1 neighbors of center).
+    witnesses =
+      Enum.reduce(target_actions, %{}, fn act, acc ->
+        if Map.has_key?(acc, act) do
           acc
         else
-          # Sample points inside the box to find concrete witnesses for each action
-          pts = sample_box_points(box, 17)
+          tbs = Map.fetch!(branch_boxes_by_action, act) |> Enum.reverse()
 
-          Enum.reduce(pts, acc, fn coords, m ->
-            if in_tree?(tree, coords) and host.get_coords.(host.mk_state.(coords)) == coords do
-              act = eval_policy(pol, coords)
-              Map.put_new(m, act, coords)
-            else
-              m
-            end
+          Enum.reduce_while(tbs, acc, fn tb, m ->
+            m2 = scan_points_for_witnesses(host, pol, tree, tb, m)
+            if Map.has_key?(m2, act), do: {:halt, m2}, else: {:cont, m2}
           end)
+        end
+      end)
+
+    # Pass 2: sound branch-and-bound bisection search for any action that still
+    # has non-empty tightened branch boxes but was missed by fast sampling
+    # (for example, an interior diagonal slice where corners/center miss).
+    witnesses =
+      Enum.reduce(target_actions, witnesses, fn act, acc ->
+        if Map.has_key?(acc, act) do
+          acc
+        else
+          tbs = Map.fetch!(branch_boxes_by_action, act) |> Enum.reverse()
+
+          case search_branch_witness(host, pol, tree, tbs, act) do
+            {:ok, coords} -> Map.put(acc, act, coords)
+            nil -> acc
+          end
         end
       end)
 
@@ -538,20 +608,138 @@ defmodule Muro.Synth.Numeric.Cegar do
     {witnesses, out_witness}
   end
 
+  defp scan_points_for_witnesses(host, pol, tree, box, acc) do
+    pts = branch_sample_points(box, host.bias)
+
+    Enum.reduce(pts, acc, fn coords, m ->
+      if valid_in_tree_point?(host, tree, coords) do
+        act = eval_policy(pol, coords)
+        Map.put_new(m, act, coords)
+      else
+        m
+      end
+    end)
+  end
+
+  defp find_point_for_action(host, pol, tree, box, target_act) do
+    pts = branch_sample_points(box, host.bias)
+
+    Enum.find_value(pts, :none, fn coords ->
+      if valid_in_tree_point?(host, tree, coords) and eval_policy(pol, coords) == target_act do
+        {:ok, coords}
+      else
+        nil
+      end
+    end)
+  end
+
+  defp valid_in_tree_point?(host, tree, coords) do
+    in_tree?(tree, coords) and host.get_coords.(host.mk_state.(coords)) == coords
+  end
+
+  defp branch_sample_points(box, bias) do
+    base = sample_box_points(box, 17)
+    center = Enum.map(box, fn {lo, hi} -> div(lo + hi, 2) end)
+    clamped_bias = Enum.map(box, fn {lo, hi} -> min(max(bias, lo), hi) end)
+
+    neighbors =
+      box
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{lo, hi}, d} ->
+        c = Enum.at(center, d)
+        lo_n = if c > lo, do: [List.replace_at(center, d, c - 1)], else: []
+        hi_n = if c < hi, do: [List.replace_at(center, d, c + 1)], else: []
+        lo_n ++ hi_n
+      end)
+
+    (base ++ [clamped_bias] ++ neighbors)
+    |> Enum.uniq()
+  end
+
+  defp search_branch_witness(host, pol, tree, init_boxes, target_act, budget \\ 2048) do
+    queue = :queue.from_list(init_boxes)
+    bfs_branch_witness(host, pol, tree, target_act, queue, budget)
+  end
+
+  defp bfs_branch_witness(_host, _pol, _tree, _target_act, _queue, 0), do: nil
+
+  defp bfs_branch_witness(host, pol, tree, target_act, queue, budget) do
+    case :queue.out(queue) do
+      {:empty, _} ->
+        nil
+
+      {{:value, sub}, rest} ->
+        case find_point_for_action(host, pol, tree, sub, target_act) do
+          {:ok, coords} ->
+            {:ok, coords}
+
+          :none ->
+            case widest_splittable_dim(sub) do
+              :singleton ->
+                bfs_branch_witness(host, pol, tree, target_act, rest, budget - 1)
+
+              {dim, lo, hi} ->
+                mid = div(lo + hi, 2)
+                left = List.replace_at(sub, dim, {lo, mid})
+                right = List.replace_at(sub, dim, {mid + 1, hi})
+
+                children =
+                  for ch <- [left, right],
+                      {tb, a} <- policy_branches(pol, [ch]),
+                      a == target_act do
+                    tb
+                  end
+
+                queue2 = Enum.reduce(children, rest, &:queue.in/2)
+                bfs_branch_witness(host, pol, tree, target_act, queue2, budget - 1)
+            end
+        end
+    end
+  end
+
+  defp widest_splittable_dim(box) do
+    {{lo, hi}, dim} =
+      box
+      |> Enum.with_index()
+      |> Enum.max_by(fn {{l, h}, _d} -> h - l end)
+
+    if hi > lo, do: {dim, lo, hi}, else: :singleton
+  end
+
   defp find_out_witness(host, tree) do
     # Prefer coordinates just outside `safe_box` (so they stay well inside any
     # fixed-point signed encoding bounds while guaranteed outside `tree`).
-    candidates = [
-      Enum.map(host.safe_box, fn {_lo, hi} -> hi + 1 end),
-      Enum.map(host.safe_box, fn {lo, _hi} -> max(lo - 1, 0) end),
-      List.duplicate(0, host.num_dims)
-    ]
+    center = Enum.map(host.safe_box, fn {lo, hi} -> div(lo + hi, 2) end)
+
+    per_dim_hi =
+      host.safe_box
+      |> Enum.with_index()
+      |> Enum.map(fn {{_lo, hi}, d} -> List.replace_at(center, d, hi + 1) end)
+
+    per_dim_lo =
+      host.safe_box
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{lo, _hi}, d} ->
+        if lo > 0, do: [List.replace_at(center, d, lo - 1)], else: []
+      end)
+
+    candidates =
+      ([
+         Enum.map(host.safe_box, fn {_lo, hi} -> hi + 1 end),
+         Enum.map(host.safe_box, fn {lo, _hi} -> max(lo - 1, 0) end),
+         List.duplicate(0, host.num_dims),
+         Enum.map(host.safe_box, fn {_lo, hi} -> hi + 10 end)
+       ] ++ per_dim_hi ++ per_dim_lo)
+      |> Enum.uniq()
 
     Enum.find(candidates, fn coords ->
-      not in_tree?(tree, coords) and host.get_coords.(host.mk_state.(coords)) == coords
+      coords_back = host.get_coords.(host.mk_state.(coords))
+      not in_tree?(tree, coords_back) and coords_back == coords
     end) ||
-      Enum.find(candidates, fn coords -> not in_tree?(tree, coords) end) ||
-      Enum.map(host.safe_box, fn {_lo, hi} -> hi + 10 end)
+      Enum.find(candidates, fn coords ->
+        coords_back = host.get_coords.(host.mk_state.(coords))
+        not in_tree?(tree, coords_back)
+      end)
   end
 
   @doc false

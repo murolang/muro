@@ -119,6 +119,14 @@ defmodule Muro.Synth.Procedure do
   `step` has no observations, and the message does not name a flag.
   """
   def select(path, fuel) when is_binary(path) and is_integer(fuel) and fuel > 0 do
+    case select_book(path, fuel) do
+      {:ok, mod, _book} -> {:ok, mod}
+      err -> err
+    end
+  end
+
+  @doc false
+  def select_book(path, fuel) when is_binary(path) and is_integer(fuel) and fuel > 0 do
     case Muro.Load.file(path, fuel: fuel) do
       {:error, message} ->
         {:error, :book, message}
@@ -126,10 +134,10 @@ defmodule Muro.Synth.Procedure do
       {:ok, book} ->
         cond do
           Muro.Synth.Numeric.Host.numeric_book?(book) ->
-            {:ok, Muro.Synth.Procedure.Numeric}
+            {:ok, Muro.Synth.Procedure.Numeric, book}
 
           defines_step?(book) ->
-            {:ok, Muro.Synth.Procedure.Traces}
+            {:ok, Muro.Synth.Procedure.Traces, book}
 
           true ->
             {:error, :usage, no_step_message()}

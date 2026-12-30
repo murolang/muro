@@ -2238,6 +2238,7 @@ def cp-in-box-at-ge2-irrel : evidence
 
 -- ---------------------------------------------------------------------------
 -- 5. Reward Bounds for CSH-RL Optimality and Dominance
+--    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
 -- ---------------------------------------------------------------------------
 
 def safe-reward : evidence Π (+ s : State) → Π (+ a : Action) →

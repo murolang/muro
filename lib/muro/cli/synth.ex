@@ -162,23 +162,23 @@ defmodule Muro.CLI.Synth do
           {:error, :usage, message} ->
             {:exit, 2, "", [message]}
 
-          {:ok, Muro.Synth.Procedure.Traces} ->
+          {:ok, Muro.Synth.Procedure.Traces, _book} ->
             search_traces(path, out, oracle, depth, fuel, opts, hooks)
 
-          {:ok, Muro.Synth.Procedure.Numeric} ->
-            search_numeric(path, out, depth, fuel, opts, hooks)
+          {:ok, Muro.Synth.Procedure.Numeric, book} ->
+            search_numeric(path, book, out, depth, fuel, opts, hooks)
         end
     end
   end
 
   defp resolve_procedure(nil, path, fuel) do
-    Muro.Synth.Procedure.select(path, fuel)
+    Muro.Synth.Procedure.select_book(path, fuel)
   end
 
   defp resolve_procedure(name, path, fuel) when is_binary(name) do
     with {:ok, mod} <- Muro.Synth.Procedure.fetch(name),
-         {:ok, _auto} <- Muro.Synth.Procedure.select(path, fuel) do
-      {:ok, mod}
+         {:ok, _auto, book} <- Muro.Synth.Procedure.select_book(path, fuel) do
+      {:ok, mod, book}
     end
   end
 
@@ -209,7 +209,7 @@ defmodule Muro.CLI.Synth do
     end
   end
 
-  defp search_numeric(path, out, depth, fuel, opts, hooks) do
+  defp search_numeric(path, book, out, depth, fuel, opts, hooks) do
     anchor =
       if is_binary(out),
         do: Path.dirname(Path.expand(out)),
@@ -223,7 +223,7 @@ defmodule Muro.CLI.Synth do
       end
 
     numeric_opts =
-      [depth: depth, fuel: fuel, anchor: anchor, regen_cmd: regen_cmd]
+      [depth: depth, fuel: fuel, book: book, anchor: anchor, regen_cmd: regen_cmd]
       |> put_hook(:max_coeff, hooks)
       |> put_hook(:max_splits, hooks)
       |> put_hook(:max_rounds, hooks)
@@ -294,22 +294,22 @@ defmodule Muro.CLI.Synth do
   # a path created after that check is the same refusal, and it is not
   # truncated. `before_write` lets a test create the path in between.
   defp write_new(path, contents, hooks) do
-    File.mkdir_p!(Path.dirname(path))
+    with :ok <- File.mkdir_p(Path.dirname(path)) do
+      case Keyword.get(hooks, :before_write) do
+        fun when is_function(fun, 1) -> fun.(path)
+        _ -> :ok
+      end
 
-    case Keyword.get(hooks, :before_write) do
-      fun when is_function(fun, 1) -> fun.(path)
-      _ -> :ok
-    end
+      case File.open(path, [:write, :exclusive]) do
+        {:ok, io} ->
+          # The policy book is UTF-8. `IO.write` would refuse Π and λ.
+          # A failed write or close removes the partial file. A retry is
+          # not then refused because the path already exists.
+          Muro.Synth.Book.write_bytes(path, io, contents, hooks)
 
-    case File.open(path, [:write, :exclusive]) do
-      {:ok, io} ->
-        # The policy book is UTF-8. `IO.write` would refuse Π and λ.
-        # A failed write or close removes the partial file. A retry is
-        # not then refused because the path already exists.
-        Muro.Synth.Book.write_bytes(path, io, contents, hooks)
-
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 

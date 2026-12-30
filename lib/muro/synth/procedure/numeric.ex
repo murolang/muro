@@ -11,8 +11,9 @@ defmodule Muro.Synth.Procedure.Numeric do
   `generate/1` yields candidate `PredProg`s lazily over numeric features;
   `evaluate/2` checks a candidate against concrete starts and optional
   CEGAR verification under a strict `:fuel` bound; `rank/1` drops
-  unfinished evaluations and orders finished candidates by verification
-  status, smaller size, higher score, and earlier input.
+  unfinished evaluations and orders finished candidates by smaller size,
+  higher score, certified status, fewer CEGAR reachable leaves, and
+  earlier input.
   """
 
   @behaviour Muro.Synth.Procedure

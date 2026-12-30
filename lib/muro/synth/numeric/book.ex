@@ -21,9 +21,11 @@ defmodule Muro.Synth.Numeric.Book do
   #     and concrete transfer theorems
   #     (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1);
   #   * when the environment imports `std:gpu` and the synthesized policy
-  #     reads at most two dimensions within U32 bounds, emits a batched
-  #     WGSL policy kernel (`synthPolicyU32`, `batchSynthPolicy`, and
-  #     `batch-synth-policy-lane`).
+  #     reads 1 or 2 dimensions within U32 bounds, emits a batched WGSL
+  #     policy kernel (`synthPolicyU32`, `batchSynthPolicy`) respecting
+  #     `actToU32` when declared, together with `synth-policy-nat-agrees`,
+  #     `synth-policy-u32-no-overflow`, `synth-policy-u32-witness-agrees`,
+  #     `batch-synth-policy-witness-agrees`, and `batch-synth-policy-lane`.
 
   alias Muro.Synth.Numeric.{Cegar, Features}
 
@@ -41,26 +43,28 @@ defmodule Muro.Synth.Numeric.Book do
     imports = build_imports(host.names, env_import)
     stream_defs = build_stream_defs(host.names)
     policy_defs = build_policy_defs(host.actions, policy_prog, two_action_pred, pol_prog_str)
-    cshrl_section = build_cshrl_section(host, cegar)
-    gpu_section = build_gpu_section(host, policy_prog)
-    header = build_header(policy_summary, cegar, leaf_count, opts)
 
-    text =
-      [
-        header,
-        imports,
-        helpers_section(),
-        feature_pred_section(policy_defs),
-        tightening_section(),
-        tree_section(inv_tree_str, leaf_defs, tree_tuple),
-        concrete_section(stream_defs),
-        cshrl_section,
-        gpu_section
-      ]
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.join("\n\n")
+    with {:ok, cshrl_section} <- build_cshrl_section(host, policy_prog, cegar) do
+      gpu_section = build_gpu_section(host, policy_prog, cegar)
+      header = build_header(policy_summary, cegar, leaf_count, opts)
 
-    {:ok, text <> "\n"}
+      text =
+        [
+          header,
+          imports,
+          helpers_section(),
+          feature_pred_section(policy_defs),
+          tightening_section(),
+          tree_section(inv_tree_str, leaf_defs, tree_tuple),
+          concrete_section(stream_defs),
+          cshrl_section,
+          gpu_section
+        ]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join("\n\n")
+
+      {:ok, text <> "\n"}
+    end
   end
 
   defp extract_two_action_pred([a0, a1], {:branch, pred, {:action, a0}, {:action, a1}}), do: pred
@@ -77,7 +81,8 @@ defmodule Muro.Synth.Numeric.Book do
       end
 
     """
-    -- Synthesized numeric PredProg policy and formal CSH-RL certificate.
+    -- Synthesized numeric PredProg policy and formal CSH-RL certificate
+    -- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
     -- Method: CEGAR + CEGIS over generic CSH-RL Feature Template Language
     -- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
     --
@@ -292,6 +297,12 @@ defmodule Muro.Synth.Numeric.Book do
         match n motive (λ (x : Nat) → {times 0 x ≡ 0 : Nat})
           | 0 => refl
           | suc m => c-times-zero-left m
+
+    def c-times-one-left : evidence Π (n : Nat) → {times 1 n ≡ n : Nat} :=
+      λ (n : Nat) →
+        match n motive (λ (x : Nat) → {times 1 x ≡ x : Nat})
+          | 0 => refl
+          | suc m => cong Nat Nat (λ (z : Nat) → suc z) (times 1 m) m (c-times-one-left m)
 
     def c-times-mono-right : evidence Π (+ a : Nat) → Π (b : Nat) → Π (b2 : Nat) →
                                       Π (_ : Le b b2) → Le (times a b) (times a b2) :=
@@ -2200,784 +2211,1206 @@ defmodule Muro.Synth.Numeric.Book do
     |> String.trim_trailing()
   end
 
-  defp build_cshrl_section(host, cegar) do
+  defp build_cshrl_section(host, policy_prog, cegar) do
+    cond do
+      is_nil(cegar.out_witness) ->
+        {:error,
+         "cannot certify CSH-RL abstraction (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1): no concrete witness state found outside inv-tree"}
+
+      map_size(cegar.witnesses) == 0 ->
+        {:error,
+         "cannot certify CSH-RL abstraction (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1): no concrete witness state found inside inv-tree"}
+
+      true ->
+        build_cshrl_section_checked(host, policy_prog, cegar)
+    end
+  end
+
+  defp build_cshrl_section_checked(host, policy_prog, cegar) do
     actions = host.actions
-    default_act = hd(actions)
-    all_witnessed? = Enum.all?(actions, &Map.has_key?(cegar.witnesses, &1))
+    witnessed_actions = Enum.filter(actions, &Map.has_key?(cegar.witnesses, &1))
+    all_witnessed? = length(witnessed_actions) == length(actions)
+    default_act = hd(witnessed_actions)
+    out_state = "mk-state #{Features.muro_nlist(cegar.out_witness)}"
 
-    {abs_state_defs, abs_section_def, abs_factor_defs, abs_to_q_def, abs_move_def,
-     abs_homo_trans_def, abs_homo_reward_def, proj_safe_def} =
+    abs_parts_result =
       if all_witnessed? do
-        embed_arms =
-          Enum.map_join(actions, "\n", fn a ->
-            coords = Map.fetch!(cegar.witnesses, a)
-            "            | #{a} => mk-state #{Features.muro_nlist(coords)}"
-          end)
-
-        sec_arms =
-          Enum.map_join(actions, "\n", fn a ->
-            "            | #{a} => refl"
-          end)
-
-        out_state = "mk-state #{Features.muro_nlist(cegar.out_witness)}"
-
-        {
-          """
-          data AbsState : Type where
-            absSafe : Π (+ a : Action) → AbsState
-            absOut  : AbsState
-
-          def project : evidence Π (+ s : State) → AbsState :=
-            λ (+ s : State) →
-              match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
-                | true => absSafe (policy s)
-                | false => absOut
-
-          def embed : evidence Π (+ q : AbsState) → State :=
-            λ (+ q : AbsState) →
-              match q motive (λ _ → State)
-                | absSafe a =>
-                    (match a motive (λ _ → State)
-          #{embed_arms})
-                | absOut => #{out_state}
-
-          def absPolicy : evidence Π (+ s : AbsState) → Action :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → Action)
-                | absSafe a => a
-                | absOut => #{default_act}
-
-          def absReward : evidence Π (+ s : AbsState) → Nat :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → Nat)
-                | absSafe _ => reward-max
-                | absOut => 0
-          """,
-          """
-          def abs-section : evidence Π (q : AbsState) → {project (embed q) ≡ q : AbsState} :=
-            λ (q : AbsState) →
-              match q motive (λ (x : AbsState) → {project (embed x) ≡ x : AbsState})
-                | absSafe a =>
-                    (match a motive (λ (act : Action) → {project (embed (absSafe act)) ≡ absSafe act : AbsState})
-          #{sec_arms})
-                | absOut => refl
-          """,
-          """
-          def policy-factors-through-abs : evidence
-              Π (+ s : State) → Π (_ : InTree inv-tree s) → {absPolicy (project s) ≡ policy s : Action} :=
-            λ (+ s : State) → λ (h : InTree inv-tree s) →
-              rewrite (c-in-tree-bool-of-in inv-tree s h)
-                motive (λ fl → {absPolicy (match fl motive (λ _ → AbsState) | true => absSafe (policy s) | false => absOut)
-                                ≡ policy s : Action}) in refl
-
-          def abs-reward-preserves : evidence
-              Π (+ s : State) → Π (+ a : Action) → Π (_ : InTree inv-tree s) →
-              {absReward (project s) ≡ snd (step s a) : Nat} :=
-            λ (+ s : State) → λ (+ a : Action) → λ (h : InTree inv-tree s) →
-              let (h1, h2) = c-in-tree-copy inv-tree s h in
-              rewrite (c-in-tree-bool-of-in inv-tree s h1)
-                motive (λ fl → {absReward (match fl motive (λ _ → AbsState) | true => absSafe (policy s) | false => absOut)
-                                ≡ snd (step s a) : Nat}) in
-              sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h2))
-          """,
-          """
-          def absToQ : evidence Π (+ s : AbsState) → QState :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → QState)
-                | absSafe _ => qSafe
-                | absOut => qFail
-          """,
-          """
-          def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
-            λ (+ s : AbsState) → λ (+ a : Action) →
-              match s motive (λ _ → AbsState)
-                | absSafe p =>
-                    (match (c-action-eq a p) motive (λ _ → AbsState)
-                      | true => absSafe p
-                      | false => absOut)
-                | absOut => absOut
-          """,
-          """
-          def abs-homo-trans : evidence
-              Π (+ s : AbsState) → Π (+ a : Action) →
-              {absToQ (absMove s a) ≡ qMove (absToQ s) (absActToQ s a) : QState} :=
-            λ (+ s : AbsState) → λ (+ a : Action) →
-              match s motive (λ (st : AbsState) →
-                {absToQ (absMove st a) ≡ qMove (absToQ st) (absActToQ st a) : QState})
-                | absSafe p =>
-                    (match (c-action-eq a p) motive (λ (fl : Bool) →
-                       {absToQ (match fl motive (λ _ → AbsState) | true => absSafe p | false => absOut)
-                        ≡ qMove qSafe (match fl motive (λ _ → QAction) | true => qFollow | false => qDeviate) : QState})
-                      | true => refl
-                      | false => refl)
-                | absOut => refl
-          """,
-          """
-          def abs-homo-reward : evidence Π (+ s : AbsState) → {absReward s ≡ qReward (absToQ s) : Nat} :=
-            λ (+ s : AbsState) →
-              match s motive (λ (st : AbsState) → {absReward st ≡ qReward (absToQ st) : Nat})
-                | absSafe _ => refl
-                | absOut => refl
-          """,
-          """
-          def concrete-init-proj-safe : evidence
-              Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
-              {absToQ (project (rollout policy t s)) ≡ qSafe : QState} :=
-            λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
-              rewrite (c-in-tree-bool-of-in inv-tree (rollout policy t s)
-                         (concrete-inv-forever t s (c-box-covered-sound inv-tree init-box s hi cegar-init-covered)))
-                motive (λ fl → {absToQ (match fl motive (λ _ → AbsState)
-                                         | true => absSafe (policy (rollout policy t s))
-                                         | false => absOut) ≡ qSafe : QState}) in refl
-          """
-        }
+        {:ok, build_cshrl_all_actions(actions, default_act, out_state, cegar)}
       else
-        # Some action in Action is never selected in inv-tree; use one constructor
-        # per witnessed action class plus absOut so abs-section still holds by refl.
-        safe_witness =
-          case Enum.find(actions, &Map.has_key?(cegar.witnesses, &1)) do
-            nil -> Enum.map(host.init_box, fn {lo, _} -> lo end)
-            a -> Map.fetch!(cegar.witnesses, a)
-          end
-
-        safe_act =
-          Enum.find(actions, &Map.has_key?(cegar.witnesses, &1)) || default_act
-
-        out_state = "mk-state #{Features.muro_nlist(cegar.out_witness)}"
-
-        {
-          """
-          data AbsState : Type where
-            absSafe : AbsState
-            absOut  : AbsState
-
-          def project : evidence Π (+ s : State) → AbsState :=
-            λ (+ s : State) →
-              match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
-                | true => absSafe
-                | false => absOut
-
-          def embed : evidence Π (+ q : AbsState) → State :=
-            λ (+ q : AbsState) →
-              match q motive (λ _ → State)
-                | absSafe => mk-state #{Features.muro_nlist(safe_witness)}
-                | absOut => #{out_state}
-
-          def absPolicy : evidence Π (+ s : AbsState) → Action :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → Action)
-                | absSafe => #{safe_act}
-                | absOut => #{default_act}
-
-          def absReward : evidence Π (+ s : AbsState) → Nat :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → Nat)
-                | absSafe => reward-max
-                | absOut => 0
-          """,
-          """
-          def abs-section : evidence Π (q : AbsState) → {project (embed q) ≡ q : AbsState} :=
-            λ (q : AbsState) →
-              match q motive (λ (x : AbsState) → {project (embed x) ≡ x : AbsState})
-                | absSafe => refl
-                | absOut => refl
-          """,
-          """
-          def abs-reward-preserves : evidence
-              Π (+ s : State) → Π (+ a : Action) → Π (_ : InTree inv-tree s) →
-              {absReward (project s) ≡ snd (step s a) : Nat} :=
-            λ (+ s : State) → λ (+ a : Action) → λ (h : InTree inv-tree s) →
-              let (h1, h2) = c-in-tree-copy inv-tree s h in
-              rewrite (c-in-tree-bool-of-in inv-tree s h1)
-                motive (λ fl → {absReward (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut)
-                                ≡ snd (step s a) : Nat}) in
-              sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h2))
-          """,
-          """
-          def absToQ : evidence Π (+ s : AbsState) → QState :=
-            λ (+ s : AbsState) →
-              match s motive (λ _ → QState)
-                | absSafe => qSafe
-                | absOut => qFail
-          """,
-          """
-          def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
-            λ (+ s : AbsState) → λ (+ a : Action) →
-              match s motive (λ _ → AbsState)
-                | absSafe =>
-                    (match (c-action-eq a #{safe_act}) motive (λ _ → AbsState)
-                      | true => absSafe
-                      | false => absOut)
-                | absOut => absOut
-          """,
-          """
-          def abs-homo-trans : evidence
-              Π (+ s : AbsState) → Π (+ a : Action) →
-              {absToQ (absMove s a) ≡ qMove (absToQ s) (absActToQ s a) : QState} :=
-            λ (+ s : AbsState) → λ (+ a : Action) →
-              match s motive (λ (st : AbsState) →
-                {absToQ (absMove st a) ≡ qMove (absToQ st) (absActToQ st a) : QState})
-                | absSafe =>
-                    (match (c-action-eq a #{safe_act}) motive (λ (fl : Bool) →
-                       {absToQ (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut)
-                        ≡ qMove qSafe (match fl motive (λ _ → QAction) | true => qFollow | false => qDeviate) : QState})
-                      | true => refl
-                      | false => refl)
-                | absOut => refl
-          """,
-          """
-          def abs-homo-reward : evidence Π (+ s : AbsState) → {absReward s ≡ qReward (absToQ s) : Nat} :=
-            λ (+ s : AbsState) →
-              match s motive (λ (st : AbsState) → {absReward st ≡ qReward (absToQ st) : Nat})
-                | absSafe => refl
-                | absOut => refl
-          """,
-          """
-          def concrete-init-proj-safe : evidence
-              Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
-              {absToQ (project (rollout policy t s)) ≡ qSafe : QState} :=
-            λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
-              rewrite (c-in-tree-bool-of-in inv-tree (rollout policy t s)
-                         (concrete-inv-forever t s (c-box-covered-sound inv-tree init-box s hi cegar-init-covered)))
-                motive (λ fl → {absToQ (match fl motive (λ _ → AbsState) | true => absSafe | false => absOut)
-                                ≡ qSafe : QState}) in refl
-          """
-        }
+        build_cshrl_subset_actions(
+          host,
+          policy_prog,
+          actions,
+          witnessed_actions,
+          default_act,
+          out_state,
+          cegar
+        )
       end
 
-    action_eq_arms =
-      Enum.map_join(actions, "\n", fn a ->
-        inner =
-          Enum.map_join(actions, " ", fn b ->
-            "| #{b} => #{if a == b, do: "true", else: "false"}"
-          end)
+    with {:ok,
+          {abs_state_defs, abs_section_def, abs_factor_defs, abs_to_q_def, abs_move_def,
+           abs_homo_trans_def, abs_homo_reward_def, proj_safe_def}} <- abs_parts_result do
+      action_eq_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          inner =
+            Enum.map_join(actions, " ", fn b ->
+              "| #{b} => #{if a == b, do: "true", else: "false"}"
+            end)
 
-        "      | #{a} => (match b motive (λ _ → Bool) #{inner})"
+          "      | #{a} => (match b motive (λ _ → Bool) #{inner})"
+        end)
+
+      policy_correct_arms =
+        Enum.map_join(actions, "\n", fn a -> "      | #{a} => refl" end)
+
+      abs_solve_suc =
+        fold_max_expr(Enum.map(actions, fn a -> "(absSolve m (absMove s #{a}))" end))
+
+      abs_homo_solve_eq = build_abs_homo_solve_eq(actions)
+
+      section =
+        """
+        -- ---------------------------------------------------------------------------
+        -- 6. CSH-RL Finite Abstraction, Quotient Homomorphism, Optimality & Transfer
+        --    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+        -- ---------------------------------------------------------------------------
+
+        def c-in-box-at-bool : evidence Π (+ d : Nat) → Π (b : Box) → Π (+ s : State) → Bool :=
+          λ (+ d : Nat) → λ (b : Box) → λ (+ s : State) →
+            match b motive (λ _ → Bool)
+              | bnil => true
+              | bcons lo hi rest =>
+                  and (and (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi))
+                      (c-in-box-at-bool (suc d) rest s)
+
+        def in-tree-bool : evidence Π (t : CellTree) → Π (+ s : State) → Bool :=
+          λ (t : CellTree) → λ (+ s : State) →
+            match t motive (λ _ → Bool)
+              | cleaf b => c-in-box-at-bool 0 b s
+              | csplit dim cut left right =>
+                  c-with-nat Bool (get-dim s dim) (λ (+ u : Nat) →
+                    match (compare u cut) motive (λ _ → Bool)
+                      | lt => in-tree-bool left s
+                      | eq => in-tree-bool right s
+                      | gt => in-tree-bool right s)
+              | cfail => false
+
+        def c-le-nat-of-le : evidence Π (+ a : Nat) → Π (+ b : Nat) →
+                                      Π (_ : Le a b) → {c-le-nat a b ≡ true : Bool} :=
+          λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+            rewrite (c-with-nat-eq Bool a (λ (+ va : Nat) →
+                       c-with-nat Bool b (λ (+ vb : Nat) →
+                         match (compare va vb) motive (λ _ → Bool) | lt => true | eq => true | gt => false)))
+              motive (λ z → {z ≡ true : Bool}) in
+            rewrite (c-with-nat-eq Bool b (λ (+ vb : Nat) →
+                       match (compare a vb) motive (λ _ → Bool) | lt => true | eq => true | gt => false))
+              motive (λ z → {z ≡ true : Bool}) in
+            (match (compare a b) motive (λ (o : Ordering) →
+               Π (_ : CompareAt a b o) →
+               {(match o motive (λ _ → Bool) | lt => true | eq => true | gt => false) ≡ true : Bool})
+              | lt => λ (_ : Le (suc a) b) → refl
+              | eq => λ (_ : {a ≡ b : Nat}) → refl
+              | gt => λ (hgt : Le (suc b) a) →
+                  matchEmpty (c-le-not-gt a b hab hgt) motive (λ _ → {false ≡ true : Bool})) (compare-sound a b)
+
+        def c-in-box-at-bool-of-in : evidence
+            Π (b : Box) → Π (+ d : Nat) → Π (+ s : State) →
+            Π (_ : InBoxAt d b s) → {c-in-box-at-bool d b s ≡ true : Bool} :=
+          λ (b : Box) →
+            match b motive (λ (bx : Box) → Π (+ d : Nat) → Π (+ s : State) →
+              Π (_ : InBoxAt d bx s) → {c-in-box-at-bool d bx s ≡ true : Bool})
+              | bnil => λ (+ d : Nat) → λ (+ s : State) → λ (_ : Unit) → refl
+              | bcons lo hi rest => λ (+ d : Nat) → λ (+ s : State) →
+                  λ (hb : (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s) →
+                    let (hc, ht) = hb in
+                    let (hlo, hhi) = hc in
+                    c-andb-intro
+                      (and (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi))
+                      (c-in-box-at-bool (suc d) rest s)
+                      (c-andb-intro (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi)
+                        (c-le-nat-of-le lo (get-dim s d) hlo)
+                        (c-le-nat-of-le (get-dim s d) hi hhi))
+                      (c-in-box-at-bool-of-in rest (suc d) s ht)
+
+        def c-in-tree-bool-of-in : evidence
+            Π (t : CellTree) → Π (+ s : State) →
+            Π (_ : InTree t s) → {in-tree-bool t s ≡ true : Bool} :=
+          λ (t : CellTree) →
+            match t motive (λ (tr : CellTree) → Π (+ s : State) → Π (_ : InTree tr s) → {in-tree-bool tr s ≡ true : Bool})
+              | cleaf b => λ (+ s : State) → λ (hb : InBox b s) → c-in-box-at-bool-of-in b 0 s hb
+              | csplit dim cut left right => λ (+ s : State) → λ (ht : InTree (csplit dim cut left right) s) →
+                  rewrite (c-with-nat-eq Bool (get-dim s dim) (λ (+ u : Nat) →
+                             match (compare u cut) motive (λ _ → Bool)
+                               | lt => in-tree-bool left s
+                               | eq => in-tree-bool right s
+                               | gt => in-tree-bool right s))
+                    motive (λ z → {z ≡ true : Bool}) in
+                  (match (compare (get-dim s dim) cut) motive (λ (o : Ordering) →
+                     Π (_ : match o motive (λ _ → Type) | lt => InTree left s | eq => InTree right s | gt => InTree right s) →
+                     {(match o motive (λ _ → Bool) | lt => in-tree-bool left s | eq => in-tree-bool right s | gt => in-tree-bool right s) ≡ true : Bool})
+                    | lt => λ (hl : InTree left s) → c-in-tree-bool-of-in left s hl
+                    | eq => λ (hr : InTree right s) → c-in-tree-bool-of-in right s hr
+                    | gt => λ (hr : InTree right s) → c-in-tree-bool-of-in right s hr) ht
+              | cfail => λ (+ s : State) → λ (h : Empty) → matchEmpty h motive (λ _ → {false ≡ true : Bool})
+
+        #{String.trim_trailing(abs_state_defs)}
+
+        #{String.trim_trailing(abs_section_def)}
+
+        #{String.trim_trailing(abs_factor_defs)}
+
+        data QState : Type where
+          qSafe : QState
+          qFail : QState
+
+        data QAction : Type where
+          qFollow  : QAction
+          qDeviate : QAction
+
+        def qStateRank : evidence Π (q : QState) → Nat :=
+          λ (q : QState) → match q motive (λ _ → Nat) | qSafe => 1 | qFail => 0
+
+        def qReward : evidence Π (q : QState) → Nat :=
+          λ (q : QState) → match q motive (λ _ → Nat) | qSafe => reward-max | qFail => 0
+
+        def qMove : evidence Π (q : QState) → Π (a : QAction) → QState :=
+          λ (q : QState) → λ (a : QAction) →
+            match q motive (λ _ → QState)
+              | qSafe => (match a motive (λ _ → QState) | qFollow => qSafe | qDeviate => qFail)
+              | qFail => qFail
+
+        def qSolve : evidence Π (+ n : Nat) → Π (+ q : QState) → Nat :=
+          λ (+ n : Nat) →
+            match n motive (λ _ → Π (+ q : QState) → Nat)
+              | 0 => λ (+ q : QState) → qReward q
+              | suc m => λ (+ q : QState) → max (qSolve m (qMove q qFollow)) (qSolve m (qMove q qDeviate))
+
+        def qValue : evidence Π (+ q : QState) → Stream Nat :=
+          λ (+ q : QState) → tabulate Nat (λ (n : Nat) → qSolve n q) 0
+
+        def qActionAt : evidence Π (+ q : QState) → Π (+ a : QAction) → Π (n : Nat) → Nat :=
+          λ (+ q : QState) → λ (+ a : QAction) → λ (n : Nat) →
+            match n motive (λ _ → Nat)
+              | 0 => qReward q
+              | suc m => qSolve m (qMove q a)
+
+        def qActionValue : evidence Π (+ q : QState) → Π (+ a : QAction) → Stream Nat :=
+          λ (+ q : QState) → λ (+ a : QAction) → tabulate Nat (λ (n : Nat) → qActionAt q a n) 0
+
+        def qRank : spec Π (q : QState) → Π (a : QAction) → Π (b : QAction) → Type :=
+          λ (q : QState) → λ (a : QAction) → λ (b : QAction) →
+            Le (qStateRank (qMove q a)) (qStateRank (qMove q b))
+
+        def QCoindHomo : spec Π (r : QState → QAction → QAction → Type) → Type :=
+          λ (r : QState → QAction → QAction → Type) →
+            Π (+ a : QAction) → Π (+ b : QAction) → Π (+ q : QState) →
+            Π (_ : r q a b) → Dom Nat Le (qActionValue q a) (qActionValue q b)
+
+        def c-qReward-mono : evidence Π (q1 : QState) → Π (q2 : QState) →
+                                      Π (_ : Le (qStateRank q1) (qStateRank q2)) → Le (qReward q1) (qReward q2) :=
+          λ (q1 : QState) →
+            match q1 motive (λ (s1 : QState) → Π (q2 : QState) →
+              Π (_ : Le (qStateRank s1) (qStateRank q2)) → Le (qReward s1) (qReward q2))
+              | qSafe => λ (q2 : QState) →
+                  (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) → Le reward-max (qReward s2))
+                    | qSafe => λ (_ : Unit) → le-refl reward-max
+                    | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le reward-max 0))
+              | qFail => λ (q2 : QState) → λ (_ : Le 0 (qStateRank q2)) → tt
+
+        def c-qMove-mono : evidence Π (q1 : QState) → Π (q2 : QState) → Π (a : QAction) →
+                                    Π (_ : Le (qStateRank q1) (qStateRank q2)) →
+                                    Le (qStateRank (qMove q1 a)) (qStateRank (qMove q2 a)) :=
+          λ (q1 : QState) →
+            match q1 motive (λ (s1 : QState) → Π (q2 : QState) → Π (a : QAction) →
+              Π (_ : Le (qStateRank s1) (qStateRank q2)) →
+              Le (qStateRank (qMove s1 a)) (qStateRank (qMove q2 a)))
+              | qSafe => λ (q2 : QState) → λ (a : QAction) →
+                  (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) →
+                     Le (qStateRank (qMove qSafe a)) (qStateRank (qMove s2 a)))
+                    | qSafe => λ (_ : Unit) → le-refl (qStateRank (qMove qSafe a))
+                    | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le (qStateRank (qMove qSafe a)) 0))
+              | qFail => λ (q2 : QState) → λ (a : QAction) → λ (_ : Le 0 (qStateRank q2)) → tt
+
+        def c-qSolve-mono : evidence Π (+ n : Nat) → Π (+ q1 : QState) → Π (+ q2 : QState) →
+                                     Π (_ : Le (qStateRank q1) (qStateRank q2)) →
+                                     Le (qSolve n q1) (qSolve n q2) :=
+          λ (+ n : Nat) →
+            match n motive (λ (k : Nat) → Π (+ q1 : QState) → Π (+ q2 : QState) →
+              Π (_ : Le (qStateRank q1) (qStateRank q2)) → Le (qSolve k q1) (qSolve k q2))
+              | 0 => λ (+ q1 : QState) → λ (+ q2 : QState) → λ (hr : Le (qStateRank q1) (qStateRank q2)) →
+                  c-qReward-mono q1 q2 hr
+              | suc m => λ (+ q1 : QState) → λ (+ q2 : QState) → λ (hr : Le (qStateRank q1) (qStateRank q2)) →
+                  let (hr1, hr2) = c-le-copy (qStateRank q1) (qStateRank q2) hr in
+                  le-trans
+                    (max (qSolve m (qMove q1 qFollow)) (qSolve m (qMove q1 qDeviate)))
+                    (max (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate)))
+                    (max (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q2 qDeviate)))
+                    (max-mono-left (qSolve m (qMove q1 qFollow)) (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate))
+                      (c-qSolve-mono m (qMove q1 qFollow) (qMove q2 qFollow) (c-qMove-mono q1 q2 qFollow hr1)))
+                    (max-mono-right (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate)) (qSolve m (qMove q2 qDeviate))
+                      (c-qSolve-mono m (qMove q1 qDeviate) (qMove q2 qDeviate) (c-qMove-mono q1 q2 qDeviate hr2)))
+
+        def c-tabulate-bisim : evidence
+            Π (- A : Type) → Π (- f : Nat → A) → Π (- g : Nat → A) →
+            Π (+ pw : Π (n : Nat) → {f n ≡ g n : A}) → Π (k : Nat) →
+            Bisim A (tabulate A f k) (tabulate A g k) :=
+          λ (- A : Type) → λ (- f : Nat → A) → λ (- g : Nat → A) →
+          λ (+ pw : Π (n : Nat) → {f n ≡ g n : A}) → λ (k : Nat) →
+            unfold tt (pw k, c-tabulate-bisim A f g pw (suc k))
+
+        def c-bisim-dom-left : evidence
+            Π (- R : Type) → Π (- le : R → R → Type) →
+            Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
+            Π (_ : Bisim R x y) → Π (_ : Dom R le y z) → Dom R le x z :=
+          λ (- R : Type) → λ (- le : R → R → Type) →
+          λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
+          λ (b : Bisim R x y) → λ (d : Dom R le y z) →
+            unfold tt
+              (rewrite (head b) motive (λ w → le w (head z)) in head d,
+               c-bisim-dom-left R le (tail x) (tail y) (tail z) (tail b) (tail d))
+
+        def c-bisim-dom-right : evidence
+            Π (- R : Type) → Π (- le : R → R → Type) →
+            Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
+            Π (_ : Bisim R y z) → Π (_ : Dom R le x y) → Dom R le x z :=
+          λ (- R : Type) → λ (- le : R → R → Type) →
+          λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
+          λ (b : Bisim R y z) → λ (d : Dom R le x y) →
+            unfold tt
+              (rewrite (sym R (head y) (head z) (head b)) motive (λ w → le (head x) w) in head d,
+               c-bisim-dom-right R le (tail x) (tail y) (tail z) (tail b) (tail d))
+
+        def c-dom-shift : evidence
+            Π (- R : Type) → Π (- le : R → R → Type) →
+            Π (- f : Nat → R) → Π (- g : Nat → R) → Π (- k : Nat) →
+            Π (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
+            Dom R le (tabulate R (λ (j : Nat) → f (suc j)) k) (tabulate R (λ (j : Nat) → g (suc j)) k) :=
+          λ (- R : Type) → λ (- le : R → R → Type) →
+          λ (- f : Nat → R) → λ (- g : Nat → R) → λ (- k : Nat) →
+          λ (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
+            unfold tt (head d, c-dom-shift R le f g (suc k) (tail d))
+
+        def c-q-coindHomo-at : evidence
+            Π (+ a : QAction) → Π (+ b : QAction) → Π (+ q : QState) →
+            Π (hr : qRank q a b) → Π (k : Nat) →
+            Dom Nat Le (tabulate Nat (λ (n : Nat) → qActionAt q a n) k)
+                       (tabulate Nat (λ (n : Nat) → qActionAt q b n) k) :=
+          λ (+ a : QAction) → λ (+ b : QAction) → λ (+ q : QState) →
+          λ (hr : qRank q a b) → λ (k : Nat) →
+            unfold tt
+              ((match k motive (λ (m : Nat) → Le (qActionAt q a m) (qActionAt q b m))
+                 | 0 => le-refl (qReward q)
+                 | suc m => c-qSolve-mono m (qMove q a) (qMove q b) hr),
+               c-q-coindHomo-at a b q hr (suc k))
+
+        def q-coindHomo : evidence QCoindHomo qRank :=
+          λ (+ a : QAction) → λ (+ b : QAction) → λ (+ q : QState) → λ (hr : qRank q a b) →
+            c-q-coindHomo-at a b q hr 0
+
+        #{String.trim_trailing(abs_to_q_def)}
+
+        def c-action-eq : evidence Π (a : Action) → Π (b : Action) → Bool :=
+          λ (a : Action) → λ (b : Action) →
+            match a motive (λ _ → Bool)
+        #{action_eq_arms}
+
+        def absActToQ : evidence Π (+ s : AbsState) → Π (+ a : Action) → QAction :=
+          λ (+ s : AbsState) → λ (+ a : Action) →
+            match (c-action-eq a (absPolicy s)) motive (λ _ → QAction)
+              | true => qFollow
+              | false => qDeviate
+
+        -- Pessimistic quotient survival MDP transition on AbsState: following
+        -- absPolicy stays in the safe class, while any deviating action moves to
+        -- absOut. Concrete trajectory dominance over every concrete policy is
+        -- proved directly in Section 5 from safe-reward and reward-le-max.
+        #{String.trim_trailing(abs_move_def)}
+
+        #{String.trim_trailing(abs_homo_trans_def)}
+
+        #{String.trim_trailing(abs_homo_reward_def)}
+
+        def abs-homo-policy-correct : evidence Π (+ s : AbsState) → {absActToQ s (absPolicy s) ≡ qFollow : QAction} :=
+          λ (+ s : AbsState) →
+            match (absPolicy s) motive (λ (a : Action) →
+              {(match (c-action-eq a a) motive (λ _ → QAction) | true => qFollow | false => qDeviate) ≡ qFollow : QAction})
+        #{policy_correct_arms}
+
+        def c-max-comm : evidence Π (a : Nat) → Π (b : Nat) → {max a b ≡ max b a : Nat} :=
+          λ (a : Nat) →
+            match a motive (λ (x : Nat) → Π (b : Nat) → {max x b ≡ max b x : Nat})
+              | 0 => λ (b : Nat) →
+                  match b motive (λ (y : Nat) → {y ≡ max y 0 : Nat}) | 0 => refl | suc _ => refl
+              | suc a1 => λ (b : Nat) →
+                  match b motive (λ (y : Nat) → {max (suc a1) y ≡ max y (suc a1) : Nat})
+                    | 0 => refl
+                    | suc b1 => cong Nat Nat (λ (z : Nat) → suc z) (max a1 b1) (max b1 a1) (c-max-comm a1 b1)
+
+        def c-max-idem-eq : evidence Π (a : Nat) → {max a a ≡ a : Nat} :=
+          λ (a : Nat) →
+            match a motive (λ (x : Nat) → {max x x ≡ x : Nat})
+              | 0 => refl
+              | suc a1 => cong Nat Nat (λ (z : Nat) → suc z) (max a1 a1) a1 (c-max-idem-eq a1)
+
+        def c-max-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                                   {max (max a b) c ≡ max a (max b c) : Nat} :=
+          λ (a : Nat) →
+            match a motive (λ (x : Nat) → Π (b : Nat) → Π (c : Nat) → {max (max x b) c ≡ max x (max b c) : Nat})
+              | 0 => λ (b : Nat) → λ (c : Nat) → refl
+              | suc a1 => λ (b : Nat) →
+                  match b motive (λ (y : Nat) → Π (c : Nat) → {max (max (suc a1) y) c ≡ max (suc a1) (max y c) : Nat})
+                    | 0 => λ (c : Nat) → refl
+                    | suc b1 => λ (c : Nat) →
+                        match c motive (λ (z : Nat) → {max (suc (max a1 b1)) z ≡ max (suc a1) (max (suc b1) z) : Nat})
+                          | 0 => refl
+                          | suc c1 => cong Nat Nat (λ (w : Nat) → suc w) (max (max a1 b1) c1) (max a1 (max b1 c1)) (c-max-assoc a1 b1 c1)
+
+        def absSolve : evidence Π (+ n : Nat) → Π (+ s : AbsState) → Nat :=
+          λ (+ n : Nat) →
+            match n motive (λ _ → Π (+ s : AbsState) → Nat)
+              | 0 => λ (+ s : AbsState) → absReward s
+              | suc m => λ (+ s : AbsState) → #{abs_solve_suc}
+
+        def absValue : evidence Π (+ s : AbsState) → Stream Nat :=
+          λ (+ s : AbsState) → tabulate Nat (λ (n : Nat) → absSolve n s) 0
+
+        def absActionAt : evidence Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) → Nat :=
+          λ (+ s : AbsState) → λ (+ a : Action) → λ (n : Nat) →
+            match n motive (λ _ → Nat)
+              | 0 => absReward s
+              | suc m => absSolve m (absMove s a)
+
+        def absActionValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
+          λ (+ s : AbsState) → λ (+ a : Action) → tabulate Nat (λ (n : Nat) → absActionAt s a n) 0
+
+        def absSuccessorValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
+          λ (+ s : AbsState) → λ (+ a : Action) → absValue (absMove s a)
+
+        #{abs_homo_solve_eq}
+
+        def abs-homo-actionAt-eq : evidence
+            Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) →
+            {absActionAt s a n ≡ qActionAt (absToQ s) (absActToQ s a) n : Nat} :=
+          λ (+ s : AbsState) → λ (+ a : Action) → λ (n : Nat) →
+            match n motive (λ (k : Nat) → {absActionAt s a k ≡ qActionAt (absToQ s) (absActToQ s a) k : Nat})
+              | 0 => abs-homo-reward s
+              | suc m =>
+                  c-eq-trans Nat (absSolve m (absMove s a)) (qSolve m (absToQ (absMove s a)))
+                    (qSolve m (qMove (absToQ s) (absActToQ s a)))
+                    (abs-homo-solve-eq m (absMove s a))
+                    (cong QState Nat (λ (q : QState) → qSolve m q)
+                      (absToQ (absMove s a)) (qMove (absToQ s) (absActToQ s a))
+                      (abs-homo-trans s a))
+
+        def abs-homo-actionValue-bisim : evidence
+            Π (+ s : AbsState) → Π (+ a : Action) →
+            Bisim Nat (absActionValue s a) (qActionValue (absToQ s) (absActToQ s a)) :=
+          λ (+ s : AbsState) → λ (+ a : Action) →
+            c-tabulate-bisim Nat
+              (λ (n : Nat) → absActionAt s a n)
+              (λ (n : Nat) → qActionAt (absToQ s) (absActToQ s a) n)
+              (λ (n : Nat) → abs-homo-actionAt-eq s a n) 0
+
+        def AbsCoindHomo : spec Π (r : AbsState → Action → Action → Type) → Type :=
+          λ (r : AbsState → Action → Action → Type) →
+            Π (+ a : Action) → Π (+ b : Action) → Π (+ s : AbsState) →
+            Π (_ : r s a b) → Dom Nat Le (absActionValue s a) (absActionValue s b)
+
+        def AbsCoinductiveHomomorphism : spec Π (r : AbsState → Action → Action → Type) → Type :=
+          λ (r : AbsState → Action → Action → Type) →
+            Π (+ a : Action) → Π (+ b : Action) → Π (+ s : AbsState) →
+            Π (_ : r s a b) → Dom Nat Le (absSuccessorValue s a) (absSuccessorValue s b)
+
+        def abs-coindHomo-to-successor : evidence
+            Π (- r : AbsState → Action → Action → Type) →
+            Π (h : AbsCoindHomo r) →
+            AbsCoinductiveHomomorphism r :=
+          λ (- r : AbsState → Action → Action → Type) → λ (h : AbsCoindHomo r) →
+          λ (+ a : Action) → λ (+ b : Action) → λ (+ s : AbsState) → λ (hr : r s a b) →
+            c-dom-shift Nat Le (λ (n : Nat) → absActionAt s a n) (λ (n : Nat) → absActionAt s b n) 0
+              (tail (h a b s hr))
+
+        def lift-quotient-coindHomo : evidence
+            Π (- qr : QState → QAction → QAction → Type) →
+            Π (qh : QCoindHomo qr) →
+            AbsCoindHomo (λ (s : AbsState) → λ (a : Action) → λ (b : Action) →
+              qr (absToQ s) (absActToQ s a) (absActToQ s b)) :=
+          λ (- qr : QState → QAction → QAction → Type) → λ (qh : QCoindHomo qr) →
+          λ (+ a : Action) → λ (+ b : Action) → λ (+ s : AbsState) →
+          λ (hr : qr (absToQ s) (absActToQ s a) (absActToQ s b)) →
+            c-bisim-dom-left Nat Le
+              (absActionValue s a) (qActionValue (absToQ s) (absActToQ s a)) (absActionValue s b)
+              (abs-homo-actionValue-bisim s a)
+              (c-bisim-dom-right Nat Le
+                (qActionValue (absToQ s) (absActToQ s a))
+                (qActionValue (absToQ s) (absActToQ s b))
+                (absActionValue s b)
+                (c-tabulate-bisim Nat
+                  (λ (n : Nat) → qActionAt (absToQ s) (absActToQ s b) n)
+                  (λ (n : Nat) → absActionAt s b n)
+                  (λ (n : Nat) → sym Nat (absActionAt s b n) (qActionAt (absToQ s) (absActToQ s b) n)
+                                   (abs-homo-actionAt-eq s b n)) 0)
+                (qh (absActToQ s a) (absActToQ s b) (absToQ s) hr))
+
+        def absRank : spec Π (s : AbsState) → Π (a : Action) → Π (b : Action) → Type :=
+          λ (s : AbsState) → λ (a : Action) → λ (b : Action) →
+            qRank (absToQ s) (absActToQ s a) (absActToQ s b)
+
+        def abs-coindHomo : evidence AbsCoindHomo absRank :=
+          lift-quotient-coindHomo qRank q-coindHomo
+
+        def abs-coinductiveHomomorphism : evidence AbsCoinductiveHomomorphism absRank :=
+          abs-coindHomo-to-successor absRank abs-coindHomo
+
+        def c-qMove-follow-top : evidence Π (q : QState) → Π (a : QAction) → qRank q a qFollow :=
+          λ (q : QState) → λ (a : QAction) →
+            match q motive (λ (s : QState) → Le (qStateRank (qMove s a)) (qStateRank (qMove s qFollow)))
+              | qSafe => (match a motive (λ (qa : QAction) → Le (qStateRank (qMove qSafe qa)) 1) | qFollow => tt | qDeviate => tt)
+              | qFail => tt
+
+        def abs-policy-is-top : evidence Π (+ s : AbsState) → Π (+ a : Action) → absRank s a (absPolicy s) :=
+          λ (+ s : AbsState) → λ (+ a : Action) →
+            rewrite (abs-homo-policy-correct s)
+              motive (λ qa → qRank (absToQ s) (absActToQ s a) qa) in
+            c-qMove-follow-top (absToQ s) (absActToQ s a)
+
+        def abs-policy-cshrl-optimal : evidence
+            Π (+ s : AbsState) → Π (+ a : Action) →
+            Dom Nat Le (absActionValue s a) (absActionValue s (absPolicy s)) :=
+          λ (+ s : AbsState) → λ (+ a : Action) →
+            abs-coindHomo a (absPolicy s) s (abs-policy-is-top s a)
+
+        def abs-policy-subsumes-partial-sum : evidence
+            Π (+ s : AbsState) → Π (+ a : Action) → Π (N : Nat) →
+            Le (partialSumNat N (absActionValue s a)) (partialSumNat N (absActionValue s (absPolicy s))) :=
+          λ (+ s : AbsState) → λ (+ a : Action) → λ (N : Nat) →
+            partialSumNat-dom-mono N (absActionValue s a) (absActionValue s (absPolicy s))
+              (abs-policy-cshrl-optimal s a)
+
+        def absReturns : evidence Π (+ pol : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Stream Nat :=
+          λ (+ pol : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
+            unfold s (λ (+ x : AbsState) → (absReward x, absMove x (pol x)))
+
+        def c-qMove-mono-top : evidence
+            Π (q1 : QState) → Π (q2 : QState) → Π (a : QAction) →
+            Π (_ : Le (qStateRank q1) (qStateRank q2)) →
+            Le (qStateRank (qMove q1 a)) (qStateRank (qMove q2 qFollow)) :=
+          λ (q1 : QState) →
+            match q1 motive (λ (s1 : QState) → Π (q2 : QState) → Π (a : QAction) →
+              Π (_ : Le (qStateRank s1) (qStateRank q2)) →
+              Le (qStateRank (qMove s1 a)) (qStateRank (qMove q2 qFollow)))
+              | qSafe => λ (q2 : QState) → λ (a : QAction) →
+                  (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) →
+                     Le (qStateRank (qMove qSafe a)) (qStateRank (qMove s2 qFollow)))
+                    | qSafe => λ (_ : Unit) → c-qMove-follow-top qSafe a
+                    | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le (qStateRank (qMove qSafe a)) 0))
+              | qFail => λ (q2 : QState) → λ (a : QAction) → λ (_ : Le 0 (qStateRank q2)) → tt
+
+        def c-abs-dominates-from : evidence
+            Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Π (+ t : AbsState) →
+            Π (hr : Le (qStateRank (absToQ s)) (qStateRank (absToQ t))) →
+            Dom Nat Le (absReturns other s) (absReturns absPolicy t) :=
+          λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) → λ (+ t : AbsState) →
+          λ (hr : Le (qStateRank (absToQ s)) (qStateRank (absToQ t))) →
+            unfold tt
+              (rewrite (abs-homo-reward s) motive (λ z → Le z (absReward t)) in
+               rewrite (abs-homo-reward t) motive (λ z → Le (qReward (absToQ s)) z) in
+               c-qReward-mono (absToQ s) (absToQ t) hr,
+               c-abs-dominates-from other (absMove s (other s)) (absMove t (absPolicy t))
+                 (rewrite (abs-homo-trans s (other s))
+                    motive (λ q1 → Le (qStateRank q1) (qStateRank (absToQ (absMove t (absPolicy t))))) in
+                  rewrite (abs-homo-trans t (absPolicy t))
+                    motive (λ q2 → Le (qStateRank (qMove (absToQ s) (absActToQ s (other s)))) (qStateRank q2)) in
+                  rewrite (abs-homo-policy-correct t)
+                    motive (λ qa → Le (qStateRank (qMove (absToQ s) (absActToQ s (other s))))
+                                      (qStateRank (qMove (absToQ t) qa))) in
+                  c-qMove-mono-top (absToQ s) (absToQ t) (absActToQ s (other s)) hr))
+
+        def abs-policy-dominates-all-policies : evidence
+            Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) →
+            Dom Nat Le (absReturns other s) (absReturns absPolicy s) :=
+          λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
+            c-abs-dominates-from other s s (le-refl (qStateRank (absToQ s)))
+
+        def abs-policy-dominates-returns-sum : evidence
+            Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Π (N : Nat) →
+            Le (partialSumNat N (absReturns other s)) (partialSumNat N (absReturns absPolicy s)) :=
+          λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) → λ (N : Nat) →
+            partialSumNat-dom-mono N (absReturns other s) (absReturns absPolicy s)
+              (abs-policy-dominates-all-policies other s)
+
+        #{String.trim_trailing(proj_safe_def)}
+
+        def c-concreteReturns-at : evidence
+            Π (+ pol : Π (+ s : State) → Action) → Π (t : Nat) → Π (+ s : State) →
+            {streamAt Nat t (concreteReturns pol s)
+             ≡ snd (step (rollout pol t s) (pol (rollout pol t s))) : Nat} :=
+          λ (+ pol : Π (+ s : State) → Action) → λ (t : Nat) →
+            match t motive (λ (k : Nat) → Π (+ s : State) →
+              {streamAt Nat k (concreteReturns pol s)
+               ≡ snd (step (rollout pol k s) (pol (rollout pol k s))) : Nat})
+              | 0 => λ (+ s : State) → refl
+              | suc t1 => λ (+ s : State) → c-concreteReturns-at pol t1 (fst (step s (pol s)))
+
+        def c-abs-qsafe-return-at : evidence
+            Π (t : Nat) → Π (+ s : AbsState) → Π (_ : {absToQ s ≡ qSafe : QState}) →
+            {streamAt Nat t (absReturns absPolicy s) ≡ reward-max : Nat} :=
+          λ (t : Nat) →
+            match t motive (λ (k : Nat) → Π (+ s : AbsState) → Π (_ : {absToQ s ≡ qSafe : QState}) →
+              {streamAt Nat k (absReturns absPolicy s) ≡ reward-max : Nat})
+              | 0 => λ (+ s : AbsState) → λ (hq : {absToQ s ≡ qSafe : QState}) →
+                  c-eq-trans Nat (absReward s) (qReward (absToQ s)) reward-max
+                    (abs-homo-reward s)
+                    (rewrite hq motive (λ q → {qReward q ≡ reward-max : Nat}) in refl)
+              | suc t1 => λ (+ s : AbsState) → λ (hq : {absToQ s ≡ qSafe : QState}) →
+                  c-abs-qsafe-return-at t1 (absMove s (absPolicy s))
+                    (c-eq-trans QState (absToQ (absMove s (absPolicy s)))
+                      (qMove (absToQ s) (absActToQ s (absPolicy s))) qSafe
+                      (abs-homo-trans s (absPolicy s))
+                      (rewrite hq motive (λ q → {qMove q (absActToQ s (absPolicy s)) ≡ qSafe : QState}) in
+                       rewrite (abs-homo-policy-correct s) motive (λ qa → {qMove qSafe qa ≡ qSafe : QState}) in refl))
+
+        def concrete-init-reward-matches-abs : evidence
+            Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
+            {streamAt Nat t (concreteReturns policy s)
+             ≡ streamAt Nat t (absReturns absPolicy (project s)) : Nat} :=
+          λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
+            let (hi1, hi2) = c-in-box-at-copy init-box 0 s hi in
+            c-eq-trans Nat
+              (streamAt Nat t (concreteReturns policy s))
+              reward-max
+              (streamAt Nat t (absReturns absPolicy (project s)))
+              (c-eq-trans Nat
+                (streamAt Nat t (concreteReturns policy s))
+                (snd (step (rollout policy t s) (policy (rollout policy t s))))
+                reward-max
+                (c-concreteReturns-at policy t s)
+                (safe-reward (rollout policy t s) (policy (rollout policy t s)) (concrete-init-survives t s hi1)))
+              (sym Nat (streamAt Nat t (absReturns absPolicy (project s))) reward-max
+                (c-abs-qsafe-return-at t (project s) (concrete-init-proj-safe 0 s hi2)))
+        """
+        |> String.trim_trailing()
+
+      {:ok, section}
+    end
+  end
+
+  defp build_cshrl_all_actions(actions, default_act, out_state, cegar) do
+    embed_arms =
+      Enum.map_join(actions, "\n", fn a ->
+        coords = Map.fetch!(cegar.witnesses, a)
+        "            | #{a} => mk-state #{Features.muro_nlist(coords)}"
       end)
 
-    policy_correct_arms =
-      Enum.map_join(actions, "\n", fn a -> "      | #{a} => refl" end)
+    sec_arms =
+      Enum.map_join(actions, "\n", fn a ->
+        "            | #{a} => refl"
+      end)
 
-    abs_solve_suc = fold_max_expr(Enum.map(actions, fn a -> "(absSolve m (absMove s #{a}))" end))
-    abs_homo_solve_eq = build_abs_homo_solve_eq(actions)
+    {
+      """
+      data AbsState : Type where
+        absSafe : Π (+ a : Action) → AbsState
+        absOut  : AbsState
+
+      def project : evidence Π (+ s : State) → AbsState :=
+        λ (+ s : State) →
+          match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
+            | true => absSafe (policy s)
+            | false => absOut
+
+      def embed : evidence Π (+ q : AbsState) → State :=
+        λ (+ q : AbsState) →
+          match q motive (λ _ → State)
+            | absSafe a =>
+                (match a motive (λ _ → State)
+      #{embed_arms})
+            | absOut => #{out_state}
+
+      def absPolicy : evidence Π (+ s : AbsState) → Action :=
+        λ (+ s : AbsState) →
+          match s motive (λ _ → Action)
+            | absSafe a => a
+            | absOut => #{default_act}
+
+      def absReward : evidence Π (+ s : AbsState) → Nat :=
+        λ (+ s : AbsState) →
+          match s motive (λ _ → Nat)
+            | absSafe _ => reward-max
+            | absOut => 0
+      """,
+      """
+      def abs-section : evidence Π (q : AbsState) → {project (embed q) ≡ q : AbsState} :=
+        λ (q : AbsState) →
+          match q motive (λ (x : AbsState) → {project (embed x) ≡ x : AbsState})
+            | absSafe a =>
+                (match a motive (λ (act : Action) → {project (embed (absSafe act)) ≡ absSafe act : AbsState})
+      #{sec_arms})
+            | absOut => refl
+      """,
+      """
+      def policy-factors-through-abs : evidence
+          Π (+ s : State) → Π (_ : InTree inv-tree s) → {absPolicy (project s) ≡ policy s : Action} :=
+        λ (+ s : State) → λ (h : InTree inv-tree s) →
+          rewrite (c-in-tree-bool-of-in inv-tree s h)
+            motive (λ fl → {absPolicy (match fl motive (λ _ → AbsState) | true => absSafe (policy s) | false => absOut)
+                            ≡ policy s : Action}) in refl
+
+      def abs-reward-preserves : evidence
+          Π (+ s : State) → Π (+ a : Action) → Π (_ : InTree inv-tree s) →
+          {absReward (project s) ≡ snd (step s a) : Nat} :=
+        λ (+ s : State) → λ (+ a : Action) → λ (h : InTree inv-tree s) →
+          let (h1, h2) = c-in-tree-copy inv-tree s h in
+          rewrite (c-in-tree-bool-of-in inv-tree s h1)
+            motive (λ fl → {absReward (match fl motive (λ _ → AbsState) | true => absSafe (policy s) | false => absOut)
+                            ≡ snd (step s a) : Nat}) in
+          sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h2))
+      """,
+      """
+      def absToQ : evidence Π (+ s : AbsState) → QState :=
+        λ (+ s : AbsState) →
+          match s motive (λ _ → QState)
+            | absSafe _ => qSafe
+            | absOut => qFail
+      """,
+      """
+      def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
+        λ (+ s : AbsState) → λ (+ a : Action) →
+          match s motive (λ _ → AbsState)
+            | absSafe p =>
+                (match (c-action-eq a p) motive (λ _ → AbsState)
+                  | true => absSafe p
+                  | false => absOut)
+            | absOut => absOut
+      """,
+      """
+      def abs-homo-trans : evidence
+          Π (+ s : AbsState) → Π (+ a : Action) →
+          {absToQ (absMove s a) ≡ qMove (absToQ s) (absActToQ s a) : QState} :=
+        λ (+ s : AbsState) → λ (+ a : Action) →
+          match s motive (λ (st : AbsState) →
+            {absToQ (absMove st a) ≡ qMove (absToQ st) (absActToQ st a) : QState})
+            | absSafe p =>
+                (match (c-action-eq a p) motive (λ (fl : Bool) →
+                   {absToQ (match fl motive (λ _ → AbsState) | true => absSafe p | false => absOut)
+                    ≡ qMove qSafe (match fl motive (λ _ → QAction) | true => qFollow | false => qDeviate) : QState})
+                  | true => refl
+                  | false => refl)
+            | absOut => refl
+      """,
+      """
+      def abs-homo-reward : evidence Π (+ s : AbsState) → {absReward s ≡ qReward (absToQ s) : Nat} :=
+        λ (+ s : AbsState) →
+          match s motive (λ (st : AbsState) → {absReward st ≡ qReward (absToQ st) : Nat})
+            | absSafe _ => refl
+            | absOut => refl
+      """,
+      """
+      def concrete-init-proj-safe : evidence
+          Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
+          {absToQ (project (rollout policy t s)) ≡ qSafe : QState} :=
+        λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
+          rewrite (c-in-tree-bool-of-in inv-tree (rollout policy t s)
+                     (concrete-inv-forever t s (c-box-covered-sound inv-tree init-box s hi cegar-init-covered)))
+            motive (λ fl → {absToQ (match fl motive (λ _ → AbsState)
+                                     | true => absSafe (policy (rollout policy t s))
+                                     | false => absOut) ≡ qSafe : QState}) in refl
+      """
+    }
+  end
+
+  # When the synthesized policy uses a proper subset of `Action` constructors
+  # inside `inv-tree`, emit one nullary `AbsState` constructor per witnessed
+  # action class plus `absOut`, keep `absPolicy` tied directly to the deployed
+  # `policy`, and formally prove `abs-section`, `policy-factors-through-abs`,
+  # `abs-reward-preserves`, and `concrete-init-proj-safe`.
+  #
+  # Never collapses to a constant `absPolicy` or drops `policy-factors-through-abs`:
+  # if any action has a non-empty tightened branch box in `inv-tree` without a
+  # concrete witness, returns `{:error, reason}` for an honest stop.
+  defp build_cshrl_subset_actions(
+         host,
+         policy_prog,
+         actions,
+         witnessed_actions,
+         default_act,
+         out_state,
+         cegar
+       ) do
+    witnessed_set = MapSet.new(witnessed_actions)
+    syntactic_actions = Cegar.policy_actions(policy_prog)
+    all_syntactic_witnessed? = Enum.all?(syntactic_actions, &MapSet.member?(witnessed_set, &1))
+
+    leaf_boxes = Cegar.collect_pruned_boxes(cegar.tree, [])
+
+    unwitnessed_reachable =
+      leaf_boxes
+      |> Enum.flat_map(fn box -> Cegar.policy_branches(policy_prog, [box]) end)
+      |> Enum.map(fn {_tb, act} -> act end)
+      |> Enum.reject(&MapSet.member?(witnessed_set, &1))
+      |> Enum.uniq()
+
+    if not all_syntactic_witnessed? and unwitnessed_reachable != [] do
+      {:error,
+       "cannot certify CSH-RL abstraction (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1): action(s) #{Enum.join(unwitnessed_reachable, ", ")} " <>
+         "have non-empty tightened branch boxes in inv-tree without concrete witnesses"}
+    else
+      ctor_names =
+        Map.new(witnessed_actions, fn a ->
+          base = "absSafe-#{a}"
+          name = if MapSet.member?(host.names, base), do: "c-#{base}", else: base
+          {a, name}
+        end)
+
+      abs_ctors =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "  #{Map.fetch!(ctor_names, a)} : AbsState"
+        end)
+
+      action_wit_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          val = if MapSet.member?(witnessed_set, a), do: "true", else: "false"
+          "      | #{a} => #{val}"
+        end)
+
+      project_act_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          target = Map.get(ctor_names, a, "absOut")
+          "      | #{a} => #{target}"
+        end)
+
+      embed_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          coords = Map.fetch!(cegar.witnesses, a)
+          "      | #{Map.fetch!(ctor_names, a)} => mk-state #{Features.muro_nlist(coords)}"
+        end)
+
+      abs_policy_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "      | #{Map.fetch!(ctor_names, a)} => #{a}"
+        end)
+
+      abs_reward_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "      | #{Map.fetch!(ctor_names, a)} => reward-max"
+        end)
+
+      abs_section_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "      | #{Map.fetch!(ctor_names, a)} => refl"
+        end)
+
+      abs_to_q_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "      | #{Map.fetch!(ctor_names, a)} => qSafe"
+        end)
+
+      abs_move_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          c = Map.fetch!(ctor_names, a)
+
+          """
+                | #{c} =>
+                    (match (c-action-eq a #{a}) motive (λ _ → AbsState)
+                      | true => #{c}
+                      | false => absOut)
+          """
+          |> String.trim_trailing()
+        end)
+
+      abs_homo_trans_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          c = Map.fetch!(ctor_names, a)
+
+          """
+                | #{c} =>
+                    (match (c-action-eq a #{a}) motive (λ (fl : Bool) →
+                       {absToQ (match fl motive (λ _ → AbsState) | true => #{c} | false => absOut)
+                        ≡ qMove qSafe (match fl motive (λ _ → QAction) | true => qFollow | false => qDeviate) : QState})
+                      | true => refl
+                      | false => refl)
+          """
+          |> String.trim_trailing()
+        end)
+
+      abs_homo_reward_arms =
+        Enum.map_join(witnessed_actions, "\n", fn a ->
+          "      | #{Map.fetch!(ctor_names, a)} => refl"
+        end)
+
+      policy_of_wit_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          if MapSet.member?(witnessed_set, a) do
+            "      | #{a} => λ (_ : {true ≡ true : Bool}) → refl"
+          else
+            "      | #{a} => λ (hf : {false ≡ true : Bool}) → matchEmpty (c-neq-ft hf) motive (λ _ → {absPolicy absOut ≡ #{a} : Action})"
+          end
+        end)
+
+      reward_of_wit_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          if MapSet.member?(witnessed_set, a) do
+            "      | #{a} => λ (_ : {true ≡ true : Bool}) → refl"
+          else
+            "      | #{a} => λ (hf : {false ≡ true : Bool}) → matchEmpty (c-neq-ft hf) motive (λ _ → {0 ≡ reward-max : Nat})"
+          end
+        end)
+
+      to_q_of_wit_arms =
+        Enum.map_join(actions, "\n", fn a ->
+          if MapSet.member?(witnessed_set, a) do
+            "      | #{a} => λ (_ : {true ≡ true : Bool}) → refl"
+          else
+            "      | #{a} => λ (hf : {false ≡ true : Bool}) → matchEmpty (c-neq-ft hf) motive (λ _ → {qFail ≡ qSafe : QState})"
+          end
+        end)
+
+      policy_witnessed_defs =
+        if all_syntactic_witnessed? do
+          proof_body = build_syntactic_witnessed_proof(policy_prog)
+
+          """
+          def c-policy-action-witnessed : evidence
+              Π (+ s : State) → Π (_ : InTree inv-tree s) → {c-action-witnessed (policy s) ≡ true : Bool} :=
+            λ (+ s : State) → λ (_ : InTree inv-tree s) →
+              rewrite (policy-eq-eval-policy s)
+                motive (λ a → {c-action-witnessed a ≡ true : Bool}) in
+              #{proof_body}
+          """
+          |> String.trim_trailing()
+        else
+          build_tree_actions_ok_defs(policy_prog, cegar.tree)
+        end
+
+      {:ok,
+       {
+         """
+         data AbsState : Type where
+         #{abs_ctors}
+           absOut : AbsState
+
+         def c-action-witnessed : evidence Π (a : Action) → Bool :=
+           λ (a : Action) →
+             match a motive (λ _ → Bool)
+         #{action_wit_arms}
+
+         def project-act : evidence Π (a : Action) → AbsState :=
+           λ (a : Action) →
+             match a motive (λ _ → AbsState)
+         #{project_act_arms}
+
+         def project : evidence Π (+ s : State) → AbsState :=
+           λ (+ s : State) →
+             match (in-tree-bool inv-tree s) motive (λ _ → AbsState)
+               | true => project-act (policy s)
+               | false => absOut
+
+         def embed : evidence Π (+ q : AbsState) → State :=
+           λ (+ q : AbsState) →
+             match q motive (λ _ → State)
+         #{embed_arms}
+               | absOut => #{out_state}
+
+         def absPolicy : evidence Π (+ s : AbsState) → Action :=
+           λ (+ s : AbsState) →
+             match s motive (λ _ → Action)
+         #{abs_policy_arms}
+               | absOut => #{default_act}
+
+         def absReward : evidence Π (+ s : AbsState) → Nat :=
+           λ (+ s : AbsState) →
+             match s motive (λ _ → Nat)
+         #{abs_reward_arms}
+               | absOut => 0
+         """,
+         """
+         def abs-section : evidence Π (q : AbsState) → {project (embed q) ≡ q : AbsState} :=
+           λ (q : AbsState) →
+             match q motive (λ (x : AbsState) → {project (embed x) ≡ x : AbsState})
+         #{abs_section_arms}
+               | absOut => refl
+         """,
+         """
+         #{policy_witnessed_defs}
+
+         def c-abs-policy-of-witnessed : evidence
+             Π (a : Action) → Π (_ : {c-action-witnessed a ≡ true : Bool}) →
+             {absPolicy (project-act a) ≡ a : Action} :=
+           λ (a : Action) →
+             match a motive (λ (act : Action) →
+               Π (_ : {c-action-witnessed act ≡ true : Bool}) →
+               {absPolicy (project-act act) ≡ act : Action})
+         #{policy_of_wit_arms}
+
+         def c-abs-reward-of-witnessed : evidence
+             Π (a : Action) → Π (_ : {c-action-witnessed a ≡ true : Bool}) →
+             {absReward (project-act a) ≡ reward-max : Nat} :=
+           λ (a : Action) →
+             match a motive (λ (act : Action) →
+               Π (_ : {c-action-witnessed act ≡ true : Bool}) →
+               {absReward (project-act act) ≡ reward-max : Nat})
+         #{reward_of_wit_arms}
+
+         def policy-factors-through-abs : evidence
+             Π (+ s : State) → Π (_ : InTree inv-tree s) → {absPolicy (project s) ≡ policy s : Action} :=
+           λ (+ s : State) → λ (h : InTree inv-tree s) →
+             let (h1, h2) = c-in-tree-copy inv-tree s h in
+             rewrite (c-in-tree-bool-of-in inv-tree s h1)
+               motive (λ fl → {absPolicy (match fl motive (λ _ → AbsState) | true => project-act (policy s) | false => absOut)
+                               ≡ policy s : Action}) in
+             c-abs-policy-of-witnessed (policy s) (c-policy-action-witnessed s h2)
+
+         def abs-reward-preserves : evidence
+             Π (+ s : State) → Π (+ a : Action) → Π (_ : InTree inv-tree s) →
+             {absReward (project s) ≡ snd (step s a) : Nat} :=
+           λ (+ s : State) → λ (+ a : Action) → λ (h : InTree inv-tree s) →
+             let (h1, h23) = c-in-tree-copy inv-tree s h in
+             let (h2, h3) = c-in-tree-copy inv-tree s h23 in
+             rewrite (c-in-tree-bool-of-in inv-tree s h1)
+               motive (λ fl → {absReward (match fl motive (λ _ → AbsState) | true => project-act (policy s) | false => absOut)
+                               ≡ snd (step s a) : Nat}) in
+             c-eq-trans Nat (absReward (project-act (policy s))) reward-max (snd (step s a))
+               (c-abs-reward-of-witnessed (policy s) (c-policy-action-witnessed s h2))
+               (sym Nat (snd (step s a)) reward-max (safe-reward s a (concrete-inv-safe s h3)))
+         """,
+         """
+         def absToQ : evidence Π (+ s : AbsState) → QState :=
+           λ (+ s : AbsState) →
+             match s motive (λ _ → QState)
+         #{abs_to_q_arms}
+               | absOut => qFail
+
+         def c-abs-to-q-of-witnessed : evidence
+             Π (a : Action) → Π (_ : {c-action-witnessed a ≡ true : Bool}) →
+             {absToQ (project-act a) ≡ qSafe : QState} :=
+           λ (a : Action) →
+             match a motive (λ (act : Action) →
+               Π (_ : {c-action-witnessed act ≡ true : Bool}) →
+               {absToQ (project-act act) ≡ qSafe : QState})
+         #{to_q_of_wit_arms}
+         """,
+         """
+         def absMove : evidence Π (+ s : AbsState) → Π (+ a : Action) → AbsState :=
+           λ (+ s : AbsState) → λ (+ a : Action) →
+             match s motive (λ _ → AbsState)
+         #{abs_move_arms}
+               | absOut => absOut
+         """,
+         """
+         def abs-homo-trans : evidence
+             Π (+ s : AbsState) → Π (+ a : Action) →
+             {absToQ (absMove s a) ≡ qMove (absToQ s) (absActToQ s a) : QState} :=
+           λ (+ s : AbsState) → λ (+ a : Action) →
+             match s motive (λ (st : AbsState) →
+               {absToQ (absMove st a) ≡ qMove (absToQ st) (absActToQ st a) : QState})
+         #{abs_homo_trans_arms}
+               | absOut => refl
+         """,
+         """
+         def abs-homo-reward : evidence Π (+ s : AbsState) → {absReward s ≡ qReward (absToQ s) : Nat} :=
+           λ (+ s : AbsState) →
+             match s motive (λ (st : AbsState) → {absReward st ≡ qReward (absToQ st) : Nat})
+         #{abs_homo_reward_arms}
+               | absOut => refl
+         """,
+         """
+         def concrete-init-proj-safe : evidence
+             Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
+             {absToQ (project (rollout policy t s)) ≡ qSafe : QState} :=
+           λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
+             let (ht1, ht2) = c-in-tree-copy inv-tree (rollout policy t s)
+               (concrete-inv-forever t s (c-box-covered-sound inv-tree init-box s hi cegar-init-covered)) in
+             rewrite (c-in-tree-bool-of-in inv-tree (rollout policy t s) ht1)
+               motive (λ fl → {absToQ (match fl motive (λ _ → AbsState)
+                                        | true => project-act (policy (rollout policy t s))
+                                        | false => absOut) ≡ qSafe : QState}) in
+             c-abs-to-q-of-witnessed (policy (rollout policy t s))
+               (c-policy-action-witnessed (rollout policy t s) ht2)
+         """
+       }}
+    end
+  end
+
+  defp build_syntactic_witnessed_proof({:action, _act}), do: "refl"
+
+  defp build_syntactic_witnessed_proof({:branch, true, tb, _fb}) do
+    build_syntactic_witnessed_proof(tb)
+  end
+
+  defp build_syntactic_witnessed_proof({:branch, false, _tb, fb}) do
+    build_syntactic_witnessed_proof(fb)
+  end
+
+  defp build_syntactic_witnessed_proof({:branch, pred, tb, fb}) do
+    p_str = render_pred(pred)
+    tb_str = render_policy_prog(tb, false)
+    fb_str = render_policy_prog(fb, false)
+    pt = build_syntactic_witnessed_proof(tb)
+    pf = build_syntactic_witnessed_proof(fb)
+
+    "(match (eval #{p_str} s) motive (λ (b : Bool) → {c-action-witnessed (match b motive (λ _ → Action) | true => eval-policy #{tb_str} s | false => eval-policy #{fb_str} s) ≡ true : Bool}) | true => #{pt} | false => #{pf})"
+  end
+
+  # Subcase B: some syntactic branch of `policy-prog` names an unwitnessed
+  # action, and hyperplane box tightening (`tighten-pred`) proves every such
+  # branch is empty (`blnil`) on every reachable leaf of `inv-tree`.
+  defp build_tree_actions_ok_defs(policy_prog, tree) do
+    {leaf_defs_rev, tuple_str, _cnt} = walk_actions_ok_proofs(policy_prog, tree, [], 0)
+    leaf_defs = Enum.reverse(leaf_defs_rev) |> Enum.join("\n\n")
 
     """
-    -- ---------------------------------------------------------------------------
-    -- 6. CSH-RL Finite Abstraction, Quotient Homomorphism, Optimality & Transfer
-    --    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
-    -- ---------------------------------------------------------------------------
+    def c-policy-bl-actions-ok-bool : evidence
+        Π (+ pp : PolicyProg) → Π (+ bs : BoxList) → Bool :=
+      λ (+ pp : PolicyProg) → λ (+ bs : BoxList) →
+        match pp motive (λ _ → Bool)
+          | paction a =>
+              (match bs motive (λ _ → Bool)
+                | blnil => true
+                | blcons _ _ => c-action-witnessed a)
+          | pbranch p tb fb =>
+              and (c-policy-bl-actions-ok-bool tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs))
+                  (c-policy-bl-actions-ok-bool fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs))
 
-    def c-in-box-at-bool : evidence Π (+ d : Nat) → Π (b : Box) → Π (+ s : State) → Bool :=
-      λ (+ d : Nat) → λ (b : Box) → λ (+ s : State) →
-        match b motive (λ _ → Bool)
-          | bnil => true
-          | bcons lo hi rest =>
-              and (and (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi))
-                  (c-in-box-at-bool (suc d) rest s)
+    def c-policy-actions-branch-witness : evidence
+        Π (+ p : PredProg) → Π (+ tb : PolicyProg) → Π (+ fb : PolicyProg) →
+        Π (+ bs : BoxList) → Π (+ bsT : BoxList) → Π (+ bsF : BoxList) →
+        Π (_ : {bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs ≡ bsT : BoxList}) →
+        Π (_ : {c-policy-bl-actions-ok-bool tb bsT ≡ true : Bool}) →
+        Π (_ : {bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs ≡ bsF : BoxList}) →
+        Π (_ : {c-policy-bl-actions-ok-bool fb bsF ≡ true : Bool}) →
+        {c-policy-bl-actions-ok-bool (pbranch p tb fb) bs ≡ true : Bool} :=
+      λ (+ p : PredProg) → λ (+ tb : PolicyProg) → λ (+ fb : PolicyProg) →
+      λ (+ bs : BoxList) → λ (+ bsT : BoxList) → λ (+ bsF : BoxList) →
+      λ (heT : {bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs ≡ bsT : BoxList}) →
+      λ (hpT : {c-policy-bl-actions-ok-bool tb bsT ≡ true : Bool}) →
+      λ (heF : {bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs ≡ bsF : BoxList}) →
+      λ (hpF : {c-policy-bl-actions-ok-bool fb bsF ≡ true : Bool}) →
+        c-andb-intro
+          (c-policy-bl-actions-ok-bool tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs))
+          (c-policy-bl-actions-ok-bool fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs))
+          (rewrite heT motive (λ z → {c-policy-bl-actions-ok-bool tb z ≡ true : Bool}) in hpT)
+          (rewrite heF motive (λ z → {c-policy-bl-actions-ok-bool fb z ≡ true : Bool}) in hpF)
 
-    def in-tree-bool : evidence Π (t : CellTree) → Π (+ s : State) → Bool :=
-      λ (t : CellTree) → λ (+ s : State) →
-        match t motive (λ _ → Bool)
-          | cleaf b => c-in-box-at-bool 0 b s
-          | csplit dim cut left right =>
-              c-with-nat Bool (get-dim s dim) (λ (+ u : Nat) →
-                match (compare u cut) motive (λ _ → Bool)
-                  | lt => in-tree-bool left s
-                  | eq => in-tree-bool right s
-                  | gt => in-tree-bool right s)
-          | cfail => false
+    def c-policy-bl-actions-ok-sound : evidence
+        Π (+ pp : PolicyProg) → Π (+ bs : BoxList) → Π (+ s : State) →
+        Π (_ : InBoxList bs s) →
+        Π (_ : {c-policy-bl-actions-ok-bool pp bs ≡ true : Bool}) →
+        {c-action-witnessed (eval-policy pp s) ≡ true : Bool} :=
+      λ (+ pp : PolicyProg) →
+        match pp motive (λ (p0 : PolicyProg) → Π (+ bs : BoxList) → Π (+ s : State) →
+          Π (_ : InBoxList bs s) →
+          Π (_ : {c-policy-bl-actions-ok-bool p0 bs ≡ true : Bool}) →
+          {c-action-witnessed (eval-policy p0 s) ≡ true : Bool})
+          | paction a => λ (+ bs : BoxList) → λ (+ s : State) →
+              (match bs motive (λ (xs : BoxList) →
+                Π (_ : InBoxList xs s) →
+                Π (_ : {(match xs motive (λ _ → Bool) | blnil => true | blcons _ _ => c-action-witnessed a) ≡ true : Bool}) →
+                {c-action-witnessed a ≡ true : Bool})
+                | blnil => λ (h : Empty) → λ (_ : {true ≡ true : Bool}) →
+                    matchEmpty h motive (λ _ → {c-action-witnessed a ≡ true : Bool})
+                | blcons b1 r1 => λ (_ : InBoxList (blcons b1 r1) s) →
+                    λ (ha : {c-action-witnessed a ≡ true : Bool}) → ha)
+          | pbranch p tb fb => λ (+ bs : BoxList) → λ (+ s : State) →
+              λ (hbs : InBoxList bs s) →
+              λ (hok : {and (c-policy-bl-actions-ok-bool tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs))
+                            (c-policy-bl-actions-ok-bool fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs)) ≡ true : Bool}) →
+                let (hOkT, hOkF) = c-andb-split
+                  (c-policy-bl-actions-ok-bool tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs))
+                  (c-policy-bl-actions-ok-bool fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs)) hok in
+                (match (eval p s) motive (λ (bt : Bool) →
+                   Π (_ : {eval p s ≡ bt : Bool}) →
+                   {c-action-witnessed (match bt motive (λ _ → Action) | true => eval-policy tb s | false => eval-policy fb s) ≡ true : Bool})
+                  | true => λ (ht : {eval p s ≡ true : Bool}) →
+                      c-policy-bl-actions-ok-sound tb (bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs) s
+                        (c-in-bl-bind (λ (+ bx : Box) → tighten-pred p true bx) bs s
+                          (λ (+ bx : Box) → λ (hbx : InBox bx s) → c-tighten-pred-sound p true bx s hbx ht) hbs)
+                        hOkT
+                  | false => λ (hf : {eval p s ≡ false : Bool}) →
+                      c-policy-bl-actions-ok-sound fb (bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs) s
+                        (c-in-bl-bind (λ (+ bx : Box) → tighten-pred p false bx) bs s
+                          (λ (+ bx : Box) → λ (hbx : InBox bx s) → c-tighten-pred-sound p false bx s hbx hf) hbs)
+                        hOkF) refl
 
-    def c-le-nat-of-le : evidence Π (+ a : Nat) → Π (+ b : Nat) →
-                                  Π (_ : Le a b) → {c-le-nat a b ≡ true : Bool} :=
-      λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
-        rewrite (c-with-nat-eq Bool a (λ (+ va : Nat) →
-                   c-with-nat Bool b (λ (+ vb : Nat) →
-                     match (compare va vb) motive (λ _ → Bool) | lt => true | eq => true | gt => false)))
-          motive (λ z → {z ≡ true : Bool}) in
-        rewrite (c-with-nat-eq Bool b (λ (+ vb : Nat) →
-                   match (compare a vb) motive (λ _ → Bool) | lt => true | eq => true | gt => false))
-          motive (λ z → {z ≡ true : Bool}) in
-        (match (compare a b) motive (λ (o : Ordering) →
-           Π (_ : CompareAt a b o) →
-           {(match o motive (λ _ → Bool) | lt => true | eq => true | gt => false) ≡ true : Bool})
-          | lt => λ (_ : Le (suc a) b) → refl
-          | eq => λ (_ : {a ≡ b : Nat}) → refl
-          | gt => λ (hgt : Le (suc b) a) →
-              matchEmpty (c-le-not-gt a b hab hgt) motive (λ _ → {false ≡ true : Bool})) (compare-sound a b)
-
-    def c-in-box-at-bool-of-in : evidence
-        Π (b : Box) → Π (+ d : Nat) → Π (+ s : State) →
-        Π (_ : InBoxAt d b s) → {c-in-box-at-bool d b s ≡ true : Bool} :=
-      λ (b : Box) →
-        match b motive (λ (bx : Box) → Π (+ d : Nat) → Π (+ s : State) →
-          Π (_ : InBoxAt d bx s) → {c-in-box-at-bool d bx s ≡ true : Bool})
-          | bnil => λ (+ d : Nat) → λ (+ s : State) → λ (_ : Unit) → refl
-          | bcons lo hi rest => λ (+ d : Nat) → λ (+ s : State) →
-              λ (hb : (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s) →
-                let (hc, ht) = hb in
-                let (hlo, hhi) = hc in
-                c-andb-intro
-                  (and (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi))
-                  (c-in-box-at-bool (suc d) rest s)
-                  (c-andb-intro (c-le-nat lo (get-dim s d)) (c-le-nat (get-dim s d) hi)
-                    (c-le-nat-of-le lo (get-dim s d) hlo)
-                    (c-le-nat-of-le (get-dim s d) hi hhi))
-                  (c-in-box-at-bool-of-in rest (suc d) s ht)
-
-    def c-in-tree-bool-of-in : evidence
-        Π (t : CellTree) → Π (+ s : State) →
-        Π (_ : InTree t s) → {in-tree-bool t s ≡ true : Bool} :=
+    def TreeActionsOk : spec Π (t : CellTree) → Type :=
       λ (t : CellTree) →
-        match t motive (λ (tr : CellTree) → Π (+ s : State) → Π (_ : InTree tr s) → {in-tree-bool tr s ≡ true : Bool})
-          | cleaf b => λ (+ s : State) → λ (hb : InBox b s) → c-in-box-at-bool-of-in b 0 s hb
-          | csplit dim cut left right => λ (+ s : State) → λ (ht : InTree (csplit dim cut left right) s) →
-              rewrite (c-with-nat-eq Bool (get-dim s dim) (λ (+ u : Nat) →
-                         match (compare u cut) motive (λ _ → Bool)
-                           | lt => in-tree-bool left s
-                           | eq => in-tree-bool right s
-                           | gt => in-tree-bool right s))
-                motive (λ z → {z ≡ true : Bool}) in
-              (match (compare (get-dim s dim) cut) motive (λ (o : Ordering) →
-                 Π (_ : match o motive (λ _ → Type) | lt => InTree left s | eq => InTree right s | gt => InTree right s) →
-                 {(match o motive (λ _ → Bool) | lt => in-tree-bool left s | eq => in-tree-bool right s | gt => in-tree-bool right s) ≡ true : Bool})
-                | lt => λ (hl : InTree left s) → c-in-tree-bool-of-in left s hl
-                | eq => λ (hr : InTree right s) → c-in-tree-bool-of-in right s hr
-                | gt => λ (hr : InTree right s) → c-in-tree-bool-of-in right s hr) ht
-          | cfail => λ (+ s : State) → λ (h : Empty) → matchEmpty h motive (λ _ → {false ≡ true : Bool})
+        match t motive (λ _ → Type)
+          | cleaf b => {c-policy-bl-actions-ok-bool policy-prog (blcons b blnil) ≡ true : Bool}
+          | csplit _ _ left right => TreeActionsOk left × TreeActionsOk right
+          | cfail => Unit
 
-    #{String.trim_trailing(abs_state_defs)}
+    #{leaf_defs}
 
-    #{String.trim_trailing(abs_section_def)}
+    def cegar-tree-actions-ok : evidence TreeActionsOk inv-tree :=
+      #{tuple_str}
 
-    #{String.trim_trailing(abs_factor_defs)}
+    def c-tree-actions-ok-sound : evidence
+        Π (t : CellTree) → Π (+ s : State) →
+        Π (_ : InTree t s) → Π (_ : TreeActionsOk t) →
+        {c-action-witnessed (policy s) ≡ true : Bool} :=
+      λ (t : CellTree) →
+        match t motive (λ (tr : CellTree) → Π (+ s : State) →
+          Π (_ : InTree tr s) → Π (_ : TreeActionsOk tr) →
+          {c-action-witnessed (policy s) ≡ true : Bool})
+          | cleaf b => λ (+ s : State) → λ (hb : InBox b s) →
+                       λ (hok : {c-policy-bl-actions-ok-bool policy-prog (blcons b blnil) ≡ true : Bool}) →
+              rewrite (policy-eq-eval-policy s)
+                motive (λ a → {c-action-witnessed a ≡ true : Bool}) in
+              c-policy-bl-actions-ok-sound policy-prog (blcons b blnil) s (cinl hb) hok
+          | csplit dim cut left right => λ (+ s : State) →
+              λ (ht : InTree (csplit dim cut left right) s) →
+              λ (hv : TreeActionsOk left × TreeActionsOk right) →
+                let (hvL, hvR) = hv in
+                (match (compare (get-dim s dim) cut) motive (λ (o : Ordering) →
+                   Π (_ : match o motive (λ _ → Type) | lt => InTree left s | eq => InTree right s | gt => InTree right s) →
+                   {c-action-witnessed (policy s) ≡ true : Bool})
+                  | lt => λ (hl : InTree left s) → c-tree-actions-ok-sound left s hl hvL
+                  | eq => λ (hr : InTree right s) → c-tree-actions-ok-sound right s hr hvR
+                  | gt => λ (hr : InTree right s) → c-tree-actions-ok-sound right s hr hvR) ht
+          | cfail => λ (+ s : State) → λ (h : Empty) → λ (_ : Unit) →
+              matchEmpty h motive (λ _ → {c-action-witnessed (policy s) ≡ true : Bool})
 
-    data QState : Type where
-      qSafe : QState
-      qFail : QState
-
-    data QAction : Type where
-      qFollow  : QAction
-      qDeviate : QAction
-
-    def qStateRank : evidence Π (q : QState) → Nat :=
-      λ (q : QState) → match q motive (λ _ → Nat) | qSafe => 1 | qFail => 0
-
-    def qReward : evidence Π (q : QState) → Nat :=
-      λ (q : QState) → match q motive (λ _ → Nat) | qSafe => reward-max | qFail => 0
-
-    def qMove : evidence Π (q : QState) → Π (a : QAction) → QState :=
-      λ (q : QState) → λ (a : QAction) →
-        match q motive (λ _ → QState)
-          | qSafe => (match a motive (λ _ → QState) | qFollow => qSafe | qDeviate => qFail)
-          | qFail => qFail
-
-    def qSolve : evidence Π (+ n : Nat) → Π (+ q : QState) → Nat :=
-      λ (+ n : Nat) →
-        match n motive (λ _ → Π (+ q : QState) → Nat)
-          | 0 => λ (+ q : QState) → qReward q
-          | suc m => λ (+ q : QState) → max (qSolve m (qMove q qFollow)) (qSolve m (qMove q qDeviate))
-
-    def qValue : evidence Π (+ q : QState) → Stream Nat :=
-      λ (+ q : QState) → tabulate Nat (λ (n : Nat) → qSolve n q) 0
-
-    def qActionAt : evidence Π (+ q : QState) → Π (+ a : QAction) → Π (n : Nat) → Nat :=
-      λ (+ q : QState) → λ (+ a : QAction) → λ (n : Nat) →
-        match n motive (λ _ → Nat)
-          | 0 => qReward q
-          | suc m => qSolve m (qMove q a)
-
-    def qActionValue : evidence Π (+ q : QState) → Π (+ a : QAction) → Stream Nat :=
-      λ (+ q : QState) → λ (+ a : QAction) → tabulate Nat (λ (n : Nat) → qActionAt q a n) 0
-
-    def qRank : spec Π (q : QState) → Π (a : QAction) → Π (b : QAction) → Type :=
-      λ (q : QState) → λ (a : QAction) → λ (b : QAction) →
-        Le (qStateRank (qMove q a)) (qStateRank (qMove q b))
-
-    def QCoindHomo : spec Π (r : QState → QAction → QAction → Type) → Type :=
-      λ (r : QState → QAction → QAction → Type) →
-        Π (+ a : QAction) → Π (+ b : QAction) → Π (+ q : QState) →
-        Π (_ : r q a b) → Dom Nat Le (qActionValue q a) (qActionValue q b)
-
-    def c-qReward-mono : evidence Π (q1 : QState) → Π (q2 : QState) →
-                                  Π (_ : Le (qStateRank q1) (qStateRank q2)) → Le (qReward q1) (qReward q2) :=
-      λ (q1 : QState) →
-        match q1 motive (λ (s1 : QState) → Π (q2 : QState) →
-          Π (_ : Le (qStateRank s1) (qStateRank q2)) → Le (qReward s1) (qReward q2))
-          | qSafe => λ (q2 : QState) →
-              (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) → Le reward-max (qReward s2))
-                | qSafe => λ (_ : Unit) → le-refl reward-max
-                | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le reward-max 0))
-          | qFail => λ (q2 : QState) → λ (_ : Le 0 (qStateRank q2)) → tt
-
-    def c-qMove-mono : evidence Π (q1 : QState) → Π (q2 : QState) → Π (a : QAction) →
-                                Π (_ : Le (qStateRank q1) (qStateRank q2)) →
-                                Le (qStateRank (qMove q1 a)) (qStateRank (qMove q2 a)) :=
-      λ (q1 : QState) →
-        match q1 motive (λ (s1 : QState) → Π (q2 : QState) → Π (a : QAction) →
-          Π (_ : Le (qStateRank s1) (qStateRank q2)) →
-          Le (qStateRank (qMove s1 a)) (qStateRank (qMove q2 a)))
-          | qSafe => λ (q2 : QState) → λ (a : QAction) →
-              (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) →
-                 Le (qStateRank (qMove qSafe a)) (qStateRank (qMove s2 a)))
-                | qSafe => λ (_ : Unit) → le-refl (qStateRank (qMove qSafe a))
-                | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le (qStateRank (qMove qSafe a)) 0))
-          | qFail => λ (q2 : QState) → λ (a : QAction) → λ (_ : Le 0 (qStateRank q2)) → tt
-
-    def c-qSolve-mono : evidence Π (+ n : Nat) → Π (+ q1 : QState) → Π (+ q2 : QState) →
-                                 Π (_ : Le (qStateRank q1) (qStateRank q2)) →
-                                 Le (qSolve n q1) (qSolve n q2) :=
-      λ (+ n : Nat) →
-        match n motive (λ (k : Nat) → Π (+ q1 : QState) → Π (+ q2 : QState) →
-          Π (_ : Le (qStateRank q1) (qStateRank q2)) → Le (qSolve k q1) (qSolve k q2))
-          | 0 => λ (+ q1 : QState) → λ (+ q2 : QState) → λ (hr : Le (qStateRank q1) (qStateRank q2)) →
-              c-qReward-mono q1 q2 hr
-          | suc m => λ (+ q1 : QState) → λ (+ q2 : QState) → λ (hr : Le (qStateRank q1) (qStateRank q2)) →
-              let (hr1, hr2) = c-le-copy (qStateRank q1) (qStateRank q2) hr in
-              le-trans
-                (max (qSolve m (qMove q1 qFollow)) (qSolve m (qMove q1 qDeviate)))
-                (max (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate)))
-                (max (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q2 qDeviate)))
-                (max-mono-left (qSolve m (qMove q1 qFollow)) (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate))
-                  (c-qSolve-mono m (qMove q1 qFollow) (qMove q2 qFollow) (c-qMove-mono q1 q2 qFollow hr1)))
-                (max-mono-right (qSolve m (qMove q2 qFollow)) (qSolve m (qMove q1 qDeviate)) (qSolve m (qMove q2 qDeviate))
-                  (c-qSolve-mono m (qMove q1 qDeviate) (qMove q2 qDeviate) (c-qMove-mono q1 q2 qDeviate hr2)))
-
-    def c-tabulate-bisim : evidence
-        Π (- A : Type) → Π (- f : Nat → A) → Π (- g : Nat → A) →
-        Π (+ pw : Π (n : Nat) → {f n ≡ g n : A}) → Π (k : Nat) →
-        Bisim A (tabulate A f k) (tabulate A g k) :=
-      λ (- A : Type) → λ (- f : Nat → A) → λ (- g : Nat → A) →
-      λ (+ pw : Π (n : Nat) → {f n ≡ g n : A}) → λ (k : Nat) →
-        unfold tt (pw k, c-tabulate-bisim A f g pw (suc k))
-
-    def c-bisim-dom-left : evidence
-        Π (- R : Type) → Π (- le : R → R → Type) →
-        Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
-        Π (_ : Bisim R x y) → Π (_ : Dom R le y z) → Dom R le x z :=
-      λ (- R : Type) → λ (- le : R → R → Type) →
-      λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
-      λ (b : Bisim R x y) → λ (d : Dom R le y z) →
-        unfold tt
-          (rewrite (head b) motive (λ w → le w (head z)) in head d,
-           c-bisim-dom-left R le (tail x) (tail y) (tail z) (tail b) (tail d))
-
-    def c-bisim-dom-right : evidence
-        Π (- R : Type) → Π (- le : R → R → Type) →
-        Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
-        Π (_ : Bisim R y z) → Π (_ : Dom R le x y) → Dom R le x z :=
-      λ (- R : Type) → λ (- le : R → R → Type) →
-      λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
-      λ (b : Bisim R y z) → λ (d : Dom R le x y) →
-        unfold tt
-          (rewrite (sym R (head y) (head z) (head b)) motive (λ w → le (head x) w) in head d,
-           c-bisim-dom-right R le (tail x) (tail y) (tail z) (tail b) (tail d))
-
-    def c-dom-shift : evidence
-        Π (- R : Type) → Π (- le : R → R → Type) →
-        Π (- f : Nat → R) → Π (- g : Nat → R) → Π (- k : Nat) →
-        Π (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
-        Dom R le (tabulate R (λ (j : Nat) → f (suc j)) k) (tabulate R (λ (j : Nat) → g (suc j)) k) :=
-      λ (- R : Type) → λ (- le : R → R → Type) →
-      λ (- f : Nat → R) → λ (- g : Nat → R) → λ (- k : Nat) →
-      λ (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
-        unfold tt (head d, c-dom-shift R le f g (suc k) (tail d))
-
-    def c-q-coindHomo-at : evidence
-        Π (+ a : QAction) → Π (+ b : QAction) → Π (+ q : QState) →
-        Π (hr : qRank q a b) → Π (k : Nat) →
-        Dom Nat Le (tabulate Nat (λ (n : Nat) → qActionAt q a n) k)
-                   (tabulate Nat (λ (n : Nat) → qActionAt q b n) k) :=
-      λ (+ a : QAction) → λ (+ b : QAction) → λ (+ q : QState) →
-      λ (hr : qRank q a b) → λ (k : Nat) →
-        unfold tt
-          ((match k motive (λ (m : Nat) → Le (qActionAt q a m) (qActionAt q b m))
-             | 0 => le-refl (qReward q)
-             | suc m => c-qSolve-mono m (qMove q a) (qMove q b) hr),
-           c-q-coindHomo-at a b q hr (suc k))
-
-    def q-coindHomo : evidence QCoindHomo qRank :=
-      λ (+ a : QAction) → λ (+ b : QAction) → λ (+ q : QState) → λ (hr : qRank q a b) →
-        c-q-coindHomo-at a b q hr 0
-
-    #{String.trim_trailing(abs_to_q_def)}
-
-    def c-action-eq : evidence Π (a : Action) → Π (b : Action) → Bool :=
-      λ (a : Action) → λ (b : Action) →
-        match a motive (λ _ → Bool)
-    #{action_eq_arms}
-
-    def absActToQ : evidence Π (+ s : AbsState) → Π (+ a : Action) → QAction :=
-      λ (+ s : AbsState) → λ (+ a : Action) →
-        match (c-action-eq a (absPolicy s)) motive (λ _ → QAction)
-          | true => qFollow
-          | false => qDeviate
-
-    #{String.trim_trailing(abs_move_def)}
-
-    #{String.trim_trailing(abs_homo_trans_def)}
-
-    #{String.trim_trailing(abs_homo_reward_def)}
-
-    def abs-homo-policy-correct : evidence Π (+ s : AbsState) → {absActToQ s (absPolicy s) ≡ qFollow : QAction} :=
-      λ (+ s : AbsState) →
-        match (absPolicy s) motive (λ (a : Action) →
-          {(match (c-action-eq a a) motive (λ _ → QAction) | true => qFollow | false => qDeviate) ≡ qFollow : QAction})
-    #{policy_correct_arms}
-
-    def c-max-comm : evidence Π (a : Nat) → Π (b : Nat) → {max a b ≡ max b a : Nat} :=
-      λ (a : Nat) →
-        match a motive (λ (x : Nat) → Π (b : Nat) → {max x b ≡ max b x : Nat})
-          | 0 => λ (b : Nat) →
-              match b motive (λ (y : Nat) → {y ≡ max y 0 : Nat}) | 0 => refl | suc _ => refl
-          | suc a1 => λ (b : Nat) →
-              match b motive (λ (y : Nat) → {max (suc a1) y ≡ max y (suc a1) : Nat})
-                | 0 => refl
-                | suc b1 => cong Nat Nat (λ (z : Nat) → suc z) (max a1 b1) (max b1 a1) (c-max-comm a1 b1)
-
-    def c-max-idem-eq : evidence Π (a : Nat) → {max a a ≡ a : Nat} :=
-      λ (a : Nat) →
-        match a motive (λ (x : Nat) → {max x x ≡ x : Nat})
-          | 0 => refl
-          | suc a1 => cong Nat Nat (λ (z : Nat) → suc z) (max a1 a1) a1 (c-max-idem-eq a1)
-
-    def c-max-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
-                               {max (max a b) c ≡ max a (max b c) : Nat} :=
-      λ (a : Nat) →
-        match a motive (λ (x : Nat) → Π (b : Nat) → Π (c : Nat) → {max (max x b) c ≡ max x (max b c) : Nat})
-          | 0 => λ (b : Nat) → λ (c : Nat) → refl
-          | suc a1 => λ (b : Nat) →
-              match b motive (λ (y : Nat) → Π (c : Nat) → {max (max (suc a1) y) c ≡ max (suc a1) (max y c) : Nat})
-                | 0 => λ (c : Nat) → refl
-                | suc b1 => λ (c : Nat) →
-                    match c motive (λ (z : Nat) → {max (suc (max a1 b1)) z ≡ max (suc a1) (max (suc b1) z) : Nat})
-                      | 0 => refl
-                      | suc c1 => cong Nat Nat (λ (w : Nat) → suc w) (max (max a1 b1) c1) (max a1 (max b1 c1)) (c-max-assoc a1 b1 c1)
-
-    def absSolve : evidence Π (+ n : Nat) → Π (+ s : AbsState) → Nat :=
-      λ (+ n : Nat) →
-        match n motive (λ _ → Π (+ s : AbsState) → Nat)
-          | 0 => λ (+ s : AbsState) → absReward s
-          | suc m => λ (+ s : AbsState) → #{abs_solve_suc}
-
-    def absValue : evidence Π (+ s : AbsState) → Stream Nat :=
-      λ (+ s : AbsState) → tabulate Nat (λ (n : Nat) → absSolve n s) 0
-
-    def absActionAt : evidence Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) → Nat :=
-      λ (+ s : AbsState) → λ (+ a : Action) → λ (n : Nat) →
-        match n motive (λ _ → Nat)
-          | 0 => absReward s
-          | suc m => absSolve m (absMove s a)
-
-    def absActionValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
-      λ (+ s : AbsState) → λ (+ a : Action) → tabulate Nat (λ (n : Nat) → absActionAt s a n) 0
-
-    def absSuccessorValue : evidence Π (+ s : AbsState) → Π (+ a : Action) → Stream Nat :=
-      λ (+ s : AbsState) → λ (+ a : Action) → absValue (absMove s a)
-
-    #{abs_homo_solve_eq}
-
-    def abs-homo-actionAt-eq : evidence
-        Π (+ s : AbsState) → Π (+ a : Action) → Π (n : Nat) →
-        {absActionAt s a n ≡ qActionAt (absToQ s) (absActToQ s a) n : Nat} :=
-      λ (+ s : AbsState) → λ (+ a : Action) → λ (n : Nat) →
-        match n motive (λ (k : Nat) → {absActionAt s a k ≡ qActionAt (absToQ s) (absActToQ s a) k : Nat})
-          | 0 => abs-homo-reward s
-          | suc m =>
-              c-eq-trans Nat (absSolve m (absMove s a)) (qSolve m (absToQ (absMove s a)))
-                (qSolve m (qMove (absToQ s) (absActToQ s a)))
-                (abs-homo-solve-eq m (absMove s a))
-                (cong QState Nat (λ (q : QState) → qSolve m q)
-                  (absToQ (absMove s a)) (qMove (absToQ s) (absActToQ s a))
-                  (abs-homo-trans s a))
-
-    def abs-homo-actionValue-bisim : evidence
-        Π (+ s : AbsState) → Π (+ a : Action) →
-        Bisim Nat (absActionValue s a) (qActionValue (absToQ s) (absActToQ s a)) :=
-      λ (+ s : AbsState) → λ (+ a : Action) →
-        c-tabulate-bisim Nat
-          (λ (n : Nat) → absActionAt s a n)
-          (λ (n : Nat) → qActionAt (absToQ s) (absActToQ s a) n)
-          (λ (n : Nat) → abs-homo-actionAt-eq s a n) 0
-
-    def AbsCoindHomo : spec Π (r : AbsState → Action → Action → Type) → Type :=
-      λ (r : AbsState → Action → Action → Type) →
-        Π (+ a : Action) → Π (+ b : Action) → Π (+ s : AbsState) →
-        Π (_ : r s a b) → Dom Nat Le (absActionValue s a) (absActionValue s b)
-
-    def AbsCoinductiveHomomorphism : spec Π (r : AbsState → Action → Action → Type) → Type :=
-      λ (r : AbsState → Action → Action → Type) →
-        Π (+ a : Action) → Π (+ b : Action) → Π (+ s : AbsState) →
-        Π (_ : r s a b) → Dom Nat Le (absSuccessorValue s a) (absSuccessorValue s b)
-
-    def abs-coindHomo-to-successor : evidence
-        Π (- r : AbsState → Action → Action → Type) →
-        Π (h : AbsCoindHomo r) →
-        AbsCoinductiveHomomorphism r :=
-      λ (- r : AbsState → Action → Action → Type) → λ (h : AbsCoindHomo r) →
-      λ (+ a : Action) → λ (+ b : Action) → λ (+ s : AbsState) → λ (hr : r s a b) →
-        c-dom-shift Nat Le (λ (n : Nat) → absActionAt s a n) (λ (n : Nat) → absActionAt s b n) 0
-          (tail (h a b s hr))
-
-    def lift-quotient-coindHomo : evidence
-        Π (- qr : QState → QAction → QAction → Type) →
-        Π (qh : QCoindHomo qr) →
-        AbsCoindHomo (λ (s : AbsState) → λ (a : Action) → λ (b : Action) →
-          qr (absToQ s) (absActToQ s a) (absActToQ s b)) :=
-      λ (- qr : QState → QAction → QAction → Type) → λ (qh : QCoindHomo qr) →
-      λ (+ a : Action) → λ (+ b : Action) → λ (+ s : AbsState) →
-      λ (hr : qr (absToQ s) (absActToQ s a) (absActToQ s b)) →
-        c-bisim-dom-left Nat Le
-          (absActionValue s a) (qActionValue (absToQ s) (absActToQ s a)) (absActionValue s b)
-          (abs-homo-actionValue-bisim s a)
-          (c-bisim-dom-right Nat Le
-            (qActionValue (absToQ s) (absActToQ s a))
-            (qActionValue (absToQ s) (absActToQ s b))
-            (absActionValue s b)
-            (c-tabulate-bisim Nat
-              (λ (n : Nat) → qActionAt (absToQ s) (absActToQ s b) n)
-              (λ (n : Nat) → absActionAt s b n)
-              (λ (n : Nat) → sym Nat (absActionAt s b n) (qActionAt (absToQ s) (absActToQ s b) n)
-                               (abs-homo-actionAt-eq s b n)) 0)
-            (qh (absActToQ s a) (absActToQ s b) (absToQ s) hr))
-
-    def absRank : spec Π (s : AbsState) → Π (a : Action) → Π (b : Action) → Type :=
-      λ (s : AbsState) → λ (a : Action) → λ (b : Action) →
-        qRank (absToQ s) (absActToQ s a) (absActToQ s b)
-
-    def abs-coindHomo : evidence AbsCoindHomo absRank :=
-      lift-quotient-coindHomo qRank q-coindHomo
-
-    def abs-coinductiveHomomorphism : evidence AbsCoinductiveHomomorphism absRank :=
-      abs-coindHomo-to-successor absRank abs-coindHomo
-
-    def c-qMove-follow-top : evidence Π (q : QState) → Π (a : QAction) → qRank q a qFollow :=
-      λ (q : QState) → λ (a : QAction) →
-        match q motive (λ (s : QState) → Le (qStateRank (qMove s a)) (qStateRank (qMove s qFollow)))
-          | qSafe => (match a motive (λ (qa : QAction) → Le (qStateRank (qMove qSafe qa)) 1) | qFollow => tt | qDeviate => tt)
-          | qFail => tt
-
-    def abs-policy-is-top : evidence Π (+ s : AbsState) → Π (+ a : Action) → absRank s a (absPolicy s) :=
-      λ (+ s : AbsState) → λ (+ a : Action) →
-        rewrite (abs-homo-policy-correct s)
-          motive (λ qa → qRank (absToQ s) (absActToQ s a) qa) in
-        c-qMove-follow-top (absToQ s) (absActToQ s a)
-
-    def abs-policy-cshrl-optimal : evidence
-        Π (+ s : AbsState) → Π (+ a : Action) →
-        Dom Nat Le (absActionValue s a) (absActionValue s (absPolicy s)) :=
-      λ (+ s : AbsState) → λ (+ a : Action) →
-        abs-coindHomo a (absPolicy s) s (abs-policy-is-top s a)
-
-    def abs-policy-subsumes-partial-sum : evidence
-        Π (+ s : AbsState) → Π (+ a : Action) → Π (N : Nat) →
-        Le (partialSumNat N (absActionValue s a)) (partialSumNat N (absActionValue s (absPolicy s))) :=
-      λ (+ s : AbsState) → λ (+ a : Action) → λ (N : Nat) →
-        partialSumNat-dom-mono N (absActionValue s a) (absActionValue s (absPolicy s))
-          (abs-policy-cshrl-optimal s a)
-
-    def absReturns : evidence Π (+ pol : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Stream Nat :=
-      λ (+ pol : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
-        unfold s (λ (+ x : AbsState) → (absReward x, absMove x (pol x)))
-
-    def c-qMove-mono-top : evidence
-        Π (q1 : QState) → Π (q2 : QState) → Π (a : QAction) →
-        Π (_ : Le (qStateRank q1) (qStateRank q2)) →
-        Le (qStateRank (qMove q1 a)) (qStateRank (qMove q2 qFollow)) :=
-      λ (q1 : QState) →
-        match q1 motive (λ (s1 : QState) → Π (q2 : QState) → Π (a : QAction) →
-          Π (_ : Le (qStateRank s1) (qStateRank q2)) →
-          Le (qStateRank (qMove s1 a)) (qStateRank (qMove q2 qFollow)))
-          | qSafe => λ (q2 : QState) → λ (a : QAction) →
-              (match q2 motive (λ (s2 : QState) → Π (_ : Le 1 (qStateRank s2)) →
-                 Le (qStateRank (qMove qSafe a)) (qStateRank (qMove s2 qFollow)))
-                | qSafe => λ (_ : Unit) → c-qMove-follow-top qSafe a
-                | qFail => λ (h : Empty) → matchEmpty h motive (λ _ → Le (qStateRank (qMove qSafe a)) 0))
-          | qFail => λ (q2 : QState) → λ (a : QAction) → λ (_ : Le 0 (qStateRank q2)) → tt
-
-    def c-abs-dominates-from : evidence
-        Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Π (+ t : AbsState) →
-        Π (hr : Le (qStateRank (absToQ s)) (qStateRank (absToQ t))) →
-        Dom Nat Le (absReturns other s) (absReturns absPolicy t) :=
-      λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) → λ (+ t : AbsState) →
-      λ (hr : Le (qStateRank (absToQ s)) (qStateRank (absToQ t))) →
-        unfold tt
-          (rewrite (abs-homo-reward s) motive (λ z → Le z (absReward t)) in
-           rewrite (abs-homo-reward t) motive (λ z → Le (qReward (absToQ s)) z) in
-           c-qReward-mono (absToQ s) (absToQ t) hr,
-           c-abs-dominates-from other (absMove s (other s)) (absMove t (absPolicy t))
-             (rewrite (abs-homo-trans s (other s))
-                motive (λ q1 → Le (qStateRank q1) (qStateRank (absToQ (absMove t (absPolicy t))))) in
-              rewrite (abs-homo-trans t (absPolicy t))
-                motive (λ q2 → Le (qStateRank (qMove (absToQ s) (absActToQ s (other s)))) (qStateRank q2)) in
-              rewrite (abs-homo-policy-correct t)
-                motive (λ qa → Le (qStateRank (qMove (absToQ s) (absActToQ s (other s))))
-                                  (qStateRank (qMove (absToQ t) qa))) in
-              c-qMove-mono-top (absToQ s) (absToQ t) (absActToQ s (other s)) hr))
-
-    def abs-policy-dominates-all-policies : evidence
-        Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) →
-        Dom Nat Le (absReturns other s) (absReturns absPolicy s) :=
-      λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) →
-        c-abs-dominates-from other s s (le-refl (qStateRank (absToQ s)))
-
-    def abs-policy-dominates-returns-sum : evidence
-        Π (+ other : Π (+ s : AbsState) → Action) → Π (+ s : AbsState) → Π (N : Nat) →
-        Le (partialSumNat N (absReturns other s)) (partialSumNat N (absReturns absPolicy s)) :=
-      λ (+ other : Π (+ s : AbsState) → Action) → λ (+ s : AbsState) → λ (N : Nat) →
-        partialSumNat-dom-mono N (absReturns other s) (absReturns absPolicy s)
-          (abs-policy-dominates-all-policies other s)
-
-    #{String.trim_trailing(proj_safe_def)}
-
-    def c-concreteReturns-at : evidence
-        Π (+ pol : Π (+ s : State) → Action) → Π (t : Nat) → Π (+ s : State) →
-        {streamAt Nat t (concreteReturns pol s)
-         ≡ snd (step (rollout pol t s) (pol (rollout pol t s))) : Nat} :=
-      λ (+ pol : Π (+ s : State) → Action) → λ (t : Nat) →
-        match t motive (λ (k : Nat) → Π (+ s : State) →
-          {streamAt Nat k (concreteReturns pol s)
-           ≡ snd (step (rollout pol k s) (pol (rollout pol k s))) : Nat})
-          | 0 => λ (+ s : State) → refl
-          | suc t1 => λ (+ s : State) → c-concreteReturns-at pol t1 (fst (step s (pol s)))
-
-    def c-abs-qsafe-return-at : evidence
-        Π (t : Nat) → Π (+ s : AbsState) → Π (_ : {absToQ s ≡ qSafe : QState}) →
-        {streamAt Nat t (absReturns absPolicy s) ≡ reward-max : Nat} :=
-      λ (t : Nat) →
-        match t motive (λ (k : Nat) → Π (+ s : AbsState) → Π (_ : {absToQ s ≡ qSafe : QState}) →
-          {streamAt Nat k (absReturns absPolicy s) ≡ reward-max : Nat})
-          | 0 => λ (+ s : AbsState) → λ (hq : {absToQ s ≡ qSafe : QState}) →
-              c-eq-trans Nat (absReward s) (qReward (absToQ s)) reward-max
-                (abs-homo-reward s)
-                (rewrite hq motive (λ q → {qReward q ≡ reward-max : Nat}) in refl)
-          | suc t1 => λ (+ s : AbsState) → λ (hq : {absToQ s ≡ qSafe : QState}) →
-              c-abs-qsafe-return-at t1 (absMove s (absPolicy s))
-                (c-eq-trans QState (absToQ (absMove s (absPolicy s)))
-                  (qMove (absToQ s) (absActToQ s (absPolicy s))) qSafe
-                  (abs-homo-trans s (absPolicy s))
-                  (rewrite hq motive (λ q → {qMove q (absActToQ s (absPolicy s)) ≡ qSafe : QState}) in
-                   rewrite (abs-homo-policy-correct s) motive (λ qa → {qMove qSafe qa ≡ qSafe : QState}) in refl))
-
-    def concrete-init-reward-matches-abs : evidence
-        Π (t : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
-        {streamAt Nat t (concreteReturns policy s)
-         ≡ streamAt Nat t (absReturns absPolicy (project s)) : Nat} :=
-      λ (t : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
-        let (hi1, hi2) = c-in-box-at-copy init-box 0 s hi in
-        c-eq-trans Nat
-          (streamAt Nat t (concreteReturns policy s))
-          reward-max
-          (streamAt Nat t (absReturns absPolicy (project s)))
-          (c-eq-trans Nat
-            (streamAt Nat t (concreteReturns policy s))
-            (snd (step (rollout policy t s) (policy (rollout policy t s))))
-            reward-max
-            (c-concreteReturns-at policy t s)
-            (safe-reward (rollout policy t s) (policy (rollout policy t s)) (concrete-init-survives t s hi1)))
-          (sym Nat (streamAt Nat t (absReturns absPolicy (project s))) reward-max
-            (c-abs-qsafe-return-at t (project s) (concrete-init-proj-safe 0 s hi2)))
+    def c-policy-action-witnessed : evidence
+        Π (+ s : State) → Π (_ : InTree inv-tree s) → {c-action-witnessed (policy s) ≡ true : Bool} :=
+      λ (+ s : State) → λ (h : InTree inv-tree s) →
+        c-tree-actions-ok-sound inv-tree s h cegar-tree-actions-ok
     """
     |> String.trim_trailing()
+  end
+
+  defp walk_actions_ok_proofs(_pol, :fail, defs, cnt), do: {defs, "tt", cnt}
+
+  defp walk_actions_ok_proofs(pol, {:leaf, box}, defs, cnt) do
+    b_str = render_box(box)
+    name = "cegar-actions-leaf-#{cnt}"
+    proof = build_policy_actions_ok_proof(pol, [box])
+
+    def_str =
+      """
+      def #{name} : evidence {c-policy-bl-actions-ok-bool policy-prog (blcons #{b_str} blnil) ≡ true : Bool} :=
+        #{proof}
+      """
+      |> String.trim_trailing()
+
+    {[def_str | defs], name, cnt + 1}
+  end
+
+  defp walk_actions_ok_proofs(pol, {:split, _d, _c, l, r}, defs, cnt) do
+    {defs1, pl, cnt1} = walk_actions_ok_proofs(pol, l, defs, cnt)
+    {defs2, pr, cnt2} = walk_actions_ok_proofs(pol, r, defs1, cnt1)
+    {defs2, "(#{pl}, #{pr})", cnt2}
+  end
+
+  defp build_policy_actions_ok_proof({:action, _act}, _boxes), do: "refl"
+
+  defp build_policy_actions_ok_proof({:branch, pred, tb, fb}, boxes) do
+    bs_str = render_box_list(boxes)
+    t_boxes = Enum.flat_map(boxes, &Cegar.tighten_pred(pred, true, &1))
+    f_boxes = Enum.flat_map(boxes, &Cegar.tighten_pred(pred, false, &1))
+    pt = build_policy_actions_ok_proof(tb, t_boxes)
+    pf = build_policy_actions_ok_proof(fb, f_boxes)
+
+    "(c-policy-actions-branch-witness #{render_pred(pred)} #{render_policy_prog(tb, false)} #{render_policy_prog(fb, false)} #{bs_str} #{render_box_list(t_boxes)} #{render_box_list(f_boxes)} refl #{pt} refl #{pf})"
   end
 
   defp fold_max_expr([single]), do: single
@@ -3112,9 +3545,25 @@ defmodule Muro.Synth.Numeric.Book do
 
   # Batched WGSL GPU policy kernel when environment imports `std:gpu` and the
   # synthesized policy reads 1 or 2 dimensions within U32 arithmetic bounds.
-  defp build_gpu_section(%{gpu: %{enabled: false}}, _policy_prog), do: ""
+  #
+  # Respects the environment's `actToU32` encoding when declared (never
+  # assuming constructor declaration order), and formally proves:
+  #   * `synth-policy-nat-agrees`: symbolically for every `s : State`, the
+  #     exact Nat formula mirrored by `synthPolicyU32` equals `actToU32 (policy s)`;
+  #   * `synth-policy-u32-no-overflow`: symbolically via `wlink` (`mulc`/`addc`)
+  #     for every `U32` input in `safe-box`, every multiplication and addition in
+  #     `synthPolicyU32` stays strictly below 2^32 (no wraparound) and equals
+  #     `toU32` of that exact Nat sum;
+  #   * `synth-policy-u32-witness-agrees`: directly on `synthPolicyU32` vs
+  #     `actToU32 (policy ...)` at every witnessed action representative and
+  #     `init-box` sample;
+  #   * `batch-synth-policy-witness-agrees`: directly on `batchSynthPolicy` vs
+  #     `actToU32 (policy ...)` on a concrete batch of those witness states;
+  #   * `batch-synth-policy-lane`: symbolically for every `n`, vector(s), and
+  #     lane `i : Fin n`, `vlookup` of `batchSynthPolicy` equals `synthPolicyU32`.
+  defp build_gpu_section(%{gpu: %{enabled: false}}, _policy_prog, _cegar), do: ""
 
-  defp build_gpu_section(host, policy_prog) do
+  defp build_gpu_section(host, policy_prog, cegar) do
     dims = policy_used_dims(policy_prog)
 
     cond do
@@ -3125,123 +3574,837 @@ defmodule Muro.Synth.Numeric.Book do
         ""
 
       true ->
-        act_idx = host.actions |> Enum.with_index() |> Map.new()
+        act_u32_map = host.gpu.action_u32
         var_map = dims |> Enum.with_index() |> Map.new(fn {d, pos} -> {d, "u#{pos}"} end)
-        body = render_u32_policy(policy_prog, act_idx, var_map)
+        body = render_u32_policy(policy_prog, act_u32_map, var_map)
+        nat_body = render_nat_policy(policy_prog, act_u32_map, var_map)
 
-        case dims do
-          [_d0] ->
-            """
-            -- ---------------------------------------------------------------------------
-            -- 7. Batched GPU WGSL Policy Kernel (Compiled from Synthesized Policy)
-            -- ---------------------------------------------------------------------------
+        {act_u32_fn, act_u32_helper_def} =
+          if host.gpu.has_act_to_u32 do
+            {"actToU32", ""}
+          else
+            arms =
+              Enum.map_join(host.actions, "\n", fn a ->
+                "      | #{a} => toU32 #{Map.fetch!(act_u32_map, a)}"
+              end)
 
-            def synthPolicyU32 : run Π (+ u0 : U32) → U32 :=
-              λ (+ u0 : U32) →
-                #{body}
+            helper =
+              """
+              def synthActToU32 : run Π (a : Action) → U32 :=
+                λ (a : Action) →
+                  match a motive (λ _ → U32)
+              #{arms}
+              """
+              |> String.trim_trailing()
 
-            def batchSynthPolicy : run Π (- n : Nat) → Π (v0 : Vec U32 n) → Vec U32 n :=
-              λ (- n : Nat) → λ (v0 : Vec U32 n) →
-                gmap U32 U32 n (λ (u0 : U32) → synthPolicyU32 u0) v0
+            {"synthActToU32", helper}
+          end
 
-            def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
-                {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
-              λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
-                match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
-                  (match k motive (λ (q : Nat) → Vec A q → Type)
-                    | 0 => λ (_ : Vec A 0) → Unit
-                    | suc p => λ (vs1 : Vec A (suc p)) →
-                        {vs1 ≡ vcons p (vhead A p vs1) (vtail A p vs1) : Vec A (suc p)}) vs)
-                  | vnil => tt
-                  | vcons p x xs1 => refl
+        nat_agrees_def =
+          build_synth_policy_nat_agrees(policy_prog, dims, act_u32_map, act_u32_fn)
 
-            def c-gmap-lane : evidence Π (- A : Type) → Π (- B : Type) →
-                Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B) → Π (xs : Vec A n) →
-                {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
-              λ (- A : Type) → λ (- B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B) →
-                match i motive (λ (k : Nat) → λ (j : Fin k) →
-                  Π (xs : Vec A k) →
-                  {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
-                  | fzero m => λ (xs : Vec A (suc m)) →
-                      rewrite (c-vec-suc-eta A m xs)
-                        motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
-                      refl
-                  | fsuc m j => λ (xs : Vec A (suc m)) →
-                      rewrite (c-vec-suc-eta A m xs)
-                        motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
-                                       f (vlookup A m j (vtail A m z)) : B}) in
-                      c-gmap-lane A B m j f (vtail A m xs)
+        no_overflow_def =
+          build_synth_policy_u32_no_overflow(host, policy_prog, dims)
 
-            def batch-synth-policy-lane : evidence
-                Π (n : Nat) → Π (v0 : Vec U32 n) → Π (i : Fin n) →
-                {vlookup U32 n i (batchSynthPolicy n v0) ≡ synthPolicyU32 (vlookup U32 n i v0) : U32} :=
-              λ (n : Nat) → λ (v0 : Vec U32 n) → λ (i : Fin n) →
-                c-gmap-lane U32 U32 n i (λ (u0 : U32) → synthPolicyU32 u0) v0
-            """
-            |> String.trim_trailing()
+        witness_agrees_defs =
+          build_gpu_witness_agrees(host, cegar, dims, act_u32_fn)
 
-          [_d0, _d1] ->
-            """
-            -- ---------------------------------------------------------------------------
-            -- 7. Batched GPU WGSL Policy Kernel (Compiled from Synthesized Policy)
-            -- ---------------------------------------------------------------------------
+        header =
+          """
+          -- ---------------------------------------------------------------------------
+          -- 7. Batched GPU WGSL Policy Kernel and Formal Agreement with Deployed Policy
+          -- ---------------------------------------------------------------------------
+          --
+          -- Note on Muro's U32 proof boundary: Muro's wlink links checked unsigned
+          -- addc/mulc to Nat arithmetic, while --backend wgsl requires wrapping
+          -- addi/muli/lti. Therefore synth-policy-nat-agrees and
+          -- synth-policy-u32-no-overflow establish symbolic Nat agreement with the
+          -- deployed policy and absence of U32 overflow on safe-box,
+          -- synth-policy-u32-witness-agrees and batch-synth-policy-witness-agrees
+          -- certify direct U32/batch agreement on concrete witnesses by refl, and
+          -- batch-synth-policy-lane proves symbolic per-lane batchSynthPolicy
+          -- agreement with synthPolicyU32.
+          """
+          |> String.trim_trailing()
 
-            def synthPolicyU32 : run Π (+ u0 : U32) → Π (+ u1 : U32) → U32 :=
-              λ (+ u0 : U32) → λ (+ u1 : U32) →
-                #{body}
+        vec_eta_def =
+          """
+          def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
+              {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+            λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
+              match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+                (match k motive (λ (q : Nat) → Vec A q → Type)
+                  | 0 => λ (_ : Vec A 0) → Unit
+                  | suc p => λ (vs1 : Vec A (suc p)) →
+                      {vs1 ≡ vcons p (vhead A p vs1) (vtail A p vs1) : Vec A (suc p)}) vs)
+                | vnil => tt
+                | vcons p x xs1 => refl
+          """
+          |> String.trim_trailing()
 
-            def batchSynthPolicy : run Π (- n : Nat) → Π (v0 : Vec U32 n) → Π (v1 : Vec U32 n) → Vec U32 n :=
-              λ (- n : Nat) → λ (v0 : Vec U32 n) → λ (v1 : Vec U32 n) →
-                gzip U32 U32 U32 n v0 (λ (u0 : U32) → λ (u1 : U32) → synthPolicyU32 u0 u1) v1
+        {run_defs, nat_def, lane_defs} =
+          case dims do
+            [_d0] ->
+              {
+                """
+                def synthPolicyU32 : run Π (+ u0 : U32) → U32 :=
+                  λ (+ u0 : U32) →
+                    #{body}
 
-            def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
-                {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
-              λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
-                match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
-                  (match k motive (λ (q : Nat) → Vec A q → Type)
-                    | 0 => λ (_ : Vec A 0) → Unit
-                    | suc p => λ (vs1 : Vec A (suc p)) →
-                        {vs1 ≡ vcons p (vhead A p vs1) (vtail A p vs1) : Vec A (suc p)}) vs)
-                  | vnil => tt
-                  | vcons p x xs1 => refl
+                def batchSynthPolicy : run Π (- n : Nat) → Π (v0 : Vec U32 n) → Vec U32 n :=
+                  λ (- n : Nat) → λ (v0 : Vec U32 n) →
+                    gmap U32 U32 n (λ (u0 : U32) → synthPolicyU32 u0) v0
+                """
+                |> String.trim_trailing(),
+                """
+                def synthPolicyNat : evidence Π (+ u0 : Nat) → U32 :=
+                  λ (+ u0 : Nat) →
+                    #{nat_body}
+                """
+                |> String.trim_trailing(),
+                """
+                def c-gmap-lane : evidence Π (- A : Type) → Π (- B : Type) →
+                    Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B) → Π (xs : Vec A n) →
+                    {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+                  λ (- A : Type) → λ (- B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B) →
+                    match i motive (λ (k : Nat) → λ (j : Fin k) →
+                      Π (xs : Vec A k) →
+                      {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+                      | fzero m => λ (xs : Vec A (suc m)) →
+                          rewrite (c-vec-suc-eta A m xs)
+                            motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+                          refl
+                      | fsuc m j => λ (xs : Vec A (suc m)) →
+                          rewrite (c-vec-suc-eta A m xs)
+                            motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                                           f (vlookup A m j (vtail A m z)) : B}) in
+                          c-gmap-lane A B m j f (vtail A m xs)
 
-            def c-gzip-lane : evidence Π (- A : Type) → Π (- B : Type) → Π (- C : Type) →
-                Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B → C) →
-                Π (xs : Vec A n) → Π (ys : Vec B n) →
-                {vlookup C n i (gzip A B C n xs f ys) ≡
-                 f (vlookup A n i xs) (vlookup B n i ys) : C} :=
-              λ (- A : Type) → λ (- B : Type) → λ (- C : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B → C) →
-                match i motive (λ (k : Nat) → λ (j : Fin k) →
-                  Π (xs : Vec A k) → Π (ys : Vec B k) →
-                  {vlookup C k j (gzip A B C k xs f ys) ≡
-                   f (vlookup A k j xs) (vlookup B k j ys) : C})
-                  | fzero m => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
-                      rewrite (c-vec-suc-eta A m xs)
-                        motive (λ zx → {vhead C m (gzip A B C (suc m) zx f ys) ≡
-                                        f (vhead A m zx) (vhead B m ys) : C}) in
-                      rewrite (c-vec-suc-eta B m ys)
-                        motive (λ zy → {vhead C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy) ≡
-                                        f (vhead A m xs) (vhead B m zy) : C}) in
-                      refl
-                  | fsuc m j => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
-                      rewrite (c-vec-suc-eta A m xs)
-                        motive (λ zx → {vlookup C m j (vtail C m (gzip A B C (suc m) zx f ys)) ≡
-                                        f (vlookup A m j (vtail A m zx)) (vlookup B m j (vtail B m ys)) : C}) in
-                      rewrite (c-vec-suc-eta B m ys)
-                        motive (λ zy → {vlookup C m j (vtail C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy)) ≡
-                                        f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
-                      c-gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
+                def batch-synth-policy-lane : evidence
+                    Π (n : Nat) → Π (v0 : Vec U32 n) → Π (i : Fin n) →
+                    {vlookup U32 n i (batchSynthPolicy n v0) ≡ synthPolicyU32 (vlookup U32 n i v0) : U32} :=
+                  λ (n : Nat) → λ (v0 : Vec U32 n) → λ (i : Fin n) →
+                    c-gmap-lane U32 U32 n i (λ (u0 : U32) → synthPolicyU32 u0) v0
+                """
+                |> String.trim_trailing()
+              }
 
-            def batch-synth-policy-lane : evidence
-                Π (n : Nat) → Π (v0 : Vec U32 n) → Π (v1 : Vec U32 n) → Π (i : Fin n) →
-                {vlookup U32 n i (batchSynthPolicy n v0 v1)
-                 ≡ synthPolicyU32 (vlookup U32 n i v0) (vlookup U32 n i v1) : U32} :=
-              λ (n : Nat) → λ (v0 : Vec U32 n) → λ (v1 : Vec U32 n) → λ (i : Fin n) →
-                c-gzip-lane U32 U32 U32 n i (λ (u0 : U32) → λ (u1 : U32) → synthPolicyU32 u0 u1) v0 v1
-            """
-            |> String.trim_trailing()
-        end
+            [_d0, _d1] ->
+              {
+                """
+                def synthPolicyU32 : run Π (+ u0 : U32) → Π (+ u1 : U32) → U32 :=
+                  λ (+ u0 : U32) → λ (+ u1 : U32) →
+                    #{body}
+
+                def batchSynthPolicy : run Π (- n : Nat) → Π (v0 : Vec U32 n) → Π (v1 : Vec U32 n) → Vec U32 n :=
+                  λ (- n : Nat) → λ (v0 : Vec U32 n) → λ (v1 : Vec U32 n) →
+                    gzip U32 U32 U32 n v0 (λ (u0 : U32) → λ (u1 : U32) → synthPolicyU32 u0 u1) v1
+                """
+                |> String.trim_trailing(),
+                """
+                def synthPolicyNat : evidence Π (+ u0 : Nat) → Π (+ u1 : Nat) → U32 :=
+                  λ (+ u0 : Nat) → λ (+ u1 : Nat) →
+                    #{nat_body}
+                """
+                |> String.trim_trailing(),
+                """
+                def c-gzip-lane : evidence Π (- A : Type) → Π (- B : Type) → Π (- C : Type) →
+                    Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B → C) →
+                    Π (xs : Vec A n) → Π (ys : Vec B n) →
+                    {vlookup C n i (gzip A B C n xs f ys) ≡
+                     f (vlookup A n i xs) (vlookup B n i ys) : C} :=
+                  λ (- A : Type) → λ (- B : Type) → λ (- C : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B → C) →
+                    match i motive (λ (k : Nat) → λ (j : Fin k) →
+                      Π (xs : Vec A k) → Π (ys : Vec B k) →
+                      {vlookup C k j (gzip A B C k xs f ys) ≡
+                       f (vlookup A k j xs) (vlookup B k j ys) : C})
+                      | fzero m => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+                          rewrite (c-vec-suc-eta A m xs)
+                            motive (λ zx → {vhead C m (gzip A B C (suc m) zx f ys) ≡
+                                            f (vhead A m zx) (vhead B m ys) : C}) in
+                          rewrite (c-vec-suc-eta B m ys)
+                            motive (λ zy → {vhead C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy) ≡
+                                            f (vhead A m xs) (vhead B m zy) : C}) in
+                          refl
+                      | fsuc m j => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+                          rewrite (c-vec-suc-eta A m xs)
+                            motive (λ zx → {vlookup C m j (vtail C m (gzip A B C (suc m) zx f ys)) ≡
+                                            f (vlookup A m j (vtail A m zx)) (vlookup B m j (vtail B m ys)) : C}) in
+                          rewrite (c-vec-suc-eta B m ys)
+                            motive (λ zy → {vlookup C m j (vtail C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy)) ≡
+                                            f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
+                          c-gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
+
+                def batch-synth-policy-lane : evidence
+                    Π (n : Nat) → Π (v0 : Vec U32 n) → Π (v1 : Vec U32 n) → Π (i : Fin n) →
+                    {vlookup U32 n i (batchSynthPolicy n v0 v1)
+                     ≡ synthPolicyU32 (vlookup U32 n i v0) (vlookup U32 n i v1) : U32} :=
+                  λ (n : Nat) → λ (v0 : Vec U32 n) → λ (v1 : Vec U32 n) → λ (i : Fin n) →
+                    c-gzip-lane U32 U32 U32 n i (λ (u0 : U32) → λ (u1 : U32) → synthPolicyU32 u0 u1) v0 v1
+                """
+                |> String.trim_trailing()
+              }
+          end
+
+        [
+          header,
+          act_u32_helper_def,
+          run_defs,
+          nat_def,
+          nat_agrees_def,
+          no_overflow_def,
+          witness_agrees_defs,
+          vec_eta_def,
+          lane_defs
+        ]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join("\n\n")
     end
+  end
+
+  defp render_nat_policy({:action, act}, act_u32_map, _var_map) do
+    "(toU32 #{Map.fetch!(act_u32_map, act)})"
+  end
+
+  defp render_nat_policy({:branch, pred, tb, fb}, act_u32_map, var_map) do
+    "(match #{render_nat_pred(pred, var_map)} motive (λ _ → U32) | true => #{render_nat_policy(tb, act_u32_map, var_map)} | false => #{render_nat_policy(fb, act_u32_map, var_map)})"
+  end
+
+  defp render_nat_pred(true, _var_map), do: "true"
+  defp render_nat_pred(false, _var_map), do: "false"
+  defp render_nat_pred({:not, q}, var_map), do: "(not #{render_nat_pred(q, var_map)})"
+
+  defp render_nat_pred({:and, q, r}, var_map),
+    do: "(and #{render_nat_pred(q, var_map)} #{render_nat_pred(r, var_map)})"
+
+  defp render_nat_pred({:or, q, r}, var_map),
+    do: "(or #{render_nat_pred(q, var_map)} #{render_nat_pred(r, var_map)})"
+
+  defp render_nat_pred({:feat, %{ps: ps, ns: ns, cl: cl, cr: cr}}, var_map) do
+    lhs = render_nat_sum(ps, cl, var_map)
+    rhs = render_nat_sum(ns, cr, var_map)
+    "(c-lt-nat #{lhs} #{rhs})"
+  end
+
+  defp render_nat_sum(ws, c, var_map) do
+    terms =
+      ws
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {w, d} ->
+        case w do
+          0 -> []
+          1 -> [Map.fetch!(var_map, d)]
+          n -> ["(times #{n} #{Map.fetch!(var_map, d)})"]
+        end
+      end)
+
+    all_terms = if c > 0, do: terms ++ ["#{c}"], else: terms
+
+    case all_terms do
+      [] -> "0"
+      [one] -> one
+      [first | rest] -> Enum.reduce(rest, first, fn term, acc -> "(plus #{acc} #{term})" end)
+    end
+  end
+
+  defp build_synth_policy_nat_agrees(policy_prog, dims, act_u32_map, act_u32_fn) do
+    dim_args = Enum.map_join(dims, " ", fn d -> "(get-dim s #{d})" end)
+    dim_exprs = Map.new(dims, fn d -> {d, "(get-dim s #{d})"} end)
+    proof = prove_nat_policy_eq(policy_prog, act_u32_map, act_u32_fn, dim_exprs)
+
+    """
+    def synth-policy-nat-agrees : evidence
+        Π (+ s : State) →
+        {synthPolicyNat #{dim_args} ≡ #{act_u32_fn} (policy s) : U32} :=
+      λ (+ s : State) →
+        rewrite (policy-eq-eval-policy s)
+          motive (λ a → {synthPolicyNat #{dim_args} ≡ #{act_u32_fn} a : U32}) in
+        #{proof}
+    """
+    |> String.trim_trailing()
+  end
+
+  defp prove_nat_policy_eq({:action, _act}, _act_u32_map, _act_u32_fn, _dim_exprs), do: "refl"
+
+  defp prove_nat_policy_eq({:branch, pred, tb, fb}, act_u32_map, act_u32_fn, dim_exprs) do
+    {nat_pred, pred_proof} = prove_nat_pred_eq(pred, dim_exprs)
+    nat_tb = render_nat_policy(tb, act_u32_map, dim_exprs)
+    nat_fb = render_nat_policy(fb, act_u32_map, dim_exprs)
+    tb_str = render_policy_prog(tb, false)
+    fb_str = render_policy_prog(fb, false)
+    pt = prove_nat_policy_eq(tb, act_u32_map, act_u32_fn, dim_exprs)
+    pf = prove_nat_policy_eq(fb, act_u32_map, act_u32_fn, dim_exprs)
+
+    match_term =
+      "(match #{nat_pred} motive (λ (b : Bool) → {(match b motive (λ _ → U32) | true => #{nat_tb} | false => #{nat_fb}) ≡ #{act_u32_fn} (match b motive (λ _ → Action) | true => eval-policy #{tb_str} s | false => eval-policy #{fb_str} s) : U32}) | true => #{pt} | false => #{pf})"
+
+    if pred_proof == "refl" do
+      match_term
+    else
+      "(rewrite #{pred_proof} motive (λ z → {(match #{nat_pred} motive (λ _ → U32) | true => #{nat_tb} | false => #{nat_fb}) ≡ #{act_u32_fn} (match z motive (λ _ → Action) | true => eval-policy #{tb_str} s | false => eval-policy #{fb_str} s) : U32}) in #{match_term})"
+    end
+  end
+
+  # Proves `{eval pred s ≡ nat_pred : Bool}` and returns `{nat_pred, proof}`.
+  defp prove_nat_pred_eq(true, _dim_exprs), do: {"true", "refl"}
+  defp prove_nat_pred_eq(false, _dim_exprs), do: {"false", "refl"}
+
+  defp prove_nat_pred_eq({:not, q}, dim_exprs) do
+    {q_nat, q_pf} = prove_nat_pred_eq(q, dim_exprs)
+    expr = "(not #{q_nat})"
+
+    pf =
+      if q_pf == "refl" do
+        "refl"
+      else
+        "(cong Bool Bool (λ (z : Bool) → not z) (eval #{render_pred(q)} s) #{q_nat} #{q_pf})"
+      end
+
+    {expr, pf}
+  end
+
+  defp prove_nat_pred_eq({op, q, r}, dim_exprs) when op in [:and, :or] do
+    op_name = Atom.to_string(op)
+    {q_nat, q_pf} = prove_nat_pred_eq(q, dim_exprs)
+    {r_nat, r_pf} = prove_nat_pred_eq(r, dim_exprs)
+    q_ev = "(eval #{render_pred(q)} s)"
+    r_ev = "(eval #{render_pred(r)} s)"
+    expr = "(#{op_name} #{q_nat} #{r_nat})"
+
+    pf =
+      combine_bin_eq(
+        "Bool",
+        "(#{op_name} #{q_ev} #{r_ev})",
+        "(#{op_name} #{q_nat} #{r_ev})",
+        expr,
+        q_pf,
+        r_pf,
+        fn ->
+          "(cong Bool Bool (λ (z : Bool) → #{op_name} z #{r_ev}) #{q_ev} #{q_nat} #{q_pf})"
+        end,
+        fn ->
+          "(cong Bool Bool (λ (z : Bool) → #{op_name} #{q_nat} z) #{r_ev} #{r_nat} #{r_pf})"
+        end
+      )
+
+    {expr, pf}
+  end
+
+  defp prove_nat_pred_eq({:feat, %{ps: ps, ns: ns, cl: cl, cr: cr}}, _dim_exprs) do
+    {lhs_nat, lhs_pf} = prove_lin_plus_c_eq(ps, cl)
+    {rhs_nat, rhs_pf} = prove_lin_plus_c_eq(ns, cr)
+    lhs_raw = "(plus (eval-lin #{Features.muro_nlist(ps)} 0 s) #{cl})"
+    rhs_raw = "(plus (eval-lin #{Features.muro_nlist(ns)} 0 s) #{cr})"
+    expr = "(c-lt-nat #{lhs_nat} #{rhs_nat})"
+
+    pf =
+      combine_bin_eq(
+        "Bool",
+        "(c-lt-nat #{lhs_raw} #{rhs_raw})",
+        "(c-lt-nat #{lhs_nat} #{rhs_raw})",
+        expr,
+        lhs_pf,
+        rhs_pf,
+        fn ->
+          "(cong Nat Bool (λ (z : Nat) → c-lt-nat z #{rhs_raw}) #{lhs_raw} #{lhs_nat} #{lhs_pf})"
+        end,
+        fn ->
+          "(cong Nat Bool (λ (z : Nat) → c-lt-nat #{lhs_nat} z) #{rhs_raw} #{rhs_nat} #{rhs_pf})"
+        end
+      )
+
+    {expr, pf}
+  end
+
+  # Proves `{plus (eval-lin ws 0 s) c ≡ nat_sum : Nat}`.
+  defp prove_lin_plus_c_eq(ws, c) do
+    {lin_expr, lin_pf} = prove_eval_lin_eq(ws, 0)
+    raw_lin = "(eval-lin #{Features.muro_nlist(ws)} 0 s)"
+
+    p_step1 =
+      if lin_pf == "refl" do
+        "refl"
+      else
+        "(cong Nat Nat (λ (z : Nat) → plus z #{c}) #{raw_lin} #{lin_expr} #{lin_pf})"
+      end
+
+    cond do
+      lin_expr == "0" ->
+        {"#{c}", p_step1}
+
+      c == 0 ->
+        p_zero = "(c-plus-zero #{lin_expr})"
+
+        pf =
+          if p_step1 == "refl" do
+            p_zero
+          else
+            "(c-eq-trans Nat (plus #{raw_lin} 0) (plus #{lin_expr} 0) #{lin_expr} #{p_step1} #{p_zero})"
+          end
+
+        {lin_expr, pf}
+
+      true ->
+        {"(plus #{lin_expr} #{c})", p_step1}
+    end
+  end
+
+  # Proves `{eval-lin ws d s ≡ expr : Nat}`, dropping 0 weights and simplifying 1*u to u.
+  defp prove_eval_lin_eq([], _d), do: {"0", "refl"}
+
+  defp prove_eval_lin_eq([w | rest], d) do
+    {rest_expr, rest_pf} = prove_eval_lin_eq(rest, d + 1)
+    ws_str = Features.muro_nlist([w | rest])
+    rest_str = Features.muro_nlist(rest)
+    raw = "(eval-lin #{ws_str} #{d} s)"
+    raw_head = "(times #{w} (get-dim s #{d}))"
+    raw_tail = "(eval-lin #{rest_str} #{d + 1} s)"
+    unfolded = "(plus #{raw_head} #{raw_tail})"
+    p_unfold = "(c-eval-lin-cons #{w} #{rest_str} #{d} s)"
+
+    {head_expr, head_pf} =
+      case w do
+        0 -> {"0", "(c-times-zero-left (get-dim s #{d}))"}
+        1 -> {"(get-dim s #{d})", "(c-times-one-left (get-dim s #{d}))"}
+        _ -> {raw_head, "refl"}
+      end
+
+    mid = "(plus #{head_expr} #{rest_expr})"
+
+    p_both =
+      combine_bin_eq(
+        "Nat",
+        unfolded,
+        "(plus #{head_expr} #{raw_tail})",
+        mid,
+        head_pf,
+        rest_pf,
+        fn ->
+          "(cong Nat Nat (λ (z : Nat) → plus z #{raw_tail}) #{raw_head} #{head_expr} #{head_pf})"
+        end,
+        fn ->
+          "(cong Nat Nat (λ (z : Nat) → plus #{head_expr} z) #{raw_tail} #{rest_expr} #{rest_pf})"
+        end
+      )
+
+    p_to_mid =
+      if p_both == "refl" do
+        p_unfold
+      else
+        "(c-eq-trans Nat #{raw} #{unfolded} #{mid} #{p_unfold} #{p_both})"
+      end
+
+    cond do
+      head_expr == "0" ->
+        {rest_expr, p_to_mid}
+
+      rest_expr == "0" ->
+        p_zero = "(c-plus-zero #{head_expr})"
+        {head_expr, "(c-eq-trans Nat #{raw} #{mid} #{head_expr} #{p_to_mid} #{p_zero})"}
+
+      true ->
+        {mid, p_to_mid}
+    end
+  end
+
+  defp combine_bin_eq(_ty, _s0, _s1, _s2, "refl", "refl", _p1_fn, _p2_fn), do: "refl"
+  defp combine_bin_eq(_ty, _s0, _s1, _s2, _pf1, "refl", p1_fn, _p2_fn), do: p1_fn.()
+  defp combine_bin_eq(_ty, _s0, _s1, _s2, "refl", _pf2, _p1_fn, p2_fn), do: p2_fn.()
+
+  defp combine_bin_eq(ty, s0, s1, s2, _pf1, _pf2, p1_fn, p2_fn) do
+    "(c-eq-trans #{ty} #{s0} #{s1} #{s2} #{p1_fn.()} #{p2_fn.()})"
+  end
+
+  # Generates `synth-policy-u32-no-overflow`, formally proving via `wlink`
+  # (`mulc-some-u32`, `addc-some-u32`) that every multiplication and addition
+  # in `synthPolicyU32` stays strictly below 2^32 on `safe-box` and yields
+  # `toU32` of the exact Nat sum.
+  defp build_synth_policy_u32_no_overflow(host, policy_prog, dims) do
+    has_wlink =
+      MapSet.member?(host.names, "addc-some-u32") or not MapSet.member?(host.names, "times")
+
+    if not has_wlink do
+      ""
+    else
+      dim_pos = dims |> Enum.with_index() |> Map.new()
+
+      hi_map =
+        dims
+        |> Enum.with_index()
+        |> Map.new(fn {d, pos} -> {pos, elem(Enum.at(host.safe_box, d), 1)} end)
+
+      sums = collect_policy_sums(policy_prog)
+
+      {obligations, counts} =
+        Enum.reduce(sums, {[], %{0 => 0, 1 => 0}}, fn {ws, c}, {obs_acc, cnt_acc} ->
+          tree = build_sum_tree(ws, c, dim_pos)
+          {node_obs, cnt_acc2} = collect_sum_obligations(tree, hi_map, cnt_acc)
+          {obs_acc ++ node_obs, cnt_acc2}
+        end)
+
+      {final_obs, final_counts} =
+        if obligations == [] do
+          # Policy compares bare coordinates against constants (no mul/add ops);
+          # still formally prove each input coordinate fits strictly below 2^32.
+          Enum.reduce(0..(length(dims) - 1), {[], counts}, fn pos, {acc, cnt} ->
+            hi = Map.fetch!(hi_map, pos)
+            {v, cnt2} = alloc_le_var(cnt, pos)
+            ty = "Le (suc (toNat u#{pos})) 4294967296"
+            pf = "(le-trans (suc (toNat u#{pos})) (suc #{hi}) 4294967296 #{v} tt)"
+            {acc ++ [{ty, pf}], cnt2}
+          end)
+        else
+          {obligations, counts}
+        end
+
+      u_binders =
+        Enum.map_join(0..(length(dims) - 1), " → ", fn pos -> "Π (+ u#{pos} : U32)" end)
+
+      le_binders =
+        Enum.map_join(0..(length(dims) - 1), " → ", fn pos ->
+          "Π (_ : Le (toNat u#{pos}) #{Map.fetch!(hi_map, pos)})"
+        end)
+
+      u_lams =
+        Enum.map_join(0..(length(dims) - 1), " → ", fn pos -> "λ (+ u#{pos} : U32)" end)
+
+      le_lams =
+        Enum.map_join(0..(length(dims) - 1), " → ", fn pos ->
+          "λ (hu#{pos} : Le (toNat u#{pos}) #{Map.fetch!(hi_map, pos)})"
+        end)
+
+      copy_lets =
+        Enum.flat_map(0..(length(dims) - 1), fn pos ->
+          n = Map.get(final_counts, pos, 0)
+          hi = Map.fetch!(hi_map, pos)
+          build_le_copy_lets(pos, hi, n)
+        end)
+        |> Enum.join("\n")
+
+      ret_type = fold_prod_type(Enum.map(final_obs, &elem(&1, 0)))
+      body_tuple = fold_pair_expr(Enum.map(final_obs, &elem(&1, 1)))
+
+      copy_block = if copy_lets == "", do: "", else: copy_lets <> "\n    "
+
+      """
+      def c-u32-mul-fits : evidence
+          Π (+ w : Nat) → Π (+ u : U32) → Π (+ ub : Nat) →
+          Π (_ : {toNat (toU32 w) ≡ w : Nat}) →
+          Π (_ : Le (toNat u) ub) →
+          Π (_ : Le (suc (times w ub)) 4294967296) →
+          {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32} :=
+        λ (+ w : Nat) → λ (+ u : U32) → λ (+ ub : Nat) →
+        λ (hw : {toNat (toU32 w) ≡ w : Nat}) →
+        λ (hu : Le (toNat u) ub) →
+        λ (hfit : Le (suc (times w ub)) 4294967296) →
+          let (hw1, hw2) = c-eq-copy Nat (toNat (toU32 w)) w hw in
+          rewrite (sym Nat (toNat (toU32 w)) w hw1)
+            motive (λ z → {mulc (toU32 w) u ≡ wsome (toU32 (times z (toNat u))) : Opt U32}) in
+          mulc-some-u32 (toU32 w) u
+            (rewrite hw2 motive (λ z → Le (suc (times z (toNat u))) 4294967296) in
+             le-trans (suc (times w (toNat u))) (suc (times w ub)) 4294967296
+               (c-times-mono-right w (toNat u) ub hu) hfit)
+
+      def c-u32-mul-tonat : evidence
+          Π (+ w : Nat) → Π (+ u : U32) →
+          Π (_ : {toNat (toU32 w) ≡ w : Nat}) →
+          Π (_ : {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32}) →
+          {toNat (toU32 (times w (toNat u))) ≡ times w (toNat u) : Nat} :=
+        λ (+ w : Nat) → λ (+ u : U32) →
+        λ (hw : {toNat (toU32 w) ≡ w : Nat}) →
+        λ (h : {mulc (toU32 w) u ≡ wsome (toU32 (times w (toNat u))) : Opt U32}) →
+          rewrite (sym Nat (toNat (toU32 w)) w hw)
+            motive (λ z → {toNat (toU32 (times w (toNat u))) ≡ times z (toNat u) : Nat}) in
+          mulc-val-u32 (toU32 w) u (toU32 (times w (toNat u))) h
+
+      def c-u32-add-fits : evidence
+          Π (+ a : U32) → Π (+ b : U32) →
+          Π (+ na : Nat) → Π (+ nb : Nat) →
+          Π (+ ua : Nat) → Π (+ ub : Nat) →
+          Π (_ : {toNat a ≡ na : Nat}) →
+          Π (_ : {toNat b ≡ nb : Nat}) →
+          Π (_ : Le na ua) →
+          Π (_ : Le nb ub) →
+          Π (_ : Le (suc (plus ua ub)) 4294967296) →
+          {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32} :=
+        λ (+ a : U32) → λ (+ b : U32) →
+        λ (+ na : Nat) → λ (+ nb : Nat) →
+        λ (+ ua : Nat) → λ (+ ub : Nat) →
+        λ (ha : {toNat a ≡ na : Nat}) →
+        λ (hb : {toNat b ≡ nb : Nat}) →
+        λ (hua : Le na ua) →
+        λ (hub : Le nb ub) →
+        λ (hfit : Le (suc (plus ua ub)) 4294967296) →
+          let (ha1, ha2) = c-eq-copy Nat (toNat a) na ha in
+          let (hb1, hb2) = c-eq-copy Nat (toNat b) nb hb in
+          rewrite (sym Nat (toNat a) na ha1)
+            motive (λ za → {addc a b ≡ wsome (toU32 (plus za nb)) : Opt U32}) in
+          rewrite (sym Nat (toNat b) nb hb1)
+            motive (λ zb → {addc a b ≡ wsome (toU32 (plus (toNat a) zb)) : Opt U32}) in
+          addc-some-u32 a b
+            (rewrite ha2 motive (λ za → Le (suc (plus za (toNat b))) 4294967296) in
+             rewrite hb2 motive (λ zb → Le (suc (plus na zb)) 4294967296) in
+             le-trans (suc (plus na nb)) (suc (plus ua ub)) 4294967296
+               (c-plus-mono na ua nb ub hua hub) hfit)
+
+      def c-u32-add-tonat : evidence
+          Π (+ a : U32) → Π (+ b : U32) → Π (+ na : Nat) → Π (+ nb : Nat) →
+          Π (_ : {toNat a ≡ na : Nat}) → Π (_ : {toNat b ≡ nb : Nat}) →
+          Π (_ : {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32}) →
+          {toNat (toU32 (plus na nb)) ≡ plus na nb : Nat} :=
+        λ (+ a : U32) → λ (+ b : U32) → λ (+ na : Nat) → λ (+ nb : Nat) →
+        λ (ha : {toNat a ≡ na : Nat}) → λ (hb : {toNat b ≡ nb : Nat}) →
+        λ (h : {addc a b ≡ wsome (toU32 (plus na nb)) : Opt U32}) →
+          rewrite (sym Nat (toNat a) na ha)
+            motive (λ za → {toNat (toU32 (plus na nb)) ≡ plus za nb : Nat}) in
+          rewrite (sym Nat (toNat b) nb hb)
+            motive (λ zb → {toNat (toU32 (plus na nb)) ≡ plus (toNat a) zb : Nat}) in
+          addc-val-u32 a b (toU32 (plus na nb)) h
+
+      def synth-policy-u32-no-overflow : evidence
+          #{u_binders} →
+          #{le_binders} →
+          #{ret_type} :=
+        #{u_lams} →
+        #{le_lams} →
+          #{copy_block}#{body_tuple}
+      """
+      |> String.trim_trailing()
+    end
+  end
+
+  defp collect_policy_sums({:action, _}), do: []
+
+  defp collect_policy_sums({:branch, pred, tb, fb}) do
+    collect_pred_sums(pred) ++ collect_policy_sums(tb) ++ collect_policy_sums(fb)
+  end
+
+  defp collect_pred_sums(true), do: []
+  defp collect_pred_sums(false), do: []
+  defp collect_pred_sums({:not, q}), do: collect_pred_sums(q)
+  defp collect_pred_sums({:and, q, r}), do: collect_pred_sums(q) ++ collect_pred_sums(r)
+  defp collect_pred_sums({:or, q, r}), do: collect_pred_sums(q) ++ collect_pred_sums(r)
+  defp collect_pred_sums({:feat, %{ps: ps, ns: ns, cl: cl, cr: cr}}), do: [{ps, cl}, {ns, cr}]
+
+  defp build_sum_tree(ws, c, dim_pos) do
+    terms =
+      ws
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {w, d} ->
+        case w do
+          0 -> []
+          1 -> [{:var, Map.fetch!(dim_pos, d)}]
+          n -> [{:mul, n, Map.fetch!(dim_pos, d)}]
+        end
+      end)
+
+    all_terms = if c > 0, do: terms ++ [{:const, c}], else: terms
+
+    case all_terms do
+      [] -> {:const, 0}
+      [one] -> one
+      [first | rest] -> Enum.reduce(rest, first, fn term, acc -> {:add, acc, term} end)
+    end
+  end
+
+  defp collect_sum_obligations(node, hi_map, counts) do
+    {_info, obs, counts2} = emit_sum_node(node, hi_map, counts)
+    {obs, counts2}
+  end
+
+  defp emit_sum_node({:var, pos}, hi_map, counts) do
+    hi = Map.fetch!(hi_map, pos)
+
+    info = %{
+      u32: "u#{pos}",
+      nat: "(toNat u#{pos})",
+      ub: hi,
+      tonat_fn: fn c -> {"refl", c} end,
+      le_fn: fn c -> alloc_le_var(c, pos) end
+    }
+
+    {info, [], counts}
+  end
+
+  defp emit_sum_node({:const, val}, _hi_map, counts) do
+    info = %{
+      u32: "(toU32 #{val})",
+      nat: "#{val}",
+      ub: val,
+      tonat_fn: fn c -> {"refl", c} end,
+      le_fn: fn c -> {"tt", c} end
+    }
+
+    {info, [], counts}
+  end
+
+  defp emit_sum_node({:mul, w, pos}, hi_map, counts) do
+    hi = Map.fetch!(hi_map, pos)
+    ub = w * hi
+    nat = "(times #{w} (toNat u#{pos}))"
+    u32 = "(toU32 #{nat})"
+    fit_ty = "{mulc (toU32 #{w}) u#{pos} ≡ wsome #{u32} : Opt U32}"
+
+    mk_fit = fn c ->
+      {v, c2} = alloc_le_var(c, pos)
+      {"(c-u32-mul-fits #{w} u#{pos} #{hi} refl #{v} tt)", c2}
+    end
+
+    {fit_pf, counts2} = mk_fit.(counts)
+
+    info = %{
+      u32: u32,
+      nat: nat,
+      ub: ub,
+      tonat_fn: fn c ->
+        {fp, c2} = mk_fit.(c)
+        {"(c-u32-mul-tonat #{w} u#{pos} refl #{fp})", c2}
+      end,
+      le_fn: fn c ->
+        {v, c2} = alloc_le_var(c, pos)
+        {"(c-times-mono-right #{w} (toNat u#{pos}) #{hi} #{v})", c2}
+      end
+    }
+
+    {info, [{fit_ty, fit_pf}], counts2}
+  end
+
+  defp emit_sum_node({:add, left, right}, hi_map, counts) do
+    {li, l_obs, counts1} = emit_sum_node(left, hi_map, counts)
+    {ri, r_obs, counts2} = emit_sum_node(right, hi_map, counts1)
+
+    ub = li.ub + ri.ub
+    nat = "(plus #{li.nat} #{ri.nat})"
+    u32 = "(toU32 #{nat})"
+    fit_ty = "{addc #{li.u32} #{ri.u32} ≡ wsome #{u32} : Opt U32}"
+
+    mk_fit = fn c ->
+      {l_tonat, c1} = li.tonat_fn.(c)
+      {r_tonat, c2} = ri.tonat_fn.(c1)
+      {l_le, c3} = li.le_fn.(c2)
+      {r_le, c4} = ri.le_fn.(c3)
+
+      pf =
+        "(c-u32-add-fits #{li.u32} #{ri.u32} #{li.nat} #{ri.nat} #{li.ub} #{ri.ub} #{l_tonat} #{r_tonat} #{l_le} #{r_le} tt)"
+
+      {pf, c4}
+    end
+
+    {fit_pf, counts3} = mk_fit.(counts2)
+
+    info = %{
+      u32: u32,
+      nat: nat,
+      ub: ub,
+      tonat_fn: fn c ->
+        {l_tonat, c1} = li.tonat_fn.(c)
+        {r_tonat, c2} = ri.tonat_fn.(c1)
+        {fp, c3} = mk_fit.(c2)
+
+        {"(c-u32-add-tonat #{li.u32} #{ri.u32} #{li.nat} #{ri.nat} #{l_tonat} #{r_tonat} #{fp})",
+         c3}
+      end,
+      le_fn: fn c ->
+        {l_le, c1} = li.le_fn.(c)
+        {r_le, c2} = ri.le_fn.(c1)
+        {"(c-plus-mono #{li.nat} #{li.ub} #{ri.nat} #{ri.ub} #{l_le} #{r_le})", c2}
+      end
+    }
+
+    {info, l_obs ++ r_obs ++ [{fit_ty, fit_pf}], counts3}
+  end
+
+  defp alloc_le_var(counts, pos) do
+    idx = Map.get(counts, pos, 0)
+    {"hu#{pos}_#{idx}", Map.put(counts, pos, idx + 1)}
+  end
+
+  defp build_le_copy_lets(_pos, _hi, 0), do: []
+
+  defp build_le_copy_lets(pos, hi, 1) do
+    ["    let (hu#{pos}_0, _) = c-le-copy (toNat u#{pos}) #{hi} hu#{pos} in"]
+  end
+
+  defp build_le_copy_lets(pos, hi, n) when n >= 2 do
+    Enum.map(0..(n - 2), fn i ->
+      src = if i == 0, do: "hu#{pos}", else: "hu#{pos}_r#{i}"
+      rhs = if i == n - 2, do: "hu#{pos}_#{n - 1}", else: "hu#{pos}_r#{i + 1}"
+      "    let (hu#{pos}_#{i}, #{rhs}) = c-le-copy (toNat u#{pos}) #{hi} #{src} in"
+    end)
+  end
+
+  defp fold_pair_expr([single]), do: single
+  defp fold_pair_expr([head | rest]), do: "(#{head}, #{fold_pair_expr(rest)})"
+
+  defp fold_prod_type([single]), do: single
+  defp fold_prod_type([head | rest]), do: "#{head} ×\n        (#{fold_prod_type(rest)})"
+
+  # Direct closed-witness U32 and batchSynthPolicy agreement proofs against
+  # `actToU32 (policy (mk-state ...))` across every witnessed action class and
+  # `init-box` center/endpoints.
+  defp build_gpu_witness_agrees(host, cegar, dims, act_u32_fn) do
+    action_pts =
+      host.actions
+      |> Enum.flat_map(fn a ->
+        case Map.fetch(cegar.witnesses, a) do
+          {:ok, coords} -> [coords]
+          :error -> []
+        end
+      end)
+
+    init_pts =
+      Cegar.sample_box_points(host.init_box, 5)
+      |> Enum.filter(fn coords ->
+        host.get_coords.(host.mk_state.(coords)) == coords
+      end)
+
+    pts = (action_pts ++ init_pts) |> Enum.uniq()
+
+    if pts == [] do
+      ""
+    else
+      k = length(pts)
+
+      single_types =
+        Enum.map(pts, fn coords ->
+          u_args = Enum.map_join(dims, " ", fn d -> "(toU32 #{Enum.at(coords, d)})" end)
+          st = "(mk-state #{Features.muro_nlist(coords)})"
+          "{synthPolicyU32 #{u_args} ≡ #{act_u32_fn} (policy #{st}) : U32}"
+        end)
+
+      single_ty = fold_prod_type(single_types)
+      single_pf = fold_pair_expr(List.duplicate("refl", k))
+
+      vec_args =
+        Enum.map_join(dims, " ", fn d ->
+          vals = Enum.map(pts, fn coords -> "(toU32 #{Enum.at(coords, d)})" end)
+          render_u32_vec(vals)
+        end)
+
+      expected_vals =
+        Enum.map(pts, fn coords ->
+          "(#{act_u32_fn} (policy (mk-state #{Features.muro_nlist(coords)})))"
+        end)
+
+      expected_vec = render_u32_vec(expected_vals)
+
+      """
+      def synth-policy-u32-witness-agrees : evidence
+          #{single_ty} :=
+        #{single_pf}
+
+      def batch-synth-policy-witness-agrees : evidence
+          {batchSynthPolicy #{k} #{vec_args} ≡ #{expected_vec} : Vec U32 #{k}} :=
+        refl
+      """
+      |> String.trim_trailing()
+    end
+  end
+
+  defp render_u32_vec([]), do: "vnil"
+
+  defp render_u32_vec([head | rest]) do
+    "(vcons #{length(rest)} #{head} #{render_u32_vec(rest)})"
   end
 
   defp policy_used_dims({:action, _}), do: []
