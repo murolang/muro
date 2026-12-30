@@ -1174,7 +1174,7 @@ defmodule Muro.TraceTest do
       assert mix.stderr == ""
       assert cli.stderr == Muro.CLI.ensure_nl(mix.message)
     else
-      assert cli.stderr == mix.stderr
+      assert cli.stderr == Regex.replace(~r/\e\[[0-9;]*m/, mix.stderr, "")
     end
 
     cli
