@@ -500,6 +500,13 @@ defmodule Muro.CliTest do
 
     vacuity = "test/fixtures/mutate/evidence_vacuity.muro"
 
+    for args <- [
+          ["--evidence", "--only", "meaningful-step-go", vacuity],
+          ["--evidence", "--only", "missing", vacuity]
+        ] do
+      compare(fn -> Mix.Tasks.Muro.Mutate.run(args) end, ["mutate" | args])
+    end
+
     ev =
       compare(
         fn ->
@@ -519,6 +526,29 @@ defmodule Muro.CliTest do
     assert ev_decoded["truncation"]["truncated"] == true
     assert ev_decoded["truncation"]["selected_candidates"] == 4
     assert Enum.map(ev_decoded["defs"], & &1["name"]) == ["reward", "stepModel"]
+
+    cap_run =
+      compare(
+        fn ->
+          Mix.Tasks.Muro.Mutate.run([
+            "--only",
+            "half",
+            "--max-mutants",
+            "5",
+            "--json",
+            half
+          ])
+        end,
+        ["mutate", "--only", "half", "--max-mutants", "5", "--json", half]
+      )
+
+    assert cap_run.code == 0
+    cap_decoded = JSON.decode!(cap_run.stdout)
+    assert cap_decoded["summary"]["timeout"] == 0
+    assert cap_decoded["truncation"]["truncated"] == true
+    assert cap_decoded["truncation"]["total_candidates"] == 17
+    assert cap_decoded["truncation"]["selected_candidates"] == 5
+    assert Enum.map(cap_decoded["defs"], & &1["name"]) == ["half"]
   end
 
   test "the release workflow builds the five assets and smokes Linux and Windows" do

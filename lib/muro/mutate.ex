@@ -23,6 +23,10 @@ defmodule Muro.Mutate do
   @default_max 100
   @default_max_run 200
   @default_timeout_ms 30_000
+  @i64_half 9_223_372_036_854_775_808
+  @i64_mod 18_446_744_073_709_551_616
+  @i64_min -9_223_372_036_854_775_808
+  @i64_max 9_223_372_036_854_775_807
   @operators [
     "swap_arms",
     "replace_ctor",
@@ -126,7 +130,9 @@ defmodule Muro.Mutate do
 
       {buckets, defs} =
         Enum.map_reduce(targets, [], fn d, infos ->
-          {cands, total_cands, info} = mutants_of(d, check, db, fuel, max_m, evidence?, ctx)
+          {cands, total_cands, info} =
+            mutants_of(d, check, db, fuel, max_m, evidence?, extended?, ctx)
+
           {[{d.name, cands, total_cands}], infos ++ [info]}
         end)
 
@@ -140,8 +146,7 @@ defmodule Muro.Mutate do
       report =
         pack(path, judged, defs, truncation, %{
           evidence: evidence?,
-          extended: extended?,
-          timeout_enabled: timeout_ms != nil
+          extended: extended?
         })
 
       if is_integer(max_s) and report.summary.surviving > max_s do
@@ -155,6 +160,7 @@ defmodule Muro.Mutate do
   @doc "The text report. A trailing newline closes the last line."
   def render(report) do
     evidence? = Map.get(report, :evidence, false)
+    extended? = Map.get(report, :extended, false)
     trunc = Map.get(report, :truncation, %{truncated: false})
     has_timeout? = Map.has_key?(report.summary, :timeout)
 
@@ -163,7 +169,7 @@ defmodule Muro.Mutate do
         "Muro v#{report.version}",
         report.book
       ] ++
-        truncation_lines(trunc) ++
+        if(extended?, do: truncation_lines(trunc), else: []) ++
         Enum.flat_map(report.defs, fn d ->
           def_header_lines(d, report, evidence?)
         end)
@@ -394,15 +400,7 @@ defmodule Muro.Mutate do
   end
 
   defp operators_for_report(_mutants, true), do: @extended_operators
-
-  defp operators_for_report(mutants, false) do
-    extra =
-      Enum.filter(["perturb_num", "redirect_target"], fn op ->
-        Enum.any?(mutants, &(&1.operator == op))
-      end)
-
-    @operators ++ extra
-  end
+  defp operators_for_report(_mutants, false), do: @operators
 
   # -- book -------------------------------------------------------------------
 
@@ -426,33 +424,34 @@ defmodule Muro.Mutate do
     entry_file = Path.expand(path)
     mentions = Enum.map(db, &collect_defs/1)
     names = Enum.map(db, &Map.get(&1, :name))
-    data_names = for d <- check, Map.get(d, :kind) == :data, into: MapSet.new(), do: d.name
+    data_map = for d <- db, Map.get(d, :kind) == :data, into: %{}, do: {d.name, d}
+    data_names = MapSet.new(Map.keys(data_map))
 
     spec_aliases =
       for d <- check,
           Map.get(d, :mode) == :spec,
           Map.get(d, :kind, :def) == :def,
-          Map.get(d, :type) == :typ,
+          spec_type_def?(d.type),
+          not match_body?(d.body),
           into: %{} do
         {d.name, d.body}
       end
 
     type_fuel = min(fuel, 200)
-
-    prop_datas =
-      for d <- db,
-          Map.get(d, :kind) == :data,
-          data_carries_prop?(d, db, data_names, type_fuel),
-          into: MapSet.new() do
-        d.name
-      end
-
+    prop_datas = compute_prop_datas(db, data_map, type_fuel)
     value_datas = MapSet.difference(data_names, prop_datas)
 
     model_ev_names =
       for d <- db,
           evidence_def?(d),
-          value_type?(peel_db_pi(d.type, db, type_fuel), db, value_datas, type_fuel),
+          value_type?(
+            peel_db_pi(d.type, db, type_fuel),
+            db,
+            value_datas,
+            prop_datas,
+            data_map,
+            type_fuel
+          ),
           into: MapSet.new() do
         d.name
       end
@@ -466,6 +465,7 @@ defmodule Muro.Mutate do
       names: names,
       data_names: data_names,
       value_datas: value_datas,
+      prop_datas: prop_datas,
       spec_aliases: spec_aliases,
       model_ev_names: model_ev_names,
       ev_indexes: ev_indexes,
@@ -473,14 +473,157 @@ defmodule Muro.Mutate do
     }
   end
 
-  defp data_carries_prop?(%{ctors: ctors}, db, data_names, fuel) do
+  defp spec_type_def?(:typ), do: true
+  defp spec_type_def?({:pi, _, _, _, b}), do: spec_type_def?(b)
+  defp spec_type_def?(_), do: false
+
+  defp match_body?({:lam, _, _, _, b}), do: match_body?(b)
+  defp match_body?(t), do: match_form?(t)
+
+  defp compute_prop_datas(db, data_map, fuel) do
+    datas = Enum.filter(db, &(Map.get(&1, :kind) == :data))
+    close_prop_datas(datas, db, MapSet.new(), data_map, fuel)
+  end
+
+  defp close_prop_datas(datas, db, prop_datas, data_map, fuel) do
+    next =
+      Enum.reduce(datas, prop_datas, fn d, acc ->
+        if d.name in acc do
+          acc
+        else
+          if data_is_prop?(d, db, acc, data_map, fuel) do
+            MapSet.put(acc, d.name)
+          else
+            acc
+          end
+        end
+      end)
+
+    if MapSet.size(next) > MapSet.size(prop_datas) do
+      close_prop_datas(datas, db, next, data_map, fuel)
+    else
+      next
+    end
+  end
+
+  defp data_is_prop?(%{ctors: []}, _db, _prop_datas, _data_map, _fuel), do: true
+
+  defp data_is_prop?(d, db, prop_datas, data_map, fuel) do
+    data_carries_prop?(d, db, prop_datas, data_map, fuel) or
+      indexed_predicate_data?(d, db, prop_datas, data_map, fuel)
+  end
+
+  defp data_carries_prop?(%{params: params, ctors: ctors}, db, prop_datas, data_map, fuel) do
+    num_params = length(params)
+
     Enum.any?(ctors, fn c ->
-      {doms, _} = peel_db_pi_doms(c.type)
-      Enum.any?(doms, &prop_type?(&1, db, data_names, fuel))
+      {fields, _ret} = peel_ctor_fields(c.type, num_params)
+      Enum.any?(fields, &prop_type?(&1, db, prop_datas, data_map, fuel))
     end)
   end
 
-  defp data_carries_prop?(_, _, _, _), do: false
+  defp data_carries_prop?(_, _, _, _, _), do: false
+
+  defp indexed_predicate_data?(%{indices: []}, _db, _prop_datas, _data_map, _fuel), do: false
+
+  defp indexed_predicate_data?(
+         %{name: dname, params: params, ctors: ctors},
+         db,
+         prop_datas,
+         data_map,
+         fuel
+       ) do
+    num_params = length(params)
+
+    no_payload? =
+      Enum.all?(ctors, fn c ->
+        {fields, ret} = peel_ctor_fields(c.type, num_params)
+        {head, ret_args} = db_spine(ret)
+        index_args = if head == {:def, dname}, do: Enum.drop(ret_args, num_params), else: []
+        index_vars = MapSet.new(free_db_vars_order(index_args))
+        m = length(fields)
+
+        fields
+        |> Enum.with_index()
+        |> Enum.all?(fn {dom, k} ->
+          var_in_ret = m - 1 - k
+
+          var_in_ret in index_vars or
+            recursive_ctor_field?(dom, dname, db, fuel) or
+            prop_type?(dom, db, prop_datas, data_map, fuel)
+        end)
+      end)
+
+    no_payload? and not fin_like_data?(dname, num_params, ctors, db, fuel)
+  end
+
+  defp indexed_predicate_data?(_, _, _, _, _), do: false
+
+  # Finite ordinals such as Fin (fzero : Fin (suc n), fsuc : Fin n -> Fin (suc n))
+  # have multiple constructors targeting the exact same parametric index pattern
+  # with both base and recursive cases, giving n distinct value inhabitants.
+  defp fin_like_data?(_dname, _num_params, ctors, _db, _fuel) when length(ctors) < 2, do: false
+
+  defp fin_like_data?(dname, num_params, ctors, db, fuel) do
+    shapes =
+      Enum.map(ctors, fn c ->
+        {fields, ret} = peel_ctor_fields(c.type, num_params)
+        {head, ret_args} = db_spine(ret)
+        index_args = if head == {:def, dname}, do: Enum.drop(ret_args, num_params), else: []
+        free = free_db_vars_order(index_args)
+        norm = canonicalize_db_terms(index_args, free)
+        has_rec? = Enum.any?(fields, &recursive_ctor_field?(&1, dname, db, fuel))
+        {norm, free != [], has_rec?}
+      end)
+
+    [{first_norm, first_has_vars?, _} | _] = shapes
+
+    first_has_vars? and
+      Enum.all?(shapes, fn {norm, _, _} -> norm == first_norm end) and
+      Enum.any?(shapes, fn {_, _, has_rec?} -> not has_rec? end) and
+      Enum.any?(shapes, fn {_, _, has_rec?} -> has_rec? end)
+  end
+
+  defp canonicalize_db_terms(terms, free_order) do
+    mapping = free_order |> Enum.with_index() |> Map.new()
+    rho = fn i -> Map.get(mapping, i, i) end
+    Enum.map(terms, &Muro.Subst.ren(rho, &1))
+  end
+
+  defp free_db_vars_order(terms) do
+    key = {__MODULE__, :free_vars, make_ref()}
+    Process.put(key, [])
+
+    try do
+      Enum.each(terms, fn t ->
+        Muro.Subst.ren(
+          fn i ->
+            seen = Process.get(key)
+            if i not in seen, do: Process.put(key, [i | seen])
+            i
+          end,
+          t
+        )
+      end)
+
+      key |> Process.get() |> Enum.reverse()
+    after
+      Process.delete(key)
+    end
+  end
+
+  defp recursive_ctor_field?(dom, dname, db, fuel) do
+    cod = peel_db_pi(dom, db, fuel)
+
+    case Check.reduce(db, cod, fuel) do
+      {:ok, r} -> elem(db_spine(r), 0) == {:def, dname}
+      _ -> elem(db_spine(cod), 0) == {:def, dname}
+    end
+  end
+
+  defp peel_ctor_fields(ty, 0), do: peel_db_pi_doms(ty)
+  defp peel_ctor_fields({:pi, _, _, _, b}, n) when n > 0, do: peel_ctor_fields(b, n - 1)
+  defp peel_ctor_fields(ty, _n), do: peel_db_pi_doms(ty)
 
   defp peel_db_pi_doms(t), do: peel_db_pi_doms(t, [])
   defp peel_db_pi_doms({:pi, _, a, _, b}, acc), do: peel_db_pi_doms(b, acc ++ [a])
@@ -508,17 +651,20 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp value_type?({:stream, a}, db, value_datas, fuel), do: value_type?(a, db, value_datas, fuel)
-
-  defp value_type?({:nu, {:prod, a, {:var, 0}}}, db, value_datas, fuel) do
-    value_type?(a, db, value_datas, fuel)
+  defp value_type?({:stream, a}, db, value_datas, prop_datas, data_map, fuel) do
+    value_type?(a, db, value_datas, prop_datas, data_map, fuel)
   end
 
-  defp value_type?({:prod, a, b}, db, value_datas, fuel) do
-    value_type?(a, db, value_datas, fuel) and value_type?(b, db, value_datas, fuel)
+  defp value_type?({:nu, {:prod, a, {:var, 0}}}, db, value_datas, prop_datas, data_map, fuel) do
+    value_type?(a, db, value_datas, prop_datas, data_map, fuel)
   end
 
-  defp value_type?(t, db, value_datas, fuel) do
+  defp value_type?({:prod, a, b}, db, value_datas, prop_datas, data_map, fuel) do
+    value_type?(a, db, value_datas, prop_datas, data_map, fuel) and
+      value_type?(b, db, value_datas, prop_datas, data_map, fuel)
+  end
+
+  defp value_type?(t, db, value_datas, prop_datas, data_map, fuel) do
     case Check.reduce(db, t, fuel) do
       {:ok, r} ->
         case r do
@@ -550,7 +696,7 @@ defmodule Muro.Mutate do
             true
 
           {:word, :opt, [a]} ->
-            value_type?(a, db, value_datas, fuel)
+            value_type?(a, db, value_datas, prop_datas, data_map, fuel)
 
           {:word, {:optk, _}, []} ->
             true
@@ -559,19 +705,23 @@ defmodule Muro.Mutate do
             true
 
           {:stream, a} ->
-            value_type?(a, db, value_datas, fuel)
+            value_type?(a, db, value_datas, prop_datas, data_map, fuel)
 
           {:nu, {:prod, a, {:var, 0}}} ->
-            value_type?(a, db, value_datas, fuel)
+            value_type?(a, db, value_datas, prop_datas, data_map, fuel)
 
           {:prod, a, b} ->
-            value_type?(a, db, value_datas, fuel) and value_type?(b, db, value_datas, fuel)
+            value_type?(a, db, value_datas, prop_datas, data_map, fuel) and
+              value_type?(b, db, value_datas, prop_datas, data_map, fuel)
 
           _ ->
             case db_spine(r) do
               {{:def, n}, args} ->
                 n in value_datas and
-                  Enum.all?(args, fn a -> not prop_type?(a, db, value_datas, fuel) end)
+                  Enum.all?(
+                    type_param_args(Map.fetch!(data_map, n), args, db, fuel),
+                    fn a -> not prop_type?(a, db, prop_datas, data_map, fuel) end
+                  )
 
               _ ->
                 false
@@ -583,54 +733,131 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp prop_type?(t, db, value_datas, fuel) do
+  defp prop_type?(t, db, prop_datas, data_map, fuel) do
+    prop_type?(t, db, prop_datas, data_map, fuel, MapSet.new(), 0)
+  end
+
+  defp prop_type?(_t, _db, _prop_datas, _data_map, _fuel, _seen, depth) when depth >= 16 do
+    false
+  end
+
+  defp prop_type?(t, db, prop_datas, data_map, fuel, seen, depth) do
     case Check.reduce(db, t, fuel) do
-      {:ok, {:idt, _, _, _}} ->
-        true
-
-      {:ok, {:pathp, _, _, _, _}} ->
-        true
-
-      {:ok, {:bisim, _, _}} ->
-        true
-
-      {:ok, {:always, _, _, _}} ->
-        true
-
-      {:ok, {:trunc, _}} ->
-        true
-
-      {:ok, :empty} ->
-        true
-
-      {:ok, :unit} ->
-        true
-
-      {:ok, {:mnat, _, _, _, _}} ->
-        true
-
-      {:ok, {:mdata, _, _, _}} ->
-        true
-
-      {:ok, {:mwbool, _, _, _}} ->
-        true
-
-      {:ok, {:mopt, _, _, _}} ->
-        true
-
-      {:ok, {:matom, _, _, _}} ->
-        true
-
-      {:ok, {:prod, a, b}} ->
-        prop_type?(a, db, value_datas, fuel) or prop_type?(b, db, value_datas, fuel)
-
-      {:ok, {:pi, _, _, _, b}} ->
-        prop_type?(b, db, value_datas, fuel)
+      {:ok, r} ->
+        if MapSet.member?(seen, r) do
+          false
+        else
+          prop_reduced?(r, db, prop_datas, data_map, fuel, MapSet.put(seen, r), depth + 1)
+        end
 
       _ ->
         false
     end
   end
+
+  defp prop_reduced?({:idt, _, _, _}, _, _, _, _, _, _), do: true
+  defp prop_reduced?({:pathp, _, _, _, _}, _, _, _, _, _, _), do: true
+  defp prop_reduced?({:bisim, _, _}, _, _, _, _, _, _), do: true
+  defp prop_reduced?({:always, _, _, _}, _, _, _, _, _, _), do: true
+  defp prop_reduced?({:trunc, _}, _, _, _, _, _, _), do: true
+  defp prop_reduced?(:empty, _, _, _, _, _, _), do: true
+  defp prop_reduced?(:unit, _, _, _, _, _, _), do: true
+
+  defp prop_reduced?({:prod, a, b}, db, prop_datas, data_map, fuel, seen, depth) do
+    prop_type?(a, db, prop_datas, data_map, fuel, seen, depth) or
+      prop_type?(b, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?({:pi, _, _, _, b}, db, prop_datas, data_map, fuel, seen, depth) do
+    prop_type?(b, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?({:stream, a}, db, prop_datas, data_map, fuel, seen, depth) do
+    prop_type?(a, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?(
+         {:nu, {:prod, a, {:var, 0}}},
+         db,
+         prop_datas,
+         data_map,
+         fuel,
+         seen,
+         depth
+       ) do
+    prop_type?(a, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?({:word, :opt, [a]}, db, prop_datas, data_map, fuel, seen, depth) do
+    prop_type?(a, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?({:mnat, _, p, z, s}, db, prop_datas, data_map, fuel, seen, depth) do
+    motive_is_type?(p, db, fuel) and
+      Enum.any?([z, s], &prop_type?(&1, db, prop_datas, data_map, fuel, seen, depth))
+  end
+
+  defp prop_reduced?({tag, _, p, bs}, db, prop_datas, data_map, fuel, seen, depth)
+       when tag in [:mdata, :mwbool, :mopt] do
+    motive_is_type?(p, db, fuel) and
+      Enum.any?(bs, fn {_, _, body} ->
+        prop_type?(body, db, prop_datas, data_map, fuel, seen, depth)
+      end)
+  end
+
+  defp prop_reduced?({:matom, _, p, bs}, db, prop_datas, data_map, fuel, seen, depth) do
+    motive_is_type?(p, db, fuel) and
+      Enum.any?(bs, fn {_, body} ->
+        prop_type?(body, db, prop_datas, data_map, fuel, seen, depth)
+      end)
+  end
+
+  defp prop_reduced?({:munit, _, p, u}, db, prop_datas, data_map, fuel, seen, depth) do
+    motive_is_type?(p, db, fuel) and
+      prop_type?(u, db, prop_datas, data_map, fuel, seen, depth)
+  end
+
+  defp prop_reduced?(r, db, prop_datas, data_map, fuel, seen, depth) do
+    case db_spine(r) do
+      {{:def, n}, args} ->
+        cond do
+          n in prop_datas ->
+            true
+
+          Map.has_key?(data_map, n) ->
+            data = Map.fetch!(data_map, n)
+
+            data
+            |> type_param_args(args, db, fuel)
+            |> Enum.any?(&prop_type?(&1, db, prop_datas, data_map, fuel, seen, depth))
+
+          true ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp motive_is_type?(p, db, fuel) do
+    case Check.reduce(db, p, fuel) do
+      {:ok, :typ} -> true
+      {:ok, {:lam, _, _, _, b}} -> motive_is_type?(b, db, fuel)
+      {:ok, {:pi, _, _, _, b}} -> motive_is_type?(b, db, fuel)
+      _ -> false
+    end
+  end
+
+  defp type_param_args(%{params: params}, args, db, fuel) do
+    params
+    |> Enum.zip(args)
+    |> Enum.flat_map(fn {{_q, _x, pty}, arg} ->
+      if motive_is_type?(pty, db, fuel), do: [arg], else: []
+    end)
+  end
+
+  defp type_param_args(_, _, _, _), do: []
 
   defp db_spine(t), do: db_spine(t, [])
   defp db_spine({:app, f, a}, acc), do: db_spine(f, [a | acc])
@@ -703,7 +930,7 @@ defmodule Muro.Mutate do
 
   defp theorem_evidence_def?(d, ctx), do: evidence_def?(d) and d.name not in ctx.model_ev_names
 
-  defp mutants_of(d, check, db, fuel, max_m, evidence?, ctx) do
+  defp mutants_of(d, check, db, fuel, max_m, evidence?, extended?, ctx) do
     mode = d.mode
     index = self_index(db, d.name, mode)
     deps = dep_records(check, db, d.name, mode, ctx)
@@ -731,19 +958,7 @@ defmodule Muro.Mutate do
       dep_upstreams: dep_upstreams
     }
 
-    collect_cap =
-      if evidence? do
-        if max_m == 0, do: 1, else: min(max(max_m * 8, 64), 512)
-      else
-        if max_m == 0, do: 1, else: max_m + 1
-      end
-
-    site_cap =
-      if evidence? do
-        if max_m == 0, do: 1, else: max(div(max_m, 2), 4)
-      else
-        collect_cap
-      end
+    collect_cap = if extended?, do: :infinity, else: max_m
 
     st = %{
       root: d.body,
@@ -762,21 +977,18 @@ defmodule Muro.Mutate do
       fallback: line_col(Map.get(d, :loc)),
       file: Map.get(d, :file),
       max: collect_cap,
-      site_cap: site_cap,
       def_name: d.name,
       def_mode: mode,
-      extended: evidence?,
+      evidence: evidence?,
       index: index,
       deps: deps,
       dep_upstreams: dep_upstreams
     }
 
-    {cands, seen_bodies, total_seen} =
-      walk(d.body, Map.get(d, :body_span), st, {[], MapSet.new(), 0, %{}})
-      |> then(fn {acc, seen, total, _counts} -> {acc, seen, total} end)
+    {rev_cands, total_seen, _seen_bodies} =
+      walk(d.body, Map.get(d, :body_span), st, {[], 0, MapSet.new()})
 
-    _ = seen_bodies
-    {cands, total_seen, info}
+    {Enum.reverse(rev_cands), total_seen, info}
   end
 
   defp earlier_defs(check, %{mode: :run, name: def_name}, _ctx) do
@@ -818,25 +1030,38 @@ defmodule Muro.Mutate do
     end)
   end
 
-  # For each dep in `deps`, the set of earlier dep names in `deps` that it
-  # transitively mentions (computed in book order).
+  # For each dep in `deps`, the set of other dep names in `deps` that it
+  # transitively mentions (closed to a fixed point so mutual blocks are handled).
   defp build_dep_upstreams(deps, mentions) do
     dep_names = MapSet.new(deps, & &1.name)
 
-    Enum.reduce(deps, %{}, fn dep, acc ->
-      direct =
-        mentions
-        |> Enum.at(dep.index, MapSet.new())
-        |> MapSet.intersection(dep_names)
-        |> MapSet.delete(dep.name)
+    direct_map =
+      Map.new(deps, fn dep ->
+        direct =
+          mentions
+          |> Enum.at(dep.index, MapSet.new())
+          |> MapSet.intersection(dep_names)
+          |> MapSet.delete(dep.name)
 
-      trans =
-        Enum.reduce(direct, direct, fn parent, set ->
-          MapSet.union(set, Map.get(acc, parent, MapSet.new()))
-        end)
+        {dep.name, direct}
+      end)
 
-      Map.put(acc, dep.name, trans)
-    end)
+    close_upstreams(direct_map)
+  end
+
+  defp close_upstreams(map) do
+    {next, changed?} =
+      Enum.reduce(map, {%{}, false}, fn {name, set}, {acc, changed?} ->
+        expanded =
+          Enum.reduce(set, set, fn parent, s ->
+            MapSet.union(s, Map.get(map, parent, MapSet.new()))
+          end)
+          |> MapSet.delete(name)
+
+        {Map.put(acc, name, expanded), changed? or MapSet.size(expanded) > MapSet.size(set)}
+      end)
+
+    if changed?, do: close_upstreams(next), else: next
   end
 
   defp close_deps(known, mentions, names, seen, self) do
@@ -921,38 +1146,49 @@ defmodule Muro.Mutate do
   # -- deterministic cap selection --------------------------------------------
 
   defp select_mutants(buckets, max_m, max_run, evidence?) do
-    # Step 1: apply per-def cap (stratified by operator in evidence mode,
-    # prefix order in default run mode).
-    per_def =
-      Enum.map(buckets, fn {name, cands, total_seen} ->
-        selected =
-          if length(cands) <= max_m do
-            cands
+    # Step 1: compute each definition's available count under `max_m`, then
+    # distribute `max_run` across definitions via deterministic round-robin
+    # before stratifying each definition to its final quota.
+    capacities =
+      Enum.map(buckets, fn {_name, cands, _total_seen} ->
+        min(length(cands), max_m)
+      end)
+
+    total_candidates =
+      Enum.reduce(buckets, 0, fn {_name, cands, total_seen}, acc ->
+        acc + max(total_seen, length(cands))
+      end)
+
+    {quotas, run_truncated?} =
+      case max_run do
+        cap when is_integer(cap) ->
+          after_def_total = Enum.sum(capacities)
+
+          if after_def_total <= cap do
+            {capacities, false}
           else
-            if evidence?, do: stratify_by_operator(cands, max_m), else: Enum.take(cands, max_m)
+            {round_robin_quotas(capacities, cap), true}
+          end
+
+        _ ->
+          {capacities, false}
+      end
+
+    final_per_def =
+      buckets
+      |> Enum.zip(quotas)
+      |> Enum.map(fn {{name, cands, total_seen}, quota} ->
+        selected =
+          cond do
+            quota <= 0 -> []
+            length(cands) <= quota -> cands
+            evidence? -> stratify_by_operator(cands, quota)
+            true -> Enum.take(cands, quota)
           end
 
         total = max(total_seen, length(cands))
         {name, selected, total}
       end)
-
-    total_candidates = Enum.reduce(per_def, 0, fn {_, _, total}, acc -> acc + total end)
-
-    # Step 2: apply per-run cap via deterministic round-robin across definitions.
-    {final_per_def, run_truncated?} =
-      case max_run do
-        cap when is_integer(cap) ->
-          after_def_total = Enum.reduce(per_def, 0, fn {_, sel, _}, acc -> acc + length(sel) end)
-
-          if after_def_total <= cap do
-            {per_def, false}
-          else
-            {round_robin_defs(per_def, cap), true}
-          end
-
-        _ ->
-          {per_def, false}
-      end
 
     by_def =
       Enum.map(final_per_def, fn {name, sel, total} ->
@@ -978,6 +1214,33 @@ defmodule Muro.Mutate do
     }
 
     {selected, truncation}
+  end
+
+  defp round_robin_quotas([], _cap), do: []
+  defp round_robin_quotas(capacities, 0), do: List.duplicate(0, length(capacities))
+
+  defp round_robin_quotas(capacities, cap) do
+    indexed = capacities |> Enum.with_index() |> Enum.filter(fn {c, _i} -> c > 0 end)
+    quotas_map = distribute_rr(indexed, cap, %{})
+    Enum.map(0..(length(capacities) - 1), &Map.get(quotas_map, &1, 0))
+  end
+
+  defp distribute_rr(_caps, 0, quotas), do: quotas
+  defp distribute_rr([], _rem, quotas), do: quotas
+
+  defp distribute_rr(caps, rem, quotas) do
+    {next_rev, rem, quotas} =
+      Enum.reduce(caps, {[], rem, quotas}, fn
+        {_c, _i}, {cs, 0, qs} ->
+          {cs, 0, qs}
+
+        {c, i}, {cs, r, qs} ->
+          qs1 = Map.update(qs, i, 1, &(&1 + 1))
+          cs1 = if c > 1, do: [{c - 1, i} | cs], else: cs
+          {cs1, r - 1, qs1}
+      end)
+
+    distribute_rr(Enum.reverse(next_rev), rem, quotas)
   end
 
   defp stratify_by_operator(_cands, 0), do: []
@@ -1016,29 +1279,11 @@ defmodule Muro.Mutate do
     rr_pick(loc_queues, length(items), [])
   end
 
-  defp round_robin_defs(per_def, 0) do
-    Enum.map(per_def, fn {name, _sel, total} -> {name, [], total} end)
-  end
-
-  defp round_robin_defs(per_def, cap) do
-    queues =
-      Enum.map(per_def, fn {name, sel, _total} ->
-        Enum.map(sel, &{name, &1})
-      end)
-
-    picked = rr_pick(queues, cap, [])
-    by_name = Enum.group_by(picked, fn {name, _m} -> name end, fn {_name, m} -> m end)
-
-    Enum.map(per_def, fn {name, _sel, total} ->
-      {name, Map.get(by_name, name, []), total}
-    end)
-  end
-
   defp rr_pick(_queues, 0, acc), do: Enum.reverse(acc)
   defp rr_pick([], _rem, acc), do: Enum.reverse(acc)
 
   defp rr_pick(queues, rem, acc) do
-    {next_queues, rem, acc} =
+    {next_rev, rem, acc} =
       Enum.reduce(queues, {[], rem, acc}, fn
         [], state ->
           state
@@ -1047,21 +1292,23 @@ defmodule Muro.Mutate do
           {qs, 0, acc}
 
         [head | tail], {qs, r, acc} ->
-          qs = if tail == [], do: qs, else: qs ++ [tail]
+          qs = if tail == [], do: qs, else: [tail | qs]
           {qs, r - 1, [head | acc]}
       end)
 
-    rr_pick(next_queues, rem, acc)
+    rr_pick(Enum.reverse(next_rev), rem, acc)
   end
 
   # -- walk -------------------------------------------------------------------
 
-  defp walk(_t, _span, %{max: max} = _st, {list, _, _, _} = acc) when length(list) >= max, do: acc
+  defp walk(_t, _span, %{max: max} = _st, {_rev, count, _seen} = acc)
+       when is_integer(max) and count >= max,
+       do: acc
 
   defp walk({:lam, _q, a, x, b}, span, st, acc) do
     spans = child_spans(span, 2)
     env = [{x, a} | st.env]
-    expected = open_pi(st.expected)
+    expected = open_pi(st.expected, x, st)
     st1 = %{st | env: env, expected: expected, path: st.path ++ [1]}
     walk(b, Enum.at(spans, 1), st1, acc)
   end
@@ -1078,7 +1325,7 @@ defmodule Muro.Mutate do
         |> add_swap_args(t, span, st)
       end
 
-    if st.extended and st.result and not st.under_app and ctor_form?(t, st) do
+    if st.evidence and st.result and not st.under_app and ctor_form?(t, st) do
       walk_ctor_app_args(t, span, st, acc)
     else
       spans = child_spans(span, 2)
@@ -1096,7 +1343,7 @@ defmodule Muro.Mutate do
   defp walk(:ze = term, span, st, acc) do
     acc = add_replace_ctor(acc, term, span, st)
 
-    if st.extended and not st.result do
+    if st.evidence and not st.result do
       add_perturb_num(acc, term, span, st)
     else
       acc
@@ -1104,21 +1351,21 @@ defmodule Muro.Mutate do
   end
 
   defp walk({:nat, _} = term, span, st, acc) do
-    add_perturb_num(acc, term, span, st)
+    if st.evidence, do: add_perturb_num(acc, term, span, st), else: acc
   end
 
   defp walk({:word, {:lit, _, _}, []} = term, span, st, acc) do
-    add_perturb_num(acc, term, span, st)
+    if st.evidence, do: add_perturb_num(acc, term, span, st), else: acc
   end
 
   defp walk({:f32, {:flit, _}, []} = term, span, st, acc) do
-    add_perturb_num(acc, term, span, st)
+    if st.evidence, do: add_perturb_num(acc, term, span, st), else: acc
   end
 
   defp walk({:pair, a, b}, span, st, acc) do
     spans = child_spans(span, 2)
 
-    if st.extended and st.result do
+    if st.evidence and st.result do
       {ta, tb} = pair_expected(st.expected, st)
       acc = walk(a, Enum.at(spans, 0), arm_child(st, 0, ta), acc)
       walk(b, Enum.at(spans, 1), arm_child(st, 1, tb), acc)
@@ -1132,7 +1379,7 @@ defmodule Muro.Mutate do
     spans = child_spans(span, 2)
     acc = walk(seed, Enum.at(spans, 0), plain_child(st, 0, false), acc)
 
-    if st.extended do
+    if st.evidence do
       case step_fn do
         {:lam, _q, seed_ty, _x, _body} ->
           elem_ty = stream_elem_expected(st.expected, st)
@@ -1367,8 +1614,15 @@ defmodule Muro.Mutate do
     %{st | path: st.path ++ [i], result: true, under_app: false, expected: expected}
   end
 
-  defp open_pi({:pi, _, _, _, b}), do: b
-  defp open_pi(_), do: :unknown
+  defp open_pi(ty, x, st) do
+    case resolve_alias(st.spec_aliases, ty) do
+      {:pi, _, _, px, b} ->
+        if px != "_" and px != x, do: subst_name(b, px, {:var, x}), else: b
+
+      _ ->
+        :unknown
+    end
+  end
 
   defp pair_expected(ty, st) do
     case resolve_alias(st.spec_aliases, ty) do
@@ -1446,21 +1700,25 @@ defmodule Muro.Mutate do
   # the motive, instantiated at each constructor, converts. Fuel on that
   # comparison skips the pair.
   defp swap_pairs(acc, term, span, st, x, p, arms) do
+    n = length(arms)
+
     pair_list =
-      if st.extended and length(arms) > 4 do
-        adjacent_first_pairs(length(arms))
+      if st.evidence and n > 4 do
+        adjacent_first_pairs(n)
       else
-        pairs(length(arms))
+        pairs(n)
       end
 
+    motive_types = Enum.map(arms, fn {ci, _} -> subst_name(p, x, ci) end)
+
     Enum.reduce(pair_list, acc, fn {i, j}, acc ->
-      {ci, bi} = Enum.at(arms, i)
-      {cj, bj} = Enum.at(arms, j)
+      {_ci, bi} = Enum.at(arms, i)
+      {_cj, bj} = Enum.at(arms, j)
 
       if bi == bj do
         acc
       else
-        case motive_same?(p, x, ci, cj, st) do
+        case types_conv?(Enum.at(motive_types, i), Enum.at(motive_types, j), st) do
           :yes ->
             swapped = swap_term(term, i, j)
             push(acc, st, span, "swap_arms", term, swapped, replace_at(st.root, st.path, swapped))
@@ -1480,7 +1738,7 @@ defmodule Muro.Mutate do
     adj ++ rest
   end
 
-  defp add_redirect_arms(acc, _term, _spans, %{extended: false}), do: acc
+  defp add_redirect_arms(acc, _term, _spans, %{evidence: false}), do: acc
 
   defp add_redirect_arms(acc, {:mnat, _e, x, p, z, y, s} = term, spans, st) do
     arms = [
@@ -1538,40 +1796,52 @@ defmodule Muro.Mutate do
       # Redirect arm i's target to another arm j's direct target (not a nested
       # match), keeping arm j intact. Only emits when arm j's body does not
       # depend on pattern binders absent from arm i.
-      ordered = for i <- 0..(n - 1), j <- 0..(n - 1), i != j, do: {i, j}
+      motive_types = Enum.map(arms, fn {ci, _, _, _, _} -> subst_name(p, x, ci) end)
 
-      Enum.reduce(ordered, acc, fn {i, j}, acc ->
-        {ci, bi_binders, body_i, env_i, span_i} = Enum.at(arms, i)
-        {cj, bj_binders, body_j, _env_j, _span_j} = Enum.at(arms, j)
-        extra_binders = MapSet.new(bj_binders -- bi_binders)
+      donors =
+        arms
+        |> Enum.with_index()
+        |> Enum.reject(fn {{_, _, body_j, _, _}, _} -> match_form?(body_j) end)
 
-        if body_i == body_j or match_form?(body_j) or mentions_any?(body_j, extra_binders) do
-          acc
-        else
-          case motive_same?(p, x, ci, cj, st) do
-            :yes ->
-              redirected = put_arm(term, i, body_j)
+      Enum.reduce(Enum.with_index(arms), acc, fn {{_ci, bi_binders, body_i, env_i, span_i}, i},
+                                                 acc ->
+        mi = Enum.at(motive_types, i)
 
-              push_with_env(
-                acc,
-                st,
-                env_i,
-                span_i,
-                "redirect_target",
-                body_i,
-                body_j,
-                replace_at(st.root, st.path, redirected)
-              )
+        Enum.reduce(donors, acc, fn {{_cj, bj_binders, body_j, _env_j, _span_j}, j}, acc ->
+          if i == j or body_i == body_j do
+            acc
+          else
+            extra_binders = MapSet.new(bj_binders -- bi_binders)
 
-            _ ->
+            if MapSet.size(extra_binders) > 0 and mentions_any?(body_j, extra_binders) do
               acc
+            else
+              case types_conv?(mi, Enum.at(motive_types, j), st) do
+                :yes ->
+                  redirected = put_arm(term, i, body_j)
+
+                  push_with_env(
+                    acc,
+                    st,
+                    env_i,
+                    span_i,
+                    "redirect_target",
+                    body_i,
+                    body_j,
+                    replace_at(st.root, st.path, redirected)
+                  )
+
+                _ ->
+                  acc
+              end
+            end
           end
-        end
+        end)
       end)
     end
   end
 
-  defp add_redirect_result(acc, _term, _span, %{extended: false}), do: acc
+  defp add_redirect_result(acc, _term, _span, %{evidence: false}), do: acc
 
   defp add_redirect_result(acc, term, span, st) do
     if st.result and not ctor_form?(term, st) and not match_form?(term) and not pair_form?(term) and
@@ -1639,15 +1909,7 @@ defmodule Muro.Mutate do
   end
 
   defp add_perturb_num(acc, {:word, {:lit, kind, n}, []} = term, span, st) do
-    max_w = word_max(kind)
-
-    alts =
-      []
-      |> add_if(n > 0, {:word, {:lit, kind, n - 1}, []})
-      |> add_if(n < max_w, {:word, {:lit, kind, n + 1}, []})
-      |> add_if(n > 1, {:word, {:lit, kind, 0}, []})
-
-    Enum.reduce(alts, acc, fn alt, acc ->
+    Enum.reduce(word_lit_perturbations(kind, n), acc, fn alt, acc ->
       push(acc, st, span, "perturb_num", term, alt, replace_at(st.root, st.path, alt))
     end)
   end
@@ -1663,10 +1925,29 @@ defmodule Muro.Mutate do
     end)
   end
 
+  @doc false
+  def word_lit_perturbations(:i64, r) do
+    r = Muro.Word.residue(:i64, r)
+    z = if r < @i64_half, do: r, else: r - @i64_mod
+
+    []
+    |> add_if(z > @i64_min, Muro.Word.lit(:i64, z - 1))
+    |> add_if(z < @i64_max, Muro.Word.lit(:i64, z + 1))
+    |> add_if(z not in [-1, 0, 1], Muro.Word.lit(:i64, 0))
+  end
+
+  def word_lit_perturbations(kind, n) do
+    max_w = word_max(kind)
+
+    []
+    |> add_if(n > 0, {:word, {:lit, kind, n - 1}, []})
+    |> add_if(n < max_w, {:word, {:lit, kind, n + 1}, []})
+    |> add_if(n > 1, {:word, {:lit, kind, 0}, []})
+  end
+
   defp word_max(:u8), do: 255
   defp word_max(:u32), do: 4_294_967_295
   defp word_max(:u64), do: 18_446_744_073_709_551_615
-  defp word_max(:i64), do: 9_223_372_036_854_775_807
 
   defp match_form?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom, :munit],
     do: true
@@ -1685,18 +1966,62 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp resolve_alias(aliases, {:var, n}) do
-    case Map.fetch(aliases, n) do
-      {:ok, target} when target != {:var, n} -> resolve_alias(aliases, target)
-      _ -> {:var, n}
+  defp resolve_alias(aliases, ty), do: resolve_alias(aliases, ty, MapSet.new())
+
+  defp resolve_alias(aliases, {:var, n}, seen) do
+    if n in seen do
+      {:var, n}
+    else
+      case Map.fetch(aliases, n) do
+        {:ok, target} when target != {:var, n} ->
+          resolve_alias(aliases, target, MapSet.put(seen, n))
+
+        _ ->
+          {:var, n}
+      end
     end
   end
 
-  defp resolve_alias(_aliases, ty), do: ty
+  defp resolve_alias(aliases, {:app, _, _} = ty, seen) do
+    case named_spine(ty) do
+      {{:var, n}, args} ->
+        if n in seen do
+          ty
+        else
+          case Map.fetch(aliases, n) do
+            {:ok, target} ->
+              case beta_apply_alias(target, args) do
+                {:ok, expanded} -> resolve_alias(aliases, expanded, MapSet.put(seen, n))
+                :no -> ty
+              end
 
-  defp motive_same?(p, x, ci, cj, st) do
-    types_conv?(subst_name(p, x, ci), subst_name(p, x, cj), st)
+            :error ->
+              ty
+          end
+        end
+
+      _ ->
+        ty
+    end
   end
+
+  defp resolve_alias(_aliases, ty, _seen), do: ty
+
+  defp beta_apply_alias({:lam, _, _, x, body}, [arg | rest]) do
+    substituted = if x == "_", do: body, else: subst_name(body, x, arg)
+    beta_apply_alias_rest(substituted, rest)
+  end
+
+  defp beta_apply_alias(_, _), do: :no
+
+  defp beta_apply_alias_rest(term, []), do: {:ok, term}
+
+  defp beta_apply_alias_rest({:lam, _, _, x, body}, [arg | rest]) do
+    substituted = if x == "_", do: body, else: subst_name(body, x, arg)
+    beta_apply_alias_rest(substituted, rest)
+  end
+
+  defp beta_apply_alias_rest(term, args), do: {:ok, apply_head(term, args)}
 
   defp pairs(n) when n < 2, do: []
 
@@ -2542,7 +2867,7 @@ defmodule Muro.Mutate do
   end
 
   defp push_with_env(
-         {list, _seen, _total, _counts} = acc,
+         {_rev, count, _seen} = acc,
          %{max: max} = _st,
          _env,
          _span,
@@ -2551,12 +2876,12 @@ defmodule Muro.Mutate do
          _after,
          _body
        )
-       when length(list) >= max do
+       when is_integer(max) and count >= max do
     acc
   end
 
   defp push_with_env(
-         {list, seen, total, counts} = acc,
+         {rev, count, seen} = acc,
          st,
          env,
          span,
@@ -2566,21 +2891,19 @@ defmodule Muro.Mutate do
          new_body
        ) do
     loc = loc_text(st.file, focus_loc(span, st.fallback))
-    site_key = {op, loc}
 
     cond do
       before == later or new_body == st.root ->
         acc
 
-      st.extended and new_body in seen ->
+      st.evidence and new_body in seen ->
         acc
 
-      st.extended and Map.get(counts, site_key, 0) >= st.site_cap ->
-        {list, MapSet.put(seen, new_body), total + 1, counts}
-
       true ->
+        next_count = count + 1
+
         mutant = %{
-          id: "#{st.def_name}##{length(list) + 1}",
+          id: "#{st.def_name}##{next_count}",
           def: st.def_name,
           operator: op,
           location: loc,
@@ -2595,9 +2918,8 @@ defmodule Muro.Mutate do
           killed_by: []
         }
 
-        seen1 = if st.extended, do: MapSet.put(seen, new_body), else: seen
-        counts1 = Map.update(counts, site_key, 1, &(&1 + 1))
-        {list ++ [mutant], seen1, total + 1, counts1}
+        seen1 = if st.evidence, do: MapSet.put(seen, new_body), else: seen
+        {[mutant | rev], next_count, seen1}
     end
   end
 
@@ -2731,12 +3053,9 @@ defmodule Muro.Mutate do
         max_concurrency: max(conc, 1)
       ] ++ if(is_integer(timeout_ms), do: [on_timeout: :kill_task], else: [])
 
-    results =
-      mutants
-      |> Task.async_stream(&classify(&1, db, fuel), stream_opts)
-      |> Enum.to_list()
+    stream = Task.async_stream(mutants, &classify(&1, db, fuel), stream_opts)
 
-    Enum.zip(mutants, results)
+    Stream.zip(mutants, stream)
     |> Enum.map(fn
       {_raw, {:ok, {m, meta}}} ->
         on_mutant.(m)
@@ -2941,13 +3260,11 @@ defmodule Muro.Mutate do
     }
 
     summary =
-      if flags.timeout_enabled or flags.evidence or timeout_n > 0 do
+      if flags.extended or timeout_n > 0 do
         Map.put(base_summary, :timeout, timeout_n)
       else
         base_summary
       end
-
-    theorems = Enum.map(raw_defs, &summarize_def_theorems(&1, judged))
 
     defs =
       Enum.map(raw_defs, fn d ->
@@ -2959,17 +3276,26 @@ defmodule Muro.Mutate do
         }
       end)
 
-    %{
+    base = %{
       book: path,
       version: app_version(),
       summary: summary,
       defs: defs,
-      mutants: mutants,
-      theorems: theorems,
-      truncation: truncation,
-      evidence: flags.evidence,
-      extended: flags.extended
+      mutants: mutants
     }
+
+    if flags.extended do
+      theorems = Enum.map(raw_defs, &summarize_def_theorems(&1, judged))
+
+      Map.merge(base, %{
+        theorems: theorems,
+        truncation: truncation,
+        evidence: flags.evidence,
+        extended: true
+      })
+    else
+      base
+    end
   end
 
   defp summarize_def_theorems(def_info, judged) do

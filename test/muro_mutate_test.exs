@@ -765,4 +765,649 @@ defmodule Muro.MutateTest do
       Mix.Tasks.Muro.Mutate.run(["--timeout-ms", "0", @half])
     end
   end
+
+  test "caps above 512, single-site matches below caps, and exact total_candidates are preserved" do
+    # 1. No hidden 512 ceiling: a 25-arm match (> 1,000 candidates) with
+    # --max-mutants-per-def 600 --max-mutants 1000 selects 600 and reports
+    # truncation with the real total > 1,000.
+    ctors25 = Enum.map_join(0..24, "\n", fn i -> "  c#{i} : C25" end)
+
+    arms25 =
+      Enum.map_join(0..24, "\n", fn i ->
+        "      | c#{i} => c#{rem(i + 1, 25)}"
+      end)
+
+    rot25 =
+      write!("rot25.muro", """
+      data C25 : Type where
+      #{ctors25}
+
+      def rot25 : evidence Π (x : C25) → C25 :=
+        λ (x : C25) →
+          match x motive (λ _ → C25)
+      #{arms25}
+
+      def rot25-0 : evidence {rot25 c0 ≡ c1 : C25} := refl
+      """)
+
+    {:ok, big} =
+      Muro.Mutate.report(rot25,
+        evidence: true,
+        max_mutants_per_def: 600,
+        max_mutants: 1000,
+        concurrency: 2
+      )
+
+    assert length(big.mutants) == 600
+    assert big.truncation.truncated == true
+    assert big.truncation.selected_candidates == 600
+    assert big.truncation.total_candidates == 925
+
+    # 2. No hidden site_cap dropping candidates below user caps: a 12-arm match
+    # with 89 total candidates (66 swap_arms sharing one span) under default
+    # --evidence caps (100 / 200) keeps all 89 candidates and reports truncated: false.
+    ctors12 = Enum.map_join(0..11, "\n", fn i -> "  k#{i} : Nat → T12" end)
+
+    arms12 =
+      Enum.map_join(0..11, "\n", fn i ->
+        if i == 0 do
+          "      | k0 x0 => x0"
+        else
+          "      | k#{i} x#{i} => suc x#{i}"
+        end
+      end)
+
+    f12 =
+      write!("f12.muro", """
+      data T12 : Type where
+      #{ctors12}
+
+      def f12 : evidence Π (t : T12) → Nat :=
+        λ (t : T12) →
+          match t motive (λ _ → Nat)
+      #{arms12}
+
+      def f12-ok : evidence {f12 (k11 0) ≡ 1 : Nat} := refl
+      """)
+
+    {:ok, rep12} = Muro.Mutate.report(f12, evidence: true, concurrency: 2)
+    assert rep12.truncation.truncated == false
+    assert rep12.truncation.total_candidates == 89
+    assert rep12.truncation.selected_candidates == 89
+    assert Enum.count(rep12.mutants, &(&1.operator == "swap_arms")) == 66
+    [f12_thm] = rep12.theorems
+    assert Enum.map(f12_thm.broken_directly, & &1.name) == ["f12-ok"]
+    refute Muro.Mutate.render(rep12) =~ "truncated:"
+
+    # 3. --max-mutants-per-def 0 in --evidence mode reports the true candidate total.
+    {:ok, ev_zero} =
+      Muro.Mutate.report(@vacuity, evidence: true, max_mutants_per_def: 0, concurrency: 1)
+
+    assert ev_zero.mutants == []
+    assert ev_zero.truncation.truncated == true
+    assert ev_zero.truncation.selected_candidates == 0
+    assert ev_zero.truncation.total_candidates == 40
+
+    assert Enum.map(ev_zero.truncation.by_def, &{&1.def, &1.total, &1.selected}) == [
+             {"reward", 17, 0},
+             {"stepModel", 23, 0}
+           ]
+
+    assert Muro.Mutate.render(ev_zero) =~ "truncated: selected 0 of 40 candidates"
+
+    # 4. Default run mode keeps main's exact text and JSON output with no truncated: line.
+    {:ok, run_cap1} =
+      Muro.Mutate.report(@half, only: ["half"], max_mutants_per_def: 1, concurrency: 1)
+
+    refute Muro.Mutate.render(run_cap1) =~ "truncated:"
+    refute Map.has_key?(run_cap1, :truncation)
+    refute Map.has_key?(run_cap1.summary, :timeout)
+
+    {:ok, run_cap0} =
+      Muro.Mutate.report(@half, only: ["half"], max_mutants_per_def: 0, concurrency: 1)
+
+    refute Muro.Mutate.render(run_cap0) =~ "truncated:"
+    refute Map.has_key?(run_cap0, :truncation)
+  end
+
+  test "perturb_num is gated on --evidence and covers Nat, non-result 0, words, I64, and F32" do
+    path =
+      write!("num_literals.muro", """
+      def five : run Nat := 5
+      def addZero : run Π (n : Nat) → Nat := λ (n : Nat) → plus 0 n
+      def wfive : run U32 := toU32 5
+      def bfive : run U8 := toU8 5
+      def ineg5 : run I64 := toI64 18446744073709551611
+      def fval : run F32 := f32 2.5
+
+      def five-ok : evidence {five ≡ 5 : Nat} := refl
+      def addZero-ok : evidence {addZero 3 ≡ 3 : Nat} := refl
+      def wfive-ok : evidence {wfive ≡ toU32 5 : U32} := refl
+      def bfive-ok : evidence {bfive ≡ toU8 5 : U8} := refl
+      def ineg5-ok : evidence {ineg5 ≡ toI64 18446744073709551611 : I64} := refl
+      """)
+
+    # Default run mode must NOT run perturb_num or print a perturb_num operator line.
+    {:ok, run_only} =
+      Muro.Mutate.report(path, only: ["five", "wfive", "bfive", "ineg5", "fval"], concurrency: 1)
+
+    assert run_only.mutants == []
+    run_text = Muro.Mutate.render(run_only)
+    refute run_text =~ "perturb_num:"
+    refute run_text =~ "redirect_target:"
+    run_json = JSON.decode!(Muro.Mutate.render_json(run_only))
+    assert MapSet.new(Map.keys(run_json)) == MapSet.new(["book", "version", "summary", "mutants"])
+
+    # With --evidence, perturb_num fires on Nat, non-result 0, words, and F32.
+    {:ok, ev_rep} =
+      Muro.Mutate.report(path,
+        evidence: true,
+        only: ["five", "addZero", "wfive", "bfive", "ineg5", "fval"],
+        concurrency: 1
+      )
+
+    five_muts = Enum.filter(ev_rep.mutants, &(&1.def == "five"))
+    assert Enum.all?(five_muts, &(&1.operator == "perturb_num" and &1.outcome == "killed"))
+    assert Enum.map(five_muts, & &1.after) == ["4", "6", "0"]
+
+    assert Enum.any?(
+             ev_rep.mutants,
+             &(&1.def == "addZero" and &1.operator == "perturb_num" and &1.before == "0" and
+                 &1.after == "1" and &1.outcome == "killed")
+           )
+
+    wfive_muts =
+      Enum.filter(ev_rep.mutants, &(&1.def == "wfive" and &1.operator == "perturb_num"))
+
+    assert Enum.map(wfive_muts, & &1.after) == ["4", "6", "0"]
+    assert Enum.all?(wfive_muts, &(&1.outcome == "killed"))
+
+    bfive_muts =
+      Enum.filter(ev_rep.mutants, &(&1.def == "bfive" and &1.operator == "perturb_num"))
+
+    assert Enum.map(bfive_muts, & &1.after) == ["4", "6", "0"]
+    assert Enum.all?(bfive_muts, &(&1.outcome == "killed"))
+
+    ineg5_muts =
+      Enum.filter(ev_rep.mutants, &(&1.def == "ineg5" and &1.operator == "perturb_num"))
+
+    assert Enum.map(ineg5_muts, & &1.after) == [
+             "18446744073709551610",
+             "18446744073709551612",
+             "0"
+           ]
+
+    assert Enum.all?(ineg5_muts, &(&1.outcome == "killed"))
+
+    fval_muts = Enum.filter(ev_rep.mutants, &(&1.def == "fval" and &1.operator == "perturb_num"))
+    assert length(fval_muts) == 2
+
+    # Signed two's-complement I64 literals perturb both z - 1 and z + 1 within signed bounds.
+    neg5 = Muro.Word.residue(:i64, -5)
+
+    assert Muro.Mutate.word_lit_perturbations(:i64, neg5) == [
+             Muro.Word.lit(:i64, -6),
+             Muro.Word.lit(:i64, -4),
+             Muro.Word.lit(:i64, 0)
+           ]
+
+    neg1 = Muro.Word.residue(:i64, -1)
+
+    assert Muro.Mutate.word_lit_perturbations(:i64, neg1) == [
+             Muro.Word.lit(:i64, -2),
+             Muro.Word.lit(:i64, 0)
+           ]
+
+    assert Muro.Mutate.word_lit_perturbations(:i64, 0) == [
+             Muro.Word.lit(:i64, -1),
+             Muro.Word.lit(:i64, 1)
+           ]
+
+    i64_min = -9_223_372_036_854_775_808
+    i64_max = 9_223_372_036_854_775_807
+
+    assert Muro.Mutate.word_lit_perturbations(:i64, Muro.Word.residue(:i64, i64_min)) == [
+             Muro.Word.lit(:i64, i64_min + 1),
+             Muro.Word.lit(:i64, 0)
+           ]
+
+    assert Muro.Mutate.word_lit_perturbations(:i64, i64_max) == [
+             Muro.Word.lit(:i64, i64_max - 1),
+             Muro.Word.lit(:i64, 0)
+           ]
+
+    assert Muro.Mutate.word_lit_perturbations(:u8, 255) == [
+             {:word, {:lit, :u8, 254}, []},
+             {:word, {:lit, :u8, 0}, []}
+           ]
+  end
+
+  test "model vs theorem classification handles transitive prop data, wrappers, indexed predicates, and match-indexed value data" do
+    path =
+      write!("classify_models.muro", """
+      import "std:bool.muro"
+
+      data EqBox : Type where
+        mkEq : {0 ≡ 0 : Nat} → EqBox
+
+      data OuterProp : Type where
+        mkOuter : EqBox → OuterProp
+
+      data Either (A : Type) (B : Type) : Type where
+        left : A → Either A B
+        right : B → Either A B
+
+      data Even : Nat → Type where
+        ez : Even 0
+        es : Π (n : Nat) → Even n → Even (suc (suc n))
+
+      data Fin : Nat → Type where
+        fzero : Π (n : Nat) → Fin (suc n)
+        fsuc : Π (n : Nat) → Fin n → Fin (suc n)
+
+      data Cell : Nat → Nat → Type where
+        cell : Π (w : Nat) → Π (q : Nat) → Fin q → Fin w → Cell w q
+
+      data Vec (A : Type) : Nat → Type where
+        vnil : Vec A 0
+        vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+      def modelVal : evidence Nat := 0
+      def even-thm : evidence Even modelVal := ez
+      def outer-thm : evidence OuterProp := mkOuter (mkEq refl)
+      def either-prop-thm : evidence Either EqBox EqBox := left (mkEq refl)
+
+      def either-val-model : evidence Either Nat Bool := left 5
+      def fin-model : evidence Fin 2 := fzero 1
+      def cell-model : evidence Cell 2 2 := cell 2 2 (fzero 1) (fzero 1)
+
+      def match-vec-model : evidence Π (b : Bool) → Vec Nat (match b motive (λ _ → Nat) | true => 1 | false => 0) :=
+        λ (b : Bool) →
+          match b motive (λ (x : Bool) → Vec Nat (match x motive (λ _ → Nat) | true => 1 | false => 0))
+            | true => vcons 0 1 vnil
+            | false => vnil
+      """)
+
+    {:ok, rep} = Muro.Mutate.report(path, evidence: true, concurrency: 1)
+
+    assert Enum.map(rep.defs, & &1.name) == [
+             "modelVal",
+             "either-val-model",
+             "fin-model",
+             "cell-model",
+             "match-vec-model"
+           ]
+
+    model_val_thm = Enum.find(rep.theorems, &(&1.def == "modelVal"))
+    assert model_val_thm.theorems_rechecked == 1
+    assert model_val_thm.killed_mutants >= 1
+    assert Enum.map(model_val_thm.broken_directly, & &1.name) == ["even-thm"]
+
+    for thm_name <- ["even-thm", "outer-thm", "either-prop-thm"] do
+      assert {:error, :only, msg} =
+               Muro.Mutate.report(path, evidence: true, only: [thm_name], concurrency: 1)
+
+      assert msg =~ "theorem/proof"
+    end
+
+    {:ok, vec_only} =
+      Muro.Mutate.report(path, evidence: true, only: ["match-vec-model"], concurrency: 1)
+
+    assert Enum.map(vec_only.defs, & &1.name) == ["match-vec-model"]
+    assert vec_only.mutants != []
+  end
+
+  test "open_pi expands simple, chained, and parameterized spec Pi type aliases" do
+    path =
+      write!("pi_aliases.muro", """
+      data Mode : Type where
+        ready : Mode
+        fault : Mode
+
+      def StepFn : spec Type := Π (m : Mode) → Mode
+      def StepFn2 : spec Type := StepFn
+      def Endo : spec Π (A : Type) → Type := λ (A : Type) → Π (x : A) → A
+
+      def helper : evidence Π (m : Mode) → Mode := λ (m : Mode) → fault
+
+      def directBody : evidence Π (m : Mode) → Mode := λ (m : Mode) → ready
+      def aliasBody : evidence StepFn := λ (m : Mode) → ready
+      def chainedBody : evidence StepFn2 := λ (m : Mode) → ready
+      def paramAliasBody : evidence Endo Mode := λ (m : Mode) → ready
+      def aliasCall : evidence StepFn := λ (m : Mode) → helper m
+      """)
+
+    {:ok, rep} = Muro.Mutate.report(path, evidence: true, concurrency: 1)
+
+    for name <- ["directBody", "aliasBody", "chainedBody", "paramAliasBody"] do
+      muts = Enum.filter(rep.mutants, &(&1.def == name and &1.operator == "replace_ctor"))
+      assert Enum.map(muts, &{&1.before, &1.after}) == [{"ready", "fault"}]
+    end
+
+    assert Enum.any?(
+             rep.mutants,
+             &(&1.def == "aliasCall" and &1.operator == "redirect_target" and
+                 &1.before == "helper m" and &1.after == "m")
+           )
+  end
+
+  test "judge_all invokes on_mutant lazily as each mutant completes" do
+    path =
+      write!("streaming_progress.muro", """
+      data Tag : Type where
+        tok : Tag
+
+      def expSlow : evidence Π (_ : Tag) → Π (n : Nat) → Nat :=
+        λ (_ : Tag) → λ (n : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => 0
+            | suc m => plus (expSlow tok m) (expSlow tok m)
+
+      def fastId : evidence Π (_ : Tag) → Π (n : Nat) → Nat :=
+        λ (_ : Tag) → λ (n : Nat) → n
+
+      def fastFirst : evidence Nat := 5
+
+      def slowSecond : evidence Π (t : Tag) → Π (n : Nat) → Nat :=
+        λ (t : Tag) → λ (n : Nat) → fastId t n
+
+      def fast-ok : evidence {fastFirst ≡ 5 : Nat} := refl
+      def slow-ok : evidence {slowSecond tok 23 ≡ 23 : Nat} := refl
+      """)
+
+    parent = self()
+
+    {:ok, rep} =
+      Muro.Mutate.report(path,
+        evidence: true,
+        only: ["fastFirst", "slowSecond"],
+        fuel: 50_000_000,
+        timeout_ms: 250,
+        concurrency: 2,
+        on_mutant: fn m ->
+          send(parent, {:seen, m.id, m.outcome, System.monotonic_time(:millisecond)})
+        end
+      )
+
+    events =
+      Enum.map(rep.mutants, fn _ ->
+        assert_receive {:seen, id, outcome, ts}, 1_000
+        {id, outcome, ts}
+      end)
+
+    {_, _, first_ts} = Enum.find(events, fn {id, _, _} -> id == "fastFirst#1" end)
+    {_, _, timeout_ts} = Enum.find(events, fn {_, outcome, _} -> outcome == "timeout" end)
+
+    assert timeout_ts - first_ts >= 100
+  end
+
+  test "extended JSON includes summary.timeout when --max-mutants or --timeout-ms is set without --evidence" do
+    {:ok, cap_rep} =
+      Muro.Mutate.report(@half, only: ["half"], max_mutants: 5, concurrency: 1)
+
+    cap_json = JSON.decode!(Muro.Mutate.render_json(cap_rep))
+    assert cap_json["summary"]["timeout"] == 0
+    assert cap_json["truncation"]["truncated"] == true
+    assert cap_json["truncation"]["total_candidates"] == 17
+    assert cap_json["truncation"]["selected_candidates"] == 5
+    assert cap_json["truncation"]["max_mutants"] == 5
+    assert Enum.map(cap_json["defs"], & &1["name"]) == ["half"]
+
+    assert Enum.any?(
+             cap_json["mutants"],
+             &(&1["outcome"] == "discarded" and &1["discard_reason"] in ["type", "termination"])
+           )
+
+    cap_text = Muro.Mutate.render(cap_rep)
+    assert cap_text =~ "truncated: selected 5 of 17 candidates"
+    assert cap_text =~ "timeout: 0"
+
+    {:ok, to_rep} =
+      Muro.Mutate.report(@half, only: ["half"], timeout_ms: 5_000, concurrency: 1)
+
+    to_json = JSON.decode!(Muro.Mutate.render_json(to_rep))
+    assert to_json["summary"]["timeout"] == 0
+    assert to_json["truncation"]["truncated"] == false
+    assert to_json["truncation"]["total_candidates"] == 17
+    assert to_json["truncation"]["selected_candidates"] == 17
+    assert to_json["truncation"]["max_mutants"] == nil
+  end
+
+  test "stratification preserves operator and location diversity under both --max-mutants-per-def and --max-mutants" do
+    path =
+      write!("stratify.muro", """
+      data Four : Type where
+        f0 : Four
+        f1 : Four
+        f2 : Four
+        f3 : Four
+
+      def modelA : evidence Π (x : Four) → Nat :=
+        λ (x : Four) →
+          match x motive (λ _ → Nat)
+            | f0 => 10
+            | f1 => 20
+            | f2 => 30
+            | f3 => 0
+
+      def modelB : evidence Π (x : Four) → Nat :=
+        λ (x : Four) →
+          match x motive (λ _ → Nat)
+            | f0 => 1
+            | f1 => 2
+            | f2 => 3
+            | f3 => 4
+      """)
+
+    # 1. Two-level stratification under --max-mutants-per-def interleaves operators
+    # and distinct locations within an operator, then restores enumeration order.
+    {:ok, per_def} =
+      Muro.Mutate.report(path,
+        evidence: true,
+        only: ["modelA"],
+        max_mutants_per_def: 8,
+        max_mutants: 100,
+        concurrency: 1
+      )
+
+    assert length(per_def.mutants) == 8
+    per_def_ops = per_def.mutants |> Enum.map(& &1.operator) |> MapSet.new()
+    assert "swap_arms" in per_def_ops
+    assert "replace_ctor" in per_def_ops
+    assert "replace_var" in per_def_ops
+    assert "perturb_num" in per_def_ops
+    assert "redirect_target" in per_def_ops
+
+    # Distinct locations within perturb_num are interleaved (10 at line 10 and 20 at line 11).
+    pnum_locs =
+      per_def.mutants
+      |> Enum.filter(&(&1.operator == "perturb_num"))
+      |> Enum.map(& &1.location)
+      |> Enum.uniq()
+
+    assert length(pnum_locs) >= 2
+
+    # 2. Stratification also applies after --max-mutants reduces a definition's
+    # quota below --max-mutants-per-def (100).
+    {:ok, per_run} =
+      Muro.Mutate.report(path,
+        evidence: true,
+        max_mutants: 8,
+        max_mutants_per_def: 100,
+        concurrency: 1
+      )
+
+    a_muts = Enum.filter(per_run.mutants, &(&1.def == "modelA"))
+    assert length(a_muts) == 4
+    a_ops = a_muts |> Enum.map(& &1.operator) |> Enum.uniq()
+    assert length(a_ops) == 4
+  end
+
+  test "mutually recursive theorems inherit transitive upstream breaks via fixed-point closure" do
+    path =
+      write!("mutual_upstreams.muro", """
+      def m : evidence Nat := 0
+
+      def base-lemma : evidence {m ≡ 0 : Nat} := refl
+
+      def thmA : evidence Π (n : Nat) → Π (_ : {m ≡ 0 : Nat}) → {m ≡ 0 : Nat} :=
+        λ (n : Nat) → λ (h : {m ≡ 0 : Nat}) →
+          match n motive (λ _ → {m ≡ 0 : Nat})
+            | 0 => h
+            | suc k => thmB k h
+
+      def thmB : evidence Π (n : Nat) → Π (_ : {m ≡ 0 : Nat}) → {m ≡ 0 : Nat} :=
+        λ (n : Nat) → λ (h : {m ≡ 0 : Nat}) →
+          match n motive (λ _ → {m ≡ 0 : Nat})
+            | 0 => base-lemma
+            | suc k => thmA k h
+      """)
+
+    {:ok, rep} = Muro.Mutate.report(path, evidence: true, only: ["m"], concurrency: 1)
+    [thm] = rep.theorems
+
+    assert Enum.map(thm.broken_directly, & &1.name) == ["base-lemma"]
+
+    assert Enum.map(thm.broken_via, &{&1.name, &1.via}) == [
+             {"thmA", ["base-lemma"]},
+             {"thmB", ["base-lemma"]}
+           ]
+
+    assert thm.surviving_theorems == []
+  end
+
+  test "replace_ctor descends into pair results and nested constructor arguments and deduplicates bodies under --evidence" do
+    path =
+      write!("nested_ctor_dedup.muro", """
+      data Mode : Type where
+        ready : Mode
+        active : Mode
+        fault : Mode
+
+      data Wrap : Type where
+        wrap : Mode → Wrap
+
+      data Flag : Type where
+        f0 : Flag
+        f1 : Flag
+
+      def pairRes : evidence Mode × Flag := (ready, f0)
+      def wrapRes : evidence Wrap := wrap ready
+
+      def twoArm : evidence Π (f : Flag) → Mode :=
+        λ (f : Flag) →
+          match f motive (λ _ → Mode)
+            | f0 => ready
+            | f1 => fault
+      """)
+
+    {:ok, rep} = Muro.Mutate.report(path, evidence: true, concurrency: 1)
+
+    pair_ctors =
+      Enum.filter(rep.mutants, &(&1.def == "pairRes" and &1.operator == "replace_ctor"))
+
+    assert {"ready", "active"} in Enum.map(pair_ctors, &{&1.before, &1.after})
+    assert {"f0", "f1"} in Enum.map(pair_ctors, &{&1.before, &1.after})
+
+    wrap_ctors =
+      Enum.filter(rep.mutants, &(&1.def == "wrapRes" and &1.operator == "replace_ctor"))
+
+    assert Enum.map(wrap_ctors, &{&1.before, &1.after}) == [
+             {"ready", "active"},
+             {"ready", "fault"}
+           ]
+
+    # On twoArm, both redirect_target (f0 => fault) and replace_ctor (ready => fault)
+    # would produce the identical mutated body; deduplication keeps only one.
+    two_arm_f0_to_fault =
+      Enum.filter(
+        rep.mutants,
+        &(&1.def == "twoArm" and &1.before == "ready" and &1.after == "fault")
+      )
+
+    assert length(two_arm_f0_to_fault) == 1
+  end
+
+  test "evidence mode skips axioms and unsupplied params of value type, and classifies out_of_fuel as uncertain" do
+    # 1. Axioms of value type are skipped and refused by --only.
+    ax_path =
+      write!("axiom_model.muro", """
+      axiom axVal : evidence Nat
+      def model : evidence Nat := 5
+      def model-ok : evidence {model ≡ 5 : Nat} := refl
+      """)
+
+    {:ok, ax_rep} = Muro.Mutate.report(ax_path, evidence: true, concurrency: 1)
+    assert Enum.map(ax_rep.defs, & &1.name) == ["model"]
+
+    assert {:error, :only, msg} =
+             Muro.Mutate.report(ax_path, evidence: true, only: ["axVal"], concurrency: 1)
+
+    assert msg =~ "not a run or model evidence definition"
+
+    # 2. An unsupplied param of value type is refused as an unchecked book, while
+    # a library's supplied param + imported model def is skipped from default entry-file targets.
+    dir = Path.join(System.tmp_dir!(), "muro_param_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    lib_path = Path.join(dir, "lib.muro")
+
+    File.write!(lib_path, """
+    param pVal : evidence Nat
+    def libModel : evidence Nat := 7
+    """)
+
+    assert {:error, :book, pmsg} = Muro.Mutate.report(lib_path, evidence: true, concurrency: 1)
+    assert pmsg =~ "param pVal"
+
+    entry_path = Path.join(dir, "entry.muro")
+
+    File.write!(entry_path, """
+    def pVal : evidence Nat := 5
+    import "lib.muro"
+    def entryModel : evidence Nat := 3
+    """)
+
+    {:ok, entry_rep} = Muro.Mutate.report(entry_path, evidence: true, concurrency: 1)
+    assert Enum.map(entry_rep.defs, & &1.name) == ["pVal", "entryModel"]
+
+    # 3. out_of_fuel marks dependent theorems as uncertain_theorems, never broken or surviving.
+    oof_single =
+      write!("ev_oof_single.muro", """
+      data UnitTag : Type where
+        ut : UnitTag
+
+      def dear : evidence Π (_ : UnitTag) → Π (n : Nat) → Nat :=
+        λ (_ : UnitTag) → λ (n : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => 0
+            | suc np => suc(dear ut np)
+
+      def cheap : evidence Π (_ : UnitTag) → Π (n : Nat) → Nat :=
+        λ (_ : UnitTag) → λ (n : Nat) → n
+
+      def use : evidence Π (t : UnitTag) → Π (n : Nat) → Nat :=
+        λ (t : UnitTag) → λ (n : Nat) → cheap t n
+
+      def use-ok : evidence {use ut #{numeral(40)} ≡ #{numeral(40)} : Nat} := refl
+      """)
+
+    {:ok, unc_rep} =
+      Muro.Mutate.report(oof_single,
+        evidence: true,
+        only: ["use"],
+        fuel: 30,
+        max_mutants: 2,
+        concurrency: 1
+      )
+
+    assert Enum.any?(unc_rep.mutants, &(&1.outcome == "out_of_fuel"))
+    refute Enum.any?(unc_rep.mutants, &(&1.outcome == "killed"))
+    [unc_thm] = unc_rep.theorems
+    assert unc_thm.broken_directly == []
+    assert unc_thm.surviving_theorems == []
+    assert Enum.map(unc_thm.uncertain_theorems, & &1.name) == ["use-ok"]
+    assert Muro.Mutate.render(unc_rep) =~ "theorems uncertain (1): use-ok"
+  end
 end
