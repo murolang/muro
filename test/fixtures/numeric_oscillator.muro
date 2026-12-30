@@ -1,0 +1,320 @@
+-- numeric_oscillator.muro: 2D phase-coupled peristaltic crawler benchmark
+-- exercising factored multi-actuator actions and graded average-reward
+-- certification with CSH-RL optimality
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
+--
+-- Biased Nat representation (BIAS = 100): signed coordinates p = x0 - 100, q = x1 - 100.
+-- Two binary actuators DriveAct (drvNeg -> -16, drvPos -> +16), factored as
+-- Action = mkDrive a0 a1.
+-- Damped first-order actuator dynamics:
+--   x0' = floor((x0 + target(a0)) / 2)
+--   x1' = floor((x1 + target(a1)) / 2)
+--   where target(drvNeg) = 84, target(drvPos) = 116.
+-- Graded forward-progress reward (offset 100):
+--   a1 = drvPos -> 100 + x0 - x1
+--   a1 = drvNeg -> 100 + x1 - x0
+-- Every constant action saturates to net reward <= 0 (0 for matched drives,
+-- -32 for opposed drives). Alternating out-of-phase actuation yields positive
+-- net progress exceeding target-rate 106/1 (+6 per step).
+
+import "std:ord.muro"
+import "std:word.muro"
+
+data State : Type where
+  mkOsc : Π (+ x0 : Nat) → Π (+ x1 : Nat) → State
+
+def getX0 : run Π (s : State) → Nat :=
+  λ (s : State) → match s motive (λ _ → Nat) | mkOsc x0 _ => x0
+
+def getX1 : run Π (s : State) → Nat :=
+  λ (s : State) → match s motive (λ _ → Nat) | mkOsc _ x1 => x1
+
+data DriveAct : Type where
+  drvNeg : DriveAct
+  drvPos : DriveAct
+
+data Action : Type where
+  mkDrive : Π (+ a0 : DriveAct) → Π (+ a1 : DriveAct) → Action
+
+data Box : Type where
+  bnil  : Box
+  bcons : Π (+ lo : Nat) → Π (+ hi : Nat) → Π (+ rest : Box) → Box
+
+data NList : Type where
+  nnil  : NList
+  ncons : Π (+ w : Nat) → Π (+ rest : NList) → NList
+
+data StayOrMove (A : Type) (B : Type) : Type where
+  moved  : A → StayOrMove A B
+  stayed : B → StayOrMove A B
+
+def num-dims        : run Nat := 2
+def state-bias      : run Nat := 100
+def horizon         : run Nat := 100
+def reward-max      : run Nat := 200
+def reward-offset   : run Nat := 100
+def target-rate-num : run Nat := 106
+def target-rate-den : run Nat := 1
+
+def get-dim : run Π (+ s : State) → Π (+ d : Nat) → Nat :=
+  λ (+ s : State) → λ (+ d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => getX0 s
+      | suc d1 =>
+          (match d1 motive (λ _ → Nat)
+            | 0 => getX1 s
+            | suc _ => 0)
+
+def mk-state : run Π (+ coords : NList) → State :=
+  λ (+ coords : NList) →
+    match coords motive (λ _ → State)
+      | nnil => mkOsc 100 100
+      | ncons u0 r0 =>
+          (match r0 motive (λ _ → State)
+            | nnil => mkOsc u0 100
+            | ncons u1 _ => mkOsc u0 u1)
+
+def init-box : run Box :=
+  bcons 98 102 (bcons 98 102 bnil)
+
+def safe-box : run Box :=
+  bcons 80 120 (bcons 80 120 bnil)
+
+def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+  λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+    match b motive (λ _ → Type)
+      | bnil => Unit
+      | bcons lo hi rest =>
+          (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+  λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+
+def drvTarget : run Π (d : DriveAct) → Nat :=
+  λ (d : DriveAct) →
+    match d motive (λ _ → Nat)
+      | drvNeg => 84
+      | drvPos => 116
+
+def div2 : run Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m =>
+          (match m motive (λ _ → Nat)
+            | 0 => 0
+            | suc k => suc (div2 k))
+
+def step-state : run Π (+ s : State) → Π (+ a : Action) → State :=
+  λ (+ s : State) → λ (+ a : Action) →
+    match a motive (λ _ → State)
+      | mkDrive a0 a1 =>
+          mkOsc
+            (div2 (plus (getX0 s) (drvTarget a0)))
+            (div2 (plus (getX1 s) (drvTarget a1)))
+
+def step-reward : run Π (+ s : State) → Π (+ a : Action) → Nat :=
+  λ (+ s : State) → λ (+ a : Action) →
+    match a motive (λ _ → Nat)
+      | mkDrive _ a1 =>
+          (match a1 motive (λ _ → Nat)
+            | drvNeg => minus (plus 100 (getX1 s)) (getX0 s)
+            | drvPos => minus (plus 100 (getX0 s)) (getX1 s))
+
+def step : run Π (+ s : State) → Π (+ a : Action) → State × Nat :=
+  λ (+ s : State) → λ (+ a : Action) →
+    (step-state s a, step-reward s a)
+
+def step-box : run Π (+ b : Box) → Π (+ a : Action) → Box :=
+  λ (+ b : Box) → λ (+ a : Action) →
+    match b motive (λ _ → Box)
+      | bnil => bnil
+      | bcons lo0 hi0 r0 =>
+          (match r0 motive (λ _ → Box)
+            | bnil => bnil
+            | bcons lo1 hi1 _ =>
+                (match a motive (λ _ → Box)
+                  | mkDrive a0 a1 =>
+                      bcons
+                        (div2 (plus lo0 (drvTarget a0)))
+                        (div2 (plus hi0 (drvTarget a0)))
+                        (bcons
+                          (div2 (plus lo1 (drvTarget a1)))
+                          (div2 (plus hi1 (drvTarget a1)))
+                          bnil)))
+
+def reward-box-lo : run Π (+ b : Box) → Π (+ a : Action) → Nat :=
+  λ (+ b : Box) → λ (+ a : Action) →
+    match b motive (λ _ → Nat)
+      | bnil => 0
+      | bcons lo0 hi0 r0 =>
+          (match r0 motive (λ _ → Nat)
+            | bnil => 0
+            | bcons lo1 hi1 _ =>
+                (match a motive (λ _ → Nat)
+                  | mkDrive _ a1 =>
+                      (match a1 motive (λ _ → Nat)
+                        | drvNeg => minus (plus 100 lo1) hi0
+                        | drvPos => minus (plus 100 lo0) hi1)))
+
+-- Monotonicity proof helpers (erased evidence).
+def osc-div2-mono : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le (div2 a) (div2 b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le (div2 x) (div2 b))
+      | 0 => λ (b : Nat) → λ (_ : Unit) → tt
+      | suc a1 => λ (b : Nat) →
+          (match a1 motive (λ (x1 : Nat) → Π (b0 : Nat) → Π (_ : Le (suc x1) b0) → Le (div2 (suc x1)) (div2 b0))
+            | 0 => λ (b0 : Nat) → λ (_ : Le 1 b0) → tt
+            | suc a2 => λ (b0 : Nat) →
+                (match b0 motive (λ (y0 : Nat) → Π (_ : Le (suc (suc a2)) y0) → Le (suc (div2 a2)) (div2 y0))
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc (div2 a2)) 0)
+                  | suc b1 =>
+                      (match b1 motive (λ (y1 : Nat) → Π (_ : Le (suc a2) y1) → Le (suc (div2 a2)) (div2 (suc y1)))
+                        | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc (div2 a2)) 0)
+                        | suc b2 => λ (h : Le a2 b2) → osc-div2-mono a2 b2 h))) b
+
+def osc-minus-mono : evidence Π (k : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+                              Π (_ : Le a b) → Le (minus a k) (minus b k) :=
+  λ (k : Nat) →
+    match k motive (λ (m : Nat) → Π (+ x : Nat) → Π (+ y : Nat) →
+      Π (_ : Le x y) → Le (minus x m) (minus y m))
+      | 0 => λ (+ x : Nat) → λ (+ y : Nat) → λ (h : Le x y) → h
+      | suc m1 => λ (+ x : Nat) → λ (+ y : Nat) →
+          (match x motive (λ (x0 : Nat) → Π (+ y0 : Nat) → Π (_ : Le x0 y0) →
+             Le (minus x0 (suc m1)) (minus y0 (suc m1)))
+            | 0 => λ (+ y0 : Nat) → λ (_ : Unit) → tt
+            | suc x1 => λ (+ y0 : Nat) →
+                match y0 motive (λ (y1 : Nat) → Π (_ : Le (suc x1) y1) →
+                  Le (minus x1 m1) (minus y1 (suc m1)))
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (minus x1 m1) 0)
+                  | suc y1 => λ (h : Le x1 y1) → osc-minus-mono m1 x1 y1 h) y
+
+def osc-le-suc-step : evidence Π (n : Nat) → Le n (suc n) :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Le x (suc x))
+      | 0 => tt
+      | suc m => osc-le-suc-step m
+
+def osc-minus-suc-right : evidence Π (a : Nat) → Π (b : Nat) → Le (minus a (suc b)) (minus a b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Le (minus x (suc b)) (minus x b))
+      | 0 => λ (b : Nat) → tt
+      | suc a1 => λ (b : Nat) →
+          (match b motive (λ (y : Nat) → Le (minus (suc a1) (suc y)) (minus (suc a1) y))
+            | 0 => osc-le-suc-step a1
+            | suc b1 => osc-minus-suc-right a1 b1)
+
+def osc-minus-le-self : evidence Π (d : Nat) → Π (a : Nat) → Le (minus a d) a :=
+  λ (d : Nat) →
+    match d motive (λ (y : Nat) → Π (a : Nat) → Le (minus a y) a)
+      | 0 => λ (a : Nat) → le-refl a
+      | suc d1 => λ (a : Nat) →
+          le-trans (minus a (suc d1)) (minus a d1) a
+            (osc-minus-suc-right a d1) (osc-minus-le-self d1 a)
+
+def osc-minus-anti : evidence Π (a : Nat) → Π (+ c : Nat) → Π (+ d : Nat) →
+                              Π (_ : Le c d) → Le (minus a d) (minus a c) :=
+  λ (a : Nat) → λ (+ c : Nat) →
+    (match c motive (λ (x : Nat) → Π (+ d : Nat) → Π (_ : Le x d) → Le (minus a d) (minus a x))
+      | 0 => λ (+ d : Nat) → λ (_ : Unit) → osc-minus-le-self d a
+      | suc c1 => λ (+ d : Nat) →
+          (match d motive (λ (y : Nat) → Π (_ : Le (suc c1) y) → Le (minus a y) (minus a (suc c1)))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le a (minus a (suc c1)))
+            | suc d1 => λ (h : Le c1 d1) →
+                (match a motive (λ (z : Nat) → Le (minus z (suc d1)) (minus z (suc c1)))
+                  | 0 => tt
+                  | suc a1 => osc-minus-anti a1 c1 d1 h)))
+
+def step-box-moves : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    InBox (step-box b a) (fst (step s a)) :=
+  λ (+ b : Box) →
+    match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+      Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+      InBox (step-box bx a) (fst (step s a)))
+      | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) → tt
+      | bcons lo0 hi0 r0 =>
+          match r0 motive (λ (rx : Box) → Π (+ s : State) → Π (+ a : Action) →
+            Π (_ : InBox (bcons lo0 hi0 rx) s) → Π (_ : InBox safe-box s) →
+            InBox (step-box (bcons lo0 hi0 rx) a) (fst (step s a)))
+            | bnil => λ (+ s : State) → λ (+ a : Action) →
+                λ (_ : (Le lo0 (getX0 s) × Le (getX0 s) hi0) × Unit) →
+                λ (_ : InBox safe-box s) → tt
+            | bcons lo1 hi1 r1 => λ (+ s : State) → λ (+ a : Action) →
+                λ (hb : (Le lo0 (getX0 s) × Le (getX0 s) hi0) ×
+                        ((Le lo1 (getX1 s) × Le (getX1 s) hi1) × InBoxAt 2 r1 s)) →
+                λ (_ : InBox safe-box s) →
+                  let (h0, hr) = hb in
+                  let (hlo0, hhi0) = h0 in
+                  let (h1, _) = hr in
+                  let (hlo1, hhi1) = h1 in
+                  (match a motive (λ (act : Action) →
+                     InBox (step-box (bcons lo0 hi0 (bcons lo1 hi1 r1)) act) (step-state s act))
+                    | mkDrive a0 a1 =>
+                        ((osc-div2-mono (plus lo0 (drvTarget a0)) (plus (getX0 s) (drvTarget a0))
+                            (plus-mono-left lo0 (getX0 s) (drvTarget a0) hlo0),
+                          osc-div2-mono (plus (getX0 s) (drvTarget a0)) (plus hi0 (drvTarget a0))
+                            (plus-mono-left (getX0 s) hi0 (drvTarget a0) hhi0)),
+                         ((osc-div2-mono (plus lo1 (drvTarget a1)) (plus (getX1 s) (drvTarget a1))
+                             (plus-mono-left lo1 (getX1 s) (drvTarget a1) hlo1),
+                           osc-div2-mono (plus (getX1 s) (drvTarget a1)) (plus hi1 (drvTarget a1))
+                             (plus-mono-left (getX1 s) hi1 (drvTarget a1) hhi1)),
+                          tt)))
+
+def step-box-sound : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    StayOrMove (InBox (step-box b a) (fst (step s a))) (InBox b (fst (step s a))) :=
+  λ (+ b : Box) → λ (+ s : State) → λ (+ a : Action) →
+  λ (hb : InBox b s) → λ (hs : InBox safe-box s) →
+    moved (step-box-moves b s a hb hs)
+
+def reward-box-lo-sound : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    Le (reward-box-lo b a) (snd (step s a)) :=
+  λ (+ b : Box) →
+    match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+      Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+      Le (reward-box-lo bx a) (snd (step s a)))
+      | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) → tt
+      | bcons lo0 hi0 r0 =>
+          match r0 motive (λ (rx : Box) → Π (+ s : State) → Π (+ a : Action) →
+            Π (_ : InBox (bcons lo0 hi0 rx) s) → Π (_ : InBox safe-box s) →
+            Le (reward-box-lo (bcons lo0 hi0 rx) a) (snd (step s a)))
+            | bnil => λ (+ s : State) → λ (+ a : Action) →
+                λ (_ : (Le lo0 (getX0 s) × Le (getX0 s) hi0) × Unit) →
+                λ (_ : InBox safe-box s) → tt
+            | bcons lo1 hi1 r1 => λ (+ s : State) → λ (+ a : Action) →
+                λ (hb : (Le lo0 (getX0 s) × Le (getX0 s) hi0) ×
+                        ((Le lo1 (getX1 s) × Le (getX1 s) hi1) × InBoxAt 2 r1 s)) →
+                λ (_ : InBox safe-box s) →
+                  let (h0, hr) = hb in
+                  let (hlo0, hhi0) = h0 in
+                  let (h1, _) = hr in
+                  let (hlo1, hhi1) = h1 in
+                  (match a motive (λ (act : Action) →
+                     Le (reward-box-lo (bcons lo0 hi0 (bcons lo1 hi1 r1)) act) (step-reward s act))
+                    | mkDrive _ a1 =>
+                        (match a1 motive (λ (d1 : DriveAct) →
+                           Le (match d1 motive (λ _ → Nat)
+                                | drvNeg => minus (plus 100 lo1) hi0
+                                | drvPos => minus (plus 100 lo0) hi1)
+                              (match d1 motive (λ _ → Nat)
+                                | drvNeg => minus (plus 100 (getX1 s)) (getX0 s)
+                                | drvPos => minus (plus 100 (getX0 s)) (getX1 s)))
+                          | drvNeg =>
+                              le-trans (minus (plus 100 lo1) hi0)
+                                (minus (plus 100 (getX1 s)) hi0)
+                                (minus (plus 100 (getX1 s)) (getX0 s))
+                                (osc-minus-mono hi0 (plus 100 lo1) (plus 100 (getX1 s))
+                                  (plus-mono-right lo1 (getX1 s) 100 hlo1))
+                                (osc-minus-anti (plus 100 (getX1 s)) (getX0 s) hi0 hhi0)
+                          | drvPos =>
+                              le-trans (minus (plus 100 lo0) hi1)
+                                (minus (plus 100 (getX0 s)) hi1)
+                                (minus (plus 100 (getX0 s)) (getX1 s))
+                                (osc-minus-mono hi1 (plus 100 lo0) (plus 100 (getX0 s))
+                                  (plus-mono-right lo0 (getX0 s) 100 hlo0))
+                                (osc-minus-anti (plus 100 (getX0 s)) (getX1 s) hi1 hhi1)))

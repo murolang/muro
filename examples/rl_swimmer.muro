@@ -1,0 +1,2327 @@
+-- rl_swimmer.muro: batched GPU 3-link planar viscous swimmer environment
+-- (MuJoCo Swimmer-v5-style) with Q11 fixed-point Resistive Force Theory
+-- hydrodynamics and length-typed SoA WGSL compute kernels.
+--
+-- Physical model and honest simplifications relative to continuous MuJoCo Swimmer-v5:
+--   Geometry:
+--     3 identical slender planar links of length L = 1.0 m joined end-to-end by
+--     two revolute joints (q1 between front link 0 and mid link 1, q2 between
+--     mid link 1 and rear link 2). World pose is (x, y, th), where th is the
+--     middle-link heading angle.
+--   Controls:
+--     Discrete 2-joint torque grid (u1, u2) in {-1, 0, +1}^2 (9 torque pairs
+--     via JointTorque = tNeg | tZero | tPos, Action = mkAct u1 u2), packed into
+--     U32 as code(u1)*4 + code(u2) with code(tNeg)=0, code(tZero)=1, code(tPos)=2.
+--     Continuous MuJoCo Swimmer-v5 allows arbitrary torques in [-1, 1]^2.
+--   Joint dynamics (decoupled second-order inertial-viscous semi-implicit Euler):
+--     Control step dt = 0.04 s (matching MuJoCo Swimmer-v5 frame_skip = 4 at
+--     0.01 s substeps; TAU = 82 ~= 0.040039 s in Q11).
+--     Each joint i in {1, 2} evolves under viscous fluid damping (velocity
+--     retention D_COEF = 256/2048 = 0.125 per 0.04 s step), passive elastic
+--     centering stiffness (K_COEF = 6144/2048 = 3.0 per step, so 1 - dt*k =
+--     1802/2048 = 0.8799), and motor torque impulse (G_COEF = 10240/2048 =
+--     5.0 rad/s per step):
+--       dq_i' = (256/2048)*dq_i - (6144/2048)*q_i + 10240*u_i
+--       q_i'  = (1802/2048)*q_i + (82/2048)*((256/2048)*dq_i + 10240*u_i)
+--     Simplification vs MuJoCo: replaces MuJoCo's coupled 5x5 multi-body mass
+--     matrix, Coriolis terms, and hard +-100 deg contact stops with decoupled
+--     second-order viscous-compliant joint dynamics. On the committed
+--     period-12 synthesized gait, peak joint angles reach +-50.2 deg
+--     (+-0.876 rad) from the origin (<= 52.9 deg / 0.924 rad across all 375
+--     inv-tree leaves), well inside +-100 deg.
+--   Viscous fluid body hydrodynamics (Resistive Force Theory, RFT):
+--     For 3 slender rods of length L = 1.0 m in Stokes/viscous flow with
+--     anisotropic drag ratio gamma = c_perp / c_par = 2, inverting the 3x3
+--     force-torque balance yields the leading-order body-frame RFT relations:
+--       v_par  = (4/27)*q1*dq1' + (2/27)*(q1*dq2' - q2*dq1') - (4/27)*q2*dq2'
+--       v_perp = (1/6)*(dq1' + dq2')
+--       omega  = (7/27)*(dq1' - dq2')
+--     Q11 coefficients: C_VP1 = 303 (4/27), C_VP2 = 152 (2/27), C_VN = 341
+--     (1/6), C_TH = 531 (7/27). Since omega = (7/27)*(dq1 - dq2), the
+--     gauge-centered mean heading thBar = th - (7/27)*(q1 - q2) is conserved
+--     by RFT, and the instantaneous middle-link angle is
+--     th = thBar + (531/2048)*(q1 - q2). World-frame velocity rotates
+--     (v_par, v_perp) by th using Q11 polynomial trig (sin(th) ~= th - th^3/6,
+--     cos(th) ~= 1 - th^2/2, max error < 0.001 rad for |th| <= 0.4 rad):
+--       vx = v_par * cos(th) - v_perp * sin(th)
+--       vy = v_par * sin(th) + v_perp * cos(th)
+--     World position (x, y) is stored at scale 51200 = 25 * 2048 ticks/m
+--     (1/dt = 25 exact), so x' = x + vx and y' = y + vy satisfy
+--     (x' - x) / dt = vx with zero integration rounding error.
+--     Over a 1000-step (40 s) swim from the origin on the committed period-12
+--     gait, this Q11 RFT model agrees within 2.1% of a full nonlinear 3x3
+--     integral RFT solver (4.908 m vs. 4.811 m).
+--   Reward (MuJoCo Swimmer-v5 style):
+--     reward_signed = vx - c_ctrl * (u1^2 + u2^2) with c_ctrl = 1/2048
+--     (~= 4.88e-4 vs MuJoCo's 1e-4). Stored as biased Nat/U32 with offset
+--     R_OFFSET = 65536 (zero-progress baseline = 65536, range [-32, +32] m/s),
+--     so reward = sVal(vx) - (BIAS - R_OFFSET + ctrlCost(u1, u2)).
+--
+-- Fixed-point representation (Q11 biased U32):
+--   Scale S = 2048 (11 fractional bits), BIAS = 1048576 (2^20).
+--   On the active safe envelope |q| <= 4096, |dq| <= 28000, |thBar| <= 205,
+--   every U32 intermediate product stays strictly below 1.2e8 (< 2^32 with
+--   more than 35x headroom), so no U64 is needed on the GPU.
+--
+-- Proved properties (checked evidence, zero axioms, postulates, or holes):
+--   1. Checked U32 product no-overflow bounds on the safe envelope via wlink (mulc/subc).
+--   2. Per-lane agreement of every batched WGSL SoA kernel with single-env
+--      stepStateU32 and stepRewardU32 (batch-step-lane, batch-step-reward-lane).
+--   3. Closed sample equations tying exact SInt dynamics to U32 GPU dynamics.
+
+import "std:gpu.muro"
+import "std:word.muro"
+import "std:ord.muro"
+
+-- std:gpu.muro redefines pred; restore inj-suc and basic helpers.
+def inj-suc : evidence Π (-m : Nat) → Π (-p : Nat) →
+                       Π (e : {suc(m) ≡ suc(p) : Nat}) → {m ≡ p : Nat} :=
+  λ (-m : Nat) → λ (-p : Nat) → λ (e : {suc(m) ≡ suc(p) : Nat}) →
+    rewrite e motive (λ z → {pred z ≡ p : Nat}) in refl
+
+def eq-trans : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) → Π (-z : A) →
+                        Π (_ : {x ≡ y : A}) → Π (_ : {y ≡ z : A}) → {x ≡ z : A} :=
+  λ (-A : Type) → λ (-x : A) → λ (-y : A) → λ (-z : A) →
+  λ (e1 : {x ≡ y : A}) → λ (e2 : {y ≡ z : A}) →
+    rewrite e1 motive (λ w → {w ≡ z : A}) in e2
+
+-- ---------------------------------------------------------------------------
+-- 1. Nat, wlink Constant Arithmetic, and Euclidean Division Lemmas
+-- ---------------------------------------------------------------------------
+
+def le-suc-step : evidence Π (n : Nat) → Le n (suc n) :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Le x (suc x))
+      | 0 => tt
+      | suc m => le-suc-step m
+
+def le-zero-eq : evidence Π (n : Nat) → Π (_ : Le n 0) → {n ≡ 0 : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Π (_ : Le x 0) → {x ≡ 0 : Nat})
+      | 0 => λ (_ : Unit) → refl
+      | suc m => λ (h : Empty) → matchEmpty h motive (λ _ → {suc m ≡ 0 : Nat})
+
+def le-copy : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le a b × Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le x b × Le x b)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → (tt, tt)
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Le (suc a1) y × Le (suc a1) y)
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty × Empty)
+            | suc b1 => λ (h : Le a1 b1) → le-copy a1 b1 h
+
+data Or (A : Type) (B : Type) : Type where
+  inl : A → Or A B
+  inr : B → Or A B
+
+def le-total : evidence Π (a : Nat) → Π (b : Nat) → Or (Le a b) (Le (suc b) a) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Or (Le x b) (Le (suc b) x))
+      | 0 => λ (b : Nat) → inl tt
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Or (Le (suc a1) y) (Le (suc y) (suc a1)))
+            | 0 => inr tt
+            | suc b1 => le-total a1 b1
+
+def le-not-gt : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Π (_ : Le (suc b) a) → Empty :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le (suc b) x) → Empty)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → λ (h : Empty) → h
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le (suc y) (suc a1)) → Empty)
+            | 0 => λ (h : Empty) → λ (_ : Unit) → h
+            | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le (suc b1) a1) → le-not-gt a1 b1 h1 h2
+
+def plus-zero : evidence Π (n : Nat) → {plus n 0 ≡ n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {plus x 0 ≡ x : Nat})
+      | 0 => refl
+      | suc m => cong Nat Nat (λ (z : Nat) → suc z) (plus m 0) m (plus-zero m)
+
+def plus-comm : evidence Π (a : Nat) → Π (b : Nat) → {plus a b ≡ plus b a : Nat} :=
+  λ (a : Nat) → λ (b : Nat) →
+    match a motive (λ (x : Nat) → {plus x b ≡ plus b x : Nat})
+      | 0 => sym Nat (plus b 0) b (plus-zero b)
+      | suc a1 =>
+          rewrite (plus-comm a1 b) motive (λ z → {suc z ≡ plus b (suc a1) : Nat}) in
+          sym Nat (plus b (suc a1)) (suc (plus b a1)) (plus_suc b a1)
+
+def plus-assoc : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+                          {plus (plus a b) c ≡ plus a (plus b c) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    match a motive (λ (x : Nat) → {plus (plus x b) c ≡ plus x (plus b c) : Nat})
+      | 0 => refl
+      | suc a1 =>
+          cong Nat Nat (λ (z : Nat) → suc z)
+            (plus (plus a1 b) c) (plus a1 (plus b c))
+            (plus-assoc a1 b c)
+
+def plus-mono : evidence Π (+a : Nat) → Π (+a2 : Nat) → Π (+b : Nat) → Π (+b2 : Nat) →
+                         Π (_ : Le a a2) → Π (_ : Le b b2) →
+                         Le (plus a b) (plus a2 b2) :=
+  λ (+a : Nat) → λ (+a2 : Nat) → λ (+b : Nat) → λ (+b2 : Nat) →
+  λ (ha : Le a a2) → λ (hb : Le b b2) →
+    le-trans (plus a b) (plus a2 b) (plus a2 b2)
+      (plus-mono-left a a2 b ha)
+      (plus-mono-right b b2 a2 hb)
+
+def plus-cancel-le-left : evidence Π (c : Nat) → Π (a : Nat) → Π (b : Nat) →
+                                   Π (_ : Le (plus c a) (plus c b)) → Le a b :=
+  λ (c : Nat) →
+    match c motive (λ (k : Nat) → Π (a : Nat) → Π (b : Nat) →
+      Π (_ : Le (plus k a) (plus k b)) → Le a b)
+      | 0 => λ (a : Nat) → λ (b : Nat) → λ (h : Le a b) → h
+      | suc c1 => λ (a : Nat) → λ (b : Nat) → λ (h : Le (plus c1 a) (plus c1 b)) →
+          plus-cancel-le-left c1 a b h
+
+def minus-self : evidence Π (n : Nat) → {minus n n ≡ 0 : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {minus x x ≡ 0 : Nat})
+      | 0 => refl
+      | suc m => minus-self m
+
+def minus-le-self : evidence Π (a : Nat) → Π (b : Nat) → Le (minus a b) a :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Le (minus x b) x)
+      | 0 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Le (minus 0 y) 0)
+            | 0 => tt
+            | suc _ => tt
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Le (minus (suc a1) y) (suc a1))
+            | 0 => le-refl a1
+            | suc b1 => le-trans (minus a1 b1) a1 (suc a1) (minus-le-self a1 b1) (le-suc-step a1)
+
+def minus-plus-cancel : evidence Π (b : Nat) → Π (a : Nat) →
+                                 Π (_ : Le b a) → {plus b (minus a b) ≡ a : Nat} :=
+  λ (b : Nat) →
+    match b motive (λ (y : Nat) → Π (a : Nat) → Π (_ : Le y a) → {plus y (minus a y) ≡ a : Nat})
+      | 0 => λ (a : Nat) → λ (_ : Unit) → refl
+      | suc b1 => λ (a : Nat) →
+          match a motive (λ (x : Nat) → Π (_ : Le (suc b1) x) → {suc (plus b1 (minus x (suc b1))) ≡ x : Nat})
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → {suc (plus b1 0) ≡ 0 : Nat})
+            | suc a1 => λ (h : Le b1 a1) →
+                cong Nat Nat (λ (z : Nat) → suc z) (plus b1 (minus a1 b1)) a1
+                  (minus-plus-cancel b1 a1 h)
+
+def minus-add-cancel : evidence Π (a : Nat) → Π (b : Nat) → {minus (plus a b) a ≡ b : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → {minus (plus x b) x ≡ b : Nat})
+      | 0 => λ (b : Nat) → refl
+      | suc a1 => λ (b : Nat) → minus-add-cancel a1 b
+
+def minus-mono-left : evidence Π (b : Nat) → Π (+a : Nat) → Π (+a2 : Nat) →
+                               Π (_ : Le a a2) → Le (minus a b) (minus a2 b) :=
+  λ (b : Nat) →
+    match b motive (λ (k : Nat) → Π (+x : Nat) → Π (+y : Nat) →
+      Π (_ : Le x y) → Le (minus x k) (minus y k))
+      | 0 => λ (+x : Nat) → λ (+y : Nat) → λ (h : Le x y) → h
+      | suc b1 => λ (+x : Nat) → λ (+y : Nat) →
+          (match x motive (λ (x0 : Nat) → Π (+y0 : Nat) →
+             Π (_ : Le x0 y0) → Le (minus x0 (suc b1)) (minus y0 (suc b1)))
+            | 0 => λ (+y0 : Nat) → λ (_ : Unit) → tt
+            | suc x1 => λ (+y0 : Nat) →
+                match y0 motive (λ (y1 : Nat) → Π (_ : Le (suc x1) y1) →
+                  Le (minus x1 b1) (minus y1 (suc b1)))
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (minus x1 b1) 0)
+                  | suc y1 => λ (h : Le x1 y1) → minus-mono-left b1 x1 y1 h) y
+
+def minus-antitone-right : evidence Π (a : Nat) → Π (b : Nat) → Π (b2 : Nat) →
+                                    Π (_ : Le b b2) → Le (minus a b2) (minus a b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (b2 : Nat) →
+      Π (_ : Le b b2) → Le (minus x b2) (minus x b))
+      | 0 => λ (b : Nat) → λ (b2 : Nat) → λ (_ : Le b b2) →
+          match b2 motive (λ (z : Nat) → Le (minus 0 z) (minus 0 b))
+            | 0 => tt
+            | suc _ => tt
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (b2 : Nat) → Π (_ : Le y b2) →
+            Le (minus (suc a1) b2) (minus (suc a1) y))
+            | 0 => λ (b2 : Nat) → λ (_ : Unit) → minus-le-self (suc a1) b2
+            | suc b1 => λ (b2 : Nat) →
+                match b2 motive (λ (z : Nat) → Π (_ : Le (suc b1) z) →
+                  Le (minus (suc a1) z) (minus a1 b1))
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc a1) (minus a1 b1))
+                  | suc b2p => λ (h : Le b1 b2p) → minus-antitone-right a1 b1 b2p h
+
+def minus-suc-suc-le : evidence Π (m : Nat) → Π (j : Nat) → Π (_ : Le (suc j) m) →
+                                {minus m j ≡ suc (minus m (suc j)) : Nat} :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (j : Nat) → Π (_ : Le (suc j) x) →
+      {minus x j ≡ suc (minus x (suc j)) : Nat})
+      | 0 => λ (j : Nat) → λ (h : Empty) → matchEmpty h motive (λ _ → {minus 0 j ≡ suc 0 : Nat})
+      | suc m1 => λ (j : Nat) →
+          match j motive (λ (y : Nat) → Π (_ : Le (suc y) (suc m1)) →
+            {minus (suc m1) y ≡ suc (minus m1 y) : Nat})
+            | 0 => λ (_ : Unit) → refl
+            | suc j1 => λ (h : Le (suc j1) m1) → minus-suc-suc-le m1 j1 h
+
+def times-zero-left : evidence Π (b : Nat) → {times 0 b ≡ 0 : Nat} :=
+  λ (b : Nat) →
+    match b motive (λ (m : Nat) → {times 0 m ≡ 0 : Nat})
+      | 0 => refl
+      | suc m => times-zero-left m
+
+def times-mono-left : evidence Π (+a : Nat) → Π (+a2 : Nat) → Π (b : Nat) →
+                               Π (_ : Le a a2) → Le (times a b) (times a2 b) :=
+  λ (+a : Nat) → λ (+a2 : Nat) → λ (b : Nat) →
+    match b motive (λ (m : Nat) → Π (_ : Le a a2) → Le (times a m) (times a2 m))
+      | 0 => λ (_ : Le a a2) → tt
+      | suc m => λ (ha : Le a a2) →
+          let (ha1, ha2) = le-copy a a2 ha in
+          le-trans (plus a (times a m)) (plus a2 (times a m)) (plus a2 (times a2 m))
+            (plus-mono-left a a2 (times a m) ha1)
+            (plus-mono-right (times a m) (times a2 m) a2 (times-mono-left a a2 m ha2))
+
+def times-mono-right : evidence Π (+a : Nat) → Π (b : Nat) → Π (b2 : Nat) →
+                                Π (_ : Le b b2) → Le (times a b) (times a b2) :=
+  λ (+a : Nat) → λ (b : Nat) →
+    match b motive (λ (x : Nat) → Π (b2 : Nat) → Π (_ : Le x b2) → Le (times a x) (times a b2))
+      | 0 => λ (b2 : Nat) → λ (_ : Le 0 b2) → tt
+      | suc b1 => λ (b2 : Nat) →
+          match b2 motive (λ (y : Nat) → Π (_ : Le (suc b1) y) → Le (times a (suc b1)) (times a y))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (plus a (times a b1)) 0)
+            | suc b2p => λ (h : Le b1 b2p) →
+                plus-mono-right (times a b1) (times a b2p) a (times-mono-right a b1 b2p h)
+
+def times-mono : evidence Π (+a : Nat) → Π (+a2 : Nat) → Π (+b : Nat) → Π (+b2 : Nat) →
+                          Π (_ : Le a a2) → Π (_ : Le b b2) → Le (times a b) (times a2 b2) :=
+  λ (+a : Nat) → λ (+a2 : Nat) → λ (+b : Nat) → λ (+b2 : Nat) →
+  λ (ha : Le a a2) → λ (hb : Le b b2) →
+    le-trans (times a b) (times a2 b) (times a2 b2)
+      (times-mono-left a a2 b ha)
+      (times-mono-right a2 b b2 hb)
+
+def times-cancel-lt : evidence Π (+m : Nat) → Π (+a : Nat) → Π (+b : Nat) →
+                               Π (_ : Le (suc (times (suc m) a)) (times (suc m) b)) →
+                               Le (suc a) b :=
+  λ (+m : Nat) → λ (+a : Nat) → λ (+b : Nat) →
+  λ (h : Le (suc (times (suc m) a)) (times (suc m) b)) →
+    match (le-total b a) motive (λ _ → Le (suc a) b)
+      | inl ba =>
+          matchEmpty
+            (le-not-gt (times (suc m) b) (times (suc m) a)
+              (times-mono-right (suc m) b a ba) h)
+            motive (λ _ → Le (suc a) b)
+      | inr ab => ab
+
+def le-const-u32 : evidence Π (a : U32) → Π (b : U32) → Π (d : U32) →
+                            Π (_ : {subc b a ≡ wsome d : Opt U32}) →
+                            Le (toNat a) (toNat b) :=
+  λ (a : U32) → λ (b : U32) → λ (d : U32) → λ (h : {subc b a ≡ wsome d : Opt U32}) →
+    subc-fit-u32 b a d h
+
+def add-const-u32 : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) →
+                             Π (_ : {addc a b ≡ wsome c : Opt U32}) →
+                             {plus (toNat a) (toNat b) ≡ toNat c : Nat} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → λ (h : {addc a b ≡ wsome c : Opt U32}) →
+    sym Nat (toNat c) (plus (toNat a) (toNat b)) (addc-val-u32 a b c h)
+
+def mul-const-u32 : evidence Π (a : U32) → Π (b : U32) → Π (c : U32) →
+                             Π (_ : {mulc a b ≡ wsome c : Opt U32}) →
+                             {times (toNat a) (toNat b) ≡ toNat c : Nat} :=
+  λ (a : U32) → λ (b : U32) → λ (c : U32) → λ (h : {mulc a b ≡ wsome c : Opt U32}) →
+    sym Nat (toNat c) (times (toNat a) (toNat b)) (mulc-val-u32 a b c h)
+
+def quotGo-inv-zero : evidence Π (+m : Nat) → Π (+k : Nat) → Π (+n1 : Nat) →
+                               {plus (times (suc m) (suc k)) (plus n1 (minus m m))
+                                ≡ plus (times (suc m) k) (plus (suc n1) m) : Nat} :=
+  λ (+m : Nat) → λ (+k : Nat) → λ (+n1 : Nat) →
+    eq-trans Nat
+      (plus (times (suc m) (suc k)) (plus n1 (minus m m)))
+      (plus (plus (suc m) (times (suc m) k)) n1)
+      (plus (times (suc m) k) (plus (suc n1) m))
+      (rewrite (minus-self m)
+         motive (λ z → {plus (plus (suc m) (times (suc m) k)) (plus n1 z)
+                        ≡ plus (plus (suc m) (times (suc m) k)) n1 : Nat}) in
+       cong Nat Nat (λ (w : Nat) → plus (plus (suc m) (times (suc m) k)) w)
+         (plus n1 0) n1 (plus-zero n1))
+      (eq-trans Nat
+        (plus (plus (suc m) (times (suc m) k)) n1)
+        (plus (times (suc m) k) (plus (suc m) n1))
+        (plus (times (suc m) k) (plus (suc n1) m))
+        (rewrite (plus-comm (suc m) (times (suc m) k))
+           motive (λ z → {plus z n1 ≡ plus (times (suc m) k) (plus (suc m) n1) : Nat}) in
+         plus-assoc (times (suc m) k) (suc m) n1)
+        (cong Nat Nat (λ (w : Nat) → plus (times (suc m) k) w)
+          (plus (suc m) n1) (plus (suc n1) m)
+          (cong Nat Nat (λ (z : Nat) → suc z) (plus m n1) (plus n1 m) (plus-comm m n1))))
+
+def quotGo-inv-suc : evidence Π (+m : Nat) → Π (+n1 : Nat) → Π (+j1 : Nat) →
+                              Π (_ : Le (suc j1) m) →
+                              {plus n1 (minus m j1) ≡ plus (suc n1) (minus m (suc j1)) : Nat} :=
+  λ (+m : Nat) → λ (+n1 : Nat) → λ (+j1 : Nat) → λ (hj : Le (suc j1) m) →
+    eq-trans Nat
+      (plus n1 (minus m j1))
+      (plus n1 (suc (minus m (suc j1))))
+      (suc (plus n1 (minus m (suc j1))))
+      (cong Nat Nat (λ (z : Nat) → plus n1 z) (minus m j1) (suc (minus m (suc j1)))
+        (minus-suc-suc-le m j1 hj))
+      (plus_suc n1 (minus m (suc j1)))
+
+def quotGo-bounds : evidence
+    Π (+m : Nat) → Π (n : Nat) → Π (+k : Nat) → Π (+j : Nat) → Π (_ : Le j m) →
+    Le (times (suc m) (quotGo k m n j)) (plus (times (suc m) k) (plus n (minus m j))) ×
+    Le (suc (plus (times (suc m) k) (plus n (minus m j))))
+       (times (suc m) (suc (quotGo k m n j))) :=
+  λ (+m : Nat) → λ (n : Nat) →
+    match n motive (λ (n0 : Nat) →
+      Π (+k : Nat) → Π (+j : Nat) → Π (_ : Le j m) →
+      Le (times (suc m) (quotGo k m n0 j)) (plus (times (suc m) k) (plus n0 (minus m j))) ×
+      Le (suc (plus (times (suc m) k) (plus n0 (minus m j))))
+         (times (suc m) (suc (quotGo k m n0 j))))
+      | 0 => λ (+k : Nat) → λ (+j : Nat) → λ (_ : Le j m) →
+          (le-plus-left (times (suc m) k) (minus m j),
+           rewrite (sym Nat (plus (times (suc m) k) (suc (minus m j)))
+                            (suc (plus (times (suc m) k) (minus m j)))
+                            (plus_suc (times (suc m) k) (minus m j)))
+             motive (λ z → Le z (plus (suc m) (times (suc m) k))) in
+           rewrite (plus-comm (suc m) (times (suc m) k))
+             motive (λ z → Le (plus (times (suc m) k) (suc (minus m j))) z) in
+           plus-mono-right (suc (minus m j)) (suc m) (times (suc m) k)
+             (minus-le-self m j))
+      | suc n1 => λ (+k : Nat) → λ (+j : Nat) →
+          (match j motive (λ (j0 : Nat) → Π (_ : Le j0 m) →
+             Le (times (suc m) (quotGo k m (suc n1) j0))
+                (plus (times (suc m) k) (plus (suc n1) (minus m j0))) ×
+             Le (suc (plus (times (suc m) k) (plus (suc n1) (minus m j0))))
+                (times (suc m) (suc (quotGo k m (suc n1) j0))))
+            | 0 => λ (_ : Unit) →
+                let (lb, ub) = quotGo-bounds m n1 (suc k) m (le-refl m) in
+                (rewrite (sym Nat
+                            (plus (times (suc m) (suc k)) (plus n1 (minus m m)))
+                            (plus (times (suc m) k) (plus (suc n1) m))
+                            (quotGo-inv-zero m k n1))
+                   motive (λ z → Le (times (suc m) (quotGo (suc k) m n1 m)) z) in lb,
+                 rewrite (sym Nat
+                            (plus (times (suc m) (suc k)) (plus n1 (minus m m)))
+                            (plus (times (suc m) k) (plus (suc n1) m))
+                            (quotGo-inv-zero m k n1))
+                   motive (λ z → Le (suc z) (times (suc m) (suc (quotGo (suc k) m n1 m)))) in ub)
+            | suc j1 => λ (hj : Le (suc j1) m) →
+                let (hj1, hj2) = le-copy (suc j1) m hj in
+                let (lb, ub) = quotGo-bounds m n1 k j1 (le-trans j1 (suc j1) m (le-suc-step j1) hj1) in
+                (rewrite (sym Nat
+                            (plus n1 (minus m j1))
+                            (plus (suc n1) (minus m (suc j1)))
+                            (quotGo-inv-suc m n1 j1 hj2))
+                   motive (λ z → Le (times (suc m) (quotGo k m n1 j1)) (plus (times (suc m) k) z)) in lb,
+                 rewrite (sym Nat
+                            (plus n1 (minus m j1))
+                            (plus (suc n1) (minus m (suc j1)))
+                            (quotGo-inv-suc m n1 j1 hj2))
+                   motive (λ z → Le (suc (plus (times (suc m) k) z)) (times (suc m) (suc (quotGo k m n1 j1)))) in ub))
+
+def quot-clean-init : evidence Π (+m : Nat) → Π (+n : Nat) → {plus n (minus m m) ≡ n : Nat} :=
+  λ (+m : Nat) → λ (+n : Nat) →
+    eq-trans Nat (plus n (minus m m)) (plus n 0) n
+      (cong Nat Nat (λ (z : Nat) → plus n z) (minus m m) 0 (minus-self m))
+      (plus-zero n)
+
+def quot-bounds : evidence Π (+m : Nat) → Π (+n : Nat) →
+                           Le (times (suc m) (quot n (suc m))) n ×
+                           Le (suc n) (times (suc m) (suc (quot n (suc m)))) :=
+  λ (+m : Nat) → λ (+n : Nat) →
+    let (lb, ub) = quotGo-bounds m n 0 m (le-refl m) in
+    (rewrite (sym Nat (plus n (minus m m)) n (quot-clean-init m n))
+       motive (λ z → Le (times (suc m) (quot n (suc m))) z) in lb,
+     rewrite (sym Nat (plus n (minus m m)) n (quot-clean-init m n))
+       motive (λ z → Le (suc z) (times (suc m) (suc (quot n (suc m))))) in ub)
+
+def quot-le-upper : evidence Π (+m : Nat) → Π (+n : Nat) → Π (+b : Nat) →
+                             Π (_ : Le (suc n) (times (suc m) (suc b))) →
+                             Le (quot n (suc m)) b :=
+  λ (+m : Nat) → λ (+n : Nat) → λ (+b : Nat) →
+  λ (h : Le (suc n) (times (suc m) (suc b))) →
+    let (lb, _) = quot-bounds m n in
+    times-cancel-lt m (quot n (suc m)) (suc b)
+      (le-trans (suc (times (suc m) (quot n (suc m)))) (suc n) (times (suc m) (suc b)) lb h)
+
+def quot-mono : evidence Π (+m : Nat) → Π (+a : Nat) → Π (+b : Nat) →
+                         Π (_ : Le a b) → Le (quot a (suc m)) (quot b (suc m)) :=
+  λ (+m : Nat) → λ (+a : Nat) → λ (+b : Nat) → λ (hab : Le a b) →
+    let (_, ubb) = quot-bounds m b in
+    quot-le-upper m a (quot b (suc m))
+      (le-trans (suc a) (suc b) (times (suc m) (suc (quot b (suc m)))) hab ubb)
+
+-- ---------------------------------------------------------------------------
+-- 2. Factored Multi-Actuator Actions, Signed Fixed-Point SInt, and Constants
+-- ---------------------------------------------------------------------------
+
+data JointTorque : Type where
+  tNeg  : JointTorque
+  tZero : JointTorque
+  tPos  : JointTorque
+
+data Action : Type where
+  mkAct : Π (+u1 : JointTorque) → Π (+u2 : JointTorque) → Action
+
+def torqueToU32 : run Π (u : JointTorque) → U32 :=
+  λ (u : JointTorque) →
+    match u motive (λ _ → U32)
+      | tNeg  => toU32 0
+      | tZero => toU32 1
+      | tPos  => toU32 2
+
+-- Packed U32 encoding: code(u1) * 4 + code(u2) in 0..10 (bit-shift unpackable on GPU).
+def actToU32 : run Π (a : Action) → U32 :=
+  λ (a : Action) →
+    match a motive (λ _ → U32)
+      | mkAct u1 u2 => addi (shli (torqueToU32 u1) 2) (torqueToU32 u2)
+
+def torqueCost : run Π (u : JointTorque) → Nat :=
+  λ (u : JointTorque) →
+    match u motive (λ _ → Nat)
+      | tNeg  => 1
+      | tZero => 0
+      | tPos  => 1
+
+def actCtrlCost : run Π (a : Action) → Nat :=
+  λ (a : Action) →
+    match a motive (λ _ → Nat)
+      | mkAct u1 u2 => plus (torqueCost u1) (torqueCost u2)
+
+data Sign : Type where
+  spos : Sign
+  sneg : Sign
+
+data SInt : Type where
+  sInt : Π (+sg : Sign) → Π (+mg : Nat) → SInt
+
+def sZero : run SInt := sInt spos 0
+
+def sSign : run Π (v : SInt) → Sign :=
+  λ (v : SInt) → match v motive (λ _ → Sign) | sInt sg _ => sg
+
+def sMag : run Π (v : SInt) → Nat :=
+  λ (v : SInt) → match v motive (λ _ → Nat) | sInt _ mg => mg
+
+def flipSign : run Π (s : Sign) → Sign :=
+  λ (s : Sign) →
+    match s motive (λ _ → Sign)
+      | spos => sneg
+      | sneg => spos
+
+def mulSign : run Π (a : Sign) → Π (b : Sign) → Sign :=
+  λ (a : Sign) → λ (b : Sign) →
+    match a motive (λ _ → Sign)
+      | spos => b
+      | sneg => flipSign b
+
+def negS : run Π (v : SInt) → SInt :=
+  λ (v : SInt) →
+    match v motive (λ _ → SInt)
+      | sInt sg mg =>
+          (match mg motive (λ _ → SInt)
+            | 0 => sInt spos 0
+            | suc m1 => sInt (flipSign sg) (suc m1))
+
+def mkS : run Π (sg : Sign) → Π (+mg : Nat) → SInt :=
+  λ (sg : Sign) → λ (+mg : Nat) →
+    match mg motive (λ _ → SInt)
+      | 0 => sInt spos 0
+      | suc m1 => sInt sg (suc m1)
+
+def leNatBool : run Π (a : Nat) → Π (b : Nat) → WBool :=
+  λ (a : Nat) → λ (b : Nat) →
+    match (compare a b) motive (λ _ → WBool)
+      | lt => wtrue
+      | eq => wtrue
+      | gt => wfalse
+
+def addS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt sa ma =>
+          (match b motive (λ _ → SInt)
+            | sInt sb mb =>
+                (match sa motive (λ _ → SInt)
+                  | spos =>
+                      (match sb motive (λ _ → SInt)
+                        | spos => mkS spos (plus ma mb)
+                        | sneg =>
+                            (match (leNatBool mb ma) motive (λ _ → SInt)
+                              | wtrue => mkS spos (minus ma mb)
+                              | wfalse => mkS sneg (minus mb ma)))
+                  | sneg =>
+                      (match sb motive (λ _ → SInt)
+                        | spos =>
+                            (match (leNatBool ma mb) motive (λ _ → SInt)
+                              | wtrue => mkS spos (minus mb ma)
+                              | wfalse => mkS sneg (minus ma mb))
+                        | sneg => mkS sneg (plus ma mb))))
+
+def subS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) → addS a (negS b)
+
+def div2048 : run Π (n : Nat) → Nat :=
+  λ (n : Nat) → quot n 2048
+
+def mulPosS : run Π (a : SInt) → Π (+pm : Nat) → SInt :=
+  λ (a : SInt) → λ (+pm : Nat) →
+    match a motive (λ _ → SInt)
+      | sInt sa ma => mkS sa (quot (times ma pm) 2048)
+
+def mulS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt sa ma =>
+          (match b motive (λ _ → SInt)
+            | sInt sb mb => mkS (mulSign sa sb) (quot (times ma mb) 2048))
+
+def encodeSInt : run Π (v : SInt) → U32 :=
+  λ (v : SInt) →
+    match v motive (λ _ → U32)
+      | sInt sg mg =>
+          (match sg motive (λ _ → U32)
+            | spos => addi (toU32 1048576) (toU32 mg)
+            | sneg => subi (toU32 1048576) (toU32 mg))
+
+def sMag-mkS : evidence Π (sg : Sign) → Π (+m : Nat) → {sMag (mkS sg m) ≡ m : Nat} :=
+  λ (sg : Sign) → λ (+m : Nat) →
+    match m motive (λ (k : Nat) → {sMag (mkS sg k) ≡ k : Nat})
+      | 0 => refl
+      | suc _ => refl
+
+def sMag-negS : evidence Π (+v : SInt) → {sMag (negS v) ≡ sMag v : Nat} :=
+  λ (+v : SInt) →
+    match v motive (λ (x : SInt) → {sMag (negS x) ≡ sMag x : Nat})
+      | sInt sg mg =>
+          (match mg motive (λ (k : Nat) → {sMag (negS (sInt sg k)) ≡ k : Nat})
+            | 0 => refl
+            | suc _ => refl)
+
+def sMag-mulPosS : evidence Π (+a : SInt) → Π (+pm : Nat) →
+                            {sMag (mulPosS a pm) ≡ div2048 (times (sMag a) pm) : Nat} :=
+  λ (+a : SInt) → λ (+pm : Nat) →
+    match a motive (λ (x : SInt) → {sMag (mulPosS x pm) ≡ div2048 (times (sMag x) pm) : Nat})
+      | sInt sa ma => sMag-mkS sa (div2048 (times ma pm))
+
+def sMag-mulS : evidence Π (+a : SInt) → Π (+b : SInt) →
+                         {sMag (mulS a b) ≡ div2048 (times (sMag a) (sMag b)) : Nat} :=
+  λ (+a : SInt) → λ (+b : SInt) →
+    match a motive (λ (x : SInt) → {sMag (mulS x b) ≡ div2048 (times (sMag x) (sMag b)) : Nat})
+      | sInt sa ma =>
+          (match b motive (λ (y : SInt) → {sMag (mulS (sInt sa ma) y) ≡ div2048 (times ma (sMag y)) : Nat})
+            | sInt sb mb => sMag-mkS (mulSign sa sb) (div2048 (times ma mb)))
+
+def sMag-addS-le : evidence Π (+a : SInt) → Π (+b : SInt) →
+                            Le (sMag (addS a b)) (plus (sMag a) (sMag b)) :=
+  λ (+a : SInt) → λ (+b : SInt) →
+    match a motive (λ (x : SInt) → Le (sMag (addS x b)) (plus (sMag x) (sMag b)))
+      | sInt sa ma =>
+          (match b motive (λ (y : SInt) → Le (sMag (addS (sInt sa ma) y)) (plus ma (sMag y)))
+            | sInt sb mb =>
+                (match sa motive (λ (s1 : Sign) →
+                   Le (sMag (addS (sInt s1 ma) (sInt sb mb))) (plus ma mb))
+                  | spos =>
+                      (match sb motive (λ (s2 : Sign) →
+                         Le (sMag (addS (sInt spos ma) (sInt s2 mb))) (plus ma mb))
+                        | spos =>
+                            rewrite (sMag-mkS spos (plus ma mb))
+                              motive (λ z → Le z (plus ma mb)) in
+                            le-refl (plus ma mb)
+                        | sneg =>
+                            (match (leNatBool mb ma) motive (λ (wb : WBool) →
+                               Le (sMag (match wb motive (λ _ → SInt)
+                                           | wtrue => mkS spos (minus ma mb)
+                                           | wfalse => mkS sneg (minus mb ma)))
+                                  (plus ma mb))
+                              | wtrue =>
+                                  rewrite (sMag-mkS spos (minus ma mb))
+                                    motive (λ z → Le z (plus ma mb)) in
+                                  le-trans (minus ma mb) ma (plus ma mb)
+                                    (minus-le-self ma mb) (le-plus-left ma mb)
+                              | wfalse =>
+                                  rewrite (sMag-mkS sneg (minus mb ma))
+                                    motive (λ z → Le z (plus ma mb)) in
+                                  le-trans (minus mb ma) mb (plus ma mb)
+                                    (minus-le-self mb ma) (le-plus-right ma mb)))
+                  | sneg =>
+                      (match sb motive (λ (s2 : Sign) →
+                         Le (sMag (addS (sInt sneg ma) (sInt s2 mb))) (plus ma mb))
+                        | spos =>
+                            (match (leNatBool ma mb) motive (λ (wb : WBool) →
+                               Le (sMag (match wb motive (λ _ → SInt)
+                                           | wtrue => mkS spos (minus mb ma)
+                                           | wfalse => mkS sneg (minus ma mb)))
+                                  (plus ma mb))
+                              | wtrue =>
+                                  rewrite (sMag-mkS spos (minus mb ma))
+                                    motive (λ z → Le z (plus ma mb)) in
+                                  le-trans (minus mb ma) mb (plus ma mb)
+                                    (minus-le-self mb ma) (le-plus-right ma mb)
+                              | wfalse =>
+                                  rewrite (sMag-mkS sneg (minus ma mb))
+                                    motive (λ z → Le z (plus ma mb)) in
+                                  le-trans (minus ma mb) ma (plus ma mb)
+                                    (minus-le-self ma mb) (le-plus-left ma mb))
+                        | sneg =>
+                            rewrite (sMag-mkS sneg (plus ma mb))
+                              motive (λ z → Le z (plus ma mb)) in
+                            le-refl (plus ma mb))))
+
+def sMag-subS-le : evidence Π (+a : SInt) → Π (+b : SInt) →
+                            Le (sMag (subS a b)) (plus (sMag a) (sMag b)) :=
+  λ (+a : SInt) → λ (+b : SInt) →
+    rewrite (sym Nat (sMag (negS b)) (sMag b) (sMag-negS b))
+      motive (λ z → Le (sMag (addS a (negS b))) (plus (sMag a) z)) in
+    sMag-addS-le a (negS b)
+
+def leNatBool-true-le : evidence Π (+a : Nat) → Π (+b : Nat) →
+                                 Π (_ : {leNatBool a b ≡ wtrue : WBool}) → Le a b :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (h : {leNatBool a b ≡ wtrue : WBool}) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Π (_ : {match o motive (λ _ → WBool) | lt => wtrue | eq => wtrue | gt => wfalse ≡ wtrue : WBool}) →
+       Le a b)
+      | lt => λ (hc : Le (suc a) b) → λ (_ : {wtrue ≡ wtrue : WBool}) →
+          le-trans a (suc a) b (le-suc-step a) hc
+      | eq => λ (hc : {a ≡ b : Nat}) → λ (_ : {wtrue ≡ wtrue : WBool}) →
+          rewrite hc motive (λ z → Le z b) in le-refl b
+      | gt => λ (_ : Le (suc b) a) → λ (he : {wfalse ≡ wtrue : WBool}) →
+          rewrite he motive (λ wb → match wb motive (λ _ → Type) | wtrue => Unit | wfalse => Le a b) in tt)
+      (compare-sound a b) h
+
+def leNatBool-false-gt : evidence Π (+a : Nat) → Π (+b : Nat) →
+                                  Π (_ : {leNatBool a b ≡ wfalse : WBool}) → Le (suc b) a :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (h : {leNatBool a b ≡ wfalse : WBool}) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Π (_ : {match o motive (λ _ → WBool) | lt => wtrue | eq => wtrue | gt => wfalse ≡ wfalse : WBool}) →
+       Le (suc b) a)
+      | lt => λ (_ : Le (suc a) b) → λ (he : {wtrue ≡ wfalse : WBool}) →
+          rewrite he motive (λ wb → match wb motive (λ _ → Type) | wtrue => Le (suc b) a | wfalse => Unit) in tt
+      | eq => λ (_ : {a ≡ b : Nat}) → λ (he : {wtrue ≡ wfalse : WBool}) →
+          rewrite he motive (λ wb → match wb motive (λ _ → Type) | wtrue => Le (suc b) a | wfalse => Unit) in tt
+      | gt => λ (hc : Le (suc b) a) → λ (_ : {wfalse ≡ wfalse : WBool}) → hc)
+      (compare-sound a b) h
+
+-- ---------------------------------------------------------------------------
+-- 3. Exact Fixed-Point (SInt / Nat) 3-Link Viscous Swimmer Dynamics
+-- ---------------------------------------------------------------------------
+
+def SCALE_N     : run Nat := 2048
+def BIAS_N      : run Nat := 1048576
+def TAU_N       : run Nat := 82
+def D_COEF_N    : run Nat := 256
+def K_COEF_N    : run Nat := 6144
+def Q_KEEP_N    : run Nat := 1802
+def G_COEF_N    : run Nat := 10240
+def C_TH_N      : run Nat := 531
+def C_VP1_N     : run Nat := 303
+def C_VP2_N     : run Nat := 152
+def C_VN_N      : run Nat := 341
+def INV_6_N     : run Nat := 341
+def R_OFFSET_N  : run Nat := 65536
+def R_SHIFT_N   : run Nat := 983040
+def HORIZON_N   : run Nat := 1000
+
+def torqueImpulseExact : run Π (u : JointTorque) → SInt :=
+  λ (u : JointTorque) →
+    match u motive (λ _ → SInt)
+      | tNeg  => sInt sneg G_COEF_N
+      | tZero => sZero
+      | tPos  => sInt spos G_COEF_N
+
+def sinCorrExact : run Π (+m : Nat) → Nat :=
+  λ (+m : Nat) →
+    quot (times (quot (times (quot (times m m) 2048) m) 2048) INV_6_N) 2048
+
+def sinMagExact : run Π (+m : Nat) → Nat :=
+  λ (+m : Nat) → minus m (sinCorrExact m)
+
+def sinSExact : run Π (+th : SInt) → SInt :=
+  λ (+th : SInt) →
+    match th motive (λ _ → SInt)
+      | sInt sg mg => mkS sg (sinMagExact mg)
+
+def cosMagExact : run Π (+m : Nat) → Nat :=
+  λ (+m : Nat) → minus SCALE_N (quot (quot (times m m) 2048) 2)
+
+def cosSExact : run Π (+th : SInt) → SInt :=
+  λ (+th : SInt) → mkS spos (cosMagExact (sMag th))
+
+def jointDriveExact : run Π (+dq : SInt) → Π (u : JointTorque) → SInt :=
+  λ (+dq : SInt) → λ (u : JointTorque) →
+    addS (mulPosS dq D_COEF_N) (torqueImpulseExact u)
+
+def nextDqExact : run Π (+q : SInt) → Π (+dq : SInt) → Π (u : JointTorque) → SInt :=
+  λ (+q : SInt) → λ (+dq : SInt) → λ (u : JointTorque) →
+    subS (jointDriveExact dq u) (mulPosS q K_COEF_N)
+
+def nextQExact : run Π (+q : SInt) → Π (+dq : SInt) → Π (u : JointTorque) → SInt :=
+  λ (+q : SInt) → λ (+dq : SInt) → λ (u : JointTorque) →
+    addS (mulPosS q Q_KEEP_N) (mulPosS (jointDriveExact dq u) TAU_N)
+
+def bodyThetaExact : run Π (+thBar : SInt) → Π (+q1 : SInt) → Π (+q2 : SInt) → SInt :=
+  λ (+thBar : SInt) → λ (+q1 : SInt) → λ (+q2 : SInt) →
+    addS thBar (mulPosS (subS q1 q2) C_TH_N)
+
+def vparExact : run Π (+q1 : SInt) → Π (+q2 : SInt) → Π (+dq1n : SInt) → Π (+dq2n : SInt) → SInt :=
+  λ (+q1 : SInt) → λ (+q2 : SInt) → λ (+dq1n : SInt) → λ (+dq2n : SInt) →
+    addS
+      (mulPosS (subS (mulS q1 dq1n) (mulS q2 dq2n)) C_VP1_N)
+      (mulPosS (subS (mulS q1 dq2n) (mulS q2 dq1n)) C_VP2_N)
+
+def vperpExact : run Π (+dq1n : SInt) → Π (+dq2n : SInt) → SInt :=
+  λ (+dq1n : SInt) → λ (+dq2n : SInt) →
+    mulPosS (addS dq1n dq2n) C_VN_N
+
+def vxFromBodyExact : run Π (+th : SInt) → Π (+vpar : SInt) → Π (+vperp : SInt) → SInt :=
+  λ (+th : SInt) → λ (+vpar : SInt) → λ (+vperp : SInt) →
+    subS (mulS vpar (cosSExact th)) (mulS vperp (sinSExact th))
+
+def vyFromBodyExact : run Π (+th : SInt) → Π (+vpar : SInt) → Π (+vperp : SInt) → SInt :=
+  λ (+th : SInt) → λ (+vpar : SInt) → λ (+vperp : SInt) →
+    addS (mulS vpar (sinSExact th)) (mulS vperp (cosSExact th))
+
+data ExactState : Type where
+  exactState :
+    Π (+x : SInt) → Π (+y : SInt) → Π (+thBar : SInt) →
+    Π (+q1 : SInt) → Π (+q2 : SInt) →
+    Π (+dq1 : SInt) → Π (+dq2 : SInt) →
+    Π (+st : Nat) → ExactState
+
+def esX     : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState x _ _ _ _ _ _ _ => x
+def esY     : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ y _ _ _ _ _ _ => y
+def esThBar : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ _ tb _ _ _ _ _ => tb
+def esQ1    : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ _ _ q1 _ _ _ _ => q1
+def esQ2    : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ _ _ _ q2 _ _ _ => q2
+def esDq1   : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ _ _ _ _ dq1 _ _ => dq1
+def esDq2   : run Π (s : ExactState) → SInt := λ (s : ExactState) → match s motive (λ _ → SInt) | exactState _ _ _ _ _ _ dq2 _ => dq2
+def esStep  : run Π (s : ExactState) → Nat  := λ (s : ExactState) → match s motive (λ _ → Nat)  | exactState _ _ _ _ _ _ _ st => st
+
+def initExactState : run ExactState :=
+  exactState sZero sZero sZero sZero sZero sZero sZero 0
+
+def stepVxExact : run Π (+s : ExactState) → Π (+a : Action) → SInt :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match s motive (λ _ → SInt)
+      | exactState _ _ tb q1 q2 dq1 dq2 _ =>
+          (match a motive (λ _ → SInt)
+            | mkAct u1 u2 =>
+                vxFromBodyExact
+                  (bodyThetaExact tb q1 q2)
+                  (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                  (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)))
+
+def stepVyExact : run Π (+s : ExactState) → Π (+a : Action) → SInt :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match s motive (λ _ → SInt)
+      | exactState _ _ tb q1 q2 dq1 dq2 _ =>
+          (match a motive (λ _ → SInt)
+            | mkAct u1 u2 =>
+                vyFromBodyExact
+                  (bodyThetaExact tb q1 q2)
+                  (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                  (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2)))
+
+def stepExact : run Π (+s : ExactState) → Π (+a : Action) → ExactState :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    match s motive (λ _ → ExactState)
+      | exactState x y tb q1 q2 dq1 dq2 st =>
+          (match a motive (λ _ → ExactState)
+            | mkAct u1 u2 =>
+                exactState
+                  (addS x (vxFromBodyExact (bodyThetaExact tb q1 q2)
+                             (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                             (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))))
+                  (addS y (vyFromBodyExact (bodyThetaExact tb q1 q2)
+                             (vparExact q1 q2 (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))
+                             (vperpExact (nextDqExact q1 dq1 u1) (nextDqExact q2 dq2 u2))))
+                  tb
+                  (nextQExact q1 dq1 u1)
+                  (nextQExact q2 dq2 u2)
+                  (nextDqExact q1 dq1 u1)
+                  (nextDqExact q2 dq2 u2)
+                  (suc st))
+
+def sValExact : run Π (v : SInt) → Nat :=
+  λ (v : SInt) →
+    match v motive (λ _ → Nat)
+      | sInt sg mg =>
+          (match sg motive (λ _ → Nat)
+            | spos => plus mg BIAS_N
+            | sneg => minus BIAS_N mg)
+
+def rewardFromVxExact : run Π (+vx : SInt) → Π (+cost : Nat) → Nat :=
+  λ (+vx : SInt) → λ (+cost : Nat) →
+    match vx motive (λ _ → Nat)
+      | sInt sg mg =>
+          (match sg motive (λ _ → Nat)
+            | spos => minus (plus mg R_OFFSET_N) cost
+            | sneg => minus R_OFFSET_N (plus mg cost))
+
+def stepRewardExact : run Π (+s : ExactState) → Π (+a : Action) → Nat :=
+  λ (+s : ExactState) → λ (+a : Action) →
+    rewardFromVxExact (stepVxExact s a) (actCtrlCost a)
+
+-- ---------------------------------------------------------------------------
+-- 4. Q11 Biased U32 Single-Environment Dynamics (WGSL U32 Fragment)
+-- ---------------------------------------------------------------------------
+
+def SCALE    : run U32 := toU32 2048
+def BIAS     : run U32 := toU32 1048576
+def TAU      : run U32 := toU32 82
+def D_COEF   : run U32 := toU32 256
+def K_COEF   : run U32 := toU32 6144
+def Q_KEEP   : run U32 := toU32 1802
+def G_COEF   : run U32 := toU32 10240
+def C_TH     : run U32 := toU32 531
+def C_VP1    : run U32 := toU32 303
+def C_VP2    : run U32 := toU32 152
+def C_VN     : run U32 := toU32 341
+def INV_6    : run U32 := toU32 341
+def R_SHIFT  : run U32 := toU32 983040
+
+def fpAdd : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) → subi (addi a b) BIAS
+
+def fpSub : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) → subi (addi a BIAS) b
+
+def fpAbs : run Π (+a : U32) → U32 :=
+  λ (+a : U32) →
+    match (lti a BIAS) motive (λ _ → U32)
+      | wtrue => subi BIAS a
+      | wfalse => subi a BIAS
+
+def fpMulPos : run Π (+a : U32) → Π (+pm : U32) → U32 :=
+  λ (+a : U32) → λ (+pm : U32) →
+    match (lti a BIAS) motive (λ _ → U32)
+      | wtrue => subi BIAS (shri (muli (subi BIAS a) pm) 11)
+      | wfalse => addi BIAS (shri (muli (subi a BIAS) pm) 11)
+
+-- Second copy so nested scaled multiplies do not share an inline frame in WGSL.
+def fpMulPos2 : run Π (+a : U32) → Π (+pm : U32) → U32 :=
+  λ (+a : U32) → λ (+pm : U32) →
+    match (lti a BIAS) motive (λ _ → U32)
+      | wtrue => subi BIAS (shri (muli (subi BIAS a) pm) 11)
+      | wfalse => addi BIAS (shri (muli (subi a BIAS) pm) 11)
+
+def fpMulSigned : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    match (lti a BIAS) motive (λ _ → U32)
+      | wtrue =>
+          (match (lti b BIAS) motive (λ _ → U32)
+            | wtrue => addi BIAS (shri (muli (subi BIAS a) (subi BIAS b)) 11)
+            | wfalse => subi BIAS (shri (muli (subi BIAS a) (subi b BIAS)) 11))
+      | wfalse =>
+          (match (lti b BIAS) motive (λ _ → U32)
+            | wtrue => subi BIAS (shri (muli (subi a BIAS) (subi BIAS b)) 11)
+            | wfalse => addi BIAS (shri (muli (subi a BIAS) (subi b BIAS)) 11))
+
+def sinMagFromAbs : run Π (+m : U32) → U32 :=
+  λ (+m : U32) →
+    subi m (shri (muli (shri (muli (shri (muli m m) 11) m) 11) INV_6) 11)
+
+def sinU32 : run Π (+th : U32) → U32 :=
+  λ (+th : U32) →
+    match (lti th BIAS) motive (λ _ → U32)
+      | wtrue => subi BIAS (sinMagFromAbs (subi BIAS th))
+      | wfalse => addi BIAS (sinMagFromAbs (subi th BIAS))
+
+def cosU32 : run Π (+th : U32) → U32 :=
+  λ (+th : U32) →
+    addi BIAS (subi SCALE (shri (shri (muli (fpAbs th) (fpAbs th)) 11) 1))
+
+def torqueCodeToImpulseU32 : run Π (+tc : U32) → U32 :=
+  λ (+tc : U32) →
+    match (eqi tc (toU32 0)) motive (λ _ → U32)
+      | wtrue => subi BIAS G_COEF
+      | wfalse =>
+          (match (eqi tc (toU32 2)) motive (λ _ → U32)
+            | wtrue => addi BIAS G_COEF
+            | wfalse => BIAS)
+
+def torqueCodeCostU32 : run Π (+tc : U32) → U32 :=
+  λ (+tc : U32) →
+    match (eqi tc (toU32 1)) motive (λ _ → U32)
+      | wtrue => toU32 0
+      | wfalse => toU32 1
+
+def jointDrive1U32 : run Π (+dq1 : U32) → Π (+act : U32) → U32 :=
+  λ (+dq1 : U32) → λ (+act : U32) →
+    fpAdd (fpMulPos dq1 D_COEF) (torqueCodeToImpulseU32 (shri act 2))
+
+def jointDrive2U32 : run Π (+dq2 : U32) → Π (+act : U32) → U32 :=
+  λ (+dq2 : U32) → λ (+act : U32) →
+    fpAdd (fpMulPos dq2 D_COEF) (torqueCodeToImpulseU32 (andi act (toU32 3)))
+
+def nextDqU32 : run Π (+drive : U32) → Π (+q : U32) → U32 :=
+  λ (+drive : U32) → λ (+q : U32) →
+    fpSub drive (fpMulPos q K_COEF)
+
+def nextQU32 : run Π (+q : U32) → Π (+drive : U32) → U32 :=
+  λ (+q : U32) → λ (+drive : U32) →
+    fpAdd (fpMulPos q Q_KEEP) (fpMulPos2 drive TAU)
+
+def bodyThetaU32 : run Π (+thBar : U32) → Π (+qDiff : U32) → U32 :=
+  λ (+thBar : U32) → λ (+qDiff : U32) →
+    fpAdd thBar (fpMulPos qDiff C_TH)
+
+def vparDiagU32 : run Π (+p11 : U32) → Π (+p22 : U32) → U32 :=
+  λ (+p11 : U32) → λ (+p22 : U32) →
+    fpMulPos (fpSub p11 p22) C_VP1
+
+def vparCrossU32 : run Π (+p12 : U32) → Π (+p21 : U32) → U32 :=
+  λ (+p12 : U32) → λ (+p21 : U32) →
+    fpMulPos (fpSub p12 p21) C_VP2
+
+def vperpU32 : run Π (+dq1n : U32) → Π (+dq2n : U32) → U32 :=
+  λ (+dq1n : U32) → λ (+dq2n : U32) →
+    fpMulPos (fpAdd dq1n dq2n) C_VN
+
+def rewardU32 : run Π (+vx : U32) → Π (+act : U32) → U32 :=
+  λ (+vx : U32) → λ (+act : U32) →
+    subi vx (addi R_SHIFT (addi (torqueCodeCostU32 (shri act 2)) (torqueCodeCostU32 (andi act (toU32 3)))))
+
+def incStepU32 : run Π (+st : U32) → U32 :=
+  λ (+st : U32) → addi st (toU32 1)
+
+data U32State : Type where
+  u32State :
+    Π (+x : U32) → Π (+y : U32) → Π (+thBar : U32) →
+    Π (+q1 : U32) → Π (+q2 : U32) →
+    Π (+dq1 : U32) → Π (+dq2 : U32) →
+    Π (+st : U32) → U32State
+
+def initU32State : run U32State :=
+  u32State BIAS BIAS BIAS BIAS BIAS BIAS BIAS (toU32 0)
+
+def encodeState : run Π (s : ExactState) → U32State :=
+  λ (s : ExactState) →
+    match s motive (λ _ → U32State)
+      | exactState x y tb q1 q2 dq1 dq2 st =>
+          u32State (encodeSInt x) (encodeSInt y) (encodeSInt tb)
+                   (encodeSInt q1) (encodeSInt q2)
+                   (encodeSInt dq1) (encodeSInt dq2) (toU32 st)
+
+def stepVxFromPartsU32 : run
+    Π (+th : U32) → Π (+vpar : U32) → Π (+vperp : U32) → U32 :=
+  λ (+th : U32) → λ (+vpar : U32) → λ (+vperp : U32) →
+    fpSub (fpMulSigned vpar (cosU32 th)) (fpMulSigned vperp (sinU32 th))
+
+def stepVyFromPartsU32 : run
+    Π (+th : U32) → Π (+vpar : U32) → Π (+vperp : U32) → U32 :=
+  λ (+th : U32) → λ (+vpar : U32) → λ (+vperp : U32) →
+    fpAdd (fpMulSigned vpar (sinU32 th)) (fpMulSigned vperp (cosU32 th))
+
+def stepStateFromDrivesU32 : run
+    Π (+x : U32) → Π (+y : U32) → Π (+tb : U32) →
+    Π (+q1 : U32) → Π (+q2 : U32) → Π (+st : U32) →
+    Π (+dr1 : U32) → Π (+dr2 : U32) → U32State :=
+  λ (+x : U32) → λ (+y : U32) → λ (+tb : U32) →
+  λ (+q1 : U32) → λ (+q2 : U32) → λ (+st : U32) →
+  λ (+dr1 : U32) → λ (+dr2 : U32) →
+    u32State
+      (fpAdd x (stepVxFromPartsU32
+        (bodyThetaU32 tb (fpSub q1 q2))
+        (fpAdd (vparDiagU32 (fpMulSigned q1 (nextDqU32 dr1 q1)) (fpMulSigned q2 (nextDqU32 dr2 q2)))
+               (vparCrossU32 (fpMulSigned q1 (nextDqU32 dr2 q2)) (fpMulSigned q2 (nextDqU32 dr1 q1))))
+        (vperpU32 (nextDqU32 dr1 q1) (nextDqU32 dr2 q2))))
+      (fpAdd y (stepVyFromPartsU32
+        (bodyThetaU32 tb (fpSub q1 q2))
+        (fpAdd (vparDiagU32 (fpMulSigned q1 (nextDqU32 dr1 q1)) (fpMulSigned q2 (nextDqU32 dr2 q2)))
+               (vparCrossU32 (fpMulSigned q1 (nextDqU32 dr2 q2)) (fpMulSigned q2 (nextDqU32 dr1 q1))))
+        (vperpU32 (nextDqU32 dr1 q1) (nextDqU32 dr2 q2))))
+      tb
+      (nextQU32 q1 dr1)
+      (nextQU32 q2 dr2)
+      (nextDqU32 dr1 q1)
+      (nextDqU32 dr2 q2)
+      (incStepU32 st)
+
+def stepStateU32 : run Π (s : U32State) → Π (+act : U32) → U32State :=
+  λ (s : U32State) → λ (+act : U32) →
+    match s motive (λ _ → U32State)
+      | u32State x y tb q1 q2 dq1 dq2 st =>
+          stepStateFromDrivesU32 x y tb q1 q2 st (jointDrive1U32 dq1 act) (jointDrive2U32 dq2 act)
+
+def stepRewardU32 : run Π (s : U32State) → Π (+act : U32) → U32 :=
+  λ (s : U32State) → λ (+act : U32) →
+    match s motive (λ _ → U32)
+      | u32State _ _ tb q1 q2 dq1 dq2 _ =>
+          rewardU32
+            (stepVxFromPartsU32
+              (bodyThetaU32 tb (fpSub q1 q2))
+              (fpAdd
+                (vparDiagU32 (fpMulSigned q1 (nextDqU32 (jointDrive1U32 dq1 act) q1))
+                             (fpMulSigned q2 (nextDqU32 (jointDrive2U32 dq2 act) q2)))
+                (vparCrossU32 (fpMulSigned q1 (nextDqU32 (jointDrive2U32 dq2 act) q2))
+                              (fpMulSigned q2 (nextDqU32 (jointDrive1U32 dq1 act) q1))))
+              (vperpU32 (nextDqU32 (jointDrive1U32 dq1 act) q1)
+                        (nextDqU32 (jointDrive2U32 dq2 act) q2)))
+            act
+
+-- ---------------------------------------------------------------------------
+-- 5. Batched SoA GPU Kernels (emitted to WGSL)
+-- ---------------------------------------------------------------------------
+
+def batchInitFpZero : run Π (n : Nat) → Vec U32 n :=
+  λ (n : Nat) → ggen U32 n (λ (_ : Fin n) → toU32 1048576)
+
+def batchInitZeroU32 : run Π (n : Nat) → Vec U32 n :=
+  λ (n : Nat) → ggen U32 n (λ (_ : Fin n) → toU32 0)
+
+def batchFpAdd : run Π (-n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) →
+    gzip U32 U32 U32 n a (λ (x : U32) → λ (y : U32) → fpAdd x y) b
+
+def batchFpSub : run Π (-n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) →
+    gzip U32 U32 U32 n a (λ (x : U32) → λ (y : U32) → fpSub x y) b
+
+def batchFpMul : run Π (-n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) →
+    gzip U32 U32 U32 n a (λ (x : U32) → λ (y : U32) → fpMulSigned x y) b
+
+def batchSin : run Π (-n : Nat) → Π (ths : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (ths : Vec U32 n) →
+    gmap U32 U32 n (λ (th : U32) → sinU32 th) ths
+
+def batchCos : run Π (-n : Nat) → Π (ths : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (ths : Vec U32 n) →
+    gmap U32 U32 n (λ (th : U32) → cosU32 th) ths
+
+def batchJointDrive1 : run Π (-n : Nat) → Π (dq1s : Vec U32 n) → Π (acts : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (dq1s : Vec U32 n) → λ (acts : Vec U32 n) →
+    gzip U32 U32 U32 n dq1s (λ (dq : U32) → λ (a : U32) → jointDrive1U32 dq a) acts
+
+def batchJointDrive2 : run Π (-n : Nat) → Π (dq2s : Vec U32 n) → Π (acts : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (dq2s : Vec U32 n) → λ (acts : Vec U32 n) →
+    gzip U32 U32 U32 n dq2s (λ (dq : U32) → λ (a : U32) → jointDrive2U32 dq a) acts
+
+def batchNextDq : run Π (-n : Nat) → Π (drives : Vec U32 n) → Π (qs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (drives : Vec U32 n) → λ (qs : Vec U32 n) →
+    gzip U32 U32 U32 n drives (λ (dr : U32) → λ (q : U32) → nextDqU32 dr q) qs
+
+def batchNextQ : run Π (-n : Nat) → Π (qs : Vec U32 n) → Π (drives : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (qs : Vec U32 n) → λ (drives : Vec U32 n) →
+    gzip U32 U32 U32 n qs (λ (q : U32) → λ (dr : U32) → nextQU32 q dr) drives
+
+def batchBodyTheta : run Π (-n : Nat) → Π (thBars : Vec U32 n) → Π (qDiffs : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (thBars : Vec U32 n) → λ (qDiffs : Vec U32 n) →
+    gzip U32 U32 U32 n thBars (λ (tb : U32) → λ (qd : U32) → bodyThetaU32 tb qd) qDiffs
+
+def batchVparDiag : run Π (-n : Nat) → Π (p11s : Vec U32 n) → Π (p22s : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (p11s : Vec U32 n) → λ (p22s : Vec U32 n) →
+    gzip U32 U32 U32 n p11s (λ (a : U32) → λ (b : U32) → vparDiagU32 a b) p22s
+
+def batchVparCross : run Π (-n : Nat) → Π (p12s : Vec U32 n) → Π (p21s : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (p12s : Vec U32 n) → λ (p21s : Vec U32 n) →
+    gzip U32 U32 U32 n p12s (λ (a : U32) → λ (b : U32) → vparCrossU32 a b) p21s
+
+def batchVperp : run Π (-n : Nat) → Π (dq1ns : Vec U32 n) → Π (dq2ns : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (dq1ns : Vec U32 n) → λ (dq2ns : Vec U32 n) →
+    gzip U32 U32 U32 n dq1ns (λ (a : U32) → λ (b : U32) → vperpU32 a b) dq2ns
+
+def batchReward : run Π (-n : Nat) → Π (vxs : Vec U32 n) → Π (acts : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (vxs : Vec U32 n) → λ (acts : Vec U32 n) →
+    gzip U32 U32 U32 n vxs (λ (vx : U32) → λ (a : U32) → rewardU32 vx a) acts
+
+def batchIncStep : run Π (-n : Nat) → Π (sts : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (sts : Vec U32 n) →
+    gmap U32 U32 n (λ (st : U32) → incStepU32 st) sts
+
+-- Composed SoA batch state container and pure batched step (CPU/proof composition).
+data BatchState : Nat → Type where
+  batchState :
+    Π (n : Nat) →
+    Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
+    Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dq1s : Vec U32 n) → Π (+dq2s : Vec U32 n) →
+    Π (+sts : Vec U32 n) → BatchState n
+
+def batchReset : run Π (+n : Nat) → BatchState n :=
+  λ (+n : Nat) →
+    batchState n (batchInitFpZero n) (batchInitFpZero n) (batchInitFpZero n)
+                 (batchInitFpZero n) (batchInitFpZero n)
+                 (batchInitFpZero n) (batchInitFpZero n) (batchInitZeroU32 n)
+
+def batchLaneState : run Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchState n) → U32State :=
+  λ (n : Nat) → λ (+i : Fin n) → λ (bs : BatchState n) →
+    (match bs motive (λ (k : Nat) → λ (_ : BatchState k) → Π (+j : Fin k) → U32State)
+      | batchState m xs ys tbs q1s q2s dq1s dq2s sts => λ (+j : Fin m) →
+          u32State
+            (vlookup U32 m j xs) (vlookup U32 m j ys) (vlookup U32 m j tbs)
+            (vlookup U32 m j q1s) (vlookup U32 m j q2s)
+            (vlookup U32 m j dq1s) (vlookup U32 m j dq2s)
+            (vlookup U32 m j sts)) i
+
+-- Symmetric length-synchronization combinator (identity on well-typed Vec U32 n;
+-- formally proved by vecSync-id). Ensures strict and lazy evaluation agree on
+-- untied lengths in differential IR testing without altering any WGSL kernel.
+def vecSync : run Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k → Vec U32 k)
+      | vnil => λ (ys0 : Vec U32 0) →
+          let (_, _) =
+            (match ys0 motive (λ (m : Nat) → λ (_ : Vec U32 m) → (U32 × Vec U32 m))
+              | vnil => (toU32 0, vnil)
+              | vcons _ _ _ => 0)
+          in vnil
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          let (_, ys2) = vsplit U32 m ys1 in
+          vcons m x (vecSync m xs1 ys2)) ys
+
+def batchVxFromParts : run
+    Π (-n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) →
+    batchFpSub n
+      (batchFpMul n (vecSync n (vecSync n vpars ths) vperps) (batchCos n ths))
+      (batchFpMul n vperps (batchSin n ths))
+
+def batchVyFromParts : run
+    Π (-n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) →
+    batchFpAdd n
+      (batchFpMul n (vecSync n (vecSync n vpars ths) vperps) (batchSin n ths))
+      (batchFpMul n vperps (batchCos n ths))
+
+def batchStepFromDrives : run
+    Π (n : Nat) →
+    Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
+    Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) → Π (+sts : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) → BatchState n :=
+  λ (n : Nat) →
+  λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) → λ (+tbs : Vec U32 n) →
+  λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
+    batchState n
+      (batchFpAdd n
+        (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s)
+        (batchVxFromParts n
+          (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+          (batchFpAdd n
+            (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+            (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+          (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))))
+      (batchFpAdd n ys (batchVyFromParts n
+        (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+        (batchFpAdd n
+          (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+          (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+        (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))))
+      tbs
+      (batchNextQ n q1s dr1s)
+      (batchNextQ n q2s dr2s)
+      (batchNextDq n dr1s q1s)
+      (batchNextDq n dr2s q2s)
+      (batchIncStep n sts)
+
+def batchStep : run Π (-n : Nat) → Π (bs : BatchState n) → Π (+acts : Vec U32 n) → BatchState n :=
+  λ (-n : Nat) → λ (bs : BatchState n) → λ (+acts : Vec U32 n) →
+    (match bs motive (λ (k : Nat) → λ (_ : BatchState k) → Π (+as : Vec U32 k) → BatchState k)
+      | batchState m xs ys tbs q1s q2s dq1s dq2s sts => λ (+as : Vec U32 m) →
+          batchStepFromDrives m xs ys tbs q1s q2s sts
+            (batchJointDrive1 m dq1s as) (batchJointDrive2 m dq2s as)) acts
+
+def batchStepReward : run Π (-n : Nat) → Π (bs : BatchState n) → Π (+acts : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (bs : BatchState n) → λ (+acts : Vec U32 n) →
+    (match bs motive (λ (k : Nat) → λ (_ : BatchState k) → Π (+as : Vec U32 k) → Vec U32 k)
+      | batchState m _ _ tbs q1s q2s dq1s dq2s _ => λ (+as : Vec U32 m) →
+          batchReward m
+            (batchVxFromParts m
+              (batchBodyTheta m
+                (vecSync m (vecSync m (vecSync m (vecSync m (vecSync m tbs q1s) q2s) dq1s) dq2s) as)
+                (batchFpSub m q1s q2s))
+              (batchFpAdd m
+                (batchVparDiag m (batchFpMul m q1s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))
+                                 (batchFpMul m q2s (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                (batchVparCross m (batchFpMul m q1s (batchNextDq m (batchJointDrive2 m dq2s as) q2s))
+                                  (batchFpMul m q2s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))))
+              (batchVperp m (batchNextDq m (batchJointDrive1 m dq1s as) q1s)
+                            (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+            as) acts
+
+-- ---------------------------------------------------------------------------
+-- 6. Formal U32 No-Overflow Bounds via wlink
+-- ---------------------------------------------------------------------------
+
+def div2048-le : evidence Π (+n : Nat) → Π (+b : Nat) →
+                          Π (_ : Le (suc n) (times 2048 (suc b))) → Le (div2048 n) b :=
+  λ (+n : Nat) → λ (+b : Nat) → λ (h : Le (suc n) (times 2048 (suc b))) →
+    quot-le-upper 2047 n b h
+
+def div2048-mono : evidence Π (+a : Nat) → Π (+b : Nat) →
+                            Π (_ : Le a b) → Le (div2048 a) (div2048 b) :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (h : Le a b) →
+    quot-mono 2047 a b h
+
+def mul-fits-u32 : evidence Π (+a : U32) → Π (+b : U32) →
+                            Π (+A : U32) → Π (+B : U32) → Π (+P : U32) → Π (+D : U32) →
+                            Π (_ : Le (toNat a) (toNat A)) → Π (_ : Le (toNat b) (toNat B)) →
+                            Π (_ : {mulc A B ≡ wsome P : Opt U32}) →
+                            Π (_ : {subc (toU32 4294967295) P ≡ wsome D : Opt U32}) →
+                            {mulc a b ≡ wsome (toU32 (times (toNat a) (toNat b))) : Opt U32} :=
+  λ (+a : U32) → λ (+b : U32) →
+  λ (+A : U32) → λ (+B : U32) → λ (+P : U32) → λ (+D : U32) →
+  λ (ha : Le (toNat a) (toNat A)) → λ (hb : Le (toNat b) (toNat B)) →
+  λ (hP : {mulc A B ≡ wsome P : Opt U32}) →
+  λ (hD : {subc (toU32 4294967295) P ≡ wsome D : Opt U32}) →
+    mulc-some-u32 a b
+      (le-trans (suc (times (toNat a) (toNat b))) (suc (toNat P)) 4294967296
+        (rewrite (sym Nat (times (toNat A) (toNat B)) (toNat P) (mul-const-u32 A B P hP))
+           motive (λ z → Le (times (toNat a) (toNat b)) z) in
+         times-mono (toNat a) (toNat A) (toNat b) (toNat B) ha hb)
+        (le-const-u32 P (toU32 4294967295) D hD))
+
+-- On the safe envelope |q| <= 4096, |dq| <= 28000, |th| <= 2329, |vpar| <= 28000,
+-- |vperp| <= 10000, |p11 - p22|, |p12 - p21| <= 112000, and |dq1n + dq2n| <= 56000:
+-- every fixed-point U32 product in the Swimmer physics step fits in checked U32
+-- with >35x headroom below 2^32.
+def swimmer-muls-no-overflow-u32 : evidence
+    Π (+q : U32) → Π (+dq : U32) → Π (+th : U32) → Π (+vp : U32) → Π (+vn : U32) →
+    Π (+pDiff : U32) → Π (+dqSum : U32) →
+    Π (_ : Le (toNat q) 4096) →
+    Π (_ : Le (toNat dq) 28000) →
+    Π (_ : Le (toNat th) 2329) →
+    Π (_ : Le (toNat vp) 28000) →
+    Π (_ : Le (toNat vn) 10000) →
+    Π (_ : Le (toNat pDiff) 112000) →
+    Π (_ : Le (toNat dqSum) 56000) →
+    {mulc q dq ≡ wsome (toU32 (times (toNat q) (toNat dq))) : Opt U32} ×
+    ({mulc q (toU32 6144) ≡ wsome (toU32 (times (toNat q) 6144)) : Opt U32} ×
+     ({mulc th th ≡ wsome (toU32 (times (toNat th) (toNat th))) : Opt U32} ×
+      ({mulc vp (toU32 2329) ≡ wsome (toU32 (times (toNat vp) 2329)) : Opt U32} ×
+       ({mulc vn (toU32 2329) ≡ wsome (toU32 (times (toNat vn) 2329)) : Opt U32} ×
+        ({mulc pDiff (toU32 303) ≡ wsome (toU32 (times (toNat pDiff) 303)) : Opt U32} ×
+         ({mulc pDiff (toU32 152) ≡ wsome (toU32 (times (toNat pDiff) 152)) : Opt U32} ×
+          {mulc dqSum (toU32 341) ≡ wsome (toU32 (times (toNat dqSum) 341)) : Opt U32})))))) :=
+  λ (+q : U32) → λ (+dq : U32) → λ (+th : U32) → λ (+vp : U32) → λ (+vn : U32) →
+  λ (+pDiff : U32) → λ (+dqSum : U32) →
+  λ (hq : Le (toNat q) 4096) →
+  λ (hdq : Le (toNat dq) 28000) →
+  λ (hth : Le (toNat th) 2329) →
+  λ (hvp : Le (toNat vp) 28000) →
+  λ (hvn : Le (toNat vn) 10000) →
+  λ (hpDiff : Le (toNat pDiff) 112000) →
+  λ (hdqSum : Le (toNat dqSum) 56000) →
+    let (hq1, hq2) = le-copy (toNat q) 4096 hq in
+    let (hth1, hth2) = le-copy (toNat th) 2329 hth in
+    let (hpDiff1, hpDiff2) = le-copy (toNat pDiff) 112000 hpDiff in
+    (mul-fits-u32 q dq (toU32 4096) (toU32 28000) (toU32 114688000) (toU32 4180279295) hq1 hdq refl refl,
+     (mul-fits-u32 q (toU32 6144) (toU32 4096) (toU32 6144) (toU32 25165824) (toU32 4269801471) hq2 (le-refl 6144) refl refl,
+      (mul-fits-u32 th th (toU32 2329) (toU32 2329) (toU32 5424241) (toU32 4289543054) hth1 hth2 refl refl,
+       (mul-fits-u32 vp (toU32 2329) (toU32 28000) (toU32 2329) (toU32 65212000) (toU32 4229755295) hvp (le-refl 2329) refl refl,
+        (mul-fits-u32 vn (toU32 2329) (toU32 10000) (toU32 2329) (toU32 23290000) (toU32 4271677295) hvn (le-refl 2329) refl refl,
+         (mul-fits-u32 pDiff (toU32 303) (toU32 112000) (toU32 303) (toU32 33936000) (toU32 4261031295) hpDiff1 (le-refl 303) refl refl,
+          (mul-fits-u32 pDiff (toU32 152) (toU32 112000) (toU32 152) (toU32 17024000) (toU32 4277943295) hpDiff2 (le-refl 152) refl refl,
+           mul-fits-u32 dqSum (toU32 341) (toU32 56000) (toU32 341) (toU32 19096000) (toU32 4275871295) hdqSum (le-refl 341) refl refl)))))))
+
+-- ---------------------------------------------------------------------------
+-- 7. Per-Lane Agreement of All Batched GPU Kernels
+-- ---------------------------------------------------------------------------
+
+def vec-suc-eta : evidence Π (-A : Type) → Π (-m : Nat) → Π (xs : Vec A (suc m)) →
+                           {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+  λ (-A : Type) → λ (-m : Nat) → λ (xs : Vec A (suc m)) →
+    match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+      (match k motive (λ (q : Nat) → Vec A q → Type)
+        | 0 => λ (_ : Vec A 0) → Unit
+        | suc p => λ (vs1 : Vec A (suc p)) →
+            {vs1 ≡ vcons p (vhead A p vs1) (vtail A p vs1) : Vec A (suc p)}) vs)
+      | vnil => tt
+      | vcons p x xs1 => refl
+
+def gmap-lane : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (n : Nat) → Π (i : Fin n) →
+                         Π (+f : A → B) → Π (xs : Vec A n) →
+                         {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+  λ (-A : Type) → λ (-B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : A → B) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) →
+      Π (xs : Vec A k) →
+      {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+      | fzero m => λ (xs : Vec A (suc m)) →
+          rewrite (vec-suc-eta A m xs)
+            motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+          refl
+      | fsuc m j => λ (xs : Vec A (suc m)) →
+          rewrite (vec-suc-eta A m xs)
+            motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                           f (vlookup A m j (vtail A m z)) : B}) in
+          gmap-lane A B m j f (vtail A m xs)
+
+def gzip-lane : evidence Π (-A : Type) → Π (-B : Type) → Π (-C : Type) →
+                         Π (n : Nat) → Π (i : Fin n) →
+                         Π (+f : A → B → C) →
+                         Π (xs : Vec A n) → Π (ys : Vec B n) →
+                         {vlookup C n i (gzip A B C n xs f ys) ≡
+                          f (vlookup A n i xs) (vlookup B n i ys) : C} :=
+  λ (-A : Type) → λ (-B : Type) → λ (-C : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : A → B → C) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) →
+      Π (xs : Vec A k) → Π (ys : Vec B k) →
+      {vlookup C k j (gzip A B C k xs f ys) ≡
+       f (vlookup A k j xs) (vlookup B k j ys) : C})
+      | fzero m => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+          rewrite (vec-suc-eta A m xs)
+            motive (λ zx → {vhead C m (gzip A B C (suc m) zx f ys) ≡
+                            f (vhead A m zx) (vhead B m ys) : C}) in
+          rewrite (vec-suc-eta B m ys)
+            motive (λ zy → {vhead C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy) ≡
+                            f (vhead A m xs) (vhead B m zy) : C}) in
+          refl
+      | fsuc m j => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+          rewrite (vec-suc-eta A m xs)
+            motive (λ zx → {vlookup C m j (vtail C m (gzip A B C (suc m) zx f ys)) ≡
+                            f (vlookup A m j (vtail A m zx)) (vlookup B m j (vtail B m ys)) : C}) in
+          rewrite (vec-suc-eta B m ys)
+            motive (λ zy → {vlookup C m j (vtail C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy)) ≡
+                            f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
+          gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
+
+def vlookup-map-fsuc : evidence Π (+m : Nat) → Π (k : Nat) → Π (i : Fin k) →
+                                Π (js : Vec (Fin m) k) →
+                                {vlookup (Fin (suc m)) k i (map-fsuc m k js) ≡
+                                 fsuc m (vlookup (Fin m) k i js) : Fin (suc m)} :=
+  λ (+m : Nat) → λ (k : Nat) → λ (i : Fin k) →
+    match i motive (λ (q : Nat) → λ (j : Fin q) →
+      Π (js : Vec (Fin m) q) →
+      {vlookup (Fin (suc m)) q j (map-fsuc m q js) ≡
+       fsuc m (vlookup (Fin m) q j js) : Fin (suc m)})
+      | fzero p => λ (js : Vec (Fin m) (suc p)) →
+          rewrite (vec-suc-eta (Fin m) p js)
+            motive (λ z → {vhead (Fin (suc m)) p (map-fsuc m (suc p) z) ≡
+                           fsuc m (vhead (Fin m) p z) : Fin (suc m)}) in
+          refl
+      | fsuc p j => λ (js : Vec (Fin m) (suc p)) →
+          rewrite (vec-suc-eta (Fin m) p js)
+            motive (λ z → {vlookup (Fin (suc m)) p j (vtail (Fin (suc m)) p (map-fsuc m (suc p) z)) ≡
+                           fsuc m (vlookup (Fin m) p j (vtail (Fin m) p z)) : Fin (suc m)}) in
+          vlookup-map-fsuc m p j (vtail (Fin m) p js)
+
+def vlookup-fins : evidence Π (n : Nat) → Π (i : Fin n) →
+                            {vlookup (Fin n) n i (fins n) ≡ i : Fin n} :=
+  λ (n : Nat) → λ (i : Fin n) →
+    match i motive (λ (k : Nat) → λ (j : Fin k) → {vlookup (Fin k) k j (fins k) ≡ j : Fin k})
+      | fzero m => refl
+      | fsuc m j =>
+          rewrite (vlookup-map-fsuc m m j (fins m))
+            motive (λ z → {z ≡ fsuc m j : Fin (suc m)}) in
+          rewrite (vlookup-fins m j)
+            motive (λ x → {fsuc m x ≡ fsuc m j : Fin (suc m)}) in
+          refl
+
+def ggen-lane : evidence Π (-A : Type) → Π (n : Nat) → Π (i : Fin n) →
+                         Π (+f : Fin n → A) →
+                         {vlookup A n i (ggen A n f) ≡ f i : A} :=
+  λ (-A : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+f : Fin n → A) →
+    rewrite (gmap-lane (Fin n) A n i f (fins n))
+      motive (λ z → {z ≡ f i : A}) in
+    rewrite (vlookup-fins n i)
+      motive (λ j → {f j ≡ f i : A}) in
+    refl
+
+def batch-init-fpzero-lane : evidence Π (n : Nat) → Π (i : Fin n) →
+                                      {vlookup U32 n i (batchInitFpZero n) ≡ BIAS : U32} :=
+  λ (n : Nat) → λ (i : Fin n) → ggen-lane U32 n i (λ (_ : Fin n) → BIAS)
+
+def batch-init-zero-u32-lane : evidence Π (n : Nat) → Π (i : Fin n) →
+                                        {vlookup U32 n i (batchInitZeroU32 n) ≡ toU32 0 : U32} :=
+  λ (n : Nat) → λ (i : Fin n) → ggen-lane U32 n i (λ (_ : Fin n) → toU32 0)
+
+def batch-reset-lane : evidence Π (+n : Nat) → Π (+i : Fin n) →
+                                {batchLaneState n i (batchReset n) ≡ initU32State : U32State} :=
+  λ (+n : Nat) → λ (+i : Fin n) →
+    rewrite (batch-init-fpzero-lane n i)
+      motive (λ z → {u32State z z z z z z z (vlookup U32 n i (batchInitZeroU32 n)) ≡ initU32State : U32State}) in
+    rewrite (batch-init-zero-u32-lane n i)
+      motive (λ z → {u32State BIAS BIAS BIAS BIAS BIAS BIAS BIAS z ≡ initU32State : U32State}) in
+    refl
+
+def batch-fpadd-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchFpAdd n a b) ≡ fpAdd (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → fpAdd x y) a b
+
+def batch-fpsub-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchFpSub n a b) ≡ fpSub (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → fpSub x y) a b
+
+def batch-fpmul-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchFpMul n a b) ≡ fpMulSigned (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → fpMulSigned x y) a b
+
+def batch-sin-lane : evidence Π (n : Nat) → Π (ths : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchSin n ths) ≡ sinU32 (vlookup U32 n i ths) : U32} :=
+  λ (n : Nat) → λ (ths : Vec U32 n) → λ (i : Fin n) →
+    gmap-lane U32 U32 n i (λ (th : U32) → sinU32 th) ths
+
+def batch-cos-lane : evidence Π (n : Nat) → Π (ths : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchCos n ths) ≡ cosU32 (vlookup U32 n i ths) : U32} :=
+  λ (n : Nat) → λ (ths : Vec U32 n) → λ (i : Fin n) →
+    gmap-lane U32 U32 n i (λ (th : U32) → cosU32 th) ths
+
+def batch-drive1-lane : evidence Π (n : Nat) → Π (dqs : Vec U32 n) → Π (acts : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchJointDrive1 n dqs acts) ≡ jointDrive1U32 (vlookup U32 n i dqs) (vlookup U32 n i acts) : U32} :=
+  λ (n : Nat) → λ (dqs : Vec U32 n) → λ (acts : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (dq : U32) → λ (a : U32) → jointDrive1U32 dq a) dqs acts
+
+def batch-drive2-lane : evidence Π (n : Nat) → Π (dqs : Vec U32 n) → Π (acts : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchJointDrive2 n dqs acts) ≡ jointDrive2U32 (vlookup U32 n i dqs) (vlookup U32 n i acts) : U32} :=
+  λ (n : Nat) → λ (dqs : Vec U32 n) → λ (acts : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (dq : U32) → λ (a : U32) → jointDrive2U32 dq a) dqs acts
+
+def batch-nextdq-lane : evidence Π (n : Nat) → Π (drs : Vec U32 n) → Π (qs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchNextDq n drs qs) ≡ nextDqU32 (vlookup U32 n i drs) (vlookup U32 n i qs) : U32} :=
+  λ (n : Nat) → λ (drs : Vec U32 n) → λ (qs : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (dr : U32) → λ (q : U32) → nextDqU32 dr q) drs qs
+
+def batch-nextq-lane : evidence Π (n : Nat) → Π (qs : Vec U32 n) → Π (drs : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchNextQ n qs drs) ≡ nextQU32 (vlookup U32 n i qs) (vlookup U32 n i drs) : U32} :=
+  λ (n : Nat) → λ (qs : Vec U32 n) → λ (drs : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (q : U32) → λ (dr : U32) → nextQU32 q dr) qs drs
+
+def batch-theta-lane : evidence Π (n : Nat) → Π (tbs : Vec U32 n) → Π (qds : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchBodyTheta n tbs qds) ≡ bodyThetaU32 (vlookup U32 n i tbs) (vlookup U32 n i qds) : U32} :=
+  λ (n : Nat) → λ (tbs : Vec U32 n) → λ (qds : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (tb : U32) → λ (qd : U32) → bodyThetaU32 tb qd) tbs qds
+
+def batch-vpardiag-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchVparDiag n a b) ≡ vparDiagU32 (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → vparDiagU32 x y) a b
+
+def batch-vparcross-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchVparCross n a b) ≡ vparCrossU32 (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → vparCrossU32 x y) a b
+
+def batch-vperp-lane : evidence Π (n : Nat) → Π (a : Vec U32 n) → Π (b : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchVperp n a b) ≡ vperpU32 (vlookup U32 n i a) (vlookup U32 n i b) : U32} :=
+  λ (n : Nat) → λ (a : Vec U32 n) → λ (b : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (x : U32) → λ (y : U32) → vperpU32 x y) a b
+
+def batch-reward-lane : evidence Π (n : Nat) → Π (vxs : Vec U32 n) → Π (acts : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchReward n vxs acts) ≡ rewardU32 (vlookup U32 n i vxs) (vlookup U32 n i acts) : U32} :=
+  λ (n : Nat) → λ (vxs : Vec U32 n) → λ (acts : Vec U32 n) → λ (i : Fin n) →
+    gzip-lane U32 U32 U32 n i (λ (vx : U32) → λ (a : U32) → rewardU32 vx a) vxs acts
+
+def batch-incstep-lane : evidence Π (n : Nat) → Π (sts : Vec U32 n) → Π (i : Fin n) →
+    {vlookup U32 n i (batchIncStep n sts) ≡ incStepU32 (vlookup U32 n i sts) : U32} :=
+  λ (n : Nat) → λ (sts : Vec U32 n) → λ (i : Fin n) →
+    gmap-lane U32 U32 n i (λ (st : U32) → incStepU32 st) sts
+
+def vecSync-id : evidence Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) →
+                          {vecSync n xs ys ≡ xs : Vec U32 n} :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (vs : Vec U32 k) → Π (zs : Vec U32 k) → {vecSync k vs zs ≡ vs : Vec U32 k})
+      | vnil => λ (ys0 : Vec U32 0) →
+          (match ys0 motive (λ (k : Nat) → λ (zs : Vec U32 k) →
+             (match k motive (λ (q : Nat) → Vec U32 q → Type)
+               | 0 => λ (zs0 : Vec U32 0) → {vecSync 0 vnil zs0 ≡ vnil : Vec U32 0}
+               | suc _ => λ (_ : Vec U32 (suc _)) → Unit) zs)
+            | vnil => refl
+            | vcons _ _ _ => tt)
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          rewrite (vec-suc-eta U32 m ys1)
+            motive (λ zy → {let (_, ys2) = vsplit U32 m zy in vcons m x (vecSync m xs1 ys2)
+                            ≡ vcons m x xs1 : Vec U32 (suc m)}) in
+          cong (Vec U32 m) (Vec U32 (suc m)) (λ (t : Vec U32 m) → vcons m x t)
+            (vecSync m xs1 (vtail U32 m ys1)) xs1
+            (vecSync-id m xs1 (vtail U32 m ys1))) ys
+
+def batch-vx-parts-lane : evidence
+    Π (n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Π (+i : Fin n) →
+    {vlookup U32 n i (batchVxFromParts n ths vpars vperps)
+     ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32} :=
+  λ (n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (vecSync-id n (vecSync n vpars ths) vperps)
+      motive (λ zv1 → {vlookup U32 n i (batchFpSub n (batchFpMul n zv1 (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)))
+                       ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (vecSync-id n vpars ths)
+      motive (λ zv2 → {vlookup U32 n i (batchFpSub n (batchFpMul n zv2 (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)))
+                       ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpsub-lane n (batchFpMul n vpars (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)) i)
+      motive (λ z → {z ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpmul-lane n vpars (batchCos n ths) i)
+      motive (λ z → {fpSub z (vlookup U32 n i (batchFpMul n vperps (batchSin n ths)))
+                     ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-cos-lane n ths i)
+      motive (λ z → {fpSub (fpMulSigned (vlookup U32 n i vpars) z) (vlookup U32 n i (batchFpMul n vperps (batchSin n ths)))
+                     ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpmul-lane n vperps (batchSin n ths) i)
+      motive (λ z → {fpSub (fpMulSigned (vlookup U32 n i vpars) (cosU32 (vlookup U32 n i ths))) z
+                     ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-sin-lane n ths i)
+      motive (λ z → {fpSub (fpMulSigned (vlookup U32 n i vpars) (cosU32 (vlookup U32 n i ths)))
+                           (fpMulSigned (vlookup U32 n i vperps) z)
+                     ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    refl
+
+def batch-vy-parts-lane : evidence
+    Π (n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Π (+i : Fin n) →
+    {vlookup U32 n i (batchVyFromParts n ths vpars vperps)
+     ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32} :=
+  λ (n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (vecSync-id n (vecSync n vpars ths) vperps)
+      motive (λ zv1 → {vlookup U32 n i (batchFpAdd n (batchFpMul n zv1 (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)))
+                       ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (vecSync-id n vpars ths)
+      motive (λ zv2 → {vlookup U32 n i (batchFpAdd n (batchFpMul n zv2 (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)))
+                       ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpadd-lane n (batchFpMul n vpars (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)) i)
+      motive (λ z → {z ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpmul-lane n vpars (batchSin n ths) i)
+      motive (λ z → {fpAdd z (vlookup U32 n i (batchFpMul n vperps (batchCos n ths)))
+                     ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-sin-lane n ths i)
+      motive (λ z → {fpAdd (fpMulSigned (vlookup U32 n i vpars) z) (vlookup U32 n i (batchFpMul n vperps (batchCos n ths)))
+                     ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-fpmul-lane n vperps (batchCos n ths) i)
+      motive (λ z → {fpAdd (fpMulSigned (vlookup U32 n i vpars) (sinU32 (vlookup U32 n i ths))) z
+                     ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (batch-cos-lane n ths i)
+      motive (λ z → {fpAdd (fpMulSigned (vlookup U32 n i vpars) (sinU32 (vlookup U32 n i ths)))
+                           (fpMulSigned (vlookup U32 n i vperps) z)
+                     ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    refl
+
+def batch-body-vpar-lane : evidence
+    Π (n : Nat) → Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dq1ns : Vec U32 n) → Π (+dq2ns : Vec U32 n) → Π (+i : Fin n) →
+    {vlookup U32 n i
+       (batchFpAdd n (batchVparDiag n (batchFpMul n q1s dq1ns) (batchFpMul n q2s dq2ns))
+                     (batchVparCross n (batchFpMul n q1s dq2ns) (batchFpMul n q2s dq1ns)))
+     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32} :=
+  λ (n : Nat) → λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) →
+  λ (+dq1ns : Vec U32 n) → λ (+dq2ns : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (batch-fpadd-lane n (batchVparDiag n (batchFpMul n q1s dq1ns) (batchFpMul n q2s dq2ns))
+                                (batchVparCross n (batchFpMul n q1s dq2ns) (batchFpMul n q2s dq1ns)) i)
+      motive (λ z → {z ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                            (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                               (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                             (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-vpardiag-lane n (batchFpMul n q1s dq1ns) (batchFpMul n q2s dq2ns) i)
+      motive (λ z → {fpAdd z (vlookup U32 n i (batchVparCross n (batchFpMul n q1s dq2ns) (batchFpMul n q2s dq1ns)))
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-vparcross-lane n (batchFpMul n q1s dq2ns) (batchFpMul n q2s dq1ns) i)
+      motive (λ z → {fpAdd (vparDiagU32 (vlookup U32 n i (batchFpMul n q1s dq1ns)) (vlookup U32 n i (batchFpMul n q2s dq2ns))) z
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-fpmul-lane n q1s dq1ns i)
+      motive (λ z → {fpAdd (vparDiagU32 z (vlookup U32 n i (batchFpMul n q2s dq2ns)))
+                           (vparCrossU32 (vlookup U32 n i (batchFpMul n q1s dq2ns)) (vlookup U32 n i (batchFpMul n q2s dq1ns)))
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-fpmul-lane n q2s dq2ns i)
+      motive (λ z → {fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns)) z)
+                           (vparCrossU32 (vlookup U32 n i (batchFpMul n q1s dq2ns)) (vlookup U32 n i (batchFpMul n q2s dq1ns)))
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-fpmul-lane n q1s dq2ns i)
+      motive (λ z → {fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                        (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                           (vparCrossU32 z (vlookup U32 n i (batchFpMul n q2s dq1ns)))
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    rewrite (batch-fpmul-lane n q2s dq1ns i)
+      motive (λ z → {fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                        (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                           (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns)) z)
+                     ≡ fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq1ns))
+                                          (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq2ns)))
+                             (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i dq2ns))
+                                           (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i dq1ns))) : U32}) in
+    refl
+
+def batch-full-vx-lane : evidence
+    Π (n : Nat) → Π (+tbs : Vec U32 n) → Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) → Π (+i : Fin n) →
+    {vlookup U32 n i
+       (batchVxFromParts n
+         (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+         (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                       (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+         (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+     ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32} :=
+  λ (n : Nat) → λ (+tbs : Vec U32 n) → λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (batch-vx-parts-lane n
+               (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+               (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                             (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+               (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)) i)
+      motive (λ z → {z ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-theta-lane n tbs (batchFpSub n q1s q2s) i)
+      motive (λ zt → {stepVxFromPartsU32 zt
+         (vlookup U32 n i (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                                        (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s)))))
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-fpsub-lane n q1s q2s i)
+      motive (λ zqd → {stepVxFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) zqd)
+         (vlookup U32 n i (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                                        (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s)))))
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-body-vpar-lane n q1s q2s (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s) i)
+      motive (λ zvp → {stepVxFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         zvp
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-vperp-lane n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s) i)
+      motive (λ zvn → {stepVxFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr1s q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr2s q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr2s q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr1s q1s)))))
+         zvn
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-nextdq-lane n dr1s q1s i)
+      motive (λ zd1 → {stepVxFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) zd1)
+                             (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr2s q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr2s q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) zd1)))
+         (vperpU32 zd1 (vlookup U32 n i (batchNextDq n dr2s q2s)))
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-nextdq-lane n dr2s q2s i)
+      motive (λ zd2 → {stepVxFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) zd2))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) zd2)
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)) zd2)
+         ≡ stepVxFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    refl
+
+def batch-full-vy-lane : evidence
+    Π (n : Nat) → Π (+tbs : Vec U32 n) → Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) → Π (+i : Fin n) →
+    {vlookup U32 n i
+       (batchVyFromParts n
+         (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+         (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                       (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+         (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+     ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32} :=
+  λ (n : Nat) → λ (+tbs : Vec U32 n) → λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (batch-vy-parts-lane n
+               (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+               (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                             (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+               (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)) i)
+      motive (λ z → {z ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-theta-lane n tbs (batchFpSub n q1s q2s) i)
+      motive (λ zt → {stepVyFromPartsU32 zt
+         (vlookup U32 n i (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                                        (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s)))))
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-fpsub-lane n q1s q2s i)
+      motive (λ zqd → {stepVyFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) zqd)
+         (vlookup U32 n i (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                                        (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s)))))
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-body-vpar-lane n q1s q2s (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s) i)
+      motive (λ zvp → {stepVyFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         zvp
+         (vlookup U32 n i (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-vperp-lane n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s) i)
+      motive (λ zvn → {stepVyFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr1s q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr2s q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr2s q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr1s q1s)))))
+         zvn
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-nextdq-lane n dr1s q1s i)
+      motive (λ zd1 → {stepVyFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) zd1)
+                             (fpMulSigned (vlookup U32 n i q2s) (vlookup U32 n i (batchNextDq n dr2s q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (vlookup U32 n i (batchNextDq n dr2s q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) zd1)))
+         (vperpU32 zd1 (vlookup U32 n i (batchNextDq n dr2s q2s)))
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    rewrite (batch-nextdq-lane n dr2s q2s i)
+      motive (λ zd2 → {stepVyFromPartsU32 (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) zd2))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) zd2)
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)) zd2)
+         ≡ stepVyFromPartsU32
+         (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+         (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                             (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                              (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+         (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                   (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
+    refl
+
+def vecSync7-id : evidence
+    Π (n : Nat) →
+    Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
+    Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) → Π (+sts : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) →
+    {vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s
+     ≡ xs : Vec U32 n} :=
+  λ (n : Nat) →
+  λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) → λ (+tbs : Vec U32 n) →
+  λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n xs ys) tbs) q1s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n xs ys) tbs)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    vecSync-id n xs ys
+
+def batch-step-from-drives-lane : evidence
+    Π (n : Nat) → Π (+i : Fin n) →
+    Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
+    Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) → Π (+sts : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) →
+    {batchLaneState n i (batchStepFromDrives n xs ys tbs q1s q2s sts dr1s dr2s)
+     ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                              (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                              (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State} :=
+  λ (n : Nat) → λ (+i : Fin n) →
+  λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) → λ (+tbs : Vec U32 n) →
+  λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
+    rewrite (vecSync7-id n xs ys tbs q1s q2s sts dr1s dr2s)
+      motive (λ zxs → {u32State
+         (vlookup U32 n i (batchFpAdd n zxs (batchVxFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i (batchFpAdd n ys (batchVyFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-fpadd-lane n xs (batchVxFromParts n
+               (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+               (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                             (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+               (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))) i)
+      motive (λ zx → {u32State zx
+         (vlookup U32 n i (batchFpAdd n ys (batchVyFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-full-vx-lane n tbs q1s q2s dr1s dr2s i)
+      motive (λ zvx → {u32State (fpAdd (vlookup U32 n i xs) zvx)
+         (vlookup U32 n i (batchFpAdd n ys (batchVyFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-fpadd-lane n ys (batchVyFromParts n
+               (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+               (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                             (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+               (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))) i)
+      motive (λ zy → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         zy
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-full-vy-lane n tbs q1s q2s dr1s dr2s i)
+      motive (λ zvy → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) zvy)
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-nextq-lane n q1s dr1s i)
+      motive (λ zq1 → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) (stepVyFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (vlookup U32 n i tbs)
+         zq1
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-nextq-lane n q2s dr2s i)
+      motive (λ zq2 → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) (stepVyFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (vlookup U32 n i tbs)
+         (nextQU32 (vlookup U32 n i q1s) (vlookup U32 n i dr1s))
+         zq2
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-nextdq-lane n dr1s q1s i)
+      motive (λ zdq1 → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) (stepVyFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (vlookup U32 n i tbs)
+         (nextQU32 (vlookup U32 n i q1s) (vlookup U32 n i dr1s))
+         (nextQU32 (vlookup U32 n i q2s) (vlookup U32 n i dr2s))
+         zdq1
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-nextdq-lane n dr2s q2s i)
+      motive (λ zdq2 → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) (stepVyFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (vlookup U32 n i tbs)
+         (nextQU32 (vlookup U32 n i q1s) (vlookup U32 n i dr1s))
+         (nextQU32 (vlookup U32 n i q2s) (vlookup U32 n i dr2s))
+         (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+         zdq2
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    rewrite (batch-incstep-lane n sts i)
+      motive (λ zst → {u32State
+         (fpAdd (vlookup U32 n i xs) (stepVxFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (fpAdd (vlookup U32 n i ys) (stepVyFromPartsU32
+           (bodyThetaU32 (vlookup U32 n i tbs) (fpSub (vlookup U32 n i q1s) (vlookup U32 n i q2s)))
+           (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))
+                               (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))))
+                  (vparCrossU32 (fpMulSigned (vlookup U32 n i q1s) (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))
+                                (fpMulSigned (vlookup U32 n i q2s) (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s)))))
+           (vperpU32 (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+                     (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s)))))
+         (vlookup U32 n i tbs)
+         (nextQU32 (vlookup U32 n i q1s) (vlookup U32 n i dr1s))
+         (nextQU32 (vlookup U32 n i q2s) (vlookup U32 n i dr2s))
+         (nextDqU32 (vlookup U32 n i dr1s) (vlookup U32 n i q1s))
+         (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))
+         zst
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
+    refl
+
+def batch-step-lane : evidence
+    Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchState n) → Π (+acts : Vec U32 n) →
+    {batchLaneState n i (batchStep n bs acts)
+     ≡ stepStateU32 (batchLaneState n i bs) (vlookup U32 n i acts) : U32State} :=
+  λ (n : Nat) → λ (+i : Fin n) → λ (bs : BatchState n) → λ (+acts : Vec U32 n) →
+    (match bs motive (λ (k : Nat) → λ (b0 : BatchState k) →
+       Π (+j : Fin k) → Π (+as : Vec U32 k) →
+       {batchLaneState k j (batchStep k b0 as)
+        ≡ stepStateU32 (batchLaneState k j b0) (vlookup U32 k j as) : U32State})
+      | batchState m xs ys tbs q1s q2s dq1s dq2s sts => λ (+j : Fin m) → λ (+as : Vec U32 m) →
+          rewrite (batch-step-from-drives-lane m j xs ys tbs q1s q2s sts
+                     (batchJointDrive1 m dq1s as) (batchJointDrive2 m dq2s as))
+            motive (λ z → {z ≡ stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                      (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                      (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                      (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                            (vlookup U32 m j as) : U32State}) in
+          rewrite (batch-drive1-lane m dq1s as j)
+            motive (λ zd1 → {stepStateFromDrivesU32 (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                    (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                    (vlookup U32 m j q2s) (vlookup U32 m j sts)
+                                                    zd1 (vlookup U32 m j (batchJointDrive2 m dq2s as))
+                             ≡ stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                      (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                      (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                      (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                            (vlookup U32 m j as) : U32State}) in
+          rewrite (batch-drive2-lane m dq2s as j)
+            motive (λ zd2 → {stepStateFromDrivesU32 (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                    (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                    (vlookup U32 m j q2s) (vlookup U32 m j sts)
+                                                    (jointDrive1U32 (vlookup U32 m j dq1s) (vlookup U32 m j as)) zd2
+                             ≡ stepStateU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                      (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                      (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                      (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                            (vlookup U32 m j as) : U32State}) in
+          refl) i acts
+
+def vecSync5-id : evidence
+    Π (n : Nat) →
+    Π (+tbs : Vec U32 n) → Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dq1s : Vec U32 n) → Π (+dq2s : Vec U32 n) → Π (+as : Vec U32 n) →
+    {vecSync n (vecSync n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s) as
+     ≡ tbs : Vec U32 n} :=
+  λ (n : Nat) →
+  λ (+tbs : Vec U32 n) → λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) →
+  λ (+dq1s : Vec U32 n) → λ (+dq2s : Vec U32 n) → λ (+as : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s) as)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n tbs q1s) q2s) dq1s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n tbs q1s) q2s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    vecSync-id n tbs q1s
+
+def batch-step-reward-lane : evidence
+    Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchState n) → Π (+acts : Vec U32 n) →
+    {vlookup U32 n i (batchStepReward n bs acts)
+     ≡ stepRewardU32 (batchLaneState n i bs) (vlookup U32 n i acts) : U32} :=
+  λ (n : Nat) → λ (+i : Fin n) → λ (bs : BatchState n) → λ (+acts : Vec U32 n) →
+    (match bs motive (λ (k : Nat) → λ (b0 : BatchState k) →
+       Π (+j : Fin k) → Π (+as : Vec U32 k) →
+       {vlookup U32 k j (batchStepReward k b0 as)
+        ≡ stepRewardU32 (batchLaneState k j b0) (vlookup U32 k j as) : U32})
+      | batchState m xs ys tbs q1s q2s dq1s dq2s sts => λ (+j : Fin m) → λ (+as : Vec U32 m) →
+          rewrite (vecSync5-id m tbs q1s q2s dq1s dq2s as)
+            motive (λ ztb → {vlookup U32 m j
+              (batchReward m
+                (batchVxFromParts m
+                  (batchBodyTheta m ztb (batchFpSub m q1s q2s))
+                  (batchFpAdd m
+                    (batchVparDiag m (batchFpMul m q1s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))
+                                     (batchFpMul m q2s (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                    (batchVparCross m (batchFpMul m q1s (batchNextDq m (batchJointDrive2 m dq2s as) q2s))
+                                      (batchFpMul m q2s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))))
+                  (batchVperp m (batchNextDq m (batchJointDrive1 m dq1s as) q1s)
+                                (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                as)
+              ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                        (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                        (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                        (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                              (vlookup U32 m j as) : U32}) in
+          rewrite (batch-reward-lane m
+                     (batchVxFromParts m
+                       (batchBodyTheta m tbs (batchFpSub m q1s q2s))
+                       (batchFpAdd m
+                         (batchVparDiag m (batchFpMul m q1s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))
+                                          (batchFpMul m q2s (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                         (batchVparCross m (batchFpMul m q1s (batchNextDq m (batchJointDrive2 m dq2s as) q2s))
+                                           (batchFpMul m q2s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))))
+                       (batchVperp m (batchNextDq m (batchJointDrive1 m dq1s as) q1s)
+                                     (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                     as j)
+            motive (λ z → {z ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                       (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                       (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                       (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                             (vlookup U32 m j as) : U32}) in
+          rewrite (batch-full-vx-lane m tbs q1s q2s (batchJointDrive1 m dq1s as) (batchJointDrive2 m dq2s as) j)
+            motive (λ zvx → {rewardU32 zvx (vlookup U32 m j as)
+                             ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                       (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                       (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                       (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                             (vlookup U32 m j as) : U32}) in
+          rewrite (batch-drive1-lane m dq1s as j)
+            motive (λ zd1 → {rewardU32 (stepVxFromPartsU32
+                               (bodyThetaU32 (vlookup U32 m j tbs) (fpSub (vlookup U32 m j q1s) (vlookup U32 m j q2s)))
+                               (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 m j q1s) (nextDqU32 zd1 (vlookup U32 m j q1s)))
+                                                   (fpMulSigned (vlookup U32 m j q2s) (nextDqU32 (vlookup U32 m j (batchJointDrive2 m dq2s as)) (vlookup U32 m j q2s))))
+                                      (vparCrossU32 (fpMulSigned (vlookup U32 m j q1s) (nextDqU32 (vlookup U32 m j (batchJointDrive2 m dq2s as)) (vlookup U32 m j q2s)))
+                                                    (fpMulSigned (vlookup U32 m j q2s) (nextDqU32 zd1 (vlookup U32 m j q1s)))))
+                               (vperpU32 (nextDqU32 zd1 (vlookup U32 m j q1s))
+                                         (nextDqU32 (vlookup U32 m j (batchJointDrive2 m dq2s as)) (vlookup U32 m j q2s))))
+                             (vlookup U32 m j as)
+                             ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                       (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                       (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                       (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                             (vlookup U32 m j as) : U32}) in
+          rewrite (batch-drive2-lane m dq2s as j)
+            motive (λ zd2 → {rewardU32 (stepVxFromPartsU32
+                               (bodyThetaU32 (vlookup U32 m j tbs) (fpSub (vlookup U32 m j q1s) (vlookup U32 m j q2s)))
+                               (fpAdd (vparDiagU32 (fpMulSigned (vlookup U32 m j q1s) (nextDqU32 (jointDrive1U32 (vlookup U32 m j dq1s) (vlookup U32 m j as)) (vlookup U32 m j q1s)))
+                                                   (fpMulSigned (vlookup U32 m j q2s) (nextDqU32 zd2 (vlookup U32 m j q2s))))
+                                      (vparCrossU32 (fpMulSigned (vlookup U32 m j q1s) (nextDqU32 zd2 (vlookup U32 m j q2s)))
+                                                    (fpMulSigned (vlookup U32 m j q2s) (nextDqU32 (jointDrive1U32 (vlookup U32 m j dq1s) (vlookup U32 m j as)) (vlookup U32 m j q1s)))))
+                               (vperpU32 (nextDqU32 (jointDrive1U32 (vlookup U32 m j dq1s) (vlookup U32 m j as)) (vlookup U32 m j q1s))
+                                         (nextDqU32 zd2 (vlookup U32 m j q2s))))
+                             (vlookup U32 m j as)
+                             ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                                       (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                                       (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                                       (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                                             (vlookup U32 m j as) : U32}) in
+          refl) i acts
+
+-- ---------------------------------------------------------------------------
+-- 8. Closed Sample Equations Tying Exact SInt and GPU U32 Dynamics
+-- ---------------------------------------------------------------------------
+
+def sample-coast-origin-exact-u32 : evidence
+    {encodeState (stepExact initExactState (mkAct tZero tZero))
+     ≡ stepStateU32 initU32State (actToU32 (mkAct tZero tZero)) : U32State} := refl
+
+def sample-coast-origin-reward : evidence
+    {toU32 (stepRewardExact initExactState (mkAct tZero tZero))
+     ≡ stepRewardU32 initU32State (actToU32 (mkAct tZero tZero)) : U32} := refl
+
+def sample-active-origin-exact-u32 : evidence
+    {encodeState (stepExact initExactState (mkAct tPos tNeg))
+     ≡ stepStateU32 initU32State (actToU32 (mkAct tPos tNeg)) : U32State} := refl
+
+def sample-active-origin-reward : evidence
+    {toU32 (stepRewardExact initExactState (mkAct tPos tNeg))
+     ≡ stepRewardU32 initU32State (actToU32 (mkAct tPos tNeg)) : U32} := refl
+
+def sample-bent-state : run ExactState :=
+  exactState sZero sZero (sInt spos 100) (sInt spos 1200) (sInt sneg 800) (sInt spos 6000) (sInt sneg 4000) 5
+
+def sample-bent-exact-u32 : evidence
+    {encodeState (stepExact sample-bent-state (mkAct tPos tNeg))
+     ≡ stepStateU32 (encodeState sample-bent-state) (actToU32 (mkAct tPos tNeg)) : U32State} := refl
+
+def sample-bent-reward-u32 : evidence
+    {toU32 (stepRewardExact sample-bent-state (mkAct tPos tNeg))
+     ≡ stepRewardU32 (encodeState sample-bent-state) (actToU32 (mkAct tPos tNeg)) : U32} := refl

@@ -303,6 +303,8 @@ defmodule Muro.Synth.Procedure.Numeric do
 
   defp to_policy_prog({:action, _} = pol, _actions), do: pol
   defp to_policy_prog({:branch, _, _, _} = pol, _actions), do: pol
+  defp to_policy_prog({:periodic, _, _} = pol, _actions), do: pol
+  defp to_policy_prog({:factored, _, _, _} = pol, _actions), do: pol
   defp to_policy_prog(pred, [a0, a1 | _]), do: {:branch, pred, {:action, a0}, {:action, a1}}
 
   @doc """
@@ -337,6 +339,8 @@ defmodule Muro.Synth.Procedure.Numeric do
 
   defp candidate_size({:action, _} = pol), do: Cegis.policy_size(pol)
   defp candidate_size({:branch, _, _, _} = pol), do: Cegis.policy_size(pol)
+  defp candidate_size({:periodic, _, _} = pol), do: Cegis.policy_size(pol)
+  defp candidate_size({:factored, _, _, _} = pol), do: Cegis.policy_size(pol)
   defp candidate_size(pred), do: Cegis.pred_size(pred)
 
   defp number_score(%{score: score}) when is_number(score), do: score

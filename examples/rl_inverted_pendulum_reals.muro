@@ -6,7 +6,7 @@
 -- examples/rl_inverted_pendulum_policy.muro, and mirrors the constructive
 -- Cauchy-real + F32 projection design of examples/real_proj.muro,
 -- examples/rl_cartpole_reals.muro, and agda/Muro/Reals.agda over signed
--- rationals QR, without any F32 identity, axiom, postulate, hole, or believe.
+-- rationals QR, without any F32 identity, axiom, postulate, or hole.
 --
 -- Exact published Synthex 3-bit InvertedPendulum-v5 policy
 -- (https://synthex.fit/showcase, empirical float64 score 1000/1000;
