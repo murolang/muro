@@ -1,0 +1,1946 @@
+-- rl_hopper.muro: MuJoCo-faithful Gymnasium Hopper-v5 dynamics in Muro.
+--
+-- Reference versions: Gymnasium 1.4.0, MuJoCo 4.2.0 (hopper.xml).
+--
+-- Physical model (exact 2D planar reduction of hopper.xml):
+--   Bodies (4 moving rigid bodies + floor, total mass 15.820013405927004 kg):
+--     0: torso (parent world, rootx/rootz ref=1.25, rooty +Y, mass=3.6651914291880923, Iyy=0.0692459380728750)
+--     1: thigh (parent torso, thigh_joint -Y at (0,-0.2), mass=4.0578905108868177, Iyy=0.0932987568269219)
+--     2: leg   (parent thigh, leg_joint -Y at (0,-0.45), mass=2.7813566959781637, Iyy=0.0723025401732097)
+--     3: foot  (parent leg, foot_joint -Y at (0,-0.5), mass=5.3155747698739306, Iyy=0.1035230805900054)
+--   All joints move strictly in the XZ plane (slides along X and Z, rooty hinge along +Y,
+--   thigh/leg/foot hinges along -Y), all body COM offsets lie in y=0, and all body inertia
+--   tensors have I_xy = I_yz = 0, so the 2D planar equations of motion are algebraically
+--   identical to 3D MuJoCo.
+--   Floor (condim=3, friction=1.0, margin=0.001) collides with all 4 robot capsules
+--   (condim=1, margin=0.001, friction=0.9 for torso/thigh/leg and 2.0 for foot -> mixed
+--   condim=3, includemargin=0.002, mu=1.0 for torso/thigh/leg and mu=2.0 for foot).
+--   Non-adjacent robot capsules (torso-leg, torso-foot, thigh-foot) also have contype=1,
+--   conaffinity=1, condim=1 and collide as frictionless (dim=1) contacts with margin=0.002.
+--
+-- Dynamics, soft-contact solver, and integrator:
+--   - Exact 6x6 Composite Rigid Body mass matrix M(q) + diagonal joint armature (1.0 on joints 3..5).
+--   - Exact Recursive Newton-Euler bias vector qfrc_bias(q, v) (gravity -9.81 m/s^2 +
+--     Coriolis/centrifugal forces) with non-zero joint anchors and negative-Y leg hinges.
+--   - Exact passive joint damping (1.0 on joints 3..5) and clamped motor actuator gear
+--     (200.0 on [-1, 1]^3).
+--   - Exact MuJoCo contact solref=(0.02, 1.0) and constant solimp=(0.8, 0.8, 0.01, 0.5, 2.0)
+--     (K*imp=3125.0, B=125.0, margin=0.002, exact precomputed body_invweight0) and joint-limit
+--     solref=(0.02, 1.0), piecewise-quadratic solimp=(0.9, 0.95, 0.001, 0.5, 2.0), margin=0.0,
+--     exact precomputed dof_invweight0.
+--   - Exact MuJoCo pyramidal friction cone (impratio=1.0): in the XZ plane, the two y-pyramid
+--     edges share row Jn with weight D and combine without approximation into Jn with weight 2*D
+--     alongside Jn - mu*Jx (weight D) and Jn + mu*Jx (weight D).
+--   - Exact primal Newton QP solver over 6 accelerations using sqrt-free 6x6 LDL^T
+--     factorization (cold-started from qacc_smooth, gradient tolerance 2/2^40, 12 outer
+--     Newton iterations, 12 safeguarded 1D Newton line-search steps bracketing alpha in [0, 1],
+--     with outer-direction power-of-2 scaling in the line search to prevent 64-bit overflow).
+--   - Exact MuJoCo classical 4-stage RK4 integrator (timestep h = 0.002 s, frame_skip = 4,
+--     dt_env = 0.008 s).
+--   - Exact Gymnasium Hopper-v5 health predicate (qpos[1] > 0.7, |qpos[2]| < 0.2,
+--     |qpos[2..5]| < 100.0, |qvel[0..5]| < 100.0) and reward:
+--     reward = 1.0 * (x_after - x_before) / 0.008 + (1.0 if healthy else 0.0) - 0.001 * sum(a_i^2).
+--
+-- Arithmetic precision and approximations:
+--   - Q40 signed fixed-point SInt stored as unboxed (WBool, U64) (scale S = 2^40 = 1099511627776,
+--     truncation toward zero), with overflow-free 3-limb base-2^20 multiplication and
+--     adaptive radix-16/radix-2 long division keeping all intermediate values within 64-bit U64
+--     so the book emits natively to Elixir, Rust, C, Zig, Go, and Python with 0 ULP agreement.
+--   - Trigonometric sin/cos use exact quadrant reduction to [-pi/4, pi/4] and degree-11/12
+--     Taylor polynomials (error < 1e-11 rad).
+--   - Active capsule-capsule self-collisions compute exact Q40 floor(sqrt(sep2)) via 40-step
+--     binary search only after the squared-distance bounding test passes.
+--   - Primal Newton QP solver cold-starts from qacc_smooth with gradient tolerance 2/2^40,
+--     brackets alpha in [0, 1], and uses fixed iteration caps (12 outer, 12 line-search).
+--   - No simplifications to XML geometry, masses, inertias, limits, contacts, self-collisions,
+--     RK4 integrator, health predicate, or reward.
+
+import "std:word.muro"
+import "std:ord.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Q40 Signed Fixed-Point Arithmetic (Unboxed WBool + U64, Scale S = 2^40)
+-- ---------------------------------------------------------------------------
+
+unboxed data SInt : Type where
+  sInt : Π (+neg : WBool) → Π (+mg : U64) → SInt
+
+unboxed data SinCos : Type where
+  sinCos : Π (+s : SInt) → Π (+c : SInt) → SinCos
+
+def SCALE_U        : run internal U64 := toU64 1099511627776
+def HALF_U         : run internal U64 := toU64 549755813888
+def MASK20_U       : run internal U64 := toU64 1048575
+def DIV_FAST_LIM_U : run internal U64 := toU64 576460752303423487
+def HALF_PI_U      : run internal U64 := toU64 1727108826179
+def QUARTER_PI_U   : run internal U64 := toU64 863554413089
+def INV_FAC3_U     : run internal U64 := toU64 183251937963
+def INV_FAC4_U     : run internal U64 := toU64 45812984491
+def INV_FAC5_U     : run internal U64 := toU64 9162596898
+def INV_FAC6_U     : run internal U64 := toU64 1527099483
+def INV_FAC7_U     : run internal U64 := toU64 218157069
+def INV_FAC8_U     : run internal U64 := toU64 27269634
+def INV_FAC9_U     : run internal U64 := toU64 3029959
+def INV_FAC10_U    : run internal U64 := toU64 302996
+def INV_FAC11_U    : run internal U64 := toU64 27545
+def INV_FAC12_U    : run internal U64 := toU64 2295
+
+def sZero   : run SInt := sInt wfalse (toU64 0)
+def sOne    : run SInt := sInt wfalse SCALE_U
+def sNegOne : run SInt := sInt wtrue SCALE_U
+
+def notB : run Π (a : WBool) → WBool :=
+  λ (a : WBool) →
+    match a motive (λ _ → WBool)
+      | wtrue => wfalse
+      | wfalse => wtrue
+
+def andB : run Π (a : WBool) → Π (b : WBool) → WBool :=
+  λ (a : WBool) → λ (b : WBool) →
+    match a motive (λ _ → WBool)
+      | wtrue => b
+      | wfalse => wfalse
+
+def xorB : run Π (a : WBool) → Π (b : WBool) → WBool :=
+  λ (a : WBool) → λ (b : WBool) →
+    match a motive (λ _ → WBool)
+      | wtrue => notB b
+      | wfalse => b
+
+def maxU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    match (lei a b) motive (λ _ → U64)
+      | wtrue => b
+      | wfalse => a
+
+def divU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    match (divi a b) motive (λ _ → U64)
+      | wsome q => q
+      | wnone => toU64 0
+
+def remU64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    match (remi a b) motive (λ _ → U64)
+      | wsome r => r
+      | wnone => toU64 0
+
+def sNeg : run Π (v : SInt) → WBool :=
+  λ (v : SInt) → match v motive (λ _ → WBool) | sInt neg _ => neg
+
+def sMag : run Π (v : SInt) → U64 :=
+  λ (v : SInt) → match v motive (λ _ → U64) | sInt _ mg => mg
+
+def mkS : run Π (neg : WBool) → Π (+mg : U64) → SInt :=
+  λ (neg : WBool) → λ (+mg : U64) →
+    match (eqi mg (toU64 0)) motive (λ _ → SInt)
+      | wtrue => sInt wfalse (toU64 0)
+      | wfalse => sInt neg mg
+
+def negS : run Π (v : SInt) → SInt :=
+  λ (v : SInt) →
+    match v motive (λ _ → SInt)
+      | sInt neg mg =>
+          (match (eqi mg (toU64 0)) motive (λ _ → SInt)
+            | wtrue => sInt wfalse (toU64 0)
+            | wfalse => sInt (notB neg) mg)
+
+def absS : run Π (v : SInt) → SInt :=
+  λ (v : SInt) →
+    match v motive (λ _ → SInt)
+      | sInt _ mg => sInt wfalse mg
+
+def isNegS : run Π (v : SInt) → WBool :=
+  λ (v : SInt) →
+    match v motive (λ _ → WBool)
+      | sInt neg mg =>
+          (match neg motive (λ _ → WBool)
+            | wtrue => notB (eqi mg (toU64 0))
+            | wfalse => wfalse)
+
+def isPosS : run Π (v : SInt) → WBool :=
+  λ (v : SInt) →
+    match v motive (λ _ → WBool)
+      | sInt neg mg =>
+          (match neg motive (λ _ → WBool)
+            | wtrue => wfalse
+            | wfalse => notB (eqi mg (toU64 0)))
+
+def isZeroS : run Π (v : SInt) → WBool :=
+  λ (v : SInt) →
+    match v motive (λ _ → WBool)
+      | sInt _ mg => eqi mg (toU64 0)
+
+def addS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma =>
+          (match b motive (λ _ → SInt)
+            | sInt nb mb =>
+                (match (xorB na nb) motive (λ _ → SInt)
+                  | wtrue =>
+                      (match (lei mb ma) motive (λ _ → SInt)
+                        | wtrue => mkS na (subi ma mb)
+                        | wfalse => mkS nb (subi mb ma))
+                  | wfalse => mkS na (addi ma mb)))
+
+def subS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) → addS a (negS b)
+
+-- Exact floor(a * b / 2^40) via 3-limb base-2^20 split (zero intermediate u64 overflow
+-- whenever a, b < 2^60 and floor(a*b/2^40) < 2^64).
+def mulShift40U64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    (λ (+a0 : U64) → (λ (+a12 : U64) → (λ (+a1 : U64) → (λ (+a2 : U64) →
+    (λ (+b0 : U64) → (λ (+b12 : U64) → (λ (+b1 : U64) → (λ (+b2 : U64) →
+      (λ (+t4 : U64) → (λ (+t3 : U64) → (λ (+t2 : U64) → (λ (+t1 : U64) → (λ (+t0 : U64) →
+        addi (addi (addi (addi t4 t3) t2) (shri t1 20))
+             (shri (addi (shli (andi t1 MASK20_U) 20) t0) 40)
+      ) (muli a0 b0)) (addi (muli a1 b0) (muli a0 b1)))
+      (addi (addi (muli a2 b0) (muli a1 b1)) (muli a0 b2)))
+      (shli (addi (muli a2 b1) (muli a1 b2)) 20))
+      (shli (muli a2 b2) 40)
+    ) (shri b12 20)) (andi b12 MASK20_U)) (shri b 20)) (andi b MASK20_U)
+    ) (shri a12 20)) (andi a12 MASK20_U)) (shri a 20)) (andi a MASK20_U)
+
+def divShift40Radix16 : run Π (+q : U64) → Π (+r : U64) → Π (+b : U64) → Π (+steps : Nat) → U64 :=
+  λ (+q : U64) → λ (+r : U64) → λ (+b : U64) → λ (+steps : Nat) →
+    match steps motive (λ _ → U64)
+      | 0 => q
+      | suc n =>
+          (λ (+num : U64) →
+            divShift40Radix16 (addi (shli q 4) (divU64 num b)) (remU64 num b) b n)
+          (shli r 4)
+
+def divShift40Radix2 : run Π (+q : U64) → Π (+r : U64) → Π (+b : U64) → Π (+steps : Nat) → U64 :=
+  λ (+q : U64) → λ (+r : U64) → λ (+b : U64) → λ (+steps : Nat) →
+    match steps motive (λ _ → U64)
+      | 0 => q
+      | suc n =>
+          (λ (+num : U64) →
+            divShift40Radix2 (addi (shli q 1) (divU64 num b)) (remU64 num b) b n)
+          (shli r 1)
+
+-- Exact floor(a * 2^40 / b) with zero intermediate u64 overflow for all b < 2^63.
+def divShift40U64 : run Π (+a : U64) → Π (+b : U64) → U64 :=
+  λ (+a : U64) → λ (+b : U64) →
+    match (eqi b (toU64 0)) motive (λ _ → U64)
+      | wtrue => toU64 0
+      | wfalse =>
+          (match (lei b DIV_FAST_LIM_U) motive (λ _ → U64)
+            | wtrue => divShift40Radix16 (divU64 a b) (remU64 a b) b 10
+            | wfalse => divShift40Radix2 (divU64 a b) (remU64 a b) b 40)
+
+def mulS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma =>
+          (match b motive (λ _ → SInt)
+            | sInt nb mb => mkS (xorB na nb) (mulShift40U64 ma mb))
+
+def mulPosU64S : run Π (a : SInt) → Π (+pm : U64) → SInt :=
+  λ (a : SInt) → λ (+pm : U64) →
+    match a motive (λ _ → SInt)
+      | sInt na ma => mkS na (mulShift40U64 ma pm)
+
+def divS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+  λ (a : SInt) → λ (b : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma =>
+          (match b motive (λ _ → SInt)
+            | sInt nb mb => mkS (xorB na nb) (divShift40U64 ma mb))
+
+def halfS : run Π (a : SInt) → SInt :=
+  λ (a : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma => mkS na (shri ma 1)
+
+def dblS : run Π (a : SInt) → SInt :=
+  λ (a : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma => mkS na (shli ma 1)
+
+def shrS : run Π (a : SInt) → Π (+k : Nat) → SInt :=
+  λ (a : SInt) → λ (+k : Nat) →
+    match a motive (λ _ → SInt)
+      | sInt na ma => mkS na (shri ma k)
+
+def ltS : run Π (+a : SInt) → Π (+b : SInt) → WBool :=
+  λ (+a : SInt) → λ (+b : SInt) → isNegS (subS a b)
+
+def leS : run Π (+a : SInt) → Π (+b : SInt) → WBool :=
+  λ (+a : SInt) → λ (+b : SInt) → notB (isPosS (subS a b))
+
+def clampUnitS : run Π (+a : SInt) → SInt :=
+  λ (+a : SInt) →
+    match a motive (λ _ → SInt)
+      | sInt na ma =>
+          (match (lei ma SCALE_U) motive (λ _ → SInt)
+            | wtrue => mkS na ma
+            | wfalse => sInt na SCALE_U)
+
+-- Exact floor(sqrt(x * 2^40)) for 0 <= x <= hi^2 / 2^40 via 40-step binary search.
+def sqrtSearchGo : run Π (+x : U64) → Π (+lo : U64) → Π (+hi : U64) → Π (+steps : Nat) → U64 :=
+  λ (+x : U64) → λ (+lo : U64) → λ (+hi : U64) → λ (+steps : Nat) →
+    match steps motive (λ _ → U64)
+      | 0 => lo
+      | suc n =>
+          (match (lti lo hi) motive (λ _ → U64)
+            | wtrue =>
+                (λ (+mid : U64) →
+                  match (lei (mulShift40U64 mid mid) x) motive (λ _ → U64)
+                    | wtrue => sqrtSearchGo x mid hi n
+                    | wfalse => sqrtSearchGo x lo (subi mid (toU64 1)) n)
+                (shri (addi (addi lo hi) (toU64 1)) 1)
+            | wfalse => lo)
+
+def sqrtSmallU64 : run Π (+x : U64) → Π (+hiInit : U64) → U64 :=
+  λ (+x : U64) → λ (+hiInit : U64) →
+    match (eqi x (toU64 0)) motive (λ _ → U64)
+      | wtrue => toU64 0
+      | wfalse => sqrtSearchGo x (toU64 0) hiInit 40
+
+-- Q40 sin/cos on |r| <= pi/4 (degree 11 sin, degree 12 cos)
+def sinSmall : run Π (+x : SInt) → Π (+x2 : SInt) → SInt :=
+  λ (+x : SInt) → λ (+x2 : SInt) →
+    match (mulS x2 x) motive (λ _ → SInt) | sInt n3 m3 =>
+    (match (mulS (sInt n3 m3) x2) motive (λ _ → SInt) | sInt n5 m5 =>
+    (match (mulS (sInt n5 m5) x2) motive (λ _ → SInt) | sInt n7 m7 =>
+    (match (mulS (sInt n7 m7) x2) motive (λ _ → SInt) | sInt n9 m9 =>
+      subS (addS (subS (addS (subS x (mulPosU64S (sInt n3 m3) INV_FAC3_U))
+                             (mulPosU64S (sInt n5 m5) INV_FAC5_U))
+                       (mulPosU64S (sInt n7 m7) INV_FAC7_U))
+                 (mulPosU64S (sInt n9 m9) INV_FAC9_U))
+           (mulPosU64S (mulS (sInt n9 m9) x2) INV_FAC11_U))))
+
+def cosSmall : run Π (+x2 : SInt) → SInt :=
+  λ (+x2 : SInt) →
+    match (mulS x2 x2) motive (λ _ → SInt) | sInt n4 m4 =>
+    (match (mulS (sInt n4 m4) x2) motive (λ _ → SInt) | sInt n6 m6 =>
+    (match (mulS (sInt n6 m6) x2) motive (λ _ → SInt) | sInt n8 m8 =>
+    (match (mulS (sInt n8 m8) x2) motive (λ _ → SInt) | sInt n10 m10 =>
+      addS (subS (addS (subS (addS (subS sOne (halfS x2))
+                                   (mulPosU64S (sInt n4 m4) INV_FAC4_U))
+                             (mulPosU64S (sInt n6 m6) INV_FAC6_U))
+                       (mulPosU64S (sInt n8 m8) INV_FAC8_U))
+                 (mulPosU64S (sInt n10 m10) INV_FAC10_U))
+           (mulPosU64S (mulS (sInt n10 m10) x2) INV_FAC12_U))))
+
+def sinCosSmall : run Π (+r : SInt) → SinCos :=
+  λ (+r : SInt) →
+    match (mulS r r) motive (λ _ → SinCos) | sInt n2 m2 =>
+      sinCos (sinSmall r (sInt n2 m2)) (cosSmall (sInt n2 m2))
+
+def rotateQuadU64 : run Π (+q : U64) → Π (+s0 : SInt) → Π (+c0 : SInt) → SinCos :=
+  λ (+q : U64) → λ (+s0 : SInt) → λ (+c0 : SInt) →
+    match (eqi q (toU64 0)) motive (λ _ → SinCos)
+      | wtrue => sinCos s0 c0
+      | wfalse =>
+          (match (eqi q (toU64 1)) motive (λ _ → SinCos)
+            | wtrue => sinCos c0 (negS s0)
+            | wfalse =>
+                (match (eqi q (toU64 2)) motive (λ _ → SinCos)
+                  | wtrue => sinCos (negS s0) (negS c0)
+                  | wfalse => sinCos (negS c0) s0))
+
+def sinCosNonneg : run internal Π (+m : U64) → SinCos :=
+  λ (+m : U64) →
+    (λ (+k : U64) →
+      match (sinCosSmall (subS (mkS wfalse m) (mkS wfalse (muli k HALF_PI_U))))
+        motive (λ _ → SinCos)
+        | sinCos s0 c0 => rotateQuadU64 (andi k (toU64 3)) s0 c0)
+    (divU64 (addi m QUARTER_PI_U) HALF_PI_U)
+
+def sinCosQ40 : run Π (+th : SInt) → SinCos :=
+  λ (+th : SInt) →
+    match th motive (λ _ → SinCos)
+      | sInt neg mg =>
+          (match (sinCosNonneg mg) motive (λ _ → SinCos)
+            | sinCos sp cp =>
+                (match neg motive (λ _ → SinCos)
+                  | wtrue => sinCos (negS sp) cp
+                  | wfalse => sinCos sp cp))
+
+-- ---------------------------------------------------------------------------
+-- 2. Hopper-v5 Data Types, Vector/Matrix Ops, Health Predicate, and Constants
+-- ---------------------------------------------------------------------------
+
+data JointTorque : Type where
+  tNeg  : JointTorque
+  tZero : JointTorque
+  tPos  : JointTorque
+
+data Action : Type where
+  mkAct : Π (+u0 : JointTorque) → Π (+u1 : JointTorque) → Π (+u2 : JointTorque) → Action
+
+unboxed data Vec3 : Type where
+  vec3 : Π (+a0 : SInt) → Π (+a1 : SInt) → Π (+a2 : SInt) → Vec3
+
+unboxed data Vec4 : Type where
+  vec4 : Π (+b0 : SInt) → Π (+b1 : SInt) → Π (+b2 : SInt) → Π (+b3 : SInt) → Vec4
+
+unboxed data Vec6 : Type where
+  vec6 :
+    Π (+x0 : SInt) → Π (+x1 : SInt) → Π (+x2 : SInt) →
+    Π (+x3 : SInt) → Π (+x4 : SInt) → Π (+x5 : SInt) → Vec6
+
+unboxed data Mat6 : Type where
+  mat6 :
+    Π (+r0 : Vec6) → Π (+r1 : Vec6) → Π (+r2 : Vec6) →
+    Π (+r3 : Vec6) → Π (+r4 : Vec6) → Π (+r5 : Vec6) → Mat6
+
+unboxed data LdltRes : Type where
+  ldltRes : Π (+lMat : Mat6) → Π (+dVec : Vec6) → LdltRes
+
+unboxed data JacXZ : Type where
+  jacXZ : Π (+jx : Vec6) → Π (+jz : Vec6) → JacXZ
+
+unboxed data GradHess : Type where
+  gradHess : Π (+g : Vec6) → Π (+h : Mat6) → GradHess
+
+unboxed data PhiD : Type where
+  phiD : Π (+p1 : SInt) → Π (+p2 : SInt) → PhiD
+
+unboxed data QV6 : Type where
+  qv6 : Π (+q : Vec6) → Π (+v : Vec6) → QV6
+
+unboxed data HopperState : Type where
+  hopperState : Π (+qpos : Vec6) → Π (+qvel : Vec6) → Π (+st : U64) → HopperState
+
+unboxed data HopperStepOut : Type where
+  hopperStepOut : Π (+state : HopperState) → Π (+reward : SInt) → Π (+healthy : WBool) → HopperStepOut
+
+unboxed data BodyPose : Type where
+  bodyPose :
+    Π (+ax : SInt) → Π (+az : SInt) →
+    Π (+c : SInt) → Π (+s : SInt) → Π (+th : SInt) →
+    Π (+cx : SInt) → Π (+cz : SInt) → BodyPose
+
+unboxed data FKData : Type where
+  fkData :
+    Π (+ax : Vec4) → Π (+az : Vec4) →
+    Π (+cth : Vec4) → Π (+sth : Vec4) →
+    Π (+cx : Vec4) → Π (+cz : Vec4) → FKData
+
+unboxed data BiasStep : Type where
+  biasStep :
+    Π (+w : SInt) → Π (+w2 : SInt) →
+    Π (+axo : SInt) → Π (+azo : SInt) →
+    Π (+acc : Vec6) → BiasStep
+
+unboxed data Pt2 : Type where
+  pt2 : Π (+x : SInt) → Π (+z : SInt) → Pt2
+
+unboxed data PtPair : Type where
+  ptPair : Π (+pA : Pt2) → Π (+pB : Pt2) → PtPair
+
+unboxed data ConRow : Type where
+  conRow : Π (+j : Vec6) → Π (+d : SInt) → Π (+aref : SInt) → ConRow
+
+data ConList : Type where
+  cnil  : ConList
+  ccons : Π (+row : ConRow) → Π (+rest : ConList) → ConList
+
+unboxed data ResRow : Type where
+  resRow : Π (+dj : SInt) → Π (+r0 : SInt) → Π (+jda : SInt) → ResRow
+
+data ResList : Type where
+  rnil  : ResList
+  rcons : Π (+row : ResRow) → Π (+rest : ResList) → ResList
+
+def torqueToSInt : run Π (u : JointTorque) → SInt :=
+  λ (u : JointTorque) →
+    match u motive (λ _ → SInt)
+      | tNeg  => sNegOne
+      | tZero => sZero
+      | tPos  => sOne
+
+def actionToVec3 : run Π (a : Action) → Vec3 :=
+  λ (a : Action) →
+    match a motive (λ _ → Vec3)
+      | mkAct u0 u1 u2 => vec3 (torqueToSInt u0) (torqueToSInt u1) (torqueToSInt u2)
+
+def v6Zero : run Vec6 := vec6 sZero sZero sZero sZero sZero sZero
+def m6Zero : run Mat6 := mat6 v6Zero v6Zero v6Zero v6Zero v6Zero v6Zero
+
+-- Hopper-v5 physical parameters (exact Q40 from hopper.xml / MuJoCo 4.2.0)
+def H_U             : run internal U64 := toU64 2199023256       -- 0.002 s
+def HALF_H_U        : run internal U64 := toU64 1099511628       -- 0.001 s
+def H_OVER_6_U      : run internal U64 := toU64 366503876        -- 0.002 / 6 s
+def FRAME_SKIP_N    : run Nat          := 4                      -- dt_env = 0.008 s
+def INV_DT_ENV_U    : run internal U64 := toU64 137438953472000  -- 125.0 (= 1 / 0.008 exact)
+def CTRL_COST_W_U   : run internal U64 := toU64 1099511628       -- 0.001
+def GRAV_UP_U       : run internal U64 := toU64 10786209068483   -- 9.81 m/s^2
+def MARGIN_CON_U    : run internal U64 := toU64 2199023256       -- 0.002 m (= 0.001 + 0.001)
+def KIMP_CON_U      : run internal U64 := toU64 3435973836800000 -- 3125.0 (= 3906.25 * 0.8 exact)
+def B_CON_U         : run internal U64 := toU64 137438953472000  -- 125.0 exact
+def DMIN_LIM_U      : run internal U64 := toU64 989560464998     -- 0.9
+def DMAX_LIM_U      : run internal U64 := toU64 1044536046387    -- 0.95
+def DDIFF_LIM_U     : run internal U64 := toU64 54975581389      -- 0.05
+def W_LIM_U         : run internal U64 := toU64 1099511628       -- 0.001
+def K_LIM_U         : run internal U64 := toU64 3045738581096953 -- 1 / (0.95^2 * 0.02^2)
+def B_LIM_U         : run internal U64 := toU64 115738066081684  -- 2 / (0.95 * 0.02)
+def GEAR_U          : run internal U64 := toU64 219902325555200  -- 200.0 exact
+def HEALTHY_Z_LO_U  : run internal U64 := toU64 769658139443     -- 0.7 m
+def HEALTHY_ANG_U   : run internal U64 := toU64 219902325555     -- 0.2 rad
+def HEALTHY_STATE_U : run internal U64 := toU64 109951162777600  -- 100.0 exact
+def INIT_Z_U        : run internal U64 := toU64 1374389534720    -- 1.25 m exact
+def DA_SCALE1_U     : run internal U64 := toU64 70368744177664   -- 64.0
+def DA_SCALE2_U     : run internal U64 := toU64 4503599627370496 -- 4096.0
+
+def GRAV_UP_S       : run SInt := sInt wfalse GRAV_UP_U
+def MARGIN_CON_S    : run SInt := sInt wfalse MARGIN_CON_U
+def HEALTHY_Z_LO_S  : run SInt := sInt wfalse HEALTHY_Z_LO_U
+
+-- Body masses (Q40)
+def M_B0 : run SInt := sInt wfalse (toU64 4029920594417)
+def M_B1 : run SInt := sInt wfalse (toU64 4461697800962)
+def M_B2 : run SInt := sInt wfalse (toU64 3058134028221)
+def M_B3 : run SInt := sInt wfalse (toU64 5844536267789)
+
+-- Body Y-axis inertias around COM (Q40)
+def I_B0 : run SInt := sInt wfalse (toU64 76136714087)
+def I_B1 : run SInt := sInt wfalse (toU64 102583067988)
+def I_B2 : run SInt := sInt wfalse (toU64 79497483638)
+def I_B3 : run SInt := sInt wfalse (toU64 113824830852)
+
+-- Floor-capsule contact constants (rad, mu, D_floor = 1 / (0.25 * diagA))
+def RAD_B0  : run SInt := sInt wfalse (toU64 54975581389)   -- 0.05 m
+def RAD_B1  : run SInt := sInt wfalse (toU64 54975581389)   -- 0.05 m
+def RAD_B2  : run SInt := sInt wfalse (toU64 43980465111)   -- 0.04 m
+def RAD_B3  : run SInt := sInt wfalse (toU64 65970697667)   -- 0.06 m
+def MU_BODY : run SInt := sInt wfalse SCALE_U               -- 1.0 (max(floor=1.0, geom=0.9))
+def MU_FOOT : run SInt := sInt wfalse (toU64 2199023255552) -- 2.0 (max(floor=1.0, foot=2.0))
+def D_FL_B0 : run SInt := sInt wfalse (toU64 12947251544102)
+def D_FL_B1 : run SInt := sInt wfalse (toU64 21175684383027)
+def D_FL_B2 : run SInt := sInt wfalse (toU64 22169754964449)
+def D_FL_B3 : run SInt := sInt wfalse (toU64 1643448546629)
+
+-- Self-collision constants: (torso=0, leg=2), (torso=0, foot=3), (thigh=1, foot=3)
+def RSUM_02   : run SInt := sInt wfalse (toU64 98956046500)     -- 0.09 m
+def RSUMM_02  : run internal U64 := toU64 101155069755          -- 0.092 m
+def RSUMM2_02 : run internal U64 := toU64 9306266417            -- 0.092^2
+def D_SC_02   : run SInt := sInt wfalse (toU64 32694972918712)
+def HRDIFF_02 : run SInt := sInt wfalse (toU64 5497558139)      -- +0.005 m
+
+def RSUM_03   : run SInt := sInt wfalse (toU64 120946279055)    -- 0.11 m
+def RSUMM_03  : run internal U64 := toU64 123145302311          -- 0.112 m
+def RSUMM2_03 : run internal U64 := toU64 13792273859           -- 0.112^2
+def D_SC_03   : run SInt := sInt wfalse (toU64 28967847238536)
+def D_SC_13   : run SInt := sInt wfalse (toU64 37012486636029)
+def HRDIFF_03 : run SInt := sInt wtrue  (toU64 5497558139)      -- -0.005 m
+
+-- Joint ranges and dof_invweight0 (joints 3..5)
+def J3_LO      : run SInt := sInt wtrue  (toU64 2878514710298)  -- -150 deg
+def J3_HI      : run SInt := sZero                              -- 0 deg
+def J4_LO      : run SInt := sInt wtrue  (toU64 2878514710298)  -- -150 deg
+def J4_HI      : run SInt := sZero                              -- 0 deg
+def J5_LO      : run SInt := sInt wtrue  (toU64 863554413089)   -- -45 deg
+def J5_HI      : run SInt := sInt wfalse (toU64 863554413089)   -- +45 deg
+def DOFINVW_J3 : run internal U64 := toU64 1008645022582
+def DOFINVW_J4 : run internal U64 := toU64 926128794455
+def DOFINVW_J5 : run internal U64 := toU64 989602404681
+
+-- Joint armature (1.0 on joints 3..5)
+def ARM_VEC : run Vec6 := vec6 sZero sZero sZero sOne sOne sOne
+
+def initQpos : run Vec6 := vec6 sZero (sInt wfalse INIT_Z_U) sZero sZero sZero sZero
+
+def initHopperState : run HopperState := hopperState initQpos v6Zero (toU64 0)
+
+def hopperQpos : run Π (s : HopperState) → Vec6 :=
+  λ (s : HopperState) → match s motive (λ _ → Vec6) | hopperState q _ _ => q
+
+def hopperQvel : run Π (s : HopperState) → Vec6 :=
+  λ (s : HopperState) → match s motive (λ _ → Vec6) | hopperState _ v _ => v
+
+def hopperStep : run Π (s : HopperState) → U64 :=
+  λ (s : HopperState) → match s motive (λ _ → U64) | hopperState _ _ st => st
+
+def stepOutState : run Π (o : HopperStepOut) → HopperState :=
+  λ (o : HopperStepOut) → match o motive (λ _ → HopperState) | hopperStepOut s _ _ => s
+
+def stepOutReward : run Π (o : HopperStepOut) → SInt :=
+  λ (o : HopperStepOut) → match o motive (λ _ → SInt) | hopperStepOut _ r _ => r
+
+def stepOutHealthy : run Π (o : HopperStepOut) → WBool :=
+  λ (o : HopperStepOut) → match o motive (λ _ → WBool) | hopperStepOut _ _ h => h
+
+-- Exact Gymnasium Hopper-v5 health predicate:
+--   0.7 < qpos[1], -0.2 < qpos[2] < 0.2, and -100.0 < s < 100.0 for all s in state_vector()[2:]
+def isHealthyHopper : run Π (+qpos : Vec6) → Π (+qvel : Vec6) → WBool :=
+  λ (+qpos : Vec6) → λ (+qvel : Vec6) →
+    match qpos motive (λ _ → WBool)
+      | vec6 _ q1 q2 q3 q4 q5 =>
+          (match qvel motive (λ _ → WBool)
+            | vec6 v0 v1 v2 v3 v4 v5 =>
+                andB (ltS HEALTHY_Z_LO_S q1)
+                (andB (lti (sMag q2) HEALTHY_ANG_U)
+                (andB (lti (sMag q3) HEALTHY_STATE_U)
+                (andB (lti (sMag q4) HEALTHY_STATE_U)
+                (andB (lti (sMag q5) HEALTHY_STATE_U)
+                (andB (lti (sMag v0) HEALTHY_STATE_U)
+                (andB (lti (sMag v1) HEALTHY_STATE_U)
+                (andB (lti (sMag v2) HEALTHY_STATE_U)
+                (andB (lti (sMag v3) HEALTHY_STATE_U)
+                (andB (lti (sMag v4) HEALTHY_STATE_U)
+                      (lti (sMag v5) HEALTHY_STATE_U)))))))))))
+
+def v4Get : run Π (+v : Vec4) → Π (+idx : Nat) → SInt :=
+  λ (+v : Vec4) → λ (+idx : Nat) →
+    match v motive (λ _ → SInt)
+      | vec4 b0 b1 b2 b3 =>
+          (match idx motive (λ _ → SInt)
+            | 0 => b0
+            | suc i1 => (match i1 motive (λ _ → SInt)
+              | 0 => b1
+              | suc i2 => (match i2 motive (λ _ → SInt)
+                | 0 => b2
+                | suc _ => b3)))
+
+def v6Get : run Π (+v : Vec6) → Π (+idx : Nat) → SInt :=
+  λ (+v : Vec6) → λ (+idx : Nat) →
+    match v motive (λ _ → SInt)
+      | vec6 x0 x1 x2 x3 x4 x5 =>
+          (match idx motive (λ _ → SInt)
+            | 0 => x0
+            | suc i1 => (match i1 motive (λ _ → SInt)
+              | 0 => x1
+              | suc i2 => (match i2 motive (λ _ → SInt)
+                | 0 => x2
+                | suc i3 => (match i3 motive (λ _ → SInt)
+                  | 0 => x3
+                  | suc i4 => (match i4 motive (λ _ → SInt)
+                    | 0 => x4
+                    | suc _ => x5)))))
+
+def v6Set : run Π (+v : Vec6) → Π (+idx : Nat) → Π (+val : SInt) → Vec6 :=
+  λ (+v : Vec6) → λ (+idx : Nat) → λ (+val : SInt) →
+    match v motive (λ _ → Vec6)
+      | vec6 x0 x1 x2 x3 x4 x5 =>
+          (match idx motive (λ _ → Vec6)
+            | 0 => vec6 val x1 x2 x3 x4 x5
+            | suc i1 => (match i1 motive (λ _ → Vec6)
+              | 0 => vec6 x0 val x2 x3 x4 x5
+              | suc i2 => (match i2 motive (λ _ → Vec6)
+                | 0 => vec6 x0 x1 val x3 x4 x5
+                | suc i3 => (match i3 motive (λ _ → Vec6)
+                  | 0 => vec6 x0 x1 x2 val x4 x5
+                  | suc i4 => (match i4 motive (λ _ → Vec6)
+                    | 0 => vec6 x0 x1 x2 x3 val x5
+                    | suc _ => vec6 x0 x1 x2 x3 x4 val)))))
+
+def m6Row : run Π (+m : Mat6) → Π (+idx : Nat) → Vec6 :=
+  λ (+m : Mat6) → λ (+idx : Nat) →
+    match m motive (λ _ → Vec6)
+      | mat6 r0 r1 r2 r3 r4 r5 =>
+          (match idx motive (λ _ → Vec6)
+            | 0 => r0
+            | suc i1 => (match i1 motive (λ _ → Vec6)
+              | 0 => r1
+              | suc i2 => (match i2 motive (λ _ → Vec6)
+                | 0 => r2
+                | suc i3 => (match i3 motive (λ _ → Vec6)
+                  | 0 => r3
+                  | suc i4 => (match i4 motive (λ _ → Vec6)
+                    | 0 => r4
+                    | suc _ => r5)))))
+
+def m6Get : run Π (+m : Mat6) → Π (+i : Nat) → Π (+j : Nat) → SInt :=
+  λ (+m : Mat6) → λ (+i : Nat) → λ (+j : Nat) → v6Get (m6Row m i) j
+
+def m6Set : run Π (+m : Mat6) → Π (+i : Nat) → Π (+j : Nat) → Π (+val : SInt) → Mat6 :=
+  λ (+m : Mat6) → λ (+i : Nat) → λ (+j : Nat) → λ (+val : SInt) →
+    match m motive (λ _ → Mat6)
+      | mat6 r0 r1 r2 r3 r4 r5 =>
+          (match i motive (λ _ → Mat6)
+            | 0 => mat6 (v6Set r0 j val) r1 r2 r3 r4 r5
+            | suc i1 => (match i1 motive (λ _ → Mat6)
+              | 0 => mat6 r0 (v6Set r1 j val) r2 r3 r4 r5
+              | suc i2 => (match i2 motive (λ _ → Mat6)
+                | 0 => mat6 r0 r1 (v6Set r2 j val) r3 r4 r5
+                | suc i3 => (match i3 motive (λ _ → Mat6)
+                  | 0 => mat6 r0 r1 r2 (v6Set r3 j val) r4 r5
+                  | suc i4 => (match i4 motive (λ _ → Mat6)
+                    | 0 => mat6 r0 r1 r2 r3 (v6Set r4 j val) r5
+                    | suc _ => mat6 r0 r1 r2 r3 r4 (v6Set r5 j val))))))
+
+def v6Add : run Π (+a : Vec6) → Π (+b : Vec6) → Vec6 :=
+  λ (+a : Vec6) → λ (+b : Vec6) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          (match b motive (λ _ → Vec6)
+            | vec6 b0 b1 b2 b3 b4 b5 =>
+                vec6 (addS a0 b0) (addS a1 b1) (addS a2 b2)
+                     (addS a3 b3) (addS a4 b4) (addS a5 b5))
+
+def v6Sub : run Π (+a : Vec6) → Π (+b : Vec6) → Vec6 :=
+  λ (+a : Vec6) → λ (+b : Vec6) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          (match b motive (λ _ → Vec6)
+            | vec6 b0 b1 b2 b3 b4 b5 =>
+                vec6 (subS a0 b0) (subS a1 b1) (subS a2 b2)
+                     (subS a3 b3) (subS a4 b4) (subS a5 b5))
+
+def v6Neg : run Π (+a : Vec6) → Vec6 :=
+  λ (+a : Vec6) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          vec6 (negS a0) (negS a1) (negS a2) (negS a3) (negS a4) (negS a5)
+
+def v6Scale : run Π (+s : SInt) → Π (+a : Vec6) → Vec6 :=
+  λ (+s : SInt) → λ (+a : Vec6) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          vec6 (mulS s a0) (mulS s a1) (mulS s a2)
+               (mulS s a3) (mulS s a4) (mulS s a5)
+
+def v6ScalePosU64 : run Π (+pm : U64) → Π (+a : Vec6) → Vec6 :=
+  λ (+pm : U64) → λ (+a : Vec6) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          vec6 (mulPosU64S a0 pm) (mulPosU64S a1 pm) (mulPosU64S a2 pm)
+               (mulPosU64S a3 pm) (mulPosU64S a4 pm) (mulPosU64S a5 pm)
+
+def v6Shr : run Π (+a : Vec6) → Π (+k : Nat) → Vec6 :=
+  λ (+a : Vec6) → λ (+k : Nat) →
+    match a motive (λ _ → Vec6)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          vec6 (shrS a0 k) (shrS a1 k) (shrS a2 k)
+               (shrS a3 k) (shrS a4 k) (shrS a5 k)
+
+def v6Axpy : run Π (+acc : Vec6) → Π (+s : SInt) → Π (+x : Vec6) → Vec6 :=
+  λ (+acc : Vec6) → λ (+s : SInt) → λ (+x : Vec6) →
+    v6Add acc (v6Scale s x)
+
+def v6AxpyU64 : run Π (+acc : Vec6) → Π (+pm : U64) → Π (+x : Vec6) → Vec6 :=
+  λ (+acc : Vec6) → λ (+pm : U64) → λ (+x : Vec6) →
+    v6Add acc (v6ScalePosU64 pm x)
+
+def v6Dot : run Π (+a : Vec6) → Π (+b : Vec6) → SInt :=
+  λ (+a : Vec6) → λ (+b : Vec6) →
+    match a motive (λ _ → SInt)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          (match b motive (λ _ → SInt)
+            | vec6 b0 b1 b2 b3 b4 b5 =>
+                addS
+                  (addS (addS (mulS a0 b0) (mulS a1 b1)) (mulS a2 b2))
+                  (addS (addS (mulS a3 b3) (mulS a4 b4)) (mulS a5 b5)))
+
+def v6MaxAbs : run Π (+a : Vec6) → U64 :=
+  λ (+a : Vec6) →
+    match a motive (λ _ → U64)
+      | vec6 a0 a1 a2 a3 a4 a5 =>
+          maxU64 (maxU64 (maxU64 (sMag a0) (sMag a1)) (sMag a2))
+                 (maxU64 (maxU64 (sMag a3) (sMag a4)) (sMag a5))
+
+def m6MulVec : run Π (+m : Mat6) → Π (+v : Vec6) → Vec6 :=
+  λ (+m : Mat6) → λ (+v : Vec6) →
+    match m motive (λ _ → Vec6)
+      | mat6 r0 r1 r2 r3 r4 r5 =>
+          vec6 (v6Dot r0 v) (v6Dot r1 v) (v6Dot r2 v)
+               (v6Dot r3 v) (v6Dot r4 v) (v6Dot r5 v)
+
+def m6AddRank1 : run Π (+m : Mat6) → Π (+w : SInt) → Π (+v : Vec6) → Mat6 :=
+  λ (+m : Mat6) → λ (+w : SInt) → λ (+v : Vec6) →
+    match m motive (λ _ → Mat6)
+      | mat6 r0 r1 r2 r3 r4 r5 =>
+          (match v motive (λ _ → Mat6)
+            | vec6 v0 v1 v2 v3 v4 v5 =>
+                mat6 (v6Axpy r0 (mulS w v0) v)
+                     (v6Axpy r1 (mulS w v1) v)
+                     (v6Axpy r2 (mulS w v2) v)
+                     (v6Axpy r3 (mulS w v3) v)
+                     (v6Axpy r4 (mulS w v4) v)
+                     (v6Axpy r5 (mulS w v5) v))
+
+def m6AddDiag : run Π (+m : Mat6) → Π (+d : Vec6) → Mat6 :=
+  λ (+m : Mat6) → λ (+d : Vec6) →
+    match m motive (λ _ → Mat6)
+      | mat6 r0 r1 r2 r3 r4 r5 =>
+          (match d motive (λ _ → Mat6)
+            | vec6 d0 d1 d2 d3 d4 d5 =>
+                mat6 (v6Set r0 0 (addS (v6Get r0 0) d0))
+                     (v6Set r1 1 (addS (v6Get r1 1) d1))
+                     (v6Set r2 2 (addS (v6Get r2 2) d2))
+                     (v6Set r3 3 (addS (v6Get r3 3) d3))
+                     (v6Set r4 4 (addS (v6Get r4 4) d4))
+                     (v6Set r5 5 (addS (v6Get r5 5) d5)))
+
+-- ---------------------------------------------------------------------------
+-- 3. Exact 6x6 LDL^T Linear Solver (Zero sqrt, Strict, Closure-Free)
+-- ---------------------------------------------------------------------------
+
+def ldltDotDGo : run Π (+lMat : Mat6) → Π (+dVec : Vec6) →
+                     Π (+rowI : Nat) → Π (+rowJ : Nat) →
+                     Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : SInt) → SInt :=
+  λ (+lMat : Mat6) → λ (+dVec : Vec6) →
+  λ (+rowI : Nat) → λ (+rowJ : Nat) →
+  λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : SInt) →
+    match rem motive (λ _ → SInt)
+      | 0 => acc
+      | suc r =>
+          match (addS acc (mulS (mulS (m6Get lMat rowI k) (m6Get lMat rowJ k)) (v6Get dVec k)))
+            motive (λ _ → SInt)
+            | sInt nA mA => ldltDotDGo lMat dVec rowI rowJ (suc k) r (sInt nA mA)
+
+def ldltFillColGo : run Π (+aMat : Mat6) → Π (+lMat : Mat6) → Π (+dVec : Vec6) →
+                        Π (+j : Nat) → Π (+dj : SInt) →
+                        Π (+i : Nat) → Π (+rem : Nat) → Mat6 :=
+  λ (+aMat : Mat6) → λ (+lMat : Mat6) → λ (+dVec : Vec6) →
+  λ (+j : Nat) → λ (+dj : SInt) →
+  λ (+i : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → Mat6)
+      | 0 => lMat
+      | suc r =>
+          match (divS (subS (m6Get aMat i j) (ldltDotDGo lMat dVec i j 0 j sZero)) dj)
+            motive (λ _ → Mat6)
+            | sInt nL mL =>
+                (match (m6Set lMat i j (sInt nL mL)) motive (λ _ → Mat6)
+                  | mat6 r0 r1 r2 r3 r4 r5 =>
+                      ldltFillColGo aMat (mat6 r0 r1 r2 r3 r4 r5) dVec j dj (suc i) r)
+
+def ldltFactorGo : run Π (+aMat : Mat6) → Π (+lMat : Mat6) → Π (+dVec : Vec6) →
+                       Π (+j : Nat) → Π (+rem : Nat) → LdltRes :=
+  λ (+aMat : Mat6) → λ (+lMat : Mat6) → λ (+dVec : Vec6) →
+  λ (+j : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → LdltRes)
+      | 0 => ldltRes lMat dVec
+      | suc r =>
+          match (subS (m6Get aMat j j) (ldltDotDGo lMat dVec j j 0 j sZero))
+            motive (λ _ → LdltRes)
+            | sInt nD mD =>
+                (match (v6Set dVec j (sInt nD mD)) motive (λ _ → LdltRes)
+                  | vec6 d0 d1 d2 d3 d4 d5 =>
+                      (match (m6Set lMat j j sOne) motive (λ _ → LdltRes)
+                        | mat6 r0 r1 r2 r3 r4 r5 =>
+                            (match (ldltFillColGo aMat (mat6 r0 r1 r2 r3 r4 r5)
+                                     (vec6 d0 d1 d2 d3 d4 d5) j (sInt nD mD) (suc j) r)
+                               motive (λ _ → LdltRes)
+                              | mat6 s0 s1 s2 s3 s4 s5 =>
+                                  ldltFactorGo aMat (mat6 s0 s1 s2 s3 s4 s5)
+                                    (vec6 d0 d1 d2 d3 d4 d5) (suc j) r)))
+
+def ldltFwdSum : run Π (+lMat : Mat6) → Π (+yVec : Vec6) →
+                     Π (+i : Nat) → Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : SInt) → SInt :=
+  λ (+lMat : Mat6) → λ (+yVec : Vec6) →
+  λ (+i : Nat) → λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : SInt) →
+    match rem motive (λ _ → SInt)
+      | 0 => acc
+      | suc r =>
+          match (addS acc (mulS (m6Get lMat i k) (v6Get yVec k))) motive (λ _ → SInt)
+            | sInt nA mA => ldltFwdSum lMat yVec i (suc k) r (sInt nA mA)
+
+def ldltFwdGo : run Π (+lMat : Mat6) → Π (+bVec : Vec6) → Π (+yVec : Vec6) →
+                    Π (+i : Nat) → Π (+rem : Nat) → Vec6 :=
+  λ (+lMat : Mat6) → λ (+bVec : Vec6) → λ (+yVec : Vec6) →
+  λ (+i : Nat) → λ (+rem : Nat) →
+    match rem motive (λ _ → Vec6)
+      | 0 => yVec
+      | suc r =>
+          match (subS (v6Get bVec i) (ldltFwdSum lMat yVec i 0 i sZero)) motive (λ _ → Vec6)
+            | sInt nY mY =>
+                (match (v6Set yVec i (sInt nY mY)) motive (λ _ → Vec6)
+                  | vec6 y0 y1 y2 y3 y4 y5 =>
+                      ldltFwdGo lMat bVec (vec6 y0 y1 y2 y3 y4 y5) (suc i) r)
+
+def ldltDiag : run Π (+yVec : Vec6) → Π (+dVec : Vec6) → Vec6 :=
+  λ (+yVec : Vec6) → λ (+dVec : Vec6) →
+    match yVec motive (λ _ → Vec6)
+      | vec6 y0 y1 y2 y3 y4 y5 =>
+          (match dVec motive (λ _ → Vec6)
+            | vec6 d0 d1 d2 d3 d4 d5 =>
+                vec6 (divS y0 d0) (divS y1 d1) (divS y2 d2)
+                     (divS y3 d3) (divS y4 d4) (divS y5 d5))
+
+def ldltBwdSum : run Π (+lMat : Mat6) → Π (+xVec : Vec6) →
+                     Π (+i : Nat) → Π (+k : Nat) → Π (+rem : Nat) → Π (+acc : SInt) → SInt :=
+  λ (+lMat : Mat6) → λ (+xVec : Vec6) →
+  λ (+i : Nat) → λ (+k : Nat) → λ (+rem : Nat) → λ (+acc : SInt) →
+    match rem motive (λ _ → SInt)
+      | 0 => acc
+      | suc r =>
+          match (addS acc (mulS (m6Get lMat k i) (v6Get xVec k))) motive (λ _ → SInt)
+            | sInt nA mA => ldltBwdSum lMat xVec i (suc k) r (sInt nA mA)
+
+def ldltBwdGo : run Π (+lMat : Mat6) → Π (+zVec : Vec6) → Π (+xVec : Vec6) →
+                    Π (+rem : Nat) → Vec6 :=
+  λ (+lMat : Mat6) → λ (+zVec : Vec6) → λ (+xVec : Vec6) →
+  λ (+rem : Nat) →
+    match rem motive (λ _ → Vec6)
+      | 0 => xVec
+      | suc i =>
+          match (subS (v6Get zVec i) (ldltBwdSum lMat xVec i (suc i) (minus 5 i) sZero))
+            motive (λ _ → Vec6)
+            | sInt nX mX =>
+                (match (v6Set xVec i (sInt nX mX)) motive (λ _ → Vec6)
+                  | vec6 x0 x1 x2 x3 x4 x5 =>
+                      ldltBwdGo lMat zVec (vec6 x0 x1 x2 x3 x4 x5) i)
+
+def ldltSolve6 : run Π (+aMat : Mat6) → Π (+bVec : Vec6) → Vec6 :=
+  λ (+aMat : Mat6) → λ (+bVec : Vec6) →
+    match (ldltFactorGo aMat m6Zero v6Zero 0 6) motive (λ _ → Vec6)
+      | ldltRes lMat dVec =>
+          (match (ldltDiag (ldltFwdGo lMat bVec v6Zero 0 6) dVec) motive (λ _ → Vec6)
+            | vec6 z0 z1 z2 z3 z4 z5 =>
+                ldltBwdGo lMat (vec6 z0 z1 z2 z3 z4 z5) v6Zero 6)
+
+-- ---------------------------------------------------------------------------
+-- 4. Forward Kinematics, 6x6 Mass Matrix M(q), RNE Bias, and Smooth Force
+-- ---------------------------------------------------------------------------
+
+def rotX : run Π (+c : SInt) → Π (+s : SInt) → Π (+lx : SInt) → Π (+lz : SInt) → SInt :=
+  λ (+c : SInt) → λ (+s : SInt) → λ (+lx : SInt) → λ (+lz : SInt) →
+    addS (mulS c lx) (mulS s lz)
+
+def rotZ : run Π (+c : SInt) → Π (+s : SInt) → Π (+lx : SInt) → Π (+lz : SInt) → SInt :=
+  λ (+c : SInt) → λ (+s : SInt) → λ (+lx : SInt) → λ (+lz : SInt) →
+    subS (mulS c lz) (mulS s lx)
+
+def fkRootPose : run Π (+q0 : SInt) → Π (+q1 : SInt) → Π (+q2 : SInt) → BodyPose :=
+  λ (+q0 : SInt) → λ (+q1 : SInt) → λ (+q2 : SInt) →
+    match (sinCosQ40 q2) motive (λ _ → BodyPose)
+      | sinCos s0 c0 => bodyPose q0 q1 c0 s0 q2 q0 q1
+
+-- Child joint rotates about -Y (so th_child = th_parent - q_joint).
+def fkStepNegY : run Π (+p : BodyPose) → Π (+q : SInt) →
+                     Π (+lx : SInt) → Π (+lz : SInt) → Π (+ix : SInt) → Π (+iz : SInt) →
+                     BodyPose :=
+  λ (+p : BodyPose) → λ (+q : SInt) →
+  λ (+lx : SInt) → λ (+lz : SInt) → λ (+ix : SInt) → λ (+iz : SInt) →
+    match p motive (λ _ → BodyPose)
+      | bodyPose px pz pc ps pth _ _ =>
+          (match (addS px (rotX pc ps lx lz)) motive (λ _ → BodyPose) | sInt nAx mAx =>
+          (match (addS pz (rotZ pc ps lx lz)) motive (λ _ → BodyPose) | sInt nAz mAz =>
+          (match (subS pth q) motive (λ _ → BodyPose) | sInt nTh mTh =>
+            (match (sinCosQ40 (sInt nTh mTh)) motive (λ _ → BodyPose)
+              | sinCos s c =>
+                  bodyPose (sInt nAx mAx) (sInt nAz mAz) c s (sInt nTh mTh)
+                    (addS (sInt nAx mAx) (rotX c s ix iz))
+                    (addS (sInt nAz mAz) (rotZ c s ix iz))))))
+
+def fkAssemble : run Π (+p0 : BodyPose) → Π (+p1 : BodyPose) →
+                     Π (+p2 : BodyPose) → Π (+p3 : BodyPose) → FKData :=
+  λ (+p0 : BodyPose) → λ (+p1 : BodyPose) → λ (+p2 : BodyPose) → λ (+p3 : BodyPose) →
+    match p0 motive (λ _ → FKData) | bodyPose ax0 az0 c0 s0 _ cx0 cz0 =>
+    (match p1 motive (λ _ → FKData) | bodyPose ax1 az1 c1 s1 _ cx1 cz1 =>
+    (match p2 motive (λ _ → FKData) | bodyPose ax2 az2 c2 s2 _ cx2 cz2 =>
+    (match p3 motive (λ _ → FKData) | bodyPose ax3 az3 c3 s3 _ cx3 cz3 =>
+      fkData
+        (vec4 ax0 ax1 ax2 ax3)
+        (vec4 az0 az1 az2 az3)
+        (vec4 c0 c1 c2 c3)
+        (vec4 s0 s1 s2 s3)
+        (vec4 cx0 cx1 cx2 cx3)
+        (vec4 cz0 cz1 cz2 cz3))))
+
+def computeFK : run Π (+qpos : Vec6) → FKData :=
+  λ (+qpos : Vec6) →
+    match qpos motive (λ _ → FKData)
+      | vec6 q0 q1 q2 q3 q4 q5 =>
+          (match (fkRootPose q0 q1 q2) motive (λ _ → FKData)
+            | bodyPose ax0 az0 c0 s0 th0 cx0 cz0 =>
+                (λ (+p0 : BodyPose) →
+                  match (fkStepNegY p0 q3 sZero (sInt wtrue (toU64 219902325555))
+                          sZero (sInt wtrue (toU64 247390116250))) motive (λ _ → FKData)
+                    | bodyPose ax1 az1 c1 s1 th1 cx1 cz1 =>
+                        (λ (+p1 : BodyPose) →
+                          match (fkStepNegY p1 q4 sZero (sInt wtrue (toU64 494780232499))
+                                  sZero (sInt wtrue (toU64 274877906944))) motive (λ _ → FKData)
+                            | bodyPose ax2 az2 c2 s2 th2 cx2 cz2 =>
+                                (λ (+p2 : BodyPose) →
+                                  fkAssemble p0 p1 p2
+                                    (fkStepNegY p2 q5 sZero (sInt wtrue (toU64 549755813888))
+                                      (sInt wfalse (toU64 71468255805)) sZero))
+                                (bodyPose ax2 az2 c2 s2 th2 cx2 cz2))
+                        (bodyPose ax1 az1 c1 s1 th1 cx1 cz1))
+                (bodyPose ax0 az0 c0 s0 th0 cx0 cz0))
+
+-- Point Jacobians (Jx, Jz) for world point (px, pz) attached to body b in 0..3.
+-- rooty (dof 2) is +Y; thigh/leg/foot (dofs 3, 4, 5) are -Y.
+def pointJac : run Π (+b : Nat) → Π (+px : SInt) → Π (+pz : SInt) →
+                   Π (+ax : Vec4) → Π (+az : Vec4) → JacXZ :=
+  λ (+b : Nat) → λ (+px : SInt) → λ (+pz : SInt) →
+  λ (+ax : Vec4) → λ (+az : Vec4) →
+    match ax motive (λ _ → JacXZ)
+      | vec4 ax0 ax1 ax2 ax3 =>
+          (match az motive (λ _ → JacXZ)
+            | vec4 az0 az1 az2 az3 =>
+                (match b motive (λ _ → JacXZ)
+                  | 0 =>
+                      jacXZ
+                        (vec6 sOne sZero (subS pz az0) sZero sZero sZero)
+                        (vec6 sZero sOne (subS ax0 px) sZero sZero sZero)
+                  | suc b1 => (match b1 motive (λ _ → JacXZ)
+                    | 0 =>
+                        jacXZ
+                          (vec6 sOne sZero (subS pz az0) (subS az1 pz) sZero sZero)
+                          (vec6 sZero sOne (subS ax0 px) (subS px ax1) sZero sZero)
+                    | suc b2 => (match b2 motive (λ _ → JacXZ)
+                      | 0 =>
+                          jacXZ
+                            (vec6 sOne sZero (subS pz az0) (subS az1 pz) (subS az2 pz) sZero)
+                            (vec6 sZero sOne (subS ax0 px) (subS px ax1) (subS px ax2) sZero)
+                      | suc _ =>
+                          jacXZ
+                            (vec6 sOne sZero (subS pz az0) (subS az1 pz) (subS az2 pz) (subS az3 pz))
+                            (vec6 sZero sOne (subS ax0 px) (subS px ax1) (subS px ax2) (subS px ax3))))))
+
+def bodyJacTh : run Π (+b : Nat) → Vec6 :=
+  λ (+b : Nat) →
+    match b motive (λ _ → Vec6)
+      | 0 => vec6 sZero sZero sOne sZero sZero sZero
+      | suc b1 => (match b1 motive (λ _ → Vec6)
+        | 0 => vec6 sZero sZero sOne sNegOne sZero sZero
+        | suc b2 => (match b2 motive (λ _ → Vec6)
+          | 0 => vec6 sZero sZero sOne sNegOne sNegOne sZero
+          | suc _ => vec6 sZero sZero sOne sNegOne sNegOne sNegOne))
+
+def addBodyMass : run Π (+m : Mat6) → Π (+b : Nat) → Π (+mb : SInt) → Π (+ib : SInt) →
+                      Π (+cxb : SInt) → Π (+czb : SInt) → Π (+ax : Vec4) → Π (+az : Vec4) → Mat6 :=
+  λ (+m : Mat6) → λ (+b : Nat) → λ (+mb : SInt) → λ (+ib : SInt) →
+  λ (+cxb : SInt) → λ (+czb : SInt) → λ (+ax : Vec4) → λ (+az : Vec4) →
+    match (pointJac b cxb czb ax az) motive (λ _ → Mat6)
+      | jacXZ jx jz =>
+          m6AddRank1 (m6AddRank1 (m6AddRank1 m mb jx) mb jz) ib (bodyJacTh b)
+
+def computeMassMatrix : run Π (+fk : FKData) → Mat6 :=
+  λ (+fk : FKData) →
+    match fk motive (λ _ → Mat6)
+      | fkData ax az _ _ cx cz =>
+          (match cx motive (λ _ → Mat6)
+            | vec4 cx0 cx1 cx2 cx3 =>
+                (match cz motive (λ _ → Mat6)
+                  | vec4 cz0 cz1 cz2 cz3 =>
+                      addBodyMass
+                        (addBodyMass
+                          (addBodyMass
+                            (addBodyMass (m6AddDiag m6Zero ARM_VEC) 0 M_B0 I_B0 cx0 cz0 ax az)
+                            1 M_B1 I_B1 cx1 cz1 ax az)
+                          2 M_B2 I_B2 cx2 cz2 ax az)
+                        3 M_B3 I_B3 cx3 cz3 ax az))
+
+def addBodyBias : run Π (+acc : Vec6) → Π (+b : Nat) → Π (+mb : SInt) →
+                      Π (+axc : SInt) → Π (+azc : SInt) →
+                      Π (+cxb : SInt) → Π (+czb : SInt) → Π (+ax : Vec4) → Π (+az : Vec4) → Vec6 :=
+  λ (+acc : Vec6) → λ (+b : Nat) → λ (+mb : SInt) →
+  λ (+axc : SInt) → λ (+azc : SInt) →
+  λ (+cxb : SInt) → λ (+czb : SInt) → λ (+ax : Vec4) → λ (+az : Vec4) →
+    match (pointJac b cxb czb ax az) motive (λ _ → Vec6)
+      | jacXZ jx jz =>
+          v6Axpy (v6Axpy acc (mulS mb axc) jx) (mulS mb azc) jz
+
+def stepBodyBiasNegY : run Π (+prev : BiasStep) → Π (+b : Nat) → Π (+mb : SInt) →
+                           Π (+vq : SInt) →
+                           Π (+px : SInt) → Π (+pz : SInt) →
+                           Π (+axb : SInt) → Π (+azb : SInt) →
+                           Π (+cxb : SInt) → Π (+czb : SInt) →
+                           Π (+ax : Vec4) → Π (+az : Vec4) → BiasStep :=
+  λ (+prev : BiasStep) → λ (+b : Nat) → λ (+mb : SInt) →
+  λ (+vq : SInt) →
+  λ (+px : SInt) → λ (+pz : SInt) →
+  λ (+axb : SInt) → λ (+azb : SInt) →
+  λ (+cxb : SInt) → λ (+czb : SInt) →
+  λ (+ax : Vec4) → λ (+az : Vec4) →
+    match prev motive (λ _ → BiasStep)
+      | biasStep pw pw2 paxo pazo acc =>
+          (match (subS pw vq) motive (λ _ → BiasStep) | sInt nw mw =>
+          (match (subS paxo (mulS pw2 (subS axb px))) motive (λ _ → BiasStep) | sInt nax max =>
+          (match (subS pazo (mulS pw2 (subS azb pz))) motive (λ _ → BiasStep) | sInt naz maz =>
+          (match (mulS (sInt nw mw) (sInt nw mw)) motive (λ _ → BiasStep) | sInt nw2 mw2 =>
+            biasStep (sInt nw mw) (sInt nw2 mw2) (sInt nax max) (sInt naz maz)
+              (addBodyBias acc b mb
+                (subS (sInt nax max) (mulS (sInt nw2 mw2) (subS cxb axb)))
+                (subS (sInt naz maz) (mulS (sInt nw2 mw2) (subS czb azb)))
+                cxb czb ax az)))))
+
+def biasAcc : run Π (bs : BiasStep) → Vec6 :=
+  λ (bs : BiasStep) → match bs motive (λ _ → Vec6) | biasStep _ _ _ _ acc => acc
+
+def initBiasStep : run Π (+v2 : SInt) → Π (+ax0 : SInt) → Π (+az0 : SInt) →
+                       Π (+cx0 : SInt) → Π (+cz0 : SInt) →
+                       Π (+ax : Vec4) → Π (+az : Vec4) → BiasStep :=
+  λ (+v2 : SInt) → λ (+ax0 : SInt) → λ (+az0 : SInt) →
+  λ (+cx0 : SInt) → λ (+cz0 : SInt) →
+  λ (+ax : Vec4) → λ (+az : Vec4) →
+    match (mulS v2 v2) motive (λ _ → BiasStep) | sInt nw2 mw2 =>
+      biasStep v2 (sInt nw2 mw2) sZero GRAV_UP_S
+        (addBodyBias v6Zero 0 M_B0
+          (negS (mulS (sInt nw2 mw2) (subS cx0 ax0)))
+          (subS GRAV_UP_S (mulS (sInt nw2 mw2) (subS cz0 az0)))
+          cx0 cz0 ax az)
+
+def computeBias : run Π (+fk : FKData) → Π (+qvel : Vec6) → Vec6 :=
+  λ (+fk : FKData) → λ (+qvel : Vec6) →
+    match fk motive (λ _ → Vec6)
+      | fkData ax az _ _ cx cz =>
+          (match ax motive (λ _ → Vec6) | vec4 ax0 ax1 ax2 ax3 =>
+          (match az motive (λ _ → Vec6) | vec4 az0 az1 az2 az3 =>
+          (match cx motive (λ _ → Vec6) | vec4 cx0 cx1 cx2 cx3 =>
+          (match cz motive (λ _ → Vec6) | vec4 cz0 cz1 cz2 cz3 =>
+          (match qvel motive (λ _ → Vec6) | vec6 _ _ v2 v3 v4 v5 =>
+            biasAcc
+              (stepBodyBiasNegY
+                (stepBodyBiasNegY
+                  (stepBodyBiasNegY
+                    (initBiasStep v2 ax0 az0 cx0 cz0 ax az)
+                    1 M_B1 v3 ax0 az0 ax1 az1 cx1 cz1 ax az)
+                  2 M_B2 v4 ax1 az1 ax2 az2 cx2 cz2 ax az)
+                3 M_B3 v5 ax2 az2 ax3 az3 cx3 cz3 ax az))))))
+
+-- Smooth force: -bias + gear * clamp(u, [-1, 1]) - damping * qvel (stiffness = 0, damping = 1 on joints 3..5)
+def smoothJointFrc : run Π (+v : SInt) → Π (+u : SInt) → Π (+bias : SInt) → SInt :=
+  λ (+v : SInt) → λ (+u : SInt) → λ (+bias : SInt) →
+    subS (subS (mulPosU64S (clampUnitS u) GEAR_U) v) bias
+
+def computeSmoothForce : run Π (+qvel : Vec6) → Π (+ctrl : Vec3) → Π (+bias : Vec6) → Vec6 :=
+  λ (+qvel : Vec6) → λ (+ctrl : Vec3) → λ (+bias : Vec6) →
+    match qvel motive (λ _ → Vec6)
+      | vec6 _ _ _ v3 v4 v5 =>
+          (match ctrl motive (λ _ → Vec6)
+            | vec3 u0 u1 u2 =>
+                (match bias motive (λ _ → Vec6)
+                  | vec6 b0 b1 b2 b3 b4 b5 =>
+                      vec6 (negS b0) (negS b1) (negS b2)
+                           (smoothJointFrc v3 u0 b3)
+                           (smoothJointFrc v4 u1 b4)
+                           (smoothJointFrc v5 u2 b5)))
+
+-- ---------------------------------------------------------------------------
+-- 5. Constraints: Joint Limits, Floor-Capsule Contacts, and Self-Collisions
+-- ---------------------------------------------------------------------------
+
+def computeImpLimU64 : run Π (+ap : U64) → U64 :=
+  λ (+ap : U64) →
+    match (lei W_LIM_U ap) motive (λ _ → U64)
+      | wtrue => DMAX_LIM_U
+      | wfalse =>
+          (match (eqi ap (toU64 0)) motive (λ _ → U64)
+            | wtrue => DMIN_LIM_U
+            | wfalse =>
+                (λ (+x : U64) →
+                  (λ (+y : U64) → addi DMIN_LIM_U (mulShift40U64 y DDIFF_LIM_U))
+                  (match (lei x HALF_U) motive (λ _ → U64)
+                    | wtrue => shli (mulShift40U64 x x) 1
+                    | wfalse =>
+                        (λ (+t : U64) → subi SCALE_U (shli (mulShift40U64 t t) 1))
+                        (subi SCALE_U x)))
+                (divShift40U64 ap W_LIM_U))
+
+def computeDLimFromImp : run internal Π (+impU : U64) → Π (+dofInvw : U64) → SInt :=
+  λ (+impU : U64) → λ (+dofInvw : U64) →
+    (λ (+rU : U64) →
+      match (eqi rU (toU64 0)) motive (λ _ → SInt)
+        | wtrue => sZero
+        | wfalse => sInt wfalse (divShift40U64 SCALE_U rU))
+    (mulShift40U64 (divShift40U64 (subi SCALE_U impU) impU) dofInvw)
+
+def pushConRow : run Π (+j : Vec6) → Π (+d : SInt) → Π (+aref : SInt) → Π (+acc : ConList) → ConList :=
+  λ (+j : Vec6) → λ (+d : SInt) → λ (+aref : SInt) → λ (+acc : ConList) →
+    ccons (conRow j d aref) acc
+
+def addLimitRow : run Π (+jIdx : Nat) → Π (+q : SInt) → Π (+v : SInt) →
+                      Π (+lo : SInt) → Π (+hi : SInt) → Π (+dofInvw : U64) →
+                      Π (+acc : ConList) → ConList :=
+  λ (+jIdx : Nat) → λ (+q : SInt) → λ (+v : SInt) →
+  λ (+lo : SInt) → λ (+hi : SInt) → λ (+dofInvw : U64) →
+  λ (+acc : ConList) →
+    match (subS q lo) motive (λ _ → ConList) | sInt ndlo mdlo =>
+      (match (isNegS (sInt ndlo mdlo)) motive (λ _ → ConList)
+        | wtrue =>
+            (λ (+impU : U64) →
+              pushConRow
+                (v6Set v6Zero jIdx sOne)
+                (computeDLimFromImp impU dofInvw)
+                (subS (negS (mulPosU64S v B_LIM_U))
+                      (mulPosU64S (mulPosU64S (sInt ndlo mdlo) impU) K_LIM_U))
+                acc)
+            (computeImpLimU64 mdlo)
+        | wfalse =>
+            (match (subS hi q) motive (λ _ → ConList) | sInt ndhi mdhi =>
+              (match (isNegS (sInt ndhi mdhi)) motive (λ _ → ConList)
+                | wtrue =>
+                    (λ (+impU : U64) →
+                      pushConRow
+                        (v6Set v6Zero jIdx sNegOne)
+                        (computeDLimFromImp impU dofInvw)
+                        (subS (mulPosU64S v B_LIM_U)
+                              (mulPosU64S (mulPosU64S (sInt ndhi mdhi) impU) K_LIM_U))
+                        acc)
+                    (computeImpLimU64 mdhi)
+                | wfalse => acc)))
+
+def collectLimits : run Π (+qpos : Vec6) → Π (+qvel : Vec6) → ConList :=
+  λ (+qpos : Vec6) → λ (+qvel : Vec6) →
+    match qpos motive (λ _ → ConList)
+      | vec6 _ _ _ q3 q4 q5 =>
+          (match qvel motive (λ _ → ConList)
+            | vec6 _ _ _ v3 v4 v5 =>
+                addLimitRow 5 q5 v5 J5_LO J5_HI DOFINVW_J5
+                  (addLimitRow 4 q4 v4 J4_LO J4_HI DOFINVW_J4
+                    (addLimitRow 3 q3 v3 J3_LO J3_HI DOFINVW_J3 cnil)))
+
+def worldPt : run Π (+b : Nat) → Π (+lx : SInt) → Π (+lz : SInt) → Π (+fk : FKData) → Pt2 :=
+  λ (+b : Nat) → λ (+lx : SInt) → λ (+lz : SInt) → λ (+fk : FKData) →
+    match fk motive (λ _ → Pt2)
+      | fkData ax az cth sth _ _ =>
+          pt2 (addS (v4Get ax b) (rotX (v4Get cth b) (v4Get sth b) lx lz))
+              (addS (v4Get az b) (rotZ (v4Get cth b) (v4Get sth b) lx lz))
+
+def addFloorEndpoint : run Π (+b : Nat) → Π (+pt : Pt2) → Π (+rad : SInt) →
+                           Π (+mu : SInt) → Π (+dVal : SInt) →
+                           Π (+fk : FKData) → Π (+qvel : Vec6) →
+                           Π (+acc : ConList) → ConList :=
+  λ (+b : Nat) → λ (+pt : Pt2) → λ (+rad : SInt) →
+  λ (+mu : SInt) → λ (+dVal : SInt) →
+  λ (+fk : FKData) → λ (+qvel : Vec6) →
+  λ (+acc : ConList) →
+    match pt motive (λ _ → ConList) | pt2 px pz =>
+    (match (subS pz rad) motive (λ _ → ConList) | sInt nd md =>
+      (match (ltS (sInt nd md) MARGIN_CON_S) motive (λ _ → ConList)
+        | wtrue =>
+            (match fk motive (λ _ → ConList) | fkData ax az _ _ _ _ =>
+            (match (mulPosU64S (subS (sInt nd md) MARGIN_CON_S) KIMP_CON_U) motive (λ _ → ConList)
+              | sInt nk mk =>
+                (match (pointJac b px (halfS (sInt nd md)) ax az) motive (λ _ → ConList)
+                  | jacXZ jx jn =>
+                      (match (v6Scale mu jx) motive (λ _ → ConList) | vec6 m0 m1 m2 m3 m4 m5 =>
+                        (λ (+muJx : Vec6) →
+                          (match (v6Sub jn muJx) motive (λ _ → ConList) | vec6 a0 a1 a2 a3 a4 a5 =>
+                          (match (v6Add jn muJx) motive (λ _ → ConList) | vec6 b0 b1 b2 b3 b4 b5 =>
+                            (λ (+j0 : Vec6) → (λ (+j1 : Vec6) →
+                              pushConRow jn (dblS dVal)
+                                (subS (negS (mulPosU64S (v6Dot jn qvel) B_CON_U)) (sInt nk mk))
+                                (pushConRow j1 dVal
+                                  (subS (negS (mulPosU64S (v6Dot j1 qvel) B_CON_U)) (sInt nk mk))
+                                  (pushConRow j0 dVal
+                                    (subS (negS (mulPosU64S (v6Dot j0 qvel) B_CON_U)) (sInt nk mk))
+                                    acc)))
+                            (vec6 b0 b1 b2 b3 b4 b5)) (vec6 a0 a1 a2 a3 a4 a5))))
+                        (vec6 m0 m1 m2 m3 m4 m5)))))
+        | wfalse => acc))
+
+-- Exact 2D closest points between segments (a0, a1) and (b0, b1).
+def segSegClampT : run Π (+a : SInt) → Π (+b : SInt) → Π (+d : SInt) →
+                       Π (+sN : SInt) → Π (+sD : SInt) → Π (+tN : SInt) → Π (+tD : SInt) →
+                       Π (+a0 : Pt2) → Π (+ux : SInt) → Π (+uz : SInt) →
+                       Π (+b0 : Pt2) → Π (+vx : SInt) → Π (+vz : SInt) → PtPair :=
+  λ (+a : SInt) → λ (+b : SInt) → λ (+d : SInt) →
+  λ (+sN : SInt) → λ (+sD : SInt) → λ (+tN : SInt) → λ (+tD : SInt) →
+  λ (+a0 : Pt2) → λ (+ux : SInt) → λ (+uz : SInt) →
+  λ (+b0 : Pt2) → λ (+vx : SInt) → λ (+vz : SInt) →
+    (match (isNegS tN) motive (λ _ → PtPair)
+      | wtrue =>
+          (λ (+negD : SInt) →
+            (match (isNegS negD) motive (λ _ → PtPair)
+              | wtrue => ptPair a0 b0
+              | wfalse =>
+                  (match (ltS a negD) motive (λ _ → PtPair)
+                    | wtrue =>
+                        (match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+                          ptPair (pt2 (addS ax0 ux) (addS az0 uz)) b0)
+                    | wfalse =>
+                        (match (divS negD a) motive (λ _ → PtPair) | sInt nsc msc =>
+                          (match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+                            ptPair (pt2 (addS ax0 (mulS (sInt nsc msc) ux))
+                                        (addS az0 (mulS (sInt nsc msc) uz))) b0)))))
+          (negS d)
+      | wfalse =>
+          (match (ltS tD tN) motive (λ _ → PtPair)
+            | wtrue =>
+                (λ (+num : SInt) →
+                  (match b0 motive (λ _ → PtPair) | pt2 bx0 bz0 =>
+                    (λ (+qEnd : Pt2) →
+                      match (isNegS num) motive (λ _ → PtPair)
+                        | wtrue => ptPair a0 qEnd
+                        | wfalse =>
+                            (match (ltS a num) motive (λ _ → PtPair)
+                              | wtrue =>
+                                  (match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+                                    ptPair (pt2 (addS ax0 ux) (addS az0 uz)) qEnd)
+                              | wfalse =>
+                                  (match (divS num a) motive (λ _ → PtPair) | sInt nsc msc =>
+                                    (match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+                                      ptPair (pt2 (addS ax0 (mulS (sInt nsc msc) ux))
+                                                  (addS az0 (mulS (sInt nsc msc) uz))) qEnd))))
+                    (pt2 (addS bx0 vx) (addS bz0 vz))))
+                (addS (negS d) b)
+            | wfalse =>
+                (match (match (isZeroS sN) motive (λ _ → SInt) | wtrue => sZero | wfalse => divS sN sD)
+                  motive (λ _ → PtPair) | sInt nsc msc =>
+                (match (match (isZeroS tN) motive (λ _ → SInt) | wtrue => sZero | wfalse => divS tN tD)
+                  motive (λ _ → PtPair) | sInt ntc mtc =>
+                (match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+                (match b0 motive (λ _ → PtPair) | pt2 bx0 bz0 =>
+                  ptPair
+                    (pt2 (addS ax0 (mulS (sInt nsc msc) ux)) (addS az0 (mulS (sInt nsc msc) uz)))
+                    (pt2 (addS bx0 (mulS (sInt ntc mtc) vx)) (addS bz0 (mulS (sInt ntc mtc) vz)))))))))
+
+def segSegClosest : run Π (+a0 : Pt2) → Π (+a1 : Pt2) → Π (+b0 : Pt2) → Π (+b1 : Pt2) → PtPair :=
+  λ (+a0 : Pt2) → λ (+a1 : Pt2) → λ (+b0 : Pt2) → λ (+b1 : Pt2) →
+    match a0 motive (λ _ → PtPair) | pt2 ax0 az0 =>
+    (match a1 motive (λ _ → PtPair) | pt2 ax1 az1 =>
+    (match b0 motive (λ _ → PtPair) | pt2 bx0 bz0 =>
+    (match b1 motive (λ _ → PtPair) | pt2 bx1 bz1 =>
+      (match (subS ax1 ax0) motive (λ _ → PtPair) | sInt nux mux =>
+      (match (subS az1 az0) motive (λ _ → PtPair) | sInt nuz muz =>
+      (match (subS bx1 bx0) motive (λ _ → PtPair) | sInt nvx mvx =>
+      (match (subS bz1 bz0) motive (λ _ → PtPair) | sInt nvz mvz =>
+      (match (subS ax0 bx0) motive (λ _ → PtPair) | sInt nwx mwx =>
+      (match (subS az0 bz0) motive (λ _ → PtPair) | sInt nwz mwz =>
+        (λ (+ux : SInt) → (λ (+uz : SInt) → (λ (+vx : SInt) → (λ (+vz : SInt) →
+         (λ (+wx : SInt) → (λ (+wz : SInt) →
+          (match (addS (mulS ux ux) (mulS uz uz)) motive (λ _ → PtPair) | sInt na ma =>
+          (match (addS (mulS ux vx) (mulS uz vz)) motive (λ _ → PtPair) | sInt nb mb =>
+          (match (addS (mulS vx vx) (mulS vz vz)) motive (λ _ → PtPair) | sInt nc mc =>
+          (match (addS (mulS ux wx) (mulS uz wz)) motive (λ _ → PtPair) | sInt nd md =>
+          (match (addS (mulS vx wx) (mulS vz wz)) motive (λ _ → PtPair) | sInt ne me =>
+            (λ (+a : SInt) → (λ (+b : SInt) → (λ (+c : SInt) → (λ (+d : SInt) → (λ (+e : SInt) →
+              (match (subS (mulS a c) (mulS b b)) motive (λ _ → PtPair) | sInt nD mD =>
+                (match (leS (sInt nD mD) (sInt wfalse (toU64 1))) motive (λ _ → PtPair)
+                  | wtrue =>
+                      segSegClampT a b d sZero sOne e c a0 ux uz b0 vx vz
+                  | wfalse =>
+                      (match (subS (mulS b e) (mulS c d)) motive (λ _ → PtPair) | sInt ns0 ms0 =>
+                        (match (isNegS (sInt ns0 ms0)) motive (λ _ → PtPair)
+                          | wtrue =>
+                              segSegClampT a b d sZero (sInt nD mD) e c a0 ux uz b0 vx vz
+                          | wfalse =>
+                              (match (ltS (sInt nD mD) (sInt ns0 ms0)) motive (λ _ → PtPair)
+                                | wtrue =>
+                                    segSegClampT a b d (sInt nD mD) (sInt nD mD) (addS e b) c
+                                      a0 ux uz b0 vx vz
+                                | wfalse =>
+                                    segSegClampT a b d (sInt ns0 ms0) (sInt nD mD)
+                                      (subS (mulS a e) (mulS b d)) (sInt nD mD)
+                                      a0 ux uz b0 vx vz)))))
+            ) (sInt ne me)) (sInt nd md)) (sInt nc mc)) (sInt nb mb)) (sInt na ma))))))
+        ) (sInt nwz mwz)) (sInt nwx mwx)) (sInt nvz mvz)) (sInt nvx mvx)) (sInt nuz muz)) (sInt nux mux))))))))))
+
+def addSelfCollision : run Π (+b1 : Nat) → Π (+a0 : Pt2) → Π (+a1 : Pt2) →
+                           Π (+b2 : Nat) → Π (+c0 : Pt2) → Π (+c1 : Pt2) →
+                           Π (+rsum : SInt) → Π (+rsumM : U64) → Π (+rsumM2 : U64) →
+                           Π (+dVal : SInt) → Π (+halfRdiff : SInt) →
+                           Π (+fk : FKData) → Π (+qvel : Vec6) →
+                           Π (+acc : ConList) → ConList :=
+  λ (+b1 : Nat) → λ (+a0 : Pt2) → λ (+a1 : Pt2) →
+  λ (+b2 : Nat) → λ (+c0 : Pt2) → λ (+c1 : Pt2) →
+  λ (+rsum : SInt) → λ (+rsumM : U64) → λ (+rsumM2 : U64) →
+  λ (+dVal : SInt) → λ (+halfRdiff : SInt) →
+  λ (+fk : FKData) → λ (+qvel : Vec6) →
+  λ (+acc : ConList) →
+    match (segSegClosest a0 a1 c0 c1) motive (λ _ → ConList)
+      | ptPair pA pB =>
+          (match pA motive (λ _ → ConList) | pt2 pax paz =>
+          (match pB motive (λ _ → ConList) | pt2 pbx pbz =>
+            (match (subS pbx pax) motive (λ _ → ConList) | sInt ndx mdx =>
+            (match (subS pbz paz) motive (λ _ → ConList) | sInt ndz mdz =>
+              (λ (+sep2 : U64) →
+                match (andB (lti sep2 rsumM2) (notB (eqi sep2 (toU64 0)))) motive (λ _ → ConList)
+                  | wtrue =>
+                      (λ (+sepU : U64) →
+                        match (eqi sepU (toU64 0)) motive (λ _ → ConList)
+                          | wtrue => acc
+                          | wfalse =>
+                              (match (subS (sInt wfalse sepU) rsum) motive (λ _ → ConList) | sInt nd md =>
+                                (match (ltS (sInt nd md) MARGIN_CON_S) motive (λ _ → ConList)
+                                  | wtrue =>
+                                      (match (divS (sInt ndx mdx) (sInt wfalse sepU)) motive (λ _ → ConList) | sInt nnx mnx =>
+                                      (match (divS (sInt ndz mdz) (sInt wfalse sepU)) motive (λ _ → ConList) | sInt nnz mnz =>
+                                        (match fk motive (λ _ → ConList) | fkData ax az _ _ _ _ =>
+                                          (λ (+mx : SInt) → (λ (+mz : SInt) →
+                                            match (pointJac b1 mx mz ax az) motive (λ _ → ConList) | jacXZ jx1 jz1 =>
+                                            (match (pointJac b2 mx mz ax az) motive (λ _ → ConList) | jacXZ jx2 jz2 =>
+                                              (match (v6Add (v6Scale (sInt nnx mnx) (v6Sub jx2 jx1))
+                                                            (v6Scale (sInt nnz mnz) (v6Sub jz2 jz1)))
+                                                motive (λ _ → ConList) | vec6 j0 j1 j2 j3 j4 j5 =>
+                                                (λ (+jn : Vec6) →
+                                                  pushConRow jn dVal
+                                                    (subS (negS (mulPosU64S (v6Dot jn qvel) B_CON_U))
+                                                          (mulPosU64S (subS (sInt nd md) MARGIN_CON_S) KIMP_CON_U))
+                                                    acc)
+                                                (vec6 j0 j1 j2 j3 j4 j5))))
+                                          (addS (halfS (addS paz pbz)) (mulS halfRdiff (sInt nnz mnz))))
+                                          (addS (halfS (addS pax pbx)) (mulS halfRdiff (sInt nnx mnx))))))
+                                  | wfalse => acc)))
+                      (sqrtSmallU64 sep2 rsumM)
+                  | wfalse => acc)
+              (addi (mulShift40U64 mdx mdx) (mulShift40U64 mdz mdz))))))
+
+def collectContacts : run Π (+fk : FKData) → Π (+qvel : Vec6) → Π (+acc : ConList) → ConList :=
+  λ (+fk : FKData) → λ (+qvel : Vec6) → λ (+acc : ConList) →
+    match (worldPt 0 sZero (sInt wfalse (toU64 219902325555)) fk) motive (λ _ → ConList) | pt2 t0x t0z =>
+    (match (worldPt 0 sZero (sInt wtrue  (toU64 219902325555)) fk) motive (λ _ → ConList) | pt2 t1x t1z =>
+    (match (worldPt 1 sZero sZero fk) motive (λ _ → ConList) | pt2 h0x h0z =>
+    (match (worldPt 1 sZero (sInt wtrue  (toU64 494780232499)) fk) motive (λ _ → ConList) | pt2 h1x h1z =>
+    (match (worldPt 2 sZero sZero fk) motive (λ _ → ConList) | pt2 l0x l0z =>
+    (match (worldPt 2 sZero (sInt wtrue  (toU64 549755813888)) fk) motive (λ _ → ConList) | pt2 l1x l1z =>
+    (match (worldPt 3 (sInt wtrue  (toU64 142936511611)) sZero fk) motive (λ _ → ConList) | pt2 f0x f0z =>
+    (match (worldPt 3 (sInt wfalse (toU64 285873023222)) sZero fk) motive (λ _ → ConList) | pt2 f1x f1z =>
+      (λ (+t0 : Pt2) → (λ (+t1 : Pt2) → (λ (+h0 : Pt2) → (λ (+h1 : Pt2) →
+       (λ (+l0 : Pt2) → (λ (+l1 : Pt2) → (λ (+f0 : Pt2) → (λ (+f1 : Pt2) →
+         addSelfCollision 1 h0 h1 3 f0 f1 RSUM_03 RSUMM_03 RSUMM2_03 D_SC_13 HRDIFF_03 fk qvel
+           (addSelfCollision 0 t0 t1 3 f0 f1 RSUM_03 RSUMM_03 RSUMM2_03 D_SC_03 HRDIFF_03 fk qvel
+             (addSelfCollision 0 t0 t1 2 l0 l1 RSUM_02 RSUMM_02 RSUMM2_02 D_SC_02 HRDIFF_02 fk qvel
+               (addFloorEndpoint 3 f1 RAD_B3 MU_FOOT D_FL_B3 fk qvel
+                 (addFloorEndpoint 3 f0 RAD_B3 MU_FOOT D_FL_B3 fk qvel
+                   (addFloorEndpoint 2 l1 RAD_B2 MU_BODY D_FL_B2 fk qvel
+                     (addFloorEndpoint 2 l0 RAD_B2 MU_BODY D_FL_B2 fk qvel
+                       (addFloorEndpoint 1 h1 RAD_B1 MU_BODY D_FL_B1 fk qvel
+                         (addFloorEndpoint 1 h0 RAD_B1 MU_BODY D_FL_B1 fk qvel
+                           (addFloorEndpoint 0 t1 RAD_B0 MU_BODY D_FL_B0 fk qvel
+                             (addFloorEndpoint 0 t0 RAD_B0 MU_BODY D_FL_B0 fk qvel acc))))))))))
+       ) (pt2 f1x f1z)) (pt2 f0x f0z)) (pt2 l1x l1z)) (pt2 l0x l0z))
+       (pt2 h1x h1z)) (pt2 h0x h0z)) (pt2 t1x t1z)) (pt2 t0x t0z))))))))
+
+-- ---------------------------------------------------------------------------
+-- 6. Primal Newton QP Solver and Classical 4-Stage RK4 Integrator
+-- ---------------------------------------------------------------------------
+
+def evalGradHessGo : run Π (rows : ConList) → Π (+qacc : Vec6) →
+                         Π (+gAcc : Vec6) → Π (+hAcc : Mat6) → GradHess :=
+  λ (rows : ConList) → λ (+qacc : Vec6) → λ (+gAcc : Vec6) → λ (+hAcc : Mat6) →
+    match rows motive (λ _ → GradHess)
+      | cnil => gradHess gAcc hAcc
+      | ccons row rest =>
+          (match row motive (λ _ → GradHess)
+            | conRow jRow dVal aref =>
+                (match (subS (v6Dot jRow qacc) aref) motive (λ _ → GradHess) | sInt nr mr =>
+                  (match (isNegS (sInt nr mr)) motive (λ _ → GradHess)
+                    | wtrue =>
+                        evalGradHessGo rest qacc
+                          (v6Axpy gAcc (mulS dVal (sInt nr mr)) jRow)
+                          (m6AddRank1 hAcc dVal jRow)
+                    | wfalse => evalGradHessGo rest qacc gAcc hAcc)))
+
+-- Scale outer da vector in 1D line search to keep p1, p2 strictly within U64 without
+-- altering sign(p1) or ratio p1/p2.
+def scaleDaOuter : run Π (+da : Vec6) → Vec6 :=
+  λ (+da : Vec6) →
+    (λ (+mx : U64) →
+      match (lti DA_SCALE2_U mx) motive (λ _ → Vec6)
+        | wtrue => v6Shr da 16
+        | wfalse =>
+            (match (lti DA_SCALE1_U mx) motive (λ _ → Vec6)
+              | wtrue => v6Shr da 8
+              | wfalse => da))
+    (v6MaxAbs da)
+
+def buildResList : run Π (rows : ConList) → Π (+qacc : Vec6) →
+                       Π (+da : Vec6) → Π (+daOut : Vec6) → ResList :=
+  λ (rows : ConList) → λ (+qacc : Vec6) → λ (+da : Vec6) → λ (+daOut : Vec6) →
+    match rows motive (λ _ → ResList)
+      | cnil => rnil
+      | ccons row rest =>
+          (match row motive (λ _ → ResList)
+            | conRow jRow dVal aref =>
+                rcons (resRow (mulS dVal (v6Dot jRow daOut))
+                              (subS (v6Dot jRow qacc) aref)
+                              (v6Dot jRow da))
+                      (buildResList rest qacc da daOut))
+
+def phiDerivsGo : run Π (rlist : ResList) → Π (+alpha : SInt) →
+                      Π (+p1 : SInt) → Π (+p2 : SInt) → PhiD :=
+  λ (rlist : ResList) → λ (+alpha : SInt) → λ (+p1 : SInt) → λ (+p2 : SInt) →
+    match rlist motive (λ _ → PhiD)
+      | rnil => phiD p1 p2
+      | rcons row rest =>
+          (match row motive (λ _ → PhiD)
+            | resRow dj r0 jda =>
+                (match (addS r0 (mulS alpha jda)) motive (λ _ → PhiD) | sInt nra mra =>
+                  (match (isNegS (sInt nra mra)) motive (λ _ → PhiD)
+                    | wtrue =>
+                        phiDerivsGo rest alpha
+                          (addS p1 (mulS dj (sInt nra mra)))
+                          (addS p2 (mulS dj jda))
+                    | wfalse => phiDerivsGo rest alpha p1 p2)))
+
+def phiDerivs : run Π (+rlist : ResList) → Π (+dMa : SInt) → Π (+dMd : SInt) →
+                    Π (+alpha : SInt) → PhiD :=
+  λ (+rlist : ResList) → λ (+dMa : SInt) → λ (+dMd : SInt) → λ (+alpha : SInt) →
+    phiDerivsGo rlist alpha (addS dMa (mulS alpha dMd)) dMd
+
+def lineSearchStep : run Π (+rlist : ResList) → Π (+dMa : SInt) → Π (+dMd : SInt) →
+                         Π (+lo : SInt) → Π (+hi : SInt) → Π (+alpha : SInt) →
+                         Π (+rem : Nat) → SInt :=
+  λ (+rlist : ResList) → λ (+dMa : SInt) → λ (+dMd : SInt) →
+  λ (+lo : SInt) → λ (+hi : SInt) → λ (+alpha : SInt) →
+  λ (+rem : Nat) →
+    match rem motive (λ _ → SInt)
+      | 0 => alpha
+      | suc r =>
+          match (phiDerivs rlist dMa dMd alpha) motive (λ _ → SInt)
+            | phiD p1 p2 =>
+                (match (isZeroS p1) motive (λ _ → SInt)
+                  | wtrue => alpha
+                  | wfalse =>
+                      (match (lei (sMag (subS hi lo)) (toU64 1)) motive (λ _ → SInt)
+                        | wtrue => alpha
+                        | wfalse =>
+                            (match (match (isNegS p1) motive (λ _ → SInt) | wtrue => alpha | wfalse => lo)
+                              motive (λ _ → SInt) | sInt nl ml =>
+                            (match (match (isNegS p1) motive (λ _ → SInt) | wtrue => hi | wfalse => alpha)
+                              motive (λ _ → SInt) | sInt nh mh =>
+                              (λ (+lo2 : SInt) → (λ (+hi2 : SInt) →
+                                match (halfS (addS lo2 hi2)) motive (λ _ → SInt) | sInt nm mm =>
+                                  (λ (+mid : SInt) →
+                                    match (match (isPosS p2) motive (λ _ → SInt)
+                                             | wtrue => subS alpha (divS p1 p2)
+                                             | wfalse => mid)
+                                      motive (λ _ → SInt) | sInt nc mc =>
+                                      (λ (+cand : SInt) →
+                                        lineSearchStep rlist dMa dMd lo2 hi2
+                                          (match (andB (ltS lo2 cand) (ltS cand hi2)) motive (λ _ → SInt)
+                                            | wtrue => cand
+                                            | wfalse => mid)
+                                          r)
+                                      (sInt nc mc))
+                                  (sInt nm mm))
+                              (sInt nh mh)) (sInt nl ml)))))
+
+def lineSearch : run Π (+rows : ConList) → Π (+mMat : Mat6) →
+                     Π (+qacc : Vec6) → Π (+qaccSmooth : Vec6) → Π (+da : Vec6) → SInt :=
+  λ (+rows : ConList) → λ (+mMat : Mat6) →
+  λ (+qacc : Vec6) → λ (+qaccSmooth : Vec6) → λ (+da : Vec6) →
+    match (scaleDaOuter da) motive (λ _ → SInt) | vec6 s0 s1 s2 s3 s4 s5 =>
+      (λ (+daOut : Vec6) →
+        match (v6Dot daOut (m6MulVec mMat da)) motive (λ _ → SInt) | sInt ndd mdd =>
+        (match (v6Dot daOut (m6MulVec mMat (v6Sub qacc qaccSmooth))) motive (λ _ → SInt) | sInt nda mda =>
+          (λ (+dMd : SInt) → (λ (+dMa : SInt) →
+            (λ (+rlist : ResList) →
+              match (phiDerivs rlist dMa dMd sOne) motive (λ _ → SInt)
+                | phiD p1At1 _ =>
+                    (match (isPosS p1At1) motive (λ _ → SInt)
+                      | wtrue => lineSearchStep rlist dMa dMd sZero sOne (sInt wfalse HALF_U) 12
+                      | wfalse => sOne))
+            (buildResList rows qacc da daOut))
+          (sInt nda mda)) (sInt ndd mdd)))
+      (vec6 s0 s1 s2 s3 s4 s5)
+
+def newtonSolveGo : run Π (+rows : ConList) → Π (+mMat : Mat6) →
+                        Π (+qaccSmooth : Vec6) → Π (+qacc : Vec6) → Π (+iters : Nat) → Vec6 :=
+  λ (+rows : ConList) → λ (+mMat : Mat6) →
+  λ (+qaccSmooth : Vec6) → λ (+qacc : Vec6) → λ (+iters : Nat) →
+    match iters motive (λ _ → Vec6)
+      | 0 => qacc
+      | suc r =>
+          match (evalGradHessGo rows qacc (m6MulVec mMat (v6Sub qacc qaccSmooth)) mMat)
+            motive (λ _ → Vec6)
+            | gradHess g hMat =>
+                (match (lei (v6MaxAbs g) (toU64 2)) motive (λ _ → Vec6)
+                  | wtrue => qacc
+                  | wfalse =>
+                      (match (ldltSolve6 hMat (v6Neg g)) motive (λ _ → Vec6)
+                        | vec6 d0 d1 d2 d3 d4 d5 =>
+                            (λ (+da : Vec6) →
+                              newtonSolveGo rows mMat qaccSmooth
+                                (v6Axpy qacc (lineSearch rows mMat qacc qaccSmooth da) da) r)
+                            (vec6 d0 d1 d2 d3 d4 d5)))
+
+def solveQacc : run Π (+rows : ConList) → Π (+mMat : Mat6) → Π (+qaccSmooth : Vec6) → Vec6 :=
+  λ (+rows : ConList) → λ (+mMat : Mat6) → λ (+qaccSmooth : Vec6) →
+    match rows motive (λ _ → Vec6)
+      | cnil => qaccSmooth
+      | ccons row rest =>
+          newtonSolveGo (ccons row rest) mMat qaccSmooth qaccSmooth 12
+
+def forwardAcc : run Π (+qpos : Vec6) → Π (+qvel : Vec6) → Π (+ctrl : Vec3) → Vec6 :=
+  λ (+qpos : Vec6) → λ (+qvel : Vec6) → λ (+ctrl : Vec3) →
+    match (computeFK qpos) motive (λ _ → Vec6)
+      | fkData ax az cth sth cx cz =>
+          (λ (+fk : FKData) →
+            match (computeMassMatrix fk) motive (λ _ → Vec6)
+              | mat6 r0 r1 r2 r3 r4 r5 =>
+                  (λ (+mMat : Mat6) →
+                    match (computeSmoothForce qvel ctrl (computeBias fk qvel)) motive (λ _ → Vec6)
+                      | vec6 f0 f1 f2 f3 f4 f5 =>
+                          (match (ldltSolve6 mMat (vec6 f0 f1 f2 f3 f4 f5)) motive (λ _ → Vec6)
+                            | vec6 a0 a1 a2 a3 a4 a5 =>
+                                solveQacc
+                                  (collectContacts fk qvel (collectLimits qpos qvel))
+                                  mMat
+                                  (vec6 a0 a1 a2 a3 a4 a5)))
+                  (mat6 r0 r1 r2 r3 r4 r5))
+          (fkData ax az cth sth cx cz)
+
+def rk4Combine : run Π (+y0 : Vec6) → Π (+k0 : Vec6) → Π (+k1 : Vec6) →
+                     Π (+k2 : Vec6) → Π (+k3 : Vec6) → Vec6 :=
+  λ (+y0 : Vec6) → λ (+k0 : Vec6) → λ (+k1 : Vec6) → λ (+k2 : Vec6) → λ (+k3 : Vec6) →
+    v6AxpyU64 y0 H_OVER_6_U
+      (v6Add (v6Add k0 k3) (v6Add (v6Add k1 k1) (v6Add k2 k2)))
+
+def substepHopper : run Π (+qpos : Vec6) → Π (+qvel : Vec6) → Π (+ctrl : Vec3) → QV6 :=
+  λ (+qpos : Vec6) → λ (+qvel : Vec6) → λ (+ctrl : Vec3) →
+    match (forwardAcc qpos qvel ctrl) motive (λ _ → QV6) | vec6 a00 a01 a02 a03 a04 a05 =>
+      (λ (+a0 : Vec6) →
+        match (v6AxpyU64 qpos HALF_H_U qvel) motive (λ _ → QV6) | vec6 q10 q11 q12 q13 q14 q15 =>
+        (match (v6AxpyU64 qvel HALF_H_U a0) motive (λ _ → QV6) | vec6 v10 v11 v12 v13 v14 v15 =>
+          (λ (+q1 : Vec6) → (λ (+v1 : Vec6) →
+            match (forwardAcc q1 v1 ctrl) motive (λ _ → QV6) | vec6 a10 a11 a12 a13 a14 a15 =>
+              (λ (+a1 : Vec6) →
+                match (v6AxpyU64 qpos HALF_H_U v1) motive (λ _ → QV6) | vec6 q20 q21 q22 q23 q24 q25 =>
+                (match (v6AxpyU64 qvel HALF_H_U a1) motive (λ _ → QV6) | vec6 v20 v21 v22 v23 v24 v25 =>
+                  (λ (+q2 : Vec6) → (λ (+v2 : Vec6) →
+                    match (forwardAcc q2 v2 ctrl) motive (λ _ → QV6) | vec6 a20 a21 a22 a23 a24 a25 =>
+                      (λ (+a2 : Vec6) →
+                        match (v6AxpyU64 qpos H_U v2) motive (λ _ → QV6) | vec6 q30 q31 q32 q33 q34 q35 =>
+                        (match (v6AxpyU64 qvel H_U a2) motive (λ _ → QV6) | vec6 v30 v31 v32 v33 v34 v35 =>
+                          (λ (+q3 : Vec6) → (λ (+v3 : Vec6) →
+                            match (forwardAcc q3 v3 ctrl) motive (λ _ → QV6) | vec6 a30 a31 a32 a33 a34 a35 =>
+                              qv6 (rk4Combine qpos qvel v1 v2 v3)
+                                  (rk4Combine qvel a0 a1 a2 (vec6 a30 a31 a32 a33 a34 a35)))
+                          (vec6 v30 v31 v32 v33 v34 v35)) (vec6 q30 q31 q32 q33 q34 q35)))
+                      (vec6 a20 a21 a22 a23 a24 a25))
+                  (vec6 v20 v21 v22 v23 v24 v25)) (vec6 q20 q21 q22 q23 q24 q25)))
+              (vec6 a10 a11 a12 a13 a14 a15))
+          (vec6 v10 v11 v12 v13 v14 v15)) (vec6 q10 q11 q12 q13 q14 q15)))
+      (vec6 a00 a01 a02 a03 a04 a05)
+
+def runSubsteps : run Π (+n : Nat) → Π (+qpos : Vec6) → Π (+qvel : Vec6) →
+                      Π (+ctrl : Vec3) → QV6 :=
+  λ (+n : Nat) → λ (+qpos : Vec6) → λ (+qvel : Vec6) → λ (+ctrl : Vec3) →
+    match n motive (λ _ → QV6)
+      | 0 => qv6 qpos qvel
+      | suc r =>
+          match (substepHopper qpos qvel ctrl) motive (λ _ → QV6)
+            | qv6 q1 v1 => runSubsteps r q1 v1 ctrl
+
+def ctrlCostVec3 : run Π (+ctrl : Vec3) → SInt :=
+  λ (+ctrl : Vec3) →
+    match ctrl motive (λ _ → SInt)
+      | vec3 a0 a1 a2 =>
+          mulPosU64S (addS (addS (mulS a0 a0) (mulS a1 a1)) (mulS a2 a2)) CTRL_COST_W_U
+
+def forwardRewardFromX : run Π (+xBefore : SInt) → Π (+xAfter : SInt) → SInt :=
+  λ (+xBefore : SInt) → λ (+xAfter : SInt) →
+    mulPosU64S (subS xAfter xBefore) INV_DT_ENV_U
+
+def healthyRewardOf : run Π (h : WBool) → SInt :=
+  λ (h : WBool) →
+    match h motive (λ _ → SInt)
+      | wtrue => sOne
+      | wfalse => sZero
+
+def mkStepOut : run Π (+qpos : Vec6) → Π (+q1 : Vec6) → Π (+v1 : Vec6) →
+                    Π (+ctrl : Vec3) → Π (+st : U64) → Π (+h : WBool) → HopperStepOut :=
+  λ (+qpos : Vec6) → λ (+q1 : Vec6) → λ (+v1 : Vec6) →
+  λ (+ctrl : Vec3) → λ (+st : U64) → λ (+h : WBool) →
+    hopperStepOut
+      (hopperState q1 v1 (addi st (toU64 1)))
+      (subS (addS (forwardRewardFromX (v6Get qpos 0) (v6Get q1 0)) (healthyRewardOf h))
+            (ctrlCostVec3 ctrl))
+      h
+
+def finishStep : run Π (+qpos : Vec6) → Π (+next : QV6) → Π (+ctrl : Vec3) → Π (+st : U64) → HopperStepOut :=
+  λ (+qpos : Vec6) → λ (+next : QV6) → λ (+ctrl : Vec3) → λ (+st : U64) →
+    match next motive (λ _ → HopperStepOut)
+      | qv6 q1 v1 => mkStepOut qpos q1 v1 ctrl st (isHealthyHopper q1 v1)
+
+def stepCont : run Π (+s : HopperState) → Π (+ctrl : Vec3) → HopperStepOut :=
+  λ (+s : HopperState) → λ (+ctrl : Vec3) →
+    match s motive (λ _ → HopperStepOut)
+      | hopperState qpos qvel st =>
+          finishStep qpos (runSubsteps FRAME_SKIP_N qpos qvel ctrl) ctrl st
+
+def stepDiscrete : run Π (+s : HopperState) → Π (+a : Action) → HopperStepOut :=
+  λ (+s : HopperState) → λ (+a : Action) →
+    stepCont s (actionToVec3 a)
+
+-- ---------------------------------------------------------------------------
+-- 7. Checked Formal Evidence (Zero Axioms, Zero Holes)
+-- ---------------------------------------------------------------------------
+
+def notB-inv : evidence Π (b : WBool) → {notB (notB b) ≡ b : WBool} :=
+  λ (b : WBool) →
+    match b motive (λ (x : WBool) → {notB (notB x) ≡ x : WBool})
+      | wtrue => refl
+      | wfalse => refl
+
+def xorB-self : evidence Π (b : WBool) → {xorB b b ≡ wfalse : WBool} :=
+  λ (b : WBool) →
+    match b motive (λ (x : WBool) → {xorB x x ≡ wfalse : WBool})
+      | wtrue => refl
+      | wfalse => refl
+
+def sNeg-mkS-false : evidence Π (+m : U64) → {sNeg (mkS wfalse m) ≡ wfalse : WBool} :=
+  λ (+m : U64) →
+    match (eqi m (toU64 0)) motive (λ (b : WBool) →
+      {sNeg (match b motive (λ _ → SInt) | wtrue => sInt wfalse (toU64 0) | wfalse => sInt wfalse m)
+       ≡ wfalse : WBool})
+      | wtrue => refl
+      | wfalse => refl
+
+def mulS-sq-nonneg : evidence Π (+x : SInt) → {sNeg (mulS x x) ≡ wfalse : WBool} :=
+  λ (+x : SInt) →
+    match x motive (λ (v : SInt) → {sNeg (mulS v v) ≡ wfalse : WBool})
+      | sInt neg mg =>
+          rewrite (xorB-self neg)
+            motive (λ z → {sNeg (mkS z (mulShift40U64 mg mg)) ≡ wfalse : WBool}) in
+          sNeg-mkS-false (mulShift40U64 mg mg)
+
+def addS-nonneg : evidence Π (+a : SInt) → Π (+b : SInt) →
+                           Π (_ : {sNeg a ≡ wfalse : WBool}) →
+                           Π (_ : {sNeg b ≡ wfalse : WBool}) →
+                           {sNeg (addS a b) ≡ wfalse : WBool} :=
+  λ (+a : SInt) → λ (+b : SInt) →
+    (match a motive (λ (x : SInt) → Π (+y : SInt) →
+      Π (_ : {sNeg x ≡ wfalse : WBool}) → Π (_ : {sNeg y ≡ wfalse : WBool}) →
+      {sNeg (addS x y) ≡ wfalse : WBool})
+      | sInt na ma => λ (+y : SInt) →
+          match y motive (λ (z : SInt) →
+            Π (_ : {na ≡ wfalse : WBool}) → Π (_ : {sNeg z ≡ wfalse : WBool}) →
+            {sNeg (addS (sInt na ma) z) ≡ wfalse : WBool})
+            | sInt nb mb => λ (ha : {na ≡ wfalse : WBool}) → λ (hb : {nb ≡ wfalse : WBool}) →
+                rewrite ha motive (λ xa → {sNeg (addS (sInt xa ma) (sInt nb mb)) ≡ wfalse : WBool}) in
+                rewrite hb motive (λ xb → {sNeg (addS (sInt wfalse ma) (sInt xb mb)) ≡ wfalse : WBool}) in
+                sNeg-mkS-false (addi ma mb))
+    b
+
+def mulPosU64S-nonneg : evidence Π (+a : SInt) → Π (+pm : U64) →
+                                 Π (_ : {sNeg a ≡ wfalse : WBool}) →
+                                 {sNeg (mulPosU64S a pm) ≡ wfalse : WBool} :=
+  λ (+a : SInt) → λ (+pm : U64) →
+    match a motive (λ (x : SInt) → Π (_ : {sNeg x ≡ wfalse : WBool}) →
+      {sNeg (mulPosU64S x pm) ≡ wfalse : WBool})
+      | sInt na ma => λ (ha : {na ≡ wfalse : WBool}) →
+          rewrite ha motive (λ xa → {sNeg (mkS xa (mulShift40U64 ma pm)) ≡ wfalse : WBool}) in
+          sNeg-mkS-false (mulShift40U64 ma pm)
+
+def ctrlCostVec3-nonneg : evidence Π (+ctrl : Vec3) → {sNeg (ctrlCostVec3 ctrl) ≡ wfalse : WBool} :=
+  λ (+ctrl : Vec3) →
+    match ctrl motive (λ (c : Vec3) → {sNeg (ctrlCostVec3 c) ≡ wfalse : WBool})
+      | vec3 a0 a1 a2 =>
+          mulPosU64S-nonneg
+            (addS (addS (mulS a0 a0) (mulS a1 a1)) (mulS a2 a2))
+            CTRL_COST_W_U
+            (addS-nonneg
+              (addS (mulS a0 a0) (mulS a1 a1))
+              (mulS a2 a2)
+              (addS-nonneg (mulS a0 a0) (mulS a1 a1) (mulS-sq-nonneg a0) (mulS-sq-nonneg a1))
+              (mulS-sq-nonneg a2))
+
+def ctrlCostVec3-zero : evidence {ctrlCostVec3 (vec3 sZero sZero sZero) ≡ sZero : SInt} := refl
+
+def clampUnitS-le-scale : evidence Π (+a : SInt) → {lei (sMag (clampUnitS a)) SCALE_U ≡ wtrue : WBool} :=
+  λ (+a : SInt) →
+    match a motive (λ (x : SInt) → {lei (sMag (clampUnitS x)) SCALE_U ≡ wtrue : WBool})
+      | sInt na ma =>
+          (match (lei ma SCALE_U) motive (λ (b : WBool) →
+             Π (_ : {lei ma SCALE_U ≡ b : WBool}) →
+             {lei (sMag (match b motive (λ _ → SInt)
+                           | wtrue => mkS na ma
+                           | wfalse => sInt na SCALE_U))
+                  SCALE_U ≡ wtrue : WBool})
+            | wtrue => λ (hl : {lei ma SCALE_U ≡ wtrue : WBool}) →
+                (match (eqi ma (toU64 0)) motive (λ (z : WBool) →
+                   {lei (sMag (match z motive (λ _ → SInt)
+                                 | wtrue => sInt wfalse (toU64 0)
+                                 | wfalse => sInt na ma))
+                        SCALE_U ≡ wtrue : WBool})
+                  | wtrue => refl
+                  | wfalse => hl)
+            | wfalse => λ (_ : {lei ma SCALE_U ≡ wfalse : WBool}) → refl)
+          refl
+
+-- Exact symbolic Gymnasium reward decomposition, step counter increment, and health predicate
+-- proved without unfolding runSubsteps symbolically (O(1) kernel check).
+def finishStep-reward-eq : evidence
+    Π (+qpos : Vec6) → Π (+next : QV6) → Π (+ctrl : Vec3) → Π (+st : U64) →
+    {stepOutReward (finishStep qpos next ctrl st)
+     ≡ subS (addS (forwardRewardFromX (v6Get qpos 0) (v6Get (hopperQpos (stepOutState (finishStep qpos next ctrl st))) 0))
+                  (healthyRewardOf (stepOutHealthy (finishStep qpos next ctrl st))))
+            (ctrlCostVec3 ctrl) : SInt} :=
+  λ (+qpos : Vec6) → λ (+next : QV6) → λ (+ctrl : Vec3) → λ (+st : U64) →
+    match next motive (λ (p : QV6) →
+      {stepOutReward (finishStep qpos p ctrl st)
+       ≡ subS (addS (forwardRewardFromX (v6Get qpos 0) (v6Get (hopperQpos (stepOutState (finishStep qpos p ctrl st))) 0))
+                    (healthyRewardOf (stepOutHealthy (finishStep qpos p ctrl st))))
+              (ctrlCostVec3 ctrl) : SInt})
+      | qv6 _ _ => refl
+
+def stepCont-reward-eq : evidence
+    Π (+s : HopperState) → Π (+ctrl : Vec3) →
+    {stepOutReward (stepCont s ctrl)
+     ≡ subS (addS (forwardRewardFromX (v6Get (hopperQpos s) 0)
+                                      (v6Get (hopperQpos (stepOutState (stepCont s ctrl))) 0))
+                  (healthyRewardOf (stepOutHealthy (stepCont s ctrl))))
+            (ctrlCostVec3 ctrl) : SInt} :=
+  λ (+s : HopperState) → λ (+ctrl : Vec3) →
+    match s motive (λ (x : HopperState) →
+      {stepOutReward (stepCont x ctrl)
+       ≡ subS (addS (forwardRewardFromX (v6Get (hopperQpos x) 0)
+                                        (v6Get (hopperQpos (stepOutState (stepCont x ctrl))) 0))
+                    (healthyRewardOf (stepOutHealthy (stepCont x ctrl))))
+              (ctrlCostVec3 ctrl) : SInt})
+      | hopperState qpos qvel st =>
+          finishStep-reward-eq qpos (runSubsteps FRAME_SKIP_N qpos qvel ctrl) ctrl st
+
+def finishStep-step-inc : evidence
+    Π (+qpos : Vec6) → Π (+next : QV6) → Π (+ctrl : Vec3) → Π (+st : U64) →
+    {hopperStep (stepOutState (finishStep qpos next ctrl st)) ≡ addi st (toU64 1) : U64} :=
+  λ (+qpos : Vec6) → λ (+next : QV6) → λ (+ctrl : Vec3) → λ (+st : U64) →
+    match next motive (λ (p : QV6) →
+      {hopperStep (stepOutState (finishStep qpos p ctrl st)) ≡ addi st (toU64 1) : U64})
+      | qv6 _ _ => refl
+
+def stepCont-step-inc : evidence
+    Π (+s : HopperState) → Π (+ctrl : Vec3) →
+    {hopperStep (stepOutState (stepCont s ctrl)) ≡ addi (hopperStep s) (toU64 1) : U64} :=
+  λ (+s : HopperState) → λ (+ctrl : Vec3) →
+    match s motive (λ (x : HopperState) →
+      {hopperStep (stepOutState (stepCont x ctrl)) ≡ addi (hopperStep x) (toU64 1) : U64})
+      | hopperState qpos qvel st =>
+          finishStep-step-inc qpos (runSubsteps FRAME_SKIP_N qpos qvel ctrl) ctrl st
+
+def finishStep-healthy-eq : evidence
+    Π (+qpos : Vec6) → Π (+next : QV6) → Π (+ctrl : Vec3) → Π (+st : U64) →
+    {stepOutHealthy (finishStep qpos next ctrl st)
+     ≡ isHealthyHopper (hopperQpos (stepOutState (finishStep qpos next ctrl st)))
+                       (hopperQvel (stepOutState (finishStep qpos next ctrl st))) : WBool} :=
+  λ (+qpos : Vec6) → λ (+next : QV6) → λ (+ctrl : Vec3) → λ (+st : U64) →
+    match next motive (λ (p : QV6) →
+      {stepOutHealthy (finishStep qpos p ctrl st)
+       ≡ isHealthyHopper (hopperQpos (stepOutState (finishStep qpos p ctrl st)))
+                         (hopperQvel (stepOutState (finishStep qpos p ctrl st))) : WBool})
+      | qv6 _ _ => refl
+
+def stepCont-healthy-eq : evidence
+    Π (+s : HopperState) → Π (+ctrl : Vec3) →
+    {stepOutHealthy (stepCont s ctrl)
+     ≡ isHealthyHopper (hopperQpos (stepOutState (stepCont s ctrl)))
+                       (hopperQvel (stepOutState (stepCont s ctrl))) : WBool} :=
+  λ (+s : HopperState) → λ (+ctrl : Vec3) →
+    match s motive (λ (x : HopperState) →
+      {stepOutHealthy (stepCont x ctrl)
+       ≡ isHealthyHopper (hopperQpos (stepOutState (stepCont x ctrl)))
+                         (hopperQvel (stepOutState (stepCont x ctrl))) : WBool})
+      | hopperState qpos qvel st =>
+          finishStep-healthy-eq qpos (runSubsteps FRAME_SKIP_N qpos qvel ctrl) ctrl st
+
+def stepDiscrete-eq-stepCont : evidence
+    Π (+s : HopperState) → Π (+a : Action) →
+    {stepDiscrete s a ≡ stepCont s (actionToVec3 a) : HopperStepOut} :=
+  λ (+s : HopperState) → λ (+a : Action) → refl
+
+def stepDiscrete-reward-eq : evidence
+    Π (+s : HopperState) → Π (+a : Action) →
+    {stepOutReward (stepDiscrete s a)
+     ≡ subS (addS (forwardRewardFromX (v6Get (hopperQpos s) 0)
+                                      (v6Get (hopperQpos (stepOutState (stepDiscrete s a))) 0))
+                  (healthyRewardOf (stepOutHealthy (stepDiscrete s a))))
+            (ctrlCostVec3 (actionToVec3 a)) : SInt} :=
+  λ (+s : HopperState) → λ (+a : Action) → stepCont-reward-eq s (actionToVec3 a)
+
+def stepDiscrete-step-inc : evidence
+    Π (+s : HopperState) → Π (+a : Action) →
+    {hopperStep (stepOutState (stepDiscrete s a)) ≡ addi (hopperStep s) (toU64 1) : U64} :=
+  λ (+s : HopperState) → λ (+a : Action) → stepCont-step-inc s (actionToVec3 a)
+
+def stepDiscrete-healthy-eq : evidence
+    Π (+s : HopperState) → Π (+a : Action) →
+    {stepOutHealthy (stepDiscrete s a)
+     ≡ isHealthyHopper (hopperQpos (stepOutState (stepDiscrete s a)))
+                       (hopperQvel (stepOutState (stepDiscrete s a))) : WBool} :=
+  λ (+s : HopperState) → λ (+a : Action) → stepCont-healthy-eq s (actionToVec3 a)
+
+-- Symbolic health predicate boundary theorems.
+def init-is-healthy : evidence {isHealthyHopper initQpos v6Zero ≡ wtrue : WBool} := refl
+
+def unhealthy-low-z : evidence
+    Π (+q0 : SInt) → Π (+q1 : SInt) → Π (+q2 : SInt) →
+    Π (+q3 : SInt) → Π (+q4 : SInt) → Π (+q5 : SInt) →
+    Π (+qvel : Vec6) →
+    Π (_ : {ltS HEALTHY_Z_LO_S q1 ≡ wfalse : WBool}) →
+    {isHealthyHopper (vec6 q0 q1 q2 q3 q4 q5) qvel ≡ wfalse : WBool} :=
+  λ (+q0 : SInt) → λ (+q1 : SInt) → λ (+q2 : SInt) →
+  λ (+q3 : SInt) → λ (+q4 : SInt) → λ (+q5 : SInt) →
+  λ (+qvel : Vec6) → λ (hz : {ltS HEALTHY_Z_LO_S q1 ≡ wfalse : WBool}) →
+    match qvel motive (λ (v : Vec6) →
+      {isHealthyHopper (vec6 q0 q1 q2 q3 q4 q5) v ≡ wfalse : WBool})
+      | vec6 v0 v1 v2 v3 v4 v5 =>
+          rewrite hz
+            motive (λ b →
+              {andB b
+                (andB (lti (sMag q2) HEALTHY_ANG_U)
+                (andB (lti (sMag q3) HEALTHY_STATE_U)
+                (andB (lti (sMag q4) HEALTHY_STATE_U)
+                (andB (lti (sMag q5) HEALTHY_STATE_U)
+                (andB (lti (sMag v0) HEALTHY_STATE_U)
+                (andB (lti (sMag v1) HEALTHY_STATE_U)
+                (andB (lti (sMag v2) HEALTHY_STATE_U)
+                (andB (lti (sMag v3) HEALTHY_STATE_U)
+                (andB (lti (sMag v4) HEALTHY_STATE_U)
+                      (lti (sMag v5) HEALTHY_STATE_U)))))))))) ≡ wfalse : WBool}) in
+          refl
+
+def andB-false-right : evidence Π (a : WBool) → {andB a wfalse ≡ wfalse : WBool} :=
+  λ (a : WBool) →
+    match a motive (λ (x : WBool) → {andB x wfalse ≡ wfalse : WBool})
+      | wtrue => refl
+      | wfalse => refl
+
+def unhealthy-steep-pitch : evidence
+    Π (+q0 : SInt) → Π (+q1 : SInt) → Π (+q2 : SInt) →
+    Π (+q3 : SInt) → Π (+q4 : SInt) → Π (+q5 : SInt) →
+    Π (+qvel : Vec6) →
+    Π (_ : {lti (sMag q2) HEALTHY_ANG_U ≡ wfalse : WBool}) →
+    {isHealthyHopper (vec6 q0 q1 q2 q3 q4 q5) qvel ≡ wfalse : WBool} :=
+  λ (+q0 : SInt) → λ (+q1 : SInt) → λ (+q2 : SInt) →
+  λ (+q3 : SInt) → λ (+q4 : SInt) → λ (+q5 : SInt) →
+  λ (+qvel : Vec6) → λ (ha : {lti (sMag q2) HEALTHY_ANG_U ≡ wfalse : WBool}) →
+    match qvel motive (λ (v : Vec6) →
+      {isHealthyHopper (vec6 q0 q1 q2 q3 q4 q5) v ≡ wfalse : WBool})
+      | vec6 v0 v1 v2 v3 v4 v5 =>
+          rewrite ha
+            motive (λ b →
+              {andB (ltS HEALTHY_Z_LO_S q1)
+                (andB b
+                (andB (lti (sMag q3) HEALTHY_STATE_U)
+                (andB (lti (sMag q4) HEALTHY_STATE_U)
+                (andB (lti (sMag q5) HEALTHY_STATE_U)
+                (andB (lti (sMag v0) HEALTHY_STATE_U)
+                (andB (lti (sMag v1) HEALTHY_STATE_U)
+                (andB (lti (sMag v2) HEALTHY_STATE_U)
+                (andB (lti (sMag v3) HEALTHY_STATE_U)
+                (andB (lti (sMag v4) HEALTHY_STATE_U)
+                      (lti (sMag v5) HEALTHY_STATE_U)))))))))) ≡ wfalse : WBool}) in
+          andB-false-right (ltS HEALTHY_Z_LO_S q1)
+
+-- Exact closed kernel checks on Q40 arithmetic, trig, sqrt, solimp, 6x6 LDL^T, and rest FK.
+def mul-exact-eq : evidence
+    {mulShift40U64 (toU64 3298534883328) (toU64 2199023255552) ≡ toU64 6597069766656 : U64} := refl
+def div-exact-eq : evidence
+    {divShift40U64 (toU64 3298534883328) (toU64 2199023255552) ≡ toU64 1649267441664 : U64} := refl
+def sqrt-exact-eq : evidence
+    {sqrtSmallU64 (toU64 274877906944) (toU64 1099511627776) ≡ toU64 549755813888 : U64} := refl
+def sincos-zero-eq : evidence {sinCosQ40 sZero ≡ sinCos sZero sOne : SinCos} := refl
+def sincos-halfpi-eq : evidence {sinCosQ40 (sInt wfalse HALF_PI_U) ≡ sinCos sOne sZero : SinCos} := refl
+def imp-lim-zero-eq : evidence {computeImpLimU64 (toU64 0) ≡ DMIN_LIM_U : U64} := refl
+def imp-lim-full-eq : evidence {computeImpLimU64 W_LIM_U ≡ DMAX_LIM_U : U64} := refl
+def imp-lim-mid-eq : evidence {computeImpLimU64 (shri W_LIM_U 1) ≡ toU64 1017048255692 : U64} := refl
+
+def ldlt-ident-eq : evidence
+    {ldltSolve6 (m6AddDiag m6Zero (vec6 sOne sOne sOne sOne sOne sOne))
+                (vec6 sOne sNegOne sZero sOne sNegOne sZero)
+     ≡ vec6 sOne sNegOne sZero sOne sNegOne sZero : Vec6} := refl
+
+def ldlt-coupled-eq : evidence
+    {ldltSolve6
+       (m6AddRank1
+         (m6AddDiag m6Zero (vec6 sOne sOne sOne sOne sOne sOne))
+         sOne
+         (vec6 sOne sOne sZero sZero sZero sZero))
+       (vec6 (sInt wfalse (toU64 3298534883328)) (sInt wfalse (toU64 3298534883328))
+             sZero sOne sZero sNegOne)
+     ≡ vec6 sOne sOne sZero sOne sZero sNegOne : Vec6} := refl
+
+def fk-init-torso-z-eq : evidence
+    {match (computeFK initQpos) motive (λ _ → SInt)
+       | fkData _ az _ _ _ _ => v4Get az 0
+     ≡ sInt wfalse INIT_Z_U : SInt} := refl
+
+def fk-init-ankle-z-eq : evidence
+    {match (computeFK initQpos) motive (λ _ → SInt)
+       | fkData _ az _ _ _ _ => v4Get az 3
+     ≡ sInt wfalse (toU64 109951162778) : SInt} := refl
