@@ -737,11 +737,11 @@ defmodule Muro.RlHalfcheetahTest do
     assert {:ok, closed} = Muro.Load.file(@book_path, [])
     erased = closed |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
     assert {:ok, py_src, pyi_src} = Muro.Emit.Python.render(erased, "rl_halfcheetah")
-    assert is_binary(py_src) and byte_size(py_src) > 10_000
-    assert is_binary(pyi_src) and byte_size(pyi_src) > 1_000
+    assert byte_size(py_src) > 10_000
+    assert byte_size(pyi_src) > 1_000
 
     assert {:ok, wgsl_text} = Muro.emit_wgsl(@book_path)
-    assert is_binary(wgsl_text)
+    assert byte_size(wgsl_text) > 0
     refute wgsl_text =~ "@compute"
   end
 
