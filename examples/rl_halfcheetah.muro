@@ -31,7 +31,8 @@
 --     with weight D and combine without approximation into one row Jn with weight 2*D
 --     alongside Jn - mu*Jx (weight D) and Jn + mu*Jx (weight D).
 --   - Exact primal Newton QP solver over 9 accelerations using sqrt-free 9x9 LDL^T
---     factorization (10 outer Newton iterations, 10 safeguarded 1D Newton line-search steps).
+--     factorization (cold-started from qacc_smooth, gradient tolerance 2/2^40, 10 outer
+--     Newton iterations, 10 safeguarded 1D Newton line-search steps bracketing alpha in [0, 1]).
 --   - Exact MuJoCo semi-implicit Euler integrator with implicit diagonal damping:
 --     (M + h*diag(damping)) * qacc_euler = qfrc_smooth + qfrc_constraint,
 --     qvel' = qvel + h*qacc_euler, qpos' = qpos + h*qvel', timestep h = 0.01 s,
@@ -44,7 +45,8 @@
 --     arbitrary-precision Nat magnitude so no overflow occurs).
 --   - Trigonometric sin/cos use exact quadrant reduction to [-pi/4, pi/4] and degree-11/10
 --     Taylor polynomials (error < 1e-11 rad).
---   - Fixed iteration caps in the primal Newton QP solver (10 outer, 10 line-search).
+--   - Primal Newton QP solver cold-starts from qacc_smooth with gradient tolerance 2/2^40,
+--     brackets alpha in [0, 1], and uses fixed iteration caps (10 outer, 10 line-search).
 --   - No simplifications to XML geometry, masses, inertias, limits, contacts, or integrator.
 --   - Fidelity of emitted Elixir stepCont/stepDiscrete against real MuJoCo 4.2.0 over 35 rollouts
 --     (3500 env steps = 17500 physics substeps): max 1-step qpos error 1.01e-9 (mean 4.93e-11),
@@ -1615,12 +1617,6 @@ def negS-negS-mkS : evidence Π (sg : Sign) → Π (+m : Nat) →
           rewrite (flipSign-inv sg)
             motive (λ z → {sInt z (suc m1) ≡ sInt sg (suc m1) : SInt}) in
           refl
-
-def times-zero-left : evidence Π (b : Nat) → {times 0 b ≡ 0 : Nat} :=
-  λ (b : Nat) →
-    match b motive (λ (m : Nat) → {times 0 m ≡ 0 : Nat})
-      | 0 => refl
-      | suc m => times-zero-left m
 
 def mulS-zero-right : evidence Π (+a : SInt) → {mulS a sZero ≡ sZero : SInt} :=
   λ (+a : SInt) →

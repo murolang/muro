@@ -7,7 +7,7 @@ defmodule Muro.RlHalfcheetahTest do
   @scale 1_099_511_627_776
 
   @evidence_defs ~w(
-    sMag-mkS sMag-negS flipSign-inv negS-negS-mkS times-zero-left mulS-zero-right
+    sMag-mkS sMag-negS flipSign-inv negS-negS-mkS mulS-zero-right
     le-suc-step clampUnitS-le-scale
     finishStep-reward-eq stepCont-reward-eq
     finishStep-step-inc stepCont-step-inc
@@ -639,6 +639,184 @@ defmodule Muro.RlHalfcheetahTest do
     }
   ]
 
+  # Recorded from Gymnasium 1.4.0 / MuJoCo 4.2.0 HalfCheetah-v5: out-of-range actions (|a_i| > 1)
+  # starting from @cont_init_qpos / @cont_init_qvel (seed 0 reset).
+  # Actuator torques clamp to [-1, 1] while Gymnasium control cost uses the unclamped action.
+  @oob_action_cases [
+    {
+      [2.5, -3.0, 1.5, -1.25, 4.0, -2.0],
+      [
+        0.034353423775266,
+        0.004983491571883,
+        0.01300606131816,
+        0.168595542204939,
+        -0.456810758861676,
+        0.167666355958612,
+        -0.380929994878608,
+        0.498760769802999,
+        -0.26360117460906
+      ],
+      [
+        0.288837478689774,
+        1.02077339091163,
+        2.433908476275225,
+        7.250839217280189,
+        -13.102075360104838,
+        5.025241925423015,
+        -9.970268882978322,
+        10.589795098999023,
+        -7.341634822008706
+      ],
+      -3.767028273780507,
+      -0.460778273780507
+    },
+    {
+      [-1.75, 0.4, 2.25, -0.8, -5.0, 1.2],
+      [
+        -0.012526216198144,
+        -0.071350163363902,
+        -0.050533046419721,
+        -0.417589508432455,
+        0.19413663504772,
+        0.405753443700236,
+        -0.238214011974712,
+        -0.236180234753034,
+        0.347089912370952
+      ],
+      [
+        -0.986831025578789,
+        -0.810841294785651,
+        1.203880083422793,
+        -7.559605008101492,
+        2.025791131153941,
+        7.962923078730806,
+        -7.763922986957852,
+        -7.535729466981287,
+        8.97144319077753
+      ],
+      -4.334871073248689,
+      -1.278371073248688
+    }
+  ]
+
+  # Recorded from Gymnasium 1.4.0 / MuJoCo 4.2.0 HalfCheetah-v5: wrapped angles (|theta| > pi),
+  # covering rooty > pi (free flight and upside-down ground contact), rooty < -3*pi,
+  # and rooty > 2*pi combined with leg hinge angles past +-pi.
+  @wrapped_angle_cases [
+    {
+      [0.15, 0.20, 3.85, 0.25, -0.35, 0.20, -0.40, 0.30, -0.15],
+      [0.50, -0.30, 1.20, -0.80, 0.60, -0.40, 0.70, -0.50, 0.30],
+      [0.6, -0.4, 0.8, -0.5, 0.3, -0.7],
+      [
+        0.17407507857582,
+        0.177583450220184,
+        3.900713819232899,
+        0.229475625039689,
+        -0.252090351455702,
+        0.337686526016195,
+        -0.312184054002851,
+        0.195103961715272,
+        -0.246619453738742
+      ],
+      [
+        0.468622292268282,
+        -0.587388864475727,
+        0.946308581024285,
+        0.165016339296727,
+        2.046085674340692,
+        3.501272454227813,
+        1.81535857316058,
+        -2.241887129066322,
+        -2.873612546747717
+      ],
+      0.282501571516404
+    },
+    {
+      [0.15, -0.45, 3.85, 0.25, -0.35, 0.20, -0.40, 0.30, -0.15],
+      [0.50, -0.80, 1.20, -0.80, 0.60, -0.40, 0.70, -0.50, 0.30],
+      [0.6, -0.4, 0.8, -0.5, 0.3, -0.7],
+      [
+        0.129495084726644,
+        -0.340983226648312,
+        3.738247246987058,
+        0.484239087337016,
+        -0.063506613669498,
+        0.361075179386627,
+        -0.066768797722449,
+        0.26911245182513,
+        -0.234624450624572
+      ],
+      [
+        -0.154099816805694,
+        1.637577917138353,
+        -1.394561306729454,
+        2.609884467312894,
+        3.082213243326068,
+        4.942862941010956,
+        3.169509223112128,
+        -0.481141456056355,
+        -2.294034358252004
+      ],
+      -0.609098305467128
+    },
+    {
+      [-0.20, 0.35, -10.50, -0.30, 0.40, -0.25, 0.35, -0.45, 0.20],
+      [-0.40, 0.20, -1.50, 0.90, -0.70, 0.50, -0.60, 0.40, -0.25],
+      [-0.7, 0.5, -0.3, 0.9, -0.6, 0.4],
+      [
+        -0.223333663160969,
+        0.340827362709447,
+        -10.570184417652513,
+        -0.283819005658042,
+        0.300254978785493,
+        -0.151344093889404,
+        0.447677399512588,
+        -0.394739508088127,
+        0.165347979896103
+      ],
+      [
+        -0.515547896792456,
+        -0.392958229603859,
+        -1.413566084369124,
+        -0.166242005692087,
+        -2.125449338515566,
+        2.081861397069071,
+        3.117305501867983,
+        1.505486370207823,
+        -0.683160773871137
+      ],
+      -0.682673263219387
+    },
+    {
+      [0.0, 0.45, 7.15, 3.50, -3.40, 0.15, -0.25, 0.10, -0.10],
+      [0.25, -0.10, 0.80, -1.20, 1.10, 0.20, -0.30, 0.15, -0.20],
+      [0.3, -0.8, 0.5, -0.2, 0.7, -0.6],
+      [
+        0.090422955115662,
+        0.453241439218767,
+        7.413074716189333,
+        0.513195666069611,
+        -0.088583627158314,
+        0.289079664135579,
+        -0.376131221423458,
+        0.196116809580304,
+        -0.252463159753797
+      ],
+      [
+        -2.042936831947124,
+        1.675395516426689,
+        -0.070539194017322,
+        -45.27821587247966,
+        47.247585444400755,
+        11.932409275419413,
+        -4.677960990171321,
+        4.903718916308138,
+        -3.139996167723504
+      ],
+      1.621459102313248
+    }
+  ]
+
   setup_all do
     {:ok, src} = Muro.emit_file(@book_path, RlHalfcheetahEmittedTestMod)
     [{mod, _}] = Code.compile_string(src)
@@ -731,6 +909,71 @@ defmodule Muro.RlHalfcheetahTest do
     x_after = Enum.at(vec9_to_floats(q_after), 0)
     ctrl_cost = 0.1 * Enum.reduce(act, 0.0, fn a, acc -> acc + a * a end)
     assert_in_delta sint_to_float(rew), x_after / 0.05 - ctrl_cost, 1.0e-9
+  end
+
+  test "out-of-range continuous actions clamp actuator torque while charging unclamped control cost",
+       %{mod: mod} do
+    s0 = {:hcState, to_vec9(@cont_init_qpos), to_vec9(@cont_init_qvel), 0}
+
+    for {act, q_ref, v_ref, r_raw_ref, r_clp_ref} <- @oob_action_cases do
+      clamped = Enum.map(act, &max(-1.0, min(1.0, &1)))
+      {{:hcState, q_raw, v_raw, 1}, r_raw} = mod.stepCont(s0, to_vec6(act))
+      {{:hcState, q_clp, v_clp, 1}, r_clp} = mod.stepCont(s0, to_vec6(clamped))
+
+      # Actuator torques are clamped identically to [-1, 1], so dynamics states match bit-for-bit.
+      assert q_raw == q_clp
+      assert v_raw == v_clp
+
+      # Dynamics and unclamped-action reward match real MuJoCo 4.2.0 / Gymnasium 1.4.0.
+      assert max_abs_diff(vec9_to_floats(q_raw), q_ref) < 1.0e-9
+      assert max_abs_diff(vec9_to_floats(v_raw), v_ref) < 1.0e-8
+      assert_in_delta sint_to_float(r_raw), r_raw_ref, 1.0e-9
+      assert_in_delta sint_to_float(r_clp), r_clp_ref, 1.0e-9
+
+      expected_delta =
+        -0.1 *
+          (Enum.reduce(act, 0.0, fn a, acc -> acc + a * a end) -
+             Enum.reduce(clamped, 0.0, fn a, acc -> acc + a * a end))
+
+      assert_in_delta sint_to_float(r_raw) - sint_to_float(r_clp), expected_delta, 1.0e-9
+    end
+  end
+
+  test "wrapped angles beyond +-pi match real MuJoCo 4.2.0 and preserve 2*pi rooty periodicity",
+       %{mod: mod} do
+    # Direct Q40 quadrant-reduction trig check beyond +-pi, +-2*pi, and +-3*pi
+    for th <- [-10.5, -4.2, -3.5, 3.5, 3.85, 7.15, 12.7] do
+      {:sinCos, s_got, c_got} = mod.sinCosQ40(to_sint(th))
+      assert_in_delta sint_to_float(s_got), :math.sin(th), 1.0e-10
+      assert_in_delta sint_to_float(c_got), :math.cos(th), 1.0e-10
+    end
+
+    two_pi = 2.0 * :math.pi()
+
+    for {q_before, v_before, act, q_ref, v_ref, r_ref} <- @wrapped_angle_cases do
+      s0 = {:hcState, to_vec9(q_before), to_vec9(v_before), 0}
+      {{:hcState, q_got, v_got, 1}, r_got} = mod.stepCont(s0, to_vec6(act))
+      q_flts = vec9_to_floats(q_got)
+      v_flts = vec9_to_floats(v_got)
+
+      assert max_abs_diff(q_flts, q_ref) < 1.0e-9
+      assert max_abs_diff(v_flts, v_ref) < 1.0e-8
+      assert_in_delta sint_to_float(r_got), r_ref, 1.0e-9
+
+      # Shifting rooty by multiples of 2*pi into (-pi, pi] shifts only post-step rooty identically.
+      rooty = Enum.at(q_before, 2)
+      k_wrap = round(rooty / two_pi)
+      shift = k_wrap * two_pi
+      q_mod = List.replace_at(q_before, 2, rooty - shift)
+      s_mod = {:hcState, to_vec9(q_mod), to_vec9(v_before), 0}
+      {{:hcState, q_mgot, v_mgot, 1}, r_mgot} = mod.stepCont(s_mod, to_vec6(act))
+      q_mflts = vec9_to_floats(q_mgot) |> List.update_at(2, &(&1 + shift))
+      v_mflts = vec9_to_floats(v_mgot)
+
+      assert max_abs_diff(q_flts, q_mflts) < 1.0e-9
+      assert max_abs_diff(v_flts, v_mflts) < 1.0e-8
+      assert_in_delta sint_to_float(r_got), sint_to_float(r_mgot), 1.0e-9
+    end
   end
 
   test "emits Python cleanly and WGSL cleanly marks Q40 runs outside the U32/F32 fragment" do
