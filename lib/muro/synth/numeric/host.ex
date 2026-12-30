@@ -107,6 +107,20 @@ defmodule Muro.Synth.Numeric.Host do
               end
           end
 
+        has_reward_box_hi =
+          mode == :graded and MapSet.member?(names, "reward-box-hi") and
+            MapSet.member?(names, "reward-box-hi-sound")
+
+        reward_box_hi_fn =
+          if has_reward_box_hi do
+            fn box, action_key ->
+              act = Map.fetch!(action_atoms, action_key)
+              box |> encode_box() |> then(&call(module, "reward-box-hi", [&1, act]))
+            end
+          else
+            nil
+          end
+
         host = %{
           path: Path.expand(path),
           module: module,
@@ -128,6 +142,7 @@ defmodule Muro.Synth.Numeric.Host do
           init_box: init_box,
           safe_box: safe_box,
           has_step_box_moves: MapSet.member?(names, "step-box-moves"),
+          has_reward_box_hi: has_reward_box_hi,
           gpu: gpu,
           get_dim: fn state, d -> call(module, "get-dim", [state, d]) end,
           get_coords: fn state ->
@@ -142,7 +157,8 @@ defmodule Muro.Synth.Numeric.Host do
             act = Map.fetch!(action_atoms, action_key)
             box |> encode_box() |> then(&call(module, "step-box", [&1, act])) |> decode_box!()
           end,
-          reward_box_lo: reward_box_lo_fn
+          reward_box_lo: reward_box_lo_fn,
+          reward_box_hi: reward_box_hi_fn
         }
 
         {:ok, host}
