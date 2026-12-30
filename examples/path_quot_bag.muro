@@ -360,13 +360,13 @@ def pq-insert-deleteMin-bagCountKey : evidence Π (-A : Type) →
       (insert-deleteMin-perm A k v q iq)
 
 -- Discrete isSet for Bool via retractIsSet onto Nat.
-def boolToNat : run Π (b : Bool) → Nat :=
+def boolToNat : evidence Π (b : Bool) → Nat :=
   λ (b : Bool) →
     match b motive (λ _ → Nat)
       | true => 1
       | false => 0
 
-def natToBool : run Π (n : Nat) → Bool :=
+def natToBool : evidence Π (n : Nat) → Bool :=
   λ (n : Nat) →
     match n motive (λ _ → Bool)
       | 0 => false
@@ -399,13 +399,13 @@ def codeAndIsProp : evidence Π (-A : Type) → Π (-B : Type) →
               | codeAnd a1 b1 =>
                   λ (i : I) → codeAnd (hA a0 a1 @ i) (hB b0 b1 @ i)
 
-def listHeadOr : run Π (d : Nat) → Π (xs : List Nat) → Nat :=
+def listHeadOr : evidence Π (d : Nat) → Π (xs : List Nat) → Nat :=
   λ (d : Nat) → λ (xs : List Nat) →
     match xs motive (λ _ → Nat)
       | nil => d
       | cons h _ => h
 
-def listTail : run Π (xs : List Nat) → List Nat :=
+def listTail : evidence Π (xs : List Nat) → List Nat :=
   λ (xs : List Nat) →
     match xs motive (λ _ → List Nat)
       | nil => nil
