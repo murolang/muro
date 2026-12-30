@@ -2963,7 +2963,7 @@ defmodule Muro.Emit.Cobol do
         g_cls = Map.fetch!(classes, g.name)
         g_info = Map.fetch!(internal_funs, g.name)
 
-        if not MapSet.member?(direct_out_funs, g.name) and
+        if Map.get(direct_ext_of, g.name) == nil and
              not Map.has_key?(entry_views, g.name) and
              g_cls in [:plain, :tco] and
              not Map.get(g, :ws_trim, false) and
@@ -2985,7 +2985,10 @@ defmodule Muro.Emit.Cobol do
               c_cls = Map.fetch!(classes, caller)
               c_info = Map.fetch!(internal_funs, caller)
 
-              if c_cls in [:plain, :tco] and not MapSet.member?(direct_out_funs, caller) and
+              # A caller with `direct_ext` exports inline at each leaf and has no
+              # exit-label export epilogue, so jumping straight to P-F<caller>-X
+              # from a helper would skip `export_abi_lines`.
+              if c_cls in [:plain, :tco] and Map.get(direct_ext_of, caller) == nil and
                    not c_info.ret_by_ptr do
                 Map.put(acc, g.name, caller)
               else
@@ -4663,9 +4666,10 @@ defmodule Muro.Emit.Cobol do
     if MapSet.member?(dof, name) and Map.has_key?(st.internal_funs, name) do
       comp_internal_perform_call(name, args, dest, st, true, false)
     else
-      st = comp_inner!({:call, name, args}, dest, %{st | direct_ext: nil})
+      tail = st.tail
+      st = comp_inner!({:call, name, args}, dest, %{st | direct_ext: nil, tail: false})
       {exp_ls, st} = export_abi_lines(dest, dext.ext, dext.kind, st)
-      emit(%{st | direct_ext: dext}, exp_ls)
+      emit(%{st | direct_ext: dext, tail: tail}, exp_ls)
     end
   end
 
@@ -4688,9 +4692,10 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp comp_direct_ext!(tm, dest, %{ext: ext, kind: kind} = dext, st) do
-    st = comp_inner!(tm, dest, %{st | direct_ext: nil})
+    tail = st.tail
+    st = comp_inner!(tm, dest, %{st | direct_ext: nil, tail: false})
     {exp_ls, st} = export_abi_lines(dest, ext, kind, st)
-    emit(%{st | direct_ext: dext}, exp_ls)
+    emit(%{st | direct_ext: dext, tail: tail}, exp_ls)
   end
 
   defp forget_scans_for(st, dest, tm) do
@@ -6824,6 +6829,8 @@ defmodule Muro.Emit.Cobol do
   end
 
   defp eval_cat_items(parts, kind, st) do
+    tail = st.tail
+
     {rev, st} =
       Enum.reduce(parts, {[], %{st | tail: false}}, fn part, {acc, st} ->
         case extract_lit(part, kind) do
@@ -6845,7 +6852,7 @@ defmodule Muro.Emit.Cobol do
         end
       end)
 
-    {Enum.reverse(rev), st}
+    {Enum.reverse(rev), %{st | tail: tail}}
   end
 
   defp cat_stats(items) do
@@ -6979,8 +6986,9 @@ defmodule Muro.Emit.Cobol do
          %{ext: ext, kind: kind, has_slice_params?: has_slice_params?} = dext,
          st
        ) do
+    tail = st.tail
     {items, st} = eval_cat_items(parts, kind, %{st | direct_ext: nil, tail: false})
-    st = %{st | direct_ext: dext}
+    st = %{st | direct_ext: dext, tail: tail}
     {const_len, const_cps, dyn_places} = cat_stats(items)
     eb = piece(ext, "B")
     el = piece(ext, "L")

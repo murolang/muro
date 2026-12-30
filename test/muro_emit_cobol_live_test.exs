@@ -3063,6 +3063,443 @@ defmodule Muro.Emit.CobolLiveTest do
     end
   end
 
+  @tag skip: @cobc_skip
+  test "outside_called direct_ext entries tail-calling helpers overwrite sentinel output buffers" do
+    src = """
+    def tcoLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b""
+                | wfalse => bytesCat b"helped:" s)
+          | suc k => tcoLeaf k s
+
+    def tcoEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"chain:" s
+          | suc k => tcoEnd k s
+
+    def tcoMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => tcoEnd (suc 0) s
+          | suc k => tcoMid k s
+
+    def entryTco : run Π (m : Nat) → Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+                | wtrue => bytesCat b"direct:" s
+                | wfalse =>
+                    (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                      | wtrue => tcoLeaf n s
+                      | wfalse => tcoMid n s))
+          | suc k => entryTco k flag n s
+
+    def recCallerTco : run Π (m : Nat) → Π (flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 => entryTco (suc 0) flag (suc 0) s
+          | suc k => bytesCat b"r" (recCallerTco k flag s)
+
+    def plainLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b""
+                | wfalse => bytesCat b"pleaf:" s)
+          | suc k => plainLeaf k s
+
+    def plainEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"pchain:" s
+          | suc k => plainEnd k s
+
+    def plainMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => plainEnd (suc 0) s
+          | suc k => plainMid k s
+
+    def plainEnd2 : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"p2end:" s
+          | suc k => plainEnd2 k s
+
+    def plainMidPlain : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => plainEnd2 n s
+          | wfalse =>
+              (match (eqi (bytesLen s) (toU64 1)) motive (λ _ → Bytes)
+                | wtrue => plainEnd2 (suc n) s
+                | wfalse =>
+                    (match (eqi (bytesLen s) (toU64 2)) motive (λ _ → Bytes)
+                      | wtrue => plainEnd2 (suc (suc n)) s
+                      | wfalse =>
+                          (match (eqi (bytesLen s) (toU64 3)) motive (λ _ → Bytes)
+                            | wtrue => plainEnd2 n s
+                            | wfalse => plainEnd2 (suc n) s)))
+
+    def entryPlain : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"pdir:" (bytesCat s (bytesCat b":" (bytesCat s b"!")))
+          | wfalse =>
+              (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                | wtrue => plainLeaf n s
+                | wfalse =>
+                    (match (eqi flag (toU8 2)) motive (λ _ → Bytes)
+                      | wtrue => plainMid n s
+                      | wfalse =>
+                          (match (eqi flag (toU8 3)) motive (λ _ → Bytes)
+                            | wtrue => plainMidPlain n s
+                            | wfalse => plainMidPlain (suc n) s)))
+
+    def recCallerPlain : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → Bytes)
+                | wtrue => entryPlain (toU8 0) 0 s
+                | wfalse => entryPlain flag (suc 0) s)
+          | suc k => bytesCat b"p" (recCallerPlain k flag s)
+
+    def strEnd : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 =>
+              (match (strLen s) motive (λ _ → String)
+                | 0 => ""
+                | suc _ => strCat "α:" s)
+          | suc k => strEnd k s
+
+    def strMid : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 => strEnd (suc 0) s
+          | suc k => strMid k s
+
+    def entryStr : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : String) → String :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : String) →
+        match (eqi flag (toU8 0)) motive (λ _ → String)
+          | wtrue => strCat "β:" (strCat s (strCat ":" (strCat s "!")))
+          | wfalse =>
+              (match (eqi flag (toU8 2)) motive (λ _ → String)
+                | wtrue => strCat "γ:" (strCat s (strCat ":" (strCat s "?")))
+                | wfalse =>
+                    (match (eqi flag (toU8 3)) motive (λ _ → String)
+                      | wtrue => strCat "δ:" (strCat s (strCat ":" (strCat s ".")))
+                      | wfalse => strMid n s))
+
+    def recCallerStr : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : String) → String :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : String) →
+        match m motive (λ _ → String)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → String)
+                | wtrue => entryStr (toU8 0) 0 s
+                | wfalse => entryStr flag (suc 0) s)
+          | suc k => strCat "s" (recCallerStr k flag s)
+
+    def tcoLen : run Π (flag : U8) → Π (+ s : Bytes) → Π (m : Nat) → U64 :=
+      λ (flag : U8) → λ (+ s : Bytes) → λ (m : Nat) → bytesLen (recCallerTco m flag s)
+
+    def plainLen : run Π (flag : U8) → Π (+ s : Bytes) → Π (m : Nat) → U64 :=
+      λ (flag : U8) → λ (+ s : Bytes) → λ (m : Nat) → bytesLen (recCallerPlain m flag s)
+
+    def strRecLen : run Π (m : Nat) → Π (+ s : String) → Nat :=
+      λ (m : Nat) → λ (+ s : String) → strLen (recCallerStr m (toU8 1) s)
+    """
+
+    {dir, cob} = emit!(src)
+
+    calls = [
+      {"tcoLen", [{:u8, "0"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"tcoLen", [{:u8, "1"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"tcoLen", [{:u8, "2"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "0"}, {:slice, "a,b"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "1"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "2"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "3"}, {:slice, "a,b;c"}, {:nat, "2"}], :u64},
+      {"strRecLen", [{:nat, "2"}, {:string, "café"}], :nat}
+    ]
+
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 MV USAGE BINARY-DOUBLE UNSIGNED.
+    01 NV USAGE BINARY-DOUBLE UNSIGNED.
+    01 FV USAGE BINARY-CHAR UNSIGNED.
+    01 Z PIC Z(9)9.
+    01 INB.
+       03 INB-L USAGE BINARY-LONG UNSIGNED.
+       03 INB-B PIC X(4096).
+    01 OUTB.
+       03 OUTB-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTB-B PIC X(4096).
+    01 INS.
+       03 INS-L USAGE BINARY-LONG UNSIGNED.
+       03 INS-C USAGE BINARY-LONG UNSIGNED.
+       03 INS-B PIC X(4096).
+    01 OUTS.
+       03 OUTS-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-C USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-B PIC X(4096).
+    PROCEDURE DIVISION.
+        *> :tco direct_ext entry, flag 0 (direct bytesCat)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T0
+
+        *> :tco direct_ext entry, flag 1 (1-hop tail helper, non-empty)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T1
+
+        *> :tco direct_ext entry, flag 1 (1-hop tail helper, empty overwrites sentinel)
+        PERFORM RESET-OUTB
+        MOVE 1 TO MV
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INB-L
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "T1E=" FUNCTION TRIM(Z)
+
+        *> :tco direct_ext entry, flag 2 (2-hop tail chain tcoMid -> tcoEnd)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T2
+
+        *> :tco aliased input and output buffer through 2-hop tail chain
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 1 TO NV
+        MOVE 4 TO INB-L
+        MOVE "self" TO INB-B(1:4)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB INB
+        MOVE INB-L TO Z
+        DISPLAY "TA=" FUNCTION TRIM(Z) ":" INB-B(1:INB-L)
+
+        *> Recursive caller invoking :tco entry on 1-hop and 2-hop arms
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERTCO" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RT1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERTCO" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RT2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 0 (direct bytesCat)
+        PERFORM RESET-OUTB
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "a,b" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P0=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 1 (1-hop tail helper, non-empty)
+        PERFORM RESET-OUTB
+        MOVE 1 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 1 (empty overwrites sentinel)
+        PERFORM RESET-OUTB
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INB-L
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P1E=" FUNCTION TRIM(Z)
+
+        *> :plain direct_ext entry, flag 2 (2-hop tail chain plainMid -> plainEnd)
+        PERFORM RESET-OUTB
+        MOVE 2 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 3 (2-hop :plain mid -> :tco end)
+        PERFORM RESET-OUTB
+        MOVE 3 TO FV
+        MOVE 1 TO NV
+        MOVE 5 TO INB-L
+        MOVE "a,b;c" TO INB-B(1:5)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P3=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain aliased input and output buffer through 2-hop chain
+        MOVE 2 TO FV
+        MOVE 1 TO NV
+        MOVE 4 TO INB-L
+        MOVE "same" TO INB-B(1:4)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB INB
+        MOVE INB-L TO Z
+        DISPLAY "PA=" FUNCTION TRIM(Z) ":" INB-B(1:INB-L)
+
+        *> Recursive caller invoking :plain entry on 2-hop arm
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERPLAIN" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RP2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain String direct_ext entry, direct arm + 2-hop tail chain + empty overwrite
+        PERFORM RESET-OUTS
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S0L=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S0C=" FUNCTION TRIM(Z)
+        DISPLAY "S0B=" OUTS-B(1:OUTS-L)
+
+        PERFORM RESET-OUTS
+        MOVE 1 TO FV
+        MOVE 2 TO NV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S1L=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S1C=" FUNCTION TRIM(Z)
+        DISPLAY "S1B=" OUTS-B(1:OUTS-L)
+
+        PERFORM RESET-OUTS
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INS-L
+        MOVE 0 TO INS-C
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S1EL=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S1EC=" FUNCTION TRIM(Z)
+
+        PERFORM RESET-OUTS
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "RECCALLERSTR" USING BY REFERENCE MV FV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "RSL=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "RSC=" FUNCTION TRIM(Z)
+        DISPLAY "RSB=" OUTS-B(1:OUTS-L)
+        STOP RUN.
+
+    RESET-OUTB.
+        MOVE 6 TO OUTB-L
+        MOVE "STALE!" TO OUTB-B(1:6).
+    RESET-OUTS.
+        MOVE 6 TO OUTS-L
+        MOVE 6 TO OUTS-C
+        MOVE "STALE!" TO OUTS-B(1:6).
+    SHOW-OUTB-T0.
+        MOVE OUTB-L TO Z
+        DISPLAY "T0=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    SHOW-OUTB-T1.
+        MOVE OUTB-L TO Z
+        DISPLAY "T1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    SHOW-OUTB-T2.
+        MOVE OUTB-L TO Z
+        DISPLAY "T2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    END PROGRAM DRV.
+    """
+
+    want = [
+      "T0=10:direct:abc",
+      "T1=10:helped:abc",
+      "T1E=0",
+      "T2=9:chain:abc",
+      "TA=10:chain:self",
+      "RT1=12:rrhelped:xyz",
+      "RT2=11:rrchain:xyz",
+      "P0=13:pdir:a,b:a,b!",
+      "P1=9:pleaf:abc",
+      "P1E=0",
+      "P2=10:pchain:abc",
+      "P3=11:p2end:a,b;c",
+      "PA=11:pchain:same",
+      "RP2=12:pppchain:xyz",
+      "S0L=15",
+      "S0C=12",
+      "S0B=β:café:café!",
+      "S1L=8",
+      "S1C=6",
+      "S1B=α:café",
+      "S1EL=0",
+      "S1EC=0",
+      "RSL=10",
+      "RSC=8",
+      "RSB=ssα:café"
+    ]
+
+    for flags <- [["-O2"], ["-O2", "-fstatic-call"], ["-debug"]] do
+      out = compile_run(dir, cob, drv, flags)
+      assert String.split(out, "\n", trim: true) == want
+    end
+  end
+
   defp emit!(src) do
     dir = Path.join(System.tmp_dir!(), "muro-cobol-live-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
