@@ -2236,6 +2236,7 @@ defmodule Muro.Emit.Cobol do
     slots = packed_linkage_slots([host | others])
 
     entry_views = Map.new([host | others], fn g -> {g.name, slot_views(slots, g)} end)
+    {call_info, internal_called} = packed_call_info(comp)
 
     {direct_ext_of, direct_out_funs} =
       compute_packed_direct_ext(
@@ -2245,6 +2246,8 @@ defmodule Muro.Emit.Cobol do
         entry_views,
         internal_funs,
         outside_called,
+        call_info,
+        internal_called,
         schema
       )
 
@@ -2268,6 +2271,8 @@ defmodule Muro.Emit.Cobol do
         direct_ext_of,
         direct_out_funs,
         internal_funs,
+        call_info,
+        internal_called,
         shared,
         schema
       )
@@ -2905,6 +2910,36 @@ defmodule Muro.Emit.Cobol do
     }
   end
 
+  # Scan tail and non-tail internal calls for a packed component.
+  # Composed `ws_trim` functions compile directly via `emit_ws_trim/3` in view
+  # mode without invoking their underlying `trim-left`/`trim-right` IR body.
+  defp packed_call_info(comp) do
+    comp_set = MapSet.new(comp, & &1.name)
+
+    call_info =
+      Map.new(comp, fn f ->
+        {t, nt} =
+          if Map.get(f, :ws_trim, false) do
+            {MapSet.new(), MapSet.new()}
+          else
+            scan_calls(f.body, true, comp_set, MapSet.new(), MapSet.new())
+          end
+
+        {f.name, {t, nt}}
+      end)
+
+    internal_called =
+      Enum.reduce(comp, MapSet.new(), fn f, acc ->
+        {t, nt} = Map.fetch!(call_info, f.name)
+
+        MapSet.union(t, nt)
+        |> Enum.reject(&(&1 == f.name))
+        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+      end)
+
+    {call_info, internal_called}
+  end
+
   # Plan direct GO TO entry/tail transitions for packed paragraphs to avoid
   # GnuCOBOL PERFORM indirect return jumps:
   # 1. Closed `direct_out_funs` chains jump with GO TO and end in GOBACK.
@@ -2918,26 +2953,11 @@ defmodule Muro.Emit.Cobol do
          direct_ext_of,
          direct_out_funs,
          internal_funs,
+         call_info,
+         internal_called,
          sh,
          schema
        ) do
-    comp_set = MapSet.new(comp, & &1.name)
-
-    call_info =
-      Map.new(comp, fn f ->
-        {t, nt} = scan_calls(f.body, true, comp_set, MapSet.new(), MapSet.new())
-        {f.name, {t, nt}}
-      end)
-
-    internal_called =
-      Enum.reduce(comp, MapSet.new(), fn f, acc ->
-        {t, nt} = Map.fetch!(call_info, f.name)
-
-        MapSet.union(t, nt)
-        |> Enum.reject(&(&1 == f.name))
-        |> Enum.reduce(acc, &MapSet.put(&2, &1))
-      end)
-
     {direct_entry_exports, sh} =
       Enum.reduce(comp, {%{}, sh}, fn f, {acc, sh} ->
         cls = Map.fetch!(classes, f.name)
@@ -3068,25 +3088,10 @@ defmodule Muro.Emit.Cobol do
          entry_views,
          internal_funs,
          outside_called,
+         call_info,
+         internal_called,
          schema
        ) do
-    comp_set = MapSet.new(comp, & &1.name)
-
-    call_info =
-      Map.new(comp, fn f ->
-        {t, nt} = scan_calls(f.body, true, comp_set, MapSet.new(), MapSet.new())
-        {f.name, {t, nt}}
-      end)
-
-    internal_called =
-      Enum.reduce(comp, MapSet.new(), fn f, acc ->
-        {t, nt} = Map.fetch!(call_info, f.name)
-
-        MapSet.union(t, nt)
-        |> Enum.reject(&(&1 == f.name))
-        |> Enum.reduce(acc, &MapSet.put(&2, &1))
-      end)
-
     {dext_map, shared_set} =
       Enum.reduce([:slice, :string], {%{}, MapSet.new()}, fn kind, {dacc, sacc} ->
         out_name = if kind == :slice, do: "MK-OUT-S", else: "MK-OUT-T"

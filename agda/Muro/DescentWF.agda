@@ -242,6 +242,11 @@ argVar-ix rs (trunc _) ()
 argVar-ix rs (tinc _) ()
 argVar-ix rs (tsquash _ _ _) ()
 argVar-ix rs (trec _ _ _ _ _) ()
+argVar-ix rs (quot _ _) ()
+argVar-ix rs (qcls _) ()
+argVar-ix rs (qeq _ _ _ _) ()
+argVar-ix rs (qsquash _ _ _) ()
+argVar-ix rs (qind _ _ _ _ _ _ _) ()
 
 -- Accepted argument at the callee's recursive position, with NoEarlier
 -- lifted: either a smaller variable, or the caller's own unchanged
@@ -1032,6 +1037,11 @@ argPositions-ok _ (trunc _) _ ()
 argPositions-ok _ (tinc _) _ ()
 argPositions-ok _ (tsquash _ _ _) _ ()
 argPositions-ok _ (trec _ _ _ _ _) _ ()
+argPositions-ok _ (quot _ _) _ ()
+argPositions-ok _ (qcls _) _ ()
+argPositions-ok _ (qeq _ _ _ _) _ ()
+argPositions-ok _ (qsquash _ _ _) _ ()
+argPositions-ok _ (qind _ _ _ _ _ _ _) _ ()
 
 argsOf-nonErased : ∀ σ j d p
   → lookupDef σ j ≡ ok d
@@ -1134,8 +1144,8 @@ accepted-component k σ i₀ {ps} fp G biw j el =
       aa           = sharedArgs-aligned σ (component σ i₀) inSh
       mc           = accepted-block k σ (component σ i₀) ps okAll (component-eq σ i₀) G biw j el
       p , peq , p∈ = aligned-posOf j (component-nodup σ i₀) aa el
-      q , qeq , ne = argsOf-nonErased σ j (MemberCert.defEntry mc) p (MemberCert.lookEq mc) p∈
-  in mc , record { pos = p ; qty = q ; posEq = peq ; qtyEq = qeq ; nonErased = ne }
+      q , qtyEq , ne = argsOf-nonErased σ j (MemberCert.defEntry mc) p (MemberCert.lookEq mc) p∈
+  in mc , record { pos = p ; qty = q ; posEq = peq ; qtyEq = qtyEq ; nonErased = ne }
 
 accepted-component-frag : ∀ k σ i₀ {ps}
   → findPos k σ (component σ i₀) (sharedArgs σ (component σ i₀)) ≡ just ps
@@ -1151,8 +1161,8 @@ accepted-component-frag k σ i₀ {ps} fp fs biw noMD j el =
       mc           = accepted-block-frag k σ (component σ i₀) ps okAll
                        (component-eq σ i₀) fs biw noMD j el
       p , peq , p∈ = aligned-posOf j (component-nodup σ i₀) aa el
-      q , qeq , ne = argsOf-nonErased σ j (MemberCert.defEntry mc) p (MemberCert.lookEq mc) p∈
-  in mc , record { pos = p ; qty = q ; posEq = peq ; qtyEq = qeq ; nonErased = ne }
+      q , qtyEq , ne = argsOf-nonErased σ j (MemberCert.defEntry mc) p (MemberCert.lookEq mc) p∈
+  in mc , record { pos = p ; qty = q ; posEq = peq ; qtyEq = qtyEq ; nonErased = ne }
 
 ------------------------------------------------------------------------
 -- 3. Computed lexicographic measure (tmSize arg , defIndex) and Acc.
@@ -1211,6 +1221,12 @@ mutual
   tmSize (tinc a)                 = suc (tmSize a)
   tmSize (tsquash x y r)          = suc (tmSize x + tmSize y + tmSize r)
   tmSize (trec A B h f e)         = suc (tmSize A + tmSize B + tmSize h + tmSize f + tmSize e)
+  tmSize (quot A R)               = suc (tmSize A + tmSize R)
+  tmSize (qcls a)                 = suc (tmSize a)
+  tmSize (qeq a b rel r)          = suc (tmSize a + tmSize b + tmSize rel + tmSize r)
+  tmSize (qsquash p q r)          = suc (tmSize p + tmSize q + tmSize r)
+  tmSize (qind A R B h f resp e)  =
+    suc (tmSize A + tmSize R + tmSize B + tmSize h + tmSize f + tmSize resp + tmSize e)
 
   tmSizeList : ∀ {n} → List (Tm n) → ℕ
   tmSizeList []       = 0
@@ -1769,6 +1785,11 @@ clearVars-scrutFalse (trunc _) _ = refl
 clearVars-scrutFalse (tinc _) _ = refl
 clearVars-scrutFalse (tsquash _ _ _) _ = refl
 clearVars-scrutFalse (trec _ _ _ _ _) _ = refl
+clearVars-scrutFalse (quot _ _) _ = refl
+clearVars-scrutFalse (qcls _) _ = refl
+clearVars-scrutFalse (qeq _ _ _ _) _ = refl
+clearVars-scrutFalse (qsquash _ _ _) _ = refl
+clearVars-scrutFalse (qind _ _ _ _ _ _ _) _ = refl
 
 clearVars-ext-scrut : ∀ {n} {blk : List ℕ} {rs : RecSt n} (e : Tm n)
   → ClearVars blk rs
@@ -2139,6 +2160,11 @@ scrutOk-size-≤ {e = trunc _} _ () _
 scrutOk-size-≤ {e = tinc _} _ () _
 scrutOk-size-≤ {e = tsquash _ _ _} _ () _
 scrutOk-size-≤ {e = trec _ _ _ _ _} _ () _
+scrutOk-size-≤ {e = quot _ _} _ () _
+scrutOk-size-≤ {e = qcls _} _ () _
+scrutOk-size-≤ {e = qeq _ _ _ _} _ () _
+scrutOk-size-≤ {e = qsquash _ _ _} _ () _
+scrutOk-size-≤ {e = qind _ _ _ _ _ _ _} _ () _
 
 mutual
   emitsD-lex< : ∀ {blk ps v σ m hd n rs t} {ρ : Vec (Maybe (Tm v)) n}

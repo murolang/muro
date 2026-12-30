@@ -288,6 +288,11 @@ zipLive-empty rec₁ rec₂ σ (trunc _) k = refl
 zipLive-empty rec₁ rec₂ σ (tinc _) k = refl
 zipLive-empty rec₁ rec₂ σ (tsquash _ _ _) k = refl
 zipLive-empty rec₁ rec₂ σ (trec _ _ _ _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (quot _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (qcls _) k = refl
+zipLive-empty rec₁ rec₂ σ (qeq _ _ _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (qsquash _ _ _) k = refl
+zipLive-empty rec₁ rec₂ σ (qind _ _ _ _ _ _ _) k = refl
 
 zipLive-args : ∀ {b₁ b₂ ℓ} {ty : Tm ℓ} {as : List (SArg b₁)} {bs : List (SArg b₂)}
     (rec : Child) (σ : Sig) k →

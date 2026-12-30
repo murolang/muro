@@ -597,6 +597,19 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "CALL \"TRIM-LEFT\""
     refute cob =~ "CALL \"TRIM-RIGHT\""
     refute cob =~ "X\"0A\""
+
+    # Composed ws_trim with internal trim-left/trim-right uses emit_ws_trim/3
+    # directly, so callers keep a single-paragraph PERFORM (not PERFORM THRU).
+    internal_src =
+      src
+      |> String.replace("def trim-left : run ", "def trim-left : run internal ")
+      |> String.replace("def trim-right : run ", "def trim-right : run internal ")
+
+    internal_path = write!(dir, "trim_internal.muro", internal_src)
+    assert {:ok, internal_cob} = render(internal_path)
+    trimmed_body = program_body(internal_cob, "TRIMMED")
+    assert trimmed_body =~ ~r/PERFORM P-F\d+\n/
+    refute trimmed_body =~ ~r/PERFORM P-F\d+ THRU P-F\d+-X/
   end
 
   test "a literal case-insensitive compare folds only A-Z" do

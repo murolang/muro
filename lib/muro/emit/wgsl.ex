@@ -61,7 +61,7 @@ defmodule Muro.Emit.Wgsl do
 
   @open_tags ~w(
     var nat su app idt papp def ann prod pair stream always bisim unf ucons
-    trunc tinc tsquash trec
+    trunc tinc tsquash trec quot qcls qeq qsquash qind
     atom slit scat slen seq blit bcat blen beq xlen xeq bsub bget
     aget bunc bfold afold sbytes btil baft tensor addi muli addt toi64
     packi word f32 hole
@@ -2262,6 +2262,7 @@ defmodule Muro.Emit.Wgsl do
   defp value_free({:pi, _, _, _, _}, _bound, _head?), do: MapSet.new()
   defp value_free({:pathp, _, _, _, _}, _bound, _head?), do: MapSet.new()
   defp value_free({:trunc, _}, _bound, _head?), do: MapSet.new()
+  defp value_free({:quot, _, _}, _bound, _head?), do: MapSet.new()
 
   defp value_free({:plam, name, body}, bound, _head?) do
     value_free(body, MapSet.put(bound, name), false)
@@ -2393,6 +2394,7 @@ defmodule Muro.Emit.Wgsl do
   defp seal({:pi, q, ty, name, body}, _defs, _head?), do: {:pi, q, ty, name, body}
   defp seal({:pathp, name, ty, a, b}, _defs, _head?), do: {:pathp, name, ty, a, b}
   defp seal({:trunc, a}, _defs, _head?), do: {:trunc, a}
+  defp seal({:quot, a, r}, _defs, _head?), do: {:quot, a, r}
   defp seal({:plam, name, body}, defs, _head?), do: {:plam, name, seal(body, defs, false)}
 
   defp seal({:coe, r, s, i, a, e}, defs, _head?),
