@@ -541,6 +541,11 @@ defmodule Muro.Mutate do
     walk(e, Enum.at(spans, 6), plain_child(st, 6, false), acc)
   end
 
+  defp walk({:pdiscr, _b, p}, span, st, acc) do
+    spans = child_spans(span, 2)
+    walk(p, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+  end
+
   defp walk(t, span, st, acc) do
     kids = Ast.children(t)
     spans = child_spans(span, length(kids))
@@ -1536,6 +1541,8 @@ defmodule Muro.Mutate do
 
   defp rebuild({:qind, _, _, _, _, _, _, _}, [a, r, b, h, f, resp, e]),
     do: {:qind, a, r, b, h, f, resp, e}
+
+  defp rebuild({:pdiscr, _, _}, [b, p]), do: {:pdiscr, b, p}
 
   defp rebuild({:ann, _, _}, [e, a]), do: {:ann, e, a}
   defp rebuild({:mnat, _, x, _, _, y, _}, [e, p, z, s]), do: {:mnat, e, x, p, z, y, s}

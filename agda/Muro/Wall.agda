@@ -121,6 +121,7 @@ specHead (qcls _)       = false
 specHead (qeq _ _ _ _)  = false
 specHead (qsquash _ _ _) = false
 specHead (qind _ _ _ _ _ _ _) = false
+specHead (pdiscr _ _)   = false
 
 -- A constructor spine is never spec-only.
 spine-ctor : ∀ {n} {di ci : ℕ} {as : List (Tm n)} {e : Tm n} →
@@ -182,6 +183,7 @@ no-spec-head-⇒ _ () (⇒-coe _ _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-hcom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-trec _ _ _ _ _ _ _ _)
 no-spec-head-⇒ _ () (⇒-qind _ _ _ _ _ _ _ _ _ _)
+no-spec-head-⇒ _ () (⇒-pdiscr _ _ _)
 
 no-spec-head-⇐ ns h (⇐-conv D _) = no-spec-head-⇒ ns h D
 no-spec-head-⇐ _ h (⇐-ctor sp _ _ _ _ _ _ _ _) with () ← trans (sym h) (spine-ctor sp)
@@ -384,6 +386,10 @@ no-run-qind : ∀ {σ n} {Γ : Ctx n} {A R B h f resp e T u} →
   σ , Γ ⊢[ run ] qind A R B h f resp e ⇒ T ⊣ u → ⊥
 no-run-qind (⇒-qind () _ _ _ _ _ _ _ _ _)
 
+no-run-pdiscr : ∀ {σ n} {Γ : Ctx n} {b p T u} →
+  σ , Γ ⊢[ run ] pdiscr b p ⇒ T ⊣ u → ⊥
+no-run-pdiscr (⇒-pdiscr () _ _)
+
 no-run-i0 : ∀ {σ n} {Γ : Ctx n} {T u} →
   σ , Γ ⊢[ run ] i0 ⇒ T ⊣ u → ⊥
 no-run-i0 (⇒-i0 ())
@@ -506,6 +512,7 @@ spec-⇒-uses (⇒-trunc _) = refl
 spec-⇒-uses (⇒-trec _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
 spec-⇒-uses (⇒-quot _ _) = refl
 spec-⇒-uses (⇒-qind _ _ _ _ _ _ _ _ _ eq) = sym (ok-inj eq)
+spec-⇒-uses (⇒-pdiscr _ _ Dp) = spec-⇐-uses Dp
 
 spec-⇐-uses (⇐-conv D _) = spec-⇒-uses D
 spec-⇐-uses (⇐-lam _ _ _ _ _ D _) with spec-⇐-uses D

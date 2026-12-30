@@ -134,6 +134,8 @@ defmodule Muro.PathTest do
     assert sexpr =~ "(qeq "
     assert sexpr =~ "(qsquash "
     assert sexpr =~ "(qind "
+    assert sexpr =~ "(pdiscr "
+    assert sexpr =~ "(munit "
 
     checker = "agda/_build/agree/Main"
 
@@ -196,7 +198,15 @@ defmodule Muro.PathTest do
         {"muro_qsquash_nat_#{uid}.muro",
          "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := qsquash (λ (_ : I) → 0) (λ (_ : I) → 0) i0\n"},
         {"muro_quot_pos_#{uid}.muro",
-         "data Bad : Type where\n  mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad\n"}
+         "data Bad : Type where\n  mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad\n"},
+        {"muro_pdiscr_run_#{uid}.muro",
+         "def bad : run Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty := λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p\n"},
+        {"muro_pdiscr_same_#{uid}.muro",
+         "def bad : evidence Empty := pdiscr 0 (λ (_ : I) → 1)\n"},
+        {"muro_pdiscr_nonnat_#{uid}.muro",
+         "def bad : evidence Empty := pdiscr tt (λ (_ : I) → 0)\n"},
+        {"muro_pdiscr_dup_#{uid}.muro",
+         "def bad : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty × {0 ≡ 1 : (_ : I) → Nat} := λ (p : {0 ≡ 1 : (_ : I) → Nat}) → (pdiscr 0 p, p)\n"}
       ]
 
       try do
@@ -216,7 +226,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "22 books: 0 accept, 22 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "26 books: 0 accept, 26 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
         qsquash_reducible = "muro_qsquash_reducible_#{uid}.muro"
 
@@ -3477,6 +3487,228 @@ defmodule Muro.PathTest do
 
       hover_q = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 5})
       assert hover_q["contents"]["value"] =~ "Quot Nat R0"
+    end
+  end
+
+  describe "walled discrete isSet and pdiscr (pdiscr, unitIsSet, natIsSet, retractIsSet)" do
+    test "discrete isSet theorems and untruncated Bag Nat eliminators check and erase cleanly" do
+      assert Muro.check_file("lib/muro/std/path.muro") == :ok
+      assert Muro.check_file("examples/path_quot_bag.muro") == :ok
+
+      assert {:ok, elixir_src} =
+               Muro.emit_file("examples/path_quot_bag.muro", Muro.PathQuotBagDiscreteOut)
+
+      assert elixir_src =~ "def mergeWithBagComm("
+      assert elixir_src =~ "def sampleBagMerge do"
+      refute elixir_src =~ "pdiscr"
+      refute elixir_src =~ "natIsSet"
+      refute elixir_src =~ "bagLength"
+      refute elixir_src =~ "bagCountKey"
+      refute elixir_src =~ "boolIsSet"
+      refute elixir_src =~ "listNatIsSet"
+    end
+
+    test "pdiscr and Unit match round-trip Print.term, preserve multi-arm tt data match, and project bdry" do
+      for {ty_s, body_s} <- [
+            {"Empty", "pdiscr (suc 0) p"},
+            {"Unit", "match u motive (λ _ → Unit) | tt => tt"}
+          ] do
+        {:ok, [d]} = Parser.parse("def sample : spec #{ty_s} := #{body_s}\n")
+        {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
+        printed = Muro.Print.term(db_body, [])
+        {:ok, [d2]} = Parser.parse("def sample : spec #{ty_s} := " <> printed <> "\n")
+        {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
+        assert db_body2 == db_body
+      end
+
+      # Multi-arm data match starting with `| tt =>` stays a data match.
+      multi_tt_src = """
+      data TwoVal : Type where
+        tt : TwoVal
+        ff : TwoVal
+
+      def checkTwo : run Π (v : TwoVal) → Nat :=
+        λ (v : TwoVal) →
+          match v motive (λ _ → Nat)
+            | tt => 0
+            | ff => 1
+      """
+
+      assert check_src(multi_tt_src) == :ok
+
+      # Boundary projection walks under pdiscr cleanly.
+      bdry_src = """
+      def pdiscr-bdry : evidence
+        Π (-b : Nat) →
+        Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+        {matchEmpty (pdiscr b p) motive (λ _ → Nat) ≡
+         matchEmpty (pdiscr b p) motive (λ _ → Nat) : (_ : I) → Nat} :=
+        λ (-b : Nat) →
+        λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+          matchEmpty (pdiscr b p) motive (λ _ →
+            {matchEmpty (pdiscr b p) motive (λ _ → Nat) ≡
+             matchEmpty (pdiscr b p) motive (λ _ → Nat) : (_ : I) → Nat})
+      """
+
+      assert check_src(bdry_src) == :ok
+    end
+
+    test "pdiscr enforces mode wall, path endpoints, spec-mode b, grades, linearity, descent, and tooling" do
+      assert {:error, msg} =
+               check_src("""
+               def bad : run Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+                 λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p
+               """)
+
+      assert msg =~ "no promotion: pdiscr in run mode"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr 0 (λ (_ : I) → 0)
+               """)
+
+      assert msg =~ "cannot convert 0"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr 0 (λ (_ : I) → 1)
+               """)
+
+      assert msg =~ "cannot convert suc(0)"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr tt (λ (_ : I) → 0)
+               """)
+
+      assert msg =~ "cannot convert Unit"
+
+      # First argument b of pdiscr b p is checked in spec, so an erased binder `-b` is allowed,
+      # and grade pairs charge type grade on b and computational grade on p.
+      assert check_src("""
+             def pdiscrErasedB : evidence
+               Π (-b : Nat) →
+               Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+               Empty :=
+               λ (-b : Nat) →
+               λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                 pdiscr b p
+
+             def pdiscrGradeOk : evidence
+               Π (b : (0, [1, 2]) Nat) →
+               Π (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+               Empty :=
+               λ (b : (0, [1, 2]) Nat) →
+               λ (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                 pdiscr b p
+             """) == :ok
+
+      assert {:error, msg} =
+               check_src("""
+               def badTypeGradePdiscr : evidence
+                 Π (b : (0, 0) Nat) →
+                 Π (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (b : (0, 0) Nat) →
+                 λ (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                   pdiscr b p
+               """)
+
+      assert msg =~ "type grade 0 does not allow"
+
+      assert {:error, msg} =
+               check_src("""
+               def dropLinearPdiscr : evidence
+                 Π (%1 q : {0 ≡ 1 : (_ : I) → Nat}) →
+                 Π (p : {0 ≡ 1 : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (%1 q : {0 ≡ 1 : (_ : I) → Nat}) →
+                 λ (p : {0 ≡ 1 : (_ : I) → Nat}) →
+                   pdiscr 0 p
+               """)
+
+      assert msg =~ "linear variable unused"
+
+      assert {:error, msg} =
+               check_src("""
+               def nonCopyPathGrade : evidence
+                 Π (p : (2, 0) {0 ≡ 1 : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (p : (2, 0) {0 ≡ 1 : (_ : I) → Nat}) →
+                   pdiscr 0 p
+               """)
+
+      assert msg =~ "+ requires a copyable type"
+
+      assert {:error, msg} =
+               check_src("""
+               def dupGradePdiscr : evidence
+                 Π (f : (2, 0) (Unit → {0 ≡ 1 : (_ : I) → Nat})) →
+                 Empty :=
+                 λ (f : (2, 0) (Unit → {0 ≡ 1 : (_ : I) → Nat})) →
+                   pdiscr 0 (f tt)
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, _} =
+               check_src("""
+               def loopPdiscr : evidence Π (n : Nat) → {0 ≡ 1 : (_ : I) → Nat} :=
+                 λ (n : Nat) →
+                   matchEmpty (pdiscr 0 (loopPdiscr n)) motive (λ _ → {0 ≡ 1 : (_ : I) → Nat})
+               """)
+
+      assert Muro.Emit.Mbi.erase({:pdiscr, :ze, :ze}) == {:error, "path"}
+
+      explore_src = """
+      def b0 : run Nat := 0
+      def use-pdiscr : evidence Π (p : {0 ≡ suc b0 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ suc b0 : (_ : I) → Nat}) → pdiscr b0 p
+      """
+
+      assert {:ok, explore_book} = Parser.parse(explore_src)
+      graph = Muro.Explore.graph(explore_book)
+      use_id = Enum.find(graph.nodes, &(&1.name == "use-pdiscr")).id
+      b0_id = Enum.find(graph.nodes, &(&1.name == "b0")).id
+      assert Enum.any?(graph.edges, &(&1.from == use_id and &1.to == b0_id))
+
+      mut_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_pdiscr_mut_#{System.unique_integer([:positive])}.muro"
+        )
+
+      mut_src = """
+      def keep-pdiscr : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p
+      """
+
+      try do
+        File.write!(mut_tmp, mut_src)
+        assert {:ok, mut_report} = Muro.Mutate.report(mut_tmp)
+        assert is_list(mut_report.mutants)
+      after
+        File.rm(mut_tmp)
+      end
+
+      lsp_src = """
+      def absurd-pdiscr : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ 1 : (_ : I) → Nat}) →
+          pdiscr 0 p
+      """
+
+      lsp_path = Path.join(System.tmp_dir!(), "muro_pdiscr_lsp.muro")
+      analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src)
+      assert analysis.diagnostics == []
+
+      hover_def = Muro.Lsp.Analyze.hover(analysis, %{"line" => 0, "character" => 5})
+      assert hover_def["contents"]["value"] =~ "Empty"
+
+      hover_p = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 13})
+      assert hover_p["contents"]["value"] =~ "Nat"
     end
   end
 end

@@ -1369,6 +1369,7 @@ defmodule Muro.Lsp.Analyze do
   defp infer_simple_type({:trec, _a, b, _h, _f, _e}, _env, _analysis), do: b
   defp infer_simple_type({:quot, _a, _r}, _env, _analysis), do: :typ
   defp infer_simple_type({:qind, _a, _r, b, _h, _f, _resp, e}, _env, _analysis), do: {:app, b, e}
+  defp infer_simple_type({:pdiscr, _b, _p}, _env, _analysis), do: :empty
 
   defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
@@ -1536,6 +1537,9 @@ defmodule Muro.Lsp.Analyze do
      subst_named(h, x, val), subst_named(f, x, val), subst_named(resp, x, val),
      subst_named(e, x, val)}
   end
+
+  defp subst_named({:pdiscr, b, p}, x, val),
+    do: {:pdiscr, subst_named(b, x, val), subst_named(p, x, val)}
 
   defp subst_named({:stream, a}, x, val), do: {:stream, subst_named(a, x, val)}
 

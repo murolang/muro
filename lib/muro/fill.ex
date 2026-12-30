@@ -655,6 +655,10 @@ defmodule Muro.Fill do
     )
   end
 
+  defp show({:pdiscr, b, p}, prec) do
+    wrap(prec, :app, "pdiscr #{show_arg(b)} #{show_arg(p)}")
+  end
+
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
     text =
       "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | 0 => #{show_branch(zero)} | suc #{suc_name} => #{show_branch(suc)}"

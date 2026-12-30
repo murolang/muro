@@ -1,5 +1,7 @@
--- path_quot_bag.muro -- finite multisets (Bag B := Quot (List B) (Perm B)) and
--- axiom-free priority-queue multiset homomorphisms via walled set-quotients.
+-- path_quot_bag.muro -- finite multisets (Bag B := Quot (List B) (Perm B)),
+-- untruncated Nat eliminators (bagLength, bagCountKey) via natIsSet, discrete isSet
+-- proofs for algebraic data types (boolIsSet, listNatIsSet), and axiom-free
+-- priority-queue multiset homomorphisms via walled set-quotients.
 
 import "std:pq.muro"
 import "std:path.muro"
@@ -59,6 +61,38 @@ def bagTruncLength : evidence Π (-B : Type) → Π (b : Bag B) → Trunc Nat :=
 
 def bagTruncLength-beta : evidence
   {bagTruncLength Nat (qcls (cons 7 (cons 9 nil))) ≡ tinc 2 : Trunc Nat} :=
+  refl
+
+-- Untruncated Nat eliminators on Bag B via qrec + natIsSet.
+def bagLength : evidence Π (-B : Type) → Π (b : Bag B) → Nat :=
+  λ (-B : Type) → λ (b : Bag B) →
+    qrec (List B) (Perm B) Nat
+      natIsSet
+      (length B)
+      (λ (xs : List B) → λ (ys : List B) → λ (p : Perm B xs ys) →
+        idToPath Nat (length B xs) (length B ys) (perm-length B xs ys p))
+      b
+
+def bagLength-beta : evidence
+  {bagLength Nat (qcls (cons 7 (cons 9 nil))) ≡ 2 : Nat} :=
+  refl
+
+def bagCountKey : evidence Π (-A : Type) →
+                           Π (+k : Nat) →
+                           Π (b : Bag (Entry A)) →
+                           Nat :=
+  λ (-A : Type) → λ (+k : Nat) → λ (b : Bag (Entry A)) →
+    qrec (List (Entry A)) (Perm (Entry A)) Nat
+      natIsSet
+      (countKey A k)
+      (λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+        λ (p : Perm (Entry A) xs ys) →
+          idToPath Nat (countKey A k xs) (countKey A k ys)
+            (perm-countKey A k xs ys p))
+      b
+
+def bagCountKey-beta : evidence
+  {bagCountKey Nat 1 (qcls (toList Nat pq-sample)) ≡ 2 : Nat} :=
   refl
 
 -- Multiset union on Bag (Entry A), lifted from pq-append via quotMap2.
@@ -250,3 +284,246 @@ def sampleBagMerge : run Maybe (Entry Nat) :=
 def sampleBagMerge-ok : evidence
   {sampleBagMerge ≡ just (entry 1 10) : Maybe (Entry Nat)} :=
   refl
+
+-- Priority-queue multiset Nat homomorphisms factoring through toBag, bagLength, and bagCountKey.
+def pq-merge-bagLength : evidence Π (-A : Type) →
+                                  Π (q1 : PQ A) → Π (q2 : PQ A) →
+                                  Π (i1 : PQInv A q1) → Π (i2 : PQInv A q2) →
+                                  {bagLength (Entry A) (toBag A (merge A q1 q2)) ≡
+                                   bagLength (Entry A) (bagAppend A (toBag A q1) (toBag A q2)) :
+                                     (_ : I) → Nat} :=
+  λ (-A : Type) →
+  λ (q1 : PQ A) → λ (q2 : PQ A) →
+  λ (i1 : PQInv A q1) → λ (i2 : PQInv A q2) →
+    congP (Bag (Entry A)) Nat
+      (bagLength (Entry A))
+      (toBag A (merge A q1 q2))
+      (bagAppend A (toBag A q1) (toBag A q2))
+      (pq-merge-bag A q1 q2 i1 i2)
+
+def pq-insert-bagCountKey : evidence Π (-A : Type) →
+                                     Π (+x : Nat) →
+                                     Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                                     Π (iq : PQInv A q) →
+                                     {bagCountKey A x (toBag A (insert A k v q)) ≡
+                                      countKeyStep (compare x k) (bagCountKey A x (toBag A q)) :
+                                        (_ : I) → Nat} :=
+  λ (-A : Type) →
+  λ (+x : Nat) →
+  λ (+k : Nat) → λ (v : A) → λ (q : PQ A) →
+  λ (iq : PQInv A q) →
+    congP (Bag (Entry A)) Nat
+      (bagCountKey A x)
+      (toBag A (insert A k v q))
+      (bagCons (Entry A) (entry k v) (toBag A q))
+      (pq-insert-bag A k v q iq)
+
+def InsertDeleteMinBagCount : spec Π (-A : Type) →
+                                   Π (+x : Nat) → Π (+k : Nat) → Π (v : A) →
+                                   Π (q : PQ A) → Π (m : Maybe (Entry A)) → Type :=
+  λ (-A : Type) →
+  λ (+x : Nat) → λ (+k : Nat) → λ (v : A) →
+  λ (q : PQ A) → λ (m : Maybe (Entry A)) →
+    match m motive (λ _ → Type)
+      | nothing => Empty
+      | just minE =>
+          {bagCountKey A x
+             (bagCons (Entry A) minE (toBag A (deleteMin A (insert A k v q)))) ≡
+           bagCountKey A x
+             (bagCons (Entry A) (entry k v) (toBag A q)) :
+             (_ : I) → Nat}
+
+def pq-insert-deleteMin-bagCountKey : evidence Π (-A : Type) →
+                                               Π (+x : Nat) → Π (+k : Nat) → Π (v : A) →
+                                               Π (q : PQ A) → Π (iq : PQInv A q) →
+                                               InsertDeleteMinBagCount A x k v q
+                                                 (findMin A (insert A k v q)) :=
+  λ (-A : Type) →
+  λ (+x : Nat) → λ (+k : Nat) → λ (v : A) →
+  λ (q : PQ A) → λ (iq : PQInv A q) →
+    (match (findMin A (insert A k v q)) motive (λ (m : Maybe (Entry A)) →
+       Π (_ : InsertDeleteMinPerm A k v q m) →
+       InsertDeleteMinBagCount A x k v q m)
+      | nothing => λ (e : Empty) → e
+      | just minE =>
+          λ (p : Perm (Entry A)
+                   (cons minE (toList A (deleteMin A (insert A k v q))))
+                   (cons (entry k v) (toList A q))) →
+            congP (Bag (Entry A)) Nat
+              (bagCountKey A x)
+              (qcls (cons minE (toList A (deleteMin A (insert A k v q)))))
+              (qcls (cons (entry k v) (toList A q)))
+              (quotEqPath (List (Entry A)) (Perm (Entry A))
+                (cons minE (toList A (deleteMin A (insert A k v q))))
+                (cons (entry k v) (toList A q))
+                p))
+      (insert-deleteMin-perm A k v q iq)
+
+-- Discrete isSet for Bool via retractIsSet onto Nat.
+def boolToNat : run Π (b : Bool) → Nat :=
+  λ (b : Bool) →
+    match b motive (λ _ → Nat)
+      | true => 1
+      | false => 0
+
+def natToBool : run Π (n : Nat) → Bool :=
+  λ (n : Nat) →
+    match n motive (λ _ → Bool)
+      | 0 => false
+      | suc _ => true
+
+def boolRetract : evidence Π (b : Bool) →
+                           {natToBool (boolToNat b) ≡ b : (_ : I) → Bool} :=
+  λ (b : Bool) →
+    match b motive (λ (x : Bool) → {natToBool (boolToNat x) ≡ x : (_ : I) → Bool})
+      | true => reflP Bool true
+      | false => reflP Bool false
+
+def boolIsSet : evidence isSet Bool :=
+  retractIsSet Bool Nat natIsSet boolToNat natToBool boolRetract
+
+-- Discrete isSet for List Nat via inductive Kraus-Hedberg encode-decode (liveDecodeIsSet).
+data CodeAnd (A : Type) (B : Type) : Type where
+  codeAnd : A → B → CodeAnd A B
+
+def codeAndIsProp : evidence Π (-A : Type) → Π (-B : Type) →
+                             Π (hA : isProp A) → Π (hB : isProp B) →
+                             isProp (CodeAnd A B) :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (hA : isProp A) → λ (hB : isProp B) →
+  λ (u : CodeAnd A B) →
+    match u motive (λ z → Π (v : CodeAnd A B) → {z ≡ v : (_ : I) → CodeAnd A B})
+      | codeAnd a0 b0 =>
+          λ (v : CodeAnd A B) →
+            match v motive (λ w → {codeAnd a0 b0 ≡ w : (_ : I) → CodeAnd A B})
+              | codeAnd a1 b1 =>
+                  λ (i : I) → codeAnd (hA a0 a1 @ i) (hB b0 b1 @ i)
+
+def listHeadOr : run Π (d : Nat) → Π (xs : List Nat) → Nat :=
+  λ (d : Nat) → λ (xs : List Nat) →
+    match xs motive (λ _ → Nat)
+      | nil => d
+      | cons h _ => h
+
+def listTail : run Π (xs : List Nat) → List Nat :=
+  λ (xs : List Nat) →
+    match xs motive (λ _ → List Nat)
+      | nil => nil
+      | cons _ tl => tl
+
+def listNilNeqCons : evidence Π (-y : Nat) → Π (-ys : List Nat) →
+                              Π (p : {nil ≡ cons y ys : (_ : I) → List Nat}) →
+                              Empty :=
+  λ (-y : Nat) → λ (-ys : List Nat) →
+  λ (p : {nil ≡ cons y ys : (_ : I) → List Nat}) →
+    pdiscr (length Nat ys) (λ (i : I) → length Nat (p @ i))
+
+def listConsNeqNil : evidence Π (-x : Nat) → Π (-xs : List Nat) →
+                              Π (p : {cons x xs ≡ nil : (_ : I) → List Nat}) →
+                              Empty :=
+  λ (-x : Nat) → λ (-xs : List Nat) →
+  λ (p : {cons x xs ≡ nil : (_ : I) → List Nat}) →
+    natSucNeqZero (length Nat xs) (λ (i : I) → length Nat (p @ i))
+
+def listConsHeadPath : evidence Π (x : Nat) → Π (-xs : List Nat) →
+                                Π (-y : Nat) → Π (-ys : List Nat) →
+                                Π (p : {cons x xs ≡ cons y ys : (_ : I) → List Nat}) →
+                                {x ≡ y : (_ : I) → Nat} :=
+  λ (x : Nat) → λ (-xs : List Nat) →
+  λ (-y : Nat) → λ (-ys : List Nat) →
+  λ (p : {cons x xs ≡ cons y ys : (_ : I) → List Nat}) →
+    λ (i : I) → listHeadOr x (p @ i)
+
+def listConsTailPath : evidence Π (-x : Nat) → Π (-xs : List Nat) →
+                                Π (-y : Nat) → Π (-ys : List Nat) →
+                                Π (p : {cons x xs ≡ cons y ys : (_ : I) → List Nat}) →
+                                {xs ≡ ys : (_ : I) → List Nat} :=
+  λ (-x : Nat) → λ (-xs : List Nat) →
+  λ (-y : Nat) → λ (-ys : List Nat) →
+  λ (p : {cons x xs ≡ cons y ys : (_ : I) → List Nat}) →
+    λ (i : I) → listTail (p @ i)
+
+def ListNatCode : spec Π (xs : List Nat) → Π (ys : List Nat) → Type :=
+  λ (xs : List Nat) →
+    match xs motive (λ _ → List Nat → Type)
+      | nil =>
+          λ (ys : List Nat) →
+            (match ys motive (λ _ → Type)
+              | nil => Unit
+              | cons _ _ => Empty)
+      | cons x xs1 =>
+          λ (ys : List Nat) →
+            (match ys motive (λ _ → Type)
+              | nil => Empty
+              | cons y ys1 => CodeAnd (NatCode x y) (ListNatCode xs1 ys1))
+
+def listNatCodeIsProp : evidence Π (xs : List Nat) → Π (ys : List Nat) →
+                                 isProp (ListNatCode xs ys) :=
+  λ (xs : List Nat) →
+    match xs motive (λ (us : List Nat) → Π (ys : List Nat) → isProp (ListNatCode us ys))
+      | nil =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → isProp (ListNatCode nil vs))
+              | nil => unitIsProp
+              | cons _ _ => emptyIsProp)
+      | cons x xs1 =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → isProp (ListNatCode (cons x xs1) vs))
+              | nil => emptyIsProp
+              | cons y ys1 =>
+                  codeAndIsProp (NatCode x y) (ListNatCode xs1 ys1)
+                    (natCodeIsProp x y)
+                    (listNatCodeIsProp xs1 ys1))
+
+def listNatEncode : evidence Π (xs : List Nat) → Π (ys : List Nat) →
+                             Π (p : {xs ≡ ys : (_ : I) → List Nat}) →
+                             ListNatCode xs ys :=
+  λ (xs : List Nat) →
+    match xs motive (λ (us : List Nat) → Π (ys : List Nat) → Π (p : {us ≡ ys : (_ : I) → List Nat}) → ListNatCode us ys)
+      | nil =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → Π (p : {nil ≡ vs : (_ : I) → List Nat}) → ListNatCode nil vs)
+              | nil => λ (_ : {nil ≡ nil : (_ : I) → List Nat}) → tt
+              | cons y ys1 =>
+                  λ (p : {nil ≡ cons y ys1 : (_ : I) → List Nat}) →
+                    listNilNeqCons y ys1 p)
+      | cons x xs1 =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → Π (p : {cons x xs1 ≡ vs : (_ : I) → List Nat}) → ListNatCode (cons x xs1) vs)
+              | nil =>
+                  λ (p : {cons x xs1 ≡ nil : (_ : I) → List Nat}) →
+                    listConsNeqNil x xs1 p
+              | cons y ys1 =>
+                  λ (p : {cons x xs1 ≡ cons y ys1 : (_ : I) → List Nat}) →
+                    codeAnd
+                      (natEncode x y (listConsHeadPath x xs1 y ys1 p))
+                      (listNatEncode xs1 ys1 (listConsTailPath x xs1 y ys1 p)))
+
+def listNatDecode : evidence Π (xs : List Nat) → Π (ys : List Nat) →
+                             Π (c : ListNatCode xs ys) →
+                             {xs ≡ ys : (_ : I) → List Nat} :=
+  λ (xs : List Nat) →
+    match xs motive (λ (us : List Nat) → Π (ys : List Nat) → Π (c : ListNatCode us ys) → {us ≡ ys : (_ : I) → List Nat})
+      | nil =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → Π (c : ListNatCode nil vs) → {nil ≡ vs : (_ : I) → List Nat})
+              | nil => λ (_ : Unit) → λ (_ : I) → nil
+              | cons y ys1 =>
+                  λ (c : Empty) →
+                    matchEmpty c motive (λ _ → {nil ≡ cons y ys1 : (_ : I) → List Nat}))
+      | cons x xs1 =>
+          λ (ys : List Nat) →
+            (match ys motive (λ (vs : List Nat) → Π (c : ListNatCode (cons x xs1) vs) → {cons x xs1 ≡ vs : (_ : I) → List Nat})
+              | nil =>
+                  λ (c : Empty) →
+                    matchEmpty c motive (λ _ → {cons x xs1 ≡ nil : (_ : I) → List Nat})
+              | cons y ys1 =>
+                  λ (c : CodeAnd (NatCode x y) (ListNatCode xs1 ys1)) →
+                    (match c motive (λ _ → {cons x xs1 ≡ cons y ys1 : (_ : I) → List Nat})
+                      | codeAnd ch ct =>
+                          λ (i : I) →
+                            cons (natDecode x y ch @ i)
+                                 (listNatDecode xs1 ys1 ct @ i)))
+
+def listNatIsSet : evidence isSet (List Nat) :=
+  liveDecodeIsSet (List Nat) ListNatCode listNatCodeIsProp listNatEncode listNatDecode

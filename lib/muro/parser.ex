@@ -124,7 +124,8 @@ defmodule Muro.Parser do
     "qcls" => {:una, :qcls},
     "qeq" => :qeq,
     "qsquash" => {:tern, :qsquash},
-    "qind" => :qind
+    "qind" => :qind,
+    "pdiscr" => {:bin, :pdiscr}
   }
 
   def parse(src) when is_binary(src) do
@@ -6634,7 +6635,10 @@ defmodule Muro.Parser do
 
   defp parse_mdata_cases(loc, e, x, p, rest) do
     with {:ok, branches, rest} <- parse_mdata_branches(rest, []) do
-      ok_node(loc, {:mdata, e, x, p, branches}, 2 + length(branches), rest)
+      case branches do
+        [{"tt", [], u}] -> ok_node(loc, {:munit, e, x, p, u}, 3, rest)
+        _ -> ok_node(loc, {:mdata, e, x, p, branches}, 2 + length(branches), rest)
+      end
     end
   end
 

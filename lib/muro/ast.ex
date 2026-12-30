@@ -51,6 +51,7 @@ defmodule Muro.Ast do
           | {:qeq, named, named, named, named}
           | {:qsquash, named, named, named}
           | {:qind, named, named, named, named, named, named, named}
+          | {:pdiscr, named, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -140,6 +141,7 @@ defmodule Muro.Ast do
           | {:qeq, db, db, db, db}
           | {:qsquash, db, db, db}
           | {:qind, db, db, db, db, db, db, db}
+          | {:pdiscr, db, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -277,6 +279,7 @@ defmodule Muro.Ast do
       {:qeq, a, b, rel, r} -> [a, b, rel, r]
       {:qsquash, p, q, r} -> [p, q, r]
       {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
+      {:pdiscr, b, p} -> [b, p]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -349,6 +352,7 @@ defmodule Muro.Ast do
       {:qeq, a, b, rel, r} -> [a, b, rel, r]
       {:qsquash, p, q, r} -> [p, q, r]
       {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
+      {:pdiscr, b, p} -> [b, p]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -489,6 +493,9 @@ defmodule Muro.Ast do
          {:ok, e1} <- to_db(e, env, declared),
          do: {:ok, {:qind, a1, r1, b1, h1, f1, resp1, e1}}
   end
+
+  def to_db({:pdiscr, b, p}, env, declared),
+    do: map2(b, p, env, declared, &{:pdiscr, &1, &2})
 
   def to_db({:mdata, e, x, p, branches}, env, declared) do
     with {:ok, e1} <- to_db(e, env, declared),

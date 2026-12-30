@@ -2332,6 +2332,9 @@ defmodule Muro.Repr do
      subst_norm(h, subst), subst_norm(f, subst), subst_norm(resp, subst), subst_norm(e, subst)}
   end
 
+  defp subst_norm({:pdiscr, b, p}, subst),
+    do: {:pdiscr, subst_norm(b, subst), subst_norm(p, subst)}
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}
@@ -2808,6 +2811,9 @@ defmodule Muro.Repr do
      norm_db(resp, env), norm_db(e, env)}
   end
 
+  defp norm_db({:pdiscr, b, p}, env),
+    do: {:pdiscr, norm_db(b, env), norm_db(p, env)}
+
   defp norm_db({:slen, a}, env), do: {:slen, norm_db(a, env)}
   defp norm_db({:seq, a, b}, env), do: {:seq, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:sbytes, a}, env), do: {:sbytes, norm_db(a, env)}
@@ -2927,6 +2933,9 @@ defmodule Muro.Repr do
      norm_named(e, pnames, binders)}
   end
 
+  defp norm_named({:pdiscr, b, p}, pnames, binders),
+    do: {:pdiscr, norm_named(b, pnames, binders), norm_named(p, pnames, binders)}
+
   defp norm_named({:slen, a}, pnames, binders), do: {:slen, norm_named(a, pnames, binders)}
 
   defp norm_named({:seq, a, b}, pnames, binders),
@@ -3029,6 +3038,9 @@ defmodule Muro.Repr do
      norm_named_subst(h, subst), norm_named_subst(f, subst), norm_named_subst(resp, subst),
      norm_named_subst(e, subst)}
   end
+
+  defp norm_named_subst({:pdiscr, b, p}, subst),
+    do: {:pdiscr, norm_named_subst(b, subst), norm_named_subst(p, subst)}
 
   defp norm_named_subst({:slen, a}, subst), do: {:slen, norm_named_subst(a, subst)}
 

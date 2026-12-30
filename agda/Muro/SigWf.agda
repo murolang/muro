@@ -26,10 +26,10 @@
 -- the premise of checkSig-wf because check-sound can still return
 -- miss.
 --
--- Empty-nf and progress-⇐ hold for every signature. They do not use
--- GoodSig, WfData, FragSig, or Real. An accepted signature is one
--- signature, so those two facts hold for it. Preservation uses
--- preservation-σ, which needs WfSig, which needs Real.
+-- Empty-nf and progress-raw⇐ hold for every signature. They do not use
+-- GoodSig, WfData, FragSig, or Real. progress-⇐ takes ClashFree σ to
+-- rule out a closed Nat constructor-clash path lambda under pdiscr.
+-- Preservation uses preservation-σ, which needs WfSig, which needs Real.
 --
 -- Normalisingσ is still a hypothesis. Empty-evid-fromσ needs it.
 -- This module does not prove normalisation.
@@ -40,6 +40,7 @@ module Muro.SigWf where
 
 open import Data.Empty using (⊥)
 open import Data.Product.Base using (_×_; proj₁; proj₂)
+open import Data.Sum.Base using (_⊎_)
 open import Data.Unit.Base using (tt)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_)
 
@@ -55,7 +56,7 @@ open import Muro.Soundness.Views using (GoodSig)
 open import Muro.Check using (checkSig)
 open import Muro.WfData using (WfData; checkDatas-sound)
 open import Muro.Consistency
-  using (Empty-nf; progress-⇐; Prog; preservation-σ; Normalisingσ; Empty-evid-fromσ)
+  using (Empty-nf; NatClash; ClashFree; progress-raw⇐; progress-⇐; Prog; preservation-σ; Normalisingσ; Empty-evid-fromσ)
 
 -- The body the checker returned is the term it checked.
 data Real {σ n} {Γ : Ctx n} {m e A u} : Chk {σ} Γ m e A u → Set where
@@ -94,9 +95,14 @@ accepted-Empty-nf : ∀ {σ e u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
 accepted-Empty-nf = Empty-nf
 
--- Closed evidence progresses, for every signature.
+-- Closed evidence progresses or exposes a Nat clash path, for every signature.
+accepted-progress-raw : ∀ {σ e A u} →
+  σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e ⊎ NatClash σ
+accepted-progress-raw = progress-raw⇐
+
+-- Closed evidence progresses under ClashFree σ.
 accepted-progress : ∀ {σ e A u} →
-  σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
+  ClashFree σ → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
 accepted-progress = progress-⇐
 
 -- A step preserves closed evidence of Empty once every body is chk.
