@@ -2602,9 +2602,7 @@ defmodule Muro.Emit.CobolLiveTest do
     ctext = File.read!(cfile)
 
     for id <- ["DIRECTSTR", "INNERSTR", "LITVIEWSTR", "TWOVIEWSTR"] do
-      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
-      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
-      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+      assert_no_scalar_cob_move!(ctext, id)
     end
   end
 
@@ -2886,7 +2884,7 @@ defmodule Muro.Emit.CobolLiveTest do
       assert String.split(out, "\n", trim: true) == want
     end
 
-    # Verify zero cob_move in generated C for STRENTRY and ENTRYB.
+    # Verify zero scalar cob_move in generated C for STRENTRY and ENTRYB.
     cfile = Path.join(dir, "helpers.c")
 
     {cout, cst} =
@@ -2896,9 +2894,7 @@ defmodule Muro.Emit.CobolLiveTest do
     ctext = File.read!(cfile)
 
     for id <- ["STRENTRY", "ENTRYB"] do
-      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
-      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
-      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+      assert_no_scalar_cob_move!(ctext, id)
     end
   end
 
@@ -3719,5 +3715,23 @@ defmodule Muro.Emit.CobolLiveTest do
   defp compile_status(cobc, args) do
     {_out, status} = System.cmd(cobc, args, stderr_to_stdout: true)
     status
+  end
+
+  # GnuCOBOL 3.1.2 lowers variable-length reference-modified `PIC X` copies to
+  # `cob_move (COB_SET_FLD(...), COB_SET_FLD(...))`, whereas GnuCOBOL 3.2 uses
+  # `memmove`. Scalar/numeric conversions always emit a non-refmod `cob_move`.
+  defp assert_no_scalar_cob_move!(ctext, id) do
+    [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+    [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+
+    scalar_moves =
+      Regex.scan(~r/\bcob_move\b[^;]*;/, body)
+      |> Enum.map(&hd/1)
+      |> Enum.reject(
+        &(&1 =~ ~r/\Acob_move\s*\(COB_SET_FLD\(.*&a_\d+\),\s*COB_SET_FLD\(.*&a_\d+\)\);\z/s)
+      )
+
+    assert scalar_moves == [],
+           "#{id} unexpectedly emitted scalar cob_move:\n#{Enum.join(scalar_moves, "\n")}\n\n#{body}"
   end
 end
