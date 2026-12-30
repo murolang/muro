@@ -355,6 +355,12 @@ defmodule Muro.CLI.Synth do
   defp program_json({:branch, _, _, _} = pol),
     do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
 
+  defp program_json({:periodic, _, _} = pol),
+    do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:factored, _, _, _} = pol),
+    do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
   defp program_json(programs) when is_list(programs),
     do: Enum.map(programs, &Muro.Synth.render/1)
 

@@ -5,7 +5,7 @@
 --
 -- Synthesized policy: if 2*x0 + x1 < 0 then actLeft else actRight
 -- CEGAR partition: 176 reachable safe leaves (210 refinements).
--- Zero axioms, postulates, admits, holes, or believe.
+-- Zero axioms, postulates and admits, and zero holes.
 -- Regenerate with:
 --   mix muro.synth examples/rl_cartpole_numeric.muro --on numeric --out examples/rl_cartpole_synth_policy.muro
 --

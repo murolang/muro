@@ -6,7 +6,7 @@
 -- published at https://synthex.fit/showcase (state 4D, action 1D with 3 bits,
 -- empirical float64 score 1000/1000) on the fixed-point Q11 InvertedPendulum
 -- environment (examples/rl_inverted_pendulum.muro), with zero axioms,
--- postulates, holes, or believe.
+-- postulates, and holes.
 --
 -- Exact Synthex 3-bit InvertedPendulum-v5 policy (obs = [x, theta, x_dot, theta_dot]):
 --   def policy(obs):
