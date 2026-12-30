@@ -156,7 +156,7 @@ lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth
 lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank
 lib/muro/synth/procedure/traces.ex  the version-space search (`--on traces`)
 lib/muro/fill.ex        one definition body by search (`mix muro.fill`); the checker decides
-lib/muro/trace.ex       one session or one choreography, stepped against a recorded NDJSON trace, or written out as valid traces (`mix muro.trace`)
+lib/muro/trace.ex       one session (decided via `Muro.Deriv`: finite `delta/3`, guarded recursive `load/1` + `delta_rec/4`, and extended `expose_ext/6` + `delta_ext/4`) or one choreography (`Muro.Choreo.advance/2`), checked from recorded NDJSON or live stdin (`--live`), with incremental Elixir API (`start`/`step`/`step_line`/`expected`/`remaining`/`done?`/`save`/`restore`), validated `muro.trace.state/v1` persistence (`--save-state`/`--load-state`), and trace generation (`mix muro.trace`)
 lib/muro/run.ex         evaluate a checked public `run` definition on literal arguments and format the value (`mix muro.run`)
 lib/muro/words.ex       reserved and contextual word lists shared by parser, lexer, and `muro words` (`muro.words/v1`)
 lib/muro/lsp.ex         stdio Language Server Protocol server (`muro lsp`, `mix muro.lsp`)
@@ -243,7 +243,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.43`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.44`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -256,7 +256,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.43.ez
+mix archive.install muro-0.29.44.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -336,6 +336,7 @@ mix muro.synth path.muro
 mix muro.synth path.muro --on traces
 mix muro.fill path.muro --def name
 mix muro.trace path.muro trace.ndjson
+mix muro.trace path.muro --live [--save-state FILE] [--load-state FILE]
 mix muro.trace --generate path.muro
 mix muro.lsp
 mix muro.words [--json]
@@ -357,7 +358,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.43
+Muro v0.29.44
 All terms check. Design rule: evidence never becomes a run.
 ```
 
@@ -494,7 +495,7 @@ Read every error. The checker reports each definition that fails, in book order,
 
 `muro fill path.muro --def name` writes a body for a definition whose body is `?`. It tries terms in order of size. A run is kept when the book's closed equations about that name still check. Evidence is kept when the type checks. It is a search. It is not `muro synth`. See [Fill](https://muro-lang.dev/docs/fill).
 
-`muro trace SPEC.muro TRACE.ndjson` steps one session or one choreography against a recorded NDJSON trace. `muro trace --generate SPEC.muro` writes traces of that protocol. See [Traces](https://muro-lang.dev/docs/trace).
+`muro trace SPEC.muro TRACE.ndjson` checks a recorded NDJSON trace against one session (through `Muro.Deriv`) or one choreography (`Muro.Choreo.advance/2`). `muro trace SPEC.muro --live` checks incoming NDJSON messages on stdin one line at a time, flushing each decision immediately, and `--save-state` / `--load-state` persist and validate `muro.trace.state/v1` JSON between runs. `muro trace --generate SPEC.muro` writes traces of that protocol. See [Traces](https://muro-lang.dev/docs/trace).
 <!-- muro-skill:check:end -->
 
 ## Agent skill: emitting a book
