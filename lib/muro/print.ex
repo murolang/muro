@@ -366,6 +366,36 @@ defmodule Muro.Print do
     )
   end
 
+  defp fmt({:quot, a, r}, names, prec) do
+    wrap(prec, :app, "Quot #{fmt(a, names, :app)} #{fmt(r, names, :app)}")
+  end
+
+  defp fmt({:qcls, a}, names, prec), do: wrap(prec, :app, "qcls #{fmt(a, names, :app)}")
+
+  defp fmt({:qeq, a, b, rel, r}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qeq #{fmt(a, names, :app)} #{fmt(b, names, :app)} #{fmt(rel, names, :app)} #{fmt(r, names, :app)}"
+    )
+  end
+
+  defp fmt({:qsquash, p, q, r}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qsquash #{fmt(p, names, :app)} #{fmt(q, names, :app)} #{fmt(r, names, :app)}"
+    )
+  end
+
+  defp fmt({:qind, a, r, b, h, f, resp, e}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qind #{fmt(a, names, :app)} #{fmt(r, names, :app)} #{fmt(b, names, :app)} #{fmt(h, names, :app)} #{fmt(f, names, :app)} #{fmt(resp, names, :app)} #{fmt(e, names, :app)}"
+    )
+  end
+
   defp fmt({:rwt, e, p, t}, names, _) do
     "rewrite #{fmt(e, names, :none)} motive (λ z → #{fmt(p, ["z" | names], :none)}) in #{fmt(t, names, :none)}"
   end

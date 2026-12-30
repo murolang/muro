@@ -194,6 +194,38 @@ defmodule Muro.GradeTest do
     assert {:error, "linear variable unused"} = Muro.Grade.check(:run, ty, body)
   end
 
+  test "walk_kan scales Pi domain uses for reusable binders and coeFillDom copies" do
+    # Outer z : ([0, 2], ω) Nat used once in B(i) = PathP _ Nat 0 z.
+    # Under a reusable Pi binder (+g), ub is scaled to ω, refusing finite [0, 2].
+    dom_b = {:pathp, "_", :nat, :ze, {:var, 1}}
+    ty_reuse = {:pi, {:grade, {:iv, 0, 2}, :w}, :nat, "z", :nat}
+
+    body_reuse =
+      {:lam, {:grade, {:iv, 0, 2}, :w}, :nat, "z",
+       {:coe, :i0, :i1, "i", {:pi, :reuse, dom_b, "g", :nat}, :ze}}
+
+    assert {:error, "grade [0, 2] does not allow ω uses"} =
+             Muro.Grade.check(:evidence, ty_reuse, body_reuse)
+
+    # Under an affine Pi binder with C using g twice (comp = 2), coeFillDom
+    # duplicates B across arg + 2 copies = 3 uses, exceeding [0, 2].
+    cod_c = {:pathp, "_", :nat, :ze, {:pair, {:var, 0}, {:var, 0}}}
+
+    body_fill =
+      {:lam, {:grade, {:iv, 0, 2}, :w}, :nat, "z",
+       {:coe, :i0, :i1, "i", {:pi, :affine, dom_b, "g", cod_c}, :ze}}
+
+    assert {:error, "grade [0, 2] does not allow 3 uses"} =
+             Muro.Grade.check(:evidence, ty_reuse, body_fill)
+
+    # Under an affine Pi binder with non-dependent C (comp = 0), ub is unscaled (1 use).
+    body_aff_ok =
+      {:lam, {:grade, {:iv, 0, 2}, :w}, :nat, "z",
+       {:coe, :i0, :i1, "i", {:pi, :affine, dom_b, "g", :nat}, :ze}}
+
+    assert :ok = Muro.Grade.check(:evidence, ty_reuse, body_aff_ok)
+  end
+
   defp check(src) do
     assert {:ok, book} = Parser.parse(src)
     Check.check_sig(book)

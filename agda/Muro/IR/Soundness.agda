@@ -339,6 +339,11 @@ zipLive-nil _ _ σ (trunc _) _ = refl
 zipLive-nil _ _ σ (tinc _) _ = refl
 zipLive-nil _ _ σ (tsquash _ _ _) _ = refl
 zipLive-nil _ _ σ (trec _ _ _ _ _) _ = refl
+zipLive-nil _ _ σ (quot _ _) _ = refl
+zipLive-nil _ _ σ (qcls _) _ = refl
+zipLive-nil _ _ σ (qeq _ _ _ _) _ = refl
+zipLive-nil _ _ σ (qsquash _ _ _) _ = refl
+zipLive-nil _ _ σ (qind _ _ _ _ _ _ _) _ = refl
 
 -- The continuation after `zipLive`. Same terms, same counter: the
 -- constructor record does not read which child produced the (empty) spine.
@@ -854,6 +859,11 @@ nilTerm _ _ σ (trunc _) _ _ _ _ = refl
 nilTerm _ _ σ (tinc _) _ _ _ _ = refl
 nilTerm _ _ σ (tsquash _ _ _) _ _ _ _ = refl
 nilTerm _ _ σ (trec _ _ _ _ _) _ _ _ _ = refl
+nilTerm _ _ σ (quot _ _) _ _ _ _ = refl
+nilTerm _ _ σ (qcls _) _ _ _ _ = refl
+nilTerm _ _ σ (qeq _ _ _ _) _ _ _ _ = refl
+nilTerm _ _ σ (qsquash _ _ _) _ _ _ _ = refl
+nilTerm _ _ σ (qind _ _ _ _ _ _ _) _ _ _ _ = refl
 
 see-irr : ∀ {n} (rec₁ rec₂ : Child) (σ : Sig) di ci k₁ k₂ →
   seeCtor {n} rec₁ σ di ci k₁ ≡ seeCtor {n} rec₂ σ di ci k₂

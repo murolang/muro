@@ -597,6 +597,19 @@ defmodule Muro.Emit.CobolTest do
     refute cob =~ "CALL \"TRIM-LEFT\""
     refute cob =~ "CALL \"TRIM-RIGHT\""
     refute cob =~ "X\"0A\""
+
+    # Composed ws_trim with internal trim-left/trim-right uses emit_ws_trim/3
+    # directly, so callers keep a single-paragraph PERFORM (not PERFORM THRU).
+    internal_src =
+      src
+      |> String.replace("def trim-left : run ", "def trim-left : run internal ")
+      |> String.replace("def trim-right : run ", "def trim-right : run internal ")
+
+    internal_path = write!(dir, "trim_internal.muro", internal_src)
+    assert {:ok, internal_cob} = render(internal_path)
+    trimmed_body = program_body(internal_cob, "TRIMMED")
+    assert trimmed_body =~ ~r/PERFORM P-F\d+\n/
+    refute trimmed_body =~ ~r/PERFORM P-F\d+ THRU P-F\d+-X/
   end
 
   test "a literal case-insensitive compare folds only A-Z" do
@@ -931,6 +944,667 @@ defmodule Muro.Emit.CobolTest do
     assert ids == Enum.uniq(ids)
   end
 
+  test "bin_cat_parts copies literals directly with constant length in arena and recursive buffers" do
+    src = """
+    def innerCat : run Π (+ a : Bytes) → U64 :=
+      λ (+ a : Bytes) →
+        bytesLen (bytesCat b"head:" (bytesCat a b":tail"))
+
+    def recCat : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => a
+          | suc k => bytesCat b"[" (bytesCat (recCat k a) b"]")
+    """
+
+    dir = tmp()
+    path = write!(dir, "cat_lits.muro", src)
+    assert {:ok, cob} = render(path)
+
+    inner = program_body(cob, "INNERCAT")
+    assert inner =~ "MOVE MK-L1 TO MK-ARENA(MK-ARENA-POS:5)"
+    assert inner =~ "ADD 5 TO MK-ARENA-POS"
+    assert inner =~ "MOVE MK-L2 TO MK-ARENA(MK-ARENA-POS:5)"
+    refute inner =~ "ADDRESS OF MK-L"
+
+    rec =
+      cob
+      |> String.split("PROGRAM-ID. ")
+      |> Enum.find("", &String.starts_with?(&1, "RECCAT "))
+
+    assert rec =~ "MOVE MK-L1 TO RET-B(1:1)"
+    assert rec =~ "MOVE MK-L2 TO RET-B(MK-J:1)"
+  end
+
+  test "delimiter scans unroll 4 bytes at a time with single-pass early exit" do
+    src = """
+    def litScan : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) → sliceLen (sliceUntil s (toU8 44))
+
+    def dynScan : run Π (+ s : Slice) → Π (+ d : U8) → U64 :=
+      λ (+ s : Slice) → λ (+ d : U8) → sliceLen (sliceUntil s d)
+    """
+
+    dir = tmp()
+    path = write!(dir, "unroll_scan.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["LITSCAN", "DYNSCAN"] do
+      body = program_body(cob, id)
+      assert body =~ "IF A1-L >= 4"
+      assert body =~ "SUBTRACT 3 FROM MK-J"
+      assert body =~ "PERFORM FOREVER"
+      assert body =~ "IF MK-I >= MK-J"
+      assert body =~ "MK-VA(MK-I + 3:1)"
+      assert body =~ "ADD 3 TO MK-I"
+      assert body =~ "EXIT PERFORM"
+      assert body =~ "ADD 4 TO MK-I"
+      assert body =~ "ELSE"
+      assert body =~ "PERFORM UNTIL MK-I >= MK-E"
+    end
+  end
+
+  test "top-level exported concatenations write directly into return buffers with alias guards" do
+    full4096 = String.duplicate("Z", 4096)
+
+    src = """
+    def noSliceParam : run Π (flag : U8) → Bytes :=
+      λ (flag : U8) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"ok:" b"done"
+          | wfalse => b"err"
+
+    def withParam : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"pre:" (bytesCat s b":post")
+
+    def fullPlusDyn : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"#{full4096}" s
+
+    def helper : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => s
+          | suc k => helper k s
+
+    def packedTop : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) →
+        match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => b"empty"
+          | wfalse => bytesCat b"top:" (bytesCat (helper (suc 0) s) b"!")
+    """
+
+    dir = tmp()
+    path = write!(dir, "direct_ret.muro", src)
+    assert {:ok, cob} = render(path)
+
+    no_param = program_body(cob, "NOSLICEPARAM")
+    assert no_param =~ "MOVE MK-L1 TO RET-B(1:3)"
+    assert no_param =~ "MOVE MK-L2 TO RET-B(4:4)"
+    refute no_param =~ "MK-RET-P"
+    refute no_param =~ "MOVE MK-VA(R0-O:R0-L) TO RET-B"
+
+    with_param = program_body(cob, "WITHPARAM")
+    assert with_param =~ "SET MK-RET-P TO ADDRESS OF RET-B"
+    assert with_param =~ "A1-PR = MK-RET-PR"
+    assert with_param =~ "SET ADDRESS OF MK-VB TO ADDRESS OF MK-OUT-TMP"
+    assert with_param =~ "SET ADDRESS OF MK-VB TO MK-RET-P"
+    assert with_param =~ "MOVE MK-L1 TO MK-VB(1:4)"
+    assert with_param =~ "MOVE MK-L2 TO MK-VB(MK-J:5)"
+    assert with_param =~ "MOVE MK-OUT-TMP(1:MK-I) TO RET-B(1:MK-I)"
+    refute with_param =~ "MOVE MK-L1 TO MK-ARENA"
+    refute with_param =~ "MOVE MK-VA(R0-O:R0-L) TO RET-B"
+
+    full = program_body(cob, "FULLPLUSDYN")
+    assert full =~ "MOVE MK-L1 TO MK-VB(1:4096)"
+    refute full =~ "MK-VB(4097:"
+    refute full =~ "RET-B(4097:"
+
+    packed = program_body(cob, "PACKEDTOP")
+    assert packed =~ "SET MK-RET-P TO ADDRESS OF S2V1-B"
+    assert packed =~ "MOVE MK-L2 TO MK-VB(1:4)"
+    refute packed =~ "MOVE MK-L2 TO MK-ARENA"
+    refute packed =~ "MOVE MK-VA(F1-R-O:F1-R-L) TO S2V1-B"
+  end
+
+  test "comp_bsub and U64 add/sub avoid u64-to-u32 MOVE using MK-U-LO and MK-U-HI" do
+    src = """
+    def subS : run Π (+ s : Slice) → Π (+ off : U64) → Π (+ len : U64) → U64 :=
+      λ (+ s : Slice) → λ (+ off : U64) → λ (+ len : U64) →
+        sliceLen (slice s off len)
+
+    def add64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → addi a b
+
+    def sub64 : run Π (a : U64) → Π (b : U64) → U64 :=
+      λ (a : U64) → λ (b : U64) → subi a b
+    """
+
+    dir = tmp()
+    path = write!(dir, "no_cob_move.muro", src)
+    assert {:ok, cob} = render(path)
+
+    sub_s = program_body(cob, "SUBS")
+    assert sub_s =~ "01 MK-U-R REDEFINES MK-U."
+    assert sub_s =~ "MOVE MK-U-LO TO MK-I"
+    assert sub_s =~ "ADD MK-U-HI TO MK-I"
+    refute sub_s =~ "MOVE P2 TO MK-I"
+    refute sub_s =~ "MOVE P3 TO T1-L"
+
+    add_p = program_body(cob, "ADD64")
+    assert add_p =~ "ADD MK-U-LO TO RET"
+    assert add_p =~ "ADD MK-U-HI TO RET"
+    refute add_p =~ "MOVE P2 TO MK-I"
+
+    sub_p = program_body(cob, "SUB64")
+    assert sub_p =~ "SUBTRACT MK-U-LO FROM RET"
+    assert sub_p =~ "SUBTRACT MK-U-HI FROM RET"
+    refute sub_p =~ "MOVE P2 TO MK-I"
+  end
+
+  test "U32 and U8 literal multiplies emit shift-add chains without MULTIPLY" do
+    src = """
+    def mul32R : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 10)
+    def mul32L : run Π (a : U32) → U32 := λ (a : U32) → muli (toU32 10) a
+    def mul32Pow2 : run Π (a : U32) → U32 := λ (a : U32) → muli a (toU32 8)
+    def mul8R : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 10)
+    def mul8Pow2 : run Π (a : U8) → U8 := λ (a : U8) → muli a (toU8 4)
+    """
+
+    dir = tmp()
+    path = write!(dir, "mul_lit.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["MUL32R", "MUL32L"] do
+      body = program_body(cob, id)
+      assert body =~ "MOVE MK-I TO MK-J"
+      assert body =~ "ADD MK-I TO MK-I"
+      assert body =~ "ADD MK-J TO MK-I"
+      refute body =~ "MULTIPLY "
+    end
+
+    pow32 = program_body(cob, "MUL32POW2")
+    assert pow32 =~ "ADD MK-I TO MK-I"
+    refute pow32 =~ "MOVE MK-I TO MK-J"
+    refute pow32 =~ "MULTIPLY "
+
+    m8 = program_body(cob, "MUL8R")
+    assert m8 =~ "MOVE MK-Q TO MK-W"
+    assert m8 =~ "ADD MK-Q TO MK-Q"
+    assert m8 =~ "ADD MK-W TO MK-Q"
+    refute m8 =~ "MULTIPLY "
+
+    pow8 = program_body(cob, "MUL8POW2")
+    assert pow8 =~ "ADD MK-Q TO MK-Q"
+    refute pow8 =~ "MOVE MK-Q TO MK-W"
+    refute pow8 =~ "MULTIPLY "
+  end
+
+  test "String concatenations accumulate scalar counts in 32-bit MK-C instead of 64-bit MK-U" do
+    src = """
+    def directStr : run Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) → strCat "α:" (strCat a (strCat ":" b))
+
+    def innerStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat "β" (strCat a b))
+
+    def litViewStr : run Π (+ a : String) → Nat :=
+      λ (+ a : String) → strLen (strCat "γ" a)
+
+    def twoViewStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat a b)
+    """
+
+    dir = tmp()
+    path = write!(dir, "str_scalar_c.muro", src)
+    assert {:ok, cob} = render(path)
+
+    for id <- ["DIRECTSTR", "INNERSTR", "LITVIEWSTR", "TWOVIEWSTR"] do
+      body = program_body(cob, id)
+      assert body =~ "MK-C"
+      refute body =~ "TO MK-U"
+      refute body =~ "MOVE MK-U TO"
+    end
+  end
+
+  test "TCO loops omit arena GC compaction when only exit paths allocate" do
+    src = """
+    def exitOnly : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"done:" a
+          | suc k => exitOnly k a
+
+    def evenExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"even:" a
+          | suc k => oddExit k a
+
+    def oddExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"odd:" a
+          | suc k => evenExit k a
+
+    def mutExit : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) → evenExit n a
+
+    def innerExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"[" (bytesCat a b"]")
+          | suc k => innerExit k a
+
+    def outerCallsInner : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              let (r, _) = (innerExit (suc 0) a, toU8 0) in
+              match (eqi (bytesLen r) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => outerCallsInner k a
+
+    def loopLetAlloc : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              (λ (tmp : Bytes) →
+                match (eqi (bytesLen tmp) (toU64 0)) motive (λ _ → U64)
+                  | wtrue => toU64 0
+                  | wfalse => loopLetAlloc k a) (bytesCat a b"!")
+    """
+
+    dir = tmp()
+    path = write!(dir, "tco_exit_gc.muro", src)
+    assert {:ok, cob} = render(path)
+
+    exit_only = program_body(cob, "EXITONLY")
+    assert exit_only =~ "MK-ARENA"
+    refute exit_only =~ "MK-GC-BUF"
+    refute exit_only =~ "MK-M0"
+    refute exit_only =~ "MK-ARENA-POS >"
+
+    mut_exit = program_body(cob, "MUTEXIT")
+    assert mut_exit =~ "MK-ARENA"
+    refute mut_exit =~ "MK-GC-BUF"
+    refute mut_exit =~ "MK-ARENA-POS >"
+
+    outer = program_body(cob, "OUTERCALLSINNER")
+    assert outer =~ "MK-GC-BUF"
+    assert outer =~ "MK-ARENA-POS >"
+
+    loop_let = program_body(cob, "LOOPLETALLOC")
+    assert loop_let =~ "MK-GC-BUF"
+    assert loop_let =~ "MK-ARENA-POS >"
+  end
+
+  test "packed tail-position helpers share MK-OUT-S and MK-OUT-T caller buffers without duplication" do
+    src = """
+    def fmtTag : run internal Π (n : Nat) → Bytes :=
+      λ (n : Nat) →
+        match n motive (λ _ → Bytes)
+          | 0 => b"0"
+          | suc k => bytesCat b"1" (fmtTag k)
+
+    def leafCat : run internal Π (+ hdr : Bytes) → Π (+ body : Bytes) → Bytes :=
+      λ (+ hdr : Bytes) → λ (+ body : Bytes) →
+        bytesCat hdr (bytesCat b"::" (bytesCat body b"::end"))
+
+    def tcoHop : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"ok" s
+          | suc k => tcoHop k s
+
+    def entryA : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b"empty"
+                | wfalse => leafCat b"ok" s)
+          | suc k => entryA k s
+
+    def entryB : run Π (flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => entryA n s
+          | wfalse => tcoHop n s
+
+    def strLeaf : run internal Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) →
+        strCat "α:" (strCat a (strCat ":" b))
+
+    def strLoop : run internal Π (n : Nat) → Π (+ a : String) → String :=
+      λ (n : Nat) → λ (+ a : String) →
+        match n motive (λ _ → String)
+          | 0 => strLeaf a "Ω"
+          | suc k => strLoop k a
+
+    def strEntry : run Π (+ a : String) → String :=
+      λ (+ a : String) → strLoop (suc 0) a
+
+    def noViewLeaf : run internal Π (flag : U8) → Bytes :=
+      λ (flag : U8) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"no" b"view"
+          | wfalse => b"alt"
+
+    def noViewLoop : run internal Π (n : Nat) → Π (flag : U8) → Bytes :=
+      λ (n : Nat) → λ (flag : U8) →
+        match n motive (λ _ → Bytes)
+          | 0 => noViewLeaf flag
+          | suc k => noViewLoop k flag
+
+    def noViewEntry : run Π (flag : U8) → Bytes :=
+      λ (flag : U8) → noViewLoop (suc 0) flag
+    """
+
+    dir = tmp()
+    path = write!(dir, "direct_helpers.muro", src)
+    assert {:ok, cob} = render(path)
+
+    packed_b = program_body(cob, "ENTRYB")
+    assert packed_b =~ "01 MK-OUT-S BASED."
+    assert packed_b =~ "ENTRY \"MI-ENTRYA\""
+    assert packed_b =~ "SET ADDRESS OF MK-OUT-S TO ADDRESS OF S3V1"
+    assert packed_b =~ "SET ADDRESS OF MK-OUT-S TO ADDRESS OF S4V1"
+    assert packed_b =~ "SET MK-RET-P TO ADDRESS OF MK-OUT-S-B"
+    assert packed_b =~ "MOVE MK-OUT-TMP(1:MK-I) TO MK-OUT-S-B(1:MK-I)"
+    assert packed_b =~ "MOVE MK-I TO MK-OUT-S-L"
+    refute packed_b =~ "MK-GC-BUF"
+
+    str_p = program_body(cob, "STRENTRY")
+    assert str_p =~ "01 MK-OUT-T BASED."
+    assert str_p =~ "SET ADDRESS OF MK-OUT-T TO ADDRESS OF S2V1"
+    assert str_p =~ "MOVE MK-I TO MK-OUT-T-L"
+    assert str_p =~ "MOVE MK-C TO MK-OUT-T-C"
+
+    no_view = program_body(cob, "NOVIEWENTRY")
+    assert no_view =~ "01 MK-OUT-S BASED."
+    refute no_view =~ "MK-RET-P"
+    refute no_view =~ "MK-OUT-TMP"
+  end
+
+  test "single-caller tail calls and direct-out chains emit GO TO without PERFORM and guard cascade inlining" do
+    src = """
+    def sharedWrap : run internal Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) →
+        bytesCat b"HTTP/1.1 " (bytesCat a (bytesCat b"\\r\\nContent-Length: " (bytesCat b b"\\r\\n\\r\\n")))
+
+    def multiArm : run Π (+ code : U8) → Π (+ body : Bytes) → Bytes :=
+      λ (+ code : U8) → λ (+ body : Bytes) →
+        match (eqi code (toU8 1)) motive (λ _ → Bytes)
+          | wtrue => sharedWrap b"200 OK" body
+          | wfalse =>
+              (match (eqi code (toU8 2)) motive (λ _ → Bytes)
+                | wtrue => sharedWrap b"201 Created" body
+                | wfalse =>
+                    (match (eqi code (toU8 3)) motive (λ _ → Bytes)
+                      | wtrue => sharedWrap b"400 Bad" body
+                      | wfalse =>
+                          (match (eqi code (toU8 4)) motive (λ _ → Bytes)
+                            | wtrue => sharedWrap b"404 Not Found" body
+                            | wfalse =>
+                                (match (eqi code (toU8 5)) motive (λ _ → Bytes)
+                                  | wtrue => sharedWrap b"406 No" body
+                                  | wfalse => sharedWrap b"418 Teapot" body))))
+
+    def leafLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => leafLoop k (addi acc (toU64 3))
+
+    def midLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => leafLoop (suc (suc 0)) acc
+          | suc k => midLoop k (addi acc (toU64 1))
+
+    def entryGoto : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → midLoop n (toU64 10)
+
+    def perfLeaf : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => perfLeaf k (addi acc (toU64 7))
+
+    def perfMid : run internal Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        let (x, _) = (sliceUntil s (toU8 44), sliceAfter s (toU8 44)) in
+        let (y, _) = (sliceUntil s (toU8 59), sliceAfter s (toU8 59)) in
+        perfLeaf n (addi (sliceLen x) (sliceLen y))
+
+    def perfCaller : run Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) → addi (perfMid n s) (perfMid (suc 0) s)
+    """
+
+    dir = tmp()
+    path = write!(dir, "goto_inline_guard.muro", src)
+    assert {:ok, cob} = render(path)
+
+    # sharedWrap (P-F1) has 6 call sites with a 5-part bytesCat: it stays one shared
+    # paragraph writing to MK-OUT-S and reached from multiArm (P-F2) via direct GO TO.
+    multi = program_body(cob, "MULTIARM")
+    assert multi =~ "01 MK-OUT-S BASED."
+    assert multi =~ "GO TO P-F2."
+    assert multi =~ "GO TO P-F1"
+    refute multi =~ "PERFORM P-F"
+    # Verify sharedWrap's concatenation was emitted once, not duplicated across all 6 arms.
+    assert length(String.split(multi, "MOVE MK-I TO MK-OUT-S-L")) == 2
+
+    # entryGoto (P-F3) -> midLoop (P-F2) -> leafLoop (P-F1): zero PERFORM P-F, single exit label.
+    eg = program_body(cob, "ENTRYGOTO")
+    assert eg =~ "GO TO P-F3."
+    assert eg =~ "GO TO P-F2"
+    assert eg =~ "GO TO P-F1"
+    assert eg =~ "GO TO P-F3-X"
+    refute eg =~ "PERFORM P-F"
+
+    # perfCaller (P-F3) calls perfMid (P-F2) twice (non-tail), so perfMid is PERFORM'd via
+    # THRU P-F2-X, while perfMid tail-calls single-caller perfLeaf (P-F1) via GO TO P-F1 -> P-F2-X.
+    pc = program_body(cob, "PERFCALLER")
+    assert pc =~ "GO TO P-F3."
+    assert pc =~ "PERFORM P-F2 THRU P-F2-X"
+    assert pc =~ "GO TO P-F1"
+    assert pc =~ "GO TO P-F2-X"
+    refute pc =~ "PERFORM P-F1"
+  end
+
+  test "single-function direct_ext outside_called entries export after tail-calling helpers" do
+    src = """
+    def tcoLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"helped:" s
+          | suc k => tcoLeaf k s
+
+    def tcoEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"chain:" s
+          | suc k => tcoEnd k s
+
+    def tcoMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => tcoEnd (suc 0) s
+          | suc k => tcoMid k s
+
+    def entryTco : run Π (m : Nat) → Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+                | wtrue => bytesCat b"direct:" s
+                | wfalse =>
+                    (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                      | wtrue => tcoLeaf n s
+                      | wfalse => tcoMid n s))
+          | suc k => entryTco k flag n s
+
+    def recCallerTco : run Π (m : Nat) → Π (flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 => entryTco 0 flag (suc 0) s
+          | suc k => bytesCat b"r" (recCallerTco k flag s)
+
+    def plainLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"pleaf:" s
+          | suc k => plainLeaf k s
+
+    def plainEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"pchain:" s
+          | suc k => plainEnd k s
+
+    def plainMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => plainEnd (suc 0) s
+          | suc k => plainMid k s
+
+    def plainEnd2 : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"p2end:" s
+          | suc k => plainEnd2 k s
+
+    def plainMidPlain : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => plainEnd2 n s
+          | wfalse =>
+              (match (eqi (bytesLen s) (toU64 1)) motive (λ _ → Bytes)
+                | wtrue => plainEnd2 (suc n) s
+                | wfalse =>
+                    (match (eqi (bytesLen s) (toU64 2)) motive (λ _ → Bytes)
+                      | wtrue => plainEnd2 (suc (suc n)) s
+                      | wfalse =>
+                          (match (eqi (bytesLen s) (toU64 3)) motive (λ _ → Bytes)
+                            | wtrue => plainEnd2 n s
+                            | wfalse => plainEnd2 (suc n) s)))
+
+    def entryPlain : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"pdir:" (bytesCat s (bytesCat b":" (bytesCat s b"!")))
+          | wfalse =>
+              (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                | wtrue => plainLeaf n s
+                | wfalse =>
+                    (match (eqi flag (toU8 2)) motive (λ _ → Bytes)
+                      | wtrue => plainMid n s
+                      | wfalse =>
+                          (match (eqi flag (toU8 3)) motive (λ _ → Bytes)
+                            | wtrue => plainMidPlain n s
+                            | wfalse => plainMidPlain (suc n) s)))
+
+    def recCallerPlain : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → Bytes)
+                | wtrue => entryPlain (toU8 0) 0 s
+                | wfalse => entryPlain flag (suc 0) s)
+          | suc k => bytesCat b"p" (recCallerPlain k flag s)
+
+    def strEnd : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 => strCat "α:" s
+          | suc k => strEnd k s
+
+    def strMid : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 => strEnd (suc 0) s
+          | suc k => strMid k s
+
+    def entryStr : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : String) → String :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : String) →
+        match (eqi flag (toU8 0)) motive (λ _ → String)
+          | wtrue => strCat "β:" (strCat s (strCat ":" (strCat s "!")))
+          | wfalse =>
+              (match (eqi flag (toU8 2)) motive (λ _ → String)
+                | wtrue => strCat "γ:" (strCat s (strCat ":" (strCat s "?")))
+                | wfalse =>
+                    (match (eqi flag (toU8 3)) motive (λ _ → String)
+                      | wtrue => strCat "δ:" (strCat s (strCat ":" (strCat s ".")))
+                      | wfalse => strMid n s))
+
+    def recCallerStr : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : String) → String :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : String) →
+        match m motive (λ _ → String)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → String)
+                | wtrue => entryStr (toU8 0) 0 s
+                | wfalse => entryStr flag (suc 0) s)
+          | suc k => strCat "s" (recCallerStr k flag s)
+    """
+
+    dir = tmp()
+    path = write!(dir, "direct_ext_tail_helper.muro", src)
+    assert {:ok, cob} = render(path)
+
+    # entryTco (P-F4) is an outside_called :tco direct_ext entry (S5V1, no MK-OUT-S).
+    # Its direct helper calls (tcoLeaf = P-F1, tcoMid = P-F3) must use PERFORM so
+    # export_abi_lines runs before GOBACK, while the inner hop tcoMid -> tcoEnd (P-F2)
+    # still uses direct GO TO P-F2 -> GO TO P-F3-X.
+    tco_p = program_body(cob, "ENTRYTCO")
+    refute tco_p =~ "01 MK-OUT-S BASED."
+    assert tco_p =~ "GO TO P-F4."
+    assert tco_p =~ "PERFORM P-F1 THRU P-F1-X"
+    assert tco_p =~ "PERFORM P-F3 THRU P-F3-X"
+    assert tco_p =~ "MOVE F4-R-L TO S5V1-L"
+    refute tco_p =~ "GO TO P-F1"
+    refute tco_p =~ "GO TO P-F3\n"
+    refute tco_p =~ "GO TO P-F4-X"
+    assert tco_p =~ "GO TO P-F2"
+    assert tco_p =~ "GO TO P-F3-X"
+
+    # entryPlain (P-F6) is an outside_called :plain direct_ext entry (S4V1, no MK-OUT-S).
+    # Direct helper calls (plainLeaf = P-F1, plainMid = P-F3, plainMidPlain = P-F5) use
+    # PERFORM THRU + export_abi_lines, while both inner hops (plainMid -> plainEnd = P-F2
+    # and :plain plainMidPlain -> plainEnd2 = P-F4) still use direct GO TO -> P-F<mid>-X.
+    plain_p = program_body(cob, "ENTRYPLAIN")
+    refute plain_p =~ "01 MK-OUT-S BASED."
+    assert plain_p =~ "GO TO P-F6."
+    assert plain_p =~ "PERFORM P-F1 THRU P-F1-X"
+    assert plain_p =~ "PERFORM P-F3 THRU P-F3-X"
+    assert plain_p =~ "PERFORM P-F5 THRU P-F5-X"
+    assert plain_p =~ "MOVE F6-R-L TO S4V1-L"
+    refute plain_p =~ "GO TO P-F1"
+    refute plain_p =~ "GO TO P-F3\n"
+    refute plain_p =~ "GO TO P-F5\n"
+    refute plain_p =~ "GO TO P-F6-X"
+    assert plain_p =~ "GO TO P-F2"
+    assert plain_p =~ "GO TO P-F3-X"
+    assert plain_p =~ "GO TO P-F4"
+    assert plain_p =~ "GO TO P-F5-X"
+
+    # entryStr (P-F3) is an outside_called :plain String direct_ext entry (S4V1, no MK-OUT-T).
+    # entryStr -> strMid (P-F2) uses PERFORM THRU + export, while strMid -> strEnd (P-F1)
+    # still uses GO TO P-F1 -> GO TO P-F2-X.
+    str_p = program_body(cob, "ENTRYSTR")
+    refute str_p =~ "01 MK-OUT-T BASED."
+    assert str_p =~ "GO TO P-F3."
+    assert str_p =~ "PERFORM P-F2 THRU P-F2-X"
+    assert str_p =~ "MOVE F3-R-L TO S4V1-L"
+    assert str_p =~ "MOVE F3-R-C TO S4V1-C"
+    refute str_p =~ "GO TO P-F2\n"
+    refute str_p =~ "GO TO P-F3-X"
+    assert str_p =~ "GO TO P-F1"
+    assert str_p =~ "GO TO P-F2-X"
+  end
+
   defp render(path) do
     assert {:ok, book} = Muro.Load.file(path)
     Muro.Emit.Cobol.render(book, path)
@@ -944,7 +1618,7 @@ defmodule Muro.Emit.CobolTest do
 
   defp scan_count(cob, id) do
     program_body(cob, id)
-    |> String.split("PERFORM UNTIL MK-I >= MK-E OR MK-VA(MK-I:1) = X\"2C\"")
+    |> String.split("IF MK-VA(MK-I:1) = X\"2C\"")
     |> length()
     |> Kernel.-(1)
   end

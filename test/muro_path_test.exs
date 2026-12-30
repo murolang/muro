@@ -129,6 +129,11 @@ defmodule Muro.PathTest do
     assert sexpr =~ "(tinc "
     assert sexpr =~ "(tsquash "
     assert sexpr =~ "(trec "
+    assert sexpr =~ "(quot "
+    assert sexpr =~ "(qcls "
+    assert sexpr =~ "(qeq "
+    assert sexpr =~ "(qsquash "
+    assert sexpr =~ "(qind "
 
     checker = "agda/_build/agree/Main"
 
@@ -136,13 +141,18 @@ defmodule Muro.PathTest do
       assert {:ok, text} =
                Agree.run(
                  checker: checker,
-                 paths: ["lib/muro/std/path.muro", "examples/path_funext.muro"],
+                 paths: [
+                   "lib/muro/std/path.muro",
+                   "examples/path_funext.muro",
+                   "examples/path_quot_bag.muro"
+                 ],
                  allow: "scripts/agda-agree/allow.txt"
                )
 
       assert text =~ "accept lib/muro/std/path.muro\n"
       assert text =~ "accept examples/path_funext.muro\n"
-      assert text =~ "2 books: 2 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+      assert text =~ "accept examples/path_quot_bag.muro\n"
+      assert text =~ "3 books: 3 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
       refuse_dir = System.tmp_dir!()
       uid = System.unique_integer([:positive])
@@ -164,13 +174,29 @@ defmodule Muro.PathTest do
          "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"},
         {"muro_coe_affine_pi_dup_#{uid}.muro",
          "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) f\n"},
+        {"muro_coe_affine_pi_reuse_end_#{uid}.muro",
+         "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat}) f\n"},
+        {"muro_coe_reuse_pi_dom_dup_#{uid}.muro",
+         "def bad : evidence Π (z : Trunc Nat) → Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat) (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → (g 0 @ i1, g 0 @ i1))\n"},
+        {"muro_coe_reuse_pi_prod_dom_dup_#{uid}.muro",
+         "def bad : evidence Π (z : Trunc Nat) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat) (λ (+p : (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) × Nat) → (fst p 0 @ i1, fst p 0 @ i1))\n"},
         {"muro_coe_path_erased_end_#{uid}.muro",
          "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
         {"muro_coe_stream_#{uid}.muro",
          "def bad : evidence Π (s : Stream Nat) → Stream Nat := λ (s : Stream Nat) → coe i0 i1 (λ _ → Stream Nat) s\n"},
         {"muro_trec_nonprop_#{uid}.muro",
          "def bad : evidence Nat := trec Nat Nat (λ (x : Nat) → λ (y : Nat) → λ (_ : I) → x) (λ (n : Nat) → n) (tinc 0)\n"},
-        {"muro_trunc_pos_#{uid}.muro", "data Bad : Type where\n  mkBad : Trunc Bad → Bad\n"}
+        {"muro_trunc_pos_#{uid}.muro", "data Bad : Type where\n  mkBad : Trunc Bad → Bad\n"},
+        {"muro_quot_evid_#{uid}.muro",
+         "def bad : evidence Type := Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)\n"},
+        {"muro_qind_run_#{uid}.muro",
+         "def bad : run Nat := qind Nat (λ (_ : Nat) → λ (_ : Nat) → Unit) (λ (_ : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)) → Nat) (λ (_ : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)) → λ (x : Nat) → λ (y : Nat) → λ (p : {x ≡ y : (_ : I) → Nat}) → λ (q : {x ≡ y : (_ : I) → Nat}) → λ (_ : I) → λ (j : I) → p @ j) (λ (n : Nat) → n) (λ (a : Nat) → λ (b : Nat) → λ (_ : Unit) → λ (_ : I) → a) (qcls 0)\n"},
+        {"muro_coe_quot_#{uid}.muro",
+         "def bad : evidence Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit) := coe i0 i1 (λ _ → Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)) (qcls 0)\n"},
+        {"muro_qsquash_nat_#{uid}.muro",
+         "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := qsquash (λ (_ : I) → 0) (λ (_ : I) → 0) i0\n"},
+        {"muro_quot_pos_#{uid}.muro",
+         "data Bad : Type where\n  mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad\n"}
       ]
 
       try do
@@ -190,8 +216,40 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "14 books: 0 accept, 14 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "22 books: 0 accept, 22 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+
+        qsquash_reducible = "muro_qsquash_reducible_#{uid}.muro"
+
+        File.write!(
+          Path.join(refuse_dir, qsquash_reducible),
+          """
+          def R0 : spec Nat → Nat → Type := λ (_ : Nat) → λ (_ : Nat) → Unit
+          def ConstQ : spec Π (_ : Nat) → Type := λ (_ : Nat) → Quot Nat R0
+          def ok : evidence
+            Π (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            Π (p : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            Π (q : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)} :=
+            λ (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            λ (p : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+            λ (q : {qcls 0 ≡ qcls 0 : (i : I) → ConstQ (line @ i)}) →
+              qsquash p q i0
+          """
+        )
+
+        assert {:ok, accept_text} =
+                 Agree.run(
+                   root: refuse_dir,
+                   checker: Path.expand(checker),
+                   paths: [qsquash_reducible],
+                   allow: Path.expand("scripts/agda-agree/allow.txt")
+                 )
+
+        assert accept_text =~ "accept #{qsquash_reducible}\n"
+        assert accept_text =~ "1 books: 1 accept, 0 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
       after
+        File.rm(Path.join(refuse_dir, "muro_qsquash_reducible_#{uid}.muro"))
+
         for {name, _} <- refuse_cases do
           File.rm(Path.join(refuse_dir, name))
         end
@@ -1718,16 +1776,95 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} =
                check_src("""
-               def pi-g2w-match-no-w-leak : evidence
-                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
-                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k)) : (_ : I) → Trunc Nat} :=
-                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               def affine-pi-reuse-end : evidence
+                 Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
                    coe i0 i1
-                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k))) i : (_ : I) → Trunc Nat})
+                     (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def linear-pi-reuse-end : evidence
+                 Π (f : Π (%1 x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (%1 x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (%1 x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (%1 x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g1w-dup : evidence
+                 Π (g : Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (1, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
                      g
                """)
 
-      assert msg =~ "grade 2 does not allow 3 uses"
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv01-dup : evidence
+                 Π (g : Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-drop-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-over-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) (plus k k)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) (plus k k))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 4 uses"
+
+      # kan_pi_grade keeps lower bounds on ([lo, ω], ω) so match predecessors behave uniformly.
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv1w-match-drop : evidence
+                 Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade [1, ω] does not allow 0 uses"
 
       assert check_src("""
              def pi-ww-dep-ok : evidence
@@ -1745,6 +1882,401 @@ defmodule Muro.PathTest do
                  coe i0 i1
                    (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
                    g
+
+             def pi-iv1w-match-ok : evidence
+               Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-g20-nondep-ok : evidence
+               Π (g : Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : (2, 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-iv020-nondep-ok : evidence
+               Π (g : Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+                   g
+             """) == :ok
+    end
+
+    test "coe over reusable Pi scales domain uses in both kernel check and grade walk" do
+      # Outer affine Trunc Nat captured in a reusable Pi domain B(i) cannot be duplicated via coePi.
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-reuse-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Same when B(i) is a product containing a Pi, when z is a function, or when q is (2, ω).
+      assert {:error, msg} =
+               check_src("""
+               def dup-prod-reuse-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (+p : (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) × Nat) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+p : (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) × Nat) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+p : (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) × Nat) →
+                       (fst p 0 @ i1, fst p 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-fn-reuse-dom : evidence
+                 Π (z : Nat → Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc (z 0) : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Nat → Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (z 0)) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-g2w-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat})) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat})) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-reuse-dom-dep-cod : evidence
+                 Π (z : Trunc Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ g 0 @ i0 : (_ : I) → Trunc Nat} :=
+                 λ (z : Trunc Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                         {tinc 0 ≡ tsquash (tinc 0) (g 0 @ i0) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Linear %1 and (1, ω) outer variables captured in a reusable Pi domain cannot be dropped or duplicated.
+      assert {:error, msg} =
+               check_src("""
+               def drop-lin-reuse-dom : evidence
+                 Π (%1 z : Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Nat :=
+                 λ (%1 z : Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → 0)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-lin-reuse-dom : evidence
+                 Π (%1 z : Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (%1 z : Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def drop-g1w-reuse-dom : evidence
+                 Π (z : (1, ω) Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Nat :=
+                 λ (z : (1, ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → 0)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Finite reusable outer grades ([0, 2], ω) and (2, ω) captured in a reusable Pi domain
+      # are refused by Muro.Grade.walk_kan whether C uses g or not.
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-dep-C2-pair : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                 (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                   {tinc (tinc 0, tinc 0) ≡ tinc (g 0 @ i0, g 0 @ i0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         {tinc (tinc 0, tinc 0) ≡ tsquash (tinc (tinc 0, tinc 0)) (tinc (g 0 @ i0, g 0 @ i0)) i : (_ : I) → Trunc (Trunc Nat × Trunc Nat)})
+                     f
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def g2w-B-dep-C1-plus-outer : evidence
+                 Π (z : (2, ω) Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                   {tinc 0 ≡ g 0 @ i0 : (_ : I) → Trunc Nat}) × Nat :=
+                 λ (z : (2, ω) Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         {tinc 0 ≡ tsquash (tinc 0) (g 0 @ i0) i : (_ : I) → Trunc Nat})
+                     f,
+                    z)
+               """)
+
+      assert msg =~ "grade 2 does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-nondep-dup3 : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × (Trunc Nat × Trunc Nat) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × (Trunc Nat × Trunc Nat))
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, (g 0 @ i1, g 0 @ i1)))
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def g2w-B-via-iv02-drop : evidence
+                 Π (z : (2, ω) Nat) →
+                 Π (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+                 Nat :=
+                 λ (z : (2, ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                         Nat)
+                     (λ (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) → 0)
+               """)
+
+      assert msg =~ "grade 2 does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-under-g3w : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+                 Trunc Nat × (Trunc Nat × Trunc Nat) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                         Trunc Nat × (Trunc Nat × Trunc Nat))
+                     (λ (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                       (g 0 @ i1, (g 0 @ i1, g 0 @ i1)))
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      # Positive tests: unbounded outer variables in reusable domains, affine/linear outer variables
+      # in affine/linear domains or in the codomain of a Data-domain reusable Pi, and spec mode.
+      assert check_src("""
+             def reuse-outer-in-reuse-dom-ok : evidence
+               Π (+z : Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (+z : Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def ww-outer-in-reuse-dom-dep-ok : evidence
+               Π (z : (ω, ω) Nat) →
+               Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+               (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 {tinc (tinc 0, tinc 0) ≡ tinc (g 0 @ i0, g 0 @ i0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) :=
+               λ (z : (ω, ω) Nat) →
+               λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       {tinc (tinc 0, tinc 0) ≡ tsquash (tinc (tinc 0, tinc 0)) (tinc (g 0 @ i0, g 0 @ i0)) i : (_ : I) → Trunc (Trunc Nat × Trunc Nat)})
+                   f
+
+             def iv1w-outer-in-reuse-dom-ok : evidence
+               Π (z : ([1, ω], ω) Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : ([1, ω], ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def ww-outer-in-g2w-dom-ok : evidence
+               Π (z : (ω, ω) Nat) →
+               Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : (ω, ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def affine-outer-in-affine-dom-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def affine-outer-in-pathp-dom-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (p : {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (p : {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → p @ i1)
+
+             def linear-outer-in-linear-dom-ok : evidence
+               Π (%1 z : Nat) →
+               Π (%1 g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (%1 z : Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (%1 g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (%1 g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def g1w-outer-in-affine-dom-ok : evidence
+               Π (z : (1, ω) Nat) →
+               Π (g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : (1, ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def g2w-outer-in-affine-dom-plus-outer-ok : evidence
+               Π (z : (2, ω) Nat) →
+               (Π (g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) → Trunc Nat) × Nat :=
+               λ (z : (2, ω) Nat) →
+                 (coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1),
+                  z)
+
+             def affine-outer-in-codomain-of-reuse-pi-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat} :=
+               λ (z : Trunc Nat) →
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat})
+                   f
+
+             def iv02-outer-in-codomain-of-reuse-pi-ok : evidence
+               Π (z : ([0, 2], ω) Nat) →
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat} :=
+               λ (z : ([0, 2], ω) Nat) →
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})
+                   f
+
+             def spec-affine-outer-in-reuse-dom-ok : spec
+               Π (z : Trunc Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
              """) == :ok
     end
 
@@ -2431,6 +2963,520 @@ defmodule Muro.PathTest do
 
       hover_e = Muro.Lsp.Analyze.hover(analysis, %{"line" => 5, "character" => 5})
       assert hover_e["contents"]["value"] =~ "Trunc Empty"
+    end
+  end
+
+  describe "walled set-quotients (Quot, qcls, qeq, qsquash, qind)" do
+    test "examples/path_quot_bag.muro checks with no axioms and erases Quot evidence on emit" do
+      assert Muro.check_file("examples/path_quot_bag.muro") == :ok
+      assert {:ok, book} = Load.file("examples/path_quot_bag.muro")
+      assert {:ok, db} = Ast.book_to_db(Prelude.for_check(book))
+      assert Axiom.report(db) == {:ok, []}
+
+      assert {:ok, elixir_src} =
+               Muro.emit_file("examples/path_quot_bag.muro", Muro.PathQuotBagOut)
+
+      assert elixir_src =~ "def mergeWithBagComm("
+      assert elixir_src =~ "def sampleBagMerge do"
+      refute elixir_src =~ "bagAppend"
+      refute elixir_src =~ "quotIndPath"
+      refute elixir_src =~ "qind"
+    end
+
+    test "qeq, qsquash, qind compute judgmentally, bdry projects endpoints, and Print.term round-trips" do
+      {:ok, path_std} = Muro.Std.source("path.muro")
+
+      src =
+        path_std <>
+          "\n" <>
+          """
+          def AllRel : spec Nat → Nat → Type :=
+            λ (_ : Nat) → λ (_ : Nat) → Unit
+
+          def QNat : spec Type :=
+            Quot Nat AllRel
+
+          def qeq-left : evidence {qeq 3 8 tt i0 ≡ qcls 3 : QNat} :=
+            refl
+
+          def qeq-right : evidence {qeq 3 8 tt i1 ≡ qcls 8 : QNat} :=
+            refl
+
+          def qsquash-left : evidence
+            Π (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            Π (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            {qsquash p q i0 ≡ p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}} :=
+            λ (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            λ (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+              refl
+
+          def qsquash-right : evidence
+            Π (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            Π (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            {qsquash p q i1 ≡ q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}} :=
+            λ (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            λ (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+              refl
+
+          def qind-beta : evidence
+            {qrec Nat AllRel (Trunc Nat)
+              (truncIsSet Nat)
+              (λ (_ : Nat) → tinc 0)
+              (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → reflP (Trunc Nat) (tinc 0))
+              (qcls 42) ≡ tinc 0 : Trunc Nat} :=
+            refl
+
+          def qrec-qeq-check : evidence
+            {(λ (i : I) →
+               qrec Nat AllRel (Trunc Nat)
+                 (truncIsSet Nat)
+                 (λ (_ : Nat) → tinc 0)
+                 (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → reflP (Trunc Nat) (tinc 0))
+                 (qeq 1 2 tt i)) ≡
+             (λ (i : I) → reflP (Trunc Nat) (tinc 0) @ i) :
+               (_ : I) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}} :=
+            qrec_qeq Nat AllRel (Trunc Nat)
+              (truncIsSet Nat)
+              (λ (_ : Nat) → tinc 0)
+              (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → reflP (Trunc Nat) (tinc 0))
+              1 2 tt
+
+          def qsquash-bdry : evidence
+            Π (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            Π (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            {p ≡ q : (_ : I) → {qcls 3 ≡ qcls 8 : (_ : I) → QNat}} :=
+            λ (p : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+            λ (q : {qcls 3 ≡ qcls 8 : (_ : I) → QNat}) →
+              λ (i : I) → qsquash p q i
+
+          def ConstQ : spec Π (_ : Nat) → Type :=
+            λ (_ : Nat) → QNat
+
+          def qsquash-reducible-line : evidence
+            Π (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            Π (p : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            Π (q : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)} :=
+            λ (line : {0 ≡ 0 : (_ : I) → Nat}) →
+            λ (p : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+            λ (q : {qcls 3 ≡ qcls 8 : (i : I) → ConstQ (line @ i)}) →
+              qsquash p q i0
+          """
+
+      assert check_src(src) == :ok
+
+      for {ty_s, body_s} <- [
+            {"Type", "Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Unit)"},
+            {"Quot Nat R", "qcls (suc 0)"},
+            {"Quot Nat R", "qeq 0 1 tt i0"},
+            {"{qcls 0 ≡ qcls 1 : (_ : I) → Quot Nat R}", "qsquash p q i0"},
+            {"B e",
+             "qind Nat R B h (λ (n : Nat) → f n) (λ (a : Nat) → λ (b : Nat) → λ (rel : R a b) → resp a b rel) e"}
+          ] do
+        {:ok, [d]} = Parser.parse("def sample : spec #{ty_s} := #{body_s}\n")
+        {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
+        printed = Muro.Print.term(db_body, [])
+        {:ok, [d2]} = Parser.parse("def sample : spec #{ty_s} := " <> printed <> "\n")
+        {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
+        assert db_body2 == db_body
+      end
+    end
+
+    test "set-quotients enforce mode wall, Kan exclusion, positivity, descent, and affinity" do
+      rel = "(λ (_ : Nat) → λ (_ : Nat) → Unit)"
+
+      assert {:error, msg} = check_src("def bad : run Type := Quot Nat #{rel}\n")
+      assert msg =~ "no promotion"
+
+      assert {:error, msg} = check_src("def bad : evidence Type := Quot Nat #{rel}\n")
+      assert msg =~ "no promotion: Quot type is an erased term"
+
+      assert {:error, msg} =
+               check_src(
+                 "def bad : spec Type := Quot Type (λ (_ : Type) → λ (_ : Type) → Unit)\n"
+               )
+
+      assert msg =~ "Type"
+
+      assert {:error, msg} =
+               check_src("def bad : spec Type := Quot I (λ (_ : I) → λ (_ : I) → Unit)\n")
+
+      assert msg =~ "I is the interval, not a type"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Π (+x : Quot Nat #{rel}) → Quot Nat #{rel} :=
+                 λ (+x : Quot Nat #{rel}) → x
+               """)
+
+      assert msg =~ "copy"
+
+      assert check_src("def ok-era : run Nat := (λ (-x : Quot Nat #{rel}) → 0) (qcls 0)\n") ==
+               :ok
+
+      assert {:error, msg} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def bad : run Nat := (λ (x : Q) → 0) (qcls 0)
+               """)
+
+      assert msg =~ "no promotion: qcls in run mode"
+
+      assert {:error, msg} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def bad : run Nat := (λ (x : Q) → 0) (qeq 0 1 tt i0)
+               """)
+
+      assert msg =~ "no promotion: qeq in run mode"
+
+      assert {:error, msg} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def P : spec Type := {qcls 0 ≡ qcls 0 : (_ : I) → Q}
+               def bad : run Nat := (λ (p : P) → 0) (qsquash (λ (_ : I) → qcls 0) (λ (_ : I) → qcls 0) i0)
+               """)
+
+      assert msg =~ "no promotion: qsquash in run mode"
+
+      assert {:error, msg} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def bad : run Nat :=
+                 qind Nat #{rel} (λ (_ : Q) → Nat)
+                   (λ (_ : Q) → λ (x : Nat) → λ (y : Nat) → λ (p : {x ≡ y : (_ : I) → Nat}) → λ (q : {x ≡ y : (_ : I) → Nat}) → λ (_ : I) → λ (j : I) → p @ j)
+                   (λ (n : Nat) → n)
+                   (λ (a : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → a)
+                   (qcls 0)
+               """)
+
+      assert msg =~ "no promotion: qind in run mode"
+
+      assert {:error, msg} = check_src("def bad : evidence Nat := (qcls 0) 0\n")
+      assert msg =~ "qcls requires an expected Quot type"
+
+      assert {:error, msg} = check_src("def bad : evidence Nat := (qeq 0 1 tt i0) 0\n")
+      assert msg =~ "qeq requires an expected Quot type"
+
+      assert {:error, msg} =
+               check_src(
+                 "def bad : evidence Nat := (qsquash (λ (_ : I) → qcls 0) (λ (_ : I) → qcls 0) i0) 0\n"
+               )
+
+      assert msg =~ "qsquash requires an expected path type in Quot"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence {0 ≡ 0 : (_ : I) → Nat} :=
+                 qsquash (λ (_ : I) → 0) (λ (_ : I) → 0) i0
+               """)
+
+      assert msg =~ "expected Quot type, got Nat"
+
+      # Dependent (non-constant) path line in Quot is refused by qsquash (strengthen fails).
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence
+                 Π (Fam : Π (n : Nat) → Type) →
+                 Π (line : {0 ≡ 0 : (_ : I) → Nat}) →
+                 Π (x0 : Quot (Fam (line @ i0)) (λ (_ : Fam (line @ i0)) → λ (_ : Fam (line @ i0)) → Unit)) →
+                 Π (x1 : Quot (Fam (line @ i1)) (λ (_ : Fam (line @ i1)) → λ (_ : Fam (line @ i1)) → Unit)) →
+                 Π (p : {x0 ≡ x1 : (i : I) → Quot (Fam (line @ i)) (λ (_ : Fam (line @ i)) → λ (_ : Fam (line @ i)) → Unit)}) →
+                 {x0 ≡ x1 : (i : I) → Quot (Fam (line @ i)) (λ (_ : Fam (line @ i)) → λ (_ : Fam (line @ i)) → Unit)} :=
+                 λ (Fam : Π (n : Nat) → Type) →
+                 λ (line : {0 ≡ 0 : (_ : I) → Nat}) →
+                 λ (x0 : Quot (Fam (line @ i0)) (λ (_ : Fam (line @ i0)) → λ (_ : Fam (line @ i0)) → Unit)) →
+                 λ (x1 : Quot (Fam (line @ i1)) (λ (_ : Fam (line @ i1)) → λ (_ : Fam (line @ i1)) → Unit)) →
+                 λ (p : {x0 ≡ x1 : (i : I) → Quot (Fam (line @ i)) (λ (_ : Fam (line @ i)) → λ (_ : Fam (line @ i)) → Unit)}) →
+                   qsquash p p i0
+               """)
+
+      assert msg =~ "not a weakening"
+
+      # Quot is deliberately NOT Kan fibrant (coe across Quot is refused).
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Quot Nat #{rel} :=
+                 coe i0 i1 (λ _ → Quot Nat #{rel}) (qcls 0)
+               """)
+
+      assert msg =~ "coe requires a Kan fibrant type family"
+
+      # Strict positivity refuses recursive occurrences in BOTH carrier A and relation R.
+      assert {:error, msg} =
+               check_src("""
+               data Bad : Type where
+                 mkBad : Quot Bad (λ (_ : Bad) → λ (_ : Bad) → Unit) → Bad
+               """)
+
+      assert msg =~ "constructor is not strictly positive"
+
+      assert {:error, msg} =
+               check_src("""
+               data Bad : Type where
+                 mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad
+               """)
+
+      assert msg =~ "constructor is not strictly positive"
+
+      # Affinity, %1 linear, and (c, t) grade checks across Quot, qcls, qeq, qsquash, and qind.
+      assert {:error, msg} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def dup : evidence Π (x : Q) → Q × Q :=
+                 λ (x : Q) → (x, x)
+               """)
+
+      assert msg =~ "affine"
+
+      assert check_src("""
+             def quotTypeGrade : evidence
+               Π (R : (0, [1, 2]) (Nat → Nat → Type)) →
+               Π (q : (1, 0) Quot Nat R) →
+               Quot Nat R :=
+               λ (R : (0, [1, 2]) (Nat → Nat → Type)) →
+               λ (q : (1, 0) Quot Nat R) →
+                 q
+
+             def qclsGradeOk : evidence Π (n : (1, 0) Nat) → Quot Nat #{rel} :=
+               λ (n : (1, 0) Nat) → qcls n
+
+             def qeqGradeOk : evidence Π (a : (1, 0) Nat) → Π (b : (1, 0) Nat) → Quot Nat #{rel} :=
+               λ (a : (1, 0) Nat) → λ (b : (1, 0) Nat) → qeq a b tt i0
+
+             def qsquashGradeOk : evidence
+               Π (p : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
+               Π (q : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
+               {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}} :=
+               λ (p : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
+               λ (q : (1, 0) {qcls 0 ≡ qcls 0 : (_ : I) → Quot Nat #{rel}}) →
+                 qsquash p q i0
+
+             def qindGradeOk : evidence
+               Π (x : (1, 0) Quot Nat #{rel}) →
+               Π (e : (1, 0) Quot Nat #{rel}) →
+               Quot Nat #{rel} :=
+               λ (x : (1, 0) Quot Nat #{rel}) →
+               λ (e : (1, 0) Quot Nat #{rel}) →
+                 qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                   (λ (_ : Quot Nat #{rel}) →
+                     λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                     λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                     λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                   (λ (_ : Nat) → x)
+                   (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → x)
+                   e
+             """) == :ok
+
+      assert {:error, msg} =
+               check_src("""
+               def badTypeGrade : spec Π (R : (0, 0) (Nat → Nat → Type)) → Type :=
+                 λ (R : (0, 0) (Nat → Nat → Type)) → Quot Nat R
+               """)
+
+      assert msg =~ "type grade 0 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def dropLinearQcls : evidence Π (%1 n : Nat) → Quot Nat #{rel} :=
+                 λ (%1 n : Nat) → qcls 0
+               """)
+
+      assert msg =~ "linear variable unused"
+
+      assert {:error, msg} =
+               check_src("""
+               def dropLinearQind : evidence
+                 Π (%1 x : Quot Nat #{rel}) →
+                 Π (e : Quot Nat #{rel}) →
+                 Quot Nat #{rel} :=
+                 λ (%1 x : Quot Nat #{rel}) →
+                 λ (e : Quot Nat #{rel}) →
+                   qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                     (λ (_ : Quot Nat #{rel}) →
+                       λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                       λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (_ : Nat) → qcls 0)
+                     (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → qcls 0)
+                     e
+               """)
+
+      assert msg =~ "linear variable unused"
+
+      assert {:error, msg} =
+               check_src("""
+               def dupGradeQcls : evidence Π (n : (2, 0) Nat) → Quot Nat #{rel} :=
+                 λ (n : (2, 0) Nat) → qcls n
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def dupGradeQind : evidence
+                 Π (x : (2, 0) Nat) →
+                 Π (e : Quot Nat #{rel}) →
+                 Quot Nat #{rel} :=
+                 λ (x : (2, 0) Nat) →
+                 λ (e : Quot Nat #{rel}) →
+                   qind Nat #{rel} (λ (_ : Quot Nat #{rel}) → Quot Nat #{rel})
+                     (λ (_ : Quot Nat #{rel}) →
+                       λ (u : Quot Nat #{rel}) → λ (v : Quot Nat #{rel}) →
+                       λ (p : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                       λ (q : {u ≡ v : (_ : I) → Quot Nat #{rel}}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (_ : Nat) → qcls x)
+                     (λ (_ : Nat) → λ (_ : Nat) → λ (_ : Unit) → λ (_ : I) → qcls x)
+                     e
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, _} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def loopA : evidence Π (n : Nat) → Q :=
+                 λ (n : Nat) → qeq n n tt i0
+
+               def loopB : evidence Π (n : Nat) → Q :=
+                 λ (n : Nat) → loopB n
+               """)
+
+      assert {:error, _} =
+               check_src("""
+               def Q : spec Type := Quot Nat #{rel}
+               def loopInQind : evidence Π (n : Nat) → Q :=
+                 λ (n : Nat) →
+                   qind Nat #{rel} (λ (_ : Q) → Q)
+                     (λ (_ : Q) →
+                       λ (x : Q) → λ (y : Q) →
+                       λ (p : {x ≡ y : (_ : I) → Q}) →
+                       λ (q : {x ≡ y : (_ : I) → Q}) →
+                         λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i)
+                     (λ (a : Nat) → qcls a)
+                     (λ (a : Nat) → λ (b : Nat) → λ (rel : Unit) → λ (i : I) → qeq a b rel i)
+                     (loopInQind n)
+               """)
+    end
+
+    test "erased Quot arguments and fields work across Repr, IR, Emit, MBI, Mutate, Fill, Explore, WGSL, and LSP" do
+      rel = "(λ (_ : Nat) → λ (_ : Nat) → Unit)"
+
+      repr_src = """
+      def QNat : spec Type := Quot Nat #{rel}
+
+      data StampedQ : Type where
+        mkQ : Π (+n : Nat) → Π (-w : QNat) → StampedQ
+
+      repr StampedQ := integer
+      """
+
+      assert check_src(repr_src) == :ok
+      assert {:ok, rbook} = Parser.parse(repr_src)
+      rfull = Prelude.for_check(rbook)
+      assert {:ok, _} = Muro.Repr.plans(rfull, Muro.Emit.elixir_names(rfull))
+      assert {:ok, _} = Muro.Emit.Go.Repr.plans(rfull)
+
+      assert Muro.Emit.Mbi.erase({:quot, :nat, :ze}) == {:error, "quot"}
+      assert Muro.Emit.Mbi.erase({:qcls, :ze}) == {:error, "quot"}
+      assert Muro.Emit.Mbi.erase({:qeq, :ze, :ze, :one, :i0}) == {:error, "quot"}
+      assert Muro.Emit.Mbi.erase({:qsquash, :ze, :ze, :i0}) == {:error, "quot"}
+      assert Muro.Emit.Mbi.erase({:qind, :nat, :ze, :ze, :ze, :ze, :ze, :ze}) == {:error, "quot"}
+
+      mbi_dir =
+        Path.join(System.tmp_dir!(), "muro_quot_mbi_#{System.unique_integer([:positive])}")
+
+      mbi_path = Path.join(mbi_dir, "graded_quot.muro")
+
+      mbi_src = """
+      def bumpQ : run Π (n : (1, 0) Nat) → Π (-w : Quot Nat #{rel}) → Nat :=
+        λ (n : (1, 0) Nat) → λ (-w : Quot Nat #{rel}) → suc n
+      """
+
+      try do
+        File.mkdir_p!(mbi_dir)
+        File.write!(mbi_path, mbi_src)
+        assert Muro.check_file(mbi_path) == :ok
+        assert {:ok, [mbi_file]} = Muro.emit_mbi(mbi_path)
+        assert File.read!(mbi_file) =~ "(glam (1 0) (glam (0 0) (gsu (gvar 1))))"
+      after
+        File.rm_rf(mbi_dir)
+      end
+
+      explore_src = """
+      def R0 : spec Nat → Nat → Type := λ (_ : Nat) → λ (_ : Nat) → Unit
+      def base0 : run Nat := 0
+      def use-quot : evidence Quot Nat R0 := qeq base0 1 tt i0
+      """
+
+      assert {:ok, explore_book} = Parser.parse(explore_src)
+      graph = Muro.Explore.graph(explore_book)
+      use_id = Enum.find(graph.nodes, &(&1.name == "use-quot")).id
+      base_id = Enum.find(graph.nodes, &(&1.name == "base0")).id
+      assert Enum.any?(graph.edges, &(&1.from == use_id and &1.to == base_id))
+
+      wgsl_src = """
+      import "std:gpu.muro"
+
+      def ignoreQ : run Π (-A : Type) → Π (z : U32) → U32 :=
+        λ (-A : Type) → λ (z : U32) → z
+
+      def quotArg : run Π (+base32 : U32) → Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+        λ (+base32 : U32) → λ (-n : Nat) → λ (xs : Vec U32 n) →
+          gmap U32 U32 n
+            (λ (x : U32) →
+              ignoreQ (Quot U32 (λ (_ : U32) → λ (_ : U32) → Unit)) (addi x base32))
+            xs
+      """
+
+      wgsl_tmp =
+        Path.join(System.tmp_dir!(), "muro_quot_wgsl_#{System.unique_integer([:positive])}.muro")
+
+      try do
+        File.write!(wgsl_tmp, wgsl_src)
+        assert Muro.check_file(wgsl_tmp) == :ok
+        assert {:ok, wgsl_text} = Muro.emit_wgsl(wgsl_tmp)
+        assert wgsl_text =~ "// kernel quotArg\n"
+        refute wgsl_text =~ "// refused quotArg:"
+      after
+        File.rm(wgsl_tmp)
+      end
+
+      fill_src = """
+      def R0 : spec Nat → Nat → Type := λ (_ : Nat) → λ (_ : Nat) → Unit
+      def qwitness : evidence Quot Nat R0 := qcls 0
+      def need-quot : evidence Quot Nat R0 := ?
+      """
+
+      fill_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_quot_fill_#{System.unique_integer([:positive])}.muro"
+        )
+
+      try do
+        File.write!(fill_tmp, fill_src)
+        assert {:ok, _res} = Muro.Fill.fill(fill_tmp, name: "need-quot")
+        assert File.read!(fill_tmp) =~ "def need-quot : evidence Quot Nat R0 := qwitness"
+      after
+        File.rm(fill_tmp)
+      end
+
+      lsp_src = """
+      def R0 : spec Nat → Nat → Type := λ (_ : Nat) → λ (_ : Nat) → Unit
+      def id-quot : evidence Π (q : Quot Nat R0) → Quot Nat R0 :=
+        λ (q : Quot Nat R0) → q
+      """
+
+      lsp_path = Path.join(System.tmp_dir!(), "muro_quot_lsp.muro")
+      analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src)
+      assert analysis.diagnostics == []
+
+      hover_q = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 5})
+      assert hover_q["contents"]["value"] =~ "Quot Nat R0"
     end
   end
 end

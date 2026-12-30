@@ -228,6 +228,15 @@ mutual
     cap (varUses x r n) (cap⊔ (varUses x a 0) (varUses x b 0))
   varUses′ x (trec A B h f e) n =
     varUses x e (varUses x f (varUses x h (varUses x B (varUses x A n))))
+  varUses′ x (quot A R) n = varUses x R (varUses x A n)
+  varUses′ x (qcls a) n = varUses x a n
+  varUses′ x (qeq a b rel r) n =
+    cap (varUses x r n) (cap⊔ (cap⊔ (varUses x a 0) (varUses x b 0)) (varUses x rel 0))
+  varUses′ x (qsquash p q r) n =
+    cap (varUses x r n) (cap⊔ (varUses x p 0) (varUses x q 0))
+  varUses′ x (qind A R B h f resp e) n =
+    cap (varUses x e (varUses x h (varUses x B (varUses x R (varUses x A n)))))
+      (cap⊔ (varUses x f 0) (varUses x resp 0))
 
   varUsesList : ∀ {n} → ℕ → List (Tm n) → ℕ → ℕ
   varUsesList _ [] n = n
@@ -314,6 +323,14 @@ data TincTmView {n} : Tm n → Set where
 tincTmView : ∀ {n} (t : Tm n) → TincTmView t
 tincTmView (tinc a) = ttv-tinc a
 tincTmView t        = ttv-no t
+
+data QclsTmView {n} : Tm n → Set where
+  qtv-qcls : ∀ a → QclsTmView (qcls a)
+  qtv-no   : ∀ t → QclsTmView t
+
+qclsTmView : ∀ {n} (t : Tm n) → QclsTmView t
+qclsTmView (qcls a) = qtv-qcls a
+qclsTmView t        = qtv-no t
 
 data CoeTyView {n} : Tm n → Set where
   ctv-nat   : CoeTyView nat
@@ -405,6 +422,12 @@ mutual
     whnf k σ r >>= λ r′ → tsquashWhnf k σ r′ (endTmView r′) x y
   whnf (suc k) σ (trec A B h f e) =
     whnf k σ e >>= λ e′ → trecWhnf k σ e′ (tincTmView e′) A B h f
+  whnf (suc k) σ (qeq a b rel r) =
+    whnf k σ r >>= λ r′ → qeqWhnf r′ (endTmView r′) a b rel
+  whnf (suc k) σ (qsquash p q r) =
+    whnf k σ r >>= λ r′ → qsquashWhnf k σ r′ (endTmView r′) p q
+  whnf (suc k) σ (qind A R B h f resp e) =
+    whnf k σ e >>= λ e′ → qindWhnf k σ e′ (qclsTmView e′) A R B h f resp
   whnf (suc _) _ t = ok t
 
   coeWhnfR : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm (suc n) → Tm n → Result (Tm n)
@@ -478,6 +501,21 @@ mutual
   trecWhnf : ∀ {n} → ℕ → Sig → (e′ : Tm n) → TincTmView e′ → Tm n → Tm n → Tm n → Tm n → Result (Tm n)
   trecWhnf k σ .(tinc a) (ttv-tinc a) _ _ _ f = whnf k σ (app f a)
   trecWhnf _ _ e′        (ttv-no .e′) A B h f = ok (trec A B h f e′)
+
+  qeqWhnf : ∀ {n} → (r′ : Tm n) → EndTmView r′ → Tm n → Tm n → Tm n → Result (Tm n)
+  qeqWhnf .i0 etv-i0 a _ _ = ok (qcls a)
+  qeqWhnf .i1 etv-i1 _ b _ = ok (qcls b)
+  qeqWhnf r′  (etv-no .r′) a b rel = ok (qeq a b rel r′)
+
+  qsquashWhnf : ∀ {n} → ℕ → Sig → (r′ : Tm n) → EndTmView r′ → Tm n → Tm n → Result (Tm n)
+  qsquashWhnf k σ .i0 etv-i0 p _ = whnf k σ p
+  qsquashWhnf k σ .i1 etv-i1 _ q = whnf k σ q
+  qsquashWhnf _ _ r′ (etv-no .r′) p q = ok (qsquash p q r′)
+
+  qindWhnf : ∀ {n} → ℕ → Sig → (e′ : Tm n) → QclsTmView e′
+    → Tm n → Tm n → Tm n → Tm n → Tm n → Tm n → Result (Tm n)
+  qindWhnf k σ .(qcls a) (qtv-qcls a) _ _ _ _ f _    = whnf k σ (app f a)
+  qindWhnf _ _ e′        (qtv-no .e′) A R B h f resp = ok (qind A R B h f resp e′)
 
   whnfApp′ : ∀ {n} k σ q (t : Tm (suc n)) (a : Tm n)
     → ShareView k q t → Result (Tm n)
@@ -746,6 +784,15 @@ mutual
     synEq x x′ ∧ synEq y y′ ∧ synEq r r′
   synEqD (trec A B h f e) (trec A′ B′ h′ f′ e′) =
     synEq A A′ ∧ synEq B B′ ∧ synEq h h′ ∧ synEq f f′ ∧ synEq e e′
+  synEqD (quot A R)     (quot A′ R′)   = synEq A A′ ∧ synEq R R′
+  synEqD (qcls a)       (qcls a′)      = synEq a a′
+  synEqD (qeq a b rel r) (qeq a′ b′ rel′ r′) =
+    synEq a a′ ∧ synEq b b′ ∧ synEq rel rel′ ∧ synEq r r′
+  synEqD (qsquash p q r) (qsquash p′ q′ r′) =
+    synEq p p′ ∧ synEq q q′ ∧ synEq r r′
+  synEqD (qind A R B h f resp e) (qind A′ R′ B′ h′ f′ resp′ e′) =
+    synEq A A′ ∧ synEq R R′ ∧ synEq B B′ ∧ synEq h h′ ∧
+    synEq f f′ ∧ synEq resp resp′ ∧ synEq e e′
   synEqD _              _              = false
 
 -- Definitions whose unfolding is already in progress.
@@ -903,6 +950,18 @@ mutual
   convND k σ seen (trec A B h f e) (trec A′ B′ h′ f′ e′) =
     convGo k σ seen A A′ >> convGo k σ seen B B′ >>
     convGo k σ seen h h′ >> convGo k σ seen f f′ >> convGo k σ seen e e′
+  convND k σ seen (quot A R)     (quot A′ R′)     =
+    convGo k σ seen A A′ >> convGo k σ seen R R′
+  convND k σ seen (qcls a)       (qcls a′)        = convGo k σ seen a a′
+  convND k σ seen (qeq a b rel r) (qeq a′ b′ rel′ r′) =
+    convGo k σ seen a a′ >> convGo k σ seen b b′ >>
+    convGo k σ seen rel rel′ >> convGo k σ seen r r′
+  convND k σ seen (qsquash p q r) (qsquash p′ q′ r′) =
+    convGo k σ seen p p′ >> convGo k σ seen q q′ >> convGo k σ seen r r′
+  convND k σ seen (qind A R B h f resp e) (qind A′ R′ B′ h′ f′ resp′ e′) =
+    convGo k σ seen A A′ >> convGo k σ seen R R′ >> convGo k σ seen B B′ >>
+    convGo k σ seen h h′ >> convGo k σ seen f f′ >> convGo k σ seen resp resp′ >>
+    convGo k σ seen e e′
   convND _ _ _    u             v             =
     fail ("cannot convert " ++ showTm u ++ " ≁ " ++ showTm v)
 
@@ -948,6 +1007,11 @@ data _≈[_]_ {n} : Tm n → Sig → Tm n → Set where
   ≈-tsquash0  : ∀ {σ x y} → tsquash x y i0 ≈[ σ ] x
   ≈-tsquash1  : ∀ {σ x y} → tsquash x y i1 ≈[ σ ] y
   ≈-ιtrec     : ∀ {σ A B h f a} → trec A B h f (tinc a) ≈[ σ ] app f a
+  ≈-qeq0      : ∀ {σ a b rel} → qeq a b rel i0 ≈[ σ ] qcls a
+  ≈-qeq1      : ∀ {σ a b rel} → qeq a b rel i1 ≈[ σ ] qcls b
+  ≈-qsquash0  : ∀ {σ p q} → qsquash p q i0 ≈[ σ ] p
+  ≈-qsquash1  : ∀ {σ p q} → qsquash p q i1 ≈[ σ ] q
+  ≈-ιqind     : ∀ {σ A R B h f resp a} → qind A R B h f resp (qcls a) ≈[ σ ] app f a
 
 ------------------------------------------------------------------------
 -- Spec: bidirectional judgments.
@@ -1308,6 +1372,22 @@ data _,_⊢[_]_⇒_ σ Γ where
     → σ , Γ ⊢[ m ] e ⇐ trunc A
     → σ , Γ ⊢[ m ] trec A B h f e ⇒ B
 
+  ⇒-quot : ∀ {A R}
+    → σ , Γ ⊢[ spec ] A ⇐ typ
+    → σ , Γ ⊢[ spec ] R ⇐ quotRelKind A
+    → σ , Γ ⊢[ spec ] quot A R ⇒ typ
+
+  ⇒-qind : ∀ {m A R B h f resp e}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ spec ] A ⇐ typ
+    → σ , Γ ⊢[ spec ] R ⇐ quotRelKind A
+    → σ , Γ ⊢[ spec ] B ⇐ qindMotKind A R
+    → σ , Γ ⊢[ m ] h ⇐ qindSetTy A R B
+    → σ , Γ ⊢[ m ] f ⇐ qindClsTy A B
+    → σ , Γ ⊢[ m ] resp ⇐ qindRespTy A R B f
+    → σ , Γ ⊢[ m ] e ⇐ quot A R
+    → σ , Γ ⊢[ m ] qind A R B h f resp e ⇒ app B e
+
 data _,_⊢[_]_⇐_ σ Γ where
   ⇐-conv : ∀ {m e A B}
     → σ , Γ ⊢[ m ] e ⇒ B
@@ -1346,6 +1426,26 @@ data _,_⊢[_]_⇐_ σ Γ where
     → σ , Γ ⊢[ m ] y ⇐ trunc A
     → σ , Γ ⊢[ m ] r ⇐ ivl
     → σ , Γ ⊢[ m ] tsquash x y r ⇐ trunc A
+
+  ⇐-qcls : ∀ {m A R a}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] a ⇐ A
+    → σ , Γ ⊢[ m ] qcls a ⇐ quot A R
+
+  ⇐-qeq : ∀ {m A R a b rel r}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] a ⇐ A
+    → σ , Γ ⊢[ m ] b ⇐ A
+    → σ , Γ ⊢[ m ] rel ⇐ app (app R a) b
+    → σ , Γ ⊢[ m ] r ⇐ ivl
+    → σ , Γ ⊢[ m ] qeq a b rel r ⇐ quot A R
+
+  ⇐-qsquash : ∀ {m A R x y p q r}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] p ⇐ pathP (wk (quot A R)) x y
+    → σ , Γ ⊢[ m ] q ⇐ pathP (wk (quot A R)) x y
+    → σ , Γ ⊢[ m ] r ⇐ ivl
+    → σ , Γ ⊢[ m ] qsquash p q r ⇐ pathP (wk (quot A R)) x y
 
   ⇐-ctor : ∀ {m di ci params args d}
     → lookupData σ di ≡ ok d
@@ -1487,6 +1587,23 @@ viewTrunc : ∀ {n} → ℕ → Sig → Tm n → Result (Tm n)
 viewTrunc k σ t with whnf k σ t
 ... | fail m = fail m
 ... | ok t′  = viewTruncOf t′ (truncView t′)
+
+data QuotView {n} : Tm n → Set where
+  qv-quot : ∀ A R → QuotView (quot A R)
+  qv-no   : ∀ t → QuotView t
+
+quotView : ∀ {n} (t : Tm n) → QuotView t
+quotView (quot A R) = qv-quot A R
+quotView t          = qv-no t
+
+viewQuotOf : ∀ {n} (t : Tm n) → QuotView t → Result (Tm n × Tm n)
+viewQuotOf .(quot A R) (qv-quot A R) = ok (A , R)
+viewQuotOf t           (qv-no .t)    = fail ("expected Quot type, got " ++ showTm t)
+
+viewQuot : ∀ {n} → ℕ → Sig → Tm n → Result (Tm n × Tm n)
+viewQuot k σ t with whnf k σ t
+... | fail m = fail m
+... | ok t′  = viewQuotOf t′ (quotView t′)
 
 data IEndView {n} : Result (Tm n) → Set where
   iev-i0 : IEndView (ok i0)
@@ -1630,6 +1747,14 @@ mutual
   hasSelf s (tsquash x y r) = hasSelf s x ∨ hasSelf s y ∨ hasSelf s r
   hasSelf s (trec A B h f e) =
     hasSelf s A ∨ hasSelf s B ∨ hasSelf s h ∨ hasSelf s f ∨ hasSelf s e
+  hasSelf s (quot A R)     = hasSelf s A ∨ hasSelf s R
+  hasSelf s (qcls a)       = hasSelf s a
+  hasSelf s (qeq a b rel r) =
+    hasSelf s a ∨ hasSelf s b ∨ hasSelf s rel ∨ hasSelf s r
+  hasSelf s (qsquash p q r) = hasSelf s p ∨ hasSelf s q ∨ hasSelf s r
+  hasSelf s (qind A R B h f resp e) =
+    hasSelf s A ∨ hasSelf s R ∨ hasSelf s B ∨ hasSelf s h ∨
+    hasSelf s f ∨ hasSelf s resp ∨ hasSelf s e
   hasSelf _ _              = false
 
   hasSelfList : ∀ {n} → List ℕ → List (Tm n) → Bool
@@ -1832,6 +1957,12 @@ mutual
   tail-go B (tinc a) false nb eq = absent-only B (tinc a) nb eq refl
   tail-go B (tsquash x y r) false nb eq = absent-only B (tsquash x y r) nb eq refl
   tail-go B (trec A₁ B₁ h f e) false nb eq = absent-only B (trec A₁ B₁ h f e) nb eq refl
+  tail-go B (quot A R) false nb eq = absent-only B (quot A R) nb eq refl
+  tail-go B (qcls a) false nb eq = absent-only B (qcls a) nb eq refl
+  tail-go B (qeq a b rel r) false nb eq = absent-only B (qeq a b rel r) nb eq refl
+  tail-go B (qsquash p q r) false nb eq = absent-only B (qsquash p q r) nb eq refl
+  tail-go B (qind A₁ R₁ B₁ h f resp e) false nb eq =
+    absent-only B (qind A₁ R₁ B₁ h f resp e) nb eq refl
 
   -- Carry the view as an argument so unfCall reduces on it.
   unf-go : ∀ {n} (B : List ℕ) (s f : Tm n) (v : StepFun f)
@@ -1906,6 +2037,11 @@ mutual
   call-ok _ (tinc _) eq = ⊥-elim (boom refl eq)
   call-ok _ (tsquash _ _ _) eq = ⊥-elim (boom refl eq)
   call-ok _ (trec _ _ _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (quot _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (qcls _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (qeq _ _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (qsquash _ _ _) eq = ⊥-elim (boom refl eq)
+  call-ok _ (qind _ _ _ _ _ _ _) eq = ⊥-elim (boom refl eq)
 
 -- guardedTail B t ≡ true reflects GuardedTail B t.
 guardedTail-reflects : ∀ {n} (B : List ℕ) (t : Tm n) → guardedTail B t ≡ true → GuardedTail B t
@@ -1977,6 +2113,13 @@ mutual
   occℕ i (tsquash x y r) = occℕ i x ∨ occℕ i y ∨ occℕ i r
   occℕ i (trec A B h f e) =
     occℕ i A ∨ occℕ i B ∨ occℕ i h ∨ occℕ i f ∨ occℕ i e
+  occℕ i (quot A R)     = occℕ i A ∨ occℕ i R
+  occℕ i (qcls a)       = occℕ i a
+  occℕ i (qeq a b rel r) = occℕ i a ∨ occℕ i b ∨ occℕ i rel ∨ occℕ i r
+  occℕ i (qsquash p q r) = occℕ i p ∨ occℕ i q ∨ occℕ i r
+  occℕ i (qind A R B h f resp e) =
+    occℕ i A ∨ occℕ i R ∨ occℕ i B ∨ occℕ i h ∨
+    occℕ i f ∨ occℕ i resp ∨ occℕ i e
   occℕ _ _              = false
 
   occℕList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -2166,6 +2309,11 @@ pairStep-ok _ (trunc _) ()
 pairStep-ok _ (tinc _) ()
 pairStep-ok _ (tsquash _ _ _) ()
 pairStep-ok _ (trec _ _ _ _ _) ()
+pairStep-ok _ (quot _ _) ()
+pairStep-ok _ (qcls _) ()
+pairStep-ok _ (qeq _ _ _ _) ()
+pairStep-ok _ (qsquash _ _ _) ()
+pairStep-ok _ (qind _ _ _ _ _ _ _) ()
 
 guardedStep-ok : ∀ {n} (B : List ℕ) (t : Tm n) → guardedStep B t ≡ ok tt → StepGuard B t
 guardedStep-ok B (lam _ _ t) eq = sg-lam (pairStep-ok B t eq)
@@ -2221,6 +2369,11 @@ guardedStep-ok _ (trunc _) ()
 guardedStep-ok _ (tinc _) ()
 guardedStep-ok _ (tsquash _ _ _) ()
 guardedStep-ok _ (trec _ _ _ _ _) ()
+guardedStep-ok _ (quot _ _) ()
+guardedStep-ok _ (qcls _) ()
+guardedStep-ok _ (qeq _ _ _ _) ()
+guardedStep-ok _ (qsquash _ _ _) ()
+guardedStep-ok _ (qind _ _ _ _ _ _ _) ()
 
 unfold-from : ∀ {n} k σ (B : List ℕ) (f : Tm n)
   → (whnf k σ f >>= guardedStep B) ≡ ok tt → UnfoldGuard k σ B f
@@ -2280,6 +2433,14 @@ mutual
   occurs x (tsquash a b r) = occurs x a ∨ occurs x b ∨ occurs x r
   occurs x (trec A B h f e) =
     occurs x A ∨ occurs x B ∨ occurs x h ∨ occurs x f ∨ occurs x e
+  occurs x (quot A R)     = occurs x A ∨ occurs x R
+  occurs x (qcls a)       = occurs x a
+  occurs x (qeq a b rel r) =
+    occurs x a ∨ occurs x b ∨ occurs x rel ∨ occurs x r
+  occurs x (qsquash p q r) = occurs x p ∨ occurs x q ∨ occurs x r
+  occurs x (qind A R B h f resp e) =
+    occurs x A ∨ occurs x R ∨ occurs x B ∨ occurs x h ∨
+    occurs x f ∨ occurs x resp ∨ occurs x e
   occurs _ _              = false
 
   occursList : ∀ {n} → Fin n → List (Tm n) → Bool
@@ -2352,6 +2513,14 @@ mutual
   occursD i (tsquash x y r) = occursD i x ∨ occursD i y ∨ occursD i r
   occursD i (trec A B h f e) =
     occursD i A ∨ occursD i B ∨ occursD i h ∨ occursD i f ∨ occursD i e
+  occursD i (quot A R)     = occursD i A ∨ occursD i R
+  occursD i (qcls a)       = occursD i a
+  occursD i (qeq a b rel r) =
+    occursD i a ∨ occursD i b ∨ occursD i rel ∨ occursD i r
+  occursD i (qsquash p q r) = occursD i p ∨ occursD i q ∨ occursD i r
+  occursD i (qind A R B h f resp e) =
+    occursD i A ∨ occursD i R ∨ occursD i B ∨ occursD i h ∨
+    occursD i f ∨ occursD i resp ∨ occursD i e
   occursD _ _              = false
 
   occursDList : ∀ {n} → ℕ → List (Tm n) → Bool
@@ -2428,6 +2597,12 @@ mentionsAcc (suc k) (acc rs) σ i stack t = go t
     go (tinc a)         = go a
     go (tsquash x y r)  = go x ∨ go y ∨ go r
     go (trec A B h f e) = go A ∨ go B ∨ go h ∨ go f ∨ go e
+    go (quot A R)       = go A ∨ go R
+    go (qcls a)         = go a
+    go (qeq a b rel r)  = go a ∨ go b ∨ go rel ∨ go r
+    go (qsquash p q r)  = go p ∨ go q ∨ go r
+    go (qind A R B h f resp e) =
+      go A ∨ go R ∨ go B ∨ go h ∨ go f ∨ go resp ∨ go e
 
     gos : ∀ {m} → List (Tm m) → Bool
     gos []       = false
@@ -2507,6 +2682,17 @@ mutual
   absentGo k σ i seen (trec A B h f e) =
     absentD k σ i seen A ∧ absentD k σ i seen B ∧
     absentD k σ i seen h ∧ absentD k σ i seen f ∧ absentD k σ i seen e
+  absentGo k σ i seen (quot A R)     = absentD k σ i seen A ∧ absentD k σ i seen R
+  absentGo k σ i seen (qcls a)       = absentD k σ i seen a
+  absentGo k σ i seen (qeq a b rel r) =
+    absentD k σ i seen a ∧ absentD k σ i seen b ∧
+    absentD k σ i seen rel ∧ absentD k σ i seen r
+  absentGo k σ i seen (qsquash p q r) =
+    absentD k σ i seen p ∧ absentD k σ i seen q ∧ absentD k σ i seen r
+  absentGo k σ i seen (qind A R B h f resp e) =
+    absentD k σ i seen A ∧ absentD k σ i seen R ∧ absentD k σ i seen B ∧
+    absentD k σ i seen h ∧ absentD k σ i seen f ∧ absentD k σ i seen resp ∧
+    absentD k σ i seen e
   absentGo k σ i seen (dty j)        = absentData k σ i seen j
   absentGo _ _ _ _ _                 = true
 
@@ -2859,6 +3045,11 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (nu (tinc _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (tsquash _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (nu (trec _ _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (quot _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (qcls _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (qeq _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (qsquash _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (nu (qind _ _ _ _ _ _ _)) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (var _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep typ (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (pi _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
@@ -2908,6 +3099,11 @@ famGoalOf-step {T = app f a} {G = G} {A = A} eq with unspine (app f a)
   spineStep (tinc _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (tsquash _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
   spineStep (trec _ _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (quot _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (qcls _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (qeq _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (qsquash _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
+  spineStep (qind _ _ _ _ _ _ _) (_ ∷ _) eq′ = ⊥-elim (fail≢ok eq′)
 famGoalOf-step {T = var _} ()
 famGoalOf-step {T = typ} ()
 famGoalOf-step {T = pi _ _ _} ()
@@ -2957,6 +3153,11 @@ famGoalOf-step {T = trunc _} ()
 famGoalOf-step {T = tinc _} ()
 famGoalOf-step {T = tsquash _ _ _} ()
 famGoalOf-step {T = trec _ _ _ _ _} ()
+famGoalOf-step {T = quot _ _} ()
+famGoalOf-step {T = qcls _} ()
+famGoalOf-step {T = qeq _ _ _ _} ()
+famGoalOf-step {T = qsquash _ _ _} ()
+famGoalOf-step {T = qind _ _ _ _ _ _ _} ()
 
 -- i64 is the I64 type. word (wty ki64) is not a second one.
 kindOfWord : ∀ {n} → Tm n → Maybe WKind
@@ -3550,6 +3751,34 @@ mutual
       combine m hfu eu >>= λ uses →
       ok (B , uses)
 
+  -- ⇒-quot: small type former in spec only.
+  infer′ k σ rs Γ (quot _ _) run  _ = fail "no promotion: Quot type is an erased term"
+  infer′ k σ rs Γ (quot _ _) evid _ = fail "no promotion: Quot type is an erased term"
+  infer′ k σ rs Γ (quot A R) spec _ =
+    check k σ rs Γ spec A typ >>
+    check k σ rs Γ spec R (quotRelKind A) >>
+    ok (typ , u0s)
+
+  -- qcls, qeq, and qsquash must be checked (⇐-qcls, ⇐-qeq, ⇐-qsquash).
+  infer′ k σ rs Γ (qcls _)          _ _ = fail "qcls requires an expected Quot type"
+  infer′ k σ rs Γ (qeq _ _ _ _)     _ _ = fail "qeq requires an expected Quot type"
+  infer′ k σ rs Γ (qsquash _ _ _)   _ _ = fail "qsquash requires an expected path type in Quot"
+
+  -- ⇒-qind; not in run
+  infer′ k σ rs Γ (qind A R B h f resp e) m _ =
+    if eqMode m run then fail "no promotion: qind in run mode"
+    else
+      check k σ rs Γ spec A typ >>
+      check k σ rs Γ spec R (quotRelKind A) >>
+      check k σ rs Γ spec B (qindMotKind A R) >>
+      check k σ rs Γ m h (qindSetTy A R B) >>= λ hu →
+      check k σ rs Γ m f (qindClsTy A B) >>= λ fu →
+      check k σ rs Γ m resp (qindRespTy A R B f) >>= λ respu →
+      check k σ rs Γ m e (quot A R) >>= λ eu →
+      combine m hu (combineAlt m fu respu) >>= λ hfru →
+      combine m hfru eu >>= λ uses →
+      ok (app B e , uses)
+
   -- Project neutral path applications `p @ i0 ↦ u0` and `p @ i1 ↦ u1`
   -- along an endpoint substitution τ : Fin m → Tm n, inferring the
   -- direct subterm p₀ in spec mode.
@@ -3651,11 +3880,39 @@ mutual
   bdry k σ Γ′ τ (trec A B h f e) =
     trec (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ B)
          (bdry k σ Γ′ τ h) (bdry k σ Γ′ τ f) (bdry k σ Γ′ τ e)
+  bdry k σ Γ′ τ (quot A R) = quot (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ R)
+  bdry k σ Γ′ τ (qcls a)   = qcls (bdry k σ Γ′ τ a)
+  bdry k σ Γ′ τ (qeq a₀ b₀ rel₀ r₀) =
+    let a′   = bdry k σ Γ′ τ a₀
+        b′   = bdry k σ Γ′ τ b₀
+        rel′ = bdry k σ Γ′ τ rel₀
+        r′   = bdry k σ Γ′ τ r₀
+        w    = whnf k σ r′
+    in bdryQeq a′ b′ rel′ r′ w (iEndView w)
+  bdry k σ Γ′ τ (qsquash p₀ q₀ r₀) =
+    let p′ = bdry k σ Γ′ τ p₀
+        q′ = bdry k σ Γ′ τ q₀
+        r′ = bdry k σ Γ′ τ r₀
+        w  = whnf k σ r′
+    in bdryQsquash p′ q′ r′ w (iEndView w)
+  bdry k σ Γ′ τ (qind A R B h f resp e) =
+    qind (bdry k σ Γ′ τ A) (bdry k σ Γ′ τ R) (bdry k σ Γ′ τ B)
+         (bdry k σ Γ′ τ h) (bdry k σ Γ′ τ f) (bdry k σ Γ′ τ resp) (bdry k σ Γ′ τ e)
 
   bdryTsquash : ∀ {n} → Tm n → Tm n → Tm n → (w : Result (Tm n)) → IEndView w → Tm n
   bdryTsquash x′ _  _  .(ok i0) iev-i0      = x′
   bdryTsquash _  y′ _  .(ok i1) iev-i1      = y′
   bdryTsquash x′ y′ r′ w        (iev-no .w) = tsquash x′ y′ r′
+
+  bdryQeq : ∀ {n} → Tm n → Tm n → Tm n → Tm n → (w : Result (Tm n)) → IEndView w → Tm n
+  bdryQeq a′ _  _    _  .(ok i0) iev-i0      = qcls a′
+  bdryQeq _  b′ _    _  .(ok i1) iev-i1      = qcls b′
+  bdryQeq a′ b′ rel′ r′ w        (iev-no .w) = qeq a′ b′ rel′ r′
+
+  bdryQsquash : ∀ {n} → Tm n → Tm n → Tm n → (w : Result (Tm n)) → IEndView w → Tm n
+  bdryQsquash p′ _  _  .(ok i0) iev-i0      = p′
+  bdryQsquash _  q′ _  .(ok i1) iev-i1      = q′
+  bdryQsquash p′ q′ r′ w        (iev-no .w) = qsquash p′ q′ r′
 
   bdryHcomSub : ∀ {m n} → ℕ → Sig → Ctx m → (Fin m → Tm n) → Tm m → Tm (suc m)
     → Result (UseVec m) → Tm n → Tm n
@@ -3866,6 +4123,38 @@ mutual
       check k σ rs Γ m r ivl >>= λ ru →
       combine m (combineAlt m xu yu) ru
 
+  -- ⇐-qcls; not in run
+  check′ k σ rs Γ m (qcls a) T =
+    if eqMode m run then fail "no promotion: qcls in run mode"
+    else
+      viewQuot k σ T >>= λ (A , _) →
+      check k σ rs Γ m a A
+
+  -- ⇐-qeq; not in run
+  check′ k σ rs Γ m (qeq a b rel r) T =
+    if eqMode m run then fail "no promotion: qeq in run mode"
+    else
+      viewQuot k σ T >>= λ (A , R) →
+      check k σ rs Γ m a A >>= λ au →
+      check k σ rs Γ m b A >>= λ bu →
+      check k σ rs Γ m rel (app (app R a) b) >>= λ relu →
+      check k σ rs Γ m r ivl >>= λ ru →
+      combine m (combineAlt m (combineAlt m au bu) relu) ru
+
+  -- ⇐-qsquash; not in run
+  check′ k σ rs Γ m (qsquash p q r) T =
+    if eqMode m run then fail "no promotion: qsquash in run mode"
+    else
+      viewPath k σ T >>= λ (Q , x , y) →
+      viewQuot k σ Q >>= λ (A₁ , R₁) →
+      strengthen A₁ >>= λ A →
+      strengthen R₁ >>= λ R →
+      let P = pathP (wk (quot A R)) x y in
+      check k σ rs Γ m p P >>= λ pu →
+      check k σ rs Γ m q P >>= λ qu →
+      check k σ rs Γ m r ivl >>= λ ru →
+      combine m (combineAlt m pu qu) ru
+
   -- ⇐-pair
   check′ k σ rs Γ m (pair a b) T =
     viewProd k σ T >>= λ (A , B) →
@@ -4050,7 +4339,7 @@ mutual
       let (bC , uC) = headTailU uCs in
       coePiUse m q bC >>= λ bC′ →
       checkBound m q bC′ >>= λ _ →
-      combine m uB uC
+      combine m (coePiDomUses q uB) uC
   checkKan k σ rs Δ m (pathP B a0 a1) =
     checkKan k σ (extRec rs false false) (ext Δ reuse ivl) m B >>= λ uBs →
     let (bB , uB) = headTailU uBs in
@@ -4197,6 +4486,18 @@ mutual
   seedWalk k σ B Γ m (trec A₁ B₁ h f e) =
     seedWalk k σ B Γ m A₁ >> seedWalk k σ B Γ m B₁ >>
     seedWalk k σ B Γ m h >> seedWalk k σ B Γ m f >> seedWalk k σ B Γ m e
+  seedWalk k σ B Γ m (quot A₁ R₁) =
+    seedWalk k σ B Γ m A₁ >> seedWalk k σ B Γ m R₁
+  seedWalk k σ B Γ m (qcls a) = seedWalk k σ B Γ m a
+  seedWalk k σ B Γ m (qeq a b rel r) =
+    seedWalk k σ B Γ m a >> seedWalk k σ B Γ m b >>
+    seedWalk k σ B Γ m rel >> seedWalk k σ B Γ m r
+  seedWalk k σ B Γ m (qsquash p q r) =
+    seedWalk k σ B Γ m p >> seedWalk k σ B Γ m q >> seedWalk k σ B Γ m r
+  seedWalk k σ B Γ m (qind A₁ R₁ B₁ h f resp e) =
+    seedWalk k σ B Γ m A₁ >> seedWalk k σ B Γ m R₁ >> seedWalk k σ B Γ m B₁ >>
+    seedWalk k σ B Γ m h >> seedWalk k σ B Γ m f >> seedWalk k σ B Γ m resp >>
+    seedWalk k σ B Γ m e
   seedWalk _ _ _ _ _ _           = ok tt
 
   seedWalkList : ∀ {n} → ℕ → Sig → List ℕ → Ctx n → Mode → List (Tm n) → Result ⊤
@@ -4332,6 +4633,17 @@ mutual
   mentions (tsquash x y r) = cats (mentions x) (cats (mentions y) (mentions r))
   mentions (trec A B h f e) =
     cats (mentions A) (cats (mentions B) (cats (mentions h) (cats (mentions f) (mentions e))))
+  mentions (quot A R)     = cats (mentions A) (mentions R)
+  mentions (qcls a)       = mentions a
+  mentions (qeq a b rel r) =
+    cats (mentions a) (cats (mentions b) (cats (mentions rel) (mentions r)))
+  mentions (qsquash p q r) = cats (mentions p) (cats (mentions q) (mentions r))
+  mentions (qind A R B h f resp e) =
+    cats (mentions A)
+      (cats (mentions R)
+        (cats (mentions B)
+          (cats (mentions h)
+            (cats (mentions f) (cats (mentions resp) (mentions e))))))
   mentions _              = []
 
   mentionsList : ∀ {n} → List (Tm n) → List ℕ
