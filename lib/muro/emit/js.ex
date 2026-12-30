@@ -4385,7 +4385,7 @@ defmodule Muro.Emit.JS do
 
       d ->
         {lays, ret, tparams, erased} =
-          rich_peel(book, [], MapSet.new(), [], false, d.type, d.body)
+          rich_peel(book, [], %{}, MapSet.new(), [], false, d.type, d.body)
 
         if length(lays) == length(fun.params) do
           %{params: lays, ret: ret, tparams: tparams, erased_value: erased}
@@ -4417,13 +4417,23 @@ defmodule Muro.Emit.JS do
     end)
   end
 
-  defp rich_peel(book, tparams, bound, acc, erased, {:pi, q, a, x, b}, {:lam, q2, _, _, body}) do
+  defp rich_peel(
+         book,
+         declared,
+         tscope,
+         bound,
+         acc,
+         erased,
+         {:pi, q, a, x, b},
+         {:lam, q2, _, _, body}
+       ) do
     if q == :erased or q2 == :erased do
-      {next_tparams, next_bound} = rich_bind(tparams, bound, q, a, x)
+      {next_declared, next_tscope, next_bound} = rich_bind(declared, tscope, bound, q, a, x)
 
       rich_peel(
         book,
-        next_tparams,
+        next_declared,
+        next_tscope,
         next_bound,
         acc,
         erased or value_erasure?(q, a) or value_erasure?(q2, a),
@@ -4431,18 +4441,19 @@ defmodule Muro.Emit.JS do
         body
       )
     else
-      lay = rough_lay(book, a, MapSet.new(tparams), bound)
-      {next_tparams, next_bound} = rich_bind_non_generic(tparams, bound, x)
-      rich_peel(book, next_tparams, next_bound, acc ++ [lay], erased, b, body)
+      lay = rough_lay_in_scope(book, a, tscope, bound)
+      {next_tscope, next_bound} = rich_bind_non_generic(tscope, bound, x)
+      rich_peel(book, declared, next_tscope, next_bound, acc ++ [lay], erased, b, body)
     end
   end
 
-  defp rich_peel(book, tparams, bound, acc, erased, {:pi, :erased, a, x, b}, body) do
-    {next_tparams, next_bound} = rich_bind(tparams, bound, :erased, a, x)
+  defp rich_peel(book, declared, tscope, bound, acc, erased, {:pi, :erased, a, x, b}, body) do
+    {next_declared, next_tscope, next_bound} = rich_bind(declared, tscope, bound, :erased, a, x)
 
     rich_peel(
       book,
-      next_tparams,
+      next_declared,
+      next_tscope,
       next_bound,
       acc,
       erased or value_erasure?(:erased, a),
@@ -4451,30 +4462,65 @@ defmodule Muro.Emit.JS do
     )
   end
 
-  defp rich_peel(book, tparams, bound, acc, erased, {:pi, _q, a, x, b}, body) do
-    lay = rough_lay(book, a, MapSet.new(tparams), bound)
-    {next_tparams, next_bound} = rich_bind_non_generic(tparams, bound, x)
-    rich_peel(book, next_tparams, next_bound, acc ++ [lay], erased, b, body)
+  defp rich_peel(book, declared, tscope, bound, acc, erased, {:pi, _q, a, x, b}, body) do
+    lay = rough_lay_in_scope(book, a, tscope, bound)
+    {next_tscope, next_bound} = rich_bind_non_generic(tscope, bound, x)
+    rich_peel(book, declared, next_tscope, next_bound, acc ++ [lay], erased, b, body)
   end
 
-  defp rich_peel(book, tparams, bound, acc, erased, ty, _body) do
-    {acc, rough_lay(book, ty, MapSet.new(tparams), bound), tparams, erased}
+  defp rich_peel(book, declared, tscope, bound, acc, erased, ty, _body) do
+    {acc, rough_lay_in_scope(book, ty, tscope, bound), declared, erased}
   end
+
+  defp rough_lay_in_scope(book, ty, tscope, bound) do
+    tyvars = MapSet.new(Map.keys(tscope))
+    remap_tyvars(rough_lay(book, ty, tyvars, bound), tscope)
+  end
+
+  defp remap_tyvars({:tyvar, name}, tscope), do: {:tyvar, Map.get(tscope, name, name)}
+  defp remap_tyvars({:opt, a}, tscope), do: {:opt, remap_tyvars(a, tscope)}
+
+  defp remap_tyvars({:pair, a, b}, tscope),
+    do: {:pair, remap_tyvars(a, tscope), remap_tyvars(b, tscope)}
+
+  defp remap_tyvars({:fn, a, b}, tscope),
+    do: {:fn, remap_tyvars(a, tscope), remap_tyvars(b, tscope)}
+
+  defp remap_tyvars({:stream, a}, tscope), do: {:stream, remap_tyvars(a, tscope)}
+
+  defp remap_tyvars({:data, name, args}, tscope),
+    do: {:data, name, Enum.map(args, &remap_tyvars(&1, tscope))}
+
+  defp remap_tyvars(lay, _tscope), do: lay
 
   defp value_erasure?(q, domain), do: q == :erased and domain != :typ
 
-  defp rich_bind(tparams, bound, :erased, :typ, name) when is_binary(name) and name != "_" do
-    next_tparams = if name in tparams, do: tparams, else: tparams ++ [name]
-    {next_tparams, MapSet.delete(bound, name)}
+  defp rich_bind(declared, tscope, bound, :erased, :typ, name)
+       when is_binary(name) and name != "_" do
+    used = MapSet.new(declared, &elem(&1, 0))
+    key = fresh_tparam_key(name, used)
+    {declared ++ [{key, name}], Map.put(tscope, name, key), MapSet.delete(bound, name)}
   end
 
-  defp rich_bind(tparams, bound, _q, _ty, name), do: rich_bind_non_generic(tparams, bound, name)
-
-  defp rich_bind_non_generic(tparams, bound, name) when is_binary(name) and name != "_" do
-    {Enum.reject(tparams, &(&1 == name)), MapSet.put(bound, name)}
+  defp rich_bind(declared, tscope, bound, _q, _ty, name) do
+    {next_tscope, next_bound} = rich_bind_non_generic(tscope, bound, name)
+    {declared, next_tscope, next_bound}
   end
 
-  defp rich_bind_non_generic(tparams, bound, _name), do: {tparams, bound}
+  defp rich_bind_non_generic(tscope, bound, name) when is_binary(name) and name != "_" do
+    {Map.delete(tscope, name), MapSet.put(bound, name)}
+  end
+
+  defp rich_bind_non_generic(tscope, bound, _name), do: {tscope, bound}
+
+  defp fresh_tparam_key(name, used) do
+    if MapSet.member?(used, name), do: fresh_tparam_key(name, 2, used), else: name
+  end
+
+  defp fresh_tparam_key(name, n, used) do
+    cand = "#{name}##{n}"
+    if MapSet.member?(used, cand), do: fresh_tparam_key(name, n + 1, used), else: cand
+  end
 
   defp write_sig(rec, ctx, lays, ret, tparams) do
     pairs = spell_params(tparams, reserved_types(ctx))
@@ -4545,9 +4591,14 @@ defmodule Muro.Emit.JS do
   # would capture the `List<…>` in that alias's body).
   defp spell_params(names, reserved) do
     {pairs, _used} =
-      Enum.map_reduce(names, reserved, fn name, used ->
-        {spelled, used} = Name.claim(type_spell(name), used)
-        {{name, spelled}, used}
+      Enum.map_reduce(names, reserved, fn
+        {key, name}, used ->
+          {spelled, used} = Name.claim(type_spell(name), used)
+          {{key, spelled}, used}
+
+        name, used ->
+          {spelled, used} = Name.claim(type_spell(name), used)
+          {{name, spelled}, used}
       end)
 
     pairs

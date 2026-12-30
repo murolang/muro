@@ -4062,6 +4062,8 @@ defmodule Muro.PathTest do
         def useCap : run CapBox Inner → Nat := λ (_ : CapBox Inner) → 0
         def useShadowFn : run (Π (-Inner : Type) → U32 → Inner) → Nat := λ (_ : Π (-Inner : Type) → U32 → Inner) → 0
         def polyShadow : run Π (-Inner : Type) → Inner → Inner := λ (-Inner : Type) → λ (x : Inner) → x
+        def shadowVal : run Π (-A : Type) → Π (x : A) → Π (A : Nat) → Nat := λ (-A : Type) → λ (_ : A) → λ (_ : Nat) → 0
+        def shadowTwice : run Π (-A : Type) → Π (x : A) → Π (-A : Type) → Π (y : A) → A := λ (-A : Type) → λ (_ : A) → λ (-A : Type) → λ (y : A) → y
         def useStreamBox : run StreamBox (Stream U32) → Nat := λ (_ : StreamBox (Stream U32)) → 0
         """
 
@@ -4089,6 +4091,9 @@ defmodule Muro.PathTest do
                  ~r/export function useShadowFn\([^)]*: \(arg: U32\) => unknown\): Nat;/
 
         assert cap_dts_text =~ ~r/export function polyShadow<Inner_2>\(x: Inner_2\): Inner_2;/
+        assert cap_dts_text =~ ~r/export function shadowVal<A>\(_: A, _2: Nat\): Nat;/
+        assert cap_dts_text =~ ~r/export function shadowTwice<A, A_2>\(_: A, y: A_2\): A_2;/
+        assert cap_dts_text =~ ~r/export function shadowTwice__js<A, A_2>\(_: A, y: A_2\): A_2;/
 
         assert cap_dts_text =~
                  ~r/export function useStreamBox\([^)]*: StreamBox<Stream<U32>>\): Nat;/
