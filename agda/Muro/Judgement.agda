@@ -62,7 +62,9 @@ open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 open import Muro.Base
 open import Muro.Syntax
 open import Muro.F32Bits using (finite32)
-open import Muro.Subst using (inst; instσ; consσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList; isPropTy)
+open import Muro.Subst
+  using (inst; instσ; consσ; sub; lifts; motSuc; closed; appsFrom; wk; motApp; motiveTail; renList;
+         isPropTy; quotRelKind; qindMotKind; qindSetTy; qindClsTy; qindRespTy)
 open import Muro.Env
 open import Muro.Reduction using (CoeBase)
 open import Muro.Convert using (_⊢[_]_≈_; ≈-trans; ≈-sym; ≈-ren)
@@ -472,6 +474,24 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → combine m hfu eu ≡ ok uses
     → σ , Γ ⊢[ m ] trec A B h f e ⇒ B ⊣ uses
 
+  ⇒-quot : ∀ {A R uA uR}
+    → σ , Γ ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ spec ] R ⇐ quotRelKind A ⊣ uR
+    → σ , Γ ⊢[ spec ] quot A R ⇒ typ ⊣ u0s
+
+  ⇒-qind : ∀ {m A R B h f resp e uA uR uB hu fu respu eu hfru uses}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ spec ] A ⇐ typ ⊣ uA
+    → σ , Γ ⊢[ spec ] R ⇐ quotRelKind A ⊣ uR
+    → σ , Γ ⊢[ spec ] B ⇐ qindMotKind A R ⊣ uB
+    → σ , Γ ⊢[ m ] h ⇐ qindSetTy A R B ⊣ hu
+    → σ , Γ ⊢[ m ] f ⇐ qindClsTy A B ⊣ fu
+    → σ , Γ ⊢[ m ] resp ⇐ qindRespTy A R B f ⊣ respu
+    → σ , Γ ⊢[ m ] e ⇐ quot A R ⊣ eu
+    → combine m hu (combineAlt m fu respu) ≡ ok hfru
+    → combine m hfru eu ≡ ok uses
+    → σ , Γ ⊢[ m ] qind A R B h f resp e ⇒ app B e ⊣ uses
+
 data F32Shape σ Γ where
   f32-lit : ∀ {m b}
     → finite32 b ≡ true
@@ -576,6 +596,31 @@ data _,_⊢[_]_⇐_⊣_ σ Γ where
     → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
     → combine m (combineAlt m xu yu) ru ≡ ok uses
     → σ , Γ ⊢[ m ] tsquash x y r ⇐ T ⊣ uses
+
+  ⇐-qcls : ∀ {m T A R a u}
+    → σ ⊢[ spec ] T ≈ quot A R
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] a ⇐ A ⊣ u
+    → σ , Γ ⊢[ m ] qcls a ⇐ T ⊣ u
+
+  ⇐-qeq : ∀ {m T A R a b rel r au bu relu ru uses}
+    → σ ⊢[ spec ] T ≈ quot A R
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] a ⇐ A ⊣ au
+    → σ , Γ ⊢[ m ] b ⇐ A ⊣ bu
+    → σ , Γ ⊢[ m ] rel ⇐ app (app R a) b ⊣ relu
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → combine m (combineAlt m (combineAlt m au bu) relu) ru ≡ ok uses
+    → σ , Γ ⊢[ m ] qeq a b rel r ⇐ T ⊣ uses
+
+  ⇐-qsquash : ∀ {m T A R x y p q r pu qu ru uses}
+    → σ ⊢[ spec ] T ≈ pathP (wk (quot A R)) x y
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ m ] p ⇐ pathP (wk (quot A R)) x y ⊣ pu
+    → σ , Γ ⊢[ m ] q ⇐ pathP (wk (quot A R)) x y ⊣ qu
+    → σ , Γ ⊢[ m ] r ⇐ ivl ⊣ ru
+    → combine m (combineAlt m pu qu) ru ≡ ok uses
+    → σ , Γ ⊢[ m ] qsquash p q r ⇐ T ⊣ uses
 
   -- The expected type is read through ≈ (Check: viewProd).
   ⇐-pair : ∀ {m T A B a b au bu uses}
@@ -854,6 +899,20 @@ data _,_⊢_≈ᵇ_ σ Γ where
     → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ B ≈ᵇ B′ → σ , Γ ⊢ h ≈ᵇ h′
     → σ , Γ ⊢ f ≈ᵇ f′ → σ , Γ ⊢ e ≈ᵇ e′
     → σ , Γ ⊢ trec A B h f e ≈ᵇ trec A′ B′ h′ f′ e′
+  ≈ᵇ-quot : ∀ {A A′ R R′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ R ≈ᵇ R′ → σ , Γ ⊢ quot A R ≈ᵇ quot A′ R′
+  ≈ᵇ-qcls : ∀ {a a′}
+    → σ , Γ ⊢ a ≈ᵇ a′ → σ , Γ ⊢ qcls a ≈ᵇ qcls a′
+  ≈ᵇ-qeq : ∀ {a a′ b b′ rel rel′ r r′}
+    → σ , Γ ⊢ a ≈ᵇ a′ → σ , Γ ⊢ b ≈ᵇ b′ → σ , Γ ⊢ rel ≈ᵇ rel′ → σ , Γ ⊢ r ≈ᵇ r′
+    → σ , Γ ⊢ qeq a b rel r ≈ᵇ qeq a′ b′ rel′ r′
+  ≈ᵇ-qsquash : ∀ {p p′ q q′ r r′}
+    → σ , Γ ⊢ p ≈ᵇ p′ → σ , Γ ⊢ q ≈ᵇ q′ → σ , Γ ⊢ r ≈ᵇ r′
+    → σ , Γ ⊢ qsquash p q r ≈ᵇ qsquash p′ q′ r′
+  ≈ᵇ-qind : ∀ {A A′ R R′ B B′ h h′ f f′ resp resp′ e e′}
+    → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ R ≈ᵇ R′ → σ , Γ ⊢ B ≈ᵇ B′
+    → σ , Γ ⊢ h ≈ᵇ h′ → σ , Γ ⊢ f ≈ᵇ f′ → σ , Γ ⊢ resp ≈ᵇ resp′ → σ , Γ ⊢ e ≈ᵇ e′
+    → σ , Γ ⊢ qind A R B h f resp e ≈ᵇ qind A′ R′ B′ h′ f′ resp′ e′
 
 data _,_⊢_≈ᵇL_ σ Γ where
   ≈ᵇL-[] : σ , Γ ⊢ [] ≈ᵇL []
@@ -875,6 +934,9 @@ data _,_⊢_≈ᵇL_ σ Γ where
 ⇐-≈ (⇐-plam c nr Dt b b0 b1) c′ = ⇐-plam (≈-trans (≈-sym c′) c) nr Dt b b0 b1
 ⇐-≈ (⇐-tinc c nr Da) c′ = ⇐-tinc (≈-trans (≈-sym c′) c) nr Da
 ⇐-≈ (⇐-tsquash c nr Dx Dy Dr cu) c′ = ⇐-tsquash (≈-trans (≈-sym c′) c) nr Dx Dy Dr cu
+⇐-≈ (⇐-qcls c nr Da) c′ = ⇐-qcls (≈-trans (≈-sym c′) c) nr Da
+⇐-≈ (⇐-qeq c nr Da Db Drel Dr cu) c′ = ⇐-qeq (≈-trans (≈-sym c′) c) nr Da Db Drel Dr cu
+⇐-≈ (⇐-qsquash c nr Dp Dq Dr cu) c′ = ⇐-qsquash (≈-trans (≈-sym c′) c) nr Dp Dq Dr cu
 ⇐-≈ (⇐-ctor sp c lk lps lidx lkc ip Ar cR) c′ = ⇐-ctor sp (≈-trans (≈-sym c′) c) lk lps lidx lkc ip Ar cR
 ⇐-≈ (⇐-pair c niA niB Da Db cu) c′ = ⇐-pair (≈-trans (≈-sym c′) c) niA niB Da Db cu
 ⇐-≈ (⇐-letp De c Dt bb ba cu) c′ =

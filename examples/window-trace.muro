@@ -1,0 +1,8 @@
+-- window-trace.muro: a dependent-window session for step-by-step trace checking.
+-- Receive a window w, send two chunks each at most w, then receive an ack bit.
+
+session window :=
+  recv (w : Nat)
+    (send (d1 : Nat) {d1 ≤ w}
+      (send (d2 : Nat) {d2 ≤ w}
+        (recv Bit end)))

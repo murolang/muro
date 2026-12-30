@@ -98,6 +98,15 @@ mutual
   ren-ext h (tsquash x y r) rewrite ren-ext h x | ren-ext h y | ren-ext h r = refl
   ren-ext h (trec A B hp f e)
     rewrite ren-ext h A | ren-ext h B | ren-ext h hp | ren-ext h f | ren-ext h e = refl
+  ren-ext h (quot A R) rewrite ren-ext h A | ren-ext h R = refl
+  ren-ext h (qcls a) rewrite ren-ext h a = refl
+  ren-ext h (qeq a b rel r)
+    rewrite ren-ext h a | ren-ext h b | ren-ext h rel | ren-ext h r = refl
+  ren-ext h (qsquash p q r)
+    rewrite ren-ext h p | ren-ext h q | ren-ext h r = refl
+  ren-ext h (qind A R B hp f resp e)
+    rewrite ren-ext h A | ren-ext h R | ren-ext h B | ren-ext h hp
+          | ren-ext h f | ren-ext h resp | ren-ext h e = refl
 
   renList-ext : ∀ {n m} {ρ ρ′ : Fin n → Fin m} → ρ ≗ ρ′ → (ts : List (Tm n))
     → renList ρ ts ≡ renList ρ′ ts
@@ -166,6 +175,15 @@ mutual
   sub-ext h (tsquash x y r) rewrite sub-ext h x | sub-ext h y | sub-ext h r = refl
   sub-ext h (trec A B hp f e)
     rewrite sub-ext h A | sub-ext h B | sub-ext h hp | sub-ext h f | sub-ext h e = refl
+  sub-ext h (quot A R) rewrite sub-ext h A | sub-ext h R = refl
+  sub-ext h (qcls a) rewrite sub-ext h a = refl
+  sub-ext h (qeq a b rel r)
+    rewrite sub-ext h a | sub-ext h b | sub-ext h rel | sub-ext h r = refl
+  sub-ext h (qsquash p q r)
+    rewrite sub-ext h p | sub-ext h q | sub-ext h r = refl
+  sub-ext h (qind A R B hp f resp e)
+    rewrite sub-ext h A | sub-ext h R | sub-ext h B | sub-ext h hp
+          | sub-ext h f | sub-ext h resp | sub-ext h e = refl
 
   subList-ext : ∀ {n m} {σ σ′ : Fin n → Tm m} → σ ≗ σ′ → (ts : List (Tm n))
     → subList σ ts ≡ subList σ′ ts
@@ -243,6 +261,15 @@ mutual
   ren-id (tsquash x y r) rewrite ren-id x | ren-id y | ren-id r = refl
   ren-id (trec A B h f e)
     rewrite ren-id A | ren-id B | ren-id h | ren-id f | ren-id e = refl
+  ren-id (quot A R) rewrite ren-id A | ren-id R = refl
+  ren-id (qcls a) rewrite ren-id a = refl
+  ren-id (qeq a b rel r)
+    rewrite ren-id a | ren-id b | ren-id rel | ren-id r = refl
+  ren-id (qsquash p q r)
+    rewrite ren-id p | ren-id q | ren-id r = refl
+  ren-id (qind A R B h f resp e)
+    rewrite ren-id A | ren-id R | ren-id B | ren-id h
+          | ren-id f | ren-id resp | ren-id e = refl
 
   renList-id : ∀ {n} (ts : List (Tm n)) → renList (λ x → x) ts ≡ ts
   renList-id [] = refl
@@ -338,6 +365,15 @@ mutual
   ren-ren ρ ρ′ (tsquash x y r) rewrite ren-ren ρ ρ′ x | ren-ren ρ ρ′ y | ren-ren ρ ρ′ r = refl
   ren-ren ρ ρ′ (trec A B h f e)
     rewrite ren-ren ρ ρ′ A | ren-ren ρ ρ′ B | ren-ren ρ ρ′ h | ren-ren ρ ρ′ f | ren-ren ρ ρ′ e = refl
+  ren-ren ρ ρ′ (quot A R) rewrite ren-ren ρ ρ′ A | ren-ren ρ ρ′ R = refl
+  ren-ren ρ ρ′ (qcls a) rewrite ren-ren ρ ρ′ a = refl
+  ren-ren ρ ρ′ (qeq a b rel r)
+    rewrite ren-ren ρ ρ′ a | ren-ren ρ ρ′ b | ren-ren ρ ρ′ rel | ren-ren ρ ρ′ r = refl
+  ren-ren ρ ρ′ (qsquash p q r)
+    rewrite ren-ren ρ ρ′ p | ren-ren ρ ρ′ q | ren-ren ρ ρ′ r = refl
+  ren-ren ρ ρ′ (qind A R B h f resp e)
+    rewrite ren-ren ρ ρ′ A | ren-ren ρ ρ′ R | ren-ren ρ ρ′ B | ren-ren ρ ρ′ h
+          | ren-ren ρ ρ′ f | ren-ren ρ ρ′ resp | ren-ren ρ ρ′ e = refl
 
   renList-ren : ∀ {n m k} (ρ : Fin m → Fin k) (ρ′ : Fin n → Fin m)
     (ts : List (Tm n)) → renList ρ (renList ρ′ ts) ≡ renList (λ x → ρ (ρ′ x)) ts
@@ -434,6 +470,15 @@ mutual
   sub-ren σ ρ (tsquash x y r) rewrite sub-ren σ ρ x | sub-ren σ ρ y | sub-ren σ ρ r = refl
   sub-ren σ ρ (trec A B h f e)
     rewrite sub-ren σ ρ A | sub-ren σ ρ B | sub-ren σ ρ h | sub-ren σ ρ f | sub-ren σ ρ e = refl
+  sub-ren σ ρ (quot A R) rewrite sub-ren σ ρ A | sub-ren σ ρ R = refl
+  sub-ren σ ρ (qcls a) rewrite sub-ren σ ρ a = refl
+  sub-ren σ ρ (qeq a b rel r)
+    rewrite sub-ren σ ρ a | sub-ren σ ρ b | sub-ren σ ρ rel | sub-ren σ ρ r = refl
+  sub-ren σ ρ (qsquash p q r)
+    rewrite sub-ren σ ρ p | sub-ren σ ρ q | sub-ren σ ρ r = refl
+  sub-ren σ ρ (qind A R B h f resp e)
+    rewrite sub-ren σ ρ A | sub-ren σ ρ R | sub-ren σ ρ B | sub-ren σ ρ h
+          | sub-ren σ ρ f | sub-ren σ ρ resp | sub-ren σ ρ e = refl
 
   subList-ren : ∀ {n m k} (σ : Fin m → Tm k) (ρ : Fin n → Fin m)
     (ts : List (Tm n)) → subList σ (renList ρ ts) ≡ subList (λ x → σ (ρ x)) ts
@@ -531,6 +576,15 @@ mutual
   ren-sub ρ σ (tsquash x y r) rewrite ren-sub ρ σ x | ren-sub ρ σ y | ren-sub ρ σ r = refl
   ren-sub ρ σ (trec A B h f e)
     rewrite ren-sub ρ σ A | ren-sub ρ σ B | ren-sub ρ σ h | ren-sub ρ σ f | ren-sub ρ σ e = refl
+  ren-sub ρ σ (quot A R) rewrite ren-sub ρ σ A | ren-sub ρ σ R = refl
+  ren-sub ρ σ (qcls a) rewrite ren-sub ρ σ a = refl
+  ren-sub ρ σ (qeq a b rel r)
+    rewrite ren-sub ρ σ a | ren-sub ρ σ b | ren-sub ρ σ rel | ren-sub ρ σ r = refl
+  ren-sub ρ σ (qsquash p q r)
+    rewrite ren-sub ρ σ p | ren-sub ρ σ q | ren-sub ρ σ r = refl
+  ren-sub ρ σ (qind A R B h f resp e)
+    rewrite ren-sub ρ σ A | ren-sub ρ σ R | ren-sub ρ σ B | ren-sub ρ σ h
+          | ren-sub ρ σ f | ren-sub ρ σ resp | ren-sub ρ σ e = refl
 
   renList-sub : ∀ {n m k} (ρ : Fin m → Fin k) (σ : Fin n → Tm m)
     (ts : List (Tm n)) → renList ρ (subList σ ts) ≡ subList (λ x → ren ρ (σ x)) ts
@@ -628,6 +682,15 @@ mutual
   sub-sub σ τ (tsquash x y r) rewrite sub-sub σ τ x | sub-sub σ τ y | sub-sub σ τ r = refl
   sub-sub σ τ (trec A B h f e)
     rewrite sub-sub σ τ A | sub-sub σ τ B | sub-sub σ τ h | sub-sub σ τ f | sub-sub σ τ e = refl
+  sub-sub σ τ (quot A R) rewrite sub-sub σ τ A | sub-sub σ τ R = refl
+  sub-sub σ τ (qcls a) rewrite sub-sub σ τ a = refl
+  sub-sub σ τ (qeq a b rel r)
+    rewrite sub-sub σ τ a | sub-sub σ τ b | sub-sub σ τ rel | sub-sub σ τ r = refl
+  sub-sub σ τ (qsquash p q r)
+    rewrite sub-sub σ τ p | sub-sub σ τ q | sub-sub σ τ r = refl
+  sub-sub σ τ (qind A R B h f resp e)
+    rewrite sub-sub σ τ A | sub-sub σ τ R | sub-sub σ τ B | sub-sub σ τ h
+          | sub-sub σ τ f | sub-sub σ τ resp | sub-sub σ τ e = refl
 
   subList-sub : ∀ {n m k} (σ : Fin m → Tm k) (τ : Fin n → Tm m)
     (ts : List (Tm n)) → subList σ (subList τ ts) ≡ subList (λ x → sub σ (τ x)) ts
@@ -725,6 +788,15 @@ mutual
   ren-is-sub ρ (tsquash x y r) rewrite ren-is-sub ρ x | ren-is-sub ρ y | ren-is-sub ρ r = refl
   ren-is-sub ρ (trec A B h f e)
     rewrite ren-is-sub ρ A | ren-is-sub ρ B | ren-is-sub ρ h | ren-is-sub ρ f | ren-is-sub ρ e = refl
+  ren-is-sub ρ (quot A R) rewrite ren-is-sub ρ A | ren-is-sub ρ R = refl
+  ren-is-sub ρ (qcls a) rewrite ren-is-sub ρ a = refl
+  ren-is-sub ρ (qeq a b rel r)
+    rewrite ren-is-sub ρ a | ren-is-sub ρ b | ren-is-sub ρ rel | ren-is-sub ρ r = refl
+  ren-is-sub ρ (qsquash p q r)
+    rewrite ren-is-sub ρ p | ren-is-sub ρ q | ren-is-sub ρ r = refl
+  ren-is-sub ρ (qind A R B h f resp e)
+    rewrite ren-is-sub ρ A | ren-is-sub ρ R | ren-is-sub ρ B | ren-is-sub ρ h
+          | ren-is-sub ρ f | ren-is-sub ρ resp | ren-is-sub ρ e = refl
 
   renList-is-sub : ∀ {n m} (ρ : Fin n → Fin m) (ts : List (Tm n))
     → renList ρ ts ≡ subList (λ x → var (ρ x)) ts
@@ -953,6 +1025,28 @@ mutual
   renM-sound ρ? ρ h (trec A B hp f e) refl | ok A′ | ok B′ | ok h′ | ok f′ | ok e′
     rewrite renM-sound ρ? ρ h A eA | renM-sound ρ? ρ h B eB
           | renM-sound ρ? ρ h hp eh | renM-sound ρ? ρ h f ef | renM-sound ρ? ρ h e ee = refl
+  renM-sound ρ? ρ h (quot A R) eq with renM ρ? A in eA | renM ρ? R in eR
+  renM-sound ρ? ρ h (quot A R) refl | ok A′ | ok R′ =
+    cong₂ quot (renM-sound ρ? ρ h A eA) (renM-sound ρ? ρ h R eR)
+  renM-sound ρ? ρ h (qcls a) eq with renM ρ? a in ea
+  renM-sound ρ? ρ h (qcls a) refl | ok a′ = cong qcls (renM-sound ρ? ρ h a ea)
+  renM-sound ρ? ρ h (qeq a b rel r) eq
+    with renM ρ? a in ea | renM ρ? b in eb | renM ρ? rel in erel | renM ρ? r in er
+  renM-sound ρ? ρ h (qeq a b rel r) refl | ok a′ | ok b′ | ok rel′ | ok r′
+    rewrite renM-sound ρ? ρ h a ea | renM-sound ρ? ρ h b eb
+          | renM-sound ρ? ρ h rel erel | renM-sound ρ? ρ h r er = refl
+  renM-sound ρ? ρ h (qsquash p q r) eq
+    with renM ρ? p in ep | renM ρ? q in eq′ | renM ρ? r in er
+  renM-sound ρ? ρ h (qsquash p q r) refl | ok p′ | ok q′ | ok r′
+    rewrite renM-sound ρ? ρ h p ep | renM-sound ρ? ρ h q eq′ | renM-sound ρ? ρ h r er = refl
+  renM-sound ρ? ρ h (qind A R B hp f resp e) eq
+    with renM ρ? A in eA | renM ρ? R in eR | renM ρ? B in eB | renM ρ? hp in eh
+       | renM ρ? f in ef | renM ρ? resp in eresp | renM ρ? e in ee
+  renM-sound ρ? ρ h (qind A R B hp f resp e) refl
+    | ok A′ | ok R′ | ok B′ | ok h′ | ok f′ | ok resp′ | ok e′
+    rewrite renM-sound ρ? ρ h A eA | renM-sound ρ? ρ h R eR | renM-sound ρ? ρ h B eB
+          | renM-sound ρ? ρ h hp eh | renM-sound ρ? ρ h f ef
+          | renM-sound ρ? ρ h resp eresp | renM-sound ρ? ρ h e ee = refl
 
   renMList-sound : ∀ {n m} (ρ? : Fin n → Result (Fin m)) (ρ : Fin m → Fin n) → Inv ρ? ρ
     → (ts : List (Tm n)) {us : List (Tm m)} → renMList ρ? ts ≡ ok us → renList ρ us ≡ ts
@@ -1341,3 +1435,95 @@ sub-coePathSwap-i1 B =
     h zero          = refl
     h (suc zero)    = refl
     h (suc (suc _)) = refl
+
+ren-quotRelKind : ∀ {n m} (ρ : Fin n → Fin m) (A : Tm n)
+  → ren ρ (quotRelKind A) ≡ quotRelKind (ren ρ A)
+ren-quotRelKind ρ A rewrite ren-wk ρ A = refl
+
+sub-quotRelKind : ∀ {n m} (σ : Fin n → Tm m) (A : Tm n)
+  → sub σ (quotRelKind A) ≡ quotRelKind (sub σ A)
+sub-quotRelKind σ A rewrite sub-wk σ A = refl
+
+ren-qindMotKind : ∀ {n m} (ρ : Fin n → Fin m) (A R : Tm n)
+  → ren ρ (qindMotKind A R) ≡ qindMotKind (ren ρ A) (ren ρ R)
+ren-qindMotKind ρ A R = refl
+
+sub-qindMotKind : ∀ {n m} (σ : Fin n → Tm m) (A R : Tm n)
+  → sub σ (qindMotKind A R) ≡ qindMotKind (sub σ A) (sub σ R)
+sub-qindMotKind σ A R = refl
+
+ren-etaPathTm : ∀ {n m} (ρ : Fin n → Fin m) (p : Tm n)
+  → ren ρ (etaPathTm p) ≡ etaPathTm (ren ρ p)
+ren-etaPathTm ρ p rewrite ren-wk ρ p = refl
+
+sub-etaPathTm : ∀ {n m} (σ : Fin n → Tm m) (p : Tm n)
+  → sub σ (etaPathTm p) ≡ etaPathTm (sub σ p)
+sub-etaPathTm σ p rewrite sub-wk σ p = refl
+
+ren-isSetTy : ∀ {n m} (ρ : Fin n → Fin m) (X : Tm n)
+  → ren ρ (isSetTy X) ≡ isSetTy (ren ρ X)
+ren-isSetTy ρ X
+  rewrite ren-wk (lift (lift (lift (lift (lift ρ))))) (wk (wk (wk (wk (wk X)))))
+        | ren-wk (lift (lift (lift (lift ρ)))) (wk (wk (wk (wk X))))
+        | ren-wk (lift (lift (lift ρ))) (wk (wk (wk X)))
+        | ren-wk (lift (lift ρ)) (wk (wk X))
+        | ren-wk (lift ρ) (wk X)
+        | ren-wk ρ X = refl
+
+sub-isSetTy : ∀ {n m} (σ : Fin n → Tm m) (X : Tm n)
+  → sub σ (isSetTy X) ≡ isSetTy (sub σ X)
+sub-isSetTy σ X
+  rewrite sub-wk (lifts (lifts (lifts (lifts (lifts σ))))) (wk (wk (wk (wk (wk X)))))
+        | sub-wk (lifts (lifts (lifts (lifts σ)))) (wk (wk (wk (wk X))))
+        | sub-wk (lifts (lifts (lifts σ))) (wk (wk (wk X)))
+        | sub-wk (lifts (lifts σ)) (wk (wk X))
+        | sub-wk (lifts σ) (wk X)
+        | sub-wk σ X = refl
+
+ren-qindSetTy : ∀ {n m} (ρ : Fin n → Fin m) (A R B : Tm n)
+  → ren ρ (qindSetTy A R B) ≡ qindSetTy (ren ρ A) (ren ρ R) (ren ρ B)
+ren-qindSetTy ρ A R B
+  rewrite ren-isSetTy (lift ρ) (app (wk B) (var zero))
+        | ren-wk ρ B = refl
+
+sub-qindSetTy : ∀ {n m} (σ : Fin n → Tm m) (A R B : Tm n)
+  → sub σ (qindSetTy A R B) ≡ qindSetTy (sub σ A) (sub σ R) (sub σ B)
+sub-qindSetTy σ A R B
+  rewrite sub-isSetTy (lifts σ) (app (wk B) (var zero))
+        | sub-wk σ B = refl
+
+ren-qindClsTy : ∀ {n m} (ρ : Fin n → Fin m) (A B : Tm n)
+  → ren ρ (qindClsTy A B) ≡ qindClsTy (ren ρ A) (ren ρ B)
+ren-qindClsTy ρ A B rewrite ren-wk ρ B = refl
+
+sub-qindClsTy : ∀ {n m} (σ : Fin n → Tm m) (A B : Tm n)
+  → sub σ (qindClsTy A B) ≡ qindClsTy (sub σ A) (sub σ B)
+sub-qindClsTy σ A B rewrite sub-wk σ B = refl
+
+ren-qindRespTy : ∀ {n m} (ρ : Fin n → Fin m) (A R B f : Tm n)
+  → ren ρ (qindRespTy A R B f) ≡ qindRespTy (ren ρ A) (ren ρ R) (ren ρ B) (ren ρ f)
+ren-qindRespTy ρ A R B f
+  rewrite ren-wk (lift (lift (lift ρ))) (wk (wk (wk B)))
+        | ren-wk (lift (lift ρ)) (wk (wk B))
+        | ren-wk (lift ρ) (wk B)
+        | ren-wk ρ B
+        | ren-wk (lift (lift ρ)) (wk (wk f))
+        | ren-wk (lift ρ) (wk f)
+        | ren-wk ρ f
+        | ren-wk (lift ρ) (wk R)
+        | ren-wk ρ R
+        | ren-wk ρ A = refl
+
+sub-qindRespTy : ∀ {n m} (σ : Fin n → Tm m) (A R B f : Tm n)
+  → sub σ (qindRespTy A R B f) ≡ qindRespTy (sub σ A) (sub σ R) (sub σ B) (sub σ f)
+sub-qindRespTy σ A R B f
+  rewrite sub-wk (lifts (lifts (lifts σ))) (wk (wk (wk B)))
+        | sub-wk (lifts (lifts σ)) (wk (wk B))
+        | sub-wk (lifts σ) (wk B)
+        | sub-wk σ B
+        | sub-wk (lifts (lifts σ)) (wk (wk f))
+        | sub-wk (lifts σ) (wk f)
+        | sub-wk σ f
+        | sub-wk (lifts σ) (wk R)
+        | sub-wk σ R
+        | sub-wk σ A = refl

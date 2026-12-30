@@ -113,6 +113,9 @@ ctor-no-⇐ () _ (⇐-refl _ _ _)
 ctor-no-⇐ () _ (⇐-plam _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-tinc _ _ _)
 ctor-no-⇐ () _ (⇐-tsquash _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-qcls _ _ _)
+ctor-no-⇐ () _ (⇐-qeq _ _ _ _ _ _ _)
+ctor-no-⇐ () _ (⇐-qsquash _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-pair _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-letp _ _ _ _ _ _)
 ctor-no-⇐ () _ (⇐-unf _ _ _ _ _ _ _ _)
@@ -140,6 +143,9 @@ dty-no-⇐ () (⇐-refl _ _ _)
 dty-no-⇐ () (⇐-plam _ _ _ _ _ _)
 dty-no-⇐ () (⇐-tinc _ _ _)
 dty-no-⇐ () (⇐-tsquash _ _ _ _ _ _)
+dty-no-⇐ () (⇐-qcls _ _ _)
+dty-no-⇐ () (⇐-qeq _ _ _ _ _ _ _)
+dty-no-⇐ () (⇐-qsquash _ _ _ _ _ _)
 dty-no-⇐ () (⇐-pair _ _ _ _ _ _)
 dty-no-⇐ () (⇐-letp _ _ _ _ _ _)
 dty-no-⇐ () (⇐-unf _ _ _ _ _ _ _ _)
@@ -196,6 +202,7 @@ data Intro {n} : Tm n → Set where
   i-i1   : Intro i1
   i-plam : ∀ {t} → Intro (plam t)
   i-tinc : ∀ {a} → Intro (tinc a)
+  i-qcls : ∀ {a} → Intro (qcls a)
 
 Empty-intro-⇒ : ∀ {σ n} {Γ : Ctx n} {m e B u} →
   Intro e → σ , Γ ⊢[ m ] e ⇒ B ⊣ u → σ ⊢[ spec ] B ≈ empty → ⊥
@@ -216,6 +223,7 @@ Empty-intro-⇒ i-i1 (⇒-i1 _) c with ≈-shape h-ivl h-empty c
 ... | ()
 Empty-intro-⇒ i-plam () _
 Empty-intro-⇒ i-tinc () _
+Empty-intro-⇒ i-qcls () _
 
 Empty-intro : ∀ {σ n} {Γ : Ctx n} {m e u} →
   Intro e → σ , Γ ⊢[ m ] e ⇐ empty ⊣ u → ⊥
@@ -240,6 +248,9 @@ Empty-intro i-plam (⇐-ctor () _ _ _ _ _ _ _ _)
 Empty-intro i-tinc (⇐-tinc c _ _) with ≈-shape h-empty h-trunc c
 ... | ()
 Empty-intro i-tinc (⇐-ctor () _ _ _ _ _ _ _ _)
+Empty-intro i-qcls (⇐-qcls c _ _) with ≈-shape h-empty h-quot c
+... | ()
+Empty-intro i-qcls (⇐-ctor () _ _ _ _ _ _ _ _)
 
 ------------------------------------------------------------------------
 -- Closed neutral terms are not evidence. There is no variable in the
@@ -275,6 +286,7 @@ ne-untyped-⇒ (ne-hcom-s0 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-
 ne-untyped-⇒ (ne-hcom-s1 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Ds
 ne-untyped-⇒ (ne-hcom-x _ ne) (⇒-hcom _ _ _ _ Dx _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Dx
 ne-untyped-⇒ (ne-trec ne) (⇒-trec _ _ _ _ _ De _ _) = ne-untyped-⇐ ne De
+ne-untyped-⇒ (ne-qind ne) (⇒-qind _ _ _ _ _ _ _ De _ _) = ne-untyped-⇐ ne De
 ne-untyped-⇒ (ne-foreign f-i64) ()
 
 ne-untyped-⇒ (ne-foreign f-tensor) ()
@@ -291,6 +303,9 @@ ne-untyped-⇐ (ne-foreign ()) (⇐-refl _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-plam _ _ _ _ _ _)
 ne-untyped-⇐ (ne-foreign ()) (⇐-tinc _ _ _)
 ne-untyped-⇐ (ne-tsquash ne) (⇐-tsquash _ _ _ _ Dr _) = ne-untyped-⇐ ne Dr
+ne-untyped-⇐ (ne-foreign ()) (⇐-qcls _ _ _)
+ne-untyped-⇐ (ne-qeq ne) (⇐-qeq _ _ _ _ _ Dr _) = ne-untyped-⇐ ne Dr
+ne-untyped-⇐ (ne-qsquash ne) (⇐-qsquash _ _ _ _ Dr _) = ne-untyped-⇐ ne Dr
 ne-untyped-⇐ (ne-foreign ()) (⇐-pair _ _ _ _ _ _)
 ne-untyped-⇐ (ne-letp ne) (⇐-letp D _ _ _ _ _) = ne-untyped-⇒ ne D
 ne-untyped-⇐ (ne-foreign ()) (⇐-unf _ _ _ _ _ _ _ _)
@@ -359,6 +374,11 @@ ok-nu-app {S = S} {G = G} {fam = fam} {f = f} {a = a} eq = go f a [] eq
   go (tinc _) _ _ ()
   go (tsquash _ _ _) _ _ ()
   go (trec _ _ _ _ _) _ _ ()
+  go (quot _ _) _ _ ()
+  go (qcls _) _ _ ()
+  go (qeq _ _ _ _) _ _ ()
+  go (qsquash _ _ _) _ _ ()
+  go (qind _ _ _ _ _ _ _) _ _ ()
 
 -- An application is not a shaped term. A bare ν is.
 shape-app : ∀ {n s} {t : Tm n}
@@ -430,6 +450,11 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
   side {tinc _} () _ _
   side {tsquash _ _ _} () _ _
   side {trec _ _ _ _ _} () _ _
+  side {quot _ _} () _ _
+  side {qcls _} () _ _
+  side {qeq _ _ _ _} () _ _
+  side {qsquash _ _ _} () _ _
+  side {qind _ _ _ _ _ _ _} () _ _
 
 -- The result of an F32 operator is f32ty or nullary WBool. Neither is
 -- Empty, a Π, a Nat, a product, or an identity. No equation is used.
@@ -502,6 +527,8 @@ Empty-nf nf-pathP (⇐-conv () _)
 Empty-nf nf-plam D = Empty-intro i-plam D
 Empty-nf nf-trunc (⇐-conv () _)
 Empty-nf nf-tinc D = Empty-intro i-tinc D
+Empty-nf nf-quot (⇐-conv () _)
+Empty-nf nf-qcls D = Empty-intro i-qcls D
 
 -- A data type does not convert to a term unfStepOf accepts. The join
 -- of dty is dty, and a ν spine does not reduce to a dty.
@@ -570,6 +597,11 @@ dty-no-unf {σ = σ} {i = i} {S = S} {G = G} {fam = fam} eq c with ≈→join c
   side {tinc _} () _ _
   side {tsquash _ _ _} () _ _
   side {trec _ _ _ _ _} () _ _
+  side {quot _ _} () _ _
+  side {qcls _} () _ _
+  side {qeq _ _ _ _} () _ _
+  side {qsquash _ _ _} () _ _
+  side {qind _ _ _ _ _ _ _} () _ _
 
 -- uncons reads a ν. A bare constructor is inferred at a dty, and an
 -- applied constructor spine is not inferred.
@@ -639,6 +671,8 @@ ucons-canon nf-pathP () _ _
 ucons-canon nf-plam () _ _
 ucons-canon nf-trunc () _ _
 ucons-canon nf-tinc () _ _
+ucons-canon nf-quot () _ _
+ucons-canon nf-qcls () _ _
 
 data IsLam {n} : Tm n → Set where
   is-lam : ∀ {q A t} → IsLam (lam q A t)
@@ -683,6 +717,8 @@ nf-fun nf-pathP () _
 nf-fun nf-plam () _
 nf-fun nf-trunc () _
 nf-fun nf-tinc () _
+nf-fun nf-quot () _
+nf-fun nf-qcls () _
 
 nf-nat-prog : ∀ {σ e P z s u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ nat ⊣ u →
@@ -744,6 +780,10 @@ nf-nat-prog nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-nat h-pathP c
 nf-nat-prog nf-trunc (⇐-conv () _)
 nf-nat-prog nf-tinc (⇐-conv () _)
 nf-nat-prog nf-tinc (⇐-tinc c _ _) with ≈-shape h-nat h-trunc c
+... | ()
+nf-nat-prog nf-quot (⇐-conv () _)
+nf-nat-prog nf-qcls (⇐-conv () _)
+nf-nat-prog nf-qcls (⇐-qcls c _ _) with ≈-shape h-nat h-quot c
 ... | ()
 
 nf-unit-prog : ∀ {σ e P t u} →
@@ -808,6 +848,10 @@ nf-unit-prog nf-trunc (⇐-conv () _)
 nf-unit-prog nf-tinc (⇐-conv () _)
 nf-unit-prog nf-tinc (⇐-tinc c _ _) with ≈-shape h-unit h-trunc c
 ... | ()
+nf-unit-prog nf-quot (⇐-conv () _)
+nf-unit-prog nf-qcls (⇐-conv () _)
+nf-unit-prog nf-qcls (⇐-qcls c _ _) with ≈-shape h-unit h-quot c
+... | ()
 
 nf-eq-prog : ∀ {σ eq E A l r P t u} →
   Nf σ evid eq → σ , ε ⊢[ evid ] eq ⇒ E ⊣ u →
@@ -848,6 +892,8 @@ nf-eq-prog nf-pathP () _
 nf-eq-prog nf-plam () _
 nf-eq-prog nf-trunc () _
 nf-eq-prog nf-tinc () _
+nf-eq-prog nf-quot () _
+nf-eq-prog nf-qcls () _
 
 nf-prod-prog : ∀ {σ e E A B t u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇒ E ⊣ u →
@@ -887,6 +933,8 @@ nf-prod-prog nf-pathP () _
 nf-prod-prog nf-plam () _
 nf-prod-prog nf-trunc () _
 nf-prod-prog nf-tinc () _
+nf-prod-prog nf-quot () _
+nf-prod-prog nf-qcls () _
 
 nf-path-prog : ∀ {σ p E A a0 a1 r u} →
   Nf σ evid p → σ , ε ⊢[ evid ] p ⇒ E ⊣ u →
@@ -927,6 +975,8 @@ nf-path-prog nf-i1 (⇒-i1 _) c with ≈-shape h-ivl h-pathP c
 nf-path-prog nf-pathP () _
 nf-path-prog nf-trunc () _
 nf-path-prog nf-tinc () _
+nf-path-prog nf-quot () _
+nf-path-prog nf-qcls () _
 
 -- Closed normal terms of interval sort I are i0 or i1.
 nf-ivl-end : ∀ {σ r u} →
@@ -989,6 +1039,10 @@ nf-ivl-end nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-ivl h-pathP c
 nf-ivl-end nf-trunc (⇐-conv () _)
 nf-ivl-end nf-tinc (⇐-conv () _)
 nf-ivl-end nf-tinc (⇐-tinc c _ _) with ≈-shape h-ivl h-trunc c
+... | ()
+nf-ivl-end nf-quot (⇐-conv () _)
+nf-ivl-end nf-qcls (⇐-conv () _)
+nf-ivl-end nf-qcls (⇐-qcls c _ _) with ≈-shape h-ivl h-quot c
 ... | ()
 
 coe-opp-prog : ∀ {σ r s A e} → OppEnd r s → Kan σ A → Prog {σ} (coe r s A e)
@@ -1084,6 +1138,8 @@ mdata-canon nf-pathP () _ _ _
 mdata-canon nf-plam () _ _ _
 mdata-canon nf-trunc () _ _ _
 mdata-canon nf-tinc () _ _ _
+mdata-canon nf-quot () _ _ _
+mdata-canon nf-qcls () _ _ _
 
 trec-canon : ∀ {σ A B h f e u} →
   Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ trunc A ⊣ u →
@@ -1146,6 +1202,76 @@ trec-canon nf-plam (⇐-conv () _)
 trec-canon nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-trunc h-pathP c
 ... | ()
 trec-canon nf-trunc (⇐-conv () _)
+trec-canon nf-quot (⇐-conv () _)
+trec-canon nf-qcls (⇐-conv () _)
+trec-canon nf-qcls (⇐-qcls c _ _) with ≈-shape h-trunc h-quot c
+... | ()
+
+qind-canon : ∀ {σ A R B h f resp e u} →
+  Nf σ evid e → σ , ε ⊢[ evid ] e ⇐ quot A R ⊣ u →
+  Prog {σ} (qind A R B h f resp e)
+qind-canon _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-quot D)
+qind-canon (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
+qind-canon (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-quot D)
+qind-canon (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
+qind-canon nf-qcls _ = inj₂ (_ , ι-qind)
+qind-canon nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-quot c
+... | ()
+qind-canon nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-quot c
+... | ()
+qind-canon nf-one (⇐-conv ⇒-one c) with ≈-shape h-unit h-quot c
+... | ()
+qind-canon nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-quot c
+... | ()
+qind-canon nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-quot h-pi c
+... | ()
+qind-canon nf-rfl (⇐-refl c _ _) with ≈-shape h-quot h-idt c
+... | ()
+qind-canon nf-rfl (⇐-conv () _)
+qind-canon nf-typ (⇐-conv () _)
+qind-canon nf-pi (⇐-conv () _)
+qind-canon nf-nat (⇐-conv () _)
+qind-canon nf-unit (⇐-conv () _)
+qind-canon nf-empty (⇐-conv () _)
+qind-canon nf-idt (⇐-conv () _)
+qind-canon nf-prod (⇐-conv () _)
+qind-canon nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-quot c
+... | ()
+qind-canon nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-quot h-prod c
+... | ()
+qind-canon nf-nu (⇐-conv () _)
+qind-canon nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-quot c
+... | ()
+qind-canon nf-unf (⇐-unf _ _ c _ refl _ _ _) with ≈-shape h-quot h-nu c
+... | ()
+qind-canon nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-quot (λ ()) st cT)
+qind-canon nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-quot h-nu c
+... | ()
+qind-canon nf-unf (⇐-unfRA _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-quot (λ ()) st cT)
+qind-canon nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-quot (λ ()) st cT)
+qind-canon nf-unf (⇐-unfC _ cT st _ _ _) =
+  ⊥-elim (rigid-spine h-quot (λ ()) st cT)
+qind-canon nf-f32ty (⇐-conv () _)
+qind-canon nf-wbool (⇐-conv () _)
+qind-canon nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-quot (λ ()) (λ ()) c)
+qind-canon nf-ivl (⇐-conv () _)
+qind-canon nf-i0 (⇐-conv (⇒-i0 _) c) with ≈-shape h-ivl h-quot c
+... | ()
+qind-canon nf-i1 (⇐-conv (⇒-i1 _) c) with ≈-shape h-ivl h-quot c
+... | ()
+qind-canon nf-pathP (⇐-conv () _)
+qind-canon nf-plam (⇐-conv () _)
+qind-canon nf-plam (⇐-plam c _ _ _ _ _) with ≈-shape h-quot h-pathP c
+... | ()
+qind-canon nf-trunc (⇐-conv () _)
+qind-canon nf-tinc (⇐-conv () _)
+qind-canon nf-tinc (⇐-tinc c _ _) with ≈-shape h-quot h-trunc c
+... | ()
+qind-canon nf-quot (⇐-conv () _)
 
 progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
 progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
@@ -1161,6 +1287,17 @@ progress-⇐ (⇐-tsquash _ _ _ _ Dr _) with progress-⇐ Dr
 ... | inj₁ nfr with nf-ivl-end nfr Dr
 ...   | inj₁ refl = inj₂ (_ , ι-tsquash0)
 ...   | inj₂ refl = inj₂ (_ , ι-tsquash1)
+progress-⇐ (⇐-qcls _ _ _) = inj₁ nf-qcls
+progress-⇐ (⇐-qeq _ _ _ _ _ Dr _) with progress-⇐ Dr
+... | inj₂ (_ , sr) = inj₂ (_ , qeq-r sr)
+... | inj₁ nfr with nf-ivl-end nfr Dr
+...   | inj₁ refl = inj₂ (_ , ι-qeq0)
+...   | inj₂ refl = inj₂ (_ , ι-qeq1)
+progress-⇐ (⇐-qsquash _ _ _ _ Dr _) with progress-⇐ Dr
+... | inj₂ (_ , sr) = inj₂ (_ , qsquash-r sr)
+... | inj₁ nfr with nf-ivl-end nfr Dr
+...   | inj₁ refl = inj₂ (_ , ι-qsquash0)
+...   | inj₂ refl = inj₂ (_ , ι-qsquash1)
 progress-⇐ (⇐-pair _ _ _ _ _ _) = inj₁ nf-pair
 progress-⇐ (⇐-letp De c _ _ _ _) with progress-⇒ De
 ... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
@@ -1262,6 +1399,9 @@ progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) | inj₁ nfr | inj₂
 progress-⇒ (⇒-trec _ _ _ _ _ De _ _) with progress-⇐ De
 ... | inj₂ (_ , se) = inj₂ (_ , trec-e se)
 ... | inj₁ nf = trec-canon nf De
+progress-⇒ (⇒-qind _ _ _ _ _ _ _ De _ _) with progress-⇐ De
+... | inj₂ (_ , se) = inj₂ (_ , qind-e se)
+... | inj₁ nf = qind-canon nf De
 
 ------------------------------------------------------------------------
 -- The same canonical-forms argument for the declarative judgment ⊨,
@@ -1296,6 +1436,9 @@ ne-untyped⁰ (ne-hcom-s1 ne) (t-hcom _ Ds _ _ _ _ _ _ _) = ne-untyped⊨ ne Ds
 ne-untyped⁰ (ne-hcom-x _ ne) (t-hcom _ _ _ Dx _ _ _ _ _) = ne-untyped⊨ ne Dx
 ne-untyped⁰ (ne-tsquash ne) (t-tsquash _ _ Dr) = ne-untyped⊨ ne Dr
 ne-untyped⁰ (ne-trec ne) (t-trec _ _ _ _ De) = ne-untyped⊨ ne De
+ne-untyped⁰ (ne-qeq ne) (t-qeq _ _ _ Dr) = ne-untyped⊨ ne Dr
+ne-untyped⁰ (ne-qsquash ne) (t-qsquash _ _ Dr) = ne-untyped⊨ ne Dr
+ne-untyped⁰ (ne-qind ne) (t-qind _ _ _ _ _ _ De) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-foreign ()) (t-unf _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfG _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfR _ _ _ _ _)
@@ -1311,6 +1454,7 @@ ne-untyped⁰ (ne-foreign ()) t-i0
 ne-untyped⁰ (ne-foreign ()) t-i1
 ne-untyped⁰ (ne-foreign ()) (t-plam _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-tinc _)
+ne-untyped⁰ (ne-foreign ()) (t-qcls _)
 
 -- t-ctor is the one rule whose subject is a variable: the term must
 -- then be a constructor spine.
@@ -1393,6 +1537,10 @@ Empty-nf⊨ nf-trunc (conv (t-ctor () _) _)
 Empty-nf⊨ nf-tinc (conv (t-tinc _) c) with ≈-shape h-trunc h-empty c
 ... | ()
 Empty-nf⊨ nf-tinc (conv (t-ctor () _) _)
+Empty-nf⊨ nf-quot (conv (t-ctor () _) _)
+Empty-nf⊨ nf-qcls (conv (t-qcls _) c) with ≈-shape h-quot h-empty c
+... | ()
+Empty-nf⊨ nf-qcls (conv (t-ctor () _) _)
 
 ------------------------------------------------------------------------
 -- Preservation. A corollary of Muro.Typing.pres. The step keeps the

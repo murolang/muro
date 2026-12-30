@@ -53,15 +53,24 @@ defmodule Muro.EmitExamples do
     |> Path.wildcard()
     |> Enum.sort()
     |> Enum.reject(fn path -> Enum.any?(@exclude, &String.ends_with?(path, &1)) end)
-    |> Enum.map(fn path ->
-      rel = Path.relative_to(path, root)
-      if System.get_env("MURO_EMIT_DIGEST") == "1", do: IO.puts(:stderr, rel)
+    |> Task.async_stream(
+      fn path ->
+        rel = Path.relative_to(path, root)
+        if System.get_env("MURO_EMIT_DIGEST") == "1", do: IO.puts(:stderr, rel)
 
-      hash =
-        path |> picture() |> canon_picture() |> :erlang.term_to_binary([:deterministic]) |> sha()
+        hash =
+          path
+          |> picture()
+          |> canon_picture()
+          |> :erlang.term_to_binary([:deterministic])
+          |> sha()
 
-      "#{hash}  #{rel}"
-    end)
+        "#{hash}  #{rel}"
+      end,
+      ordered: true,
+      timeout: :infinity
+    )
+    |> Enum.map(fn {:ok, line} -> line end)
   end
 
   def picture(path) do

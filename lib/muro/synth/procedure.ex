@@ -13,13 +13,18 @@ defmodule Muro.Synth.Procedure do
   `rank/1` orders the candidates that finished.
 
   `traces` is the version-space search on a book's `step` and the
-  observations that `step` supports. It is the only procedure.
+  observations that `step` supports. `numeric` is the CEGAR/CEGIS
+  synthesis procedure for environments with numeric states
+  (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
   """
 
   @type context :: map()
   @type evaluation :: {:ok, map()} | {:out_of_fuel, map()}
 
-  @procedures %{"traces" => Muro.Synth.Procedure.Traces}
+  @procedures %{
+    "numeric" => Muro.Synth.Procedure.Numeric,
+    "traces" => Muro.Synth.Procedure.Traces
+  }
 
   @doc """
   Yield candidates.
@@ -104,22 +109,38 @@ defmodule Muro.Synth.Procedure do
   end
 
   @doc """
-  `traces` when `path` defines `step` after it checks.
+  Select the synthesis procedure for `path` after it checks.
 
-  A book that does not check is `{:error, :book, message}`. A book
-  that checks and does not define `step` has no observations for
-  `traces`, and the message does not name a flag.
+  Returns `Muro.Synth.Procedure.Numeric` when `path` defines the numeric
+  environment interface (`step`, `step-box`, `init-box`, `safe-box`,
+  `num-dims`, `get-dim`), and `Muro.Synth.Procedure.Traces` when `path`
+  defines `step` without that interface. A book that does not check is
+  `{:error, :book, message}`. A book that checks and does not define
+  `step` has no observations, and the message does not name a flag.
   """
   def select(path, fuel) when is_binary(path) and is_integer(fuel) and fuel > 0 do
+    case select_book(path, fuel) do
+      {:ok, mod, _book} -> {:ok, mod}
+      err -> err
+    end
+  end
+
+  @doc false
+  def select_book(path, fuel) when is_binary(path) and is_integer(fuel) and fuel > 0 do
     case Muro.Load.file(path, fuel: fuel) do
       {:error, message} ->
         {:error, :book, message}
 
       {:ok, book} ->
-        if defines_step?(book) do
-          {:ok, Muro.Synth.Procedure.Traces}
-        else
-          {:error, :usage, no_step_message()}
+        cond do
+          Muro.Synth.Numeric.Host.numeric_book?(book) ->
+            {:ok, Muro.Synth.Procedure.Numeric, book}
+
+          defines_step?(book) ->
+            {:ok, Muro.Synth.Procedure.Traces, book}
+
+          true ->
+            {:error, :usage, no_step_message()}
         end
     end
   end

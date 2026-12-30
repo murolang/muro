@@ -86,6 +86,13 @@ data Frag where
   f-tinc    : ∀ {a} → Frag a → Frag (tinc a)
   f-tsquash : ∀ {x y r} → Frag x → Frag y → Frag r → Frag (tsquash x y r)
   f-trec    : ∀ {A B h f e} → Frag A → Frag B → Frag h → Frag f → Frag e → Frag (trec A B h f e)
+  f-quot    : ∀ {A R} → Frag A → Frag R → Frag (quot A R)
+  f-qcls    : ∀ {a} → Frag a → Frag (qcls a)
+  f-qeq     : ∀ {a b rel r} → Frag a → Frag b → Frag rel → Frag r → Frag (qeq a b rel r)
+  f-qsquash : ∀ {p q r} → Frag p → Frag q → Frag r → Frag (qsquash p q r)
+  f-qind    : ∀ {A R B h f resp e}
+    → Frag A → Frag R → Frag B → Frag h → Frag f → Frag resp → Frag e
+    → Frag (qind A R B h f resp e)
 
 data FragL where
   fl-[] : FragL []
@@ -174,6 +181,15 @@ Frag-ren ρ (f-tinc a) = f-tinc (Frag-ren ρ a)
 Frag-ren ρ (f-tsquash x y r) = f-tsquash (Frag-ren ρ x) (Frag-ren ρ y) (Frag-ren ρ r)
 Frag-ren ρ (f-trec A B h f e) =
   f-trec (Frag-ren ρ A) (Frag-ren ρ B) (Frag-ren ρ h) (Frag-ren ρ f) (Frag-ren ρ e)
+Frag-ren ρ (f-quot A R) = f-quot (Frag-ren ρ A) (Frag-ren ρ R)
+Frag-ren ρ (f-qcls a) = f-qcls (Frag-ren ρ a)
+Frag-ren ρ (f-qeq a b rel r) =
+  f-qeq (Frag-ren ρ a) (Frag-ren ρ b) (Frag-ren ρ rel) (Frag-ren ρ r)
+Frag-ren ρ (f-qsquash p q r) =
+  f-qsquash (Frag-ren ρ p) (Frag-ren ρ q) (Frag-ren ρ r)
+Frag-ren ρ (f-qind A R B h f resp e) =
+  f-qind (Frag-ren ρ A) (Frag-ren ρ R) (Frag-ren ρ B) (Frag-ren ρ h)
+         (Frag-ren ρ f) (Frag-ren ρ resp) (Frag-ren ρ e)
 
 FragL-ren ρ fl-[] = fl-[]
 FragL-ren ρ (fl-∷ t ts) = fl-∷ (Frag-ren ρ t) (FragL-ren ρ ts)
@@ -239,6 +255,16 @@ Frag-unren ρ (tsquash x y r) (f-tsquash Fx Fy Fr) =
   f-tsquash (Frag-unren ρ x Fx) (Frag-unren ρ y Fy) (Frag-unren ρ r Fr)
 Frag-unren ρ (trec A B h f e) (f-trec FA FB Fh Ff Fe) =
   f-trec (Frag-unren ρ A FA) (Frag-unren ρ B FB) (Frag-unren ρ h Fh) (Frag-unren ρ f Ff) (Frag-unren ρ e Fe)
+Frag-unren ρ (quot A R) (f-quot FA FR) =
+  f-quot (Frag-unren ρ A FA) (Frag-unren ρ R FR)
+Frag-unren ρ (qcls a) (f-qcls Fa) = f-qcls (Frag-unren ρ a Fa)
+Frag-unren ρ (qeq a b rel r) (f-qeq Fa Fb Frel Fr) =
+  f-qeq (Frag-unren ρ a Fa) (Frag-unren ρ b Fb) (Frag-unren ρ rel Frel) (Frag-unren ρ r Fr)
+Frag-unren ρ (qsquash p q r) (f-qsquash Fp Fq Fr) =
+  f-qsquash (Frag-unren ρ p Fp) (Frag-unren ρ q Fq) (Frag-unren ρ r Fr)
+Frag-unren ρ (qind A R B h f resp e) (f-qind FA FR FB Fh Ff Fresp Fe) =
+  f-qind (Frag-unren ρ A FA) (Frag-unren ρ R FR) (Frag-unren ρ B FB) (Frag-unren ρ h Fh)
+         (Frag-unren ρ f Ff) (Frag-unren ρ resp Fresp) (Frag-unren ρ e Fe)
 FragL-unren ρ [] fl-[] = fl-[]
 FragL-unren ρ (t ∷ ts) (fl-∷ Ft Fts) = fl-∷ (Frag-unren ρ t Ft) (FragL-unren ρ ts Fts)
 
@@ -303,6 +329,15 @@ Frag-sub s (f-tinc a) = f-tinc (Frag-sub s a)
 Frag-sub s (f-tsquash x y r) = f-tsquash (Frag-sub s x) (Frag-sub s y) (Frag-sub s r)
 Frag-sub s (f-trec A B h f e) =
   f-trec (Frag-sub s A) (Frag-sub s B) (Frag-sub s h) (Frag-sub s f) (Frag-sub s e)
+Frag-sub s (f-quot A R) = f-quot (Frag-sub s A) (Frag-sub s R)
+Frag-sub s (f-qcls a) = f-qcls (Frag-sub s a)
+Frag-sub s (f-qeq a b rel r) =
+  f-qeq (Frag-sub s a) (Frag-sub s b) (Frag-sub s rel) (Frag-sub s r)
+Frag-sub s (f-qsquash p q r) =
+  f-qsquash (Frag-sub s p) (Frag-sub s q) (Frag-sub s r)
+Frag-sub s (f-qind A R B h f resp e) =
+  f-qind (Frag-sub s A) (Frag-sub s R) (Frag-sub s B) (Frag-sub s h)
+         (Frag-sub s f) (Frag-sub s resp) (Frag-sub s e)
 
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)
@@ -427,3 +462,41 @@ Frag-coeTrunc Fr Fs FB Fe =
     (f-lam (Frag-inst FB Fr)
       (f-tinc (f-coe (Frag-wk Fr) (Frag-wk Fs) (Frag-wk₁ FB) f-var)))
     Fe
+
+Frag-quotRelKind : ∀ {n} {A : Tm n} → Frag A → Frag (quotRelKind A)
+Frag-quotRelKind FA = f-pi FA (f-pi (Frag-wk FA) f-typ)
+
+Frag-qindMotKind : ∀ {n} {A R : Tm n} → Frag A → Frag R → Frag (qindMotKind A R)
+Frag-qindMotKind FA FR = f-pi (f-quot FA FR) f-typ
+
+Frag-etaPathTm : ∀ {n} {p : Tm n} → Frag p → Frag (etaPathTm p)
+Frag-etaPathTm Fp = f-plam (f-papp (Frag-wk Fp) f-var)
+
+Frag-isSetTy : ∀ {n} {X : Tm n} → Frag X → Frag (isSetTy X)
+Frag-isSetTy FX =
+  f-pi FX
+    (f-pi (Frag-wk FX)
+      (f-pi (f-pathP (Frag-wk (Frag-wk (Frag-wk FX))) f-var f-var)
+        (f-pi (f-pathP (Frag-wk (Frag-wk (Frag-wk (Frag-wk FX)))) f-var f-var)
+          (f-pathP
+            (f-pathP (Frag-wk (Frag-wk (Frag-wk (Frag-wk (Frag-wk (Frag-wk FX)))))) f-var f-var)
+            (Frag-etaPathTm f-var)
+            (Frag-etaPathTm f-var)))))
+
+Frag-qindSetTy : ∀ {n} {A R B : Tm n} → Frag A → Frag R → Frag B → Frag (qindSetTy A R B)
+Frag-qindSetTy FA FR FB =
+  f-pi (f-quot FA FR) (Frag-isSetTy (f-app (Frag-wk FB) f-var))
+
+Frag-qindClsTy : ∀ {n} {A B : Tm n} → Frag A → Frag B → Frag (qindClsTy A B)
+Frag-qindClsTy FA FB = f-pi FA (f-app (Frag-wk FB) (f-qcls f-var))
+
+Frag-qindRespTy : ∀ {n} {A R B f : Tm n}
+  → Frag A → Frag R → Frag B → Frag f → Frag (qindRespTy A R B f)
+Frag-qindRespTy FA FR FB Ff =
+  f-pi FA
+    (f-pi (Frag-wk FA)
+      (f-pi (f-app (f-app (Frag-wk (Frag-wk FR)) f-var) f-var)
+        (f-pathP
+          (f-app (Frag-wk (Frag-wk (Frag-wk (Frag-wk FB)))) (f-qeq f-var f-var f-var f-var))
+          (f-app (Frag-wk (Frag-wk (Frag-wk Ff))) f-var)
+          (f-app (Frag-wk (Frag-wk (Frag-wk Ff))) f-var))))
