@@ -8,15 +8,24 @@ defmodule Muro.CLI.Mutate do
   def options do
     fuel = Integer.to_string(Muro.Check.default_fuel())
     cap = Integer.to_string(Muro.Mutate.default_max_mutants())
+    run_cap = Integer.to_string(Muro.Mutate.default_max_mutants_per_run())
+    timeout = Integer.to_string(Muro.Mutate.default_timeout_ms())
 
     [
       %{
         name: :only,
         type: :keep,
         value: "NAME",
-        default: "every run definition in the file",
+        default: "every run def (or model evidence with --evidence)",
         doc:
-          "Mutate this run definition. Repeat the flag for more than one. A name that is not a run definition in the file is an error. The report stays in file order."
+          "Mutate this definition. Repeat the flag for more than one. Without --evidence, a name that is not a run definition in the file is an error. With --evidence, both run definitions and model/specification evidence definitions are accepted. The report stays in file order."
+      },
+      %{
+        name: :evidence,
+        type: :boolean,
+        default: "false",
+        doc:
+          "Mutate evidence definitions that act as computational models or specifications (excluding theorems and proofs), enable numeric literal perturbation and transition-target redirection, and report per-definition theorem survival and breakage."
       },
       %{
         name: :json,
@@ -42,6 +51,22 @@ defmodule Muro.CLI.Mutate do
           "Stop after N candidates of each definition. 0 prints the header and no mutants. A candidate whose body is the original body is not counted."
       },
       %{
+        name: :max_mutants,
+        type: :integer,
+        value: "N",
+        default: "omitted (unlimited) for run mode; #{run_cap} when --evidence is set",
+        doc:
+          "Cap total candidates classified across the whole run using deterministic round-robin selection across definitions. Truncation is reported when candidates are dropped."
+      },
+      %{
+        name: :timeout_ms,
+        type: :integer,
+        value: "N",
+        default: "omitted (unlimited) for run mode; #{timeout} when --evidence is set",
+        doc:
+          "Per-mutant wall-clock timeout in milliseconds. A mutant that exceeds N is stopped and classified as timeout, distinct from theorem kills, survivors, and invalid mutants."
+      },
+      %{
         name: :max_survivors,
         type: :integer,
         value: "N",
@@ -56,13 +81,14 @@ defmodule Muro.CLI.Mutate do
   def help do
     Muro.CLI.Text.page([
       Muro.CLI.Text.prose("""
-      muro mutate reads one .muro file and changes each run definition in small, type-preserving ways, then checks the book again. Evidence, spec, data, and the prelude are left as written. A killed mutant names the evidence that now fails. A surviving mutant type-checks, does not convert with the original body, and leaves every re-checked definition checking. A survivor means the evidence does not rule the change out. It is not acceptance of the original program. Each classified mutant prints "<id> <operator> <outcome>" on standard error as it is classified. The report follows on standard output. out of fuel is counted on its own. It is not acceptance.
+      muro mutate reads one .muro file and changes each run definition in small, type-preserving ways, then checks the book again. By default evidence, spec, data, and the prelude are left as written. Pass --evidence to also mutate evidence definitions that act as computational models or specifications (excluding theorems and proofs), using match-arm swaps, constructor replacements, numeric literal perturbations, and transition-target redirects, and reporting per mutated definition which dependent theorems break and which still check (flagging potential vacuity). A killed mutant names the evidence that now fails. A surviving mutant type-checks, does not convert with the original body, and leaves every re-checked definition checking. A survivor means the evidence does not rule the change out. It is not acceptance of the original program. Each classified mutant prints "<id> <operator> <outcome>" on standard error as it is classified. The report follows on standard output. out of fuel and timeout are counted on their own and are distinct from invalid/discarded mutants and genuine theorem kills.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
-          "muro mutate path.muro [--only NAME] [--json] [--fuel N]",
-          "    [--max-mutants-per-def N] [--max-survivors N]"
+          "muro mutate path.muro [--only NAME] [--evidence] [--json] [--fuel N]",
+          "    [--max-mutants-per-def N] [--max-mutants N] [--timeout-ms N]",
+          "    [--max-survivors N]"
         ])
       ),
       Muro.CLI.Text.section(
@@ -78,6 +104,8 @@ defmodule Muro.CLI.Mutate do
           [
             {"muro mutate book.muro --only one --max-mutants-per-def 1",
              "Classify one candidate of the definition one."},
+            {"muro mutate book.muro --evidence --max-mutants 50",
+             "Mutate model/specification evidence definitions with a cap of 50."},
             {"muro mutate book.muro --only one --max-mutants-per-def 0 --json",
              "Print the JSON summary and no mutants."},
             {"muro mutate book.muro --only one --max-mutants-per-def 0 --max-survivors 0",
@@ -120,7 +148,13 @@ defmodule Muro.CLI.Mutate do
       Keyword.get(opts, :max_mutants_per_def, Muro.Mutate.default_max_mutants()) < 0 ->
         {:raise, "", "--max-mutants-per-def must be a non-negative integer"}
 
-      survivor_negative?(Keyword.get(opts, :max_survivors)) ->
+      negative_opt?(Keyword.get(opts, :max_mutants)) ->
+        {:raise, "", "--max-mutants must be a non-negative integer"}
+
+      non_positive_opt?(Keyword.get(opts, :timeout_ms)) ->
+        {:raise, "", "--timeout-ms must be a positive integer"}
+
+      negative_opt?(Keyword.get(opts, :max_survivors)) ->
         {:raise, "", "--max-survivors must be a non-negative integer"}
 
       true ->
@@ -128,23 +162,31 @@ defmodule Muro.CLI.Mutate do
     end
   end
 
-  defp survivor_negative?(value) when is_integer(value), do: value < 0
-  defp survivor_negative?(_value), do: false
+  defp negative_opt?(value) when is_integer(value), do: value < 0
+  defp negative_opt?(_value), do: false
+
+  defp non_positive_opt?(value) when is_integer(value), do: value <= 0
+  defp non_positive_opt?(_value), do: false
 
   defp report(path, opts) do
     fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    evidence? = Keyword.get(opts, :evidence, false)
     max_m = Keyword.get(opts, :max_mutants_per_def, Muro.Mutate.default_max_mutants())
     max_s = Keyword.get(opts, :max_survivors)
 
-    report_opts = [
-      only: Keyword.get_values(opts, :only),
-      fuel: fuel,
-      max_mutants_per_def: max_m,
-      max_survivors: max_s,
-      # During classification, before the report, so the Mix task and the
-      # executable print the same progress line.
-      on_mutant: &progress/1
-    ]
+    report_opts =
+      [
+        only: Keyword.get_values(opts, :only),
+        evidence: evidence?,
+        fuel: fuel,
+        max_mutants_per_def: max_m,
+        max_survivors: max_s,
+        # During classification, before the report, so the Mix task and the
+        # executable print the same progress line.
+        on_mutant: &progress/1
+      ]
+      |> maybe_put(:max_mutants, Keyword.get(opts, :max_mutants))
+      |> maybe_put(:timeout_ms, Keyword.get(opts, :timeout_ms))
 
     case Muro.Mutate.report(path, report_opts) do
       {:ok, report} ->
@@ -161,6 +203,9 @@ defmodule Muro.CLI.Mutate do
         {:raise, "", message}
     end
   end
+
+  defp maybe_put(opts, _key, nil), do: opts
+  defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
 
   defp render(report, opts) do
     text =

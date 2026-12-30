@@ -1,0 +1,52 @@
+-- Fixture for evidence-model mutation: pairs meaningful theorems with
+-- deliberately vacuous theorems so mix muro.mutate --evidence must flag the
+-- vacuous ones and clear the meaningful ones.
+
+import "std:le.muro"
+
+data Mode : Type where
+  ready : Mode
+  active : Mode
+  fault : Mode
+
+data Act : Type where
+  go : Act
+  stop : Act
+
+def State : spec Type := Mode
+
+def policy : run Π (m : Mode) → Act :=
+  λ (m : Mode) →
+    match m motive (λ _ → Act)
+      | ready => go
+      | active => go
+      | fault => stop
+
+def reward : evidence Π (m : Mode) → Nat :=
+  λ (m : Mode) →
+    match m motive (λ _ → Nat)
+      | ready => 10
+      | active => 20
+      | fault => 0
+
+def stepModel : evidence Π (+ m : State) → Π (a : Act) → State :=
+  λ (+ m : State) → λ (a : Act) →
+    match m motive (λ _ → State)
+      | ready => (match a motive (λ _ → State) | go => active | stop => fault)
+      | active => (match a motive (λ _ → State) | go => active | stop => fault)
+      | fault => fault
+
+def unrelated-policy : evidence {policy ready ≡ go : Act} := refl
+
+def meaningful-step-go : evidence {stepModel ready go ≡ active : State} := refl
+
+def meaningful-via-lemma : evidence {stepModel ready go ≡ active : State} :=
+  meaningful-step-go
+
+def vacuous-refl : evidence Π (+ m : State) → Π (a : Act) → {stepModel m a ≡ stepModel m a : State} :=
+  λ (+ m : State) → λ (a : Act) → refl
+
+def meaningful-reward-active : evidence {reward active ≡ 20 : Nat} := refl
+
+def vacuous-nonneg : evidence Π (m : Mode) → Le 0 (reward m) :=
+  λ (m : Mode) → tt
