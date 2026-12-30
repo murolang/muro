@@ -42,6 +42,20 @@ defmodule Muro.SynthNumericTest do
     batch-synth-policy-lane
   )
 
+  @faithful_swimmer_theorems ~w(
+    abs-move-sound
+    abs-safe-reward-sound
+    abs-phase-action-reward-lo
+    abs-phase-action-reward-hi
+    abs-safe-action-reward-lo
+    abs-safe-action-reward-hi
+    safe-corner-exit-witness
+    c-tier-safe-le-tube
+    c-abs-bellman-fixed
+    concrete-const-return-ub
+    concrete-init-beats-all-const-actions
+  )
+
   @gpu_theorems ~w(
     synth-policy-nat-agrees
     synth-policy-u32-no-overflow
@@ -798,12 +812,28 @@ defmodule Muro.SynthNumericTest do
     refute Enum.any?(parsed, &(&1[:kind] == :axiom))
     refute has_hole?(parsed)
 
-    for name <- @graded_theorems ++ @graded_gpu_theorems do
+    for name <- @graded_theorems ++ @graded_gpu_theorems ++ @faithful_swimmer_theorems do
       assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
              "missing #{name} in #{@swimmer_pol}"
 
       assert body != nil
     end
+
+    # Verify walled set-quotient and faithful 9-action structure (no fiat failure, no absPolicy in absActToQ).
+    assert committed =~ "def QState : spec Type := Quot AbsState AbsEquiv"
+    assert committed =~ "def QNat : spec Type := Quot Nat NatEq"
+
+    assert committed =~
+             "def absToQ : evidence Π (s : AbsState) → QState :=\n  λ (s : AbsState) → qcls s"
+
+    assert committed =~ "qind AbsState AbsEquiv"
+
+    assert committed =~
+             "def absSafeReward : evidence Nat :=\n  reward-box-lo safe-box (mkAct tZero tZero)"
+
+    assert committed =~ "policy-at (fst (embed s)) (snd (embed s))"
+    assert committed =~ "tierToQAct (absTier (absMove s a))"
+    refute committed =~ "c-action-eq"
 
     # Regenerate from scratch using the general synthesizer (zero seeding).
     dir = tmp("swimmer_regen")
@@ -853,6 +883,10 @@ defmodule Muro.SynthNumericTest do
           "concrete-init-return-bound",
           "abs-coindHomo",
           "abs-policy-cshrl-optimal",
+          "abs-move-sound",
+          "safe-corner-exit-witness",
+          "c-tier-safe-le-tube",
+          "concrete-init-beats-all-const-actions",
           "synth-policy-u32-agrees-all-phases",
           "next-phase-u32-agrees-all-phases",
           "batch-synth-policy-lane",
@@ -906,6 +940,50 @@ defmodule Muro.SynthNumericTest do
 
     assert {:error, msg_rate} = Muro.check_file(tampered_rate)
     assert msg_rate =~ "cegar-leaf-"
+  end
+
+  @tag timeout: 120_000
+  test "Swimmer faithful abstraction refuses cert-rate-num=0 and absPolicy tampering" do
+    committed = File.read!(@swimmer_pol)
+    dir = tmp("swimmer_faithful_tamper")
+
+    tampered_zero = Path.join(dir, "swimmer_tampered_rate_zero.muro")
+
+    File.write!(
+      tampered_zero,
+      committed
+      |> String.replace(
+        "import \"rl_swimmer_numeric.muro\"",
+        "import \"#{Path.expand(@swimmer_env)}\""
+      )
+      |> String.replace(
+        "def cert-rate-num : run Nat := 65753",
+        "def cert-rate-num : run Nat := 0"
+      )
+    )
+
+    assert {:error, msg_zero} = Muro.check_file(tampered_zero)
+    assert msg_zero =~ "c-tier-safe-le-tube"
+    assert msg_zero =~ "const-cap-lt-cert"
+
+    tampered_pol = Path.join(dir, "swimmer_tampered_abspolicy.muro")
+
+    File.write!(
+      tampered_pol,
+      committed
+      |> String.replace(
+        "import \"rl_swimmer_numeric.muro\"",
+        "import \"#{Path.expand(@swimmer_env)}\""
+      )
+      |> String.replace(
+        "| qtSafe => (mkAct tZero tZero)",
+        "| qtSafe => (mkAct tPos tZero)"
+      )
+    )
+
+    assert {:error, msg_pol} = Muro.check_file(tampered_pol)
+    assert msg_pol =~ "abs-homo-policy-correct"
+    assert msg_pol =~ "abs-safe-reward-sound"
   end
 
   @tag timeout: 120_000
