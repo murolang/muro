@@ -1037,6 +1037,14 @@ mix muro.check examples/rl_inverted_pendulum.muro examples/rl_inverted_pendulum_
 mix muro.emit examples/rl_inverted_pendulum_reals.muro --backend wgsl --out out
 ```
 
+## lower-rust-verified/
+
+[Verified Rust lowering core](lower-rust-verified.md). `rust-core.muro` defines the first-slice integer and `Option` Rust syntax, fuel-free big-step evaluators for both the Rust subset (`eval-rust`) and a deep embedding of target Muro terms (`eval-target`), the syntax-tree translator (`translate-expr`, `translate-fn`, `lower-pprog`), and the semantic preservation theorems (`preserve-expr`, `rust-lowering-preserves-semantics`, `preserve-fn`, `lower-pexpr-preserves-semantics`).
+
+```
+mix muro.check examples/lower-rust-verified/rust-core.muro
+```
+
 ## Adding a file
 
 1. Put it in `examples/`. Use only `run` / `run internal` / `spec` / `evidence`.
