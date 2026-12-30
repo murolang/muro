@@ -8,7 +8,7 @@
 --   cos(x) = sum_{j>=0} (-1)^j x^(2j) / (2j)!
 --   sin(x) = sum_{j>=0} (-1)^j x^(2j+1) / (2j+1)!
 --
--- Key proved results (zero axioms, postulates, holes, or believe; structural
+-- Key proved results (zero axioms, postulates, and holes; structural
 -- recursion only):
 --   1. General alternating-series trap lemma (alt-trap, alt-split, alt-tail-bounds):
 --      for any non-increasing positive-denominator fraction sequence t, every

@@ -2,8 +2,10 @@ defmodule Muro.Synth.Numeric.Features do
   @moduledoc false
 
   # Generic numeric Feature Template Language (FTL), following the
-  # CSH-RL continuous feature template language (axis comparisons and
-  # small-integer linear combinations over state coordinates):
+  # CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+  # continuous feature template language (axis comparisons,
+  # small-integer linear combinations over state coordinates, and
+  # periodic square-wave phase oscillator predicates):
   # https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1
   #
   # Every linear comparison over biased Nat coordinates u_i = v_i + bias:
@@ -11,8 +13,12 @@ defmodule Muro.Synth.Numeric.Features do
   # is normalized into an unsigned Nat inequality without subtraction:
   #   sum_i ps_i * u_i + cl < sum_i ns_i * u_i + cr
   # where ps_i = max(w_i, 0), ns_i = max(-w_i, 0), and min(cl, cr) = 0.
+  #
+  # Every periodic oscillator predicate over controller phase phi in 0..P-1:
+  #   ((phi + offset) mod period) < width
+  # is a domain-independent square-wave basis feature on Z / P Z.
 
-  @type t :: %{
+  @type linear_t :: %{
           weights: [integer()],
           threshold: integer(),
           kind: :axis | :diag | :linear,
@@ -22,10 +28,19 @@ defmodule Muro.Synth.Numeric.Features do
           cr: non_neg_integer()
         }
 
+  @type osc_t :: %{
+          kind: :osc,
+          offset: non_neg_integer(),
+          width: pos_integer(),
+          period: pos_integer()
+        }
+
+  @type t :: linear_t() | osc_t()
+
   @doc """
   Construct a normalized linear feature `sum_i weights_i * (u_i - bias) < threshold`.
   """
-  @spec linear([integer()], integer(), non_neg_integer(), :axis | :diag | :linear) :: t()
+  @spec linear([integer()], integer(), non_neg_integer(), :axis | :diag | :linear) :: linear_t()
   def linear(weights, threshold, bias, kind \\ :linear)
       when is_list(weights) and is_integer(threshold) and is_integer(bias) and bias >= 0 do
     ps = Enum.map(weights, &max(&1, 0))
@@ -47,6 +62,54 @@ defmodule Muro.Synth.Numeric.Features do
   end
 
   @doc """
+  Construct a periodic square-wave oscillator feature `((phi + offset) mod period) < width`.
+  """
+  @spec osc(non_neg_integer(), pos_integer(), pos_integer()) :: osc_t()
+  def osc(offset, width, period)
+      when is_integer(period) and period >= 2 and is_integer(offset) and offset >= 0 and
+             is_integer(width) and width >= 1 and width < period do
+    %{
+      kind: :osc,
+      offset: rem(offset, period),
+      width: width,
+      period: period
+    }
+  end
+
+  @doc """
+  Generate generic periodic square-wave oscillator features for a period `P >= 2`.
+
+  Ordered from symmetric half-duty square waves (for all phase offsets `0..P-1`)
+  to quarter-duty and three-quarter-duty waves when `P` is divisible by 4.
+  """
+  @spec generate_osc(pos_integer(), keyword()) :: [osc_t()]
+  def generate_osc(period, opts \\ []) when is_integer(period) and period >= 2 do
+    include_non_half = Keyword.get(opts, :include_non_half, false)
+    half = div(period, 2)
+
+    widths =
+      cond do
+        not include_non_half ->
+          [half]
+
+        period >= 4 and rem(period, 4) == 0 ->
+          q = div(period, 4)
+          Enum.uniq([half, q, period - q])
+
+        period >= 3 ->
+          Enum.uniq([half, 1, period - 1])
+
+        true ->
+          [half]
+      end
+
+    for w <- widths, off <- 0..(period - 1) do
+      osc(off, w, period)
+    end
+    |> Enum.uniq_by(&canonical_key/1)
+  end
+
+  @doc """
   Generate generic FTL features for `num_dims` dimensions with offset `bias`.
 
   Options:
@@ -56,7 +119,7 @@ defmodule Muro.Synth.Numeric.Features do
     * `:include_multi` - include 3+ term small-integer linear combinations when
       `num_dims >= 3` (default: `false`)
   """
-  @spec generate(pos_integer(), non_neg_integer(), keyword()) :: [t()]
+  @spec generate(pos_integer(), non_neg_integer(), keyword()) :: [linear_t()]
   def generate(num_dims, bias, opts \\ []) when is_integer(num_dims) and num_dims >= 1 do
     max_coeff = Keyword.get(opts, :max_coeff, 4)
     cex_coords = Keyword.get(opts, :cex_coords, [])
@@ -114,8 +177,6 @@ defmodule Muro.Synth.Numeric.Features do
   defp adaptive_thresholds(_num_dims, _bias, [], _max_c), do: []
 
   defp adaptive_thresholds(num_dims, bias, cex_coords, max_c) do
-    # Extract distinct small signed threshold values from counterexample states
-    # and midpoint shifts, keeping the set compact and deterministic.
     axis_feats =
       for d <- 0..(num_dims - 1),
           t <- distinct_signed_vals(cex_coords, d, bias, 4),
@@ -164,7 +225,6 @@ defmodule Muro.Synth.Numeric.Features do
   end
 
   defp multi_term_features(num_dims, bias) when num_dims <= 6 do
-    # Small-integer vectors with weights in {-1, 0, 1} and >= 3 non-zero entries.
     choices = List.duplicate([-1, 0, 1], num_dims)
 
     cartesian(choices)
@@ -192,14 +252,26 @@ defmodule Muro.Synth.Numeric.Features do
   end
 
   @doc false
-  def canonical_key(%{ps: ps, ns: ns, cl: cl, cr: cr}), do: {ps, ns, cl, cr}
+  def canonical_key(%{kind: :osc, offset: o, width: w, period: p}), do: {:osc, o, w, p}
+  def canonical_key(%{ps: ps, ns: ns, cl: cl, cr: cr}), do: {:lin, ps, ns, cl, cr}
 
   @doc """
   Evaluate a normalized linear feature on biased `Nat` coordinates.
   Matches Muro's `eval-feature` bit-for-bit.
   """
   @spec eval(t(), [non_neg_integer()]) :: boolean()
-  def eval(%{ps: ps, ns: ns, cl: cl, cr: cr}, coords) do
+  def eval(feat, coords), do: eval_at(feat, 0, coords)
+
+  @doc """
+  Evaluate a linear or periodic oscillator feature at phase `phi` and biased `Nat` coordinates.
+  Matches Muro's `eval-feature` bit-for-bit.
+  """
+  @spec eval_at(t(), non_neg_integer(), [non_neg_integer()]) :: boolean()
+  def eval_at(%{kind: :osc, offset: off, width: wid, period: per}, phi, _coords) do
+    rem(phi + off, per) < wid
+  end
+
+  def eval_at(%{ps: ps, ns: ns, cl: cl, cr: cr}, _phi, coords) do
     lhs = dot(ps, coords) + cl
     rhs = dot(ns, coords) + cr
     lhs < rhs
@@ -210,9 +282,17 @@ defmodule Muro.Synth.Numeric.Features do
   defp dot([w | ws], [u | us]), do: w * u + dot(ws, us)
 
   @doc """
-  Human-readable string representation of a numeric feature (dimension-generic).
+  Human-readable string representation of a numeric or oscillator feature (dimension-generic).
   """
   @spec render(t()) :: String.t()
+  def render(%{kind: :osc, offset: 0, width: wid, period: per}) do
+    "(phi mod #{per}) < #{wid}"
+  end
+
+  def render(%{kind: :osc, offset: off, width: wid, period: per}) do
+    "((phi + #{off}) mod #{per}) < #{wid}"
+  end
+
   def render(%{weights: weights, threshold: threshold}) do
     terms =
       weights
@@ -243,9 +323,13 @@ defmodule Muro.Synth.Numeric.Features do
   end
 
   @doc """
-  Render a feature as a Muro `Feature` term (`linFeat ...`).
+  Render a feature as a Muro `Feature` term (`linFeat ...` or `oscFeat ...`).
   """
   @spec muro_term(t()) :: String.t()
+  def muro_term(%{kind: :osc, offset: off, width: wid, period: per}) do
+    "(oscFeat #{off} #{wid} #{per})"
+  end
+
   def muro_term(%{ps: ps, ns: ns, cl: cl, cr: cr}) do
     "(linFeat #{muro_nlist(ps)} #{muro_nlist(ns)} #{cl} #{cr})"
   end
@@ -258,9 +342,15 @@ defmodule Muro.Synth.Numeric.Features do
   Return the sorted list of state dimension indices read by a feature.
   """
   @spec used_dims(t()) :: [non_neg_integer()]
+  def used_dims(%{kind: :osc}), do: []
+
   def used_dims(%{weights: weights}) do
     weights
     |> Enum.with_index()
     |> Enum.flat_map(fn {w, d} -> if w != 0, do: [d], else: [] end)
   end
+
+  @doc false
+  def uses_phase?(%{kind: :osc}), do: true
+  def uses_phase?(_), do: false
 end
