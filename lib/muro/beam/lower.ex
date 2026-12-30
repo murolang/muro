@@ -1139,16 +1139,14 @@ defmodule Muro.Beam.Lower do
     call_strict(helper_def_name(name, length(args)), arg_tms, ctr)
   end
 
-  defp lower_expr({:bif_call, _, :erlang, fun, args}, env, ctr) do
-    lower_erlang_bif(fun, args, env, ctr)
+  defp lower_expr({:bif_call, _, mod, fun, args}, env, ctr) do
+    lower_bif_call(mod, fun, args, env, ctr)
   end
 
-  defp lower_expr({:bif_call, _, :maps, fun, args}, env, ctr) do
-    lower_maps_bif(fun, args, env, ctr)
-  end
-
-  defp lower_expr({:bif_call, _, Map, fun, args}, env, ctr) do
-    lower_elixir_map_bif(fun, args, env, ctr)
+  defp lower_expr({:ho_call, _, mod, fun, arity, data_args, fun_ir}, env, ctr) do
+    {data_tms, ctr} = lower_expr_list(data_args, env, ctr)
+    {fun_tm, ctr} = lower_ho_fun(fun_ir, env, ctr)
+    {build_ho_call(mod, fun, arity, data_tms, fun_tm), ctr}
   end
 
   defp bind_scruts([], _env, acc, ctr, finish) do
@@ -1173,6 +1171,12 @@ defmodule Muro.Beam.Lower do
     {body, ctr} = bind_scruts(rest, env, [s_var | acc], ctr, finish)
     {bind_val(scrut_tm, s_var, body), ctr}
   end
+
+  defp lower_bif_call(:erlang, fun, args, env, ctr), do: lower_erlang_bif(fun, args, env, ctr)
+  defp lower_bif_call(:maps, fun, args, env, ctr), do: lower_maps_bif(fun, args, env, ctr)
+  defp lower_bif_call(Map, fun, args, env, ctr), do: lower_elixir_map_bif(fun, args, env, ctr)
+  defp lower_bif_call(:lists, fun, args, env, ctr), do: lower_lists_bif(fun, args, env, ctr)
+  defp lower_bif_call(Enum, fun, args, env, ctr), do: lower_elixir_enum_bif(fun, args, env, ctr)
 
   defp lower_erlang_bif(:+, [a], env, ctr), do: lower_unop("b_pos", a, env, ctr)
   defp lower_erlang_bif(:-, [a], env, ctr), do: lower_unop("b_neg", a, env, ctr)
@@ -1228,6 +1232,161 @@ defmodule Muro.Beam.Lower do
 
   defp lower_erlang_bif(:map_get, [k, m], env, ctr),
     do: lower_binop("b_map_get2", k, m, env, ctr)
+
+  defp lower_erlang_bif(:++, [a, b], env, ctr),
+    do: lower_binop("b_list_append", a, b, env, ctr)
+
+  defp lower_erlang_bif(:--, [a, b], env, ctr),
+    do: lower_binop("b_list_subtract", a, b, env, ctr)
+
+  defp lower_lists_bif(:reverse, [xs], env, ctr),
+    do: lower_unop("b_lists_reverse1", xs, env, ctr)
+
+  defp lower_lists_bif(:reverse, [xs, rest], env, ctr),
+    do: lower_binop("b_lists_reverse2", xs, rest, env, ctr)
+
+  defp lower_lists_bif(:member, [elem, xs], env, ctr),
+    do: lower_binop("b_lists_member", elem, xs, env, ctr)
+
+  defp lower_lists_bif(:append, [a, b], env, ctr),
+    do: lower_binop("b_list_append", a, b, env, ctr)
+
+  defp lower_lists_bif(:sum, [xs], env, ctr),
+    do: lower_unop("b_lists_sum", xs, env, ctr)
+
+  defp lower_lists_bif(:last, [xs], env, ctr),
+    do: lower_unop("b_lists_last", xs, env, ctr)
+
+  defp lower_lists_bif(:nth, [idx, xs], env, ctr),
+    do: lower_binop("b_lists_nth", idx, xs, env, ctr)
+
+  defp lower_lists_bif(:max, [xs], env, ctr),
+    do: lower_unop("b_lists_max", xs, env, ctr)
+
+  defp lower_lists_bif(:min, [xs], env, ctr),
+    do: lower_unop("b_lists_min", xs, env, ctr)
+
+  defp lower_lists_bif(:delete, [elem, xs], env, ctr),
+    do: lower_binop("b_lists_delete", elem, xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:sum, [xs], env, ctr),
+    do: lower_unop("b_enum_sum", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:reverse, [xs], env, ctr),
+    do: lower_unop("b_enum_reverse1", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:reverse, [xs, rest], env, ctr),
+    do: lower_binop("b_enum_reverse2", xs, rest, env, ctr)
+
+  defp lower_elixir_enum_bif(:member?, [xs, elem], env, ctr),
+    do: lower_binop("b_enum_member", xs, elem, env, ctr)
+
+  defp lower_elixir_enum_bif(:__in__, [elem, xs], env, ctr),
+    do: lower_binop("b_enum_in", elem, xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:count, [xs], env, ctr),
+    do: lower_unop("b_enum_count1", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:empty?, [xs], env, ctr),
+    do: lower_unop("b_enum_empty", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:min, [xs], env, ctr),
+    do: lower_unop("b_enum_min", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:max, [xs], env, ctr),
+    do: lower_unop("b_enum_max", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:concat, [a, b], env, ctr),
+    do: lower_binop("b_enum_concat2", a, b, env, ctr)
+
+  defp lower_elixir_enum_bif(:at, [xs, idx], env, ctr),
+    do: lower_binop("b_enum_at2", xs, idx, env, ctr)
+
+  defp lower_elixir_enum_bif(:at, [xs, idx, defv], env, ctr),
+    do: lower_triop("b_enum_at3", xs, idx, defv, env, ctr)
+
+  defp lower_elixir_enum_bif(:any?, [xs], env, ctr),
+    do: lower_unop("b_enum_any1", xs, env, ctr)
+
+  defp lower_elixir_enum_bif(:all?, [xs], env, ctr),
+    do: lower_unop("b_enum_all1", xs, env, ctr)
+
+  defp lower_ho_fun({:ho_local, loc, name, arity}, env, ctr) do
+    {params, ctr} = fresh_list("hp", arity, ctr)
+    arg_tms = append_self_arg(loc, name, arity, Enum.map(params, &{:var, &1}), env)
+
+    call_tm =
+      Enum.reduce(arg_tms, {:def, helper_def_name(name, arity)}, fn a, f -> {:app, f, a} end)
+
+    {wrap_lams(params, call_tm), ctr}
+  end
+
+  defp lower_ho_fun({:ho_bif, _loc, mod, fun, arity}, env, ctr) do
+    {params, ctr} = fresh_list("hb", arity, ctr)
+    fake_args = Enum.map(params, &{:var, nil, String.to_atom(&1)})
+    env2 = Map.merge(env, Map.new(params, &{String.to_atom(&1), &1}))
+    {body_tm, ctr} = lower_bif_call(mod, fun, fake_args, env2, ctr)
+    {wrap_lams(params, body_tm), ctr}
+  end
+
+  defp lower_ho_fun({:ho_anon, _loc, param_names, body_ir}, env, ctr) do
+    {params, ctr} = fresh_list("ha", length(param_names), ctr)
+    env2 = Map.merge(env, Map.new(Enum.zip(param_names, params)))
+    {body_tm, ctr} = lower_expr(body_ir, env2, ctr)
+    {wrap_lams(params, body_tm), ctr}
+  end
+
+  defp fresh_list(prefix, n, ctr) do
+    Enum.map_reduce(1..n//1, ctr, fn _, c -> fresh(prefix, c) end)
+  end
+
+  defp build_ho_call(:lists, :foldl, 3, [acc, xs], f),
+    do: app3({:def, "b_lists_foldl"}, f, acc, xs)
+
+  defp build_ho_call(:lists, :foldr, 3, [acc, xs], f),
+    do: app3({:def, "b_lists_foldr"}, f, acc, xs)
+
+  defp build_ho_call(:lists, :map, 2, [xs], f),
+    do: app2({:def, "b_lists_map"}, f, xs)
+
+  defp build_ho_call(:lists, :filter, 2, [xs], f),
+    do: app2({:def, "b_lists_filter"}, f, xs)
+
+  defp build_ho_call(:lists, :any, 2, [xs], f),
+    do: app2({:def, "b_lists_any"}, f, xs)
+
+  defp build_ho_call(:lists, :all, 2, [xs], f),
+    do: app2({:def, "b_lists_all"}, f, xs)
+
+  defp build_ho_call(Enum, :map, 2, [xs], f),
+    do: app2({:def, "b_enum_map"}, xs, f)
+
+  defp build_ho_call(Enum, :filter, 2, [xs], f),
+    do: app2({:def, "b_enum_filter"}, xs, f)
+
+  defp build_ho_call(Enum, :reject, 2, [xs], f),
+    do: app2({:def, "b_enum_reject"}, xs, f)
+
+  defp build_ho_call(Enum, :reduce, 3, [xs, acc], f),
+    do: app3({:def, "b_enum_reduce3"}, xs, acc, f)
+
+  defp build_ho_call(Enum, :reduce, 2, [xs], f),
+    do: app2({:def, "b_enum_reduce2"}, xs, f)
+
+  defp build_ho_call(Enum, :any?, 2, [xs], f),
+    do: app2({:def, "b_enum_any2"}, xs, f)
+
+  defp build_ho_call(Enum, :all?, 2, [xs], f),
+    do: app2({:def, "b_enum_all2"}, xs, f)
+
+  defp build_ho_call(Enum, :count, 2, [xs], f),
+    do: app2({:def, "b_enum_count2"}, xs, f)
+
+  defp build_ho_call(Enum, :find, 2, [xs], f),
+    do: app2({:def, "b_enum_find2"}, xs, f)
+
+  defp build_ho_call(Enum, :find, 3, [xs, defv], f),
+    do: app3({:def, "b_enum_find3"}, xs, defv, f)
 
   defp lower_maps_bif(:get, [k, m], env, ctr), do: lower_binop("b_map_get2", k, m, env, ctr)
   defp lower_maps_bif(:get, [k, m, d], env, ctr), do: lower_triop("b_map_get3", k, m, d, env, ctr)
@@ -1482,6 +1641,8 @@ defmodule Muro.Beam.Lower do
     metas0 = saturate(initial_metas(roles, helpers0))
     Enum.each(roles, fn {_, fn_ir, _, _} -> refuse_fn_guards(fn_ir, metas0) end)
     Enum.each(helpers0, fn {_, fn_ir} -> refuse_fn_guards(fn_ir, metas0) end)
+    Enum.each(roles, fn {_, fn_ir, _, _} -> refuse_fn_effectful_ho(fn_ir, metas0) end)
+    Enum.each(helpers0, fn {_, fn_ir} -> refuse_fn_effectful_ho(fn_ir, metas0) end)
     refuse_init_sync(mod_ir.init, metas0)
     if not is_nil(term_ir), do: refuse_terminate_sync(term_ir, metas0)
 
@@ -1825,6 +1986,21 @@ defmodule Muro.Beam.Lower do
     walk_nodes(args, acc)
   end
 
+  defp analyze_node({:ho_call, _, _mod, _fun, _arity, data_args, fun_ir}, acc) do
+    acc = walk_nodes(data_args, acc)
+    analyze_node(fun_ir, acc)
+  end
+
+  defp analyze_node({:ho_local, _, name, arity}, acc) do
+    %{acc | calls: [{name, arity} | acc.calls]}
+  end
+
+  defp analyze_node({:ho_anon, _, _params, body}, acc) do
+    analyze_node(body, acc)
+  end
+
+  defp analyze_node({:ho_bif, _, _mod, _fun, _arity}, acc), do: acc
+
   defp analyze_node({tag, _, scruts, clauses}, acc) when tag in [:case, :inline_case] do
     acc = walk_nodes(scruts, acc)
 
@@ -1889,6 +2065,80 @@ defmodule Muro.Beam.Lower do
       )
     end
   end
+
+  defp refuse_fn_effectful_ho(fn_ir, metas) do
+    Enum.each(fn_ir.clauses, fn clause ->
+      refuse_effectful_ho_node(clause.guard, metas)
+      refuse_effectful_ho_node(clause.body, metas)
+    end)
+  end
+
+  defp refuse_effectful_ho_node({:ho_call, _loc, mod, fun, arity, data_args, fun_ir}, metas) do
+    ho_label = "#{Reader.format_module(mod)}:#{fun}/#{arity}"
+
+    case fun_ir do
+      {:ho_local, floc, name, a} ->
+        case Map.get(metas, {name, a}) do
+          %{effect?: effect?, sync?: sync?} when effect? or sync? ->
+            throw(
+              {:beam_refuse,
+               "#{format_ir_loc(floc)}: effectful callback #{name}/#{a} in #{ho_label} is not supported"}
+            )
+
+          _ ->
+            :ok
+        end
+
+      {:ho_anon, floc, _params, body} ->
+        flags = analyze_node(body, empty_flags())
+
+        bad_call? =
+          Enum.any?(flags.calls, fn key ->
+            case Map.get(metas, key) do
+              %{effect?: effect?, sync?: sync?} -> effect? or sync?
+              _ -> false
+            end
+          end)
+
+        if flags.effect? or flags.sync? or bad_call? do
+          throw(
+            {:beam_refuse,
+             "#{format_ir_loc(floc)}: effectful callback in #{ho_label} is not supported"}
+          )
+        end
+
+        refuse_effectful_ho_node(body, metas)
+
+      {:ho_bif, _, _, _, _} ->
+        :ok
+    end
+
+    Enum.each(data_args, &refuse_effectful_ho_node(&1, metas))
+  end
+
+  defp refuse_effectful_ho_node({tag, _, scruts, clauses}, metas)
+       when tag in [:case, :inline_case] do
+    Enum.each(scruts, &refuse_effectful_ho_node(&1, metas))
+
+    Enum.each(clauses, fn clause ->
+      refuse_effectful_ho_node(clause.guard, metas)
+      refuse_effectful_ho_node(clause.body, metas)
+    end)
+  end
+
+  defp refuse_effectful_ho_node(node, metas) when is_tuple(node) do
+    node |> Tuple.to_list() |> Enum.each(&refuse_effectful_ho_child(&1, metas))
+  end
+
+  defp refuse_effectful_ho_node(_, _metas), do: :ok
+
+  defp refuse_effectful_ho_child(child, metas) when is_tuple(child),
+    do: refuse_effectful_ho_node(child, metas)
+
+  defp refuse_effectful_ho_child(child, metas) when is_list(child),
+    do: Enum.each(child, &refuse_effectful_ho_child(&1, metas))
+
+  defp refuse_effectful_ho_child(_, _metas), do: :ok
 
   defp refuse_init_sync(init_ir, metas) do
     if Map.fetch!(metas, {:cb, :init}).call_sync? do
@@ -2318,21 +2568,17 @@ defmodule Muro.Beam.Lower do
     {seq_fx(base_pair, bv, rest), ctr}
   end
 
-  defp lower_fx_real({:bif_call, _, :erlang, fun, args}, env, ctr) do
+  defp lower_fx_real({:bif_call, _, mod, fun, args}, env, ctr) do
     lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
-      lower_erlang_bif(fun, fake, env2, ctr)
+      lower_bif_call(mod, fun, fake, env2, ctr)
     end)
   end
 
-  defp lower_fx_real({:bif_call, _, :maps, fun, args}, env, ctr) do
-    lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
-      lower_maps_bif(fun, fake, env2, ctr)
-    end)
-  end
-
-  defp lower_fx_real({:bif_call, _, Map, fun, args}, env, ctr) do
-    lower_fx_bif(args, env, ctr, fn fake, env2, ctr ->
-      lower_elixir_map_bif(fun, fake, env2, ctr)
+  defp lower_fx_real({:ho_call, _, mod, fun, arity, data_args, fun_ir}, env, ctr) do
+    chain_fx(data_args, env, ctr, fn vars, ctr ->
+      data_tms = Enum.map(vars, &{:var, &1})
+      {fun_tm, ctr} = lower_ho_fun(fun_ir, env, ctr)
+      {fx_pair(build_ho_call(mod, fun, arity, data_tms, fun_tm), {:def, "b_nil"}), ctr}
     end)
   end
 
@@ -2593,21 +2839,17 @@ defmodule Muro.Beam.Lower do
     end)
   end
 
-  defp cps_sync({:bif_call, _, :erlang, fun, args}, env, pending, ctr, k) do
+  defp cps_sync({:bif_call, _, mod, fun, args}, env, pending, ctr, k) do
     cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
-      lower_erlang_bif(fun, fake, env2, ctr)
+      lower_bif_call(mod, fun, fake, env2, ctr)
     end)
   end
 
-  defp cps_sync({:bif_call, _, :maps, fun, args}, env, pending, ctr, k) do
-    cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
-      lower_maps_bif(fun, fake, env2, ctr)
-    end)
-  end
-
-  defp cps_sync({:bif_call, _, Map, fun, args}, env, pending, ctr, k) do
-    cps_call_bif(args, env, pending, ctr, k, fn fake, env2, ctr ->
-      lower_elixir_map_bif(fun, fake, env2, ctr)
+  defp cps_sync({:ho_call, _, mod, fun, arity, data_args, fun_ir}, env, pending, ctr, k) do
+    cps_list_vals(data_args, env, pending, ctr, fn vars, fxs, ctr ->
+      data_tms = Enum.map(vars, &{:var, &1})
+      {fun_tm, ctr} = lower_ho_fun(fun_ir, env, ctr)
+      cps_inject(build_ho_call(mod, fun, arity, data_tms, fun_tm), fxs, ctr, k)
     end)
   end
 
