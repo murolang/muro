@@ -3991,6 +3991,105 @@ defmodule Muro.PathTest do
         assert Muro.check_file(shadow_path) == :ok
         assert {:ok, [mjs_path | _]} = Muro.emit_js(shadow_path)
         assert File.read!(mjs_path) =~ "export function useUnit("
+
+        js_alpha_src = """
+        def Choose : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => U32
+              | suc _ => T
+
+        data Box (A : Type) : Type where
+          mkShadow : ((λ (_ : Type) → match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose String A) A) → Box A
+          mkRenamed : ((λ (_ : Type) → match suc 0 motive (λ n → Type) | 0 => A | suc n => Choose String n) A) → Box A
+
+        def z : run Box String → Nat := λ (_ : Box String) → 0
+        """
+
+        js_alpha_path = Path.join(dir, "js_alpha_shadow.muro")
+        File.write!(js_alpha_path, js_alpha_src)
+        assert Muro.check_file(js_alpha_path) == :ok
+        assert {:ok, [alpha_mjs, alpha_dts | _]} = Muro.emit_js(js_alpha_path)
+        dts_text = File.read!(alpha_dts)
+        mjs_text = File.read!(alpha_mjs)
+        assert dts_text =~ ~s(tag: "mkShadow"; readonly fields: readonly [U32])
+        assert dts_text =~ ~s(tag: "mkRenamed"; readonly fields: readonly [U32])
+        assert length(Regex.scan(~r/BigInt\.asUintN\(32,/, mjs_text)) >= 2
+      after
+        File.rm_rf!(dir)
+      end
+    end
+
+    test "LSP hover and Mutate respect binder shadowing in match-bearing constructor field types" do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "muro-binder-shadow-tools-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        lsp_src = """
+        def idUnit : spec Π (_ : Unit) → Type := λ (_ : Unit) → Unit
+
+        def Pick : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => T
+              | suc _ => Unit
+
+        data SwapBox (A : Type) (B : Type) : Type where
+          mkSwap : (match (match tt motive (λ A → idUnit A) | tt => tt) motive (λ _ → Type) | tt => A) → (match 0 motive (λ B → Type) | 0 => B | suc B => Pick Unit B) → SwapBox A B
+
+        def usePoly : spec Π (A : Type) → Π (B : Type) → Π (s : SwapBox B A) → Unit :=
+          λ (A : Type) → λ (B : Type) → λ (s : SwapBox B A) →
+            match s motive (λ _ → Unit)
+              | mkSwap u n => tt
+        """
+
+        lsp_path = Path.join(dir, "lsp_shadow.muro")
+        File.write!(lsp_path, lsp_src)
+        assert Muro.check_file(lsp_path) == :ok
+
+        analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src, workspace_root: dir)
+
+        u_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 15})
+        assert is_map(u_hover)
+        u_val = u_hover["contents"]["value"]
+        assert u_val =~ "| tt => B"
+        refute u_val =~ "idUnit B"
+
+        n_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 17})
+        assert is_map(n_hover)
+        n_val = n_hover["contents"]["value"]
+        assert n_val =~ "| 0 => A"
+        refute n_val =~ "Pick Unit A"
+
+        mut_src = """
+        def Choose : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Nat
+              | suc _ => T
+
+        data Box (A : Type) : Type where
+          mk : (match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose Unit A) → Box A
+
+        def get : run Π (b : Box Unit) → Π (y : Nat) → Nat :=
+          λ (b : Box Unit) → λ (y : Nat) →
+            match b motive (λ _ → Nat)
+              | mk x => y
+        """
+
+        mut_path = Path.join(dir, "mut_shadow.muro")
+        File.write!(mut_path, mut_src)
+        assert Muro.check_file(mut_path) == :ok
+        assert {:ok, rep} = Muro.Mutate.report(mut_path)
+
+        assert Enum.any?(rep.mutants, fn m ->
+                 m.operator == "replace_var" and m.before == "y" and m.after == "x"
+               end)
       after
         File.rm_rf!(dir)
       end

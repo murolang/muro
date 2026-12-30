@@ -1534,6 +1534,56 @@ defmodule Muro.Emit.JS do
      subst_field(u, subst)}
   end
 
+  defp subst_field({:mnat, e, x, p, z, y, s}, subst) do
+    {:mnat, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)),
+     subst_field(z, subst), y, subst_field(s, drop_binder(subst, y))}
+  end
+
+  defp subst_field({:memp, e, x, p}, subst) do
+    {:memp, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x))}
+  end
+
+  defp subst_field({tag, e, x, p, bs}, subst) when tag in [:mdata, :mwbool, :mopt] do
+    bs1 =
+      Enum.map(bs, fn
+        {c, binders, body} when is_list(binders) ->
+          next = Enum.reduce(binders, subst, &drop_binder(&2, &1))
+          {c, binders, subst_field(body, next)}
+
+        {c, ar, body} ->
+          {c, ar, subst_field(body, subst)}
+      end)
+
+    {tag, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)), bs1}
+  end
+
+  defp subst_field({:matom, e, x, p, bs}, subst) do
+    bs1 = Enum.map(bs, fn {aname, body} -> {aname, subst_field(body, subst)} end)
+    {:matom, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)), bs1}
+  end
+
+  defp subst_field({:rwt, eq, x, p, t}, subst) do
+    {:rwt, subst_field(eq, subst), x, subst_field(p, drop_binder(subst, x)),
+     subst_field(t, subst)}
+  end
+
+  defp subst_field({:pathp, x, ty, a, b}, subst) do
+    {:pathp, x, subst_field(ty, drop_binder(subst, x)), subst_field(a, subst),
+     subst_field(b, subst)}
+  end
+
+  defp subst_field({:coe, r, s, i, a, e}, subst) do
+    {:coe, subst_field(r, subst), subst_field(s, subst), i, subst_field(a, drop_binder(subst, i)),
+     subst_field(e, subst)}
+  end
+
+  defp subst_field({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst) do
+    {:hcom, subst_field(r, subst), subst_field(s, subst), j,
+     subst_field(a, drop_binder(subst, j)), subst_field(x, subst), k0,
+     subst_field(u0, drop_binder(subst, k0)), k1, subst_field(u1, drop_binder(subst, k1)), jc,
+     subst_field(c, drop_binder(subst, jc))}
+  end
+
   defp subst_field(t, subst) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&subst_field(&1, subst)) |> List.to_tuple()
   end
@@ -4668,7 +4718,7 @@ defmodule Muro.Emit.JS do
     {:plam, x, mark_free(b, tparams, bind_mark(bound, x))}
   end
 
-  defp mark_free({:nu, x, b}, tparams, bound) when is_binary(x) do
+  defp mark_free({:nu, x, b}, tparams, bound) do
     {:nu, x, mark_free(b, tparams, bind_mark(bound, x))}
   end
 
@@ -4680,6 +4730,57 @@ defmodule Muro.Emit.JS do
   defp mark_free({:munit, e, x, p, u}, tparams, bound) do
     {:munit, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
      mark_free(u, tparams, bound)}
+  end
+
+  defp mark_free({:mnat, e, x, p, z, y, s}, tparams, bound) do
+    {:mnat, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
+     mark_free(z, tparams, bound), y, mark_free(s, tparams, bind_mark(bound, y))}
+  end
+
+  defp mark_free({:memp, e, x, p}, tparams, bound) do
+    {:memp, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x))}
+  end
+
+  defp mark_free({tag, e, x, p, bs}, tparams, bound) when tag in [:mdata, :mwbool, :mopt] do
+    bs1 =
+      Enum.map(bs, fn
+        {c, binders, body} when is_list(binders) ->
+          next = Enum.reduce(binders, bound, &bind_mark(&2, &1))
+          {c, binders, mark_free(body, tparams, next)}
+
+        {c, ar, body} ->
+          {c, ar, mark_free(body, tparams, bound)}
+      end)
+
+    {tag, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)), bs1}
+  end
+
+  defp mark_free({:matom, e, x, p, bs}, tparams, bound) do
+    bs1 = Enum.map(bs, fn {aname, body} -> {aname, mark_free(body, tparams, bound)} end)
+    {:matom, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)), bs1}
+  end
+
+  defp mark_free({:rwt, eq, x, p, t}, tparams, bound) do
+    {:rwt, mark_free(eq, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
+     mark_free(t, tparams, bound)}
+  end
+
+  defp mark_free({:pathp, x, ty, a, b}, tparams, bound) do
+    {:pathp, x, mark_free(ty, tparams, bind_mark(bound, x)), mark_free(a, tparams, bound),
+     mark_free(b, tparams, bound)}
+  end
+
+  defp mark_free({:coe, r, s, i, a, e}, tparams, bound) do
+    {:coe, mark_free(r, tparams, bound), mark_free(s, tparams, bound), i,
+     mark_free(a, tparams, bind_mark(bound, i)), mark_free(e, tparams, bound)}
+  end
+
+  defp mark_free({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, tparams, bound) do
+    {:hcom, mark_free(r, tparams, bound), mark_free(s, tparams, bound), j,
+     mark_free(a, tparams, bind_mark(bound, j)), mark_free(x, tparams, bound), k0,
+     mark_free(u0, tparams, bind_mark(bound, k0)), k1,
+     mark_free(u1, tparams, bind_mark(bound, k1)), jc,
+     mark_free(c, tparams, bind_mark(bound, jc))}
   end
 
   defp mark_free(t, tparams, bound) when is_tuple(t) do

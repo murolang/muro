@@ -1206,6 +1206,41 @@ defmodule Muro.Mutate do
      apply_subst(t, subst, bound)}
   end
 
+  defp apply_subst({tag, e, x, p, bs}, subst, bound) when tag in [:mdata, :mwbool, :mopt] do
+    {tag, apply_subst(e, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
+     Enum.map(bs, fn
+       {c, binders, body} when is_list(binders) ->
+         bbound = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
+         {c, binders, apply_subst(body, subst, bbound)}
+
+       {c, ar, body} ->
+         {c, ar, apply_subst(body, subst, bound)}
+     end)}
+  end
+
+  defp apply_subst({:mnat, e, x, p, z, y, s}, subst, bound) do
+    {:mnat, apply_subst(e, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
+     apply_subst(z, subst, bound), y, apply_subst(s, subst, MapSet.put(bound, y))}
+  end
+
+  defp apply_subst({:matom, e, x, p, bs}, subst, bound) do
+    {:matom, apply_subst(e, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
+     Enum.map(bs, fn {aname, body} -> {aname, apply_subst(body, subst, bound)} end)}
+  end
+
+  defp apply_subst({:munit, e, x, p, u}, subst, bound) do
+    {:munit, apply_subst(e, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x)),
+     apply_subst(u, subst, bound)}
+  end
+
+  defp apply_subst({:memp, e, x, p}, subst, bound) do
+    {:memp, apply_subst(e, subst, bound), x, apply_subst(p, subst, MapSet.put(bound, x))}
+  end
+
+  defp apply_subst({:nu, x, f}, subst, bound) do
+    {:nu, x, apply_subst(f, subst, MapSet.put(bound, x))}
+  end
+
   defp apply_subst(t, subst, bound) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&apply_subst(&1, subst, bound)) |> List.to_tuple()
   end
@@ -1287,6 +1322,10 @@ defmodule Muro.Mutate do
 
   defp subst_name({:plam, x, t}, name, rep, bound) do
     {:plam, x, subst_name(t, name, rep, MapSet.put(bound, x))}
+  end
+
+  defp subst_name({:nu, x, f}, name, rep, bound) do
+    {:nu, x, subst_name(f, name, rep, MapSet.put(bound, x))}
   end
 
   defp subst_name({:coe, r, s, i, a, e}, name, rep, bound) do
@@ -1380,6 +1419,10 @@ defmodule Muro.Mutate do
 
   defp mentions_any?({:plam, x, t}, names, bound) do
     mentions_any?(t, names, MapSet.put(bound, x))
+  end
+
+  defp mentions_any?({:nu, x, f}, names, bound) do
+    mentions_any?(f, names, MapSet.put(bound, x))
   end
 
   defp mentions_any?({:coe, r, s, i, a, e}, names, bound) do
