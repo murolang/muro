@@ -619,6 +619,125 @@ defmodule Muro.TomlTest do
     assert [%{kind: :exunit, impl: MyApp.Muro.Rounding}] = manifest.modules
   end
 
+  test "namespace is accepted on csharp-test and fsharp-test, validated, and module is rejected" do
+    dir = tmp()
+    version = Mix.Tasks.Muro.version()
+    write_book(dir, "priv/muro/a.muro")
+    write_book(dir, "priv/muro/b.muro")
+
+    assert {:ok, manifest} =
+             load(dir, """
+             muro = "#{version}"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/ATests.cs"
+             backend = "csharp-test"
+             namespace = "Acme.Core"
+
+             [[modules]]
+             book = "priv/muro/b.muro"
+             target = "tests/BTests.fs"
+             backend = "fsharp-test"
+             namespace = "Acme.``class``"
+             """)
+
+    assert [cs, fs] = manifest.modules
+    assert cs.kind == :csharp_test
+    assert cs.namespace == "Acme.Core"
+    assert fs.kind == :fsharp_test
+    assert fs.namespace == "Acme.``class``"
+
+    # Top-level backend also applies to namespace and module checks.
+    assert {:ok, defaulted} =
+             load(dir, """
+             muro = "#{version}"
+             backend = "csharp-test"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/ATests.cs"
+             namespace = "Acme.Top"
+             """)
+
+    assert [%{kind: :csharp_test, namespace: "Acme.Top"}] = defaulted.modules
+
+    assert {:error, non_string} =
+             load(dir, """
+             muro = "#{version}"
+             backend = "csharp-test"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/ATests.cs"
+             namespace = 42
+             """)
+
+    assert non_string =~ "muro.toml:7: modules entry 1: namespace must be a string"
+
+    assert {:error, bad_cs} =
+             load(dir, """
+             muro = "#{version}"
+             backend = "csharp-test"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/ATests.cs"
+             namespace = "class"
+             """)
+
+    assert bad_cs =~ "modules entry 1: namespace must be a C# namespace name"
+
+    assert {:error, bad_fs} =
+             load(dir, """
+             muro = "#{version}"
+             backend = "fsharp-test"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/ATests.fs"
+             namespace = "params"
+             """)
+
+    assert bad_fs =~ "modules entry 1: namespace must be an F# namespace name"
+
+    assert {:error, wrong_kind} =
+             load(dir, """
+             muro = "#{version}"
+
+             [[modules]]
+             book = "priv/muro/a.muro"
+             target = "tests/a.rs"
+             backend = "rust-test"
+             namespace = "Acme"
+             """)
+
+    assert wrong_kind =~
+             "modules entry 1: namespace: is only valid for kind: :csharp_test or kind: :fsharp_test"
+
+    for {backend, kind, ext, mod_val} <- [
+          {"csharp-test", :csharp_test, ".cs", "Ignored.Mod"},
+          {"csharp-test", :csharp_test, ".cs", "not_alias"},
+          {"fsharp-test", :fsharp_test, ".fs", "Ignored.Mod"},
+          {"fsharp-test", :fsharp_test, ".fs", "not_alias"}
+        ] do
+      assert {:error, mod_err} =
+               load(dir, """
+               muro = "#{version}"
+               backend = "#{backend}"
+
+               [[modules]]
+               book = "priv/muro/a.muro"
+               target = "tests/A#{ext}"
+               module = "#{mod_val}"
+               """)
+
+      assert mod_err =~
+               "muro.toml:7: modules entry 1: module is not valid for kind: #{inspect(kind)}; use namespace instead",
+             mod_err
+    end
+  end
+
   defp load(dir, text) do
     File.write!(Path.join(dir, "muro.toml"), text)
     Muro.Manifest.load(dir)

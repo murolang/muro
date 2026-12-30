@@ -691,6 +691,58 @@ defmodule Muro.EmitVerilogTest do
     )
   end
 
+  test "single-constructor data with only erased or zero-grade fields emits a 1-bit tag instead of 0-width ports" do
+    erased_src = """
+    data ProofTag : Type where
+      mkProofTag : Π (- eq : {toU8 1 ≡ toU8 1 : U8}) → ProofTag
+
+    def makeProofTag : run ProofTag := mkProofTag refl
+
+    def readProofTag : run Π (t : ProofTag) → U8 :=
+      λ (t : ProofTag) →
+        match t motive (λ _ → U8)
+          | mkProofTag _ => toU8 42
+    """
+
+    verilog = render_src!("erased_only_tag", erased_src)
+    refute verilog =~ "[-1:0]"
+    refute verilog =~ "{}"
+    assert verilog =~ "output wire muro_out"
+    assert verilog =~ "input  wire t,"
+
+    netlist = VerilogSim.parse!(verilog)
+    assert VerilogSim.eval_module!(netlist, "makeProofTag", %{}) == 0
+    assert VerilogSim.eval_module!(netlist, "readProofTag", %{"t" => 0}) == 42
+
+    # Direct Verilog.render/3 call on an un-erased (0, 0) graded book must also
+    # treat the constructor as a 1-bit tag rather than emitting 0-width ports.
+    graded_src = """
+    data ZeroTag : Type where
+      mkZeroTag : Π (x : (0, 0) U8) → ZeroTag
+
+    def makeTag : run ZeroTag := mkZeroTag (toU8 7)
+
+    def readTag : run Π (t : ZeroTag) → U8 :=
+      λ (t : ZeroTag) →
+        match t motive (λ _ → U8)
+          | mkZeroTag _ => toU8 42
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "zero_grade_tag.muro")
+    File.write!(path, graded_src)
+    assert {:ok, book} = Load.file(path, [])
+    assert {:ok, graded_v} = Verilog.render(Prelude.for_emit(book), "zero_grade_tag", entry: path)
+    refute graded_v =~ "[-1:0]"
+    refute graded_v =~ "{}"
+    assert graded_v =~ "output wire muro_out"
+    assert graded_v =~ "input  wire t,"
+
+    gnet = VerilogSim.parse!(graded_v)
+    assert VerilogSim.eval_module!(gnet, "makeTag", %{}) == 0
+    assert VerilogSim.eval_module!(gnet, "readTag", %{"t" => 0}) == 42
+  end
+
   # ---------------------------------------------------------------------
   # External simulator oracle.
   # CI sets MURO_REQUIRE_VERILOG and installs iverilog, vvp, verilator,

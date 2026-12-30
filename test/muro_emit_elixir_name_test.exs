@@ -128,7 +128,7 @@ defmodule Muro.EmitElixirNameTest do
     assert names["bit"] == "bit"
   end
 
-  test "Elixir, NIF, OTP, FSM, and ExUnit agree, and the functions run" do
+  test "Elixir, NIF, OTP, and ExUnit agree, and the functions run" do
     dir = tmp!()
     path = Path.join(dir, "hosts.muro")
     File.write!(path, @book)
@@ -140,7 +140,6 @@ defmodule Muro.EmitElixirNameTest do
     ex = File.read!(Path.join(dir, "hosts.ex"))
     assert {:ok, [otp_path]} = Muro.emit_otp(path)
     otp_src = File.read!(otp_path)
-    assert {:ok, fsm} = Muro.emit_fsm(path, HostsFsm, root: dir, book: "hosts.muro")
 
     assert {:ok, %{source: suite}} =
              Muro.emit_exunit(path, HostsTest, root: dir, book: "hosts.muro", impl: HostsImpl)
@@ -160,7 +159,6 @@ defmodule Muro.EmitElixirNameTest do
     for {source, host} <- Map.to_list(names) do
       assert elixir =~ ~r/defp? #{host}\b/, source
       assert otp_src =~ ~s|defp muro_host(#{inspect(source)}), do: :#{host}|
-      assert fsm =~ ~s|defp muro_fsm_host(#{inspect(source)}), do: :#{host}|
     end
 
     refute ex =~ "def muro__foozdbar"
@@ -205,13 +203,6 @@ defmodule Muro.EmitElixirNameTest do
     {:ok, left, right, left_ref, right_ref} = apply(HostsOtp, :wire, [])
     assert_receive {:DOWN, ^left_ref, :process, ^left, :normal}
     assert_receive {:DOWN, ^right_ref, :process, ^right, :normal}
-
-    assert HostsFsm in Enum.map(Code.compile_string(fsm), &elem(&1, 0))
-    ping = Module.concat(HostsFsm, Emit.elixir_alias("ping"))
-    st = ping.init()
-    assert {:ok, st} = ping.recv(st, 1)
-    assert {:ok, st} = ping.send(st, 1)
-    assert ping.done?(st)
 
     assert [{HostsNode, _}] = Code.compile_string(node_src)
     assert node_src =~ "def cross_local_at_away("
@@ -310,7 +301,7 @@ defmodule Muro.EmitElixirNameTest do
     File.mkdir_p!(dir)
 
     on_exit(fn ->
-      for mod <- [HostsImpl, Hosts, HostsTest, HostsFsm, HostsOtp, HostsNode] do
+      for mod <- [HostsImpl, Hosts, HostsTest, HostsOtp, HostsNode] do
         :code.purge(mod)
         :code.delete(mod)
       end

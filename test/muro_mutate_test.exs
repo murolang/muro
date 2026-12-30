@@ -433,4 +433,37 @@ defmodule Muro.MutateTest do
       λ (t : List Key) → refl
     """
   end
+
+  test "motive substitution shadows interval binders in coe and hcom inside run definitions" do
+    valid =
+      write!("kan_motive_ok.muro", """
+      data Box : Type where
+        wrap : Nat → Box
+
+      def unbox : run Box → Nat :=
+        λ (b : Box) →
+          match b motive (λ (x : Box) →
+            match (hcom i0 i0 (λ (x : I) → Nat) i0
+                     (λ (x : I) → coe x x (λ _ → Nat) 0)
+                     (λ (x : I) → coe x x (λ _ → Nat) 0)
+                     (λ (x : I) → coe x x (λ _ → Nat) 0))
+            motive (λ _ → Type)
+              | 0 => Nat
+              | suc _ => Empty)
+            | wrap n => n
+
+      def unbox-ok : evidence {unbox (wrap (suc 0)) ≡ suc 0 : Nat} := refl
+      """)
+
+    assert {:ok, report} = Muro.Mutate.report(valid, only: ["unbox"], concurrency: 1)
+
+    assert Enum.any?(
+             report.mutants,
+             &(&1.operator == "replace_ctor" and &1.outcome == "killed")
+           ) or
+             Enum.any?(
+               report.mutants,
+               &(&1.operator == "replace_var" and &1.outcome == "killed")
+             )
+  end
 end

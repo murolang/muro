@@ -11,7 +11,7 @@ defmodule Muro.Emit.F32Refuse do
   declaration's `:file`. `nil` is not a file, and it does not match
   another `nil`. An imported declaration carries only its own file.
 
-  `c`, `rust`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, and `nif`
+  `c`, `rust`, `rattle`, `zig`, `js`, `go`, `lean`, `haskell`, `v`, `cobol`, and `nif`
   refuse a run that is not carried. The message is `line/2`. A carried
   run is dropped and `banner/2` keeps the same text as a comment.
   `elixir` and `asm` omit the run in that comment even when it is not
@@ -29,7 +29,7 @@ defmodule Muro.Emit.F32Refuse do
 
   alias Muro.Ast
 
-  @kinds [:c, :rust, :zig, :js, :go, :lean, :haskell, :v, :elixir, :asm, :nif]
+  @kinds [:c, :rust, :rattle, :zig, :js, :go, :lean, :haskell, :v, :cobol, :elixir, :asm, :nif]
 
   @carried [:session, :choreography, :family, :data, :repr]
 
@@ -42,9 +42,16 @@ defmodule Muro.Emit.F32Refuse do
   `{:error, message}` with that caller in the definition slot.
   """
   def prepare(book, kind) when is_list(book) and kind in @kinds do
-    {kept, notes} = split(book)
-    carried = carry?(book)
-    caller = if notes == [], do: nil, else: caller_note(book, notes)
+    exempt =
+      if Muro.Emit.Gfold2.supported?(kind) do
+        Muro.Emit.Gfold2.exempt_names(book)
+      else
+        MapSet.new()
+      end
+
+    {kept, notes} = split(book, exempt)
+    carried = carry_notes?(book, notes)
+    caller = if notes == [], do: nil, else: caller_note(book, notes, exempt)
 
     cond do
       notes == [] ->
@@ -137,7 +144,7 @@ defmodule Muro.Emit.F32Refuse do
   The shape is `<prefix>machine in <def> (<op>)`. `<def>` is the run.
   `<op>` is the operator. A literal is `f32`. The prefix is `c:` for
   C, Rust, Zig, JavaScript, Elixir, and the NIF, `go: `, `lean: `,
-  `v: `, `haskell: `, `asm: `, or `mbi:`.
+  `v: `, `haskell: `, `asm: `, `cobol: `, or `mbi:`.
   """
   def line(kind, {name, op}) when is_atom(kind) and is_binary(name) do
     "#{prefix(kind)}machine in #{name} (#{op_name(op)})"
@@ -147,8 +154,8 @@ defmodule Muro.Emit.F32Refuse do
   One comment per note, and a trailing newline. Empty notes are `""`.
 
   The comment text is `line/2`. C wraps it in a block comment, Elixir
-  in `#`, Lean and Haskell in `--`, assembly in `@`, and the others
-  in `//`.
+  in `#`, Lean and Haskell in `--`, assembly in `@`, COBOL in
+  `*>`, and the others in `//`.
   """
   def banner(_kind, []), do: ""
 
@@ -156,20 +163,29 @@ defmodule Muro.Emit.F32Refuse do
     Enum.map_join(notes, "\n", &comment(kind, &1)) <> "\n"
   end
 
-  defp prefix(kind) when kind in [:c, :rust, :zig, :js, :elixir, :nif], do: "c:"
+  defp prefix(kind) when kind in [:c, :rust, :rattle, :zig, :js, :elixir, :nif], do: "c:"
   defp prefix(:go), do: "go: "
   defp prefix(:lean), do: "lean: "
   defp prefix(:v), do: "v: "
   defp prefix(:haskell), do: "haskell: "
   defp prefix(:asm), do: "asm: "
+  defp prefix(:cobol), do: "cobol: "
   defp prefix(:mbi), do: "mbi:"
 
   defp comment(:c, pair), do: "/* #{line(:c, pair)} */"
   defp comment(:nif, pair), do: comment(:c, pair)
-  defp comment(kind, pair) when kind in [:rust, :zig, :js, :go, :v], do: "// #{line(kind, pair)}"
+
+  defp comment(kind, pair) when kind in [:rust, :rattle, :zig, :js, :go, :v],
+    do: "// #{line(kind, pair)}"
+
   defp comment(:elixir, pair), do: "# #{line(:elixir, pair)}"
   defp comment(kind, pair) when kind in [:lean, :haskell], do: "-- #{line(kind, pair)}"
   defp comment(:asm, pair), do: "@ #{line(:asm, pair)}"
+  defp comment(:cobol, pair), do: "*> #{line(:cobol, pair)}"
+
+  defp carry_notes?(book, notes) do
+    notes != [] and Enum.all?(notes, &carried_note?(book, &1))
+  end
 
   defp first_uncarried(book, notes) do
     Enum.find(notes, fn pair -> not carried_note?(book, pair) end)
@@ -201,13 +217,16 @@ defmodule Muro.Emit.F32Refuse do
 
   # The first kept run, in book order, that names a dropped operator run.
   # The operator is the first such name in that run's type and body.
-  defp caller_note(book, notes) do
+  # Lowered gfold2 runs inline their scalar helpers at emit time, so they
+  # do not emit a call to a dropped helper.
+  defp caller_note(book, notes, exempt) do
     dropped = Map.new(notes)
 
     Enum.find_value(book, fn d ->
       name = Map.get(d, :name)
 
-      if Map.get(d, :mode) == :run and is_binary(name) and not Map.has_key?(dropped, name) do
+      if Map.get(d, :mode) == :run and is_binary(name) and
+           not Map.has_key?(dropped, name) and not MapSet.member?(exempt, name) do
         case Enum.find(refs(d), &Map.has_key?(dropped, &1)) do
           nil -> nil
           called -> {name, Map.fetch!(dropped, called)}
@@ -216,7 +235,8 @@ defmodule Muro.Emit.F32Refuse do
     end)
   end
 
-  defp refs(d) do
+  @doc false
+  def refs(d) do
     [Map.get(d, :type), Map.get(d, :body)]
     |> Enum.flat_map(fn
       nil -> []
@@ -242,12 +262,19 @@ defmodule Muro.Emit.F32Refuse do
   defp collect_defs(t, acc) when is_list(t), do: Enum.reduce(t, acc, &collect_defs/2)
   defp collect_defs(_, acc), do: acc
 
-  defp split(book) do
+  defp split(book, exempt) do
     {rev_kept, rev_notes} =
       Enum.reduce(book, {[], []}, fn d, {kept, notes} ->
         case note(d) do
-          nil -> {[d | kept], notes}
-          hit -> {kept, [hit | notes]}
+          nil ->
+            {[d | kept], notes}
+
+          {name, _op} = hit ->
+            if MapSet.member?(exempt, name) do
+              {[d | kept], notes}
+            else
+              {kept, [hit | notes]}
+            end
         end
       end)
 

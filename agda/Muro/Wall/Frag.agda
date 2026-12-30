@@ -54,7 +54,10 @@ open import Muro.Wall using (specHead)
 open import Muro.Frag using (Frag; f-var; f-typ; f-pi; f-lam; f-app; f-nat; f-ze; f-su
   ; f-unit; f-one; f-empty; f-dty; f-ctor; f-mData; f-mNat; f-mEmp; f-mUnit
   ; f-idt; f-rfl; f-rwt; f-def; f-ann; f-prod; f-pair; f-letp; f-nu; f-unf
-  ; f-ucons; f-f32ty; f-wbool; f-f32)
+  ; f-ucons; f-f32ty; f-wbool; f-f32
+  ; f-ivl; f-i0; f-i1; f-pathP; f-plam; f-papp; f-coe; f-hcom
+  ; f-trunc; f-tinc; f-tsquash; f-trec
+  ; f-quot; f-qcls; f-qeq; f-qsquash; f-qind)
 
 Fails : ∀ {A : Set} → Result A → Set
 Fails r = ∃ λ msg → r ≡ fail msg
@@ -76,6 +79,10 @@ data SpecShape {n} : Tm n → Set where
   sh-nu     : ∀ {F} → SpecShape (nu F)
   sh-f32    : SpecShape f32ty
   sh-wbool  : SpecShape (word wbool [])
+  sh-ivl    : SpecShape ivl
+  sh-pathP  : ∀ {A a0 a1} → SpecShape (pathP A a0 a1)
+  sh-trunc  : ∀ {A} → SpecShape (trunc A)
+  sh-quot   : ∀ {A R} → SpecShape (quot A R)
   sh-app    : ∀ {f a} → SpecShape f → SpecShape (app f a)
   sh-ann    : ∀ {e A} → SpecShape e → SpecShape (ann e A)
   sh-i64    : SpecShape i64
@@ -96,6 +103,10 @@ spec-unspine sh-prod acc ()
 spec-unspine sh-nu acc ()
 spec-unspine sh-f32 acc ()
 spec-unspine sh-wbool acc ()
+spec-unspine sh-ivl acc ()
+spec-unspine sh-pathP acc ()
+spec-unspine sh-trunc acc ()
+spec-unspine sh-quot acc ()
 spec-unspine (sh-app {a = a} s) acc eq = spec-unspine s (a ∷ acc) eq
 spec-unspine (sh-ann _) acc ()
 spec-unspine sh-i64 acc ()
@@ -141,6 +152,23 @@ ctorSpine-spec {e = e} s with unspine e in ueq
 ... | packi _ _   , _ = refl
 ... | word _ _    , _ = refl
 ... | f32 _ _     , _ = refl
+... | ivl         , _ = refl
+... | i0          , _ = refl
+... | i1          , _ = refl
+... | pathP _ _ _ , _ = refl
+... | plam _      , _ = refl
+... | papp _ _    , _ = refl
+... | coe _ _ _ _ , _ = refl
+... | hcom _ _ _ _ _ _ _ , _ = refl
+... | trunc _     , _ = refl
+... | tinc _      , _ = refl
+... | tsquash _ _ _ , _ = refl
+... | trec _ _ _ _ _ , _ = refl
+... | quot _ _    , _ = refl
+... | qcls _      , _ = refl
+... | qeq _ _ _ _ , _ = refl
+... | qsquash _ _ _ , _ = refl
+... | qind _ _ _ _ _ _ _ , _ = refl
 
 specShape-of : ∀ {n} {e : Tm n} → Frag e → specHead e ≡ true → SpecShape e
 specShape-of f-var ()
@@ -174,6 +202,23 @@ specShape-of (f-ucons _) ()
 specShape-of f-f32ty _ = sh-f32
 specShape-of f-wbool _ = sh-wbool
 specShape-of (f-f32 _) ()
+specShape-of f-ivl _ = sh-ivl
+specShape-of f-i0 ()
+specShape-of f-i1 ()
+specShape-of (f-pathP _ _ _) _ = sh-pathP
+specShape-of (f-plam _) ()
+specShape-of (f-papp _ _) ()
+specShape-of (f-coe _ _ _ _) ()
+specShape-of (f-hcom _ _ _ _ _ _ _) ()
+specShape-of (f-trunc _) _ = sh-trunc
+specShape-of (f-tinc _) ()
+specShape-of (f-tsquash _ _ _) ()
+specShape-of (f-trec _ _ _ _ _) ()
+specShape-of (f-quot _ _) _ = sh-quot
+specShape-of (f-qcls _) ()
+specShape-of (f-qeq _ _ _ _) ()
+specShape-of (f-qsquash _ _ _) ()
+specShape-of (f-qind _ _ _ _ _ _ _) ()
 
 -- The function of an application is inferred as a head. If that fails,
 -- the application fails, at either value of the head flag.
@@ -192,7 +237,7 @@ ann-from-ty k σ rs Γ m e A eq rewrite eq = refl
 
 ann-from-body : ∀ {n msg} k σ rs (Γ : Ctx n) m (e A : Tm n) →
   checkTy k σ rs Γ A ≡ ok tt →
-  check′ k σ rs Γ m e A ≡ fail msg →
+  check′ k σ (clearNext rs) Γ m e A ≡ fail msg →
   infer′ k σ rs Γ (ann e A) m false ≡ fail msg
 ann-from-body k σ rs Γ m e A teq ceq rewrite teq | ceq = refl
 
@@ -259,6 +304,18 @@ infer-shape sh-f32 k σ rs Γ spec _ ns = ⊥-elim (ns refl)
 infer-shape sh-wbool k σ rs Γ run _ _ = _ , refl
 infer-shape sh-wbool k σ rs Γ evid _ _ = _ , refl
 infer-shape sh-wbool k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-ivl k σ rs Γ run _ _ = _ , refl
+infer-shape sh-ivl k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-ivl k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-pathP k σ rs Γ run _ _ = _ , refl
+infer-shape sh-pathP k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-pathP k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-trunc k σ rs Γ run _ _ = _ , refl
+infer-shape sh-trunc k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-trunc k σ rs Γ spec _ ns = ⊥-elim (ns refl)
+infer-shape sh-quot k σ rs Γ run _ _ = _ , refl
+infer-shape sh-quot k σ rs Γ evid _ _ = _ , refl
+infer-shape sh-quot k σ rs Γ spec _ ns = ⊥-elim (ns refl)
 infer-shape sh-i64 k σ rs Γ run _ _ = _ , refl
 infer-shape sh-i64 k σ rs Γ evid _ _ = _ , refl
 infer-shape sh-i64 k σ rs Γ spec _ ns = ⊥-elim (ns refl)
@@ -270,7 +327,7 @@ infer-shape (sh-app {f} {a} s) k σ rs Γ m hd ns
 ... | msg , eq = msg , app-infer-fail k σ rs Γ m hd f a eq
 infer-shape (sh-ann {A = A} s) k σ rs Γ m hd ns with checkTy k σ rs Γ A
 ... | fail msg = msg , refl
-... | ok tt with check-shape s k σ rs Γ m ns A
+... | ok tt with check-shape s k σ (clearNext rs) Γ m ns A
 ... | msg , eq rewrite eq = msg , refl
 
 check-shape sh-typ k σ rs Γ run _ A =
@@ -328,6 +385,26 @@ check-shape sh-wbool k σ rs Γ run _ A =
 check-shape sh-wbool k σ rs Γ evid _ A =
   _ , catch-fail k σ rs Γ evid (word wbool []) A refl refl refl
 check-shape sh-wbool k σ rs Γ spec ns A = ⊥-elim (ns refl)
+check-shape sh-ivl k σ rs Γ run _ A =
+  _ , catch-fail k σ rs Γ run ivl A refl refl refl
+check-shape sh-ivl k σ rs Γ evid _ A =
+  _ , catch-fail k σ rs Γ evid ivl A refl refl refl
+check-shape sh-ivl k σ rs Γ spec ns A = ⊥-elim (ns refl)
+check-shape (sh-pathP {A} {a0} {a1}) k σ rs Γ run _ T =
+  _ , catch-fail k σ rs Γ run (pathP A a0 a1) T refl refl refl
+check-shape (sh-pathP {A} {a0} {a1}) k σ rs Γ evid _ T =
+  _ , catch-fail k σ rs Γ evid (pathP A a0 a1) T refl refl refl
+check-shape sh-pathP k σ rs Γ spec ns T = ⊥-elim (ns refl)
+check-shape (sh-trunc {A}) k σ rs Γ run _ T =
+  _ , catch-fail k σ rs Γ run (trunc A) T refl refl refl
+check-shape (sh-trunc {A}) k σ rs Γ evid _ T =
+  _ , catch-fail k σ rs Γ evid (trunc A) T refl refl refl
+check-shape sh-trunc k σ rs Γ spec ns T = ⊥-elim (ns refl)
+check-shape (sh-quot {A} {R}) k σ rs Γ run _ T =
+  _ , catch-fail k σ rs Γ run (quot A R) T refl refl refl
+check-shape (sh-quot {A} {R}) k σ rs Γ evid _ T =
+  _ , catch-fail k σ rs Γ evid (quot A R) T refl refl refl
+check-shape sh-quot k σ rs Γ spec ns T = ⊥-elim (ns refl)
 check-shape sh-i64 k σ rs Γ run _ A =
   _ , catch-fail k σ rs Γ run i64 A refl refl refl
 check-shape sh-i64 k σ rs Γ evid _ A =
@@ -349,7 +426,7 @@ check-shape (sh-ann {e = e} {A = A} s) k σ rs Γ m ns T
 ... | fail msg =
   msg , catch-fail k σ rs Γ m (ann e A) T refl refl
           (ann-from-ty k σ rs Γ m e A teq)
-... | ok tt with check-shape s k σ rs Γ m ns A
+... | ok tt with check-shape s k σ (clearNext rs) Γ m ns A
 ... | msg , eq =
   msg , catch-fail k σ rs Γ m (ann e A) T refl refl
           (ann-from-body k σ rs Γ m e A teq eq)
@@ -431,13 +508,13 @@ infer-lam-shape {q = q} {A = A} k σ rs Γ m hd s ns with checkTy k σ rs Γ A
 ... | fail msg = msg , refl
 ... | ok tt with (if eqQty q reuse then isCopy k σ A >>= guard notCopy else ok tt)
 ... | fail msg = msg , refl
-... | ok tt with infer-shape s k σ (lamRec rs) (ext Γ q A) m false ns
+... | ok tt with infer-shape s k σ (extRec rs false false) (ext Γ q A) m false ns
 ... | msg , eq rewrite eq = msg , refl
 
 infer-su-shape : ∀ {n t} k σ rs (Γ : Ctx n) m hd →
   SpecShape t → (m ≡ spec → ⊥) →
   Fails (infer′ k σ rs Γ (su t) m hd)
-infer-su-shape k σ rs Γ m hd s ns with check-shape s k σ rs Γ m ns nat
+infer-su-shape k σ rs Γ m hd s ns with check-shape s k σ (clearNext rs) Γ m ns nat
 ... | msg , eq rewrite eq = msg , refl
 
 check-su-shape : ∀ {n t} k σ rs (Γ : Ctx n) m A →

@@ -1,0 +1,219 @@
+-- numeric_tri_action.muro: 3-action 1D unstable numeric regulator environment
+-- demonstrating multi-action PolicyProg synthesis with counterexample-guided
+-- threshold discovery and CSH-RL certification
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
+--
+-- Biased Nat representation (BIAS = 100): signed x = pos - 100.
+-- Actions: actDown (u = -8), actHold (u = 0), actUp (u = +8).
+-- Unstable dynamics: x' = 2*x + u, encoded as pos' = 2*pos - 100 + u.
+-- Normal reset box: x in [-4, 4] (pos in [96, 104]).
+-- Safe target box:  x in [-6, 6] (pos in [94, 106]).
+-- No 2-action policy can survive init-box: x = 0 requires actHold,
+-- x = 4 requires actDown, and x = -4 requires actUp.
+
+import "std:ord.muro"
+import "std:word.muro"
+
+data State : Type where
+  mkPos : Π (+ pos : Nat) → State
+
+def getPos : run Π (s : State) → Nat :=
+  λ (s : State) → match s motive (λ _ → Nat) | mkPos p => p
+
+data Action : Type where
+  actDown : Action
+  actHold : Action
+  actUp   : Action
+
+data Box : Type where
+  bnil  : Box
+  bcons : Π (+ lo : Nat) → Π (+ hi : Nat) → Π (+ rest : Box) → Box
+
+data NList : Type where
+  nnil  : NList
+  ncons : Π (+ w : Nat) → Π (+ rest : NList) → NList
+
+data StayOrMove (A : Type) (B : Type) : Type where
+  moved  : A → StayOrMove A B
+  stayed : B → StayOrMove A B
+
+def num-dims : run Nat := 1
+def state-bias : run Nat := 100
+def horizon : run Nat := 50
+def reward-max : run Nat := 1
+
+def get-dim : run Π (+ s : State) → Π (+ d : Nat) → Nat :=
+  λ (+ s : State) → λ (+ d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => getPos s
+      | suc _ => 0
+
+def mk-state : run Π (+ coords : NList) → State :=
+  λ (+ coords : NList) →
+    match coords motive (λ _ → State)
+      | nnil => mkPos 100
+      | ncons p _ => mkPos p
+
+def init-box : run Box :=
+  bcons 96 104 bnil
+
+def safe-box : run Box :=
+  bcons 94 106 bnil
+
+def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+  λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+    match b motive (λ _ → Type)
+      | bnil => Unit
+      | bcons lo hi rest =>
+          (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+  λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+
+def le-bool-ord : run Π (a : Nat) → Π (b : Nat) → Nat :=
+  λ (a : Nat) → λ (b : Nat) →
+    match (compare a b) motive (λ _ → Nat)
+      | lt => 1
+      | eq => 1
+      | gt => 0
+
+def in-safe-nat : run Π (+ s : State) → Nat :=
+  λ (+ s : State) →
+    match (le-bool-ord 94 (getPos s)) motive (λ _ → Nat)
+      | 0 => 0
+      | suc _ => le-bool-ord (getPos s) 106
+
+def step-state : run Π (+ s : State) → Π (a : Action) → State :=
+  λ (+ s : State) → λ (a : Action) →
+    match a motive (λ _ → State)
+      | actDown => mkPos (minus (plus (getPos s) (getPos s)) 108)
+      | actHold => mkPos (minus (plus (getPos s) (getPos s)) 100)
+      | actUp   => mkPos (minus (plus (getPos s) (getPos s)) 92)
+
+def step : run Π (+ s : State) → Π (a : Action) → State × Nat :=
+  λ (+ s : State) → λ (a : Action) →
+    (step-state s a, in-safe-nat s)
+
+def step-box : run Π (+ b : Box) → Π (a : Action) → Box :=
+  λ (+ b : Box) → λ (a : Action) →
+    match b motive (λ _ → Box)
+      | bnil => bnil
+      | bcons lo hi _ =>
+          (match a motive (λ _ → Box)
+            | actDown => bcons (minus (plus lo lo) 108) (minus (plus hi hi) 108) bnil
+            | actHold => bcons (minus (plus lo lo) 100) (minus (plus hi hi) 100) bnil
+            | actUp   => bcons (minus (plus lo lo) 92)  (minus (plus hi hi) 92)  bnil)
+
+def tri-le-copy : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le a b × Le a b :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le x b × Le x b)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → (tt, tt)
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Le (suc a1) y × Le (suc a1) y)
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Empty × Empty)
+            | suc b1 => λ (h : Le a1 b1) → tri-le-copy a1 b1 h
+
+def tri-double-mono : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (_ : Le a b) →
+                               Le (plus a a) (plus b b) :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (h : Le a b) →
+    let (h1, h2) = tri-le-copy a b h in
+    le-trans (plus a a) (plus b a) (plus b b)
+      (plus-mono-left a b a h1)
+      (plus-mono-right a b b h2)
+
+def tri-minus-mono : evidence Π (k : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+                              Π (_ : Le a b) → Le (minus a k) (minus b k) :=
+  λ (k : Nat) →
+    match k motive (λ (m : Nat) → Π (+ x : Nat) → Π (+ y : Nat) →
+      Π (_ : Le x y) → Le (minus x m) (minus y m))
+      | 0 => λ (+ x : Nat) → λ (+ y : Nat) → λ (h : Le x y) → h
+      | suc m1 => λ (+ x : Nat) → λ (+ y : Nat) →
+          (match x motive (λ (x0 : Nat) → Π (+ y0 : Nat) → Π (_ : Le x0 y0) →
+             Le (minus x0 (suc m1)) (minus y0 (suc m1)))
+            | 0 => λ (+ y0 : Nat) → λ (_ : Unit) → tt
+            | suc x1 => λ (+ y0 : Nat) →
+                match y0 motive (λ (y1 : Nat) → Π (_ : Le (suc x1) y1) →
+                  Le (minus x1 m1) (minus y1 (suc m1)))
+                  | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (minus x1 m1) 0)
+                  | suc y1 => λ (h : Le x1 y1) → tri-minus-mono m1 x1 y1 h) y
+
+def step-box-sound : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    StayOrMove (InBox (step-box b a) (fst (step s a))) (InBox b (fst (step s a))) :=
+  λ (+ b : Box) →
+    match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+      Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+      StayOrMove (InBox (step-box bx a) (fst (step s a))) (InBox bx (fst (step s a))))
+      | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) →
+          moved tt
+      | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+          λ (hb : (Le lo (getPos s) × Le (getPos s) hi) × InBoxAt 1 rest s) →
+          λ (_ : InBox safe-box s) →
+            let (hp, _) = hb in
+            let (hlo, hhi) = hp in
+            (match a motive (λ (act : Action) →
+               StayOrMove
+                 (InBox (step-box (bcons lo hi rest) act) (step-state s act))
+                 (InBox (bcons lo hi rest) (step-state s act)))
+              | actDown =>
+                  moved ((tri-minus-mono 108 (plus lo lo) (plus (getPos s) (getPos s))
+                            (tri-double-mono lo (getPos s) hlo),
+                          tri-minus-mono 108 (plus (getPos s) (getPos s)) (plus hi hi)
+                            (tri-double-mono (getPos s) hi hhi)), tt)
+              | actHold =>
+                  moved ((tri-minus-mono 100 (plus lo lo) (plus (getPos s) (getPos s))
+                            (tri-double-mono lo (getPos s) hlo),
+                          tri-minus-mono 100 (plus (getPos s) (getPos s)) (plus hi hi)
+                            (tri-double-mono (getPos s) hi hhi)), tt)
+              | actUp =>
+                  moved ((tri-minus-mono 92 (plus lo lo) (plus (getPos s) (getPos s))
+                            (tri-double-mono lo (getPos s) hlo),
+                          tri-minus-mono 92 (plus (getPos s) (getPos s)) (plus hi hi)
+                            (tri-double-mono (getPos s) hi hhi)), tt))
+
+def tri-le-not-gt : evidence Π (a : Nat) → Π (b : Nat) →
+                             Π (_ : Le a b) → Π (_ : Le (suc b) a) → Empty :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le (suc b) x) → Empty)
+      | 0 => λ (b : Nat) → λ (_ : Unit) → λ (h : Empty) → h
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le (suc y) (suc a1)) → Empty)
+            | 0 => λ (h : Empty) → λ (_ : Unit) → h
+            | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le (suc b1) a1) → tri-le-not-gt a1 b1 h1 h2
+
+def tri-le-bool-of-le : evidence Π (+ a : Nat) → Π (+ b : Nat) →
+                                 Π (_ : Le a b) → {le-bool-ord a b ≡ 1 : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       {(match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) ≡ 1 : Nat})
+      | lt => λ (_ : Le (suc a) b) → refl
+      | eq => λ (_ : {a ≡ b : Nat}) → refl
+      | gt => λ (hgt : Le (suc b) a) →
+          matchEmpty (tri-le-not-gt a b hab hgt) motive (λ _ → {0 ≡ 1 : Nat})) (compare-sound a b)
+
+def safe-reward : evidence Π (+ s : State) → Π (+ a : Action) →
+                           Π (_ : InBox safe-box s) → {snd (step s a) ≡ reward-max : Nat} :=
+  λ (+ s : State) → λ (+ a : Action) →
+  λ (hs : (Le 94 (getPos s) × Le (getPos s) 106) × Unit) →
+    let (hp, _) = hs in
+    let (hlo, hhi) = hp in
+    rewrite (tri-le-bool-of-le 94 (getPos s) hlo)
+      motive (λ z → {(match z motive (λ _ → Nat) | 0 => 0 | suc _ => le-bool-ord (getPos s) 106) ≡ 1 : Nat}) in
+    tri-le-bool-of-le (getPos s) 106 hhi
+
+def tri-le-bool-le-1 : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le (le-bool-ord a b) 1 :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    match (compare a b) motive (λ (o : Ordering) →
+      Le (match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) 1)
+      | lt => tt
+      | eq => tt
+      | gt => tt
+
+def reward-le-max : evidence Π (+ s : State) → Π (+ a : Action) → Le (snd (step s a)) reward-max :=
+  λ (+ s : State) → λ (+ a : Action) →
+    match (le-bool-ord 94 (getPos s)) motive (λ (z : Nat) →
+      Le (match z motive (λ _ → Nat) | 0 => 0 | suc _ => le-bool-ord (getPos s) 106) 1)
+      | 0 => tt
+      | suc _ => tri-le-bool-le-1 (getPos s) 106

@@ -247,6 +247,25 @@ data Tm (n : ℕ) : Set where
   word   : WOp → List (Tm n) → Tm n
   -- F32 scalars. Uninterpreted: no equation beyond congruence of arguments.
   f32    : FOp → List (Tm n) → Tm n
+  -- Interval sort I, endpoints i0 / i1, dependent path
+  -- {a₀ ≡ a₁ : (i : I) → A}, path abstraction λ (i : I) → t, and p @ r.
+  ivl    : Tm n
+  i0     : Tm n
+  i1     : Tm n
+  pathP  : (A : Tm (suc n)) (a0 a1 : Tm n) → Tm n
+  plam   : Tm (suc n) → Tm n
+  papp   : Tm n → Tm n → Tm n
+  coe    : (r s : Tm n) (A : Tm (suc n)) (e : Tm n) → Tm n
+  hcom   : (r s : Tm n) (A : Tm (suc n)) (x : Tm n) (u0 u1 cap : Tm (suc n)) → Tm n
+  trunc   : Tm n → Tm n
+  tinc    : Tm n → Tm n
+  tsquash : (x y r : Tm n) → Tm n
+  trec    : (A B h f e : Tm n) → Tm n
+  quot    : (A R : Tm n) → Tm n
+  qcls    : Tm n → Tm n
+  qeq     : (a b rel r : Tm n) → Tm n
+  qsquash : (p q r : Tm n) → Tm n
+  qind    : (A R B h f resp e : Tm n) → Tm n
 
 ------------------------------------------------------------------------
 -- Global definition identifiers (closed book).
@@ -327,6 +346,31 @@ mutual
   showTm (packi x y)  = "packI(" ++ showTm x ++ " " ++ showTm y ++ ")"
   showTm (word op ts) = showWOp op ++ "(" ++ showArgs ts ++ ")"
   showTm (f32 op ts)  = showFOp op ++ "(" ++ showArgs ts ++ ")"
+  showTm ivl          = "I"
+  showTm i0           = "i0"
+  showTm i1           = "i1"
+  showTm (pathP A a b) = "{" ++ showTm a ++ " ≡ " ++ showTm b ++ " : (I) → " ++ showTm A ++ "}"
+  showTm (plam t)     = "λ(I) → " ++ showTm t
+  showTm (papp p r)   = "(" ++ showTm p ++ " @ " ++ showTm r ++ ")"
+  showTm (coe r s A e) = "coe " ++ showTm r ++ " " ++ showTm s ++ " (" ++ showTm A ++ ") " ++ showTm e
+  showTm (hcom r s A x u0 u1 cap) =
+    "hcom " ++ showTm r ++ " " ++ showTm s ++ " (" ++ showTm A ++ ") " ++ showTm x ++
+    " (" ++ showTm u0 ++ ") (" ++ showTm u1 ++ ") (" ++ showTm cap ++ ")"
+  showTm (trunc A) = "Trunc(" ++ showTm A ++ ")"
+  showTm (tinc a)  = "tinc(" ++ showTm a ++ ")"
+  showTm (tsquash x y r) =
+    "tsquash(" ++ showTm x ++ " " ++ showTm y ++ " " ++ showTm r ++ ")"
+  showTm (trec A B h f e) =
+    "trec(" ++ showTm A ++ " " ++ showTm B ++ " " ++ showTm h ++ " " ++ showTm f ++ " " ++ showTm e ++ ")"
+  showTm (quot A R) = "Quot(" ++ showTm A ++ " " ++ showTm R ++ ")"
+  showTm (qcls a)   = "qcls(" ++ showTm a ++ ")"
+  showTm (qeq a b rel r) =
+    "qeq(" ++ showTm a ++ " " ++ showTm b ++ " " ++ showTm rel ++ " " ++ showTm r ++ ")"
+  showTm (qsquash p q r) =
+    "qsquash(" ++ showTm p ++ " " ++ showTm q ++ " " ++ showTm r ++ ")"
+  showTm (qind A R B h f resp e) =
+    "qind(" ++ showTm A ++ " " ++ showTm R ++ " " ++ showTm B ++ " " ++ showTm h ++
+    " " ++ showTm f ++ " " ++ showTm resp ++ " " ++ showTm e ++ ")"
 
   showArgs : ∀ {n} → List (Tm n) → String
   showArgs []       = ""

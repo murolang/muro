@@ -112,6 +112,23 @@ data EndTy : ∀ {ℓ} → Tm ℓ → Set where
   eTo   : ∀ {ℓ} {t : Tm ℓ} → EndTy (toi64 t)
   ePack : ∀ {ℓ} {x y : Tm ℓ} → EndTy (packi x y)
   eWord : ∀ {ℓ} {op : WOp} {ts : List (Tm ℓ)} → EndTy (word op ts)
+  eIvl  : ∀ {ℓ} → EndTy (ivl {ℓ})
+  eI0   : ∀ {ℓ} → EndTy (i0 {ℓ})
+  eI1   : ∀ {ℓ} → EndTy (i1 {ℓ})
+  ePathP : ∀ {ℓ} {A : Tm (suc ℓ)} {a b : Tm ℓ} → EndTy (pathP A a b)
+  ePlam : ∀ {ℓ} {t : Tm (suc ℓ)} → EndTy (plam t)
+  ePapp : ∀ {ℓ} {p r : Tm ℓ} → EndTy (papp p r)
+  eCoe  : ∀ {ℓ} {r s : Tm ℓ} {A : Tm (suc ℓ)} {e : Tm ℓ} → EndTy (coe r s A e)
+  eHcom : ∀ {ℓ} {r s : Tm ℓ} {A : Tm (suc ℓ)} {x : Tm ℓ} {u0 u1 c : Tm (suc ℓ)} → EndTy (hcom r s A x u0 u1 c)
+  eTrunc : ∀ {ℓ} {A : Tm ℓ} → EndTy (trunc A)
+  eTinc  : ∀ {ℓ} {a : Tm ℓ} → EndTy (tinc a)
+  eTsquash : ∀ {ℓ} {x y r : Tm ℓ} → EndTy (tsquash x y r)
+  eTrec : ∀ {ℓ} {A B h f e : Tm ℓ} → EndTy (trec A B h f e)
+  eQuot : ∀ {ℓ} {A R : Tm ℓ} → EndTy (quot A R)
+  eQcls : ∀ {ℓ} {a : Tm ℓ} → EndTy (qcls a)
+  eQeq  : ∀ {ℓ} {a b rel r : Tm ℓ} → EndTy (qeq a b rel r)
+  eQsquash : ∀ {ℓ} {p q r : Tm ℓ} → EndTy (qsquash p q r)
+  eQind : ∀ {ℓ} {A R B h f resp e : Tm ℓ} → EndTy (qind A R B h f resp e)
 
 peel-end : ∀ σ bound {ℓ n} {ty : Tm ℓ} {body : Tm n}
     {sp : size body < bound} {ctx : ICtx} {ws : List Wrap} →
@@ -153,6 +170,23 @@ peel-end _ _ eAddt = refl
 peel-end _ _ eTo = refl
 peel-end _ _ ePack = refl
 peel-end _ _ eWord = refl
+peel-end _ _ eIvl = refl
+peel-end _ _ eI0 = refl
+peel-end _ _ eI1 = refl
+peel-end _ _ ePathP = refl
+peel-end _ _ ePlam = refl
+peel-end _ _ ePapp = refl
+peel-end _ _ eCoe = refl
+peel-end _ _ eHcom = refl
+peel-end _ _ eTrunc = refl
+peel-end _ _ eTinc = refl
+peel-end _ _ eTsquash = refl
+peel-end _ _ eTrec = refl
+peel-end _ _ eQuot = refl
+peel-end _ _ eQcls = refl
+peel-end _ _ eQeq = refl
+peel-end _ _ eQsquash = refl
+peel-end _ _ eQind = refl
 
 -- A live field. The λ's own quantity is not the telescope's.
 peel-live : ∀ σ bound {ℓ n} (q qLam : Qty) (A : Tm ℓ) (B : Tm (suc ℓ))

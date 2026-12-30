@@ -50,7 +50,7 @@ conform pong-done : ping-done := get Nat (put 1 done)
 
 `pong` receives a nat and sends `1`. `left-open` sends `0` and then abandons the channel. `untouched` abandons it before any action. `open-stop` is the same abandonment written `session %0`. `pong-done` is that protocol as `session %1`, and it finishes. `chosen` takes the first arm of an internal choice. `both` offers `done` and then `put 0 done`. A second send, a send where the protocol says receive, or an abandoned `%1` channel, is refused; those books live in `test/muro_session_test.exs`, so a program copies the form that checks.
 
-See [Terms](language.md#session) and [Emit](emit.md#otp).
+See [Terms](language.md#session) and [Elixir](elixir.md#otp).
 
 ## dual.muro
 
@@ -82,9 +82,9 @@ meet wire : pong with peer
 
 `pong` receives a nat and sends `1`. `peer` is the other end, so it sends `1` and receives a nat. `wire` is the evidence that those two processes are that exchange. `arm` is a choice: `pick0 done` meets `cover done (get Nat done)`. `drop` is both ends abandoning after `0`. `box` sends a pair of a bit and a record `{x : Nat, y : Nat}`. That pair is a tuple, and the record is a map whose keys are `x` and `y`. `here` sends `(b0, {x = 0, y = 0})`. `far` sends `(b1, {x = 1, y = 2})` of that same type, and it meets `there`. `window` receives a window `w` and sends a nat `d` with `d ≤ w`. `window-server` sends the window back, which is that evidence. `window-wire` meets it with a client that grants `8`. `kept` is the run definition in the same file. `mix muro.emit examples/meet.muro` emits `kept`.
 
-`mix muro.emit examples/meet.muro --backend otp` writes `meet_otp.ex`. `MeetOtp.wire/0` starts `pong` and `peer` as each other's peer. `arm` starts the choice. `drop` starts both ends abandoning after `0`. `wrapped` carries the pair. `window_wire` sends `8` and then `8` back. The evidence is not in the message. Each server talks to one peer. `Pong.start/1` still takes a peer pid supplied by the caller. See [Emit](emit.md#otp).
+`mix muro.emit examples/meet.muro --backend otp` writes `meet_otp.ex`. `MeetOtp.wire/0` starts `pong` and `peer` as each other's peer. `arm` starts the choice. `drop` starts both ends abandoning after `0`. `wrapped` carries the pair. `window_wire` sends `8` and then `8` back. The evidence is not in the message. Each server talks to one peer. `Pong.start/1` still takes a peer pid supplied by the caller. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/meet.muro --backend fsm` prints `MeetFsm`. `MeetFsm.Ping` receives a nat and then sends one. See [State machines](fsm.md).
+`mix muro.emit examples/meet.muro` prints `Meet`. `Meet.Ping` receives a nat and then sends one. See [State machines](fsm.md).
 
 A process whose session is not the other end, or a payload type the two processes do not share, is refused. Those books live in `test/muro_meet_test.exs`, so a program copies the form that checks.
 
@@ -104,9 +104,9 @@ meet wire : server with client
 
 `route` receives a bit. `b0` continues by sending a nat, and `b1` continues by receiving a nat. `client` sends `b0` and then receives that nat. `client-one` sends `b1` and then `0`. `wire` and `wire-one` are the evidence that each pair takes the same arm. `echo-bit` binds the bit and sends it back on either arm. `ask` sends `b1` and receives that bit. `on` and `kept` are the run definitions in the same file. `mix muro.emit examples/indexed.muro` emits them.
 
-`mix muro.emit examples/indexed.muro --backend otp` writes `indexed_otp.ex`. `IndexedOtp.wire/0` starts the two processes as each other's peer. The message is `{:muro, from, :b0}` or `{:muro, from, :b1}`. The server holds both arms. See [Emit](emit.md#otp).
+`mix muro.emit examples/indexed.muro --backend otp` writes `indexed_otp.ex`. `IndexedOtp.wire/0` starts the two processes as each other's peer. The message is `{:muro, from, :b0}` or `{:muro, from, :b1}`. The server holds both arms. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/indexed.muro --backend fsm` prints `IndexedFsm`. `IndexedFsm.Route` receives the bit and then takes that arm. See [State machines](fsm.md).
+`mix muro.emit examples/indexed.muro` prints `Indexed`. `Indexed.Route` receives the bit and then takes that arm. See [State machines](fsm.md).
 
 A nat written as the index, a variable bit used to select an arm, a bit used as a vector length, or a dual whose arms are not dualised pointwise, is refused. Those books live in `test/muro_session_test.exs`, `test/muro_meet_test.exs`, and `test/muro_dual_test.exs`, so a program copies the form that checks.
 
@@ -130,9 +130,9 @@ meet wire : server with client
 
 `loop` receives a nat and sends it back, and then it is that protocol again. `loop-back` is `rec` of the dual. `echo` repeats when the bit is `b0` and ends when it is `b1`. `client` echoes one nat and then sends `b1`. `wire` is the evidence that both sides take the same arms. `kept` is the run definition in the same file. `mix muro.emit examples/recursive.muro` emits `kept`.
 
-`mix muro.emit examples/recursive.muro --backend otp` writes `recursive_otp.ex`. `RecursiveOtp.wire/0` starts the server and the client as each other's peer. Both finish with `:normal`. `Forever.start/1` is the loop that never finishes: each nat comes back, and the jump is a tail call. See [Emit](emit.md#otp).
+`mix muro.emit examples/recursive.muro --backend otp` writes `recursive_otp.ex`. `RecursiveOtp.wire/0` starts the server and the client as each other's peer. Both finish with `:normal`. `Forever.start/1` is the loop that never finishes: each nat comes back, and the jump is a tail call. See [Elixir](elixir.md#otp).
 
-`mix muro.emit examples/recursive.muro --backend fsm` prints `RecursiveFsm`. `RecursiveFsm.Loop` repeats the same recv and send, and `done?` stays false. See [State machines](fsm.md).
+`mix muro.emit examples/recursive.muro` prints `Recursive`. `Recursive.Loop` repeats the same recv and send, and `done?` stays false. See [State machines](fsm.md).
 
 `rec X. X`, a free process variable, and `session %1` on a process that jumps are refused. A bare name in a protocol is a session call. Those books live in `test/muro_session_test.exs`, so a program copies the form that checks.
 
@@ -159,7 +159,7 @@ See [Terms](language.md#session).
 
 ## two-phase-commit.muro
 
-One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. Rust writes those same `seen` ends as typed steps in `pub mod muro__sessions`, and each role of the choreography as a typed machine in `pub mod muro__choreographies`. `--backend fsm` emits those sessions and one monitor for the choreography.
+One choreography, and each role has a session with each other role. The choreography is spec. Elixir, Zig, and assembly omit it. C and JavaScript write the run and the session image of each `seen` session, a projection in the session vocabulary. Rust writes those same `seen` ends as typed steps in `pub mod muro__sessions`, and each role of the choreography as a typed machine in `pub mod muro__choreographies`. The default Elixir emit writes those sessions and one monitor for the choreography.
 
 ```
 choreography two-phase-commit
@@ -179,7 +179,25 @@ choreography two-phase-commit
 
 A participant whose branches differ, and who was not told the choice, is refused. That book is `test/fixtures/choreo_untold.muro`, not an example. See [Choreography](choreography.md).
 
-`mix muro.emit --backend fsm examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography. C and JavaScript emit the session images of the `seen` sessions.
+`mix muro.emit examples/two-phase-commit.muro` emits one state machine per `seen` session and one monitor for the whole choreography beside the runs. C and JavaScript emit the session images of the `seen` sessions.
+
+## two-nodes.muro
+
+A buyer and a seller on two places. The buyer sends a catalog number, the seller answers a price, and the buyer accepts. The choreography is spec. Each reading is one process.
+
+```
+choreography quote
+  roles buyer, seller
+  buyer -> seller : title Nat
+  seller -> buyer : price Nat
+  buyer chooses
+    accept: buyer -> seller : accept
+    decline: buyer -> seller : decline
+```
+
+`buyer` with `seller` is `send Nat (recv Nat (choose (send Unit end) (send Unit end)))`. `seller` with `buyer` is the dual. `place desk := node a` and `place shop := node b` say where each reading sits. `prefix accepted` is the accept branch. `kept` is the run definition in the same file.
+
+`mix muro.emit examples/two-nodes.muro` emits `kept`, one state machine per `seen` session, and one monitor for `quote`. `mix muro.emit examples/two-nodes.muro --backend otp` writes `two-nodes_otp.ex`. `Buyer.open/0` and `Seller.open/0` start the two roles, and `introduce/2` names the peer pid. The walkthrough is [Two nodes, one choreography](two-nodes.md).
 
 ## release-plan.muro
 
@@ -199,7 +217,7 @@ prefix front-first : plan :=
   release -> worker : deploy
 ```
 
-`front-first` is a legal prefix in the written order. Starting with `release -> worker : deploy` is refused: `not enabled at start, expected release -> front : deploy, wrote release -> worker : deploy`. `mix muro.emit --backend fsm examples/release-plan.muro` emits `ReleasePlanFsm.Rf`, `ReleasePlanFsm.Rw`, and the monitor `ReleasePlanFsm.Plan`, which refuses the worker's deploy before the front's. See [Choreography](choreography.md#the-written-order) and [State machines](fsm.md#a-choreography).
+`front-first` is a legal prefix in the written order. Starting with `release -> worker : deploy` is refused: `not enabled at start, expected release -> front : deploy, wrote release -> worker : deploy`. `mix muro.emit examples/release-plan.muro` emits `ReleasePlan.Rf`, `ReleasePlan.Rw`, and the monitor `ReleasePlan.Plan`, which refuses the worker's deploy before the front's. See [Choreography](choreography.md#the-written-order) and [State machines](fsm.md#a-choreography).
 
 ## release-rollout.muro
 
@@ -223,7 +241,7 @@ choreography plan
 family rollout : plan per key
 ```
 
-The two messages between shared roles are the shared preamble. `front-first`, `published-first`, and `decided` hold, each in 13 reachable states, 14 transitions: the check is one site and the preamble, which is exact because sites share nothing after it. `mix muro.emit --backend fsm examples/release-rollout.muro` emits the monitor `ReleaseRolloutFsm.Plan` and the dispatcher `ReleaseRolloutFsm.Rollout`, which refuses a site's step until the preamble is done and then steps each site on its own. See [Choreography](choreography.md#a-family-of-a-choreography), [Temporal](temporal.md#a-family-of-a-choreography), and [State machines](fsm.md#a-family-of-a-choreography).
+The two messages between shared roles are the shared preamble. `front-first`, `published-first`, and `decided` hold, each in 13 reachable states, 14 transitions: the check is one site and the preamble, which is exact because sites share nothing after it. `mix muro.emit examples/release-rollout.muro` emits the monitor `ReleaseRollout.Plan` and the dispatcher `ReleaseRollout.Rollout`, which refuses a site's step until the preamble is done and then steps each site on its own. See [Choreography](choreography.md#a-family-of-a-choreography), [Temporal](temporal.md#a-family-of-a-choreography), and [State machines](fsm.md#a-family-of-a-choreography).
 
 ## seated.muro
 
@@ -380,9 +398,25 @@ prefix at-reply : conn at 5 :=
   send pick b0
 ```
 
-`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite Prefix fragment (`end`, `send`, `recv`, `choose`, and `branch`) is proved in Agda. The recursion, the named continuation `ack`, the `case` on `Piece`, and state `5` are the Elixir checker (`lib/muro/prefix.ex`). There is no `lib/muro/deriv.ex`. The C program is not proved.
+`conn` chooses, receives a `Piece`, and either loops or sends a `Reply` and then chooses `Loop` or `ack`. `admit` is five moves from the start. `at-ack` continues at the session `ack`. `at-loop` continues at the recursion variable. `at-reply` continues at state `5`, the node `--backend c` assigns to `send Reply` on `conn` in this file. `peer` is `dual conn`. `peer-ack` receives the bit at `ack`. The finite non-recursive forms `end`, `send`, `recv`, `choose`, `branch`, a dependent payload, an evidence bound, an indexed bit, and `pcase` are formally proved in Agda (`Muro.Prefix`, `Muro.Deriv`), and guarded `rec` over `end`, `send`, `recv`, `choose`, and `branch` is formally proved in `Muro.DerivRec` and `Muro.DerivAdeq`. An immediate `pcase (byVal y)` resolves to the arm named by the exchanged constructor, bit, or bounded numeral when `y` is the binder just exchanged and that label appears in the arm list. Any other `pcase` continuation (`byRun`, `bySplit`, another name, or a missing arm) is a resting protocol: the empty tail stops there, and no further move steps a `pcase` head. The running Elixir checker computes those derivatives in `lib/muro/deriv.ex` (used by `lib/muro/prefix.ex` and cross-checked against compiled Agda in CI by `mix muro.agree --deriv`), while this example's combination of guarded `rec` with the named continuation `ack`, a `case` on `Piece`, and state `5` stays in the Elixir extended derivative (`Muro.Deriv.expose_ext` and `delta_ext`) outside the Agda theorem. The C program is not formally proved.
 
 See [Sessions](sessions.md#a-legal-prefix).
+
+## window-trace.muro
+
+A dependent-window session for step-by-step trace checking with protocol derivatives.
+
+```
+session window :=
+  recv (w : Nat)
+    (send (d1 : Nat) {d1 ≤ w}
+      (send (d2 : Nat) {d2 ≤ w}
+        (recv Bit end)))
+```
+
+Receiving a window `w` substitutes that concrete number into both `{d1 ≤ w}` and `{d2 ≤ w}` in the remaining protocol computed by `Muro.Deriv.delta/3`. `muro trace examples/window-trace.muro --live` checks each incoming NDJSON message immediately, prints the remaining protocol, refuses numbers above `w` without changing state, and saves and resumes state across runs with `--save-state` and `--load-state`.
+
+See [Traces](trace.md#worked-example-a-dependent-window-step-by-step).
 
 ## value-protocols.muro
 
@@ -632,7 +666,7 @@ read cross pong-away : ping-home at away := get Nat (put 1 done)
 
 `mix muro.emit examples/located.muro --node a` writes `located_node.ex`. `pong-away`, `pong-done`, and `left-open` are the three calls, and each one reads `local`. `pong`, `pong-poly`, and `pong-poly-away` stay, so they write no call. The payload stays on the session. See [Emit](emit.md#node).
 
-`mix muro.emit examples/located.muro --backend otp` writes `located_otp.ex`. `Pong` and `PongAway` both receive a nat and send `1`. `LeftOpen` sends `0` and abandons the channel. The server talks to one peer. See [Emit](emit.md#otp).
+`mix muro.emit examples/located.muro --backend otp` writes `located_otp.ex`. `Pong` and `PongAway` both receive a nat and send `1`. `LeftOpen` sends `0` and abandons the channel. The server talks to one peer. See [Elixir](elixir.md#otp).
 
 A `stay` on that cross, a `cross` on a stay, a `cross` of `ping-poly`, a value of a type the protocol does not name, or an abandoned `%1` channel, is refused. Those books live in `test/muro_located_test.exs`, so a program copies the form that checks.
 
@@ -688,6 +722,32 @@ Topological order of a whitespace-separated list of tokens. A token is the list 
 `tsort-perm` says that on `sorted`, each input token occurs once in the output and a token that does not occur in the input does not occur in the output. `tsort-ord` says that on `sorted`, each unequal input pair appears in that order. `tsort-cyc` says that on `looped`, the reported nodes are a cycle of those pairs: each node is joined to the next by an input pair, and the last is joined to the first. `looped` and `badOdd` carry no order claim.
 
 `examples/tsort_cli` is a Rust driver around the emitted book. It reads standard input, or one file. A missing file, a directory, and an extra operand are errors. A directory prints `read error: Is a directory` and exits 1. It exits 0 on `sorted` and writes one token per line. A failed write to standard output prints `write error` and exits 1. A closed pipe is signal 13 and prints nothing when the driver writes to standard output. It exits 1 on `badOdd` or `looped`, with empty standard output. On `looped` GNU `tsort` writes a broken order on standard output, so a closed pipe there is signal 13. This driver writes nothing on standard output on `looped`, so a closed pipe does not raise the signal: it exits 1 and reports the cycle on standard error. On `badOdd` standard error is the odd-token message, `input contains an odd number of tokens`. On `looped` it reports the cycle on standard error in the same shape as GNU `tsort`: the program name, the file name (`-` for standard input), `input contains a loop:`, then one line per node. Before the book sees the bytes, a NUL ends a token, and the bytes after that NUL up to the next space, tab, or newline are dropped. That is the truncation GNU `tsort` gets from storing a token as a C string. The input `a`, NUL, `b`, space, `b`, newline sorts as `a` then `b`. A token whose first byte is NUL is an empty node in GNU `tsort`. This driver omits that token. The book still treats a NUL as an octet. Lists are rebuilt cell by cell, so a large graph is slow.
+
+## dijkstra.muro
+
+Dijkstra shortest paths on a directed graph with `Nat` edge weights (`List Edge`, where `edge from to weight` carries reusable `Nat` fields), importing the pairing-heap priority queue from `std:pq.muro`. `dijkstra g src` returns the settled `List DistEntry`, `distOf v ds` looks up a node's `Maybe Nat` distance (`nothing` for unreachable), and `shortestDist g src target` composes the two. Every `run` definition is first-order and structurally recursive, with no axioms. The loop tracks remaining unrelaxed edges alongside the priority queue so that `size Nat q + length Edge rem` drops by one on every pop, guaranteeing termination with an empty queue within `suc (length Edge g)` steps.
+
+Checked evidence proves, for any graph `g : List Edge` and source `src : Nat`:
+
+- Reachability (`dijkstra-reach` and `dijkstra-reach-spec`): whenever `distOf v (dijkstra g src) ≡ just d`, `HasPath g src v d` holds, witnessing a valid directed path `p : List Edge` (`IsPath g src v p`) whose `pathWeight p` equals `d`.
+- Optimality (`dijkstra-optimal` and `dijkstra-optimal-le`): for every valid path `p` from `src` to `t` (`IsPath g src t p`), `DistLe (distOf t (dijkstra g src)) (pathWeight p)` holds, so `distOf t (dijkstra g src)` is finite (`just d`) with `Le d (pathWeight p)`.
+- Corollaries: `dijkstra-unreachable` (when `distOf t (dijkstra g src) ≡ nothing`, no valid path from `src` to `t` exists) and `dijkstra-src-zero` (`distOf src (dijkstra g src) ≡ just 0`).
+- Closed equations (`sample-dist-0` through `sample-dist-4`, `sample-dist-5-unreach`, `emptyGraph-dist-src`, and `emptyGraph-dist-other`) on a small graph with ties, unreachable nodes, zero-weight edges, a zero-weight cycle, self-loops, and parallel edges.
+
+Running time is not proved, and lists are rebuilt cell by cell, so large graphs are slow. See [Library](library.md#pqmuro).
+
+## bmssp.muro
+
+Proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from [`dijkstra.muro`](#dijkstramuro). The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). This book does not contain the BMSSP recursion, a top-level shortest-path run, or a complexity bound.
+
+Checked evidence, with no axioms and no holes:
+
+- Path labels (`mkLabel` of distance, hop count, endpoint, and the reversed ancestor list), bounds (`bFin` and `bInf`), and backward paths (`BPath`).
+- The partial-sorting block structure. `dsInit`, `dsInsert`, `dsBatchPrepend`, `dsPull`, and `dsRemoveKeys` preserve `PartDSInv`. Public runs: `dsInit`, `dsBound`, `dsBlockCap`, `dsToList`, `dsIsEmpty`, `dsSize`, `dsLookup`, `dsInsert`, `dsBatchPrepend`, `dsPull`, `dsRemoveKeys`.
+- The ghost optimal label table `optTable` and `optLabel`. A recorded label is realized by a backward path from the source, and it is `LabelLe` every backward path to that vertex. Forward paths are covered through `pathToBPath`. The source entry is `initLabel`. `optLabel-unreachable` says an absent vertex has no path. `optDist` is the distance component, and `optDist-agrees-dijkstra` says it equals `distOf v (dijkstra g src)`. `EstInv` packages the table. `OptChain` says each one-edge extension of a backward path is strictly greater in the label order, including a zero-weight edge.
+- Closed equations for `sparsePath`, `denseQuad`, `zeroWeight`, `sampleGraph`, and the empty graph. Those cover a sparse path, a denser four-vertex graph, zero-weight edges and a zero-weight cycle, and unreachable vertices.
+
+`optTable`, `optLabel`, and `optDist` are evidence. Elixir emit writes the runs and omits that evidence. The C and Rust backends refuse the book with `c:unsupported: run kvLookup`. The Bend backend refuses it because `chunkBlocksFuel` is not structural recursion.
 
 ## dominance.muro
 
@@ -944,9 +1004,79 @@ A string is a sequence of Unicode scalars, and an atom is a name. `"hello"` and 
 mix muro.check examples/string.muro
 ```
 
+### rl_grid.muro and rl_grid_policy.muro
+
+A batched GPU reinforcement learning environment (`examples/rl_grid.muro`) and a policy proved optimal in the CSH-RL sense (`examples/rl_grid_policy.muro`), emitted to WGSL with the existing `--backend wgsl` backend so both policy selection and environment stepping run on the GPU with no host ML framework.
+
+- `examples/rl_grid.muro` defines a deterministic 4x4 gridworld MDP with four walls (cells 1, 5, 11, 13), an absorbing goal at cell 15 (reward 0), step reward -1, four actions (up, down, left, right, with out-of-range actions `a >= 4` leaving the state unchanged), a polymorphic pure step record `StepOut S R` ready for continuous F32 state vectors, and length-typed batched GPU kernels (`batchNextStates`, `batchRewards` in `F32`, `batchRewardCodes` in `U32`, `batchDones`, and `batchInitStart`) plus `batchRewardsExact` (`Vec Reward n`). Checked evidence proves valid states stay in bounds and outside walls on valid actions (`step-preserves-valid`, `batch-next-preserves-valid`), rewards stay in `[-1, 0]` (`step-reward-bounded`), the goal is absorbing (`goal-absorbing-step`), done flags are binary (`step-done-binary`), and each batched lane agrees with the pure single-environment step and start state (`batch-next-lane`, `batch-done-lane`, `batch-reward-lane` at the `Reward` level, `batch-reward-code-lane` at the `U32` GPU kernel level, and `batch-init-lane` via `ggen-lane`). F32-level lane equality for `batchRewards` (`Vec F32 n`) is not proved because Muro's kernel does not define identity on `F32`.
+- `examples/rl_grid_policy.muro` imports `examples/rl_grid.muro` and `examples/dijkstra.muro`, computes the policy table in Muro from `dijkstra` on the 23-edge reverse grid graph, and emits the GPU policy kernel `batchPolicy` proved bit-for-bit equal to the Dijkstra policy (`policy-u32-is-dijkstra`, `batch-policy-lane`). Checked evidence (zero axioms, postulates, or holes) proves full CSH-RL optimality via structure preservation lifted through an MDP homomorphism to the distance-to-goal quotient MDP (`q-coindHomo`, `homo-trans`, `homo-reward`, `homo-value-bisim`, `homo-actionValue-bisim`, `lift-quotient-coindHomo`, `grid-coindHomo`, `restricted-coindHomo`, `grid-coinductiveHomomorphism`, `policy-cshrl-optimal`, `policy-subsumes-partial-sum`, `policy-dominates-all-policies`), value equal to negative shortest-path distance (`grid-value-is-neg-dist`), and shortest-path optimality via `dijkstra-optimal-le` (`policy-reaches-goal`, `no-faster-policy`).
+
+```
+mix muro.check examples/rl_grid.muro examples/rl_grid_policy.muro
+mix muro.emit examples/rl_grid_policy.muro --backend wgsl --out out
+```
+
+### rl_cartpole.muro and rl_cartpole_policy.muro: batched GPU fixed-point CartPole and CSH-RL Synthex policy
+
+A batched GPU CartPole environment in fixed-point integer arithmetic (`examples/rl_cartpole.muro`) and a policy proof book for the CSHRL-synthesized Synthex Boolean policy (`examples/rl_cartpole_policy.muro`), emitted to 17 WGSL compute kernels with `--backend wgsl` so both policy selection and environment stepping run on the GPU.
+
+- `examples/rl_cartpole.muro` encodes the Barto, Sutton and Anderson (1983) / Gymnasium CartPole-v1 dynamics (gravity 9.8, cart mass 1.0, pole mass 0.1, half pole length 0.5, force magnitude 10.0, Euler step tau 0.02, termination at `|x| > 2.4` or `|theta| > 12 deg` or `step >= 500`, reward +1 per active step, 0 when done, absorbing done states) in Q11 biased `U32` fixed-point arithmetic (`S = 2048`, `BIAS = 1048576`, zero at `1048576`, actions 0 = push left -10 N, 1 = push right +10 N, out-of-range actions `a >= 2` apply zero force 0 N). Sine, cosine, and the inertia reciprocal use division-free polynomial approximations (`sin(th) ~= th - th^3/6`, `cos(th) ~= 1 - th^2/2`, `1/denom(th) ~= (66/41)*(1 - (3/41)*(1 - cos^2(th)))`), keeping 1-step position and angle error below 5e-4 against float64 CartPole-v1. Checked evidence (zero axioms, postulates, or holes) proves Taylor and reciprocal error bounds (`sin-mag-bounded`, `cos-mag-bounded`, `inv-denom-bounded`, `sin-taylor-rem-bound`, `cos-taylor-rem-bound`, `inv-denom-rem-bound`), nonzero denominator (`denom-positive`, `denom-nonzero`), state bounds preserved or episode terminates (`step-survive-valid`, `step-preserves-bounds-or-done`, `step-next-in-envelope`, `done-absorbing-exact`), no overflow under the active envelope (`biased-add-no-overflow`, `step-muls-no-overflow-u32`, `policy-sum-no-overflow-u32`, `thd-sq-no-overflow-u64`), horizon termination under every policy (`horizon-terminates`, `horizon-500-done`), and per-lane agreement of all 17 batched WGSL kernels with the single-environment `U32` step and Synthex policy (`batch-reset-lane`, `batch-policy-lane`, `batch-step-lane`, `batch-reward-code-lane`, `batch-reward-exact-lane`). F32-level lane equality for `batchRewards` (`Vec F32 n`) is not proved because Muro's kernel does not define identity on `F32`, and symbolic no-overflow proofs use checked `addc`/`subc`/`mulc` via `wlink` while WGSL kernels use wrapping `U32` ops tied by closed `refl` checks and CPU/GPU tests.
+- `examples/rl_cartpole_policy.muro` imports `examples/rl_cartpole.muro` and proves properties of the exact Synthex CSHRL Boolean policy (`2 * theta + theta_dot < 0 ? 0 : 1`, tie at 0 going to 1 Right; bit-for-bit exact on the Q11 lattice and agreeing with the real-valued predicate everywhere outside `|2*theta_r + theta_dot_r| <= 3/4096`). Checked evidence (zero axioms, postulates, or holes) proves exact policy characterization (`policy-tie-right`, `policy-zero-surface-right`, `policy-biased-exact`, `batch-policy-agrees-exact`), the symbolic infinite-horizon pole invariant `PoleInv` (`|theta| <= 380/2048 ~= 10.63 deg`, `|2*theta + theta_dot| <= 750/2048`) covering all Gymnasium `[-0.05, 0.05]` pole resets (`pole-invariant-step`, `pole-invariant-forever`, `pole-invariant-no-angle-fail`, `gym-reset-in-pole-inv`), full 4D 500-step survival and concrete closed-loop coinductive trajectory dominance over every concrete policy on `OrbitRegion4D` (4,664,800 start states) and `ZeroDriftSlice4D` (9,823 zero-drift start states) (`orbit-4d-survives-500`, `concrete-orbit-return-500`, `concrete-orbit-dominates-all`, `zero-drift-step2`, `zero-drift-survives-500`, `concrete-zero-drift-dominates-all`), direct checked 500-step `U32` rollouts from the origin and four extreme `+-0.05` Gymnasium reset corners (`u32-origin-survives-499`, `u32-origin-500-done`, `u32-corner-*-survives-499`), a 512-state finite 4D bin abstraction `AbsState` mirroring `CSHRL.Core.Abstraction` (`StateAbstraction`, `project`, `embed`, `abs-section`, `policy-factors-through-abs`, `abs-reward-preserves`), CSH-RL homomorphism and coinductive survival optimality via the quotient survival MDP `QState` (`q-coindHomo`, `abs-homo-trans`, `abs-homo-reward`, `lift-quotient-coindHomo`, `abs-coindHomo`, `abs-coinductiveHomomorphism`, `abs-policy-cshrl-optimal`, `abs-policy-dominates-all-policies`, `abs-policy-500-return`), and sound concrete transfer (`concrete-pole-proj-safe`, `concrete-orbit-proj-qsafe`, `concrete-orbit-reward-matches-abs`). Symbolic cart-position boundedness across the full `[-0.05, 0.05]^4` reset box (outside `OrbitRegion4D`, `ZeroDriftSlice4D`, and the checked corners) and exact concrete bisimulation outside `PoleInv` remain unproved; the 500/500 Gymnasium CartPole-v1 score of the Synthex showcase is empirical on float64, while these proofs apply to the fixed-point Q11 Muro environment.
+
+```
+mix muro.check examples/rl_cartpole.muro examples/rl_cartpole_policy.muro
+mix muro.emit examples/rl_cartpole_policy.muro --backend wgsl --out out
+```
+
+### rl_cartpole_numeric.muro and rl_cartpole_synth_policy.muro: CEGAR/CEGIS synthesized CartPole policy
+
+A numeric box-abstraction wrapper (`examples/rl_cartpole_numeric.muro`) over the verbatim Q11 CartPole dynamics in `examples/rl_cartpole.muro` and the automatically synthesized [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) policy certificate (`examples/rl_cartpole_synth_policy.muro`) generated by `mix muro.synth --on numeric` with zero hand-seeded rules, zero axioms, zero postulates, and zero holes.
+
+- `examples/rl_cartpole_numeric.muro` imports `examples/rl_cartpole.muro` verbatim and defines the generic numeric synthesis interface (`Box`, `NList`, `StayOrMove`, `init-box`, `safe-box`, `InBoxAt`, `InBox`, `step`, `step-box`, and erased `evidence` theorems `step-box-sound`, `safe-reward`, `reward-le-max`) on the 2D pole subsystem (`|theta| <= 429/2048` rad, `|theta_dot| <= 2200/2048` rad/s, normal Gymnasium pole reset range `[-102, 102]^2`).
+- `examples/rl_cartpole_synth_policy.muro` is generated from `examples/rl_cartpole_numeric.muro` by `mix muro.synth --on numeric`. Searching generic linear Feature Template Language comparisons without seeding `2*theta + theta_dot < 0`, the procedure discovers `if 2*x0 + x1 < 0 then actLeft else actRight`, refines a 176-leaf safe invariant KD-tree (210 splits), deploys `eval survivor` as `policy`, and emits `batchSynthPolicy.wgsl` (respecting `actToU32`, validated with `naga`; 3,583,233 environment-steps/sec across 4096 parallel lanes for 500 steps on Vulkan, bit-exact against the Q11 CPU reference). All CEGAR tree checks and [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) abstraction/homomorphism proofs are erased `evidence` and omitted from emitted code. Checked evidence formally proves `policy-eq-eval-policy`, `cegar-init-covered`, `cegar-tree-valid`, `concrete-inv-safe`, `concrete-inv-step`, `concrete-inv-forever`, `concrete-init-survives`, `concrete-inv-return`, `concrete-init-return`, `concrete-init-horizon-return`, `concrete-init-dominates-all`, `concrete-init-dominates-sum`, `abs-section`, `policy-factors-through-abs`, `abs-reward-preserves`, `abs-homo-trans`, `abs-homo-reward`, `abs-homo-policy-correct`, `abs-homo-solve-eq`, `abs-homo-actionAt-eq`, `abs-homo-actionValue-bisim`, `q-coindHomo`, `lift-quotient-coindHomo`, `abs-coindHomo`, `abs-coinductiveHomomorphism`, `abs-policy-is-top`, `abs-policy-cshrl-optimal`, `abs-policy-subsumes-partial-sum`, `abs-policy-dominates-all-policies`, `abs-policy-dominates-returns-sum`, `concrete-init-proj-safe`, `concrete-init-reward-matches-abs`, `synth-policy-nat-agrees`, `synth-policy-u32-no-overflow`, `synth-policy-u32-witness-agrees`, `batch-synth-policy-witness-agrees`, and `batch-synth-policy-lane`. Full 4D cart position boundedness (`|x| <= 4915/2048`) over `[-102, 102]^4` is not formally proved (empirically 2048/2048 Gymnasium 4D starts survive 500 steps on GPU), and symbolic wrapping-U32-to-checked-U32 equivalence and continuous-time float64 CartPole-v1 physics are outside the fixed-point Q11 proof scope.
+
+```
+mix muro.synth examples/rl_cartpole_numeric.muro --on numeric --out examples/rl_cartpole_synth_policy.muro
+mix muro.check examples/rl_cartpole_numeric.muro examples/rl_cartpole_synth_policy.muro
+mix muro.emit examples/rl_cartpole_synth_policy.muro --backend wgsl --out out
+```
+
+### real_trig.muro and rl_cartpole_reals.muro: constructive sin/cos and Real/F32 error bounds for CartPole
+
+A reusable constructive trigonometry book (`examples/real_trig.muro`) and a constructive Reals + F32/Q11 error-bound layer for CartPole (`examples/rl_cartpole_reals.muro`) stacked on `examples/rl_cartpole.muro` and `examples/rl_cartpole_policy.muro`, using absolute error and rational interval bounds and `<` comparisons with zero `F32` identity, zero axioms, zero holes, and structural recursion only.
+
+- `examples/real_trig.muro` imports `examples/exact_reals.muro` (reusing `real_proj.muro`, `Q`, `Near`, `EvReal`, `proj_ok`, `Rq`, and `Iv`) and defines constructive alternating Taylor series `cosSum`/`sinSum` with proved Lagrange remainder brackets (`alt-trap`, `cos-taylor2-bracket`, `sin-taylor3-bracket`, `cos-taylor2-rem-scale`, `sin-taylor3-rem-scale`), refinable `Rq`/`Iv` enclosures `cosAt`/`sinAt` with ordering, nesting, and dyadic width bounds (`cos-bracket-ordered`, `cos-bracket-nested`, `cos-bracket-width`, `cos-tail-in-bracket`, and `sin-*`), Cauchy modulus `trigMod k = k` (`cos-cauchy`, `sin-cauchy`), `EvReal` witnesses (`cosEvReal`, `sinEvReal`), and `F32` projections (`cos-proj-ok`, `sin-proj-ok`, `holdCosF32`, `holdSinF32`).
+- `examples/rl_cartpole_reals.muro` imports `examples/rl_cartpole_policy.muro` and defines signed rationals `QR`, signed constructive Cauchy reals (`CauchyS`, `EvSReal`, `NearS`, `AbsLeS`, `proj_ok_s`, `holdF32`), and the runnable WGSL F32 Synthex policy kernel `policyF32`/`batchPolicyF32` (`2*theta + theta_dot < 0 ? 0 : 1`, tie at 0 going to 1 Right; 18 total WGSL kernels with `batch-policy-f32-lane` proved at `U32`). Checked evidence proves per-operation error propagation (`dist-add`, `dist-sub`, `dist-lincomb-2-1`, `abs-mul-bound`, `dist-mul`, `dist-sq`, `dist-recip`, `neumann-recip-err`, `sin-poly-lipschitz`, `cos-poly-lipschitz`), Policy Margin Lemmas for both Real+F32 (`real-f32-policy-margin-lt/gt`) and Real+Q11 (`policy-margin-lt/gt`, `policy-margin-q11-quant` with `eps = 3/4096`, `policy-margin-biased-u32-lt/gt`, `policy-margin-obs-lt/gt`), honest deadzone witnesses (`deadzone-disagree-neg`, `deadzone-disagree-zero`, `deadzone-agree-origin`) showing both agreement and disagreement occur inside `|2*theta + theta_dot| <= eps`, exact rounding proofs for all 9 Q11 constants (`err-const-*`) and trig/reciprocal errors (`sin/cos/invD-q11-err-pole/valid`), 1-step perturbed and same-state CartPole-v1 error bounds on `PoleInv` (`step-err-perturbed-pole`, `step-err-same-state-pole`, `step-err-same-state-pole-full`) and `ValidExactState` (`step-err-same-state-valid`), a computable multi-step tracking recurrence outside the deadzone (`errStepPole`, `errAfter`, `multistep-tracking-step`, `multistep-tracking-err`), the deadzone-robust infinite-horizon Real pole invariant `RealPoleInv` (`|theta| <= 25/128 < 12 deg`, `|2*theta + theta_dot| <= 25/64`, robust to arbitrary policy flips inside `|2*theta + theta_dot| <= 1/64`: `real-pole-inv-step`, `real-pole-inv-forever`, `q11-policy-satisfies-deadzone`, `real-gym-reset-in-pole-inv`), the uniform infinite-horizon closed-loop pole tube (`closed-loop-pole-tube-forever`: `|thR - thQ| <= 780/2048`, `|thdR - thdQ| <= 3110/2048`), and the GPU batch bridge (`batch-cartpole-reals-link`). F32 rounding of `fl(2*theta + theta_dot)` is carried as a rational hypothesis beside the erased F32 (because Muro leaves scalar F32 ops uninterpreted), tight 500-step point-to-point tracking across deadzone crossings and full 4D Real cart-position boundedness over `[-0.05, 0.05]^4` remain open, and the 500/500 Gymnasium score is an empirical float64 showcase result.
+
+```
+mix muro.check examples/real_trig.muro examples/rl_cartpole_reals.muro
+mix muro.emit examples/rl_cartpole_reals.muro --backend wgsl --out out
+```
+
+### rl_inverted_pendulum.muro, rl_inverted_pendulum_policy.muro, and rl_inverted_pendulum_reals.muro: batched GPU InvertedPendulum with a formally proved optimal [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) policy and Real error bounds
+
+A batched GPU InvertedPendulum environment modeled on MuJoCo / Gymnasium InvertedPendulum-v5 (`examples/rl_inverted_pendulum.muro`), a [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) optimality proof book for the published Synthex 3-bit policy (`examples/rl_inverted_pendulum_policy.muro`), and a constructive Reals and F32/Q11 error-bound layer (`examples/rl_inverted_pendulum_reals.muro`), emitting 44 SoA WGSL compute kernels (35 `U32`-output environment, reward-code, and policy kernels, 2 `F32`-output reward kernels, and 7 `F32` Synthex policy kernels) with `--backend wgsl` (zero axioms, zero postulates, zero holes, zero `F32` identity, structural recursion and productive guarded coinduction only).
+
+- `examples/rl_inverted_pendulum.muro` models the MuJoCo `inverted_pendulum.xml` / Gymnasium InvertedPendulum-v5 parameters (cart mass 10.47197551 kg, pole mass 5.01858536 kg, half pole length 0.3 m, pole transverse inertia 0.18874907 kg*m^2, gravity 9.81 m/s^2, joint damping 1.0 N*s/m and 1.0 N*m*s/rad, motor gear 100, control force in `[-3, 3]`, slider rail `[-1, 1]` m, `dt = 0.02` s, `frame_skip = 2`, conservative angle threshold `TH_TH = 409/2048 ~= 0.199707 rad <= 0.2 rad`, horizon 1000 steps) in Q11 biased `U32` fixed-point arithmetic (`S = 2048`, `BIAS = 1048576`, zero at `1048576`). Deviations from MuJoCo are documented explicitly in the book header: fixed-point Q11 vs. float64, explicit Taylor2 integration (2 substeps of 0.02 s) vs. MuJoCo float64 RK4 (empirical 1-step residuals `< 1.2e-3 m` position and `< 2.3e-3 rad` angle over `|x| <= 0.5, |theta| <= 0.18, |x_dot| <= 2, |theta_dot| <= 2`), symmetric vertical pole capsule omitting the 0.001 m lateral offset in `inverted_pendulum.xml`, rigid slider rail clamp `x in [-1, 1]` zeroing outward velocity vs. soft constraint forces, conservative `409/2048` angle bound, deterministic origin reset (external reset noise supplied via initial lane vectors), and both state-based active reward (`stepRewardExact` / `batchRewards`, +1 when `done = 0`) and Gymnasium v5 post-step healthy reward (`stepRewardV5Exact` / `batchHealthyRewards`, +1 iff `prevDone = 0` and post-step `|theta| <= TH_TH`). Out-of-range discrete GPU action codes (`a >= 8`) apply zero force (`BIAS`); continuous force inputs outside `[-3, 3]` clamp to `[-6144, +6144]`. Emits 37 SoA WGSL kernels (35 `U32`-output and 2 `F32`-output reward kernels `batchRewards`/`batchHealthyRewards`) and formally proves Taylor and Neumann-reciprocal remainder bounds (`sin-mag-bounded`, `cos-mag-bounded`, `denom-positive`, `denom-nonzero`, `inv-ratio-bounded`, `cos-taylor-rem-bound`, `sin-taylor-rem-bound`, `inv-ratio-rem-bound`), state bounds preserved or episode terminates (`step-survive-valid`, `step-preserves-bounds-or-done`, `step-next-in-envelope`, `done-absorbing-exact`), absence of `U32`/`U64` overflow and underflow via `wlink` on `addc`/`subc`/`mulc` across `fpAdd`, `fpSub`, `fpFromSignMag`, trig/reciprocal ops, all 24 active substep 1/2 multiplications, and all 14 `policyU32` operations including all `subi` ops (`biased-add-no-overflow`, `biased-sub-no-overflow`, `fp-from-sign-mag-no-overflow`, `sin-corr-le-m`, `trig-ops-no-overflow-u32`, `step-muls-no-overflow-u32`, `policy-sums-no-overflow-u32`, `thd-sq-no-overflow-u32`, `thd-sq-no-overflow-u64`), binary done and bounded rewards (`step-done-binary-exact`, `step-done-binary-u32`, `step-reward-bounded-exact`, `step-reward-v5-bounded-exact`, `v5-reward-eq-active-when-upright`), termination within 1000 steps under every policy (`horizon-terminates`, `horizon-1000-done`), and per-lane agreement of all batched `U32` WGSL kernels and composed batch step with single-environment functions (`batch-reset-lane`, `batch-policy-lane`, `batch-step-lane`, `batch-closed-loop-lane`, `batch-reward-code-lane`, `batch-healthy-reward-code-lane`, `batch-reward-exact-lane`, with `vecSync-id`).
+- `examples/rl_inverted_pendulum_policy.muro` imports `examples/rl_inverted_pendulum.muro` and certifies the exact published Synthex 3-bit InvertedPendulum-v5 policy (`https://synthex.fit/showcase`, obs `[x, theta, x_dot, theta_dot]`: `L0 = -5*x_dot - 2*theta_dot + theta < 0` -> bit 0; `L1a = -6*x - 2*theta_dot + x_dot < 0` and `L1b = -7*x - 2*theta_dot + theta < 0` -> bit 1; `L2 = -8*theta - theta_dot + x < 0` -> bit 2; `s = b0 + 2*b1 + 4*b2`; `force = -3 + 6*s/7`, ties at 0 going to bit 0; empirical float64 showcase score 1000/1000) without using the Finder. Checked evidence formally proves exact biased-`Nat` (`sVal`/`ltNatBool`) policy correspondence and tie-breaking (`policy-origin-act0`, `bit0/bit1a/bit1b/bit2-tie-zero`, `bit0/bit1a/bit1b/bit2-biased-exact`, `policy-biased-exact` equating `policyExact` to the biased `Nat` formulas mirrored by `policyU32` on `|x| <= 65536, |th| <= 32768, |xd| <= 262144, |thd| <= 65536`, and `batch-policy-agrees-exact` equating GPU `batchPolicy` to `policyU32` at `U32`, tied across the wrapping-`U32` boundary by `policy-sums-no-overflow-u32`, closed `refl` checks, and CPU/GPU tests), symbolic infinite-horizon zero-drift invariance across both Phase A and Phase B of `ZeroDriftOrbit4D` (50,904 concrete Q11 start states: `zero-drift-step2-A/B`, `zero-drift-never-falls-phaseA`, `zero-drift-never-falls-phaseB`, `zero-drift-never-falls`, `zero-drift-survives-1000`), symbolic 1000-step 4D survival and concrete coinductive trajectory dominance over every concrete policy on `OrbitRegion4D` (56,600 concrete Q11 start states) under both active and Gymnasium v5 healthy rewards (`orbit-4d-survives-1000`, `concrete-zero-drift-return-1000`, `concrete-zero-drift-dominates-all`, `concrete-orbit-return-1000`, `concrete-orbit-dominates-all`, `concrete-orbit-v5-return-1000`, `concrete-orbit-v5-dominates-all`), direct checked 1000-step `U32` rollouts from the origin and four extreme `+-0.01` Gymnasium reset corners certifying `done = 0` at step 999, `done = 1` and `physFailedU32 = 0` (upright) at step 1000, and `U32` done persistence (`stepPolicyU32-done-persists`, `rolloutU32N-done-persists`, `u32-done-zero-prefix`, `u32-origin-survives-999`, `u32-origin-1000-done`, `u32-corner-pppp/mmmm/pmpm/mpmp-survives-999`), a 144-state finite 4D abstraction `AbsState` mirroring `CSHRL.Core.Abstraction` (`StateAbstraction`, `abs-section`, `policy-factors-through-abs`, `abs-reward-preserves`), [CSH-RL](https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) coinductive homomorphism and 8-action Bellman optimality via the quotient survival MDP `QState` (`q-coindHomo`, `abs-homo-trans`, `abs-homo-reward`, `abs-homo-solve-eq`, `abs-homo-value-bisim`, `abs-homo-actionValue-bisim`, `lift-quotient-coindHomo`, `abs-coindHomo`, `abs-restricted-coindHomo`, `abs-coinductiveHomomorphism`, `abs-policy-cshrl-optimal`, `abs-policy-dominates-all-policies`, `abs-policy-1000-return`), and sound concrete transfer (`concrete-zero-drift-proj-qsafe`, `concrete-orbit-proj-qsafe`, `concrete-orbit-reward-matches-abs`, `concrete-orbit-v5-reward-matches-abs`).
+- `examples/rl_inverted_pendulum_reals.muro` imports `examples/rl_inverted_pendulum_policy.muro` and adds signed rationals `QR`, signed constructive Cauchy reals (`CauchyS`, `EvSReal`, `NearS`, `AbsLeS`, `proj_ok_s`, `holdF32`), and 7 runnable `F32` Synthex 3-bit policy WGSL kernels (`batchF32ThM2Thd` through `batchF32Bit2`, composed into `batchPolicyF32` and formally proved per-lane at `U32` via `batch-policy-f32-lane` with zero `F32` identity; 44 WGSL kernels total). Checked evidence formally proves linear-form error bounds (`dist-l0/l1a/l1b/l2`, `absle-l0/l1a/l1b/l2-s`), Real+F32 policy margin lemmas (`real-f32-policy-margin-l0/l1a/l1b/l2-lt/gt`), Real+Q11 policy margin lemmas (`policy-margin-bit0/bit1a/bit1b/bit2-lt/gt`, `policy-margin-3bit`, `policy-margin-q11-quant` with boundary margins `8/4096`, `9/4096`, `10/4096`, `10/4096`, `policy-margin-obs-3bit`), honest deadzone witnesses (`deadzone-b0/b1/b2-disagree`, `deadzone-agree-origin`), exact rounding bounds for all 12 Q11 physics constants and 8 action forces (`err-const-*`, `err-action-force`), trig and Neumann reciprocal error bounds (`sin-q11-err`, `cos-q11-err`, `invRatio-q11-err`), interior no-rail-hit discharge for 1 substep on `|xQ| <= 1800/2048` (`no-rail-hit-of-interior`) and for a full 2-substep step on `|xQ| <= 1638/2048` when both substep states lie in `OpBoxQ11` (`no-rail-hit-step-of-interior`), perturbed and same-state 1-step (`frame_skip = 2`) error bounds against the stated Real Taylor2 model (`substep-err-perturbed`, `substep-err-same-state`, `step-err-perturbed`, `step-err-same-state`: `|dx'| <= 1271e-6 m`, `|dth'| <= 1409e-6 rad`, `|dxd'| <= 4144e-6 m/s`, `|dthd'| <= 11535e-6 rad/s`), a multi-step tracking recurrence outside the deadzone (`errStepIP`, `errAfter`, `multistep-tracking-step`, `multistep-tracking-err`), and the per-lane GPU batch summary link (`batch-ip-reals-link` linking `batchPolicyF32` to `policyF32`, `batchPolicy` to `policyU32`, and `batchClosedLoopStep` to `stepStateU32` with `policyU32`). What is not formally proved: continuous-time MuJoCo RK4 physics, soft contact constraints, the 0.001 m lateral pole offset, symbolic 1000-step survival over all of `[-0.01, 0.01]^4` outside `OrbitRegion4D` and the 5 checked U32 rollouts, `F32`-level equality for `batchRewards`/`batchHealthyRewards`, and tight 1000-step Real tracking across deadzone crossings. The 1000/1000 Synthex showcase score is an empirical float64 result.
+
+```
+mix muro.check examples/rl_inverted_pendulum.muro examples/rl_inverted_pendulum_policy.muro examples/rl_inverted_pendulum_reals.muro
+mix muro.emit examples/rl_inverted_pendulum_reals.muro --backend wgsl --out out
+```
+
+## lower-rust-verified/
+
+[Verified Rust lowering core](lower-rust-verified.md). `rust-core.muro` defines the first-slice integer and `Option` Rust syntax, fuel-free big-step evaluators for both the Rust subset (`eval-rust`) and a deep embedding of target Muro terms (`eval-target`), the syntax-tree translator (`translate-expr`, `translate-fn`, `lower-pprog`), and the semantic preservation theorems (`preserve-expr`, `rust-lowering-preserves-semantics`, `preserve-fn`, `lower-pexpr-preserves-semantics`).
+
+```
+mix muro.check examples/lower-rust-verified/rust-core.muro
+```
+
 ### verilog_alu.muro
 
-A combinational Slice 1 book for `--backend verilog`: an all-nullary `AluOp` enum, a 32-bit ALU (`alu32`) with wrapping arithmetic and guarded shifts, an `unboxed data` record (`TaggedWord`) returned by `aluTagged` via submodule instantiation of `alu32`, a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector fold (`sum4`), alongside checked `evidence` equations that are omitted from `verilog_alu.v`. See [Verilog](verilog.md).
+A combinational Verilog-2001 example for `--backend verilog`: an all-nullary `AluOp` enum, a 32-bit ALU (`alu32`) with wrapping arithmetic and guarded shifts, an `unboxed data` record (`TaggedWord`) returned by `aluTagged` via submodule instantiation of `alu32`, a signed 64-bit arithmetic right shift (`signedShift`), checked addition (`safeAdd32`), `Opt` matching (`unwrapOr`), pair swapping (`swapPair`), and an unrolled 4-lane vector fold (`sum4`), alongside checked `evidence` equations that are omitted from `verilog_alu.v`. See [Verilog](verilog.md).
 
 ```
 mix muro.check examples/verilog_alu.muro

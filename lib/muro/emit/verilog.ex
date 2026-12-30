@@ -45,7 +45,7 @@ defmodule Muro.Emit.Verilog do
 
   import Bitwise
 
-  alias Muro.{Emit, Grade, IR, Word}
+  alias Muro.{Emit, Grade, Word}
   alias Muro.Emit.{Name, VerilogScope}
 
   @trust "// The Verilog backend is trusted generated code, covered by emit tests. There is no verified compilation."
@@ -620,7 +620,7 @@ defmodule Muro.Emit.Verilog do
       ctors == [] ->
         {:error, "type #{name} has 0 constructors"}
 
-      IR.Rep.enum_data?(d) ->
+      enum_data?(d) ->
         names = Enum.map(ctors, & &1.name)
         {:ok, {:enum, name, names, tag_bits(length(names))}}
 
@@ -1342,7 +1342,7 @@ defmodule Muro.Emit.Verilog do
       Map.has_key?(ctx.vec_specs, dname) ->
         eval_vec_ctor(Map.fetch!(ctx.vec_specs, dname), ctor, args, env, expected, ctx, st)
 
-      IR.Rep.enum_data?(d) ->
+      enum_data?(d) ->
         if args == [] do
           names = Enum.map(d.ctors, & &1.name)
           idx = Enum.find_index(names, &(&1 == ctor.name))
@@ -2887,6 +2887,15 @@ defmodule Muro.Emit.Verilog do
   defp head_name(_), do: nil
 
   defp erased_qty?(q), do: Grade.kernel_qty(q) == :erased
+
+  defp enum_data?(%{ctors: ctors}) when is_list(ctors) and ctors != [] do
+    Enum.all?(ctors, fn ctor ->
+      {pis, _ret} = split_telescope(ctor.type)
+      Enum.all?(pis, fn {q, _dom, _x} -> erased_qty?(q) end)
+    end)
+  end
+
+  defp enum_data?(_), do: false
 
   defp type_type?(ast), do: strip_ann(ast) == :typ
 

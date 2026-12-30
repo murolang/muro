@@ -70,14 +70,17 @@ defmodule MuroVisor.Pack do
 
     nodes =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
+        y_off = dy + Map.get(picture, :shift_y, 0)
+
         Enum.map(picture.nodes, fn node ->
-          node |> shift_node(dx, dy) |> Map.put(:cluster, picture.name)
+          node |> shift_node(dx, y_off) |> Map.put(:cluster, picture.name)
         end)
       end)
 
     edges =
       Enum.flat_map(placed, fn {picture, dx, dy} ->
-        Enum.map(picture.edges, &shift_edge(&1, dx, dy))
+        y_off = dy + Map.get(picture, :shift_y, 0)
+        Enum.map(picture.edges, &shift_edge(&1, dx, y_off))
       end)
 
     clusters =
@@ -93,7 +96,13 @@ defmodule MuroVisor.Pack do
         Map.has_key?(by_id, edge.from) and Map.has_key?(by_id, edge.to)
       end)
 
-    {nodes, edges ++ route_cross(foreign, by_id, occupied(edges)), clusters, width, height}
+    routed_cross =
+      case foreign do
+        [] -> []
+        _ -> route_cross(foreign, by_id, occupied(edges))
+      end
+
+    {nodes, edges ++ routed_cross, clusters, width, height}
   end
 
   defp members(base, nodes, edges, assigned) do
@@ -692,56 +701,36 @@ defmodule MuroVisor.Pack do
 
   defp occupied(edges) do
     Enum.reduce(edges, MapSet.new(), fn edge, acc ->
-      case path_points(edge.d) do
-        [{x1, y1} | rest] ->
-          {x2, y2} = List.last(rest) || {x1, y1}
-
+      case MuroVisor.Draw.path_endpoints(edge.d) do
+        {p1, p2} ->
           acc
-          |> MapSet.put({edge.from, {x1, y1}})
-          |> MapSet.put({edge.to, {x2, y2}})
+          |> MapSet.put({edge.from, p1})
+          |> MapSet.put({edge.to, p2})
 
-        _ ->
+        nil ->
           acc
       end
     end)
   end
 
-  defp path_points(d) do
-    Regex.scan(~r/-?\d+/, d)
-    |> Enum.map(fn [n] -> String.to_integer(n) end)
-    |> Enum.chunk_every(2)
-    |> Enum.flat_map(fn
-      [x, y] -> [{x, y}]
-      _ -> []
-    end)
-  end
+  defp path_points(d), do: MuroVisor.Draw.path_pairs(d)
 
   defp shift_node(node, dx, dy), do: %{node | x: node.x + dx, y: node.y + dy}
 
+  defp shift_edge(edge, 0, 0), do: edge
+
   defp shift_edge(edge, dx, dy) do
-    edge = %{edge | d: shift_path(edge.d, dx, dy), lx: edge.lx + dx, ly: edge.ly + dy}
+    edge = %{
+      edge
+      | d: MuroVisor.Draw.shift_path(edge.d, dx, dy),
+        lx: edge.lx + dx,
+        ly: edge.ly + dy
+    }
 
     if Map.has_key?(edge, :bx) do
       %{edge | bx: edge.bx + dx, by: edge.by + dy, tx: edge.tx + dx, ty: edge.ty + dy}
     else
       edge
     end
-  end
-
-  defp shift_path(d, dx, dy) do
-    {iodata, _axis} =
-      Regex.split(~r/-?\d+/, d, include_captures: true)
-      |> Enum.reduce({[], :x}, fn token, {acc, axis} ->
-        case Integer.parse(token) do
-          {n, ""} ->
-            add = if axis == :x, do: dx, else: dy
-            {[Integer.to_string(n + add) | acc], if(axis == :x, do: :y, else: :x)}
-
-          _ ->
-            {[token | acc], axis}
-        end
-      end)
-
-    iodata |> Enum.reverse() |> IO.iodata_to_binary()
   end
 end

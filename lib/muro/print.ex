@@ -157,7 +157,10 @@ defmodule Muro.Print do
   def context(gamma, names) do
     Enum.zip(names, gamma)
     |> Enum.reverse()
-    |> Enum.map(fn {name, {q, ty}} -> "#{qty_mark(q)}#{name} : #{term(ty, names)}" end)
+    |> Enum.map(fn
+      {name, {:reuse, :ivl}} -> "#{name} : I"
+      {name, {q, ty}} -> "#{qty_mark(q)}#{name} : #{term(ty, names)}"
+    end)
   end
 
   def hole_message(loc, gamma, names, expected) do
@@ -259,6 +262,9 @@ defmodule Muro.Print do
   end
 
   defp fmt(:rfl, _, _), do: "refl"
+  defp fmt(:ivl, _, _), do: "I"
+  defp fmt(:i0, _, _), do: "i0"
+  defp fmt(:i1, _, _), do: "i1"
   defp fmt(:i64, _, _), do: "I64"
   defp fmt(:f32ty, _, _), do: "F32"
 
@@ -311,6 +317,83 @@ defmodule Muro.Print do
 
   defp fmt({:idt, a, l, r}, names, _) do
     "{#{fmt(l, names, :none)} ≡ #{fmt(r, names, :none)} : #{fmt(a, names, :none)}}"
+  end
+
+  defp fmt({:pathp, x, a, l, r}, names, _) do
+    "{#{fmt(l, names, :none)} ≡ #{fmt(r, names, :none)} : (#{x} : I) → #{fmt(a, [x | names], :none)}}"
+  end
+
+  defp fmt({:plam, x, t}, names, prec) do
+    wrap(prec, :arrow, "λ (#{x} : I) → #{fmt(t, [x | names], :arrow)}")
+  end
+
+  defp fmt({:papp, p, r}, names, prec) do
+    wrap(prec, :app, "#{fmt(p, names, :app)} @ #{fmt(r, names, :app)}")
+  end
+
+  defp fmt({:coe, r, s, i, a, e}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "coe #{fmt(r, names, :app)} #{fmt(s, names, :app)} (λ (#{i} : I) → #{fmt(a, [i | names], :none)}) #{fmt(e, names, :app)}"
+    )
+  end
+
+  defp fmt({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "hcom #{fmt(r, names, :app)} #{fmt(s, names, :app)} (λ (#{j} : I) → #{fmt(a, [j | names], :none)}) #{fmt(x, names, :app)} (λ (#{k0} : I) → #{fmt(u0, [k0 | names], :none)}) (λ (#{k1} : I) → #{fmt(u1, [k1 | names], :none)}) (λ (#{jc} : I) → #{fmt(c, [jc | names], :none)})"
+    )
+  end
+
+  defp fmt({:trunc, a}, names, prec), do: wrap(prec, :app, "Trunc #{fmt(a, names, :app)}")
+  defp fmt({:tinc, a}, names, prec), do: wrap(prec, :app, "tinc #{fmt(a, names, :app)}")
+
+  defp fmt({:tsquash, x, y, r}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "tsquash #{fmt(x, names, :app)} #{fmt(y, names, :app)} #{fmt(r, names, :app)}"
+    )
+  end
+
+  defp fmt({:trec, a, b, h, f, e}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "trec #{fmt(a, names, :app)} #{fmt(b, names, :app)} #{fmt(h, names, :app)} #{fmt(f, names, :app)} #{fmt(e, names, :app)}"
+    )
+  end
+
+  defp fmt({:quot, a, r}, names, prec) do
+    wrap(prec, :app, "Quot #{fmt(a, names, :app)} #{fmt(r, names, :app)}")
+  end
+
+  defp fmt({:qcls, a}, names, prec), do: wrap(prec, :app, "qcls #{fmt(a, names, :app)}")
+
+  defp fmt({:qeq, a, b, rel, r}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qeq #{fmt(a, names, :app)} #{fmt(b, names, :app)} #{fmt(rel, names, :app)} #{fmt(r, names, :app)}"
+    )
+  end
+
+  defp fmt({:qsquash, p, q, r}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qsquash #{fmt(p, names, :app)} #{fmt(q, names, :app)} #{fmt(r, names, :app)}"
+    )
+  end
+
+  defp fmt({:qind, a, r, b, h, f, resp, e}, names, prec) do
+    wrap(
+      prec,
+      :app,
+      "qind #{fmt(a, names, :app)} #{fmt(r, names, :app)} #{fmt(b, names, :app)} #{fmt(h, names, :app)} #{fmt(f, names, :app)} #{fmt(resp, names, :app)} #{fmt(e, names, :app)}"
+    )
   end
 
   defp fmt({:rwt, e, p, t}, names, _) do
@@ -480,7 +563,6 @@ defmodule Muro.Print do
   defp wrap(:none, _, s), do: s
   defp wrap(:arrow, :arrow, s), do: s
   defp wrap(:app, :app, s), do: "(#{s})"
-  defp wrap(:app, _, s), do: s
   defp wrap(:prod, :prod, s), do: "(#{s})"
   defp wrap(_, _, s), do: "(#{s})"
 end

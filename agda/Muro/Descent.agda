@@ -42,12 +42,20 @@
 --
 -- The Descends and At walks describe subterms. Muro.DescentAccept
 -- builds them from an accepting check of a term in InWalk, by
--- structural recursion on that witness, outside this module and
--- outside Check's mutual infer/check block. InWalk is the fragment
--- without data elimination, a ν, an unfold, or an uncons, and without
--- a constructor head, so a constructor-application check is not this
--- walk. Fuel is operational around whnf and conv and is not part of
--- either walk. Fuel exhaustion is not a descent failure.
+-- structural recursion on that witness (and InWalkL on match arms),
+-- outside this module and outside Check's mutual infer/check block.
+-- InWalk covers every inductive former of Muro.Frag except the F32
+-- scalars (f-f32ty, f-f32) and path, Kan, and interval terms
+-- (f-ivl, f-i0, f-i1, f-pathP, f-plam, f-papp, f-coe, f-hcom):
+-- variables, Nat/Unit/Empty and their recursors, nullary WBool, Type,
+-- Π, λ, application, annotation, def, declared data types, constructors
+-- and constructor spines, match on declared data (tracking recursive
+-- constructor fields in RecSt.smaller), products, pairs, let (letp),
+-- identity, rfl, and rewrite. Coinductive forms (ν, unfold, uncons)
+-- stay with Muro.Productive, and path, Kan, and interval terms, other
+-- machine words, I64, F32 scalars, and Tensor stay outside InWalk.
+-- Fuel is operational around whnf and conv and is
+-- not part of either walk. Fuel exhaustion is not a descent failure.
 -- single-descends is the descent certificate for one definition whose
 -- block is exactly [self]. The lookupDef equation is the one the
 -- caller already has. The certificate is DefDescends and CallsA.
@@ -62,8 +70,10 @@
 -- of _<_ along that height. Neither uses the lookup, the block, or
 -- acceptance, so the certificate returns neither. The height is not
 -- a constructor subterm of the call, and the certificate is not
--- accessibility of a number. This is not evaluation, not
--- normalisation, and not Empty-evid. The earlier-index case is open.
+-- accessibility of a number. Muro.DescentWF lifts NoEarlier to mutual
+-- blocks and earlier-index calls and proves well-foundedness of the
+-- lexicographic (argument size, definition index) call relation. This
+-- is not evaluation, not normalisation, and not Empty-evid.
 -- ⊢ is unchanged: the descent certificate is the separate lemma
 -- accepted-single, not a premise of ⇒-def.
 --
@@ -294,6 +304,23 @@ defSpineGo rs (toi64 _) _ _ () _
 defSpineGo rs (packi _ _) _ _ () _
 defSpineGo rs (word _ _) _ _ () _
 defSpineGo rs (f32 _ _) _ _ () _
+defSpineGo rs ivl _ _ () _
+defSpineGo rs i0 _ _ () _
+defSpineGo rs i1 _ _ () _
+defSpineGo rs (pathP _ _ _) _ _ () _
+defSpineGo rs (plam _) _ _ () _
+defSpineGo rs (papp _ _) _ _ () _
+defSpineGo rs (coe _ _ _ _) _ _ () _
+defSpineGo rs (hcom _ _ _ _ _ _ _) _ _ () _
+defSpineGo rs (trunc _) _ _ () _
+defSpineGo rs (tinc _) _ _ () _
+defSpineGo rs (tsquash _ _ _) _ _ () _
+defSpineGo rs (trec _ _ _ _ _) _ _ () _
+defSpineGo rs (quot _ _) _ _ () _
+defSpineGo rs (qcls _) _ _ () _
+defSpineGo rs (qeq _ _ _ _) _ _ () _
+defSpineGo rs (qsquash _ _ _) _ _ () _
+defSpineGo rs (qind _ _ _ _ _ _ _) _ _ () _
 
 -- The non-def clause of checkRecSpine does not inspect the head, so
 -- the proof that the head is not a def is the equation from def?.
@@ -421,6 +448,23 @@ smaller-ix rs (toi64 _) ()
 smaller-ix rs (packi _ _) ()
 smaller-ix rs (word _ _) ()
 smaller-ix rs (f32 _ _) ()
+smaller-ix rs ivl ()
+smaller-ix rs i0 ()
+smaller-ix rs i1 ()
+smaller-ix rs (pathP _ _ _) ()
+smaller-ix rs (plam _) ()
+smaller-ix rs (papp _ _) ()
+smaller-ix rs (coe _ _ _ _) ()
+smaller-ix rs (hcom _ _ _ _ _ _ _) ()
+smaller-ix rs (trunc _) ()
+smaller-ix rs (tinc _) ()
+smaller-ix rs (tsquash _ _ _) ()
+smaller-ix rs (trec _ _ _ _ _) ()
+smaller-ix rs (quot _ _) ()
+smaller-ix rs (qcls _) ()
+smaller-ix rs (qeq _ _ _ _) ()
+smaller-ix rs (qsquash _ _ _) ()
+smaller-ix rs (qind _ _ _ _ _ _ _) ()
 
 -- An accepted leaf under NoEarlier. An in-block head stores the
 -- smaller variable. There is no constructor for the earlier disjunct.
@@ -597,11 +641,12 @@ mutual
     d-ze  : Descends σ m hd rs ze
     d-one : Descends σ m hd rs one
     d-su  : ∀ {t}
-          → At σ m rs t nat
+          → At σ m (clearNext rs) t nat
           → Descends σ m hd rs (su t)
     d-nat   : Descends σ m hd rs nat
     d-unit  : Descends σ m hd rs unit
     d-empty : Descends σ m hd rs empty
+    d-wbool : Descends σ m hd rs (word wbool [])
     d-typ   : Descends σ m hd rs typ
     d-dty   : ∀ {i} → Descends σ m hd rs (dty i)
     d-ctor  : ∀ {di ci} → Descends σ m hd rs (ctor di ci)
@@ -612,7 +657,7 @@ mutual
 
     d-lam : ∀ {q A t}
           → Descends σ spec false rs A
-          → Descends σ m false (lamRec rs) t
+          → Descends σ m false (extRec rs false false) t
           → Descends σ m hd rs (lam q A t)
 
     -- The domain is named. It is the checker's viewPi domain in the
@@ -620,7 +665,7 @@ mutual
     d-app : ∀ {f a} {q : Qty} {A : Tm n}
           → CallOk m hd rs (app f a)
           → Descends σ m true rs f
-          → At σ (fieldMode q m) rs a A
+          → At σ (fieldMode q m) (clearNext rs) a A
           → Descends σ m hd rs (app f a)
 
     -- Infer of a Π checks the codomain at Type. checkTy of a Π
@@ -637,8 +682,8 @@ mutual
 
     d-idt : ∀ {A a b}
           → Descends σ spec false rs A
-          → At σ spec rs a A
-          → At σ spec rs b A
+          → At σ spec (clearNext rs) a A
+          → At σ spec (clearNext rs) b A
           → Descends σ m hd rs (idt A a b)
 
     -- r is the right-hand side the motive is opened at. The checker
@@ -646,17 +691,17 @@ mutual
     d-rwt : ∀ {eq P t r}
           → Descends σ (rwtMode m) false rs eq
           → Descends σ spec false (extRec rs false false) P
-          → At σ m rs t (inst P r)
+          → At σ m (clearNext rs) t (inst P r)
           → Descends σ m hd rs (rwt eq P t)
 
     d-ann : ∀ {e A}
           → Descends σ spec false rs A
-          → At σ m rs e A
+          → At σ m (clearNext rs) e A
           → Descends σ m hd rs (ann e A)
 
     d-prod : ∀ {A B}
-           → At σ spec rs A typ
-           → At σ spec rs B typ
+           → At σ spec (clearNext rs) A typ
+           → At σ spec (clearNext rs) B typ
            → Descends σ m hd rs (prod A B)
 
     d-pair : ∀ {a b}
@@ -686,21 +731,21 @@ mutual
             → Descends σ m hd rs (ucons s)
 
     d-mNat : ∀ {e P z s}
-           → At σ m rs e nat
+           → At σ m (clearNext rs) e nat
            → Descends σ spec false (extRec rs false false) P
-           → At σ m rs z (inst P ze)
+           → At σ m (clearNext rs) z (inst P ze)
            → At σ m (extRec rs (scrutOk rs e) (scrutOk rs e)) s (motSuc P)
            → Descends σ m hd rs (mNat e P z s)
 
     d-mEmp : ∀ {e P}
-           → At σ m rs e empty
+           → At σ m (clearNext rs) e empty
            → Descends σ spec false (extRec rs false false) P
            → Descends σ m hd rs (mEmp e P)
 
     d-mUnit : ∀ {e P u}
-            → At σ m rs e unit
+            → At σ m (clearNext rs) e unit
             → Descends σ spec false (extRec rs false false) P
-            → At σ m rs u (inst P one)
+            → At σ m (clearNext rs) u (inst P one)
             → Descends σ m hd rs (mUnit e P u)
 
     -- di, params and the index spine are named. sm is the checker's
@@ -736,8 +781,8 @@ mutual
 
     at-pair : ∀ {a b T A B}
             → σ ⊢[ spec ] T ≈ prod A B
-            → At σ m rs a A
-            → At σ m rs b B
+            → At σ m (clearNext rs) a A
+            → At σ m (clearNext rs) b B
             → At σ m rs (pair a b) T
 
     at-letp : ∀ {e t T}
@@ -756,17 +801,16 @@ mutual
     -- family index, so it is not a second free type.
     at-unf-lam-chk : ∀ {seed q A t T goal fam}
                    → UnfGoal σ T A goal fam
-                   → At σ m rs seed A
+                   → At σ m (clearNext rs) seed A
                    → At σ m (extRec (guardRs fam rs) false false) t (wk goal)
                    → At σ m rs (unf seed (lam q A t)) T
 
-    -- Not a λ: the checker does not mark a binder here. isLam keeps
-    -- this from granting the infer walk's lamRec.
+    -- Not a λ: the checker does not mark a binder here.
     at-unf : ∀ {seed f T S goal fam}
            → isLam f ≡ false
            → UnfGoal σ T S goal fam
            → Descends σ m false rs seed
-           → At σ m (guardRs fam rs) f (pi affine S (wk goal))
+           → At σ m (clearNext (guardRs fam rs)) f (pi affine S (wk goal))
            → At σ m rs (unf seed f) T
 
   -- sm is the scrutinee's bit, not recomputed under the field binders.
@@ -775,7 +819,7 @@ mutual
   data Arm σ m {n} rs di sm np ci mot where
     aw-end : ∀ {ty body args}
            → isPi ty ≡ false
-           → At σ m rs body (armGoal di np mot ty args ci)
+           → At σ m (clearNext rs) body (armGoal di np mot ty args ci)
            → Arm σ m rs di sm np ci mot ty body args
     aw-pi  : ∀ {q A B q′ A′ t args}
            → Descends σ spec false rs A′
@@ -1034,6 +1078,7 @@ mutual
   dh d-nat = 0
   dh d-unit = 0
   dh d-empty = 0
+  dh d-wbool = 0
   dh d-typ = 0
   dh d-dty = 0
   dh d-ctor = 0
@@ -1082,14 +1127,14 @@ mutual
 app-fun-< : ∀ {σ m hd n rs f a q A}
   → (ok : CallOk m hd {n} rs (app f a))
   → (df : Descends σ m true rs f)
-  → (da : At σ (fieldMode q m) rs a A)
+  → (da : At σ (fieldMode q m) (clearNext rs) a A)
   → dh df < dh (d-app ok df da)
 app-fun-< _ df da = s≤s (m≤m⊔n (dh df) (ah da))
 
 app-arg-< : ∀ {σ m hd n rs f a q A}
   → (ok : CallOk m hd {n} rs (app f a))
   → (df : Descends σ m true rs f)
-  → (da : At σ (fieldMode q m) rs a A)
+  → (da : At σ (fieldMode q m) (clearNext rs) a A)
   → ah da < dh (d-app ok df da)
 app-arg-< _ df da = s≤s (n≤m⊔n (dh df) (ah da))
 
@@ -1123,6 +1168,7 @@ mutual
   CallsD d-nat = ⊤
   CallsD d-unit = ⊤
   CallsD d-empty = ⊤
+  CallsD d-wbool = ⊤
   CallsD d-typ = ⊤
   CallsD d-dty = ⊤
   CallsD d-ctor = ⊤
@@ -1190,6 +1236,7 @@ mutual
   callsD c d-nat = tt
   callsD c d-unit = tt
   callsD c d-empty = tt
+  callsD c d-wbool = tt
   callsD c d-typ = tt
   callsD c d-dty = tt
   callsD c d-ctor = tt
@@ -1197,7 +1244,7 @@ mutual
   -- rs of a transported Clear is not inferred: Clear unfolds to
   -- projections, and the record meta for that state stays blocked.
   callsD {rs = rs} c (d-lam dA dt) =
-    callsD c dA , callsD {rs = lamRec rs} (clear-lam {rs = rs} c) dt
+    callsD c dA , callsD {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dt
   callsD {rs = rs} c (d-pi dA dB) =
     callsD c dA , callsA {rs = extRec rs false false} (clear-ext {rs = rs} false false c) dB
   callsD {rs = rs} c (d-knd dA dB) =
@@ -1285,12 +1332,12 @@ data _calls_ {σ} : Walk σ → Walk σ → Set where
   calls-fun : ∀ {m hd n rs f a q A}
     → (ok : CallOk m hd {n} rs (app f a))
     → (df : Descends σ m true rs f)
-    → (da : At σ (fieldMode q m) rs a A)
+    → (da : At σ (fieldMode q m) (clearNext rs) a A)
     → wD df calls wD (d-app ok df da)
   calls-arg : ∀ {m hd n rs f a q A}
     → (ok : CallOk m hd {n} rs (app f a))
     → (df : Descends σ m true rs f)
-    → (da : At σ (fieldMode q m) rs a A)
+    → (da : At σ (fieldMode q m) (clearNext rs) a A)
     → wA da calls wD (d-app ok df da)
 
 calls-< : ∀ {σ} {x y : Walk σ} → x calls y → walk-h x < walk-h y
@@ -1332,6 +1379,7 @@ mutual
   CallBelowD d-nat = ⊤
   CallBelowD d-unit = ⊤
   CallBelowD d-empty = ⊤
+  CallBelowD d-wbool = ⊤
   CallBelowD d-typ = ⊤
   CallBelowD d-dty = ⊤
   CallBelowD d-ctor = ⊤
@@ -1396,6 +1444,7 @@ mutual
   callBelowD d-nat = tt
   callBelowD d-unit = tt
   callBelowD d-empty = tt
+  callBelowD d-wbool = tt
   callBelowD d-typ = tt
   callBelowD d-dty = tt
   callBelowD d-ctor = tt

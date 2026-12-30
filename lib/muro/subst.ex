@@ -13,8 +13,8 @@ defmodule Muro.Subst do
   defp lift_n(rho, 0), do: rho
   defp lift_n(rho, n) when n > 0, do: lift_n(lift(rho), n - 1)
 
-  defp lifts_n(sigma, 0), do: sigma
-  defp lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
+  def lifts_n(sigma, 0), do: sigma
+  def lifts_n(sigma, n) when n > 0, do: lifts_n(lifts(sigma), n - 1)
 
   def ren(rho, t) do
     case t do
@@ -152,6 +152,61 @@ defmodule Muro.Subst do
       {:idt, a, x, y} ->
         {:idt, ren(rho, a), ren(rho, x), ren(rho, y)}
 
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, ren(lift(rho), a), ren(rho, a0), ren(rho, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, ren(lift(rho), t)}
+
+      {:papp, p, r} ->
+        {:papp, ren(rho, p), ren(rho, r)}
+
+      {:coe, r, s, i, a, e} ->
+        {:coe, ren(rho, r), ren(rho, s), i, ren(lift(rho), a), ren(rho, e)}
+
+      {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
+        lr = lift(rho)
+
+        {:hcom, ren(rho, r), ren(rho, s), j, ren(lr, a), ren(rho, x), k0, ren(lr, u0), k1,
+         ren(lr, u1), jc, ren(lr, c)}
+
+      {:trunc, a} ->
+        {:trunc, ren(rho, a)}
+
+      {:tinc, a} ->
+        {:tinc, ren(rho, a)}
+
+      {:tsquash, x, y, r} ->
+        {:tsquash, ren(rho, x), ren(rho, y), ren(rho, r)}
+
+      {:trec, a, b, h, f, e} ->
+        {:trec, ren(rho, a), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, e)}
+
+      {:quot, a, r} ->
+        {:quot, ren(rho, a), ren(rho, r)}
+
+      {:qcls, a} ->
+        {:qcls, ren(rho, a)}
+
+      {:qeq, a, b, rel, r} ->
+        {:qeq, ren(rho, a), ren(rho, b), ren(rho, rel), ren(rho, r)}
+
+      {:qsquash, p, q, r} ->
+        {:qsquash, ren(rho, p), ren(rho, q), ren(rho, r)}
+
+      {:qind, a, r, b, h, f, resp, e} ->
+        {:qind, ren(rho, a), ren(rho, r), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, resp),
+         ren(rho, e)}
+
       :rfl ->
         :rfl
 
@@ -218,6 +273,114 @@ defmodule Muro.Subst do
   end
 
   def wk(t), do: ren(fn i -> i + 1 end, t)
+
+  def wk1(t), do: ren(lift(fn i -> i + 1 end), t)
+
+  def fst_tm(e), do: {:letp, e, {:var, 1}}
+  def snd_tm(e), do: {:letp, e, {:var, 0}}
+
+  defp coe_dom_sigma(xi) do
+    fn
+      0 -> xi
+      1 -> {:var, 0}
+      v -> {:var, v}
+    end
+  end
+
+  def coe_pi(r, s, i_name, q, b, x_name, c, f) do
+    fill_dom = {:coe, wk(wk(s)), {:var, 0}, i_name, wk1(wk1(b)), {:var, 1}}
+    cod = sub(coe_dom_sigma(fill_dom), c)
+    arg = {:coe, wk(s), wk(r), i_name, wk1(b), {:var, 0}}
+    {:lam, q, inst(b, s), x_name, {:coe, wk(r), wk(s), i_name, cod, {:app, wk(f), arg}}}
+  end
+
+  defp coe_path_swap do
+    fn
+      0 -> 1
+      1 -> 0
+      v -> v + 1
+    end
+  end
+
+  def coe_pathp(r, s, i_name, j_name, b, a0, a1, p) do
+    {:plam, j_name,
+     {:hcom, wk(r), wk(s), "_", wk1(sub(lifts(inst_sigma(s)), b)), {:var, 0}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i0))), wk1(a0)}, i_name,
+      {:coe, {:var, 0}, wk(wk(s)), i_name, wk1(wk1(inst(b, :i1))), wk1(a1)}, "_",
+      {:coe, wk(wk(r)), wk(wk(s)), i_name, ren(coe_path_swap(), b), {:papp, wk(wk(p)), {:var, 0}}}}}
+  end
+
+  def trunc_prop_tm(t) do
+    {:lam, :affine, {:trunc, t}, "u",
+     {:lam, :affine, wk({:trunc, t}), "v",
+      {:plam, "i", {:tsquash, {:var, 2}, {:var, 1}, {:var, 0}}}}}
+  end
+
+  def coe_trunc(r, s, i_name, b, e) do
+    br = inst(b, r)
+    bs = inst(b, s)
+
+    {:trec, br, {:trunc, bs}, trunc_prop_tm(bs),
+     {:lam, :affine, br, "x", {:tinc, {:coe, wk(r), wk(s), i_name, wk1(b), {:var, 0}}}}, e}
+  end
+
+  def is_prop_ty(b) do
+    {:pi, :affine, b, "x",
+     {:pi, :affine, wk(b), "y", {:pathp, "_", wk(wk(wk(b))), {:var, 1}, {:var, 0}}}}
+  end
+
+  def quot_rel_kind(a) do
+    {:pi, :affine, a, "x", {:pi, :affine, wk(a), "y", :typ}}
+  end
+
+  def qind_mot_kind(a, r) do
+    {:pi, :affine, {:quot, a, r}, "z", :typ}
+  end
+
+  def eta_path_tm(p) do
+    {:plam, "i", {:papp, wk(p), {:var, 0}}}
+  end
+
+  def is_set_ty(x) do
+    {:pi, :affine, x, "x",
+     {:pi, :affine, wk(x), "y",
+      {:pi, :affine, {:pathp, "_", wk(wk(wk(x))), {:var, 1}, {:var, 0}}, "p",
+       {:pi, :affine, {:pathp, "_", wk(wk(wk(wk(x)))), {:var, 2}, {:var, 1}}, "q",
+        {:pathp, "_", {:pathp, "_", wk(wk(wk(wk(wk(wk(x)))))), {:var, 4}, {:var, 3}},
+         eta_path_tm({:var, 1}), eta_path_tm({:var, 0})}}}}}
+  end
+
+  def qind_set_ty(a, r, b) do
+    {:pi, :affine, {:quot, a, r}, "z", is_set_ty({:app, wk(b), {:var, 0}})}
+  end
+
+  def qind_cls_ty(a, b) do
+    {:pi, :affine, a, "x", {:app, wk(b), {:qcls, {:var, 0}}}}
+  end
+
+  def qind_resp_ty(a, r, b, f) do
+    {:pi, :affine, a, "x",
+     {:pi, :affine, wk(a), "y",
+      {:pi, :affine, {:app, {:app, wk(wk(r)), {:var, 1}}, {:var, 0}}, "rel",
+       {:pathp, "i",
+        {:app, wk(wk(wk(wk(b)))), {:qeq, {:var, 3}, {:var, 2}, {:var, 1}, {:var, 0}}},
+        {:app, wk(wk(wk(f))), {:var, 2}}, {:app, wk(wk(wk(f))), {:var, 1}}}}}}
+  end
+
+  # Undo a single weakening (Agda: strengthen = renM unwk).
+  def strengthen(t) do
+    {:ok,
+     ren(
+       fn
+         0 -> throw({__MODULE__, :bound1})
+         i -> i - 1
+       end,
+       t
+     )}
+  catch
+    {__MODULE__, :bound1} ->
+      {:error, "not a weakening"}
+  end
 
   # Undo a double weakening (Agda: strengthen₂ = renM unwk₂). The renaming
   # refuses the two nearest variables; ren carries the refusal out.
@@ -381,6 +544,61 @@ defmodule Muro.Subst do
       {:idt, a, x, y} ->
         {:idt, sub(sigma, a), sub(sigma, x), sub(sigma, y)}
 
+      :ivl ->
+        :ivl
+
+      :i0 ->
+        :i0
+
+      :i1 ->
+        :i1
+
+      {:pathp, x, a, a0, a1} ->
+        {:pathp, x, sub(lifts(sigma), a), sub(sigma, a0), sub(sigma, a1)}
+
+      {:plam, x, t} ->
+        {:plam, x, sub(lifts(sigma), t)}
+
+      {:papp, p, r} ->
+        {:papp, sub(sigma, p), sub(sigma, r)}
+
+      {:coe, r, s, i, a, e} ->
+        {:coe, sub(sigma, r), sub(sigma, s), i, sub(lifts(sigma), a), sub(sigma, e)}
+
+      {:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c} ->
+        ls = lifts(sigma)
+
+        {:hcom, sub(sigma, r), sub(sigma, s), j, sub(ls, a), sub(sigma, x), k0, sub(ls, u0), k1,
+         sub(ls, u1), jc, sub(ls, c)}
+
+      {:trunc, a} ->
+        {:trunc, sub(sigma, a)}
+
+      {:tinc, a} ->
+        {:tinc, sub(sigma, a)}
+
+      {:tsquash, x, y, r} ->
+        {:tsquash, sub(sigma, x), sub(sigma, y), sub(sigma, r)}
+
+      {:trec, a, b, h, f, e} ->
+        {:trec, sub(sigma, a), sub(sigma, b), sub(sigma, h), sub(sigma, f), sub(sigma, e)}
+
+      {:quot, a, r} ->
+        {:quot, sub(sigma, a), sub(sigma, r)}
+
+      {:qcls, a} ->
+        {:qcls, sub(sigma, a)}
+
+      {:qeq, a, b, rel, r} ->
+        {:qeq, sub(sigma, a), sub(sigma, b), sub(sigma, rel), sub(sigma, r)}
+
+      {:qsquash, p, q, r} ->
+        {:qsquash, sub(sigma, p), sub(sigma, q), sub(sigma, r)}
+
+      {:qind, a, r, b, h, f, resp, e} ->
+        {:qind, sub(sigma, a), sub(sigma, r), sub(sigma, b), sub(sigma, h), sub(sigma, f),
+         sub(sigma, resp), sub(sigma, e)}
+
       :rfl ->
         :rfl
 
@@ -446,14 +664,20 @@ defmodule Muro.Subst do
     end
   end
 
-  def inst(t, u) do
-    sub(
-      fn
-        0 -> u
-        i -> {:var, i - 1}
-      end,
-      t
-    )
+  def inst_sigma(u) do
+    fn
+      0 -> u
+      i -> {:var, i - 1}
+    end
+  end
+
+  def inst(t, u), do: sub(inst_sigma(u), t)
+
+  def cons_sigma(e, tau) do
+    fn
+      0 -> e
+      v -> tau.(v - 1)
+    end
   end
 
   # Open two binders at once (Agda: inst₂): the inner one (0) gets b.

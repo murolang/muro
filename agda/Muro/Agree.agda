@@ -17,10 +17,11 @@ open import Data.Nat.Base using (ℕ; zero; suc; _+_; _*_; _∸_)
 open import Data.Product.Base using (_×_; _,_)
 open import Data.String.Base using (String; fromList; toList; _++_)
 open import Data.Unit.Base using (⊤)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Mode; run; spec; evid; Result; ok; fail)
 open import Muro.Check using (checkSig)
+open import Muro.Agree.Fast using (checkSigFast; checkSigFast-≡)
 open import Muro.Env using (Sig; mkSig; Def; mkDef; DataDecl; mkData; Ctor; mkCtor)
 open import Muro.Syntax
   using ( Tm; WOp; FOp; WKind; ku8; ku32; ku64; ki64
@@ -32,6 +33,9 @@ open import Muro.Syntax
         ; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann
         ; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor
         ; addi; muli; addt; toi64; packi; word; f32
+        ; ivl; i0; i1; pathP; plam; papp; coe; hcom
+        ; trunc; tinc; tsquash; trec
+        ; quot; qcls; qeq; qsquash; qind
         )
 
 ------------------------------------------------------------------------
@@ -171,6 +175,9 @@ nullary _ s =
   else if eqStr s "rfl" then just rfl
   else if eqStr s "i64" then just i64
   else if eqStr s "f32ty" then just f32ty
+  else if eqStr s "ivl" then just ivl
+  else if eqStr s "i0" then just i0
+  else if eqStr s "i1" then just i1
   else nothing
 
 numOf : S → Maybe ℕ
@@ -334,6 +341,10 @@ mutual
     else if eqStr s "ucons" then mmap ucons (term x n)
     else if eqStr s "toi64" then mmap toi64 (term x n)
     else if eqStr s "nu" then mmap nu (term x (suc n))
+    else if eqStr s "plam" then mmap plam (term x (suc n))
+    else if eqStr s "trunc" then mmap trunc (term x n)
+    else if eqStr s "tinc" then mmap tinc (term x n)
+    else if eqStr s "qcls" then mmap qcls (term x n)
     else if eqStr s "var" then (numOf x >>= λ k → mmap var (natFin n k))
     else if eqStr s "dty" then mmap dty (numOf x)
     else if eqStr s "def" then mmap def (numOf x)
@@ -351,6 +362,8 @@ mutual
     else if eqStr s "packi" then seq2 (term x n) (term y n) packi
     else if eqStr s "tensor" then seq2 (term x n) (term y n) tensor
     else if eqStr s "unf" then seq2 (term x n) (term y n) unf
+    else if eqStr s "papp" then seq2 (term x n) (term y n) papp
+    else if eqStr s "quot" then seq2 (term x n) (term y n) quot
     else if eqStr s "memp" then seq2 (term x n) (term y (suc n)) mEmp
     else if eqStr s "letp" then seq2 (term x n) (term y (suc (suc n))) letp
     else if eqStr s "ctor" then seq2 (numOf x) (numOf y) ctor
@@ -361,6 +374,9 @@ mutual
     else if eqStr s "pi" then seq3 (qtyOf x) (term y n) (term z (suc n)) pi
     else if eqStr s "lam" then seq3 (qtyOf x) (term y n) (term z (suc n)) lam
     else if eqStr s "idt" then seq3 (term x n) (term y n) (term z n) idt
+    else if eqStr s "pathp" then seq3 (term x (suc n)) (term y n) (term z n) pathP
+    else if eqStr s "tsquash" then seq3 (term x n) (term y n) (term z n) tsquash
+    else if eqStr s "qsquash" then seq3 (term x n) (term y n) (term z n) qsquash
     else if eqStr s "munit" then seq3 (term x n) (term y (suc n)) (term z n) mUnit
     else if eqStr s "rwt" then seq3 (term x n) (term y (suc n)) (term z n) rwt
     else nothing
@@ -371,6 +387,43 @@ mutual
       seq4 (term x n) (term y (suc n)) (term z n) (term w (suc n)) mNat
     else if eqStr s "mdata" then
       seq4 (term x n) (term y (suc n)) (arsOf z) (bsOf w n) mData
+    else if eqStr s "coe" then
+      seq4 (term x n) (term y n) (term z (suc n)) (term w n) coe
+    else if eqStr s "qeq" then
+      seq4 (term x n) (term y n) (term z n) (term w n) qeq
+    else nothing
+  dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ []) n =
+    if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ []) n) word
+    else if eqStr s "f32" then seq2 (fop x) (terms (y ∷ z ∷ w ∷ v ∷ []) n) f32
+    else if eqStr s "trec" then
+      (term x n >>= λ A →
+       term y n >>= λ B →
+       term z n >>= λ h →
+       term w n >>= λ f →
+       term v n >>= λ e →
+       just (trec A B h f e))
+    else nothing
+  dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n =
+    if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) word
+    else if eqStr s "f32" then seq2 (fop x) (terms (y ∷ z ∷ w ∷ v ∷ u ∷ c ∷ []) n) f32
+    else if eqStr s "hcom" then
+      (term x n >>= λ r →
+       term y n >>= λ s′ →
+       term z (suc n) >>= λ A →
+       term w n >>= λ x′ →
+       term v (suc n) >>= λ u0 →
+       term u (suc n) >>= λ u1 →
+       term c (suc n) >>= λ cap →
+       just (hcom r s′ A x′ u0 u1 cap))
+    else if eqStr s "qind" then
+      (term x n >>= λ A →
+       term y n >>= λ R →
+       term z n >>= λ B →
+       term w n >>= λ h →
+       term v n >>= λ f →
+       term u n >>= λ resp →
+       term c n >>= λ e →
+       just (qind A R B h f resp e))
     else nothing
   dispatch s (x ∷ y ∷ z ∷ w ∷ v ∷ xs) n =
     if eqStr s "word" then seq2 (wop x) (terms (y ∷ z ∷ w ∷ v ∷ xs) n) word
@@ -494,7 +547,10 @@ onResult (fail m) = refuse m
 
 onSig : ℕ → Maybe Sig → String
 onSig _ nothing  = bad "expected a signature"
-onSig k (just σ) = onResult (checkSig k σ)
+onSig k (just σ) = onResult (checkSigFast k σ)
+
+onSig-≡ : ∀ k σ → onSig k (just σ) ≡ onResult (checkSig k σ)
+onSig-≡ k σ = cong onResult (checkSigFast-≡ k σ)
 
 onSexp : ℕ → Maybe S → String
 onSexp _ nothing = bad "expected one s-expression"

@@ -495,6 +495,37 @@ mutual
     cong₂ word <$>ᵐ wsame op op′ <*>ᵐ sameL ts ts′
   same (f32 op ts) (f32 op′ ts′) =
     cong₂ f32 <$>ᵐ fopsame op op′ <*>ᵐ sameL ts ts′
+  same ivl ivl = just refl
+  same i0 i0 = just refl
+  same i1 i1 = just refl
+  same (pathP A a0 a1) (pathP A′ a0′ a1′) =
+    cong₃ pathP <$>ᵐ same A A′ <*>ᵐ same a0 a0′ <*>ᵐ same a1 a1′
+  same (plam t) (plam t′) = cong plam <$>ᵐ same t t′
+  same (papp p r) (papp p′ r′) = cong₂ papp <$>ᵐ same p p′ <*>ᵐ same r r′
+  same (coe r s A e) (coe r′ s′ A′ e′) =
+    (λ { refl refl refl refl → refl })
+    <$>ᵐ same r r′ <*>ᵐ same s s′ <*>ᵐ same A A′ <*>ᵐ same e e′
+  same (hcom r s A x u0 u1 c) (hcom r′ s′ A′ x′ u0′ u1′ c′) =
+    (λ { refl refl refl refl refl refl refl → refl })
+    <$>ᵐ same r r′ <*>ᵐ same s s′ <*>ᵐ same A A′ <*>ᵐ same x x′
+    <*>ᵐ same u0 u0′ <*>ᵐ same u1 u1′ <*>ᵐ same c c′
+  same (trunc A) (trunc A′) = cong trunc <$>ᵐ same A A′
+  same (tinc a) (tinc a′) = cong tinc <$>ᵐ same a a′
+  same (tsquash x y r) (tsquash x′ y′ r′) =
+    cong₃ tsquash <$>ᵐ same x x′ <*>ᵐ same y y′ <*>ᵐ same r r′
+  same (trec A B h f e) (trec A′ B′ h′ f′ e′) =
+    (λ { refl refl refl refl refl → refl })
+    <$>ᵐ same A A′ <*>ᵐ same B B′ <*>ᵐ same h h′ <*>ᵐ same f f′ <*>ᵐ same e e′
+  same (quot A R) (quot A′ R′) = cong₂ quot <$>ᵐ same A A′ <*>ᵐ same R R′
+  same (qcls a) (qcls a′) = cong qcls <$>ᵐ same a a′
+  same (qeq a b rel r) (qeq a′ b′ rel′ r′) =
+    cong₄ qeq <$>ᵐ same a a′ <*>ᵐ same b b′ <*>ᵐ same rel rel′ <*>ᵐ same r r′
+  same (qsquash p q r) (qsquash p′ q′ r′) =
+    cong₃ qsquash <$>ᵐ same p p′ <*>ᵐ same q q′ <*>ᵐ same r r′
+  same (qind A R B h f resp e) (qind A′ R′ B′ h′ f′ resp′ e′) =
+    (λ { refl refl refl refl refl refl refl → refl })
+    <$>ᵐ same A A′ <*>ᵐ same R R′ <*>ᵐ same B B′ <*>ᵐ same h h′
+    <*>ᵐ same f f′ <*>ᵐ same resp resp′ <*>ᵐ same e e′
   same _ _ = nothing
 
   sameL : ∀ {n} (xs ys : List (Tm n)) → Maybe (xs ≡ ys)

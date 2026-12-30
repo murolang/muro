@@ -1,0 +1,93 @@
+-- path_funext.muro — axiom-free extensional paths between distinct run programs.
+
+import "std:path.muro"
+
+def twice : run internal Π (+n : Nat) → Nat :=
+  λ (+n : Nat) → plus n n
+
+def doubleAdd : run Π (n : Nat) → Nat :=
+  λ (n : Nat) → twice n
+
+def doubleRec : run Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m => suc(suc(doubleRec m))
+
+def double-pointwise : evidence Π (n : Nat) → {doubleAdd n ≡ doubleRec n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ k → {doubleAdd k ≡ doubleRec k : Nat})
+      | 0 => refl
+      | suc m =>
+        rewrite plus_suc m m motive (λ z → {suc(z) ≡ suc(suc(doubleRec m)) : Nat}) in
+        rewrite double-pointwise m motive (λ z → {suc(suc(z)) ≡ suc(suc(doubleRec m)) : Nat}) in
+        refl
+
+def double-pointwise-path : evidence Π (n : Nat) →
+                                     {doubleAdd n ≡ doubleRec n : (_ : I) → Nat} :=
+  λ (n : Nat) →
+    match n motive (λ k → {doubleAdd k ≡ doubleRec k : (_ : I) → Nat})
+      | 0 => reflP Nat 0
+      | suc m =>
+        idToPath Nat (doubleAdd (suc m)) (doubleRec (suc m)) (double-pointwise (suc m))
+
+def double-ext : evidence
+  {(λ (n : Nat) → doubleAdd n) ≡ (λ (n : Nat) → doubleRec n) : (_ : I) → Nat → Nat} :=
+  funext Nat Nat doubleAdd doubleRec double-pointwise-path
+
+def double-at-3 : evidence {doubleAdd 3 ≡ doubleRec 3 : (_ : I) → Nat} :=
+  happly Nat Nat (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext 3
+
+def double-ext-sym : evidence
+  {(λ (n : Nat) → doubleRec n) ≡ (λ (n : Nat) → doubleAdd n) : (_ : I) → Nat → Nat} :=
+  symP (Nat → Nat) (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext
+
+def double-roundtrip : evidence
+  {(λ (n : Nat) → doubleAdd n) ≡ (λ (n : Nat) → doubleAdd n) : (_ : I) → Nat → Nat} :=
+  transP (Nat → Nat)
+    (λ (n : Nat) → doubleAdd n)
+    (λ (n : Nat) → doubleRec n)
+    (λ (n : Nat) → doubleAdd n)
+    double-ext
+    double-ext-sym
+
+def coe-nat-fun : evidence {coe i0 i1 (λ (_ : I) → Nat → Nat) doubleAdd 3 ≡ 6 : Nat} :=
+  refl
+
+def coe-pair-nat : evidence {coe i0 i1 (λ (_ : I) → Nat × Nat) (3, 4) ≡ (3, 4) : Nat × Nat} :=
+  refl
+
+def trunc-map-beta : evidence {truncMap Nat Nat doubleAdd (tinc 3) ≡ tinc 6 : Trunc Nat} :=
+  refl
+
+def trunc-pair-beta : evidence
+  {truncPair Nat Nat (tinc 3) (tinc 4) ≡ tinc (3, 4) : Trunc (Nat × Nat)} :=
+  refl
+
+def trunc-squash-nat : evidence {tinc 3 ≡ tinc 6 : (_ : I) → Trunc Nat} :=
+  truncIsProp Nat (tinc 3) (tinc 6)
+
+def coe-trunc-nat : evidence {coe i0 i1 (λ (_ : I) → Trunc Nat) (tinc 3) ≡ tinc 3 : Trunc Nat} :=
+  refl
+
+def double-at-0 : evidence {doubleAdd 0 ≡ doubleRec 0 : (_ : I) → Nat} :=
+  happly Nat Nat (λ (n : Nat) → doubleAdd n) (λ (n : Nat) → doubleRec n) double-ext 0
+
+def coe-pathP-double : evidence {doubleRec 0 ≡ 0 : (_ : I) → Nat} :=
+  coe i0 i1 (λ (i : I) → {double-at-0 @ i ≡ 0 : (_ : I) → Nat}) (reflP Nat 0)
+
+def coe-pathP-sym0 : evidence
+  {coe i0 i1 (λ (i : I) → {symP Nat 6 6 (reflP Nat 6) @ i ≡ 6 : (_ : I) → Nat}) (reflP Nat 6) @ i0 ≡ 6 : Nat} :=
+  refl
+
+def coe-pathP-double1 : evidence {coe-pathP-double @ i1 ≡ 0 : Nat} :=
+  refl
+
+def coe-trunc-pathP-double : evidence Trunc {doubleRec 0 ≡ 0 : (_ : I) → Nat} :=
+  coe i0 i1 (λ (i : I) → Trunc {double-at-0 @ i ≡ 0 : (_ : I) → Nat}) (tinc (reflP Nat 0))
+
+def trunc-set-6 : evidence
+  {(λ (i : I) → reflP (Trunc Nat) (tinc 6) @ i) ≡
+   (λ (i : I) → truncIsProp Nat (tinc 6) (tinc 6) @ i) :
+     (_ : I) → {tinc 6 ≡ tinc 6 : (_ : I) → Trunc Nat}} :=
+  truncIsSet Nat (tinc 6) (tinc 6) (reflP (Trunc Nat) (tinc 6)) (truncIsProp Nat (tinc 6) (tinc 6))

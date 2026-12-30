@@ -717,31 +717,29 @@ defmodule Muro.TemporalTest do
   @mayfail "c:mayfail\nmay fail is checked and not emitted"
 
   # A book that marks a party keeps the refusal on the backends that do
-  # not emit `down`, and keeps the same Elixir and fsm images when a
-  # temporal declaration is appended.
+  # not emit `down`, and keeps the same Elixir image when a temporal
+  # declaration is appended.
   defp emit_image(path) do
     case Muro.emit_exunit(path, :BookTest) do
       {:error, @mayfail} = err ->
         assert {:ok, elixir} = Muro.emit_file(path, :Book)
-        assert {:ok, fsm} = Muro.emit_fsm(path, :BookFsm)
         assert Muro.emit_c(path) == err
         assert Muro.emit_rust(path) == err
         assert Muro.emit_zig(path) == err
         assert Muro.emit_asm(path) == err
-        {:mayfail, elixir, fsm}
+        {:mayfail, elixir}
 
       {:ok, _} ->
         emit_all(path)
     end
   end
 
-  defp image_key({:mayfail, _elixir, _fsm} = res), do: res
+  defp image_key({:mayfail, _elixir} = res), do: res
   defp image_key(emitted), do: comparable(emitted)
 
   defp emit_all(path) do
     assert {:ok, elixir} = Muro.emit_file(path, :Book)
     assert {:ok, %{source: suite}} = Muro.emit_exunit(path, :BookTest)
-    assert {:ok, fsm} = Muro.emit_fsm(path, :BookFsm)
     assert {:ok, c_paths} = Muro.emit_c(path)
     assert {:ok, rust_paths} = Muro.emit_rust(path)
     assert {:ok, zig_paths} = Muro.emit_zig(path)
@@ -750,7 +748,6 @@ defmodule Muro.TemporalTest do
     %{
       elixir: elixir,
       exunit: suite,
-      fsm: fsm,
       c: bodies(c_paths),
       rust: bodies(rust_paths),
       zig: bodies(zig_paths),

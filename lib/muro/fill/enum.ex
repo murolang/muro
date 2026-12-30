@@ -361,6 +361,9 @@ defmodule Muro.Fill.Enum do
       {{:builtin, name}, {:builtin, name}} -> true
       {{:data, name, _}, {:data, name, _}} -> true
       {:idt, :idt} -> true
+      {:pathp, :pathp} -> true
+      {:trunc, :trunc} -> true
+      {:quot, :quot} -> true
       _ -> false
     end
   end
@@ -370,6 +373,9 @@ defmodule Muro.Fill.Enum do
   defp type_head(:empty), do: {:builtin, :empty}
   defp type_head(:typ), do: {:builtin, :typ}
   defp type_head({:idt, _, _, _}), do: :idt
+  defp type_head({:pathp, _, _, _, _}), do: :pathp
+  defp type_head({:trunc, _}), do: :trunc
+  defp type_head({:quot, _, _}), do: :quot
   defp type_head({:pi, _, _, _, _}), do: :pi
 
   defp type_head(term) do
@@ -439,6 +445,30 @@ defmodule Muro.Fill.Enum do
   def erase({:app, fun, arg}), do: {:app, erase(fun), erase(arg)}
   def erase({:su, term}), do: {:su, erase(term)}
   def erase({:idt, ty, left, right}), do: {:idt, erase(ty), erase(left), erase(right)}
+  def erase({:pathp, _x, ty, left, right}), do: {:pathp, erase(ty), erase(left), erase(right)}
+  def erase({:plam, _x, body}), do: {:plam, erase(body)}
+  def erase({:papp, p, r}), do: {:papp, erase(p), erase(r)}
+
+  def erase({:coe, r, s, _i, a, e}),
+    do: {:coe, erase(r), erase(s), erase(a), erase(e)}
+
+  def erase({:hcom, r, s, _j, a, x, _k0, u0, _k1, u1, _jc, c}),
+    do: {:hcom, erase(r), erase(s), erase(a), erase(x), erase(u0), erase(u1), erase(c)}
+
+  def erase({:trunc, a}), do: {:trunc, erase(a)}
+  def erase({:tinc, a}), do: {:tinc, erase(a)}
+  def erase({:tsquash, x, y, r}), do: {:tsquash, erase(x), erase(y), erase(r)}
+
+  def erase({:trec, a, b, h, f, e}),
+    do: {:trec, erase(a), erase(b), erase(h), erase(f), erase(e)}
+
+  def erase({:quot, a, r}), do: {:quot, erase(a), erase(r)}
+  def erase({:qcls, a}), do: {:qcls, erase(a)}
+  def erase({:qeq, a, b, rel, r}), do: {:qeq, erase(a), erase(b), erase(rel), erase(r)}
+  def erase({:qsquash, p, q, r}), do: {:qsquash, erase(p), erase(q), erase(r)}
+
+  def erase({:qind, a, r, b, h, f, resp, e}),
+    do: {:qind, erase(a), erase(r), erase(b), erase(h), erase(f), erase(resp), erase(e)}
 
   def erase({:mnat, scrut, motive, zero, suc}),
     do: {:mnat, erase(scrut), erase(motive), erase(zero), erase(suc)}
@@ -498,6 +528,63 @@ defmodule Muro.Fill.Enum do
      subst(right, name, replacement)}
   end
 
+  def subst({:pathp, x, ty, left, right}, name, replacement) do
+    {:pathp, x, subst_shadow(ty, x, name, replacement), subst(left, name, replacement),
+     subst(right, name, replacement)}
+  end
+
+  def subst({:plam, x, body}, name, replacement),
+    do: {:plam, x, subst_shadow(body, x, name, replacement)}
+
+  def subst({:papp, p, r}, name, replacement),
+    do: {:papp, subst(p, name, replacement), subst(r, name, replacement)}
+
+  def subst({:coe, r, s, i, a, e}, name, replacement) do
+    {:coe, subst(r, name, replacement), subst(s, name, replacement), i,
+     subst_shadow(a, i, name, replacement), subst(e, name, replacement)}
+  end
+
+  def subst({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, replacement) do
+    {:hcom, subst(r, name, replacement), subst(s, name, replacement), j,
+     subst_shadow(a, j, name, replacement), subst(x, name, replacement), k0,
+     subst_shadow(u0, k0, name, replacement), k1, subst_shadow(u1, k1, name, replacement), jc,
+     subst_shadow(c, jc, name, replacement)}
+  end
+
+  def subst({:trunc, a}, name, replacement), do: {:trunc, subst(a, name, replacement)}
+  def subst({:tinc, a}, name, replacement), do: {:tinc, subst(a, name, replacement)}
+
+  def subst({:tsquash, x, y, r}, name, replacement) do
+    {:tsquash, subst(x, name, replacement), subst(y, name, replacement),
+     subst(r, name, replacement)}
+  end
+
+  def subst({:trec, a, b, h, f, e}, name, replacement) do
+    {:trec, subst(a, name, replacement), subst(b, name, replacement), subst(h, name, replacement),
+     subst(f, name, replacement), subst(e, name, replacement)}
+  end
+
+  def subst({:quot, a, r}, name, replacement),
+    do: {:quot, subst(a, name, replacement), subst(r, name, replacement)}
+
+  def subst({:qcls, a}, name, replacement), do: {:qcls, subst(a, name, replacement)}
+
+  def subst({:qeq, a, b, rel, r}, name, replacement) do
+    {:qeq, subst(a, name, replacement), subst(b, name, replacement),
+     subst(rel, name, replacement), subst(r, name, replacement)}
+  end
+
+  def subst({:qsquash, p, q, r}, name, replacement) do
+    {:qsquash, subst(p, name, replacement), subst(q, name, replacement),
+     subst(r, name, replacement)}
+  end
+
+  def subst({:qind, a, r, b, h, f, resp, e}, name, replacement) do
+    {:qind, subst(a, name, replacement), subst(r, name, replacement), subst(b, name, replacement),
+     subst(h, name, replacement), subst(f, name, replacement), subst(resp, name, replacement),
+     subst(e, name, replacement)}
+  end
+
   def subst(term, _name, _replacement), do: term
 
   defp subst_shadow(term, binder, binder, _replacement), do: term
@@ -541,6 +628,59 @@ defmodule Muro.Fill.Enum do
 
   defp refers?({:idt, ty, left, right}, name, bound) do
     refers?(ty, name, bound) or refers?(left, name, bound) or refers?(right, name, bound)
+  end
+
+  defp refers?({:pathp, x, ty, left, right}, name, bound) do
+    refers?(ty, name, MapSet.put(bound, x)) or refers?(left, name, bound) or
+      refers?(right, name, bound)
+  end
+
+  defp refers?({:plam, x, body}, name, bound),
+    do: refers?(body, name, MapSet.put(bound, x))
+
+  defp refers?({:papp, p, r}, name, bound),
+    do: refers?(p, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:coe, r, s, i, a, e}, name, bound) do
+    refers?(r, name, bound) or refers?(s, name, bound) or
+      refers?(a, name, MapSet.put(bound, i)) or refers?(e, name, bound)
+  end
+
+  defp refers?({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, name, bound) do
+    refers?(r, name, bound) or refers?(s, name, bound) or
+      refers?(a, name, MapSet.put(bound, j)) or refers?(x, name, bound) or
+      refers?(u0, name, MapSet.put(bound, k0)) or refers?(u1, name, MapSet.put(bound, k1)) or
+      refers?(c, name, MapSet.put(bound, jc))
+  end
+
+  defp refers?({:trunc, a}, name, bound), do: refers?(a, name, bound)
+  defp refers?({:tinc, a}, name, bound), do: refers?(a, name, bound)
+
+  defp refers?({:tsquash, x, y, r}, name, bound),
+    do: refers?(x, name, bound) or refers?(y, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:trec, a, b, h, f, e}, name, bound) do
+    refers?(a, name, bound) or refers?(b, name, bound) or refers?(h, name, bound) or
+      refers?(f, name, bound) or refers?(e, name, bound)
+  end
+
+  defp refers?({:quot, a, r}, name, bound),
+    do: refers?(a, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:qcls, a}, name, bound), do: refers?(a, name, bound)
+
+  defp refers?({:qeq, a, b, rel, r}, name, bound) do
+    refers?(a, name, bound) or refers?(b, name, bound) or refers?(rel, name, bound) or
+      refers?(r, name, bound)
+  end
+
+  defp refers?({:qsquash, p, q, r}, name, bound),
+    do: refers?(p, name, bound) or refers?(q, name, bound) or refers?(r, name, bound)
+
+  defp refers?({:qind, a, r, b, h, f, resp, e}, name, bound) do
+    refers?(a, name, bound) or refers?(r, name, bound) or refers?(b, name, bound) or
+      refers?(h, name, bound) or refers?(f, name, bound) or refers?(resp, name, bound) or
+      refers?(e, name, bound)
   end
 
   defp refers?(_other, _name, _bound), do: false
