@@ -1410,7 +1410,7 @@ defmodule Muro.Emit.JS do
 
   defp field_form(book, ty, subst) do
     cond do
-      named_reducible_form?(ty) ->
+      reducible_form?(ty) ->
         reduce_field(book, ty, subst)
 
       match?({:ok, _}, stream_nu_elem(ty)) ->
@@ -1422,14 +1422,22 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp named_reducible_form?({:letp, _, _, _, _}), do: true
-  defp named_reducible_form?({:mnat, _, _, _, _, _, _}), do: true
-  defp named_reducible_form?({:munit, _, _, _, _}), do: true
-
-  defp named_reducible_form?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom],
-    do: true
-
-  defp named_reducible_form?(_), do: false
+  defp reducible_form?({:letp, _, _}), do: true
+  defp reducible_form?({:letp, _, _, _, _}), do: true
+  defp reducible_form?({:mnat, _, _, _, _}), do: true
+  defp reducible_form?({:mnat, _, _, _, _, _, _}), do: true
+  defp reducible_form?({:munit, _, _, _}), do: true
+  defp reducible_form?({:munit, _, _, _, _}), do: true
+  defp reducible_form?({:memp, _, _}), do: true
+  defp reducible_form?({:memp, _, _, _}), do: true
+  defp reducible_form?({tag, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: true
+  defp reducible_form?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: true
+  defp reducible_form?({:papp, _, _}), do: true
+  defp reducible_form?({:coe, _, _, _, _, _}), do: true
+  defp reducible_form?({:hcom, _, _, _, _, _, _, _, _, _, _, _}), do: true
+  defp reducible_form?({:trec, _, _, _, _, _}), do: true
+  defp reducible_form?({:qind, _, _, _, _, _, _, _}), do: true
+  defp reducible_form?(_), do: false
 
   # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
   # no such name: its element is already weakened.
@@ -1440,6 +1448,8 @@ defmodule Muro.Emit.JS do
   # still here after that parameter was substituted, so it is the global
   # spec of the same spelling. Unfold the global. A name that reduction
   # leaves neutral still uses `subst` (`stuck_param/2`).
+  defp field_var(_book, :var, i, _args, _subst) when is_integer(i), do: :opaque
+
   defp field_var(book, :var, name, [], subst) do
     case Map.fetch(subst, name) do
       {:ok, lay} -> lay
@@ -1535,107 +1545,11 @@ defmodule Muro.Emit.JS do
   end
 
   defp subst_field(ty, subst) when map_size(subst) == 0, do: ty
-  defp subst_field({:var, name} = t, subst) when is_binary(name), do: subst_name(t, name, subst)
 
-  # A def survived parameter substitution. It is the global spec, even
-  # when the data parameter uses the same spelling. Leave it for reduction.
-  defp subst_field({:def, _name} = t, _subst), do: t
-
-  defp subst_field({:pi, q, a, x, b}, subst) do
-    {:pi, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
+  defp subst_field(ty, subst) do
+    term_map = Map.new(subst, fn {name, lay} -> {name, lay_term(lay)} end)
+    Muro.Ast.subst_named(ty, term_map)
   end
-
-  defp subst_field({:lam, q, a, x, b}, subst) do
-    {:lam, q, subst_field(a, subst), x, subst_field(b, drop_binder(subst, x))}
-  end
-
-  defp subst_field({:plam, x, b}, subst) do
-    {:plam, x, subst_field(b, drop_binder(subst, x))}
-  end
-
-  defp subst_field({:nu, x, b}, subst) do
-    {:nu, x, subst_field(b, drop_binder(subst, x))}
-  end
-
-  defp subst_field({:letp, e, a, b, t}, subst) do
-    next = subst |> drop_binder(a) |> drop_binder(b)
-    {:letp, subst_field(e, subst), a, b, subst_field(t, next)}
-  end
-
-  defp subst_field({:munit, e, x, p, u}, subst) do
-    {:munit, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)),
-     subst_field(u, subst)}
-  end
-
-  defp subst_field({:mnat, e, x, p, z, y, s}, subst) do
-    {:mnat, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)),
-     subst_field(z, subst), y, subst_field(s, drop_binder(subst, y))}
-  end
-
-  defp subst_field({:memp, e, x, p}, subst) do
-    {:memp, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x))}
-  end
-
-  defp subst_field({tag, e, x, p, bs}, subst) when tag in [:mdata, :mwbool, :mopt] do
-    bs1 =
-      Enum.map(bs, fn
-        {c, binders, body} when is_list(binders) ->
-          next = Enum.reduce(binders, subst, &drop_binder(&2, &1))
-          {c, binders, subst_field(body, next)}
-
-        {c, ar, body} ->
-          {c, ar, subst_field(body, subst)}
-      end)
-
-    {tag, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)), bs1}
-  end
-
-  defp subst_field({:matom, e, x, p, bs}, subst) do
-    bs1 = Enum.map(bs, fn {aname, body} -> {aname, subst_field(body, subst)} end)
-    {:matom, subst_field(e, subst), x, subst_field(p, drop_binder(subst, x)), bs1}
-  end
-
-  defp subst_field({:rwt, eq, x, p, t}, subst) do
-    {:rwt, subst_field(eq, subst), x, subst_field(p, drop_binder(subst, x)),
-     subst_field(t, subst)}
-  end
-
-  defp subst_field({:pathp, x, ty, a, b}, subst) do
-    {:pathp, x, subst_field(ty, drop_binder(subst, x)), subst_field(a, subst),
-     subst_field(b, subst)}
-  end
-
-  defp subst_field({:coe, r, s, i, a, e}, subst) do
-    {:coe, subst_field(r, subst), subst_field(s, subst), i, subst_field(a, drop_binder(subst, i)),
-     subst_field(e, subst)}
-  end
-
-  defp subst_field({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, subst) do
-    {:hcom, subst_field(r, subst), subst_field(s, subst), j,
-     subst_field(a, drop_binder(subst, j)), subst_field(x, subst), k0,
-     subst_field(u0, drop_binder(subst, k0)), k1, subst_field(u1, drop_binder(subst, k1)), jc,
-     subst_field(c, drop_binder(subst, jc))}
-  end
-
-  defp subst_field(t, subst) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&subst_field(&1, subst)) |> List.to_tuple()
-  end
-
-  defp subst_field(t, subst) when is_list(t), do: Enum.map(t, &subst_field(&1, subst))
-  defp subst_field(t, _subst), do: t
-
-  defp subst_name(t, name, subst) do
-    case Map.fetch(subst, name) do
-      # The original name would lower to the same def as a global spec.
-      # A stuck marker cannot, and it stays off the `U8` and `U32` path.
-      {:ok, :opaque} -> {:var, @stuck_ty}
-      {:ok, lay} -> lay_term(lay)
-      :error -> t
-    end
-  end
-
-  defp drop_binder(subst, x) when is_binary(x), do: Map.delete(subst, x)
-  defp drop_binder(subst, _x), do: subst
 
   # Rebuild a type term from a layout so reduction sees the instantiated
   # parameter. `:opaque` has no type. A stuck name keeps that component
@@ -4656,7 +4570,7 @@ defmodule Muro.Emit.JS do
 
   defp rough_form(book, ty, tparams) do
     cond do
-      named_reducible_form?(ty) ->
+      reducible_form?(ty) ->
         reduce_decl(book, ty, tparams)
 
       match?({:ok, _}, stream_nu_elem(ty)) ->
@@ -4729,7 +4643,7 @@ defmodule Muro.Emit.JS do
       :ok ->
         try do
           ty = strip_ty(ty)
-          marked = mark_params(ty, tparams)
+          marked = if db_term?(ty), do: ty, else: mark_params(ty, tparams)
           reduced = strip_ty(boundary_whnf(marked, book))
 
           if canon_ty(reduced) == canon_ty(marked) do

@@ -4035,6 +4035,39 @@ defmodule Muro.PathTest do
                  ~s{tag: "mkKeepOuter"; readonly fields: readonly [(arg: A) => unknown]}
 
         assert length(Regex.scan(~r/BigInt\.asUintN\(32,/, mjs_text)) >= 4
+
+        js_cap_alias_src = """
+        data Inner : Type where
+          mkI : U32 → Inner
+
+        def AliasPair : spec Type → Type :=
+          λ (T : Type) → U32 × (match tt motive (λ _ → Type) | tt => T)
+
+        data CapBox (A : Type) : Type where
+          mkDirect : (U32 × (match tt motive (λ _ → Type) | tt => U32)) → CapBox A
+          mkAlias : AliasPair U32 → CapBox A
+          mkAliasParam : AliasPair A → CapBox A
+          mkCapDirect : (Π (-Inner : Type) → A) → CapBox A
+          mkCapRedex : ((λ (_ : Type) → Π (-Inner : Type) → A) A) → CapBox A
+
+        def useCap : run CapBox Inner → Nat := λ (_ : CapBox Inner) → 0
+        """
+
+        js_cap_alias_path = Path.join(dir, "js_cap_alias.muro")
+        File.write!(js_cap_alias_path, js_cap_alias_src)
+        assert Muro.check_file(js_cap_alias_path) == :ok
+        assert {:ok, [cap_mjs, cap_dts | _]} = Muro.emit_js(js_cap_alias_path)
+        cap_dts_text = File.read!(cap_dts)
+        cap_mjs_text = File.read!(cap_mjs)
+        assert cap_dts_text =~ ~s(tag: "mkDirect"; readonly fields: readonly [Pair<U32, U32>])
+        assert cap_dts_text =~ ~s(tag: "mkAlias"; readonly fields: readonly [Pair<U32, U32>])
+        assert cap_dts_text =~ ~s(tag: "mkAliasParam"; readonly fields: readonly [Pair<U32, A>])
+        assert cap_dts_text =~ ~s(tag: "mkCapDirect"; readonly fields: readonly [A])
+        assert cap_dts_text =~ ~s(tag: "mkCapRedex"; readonly fields: readonly [A])
+        assert cap_mjs_text =~ ~r/case "mkAlias":.*asUintN\(32,.*asUintN\(32,/
+        assert cap_mjs_text =~ ~r/case "mkAliasParam":.*asUintN\(32,.*muro__in_1\(/
+        assert cap_mjs_text =~ ~r/case "mkCapDirect":.*muro__in_1\(v\.fields\[0\]\)/
+        assert cap_mjs_text =~ ~r/case "mkCapRedex":.*muro__in_1\(v\.fields\[0\]\)/
       after
         File.rm_rf!(dir)
       end
