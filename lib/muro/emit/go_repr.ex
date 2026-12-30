@@ -156,7 +156,9 @@ defmodule Muro.Emit.Go.Repr do
   Claim every package-level name the codecs define, after the names the
   runs and data already hold. Returns the claim map and `used`.
   """
-  def claim(plans, data, used) do
+  def claim(plans, data_list, used) when is_list(data_list) do
+    data = Map.new(data_list, &{&1.name, &1})
+
     {rename, used} =
       Enum.reduce(claimed_idents(plans), {%{}, used}, fn name, {map, used} ->
         {go, used} = Name.claim(name, used)
@@ -193,7 +195,7 @@ defmodule Muro.Emit.Go.Repr do
 
     bin_types =
       plans
-      |> Enum.flat_map(fn {d, codec} -> bins(codec, d, data) end)
+      |> Enum.flat_map(fn {d, codec} -> bins(codec, d, data_list) end)
       |> Enum.uniq()
 
     {bins, used} =
@@ -209,15 +211,16 @@ defmodule Muro.Emit.Go.Repr do
   end
 
   # The binary-numeral types an interned name targets, found by walking the
-  # codec against the subject's fields.
-  defp bins(codec, _d, data) do
+  # codec against the subject's fields. `data_list` is source order: the same
+  # constructor name on two data types must claim Go names stably.
+  defp bins(codec, _d, data_list) do
     codec
     |> interned_kinds([])
     |> Enum.flat_map(fn {:bin, z, _d1, _d2} ->
       zname = Atom.to_string(z)
 
-      Enum.flat_map(data, fn {name, decl} ->
-        if Enum.any?(decl.ctors, &(&1.name == zname)), do: [name], else: []
+      Enum.flat_map(data_list, fn decl ->
+        if Enum.any?(decl.ctors, &(&1.name == zname)), do: [decl.name], else: []
       end)
     end)
   end
