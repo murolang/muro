@@ -27,7 +27,7 @@ The Verilog backend is trusted generated code, covered by emit tests. There is n
 
 This backend emits combinational Verilog-2001 modules (`wire` and `assign` only, wrapped in `` `default_nettype none `` and `` `default_nettype wire ``) with no `reg` or `always` blocks. Spec, evidence, doc strings, and erased arguments and fields are omitted.
 
-A module has one input port per live parameter (in declaration order) and one output port `muro_out`. Identifiers that collide with Verilog-2001 reserved words gain `_k`, hyphens fold to `_`, and underscores escape injectively so distinct Muro names do not collide.
+A module has one input port per live parameter (in declaration order) and one output port `muro_out`. Plain identifiers keep single underscores and fold hyphens to `_`. Names that contain `__`, collide with Verilog-2001 or SystemVerilog reserved words or `muro_out`, or use other characters fall back to injective `z`-escaping (with `_k` on reserved words), and colliding module or port names gain numeric suffixes (`_2`, `_3`, ...) so distinct Muro names do not collide.
 
 ### Supported types and bit layouts
 
@@ -66,6 +66,7 @@ Everything outside Slice 1 is refused by name (`verilog:scope: run <name>: <reas
 - `Nat`, `Unit`, `Atom`, `Empty`, and `Stream` (`ν`, `unfold`, `uncons`, `head`, `tail`)
 - Runtime `toNat` outside a shift amount (or casting to another word)
 - Heap-allocating data types: recursive data (such as `List`) and multi-constructor data with fields
+- Indexed data types outside uniform statically sized `Nat`-indexed vectors
 - Closures: higher-order parameters, function-valued compounds, partial constructor applications, or branching over functions
 - Unbounded, mutual, or data-dependent recursion, and non-static vector lengths
 - `divi` and `remi` unless both operands are closed word literals of the same kind. A variable dividend with a literal divisor, and two variables, are refused and never approximated

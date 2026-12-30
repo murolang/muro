@@ -743,6 +743,462 @@ defmodule Muro.EmitVerilogTest do
     assert VerilogSim.eval_module!(gnet, "readTag", %{"t" => 0}) == 42
   end
 
+  test "multi-constructor, interval-graded zero-grade enums and mixed zero-grade records emit valid layouts on un-erased books" do
+    src = """
+    data MultiZero : Type where
+      mzA : Π (s : (0, 0) String) → MultiZero
+      mzB : Π (n : ([0, 0], 0) Nat) → MultiZero
+      mzC : MultiZero
+
+    data MixedRec : Type where
+      mkMixed : Π (s : (0, 0) String) → Π (x : U8) → Π (n : ([0, 0], 0) Nat) → Π (y : U32) → MixedRec
+
+    def mkA : run MultiZero := mzA "erased"
+    def mkB : run MultiZero := mzB 3
+    def mkC : run MultiZero := mzC
+
+    def readMulti : run Π (m : MultiZero) → U8 :=
+      λ (m : MultiZero) →
+        match m motive (λ _ → U8)
+          | mzA _ => toU8 11
+          | mzB _ => toU8 22
+          | mzC => toU8 33
+
+    def buildMixed : run Π (x : U8) → Π (y : U32) → MixedRec :=
+      λ (x : U8) → λ (y : U32) → mkMixed "ghost" x 9 y
+
+    def readMixed : run Π (r : MixedRec) → U32 :=
+      λ (r : MixedRec) →
+        match r motive (λ _ → U32)
+          | mkMixed _ x _ y => addi (asU32 x) y
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "zero_grade_variants.muro")
+    File.write!(path, src)
+    assert {:ok, book} = Load.file(path, [])
+    assert {:ok, v} = Verilog.render(Prelude.for_emit(book), "zero_grade_variants", entry: path)
+    refute v =~ "[-1:0]"
+    refute v =~ "{}"
+    assert v =~ "output wire [1:0] muro_out"
+    assert v =~ "output wire [39:0] muro_out"
+
+    net = VerilogSim.parse!(v)
+    assert VerilogSim.eval_module!(net, "mkA", %{}) == 0
+    assert VerilogSim.eval_module!(net, "mkB", %{}) == 1
+    assert VerilogSim.eval_module!(net, "mkC", %{}) == 2
+    assert VerilogSim.eval_module!(net, "readMulti", %{"m" => 0}) == 11
+    assert VerilogSim.eval_module!(net, "readMulti", %{"m" => 1}) == 22
+    assert VerilogSim.eval_module!(net, "readMulti", %{"m" => 2}) == 33
+
+    assert VerilogSim.eval_module!(net, "buildMixed", %{"x" => 0xAB, "y" => 0x12345678}) ==
+             0xAB12345678
+
+    assert VerilogSim.eval_module!(net, "readMixed", %{"r" => 0x0500000010}) == 0x15
+  end
+
+  # ---------------------------------------------------------------------
+  # Regression tests for Bugs 1-4 and topo_order cycles
+  # ---------------------------------------------------------------------
+
+  test "polymorphic helpers, partial applications, closures, constructors, and Opt vectors resolve callee telescopes without caller shadowing" do
+    src = """
+    data OptBox (A : Type) : Type where
+      optBox : Π (v : Opt A) → OptBox A
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    -- Deliberately different binder names in type (A, o) vs body (B, x).
+    def idOpt : run internal Π (- A : Type) → Π (o : Opt A) → Opt A :=
+      λ (- B : Type) → λ (x : Opt B) → x
+
+    def unboxOpt : run internal Π (- A : Type) → Π (b : OptBox A) → Opt A :=
+      λ (- A : Type) → λ (b : OptBox A) →
+        match b motive (λ _ → Opt A)
+          | optBox v => v
+
+    def applyOpt32 : run internal Π (f : Opt U32 → Opt U32) → Opt U32 :=
+      λ (f : Opt U32 → Opt U32) → f wnone
+
+    def applyPolyOpt : run internal Π (f : Π (- A : Type) → Opt A → Opt A) → Opt U32 :=
+      λ (f : Π (- A : Type) → Opt A → Opt A) → f U32 wnone
+
+    def outerDirect : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, idOpt U32 wnone)
+
+    def outerPartial : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, applyOpt32 (idOpt U32))
+
+    def outerZeroPartial : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, applyPolyOpt idOpt)
+
+    def outerClosure : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) →
+        (toU8 1, applyPolyOpt (λ (- A : Type) → λ (o : Opt A) → o))
+
+    def outerBox : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, unboxOpt U32 (optBox wnone))
+
+    def outerBoxPair : run internal Π (- A : Type) → Π (x : A) → (U8 × OptBox U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, optBox wnone)
+
+    def outerOptVec : run internal Π (- A : Type) → Π (x : A) → Vec (Opt U32) 2 :=
+      λ (- A : Type) → λ (_ : A) →
+        vcons 1 (idOpt U32 wnone) (vcons 0 (idOpt U32 wnone) vnil)
+
+    def testUnshadowed : run Opt U32 := idOpt U32 wnone
+    def testDirect : run (U8 × Opt U32) := outerDirect U8 (toU8 7)
+    def testPartial : run (U8 × Opt U32) := outerPartial U8 (toU8 7)
+    def testZeroPartial : run (U8 × Opt U32) := outerZeroPartial U8 (toU8 7)
+    def testClosure : run (U8 × Opt U32) := outerClosure U8 (toU8 7)
+    def testBox : run (U8 × Opt U32) := outerBox U8 (toU8 7)
+    def testBoxPair : run (U8 × OptBox U32) := outerBoxPair U8 (toU8 7)
+    def testOptVec : run Vec (Opt U32) 2 := outerOptVec U8 (toU8 7)
+
+    def betaShadow : run Π (x : U8) → U8 :=
+      λ (x : U8) →
+        ((λ (x : U8) → λ (y : U8) → addi x y) (toU8 1) x)
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "poly_shadow.muro")
+    File.write!(path, src)
+    verilog = render_file!(path)
+
+    mod = Muro.EmitVerilogTest.PolyShadowOracle
+    {:ok, ex_src} = Muro.emit_file(path, mod)
+    Code.eval_string(ex_src)
+
+    net = VerilogSim.parse!(verilog)
+
+    assert VerilogSim.eval_module!(net, "testUnshadowed", %{}) == 0
+    assert apply(mod, :testUnshadowed, []) == :none
+    assert module_text!(verilog, "testUnshadowed") =~ "33'h000000000"
+
+    for m <- ~w(testDirect testPartial testZeroPartial testClosure testBox testBoxPair) do
+      got = VerilogSim.eval_module!(net, m, %{})
+      assert got == 0x200000000, "#{m}: expected 0x200000000, got 0x#{Integer.to_string(got, 16)}"
+      refute module_text!(verilog, m) =~ "9'h000"
+      assert module_text!(verilog, m) =~ "33'h000000000"
+    end
+
+    assert apply(mod, :testDirect, []) == {1, :none}
+    assert apply(mod, :testPartial, []) == {1, :none}
+    assert apply(mod, :testZeroPartial, []) == {1, :none}
+    assert apply(mod, :testClosure, []) == {1, :none}
+    assert apply(mod, :testBox, []) == {1, :none}
+    assert apply(mod, :testBoxPair, []) == {1, {:optBox, :none}}
+
+    assert VerilogSim.eval_module!(net, "testOptVec", %{}) == 0
+    assert module_text!(verilog, "testOptVec") =~ "output wire [65:0] muro_out"
+    assert module_text!(verilog, "testOptVec") =~ "{33'h000000000, 33'h000000000}"
+    refute module_text!(verilog, "testOptVec") =~ "9'h000"
+
+    for x <- [0, 1, 41, 255] do
+      assert VerilogSim.eval_module!(net, "betaShadow", %{"x" => x}) ==
+               apply(mod, :betaShadow, [x])
+    end
+  end
+
+  test "non-uniform Nat-indexed data types are refused instead of truncated as Vec" do
+    alt_vec = """
+    data AltVec (A : Type) (B : Type) : Nat → Type where
+      anil  : AltVec A B 0
+      acons : Π (n : Nat) → A → AltVec B A n → AltVec A B (suc n)
+
+    def buildAlt : run Π (x : U8) → Π (y : U32) → AltVec U8 U32 2 :=
+      λ (x : U8) → λ (y : U32) → acons 1 x (acons 0 y anil)
+    """
+
+    assert {:error, msg} = render_src("alt_vec", alt_vec)
+    assert msg =~ "verilog:scope: run buildAlt:"
+    assert msg =~ "indexed"
+
+    bad_vec = """
+    data BadVec (A : Type) : Nat → Type where
+      bnil  : BadVec A 0
+      bcons : Π (n : Nat) → A → BadVec U8 n → BadVec A (suc n)
+
+    def buildBad : run Π (x : U32) → Π (y : U8) → BadVec U32 2 :=
+      λ (x : U32) → λ (y : U8) → bcons 1 x (bcons 0 y bnil)
+    """
+
+    assert {:error, msg} = render_src("bad_vec", bad_vec)
+    assert msg =~ "verilog:scope: run buildBad:"
+    assert msg =~ "indexed"
+
+    bad_nil = """
+    data BadNil (A : Type) : Nat → Type where
+      bnil  : BadNil U8 0
+      bcons : Π (n : Nat) → A → BadNil A n → BadNil A (suc n)
+
+    def buildBadNil : run Π (x : U8) → BadNil U8 1 :=
+      λ (x : U8) → bcons 0 x bnil
+    """
+
+    assert {:error, msg} = render_src("bad_nil", bad_nil)
+    assert msg =~ "verilog:scope: run buildBadNil:"
+    assert msg =~ "indexed"
+
+    dep_elem = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    data DepElem : Nat → Type where
+      dnil  : DepElem 0
+      dcons : Π (n : Nat) → Vec U8 n → DepElem n → DepElem (suc n)
+
+    def buildDep : run Π (x : U8) → DepElem 2 :=
+      λ (x : U8) → dcons 1 (vcons 0 x vnil) (dcons 0 vnil dnil)
+    """
+
+    assert {:error, msg} = render_src("dep_elem", dep_elem)
+    assert msg =~ "verilog:scope: run buildDep:"
+    assert msg =~ "indexed"
+  end
+
+  test "static vector lengths evaluate user and stdlib Nat definitions rather than hardcoded builtins" do
+    user_minus_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def minus : run internal Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → suc a
+
+    def buildTwo : run Π (x : U8) → Π (y : U8) → Vec U8 (minus 1 1) :=
+      λ (x : U8) → λ (y : U8) → vcons 1 x (vcons 0 y vnil)
+    """
+
+    dir = tmp_dir()
+    p1 = Path.join(dir, "user_minus.muro")
+    File.write!(p1, user_minus_src)
+    v1 = render_file!(p1)
+    assert module_text!(v1, "buildTwo") =~ "output wire [15:0] muro_out"
+    {:ok, ex1} = Muro.emit_file(p1, Muro.EmitVerilogTest.UserMinusOracle)
+    Code.eval_string(ex1)
+
+    assert_elixir_oracle(
+      v1,
+      Muro.EmitVerilogTest.UserMinusOracle,
+      :buildTwo,
+      [[0xAB, 0xCD]],
+      [:u8, :u8],
+      {:vec, :u8}
+    )
+
+    redef_plus_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def plus : run internal Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → a
+
+    def buildOne : run Π (x : U8) → Vec U8 (plus 1 2) :=
+      λ (x : U8) → vcons 0 x vnil
+
+    def readOne : run Π (xs : Vec U8 (plus 1 2)) → U8 :=
+      λ (xs : Vec U8 (plus 1 2)) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec U8 k) → U8)
+          | vnil => toU8 0
+          | vcons _ h _ => h
+
+    def roundTrip : run Π (x : U8) → U8 :=
+      λ (x : U8) → readOne (buildOne x)
+
+    def shiftByPlus : run Π (x : U8) → U8 :=
+      λ (x : U8) → shli x (plus 1 2)
+    """
+
+    p2 = Path.join(dir, "redef_plus.muro")
+    File.write!(p2, redef_plus_src)
+    v2 = render_file!(p2)
+    assert module_text!(v2, "buildOne") =~ "output wire [7:0] muro_out"
+    {:ok, ex2} = Muro.emit_file(p2, Muro.EmitVerilogTest.RedefPlusOracle)
+    Code.eval_string(ex2)
+
+    assert_elixir_oracle(
+      v2,
+      Muro.EmitVerilogTest.RedefPlusOracle,
+      :roundTrip,
+      [[0xAB], [0x01]],
+      [:u8],
+      :u8
+    )
+
+    assert_elixir_oracle(
+      v2,
+      Muro.EmitVerilogTest.RedefPlusOracle,
+      :shiftByPlus,
+      [[0x11], [0x80]],
+      [:u8],
+      :u8
+    )
+
+    redef_pred_times_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def pred : run internal Π (n : Nat) → Nat :=
+      λ (n : Nat) → suc n
+
+    def times : run internal Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → suc (suc 0)
+
+    def viaPred : run Π (x : U8) → Π (y : U8) → Vec U8 (pred 1) :=
+      λ (x : U8) → λ (y : U8) → vcons 1 x (vcons 0 y vnil)
+
+    def viaTimes : run Π (x : U8) → Π (y : U8) → Vec U8 (times 3 3) :=
+      λ (x : U8) → λ (y : U8) → vcons 1 x (vcons 0 y vnil)
+    """
+
+    p3 = Path.join(dir, "redef_pred_times.muro")
+    File.write!(p3, redef_pred_times_src)
+    v3 = render_file!(p3)
+    assert module_text!(v3, "viaPred") =~ "output wire [15:0] muro_out"
+    assert module_text!(v3, "viaTimes") =~ "output wire [15:0] muro_out"
+    net3 = VerilogSim.parse!(v3)
+    assert VerilogSim.eval_module!(net3, "viaPred", %{"x" => 0x12, "y" => 0x34}) == 0x1234
+    assert VerilogSim.eval_module!(net3, "viaTimes", %{"x" => 0x56, "y" => 0x78}) == 0x5678
+
+    stdlib_nat_src = """
+    import "std:word.muro"
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def preludePlus : run Π (a : U8) → Π (b : U8) → Π (c : U8) → Vec U8 (plus 1 2) :=
+      λ (a : U8) → λ (b : U8) → λ (c : U8) → vcons 2 a (vcons 1 b (vcons 0 c vnil))
+
+    def stdMinus : run Π (a : U8) → Π (b : U8) → Vec U8 (minus 5 3) :=
+      λ (a : U8) → λ (b : U8) → vcons 1 a (vcons 0 b vnil)
+
+    def stdTimes : run Π (a : U8) → Π (b : U8) → Vec U8 (times 1 2) :=
+      λ (a : U8) → λ (b : U8) → vcons 1 a (vcons 0 b vnil)
+    """
+
+    p4 = Path.join(dir, "stdlib_nat.muro")
+    File.write!(p4, stdlib_nat_src)
+    v4 = render_file!(p4)
+    assert module_text!(v4, "preludePlus") =~ "output wire [23:0] muro_out"
+    assert module_text!(v4, "stdMinus") =~ "output wire [15:0] muro_out"
+    assert module_text!(v4, "stdTimes") =~ "output wire [15:0] muro_out"
+    net4 = VerilogSim.parse!(v4)
+
+    assert VerilogSim.eval_module!(net4, "preludePlus", %{"a" => 1, "b" => 2, "c" => 3}) ==
+             0x010203
+
+    assert VerilogSim.eval_module!(net4, "stdMinus", %{"a" => 0xAA, "b" => 0xBB}) == 0xAABB
+    assert VerilogSim.eval_module!(net4, "stdTimes", %{"a" => 0xCC, "b" => 0xDD}) == 0xCCDD
+  end
+
+  test "indexed non-Vec data types (all-erased and single-constructor) are refused" do
+    is_zero_src = """
+    data IsZero : Nat → Type where
+      iz  : IsZero 0
+      inz : Π (- n : Nat) → IsZero (suc n)
+
+    def useIsZero : run Π (p : IsZero 0) → U8 :=
+      λ (p : IsZero 0) →
+        match p motive (λ (k : Nat) → λ (_ : IsZero k) → U8)
+          | iz => toU8 1
+          | inz _ => toU32 999
+    """
+
+    assert {:error, msg} = render_src("is_zero", is_zero_src)
+    assert msg =~ "verilog:scope: run useIsZero:"
+    assert msg =~ "indexed"
+
+    only_zero_src = """
+    data OnlyZero : Nat → Type where
+      oz : Π (x : U8) → OnlyZero 0
+
+    def absurd : run Π (p : OnlyZero 1) → U8 :=
+      λ (p : OnlyZero 1) →
+        match p motive (λ (k : Nat) → λ (_ : OnlyZero k) → U8)
+          | oz _ => toU32 999
+    """
+
+    assert {:error, msg} = render_src("only_zero", only_zero_src)
+    assert msg =~ "verilog:scope: run absurd:"
+    assert msg =~ "indexed"
+
+    only_zero_ret_src = """
+    data OnlyZero : Nat → Type where
+      oz : Π (x : U8) → OnlyZero 0
+
+    def mkOz : run Π (x : U8) → OnlyZero 0 :=
+      λ (x : U8) → oz x
+    """
+
+    assert {:error, msg} = render_src("only_zero_ret", only_zero_ret_src)
+    assert msg =~ "verilog:scope: run mkOz:"
+    assert msg =~ "indexed"
+
+    only_zero_mux_src = """
+    data OnlyZero : Nat → Type where
+      oz : Π (x : U8) → OnlyZero 0
+
+    def pickOz : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        match (match b motive (λ _ → OnlyZero 0) | wtrue => oz x | wfalse => oz y)
+          motive (λ (k : Nat) → λ (_ : OnlyZero k) → U8)
+          | oz v => v
+    """
+
+    assert {:error, msg} = render_src("only_zero_mux", only_zero_mux_src)
+    assert msg =~ "verilog:scope: run pickOz:"
+
+    # Compile-time match on a closed indexed constructor skips clashing arms cleanly.
+    compile_time_iz_src = """
+    data IsZero : Nat → Type where
+      iz  : IsZero 0
+      inz : Π (- n : Nat) → IsZero (suc n)
+
+    def mkIz : run internal IsZero 0 := iz
+
+    def okIz : run Π (x : U8) → U8 :=
+      λ (x : U8) →
+        match mkIz motive (λ (k : Nat) → λ (_ : IsZero k) → U8)
+          | iz => x
+          | inz _ => toU32 999
+    """
+
+    v = render_src!("compile_time_iz", compile_time_iz_src)
+    refute v =~ "32'h000003e7"
+    net = VerilogSim.parse!(v)
+    assert VerilogSim.eval_module!(net, "okIz", %{"x" => 42}) == 42
+  end
+
+  test "mutually recursive exported modules are refused by topo_order cycle detection" do
+    src = """
+    def ping : run Π (x : U8) → U8 := λ (x : U8) → pong x
+    def pong : run Π (x : U8) → U8 := λ (x : U8) → ping x
+    """
+
+    assert {:ok, book} = Muro.Parser.parse(src)
+
+    assert {:error, "verilog:scope: run ping: unbounded or data-dependent recursion in ping"} =
+             Verilog.render(book, "cycle")
+
+    expected_explain =
+      Enum.join(
+        [
+          "verilog:scope: run ping: unbounded or data-dependent recursion in ping",
+          "verilog:scope: run pong: unbounded or data-dependent recursion in pong"
+        ],
+        "\n"
+      )
+
+    assert {:error, ^expected_explain} = Verilog.render(book, "cycle", explain: true)
+  end
+
   # ---------------------------------------------------------------------
   # External simulator oracle.
   # CI sets MURO_REQUIRE_VERILOG and installs iverilog, vvp, verilator,
@@ -771,38 +1227,79 @@ defmodule Muro.EmitVerilogTest do
       {alu_v, alu_ir} =
         compile_file_for_oracle!("examples/verilog_alu.muro", closures: true, type_params: true)
 
-      run_iverilog_oracle!(iverilog, vvp, alu_v, alu_ir)
+      run_iverilog_alu_oracle!(iverilog, vvp, alu_v, alu_ir)
+
+      gpu_v = render_file!("test/fixtures/verilog/gpu_fold.muro")
+
+      {:ok, gpu_ex} =
+        Muro.emit_file(
+          "test/fixtures/verilog/gpu_fold.muro",
+          Muro.EmitVerilogTest.GpuFoldIverilogOracle
+        )
+
+      Code.eval_string(gpu_ex)
+      run_iverilog_gpu_oracle!(iverilog, vvp, gpu_v, Muro.EmitVerilogTest.GpuFoldIverilogOracle)
+
+      {ext_v, ext_ir} = compile_extended_rtl_book!()
+      run_iverilog_extended_oracle!(iverilog, vvp, ext_v, ext_ir)
     end
 
     if verilator do
-      dir = tmp_dir()
-      vfile = Path.join(dir, "verilog_alu.v")
-      File.write!(vfile, render_file!("examples/verilog_alu.muro"))
+      {ext_v, _ext_ir} = compile_extended_rtl_book!()
 
-      # One book is one file of several top-level modules. DECLFILENAME and
-      # MULTITOP are fatal on that shape. Other -Wall warnings stay fatal.
-      {out, status} =
-        System.cmd(
-          verilator,
-          ["--lint-only", "-Wall", "-Wno-DECLFILENAME", "-Wno-MULTITOP", vfile],
-          stderr_to_stdout: true
-        )
+      rtl_files = [
+        {"verilog_alu.v", render_file!("examples/verilog_alu.muro")},
+        {"gpu_fold.v", render_file!("test/fixtures/verilog/gpu_fold.muro")},
+        {"extended_rtl.v", ext_v}
+      ]
 
-      assert status == 0, "verilator lint failed:\n#{out}"
+      for {fname, src} <- rtl_files do
+        dir = tmp_dir()
+        vfile = Path.join(dir, fname)
+        File.write!(vfile, src)
+
+        # One book is one file of several top-level modules. DECLFILENAME and
+        # MULTITOP are fatal on that shape. Other -Wall warnings stay fatal.
+        {out, status} =
+          System.cmd(
+            verilator,
+            ["--lint-only", "-Wall", "-Wno-DECLFILENAME", "-Wno-MULTITOP", vfile],
+            stderr_to_stdout: true
+          )
+
+        assert status == 0, "verilator lint failed on #{fname}:\n#{out}"
+      end
     end
 
     if yosys do
-      dir = tmp_dir()
-      vfile = Path.join(dir, "verilog_alu.v")
-      File.write!(vfile, render_file!("examples/verilog_alu.muro"))
+      {ext_v, _ext_ir} = compile_extended_rtl_book!()
 
-      {out, status} =
-        System.cmd(yosys, ["-q", "-p", "read_verilog #{vfile}; hierarchy -check; proc; synth"],
-          stderr_to_stdout: true
-        )
+      # Full `synth` on `verilog_alu.v` and `gpu_fold.v`; `synth -noabc` on
+      # `extended_rtl.v` so 128-bit `cmulI` and 64-bit `cmul64` run full
+      # techmap and `check -assert` without spending minutes inside `abc`.
+      yosys_jobs = [
+        {"verilog_alu.v", render_file!("examples/verilog_alu.muro"),
+         "hierarchy -check; proc; synth"},
+        {"gpu_fold.v", render_file!("test/fixtures/verilog/gpu_fold.muro"),
+         "hierarchy -check; proc; synth"},
+        {"extended_rtl.v", ext_v, "hierarchy -check; proc; synth -noabc; check -assert"}
+      ]
 
-      assert status == 0, "yosys synth failed:\n#{out}"
-      refute out =~ ~r/latch/i, "yosys inferred a latch:\n#{out}"
+      for {fname, src, script} <- yosys_jobs do
+        dir = tmp_dir()
+        vfile = Path.join(dir, fname)
+        File.write!(vfile, src)
+
+        {out, status} =
+          System.cmd(
+            yosys,
+            ["-q", "-p", "read_verilog #{vfile}; #{script}"],
+            stderr_to_stdout: true
+          )
+
+        assert status == 0, "yosys synth failed on #{fname}:\n#{out}"
+        refute out =~ ~r/latch/i, "yosys inferred a latch on #{fname}:\n#{out}"
+      end
     end
   end
 
@@ -1408,52 +1905,306 @@ defmodule Muro.EmitVerilogTest do
   defp flatten_evec({:con, "EVec", "enil", []}), do: []
   defp flatten_evec({:con, "EVec", "econs", [x, tl]}), do: [x | flatten_evec(tl)]
 
-  defp run_iverilog_oracle!(iverilog, vvp, verilog, ir_funs) do
+  defp compile_extended_rtl_book! do
+    src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def caddI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → addc a b
+    def csubI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → subc a b
+    def cmulI  : run Π (a : I64) → Π (b : I64) → Opt I64 := λ (a : I64) → λ (b : I64) → mulc a b
+    def cadd64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → addc a b
+    def csub64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → subc a b
+    def cmul64 : run Π (a : U64) → Π (b : U64) → Opt U64 := λ (a : U64) → λ (b : U64) → mulc a b
+    def ltI    : run Π (a : I64) → Π (b : I64) → WBool := λ (a : I64) → λ (b : I64) → lti a b
+    def leI    : run Π (a : I64) → Π (b : I64) → WBool := λ (a : I64) → λ (b : I64) → lei a b
+    def eqI    : run Π (a : I64) → Π (b : I64) → WBool := λ (a : I64) → λ (b : I64) → eqi a b
+
+    def q32  : run Opt U32 := divi (toU32 10) (toU32 3)
+    def r32  : run Opt U32 := remi (toU32 10) (toU32 3)
+    def qz   : run Opt U8 := divi (toU8 7) (toU8 0)
+    def qmin : run Opt I64 := divi (toI64 9223372036854775808) (toI64 18446744073709551615)
+    def rmin : run Opt I64 := remi (toI64 9223372036854775808) (toI64 18446744073709551615)
+    def qneg : run Opt I64 := divi (toI64 18446744073709551613) (toI64 2)
+    def rneg : run Opt I64 := remi (toI64 18446744073709551613) (toI64 2)
+
+    def module : run Π (wire : U8) → Π (muro_out : U8) → U8 :=
+      λ (wire : U8) → λ (muro_out : U8) → addi wire muro_out
+
+    def add-one : run Π (reg : U8) → U8 :=
+      λ (reg : U8) → module reg (toU8 1)
+
+    def idOpt : run internal Π (- A : Type) → Π (o : Opt A) → Opt A :=
+      λ (- A : Type) → λ (o : Opt A) → o
+
+    def outerPair : run internal Π (- A : Type) → Π (x : A) → (U8 × Opt U32) :=
+      λ (- A : Type) → λ (_ : A) → (toU8 1, idOpt U32 wnone)
+
+    def outerVec : run internal Π (- A : Type) → Π (x : A) → Vec (Opt U32) 2 :=
+      λ (- A : Type) → λ (_ : A) →
+        vcons 1 (idOpt U32 wnone) (vcons 0 (wsome (toU32 42)) vnil)
+
+    def shadowOptPair : run (U8 × Opt U32) := outerPair U8 (toU8 7)
+    def shadowOptVec  : run Vec (Opt U32) 2 := outerVec U8 (toU8 7)
+    """
+
+    compile_for_oracle!("extended_rtl", src, closures: true, type_params: true)
+  end
+
+  defp run_iverilog_alu_oracle!(iverilog, vvp, verilog, ir_funs) do
+    netlist = VerilogSim.parse!(verilog)
+
+    alu_vecs =
+      for {op_idx, a, b} <- [
+            {0, 0xFFFFFFFF, 1},
+            {1, 0, 1},
+            {2, 0xF0F000FF, 0x0FF0FF00},
+            {3, 0xAAAAAAAA, 0x55555555},
+            {4, 1, 31},
+            {4, 1, 32},
+            {4, 1, 40},
+            {5, 0xFFFFFFFF, 31},
+            {5, 0xFFFFFFFF, 32}
+          ] do
+        op_con = {:con, "AluOp", Enum.at(~w(opAdd opSub opAnd opXor opShl opShr), op_idx), []}
+        [op_con, {:word, :u32, a}, {:word, :u32, b}]
+      end
+
+    shift_vecs =
+      for x <- [0, 1, @i64_min, @i64_max, @u64_max], a <- [0, 1, 63, 64, 99] do
+        [{:word, :i64, x}, {:word, :u8, a}]
+      end
+
+    safe_add_vecs = [
+      [{:word, :u32, 10}, {:word, :u32, 20}],
+      [{:word, :u32, 0xFFFFFFFF}, {:word, :u32, 0}],
+      [{:word, :u32, 0xFFFFFFFF}, {:word, :u32, 1}]
+    ]
+
+    unwrap_vecs = [
+      [:none, {:word, :u32, 0xDEADBEEF}],
+      [{:some, {:word, :u32, 0x12345678}}, {:word, :u32, 0xDEADBEEF}]
+    ]
+
+    swap_vecs = [
+      [{:pair, {:word, :u8, 0xAB}, {:word, :u32, 0x12345678}}],
+      [{:pair, {:word, :u8, 0x00}, {:word, :u32, 0xFFFFFFFF}}]
+    ]
+
+    sum4_vecs = [
+      [vec_ir([0, 0, 0, 0], :u32)],
+      [vec_ir([10, 20, 30, 40], :u32)],
+      [vec_ir([0xFFFFFFFF, 1, 0xFFFFFFFF, 2], :u32)]
+    ]
+
+    cases =
+      [
+        {"alu32", "alu32", alu_vecs},
+        {"aluTagged", "aluTagged", Enum.take(alu_vecs, 4)},
+        {"signedShift", "signedShift", shift_vecs},
+        {"safeAdd32", "safeAdd32", safe_add_vecs},
+        {"unwrapOr", "unwrapOr", unwrap_vecs},
+        {"swapPair", "swapPair", swap_vecs},
+        {"sum4", "sum4", sum4_vecs}
+      ]
+      |> Enum.map(fn {fun_name, mod_name, arg_list} ->
+        {mod_name, ir_vectors_to_bits(netlist, ir_funs, fun_name, mod_name, arg_list)}
+      end)
+
+    run_iverilog_testbench!(iverilog, vvp, verilog, netlist, cases)
+  end
+
+  defp run_iverilog_gpu_oracle!(iverilog, vvp, verilog, ex_mod) do
+    netlist = VerilogSim.parse!(verilog)
+
+    to_bits = fn mod_name, fun, arg_cases, arg_specs, ret_spec ->
+      vecs =
+        Enum.map(arg_cases, fn args ->
+          ex_val = apply(ex_mod, fun, args)
+          in_bits = Enum.zip_with(args, arg_specs, &pack_ex_val/2)
+          {in_bits, pack_ex_val(ex_val, ret_spec)}
+        end)
+
+      {mod_name, vecs}
+    end
+
+    cases = [
+      to_bits.(
+        "sum4",
+        :sum4,
+        [[vec_ex([1, 2, 3, 4])], [vec_ex([0xFFFFFFFF, 2, 3, 4])]],
+        [{:vec, :u32}],
+        :u32
+      ),
+      to_bits.(
+        "scale4",
+        :scale4,
+        [[3, vec_ex([1, 2, 0x80000000, 0xFFFFFFFF])]],
+        [:u32, {:vec, :u32}],
+        {:vec, :u32}
+      ),
+      to_bits.(
+        "dot4",
+        :dot4,
+        [
+          [vec_ex([1, 2, 3, 4]), vec_ex([10, 20, 30, 40])],
+          [vec_ex([0xFFFFFFFF, 2, 0, 1]), vec_ex([2, 0xFFFFFFFF, 99, 5])]
+        ],
+        [{:vec, :u32}, {:vec, :u32}],
+        :u32
+      ),
+      to_bits.(
+        "scan4",
+        :scan4,
+        [[vec_ex([1, 2, 3, 4])], [vec_ex([200, 100, 50, 255])]],
+        [{:vec, :u8}],
+        {:vec, :u8}
+      )
+    ]
+
+    run_iverilog_testbench!(iverilog, vvp, verilog, netlist, cases)
+  end
+
+  defp run_iverilog_extended_oracle!(iverilog, vvp, verilog, ir_funs) do
+    netlist = VerilogSim.parse!(verilog)
+
+    i64_pairs = [
+      [{:word, :i64, 0}, {:word, :i64, 0}],
+      [{:word, :i64, 7}, {:word, :i64, @u64_max}],
+      [{:word, :i64, @i64_min}, {:word, :i64, @u64_max}],
+      [{:word, :i64, @i64_min}, {:word, :i64, 1}],
+      [{:word, :i64, @i64_min}, {:word, :i64, 2}],
+      [{:word, :i64, @i64_max}, {:word, :i64, 2}],
+      [{:word, :i64, 0x4000000000000000}, {:word, :i64, 2}],
+      [{:word, :i64, 0xC000000000000000}, {:word, :i64, 2}],
+      [{:word, :i64, @u64_max}, {:word, :i64, @u64_max}],
+      [{:word, :i64, @i64_max}, {:word, :i64, @i64_min}]
+    ]
+
+    u64_pairs = [
+      [{:word, :u64, 0}, {:word, :u64, 1}],
+      [{:word, :u64, @u64_max}, {:word, :u64, 0}],
+      [{:word, :u64, @u64_max}, {:word, :u64, 1}],
+      [{:word, :u64, @u64_max}, {:word, :u64, 2}],
+      [{:word, :u64, @i64_min}, {:word, :u64, @i64_min}],
+      [{:word, :u64, 0x100000000}, {:word, :u64, 0x100000000}]
+    ]
+
+    ir_cases =
+      [
+        {"caddI", "caddI", i64_pairs},
+        {"csubI", "csubI", i64_pairs},
+        {"cmulI", "cmulI", i64_pairs},
+        {"cadd64", "cadd64", u64_pairs},
+        {"csub64", "csub64", u64_pairs},
+        {"cmul64", "cmul64", u64_pairs},
+        {"ltI", "ltI", i64_pairs},
+        {"leI", "leI", i64_pairs},
+        {"eqI", "eqI", i64_pairs},
+        {"q32", "q32", [[]]},
+        {"r32", "r32", [[]]},
+        {"qz", "qz", [[]]},
+        {"qmin", "qmin", [[]]},
+        {"rmin", "rmin", [[]]},
+        {"qneg", "qneg", [[]]},
+        {"rneg", "rneg", [[]]},
+        {"module", "module_k", [[{:word, :u8, 5}, {:word, :u8, 252}]]},
+        {"add-one", "add_one", [[{:word, :u8, 255}], [{:word, :u8, 10}]]}
+      ]
+      |> Enum.map(fn {fun_name, mod_name, arg_list} ->
+        {mod_name, ir_vectors_to_bits(netlist, ir_funs, fun_name, mod_name, arg_list)}
+      end)
+
+    extra_cases = [
+      {"shadowOptPair", [{[], 0x200000000}]},
+      {"shadowOptVec", [{[], 1 <<< 32 ||| 42}]}
+    ]
+
+    run_iverilog_testbench!(iverilog, vvp, verilog, netlist, ir_cases ++ extra_cases)
+  end
+
+  defp ir_vectors_to_bits(netlist, ir_funs, fun_name, mod_name, arg_list) do
+    mod = Map.fetch!(netlist, mod_name)
+
+    Enum.map(arg_list, fn args ->
+      assert {:ok, ir_val} = IR.Eval.call(ir_funs, fun_name, args)
+
+      in_bits =
+        mod.inputs
+        |> Enum.zip(args)
+        |> Enum.map(fn {{_pname, pw}, val} -> pack_ir_val(val, pw, netlist) end)
+
+      exp_bits = pack_ir_val(ir_val, mod.out_width, netlist)
+      {in_bits, exp_bits}
+    end)
+  end
+
+  defp run_iverilog_testbench!(iverilog, vvp, verilog, netlist, cases) do
     dir = tmp_dir()
     dut = Path.join(dir, "dut.v")
     tb = Path.join(dir, "tb.v")
     sim = Path.join(dir, "sim.vvp")
     File.write!(dut, verilog)
 
-    vectors = [
-      {0, 0xFFFFFFFF, 1},
-      {1, 0, 1},
-      {4, 1, 31},
-      {4, 1, 32},
-      {4, 1, 40},
-      {5, 0xFFFFFFFF, 31},
-      {5, 0xFFFFFFFF, 32}
-    ]
-
-    checks =
-      vectors
+    {decls, insts, checks} =
+      cases
       |> Enum.with_index()
-      |> Enum.map_join("\n", fn {{op, a, b}, idx} ->
-        op_con = {:con, "AluOp", Enum.at(~w(opAdd opSub opAnd opXor opShl opShr), op), []}
+      |> Enum.reduce({[], [], []}, fn {{mod_name, vecs}, m_idx}, {dacc, iacc, cacc} ->
+        mod = Map.fetch!(netlist, mod_name)
+        pfx = "m#{m_idx}"
 
-        {:ok, {:word, :u32, exp}} =
-          IR.Eval.call(ir_funs, "alu32", [op_con, {:word, :u32, a}, {:word, :u32, b}])
+        in_decls =
+          mod.inputs
+          |> Enum.with_index()
+          |> Enum.map(fn {{_pname, pw}, p_idx} ->
+            "  reg #{tb_range(pw)}#{pfx}_in_#{p_idx};"
+          end)
 
-        hex = exp |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0")
+        out_w = mod.out_width
+        out_wire = "#{pfx}_out"
+        out_decl = "  wire #{tb_range(out_w)}#{out_wire};"
 
-        """
-            op = 3'd#{op}; a = 32'h#{Integer.to_string(a, 16)}; b = 32'h#{Integer.to_string(b, 16)}; #1;
-            if (out !== 32'h#{hex}) begin
-              $display("FAIL #{idx}: got=%h exp=#{hex}", out);
-              $finish(1);
-            end
-        """
+        conns =
+          (mod.inputs
+           |> Enum.with_index()
+           |> Enum.map(fn {{pname, _pw}, p_idx} -> ".#{pname}(#{pfx}_in_#{p_idx})" end)) ++
+            [".muro_out(#{out_wire})"]
+
+        inst = "  #{mod_name} u_#{pfx} (#{Enum.join(conns, ", ")});"
+
+        mod_checks =
+          vecs
+          |> Enum.with_index()
+          |> Enum.map(fn {{in_bits, exp_bits}, v_idx} ->
+            assigns =
+              mod.inputs
+              |> Enum.with_index()
+              |> Enum.zip(in_bits)
+              |> Enum.map_join(" ", fn {{{_pname, pw}, p_idx}, val} ->
+                "#{pfx}_in_#{p_idx} = #{tb_lit(pw, val)};"
+              end)
+
+            exp_lit = tb_lit(out_w, exp_bits)
+
+            """
+                #{assigns} #1;
+                if (#{out_wire} !== #{exp_lit}) begin
+                  $display("FAIL #{mod_name}[#{v_idx}]: got=%h exp=#{exp_lit}", #{out_wire});
+                  $finish(1);
+                end
+            """
+          end)
+
+        {dacc ++ in_decls ++ [out_decl], iacc ++ [inst], cacc ++ mod_checks}
       end)
 
     tb_src = """
     module tb;
-      reg [2:0] op;
-      reg [31:0] a;
-      reg [31:0] b;
-      wire [31:0] out;
-      alu32 dut (.op(op), .a(a), .b(b), .muro_out(out));
+    #{Enum.join(decls, "\n")}
+    #{Enum.join(insts, "\n")}
       initial begin
-    #{checks}
+    #{Enum.join(checks, "\n")}
         $display("PASS");
         $finish(0);
       end
@@ -1468,6 +2219,18 @@ defmodule Muro.EmitVerilogTest do
     assert st_c == 0, "iverilog failed:\n#{out_c}"
     {out_r, st_r} = System.cmd(vvp, [sim], stderr_to_stdout: true)
     assert st_r == 0 and out_r =~ "PASS", "vvp failed:\n#{out_r}"
+  end
+
+  defp tb_range(1), do: ""
+  defp tb_range(w), do: "[#{w - 1}:0] "
+
+  defp tb_lit(1, 0), do: "1'b0"
+  defp tb_lit(1, 1), do: "1'b1"
+
+  defp tb_lit(w, n) do
+    digits = div(w + 3, 4)
+    hex = n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(digits, "0")
+    "#{w}'h#{hex}"
   end
 
   # Independent combinational Verilog-2001 parser and bit-exact evaluator used

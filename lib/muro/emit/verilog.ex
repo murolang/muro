@@ -268,8 +268,9 @@ defmodule Muro.Emit.Verilog do
 
     with true <- length(indices) == 1,
          true <- nat_index?(hd(indices)),
-         {:ok, nil_c, cons_c} <- split_vec_ctors(name, c1, c2),
-         {:ok, roles, elem_ast} <- parse_cons_ctor(name, params, cons_c) do
+         {:ok, param_names} <- uniform_param_names(params),
+         {:ok, nil_c, cons_c} <- split_vec_ctors(name, param_names, c1, c2),
+         {:ok, roles, elem_ast} <- parse_cons_ctor(name, param_names, cons_c) do
       {:ok,
        %{
          name: name,
@@ -286,53 +287,89 @@ defmodule Muro.Emit.Verilog do
 
   defp match_vec_decl(_), do: :no
 
+  defp uniform_param_names(params) do
+    names =
+      Enum.map(params, fn
+        {_q, x, _a} when is_binary(x) and x != "" and x != "_" -> x
+        _ -> nil
+      end)
+
+    if Enum.all?(names, &is_binary/1) and length(Enum.uniq(names)) == length(names) do
+      {:ok, names}
+    else
+      :no
+    end
+  end
+
+  defp uniform_param_args?(pargs, param_names) do
+    length(pargs) == length(param_names) and
+      Enum.zip(pargs, param_names)
+      |> Enum.all?(fn {arg, pname} -> strip_ann(arg) == {:var, pname} end)
+  end
+
   defp nat_index?({_q, _x, ty}), do: strip_ann(ty) == :nat
   defp nat_index?(ty), do: strip_ann(ty) == :nat
 
-  defp split_vec_ctors(dname, c1, c2) do
-    case {vec_ctor_kind(dname, c1), vec_ctor_kind(dname, c2)} do
+  defp split_vec_ctors(dname, param_names, c1, c2) do
+    case {vec_ctor_kind(dname, param_names, c1), vec_ctor_kind(dname, param_names, c2)} do
       {nil, :cons} -> {:ok, c1, c2}
       {:cons, nil} -> {:ok, c2, c1}
       _ -> :no
     end
   end
 
-  defp vec_ctor_kind(dname, ctor) do
+  defp vec_ctor_kind(dname, param_names, ctor) do
     {pis, ret} = split_telescope(ctor.type)
     {head, args} = app_spine(ret)
+    nparams = length(param_names)
 
-    if head_name(head) == dname and args != [] do
-      idx = List.last(args) |> strip_ann()
+    binder_names =
+      pis
+      |> Enum.map(fn {_q, _ty, x} -> x end)
+      |> Enum.filter(&(is_binary(&1) and &1 != "" and &1 != "_"))
 
-      cond do
-        idx in [:ze, {:nat, 0}] and Enum.all?(pis, fn {q, _, _} -> erased_qty?(q) end) ->
-          nil
+    shadows_param? = Enum.any?(binder_names, &(&1 in param_names))
 
-        match?({:su, {:var, _}}, idx) ->
-          :cons
+    if head_name(head) == dname and length(args) == nparams + 1 and not shadows_param? do
+      {pargs, [idx_raw]} = Enum.split(args, nparams)
+      idx = strip_ann(idx_raw)
 
-        true ->
-          :other
+      if uniform_param_args?(pargs, param_names) do
+        cond do
+          idx in [:ze, {:nat, 0}] and Enum.all?(pis, fn {q, _, _} -> erased_qty?(q) end) ->
+            nil
+
+          match?({:su, {:var, v}} when is_binary(v), idx) ->
+            :cons
+
+          true ->
+            :other
+        end
+      else
+        :other
       end
     else
       :other
     end
   end
 
-  defp parse_cons_ctor(dname, params, ctor) do
+  defp parse_cons_ctor(dname, param_names, ctor) do
     {pis, ret} = split_telescope(ctor.type)
     {_head, ret_args} = app_spine(ret)
     {:su, {:var, idx_var}} = ret_args |> List.last() |> strip_ann()
 
-    param_names =
-      Enum.map(params, fn
-        {_q, x, _a} -> x
-        _ -> nil
-      end)
+    local_binders =
+      pis
+      |> Enum.map(fn {_q, _ty, x} -> x end)
+      |> Enum.filter(&(is_binary(&1) and &1 != "" and &1 != "_"))
+
+    idx_count = Enum.count(local_binders, &(&1 == idx_var))
 
     # Classify each telescope binder of `cons` as :len, :elem, :tail, or :erased.
     classified =
-      Enum.map(pis, fn {q, ty, x} ->
+      pis
+      |> Enum.with_index()
+      |> Enum.map(fn {{q, ty, x}, pos} ->
         ty1 = strip_ann(ty)
 
         cond do
@@ -342,41 +379,56 @@ defmodule Muro.Emit.Verilog do
           erased_qty?(q) ->
             {:erased, x}
 
-          vec_tail_type?(dname, idx_var, ty1) ->
+          vec_tail_type?(dname, param_names, idx_var, ty1) ->
             {:tail, x}
 
           true ->
-            {:elem, x, ty1}
+            {:elem, pos, x, ty1}
         end
       end)
 
-    elems = Enum.filter(classified, &match?({:elem, _, _}, &1))
+    lens = Enum.filter(classified, &match?({:len, _}, &1))
+    elems = Enum.filter(classified, &match?({:elem, _, _, _}, &1))
     tails = Enum.filter(classified, &match?({:tail, _}, &1))
 
-    if length(elems) == 1 and length(tails) == 1 do
-      [{:elem, _ex, elem_ty}] = elems
+    if idx_count == 1 and length(lens) == 1 and length(elems) == 1 and length(tails) == 1 do
+      [{:elem, elem_pos, _ex, elem_ty}] = elems
 
-      roles =
-        Enum.map(classified, fn
-          {:len, _} -> :len
-          {:erased, _} -> :erased
-          {:tail, _} -> :tail
-          {:elem, _, _} -> :elem
-        end)
+      earlier_binders =
+        pis
+        |> Enum.take(elem_pos)
+        |> Enum.map(fn {_q, _ty, x} -> x end)
+        |> Enum.filter(&(is_binary(&1) and &1 != "" and &1 != "_"))
 
-      # Verify element type only refers to data parameters or concrete types
-      _ = param_names
-      {:ok, roles, elem_ty}
+      # Element type must not depend on constructor-local binders such as the index.
+      if Enum.any?(earlier_binders, &ast_mentions_name?(elem_ty, &1)) do
+        :no
+      else
+        roles =
+          Enum.map(classified, fn
+            {:len, _} -> :len
+            {:erased, _} -> :erased
+            {:tail, _} -> :tail
+            {:elem, _, _, _} -> :elem
+          end)
+
+        {:ok, roles, elem_ty}
+      end
     else
       :no
     end
   end
 
-  defp vec_tail_type?(dname, idx_var, ty) do
+  defp vec_tail_type?(dname, param_names, idx_var, ty) do
     {head, args} = app_spine(ty)
+    nparams = length(param_names)
 
-    head_name(head) == dname and args != [] and
-      strip_ann(List.last(args)) == {:var, idx_var}
+    if head_name(head) == dname and length(args) == nparams + 1 do
+      {pargs, [idx_raw]} = Enum.split(args, nparams)
+      uniform_param_args?(pargs, param_names) and strip_ann(idx_raw) == {:var, idx_var}
+    else
+      false
+    end
   end
 
   # ---------------------------------------------------------------------
@@ -593,30 +645,40 @@ defmodule Muro.Emit.Verilog do
   defp resolve_vec_type(spec, args, tenv, seen_defs, seen_data, ctx) do
     nparams = length(spec.params)
 
-    if length(args) != nparams + 1 do
-      {:error, "type #{spec.name} expects #{nparams + 1} type/index arguments"}
-    else
-      {pargs, [len_ast]} = Enum.split(args, nparams)
-      ptenv = bind_data_params(spec.params, pargs, tenv)
+    cond do
+      MapSet.member?(seen_data, spec.name) ->
+        {:error, "type #{spec.name} is recursive (requires heap allocation)"}
 
-      case eval_closed_nat(len_ast, tenv, ctx) do
-        {:ok, len} when len > @max_vec_len ->
-          {:error, "type #{spec.name} has static length #{len} above limit #{@max_vec_len}"}
+      length(args) != nparams + 1 ->
+        {:error, "type #{spec.name} expects #{nparams + 1} type/index arguments"}
 
-        {:ok, len} ->
-          with {:ok, elem_ty} <-
-                 resolve_type(spec.elem_ast, ptenv, seen_defs, seen_data, ctx) do
-            {:ok, {:vec, spec.name, elem_ty, len}}
-          end
+      true ->
+        {pargs, [len_ast]} = Enum.split(args, nparams)
+        ptenv = bind_data_params(spec.params, pargs, tenv)
 
-        :error ->
-          {:error, "has non-static vector length on #{spec.name}"}
-      end
+        case eval_closed_nat(len_ast, tenv, ctx) do
+          {:ok, len} when len > @max_vec_len ->
+            {:error, "type #{spec.name} has static length #{len} above limit #{@max_vec_len}"}
+
+          {:ok, len} ->
+            seen_data2 = MapSet.put(seen_data, spec.name)
+
+            with {:ok, elem_ty} <-
+                   resolve_type(spec.elem_ast, ptenv, seen_defs, seen_data2, ctx) do
+              {:ok, {:vec, spec.name, elem_ty, len}}
+            end
+
+          :error ->
+            {:error, "has non-static vector length on #{spec.name}"}
+        end
     end
   end
 
   defp resolve_data_type(%{name: name, ctors: ctors} = d, args, tenv, seen_defs, seen_data, ctx) do
     cond do
+      Map.get(d, :indices, []) != [] ->
+        {:error, "type #{name} is indexed (only statically sized vectors are supported)"}
+
       ctors == [] ->
         {:error, "type #{name} has 0 constructors"}
 
@@ -739,6 +801,14 @@ defmodule Muro.Emit.Verilog do
 
   defp subst_type_ast({:ann, t, _}, env), do: subst_type_ast(t, env)
 
+  defp subst_type_ast({:pi, q, a, x, b}, env) do
+    {:pi, q, subst_type_ast(a, env), x, subst_type_ast(b, Map.delete(env, x))}
+  end
+
+  defp subst_type_ast({:lam, q, a, x, b}, env) do
+    {:lam, q, subst_type_ast(a, env), x, subst_type_ast(b, Map.delete(env, x))}
+  end
+
   defp subst_type_ast(t, env) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&subst_type_ast(&1, env)) |> List.to_tuple()
   end
@@ -769,11 +839,13 @@ defmodule Muro.Emit.Verilog do
   # Closed Nat evaluation for static vector lengths and shift counts
   # ---------------------------------------------------------------------
 
-  defp eval_closed_nat(ast, env, ctx), do: eval_closed_nat(ast, env, ctx, MapSet.new(), 64)
+  @closed_nat_fuel 4096
 
-  defp eval_closed_nat(_ast, _env, _ctx, _seen, 0), do: :error
+  defp eval_closed_nat(ast, env, ctx), do: eval_closed_nat(ast, env, ctx, @closed_nat_fuel)
 
-  defp eval_closed_nat(ast, env, ctx, seen, fuel) do
+  defp eval_closed_nat(_ast, _env, _ctx, fuel) when fuel <= 0, do: :error
+
+  defp eval_closed_nat(ast, env, ctx, fuel) do
     case strip_ann(ast) do
       :ze ->
         {:ok, 0}
@@ -782,21 +854,33 @@ defmodule Muro.Emit.Verilog do
         {:ok, n}
 
       {:su, u} ->
-        with {:ok, n} <- eval_closed_nat(u, env, ctx, seen, fuel - 1), do: {:ok, n + 1}
+        with {:ok, n} <- eval_closed_nat(u, env, ctx, fuel - 1), do: {:ok, n + 1}
 
       {:var, x} ->
         case Map.get(env, x) do
           {:nat_val, n} -> {:ok, n}
-          {:type_val, t} -> eval_closed_nat(t, %{}, ctx, seen, fuel - 1)
-          nil -> eval_closed_nat_def(x, [], env, ctx, seen, fuel - 1)
+          {:type_val, t} -> eval_closed_nat(t, %{}, ctx, fuel - 1)
+          nil -> eval_closed_nat_def(x, [], env, ctx, fuel - 1)
           _ -> :error
         end
 
       {:def, x} ->
-        eval_closed_nat_def(x, [], env, ctx, seen, fuel - 1)
+        eval_closed_nat_def(x, [], env, ctx, fuel - 1)
+
+      {:mnat, scrut, _mx, _mot, z, y, s} ->
+        case eval_closed_nat(scrut, env, ctx, fuel - 1) do
+          {:ok, 0} ->
+            eval_closed_nat(z, env, ctx, fuel - 1)
+
+          {:ok, n} when n > 0 ->
+            eval_closed_nat(s, Map.put(env, y, {:nat_val, n - 1}), ctx, fuel - 1)
+
+          :error ->
+            :error
+        end
 
       {:word, :ton, [arg]} ->
-        case eval_closed_word(arg, env, ctx, seen, fuel - 1) do
+        case eval_closed_word(arg, env, ctx, fuel - 1) do
           {:ok, k, n} -> {:ok, Word.residue(k, n)}
           :error -> :error
         end
@@ -804,9 +888,22 @@ defmodule Muro.Emit.Verilog do
       {:app, _, _} = app ->
         {head, args} = app_spine(app)
 
-        case head_name(head) do
-          nil -> :error
-          name -> eval_closed_nat_def(name, args, env, ctx, seen, fuel - 1)
+        case strip_ann(head) do
+          {:var, name} ->
+            if Map.has_key?(env, name) do
+              :error
+            else
+              eval_closed_nat_def(name, args, env, ctx, fuel - 1)
+            end
+
+          {:def, name} ->
+            eval_closed_nat_def(name, args, env, ctx, fuel - 1)
+
+          {:lam, _, _, _, _} = lam ->
+            eval_closed_nat_lam(lam, args, env, env, ctx, fuel - 1)
+
+          _ ->
+            :error
         end
 
       _ ->
@@ -814,48 +911,122 @@ defmodule Muro.Emit.Verilog do
     end
   end
 
-  defp eval_closed_nat_def("pred", [a], env, ctx, seen, fuel) do
-    with {:ok, n} <- eval_closed_nat(a, env, ctx, seen, fuel), do: {:ok, max(n - 1, 0)}
-  end
-
-  defp eval_closed_nat_def("plus", [a, b], env, ctx, seen, fuel) do
-    with {:ok, x} <- eval_closed_nat(a, env, ctx, seen, fuel),
-         {:ok, y} <- eval_closed_nat(b, env, ctx, seen, fuel),
-         do: {:ok, x + y}
-  end
-
-  defp eval_closed_nat_def("minus", [a, b], env, ctx, seen, fuel) do
-    with {:ok, x} <- eval_closed_nat(a, env, ctx, seen, fuel),
-         {:ok, y} <- eval_closed_nat(b, env, ctx, seen, fuel),
-         do: {:ok, max(x - y, 0)}
-  end
-
-  defp eval_closed_nat_def("times", [a, b], env, ctx, seen, fuel) do
-    with {:ok, x} <- eval_closed_nat(a, env, ctx, seen, fuel),
-         {:ok, y} <- eval_closed_nat(b, env, ctx, seen, fuel),
-         do: {:ok, x * y}
-  end
-
-  defp eval_closed_nat_def(name, [], _env, ctx, seen, fuel) do
-    if MapSet.member?(seen, name) do
-      :error
+  defp eval_closed_nat_def("pred", [a], env, ctx, fuel) do
+    if unshadowed_prelude_nat_def?(ctx, "pred") do
+      with {:ok, n} <- eval_closed_nat(a, env, ctx, fuel), do: {:ok, max(n - 1, 0)}
     else
-      case Map.get(ctx.defs, name) do
-        %{body: body} -> eval_closed_nat(body, %{}, ctx, MapSet.put(seen, name), fuel)
-        _ -> :error
-      end
+      eval_closed_nat_user_def("pred", [a], env, ctx, fuel)
     end
   end
 
-  defp eval_closed_nat_def(_, _, _, _, _, _), do: :error
+  defp eval_closed_nat_def("plus", [a, b], env, ctx, fuel) do
+    if unshadowed_prelude_nat_def?(ctx, "plus") do
+      with {:ok, x} <- eval_closed_nat(a, env, ctx, fuel),
+           {:ok, y} <- eval_closed_nat(b, env, ctx, fuel),
+           do: {:ok, x + y}
+    else
+      eval_closed_nat_user_def("plus", [a, b], env, ctx, fuel)
+    end
+  end
 
-  defp eval_closed_word(ast, env, ctx, seen, fuel) do
+  defp eval_closed_nat_def(name, args, env, ctx, fuel) do
+    eval_closed_nat_user_def(name, args, env, ctx, fuel)
+  end
+
+  defp unshadowed_prelude_nat_def?(ctx, name) when name in ["pred", "plus"] do
+    case Map.get(ctx.defs, name) do
+      %{prelude: true} ->
+        true
+
+      nil ->
+        not Enum.any?(ctx.book, fn d ->
+          Map.get(d, :kind) != :doc and Map.get(d, :name) == name and
+            not Map.get(d, :prelude, false)
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp eval_closed_nat_user_def(name, args, caller_env, ctx, fuel) do
+    case Map.get(ctx.defs, name) do
+      %{body: body} ->
+        eval_closed_nat_lam(body, args, caller_env, %{}, ctx, fuel - 1)
+
+      _ ->
+        :error
+    end
+  end
+
+  defp eval_closed_nat_lam(_body, _args, _caller_env, _body_env, _ctx, fuel) when fuel <= 0,
+    do: :error
+
+  defp eval_closed_nat_lam(body, [], _caller_env, body_env, ctx, fuel) do
+    eval_closed_nat(body, body_env, ctx, fuel)
+  end
+
+  defp eval_closed_nat_lam(body, [arg | rest], caller_env, body_env, ctx, fuel) do
+    case strip_ann(body) do
+      {:lam, q, dom, x, inner} ->
+        cond do
+          erased_qty?(q) ->
+            val =
+              if type_type?(dom) do
+                {:type_val, subst_type_ast(arg, caller_env)}
+              else
+                case eval_closed_nat(arg, caller_env, ctx, fuel - 1) do
+                  {:ok, n} -> {:nat_val, n}
+                  :error -> :erased_val
+                end
+              end
+
+            eval_closed_nat_lam(
+              inner,
+              rest,
+              caller_env,
+              bind_telescope_var(body_env, x, val),
+              ctx,
+              fuel - 1
+            )
+
+          type_type?(dom) ->
+            val = {:type_val, subst_type_ast(arg, caller_env)}
+
+            eval_closed_nat_lam(
+              inner,
+              rest,
+              caller_env,
+              bind_telescope_var(body_env, x, val),
+              ctx,
+              fuel - 1
+            )
+
+          true ->
+            with {:ok, n} <- eval_closed_nat(arg, caller_env, ctx, fuel - 1) do
+              eval_closed_nat_lam(
+                inner,
+                rest,
+                caller_env,
+                bind_telescope_var(body_env, x, {:nat_val, n}),
+                ctx,
+                fuel - 1
+              )
+            end
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp eval_closed_word(ast, env, ctx, fuel) do
     case strip_ann(ast) do
       {:word, {:lit, k, n}, []} ->
         {:ok, k, Word.residue(k, n)}
 
       {:word, {:of, k}, [nat_ast]} ->
-        with {:ok, n} <- eval_closed_nat(nat_ast, env, ctx, seen, fuel) do
+        with {:ok, n} <- eval_closed_nat(nat_ast, env, ctx, fuel) do
           {:ok, k, Word.residue(k, n)}
         end
 
@@ -1235,7 +1406,7 @@ defmodule Muro.Emit.Verilog do
         eval_name(name, args, env, expected, ctx, st)
 
       {:lam, q, dom, x, body} ->
-        eval_beta_spine({:lam, q, dom, x, body}, args, env, expected, ctx, st)
+        eval_beta_spine({:lam, q, dom, x, body}, args, env, env, expected, ctx, st)
 
       other ->
         {fv, st} = eval(other, env, nil, ctx, st)
@@ -1243,22 +1414,30 @@ defmodule Muro.Emit.Verilog do
     end
   end
 
-  defp eval_beta_spine({:lam, q, dom, x, body}, [arg | rest], env, expected, ctx, st) do
-    {val, st} = eval_binder_arg(q, dom, arg, env, ctx, st)
-    env1 = Map.put(env, x, val)
+  defp eval_beta_spine(
+         {:lam, q, dom, x, body},
+         [arg | rest],
+         caller_env,
+         lam_env,
+         expected,
+         ctx,
+         st
+       ) do
+    {val, st} = eval_binder_arg(q, dom, arg, caller_env, lam_env, ctx, st)
+    lam_env1 = Map.put(lam_env, x, val)
 
     case rest do
       [] ->
-        eval(body, env1, expected, ctx, st)
+        eval(body, lam_env1, expected, ctx, st)
 
       _ ->
         case strip_ann(body) do
           {:lam, _, _, _, _} = inner_lam ->
-            eval_beta_spine(inner_lam, rest, env1, expected, ctx, st)
+            eval_beta_spine(inner_lam, rest, caller_env, lam_env1, expected, ctx, st)
 
           _ ->
-            {fv, st} = eval(body, env1, nil, ctx, st)
-            apply_closure_spine(fv, rest, env, expected, ctx, st)
+            {fv, st} = eval(body, lam_env1, nil, ctx, st)
+            apply_closure_spine(fv, rest, caller_env, expected, ctx, st)
         end
     end
   end
@@ -1273,7 +1452,7 @@ defmodule Muro.Emit.Verilog do
          ctx,
          st
        ) do
-    {aval, st} = eval_binder_arg(q, dom, arg, caller_env, ctx, st)
+    {aval, st} = eval_binder_arg(q, dom, arg, caller_env, cenv, ctx, st)
     cenv1 = Map.put(cenv, x, aval)
 
     case rest do
@@ -1290,26 +1469,49 @@ defmodule Muro.Emit.Verilog do
     scope!("closures are outside the Verilog fragment")
   end
 
-  defp eval_binder_arg(q, dom, arg, env, ctx, st) do
-    if erased_qty?(q) do
-      if type_type?(dom) do
-        {{:type_val, subst_type_ast(arg, env)}, st}
-      else
-        case eval_closed_nat(arg, env, ctx) do
-          {:ok, n} -> {{:nat_val, n}, st}
-          :error -> {:erased_val, st}
-        end
-      end
-    else
-      arg_exp =
-        case resolve_type(dom, env, MapSet.new(), MapSet.new(), ctx) do
-          {:ok, ty} -> ty
-          {:error, _} -> nil
+  defp eval_binder_arg(q, dom, arg, caller_env, dom_env, ctx, st) do
+    cond do
+      erased_qty?(q) ->
+        if type_type?(dom) do
+          {{:type_val, subst_type_ast(arg, caller_env)}, st}
+        else
+          case eval_closed_nat(arg, caller_env, ctx) do
+            {:ok, n} -> {{:nat_val, n}, st}
+            :error -> {:erased_val, st}
+          end
         end
 
-      eval(arg, env, arg_exp, ctx, st)
+      type_type?(dom) ->
+        {{:type_val, subst_type_ast(arg, caller_env)}, st}
+
+      true ->
+        arg_exp =
+          case resolve_type(dom, dom_env, MapSet.new(), MapSet.new(), ctx) do
+            {:ok, ty} -> ty
+            {:error, _} -> nil
+          end
+
+        eval(arg, caller_env, arg_exp, ctx, st)
     end
   end
+
+  defp eval_telescope_args(pis, args, caller_env, tenv, ctx, st) do
+    {rev_vals, final_tenv, final_st} =
+      pis
+      |> Enum.zip(args)
+      |> Enum.reduce({[], tenv, st}, fn {{q, dom, x}, arg_ast}, {vacc, tacc, sacc} ->
+        {val, sacc1} = eval_binder_arg(q, dom, arg_ast, caller_env, tacc, ctx, sacc)
+        tacc1 = bind_telescope_var(tacc, x, val)
+        {[val | vacc], tacc1, sacc1}
+      end)
+
+    {Enum.reverse(rev_vals), final_tenv, final_st}
+  end
+
+  defp bind_telescope_var(tenv, x, val) when is_binary(x) and x != "" and x != "_",
+    do: Map.put(tenv, x, val)
+
+  defp bind_telescope_var(tenv, _x, _val), do: tenv
 
   defp eval_name(name, args, env, expected, ctx, st) do
     cond do
@@ -1374,7 +1576,7 @@ defmodule Muro.Emit.Verilog do
           field_exps = expected_record_field_types(expected, dname, length(pis))
 
           {live_vals, st} =
-            eval_ctor_fields(pis, ctor_args, field_exps, env, ctx, st, [])
+            eval_ctor_fields(pis, ctor_args, field_exps, env, %{}, ctx, st, [])
 
           val = {:con_val, dname, ctor.name, live_vals}
 
@@ -1395,29 +1597,54 @@ defmodule Muro.Emit.Verilog do
 
   defp expected_record_field_types(_expected, _dname, n), do: List.duplicate(nil, n)
 
-  defp eval_ctor_fields([], [], [], _env, _ctx, st, acc), do: {Enum.reverse(acc), st}
+  defp eval_ctor_fields([], [], [], _caller_env, _ctor_tenv, _ctx, st, acc),
+    do: {Enum.reverse(acc), st}
 
   defp eval_ctor_fields(
-         [{q, dom, _x} | rest_pis],
+         [{q, dom, x} | rest_pis],
          [arg | rest_args],
          [fexp | rest_exps],
-         env,
+         caller_env,
+         ctor_tenv,
          ctx,
          st,
          acc
        ) do
     if erased_qty?(q) do
-      eval_ctor_fields(rest_pis, rest_args, rest_exps, env, ctx, st, acc)
+      {v, st} = eval_binder_arg(q, dom, arg, caller_env, ctor_tenv, ctx, st)
+      ctor_tenv1 = bind_telescope_var(ctor_tenv, x, v)
+
+      eval_ctor_fields(
+        rest_pis,
+        rest_args,
+        rest_exps,
+        caller_env,
+        ctor_tenv1,
+        ctx,
+        st,
+        acc
+      )
     else
       exp =
         fexp ||
-          case resolve_type(dom, env, MapSet.new(), MapSet.new(), ctx) do
+          case resolve_type(dom, ctor_tenv, MapSet.new(), MapSet.new(), ctx) do
             {:ok, ty} -> ty
             {:error, _} -> nil
           end
 
-      {v, st} = eval(arg, env, exp, ctx, st)
-      eval_ctor_fields(rest_pis, rest_args, rest_exps, env, ctx, st, [v | acc])
+      {v, st} = eval(arg, caller_env, exp, ctx, st)
+      ctor_tenv1 = bind_telescope_var(ctor_tenv, x, v)
+
+      eval_ctor_fields(
+        rest_pis,
+        rest_args,
+        rest_exps,
+        caller_env,
+        ctor_tenv1,
+        ctx,
+        st,
+        [v | acc]
+      )
     end
   end
 
@@ -1560,12 +1787,8 @@ defmodule Muro.Emit.Verilog do
     else
       {call_args, extra_args} = Enum.split(args, length(pis))
 
-      {arg_vals, st} =
-        pis
-        |> Enum.zip(call_args)
-        |> Enum.map_reduce(st, fn {{q, dom, _x}, arg_ast}, st_acc ->
-          eval_binder_arg(q, dom, arg_ast, caller_env, ctx, st_acc)
-        end)
+      {arg_vals, callee_tenv, st} =
+        eval_telescope_args(pis, call_args, caller_env, %{}, ctx, st)
 
       vec_lens = collect_vec_lens(arg_vals)
 
@@ -1586,7 +1809,7 @@ defmodule Muro.Emit.Verilog do
         case extra_args do
           [] ->
             expected ||
-              case resolve_type(ret_ast, def_env, MapSet.new(), MapSet.new(), ctx) do
+              case resolve_type(ret_ast, callee_tenv, MapSet.new(), MapSet.new(), ctx) do
                 {:ok, ty} -> ty
                 {:error, _} -> nil
               end
@@ -1608,12 +1831,8 @@ defmodule Muro.Emit.Verilog do
   defp partial_def_closure(defn, pis, given_args, caller_env, ctx, st) do
     {given_pis, rem_pis} = Enum.split(pis, length(given_args))
 
-    {given_vals, st} =
-      given_pis
-      |> Enum.zip(given_args)
-      |> Enum.map_reduce(st, fn {{q, dom, _x}, arg_ast}, st_acc ->
-        eval_binder_arg(q, dom, arg_ast, caller_env, ctx, st_acc)
-      end)
+    {given_vals, given_tenv, st} =
+      eval_telescope_args(given_pis, given_args, caller_env, %{}, ctx, st)
 
     # Synthesize nested lambdas calling defn on the bound + remaining args.
     {env0, given_var_asts} =
@@ -1624,10 +1843,17 @@ defmodule Muro.Emit.Verilog do
         {Map.put(eacc, vname, val), aacc ++ [{:var, vname}]}
       end)
 
-    rem_vars =
+    {rev_rem_vars, _subst} =
       rem_pis
       |> Enum.with_index()
-      |> Enum.map(fn {{q, dom, _x}, i} -> {q, dom, "__rarg_#{i}"} end)
+      |> Enum.reduce({[], given_tenv}, fn {{q, dom, x}, i}, {vacc, subst} ->
+        vname = "__rarg_#{i}"
+        dom1 = subst_type_ast(dom, subst)
+        subst1 = bind_telescope_var(subst, x, {:type_val, {:var, vname}})
+        {[{q, dom1, vname} | vacc], subst1}
+      end)
+
+    rem_vars = Enum.reverse(rev_rem_vars)
 
     call_ast =
       Enum.reduce(
@@ -2439,28 +2665,67 @@ defmodule Muro.Emit.Verilog do
   # Materializing values to packed Verilog wires
   # ---------------------------------------------------------------------
 
-  defp materialize({:hw, ty, expr}, _expected, _ctx, st) do
+  defp materialize({:hw, ty, expr}, expected, _ctx, st) do
+    check_expected_width!(ty, expected)
     {w, st} = ensure_wire(expr, ty, st)
     {w, st}
   end
 
-  defp materialize({:lit_word, k, n}, _expected, _ctx, st) do
+  defp materialize({:lit_word, k, n}, expected, _ctx, st) do
+    check_expected_width!(k, expected)
     {verilog_lit(Word.bits(k), n), st}
   end
 
-  defp materialize({:lit_bool, true}, _expected, _ctx, st), do: {"1'b1", st}
-  defp materialize({:lit_bool, false}, _expected, _ctx, st), do: {"1'b0", st}
+  defp materialize({:lit_bool, true}, expected, _ctx, st) do
+    check_expected_width!(:wbool, expected)
+    {"1'b1", st}
+  end
 
-  defp materialize({:opt_val, :none, inner_ty}, _expected, _ctx, st) do
-    w = 1 + bit_width(inner_ty)
+  defp materialize({:lit_bool, false}, expected, _ctx, st) do
+    check_expected_width!(:wbool, expected)
+    {"1'b0", st}
+  end
+
+  defp materialize({:opt_val, :none, inner_ty}, expected, _ctx, st) do
+    target_inner =
+      case expected do
+        {:opt, exp_inner} ->
+          if inner_ty != nil and bit_width(inner_ty) != bit_width(exp_inner) do
+            scope!(
+              "bit-width mismatch in Opt: got #{1 + bit_width(inner_ty)} bits, expected #{1 + bit_width(exp_inner)} bits"
+            )
+          end
+
+          exp_inner
+
+        nil ->
+          inner_ty
+
+        other ->
+          actual_w = if inner_ty == nil, do: "unknown", else: "#{1 + bit_width(inner_ty)}"
+
+          scope!("bit-width mismatch: got Opt (#{actual_w} bits), expected #{format_type(other)}")
+      end
+
+    if target_inner == nil do
+      scope!("wnone requires an Opt expected type")
+    end
+
+    w = 1 + bit_width(target_inner)
     {verilog_lit(w, 0), st}
   end
 
   defp materialize({:opt_val, :some, payload}, expected, ctx, st) do
     inner_ty =
       case expected do
-        {:opt, inner} -> inner
-        _ -> infer_val_type(payload, ctx)
+        {:opt, inner} ->
+          inner
+
+        nil ->
+          infer_val_type(payload, ctx)
+
+        other ->
+          scope!("bit-width mismatch: got Opt, expected #{format_type(other)}")
       end
 
     if inner_ty == nil do
@@ -2475,8 +2740,14 @@ defmodule Muro.Emit.Verilog do
   defp materialize({:pair_val, va, vb}, expected, ctx, st) do
     {ta, tb} =
       case expected do
-        {:pair, a, b} -> {a, b}
-        _ -> {infer_val_type(va, ctx), infer_val_type(vb, ctx)}
+        {:pair, a, b} ->
+          {a, b}
+
+        nil ->
+          {infer_val_type(va, ctx), infer_val_type(vb, ctx)}
+
+        other ->
+          scope!("bit-width mismatch: got pair, expected #{format_type(other)}")
       end
 
     if ta == nil or tb == nil do
@@ -2489,15 +2760,37 @@ defmodule Muro.Emit.Verilog do
     {w, st}
   end
 
-  defp materialize({:vec_val, _dname, _ety, []}, _expected, _ctx, st) do
-    {"1'b0", st}
+  defp materialize({:vec_val, dname, _ety, []}, expected, _ctx, st) do
+    case expected do
+      nil ->
+        {"1'b0", st}
+
+      {:vec, ^dname, _t, 0} ->
+        {"1'b0", st}
+
+      other ->
+        scope!("bit-width mismatch: got empty vector #{dname}, expected #{format_type(other)}")
+    end
   end
 
   defp materialize({:vec_val, dname, ety, elems}, expected, ctx, st) do
+    len = length(elems)
+
     elem_ty =
       case expected do
-        {:vec, _, t, _} -> t
-        _ -> ety || infer_val_type(hd(elems), ctx)
+        {:vec, ^dname, t, ^len} ->
+          t
+
+        {:vec, exp_dname, _t, exp_len} ->
+          scope!(
+            "vector mismatch: got #{dname} of length #{len}, expected #{exp_dname} of length #{exp_len}"
+          )
+
+        nil ->
+          ety || infer_val_type(hd(elems), ctx)
+
+        other ->
+          scope!("bit-width mismatch: got vector #{dname}, expected #{format_type(other)}")
       end
 
     if elem_ty == nil do
@@ -2509,7 +2802,7 @@ defmodule Muro.Emit.Verilog do
         materialize(e, elem_ty, ctx, sacc)
       end)
 
-    vty = {:vec, dname, elem_ty, length(elems)}
+    vty = {:vec, dname, elem_ty, len}
 
     case exprs do
       [single] -> {single, st}
@@ -2523,12 +2816,19 @@ defmodule Muro.Emit.Verilog do
         {:record, ^dname, _, _, _, _} = r ->
           r
 
-        _ ->
+        nil ->
           infer_record_type(dname, cname, live_vals, ctx)
+
+        other ->
+          scope!("bit-width mismatch: got #{dname}, expected #{format_type(other)}")
       end
 
     case rty do
       {:record, ^dname, _c, live_fields, _mask, _w} ->
+        if length(live_vals) != length(live_fields) do
+          scope!("field count mismatch in record #{dname}")
+        end
+
         {exprs, st} =
           live_vals
           |> Enum.zip(live_fields)
@@ -2562,6 +2862,21 @@ defmodule Muro.Emit.Verilog do
     scope!("value has no combinational Verilog layout")
   end
 
+  defp check_expected_width!(_actual, nil), do: :ok
+
+  defp check_expected_width!(actual, expected) do
+    aw = bit_width(actual)
+    ew = bit_width(expected)
+
+    if aw != ew do
+      scope!(
+        "bit-width mismatch: got #{format_type(actual)} (#{aw} bits), expected #{format_type(expected)} (#{ew} bits)"
+      )
+    end
+
+    :ok
+  end
+
   defp infer_record_type(dname, cname, live_vals, ctx) do
     case resolve_type({:var, dname}, %{}, MapSet.new(), MapSet.new(), ctx) do
       {:ok, {:record, ^dname, _, _, _, _} = r} ->
@@ -2570,6 +2885,10 @@ defmodule Muro.Emit.Verilog do
       {:error, reason} ->
         case Map.get(ctx.datas, dname) do
           %{ctors: [%{name: ^cname} = ctor]} = d ->
+            if Map.get(d, :indices, []) != [] do
+              scope!("type #{dname} is indexed (only statically sized vectors are supported)")
+            end
+
             if data_mentions_self?(d) do
               scope!("type #{dname} is recursive (requires heap allocation)")
             end
@@ -2645,17 +2964,19 @@ defmodule Muro.Emit.Verilog do
   defp infer_val_type(_, _ctx), do: nil
 
   defp resolve_motive(mot, env, expected, ctx) do
-    body = peel_motive_lams(mot)
+    {body, env1} = peel_motive_lams(mot, env)
 
-    case resolve_type(body, env, MapSet.new(), MapSet.new(), ctx) do
+    case resolve_type(body, env1, MapSet.new(), MapSet.new(), ctx) do
       {:ok, ty} -> ty
       {:error, _} -> expected
     end
   end
 
-  defp peel_motive_lams({:lam, _q, _dom, _x, body}), do: peel_motive_lams(body)
-  defp peel_motive_lams({:ann, t, _}), do: peel_motive_lams(t)
-  defp peel_motive_lams(t), do: t
+  defp peel_motive_lams({:lam, _q, _dom, x, body}, env),
+    do: peel_motive_lams(body, Map.delete(env, x))
+
+  defp peel_motive_lams({:ann, t, _}, env), do: peel_motive_lams(t, env)
+  defp peel_motive_lams(t, env), do: {t, env}
 
   # ---------------------------------------------------------------------
   # Wire allocation and Verilog-2001 formatting helpers
@@ -2888,11 +3209,12 @@ defmodule Muro.Emit.Verilog do
 
   defp erased_qty?(q), do: Grade.kernel_qty(q) == :erased
 
-  defp enum_data?(%{ctors: ctors}) when is_list(ctors) and ctors != [] do
-    Enum.all?(ctors, fn ctor ->
-      {pis, _ret} = split_telescope(ctor.type)
-      Enum.all?(pis, fn {q, _dom, _x} -> erased_qty?(q) end)
-    end)
+  defp enum_data?(%{ctors: ctors} = d) when is_list(ctors) and ctors != [] do
+    Map.get(d, :indices, []) == [] and
+      Enum.all?(ctors, fn ctor ->
+        {pis, _ret} = split_telescope(ctor.type)
+        Enum.all?(pis, fn {q, _dom, _x} -> erased_qty?(q) end)
+      end)
   end
 
   defp enum_data?(_), do: false
