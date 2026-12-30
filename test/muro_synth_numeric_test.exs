@@ -7,8 +7,40 @@ defmodule Muro.SynthNumericTest do
 
   @stabilizer "test/fixtures/numeric_stabilizer.muro"
   @tri_action "test/fixtures/numeric_tri_action.muro"
+  @oscillator "test/fixtures/numeric_oscillator.muro"
   @cartpole_env "examples/rl_cartpole_numeric.muro"
   @cartpole_pol "examples/rl_cartpole_synth_policy.muro"
+  @swimmer_base "examples/rl_swimmer.muro"
+  @swimmer_env "examples/rl_swimmer_numeric.muro"
+  @swimmer_pol "examples/rl_swimmer_synth_policy.muro"
+
+  @graded_theorems ~w(
+    cegar-init-covered
+    concrete-inv-safe concrete-inv-step concrete-inv-step-progress
+    concrete-inv-pot-le-max concrete-inv-forever concrete-init-in-inv
+    concrete-init-survives concrete-inv-progress-bound
+    concrete-init-return-bound concrete-init-period-progress
+    concrete-cert-rate-exceeds-target concrete-cert-rate-positive-net
+    concrete-init-horizon-net-progress concrete-init-horizon-strictly-positive
+    concrete-init-min-periods-positive
+    abs-section policy-factors-through-abs
+    abs-homo-trans abs-homo-reward abs-homo-policy-correct
+    abs-homo-solve-eq abs-homo-actionAt-eq abs-homo-actionValue-bisim
+    q-coindHomo lift-quotient-coindHomo abs-coindHomo
+    abs-coinductiveHomomorphism
+    abs-policy-is-top abs-policy-cshrl-optimal
+    abs-policy-subsumes-partial-sum
+    abs-policy-dominates-all-policies abs-policy-dominates-returns-sum
+    concrete-init-proj-safe concrete-init-tracks-abs-return
+  )
+
+  @graded_gpu_theorems ~w(
+    next-phase-u32-agrees-all-phases
+    batch-next-phase-lane
+    synth-policy-u32-agrees-all-phases
+    batch-synth-policy-witness-agrees
+    batch-synth-policy-lane
+  )
 
   @gpu_theorems ~w(
     synth-policy-nat-agrees
@@ -94,7 +126,9 @@ defmodule Muro.SynthNumericTest do
   test "auto-selection chooses numeric on numeric books and refuses --on numeric on non-numeric books" do
     assert {:ok, Numeric} = Procedure.select(@stabilizer, Muro.Check.default_fuel())
     assert {:ok, Numeric} = Procedure.select(@tri_action, Muro.Check.default_fuel())
+    assert {:ok, Numeric} = Procedure.select(@oscillator, Muro.Check.default_fuel())
     assert {:ok, Numeric} = Procedure.select(@cartpole_env, Muro.Check.default_fuel())
+    assert {:ok, Numeric} = Procedure.select(@swimmer_env, Muro.Check.default_fuel())
 
     assert {:exit, 2, "", lines} =
              Muro.CLI.Synth.run(["examples/cshrl/envs/two_state.muro", "--on", "numeric"])
@@ -698,6 +732,212 @@ defmodule Muro.SynthNumericTest do
     assert Muro.check_file(out_no_act_path) == :ok
     assert Muro.Check.axiom_lines() == []
     assert File.read!(out_no_act_path) =~ "def synthActToU32 : run"
+  end
+
+  @tag timeout: 120_000
+  test "synthesizes and certifies 2D factored graded-reward oscillator with zero axioms and proof erasure" do
+    assert Muro.check_file(@oscillator) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    dir = tmp("osc")
+    out = Path.join(dir, "osc_policy.muro")
+
+    assert {:exit, 0, "", report} =
+             Muro.CLI.Synth.run([@oscillator, "--on", "numeric", "--out", out, "--json"])
+
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "certified"
+    assert payload["certificate"] == "cegar-cshrl"
+    assert payload["cegar"]["reachable_leaves"] > 0
+    assert payload["cegar"]["cert_rate_num"] >= 106 * payload["cegar"]["cert_rate_den"]
+
+    assert Muro.check_file(out) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, parsed} = Muro.Parser.parse(File.read!(out))
+    refute Enum.any?(parsed, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed)
+
+    for name <- @graded_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
+             "missing #{name} in oscillator certificate"
+
+      assert body != nil
+    end
+
+    # Evidence is erased from Elixir emit, and deployed policy beats certified bound.
+    assert {:ok, ex_src} = Muro.emit_file(out, SynthOscErasureTest)
+
+    for name <- [
+          "inv-tree",
+          "leaf-valid-bool",
+          "cegar-init-covered",
+          "concrete-inv-forever",
+          "concrete-init-return-bound",
+          "abs-coindHomo",
+          "abs-policy-cshrl-optimal"
+        ] do
+      refute ex_src =~ name
+      refute ex_src =~ String.replace(name, "-", "_")
+    end
+
+    assert {:ok, host} = Host.open(@oscillator)
+    compiled = Code.compile_string(ex_src)
+    {mod, _} = Enum.find(compiled, fn {m, _} -> m == SynthOscErasureTest end)
+    rate_num = payload["cegar"]["cert_rate_num"]
+    rate_den = payload["cegar"]["cert_rate_den"]
+    phi_max = payload["cegar"]["phi_max"]
+
+    for x0 <- [98, 100, 102], x1 <- [98, 100, 102] do
+      s0 = host.mk_state.([x0, x1])
+
+      {_, _, total_ret} =
+        Enum.reduce(1..host.horizon, {s0, 0, 0}, fn _, {s, phi, acc} ->
+          act = mod.policy_at(phi, s)
+          {s2, r} = mod.step(s, act)
+          [nx0, nx1] = host.get_coords.(s2)
+          assert nx0 >= 80 and nx0 <= 120
+          assert nx1 >= 80 and nx1 <= 120
+          {s2, mod.next_phase(phi), acc + r}
+        end)
+
+      assert rate_den * total_ret + phi_max >= rate_num * host.horizon
+      assert total_ret > host.reward_offset * host.horizon
+    end
+  end
+
+  @tag timeout: 240_000
+  test "Swimmer numeric synthesis regenerates examples/rl_swimmer_synth_policy.muro, checks with zero axioms, validates WGSL via naga, and catches tampering" do
+    assert Muro.check_file(@swimmer_base) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert Muro.check_file(@swimmer_env) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert Muro.check_file(@swimmer_pol) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    committed = File.read!(@swimmer_pol)
+    assert {:ok, parsed} = Muro.Parser.parse(committed)
+    refute Enum.any?(parsed, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed)
+
+    for name <- @graded_theorems ++ @graded_gpu_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
+             "missing #{name} in #{@swimmer_pol}"
+
+      assert body != nil
+    end
+
+    # Regenerate from scratch using the general synthesizer (zero seeding).
+    dir = tmp("swimmer_regen")
+    out = Path.join(dir, "rl_swimmer_synth_policy.muro")
+
+    assert {:exit, 0, "", report} =
+             Muro.CLI.Synth.run([@swimmer_env, "--on", "numeric", "--out", out, "--json"])
+
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "certified"
+    assert payload["certificate"] == "cegar-cshrl"
+    assert payload["cegar"]["period"] == 12
+    assert payload["cegar"]["cert_rate_num"] == 65_753
+    assert payload["cegar"]["cert_rate_den"] == 1
+    assert payload["cegar"]["phi_max"] == 22_900
+
+    regenerated = File.read!(out)
+    assert strip_paths(regenerated) == strip_paths(committed)
+
+    # Validate all emitted WGSL shaders (17 Swimmer physics kernels + batchSynthPolicy + batchNextPhase) via naga.
+    wgsl_dir = tmp("swimmer_wgsl")
+    assert {:ok, paths} = Muro.emit_wgsl(@swimmer_pol, out: wgsl_dir)
+    wgsl_files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    basenames = Enum.map(wgsl_files, &Path.basename/1)
+    assert "batchSynthPolicy.wgsl" in basenames
+    assert "batchNextPhase.wgsl" in basenames
+    assert "batchReward.wgsl" in basenames
+    assert "batchJointDrive1.wgsl" in basenames
+    assert length(wgsl_files) == 19
+
+    lib_rs = File.read!(Path.join(wgsl_dir, "src/lib.rs"))
+    assert lib_rs =~ "pub fn batchSynthPolicy("
+    assert lib_rs =~ "pub fn batchNextPhase("
+    refute lib_rs =~ "unsafe"
+
+    {naga_out, naga_status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | wgsl_files],
+        cd: Path.expand("test/support/naga_validate"),
+        stderr_to_stdout: true
+      )
+
+    assert naga_status == 0, naga_out
+
+    # Verify proof erasure on Elixir emit and U32/exact phase-policy agreement.
+    assert {:ok, ex_src} = Muro.emit_file(@swimmer_pol, SynthSwimmerErasureTest)
+
+    for name <- [
+          "inv-tree",
+          "leaf-valid-bool",
+          "cegar-init-covered",
+          "cegar-leaf-",
+          "concrete-inv-forever",
+          "concrete-init-return-bound",
+          "abs-coindHomo",
+          "abs-policy-cshrl-optimal",
+          "synth-policy-u32-agrees-all-phases",
+          "next-phase-u32-agrees-all-phases",
+          "batch-synth-policy-lane",
+          "batch-next-phase-lane"
+        ] do
+      refute ex_src =~ name
+      refute ex_src =~ String.replace(name, "-", "_")
+    end
+
+    assert {:ok, host} = Host.open(@swimmer_env)
+    compiled = Code.compile_string(ex_src)
+    {mod, _} = Enum.find(compiled, fn {m, _} -> m == SynthSwimmerErasureTest end)
+    s0 = host.mk_state.([1_048_576, 1_048_576, 1_048_576, 1_048_576, 1_048_576])
+
+    for phi <- 0..11 do
+      assert mod.synthPolicyU32(phi) == mod.actToU32(mod.policy_at(phi, s0))
+      assert mod.nextPhaseU32(phi) == mod.next_phase(phi)
+    end
+
+    # Tampering with synthPolicyU32 action code must be refused by Muro's checker.
+    tampered_gpu = Path.join(dir, "swimmer_tampered_gpu.muro")
+
+    File.write!(
+      tampered_gpu,
+      committed
+      |> String.replace(
+        "import \"rl_swimmer_numeric.muro\"",
+        "import \"#{Path.expand(@swimmer_env)}\""
+      )
+      |> String.replace("| wtrue => toU32 0 |", "| wtrue => toU32 1 |")
+    )
+
+    assert {:error, msg_gpu} = Muro.check_file(tampered_gpu)
+    assert msg_gpu =~ "synth-policy-u32-agrees-all-phases"
+
+    # Tampering with cert-rate-num upward must be refused by Muro's checker.
+    tampered_rate = Path.join(dir, "swimmer_tampered_rate.muro")
+
+    File.write!(
+      tampered_rate,
+      committed
+      |> String.replace(
+        "import \"rl_swimmer_numeric.muro\"",
+        "import \"#{Path.expand(@swimmer_env)}\""
+      )
+      |> String.replace(
+        "def cert-rate-num : run Nat := 65753",
+        "def cert-rate-num : run Nat := 65900"
+      )
+    )
+
+    assert {:error, msg_rate} = Muro.check_file(tampered_rate)
+    assert msg_rate =~ "cegar-leaf-"
   end
 
   defp stabilizer_with_extra_action do

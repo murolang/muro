@@ -27,12 +27,20 @@ defmodule Muro.Synth.Numeric.Book do
   #     `synth-policy-u32-no-overflow`, `synth-policy-u32-witness-agrees`,
   #     `batch-synth-policy-witness-agrees`, and `batch-synth-policy-lane`.
 
-  alias Muro.Synth.Numeric.{Cegar, Features}
+  alias Muro.Synth.Numeric.{BookGraded, Cegar, Features}
 
   @u32_max 4_294_967_295
 
   @doc false
   def render(host, policy_prog, cegar, anchor, opts \\ []) do
+    if host.mode == :graded or Map.has_key?(cegar, :trees) do
+      BookGraded.render(host, policy_prog, cegar, anchor, opts)
+    else
+      render_survival(host, policy_prog, cegar, anchor, opts)
+    end
+  end
+
+  defp render_survival(host, policy_prog, cegar, anchor, opts) do
     env_import = rel(anchor, host.path)
     two_action_pred = extract_two_action_pred(host.actions, policy_prog)
     {leaf_defs, tree_tuple, leaf_count} = build_leaf_proofs(host, policy_prog, cegar.tree)
@@ -4599,6 +4607,24 @@ defmodule Muro.Synth.Numeric.Book do
 
   @doc false
   def render_policy_comment({:action, act}), do: act
+
+  def render_policy_comment({:periodic, prog, period}) do
+    "periodic(P=#{period}): #{render_policy_comment(prog)}"
+  end
+
+  def render_policy_comment({:factored, ctor, axis_progs, 1}) do
+    parts = Enum.map_join(axis_progs, ", ", &render_policy_comment/1)
+    "#{ctor}(#{parts})"
+  end
+
+  def render_policy_comment({:factored, ctor, axis_progs, period}) do
+    parts =
+      axis_progs
+      |> Enum.with_index()
+      |> Enum.map_join("; ", fn {p, i} -> "axis#{i}: #{render_policy_comment(p)}" end)
+
+    "periodic(P=#{period}) #{ctor}[#{parts}]"
+  end
 
   def render_policy_comment({:branch, pred, tb, fb}) do
     "if #{render_pred_readable(pred)} then #{render_policy_comment(tb)} else #{render_policy_comment(fb)}"
