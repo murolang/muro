@@ -151,7 +151,7 @@ lib/muro/emit/node.ex   a cross, and a cross reading, is one call and one monito
 lib/muro/emit/mbi.ex    exactly one exported run as an .mbi image (`--backend mbi`, `kind: :mbi`); a run it calls is a definition in the image; muro-beam loads it
 lib/muro/ir/session/migrate.ex validated session checkpointing (`muro.session.checkpoint/v1`) and cross-engine migration across `:elixir` (emitted Elixir session states), `Muro.IR.Session.Machine`, and two-phase `:micro` (refusing `case` on a `run` and `repr` payloads; tested, not proved)
 lib/muro/example.ex     same book as Agda
-lib/muro/mutate.ex      mutants of run definitions (`mix muro.mutate`)
+lib/muro/mutate.ex      mutants of run definitions and model/specification evidence definitions (`mix muro.mutate`, `--evidence`)
 lib/muro/synth.ex       version-space search on an emitted step (`mix muro.synth`)
 lib/muro/synth/procedure.ex  one search the command can run: generate, evaluate, rank (`numeric`, `traces`)
 lib/muro/synth/procedure/traces.ex  the finite-state version-space search (`--on traces`)
@@ -245,7 +245,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.49`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.50`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -258,7 +258,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.49.ez
+mix archive.install muro-0.29.50.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -334,6 +334,7 @@ mix muro.check examples/half_ok.muro
 mix muro.run examples/half_ok.muro half 8
 mix muro.run examples/ramanujan.muro ramanujanAt 120 16 160 --decimal 40
 mix muro.mutate examples/half_ok.muro --only half
+mix muro.mutate path.muro --evidence --max-mutants 50
 mix muro.synth path.muro
 mix muro.synth path.muro --on traces
 mix muro.fill path.muro --def name
@@ -360,7 +361,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.49
+Muro v0.29.50
 All terms check. Design rule: evidence never becomes a run.
 ```
 

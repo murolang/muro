@@ -339,6 +339,9 @@ defmodule Muro.CliHelpTest do
     mutate = Muro.CLI.Mutate.help()
     assert mutate =~ "https://muro-lang.dev/docs/mutate"
     assert mutate =~ "surviv"
+    assert mutate =~ "--evidence"
+    assert mutate =~ "--max-mutants"
+    assert mutate =~ "--timeout-ms"
     assert mutate =~ "Default: #{Muro.Mutate.default_max_mutants()}."
     assert mutate =~ "Default: #{Muro.Check.default_fuel()}."
 

@@ -279,7 +279,7 @@ pages:
   - file: mutate.md
     slug: mutate
     title: Mutation
-    summary: mix muro.mutate reports which evidence fails when a run definition changes.
+    summary: mix muro.mutate reports which evidence fails or still checks when run or model evidence definitions change.
     section: Tools
   - file: explorer.md
     slug: explorer
