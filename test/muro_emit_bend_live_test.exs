@@ -132,6 +132,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/rl_cartpole_synth_policy.muro" => "bend: session in device",
     "examples/rl_grid.muro" => "bend: session in device",
     "examples/rl_grid_policy.muro" => "bend: session in device",
+    "examples/rl_halfcheetah.muro" => "bend: nat literal above 4294967295 in SCALE_N",
     "examples/rl_inverted_pendulum.muro" => "bend: session in device",
     "examples/rl_inverted_pendulum_policy.muro" => "bend: session in device",
     "examples/rl_inverted_pendulum_reals.muro" => "bend: session in device",
