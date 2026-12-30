@@ -8,10 +8,13 @@ defmodule Muro.SynthProcedureTest do
   @two "examples/cshrl/envs/two_state.muro"
   @bin "examples/cshrl/envs/binary_sacrifice.muro"
 
-  test "traces is the only accepted procedure" do
-    assert Procedure.accepted() == ["traces"]
+  test "numeric and traces are the accepted procedures" do
+    assert Procedure.accepted() == ["numeric", "traces"]
     assert {:ok, Traces} = Procedure.fetch("traces")
-    assert {:error, "unknown --on equations; accepted: traces"} = Procedure.fetch("equations")
+    assert {:ok, Muro.Synth.Procedure.Numeric} = Procedure.fetch("numeric")
+
+    assert {:error, "unknown --on equations; accepted: numeric, traces"} =
+             Procedure.fetch("equations")
   end
 
   test "generate is a stream in enumeration order" do
@@ -158,13 +161,13 @@ defmodule Muro.SynthProcedureTest do
     end
 
     for name <- ["equations", "nope"] do
-      message = "unknown --on #{name}; accepted: traces"
+      message = "unknown --on #{name}; accepted: numeric, traces"
 
       assert {:exit, 2, "", [^message]} =
                Muro.CLI.Synth.run(["examples/sort.muro", "--on", name])
     end
 
-    missing = "unknown --on equations; accepted: traces"
+    missing = "unknown --on equations; accepted: numeric, traces"
 
     assert {:exit, 2, "", [^missing]} =
              Muro.CLI.Synth.run(["/tmp/muro-synth-procs-missing.muro", "--on", "equations"])
@@ -196,9 +199,10 @@ defmodule Muro.SynthProcedureTest do
 
     page = File.read!("manual/synth.md")
     assert page =~ "--on traces"
+    assert page =~ "--on numeric"
     assert page =~ "does not name a flag"
     assert page =~ "no `step` and no observations"
-    assert page =~ "only procedure"
+    assert page =~ "Accepted values are `numeric` and `traces`"
   end
 
   @tag timeout: 180_000
