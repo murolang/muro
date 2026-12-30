@@ -466,4 +466,303 @@ defmodule Muro.MutateTest do
                &(&1.operator == "replace_var" and &1.outcome == "killed")
              )
   end
+
+  @vacuity "test/fixtures/mutate/evidence_vacuity.muro"
+
+  test "evidence mutation flags vacuous theorems and clears meaningful ones" do
+    # Default run mode stays unchanged: mutates run defs (not evidence models),
+    # and refuses evidence names in --only.
+    {:ok, run_only} = Muro.Mutate.report(@vacuity, concurrency: 1)
+    run_names = Enum.map(run_only.defs, & &1.name)
+    assert "policy" in run_names
+    refute "reward" in run_names
+    refute "stepModel" in run_names
+    assert {:error, :only, msg} = Muro.Mutate.report(@vacuity, only: ["stepModel"])
+    assert msg =~ "stepModel is not a run definition"
+
+    # Evidence mode selects model/specification evidence defs in the entry file.
+    {:ok, report} = Muro.Mutate.report(@vacuity, evidence: true, concurrency: 1)
+    assert Enum.map(report.defs, & &1.name) == ["reward", "stepModel"]
+    refute report.truncation.truncated
+    assert report.summary.timeout == 0
+
+    reward_thm = Enum.find(report.theorems, &(&1.def == "reward"))
+    assert reward_thm.mode == :evidence
+    assert Enum.map(reward_thm.broken_directly, & &1.name) == ["meaningful-reward-active"]
+    assert reward_thm.broken_via == []
+    assert Enum.map(reward_thm.surviving_theorems, & &1.name) == ["vacuous-nonneg"]
+    assert reward_thm.uncertain_theorems == []
+
+    # Numeric literal perturbation runs on reward literals (10, 20).
+    assert Enum.any?(
+             report.mutants,
+             &(&1.def == "reward" and &1.operator == "perturb_num" and &1.before == "20" and
+                 &1.after == "19" and &1.outcome == "killed")
+           )
+
+    step_thm = Enum.find(report.theorems, &(&1.def == "stepModel"))
+    assert step_thm.mode == :evidence
+    assert Enum.map(step_thm.broken_directly, & &1.name) == ["meaningful-step-go"]
+
+    assert [%{name: "meaningful-via-lemma", via: ["meaningful-step-go"]}] =
+             Enum.map(step_thm.broken_via, &Map.take(&1, [:name, :via]))
+
+    assert Enum.map(step_thm.surviving_theorems, & &1.name) == ["vacuous-refl"]
+    # Incremental re-check excludes unrelated theorems.
+    step_def = Enum.find(report.defs, &(&1.name == "stepModel"))
+    refute "unrelated-policy" in step_def.evidence_names
+
+    # All four requested operator families produce mutants on the fixture.
+    ops = report.mutants |> Enum.map(& &1.operator) |> MapSet.new()
+    assert "swap_arms" in ops
+    assert "replace_ctor" in ops
+    assert "perturb_num" in ops
+    assert "redirect_target" in ops
+
+    text = Muro.Mutate.render(report)
+    assert text =~ "reward (evidence): re-checked 2 of"
+    assert text =~ "theorems broken directly (1): meaningful-reward-active"
+    assert text =~ "theorems still checking (1, potential vacuity): vacuous-nonneg"
+    assert text =~ "stepModel (evidence): re-checked 3 of"
+
+    assert text =~
+             "theorems broken transitively (1): meaningful-via-lemma (via meaningful-step-go"
+
+    assert text =~ "theorems still checking (1, potential vacuity): vacuous-refl"
+
+    json = Muro.Mutate.render_json(report)
+    decoded = JSON.decode!(json)
+    assert decoded["truncation"]["truncated"] == false
+    assert decoded["summary"]["timeout"] == 0
+    assert Enum.map(decoded["defs"], & &1["name"]) == ["reward", "stepModel"]
+    step_json = Enum.find(decoded["defs"], &(&1["name"] == "stepModel"))
+    assert Enum.map(step_json["broken_directly"], & &1["name"]) == ["meaningful-step-go"]
+    assert Enum.map(step_json["broken_via"], & &1["name"]) == ["meaningful-via-lemma"]
+    assert Enum.map(step_json["surviving_theorems"], & &1["name"]) == ["vacuous-refl"]
+  end
+
+  test "evidence mode --only accepts run and model evidence defs and rejects proofs" do
+    {:ok, both} =
+      Muro.Mutate.report(@vacuity,
+        evidence: true,
+        only: ["policy", "stepModel"],
+        max_mutants: 10,
+        concurrency: 1
+      )
+
+    assert Enum.map(both.defs, & &1.name) == ["policy", "stepModel"]
+
+    assert {:error, :only, msg} =
+             Muro.Mutate.report(@vacuity, evidence: true, only: ["meaningful-step-go"])
+
+    assert msg =~ "theorem/proof"
+
+    assert {:error, :only, msg2} =
+             Muro.Mutate.report(@vacuity, evidence: true, only: ["missing"])
+
+    assert msg2 =~ "not a run or model evidence definition"
+  end
+
+  test "redirect_target handles pair transitions, unfold coalgebras, and Stream model evidence" do
+    path =
+      write!("transitions.muro", """
+      data Mode : Type where
+        s0 : Mode
+        s1 : Mode
+
+      data Act : Type where
+        go : Act
+        hold : Act
+
+      def nextMode : run Π (m : Mode) → Π (a : Act) → Mode :=
+        λ (m : Mode) → λ (a : Act) →
+          match m motive (λ _ → Mode)
+            | s0 => (match a motive (λ _ → Mode) | go => s1 | hold => s0)
+            | s1 => s1
+
+      def stepPair : run Π (+ m : Mode) → Π (a : Act) → Mode × Nat :=
+        λ (+ m : Mode) → λ (a : Act) → (nextMode m a, 5)
+
+      def trace : evidence Π (+ m : Mode) → Stream Nat :=
+        λ (+ m : Mode) → unfold m (λ (+ x : Mode) → (1, nextMode x go))
+
+      def stepPair-moves : evidence {fst (stepPair s0 go) ≡ s1 : Mode} := refl
+      def trace-second : evidence {head (tail (trace s0)) ≡ 1 : Nat} := refl
+      """)
+
+    {:ok, pair_rep} =
+      Muro.Mutate.report(path, evidence: true, only: ["stepPair"], concurrency: 1)
+
+    assert Enum.any?(
+             pair_rep.mutants,
+             &(&1.operator == "redirect_target" and &1.before == "nextMode m a" and
+                 &1.after == "m" and
+                 &1.outcome == "killed")
+           )
+
+    assert Enum.any?(
+             pair_rep.mutants,
+             &(&1.operator == "perturb_num" and &1.before == "5" and &1.outcome == "surviving")
+           )
+
+    # Stream Nat evidence def is recognized as a model, not a theorem.
+    {:ok, stream_rep} = Muro.Mutate.report(path, evidence: true, concurrency: 1)
+    assert Enum.map(stream_rep.defs, & &1.name) == ["trace"]
+
+    assert Enum.any?(
+             stream_rep.mutants,
+             &(&1.def == "trace" and &1.operator == "redirect_target" and
+                 &1.before == "nextMode x go" and &1.after == "x")
+           )
+  end
+
+  test "invalid mutants and timeouts are distinguished from genuine kills and vacuous survivors" do
+    # 1. Invalid (discarded) mutants never count as theorem kills or vacuity proof.
+    bad_only =
+      write!("invalid_only.muro", """
+      data Box : Type where
+        wrap : Nat → Box
+        emptyBox : Box
+
+      def unwrap : evidence Π (b : Box) → Nat :=
+        λ (b : Box) →
+          match b motive (λ _ → Nat)
+            | wrap n => n
+            | emptyBox => 0
+
+      def unwrap-ok : evidence {unwrap (wrap (suc 0)) ≡ suc 0 : Nat} := refl
+      """)
+
+    {:ok, inv_rep} =
+      Muro.Mutate.report(bad_only, evidence: true, only: ["unwrap"], concurrency: 1)
+
+    assert Enum.any?(inv_rep.mutants, &(&1.outcome == "discarded" and &1.discard == :type))
+    [unwrap_thm] = inv_rep.theorems
+    assert unwrap_thm.invalid_mutants >= 1
+    assert unwrap_thm.invalid_type >= 1
+    assert Enum.map(unwrap_thm.broken_directly, & &1.name) == ["unwrap-ok"]
+
+    # When only invalid mutants run, the theorem is untested (neither broken nor surviving).
+    {:ok, only_discarded} =
+      Muro.Mutate.report(bad_only,
+        evidence: true,
+        only: ["unwrap"],
+        max_mutants_per_def: 1,
+        concurrency: 1
+      )
+
+    assert [%{outcome: "discarded", discard: :type}] = only_discarded.mutants
+    [untested_thm] = only_discarded.theorems
+    assert untested_thm.broken_directly == []
+    assert untested_thm.surviving_theorems == []
+    assert Enum.map(untested_thm.untested_theorems, & &1.name) == ["unwrap-ok"]
+
+    # 2. Timeouts are classified as timeout, not killed and not surviving.
+    slow =
+      write!("slow_timeout.muro", """
+      data Tag : Type where
+        tok : Tag
+
+      def expSlow : evidence Π (_ : Tag) → Π (n : Nat) → Nat :=
+        λ (_ : Tag) → λ (n : Nat) →
+          match n motive (λ _ → Nat)
+            | 0 => 0
+            | suc m => plus (expSlow tok m) (expSlow tok m)
+
+      def fastId : evidence Π (_ : Tag) → Π (n : Nat) → Nat :=
+        λ (_ : Tag) → λ (n : Nat) → n
+
+      def model : evidence Π (t : Tag) → Π (n : Nat) → Nat :=
+        λ (t : Tag) → λ (n : Nat) → fastId t n
+
+      def model-ok : evidence {model tok 22 ≡ 22 : Nat} := refl
+      """)
+
+    {:ok, to_rep} =
+      Muro.Mutate.report(slow,
+        evidence: true,
+        only: ["model"],
+        fuel: 50_000_000,
+        timeout_ms: 5,
+        concurrency: 1
+      )
+
+    slow_mut =
+      Enum.find(to_rep.mutants, &(&1.operator == "replace_call" and &1.after == "expSlow t n"))
+
+    assert slow_mut.outcome == "timeout"
+    assert slow_mut.killed_by == []
+    assert to_rep.summary.timeout >= 1
+
+    text = Muro.Mutate.render(to_rep)
+    assert text =~ "timeout: #{to_rep.summary.timeout}"
+
+    # When only the equivalent/timed-out mutants run, the theorem is uncertain
+    # (neither broken nor surviving).
+    {:ok, only_to} =
+      Muro.Mutate.report(slow,
+        evidence: true,
+        only: ["model"],
+        max_mutants: 2,
+        fuel: 50_000_000,
+        timeout_ms: 5,
+        concurrency: 1
+      )
+
+    assert Enum.any?(only_to.mutants, &(&1.outcome == "timeout"))
+    refute Enum.any?(only_to.mutants, &(&1.outcome == "killed"))
+    [unc_thm] = only_to.theorems
+    assert unc_thm.broken_directly == []
+    assert unc_thm.surviving_theorems == []
+    assert Enum.map(unc_thm.uncertain_theorems, & &1.name) == ["model-ok"]
+  end
+
+  test "per-run mutation cap truncates deterministically and reports truncation in text and JSON" do
+    {:ok, one} =
+      Muro.Mutate.report(@vacuity,
+        evidence: true,
+        max_mutants: 4,
+        concurrency: 1
+      )
+
+    {:ok, wide} =
+      Muro.Mutate.report(@vacuity,
+        evidence: true,
+        max_mutants: 4,
+        concurrency: System.schedulers_online()
+      )
+
+    assert length(one.mutants) == 4
+    assert one.truncation.truncated == true
+    assert one.truncation.selected_candidates == 4
+    assert one.truncation.total_candidates > 4
+    assert one.truncation.max_mutants == 4
+
+    # Round-robin across the two entry-file model defs gives 2 each.
+    counts = Enum.frequencies_by(one.mutants, & &1.def)
+    assert counts == %{"reward" => 2, "stepModel" => 2}
+
+    assert Muro.Mutate.render(one) == Muro.Mutate.render(wide)
+    assert Muro.Mutate.render_json(one) == Muro.Mutate.render_json(wide)
+
+    text = Muro.Mutate.render(one)
+    assert text =~ "truncated: selected 4 of #{one.truncation.total_candidates} candidates"
+    assert text =~ "--max-mutants 4"
+    assert text =~ "deterministic selection"
+
+    decoded = JSON.decode!(Muro.Mutate.render_json(one))
+    assert decoded["truncation"]["truncated"] == true
+    assert decoded["truncation"]["selected_candidates"] == 4
+    assert decoded["truncation"]["max_mutants"] == 4
+  end
+
+  test "CLI rejects invalid --max-mutants and --timeout-ms values" do
+    assert_raise Mix.Error, ~r/--max-mutants must be a non-negative integer/, fn ->
+      Mix.Tasks.Muro.Mutate.run(["--max-mutants", "-1", @half])
+    end
+
+    assert_raise Mix.Error, ~r/--timeout-ms must be a positive integer/, fn ->
+      Mix.Tasks.Muro.Mutate.run(["--timeout-ms", "0", @half])
+    end
+  end
 end

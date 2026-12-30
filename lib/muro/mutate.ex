@@ -1,13 +1,19 @@
 defmodule Muro.Mutate do
   @moduledoc """
-  Mutation of `run` definitions.
+  Mutation of `run` definitions and model/specification `evidence` definitions.
 
-  `report/2` builds type-preserving mutants of each `run` definition, in a
-  fixed order, and classifies them with `Muro.Check`. A mutant the checker
-  rejects is discarded. One that converts with the original body is
-  `equivalent`. One that makes a depending definition fail is `killed`.
-  Running out of fuel is `out_of_fuel`, never a kill. Anything else
-  survives.
+  `report/2` builds type-preserving mutants of each selected definition, in a
+  fixed deterministic order, and classifies them with `Muro.Check`. A mutant
+  the checker rejects is `discarded` (split into `type` and `termination`).
+  One that converts with the original body is `equivalent`. One that makes a
+  depending definition fail is `killed`. Running out of fuel is `out_of_fuel`,
+  and exceeding the per-mutant wall-clock limit is `timeout`; neither counts as
+  a kill or a survivor. Anything else is `surviving`.
+
+  By default only `run` definitions are mutated. Pass `evidence: true`
+  (`--evidence`) to mutate `evidence` definitions that act as computational
+  models or specifications (excluding propositional theorems and proofs), and
+  to report per-definition theorem survival and breakage.
 
   The manual page is `manual/mutate.md`.
   """
@@ -15,6 +21,8 @@ defmodule Muro.Mutate do
   alias Muro.{Ast, Check, Load, Prelude, Print}
 
   @default_max 100
+  @default_max_run 200
+  @default_timeout_ms 30_000
   @operators [
     "swap_arms",
     "replace_ctor",
@@ -22,6 +30,16 @@ defmodule Muro.Mutate do
     "replace_call",
     "replace_rec_arm",
     "swap_args"
+  ]
+  @extended_operators [
+    "swap_arms",
+    "replace_ctor",
+    "replace_var",
+    "replace_call",
+    "replace_rec_arm",
+    "swap_args",
+    "perturb_num",
+    "redirect_target"
   ]
   @termination [
     "recursive call does not descend on a smaller argument",
@@ -37,49 +55,94 @@ defmodule Muro.Mutate do
   @doc "Default of `--max-mutants-per-def`."
   def default_max_mutants, do: @default_max
 
+  @doc "Default of `--max-mutants` when `--evidence` is enabled."
+  def default_max_mutants_per_run, do: @default_max_run
+
+  @doc "Default of `--timeout-ms` when `--evidence` is enabled."
+  def default_timeout_ms, do: @default_timeout_ms
+
   @doc """
   Mutate `path`. Options:
 
-    * `:only` — a name or a list of names. Only those `run` definitions.
-    * `:max_mutants_per_def` — cap per definition (default #{@default_max}).
-    * `:max_survivors` — `nil` (default) does not limit survivors.
-    * `:fuel` — the checker's fuel (default `Muro.Check.default_fuel/0`).
+    * `:only` - a name or a list of names. Without `:evidence`, only `run`
+      definitions are accepted. With `:evidence`, `run` definitions and
+      model/specification `evidence` definitions are accepted.
+    * `:evidence` - boolean (default `false`). When `true`, mutates
+      model/specification `evidence` definitions in the entry file (or the
+      definitions named by `:only`), enables numeric perturbation and
+      transition-target redirection, and reports per-definition theorem
+      survival and breakage.
+    * `:max_mutants_per_def` - cap per definition (default #{@default_max}).
+    * `:max_mutants` - cap across the whole run (default #{@default_max_run}
+      when `:evidence` is `true`, unlimited otherwise). Selection is
+      deterministic and truncation is reported.
+    * `:timeout_ms` - per-mutant wall-clock timeout in milliseconds (default
+      #{@default_timeout_ms} when `:evidence` is `true`, unlimited otherwise).
+    * `:max_survivors` - `nil` (default) does not limit survivors.
+    * `:fuel` - the checker's fuel (default `Muro.Check.default_fuel/0`).
       The equivalence probe uses a quarter of it (at least 1, and less
       than `:fuel` when `:fuel` is greater than 1). The re-check uses
       `:fuel`.
-    * `:concurrency` — how many mutants are classified at once.
-    * `:on_mutant` — called with each classified mutant, in enumeration
+    * `:concurrency` - how many mutants are classified at once.
+    * `:on_mutant` - called with each classified mutant, in enumeration
       order. The default does nothing.
-    * `:root` — passed to `Muro.Load.file/2`.
+    * `:root` - passed to `Muro.Load.file/2`.
 
   `{:ok, report}` when the book checks and survivors are within the limit.
   `{:error, :book, message}` when the book does not check.
-  `{:error, :only, message}` when a name is not a `run` definition.
+  `{:error, :only, message}` when a named definition is not eligible.
   `{:error, :survivors, report}` when survivors exceed `:max_survivors`.
   The report is the same shape either way.
   """
   def report(path, opts \\ []) when is_binary(path) and is_list(opts) do
     fuel = Keyword.get(opts, :fuel, Check.default_fuel())
+    evidence? = Keyword.get(opts, :evidence, false)
     max_m = Keyword.get(opts, :max_mutants_per_def, @default_max)
+    explicit_max_run = Keyword.get(opts, :max_mutants)
+
+    max_run =
+      if explicit_max_run != nil,
+        do: explicit_max_run,
+        else: if(evidence?, do: @default_max_run, else: nil)
+
+    explicit_timeout = Keyword.get(opts, :timeout_ms)
+
+    timeout_ms =
+      if explicit_timeout != nil,
+        do: explicit_timeout,
+        else: if(evidence?, do: @default_timeout_ms, else: nil)
+
     max_s = Keyword.get(opts, :max_survivors)
     conc = Keyword.get(opts, :concurrency, System.schedulers_online())
     only = opts |> Keyword.get_values(:only) |> List.flatten()
+    extended? = evidence? or explicit_max_run != nil or explicit_timeout != nil
 
     with {:ok, user} <- load(path, fuel, opts),
-         :ok <- check_only(user, only),
          check = Prelude.for_check(user),
-         {:ok, db} <- to_db_book(check) do
-      {raw, defs} =
-        user
-        |> run_defs(only)
-        |> Enum.map_reduce([], fn d, infos ->
-          {ms, info} = mutants_of(d, check, db, fuel, max_m)
-          {ms, infos ++ [info]}
+         {:ok, db} <- to_db_book(check),
+         ctx = build_ctx(path, check, db, fuel),
+         :ok <- check_only(user, only, evidence?, ctx) do
+      targets = target_defs(user, only, evidence?, ctx)
+
+      {buckets, defs} =
+        Enum.map_reduce(targets, [], fn d, infos ->
+          {cands, total_cands, info} = mutants_of(d, check, db, fuel, max_m, evidence?, ctx)
+          {[{d.name, cands, total_cands}], infos ++ [info]}
         end)
 
+      buckets = List.flatten(buckets)
+      {selected, truncation} = select_mutants(buckets, max_m, max_run, evidence?)
+      materialized = materialize_mutants(selected, ctx.scope)
+
       on_mutant = Keyword.get(opts, :on_mutant, fn _ -> :ok end)
-      judged = judge_all(List.flatten(raw), db, fuel, conc, on_mutant)
-      report = pack(path, judged, defs)
+      judged = judge_all(materialized, db, fuel, conc, timeout_ms, on_mutant)
+
+      report =
+        pack(path, judged, defs, truncation, %{
+          evidence: evidence?,
+          extended: extended?,
+          timeout_enabled: timeout_ms != nil
+        })
 
       if is_integer(max_s) and report.summary.surviving > max_s do
         {:error, :survivors, report}
@@ -91,26 +154,38 @@ defmodule Muro.Mutate do
 
   @doc "The text report. A trailing newline closes the last line."
   def render(report) do
-    head = [
-      "Muro v#{report.version}",
-      report.book
-      | Enum.map(report.defs, fn d ->
-          "#{d.name}: re-checked #{d.rechecked} of #{d.evidence} evidence definitions"
+    evidence? = Map.get(report, :evidence, false)
+    trunc = Map.get(report, :truncation, %{truncated: false})
+    has_timeout? = Map.has_key?(report.summary, :timeout)
+
+    head =
+      [
+        "Muro v#{report.version}",
+        report.book
+      ] ++
+        truncation_lines(trunc) ++
+        Enum.flat_map(report.defs, fn d ->
+          def_header_lines(d, report, evidence?)
         end)
-    ]
 
     {type_n, term_n} = discard_split(report.mutants)
 
-    counts = [
-      "killed: #{report.summary.killed}",
-      "surviving: #{report.summary.surviving}",
-      "equivalent: #{report.summary.equivalent}",
-      "out_of_fuel: #{report.summary.out_of_fuel}",
-      "discarded: #{report.summary.discarded} (type #{type_n}, termination #{term_n})"
-    ]
+    counts =
+      [
+        "killed: #{report.summary.killed}",
+        "surviving: #{report.summary.surviving}",
+        "equivalent: #{report.summary.equivalent}",
+        "out_of_fuel: #{report.summary.out_of_fuel}"
+      ] ++
+        if(has_timeout?, do: ["timeout: #{report.summary.timeout}"], else: []) ++
+        [
+          "discarded: #{report.summary.discarded} (type #{type_n}, termination #{term_n})"
+        ]
+
+    ops_to_show = operators_for_report(report.mutants, evidence?)
 
     ops =
-      Enum.map(@operators, fn op ->
+      Enum.map(ops_to_show, fn op ->
         {t, r} = discard_split(Enum.filter(report.mutants, &(&1.operator == op)))
         "#{op}: discarded type #{t}, termination #{r}"
       end)
@@ -121,20 +196,212 @@ defmodule Muro.Mutate do
 
   @doc "The JSON report, keys in the documented order, ending with a newline."
   def render_json(report) do
+    if Map.get(report, :extended, false) do
+      render_extended_json(report)
+    else
+      json_object([
+        {"book", {:str, report.book}},
+        {"version", {:str, report.version}},
+        {"summary",
+         {:obj,
+          [
+            {"killed", {:int, report.summary.killed}},
+            {"surviving", {:int, report.summary.surviving}},
+            {"equivalent", {:int, report.summary.equivalent}},
+            {"out_of_fuel", {:int, report.summary.out_of_fuel}},
+            {"discarded", {:int, report.summary.discarded}}
+          ]}},
+        {"mutants", {:arr, Enum.map(report.mutants, &mutant_json(&1, false))}}
+      ]) <> "\n"
+    end
+  end
+
+  defp render_extended_json(report) do
+    trunc = Map.get(report, :truncation, %{})
+    theorems_by_def = Map.new(Map.get(report, :theorems, []), &{&1.def, &1})
+
+    summary_fields =
+      [
+        {"killed", {:int, report.summary.killed}},
+        {"surviving", {:int, report.summary.surviving}},
+        {"equivalent", {:int, report.summary.equivalent}},
+        {"out_of_fuel", {:int, report.summary.out_of_fuel}}
+      ] ++
+        if(Map.has_key?(report.summary, :timeout),
+          do: [{"timeout", {:int, report.summary.timeout}}],
+          else: []
+        ) ++
+        [{"discarded", {:int, report.summary.discarded}}]
+
+    trunc_fields = [
+      {"truncated", {:bool, Map.get(trunc, :truncated, false)}},
+      {"total_candidates", {:int, Map.get(trunc, :total_candidates, length(report.mutants))}},
+      {"selected_candidates",
+       {:int, Map.get(trunc, :selected_candidates, length(report.mutants))}},
+      {"max_mutants", maybe_int_json(Map.get(trunc, :max_mutants))},
+      {"max_mutants_per_def", {:int, Map.get(trunc, :max_mutants_per_def, @default_max)}}
+    ]
+
+    defs_json =
+      Enum.map(report.defs, fn d ->
+        t = Map.get(theorems_by_def, d.name, %{})
+        by_def = Enum.find(Map.get(trunc, :by_def, []), &(&1.def == d.name)) || %{}
+
+        {:obj,
+         [
+           {"name", {:str, d.name}},
+           {"mode", {:str, Atom.to_string(Map.get(t, :mode, :run))}},
+           {"rechecked", {:int, d.rechecked}},
+           {"evidence", {:int, d.evidence}},
+           {"theorems_rechecked", {:int, Map.get(t, :theorems_rechecked, 0)}},
+           {"truncated", {:bool, Map.get(by_def, :truncated, false)}},
+           {"total_candidates", {:int, Map.get(by_def, :total, 0)}},
+           {"selected_candidates", {:int, Map.get(by_def, :selected, 0)}},
+           {"broken_directly",
+            {:arr,
+             Enum.map(Map.get(t, :broken_directly, []), fn b ->
+               {:obj,
+                [
+                  {"name", {:str, b.name}},
+                  {"location", {:str, b.location}},
+                  {"kills", {:int, b.kills}}
+                ]}
+             end)}},
+           {"broken_via",
+            {:arr,
+             Enum.map(Map.get(t, :broken_via, []), fn b ->
+               {:obj,
+                [
+                  {"name", {:str, b.name}},
+                  {"location", {:str, b.location}},
+                  {"via", {:arr, Enum.map(b.via, &{:str, &1})}},
+                  {"kills", {:int, b.kills}}
+                ]}
+             end)}},
+           {"surviving_theorems",
+            {:arr,
+             Enum.map(Map.get(t, :surviving_theorems, []), fn s ->
+               {:obj, [{"name", {:str, s.name}}, {"location", {:str, s.location}}]}
+             end)}},
+           {"uncertain_theorems",
+            {:arr,
+             Enum.map(Map.get(t, :uncertain_theorems, []), fn u ->
+               {:obj, [{"name", {:str, u.name}}, {"location", {:str, u.location}}]}
+             end)}},
+           {"untested_theorems",
+            {:arr,
+             Enum.map(Map.get(t, :untested_theorems, []), fn u ->
+               {:obj, [{"name", {:str, u.name}}, {"location", {:str, u.location}}]}
+             end)}}
+         ]}
+      end)
+
     json_object([
       {"book", {:str, report.book}},
       {"version", {:str, report.version}},
-      {"summary",
-       {:obj,
-        [
-          {"killed", {:int, report.summary.killed}},
-          {"surviving", {:int, report.summary.surviving}},
-          {"equivalent", {:int, report.summary.equivalent}},
-          {"out_of_fuel", {:int, report.summary.out_of_fuel}},
-          {"discarded", {:int, report.summary.discarded}}
-        ]}},
-      {"mutants", {:arr, Enum.map(report.mutants, &mutant_json/1)}}
+      {"summary", {:obj, summary_fields}},
+      {"truncation", {:obj, trunc_fields}},
+      {"defs", {:arr, defs_json}},
+      {"mutants", {:arr, Enum.map(report.mutants, &mutant_json(&1, true))}}
     ]) <> "\n"
+  end
+
+  defp truncation_lines(%{truncated: true} = trunc) do
+    caps =
+      []
+      |> add_if(
+        is_integer(trunc.max_mutants),
+        "--max-mutants #{trunc.max_mutants}"
+      )
+      |> add_if(true, "--max-mutants-per-def #{trunc.max_mutants_per_def}")
+
+    [
+      "truncated: selected #{trunc.selected_candidates} of #{trunc.total_candidates} candidates (cap: #{Enum.join(caps, ", ")}; deterministic selection)"
+    ]
+  end
+
+  defp truncation_lines(_), do: []
+
+  defp def_header_lines(d, _report, false) do
+    ["#{d.name}: re-checked #{d.rechecked} of #{d.evidence} evidence definitions"]
+  end
+
+  defp def_header_lines(d, report, true) do
+    t = Enum.find(Map.get(report, :theorems, []), &(&1.def == d.name))
+    trunc_info = Enum.find(get_in(report, [:truncation, :by_def]) || [], &(&1.def == d.name))
+
+    if is_nil(t) do
+      ["#{d.name}: re-checked #{d.rechecked} of #{d.evidence} evidence definitions"]
+    else
+      mode_s = Atom.to_string(t.mode)
+
+      sel_s =
+        if trunc_info && trunc_info.truncated do
+          "#{trunc_info.selected} selected of #{trunc_info.total} (truncated)"
+        else
+          "#{t.total_mutants} selected of #{t.total_mutants}"
+        end
+
+      direct_s =
+        case t.broken_directly do
+          [] ->
+            "none"
+
+          xs ->
+            Enum.map_join(xs, ", ", fn b -> "#{b.name} (#{b.kills}/#{t.valid_mutants})" end)
+        end
+
+      via_s =
+        case t.broken_via do
+          [] ->
+            "none"
+
+          xs ->
+            Enum.map_join(xs, ", ", fn b ->
+              "#{b.name} (via #{Enum.join(b.via, ", ")}, #{b.kills}/#{t.valid_mutants})"
+            end)
+        end
+
+      surv_s =
+        case t.surviving_theorems do
+          [] -> "none"
+          xs -> Enum.map_join(xs, ", ", & &1.name)
+        end
+
+      lines = [
+        "#{d.name} (#{mode_s}): re-checked #{d.rechecked} of #{d.evidence} evidence definitions (#{t.theorems_rechecked} theorems)",
+        "  mutants: #{sel_s}, valid #{t.valid_mutants} (killed #{t.killed_mutants}, surviving #{t.surviving_mutants}), equivalent #{t.equivalent_mutants}, invalid #{t.invalid_mutants} (type #{t.invalid_type}, termination #{t.invalid_termination}), out_of_fuel #{t.out_of_fuel_mutants}, timeout #{t.timeout_mutants}",
+        "  theorems broken directly (#{length(t.broken_directly)}): #{direct_s}",
+        "  theorems broken transitively (#{length(t.broken_via)}): #{via_s}",
+        "  theorems still checking (#{length(t.surviving_theorems)}#{if t.surviving_theorems != [], do: ", potential vacuity", else: ""}): #{surv_s}"
+      ]
+
+      lines =
+        if t.uncertain_theorems != [] do
+          unc_s = Enum.map_join(t.uncertain_theorems, ", ", & &1.name)
+          lines ++ ["  theorems uncertain (#{length(t.uncertain_theorems)}): #{unc_s}"]
+        else
+          lines
+        end
+
+      if t.untested_theorems != [] do
+        unt_s = Enum.map_join(t.untested_theorems, ", ", & &1.name)
+        lines ++ ["  theorems untested (#{length(t.untested_theorems)}): #{unt_s}"]
+      else
+        lines
+      end
+    end
+  end
+
+  defp operators_for_report(_mutants, true), do: @extended_operators
+
+  defp operators_for_report(mutants, false) do
+    extra =
+      Enum.filter(["perturb_num", "redirect_target"], fn op ->
+        Enum.any?(mutants, &(&1.operator == op))
+      end)
+
+    @operators ++ extra
   end
 
   # -- book -------------------------------------------------------------------
@@ -155,46 +422,328 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp check_only(_user, []), do: :ok
+  defp build_ctx(path, check, db, fuel) do
+    entry_file = Path.expand(path)
+    mentions = Enum.map(db, &collect_defs/1)
+    names = Enum.map(db, &Map.get(&1, :name))
+    data_names = for d <- check, Map.get(d, :kind) == :data, into: MapSet.new(), do: d.name
 
-  defp check_only(user, [name | rest]) do
+    spec_aliases =
+      for d <- check,
+          Map.get(d, :mode) == :spec,
+          Map.get(d, :kind, :def) == :def,
+          Map.get(d, :type) == :typ,
+          into: %{} do
+        {d.name, d.body}
+      end
+
+    type_fuel = min(fuel, 200)
+
+    prop_datas =
+      for d <- db,
+          Map.get(d, :kind) == :data,
+          data_carries_prop?(d, db, data_names, type_fuel),
+          into: MapSet.new() do
+        d.name
+      end
+
+    value_datas = MapSet.difference(data_names, prop_datas)
+
+    model_ev_names =
+      for d <- db,
+          evidence_def?(d),
+          value_type?(peel_db_pi(d.type, db, type_fuel), db, value_datas, type_fuel),
+          into: MapSet.new() do
+        d.name
+      end
+
+    ev_indexes = evidence_indexes(db)
+    scope = Ast.book_scope(check)
+
+    %{
+      entry_file: entry_file,
+      mentions: mentions,
+      names: names,
+      data_names: data_names,
+      value_datas: value_datas,
+      spec_aliases: spec_aliases,
+      model_ev_names: model_ev_names,
+      ev_indexes: ev_indexes,
+      scope: scope
+    }
+  end
+
+  defp data_carries_prop?(%{ctors: ctors}, db, data_names, fuel) do
+    Enum.any?(ctors, fn c ->
+      {doms, _} = peel_db_pi_doms(c.type)
+      Enum.any?(doms, &prop_type?(&1, db, data_names, fuel))
+    end)
+  end
+
+  defp data_carries_prop?(_, _, _, _), do: false
+
+  defp peel_db_pi_doms(t), do: peel_db_pi_doms(t, [])
+  defp peel_db_pi_doms({:pi, _, a, _, b}, acc), do: peel_db_pi_doms(b, acc ++ [a])
+  defp peel_db_pi_doms(t, acc), do: {acc, t}
+
+  defp peel_db_pi({:pi, _, _, _, b}, db, fuel), do: peel_db_pi(b, db, fuel)
+
+  defp peel_db_pi(t, db, fuel) do
+    case t do
+      {:stream, _} ->
+        t
+
+      {:nu, {:prod, _, {:var, 0}}} ->
+        t
+
+      {:prod, _, _} ->
+        t
+
+      _ ->
+        case Check.reduce(db, t, fuel) do
+          {:ok, {:pi, _, _, _, b}} -> peel_db_pi(b, db, fuel)
+          {:ok, _} -> t
+          _ -> t
+        end
+    end
+  end
+
+  defp value_type?({:stream, a}, db, value_datas, fuel), do: value_type?(a, db, value_datas, fuel)
+
+  defp value_type?({:nu, {:prod, a, {:var, 0}}}, db, value_datas, fuel) do
+    value_type?(a, db, value_datas, fuel)
+  end
+
+  defp value_type?({:prod, a, b}, db, value_datas, fuel) do
+    value_type?(a, db, value_datas, fuel) and value_type?(b, db, value_datas, fuel)
+  end
+
+  defp value_type?(t, db, value_datas, fuel) do
+    case Check.reduce(db, t, fuel) do
+      {:ok, r} ->
+        case r do
+          :nat ->
+            true
+
+          :atom ->
+            true
+
+          :string ->
+            true
+
+          :bytes ->
+            true
+
+          :slice ->
+            true
+
+          :i64 ->
+            true
+
+          :f32ty ->
+            true
+
+          {:word, {:ty, _}, []} ->
+            true
+
+          {:word, :bool, []} ->
+            true
+
+          {:word, :opt, [a]} ->
+            value_type?(a, db, value_datas, fuel)
+
+          {:word, {:optk, _}, []} ->
+            true
+
+          {:tensor, _, _} ->
+            true
+
+          {:stream, a} ->
+            value_type?(a, db, value_datas, fuel)
+
+          {:nu, {:prod, a, {:var, 0}}} ->
+            value_type?(a, db, value_datas, fuel)
+
+          {:prod, a, b} ->
+            value_type?(a, db, value_datas, fuel) and value_type?(b, db, value_datas, fuel)
+
+          _ ->
+            case db_spine(r) do
+              {{:def, n}, args} ->
+                n in value_datas and
+                  Enum.all?(args, fn a -> not prop_type?(a, db, value_datas, fuel) end)
+
+              _ ->
+                false
+            end
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp prop_type?(t, db, value_datas, fuel) do
+    case Check.reduce(db, t, fuel) do
+      {:ok, {:idt, _, _, _}} ->
+        true
+
+      {:ok, {:pathp, _, _, _, _}} ->
+        true
+
+      {:ok, {:bisim, _, _}} ->
+        true
+
+      {:ok, {:always, _, _, _}} ->
+        true
+
+      {:ok, {:trunc, _}} ->
+        true
+
+      {:ok, :empty} ->
+        true
+
+      {:ok, :unit} ->
+        true
+
+      {:ok, {:mnat, _, _, _, _}} ->
+        true
+
+      {:ok, {:mdata, _, _, _}} ->
+        true
+
+      {:ok, {:mwbool, _, _, _}} ->
+        true
+
+      {:ok, {:mopt, _, _, _}} ->
+        true
+
+      {:ok, {:matom, _, _, _}} ->
+        true
+
+      {:ok, {:prod, a, b}} ->
+        prop_type?(a, db, value_datas, fuel) or prop_type?(b, db, value_datas, fuel)
+
+      {:ok, {:pi, _, _, _, b}} ->
+        prop_type?(b, db, value_datas, fuel)
+
+      _ ->
+        false
+    end
+  end
+
+  defp db_spine(t), do: db_spine(t, [])
+  defp db_spine({:app, f, a}, acc), do: db_spine(f, [a | acc])
+  defp db_spine(h, acc), do: {h, acc}
+
+  defp check_only(_user, [], _evidence?, _ctx), do: :ok
+
+  defp check_only(user, [name | rest], false, ctx) do
     case Enum.find(user, &(Map.get(&1, :name) == name)) do
       d when not is_nil(d) ->
-        if run_def?(d), do: check_only(user, rest), else: {:error, :only, not_run(name)}
+        if run_def?(d),
+          do: check_only(user, rest, false, ctx),
+          else: {:error, :only, not_run(name)}
 
       nil ->
         {:error, :only, not_run(name)}
     end
   end
 
+  defp check_only(user, [name | rest], true, ctx) do
+    case Enum.find(user, &(Map.get(&1, :name) == name)) do
+      d when not is_nil(d) ->
+        cond do
+          run_def?(d) or model_evidence_def?(d, ctx) ->
+            check_only(user, rest, true, ctx)
+
+          evidence_def?(d) ->
+            {:error, :only,
+             "--only #{name} is a theorem/proof evidence definition, not a model or run definition"}
+
+          true ->
+            {:error, :only, "--only #{name} is not a run or model evidence definition"}
+        end
+
+      nil ->
+        {:error, :only, "--only #{name} is not a run or model evidence definition"}
+    end
+  end
+
   defp not_run(name), do: "--only #{name} is not a run definition"
 
-  defp run_defs(user, []), do: Enum.filter(user, &run_def?/1)
+  defp target_defs(user, [], false, _ctx), do: Enum.filter(user, &run_def?/1)
 
-  defp run_defs(user, only) do
+  defp target_defs(user, [], true, ctx) do
+    Enum.filter(user, fn d ->
+      model_evidence_def?(d, ctx) and Map.get(d, :file) == ctx.entry_file
+    end)
+  end
+
+  defp target_defs(user, only, false, _ctx) do
     wanted = MapSet.new(only)
     Enum.filter(user, fn d -> run_def?(d) and d.name in wanted end)
+  end
+
+  defp target_defs(user, only, true, ctx) do
+    wanted = MapSet.new(only)
+
+    Enum.filter(user, fn d ->
+      (run_def?(d) or model_evidence_def?(d, ctx)) and d.name in wanted
+    end)
   end
 
   defp run_def?(%{mode: :run} = d), do: Map.get(d, :kind, :def) == :def
   defp run_def?(_), do: false
 
-  defp mutants_of(d, check, db, fuel, max_m) do
-    index = Enum.find_index(db, &(Map.get(&1, :name) == d.name and Map.get(&1, :mode) == :run))
-    deps = dep_records(check, db, d.name)
-    ev = evidence_indexes(db)
+  defp evidence_def?(%{mode: :evidence} = d), do: Map.get(d, :kind, :def) == :def
+  defp evidence_def?(_), do: false
+
+  defp model_evidence_def?(d, ctx), do: evidence_def?(d) and d.name in ctx.model_ev_names
+
+  defp theorem_evidence_def?(d, ctx), do: evidence_def?(d) and d.name not in ctx.model_ev_names
+
+  defp mutants_of(d, check, db, fuel, max_m, evidence?, ctx) do
+    mode = d.mode
+    index = self_index(db, d.name, mode)
+    deps = dep_records(check, db, d.name, mode, ctx)
+    ev = ctx.ev_indexes
 
     ev_deps =
       Enum.filter(deps, fn dep ->
         Enum.at(db, dep.index) |> Map.get(:mode) == :evidence
       end)
 
+    theorem_deps =
+      Enum.filter(deps, fn dep ->
+        theorem_evidence_def?(Enum.at(db, dep.index), ctx)
+      end)
+
+    dep_upstreams = build_dep_upstreams(deps, ctx.mentions)
+
     info = %{
       name: d.name,
+      mode: mode,
       rechecked: length(ev_deps),
       evidence: length(ev),
-      evidence_names: Enum.map(ev_deps, & &1.name)
+      evidence_names: Enum.map(ev_deps, & &1.name),
+      theorem_deps: theorem_deps,
+      dep_upstreams: dep_upstreams
     }
+
+    collect_cap =
+      if evidence? do
+        if max_m == 0, do: 1, else: min(max(max_m * 8, 64), 512)
+      else
+        if max_m == 0, do: 1, else: max_m + 1
+      end
+
+    site_cap =
+      if evidence? do
+        if max_m == 0, do: 1, else: max(div(max_m, 2), 4)
+      else
+        collect_cap
+      end
 
     st = %{
       root: d.body,
@@ -206,21 +755,31 @@ defmodule Muro.Mutate do
       fuel: fuel,
       db: db,
       named: check,
-      scope: Ast.book_scope(check),
-      earlier: earlier_runs(check, d.name),
-      block: mutual_block(db, d.name),
+      scope: ctx.scope,
+      spec_aliases: ctx.spec_aliases,
+      earlier: earlier_defs(check, d, ctx),
+      block: mutual_block(db, d.name, mode),
       fallback: line_col(Map.get(d, :loc)),
       file: Map.get(d, :file),
-      max: max_m,
+      max: collect_cap,
+      site_cap: site_cap,
       def_name: d.name,
+      def_mode: mode,
+      extended: evidence?,
       index: index,
-      deps: deps
+      deps: deps,
+      dep_upstreams: dep_upstreams
     }
 
-    {walk(d.body, Map.get(d, :body_span), st, []), info}
+    {cands, seen_bodies, total_seen} =
+      walk(d.body, Map.get(d, :body_span), st, {[], MapSet.new(), 0, %{}})
+      |> then(fn {acc, seen, total, _counts} -> {acc, seen, total} end)
+
+    _ = seen_bodies
+    {cands, total_seen, info}
   end
 
-  defp earlier_runs(check, def_name) do
+  defp earlier_defs(check, %{mode: :run, name: def_name}, _ctx) do
     prelude =
       for d <- check, run_def?(d) and not Map.has_key?(d, :file) do
         %{name: d.name, type: d.type}
@@ -231,18 +790,52 @@ defmodule Muro.Mutate do
     prelude ++ Enum.map(before, &%{name: &1.name, type: &1.type})
   end
 
+  defp earlier_defs(check, %{mode: :evidence, name: def_name}, ctx) do
+    eligible = fn d -> run_def?(d) or model_evidence_def?(d, ctx) end
+
+    prelude =
+      for d <- check, eligible.(d) and not Map.has_key?(d, :file) do
+        %{name: d.name, type: d.type}
+      end
+
+    user = for d <- check, eligible.(d) and Map.has_key?(d, :file), do: d
+    before = Enum.take_while(user, &(&1.name != def_name))
+    prelude ++ Enum.map(before, &%{name: &1.name, type: &1.type})
+  end
+
   # Definitions that mention `name`, then definitions that mention those, in
   # book order. `name` itself is not in the list: its mutant is checked apart.
-  defp dep_records(check, db, name) do
-    mentions = Enum.map(db, &collect_defs/1)
-    self = self_index(db, name)
-    names = Enum.map(db, &Map.get(&1, :name))
+  defp dep_records(check, db, name, mode, ctx) do
+    mentions = ctx.mentions
+    self = self_index(db, name, mode)
+    names = ctx.names
     direct = for {ms, i} <- Enum.with_index(mentions), i != self, name in ms, do: i
 
     direct
     |> close_deps(mentions, names, MapSet.new(direct), self)
     |> Enum.map(fn i ->
       %{index: i, name: Enum.at(names, i) || "def", location: show_loc(Enum.at(check, i))}
+    end)
+  end
+
+  # For each dep in `deps`, the set of earlier dep names in `deps` that it
+  # transitively mentions (computed in book order).
+  defp build_dep_upstreams(deps, mentions) do
+    dep_names = MapSet.new(deps, & &1.name)
+
+    Enum.reduce(deps, %{}, fn dep, acc ->
+      direct =
+        mentions
+        |> Enum.at(dep.index, MapSet.new())
+        |> MapSet.intersection(dep_names)
+        |> MapSet.delete(dep.name)
+
+      trans =
+        Enum.reduce(direct, direct, fn parent, set ->
+          MapSet.union(set, Map.get(acc, parent, MapSet.new()))
+        end)
+
+      Map.put(acc, dep.name, trans)
     end)
   end
 
@@ -266,8 +859,12 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp self_index(db, name) do
-    Enum.find_index(db, &(Map.get(&1, :name) == name and Map.get(&1, :mode) == :run))
+  defp self_index(db, name, mode) do
+    Enum.find_index(
+      db,
+      &(Map.get(&1, :name) == name and Map.get(&1, :mode) == mode and
+          Map.get(&1, :kind, :def) == :def)
+    )
   end
 
   defp evidence_indexes(db) do
@@ -289,14 +886,18 @@ defmodule Muro.Mutate do
   defp collect_defs(t, acc) when is_list(t), do: Enum.reduce(t, acc, &collect_defs/2)
   defp collect_defs(_, acc), do: acc
 
-  defp mutual_block(db, name) do
-    runs =
-      for %{mode: :run, name: n, body: b} <- db, into: %{} do
+  defp mutual_block(db, name, mode) do
+    defs_in_mode =
+      for %{mode: ^mode, name: n, body: b} = d <- db,
+          Map.get(d, :kind, :def) == :def,
+          into: %{} do
         {n, b |> collect_defs() |> MapSet.delete(nil)}
       end
 
     edges =
-      Map.new(runs, fn {n, ms} -> {n, MapSet.intersection(ms, MapSet.new(Map.keys(runs)))} end)
+      Map.new(defs_in_mode, fn {n, ms} ->
+        {n, MapSet.intersection(ms, MapSet.new(Map.keys(defs_in_mode)))}
+      end)
 
     edges
     |> Map.keys()
@@ -317,9 +918,145 @@ defmodule Muro.Mutate do
     end
   end
 
+  # -- deterministic cap selection --------------------------------------------
+
+  defp select_mutants(buckets, max_m, max_run, evidence?) do
+    # Step 1: apply per-def cap (stratified by operator in evidence mode,
+    # prefix order in default run mode).
+    per_def =
+      Enum.map(buckets, fn {name, cands, total_seen} ->
+        selected =
+          if length(cands) <= max_m do
+            cands
+          else
+            if evidence?, do: stratify_by_operator(cands, max_m), else: Enum.take(cands, max_m)
+          end
+
+        total = max(total_seen, length(cands))
+        {name, selected, total}
+      end)
+
+    total_candidates = Enum.reduce(per_def, 0, fn {_, _, total}, acc -> acc + total end)
+
+    # Step 2: apply per-run cap via deterministic round-robin across definitions.
+    {final_per_def, run_truncated?} =
+      case max_run do
+        cap when is_integer(cap) ->
+          after_def_total = Enum.reduce(per_def, 0, fn {_, sel, _}, acc -> acc + length(sel) end)
+
+          if after_def_total <= cap do
+            {per_def, false}
+          else
+            {round_robin_defs(per_def, cap), true}
+          end
+
+        _ ->
+          {per_def, false}
+      end
+
+    by_def =
+      Enum.map(final_per_def, fn {name, sel, total} ->
+        %{def: name, total: total, selected: length(sel), truncated: length(sel) < total}
+      end)
+
+    any_truncated? = run_truncated? or Enum.any?(by_def, & &1.truncated)
+
+    selected =
+      Enum.flat_map(final_per_def, fn {name, sel, _total} ->
+        sel
+        |> Enum.with_index(1)
+        |> Enum.map(fn {m, idx} -> %{m | id: "#{name}##{idx}"} end)
+      end)
+
+    truncation = %{
+      truncated: any_truncated?,
+      total_candidates: total_candidates,
+      selected_candidates: length(selected),
+      max_mutants: max_run,
+      max_mutants_per_def: max_m,
+      by_def: by_def
+    }
+
+    {selected, truncation}
+  end
+
+  defp stratify_by_operator(_cands, 0), do: []
+
+  defp stratify_by_operator(cands, cap) do
+    indexed = Enum.with_index(cands)
+
+    # Two-level deterministic round-robin: interleave across operators, and
+    # within each operator interleave across distinct source locations in order
+    # of first appearance so every branch/site is represented before duplicates
+    # at any single site fill the cap.
+    queues =
+      @extended_operators
+      |> Enum.map(fn op ->
+        op_items = Enum.filter(indexed, fn {m, _} -> m.operator == op end)
+        interleave_by_location(op_items)
+      end)
+      |> Enum.reject(&(&1 == []))
+
+    queues
+    |> rr_pick(cap, [])
+    |> Enum.sort_by(fn {_m, idx} -> idx end)
+    |> Enum.map(fn {m, _idx} -> m end)
+  end
+
+  defp interleave_by_location([]), do: []
+
+  defp interleave_by_location(items) do
+    loc_order =
+      items
+      |> Enum.map(fn {m, _} -> m.location end)
+      |> Enum.uniq()
+
+    grouped = Enum.group_by(items, fn {m, _} -> m.location end)
+    loc_queues = Enum.map(loc_order, &Map.fetch!(grouped, &1))
+    rr_pick(loc_queues, length(items), [])
+  end
+
+  defp round_robin_defs(per_def, 0) do
+    Enum.map(per_def, fn {name, _sel, total} -> {name, [], total} end)
+  end
+
+  defp round_robin_defs(per_def, cap) do
+    queues =
+      Enum.map(per_def, fn {name, sel, _total} ->
+        Enum.map(sel, &{name, &1})
+      end)
+
+    picked = rr_pick(queues, cap, [])
+    by_name = Enum.group_by(picked, fn {name, _m} -> name end, fn {_name, m} -> m end)
+
+    Enum.map(per_def, fn {name, _sel, total} ->
+      {name, Map.get(by_name, name, []), total}
+    end)
+  end
+
+  defp rr_pick(_queues, 0, acc), do: Enum.reverse(acc)
+  defp rr_pick([], _rem, acc), do: Enum.reverse(acc)
+
+  defp rr_pick(queues, rem, acc) do
+    {next_queues, rem, acc} =
+      Enum.reduce(queues, {[], rem, acc}, fn
+        [], state ->
+          state
+
+        _q, {qs, 0, acc} ->
+          {qs, 0, acc}
+
+        [head | tail], {qs, r, acc} ->
+          qs = if tail == [], do: qs, else: qs ++ [tail]
+          {qs, r - 1, [head | acc]}
+      end)
+
+    rr_pick(next_queues, rem, acc)
+  end
+
   # -- walk -------------------------------------------------------------------
 
-  defp walk(_t, _span, %{max: max} = _st, acc) when length(acc) >= max, do: acc
+  defp walk(_t, _span, %{max: max} = _st, {list, _, _, _} = acc) when length(list) >= max, do: acc
 
   defp walk({:lam, _q, a, x, b}, span, st, acc) do
     spans = child_spans(span, 2)
@@ -336,13 +1073,18 @@ defmodule Muro.Mutate do
       else
         acc
         |> add_replace_ctor(t, span, st)
+        |> add_redirect_result(t, span, st)
         |> add_replace_call(t, span, st)
         |> add_swap_args(t, span, st)
       end
 
-    spans = child_spans(span, 2)
-    acc = walk(elem_child(t, 0), Enum.at(spans, 0), app_child(st, 0, true), acc)
-    walk(elem_child(t, 1), Enum.at(spans, 1), app_child(st, 1, false), acc)
+    if st.extended and st.result and not st.under_app and ctor_form?(t, st) do
+      walk_ctor_app_args(t, span, st, acc)
+    else
+      spans = child_spans(span, 2)
+      acc = walk(elem_child(t, 0), Enum.at(spans, 0), app_child(st, 0, true), acc)
+      walk(elem_child(t, 1), Enum.at(spans, 1), app_child(st, 1, false), acc)
+    end
   end
 
   defp walk({:su, t} = term, span, st, acc) do
@@ -352,7 +1094,57 @@ defmodule Muro.Mutate do
   end
 
   defp walk(:ze = term, span, st, acc) do
-    add_replace_ctor(acc, term, span, st)
+    acc = add_replace_ctor(acc, term, span, st)
+
+    if st.extended and not st.result do
+      add_perturb_num(acc, term, span, st)
+    else
+      acc
+    end
+  end
+
+  defp walk({:nat, _} = term, span, st, acc) do
+    add_perturb_num(acc, term, span, st)
+  end
+
+  defp walk({:word, {:lit, _, _}, []} = term, span, st, acc) do
+    add_perturb_num(acc, term, span, st)
+  end
+
+  defp walk({:f32, {:flit, _}, []} = term, span, st, acc) do
+    add_perturb_num(acc, term, span, st)
+  end
+
+  defp walk({:pair, a, b}, span, st, acc) do
+    spans = child_spans(span, 2)
+
+    if st.extended and st.result do
+      {ta, tb} = pair_expected(st.expected, st)
+      acc = walk(a, Enum.at(spans, 0), arm_child(st, 0, ta), acc)
+      walk(b, Enum.at(spans, 1), arm_child(st, 1, tb), acc)
+    else
+      acc = walk(a, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+      walk(b, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    end
+  end
+
+  defp walk({:unf, seed, step_fn}, span, st, acc) do
+    spans = child_spans(span, 2)
+    acc = walk(seed, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+
+    if st.extended do
+      case step_fn do
+        {:lam, _q, seed_ty, _x, _body} ->
+          elem_ty = stream_elem_expected(st.expected, st)
+          step_ty = {:pi, :affine, seed_ty, "_", {:prod, elem_ty, seed_ty}}
+          walk(step_fn, Enum.at(spans, 1), arm_child(st, 1, step_ty), acc)
+
+        _ ->
+          walk(step_fn, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+      end
+    else
+      walk(step_fn, Enum.at(spans, 1), plain_child(st, 1, false), acc)
+    end
   end
 
   defp walk({:var, _} = t, span, st, acc) do
@@ -362,6 +1154,7 @@ defmodule Muro.Mutate do
       else
         acc
         |> add_replace_ctor(t, span, st)
+        |> add_redirect_result(t, span, st)
         |> add_replace_var(t, span, st)
         |> add_replace_call(t, span, st)
       end
@@ -370,12 +1163,14 @@ defmodule Muro.Mutate do
   end
 
   defp walk({:mnat, e, x, p, z, y, s} = t, span, st, acc) do
+    spans = child_spans(span, 4)
+
     acc =
       acc
       |> add_swap_arms(t, span, st)
+      |> add_redirect_arms(t, spans, st)
       |> add_replace_rec(t, span, st)
 
-    spans = child_spans(span, 4)
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
     acc = walk(z, Enum.at(spans, 2), arm_child(st, 2, motive_type(p, x, :ze)), acc)
     env = [{y, :nat} | st.env]
@@ -389,12 +1184,14 @@ defmodule Muro.Mutate do
   end
 
   defp walk({tag, e, x, p, bs} = t, span, st, acc) when tag in [:mwbool, :mopt] do
+    spans = child_spans(span, 2 + length(bs))
+
     acc =
       acc
       |> add_swap_arms(t, span, st)
+      |> add_redirect_arms(t, spans, st)
       |> add_replace_rec(t, span, st)
 
-    spans = child_spans(span, 2 + length(bs))
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
 
     Enum.with_index(bs)
@@ -407,14 +1204,16 @@ defmodule Muro.Mutate do
   end
 
   defp walk({:mdata, e, x, p, bs} = t, span, st, acc) do
+    spans = child_spans(span, 2 + length(bs))
+
     acc =
       acc
       |> add_swap_arms(t, span, st)
+      |> add_redirect_arms(t, spans, st)
       |> add_replace_rec(t, span, st)
 
-    spans = child_spans(span, 2 + length(bs))
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
-    scrut = scrut_type(e, st.env)
+    scrut = resolve_alias(st.spec_aliases, scrut_type(e, st.env))
 
     Enum.with_index(bs)
     |> Enum.reduce(acc, fn {{cname, binders, body}, i}, acc ->
@@ -427,12 +1226,14 @@ defmodule Muro.Mutate do
   end
 
   defp walk({:matom, e, x, p, bs} = t, span, st, acc) do
+    spans = child_spans(span, 2 + length(bs))
+
     acc =
       acc
       |> add_swap_arms(t, span, st)
+      |> add_redirect_arms(t, spans, st)
       |> add_replace_rec(t, span, st)
 
-    spans = child_spans(span, 2 + length(bs))
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
 
     Enum.with_index(bs)
@@ -569,6 +1370,54 @@ defmodule Muro.Mutate do
   defp open_pi({:pi, _, _, _, b}), do: b
   defp open_pi(_), do: :unknown
 
+  defp pair_expected(ty, st) do
+    case resolve_alias(st.spec_aliases, ty) do
+      {:prod, ta, tb} -> {ta, tb}
+      _ -> {:unknown, :unknown}
+    end
+  end
+
+  defp stream_elem_expected(ty, st) do
+    case resolve_alias(st.spec_aliases, ty) do
+      {:stream, elem_ty} -> elem_ty
+      _ -> :unknown
+    end
+  end
+
+  defp walk_ctor_app_args(t, span, st, acc) do
+    {{:var, cname}, args} = named_spine(t)
+    expected = resolve_alias(st.spec_aliases, st.expected)
+
+    case ctor_field_types(st.named, cname, expected) do
+      {:ok, field_tys} when length(field_tys) == length(args) ->
+        arg_items = extract_app_spine(t, span, st.path)
+
+        arg_items
+        |> Enum.zip(field_tys)
+        |> Enum.reduce(acc, fn {{arg, arg_span, arg_path}, fty}, acc ->
+          st1 = %{st | path: arg_path, result: true, under_app: false, expected: fty}
+          walk(arg, arg_span, st1, acc)
+        end)
+
+      _ ->
+        spans = child_spans(span, 2)
+        acc = walk(elem_child(t, 0), Enum.at(spans, 0), app_child(st, 0, true), acc)
+        walk(elem_child(t, 1), Enum.at(spans, 1), app_child(st, 1, false), acc)
+    end
+  end
+
+  defp extract_app_spine(t, span, path), do: extract_app_spine(t, span, path, [])
+
+  defp extract_app_spine({:app, f, a}, span, path, acc) do
+    spans = child_spans(span, 2)
+
+    extract_app_spine(f, Enum.at(spans, 0), path ++ [0], [
+      {a, Enum.at(spans, 1), path ++ [1]} | acc
+    ])
+  end
+
+  defp extract_app_spine(_head, _span, _path, acc), do: acc
+
   defp child_spans({_loc, kids}, n) when length(kids) == n, do: kids
   defp child_spans(_, n), do: List.duplicate(nil, n)
 
@@ -597,7 +1446,14 @@ defmodule Muro.Mutate do
   # the motive, instantiated at each constructor, converts. Fuel on that
   # comparison skips the pair.
   defp swap_pairs(acc, term, span, st, x, p, arms) do
-    Enum.reduce(pairs(length(arms)), acc, fn {i, j}, acc ->
+    pair_list =
+      if st.extended and length(arms) > 4 do
+        adjacent_first_pairs(length(arms))
+      else
+        pairs(length(arms))
+      end
+
+    Enum.reduce(pair_list, acc, fn {i, j}, acc ->
       {ci, bi} = Enum.at(arms, i)
       {cj, bj} = Enum.at(arms, j)
 
@@ -615,6 +1471,228 @@ defmodule Muro.Mutate do
       end
     end)
   end
+
+  defp adjacent_first_pairs(n) when n < 2, do: []
+
+  defp adjacent_first_pairs(n) do
+    adj = for i <- 0..(n - 2), do: {i, i + 1}
+    rest = for i <- 0..(n - 2), j <- (i + 1)..(n - 1), j != i + 1, do: {i, j}
+    adj ++ rest
+  end
+
+  defp add_redirect_arms(acc, _term, _spans, %{extended: false}), do: acc
+
+  defp add_redirect_arms(acc, {:mnat, _e, x, p, z, y, s} = term, spans, st) do
+    arms = [
+      {:ze, [], z, st.env, Enum.at(spans, 2)},
+      {{:su, {:var, y}}, [y], s, [{y, :nat} | st.env], Enum.at(spans, 3)}
+    ]
+
+    redirect_arm_pairs(acc, term, st, x, p, arms)
+  end
+
+  defp add_redirect_arms(acc, {tag, _e, x, p, bs} = term, spans, st)
+       when tag in [:mwbool, :mopt] do
+    arms =
+      bs
+      |> Enum.with_index()
+      |> Enum.map(fn {{c, binders, body}, i} ->
+        {word_ctor(c, binders), binders, body, word_arm_env(st, c, binders),
+         Enum.at(spans, i + 2)}
+      end)
+
+    redirect_arm_pairs(acc, term, st, x, p, arms)
+  end
+
+  defp add_redirect_arms(acc, {:mdata, e, x, p, bs} = term, spans, st) do
+    scrut = resolve_alias(st.spec_aliases, scrut_type(e, st.env))
+
+    arms =
+      bs
+      |> Enum.with_index()
+      |> Enum.map(fn {{c, binders, body}, i} ->
+        {ctor_term(c, binders), binders, body, arm_env(st, c, binders, scrut),
+         Enum.at(spans, i + 2)}
+      end)
+
+    redirect_arm_pairs(acc, term, st, x, p, arms)
+  end
+
+  defp add_redirect_arms(acc, {:matom, _e, x, p, bs} = term, spans, st) do
+    arms =
+      bs
+      |> Enum.with_index()
+      |> Enum.map(fn {{name, body}, i} ->
+        {{:atom, name}, [], body, st.env, Enum.at(spans, i + 2)}
+      end)
+
+    redirect_arm_pairs(acc, term, st, x, p, arms)
+  end
+
+  defp redirect_arm_pairs(acc, term, st, x, p, arms) do
+    n = length(arms)
+
+    if n < 2 do
+      acc
+    else
+      # Redirect arm i's target to another arm j's direct target (not a nested
+      # match), keeping arm j intact. Only emits when arm j's body does not
+      # depend on pattern binders absent from arm i.
+      ordered = for i <- 0..(n - 1), j <- 0..(n - 1), i != j, do: {i, j}
+
+      Enum.reduce(ordered, acc, fn {i, j}, acc ->
+        {ci, bi_binders, body_i, env_i, span_i} = Enum.at(arms, i)
+        {cj, bj_binders, body_j, _env_j, _span_j} = Enum.at(arms, j)
+        extra_binders = MapSet.new(bj_binders -- bi_binders)
+
+        if body_i == body_j or match_form?(body_j) or mentions_any?(body_j, extra_binders) do
+          acc
+        else
+          case motive_same?(p, x, ci, cj, st) do
+            :yes ->
+              redirected = put_arm(term, i, body_j)
+
+              push_with_env(
+                acc,
+                st,
+                env_i,
+                span_i,
+                "redirect_target",
+                body_i,
+                body_j,
+                replace_at(st.root, st.path, redirected)
+              )
+
+            _ ->
+              acc
+          end
+        end
+      end)
+    end
+  end
+
+  defp add_redirect_result(acc, _term, _span, %{extended: false}), do: acc
+
+  defp add_redirect_result(acc, term, span, st) do
+    if st.result and not ctor_form?(term, st) and not match_form?(term) and not pair_form?(term) and
+         st.expected not in [:unknown, nil] do
+      expected = resolve_alias(st.spec_aliases, st.expected)
+
+      state_vars =
+        st.env
+        |> Enum.reverse()
+        |> Enum.flat_map(fn
+          {_n, :unknown} ->
+            []
+
+          {n, nty} ->
+            if {:var, n} != term and
+                 types_conv?(expected, resolve_alias(st.spec_aliases, nty), st) == :yes do
+              [{:var, n}]
+            else
+              []
+            end
+        end)
+
+      if state_vars == [] do
+        acc
+      else
+        data_nullaries =
+          if data_type?(expected, st.named) do
+            Enum.filter(nullaries(expected, st), &(&1 != term))
+          else
+            []
+          end
+
+        Enum.reduce(state_vars ++ data_nullaries, acc, fn alt, acc ->
+          push(
+            acc,
+            st,
+            span,
+            "redirect_target",
+            term,
+            alt,
+            replace_at(st.root, st.path, alt)
+          )
+        end)
+      end
+    else
+      acc
+    end
+  end
+
+  defp add_perturb_num(acc, :ze = term, span, st) do
+    push(acc, st, span, "perturb_num", term, {:nat, 1}, replace_at(st.root, st.path, {:nat, 1}))
+  end
+
+  defp add_perturb_num(acc, {:nat, n} = term, span, st) when is_integer(n) and n >= 0 do
+    alts =
+      cond do
+        n == 0 -> [{:nat, 1}]
+        n == 1 -> [:ze, {:nat, 2}]
+        true -> [{:nat, n - 1}, {:nat, n + 1}, :ze]
+      end
+
+    Enum.reduce(alts, acc, fn alt, acc ->
+      push(acc, st, span, "perturb_num", term, alt, replace_at(st.root, st.path, alt))
+    end)
+  end
+
+  defp add_perturb_num(acc, {:word, {:lit, kind, n}, []} = term, span, st) do
+    max_w = word_max(kind)
+
+    alts =
+      []
+      |> add_if(n > 0, {:word, {:lit, kind, n - 1}, []})
+      |> add_if(n < max_w, {:word, {:lit, kind, n + 1}, []})
+      |> add_if(n > 1, {:word, {:lit, kind, 0}, []})
+
+    Enum.reduce(alts, acc, fn alt, acc ->
+      push(acc, st, span, "perturb_num", term, alt, replace_at(st.root, st.path, alt))
+    end)
+  end
+
+  defp add_perturb_num(acc, {:f32, {:flit, bits}, []} = term, span, st) do
+    alts =
+      []
+      |> add_if(bits != 0, {:f32, {:flit, 0}, []})
+      |> add_if(bits != 0x3F800000, {:f32, {:flit, 0x3F800000}, []})
+
+    Enum.reduce(alts, acc, fn alt, acc ->
+      push(acc, st, span, "perturb_num", term, alt, replace_at(st.root, st.path, alt))
+    end)
+  end
+
+  defp word_max(:u8), do: 255
+  defp word_max(:u32), do: 4_294_967_295
+  defp word_max(:u64), do: 18_446_744_073_709_551_615
+  defp word_max(:i64), do: 9_223_372_036_854_775_807
+
+  defp match_form?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom, :munit],
+    do: true
+
+  defp match_form?({:mnat, _, _, _, _, _, _}), do: true
+  defp match_form?({:memp, _, _, _}), do: true
+  defp match_form?(_), do: false
+
+  defp pair_form?({:pair, _, _}), do: true
+  defp pair_form?(_), do: false
+
+  defp data_type?(ty, book) do
+    case elem(named_spine(ty), 0) do
+      {:var, n} -> Enum.any?(book, &(Map.get(&1, :kind) == :data and Map.get(&1, :name) == n))
+      _ -> false
+    end
+  end
+
+  defp resolve_alias(aliases, {:var, n}) do
+    case Map.fetch(aliases, n) do
+      {:ok, target} when target != {:var, n} -> resolve_alias(aliases, target)
+      _ -> {:var, n}
+    end
+  end
+
+  defp resolve_alias(_aliases, ty), do: ty
 
   defp motive_same?(p, x, ci, cj, st) do
     types_conv?(subst_name(p, x, ci), subst_name(p, x, cj), st)
@@ -839,7 +1917,7 @@ defmodule Muro.Mutate do
 
     case call_head(head, st) do
       {:def, name} ->
-        case declared_type(st.named, name) do
+        case declared_type(st.named, name, st.def_mode) do
           nil ->
             acc
 
@@ -946,7 +2024,7 @@ defmodule Muro.Mutate do
         end
 
       {:def, n} ->
-        declared_type(st.named, n)
+        declared_type(st.named, n, st.def_mode)
 
       _ ->
         nil
@@ -1035,6 +2113,8 @@ defmodule Muro.Mutate do
   defp add_if(list, true, item), do: list ++ [item]
   defp add_if(list, false, _), do: list
 
+  defp types_conv?(a, a, _st), do: :yes
+
   defp types_conv?(a, b, st) do
     with {:ok, da} <- Ast.to_db(a, env_names(st.env), st.scope),
          {:ok, db} <- Ast.to_db(b, env_names(st.env), st.scope) do
@@ -1051,8 +2131,9 @@ defmodule Muro.Mutate do
     if st.expected in [:unknown, nil] do
       :no
     else
+      expected = resolve_alias(st.spec_aliases, st.expected)
       {_, result} = peel_pi(ctor_type_of(term, data))
-      unify_app(result, st.expected, %{})
+      unify_app(result, expected, %{})
     end
   end
 
@@ -1402,8 +2483,15 @@ defmodule Muro.Mutate do
     end
   end
 
-  defp declared_type(book, name) do
+  defp declared_type(book, name, :run) do
     case Enum.find(book, &(Map.get(&1, :name) == name and run_def?(&1))) do
+      nil -> nil
+      d -> d.type
+    end
+  end
+
+  defp declared_type(book, name, :evidence) do
+    case Enum.find(book, &(Map.get(&1, :name) == name and (run_def?(&1) or evidence_def?(&1)))) do
       nil -> nil
       d -> d.type
     end
@@ -1449,38 +2537,84 @@ defmodule Muro.Mutate do
 
   # -- emit a candidate -------------------------------------------------------
 
-  defp push(acc, %{max: max} = _st, _span, _op, _before, _after, _body) when length(acc) >= max do
+  defp push(acc, st, span, op, before, later, new_body) do
+    push_with_env(acc, st, st.env, span, op, before, later, new_body)
+  end
+
+  defp push_with_env(
+         {list, _seen, _total, _counts} = acc,
+         %{max: max} = _st,
+         _env,
+         _span,
+         _op,
+         _before,
+         _after,
+         _body
+       )
+       when length(list) >= max do
     acc
   end
 
-  defp push(acc, st, span, op, before, later, new_body) do
-    if before == later or new_body == st.root do
-      acc
-    else
+  defp push_with_env(
+         {list, seen, total, counts} = acc,
+         st,
+         env,
+         span,
+         op,
+         before,
+         later,
+         new_body
+       ) do
+    loc = loc_text(st.file, focus_loc(span, st.fallback))
+    site_key = {op, loc}
+
+    cond do
+      before == later or new_body == st.root ->
+        acc
+
+      st.extended and new_body in seen ->
+        acc
+
+      st.extended and Map.get(counts, site_key, 0) >= st.site_cap ->
+        {list, MapSet.put(seen, new_body), total + 1, counts}
+
+      true ->
+        mutant = %{
+          id: "#{st.def_name}##{length(list) + 1}",
+          def: st.def_name,
+          operator: op,
+          location: loc,
+          before_named: before,
+          after_named: later,
+          show_env: env,
+          named_body: new_body,
+          index: st.index,
+          deps: st.deps,
+          dep_upstreams: st.dep_upstreams,
+          discard: nil,
+          killed_by: []
+        }
+
+        seen1 = if st.extended, do: MapSet.put(seen, new_body), else: seen
+        counts1 = Map.update(counts, site_key, 1, &(&1 + 1))
+        {list ++ [mutant], seen1, total + 1, counts1}
+    end
+  end
+
+  defp materialize_mutants(mutants, scope) do
+    Enum.map(mutants, fn m ->
       db_body =
-        case Ast.to_db(new_body, [], st.scope) do
+        case Ast.to_db(m.named_body, [], scope) do
           {:ok, t} -> t
           _ -> :error
         end
 
-      loc = loc_text(st.file, focus_loc(span, st.fallback))
-
-      mutant = %{
-        id: "#{st.def_name}##{length(acc) + 1}",
-        def: st.def_name,
-        operator: op,
-        location: loc,
-        before: show_term(before, st.env, st.scope),
-        after: show_term(later, st.env, st.scope),
-        db_body: db_body,
-        index: st.index,
-        deps: st.deps,
-        discard: nil,
-        killed_by: []
-      }
-
-      acc ++ [mutant]
-    end
+      m
+      |> Map.put(:before, show_term(m.before_named, m.show_env, scope))
+      |> Map.put(:after, show_term(m.after_named, m.show_env, scope))
+      |> Map.put(:db_body, db_body)
+      |> Map.drop([:before_named, :after_named, :show_env, :named_body])
+    end)
   end
 
   defp focus_loc({loc, _}, _fallback) when is_tuple(loc), do: line_col(loc)
@@ -1589,25 +2723,38 @@ defmodule Muro.Mutate do
 
   # -- classify ---------------------------------------------------------------
 
-  defp judge_all(mutants, db, fuel, conc, on_mutant) do
-    mutants
-    |> Task.async_stream(&classify(&1, db, fuel),
-      ordered: true,
-      timeout: :infinity,
-      max_concurrency: max(conc, 1)
-    )
-    |> Enum.map(fn
-      {:ok, m} ->
-        on_mutant.(m)
-        m
+  defp judge_all(mutants, db, fuel, conc, timeout_ms, on_mutant) do
+    stream_opts =
+      [
+        ordered: true,
+        timeout: timeout_ms || :infinity,
+        max_concurrency: max(conc, 1)
+      ] ++ if(is_integer(timeout_ms), do: [on_timeout: :kill_task], else: [])
 
-      {:exit, reason} ->
+    results =
+      mutants
+      |> Task.async_stream(&classify(&1, db, fuel), stream_opts)
+      |> Enum.to_list()
+
+    Enum.zip(mutants, results)
+    |> Enum.map(fn
+      {_raw, {:ok, {m, meta}}} ->
+        on_mutant.(m)
+        {m, meta}
+
+      {raw, {:exit, :timeout}} ->
+        m = finish(raw, "timeout", nil, [])
+        on_mutant.(m)
+        {m, %{outcome: "timeout", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
+
+      {_raw, {:exit, reason}} ->
         exit(reason)
     end)
   end
 
   defp classify(%{db_body: :error} = m, _db, _fuel) do
-    finish(m, "discarded", :type, [])
+    {finish(m, "discarded", :type, []),
+     %{outcome: "discarded", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
   end
 
   defp classify(m, db, fuel) do
@@ -1624,16 +2771,25 @@ defmodule Muro.Mutate do
     case checked do
       {:error, msg} ->
         cond do
-          Check.out_of_fuel?(msg) -> finish(m, "out_of_fuel", nil, [])
-          termination?(msg) -> finish(m, "discarded", :termination, [])
-          true -> finish(m, "discarded", :type, [])
+          Check.out_of_fuel?(msg) ->
+            {finish(m, "out_of_fuel", nil, []),
+             %{outcome: "out_of_fuel", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
+
+          termination?(msg) ->
+            {finish(m, "discarded", :termination, []),
+             %{outcome: "discarded", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
+
+          true ->
+            {finish(m, "discarded", :type, []),
+             %{outcome: "discarded", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
         end
 
       :ok ->
         # The probe is a fraction of the re-check fuel. Out of fuel here is
         # not equivalence, so the mutant is re-checked at the full fuel.
         if equivalent?(db, orig.body, m.db_body, probe_fuel(fuel)) do
-          finish(m, "equivalent", nil, [])
+          {finish(m, "equivalent", nil, []),
+           %{outcome: "equivalent", direct_failed: MapSet.new(), direct_oof: MapSet.new()}}
         else
           recheck(m, book, fuel)
         end
@@ -1652,18 +2808,24 @@ defmodule Muro.Mutate do
         end
       end)
 
-    real = Enum.reject(fails, fn {_, msg} -> Check.out_of_fuel?(msg) end)
+    {oof, real} = Enum.split_with(fails, fn {_, msg} -> Check.out_of_fuel?(msg) end)
+    direct_failed = MapSet.new(real, fn {dep, _} -> dep.name end)
+    direct_oof = MapSet.new(oof, fn {dep, _} -> dep.name end)
 
     cond do
       real != [] ->
         killed = Enum.map(real, fn {dep, _} -> %{name: dep.name, location: dep.location} end)
-        finish(m, "killed", nil, killed)
 
-      fails != [] ->
-        finish(m, "out_of_fuel", nil, [])
+        {finish(m, "killed", nil, killed),
+         %{outcome: "killed", direct_failed: direct_failed, direct_oof: direct_oof}}
+
+      oof != [] ->
+        {finish(m, "out_of_fuel", nil, []),
+         %{outcome: "out_of_fuel", direct_failed: direct_failed, direct_oof: direct_oof}}
 
       true ->
-        finish(m, "surviving", nil, [])
+        {finish(m, "surviving", nil, []),
+         %{outcome: "surviving", direct_failed: direct_failed, direct_oof: direct_oof}}
     end
   end
 
@@ -1761,13 +2923,16 @@ defmodule Muro.Mutate do
     |> Map.put(:outcome, outcome)
     |> Map.put(:discard, discard)
     |> Map.put(:killed_by, killed_by)
-    |> Map.drop([:db_body, :index, :deps])
+    |> Map.drop([:db_body, :index, :deps, :dep_upstreams])
   end
 
   # -- report -----------------------------------------------------------------
 
-  defp pack(path, mutants, defs) do
-    summary = %{
+  defp pack(path, judged, raw_defs, truncation, flags) do
+    mutants = Enum.map(judged, fn {m, _meta} -> m end)
+    timeout_n = count(mutants, "timeout")
+
+    base_summary = %{
       killed: count(mutants, "killed"),
       surviving: count(mutants, "surviving"),
       equivalent: count(mutants, "equivalent"),
@@ -1775,7 +2940,139 @@ defmodule Muro.Mutate do
       discarded: count(mutants, "discarded")
     }
 
-    %{book: path, version: app_version(), summary: summary, defs: defs, mutants: mutants}
+    summary =
+      if flags.timeout_enabled or flags.evidence or timeout_n > 0 do
+        Map.put(base_summary, :timeout, timeout_n)
+      else
+        base_summary
+      end
+
+    theorems = Enum.map(raw_defs, &summarize_def_theorems(&1, judged))
+
+    defs =
+      Enum.map(raw_defs, fn d ->
+        %{
+          name: d.name,
+          rechecked: d.rechecked,
+          evidence: d.evidence,
+          evidence_names: d.evidence_names
+        }
+      end)
+
+    %{
+      book: path,
+      version: app_version(),
+      summary: summary,
+      defs: defs,
+      mutants: mutants,
+      theorems: theorems,
+      truncation: truncation,
+      evidence: flags.evidence,
+      extended: flags.extended
+    }
+  end
+
+  defp summarize_def_theorems(def_info, judged) do
+    pairs = Enum.filter(judged, fn {m, _meta} -> m.def == def_info.name end)
+    mutants = Enum.map(pairs, &elem(&1, 0))
+    valid_pairs = Enum.filter(pairs, fn {m, _} -> m.outcome in ["killed", "surviving"] end)
+    oof_n = count(mutants, "out_of_fuel")
+    timeout_n = count(mutants, "timeout")
+    {type_n, term_n} = discard_split(mutants)
+
+    upstreams = def_info.dep_upstreams
+
+    per_theorem =
+      Enum.map(def_info.theorem_deps, fn thm ->
+        thm_up = Map.get(upstreams, thm.name, MapSet.new())
+
+        stats =
+          Enum.reduce(
+            valid_pairs,
+            %{direct: 0, via: 0, via_names: MapSet.new(), survived: 0, uncertain: 0},
+            fn {_m, meta}, acc ->
+              cond do
+                thm.name in meta.direct_failed ->
+                  %{acc | direct: acc.direct + 1}
+
+                not MapSet.disjoint?(thm_up, meta.direct_failed) ->
+                  hit = MapSet.intersection(thm_up, meta.direct_failed)
+
+                  %{
+                    acc
+                    | via: acc.via + 1,
+                      via_names: MapSet.union(acc.via_names, hit)
+                  }
+
+                thm.name in meta.direct_oof or not MapSet.disjoint?(thm_up, meta.direct_oof) ->
+                  %{acc | uncertain: acc.uncertain + 1}
+
+                true ->
+                  %{acc | survived: acc.survived + 1}
+              end
+            end
+          )
+
+        {thm, stats}
+      end)
+
+    broken_directly =
+      for {thm, st} <- per_theorem, st.direct > 0 do
+        %{name: thm.name, location: thm.location, kills: st.direct}
+      end
+
+    broken_via =
+      for {thm, st} <- per_theorem, st.direct == 0 and st.via > 0 do
+        %{
+          name: thm.name,
+          location: thm.location,
+          via: st.via_names |> MapSet.to_list() |> Enum.sort(),
+          kills: st.via
+        }
+      end
+
+    surviving_theorems =
+      for {thm, st} <- per_theorem,
+          st.direct == 0 and st.via == 0 and st.survived > 0 and st.uncertain == 0 and
+            oof_n == 0 and timeout_n == 0 do
+        %{name: thm.name, location: thm.location}
+      end
+
+    uncertain_theorems =
+      for {thm, st} <- per_theorem,
+          st.direct == 0 and st.via == 0 and
+            (st.uncertain > 0 or
+               ((oof_n > 0 or timeout_n > 0) and (st.survived > 0 or valid_pairs == []))) do
+        %{name: thm.name, location: thm.location}
+      end
+
+    untested_theorems =
+      for {thm, st} <- per_theorem,
+          st.direct == 0 and st.via == 0 and st.survived == 0 and st.uncertain == 0 and
+            oof_n == 0 and timeout_n == 0 do
+        %{name: thm.name, location: thm.location}
+      end
+
+    %{
+      def: def_info.name,
+      mode: def_info.mode,
+      theorems_rechecked: length(def_info.theorem_deps),
+      total_mutants: length(mutants),
+      valid_mutants: length(valid_pairs),
+      killed_mutants: count(mutants, "killed"),
+      surviving_mutants: count(mutants, "surviving"),
+      equivalent_mutants: count(mutants, "equivalent"),
+      invalid_mutants: type_n + term_n,
+      invalid_type: type_n,
+      invalid_termination: term_n,
+      out_of_fuel_mutants: oof_n,
+      timeout_mutants: timeout_n,
+      broken_directly: broken_directly,
+      broken_via: broken_via,
+      surviving_theorems: surviving_theorems,
+      uncertain_theorems: uncertain_theorems,
+      untested_theorems: untested_theorems
+    }
   end
 
   defp count(mutants, outcome), do: Enum.count(mutants, &(&1.outcome == outcome))
@@ -1845,23 +3142,34 @@ defmodule Muro.Mutate do
 
   # -- json -------------------------------------------------------------------
 
-  defp mutant_json(m) do
-    {:obj,
-     [
-       {"id", {:str, m.id}},
-       {"def", {:str, m.def}},
-       {"operator", {:str, m.operator}},
-       {"location", {:str, m.location}},
-       {"before", {:str, m.before}},
-       {"after", {:str, Map.fetch!(m, :after)}},
-       {"outcome", {:str, m.outcome}},
-       {"killed_by",
-        {:arr,
-         Enum.map(m.killed_by, fn k ->
-           {:obj, [{"name", {:str, k.name}}, {"location", {:str, k.location}}]}
-         end)}}
-     ]}
+  defp mutant_json(m, extended?) do
+    base = [
+      {"id", {:str, m.id}},
+      {"def", {:str, m.def}},
+      {"operator", {:str, m.operator}},
+      {"location", {:str, m.location}},
+      {"before", {:str, m.before}},
+      {"after", {:str, Map.fetch!(m, :after)}},
+      {"outcome", {:str, m.outcome}},
+      {"killed_by",
+       {:arr,
+        Enum.map(m.killed_by, fn k ->
+          {:obj, [{"name", {:str, k.name}}, {"location", {:str, k.location}}]}
+        end)}}
+    ]
+
+    fields =
+      if extended? and m.discard != nil do
+        base ++ [{"discard_reason", {:str, Atom.to_string(m.discard)}}]
+      else
+        base
+      end
+
+    {:obj, fields}
   end
+
+  defp maybe_int_json(n) when is_integer(n), do: {:int, n}
+  defp maybe_int_json(_), do: :null
 
   defp json_object(pairs) do
     inner = Enum.map_join(pairs, ",", fn {k, v} -> json_string(k) <> ":" <> json_value(v) end)
@@ -1870,6 +3178,9 @@ defmodule Muro.Mutate do
 
   defp json_value({:str, s}), do: json_string(s)
   defp json_value({:int, n}) when is_integer(n), do: Integer.to_string(n)
+  defp json_value({:bool, true}), do: "true"
+  defp json_value({:bool, false}), do: "false"
+  defp json_value(:null), do: "null"
   defp json_value({:obj, pairs}), do: json_object(pairs)
   defp json_value({:arr, xs}), do: "[" <> Enum.map_join(xs, ",", &json_value/1) <> "]"
 
