@@ -447,6 +447,13 @@ defmodule Muro.Mutate do
     walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
   end
 
+  defp walk({:munit, e, x, p, u}, span, st, acc) do
+    spans = child_spans(span, 3)
+    acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
+    expected = motive_type(p, x, :one)
+    walk(u, Enum.at(spans, 2), arm_child(st, 2, expected), acc)
+  end
+
   defp walk({:rwt, e, _, _, t}, span, st, acc) do
     spans = child_spans(span, 3)
     acc = walk(e, Enum.at(spans, 0), plain_child(st, 0, false), acc)
@@ -1717,6 +1724,10 @@ defmodule Muro.Mutate do
   defp perm_struct?(book, {:mnat, e, p, z, s}, {:mnat, e1, p1, z1, s1}, fuel) do
     perm_eq?(book, e, e1, fuel) and perm_eq?(book, p, p1, fuel) and perm_eq?(book, z, z1, fuel) and
       perm_eq?(book, s, s1, fuel)
+  end
+
+  defp perm_struct?(book, {:munit, e, p, u}, {:munit, e1, p1, u1}, fuel) do
+    perm_eq?(book, e, e1, fuel) and perm_eq?(book, p, p1, fuel) and perm_eq?(book, u, u1, fuel)
   end
 
   defp perm_struct?(book, {tag, e, p, bs}, {tag, e1, p1, bs1}, fuel)

@@ -525,6 +525,11 @@ defmodule Muro.Fill.Enum do
      end)}
   end
 
+  def subst({:munit, scrut, motive, motive_body, arm}, name, replacement) do
+    {:munit, subst(scrut, name, replacement), motive,
+     subst_shadow(motive_body, motive, name, replacement), subst(arm, name, replacement)}
+  end
+
   def subst({:idt, ty, left, right}, name, replacement) do
     {:idt, subst(ty, name, replacement), subst(left, name, replacement),
      subst(right, name, replacement)}
@@ -629,6 +634,11 @@ defmodule Muro.Fill.Enum do
         bound2 = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
         refers?(body, name, bound2)
       end)
+  end
+
+  defp refers?({:munit, scrut, motive, motive_body, arm}, name, bound) do
+    refers?(scrut, name, bound) or refers?(motive_body, name, MapSet.put(bound, motive)) or
+      refers?(arm, name, bound)
   end
 
   defp refers?({:idt, ty, left, right}, name, bound) do

@@ -460,6 +460,12 @@ defmodule Muro.Emit.JS do
     session_use(scrut, index, bound) || session_use(motive, index, bind(bound, x))
   end
 
+  defp session_use({:munit, scrut, x, motive, arm}, index, bound) do
+    session_use(scrut, index, bound) ||
+      session_use(motive, index, bind(bound, x)) ||
+      session_use(arm, index, bound)
+  end
+
   defp session_use({:rwt, eq, x, motive, body}, index, bound) do
     session_use(eq, index, bound) ||
       session_use(motive, index, bind(bound, x)) ||

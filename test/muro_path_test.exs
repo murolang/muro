@@ -3506,6 +3506,10 @@ defmodule Muro.PathTest do
       refute elixir_src =~ "bagCountKey"
       refute elixir_src =~ "boolIsSet"
       refute elixir_src =~ "listNatIsSet"
+      refute elixir_src =~ "boolToNat"
+      refute elixir_src =~ "natToBool"
+      refute elixir_src =~ "listHeadOr"
+      refute elixir_src =~ "listTail"
     end
 
     test "pdiscr and Unit match round-trip Print.term, preserve multi-arm tt data match, and project bdry" do
@@ -3709,6 +3713,90 @@ defmodule Muro.PathTest do
 
       hover_p = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 13})
       assert hover_p["contents"]["value"] =~ "Nat"
+    end
+
+    test "Unit match (:munit) works across Mutate, Fill, Run, Emit.Js, and Repr" do
+      # Fill.show, Fill.refers?, and Fill.Enum.subst handle :munit with motive binder shadowing.
+      munit_term = {:munit, {:var, "u"}, "x", {:var, "x"}, {:su, {:var, "x"}}}
+      assert Muro.Fill.show(munit_term) == "match u motive (λ x → x) | tt => suc(x)"
+
+      nested = {:munit, {:var, "u"}, "_", :nat, {:munit, {:var, "v"}, "_", :nat, :ze}}
+
+      assert Muro.Fill.show(nested) ==
+               "match u motive (λ _ → Nat) | tt => (match v motive (λ _ → Nat) | tt => 0)"
+
+      assert Muro.Fill.refers?(munit_term, "x")
+      refute Muro.Fill.refers?({:munit, {:var, "u"}, "x", {:var, "x"}, :ze}, "x")
+      assert Muro.Fill.refers?({:munit, {:var, "u"}, "y", {:var, "x"}, :ze}, "x")
+
+      assert Muro.Fill.Enum.subst(munit_term, "x", :ze) ==
+               {:munit, {:var, "u"}, "x", {:var, "x"}, {:su, :ze}}
+
+      assert Muro.Fill.Enum.subst({:munit, {:var, "u"}, "y", {:var, "x"}, :ze}, "x", :nat) ==
+               {:munit, {:var, "u"}, "y", :nat, :ze}
+
+      # Mutate skips the motive of :munit and does not mutate types inside it.
+      munit_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_munit_tools_#{System.unique_integer([:positive])}.muro"
+        )
+
+      munit_src = """
+      def unitVal : run Π (u : Unit) → Nat :=
+        λ (u : Unit) →
+          match u motive (λ _ → Nat)
+            | tt => suc 0
+
+      def unitDep : run match tt motive (λ _ → Type) | tt => Nat :=
+        suc 0
+      """
+
+      try do
+        File.write!(munit_tmp, munit_src)
+        assert {:ok, mut_report} = Muro.Mutate.report(munit_tmp)
+        assert is_list(mut_report.mutants)
+        assert Enum.all?(mut_report.mutants, &(&1.before != "Nat" and &1.after != "Type"))
+
+        # Run evaluates a Unit match and unfolds a dependent Unit-match codomain.
+        assert {:ok, "1"} = Muro.Run.eval(munit_tmp, "unitVal", ["tt"])
+        assert {:ok, "1"} = Muro.Run.eval(munit_tmp, "unitDep", [])
+      after
+        File.rm(munit_tmp)
+      end
+
+      # Emit.JS handles :munit with a motive binder that shares a session name.
+      js_src = """
+      session S := end
+
+      def f : run Π (u : Unit) → Nat :=
+        λ (u : Unit) →
+          match u motive (λ S → Nat)
+            | tt => 0
+      """
+
+      assert {:ok, js_book} = Parser.parse(js_src)
+      assert check_src(js_src) == :ok
+      assert {:ok, js_out, js_dts} = Muro.Emit.JS.render(js_book, "unit_js")
+      assert is_binary(js_out)
+      assert is_binary(js_dts)
+
+      # Repr refuses a :munit constraint as an unsupported match evidence field.
+      repr_munit_src = """
+      def UnitOk : spec Π (u : Unit) → Type :=
+        λ (u : Unit) →
+          match u motive (λ _ → Type)
+            | tt => Unit
+
+      data UnitRow : Type where
+        mkUnitRow : Π (x : Nat) → Π (u : Unit) → Π (ok : UnitOk u) → UnitRow
+
+      repr UnitRow := map open { "x" => integer, "u" => null }
+      """
+
+      assert {:error, msg} = check_src(repr_munit_src)
+      assert msg =~ "constructor mkUnitRow field ok: a match evidence field is not supported"
+      refute msg =~ "fields but the shape binds"
     end
   end
 end

@@ -1927,6 +1927,15 @@ defmodule Muro.Repr do
   defp parse_constraint({:mnat, _, _, _, _, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
     do: {:unsupported_match}
 
+  defp parse_constraint({:munit, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
+    do: {:unsupported_match}
+
+  defp parse_constraint({:munit, _, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
+    do: {:unsupported_match}
+
+  defp parse_constraint({:munit, _, _, _, _}, _env, _ctx, _fuel, _next_id, _allow_const),
+    do: {:unsupported_match}
+
   defp parse_constraint({:mdata, scrut, arms}, env, ctx, fuel, next_id, allow_const)
        when fuel > 0 do
     case scrut do
@@ -2357,6 +2366,9 @@ defmodule Muro.Repr do
 
     {:mdata, subst_norm(e, subst), arms1}
   end
+
+  defp subst_norm({:munit, e, u}, subst),
+    do: {:munit, subst_norm(e, subst), subst_norm(u, subst)}
 
   defp subst_norm(other, _subst), do: other
 
@@ -2842,6 +2854,8 @@ defmodule Muro.Repr do
     {:mdata, norm_db(e, env), arms}
   end
 
+  defp norm_db({:munit, e, _p, u}, env), do: {:munit, norm_db(e, env), norm_db(u, env)}
+
   defp norm_db(other, _env), do: other
 
   defp norm_named({:var, n}, pnames, binders) when is_binary(n) do
@@ -2966,6 +2980,9 @@ defmodule Muro.Repr do
     {:mdata, norm_named(e, pnames, binders), arms}
   end
 
+  defp norm_named({:munit, e, _x, _p, u}, pnames, binders),
+    do: {:munit, norm_named(e, pnames, binders), norm_named(u, pnames, binders)}
+
   defp norm_named(other, _pnames, _binders), do: other
 
   defp norm_named_subst({:var, n}, subst) when is_binary(n) do
@@ -3071,6 +3088,9 @@ defmodule Muro.Repr do
 
     {:mdata, norm_named_subst(e, subst), arms}
   end
+
+  defp norm_named_subst({:munit, e, _x, _p, u}, subst),
+    do: {:munit, norm_named_subst(e, subst), norm_named_subst(u, subst)}
 
   defp norm_named_subst(other, _subst), do: other
 
