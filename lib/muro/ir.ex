@@ -2405,35 +2405,36 @@ defmodule Muro.IR do
     end)
   end
 
-  defp free_names({:var, name}, bound) do
+  @doc false
+  def free_names({:var, name}, bound) do
     if MapSet.member?(bound, name), do: [], else: [name]
   end
 
-  defp free_names({:lam, _, a, x, t}, bound) do
+  def free_names({:lam, _, a, x, t}, bound) do
     free_names(a, bound) ++ free_names(t, MapSet.put(bound, x))
   end
 
-  defp free_names({:pi, _, a, x, b}, bound) do
+  def free_names({:pi, _, a, x, b}, bound) do
     free_names(a, bound) ++ free_names(b, MapSet.put(bound, x))
   end
 
-  defp free_names({:letp, e, a, b, t}, bound) do
+  def free_names({:letp, e, a, b, t}, bound) do
     free_names(e, bound) ++ free_names(t, bound |> MapSet.put(a) |> MapSet.put(b))
   end
 
-  defp free_names({:mnat, e, x, p, z, y, s}, bound) do
+  def free_names({:mnat, e, x, p, z, y, s}, bound) do
     free_names(e, bound) ++
       free_names(p, MapSet.put(bound, x)) ++
       free_names(z, bound) ++ free_names(s, MapSet.put(bound, y))
   end
 
-  defp free_names({:matom, e, x, p, bs}, bound) do
+  def free_names({:matom, e, x, p, bs}, bound) do
     free_names(e, bound) ++
       free_names(p, MapSet.put(bound, x)) ++
       Enum.flat_map(bs, fn {_n, body} -> free_names(body, bound) end)
   end
 
-  defp free_names({:mdata, e, x, p, bs}, bound) do
+  def free_names({:mdata, e, x, p, bs}, bound) do
     free_names(e, bound) ++
       free_names(p, MapSet.put(bound, x)) ++
       Enum.flat_map(bs, fn {_c, binders, body} ->
@@ -2441,15 +2442,15 @@ defmodule Muro.IR do
       end)
   end
 
-  defp free_names({:memp, e, x, p}, bound) do
+  def free_names({:memp, e, x, p}, bound) do
     free_names(e, bound) ++ free_names(p, MapSet.put(bound, x))
   end
 
-  defp free_names({:munit, e, x, p, u}, bound) do
+  def free_names({:munit, e, x, p, u}, bound) do
     free_names(e, bound) ++ free_names(p, MapSet.put(bound, x)) ++ free_names(u, bound)
   end
 
-  defp free_names({tag, e, x, p, bs}, bound) when tag in [:mwbool, :mopt] do
+  def free_names({tag, e, x, p, bs}, bound) when tag in [:mwbool, :mopt] do
     free_names(e, bound) ++
       free_names(p, MapSet.put(bound, x)) ++
       Enum.flat_map(bs, fn {_c, binders, body} ->
@@ -2457,24 +2458,24 @@ defmodule Muro.IR do
       end)
   end
 
-  defp free_names({:rwt, e, x, p, t}, bound) do
+  def free_names({:rwt, e, x, p, t}, bound) do
     free_names(e, bound) ++ free_names(p, MapSet.put(bound, x)) ++ free_names(t, bound)
   end
 
-  defp free_names({:pathp, x, ty, a, b}, bound) do
+  def free_names({:pathp, x, ty, a, b}, bound) do
     free_names(ty, MapSet.put(bound, x)) ++ free_names(a, bound) ++ free_names(b, bound)
   end
 
-  defp free_names({:plam, x, t}, bound) do
+  def free_names({:plam, x, t}, bound) do
     free_names(t, MapSet.put(bound, x))
   end
 
-  defp free_names({:coe, r, s, i, a, e}, bound) do
+  def free_names({:coe, r, s, i, a, e}, bound) do
     free_names(r, bound) ++
       free_names(s, bound) ++ free_names(a, MapSet.put(bound, i)) ++ free_names(e, bound)
   end
 
-  defp free_names({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound) do
+  def free_names({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, bound) do
     free_names(r, bound) ++
       free_names(s, bound) ++
       free_names(a, MapSet.put(bound, j)) ++
@@ -2484,20 +2485,20 @@ defmodule Muro.IR do
       free_names(c, MapSet.put(bound, jc))
   end
 
-  defp free_names({:nu, x, t}, bound) do
+  def free_names({:nu, x, t}, bound) do
     free_names(t, MapSet.put(bound, x))
   end
 
-  defp free_names({:unf, s, {:lam, _, a, x, t}}, bound) do
+  def free_names({:unf, s, {:lam, _, a, x, t}}, bound) do
     free_names(s, bound) ++ free_names(a, bound) ++ free_names(t, MapSet.put(bound, x))
   end
 
-  defp free_names(t, bound) when is_tuple(t) do
+  def free_names(t, bound) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.flat_map(&free_names(&1, bound))
   end
 
-  defp free_names(t, bound) when is_list(t), do: Enum.flat_map(t, &free_names(&1, bound))
-  defp free_names(_t, _bound), do: []
+  def free_names(t, bound) when is_list(t), do: Enum.flat_map(t, &free_names(&1, bound))
+  def free_names(_t, _bound), do: []
 
   defp uniq(xs), do: uniq(xs, MapSet.new(), [])
   defp uniq([], _seen, acc), do: Enum.reverse(acc)
