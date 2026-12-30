@@ -174,6 +174,12 @@ defmodule Muro.PathTest do
          "def bad : evidence Π (-n : Nat) → Nat := coe i0 i1 (λ _ → Π (-n : Nat) → Nat) (λ (-n : Nat) → 0)\n"},
         {"muro_coe_affine_pi_dup_#{uid}.muro",
          "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc x : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc x) i : (_ : I) → Trunc Nat}) f\n"},
+        {"muro_coe_affine_pi_reuse_end_#{uid}.muro",
+         "def bad : evidence Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → Π (x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} := λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → coe i0 i1 (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat}) f\n"},
+        {"muro_coe_reuse_pi_dom_dup_#{uid}.muro",
+         "def bad : evidence Π (z : Trunc Nat) → Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) → Trunc Nat × Trunc Nat) (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → (g 0 @ i1, g 0 @ i1))\n"},
+        {"muro_coe_reuse_pi_prod_dom_dup_#{uid}.muro",
+         "def bad : evidence Π (z : Trunc Nat) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat := λ (z : Trunc Nat) → coe i0 i1 (λ (i : I) → Π (+p : (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) × Nat) → Trunc Nat × Trunc Nat) (λ (+p : (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) × Nat) → (fst p 0 @ i1, fst p 0 @ i1))\n"},
         {"muro_coe_path_erased_end_#{uid}.muro",
          "def bad : evidence Π (-y : Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} := λ (-y : Nat) → coe i0 i1 (λ (i : I) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat}) (λ (_ : I) → tinc 0)\n"},
         {"muro_coe_stream_#{uid}.muro",
@@ -210,7 +216,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "19 books: 0 accept, 19 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "22 books: 0 accept, 22 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
         qsquash_reducible = "muro_qsquash_reducible_#{uid}.muro"
 
@@ -1770,16 +1776,95 @@ defmodule Muro.PathTest do
 
       assert {:error, msg} =
                check_src("""
-               def pi-g2w-match-no-w-leak : evidence
-                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
-                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k)) : (_ : I) → Trunc Nat} :=
-                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               def affine-pi-reuse-end : evidence
+                 Π (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
                    coe i0 i1
-                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k (plus k k))) i : (_ : I) → Trunc Nat})
+                     (λ (i : I) → Π (x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def linear-pi-reuse-end : evidence
+                 Π (f : Π (%1 x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (%1 x : Nat) → {tinc 0 ≡ tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x)) : (_ : I) → Trunc Nat} :=
+                 λ (f : Π (%1 x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (%1 x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc ((λ (+h : Nat → Nat) → plus (h 0) (h 1)) (λ (u : Nat) → x))) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g1w-dup : evidence
+                 Π (g : Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (1, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (1, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
                      g
                """)
 
-      assert msg =~ "grade 2 does not allow 3 uses"
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv01-dup : evidence
+                 Π (g : Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc y : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([0, 1], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc y) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "affine variable used twice"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-drop-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 0 uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def pi-g2w-match-over-no-w-leak : evidence
+                 Π (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) (plus k k)) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : (2, ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : (2, ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus (plus k k) (plus k k))) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade 2 does not allow 4 uses"
+
+      # kan_pi_grade keeps lower bounds on ([lo, ω], ω) so match predecessors behave uniformly.
+      assert {:error, msg} =
+               check_src("""
+               def pi-iv1w-match-drop : evidence
+                 Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0) : (_ : I) → Trunc Nat} :=
+                 λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => 0)) i : (_ : I) → Trunc Nat})
+                     g
+               """)
+
+      assert msg =~ "grade [1, ω] does not allow 0 uses"
 
       assert check_src("""
              def pi-ww-dep-ok : evidence
@@ -1797,6 +1882,401 @@ defmodule Muro.PathTest do
                  coe i0 i1
                    (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (plus y y)) i : (_ : I) → Trunc Nat})
                    g
+
+             def pi-iv1w-match-ok : evidence
+               Π (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k) : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([1, ω], ω) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (match y motive (λ _ → Nat) | 0 => 0 | suc k => plus k k)) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-g20-nondep-ok : evidence
+               Π (g : Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : (2, 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : (2, 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+                   g
+
+             def pi-iv020-nondep-ok : evidence
+               Π (g : Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 1 : (_ : I) → Trunc Nat} :=
+               λ (g : Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) → Π (y : ([0, 2], 0) Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc 1) i : (_ : I) → Trunc Nat})
+                   g
+             """) == :ok
+    end
+
+    test "coe over reusable Pi scales domain uses in both kernel check and grade walk" do
+      # Outer affine Trunc Nat captured in a reusable Pi domain B(i) cannot be duplicated via coePi.
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-reuse-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Same when B(i) is a product containing a Pi, when z is a function, or when q is (2, ω).
+      assert {:error, msg} =
+               check_src("""
+               def dup-prod-reuse-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (+p : (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) × Nat) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+p : (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) × Nat) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+p : (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) × Nat) →
+                       (fst p 0 @ i1, fst p 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-fn-reuse-dom : evidence
+                 Π (z : Nat → Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc (z 0) : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Nat → Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc (z 0)) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-g2w-dom : evidence
+                 Π (z : Trunc Nat) →
+                 Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat})) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (z : Trunc Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat})) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-trunc-reuse-dom-dep-cod : evidence
+                 Π (z : Trunc Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+                 {tinc 0 ≡ g 0 @ i0 : (_ : I) → Trunc Nat} :=
+                 λ (z : Trunc Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                         {tinc 0 ≡ tsquash (tinc 0) (g 0 @ i0) i : (_ : I) → Trunc Nat})
+                     f
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Linear %1 and (1, ω) outer variables captured in a reusable Pi domain cannot be dropped or duplicated.
+      assert {:error, msg} =
+               check_src("""
+               def drop-lin-reuse-dom : evidence
+                 Π (%1 z : Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Nat :=
+                 λ (%1 z : Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → 0)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def dup-lin-reuse-dom : evidence
+                 Π (%1 z : Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × Trunc Nat :=
+                 λ (%1 z : Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × Trunc Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, g 0 @ i1))
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      assert {:error, msg} =
+               check_src("""
+               def drop-g1w-reuse-dom : evidence
+                 Π (z : (1, ω) Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Nat :=
+                 λ (z : (1, ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Nat)
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → 0)
+               """)
+
+      assert msg =~ "affine variable used as reusable"
+
+      # Finite reusable outer grades ([0, 2], ω) and (2, ω) captured in a reusable Pi domain
+      # are refused by Muro.Grade.walk_kan whether C uses g or not.
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-dep-C2-pair : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                 (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                   {tinc (tinc 0, tinc 0) ≡ tinc (g 0 @ i0, g 0 @ i0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         {tinc (tinc 0, tinc 0) ≡ tsquash (tinc (tinc 0, tinc 0)) (tinc (g 0 @ i0, g 0 @ i0)) i : (_ : I) → Trunc (Trunc Nat × Trunc Nat)})
+                     f
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def g2w-B-dep-C1-plus-outer : evidence
+                 Π (z : (2, ω) Nat) →
+                 Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                   {tinc 0 ≡ g 0 @ i0 : (_ : I) → Trunc Nat}) × Nat :=
+                 λ (z : (2, ω) Nat) →
+                 λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                   (coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         {tinc 0 ≡ tsquash (tinc 0) (g 0 @ i0) i : (_ : I) → Trunc Nat})
+                     f,
+                    z)
+               """)
+
+      assert msg =~ "grade 2 does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-nondep-dup3 : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 Trunc Nat × (Trunc Nat × Trunc Nat) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                         Trunc Nat × (Trunc Nat × Trunc Nat))
+                     (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                       (g 0 @ i1, (g 0 @ i1, g 0 @ i1)))
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def g2w-B-via-iv02-drop : evidence
+                 Π (z : (2, ω) Nat) →
+                 Π (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+                 Nat :=
+                 λ (z : (2, ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                         Nat)
+                     (λ (g : ([0, 2], ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) → 0)
+               """)
+
+      assert msg =~ "grade 2 does not allow ω uses"
+
+      assert {:error, msg} =
+               check_src("""
+               def iv02-B-under-g3w : evidence
+                 Π (z : ([0, 2], ω) Nat) →
+                 Π (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+                 Trunc Nat × (Trunc Nat × Trunc Nat) :=
+                 λ (z : ([0, 2], ω) Nat) →
+                   coe i0 i1
+                     (λ (i : I) →
+                       Π (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                         Trunc Nat × (Trunc Nat × Trunc Nat))
+                     (λ (g : (3, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                       (g 0 @ i1, (g 0 @ i1, g 0 @ i1)))
+               """)
+
+      assert msg =~ "grade [0, 2] does not allow ω uses"
+
+      # Positive tests: unbounded outer variables in reusable domains, affine/linear outer variables
+      # in affine/linear domains or in the codomain of a Data-domain reusable Pi, and spec mode.
+      assert check_src("""
+             def reuse-outer-in-reuse-dom-ok : evidence
+               Π (+z : Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (+z : Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def ww-outer-in-reuse-dom-dep-ok : evidence
+               Π (z : (ω, ω) Nat) →
+               Π (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+               (Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+                 {tinc (tinc 0, tinc 0) ≡ tinc (g 0 @ i0, g 0 @ i0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) :=
+               λ (z : (ω, ω) Nat) →
+               λ (f : Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → {tinc (tinc 0, tinc 0) ≡ tinc (tinc 0, tinc 0) : (_ : I) → Trunc (Trunc Nat × Trunc Nat)}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       {tinc (tinc 0, tinc 0) ≡ tsquash (tinc (tinc 0, tinc 0)) (tinc (g 0 @ i0, g 0 @ i0)) i : (_ : I) → Trunc (Trunc Nat × Trunc Nat)})
+                   f
+
+             def iv1w-outer-in-reuse-dom-ok : evidence
+               Π (z : ([1, ω], ω) Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : ([1, ω], ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def ww-outer-in-g2w-dom-ok : evidence
+               Π (z : (ω, ω) Nat) →
+               Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat})) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : (ω, ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (g : (2, ω) (Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat})) →
+                     (g 0 @ i1, g 0 @ i1))
+
+             def affine-outer-in-affine-dom-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def affine-outer-in-pathp-dom-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (p : {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (p : {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (p : {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → p @ i1)
+
+             def linear-outer-in-linear-dom-ok : evidence
+               Π (%1 z : Nat) →
+               Π (%1 g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (%1 z : Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (%1 g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (%1 g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def g1w-outer-in-affine-dom-ok : evidence
+               Π (z : (1, ω) Nat) →
+               Π (g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) →
+               Trunc Nat :=
+               λ (z : (1, ω) Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1)
+
+             def g2w-outer-in-affine-dom-plus-outer-ok : evidence
+               Π (z : (2, ω) Nat) →
+               (Π (g : Π (u : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat}) → Trunc Nat) × Nat :=
+               λ (z : (2, ω) Nat) →
+                 (coe i0 i1
+                   (λ (i : I) →
+                     Π (g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat)
+                   (λ (g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) → g 0 @ i1),
+                  z)
+
+             def affine-outer-in-codomain-of-reuse-pi-ok : evidence
+               Π (z : Trunc Nat) →
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat} :=
+               λ (z : Trunc Nat) →
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat})
+                   f
+
+             def iv02-outer-in-codomain-of-reuse-pi-ok : evidence
+               Π (z : ([0, 2], ω) Nat) →
+               Π (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+               Π (+x : Nat) → {tinc 0 ≡ tinc z : (_ : I) → Trunc Nat} :=
+               λ (z : ([0, 2], ω) Nat) →
+               λ (f : Π (+x : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+x : Nat) → {tinc 0 ≡ tsquash (tinc 0) (tinc z) i : (_ : I) → Trunc Nat})
+                   f
+
+             def spec-affine-outer-in-reuse-dom-ok : spec
+               Π (z : Trunc Nat) →
+               Π (+g : Π (u : Nat) → {tinc 0 ≡ z : (_ : I) → Trunc Nat}) →
+               Trunc Nat × Trunc Nat :=
+               λ (z : Trunc Nat) →
+                 coe i0 i1
+                   (λ (i : I) →
+                     Π (+g : Π (u : Nat) → {tinc 0 ≡ tsquash (tinc 0) z i : (_ : I) → Trunc Nat}) →
+                       Trunc Nat × Trunc Nat)
+                   (λ (+g : Π (u : Nat) → {tinc 0 ≡ tinc 0 : (_ : I) → Trunc Nat}) →
+                     (g 0 @ i1, g 0 @ i1))
              """) == :ok
     end
 

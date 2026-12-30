@@ -14,7 +14,7 @@ open import Data.Product.Base using (_×_; _,_)
 open import Data.String.Base using (String)
 open import Data.Unit.Base using (⊤; tt)
 open import Data.Vec.Base as Vec using (Vec; lookup; map)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; cong)
 
 open import Muro.Base
 open import Muro.Syntax
@@ -195,6 +195,33 @@ coePiUse : Mode → Qty → Use → Result Use
 coePiUse spec _     _  = ok U0
 coePiUse _    reuse bC = addUse Uω bC
 coePiUse _    _     bC = addUse U1 bC
+
+-- When coercing across Π (+x : B) → C, coePi passes `coe s r B x` to a
+-- reusable parameter of f and substitutes `coeFillDom s B` for uses of x
+-- in C. Scaling domain uses by scaleω matches inferArg on non-Data
+-- domains, absorbs extra copies from coeFillDom, and is the identity on
+-- u0s (every Data domain).
+coePiDomUses : ∀ {n} → Qty → UseVec n → UseVec n
+coePiDomUses reuse uB = scaleω uB
+coePiDomUses _     uB = uB
+
+scaleω-u0s : ∀ {n} → scaleω (u0s {n}) ≡ u0s
+scaleω-u0s {zero}  = refl
+scaleω-u0s {suc n} = cong (U0 Vec.∷_) (scaleω-u0s {n})
+
+coePiDomUses-u0s : ∀ {n} q → coePiDomUses q (u0s {n}) ≡ u0s
+coePiDomUses-u0s reuse  = scaleω-u0s
+coePiDomUses-u0s affine = refl
+coePiDomUses-u0s erased = refl
+
+addUse-scaleUse : ∀ u → addUse (scaleUse u) u ≡ ok (scaleUse u)
+addUse-scaleUse U0 = refl
+addUse-scaleUse U1 = refl
+addUse-scaleUse Uω = refl
+
+addUses-scaleω : ∀ {n} (u : UseVec n) → addUses (scaleω u) u ≡ ok (scaleω u)
+addUses-scaleω Vec.[] = refl
+addUses-scaleω (x Vec.∷ xs) rewrite addUse-scaleUse x | addUses-scaleω xs = refl
 
 -- Mode of a constructor argument (Check.checkCtorArgs): an erased field
 -- is checked in spec, the others in the mode of the application.
