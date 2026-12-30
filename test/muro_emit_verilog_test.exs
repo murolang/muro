@@ -2029,6 +2029,897 @@ defmodule Muro.EmitVerilogTest do
     assert msg =~ "toNat"
   end
 
+  test "nested polymorphic records under opaque aliases and value-driven inference accept finite nesting and refuse genuinely recursive types" do
+    # Reported Bug 2 examples plus variants: Box (Box U8), Box (Box I64) with global A = U64,
+    # Box (Box (Box I64)), Box (Opt (Box U8)), (Box (Box U8) x U8), Box (Vec (Box U8) 2),
+    # Vec (Box (Box U8)) 2, multi-field self-nested PairBox, erased-field TagBox,
+    # SizedBox over NestBox n, and spec-data opaque aliases (non-Opt opaque).
+    src = """
+    def A : spec Type := U64
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data OpaqueTag : Type where
+      otA : OpaqueTag
+      otB : OpaqueTag
+
+    def tagVal : spec OpaqueTag := otA
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    data Box (A : Type) : Type where
+      mkBox : Π (x : A) → Box A
+
+    data PairBox (A : Type) (B : Type) : Type where
+      mkPB : Π (a : A) → Π (b : B) → PairBox A B
+
+    data TagBox (A : Type) : Type where
+      mkTB : Π (- tag : Nat) → Π (x : A) → TagBox A
+
+    def NestBox : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Box (NestBox m)
+
+    data WrapNest (A : Type) : Type where
+      mkWN : Π (x : A) → Π (y : NestBox 2) → WrapNest A
+
+    def OpaqueBox2 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Box U8)
+        | wnone => U8
+
+    def OpaqueBox2Tag : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => Box (Box U8)
+        | otB => U8
+
+    def OpaqueBox2I64 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Box I64)
+        | wnone => U8
+
+    def OpaqueBox3I64 : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => Box (Box (Box I64))
+        | otB => U8
+
+    def OpaqueBoxOptBox : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Opt (Box U8))
+        | wnone => U8
+
+    def OpaquePairBox2 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => (Box (Box U8) × U8)
+        | wnone => U8
+
+    def OpaqueBoxVecBox : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => Box (Vec (Box U8) 2)
+        | otB => U8
+
+    def OpaqueVecBox2 : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => Vec (Box (Box U8)) 2
+        | otB => U8
+
+    def OpaqueMultiRec : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => PairBox (Box U8) (PairBox U8 U32)
+        | otB => U8
+
+    def OpaqueTagBox2 : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => TagBox (TagBox I64)
+        | otB => U8
+
+    def OpaqueWrapNest : spec Type :=
+      match tagVal motive (λ _ → Type)
+        | otA => WrapNest U8
+        | otB => U8
+
+    def mkBoxOptSome : run internal Π (x : U8) → Box (Opt (Box U8)) :=
+      λ (x : U8) → mkBox (wsome (mkBox x))
+
+    def mkBoxOptNone : run internal Box (Opt (Box U8)) :=
+      mkBox wnone
+
+    def muxBox2Opaque : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        match (match b motive (λ _ → OpaqueBox2) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → U8)
+          | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 1))
+
+    def muxBox2TagOpaque : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        match (match b motive (λ _ → OpaqueBox2Tag) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → U8)
+          | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 2))
+
+    def muxBox2I64 : run Π (b : WBool) → Π (x : I64) → Π (y : I64) → I64 :=
+      λ (b : WBool) → λ (x : I64) → λ (y : I64) →
+        match (match b motive (λ _ → OpaqueBox2I64) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → I64)
+          | mkBox inner => (match inner motive (λ _ → I64) | mkBox v => shri v 1)
+
+    def muxBox3I64 : run Π (b : WBool) → Π (x : I64) → Π (y : I64) → I64 :=
+      λ (b : WBool) → λ (x : I64) → λ (y : I64) →
+        match (match b motive (λ _ → OpaqueBox3I64) | wtrue => mkBox (mkBox (mkBox x)) | wfalse => mkBox (mkBox (mkBox y)))
+          motive (λ _ → I64)
+          | mkBox b1 =>
+              (match b1 motive (λ _ → I64)
+                | mkBox b2 => (match b2 motive (λ _ → I64) | mkBox v => shri v 1))
+
+    def muxBoxOptBox : run Π (b : WBool) → Π (x : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) →
+        match (match b motive (λ _ → OpaqueBoxOptBox) | wtrue => mkBoxOptSome x | wfalse => mkBoxOptNone)
+          motive (λ _ → U8)
+          | mkBox o =>
+              (match o motive (λ _ → U8)
+                | wsome inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 3))
+                | wnone => toU8 99)
+
+    def muxPairBox2 : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        let (bx, z) =
+          (match b motive (λ _ → OpaquePairBox2)
+            | wtrue => (mkBox (mkBox x), toU8 10)
+            | wfalse => (mkBox (mkBox y), toU8 20)) in
+          match bx motive (λ _ → U8)
+            | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => addi v z)
+
+    def muxBoxVecBox : run Π (b : WBool) → Π (+ x : U8) → Π (+ y : U8) → U8 :=
+      λ (b : WBool) → λ (+ x : U8) → λ (+ y : U8) →
+        match (match b motive (λ _ → OpaqueBoxVecBox)
+                | wtrue => mkBox (vcons 1 (mkBox x) (vcons 0 (mkBox y) vnil))
+                | wfalse => mkBox (vcons 1 (mkBox y) (vcons 0 (mkBox x) vnil)))
+          motive (λ _ → U8)
+          | mkBox xs =>
+              (match xs motive (λ (k : Nat) → λ (_ : Vec (Box U8) k) → U8)
+                | vnil => toU8 0
+                | vcons _ h t =>
+                    (match h motive (λ _ → U8)
+                      | mkBox v0 =>
+                          (match t motive (λ (k : Nat) → λ (_ : Vec (Box U8) k) → U8)
+                            | vnil => v0
+                            | vcons _ h1 _ =>
+                                (match h1 motive (λ _ → U8) | mkBox v1 => addi (shli v0 1) v1))))
+
+    def muxVecBox2 : run Π (b : WBool) → Π (+ x : U8) → Π (+ y : U8) → U8 :=
+      λ (b : WBool) → λ (+ x : U8) → λ (+ y : U8) →
+        match (match b motive (λ _ → OpaqueVecBox2)
+                | wtrue => vcons 1 (mkBox (mkBox x)) (vcons 0 (mkBox (mkBox y)) vnil)
+                | wfalse => vcons 1 (mkBox (mkBox y)) (vcons 0 (mkBox (mkBox x)) vnil))
+          motive (λ (k : Nat) → λ (_ : Vec (Box (Box U8)) k) → U8)
+          | vnil => toU8 0
+          | vcons _ h _ =>
+              (match h motive (λ _ → U8)
+                | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => v))
+
+    def muxMultiRec : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → Π (z : U32) → U32 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) → λ (z : U32) →
+        match (match b motive (λ _ → OpaqueMultiRec)
+                | wtrue => mkPB (mkBox x) (mkPB y z)
+                | wfalse => mkPB (mkBox (toU8 5)) (mkPB (toU8 6) (toU32 7)))
+          motive (λ _ → U32)
+          | mkPB bx p =>
+              (match bx motive (λ _ → U32)
+                | mkBox v0 =>
+                    (match p motive (λ _ → U32)
+                      | mkPB v1 v2 => addi (addi (asU32 v0) (asU32 v1)) v2))
+
+    def muxTagBox2 : run Π (b : WBool) → Π (x : I64) → Π (y : I64) → I64 :=
+      λ (b : WBool) → λ (x : I64) → λ (y : I64) →
+        match (match b motive (λ _ → OpaqueTagBox2)
+                | wtrue => mkTB 1 (mkTB 2 x)
+                | wfalse => mkTB 3 (mkTB 4 y))
+          motive (λ _ → I64)
+          | mkTB _ inner => (match inner motive (λ _ → I64) | mkTB _ v => shri v 1)
+
+    def muxWrapNest : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        match (match b motive (λ _ → OpaqueWrapNest)
+                | wtrue => mkWN x (mkBox (mkBox (toU8 4)))
+                | wfalse => mkWN y (mkBox (mkBox (toU8 5))))
+          motive (λ _ → U8)
+          | mkWN v0 nb =>
+              (match nb motive (λ _ → U8)
+                | mkBox inner => (match inner motive (λ _ → U8) | mkBox v1 => addi v0 v1))
+
+    def p-box2-t : evidence {muxBox2Opaque wtrue (toU8 41) (toU8 9) ≡ toU8 42 : U8} := refl
+    def p-box2-f : evidence {muxBox2Opaque wfalse (toU8 41) (toU8 9) ≡ toU8 10 : U8} := refl
+    def p-box2-tag-t : evidence {muxBox2TagOpaque wtrue (toU8 41) (toU8 9) ≡ toU8 43 : U8} := refl
+    def p-box2-tag-f : evidence {muxBox2TagOpaque wfalse (toU8 41) (toU8 9) ≡ toU8 11 : U8} := refl
+    def p-box2-i64-t : evidence {muxBox2I64 wtrue (toI64 18446744073709551615) (toI64 0) ≡ toI64 18446744073709551615 : I64} := refl
+    def p-box2-i64-f : evidence {muxBox2I64 wfalse (toI64 0) (toI64 9223372036854775808) ≡ toI64 13835058055282163712 : I64} := refl
+    def p-box3-i64-t : evidence {muxBox3I64 wtrue (toI64 18446744073709551615) (toI64 0) ≡ toI64 18446744073709551615 : I64} := refl
+    def p-box3-i64-f : evidence {muxBox3I64 wfalse (toI64 0) (toI64 9223372036854775808) ≡ toI64 13835058055282163712 : I64} := refl
+    def p-box-opt-t : evidence {muxBoxOptBox wtrue (toU8 10) ≡ toU8 13 : U8} := refl
+    def p-box-opt-f : evidence {muxBoxOptBox wfalse (toU8 10) ≡ toU8 99 : U8} := refl
+    def p-pair-box2-t : evidence {muxPairBox2 wtrue (toU8 1) (toU8 7) ≡ toU8 11 : U8} := refl
+    def p-pair-box2-f : evidence {muxPairBox2 wfalse (toU8 1) (toU8 7) ≡ toU8 27 : U8} := refl
+    def p-vec-box-t : evidence {muxBoxVecBox wtrue (toU8 3) (toU8 5) ≡ toU8 11 : U8} := refl
+    def p-vec-box-f : evidence {muxBoxVecBox wfalse (toU8 3) (toU8 5) ≡ toU8 13 : U8} := refl
+    def p-vec-box2-t : evidence {muxVecBox2 wtrue (toU8 3) (toU8 5) ≡ toU8 3 : U8} := refl
+    def p-vec-box2-f : evidence {muxVecBox2 wfalse (toU8 3) (toU8 5) ≡ toU8 5 : U8} := refl
+    def p-multi-t : evidence {muxMultiRec wtrue (toU8 1) (toU8 2) (toU32 100) ≡ toU32 103 : U32} := refl
+    def p-multi-f : evidence {muxMultiRec wfalse (toU8 1) (toU8 2) (toU32 100) ≡ toU32 18 : U32} := refl
+    def p-tag2-t : evidence {muxTagBox2 wtrue (toI64 18446744073709551615) (toI64 0) ≡ toI64 18446744073709551615 : I64} := refl
+    def p-tag2-f : evidence {muxTagBox2 wfalse (toI64 0) (toI64 9223372036854775808) ≡ toI64 13835058055282163712 : I64} := refl
+    def p-wrapn-t : evidence {muxWrapNest wtrue (toU8 10) (toU8 20) ≡ toU8 14 : U8} := refl
+    def p-wrapn-f : evidence {muxWrapNest wfalse (toU8 10) (toU8 20) ≡ toU8 25 : U8} := refl
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "nested_opaque_records.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    v = render_file!(path)
+    net = VerilogSim.parse!(v)
+
+    for signed_fun <- ~w(muxBox2I64 muxBox3I64 muxTagBox2) do
+      refute module_text!(v, signed_fun) =~ "{1'b0,"
+    end
+
+    assert VerilogSim.eval_module!(net, "muxBox2Opaque", %{"b" => 1, "x" => 41, "y" => 9}) == 42
+    assert VerilogSim.eval_module!(net, "muxBox2Opaque", %{"b" => 0, "x" => 41, "y" => 9}) == 10
+
+    assert VerilogSim.eval_module!(net, "muxBox2TagOpaque", %{"b" => 1, "x" => 41, "y" => 9}) ==
+             43
+
+    assert VerilogSim.eval_module!(net, "muxBox2TagOpaque", %{"b" => 0, "x" => 41, "y" => 9}) ==
+             11
+
+    for signed_fun <- ~w(muxBox2I64 muxBox3I64 muxTagBox2) do
+      assert VerilogSim.eval_module!(net, signed_fun, %{"b" => 1, "x" => @u64_max, "y" => 0}) ==
+               @u64_max
+
+      assert VerilogSim.eval_module!(net, signed_fun, %{"b" => 0, "x" => 0, "y" => @i64_min}) ==
+               0xC000000000000000
+
+      assert VerilogSim.eval_module!(net, signed_fun, %{"b" => 1, "x" => @i64_max, "y" => 0}) ==
+               0x3FFFFFFFFFFFFFFF
+    end
+
+    assert VerilogSim.eval_module!(net, "muxBoxOptBox", %{"b" => 1, "x" => 10}) == 13
+    assert VerilogSim.eval_module!(net, "muxBoxOptBox", %{"b" => 0, "x" => 10}) == 99
+    assert VerilogSim.eval_module!(net, "muxPairBox2", %{"b" => 1, "x" => 1, "y" => 7}) == 11
+    assert VerilogSim.eval_module!(net, "muxPairBox2", %{"b" => 0, "x" => 1, "y" => 7}) == 27
+    assert VerilogSim.eval_module!(net, "muxBoxVecBox", %{"b" => 1, "x" => 3, "y" => 5}) == 11
+    assert VerilogSim.eval_module!(net, "muxBoxVecBox", %{"b" => 0, "x" => 3, "y" => 5}) == 13
+    assert VerilogSim.eval_module!(net, "muxVecBox2", %{"b" => 1, "x" => 3, "y" => 5}) == 3
+    assert VerilogSim.eval_module!(net, "muxVecBox2", %{"b" => 0, "x" => 3, "y" => 5}) == 5
+
+    assert VerilogSim.eval_module!(net, "muxMultiRec", %{
+             "b" => 1,
+             "x" => 1,
+             "y" => 2,
+             "z" => 100
+           }) == 103
+
+    assert VerilogSim.eval_module!(net, "muxMultiRec", %{
+             "b" => 0,
+             "x" => 1,
+             "y" => 2,
+             "z" => 100
+           }) == 18
+
+    assert VerilogSim.eval_module!(net, "muxWrapNest", %{"b" => 1, "x" => 10, "y" => 20}) == 14
+    assert VerilogSim.eval_module!(net, "muxWrapNest", %{"b" => 0, "x" => 10, "y" => 20}) == 25
+
+    # Negative: finite values of genuinely recursive (direct, indirect via spec alias,
+    # and mutually recursive) polymorphic records must remain refused even under opaque aliases.
+    bad_vec_rec_src = """
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    data BadVecRec (A : Type) : Type where
+      mkBVR : Π (xs : Vec (BadVecRec A) 0) → BadVecRec A
+
+    def OpaqueBVR : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => BadVecRec U8
+        | wnone => U8
+
+    def useBVR : run Π (b : WBool) → U8 :=
+      λ (b : WBool) →
+        match (match b motive (λ _ → OpaqueBVR) | wtrue => mkBVR vnil | wfalse => mkBVR vnil)
+          motive (λ _ → U8)
+          | mkBVR _ => toU8 0
+    """
+
+    assert {:ok, bvr_book} = Muro.Parser.parse(bad_vec_rec_src)
+    assert {:error, msg} = Verilog.render(bvr_book, "bad_vec_rec")
+    assert msg =~ "verilog:scope: run useBVR:"
+
+    bad_alias_rec_src = """
+    def AliasBad : spec Π (A : Type) → Type := λ (A : Type) → BadAliasRec A
+
+    data BadAliasRec (A : Type) : Type where
+      mkBAR : Π (x : Opt (AliasBad A)) → BadAliasRec A
+
+    def useBAR : run Π (r : BadAliasRec U8) → U8 :=
+      λ (r : BadAliasRec U8) →
+        match r motive (λ _ → U8)
+          | mkBAR _ => toU8 0
+    """
+
+    assert {:ok, bar_book} = Muro.Parser.parse(bad_alias_rec_src)
+    assert {:error, msg} = Verilog.render(bar_book, "bad_alias_rec")
+    assert msg =~ "verilog:scope: run useBAR:"
+    assert msg =~ "recursive"
+
+    bad_mutual_rec_src = """
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    data MutA (T : Type) : Type where
+      mkA : Π (x : Vec (MutB T) 0) → MutA T
+
+    data MutB (T : Type) : Type where
+      mkB : Π (x : Vec (MutA T) 0) → MutB T
+
+    def OpaqueMutA : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => MutA U8
+        | wnone => U8
+
+    def portMutA : run Π (a : MutA U8) → U8 :=
+      λ (a : MutA U8) →
+        match a motive (λ _ → U8)
+          | mkA _ => toU8 0
+
+    def opaqueMutA : run Π (b : WBool) → U8 :=
+      λ (b : WBool) →
+        match (match b motive (λ _ → OpaqueMutA) | wtrue => mkA vnil | wfalse => mkA vnil)
+          motive (λ _ → U8)
+          | mkA _ => toU8 0
+    """
+
+    assert {:ok, mut_book} = Muro.Parser.parse(bad_mutual_rec_src)
+    assert {:error, msg} = Verilog.render(mut_book, "bad_mutual_rec", explain: true)
+    assert msg =~ "verilog:scope: run portMutA:"
+    assert msg =~ "recursive"
+    assert msg =~ "verilog:scope: run opaqueMutA:"
+
+    # Negative: incompatible types under an opaque alias (Box (Box U64) vs Box (Box I64)) are refused.
+    bad_mismatch_src = """
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data Box (A : Type) : Type where
+      mkBox : Π (x : A) → Box A
+
+    def OpaqueBad : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Box U64)
+        | wnone => U8
+
+    def mismatchBox2 : run Π (b : WBool) → Π (x : U64) → Π (y : I64) → U64 :=
+      λ (b : WBool) → λ (x : U64) → λ (y : I64) →
+        match (match b motive (λ _ → OpaqueBad) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → U64)
+          | mkBox inner => (match inner motive (λ _ → U64) | mkBox v => v)
+    """
+
+    assert {:ok, mm_book} = Muro.Parser.parse(bad_mismatch_src)
+    assert {:error, msg} = Verilog.render(mm_book, "bad_mismatch_box2")
+    assert msg =~ "verilog:scope: run mismatchBox2:"
+    assert msg =~ "type mismatch"
+  end
+
+  test "live Nat function parameters accept closures, partial applications, and eta-short definitions in static vector lengths" do
+    # Reported Bug 3 examples (lambda, plus 1, pred) plus user-defined partial apps,
+    # eta-short wrappers, composed pdefs, std:word partial apps, WBool/U8-curried Nat
+    # functions, non-empty static vectors, and term-level shift counts.
+    src = """
+    import "std:word.muro"
+
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def mkEmptyOptVec : run internal Π (f : Nat → Nat) → Opt (Vec U8 (f 1)) :=
+      λ (f : Nat → Nat) → wnone
+
+    def add3 : run internal Π (a : Nat) → Π (b : Nat) → Π (c : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) → λ (c : Nat) → plus a (plus b c)
+
+    def addOneEta : run internal Π (n : Nat) → Nat := plus 1
+
+    def composeNat : run internal Π (f : Nat → Nat) → Π (g : Nat → Nat) → Π (n : Nat) → Nat :=
+      λ (f : Nat → Nat) → λ (g : Nat → Nat) → λ (n : Nat) → f (g n)
+
+    def applyTwice : run internal Π (+ f : Nat → Nat) → Π (n : Nat) → Nat :=
+      λ (+ f : Nat → Nat) → λ (n : Nat) → f (f n)
+
+    def pickLen : run internal Π (b : WBool) → Π (n : Nat) → Nat :=
+      λ (b : WBool) → λ (n : Nat) →
+        match b motive (λ _ → Nat)
+          | wtrue => plus n 2
+          | wfalse => n
+
+    def addU8Nat : run internal Π (x : U8) → Π (n : Nat) → Nat :=
+      λ (x : U8) → λ (n : Nat) → plus (toNat x) n
+
+    def mkEmptyOptVec2 : run internal Π (f : Nat → Nat → Nat) → Opt (Vec U8 (f 1 2)) :=
+      λ (f : Nat → Nat → Nat) → wnone
+
+    def shiftByFn : run internal Π (f : Nat → Nat) → Π (x : U8) → U8 :=
+      λ (f : Nat → Nat) → λ (x : U8) → shli x (f 1)
+
+    def vecLenFn : run internal Π (f : Nat → Nat) → Π (xs : Vec U8 (f 1)) → U8 :=
+      λ (f : Nat → Nat) → λ (xs : Vec U8 (f 1)) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec U8 k) → U8)
+          | vnil => toU8 0
+          | vcons _ h _ => h
+
+    def optVecLam : run Opt (Vec U8 2) := mkEmptyOptVec (λ (n : Nat) → plus 1 n)
+    def optVecPlus : run Opt (Vec U8 2) := mkEmptyOptVec (plus 1)
+    def optVecPred : run Opt (Vec U8 0) := mkEmptyOptVec pred
+    def optVecAdd3 : run Opt (Vec U8 4) := mkEmptyOptVec2 (add3 1)
+    def optVecEta : run Opt (Vec U8 2) := mkEmptyOptVec addOneEta
+    def optVecCompose : run Opt (Vec U8 1) := mkEmptyOptVec (composeNat (plus 1) pred)
+    def optVecTwice : run Opt (Vec U8 3) := mkEmptyOptVec (applyTwice (plus 1))
+    def optVecTimes : run Opt (Vec U8 2) := mkEmptyOptVec (times 2)
+    def optVecPickT : run Opt (Vec U8 3) := mkEmptyOptVec (pickLen wtrue)
+    def optVecPickF : run Opt (Vec U8 1) := mkEmptyOptVec (pickLen wfalse)
+    def optVecAddU8 : run Opt (Vec U8 3) := mkEmptyOptVec (addU8Nat (toU8 2))
+    def headPlus1 : run Π (xs : Vec U8 2) → U8 := λ (xs : Vec U8 2) → vecLenFn (plus 1) xs
+    def shlPlus1 : run Π (x : U8) → U8 := λ (x : U8) → shiftByFn (plus 1) x
+    def shlPred : run Π (x : U8) → U8 := λ (x : U8) → shiftByFn pred x
+
+    def p-lam : evidence {optVecLam ≡ wnone : Opt (Vec U8 2)} := refl
+    def p-plus : evidence {optVecPlus ≡ wnone : Opt (Vec U8 2)} := refl
+    def p-pred : evidence {optVecPred ≡ wnone : Opt (Vec U8 0)} := refl
+    def p-add3 : evidence {optVecAdd3 ≡ wnone : Opt (Vec U8 4)} := refl
+    def p-eta : evidence {optVecEta ≡ wnone : Opt (Vec U8 2)} := refl
+    def p-comp : evidence {optVecCompose ≡ wnone : Opt (Vec U8 1)} := refl
+    def p-twice : evidence {optVecTwice ≡ wnone : Opt (Vec U8 3)} := refl
+    def p-times : evidence {optVecTimes ≡ wnone : Opt (Vec U8 2)} := refl
+    def p-pickt : evidence {optVecPickT ≡ wnone : Opt (Vec U8 3)} := refl
+    def p-pickf : evidence {optVecPickF ≡ wnone : Opt (Vec U8 1)} := refl
+    def p-addu8 : evidence {optVecAddU8 ≡ wnone : Opt (Vec U8 3)} := refl
+    def p-head : evidence {headPlus1 (vcons 1 (toU8 42) (vcons 0 (toU8 9) vnil)) ≡ toU8 42 : U8} := refl
+    def p-shlp : evidence {shlPlus1 (toU8 3) ≡ toU8 12 : U8} := refl
+    def p-shlr : evidence {shlPred (toU8 3) ≡ toU8 3 : U8} := refl
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "pdef_nat_fn.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    v = render_file!(path)
+
+    mod = Muro.EmitVerilogTest.PdefNatFnOracle
+    {:ok, ex_src} = Muro.emit_file(path, mod)
+    Code.eval_string(ex_src)
+    net = VerilogSim.parse!(v)
+
+    expected_widths = [
+      {"optVecLam", 17},
+      {"optVecPlus", 17},
+      {"optVecPred", 2},
+      {"optVecAdd3", 33},
+      {"optVecEta", 17},
+      {"optVecCompose", 9},
+      {"optVecTwice", 25},
+      {"optVecTimes", 17},
+      {"optVecPickT", 25},
+      {"optVecPickF", 9},
+      {"optVecAddU8", 25}
+    ]
+
+    for {m, w} <- expected_widths do
+      assert module_text!(v, m) =~ "output wire [#{w - 1}:0] muro_out"
+      assert VerilogSim.eval_module!(net, m, %{}) == 0
+    end
+
+    assert VerilogSim.eval_module!(net, "headPlus1", %{"xs" => 0x2A09}) ==
+             apply(mod, :headPlus1, [vec_ex([0x2A, 0x09])])
+
+    for x <- [0, 3, 0x55, 0xFF] do
+      assert VerilogSim.eval_module!(net, "shlPlus1", %{"x" => x}) == apply(mod, :shlPlus1, [x])
+      assert VerilogSim.eval_module!(net, "shlPred", %{"x" => x}) == apply(mod, :shlPred, [x])
+    end
+
+    # Negative: currying a runtime wire into a Nat -> Nat function used for static length is refused.
+    runtime_pdef_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def addU8Nat : run internal Π (x : U8) → Π (n : Nat) → Nat :=
+      λ (x : U8) → λ (n : Nat) → plus (toNat x) n
+
+    def mkEmptyOptVec : run internal Π (f : Nat → Nat) → Opt (Vec U8 (f 1)) :=
+      λ (f : Nat → Nat) → wnone
+
+    def badRuntimeLen : run Π (x : U8) → U8 :=
+      λ (x : U8) →
+        match (mkEmptyOptVec (addU8Nat x)) motive (λ _ → U8)
+          | wsome _ => toU8 1
+          | wnone => toU8 0
+    """
+
+    assert {:error, msg} = render_src("runtime_pdef_len", runtime_pdef_src)
+    assert msg =~ "verilog:scope: run badRuntimeLen:"
+  end
+
+  test "constant dependent WBool, Opt, and Enum matches isolate untaken arm expected types while still validating untaken arms" do
+    # Reported Bug 4 examples (depOpaque, depOptConst) plus symmetric wfalse, wnone,
+    # untaken wnone with resolvable dependent motive, constant dependent Enum match,
+    # and non-dependent opaque motive preserving expected type on untaken wnone.
+    src = """
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data Color : Type where
+      red   : Color
+      green : Color
+      blue  : Color
+
+    def OpaqueU8 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => U8
+        | wnone => U32
+
+    def OpaqueU32 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => U32
+        | wnone => U8
+
+    def OpaqueOptU8 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Opt U8
+        | wnone => U8
+
+    def depOpaque : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match wtrue motive (λ (c : WBool) → match c motive (λ _ → Type) | wtrue => U32 | wfalse => OpaqueU8)
+          | wtrue => x
+          | wfalse => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def depOpaqueFalse : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match wfalse motive (λ (c : WBool) → match c motive (λ _ → Type) | wtrue => OpaqueU8 | wfalse => U32)
+          | wtrue => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 1 | wfalse => toU8 2)
+          | wfalse => x
+
+    def depWBoolUntakenNone : run Π (x : U32) → U32 :=
+      λ (x : U32) →
+        match wtrue motive (λ (c : WBool) → match c motive (λ _ → Type) | wtrue => U32 | wfalse => Opt U8)
+          | wtrue => x
+          | wfalse => wnone
+
+    def depOptConst : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match (wsome (toU8 1)) motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => U32 | wnone => U8)
+          | wsome _ => x
+          | wnone => (match b motive (λ _ → U8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def depOptOpaqueUntaken : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match (wsome (toU8 1)) motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => U32 | wnone => OpaqueU8)
+          | wsome _ => x
+          | wnone => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def noneU8 : run internal Opt U8 := wnone
+
+    def depOptNoneConst : run Π (b : WBool) → Π (x : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) →
+        match noneU8 motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => U32 | wnone => U8)
+          | wsome _ => (match b motive (λ _ → U32) | wtrue => toU32 10 | wfalse => toU32 20)
+          | wnone => x
+
+    def depOptNoneUntakenOpt : run Π (x : U8) → U8 :=
+      λ (x : U8) →
+        match noneU8 motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => Opt U32 | wnone => U8)
+          | wsome _ => wnone
+          | wnone => x
+
+    def depOptNoneOpaqueUntaken : run Π (b : WBool) → Π (x : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) →
+        match noneU8 motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => OpaqueU32 | wnone => U8)
+          | wsome _ => (match b motive (λ _ → OpaqueU32) | wtrue => toU32 10 | wfalse => toU32 20)
+          | wnone => x
+
+    def depEnumConst : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match red motive (λ (c : Color) → match c motive (λ _ → Type) | red => U32 | green => U8 | blue => OpaqueU8)
+          | red => x
+          | green => (match b motive (λ _ → U8) | wtrue => toU8 1 | wfalse => toU8 2)
+          | blue => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 3 | wfalse => toU8 4)
+
+    def depEnumGreen : run Π (x : U8) → U8 :=
+      λ (x : U8) →
+        match green motive (λ (c : Color) → match c motive (λ _ → Type) | red => Opt U32 | green => U8 | blue => U64)
+          | red => wnone
+          | green => x
+          | blue => toU64 7
+
+    def nonDepOpaqueUntakenNone : run Π (x : U8) → Opt U8 :=
+      λ (x : U8) →
+        match wtrue motive (λ _ → OpaqueOptU8)
+          | wtrue => wsome x
+          | wfalse => wnone
+
+    def nonDepOptOpaqueUntakenNone : run Π (x : U8) → Opt U8 :=
+      λ (x : U8) →
+        match (wsome x) motive (λ _ → OpaqueOptU8)
+          | wsome v => wsome v
+          | wnone => wnone
+
+    def nonDepEnumOpaqueUntakenNone : run Π (x : U8) → Opt U8 :=
+      λ (x : U8) →
+        match red motive (λ _ → OpaqueOptU8)
+          | red => wsome x
+          | green => wnone
+          | blue => wnone
+
+    def p-dep-op-t : evidence {depOpaque wtrue (toU32 77) ≡ toU32 77 : U32} := refl
+    def p-dep-op-f : evidence {depOpaque wfalse (toU32 77) ≡ toU32 77 : U32} := refl
+    def p-dep-opf-t : evidence {depOpaqueFalse wtrue (toU32 88) ≡ toU32 88 : U32} := refl
+    def p-dep-opf-f : evidence {depOpaqueFalse wfalse (toU32 88) ≡ toU32 88 : U32} := refl
+    def p-dep-wn : evidence {depWBoolUntakenNone (toU32 55) ≡ toU32 55 : U32} := refl
+    def p-dep-opt-t : evidence {depOptConst wtrue (toU32 99) ≡ toU32 99 : U32} := refl
+    def p-dep-opt-f : evidence {depOptConst wfalse (toU32 99) ≡ toU32 99 : U32} := refl
+    def p-dep-opt-op-t : evidence {depOptOpaqueUntaken wtrue (toU32 66) ≡ toU32 66 : U32} := refl
+    def p-dep-opt-op-f : evidence {depOptOpaqueUntaken wfalse (toU32 66) ≡ toU32 66 : U32} := refl
+    def p-dep-opt-n-t : evidence {depOptNoneConst wtrue (toU8 12) ≡ toU8 12 : U8} := refl
+    def p-dep-opt-n-f : evidence {depOptNoneConst wfalse (toU8 12) ≡ toU8 12 : U8} := refl
+    def p-dep-opt-no : evidence {depOptNoneUntakenOpt (toU8 34) ≡ toU8 34 : U8} := refl
+    def p-dep-opt-nop-t : evidence {depOptNoneOpaqueUntaken wtrue (toU8 56) ≡ toU8 56 : U8} := refl
+    def p-dep-opt-nop-f : evidence {depOptNoneOpaqueUntaken wfalse (toU8 56) ≡ toU8 56 : U8} := refl
+    def p-dep-enum-t : evidence {depEnumConst wtrue (toU32 123) ≡ toU32 123 : U32} := refl
+    def p-dep-enum-f : evidence {depEnumConst wfalse (toU32 123) ≡ toU32 123 : U32} := refl
+    def p-dep-enum-g : evidence {depEnumGreen (toU8 45) ≡ toU8 45 : U8} := refl
+    def p-nd-wbool : evidence {nonDepOpaqueUntakenNone (toU8 9) ≡ wsome (toU8 9) : Opt U8} := refl
+    def p-nd-opt : evidence {nonDepOptOpaqueUntakenNone (toU8 9) ≡ wsome (toU8 9) : Opt U8} := refl
+    def p-nd-enum : evidence {nonDepEnumOpaqueUntakenNone (toU8 9) ≡ wsome (toU8 9) : Opt U8} := refl
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "dep_const_match.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    v = render_file!(path)
+    net = VerilogSim.parse!(v)
+
+    for bi <- [1, 0] do
+      assert VerilogSim.eval_module!(net, "depOpaque", %{"b" => bi, "x" => 0x12345678}) ==
+               0x12345678
+
+      assert VerilogSim.eval_module!(net, "depOpaqueFalse", %{"b" => bi, "x" => 0x87654321}) ==
+               0x87654321
+
+      assert VerilogSim.eval_module!(net, "depOptConst", %{"b" => bi, "x" => 0xAABBCCDD}) ==
+               0xAABBCCDD
+
+      assert VerilogSim.eval_module!(net, "depOptOpaqueUntaken", %{"b" => bi, "x" => 0x11223344}) ==
+               0x11223344
+
+      assert VerilogSim.eval_module!(net, "depOptNoneConst", %{"b" => bi, "x" => 0x5A}) == 0x5A
+
+      assert VerilogSim.eval_module!(net, "depOptNoneOpaqueUntaken", %{"b" => bi, "x" => 0xA5}) ==
+               0xA5
+
+      assert VerilogSim.eval_module!(net, "depEnumConst", %{"b" => bi, "x" => 0xCAFEBABE}) ==
+               0xCAFEBABE
+    end
+
+    assert VerilogSim.eval_module!(net, "depWBoolUntakenNone", %{"x" => 55}) == 55
+    assert VerilogSim.eval_module!(net, "depOptNoneUntakenOpt", %{"x" => 34}) == 34
+    assert VerilogSim.eval_module!(net, "depEnumGreen", %{"x" => 45}) == 45
+
+    for f <- ~w(nonDepOpaqueUntakenNone nonDepOptOpaqueUntakenNone nonDepEnumOpaqueUntakenNone) do
+      assert VerilogSim.eval_module!(net, f, %{"x" => 9}) == (1 <<< 8 ||| 9)
+    end
+
+    # Negative: out-of-fragment terms hidden in untaken arms of constant dependent
+    # WBool, Opt, and Enum matches must still be refused.
+    bad_untaken_src = """
+    data Color : Type where
+      red   : Color
+      green : Color
+
+    def badWBoolUntaken : run Π (x : U32) → U32 :=
+      λ (x : U32) →
+        match wtrue motive (λ (c : WBool) → match c motive (λ _ → Type) | wtrue => U32 | wfalse => String)
+          | wtrue => x
+          | wfalse => "secret"
+
+    def badOptUntaken : run Π (x : U32) → Π (a : U8) → Π (b : U8) → U32 :=
+      λ (x : U32) → λ (a : U8) → λ (b : U8) →
+        match (wsome (toU8 1)) motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => U32 | wnone => Opt U8)
+          | wsome _ => x
+          | wnone => divi a b
+
+    def badEnumUntaken : run Π (x : U32) → U32 :=
+      λ (x : U32) →
+        match red motive (λ (c : Color) → match c motive (λ _ → Type) | red => U32 | green => F32)
+          | red => x
+          | green => f32 1.0
+    """
+
+    assert {:error, msg} = render_src("bad_untaken_dep", bad_untaken_src, explain: true)
+    assert msg =~ "verilog:scope: run badWBoolUntaken:"
+    assert msg =~ "String"
+    assert msg =~ "verilog:scope: run badOptUntaken:"
+    assert msg =~ "division"
+    assert msg =~ "verilog:scope: run badEnumUntaken:"
+    assert msg =~ "F32"
+  end
+
+  test "structurally recursive Nat-indexed type families unfold within bounds while non-decreasing and cyclic aliases stay refused" do
+    # Nit 1: NestBox 0/1/2/3, NestBoxI64 preserving signedness, NestVec, NestOpt,
+    # NestPair, accumulator-style WrapN, and mutually recursive EvenBox/OddBox.
+    src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    data Box (A : Type) : Type where
+      mkBox : Π (x : A) → Box A
+
+    def NestBox : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Box (NestBox m)
+
+    def NestBoxI64 : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => I64
+          | suc m => Box (NestBoxI64 m)
+
+    def NestVec : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Vec (NestVec m) 2
+
+    def NestOpt : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Opt (NestOpt m)
+
+    def NestPair : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => (NestPair m × NestPair m)
+
+    def WrapN : spec Π (n : Nat) → Π (A : Type) → Type :=
+      λ (n : Nat) → λ (A : Type) →
+        match n motive (λ _ → Type)
+          | 0 => A
+          | suc m => WrapN m (Box A)
+
+    def unboxNest0 : run Π (x : NestBox 0) → U8 := λ (x : NestBox 0) → addi x (toU8 1)
+
+    def unboxNest2 : run Π (b : NestBox 2) → U8 :=
+      λ (b : NestBox 2) →
+        match b motive (λ _ → U8)
+          | mkBox b1 => (match b1 motive (λ _ → U8) | mkBox v => addi v (toU8 1))
+
+    def unboxNestPlus : run Π (b : NestBox (plus 1 1)) → U8 :=
+      λ (b : NestBox (plus 1 1)) →
+        match b motive (λ _ → U8)
+          | mkBox b1 => (match b1 motive (λ _ → U8) | mkBox v => addi v (toU8 2))
+
+    def unboxNestI64 : run Π (b : NestBoxI64 2) → I64 :=
+      λ (b : NestBoxI64 2) →
+        match b motive (λ _ → I64)
+          | mkBox b1 => (match b1 motive (λ _ → I64) | mkBox v => shri v 1)
+
+    def idNestVec2 : run Π (v : NestVec 2) → NestVec 2 := λ (v : NestVec 2) → v
+    def idNestOpt2 : run Π (o : NestOpt 2) → NestOpt 2 := λ (o : NestOpt 2) → o
+
+    def sumNestPair2 : run Π (p : NestPair 2) → U8 :=
+      λ (p : NestPair 2) →
+        let (l, r) = p in
+          let (a, b) = l in
+            let (c, d) = r in
+              addi (addi a b) (addi c d)
+
+    def unboxWrapN : run Π (w : WrapN 2 U8) → U8 :=
+      λ (w : WrapN 2 U8) →
+        match w motive (λ _ → U8)
+          | mkBox b1 => (match b1 motive (λ _ → U8) | mkBox v => addi v (toU8 5))
+
+    def p-nb2 : evidence {unboxNest2 (mkBox (mkBox (toU8 41))) ≡ toU8 42 : U8} := refl
+    def p-nbp : evidence {unboxNestPlus (mkBox (mkBox (toU8 40))) ≡ toU8 42 : U8} := refl
+    def p-nbi-neg1 : evidence {unboxNestI64 (mkBox (mkBox (toI64 18446744073709551615))) ≡ toI64 18446744073709551615 : I64} := refl
+    def p-nbi-min : evidence {unboxNestI64 (mkBox (mkBox (toI64 9223372036854775808))) ≡ toI64 13835058055282163712 : I64} := refl
+    def p-nbi-max : evidence {unboxNestI64 (mkBox (mkBox (toI64 9223372036854775807))) ≡ toI64 4611686018427387903 : I64} := refl
+    def p-np2 : evidence {sumNestPair2 ((toU8 1, toU8 2), (toU8 3, toU8 4)) ≡ toU8 10 : U8} := refl
+    def p-wn2 : evidence {unboxWrapN (mkBox (mkBox (toU8 10))) ≡ toU8 15 : U8} := refl
+    """
+
+    dir = tmp_dir()
+    path = Path.join(dir, "rec_nat_type_family.muro")
+    File.write!(path, src)
+    assert :ok = Muro.check_file(path)
+    v = render_file!(path)
+    net = VerilogSim.parse!(v)
+
+    refute module_text!(v, "unboxNestI64") =~ "{1'b0,"
+    assert module_text!(v, "idNestVec2") =~ "output wire [31:0] muro_out"
+    assert module_text!(v, "idNestOpt2") =~ "output wire [9:0] muro_out"
+
+    assert VerilogSim.eval_module!(net, "unboxNest0", %{"x" => 41}) == 42
+    assert VerilogSim.eval_module!(net, "unboxNest2", %{"b" => 41}) == 42
+    assert VerilogSim.eval_module!(net, "unboxNestPlus", %{"b" => 40}) == 42
+    assert VerilogSim.eval_module!(net, "unboxNestI64", %{"b" => @u64_max}) == @u64_max
+    assert VerilogSim.eval_module!(net, "unboxNestI64", %{"b" => @i64_min}) == 0xC000000000000000
+    assert VerilogSim.eval_module!(net, "unboxNestI64", %{"b" => @i64_max}) == 0x3FFFFFFFFFFFFFFF
+    assert VerilogSim.eval_module!(net, "idNestVec2", %{"v" => 0x01020304}) == 0x01020304
+    assert VerilogSim.eval_module!(net, "idNestOpt2", %{"o" => 0x3AB}) == 0x3AB
+    assert VerilogSim.eval_module!(net, "sumNestPair2", %{"p" => 0x01020304}) == 10
+    assert VerilogSim.eval_module!(net, "unboxWrapN", %{"w" => 10}) == 15
+
+    # Negative: non-decreasing, increasing, 0-arg cyclic, mutually cyclic,
+    # recursive-data-via-family, and fuel-exceeding type aliases must all be refused cleanly.
+    bad_families_src = """
+    data Box (A : Type) : Type where
+      mkBox : Π (x : A) → Box A
+
+    def NonDec : spec Π (n : Nat) → Type :=
+      λ (n : Nat) → Box (NonDec n)
+
+    def Growing : spec Π (n : Nat) → Type :=
+      λ (n : Nat) → Box (Growing (suc n))
+
+    def ZeroLoop : spec Type := Box ZeroLoop
+
+    def Ping : spec Type := Box Pong
+    def Pong : spec Type := Box Ping
+
+    def NestBox : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Box (NestBox m)
+
+    def NestBad : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => BadViaFam
+          | suc m => Box (NestBad m)
+
+    data BadViaFam : Type where
+      mkBVF : Π (x : NestBad 1) → BadViaFam
+
+    def useNonDec : run Π (x : NonDec 2) → U8 := λ (_ : NonDec 2) → toU8 0
+    def useGrowing : run Π (x : Growing 1) → U8 := λ (_ : Growing 1) → toU8 0
+    def useZeroLoop : run Π (x : ZeroLoop) → U8 := λ (_ : ZeroLoop) → toU8 0
+    def usePing : run Π (x : Ping) → U8 := λ (_ : Ping) → toU8 0
+    def useBadViaFam : run Π (x : BadViaFam) → U8 := λ (_ : BadViaFam) → toU8 0
+    def useTooDeep : run Π (x : NestBox 2000) → U8 := λ (_ : NestBox 2000) → toU8 0
+    """
+
+    assert {:ok, bf_book} = Muro.Parser.parse(bad_families_src)
+    assert {:error, msg} = Verilog.render(bf_book, "bad_families", explain: true)
+    assert msg =~ "verilog:scope: run useNonDec:"
+    assert msg =~ "verilog:scope: run useGrowing:"
+    assert msg =~ "verilog:scope: run useZeroLoop:"
+    assert msg =~ "verilog:scope: run usePing:"
+    assert msg =~ "verilog:scope: run useBadViaFam:"
+    assert msg =~ "recursive"
+    assert msg =~ "verilog:scope: run useTooDeep:"
+    assert msg =~ "exceeded type resolution limit"
+  end
+
   # ---------------------------------------------------------------------
   # External simulator oracle.
   # CI sets MURO_REQUIRE_VERILOG and installs iverilog, vvp, verilator,
@@ -2869,6 +3760,93 @@ defmodule Muro.EmitVerilogTest do
 
     def shlPreludePlus : run Π (x : U8) → U8 :=
       λ (x : U8) → shli x (plus 1 2)
+
+    def someZero : spec Opt U8 := wsome (toU8 0)
+
+    data Color : Type where
+      red   : Color
+      green : Color
+
+    def OpaqueBox2 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Box U8)
+        | wnone => U8
+
+    def OpaqueBox2I64 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Box I64)
+        | wnone => U8
+
+    def OpaqueBoxOptBox : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => Box (Opt (Box U8))
+        | wnone => U8
+
+    def OpaqueU8 : spec Type :=
+      match someZero motive (λ _ → Type)
+        | wsome _ => U8
+        | wnone => U32
+
+    def NestBox : spec Π (n : Nat) → Type :=
+      λ (n : Nat) →
+        match n motive (λ _ → Type)
+          | 0 => U8
+          | suc m => Box (NestBox m)
+
+    def mkBoxOptSome : run internal Π (x : U8) → Box (Opt (Box U8)) :=
+      λ (x : U8) → mkBox (wsome (mkBox x))
+
+    def mkBoxOptNone : run internal Box (Opt (Box U8)) := mkBox wnone
+
+    def muxBox2Opaque : run Π (b : WBool) → Π (x : U8) → Π (y : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) → λ (y : U8) →
+        match (match b motive (λ _ → OpaqueBox2) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → U8)
+          | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 1))
+
+    def muxBox2I64 : run Π (b : WBool) → Π (x : I64) → Π (y : I64) → I64 :=
+      λ (b : WBool) → λ (x : I64) → λ (y : I64) →
+        match (match b motive (λ _ → OpaqueBox2I64) | wtrue => mkBox (mkBox x) | wfalse => mkBox (mkBox y))
+          motive (λ _ → I64)
+          | mkBox inner => (match inner motive (λ _ → I64) | mkBox v => shri v 1)
+
+    def muxBoxOptBox : run Π (b : WBool) → Π (x : U8) → U8 :=
+      λ (b : WBool) → λ (x : U8) →
+        match (match b motive (λ _ → OpaqueBoxOptBox) | wtrue => mkBoxOptSome x | wfalse => mkBoxOptNone)
+          motive (λ _ → U8)
+          | mkBox o =>
+              (match o motive (λ _ → U8)
+                | wsome inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 3))
+                | wnone => toU8 99)
+
+    def mkEmptyOptVec : run internal Π (f : Nat → Nat) → Opt (Vec U8 (f 1)) :=
+      λ (f : Nat → Nat) → wnone
+
+    def pdefPlusOptVec : run Opt (Vec U8 2) := mkEmptyOptVec (plus 1)
+    def pdefPredOptVec : run Opt (Vec U8 0) := mkEmptyOptVec pred
+
+    def depOpaque : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match wtrue motive (λ (c : WBool) → match c motive (λ _ → Type) | wtrue => U32 | wfalse => OpaqueU8)
+          | wtrue => x
+          | wfalse => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def depOptConst : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match (wsome (toU8 1)) motive (λ (o : Opt U8) → match o motive (λ _ → Type) | wsome _ => U32 | wnone => U8)
+          | wsome _ => x
+          | wnone => (match b motive (λ _ → U8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def depEnumConst : run Π (b : WBool) → Π (x : U32) → U32 :=
+      λ (b : WBool) → λ (x : U32) →
+        match red motive (λ (c : Color) → match c motive (λ _ → Type) | red => U32 | green => OpaqueU8)
+          | red => x
+          | green => (match b motive (λ _ → OpaqueU8) | wtrue => toU8 1 | wfalse => toU8 2)
+
+    def unboxNest2 : run Π (b : NestBox 2) → U8 :=
+      λ (b : NestBox 2) →
+        match b motive (λ _ → U8)
+          | mkBox inner => (match inner motive (λ _ → U8) | mkBox v => addi v (toU8 1))
     """
 
     render_src!("regression_rtl", src)
@@ -3058,7 +4036,16 @@ defmodule Muro.EmitVerilogTest do
       {"idMat", [{[0x010203040506], 0x010203040506}]},
       {"unbox2", [{[41], 42}, {[255], 0}]},
       {"etaShadow", [{[41], 42}, {[255], 0}]},
-      {"shlPreludePlus", [{[0x11], 0x88}, {[0xFF], 0xF8}]}
+      {"shlPreludePlus", [{[0x11], 0x88}, {[0xFF], 0xF8}]},
+      {"muxBox2Opaque", [{[1, 41, 9], 42}, {[0, 41, 9], 10}]},
+      {"muxBox2I64", [{[1, @u64_max, 0], @u64_max}, {[0, 0, @i64_min], 0xC000000000000000}]},
+      {"muxBoxOptBox", [{[1, 10], 13}, {[0, 10], 99}]},
+      {"pdefPlusOptVec", [{[], 0}]},
+      {"pdefPredOptVec", [{[], 0}]},
+      {"depOpaque", [{[1, 0x12345678], 0x12345678}, {[0, 0xAABBCCDD], 0xAABBCCDD}]},
+      {"depOptConst", [{[1, 0x11223344], 0x11223344}, {[0, 0x55667788], 0x55667788}]},
+      {"depEnumConst", [{[1, 0xCAFEBABE], 0xCAFEBABE}, {[0, 0xDEADBEEF], 0xDEADBEEF}]},
+      {"unboxNest2", [{[41], 42}, {[255], 0}]}
     ]
 
     run_iverilog_testbench!(iverilog, vvp, verilog, netlist, cases)

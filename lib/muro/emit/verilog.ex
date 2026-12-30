@@ -496,7 +496,7 @@ defmodule Muro.Emit.Verilog do
   end
 
   defp resolve_port_type(ast, who, tenv, ctx) do
-    case resolve_type(ast, tenv, MapSet.new(), MapSet.new(), ctx) do
+    case resolve_type(ast, tenv, %{}, MapSet.new(), ctx) do
       {:ok, ty} -> {:ok, ty}
       {:error, reason} -> {:error, "#{who} #{reason}"}
     end
@@ -587,6 +587,35 @@ defmodule Muro.Emit.Verilog do
 
           :error ->
             {:error, "has non-static WBool match in type"}
+        end
+
+      {:mopt, scrut, _mx, _mot, [{"wsome", [y], s_ast}, {"wnone", [], n_ast}]} ->
+        case eval_closed_opt(scrut, tenv, ctx) do
+          {:ok, {:some, payload}} ->
+            tenv1 = bind_var(tenv, y, payload)
+            resolve_type_app(s_ast, arg_thunks, tenv1, seen_defs, seen_data, ctx, fuel - 1)
+
+          {:ok, :none} ->
+            resolve_type_app(n_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+          :error ->
+            {:error, "has non-static Opt match in type"}
+        end
+
+      {:mdata, scrut, _mx, _mot, bs} ->
+        case eval_closed_enum(scrut, tenv, ctx) do
+          {:ok, cname} ->
+            case Enum.find(bs, fn {bc, _, _} -> bc == cname end) do
+              {^cname, binders, body} ->
+                tenv1 = Enum.reduce(binders, tenv, fn b, acc -> bind_var(acc, b, :abstract) end)
+                resolve_type_app(body, arg_thunks, tenv1, seen_defs, seen_data, ctx, fuel - 1)
+
+              nil ->
+                {:error, "missing match branch #{cname} in type"}
+            end
+
+          :error ->
+            {:error, "has non-static data match in type"}
         end
 
       base when arg_thunks == [] ->
@@ -700,18 +729,24 @@ defmodule Muro.Emit.Verilog do
           fuel
         )
 
-      Map.has_key?(ctx.defs, name) and not MapSet.member?(seen_defs, name) ->
-        defn = Map.fetch!(ctx.defs, name)
+      Map.has_key?(ctx.defs, name) ->
+        cur_nat_args = collect_closed_nat_args(arg_thunks, ctx)
 
-        resolve_type_app(
-          defn.body,
-          arg_thunks,
-          %{},
-          MapSet.put(seen_defs, defn.name),
-          seen_data,
-          ctx,
-          fuel - 1
-        )
+        if allow_def_unfold?(name, cur_nat_args, seen_defs) do
+          defn = Map.fetch!(ctx.defs, name)
+
+          resolve_type_app(
+            defn.body,
+            arg_thunks,
+            %{},
+            Map.put(seen_defs, defn.name, cur_nat_args),
+            seen_data,
+            ctx,
+            fuel - 1
+          )
+        else
+          {:error, "has non-concrete type #{name}"}
+        end
 
       true ->
         {:error, "has non-concrete type #{name}"}
@@ -806,7 +841,7 @@ defmodule Muro.Emit.Verilog do
         end
 
       true ->
-        if data_mentions_self?(d) do
+        if decl_recursive?(name, ctx) do
           {:error, "type #{name} is recursive (requires heap allocation)"}
         else
           {:error,
@@ -872,15 +907,336 @@ defmodule Muro.Emit.Verilog do
     end
   end
 
-  defp data_mentions_self?(%{name: name, ctors: ctors}) do
+  # Declaration-level recursiveness check for a data type (direct, indirect
+  # through spec aliases or polymorphic containers, and mutual recursion),
+  # independent of finite polymorphic nesting such as `Box (Box A)`.
+  defp decl_recursive?(dname, ctx) do
+    case Map.get(ctx.datas, dname) do
+      nil ->
+        false
+
+      d ->
+        ptenv =
+          d
+          |> Map.get(:params, [])
+          |> Enum.reduce(%{}, fn
+            {_q, x, _a}, acc -> bind_var(acc, x, :param)
+            _, acc -> acc
+          end)
+
+        seen_data = MapSet.new([dname])
+
+        if Map.has_key?(ctx.vec_specs, dname) do
+          spec = Map.fetch!(ctx.vec_specs, dname)
+          ast_reaches_cycle?(spec.elem_ast, [], ptenv, %{}, seen_data, ctx, @type_resolve_fuel)
+        else
+          ctor_fields_reach_cycle?(
+            Map.get(d, :ctors, []),
+            ptenv,
+            %{},
+            seen_data,
+            ctx,
+            @type_resolve_fuel
+          )
+        end
+    end
+  end
+
+  defp ctor_fields_reach_cycle?(_ctors, _ptenv, _sdefs, _sdata, _ctx, fuel) when fuel <= 0,
+    do: true
+
+  defp ctor_fields_reach_cycle?(ctors, ptenv, seen_defs, seen_data, ctx, fuel) do
     Enum.any?(ctors, fn ctor ->
       {pis, _ret} = split_telescope(ctor.type)
 
-      Enum.any?(pis, fn {q, ty, _x} ->
-        not erased_qty?(q) and ast_mentions_name?(ty, name)
-      end)
+      {found?, _final_env} =
+        Enum.reduce_while(pis, {false, ptenv}, fn {q, fty_ast, fname}, {_acc, env_acc} ->
+          env_next = bind_var(env_acc, fname, :param)
+
+          if erased_qty?(q) do
+            {:cont, {false, env_next}}
+          else
+            if ast_reaches_cycle?(fty_ast, [], env_acc, seen_defs, seen_data, ctx, fuel - 1) do
+              {:halt, {true, env_next}}
+            else
+              {:cont, {false, env_next}}
+            end
+          end
+        end)
+
+      found?
     end)
   end
+
+  defp ast_reaches_cycle?(_ast, _arg_thunks, _tenv, _seen_defs, _seen_data, _ctx, fuel)
+       when fuel <= 0,
+       do: true
+
+  defp ast_reaches_cycle?(ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel) do
+    case strip_ann(ast) do
+      {:app, f, a} ->
+        thunk = {:type_val, a, tenv, seen_defs, seen_data}
+        ast_reaches_cycle?(f, [thunk | arg_thunks], tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+      {:lam, _q, _dom, x, body} ->
+        case arg_thunks do
+          [arg_val | rest] ->
+            ast_reaches_cycle?(
+              body,
+              rest,
+              bind_var(tenv, x, arg_val),
+              seen_defs,
+              seen_data,
+              ctx,
+              fuel - 1
+            )
+
+          [] ->
+            ast_reaches_cycle?(
+              body,
+              [],
+              bind_var(tenv, x, :param),
+              seen_defs,
+              seen_data,
+              ctx,
+              fuel - 1
+            )
+        end
+
+      {:var, name} ->
+        case Map.fetch(tenv, name) do
+          {:ok, {:type_val, inner_ast, inner_env, inner_sdefs, inner_sdata}} ->
+            ast_reaches_cycle?(
+              inner_ast,
+              arg_thunks,
+              inner_env,
+              inner_sdefs,
+              inner_sdata,
+              ctx,
+              fuel - 1
+            )
+
+          {:ok, _param_or_val} ->
+            Enum.any?(arg_thunks, &thunk_reaches_cycle?(&1, ctx, fuel - 1))
+
+          :error ->
+            global_reaches_cycle?(name, arg_thunks, seen_defs, seen_data, ctx, fuel)
+        end
+
+      {:def, name} ->
+        global_reaches_cycle?(name, arg_thunks, seen_defs, seen_data, ctx, fuel)
+
+      {:word, :opt, [inner]} ->
+        ast_reaches_cycle?(inner, [], tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+      {:prod, a, b} ->
+        ast_reaches_cycle?(a, [], tenv, seen_defs, seen_data, ctx, fuel - 1) or
+          ast_reaches_cycle?(b, [], tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+      {:pi, _q, a, x, b} ->
+        ast_reaches_cycle?(a, [], tenv, seen_defs, seen_data, ctx, fuel - 1) or
+          ast_reaches_cycle?(
+            b,
+            [],
+            bind_var(tenv, x, :param),
+            seen_defs,
+            seen_data,
+            ctx,
+            fuel - 1
+          )
+
+      {:mnat, scrut, _mx, _mot, z, y, s} ->
+        case eval_closed_nat(scrut, tenv, ctx) do
+          {:ok, 0} ->
+            ast_reaches_cycle?(z, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+          {:ok, n} when n > 0 ->
+            ast_reaches_cycle?(
+              s,
+              arg_thunks,
+              bind_var(tenv, y, {:nat_val, n - 1}),
+              seen_defs,
+              seen_data,
+              ctx,
+              fuel - 1
+            )
+
+          :error ->
+            ast_reaches_cycle?(z, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1) or
+              ast_reaches_cycle?(
+                s,
+                arg_thunks,
+                bind_var(tenv, y, :param),
+                seen_defs,
+                seen_data,
+                ctx,
+                fuel - 1
+              )
+        end
+
+      {:mwbool, scrut, _mx, _mot, [{"wtrue", [], t_ast}, {"wfalse", [], f_ast}]} ->
+        case eval_closed_wbool(scrut, tenv, ctx) do
+          {:ok, true} ->
+            ast_reaches_cycle?(t_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+          {:ok, false} ->
+            ast_reaches_cycle?(f_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+          :error ->
+            ast_reaches_cycle?(t_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1) or
+              ast_reaches_cycle?(f_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+        end
+
+      {:mopt, scrut, _mx, _mot, [{"wsome", [y], s_ast}, {"wnone", [], n_ast}]} ->
+        case eval_closed_opt(scrut, tenv, ctx) do
+          {:ok, {:some, pay}} ->
+            ast_reaches_cycle?(
+              s_ast,
+              arg_thunks,
+              bind_var(tenv, y, pay),
+              seen_defs,
+              seen_data,
+              ctx,
+              fuel - 1
+            )
+
+          {:ok, :none} ->
+            ast_reaches_cycle?(n_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+
+          :error ->
+            ast_reaches_cycle?(
+              s_ast,
+              arg_thunks,
+              bind_var(tenv, y, :param),
+              seen_defs,
+              seen_data,
+              ctx,
+              fuel - 1
+            ) or
+              ast_reaches_cycle?(n_ast, arg_thunks, tenv, seen_defs, seen_data, ctx, fuel - 1)
+        end
+
+      {:mdata, scrut, _mx, _mot, bs} ->
+        case eval_closed_enum(scrut, tenv, ctx) do
+          {:ok, cname} ->
+            case Enum.find(bs, fn {bc, _, _} -> bc == cname end) do
+              {^cname, binders, body} ->
+                tenv1 = Enum.reduce(binders, tenv, fn b, acc -> bind_var(acc, b, :param) end)
+                ast_reaches_cycle?(body, arg_thunks, tenv1, seen_defs, seen_data, ctx, fuel - 1)
+
+              nil ->
+                false
+            end
+
+          :error ->
+            Enum.any?(bs, fn {_bc, binders, body} ->
+              tenv1 = Enum.reduce(binders, tenv, fn b, acc -> bind_var(acc, b, :param) end)
+              ast_reaches_cycle?(body, arg_thunks, tenv1, seen_defs, seen_data, ctx, fuel - 1)
+            end)
+        end
+
+      _other ->
+        Enum.any?(arg_thunks, &thunk_reaches_cycle?(&1, ctx, fuel - 1))
+    end
+  end
+
+  defp global_reaches_cycle?(name, arg_thunks, seen_defs, seen_data, ctx, fuel) do
+    cond do
+      MapSet.member?(seen_data, name) ->
+        true
+
+      Map.has_key?(ctx.vec_specs, name) ->
+        spec = Map.fetch!(ctx.vec_specs, name)
+        ptenv = bind_data_param_thunks_or_param(spec.params, arg_thunks)
+        seen_data2 = MapSet.put(seen_data, name)
+        ast_reaches_cycle?(spec.elem_ast, [], ptenv, seen_defs, seen_data2, ctx, fuel - 1)
+
+      Map.has_key?(ctx.datas, name) ->
+        d2 = Map.fetch!(ctx.datas, name)
+        ptenv = bind_data_param_thunks_or_param(Map.get(d2, :params, []), arg_thunks)
+        seen_data2 = MapSet.put(seen_data, name)
+
+        ctor_fields_reach_cycle?(
+          Map.get(d2, :ctors, []),
+          ptenv,
+          seen_defs,
+          seen_data2,
+          ctx,
+          fuel - 1
+        )
+
+      Map.has_key?(ctx.defs, name) ->
+        cur_nat_args = collect_closed_nat_args(arg_thunks, ctx)
+
+        if allow_def_unfold?(name, cur_nat_args, seen_defs) do
+          defn = Map.fetch!(ctx.defs, name)
+
+          ast_reaches_cycle?(
+            defn.body,
+            arg_thunks,
+            %{},
+            Map.put(seen_defs, defn.name, cur_nat_args),
+            seen_data,
+            ctx,
+            fuel - 1
+          )
+        else
+          Enum.any?(arg_thunks, &thunk_reaches_cycle?(&1, ctx, fuel - 1))
+        end
+
+      true ->
+        Enum.any?(arg_thunks, &thunk_reaches_cycle?(&1, ctx, fuel - 1))
+    end
+  end
+
+  defp thunk_reaches_cycle?(
+         {:type_val, inner_ast, inner_env, inner_sdefs, inner_sdata},
+         ctx,
+         fuel
+       ) do
+    ast_reaches_cycle?(inner_ast, [], inner_env, inner_sdefs, inner_sdata, ctx, fuel)
+  end
+
+  defp thunk_reaches_cycle?(_, _ctx, _fuel), do: false
+
+  defp bind_data_param_thunks_or_param(params, arg_thunks) do
+    padded = arg_thunks ++ List.duplicate(:param, max(length(params) - length(arg_thunks), 0))
+
+    params
+    |> Enum.zip(padded)
+    |> Enum.reduce(%{}, fn
+      {{_q, x, _a}, val}, acc -> bind_var(acc, x, val)
+      _, acc -> acc
+    end)
+  end
+
+  defp collect_closed_nat_args(arg_thunks, ctx) do
+    Enum.map(arg_thunks, fn thunk ->
+      case eval_closed_nat_thunk(thunk, ctx, false, @closed_nat_fuel) do
+        {:ok, n} when is_integer(n) and n >= 0 -> n
+        _ -> nil
+      end
+    end)
+  end
+
+  defp allow_def_unfold?(name, cur_nat_args, seen_defs) do
+    case Map.fetch(seen_defs, name) do
+      :error -> true
+      {:ok, prev_nat_args} -> strictly_smaller_nat_args?(cur_nat_args, prev_nat_args)
+    end
+  end
+
+  defp strictly_smaller_nat_args?(cur, prev) when length(cur) == length(prev) do
+    nat_pairs =
+      Enum.zip(cur, prev)
+      |> Enum.filter(fn {_c, p} -> is_integer(p) end)
+
+    nat_pairs != [] and
+      Enum.all?(nat_pairs, fn {c, p} -> is_integer(c) and c <= p end) and
+      Enum.any?(nat_pairs, fn {c, p} -> is_integer(c) and c < p end)
+  end
+
+  defp strictly_smaller_nat_args?(_, _), do: false
 
   defp ast_mentions_name?({:var, name}, name), do: true
   defp ast_mentions_name?({:def, name}, name), do: true
@@ -892,6 +1248,58 @@ defmodule Muro.Emit.Verilog do
     do: Enum.any?(t, &ast_mentions_name?(&1, name))
 
   defp ast_mentions_name?(_, _), do: false
+
+  defp ast_mentions_free_var?({:var, name}, name), do: true
+  defp ast_mentions_free_var?({:def, name}, name), do: true
+
+  defp ast_mentions_free_var?({:lam, _q, dom, x, body}, name) do
+    ast_mentions_free_var?(dom, name) or (x != name and ast_mentions_free_var?(body, name))
+  end
+
+  defp ast_mentions_free_var?({:pi, _q, dom, x, body}, name) do
+    ast_mentions_free_var?(dom, name) or (x != name and ast_mentions_free_var?(body, name))
+  end
+
+  defp ast_mentions_free_var?({:letp, e, a, b, body}, name) do
+    ast_mentions_free_var?(e, name) or
+      (a != name and b != name and ast_mentions_free_var?(body, name))
+  end
+
+  defp ast_mentions_free_var?({:mnat, e, mx, mot, z, y, s}, name) do
+    ast_mentions_free_var?(e, name) or
+      (mx != name and ast_mentions_free_var?(mot, name)) or
+      ast_mentions_free_var?(z, name) or
+      (y != name and ast_mentions_free_var?(s, name))
+  end
+
+  defp ast_mentions_free_var?({tag, e, mx, mot, bs}, name)
+       when tag in [:mwbool, :mopt, :mdata] do
+    ast_mentions_free_var?(e, name) or
+      (mx != name and ast_mentions_free_var?(mot, name)) or
+      Enum.any?(bs, fn {_c, binders, body} ->
+        name not in binders and ast_mentions_free_var?(body, name)
+      end)
+  end
+
+  defp ast_mentions_free_var?({:rwt, eq, x, mot, body}, name) do
+    ast_mentions_free_var?(eq, name) or
+      (x != name and ast_mentions_free_var?(mot, name)) or
+      ast_mentions_free_var?(body, name)
+  end
+
+  defp ast_mentions_free_var?(t, name) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&ast_mentions_free_var?(&1, name))
+
+  defp ast_mentions_free_var?(t, name) when is_list(t),
+    do: Enum.any?(t, &ast_mentions_free_var?(&1, name))
+
+  defp ast_mentions_free_var?(_, _), do: false
+
+  defp motive_depends_on?(mot, mx) when is_binary(mx) and mx != "" and mx != "_" do
+    ast_mentions_free_var?(mot, mx)
+  end
+
+  defp motive_depends_on?(_mot, _mx), do: false
 
   defp bind_data_param_thunks(params, arg_thunks) do
     params
@@ -950,32 +1358,24 @@ defmodule Muro.Emit.Verilog do
   defp eval_closed_nat_app(ast, arg_thunks, env, ctx, run_only?, fuel) do
     case strip_ann(ast) do
       {:app, f, a} ->
-        thunk = {:type_val, a, env, MapSet.new(), MapSet.new()}
+        thunk = {:type_val, a, env, %{}, MapSet.new()}
         eval_closed_nat_app(f, [thunk | arg_thunks], env, ctx, run_only?, fuel - 1)
 
       {:lam, q, dom, x, inner} ->
         case arg_thunks do
           [arg_thunk | rest] ->
             cond do
-              erased_qty?(q) ->
-                val =
-                  if type_level_dom?(dom) do
-                    arg_thunk
-                  else
-                    case eval_closed_nat_thunk(arg_thunk, ctx, run_only?, fuel - 1) do
-                      {:ok, n} -> {:nat_val, n}
-                      :error -> arg_thunk
-                    end
-                  end
-
-                eval_closed_nat_app(
-                  inner,
-                  rest,
-                  bind_var(env, x, val),
-                  ctx,
-                  run_only?,
-                  fuel - 1
-                )
+              not erased_qty?(q) and strip_ann(dom) == :nat ->
+                with {:ok, n} <- eval_closed_nat_thunk(arg_thunk, ctx, run_only?, fuel - 1) do
+                  eval_closed_nat_app(
+                    inner,
+                    rest,
+                    bind_var(env, x, {:nat_val, n}),
+                    ctx,
+                    run_only?,
+                    fuel - 1
+                  )
+                end
 
               type_level_dom?(dom) or nat_func_dom?(dom) ->
                 eval_closed_nat_app(
@@ -988,16 +1388,20 @@ defmodule Muro.Emit.Verilog do
                 )
 
               true ->
-                with {:ok, n} <- eval_closed_nat_thunk(arg_thunk, ctx, run_only?, fuel - 1) do
-                  eval_closed_nat_app(
-                    inner,
-                    rest,
-                    bind_var(env, x, {:nat_val, n}),
-                    ctx,
-                    run_only?,
-                    fuel - 1
-                  )
-                end
+                val =
+                  case eval_closed_nat_thunk(arg_thunk, ctx, run_only?, fuel - 1) do
+                    {:ok, n} -> {:nat_val, n}
+                    :error -> arg_thunk
+                  end
+
+                eval_closed_nat_app(
+                  inner,
+                  rest,
+                  bind_var(env, x, val),
+                  ctx,
+                  run_only?,
+                  fuel - 1
+                )
             end
 
           [] ->
@@ -1017,6 +1421,15 @@ defmodule Muro.Emit.Verilog do
               {:lam, cq, cdom, cx, cbody},
               arg_thunks,
               cenv,
+              ctx,
+              run_only?,
+              fuel - 1
+            )
+
+          {:ok, {:pdef, defn, _all_pis, given_vals, _given_tenv, _rem_pis}} ->
+            eval_closed_nat_def(
+              defn.name,
+              given_vals ++ arg_thunks,
               ctx,
               run_only?,
               fuel - 1
@@ -1046,6 +1459,53 @@ defmodule Muro.Emit.Verilog do
               run_only?,
               fuel - 1
             )
+
+          :error ->
+            :error
+        end
+
+      {:mwbool, scrut, _mx, _mot, [{"wtrue", [], t_ast}, {"wfalse", [], f_ast}]} ->
+        case eval_closed_wbool(scrut, env, ctx) do
+          {:ok, true} ->
+            eval_closed_nat_app(t_ast, arg_thunks, env, ctx, run_only?, fuel - 1)
+
+          {:ok, false} ->
+            eval_closed_nat_app(f_ast, arg_thunks, env, ctx, run_only?, fuel - 1)
+
+          :error ->
+            :error
+        end
+
+      {:mopt, scrut, _mx, _mot, [{"wsome", [y], s_ast}, {"wnone", [], n_ast}]} ->
+        case eval_closed_opt(scrut, env, ctx) do
+          {:ok, {:some, payload}} ->
+            eval_closed_nat_app(
+              s_ast,
+              arg_thunks,
+              bind_var(env, y, payload),
+              ctx,
+              run_only?,
+              fuel - 1
+            )
+
+          {:ok, :none} ->
+            eval_closed_nat_app(n_ast, arg_thunks, env, ctx, run_only?, fuel - 1)
+
+          :error ->
+            :error
+        end
+
+      {:mdata, scrut, _mx, _mot, bs} ->
+        case eval_closed_enum(scrut, env, ctx) do
+          {:ok, cname} ->
+            case Enum.find(bs, fn {bc, _, _} -> bc == cname end) do
+              {^cname, binders, body} ->
+                env1 = Enum.reduce(binders, env, fn b, acc -> bind_var(acc, b, :abstract) end)
+                eval_closed_nat_app(body, arg_thunks, env1, ctx, run_only?, fuel - 1)
+
+              nil ->
+                :error
+            end
 
           :error ->
             :error
@@ -1168,6 +1628,89 @@ defmodule Muro.Emit.Verilog do
 
           {:ok, {:type_val, t, def_env, _sd, _sdt}} ->
             eval_closed_wbool(t, def_env, ctx, fuel - 1)
+
+          _ ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp eval_closed_opt(ast, env, ctx), do: eval_closed_opt(ast, env, ctx, 64)
+  defp eval_closed_opt(_ast, _env, _ctx, fuel) when fuel <= 0, do: :error
+
+  defp eval_closed_opt(ast, env, ctx, fuel) do
+    case strip_ann(ast) do
+      {:word, :some, [arg]} ->
+        {:ok, {:some, {:type_val, arg, env, %{}, MapSet.new()}}}
+
+      {:word, :none, []} ->
+        {:ok, :none}
+
+      {:var, x} ->
+        case Map.fetch(env, x) do
+          {:ok, {:opt_val, :some, payload}} ->
+            {:ok, {:some, payload}}
+
+          {:ok, {:opt_val, :none, _}} ->
+            {:ok, :none}
+
+          {:ok, {:type_val, t, def_env, _sd, _sdt}} ->
+            eval_closed_opt(t, def_env, ctx, fuel - 1)
+
+          _ ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp eval_closed_enum(ast, env, ctx), do: eval_closed_enum(ast, env, ctx, 64)
+  defp eval_closed_enum(_ast, _env, _ctx, fuel) when fuel <= 0, do: :error
+
+  defp eval_closed_enum(ast, env, ctx, fuel) do
+    case strip_ann(ast) do
+      {:var, x} ->
+        case Map.fetch(env, x) do
+          {:ok, {:lit_enum, _dname, _ctors, _w, cname, _idx}} ->
+            {:ok, cname}
+
+          {:ok, {:type_val, t, def_env, _sd, _sdt}} ->
+            eval_closed_enum(t, def_env, ctx, fuel - 1)
+
+          :error ->
+            case Map.get(ctx.ctors, x) do
+              {_dname, d, %{name: cname}} ->
+                if enum_data?(d), do: {:ok, cname}, else: :error
+
+              _ ->
+                :error
+            end
+
+          _ ->
+            :error
+        end
+
+      {:app, _, _} = app ->
+        {head, _args} = app_spine(app)
+
+        case head_name(head) do
+          name when is_binary(name) ->
+            if Map.has_key?(env, name) do
+              :error
+            else
+              case Map.get(ctx.ctors, name) do
+                {_dname, d, %{name: cname}} ->
+                  if enum_data?(d), do: {:ok, cname}, else: :error
+
+                _ ->
+                  :error
+              end
+            end
 
           _ ->
             :error
@@ -1350,7 +1893,7 @@ defmodule Muro.Emit.Verilog do
     case term do
       {:ann, e, ty_ast} ->
         exp =
-          case resolve_type(ty_ast, env, MapSet.new(), MapSet.new(), ctx) do
+          case resolve_type(ty_ast, env, %{}, MapSet.new(), ctx) do
             {:ok, ty} ->
               check_expected_type!(ty, expected)
               ty
@@ -1692,7 +2235,7 @@ defmodule Muro.Emit.Verilog do
 
       true ->
         arg_exp =
-          case resolve_type(dom, dom_env, MapSet.new(), MapSet.new(), ctx) do
+          case resolve_type(dom, dom_env, %{}, MapSet.new(), ctx) do
             {:ok, ty} -> ty
             {:error, _} -> nil
           end
@@ -1707,11 +2250,11 @@ defmodule Muro.Emit.Verilog do
         case Map.fetch(caller_env, x) do
           {:ok, {:type_val, _, _, _, _} = tv} -> tv
           {:ok, :abstract} -> :abstract
-          _ -> {:type_val, arg, caller_env, MapSet.new(), MapSet.new()}
+          _ -> {:type_val, arg, caller_env, %{}, MapSet.new()}
         end
 
       _ ->
-        {:type_val, arg, caller_env, MapSet.new(), MapSet.new()}
+        {:type_val, arg, caller_env, %{}, MapSet.new()}
     end
   end
 
@@ -1769,7 +2312,7 @@ defmodule Muro.Emit.Verilog do
           names = Enum.map(d.ctors, & &1.name)
           idx = Enum.find_index(names, &(&1 == ctor.name))
           w = tag_bits(length(names))
-          {{:hw, {:enum, dname, names, w}, verilog_lit(w, idx)}, st}
+          {{:lit_enum, dname, names, w, ctor.name, idx}, st}
         else
           # All-nullary enum with erased args only
           {pis, _} = split_telescope(ctor.type)
@@ -1778,7 +2321,7 @@ defmodule Muro.Emit.Verilog do
             names = Enum.map(d.ctors, & &1.name)
             idx = Enum.find_index(names, &(&1 == ctor.name))
             w = tag_bits(length(names))
-            {{:hw, {:enum, dname, names, w}, verilog_lit(w, idx)}, st}
+            {{:lit_enum, dname, names, w, ctor.name, idx}, st}
           else
             scope!("unexpected constructor arguments for #{ctor.name}")
           end
@@ -1851,7 +2394,7 @@ defmodule Muro.Emit.Verilog do
     else
       exp =
         fexp ||
-          case resolve_type(dom, ctor_tenv, MapSet.new(), MapSet.new(), ctx) do
+          case resolve_type(dom, ctor_tenv, %{}, MapSet.new(), ctx) do
             {:ok, ty} -> ty
             {:error, _} -> nil
           end
@@ -2158,7 +2701,7 @@ defmodule Muro.Emit.Verilog do
         inner_expected =
           case extra_args do
             [] ->
-              case resolve_type(ret_ast, callee_tenv, MapSet.new(), MapSet.new(), ctx) do
+              case resolve_type(ret_ast, callee_tenv, %{}, MapSet.new(), ctx) do
                 {:ok, ret_ty} ->
                   check_expected_type!(ret_ty, expected)
                   ret_ty
@@ -2698,13 +3241,15 @@ defmodule Muro.Emit.Verilog do
     case sv do
       {:lit_bool, true} ->
         t_ty = resolve_motive(mx, {:lit_bool, true}, 0, mot, env, expected, ctx)
-        f_ty = resolve_motive(mx, {:lit_bool, false}, 0, mot, env, nil, ctx) || expected
+        f_exp = if motive_depends_on?(mot, mx), do: nil, else: expected
+        f_ty = resolve_motive(mx, {:lit_bool, false}, 0, mot, env, f_exp, ctx)
         # Validate the untaken branch without emitting dead wires.
         _ = eval(f_ast, env, f_ty, ctx, st)
         eval(t_ast, env, t_ty, ctx, st)
 
       {:lit_bool, false} ->
-        t_ty = resolve_motive(mx, {:lit_bool, true}, 0, mot, env, nil, ctx) || expected
+        t_exp = if motive_depends_on?(mot, mx), do: nil, else: expected
+        t_ty = resolve_motive(mx, {:lit_bool, true}, 0, mot, env, t_exp, ctx)
         f_ty = resolve_motive(mx, {:lit_bool, false}, 0, mot, env, expected, ctx)
         _ = eval(t_ast, env, t_ty, ctx, st)
         eval(f_ast, env, f_ty, ctx, st)
@@ -2737,21 +3282,31 @@ defmodule Muro.Emit.Verilog do
          st
        ) do
     {sv, st} = eval(scrut_ast, env, nil, ctx, st)
-    res_ty = resolve_motive(mx, :abstract, 0, mot, env, expected, ctx)
 
     case sv do
       {:opt_val, :some, payload} ->
         # Check the none arm on scratch state so out-of-fragment terms cannot
         # hide behind a constant Opt scrutinee without emitting dead wires.
-        _ = eval(n_ast, env, res_ty, ctx, st)
-        eval(s_ast, bind_var(env, y, payload), res_ty, ctx, st)
+        n_exp = if motive_depends_on?(mot, mx), do: nil, else: expected
+        n_ty = resolve_motive(mx, {:opt_val, :none, nil}, 0, mot, env, n_exp, ctx)
+        _ = eval(n_ast, env, n_ty, ctx, st)
+        s_ty = resolve_motive(mx, {:opt_val, :some, payload}, 0, mot, env, expected, ctx)
+        eval(s_ast, bind_var(env, y, payload), s_ty, ctx, st)
 
       {:opt_val, :none, pay_ty} ->
+        if pay_ty == nil do
+          scope!("wnone requires an Opt expected type")
+        end
+
         {zero_pay, scratch_st} = unpack_port(verilog_lit(bit_width(pay_ty), 0), pay_ty, st)
-        _ = eval(s_ast, bind_var(env, y, zero_pay), res_ty, ctx, scratch_st)
-        eval(n_ast, env, res_ty, ctx, st)
+        s_exp = if motive_depends_on?(mot, mx), do: nil, else: expected
+        s_ty = resolve_motive(mx, {:opt_val, :some, zero_pay}, 0, mot, env, s_exp, ctx)
+        _ = eval(s_ast, bind_var(env, y, zero_pay), s_ty, ctx, scratch_st)
+        n_ty = resolve_motive(mx, {:opt_val, :none, pay_ty}, 0, mot, env, expected, ctx)
+        eval(n_ast, env, n_ty, ctx, st)
 
       {:hw, {:opt, pay_ty} = opt_ty, sexpr} ->
+        res_ty = resolve_motive(mx, :abstract, 0, mot, env, expected, ctx)
         pw = bit_width(pay_ty)
         total_w = pw + 1
         {sw, st} = ensure_wire(sexpr, opt_ty, st)
@@ -2792,6 +3347,51 @@ defmodule Muro.Emit.Verilog do
         {{:vec_val, ^dname, ^elem_ty, elems}, st} = unpack_vec_wire(w, dname, elem_ty, len, st)
         spec = Map.fetch!(ctx.vec_specs, dname)
         eval_vec_match(spec, elem_ty, elems, bs, env, res_ty, ctx, st)
+
+      # Constant all-nullary enum constructor: validate untaken arms on scratch
+      # state using each arm's motive (without leaking the taken arm's expected
+      # type when the motive depends on `mx`), then evaluate the taken arm.
+      {:lit_enum, dname, ctors, tag_w, cname, idx} ->
+        dep? = motive_depends_on?(mot, mx)
+
+        for {bc, binders, body} <- bs, bc != cname do
+          bidx = Enum.find_index(ctors, &(&1 == bc)) || 0
+          b_exp = if dep?, do: nil, else: expected
+
+          b_ty =
+            resolve_motive(
+              mx,
+              {:lit_enum, dname, ctors, tag_w, bc, bidx},
+              0,
+              mot,
+              env,
+              b_exp,
+              ctx
+            )
+
+          b_env = Enum.reduce(binders, env, fn b, acc -> bind_var(acc, b, :abstract) end)
+          _ = eval(body, b_env, b_ty, ctx, st)
+        end
+
+        case Enum.find(bs, fn {bc, _, _} -> bc == cname end) do
+          {^cname, binders, body} ->
+            t_ty =
+              resolve_motive(
+                mx,
+                {:lit_enum, dname, ctors, tag_w, cname, idx},
+                0,
+                mot,
+                env,
+                expected,
+                ctx
+              )
+
+            t_env = Enum.reduce(binders, env, fn b, acc -> bind_var(acc, b, :abstract) end)
+            eval(body, t_env, t_ty, ctx, st)
+
+          nil ->
+            scope!("missing match branch #{cname} for #{dname}")
+        end
 
       # All-nullary enum data: combinational mux chain over constructor tags.
       {:hw, {:enum, _dname, ctors, tag_w} = ety, sexpr} ->
@@ -3036,6 +3636,11 @@ defmodule Muro.Emit.Verilog do
     {"1'b0", st}
   end
 
+  defp materialize({:lit_enum, dname, names, w, _cname, idx}, expected, _ctx, st) do
+    check_expected_type!({:enum, dname, names, w}, expected)
+    {verilog_lit(w, idx), st}
+  end
+
   defp materialize({:opt_val, :none, inner_ty}, expected, _ctx, st) do
     target_inner =
       case expected do
@@ -3155,7 +3760,7 @@ defmodule Muro.Emit.Verilog do
           )
 
         nil ->
-          ety || infer_val_type(hd(elems), ctx)
+          ety || Enum.find_value(elems, &infer_val_type(&1, ctx))
 
         other ->
           scope!("bit-width mismatch: got vector #{dname}, expected #{format_type(other)}")
@@ -3291,7 +3896,7 @@ defmodule Muro.Emit.Verilog do
   end
 
   defp infer_record_type_opt(dname, cname, live_vals, ctx) do
-    case resolve_type({:var, dname}, %{}, MapSet.new(), MapSet.new(), ctx) do
+    case resolve_type({:var, dname}, %{}, %{}, MapSet.new(), ctx) do
       {:ok, {:record, ^dname, ^cname, _, _, _} = r} ->
         {:ok, r}
 
@@ -3310,7 +3915,7 @@ defmodule Muro.Emit.Verilog do
               enum_data?(d) ->
                 {:error, "type #{dname} has no combinational Verilog layout"}
 
-              data_mentions_self?(d) ->
+              decl_recursive?(dname, ctx) ->
                 {:error, "type #{dname} is recursive (requires heap allocation)"}
 
               has_dependent_live_field?(pis) ->
@@ -3385,19 +3990,15 @@ defmodule Muro.Emit.Verilog do
               {:error, "field #{fname} of #{dname} has no combinational Verilog layout"}
 
             fty ->
-              if type_contains_record?(fty, dname) do
-                {:error, "type #{dname} is recursive (requires heap allocation)"}
-              else
-                infer_record_fields_from_vals(
-                  rest_pis,
-                  rest_vals,
-                  dname,
-                  cname,
-                  ctx,
-                  [{fname, fty} | live_acc],
-                  [{:live, fname, fty} | mask_acc]
-                )
-              end
+              infer_record_fields_from_vals(
+                rest_pis,
+                rest_vals,
+                dname,
+                cname,
+                ctx,
+                [{fname, fty} | live_acc],
+                [{:live, fname, fty} | mask_acc]
+              )
           end
 
         [] ->
@@ -3406,23 +4007,14 @@ defmodule Muro.Emit.Verilog do
     end
   end
 
-  defp type_contains_record?({:record, name, _, live_fields, _, _}, target) do
-    name == target or
-      Enum.any?(live_fields, fn {_fn, fty} -> type_contains_record?(fty, target) end)
-  end
-
-  defp type_contains_record?({:opt, inner}, target), do: type_contains_record?(inner, target)
-
-  defp type_contains_record?({:pair, a, b}, target),
-    do: type_contains_record?(a, target) or type_contains_record?(b, target)
-
-  defp type_contains_record?({:vec, _, elem, _}, target), do: type_contains_record?(elem, target)
-  defp type_contains_record?(_, _), do: false
-
   defp infer_val_type({:hw, ty, _}, _ctx), do: ty
   defp infer_val_type({:lit_word, k, _}, _ctx), do: k
   defp infer_val_type({:lit_bool, _}, _ctx), do: :wbool
-  defp infer_val_type({:opt_val, :none, inner}, _ctx), do: {:opt, inner}
+
+  defp infer_val_type({:lit_enum, dname, names, w, _cname, _idx}, _ctx),
+    do: {:enum, dname, names, w}
+
+  defp infer_val_type({:opt_val, :none, inner}, _ctx) when inner != nil, do: {:opt, inner}
 
   defp infer_val_type({:opt_val, :some, v}, ctx) do
     case infer_val_type(v, ctx) do
@@ -3439,12 +4031,7 @@ defmodule Muro.Emit.Verilog do
   end
 
   defp infer_val_type({:vec_val, dname, ety, elems}, ctx) do
-    elem_ty =
-      ety ||
-        case elems do
-          [h | _] -> infer_val_type(h, ctx)
-          [] -> nil
-        end
+    elem_ty = ety || Enum.find_value(elems, &infer_val_type(&1, ctx))
 
     if elem_ty, do: {:vec, dname, elem_ty, length(elems)}, else: nil
   end
@@ -3466,7 +4053,7 @@ defmodule Muro.Emit.Verilog do
            mot,
            extra_args,
            env1,
-           MapSet.new(),
+           %{},
            MapSet.new(),
            ctx,
            @type_resolve_fuel
