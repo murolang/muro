@@ -752,92 +752,98 @@ defmodule Muro.Emit.JS do
         {ir_params, fun.ret}
 
       d ->
-        {src_params, src_ret} = src_boundary(d.type, d.body)
+        {src_params, {src_ret, ret_bound}} = src_boundary(d.type, d.body)
 
         if length(src_params) == length(ir_params) do
           lays =
-            Enum.zip_with(ir_params, src_params, fn lay, src ->
-              refine_boundary(lay, src, book, MapSet.new())
+            Enum.zip_with(ir_params, src_params, fn lay, {src, bound} ->
+              refine_boundary(lay, src, book, MapSet.new(), bound)
             end)
 
-          {lays, refine_boundary(fun.ret, src_ret, book, MapSet.new())}
+          {lays, refine_boundary(fun.ret, src_ret, book, MapSet.new(), ret_bound)}
         else
           {ir_params, fun.ret}
         end
     end
   end
 
-  defp src_boundary(ty, body), do: src_peel(strip_ty(ty), strip_ty(body), [])
+  defp src_boundary(ty, body), do: src_peel(strip_ty(ty), strip_ty(body), MapSet.new(), [])
 
-  defp src_peel({:pi, q, a, _x, b}, {:lam, q2, _dom, _name, lam_body}, acc) do
+  defp src_peel({:pi, q, a, x, b}, {:lam, q2, _dom, _name, lam_body}, bound, acc) do
+    next_bound = put_bound(bound, x)
+
     if IR.erased_qty?(q) or IR.erased_qty?(q2) do
-      src_peel(strip_ty(b), strip_ty(lam_body), acc)
+      src_peel(strip_ty(b), strip_ty(lam_body), next_bound, acc)
     else
-      src_peel(strip_ty(b), strip_ty(lam_body), acc ++ [strip_ty(a)])
+      src_peel(strip_ty(b), strip_ty(lam_body), next_bound, acc ++ [{strip_ty(a), bound}])
     end
   end
 
-  defp src_peel({:pi, q, a, _x, b}, body, acc) do
+  defp src_peel({:pi, q, a, x, b}, body, bound, acc) do
+    next_bound = put_bound(bound, x)
+
     if IR.erased_qty?(q) do
-      src_peel(strip_ty(b), body, acc)
+      src_peel(strip_ty(b), body, next_bound, acc)
     else
-      src_peel(strip_ty(b), body, acc ++ [strip_ty(a)])
+      src_peel(strip_ty(b), body, next_bound, acc ++ [{strip_ty(a), bound}])
     end
   end
 
-  defp src_peel(ty, _body, acc), do: {acc, ty}
+  defp src_peel(ty, _body, bound, acc), do: {acc, {ty, bound}}
 
-  defp refine_boundary(:opaque, ty, book, seen), do: opaque_reveal(ty, book, seen)
+  defp refine_boundary(:opaque, ty, book, seen, bound), do: opaque_reveal(ty, book, seen, bound)
 
-  defp refine_boundary({:pair, a, b}, ty, book, seen) do
-    case prod_view(ty, book, seen) do
-      {sa, sb} ->
-        {:pair, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+  defp refine_boundary({:pair, a, b}, ty, book, seen, bound) do
+    case prod_view(ty, book, seen, bound) do
+      {sa, sb, next_bound} ->
+        {:pair, refine_boundary(a, sa, book, seen, next_bound),
+         refine_boundary(b, sb, book, seen, next_bound)}
 
       :none ->
         {:pair, a, b}
     end
   end
 
-  defp refine_boundary({:opt, a}, ty, book, seen) do
-    case opt_view(ty, book, seen) do
-      {:ok, sa} -> {:opt, refine_boundary(a, sa, book, seen)}
+  defp refine_boundary({:opt, a}, ty, book, seen, bound) do
+    case opt_view(ty, book, seen, bound) do
+      {:ok, sa, next_bound} -> {:opt, refine_boundary(a, sa, book, seen, next_bound)}
       :none -> {:opt, a}
     end
   end
 
-  defp refine_boundary({:fn, a, b}, ty, book, seen) do
-    case fn_view(ty, book, seen) do
-      {:ok, sa, sb} ->
-        {:fn, refine_boundary(a, sa, book, seen), refine_boundary(b, sb, book, seen)}
+  defp refine_boundary({:fn, a, b}, ty, book, seen, bound) do
+    case fn_view(ty, book, seen, bound) do
+      {:ok, sa, a_bound, sb, b_bound} ->
+        {:fn, refine_boundary(a, sa, book, seen, a_bound),
+         refine_boundary(b, sb, book, seen, b_bound)}
 
       :none ->
         {:fn, a, b}
     end
   end
 
-  defp refine_boundary({:stream, a}, ty, book, seen) do
-    case stream_view(ty, book, seen) do
-      {:ok, sa} -> {:stream, refine_boundary(a, sa, book, seen)}
+  defp refine_boundary({:stream, a}, ty, book, seen, bound) do
+    case stream_view(ty, book, seen, bound) do
+      {:ok, sa, next_bound} -> {:stream, refine_boundary(a, sa, book, seen, next_bound)}
       :none -> {:stream, a}
     end
   end
 
-  defp refine_boundary({:data, name}, ty, book, seen) when is_binary(name) do
-    refine_data(name, [], ty, book, seen)
+  defp refine_boundary({:data, name}, ty, book, seen, bound) when is_binary(name) do
+    refine_data(name, [], ty, book, seen, bound)
   end
 
-  defp refine_boundary({:data, name, args}, ty, book, seen)
+  defp refine_boundary({:data, name, args}, ty, book, seen, bound)
        when is_binary(name) and is_list(args) do
-    refine_data(name, args, ty, book, seen)
+    refine_data(name, args, ty, book, seen, bound)
   end
 
-  defp refine_boundary(lay, _ty, _book, _seen), do: lay
+  defp refine_boundary(lay, _ty, _book, _seen, _bound), do: lay
 
-  defp refine_data(name, args, ty, book, seen) do
-    case data_app_view(ty, book, seen) do
-      {:ok, ^name, src_args} when length(src_args) == length(args) ->
-        refined = Enum.zip_with(args, src_args, &refine_boundary(&1, &2, book, seen))
+  defp refine_data(name, args, ty, book, seen, bound) do
+    case data_app_view(ty, book, seen, bound) do
+      {:ok, ^name, src_args, arg_bound} when length(src_args) == length(args) ->
+        refined = Enum.zip_with(args, src_args, &refine_boundary(&1, &2, book, seen, arg_bound))
         if refined == [], do: {:data, name}, else: {:data, name, refined}
 
       _ ->
@@ -845,33 +851,35 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp opaque_reveal(ty, book, seen) do
-    lay = small_layout(ty, book, seen)
+  defp opaque_reveal(ty, book, seen, bound) do
+    lay = small_layout(ty, book, seen, bound)
     if has_small?(lay, book), do: lay, else: :opaque
   end
 
-  defp prod_view(ty, book, seen) do
-    case expose_ty(ty, book, seen) do
-      {:prod, a, b} -> {strip_ty(a), strip_ty(b)}
+  defp prod_view(ty, book, seen, bound) do
+    case expose_ty(ty, book, seen, bound) do
+      {{:prod, a, b}, next_bound} -> {strip_ty(a), strip_ty(b), next_bound}
       _ -> :none
     end
   end
 
-  defp opt_view(ty, book, seen) do
-    case expose_ty(ty, book, seen) do
-      {:word, :opt, [a]} -> {:ok, strip_ty(a)}
-      {:word, {:optk, k}, []} -> {:ok, {:word, {:ty, k}, []}}
+  defp opt_view(ty, book, seen, bound) do
+    case expose_ty(ty, book, seen, bound) do
+      {{:word, :opt, [a]}, next_bound} -> {:ok, strip_ty(a), next_bound}
+      {{:word, {:optk, k}, []}, next_bound} -> {:ok, {:word, {:ty, k}, []}, next_bound}
       _ -> :none
     end
   end
 
-  defp fn_view(ty, book, seen) do
-    case expose_ty(ty, book, seen) do
-      {:pi, q, a, _x, b} ->
+  defp fn_view(ty, book, seen, bound) do
+    case expose_ty(ty, book, seen, bound) do
+      {{:pi, q, a, x, b}, next_bound} ->
+        body_bound = put_bound(next_bound, x)
+
         if IR.erased_qty?(q) do
-          fn_view(b, book, seen)
+          fn_view(b, book, seen, body_bound)
         else
-          {:ok, strip_ty(a), strip_ty(b)}
+          {:ok, strip_ty(a), next_bound, strip_ty(b), body_bound}
         end
 
       _ ->
@@ -879,14 +887,14 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp stream_view(ty, book, seen) do
-    case expose_ty(ty, book, seen) do
-      {:stream, a} ->
-        {:ok, strip_ty(a)}
+  defp stream_view(ty, book, seen, bound) do
+    case expose_ty(ty, book, seen, bound) do
+      {{:stream, a}, next_bound} ->
+        {:ok, strip_ty(a), next_bound}
 
-      other ->
+      {other, next_bound} ->
         case stream_nu_elem(other) do
-          {:ok, a} -> {:ok, strip_ty(a)}
+          {:ok, a} -> {:ok, strip_ty(a), nu_bound(other, next_bound)}
           :error -> :none
         end
     end
@@ -901,71 +909,93 @@ defmodule Muro.Emit.JS do
   defp stream_nu_elem({:nu, x, {:prod, a, {:def, y}}}) when x == y, do: {:ok, a}
   defp stream_nu_elem(_), do: :error
 
-  defp data_app_view(ty, book, seen) do
-    case unfold_app(ty, book, seen) do
-      {{:var, name}, args} ->
-        if data_decl(book, name), do: {:ok, name, args}, else: :error
-
-      {{:def, name}, args} ->
-        if data_decl(book, name), do: {:ok, name, args}, else: :error
+  defp data_app_view(ty, book, seen, bound) do
+    case unfold_app(ty, book, seen, bound) do
+      {{:def, name}, args, arg_bound} ->
+        if data_decl(book, name), do: {:ok, name, args, arg_bound}, else: :error
 
       _ ->
         :error
     end
   end
 
-  defp unfold_app(ty, book, seen) do
-    {head, args} = spine(strip_ty(boundary_whnf(ty, book)), [])
+  defp unfold_app(ty, book, seen, bound) do
+    {head, args} = spine(strip_ty(boundary_whnf(stuck_bound(ty, bound), book)), [])
 
     case strip_ty(head) do
-      {:var, name} -> unfold_alias_head(name, args, book, seen)
-      {:def, name} -> unfold_alias_head(name, args, book, seen)
-      other -> {other, args}
+      {:var, name} ->
+        if MapSet.member?(bound, name),
+          do: {{:var, name}, args, bound},
+          else: unfold_alias_head(name, args, book, seen, bound)
+
+      {:def, name} ->
+        unfold_alias_head(name, args, book, seen, bound)
+
+      other ->
+        {other, args, bound}
     end
   end
 
-  defp unfold_alias_head(name, args, book, seen) do
+  defp unfold_alias_head(name, args, book, seen, bound) do
     cond do
       MapSet.member?(seen, name) ->
-        {{:var, name}, args}
+        {{:def, name}, args, bound}
 
       body = spec_alias_body(book, name) ->
         seen = MapSet.put(seen, name)
 
         case args do
           [] ->
-            unfold_app(body, book, seen)
+            unfold_app(body, book, seen, MapSet.new())
 
           _ ->
             case strip_ty(body) do
-              {:var, n} -> unfold_alias_head(n, args, book, seen)
-              {:def, n} -> unfold_alias_head(n, args, book, seen)
-              _ -> {{:var, name}, args}
+              {:var, n} -> unfold_alias_head(n, args, book, seen, bound)
+              {:def, n} -> unfold_alias_head(n, args, book, seen, bound)
+              _ -> {{:def, name}, args, bound}
             end
         end
 
       true ->
-        {{:var, name}, args}
+        {{:def, name}, args, bound}
     end
   end
 
-  defp expose_ty(ty, book, seen) do
-    case strip_ty(boundary_whnf(ty, book)) do
+  defp expose_ty(ty, book, seen, bound) do
+    case strip_ty(boundary_whnf(stuck_bound(ty, bound), book)) do
       {:var, name} = var ->
-        if MapSet.member?(seen, name) do
-          var
+        if MapSet.member?(bound, name) or MapSet.member?(seen, name) do
+          {var, bound}
         else
           case spec_alias_body(book, name) do
-            nil -> var
-            body -> expose_ty(body, book, MapSet.put(seen, name))
+            nil -> {var, bound}
+            body -> expose_ty(body, book, MapSet.put(seen, name), MapSet.new())
           end
         end
 
-      {:def, name} ->
-        expose_ty({:var, name}, book, seen)
+      {:def, name} = d ->
+        if MapSet.member?(seen, name) do
+          {d, MapSet.new()}
+        else
+          case spec_alias_body(book, name) do
+            nil -> {d, MapSet.new()}
+            body -> expose_ty(body, book, MapSet.put(seen, name), MapSet.new())
+          end
+        end
 
       other ->
-        other
+        {other, bound}
+    end
+  end
+
+  defp put_bound(bound, x) when is_binary(x) and x != "_", do: MapSet.put(bound, x)
+  defp put_bound(bound, _x), do: bound
+
+  defp stuck_bound(ty, bound) do
+    if MapSet.size(bound) == 0 or db_term?(ty) do
+      ty
+    else
+      Muro.Ast.subst_named(ty, Map.new(bound, &{&1, {:var, @stuck_ty}}))
     end
   end
 
@@ -1055,6 +1085,9 @@ defmodule Muro.Emit.JS do
   defp db_term?({:memp, _, _, _}), do: false
   defp db_term?({:munit, _, _, _, _}), do: false
   defp db_term?({:nu, _, _}), do: false
+  defp db_term?({:stream, _}), do: false
+  defp db_term?({:always, _, _, _}), do: false
+  defp db_term?({:lam, :affine, :ivl, _, _}), do: false
   defp db_term?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: false
   defp db_term?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.all?(&db_term?/1)
   defp db_term?(t) when is_list(t), do: Enum.all?(t, &db_term?/1)
@@ -1082,20 +1115,23 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp small_layout(ty, book, seen) do
-    small_layout_form(boundary_whnf(ty, book), book, seen)
+  defp small_layout(ty, book, seen, bound \\ MapSet.new()) do
+    small_layout_form(boundary_whnf(stuck_bound(ty, bound), book), book, seen, bound)
   end
 
-  defp small_layout_form(ty, book, seen) do
+  defp small_layout_form(ty, book, seen, bound) do
     ty = strip_ty(ty)
 
     case stream_nu_elem(ty) do
-      {:ok, a} -> join_stream(small_layout(a, book, seen))
-      :error -> small_layout_head(ty, book, seen)
+      {:ok, a} -> join_stream(small_layout(a, book, seen, nu_bound(ty, bound)))
+      :error -> small_layout_head(ty, book, seen, bound)
     end
   end
 
-  defp small_layout_head(ty, book, seen) do
+  defp nu_bound({:nu, x, _}, bound) when is_binary(x) and x != "_", do: MapSet.put(bound, x)
+  defp nu_bound(_ty, bound), do: bound
+
+  defp small_layout_head(ty, book, seen, bound) do
     case ty do
       {:word, {:ty, k}, []} when k in [:u8, :u32] ->
         k
@@ -1104,30 +1140,32 @@ defmodule Muro.Emit.JS do
         {:opt, k}
 
       {:word, :opt, [a]} ->
-        join_opt(small_layout(a, book, seen))
+        join_opt(small_layout(a, book, seen, bound))
 
       {:prod, a, b} ->
-        join_pair(small_layout(a, book, seen), small_layout(b, book, seen))
+        join_pair(small_layout(a, book, seen, bound), small_layout(b, book, seen, bound))
 
-      {:pi, q, a, _x, b} ->
+      {:pi, q, a, x, b} ->
+        next_bound = if is_binary(x) and x != "_", do: MapSet.put(bound, x), else: bound
+
         if IR.erased_qty?(q) do
-          small_layout(b, book, seen)
+          small_layout(b, book, seen, next_bound)
         else
-          join_fn(small_layout(a, book, seen), small_layout(b, book, seen))
+          join_fn(small_layout(a, book, seen, bound), small_layout(b, book, seen, next_bound))
         end
 
       {:stream, a} ->
-        join_stream(small_layout(a, book, seen))
+        join_stream(small_layout(a, book, seen, bound))
 
       {:app, _, _} = app ->
         {head, args} = spine(app, [])
-        small_head(head, args, book, seen)
+        small_head(head, args, book, seen, bound)
 
       {:var, name} ->
-        small_name(name, [], book, seen)
+        if MapSet.member?(bound, name), do: :opaque, else: small_name(name, [], book, seen, bound)
 
       {:def, name} ->
-        small_name(name, [], book, seen)
+        small_name(name, [], book, seen, bound)
 
       _ ->
         :opaque
@@ -1142,47 +1180,60 @@ defmodule Muro.Emit.JS do
     if has_small?(lay, book), do: lay, else: :opaque
   end
 
-  defp small_head(head, args, book, seen) do
+  defp small_head(head, args, book, seen, bound) do
     case strip_ty(head) do
-      {:var, name} -> small_name(name, args, book, seen)
-      {:def, name} -> small_name(name, args, book, seen)
-      {:ann, t, _} -> small_head(t, args, book, seen)
-      {:rwt, _, _, _, t} -> small_head(t, args, book, seen)
-      {:rwt, _, _, t} -> small_head(t, args, book, seen)
-      _ -> :opaque
+      {:var, name} ->
+        if MapSet.member?(bound, name),
+          do: :opaque,
+          else: small_name(name, args, book, seen, bound)
+
+      {:def, name} ->
+        small_name(name, args, book, seen, bound)
+
+      {:ann, t, _} ->
+        small_head(t, args, book, seen, bound)
+
+      {:rwt, _, _, _, t} ->
+        small_head(t, args, book, seen, bound)
+
+      {:rwt, _, _, t} ->
+        small_head(t, args, book, seen, bound)
+
+      _ ->
+        :opaque
     end
   end
 
-  defp small_name(name, args, book, seen) do
+  defp small_name(name, args, book, seen, bound) do
     cond do
       not is_binary(name) or MapSet.member?(seen, name) ->
         :opaque
 
       body = spec_alias_body(book, name) ->
-        apply_alias(body, args, book, MapSet.put(seen, name))
+        apply_alias(body, args, book, MapSet.put(seen, name), bound)
 
       data_decl(book, name) ->
-        small_data(name, args, book, seen)
+        small_data(name, args, book, seen, bound)
 
       true ->
         :opaque
     end
   end
 
-  defp apply_alias(body, [], book, seen), do: small_layout(body, book, seen)
+  defp apply_alias(body, [], book, seen, _bound), do: small_layout(body, book, seen)
 
-  defp apply_alias(body, args, book, seen) do
+  defp apply_alias(body, args, book, seen, bound) do
     case strip_ty(body) do
-      {:var, name} -> small_name(name, args, book, seen)
-      {:def, name} -> small_name(name, args, book, seen)
+      {:var, name} -> small_name(name, args, book, seen, bound)
+      {:def, name} -> small_name(name, args, book, seen, bound)
       _ -> :opaque
     end
   end
 
-  defp small_data(name, [], _book, _seen), do: {:data, name}
+  defp small_data(name, [], _book, _seen, _bound), do: {:data, name}
 
-  defp small_data(name, args, book, seen) do
-    {:data, name, Enum.map(args, &small_layout(&1, book, seen))}
+  defp small_data(name, args, book, seen, bound) do
+    {:data, name, Enum.map(args, &small_layout(&1, book, seen, bound))}
   end
 
   defp spec_alias_body(book, name) when is_binary(name) do
@@ -1307,7 +1358,7 @@ defmodule Muro.Emit.JS do
   defp ctor_field_lays({:ann, t, _}, book, subst, acc), do: ctor_field_lays(t, book, subst, acc)
 
   defp ctor_field_lays({:pi, q, a, x, b}, book, subst, acc) do
-    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
+    next_subst = shadow_field_subst(subst, x)
 
     if IR.erased_qty?(q) do
       ctor_field_lays(b, book, next_subst, acc)
@@ -1397,7 +1448,7 @@ defmodule Muro.Emit.JS do
   end
 
   defp field_form(book, {:pi, q, a, x, b}, subst) do
-    next_subst = if is_binary(x), do: Map.delete(subst, x), else: subst
+    next_subst = shadow_field_subst(subst, x)
 
     if IR.erased_qty?(q) do
       field_lay(book, b, next_subst)
@@ -1439,9 +1490,16 @@ defmodule Muro.Emit.JS do
   defp reducible_form?({:qind, _, _, _, _, _, _, _}), do: true
   defp reducible_form?(_), do: false
 
-  # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
-  # no such name: its element is already weakened.
-  defp nu_field_subst({:nu, x, _body}, subst) when is_binary(x), do: Map.delete(subst, x)
+  # A named binder shadows both data parameters and global declarations of the
+  # same spelling. Binding it to `:opaque` prevents `field_var` and `subst_field`
+  # from falling through to a global `data` or `def`. The de Bruijn 2-tuple `ν`
+  # has no such name: its element is already weakened.
+  defp shadow_field_subst(subst, x) when is_binary(x) and x != "_",
+    do: Map.put(subst, x, :opaque)
+
+  defp shadow_field_subst(subst, _x), do: subst
+
+  defp nu_field_subst({:nu, x, _body}, subst), do: shadow_field_subst(subst, x)
   defp nu_field_subst(_ty, subst), do: subst
 
   # A named var in `subst` is the data parameter. A `{:def, name}` is
@@ -4326,7 +4384,8 @@ defmodule Muro.Emit.JS do
         nil
 
       d ->
-        {lays, ret, tparams, erased} = rich_peel(book, [], [], false, d.type, d.body)
+        {lays, ret, tparams, erased} =
+          rich_peel(book, [], MapSet.new(), [], false, d.type, d.body)
 
         if length(lays) == length(fun.params) do
           %{params: lays, ret: ret, tparams: tparams, erased_value: erased}
@@ -4358,26 +4417,33 @@ defmodule Muro.Emit.JS do
     end)
   end
 
-  defp rich_peel(book, tparams, acc, erased, {:pi, q, a, x, b}, {:lam, q2, _, _, body}) do
+  defp rich_peel(book, tparams, bound, acc, erased, {:pi, q, a, x, b}, {:lam, q2, _, _, body}) do
     if q == :erased or q2 == :erased do
+      {next_tparams, next_bound} = rich_bind(tparams, bound, q, a, x)
+
       rich_peel(
         book,
-        remember_type(tparams, q, a, x),
+        next_tparams,
+        next_bound,
         acc,
         erased or value_erasure?(q, a) or value_erasure?(q2, a),
         b,
         body
       )
     else
-      lay = rough_lay(book, a, MapSet.new(tparams))
-      rich_peel(book, tparams, acc ++ [lay], erased, b, body)
+      lay = rough_lay(book, a, MapSet.new(tparams), bound)
+      {next_tparams, next_bound} = rich_bind_non_generic(tparams, bound, x)
+      rich_peel(book, next_tparams, next_bound, acc ++ [lay], erased, b, body)
     end
   end
 
-  defp rich_peel(book, tparams, acc, erased, {:pi, :erased, a, x, b}, body) do
+  defp rich_peel(book, tparams, bound, acc, erased, {:pi, :erased, a, x, b}, body) do
+    {next_tparams, next_bound} = rich_bind(tparams, bound, :erased, a, x)
+
     rich_peel(
       book,
-      remember_type(tparams, :erased, a, x),
+      next_tparams,
+      next_bound,
       acc,
       erased or value_erasure?(:erased, a),
       b,
@@ -4385,22 +4451,30 @@ defmodule Muro.Emit.JS do
     )
   end
 
-  defp rich_peel(book, tparams, acc, erased, {:pi, _q, a, _x, b}, body) do
-    lay = rough_lay(book, a, MapSet.new(tparams))
-    rich_peel(book, tparams, acc ++ [lay], erased, b, body)
+  defp rich_peel(book, tparams, bound, acc, erased, {:pi, _q, a, x, b}, body) do
+    lay = rough_lay(book, a, MapSet.new(tparams), bound)
+    {next_tparams, next_bound} = rich_bind_non_generic(tparams, bound, x)
+    rich_peel(book, next_tparams, next_bound, acc ++ [lay], erased, b, body)
   end
 
-  defp rich_peel(book, tparams, acc, erased, ty, _body) do
-    {acc, rough_lay(book, ty, MapSet.new(tparams)), tparams, erased}
+  defp rich_peel(book, tparams, bound, acc, erased, ty, _body) do
+    {acc, rough_lay(book, ty, MapSet.new(tparams), bound), tparams, erased}
   end
 
   defp value_erasure?(q, domain), do: q == :erased and domain != :typ
 
-  defp remember_type(tparams, :erased, :typ, name) when is_binary(name) do
-    if name in tparams, do: tparams, else: tparams ++ [name]
+  defp rich_bind(tparams, bound, :erased, :typ, name) when is_binary(name) and name != "_" do
+    next_tparams = if name in tparams, do: tparams, else: tparams ++ [name]
+    {next_tparams, MapSet.delete(bound, name)}
   end
 
-  defp remember_type(tparams, _q, _ty, _name), do: tparams
+  defp rich_bind(tparams, bound, _q, _ty, name), do: rich_bind_non_generic(tparams, bound, name)
+
+  defp rich_bind_non_generic(tparams, bound, name) when is_binary(name) and name != "_" do
+    {Enum.reject(tparams, &(&1 == name)), MapSet.put(bound, name)}
+  end
+
+  defp rich_bind_non_generic(tparams, bound, _name), do: {tparams, bound}
 
   defp write_sig(rec, ctx, lays, ret, tparams) do
     pairs = spell_params(tparams, reserved_types(ctx))
@@ -4488,24 +4562,24 @@ defmodule Muro.Emit.JS do
   defp angle_params([]), do: ""
   defp angle_params(pairs), do: "<" <> Enum.map_join(pairs, ", ", &elem(&1, 1)) <> ">"
 
-  defp field_lays(book, ty, tparams), do: field_lays(book, ty, tparams, [])
+  defp field_lays(book, ty, tparams), do: field_lays(book, ty, tparams, MapSet.new(), [])
 
-  defp field_lays(book, {:pi, q, a, x, b}, tparams, acc) do
-    next_tparams = if is_binary(x), do: MapSet.delete(tparams, x), else: tparams
+  defp field_lays(book, {:pi, q, a, x, b}, tparams, bound, acc) do
+    {next_tparams, next_bound} = bind_rough(tparams, bound, x)
 
     if IR.erased_qty?(q) do
-      field_lays(book, b, next_tparams, acc)
+      field_lays(book, b, next_tparams, next_bound, acc)
     else
-      field_lays(book, b, next_tparams, acc ++ [rough_lay(book, a, tparams)])
+      field_lays(book, b, next_tparams, next_bound, acc ++ [rough_lay(book, a, tparams, bound)])
     end
   end
 
-  defp field_lays(_book, _ty, _tparams, acc), do: acc
+  defp field_lays(_book, _ty, _tparams, _bound, acc), do: acc
 
-  defp rough_lay(book, ty, tparams) do
+  defp rough_lay(book, ty, tparams, bound) do
     case spine(ty, []) do
-      {head, []} -> rough_form(book, head, tparams)
-      {head, args} -> rough_applied(book, head, args, tparams)
+      {head, []} -> rough_form(book, head, tparams, bound)
+      {head, args} -> rough_applied(book, head, args, tparams, bound)
     end
   end
 
@@ -4514,76 +4588,96 @@ defmodule Muro.Emit.JS do
 
   defp apply_head(head, args), do: Enum.reduce(args, head, fn a, f -> {:app, f, a} end)
 
-  defp rough_applied(book, {:ann, e, _}, args, tparams), do: rough_applied(book, e, args, tparams)
+  defp rough_applied(book, {:ann, e, _}, args, tparams, bound),
+    do: rough_applied(book, e, args, tparams, bound)
 
-  defp rough_applied(book, {:rwt, _, _, _, t}, args, tparams),
-    do: rough_applied(book, t, args, tparams)
+  defp rough_applied(book, {:rwt, _, _, _, t}, args, tparams, bound),
+    do: rough_applied(book, t, args, tparams, bound)
 
-  defp rough_applied(book, {:rwt, _, _, t}, args, tparams),
-    do: rough_applied(book, t, args, tparams)
+  defp rough_applied(book, {:rwt, _, _, t}, args, tparams, bound),
+    do: rough_applied(book, t, args, tparams, bound)
 
-  defp rough_applied(book, {:var, name}, args, tparams),
-    do: var_lay(book, :var, name, args, tparams)
+  defp rough_applied(book, {:var, name}, args, tparams, bound),
+    do: var_lay(book, :var, name, args, tparams, bound)
 
-  defp rough_applied(book, {:def, name}, args, tparams),
-    do: var_lay(book, :def, name, args, tparams)
+  defp rough_applied(book, {:def, name}, args, tparams, bound),
+    do: var_lay(book, :def, name, args, tparams, bound)
 
-  defp rough_applied(book, head, args, tparams) do
-    reduce_decl(book, apply_head(head, args), tparams)
+  defp rough_applied(book, head, args, tparams, bound) do
+    reduce_decl(book, apply_head(head, args), tparams, bound)
   end
 
-  defp rough_form(_book, :nat, _tparams), do: :nat
-  defp rough_form(_book, :unit, _tparams), do: :unit
-  defp rough_form(_book, :i64, _tparams), do: :i64
-  defp rough_form(_book, :f32ty, _tparams), do: :f32
-  defp rough_form(_book, :atom, _tparams), do: {:data, "Atom"}
-  defp rough_form(_book, :string, _tparams), do: :string
-  defp rough_form(_book, :bytes, _tparams), do: :bytes
-  defp rough_form(_book, :slice, _tparams), do: :slice
-  defp rough_form(_book, {:word, {:ty, k}, []}, _tparams) when k in [:u8, :u32, :u64], do: k
-  defp rough_form(_book, {:word, :bool, []}, _tparams), do: :wbool
-  defp rough_form(_book, {:word, {:optk, k}, []}, _tparams), do: {:opt, rough_word(k)}
+  defp rough_form(_book, :nat, _tparams, _bound), do: :nat
+  defp rough_form(_book, :unit, _tparams, _bound), do: :unit
+  defp rough_form(_book, :i64, _tparams, _bound), do: :i64
+  defp rough_form(_book, :f32ty, _tparams, _bound), do: :f32
+  defp rough_form(_book, :atom, _tparams, _bound), do: {:data, "Atom"}
+  defp rough_form(_book, :string, _tparams, _bound), do: :string
+  defp rough_form(_book, :bytes, _tparams, _bound), do: :bytes
+  defp rough_form(_book, :slice, _tparams, _bound), do: :slice
 
-  defp rough_form(book, {:word, :opt, [a]}, tparams), do: {:opt, rough_lay(book, a, tparams)}
+  defp rough_form(_book, {:word, {:ty, k}, []}, _tparams, _bound) when k in [:u8, :u32, :u64],
+    do: k
 
-  defp rough_form(book, {:var, name}, tparams), do: var_lay(book, :var, name, [], tparams)
-  defp rough_form(book, {:def, name}, tparams), do: var_lay(book, :def, name, [], tparams)
-  defp rough_form(book, {:ann, e, _}, tparams), do: rough_lay(book, e, tparams)
-  defp rough_form(book, {:rwt, _, _, _, t}, tparams), do: rough_lay(book, t, tparams)
-  defp rough_form(book, {:rwt, _, _, t}, tparams), do: rough_lay(book, t, tparams)
+  defp rough_form(_book, {:word, :bool, []}, _tparams, _bound), do: :wbool
+  defp rough_form(_book, {:word, {:optk, k}, []}, _tparams, _bound), do: {:opt, rough_word(k)}
 
-  defp rough_form(book, {:prod, a, b}, tparams) do
-    {:pair, rough_lay(book, a, tparams), rough_lay(book, b, tparams)}
+  defp rough_form(book, {:word, :opt, [a]}, tparams, bound),
+    do: {:opt, rough_lay(book, a, tparams, bound)}
+
+  defp rough_form(book, {:var, name}, tparams, bound),
+    do: var_lay(book, :var, name, [], tparams, bound)
+
+  defp rough_form(book, {:def, name}, tparams, bound),
+    do: var_lay(book, :def, name, [], tparams, bound)
+
+  defp rough_form(book, {:ann, e, _}, tparams, bound), do: rough_lay(book, e, tparams, bound)
+
+  defp rough_form(book, {:rwt, _, _, _, t}, tparams, bound),
+    do: rough_lay(book, t, tparams, bound)
+
+  defp rough_form(book, {:rwt, _, _, t}, tparams, bound), do: rough_lay(book, t, tparams, bound)
+
+  defp rough_form(book, {:prod, a, b}, tparams, bound) do
+    {:pair, rough_lay(book, a, tparams, bound), rough_lay(book, b, tparams, bound)}
   end
 
-  defp rough_form(book, {:pi, q, a, x, b}, tparams) do
-    next_tparams = if is_binary(x), do: MapSet.delete(tparams, x), else: tparams
+  defp rough_form(book, {:pi, q, a, x, b}, tparams, bound) do
+    {next_tparams, next_bound} = bind_rough(tparams, bound, x)
 
     if IR.erased_qty?(q) do
-      rough_lay(book, b, next_tparams)
+      rough_lay(book, b, next_tparams, next_bound)
     else
-      {:fn, rough_lay(book, a, tparams), rough_lay(book, b, next_tparams)}
+      {:fn, rough_lay(book, a, tparams, bound), rough_lay(book, b, next_tparams, next_bound)}
     end
   end
 
-  defp rough_form(book, {:stream, a}, tparams), do: {:stream, rough_lay(book, a, tparams)}
+  defp rough_form(book, {:stream, a}, tparams, bound),
+    do: {:stream, rough_lay(book, a, tparams, bound)}
 
-  defp rough_form(book, ty, tparams) do
+  defp rough_form(book, ty, tparams, bound) do
     cond do
       reducible_form?(ty) ->
-        reduce_decl(book, ty, tparams)
+        reduce_decl(book, ty, tparams, bound)
 
       match?({:ok, _}, stream_nu_elem(ty)) ->
         {:ok, a} = stream_nu_elem(ty)
-        {:stream, rough_lay(book, a, nu_tparams(ty, tparams))}
+        {next_tparams, next_bound} = nu_rough_scope(ty, tparams, bound)
+        {:stream, rough_lay(book, a, next_tparams, next_bound)}
 
       true ->
         :opaque
     end
   end
 
-  defp nu_tparams({:nu, x, _body}, tparams) when is_binary(x), do: MapSet.delete(tparams, x)
-  defp nu_tparams(_ty, tparams), do: tparams
+  defp bind_rough(tparams, bound, x) when is_binary(x) and x != "_" do
+    {MapSet.delete(tparams, x), MapSet.put(bound, x)}
+  end
+
+  defp bind_rough(tparams, bound, _x), do: {tparams, bound}
+
+  defp nu_rough_scope({:nu, x, _body}, tparams, bound), do: bind_rough(tparams, bound, x)
+  defp nu_rough_scope(_ty, tparams, bound), do: {tparams, bound}
 
   # Not a source spelling. `to_db` keeps it as a def, and reduction does
   # not unfold it, so it stays distinct from a global spec.
@@ -4595,38 +4689,41 @@ defmodule Muro.Emit.JS do
   # A `{:def, name}` is a global spec. Reduction marks the parameter
   # first, so a def that shares the parameter's spelling is not that
   # parameter.
-  defp var_lay(_book, kind, @param_mark <> orig, [], _tparams) when kind in [:var, :def],
+  defp var_lay(_book, kind, @param_mark <> orig, [], _tparams, _bound) when kind in [:var, :def],
     do: {:tyvar, orig}
 
-  defp var_lay(_book, kind, @param_mark <> _orig, _args, _tparams) when kind in [:var, :def],
-    do: :opaque
+  defp var_lay(_book, kind, @param_mark <> _orig, _args, _tparams, _bound)
+       when kind in [:var, :def],
+       do: :opaque
 
-  defp var_lay(_book, :var, i, _args, _tparams) when is_integer(i), do: :opaque
+  defp var_lay(_book, :var, i, _args, _tparams, _bound) when is_integer(i), do: :opaque
 
-  defp var_lay(book, :var, name, [], tparams) do
-    if MapSet.member?(tparams, name),
-      do: {:tyvar, name},
-      else: decl_global(book, :var, name, [], tparams)
-  end
-
-  defp var_lay(book, :var, name, args, tparams) do
-    if MapSet.member?(tparams, name) do
-      reduce_decl(book, apply_head({:var, name}, args), tparams)
-    else
-      decl_global(book, :var, name, args, tparams)
+  defp var_lay(book, :var, name, [], tparams, bound) do
+    cond do
+      MapSet.member?(bound, name) -> :opaque
+      MapSet.member?(tparams, name) -> {:tyvar, name}
+      true -> decl_global(book, :var, name, [], tparams, bound)
     end
   end
 
-  defp var_lay(book, :def, name, args, tparams),
-    do: decl_global(book, :def, name, args, tparams)
+  defp var_lay(book, :var, name, args, tparams, bound) do
+    if MapSet.member?(bound, name) or MapSet.member?(tparams, name) do
+      reduce_decl(book, apply_head({:var, name}, args), tparams, bound)
+    else
+      decl_global(book, :var, name, args, tparams, bound)
+    end
+  end
 
-  defp decl_global(book, kind, name, args, tparams) do
+  defp var_lay(book, :def, name, args, tparams, bound),
+    do: decl_global(book, :def, name, args, tparams, bound)
+
+  defp decl_global(book, kind, name, args, tparams, bound) do
     case data_decl(book, name) do
       nil ->
-        reduce_decl(book, apply_head({kind, name}, args), tparams)
+        reduce_decl(book, apply_head({kind, name}, args), tparams, bound)
 
       d ->
-        apply_data(book, d, args, tparams)
+        apply_data(book, d, args, tparams, bound)
     end
   end
 
@@ -4635,7 +4732,7 @@ defmodule Muro.Emit.JS do
   # layout when it has one, and `unknown` otherwise.
   # The parameter is marked before `to_db`, which would otherwise write
   # both the parameter and a global spec of the same spelling as `{:def, name}`.
-  defp reduce_decl(book, ty, tparams) do
+  defp reduce_decl(book, ty, tparams, bound) do
     case field_depth_enter() do
       :overflow ->
         :opaque
@@ -4643,11 +4740,11 @@ defmodule Muro.Emit.JS do
       :ok ->
         try do
           ty = strip_ty(ty)
-          marked = if db_term?(ty), do: ty, else: mark_params(ty, tparams)
+          marked = if db_term?(ty), do: ty, else: mark_params(ty, tparams, bound)
           reduced = strip_ty(boundary_whnf(marked, book))
 
           if canon_ty(reduced) == canon_ty(marked) do
-            lay = small_layout(ty, book, MapSet.new())
+            lay = small_layout(marked, book, MapSet.new())
 
             if has_small?(lay, book),
               do: lay,
@@ -4658,7 +4755,11 @@ defmodule Muro.Emit.JS do
             # Pass `reduced` (still marked) to `rough_lay` so reduced de Bruijn
             # binder hints (like `Π (-A : Type) → ...`) cannot shadow outer
             # `tparams`, while passing `restored` to `reveal_reduced`.
-            reveal_reduced(seal_decl(rough_lay(book, reduced, tparams), book), restored, book)
+            reveal_reduced(
+              seal_decl(rough_lay(book, reduced, tparams, bound), book),
+              restored,
+              book
+            )
           end
         after
           field_depth_leave()
@@ -4666,106 +4767,15 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp mark_params(ty, tparams) do
-    if MapSet.size(tparams) == 0, do: ty, else: mark_free(ty, tparams, MapSet.new())
-  end
-
-  defp mark_free({:var, name}, tparams, bound) when is_binary(name) do
-    cond do
-      MapSet.member?(bound, name) -> {:var, name}
-      MapSet.member?(tparams, name) -> {:var, @param_mark <> name}
-      true -> {:var, name}
+  defp mark_params(ty, tparams, stuck) do
+    if MapSet.size(tparams) == 0 and MapSet.size(stuck) == 0 do
+      ty
+    else
+      tmap = Map.new(tparams, fn name -> {name, {:var, @param_mark <> name}} end)
+      smap = Map.new(stuck, fn name -> {name, {:var, @stuck_ty}} end)
+      Muro.Ast.subst_named(ty, Map.merge(tmap, smap))
     end
   end
-
-  defp mark_free({:pi, q, a, x, b}, tparams, bound) do
-    {:pi, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
-  end
-
-  defp mark_free({:lam, q, a, x, b}, tparams, bound) do
-    {:lam, q, mark_free(a, tparams, bound), x, mark_free(b, tparams, bind_mark(bound, x))}
-  end
-
-  defp mark_free({:plam, x, b}, tparams, bound) do
-    {:plam, x, mark_free(b, tparams, bind_mark(bound, x))}
-  end
-
-  defp mark_free({:nu, x, b}, tparams, bound) do
-    {:nu, x, mark_free(b, tparams, bind_mark(bound, x))}
-  end
-
-  defp mark_free({:letp, e, a, b, t}, tparams, bound) do
-    next = bound |> bind_mark(a) |> bind_mark(b)
-    {:letp, mark_free(e, tparams, bound), a, b, mark_free(t, tparams, next)}
-  end
-
-  defp mark_free({:munit, e, x, p, u}, tparams, bound) do
-    {:munit, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
-     mark_free(u, tparams, bound)}
-  end
-
-  defp mark_free({:mnat, e, x, p, z, y, s}, tparams, bound) do
-    {:mnat, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
-     mark_free(z, tparams, bound), y, mark_free(s, tparams, bind_mark(bound, y))}
-  end
-
-  defp mark_free({:memp, e, x, p}, tparams, bound) do
-    {:memp, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x))}
-  end
-
-  defp mark_free({tag, e, x, p, bs}, tparams, bound) when tag in [:mdata, :mwbool, :mopt] do
-    bs1 =
-      Enum.map(bs, fn
-        {c, binders, body} when is_list(binders) ->
-          next = Enum.reduce(binders, bound, &bind_mark(&2, &1))
-          {c, binders, mark_free(body, tparams, next)}
-
-        {c, ar, body} ->
-          {c, ar, mark_free(body, tparams, bound)}
-      end)
-
-    {tag, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)), bs1}
-  end
-
-  defp mark_free({:matom, e, x, p, bs}, tparams, bound) do
-    bs1 = Enum.map(bs, fn {aname, body} -> {aname, mark_free(body, tparams, bound)} end)
-    {:matom, mark_free(e, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)), bs1}
-  end
-
-  defp mark_free({:rwt, eq, x, p, t}, tparams, bound) do
-    {:rwt, mark_free(eq, tparams, bound), x, mark_free(p, tparams, bind_mark(bound, x)),
-     mark_free(t, tparams, bound)}
-  end
-
-  defp mark_free({:pathp, x, ty, a, b}, tparams, bound) do
-    {:pathp, x, mark_free(ty, tparams, bind_mark(bound, x)), mark_free(a, tparams, bound),
-     mark_free(b, tparams, bound)}
-  end
-
-  defp mark_free({:coe, r, s, i, a, e}, tparams, bound) do
-    {:coe, mark_free(r, tparams, bound), mark_free(s, tparams, bound), i,
-     mark_free(a, tparams, bind_mark(bound, i)), mark_free(e, tparams, bound)}
-  end
-
-  defp mark_free({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, tparams, bound) do
-    {:hcom, mark_free(r, tparams, bound), mark_free(s, tparams, bound), j,
-     mark_free(a, tparams, bind_mark(bound, j)), mark_free(x, tparams, bound), k0,
-     mark_free(u0, tparams, bind_mark(bound, k0)), k1,
-     mark_free(u1, tparams, bind_mark(bound, k1)), jc,
-     mark_free(c, tparams, bind_mark(bound, jc))}
-  end
-
-  defp mark_free(t, tparams, bound) when is_tuple(t) do
-    t |> Tuple.to_list() |> Enum.map(&mark_free(&1, tparams, bound)) |> List.to_tuple()
-  end
-
-  defp mark_free(t, tparams, bound) when is_list(t),
-    do: Enum.map(t, &mark_free(&1, tparams, bound))
-
-  defp mark_free(t, _tparams, _bound), do: t
-
-  defp bind_mark(bound, x) when is_binary(x), do: MapSet.put(bound, x)
-  defp bind_mark(bound, _x), do: bound
 
   defp unmark_params(ty, tparams) do
     if MapSet.size(tparams) == 0, do: ty, else: unmark_free(ty, tparams)
@@ -4849,7 +4859,7 @@ defmodule Muro.Emit.JS do
     end
   end
 
-  defp apply_data(book, d, args, tparams) do
+  defp apply_data(book, d, args, tparams, bound) do
     slots = type_param_slots(d)
 
     if slots == [] do
@@ -4859,7 +4869,7 @@ defmodule Muro.Emit.JS do
         Enum.map(slots, fn i ->
           case Enum.at(args, i) do
             nil -> :opaque
-            arg -> rough_lay(book, arg, tparams)
+            arg -> rough_lay(book, arg, tparams, bound)
           end
         end)
 

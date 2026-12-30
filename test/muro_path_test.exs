@@ -4040,6 +4040,8 @@ defmodule Muro.PathTest do
         data Inner : Type where
           mkI : U32 → Inner
 
+        def Id : spec Type → Type := λ (T : Type) → T
+
         def AliasPair : spec Type → Type :=
           λ (T : Type) → U32 × (match tt motive (λ _ → Type) | tt => T)
 
@@ -4049,8 +4051,18 @@ defmodule Muro.PathTest do
           mkAliasParam : AliasPair A → CapBox A
           mkCapDirect : (Π (-Inner : Type) → A) → CapBox A
           mkCapRedex : ((λ (_ : Type) → Π (-Inner : Type) → A) A) → CapBox A
+          mkShadowGlobal : (Π (-Inner : Type) → Inner) → CapBox A
+          mkShadowGlobalFn : (Π (-Inner : Type) → U32 → Inner) → CapBox A
+          mkShadowGlobalAlias : (Π (-Inner : Type) → Id Inner) → CapBox A
+
+        data StreamBox (A : Type) : Type where
+          mkDirectStream : ((λ (_ : Type) → Stream U32) Nat) → StreamBox A
+          mkParamStream : ((λ (_ : Type) → A) Nat) → StreamBox A
 
         def useCap : run CapBox Inner → Nat := λ (_ : CapBox Inner) → 0
+        def useShadowFn : run (Π (-Inner : Type) → U32 → Inner) → Nat := λ (_ : Π (-Inner : Type) → U32 → Inner) → 0
+        def polyShadow : run Π (-Inner : Type) → Inner → Inner := λ (-Inner : Type) → λ (x : Inner) → x
+        def useStreamBox : run StreamBox (Stream U32) → Nat := λ (_ : StreamBox (Stream U32)) → 0
         """
 
         js_cap_alias_path = Path.join(dir, "js_cap_alias.muro")
@@ -4064,10 +4076,43 @@ defmodule Muro.PathTest do
         assert cap_dts_text =~ ~s(tag: "mkAliasParam"; readonly fields: readonly [Pair<U32, A>])
         assert cap_dts_text =~ ~s(tag: "mkCapDirect"; readonly fields: readonly [A])
         assert cap_dts_text =~ ~s(tag: "mkCapRedex"; readonly fields: readonly [A])
+        assert cap_dts_text =~ ~s(tag: "mkShadowGlobal"; readonly fields: readonly [unknown])
+
+        assert cap_dts_text =~
+                 ~s{tag: "mkShadowGlobalFn"; readonly fields: readonly [(arg: U32) => unknown]}
+
+        assert cap_dts_text =~ ~s(tag: "mkShadowGlobalAlias"; readonly fields: readonly [unknown])
+        assert cap_dts_text =~ ~s(tag: "mkDirectStream"; readonly fields: readonly [Stream<U32>])
+        assert cap_dts_text =~ ~s(tag: "mkParamStream"; readonly fields: readonly [A])
+
+        assert cap_dts_text =~
+                 ~r/export function useShadowFn\([^)]*: \(arg: U32\) => unknown\): Nat;/
+
+        assert cap_dts_text =~ ~r/export function polyShadow<Inner_2>\(x: Inner_2\): Inner_2;/
+
+        assert cap_dts_text =~
+                 ~r/export function useStreamBox\([^)]*: StreamBox<Stream<U32>>\): Nat;/
+
         assert cap_mjs_text =~ ~r/case "mkAlias":.*asUintN\(32,.*asUintN\(32,/
         assert cap_mjs_text =~ ~r/case "mkAliasParam":.*asUintN\(32,.*muro__in_1\(/
         assert cap_mjs_text =~ ~r/case "mkCapDirect":.*muro__in_1\(v\.fields\[0\]\)/
         assert cap_mjs_text =~ ~r/case "mkCapRedex":.*muro__in_1\(v\.fields\[0\]\)/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobal":/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobalAlias":/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobalFn":[^\n]*muro__in_1\(/
+
+        [use_shadow_fn_js] =
+          Regex.run(~r/export function useShadowFn[\s\S]*?(?=\nexport |\z)/, cap_mjs_text)
+
+        refute use_shadow_fn_js =~ "muro__in_"
+
+        [poly_shadow_js] =
+          Regex.run(~r/export function polyShadow[\s\S]*?(?=\nexport |\z)/, cap_mjs_text)
+
+        refute poly_shadow_js =~ "muro__in_"
+        refute poly_shadow_js =~ "muro__out_"
+        assert cap_mjs_text =~ ~r/case "mkDirectStream":[^\n]*BigInt\.asUintN\(32,/
+        assert cap_mjs_text =~ ~r/case "mkParamStream":[^\n]*BigInt\.asUintN\(32,/
       after
         File.rm_rf!(dir)
       end
