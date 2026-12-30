@@ -59,7 +59,11 @@ defmodule Muro.IRDiff do
   #
   # `roots:` keeps only the runs those runs reach.
   def prepare(path, book, opts \\ []) do
-    emit = Prelude.for_emit(book)
+    emit =
+      book
+      |> Prelude.for_emit()
+      |> Enum.reject(&(Map.get(&1, :kind) in [nil, :def] and Map.get(&1, :mode) == :evidence))
+      |> Enum.map(&Map.drop(&1, [:body_span, :type_span]))
 
     emit =
       case Keyword.get(opts, :roots) do
@@ -67,7 +71,18 @@ defmodule Muro.IRDiff do
         roots -> restrict(emit, closure(roots, reach_map(emit), MapSet.new()))
       end
 
-    scope = Prelude.for_check(book)
+    scope =
+      book
+      |> Prelude.for_check()
+      |> Enum.map(fn d ->
+        d = Map.drop(d, [:body_span, :type_span])
+
+        if Map.get(d, :kind) in [nil, :def] and Map.get(d, :mode) == :evidence do
+          %{d | body: :typ, type: :typ}
+        else
+          d
+        end
+      end)
 
     case Ast.book_to_db(scope, params: :open) do
       {:ok, db} ->
@@ -369,7 +384,8 @@ defmodule Muro.IRDiff do
 
   # The first-order value, or the first heads of a stream.
   def reference(ctx, ast) do
-    task = Task.async(fn -> reference_now(ctx, ast) end)
+    ref_ctx = %{db: ctx.db, book: ctx.book, ref_fuel: Map.get(ctx, :ref_fuel, @ref_fuel)}
+    task = Task.async(fn -> reference_now(ref_ctx, ast) end)
 
     case Task.yield(task, @ref_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, r} -> r

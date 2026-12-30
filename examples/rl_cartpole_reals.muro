@@ -5,7 +5,7 @@
 -- examples/real_proj.muro (#389) and agda/Muro/Reals.agda over signed rationals QR,
 -- reusing Sign, SInt, ExactState, stepExact, policyExact, sigmaExact, policyU32,
 -- stepStateU32, batchPolicy, batchStep, PoleInv, ValidExactState, and wlink from
--- #638 without any F32 identity, axiom, postulate, hole, or believe.
+-- #638 without any F32 identity, axiom, postulate, or hole.
 --
 -- Exact Synthex CSHRL Boolean policy (tie at 0 goes to action 1, Right):
 --   def policy(obs):

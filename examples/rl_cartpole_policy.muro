@@ -2,7 +2,7 @@
 --
 -- Proves properties of the CSHRL-synthesized Boolean policy from the Synthex
 -- showcase on the fixed-point Q11 CartPole environment (examples/rl_cartpole.muro),
--- with zero axioms, postulates, holes, or believe.
+-- with zero axioms, postulates, and holes.
 --
 -- Exact Synthex CSHRL Boolean policy:
 --   def policy(obs):
