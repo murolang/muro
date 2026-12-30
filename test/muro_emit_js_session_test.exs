@@ -270,14 +270,21 @@ defmodule Muro.EmitJSSessionTest do
     assert {:error, "c:session in useUnit (session)"} =
              Emit.JS.render(parse!(leak_body), "leak_body", path: "leak_body.muro")
 
-    nu_shadow = """
-    session ping := send Nat end
-    def s : run (ν ping → Nat × ping) :=
-      unfold 0 (λ (n : Nat) → (n, suc n))
-    """
+    nu_book =
+      parse!("session ping := send Nat end\n") ++
+        [
+          %{
+            name: "s",
+            mode: :run,
+            type: {:nu, "ping", {:prod, :nat, {:var, "ping"}}},
+            body:
+              {:unf, {:nat, 0},
+               {:lam, :affine, :nat, "n", {:pair, {:var, "n"}, {:su, {:var, "n"}}}}}
+          }
+        ]
 
     assert {:ok, nu_source, _nu_types} =
-             Emit.JS.render(parse!(nu_shadow), "nu_shadow", path: "nu_shadow.muro")
+             Emit.JS.render(nu_book, "nu_shadow", path: "nu_shadow.muro")
 
     assert nu_source =~ "export function s("
     assert nu_source =~ "export const ping ="
