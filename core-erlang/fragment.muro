@@ -28,6 +28,19 @@ data UOp : Type where
   u_hd : UOp
   u_tl : UOp
   u_map_size : UOp
+  u_lists_rev : UOp
+  u_lists_sum : UOp
+  u_lists_last : UOp
+  u_lists_max : UOp
+  u_lists_min : UOp
+  u_enum_sum : UOp
+  u_enum_rev : UOp
+  u_enum_count : UOp
+  u_enum_empty : UOp
+  u_enum_max : UOp
+  u_enum_min : UOp
+  u_enum_any1 : UOp
+  u_enum_all1 : UOp
 
 data BOp : Type where
   o_add : BOp
@@ -55,6 +68,17 @@ data BOp : Type where
   o_elixir_has : BOp
   o_elixir_del : BOp
   o_is_record2 : BOp
+  o_list_append : BOp
+  o_list_subtract : BOp
+  o_lists_rev2 : BOp
+  o_lists_member : BOp
+  o_lists_nth : BOp
+  o_lists_delete : BOp
+  o_enum_member : BOp
+  o_enum_in : BOp
+  o_enum_rev2 : BOp
+  o_enum_concat2 : BOp
+  o_enum_at2 : BOp
 
 data TOp : Type where
   t_setelement : TOp
@@ -64,6 +88,7 @@ data TOp : Type where
   t_elixir_get3 : TOp
   t_elixir_put : TOp
   t_is_record3 : TOp
+  t_enum_at3 : TOp
 
 data SExpr : Type where
   s_int : Π (+ n : I64) → SExpr
@@ -120,6 +145,19 @@ def apply_uop : run Π (+ op : UOp) → Π (+ v : BVal) → BVal :=
       | u_hd => b_hd v
       | u_tl => b_tl v
       | u_map_size => b_map_size v
+      | u_lists_rev => b_lists_reverse1 v
+      | u_lists_sum => b_lists_sum v
+      | u_lists_last => b_lists_last v
+      | u_lists_max => b_lists_max v
+      | u_lists_min => b_lists_min v
+      | u_enum_sum => b_enum_sum v
+      | u_enum_rev => b_enum_reverse1 v
+      | u_enum_count => b_enum_count1 v
+      | u_enum_empty => b_enum_empty v
+      | u_enum_max => b_enum_max v
+      | u_enum_min => b_enum_min v
+      | u_enum_any1 => b_enum_any1 v
+      | u_enum_all1 => b_enum_all1 v
 
 -- Map.get/2 lowers to b_map_get3 with default atom nil. A missing key is that
 -- atom. maps:get/2 and erlang:map_get/2 stay b_map_get2 and are badkey.
@@ -153,6 +191,17 @@ def apply_bop : run Π (+ op : BOp) → Π (+ a : BVal) → Π (+ b : BVal) → 
       | o_elixir_has => b_map_is_key b a
       | o_elixir_del => b_map_remove b a
       | o_is_record2 => b_is_record2 a b
+      | o_list_append => b_list_append a b
+      | o_list_subtract => b_list_subtract a b
+      | o_lists_rev2 => b_lists_reverse2 a b
+      | o_lists_member => b_lists_member a b
+      | o_lists_nth => b_lists_nth a b
+      | o_lists_delete => b_lists_delete a b
+      | o_enum_member => b_enum_member a b
+      | o_enum_in => b_enum_in a b
+      | o_enum_rev2 => b_enum_reverse2 a b
+      | o_enum_concat2 => b_enum_concat2 a b
+      | o_enum_at2 => b_enum_at2 a b
 
 def apply_top : run Π (+ op : TOp) → Π (+ a : BVal) → Π (+ b : BVal) → Π (+ c : BVal) → BVal :=
   λ (+ op : TOp) → λ (+ a : BVal) → λ (+ b : BVal) → λ (+ c : BVal) →
@@ -164,6 +213,7 @@ def apply_top : run Π (+ op : TOp) → Π (+ a : BVal) → Π (+ b : BVal) → 
       | t_elixir_get3 => b_map_get3 b a c
       | t_elixir_put => b_map_put b c a
       | t_is_record3 => b_is_record3 a b c
+      | t_enum_at3 => b_enum_at3 a b c
 
 def seval : run Π (e : SExpr) → Π (+ env : Env) → BVal :=
   λ (e : SExpr) → λ (+ env : Env) →
@@ -357,3 +407,39 @@ def frag_pid_ok : evidence {seval (s_uop u_is_pid (s_var 0)) (env_cons (b_pid "c
 def frag_ref_ok : evidence {seval (s_uop u_is_ref (s_var 0)) (env_cons (b_ref (toI64 1)) env_nil) ≡ b_atom "true" : BVal} := refl
 
 def frag_pid_not_tuple_ok : evidence {seval (s_uop u_is_tuple (s_var 0)) (env_cons (b_pid "client" "c1") env_nil) ≡ b_atom "false" : BVal} := refl
+
+def frag_list12 : run SExpr :=
+  s_cons (s_int (toI64 1)) (s_cons (s_int (toI64 2)) s_nil)
+
+def frag_lists_rev_ok : evidence
+  {seval (s_uop u_lists_rev frag_list12) env_nil ≡ b_cons (b_int (toI64 2)) (b_cons (b_int (toI64 1)) b_nil) : BVal} := refl
+
+def frag_lists_mem_ok : evidence
+  {seval (s_bop o_lists_member (s_int (toI64 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
+
+def frag_enum_sum_ok : evidence
+  {seval (s_uop u_enum_sum frag_list12) env_nil ≡ b_int (toI64 3) : BVal} := refl
+
+def frag_enum_sum_overflow_ok : evidence
+  {seval (s_uop u_enum_sum (s_cons (s_int (toI64 9223372036854775807)) (s_cons (s_int (toI64 1)) s_nil))) env_nil ≡ b_err "overflow" : BVal} := refl
+
+def frag_enum_in_ok : evidence
+  {seval (s_bop o_enum_in (s_int (toI64 2)) frag_list12) env_nil ≡ b_atom "true" : BVal} := refl
+
+def frag_enum_at3_neg_ok : evidence
+  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 1))) (s_atom "missing")) env_nil ≡ b_int (toI64 2) : BVal} := refl
+
+def frag_enum_at3_default_ok : evidence
+  {seval (s_top t_enum_at3 frag_list12 (s_int (subi (toI64 0) (toI64 5))) (s_atom "missing")) env_nil ≡ b_atom "missing" : BVal} := refl
+
+def frag_lists_rev_imp2_ok : evidence
+  {seval (s_uop u_lists_rev (s_cons (s_int (toI64 1)) (s_cons (s_int (toI64 2)) (s_int (toI64 3))))) env_nil ≡ b_err "badarg" : BVal} := refl
+
+def frag_enum_concat_map_imp_ok : evidence
+  {seval (s_bop o_enum_concat2 s_map (s_cons (s_int (toI64 1)) (s_int (toI64 2)))) env_nil ≡ b_err "function_clause" : BVal} := refl
+
+def frag_enum_count_struct_ok : evidence
+  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_atom "Elixir.S") s_map)) env_nil ≡ b_err "unsupported_enumerable" : BVal} := refl
+
+def frag_enum_count_non_atom_struct_ok : evidence
+  {seval (s_uop u_enum_count (s_top t_map_put (s_atom "__struct__") (s_int (toI64 1)) s_map)) env_nil ≡ b_int (toI64 1) : BVal} := refl
