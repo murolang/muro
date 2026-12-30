@@ -96,7 +96,7 @@ defmodule Muro.Synth.Numeric.Book do
     --
     -- Synthesized policy: #{policy_summary}
     -- CEGAR partition: #{leaf_count} reachable safe leaves (#{cegar.splits} refinements).
-    -- Zero axioms, postulates, admits, holes, or believe.
+    -- Zero axioms, postulates and admits, and zero holes.
     #{regen_line}-- All proofs are erased evidence; only run definitions are emitted.
     """
     |> String.trim_trailing()

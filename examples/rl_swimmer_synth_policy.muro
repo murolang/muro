@@ -8,7 +8,7 @@
 -- Certified average rate: 65753/1 (net +217/1 above reward-offset 65536)
 -- Transient potential bound: cert-phi-max = 22900
 -- CEGAR partition: 375 reachable safe leaves across 12 phase(s) (84 refinements).
--- Zero axioms, postulates, admits, holes, or believe.
+-- Zero axioms, postulates and admits, and zero holes.
 -- Regenerate with:
 --   mix muro.synth examples/rl_swimmer_numeric.muro --on numeric --out examples/rl_swimmer_synth_policy.muro
 --
