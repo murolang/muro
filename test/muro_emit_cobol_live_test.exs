@@ -2269,6 +2269,14 @@ defmodule Muro.Emit.CobolLiveTest do
         match (sliceGet (sliceAfter s (toU8 44)) (toU64 0)) motive (λ _ → U8)
           | wsome b => b
           | wnone => toU8 0
+
+    def bothReused : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (muli (sliceLen (sliceUntil s (toU8 44))) (toU64 100)) (sliceLen (sliceAfter s (toU8 44)))
+
+    def aftFirstReused : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        addi (muli (sliceLen (sliceAfter s (toU8 44))) (toU64 100)) (sliceLen (sliceUntil s (toU8 44)))
     """
 
     # Every length 0..10 with delimiter at every position plus missing delimiter,
@@ -2302,7 +2310,9 @@ defmodule Muro.Emit.CobolLiveTest do
         [
           {"tilComma", [{:slice, s}], :u64},
           {"aftComma", [{:slice, s}], :u64},
-          {"firstByteAfter", [{:slice, s}], :u8}
+          {"firstByteAfter", [{:slice, s}], :u8},
+          {"bothReused", [{:slice, s}], :u64},
+          {"aftFirstReused", [{:slice, s}], :u64}
         ]
       end) ++
         [
@@ -2365,6 +2375,22 @@ defmodule Muro.Emit.CobolLiveTest do
              "LAST4096=4095",
              "TAILLAST=3"
            ]
+
+    # Verify early-exit scan compiles to tight C with zero cob_move.
+    cfile = Path.join(dir, "scan.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["TILCOMMA", "AFTCOMMA", "TILDYN", "AFTDYN"] do
+      [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+      [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+      assert body =~ "EXIT PERFORM"
+      refute body =~ ~r/\bcob_move\b/, "#{id} unexpectedly emitted cob_move:\n#{body}"
+    end
   end
 
   @tag skip: @cobc_skip
@@ -2535,6 +2561,939 @@ defmodule Muro.Emit.CobolLiveTest do
     {run_out, run_st} = System.cmd(bin_path, [], stderr_to_stdout: true)
     assert run_st == 1
     assert run_out =~ "cobol: nat overflow"
+  end
+
+  @tag skip: @cobc_skip
+  test "String concatenations store scalar counts without cob_move and match Muro.Run" do
+    src = """
+    def directStr : run Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) → strCat "α:" (strCat a (strCat ":" b))
+
+    def innerStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat "β" (strCat a b))
+
+    def litViewStr : run Π (+ a : String) → Nat :=
+      λ (+ a : String) → strLen (strCat "γ" a)
+
+    def twoViewStr : run Π (+ a : String) → Π (+ b : String) → Nat :=
+      λ (+ a : String) → λ (+ b : String) → strLen (strCat a b)
+    """
+
+    calls = [
+      {"innerStr", [{:string, "café"}, {:string, "🚀"}], :nat},
+      {"innerStr", [{:string, ""}, {:string, ""}], :nat},
+      {"litViewStr", [{:string, "héllo"}], :nat},
+      {"litViewStr", [{:string, ""}], :nat},
+      {"twoViewStr", [{:string, "αβ"}, {:string, "γδ"}], :nat},
+      {"twoViewStr", [{:string, ""}, {:string, "é"}], :nat},
+      {"twoViewStr", [{:string, "é"}, {:string, ""}], :nat}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    cfile = Path.join(dir, "book.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["DIRECTSTR", "INNERSTR", "LITVIEWSTR", "TWOVIEWSTR"] do
+      assert_no_scalar_cob_move!(ctext, id)
+    end
+  end
+
+  @tag skip: @cobc_skip
+  test "TCO loops with exit-only allocations skip GC while loop-path allocations still compact" do
+    src = """
+    def exitOnly : run Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"done:" a
+          | suc k => exitOnly k a
+
+    def exitOnlyLen : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) → bytesLen (exitOnly n a)
+
+    def evenExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"even:" a
+          | suc k => oddExit k a
+
+    def oddExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"odd:" a
+          | suc k => evenExit k a
+
+    def mutExitLen : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) → bytesLen (evenExit n a)
+
+    def innerExit : run internal Π (n : Nat) → Π (+ a : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"[" (bytesCat a b"]")
+          | suc k => innerExit k a
+
+    def outerStress : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              let (r, _) = (innerExit (suc 0) a, toU8 0) in
+              match (eqi (bytesLen r) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => outerStress k a
+
+    def scrutAlloc : run Π (n : Nat) → Π (+ a : Bytes) → U64 :=
+      λ (n : Nat) → λ (+ a : Bytes) →
+        match n motive (λ _ → U64)
+          | 0 => bytesLen a
+          | suc k =>
+              match (eqi (bytesLen (bytesCat a b"!")) (toU64 0)) motive (λ _ → U64)
+                | wtrue => toU64 0
+                | wfalse => scrutAlloc k a
+    """
+
+    calls = [
+      {"exitOnlyLen", [{:nat, "0"}, {:slice, "abc"}], :u64},
+      {"exitOnlyLen", [{:nat, "50"}, {:slice, "abc"}], :u64},
+      {"mutExitLen", [{:nat, "0"}, {:slice, "xy"}], :u64},
+      {"mutExitLen", [{:nat, "7"}, {:slice, "xy"}], :u64},
+      {"mutExitLen", [{:nat, "8"}, {:slice, "xy"}], :u64},
+      {"outerStress", [{:nat, "10"}, {:slice, "hello"}], :u64},
+      {"scrutAlloc", [{:nat, "10"}, {:slice, "hello"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Drive 5000 iterations of outerStress and scrutAlloc on a 64-byte slice
+    # (~320 KB allocated, well past the 65536-byte arena) to confirm GC still compacts.
+    stress_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED VALUE 5000.
+    01 REQ.
+       03 REQ-L USAGE BINARY-LONG UNSIGNED VALUE 64.
+       03 REQ-B PIC X(4096) VALUE ALL "x".
+    01 R USAGE BINARY-DOUBLE UNSIGNED.
+    01 Z PIC Z(19)9.
+    PROCEDURE DIVISION.
+        CALL "OUTERSTRESS" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "OUTER=" FUNCTION TRIM(Z)
+        CALL "SCRUTALLOC" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "SCRUT=" FUNCTION TRIM(Z)
+        CALL "EXITONLYLEN" USING BY REFERENCE N REQ R
+        MOVE R TO Z
+        DISPLAY "EXIT=" FUNCTION TRIM(Z)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    out = compile_run(dir, cob, stress_drv, ["-O2"])
+    assert String.split(out, "\n", trim: true) == ["OUTER=64", "SCRUT=64", "EXIT=69"]
+
+    out_dbg = compile_run(dir, cob, stress_drv, ["-debug"])
+    assert String.split(out_dbg, "\n", trim: true) == ["OUTER=64", "SCRUT=64", "EXIT=69"]
+  end
+
+  @tag skip: @cobc_skip
+  test "caller-buffer direct export through tail helpers handles multi-entry, aliasing, UTF-8, mutual TCO, and mixed callers" do
+    src = """
+    def leafCat : run internal Π (+ hdr : Bytes) → Π (+ body : Bytes) → Bytes :=
+      λ (+ hdr : Bytes) → λ (+ body : Bytes) →
+        bytesCat hdr (bytesCat b"::" (bytesCat body b"::end"))
+
+    def tcoHop : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"ok" s
+          | suc k => tcoHop k s
+
+    def entryA : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b"empty"
+                | wfalse => leafCat b"ok" s)
+          | suc k => entryA k s
+
+    def entryB : run Π (flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => entryA n s
+          | wfalse => tcoHop n s
+
+    def evenOut : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"even" s
+          | suc k => oddOut k s
+
+    def oddOut : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => leafCat b"odd" s
+          | suc k => evenOut k s
+
+    def entryMut : run Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) → evenOut n s
+
+    def sharedMixed : run internal Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat b"<" (bytesCat s b">")
+
+    def mixedTail : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → sharedMixed s
+
+    def mixedNonTail : run Π (+ s : Bytes) → Bytes :=
+      λ (+ s : Bytes) → bytesCat (sharedMixed s) b"!"
+
+    def strLeaf : run internal Π (+ a : String) → Π (+ b : String) → String :=
+      λ (+ a : String) → λ (+ b : String) →
+        strCat "α:" (strCat a (strCat ":" b))
+
+    def strLoop : run internal Π (n : Nat) → Π (+ a : String) → String :=
+      λ (n : Nat) → λ (+ a : String) →
+        match n motive (λ _ → String)
+          | 0 => strLeaf a "Ω"
+          | suc k => strLoop k a
+
+    def strEntry : run Π (+ a : String) → String :=
+      λ (+ a : String) → strLoop (suc 0) a
+    """
+
+    {dir, cob} = emit!(src)
+
+    drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 N USAGE BINARY-DOUBLE UNSIGNED.
+    01 FLG USAGE BINARY-CHAR UNSIGNED.
+    01 BUF1.
+       03 BUF1-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF1-B PIC X(4096).
+    01 BUF2.
+       03 BUF2-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF2-B PIC X(4096).
+    01 S1.
+       03 S1-L USAGE BINARY-LONG UNSIGNED.
+       03 S1-C USAGE BINARY-LONG UNSIGNED.
+       03 S1-B PIC X(4096).
+    01 Z PIC Z(9)9.
+    PROCEDURE DIVISION.
+        MOVE 2 TO N
+        MOVE 0 TO BUF1-L
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF2
+        DISPLAY "A0=" BUF2-B(1:BUF2-L)
+
+        MOVE 2 TO N
+        MOVE 3 TO BUF1-L
+        MOVE "xyz" TO BUF1-B(1:3)
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF2
+        DISPLAY "A1=" BUF2-B(1:BUF2-L)
+
+        *> Aliased input and output through multi-hop TCO helper chain.
+        MOVE 2 TO N
+        MOVE 4 TO BUF1-L
+        MOVE "self" TO BUF1-B(1:4)
+        CALL "ENTRYA" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "AA=" BUF1-B(1:BUF1-L)
+
+        MOVE 0 TO FLG
+        MOVE 1 TO N
+        MOVE 3 TO BUF1-L
+        MOVE "abc" TO BUF1-B(1:3)
+        CALL "ENTRYB" USING BY REFERENCE FLG N BUF1 BUF1
+        DISPLAY "BA0=" BUF1-B(1:BUF1-L)
+
+        MOVE 1 TO FLG
+        MOVE 1 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "hi" TO BUF1-B(1:2)
+        CALL "ENTRYB" USING BY REFERENCE FLG N BUF1 BUF1
+        DISPLAY "BA1=" BUF1-B(1:BUF1-L)
+
+        MOVE 4 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "m4" TO BUF1-B(1:2)
+        CALL "ENTRYMUT" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "M4=" BUF1-B(1:BUF1-L)
+
+        MOVE 5 TO N
+        MOVE 2 TO BUF1-L
+        MOVE "m5" TO BUF1-B(1:2)
+        CALL "ENTRYMUT" USING BY REFERENCE N BUF1 BUF1
+        DISPLAY "M5=" BUF1-B(1:BUF1-L)
+
+        MOVE 3 TO BUF1-L
+        MOVE "mix" TO BUF1-B(1:3)
+        CALL "MIXEDTAIL" USING BY REFERENCE BUF1 BUF1
+        DISPLAY "MT=" BUF1-B(1:BUF1-L)
+
+        MOVE 3 TO BUF1-L
+        MOVE "mix" TO BUF1-B(1:3)
+        CALL "MIXEDNONTAIL" USING BY REFERENCE BUF1 BUF1
+        DISPLAY "MN=" BUF1-B(1:BUF1-L)
+
+        *> Aliased UTF-8 String through helper chain.
+        MOVE 5 TO S1-L
+        MOVE 4 TO S1-C
+        MOVE X"636166C3A9" TO S1-B(1:5)
+        CALL "STRENTRY" USING BY REFERENCE S1 S1
+        MOVE S1-L TO Z
+        DISPLAY "SL=" FUNCTION TRIM(Z)
+        MOVE S1-C TO Z
+        DISPLAY "SC=" FUNCTION TRIM(Z)
+        DISPLAY "SB=" S1-B(1:S1-L)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    want = [
+      "A0=empty",
+      "A1=ok::xyz::end",
+      "AA=ok::self::end",
+      "BA0=ok::abc::end",
+      "BA1=ok::hi::end",
+      "M4=even::m4::end",
+      "M5=odd::m5::end",
+      "MT=<mix>",
+      "MN=<mix>!",
+      "SL=11",
+      "SC=8",
+      "SB=α:café:Ω"
+    ]
+
+    for flags <- [["-O2"], ["-O2", "-fstatic-call"], ["-debug"]] do
+      out = compile_run(dir, cob, drv, flags)
+      assert String.split(out, "\n", trim: true) == want
+    end
+
+    # Verify zero scalar cob_move in generated C for STRENTRY and ENTRYB.
+    cfile = Path.join(dir, "helpers.c")
+
+    {cout, cst} =
+      System.cmd(cobc!(), ["-C", "-free", "-O2", "-o", cfile, cob], stderr_to_stdout: true)
+
+    assert cst == 0, cout
+    ctext = File.read!(cfile)
+
+    for id <- ["STRENTRY", "ENTRYB"] do
+      assert_no_scalar_cob_move!(ctext, id)
+    end
+  end
+
+  @tag skip: @cobc_skip
+  test "direct GO TO tail calls, THRU exit returns, and guarded shared helpers match Muro.Run" do
+    src = """
+    def sharedWrap : run internal Π (+ a : Bytes) → Π (+ b : Bytes) → Bytes :=
+      λ (+ a : Bytes) → λ (+ b : Bytes) →
+        bytesCat b"HTTP/1.1 " (bytesCat a (bytesCat b"\\r\\nLen: " (bytesCat b b"\\r\\n")))
+
+    def multiArm : run Π (+ code : U8) → Π (+ body : Bytes) → Bytes :=
+      λ (+ code : U8) → λ (+ body : Bytes) →
+        match (eqi code (toU8 1)) motive (λ _ → Bytes)
+          | wtrue => sharedWrap b"200" body
+          | wfalse =>
+              (match (eqi code (toU8 2)) motive (λ _ → Bytes)
+                | wtrue => sharedWrap b"201" body
+                | wfalse =>
+                    (match (eqi code (toU8 3)) motive (λ _ → Bytes)
+                      | wtrue => sharedWrap b"400" body
+                      | wfalse =>
+                          (match (eqi code (toU8 4)) motive (λ _ → Bytes)
+                            | wtrue => sharedWrap b"404" body
+                            | wfalse =>
+                                (match (eqi code (toU8 5)) motive (λ _ → Bytes)
+                                  | wtrue => sharedWrap b"406" body
+                                  | wfalse => sharedWrap b"418" body))))
+
+    def multiArmLen : run Π (code : U8) → Π (+ body : Bytes) → U64 :=
+      λ (code : U8) → λ (+ body : Bytes) → bytesLen (multiArm code body)
+
+    def leafLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => leafLoop k (addi acc (toU64 3))
+
+    def midLoop : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => leafLoop (suc (suc 0)) acc
+          | suc k => midLoop k (addi acc (toU64 1))
+
+    def entryGoto : run Π (n : Nat) → U64 :=
+      λ (n : Nat) → midLoop n (toU64 10)
+
+    def perfLeaf : run internal Π (n : Nat) → Π (+ acc : U64) → U64 :=
+      λ (n : Nat) → λ (+ acc : U64) →
+        match n motive (λ _ → U64)
+          | 0 => acc
+          | suc k => perfLeaf k (addi acc (toU64 7))
+
+    def perfMid : run internal Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) →
+        let (x, _) = (sliceUntil s (toU8 44), sliceAfter s (toU8 44)) in
+        let (y, _) = (sliceUntil s (toU8 59), sliceAfter s (toU8 59)) in
+        perfLeaf n (addi (sliceLen x) (sliceLen y))
+
+    def perfCaller : run Π (n : Nat) → Π (+ s : Slice) → U64 :=
+      λ (n : Nat) → λ (+ s : Slice) → addi (perfMid n s) (perfMid (suc 0) s)
+
+    data BigRec : Type where
+      mkBig : Bytes → Bytes → Bytes → BigRec
+
+    def bigWrap : run internal Π (+ r : BigRec) → Bytes :=
+      λ (+ r : BigRec) →
+        match r motive (λ _ → Bytes)
+          | mkBig a b c => bytesCat a (bytesCat b":" (bytesCat b (bytesCat b":" c)))
+
+    def bigEntry : run Π (+ x : Bytes) → Π (+ y : Bytes) → Bytes :=
+      λ (+ x : Bytes) → λ (+ y : Bytes) →
+        match (eqi (bytesLen x) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => bigWrap (mkBig b"e1" y b"z")
+          | wfalse =>
+              (match (eqi (bytesLen x) (toU64 1)) motive (λ _ → Bytes)
+                | wtrue => bigWrap (mkBig x y b"1")
+                | wfalse =>
+                    (match (eqi (bytesLen x) (toU64 2)) motive (λ _ → Bytes)
+                      | wtrue => bigWrap (mkBig x y b"2")
+                      | wfalse =>
+                          (match (eqi (bytesLen x) (toU64 3)) motive (λ _ → Bytes)
+                            | wtrue => bigWrap (mkBig x y b"3")
+                            | wfalse =>
+                                (match (eqi (bytesLen x) (toU64 4)) motive (λ _ → Bytes)
+                                  | wtrue => bigWrap (mkBig x y b"4")
+                                  | wfalse => bigWrap (mkBig x y b"5")))))
+
+    def bigEntryLen : run Π (+ x : Bytes) → Π (+ y : Bytes) → U64 :=
+      λ (+ x : Bytes) → λ (+ y : Bytes) → bytesLen (bigEntry x y)
+    """
+
+    calls = [
+      {"multiArmLen", [{:u8, "1"}, {:slice, "ok"}], :u64},
+      {"multiArmLen", [{:u8, "4"}, {:slice, "missing"}], :u64},
+      {"multiArmLen", [{:u8, "9"}, {:slice, ""}], :u64},
+      {"entryGoto", [{:nat, "0"}], :u64},
+      {"entryGoto", [{:nat, "5"}], :u64},
+      {"perfCaller", [{:nat, "0"}, {:slice, "ab,cd;ef"}], :u64},
+      {"perfCaller", [{:nat, "4"}, {:slice, "ab,cd;ef"}], :u64},
+      {"bigEntryLen", [{:slice, ""}, {:slice, "yy"}], :u64},
+      {"bigEntryLen", [{:slice, "ab"}, {:slice, "cde"}], :u64},
+      {"bigEntryLen", [{:slice, "hello"}, {:slice, "world"}], :u64}
+    ]
+
+    {dir, cob} = emit!(src)
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-O2", "-fstatic-call"])
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    # Also test aliased direct output through the guarded sharedWrap helper.
+    alias_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 CODEV USAGE BINARY-CHAR UNSIGNED.
+    01 BUF.
+       03 BUF-L USAGE BINARY-LONG UNSIGNED.
+       03 BUF-B PIC X(4096).
+    01 Z PIC Z(9)9.
+    PROCEDURE DIVISION.
+        MOVE 2 TO CODEV
+        MOVE 4 TO BUF-L
+        MOVE "body" TO BUF-B(1:4)
+        CALL "MULTIARM" USING BY REFERENCE CODEV BUF BUF
+        MOVE BUF-L TO Z
+        DISPLAY "LEN=" FUNCTION TRIM(Z)
+        DISPLAY "HEAD=" BUF-B(1:12)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    for flags <- [["-O2"], ["-debug"]] do
+      out = compile_run(dir, cob, alias_drv, flags)
+      assert String.split(out, "\n", trim: true) == ["LEN=25", "HEAD=HTTP/1.1 201"]
+    end
+
+    # Also verify aliased by_ptr BigRec tail GO TO directly into caller buffer.
+    big_drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 B1.
+       03 B1-L USAGE BINARY-LONG UNSIGNED VALUE 2.
+       03 B1-B PIC X(4096) VALUE "hi".
+    01 B2.
+       03 B2-L USAGE BINARY-LONG UNSIGNED VALUE 3.
+       03 B2-B PIC X(4096) VALUE "mid".
+    PROCEDURE DIVISION.
+        CALL "BIGENTRY" USING BY REFERENCE B1 B2 B1
+        DISPLAY "BIG=" B1-B(1:B1-L)
+        STOP RUN.
+    END PROGRAM DRV.
+    """
+
+    for flags <- [["-O2"], ["-debug"]] do
+      out = compile_run(dir, cob, big_drv, flags)
+      assert String.split(out, "\n", trim: true) == ["BIG=hi:mid:2"]
+    end
+  end
+
+  @tag skip: @cobc_skip
+  test "outside_called direct_ext entries tail-calling helpers overwrite sentinel output buffers" do
+    src = """
+    def tcoLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b""
+                | wfalse => bytesCat b"helped:" s)
+          | suc k => tcoLeaf k s
+
+    def tcoEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"chain:" s
+          | suc k => tcoEnd k s
+
+    def tcoMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => tcoEnd (suc 0) s
+          | suc k => tcoMid k s
+
+    def entryTco : run Π (m : Nat) → Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+                | wtrue => bytesCat b"direct:" s
+                | wfalse =>
+                    (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                      | wtrue => tcoLeaf n s
+                      | wfalse => tcoMid n s))
+          | suc k => entryTco k flag n s
+
+    def recCallerTco : run Π (m : Nat) → Π (flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 => entryTco (suc 0) flag (suc 0) s
+          | suc k => bytesCat b"r" (recCallerTco k flag s)
+
+    def plainLeaf : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+                | wtrue => b""
+                | wfalse => bytesCat b"pleaf:" s)
+          | suc k => plainLeaf k s
+
+    def plainEnd : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"pchain:" s
+          | suc k => plainEnd k s
+
+    def plainMid : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => plainEnd (suc 0) s
+          | suc k => plainMid k s
+
+    def plainEnd2 : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match n motive (λ _ → Bytes)
+          | 0 => bytesCat b"p2end:" s
+          | suc k => plainEnd2 k s
+
+    def plainMidPlain : run internal Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi (bytesLen s) (toU64 0)) motive (λ _ → Bytes)
+          | wtrue => plainEnd2 n s
+          | wfalse =>
+              (match (eqi (bytesLen s) (toU64 1)) motive (λ _ → Bytes)
+                | wtrue => plainEnd2 (suc n) s
+                | wfalse =>
+                    (match (eqi (bytesLen s) (toU64 2)) motive (λ _ → Bytes)
+                      | wtrue => plainEnd2 (suc (suc n)) s
+                      | wfalse =>
+                          (match (eqi (bytesLen s) (toU64 3)) motive (λ _ → Bytes)
+                            | wtrue => plainEnd2 n s
+                            | wfalse => plainEnd2 (suc n) s)))
+
+    def entryPlain : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : Bytes) → Bytes :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : Bytes) →
+        match (eqi flag (toU8 0)) motive (λ _ → Bytes)
+          | wtrue => bytesCat b"pdir:" (bytesCat s (bytesCat b":" (bytesCat s b"!")))
+          | wfalse =>
+              (match (eqi flag (toU8 1)) motive (λ _ → Bytes)
+                | wtrue => plainLeaf n s
+                | wfalse =>
+                    (match (eqi flag (toU8 2)) motive (λ _ → Bytes)
+                      | wtrue => plainMid n s
+                      | wfalse =>
+                          (match (eqi flag (toU8 3)) motive (λ _ → Bytes)
+                            | wtrue => plainMidPlain n s
+                            | wfalse => plainMidPlain (suc n) s)))
+
+    def recCallerPlain : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : Bytes) → Bytes :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : Bytes) →
+        match m motive (λ _ → Bytes)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → Bytes)
+                | wtrue => entryPlain (toU8 0) 0 s
+                | wfalse => entryPlain flag (suc 0) s)
+          | suc k => bytesCat b"p" (recCallerPlain k flag s)
+
+    def strEnd : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 =>
+              (match (strLen s) motive (λ _ → String)
+                | 0 => ""
+                | suc _ => strCat "α:" s)
+          | suc k => strEnd k s
+
+    def strMid : run internal Π (n : Nat) → Π (+ s : String) → String :=
+      λ (n : Nat) → λ (+ s : String) →
+        match n motive (λ _ → String)
+          | 0 => strEnd (suc 0) s
+          | suc k => strMid k s
+
+    def entryStr : run Π (+ flag : U8) → Π (n : Nat) → Π (+ s : String) → String :=
+      λ (+ flag : U8) → λ (n : Nat) → λ (+ s : String) →
+        match (eqi flag (toU8 0)) motive (λ _ → String)
+          | wtrue => strCat "β:" (strCat s (strCat ":" (strCat s "!")))
+          | wfalse =>
+              (match (eqi flag (toU8 2)) motive (λ _ → String)
+                | wtrue => strCat "γ:" (strCat s (strCat ":" (strCat s "?")))
+                | wfalse =>
+                    (match (eqi flag (toU8 3)) motive (λ _ → String)
+                      | wtrue => strCat "δ:" (strCat s (strCat ":" (strCat s ".")))
+                      | wfalse => strMid n s))
+
+    def recCallerStr : run Π (m : Nat) → Π (+ flag : U8) → Π (+ s : String) → String :=
+      λ (m : Nat) → λ (+ flag : U8) → λ (+ s : String) →
+        match m motive (λ _ → String)
+          | 0 =>
+              (match (eqi flag (toU8 9)) motive (λ _ → String)
+                | wtrue => entryStr (toU8 0) 0 s
+                | wfalse => entryStr flag (suc 0) s)
+          | suc k => strCat "s" (recCallerStr k flag s)
+
+    def tcoLen : run Π (flag : U8) → Π (+ s : Bytes) → Π (m : Nat) → U64 :=
+      λ (flag : U8) → λ (+ s : Bytes) → λ (m : Nat) → bytesLen (recCallerTco m flag s)
+
+    def plainLen : run Π (flag : U8) → Π (+ s : Bytes) → Π (m : Nat) → U64 :=
+      λ (flag : U8) → λ (+ s : Bytes) → λ (m : Nat) → bytesLen (recCallerPlain m flag s)
+
+    def strRecLen : run Π (m : Nat) → Π (+ s : String) → Nat :=
+      λ (m : Nat) → λ (+ s : String) → strLen (recCallerStr m (toU8 1) s)
+    """
+
+    {dir, cob} = emit!(src)
+
+    calls = [
+      {"tcoLen", [{:u8, "0"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"tcoLen", [{:u8, "1"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"tcoLen", [{:u8, "2"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "0"}, {:slice, "a,b"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "1"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "2"}, {:slice, "xyz"}, {:nat, "2"}], :u64},
+      {"plainLen", [{:u8, "3"}, {:slice, "a,b;c"}, {:nat, "2"}], :u64},
+      {"strRecLen", [{:nat, "2"}, {:string, "café"}], :nat}
+    ]
+
+    assert_matches(dir, cob, calls)
+    assert_matches(dir, cob, calls, ["-debug"])
+
+    drv = """
+    >>SOURCE FORMAT FREE
+    IDENTIFICATION DIVISION.
+    PROGRAM-ID. DRV.
+    DATA DIVISION.
+    WORKING-STORAGE SECTION.
+    01 MV USAGE BINARY-DOUBLE UNSIGNED.
+    01 NV USAGE BINARY-DOUBLE UNSIGNED.
+    01 FV USAGE BINARY-CHAR UNSIGNED.
+    01 Z PIC Z(9)9.
+    01 INB.
+       03 INB-L USAGE BINARY-LONG UNSIGNED.
+       03 INB-B PIC X(4096).
+    01 OUTB.
+       03 OUTB-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTB-B PIC X(4096).
+    01 INS.
+       03 INS-L USAGE BINARY-LONG UNSIGNED.
+       03 INS-C USAGE BINARY-LONG UNSIGNED.
+       03 INS-B PIC X(4096).
+    01 OUTS.
+       03 OUTS-L USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-C USAGE BINARY-LONG UNSIGNED.
+       03 OUTS-B PIC X(4096).
+    PROCEDURE DIVISION.
+        *> :tco direct_ext entry, flag 0 (direct bytesCat)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T0
+
+        *> :tco direct_ext entry, flag 1 (1-hop tail helper, non-empty)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T1
+
+        *> :tco direct_ext entry, flag 1 (1-hop tail helper, empty overwrites sentinel)
+        PERFORM RESET-OUTB
+        MOVE 1 TO MV
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INB-L
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "T1E=" FUNCTION TRIM(Z)
+
+        *> :tco direct_ext entry, flag 2 (2-hop tail chain tcoMid -> tcoEnd)
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB OUTB
+        PERFORM SHOW-OUTB-T2
+
+        *> :tco aliased input and output buffer through 2-hop tail chain
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 1 TO NV
+        MOVE 4 TO INB-L
+        MOVE "self" TO INB-B(1:4)
+        CALL "ENTRYTCO" USING BY REFERENCE MV FV NV INB INB
+        MOVE INB-L TO Z
+        DISPLAY "TA=" FUNCTION TRIM(Z) ":" INB-B(1:INB-L)
+
+        *> Recursive caller invoking :tco entry on 1-hop and 2-hop arms
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERTCO" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RT1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERTCO" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RT2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 0 (direct bytesCat)
+        PERFORM RESET-OUTB
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 3 TO INB-L
+        MOVE "a,b" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P0=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 1 (1-hop tail helper, non-empty)
+        PERFORM RESET-OUTB
+        MOVE 1 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 1 (empty overwrites sentinel)
+        PERFORM RESET-OUTB
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INB-L
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P1E=" FUNCTION TRIM(Z)
+
+        *> :plain direct_ext entry, flag 2 (2-hop tail chain plainMid -> plainEnd)
+        PERFORM RESET-OUTB
+        MOVE 2 TO FV
+        MOVE 2 TO NV
+        MOVE 3 TO INB-L
+        MOVE "abc" TO INB-B(1:3)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain direct_ext entry, flag 3 (2-hop :plain mid -> :tco end)
+        PERFORM RESET-OUTB
+        MOVE 3 TO FV
+        MOVE 1 TO NV
+        MOVE 5 TO INB-L
+        MOVE "a,b;c" TO INB-B(1:5)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "P3=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain aliased input and output buffer through 2-hop chain
+        MOVE 2 TO FV
+        MOVE 1 TO NV
+        MOVE 4 TO INB-L
+        MOVE "same" TO INB-B(1:4)
+        CALL "ENTRYPLAIN" USING BY REFERENCE FV NV INB INB
+        MOVE INB-L TO Z
+        DISPLAY "PA=" FUNCTION TRIM(Z) ":" INB-B(1:INB-L)
+
+        *> Recursive caller invoking :plain entry on 2-hop arm
+        PERFORM RESET-OUTB
+        MOVE 2 TO MV
+        MOVE 2 TO FV
+        MOVE 3 TO INB-L
+        MOVE "xyz" TO INB-B(1:3)
+        CALL "RECCALLERPLAIN" USING BY REFERENCE MV FV INB OUTB
+        MOVE OUTB-L TO Z
+        DISPLAY "RP2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L)
+
+        *> :plain String direct_ext entry, direct arm + 2-hop tail chain + empty overwrite
+        PERFORM RESET-OUTS
+        MOVE 0 TO FV
+        MOVE 1 TO NV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S0L=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S0C=" FUNCTION TRIM(Z)
+        DISPLAY "S0B=" OUTS-B(1:OUTS-L)
+
+        PERFORM RESET-OUTS
+        MOVE 1 TO FV
+        MOVE 2 TO NV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S1L=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S1C=" FUNCTION TRIM(Z)
+        DISPLAY "S1B=" OUTS-B(1:OUTS-L)
+
+        PERFORM RESET-OUTS
+        MOVE 1 TO FV
+        MOVE 1 TO NV
+        MOVE 0 TO INS-L
+        MOVE 0 TO INS-C
+        CALL "ENTRYSTR" USING BY REFERENCE FV NV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "S1EL=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "S1EC=" FUNCTION TRIM(Z)
+
+        PERFORM RESET-OUTS
+        MOVE 2 TO MV
+        MOVE 1 TO FV
+        MOVE 5 TO INS-L
+        MOVE 4 TO INS-C
+        MOVE X"636166C3A9" TO INS-B(1:5)
+        CALL "RECCALLERSTR" USING BY REFERENCE MV FV INS OUTS
+        MOVE OUTS-L TO Z
+        DISPLAY "RSL=" FUNCTION TRIM(Z)
+        MOVE OUTS-C TO Z
+        DISPLAY "RSC=" FUNCTION TRIM(Z)
+        DISPLAY "RSB=" OUTS-B(1:OUTS-L)
+        STOP RUN.
+
+    RESET-OUTB.
+        MOVE 6 TO OUTB-L
+        MOVE "STALE!" TO OUTB-B(1:6).
+    RESET-OUTS.
+        MOVE 6 TO OUTS-L
+        MOVE 6 TO OUTS-C
+        MOVE "STALE!" TO OUTS-B(1:6).
+    SHOW-OUTB-T0.
+        MOVE OUTB-L TO Z
+        DISPLAY "T0=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    SHOW-OUTB-T1.
+        MOVE OUTB-L TO Z
+        DISPLAY "T1=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    SHOW-OUTB-T2.
+        MOVE OUTB-L TO Z
+        DISPLAY "T2=" FUNCTION TRIM(Z) ":" OUTB-B(1:OUTB-L).
+    END PROGRAM DRV.
+    """
+
+    want = [
+      "T0=10:direct:abc",
+      "T1=10:helped:abc",
+      "T1E=0",
+      "T2=9:chain:abc",
+      "TA=10:chain:self",
+      "RT1=12:rrhelped:xyz",
+      "RT2=11:rrchain:xyz",
+      "P0=13:pdir:a,b:a,b!",
+      "P1=9:pleaf:abc",
+      "P1E=0",
+      "P2=10:pchain:abc",
+      "P3=11:p2end:a,b;c",
+      "PA=11:pchain:same",
+      "RP2=12:pppchain:xyz",
+      "S0L=15",
+      "S0C=12",
+      "S0B=β:café:café!",
+      "S1L=8",
+      "S1C=6",
+      "S1B=α:café",
+      "S1EL=0",
+      "S1EC=0",
+      "RSL=10",
+      "RSC=8",
+      "RSB=ssα:café"
+    ]
+
+    for flags <- [["-O2"], ["-O2", "-fstatic-call"], ["-debug"]] do
+      out = compile_run(dir, cob, drv, flags)
+      assert String.split(out, "\n", trim: true) == want
+    end
   end
 
   defp emit!(src) do
@@ -2756,5 +3715,23 @@ defmodule Muro.Emit.CobolLiveTest do
   defp compile_status(cobc, args) do
     {_out, status} = System.cmd(cobc, args, stderr_to_stdout: true)
     status
+  end
+
+  # GnuCOBOL 3.1.2 lowers variable-length reference-modified `PIC X` copies to
+  # `cob_move (COB_SET_FLD(...), COB_SET_FLD(...))`, whereas GnuCOBOL 3.2 uses
+  # `memmove`. Scalar/numeric conversions always emit a non-refmod `cob_move`.
+  defp assert_no_scalar_cob_move!(ctext, id) do
+    [_, chunk] = Regex.run(~r/PROGRAM-ID .#{id}.(.*?)(?=PROGRAM-ID|\z)/s, ctext)
+    [_, body] = Regex.run(~r/Paragraph MURO-ENTRY(.*?)exit_program:/s, chunk)
+
+    scalar_moves =
+      Regex.scan(~r/\bcob_move\b[^;]*;/, body)
+      |> Enum.map(&hd/1)
+      |> Enum.reject(
+        &(&1 =~ ~r/\Acob_move\s*\(COB_SET_FLD\(.*&a_\d+\),\s*COB_SET_FLD\(.*&a_\d+\)\);\z/s)
+      )
+
+    assert scalar_moves == [],
+           "#{id} unexpectedly emitted scalar cob_move:\n#{Enum.join(scalar_moves, "\n")}\n\n#{body}"
   end
 end

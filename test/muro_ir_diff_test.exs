@@ -46,6 +46,7 @@ defmodule Muro.IRDiffTest do
     examples/may-fail-control.muro
     examples/may-fail-free.muro examples/may-fail-send.muro
     examples/ping.muro examples/prefix.muro examples/temporal.muro
+    examples/window-trace.muro
     lib/muro/std/classical.muro lib/muro/std/path.muro
     test/fixtures/keyed-rollback-unmarked.muro
     test/fixtures/pytest_order/ord.muro

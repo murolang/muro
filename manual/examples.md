@@ -402,6 +402,22 @@ prefix at-reply : conn at 5 :=
 
 See [Sessions](sessions.md#a-legal-prefix).
 
+## window-trace.muro
+
+A dependent-window session for step-by-step trace checking with protocol derivatives.
+
+```
+session window :=
+  recv (w : Nat)
+    (send (d1 : Nat) {d1 ≤ w}
+      (send (d2 : Nat) {d2 ≤ w}
+        (recv Bit end)))
+```
+
+Receiving a window `w` substitutes that concrete number into both `{d1 ≤ w}` and `{d2 ≤ w}` in the remaining protocol computed by `Muro.Deriv.delta/3`. `muro trace examples/window-trace.muro --live` checks each incoming NDJSON message immediately, prints the remaining protocol, refuses numbers above `w` without changing state, and saves and resumes state across runs with `--save-state` and `--load-state`.
+
+See [Traces](trace.md#worked-example-a-dependent-window-step-by-step).
+
 ## value-protocols.muro
 
 A protocol continues by the value just exchanged. One form follows the constructor. The other follows a `run` of it.
