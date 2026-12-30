@@ -994,6 +994,19 @@ defmodule Muro.Emit.JS do
   defp needs_whnf?({:plam, _, _}), do: true
   defp needs_whnf?({:letp, _, _}), do: true
   defp needs_whnf?({:letp, _, _, _, _}), do: true
+  defp needs_whnf?({:mnat, _, _, _, _}), do: true
+  defp needs_whnf?({:mnat, _, _, _, _, _, _}), do: true
+  defp needs_whnf?({:munit, _, _, _}), do: true
+  defp needs_whnf?({:munit, _, _, _, _}), do: true
+  defp needs_whnf?({:memp, _, _}), do: true
+  defp needs_whnf?({:memp, _, _, _}), do: true
+  defp needs_whnf?({tag, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: true
+  defp needs_whnf?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: true
+  defp needs_whnf?({:papp, _, _}), do: true
+  defp needs_whnf?({:coe, _, _, _, _, _}), do: true
+  defp needs_whnf?({:hcom, _, _, _, _, _, _, _, _, _, _, _}), do: true
+  defp needs_whnf?({:trec, _, _, _, _, _}), do: true
+  defp needs_whnf?({:qind, _, _, _, _, _, _, _}), do: true
   defp needs_whnf?({:ann, t, _}), do: needs_whnf?(strip_ty(t))
   defp needs_whnf?({:rwt, _, _, _, t}), do: needs_whnf?(strip_ty(t))
   defp needs_whnf?({:rwt, _, _, t}), do: needs_whnf?(strip_ty(t))
@@ -1036,6 +1049,13 @@ defmodule Muro.Emit.JS do
 
   defp db_term?({:var, i}) when is_integer(i), do: true
   defp db_term?({:var, name}) when is_binary(name), do: false
+  defp db_term?({:letp, _, _, _, _}), do: false
+  defp db_term?({:rwt, _, _, _, _}), do: false
+  defp db_term?({:mnat, _, _, _, _, _, _}), do: false
+  defp db_term?({:memp, _, _, _}), do: false
+  defp db_term?({:munit, _, _, _, _}), do: false
+  defp db_term?({:nu, _, _}), do: false
+  defp db_term?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom], do: false
   defp db_term?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.all?(&db_term?/1)
   defp db_term?(t) when is_list(t), do: Enum.all?(t, &db_term?/1)
   defp db_term?(t) when is_atom(t) or is_integer(t) or is_binary(t), do: true
@@ -1389,14 +1409,27 @@ defmodule Muro.Emit.JS do
   defp field_form(book, {:stream, a}, subst), do: {:stream, field_lay(book, a, subst)}
 
   defp field_form(book, ty, subst) do
-    case stream_nu_elem(ty) do
-      {:ok, a} ->
+    cond do
+      named_reducible_form?(ty) ->
+        reduce_field(book, ty, subst)
+
+      match?({:ok, _}, stream_nu_elem(ty)) ->
+        {:ok, a} = stream_nu_elem(ty)
         {:stream, field_lay(book, a, nu_field_subst(ty, subst))}
 
-      :error ->
+      true ->
         :opaque
     end
   end
+
+  defp named_reducible_form?({:letp, _, _, _, _}), do: true
+  defp named_reducible_form?({:mnat, _, _, _, _, _, _}), do: true
+  defp named_reducible_form?({:munit, _, _, _, _}), do: true
+
+  defp named_reducible_form?({tag, _, _, _, _}) when tag in [:mdata, :mwbool, :mopt, :matom],
+    do: true
+
+  defp named_reducible_form?(_), do: false
 
   # A named binder can shadow a data parameter. The de Bruijn 2-tuple has
   # no such name: its element is already weakened.
@@ -4543,11 +4576,14 @@ defmodule Muro.Emit.JS do
 
   defp field_lays(book, ty, tparams), do: field_lays(book, ty, tparams, [])
 
-  defp field_lays(book, {:pi, :erased, _, _, b}, tparams, acc),
-    do: field_lays(book, b, tparams, acc)
+  defp field_lays(book, {:pi, q, a, x, b}, tparams, acc) do
+    next_tparams = if is_binary(x), do: MapSet.delete(tparams, x), else: tparams
 
-  defp field_lays(book, {:pi, _q, a, _, b}, tparams, acc) do
-    field_lays(book, b, tparams, acc ++ [rough_lay(book, a, tparams)])
+    if IR.erased_qty?(q) do
+      field_lays(book, b, next_tparams, acc)
+    else
+      field_lays(book, b, next_tparams, acc ++ [rough_lay(book, a, tparams)])
+    end
   end
 
   defp field_lays(_book, _ty, _tparams, acc), do: acc
@@ -4606,20 +4642,38 @@ defmodule Muro.Emit.JS do
     {:pair, rough_lay(book, a, tparams), rough_lay(book, b, tparams)}
   end
 
-  defp rough_form(book, {:pi, :erased, _, _, b}, tparams), do: rough_lay(book, b, tparams)
+  defp rough_form(book, {:pi, q, a, x, b}, tparams) do
+    next_tparams = if is_binary(x), do: MapSet.delete(tparams, x), else: tparams
 
-  defp rough_form(book, {:pi, _, a, _, b}, tparams) do
-    {:fn, rough_lay(book, a, tparams), rough_lay(book, b, tparams)}
+    if IR.erased_qty?(q) do
+      rough_lay(book, b, next_tparams)
+    else
+      {:fn, rough_lay(book, a, tparams), rough_lay(book, b, next_tparams)}
+    end
   end
 
   defp rough_form(book, {:stream, a}, tparams), do: {:stream, rough_lay(book, a, tparams)}
 
   defp rough_form(book, ty, tparams) do
-    case stream_nu_elem(ty) do
-      {:ok, a} -> {:stream, rough_lay(book, a, tparams)}
-      :error -> :opaque
+    cond do
+      named_reducible_form?(ty) ->
+        reduce_decl(book, ty, tparams)
+
+      match?({:ok, _}, stream_nu_elem(ty)) ->
+        {:ok, a} = stream_nu_elem(ty)
+        {:stream, rough_lay(book, a, nu_tparams(ty, tparams))}
+
+      true ->
+        :opaque
     end
   end
+
+  defp nu_tparams({:nu, x, _body}, tparams) when is_binary(x), do: MapSet.delete(tparams, x)
+  defp nu_tparams(_ty, tparams), do: tparams
+
+  # Not a source spelling. `to_db` keeps it as a def, and reduction does
+  # not unfold it, so it stays distinct from a global spec.
+  @param_mark " muro__param:"
 
   # A sort-Type parameter stays its name. An index is not a parameter:
   # `Vec A n` is `Vec<A>`, and `List Nat` is `List<Nat>`. A spec alias
@@ -4627,6 +4681,14 @@ defmodule Muro.Emit.JS do
   # A `{:def, name}` is a global spec. Reduction marks the parameter
   # first, so a def that shares the parameter's spelling is not that
   # parameter.
+  defp var_lay(_book, kind, @param_mark <> orig, [], _tparams) when kind in [:var, :def],
+    do: {:tyvar, orig}
+
+  defp var_lay(_book, kind, @param_mark <> _orig, _args, _tparams) when kind in [:var, :def],
+    do: :opaque
+
+  defp var_lay(_book, :var, i, _args, _tparams) when is_integer(i), do: :opaque
+
   defp var_lay(book, :var, name, [], tparams) do
     if MapSet.member?(tparams, name),
       do: {:tyvar, name},
@@ -4679,20 +4741,16 @@ defmodule Muro.Emit.JS do
           else
             restored = unmark_params(reduced, tparams)
 
-            # Same split as `reduce_field`: a `ν` stream keeps its element,
-            # including a type parameter, and any other opaque weak-head
-            # form falls through to `small_layout`.
-            reveal_reduced(seal_decl(rough_lay(book, restored, tparams), book), restored, book)
+            # Pass `reduced` (still marked) to `rough_lay` so reduced de Bruijn
+            # binder hints (like `Π (-A : Type) → ...`) cannot shadow outer
+            # `tparams`, while passing `restored` to `reveal_reduced`.
+            reveal_reduced(seal_decl(rough_lay(book, reduced, tparams), book), restored, book)
           end
         after
           field_depth_leave()
         end
     end
   end
-
-  # Not a source spelling. `to_db` keeps it as a def, and reduction does
-  # not unfold it, so it stays distinct from a global spec.
-  @param_mark " muro__param:"
 
   defp mark_params(ty, tparams) do
     if MapSet.size(tparams) == 0, do: ty, else: mark_free(ty, tparams, MapSet.new())

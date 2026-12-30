@@ -3999,9 +3999,17 @@ defmodule Muro.PathTest do
               | 0 => U32
               | suc _ => T
 
+        def KeepOuter : spec Type → Type :=
+          λ (T : Type) → Π (-A : Type) → T → A
+
         data Box (A : Type) : Type where
           mkShadow : ((λ (_ : Type) → match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose String A) A) → Box A
           mkRenamed : ((λ (_ : Type) → match suc 0 motive (λ n → Type) | 0 => A | suc n => Choose String n) A) → Box A
+          mkBareMatch : (match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose String A) → Box A
+          mkBareUnit : (match tt motive (λ _ → Type) | tt => U32) → Box A
+          mkShadowPi : (Π (-A : Type) → U32 → A) → Box A
+          mkShadowValPi : (Π (A : Type) → U32 → A) → Box A
+          mkKeepOuter : KeepOuter A → Box A
 
         def z : run Box String → Nat := λ (_ : Box String) → 0
         """
@@ -4014,13 +4022,36 @@ defmodule Muro.PathTest do
         mjs_text = File.read!(alpha_mjs)
         assert dts_text =~ ~s(tag: "mkShadow"; readonly fields: readonly [U32])
         assert dts_text =~ ~s(tag: "mkRenamed"; readonly fields: readonly [U32])
-        assert length(Regex.scan(~r/BigInt\.asUintN\(32,/, mjs_text)) >= 2
+        assert dts_text =~ ~s(tag: "mkBareMatch"; readonly fields: readonly [U32])
+        assert dts_text =~ ~s(tag: "mkBareUnit"; readonly fields: readonly [U32])
+
+        assert dts_text =~
+                 ~s{tag: "mkShadowPi"; readonly fields: readonly [(arg: U32) => unknown]}
+
+        assert dts_text =~
+                 ~s{tag: "mkShadowValPi"; readonly fields: readonly [(arg: unknown) => ((arg: U32) => unknown)]}
+
+        assert dts_text =~
+                 ~s{tag: "mkKeepOuter"; readonly fields: readonly [(arg: A) => unknown]}
+
+        assert length(Regex.scan(~r/BigInt\.asUintN\(32,/, mjs_text)) >= 4
       after
         File.rm_rf!(dir)
       end
     end
 
-    test "LSP hover and Mutate respect binder shadowing in match-bearing constructor field types" do
+    test "LSP hover, Mutate, and Ast.subst_named avoid variable capture and respect binder shadowing" do
+      # Direct unit checks for capture-avoiding simultaneous substitution.
+      assert Muro.Ast.subst_named(
+               {:pi, :affine, :typ, "B", {:prod, {:var, "A"}, {:var, "B"}}},
+               %{"A" => {:var, "B"}, "B" => {:var, "A"}}
+             ) == {:pi, :affine, :typ, "B1", {:prod, {:var, "B"}, {:var, "B1"}}}
+
+      assert Muro.Ast.subst_named(
+               {:letp, {:var, "p"}, "x", "x", {:pair, {:var, "x"}, {:var, "y"}}},
+               %{"y" => {:var, "x"}}
+             ) == {:letp, {:var, "p"}, "x1", "x2", {:pair, {:var, "x2"}, {:var, "x"}}}
+
       dir =
         Path.join(
           System.tmp_dir!(),
@@ -4040,12 +4071,12 @@ defmodule Muro.PathTest do
               | suc _ => Unit
 
         data SwapBox (A : Type) (B : Type) : Type where
-          mkSwap : (match (match tt motive (λ A → idUnit A) | tt => tt) motive (λ _ → Type) | tt => A) → (match 0 motive (λ B → Type) | 0 => B | suc B => Pick Unit B) → SwapBox A B
+          mkSwap : (match (match tt motive (λ A → idUnit A) | tt => tt) motive (λ _ → Type) | tt => A) → (match 0 motive (λ B → Type) | 0 => B | suc B => Pick Unit B) → (Π (B : Type) → A) → SwapBox A B
 
         def usePoly : spec Π (A : Type) → Π (B : Type) → Π (s : SwapBox B A) → Unit :=
           λ (A : Type) → λ (B : Type) → λ (s : SwapBox B A) →
             match s motive (λ _ → Unit)
-              | mkSwap u n => tt
+              | mkSwap u n f => tt
         """
 
         lsp_path = Path.join(dir, "lsp_shadow.muro")
@@ -4066,6 +4097,12 @@ defmodule Muro.PathTest do
         assert n_val =~ "| 0 => A"
         refute n_val =~ "Pick Unit A"
 
+        f_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 19})
+        assert is_map(f_hover)
+        f_val = f_hover["contents"]["value"]
+        assert f_val =~ "Π (B1 : Type) → B"
+        refute f_val =~ "Π (B : Type) → B"
+
         mut_src = """
         def Choose : spec Type → Nat → Type :=
           λ (T : Type) → λ (n : Nat) →
@@ -4080,6 +4117,35 @@ defmodule Muro.PathTest do
           λ (b : Box Unit) → λ (y : Nat) →
             match b motive (λ _ → Nat)
               | mk x => y
+
+        data CaptureBox (A : Type) (B : Type) : Type where
+          mkCap : (Π (B : Type) → A) → CaptureBox A B
+
+        def pickConst : run
+          Π (-B : Type) →
+          Π (box : CaptureBox B Nat) →
+          Π (idFn : Π (T : Type) → T) →
+          Π (constFn : Π (T : Type) → B) →
+          Π (T : Type) → B :=
+          λ (-B : Type) →
+          λ (box : CaptureBox B Nat) →
+          λ (idFn : Π (T : Type) → T) →
+          λ (constFn : Π (T : Type) → B) →
+            match box motive (λ _ → Π (T : Type) → B)
+              | mkCap f => constFn
+
+        def pickId : run
+          Π (-B : Type) →
+          Π (box : CaptureBox B Nat) →
+          Π (idFn : Π (T : Type) → T) →
+          Π (constFn : Π (T : Type) → B) →
+          Π (T : Type) → T :=
+          λ (-B : Type) →
+          λ (box : CaptureBox B Nat) →
+          λ (idFn : Π (T : Type) → T) →
+          λ (constFn : Π (T : Type) → B) →
+            match box motive (λ _ → Π (T : Type) → T)
+              | mkCap f => idFn
         """
 
         mut_path = Path.join(dir, "mut_shadow.muro")
@@ -4089,6 +4155,16 @@ defmodule Muro.PathTest do
 
         assert Enum.any?(rep.mutants, fn m ->
                  m.operator == "replace_var" and m.before == "y" and m.after == "x"
+               end)
+
+        assert Enum.any?(rep.mutants, fn m ->
+                 m.def == "pickConst" and m.operator == "replace_var" and m.before == "constFn" and
+                   m.after == "f"
+               end)
+
+        refute Enum.any?(rep.mutants, fn m ->
+                 m.def == "pickId" and m.operator == "replace_var" and m.before == "idFn" and
+                   m.after == "f"
                end)
       after
         File.rm_rf!(dir)
