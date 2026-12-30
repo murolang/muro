@@ -8,7 +8,7 @@ Current release: 0.29.49.
 
 ## Use muro when
 
-- The program should come with a checked evidence term, accepted by the checker at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-⇐`. `Empty-evid` is open. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate.
+- The program should come with a checked evidence term, accepted by the checker at compile time and gone at run time. Consistency of that logic is `Empty-nf` plus `progress-raw⇐` (closed evidence progresses or exposes `NatClash`), for every signature. `progress-⇐` needs `ClashFree`. `Empty-evid` is open. `Empty-evid-from` needs `Normalising`, a named parameter, not a postulate.
 - Two or more processes must follow a protocol, including a party that may crash and a claim such as `leads_to`.
 - An agent will write the file, and a person will trust the checker rather than the agent.
 

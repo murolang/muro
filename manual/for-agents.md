@@ -234,7 +234,7 @@ agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
 agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
 agda/Muro/Wall/Mode.agda  the same facts on the declarative judgment (no-spec-head-⊨, def-allowed-⊨, no-erased-var-⊨, at-mode-⊨)
 agda/Muro/Wall/Frag.agda  checker refusal of a spec head on the check-sound fragment (infer-frag, check-frag)
-agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-⇐, preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
+agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-raw⇐ (Prog e ⊎ NatClash σ) for every signature, progress-⇐ under ClashFree; preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
 agda/Muro/Soundness.agda  Agda Check says yes → ⊢ derives it, on the proved fragment, one direction, GoodSig, every fuel; the Elixir checker is an unproved mirror
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
 agda/Muro/Soundness/Views.agda  views, isData-sound, GoodSig, instParams / index clashes on a telescope
