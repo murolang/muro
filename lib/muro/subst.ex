@@ -191,6 +191,22 @@ defmodule Muro.Subst do
       {:trec, a, b, h, f, e} ->
         {:trec, ren(rho, a), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, e)}
 
+      {:quot, a, r} ->
+        {:quot, ren(rho, a), ren(rho, r)}
+
+      {:qcls, a} ->
+        {:qcls, ren(rho, a)}
+
+      {:qeq, a, b, rel, r} ->
+        {:qeq, ren(rho, a), ren(rho, b), ren(rho, rel), ren(rho, r)}
+
+      {:qsquash, p, q, r} ->
+        {:qsquash, ren(rho, p), ren(rho, q), ren(rho, r)}
+
+      {:qind, a, r, b, h, f, resp, e} ->
+        {:qind, ren(rho, a), ren(rho, r), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, resp),
+         ren(rho, e)}
+
       :rfl ->
         :rfl
 
@@ -311,6 +327,59 @@ defmodule Muro.Subst do
   def is_prop_ty(b) do
     {:pi, :affine, b, "x",
      {:pi, :affine, wk(b), "y", {:pathp, "_", wk(wk(wk(b))), {:var, 1}, {:var, 0}}}}
+  end
+
+  def quot_rel_kind(a) do
+    {:pi, :affine, a, "x", {:pi, :affine, wk(a), "y", :typ}}
+  end
+
+  def qind_mot_kind(a, r) do
+    {:pi, :affine, {:quot, a, r}, "z", :typ}
+  end
+
+  def eta_path_tm(p) do
+    {:plam, "i", {:papp, wk(p), {:var, 0}}}
+  end
+
+  def is_set_ty(x) do
+    {:pi, :affine, x, "x",
+     {:pi, :affine, wk(x), "y",
+      {:pi, :affine, {:pathp, "_", wk(wk(wk(x))), {:var, 1}, {:var, 0}}, "p",
+       {:pi, :affine, {:pathp, "_", wk(wk(wk(wk(x)))), {:var, 2}, {:var, 1}}, "q",
+        {:pathp, "_", {:pathp, "_", wk(wk(wk(wk(wk(wk(x)))))), {:var, 4}, {:var, 3}},
+         eta_path_tm({:var, 1}), eta_path_tm({:var, 0})}}}}}
+  end
+
+  def qind_set_ty(a, r, b) do
+    {:pi, :affine, {:quot, a, r}, "z", is_set_ty({:app, wk(b), {:var, 0}})}
+  end
+
+  def qind_cls_ty(a, b) do
+    {:pi, :affine, a, "x", {:app, wk(b), {:qcls, {:var, 0}}}}
+  end
+
+  def qind_resp_ty(a, r, b, f) do
+    {:pi, :affine, a, "x",
+     {:pi, :affine, wk(a), "y",
+      {:pi, :affine, {:app, {:app, wk(wk(r)), {:var, 1}}, {:var, 0}}, "rel",
+       {:pathp, "i",
+        {:app, wk(wk(wk(wk(b)))), {:qeq, {:var, 3}, {:var, 2}, {:var, 1}, {:var, 0}}},
+        {:app, wk(wk(wk(f))), {:var, 2}}, {:app, wk(wk(wk(f))), {:var, 1}}}}}}
+  end
+
+  # Undo a single weakening (Agda: strengthen = renM unwk).
+  def strengthen(t) do
+    {:ok,
+     ren(
+       fn
+         0 -> throw({__MODULE__, :bound1})
+         i -> i - 1
+       end,
+       t
+     )}
+  catch
+    {__MODULE__, :bound1} ->
+      {:error, "not a weakening"}
   end
 
   # Undo a double weakening (Agda: strengthen₂ = renM unwk₂). The renaming
@@ -513,6 +582,22 @@ defmodule Muro.Subst do
 
       {:trec, a, b, h, f, e} ->
         {:trec, sub(sigma, a), sub(sigma, b), sub(sigma, h), sub(sigma, f), sub(sigma, e)}
+
+      {:quot, a, r} ->
+        {:quot, sub(sigma, a), sub(sigma, r)}
+
+      {:qcls, a} ->
+        {:qcls, sub(sigma, a)}
+
+      {:qeq, a, b, rel, r} ->
+        {:qeq, sub(sigma, a), sub(sigma, b), sub(sigma, rel), sub(sigma, r)}
+
+      {:qsquash, p, q, r} ->
+        {:qsquash, sub(sigma, p), sub(sigma, q), sub(sigma, r)}
+
+      {:qind, a, r, b, h, f, resp, e} ->
+        {:qind, sub(sigma, a), sub(sigma, r), sub(sigma, b), sub(sigma, h), sub(sigma, f),
+         sub(sigma, resp), sub(sigma, e)}
 
       :rfl ->
         :rfl

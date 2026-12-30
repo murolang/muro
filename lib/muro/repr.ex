@@ -2314,6 +2314,24 @@ defmodule Muro.Repr do
      subst_norm(f, subst), subst_norm(e, subst)}
   end
 
+  defp subst_norm({:quot, a, r}, subst),
+    do: {:quot, subst_norm(a, subst), subst_norm(r, subst)}
+
+  defp subst_norm({:qcls, a}, subst), do: {:qcls, subst_norm(a, subst)}
+
+  defp subst_norm({:qeq, a, b, rel, r}, subst) do
+    {:qeq, subst_norm(a, subst), subst_norm(b, subst), subst_norm(rel, subst),
+     subst_norm(r, subst)}
+  end
+
+  defp subst_norm({:qsquash, p, q, r}, subst),
+    do: {:qsquash, subst_norm(p, subst), subst_norm(q, subst), subst_norm(r, subst)}
+
+  defp subst_norm({:qind, a, r, b, h, f, resp, e}, subst) do
+    {:qind, subst_norm(a, subst), subst_norm(r, subst), subst_norm(b, subst),
+     subst_norm(h, subst), subst_norm(f, subst), subst_norm(resp, subst), subst_norm(e, subst)}
+  end
+
   defp subst_norm({:slen, a}, subst), do: {:slen, subst_norm(a, subst)}
   defp subst_norm({:seq, a, b}, subst), do: {:seq, subst_norm(a, subst), subst_norm(b, subst)}
   defp subst_norm({:sbytes, a}, subst), do: {:sbytes, subst_norm(a, subst)}
@@ -2776,6 +2794,20 @@ defmodule Muro.Repr do
     {:trec, norm_db(a, env), norm_db(b, env), norm_db(h, env), norm_db(f, env), norm_db(e, env)}
   end
 
+  defp norm_db({:quot, a, r}, env), do: {:quot, norm_db(a, env), norm_db(r, env)}
+  defp norm_db({:qcls, a}, env), do: {:qcls, norm_db(a, env)}
+
+  defp norm_db({:qeq, a, b, rel, r}, env),
+    do: {:qeq, norm_db(a, env), norm_db(b, env), norm_db(rel, env), norm_db(r, env)}
+
+  defp norm_db({:qsquash, p, q, r}, env),
+    do: {:qsquash, norm_db(p, env), norm_db(q, env), norm_db(r, env)}
+
+  defp norm_db({:qind, a, r, b, h, f, resp, e}, env) do
+    {:qind, norm_db(a, env), norm_db(r, env), norm_db(b, env), norm_db(h, env), norm_db(f, env),
+     norm_db(resp, env), norm_db(e, env)}
+  end
+
   defp norm_db({:slen, a}, env), do: {:slen, norm_db(a, env)}
   defp norm_db({:seq, a, b}, env), do: {:seq, norm_db(a, env), norm_db(b, env)}
   defp norm_db({:sbytes, a}, env), do: {:sbytes, norm_db(a, env)}
@@ -2873,6 +2905,28 @@ defmodule Muro.Repr do
      norm_named(e, pnames, binders)}
   end
 
+  defp norm_named({:quot, a, r}, pnames, binders),
+    do: {:quot, norm_named(a, pnames, binders), norm_named(r, pnames, binders)}
+
+  defp norm_named({:qcls, a}, pnames, binders), do: {:qcls, norm_named(a, pnames, binders)}
+
+  defp norm_named({:qeq, a, b, rel, r}, pnames, binders) do
+    {:qeq, norm_named(a, pnames, binders), norm_named(b, pnames, binders),
+     norm_named(rel, pnames, binders), norm_named(r, pnames, binders)}
+  end
+
+  defp norm_named({:qsquash, p, q, r}, pnames, binders) do
+    {:qsquash, norm_named(p, pnames, binders), norm_named(q, pnames, binders),
+     norm_named(r, pnames, binders)}
+  end
+
+  defp norm_named({:qind, a, r, b, h, f, resp, e}, pnames, binders) do
+    {:qind, norm_named(a, pnames, binders), norm_named(r, pnames, binders),
+     norm_named(b, pnames, binders), norm_named(h, pnames, binders),
+     norm_named(f, pnames, binders), norm_named(resp, pnames, binders),
+     norm_named(e, pnames, binders)}
+  end
+
   defp norm_named({:slen, a}, pnames, binders), do: {:slen, norm_named(a, pnames, binders)}
 
   defp norm_named({:seq, a, b}, pnames, binders),
@@ -2954,6 +3008,26 @@ defmodule Muro.Repr do
   defp norm_named_subst({:trec, a, b, h, f, e}, subst) do
     {:trec, norm_named_subst(a, subst), norm_named_subst(b, subst), norm_named_subst(h, subst),
      norm_named_subst(f, subst), norm_named_subst(e, subst)}
+  end
+
+  defp norm_named_subst({:quot, a, r}, subst),
+    do: {:quot, norm_named_subst(a, subst), norm_named_subst(r, subst)}
+
+  defp norm_named_subst({:qcls, a}, subst), do: {:qcls, norm_named_subst(a, subst)}
+
+  defp norm_named_subst({:qeq, a, b, rel, r}, subst) do
+    {:qeq, norm_named_subst(a, subst), norm_named_subst(b, subst), norm_named_subst(rel, subst),
+     norm_named_subst(r, subst)}
+  end
+
+  defp norm_named_subst({:qsquash, p, q, r}, subst) do
+    {:qsquash, norm_named_subst(p, subst), norm_named_subst(q, subst), norm_named_subst(r, subst)}
+  end
+
+  defp norm_named_subst({:qind, a, r, b, h, f, resp, e}, subst) do
+    {:qind, norm_named_subst(a, subst), norm_named_subst(r, subst), norm_named_subst(b, subst),
+     norm_named_subst(h, subst), norm_named_subst(f, subst), norm_named_subst(resp, subst),
+     norm_named_subst(e, subst)}
   end
 
   defp norm_named_subst({:slen, a}, subst), do: {:slen, norm_named_subst(a, subst)}

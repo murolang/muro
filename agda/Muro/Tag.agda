@@ -63,6 +63,11 @@ tmTag (trunc _) = 48
 tmTag (tinc _) = 49
 tmTag (tsquash _ _ _) = 50
 tmTag (trec _ _ _ _ _) = 51
+tmTag (quot _ _) = 52
+tmTag (qcls _) = 53
+tmTag (qeq _ _ _ _) = 54
+tmTag (qsquash _ _ _) = 55
+tmTag (qind _ _ _ _ _ _ _) = 56
 
 data TmShape {n} : ℕ → Tm n → Set where
   sh-var : ∀ {a} → TmShape 0 (var a)
@@ -115,6 +120,11 @@ data TmShape {n} : ℕ → Tm n → Set where
   sh-tinc : ∀ {a} → TmShape 49 (tinc a)
   sh-tsquash : ∀ {x y r} → TmShape 50 (tsquash x y r)
   sh-trec : ∀ {A B h f e} → TmShape 51 (trec A B h f e)
+  sh-quot : ∀ {A R} → TmShape 52 (quot A R)
+  sh-qcls : ∀ {a} → TmShape 53 (qcls a)
+  sh-qeq : ∀ {a b rel r} → TmShape 54 (qeq a b rel r)
+  sh-qsquash : ∀ {p q r} → TmShape 55 (qsquash p q r)
+  sh-qind : ∀ {A R B h f resp e} → TmShape 56 (qind A R B h f resp e)
 
 shape : ∀ {n} (t : Tm n) → TmShape (tmTag t) t
 shape (var _) = sh-var
@@ -167,3 +177,8 @@ shape (trunc _) = sh-trunc
 shape (tinc _) = sh-tinc
 shape (tsquash _ _ _) = sh-tsquash
 shape (trec _ _ _ _ _) = sh-trec
+shape (quot _ _) = sh-quot
+shape (qcls _) = sh-qcls
+shape (qeq _ _ _ _) = sh-qeq
+shape (qsquash _ _ _) = sh-qsquash
+shape (qind _ _ _ _ _ _ _) = sh-qind

@@ -75,6 +75,12 @@ mutual
   ren ρ (tinc a) = tinc (ren ρ a)
   ren ρ (tsquash x y r) = tsquash (ren ρ x) (ren ρ y) (ren ρ r)
   ren ρ (trec A B h f e) = trec (ren ρ A) (ren ρ B) (ren ρ h) (ren ρ f) (ren ρ e)
+  ren ρ (quot A R) = quot (ren ρ A) (ren ρ R)
+  ren ρ (qcls a) = qcls (ren ρ a)
+  ren ρ (qeq a b rel r) = qeq (ren ρ a) (ren ρ b) (ren ρ rel) (ren ρ r)
+  ren ρ (qsquash p q r) = qsquash (ren ρ p) (ren ρ q) (ren ρ r)
+  ren ρ (qind A R B h f resp e) =
+    qind (ren ρ A) (ren ρ R) (ren ρ B) (ren ρ h) (ren ρ f) (ren ρ resp) (ren ρ e)
 
   renList : ∀ {n m} → (Fin n → Fin m) → List (Tm n) → List (Tm m)
   renList ρ []       = []
@@ -152,6 +158,12 @@ mutual
   renM ρ (tinc a) = tinc <$> renM ρ a
   renM ρ (tsquash x y r) = tsquash <$> renM ρ x ⊛ renM ρ y ⊛ renM ρ r
   renM ρ (trec A B h f e) = trec <$> renM ρ A ⊛ renM ρ B ⊛ renM ρ h ⊛ renM ρ f ⊛ renM ρ e
+  renM ρ (quot A R) = quot <$> renM ρ A ⊛ renM ρ R
+  renM ρ (qcls a) = qcls <$> renM ρ a
+  renM ρ (qeq a b rel r) = qeq <$> renM ρ a ⊛ renM ρ b ⊛ renM ρ rel ⊛ renM ρ r
+  renM ρ (qsquash p q r) = qsquash <$> renM ρ p ⊛ renM ρ q ⊛ renM ρ r
+  renM ρ (qind A R B h f resp e) =
+    qind <$> renM ρ A ⊛ renM ρ R ⊛ renM ρ B ⊛ renM ρ h ⊛ renM ρ f ⊛ renM ρ resp ⊛ renM ρ e
 
   renMList : ∀ {n m} → (Fin n → Result (Fin m)) → List (Tm n) → Result (List (Tm m))
   renMList ρ []       = ok []
@@ -273,6 +285,12 @@ mutual
   sub σ (tinc a) = tinc (sub σ a)
   sub σ (tsquash x y r) = tsquash (sub σ x) (sub σ y) (sub σ r)
   sub σ (trec A B h f e) = trec (sub σ A) (sub σ B) (sub σ h) (sub σ f) (sub σ e)
+  sub σ (quot A R) = quot (sub σ A) (sub σ R)
+  sub σ (qcls a) = qcls (sub σ a)
+  sub σ (qeq a b rel r) = qeq (sub σ a) (sub σ b) (sub σ rel) (sub σ r)
+  sub σ (qsquash p q r) = qsquash (sub σ p) (sub σ q) (sub σ r)
+  sub σ (qind A R B h f resp e) =
+    qind (sub σ A) (sub σ R) (sub σ B) (sub σ h) (sub σ f) (sub σ resp) (sub σ e)
 
   subList : ∀ {n m} → (Fin n → Tm m) → List (Tm n) → List (Tm m)
   subList σ []       = []
@@ -379,3 +397,52 @@ coeTrunc r s B e =
 -- Propositional truncation witness type: Π (u : B) → Π (v : B) → {u ≡ v : (_ : I) → B}.
 isPropTy : ∀ {n} → Tm n → Tm n
 isPropTy B = pi affine B (pi affine (wk B) (pathP (wk (wk (wk B))) (var (suc zero)) (var zero)))
+
+-- Binary relation kind on A: Π (_ : A) → Π (_ : A) → Type.
+quotRelKind : ∀ {n} → Tm n → Tm n
+quotRelKind A = pi affine A (pi affine (wk A) typ)
+
+-- Motive kind for set-quotient elimination: Π (_ : Quot A R) → Type.
+qindMotKind : ∀ {n} → Tm n → Tm n → Tm n
+qindMotKind A R = pi affine (quot A R) typ
+
+-- Path η-expansion λ (i : I) → p @ i, matching isSet in std:path.muro.
+etaPathTm : ∀ {n} → Tm n → Tm n
+etaPathTm p = plam (papp (wk p) (var zero))
+
+-- Set-level witness type matching isSet in std:path.muro:
+-- Π (x : X) → Π (y : X) → Π (p q : {x ≡ y : (_ : I) → X}) →
+-- {(λ (i : I) → p @ i) ≡ (λ (i : I) → q @ i) : (_ : I) → {x ≡ y : (_ : I) → X}}.
+isSetTy : ∀ {n} → Tm n → Tm n
+isSetTy X =
+  pi affine X
+    (pi affine (wk X)
+      (pi affine (pathP (wk (wk (wk X))) (var (suc zero)) (var zero))
+        (pi affine (pathP (wk (wk (wk (wk X)))) (var (suc (suc zero))) (var (suc zero)))
+          (pathP
+            (pathP (wk (wk (wk (wk (wk (wk X))))))
+              (var (suc (suc (suc (suc zero)))))
+              (var (suc (suc (suc zero)))))
+            (etaPathTm (var (suc zero)))
+            (etaPathTm (var zero))))))
+
+-- Motive fiber setness obligation: Π (z : Quot A R) → isSet (B z).
+qindSetTy : ∀ {n} → Tm n → Tm n → Tm n → Tm n
+qindSetTy A R B = pi affine (quot A R) (isSetTy (app (wk B) (var zero)))
+
+-- Class arm type: Π (a : A) → B (qcls a).
+qindClsTy : ∀ {n} → Tm n → Tm n → Tm n
+qindClsTy A B = pi affine A (app (wk B) (qcls (var zero)))
+
+-- Relation-respecting path arm type:
+-- Π (a : A) → Π (b : A) → Π (rel : R a b) → {f a ≡ f b : (i : I) → B (qeq a b rel i)}.
+qindRespTy : ∀ {n} → Tm n → Tm n → Tm n → Tm n → Tm n
+qindRespTy A R B f =
+  pi affine A
+    (pi affine (wk A)
+      (pi affine (app (app (wk (wk R)) (var (suc zero))) (var zero))
+        (pathP
+          (app (wk (wk (wk (wk B))))
+            (qeq (var (suc (suc (suc zero)))) (var (suc (suc zero))) (var (suc zero)) (var zero)))
+          (app (wk (wk (wk f))) (var (suc (suc zero))))
+          (app (wk (wk (wk f))) (var (suc zero))))))

@@ -636,6 +636,25 @@ defmodule Muro.Fill do
     )
   end
 
+  defp show({:quot, a, r}, prec), do: wrap(prec, :app, "Quot #{show_arg(a)} #{show_arg(r)}")
+  defp show({:qcls, a}, prec), do: wrap(prec, :app, "qcls #{show_arg(a)}")
+
+  defp show({:qeq, a, b, rel, r}, prec) do
+    wrap(prec, :app, "qeq #{show_arg(a)} #{show_arg(b)} #{show_arg(rel)} #{show_arg(r)}")
+  end
+
+  defp show({:qsquash, p, q, r}, prec) do
+    wrap(prec, :app, "qsquash #{show_arg(p)} #{show_arg(q)} #{show_arg(r)}")
+  end
+
+  defp show({:qind, a, r, b, h, f, resp, e}, prec) do
+    wrap(
+      prec,
+      :app,
+      "qind #{show_arg(a)} #{show_arg(r)} #{show_arg(b)} #{show_arg(h)} #{show_arg(f)} #{show_arg(resp)} #{show_arg(e)}"
+    )
+  end
+
   defp show({:mnat, scrut, motive, motive_body, zero, suc_name, suc}, prec) do
     text =
       "match #{show(scrut, :none)} motive (λ #{motive_name(motive)} → #{show(motive_body, :none)}) | 0 => #{show_branch(zero)} | suc #{suc_name} => #{show_branch(suc)}"
