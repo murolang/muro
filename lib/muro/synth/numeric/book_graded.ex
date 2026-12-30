@@ -85,7 +85,14 @@ defmodule Muro.Synth.Numeric.BookGraded do
         ""
       end
 
-    net_num = cegar.cert_rate_num - host.reward_offset * cegar.cert_rate_den
+    rate_line =
+      if host.mode == :graded do
+        net_num = cegar.cert_rate_num - host.reward_offset * cegar.cert_rate_den
+
+        "-- Certified average rate: #{cegar.cert_rate_num}/#{cegar.cert_rate_den} (net +#{net_num}/#{cegar.cert_rate_den} above reward-offset #{host.reward_offset})"
+      else
+        "-- Certified survival rate: #{cegar.cert_rate_num}/#{cegar.cert_rate_den} (reward-max #{host.reward_max})"
+      end
 
     """
     -- Synthesized numeric policy and formal graded-progress + CSH-RL certificate
@@ -95,7 +102,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
     -- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
     --
     -- Synthesized policy (period #{cegar.period}): #{policy_summary}
-    -- Certified average rate: #{cegar.cert_rate_num}/#{cegar.cert_rate_den} (net +#{net_num}/#{cegar.cert_rate_den} above reward-offset #{host.reward_offset})
+    #{rate_line}
     -- Transient potential bound: cert-phi-max = #{cegar.phi_max}
     -- CEGAR partition: #{leaf_count} reachable safe leaves across #{cegar.period} phase(s) (#{cegar.splits} refinements).
     -- Zero axioms, postulates, admits, holes, or believe.
@@ -1809,7 +1816,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
         {ld_acc ++ leaf_defs, vd_acc ++ [valid_def], pm_acc ++ [pm_def]}
       end)
 
-    step_bl_def = build_step_bl_progress_defs(host.has_step_box_moves)
+    step_bl_def = build_step_bl_progress_defs(host.has_step_box_moves, host.mode)
     pol_bl_check_defs = build_policy_bl_check_defs(host.action_spec)
     pol_at_check_defs = build_policy_at_check_defs(host.action_spec)
 
@@ -2284,7 +2291,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
     |> String.trim_trailing()
   end
 
-  defp build_step_bl_progress_defs(true = _has_step_box_moves) do
+  defp build_step_bl_progress_defs(true = _has_step_box_moves, :graded) do
     """
     def step-bl-progress-bool : evidence
         Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Bool :=
@@ -2368,7 +2375,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
     |> String.trim_trailing()
   end
 
-  defp build_step_bl_progress_defs(false = _has_step_box_moves) do
+  defp build_step_bl_progress_defs(false = _has_step_box_moves, :graded) do
     """
     def step-bl-progress-bool : evidence
         Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Bool :=
@@ -2468,6 +2475,195 @@ defmodule Muro.Synth.Numeric.BookGraded do
                          (reward-box-lo b a) (snd (step s a))
                          hpotNxt
                          (reward-box-lo-sound b s a hb2 hs2))
+                  | cinr hr => c-step-bl-progress-sound rest a pot nxtRoot s hr hsafe hrestCov
+    """
+    |> String.trim_trailing()
+  end
+
+  defp build_step_bl_progress_defs(true = _has_step_box_moves, :survival) do
+    """
+    def step-bl-progress-bool : evidence
+        Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Bool :=
+      λ (bs : BoxList) → λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) →
+        match bs motive (λ _ → Bool)
+          | blnil => true
+          | blcons b rest =>
+              and (box-phi-ge-bool (step-box b a) nxtRoot
+                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                  (step-bl-progress-bool rest a pot nxtRoot)
+
+    def c-step-bl-progress-cons : evidence
+        Π (+ b : Box) → Π (+ rest : BoxList) → Π (+ nxt : Box) → Π (+ rlo : Nat) →
+        Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) →
+        Π (_ : {step-box b a ≡ nxt : Box}) →
+        Π (_ : {reward-max ≡ rlo : Nat}) →
+        Π (_ : {box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+        Π (_ : {step-bl-progress-bool rest a pot nxtRoot ≡ true : Bool}) →
+        {step-bl-progress-bool (blcons b rest) a pot nxtRoot ≡ true : Bool} :=
+      λ (+ b : Box) → λ (+ rest : BoxList) → λ (+ nxt : Box) → λ (+ rlo : Nat) →
+      λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) →
+      λ (hstep : {step-box b a ≡ nxt : Box}) →
+      λ (hrlo : {reward-max ≡ rlo : Nat}) →
+      λ (hnxt : {box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+      λ (hrest : {step-bl-progress-bool rest a pot nxtRoot ≡ true : Bool}) →
+        rewrite hstep motive (λ z → {and (box-phi-ge-bool z nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))) (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        rewrite hrlo motive (λ z → {and (box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den z))) (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        rewrite hnxt motive (λ z → {and z (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        hrest
+
+    def c-step-bl-progress-sound : evidence
+        Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Π (+ s : State) →
+        Π (_ : InBoxList bs s) → Π (_ : InBox safe-box s) →
+        Π (_ : {step-bl-progress-bool bs a pot nxtRoot ≡ true : Bool}) →
+        InTree nxtRoot (fst (step s a)) ×
+        Le (plus cert-rate-num pot)
+           (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))) :=
+      λ (bs : BoxList) →
+        match bs motive (λ (as : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Π (+ s : State) →
+          Π (_ : InBoxList as s) → Π (_ : InBox safe-box s) →
+          Π (_ : {step-bl-progress-bool as a pot nxtRoot ≡ true : Bool}) →
+          InTree nxtRoot (fst (step s a)) ×
+          Le (plus cert-rate-num pot)
+             (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+          | blnil => λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) → λ (+ s : State) →
+                     λ (h : Empty) → λ (_ : InBox safe-box s) → λ (_ : {true ≡ true : Bool}) →
+              matchEmpty h motive (λ _ →
+                InTree nxtRoot (fst (step s a)) ×
+                Le (plus cert-rate-num pot)
+                   (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+          | blcons b rest => λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) → λ (+ s : State) →
+              λ (h : COr (InBox b s) (InBoxList rest s)) → λ (hsafe : InBox safe-box s) →
+              λ (hcov : {and (box-phi-ge-bool (step-box b a) nxtRoot
+                                (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                             (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) →
+                let (hstepCov, hrestCov) = c-andb-split
+                  (box-phi-ge-bool (step-box b a) nxtRoot
+                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                  (step-bl-progress-bool rest a pot nxtRoot) hcov in
+                match h motive (λ _ →
+                  InTree nxtRoot (fst (step s a)) ×
+                  Le (plus cert-rate-num pot)
+                     (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+                  | cinl hb =>
+                      let (hs1, hs2) = c-in-box-at-copy safe-box 0 s hsafe in
+                      let (hinNxt, hpotNxt) =
+                        c-box-phi-ge-sound nxtRoot (step-box b a)
+                          (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))
+                          (fst (step s a))
+                          (step-box-moves b s a hb hs1)
+                          hstepCov in
+                      (hinNxt,
+                       c-potential-step cert-rate-num cert-rate-den pot
+                         (tree-pot nxtRoot (fst (step s a)))
+                         reward-max (snd (step s a))
+                         hpotNxt
+                         (rewrite (safe-reward s a hs2)
+                            motive (λ z → Le reward-max z) in le-refl reward-max))
+                  | cinr hr => c-step-bl-progress-sound rest a pot nxtRoot s hr hsafe hrestCov
+    """
+    |> String.trim_trailing()
+  end
+
+  defp build_step_bl_progress_defs(false = _has_step_box_moves, :survival) do
+    """
+    def step-bl-progress-bool : evidence
+        Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Bool :=
+      λ (bs : BoxList) → λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) →
+        match bs motive (λ _ → Bool)
+          | blnil => true
+          | blcons b rest =>
+              and (and (box-phi-ge-bool (step-box b a) nxtRoot
+                          (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                       (box-phi-ge-bool b nxtRoot
+                          (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))))
+                  (step-bl-progress-bool rest a pot nxtRoot)
+
+    def c-step-bl-progress-cons : evidence
+        Π (+ b : Box) → Π (+ rest : BoxList) → Π (+ nxt : Box) → Π (+ rlo : Nat) →
+        Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) →
+        Π (_ : {step-box b a ≡ nxt : Box}) →
+        Π (_ : {reward-max ≡ rlo : Nat}) →
+        Π (_ : {box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+        Π (_ : {box-phi-ge-bool b nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+        Π (_ : {step-bl-progress-bool rest a pot nxtRoot ≡ true : Bool}) →
+        {step-bl-progress-bool (blcons b rest) a pot nxtRoot ≡ true : Bool} :=
+      λ (+ b : Box) → λ (+ rest : BoxList) → λ (+ nxt : Box) → λ (+ rlo : Nat) →
+      λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) →
+      λ (hstep : {step-box b a ≡ nxt : Box}) →
+      λ (hrlo : {reward-max ≡ rlo : Nat}) →
+      λ (hnxt : {box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+      λ (hstay : {box-phi-ge-bool b nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)) ≡ true : Bool}) →
+      λ (hrest : {step-bl-progress-bool rest a pot nxtRoot ≡ true : Bool}) →
+        rewrite hstep motive (λ z → {and (and (box-phi-ge-bool z nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))) (box-phi-ge-bool b nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))) (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        rewrite hrlo motive (λ z → {and (and (box-phi-ge-bool nxt nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den z))) (box-phi-ge-bool b nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den z)))) (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        rewrite hnxt motive (λ z → {and (and z (box-phi-ge-bool b nxtRoot (minus (plus cert-rate-num pot) (times cert-rate-den rlo)))) (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        rewrite hstay motive (λ z → {and z (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) in
+        hrest
+
+    def c-step-bl-progress-sound : evidence
+        Π (bs : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Π (+ s : State) →
+        Π (_ : InBoxList bs s) → Π (_ : InBox safe-box s) →
+        Π (_ : {step-bl-progress-bool bs a pot nxtRoot ≡ true : Bool}) →
+        InTree nxtRoot (fst (step s a)) ×
+        Le (plus cert-rate-num pot)
+           (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))) :=
+      λ (bs : BoxList) →
+        match bs motive (λ (as : BoxList) → Π (+ a : Action) → Π (+ pot : Nat) → Π (+ nxtRoot : CellTree) → Π (+ s : State) →
+          Π (_ : InBoxList as s) → Π (_ : InBox safe-box s) →
+          Π (_ : {step-bl-progress-bool as a pot nxtRoot ≡ true : Bool}) →
+          InTree nxtRoot (fst (step s a)) ×
+          Le (plus cert-rate-num pot)
+             (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+          | blnil => λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) → λ (+ s : State) →
+                     λ (h : Empty) → λ (_ : InBox safe-box s) → λ (_ : {true ≡ true : Bool}) →
+              matchEmpty h motive (λ _ →
+                InTree nxtRoot (fst (step s a)) ×
+                Le (plus cert-rate-num pot)
+                   (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+          | blcons b rest => λ (+ a : Action) → λ (+ pot : Nat) → λ (+ nxtRoot : CellTree) → λ (+ s : State) →
+              λ (h : COr (InBox b s) (InBoxList rest s)) → λ (hsafe : InBox safe-box s) →
+              λ (hcov : {and (and (box-phi-ge-bool (step-box b a) nxtRoot
+                                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                                  (box-phi-ge-bool b nxtRoot
+                                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))))
+                             (step-bl-progress-bool rest a pot nxtRoot) ≡ true : Bool}) →
+                let (hpair, hrestCov) = c-andb-split
+                  (and (box-phi-ge-bool (step-box b a) nxtRoot
+                          (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                       (box-phi-ge-bool b nxtRoot
+                          (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))))
+                  (step-bl-progress-bool rest a pot nxtRoot) hcov in
+                let (hstepCov, hstayCov) = c-andb-split
+                  (box-phi-ge-bool (step-box b a) nxtRoot
+                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max)))
+                  (box-phi-ge-bool b nxtRoot
+                     (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))) hpair in
+                match h motive (λ _ →
+                  InTree nxtRoot (fst (step s a)) ×
+                  Le (plus cert-rate-num pot)
+                     (plus (times cert-rate-den (snd (step s a))) (tree-pot nxtRoot (fst (step s a)))))
+                  | cinl hb =>
+                      let (hs1, hs2) = c-in-box-at-copy safe-box 0 s hsafe in
+                      let (hinNxt, hpotNxt) =
+                        (match (step-box-sound b s a hb hs1) motive (λ _ →
+                           InTree nxtRoot (fst (step s a)) ×
+                           Le (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))
+                              (tree-pot nxtRoot (fst (step s a))))
+                          | moved hm =>
+                              c-box-phi-ge-sound nxtRoot (step-box b a)
+                                (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))
+                                (fst (step s a)) hm hstepCov
+                          | stayed hs =>
+                              c-box-phi-ge-sound nxtRoot b
+                                (minus (plus cert-rate-num pot) (times cert-rate-den reward-max))
+                                (fst (step s a)) hs hstayCov) in
+                      (hinNxt,
+                       c-potential-step cert-rate-num cert-rate-den pot
+                         (tree-pot nxtRoot (fst (step s a)))
+                         reward-max (snd (step s a))
+                         hpotNxt
+                         (rewrite (safe-reward s a hs2)
+                            motive (λ z → Le reward-max z) in le-refl reward-max))
                   | cinr hr => c-step-bl-progress-sound rest a pot nxtRoot s hr hsafe hrestCov
     """
     |> String.trim_trailing()
@@ -2907,13 +3103,17 @@ defmodule Muro.Synth.Numeric.BookGraded do
         "λ (h : Empty) → matchEmpty h motive (λ _ → Le 0 cert-phi-max)"
       )
 
+    offset_term = if host.mode == :graded, do: "reward-offset", else: "0"
+    target_num_term = if host.mode == :graded, do: "target-rate-num", else: "reward-max"
+    target_den_term = if host.mode == :graded, do: "target-rate-den", else: "1"
+
     net_pos_per_step = cegar.cert_rate_num - host.reward_offset * cegar.cert_rate_den
 
     positive_net_def =
       if net_pos_per_step > 0 do
         """
         def concrete-cert-rate-positive-net : evidence
-            Le (suc (times reward-offset cert-rate-den)) cert-rate-num := tt
+            Le (suc (times #{offset_term} cert-rate-den)) cert-rate-num := tt
         """
         |> String.trim_trailing()
       else
@@ -2926,10 +3126,10 @@ defmodule Muro.Synth.Numeric.BookGraded do
         """
         def concrete-init-horizon-strictly-positive : evidence
             Π (+ s : State) → Π (_ : InBox init-box s) →
-            Le (suc (times (times reward-offset cert-rate-den) horizon))
+            Le (suc (times (times #{offset_term} cert-rate-den) horizon))
                (times cert-rate-den (rollout-return horizon 0 s)) :=
           λ (+ s : State) → λ (hi : InBox init-box s) →
-            le-trans (suc (times (times reward-offset cert-rate-den) horizon))
+            le-trans (suc (times (times #{offset_term} cert-rate-den) horizon))
               (minus (times cert-rate-num horizon) cert-phi-max)
               (times cert-rate-den (rollout-return horizon 0 s))
               tt
@@ -2949,11 +3149,11 @@ defmodule Muro.Synth.Numeric.BookGraded do
 
         def concrete-init-min-periods-positive : evidence
             Π (+ s : State) → Π (_ : InBox init-box s) →
-            Le (suc (times (times reward-offset cert-rate-den) (times policy-period cert-min-positive-periods)))
+            Le (suc (times (times #{offset_term} cert-rate-den) (times policy-period cert-min-positive-periods)))
                (times cert-rate-den (rollout-return (times policy-period cert-min-positive-periods) 0 s)) :=
           λ (+ s : State) → λ (hi : InBox init-box s) →
             le-trans
-              (suc (times (times reward-offset cert-rate-den) (times policy-period cert-min-positive-periods)))
+              (suc (times (times #{offset_term} cert-rate-den) (times policy-period cert-min-positive-periods)))
               (minus (times cert-rate-num (times policy-period cert-min-positive-periods)) cert-phi-max)
               (times cert-rate-den (rollout-return (times policy-period cert-min-positive-periods) 0 s))
               tt
@@ -2966,6 +3166,82 @@ defmodule Muro.Synth.Numeric.BookGraded do
                  (times cert-rate-num (times policy-period cert-min-positive-periods))
                  (plus (times cert-rate-den (rollout-return (times policy-period cert-min-positive-periods) 0 s)) cert-phi-max)
                  (concrete-init-period-progress cert-min-positive-periods s hi))
+        """
+        |> String.trim_trailing()
+      else
+        ""
+      end
+
+    survival_dominance_defs =
+      if host.mode == :survival do
+        """
+
+        def concreteReturnsAt : evidence Π (+ phi : Nat) → Π (+ s : State) → Stream Nat :=
+          λ (+ phi : Nat) → λ (+ s : State) →
+            unfold (phi, s) (λ (+ st : Nat × State) →
+              (snd (step (snd st) (policy-at (fst st) (snd st))),
+               (next-phase (fst st), fst (step (snd st) (policy-at (fst st) (snd st))))))
+
+        def concreteReturns : evidence Π (+ pi : Π (+ s : State) → Action) → Π (+ s : State) → Stream Nat :=
+          λ (+ pi : Π (+ s : State) → Action) → λ (+ s : State) →
+            unfold s (λ (+ x : State) → (snd (step x (pi x)), fst (step x (pi x))))
+
+        def concrete-inv-return : evidence
+            Π (n : Nat) → Π (+ phi : Nat) → Π (+ s : State) → Π (_ : InTree (inv-tree-at phi) s) →
+            {rollout-return n phi s ≡ times reward-max n : Nat} :=
+          λ (n : Nat) →
+            match n motive (λ (k : Nat) → Π (+ phi : Nat) → Π (+ s : State) → Π (_ : InTree (inv-tree-at phi) s) →
+              {rollout-return k phi s ≡ times reward-max k : Nat})
+              | 0 => λ (+ phi : Nat) → λ (+ s : State) → λ (_ : InTree (inv-tree-at phi) s) → refl
+              | suc m => λ (+ phi : Nat) → λ (+ s : State) → λ (h : InTree (inv-tree-at phi) s) →
+                  let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s h in
+                  rewrite (safe-reward s (policy-at phi s) (concrete-inv-safe phi s h1))
+                    motive (λ z → {plus z (rollout-return m (next-phase phi) (fst (step s (policy-at phi s))))
+                                   ≡ plus reward-max (times reward-max m) : Nat}) in
+                  cong Nat Nat (λ (z : Nat) → plus reward-max z)
+                    (rollout-return m (next-phase phi) (fst (step s (policy-at phi s))))
+                    (times reward-max m)
+                    (concrete-inv-return m (next-phase phi) (fst (step s (policy-at phi s)))
+                      (concrete-inv-step phi s h2))
+
+        def concrete-init-return : evidence
+            Π (n : Nat) → Π (+ s : State) → Π (_ : InBox init-box s) →
+            {rollout-return n 0 s ≡ times reward-max n : Nat} :=
+          λ (n : Nat) → λ (+ s : State) → λ (hi : InBox init-box s) →
+            concrete-inv-return n 0 s (concrete-init-in-inv s hi)
+
+        def concrete-init-horizon-return : evidence
+            Π (+ s : State) → Π (_ : InBox init-box s) →
+            {rollout-return horizon 0 s ≡ times reward-max horizon : Nat} :=
+          λ (+ s : State) → λ (hi : InBox init-box s) →
+            concrete-init-return horizon s hi
+
+        def concrete-inv-dominates-from : evidence
+            Π (+ other : Π (+ s : State) → Action) → Π (+ s1 : State) →
+            Π (+ phi : Nat) → Π (+ s2 : State) → Π (h2 : InTree (inv-tree-at phi) s2) →
+            Dom Nat Le (concreteReturns other s1) (concreteReturnsAt phi s2) :=
+          λ (+ other : Π (+ s : State) → Action) → λ (+ s1 : State) →
+          λ (+ phi : Nat) → λ (+ s2 : State) → λ (h2 : InTree (inv-tree-at phi) s2) →
+            unfold tt
+              (rewrite (safe-reward s2 (policy-at phi s2) (concrete-inv-safe phi s2 h2))
+                 motive (λ z → Le (snd (step s1 (other s1))) z) in
+               reward-le-max s1 (other s1),
+               concrete-inv-dominates-from other (fst (step s1 (other s1)))
+                 (next-phase phi) (fst (step s2 (policy-at phi s2)))
+                 (concrete-inv-step phi s2 h2))
+
+        def concrete-init-dominates-all : evidence
+            Π (+ other : Π (+ s : State) → Action) → Π (+ s : State) → Π (_ : InBox init-box s) →
+            Dom Nat Le (concreteReturns other s) (concreteReturnsAt 0 s) :=
+          λ (+ other : Π (+ s : State) → Action) → λ (+ s : State) → λ (hi : InBox init-box s) →
+            concrete-inv-dominates-from other s 0 s (concrete-init-in-inv s hi)
+
+        def concrete-init-dominates-sum : evidence
+            Π (+ other : Π (+ s : State) → Action) → Π (+ s : State) → Π (N : Nat) → Π (_ : InBox init-box s) →
+            Le (partialSumNat N (concreteReturns other s)) (partialSumNat N (concreteReturnsAt 0 s)) :=
+          λ (+ other : Π (+ s : State) → Action) → λ (+ s : State) → λ (N : Nat) → λ (hi : InBox init-box s) →
+            partialSumNat-dom-mono N (concreteReturns other s) (concreteReturnsAt 0 s)
+              (concrete-init-dominates-all other s hi)
         """
         |> String.trim_trailing()
       else
@@ -3123,7 +3399,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
         concrete-init-return-bound (times policy-period k) s hi
 
     def concrete-cert-rate-exceeds-target : evidence
-        Le (times target-rate-num cert-rate-den) (times cert-rate-num target-rate-den) := tt
+        Le (times #{target_num_term} cert-rate-den) (times cert-rate-num #{target_den_term}) := tt
 
     #{positive_net_def}
 
@@ -3144,7 +3420,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
 
     #{horizon_strict_def}
 
-    #{min_pos_periods_defs}
+    #{min_pos_periods_defs}#{survival_dominance_defs}
     """
     |> String.trim_trailing()
   end
@@ -4703,8 +4979,12 @@ defmodule Muro.Synth.Numeric.BookGraded do
 
               phase_vec = render_u32_vec(Enum.map(0..(period - 1), fn k -> "(toU32 #{k})" end))
 
-              witness_s =
-                "(mk-state #{Features.muro_nlist(elem(hd(Map.to_list(cegar.witnesses)), 1))})"
+              {_k, witness_coords} =
+                cegar.witnesses
+                |> Enum.sort_by(fn {{phi, act}, _coords} -> {phi, act} end)
+                |> hd()
+
+              witness_s = "(mk-state #{Features.muro_nlist(witness_coords)})"
 
               exp_vec =
                 render_u32_vec(

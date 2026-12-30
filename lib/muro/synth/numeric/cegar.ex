@@ -1727,26 +1727,26 @@ defmodule Muro.Synth.Numeric.Cegar do
     c_box = Map.fetch!(Map.fetch!(leaves_by_phi, c_phi), c_lid)
     c_samples = sample_box_points(c_box, 5)
 
-    cycle_cex =
-      Enum.find_value(c_samples, fn coords ->
+    cycle_failed? =
+      Enum.any?(c_samples, fn coords ->
         case simulate_graded(host, pol, coords, sim_steps, c_phi) do
-          {:fail_safe, fail_step, fail_coords} ->
-            {:real_cex, %{start: coords, fail_step: fail_step, fail_coords: fail_coords}}
-
-          {:fail_rate, tail_rew, tail_n, fail_coords} ->
-            # Only report as a real init counterexample if an init_box point also fails;
-            # otherwise the cycle cell may be an over-approximation outside actual trajectories.
-            check_init_confirms_cex(host, pol, sim_steps, tail_rew, tail_n, fail_coords)
-
-          {:ok, _, _, _} ->
-            nil
+          {:fail_safe, _, _} -> true
+          {:fail_rate, _, _, _} -> true
+          {:ok, _, _, _} -> false
         end
       end)
 
-    cycle_cex || :spurious
+    # Only report as a real init counterexample if an init_box point at phase 0
+    # also fails; otherwise the cycle cell may be an over-approximation outside
+    # actual trajectories reachable from init_box.
+    if cycle_failed? do
+      check_init_confirms_cex(host, pol, sim_steps) || :spurious
+    else
+      :spurious
+    end
   end
 
-  defp check_init_confirms_cex(host, pol, sim_steps, _tr, _tn, _fc) do
+  defp check_init_confirms_cex(host, pol, sim_steps) do
     samples = sample_box_points(host.init_box, 9)
 
     Enum.find_value(samples, fn coords ->
@@ -1960,27 +1960,109 @@ defmodule Muro.Synth.Numeric.Cegar do
         tree = Map.fetch!(pruned_trees, phi)
         boxes = collect_pruned_boxes(tree, [])
 
-        Enum.reduce(boxes, acc, fn box, m ->
-          Enum.reduce(policy_branches_at(pol, phi, [box]), m, fn {tb, act}, m2 ->
-            if Map.has_key?(m2, {phi, act}) do
-              m2
-            else
-              pts = branch_sample_points(tb, host.bias)
-
-              found =
-                Enum.find(pts, fn coords ->
-                  valid_in_tree_point?(host, tree, coords) and
-                    eval_policy_at(pol, phi, coords) == act
-                end)
-
-              if found, do: Map.put(m2, {phi, act}, found), else: m2
-            end
+        branch_boxes_by_action =
+          Enum.reduce(boxes, %{}, fn box, b_acc ->
+            Enum.reduce(policy_branches_at(pol, phi, [box]), b_acc, fn {tb, act}, m ->
+              Map.update(m, act, [tb], &[tb | &1])
+            end)
           end)
+
+        # Pass 1: fast sampling inside each tightened branch box.
+        acc1 =
+          Enum.reduce(boxes, acc, fn box, m ->
+            Enum.reduce(policy_branches_at(pol, phi, [box]), m, fn {tb, act}, m2 ->
+              if Map.has_key?(m2, {phi, act}) do
+                m2
+              else
+                pts = branch_sample_points(tb, host.bias)
+
+                found =
+                  Enum.find(pts, fn coords ->
+                    valid_in_tree_point?(host, tree, coords) and
+                      eval_policy_at(pol, phi, coords) == act
+                  end)
+
+                if found, do: Map.put(m2, {phi, act}, found), else: m2
+              end
+            end)
+          end)
+
+        # Pass 2: sound branch-and-bound bisection fallback for any (phi, act)
+        # with non-empty tightened branch boxes missed by fast sampling.
+        target_actions =
+          host.actions
+          |> Enum.filter(&Map.has_key?(branch_boxes_by_action, &1))
+
+        Enum.reduce(target_actions, acc1, fn act, m ->
+          if Map.has_key?(m, {phi, act}) do
+            m
+          else
+            tbs = Map.fetch!(branch_boxes_by_action, act) |> Enum.reverse()
+
+            case search_branch_witness_at(host, pol, phi, tree, tbs, act) do
+              {:ok, coords} -> Map.put(m, {phi, act}, coords)
+              nil -> m
+            end
+          end
         end)
       end)
 
     out_witness = find_out_witness_all(host, period, pruned_trees)
     {witnesses, out_witness}
+  end
+
+  defp find_point_for_action_at(host, pol, phi, tree, box, target_act) do
+    pts = branch_sample_points(box, host.bias)
+
+    Enum.find_value(pts, :none, fn coords ->
+      if valid_in_tree_point?(host, tree, coords) and
+           eval_policy_at(pol, phi, coords) == target_act do
+        {:ok, coords}
+      else
+        nil
+      end
+    end)
+  end
+
+  defp search_branch_witness_at(host, pol, phi, tree, init_boxes, target_act, budget \\ 2048) do
+    queue = :queue.from_list(init_boxes)
+    bfs_branch_witness_at(host, pol, phi, tree, target_act, queue, budget)
+  end
+
+  defp bfs_branch_witness_at(_host, _pol, _phi, _tree, _target_act, _queue, 0), do: nil
+
+  defp bfs_branch_witness_at(host, pol, phi, tree, target_act, queue, budget) do
+    case :queue.out(queue) do
+      {:empty, _} ->
+        nil
+
+      {{:value, sub}, rest} ->
+        case find_point_for_action_at(host, pol, phi, tree, sub, target_act) do
+          {:ok, coords} ->
+            {:ok, coords}
+
+          :none ->
+            case widest_splittable_dim(sub) do
+              :singleton ->
+                bfs_branch_witness_at(host, pol, phi, tree, target_act, rest, budget - 1)
+
+              {dim, lo, hi} ->
+                mid = div(lo + hi, 2)
+                left = List.replace_at(sub, dim, {lo, mid})
+                right = List.replace_at(sub, dim, {mid + 1, hi})
+
+                children =
+                  for ch <- [left, right],
+                      {tb, a} <- policy_branches_at(pol, phi, [ch]),
+                      a == target_act do
+                    tb
+                  end
+
+                queue2 = Enum.reduce(children, rest, &:queue.in/2)
+                bfs_branch_witness_at(host, pol, phi, tree, target_act, queue2, budget - 1)
+            end
+        end
+    end
   end
 
   defp find_out_witness_all(host, period, pruned_trees) do

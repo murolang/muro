@@ -25,8 +25,10 @@
 --       q_i'  = (1802/2048)*q_i + (82/2048)*((256/2048)*dq_i + 10240*u_i)
 --     Simplification vs MuJoCo: replaces MuJoCo's coupled 5x5 multi-body mass
 --     matrix, Coriolis terms, and hard +-100 deg contact stops with decoupled
---     second-order viscous-compliant joint dynamics. On the synthesized gait,
---     peak joint angles reach +-66.1 deg (+-1.154 rad), well inside +-100 deg.
+--     second-order viscous-compliant joint dynamics. On the committed
+--     period-12 synthesized gait, peak joint angles reach +-50.2 deg
+--     (+-0.876 rad) from the origin (<= 52.9 deg / 0.924 rad across all 375
+--     inv-tree leaves), well inside +-100 deg.
 --   Viscous fluid body hydrodynamics (Resistive Force Theory, RFT):
 --     For 3 slender rods of length L = 1.0 m in Stokes/viscous flow with
 --     anisotropic drag ratio gamma = c_perp / c_par = 2, inverting the 3x3
@@ -46,8 +48,9 @@
 --     World position (x, y) is stored at scale 51200 = 25 * 2048 ticks/m
 --     (1/dt = 25 exact), so x' = x + vx and y' = y + vy satisfy
 --     (x' - x) / dt = vx with zero integration rounding error.
---     Over a 1000-step (40 s) swim, this Q11 RFT model agrees within 4.1% of
---     the full nonlinear 3x3 integral RFT solver (6.10 m vs 5.86 m).
+--     Over a 1000-step (40 s) swim from the origin on the committed period-12
+--     gait, this Q11 RFT model agrees within 2.1% of a full nonlinear 3x3
+--     integral RFT solver (4.908 m vs. 4.811 m).
 --   Reward (MuJoCo Swimmer-v5 style):
 --     reward_signed = vx - c_ctrl * (u1^2 + u2^2) with c_ctrl = 1/2048
 --     (~= 4.88e-4 vs MuJoCo's 1e-4). Stored as biased Nat/U32 with offset
@@ -61,9 +64,9 @@
 --   more than 35x headroom), so no U64 is needed on the GPU.
 --
 -- Proved properties (checked evidence, zero axioms, postulates, or holes):
---   1. Exact magnitude and U32 no-overflow bounds via wlink (mulc/addc/subc).
+--   1. Checked U32 product no-overflow bounds on the safe envelope via wlink (mulc/subc).
 --   2. Per-lane agreement of every batched WGSL SoA kernel with single-env
---      stepStateU32 and stepRewardU32 (batch-step-lane, batch-reward-lane).
+--      stepStateU32 and stepRewardU32 (batch-step-lane, batch-step-reward-lane).
 --   3. Closed sample equations tying exact SInt dynamics to U32 GPU dynamics.
 
 import "std:gpu.muro"
@@ -1248,19 +1251,6 @@ def div2048-mono : evidence Π (+a : Nat) → Π (+b : Nat) →
   λ (+a : Nat) → λ (+b : Nat) → λ (h : Le a b) →
     quot-mono 2047 a b h
 
-def sum-ub : evidence Π (+a : Nat) → Π (+b : Nat) →
-                      Π (+A : U32) → Π (+B : U32) → Π (+C : U32) →
-                      Π (_ : Le a (toNat A)) → Π (_ : Le b (toNat B)) →
-                      Π (_ : {addc A B ≡ wsome C : Opt U32}) →
-                      Le (plus a b) (toNat C) :=
-  λ (+a : Nat) → λ (+b : Nat) →
-  λ (+A : U32) → λ (+B : U32) → λ (+C : U32) →
-  λ (ha : Le a (toNat A)) → λ (hb : Le b (toNat B)) →
-  λ (hsum : {addc A B ≡ wsome C : Opt U32}) →
-    rewrite (sym Nat (plus (toNat A) (toNat B)) (toNat C) (add-const-u32 A B C hsum))
-      motive (λ z → Le (plus a b) z) in
-    plus-mono a (toNat A) b (toNat B) ha hb
-
 def mul-fits-u32 : evidence Π (+a : U32) → Π (+b : U32) →
                             Π (+A : U32) → Π (+B : U32) → Π (+P : U32) → Π (+D : U32) →
                             Π (_ : Le (toNat a) (toNat A)) → Π (_ : Le (toNat b) (toNat B)) →
@@ -1279,33 +1269,48 @@ def mul-fits-u32 : evidence Π (+a : U32) → Π (+b : U32) →
          times-mono (toNat a) (toNat A) (toNat b) (toNat B) ha hb)
         (le-const-u32 P (toU32 4294967295) D hD))
 
--- On the safe envelope |q| <= 4096, |dq| <= 28000, |th| <= 2329, |vpar| <= 28000, |vperp| <= 10000:
--- every fixed-point product fits in checked U32 with >35x headroom below 2^32.
+-- On the safe envelope |q| <= 4096, |dq| <= 28000, |th| <= 2329, |vpar| <= 28000,
+-- |vperp| <= 10000, |p11 - p22|, |p12 - p21| <= 112000, and |dq1n + dq2n| <= 56000:
+-- every fixed-point U32 product in the Swimmer physics step fits in checked U32
+-- with >35x headroom below 2^32.
 def swimmer-muls-no-overflow-u32 : evidence
     Π (+q : U32) → Π (+dq : U32) → Π (+th : U32) → Π (+vp : U32) → Π (+vn : U32) →
+    Π (+pDiff : U32) → Π (+dqSum : U32) →
     Π (_ : Le (toNat q) 4096) →
     Π (_ : Le (toNat dq) 28000) →
     Π (_ : Le (toNat th) 2329) →
     Π (_ : Le (toNat vp) 28000) →
     Π (_ : Le (toNat vn) 10000) →
+    Π (_ : Le (toNat pDiff) 112000) →
+    Π (_ : Le (toNat dqSum) 56000) →
     {mulc q dq ≡ wsome (toU32 (times (toNat q) (toNat dq))) : Opt U32} ×
     ({mulc q (toU32 6144) ≡ wsome (toU32 (times (toNat q) 6144)) : Opt U32} ×
      ({mulc th th ≡ wsome (toU32 (times (toNat th) (toNat th))) : Opt U32} ×
-      ({mulc vp (toU32 2048) ≡ wsome (toU32 (times (toNat vp) 2048)) : Opt U32} ×
-       {mulc vn (toU32 2329) ≡ wsome (toU32 (times (toNat vn) 2329)) : Opt U32}))) :=
+      ({mulc vp (toU32 2329) ≡ wsome (toU32 (times (toNat vp) 2329)) : Opt U32} ×
+       ({mulc vn (toU32 2329) ≡ wsome (toU32 (times (toNat vn) 2329)) : Opt U32} ×
+        ({mulc pDiff (toU32 303) ≡ wsome (toU32 (times (toNat pDiff) 303)) : Opt U32} ×
+         ({mulc pDiff (toU32 152) ≡ wsome (toU32 (times (toNat pDiff) 152)) : Opt U32} ×
+          {mulc dqSum (toU32 341) ≡ wsome (toU32 (times (toNat dqSum) 341)) : Opt U32})))))) :=
   λ (+q : U32) → λ (+dq : U32) → λ (+th : U32) → λ (+vp : U32) → λ (+vn : U32) →
+  λ (+pDiff : U32) → λ (+dqSum : U32) →
   λ (hq : Le (toNat q) 4096) →
   λ (hdq : Le (toNat dq) 28000) →
   λ (hth : Le (toNat th) 2329) →
   λ (hvp : Le (toNat vp) 28000) →
   λ (hvn : Le (toNat vn) 10000) →
+  λ (hpDiff : Le (toNat pDiff) 112000) →
+  λ (hdqSum : Le (toNat dqSum) 56000) →
     let (hq1, hq2) = le-copy (toNat q) 4096 hq in
     let (hth1, hth2) = le-copy (toNat th) 2329 hth in
+    let (hpDiff1, hpDiff2) = le-copy (toNat pDiff) 112000 hpDiff in
     (mul-fits-u32 q dq (toU32 4096) (toU32 28000) (toU32 114688000) (toU32 4180279295) hq1 hdq refl refl,
      (mul-fits-u32 q (toU32 6144) (toU32 4096) (toU32 6144) (toU32 25165824) (toU32 4269801471) hq2 (le-refl 6144) refl refl,
       (mul-fits-u32 th th (toU32 2329) (toU32 2329) (toU32 5424241) (toU32 4289543054) hth1 hth2 refl refl,
-       (mul-fits-u32 vp (toU32 2048) (toU32 28000) (toU32 2048) (toU32 57344000) (toU32 4237623295) hvp (le-refl 2048) refl refl,
-        mul-fits-u32 vn (toU32 2329) (toU32 10000) (toU32 2329) (toU32 23290000) (toU32 4271677295) hvn (le-refl 2329) refl refl))))
+       (mul-fits-u32 vp (toU32 2329) (toU32 28000) (toU32 2329) (toU32 65212000) (toU32 4229755295) hvp (le-refl 2329) refl refl,
+        (mul-fits-u32 vn (toU32 2329) (toU32 10000) (toU32 2329) (toU32 23290000) (toU32 4271677295) hvn (le-refl 2329) refl refl,
+         (mul-fits-u32 pDiff (toU32 303) (toU32 112000) (toU32 303) (toU32 33936000) (toU32 4261031295) hpDiff1 (le-refl 303) refl refl,
+          (mul-fits-u32 pDiff (toU32 152) (toU32 112000) (toU32 152) (toU32 17024000) (toU32 4277943295) hpDiff2 (le-refl 152) refl refl,
+           mul-fits-u32 dqSum (toU32 341) (toU32 56000) (toU32 341) (toU32 19096000) (toU32 4275871295) hdqSum (le-refl 341) refl refl)))))))
 
 -- ---------------------------------------------------------------------------
 -- 7. Per-Lane Agreement of All Batched GPU Kernels

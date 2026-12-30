@@ -295,15 +295,7 @@ defmodule Muro.SynthNumericTest do
     assert lib_rs =~ "pub fn batchSynthPolicy("
     refute lib_rs =~ "unsafe"
 
-    {naga_out, naga_status} =
-      System.cmd(
-        "cargo",
-        ["run", "--quiet", "--release", "--locked", "--" | wgsl_files],
-        cd: Path.expand("test/support/naga_validate"),
-        stderr_to_stdout: true
-      )
-
-    assert naga_status == 0, naga_out
+    naga_validate!(wgsl_files)
 
     # Verify proof erasure on Elixir emit.
     assert {:ok, ex_src} = Muro.emit_file(@cartpole_pol, SynthCartpoleErasureTest)
@@ -594,15 +586,7 @@ defmodule Muro.SynthNumericTest do
     wgsl2 = File.read!(Path.join(wgsl2_dir, "kernels/batchSynthPolicy.wgsl"))
     assert wgsl2 =~ "select(2u, 7u,"
 
-    {naga_out2, naga_status2} =
-      System.cmd(
-        "cargo",
-        ["run", "--quiet", "--release", "--locked", "--" | wgsl2_files],
-        cd: Path.expand("test/support/naga_validate"),
-        stderr_to_stdout: true
-      )
-
-    assert naga_status2 == 0, naga_out2
+    naga_validate!(wgsl2_files)
 
     # Tampering with synthPolicyU32 action code (7 -> 0) must be refused by Muro's checker!
     tampered_path = Path.join(dir, "stab3_gpu_pol_tampered.muro")
@@ -702,15 +686,7 @@ defmodule Muro.SynthNumericTest do
     wgsl1 = File.read!(Path.join(wgsl1_dir, "kernels/batchSynthPolicy.wgsl"))
     assert wgsl1 =~ "10u" and wgsl1 =~ "20u" and wgsl1 =~ "30u"
 
-    {naga_out1, naga_status1} =
-      System.cmd(
-        "cargo",
-        ["run", "--quiet", "--release", "--locked", "--" | wgsl1_files],
-        cd: Path.expand("test/support/naga_validate"),
-        stderr_to_stdout: true
-      )
-
-    assert naga_status1 == 0, naga_out1
+    naga_validate!(wgsl1_files)
 
     # 3. GPU environment importing std:gpu.muro without declaring actToU32 emits synthActToU32
     #    and checks all GPU theorems cleanly with zero axioms.
@@ -863,15 +839,7 @@ defmodule Muro.SynthNumericTest do
     assert lib_rs =~ "pub fn batchNextPhase("
     refute lib_rs =~ "unsafe"
 
-    {naga_out, naga_status} =
-      System.cmd(
-        "cargo",
-        ["run", "--quiet", "--release", "--locked", "--" | wgsl_files],
-        cd: Path.expand("test/support/naga_validate"),
-        stderr_to_stdout: true
-      )
-
-    assert naga_status == 0, naga_out
+    naga_validate!(wgsl_files)
 
     # Verify proof erasure on Elixir emit and U32/exact phase-policy agreement.
     assert {:ok, ex_src} = Muro.emit_file(@swimmer_pol, SynthSwimmerErasureTest)
@@ -938,6 +906,933 @@ defmodule Muro.SynthNumericTest do
 
     assert {:error, msg_rate} = Muro.check_file(tampered_rate)
     assert msg_rate =~ "cegar-leaf-"
+  end
+
+  @tag timeout: 120_000
+  test "factored-action survival-mode books synthesize and certify with zero axioms (both StayOrMove-only and step-box-moves)" do
+    dir = tmp("factored_survival")
+
+    for {label, with_moves?} <- [{"stay_or_move", false}, {"step_box_moves", true}] do
+      env_path = Path.join(dir, "factored_surv_#{label}.muro")
+      out_path = Path.join(dir, "factored_surv_#{label}_pol.muro")
+      File.write!(env_path, factored_survival_book(with_moves?))
+
+      assert Muro.check_file(env_path) == :ok
+      assert Muro.Check.axiom_lines() == []
+
+      assert {:ok, host} = Host.open(env_path)
+      assert host.mode == :survival
+      assert host.action_spec.kind == :factored
+      assert host.has_step_box_moves == with_moves?
+
+      assert {:exit, 0, "", report} =
+               Muro.CLI.Synth.run([env_path, "--on", "numeric", "--out", out_path, "--json"])
+
+      payload = report |> Enum.join("\n") |> JSON.decode!()
+      assert payload["status"] == "certified"
+      assert payload["certificate"] == "cegar-cshrl"
+
+      assert Muro.check_file(out_path) == :ok
+      assert Muro.Check.axiom_lines() == []
+
+      src = File.read!(out_path)
+      refute src =~ "reward-box-lo"
+      refute src =~ "reward-offset"
+      refute src =~ "target-rate-num"
+      refute src =~ "target-rate-den"
+
+      assert {:ok, parsed} = Muro.Parser.parse(src)
+      refute Enum.any?(parsed, &(&1[:kind] == :axiom))
+      refute has_hole?(parsed)
+
+      for name <-
+            @graded_theorems ++
+              ~w(concrete-inv-return concrete-init-return concrete-init-horizon-return concrete-init-dominates-all concrete-init-dominates-sum) do
+        assert %{mode: :evidence, body: body} = Enum.find(parsed, &(&1[:name] == name)),
+               "missing #{name} in factored survival certificate (#{label})"
+
+        assert body != nil
+      end
+
+      # Verify proof erasure and exact runtime survival over init-box [98, 102].
+      mod_name = Module.concat(SynthFactoredSurvExecTest, Macro.camelize(label))
+      assert {:ok, ex_src} = Muro.emit_file(out_path, mod_name)
+
+      for name <- [
+            "inv-tree",
+            "leaf-valid-bool",
+            "cegar-init-covered",
+            "concrete-init-dominates-all",
+            "abs-policy-cshrl-optimal"
+          ] do
+        refute ex_src =~ name
+        refute ex_src =~ String.replace(name, "-", "_")
+      end
+
+      compiled = Code.compile_string(ex_src)
+      {mod, _} = Enum.find(compiled, fn {m, _} -> m == mod_name end)
+
+      for pos <- 98..102 do
+        s0 = host.mk_state.([pos])
+
+        {_, _, total_ret} =
+          Enum.reduce(1..host.horizon, {s0, 0, 0}, fn _, {s, phi, acc} ->
+            act = mod.policy_at(phi, s)
+            {s2, r} = mod.step(s, act)
+            assert r == host.reward_max
+            [p2] = host.get_coords.(s2)
+            assert p2 >= 94 and p2 <= 106
+            {s2, mod.next_phase(phi), acc + r}
+          end)
+
+        assert total_ret == host.horizon * host.reward_max
+      end
+    end
+  end
+
+  test "Cegar.verify_graded confirms :fail_safe cycle counterexamples against init_box before aborting" do
+    # Sound 1D graded host: init_box = [9, 11], safe_box = [0, 20].
+    # Every concrete state in init_box stays at 10 forever with reward 2 >= target 2.
+    # Unreachable corner 0 fails safety (step -> 25), and coarse cell [0, 20] yields
+    # a bad Bellman-Ford cycle at splits: 0. CEGAR must confirm against init_box,
+    # treat corner 0 as spurious, refine, and certify rate >= 2.
+    spurious_host = %{
+      mode: :graded,
+      action_spec: %{kind: :flat, actions: ["actA", "actB"]},
+      actions: ["actA", "actB"],
+      num_dims: 1,
+      bias: 10,
+      init_box: [{9, 11}],
+      safe_box: [{0, 20}],
+      horizon: 32,
+      reward_max: nil,
+      reward_offset: 0,
+      target_rate_num: 2,
+      target_rate_den: 1,
+      has_step_box_moves: true,
+      mk_state: fn
+        [x] when x < 5 -> [25]
+        [x] -> [x]
+      end,
+      get_coords: fn coords -> coords end,
+      step: fn
+        [x], _act when x >= 5 -> {[10], 2}
+        _coords, _act -> {[25], 0}
+      end,
+      step_box: fn
+        [{lo, hi}], _act when lo >= 6 and not (lo <= 9 and hi >= 11) -> [{10, 10}]
+        [{_lo, _hi}], _act -> [{0, 20}]
+      end,
+      reward_box_lo: fn
+        [{lo, _hi}], _act when lo >= 5 -> 2
+        [{_lo, _hi}], _act -> 0
+      end
+    }
+
+    assert {:safe, cegar} = Cegar.verify_graded(spurious_host, {:action, "actA"}, max_splits: 40)
+    assert cegar.splits > 0
+    assert cegar.cert_rate_num >= 2
+    assert cegar.cert_rate_den == 1
+
+    # Complementary case: when an init_box point itself truly fails safety,
+    # verify_graded reports a real counterexample starting inside init_box.
+    real_fail_host = %{
+      spurious_host
+      | mk_state: fn coords -> coords end,
+        step: fn
+          [x], _act when x == 9 -> {[25], 0}
+          [x], _act when x >= 5 -> {[10], 2}
+          _coords, _act -> {[25], 0}
+        end
+    }
+
+    assert {:real_cex, cex} =
+             Cegar.verify_graded(real_fail_host, {:action, "actA"}, max_splits: 40)
+
+    assert [start_x] = cex.start
+    assert start_x >= 9 and start_x <= 11
+  end
+
+  test "Cegar.verify_graded branch-and-bound witness search finds interior-only diagonal witnesses" do
+    diag_graded_host = %{
+      mode: :graded,
+      action_spec: %{kind: :flat, actions: ["actA", "actB", "actC"]},
+      actions: ["actA", "actB", "actC"],
+      num_dims: 2,
+      bias: 100,
+      init_box: [{90, 99}, {101, 110}],
+      safe_box: [{90, 99}, {101, 110}],
+      horizon: 16,
+      reward_max: nil,
+      reward_offset: 0,
+      target_rate_num: 1,
+      target_rate_den: 1,
+      has_step_box_moves: true,
+      mk_state: fn coords -> coords end,
+      get_coords: fn coords -> coords end,
+      step: fn coords, _act -> {coords, 1} end,
+      step_box: fn box, _act -> box end,
+      reward_box_lo: fn _box, _act -> 1 end
+    }
+
+    f_lt = Features.linear([3, 7], 1, 100, :linear)
+    f_gt = Features.linear([-3, -7], -1, 100, :linear)
+
+    diag_pol =
+      {:branch, {:feat, f_lt}, {:action, "actA"},
+       {:branch, {:feat, f_gt}, {:action, "actB"}, {:action, "actC"}}}
+
+    assert {:safe, cegar_diag} = Cegar.verify_graded(diag_graded_host, diag_pol)
+    assert Map.has_key?(cegar_diag.witnesses, {0, "actA"})
+    assert Map.has_key?(cegar_diag.witnesses, {0, "actB"})
+    assert Map.has_key?(cegar_diag.witnesses, {0, "actC"})
+
+    c_pt = Map.fetch!(cegar_diag.witnesses, {0, "actC"})
+    assert c_pt in [[98, 101], [91, 104]]
+  end
+
+  @tag timeout: 120_000
+  test "flat-action graded books synthesize and certify for period-1 (StayOrMove-only and step-box-moves) and period-4 periodic paths" do
+    dir = tmp("flat_graded")
+
+    # 1. Flat-action graded book with step-box-moves:
+    #    (a) end-to-end CLI synthesis certifies state-dependent period-1 flat graded policy;
+    #    (b) periodic period-4 flat policy certifies phase-pure periodic path in BookGraded.
+    env_per = Path.join(dir, "flat_periodic.muro")
+    out_per = Path.join(dir, "flat_periodic_pol.muro")
+    File.write!(env_per, flat_periodic_graded_book(true))
+
+    assert Muro.check_file(env_per) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, host_per} = Host.open(env_per)
+    assert host_per.mode == :graded
+    assert host_per.action_spec.kind == :flat
+    assert host_per.has_step_box_moves
+
+    assert {:exit, 0, "", report_per} =
+             Muro.CLI.Synth.run([env_per, "--on", "numeric", "--out", out_per, "--json"])
+
+    payload_per = report_per |> Enum.join("\n") |> JSON.decode!()
+    assert payload_per["status"] == "certified"
+    assert payload_per["cegar"]["cert_rate_num"] >= 102 * payload_per["cegar"]["cert_rate_den"]
+
+    assert Muro.check_file(out_per) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, parsed_per} = Muro.Parser.parse(File.read!(out_per))
+    refute Enum.any?(parsed_per, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_per)
+
+    for name <- @graded_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed_per, &(&1[:name] == name)),
+             "missing #{name} in flat period-1 graded certificate"
+
+      assert body != nil
+    end
+
+    # (b) Explicit period-4 flat periodic policy certified through BookGraded.
+    pol_p4 =
+      {:periodic,
+       {:branch, {:feat, Features.osc(0, 2, 4)}, {:action, "actUp"}, {:action, "actDown"}}, 4}
+
+    assert {:safe, cegar_p4} = Cegar.verify_graded(host_per, pol_p4)
+    assert cegar_p4.period == 4
+    assert cegar_p4.cert_rate_num >= 102 * cegar_p4.cert_rate_den
+    assert {:ok, src_p4} = Book.render(host_per, pol_p4, cegar_p4, dir)
+    out_p4 = Path.join(dir, "flat_p4_pol.muro")
+    File.write!(out_p4, src_p4)
+
+    assert Muro.check_file(out_p4) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, parsed_p4} = Muro.Parser.parse(src_p4)
+    refute Enum.any?(parsed_p4, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_p4)
+
+    for name <- @graded_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed_p4, &(&1[:name] == name)),
+             "missing #{name} in flat period-4 graded certificate"
+
+      assert body != nil
+    end
+
+    # 2. Flat-action period-1 graded book without step-box-moves (StayOrMove-only path in BookGraded).
+    env_stay = Path.join(dir, "flat_stay_graded.muro")
+    out_stay = Path.join(dir, "flat_stay_graded_pol.muro")
+    File.write!(env_stay, flat_stay_or_move_graded_book())
+
+    assert Muro.check_file(env_stay) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, host_stay} = Host.open(env_stay)
+    assert host_stay.mode == :graded
+    assert host_stay.action_spec.kind == :flat
+    refute host_stay.has_step_box_moves
+
+    assert {:exit, 0, "", report_stay} =
+             Muro.CLI.Synth.run([env_stay, "--on", "numeric", "--out", out_stay, "--json"])
+
+    payload_stay = report_stay |> Enum.join("\n") |> JSON.decode!()
+    assert payload_stay["status"] == "certified"
+    assert payload_stay["cegar"]["period"] == 1
+    assert payload_stay["cegar"]["cert_rate_num"] >= 104 * payload_stay["cegar"]["cert_rate_den"]
+
+    assert Muro.check_file(out_stay) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    assert {:ok, parsed_stay} = Muro.Parser.parse(File.read!(out_stay))
+    refute Enum.any?(parsed_stay, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_stay)
+
+    for name <- @graded_theorems do
+      assert %{mode: :evidence, body: body} = Enum.find(parsed_stay, &(&1[:name] == name)),
+             "missing #{name} in StayOrMove-only graded certificate"
+
+      assert body != nil
+    end
+  end
+
+  @tag timeout: 120_000
+  test "BookGraded GPU emission handles state-dependent 2D graded policy with synthActToU32 fallback and validates via naga" do
+    dir = tmp("osc_gpu")
+    env_path = Path.join(dir, "osc_gpu.muro")
+    out_path = Path.join(dir, "osc_gpu_pol.muro")
+
+    env_src =
+      File.read!(@oscillator)
+      |> String.replace(
+        "import \"std:word.muro\"\n",
+        "import \"std:gpu.muro\"\nimport \"std:word.muro\"\n"
+      )
+
+    File.write!(env_path, env_src)
+
+    assert {:exit, 0, "", _report} =
+             Muro.CLI.Synth.run([env_path, "--on", "numeric", "--out", out_path])
+
+    assert Muro.check_file(out_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    pol_src = File.read!(out_path)
+    assert pol_src =~ "def synthActToU32 : run"
+    assert pol_src =~ "def batchSynthPolicy : run"
+    assert pol_src =~ "def synth-policy-u32-witness-agrees : evidence"
+    assert pol_src =~ "def batch-synth-policy-witness-agrees : evidence"
+    assert pol_src =~ "def batch-synth-policy-lane : evidence"
+
+    wgsl_dir = Path.join(dir, "wgsl")
+    assert {:ok, paths} = Muro.emit_wgsl(out_path, out: wgsl_dir)
+    wgsl_files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert "batchSynthPolicy.wgsl" in Enum.map(wgsl_files, &Path.basename/1)
+    naga_validate!(wgsl_files)
+  end
+
+  test "Host.open rejects malformed factored Action definitions and zero target-rate-den" do
+    dir = tmp("host_errors")
+
+    bad_den_path = Path.join(dir, "osc_zero_den.muro")
+
+    File.write!(
+      bad_den_path,
+      File.read!(@oscillator)
+      |> String.replace(
+        "def target-rate-den : run Nat := 1",
+        "def target-rate-den : run Nat := 0"
+      )
+    )
+
+    assert {:error, :usage, msg_den} = Host.open(bad_den_path)
+    assert msg_den =~ "target-rate-den must be a positive integer"
+
+    # A 1-constructor axis in a factored Action is rejected.
+    bad_axis_min = Path.join(dir, "bad_axis_min.muro")
+
+    File.write!(
+      bad_axis_min,
+      factored_survival_book(false)
+      |> String.replace("  bOn  : AxisB\n", "")
+      |> String.replace(~r/\n\s*\| bOn  => mkPos \(minus \(getPos s\) 10\)\)/, ")")
+      |> String.replace(~r/\n\s*\| bOn  => mkPos \(plus \(getPos s\) 10\)\)\)/, "))")
+      |> String.replace(~r/\n\s*\| bOn  => bcons \(minus lo 10\) \(minus hi 10\) bnil\)/, ")")
+      |> String.replace(~r/\n\s*\| bOn  => bcons \(plus lo 10\) \(plus hi 10\) bnil\)\)\)/, ")))")
+      |> String.replace(
+        ~r/\n\s*\| bOn =>\n\s*moved \(\(fs-minus-mono 10 lo \(getPos s\) hlo, fs-minus-mono 10 \(getPos s\) hi hhi\), tt\)\)/,
+        ")"
+      )
+      |> String.replace(
+        ~r/\n\s*\| bOn =>\n\s*moved \(\(plus-mono-left lo \(getPos s\) 10 hlo, plus-mono-left \(getPos s\) hi 10 hhi\), tt\)\)\)\)/,
+        ")))"
+      )
+    )
+
+    assert Muro.check_file(bad_axis_min) == :ok
+    assert {:error, :usage, msg_axis} = Host.open(bad_axis_min)
+    assert msg_axis =~ "must define at least two nullary constructors"
+
+    # Multi-constructor Action mixing nullary and parameterized constructors is rejected.
+    bad_mixed = Path.join(dir, "bad_mixed_action.muro")
+
+    File.write!(
+      bad_mixed,
+      File.read!(@tri_action)
+      |> String.replace(
+        "  actUp   : Action",
+        "  actUp   : Π (+ n : Nat) → Action"
+      )
+      |> String.replace("| actUp   =>", "| actUp _ =>")
+      |> String.replace("| actUp =>", "| actUp _ =>")
+    )
+
+    assert Muro.check_file(bad_mixed) == :ok
+    assert {:error, :usage, msg_mixed} = Host.open(bad_mixed)
+    assert msg_mixed =~ "nullary or a single product"
+  end
+
+  defp naga_validate!(wgsl_files) do
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_naga_target")
+    File.mkdir_p!(target)
+    env = System.get_env() |> Map.put("CARGO_TARGET_DIR", target) |> Map.to_list()
+
+    {out, status} =
+      System.cmd(
+        "cargo",
+        ["run", "--quiet", "--release", "--locked", "--" | wgsl_files],
+        cd: Path.expand("test/support/naga_validate"),
+        stderr_to_stdout: true,
+        env: env
+      )
+
+    assert status == 0, out
+  end
+
+  defp factored_survival_book(with_moves?) do
+    moves_def =
+      if with_moves? do
+        """
+        def step-box-moves : evidence
+            Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+            Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+            InBox (step-box b a) (fst (step s a)) :=
+          λ (+ b : Box) →
+            match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+              Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+              InBox (step-box bx a) (fst (step s a)))
+              | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) → tt
+              | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+                  λ (hb : (Le lo (getPos s) × Le (getPos s) hi) × InBoxAt 1 rest s) →
+                  λ (_ : InBox safe-box s) →
+                    let (hp, _) = hb in
+                    let (hlo, hhi) = hp in
+                    (match a motive (λ (act : Action) →
+                       InBox (step-box (bcons lo hi rest) act) (step-state s act))
+                      | mkAct a0 b0 =>
+                          (match a0 motive (λ (x0 : AxisA) →
+                             InBox (step-box (bcons lo hi rest) (mkAct x0 b0)) (step-state s (mkAct x0 b0)))
+                            | aNeg =>
+                                (match b0 motive (λ (y0 : AxisB) →
+                                   InBox (step-box (bcons lo hi rest) (mkAct aNeg y0)) (step-state s (mkAct aNeg y0)))
+                                  | bOff =>
+                                      ((fs-minus-mono 1 lo (getPos s) hlo, fs-minus-mono 1 (getPos s) hi hhi), tt)
+                                  | bOn =>
+                                      ((fs-minus-mono 10 lo (getPos s) hlo, fs-minus-mono 10 (getPos s) hi hhi), tt))
+                            | aPos =>
+                                (match b0 motive (λ (y0 : AxisB) →
+                                   InBox (step-box (bcons lo hi rest) (mkAct aPos y0)) (step-state s (mkAct aPos y0)))
+                                  | bOff =>
+                                      ((plus-mono-left lo (getPos s) 1 hlo, plus-mono-left (getPos s) hi 1 hhi), tt)
+                                  | bOn =>
+                                      ((plus-mono-left lo (getPos s) 10 hlo, plus-mono-left (getPos s) hi 10 hhi), tt))))
+        """
+      else
+        ""
+      end
+
+    """
+    import "std:ord.muro"
+    import "std:word.muro"
+
+    data State : Type where
+      mkPos : Π (+ pos : Nat) → State
+
+    def getPos : run Π (s : State) → Nat :=
+      λ (s : State) → match s motive (λ _ → Nat) | mkPos p => p
+
+    data AxisA : Type where
+      aNeg : AxisA
+      aPos : AxisA
+
+    data AxisB : Type where
+      bOff : AxisB
+      bOn  : AxisB
+
+    data Action : Type where
+      mkAct : Π (+ a : AxisA) → Π (+ b : AxisB) → Action
+
+    data Box : Type where
+      bnil  : Box
+      bcons : Π (+ lo : Nat) → Π (+ hi : Nat) → Π (+ rest : Box) → Box
+
+    data NList : Type where
+      nnil  : NList
+      ncons : Π (+ w : Nat) → Π (+ rest : NList) → NList
+
+    data StayOrMove (A : Type) (B : Type) : Type where
+      moved  : A → StayOrMove A B
+      stayed : B → StayOrMove A B
+
+    def num-dims   : run Nat := 1
+    def state-bias : run Nat := 100
+    def horizon    : run Nat := 30
+    def reward-max : run Nat := 1
+
+    def get-dim : run Π (+ s : State) → Π (+ d : Nat) → Nat :=
+      λ (+ s : State) → λ (+ d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => getPos s
+          | suc _ => 0
+
+    def mk-state : run Π (+ coords : NList) → State :=
+      λ (+ coords : NList) →
+        match coords motive (λ _ → State)
+          | nnil => mkPos 100
+          | ncons p _ => mkPos p
+
+    def init-box : run Box := bcons 98 102 bnil
+    def safe-box : run Box := bcons 94 106 bnil
+
+    def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+      λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+        match b motive (λ _ → Type)
+          | bnil => Unit
+          | bcons lo hi rest =>
+              (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+    def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+      λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+
+    def le-bool-ord : run Π (a : Nat) → Π (b : Nat) → Nat :=
+      λ (a : Nat) → λ (b : Nat) →
+        match (compare a b) motive (λ _ → Nat)
+          | lt => 1
+          | eq => 1
+          | gt => 0
+
+    def in-safe-nat : run Π (+ s : State) → Nat :=
+      λ (+ s : State) →
+        match (le-bool-ord 94 (getPos s)) motive (λ _ → Nat)
+          | 0 => 0
+          | suc _ => le-bool-ord (getPos s) 106
+
+    def step-state : run Π (+ s : State) → Π (a : Action) → State :=
+      λ (+ s : State) → λ (a : Action) →
+        match a motive (λ _ → State)
+          | mkAct a0 b0 =>
+              (match a0 motive (λ _ → State)
+                | aNeg =>
+                    (match b0 motive (λ _ → State)
+                      | bOff => mkPos (minus (getPos s) 1)
+                      | bOn  => mkPos (minus (getPos s) 10))
+                | aPos =>
+                    (match b0 motive (λ _ → State)
+                      | bOff => mkPos (plus (getPos s) 1)
+                      | bOn  => mkPos (plus (getPos s) 10)))
+
+    def step : run Π (+ s : State) → Π (a : Action) → State × Nat :=
+      λ (+ s : State) → λ (a : Action) → (step-state s a, in-safe-nat s)
+
+    def step-box : run Π (+ b : Box) → Π (a : Action) → Box :=
+      λ (+ b : Box) → λ (a : Action) →
+        match b motive (λ _ → Box)
+          | bnil => bnil
+          | bcons lo hi _ =>
+              (match a motive (λ _ → Box)
+                | mkAct a0 b0 =>
+                    (match a0 motive (λ _ → Box)
+                      | aNeg =>
+                          (match b0 motive (λ _ → Box)
+                            | bOff => bcons (minus lo 1) (minus hi 1) bnil
+                            | bOn  => bcons (minus lo 10) (minus hi 10) bnil)
+                      | aPos =>
+                          (match b0 motive (λ _ → Box)
+                            | bOff => bcons (plus lo 1) (plus hi 1) bnil
+                            | bOn  => bcons (plus lo 10) (plus hi 10) bnil)))
+
+    def fs-minus-mono : evidence Π (k : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+                                 Π (_ : Le a b) → Le (minus a k) (minus b k) :=
+      λ (k : Nat) →
+        match k motive (λ (m : Nat) → Π (+ x : Nat) → Π (+ y : Nat) →
+          Π (_ : Le x y) → Le (minus x m) (minus y m))
+          | 0 => λ (+ x : Nat) → λ (+ y : Nat) → λ (h : Le x y) → h
+          | suc m1 => λ (+ x : Nat) → λ (+ y : Nat) →
+              (match x motive (λ (x0 : Nat) → Π (+ y0 : Nat) → Π (_ : Le x0 y0) →
+                 Le (minus x0 (suc m1)) (minus y0 (suc m1)))
+                | 0 => λ (+ y0 : Nat) → λ (_ : Unit) → tt
+                | suc x1 => λ (+ y0 : Nat) →
+                    match y0 motive (λ (y1 : Nat) → Π (_ : Le (suc x1) y1) →
+                      Le (minus x1 m1) (minus y1 (suc m1)))
+                      | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (minus x1 m1) 0)
+                      | suc y1 => λ (h : Le x1 y1) → fs-minus-mono m1 x1 y1 h) y
+
+    #{moves_def}
+
+    def step-box-sound : evidence
+        Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+        Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+        StayOrMove (InBox (step-box b a) (fst (step s a))) (InBox b (fst (step s a))) :=
+      λ (+ b : Box) →
+        match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+          Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+          StayOrMove (InBox (step-box bx a) (fst (step s a))) (InBox bx (fst (step s a))))
+          | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) →
+              moved tt
+          | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+              λ (hb : (Le lo (getPos s) × Le (getPos s) hi) × InBoxAt 1 rest s) →
+              λ (_ : InBox safe-box s) →
+                let (hp, _) = hb in
+                let (hlo, hhi) = hp in
+                (match a motive (λ (act : Action) →
+                   StayOrMove
+                     (InBox (step-box (bcons lo hi rest) act) (step-state s act))
+                     (InBox (bcons lo hi rest) (step-state s act)))
+                  | mkAct a0 b0 =>
+                      (match a0 motive (λ (x0 : AxisA) →
+                         StayOrMove
+                           (InBox (step-box (bcons lo hi rest) (mkAct x0 b0)) (step-state s (mkAct x0 b0)))
+                           (InBox (bcons lo hi rest) (step-state s (mkAct x0 b0))))
+                        | aNeg =>
+                            (match b0 motive (λ (y0 : AxisB) →
+                               StayOrMove
+                                 (InBox (step-box (bcons lo hi rest) (mkAct aNeg y0)) (step-state s (mkAct aNeg y0)))
+                                 (InBox (bcons lo hi rest) (step-state s (mkAct aNeg y0))))
+                              | bOff =>
+                                  moved ((fs-minus-mono 1 lo (getPos s) hlo, fs-minus-mono 1 (getPos s) hi hhi), tt)
+                              | bOn =>
+                                  moved ((fs-minus-mono 10 lo (getPos s) hlo, fs-minus-mono 10 (getPos s) hi hhi), tt))
+                        | aPos =>
+                            (match b0 motive (λ (y0 : AxisB) →
+                               StayOrMove
+                                 (InBox (step-box (bcons lo hi rest) (mkAct aPos y0)) (step-state s (mkAct aPos y0)))
+                                 (InBox (bcons lo hi rest) (step-state s (mkAct aPos y0))))
+                              | bOff =>
+                                  moved ((plus-mono-left lo (getPos s) 1 hlo, plus-mono-left (getPos s) hi 1 hhi), tt)
+                              | bOn =>
+                                  moved ((plus-mono-left lo (getPos s) 10 hlo, plus-mono-left (getPos s) hi 10 hhi), tt))))
+
+    def fs-le-not-gt : evidence Π (a : Nat) → Π (b : Nat) →
+                                Π (_ : Le a b) → Π (_ : Le (suc b) a) → Empty :=
+      λ (a : Nat) →
+        match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le (suc b) x) → Empty)
+          | 0 => λ (b : Nat) → λ (_ : Unit) → λ (h : Empty) → h
+          | suc a1 => λ (b : Nat) →
+              match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le (suc y) (suc a1)) → Empty)
+                | 0 => λ (h : Empty) → λ (_ : Unit) → h
+                | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le (suc b1) a1) → fs-le-not-gt a1 b1 h1 h2
+
+    def fs-le-bool-of-le : evidence Π (+ a : Nat) → Π (+ b : Nat) →
+                                    Π (_ : Le a b) → {le-bool-ord a b ≡ 1 : Nat} :=
+      λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+        (match (compare a b) motive (λ (o : Ordering) →
+           Π (_ : CompareAt a b o) →
+           {(match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) ≡ 1 : Nat})
+          | lt => λ (_ : Le (suc a) b) → refl
+          | eq => λ (_ : {a ≡ b : Nat}) → refl
+          | gt => λ (hgt : Le (suc b) a) →
+              matchEmpty (fs-le-not-gt a b hab hgt) motive (λ _ → {0 ≡ 1 : Nat})) (compare-sound a b)
+
+    def safe-reward : evidence Π (+ s : State) → Π (+ a : Action) →
+                               Π (_ : InBox safe-box s) → {snd (step s a) ≡ reward-max : Nat} :=
+      λ (+ s : State) → λ (+ a : Action) →
+      λ (hs : (Le 94 (getPos s) × Le (getPos s) 106) × Unit) →
+        let (hp, _) = hs in
+        let (hlo, hhi) = hp in
+        rewrite (fs-le-bool-of-le 94 (getPos s) hlo)
+          motive (λ z → {(match z motive (λ _ → Nat) | 0 => 0 | suc _ => le-bool-ord (getPos s) 106) ≡ 1 : Nat}) in
+        fs-le-bool-of-le (getPos s) 106 hhi
+
+    def fs-le-bool-le-1 : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le (le-bool-ord a b) 1 :=
+      λ (+ a : Nat) → λ (+ b : Nat) →
+        match (compare a b) motive (λ (o : Ordering) →
+          Le (match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) 1)
+          | lt => tt
+          | eq => tt
+          | gt => tt
+
+    def reward-le-max : evidence Π (+ s : State) → Π (+ a : Action) → Le (snd (step s a)) reward-max :=
+      λ (+ s : State) → λ (+ a : Action) →
+        match (le-bool-ord 94 (getPos s)) motive (λ (z : Nat) →
+          Le (match z motive (λ _ → Nat) | 0 => 0 | suc _ => le-bool-ord (getPos s) 106) 1)
+          | 0 => tt
+          | suc _ => fs-le-bool-le-1 (getPos s) 106
+    """
+  end
+
+  defp flat_periodic_graded_book(with_moves?) do
+    moves_def =
+      if with_moves? do
+        """
+        def step-box-moves : evidence
+            Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+            Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+            InBox (step-box b a) (fst (step s a)) :=
+          λ (+ b : Box) →
+            match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+              Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+              InBox (step-box bx a) (fst (step s a)))
+              | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) → tt
+              | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+                  λ (hb : (Le lo (getX s) × Le (getX s) hi) × InBoxAt 1 rest s) →
+                  λ (_ : InBox safe-box s) →
+                    let (hp, _) = hb in
+                    let (hlo, hhi) = hp in
+                    (match a motive (λ (act : Action) →
+                       InBox (step-box (bcons lo hi rest) act) (step-state s act))
+                      | actDown =>
+                          ((fp-div2-mono (plus lo 84) (plus (getX s) 84) (plus-mono-left lo (getX s) 84 hlo),
+                            fp-div2-mono (plus (getX s) 84) (plus hi 84) (plus-mono-left (getX s) hi 84 hhi)), tt)
+                      | actUp =>
+                          ((fp-div2-mono (plus lo 116) (plus (getX s) 116) (plus-mono-left lo (getX s) 116 hlo),
+                            fp-div2-mono (plus (getX s) 116) (plus hi 116) (plus-mono-left (getX s) hi 116 hhi)), tt))
+        """
+      else
+        ""
+      end
+
+    # 1D flat-action graded book exercising flat periodic oscillator synthesis:
+    #   actUp   moves x' = floor((x + 116)/2), reward = 200 - x (pays > 100 when x < 100)
+    #   actDown moves x' = floor((x + 84)/2),  reward = x       (pays > 100 when x > 100)
+    # Every constant action saturates below 100, and memoryless feedback near 100
+    # earns ~100/step; only a period >= 4 oscillation swings away from 100 before
+    # reversing to certify rate >= 102/1.
+    """
+    import "std:ord.muro"
+    import "std:word.muro"
+
+    data State : Type where
+      mkP : Π (+ x : Nat) → State
+
+    def getX : run Π (s : State) → Nat :=
+      λ (s : State) → match s motive (λ _ → Nat) | mkP x => x
+
+    data Action : Type where
+      actDown : Action
+      actUp   : Action
+
+    data Box : Type where
+      bnil  : Box
+      bcons : Π (+ lo : Nat) → Π (+ hi : Nat) → Π (+ rest : Box) → Box
+
+    data NList : Type where
+      nnil  : NList
+      ncons : Π (+ w : Nat) → Π (+ rest : NList) → NList
+
+    data StayOrMove (A : Type) (B : Type) : Type where
+      moved  : A → StayOrMove A B
+      stayed : B → StayOrMove A B
+
+    def num-dims        : run Nat := 1
+    def state-bias      : run Nat := 100
+    def horizon         : run Nat := 40
+    def reward-offset   : run Nat := 100
+    def target-rate-num : run Nat := 102
+    def target-rate-den : run Nat := 1
+
+    def get-dim : run Π (+ s : State) → Π (+ d : Nat) → Nat :=
+      λ (+ s : State) → λ (+ d : Nat) →
+        match d motive (λ _ → Nat)
+          | 0 => getX s
+          | suc _ => 0
+
+    def mk-state : run Π (+ coords : NList) → State :=
+      λ (+ coords : NList) →
+        match coords motive (λ _ → State)
+          | nnil => mkP 100
+          | ncons x _ => mkP x
+
+    def init-box : run Box := bcons 99 101 bnil
+    def safe-box : run Box := bcons 80 120 bnil
+
+    def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+      λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+        match b motive (λ _ → Type)
+          | bnil => Unit
+          | bcons lo hi rest =>
+              (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+    def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+      λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+
+    def div2 : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc m =>
+              (match m motive (λ _ → Nat)
+                | 0 => 0
+                | suc k => suc (div2 k))
+
+    def step-state : run Π (+ s : State) → Π (+ a : Action) → State :=
+      λ (+ s : State) → λ (+ a : Action) →
+        match a motive (λ _ → State)
+          | actDown => mkP (div2 (plus (getX s) 84))
+          | actUp   => mkP (div2 (plus (getX s) 116))
+
+    def step-reward : run Π (+ s : State) → Π (+ a : Action) → Nat :=
+      λ (+ s : State) → λ (+ a : Action) →
+        match a motive (λ _ → Nat)
+          | actDown => getX s
+          | actUp   => minus 200 (getX s)
+
+    def step : run Π (+ s : State) → Π (+ a : Action) → State × Nat :=
+      λ (+ s : State) → λ (+ a : Action) → (step-state s a, step-reward s a)
+
+    def step-box : run Π (+ b : Box) → Π (+ a : Action) → Box :=
+      λ (+ b : Box) → λ (+ a : Action) →
+        match b motive (λ _ → Box)
+          | bnil => bnil
+          | bcons lo hi _ =>
+              (match a motive (λ _ → Box)
+                | actDown => bcons (div2 (plus lo 84)) (div2 (plus hi 84)) bnil
+                | actUp   => bcons (div2 (plus lo 116)) (div2 (plus hi 116)) bnil)
+
+    def reward-box-lo : run Π (+ b : Box) → Π (+ a : Action) → Nat :=
+      λ (+ b : Box) → λ (+ a : Action) →
+        match b motive (λ _ → Nat)
+          | bnil => 0
+          | bcons lo hi _ =>
+              (match a motive (λ _ → Nat)
+                | actDown => lo
+                | actUp   => minus 200 hi)
+
+    def fp-div2-mono : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le (div2 a) (div2 b) :=
+      λ (a : Nat) →
+        match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le (div2 x) (div2 b))
+          | 0 => λ (b : Nat) → λ (_ : Unit) → tt
+          | suc a1 => λ (b : Nat) →
+              (match a1 motive (λ (x1 : Nat) → Π (b0 : Nat) → Π (_ : Le (suc x1) b0) → Le (div2 (suc x1)) (div2 b0))
+                | 0 => λ (b0 : Nat) → λ (_ : Le 1 b0) → tt
+                | suc a2 => λ (b0 : Nat) →
+                    (match b0 motive (λ (y0 : Nat) → Π (_ : Le (suc (suc a2)) y0) → Le (suc (div2 a2)) (div2 y0))
+                      | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc (div2 a2)) 0)
+                      | suc b1 =>
+                          (match b1 motive (λ (y1 : Nat) → Π (_ : Le (suc a2) y1) → Le (suc (div2 a2)) (div2 (suc y1)))
+                            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le (suc (div2 a2)) 0)
+                            | suc b2 => λ (h : Le a2 b2) → fp-div2-mono a2 b2 h))) b
+
+    def fp-le-suc : evidence Π (n : Nat) → Le n (suc n) :=
+      λ (n : Nat) →
+        match n motive (λ (x : Nat) → Le x (suc x))
+          | 0 => tt
+          | suc m => fp-le-suc m
+
+    def fp-minus-suc-right : evidence Π (a : Nat) → Π (b : Nat) → Le (minus a (suc b)) (minus a b) :=
+      λ (a : Nat) →
+        match a motive (λ (x : Nat) → Π (b : Nat) → Le (minus x (suc b)) (minus x b))
+          | 0 => λ (b : Nat) → tt
+          | suc a1 => λ (b : Nat) →
+              match b motive (λ (y : Nat) → Le (minus (suc a1) (suc y)) (minus (suc a1) y))
+                | 0 => fp-le-suc a1
+                | suc b1 => fp-minus-suc-right a1 b1
+
+    def fp-le-not-gt : evidence Π (a : Nat) → Π (b : Nat) →
+                                Π (_ : Le a b) → Π (_ : Le (suc b) a) → Empty :=
+      λ (a : Nat) →
+        match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le (suc b) x) → Empty)
+          | 0 => λ (b : Nat) → λ (_ : Unit) → λ (h : Empty) → h
+          | suc a1 => λ (b : Nat) →
+              match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le (suc y) (suc a1)) → Empty)
+                | 0 => λ (h : Empty) → λ (_ : Unit) → h
+                | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le (suc b1) a1) → fp-le-not-gt a1 b1 h1 h2
+
+    def fp-minus-anti-right : evidence Π (+ a : Nat) → Π (b1 : Nat) → Π (b2 : Nat) →
+                                       Π (_ : Le b1 b2) → Le (minus a b2) (minus a b1) :=
+      λ (+ a : Nat) → λ (b1 : Nat) → λ (b2 : Nat) →
+        match b2 motive (λ (y : Nat) → Π (_ : Le b1 y) → Le (minus a y) (minus a b1))
+          | 0 => λ (h : Le b1 0) →
+              (match b1 motive (λ (x : Nat) → Π (_ : Le x 0) → Le (minus a 0) (minus a x))
+                | 0 => λ (_ : Unit) → le-refl a
+                | suc x1 => λ (he : Empty) → matchEmpty he motive (λ _ → Le (minus a 0) (minus a (suc x1)))) h
+          | suc y1 => λ (h : Le b1 (suc y1)) →
+              (match (compare b1 (suc y1)) motive (λ (o : Ordering) →
+                 Π (_ : CompareAt b1 (suc y1) o) → Le (minus a (suc y1)) (minus a b1))
+                | lt => λ (hlt : Le (suc b1) (suc y1)) →
+                    le-trans (minus a (suc y1)) (minus a y1) (minus a b1)
+                      (fp-minus-suc-right a y1) (fp-minus-anti-right a b1 y1 hlt)
+                | eq => λ (heq : {b1 ≡ suc y1 : Nat}) →
+                    rewrite heq motive (λ z → Le (minus a (suc y1)) (minus a z)) in
+                    le-refl (minus a (suc y1))
+                | gt => λ (hgt : Le (suc (suc y1)) b1) →
+                    matchEmpty (fp-le-not-gt b1 (suc y1) h hgt) motive (λ _ → Le (minus a (suc y1)) (minus a b1)))
+                (compare-sound b1 (suc y1))
+
+    #{moves_def}
+
+    def step-box-sound : evidence
+        Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+        Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+        StayOrMove (InBox (step-box b a) (fst (step s a))) (InBox b (fst (step s a))) :=
+      λ (+ b : Box) →
+        match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+          Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+          StayOrMove (InBox (step-box bx a) (fst (step s a))) (InBox bx (fst (step s a))))
+          | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) →
+              moved tt
+          | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+              λ (hb : (Le lo (getX s) × Le (getX s) hi) × InBoxAt 1 rest s) →
+              λ (_ : InBox safe-box s) →
+                let (hp, _) = hb in
+                let (hlo, hhi) = hp in
+                (match a motive (λ (act : Action) →
+                   StayOrMove
+                     (InBox (step-box (bcons lo hi rest) act) (step-state s act))
+                     (InBox (bcons lo hi rest) (step-state s act)))
+                  | actDown =>
+                      moved ((fp-div2-mono (plus lo 84) (plus (getX s) 84) (plus-mono-left lo (getX s) 84 hlo),
+                              fp-div2-mono (plus (getX s) 84) (plus hi 84) (plus-mono-left (getX s) hi 84 hhi)), tt)
+                  | actUp =>
+                      moved ((fp-div2-mono (plus lo 116) (plus (getX s) 116) (plus-mono-left lo (getX s) 116 hlo),
+                              fp-div2-mono (plus (getX s) 116) (plus hi 116) (plus-mono-left (getX s) hi 116 hhi)), tt))
+
+    def reward-box-lo-sound : evidence
+        Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+        Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+        Le (reward-box-lo b a) (snd (step s a)) :=
+      λ (+ b : Box) →
+        match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+          Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+          Le (reward-box-lo bx a) (snd (step s a)))
+          | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) → tt
+          | bcons lo hi rest => λ (+ s : State) → λ (+ a : Action) →
+              λ (hb : (Le lo (getX s) × Le (getX s) hi) × InBoxAt 1 rest s) →
+              λ (_ : InBox safe-box s) →
+                let (hp, _) = hb in
+                let (hlo, hhi) = hp in
+                (match a motive (λ (act : Action) →
+                   Le (reward-box-lo (bcons lo hi rest) act) (step-reward s act))
+                  | actDown => hlo
+                  | actUp   => fp-minus-anti-right 200 (getX s) hi hhi)
+    """
+  end
+
+  defp flat_stay_or_move_graded_book do
+    flat_periodic_graded_book(false)
+    |> String.replace(
+      "def target-rate-num : run Nat := 102",
+      "def target-rate-num : run Nat := 104"
+    )
+    |> String.replace(
+      "def init-box : run Box := bcons 99 101 bnil",
+      "def init-box : run Box := bcons 106 110 bnil"
+    )
+    |> String.replace("| actDown => getX s", "| actDown => minus 200 (getX s)")
+    |> String.replace("| actUp   => minus 200 (getX s)", "| actUp   => getX s")
+    |> String.replace("| actDown => lo", "| actDown => minus 200 hi")
+    |> String.replace("| actUp   => minus 200 hi", "| actUp   => lo")
+    |> String.replace("| actDown => hlo", "| actDown => fp-minus-anti-right 200 (getX s) hi hhi")
+    |> String.replace(
+      "| actUp   => fp-minus-anti-right 200 (getX s) hi hhi",
+      "| actUp   => hlo"
+    )
   end
 
   defp stabilizer_with_extra_action do
