@@ -4339,7 +4339,7 @@ mutual
       let (bC , uC) = headTailU uCs in
       coePiUse m q bC >>= λ bC′ →
       checkBound m q bC′ >>= λ _ →
-      combine m uB uC
+      combine m (coePiDomUses q uB) uC
   checkKan k σ rs Δ m (pathP B a0 a1) =
     checkKan k σ (extRec rs false false) (ext Δ reuse ivl) m B >>= λ uBs →
     let (bB , uB) = headTailU uBs in

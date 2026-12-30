@@ -569,13 +569,33 @@ defmodule Muro.CliTest do
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, release)) == 2
     assert length(Regex.scan(~r/runs-on: \$\{\{ vars\.CI_RUNNER \}\}/, ci)) == 7
 
+    [_, after_agda] = String.split(ci, "\n  agda:\n", parts: 2)
+    [agda_job, after_agree] = String.split(after_agda, "\n  agda-agree:\n", parts: 2)
+    [agda_agree_job, _] = String.split(after_agree, "\n  visor:\n", parts: 2)
+    [publish_job, binaries_job] = String.split(text, "\n  binaries:\n", parts: 2)
+
     # Agda is gated by the changes job, never by a workflow paths: filter,
     # so the required Agda check reports (as skipped) on every pull request.
+    # It also waits for publish so Hex and tag runs first on main, while
+    # keeping !cancelled() so a skipped or failed publish (or failed
+    # changes or Elixir) does not skip Agda.
     refute ci =~ ~r/^\s*paths(-ignore)?:/m
-    assert ci =~ "needs: [changes, elixir]"
-    assert ci =~ "needs.changes.outputs.agda != 'false'"
+    assert agda_job =~ ~r/^\s*needs: \[changes, elixir, publish\]$/m
+    assert agda_job =~ "if: ${{ !cancelled() && needs.changes.outputs.agda != 'false' }}"
+    refute agda_job =~ "needs.publish.result"
     assert ci =~ "git diff --no-renames --name-only HEAD^1 HEAD"
     assert ci =~ ~S"^(agda/|Makefile$|scripts/agda_plan\.py$|\.github/workflows/ci\.yml$)"
+
+    # Agda agreement waits for Agda (and transitively publish) and still
+    # runs when Agda is skipped on pull requests that do not touch Agda.
+    assert agda_agree_job =~ ~r/^\s*needs: \[changes, elixir, agda\]$/m
+    assert agda_agree_job =~ "!cancelled()"
+
+    assert agda_agree_job =~
+             "(needs.elixir.result == 'success' || needs.elixir.result == 'skipped')"
+
+    assert agda_agree_job =~ "(needs.agda.result == 'success' || needs.agda.result == 'skipped')"
+    refute agda_agree_job =~ "needs.publish.result"
 
     # Elixir and muro_visor are skipped, and Docs runs, only when the
     # changes job found nothing but documentation.
@@ -587,8 +607,11 @@ defmodule Muro.CliTest do
 
     # The publish job is queued only after Elixir succeeds, so it never
     # holds a runner while waiting, and it runs only for a push to main.
-    assert text =~ "needs: elixir"
-    assert text =~ "if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    # Neither publish nor binaries depends on Agda, avoiding any cycle.
+    assert publish_job =~ ~r/^\s*needs: elixir$/m
+    assert publish_job =~ "if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert binaries_job =~ ~r/^\s*needs: publish$/m
+    assert binaries_job =~ "if: needs.publish.outputs.release == 'true'"
     assert text =~ "group: publish-hex-main"
     refute text =~ "check-runs"
     refute ci =~ "check_name=Elixir"
