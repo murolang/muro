@@ -1148,15 +1148,35 @@ def batchLaneState : run Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchStat
             (vlookup U32 m j dq1s) (vlookup U32 m j dq2s)
             (vlookup U32 m j sts)) i
 
+-- Symmetric length-synchronization combinator (identity on well-typed Vec U32 n;
+-- formally proved by vecSync-id). Ensures strict and lazy evaluation agree on
+-- untied lengths in differential IR testing without altering any WGSL kernel.
+def vecSync : run Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (_ : Vec U32 k) → Vec U32 k → Vec U32 k)
+      | vnil => λ (ys0 : Vec U32 0) →
+          let (_, _) =
+            (match ys0 motive (λ (m : Nat) → λ (_ : Vec U32 m) → (U32 × Vec U32 m))
+              | vnil => (toU32 0, vnil)
+              | vcons _ _ _ => 0)
+          in vnil
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          let (_, ys2) = vsplit U32 m ys1 in
+          vcons m x (vecSync m xs1 ys2)) ys
+
 def batchVxFromParts : run
     Π (-n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Vec U32 n :=
   λ (-n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) →
-    batchFpSub n (batchFpMul n vpars (batchCos n ths)) (batchFpMul n vperps (batchSin n ths))
+    batchFpSub n
+      (batchFpMul n (vecSync n (vecSync n vpars ths) vperps) (batchCos n ths))
+      (batchFpMul n vperps (batchSin n ths))
 
 def batchVyFromParts : run
     Π (-n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Vec U32 n :=
   λ (-n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) →
-    batchFpAdd n (batchFpMul n vpars (batchSin n ths)) (batchFpMul n vperps (batchCos n ths))
+    batchFpAdd n
+      (batchFpMul n (vecSync n (vecSync n vpars ths) vperps) (batchSin n ths))
+      (batchFpMul n vperps (batchCos n ths))
 
 def batchStepFromDrives : run
     Π (n : Nat) →
@@ -1168,12 +1188,14 @@ def batchStepFromDrives : run
   λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
   λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
     batchState n
-      (batchFpAdd n xs (batchVxFromParts n
-        (batchBodyTheta n tbs (batchFpSub n q1s q2s))
-        (batchFpAdd n
-          (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
-          (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
-        (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))))
+      (batchFpAdd n
+        (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s)
+        (batchVxFromParts n
+          (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+          (batchFpAdd n
+            (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+            (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+          (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s))))
       (batchFpAdd n ys (batchVyFromParts n
         (batchBodyTheta n tbs (batchFpSub n q1s q2s))
         (batchFpAdd n
@@ -1200,7 +1222,9 @@ def batchStepReward : run Π (-n : Nat) → Π (bs : BatchState n) → Π (+acts
       | batchState m _ _ tbs q1s q2s dq1s dq2s _ => λ (+as : Vec U32 m) →
           batchReward m
             (batchVxFromParts m
-              (batchBodyTheta m tbs (batchFpSub m q1s q2s))
+              (batchBodyTheta m
+                (vecSync m (vecSync m (vecSync m (vecSync m (vecSync m tbs q1s) q2s) dq1s) dq2s) as)
+                (batchFpSub m q1s q2s))
               (batchFpAdd m
                 (batchVparDiag m (batchFpMul m q1s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))
                                  (batchFpMul m q2s (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
@@ -1478,11 +1502,36 @@ def batch-incstep-lane : evidence Π (n : Nat) → Π (sts : Vec U32 n) → Π (
   λ (n : Nat) → λ (sts : Vec U32 n) → λ (i : Fin n) →
     gmap-lane U32 U32 n i (λ (st : U32) → incStepU32 st) sts
 
+def vecSync-id : evidence Π (-n : Nat) → Π (xs : Vec U32 n) → Π (ys : Vec U32 n) →
+                          {vecSync n xs ys ≡ xs : Vec U32 n} :=
+  λ (-n : Nat) → λ (xs : Vec U32 n) → λ (ys : Vec U32 n) →
+    (match xs motive (λ (k : Nat) → λ (vs : Vec U32 k) → Π (zs : Vec U32 k) → {vecSync k vs zs ≡ vs : Vec U32 k})
+      | vnil => λ (ys0 : Vec U32 0) →
+          (match ys0 motive (λ (k : Nat) → λ (zs : Vec U32 k) →
+             (match k motive (λ (q : Nat) → Vec U32 q → Type)
+               | 0 => λ (zs0 : Vec U32 0) → {vecSync 0 vnil zs0 ≡ vnil : Vec U32 0}
+               | suc _ => λ (_ : Vec U32 (suc _)) → Unit) zs)
+            | vnil => refl
+            | vcons _ _ _ => tt)
+      | vcons m x xs1 => λ (ys1 : Vec U32 (suc m)) →
+          rewrite (vec-suc-eta U32 m ys1)
+            motive (λ zy → {let (_, ys2) = vsplit U32 m zy in vcons m x (vecSync m xs1 ys2)
+                            ≡ vcons m x xs1 : Vec U32 (suc m)}) in
+          cong (Vec U32 m) (Vec U32 (suc m)) (λ (t : Vec U32 m) → vcons m x t)
+            (vecSync m xs1 (vtail U32 m ys1)) xs1
+            (vecSync-id m xs1 (vtail U32 m ys1))) ys
+
 def batch-vx-parts-lane : evidence
     Π (n : Nat) → Π (+ths : Vec U32 n) → Π (+vpars : Vec U32 n) → Π (+vperps : Vec U32 n) → Π (+i : Fin n) →
     {vlookup U32 n i (batchVxFromParts n ths vpars vperps)
      ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32} :=
   λ (n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (vecSync-id n (vecSync n vpars ths) vperps)
+      motive (λ zv1 → {vlookup U32 n i (batchFpSub n (batchFpMul n zv1 (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)))
+                       ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (vecSync-id n vpars ths)
+      motive (λ zv2 → {vlookup U32 n i (batchFpSub n (batchFpMul n zv2 (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)))
+                       ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
     rewrite (batch-fpsub-lane n (batchFpMul n vpars (batchCos n ths)) (batchFpMul n vperps (batchSin n ths)) i)
       motive (λ z → {z ≡ stepVxFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
     rewrite (batch-fpmul-lane n vpars (batchCos n ths) i)
@@ -1505,6 +1554,12 @@ def batch-vy-parts-lane : evidence
     {vlookup U32 n i (batchVyFromParts n ths vpars vperps)
      ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32} :=
   λ (n : Nat) → λ (+ths : Vec U32 n) → λ (+vpars : Vec U32 n) → λ (+vperps : Vec U32 n) → λ (+i : Fin n) →
+    rewrite (vecSync-id n (vecSync n vpars ths) vperps)
+      motive (λ zv1 → {vlookup U32 n i (batchFpAdd n (batchFpMul n zv1 (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)))
+                       ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
+    rewrite (vecSync-id n vpars ths)
+      motive (λ zv2 → {vlookup U32 n i (batchFpAdd n (batchFpMul n zv2 (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)))
+                       ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
     rewrite (batch-fpadd-lane n (batchFpMul n vpars (batchSin n ths)) (batchFpMul n vperps (batchCos n ths)) i)
       motive (λ z → {z ≡ stepVyFromPartsU32 (vlookup U32 n i ths) (vlookup U32 n i vpars) (vlookup U32 n i vperps) : U32}) in
     rewrite (batch-fpmul-lane n vpars (batchSin n ths) i)
@@ -1818,6 +1873,31 @@ def batch-full-vy-lane : evidence
                    (nextDqU32 (vlookup U32 n i dr2s) (vlookup U32 n i q2s))) : U32}) in
     refl
 
+def vecSync7-id : evidence
+    Π (n : Nat) →
+    Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
+    Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) → Π (+sts : Vec U32 n) →
+    Π (+dr1s : Vec U32 n) → Π (+dr2s : Vec U32 n) →
+    {vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s
+     ≡ xs : Vec U32 n} :=
+  λ (n : Nat) →
+  λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) → λ (+tbs : Vec U32 n) →
+  λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
+  λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s) dr2s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts) dr1s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s) sts)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n xs ys) tbs) q1s) q2s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n xs ys) tbs) q1s)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n xs ys) tbs)
+      motive (λ z → {z ≡ xs : Vec U32 n}) in
+    vecSync-id n xs ys
+
 def batch-step-from-drives-lane : evidence
     Π (n : Nat) → Π (+i : Fin n) →
     Π (+xs : Vec U32 n) → Π (+ys : Vec U32 n) → Π (+tbs : Vec U32 n) →
@@ -1831,6 +1911,27 @@ def batch-step-from-drives-lane : evidence
   λ (+xs : Vec U32 n) → λ (+ys : Vec U32 n) → λ (+tbs : Vec U32 n) →
   λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) → λ (+sts : Vec U32 n) →
   λ (+dr1s : Vec U32 n) → λ (+dr2s : Vec U32 n) →
+    rewrite (vecSync7-id n xs ys tbs q1s q2s sts dr1s dr2s)
+      motive (λ zxs → {u32State
+         (vlookup U32 n i (batchFpAdd n zxs (batchVxFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i (batchFpAdd n ys (batchVyFromParts n
+           (batchBodyTheta n tbs (batchFpSub n q1s q2s))
+           (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
+                         (batchVparCross n (batchFpMul n q1s (batchNextDq n dr2s q2s)) (batchFpMul n q2s (batchNextDq n dr1s q1s))))
+           (batchVperp n (batchNextDq n dr1s q1s) (batchNextDq n dr2s q2s)))))
+         (vlookup U32 n i tbs)
+         (vlookup U32 n i (batchNextQ n q1s dr1s))
+         (vlookup U32 n i (batchNextQ n q2s dr2s))
+         (vlookup U32 n i (batchNextDq n dr1s q1s))
+         (vlookup U32 n i (batchNextDq n dr2s q2s))
+         (vlookup U32 n i (batchIncStep n sts))
+         ≡ stepStateFromDrivesU32 (vlookup U32 n i xs) (vlookup U32 n i ys) (vlookup U32 n i tbs)
+                                  (vlookup U32 n i q1s) (vlookup U32 n i q2s) (vlookup U32 n i sts)
+                                  (vlookup U32 n i dr1s) (vlookup U32 n i dr2s) : U32State}) in
     rewrite (batch-fpadd-lane n xs (batchVxFromParts n
                (batchBodyTheta n tbs (batchFpSub n q1s q2s))
                (batchFpAdd n (batchVparDiag n (batchFpMul n q1s (batchNextDq n dr1s q1s)) (batchFpMul n q2s (batchNextDq n dr2s q2s)))
@@ -2087,6 +2188,25 @@ def batch-step-lane : evidence
                                             (vlookup U32 m j as) : U32State}) in
           refl) i acts
 
+def vecSync5-id : evidence
+    Π (n : Nat) →
+    Π (+tbs : Vec U32 n) → Π (+q1s : Vec U32 n) → Π (+q2s : Vec U32 n) →
+    Π (+dq1s : Vec U32 n) → Π (+dq2s : Vec U32 n) → Π (+as : Vec U32 n) →
+    {vecSync n (vecSync n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s) as
+     ≡ tbs : Vec U32 n} :=
+  λ (n : Nat) →
+  λ (+tbs : Vec U32 n) → λ (+q1s : Vec U32 n) → λ (+q2s : Vec U32 n) →
+  λ (+dq1s : Vec U32 n) → λ (+dq2s : Vec U32 n) → λ (+as : Vec U32 n) →
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s) as)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n (vecSync n tbs q1s) q2s) dq1s) dq2s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n (vecSync n tbs q1s) q2s) dq1s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    rewrite (vecSync-id n (vecSync n tbs q1s) q2s)
+      motive (λ z → {z ≡ tbs : Vec U32 n}) in
+    vecSync-id n tbs q1s
+
 def batch-step-reward-lane : evidence
     Π (n : Nat) → Π (+i : Fin n) → Π (bs : BatchState n) → Π (+acts : Vec U32 n) →
     {vlookup U32 n i (batchStepReward n bs acts)
@@ -2097,6 +2217,24 @@ def batch-step-reward-lane : evidence
        {vlookup U32 k j (batchStepReward k b0 as)
         ≡ stepRewardU32 (batchLaneState k j b0) (vlookup U32 k j as) : U32})
       | batchState m xs ys tbs q1s q2s dq1s dq2s sts => λ (+j : Fin m) → λ (+as : Vec U32 m) →
+          rewrite (vecSync5-id m tbs q1s q2s dq1s dq2s as)
+            motive (λ ztb → {vlookup U32 m j
+              (batchReward m
+                (batchVxFromParts m
+                  (batchBodyTheta m ztb (batchFpSub m q1s q2s))
+                  (batchFpAdd m
+                    (batchVparDiag m (batchFpMul m q1s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))
+                                     (batchFpMul m q2s (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                    (batchVparCross m (batchFpMul m q1s (batchNextDq m (batchJointDrive2 m dq2s as) q2s))
+                                      (batchFpMul m q2s (batchNextDq m (batchJointDrive1 m dq1s as) q1s))))
+                  (batchVperp m (batchNextDq m (batchJointDrive1 m dq1s as) q1s)
+                                (batchNextDq m (batchJointDrive2 m dq2s as) q2s)))
+                as)
+              ≡ stepRewardU32 (u32State (vlookup U32 m j xs) (vlookup U32 m j ys)
+                                        (vlookup U32 m j tbs) (vlookup U32 m j q1s)
+                                        (vlookup U32 m j q2s) (vlookup U32 m j dq1s)
+                                        (vlookup U32 m j dq2s) (vlookup U32 m j sts))
+                              (vlookup U32 m j as) : U32}) in
           rewrite (batch-reward-lane m
                      (batchVxFromParts m
                        (batchBodyTheta m tbs (batchFpSub m q1s q2s))

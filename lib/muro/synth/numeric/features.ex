@@ -2,7 +2,8 @@ defmodule Muro.Synth.Numeric.Features do
   @moduledoc false
 
   # Generic numeric Feature Template Language (FTL), following the
-  # CSH-RL continuous feature template language (axis comparisons,
+  # CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+  # continuous feature template language (axis comparisons,
   # small-integer linear combinations over state coordinates, and
   # periodic square-wave phase oscillator predicates):
   # https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1

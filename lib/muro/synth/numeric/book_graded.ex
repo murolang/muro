@@ -23,7 +23,8 @@ defmodule Muro.Synth.Numeric.BookGraded do
   #     net progress from every state in `init-box`
   #     (`concrete-init-horizon-net-progress`,
   #     `concrete-init-horizon-strictly-positive`);
-  #   * formally proves the CSH-RL finite state abstraction (`AbsState`,
+  #   * formally proves the CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+  #     finite state abstraction (`AbsState`,
   #     `project`, `embed`, `abs-section`, `policy-factors-through-abs`),
   #     quotient homomorphism (`QState`, `q-coindHomo`,
   #     `lift-quotient-coindHomo`, `abs-coindHomo`,
@@ -3149,7 +3150,8 @@ defmodule Muro.Synth.Numeric.BookGraded do
   end
 
   # ---------------------------------------------------------------------------
-  # 6. CSH-RL Finite Abstraction, Quotient Homomorphism, Optimality & Transfer
+  # 6. CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+  #    Finite Abstraction, Quotient Homomorphism, Optimality & Transfer
   # ---------------------------------------------------------------------------
 
   defp build_cshrl_section(host, policy_prog, cegar) do
