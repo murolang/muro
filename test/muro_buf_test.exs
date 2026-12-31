@@ -1343,6 +1343,11 @@ defmodule Muro.BufTest do
       assert {:error, "haskell: unsupported Buf in touch"} = Muro.emit_haskell(path)
       assert {:error, "bend: unsupported Buf in touch"} = Muro.emit_bend(path)
       assert {:error, "cobol: unsupported Buf in touch"} = Muro.emit_cobol(path)
+      assert {:error, "verilog: unsupported Buf in touch"} = Muro.emit_verilog(path)
+
+      assert {:error, "verilog:scope: run touch: withBuf (Buf) is outside the Verilog fragment"} =
+               Muro.emit_verilog(path, explain: true)
+
       assert {:error, "asm:scope: run touch: Buf"} = Muro.emit_asm(path)
       assert {:error, "mbi:buf in touch"} = Muro.emit_mbi(path)
       assert {:error, "elixir: unsupported Buf in touch"} = Muro.Run.eval(path, "touch", [])
@@ -1376,6 +1381,7 @@ defmodule Muro.BufTest do
       lev_path = Path.expand("../examples/levenshtein_buf.muro", __DIR__)
       assert {:error, "c:unsupported: run InitState: Buf"} = Muro.emit_rattle(lev_path)
       assert {:error, "cobol: unsupported Buf in InitState"} = Muro.emit_cobol(lev_path)
+      assert {:error, "verilog: unsupported Buf in InitState"} = Muro.emit_verilog(lev_path)
 
       assert {:error, "elixir: unsupported Buf in InitState"} =
                Muro.Run.eval(lev_path, "levenshtein", [~s|b"a"|, ~s|b"b"|])
@@ -1924,6 +1930,12 @@ defmodule Muro.BufTest do
       assert {:error, "haskell: unsupported Buf in id-buf"} = Muro.emit_haskell(alias_path)
       assert {:error, "bend: unsupported Buf in id-buf"} = Muro.emit_bend(alias_path)
       assert {:error, "cobol: unsupported Buf in id-buf"} = Muro.emit_cobol(alias_path)
+      assert {:error, "verilog: unsupported Buf in id-buf"} = Muro.emit_verilog(alias_path)
+
+      assert {:error,
+              "verilog:scope: run id-buf: parameter b uses Buf, which is outside the Verilog fragment"} =
+               Muro.emit_verilog(alias_path, explain: true)
+
       assert {:error, "asm:scope: run id-buf: Buf"} = Muro.emit_asm(alias_path)
       assert {:error, "mbi:buf in id-buf"} = Muro.emit_mbi(alias_path)
 
@@ -3597,6 +3609,413 @@ defmodule Muro.BufTest do
 
       assert Muro.IR.buf_alias_layout_in(shadow_nu_book, {:var, "WildNu"}) ==
                {:ok, {:stream, {:buf, :u32}}}
+    end
+
+    test "C header dependency ordering for Opt Stream/Atom, non-emitted polymorphic Data Opt args, and polymorphic Opt refusal" do
+      dir = tmp_dir("opt_header_deps")
+
+      # Reproducers (a) and (b): polymorphic 3-tuple Data carrying Opt (Stream ...) or Opt Atom
+      # in run parameters, nested pair/Opt positions, and data fields must not emit unused Opt
+      # typedefs and must compile cleanly both unprefixed and with c_prefix:.
+      twobox_cases = [
+        {"rep_a_twobox_opt_stream", "muro__opt_stream_u32",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt (Stream U32))) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt (Stream U32))) → toU32 0
+         """},
+        {"rep_a_twobox_opt_stream_export", "muro__opt_stream_u32",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def idS : run Π (s : Stream U32) → Stream U32 :=
+           λ (s : Stream U32) → s
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt (Stream U32))) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt (Stream U32))) → toU32 0
+         """},
+        {"rep_a_twobox_pair_opt_stream", "muro__opt_stream_u32",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def go : run Π (x : TwoBox (Buf U32) (U32 × Opt (Stream U32))) → U32 :=
+           λ (_x : TwoBox (Buf U32) (U32 × Opt (Stream U32))) → toU32 0
+         """},
+        {"rep_a_twobox_opt_opt_stream", "muro__opt_stream_u32",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt (Opt (Stream U32)))) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt (Opt (Stream U32)))) → toU32 0
+         """},
+        {"rep_a_field_twobox_opt_stream", "muro__opt_stream_u32",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         data Hold : Type where
+           mkH : Π (x : TwoBox (Buf U32) (Opt (Stream U32))) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"rep_b_twobox_opt_atom_nolit", "muro__opt_d_Atom",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt Atom)) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt Atom)) → toU32 0
+         """},
+        {"rep_b_twobox_opt_atom_lit", "muro__opt_d_Atom",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def a : run Atom := :ok
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt Atom)) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt Atom)) → toU32 0
+         """},
+        {"rep_b_twobox_pair_opt_atom", "muro__opt_d_Atom",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def a : run Atom := :ok
+
+         def go : run Π (x : TwoBox (Buf U32) (U32 × Opt Atom)) → U32 :=
+           λ (_x : TwoBox (Buf U32) (U32 × Opt Atom)) → toU32 0
+         """},
+        {"rep_b_twobox_opt_opt_atom", "muro__opt_d_Atom",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         def a : run Atom := :ok
+
+         def go : run Π (x : TwoBox (Buf U32) (Opt (Opt Atom))) → U32 :=
+           λ (_x : TwoBox (Buf U32) (Opt (Opt Atom))) → toU32 0
+         """},
+        {"rep_b_field_twobox_opt_atom", "muro__opt_d_Atom",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         data Hold : Type where
+           mkH : Π (x : TwoBox (Buf U32) (Opt Atom)) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"twobox_opt_poly_param_field", "muro__opt_opaque",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+
+         data Hold (A : Type) : Type where
+           mkH : Π (x : TwoBox (Buf U32) (Opt A)) → Hold A
+
+         def ok : run Nat := 0
+         """}
+      ]
+
+      for {name, absent_opt, src} <- twobox_cases,
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        tag = "#{name}_#{mode}"
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, opts)
+        refute File.read!(hp) =~ absent_opt
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}.o")
+      end
+
+      # Payload validation still rejects invalid Opt payloads inside polymorphic Data arguments.
+      for {name, expected, src} <- [
+            {"twobox_opt_buf_param", "c:unboxed: run go: Opt of buffer",
+             """
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             def go : run Π (x : TwoBox (Buf U32) (Opt (Buf U8))) → U32 :=
+               λ (_x : TwoBox (Buf U32) (Opt (Buf U8))) → toU32 0
+             """},
+            {"twobox_opt_unboxed_param", "c:unboxed: run go: Opt of unboxed data",
+             """
+             unboxed data Wrap : Type where
+               mkW : U32 → Wrap
+
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             def go : run Π (x : TwoBox (Buf U32) (Opt Wrap)) → U32 :=
+               λ (_x : TwoBox (Buf U32) (Opt Wrap)) → toU32 0
+             """},
+            {"twobox_opt_buf_field", "c:unboxed: type Hold: Opt of buffer",
+             """
+             data TwoBox (A : Type) (B : Type) : Type where
+               tbox : A → B → TwoBox A B
+
+             data Hold : Type where
+               mkH : Π (x : TwoBox (Buf U32) (Opt (Buf U8))) → Hold
+
+             def ok : run Nat := 0
+             """}
+          ] do
+        p = write_muro!(dir, "#{name}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
+      end
+
+      # Reproducer (c) and Nit 1: direct Opt (Stream ...), Opt Atom, nested Opts, data fields,
+      # spec-aliased Stream/Buf fields, Atom without literals, and full Opt payload matrix
+      # declare dependencies before Opt structs and compile cleanly both prefixed and unprefixed.
+      direct_cases = [
+        {"rep_c_field_opt_stream_buf",
+         """
+         data Hold : Type where
+           mkH : Π (x : Opt (Stream (Buf U32))) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"rep_c_field_alias_opt_stream_buf",
+         """
+         def BufS : spec Type := Stream (Buf U32)
+
+         data Hold : Type where
+           mkH : Π (x : Opt BufS) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"nit1_direct_opt_stream",
+         """
+         def go : run Π (x : Opt (Stream U32)) → U32 :=
+           λ (_x : Opt (Stream U32)) → toU32 0
+         """},
+        {"nit1_direct_opt_stream_with_export",
+         """
+         def idS : run Π (s : Stream U32) → Stream U32 :=
+           λ (s : Stream U32) → s
+
+         def go : run Π (x : Opt (Stream U32)) → U32 :=
+           λ (_x : Opt (Stream U32)) → toU32 0
+         """},
+        {"nit1_direct_opt_opt_stream",
+         """
+         def go : run Π (x : Opt (Opt (Stream U32))) → U32 :=
+           λ (_x : Opt (Opt (Stream U32))) → toU32 0
+         """},
+        {"nit1_field_opt_stream",
+         """
+         data Hold : Type where
+           mkH : Π (x : Opt (Stream U32)) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"nit1_direct_opt_atom_nolit",
+         """
+         def go : run Π (x : Opt Atom) → U32 :=
+           λ (_x : Opt Atom) → toU32 0
+         """},
+        {"nit1_direct_opt_atom_lit",
+         """
+         def a : run Atom := :ok
+
+         def go : run Π (x : Opt Atom) → U32 :=
+           λ (_x : Opt Atom) → toU32 0
+         """},
+        {"nit1_direct_opt_opt_atom",
+         """
+         def a : run Atom := :ok
+
+         def go : run Π (x : Opt (Opt Atom)) → U32 :=
+           λ (_x : Opt (Opt Atom)) → toU32 0
+         """},
+        {"nit1_direct_atom_nolit",
+         """
+         def go : run Π (x : Atom) → U32 :=
+           λ (_x : Atom) → toU32 0
+         """},
+        {"nit1_field_opt_atom_nolit",
+         """
+         data Hold : Type where
+           mkH : Π (x : Opt Atom) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"nit1_field_opt_atom_lit",
+         """
+         def a : run Atom := :ok
+
+         data Hold : Type where
+           mkH : Π (x : Opt Atom) → Hold
+
+         def ok : run Nat := 0
+         """},
+        {"nit1_pair_atom_unpack_nolit",
+         """
+         def go : run Π (p : U32 × Atom) → U32 :=
+           λ (p : U32 × Atom) → let (n, _a) = p in n
+         """},
+        {"nit1_internal_stream_alias",
+         """
+         def MyS : spec Type := Stream U32
+
+         def helper : run internal Π (s : MyS) → U32 :=
+           λ (_s : MyS) → toU32 0
+
+         def ok : run U32 := toU32 1
+         """},
+        {"opt_matrix_all_payloads",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         data Color : Type where
+           red : Color
+           blue : Color
+
+         def a : run Atom := :ok
+
+         data AllOpts : Type where
+           mkAll :
+             Π (s : Opt String) →
+             Π (sl : Opt Slice) →
+             Π (st : Opt (Stream U32)) →
+             Π (at : Opt Atom) →
+             Π (pr : Opt (U32 × U8)) →
+             Π (en : Opt Color) →
+             Π (bx : Opt (Box U32)) →
+             Π (bb : Opt (Box (Buf U32))) →
+             Π (oo : Opt (Opt U32)) →
+             AllOpts
+
+         def noneSl : run Opt Slice := wnone
+         def noneOO : run Opt (Opt U32) := wnone
+
+         def directSome : run Π (x : U32) → U32 :=
+           λ (x : U32) →
+             match (wsome x) motive (λ _ → U32)
+               | wsome v => v
+               | wnone => toU32 0
+
+         def go : run Π (x : AllOpts) → U32 :=
+           λ (_x : AllOpts) → toU32 0
+         """}
+      ]
+
+      for {name, src} <- direct_cases,
+          {mode, opts} <- [{"plain", [nif: false]}, {"pref", [nif: false, c_prefix: "p_"]}] do
+        tag = "#{name}_#{mode}"
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:ok, [hp, cp]} = Muro.emit_c(p, opts)
+
+        if name == "nit1_direct_opt_stream_with_export" do
+          assert File.read!(hp) =~ "typedef struct muro__stream muro__stream;"
+          refute File.read!(cp) =~ "typedef struct muro__stream muro__stream;"
+        end
+
+        assert :ok = cc!(dir, ["-c", Path.basename(cp)], "#{tag}.o")
+      end
+
+      # Nit 2: Opt with a polymorphic/opaque payload (WrapOpt and polymorphic Opt A) is refused
+      # with a clear named error rather than emitting invalid `void *` conversions.
+      for {name, expected, src} <- [
+            {"nit2_wrapopt_u32", "c:unsupported: run go: Opt of polymorphic payload",
+             """
+             data WrapOpt (A : Type) : Type where
+               mkWO : Opt A → WrapOpt A
+
+             def go : run Π (w : WrapOpt U32) → U32 :=
+               λ (w : WrapOpt U32) →
+                 match w motive (λ _ → U32)
+                   | mkWO o =>
+                     match o motive (λ _ → U32)
+                       | wsome v => v
+                       | wnone => toU32 0
+             """},
+            {"nit2_wrapopt_nat", "c:unsupported: run go: Opt of polymorphic payload",
+             """
+             data WrapOpt (A : Type) : Type where
+               mkWO : Opt A → WrapOpt A
+
+             def go : run Π (w : WrapOpt Nat) → Nat :=
+               λ (w : WrapOpt Nat) →
+                 match w motive (λ _ → Nat)
+                   | mkWO o =>
+                     match o motive (λ _ → Nat)
+                       | wsome v => v
+                       | wnone => 0
+             """},
+            {"nit2_wrapopt_unused", "c:unsupported: type WrapOpt: Opt of polymorphic payload",
+             """
+             data WrapOpt (A : Type) : Type where
+               mkWO : Opt A → WrapOpt A
+
+             def ok : run Nat := 0
+             """},
+            {"nit2_wrapopt_nested", "c:unsupported: type WrapOpt2: Opt of polymorphic payload",
+             """
+             data WrapOpt2 (A : Type) : Type where
+               mkWO2 : Opt (Opt A) → WrapOpt2 A
+
+             def ok : run Nat := 0
+             """},
+            {"nit2_poly_opt_id", "c:unsupported: run idOpt: Opt of polymorphic payload",
+             """
+             def idOpt : run Π (-A : Type) → Π (o : Opt A) → Opt A :=
+               λ (-A : Type) → λ (o : Opt A) → o
+             """}
+          ] do
+        p = write_muro!(dir, "#{name}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
+      end
+
+      # Verilog --explain lists Buf runs alongside other out-of-fragment runs and still refuses
+      # books where Buf only appears in a data declaration.
+      v_explain_p =
+        write_muro!(dir, "verilog_buf_explain.muro", """
+        def touch : run U32 :=
+          withBuf U32 (toU64 2) (toU32 0) U32 (λ (b : Buf U32) →
+            let (v, _b1) = bufGet b (toU64 0) in
+            match v motive (λ _ → U32)
+              | wsome x => x
+              | wnone => toU32 0)
+
+        def badStr : run String := "hi"
+        """)
+
+      assert :ok = Muro.check_file(v_explain_p)
+      assert {:error, "verilog: unsupported Buf in touch"} = Muro.emit_verilog(v_explain_p)
+
+      assert {:error, explain_msg} = Muro.emit_verilog(v_explain_p, explain: true)
+
+      assert explain_msg =~
+               "verilog:scope: run touch: withBuf (Buf) is outside the Verilog fragment"
+
+      assert explain_msg =~
+               "verilog:scope: run badStr: result uses String, which is outside the Verilog fragment"
+
+      v_data_p =
+        write_muro!(dir, "verilog_buf_data.muro", """
+        data Holder : Type where
+          mkH : Buf U32 → Holder
+
+        def ok : run U32 := toU32 0
+        """)
+
+      assert :ok = Muro.check_file(v_data_p)
+      assert {:error, "verilog: unsupported Buf in Holder"} = Muro.emit_verilog(v_data_p)
+
+      assert {:error, "verilog: unsupported Buf in Holder"} =
+               Muro.emit_verilog(v_data_p, explain: true)
     end
   end
 end

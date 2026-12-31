@@ -207,7 +207,7 @@ defmodule Muro.Emit.C do
   @doc false
   def generated_samples do
     tags = ~w(
-      nat unit pair stream atom slot
+      nat unit pair stream atom atom_empty slot
       zero suc tt nat_new mk_pair stream_new slot_ptr slot_void
       ALLOC ALLOC_DEFAULT FREE tt_obj
       field_tag field_suc field_fst field_snd field_step field_seed field_env
@@ -415,19 +415,24 @@ defmodule Muro.Emit.C do
         f32? = Muro.Emit.Gfold2.any_in_funs?(looped)
 
         with :ok <- Emit.refuse_may_fail(book),
-             {:ok, opt_src} <- opt_typedefs(funs, book, bytes?, prefix),
+             {:ok, opt_src, emitted_opts} <- opt_typedefs(funs, book, bytes?, prefix),
              {:ok, sess_h, sess_c} <-
                Muro.Emit.C.Session.fragments(book, path, nm, sigs,
                  c_prefix: prefix,
                  stem: stem
                ) do
-          header = header(book, sigs, stem, nm, opt_src, bytes?, strings?, kinds, prefix)
+          atom? = atom_declared?(book, sigs, funs, emitted_opts)
+          stream? = stream_declared?(sigs, book, emitted_opts)
+
+          header =
+            header(book, sigs, stem, nm, opt_src, bytes?, strings?, kinds, atom?, stream?, prefix)
 
           source =
             source(
               book,
               runs,
               sigs,
+              funs,
               texts,
               extras,
               stem,
@@ -436,6 +441,7 @@ defmodule Muro.Emit.C do
               bytes?,
               strings?,
               f32?,
+              stream?,
               prefix
             )
 
@@ -2305,45 +2311,49 @@ defmodule Muro.Emit.C do
          st,
          expect
        ) do
-    {sname, st} = news(st)
-    {tname, fresh, st} = slot(st)
-    st = %{st | scope: st.base_scope}
-
-    with {:ok, {npre, nex, nlay, st}} <- emit_ir(n, env, st, expect),
-         {:ok, nfit} <- fit_ok(nex, nlay, expect, st) do
+    if opaque_opt_payload?({:opt, pay}) do
+      {:error, "c:unsupported: Opt of polymorphic payload"}
+    else
+      {sname, st} = news(st)
+      {tname, fresh, st} = slot(st)
       st = %{st | scope: st.base_scope}
-      saved_slot_inst = Map.get(st, :slot_inst, %{})
 
-      {bind, env1, st} =
-        if uses?(s, y) do
-          {yname, scope} = Name.bind(spell(y), st.scope)
-          st = %{st | scope: scope} |> Map.put(:slot_inst, Map.delete(saved_slot_inst, y))
-          decl = "#{ctype(pay, st.book, st.prefix)}#{yname} = #{sname}.val;"
-          {decl, [{y, yname, pay} | env], st}
-        else
-          {"", env, st}
+      with {:ok, {npre, nex, nlay, st}} <- emit_ir(n, env, st, expect),
+           {:ok, nfit} <- fit_ok(nex, nlay, expect, st) do
+        st = %{st | scope: st.base_scope}
+        saved_slot_inst = Map.get(st, :slot_inst, %{})
+
+        {bind, env1, st} =
+          if uses?(s, y) do
+            {yname, scope} = Name.bind(spell(y), st.scope)
+            st = %{st | scope: scope} |> Map.put(:slot_inst, Map.delete(saved_slot_inst, y))
+            decl = "#{ctype(pay, st.book, st.prefix)}#{yname} = #{sname}.val;"
+            {decl, [{y, yname, pay} | env], st}
+          else
+            {"", env, st}
+          end
+
+        with {:ok, {spre, sex, slay, st}} <- emit_ir(s, env1, st, expect),
+             {:ok, sfit} <- fit_ok(sex, slay, expect, st) do
+          stmt =
+            squash([
+              pre,
+              slot_init(fresh, expect, tname, st),
+              "{",
+              "#{ctype({:opt, pay}, st.book, st.prefix)}#{sname} = #{ex};",
+              "if (#{sname}.tag) {",
+              bind,
+              spre,
+              assign(tname, sfit),
+              "} else {",
+              npre,
+              assign(tname, nfit),
+              "}",
+              "}"
+            ])
+
+          {:ok, {stmt, tname, Map.put(st, :slot_inst, saved_slot_inst)}}
         end
-
-      with {:ok, {spre, sex, slay, st}} <- emit_ir(s, env1, st, expect),
-           {:ok, sfit} <- fit_ok(sex, slay, expect, st) do
-        stmt =
-          squash([
-            pre,
-            slot_init(fresh, expect, tname, st),
-            "{",
-            "#{ctype({:opt, pay}, st.book, st.prefix)}#{sname} = #{ex};",
-            "if (#{sname}.tag) {",
-            bind,
-            spre,
-            assign(tname, sfit),
-            "} else {",
-            npre,
-            assign(tname, nfit),
-            "}",
-            "}"
-          ])
-
-        {:ok, {stmt, tname, Map.put(st, :slot_inst, saved_slot_inst)}}
       end
     end
   end
@@ -3067,10 +3077,18 @@ defmodule Muro.Emit.C do
     {tmp, st} = news(st)
 
     pre =
-      if ty == opt_name(:string) do
-        "#{ty} #{tmp} = {.tag = 0, .val = #{g("str_empty")}()};"
-      else
-        "#{ty} #{tmp};\n#{tmp}.tag = 0;\n#{tmp}.val = 0;"
+      cond do
+        ty == opt_name(:string) ->
+          "#{ty} #{tmp} = {.tag = 0, .val = #{g("str_empty")}()};"
+
+        ty == opt_name(:slice) ->
+          "#{ty} #{tmp} = {.tag = 0, .val = #{g("slice_empty")}()};"
+
+        String.starts_with?(ty, g("opt_opt") <> "_") ->
+          "#{ty} #{tmp} = {0};"
+
+        true ->
+          "#{ty} #{tmp};\n#{tmp}.tag = 0;\n#{tmp}.val = 0;"
       end
 
     {:ok, {pre, tmp, {:opt_none, ty}, st}}
@@ -3341,7 +3359,7 @@ defmodule Muro.Emit.C do
   defp opt_typedefs(funs, book, bytes?, prefix) do
     extra = if bytes?, do: [{:opt, :u8}], else: []
 
-    payloads =
+    raw_lays =
       (funs ++ extra ++ data_field_opts(book))
       |> Enum.flat_map(fn
         fun when is_map(fun) ->
@@ -3350,18 +3368,76 @@ defmodule Muro.Emit.C do
         lay ->
           [lay]
       end)
-      |> Enum.flat_map(&opt_payloads/1)
+
+    check_payloads =
+      raw_lays
+      |> Enum.flat_map(&opt_validation_payloads/1)
+      |> Enum.uniq()
+
+    emit_payloads =
+      raw_lays
+      |> Enum.flat_map(&opt_emit_payloads/1)
       |> Enum.uniq()
 
     cond do
-      Enum.any?(payloads, &Rep.value_opt_payload?(book, &1)) ->
+      Enum.any?(check_payloads, &Rep.value_opt_payload?(book, &1)) ->
         {:error, "c:unboxed: Opt of unboxed data"}
 
-      Enum.any?(payloads, &buf_opt_payload?/1) ->
+      Enum.any?(check_payloads, &buf_opt_payload?/1) ->
         {:error, "c:unboxed: Opt of buffer"}
 
+      err = opaque_opt_fault(funs, book, emit_payloads) ->
+        {:error, err}
+
       true ->
-        emit_opt_typedefs(payloads, book, prefix)
+        case emit_opt_typedefs(emit_payloads, book, prefix) do
+          {:ok, src} -> {:ok, src, emit_payloads}
+          {:error, _} = err -> err
+        end
+    end
+  end
+
+  defp opaque_opt_payload?({:opt, p}) when p in [:opaque, :slot], do: true
+  defp opaque_opt_payload?({:opt, inner}), do: opaque_opt_payload?(inner)
+  defp opaque_opt_payload?(_), do: false
+
+  defp opaque_opt_fault(funs, book, emit_payloads) do
+    if Enum.any?(emit_payloads, &opaque_opt_payload?/1) do
+      run_hit =
+        Enum.find_value(funs, fn fun ->
+          lays =
+            [fun.ret | Enum.map(fun.params, &Muro.IR.param_lay/1)] ++ collect_opts(fun.body, [])
+
+          if lays |> Enum.flat_map(&opt_emit_payloads/1) |> Enum.any?(&opaque_opt_payload?/1) do
+            "c:unsupported: run #{fun.name}: Opt of polymorphic payload"
+          end
+        end)
+
+      data_hit =
+        run_hit ||
+          Enum.find_value(data_defs(book), fn d ->
+            hit? =
+              Enum.any?(d.ctors, fn ctor ->
+                {pis, _} = telescope(ctor.type)
+
+                Enum.any?(pis, fn
+                  {:erased, _, _} ->
+                    false
+
+                  {_, a, _} ->
+                    book
+                    |> Rep.type_layout(a)
+                    |> opt_emit_payloads()
+                    |> Enum.any?(&opaque_opt_payload?/1)
+                end)
+              end)
+
+            if hit?, do: "c:unsupported: type #{d.name}: Opt of polymorphic payload"
+          end)
+
+      data_hit || "c:unsupported: Opt of polymorphic payload"
+    else
+      nil
     end
   end
 
@@ -3418,10 +3494,11 @@ defmodule Muro.Emit.C do
   defp collect_opts(tm, acc) when is_list(tm), do: Enum.reduce(tm, acc, &collect_opts/2)
   defp collect_opts(_tm, acc), do: acc
 
-  # A checked word or a division is Opt even when no binder mentions Opt.
+  # A checked word, division, or wsome is Opt even when no binder mentions Opt.
   defp carried_opt({:opt, _} = lay), do: lay
   defp carried_opt({:bget, _, _}), do: {:opt, :u8}
   defp carried_opt({:aget, _, _}), do: {:opt, :u8}
+  defp carried_opt({:wrd, k, :some, _}), do: {:opt, k}
   defp carried_opt({:wrd, k, op, _}) when op in [:div, :rem, :cadd, :csub, :cmul], do: {:opt, k}
 
   defp carried_opt({:with_buf, elem, _, _, _, _, _}) when elem in [:u8, :u32, :u64, :i64],
@@ -3445,14 +3522,29 @@ defmodule Muro.Emit.C do
     end)
   end
 
-  defp opt_payloads({:opt, p} = lay), do: opt_payloads(p) ++ [lay]
-  defp opt_payloads({:pair, a, b}), do: opt_payloads(a) ++ opt_payloads(b)
-  defp opt_payloads({:stream, a}), do: opt_payloads(a)
-  defp opt_payloads({:data, _, args}) when is_list(args), do: Enum.flat_map(args, &opt_payloads/1)
+  # Full recursive walk for validation so invalid Opt payloads nested under
+  # Pair, Stream, or polymorphic Data arguments are always refused.
+  defp opt_validation_payloads({:opt, p} = lay), do: opt_validation_payloads(p) ++ [lay]
 
-  defp opt_payloads({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: [{:opt, k}]
+  defp opt_validation_payloads({:pair, a, b}),
+    do: opt_validation_payloads(a) ++ opt_validation_payloads(b)
 
-  defp opt_payloads(_), do: []
+  defp opt_validation_payloads({:stream, a}), do: opt_validation_payloads(a)
+
+  defp opt_validation_payloads({:data, _, args}) when is_list(args),
+    do: Enum.flat_map(args, &opt_validation_payloads/1)
+
+  defp opt_validation_payloads(_), do: []
+
+  # Collect only Opt structs that generated C code actually references.
+  # Pair, Stream, and polymorphic Data arguments are pointers (`void *`,
+  # `muro__stream *`, `D *`) or enums (`D`) and never reference inner Opt typedefs.
+  defp opt_emit_payloads({:opt, p} = lay), do: opt_nested_emits(p) ++ [lay]
+  defp opt_emit_payloads({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: [{:opt, k}]
+  defp opt_emit_payloads(_), do: []
+
+  defp opt_nested_emits({:opt, p} = lay), do: opt_nested_emits(p) ++ [lay]
+  defp opt_nested_emits(_), do: []
 
   # The option struct is printed before the data structs. A boxed
   # payload is a pointer, so the later struct completes it. A by-value
@@ -3691,7 +3783,7 @@ defmodule Muro.Emit.C do
     s |> String.split("\n") |> Enum.map_join("\n", &(pad <> &1))
   end
 
-  defp header(book, sigs, stem, nm, opts, bytes?, strings?, kinds, prefix) do
+  defp header(book, sigs, stem, nm, opts, bytes?, strings?, kinds, atom?, stream?, prefix) do
     guard = guard(stem)
 
     parts = [
@@ -3705,9 +3797,9 @@ defmodule Muro.Emit.C do
       if(strings?, do: string_header(), else: ""),
       if(kinds != [], do: buf_header(kinds), else: ""),
       data_typedefs(book, prefix),
+      if(atom?, do: atom_enum(book, nm), else: ""),
+      if(stream?, do: stream_typedef(), else: ""),
       opts,
-      atom_enum(book, nm),
-      stream_typedef(sigs, book),
       data_bodies(book, prefix),
       word_enum(book, stem, prefix),
       prototypes(sigs),
@@ -3730,7 +3822,22 @@ defmodule Muro.Emit.C do
     |> String.trim()
   end
 
-  defp source(book, runs, sigs, funs, extras, stem, nm, _opts, bytes?, strings?, f32?, prefix) do
+  defp source(
+         book,
+         runs,
+         sigs,
+         ir_funs,
+         funs,
+         extras,
+         stem,
+         nm,
+         _opts,
+         bytes?,
+         strings?,
+         f32?,
+         stream_declared?,
+         prefix
+       ) do
     {funs, extras, helpers} = inline_hot(funs, extras, book, prefix)
 
     internals =
@@ -3757,7 +3864,7 @@ defmodule Muro.Emit.C do
       if(strings?, do: "#include <string.h>\n" <> string_helpers(bytes?), else: ""),
       f32_block,
       pair_helpers(runs),
-      stream_helpers(runs, stream_declared?(sigs, book)),
+      stream_helpers(runs, sigs, ir_funs, stream_declared?),
       data_ctors(book, nm, sigs, prefix),
       internals,
       Enum.join(helpers, "\n"),
@@ -4407,10 +4514,73 @@ defmodule Muro.Emit.C do
   # `encode/1` has no underscore, so the tag cannot contain `__`.
   defp guard(stem), do: g("H_" <> Name.encode(stem))
 
+  defp atom_declared?(book, sigs, funs, emitted_opts) do
+    Ast.atoms(book) != [] or
+      Enum.any?(sigs, &sig_uses_atom?/1) or
+      data_field_atom?(book) or
+      Enum.any?(emitted_opts, &opt_uses_atom?/1) or
+      funs_use_atom?(funs)
+  end
+
+  defp sig_uses_atom?(sig) do
+    atom_ctype?(sig.ret) or Enum.any?(sig.params, fn {ty, _} -> atom_ctype?(ty) end)
+  end
+
+  defp atom_ctype?(ty), do: String.trim(ty) == String.trim(atom_ty())
+
+  defp data_field_atom?(book) do
+    Enum.any?(data_defs(book), fn d ->
+      Enum.any?(d.ctors, fn ctor ->
+        {pis, _} = telescope(ctor.type)
+
+        Enum.any?(pis, fn
+          {:erased, _, _} -> false
+          {_, a, _} -> atom_ctype?(host_field_ty(a, book, ""))
+        end)
+      end)
+    end)
+  end
+
+  defp opt_uses_atom?({:opt, {:data, "Atom"}}), do: true
+  defp opt_uses_atom?({:opt, {:data, "Atom", _}}), do: true
+  defp opt_uses_atom?({:opt, :atom}), do: true
+  defp opt_uses_atom?({:opt, inner}), do: opt_uses_atom?(inner)
+  defp opt_uses_atom?(_), do: false
+
+  defp funs_use_atom?(funs) do
+    Enum.any?(funs, fn fun ->
+      atom_lay?(fun.ret) or
+        Enum.any?(fun.params, &atom_lay?(IR.param_lay(&1))) or
+        ir_has_atom?(fun.body)
+    end)
+  end
+
+  defp atom_lay?(:atom), do: true
+  defp atom_lay?({:data, "Atom"}), do: true
+  defp atom_lay?({:data, "Atom", _}), do: true
+  defp atom_lay?({:opt, a}), do: atom_lay?(a)
+  defp atom_lay?({:pair, a, b}), do: atom_lay?(a) or atom_lay?(b)
+  defp atom_lay?({:stream, a}), do: atom_lay?(a)
+  defp atom_lay?(_), do: false
+
+  defp ir_has_atom?(:atom), do: true
+  defp ir_has_atom?({:data, "Atom"}), do: true
+  defp ir_has_atom?({:data, "Atom", _}), do: true
+  defp ir_has_atom?({:con, "Atom", _, _}), do: true
+  defp ir_has_atom?({:data, _, _}), do: false
+  defp ir_has_atom?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &ir_has_atom?/1)
+  defp ir_has_atom?(tm) when is_list(tm), do: Enum.any?(tm, &ir_has_atom?/1)
+  defp ir_has_atom?(_), do: false
+
   defp atom_enum(book, nm) do
     case Ast.atoms(book) do
       [] ->
-        ""
+        """
+        typedef enum {
+          #{g("atom_empty")} = 0
+        } #{g("atom")};
+        """
+        |> String.trim()
 
       names ->
         consts = Enum.map_join(names, ",\n  ", &atom_c(&1, nm))
@@ -4676,7 +4846,6 @@ defmodule Muro.Emit.C do
   defp string_lay?({:opt, a}), do: string_lay?(a)
   defp string_lay?({:pair, a, b}), do: string_lay?(a) or string_lay?(b)
   defp string_lay?({:stream, a}), do: string_lay?(a)
-  defp string_lay?({:data, _, args}) when is_list(args), do: Enum.any?(args, &string_lay?/1)
   defp string_lay?(_), do: false
 
   defp ir_has_string?(:string), do: true
@@ -4685,6 +4854,7 @@ defmodule Muro.Emit.C do
   defp ir_has_string?({:slen, _}), do: true
   defp ir_has_string?({:seq, _, _}), do: true
   defp ir_has_string?({:sbytes, _}), do: true
+  defp ir_has_string?({:data, _, _}), do: false
   defp ir_has_string?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &ir_has_string?/1)
   defp ir_has_string?(tm) when is_list(tm), do: Enum.any?(tm, &ir_has_string?/1)
   defp ir_has_string?(_), do: false
@@ -4821,7 +4991,6 @@ defmodule Muro.Emit.C do
   defp bytes_lay?({:opt, a}), do: bytes_lay?(a)
   defp bytes_lay?({:pair, a, b}), do: bytes_lay?(a) or bytes_lay?(b)
   defp bytes_lay?({:stream, a}), do: bytes_lay?(a)
-  defp bytes_lay?({:data, _, args}) when is_list(args), do: Enum.any?(args, &bytes_lay?/1)
   defp bytes_lay?(_), do: false
 
   defp ir_has_bytes?(:slice), do: true
@@ -4836,6 +5005,7 @@ defmodule Muro.Emit.C do
   defp ir_has_bytes?({:baft, _, _}), do: true
   defp ir_has_bytes?({:bfold, _, _, _, _}), do: true
   defp ir_has_bytes?({:sbytes, _}), do: true
+  defp ir_has_bytes?({:data, _, _}), do: false
   defp ir_has_bytes?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &ir_has_bytes?/1)
   defp ir_has_bytes?(tm) when is_list(tm), do: Enum.any?(tm, &ir_has_bytes?/1)
   defp ir_has_bytes?(_), do: false
@@ -7123,19 +7293,50 @@ defmodule Muro.Emit.C do
 
   defp exports_stream?(sigs) do
     Enum.any?(sigs, fn sig ->
-      sig.export and
-        (stream_ty?(sig.ret) or Enum.any?(sig.params, fn {ty, _} -> stream_ty?(ty) end))
+      sig.export and sig_uses_stream?(sig)
     end)
+  end
+
+  defp any_stream_sig?(sigs), do: Enum.any?(sigs, &sig_uses_stream?/1)
+
+  defp sig_uses_stream?(sig) do
+    stream_ty?(sig.ret) or Enum.any?(sig.params, fn {ty, _} -> stream_ty?(ty) end)
   end
 
   defp stream_ty?(ty), do: String.starts_with?(ty, g("stream") <> " ")
 
-  # A data field typed as a stream needs the typedef even when no
-  # signature exports a stream. The .c completes the struct only when a
-  # run uses one, and must not repeat the typedef.
-  defp stream_declared?(sigs, book) do
-    exports_stream?(sigs) or data_field_stream?(book)
+  # A data field or emitted Opt typed as a stream needs the typedef even
+  # when no signature exports a stream. The .c completes the struct only
+  # when a run uses one, and must not repeat the typedef.
+  defp stream_declared?(sigs, book, emitted_opts) do
+    exports_stream?(sigs) or data_field_stream?(book) or
+      Enum.any?(emitted_opts, &opt_uses_stream?/1)
   end
+
+  defp opt_uses_stream?({:opt, {:stream, _}}), do: true
+  defp opt_uses_stream?({:opt, inner}), do: opt_uses_stream?(inner)
+  defp opt_uses_stream?(_), do: false
+
+  defp funs_use_stream?(funs) do
+    Enum.any?(funs, fn fun ->
+      stream_lay?(fun.ret) or
+        Enum.any?(fun.params, &stream_lay?(IR.param_lay(&1))) or
+        ir_has_stream?(fun.body)
+    end)
+  end
+
+  defp stream_lay?({:stream, _}), do: true
+  defp stream_lay?({:opt, a}), do: stream_lay?(a)
+  defp stream_lay?({:pair, a, b}), do: stream_lay?(a) or stream_lay?(b)
+  defp stream_lay?(_), do: false
+
+  defp ir_has_stream?({:stream, _}), do: true
+  defp ir_has_stream?({:stream, _, _, _}), do: true
+  defp ir_has_stream?({:uncons, _}), do: true
+  defp ir_has_stream?({:data, _, _}), do: false
+  defp ir_has_stream?(tm) when is_tuple(tm), do: Enum.any?(Tuple.to_list(tm), &ir_has_stream?/1)
+  defp ir_has_stream?(tm) when is_list(tm), do: Enum.any?(tm, &ir_has_stream?/1)
+  defp ir_has_stream?(_), do: false
 
   defp data_field_stream?(book) do
     Enum.any?(data_defs(book), fn d ->
@@ -7150,43 +7351,49 @@ defmodule Muro.Emit.C do
     end)
   end
 
-  defp stream_typedef(sigs, book) do
+  defp stream_typedef do
     stream = g("stream")
-    if stream_declared?(sigs, book), do: "typedef struct #{stream} #{stream};", else: ""
+    "typedef struct #{stream} #{stream};"
   end
 
-  defp stream_helpers(runs, declared?) do
-    if mentions?(runs, &stream_form?/1) do
-      stream = g("stream")
-      seed = g("field_seed")
-      env = g("field_env")
-      step = g("field_step")
-      pair = g("pair")
-      new = g("stream_new")
-      p = g("p")
-      alloc = g("ALLOC")
-      decl = if declared?, do: "", else: "typedef struct #{stream} #{stream};"
+  defp stream_helpers(runs, sigs, funs, declared?) do
+    stream = g("stream")
 
-      """
-      #{decl}
-      struct #{stream} {
-        #{g("slot")} #{seed};
-        void *#{env};
-        #{pair} *(*#{step})(void *, #{g("slot")});
-      };
+    cond do
+      mentions?(runs, &stream_form?/1) ->
+        seed = g("field_seed")
+        env = g("field_env")
+        step = g("field_step")
+        pair = g("pair")
+        new = g("stream_new")
+        p = g("p")
+        alloc = g("ALLOC")
+        decl = if declared?, do: "", else: "typedef struct #{stream} #{stream};"
 
-      __attribute__((unused)) static #{stream} *#{new}(#{g("slot")} #{seed}, void *#{env}, #{pair} *(*#{step})(void *, #{g("slot")})) {
-        #{stream} *#{p} = #{alloc}(sizeof *#{p});
-        if (#{p} == 0) abort();
-        #{p}->#{seed} = #{seed};
-        #{p}->#{env} = #{env};
-        #{p}->#{step} = #{step};
-        return #{p};
-      }
-      """
-      |> String.trim()
-    else
-      ""
+        """
+        #{decl}
+        struct #{stream} {
+          #{g("slot")} #{seed};
+          void *#{env};
+          #{pair} *(*#{step})(void *, #{g("slot")});
+        };
+
+        __attribute__((unused)) static #{stream} *#{new}(#{g("slot")} #{seed}, void *#{env}, #{pair} *(*#{step})(void *, #{g("slot")})) {
+          #{stream} *#{p} = #{alloc}(sizeof *#{p});
+          if (#{p} == 0) abort();
+          #{p}->#{seed} = #{seed};
+          #{p}->#{env} = #{env};
+          #{p}->#{step} = #{step};
+          return #{p};
+        }
+        """
+        |> String.trim()
+
+      not declared? and (any_stream_sig?(sigs) or funs_use_stream?(funs)) ->
+        "typedef struct #{stream} #{stream};"
+
+      true ->
+        ""
     end
   end
 
