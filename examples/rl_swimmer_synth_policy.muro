@@ -4781,6 +4781,7 @@ def abs-safe-action-reward-lo : evidence
   λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-box s) →
     let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
     reward-box-lo-sound safe-box s a h1 h2
+
 def abs-phase-action-reward-hi : evidence
     Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
     Π (_ : InTree (inv-tree-at phi) s) →

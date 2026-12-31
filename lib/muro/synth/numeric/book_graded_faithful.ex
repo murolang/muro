@@ -1638,24 +1638,24 @@ defmodule Muro.Synth.Numeric.BookGradedFaithful do
 
     hi_defs =
       if host.has_reward_box_hi do
-        """
+        "\n\n" <>
+          ("""
+           def abs-phase-action-reward-hi : evidence
+               Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
+               Π (_ : InTree (inv-tree-at phi) s) →
+               Le (snd (step s a)) (reward-box-hi (phase-hull-at phi) a) :=
+             λ (+ phi : Nat) → λ (+ a : Action) → λ (+ s : State) → λ (h : InTree (inv-tree-at phi) s) →
+               let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s h in
+               reward-box-hi-sound (phase-hull-at phi) s a (c-in-tree-in-hull phi s h1) (concrete-inv-safe phi s h2)
 
-        def abs-phase-action-reward-hi : evidence
-            Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
-            Π (_ : InTree (inv-tree-at phi) s) →
-            Le (snd (step s a)) (reward-box-hi (phase-hull-at phi) a) :=
-          λ (+ phi : Nat) → λ (+ a : Action) → λ (+ s : State) → λ (h : InTree (inv-tree-at phi) s) →
-            let (h1, h2) = c-in-tree-copy (inv-tree-at phi) s h in
-            reward-box-hi-sound (phase-hull-at phi) s a (c-in-tree-in-hull phi s h1) (concrete-inv-safe phi s h2)
-
-        def abs-safe-action-reward-hi : evidence
-            Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-box s) →
-            Le (snd (step s a)) (reward-box-hi safe-box a) :=
-          λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-box s) →
-            let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
-            reward-box-hi-sound safe-box s a h1 h2
-        """
-        |> String.trim_trailing()
+           def abs-safe-action-reward-hi : evidence
+               Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-box s) →
+               Le (snd (step s a)) (reward-box-hi safe-box a) :=
+             λ (+ a : Action) → λ (+ s : State) → λ (hs : InBox safe-box s) →
+               let (h1, h2) = c-in-box-at-copy safe-box 0 s hs in
+               reward-box-hi-sound safe-box s a h1 h2
+           """
+           |> String.trim_trailing())
       else
         ""
       end
