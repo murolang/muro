@@ -188,7 +188,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
     {:ok, final_eval} =
       HopperRunner.eval_batch(runner, top_final_pols, all_verify, target_horizon)
 
-    {best_pol_raw, _best_vres_raw} =
+    {best_pol_raw, best_vres_raw} =
       Enum.zip(top_final_pols, final_eval.results)
       |> Enum.min_by(fn {p, r} -> rank_key(p, r, target_horizon) end)
 
@@ -198,15 +198,12 @@ defmodule Muro.Synth.Numeric.HopperCegis do
         total_eval_ms: st4.total_eval_ms + final_eval.elapsed_ms
     }
 
-    # Stage 4: Compact simplification / pruning pass preserving survival and >= 99% return.
-    {best_pol, st5} = prune_policy(best_pol_raw, st4b)
+    # Stage 4: Compact simplification / pruning pass on `verify_starts`,
+    # preserving survival (min/mean steps) and >= 99% of returns (min/mean).
+    {best_pol, verify_res, st5} = prune_policy(best_pol_raw, best_vres_raw, st4b)
 
-    {:ok, verify_eval} =
-      HopperRunner.eval_batch(runner, [best_pol], all_verify, target_horizon)
-
-    [verify_res] = verify_eval.results
-    total_steps = st5.total_steps + verify_eval.steps_executed
-    total_eval_ms = st5.total_eval_ms + verify_eval.elapsed_ms
+    total_steps = st5.total_steps
+    total_eval_ms = st5.total_eval_ms
     total_wall_ms = max(System.monotonic_time(:millisecond) - t0, 1)
     sps = round(total_steps * 1000 / max(total_eval_ms, 1))
 
@@ -507,6 +504,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
               delta_w,
               delta_t,
               true,
+              0,
               state
             )
             |> Enum.take(18) do
@@ -528,6 +526,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
                 delta_w,
                 delta_t,
                 false,
+                0,
                 state
               )
               |> Enum.take(10) do
@@ -596,15 +595,18 @@ defmodule Muro.Synth.Numeric.HopperCegis do
 
     Enum.reduce(axes_to_hit, {pol, r1}, fn ax, {p_acc, r_acc} ->
       k = Enum.at(state.axis_counts, ax)
-      {ax_mut, r_next} = rand_mutate_axis(get_axis(p_acc, ax), k, delta_w, delta_t, r_acc, state)
+
+      {ax_mut, r_next} =
+        rand_mutate_axis(get_axis(p_acc, ax), k, delta_w, delta_t, r_acc, 0, state)
+
       {put_axis(p_acc, ax, ax_mut), r_next}
     end)
   end
 
-  defp rand_mutate_axis({:leaf, c}, k, _delta_w, _delta_t, rng, state) do
+  defp rand_mutate_axis({:leaf, c}, k, _delta_w, _delta_t, rng, cur_depth, state) do
     {mode, r1} = lcg_range(rng, 4)
 
-    if mode == 0 or state.max_tree_depth == 0 do
+    if mode == 0 or cur_depth >= state.max_tree_depth do
       {ci, r2} = lcg_range(r1, k)
       {{:leaf, ci}, r2}
     else
@@ -619,7 +621,15 @@ defmodule Muro.Synth.Numeric.HopperCegis do
     end
   end
 
-  defp rand_mutate_axis({:branch, {terms, thr}, yes, no}, k, delta_w, delta_t, rng, state) do
+  defp rand_mutate_axis(
+         {:branch, {terms, thr}, yes, no},
+         k,
+         delta_w,
+         delta_t,
+         rng,
+         cur_depth,
+         state
+       ) do
     {mode, r1} = lcg_range(rng, 5)
 
     case mode do
@@ -674,10 +684,10 @@ defmodule Muro.Synth.Numeric.HopperCegis do
         {side, r2} = lcg_range(r1, 2)
 
         if side == 0 do
-          {y2, r3} = rand_mutate_axis(yes, k, delta_w, delta_t, r2, state)
+          {y2, r3} = rand_mutate_axis(yes, k, delta_w, delta_t, r2, cur_depth + 1, state)
           {{:branch, {terms, thr}, y2, no}, r3}
         else
-          {n2, r3} = rand_mutate_axis(no, k, delta_w, delta_t, r2, state)
+          {n2, r3} = rand_mutate_axis(no, k, delta_w, delta_t, r2, cur_depth + 1, state)
           {{:branch, {terms, thr}, yes, n2}, r3}
         end
 
@@ -686,11 +696,11 @@ defmodule Muro.Synth.Numeric.HopperCegis do
     end
   end
 
-  defp mutate_axis({:leaf, c}, k, fail_obs, _delta_w, _delta_t, _full?, state) do
+  defp mutate_axis({:leaf, c}, k, fail_obs, _delta_w, _delta_t, _full?, cur_depth, state) do
     flips = for c2 <- 0..(k - 1), c2 != c, do: {:leaf, c2}
 
     splits =
-      if state.max_tree_depth >= 1 do
+      if cur_depth < state.max_tree_depth do
         for d <- 0..(state.num_dims - 1),
             {c1, c2} <- ctor_pairs(k),
             thr <- [0, Enum.at(fail_obs, d, 0)] do
@@ -704,7 +714,16 @@ defmodule Muro.Synth.Numeric.HopperCegis do
     flips ++ Enum.take(splits, 36)
   end
 
-  defp mutate_axis({:branch, feat, yes, no}, k, fail_obs, delta_w, delta_t, full?, state) do
+  defp mutate_axis(
+         {:branch, feat, yes, no},
+         k,
+         fail_obs,
+         delta_w,
+         delta_t,
+         full?,
+         cur_depth,
+         state
+       ) do
     feat_muts =
       for f2 <- mutate_feat(feat, fail_obs, delta_w, delta_t, full?, state) do
         {:branch, f2, yes, no}
@@ -722,7 +741,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
             mid_c = Enum.find(0..(k - 1), fn ci -> ci != c1 and ci != c2 end)
 
             deadbands =
-              if not is_nil(mid_c) and state.max_tree_depth >= 2 do
+              if not is_nil(mid_c) and cur_depth + 2 <= state.max_tree_depth do
                 {terms, thr} = feat
 
                 for eps <- [2 * state.q_thr_unit, 8 * state.q_thr_unit] do
@@ -745,7 +764,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
           case yes do
             {:branch, _, _, _} ->
               for y2 <-
-                    mutate_axis(yes, k, fail_obs, delta_w, delta_t, false, state)
+                    mutate_axis(yes, k, fail_obs, delta_w, delta_t, false, cur_depth + 1, state)
                     |> Enum.take(12) do
                 {:branch, feat, y2, no}
               end
@@ -758,7 +777,7 @@ defmodule Muro.Synth.Numeric.HopperCegis do
           case no do
             {:branch, _, _, _} ->
               for n2 <-
-                    mutate_axis(no, k, fail_obs, delta_w, delta_t, false, state)
+                    mutate_axis(no, k, fail_obs, delta_w, delta_t, false, cur_depth + 1, state)
                     |> Enum.take(12) do
                 {:branch, feat, yes, n2}
               end
@@ -872,24 +891,45 @@ defmodule Muro.Synth.Numeric.HopperCegis do
 
   # --- Simplification / Pruning pass ------------------------------------------
 
-  defp prune_policy(pol, state) do
-    {:ok, base_eval} =
-      HopperRunner.eval_batch(state.runner, [pol], state.cex_starts, state.target_horizon)
-
-    [base_res] = base_eval.results
-
-    st1 = %{
-      state
-      | total_steps: state.total_steps + base_eval.steps_executed,
-        total_eval_ms: state.total_eval_ms + base_eval.elapsed_ms
-    }
-
-    do_prune(pol, base_res, st1, 0)
+  @doc false
+  def prune_return_floor(ret_q40) when is_integer(ret_q40) do
+    ret_q40 - div(abs(ret_q40), 100)
   end
 
-  defp do_prune(pol, _base_res, state, iter) when iter >= 3, do: {pol, state}
+  @doc false
+  def prune_acceptable?(r, base_res) do
+    r.min_steps >= base_res.min_steps and
+      round(r.mean_steps * 1000) >= round(base_res.mean_steps * 1000) and
+      r.min_return_q40 >= prune_return_floor(base_res.min_return_q40) and
+      r.mean_return_q40 >= prune_return_floor(base_res.mean_return_q40)
+  end
 
-  defp do_prune(pol, base_res, state, iter) do
+  @doc false
+  def prune_policy_with_runner(runner, pol, verify_starts, target_horizon) do
+    {:ok, base_eval} = HopperRunner.eval_batch(runner, [pol], verify_starts, target_horizon)
+    [base_res] = base_eval.results
+
+    state = %{
+      runner: runner,
+      num_axes: runner.num_axes,
+      verify_starts: verify_starts,
+      target_horizon: target_horizon,
+      total_steps: base_eval.steps_executed,
+      total_eval_ms: base_eval.elapsed_ms
+    }
+
+    {pruned, res, _st} = prune_policy(pol, base_res, state)
+    {pruned, res}
+  end
+
+  defp prune_policy(pol, base_res, state) do
+    do_prune(pol, base_res, base_res, state, 0)
+  end
+
+  defp do_prune(pol, cur_res, _orig_res, state, iter) when iter >= 3,
+    do: {pol, cur_res, state}
+
+  defp do_prune(pol, cur_res, orig_res, state, iter) do
     simplifications =
       for ax <- 0..(state.num_axes - 1), s <- simplify_axis(get_axis(pol, ax)) do
         put_axis(pol, ax, s)
@@ -899,13 +939,13 @@ defmodule Muro.Synth.Numeric.HopperCegis do
       |> Enum.take(18)
 
     if simplifications == [] do
-      {pol, state}
+      {pol, cur_res, state}
     else
       {:ok, ev} =
         HopperRunner.eval_batch(
           state.runner,
           simplifications,
-          state.cex_starts,
+          state.verify_starts,
           state.target_horizon
         )
 
@@ -915,20 +955,27 @@ defmodule Muro.Synth.Numeric.HopperCegis do
           total_eval_ms: state.total_eval_ms + ev.elapsed_ms
       }
 
-      min_ret_floor = div(base_res.min_return_q40 * 99, 100)
-
       winner =
         Enum.zip(simplifications, ev.results)
         |> Enum.filter(fn {_p, r} ->
-          r.min_steps >= base_res.min_steps and r.min_return_q40 >= min_ret_floor
+          prune_acceptable?(r, orig_res) and prune_acceptable?(r, cur_res)
         end)
-        |> Enum.min_by(fn {p, r} -> {HopperRunner.policy_size(p), -r.min_return_q40} end, fn ->
-          nil
-        end)
+        |> Enum.min_by(
+          fn {p, r} ->
+            {
+              HopperRunner.policy_size(p),
+              -r.min_steps,
+              -round(r.mean_steps * 1000),
+              -r.min_return_q40,
+              -r.mean_return_q40
+            }
+          end,
+          fn -> nil end
+        )
 
       case winner do
-        nil -> {pol, st2}
-        {p2, r2} -> do_prune(p2, r2, st2, iter + 1)
+        nil -> {pol, cur_res, st2}
+        {p2, r2} -> do_prune(p2, r2, orig_res, st2, iter + 1)
       end
     end
   end
@@ -1160,7 +1207,8 @@ defmodule Muro.Synth.Numeric.HopperCegis do
 
   # --- Elixir 0-ULP verification + branch witness discovery -------------------
 
-  defp verify_winner_on_elixir(host, best_pol, steps) do
+  @doc false
+  def verify_winner_on_elixir(host, best_pol, steps) do
     pol_term = host.encode_policy.(best_pol)
     s0 = host.init_state
     act0 = host.eval_policy_term.(pol_term, s0)
@@ -1277,7 +1325,8 @@ defmodule Muro.Synth.Numeric.HopperCegis do
     :io_lib.format("~.4f", [k / scale]) |> IO.iodata_to_binary()
   end
 
-  defp render_policy_book(host, anchor, {:q40_policy, axis_progs} = pol, stats, regen_cmd) do
+  @doc false
+  def render_policy_book(host, anchor, {:q40_policy, axis_progs} = pol, stats, regen_cmd) do
     env_import = Path.relative_to(host.path, Path.expand(anchor))
     env_name = Path.basename(host.path)
     rust_stem = Path.basename(host.path, ".muro")
