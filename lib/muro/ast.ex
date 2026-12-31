@@ -94,6 +94,7 @@ defmodule Muro.Ast do
           | {:bufget, named, named}
           | {:bufset, named, named, named}
           | {:bufswap, named, named, named}
+          | :blaw
           | :i64
           | :f32ty
           | {:tensor, named, named}
@@ -189,6 +190,7 @@ defmodule Muro.Ast do
           | {:bufget, db, db}
           | {:bufset, db, db, db}
           | {:bufswap, db, db, db}
+          | :blaw
           | :i64
           | :f32ty
           | {:tensor, db, db}
@@ -439,6 +441,7 @@ defmodule Muro.Ast do
   def to_db(:one, _, _), do: {:ok, :one}
   def to_db(:empty, _, _), do: {:ok, :empty}
   def to_db(:rfl, _, _), do: {:ok, :rfl}
+  def to_db(:blaw, _, _), do: {:ok, :blaw}
   def to_db(:ivl, _, _), do: {:ok, :ivl}
   def to_db(:i0, _, _), do: {:ok, :i0}
   def to_db(:i1, _, _), do: {:ok, :i1}

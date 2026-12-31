@@ -277,6 +277,8 @@ defmodule Muro.Print do
   defp fmt({:bufswap, b, i, v}, names, _),
     do: "bufSwap #{fmt(b, names, :app)} #{fmt(i, names, :app)} #{fmt(v, names, :app)}"
 
+  defp fmt(:blaw, _, _), do: "blaw"
+
   defp fmt(:rfl, _, _), do: "refl"
   defp fmt(:ivl, _, _), do: "I"
   defp fmt(:i0, _, _), do: "i0"

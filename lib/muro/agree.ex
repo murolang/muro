@@ -718,6 +718,7 @@ defmodule Muro.Agree do
   defp cover_term({:bufget, _, _}), do: {:not_covered, "buf"}
   defp cover_term({:bufset, _, _, _}), do: {:not_covered, "buf"}
   defp cover_term({:bufswap, _, _, _}), do: {:not_covered, "buf"}
+  defp cover_term(:blaw), do: {:not_covered, "buf"}
   defp cover_term({:hole, _}), do: {:not_covered, "hole"}
   defp cover_term(:linear), do: {:not_covered, "linear mark"}
   defp cover_term({:grade, _, _}), do: {:not_covered, "grade"}

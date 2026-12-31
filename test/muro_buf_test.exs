@@ -1327,12 +1327,12 @@ defmodule Muro.BufTest do
       assert :ok = Muro.check_file(path, fuel: 5_000_000)
     end
 
-    test "execution backends other than C name the buffer refusal" do
+    test "execution backends other than C and Rust name the buffer refusal" do
       path = write_muro!(tmp_dir("refuse"), "touch.muro", @touch_src)
       assert :ok = Muro.check_file(path)
 
       assert {:error, "elixir: unsupported Buf in touch"} = Muro.emit_file(path, Touch)
-      assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_rust(path)
+      assert {:ok, [_rs]} = Muro.emit_rust(path)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_rattle(path)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_zig(path)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_js(path)
@@ -1368,7 +1368,7 @@ defmodule Muro.BufTest do
       {:ok, loaded} = Muro.Load.file(path)
       book = Muro.Prelude.for_emit(loaded)
 
-      assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Rust.outline(book, "touch")
+      assert {:ok, _} = Muro.Emit.Rust.outline(book, "touch")
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Rattle.outline(book, "touch")
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Zig.outline(book, "touch")
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.JS.outline(book, "touch")
@@ -1389,8 +1389,7 @@ defmodule Muro.BufTest do
       {:ok, lev_loaded} = Muro.Load.file(lev_path)
       lev_book = Muro.Prelude.for_emit(lev_loaded)
 
-      assert {:error, "c:unsupported: run InitState: Buf"} =
-               Muro.Emit.Rust.outline(lev_book, "lev")
+      assert {:ok, _} = Muro.Emit.Rust.outline(lev_book, "lev")
 
       assert {:error, "c:unsupported: run InitState: Buf"} =
                Muro.Emit.Rattle.outline(lev_book, "lev")
@@ -1906,7 +1905,7 @@ defmodule Muro.BufTest do
       assert run_bin!(dir, "valid_bin") == ""
     end
 
-    test "spec aliases to Buf refuse across non-C backends, compile in C, respect shadowing, and detect cycles" do
+    test "spec aliases to Buf refuse across non-C/Rust backends, compile in C and Rust, respect shadowing, and detect cycles" do
       dir = tmp_dir("spec_alias")
 
       alias_path =
@@ -1919,7 +1918,8 @@ defmodule Muro.BufTest do
 
       assert :ok = Muro.check_file(alias_path)
       assert {:error, "elixir: unsupported Buf in id-buf"} = Muro.emit_file(alias_path, AliasBuf)
-      assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_rust(alias_path)
+      assert {:ok, [ars]} = Muro.emit_rust(alias_path)
+      assert File.read!(ars) =~ "::std::vec::Vec<u32>"
       assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_rattle(alias_path)
       assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_zig(alias_path)
       assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_js(alias_path)
@@ -4567,6 +4567,260 @@ defmodule Muro.BufTest do
 
       assert {:error, errs} = IRCheck.check(buf_escape_arm2)
       assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+    end
+  end
+
+  describe "Rust Buf lowering and C/Rust self-TCO" do
+    defp run_rust_driver!(dir, main_src, mods, opt_level \\ "3") do
+      mod_decls = Enum.map_join(mods, "\n", &"mod #{&1};")
+      driver = Path.join(dir, "driver.rs")
+      bin = Path.join(dir, "driver")
+      File.write!(driver, mod_decls <> "\n\n" <> main_src)
+
+      {out, status} =
+        System.cmd(
+          "rustc",
+          [
+            "--edition",
+            "2021",
+            "-C",
+            "opt-level=#{opt_level}",
+            "-F",
+            "unsafe_code",
+            "-D",
+            "warnings",
+            driver,
+            "-o",
+            bin
+          ],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, "rustc failed:\n#{out}"
+      {run_out, run_status} = System.cmd(bin, [], cd: dir, stderr_to_stdout: true)
+      assert run_status == 0, "driver failed:\n#{run_out}"
+      run_out
+    end
+
+    test "Rust lowers all four Buf word kinds, withBuf, bufLen/Get/Set/Swap, OOB, spec aliases, and Levenshtein with zero unsafe" do
+      dir = tmp_dir("rust_buf")
+
+      buf_path =
+        write_muro!(dir, "buf_ops.muro", """
+        def MyBuf : spec Type := Buf U32
+
+        data Wrap : Type where
+          mkW : Π (b : MyBuf) → Wrap
+
+        def wrap-buf : run internal Π (b : Buf U32) → Wrap :=
+          λ (b : Buf U32) → mkW b
+
+        def wrap-len : run U64 :=
+          withBuf U32 (toU64 3) (toU32 0) U64 (λ (b : Buf U32) →
+            match (wrap-buf b) motive (λ _ → U64)
+              | mkW b2 => let (n, _b3) = bufLen b2 in n)
+
+        def test-u8 : run U8 :=
+          withBuf U8 (toU64 3) (toU8 7) U8 (λ (%1 b : Buf U8) →
+            let (old, b1) = bufSwap b (toU64 1) (toU8 42) in
+            let (now, _b2) = bufGet (bufSet b1 (toU64 99) (toU8 1)) (toU64 1) in
+            match old motive (λ _ → U8)
+              | wsome o =>
+                  (match now motive (λ _ → U8)
+                    | wsome v => addi o v
+                    | wnone => toU8 0)
+              | wnone => toU8 0)
+
+        def test-u32-oob : run U32 :=
+          withBuf U32 (toU64 0) (toU32 5) U32 (λ (b : Buf U32) →
+            let (n, b1) = bufLen b in
+            let (v, _b2) = bufGet b1 n in
+            match v motive (λ _ → U32)
+              | wsome x => x
+              | wnone => toU32 99)
+
+        def get-pair : run internal Π (b : Buf U64) → Opt U64 × Buf U64 :=
+          λ (b : Buf U64) → bufGet (bufSet b (toU64 2) (toU64 55)) (toU64 2)
+
+        def test-u64-pair : run U64 :=
+          withBuf U64 (toU64 4) (toU64 10) U64 (λ (b : Buf U64) →
+            let (o, b1) = get-pair b in
+            let (n, _b2) = bufLen b1 in
+            match o motive (λ _ → U64)
+              | wsome v => addi v n
+              | wnone => toU64 0)
+
+        def test-i64 : run I64 :=
+          withBuf I64 (toU64 2) (subi (toI64 0) (toI64 5)) I64 (λ (b : Buf I64) →
+            let (old, b1) = bufSwap b (toU64 1) (toI64 10) in
+            let (v, _b2) = bufGet b1 (toU64 1) in
+            match old motive (λ _ → I64)
+              | wsome o =>
+                  (match v motive (λ _ → I64)
+                    | wsome x => addi o x
+                    | wnone => toI64 0)
+              | wnone => toI64 0)
+        """)
+
+      assert :ok = Muro.check_file(buf_path)
+      assert {:ok, [buf_rs]} = Muro.emit_rust(buf_path)
+      rs_src = File.read!(buf_rs)
+      refute rs_src =~ "unsafe"
+      assert rs_src =~ "::std::vec::Vec<u64>"
+
+      lev_src = File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__))
+      lev_path = write_muro!(dir, "levenshtein_buf.muro", lev_src)
+      assert {:ok, [_lev_rs]} = Muro.emit_rust(lev_path)
+
+      out =
+        run_rust_driver!(
+          dir,
+          """
+          fn main() {
+              assert_eq!(buf_ops::wrapzdlen(), 3u64);
+              assert_eq!(buf_ops::testzdu8(), 49u8);
+              assert_eq!(buf_ops::testzdu32zdoob(), 99u32);
+              assert_eq!(buf_ops::testzdu64zdpair(), 59u64);
+              assert_eq!(buf_ops::testzdi64(), 5i64);
+              let k = levenshtein_buf::muro__slice_static(b"kitten");
+              let s = levenshtein_buf::muro__slice_static(b"sitting");
+              assert_eq!(levenshtein_buf::levenshtein(k, s), 3u32);
+              let a = levenshtein_buf::muro__slice_static(b"intention");
+              let b = levenshtein_buf::muro__slice_static(b"execution");
+              assert_eq!(levenshtein_buf::levenshtein(a, b), 5u32);
+              println!("ok");
+          }
+          """,
+          ["buf_ops", "levenshtein_buf"]
+        )
+
+      assert out == "ok\n"
+    end
+
+    test "C and Rust lower deep tail-recursive buffer loops to non-recursive loops without stack overflow" do
+      dir = tmp_dir("tco_buf")
+
+      src = """
+      def fillLoop : run internal Π (k : Nat) → Π (+ i : U64) → Π (+ unused : U64) → Π (b : Buf U64) → Buf U64 :=
+        λ (k : Nat) → λ (+ i : U64) → λ (+ unused : U64) → λ (b : Buf U64) →
+          match k motive (λ _ → Buf U64)
+            | 0 => b
+            | suc k1 => fillLoop k1 (addi i (toU64 1)) (toU64 0) (bufSet b i i)
+
+      def sumLoop : run internal Π (k : Nat) → Π (+ i : U64) → Π (+ acc : U64) → Π (b : Buf U64) → U64 :=
+        λ (k : Nat) → λ (+ i : U64) → λ (+ acc : U64) → λ (b : Buf U64) →
+          match k motive (λ _ → U64)
+            | 0 => acc
+            | suc k1 =>
+                let (opt, b1) = bufGet b i in
+                (match opt motive (λ _ → U64)
+                  | wsome v => sumLoop k1 (addi i (toU64 1)) (addi acc v) b1
+                  | wnone => acc)
+
+      def triSum : run Π (+ n : U64) → U64 :=
+        λ (+ n : U64) →
+          withBuf U64 n (toU64 0) U64 (λ (b : Buf U64) →
+            sumLoop (toNat n) (toU64 0) (toU64 0) (fillLoop (toNat n) (toU64 0) (toU64 0) b))
+
+      def triSum-5 : evidence {triSum (toU64 5) ≡ toU64 10 : U64} := refl
+      """
+
+      path = write_muro!(dir, "tco_buf.muro", src)
+      assert :ok = Muro.check_file(path)
+
+      assert {:ok, [_h, cpath]} = Muro.emit_c(path, nif: false)
+      c_src = File.read!(cpath)
+      assert c_src =~ "for (;;)"
+      # Verify fillLoop and sumLoop bodies contain no recursive self-calls.
+      [_, fill_c_body] =
+        String.split(
+          c_src,
+          "static muro__buf_u64 fillLoop(muro__nat k, uint64_t i, uint64_t unused, muro__buf_u64 b) {",
+          parts: 2
+        )
+
+      [fill_c_body | _] = String.split(fill_c_body, "\n}\n", parts: 2)
+      refute fill_c_body =~ "fillLoop("
+
+      [_, sum_c_body] =
+        String.split(
+          c_src,
+          "static uint64_t sumLoop(muro__nat k, uint64_t i, uint64_t acc, muro__buf_u64 b) {",
+          parts: 2
+        )
+
+      [sum_c_body | _] = String.split(sum_c_body, "\n}\n", parts: 2)
+      refute sum_c_body =~ "sumLoop("
+
+      # Compile C at -O0 and run 500,000 iterations: would stack overflow if recursive.
+      File.write!(Path.join(dir, "main.c"), """
+      #include <stdint.h>
+      #include <stdio.h>
+      #include "tco_buf.h"
+      int main(void) {
+        uint64_t n = 500000ULL;
+        uint64_t got = triSum(n);
+        uint64_t expect = (n * (n - 1ULL)) / 2ULL;
+        if (got != expect) {
+          fprintf(stderr, "mismatch: %llu != %llu\\n", (unsigned long long)got, (unsigned long long)expect);
+          return 1;
+        }
+        printf("c_ok\\n");
+        return 0;
+      }
+      """)
+
+      {cout, cstatus} =
+        System.cmd(
+          "cc",
+          [
+            "-O0",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-std=c11",
+            Path.basename(cpath),
+            "main.c",
+            "-o",
+            "tco_c"
+          ],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert cstatus == 0, cout
+      assert run_bin!(dir, "tco_c") == "c_ok\n"
+
+      assert {:ok, [rs_path]} = Muro.emit_rust(path)
+      rs_src = File.read!(rs_path)
+      assert rs_src =~ "'muro__tco: loop"
+      assert rs_src =~ "continue 'muro__tco"
+      [_, fill_rs_body] = String.split(rs_src, "fn fillLoop(", parts: 2)
+      [fill_rs_body | _] = String.split(fill_rs_body, "\n}\n", parts: 2)
+      refute fill_rs_body =~ "fillLoop("
+      [_, sum_rs_body] = String.split(rs_src, "fn sumLoop(", parts: 2)
+      [sum_rs_body | _] = String.split(sum_rs_body, "\n}\n", parts: 2)
+      refute sum_rs_body =~ "sumLoop("
+
+      # Compile Rust at -C opt-level=0 and run 500,000 iterations: would stack overflow if recursive.
+      out =
+        run_rust_driver!(
+          dir,
+          """
+          fn main() {
+              let n: u64 = 500_000;
+              let got = tco_buf::triSum(n);
+              let expect = (n * (n - 1)) / 2;
+              assert_eq!(got, expect);
+              println!("rs_ok");
+          }
+          """,
+          ["tco_buf"],
+          "0"
+        )
+
+      assert out == "rs_ok\n"
     end
   end
 end

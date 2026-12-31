@@ -45,6 +45,7 @@ defmodule Muro.Parser do
     "bufGet" => {:bin, :bufget},
     "bufSet" => {:tern, :bufset},
     "bufSwap" => {:tern, :bufswap},
+    "blaw" => {:leaf, :blaw},
     "Type" => {:leaf, :typ},
     "Nat" => {:leaf, :nat},
     "I64" => {:leaf, :i64},

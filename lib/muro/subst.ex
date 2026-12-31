@@ -150,6 +150,9 @@ defmodule Muro.Subst do
       {:bufswap, b, i, v} ->
         {:bufswap, ren(rho, b), ren(rho, i), ren(rho, v)}
 
+      :blaw ->
+        :blaw
+
       {:matom, e, p, bs} ->
         {:matom, ren(rho, e), ren(lift(rho), p), Enum.map(bs, fn {n, b} -> {n, ren(rho, b)} end)}
 
@@ -564,6 +567,9 @@ defmodule Muro.Subst do
 
       {:bufswap, b, i, v} ->
         {:bufswap, sub(sigma, b), sub(sigma, i), sub(sigma, v)}
+
+      :blaw ->
+        :blaw
 
       {:matom, e, p, bs} ->
         {:matom, sub(sigma, e), sub(lifts(sigma), p),

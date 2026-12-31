@@ -3010,6 +3010,7 @@ defmodule Muro.Emit.Wgsl do
   defp forbidden({:bufget, _, _}, _), do: "Buf is outside the U32 fragment"
   defp forbidden({:bufset, _, _, _}, _), do: "Buf is outside the U32 fragment"
   defp forbidden({:bufswap, _, _, _}, _), do: "Buf is outside the U32 fragment"
+  defp forbidden(:blaw, _), do: "blaw is outside the U32 fragment"
 
   defp forbidden({:word, op, _}, _)
        when op in [:div, :rem, :cadd, :csub, :cmul, :ton, :link, :law] do
@@ -3042,6 +3043,7 @@ defmodule Muro.Emit.Wgsl do
   defp hard_forbidden?({:tensor, _, _}, _), do: true
   defp hard_forbidden?({:addt, _, _}, _), do: true
   defp hard_forbidden?({:packi, _, _}, _), do: true
+  defp hard_forbidden?(:blaw, _), do: true
 
   defp hard_forbidden?({:word, op, _}, _)
        when op in [:div, :rem, :cadd, :csub, :cmul, :ton, :link, :law],

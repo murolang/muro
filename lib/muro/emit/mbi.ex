@@ -282,6 +282,7 @@ defmodule Muro.Emit.Mbi do
   defp erase_refusal({:bufget, _, _}), do: {:error, "buf"}
   defp erase_refusal({:bufset, _, _, _}), do: {:error, "buf"}
   defp erase_refusal({:bufswap, _, _, _}), do: {:error, "buf"}
+  defp erase_refusal(:blaw), do: {:error, "buf"}
 
   # A `match` and the other forms this image does not erase still name
   # `Buf` when the term contains one. A term with no buffer stays `term`.

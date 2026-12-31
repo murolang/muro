@@ -370,6 +370,7 @@ defmodule Muro.Grade do
               :one,
               :empty,
               :rfl,
+              :blaw,
               :ivl,
               :i0,
               :i1,

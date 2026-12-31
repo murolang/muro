@@ -946,12 +946,16 @@ defmodule Muro.Emit.C do
 
     env = Enum.reduce(bound, [], fn {n, c, lay}, env -> [{n, c, lay} | env] end)
 
+    tco? =
+      fun.ret != :string and has_self_tail_call?(fun.body, fun.name, length(fun.params))
+
     # A match in tail position returns from each arm (`:return`), so no
     # temporary holds the result. A string result is converted by
     # `as_ret/3` after the match, so it keeps the temporary.
     st =
       fun_state(names, book, by_name, step_map, nm, prefix, io, file_scope, scope)
       |> Map.put(:dest, if(fun.ret == :string, do: nil, else: :return))
+      |> Map.put(:tco, if(tco?, do: %{name: fun.name, params: bound, ret: fun.ret}, else: nil))
       |> Map.put(:f32_def, fun.name)
       |> Map.put(:fun_bound, bound)
 
@@ -963,21 +967,33 @@ defmodule Muro.Emit.C do
         |> Enum.map_join("\n", fn {_n, c, _lay} -> "  (void)#{c};" end)
 
       body =
-        cond do
-          expr == :return ->
-            [discards, indent(pre, 2)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+        if tco? do
+          loop_inner =
+            cond do
+              expr == :return -> pre
+              pre != "" -> pre <> "\nreturn #{expr};"
+              true -> "return #{expr};"
+            end
 
-          discards != "" and pre != "" ->
-            discards <> "\n" <> indent(pre, 2) <> "\n  return #{expr};"
+          loop_txt = "  for (;;) {\n" <> indent(loop_inner, 4) <> "\n  }"
+          [discards, loop_txt] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+        else
+          cond do
+            expr == :return ->
+              [discards, indent(pre, 2)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
 
-          discards != "" ->
-            discards <> "\n  return #{expr};"
+            discards != "" and pre != "" ->
+              discards <> "\n" <> indent(pre, 2) <> "\n  return #{expr};"
 
-          pre != "" ->
-            indent(pre, 2) <> "\n  return #{expr};"
+            discards != "" ->
+              discards <> "\n  return #{expr};"
 
-          true ->
-            "  return #{expr};"
+            pre != "" ->
+              indent(pre, 2) <> "\n  return #{expr};"
+
+            true ->
+              "  return #{expr};"
+          end
         end
 
       {:ok, sig, "#{decl(sig)} {\n#{body}\n}", st.envs ++ st.steps}
@@ -1097,6 +1113,11 @@ defmodule Muro.Emit.C do
 
       d ->
         cond do
+          d == :return and tco_call?(tm, st) ->
+            with {:ok, {pre, st}} <- emit_tco_call(tm, env, %{st | dest: nil}) do
+              {:ok, {pre, :return, st.tco.ret, %{st | dest: :return}}}
+            end
+
           dest_form?(tm) ->
             emit_ir0(tm, env, st, expect)
 
@@ -1114,8 +1135,46 @@ defmodule Muro.Emit.C do
   end
 
   defp dest_form?({:match, _, _}), do: true
-  defp dest_form?({:let, _, lay, _, _, body}) when lay != :erased and body != :abort, do: true
+  defp dest_form?({:let, _, _, _, _, body}) when body != :abort, do: true
+  defp dest_form?({:letp, _, _, _, _}), do: true
   defp dest_form?(_), do: false
+
+  defp has_self_tail_call?({:call, name, args}, name, arity) when is_list(args),
+    do: length(args) == arity
+
+  defp has_self_tail_call?({:let, _, _, _, _, body}, name, arity) when body != :abort,
+    do: has_self_tail_call?(body, name, arity)
+
+  defp has_self_tail_call?({:letp, _, _, _, body}, name, arity),
+    do: has_self_tail_call?(body, name, arity)
+
+  defp has_self_tail_call?({:match, _, arms}, name, arity) when is_list(arms),
+    do: Enum.any?(arms, fn {:arm, _, _, body} -> has_self_tail_call?(body, name, arity) end)
+
+  defp has_self_tail_call?(_, _, _), do: false
+
+  defp tco_call?({:call, name, args}, %{tco: %{name: name, params: params}})
+       when is_list(args) and length(args) == length(params),
+       do: true
+
+  defp tco_call?(_, _), do: false
+
+  defp emit_tco_call({:call, _name, args}, env, %{tco: %{params: params}} = st) do
+    param_tys = Enum.map(params, fn {_n, _c, lay} -> ctype(lay, st.book, st.prefix) end)
+
+    with {:ok, {pres, exprs, st}} <- emit_args(args, param_tys, env, st) do
+      {decls, assigns, st} =
+        [params, param_tys, exprs]
+        |> Enum.zip()
+        |> Enum.reduce({[], [], st}, fn {{_n, cname, _lay}, ty, ex}, {ds, as, st} ->
+          {tmp, st} = news(st)
+          {ds ++ ["#{ty}#{tmp} = #{ex};"], as ++ ["#{cname} = #{tmp};"], st}
+        end)
+
+      stmt = squash(pres ++ decls ++ assigns ++ ["continue;"])
+      {:ok, {stmt, st}}
+    end
+  end
 
   # A match's temporary: the destination it inherits, or a fresh one.
   # Its arms are emitted with that temporary as their destination.
@@ -1253,7 +1312,10 @@ defmodule Muro.Emit.C do
   # keeps both halves in locals. The generic clause below would
   # allocate a `muro__pair` on every read.
   defp emit_ir0({:letp, a, b, {:buf_len, buf}, body}, env, st, expect) do
-    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st) do
+    d = Map.get(st, :dest)
+
+    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, Map.put(st, :dest, nil)) do
+      st = Map.put(st, :dest, d)
       bty = ctype({:buf, ek}, st.book, st.prefix)
       {tb, st} = news(st)
       {ca, scope} = Name.bind(spell(a), st.scope)
@@ -1278,22 +1340,31 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:letp, a, b, {:buf_get, buf, idx}, body}, env, st, expect) do
-    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st),
+    d = Map.get(st, :dest)
+    st0 = Map.put(st, :dest, nil)
+
+    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st0),
          {:ok, {pi, ei, _, st}} <- emit_ir(idx, env, st, "uint64_t ") do
-      fuse_buf_read(a, b, ek, pb, eb, pi, ei, nil, nil, body, env, st, expect)
+      fuse_buf_read(a, b, ek, pb, eb, pi, ei, nil, nil, body, env, Map.put(st, :dest, d), expect)
     end
   end
 
   defp emit_ir0({:letp, a, b, {:buf_swap, buf, idx, val}, body}, env, st, expect) do
-    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st),
+    d = Map.get(st, :dest)
+    st0 = Map.put(st, :dest, nil)
+
+    with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st0),
          {:ok, {pi, ei, _, st}} <- emit_ir(idx, env, st, "uint64_t "),
          {:ok, {pv, ev, _, st}} <- emit_ir(val, env, st, ctype(ek, st.book, st.prefix)) do
-      fuse_buf_read(a, b, ek, pb, eb, pi, ei, pv, ev, body, env, st, expect)
+      fuse_buf_read(a, b, ek, pb, eb, pi, ei, pv, ev, body, env, Map.put(st, :dest, d), expect)
     end
   end
 
   defp emit_ir0({:letp, a, b, e, body}, env, st, expect) do
-    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, pair_ptr()),
+    d = Map.get(st, :dest)
+
+    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, Map.put(st, :dest, nil), pair_ptr()),
+         st = Map.put(st, :dest, d),
          {la, lb} = pair_halves(elay) |> then(fn {x, y} -> {slot_lay(x), slot_lay(y)} end),
          :ok <- letp_halves_ok(la, lb, st) do
       {sname, st} = news(st)

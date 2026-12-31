@@ -2125,6 +2125,9 @@ defmodule Muro.Emit.Verilog do
       {tag, _, _, _} when tag in [:bufset, :bufswap] ->
         scope!("bufSet/bufSwap (Buf) is outside the Verilog fragment")
 
+      :blaw ->
+        scope!("blaw (Buf) is outside the Verilog fragment")
+
       {:stream, _} ->
         scope!("streams are outside the Verilog fragment")
 

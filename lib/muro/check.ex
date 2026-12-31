@@ -4631,6 +4631,9 @@ defmodule Muro.Check do
           {:ok, {{:prod, {:word, :opt, [ety]}, {:bufty, ety}}, uses}}
         end
 
+      {_, :blaw} ->
+        {:error, "blaw requires an expected type"}
+
       {m, {:matom, e, p, bs}} ->
         with {:ok, eu} <- check(k, book, rs, gamma, m, e, :atom),
              :ok <-
@@ -5981,6 +5984,17 @@ defmodule Muro.Check do
 
       {:word, :law, _} ->
         {:error, "wlaw takes no arguments"}
+
+      # ⇐-blaw. Checked, not inferred. The goal is one of the buffer laws in agda/Muro/Buf.agda.
+      :blaw ->
+        if mode == :run do
+          {:error, "no promotion: blaw in run mode"}
+        else
+          case Muro.BufLaw.accept(book, a) do
+            :ok -> {:ok, u0s(nctx(gamma))}
+            {:error, msg} -> {:error, msg}
+          end
+        end
 
       # ⇐-ctor / ⇐-conv
       _ ->

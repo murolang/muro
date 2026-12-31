@@ -146,6 +146,24 @@ swap-fst _ _ _ _ = refl
 swap-snd : ∀ w b i v → proj₂ (swap w b i v) ≡ set w b i v
 swap-snd _ _ _ _ = refl
 
+bufLen-pair : ∀ b → bufLen b ≡ (proj₁ (bufLen b) , b)
+bufLen-pair _ = refl
+
+bufGet-pair : ∀ b i → bufGet b i ≡ (proj₁ (bufGet b i) , b)
+bufGet-pair _ _ = refl
+
+bufSwap-eq : ∀ w b i v → swap w b i v ≡ (proj₁ (bufGet b i) , set w b i v)
+bufSwap-eq _ _ _ _ = refl
+
+get-idx-cong : ∀ b {i j} → i ≡ j → get b i ≡ get b j
+get-idx-cong b = cong (get b)
+
+withBuf-elim :
+  ∀ {R : Set} (P : R → Set) w n v (f : Buf → R) →
+  (∀ b → len b ≡ n → (∀ i → i < n → get b i ≡ some (mask w v)) → P (f b)) →
+  P (withBuf w n v f)
+withBuf-elim P w n v f k = k (mkBuf w n v) (len-mkBuf w n v) (get-mkBuf w n v)
+
 ------------------------------------------------------------------------
 -- Concrete checks.
 ------------------------------------------------------------------------
