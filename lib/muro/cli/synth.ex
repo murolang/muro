@@ -228,6 +228,8 @@ defmodule Muro.CLI.Synth do
       |> put_hook(:max_splits, hooks)
       |> put_hook(:max_rounds, hooks)
       |> put_hook(:max_depth, hooks)
+      |> put_hook(:max_period, hooks)
+      |> put_hook(:gpu, hooks)
 
     case Muro.Synth.Procedure.Numeric.run(path, numeric_opts) do
       {:error, :book, message} ->

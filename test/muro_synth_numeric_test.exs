@@ -43,15 +43,32 @@ defmodule Muro.SynthNumericTest do
   )
 
   @faithful_swimmer_theorems ~w(
+    c-classify-box-sound
     abs-move-sound
+    abs-shell-all-actions-safe
+    abs-shell-recovery-witness
+    abs-shell-reward-sound-0
+    abs-shell-reward-sound-1
+    abs-shell-reward-sound-2
+    abs-shell-reward-sound-3
+    abs-shell-reward-sound-4
     abs-safe-reward-sound
     abs-phase-action-reward-lo
     abs-phase-action-reward-hi
+    abs-shell-action-reward-lo-0
+    abs-shell-action-reward-lo-4
+    abs-shell-action-reward-hi-0
+    abs-shell-action-reward-hi-4
     abs-safe-action-reward-lo
     abs-safe-action-reward-hi
     safe-corner-exit-witness
     c-tier-safe-le-tube
+    c-core-coast-ub-lt-cert
+    c-qTierSolve-eq
+    c-qSolve-gate
+    c-qBestMove-gate
     c-abs-bellman-fixed
+    c-absSolve-eq
     concrete-const-return-ub
     concrete-init-beats-all-const-actions
   )
@@ -797,7 +814,7 @@ defmodule Muro.SynthNumericTest do
   end
 
   @tag timeout: 240_000
-  test "Swimmer numeric synthesis regenerates examples/rl_swimmer_synth_policy.muro, checks with zero axioms, validates WGSL via naga, and catches tampering" do
+  test "Swimmer numeric synthesis regenerates examples/rl_swimmer_synth_policy.muro and checks with zero axioms" do
     assert Muro.check_file(@swimmer_base) == :ok
     assert Muro.Check.axiom_lines() == []
 
@@ -826,10 +843,18 @@ defmodule Muro.SynthNumericTest do
     assert committed =~
              "def absToQ : evidence Π (s : AbsState) → QState :=\n  λ (s : AbsState) → qcls s"
 
-    assert committed =~ "qind AbsState AbsEquiv"
+    assert committed =~ "quotIndPath AbsState AbsEquiv"
+    assert committed =~ "quotIndPath2 AbsState AbsEquiv"
+    assert committed =~ "def safe-shell-0 : evidence Box :="
+    assert committed =~ "def safe-shell-4 : evidence Box := safe-box"
 
     assert committed =~
-             "def absSafeReward : evidence Nat :=\n  reward-box-lo safe-box (mkAct tZero tZero)"
+             "def absShellReward-0 : evidence Nat :=\n  reward-box-lo safe-shell-0 (mkAct tZero tZero)"
+
+    assert committed =~
+             "def absShellReward-4 : evidence Nat :=\n  reward-box-lo safe-shell-4 (mkAct tZero tZero)"
+
+    assert committed =~ "def absSafeReward : evidence Nat :=\n  absShellReward-4"
 
     assert committed =~ "policy-at (fst (embed s)) (snd (embed s))"
     assert committed =~ "tierToQAct (absTier (absMove s a))"
@@ -845,14 +870,17 @@ defmodule Muro.SynthNumericTest do
     payload = report |> Enum.join("\n") |> JSON.decode!()
     assert payload["status"] == "certified"
     assert payload["certificate"] == "cegar-cshrl"
-    assert payload["cegar"]["period"] == 12
-    assert payload["cegar"]["cert_rate_num"] == 65_753
+    assert payload["cegar"]["period"] == 30
+    assert payload["cegar"]["cert_rate_num"] == 65_876
     assert payload["cegar"]["cert_rate_den"] == 1
-    assert payload["cegar"]["phi_max"] == 22_900
+    assert payload["cegar"]["phi_max"] == 29_436
 
     regenerated = File.read!(out)
     assert strip_paths(regenerated) == strip_paths(committed)
+  end
 
+  @tag timeout: 180_000
+  test "Swimmer policy book emits valid WGSL via naga and erases evidence in Elixir" do
     # Validate all emitted WGSL shaders (17 Swimmer physics kernels + batchSynthPolicy + batchNextPhase) via naga.
     wgsl_dir = tmp("swimmer_wgsl")
     assert {:ok, paths} = Muro.emit_wgsl(@swimmer_pol, out: wgsl_dir)
@@ -901,10 +929,16 @@ defmodule Muro.SynthNumericTest do
     {mod, _} = Enum.find(compiled, fn {m, _} -> m == SynthSwimmerErasureTest end)
     s0 = host.mk_state.([1_048_576, 1_048_576, 1_048_576, 1_048_576, 1_048_576])
 
-    for phi <- 0..11 do
+    for phi <- 0..29 do
       assert mod.synthPolicyU32(phi) == mod.actToU32(mod.policy_at(phi, s0))
       assert mod.nextPhaseU32(phi) == mod.next_phase(phi)
     end
+  end
+
+  @tag timeout: 120_000
+  test "Swimmer numeric synthesis catches GPU and rate-bound tampering" do
+    committed = File.read!(@swimmer_pol)
+    dir = tmp("swimmer_tamper")
 
     # Tampering with synthPolicyU32 action code must be refused by Muro's checker.
     tampered_gpu = Path.join(dir, "swimmer_tampered_gpu.muro")
@@ -933,8 +967,8 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "def cert-rate-num : run Nat := 65753",
-        "def cert-rate-num : run Nat := 65900"
+        "def cert-rate-num : run Nat := 65876",
+        "def cert-rate-num : run Nat := 65950"
       )
     )
 
@@ -957,13 +991,14 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "def cert-rate-num : run Nat := 65753",
+        "def cert-rate-num : run Nat := 65876",
         "def cert-rate-num : run Nat := 0"
       )
     )
 
     assert {:error, msg_zero} = Muro.check_file(tampered_zero)
     assert msg_zero =~ "c-tier-safe-le-tube"
+    assert msg_zero =~ "c-core-coast-ub-lt-cert"
     assert msg_zero =~ "const-cap-lt-cert"
 
     tampered_pol = Path.join(dir, "swimmer_tampered_abspolicy.muro")
@@ -976,14 +1011,56 @@ defmodule Muro.SynthNumericTest do
         "import \"#{Path.expand(@swimmer_env)}\""
       )
       |> String.replace(
-        "| qtSafe => (mkAct tZero tZero)",
-        "| qtSafe => (mkAct tPos tZero)"
+        "| qtSafe-4 => (mkAct tZero tZero)",
+        "| qtSafe-4 => (mkAct tPos tZero)"
       )
     )
 
     assert {:error, msg_pol} = Muro.check_file(tampered_pol)
     assert msg_pol =~ "abs-homo-policy-correct"
-    assert msg_pol =~ "abs-safe-reward-sound"
+    assert msg_pol =~ "abs-shell-reward-sound-4"
+  end
+
+  @tag timeout: 60_000
+  test "GpuEval batched evaluator matches exact CPU rollout bit-for-bit when an adapter is available" do
+    assert {:ok, host} = Host.open(@swimmer_env)
+
+    case Muro.Synth.Numeric.GpuEval.open(host) do
+      :unavailable ->
+        :ok
+
+      {:ok, gpu} ->
+        center = Enum.map(host.init_box, fn {lo, hi} -> div(lo + hi, 2) end)
+
+        jobs =
+          for off <- [0, 6, 12, 18],
+              off2 <- [0, 6, 12, 18],
+              per <- [12, 30] do
+            pol =
+              {:factored, "mkAct",
+               [
+                 {:branch, {:feat, Features.osc(off, div(per, 2), per)}, {:action, "tNeg"},
+                  {:action, "tPos"}},
+                 {:branch, {:feat, Features.osc(off2, div(per, 2), per)}, {:action, "tNeg"},
+                  {:action, "tPos"}}
+               ], per}
+
+            {pol, center, 160}
+          end
+
+        assert {:ok, gpu_res} = Muro.Synth.Numeric.GpuEval.eval_graded_batch(gpu, jobs)
+
+        cpu_res =
+          Enum.map(jobs, fn {pol, c, steps} ->
+            case Cegar.simulate_graded(host, pol, c, steps, 0) do
+              {:ok, tot, tr, tn} -> {:ok, tot, tr, tn}
+              {:fail_safe, s, _} -> {:fail_safe, s}
+              {:fail_rate, tr, tn, _} -> {:fail_rate, tr, tn}
+            end
+          end)
+
+        assert gpu_res == cpu_res
+    end
   end
 
   @tag timeout: 120_000

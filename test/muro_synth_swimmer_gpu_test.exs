@@ -114,10 +114,10 @@ defmodule Muro.SynthSwimmerGpuTest do
     const INV_6: u32 = 341;
     const R_SHIFT: u32 = 983_040;
     const R_OFFSET: u64 = 65_536;
-    const CERT_RATE_NUM: u64 = 65_753;
-    const CERT_PHI_MAX: u64 = 22_900;
+    const CERT_RATE_NUM: u64 = 65_876;
+    const CERT_PHI_MAX: u64 = 29_436;
     const HORIZON: u32 = 1000;
-    const PERIOD: u32 = 12;
+    const PERIOD: u32 = 30;
 
     fn encode(v: i32) -> u32 {
         (BIAS as i32 + v) as u32
@@ -195,8 +195,8 @@ defmodule Muro.SynthSwimmerGpuTest do
     }
 
     fn synth_policy_ref(phi: u32) -> u32 {
-        let u1 = if osc_u32(phi, 11, 6, PERIOD) { 0 } else { 2 };
-        let u2 = if osc_u32(phi, 8, 6, PERIOD) { 0 } else { 2 };
+        let u1 = if osc_u32(phi, 12, 15, PERIOD) { 0 } else { 2 };
+        let u2 = if osc_u32(phi, 6, 15, PERIOD) { 0 } else { 2 };
         (u1 << 2) | u2
     }
 
