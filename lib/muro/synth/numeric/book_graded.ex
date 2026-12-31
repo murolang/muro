@@ -38,7 +38,7 @@ defmodule Muro.Synth.Numeric.BookGraded do
   #     `nextPhaseU32`, `batchNextPhase`) with formal agreement and per-lane
   #     theorems.
 
-  alias Muro.Synth.Numeric.{Book, Cegar, Features}
+  alias Muro.Synth.Numeric.{Book, BookGradedFaithful, Cegar, Features}
 
   @u32_max 4_294_967_295
 
@@ -49,10 +49,17 @@ defmodule Muro.Synth.Numeric.BookGraded do
     policy_summary = Book.render_policy_comment(policy_prog)
     total_reachable = cegar.reachable_leaves
 
-    imports = build_imports(host.names, env_import)
+    faithful_plan = BookGradedFaithful.plan(host, policy_prog, cegar)
+    imports = build_imports(host.names, env_import, match?({:ok, _}, faithful_plan))
     stream_defs = build_stream_defs(host.names)
 
-    with {:ok, cshrl_section} <- build_cshrl_section(host, policy_prog, cegar) do
+    cshrl_result =
+      case faithful_plan do
+        {:ok, plan} -> BookGradedFaithful.render(host, policy_prog, cegar, plan)
+        :fallback -> build_cshrl_section(host, policy_prog, cegar)
+      end
+
+    with {:ok, cshrl_section} <- cshrl_result do
       gpu_section = build_gpu_section(host, policy_prog, cegar)
       header = build_header(host, policy_summary, cegar, total_reachable, opts)
 
@@ -111,12 +118,15 @@ defmodule Muro.Synth.Numeric.BookGraded do
     |> String.trim_trailing()
   end
 
-  defp build_imports(env_names, env_import) do
+  defp build_imports(env_names, env_import, include_path?) do
     base =
       [
         unless(MapSet.member?(env_names, "Bool"), do: ~s(import "std:bool.muro")),
         unless(MapSet.member?(env_names, "Ordering"), do: ~s(import "std:ord.muro")),
         unless(MapSet.member?(env_names, "times"), do: ~s(import "std:word.muro")),
+        if(include_path? and not MapSet.member?(env_names, "reflP"),
+          do: ~s(import "std:path.muro")
+        ),
         ~s(import "#{env_import}")
       ]
       |> Enum.reject(&is_nil/1)
