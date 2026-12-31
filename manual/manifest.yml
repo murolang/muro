@@ -196,6 +196,11 @@ pages:
     title: Rattle
     summary: Data, runs, streams, linear session steps, and linear choreography role machines as one Rattle (.rt) module, mirroring the Rust backend without unchecked arithmetic, raw slice indexing, or narrowing as casts. --contracts adds #[total] and AnTT requires/ensures blocks; --out DIR scaffolds a Bazel and AnTT crate.
     section: Backends
+  - file: verilog.md
+    slug: verilog
+    title: Verilog
+    summary: Combinational Verilog-2001 modules from checked Muro books. Parameters and results over WBool, U8, U32, U64, I64, all-nullary data, Opt, pairs, non-recursive single-constructor records or unboxed data, and statically sized vectors. Everything else is refused by name.
+    section: Backends
   - file: mbi.md
     slug: mbi
     title: MBI images
