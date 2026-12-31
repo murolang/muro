@@ -46,10 +46,10 @@ defmodule Muro.Emit.BufRefuse do
   end
 
   defp offender_decl(%{kind: :data, name: name, ctors: ctors} = d, buf_specs) do
-    params = Map.get(d, :params, [])
-    {param_buf?, bound} = walk_params(params, buf_specs, MapSet.new())
+    {param_buf?, bound} = walk_params(Map.get(d, :params, []), buf_specs, MapSet.new())
+    {idx_buf?, bound} = walk_params(Map.get(d, :indices, []), buf_specs, bound)
 
-    if param_buf? or walk(ctors, buf_specs, bound), do: name, else: nil
+    if param_buf? or idx_buf? or walk(ctors, buf_specs, bound), do: name, else: nil
   end
 
   defp offender_decl(_, _buf_specs), do: nil

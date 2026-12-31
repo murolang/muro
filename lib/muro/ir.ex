@@ -1871,26 +1871,26 @@ defmodule Muro.IR do
   end
 
   @doc false
-  # Resolve a spec type alias that unfolds to a `Buf`, or to a data/pair/Opt
-  # type carrying a `Buf`, capture-avoidingly with cycle detection and
+  # Resolve a spec type alias that unfolds to a `Buf`, or to a data/pair/Opt/
+  # stream type carrying a `Buf`, capture-avoidingly with cycle detection and
   # shared-budget DAG memoization. Returns `:none` for non-buffer spec
   # aliases so unrelated wrappers stay `:opaque` across backends.
-  def buf_alias_layout_in(book, term) when is_list(book) do
-    if not book_has_bufty?(book) do
+  def buf_alias_layout_in(book, term, spec_env \\ %{}) when is_list(book) and is_map(spec_env) do
+    if not book_has_bufty?(book) and map_size(spec_env) == 0 do
       :none
     else
       st = %{
         book: book,
         all_specs: spec_defs(book),
         has_buf?: true,
-        spec_env: %{},
+        spec_env: spec_env,
         closures: false,
         refuse_f32: false,
         type_params: false,
         gfold2: %{}
       }
 
-      buf_alias_layout(st, term, %{})
+      buf_alias_layout(st, term, spec_env)
     end
   end
 
@@ -1925,6 +1925,22 @@ defmodule Muro.IR do
         {:head, {:word, :opt, [a]}, head_env, [], head_seen, rem} ->
           case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
             {:ok, lay, rem1, memo1} -> {:ok, {:opt, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:stream, a}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:stream, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:nu, x, {:prod, a, {:var, x}}}, head_env, [], head_seen, rem} ->
+          inner_env = if is_binary(x), do: Map.delete(head_env, x), else: head_env
+
+          case buf_alias_in(st, a, inner_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:stream, lay}, rem1, memo1}
             {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
             {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
           end

@@ -213,6 +213,9 @@ defmodule Muro.IR.Rep do
   def type_layout(_book, :atom), do: {:data, "Atom"}
   def type_layout(book, {:stream, a}), do: {:stream, type_layout(book, a)}
 
+  def type_layout(book, {:nu, x, {:prod, a, {:var, x}}}),
+    do: {:stream, type_layout(book, a)}
+
   def type_layout(book, {:var, name}) do
     if data?(book, name) do
       {:data, name}
@@ -232,24 +235,28 @@ defmodule Muro.IR.Rep do
   def type_layout(book, {:app, _, _} = t) do
     {head, args} = app_spine(t, [])
 
-    case type_layout(book, head) do
-      {:data, name} when is_binary(name) ->
-        arg_lays = Enum.map(args, &type_layout(book, &1))
+    case head do
+      {tag, name} when tag in [:var, :def] and is_binary(name) ->
+        if data?(book, name) do
+          arg_lays = Enum.map(args, &type_layout(book, &1))
 
-        if Enum.any?(arg_lays, &Check.contains_buf_lay?(&1, %{book: book})) do
-          {:data, name, arg_lays}
+          if Enum.any?(arg_lays, &Check.contains_buf_lay?(&1, %{book: book})) do
+            {:data, name, arg_lays}
+          else
+            {:data, name}
+          end
         else
-          {:data, name}
+          case IR.buf_alias_layout_in(book, t) do
+            {:ok, lay} -> lay
+            :none -> :opaque
+          end
         end
 
-      :opaque ->
+      _ ->
         case IR.buf_alias_layout_in(book, t) do
           {:ok, lay} -> lay
           :none -> :opaque
         end
-
-      other ->
-        other
     end
   end
 
@@ -596,6 +603,10 @@ defmodule Muro.IR.Rep do
   defp contains_unboxed_opt?(_book, _t), do: false
 
   defp unboxed_payload?(book, {:data, name}) when is_binary(name), do: unboxed_decl?(book, name)
+
+  defp unboxed_payload?(book, {:data, name, args}) when is_binary(name) and is_list(args),
+    do: unboxed_decl?(book, name)
+
   defp unboxed_payload?(book, {:opt, pay}), do: unboxed_payload?(book, pay)
   defp unboxed_payload?(_book, _pay), do: false
 
@@ -622,6 +633,9 @@ defmodule Muro.IR.Rep do
   defp pair_with_buf?({:opt, a}, book, ctx), do: pair_with_buf?(a, book, ctx)
   defp pair_with_buf?({:stream, a}, book, ctx), do: pair_with_buf?(a, book, ctx)
 
+  defp pair_with_buf?({:data, _, args}, book, ctx) when is_list(args),
+    do: Enum.any?(args, &pair_with_buf?(&1, book, ctx))
+
   defp pair_with_buf?({:fn, a, b}, book, ctx),
     do: pair_with_buf?(a, book, ctx) or pair_with_buf?(b, book, ctx)
 
@@ -635,6 +649,9 @@ defmodule Muro.IR.Rep do
   defp pair_with_value?({:opt, a}, book), do: pair_with_value?(a, book)
   defp pair_with_value?({:stream, a}, book), do: pair_with_value?(a, book)
 
+  defp pair_with_value?({:data, _, args}, book) when is_list(args),
+    do: Enum.any?(args, &pair_with_value?(&1, book))
+
   defp pair_with_value?({:fn, a, b}, book),
     do: pair_with_value?(a, book) or pair_with_value?(b, book)
 
@@ -646,6 +663,9 @@ defmodule Muro.IR.Rep do
     do: stream_with_buf?(a, ctx) or stream_with_buf?(b, ctx)
 
   defp stream_with_buf?({:opt, a}, ctx), do: stream_with_buf?(a, ctx)
+
+  defp stream_with_buf?({:data, _, args}, ctx) when is_list(args),
+    do: Enum.any?(args, &stream_with_buf?(&1, ctx))
 
   defp stream_with_buf?({:fn, a, b}, ctx),
     do: stream_with_buf?(a, ctx) or stream_with_buf?(b, ctx)

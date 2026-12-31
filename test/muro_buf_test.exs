@@ -2757,5 +2757,545 @@ defmodule Muro.BufTest do
       assert {:error, msg2} = check_src(bad_buf_g2)
       assert msg2 =~ "reusable"
     end
+
+    test "examples/grades.muro and graded reusable runs emit valid C that compiles and runs" do
+      dir = tmp_dir("grades_c")
+
+      assert Muro.Grade.erase({:grade, :w, 0}) == :reuse
+      assert Muro.Grade.erase({:grade, 2, 0}) == :reuse
+      assert Muro.Grade.erase({:grade, {:iv, 0, 2}, 0}) == :reuse
+      assert Muro.Grade.erase({:grade, 1, 0}) == :affine
+      assert Muro.Grade.erase({:grade, {:iv, 0, 1}, 0}) == :affine
+      assert Muro.Grade.erase({:grade, 0, 0}) == :affine
+
+      grades_copy = Path.join(dir, "grades.muro")
+      File.write!(grades_copy, File.read!("examples/grades.muro"))
+      assert :ok = Muro.check_file(grades_copy)
+      assert {:ok, [_gh, gc]} = Muro.emit_c(grades_copy, nif: false)
+
+      File.write!(Path.join(dir, "grades_main.c"), """
+      #include <stdint.h>
+      #include "grades.h"
+      int main(void) {
+        if (once(7) != 7) return 1;
+        if (many(21) != 42) return 2;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(gc), "grades_main.c"], "grades_bin")
+      assert run_bin!(dir, "grades_bin") == ""
+
+      graded_words_path =
+        write_muro!(dir, "graded_words.muro", """
+        data GBox : Type where
+          mkGB : Π (n : (ω, 0) U32) → GBox
+
+        unboxed data GUnbox : Type where
+          mkGU : Π (n : (ω, 0) U32) → GUnbox
+
+        def manyW : run Π (n : (ω, 0) U32) → U32 :=
+          λ (n : (ω, 0) U32) → addi n n
+
+        def twiceW : run Π (n : (2, 0) U32) → U32 :=
+          λ (n : (2, 0) U32) → addi n n
+
+        def up2W : run Π (n : ([0, 2], 0) U32) → U32 :=
+          λ (n : ([0, 2], 0) U32) → addi n n
+
+        def fromBox : run Π (g : GBox) → U32 :=
+          λ (g : GBox) → match g motive (λ _ → U32) | mkGB n => addi n n
+
+        def fromUnbox : run Π (g : GUnbox) → U32 :=
+          λ (g : GUnbox) →
+            match g motive (λ _ → U32)
+              | mkGU n => (λ (k : (2, 0) U32) → addi k k) (addi n n)
+
+        def runAll : run U32 :=
+          addi (manyW (toU32 3))
+            (addi (twiceW (toU32 4))
+              (addi (up2W (toU32 5))
+                (addi (fromBox (mkGB (toU32 6))) (fromUnbox (mkGU (toU32 2))))))
+        """)
+
+      assert :ok = Muro.check_file(graded_words_path)
+      assert {:ok, [_wh, wc]} = Muro.emit_c(graded_words_path, nif: false)
+
+      File.write!(Path.join(dir, "graded_words_main.c"), """
+      #include <stdint.h>
+      #include "graded_words.h"
+      int main(void) {
+        if (runAll() != 44u) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(wc), "graded_words_main.c"], "graded_words_bin")
+      assert run_bin!(dir, "graded_words_bin") == ""
+    end
+
+    test "spec-aliased Buf-bearing unboxed, boxed, and Opt data fields compile and run in C" do
+      dir = tmp_dir("alias_fields_c")
+
+      src = """
+      unboxed data RowU : Type where
+        mkR : Π (b : Buf U32) → RowU
+
+      unboxed data OuterU : Type where
+        mkO : Π (r : RowU) → OuterU
+
+      data WrapB : Type where
+        mkWB : Π (b : Buf U32) → WrapB
+
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def IdT : spec Π (A : Type) → Type := λ (A : Type) → A
+      def MyRow : spec Type := RowU
+      def MyRow2 : spec Type := MyRow
+      def MyOuter : spec Type := OuterU
+      def MyWrapB : spec Type := WrapB
+      def OptWrap : spec Type := Opt WrapB
+      def OptBoxBuf : spec Type := Opt (Box (Buf U32))
+
+      data WMyRow : Type where
+        mkWMR : Π (r : MyRow) → WMyRow
+
+      data WIdRow : Type where
+        mkWIR : Π (r : IdT RowU) → WIdRow
+
+      data WMyOuter : Type where
+        mkWMO : Π (o : MyOuter) → WMyOuter
+
+      data WMyWrap : Type where
+        mkWMW : Π (w : MyWrapB) → WMyWrap
+
+      data WIdWrap : Type where
+        mkWIW : Π (w : IdT WrapB) → WIdWrap
+
+      data WChain : Type where
+        mkWC : Π (r : MyRow2) → Π (w : IdT WrapB) → WChain
+
+      data HoldOptW : Type where
+        mkHOW : Π (o : OptWrap) → HoldOptW
+
+      data HoldOptBB : Type where
+        mkHOBB : Π (o : OptBoxBuf) → HoldOptBB
+
+      def useRow : run internal Π (r : RowU) → U64 :=
+        λ (r : RowU) → match r motive (λ _ → U64) | mkR b => let (n, _b1) = bufLen b in n
+
+      def useWrap : run internal Π (w : WrapB) → U64 :=
+        λ (w : WrapB) → match w motive (λ _ → U64) | mkWB b => let (n, _b1) = bufLen b in n
+
+      def readMyRow : run internal Π (w : WMyRow) → U64 :=
+        λ (w : WMyRow) →
+          match w motive (λ _ → U64)
+            | mkWMR r => match r motive (λ _ → U64) | mkR b => let (n, _b1) = bufLen b in n
+
+      def passMyRow : run internal Π (w : WMyRow) → U64 :=
+        λ (w : WMyRow) → match w motive (λ _ → U64) | mkWMR r => useRow r
+
+      def readIdRow : run internal Π (w : WIdRow) → U64 :=
+        λ (w : WIdRow) → match w motive (λ _ → U64) | mkWIR r => useRow r
+
+      def readMyOuter : run internal Π (w : WMyOuter) → U64 :=
+        λ (w : WMyOuter) →
+          match w motive (λ _ → U64)
+            | mkWMO o => match o motive (λ _ → U64) | mkO r => useRow r
+
+      def readMyWrap : run internal Π (w : WMyWrap) → U64 :=
+        λ (w : WMyWrap) → match w motive (λ _ → U64) | mkWMW x => useWrap x
+
+      def readIdWrap : run internal Π (w : WIdWrap) → U64 :=
+        λ (w : WIdWrap) → match w motive (λ _ → U64) | mkWIW x => useWrap x
+
+      def readChain : run internal Π (c : WChain) → U64 :=
+        λ (c : WChain) → match c motive (λ _ → U64) | mkWC r w => addi (useRow r) (useWrap w)
+
+      def wrapOptW : run internal Π (o : Opt WrapB) → HoldOptW :=
+        λ (o : Opt WrapB) → mkHOW o
+
+      def wrapOptBB : run internal Π (o : Opt (Box (Buf U32))) → HoldOptBB :=
+        λ (o : Opt (Box (Buf U32))) → mkHOBB o
+
+      def roundOptW : run Π (o : Opt WrapB) → Opt WrapB :=
+        λ (o : Opt WrapB) →
+          match wrapOptW o motive (λ _ → Opt WrapB) | mkHOW o1 => o1
+
+      def roundOptBB : run Π (o : Opt (Box (Buf U32))) → Opt (Box (Buf U32)) :=
+        λ (o : Opt (Box (Buf U32))) →
+          match wrapOptBB o motive (λ _ → Opt (Box (Buf U32))) | mkHOBB o1 => o1
+
+      def runAliasFields : run U64 :=
+        addi
+          (withBuf U32 (toU64 3) (toU32 1) U64 (λ (b : Buf U32) → readMyRow (mkWMR (mkR b))))
+          (addi
+            (withBuf U32 (toU64 4) (toU32 1) U64 (λ (b : Buf U32) → passMyRow (mkWMR (mkR b))))
+            (addi
+              (withBuf U32 (toU64 5) (toU32 1) U64 (λ (b : Buf U32) → readIdRow (mkWIR (mkR b))))
+              (addi
+                (withBuf U32 (toU64 6) (toU32 1) U64 (λ (b : Buf U32) → readMyOuter (mkWMO (mkO (mkR b)))))
+                (addi
+                  (withBuf U32 (toU64 7) (toU32 1) U64 (λ (b : Buf U32) → readMyWrap (mkWMW (mkWB b))))
+                  (addi
+                    (withBuf U32 (toU64 8) (toU32 1) U64 (λ (b : Buf U32) → readIdWrap (mkWIW (mkWB b))))
+                    (withBuf U32 (toU64 2) (toU32 1) U64 (λ (b1 : Buf U32) →
+                      withBuf U32 (toU64 9) (toU32 1) U64 (λ (b2 : Buf U32) →
+                        readChain (mkWC (mkR b1) (mkWB b2))))))))))
+      """
+
+      path = write_muro!(dir, "alias_fields.muro", src)
+      assert :ok = Muro.check_file(path)
+      assert {:ok, [h_path, c_path]} = Muro.emit_c(path, nif: false)
+      header = File.read!(h_path)
+      assert header =~ "RowU muro__f_0;"
+      assert header =~ "OuterU muro__f_0;"
+      assert header =~ "WrapB *muro__f_0;"
+      assert header =~ "muro__opt_d_WrapB muro__f_0;"
+      assert header =~ "muro__opt_d_Box muro__f_0;"
+
+      File.write!(Path.join(dir, "alias_fields_main.c"), """
+      #include <stdint.h>
+      #include "alias_fields.h"
+      int main(void) {
+        if (runAliasFields() != 44u) return 1;
+        muro__opt_d_WrapB ow = {0, 0};
+        if (roundOptW(ow).tag != 0) return 2;
+        muro__opt_d_Box ob = {0, 0};
+        if (roundOptBB(ob).tag != 0) return 3;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(c_path), "alias_fields_main.c"], "alias_fields_bin")
+      assert run_bin!(dir, "alias_fields_bin") == ""
+    end
+
+    test "prefixed 3-tuple Opt data typedefs omit shared header guards and coexist for distinct data" do
+      dir = tmp_dir("prefix_opt_3tuple")
+
+      same_box_src = """
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      def go : run Π (x : Opt (Box (Buf U32))) → U32 :=
+        λ (_x : Opt (Box (Buf U32))) → toU32 0
+      """
+
+      pa = write_muro!(dir, "a_box.muro", same_box_src)
+      pb = write_muro!(dir, "b_box.muro", same_box_src)
+      assert :ok = Muro.check_file(pa)
+      assert :ok = Muro.check_file(pb)
+      assert {:ok, [ha, _ca]} = Muro.emit_c(pa, nif: false, c_prefix: "a_")
+      assert {:ok, [hb, _cb]} = Muro.emit_c(pb, nif: false, c_prefix: "b_")
+      header_a = File.read!(ha)
+      header_b = File.read!(hb)
+      refute header_a =~ "#ifndef MURO__OPT_D_BOX"
+      refute header_b =~ "#ifndef MURO__OPT_D_BOX"
+
+      both_c = Path.join(dir, "both_same.c")
+
+      File.write!(both_c, """
+      #include "a_box.h"
+      #include "b_box.h"
+      int ok(void) { return 0; }
+      """)
+
+      {out, status} =
+        System.cmd(
+          "cc",
+          ["-Wall", "-Wextra", "-Werror", "-std=c11", "-c", "both_same.c", "-o", "both_same.o"],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status != 0
+      assert out =~ "redefinition"
+
+      # Distinct data names with different prefixes coexist cleanly in one translation unit.
+      dist_a =
+        write_muro!(dir, "dist_a.muro", """
+        data BoxA (A : Type) : Type where
+          boxA : A → BoxA A
+
+        def go : run Π (x : Opt (BoxA (Buf U32))) → U32 :=
+          λ (_x : Opt (BoxA (Buf U32))) → toU32 0
+        """)
+
+      dist_b =
+        write_muro!(dir, "dist_b.muro", """
+        data BoxB (A : Type) : Type where
+          boxB : A → BoxB A
+
+        def go : run Π (x : Opt (BoxB (Buf U32))) → U32 :=
+          λ (_x : Opt (BoxB (Buf U32))) → toU32 1
+        """)
+
+      assert :ok = Muro.check_file(dist_a)
+      assert :ok = Muro.check_file(dist_b)
+      assert {:ok, [_hda, cda]} = Muro.emit_c(dist_a, nif: false, c_prefix: "da_")
+      assert {:ok, [_hdb, cdb]} = Muro.emit_c(dist_b, nif: false, c_prefix: "db_")
+
+      File.write!(Path.join(dir, "both_dist.c"), """
+      #include "dist_a.h"
+      #include "dist_b.h"
+      int main(void) {
+        muro__opt_d_BoxA a = {0, 0};
+        muro__opt_d_BoxB b = {0, 0};
+        if (da_go(a) != 0u) return 1;
+        if (db_go(b) != 1u) return 2;
+        return 0;
+      }
+      """)
+
+      assert :ok =
+               cc!(
+                 dir,
+                 [Path.basename(cda), Path.basename(cdb), "both_dist.c"],
+                 "both_dist_bin"
+               )
+
+      assert run_bin!(dir, "both_dist_bin") == ""
+    end
+
+    test "matrix coverage: stream aliases, nu streams, 3-tuple Rep, BufRefuse indices, partial/applied generic aliases, Opt in slots/pairs, and pair unpacking" do
+      dir = tmp_dir("buf_matrix_reg")
+
+      # Nit 1: spec aliases to Stream and raw nu streams carrying Buf are refused as buffer in a stream.
+      stream_alias_cases = [
+        {"my_stream_buf", "c:unboxed: run go: buffer in a stream",
+         """
+         def MyStream : spec Type := Stream (Buf U32)
+         def go : run Π (s : MyStream) → U32 := λ (_s : MyStream) → toU32 0
+         """},
+        {"my_stream_row", "c:unboxed: run go: buffer in a stream",
+         """
+         unboxed data RowU : Type where
+           mkR : Π (b : Buf U32) → RowU
+         def MyStream : spec Type := Stream RowU
+         def go : run Π (s : MyStream) → U32 := λ (_s : MyStream) → toU32 0
+         """},
+        {"box_stream_buf", "c:unboxed: run go: buffer in a stream",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def go : run Π (x : Box (Stream (Buf U32))) → U32 :=
+           λ (_x : Box (Stream (Buf U32))) → toU32 0
+         """}
+      ]
+
+      for {tag, expected, src} <- stream_alias_cases do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+      end
+
+      # Raw {:nu, x, {:prod, a, {:var, x}}} spec alias unfolds in IR.buf_alias_layout_in and refuses in C.
+      nu_book = [
+        %{
+          name: "MyNuBuf",
+          mode: :spec,
+          type: :typ,
+          body: {:nu, "S", {:prod, {:bufty, {:word, {:ty, :u32}, []}}, {:var, "S"}}}
+        },
+        %{
+          name: "go",
+          mode: :run,
+          export: true,
+          type: {:pi, :affine, {:var, "MyNuBuf"}, "s", {:word, {:ty, :u32}, []}},
+          body: {:lam, :affine, {:var, "MyNuBuf"}, "s", {:word, {:lit, :u32, 0}, []}}
+        }
+      ]
+
+      assert Muro.IR.buf_alias_layout_in(nu_book, {:var, "MyNuBuf"}) ==
+               {:ok, {:stream, {:buf, :u32}}}
+
+      assert Muro.Emit.C.prepare(nu_book, "nu_buf") ==
+               {:error, "c:unboxed: run go: buffer in a stream"}
+
+      # Ignored MyStreamBuf data field still declares muro__stream typedef and compiles cleanly.
+      hold_msb_path =
+        write_muro!(dir, "hold_msb.muro", """
+        def MyStreamBuf : spec Type := Stream (Buf U32)
+        data HoldMSB : Type where
+          mkHMSB : Π (s : MyStreamBuf) → HoldMSB
+        def go : run Π (h : HoldMSB) → U32 :=
+          λ (h : HoldMSB) → match h motive (λ _ → U32) | mkHMSB _s => toU32 0
+        """)
+
+      assert :ok = Muro.check_file(hold_msb_path)
+      assert {:ok, [h_msb, c_msb]} = Muro.emit_c(hold_msb_path, nif: false)
+      assert File.read!(h_msb) =~ "typedef struct muro__stream muro__stream;"
+      assert :ok = cc!(dir, ["-c", Path.basename(c_msb)], "hold_msb.o")
+
+      # Nit 2: Rep.unboxed_payload? recognizes 3-tuple {:data, name, args}.
+      unboxed_book = [
+        %{
+          kind: :data,
+          name: "RowU",
+          unboxed: true,
+          params: [],
+          indices: [],
+          ctors: [
+            %{
+              name: "mkR",
+              type: {:pi, :affine, {:bufty, {:word, {:ty, :u32}, []}}, "b", {:var, "RowU"}}
+            }
+          ]
+        }
+      ]
+
+      fun_3tuple = %{
+        name: "go",
+        export: true,
+        params: [{"x", {:opt, {:data, "RowU", [{:buf, :u32}]}}, :affine}],
+        ret: :u32,
+        body: {:wrd, :u32, {:lit, :u32, 0}, []}
+      }
+
+      assert {:error, "c:unboxed: run go: Opt of unboxed data"} =
+               Muro.IR.Rep.check([fun_3tuple], unboxed_book)
+
+      # Nit 3: BufRefuse.offender checks data indices (both direct Buf and spec aliases).
+      idx_direct = [
+        %{
+          kind: :data,
+          name: "IdxBuf",
+          params: [],
+          indices: [{:affine, "b", {:bufty, {:word, {:ty, :u32}, []}}}],
+          ctors: []
+        }
+      ]
+
+      idx_alias = [
+        %{name: "MyBuf", mode: :spec, type: :typ, body: {:bufty, {:word, {:ty, :u32}, []}}},
+        %{
+          kind: :data,
+          name: "IdxAlias",
+          params: [],
+          indices: [{:affine, "b", {:var, "MyBuf"}}],
+          ctors: []
+        }
+      ]
+
+      assert Muro.Emit.BufRefuse.offender(idx_direct) == "IdxBuf"
+
+      assert Muro.Emit.BufRefuse.prepare(idx_direct, :rust) ==
+               {:error, "c:unsupported: run IdxBuf: Buf"}
+
+      assert Muro.Emit.BufRefuse.offender(idx_alias) == "IdxAlias"
+
+      assert Muro.Emit.BufRefuse.prepare(idx_alias, :go) ==
+               {:error, "go: unsupported Buf in IdxAlias"}
+
+      # Applied spec alias inside polymorphic constructor field (AliasBox) and partial generic alias (LeftBuf).
+      generic_refusal_cases = [
+        {"aliasbox_rebox", "c:unboxed: run go: buffer in a polymorphic slot",
+         """
+         def IdT : spec Π (A : Type) → Type := λ (A : Type) → A
+         data AliasBox (A : Type) : Type where
+           abox : IdT A → AliasBox A
+         def go : run Π (x : AliasBox (Buf U32)) → AliasBox (Buf U32) :=
+           λ (x : AliasBox (Buf U32)) →
+             match x motive (λ _ → AliasBox (Buf U32)) | abox b => abox b
+         """},
+        {"aliasbox_nested_rebox", "c:unboxed: run go: buffer in a polymorphic slot",
+         """
+         def IdT : spec Π (A : Type) → Type := λ (A : Type) → A
+         data Box (A : Type) : Type where
+           box : A → Box A
+         data AliasBox (A : Type) : Type where
+           abox : IdT A → AliasBox A
+         def go : run Π (x : AliasBox (Box (Buf U32))) → Box (Buf U32) :=
+           λ (x : AliasBox (Box (Buf U32))) →
+             match x motive (λ _ → Box (Buf U32))
+               | abox inner => match inner motive (λ _ → Box (Buf U32)) | box b => box b
+         """},
+        {"leftbuf_rebox", "c:unboxed: run go: buffer in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+         def LeftBuf : spec Π (B : Type) → Type := TwoBox (Buf U32)
+         def go : run Π (x : LeftBuf (Buf U8)) → Box (Buf U8) :=
+           λ (x : LeftBuf (Buf U8)) →
+             match x motive (λ _ → Box (Buf U8)) | tbox _b1 b2 => box b2
+         """},
+        {"leftbuf_opt_buf", "c:unboxed: run go: Opt of buffer",
+         """
+         data TwoBox (A : Type) (B : Type) : Type where
+           tbox : A → B → TwoBox A B
+         def LeftBuf : spec Π (B : Type) → Type := TwoBox (Buf U32)
+         def go : run Π (x : LeftBuf (Opt (Buf U8))) → U32 :=
+           λ (_x : LeftBuf (Opt (Buf U8))) → toU32 0
+         """},
+        {"box_opt_wrap_pack", "c:unsupported: run mk: Opt in a polymorphic slot",
+         """
+         data WrapB : Type where
+           mkWB : Π (b : Buf U32) → WrapB
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def mk : run internal Π (o : Opt WrapB) → Box (Opt WrapB) :=
+           λ (o : Opt WrapB) → box o
+         """},
+        {"box_opt_wrap_unpack", "c:unsupported: run go: Opt in a polymorphic slot",
+         """
+         data WrapB : Type where
+           mkWB : Π (b : Buf U32) → WrapB
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def go : run Π (x : Box (Opt WrapB)) → Opt WrapB :=
+           λ (x : Box (Opt WrapB)) → match x motive (λ _ → Opt WrapB) | box o => o
+         """},
+        {"pair_opt_wrap_pack", "c:unsupported: run mk: Opt in a pair",
+         """
+         data WrapB : Type where
+           mkWB : Π (b : Buf U32) → WrapB
+         def mk : run internal Π (o : Opt WrapB) → Opt WrapB × U32 :=
+           λ (o : Opt WrapB) → (o, toU32 1)
+         """},
+        {"pair_opt_wrap_unpack", "c:unsupported: run go: Opt in a pair",
+         """
+         data WrapB : Type where
+           mkWB : Π (b : Buf U32) → WrapB
+         def go : run Π (p : Opt WrapB × U32) → Opt WrapB :=
+           λ (p : Opt WrapB × U32) → let (o, _n) = p in o
+         """},
+        {"withbuf_opt_alias_mismatch", "c:unsupported: run go: mismatched Opt layout",
+         """
+         def MyElem : spec Type := U32
+         def go : run Π (+ n : U64) → Opt MyElem :=
+           λ (+ n : U64) →
+             withBuf MyElem n (toU32 9) (Opt MyElem)
+               (λ (b : Buf MyElem) → let (v, _b1) = bufGet b (toU64 0) in v)
+         """}
+      ]
+
+      for {tag, expected, src} <- generic_refusal_cases do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+      end
+
+      # Unpacking a boxed Buf-wrapper pair without constructing a pair compiles cleanly under -Werror.
+      pair_unpack_path =
+        write_muro!(dir, "pair_unpack_only.muro", """
+        data WrapB : Type where
+          mkWB : Π (b : Buf U32) → WrapB
+
+        def MyPairWrap : spec Type := WrapB × U32
+
+        def go : run Π (p : MyPairWrap) → U64 :=
+          λ (p : MyPairWrap) →
+            let (w, _n) = p in
+            match w motive (λ _ → U64) | mkWB b => let (len, _b1) = bufLen b in len
+        """)
+
+      assert :ok = Muro.check_file(pair_unpack_path)
+      assert {:ok, [_ph, pc]} = Muro.emit_c(pair_unpack_path, nif: false)
+      assert :ok = cc!(dir, ["-c", Path.basename(pc)], "pair_unpack_only.o")
+    end
   end
 end

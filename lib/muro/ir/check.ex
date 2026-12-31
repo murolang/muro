@@ -191,6 +191,16 @@ defmodule Muro.IR.Check do
   defp has_closure_form?({:data, _, args}) when is_list(args), do: true
   defp has_closure_form?({:match, _, lay, arms}) when not is_list(lay) and is_list(arms), do: true
 
+  defp has_closure_form?({:let, _x, _lay, _g, val, body}),
+    do: has_closure_form?(val) or has_closure_form?(body)
+
+  defp has_closure_form?({:loop, caps, _o, _r, _acc, z, s, stop, body}) do
+    Enum.any?(caps, fn {_, _, _, tm} -> has_closure_form?(tm) end) or
+      has_closure_form?(z) or has_closure_form?(s) or
+      (match?({_, _}, stop) and has_closure_form?(elem(stop, 1))) or
+      has_closure_form?(body)
+  end
+
   defp has_closure_form?({:gfold2, _}), do: false
 
   defp has_closure_form?(t) when is_tuple(t),
@@ -1276,6 +1286,14 @@ defmodule Muro.IR.Check do
 
   defp lay_at(book, {:word, :opt, [a]}, env, shadow), do: {:opt, lay_at(book, a, env, shadow)}
 
+  defp lay_at(book, {:stream, a}, env, shadow), do: {:stream, lay_at(book, a, env, shadow)}
+
+  defp lay_at(book, {:nu, x, {:prod, a, {:var, x}}}, env, shadow) do
+    next_env = if is_binary(x), do: Map.delete(env, x), else: env
+    next_shadow = if is_binary(x), do: MapSet.put(shadow, x), else: shadow
+    {:stream, lay_at(book, a, next_env, next_shadow)}
+  end
+
   defp lay_at(book, {:app, _, _} = t, env, shadow) do
     {head, args} = unapp_named(t, [])
     arg_lays = Enum.map(args, &lay_at(book, &1, env, shadow))
@@ -1295,15 +1313,28 @@ defmodule Muro.IR.Check do
             end
 
           _ ->
-            type_lay(book, t, shadow)
+            case IR.buf_alias_layout_in(book, t, lay_spec_env(env)) do
+              {:ok, lay} -> lay
+              :none -> type_lay(book, t, shadow)
+            end
         end
 
       _ ->
-        :unknown
+        case IR.buf_alias_layout_in(book, t, lay_spec_env(env)) do
+          {:ok, lay} -> lay
+          :none -> :unknown
+        end
     end
   end
 
   defp lay_at(book, t, _env, shadow), do: type_lay(book, t, shadow)
+
+  defp lay_spec_env(env) do
+    Map.new(env, fn
+      {k, :data_param} -> {k, :opaque}
+      {k, v} -> {k, {:lay, v}}
+    end)
+  end
 
   defp ctor_field_grades(nil, _d, _c), do: :unknown
 
@@ -1364,7 +1395,20 @@ defmodule Muro.IR.Check do
   defp type_lay(book, {:prod, a, b}, shadow),
     do: {:pair, type_lay(book, a, shadow), type_lay(book, b, shadow)}
 
-  defp type_lay(book, {:bufty, e}, _shadow), do: buf_elem_type_lay(book, e, MapSet.new())
+  defp type_lay(book, {:stream, a}, shadow), do: {:stream, type_lay(book, a, shadow)}
+
+  defp type_lay(book, {:nu, x, {:prod, a, {:var, x}}}, shadow) do
+    next_shadow = if is_binary(x), do: MapSet.put(shadow, x), else: shadow
+    {:stream, type_lay(book, a, next_shadow)}
+  end
+
+  defp type_lay(book, {:bufty, e}, _shadow) do
+    case IR.buf_alias_layout_in(book, {:bufty, e}) do
+      {:ok, lay} -> lay
+      :none -> buf_elem_type_lay(book, e, MapSet.new())
+    end
+  end
+
   defp type_lay(book, {:ann, t, _}, shadow), do: type_lay(book, t, shadow)
   defp type_lay(_book, {:data, name}, _shadow), do: {:data, name}
 
@@ -2034,7 +2078,7 @@ defmodule Muro.IR.Check do
                 end
 
               %{body: _} ->
-                case IR.buf_alias_layout_in(ctx.book, t) do
+                case IR.buf_alias_layout_in(ctx.book, t, lay_spec_env(p_env)) do
                   {:ok, lay} -> contains_buf_lay?(lay, ctx, seen)
                   :none -> false
                 end
