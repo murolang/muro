@@ -159,6 +159,7 @@ unspine→Spine (qcls _) acc refl = [] , refl , sp-[]
 unspine→Spine (qeq _ _ _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (qsquash _ _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (qind _ _ _ _ _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (pdiscr _ _) acc refl = [] , refl , sp-[]
 
 unspine→Spine′ : ∀ {n} {e h : Tm n} {as} → unspine e ≡ (h , as) → Spine h as e
 unspine→Spine′ {e = e} eq with unspine→Spine e [] eq
@@ -317,6 +318,7 @@ ctorSpine-just () | ((qcls _) , _)
 ctorSpine-just () | ((qeq _ _ _ _) , _)
 ctorSpine-just () | ((qsquash _ _ _) , _)
 ctorSpine-just () | ((qind _ _ _ _ _ _ _) , _)
+ctorSpine-just () | ((pdiscr _ _) , _)
 
 -- Data types dty i p₁ … pₙ.
 dtyArgs : ∀ {n} → Tm n → Maybe (ℕ × List (Tm n))
@@ -382,6 +384,7 @@ dtyArgs-just () | ((qcls _) , _)
 dtyArgs-just () | ((qeq _ _ _ _) , _)
 dtyArgs-just () | ((qsquash _ _ _) , _)
 dtyArgs-just () | ((qind _ _ _ _ _ _ _) , _)
+dtyArgs-just () | ((pdiscr _ _) , _)
 
 -- `def i` applied to at least one argument.
 defArgs : ∀ {n} → Tm n → Maybe (ℕ × Tm n × List (Tm n))
@@ -448,3 +451,4 @@ defArgs-just () | ((qcls _) , _)
 defArgs-just () | ((qeq _ _ _ _) , _)
 defArgs-just () | ((qsquash _ _ _) , _)
 defArgs-just () | ((qind _ _ _ _ _ _ _) , _)
+defArgs-just () | ((pdiscr _ _) , _)

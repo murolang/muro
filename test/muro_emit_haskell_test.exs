@@ -262,6 +262,16 @@ defmodule Muro.EmitHaskellTest do
 
     assert dropped =~ "drop :: MuroNat.Natural -> MuroNat.Natural"
     refute dropped =~ "drop :: MuroNat.Natural %1 ->"
+
+    unit_lin =
+      render_raw_linear!("unit_lin.muro", """
+      def consumeUnit : run Π (%1 u : Unit) → Nat :=
+        λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+      """)
+
+    assert unit_lin =~ "consumeUnit :: () %1 -> MuroNat.Natural"
+    assert unit_lin =~ "(case u of () -> 7)"
+    refute unit_lin =~ "muro__linear_fallback"
   end
 
   test "a type parameter after a value parameter stays in the Haskell type" do

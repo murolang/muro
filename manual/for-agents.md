@@ -234,7 +234,7 @@ agda/Muro/Typing.agda   declarative ⊨ (no uses); substitution, preservation
 agda/Muro/Wall.agda     mode wall theorem (no-spec-head-⇒, no-spec-head-⇐)
 agda/Muro/Wall/Mode.agda  the same facts on the declarative judgment (no-spec-head-⊨, def-allowed-⊨, no-erased-var-⊨, at-mode-⊨)
 agda/Muro/Wall/Frag.agda  checker refusal of a spec head on the check-sound fragment (infer-frag, check-frag)
-agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-⇐, preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
+agda/Muro/Consistency.agda  Empty-nf, Empty-nf⊨, progress-raw⇐ (Prog e ⊎ NatClash σ) for every signature, progress-⇐ under ClashFree; preservation at Empty; Empty-evid is not proved; Do not cite Empty-evid; Normalising is a named parameter of Empty-evid-from, not a postulate
 agda/Muro/Soundness.agda  Agda Check says yes → ⊢ derives it, on the proved fragment, one direction, GoodSig, every fuel; the Elixir checker is an unproved mirror
 agda/Muro/Soundness/Conv.agda   whnf-sound, conv-sound
 agda/Muro/Soundness/Views.agda  views, isData-sound, GoodSig, instParams / index clashes on a telescope
@@ -245,7 +245,7 @@ test/muro_check_test.exs
 
 `mix muro.check`, `mix muro.run`, `mix muro.mutate`, `mix muro.synth`, `mix muro.fill`, `mix muro.trace`, `mix muro.lower`, `mix muro.lsp`, `mix muro.words`, `mix muro.emit`, `mix muro.gen`, `mix muro.init`, and `mix muro.deps.get` run in any directory once the archive is installed, with or without a `mix.exs`.
 
-A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.49`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
+A project without Elixir uses the self-contained executable: `mise use -g github:murolang/muro@0.29.50`. If mise answers `No versions found` or a 404 from `mise-versions.jdx.dev`, run `mise settings set use_versions_host false` first. The commands are `muro check`, `muro run`, `muro emit`, `muro gen`, `muro init`, `muro skills add`, `muro deps.get`, `muro mutate`, `muro synth`, `muro fill`, `muro trace`, `muro lower`, `muro lsp`, `muro words`, and `muro ui`. `muro ui path.muro` prints how to install muro_visor and does not start the explorer. The page is [Visual explorer](explorer.md). The manifest is `muro.toml` or `[package.metadata.muro]` in `Cargo.toml`. The executable page is [The executable](binary.md).
 
 Install it from Hex:
 
@@ -258,7 +258,7 @@ Alternatively, from a checkout of this version:
 ```
 mix deps.get
 mix archive.build
-mix archive.install muro-0.29.49.ez
+mix archive.install muro-0.29.50.ez
 ```
 
 From GitHub, Mix fetches the default branch and builds the archive:
@@ -361,7 +361,7 @@ make agda          # Job B only; needs vendor/agda-stdlib v2.3. Serial, unless -
 On success, `mix muro.check` prints the version that checked the book, then one line per keyed family (a family of a choreography prints `family <name>: <choreography> per key`) and one line per temporal declaration, in book order, then one line per projected pair of each choreography, then one line per definition the entry file reaches that depends on an axiom (`dne: depends on classical.LEM` when the entry file is `lib/muro/std/classical.muro`), then:
 
 ```
-Muro v0.29.49
+Muro v0.29.50
 All terms check. Design rule: evidence never becomes a run.
 ```
 

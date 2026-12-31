@@ -1369,6 +1369,7 @@ defmodule Muro.Lsp.Analyze do
   defp infer_simple_type({:trec, _a, b, _h, _f, _e}, _env, _analysis), do: b
   defp infer_simple_type({:quot, _a, _r}, _env, _analysis), do: :typ
   defp infer_simple_type({:qind, _a, _r, b, _h, _f, _resp, e}, _env, _analysis), do: {:app, b, e}
+  defp infer_simple_type({:pdiscr, _b, _p}, _env, _analysis), do: :empty
 
   defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
@@ -1454,95 +1455,9 @@ defmodule Muro.Lsp.Analyze do
   defp idt_elem_type({:idt, a, _l, _r}), do: a
   defp idt_elem_type(_), do: nil
 
-  defp apply_subst_map(term, map) when map_size(map) == 0, do: term
+  defp apply_subst_map(term, map), do: Ast.subst_named(term, map)
 
-  defp apply_subst_map(term, map) do
-    Enum.reduce(map, term, fn {k, v}, acc -> subst_named(acc, k, v) end)
-  end
-
-  defp subst_named({:var, x}, x, val), do: val
-  defp subst_named({:var, _} = t, _x, _val), do: t
-
-  defp subst_named({tag, q, a, x, b}, x, val) when tag in [:pi, :lam],
-    do: {tag, q, subst_named(a, x, val), x, b}
-
-  defp subst_named({tag, q, a, y, b}, x, val) when tag in [:pi, :lam],
-    do: {tag, q, subst_named(a, x, val), y, subst_named(b, x, val)}
-
-  defp subst_named({:app, f, a}, x, val),
-    do: {:app, subst_named(f, x, val), subst_named(a, x, val)}
-
-  defp subst_named({:prod, a, b}, x, val),
-    do: {:prod, subst_named(a, x, val), subst_named(b, x, val)}
-
-  defp subst_named({:su, t}, x, val), do: {:su, subst_named(t, x, val)}
-
-  defp subst_named({:idt, a, l, r}, x, val),
-    do: {:idt, subst_named(a, x, val), subst_named(l, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:pathp, x, a, l, r}, x, val),
-    do: {:pathp, x, a, subst_named(l, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:pathp, y, a, l, r}, x, val),
-    do: {:pathp, y, subst_named(a, x, val), subst_named(l, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:plam, x, t}, x, _val), do: {:plam, x, t}
-  defp subst_named({:plam, y, t}, x, val), do: {:plam, y, subst_named(t, x, val)}
-
-  defp subst_named({:papp, p, r}, x, val),
-    do: {:papp, subst_named(p, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:coe, r, s, i, a, e}, x, val) do
-    a1 = if(i == x, do: a, else: subst_named(a, x, val))
-    {:coe, subst_named(r, x, val), subst_named(s, x, val), i, a1, subst_named(e, x, val)}
-  end
-
-  defp subst_named({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, x, val) do
-    a1 = if(j == x, do: a, else: subst_named(a, x, val))
-    u01 = if(k0 == x, do: u0, else: subst_named(u0, x, val))
-    u11 = if(k1 == x, do: u1, else: subst_named(u1, x, val))
-    c1 = if(jc == x, do: c, else: subst_named(c, x, val))
-
-    {:hcom, subst_named(r, x, val), subst_named(s, x, val), j, a1, subst_named(y, x, val), k0,
-     u01, k1, u11, jc, c1}
-  end
-
-  defp subst_named({:trunc, a}, x, val), do: {:trunc, subst_named(a, x, val)}
-  defp subst_named({:tinc, a}, x, val), do: {:tinc, subst_named(a, x, val)}
-
-  defp subst_named({:tsquash, a, b, r}, x, val),
-    do: {:tsquash, subst_named(a, x, val), subst_named(b, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:trec, a, b, h, f, e}, x, val) do
-    {:trec, subst_named(a, x, val), subst_named(b, x, val), subst_named(h, x, val),
-     subst_named(f, x, val), subst_named(e, x, val)}
-  end
-
-  defp subst_named({:quot, a, r}, x, val),
-    do: {:quot, subst_named(a, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:qcls, a}, x, val), do: {:qcls, subst_named(a, x, val)}
-
-  defp subst_named({:qeq, a, b, rel, r}, x, val) do
-    {:qeq, subst_named(a, x, val), subst_named(b, x, val), subst_named(rel, x, val),
-     subst_named(r, x, val)}
-  end
-
-  defp subst_named({:qsquash, p, q, r}, x, val),
-    do: {:qsquash, subst_named(p, x, val), subst_named(q, x, val), subst_named(r, x, val)}
-
-  defp subst_named({:qind, a, r, b, h, f, resp, e}, x, val) do
-    {:qind, subst_named(a, x, val), subst_named(r, x, val), subst_named(b, x, val),
-     subst_named(h, x, val), subst_named(f, x, val), subst_named(resp, x, val),
-     subst_named(e, x, val)}
-  end
-
-  defp subst_named({:stream, a}, x, val), do: {:stream, subst_named(a, x, val)}
-
-  defp subst_named({:word, op, args}, x, val),
-    do: {:word, op, Enum.map(args, &subst_named(&1, x, val))}
-
-  defp subst_named(other, _x, _val), do: other
+  defp subst_named(term, x, val), do: Ast.subst_named(term, x, val)
 
   # -- Token & span scanning helpers ----------------------------------------
 

@@ -206,6 +206,7 @@ mutual
   size (qsquash p q r) = suc (size p + size q + size r)
   size (qind A R B h f resp e) =
     suc (size A + size R + size B + size h + size f + size resp + size e)
+  size (pdiscr b p)   = suc (size b + size p)
 
   sumSize : ∀ {n} → List (Tm n) → ℕ
   sumSize []       = 0
@@ -437,6 +438,7 @@ layoutOf _ (qcls _) = fail "c:unsupported"
 layoutOf _ (qeq _ _ _ _) = fail "c:unsupported"
 layoutOf _ (qsquash _ _ _) = fail "c:unsupported"
 layoutOf _ (qind _ _ _ _ _ _ _) = fail "c:unsupported"
+layoutOf _ (pdiscr _ _) = fail "c:unsupported"
 
 -- `var 0` in a motive is the scrutinee. Any other motive is a layout.
 motiveLay : Sig → ∀ {n} → Tm (suc n) → Layout → Result Layout
@@ -576,6 +578,7 @@ mutual
   freeIdxs (qind A R B h f resp e) =
     freeIdxs A ++ freeIdxs R ++ freeIdxs B ++ freeIdxs h ++
     freeIdxs f ++ freeIdxs resp ++ freeIdxs e
+  freeIdxs (pdiscr b p)   = freeIdxs b ++ freeIdxs p
 
   freeList : ∀ {n} → List (Tm n) → List ℕ
   freeList []       = []
@@ -958,6 +961,7 @@ elab (suc n) σ k ctx t = go t
   go (qeq _ _ _ _) = fail "c:unsupported"
   go (qsquash _ _ _) = fail "c:unsupported"
   go (qind _ _ _ _ _ _ _) = fail "c:unsupported"
+  go (pdiscr _ _) = fail "c:unsupported"
 
 elaborate : Sig → ℕ → ICtx → ∀ {ℓ} → Tm ℓ → Result (E × ℕ)
 elaborate σ k ctx t = elab (size t) σ k ctx t

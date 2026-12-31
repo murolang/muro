@@ -470,6 +470,8 @@ defmodule Muro.Fill.Enum do
   def erase({:qind, a, r, b, h, f, resp, e}),
     do: {:qind, erase(a), erase(r), erase(b), erase(h), erase(f), erase(resp), erase(e)}
 
+  def erase({:pdiscr, b, p}), do: {:pdiscr, erase(b), erase(p)}
+
   def erase({:mnat, scrut, motive, zero, suc}),
     do: {:mnat, erase(scrut), erase(motive), erase(zero), erase(suc)}
 
@@ -521,6 +523,11 @@ defmodule Muro.Fill.Enum do
      Enum.map(branches, fn {ctor, binders, body} ->
        {ctor, binders, subst_many(body, binders, name, replacement)}
      end)}
+  end
+
+  def subst({:munit, scrut, motive, motive_body, arm}, name, replacement) do
+    {:munit, subst(scrut, name, replacement), motive,
+     subst_shadow(motive_body, motive, name, replacement), subst(arm, name, replacement)}
   end
 
   def subst({:idt, ty, left, right}, name, replacement) do
@@ -585,6 +592,9 @@ defmodule Muro.Fill.Enum do
      subst(e, name, replacement)}
   end
 
+  def subst({:pdiscr, b, p}, name, replacement),
+    do: {:pdiscr, subst(b, name, replacement), subst(p, name, replacement)}
+
   def subst(term, _name, _replacement), do: term
 
   defp subst_shadow(term, binder, binder, _replacement), do: term
@@ -624,6 +634,11 @@ defmodule Muro.Fill.Enum do
         bound2 = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
         refers?(body, name, bound2)
       end)
+  end
+
+  defp refers?({:munit, scrut, motive, motive_body, arm}, name, bound) do
+    refers?(scrut, name, bound) or refers?(motive_body, name, MapSet.put(bound, motive)) or
+      refers?(arm, name, bound)
   end
 
   defp refers?({:idt, ty, left, right}, name, bound) do
@@ -682,6 +697,9 @@ defmodule Muro.Fill.Enum do
       refers?(h, name, bound) or refers?(f, name, bound) or refers?(resp, name, bound) or
       refers?(e, name, bound)
   end
+
+  defp refers?({:pdiscr, b, p}, name, bound),
+    do: refers?(b, name, bound) or refers?(p, name, bound)
 
   defp refers?(_other, _name, _bound), do: false
 
