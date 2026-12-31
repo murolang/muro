@@ -418,32 +418,12 @@ quotSkew-observable :
 quotSkew-observable _ _ _ _ f =
   mkTrip _ f here nsId (trans (mapPath-id f) (sym (++ₚ-idʳ f)))
 
-private
-  liftQuotPathWeak :
-    ∀ (S : Sys) (E : StateEqv S) (QS : QuotSpec S E) →
-    WeakCong S E → QuotEffective S E QS →
-    ∀ {s₁ : Sys.State S} {q₁ q₂ : QuotSpec.Q QS} →
-    QuotSpec.cls QS s₁ ≡ q₁ →
-    Path (QuotSys S E QS) q₁ q₂ →
-    Σ (Sys.State S) (λ s₂ → Path S s₁ s₂ × QuotSpec.cls QS s₂ ≡ q₂)
-  liftQuotPathWeak _ _ _ _ _ eq here = _ , here , eq
-  liftQuotPathWeak S E QS wcong eff {s₁} eq (mkQuotStep src dst srcEq dstEq st ∷ₚ rest) =
-    let r             = QuotEffective.effective eff (trans srcEq (sym eq))
-        sₘ , p₁ , rₘ  = wcong r st
-        eqₘ           = trans (sym (QuotSpec.clsEq QS rₘ)) dstEq
-        s₂ , p₂ , eq₂ = liftQuotPathWeak S E QS wcong eff eqₘ rest
-    in s₂ , (p₁ ++ₚ p₂) , eq₂
-
-  -- Note: `quotSkew-realizable-weak` lifts an abstract `QuotSys` path
-  -- into a concrete `Path S` landing in the same quotient class; because
-  -- `Path (QuotSys S E QS)` is syntactic (records concrete witnesses per
-  -- step), exact path-level `Realizability` requires `aHom` of the
-  -- lifted concrete path to equal `f ⋆ slack`. When `f` is a 1-step
-  -- quotient transition from a representative `s` itself (`s ≡ src`)
-  -- `aHom` matches `f` directly; for arbitrary `f`, `quotSpan-complete-weak`
-  -- provides reachability-level completeness (`Complete`), and exact
-  -- path-level `SplitInterpretability` holds unconditionally on the
-  -- concrete-to-quotient direction below.
+-- Note: because `Path (QuotSys S E QS)` is syntactic (records concrete
+-- witnesses per step), exact path-level `Realizability` requires `aHom`
+-- of the lifted concrete path to equal `f ⋆ slack`. Reachability-level
+-- completeness (`Complete`) is provided by `quotSpan-complete-weak`, and
+-- exact path-level `SplitInterpretability` holds unconditionally on the
+-- concrete-to-quotient direction below.
 
 quotSkew-splitWeakInterpretability :
   ∀ (S : Sys) (E : StateEqv S) (QS : QuotSpec S E) →
