@@ -9,11 +9,12 @@
 -- Muro-only CEGIS verification (32 starts in [-0.005, 0.005]^12, H=1000):
 --   min_steps=583, mean_steps=963.28, min_return=1569.39, mean_return=2063.04, mean_dx=8.818 m
 -- Search throughput: 1193289 Muro env steps in 405.31 s (2954 steps/sec on 2 threads, 1325 candidates, 8 CEGIS starts).
--- Honest certification scope: global 11D box-CEGAR invariant and CSH-RL CoindHomo
--- optimality over all 27 actions on the unsimplified contact-QP dynamics are NOT
--- proved here (midpoint-preconditioned Rump free-flight bounds break at landing
--- contact where ||J_1||_inf reaches 6319.51). All stated theorems below are
--- formally proved at default fuel with zero axioms and zero holes.
+-- Honest certification scope: global 11D box-CEGAR invariants and global
+-- CSH-RL CoindHomo optimality over all 27 actions
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) on the
+-- unsimplified contact-QP dynamics are NOT formally proved here. All stated
+-- theorems below are formally proved at default fuel with zero axioms and zero
+-- holes.
 -- Regenerate with:
 --   mix muro.synth examples/rl_hopper_numeric.muro --on numeric --out examples/rl_hopper_synth_policy.muro
 --
@@ -104,8 +105,8 @@ def closedLoopSummary-eq : evidence
          ≡ mkStepSummary (stepOutHealthy out) (stepOutReward out) : StepSummary})
     | hopperStepOut _ _ _ => refl
 
--- Direct Muro-kernel-checked evaluation on the real Q40 Hopper dynamics
--- (checked at default fuel): depends directly on both `policy` and `stepDiscrete`.
+-- Direct Muro-kernel-checked policy evaluation witnesses (checked at default fuel):
+-- `origin-action-eq` and `policy-witness-1..4-eq` depend only on `policy`.
 def origin-action-eq : evidence {policy initHopperState ≡ (mkAct tPos tNeg tPos) : Action} := refl
 
 def policyWitnessState1 : run HopperState :=
@@ -142,6 +143,7 @@ def policy-witness-4-eq : evidence {policy policyWitnessState4 ≡ (mkAct tZero 
 
 -- Interior flexed healthy state (z = 1.25, q_thigh = -0.05, q_leg = -0.05, strictly
 -- interior to joint stops and above floor so step 1 has zero active QP constraints).
+-- `interiorFlex-step1-summary-eq` depends directly on both `policy` and `stepDiscrete`.
 def interiorFlexState : run HopperState :=
   hopperState
     (vec6 sZero (sInt wfalse (toU64 1374389534720)) sZero

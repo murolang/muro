@@ -3,6 +3,7 @@
 --
 -- Defines the 11D centered Q40 observation interface (`obsAt`), discrete
 -- step adapter (`step`), generic CSH-RL Feature Template Language (FTL)
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
 -- linear half-space predicates (`LinFeat`), factored 3-axis decision-tree
 -- policies (`AxisProg`, `PolicyProg`), and their total Q40 evaluator
 -- (`evalPolicy`). Used directly by `mix muro.synth --on numeric`.
@@ -33,6 +34,9 @@ def init-radius-q40 : run U64 := toU64 5497558139
 
 def INIT_Z_S : run SInt := sInt wfalse (toU64 1374389534720)
 
+-- Note: Gymnasium `HopperEnv._get_obs()` clips `qvel` to [-10, 10], whereas
+-- `obsAt` reads raw unclipped `qvel` (matching physics and `isHealthyHopper`,
+-- which both use unclipped `qvel`).
 def obsAt : run Π (+s : HopperState) → Π (d : Nat) → SInt :=
   λ (+s : HopperState) → λ (d : Nat) →
     match s motive (λ _ → SInt)
@@ -72,7 +76,9 @@ def obsAt : run Π (+s : HopperState) → Π (d : Nat) → SInt :=
 def step : run Π (+s : HopperState) → Π (+a : Action) → HopperStepOut :=
   λ (+s : HopperState) → λ (+a : Action) → stepDiscrete s a
 
--- Generic CSH-RL Feature Template Language (FTL) linear half-space predicate:
+-- Generic CSH-RL Feature Template Language (FTL)
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+-- linear half-space predicate:
 --   sum_k w_k * obsAt(s, d_k) < threshold
 -- evaluated in exact Q40 SInt arithmetic from rl_hopper.muro.
 data LinTermList : Type where

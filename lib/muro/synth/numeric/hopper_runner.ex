@@ -1,44 +1,74 @@
 defmodule Muro.Synth.Numeric.HopperRunner do
   @moduledoc false
 
-  # Native batched rollout runner for Q40 Hopper synthesis inside `mix muro.synth`.
+  # Book-driven native batched rollout runner for Q40 numeric synthesis inside
+  # `mix muro.synth --on numeric`.
   #
-  # Emits the Muro environment book (`examples/rl_hopper.muro`) directly through
-  # `Muro.emit_rust/2`, compiles a small generic Rust batch evaluator linked
-  # against that verbatim emitted module (`mod rl_hopper;`), verifies 0-ULP
-  # bit-exactness against Muro-emitted Elixir, and evaluates batches of generic
-  # factored `PolicyProg` trees across CPU threads via an Erlang Port.
+  # Emits the passed Q40 numeric Muro environment book directly through
+  # `Muro.Emit.Rust.render/3`, generates a Rust batch evaluator parameterized
+  # strictly by the book's own `State`, `Action`, `StepOut`, `PolicyProg`,
+  # `num-dims`, `obsAt`, `evalPolicy`, and `step` definitions (`mod muro_env;`),
+  # verifies 0-ULP bit-exactness against Muro-emitted Elixir on startup, and
+  # evaluates batches of factored `PolicyProg` trees across CPU threads via an
+  # Erlang Port.
   #
-  # Zero hand-written dynamics: every physics transition calls Muro's own
-  # emitted `rl_hopper::stepDiscrete` and every linear predicate calls Muro's
-  # own emitted `rl_hopper::{addS, subS, mulS, ltS}`.
+  # Zero hand-written dynamics or feature evaluators: every observation calls
+  # Muro's emitted `muro_env::obsAt`, every policy evaluation calls Muro's
+  # emitted `muro_env::evalPolicy` (preserving the book's exact `evalLinSum`
+  # fold order), and every physics step calls Muro's emitted `muro_env::step`.
 
-  @scale 1_099_511_627_776
-  @init_z_u 1_374_389_534_720
-  @runner_version "v1"
+  alias Muro.Emit.Rust
+  alias Muro.Synth.Numeric.Host
+
+  @runner_version "v2"
 
   @type term_spec :: {non_neg_integer(), integer()}
   @type feat_spec :: {[term_spec()], integer()}
   @type axis_prog ::
-          {:leaf, -1 | 0 | 1}
+          {:leaf, integer()}
           | {:branch, feat_spec(), axis_prog(), axis_prog()}
-  @type policy_prog :: {:hopper_policy, axis_prog(), axis_prog(), axis_prog()}
+  @type policy_prog ::
+          {:q40_policy, [axis_prog()]}
+          | {:hopper_policy, axis_prog(), axis_prog(), axis_prog()}
 
   @doc """
-  Compile (or reuse cached) Muro-emitted Rust batch evaluator for `hopper_book_path`,
-  verify 0-ULP bit-exactness against Muro-emitted Elixir, and start the worker Port.
+  Compile (or reuse cached) Muro-emitted Rust batch evaluator for a Q40 numeric
+  environment book or opened `:q40` `Host`, verify 0-ULP bit-exactness against
+  Muro-emitted Elixir, and start the worker Port.
   """
-  def start(hopper_book_path, opts \\ []) when is_binary(hopper_book_path) do
+  def start(book_or_host, opts \\ [])
+
+  def start(path, opts) when is_binary(path) and is_list(opts) do
+    host_opts = Keyword.take(opts, [:fuel, :book])
+
+    case Host.open(path, host_opts) do
+      {:ok, %{mode: :q40} = host} ->
+        start(host, opts)
+
+      {:ok, _other_host} ->
+        {:error, "book #{path} does not implement the Q40 numeric synthesis interface"}
+
+      {:error, _kind, msg} ->
+        {:error, msg}
+    end
+  end
+
+  def start(%{mode: :q40} = host, opts) when is_list(opts) do
     threads = Keyword.get(opts, :threads, 2)
     verify_elixir = Keyword.get(opts, :verify_elixir, true)
     t0 = System.monotonic_time(:millisecond)
 
-    with {:ok, bin_path, compile_ms, cached?} <- ensure_binary(hopper_book_path),
+    with :ok <- validate_unboxed_for_rust(host),
+         {:ok, bin_path, compile_ms, cached?} <- ensure_binary(host),
          {:ok, port} <- open_port(bin_path, threads) do
       runner = %{
         port: port,
         bin_path: bin_path,
-        book_path: Path.expand(hopper_book_path),
+        book_path: host.path,
+        host: host,
+        num_dims: host.num_dims,
+        state_dims: host.state_dims,
+        num_axes: host.policy_schema.num_axes,
         threads: threads,
         compile_ms: compile_ms,
         cached?: cached?,
@@ -46,7 +76,7 @@ defmodule Muro.Synth.Numeric.HopperRunner do
       }
 
       if verify_elixir do
-        case verify_zero_ulp(runner) do
+        case verify_zero_ulp(runner, host) do
           :ok ->
             {:ok, runner}
 
@@ -77,47 +107,39 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   def stop(_), do: :ok
 
   @doc """
-  Evaluate a list of `PolicyProg`s across a list of Q40 start states (`{q6, v6}`)
-  for up to `horizon` steps each on the Muro-emitted Rust worker.
-
-  Returns `{:ok, %{results: [...], steps_executed: n, elapsed_ms: ms}}`.
-  Each result map contains:
-    * `:min_steps` - minimum healthy survival steps across all starts (0..horizon)
-    * `:mean_steps` - float mean survival steps
-    * `:min_return_q40` - minimum cumulative Q40 reward across starts
-    * `:mean_return_q40` - float mean cumulative Q40 reward
-    * `:min_dx_q40` - minimum net horizontal displacement (q0_end - q0_start) in Q40
-    * `:mean_dx_q40` - float mean net horizontal displacement in Q40
-    * `:all_survived` - true iff every start remained healthy for all `horizon` steps
-    * `:worst_start_idx` - 0-based index of the start with shortest survival (ties: lowest return)
-    * `:fail_step` - step index of first unhealthy transition on worst start (or `horizon`)
-    * `:fail_obs_q40` - 11-element list of centered Q40 observations at `fail_step` (for CEGIS)
-    * `:final_q_q40` - 6-element final qpos of start 0 (used for 0-ULP cross-checks)
-    * `:final_v_q40` - 6-element final qvel of start 0
-    * `:final_r_q40` - cumulative reward of start 0
+  Evaluate a list of `PolicyProg`s across a list of Q40 start coordinate vectors
+  (flat lists of `state_dims` signed integers, or `{q, v}` pairs) for up to
+  `horizon` steps each on the Muro-emitted Rust worker.
   """
-  def eval_batch(%{port: port}, policies, starts, horizon)
+  def eval_batch(%{port: port, host: host} = runner, policies, starts, horizon)
       when is_port(port) and is_list(policies) and is_list(starts) and horizon >= 1 do
     t0 = System.monotonic_time(:millisecond)
+    norm_starts = Enum.map(starts, &normalize_start/1)
+    norm_policies = Enum.map(policies, &Host.normalize_q40_policy(&1, host.policy_schema))
 
-    header = "BATCH #{length(policies)} #{length(starts)} #{horizon}\n"
+    header = "BATCH #{length(norm_policies)} #{length(norm_starts)} #{horizon}\n"
 
     starts_io =
-      Enum.map(starts, fn {q6, v6} ->
-        [Enum.map_join(q6 ++ v6, " ", &Integer.to_string/1), "\n"]
+      Enum.map(norm_starts, fn coords ->
+        [Enum.map_join(coords, " ", &Integer.to_string/1), "\n"]
       end)
 
     policies_io =
-      Enum.map(policies, fn pol ->
+      Enum.map(norm_policies, fn pol ->
         [encode_policy(pol), "\n"]
       end)
 
     Port.command(port, [header, starts_io, policies_io])
 
-    case recv_lines(port, length(policies) + 1, []) do
+    case recv_lines(port, length(norm_policies) + 1, []) do
       {:ok, [summary_line | rev_res]} ->
         steps_executed = parse_summary!(summary_line)
-        results = rev_res |> Enum.reverse() |> Enum.map(&parse_result_line!/1)
+
+        results =
+          rev_res
+          |> Enum.reverse()
+          |> Enum.map(&parse_result_line!(&1, runner.num_dims, runner.state_dims))
+
         elapsed_ms = max(System.monotonic_time(:millisecond) - t0, 1)
 
         {:ok,
@@ -133,21 +155,24 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   end
 
   @doc """
-  Convert a float list (for start offsets) to Q40 signed integers.
+  Convert a numeric value to Q40 signed integer using `scale` (defaults to `2^40`).
   """
-  def q40(x) when is_float(x), do: round(x * @scale)
-  def q40(x) when is_integer(x), do: x * @scale
+  def q40(x, scale \\ 1_099_511_627_776)
+  def q40(x, scale) when is_float(x), do: round(x * scale)
+  def q40(x, scale) when is_integer(x), do: x * scale
 
   @doc """
-  Exact rest initial state `initHopperState` as `{q6, v6}` in Q40.
+  Initial state coordinates of `host` as a flat list of `state_dims` signed Q40 integers.
   """
-  def init_state_q40 do
-    {[0, @init_z_u, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]}
+  def init_state_coords(%{mode: :q40, init_coords: coords}), do: coords
+
+  @doc """
+  Count predicate terms across all branch nodes in a `PolicyProg`.
+  """
+  def policy_size({:q40_policy, axes}) when is_list(axes) do
+    Enum.reduce(axes, 0, fn ax, acc -> acc + axis_size(ax) end)
   end
 
-  @doc """
-  Count predicate branch nodes in a `PolicyProg`.
-  """
   def policy_size({:hopper_policy, pt, pl, pf}) do
     axis_size(pt) + axis_size(pl) + axis_size(pf)
   end
@@ -157,66 +182,103 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   defp axis_size({:branch, {terms, _thr}, yes, no}),
     do: max(length(terms), 1) + axis_size(yes) + axis_size(no)
 
+  defp normalize_start({q, v}) when is_list(q) and is_list(v), do: q ++ v
+  defp normalize_start(coords) when is_list(coords), do: coords
+
+  defp validate_unboxed_for_rust(host) do
+    vec_boxed =
+      Enum.find(host.state_schema.fields, fn
+        {:vec, _ty, _ctor, _atom, false, _n} -> true
+        _ -> false
+      end)
+
+    cond do
+      not host.sint_schema.unboxed? ->
+        {:error, "Q40 Rust runner requires unboxed data SInt"}
+
+      not host.state_schema.unboxed? ->
+        {:error, "Q40 Rust runner requires unboxed data #{host.state_schema.type}"}
+
+      vec_boxed != nil ->
+        {:vec, vty, _, _, _, _} = vec_boxed
+        {:error, "Q40 Rust runner requires unboxed data #{vty}"}
+
+      true ->
+        :ok
+    end
+  end
+
   # --- Binary build & caching -------------------------------------------------
 
-  defp ensure_binary(hopper_book_path) do
-    abs_book = Path.expand(hopper_book_path)
-    src = File.read!(abs_book)
-    driver = rust_driver_source()
+  defp ensure_binary(host) do
+    erased = host.book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
-    hash =
-      :crypto.hash(:sha256, [@runner_version, "\0", src, "\0", driver])
-      |> Base.encode16(case: :lower)
-      |> binary_part(0, 16)
+    case Rust.render(erased, "muro_env", []) do
+      {:error, msg} ->
+        {:error, msg}
 
-    cache_dir = Path.join([System.tmp_dir!(), "muro_synth_hopper_rust", hash])
-    bin_path = Path.join(cache_dir, "hopper_eval")
+      {:ok, rs_src} ->
+        driver = rust_driver_source(host)
 
-    if File.regular?(bin_path) do
-      {:ok, bin_path, 0, true}
-    else
-      t0 = System.monotonic_time(:millisecond)
-      File.mkdir_p!(cache_dir)
+        hash =
+          :crypto.hash(:sha256, [@runner_version, "\0", rs_src, "\0", driver])
+          |> Base.encode16(case: :lower)
+          |> binary_part(0, 16)
 
-      case emit_rust_into(abs_book, Path.join(cache_dir, "rl_hopper.rs")) do
-        :ok ->
-          driver_path = Path.join(cache_dir, "driver.rs")
-          File.write!(driver_path, driver)
-          rustc = System.find_executable("rustc")
+        cache_dir = Path.join([System.tmp_dir!(), "muro_synth_q40_rust", hash])
+        bin_path = Path.join(cache_dir, "q40_eval")
 
-          if is_nil(rustc) do
-            {:error, "rustc not found on PATH for Muro Rust synthesis runner"}
-          else
-            tmp_bin = bin_path <> ".tmp.#{System.unique_integer([:positive])}"
+        if File.regular?(bin_path) do
+          {:ok, bin_path, 0, true}
+        else
+          compile_binary(cache_dir, bin_path, rs_src, driver)
+        end
+    end
+  end
 
-            {out, code} =
-              System.cmd(
-                rustc,
-                ["--edition=2021", "-O", driver_path, "-o", tmp_bin],
-                stderr_to_stdout: true
-              )
+  defp compile_binary(cache_dir, bin_path, rs_src, driver) do
+    t0 = System.monotonic_time(:millisecond)
+    env_rs_path = Path.join(cache_dir, "muro_env.rs")
+    driver_path = Path.join(cache_dir, "driver.rs")
 
-            if code == 0 do
-              File.rename!(tmp_bin, bin_path)
-              {:ok, bin_path, System.monotonic_time(:millisecond) - t0, false}
-            else
-              File.rm(tmp_bin)
-              {:error, "rustc failed on Muro-emitted rl_hopper.rs:\n#{out}"}
+    with :ok <- file_op(fn -> File.mkdir_p(cache_dir) end, cache_dir),
+         :ok <- file_op(fn -> File.write(env_rs_path, rs_src) end, env_rs_path),
+         :ok <- file_op(fn -> File.write(driver_path, driver) end, driver_path) do
+      case System.find_executable("rustc") do
+        nil ->
+          {:error, "rustc not found on PATH for Muro Rust synthesis runner"}
+
+        rustc ->
+          tmp_bin = bin_path <> ".tmp.#{System.unique_integer([:positive])}"
+
+          {out, code} =
+            System.cmd(
+              rustc,
+              ["--edition=2021", "-O", driver_path, "-o", tmp_bin],
+              stderr_to_stdout: true
+            )
+
+          if code == 0 do
+            case File.rename(tmp_bin, bin_path) do
+              :ok ->
+                {:ok, bin_path, System.monotonic_time(:millisecond) - t0, false}
+
+              {:error, reason} ->
+                _ = File.rm(tmp_bin)
+                {:error, "could not install compiled runner at #{bin_path}: #{inspect(reason)}"}
             end
+          else
+            _ = File.rm(tmp_bin)
+            {:error, "rustc failed on Muro-emitted muro_env.rs:\n#{out}"}
           end
-
-        {:error, msg} ->
-          {:error, msg}
       end
     end
   end
 
-  defp emit_rust_into(abs_book, dest_rs) do
-    with {:ok, book} <- Muro.Load.file(abs_book, []),
-         erased = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book(),
-         {:ok, rs_src} <- Muro.Emit.Rust.render(erased, "rl_hopper", []) do
-      File.write!(dest_rs, rs_src)
-      :ok
+  defp file_op(fun, path) do
+    case fun.() do
+      :ok -> :ok
+      {:error, reason} -> {:error, "could not write #{path}: #{inspect(reason)}"}
     end
   end
 
@@ -242,107 +304,78 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   end
 
   # Verify 0-ULP agreement between Muro-emitted Rust and Muro-emitted Elixir on
-  # a 15-step state-feedback rollout touching both flight and floor contact.
-  defp verify_zero_ulp(runner) do
-    mod_name = Module.concat(__MODULE__, "Xchk#{System.unique_integer([:positive])}")
-    {:ok, ex_src} = Muro.emit_file(runner.book_path, mod_name)
-    [{mod, _}] = Code.compile_string(ex_src)
+  # a short state-feedback rollout using the book's own `evalPolicy` and `step`.
+  defp verify_zero_ulp(runner, host) do
+    steps = min(15, host.horizon)
+    pol = sample_crosscheck_policy(host)
+    start = host.init_coords
 
-    pol =
-      {:hopper_policy, {:branch, {[{1, @scale}], 0}, {:leaf, 1}, {:leaf, -1}}, {:leaf, -1},
-       {:branch, {[{6, @scale}], 0}, {:leaf, 1}, {:leaf, 0}}}
+    case eval_batch(runner, [pol], [start], steps) do
+      {:error, reason} ->
+        {:error, reason}
 
-    start = init_state_q40()
+      {:ok, %{results: [rust_res]}} ->
+        pol_term = host.encode_policy.(pol)
+        s0 = host.mk_state.(start)
 
-    {:ok, %{results: [rust_res]}} = eval_batch(runner, [pol], [start], 15)
+        {ex_st, ex_r, ex_steps} =
+          Enum.reduce_while(1..steps, {s0, 0, 0}, fn _, {st, r_acc, cnt} ->
+            act = host.eval_policy_term.(pol_term, st)
+            out = host.step_raw.(st, act)
+            {st2, r_q40, healthy} = host.unpack_step_out.(out)
+            r_acc2 = r_acc + r_q40
 
-    # Run the exact same 15 steps on Muro-emitted Elixir using the exact same Q40 ops.
-    to_s = fn k -> if k < 0, do: {:sInt, true, -k}, else: {:sInt, false, k} end
-
-    from_s = fn
-      {:sInt, false, m} -> m
-      {:sInt, true, m} -> -m
-    end
-
-    to_t = fn
-      -1 -> :tNeg
-      0 -> :tZero
-      1 -> :tPos
-    end
-
-    init_z_s = {:sInt, false, @init_z_u}
-
-    eval_axis = fn
-      {:leaf, t}, _s, _rec ->
-        to_t.(t)
-
-      {:branch, {terms, thr}, yes, no}, s, rec ->
-        {:hopperState, q, v, _} = s
-
-        obs = fn d ->
-          case d do
-            0 -> mod.subS(elem(q, 2), init_z_s)
-            1 -> elem(q, 3)
-            2 -> elem(q, 4)
-            3 -> elem(q, 5)
-            4 -> elem(q, 6)
-            5 -> elem(v, 1)
-            6 -> elem(v, 2)
-            7 -> elem(v, 3)
-            8 -> elem(v, 4)
-            9 -> elem(v, 5)
-            10 -> elem(v, 6)
-          end
-        end
-
-        acc =
-          Enum.reduce(terms, {:sInt, false, 0}, fn {d, w}, a ->
-            mod.addS(a, mod.mulS(to_s.(w), obs.(d)))
+            if healthy do
+              {:cont, {st2, r_acc2, cnt + 1}}
+            else
+              {:halt, {st2, r_acc2, cnt}}
+            end
           end)
 
-        if mod.ltS(acc, to_s.(thr)), do: rec.(yes, s, rec), else: rec.(no, s, rec)
+        ex_coords = host.unpack_state.(ex_st)
+
+        if rust_res.min_steps == ex_steps and
+             rust_res.final_coords_q40 == ex_coords and
+             rust_res.final_r_q40 == ex_r do
+          :ok
+        else
+          {:error,
+           "0-ULP cross-check failed between Muro Rust and Muro Elixir: " <>
+             "rust=#{inspect(rust_res)} elixir=#{inspect({ex_steps, ex_coords, ex_r})}"}
+        end
     end
+  end
 
-    {:hopper_policy, pt, pl, pf} = pol
+  defp sample_crosscheck_policy(host) do
+    axes =
+      host.policy_schema.axes
+      |> Enum.with_index()
+      |> Enum.map(fn {axis, idx} ->
+        k = length(axis.ctors)
+        c0 = 0
+        c1 = k - 1
+        d = rem(idx, host.num_dims)
 
-    {ex_st, ex_r, ex_steps} =
-      Enum.reduce_while(1..15, {mod.initHopperState(), 0, 0}, fn _, {st, r_acc, cnt} ->
-        act =
-          {:mkAct, eval_axis.(pt, st, eval_axis), eval_axis.(pl, st, eval_axis),
-           eval_axis.(pf, st, eval_axis)}
-
-        {:hopperStepOut, st2, r, h} = mod.stepDiscrete(st, act)
-        r_acc2 = r_acc + from_s.(r)
-        if h, do: {:cont, {st2, r_acc2, cnt + 1}}, else: {:halt, {st2, r_acc2, cnt}}
+        if rem(idx, 2) == 0 do
+          {:branch, {[{d, host.scale}], 0}, {:leaf, c1}, {:leaf, c0}}
+        else
+          {:leaf, c0}
+        end
       end)
 
-    {:hopperState, ex_q, ex_v, _} = ex_st
-    ex_q_ints = ex_q |> Tuple.to_list() |> tl() |> Enum.map(from_s)
-    ex_v_ints = ex_v |> Tuple.to_list() |> tl() |> Enum.map(from_s)
-
-    if rust_res.min_steps == ex_steps and
-         rust_res.final_q_q40 == ex_q_ints and
-         rust_res.final_v_q40 == ex_v_ints and
-         rust_res.final_r_q40 == ex_r do
-      :ok
-    else
-      {:error,
-       "0-ULP cross-check failed between Muro Rust and Muro Elixir: rust=#{inspect(rust_res)} elixir=#{inspect({ex_steps, ex_q_ints, ex_v_ints, ex_r})}"}
-    end
+    {:q40_policy, axes}
   end
 
   # --- Wire protocol ----------------------------------------------------------
 
-  defp encode_policy({:hopper_policy, pt, pl, pf}) do
-    Enum.join([encode_axis(pt), encode_axis(pl), encode_axis(pf)], " | ")
+  defp encode_policy({:q40_policy, axes}) do
+    Enum.map_join(axes, " | ", &encode_axis/1)
   end
 
-  defp encode_axis({:leaf, t}), do: "L #{t}"
+  defp encode_axis({:leaf, idx}), do: "L #{idx}"
 
   defp encode_axis({:branch, {terms, thr}, yes, no}) do
-    t_str =
-      Enum.map_join(terms, " ", fn {d, w} -> "#{d} #{w}" end)
-
+    t_str = Enum.map_join(terms, " ", fn {d, w} -> "#{d} #{w}" end)
     "B #{length(terms)} #{t_str} #{thr} #{encode_axis(yes)} #{encode_axis(no)}"
   end
 
@@ -360,10 +393,10 @@ defmodule Muro.Synth.Numeric.HopperRunner do
         end
 
       {^port, {:exit_status, status}} ->
-        {:error, "Muro Rust Hopper runner exited unexpectedly with status #{status}"}
+        {:error, "Muro Rust Q40 runner exited unexpectedly with status #{status}"}
     after
       600_000 ->
-        {:error, "Muro Rust Hopper runner timed out"}
+        {:error, "Muro Rust Q40 runner timed out"}
     end
   end
 
@@ -376,10 +409,10 @@ defmodule Muro.Synth.Numeric.HopperRunner do
         collect_full_line(port, [more | chunks])
 
       {^port, {:exit_status, status}} ->
-        {:error, "Muro Rust Hopper runner exited unexpectedly with status #{status}"}
+        {:error, "Muro Rust Q40 runner exited unexpectedly with status #{status}"}
     after
       600_000 ->
-        {:error, "Muro Rust Hopper runner timed out"}
+        {:error, "Muro Rust Q40 runner timed out"}
     end
   end
 
@@ -387,7 +420,7 @@ defmodule Muro.Synth.Numeric.HopperRunner do
     String.to_integer(String.trim(rest))
   end
 
-  defp parse_result_line!(line) do
+  defp parse_result_line!(line, num_dims, state_dims) do
     parts = String.split(line)
 
     [
@@ -402,9 +435,9 @@ defmodule Muro.Synth.Numeric.HopperRunner do
       fail_step | rest
     ] = parts
 
-    {obs_toks, rest2} = Enum.split(rest, 11)
-    {q_toks, rest3} = Enum.split(rest2, 6)
-    {v_toks, [r0_tok]} = Enum.split(rest3, 6)
+    {obs_toks, rest2} = Enum.split(rest, num_dims)
+    {coord_toks, [r0_tok]} = Enum.split(rest2, state_dims)
+    final_coords = Enum.map(coord_toks, &String.to_integer/1)
 
     %{
       min_steps: String.to_integer(min_steps),
@@ -417,133 +450,130 @@ defmodule Muro.Synth.Numeric.HopperRunner do
       worst_start_idx: String.to_integer(worst_idx),
       fail_step: String.to_integer(fail_step),
       fail_obs_q40: Enum.map(obs_toks, &String.to_integer/1),
-      final_q_q40: Enum.map(q_toks, &String.to_integer/1),
-      final_v_q40: Enum.map(v_toks, &String.to_integer/1),
+      final_coords_q40: final_coords,
       final_r_q40: String.to_integer(r0_tok)
     }
   end
 
-  # --- Generic Rust driver linked against Muro-emitted `rl_hopper.rs` ---------
+  # --- Book-driven Rust driver linked against Muro-emitted `muro_env.rs` ------
 
-  defp rust_driver_source do
-    ~S"""
+  defp rust_driver_source(host) do
+    ps = host.policy_schema
+    ss = host.state_schema
+    so = host.step_out_schema
+    si = host.sint_schema
+
+    state_ty_rs = Rust.source_id(ss.type)
+    step_out_ty_rs = Rust.source_id(so.type)
+    sint_ty_rs = Rust.source_id(si.type)
+    sint_ctor_rs = Rust.source_id(si.ctor)
+    axis_ty_rs = Rust.source_id(ps.leaf_arg_type)
+
+    nil_fn_rs = Rust.source_id(ps.nil_ctor)
+    cons_fn_rs = Rust.source_id(ps.cons_ctor)
+    feat_fn_rs = Rust.source_id(ps.feat_ctor)
+    leaf_fn_rs = Rust.source_id(ps.leaf_ctor)
+    branch_fn_rs = Rust.source_id(ps.branch_ctor)
+    prog_fn_rs = Rust.source_id(ps.prog_ctor)
+    obs_fn_rs = Rust.source_id("obsAt")
+    eval_pol_fn_rs = Rust.source_id("evalPolicy")
+    step_fn_rs = Rust.source_id("step")
+
+    axis_arms =
+      ps.axes
+      |> hd()
+      |> Map.fetch!(:ctors)
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {ctor, idx} ->
+        "        #{idx} => #{Rust.source_id(ctor)}(),"
+      end)
+
+    prog_args_rs =
+      0..(ps.num_axes - 1)
+      |> Enum.map_join(", ", fn i -> "axes[#{i}].clone()" end)
+
+    pack_body = render_rust_pack_state(ss)
+    unpack_body = render_rust_unpack_state(ss)
+    unpack_out_body = render_rust_unpack_step_out(so)
+
+    """
     #[allow(warnings)]
-    mod rl_hopper;
-    use rl_hopper::*;
+    mod muro_env;
+    use muro_env::*;
     use std::io::{self, BufRead, BufWriter, Write};
 
-    const INIT_Z_U: u64 = 1_374_389_534_720;
-
-    #[derive(Clone)]
-    struct LinFeat {
-        terms: Vec<(usize, SInt)>,
-        thr: SInt,
-    }
-
-    #[derive(Clone)]
-    enum AxisProg {
-        Leaf(i8),
-        Branch(LinFeat, Box<AxisProg>, Box<AxisProg>),
-    }
-
-    #[derive(Clone)]
-    struct PolicyProg {
-        thigh: AxisProg,
-        leg: AxisProg,
-        foot: AxisProg,
-    }
+    const NUM_DIMS: usize = #{host.num_dims};
+    const STATE_DIMS: usize = #{host.state_dims};
+    const NUM_AXES: usize = #{ps.num_axes};
 
     #[inline]
-    fn to_sint(k: i64) -> SInt {
+    fn to_sint(k: i64) -> #{sint_ty_rs} {
         if k < 0 {
-            sInt(true, k.unsigned_abs())
+            #{sint_ctor_rs}(true, k.unsigned_abs())
         } else {
-            sInt(false, k as u64)
+            #{sint_ctor_rs}(false, k as u64)
         }
     }
 
     #[inline]
-    fn from_sint(s: SInt) -> i64 {
+    fn from_sint(s: #{sint_ty_rs}) -> i64 {
         match s {
-            SInt::sInt(true, m) => -(m as i64),
-            SInt::sInt(false, m) => m as i64,
+            #{sint_ty_rs}::#{sint_ctor_rs}(true, m) => -(m as i64),
+            #{sint_ty_rs}::#{sint_ctor_rs}(false, m) => m as i64,
         }
     }
 
     #[inline]
-    fn to_torque(t: i8) -> JointTorque {
-        match t {
-            -1 => tNeg(),
-            0 => tZZero(),
-            _ => tPos(),
+    fn to_axis_ctor(idx: usize) -> #{axis_ty_rs} {
+        match idx {
+    #{axis_arms}
+            other => panic!("unexpected axis constructor index {}", other),
         }
     }
 
     #[inline]
-    fn state_obs(st: HopperState) -> [SInt; 11] {
-        let Vec6::vec6(_q0, q1, q2, q3, q4, q5) = hopperQpos(st);
-        let Vec6::vec6(v0, v1, v2, v3, v4, v5) = hopperQvel(st);
-        let init_z = sInt(false, INIT_Z_U);
-        [subS(q1, init_z), q2, q3, q4, q5, v0, v1, v2, v3, v4, v5]
+    fn pack_state(arr: &[i64; STATE_DIMS]) -> #{state_ty_rs} {
+    #{pack_body}
     }
 
     #[inline]
-    fn eval_feat(f: &LinFeat, obs: &[SInt; 11]) -> bool {
-        let mut acc = sInt(false, 0);
-        for &(d, w) in &f.terms {
-            acc = addS(acc, mulS(w, obs[d]));
-        }
-        ltS(acc, f.thr)
+    fn unpack_state(st: #{state_ty_rs}) -> [i64; STATE_DIMS] {
+    #{unpack_body}
     }
 
     #[inline]
-    fn eval_axis(p: &AxisProg, obs: &[SInt; 11]) -> JointTorque {
-        match p {
-            AxisProg::Leaf(t) => to_torque(*t),
-            AxisProg::Branch(f, yes, no) => {
-                if eval_feat(f, obs) {
-                    eval_axis(yes, obs)
-                } else {
-                    eval_axis(no, obs)
-                }
-            }
-        }
-    }
-
-    #[inline]
-    fn eval_policy(p: &PolicyProg, st: HopperState) -> Action {
-        let obs = state_obs(st);
-        mkAct(
-            eval_axis(&p.thigh, &obs),
-            eval_axis(&p.leg, &obs),
-            eval_axis(&p.foot, &obs),
-        )
+    fn unpack_step_out(out: #{step_out_ty_rs}) -> (#{state_ty_rs}, #{sint_ty_rs}, bool) {
+    #{unpack_out_body}
     }
 
     fn parse_axis(toks: &[&str], pos: &mut usize) -> AxisProg {
         match toks[*pos] {
             "L" => {
                 *pos += 1;
-                let t: i8 = toks[*pos].parse().unwrap();
+                let idx: usize = toks[*pos].parse().unwrap();
                 *pos += 1;
-                AxisProg::Leaf(t)
+                #{leaf_fn_rs}(to_axis_ctor(idx))
             }
             "B" => {
                 *pos += 1;
                 let n: usize = toks[*pos].parse().unwrap();
                 *pos += 1;
-                let mut terms = Vec::with_capacity(n);
+                let mut pairs: Vec<(u64, i64)> = Vec::with_capacity(n);
                 for _ in 0..n {
-                    let d: usize = toks[*pos].parse().unwrap();
+                    let d: u64 = toks[*pos].parse().unwrap();
                     let w: i64 = toks[*pos + 1].parse().unwrap();
                     *pos += 2;
-                    terms.push((d, to_sint(w)));
+                    pairs.push((d, w));
+                }
+                let mut terms = #{nil_fn_rs}();
+                for &(d, w) in pairs.iter().rev() {
+                    terms = #{cons_fn_rs}(d, to_sint(w), terms);
                 }
                 let thr: i64 = toks[*pos].parse().unwrap();
                 *pos += 1;
-                let yes = Box::new(parse_axis(toks, pos));
-                let no = Box::new(parse_axis(toks, pos));
-                AxisProg::Branch(LinFeat { terms, thr: to_sint(thr) }, yes, no)
+                let yes = parse_axis(toks, pos);
+                let no = parse_axis(toks, pos);
+                #{branch_fn_rs}(#{feat_fn_rs}(terms, to_sint(thr)), yes, no)
             }
             other => panic!("unexpected token {}", other),
         }
@@ -551,20 +581,26 @@ defmodule Muro.Synth.Numeric.HopperRunner do
 
     fn parse_policy(line: &str) -> PolicyProg {
         let sections: Vec<&str> = line.split('|').collect();
-        let mut axes = Vec::with_capacity(3);
+        assert_eq!(sections.len(), NUM_AXES, "policy axis count mismatch");
+        let mut axes = Vec::with_capacity(NUM_AXES);
         for sec in sections {
             let toks: Vec<&str> = sec.split_whitespace().collect();
             let mut pos = 0;
             axes.push(parse_axis(&toks, &mut pos));
         }
-        PolicyProg {
-            thigh: axes[0].clone(),
-            leg: axes[1].clone(),
-            foot: axes[2].clone(),
-        }
+        #{prog_fn_rs}(#{prog_args_rs})
     }
 
-    fn eval_one_policy(pol: &PolicyProg, starts: &[[i64; 12]], horizon: usize) -> (String, u64) {
+    #[inline]
+    fn read_obs(st: &#{state_ty_rs}) -> [i64; NUM_DIMS] {
+        let mut obs = [0i64; NUM_DIMS];
+        for k in 0..NUM_DIMS {
+            obs[k] = from_sint(#{obs_fn_rs}(st.clone(), k as u64));
+        }
+        obs
+    }
+
+    fn eval_one_policy(pol: &PolicyProg, starts: &[[i64; STATE_DIMS]], horizon: usize) -> (String, u64) {
         let n_starts = starts.len();
         let mut min_steps = usize::MAX;
         let mut sum_steps: u64 = 0;
@@ -576,87 +612,45 @@ defmodule Muro.Synth.Numeric.HopperRunner do
         let mut worst_idx: usize = 0;
         let mut worst_steps = usize::MAX;
         let mut worst_ret = i128::MAX;
-        let mut worst_fail_obs = [0i64; 11];
-        let mut final_q0 = [0i64; 6];
-        let mut final_v0 = [0i64; 6];
+        let mut worst_fail_obs = [0i64; NUM_DIMS];
+        let mut final_coords0 = [0i64; STATE_DIMS];
         let mut final_r0: i128 = 0;
         let mut total_exec: u64 = 0;
 
         for (si, st_arr) in starts.iter().enumerate() {
-            let q0_init = st_arr[0];
-            let mut st = hopperState(
-                vec6(
-                    to_sint(st_arr[0]),
-                    to_sint(st_arr[1]),
-                    to_sint(st_arr[2]),
-                    to_sint(st_arr[3]),
-                    to_sint(st_arr[4]),
-                    to_sint(st_arr[5]),
-                ),
-                vec6(
-                    to_sint(st_arr[6]),
-                    to_sint(st_arr[7]),
-                    to_sint(st_arr[8]),
-                    to_sint(st_arr[9]),
-                    to_sint(st_arr[10]),
-                    to_sint(st_arr[11]),
-                ),
-                0u64,
-            );
+            let c0_init = st_arr[0];
+            let mut st = pack_state(st_arr);
             let mut surv: usize = 0;
             let mut ret: i128 = 0;
-            let mut fail_obs = [0i64; 11];
+            let mut fail_obs = [0i64; NUM_DIMS];
 
             for _ in 0..horizon {
-                let act = eval_policy(pol, st);
-                let out = stepDiscrete(st, act);
+                let act = #{eval_pol_fn_rs}(pol.clone(), st.clone());
+                let out = #{step_fn_rs}(st, act);
                 total_exec += 1;
-                let st2 = stepOutState(out);
-                let r = from_sint(stepOutReward(out)) as i128;
-                let h = stepOutHealthy(out);
+                let (st2, r_s, h) = unpack_step_out(out);
+                let r = from_sint(r_s) as i128;
                 ret += r;
                 st = st2;
                 if h {
                     surv += 1;
                 } else {
-                    let o = state_obs(st);
-                    for k in 0..11 {
-                        fail_obs[k] = from_sint(o[k]);
-                    }
+                    fail_obs = read_obs(&st);
                     break;
                 }
             }
 
             if surv == horizon {
-                let o = state_obs(st);
-                for k in 0..11 {
-                    fail_obs[k] = from_sint(o[k]);
-                }
+                fail_obs = read_obs(&st);
             } else {
                 all_surv = false;
             }
 
-            let Vec6::vec6(fq0, fq1, fq2, fq3, fq4, fq5) = hopperQpos(st);
-            let Vec6::vec6(fv0, fv1, fv2, fv3, fv4, fv5) = hopperQvel(st);
-            let dx = (from_sint(fq0) as i128) - (q0_init as i128);
+            let final_coords = unpack_state(st);
+            let dx = (final_coords[0] as i128) - (c0_init as i128);
 
             if si == 0 {
-                final_q0 = [
-                    from_sint(fq0),
-                    from_sint(fq1),
-                    from_sint(fq2),
-                    from_sint(fq3),
-                    from_sint(fq4),
-                    from_sint(fq5),
-                ];
-                final_v0 = [
-                    from_sint(fv0),
-                    from_sint(fv1),
-                    from_sint(fv2),
-                    from_sint(fv3),
-                    from_sint(fv4),
-                    from_sint(fv5),
-                ];
+                final_coords0 = final_coords;
                 final_r0 = ret;
             }
 
@@ -701,11 +695,7 @@ defmodule Muro.Synth.Numeric.HopperRunner do
             s.push(' ');
             s.push_str(&x.to_string());
         }
-        for x in final_q0 {
-            s.push(' ');
-            s.push_str(&x.to_string());
-        }
-        for x in final_v0 {
+        for x in final_coords0 {
             s.push(' ');
             s.push_str(&x.to_string());
         }
@@ -742,10 +732,10 @@ defmodule Muro.Synth.Numeric.HopperRunner do
             let n_starts: usize = hdr[2].parse().unwrap();
             let horizon: usize = hdr[3].parse().unwrap();
 
-            let mut starts: Vec<[i64; 12]> = Vec::with_capacity(n_starts);
+            let mut starts: Vec<[i64; STATE_DIMS]> = Vec::with_capacity(n_starts);
             for _ in 0..n_starts {
                 let sl = lines.next().unwrap().unwrap();
-                let mut arr = [0i64; 12];
+                let mut arr = [0i64; STATE_DIMS];
                 for (k, tok) in sl.split_whitespace().enumerate() {
                     arr[k] = tok.parse().unwrap();
                 }
@@ -811,5 +801,82 @@ defmodule Muro.Synth.Numeric.HopperRunner do
         }
     }
     """
+  end
+
+  defp render_rust_pack_state(ss) do
+    {args_rev, _offset} =
+      Enum.reduce(ss.fields, {[], 0}, fn
+        :sint, {acc, off} ->
+          {["to_sint(arr[#{off}])" | acc], off + 1}
+
+        {:vec, _vty, vctor, _vatom, _unb, n}, {acc, off} ->
+          elems = Enum.map_join(off..(off + n - 1), ", ", &"to_sint(arr[#{&1}])")
+          {["#{Rust.source_id(vctor)}(#{elems})" | acc], off + n}
+
+        :u64, {acc, off} ->
+          {["0u64" | acc], off}
+
+        :nat, {acc, off} ->
+          {["0u64" | acc], off}
+      end)
+
+    "    #{Rust.source_id(ss.ctor)}(#{Enum.join(Enum.reverse(args_rev), ", ")})"
+  end
+
+  defp render_rust_unpack_state(ss) do
+    field_vars =
+      ss.fields
+      |> Enum.with_index()
+      |> Enum.map(fn {field, idx} ->
+        case field do
+          :u64 -> "_f#{idx}"
+          :nat -> "_f#{idx}"
+          _ -> "f#{idx}"
+        end
+      end)
+
+    outer_pat =
+      "    let #{Rust.source_id(ss.type)}::#{Rust.source_id(ss.ctor)}(#{Enum.join(field_vars, ", ")}) = st;"
+
+    {unpack_lines_rev, assigns_rev, _off} =
+      ss.fields
+      |> Enum.with_index()
+      |> Enum.reduce({[], [], 0}, fn
+        {:sint, idx}, {ul, asg, off} ->
+          {ul, ["    out[#{off}] = from_sint(f#{idx});" | asg], off + 1}
+
+        {{:vec, vty, vctor, _vatom, _unb, n}, idx}, {ul, asg, off} ->
+          evars = Enum.map(0..(n - 1), &"v#{idx}_#{&1}")
+
+          pat =
+            "    let #{Rust.source_id(vty)}::#{Rust.source_id(vctor)}(#{Enum.join(evars, ", ")}) = f#{idx};"
+
+          elem_assigns =
+            evars
+            |> Enum.with_index()
+            |> Enum.map(fn {ev, k} -> "    out[#{off + k}] = from_sint(#{ev});" end)
+
+          {[pat | ul], Enum.reverse(elem_assigns) ++ asg, off + n}
+
+        {_other, _idx}, acc ->
+          acc
+      end)
+
+    Enum.join(
+      [outer_pat] ++
+        Enum.reverse(unpack_lines_rev) ++
+        ["    let mut out = [0i64; STATE_DIMS];"] ++
+        Enum.reverse(assigns_rev) ++
+        ["    out"],
+      "\n"
+    )
+  end
+
+  defp render_rust_unpack_step_out(so) do
+    if so.state_fn && so.reward_fn && so.healthy_fn do
+      "    (#{Rust.source_id(so.state_fn)}(out.clone()), #{Rust.source_id(so.reward_fn)}(out.clone()), #{Rust.source_id(so.healthy_fn)}(out))"
+    else
+      "    match out { #{Rust.source_id(so.type)}::#{Rust.source_id(so.ctor)}(f0, f1, f2) => (f#{so.state_idx}, f#{so.reward_idx}, f#{so.healthy_idx}) }"
+    end
   end
 end

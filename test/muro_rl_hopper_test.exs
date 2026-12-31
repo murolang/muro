@@ -1327,6 +1327,388 @@ defmodule Muro.RlHopperTest do
     assert MapSet.size(acts) >= 4
   end
 
+  test "Host.open/2 and Procedure.Numeric.evaluate/2 support Q40 numeric books consistently" do
+    numeric_path = "examples/rl_hopper_numeric.muro"
+    assert {:ok, host} = Muro.Synth.Numeric.Host.open(numeric_path)
+    assert host.mode == :q40
+    assert host.num_dims == 11
+    assert host.state_dims == 12
+    assert host.horizon == 1000
+    assert host.init_radius_q40 == 5_497_558_139
+    assert host.scale == @scale
+    assert host.init_state_name == "initHopperState"
+    assert length(host.actions) == 27
+    assert length(host.lifting_laws) == 3
+
+    const_pol = {:q40_policy, [{:leaf, 1}, {:leaf, 1}, {:leaf, 1}]}
+
+    assert {:out_of_fuel, %{candidate: ^const_pol}} =
+             Muro.Synth.Procedure.Numeric.evaluate(const_pol, %{
+               host: host,
+               fuel: 0,
+               horizon: 3
+             })
+
+    assert {:ok, %{agrees: true, certified: false, fuel_left: 0}} =
+             Muro.Synth.Procedure.Numeric.evaluate(const_pol, %{
+               host: host,
+               fuel: 3,
+               horizon: 3
+             })
+  end
+
+  @tag timeout: 180_000
+  test "HopperRunner, HopperCegis, and CLI Q40 synth work bounded, support --out/--json, and handle storage errors cleanly" do
+    numeric_path = "examples/rl_hopper_numeric.muro"
+
+    # 1. Direct HopperRunner 0-ULP startup and batch evaluation on the numeric book itself.
+    assert {:ok, runner} =
+             Muro.Synth.Numeric.HopperRunner.start(numeric_path,
+               threads: 2,
+               verify_elixir: true
+             )
+
+    try do
+      pol_const = {:q40_policy, [{:leaf, 2}, {:leaf, 1}, {:leaf, 2}]}
+
+      pol_branch =
+        {:q40_policy,
+         [{:branch, {[{0, @scale}], 0}, {:leaf, 1}, {:leaf, 2}}, {:leaf, 0}, {:leaf, 2}]}
+
+      origin = runner.host.init_coords
+      shifted = List.update_at(origin, 1, &(&1 + 1_000_000))
+
+      assert {:ok, batch} =
+               Muro.Synth.Numeric.HopperRunner.eval_batch(
+                 runner,
+                 [pol_const, pol_branch],
+                 [origin, shifted],
+                 10
+               )
+
+      assert batch.steps_executed > 0
+      assert length(batch.results) == 2
+
+      for res <- batch.results do
+        assert res.min_steps in 0..10
+        assert length(res.fail_obs_q40) == 11
+        assert length(res.final_coords_q40) == 12
+      end
+    after
+      Muro.Synth.Numeric.HopperRunner.stop(runner)
+    end
+
+    # 2. CLI Q40 smoke run writing into a nonexistent nested --out directory with --json.
+    dir = tmp_dir("q40_cli")
+    nested_out = Path.join([dir, "new_parent", "sub", "hopper_smoke.muro"])
+    refute File.exists?(Path.dirname(nested_out))
+
+    assert {:exit, 1, "", report} =
+             Muro.CLI.Synth.run(
+               [numeric_path, "--on", "numeric", "--out", nested_out, "--json"],
+               horizon: 20,
+               max_rounds: 1,
+               max_ms: 3_000,
+               verify_starts: 4
+             )
+
+    assert File.regular?(nested_out)
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "policy"
+    assert payload["note"] == "homomorphism is not derivable"
+    assert payload["certificate"] == nil
+    assert is_binary(payload["program"])
+    assert payload["considered"] > 0
+
+    # `HopperCegis` already gated `nested_out` on `Muro.check_file/2` at default fuel
+    # inside `Path.dirname(nested_out)` before writing it.
+    rendered = File.read!(nested_out)
+    refute rendered =~ "6319.51"
+    assert {:ok, parsed_smoke} = Muro.Parser.parse(rendered)
+    refute Enum.any?(parsed_smoke, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_smoke)
+    assert Muro.Check.axiom_lines() == []
+
+    # 3. Unwritable --out parent directory returns clean exit 2 instead of File.Error.
+    blocker = Path.join(dir, "blocker_file")
+    File.write!(blocker, "not a directory")
+    unwritable_out = Path.join(blocker, "out.muro")
+
+    assert {:exit, 2, "", err_lines} =
+             Muro.CLI.Synth.run(
+               [numeric_path, "--on", "numeric", "--out", unwritable_out],
+               horizon: 10,
+               max_rounds: 0,
+               max_depth: 0,
+               max_ms: 1_000,
+               verify_starts: 2
+             )
+
+    assert Enum.join(err_lines, "\n") =~ "could not write"
+  end
+
+  @tag timeout: 120_000
+  test "Q40 numeric synth is book-driven on a non-Hopper 2D environment and handles unhealthy step-1 witnesses cleanly" do
+    dir = tmp_dir("q40_generic")
+    mini_book = Path.join(dir, "mini_q40.muro")
+    mini_out = Path.join([dir, "out", "mini_policy.muro"])
+
+    File.write!(mini_book, mini_q40_book_source(always_unhealthy?: false))
+    assert Muro.check_file(mini_book) == :ok
+
+    assert {:ok, Muro.Synth.Procedure.Numeric, parsed_book} =
+             Muro.Synth.Procedure.select_book(mini_book, Muro.Check.default_fuel())
+
+    assert Muro.Synth.Numeric.Host.q40_numeric_book?(parsed_book)
+    assert {:ok, host} = Muro.Synth.Numeric.Host.open(mini_book)
+    assert host.mode == :q40
+    assert host.num_dims == 2
+    assert host.state_dims == 2
+    assert host.horizon == 8
+    assert host.init_state_name == "initState"
+    assert host.actions == ["actDec", "actInc"]
+
+    assert {:exit, 1, "", report} =
+             Muro.CLI.Synth.run(
+               [mini_book, "--on", "numeric", "--out", mini_out, "--json"],
+               max_rounds: 1,
+               max_ms: 2_000,
+               verify_starts: 4
+             )
+
+    payload = report |> Enum.join("\n") |> JSON.decode!()
+    assert payload["status"] == "policy"
+    assert is_binary(payload["program"])
+    assert Muro.check_file(mini_out) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    # Direct HopperCegis.run storage-error and max_depth: 0 checks.
+    blocker = Path.join(dir, "blocker_file")
+    File.write!(blocker, "not a directory")
+
+    assert {:error, :storage, storage_msg} =
+             Muro.Synth.Numeric.HopperCegis.run(mini_book,
+               anchor: blocker,
+               max_rounds: 0,
+               max_depth: 0,
+               max_ms: 1_000,
+               verify_starts: 2
+             )
+
+    assert storage_msg =~ "could not write"
+
+    assert {:ok, res_d0} =
+             Muro.Synth.Numeric.HopperCegis.run(mini_book,
+               anchor: dir,
+               max_rounds: 1,
+               max_depth: 0,
+               max_ms: 2_000,
+               verify_starts: 2
+             )
+
+    assert res_d0.status == :policy
+    assert Muro.Synth.Numeric.HopperRunner.policy_size(res_d0.program) == 0
+
+    # Degenerate environment where step 1 is always unhealthy must not raise MatchError.
+    degen_book = Path.join(dir, "degen_q40.muro")
+    File.write!(degen_book, mini_q40_book_source(always_unhealthy?: true))
+    assert Muro.check_file(degen_book) == :ok
+
+    assert {:ok, degen_res} =
+             Muro.Synth.Numeric.HopperCegis.run(degen_book,
+               anchor: dir,
+               max_rounds: 0,
+               max_depth: 0,
+               max_ms: 1_000,
+               verify_starts: 2
+             )
+
+    assert degen_res.status == :policy
+    assert degen_res.book =~ "mkStepSummary wfalse"
+  end
+
+  defp mini_q40_book_source(always_unhealthy?: unhealthy?) do
+    health_expr = if unhealthy?, do: "wfalse", else: "lti mag (toU64 2199023255552)"
+
+    """
+    import "std:word.muro"
+
+    unboxed data SInt : Type where
+      sInt : Π (+neg : WBool) → Π (+mg : U64) → SInt
+
+    def SCALE_U : run internal U64 := toU64 1099511627776
+    def sZero : run SInt := sInt wfalse (toU64 0)
+    def sOne : run SInt := sInt wfalse SCALE_U
+
+    def notB : run Π (a : WBool) → WBool :=
+      λ (a : WBool) →
+        match a motive (λ _ → WBool)
+          | wtrue => wfalse
+          | wfalse => wtrue
+
+    def xorB : run Π (a : WBool) → Π (b : WBool) → WBool :=
+      λ (a : WBool) → λ (b : WBool) →
+        match a motive (λ _ → WBool)
+          | wtrue => notB b
+          | wfalse => b
+
+    def mkS : run Π (neg : WBool) → Π (+mg : U64) → SInt :=
+      λ (neg : WBool) → λ (+mg : U64) →
+        match (eqi mg (toU64 0)) motive (λ _ → SInt)
+          | wtrue => sInt wfalse (toU64 0)
+          | wfalse => sInt neg mg
+
+    def negS : run Π (v : SInt) → SInt :=
+      λ (v : SInt) →
+        match v motive (λ _ → SInt)
+          | sInt neg mg =>
+              (match (eqi mg (toU64 0)) motive (λ _ → SInt)
+                | wtrue => sInt wfalse (toU64 0)
+                | wfalse => sInt (notB neg) mg)
+
+    def isNegS : run Π (v : SInt) → WBool :=
+      λ (v : SInt) →
+        match v motive (λ _ → WBool)
+          | sInt neg mg =>
+              (match neg motive (λ _ → WBool)
+                | wtrue => notB (eqi mg (toU64 0))
+                | wfalse => wfalse)
+
+    def addS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+      λ (a : SInt) → λ (b : SInt) →
+        match a motive (λ _ → SInt)
+          | sInt na ma =>
+              (match b motive (λ _ → SInt)
+                | sInt nb mb =>
+                    (match (xorB na nb) motive (λ _ → SInt)
+                      | wtrue =>
+                          (match (lei mb ma) motive (λ _ → SInt)
+                            | wtrue => mkS na (subi ma mb)
+                            | wfalse => mkS nb (subi mb ma))
+                      | wfalse => mkS na (addi ma mb)))
+
+    def subS : run Π (a : SInt) → Π (b : SInt) → SInt :=
+      λ (a : SInt) → λ (b : SInt) → addS a (negS b)
+
+    def mulS : run Π (+a : SInt) → Π (+b : SInt) → SInt :=
+      λ (+a : SInt) → λ (+b : SInt) →
+        match a motive (λ _ → SInt)
+          | sInt na ma =>
+              (match b motive (λ _ → SInt)
+                | sInt nb mb =>
+                    mkS (xorB na nb) (muli (shri ma 20) (shri mb 20)))
+
+    def ltS : run Π (+a : SInt) → Π (+b : SInt) → WBool :=
+      λ (+a : SInt) → λ (+b : SInt) → isNegS (subS a b)
+
+    data Action : Type where
+      actDec : Action
+      actInc : Action
+
+    unboxed data MiniState : Type where
+      miniState : Π (+p : SInt) → Π (+v : SInt) → Π (+st : U64) → MiniState
+
+    unboxed data MiniStepOut : Type where
+      miniStepOut : Π (+s : MiniState) → Π (+r : SInt) → Π (+h : WBool) → MiniStepOut
+
+    def State : spec Type := MiniState
+
+    def num-dims : run Nat := 2
+    def horizon : run Nat := 8
+    def init-radius-q40 : run U64 := toU64 10995116277
+    def initState : run MiniState := miniState sZero sZero (toU64 0)
+
+    def stepOutState : run Π (o : MiniStepOut) → MiniState :=
+      λ (o : MiniStepOut) → match o motive (λ _ → MiniState) | miniStepOut s _ _ => s
+
+    def stepOutReward : run Π (o : MiniStepOut) → SInt :=
+      λ (o : MiniStepOut) → match o motive (λ _ → SInt) | miniStepOut _ r _ => r
+
+    def stepOutHealthy : run Π (o : MiniStepOut) → WBool :=
+      λ (o : MiniStepOut) → match o motive (λ _ → WBool) | miniStepOut _ _ h => h
+
+    def obsAt : run Π (+s : MiniState) → Π (d : Nat) → SInt :=
+      λ (+s : MiniState) → λ (d : Nat) →
+        match s motive (λ _ → SInt)
+          | miniState p v _ =>
+              match d motive (λ _ → SInt)
+                | 0 => p
+                | suc _ => v
+
+    def step : run Π (+s : MiniState) → Π (+a : Action) → MiniStepOut :=
+      λ (+s : MiniState) → λ (+a : Action) →
+        match s motive (λ _ → MiniStepOut)
+          | miniState p v st =>
+              (λ (+dv : SInt) →
+                (λ (+v2 : SInt) →
+                  (λ (+p2 : SInt) →
+                    match p2 motive (λ _ → MiniStepOut)
+                      | sInt _ mag =>
+                          miniStepOut (miniState p2 v2 (addi st (toU64 1))) sOne (#{health_expr}))
+                  (addS p v2))
+                (addS v dv))
+              (match a motive (λ _ → SInt)
+                | actDec => sInt wtrue (toU64 109951162777)
+                | actInc => sInt wfalse (toU64 109951162777))
+
+    data LinTermList : Type where
+      ltnil  : LinTermList
+      ltcons : Nat → SInt → LinTermList → LinTermList
+
+    data LinFeat : Type where
+      linFeat : LinTermList → SInt → LinFeat
+
+    def evalLinSum : run Π (terms : LinTermList) → Π (+s : MiniState) → SInt :=
+      λ (terms : LinTermList) → λ (+s : MiniState) →
+        match terms motive (λ _ → SInt)
+          | ltnil => sZero
+          | ltcons d w rest => addS (mulS w (obsAt s d)) (evalLinSum rest s)
+
+    def evalLinFeat : run Π (f : LinFeat) → Π (+s : MiniState) → WBool :=
+      λ (f : LinFeat) → λ (+s : MiniState) →
+        match f motive (λ _ → WBool)
+          | linFeat terms thr => ltS (evalLinSum terms s) thr
+
+    data AxisProg : Type where
+      aLeaf   : Action → AxisProg
+      aBranch : LinFeat → AxisProg → AxisProg → AxisProg
+
+    data PolicyProg : Type where
+      mkPolicyProg : AxisProg → PolicyProg
+
+    def evalAxis : run Π (p : AxisProg) → Π (+s : MiniState) → Action :=
+      λ (p : AxisProg) → λ (+s : MiniState) →
+        match p motive (λ _ → Action)
+          | aLeaf a => a
+          | aBranch f yes no =>
+              match (evalLinFeat f s) motive (λ _ → Action)
+                | wtrue => evalAxis yes s
+                | wfalse => evalAxis no s
+
+    def evalPolicy : run Π (p : PolicyProg) → Π (+s : MiniState) → Action :=
+      λ (p : PolicyProg) → λ (+s : MiniState) →
+        match p motive (λ _ → Action)
+          | mkPolicyProg ax => evalAxis ax s
+
+    def stepWithProg : run Π (p : PolicyProg) → Π (+s : MiniState) → MiniStepOut :=
+      λ (p : PolicyProg) → λ (+s : MiniState) →
+        step s (evalPolicy p s)
+    """
+  end
+
+  defp tmp_dir(prefix) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_#{prefix}_#{System.unique_integer([:positive])}_#{System.system_time(:nanosecond)}"
+      )
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
+
   defp to_sint(x) do
     k = round(x * @scale)
     if k < 0, do: {:sInt, true, -k}, else: {:sInt, false, k}

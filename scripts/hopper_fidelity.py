@@ -10,9 +10,12 @@ Compares real MuJoCo Hopper-v5 rollouts against:
      across continuous random [-1, 1]^3, discrete random {-1, 0, +1}^3, and
      healthy-terminated rollouts, with full-suite Python Q40 0-ULP cross-checking
      and exact health-predicate verification on every compared step (skip via --skip-elixir).
-  5. Optional Muro-emitted Rust (-O) bit-exactness and throughput check (--rust-check).
+  5. Optional Muro-emitted Rust (-O) 0-ULP bit-exactness and throughput check (--rust-check).
   6. Optional Phase 2 formal-verification diagnostics (--phase2-diagnostics):
-     free-space 6x6 LDL^T interval expansion and 11x11 Jacobian norms.
+     direct free-space 6x6 LDL^T interval expansion, translation-invariant
+     midpoint-preconditioned Rump contraction factors and multi-step free-flight
+     box survival, and 11x11 single-step Jacobian norms on both zero-control drop
+     and the 1000-step synthesized hopping trajectory.
 """
 
 import argparse
@@ -942,6 +945,224 @@ def free_space_interval_step(hf64, q0, v0, ctrl, rad):
     return {"ok": True, "max_qw": max_qw, "max_vw": max_vw, "v_growth": max_vw / (2.0 * rad)}
 
 
+def _exact_mass_and_qfrc(hf64, qpos, qvel, ctrl):
+    """Exact translation-invariant float64 mass matrix M(q) and smooth generalized force."""
+    ax = np.zeros(4); az = np.zeros(4); th = np.zeros(4)
+    cth = np.zeros(4); sth = np.zeros(4); cx = np.zeros(4); cz = np.zeros(4)
+    for b in range(4):
+        if b == 0:
+            ax[0] = 0.0; az[0] = 0.0; th[0] = qpos[2]
+        else:
+            p = b - 1; lx, lz = hf64.a_off[b]
+            ax[b] = ax[p] + cth[p] * lx + sth[p] * lz
+            az[b] = az[p] - sth[p] * lx + cth[p] * lz
+            th[b] = th[p] - qpos[b + 2]
+        cth[b] = math.cos(th[b]); sth[b] = math.sin(th[b])
+        ix, iz = hf64.com_off[b]
+        cx[b] = ax[b] + cth[b] * ix + sth[b] * iz
+        cz[b] = az[b] - sth[b] * ix + cth[b] * iz
+
+    M = np.diag(hf64.armature)
+    for b in range(4):
+        jx, jz = hf64._point_jac(b, cx[b], cz[b], ax, az)
+        jth = hf64._body_jth(b)
+        M += hf64.mass[b] * (np.outer(jx, jx) + np.outer(jz, jz)) + hf64.Iyy[b] * np.outer(jth, jth)
+
+    w = np.zeros(4); axo = np.zeros(4); azo = np.zeros(4); bias = np.zeros(6)
+    for b in range(4):
+        if b == 0:
+            w[0] = qvel[2]; axo[0] = 0.0; azo[0] = hf64.grav_up
+        else:
+            p = b - 1; w[b] = w[p] - qvel[b + 2]
+            axo[b] = axo[p] - (w[p] ** 2) * (ax[b] - ax[p])
+            azo[b] = azo[p] - (w[p] ** 2) * (az[b] - az[p])
+        axc = axo[b] - (w[b] ** 2) * (cx[b] - ax[b])
+        azc = azo[b] - (w[b] ** 2) * (cz[b] - az[b])
+        jx, jz = hf64._point_jac(b, cx[b], cz[b], ax, az)
+        bias += hf64.mass[b] * (axc * jx + azc * jz)
+
+    u = np.clip(ctrl, -1.0, 1.0)
+    qfrc = -bias.copy()
+    for j in range(3, 6):
+        qfrc[j] += hf64.gear[j - 3] * u[j - 3] - hf64.damping[j] * qvel[j]
+    return M, qfrc
+
+
+def _iv_mass_and_qfrc_rel(hf64, q_iv, v_iv, ctrl):
+    """Translation-invariant interval M([q]) and smooth force using relative joint-to-COM offsets."""
+    u = np.clip(ctrl, -1.0, 1.0)
+    th = [None] * 4; cth = [None] * 4; sth = [None] * 4
+    for b in range(4):
+        th[b] = q_iv[2] if b == 0 else th[b - 1] - q_iv[b + 2]
+        cth[b] = iv_cos(th[b]); sth[b] = iv_sin(th[b])
+
+    dx_seg = [Interval(0.0)] * 4; dz_seg = [Interval(0.0)] * 4
+    for b in range(1, 4):
+        p = b - 1; lx, lz = hf64.a_off[b]
+        dx_seg[p] = cth[p] * lx + sth[p] * lz
+        dz_seg[p] = -sth[p] * lx + cth[p] * lz
+
+    dx_com = [cth[b] * hf64.com_off[b][0] + sth[b] * hf64.com_off[b][1] for b in range(4)]
+    dz_com = [-sth[b] * hf64.com_off[b][0] + cth[b] * hf64.com_off[b][1] for b in range(4)]
+
+    M = [[Interval(hf64.armature[i] if i == j else 0.0) for j in range(6)] for i in range(6)]
+    w = [None] * 4; axo = [None] * 4; azo = [None] * 4; bias = [Interval(0.0)] * 6
+    for b in range(4):
+        jx = [Interval(0.0)] * 6; jz = [Interval(0.0)] * 6
+        jx[0] = Interval(1.0); jz[1] = Interval(1.0)
+        rx = dx_com[b]; rz = dz_com[b]
+        for k in range(b, -1, -1):
+            if k < b:
+                rx = rx + dx_seg[k]; rz = rz + dz_seg[k]
+            if k == 0:
+                jx[2] = rz; jz[2] = -rx
+            else:
+                jx[k + 2] = -rz; jz[k + 2] = rx
+        jth = [0.0, 0.0, 1.0, -1.0 if b >= 1 else 0.0, -1.0 if b >= 2 else 0.0, -1.0 if b >= 3 else 0.0]
+        mb = hf64.mass[b]; ib = hf64.Iyy[b]
+        for i in range(6):
+            for j in range(6):
+                M[i][j] = M[i][j] + mb * (jx[i] * jx[j] + jz[i] * jz[j]) + ib * (jth[i] * jth[j])
+
+        if b == 0:
+            w[0] = v_iv[2]; axo[0] = Interval(0.0); azo[0] = Interval(hf64.grav_up)
+        else:
+            p = b - 1; w[b] = w[p] - v_iv[b + 2]
+            wp2 = w[p] * w[p]
+            axo[b] = axo[p] - wp2 * dx_seg[p]
+            azo[b] = azo[p] - wp2 * dz_seg[p]
+        wb2 = w[b] * w[b]
+        axc = axo[b] - wb2 * dx_com[b]
+        azc = azo[b] - wb2 * dz_com[b]
+        for i in range(6):
+            bias[i] = bias[i] + mb * (axc * jx[i] + azc * jz[i])
+
+    qfrc = [-bias[i] for i in range(6)]
+    for j in range(3, 6):
+        qfrc[j] = qfrc[j] + hf64.gear[j - 3] * u[j - 3] - hf64.damping[j] * v_iv[j]
+    return M, qfrc
+
+
+def rump_solve_acc(hf64, q_iv, v_iv, ctrl):
+    """Midpoint-preconditioned Rump interval linear solver for M([q]) * a = qfrc([q],[v]).
+
+    Uses preconditioner R = M(q_c)^(-1), contraction factor rho = ||I - R * M([q])||_inf,
+    and returns (a_iv, rho) where a_iv is None if rho >= 1.
+    """
+    qc = np.array([0.5 * (x.lo + x.hi) for x in q_iv])
+    vc = np.array([0.5 * (x.lo + x.hi) for x in v_iv])
+    Mc, bc = _exact_mass_and_qfrc(hf64, qc, vc, ctrl)
+    R = np.linalg.inv(Mc)
+    xc = R @ bc
+    M_iv, b_iv = _iv_mass_and_qfrc_rel(hf64, q_iv, v_iv, ctrl)
+
+    rho = 0.0
+    for i in range(6):
+        row_sum = 0.0
+        for j in range(6):
+            acc = Interval(1.0 if i == j else 0.0)
+            for k in range(6):
+                acc = acc - R[i, k] * M_iv[k][j]
+            row_sum += max(abs(acc.lo), abs(acc.hi))
+        rho = max(rho, row_sum)
+    if rho >= 1.0:
+        return None, rho
+
+    res_iv = []
+    for i in range(6):
+        s = b_iv[i]
+        for j in range(6):
+            s = s - M_iv[i][j] * xc[j]
+        res_iv.append(s)
+
+    z_rad = 0.0
+    for i in range(6):
+        zi = Interval(0.0)
+        for k in range(6):
+            zi = zi + R[i, k] * res_iv[k]
+        z_rad = max(z_rad, max(abs(zi.lo), abs(zi.hi)))
+
+    delta = z_rad / (1.0 - rho)
+    return [Interval(xc[i] - delta, xc[i] + delta) for i in range(6)], rho
+
+
+def _min_floor_clearance_lo(hf64, q_iv):
+    """Lower bound on minimum capsule-to-floor signed distance across the interval box q_iv."""
+    th = [None] * 4; cth = [None] * 4; sth = [None] * 4
+    ax = [None] * 4; az = [None] * 4
+    for b in range(4):
+        if b == 0:
+            ax[0] = q_iv[0]; az[0] = q_iv[1]; th[0] = q_iv[2]
+        else:
+            p = b - 1; lx, lz = hf64.a_off[b]
+            ax[b] = ax[p] + cth[p] * lx + sth[p] * lz
+            az[b] = az[p] - sth[p] * lx + cth[p] * lz
+            th[b] = th[p] - q_iv[b + 2]
+        cth[b] = iv_cos(th[b]); sth[b] = iv_sin(th[b])
+
+    min_dist = float("inf")
+    for b, cap_rad, _, _, (x1, z1), (x2, z2) in hf64.capsules:
+        for lx, lz in ((x1, z1), (x2, z2)):
+            pz = az[b] - sth[b] * lx + cth[b] * lz
+            min_dist = min(min_dist, pz.lo - cap_rad)
+    return min_dist
+
+
+def rump_free_flight_rollout(hf64, q0, v0, ctrl, rad, max_steps=14):
+    """Propagate an 11D box via midpoint-preconditioned Rump RK4 until floor contact or failure."""
+    q_iv = [Interval(q0[i] - rad, q0[i] + rad) for i in range(6)]
+    q_iv[0] = Interval(0.0)
+    v_iv = [Interval(v0[i] - rad, v0[i] + rad) for i in range(6)]
+    h = hf64.h
+    records = []
+    for step in range(1, max_steps + 1):
+        max_rho = 0.0
+        for _ in range(hf64.frame_skip):
+            a0, r0 = rump_solve_acc(hf64, q_iv, v_iv, ctrl); max_rho = max(max_rho, r0)
+            if a0 is None:
+                return records, {"step": step, "reason": "rump_diverge", "rho": max_rho}
+            q1 = [q_iv[i] + 0.5 * h * v_iv[i] for i in range(6)]
+            v1 = [v_iv[i] + 0.5 * h * a0[i] for i in range(6)]
+            a1, r1 = rump_solve_acc(hf64, q1, v1, ctrl); max_rho = max(max_rho, r1)
+            if a1 is None:
+                return records, {"step": step, "reason": "rump_diverge", "rho": max_rho}
+            q2 = [q_iv[i] + 0.5 * h * v1[i] for i in range(6)]
+            v2 = [v_iv[i] + 0.5 * h * a1[i] for i in range(6)]
+            a2, r2 = rump_solve_acc(hf64, q2, v2, ctrl); max_rho = max(max_rho, r2)
+            if a2 is None:
+                return records, {"step": step, "reason": "rump_diverge", "rho": max_rho}
+            q3 = [q_iv[i] + h * v2[i] for i in range(6)]
+            v3 = [v_iv[i] + h * a2[i] for i in range(6)]
+            a3, r3 = rump_solve_acc(hf64, q3, v3, ctrl); max_rho = max(max_rho, r3)
+            if a3 is None:
+                return records, {"step": step, "reason": "rump_diverge", "rho": max_rho}
+            q_iv = [q_iv[i] + (h / 6.0) * (v_iv[i] + 2.0 * v1[i] + 2.0 * v2[i] + v3[i]) for i in range(6)]
+            v_iv = [v_iv[i] + (h / 6.0) * (a0[i] + 2.0 * a1[i] + 2.0 * a2[i] + a3[i]) for i in range(6)]
+
+        min_dist = _min_floor_clearance_lo(hf64, q_iv)
+        healthy = (
+            q_iv[1].lo > 0.7
+            and q_iv[2].lo > -0.2
+            and q_iv[2].hi < 0.2
+            and all(q.lo > -100.0 and q.hi < 100.0 for q in q_iv[2:])
+            and all(v.lo > -100.0 and v.hi < 100.0 for v in v_iv)
+        )
+        free_floor = min_dist >= hf64.margin_con
+        rec = {
+            "step": step,
+            "rho": max_rho,
+            "z_lo": q_iv[1].lo,
+            "z_hi": q_iv[1].hi,
+            "min_floor_dist_lo": min_dist,
+            "free_floor": free_floor,
+            "healthy": healthy,
+        }
+        records.append(rec)
+        if not free_floor:
+            return records, {"step": step, "reason": "floor_contact", "min_floor_dist_lo": min_dist}
+    return records, None
+
+
 ELIXIR_EVAL_SCRIPT = r"""
 {:ok, src} = Muro.emit_file(System.argv() |> Enum.at(0), RlHopperHarness)
 [{mod, _}] = Code.compile_string(src)
@@ -1195,6 +1416,28 @@ def run_phase2_diagnostics():
                 flush=True,
             )
 
+    print("2. Translation-invariant midpoint-preconditioned Rump solves (R = M(q_c)^(-1)):", flush=True)
+    for rad in (0.05, 0.01, 0.005, 0.001, 1e-4):
+        q_iv = [Interval(q_init[i] - rad, q_init[i] + rad) for i in range(6)]
+        q_iv[0] = Interval(0.0)
+        v_iv = [Interval(v_init[i] - rad, v_init[i] + rad) for i in range(6)]
+        a_iv, rho = rump_solve_acc(hf64, q_iv, v_iv, ctrl0)
+        status = "contractive" if a_iv is not None else "non-contractive (rho >= 1)"
+        print(f"  init rad={rad:g}: rho={rho:.4f} ({status})", flush=True)
+
+    rump_recs, rump_stop = rump_free_flight_rollout(hf64, q_init, v_init, ctrl0, rad=1e-4, max_steps=14)
+    free_healthy_steps = sum(1 for r in rump_recs if r["free_floor"] and r["healthy"])
+    last_free = next((r for r in reversed(rump_recs) if r["free_floor"]), None)
+    print(
+        f"  free-flight box survival at rad=1e-4: {free_healthy_steps} healthy floor-free steps "
+        f"(step {last_free['step']} z=[{last_free['z_lo']:.4f}, {last_free['z_hi']:.4f}], "
+        f"min_floor_dist_lo={last_free['min_floor_dist_lo']:.5f} >= {hf64.margin_con}); "
+        f"stops at step {rump_stop['step']} ({rump_stop['reason']}, "
+        f"min_floor_dist_lo={rump_stop.get('min_floor_dist_lo', 0.0):.5f} < {hf64.margin_con}, "
+        f"with q3/q4=0 joint stops also active)",
+        flush=True,
+    )
+
     def step_11(s11, act):
         env_fd.unwrapped.set_state(np.concatenate([[0.0], s11[:5]]), s11[5:])
         env_fd.step(act)
@@ -1208,7 +1451,7 @@ def run_phase2_diagnostics():
             J[:, k] = (step_11(sp, act) - step_11(sm, act)) / (2.0 * eps)
         return J
 
-    print("2. Exact 11x11 single-step Jacobian norms around init and landing contact:", flush=True)
+    print("3. Exact 11x11 single-step Jacobian norms around drop contact and synthesized hopping:", flush=True)
     env.unwrapped.set_state(q_init, v_init)
     infs, twos = [], []
     for t in range(30):
@@ -1222,12 +1465,33 @@ def run_phase2_diagnostics():
         f"||J_1||_2 min={min(twos):.2f} mean={np.mean(twos):.2f} max={max(twos):.2f}",
         flush=True,
     )
+
+    env.reset(seed=0)
+    hop_infs, hop_twos = [], []
+    for t in range(1000):
+        s = np.concatenate([d.qpos[1:], d.qvel])
+        act = eval_synth_policy_q40(d.qpos, d.qvel)
+        J = jac_11(s, act)
+        hop_infs.append(float(np.linalg.norm(J, np.inf)))
+        hop_twos.append(float(np.linalg.norm(J, 2)))
+        env.step(act)
+    print(
+        f"  synthesized hopping (seed 0, t=0..999): ||J_1||_inf min={min(hop_infs):.2f} "
+        f"mean={np.mean(hop_infs):.2f} max={max(hop_infs):.2f} | "
+        f"||J_1||_2 min={min(hop_twos):.2f} mean={np.mean(hop_twos):.2f} max={max(hop_twos):.2f}",
+        flush=True,
+    )
     env.close()
     env_fd.close()
 
 
 def eval_synth_policy_q40(qpos, qvel):
-    """Exact Q40 evaluation of the Muro-synthesized PolicyProg in examples/rl_hopper_synth_policy.muro."""
+    """Exact Q40 evaluation of the Muro-synthesized PolicyProg in examples/rl_hopper_synth_policy.muro.
+
+    Reads raw unclipped qvel matching `obsAt` in `examples/rl_hopper_numeric.muro`
+    (Gymnasium `HopperEnv._get_obs()` clips qvel to [-10, 10]; physics and `is_healthy`
+    use unclipped qvel).
+    """
     S = 1 << 40
     INIT_Z_U = 1374389534720
     FOOT_THR = -73322994987
@@ -1408,12 +1672,181 @@ def run_muro_elixir_fidelity(repo_root, cont_rollouts=20, disc_rollouts=10, heal
         subprocess.run(["mix", "run", exs_path, book_path, ref_path], cwd=repo_root, check=True)
 
 
+RUST_CHECK_DRIVER = r"""
+#[allow(warnings)]
+mod rl_hopper;
+use rl_hopper::*;
+use std::io::{self, BufRead};
+use std::time::Instant;
+
+fn to_sint(k: i64) -> SInt {
+    if k < 0 { sInt(true, k.unsigned_abs()) } else { sInt(false, k as u64) }
+}
+
+fn from_sint(s: SInt) -> i64 {
+    match s {
+        SInt::sInt(true, m) => -(m as i64),
+        SInt::sInt(false, m) => m as i64,
+    }
+}
+
+fn to_torque(t: i8) -> JointTorque {
+    match t {
+        -1 => tNeg(),
+        0 => tZZero(),
+        _ => tPos(),
+    }
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let mut lines: Vec<String> = stdin.lock().lines().map(|l| l.unwrap()).collect();
+    let mut cases: Vec<(bool, [i64; 12], [i64; 3])> = Vec::with_capacity(lines.len());
+    for line in lines.drain(..) {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks.is_empty() { continue; }
+        let is_disc = toks[0] == "D";
+        let mut st = [0i64; 12];
+        for i in 0..12 { st[i] = toks[1 + i].parse().unwrap(); }
+        let mut act = [0i64; 3];
+        for i in 0..3 { act[i] = toks[13 + i].parse().unwrap(); }
+        cases.push((is_disc, st, act));
+    }
+
+    let t0 = Instant::now();
+    let mut outputs: Vec<String> = Vec::with_capacity(cases.len());
+    for &(is_disc, st_arr, act_arr) in &cases {
+        let st = hopperState(
+            vec6(to_sint(st_arr[0]), to_sint(st_arr[1]), to_sint(st_arr[2]),
+                 to_sint(st_arr[3]), to_sint(st_arr[4]), to_sint(st_arr[5])),
+            vec6(to_sint(st_arr[6]), to_sint(st_arr[7]), to_sint(st_arr[8]),
+                 to_sint(st_arr[9]), to_sint(st_arr[10]), to_sint(st_arr[11])),
+            0u64,
+        );
+        let out = if is_disc {
+            let a = mkAct(to_torque(act_arr[0] as i8), to_torque(act_arr[1] as i8), to_torque(act_arr[2] as i8));
+            stepDiscrete(st, a)
+        } else {
+            let a = vec3(to_sint(act_arr[0]), to_sint(act_arr[1]), to_sint(act_arr[2]));
+            stepCont(st, a)
+        };
+        let Vec6::vec6(q0, q1, q2, q3, q4, q5) = hopperQpos(stepOutState(out));
+        let Vec6::vec6(v0, v1, v2, v3, v4, v5) = hopperQvel(stepOutState(out));
+        let r = from_sint(stepOutReward(out));
+        let h = if stepOutHealthy(out) { 1 } else { 0 };
+        outputs.push(format!(
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            from_sint(q0), from_sint(q1), from_sint(q2), from_sint(q3), from_sint(q4), from_sint(q5),
+            from_sint(v0), from_sint(v1), from_sint(v2), from_sint(v3), from_sint(v4), from_sint(v5),
+            r, h
+        ));
+    }
+    let elapsed_us = t0.elapsed().as_micros().max(1);
+    for line in outputs {
+        println!("{}", line);
+    }
+    println!("ELAPSED_US {}", elapsed_us);
+}
+"""
+
+
+def run_muro_rust_check(repo_root, cont_steps=100, disc_steps=100):
+    """Emit examples/rl_hopper.muro to Rust (-O) and verify 0-ULP agreement over 200 steps."""
+    env = gym.make("Hopper-v5", terminate_when_unhealthy=False)
+    m, d = env.unwrapped.model, env.unwrapped.data
+    fx40 = HopperFixed(m, 40)
+    S = 1 << 40
+    to_q40 = lambda xs: [round_half_away(float(x) * S) for x in xs]
+    rng = np.random.default_rng(2026)
+
+    cases_in = []
+    expected = []
+
+    env.reset(seed=0)
+    for _ in range(cont_steps):
+        qb, vb = to_q40(d.qpos), to_q40(d.qvel)
+        act = rng.uniform(-1.0, 1.0, size=3)
+        act_q = to_q40(act.tolist())
+        env.step(act)
+        qq, vv, rr, hh = fx40.step(qb, vb, act_q)
+        cases_in.append("C " + " ".join(str(x) for x in qb + vb + act_q))
+        expected.append((qq, vv, rr, hh))
+
+    env.reset(seed=1)
+    for _ in range(disc_steps):
+        qb, vb = to_q40(d.qpos), to_q40(d.qvel)
+        act_i = rng.integers(-1, 2, size=3)
+        act_q = [int(a) * S for a in act_i]
+        env.step(act_i.astype(np.float64))
+        qq, vv, rr, hh = fx40.step(qb, vb, act_q)
+        cases_in.append("D " + " ".join(str(x) for x in qb + vb + [int(a) for a in act_i]))
+        expected.append((qq, vv, rr, hh))
+    env.close()
+
+    with tempfile.TemporaryDirectory() as td:
+        rs_path = os.path.join(td, "rl_hopper.rs")
+        driver_path = os.path.join(td, "driver.rs")
+        bin_path = os.path.join(td, "rust_check")
+        book_path = os.path.join(repo_root, "examples", "rl_hopper.muro")
+        emit_cmd = (
+            '{:ok, book} = Muro.Load.file(System.argv() |> Enum.at(0), []); '
+            'erased = book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book(); '
+            '{:ok, rs} = Muro.Emit.Rust.render(erased, "rl_hopper", []); '
+            'File.write!(System.argv() |> Enum.at(1), rs)'
+        )
+        subprocess.run(
+            ["mix", "run", "-e", emit_cmd, "--", book_path, rs_path],
+            cwd=repo_root,
+            check=True,
+        )
+        with open(driver_path, "w") as f:
+            f.write(RUST_CHECK_DRIVER)
+        subprocess.run(
+            ["rustc", "--edition=2021", "-O", driver_path, "-o", bin_path],
+            check=True,
+        )
+        proc = subprocess.run(
+            [bin_path],
+            input="\n".join(cases_in) + "\n",
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    out_lines = [l for l in proc.stdout.strip().splitlines() if l]
+    elapsed_us = int(out_lines[-1].split()[1])
+    res_lines = out_lines[:-1]
+    assert len(res_lines) == len(expected), f"expected {len(expected)} outputs, got {len(res_lines)}"
+
+    max_uq = max_uv = max_ur = hm = 0
+    for line, (eq, ev, er, eh) in zip(res_lines, expected):
+        nums = [int(x) for x in line.split()]
+        rq, rv, rr, rh = nums[0:6], nums[6:12], nums[12], (nums[13] == 1)
+        max_uq = max(max_uq, max(abs(rq[i] - eq[i]) for i in range(6)))
+        max_uv = max(max_uv, max(abs(rv[i] - ev[i]) for i in range(6)))
+        max_ur = max(max_ur, abs(rr - er))
+        if rh != eh:
+            hm += 1
+
+    total = len(expected)
+    sps = total * 1_000_000.0 / elapsed_us
+    print(
+        f"Muro-emitted Rust (rustc --edition=2021 -O) vs Python Q40 ({cont_steps} cont + {disc_steps} disc = {total} steps): "
+        f"max ULP q={max_uq}, v={max_uv}, r={max_ur}, health_mismatches={hm} | "
+        f"single-thread throughput={sps:.1f} steps/sec ({elapsed_us/1000.0:.2f} ms)",
+        flush=True,
+    )
+    if max_uq != 0 or max_uv != 0 or max_ur != 0 or hm != 0:
+        raise RuntimeError("Mismatch between Muro-emitted Rust and Python Q40")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Hopper-v5 MuJoCo vs Muro fidelity harness")
     parser.add_argument("--lyapunov", action="store_true", help="Run MuJoCo 1e-15 Lyapunov baseline (always on by default)")
     parser.add_argument("--sweep", action="store_true", help="Run float64 (10x100) and Q16..Q40 (5x100) precision sweep")
-    parser.add_argument("--phase2-diagnostics", action="store_true", help="Run Phase 2 interval-arithmetic and 11x11 Jacobian diagnostics")
+    parser.add_argument("--phase2-diagnostics", action="store_true", help="Run Phase 2 interval-arithmetic, Rump, and 11x11 Jacobian diagnostics")
     parser.add_argument("--eval-policy", action="store_true", help="Run 20-seed x 1000-step outside MuJoCo transfer check on the Muro-synthesized policy")
+    parser.add_argument("--rust-check", action="store_true", help="Run Muro-emitted Rust (-O) 0-ULP check over 200 continuous/discrete steps")
     parser.add_argument("--rollouts", type=int, default=20, help="Continuous random rollouts for Elixir comparison")
     parser.add_argument("--disc-rollouts", type=int, default=10, help="Discrete random rollouts for Elixir comparison")
     parser.add_argument("--healthy-rollouts", type=int, default=20, help="Healthy-terminated rollouts for Elixir comparison")
@@ -1437,6 +1870,9 @@ def main():
         if args.eval_policy:
             print("\n=== Muro-synthesized Hopper policy outside check (real MuJoCo) ===", flush=True)
             run_policy_outside_check(seeds=20, steps=1000)
+        if args.rust_check:
+            print("\n=== Emitted Muro Rust (-O) 0-ULP and throughput check ===", flush=True)
+            run_muro_rust_check(repo_root, cont_steps=100, disc_steps=100)
         if not args.skip_elixir:
             print("\n=== Emitted Muro Elixir vs real MuJoCo Hopper-v5 ===", flush=True)
             run_muro_elixir_fidelity(

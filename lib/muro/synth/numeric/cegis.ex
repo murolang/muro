@@ -169,56 +169,40 @@ defmodule Muro.Synth.Numeric.Cegis do
     checker = Keyword.get(opts, :checker, fn file, f -> Muro.check_file(file, fuel: f) end)
     host_opts = Keyword.take(opts, [:fuel, :book])
 
-    if q40_numeric_path?(path, host_opts) do
-      HopperCegis.run(path, opts)
-    else
-      t0 = System.monotonic_time(:millisecond)
+    t0 = System.monotonic_time(:millisecond)
 
-      case Host.open(path, host_opts) do
-        {:error, _kind, _msg} = err ->
-          err
+    case Host.open(path, host_opts) do
+      {:error, _kind, _msg} = err ->
+        err
 
-        {:ok, host} ->
-          initial_starts = Cegar.sample_box_points(host.init_box, 17)
+      {:ok, %{mode: :q40} = host} ->
+        HopperCegis.run_host(host, opts)
 
-          state = %{
-            host: host,
-            cex_starts: initial_starts,
-            cex_log: [],
-            considered: 0,
-            cegar_attempts: 0,
-            depth: depth,
-            max_depth: max_depth,
-            max_coeff: max_coeff,
-            max_splits: max_splits,
-            max_rounds: max_rounds,
-            fuel: fuel,
-            anchor: anchor,
-            regen_cmd: regen_cmd,
-            checker: checker,
-            t0: t0
-          }
+      {:ok, host} ->
+        initial_starts = Cegar.sample_box_points(host.init_box, 17)
 
-          if host.mode == :graded or host.action_spec.kind == :factored do
-            search_graded_rounds(state, 0)
-          else
-            search_rounds(state, 0)
-          end
-      end
-    end
-  end
+        state = %{
+          host: host,
+          cex_starts: initial_starts,
+          cex_log: [],
+          considered: 0,
+          cegar_attempts: 0,
+          depth: depth,
+          max_depth: max_depth,
+          max_coeff: max_coeff,
+          max_splits: max_splits,
+          max_rounds: max_rounds,
+          fuel: fuel,
+          anchor: anchor,
+          regen_cmd: regen_cmd,
+          checker: checker,
+          t0: t0
+        }
 
-  defp q40_numeric_path?(path, host_opts) do
-    case Keyword.fetch(host_opts, :book) do
-      {:ok, book} when is_list(book) ->
-        Host.q40_numeric_book?(book)
-
-      :error ->
-        fuel = Keyword.get(host_opts, :fuel, Muro.Check.default_fuel())
-
-        case Muro.Load.file(path, fuel: fuel) do
-          {:ok, book} -> Host.q40_numeric_book?(book)
-          _ -> false
+        if host.mode == :graded or host.action_spec.kind == :factored do
+          search_graded_rounds(state, 0)
+        else
+          search_rounds(state, 0)
         end
     end
   end
