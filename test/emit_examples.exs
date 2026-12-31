@@ -47,36 +47,58 @@ defmodule Muro.EmitExamples do
     "keyed-publish.muro"
   ]
 
-  def lines(root \\ "examples") do
+  def paths(root \\ "examples") do
     root
     |> Path.join("**/*.muro")
     |> Path.wildcard()
     |> Enum.sort()
     |> Enum.reject(fn path -> Enum.any?(@exclude, &String.ends_with?(path, &1)) end)
+  end
+
+  def lines(root \\ "examples") do
+    lines_for(paths(root), root)
+  end
+
+  def lines_for(paths, root \\ "examples") when is_list(paths) do
+    paths
+    |> Enum.sort_by(fn path -> {-import_tree_bytes(path, MapSet.new()), path} end)
     |> Task.async_stream(
       fn path ->
         rel = Path.relative_to(path, root)
         if System.get_env("MURO_EMIT_DIGEST") == "1", do: IO.puts(:stderr, rel)
-
-        hash =
-          path
-          |> picture()
-          |> canon_picture()
-          |> :erlang.term_to_binary([:deterministic])
-          |> sha()
-
-        "#{hash}  #{rel}"
+        {rel, line(path, root)}
       end,
-      ordered: true,
+      ordered: false,
       timeout: :infinity
     )
-    |> Enum.map(fn {:ok, line} -> line end)
+    |> Enum.map(fn {:ok, item} -> item end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  def line(path, root \\ "examples") do
+    rel = Path.relative_to(path, root)
+
+    hash =
+      path
+      |> picture()
+      |> canon_picture()
+      |> :erlang.term_to_binary([:deterministic])
+      |> sha()
+
+    "#{hash}  #{rel}"
   end
 
   def picture(path) do
     stem = Path.basename(path, ".muro")
     closed = load(path, [])
-    opened = load(path, params: :open)
+
+    opened =
+      case closed do
+        {:ok, _} -> closed
+        {:error, _} -> load(path, params: :open)
+      end
+
     book = erased(closed)
 
     %{
@@ -95,6 +117,35 @@ defmodule Muro.EmitExamples do
       exunit: attempt(fn -> exunit(opened, path) end),
       wgsl: attempt(fn -> wgsl(book, stem) end)
     }
+  end
+
+  defp import_tree_bytes(path, seen) do
+    expanded = Path.expand(path)
+
+    if MapSet.member?(seen, expanded) do
+      0
+    else
+      case File.read(expanded) do
+        {:ok, src} ->
+          seen1 = MapSet.put(seen, expanded)
+          dir = Path.dirname(expanded)
+
+          imp_bytes =
+            Regex.scan(~r/^\s*import\s+"([^"]+)"/m, src)
+            |> Enum.reduce(0, fn [_, target], acc ->
+              if String.starts_with?(target, "std:") or String.starts_with?(target, "pkg:") do
+                acc
+              else
+                acc + import_tree_bytes(Path.expand(target, dir), seen1)
+              end
+            end)
+
+          byte_size(src) + imp_bytes
+
+        {:error, _} ->
+          0
+      end
+    end
   end
 
   defp load(path, opts) do
