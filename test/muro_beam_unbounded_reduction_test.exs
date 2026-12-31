@@ -191,6 +191,25 @@ defmodule Muro.BeamUnboundedReductionTest do
       def handle_info(:tick, %{n: n} = s), do: {:noreply, %{s | n: rem(n + 1, 3)}}
     end
 
+    defmodule Muro.BeamUnboundedTest.WorldInitBoom do
+      use GenServer
+
+      @impl true
+      def init(:cast_boom) do
+        GenServer.cast(self(), :boom)
+        {:ok, %{n: 0}}
+      end
+
+      @impl true
+      def handle_call(:inc, _from, %{n: n} = s), do: {:reply, n + 1, %{s | n: n + 1}}
+
+      @impl true
+      def handle_cast(:boom, _s), do: {:noreply, %{n: -1}}
+
+      @impl true
+      def handle_info(_msg, s), do: {:noreply, s}
+    end
+
     defmodule Muro.BeamUnboundedTest.UpV1 do
       use GenServer
 
@@ -265,6 +284,7 @@ defmodule Muro.BeamUnboundedReductionTest do
      monitor_lease_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.MonitorLease.beam"),
      trap_exit_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.TrapExitWatcher.beam"),
      world_bounded_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.WorldBounded.beam"),
+     world_init_boom_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.WorldInitBoom.beam"),
      up_v1_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.UpV1.beam"),
      up_v2_ok_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.UpV2Ok.beam"),
      up_v2_bug_beam: Path.join(tmp, "Elixir.Muro.BeamUnboundedTest.UpV2Bug.beam")}
@@ -920,8 +940,237 @@ defmodule Muro.BeamUnboundedReductionTest do
     end
   end
 
-  test "opaque PID/ref literals in spec trigger symmetry fallback", _ctx do
-    spec_with_pid = %{
+  test "opaque PID/ref literals in parsed specs trigger symmetry fallback", _ctx do
+    books = %{s1: %{uses_from?: false}}
+
+    cases = [
+      {"init pid",
+       """
+       %{
+         module: :m,
+         init: {:muro_pid, {:client, :c1}},
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ]
+       }
+       """},
+      {"init ref",
+       """
+       %{
+         module: :m,
+         init: {:muro_ref, 1},
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ]
+       }
+       """},
+      {"servers init pid",
+       """
+       %{
+         servers: [
+           s1: %{module: :m, init: {:muro_pid, {:client, :c1}}}
+         ],
+         clients: [
+           c1: [{:call, :s1, :inc}],
+           c2: [{:call, :s1, :inc}]
+         ]
+       }
+       """},
+      {"call message pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, {:owner, {:muro_pid, {:client, :c1}}}}],
+           c2: [{:call, {:owner, {:muro_pid, {:client, :c1}}}}]
+         ]
+       }
+       """},
+      {"cast message ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:cast, {:muro_ref, 1}}],
+           c2: [{:cast, {:muro_ref, 1}}]
+         ]
+       }
+       """},
+      {"expect pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get, expect: {:ok, {:muro_pid, {:client, :c1}}}}],
+           c2: [{:call, :get, expect: {:ok, {:muro_pid, {:client, :c1}}}}]
+         ]
+       }
+       """},
+      {"expect ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get, expect: {:muro_ref, 1}}],
+           c2: [{:call, :get, expect: {:muro_ref, 1}}]
+         ]
+       }
+       """},
+      {"expect_exit ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get, expect_exit: {:muro_ref, 1}}],
+           c2: [{:call, :get, expect_exit: {:muro_ref, 1}}]
+         ]
+       }
+       """},
+      {"if_reply pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get}, {:if_reply, {:muro_pid, {:client, :c1}}, [{:call, :inc}], []}],
+           c2: [{:call, :get}, {:if_reply, {:muro_pid, {:client, :c1}}, [{:call, :inc}], []}]
+         ]
+       }
+       """},
+      {"if_reply ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get}, {:if_reply, {:ok, {:muro_ref, 1}}, [{:call, :inc}], []}],
+           c2: [{:call, :get}, {:if_reply, {:ok, {:muro_ref, 1}}, [{:call, :inc}], []}]
+         ]
+       }
+       """},
+      {"case_reply ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :get}, {:case_reply, [{{:muro_ref, 1}, [{:call, :inc}]}, {:_, []}]}],
+           c2: [{:call, :get}, {:case_reply, [{{:muro_ref, 1}, [{:call, :inc}]}, {:_, []}]}]
+         ]
+       }
+       """},
+      {"invariant pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         invariant: fn s -> s != {:muro_pid, {:client, :c1}} end
+       }
+       """},
+      {"invariant ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         invariant: fn s -> s != {:muro_ref, 1} end
+       }
+       """},
+      {"ensures pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         ensures: fn s -> s != {:muro_pid, {:client, :c1}} end
+       }
+       """},
+      {"ensures ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         ensures: fn s -> s != {:muro_ref, 1} end
+       }
+       """},
+      {"upgrade invariant ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         upgrade: %{
+           module: :m2,
+           invariant: fn s -> s != {:muro_ref, 1} end
+         }
+       }
+       """},
+      {"upgrade ensures pid",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         upgrade: %{
+           module: :m2,
+           ensures: fn s -> s != {:muro_pid, {:client, :c1}} end
+         }
+       }
+       """},
+      {"upgrade migrates ref",
+       """
+       %{
+         module: :m,
+         init: 0,
+         clients: [
+           c1: [{:call, :inc}],
+           c2: [{:call, :inc}]
+         ],
+         upgrade: %{
+           module: :m2,
+           migrates: fn _old, new -> new != {:muro_ref, 1} end
+         }
+       }
+       """}
+    ]
+
+    for {label, src} <- cases do
+      {:ok, spec} = Spec.parse_string(src, label)
+      res = Reduction.client_symmetry_groups(spec, books)
+
+      assert res == %{groups: [], active?: false, fallback: :opaque_literal},
+             "expected :opaque_literal fallback for #{label}, got #{inspect(res)}"
+    end
+
+    # Raw opaque tuples remain supported if present directly in spec terms.
+    raw_spec = %{
       init: {:muro_pid, :c1},
       clients: [
         %{name: :c1, steps: [{:call, :inc, %{}}]},
@@ -929,20 +1178,69 @@ defmodule Muro.BeamUnboundedReductionTest do
       ]
     }
 
-    assert %{groups: [], fallback: :opaque_literal} =
-             Reduction.client_symmetry_groups(spec_with_pid, %{s1: %{uses_from?: false}})
+    assert %{groups: [], active?: false, fallback: :opaque_literal} =
+             Reduction.client_symmetry_groups(raw_spec, books)
 
-    spec_with_ref_in_pred = %{
-      init: 0,
-      clients: [
-        %{name: :c1, steps: [{:call, :inc, %{}}]},
-        %{name: :c2, steps: [{:call, :inc, %{}}]}
-      ],
-      invariant: {:pred, {:muro_ref, 1}}
-    }
+    # Ordinary 2-tuples in parsed patterns and predicates do not trigger fallback.
+    {:ok, plain_spec} =
+      Spec.parse_string("""
+      %{
+        module: :m,
+        init: {:ok, 0},
+        clients: [
+          c1: [{:call, {:inc, 1}, expect: {:ok, 1}}, {:if_reply, {:ok, 1}, [{:call, :done}], []}],
+          c2: [{:call, {:inc, 1}, expect: {:ok, 1}}, {:if_reply, {:ok, 1}, [{:call, :done}], []}]
+        ],
+        invariant: fn s -> s != {:error, :bad} end,
+        ensures: fn s -> s == {:ok, 2} end
+      }
+      """)
 
-    assert %{groups: [], fallback: :opaque_literal} =
-             Reduction.client_symmetry_groups(spec_with_ref_in_pred, %{s1: %{uses_from?: false}})
+    assert %{groups: [[0, 1]], active?: true, fallback: nil} =
+             Reduction.client_symmetry_groups(plain_spec, books)
+  end
+
+  test "violation reports preserve reduction stats when symmetry pruned on the failing configuration",
+       %{up_v1_beam: v1, up_v2_ok_beam: v2_ok, world_init_boom_beam: world_init_boom_beam} do
+    # Explorer: expand_clients prunes symmetric ready clients at depth 0, then expand_upgrade fails.
+    {:ok, exp_spec} =
+      Spec.parse_string("""
+      %{
+        module: Muro.BeamUnboundedTest.UpV1,
+        init: 0,
+        clients: [
+          c1: [{:call, :inc}],
+          c2: [{:call, :inc}]
+        ],
+        upgrade: %{
+          module: Muro.BeamUnboundedTest.UpV2Ok,
+          invariant: fn s -> s.v == 99 end
+        }
+      }
+      """)
+
+    assert {:violation, ve} = Beam.check_spec([v1], exp_spec, to: v2_ok, reduction: :auto)
+    assert ve.reduction == :symmetry
+
+    # World: expand_clients prunes symmetric ready clients at depth 0, then expand_servers fails.
+    {:ok, srv_spec} =
+      Spec.parse_string("""
+      %{
+        servers: [
+          s1: %{module: Muro.BeamUnboundedTest.WorldInitBoom, init: :cast_boom}
+        ],
+        clients: [
+          c1: [{:call, :s1, :inc}],
+          c2: [{:call, :s1, :inc}]
+        ],
+        invariant: fn st -> st.s1.n >= 0 end
+      }
+      """)
+
+    assert {:violation, vs} =
+             Beam.check_spec([world_init_boom_beam], srv_spec, reduction: :auto)
+
+    assert vs.reduction == :symmetry
   end
 
   test "hot upgrade mode uses symmetry reduction while keeping POR disabled for mid-flight upgrades",

@@ -509,22 +509,23 @@ defmodule Muro.Beam.Explorer do
         {:ok, nexts, eval_cache, stats1}
 
       :full ->
-        with {:ok, client_nexts, stats1} <-
-               expand_clients(ctx, conf, eval_cache, stats),
-             {:ok, server_nexts, eval_cache1} <-
-               expand_server(ctx, phase, server_state, mailbox, clients, eval_cache),
-             {:ok, upgrade_nexts, eval_cache2} <-
-               expand_upgrade(ctx, phase, server_state, mailbox, clients, eval_cache1) do
-          {:ok, client_nexts ++ server_nexts ++ upgrade_nexts, eval_cache2, stats1}
-        else
-          {:violation, reason, bad_step, bad_state, eval_cache1} ->
-            {:violation, reason, bad_step, bad_state, eval_cache1, stats}
+        case expand_clients(ctx, conf, eval_cache, stats) do
+          {:ok, client_nexts, stats1} ->
+            with {:ok, server_nexts, eval_cache1} <-
+                   expand_server(ctx, phase, server_state, mailbox, clients, eval_cache),
+                 {:ok, upgrade_nexts, eval_cache2} <-
+                   expand_upgrade(ctx, phase, server_state, mailbox, clients, eval_cache1) do
+              {:ok, client_nexts ++ server_nexts ++ upgrade_nexts, eval_cache2, stats1}
+            else
+              {:violation, reason, bad_step, bad_state, eval_cache1} ->
+                {:violation, reason, bad_step, bad_state, eval_cache1, stats1}
 
-          {:violation, reason, bad_step, bad_state, eval_cache1, stats1} ->
-            {:violation, reason, bad_step, bad_state, eval_cache1, stats1}
+              {:error, _} = err ->
+                err
+            end
 
-          {:error, _} = err ->
-            err
+          {:violation, _, _, _, _, _} = viol ->
+            viol
         end
     end
   end

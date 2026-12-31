@@ -8,8 +8,9 @@ defmodule Muro.Beam.Reduction do
     identity cannot be observed by any server callback, signal, monitor, link,
     or predicate. Whenever client identity may be observable (for example any
     server uses `handle_call/3`'s `From` argument, any client sends an
-    `exit_signal`, or any spec literal contains an opaque `:muro_pid` or
-    `:muro_ref` tuple), symmetry reduction falls back to full exploration.
+    `exit_signal`, or any spec literal, pattern, or predicate contains an opaque
+    `:muro_pid` or `:muro_ref` tuple), symmetry reduction falls back to full
+    exploration.
   - Mode selection (`:auto`, `:symmetry`, `:por`, `:none`) shared by the
     explorer API and CLI (`--reduction`).
   """
@@ -387,6 +388,7 @@ defmodule Muro.Beam.Reduction do
 
   defp contains_opaque?({:muro_pid, _}), do: true
   defp contains_opaque?({:muro_ref, _}), do: true
+  defp contains_opaque?({:tuple, [{:lit, tag}, _]}) when tag in [:muro_pid, :muro_ref], do: true
   defp contains_opaque?([]), do: false
   defp contains_opaque?([h | t]), do: contains_opaque?(h) or contains_opaque?(t)
 

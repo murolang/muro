@@ -417,29 +417,34 @@ defmodule Muro.Beam.World do
             {:ok, nexts, cache, stats1}
 
           :full ->
-            with {:ok, client_nexts, cache1, stats1} <- expand_clients(ctx, conf, cache, stats),
-                 {:ok, timer_nexts} <- expand_timers(ctx, conf),
-                 {:ok, server_nexts, cache2} <- expand_servers(ctx, conf, cache1) do
-              nexts = client_nexts ++ timer_nexts ++ server_nexts
+            case expand_clients(ctx, conf, cache, stats) do
+              {:ok, client_nexts, cache1, stats1} ->
+                with {:ok, timer_nexts} <- expand_timers(ctx, conf),
+                     {:ok, server_nexts, cache2} <- expand_servers(ctx, conf, cache1) do
+                  nexts = client_nexts ++ timer_nexts ++ server_nexts
 
-              if nexts == [] and not quiet?(conf) do
-                reason = deadlock_reason(conf)
-                state = public_state(ctx, conf)
+                  if nexts == [] and not quiet?(conf) do
+                    reason = deadlock_reason(conf)
+                    state = public_state(ctx, conf)
 
-                {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state,
-                 cache2, stats1}
-              else
-                {:ok, nexts, cache2, stats1}
-              end
-            else
-              {:violation, reason, step, state} ->
-                {:violation, reason, step, state, cache, stats}
+                    {:deadlock, reason, %{kind: :deadlock, detail: reason, state: state}, state,
+                     cache2, stats1}
+                  else
+                    {:ok, nexts, cache2, stats1}
+                  end
+                else
+                  {:violation, reason, step, state} ->
+                    {:violation, reason, step, state, cache1, stats1}
 
-              {:violation, reason, step, state, cache1} ->
-                {:violation, reason, step, state, cache1, stats}
+                  {:violation, reason, step, state, cache2} ->
+                    {:violation, reason, step, state, cache2, stats1}
 
-              {:violation, reason, step, state, cache1, stats1} ->
-                {:violation, reason, step, state, cache1, stats1}
+                  {:error, _} = err ->
+                    err
+                end
+
+              {:violation, _, _, _, _, _} = viol ->
+                viol
 
               {:error, _} = err ->
                 err

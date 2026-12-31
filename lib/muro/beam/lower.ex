@@ -989,7 +989,8 @@ defmodule Muro.Beam.Lower do
     on_ok.(ctr)
   end
 
-  # `b_is_true` yields `b_pass`, `b_fail`, or `b_abort` of an overflow message.
+  # `b_is_true` returns `BGuard` (`b_pass` or `b_fail`; `b_abort` is matched for
+  # exhaustiveness even though `BInt` has no integer overflow).
   # The match result has `ret_ty` (BVal or BStep). It is not wrapped in `b_bind`,
   # which can only return BVal.
   defp compile_guard(guard, env, next_var, ret_ty, ctr, on_ok, on_err) do
