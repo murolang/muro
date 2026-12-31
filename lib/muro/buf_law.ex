@@ -233,6 +233,9 @@ defmodule Muro.BufLaw do
          {:ok, n0} <- unshift(n2, 2),
          {:ok, init0} <- unshift(init2, 2),
          {:ok, f0} <- unshift(f2, 2),
+         true <- wk_n(n0, 2) == n2,
+         true <- wk_n(init0, 2) == init2,
+         true <- wk_n(f0, 2) == f2,
          true <- r2 == wk_n(r0, 2),
          true <- n_b == wk_n(n0, 2),
          true <- n_i == wk_n(n0, 4),
@@ -263,166 +266,21 @@ defmodule Muro.BufLaw do
   defp wk_n(t, n) when n > 0, do: wk_n(Subst.wk(t), n - 1)
 
   # Lower every free de Bruijn variable >= d by d, refusing any free variable < d.
-  defp unshift(term, d), do: unshift(term, 0, d)
+  # Delegates to canonical `Muro.Subst.ren/2` so every binder form matches the
+  # kernel's renaming semantics with no catch-all drift.
+  defp unshift(term, d) when is_integer(d) and d >= 0 do
+    res =
+      Subst.ren(
+        fn
+          i when i < d -> throw({__MODULE__, :bound})
+          i -> i - d
+        end,
+        term
+      )
 
-  defp unshift({:var, x}, cutoff, d) do
-    cond do
-      x < cutoff -> {:ok, {:var, x}}
-      x < cutoff + d -> :error
-      true -> {:ok, {:var, x - d}}
-    end
-  end
-
-  defp unshift({:pi, q, a, n, b}, c, d) do
-    with {:ok, a1} <- unshift(a, c, d),
-         {:ok, b1} <- unshift(b, c + 1, d) do
-      {:ok, {:pi, q, a1, n, b1}}
-    end
-  end
-
-  defp unshift({:lam, q, a, n, t}, c, d) do
-    with {:ok, a1} <- unshift(a, c, d),
-         {:ok, t1} <- unshift(t, c + 1, d) do
-      {:ok, {:lam, q, a1, n, t1}}
-    end
-  end
-
-  defp unshift({:letp, e, t}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, t1} <- unshift(t, c + 2, d) do
-      {:ok, {:letp, e1, t1}}
-    end
-  end
-
-  defp unshift({:nu, f}, c, d) do
-    with {:ok, f1} <- unshift(f, c + 1, d), do: {:ok, {:nu, f1}}
-  end
-
-  defp unshift({:mnat, e, p, z, s}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, z1} <- unshift(z, c, d),
-         {:ok, s1} <- unshift(s, c + 1, d) do
-      {:ok, {:mnat, e1, p1, z1, s1}}
-    end
-  end
-
-  defp unshift({:mdata, e, p, bs}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, bs1} <-
-           unshift_list(bs, fn {name, ar, body} ->
-             with {:ok, b1} <- unshift(body, c + ar, d), do: {:ok, {name, ar, b1}}
-           end) do
-      {:ok, {:mdata, e1, p1, bs1}}
-    end
-  end
-
-  defp unshift({:mopt, e, p, bs}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, bs1} <-
-           unshift_list(bs, fn {name, ar, body} ->
-             with {:ok, b1} <- unshift(body, c + ar, d), do: {:ok, {name, ar, b1}}
-           end) do
-      {:ok, {:mopt, e1, p1, bs1}}
-    end
-  end
-
-  defp unshift({tag, e, p, bs}, c, d) when tag in [:mwbool, :matom] do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, bs1} <-
-           unshift_list(bs, fn {name, body} ->
-             with {:ok, b1} <- unshift(body, c, d), do: {:ok, {name, b1}}
-           end) do
-      {:ok, {tag, e1, p1, bs1}}
-    end
-  end
-
-  defp unshift({:memp, e, p}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d) do
-      {:ok, {:memp, e1, p1}}
-    end
-  end
-
-  defp unshift({:munit, e, p, u}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, u1} <- unshift(u, c, d) do
-      {:ok, {:munit, e1, p1, u1}}
-    end
-  end
-
-  defp unshift({:rwt, e, p, u}, c, d) do
-    with {:ok, e1} <- unshift(e, c, d),
-         {:ok, p1} <- unshift(p, c + 1, d),
-         {:ok, u1} <- unshift(u, c, d) do
-      {:ok, {:rwt, e1, p1, u1}}
-    end
-  end
-
-  defp unshift({:pathp, n, ty, a, b}, c, d) do
-    with {:ok, ty1} <- unshift(ty, c + 1, d),
-         {:ok, a1} <- unshift(a, c, d),
-         {:ok, b1} <- unshift(b, c, d) do
-      {:ok, {:pathp, n, ty1, a1, b1}}
-    end
-  end
-
-  defp unshift({:plam, n, t}, c, d) do
-    with {:ok, t1} <- unshift(t, c + 1, d), do: {:ok, {:plam, n, t1}}
-  end
-
-  defp unshift({:coe, r, s, a, e}, c, d) do
-    with {:ok, r1} <- unshift(r, c, d),
-         {:ok, s1} <- unshift(s, c, d),
-         {:ok, a1} <- unshift(a, c + 1, d),
-         {:ok, e1} <- unshift(e, c, d) do
-      {:ok, {:coe, r1, s1, a1, e1}}
-    end
-  end
-
-  defp unshift({:word, op, args}, c, d) do
-    with {:ok, args1} <- unshift_list(args, &unshift(&1, c, d)),
-         do: {:ok, {:word, op, args1}}
-  end
-
-  defp unshift({:f32, op, args}, c, d) do
-    with {:ok, args1} <- unshift_list(args, &unshift(&1, c, d)),
-         do: {:ok, {:f32, op, args1}}
-  end
-
-  defp unshift({:def, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:nat, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:atom, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:slit, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:blit, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:buflit, _, _} = t, _c, _d), do: {:ok, t}
-  defp unshift({:hole, _} = t, _c, _d), do: {:ok, t}
-
-  defp unshift(t, c, d) when is_tuple(t) do
-    [tag | elems] = Tuple.to_list(t)
-
-    with {:ok, elems1} <- unshift_list(elems, &unshift(&1, c, d)) do
-      {:ok, List.to_tuple([tag | elems1])}
-    end
-  end
-
-  defp unshift(t, _c, _d), do: {:ok, t}
-
-  defp unshift_list(list, fun) do
-    Enum.reduce_while(list, {:ok, []}, fn x, {:ok, acc} ->
-      case fun.(x) do
-        {:ok, y} -> {:cont, {:ok, [y | acc]}}
-        :error -> {:halt, :error}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      :error -> :error
-    end
+    {:ok, res}
+  catch
+    {__MODULE__, :bound} -> :error
   end
 
   # Verify `Le` in `book` is the standard `std:le.muro` definition.

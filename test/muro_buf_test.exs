@@ -1998,7 +1998,7 @@ defmodule Muro.BufTest do
         def ok : run Nat := 0
         """)
 
-      assert :ok = Muro.Emit.BufRefuse.prepare(cyc_book, :rust)
+      assert :ok = Muro.Emit.BufRefuse.prepare(cyc_book, :zig)
       assert :opaque = Muro.IR.Rep.type_layout(cyc_book, {:var, "Loop"})
     end
 
@@ -3193,7 +3193,7 @@ defmodule Muro.BufTest do
 
       assert Muro.Emit.BufRefuse.offender(idx_direct) == "IdxBuf"
 
-      assert Muro.Emit.BufRefuse.prepare(idx_direct, :rust) ==
+      assert Muro.Emit.BufRefuse.prepare(idx_direct, :zig) ==
                {:error, "c:unsupported: run IdxBuf: Buf"}
 
       assert Muro.Emit.BufRefuse.offender(idx_alias) == "IdxAlias"
@@ -4821,6 +4821,42 @@ defmodule Muro.BufTest do
         )
 
       assert out == "rs_ok\n"
+    end
+
+    test "Ast.db_children covers all buffer forms in source order and preserves checker diagnostics" do
+      e = {:word, {:ty, :u64}, []}
+      n = {:word, {:lit, :u64, 2}, []}
+      init = {:word, {:lit, :u64, 0}, []}
+      r = {:word, {:ty, :u64}, []}
+      f = {:lam, :affine, {:bufty, e}, "b", {:var, 0}}
+      b = {:var, 0}
+      i = {:word, {:lit, :u64, 1}, []}
+      v = {:word, {:lit, :u64, 9}, []}
+
+      assert Muro.Ast.db_children({:bufty, e}) == [e]
+      assert Muro.Ast.db_children({:withbuf, e, n, init, r, f}) == [e, n, init, r, f]
+      assert Muro.Ast.db_children({:buflen, b}) == [b]
+      assert Muro.Ast.db_children({:bufget, b, i}) == [b, i]
+      assert Muro.Ast.db_children({:bufset, b, i, v}) == [b, i, v]
+      assert Muro.Ast.db_children({:bufswap, b, i, v}) == [b, i, v]
+
+      # Enriched Empty-constraint diagnostic collects free variables inside bufLen
+      # and points to the argument inside withBuf via Ast.db_children/1.
+      src = """
+      import "std:le.muro"
+
+      data NeedLong : Type where
+        mkNeed : Π (+k : U64) → Π (_ : Le (suc (toNat (withBuf U64 k (toU64 0) U64 (λ (b : Buf U64) → fst (bufLen b))))) 0) → NeedLong
+
+      def badNeed : run NeedLong :=
+        mkNeed (toU64 2) tt
+      """
+
+      dir = tmp_dir("db_children_diag")
+      path = Path.join(dir, "diag.muro")
+      File.write!(path, src)
+      assert {:error, msg} = Muro.check_file(path)
+      assert msg =~ "k = toU64 2"
     end
   end
 end

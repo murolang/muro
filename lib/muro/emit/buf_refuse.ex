@@ -2,7 +2,7 @@ defmodule Muro.Emit.BufRefuse do
   @moduledoc false
 
   # A book that mentions `Buf` is refused by every execution backend
-  # except C. The scan reads the source book, before elaboration.
+  # except C and Rust. The scan reads the source book, before elaboration.
   # Assembly uses the same line from `Muro.Emit.AsmScope` once the
   # image is IR, so `--asm-skip-unsupported` can omit that run.
 
@@ -26,7 +26,7 @@ defmodule Muro.Emit.BufRefuse do
   def line(:asm, name) when is_binary(name), do: "asm:scope: run #{name}: Buf"
   def line(:wgsl, name) when is_binary(name), do: "Buf is outside the U32 fragment"
 
-  def line(kind, name) when kind in [:rust, :rattle, :zig, :js] and is_binary(name),
+  def line(kind, name) when kind in [:rattle, :zig, :js] and is_binary(name),
     do: "c:unsupported: run #{name}: Buf"
 
   def line(kind, name) when is_atom(kind) and is_binary(name),

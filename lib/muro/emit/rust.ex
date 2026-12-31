@@ -604,24 +604,25 @@ defmodule Muro.Emit.Rust do
   end
 
   defp emit_fun_ir(fun, st0) do
+    tco? =
+      not MapSet.member?(st0.step_ids, fun) and Map.get(fun, :fold) != true and
+        has_self_tail_call?(fun.body, fun.name, length(fun.params))
+
     case ref_fun(fun, st0) do
       nil ->
-        tco? =
-          not MapSet.member?(st0.step_ids, fun) and Map.get(fun, :fold) != true and
-            has_self_tail_call?(fun.body, fun.name, length(fun.params))
-
-        mut_flags =
-          if tco? do
-            Enum.map(fun.params, fn {pname, _lay, _g} -> rust_used?(fun.body, pname) end)
-          else
-            List.duplicate(false, length(fun.params))
-          end
-
+        param_modes = tco_param_modes(fun, List.duplicate(false, length(fun.params)), tco?)
+        mut_flags = Enum.map(param_modes, &(&1 == :mut_val))
         {head, env, st, params} = fun_open(fun, st0, mut_params: mut_flags)
 
         tco =
           if tco? do
-            %{name: fun.name, params: Enum.zip(params, mut_flags), ret: fun.ret}
+            %{
+              name: fun.name,
+              params: Enum.zip(params, param_modes),
+              ret: fun.ret,
+              lifetime: nil,
+              cow_inits: []
+            }
           else
             nil
           end
@@ -631,7 +632,20 @@ defmodule Muro.Emit.Rust do
       {ref, borrowed} ->
         # The run's body reads its borrowed parameters through `ref`. The
         # run itself keeps its by-value signature and lends them to `ref`.
-        {head, env, st, params} = fun_open(fun, st0, borrowed: borrowed, name: ref, vis: "")
+        param_modes = tco_param_modes(fun, borrowed, tco?)
+        mut_flags = Enum.map(param_modes, &(&1 == :mut_val))
+        lt = if Enum.any?(param_modes, &(&1 == :cow_ref)), do: "'#{g("a")}", else: nil
+
+        {head, env, st, params} =
+          fun_open(fun, st0,
+            borrowed: borrowed,
+            name: ref,
+            vis: "",
+            mut_params: mut_flags,
+            lifetime: lt,
+            cow_flags: Enum.map(param_modes, &(&1 == :cow_ref))
+          )
+
         {whead, _env, _st, wparams} = fun_open(fun, st0)
 
         args =
@@ -642,11 +656,95 @@ defmodule Muro.Emit.Rust do
             {{_src, rn, _lay}, false} -> rn
           end)
 
-        with {:ok, inner} <- emit_def(head, fun, env, Map.put(st, :fun_params, params)) do
+        cow_inits =
+          params
+          |> Enum.zip(param_modes)
+          |> Enum.flat_map(fn
+            {{_src, rn, lay}, :cow_ref} ->
+              [
+                "let mut #{rn}: ::std::borrow::Cow<#{lt}, #{rty(lay, st)}> = ::std::borrow::Cow::Borrowed(#{rn});"
+              ]
+
+            _ ->
+              []
+          end)
+
+        tco =
+          if tco? do
+            %{
+              name: fun.name,
+              params: Enum.zip(params, param_modes),
+              ret: fun.ret,
+              lifetime: lt,
+              cow_inits: cow_inits
+            }
+          else
+            nil
+          end
+
+        with {:ok, inner} <-
+               emit_def(head, fun, env, st |> Map.put(:fun_params, params) |> Map.put(:tco, tco)) do
           {:ok, "#{whead} {\n    #{ref}(#{args})\n}\n\n#{inner}"}
         end
     end
   end
+
+  defp tco_param_modes(fun, _borrowed, false),
+    do: List.duplicate(:normal, length(fun.params))
+
+  defp tco_param_modes(fun, borrowed, true) do
+    arity = length(fun.params)
+
+    fun.params
+    |> Enum.zip(borrowed)
+    |> Enum.with_index()
+    |> Enum.map(fn {{{pname, _lay, _g}, by_ref}, idx} ->
+      later = fun.params |> Enum.drop(idx + 1) |> Enum.map(&elem(&1, 0)) |> MapSet.new()
+      used? = not MapSet.member?(later, pname) and rust_used?(fun.body, pname)
+
+      cond do
+        not by_ref and used? ->
+          :mut_val
+
+        not by_ref ->
+          :unused_val
+
+        not used? ->
+          :unused_ref
+
+        param_tco_invariant?(fun.body, fun.name, arity, idx, pname, later) ->
+          :invariant_ref
+
+        true ->
+          :cow_ref
+      end
+    end)
+  end
+
+  defp param_tco_invariant?({:call, name, args}, name, arity, idx, pname, bound)
+       when is_list(args) and length(args) == arity do
+    Enum.at(args, idx) == {:var, pname} and not MapSet.member?(bound, pname)
+  end
+
+  defp param_tco_invariant?({:let, n, _, _, _, body}, name, arity, idx, pname, bound)
+       when body != :abort do
+    param_tco_invariant?(body, name, arity, idx, pname, MapSet.put(bound, n))
+  end
+
+  defp param_tco_invariant?({:letp, a, b, _, body}, name, arity, idx, pname, bound) do
+    bound1 = bound |> MapSet.put(a) |> MapSet.put(b)
+    param_tco_invariant?(body, name, arity, idx, pname, bound1)
+  end
+
+  defp param_tco_invariant?({:match, _, arms}, name, arity, idx, pname, bound)
+       when is_list(arms) do
+    Enum.all?(arms, fn {:arm, _, binders, body} ->
+      bound1 = Enum.reduce(binders, bound, &MapSet.put(&2, &1))
+      param_tco_invariant?(body, name, arity, idx, pname, bound1)
+    end)
+  end
+
+  defp param_tco_invariant?(_, _, _, _, _, _), do: true
 
   defp emit_def(head, fun, env, st) do
     st = st |> Map.put(:uses, use_counts(fun.body)) |> Map.put(:f32_def, fun.name)
@@ -661,7 +759,9 @@ defmodule Muro.Emit.Rust do
               else: "return #{coerce(expr, lay, fun.ret, st)};"
 
           inner = indent(Enum.join(lines ++ [ret_line], "\n"), 4)
-          indent("'muro__tco: loop {\n#{inner}\n}", 4)
+          loop_block = "'muro__tco: loop {\n#{inner}\n}"
+          pre = Map.get(tco, :cow_inits, [])
+          indent(Enum.join(pre ++ [loop_block], "\n"), 4)
         else
           fn_body(lines, coerce(expr, lay, fun.ret, st))
         end
@@ -693,23 +793,95 @@ defmodule Muro.Emit.Rust do
   defp non_tail(st), do: Map.put(st, :tco, nil)
   defp restore_tco(st, tco), do: Map.put(st, :tco, tco)
 
-  defp emit_tco_call(args, env, %{tco: %{params: params} = tco} = st) do
-    with {:ok, {lines, exprs, lays, st}} <- emit_list(args, env, non_tail(st)) do
-      {decls, assigns, st} =
-        [params, exprs, lays]
-        |> Enum.zip()
-        |> Enum.reduce({[], [], st}, fn {{{_src, rn, to}, mut?}, ex, from}, {ds, as, st} ->
-          coerced = coerce(ex, from, to, st)
+  defp emit_tco_call(args, env, %{tco: %{params: params, lifetime: lt} = tco} = st) do
+    st0 = non_tail(st)
 
-          if mut? do
-            {tmp, st} = local(st, nil)
-            {ds ++ ["let #{tmp}: #{rty(to, st)} = #{coerced};"], as ++ ["#{rn} = #{tmp};"], st}
-          else
-            {ds ++ ["let _ = #{coerced};"], as, st}
-          end
-        end)
+    params
+    |> Enum.zip(args)
+    |> Enum.reduce_while({:ok, [], [], st0}, fn {{{_src, rn, to}, mode}, arg},
+                                                {:ok, lines, assigns, st} ->
+      case emit_tco_arg(arg, rn, to, mode, lt, env, st) do
+        {:ok, {ls, as, st}} -> {:cont, {:ok, lines ++ ls, assigns ++ as, st}}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, lines, assigns, st} ->
+        {:ok, {lines ++ assigns, "continue 'muro__tco", :never, restore_tco(st, tco)}}
 
-      {:ok, {lines ++ decls ++ assigns, "continue 'muro__tco", :never, restore_tco(st, tco)}}
+      err ->
+        err
+    end
+  end
+
+  defp emit_tco_arg(arg, rn, to, :mut_val, _lt, env, st) do
+    with {:ok, {ls, ex, from, st}} <- emit_tm(arg, env, st) do
+      coerced = coerce(ex, from, to, st)
+      {tmp, st} = local(st, nil)
+      {:ok, {ls ++ ["let #{tmp}: #{rty(to, st)} = #{coerced};"], ["#{rn} = #{tmp};"], st}}
+    end
+  end
+
+  defp emit_tco_arg(arg, _rn, to, :unused_val, _lt, env, st) do
+    with {:ok, {ls, ex, from, st}} <- emit_tm(arg, env, st) do
+      coerced = coerce(ex, from, to, st)
+      {:ok, {ls ++ ["let _ = #{coerced};"], [], st}}
+    end
+  end
+
+  defp emit_tco_arg(_arg, _rn, _to, :invariant_ref, _lt, _env, st) do
+    {:ok, {[], [], st}}
+  end
+
+  defp emit_tco_arg(arg, _rn, to, :unused_ref, _lt, env, st) do
+    with {:ok, {ls, ex, st}} <- lend_arg(arg, to, true, env, st) do
+      {:ok, {ls ++ ["let _ = #{ex};"], [], st}}
+    end
+  end
+
+  defp emit_tco_arg(arg, rn, to, :cow_ref, lt, env, st) do
+    cow_ty = "::std::borrow::Cow<#{lt}, #{rty(to, st)}>"
+
+    case arg do
+      {:var, aname} ->
+        case lookup(env, aname) do
+          {^rn, ^to} ->
+            {:ok, {[], [], st}}
+
+          {arn, ^to} ->
+            cond do
+              MapSet.member?(Map.get(st, :cows, MapSet.new()), arn) ->
+                {tmp, st} = local(st, nil)
+                {:ok, {["let #{tmp}: #{cow_ty} = #{arn}.clone();"], ["#{rn} = #{tmp};"], st}}
+
+              MapSet.member?(Map.get(st, :refs, MapSet.new()), arn) ->
+                {tmp, st} = local(st, nil)
+
+                {:ok,
+                 {["let #{tmp}: #{cow_ty} = ::std::borrow::Cow::Borrowed(#{arn});"],
+                  ["#{rn} = #{tmp};"], st}}
+
+              true ->
+                emit_tco_cow_owned(arg, rn, to, cow_ty, env, st)
+            end
+
+          _ ->
+            emit_tco_cow_owned(arg, rn, to, cow_ty, env, st)
+        end
+
+      _ ->
+        emit_tco_cow_owned(arg, rn, to, cow_ty, env, st)
+    end
+  end
+
+  defp emit_tco_cow_owned(arg, rn, to, cow_ty, env, st) do
+    with {:ok, {ls, ex, from, st}} <- emit_tm(arg, env, st) do
+      coerced = coerce(ex, from, to, st)
+      {tmp, st} = local(st, nil)
+
+      {:ok,
+       {ls ++ ["let #{tmp}: #{cow_ty} = ::std::borrow::Cow::Owned(#{coerced});"],
+        ["#{rn} = #{tmp};"], st}}
     end
   end
 
@@ -735,21 +907,33 @@ defmodule Muro.Emit.Rust do
 
     borrowed = Keyword.get_lazy(opts, :borrowed, fn -> borrowed_params(fun, st0) end)
     mut_params = Keyword.get(opts, :mut_params, List.duplicate(false, length(params)))
+    cow_flags = Keyword.get(opts, :cow_flags, List.duplicate(false, length(params)))
+    lt = Keyword.get(opts, :lifetime, nil)
+
+    cows =
+      params
+      |> Enum.zip(cow_flags)
+      |> Enum.flat_map(fn {{_src, rn, _lay}, cow?} -> if cow?, do: [rn], else: [] end)
+      |> MapSet.new()
 
     refs =
       params
       |> Enum.zip(borrowed)
-      |> Enum.flat_map(fn {{_src, rn, _lay}, by_ref} -> if by_ref, do: [rn], else: [] end)
+      |> Enum.flat_map(fn {{_src, rn, _lay}, by_ref} ->
+        if by_ref and not MapSet.member?(cows, rn), do: [rn], else: []
+      end)
       |> MapSet.new()
 
     env = Enum.reduce(params, [], fn {src, rn, lay}, env -> [{src, rn, lay} | env] end)
-    st = Map.merge(st0, %{n: 0, scope: scope, refs: refs})
+    st = Map.merge(st0, %{n: 0, scope: scope, refs: refs, cows: cows})
+
+    ref_prefix = if lt != nil, do: "&#{lt} ", else: "&"
 
     args =
       [params, borrowed, mut_params]
       |> Enum.zip()
       |> Enum.map_join(", ", fn
-        {{_src, rn, lay}, true, _mut?} -> "#{rn}: &#{rty(lay, st)}"
+        {{_src, rn, lay}, true, _mut?} -> "#{rn}: #{ref_prefix}#{rty(lay, st)}"
         {{_src, rn, lay}, false, true} -> "mut #{rn}: #{rty(lay, st)}"
         {{_src, rn, lay}, false, false} -> "#{rn}: #{rty(lay, st)}"
       end)
@@ -757,7 +941,8 @@ defmodule Muro.Emit.Rust do
     vis = Keyword.get(opts, :vis, if(fun.export, do: "pub ", else: ""))
     ret = rty(fun.ret, st)
     name = Keyword.get_lazy(opts, :name, fn -> emitted_name(fun, st) end)
-    {"#{vis}fn #{name}(#{args}) -> #{ret}", env, st, params}
+    generics = if lt != nil, do: "<#{lt}>", else: ""
+    {"#{vis}fn #{name}#{generics}(#{args}) -> #{ret}", env, st, params}
   end
 
   defp emitted_name(fun, st) do
@@ -1740,9 +1925,11 @@ defmodule Muro.Emit.Rust do
   defp uncons_arg({:var, name} = tm, env, st) do
     case lookup(env, name) do
       {rn, :slice} ->
-        if MapSet.member?(Map.get(st, :refs, MapSet.new()), rn),
-          do: {:ok, {[], rn, st}},
-          else: {:ok, {[], "&#{rn}", st}}
+        cond do
+          MapSet.member?(Map.get(st, :cows, MapSet.new()), rn) -> {:ok, {[], "&*#{rn}", st}}
+          MapSet.member?(Map.get(st, :refs, MapSet.new()), rn) -> {:ok, {[], rn, st}}
+          true -> {:ok, {[], "&#{rn}", st}}
+        end
 
       _ ->
         bound_arg(tm, env, st)
@@ -1780,6 +1967,7 @@ defmodule Muro.Emit.Rust do
   # A parameter taken by reference is cloned wherever a value is needed.
   defp read_var(name, rn, lay, st) do
     cond do
+      MapSet.member?(Map.get(st, :cows, MapSet.new()), rn) -> "(*#{rn}).clone()"
       MapSet.member?(Map.get(st, :refs, MapSet.new()), rn) -> "#{rn}.clone()"
       Muro.IR.Check.contains_buf_lay?(lay, %{book: st.book}) -> rn
       copy_value?(lay, st) or Map.get(Map.get(st, :uses, %{}), name, 2) <= 1 -> rn
@@ -1852,9 +2040,11 @@ defmodule Muro.Emit.Rust do
   defp lend_arg({:var, name} = a, to, true, env, st) do
     case lookup(env, name) do
       {rn, ^to} ->
-        if MapSet.member?(Map.get(st, :refs, MapSet.new()), rn),
-          do: {:ok, {[], rn, st}},
-          else: {:ok, {[], "&#{rn}", st}}
+        cond do
+          MapSet.member?(Map.get(st, :cows, MapSet.new()), rn) -> {:ok, {[], "&*#{rn}", st}}
+          MapSet.member?(Map.get(st, :refs, MapSet.new()), rn) -> {:ok, {[], rn, st}}
+          true -> {:ok, {[], "&#{rn}", st}}
+        end
 
       _ ->
         lend_built(a, to, env, st)

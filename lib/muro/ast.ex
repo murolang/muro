@@ -408,6 +408,12 @@ defmodule Muro.Ast do
       {:sbytes, a} -> [a]
       {:btil, a, b} -> [a, b]
       {:baft, a, b} -> [a, b]
+      {:bufty, e} -> [e]
+      {:withbuf, e, n, init, r, f} -> [e, n, init, r, f]
+      {:buflen, b} -> [b]
+      {:bufget, b, i} -> [b, i]
+      {:bufset, b, i, v} -> [b, i, v]
+      {:bufswap, b, i, v} -> [b, i, v]
       _ -> []
     end
   end

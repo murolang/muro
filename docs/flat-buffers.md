@@ -370,11 +370,11 @@ Notice that `t_raw` is saved separately from `row0`, so even if `body` moves `ro
 
 ### 7.2 Other backends
 
-Phase 1 lowers `Buf` on C only. Rust, Zig, Go, V, JavaScript, Elixir, Python, and Lean refuse a buffer term by name. The rows for those backends are the Phase 2 target. Haskell, assembly, Bend, MBI, and WGSL refuse a buffer term in v1, and that refusal is what Phase 1 emits.
+C and Rust now lower `Buf`. Zig, Go, V, JavaScript, Elixir, Python, and Lean refuse a buffer term by name; the rows for those backends are the Phase 2 target. Haskell, assembly, Bend, MBI, and WGSL refuse a buffer term in v1, and that refusal is what the current emitters print.
 
 | Backend | Representation of `Buf E` | In-place update & memory management | Notes / v1 status |
 | --- | --- | --- | --- |
-| **Rust** (`Muro.Emit.Rust`) | `Box<[u8]>` / `Box<[u32]>` / `Box<[u64]>` / `Box<[i64]>` (or `Vec<T>`) | Owned by value, **zero `Arc`**, **zero `unsafe`**. Because `Buf` is affine, `read_var` moves the binder (`mut b`); `bufGet` calls `b.get(i as usize).copied()`; `bufSet` does `if let Some(s) = b.get_mut(i as usize) { *s = v; }`. RAII `Drop` frees automatically on `withBuf` exit or affine drop. | `unboxed data` holding `Buf` cannot derive `Copy` (same rule `lib/muro/emit/rust.ex` already uses for fields holding `muro__slice`). |
+| **Rust** (`Muro.Emit.Rust`) | `Vec<u8>` / `Vec<u32>` / `Vec<u64>` / `Vec<i64>` (implemented) | Owned by value, **zero `Arc`**, **zero `unsafe`**. Because `Buf` is affine, `read_var` moves the binder (`mut b`); `bufGet` calls `b.get(i as usize).copied()`; `bufSet` and `bufSwap` update via `get_mut`; `let (a, b) = bufLen/bufGet/bufSwap ...` is fused; RAII `Drop` frees automatically on `withBuf` exit or affine drop. | Implemented with `Muro.IR.Check` before and after `Share`. `unboxed data` holding `Buf` cannot derive `Copy` (same rule `lib/muro/emit/rust.ex` already uses for fields holding `muro__slice`). |
 | **Zig** (`Muro.Emit.Zig`) | `[]u8` / `[]u32` / `[]u64` / `[]i64` | `withBuf` calls `try muro__allocator.alloc(T, @intCast(n))`, `@memset(raw, init)`, and `defer muro__allocator.free(raw)`. Functions containing `withBuf` join Zig's allocator-passing fixpoint (`alloc_walk` in `lib/muro/emit/zig.ex`); functions that only read/write a passed `Buf` stay allocator-free. | Safe with both `GeneralPurposeAllocator` and `ArenaAllocator`. |
 | **Go** (`Muro.Emit.Go.Pure`) | `[]uint8` / `[]uint32` / `[]uint64` / `[]int64` | `make([]T, n)` filled with `init`. `bufGet` checks `i < uint64(len(b))`; `bufSet` writes `b[i] = v` in place. GC reclaims after `withBuf`. | Check `n` fits in `int` before `make`, returning `RunError` or panic on overflow (matching `Go.Pure` conventions). |
 | **V** (`Muro.Emit.V.Pure`) | `[]u8` / `[]u32` / `[]u64` / `[]i64` (`mut` slice) | `[]T{len: int(n), init: init}`. In-place `b[i] = v` under `if i < u64(b.len)`. | Parameters taking `Buf` need `mut` or local `mut` copy-by-header (V slice header move). |
@@ -464,7 +464,8 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | `Muro.IR.Rep` / C | `Buf` in a stream, `Opt` of a buffer, or a buffer pair that is not fused with `let` | `c:unboxed: run <name>: buffer in a stream` / `c:unboxed: run <name>: Opt of buffer` / `c:unboxed: run <name>: buffer in a pair` |
 | C | a `Buf`, or an unboxed struct whose field holds a `Buf`, stored in or read from a polymorphic `muro__slot` (including nested wrappers) | `c:unboxed: run <name>: buffer in a polymorphic slot` |
 | C | an unboxed struct with no buffer stored in or read from a polymorphic `muro__slot` | `c:unboxed: run <name>: unboxed value in a polymorphic slot` (or `c:unsupported: run <name>` when elaborating) |
-| Rust, Rattle, Zig, JavaScript (render and outline) | Any buffer term in v1 (including through `spec` aliases), before that backend lowers the book | `c:unsupported: run <name>: Buf` |
+| Rust | a buffer operation (`bufLen`, `bufGet`, `bufSet`, or `bufSwap`) directly inspecting an opaque polymorphic slot | `c:unboxed: run <name>: buffer in a polymorphic slot` |
+| Rattle, Zig, JavaScript (render and outline) | Any buffer term in v1 (including through `spec` aliases), before that backend lowers the book | `c:unsupported: run <name>: Buf` |
 | Go (render and `Go.Pure.outline`), Python, Lean, V, COBOL, Verilog (with `--explain` listing `verilog:scope: run <name>: ...` for exported runs), Elixir (render, outline, and `mix muro.run`) | Any buffer term in v1 (including through `spec` aliases) | `<backend>: unsupported Buf in <name>` |
 | `Muro.Emit.Asm` | Any run touching `Buf` in v1 | `asm:scope: run <name>: Buf` |
 | `Muro.Emit.Haskell` | Any run touching `Buf` in v1 (under `Safe`) | `haskell: unsupported Buf in <name>` |
@@ -648,15 +649,15 @@ The maintainer approved these choices for v1. Phase 1 follows them.
 
 ## 12. Proposed phased implementation plan (after sign-off)
 
-Phase 1 lowers buffers on C. The other execution backends refuse a buffer term by name. Rust, Zig, Go, V, JavaScript, Elixir, Python, and Lean lowering remain Phase 2.
+C and Rust lower buffers today. The other execution backends refuse a buffer term by name. Zig, Go, V, JavaScript, Elixir, Python, and Lean lowering remain Phase 2.
 
-1. **Phase 1 (Core + C):**
+1. **Phase 1 (Core + C + Rust):**
    - Close the `is_data`, fold-capture, and `Muro.IR.Share` invariants with dedicated negative tests.
    - Add `agda/Muro/Buf.agda` (or `Tm` rules if Path B is chosen) and verify `make agda`.
-   - Implement parser, AST, `Muro.Check`, `Muro.Grade`, `Muro.IR`, `Muro.IR.Check`, `Muro.IR.Eval`, `Muro.IR.Anf`, `Muro.IR.Rep`, `Muro.IR.Loop`, and `Muro.Emit.C` (with `muro__FREE` and `letp` fusion).
+   - Implement parser, AST, `Muro.Check`, `Muro.Grade`, `Muro.IR`, `Muro.IR.Check`, `Muro.IR.Eval`, `Muro.IR.Anf`, `Muro.IR.Rep`, `Muro.IR.Loop`, `Muro.Emit.C` (with `muro__FREE` and `letp` fusion), and `Muro.Emit.Rust` (`Vec<T>`, zero `unsafe`, move-only ownership, and `letp` fusion).
    - Add explicit refusal clauses on all other backends so no backend crashes on `{:buf, _}`.
-   - Add `examples/levenshtein_buf.muro` (or test fixture), differential tests (`normalize` vs `Muro.IR.Eval` vs compiled C), and benchmark against the linked-list `Row` baseline from #496.
+   - Add `examples/levenshtein_buf.muro` (or test fixture), differential tests (`normalize` vs `Muro.IR.Eval` vs compiled C/Rust), and benchmark against the linked-list `Row` baseline from #496.
 2. **Phase 2 (Remaining execution backends):**
-   - Implement contiguous lowering on Rust (`Box<[T]>`), Zig (`[]T` + `defer free`), Go (`[]T`), V (`[]T`), JavaScript (TypedArrays), Elixir, Python, and Lean 4 (`Array`), with cross-backend differential tests.
+   - Implement contiguous lowering on Zig (`[]T` + `defer free`), Go (`[]T`), V (`[]T`), JavaScript (TypedArrays), Elixir, Python, and Lean 4 (`Array`), with cross-backend differential tests.
 3. **Phase 3 (Static bounds / extensions, if requested):**
    - Add `Buf E n` + `Idx n` + `forIdx` (if deferred from Phase 1), `F32` elements, and the Agda `Muro.IR` store-simulation proof connecting affine IR to `Muro.Own`.

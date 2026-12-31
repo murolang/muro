@@ -531,4 +531,247 @@ defmodule Muro.EmitRustBorrowTest do
     assert code == 0, ran
     assert ran == "OK\n"
   end
+
+  @borrowed_tco ~S"""
+  import "std:maybe.muro"
+
+  def isEmptySlice : run Π (+ s : Slice) → WBool :=
+    λ (+ s : Slice) → sliceEq s b""
+
+  def addByte : run Π (b : U8) → Π (+ acc : U64) → U64 :=
+    λ (b : U8) → λ (+ acc : U64) → addi acc (asU64 b)
+
+  -- Invariant borrowed Slice parameter: stays &muro__slice without Cow.
+  def countByte : run Π (+ s : Slice) → Π (n : Nat) → Π (+ idx : U64) → Π (+ acc : U64) → U64 :=
+    λ (+ s : Slice) → λ (n : Nat) → λ (+ idx : U64) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np =>
+            match sliceGet s idx motive (λ _ → U64)
+              | wsome b => countByte s np (addi idx (toU64 1)) (addi acc (asU64 b))
+              | wnone => acc
+
+  -- Changing borrowed Slice parameter via sliceUncons (Cow::Borrowed -> Cow::Owned).
+  def sumUncons : run Π (+ s : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ s : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np =>
+            match sliceUncons s motive (λ _ → U64)
+              | nothing => acc
+              | just p =>
+                  let (b, rest) = p in
+                  sumUncons rest np (addByte b acc)
+
+  -- Swapping two borrowed Slice parameters simultaneously.
+  def swapSlices : run Π (+ a : Slice) → Π (+ b : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ a : Slice) → λ (+ b : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np =>
+            match sliceGet a (toU64 0) motive (λ _ → U64)
+              | wsome x => swapSlices b a np (addi acc (asU64 x))
+              | wnone => swapSlices b a np acc
+
+  -- Swapping two borrowed String parameters and updating to a fresh literal.
+  def swapStrings : run Π (+ a : String) → Π (+ b : String) → Π (n : Nat) → Π (+ acc : Nat) → Nat :=
+    λ (+ a : String) → λ (+ b : String) → λ (n : Nat) → λ (+ acc : Nat) →
+      match n motive (λ _ → Nat)
+        | 0 => acc
+        | suc np =>
+            match strEq a "" motive (λ _ → Nat)
+              | wtrue => swapStrings b "z" np (plus acc (strLen b))
+              | wfalse => swapStrings b a np (plus acc (strLen a))
+
+  -- Mix of invariant borrowed Slice (`fixed`), changing borrowed Slice (`cur`),
+  -- and call to another borrowing function (`isEmptySlice cur`).
+  def mixedRef : run Π (+ fixed : Slice) → Π (+ cur : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ fixed : Slice) → λ (+ cur : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np =>
+            match isEmptySlice cur motive (λ _ → U64)
+              | wtrue => mixedRef fixed fixed np acc
+              | wfalse =>
+                  match sliceUncons cur motive (λ _ → U64)
+                    | nothing => mixedRef fixed fixed np acc
+                    | just p =>
+                        let (b, rest) = p in
+                        mixedRef fixed rest np (addByte b acc)
+
+  -- Unused borrowed Slice parameter with computed tail-call argument.
+  def unusedRefLoop : run Π (+ unused : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ unused : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np => unusedRefLoop b"abc" np (addi acc (toU64 1))
+
+  -- Both a non-tail self-call and a tail self-call on a Cow-borrowed Slice parameter.
+  def mixedTailNonTail : run Π (+ s : Slice) → Π (+ n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ s : Slice) → λ (+ n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => addi acc (sliceLen s)
+        | suc np =>
+            match eqi (sliceLen s) (toU64 1) motive (λ _ → U64)
+              | wtrue => addi (mixedTailNonTail s np acc) (toU64 10)
+              | wfalse =>
+                  match sliceUncons s motive (λ _ → U64)
+                    | nothing => mixedTailNonTail b"" np acc
+                    | just p =>
+                        let (b, rest) = p in
+                        mixedTailNonTail rest np (addByte b acc)
+
+  -- Duplicate borrowed parameter names (first shadowed by second).
+  def dupBorrowParam : run Π (+ s : Slice) → Π (+ s : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ s : Slice) → λ (+ s : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => acc
+        | suc np => dupBorrowParam s s np (addi acc (sliceLen s))
+
+  -- Local let shadowing a borrowed parameter `s` in a self-tail call.
+  def shadowBorrow : run Π (+ s : Slice) → Π (n : Nat) → Π (+ acc : U64) → U64 :=
+    λ (+ s : Slice) → λ (n : Nat) → λ (+ acc : U64) →
+      match n motive (λ _ → U64)
+        | 0 => addi acc (sliceLen s)
+        | suc np =>
+            (λ (+ s : Slice) → shadowBorrow s np (addi acc (sliceLen s))) b"xy"
+  """
+
+  @borrowed_tco_host ~S"""
+  #[path = "borrowed_tco.rs"]
+  mod borrowed_tco;
+
+  use borrowed_tco::*;
+
+  fn main() {
+      let handle = std::thread::Builder::new()
+          .stack_size(256 * 1024)
+          .spawn(|| {
+              let data: Vec<u8> = (0..100_000u64).map(|i| (i % 7) as u8).collect();
+              let expected_sum: u64 = data.iter().map(|&b| b as u64).sum();
+
+              assert_eq!(countByte(muro__slice_of(&data), 100_000, 0, 0), expected_sum);
+              assert_eq!(sumUncons(muro__slice_of(&data), 100_000, 0), expected_sum);
+
+              // Swap 100_000 times: 50_000 reads of a[0]=3 and 50_000 reads of b[0]=5.
+              let sa = muro__slice_of(&[3, 9]);
+              let sb = muro__slice_of(&[5, 8]);
+              assert_eq!(swapSlices(sa, sb, 100_000, 0), 50_000 * 3 + 50_000 * 5);
+
+              // Swap strings: start with "" and "éé" (len 2).
+              // Step 1: a="" -> swap("éé", "z", 99_999, 0 + 2)
+              // Step 2: a="éé" (len 2), b="z" (len 1) -> alternates 2 and 1 for 99_999 steps:
+              // 50_000 steps of 2 + 49_999 steps of 1 = 149_999; total = 2 + 149_999 = 150_001.
+              let s_empty = muro__str_of("");
+              let s_two = muro__str_of("éé");
+              assert_eq!(swapStrings(s_empty, s_two, 100_000, 0), 150_001);
+
+              // mixedRef over [1, 2, 3]: each 4 steps sums 1+2+3=6 then resets cur to fixed on empty.
+              // 40_000 steps = 10_000 full cycles -> 60_000.
+              let pat = muro__slice_of(&[1, 2, 3]);
+              assert_eq!(mixedRef(pat.clone(), pat, 40_000, 0), 60_000);
+
+              assert_eq!(unusedRefLoop(muro__slice_of(b"hello"), 100_000, 0), 100_000);
+
+              // mixedTailNonTail on [10, 20, 30], n=3:
+              // n=3: acc=10, s=[20, 30]
+              // n=2: acc=30, s=[30]
+              // n=1 (len==1): non-tail call with n=0 -> 30 + len([30]) = 31, + 10 = 41.
+              assert_eq!(mixedTailNonTail(muro__slice_of(&[10, 20, 30]), 3, 0), 41);
+
+              // dupBorrowParam uses the second (shadowing) s = b"abcd" (len 4) 100_000 times.
+              assert_eq!(
+                  dupBorrowParam(muro__slice_of(b"x"), muro__slice_of(b"abcd"), 100_000, 0),
+                  400_000
+              );
+
+              // shadowBorrow: n=0 reads original s ("abcde" -> 5); n=10 updates s to "xy" (10*2 + 2 = 22).
+              assert_eq!(shadowBorrow(muro__slice_of(b"abcde"), 0, 0), 5);
+              assert_eq!(shadowBorrow(muro__slice_of(b"abcde"), 10, 0), 22);
+          })
+          .expect("spawn");
+      handle.join().expect("borrowed TCO thread panicked or overflowed stack");
+      println!("OK");
+  }
+  """
+
+  defp ref_fn_body(source, ref_name) do
+    [_, rest] = String.split(source, "fn #{ref_name}", parts: 2)
+    [body | _] = String.split(rest, "\n}\n", parts: 2)
+    body
+  end
+
+  test "self-TCO lowers borrowed Slice and String runs soundly with zero unsafe" do
+    dir =
+      Path.join(System.tmp_dir!(), "muro_rust_borrow_tco_#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    path = Path.join(dir, "borrowed_tco.muro")
+    File.write!(path, @borrowed_tco)
+
+    assert :ok = Muro.check_file(path)
+    assert {:ok, [rs]} = Muro.emit_rust(path)
+    source = File.read!(rs)
+    refute source =~ "unsafe"
+
+    # Invariant borrowed Slice stays &muro__slice (no Cow) and loops via 'muro__tco.
+    count_body = ref_fn_body(source, "muro__ref_countByte")
+    assert count_body =~ "'muro__tco: loop"
+    assert count_body =~ "continue 'muro__tco"
+    refute count_body =~ "Cow::"
+    refute count_body =~ "muro__ref_countByte("
+
+    # Changing borrowed Slice/String params use Cow and loop without self-calls.
+    for name <-
+          ~w(muro__ref_sumUncons muro__ref_swapSlices muro__ref_swapStrings muro__ref_mixedRef muro__ref_shadowBorrow) do
+      body = ref_fn_body(source, name)
+      assert body =~ "'muro__tco: loop", "#{name} did not emit TCO loop"
+      assert body =~ "continue 'muro__tco", "#{name} did not emit TCO continue"
+      assert body =~ "::std::borrow::Cow::Borrowed", "#{name} missing Cow::Borrowed"
+      refute body =~ "#{name}(", "#{name} still contains a recursive self-call"
+    end
+
+    # Unused borrowed param and shadowed duplicate param both lower to TCO without self-calls.
+    for name <- ~w(muro__ref_unusedRefLoop muro__ref_dupBorrowParam) do
+      body = ref_fn_body(source, name)
+      assert body =~ "'muro__tco: loop"
+      assert body =~ "continue 'muro__tco"
+      refute body =~ "#{name}("
+    end
+
+    # Mixed tail + non-tail keeps non-tail call and loops on tail calls.
+    mixed_body = ref_fn_body(source, "muro__ref_mixedTailNonTail")
+    assert mixed_body =~ "'muro__tco: loop"
+    assert mixed_body =~ "continue 'muro__tco"
+    assert mixed_body =~ "muro__ref_mixedTailNonTail("
+
+    if @rustc_skip == false do
+      {out, status} =
+        System.cmd(
+          @rustc,
+          ~w(--edition 2021 --crate-type lib -C opt-level=0 -D warnings -F unsafe_code borrowed_tco.rs),
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+      refute out =~ "warning:"
+
+      File.write!(Path.join(dir, "main.rs"), @borrowed_tco_host)
+
+      {out, status} =
+        System.cmd(
+          @rustc,
+          ~w(--edition 2021 -C opt-level=0 -D warnings -F unsafe_code main.rs -o main),
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+      {ran, code} = System.cmd(Path.join(dir, "main"), [], stderr_to_stdout: true)
+      assert code == 0, ran
+      assert ran == "OK\n"
+    end
+  end
 end

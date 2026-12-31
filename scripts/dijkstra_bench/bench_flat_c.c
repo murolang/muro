@@ -343,6 +343,10 @@ static void verify_route_edges(
     assert((size_t)e.u == walk);
     assert(graph_has_edge(g, (size_t)e.u, (size_t)e.v, e.w));
     walk = (size_t)e.v;
+    if (e.w > UINT64_MAX - sum) {
+      fprintf(stderr, "weight overflow\n");
+      exit(1);
+    }
     sum += e.w;
   }
   assert(walk == dst);
@@ -726,6 +730,10 @@ int main(int argc, char **argv) {
                 assert(a == cur);
                 assert(graph_has_edge(&g, a, b, w));
                 cur = b;
+                if (w > UINT64_MAX - sum) {
+                  fprintf(stderr, "weight overflow\n");
+                  exit(1);
+                }
                 sum += w;
                 hops++;
                 p = p->muro__as.cons.muro__f_1;
