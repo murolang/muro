@@ -967,7 +967,9 @@ defmodule Muro.Emit.WgslHost do
   end
 
   @host_reserved MapSet.new(~w(
-                   gpu muro_n muro_job muro_v muro_item run f32_word f32_words word_f32 words_f32
+                   gpu muro_n muro_job muro_v muro_item run
+                   f32_word f32_words word_f32 words_f32
+                   u64_words words_u64 i64_words words_i64
                    Ok Err Some None
                    WORKGROUP MAX_GROUPS POLL_STEP_MS POLL_BUDGET_MS
                    LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST
@@ -1224,7 +1226,7 @@ defmodule Muro.Emit.WgslHost do
           {:struct, sname, _, _} = kind
           rs = rstruct(sname)
 
-          "{ let mut v = Vec::with_capacity(#{src}.len() * #{rs}::WORDS); for item in #{src} { item.to_words(&mut v); } v }"
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len() * #{rs}::WORDS); for muro_item in #{src} { muro_item.to_words(&mut muro_v); } muro_v }"
 
         match?({:opt, _}, kind) or match?({:pair, _, _}, kind) ->
           w = elem_words(kind)
@@ -1332,18 +1334,19 @@ defmodule Muro.Emit.WgslHost do
         "#[derive(Clone, Copy, Debug, PartialEq)]"
       end
 
-    {field_decls, to_lines, from_inits, _off} =
+    {field_decls, to_lines, from_inits, _off, _taken} =
       fields
       |> Enum.with_index()
-      |> Enum.reduce({[], [], [], 0}, fn {{fname, fty}, i}, {fd, tl, fi, off} ->
-        rf = rfield(fname, i)
+      |> Enum.reduce({[], [], [], 0, MapSet.new()}, fn {{fname, fty}, i},
+                                                       {fd, tl, fi, off, taken} ->
+        rf = fresh_rparam(rfield(fname, i), 0, taken)
         rty = host_field_ty(fty)
         fw = Muro.Emit.Wgsl.Structured.type_words(fty)
         to_expr = host_field_to_words("self.#{rf}", fty)
         from_expr = host_field_from_words("words", off, fty)
 
         {fd ++ ["    pub #{rf}: #{rty},"], tl ++ [to_expr],
-         fi ++ ["            #{rf}: #{from_expr},"], off + fw}
+         fi ++ ["            #{rf}: #{from_expr},"], off + fw, MapSet.put(taken, rf)}
       end)
 
     """

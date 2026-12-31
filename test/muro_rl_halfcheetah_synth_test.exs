@@ -369,6 +369,279 @@ defmodule Muro.RlHalfcheetahSynthTest do
     end
   end
 
+  test "gpu_rollout derives schema layout and byte offsets from the book, including reordered RolloutOutW" do
+    {:ok, gpu_book} = Muro.Load.file(@gpu_path, [])
+
+    assert {:ok, schema} = Muro.Synth.Numeric.GpuRollout.validate_schema(gpu_book)
+    assert schema.num_qpos == 9
+    assert schema.num_qvel == 9
+    assert schema.state_dims == 18
+    assert schema.num_joints == 6
+    assert schema.state_words == 73
+    assert schema.phase_in_words == 84
+    assert schema.feedback_in_words == 110
+    assert schema.rollout_out_words == 82
+    assert schema.final_x_byte_off == 0
+    assert schema.final_st_byte_off == 288
+    assert schema.ret_byte_off == 292
+    assert schema.max_pitch_byte_off == 308
+    assert schema.first_fail_byte_off == 324
+
+    # Reorder RolloutOutW fields: firstFailStep (4B), totalReturn (16B), maxAbsPitch (16B), finalState (292B)
+    dir =
+      Path.join(System.tmp_dir!(), "muro_hc_reordered_#{System.unique_integer([:positive])}")
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    wide_src = File.read!("examples/rl_halfcheetah_wide.muro")
+
+    reordered_wide =
+      wide_src
+      |> String.replace(
+        """
+        data RolloutOutW : Type where
+          rolloutOutW :
+            Π (+finalState : HCStateW) →
+            Π (+totalReturn : I128) →
+            Π (+maxAbsPitch : U128) →
+            Π (+firstFailStep : U32) → RolloutOutW
+
+        def mkRolloutOutW : run Π (+fs : HCStateW) → Π (+tr : I128) → Π (+mp : U128) → Π (+ff : U32) → RolloutOutW :=
+          λ (+fs : HCStateW) → λ (+tr : I128) → λ (+mp : U128) → λ (+ff : U32) → rolloutOutW fs tr mp ff
+        """,
+        """
+        data RolloutOutW : Type where
+          rolloutOutW :
+            Π (+firstFailStep : U32) →
+            Π (+totalReturn : I128) →
+            Π (+maxAbsPitch : U128) →
+            Π (+finalState : HCStateW) → RolloutOutW
+
+        def mkRolloutOutW : run Π (+fs : HCStateW) → Π (+tr : I128) → Π (+mp : U128) → Π (+ff : U32) → RolloutOutW :=
+          λ (+fs : HCStateW) → λ (+tr : I128) → λ (+mp : U128) → λ (+ff : U32) → rolloutOutW ff tr mp fs
+        """
+      )
+
+    assert reordered_wide != wide_src
+    wide_path = Path.join(dir, "reordered_wide.muro")
+    File.write!(wide_path, reordered_wide)
+
+    gpu_src =
+      File.read!(@gpu_path)
+      |> String.replace(~s(import "rl_halfcheetah_wide.muro"), ~s(import "reordered_wide.muro"))
+
+    reordered_gpu_path = Path.join(dir, "reordered_gpu.muro")
+    File.write!(reordered_gpu_path, gpu_src)
+
+    assert :ok = Muro.check_file(reordered_gpu_path)
+    {:ok, reordered_book} = Muro.Load.file(reordered_gpu_path, [])
+    assert {:ok, rschema} = Muro.Synth.Numeric.GpuRollout.validate_schema(reordered_book)
+    assert rschema.rollout_out_words == 82
+    assert rschema.first_fail_byte_off == 0
+    assert rschema.ret_byte_off == 4
+    assert rschema.max_pitch_byte_off == 20
+    assert rschema.final_x_byte_off == 36
+    assert rschema.final_st_byte_off == 324
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _} = Muro.emit_wgsl(reordered_gpu_path, out: crate_dir)
+    crate_name = reordered_gpu_path |> Path.basename(".muro") |> Muro.Emit.WgslHost.package_name()
+    worker_src = Muro.Synth.Numeric.GpuRollout.worker_rust_src(crate_name, rschema)
+    assert worker_src =~ "&rec[4..20]"
+    assert worker_src =~ "&rec[20..36]"
+    assert worker_src =~ "&rec[0..4]"
+    assert worker_src =~ "&rec[36..52]"
+    assert worker_src =~ "&rec[324..328]"
+    assert worker_src =~ "assert!(RolloutOutW::WORDS == 82);"
+
+    bin_dir = Path.join(crate_dir, "src/bin")
+    File.mkdir_p!(bin_dir)
+    File.write!(Path.join(bin_dir, "muro_hc_gpu_worker.rs"), worker_src)
+
+    cargo = System.find_executable("cargo")
+    assert is_binary(cargo), "cargo executable not found"
+    target_dir = Path.join(System.tmp_dir!(), "muro_gpu_target")
+    File.mkdir_p!(target_dir)
+
+    {out, status} =
+      System.cmd(cargo, ["check", "--bin", "muro_hc_gpu_worker", "-j", "2"],
+        cd: crate_dir,
+        env: [{"CARGO_TARGET_DIR", target_dir}],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, "cargo check on reordered worker failed:\n#{out}"
+  end
+
+  test "gpu_rollout refuses incompatible schemas with clear errors before WGSL emission" do
+    dir =
+      Path.join(System.tmp_dir!(), "muro_hc_bad_schema_#{System.unique_integer([:positive])}")
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    # 1. Partial GPU rollout book (missing required data defs)
+    partial_path = Path.join(dir, "partial_gpu.muro")
+
+    File.write!(partial_path, """
+    import "std:gpu.muro"
+    def batchRolloutPhaseHCW : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 U32 n (λ (x : U32) → x) xs
+    """)
+
+    assert :ok = Muro.check_file(partial_path)
+    {:ok, partial_book} = Muro.Load.file(partial_path, [])
+    assert Muro.Synth.Numeric.GpuRollout.gpu_rollout_book?(partial_book)
+
+    assert {:error, msg} = Muro.Synth.Numeric.GpuRollout.validate_schema(partial_book)
+    assert msg =~ "unsupported GPU rollout schema"
+    assert msg =~ "missing required data definition"
+
+    assert {:exit, 2, "", [cli_err]} =
+             Muro.CLI.Synth.run([partial_path, "--on", "numeric"])
+
+    assert cli_err =~ "unsupported GPU rollout schema"
+
+    # Helper building a valid minimal 18D/6-joint schema book with customizable sections
+    build_schema_book = fn opts ->
+      qpos_type = Keyword.get(opts, :qpos_type, "Vec9W")
+      phase_joints = Keyword.get(opts, :phase_joints, 6)
+      act_joints = Keyword.get(opts, :act_joints, 6)
+      out_extra = Keyword.get(opts, :out_extra, "")
+      phase_sig = Keyword.get(opts, :phase_sig, :valid)
+
+      phase_fields =
+        Enum.map_join(0..(phase_joints - 1), " → ", fn j -> "Π (+j#{j} : U32)" end)
+
+      act_fields =
+        Enum.map_join(0..(act_joints - 1), " → ", fn j -> "Π (+tu#{j} : JointTorqueW)" end)
+
+      phase_kernel =
+        case phase_sig do
+          :valid ->
+            """
+            def batchRolloutPhaseHCW : run Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec PhaseRolloutInW n) → Vec RolloutOutW n :=
+              λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec PhaseRolloutInW n) →
+                gmap PhaseRolloutInW RolloutOutW n (λ (_ : PhaseRolloutInW) → dummyOut) inputs
+            """
+
+          :missing_horizon ->
+            """
+            def batchRolloutPhaseHCW : run Π (-n : Nat) → Π (inputs : Vec PhaseRolloutInW n) → Vec RolloutOutW n :=
+              λ (-n : Nat) → λ (inputs : Vec PhaseRolloutInW n) →
+                gmap PhaseRolloutInW RolloutOutW n (λ (_ : PhaseRolloutInW) → dummyOut) inputs
+            """
+        end
+
+      out_arg = if out_extra == "", do: "", else: " (toU32 0)"
+
+      """
+      import "std:gpu.muro"
+      import "std:wide.muro"
+
+      data JointTorqueW : Type where
+        twNeg  : JointTorqueW
+        twZero : JointTorqueW
+        twPos  : JointTorqueW
+
+      data ActionW : Type where
+        mkActW : #{act_fields} → ActionW
+
+      data Vec6W : Type where
+        vec6W :
+          Π (+x0 : I128) → Π (+x1 : I128) → Π (+x2 : I128) →
+          Π (+x3 : I128) → Π (+x4 : I128) → Π (+x5 : I128) → Vec6W
+
+      data Vec9W : Type where
+        vec9W :
+          Π (+x0 : I128) → Π (+x1 : I128) → Π (+x2 : I128) →
+          Π (+x3 : I128) → Π (+x4 : I128) → Π (+x5 : I128) →
+          Π (+x6 : I128) → Π (+x7 : I128) → Π (+x8 : I128) → Vec9W
+
+      data HCStateW : Type where
+        hcStateW : Π (+qpos : #{qpos_type}) → Π (+qvel : #{qpos_type}) → Π (+st : U32) → HCStateW
+
+      data PhasePolicyW : Type where
+        phasePolicyW : Π (+period : U32) → #{phase_fields} → PhasePolicyW
+
+      data FeedbackRuleW : Type where
+        feedbackRuleW :
+          Π (+dim0 : U32) → Π (+w0 : I64) →
+          Π (+dim1 : U32) → Π (+w1 : I64) →
+          Π (+thr : I128) →
+          Π (+phaseMask : U32) → Π (+jointIdx : U32) → Π (+overrideCode : U32) → FeedbackRuleW
+
+      data FeedbackPolicyW : Type where
+        feedbackPolicyW :
+          Π (+base : PhasePolicyW) →
+          Π (+r0 : FeedbackRuleW) → Π (+r1 : FeedbackRuleW) → FeedbackPolicyW
+
+      data PhaseRolloutInW : Type where
+        phaseRolloutInW : Π (+s0 : HCStateW) → Π (+pol : PhasePolicyW) → Π (+pitchLimit : I128) → PhaseRolloutInW
+
+      data FeedbackRolloutInW : Type where
+        feedbackRolloutInW : Π (+s0 : HCStateW) → Π (+pol : FeedbackPolicyW) → Π (+pitchLimit : I128) → FeedbackRolloutInW
+
+      data RolloutOutW : Type where
+        rolloutOutW :
+          Π (+finalState : HCStateW) →
+          Π (+totalReturn : I128) →
+          Π (+maxAbsPitch : U128) →
+          Π (+firstFailStep : U32) → #{out_extra}RolloutOutW
+
+      def z6 : run Vec6W := vec6W i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero
+      def z9 : run Vec9W := vec9W i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero
+      def initHCStateW : run HCStateW := hcStateW #{if qpos_type == "Vec6W", do: "z6 z6", else: "z9 z9"} (toU32 0)
+      def stepDiscreteCodeW : run Π (+s : HCStateW) → Π (+c : U32) → HCStateW := λ (+s : HCStateW) → λ (+c : U32) → s
+      def dummyOut : run RolloutOutW := rolloutOutW initHCStateW i128Zero u128Zero (toU32 0)#{out_arg}
+
+      #{phase_kernel}
+
+      def batchRolloutFeedbackHCW : run Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec FeedbackRolloutInW n) → Vec RolloutOutW n :=
+        λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec FeedbackRolloutInW n) →
+          gmap FeedbackRolloutInW RolloutOutW n (λ (_ : FeedbackRolloutInW) → dummyOut) inputs
+      """
+    end
+
+    # 2. Wrong joint count (4 joints instead of 6)
+    four_joints_path = Path.join(dir, "four_joints.muro")
+    File.write!(four_joints_path, build_schema_book.(phase_joints: 4, act_joints: 4))
+    assert :ok = Muro.check_file(four_joints_path)
+
+    assert {:error, :usage, err4} = Muro.Synth.Numeric.GpuRollout.run(four_joints_path)
+    assert err4 =~ "PhasePolicyW has 4 joint field(s); expected 6"
+
+    # 3. Wrong state dimensionality (12D instead of 18D)
+    twelve_d_path = Path.join(dir, "twelve_d.muro")
+    File.write!(twelve_d_path, build_schema_book.(qpos_type: "Vec6W"))
+    assert :ok = Muro.check_file(twelve_d_path)
+
+    assert {:error, :usage, err12} = Muro.Synth.Numeric.GpuRollout.run(twelve_d_path)
+    assert err12 =~ "HCStateW has 12D state (6 qpos + 6 qvel I128 fields); expected 18D"
+
+    # 4. Incompatible RolloutOutW layout (extra U32 field)
+    bad_out_path = Path.join(dir, "bad_out.muro")
+    File.write!(bad_out_path, build_schema_book.(out_extra: "Π (+extra : U32) → "))
+    assert :ok = Muro.check_file(bad_out_path)
+
+    assert {:error, :usage, err_out} = Muro.Synth.Numeric.GpuRollout.run(bad_out_path)
+
+    assert err_out =~
+             "RolloutOutW must be a single-constructor struct with exactly four live fields"
+
+    # 5. Incompatible kernel signature (missing horizon : Nat)
+    bad_sig_path = Path.join(dir, "bad_sig.muro")
+    File.write!(bad_sig_path, build_schema_book.(phase_sig: :missing_horizon))
+    assert :ok = Muro.check_file(bad_sig_path)
+
+    assert {:error, :usage, err_sig} = Muro.Synth.Numeric.GpuRollout.run(bad_sig_path)
+    assert err_sig =~ "batchRolloutPhaseHCW must have type"
+  end
+
   defp sint_to_int({:sInt, :spos, n}), do: n
   defp sint_to_int({:sInt, :sneg, n}), do: -n
 

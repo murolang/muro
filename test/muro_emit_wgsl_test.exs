@@ -2075,6 +2075,242 @@ defmodule Muro.EmitWgslTest do
     naga_check!(Enum.filter(bpaths, &String.ends_with?(&1, ".wgsl")))
   end
 
+  test "structured WGSL host avoids collisions with local packing vars and 64-bit helper names" do
+    src = """
+    import "std:gpu.muro"
+
+    data MyStruct : Type where
+      mkMyStruct : Π (+ a : U32) → Π (+ b : U64) → MyStruct
+
+    def kStructV : run Π (- n : Nat) → Π (v : Vec MyStruct n) → Vec MyStruct n :=
+      λ (- n : Nat) → λ (v : Vec MyStruct n) →
+        gmap MyStruct MyStruct n (λ (x : MyStruct) → x) v
+
+    def kStructVItem : run Π (- n : Nat) → Π (v : Vec MyStruct n) → Π (item : Vec MyStruct n) → Vec U32 n :=
+      λ (- n : Nat) → λ (v : Vec MyStruct n) → λ (item : Vec MyStruct n) →
+        gzip MyStruct MyStruct U32 n v
+          (λ (a : MyStruct) → λ (b : MyStruct) →
+            match a motive (λ _ → U32)
+              | mkMyStruct x _ =>
+                  (match b motive (λ _ → U32)
+                    | mkMyStruct y _ => addi x y))
+          item
+
+    def kStructMuroV : run Π (- n : Nat) → Π (muro_v : Vec MyStruct n) → Π (muro_item : Vec MyStruct n) → Vec U32 n :=
+      λ (- n : Nat) → λ (muro_v : Vec MyStruct n) → λ (muro_item : Vec MyStruct n) →
+        gzip MyStruct MyStruct U32 n muro_v
+          (λ (a : MyStruct) → λ (b : MyStruct) →
+            match a motive (λ _ → U32)
+              | mkMyStruct x _ =>
+                  (match b motive (λ _ → U32)
+                    | mkMyStruct y _ => addi x y))
+          muro_item
+
+    def kU64Shadow : run Π (- n : Nat) → Π (u64_words : Vec U64 n) → Π (words_u64 : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (u64_words : Vec U64 n) → λ (words_u64 : Vec U64 n) →
+        gzip U64 U64 U64 n u64_words (λ (a : U64) → λ (b : U64) → addi a b) words_u64
+
+    def kI64Shadow : run Π (- n : Nat) → Π (i64_words : Vec I64 n) → Π (words_i64 : Vec I64 n) → Vec I64 n :=
+      λ (- n : Nat) → λ (i64_words : Vec I64 n) → λ (words_i64 : Vec I64 n) →
+        gzip I64 I64 I64 n i64_words (λ (a : I64) → λ (b : I64) → addi a b) words_i64
+
+    def kOptPairV : run Π (- n : Nat) → Π (v : Vec (Opt U64) n) → Π (item : Vec (U32 × I64) n) → Vec (Opt U64) n :=
+      λ (- n : Nat) → λ (v : Vec (Opt U64) n) → λ (item : Vec (U32 × I64) n) →
+        gzip (Opt U64) (U32 × I64) (Opt U64) n v (λ (o : Opt U64) → λ (_p : U32 × I64) → o) item
+
+    def kHostScalars : run Π (+ run : U64) → Π (+ muro_n : I64) → Π (+ muro_job : U32) → Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+ run : U64) → λ (+ muro_n : I64) → λ (+ muro_job : U32) → λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x run) xs
+    """
+
+    dir = tmp("host_shadow")
+    muro_path = Path.join(dir, "host_shadow.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert rust_fn_src(lib, "kStructV") =~ "pub fn kStructV(gpu: &Gpu, v: &[MyStruct])"
+    assert rust_fn_src(lib, "kStructV") =~ "let mut muro_v = Vec::with_capacity(v.len()"
+
+    assert rust_fn_src(lib, "kStructV") =~
+             "for muro_item in v { muro_item.to_words(&mut muro_v); }"
+
+    assert rust_fn_src(lib, "kStructVItem") =~
+             "pub fn kStructVItem(gpu: &Gpu, v: &[MyStruct], item: &[MyStruct])"
+
+    assert rust_fn_src(lib, "kStructMuroV") =~
+             "pub fn kStructMuroV(gpu: &Gpu, muro_v_1: &[MyStruct], muro_item_1: &[MyStruct])"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~
+             "pub fn kU64Shadow(gpu: &Gpu, u64_words_1: &[u64], words_u64_1: &[u64])"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~
+             "inputs: vec![u64_words(u64_words_1), u64_words(words_u64_1)]"
+
+    assert rust_fn_src(lib, "kU64Shadow") =~ "run(gpu, muro_job).map(words_u64)"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~
+             "pub fn kI64Shadow(gpu: &Gpu, i64_words_1: &[i64], words_i64_1: &[i64])"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~
+             "inputs: vec![i64_words(i64_words_1), i64_words(words_i64_1)]"
+
+    assert rust_fn_src(lib, "kI64Shadow") =~ "run(gpu, muro_job).map(words_i64)"
+
+    assert rust_fn_src(lib, "kOptPairV") =~
+             "pub fn kOptPairV(gpu: &Gpu, v: &[Option<u64>], item: &[(u32, i64)])"
+
+    assert rust_fn_src(lib, "kHostScalars") =~
+             "pub fn kHostScalars(gpu: &Gpu, run_1: u64, muro_n_1: i64, muro_job_1: u32, xs: &[u64])"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 7
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+  end
+
+  test "structured WGSL host deduplicates colliding sanitized struct field names" do
+    src = """
+    import "std:gpu.muro"
+
+    data CollideFields : Type where
+      mkCollideFields :
+        Π (+ a-b : U32) →
+        Π (+ a_b : U32) →
+        Π (+ a_b_1 : U32) → CollideFields
+
+    data CollideOrder : Type where
+      mkCollideOrder :
+        Π (+ a_b_1 : U32) →
+        Π (+ a-b : U32) →
+        Π (+ a_b : U32) → CollideOrder
+
+    data CollideKinds : Type where
+      mkCollideKinds :
+        Π (+ _ : U32) →
+        Π (+ f0 : U32) →
+        Π (+ type : U32) →
+        Π (+ type_f : U32) →
+        Π (+ x : U32) →
+        Π (+ x : U64) → CollideKinds
+
+    def idCollideFields : run Π (- n : Nat) → Π (xs : Vec CollideFields n) → Vec CollideFields n :=
+      λ (- n : Nat) → λ (xs : Vec CollideFields n) →
+        gmap CollideFields CollideFields n (λ (c : CollideFields) → c) xs
+
+    def idCollideOrder : run Π (- n : Nat) → Π (xs : Vec CollideOrder n) → Vec CollideOrder n :=
+      λ (- n : Nat) → λ (xs : Vec CollideOrder n) →
+        gmap CollideOrder CollideOrder n (λ (c : CollideOrder) → c) xs
+
+    def idCollideKinds : run Π (- n : Nat) → Π (xs : Vec CollideKinds n) → Vec CollideKinds n :=
+      λ (- n : Nat) → λ (xs : Vec CollideKinds n) →
+        gmap CollideKinds CollideKinds n (λ (c : CollideKinds) → c) xs
+    """
+
+    dir = tmp("host_field_dedup")
+    muro_path = Path.join(dir, "host_field_dedup.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    assert lib =~ """
+           pub struct CollideFields {
+               pub a_b: u32,
+               pub a_b_1: u32,
+               pub a_b_1_1: u32,
+           }
+           """
+
+    assert lib =~ """
+           pub struct CollideOrder {
+               pub a_b_1: u32,
+               pub a_b: u32,
+               pub a_b_2: u32,
+           }
+           """
+
+    assert lib =~ """
+           pub struct CollideKinds {
+               pub f0: u32,
+               pub f0_1: u32,
+               pub type_f: u32,
+               pub type_f_1: u32,
+               pub x: u32,
+               pub x_1: u64,
+           }
+           """
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 3
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+
+    # Verify exact word-offset round-trip serialization on deduplicated fields.
+    rustc =
+      System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+
+    [_, rest] =
+      String.split(lib, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct CollideFields",
+        parts: 2
+      )
+
+    [structs_src | _] = String.split(rest, "\npub fn idCollideFields(", parts: 2)
+
+    harness = """
+    #![allow(non_snake_case, dead_code)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CollideFields#{structs_src}
+
+    #[test]
+    fn deduplicated_fields_roundtrip() {
+        let cf = CollideFields { a_b: 11, a_b_1: 22, a_b_1_1: 33 };
+        let mut w = Vec::new();
+        cf.to_words(&mut w);
+        assert_eq!(w, vec![11, 22, 33]);
+        assert_eq!(CollideFields::from_words(&w), cf);
+
+        let co = CollideOrder { a_b_1: 44, a_b: 55, a_b_2: 66 };
+        let mut w2 = Vec::new();
+        co.to_words(&mut w2);
+        assert_eq!(w2, vec![44, 55, 66]);
+        assert_eq!(CollideOrder::from_words(&w2), co);
+
+        let ck = CollideKinds {
+            f0: 1,
+            f0_1: 2,
+            type_f: 3,
+            type_f_1: 4,
+            x: 5,
+            x_1: 0x0102_0304_0506_0708,
+        };
+        let mut w3 = Vec::new();
+        ck.to_words(&mut w3);
+        assert_eq!(w3.len(), CollideKinds::WORDS);
+        assert_eq!(CollideKinds::WORDS, 7);
+        assert_eq!(CollideKinds::from_words(&w3), ck);
+    }
+    """
+
+    harness_path = Path.join(dir, "src/dedup_harness.rs")
+    bin_path = Path.join(dir, "dedup_harness")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+  end
+
   defp run_host_layout_roundtrip_harness!(dir, lib) do
     case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
       path when is_binary(path) ->
@@ -3496,6 +3732,22 @@ defmodule Muro.EmitWgslTest do
         stderr_to_stdout: true
       )
 
+    assert status == 0, out
+  end
+
+  defp cargo_check_crate!(dir) do
+    cargo = System.find_executable("cargo")
+    assert is_binary(cargo), "cargo executable not found"
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+    File.mkdir_p!(target)
+    env = [{"CARGO_TARGET_DIR", target}]
+
+    args =
+      if wgpu_cached?(),
+        do: ["check", "--offline", "--quiet", "--all-targets"],
+        else: ["check", "--quiet", "--all-targets"]
+
+    {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
     assert status == 0, out
   end
 

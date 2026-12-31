@@ -11,23 +11,404 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   # built inside the crate emitted by `Muro.emit_wgsl/2`. No outside
   # simulator, Python code, RL library, or hand-written physics appears
   # anywhere in the search loop.
+  #
+  # Supported GPU rollout schema (validated by `validate_schema/1` before
+  # WGSL emission; unsupported schemas are refused with a clear error):
+  #   - Wide integers: `I128` and `U128` (4-limb `U32` structs, Q40 scale 2^40).
+  #   - Actions: `JointTorqueW` (`twNeg | twZero | twPos`) and single-constructor
+  #     `ActionW` (`mkActW` with 6 `JointTorqueW` fields).
+  #   - State: single-constructor `HCStateW` `(qpos, qvel, st : U32)` where
+  #     `qpos` and `qvel` are single-constructor structs of 9 `I128` coordinates
+  #     each (18D HalfCheetah state; `qpos[0]` = x, `qpos[2]` = pitch, `qvel[0]` = vx).
+  #   - Policies & rollout inputs: single-constructor `PhasePolicyW`
+  #     `(period : U32, j0..j5 : U32)`, `FeedbackRuleW`
+  #     `(dim0 : U32, w0 : I64, dim1 : U32, w1 : I64, thr : I128, phaseMask : U32, jointIdx : U32, overrideCode : U32)`,
+  #     `FeedbackPolicyW` `(base : PhasePolicyW, r0 : FeedbackRuleW, r1 : FeedbackRuleW)`,
+  #     `PhaseRolloutInW` `(s0 : HCStateW, pol : PhasePolicyW, pitchLimit : I128)`, and
+  #     `FeedbackRolloutInW` `(s0 : HCStateW, pol : FeedbackPolicyW, pitchLimit : I128)`.
+  #   - Rollout output: single-constructor `RolloutOutW` containing four live
+  #     fields of types `HCStateW`, `I128`, `U128`, and `U32` (in any order;
+  #     exact struct word sizes and summary byte offsets are derived directly
+  #     from the book's `data` definitions via `Muro.Emit.Wgsl.Structured` and
+  #     cross-checked with compile-time `assert!`s in the generated Rust worker).
+  #   - Public `run` definitions: `initHCStateW`, `stepDiscreteCodeW`,
+  #     `batchRolloutPhaseHCW : Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec PhaseRolloutInW n) → Vec RolloutOutW n`,
+  #     and `batchRolloutFeedbackHCW : Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec FeedbackRolloutInW n) → Vec RolloutOutW n`.
 
   @scale 1_099_511_627_776
   @pitch_limit_q40 1_099_511_627_776
   @periods [2, 4, 6, 8]
   @max_batch_lanes 8192
+  @supported_qpos 9
+  @supported_qvel 9
+  @supported_joints 6
 
-  @required_defs ~w(
+  @required_data ~w(
+    I128 U128 JointTorqueW ActionW
     HCStateW PhasePolicyW FeedbackRuleW FeedbackPolicyW
     PhaseRolloutInW FeedbackRolloutInW RolloutOutW
-    ActionW initHCStateW stepDiscreteCodeW
+  )
+
+  @required_runs ~w(
+    initHCStateW stepDiscreteCodeW
     batchRolloutPhaseHCW batchRolloutFeedbackHCW
   )
+
+  @required_defs @required_data ++ @required_runs
+
+  @default_hc_schema %{
+    num_qpos: 9,
+    num_qvel: 9,
+    state_dims: 18,
+    num_joints: 6,
+    state_words: 73,
+    phase_in_words: 84,
+    feedback_in_words: 110,
+    rollout_out_words: 82,
+    final_x_byte_off: 0,
+    final_st_byte_off: 288,
+    ret_byte_off: 292,
+    max_pitch_byte_off: 308,
+    first_fail_byte_off: 324
+  }
 
   @doc false
   def gpu_rollout_book?(book) when is_list(book) do
     names = MapSet.new(book, &Map.get(&1, :name))
-    Enum.all?(@required_defs, &MapSet.member?(names, &1))
+
+    Enum.all?(@required_defs, &MapSet.member?(names, &1)) or
+      ((MapSet.member?(names, "batchRolloutPhaseHCW") or
+          MapSet.member?(names, "batchRolloutFeedbackHCW")) and
+         not MapSet.member?(names, "step"))
+  end
+
+  @doc false
+  def validate_schema(book) when is_list(book) do
+    data_map = for %{kind: :data, name: name} = d <- book, into: %{}, do: {name, d}
+    run_map = for %{mode: :run, name: name} = d <- book, into: %{}, do: {name, d}
+    ty_ctx = %{data: data_map}
+
+    with :ok <- check_required_data(data_map),
+         :ok <- check_required_runs(run_map),
+         {:ok, i128_ty} <- check_wide_128("I128", ty_ctx),
+         {:ok, u128_ty} <- check_wide_128("U128", ty_ctx),
+         {:ok, torque_ty} <- check_joint_torque(ty_ctx),
+         {:ok, hc_state_ty, state_info} <- extract_hc_state(ty_ctx, i128_ty),
+         {:ok, phase_pol_ty, num_joints} <- extract_phase_policy(ty_ctx),
+         :ok <- check_action_type(ty_ctx, torque_ty, num_joints),
+         {:ok, fb_rule_ty} <- check_feedback_rule(ty_ctx, i128_ty),
+         {:ok, fb_pol_ty} <- check_feedback_policy(ty_ctx, phase_pol_ty, fb_rule_ty),
+         {:ok, phase_in_words} <-
+           check_rollout_in("PhaseRolloutInW", ty_ctx, hc_state_ty, phase_pol_ty, i128_ty),
+         {:ok, feedback_in_words} <-
+           check_rollout_in("FeedbackRolloutInW", ty_ctx, hc_state_ty, fb_pol_ty, i128_ty),
+         {:ok, out_layout} <-
+           extract_rollout_out(ty_ctx, hc_state_ty, i128_ty, u128_ty, state_info),
+         :ok <-
+           check_rollout_kernel(run_map, "batchRolloutPhaseHCW", "PhaseRolloutInW"),
+         :ok <-
+           check_rollout_kernel(run_map, "batchRolloutFeedbackHCW", "FeedbackRolloutInW") do
+      {:ok,
+       Map.merge(state_info, %{
+         num_joints: num_joints,
+         phase_in_words: phase_in_words,
+         feedback_in_words: feedback_in_words,
+         rollout_out_words: out_layout.rollout_out_words,
+         final_x_byte_off: out_layout.final_x_byte_off,
+         final_st_byte_off: out_layout.final_st_byte_off,
+         ret_byte_off: out_layout.ret_byte_off,
+         max_pitch_byte_off: out_layout.max_pitch_byte_off,
+         first_fail_byte_off: out_layout.first_fail_byte_off
+       })}
+    end
+  end
+
+  defp schema_err(detail) do
+    {:error,
+     "unsupported GPU rollout schema: #{detail} " <>
+       "(supported schema: 6-joint, 18D Q40 HalfCheetah GPU rollout with HCStateW, " <>
+       "PhasePolicyW, FeedbackRuleW, FeedbackPolicyW, PhaseRolloutInW, FeedbackRolloutInW, " <>
+       "RolloutOutW, ActionW, JointTorqueW, I128, U128, initHCStateW, stepDiscreteCodeW, " <>
+       "batchRolloutPhaseHCW, and batchRolloutFeedbackHCW)"}
+  end
+
+  defp check_required_data(data_map) do
+    missing = Enum.reject(@required_data, &Map.has_key?(data_map, &1))
+
+    if missing == [] do
+      :ok
+    else
+      schema_err("missing required data definition(s): #{Enum.join(missing, ", ")}")
+    end
+  end
+
+  defp check_required_runs(run_map) do
+    Enum.reduce_while(@required_runs, :ok, fn name, :ok ->
+      case Map.fetch(run_map, name) do
+        {:ok, defn} ->
+          if Map.get(defn, :export, true),
+            do: {:cont, :ok},
+            else: {:halt, schema_err("#{name} must be a public run")}
+
+        :error ->
+          {:halt, schema_err("missing required public run #{name}")}
+      end
+    end)
+  end
+
+  defp resolve_data_ty(name, ty_ctx) do
+    case Muro.Emit.Wgsl.Structured.resolve_ty({:var, name}, ty_ctx) do
+      {:ok, ty} -> {:ok, ty}
+      {:error, reason} -> schema_err("#{name} cannot be lowered to WGSL: #{reason}")
+    end
+  end
+
+  defp check_wide_128(name, ty_ctx) do
+    with {:ok, ty} <- resolve_data_ty(name, ty_ctx) do
+      case ty do
+        {:struct, ^name, _, [{_, :u32}, {_, :u32}, {_, :u32}, {_, :u32}]} ->
+          {:ok, ty}
+
+        _ ->
+          schema_err("#{name} must be a single-constructor struct of four U32 limbs")
+      end
+    end
+  end
+
+  defp check_joint_torque(ty_ctx) do
+    with {:ok, ty} <- resolve_data_ty("JointTorqueW", ty_ctx) do
+      case ty do
+        {:enum, "JointTorqueW", ["twNeg", "twZero", "twPos"]} ->
+          {:ok, ty}
+
+        _ ->
+          schema_err("JointTorqueW must be a nullary enum with constructors twNeg, twZero, twPos")
+      end
+    end
+  end
+
+  defp extract_hc_state(ty_ctx, i128_ty) do
+    with {:ok, ty} <- resolve_data_ty("HCStateW", ty_ctx) do
+      case ty do
+        {:struct, "HCStateW", _, [{_, qpos_ty}, {_, qvel_ty}, {_, :u32}]} ->
+          with {:ok, num_qpos} <- count_i128_vec_fields("HCStateW.qpos", qpos_ty, i128_ty),
+               {:ok, num_qvel} <- count_i128_vec_fields("HCStateW.qvel", qvel_ty, i128_ty) do
+            state_dims = num_qpos + num_qvel
+
+            if num_qpos == @supported_qpos and num_qvel == @supported_qvel do
+              qpos_words = Muro.Emit.Wgsl.Structured.type_words(qpos_ty)
+              qvel_words = Muro.Emit.Wgsl.Structured.type_words(qvel_ty)
+              state_words = Muro.Emit.Wgsl.Structured.type_words(ty)
+
+              {:ok, ty,
+               %{
+                 num_qpos: num_qpos,
+                 num_qvel: num_qvel,
+                 state_dims: state_dims,
+                 state_words: state_words,
+                 final_x_word_in_state: 0,
+                 final_st_word_in_state: qpos_words + qvel_words
+               }}
+            else
+              schema_err(
+                "HCStateW has #{state_dims}D state (#{num_qpos} qpos + #{num_qvel} qvel I128 fields); " <>
+                  "expected #{@supported_qpos + @supported_qvel}D (#{@supported_qpos} qpos + #{@supported_qvel} qvel)"
+              )
+            end
+          end
+
+        _ ->
+          schema_err("HCStateW must be a single-constructor struct of (qpos, qvel, st : U32)")
+      end
+    end
+  end
+
+  defp count_i128_vec_fields(label, {:struct, _, _, fields}, i128_ty) when fields != [] do
+    if Enum.all?(fields, fn {_, fty} -> fty == i128_ty end) do
+      {:ok, length(fields)}
+    else
+      schema_err("#{label} must be a single-constructor struct of I128 fields")
+    end
+  end
+
+  defp count_i128_vec_fields(label, _other, _i128_ty) do
+    schema_err("#{label} must be a single-constructor struct of I128 fields")
+  end
+
+  defp extract_phase_policy(ty_ctx) do
+    with {:ok, ty} <- resolve_data_ty("PhasePolicyW", ty_ctx) do
+      case ty do
+        {:struct, "PhasePolicyW", _, [{_, :u32} | joint_fields]}
+        when joint_fields != [] ->
+          if Enum.all?(joint_fields, fn {_, fty} -> fty == :u32 end) do
+            num_joints = length(joint_fields)
+
+            if num_joints == @supported_joints do
+              {:ok, ty, num_joints}
+            else
+              schema_err(
+                "PhasePolicyW has #{num_joints} joint field(s); expected #{@supported_joints}"
+              )
+            end
+          else
+            schema_err("PhasePolicyW fields must all have type U32")
+          end
+
+        _ ->
+          schema_err(
+            "PhasePolicyW must be a single-constructor struct of (period : U32, j0..j5 : U32)"
+          )
+      end
+    end
+  end
+
+  defp check_action_type(ty_ctx, torque_ty, num_joints) do
+    with {:ok, ty} <- resolve_data_ty("ActionW", ty_ctx) do
+      case ty do
+        {:struct, "ActionW", "mkActW", fields} ->
+          cond do
+            not Enum.all?(fields, fn {_, fty} -> fty == torque_ty end) ->
+              schema_err("ActionW fields must all have type JointTorqueW")
+
+            length(fields) != num_joints ->
+              schema_err(
+                "ActionW has #{length(fields)} joint field(s), which does not match PhasePolicyW (#{num_joints})"
+              )
+
+            true ->
+              :ok
+          end
+
+        _ ->
+          schema_err(
+            "ActionW must be a single-constructor struct mkActW with #{num_joints} JointTorqueW fields"
+          )
+      end
+    end
+  end
+
+  defp check_feedback_rule(ty_ctx, i128_ty) do
+    with {:ok, ty} <- resolve_data_ty("FeedbackRuleW", ty_ctx) do
+      expected = [:u32, :i64, :u32, :i64, i128_ty, :u32, :u32, :u32]
+
+      case ty do
+        {:struct, "FeedbackRuleW", _, fields} ->
+          if Enum.map(fields, &elem(&1, 1)) == expected do
+            {:ok, ty}
+          else
+            schema_err(
+              "FeedbackRuleW fields must have types (U32, I64, U32, I64, I128, U32, U32, U32)"
+            )
+          end
+
+        _ ->
+          schema_err("FeedbackRuleW must be a single-constructor struct")
+      end
+    end
+  end
+
+  defp check_feedback_policy(ty_ctx, phase_pol_ty, fb_rule_ty) do
+    with {:ok, ty} <- resolve_data_ty("FeedbackPolicyW", ty_ctx) do
+      case ty do
+        {:struct, "FeedbackPolicyW", _, [{_, ^phase_pol_ty}, {_, ^fb_rule_ty}, {_, ^fb_rule_ty}]} ->
+          {:ok, ty}
+
+        _ ->
+          schema_err(
+            "FeedbackPolicyW must be a single-constructor struct of (PhasePolicyW, FeedbackRuleW, FeedbackRuleW)"
+          )
+      end
+    end
+  end
+
+  defp check_rollout_in(name, ty_ctx, hc_state_ty, pol_ty, i128_ty) do
+    with {:ok, ty} <- resolve_data_ty(name, ty_ctx) do
+      case ty do
+        {:struct, ^name, _, [{_, ^hc_state_ty}, {_, ^pol_ty}, {_, ^i128_ty}]} ->
+          {:ok, Muro.Emit.Wgsl.Structured.type_words(ty)}
+
+        _ ->
+          schema_err("#{name} must be a single-constructor struct of (HCStateW, policy, I128)")
+      end
+    end
+  end
+
+  defp extract_rollout_out(ty_ctx, hc_state_ty, i128_ty, u128_ty, state_info) do
+    with {:ok, ty} <- resolve_data_ty("RolloutOutW", ty_ctx) do
+      case ty do
+        {:struct, "RolloutOutW", _, fields} ->
+          {offsets, total_words} =
+            Enum.reduce(fields, {%{}, 0}, fn {_fname, fty}, {acc, word_off} ->
+              key =
+                cond do
+                  fty == hc_state_ty -> :final_state
+                  fty == i128_ty -> :ret
+                  fty == u128_ty -> :max_pitch
+                  fty == :u32 -> :first_fail
+                  true -> :other
+                end
+
+              acc2 = Map.update(acc, key, [word_off], &[word_off | &1])
+              {acc2, word_off + Muro.Emit.Wgsl.Structured.type_words(fty)}
+            end)
+
+          case offsets do
+            %{
+              final_state: [fs_w],
+              ret: [ret_w],
+              max_pitch: [mp_w],
+              first_fail: [ff_w]
+            }
+            when map_size(offsets) == 4 ->
+              {:ok,
+               %{
+                 rollout_out_words: total_words,
+                 final_x_byte_off: (fs_w + state_info.final_x_word_in_state) * 4,
+                 final_st_byte_off: (fs_w + state_info.final_st_word_in_state) * 4,
+                 ret_byte_off: ret_w * 4,
+                 max_pitch_byte_off: mp_w * 4,
+                 first_fail_byte_off: ff_w * 4
+               }}
+
+            _ ->
+              schema_err(
+                "RolloutOutW must be a single-constructor struct with exactly four live fields of types HCStateW, I128, U128, and U32"
+              )
+          end
+
+        _ ->
+          schema_err("RolloutOutW must be a single-constructor struct")
+      end
+    end
+  end
+
+  defp check_rollout_kernel(run_map, name, in_type) do
+    defn = Map.fetch!(run_map, name)
+    {live_doms, ret_ty} = peel_live_pi(defn.type)
+
+    case {live_doms, ret_ty} do
+      {[:nat, {:app, {:app, {:var, "Vec"}, {:var, ^in_type}}, _}],
+       {:app, {:app, {:var, "Vec"}, {:var, "RolloutOutW"}}, _}} ->
+        :ok
+
+      _ ->
+        schema_err(
+          "#{name} must have type Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec #{in_type} n) → Vec RolloutOutW n"
+        )
+    end
+  end
+
+  defp peel_live_pi(ty, acc \\ [])
+
+  defp peel_live_pi({:pi, :erased, _dom, _name, cod}, acc), do: peel_live_pi(cod, acc)
+  defp peel_live_pi({:pi, _qty, dom, _name, cod}, acc), do: peel_live_pi(cod, [dom | acc])
+  defp peel_live_pi(ret, acc), do: {Enum.reverse(acc), ret}
+
+  defp load_book_for_schema(path, opts, fuel) do
+    case Keyword.fetch(opts, :book) do
+      {:ok, book} when is_list(book) -> {:ok, book}
+      _ -> Muro.Load.file(path, fuel: fuel)
+    end
   end
 
   @doc false
@@ -47,53 +428,64 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     run_feedback = Keyword.get(opts, :run_feedback, true)
     quiet = Keyword.get(opts, :quiet, false)
 
-    t0 = System.monotonic_time(:millisecond)
+    with {:ok, book} <-
+           (case load_book_for_schema(path, opts, fuel) do
+              {:ok, b} -> {:ok, b}
+              {:error, msg} -> {:error, :book, msg}
+            end),
+         {:ok, schema} <-
+           (case validate_schema(book) do
+              {:ok, s} -> {:ok, s}
+              {:error, msg} -> {:error, :usage, msg}
+            end) do
+      t0 = System.monotonic_time(:millisecond)
 
-    work_dir =
-      Path.join(System.tmp_dir!(), "muro_hc_gpu_synth_#{System.unique_integer([:positive])}")
+      work_dir =
+        Path.join(System.tmp_dir!(), "muro_hc_gpu_synth_#{System.unique_integer([:positive])}")
 
-    File.rm_rf!(work_dir)
-    File.mkdir_p!(work_dir)
-
-    try do
-      log(quiet, "muro.synth (gpu-rollout): emitting WGSL crate from #{path}...")
-
-      case Muro.emit_wgsl(path, out: work_dir) do
-        {:error, reason} ->
-          {:error, :usage, "WGSL emission failed: #{inspect(reason)}"}
-
-        {:ok, _files} ->
-          crate_name = path |> Path.basename(".muro") |> Muro.Emit.WgslHost.package_name()
-
-          case start_worker(work_dir, crate_name, quiet) do
-            {:error, msg} ->
-              {:error, :usage, msg}
-
-            {:ok, worker} ->
-              try do
-                search_result =
-                  run_search(worker, work_dir, %{
-                    periods: periods,
-                    stage1_budget: stage1_budget,
-                    stage1_horizon: stage1_horizon,
-                    cegis_horizon: cegis_horizon,
-                    verify_mid_horizon: verify_mid_horizon,
-                    verify_full_horizon: verify_full_horizon,
-                    max_cegar_rounds: max_cegar_rounds,
-                    max_coord_sweeps: max_coord_sweeps,
-                    run_feedback: run_feedback,
-                    quiet: quiet,
-                    t0: t0
-                  })
-
-                finalize_result(path, anchor, regen_cmd, checker, fuel, search_result)
-              after
-                stop_worker(worker)
-              end
-          end
-      end
-    after
       File.rm_rf!(work_dir)
+      File.mkdir_p!(work_dir)
+
+      try do
+        log(quiet, "muro.synth (gpu-rollout): emitting WGSL crate from #{path}...")
+
+        case Muro.emit_wgsl(path, out: work_dir) do
+          {:error, reason} ->
+            {:error, :usage, "WGSL emission failed: #{inspect(reason)}"}
+
+          {:ok, _files} ->
+            crate_name = path |> Path.basename(".muro") |> Muro.Emit.WgslHost.package_name()
+
+            case start_worker(work_dir, crate_name, schema, quiet) do
+              {:error, msg} ->
+                {:error, :usage, msg}
+
+              {:ok, worker} ->
+                try do
+                  search_result =
+                    run_search(worker, work_dir, schema, %{
+                      periods: periods,
+                      stage1_budget: stage1_budget,
+                      stage1_horizon: stage1_horizon,
+                      cegis_horizon: cegis_horizon,
+                      verify_mid_horizon: verify_mid_horizon,
+                      verify_full_horizon: verify_full_horizon,
+                      max_cegar_rounds: max_cegar_rounds,
+                      max_coord_sweeps: max_coord_sweeps,
+                      run_feedback: run_feedback,
+                      quiet: quiet,
+                      t0: t0
+                    })
+
+                  finalize_result(path, anchor, regen_cmd, checker, fuel, search_result)
+                after
+                  stop_worker(worker)
+                end
+            end
+        end
+      after
+        File.rm_rf!(work_dir)
+      end
     end
   end
 
@@ -101,9 +493,9 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   # Generic Unseeded CEGIS + CEGAR Search on GPU
   # ---------------------------------------------------------------------------
 
-  defp run_search(worker, work_dir, cfg) do
-    # Deterministic reset + 19 perturbed starts from [-0.1, 0.1]^18 (MuJoCo reset box)
-    verify_starts = build_reset_starts(20)
+  defp run_search(worker, work_dir, schema, cfg) do
+    # Deterministic reset + 19 perturbed starts from [-0.1, 0.1]^(num_qpos + num_qvel)
+    verify_starts = build_reset_starts(20, schema)
     # Initial CEGAR working set: nominal reset + 3 perturbed starts
     cex_indices = [0, 1, 2, 3]
 
@@ -807,7 +1199,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   end
 
   defp joint_diff(%{joints: a}, %{joints: b}) do
-    Enum.count(0..5, fn j -> elem(a, j).wave != elem(b, j).wave end)
+    Enum.count(0..(tuple_size(a) - 1), fn j -> elem(a, j).wave != elem(b, j).wave end)
   end
 
   defp rank_key(item) do
@@ -817,21 +1209,21 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     {all_ok, item.upright_count, item.min_fail_step, robust}
   end
 
-  # Deterministic reset state + 19 perturbed starts in [-0.1, 0.1]^18 (MuJoCo reset box)
-  defp build_reset_starts(count) do
-    zero = %{qpos: List.duplicate(0, 9), qvel: List.duplicate(0, 9)}
+  # Deterministic reset state + (count - 1) perturbed starts in [-0.1, 0.1]^(num_qpos + num_qvel)
+  defp build_reset_starts(count, %{num_qpos: nq, num_qvel: nv}) do
+    zero = %{qpos: List.duplicate(0, nq), qvel: List.duplicate(0, nv)}
 
     {perturbed, _} =
       Enum.map_reduce(1..(count - 1)//1, 20_260_001, fn _, rng ->
         {qs, r1} =
-          Enum.map_reduce(0..8, rng, fn _, r ->
+          Enum.map_reduce(0..(nq - 1), rng, fn _, r ->
             r2 = lcg_next(r)
             u = Bitwise.band(Bitwise.bsr(r2, 16), 0xFFFFFF) / 0x1000000
             {round((2.0 * u - 1.0) * 0.1 * @scale), r2}
           end)
 
         {vs, r2} =
-          Enum.map_reduce(0..8, r1, fn _, r ->
+          Enum.map_reduce(0..(nv - 1), r1, fn _, r ->
             r3 = lcg_next(r)
             u = Bitwise.band(Bitwise.bsr(r3, 16), 0xFFFFFF) / 0x1000000
             {round((2.0 * u - 1.0) * 0.1 * @scale), r3}
@@ -964,11 +1356,11 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     )
   end
 
-  defp encode_phase_policy(%{period: p, joints: {j0, j1, j2, j3, j4, j5}}) do
-    <<p::little-unsigned-32, pack_joint_u32(j0)::little-unsigned-32,
-      pack_joint_u32(j1)::little-unsigned-32, pack_joint_u32(j2)::little-unsigned-32,
-      pack_joint_u32(j3)::little-unsigned-32, pack_joint_u32(j4)::little-unsigned-32,
-      pack_joint_u32(j5)::little-unsigned-32>>
+  defp encode_phase_policy(%{period: p, joints: joints}) do
+    [
+      <<p::little-unsigned-32>>,
+      Enum.map(Tuple.to_list(joints), fn j -> <<pack_joint_u32(j)::little-unsigned-32>> end)
+    ]
   end
 
   defp encode_feedback_rule(r) do
@@ -1013,10 +1405,14 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   # Persistent Rust wgpu Worker Management (ZERO hand-written physics!)
   # ---------------------------------------------------------------------------
 
-  defp start_worker(work_dir, crate_name, quiet) do
+  defp start_worker(work_dir, crate_name, schema, quiet) do
     bin_dir = Path.join(work_dir, "src/bin")
     File.mkdir_p!(bin_dir)
-    File.write!(Path.join(bin_dir, "muro_hc_gpu_worker.rs"), worker_rust_src(crate_name))
+
+    File.write!(
+      Path.join(bin_dir, "muro_hc_gpu_worker.rs"),
+      worker_rust_src(crate_name, schema)
+    )
 
     target_dir = Path.join(System.tmp_dir!(), "muro_gpu_target")
     File.mkdir_p!(target_dir)
@@ -1130,10 +1526,17 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   end
 
   @doc false
-  def worker_rust_src(crate_name) when is_binary(crate_name) do
+  def worker_rust_src(crate_name, schema \\ @default_hc_schema)
+      when is_binary(crate_name) and is_map(schema) do
     """
     use #{crate_name}::{
         FeedbackRolloutInW, Gpu, PhaseRolloutInW, RolloutOutW,
+    };
+
+    const _: () = {
+        assert!(PhaseRolloutInW::WORDS == #{schema.phase_in_words});
+        assert!(FeedbackRolloutInW::WORDS == #{schema.feedback_in_words});
+        assert!(RolloutOutW::WORDS == #{schema.rollout_out_words});
     };
     """ <>
       ~S"""
@@ -1254,15 +1657,16 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           let stride = RolloutOutW::WORDS * 4;
           for i in 0..(lanes as usize) {
               let rec = &view[i * stride..(i + 1) * stride];
-              // final_x = words[0..4] (bytes 0..16), final_st = words[72] (bytes 288..292)
-              // totalReturn = words[73..77] (bytes 292..308)
-              // maxAbsPitch = words[77..81] (bytes 308..324)
-              // firstFailStep = words[81] (bytes 324..328)
-              summary.extend_from_slice(&rec[292..308]); // ret i128 (16B)
-              summary.extend_from_slice(&rec[308..324]); // max_pitch u128 (16B)
-              summary.extend_from_slice(&rec[324..328]); // first_fail u32 (4B)
-              summary.extend_from_slice(&rec[0..16]);    // final_x i128 (16B)
-              summary.extend_from_slice(&rec[288..292]); // final_st u32 (4B)
+      """ <>
+      """
+              // Summary byte offsets derived from the book's RolloutOutW and HCStateW definitions.
+              summary.extend_from_slice(&rec[#{schema.ret_byte_off}..#{schema.ret_byte_off + 16}]); // ret i128 (16B)
+              summary.extend_from_slice(&rec[#{schema.max_pitch_byte_off}..#{schema.max_pitch_byte_off + 16}]); // max_pitch u128 (16B)
+              summary.extend_from_slice(&rec[#{schema.first_fail_byte_off}..#{schema.first_fail_byte_off + 4}]); // first_fail u32 (4B)
+              summary.extend_from_slice(&rec[#{schema.final_x_byte_off}..#{schema.final_x_byte_off + 16}]); // final_x i128 (16B)
+              summary.extend_from_slice(&rec[#{schema.final_st_byte_off}..#{schema.final_st_byte_off + 4}]); // final_st u32 (4B)
+      """ <>
+      ~S"""
           }
           drop(view);
           stg.unmap();
