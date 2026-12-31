@@ -1,0 +1,82 @@
+-- clifford.muro: proved Cl(3,0) Clifford algebra example and quotient tower.
+--
+-- Imports std:clifford.muro, which formalizes Cl(3,0) over exact rationals:
+--   - Cl3 := Quot ClExpr ClRel (walled set-quotient specification with
+--     algebra laws, v * v = scal(Q(v)), set truncation, eliminator cl3Rec,
+--     and universal property with uniqueness).
+--   - MV / MVQ (8-component blade multivector implementation with a XOR b
+--     index and swap-count sign table).
+--   - Equivalence Cl3 <-> MVQ (clToBlade, bladeToCl, two-sided inverses,
+--     transport theorems) and sanity lemmas (grade involution, reversion,
+--     anticommutation e_i e_j = -e_j e_i, vector norm).
+--
+-- Following examples/path_quot_tower.muro, certifiedCl3Mul accepts an erased
+-- quotient-equivalence witness across the wall and runs the fast concrete
+-- blade product mvMul at runtime. Every spec/evidence term erases before emit.
+
+import "std:clifford.muro"
+
+-- Concrete run entry points over the fast 8-blade multivector representation.
+def cl3Product : run Π (+a : MV) → Π (+b : MV) → MV :=
+  λ (+a : MV) → λ (+b : MV) → mvMul a b
+
+def cl3GradeInvRun : run Π (+a : MV) → MV :=
+  λ (+a : MV) → mvGradeInv a
+
+def cl3RevRun : run Π (+a : MV) → MV :=
+  λ (+a : MV) → mvRev a
+
+def cl3VecNormSqRun : run Π (+v : Vec3) → Rat :=
+  λ (+v : Vec3) → mvVecNormSq v
+
+def cl3BladeSign : run Π (+a : Blade) → Π (+b : Blade) → Bool :=
+  λ (+a : Blade) → λ (+b : Blade) → bladeNeg a b
+
+def cl3BladeIndex : run Π (+a : Blade) → Π (+b : Blade) → Blade :=
+  λ (+a : Blade) → λ (+b : Blade) → bladeXor a b
+
+-- Quotient-tower certified run entry point: accepts an erased (-) Cl3
+-- agreement proof across the wall and executes mvMul at run time.
+def certifiedCl3Mul : run Π (+a : MV) → Π (+b : MV) →
+                          Π (-proof : {mvToCl (mvMul a b) ≡ clMul (mvToCl a) (mvToCl b) : (_ : I) → Cl3}) →
+                          MV :=
+  λ (+a : MV) → λ (+b : MV) → λ (-_ : {mvToCl (mvMul a b) ≡ clMul (mvToCl a) (mvToCl b) : (_ : I) → Cl3}) →
+    mvMul a b
+
+def runCertifiedExample : run MV :=
+  certifiedCl3Mul mvE1 mvE2 (cl3RunMulAgree mvE1 mvE2)
+
+-- Evidence specializing the universal property, equivalence, and sanity theorems.
+def exampleEquiv : evidence Cl3EquivSpec := cl3Equiv
+def exampleGradeInv : evidence Cl3GradeInvSpec := cl3GradeInvSpec
+def exampleRev : evidence Cl3RevSpec := cl3RevSpec
+def exampleVecNorm : evidence Cl3VecNormSpec := cl3VecNormSpec
+
+def exampleAnticomm12 : evidence {mvqMul mvqE1 mvqE2 ≡ mvqNeg (mvqMul mvqE2 mvqE1) : (_ : I) → MVQ} :=
+  mvqBasis-anticomm ax1 ax2 tt
+
+def exampleAnticomm13 : evidence {mvqMul mvqE1 mvqE3 ≡ mvqNeg (mvqMul mvqE3 mvqE1) : (_ : I) → MVQ} :=
+  mvqBasis-anticomm ax1 ax3 tt
+
+def exampleAnticomm23 : evidence {mvqMul mvqE2 mvqE3 ≡ mvqNeg (mvqMul mvqE3 mvqE2) : (_ : I) → MVQ} :=
+  mvqBasis-anticomm ax2 ax3 tt
+
+def exampleTransportRevMul : evidence Π (m : MVQ) → Π (n : MVQ) →
+                                      {mvqRev (mvqMul m n) ≡ mvqMul (mvqRev n) (mvqRev m) : (_ : I) → MVQ} :=
+  mvqRev-mul
+
+def exampleTransportGradeInvMul : evidence Π (m : MVQ) → Π (n : MVQ) →
+                                           {mvqGradeInv (mvqMul m n)
+                                            ≡ mvqMul (mvqGradeInv m) (mvqGradeInv n) : (_ : I) → MVQ} :=
+  mvqGradeInv-mul
+
+-- Closed kernel-checked computations.
+def ex-certified-e12 : evidence {runCertifiedExample ≡ mvE12 : MV} := refl
+def ex-e2-e1 : evidence {cl3Product mvE2 mvE1 ≡ mvNeg mvE12 : MV} := refl
+def ex-e123-sq : evidence {cl3Product mvE123 mvE123 ≡ mvNeg mvOne : MV} := refl
+def ex-rev-e123 : evidence {cl3RevRun mvE123 ≡ mvNeg mvE123 : MV} := refl
+def ex-gradeInv-e12 : evidence {cl3GradeInvRun mvE12 ≡ mvE12 : MV} := refl
+def ex-norm-122 : evidence {cl3VecNormSqRun (vec3 (ratOfNat 1) (ratOfNat 2) (ratOfNat 2)) ≡ ratOfNat 9 : Rat} := refl
+def ex-norm-rational : evidence
+  {ratEqBool (cl3VecNormSqRun (vec3 (rat 1 0 1) (rat 1 0 2) (rat 1 0 5))) (rat 14 0 35) ≡ true : Bool} :=
+  refl
