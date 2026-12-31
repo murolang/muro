@@ -400,8 +400,14 @@ defmodule Muro.Synth.Numeric.GpuRollout do
 
   defp peel_live_pi(ty, acc \\ [])
 
-  defp peel_live_pi({:pi, :erased, _dom, _name, cod}, acc), do: peel_live_pi(cod, acc)
-  defp peel_live_pi({:pi, _qty, dom, _name, cod}, acc), do: peel_live_pi(cod, [dom | acc])
+  defp peel_live_pi({:pi, qty, dom, _name, cod}, acc) do
+    if Muro.Grade.kernel_qty(qty) == :erased do
+      peel_live_pi(cod, acc)
+    else
+      peel_live_pi(cod, [dom | acc])
+    end
+  end
+
   defp peel_live_pi(ret, acc), do: {Enum.reverse(acc), ret}
 
   defp load_book_for_schema(path, opts, fuel) do
@@ -417,6 +423,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     anchor = Keyword.get(opts, :anchor, Path.dirname(Path.expand(path)))
     regen_cmd = Keyword.get(opts, :regen_cmd)
     checker = Keyword.get(opts, :checker, fn file, f -> Muro.check_file(file, fuel: f) end)
+    worker_starter = Keyword.get(opts, :worker_starter, &start_worker/4)
     periods = Keyword.get(opts, :periods, @periods)
     stage1_budget = Keyword.get(opts, :stage1_budget, %{2 => 512, 4 => 1024, 6 => 768, 8 => 768})
     stage1_horizon = Keyword.get(opts, :stage1_horizon, 60)
@@ -449,14 +456,14 @@ defmodule Muro.Synth.Numeric.GpuRollout do
       try do
         log(quiet, "muro.synth (gpu-rollout): emitting WGSL crate from #{path}...")
 
-        case Muro.emit_wgsl(path, out: work_dir) do
+        case Muro.emit_wgsl(path, out: work_dir, fuel: fuel) do
           {:error, reason} ->
             {:error, :usage, "WGSL emission failed: #{inspect(reason)}"}
 
           {:ok, _files} ->
             crate_name = path |> Path.basename(".muro") |> Muro.Emit.WgslHost.package_name()
 
-            case start_worker(work_dir, crate_name, schema, quiet) do
+            case worker_starter.(work_dir, crate_name, schema, quiet) do
               {:error, msg} ->
                 {:error, :usage, msg}
 

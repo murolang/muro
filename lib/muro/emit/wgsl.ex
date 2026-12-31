@@ -636,38 +636,39 @@ defmodule Muro.Emit.Wgsl do
   # Resolve free parameter references in a vector length expression by
   # positional id, stopping at local binders in @binder_tags so shadowed
   # names inside compound lengths stay distinct.
-  defp resolve_len(term, scope) when map_size(scope) == 0, do: term
+  @doc false
+  def resolve_len(term, scope) when map_size(scope) == 0, do: term
 
-  defp resolve_len({:var, name}, scope) do
+  def resolve_len({:var, name}, scope) do
     case Map.fetch(scope, name) do
       {:ok, id} -> {:param, id}
       :error -> {:var, name}
     end
   end
 
-  defp resolve_len({:lam, q, ty, bname, body}, scope) do
+  def resolve_len({:lam, q, ty, bname, body}, scope) do
     {:lam, q, resolve_len(ty, scope), bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:pi, q, ty, bname, body}, scope) do
+  def resolve_len({:pi, q, ty, bname, body}, scope) do
     {:pi, q, resolve_len(ty, scope), bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:letp, e, a, b, body}, scope) do
+  def resolve_len({:letp, e, a, b, body}, scope) do
     inner = scope |> Map.delete(a) |> Map.delete(b)
     {:letp, resolve_len(e, scope), a, b, resolve_len(body, inner)}
   end
 
-  defp resolve_len({:nu, bname, body}, scope) do
+  def resolve_len({:nu, bname, body}, scope) do
     {:nu, bname, resolve_len(body, Map.delete(scope, bname))}
   end
 
-  defp resolve_len({:mnat, e, x, p, z, y, s}, scope) do
+  def resolve_len({:mnat, e, x, p, z, y, s}, scope) do
     {:mnat, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), resolve_len(z, scope),
      y, resolve_len(s, Map.delete(scope, y))}
   end
 
-  defp resolve_len({tag, e, x, p, bs}, scope) when tag in [:mdata, :mwbool, :mopt] do
+  def resolve_len({tag, e, x, p, bs}, scope) when tag in [:mdata, :mwbool, :mopt] do
     bs2 =
       Enum.map(bs, fn {ctor, binders, body} ->
         inner = if is_list(binders), do: Map.drop(scope, binders), else: scope
@@ -677,50 +678,50 @@ defmodule Muro.Emit.Wgsl do
     {tag, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), bs2}
   end
 
-  defp resolve_len({:memp, e, x, p}, scope) do
+  def resolve_len({:memp, e, x, p}, scope) do
     {:memp, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x))}
   end
 
-  defp resolve_len({:munit, e, x, p, u}, scope) do
+  def resolve_len({:munit, e, x, p, u}, scope) do
     {:munit, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)),
      resolve_len(u, scope)}
   end
 
-  defp resolve_len({:rwt, e, x, p, t}, scope) do
+  def resolve_len({:rwt, e, x, p, t}, scope) do
     {:rwt, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), resolve_len(t, scope)}
   end
 
-  defp resolve_len({:matom, e, x, p, bs}, scope) do
+  def resolve_len({:matom, e, x, p, bs}, scope) do
     bs2 = Enum.map(bs, fn {ctor, body} -> {ctor, resolve_len(body, scope)} end)
     {:matom, resolve_len(e, scope), x, resolve_len(p, Map.delete(scope, x)), bs2}
   end
 
-  defp resolve_len({:pathp, x, ty, a, b}, scope) do
+  def resolve_len({:pathp, x, ty, a, b}, scope) do
     {:pathp, x, resolve_len(ty, Map.delete(scope, x)), resolve_len(a, scope),
      resolve_len(b, scope)}
   end
 
-  defp resolve_len({:plam, x, body}, scope) do
+  def resolve_len({:plam, x, body}, scope) do
     {:plam, x, resolve_len(body, Map.delete(scope, x))}
   end
 
-  defp resolve_len({:coe, r, s, i, a, e}, scope) do
+  def resolve_len({:coe, r, s, i, a, e}, scope) do
     {:coe, resolve_len(r, scope), resolve_len(s, scope), i, resolve_len(a, Map.delete(scope, i)),
      resolve_len(e, scope)}
   end
 
-  defp resolve_len({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, scope) do
+  def resolve_len({:hcom, r, s, j, a, x, k0, u0, k1, u1, jc, c}, scope) do
     {:hcom, resolve_len(r, scope), resolve_len(s, scope), j, resolve_len(a, Map.delete(scope, j)),
      resolve_len(x, scope), k0, resolve_len(u0, Map.delete(scope, k0)), k1,
      resolve_len(u1, Map.delete(scope, k1)), jc, resolve_len(c, Map.delete(scope, jc))}
   end
 
-  defp resolve_len(t, scope) when is_tuple(t) do
+  def resolve_len(t, scope) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.map(&resolve_len(&1, scope)) |> List.to_tuple()
   end
 
-  defp resolve_len(t, scope) when is_list(t), do: Enum.map(t, &resolve_len(&1, scope))
-  defp resolve_len(other, _scope), do: other
+  def resolve_len(t, scope) when is_list(t), do: Enum.map(t, &resolve_len(&1, scope))
+  def resolve_len(other, _scope), do: other
 
   defp vec_len_param_ids(vecs) do
     Enum.reduce(vecs, MapSet.new(), fn entry, acc ->

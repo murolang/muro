@@ -2486,6 +2486,284 @@ defmodule Muro.EmitWgslTest do
     assert lib_rs =~ "pub const WORDS: usize = 1;"
   end
 
+  test "structured WGSL handles shadowed ggen/Vec lengths, refuses non-parameter ggen lengths, dead Vec Nat, and empty data" do
+    src = """
+    import "std:gpu.muro"
+
+    data Void : Type where
+
+    def genShadowNat : run Π (+n : Nat) → Π (+n : Nat) → Vec U64 n :=
+      λ (+n : Nat) → λ (+n : Nat) →
+        ggen U64 n (λ (i : Fin n) → toU64 7)
+
+    def genShadowNatBody : run Π (+n : Nat) → Π (+n : Nat) → Vec U64 n :=
+      λ (+n : Nat) → λ (+n : Nat) →
+        ggen U64 n (λ (i : Fin n) → toU64 n)
+
+    def shadowErasedVecLen : run Π (+n : Nat) → Π (-n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+n : Nat) → λ (-n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def genConstLen : run Π (+k : Nat) → Vec U64 4 :=
+      λ (+k : Nat) →
+        ggen U64 4 (λ (i : Fin 4) → toU64 7)
+
+    def genSucLen : run Π (+n : Nat) → Vec U64 (suc n) :=
+      λ (+n : Nat) →
+        ggen U64 (suc n) (λ (i : Fin (suc n)) → toU64 7)
+
+    def shadowVecNat : run Π (+n : Nat) → Π (xs : Vec U64 n) → Π (+n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (+n : Nat) → λ (xs : Vec U64 n) → λ (+n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def sucVecLen : run Π (+m : Nat) → Π (xs : Vec U64 (suc m)) → Vec U64 (suc m) :=
+      λ (+m : Nat) → λ (xs : Vec U64 (suc m)) →
+        gmap U64 U64 (suc m) (λ (x : U64) → x) xs
+
+    def deadVecNat : run Π (-n : Nat) → Π (xs : Vec Nat n) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (-n : Nat) → λ (xs : Vec Nat n) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → x) xs
+
+    def mapVoid : run Π (-n : Nat) → Π (xs : Vec Void n) → Vec Void n :=
+      λ (-n : Nat) → λ (xs : Vec Void n) →
+        gmap Void Void n (λ (x : Void) → x) xs
+    """
+
+    dir = tmp("struct_len_shadow")
+    muro_path = Path.join(dir, "struct_len_shadow.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, text} = Muro.emit_wgsl(muro_path)
+
+    for ok_k <- ~w(genShadowNat genShadowNatBody shadowErasedVecLen shadowVecNat sucVecLen) do
+      assert text =~ "// kernel #{ok_k}\n", "expected #{ok_k} to emit:\n#{text}"
+      refute text =~ "// refused #{ok_k}:", "unexpected refusal of #{ok_k}"
+    end
+
+    for bad_k <- ~w(genConstLen genSucLen deadVecNat mapVoid) do
+      assert text =~ "// refused #{bad_k}:", "expected #{bad_k} to be refused:\n#{text}"
+      refute text =~ "// kernel #{bad_k}\n", "unexpected emission of #{bad_k}"
+    end
+
+    # Shadowed outer n must not be read when live inner n is referenced in ggen body.
+    gen_body_wgsl = kernel_src(text, "genShadowNatBody")
+    assert gen_body_wgsl =~ "MuroU64(params.n, 0u)"
+    refute gen_body_wgsl =~ "params.s_n"
+
+    # suc m length must not leak into WGSL Params as an unused uniform.
+    suc_vec_wgsl = kernel_src(text, "sucVecLen")
+    refute suc_vec_wgsl =~ "s_m"
+
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    # Shadowed ggen dispatches on live inner n_1, never shadowed outer n.
+    gen_fn = rust_fn_src(lib, "genShadowNat")
+    assert gen_fn =~ "pub fn genShadowNat(gpu: &Gpu, n: u32, n_1: u64)"
+    assert gen_fn =~ "let muro_n = u32::try_from(n_1)"
+    refute gen_fn =~ "u32::try_from(n)"
+
+    # Shadowed Vec with shadowed Nat length must not emit spurious assert_eq! between independent slices.
+    sh_vec_fn = rust_fn_src(lib, "shadowVecNat")
+    assert sh_vec_fn =~ "pub fn shadowVecNat(gpu: &Gpu, n: u32, xs: &[u64], xs_1: &[u64])"
+    assert sh_vec_fn =~ "let _ = xs;"
+    refute sh_vec_fn =~ "assert_eq!(xs.len(), xs_1.len()"
+
+    # Outer live +n shadowed by inner erased -n must NOT be omitted as xs's length.
+    sh_erased_fn = rust_fn_src(lib, "shadowErasedVecLen")
+    assert sh_erased_fn =~ "pub fn shadowErasedVecLen(gpu: &Gpu, n: u32, xs: &[u64])"
+
+    # suc m length is omitted from the Rust host signature.
+    suc_vec_fn = rust_fn_src(lib, "sucVecLen")
+    assert suc_vec_fn =~ "pub fn sucVecLen(gpu: &Gpu, xs: &[u64])"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 5
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+
+    # Verify at runtime with mock Gpu that genShadowNat dispatches inner n_1 and
+    # shadowVecNat accepts independent lengths on the shadowed vs live Vec parameters.
+    rustc =
+      System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc")
+
+    assert is_binary(rustc) and File.exists?(rustc), "rustc executable not found"
+    [_, rest] = String.split(lib, "fn u64_words(", parts: 2)
+    [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+    harness = """
+    #![allow(non_snake_case, dead_code)]
+    use std::cell::RefCell;
+
+    pub struct Gpu {
+        last: RefCell<Option<(u32, u32, Vec<u32>, Vec<Vec<u32>>)>>,
+    }
+
+    impl Gpu {
+        fn mock() -> Self { Self { last: RefCell::new(None) } }
+        fn last(&self) -> (u32, u32, Vec<u32>, Vec<Vec<u32>>) {
+            self.last.borrow().clone().expect("expected run call")
+        }
+    }
+
+    #[derive(Debug)]
+    pub enum GpuError { Submit }
+    enum Kind { Element, Reduce, Scan }
+    struct Job {
+        kind: Kind,
+        shader: &'static str,
+        shader_add: Option<&'static str>,
+        n: u32,
+        out_len: u32,
+        identity: u32,
+        scalars: Vec<u32>,
+        inputs: Vec<Vec<u32>>,
+    }
+
+    fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+        let out_len = job.out_len as usize;
+        *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.scalars, job.inputs));
+        Ok(vec![0; out_len])
+    }
+
+    fn u64_words(#{emitted_fns}
+
+    #[test]
+    fn shadowed_ggen_and_vec_dispatch_runtime() {
+        let gpu = Gpu::mock();
+        let out = genShadowNat(&gpu, 99, 3).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(gpu.last().0, 3);
+        assert_eq!(gpu.last().1, 6);
+
+        let out2 = shadowVecNat(&gpu, 1, &[100], &[10, 20, 30]).unwrap();
+        assert_eq!(out2.len(), 3);
+        assert_eq!(gpu.last().0, 3);
+        assert_eq!(gpu.last().1, 6);
+        assert_eq!(gpu.last().3[0].len(), 6);
+
+        let out3 = sucVecLen(&gpu, &[5, 6]).unwrap();
+        assert_eq!(out3.len(), 2);
+        assert_eq!(gpu.last().0, 2);
+        assert!(gpu.last().2.is_empty());
+    }
+    """
+
+    harness_path = Path.join(dir, "src/shadow_len_harness.rs")
+    bin_path = Path.join(dir, "shadow_len_harness")
+    File.write!(harness_path, harness)
+
+    {out, status} =
+      System.cmd(rustc, ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, out
+    {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+    assert run_status == 0, run_out
+  end
+
+  test "structured WGSL and WgslHost deduplicate colliding and runtime-reserved struct names" do
+    src = """
+    import "std:gpu.muro"
+
+    data Foo-Bar : Type where
+      mkFooDash : Π (+a : U32) → Foo-Bar
+
+    data Foo_Bar : Type where
+      mkFooUnder : Π (+b : U64) → Foo_Bar
+
+    data Foo_Bar_1 : Type where
+      mkFooOne : Π (+c : I64) → Foo_Bar_1
+
+    data Gpu : Type where
+      mkGpu : Π (+g : U32) → Gpu
+
+    data GpuError : Type where
+      mkGpuError : Π (+code : U32) → GpuError
+
+    data Ready : Type where
+      mkReady : Π (+r : U32) → Ready
+
+    data Job : Type where
+      mkJob : Π (+j : U32) → Job
+
+    data Resources : Type where
+      mkRes : Π (+gpu : Gpu) → Π (+fb1 : Foo-Bar) → Π (+fb2 : Foo_Bar) → Resources
+
+    def mapCollide : run Π (-n : Nat) → Π (xs : Vec Foo-Bar n) → Π (ys : Vec Foo_Bar n) → Vec Foo_Bar_1 n :=
+      λ (-n : Nat) → λ (xs : Vec Foo-Bar n) → λ (ys : Vec Foo_Bar n) →
+        gzip Foo-Bar Foo_Bar Foo_Bar_1 n xs
+          (λ (x : Foo-Bar) → λ (y : Foo_Bar) →
+            match x motive (λ _ → Foo_Bar_1)
+              | mkFooDash a =>
+                  (match y motive (λ _ → Foo_Bar_1)
+                    | mkFooUnder b => mkFooOne (asI64 (addi (asU64 a) b))))
+          ys
+
+    def mapGpu : run Π (-n : Nat) → Π (xs : Vec Gpu n) → Vec Gpu n :=
+      λ (-n : Nat) → λ (xs : Vec Gpu n) →
+        gmap Gpu Gpu n (λ (x : Gpu) → x) xs
+
+    def mapRuntime : run Π (-n : Nat) → Π (xs : Vec Resources n) → Vec (GpuError × (Ready × Job)) n :=
+      λ (-n : Nat) → λ (xs : Vec Resources n) →
+        gmap Resources (GpuError × (Ready × Job)) n
+          (λ (r : Resources) →
+            match r motive (λ _ → GpuError × (Ready × Job))
+              | mkRes g f1 _ =>
+                  (match g motive (λ _ → GpuError × (Ready × Job))
+                    | mkGpu v =>
+                        (match f1 motive (λ _ → GpuError × (Ready × Job))
+                          | mkFooDash a => (mkGpuError (addi v a), (mkReady v, mkJob a)))))
+          xs
+    """
+
+    dir = tmp("struct_name_dedup")
+    muro_path = Path.join(dir, "struct_name_dedup.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+
+    collide_wgsl = File.read!(Path.join(dir, "kernels/mapCollide.wgsl"))
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar {"
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar_1 {"
+    assert collide_wgsl =~ "struct MuroD_Foo_Bar_2 {"
+
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    assert lib =~ "pub struct Foo_Bar {"
+    assert lib =~ "pub struct Foo_Bar_1 {"
+    assert lib =~ "pub struct Foo_Bar_2 {"
+    assert lib =~ "pub struct Gpu {"
+    assert lib =~ "pub struct Gpu_1 {"
+    assert lib =~ "pub enum GpuError {"
+    assert lib =~ "pub struct GpuError_1 {"
+    assert lib =~ "pub struct Ready<'a> {"
+    assert lib =~ "pub struct Ready_1 {"
+    assert lib =~ "pub struct Job_1 {"
+    assert lib =~ "pub struct Resources_1 {"
+    assert lib =~ "pub fn mapGpu(gpu: &Gpu, xs: &[Gpu_1]) -> Result<Vec<Gpu_1>, GpuError>"
+
+    assert lib =~
+             "pub fn mapRuntime(gpu: &Gpu, xs: &[Resources_1]) -> Result<Vec<(GpuError_1, (Ready_1, Job_1))>, GpuError>"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 3
+    naga_check!(files)
+    cargo_check_crate!(dir)
+    cargo_clippy_crate(dir)
+  end
+
+  test "WgslHost exposes wgpu_device and wgpu_queue without emitting pub fn device" do
+    dir = tmp("host_accessors")
+    assert {:ok, _paths} = Muro.emit_wgsl("examples/gpu_kernels.muro", out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+    assert lib =~ "pub fn wgpu_device(&self) -> &wgpu::Device"
+    assert lib =~ "pub fn wgpu_queue(&self) -> &wgpu::Queue"
+    refute lib =~ "pub fn device("
+    refute lib =~ "pub fn queue("
+  end
+
   defp kernel_reason(kernels, name) do
     Enum.find(kernels, &(&1.name == name)).reason
   end

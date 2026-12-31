@@ -118,40 +118,46 @@ defmodule Muro.Emit.AsmProto do
     if first do
       {:error, first}
     else
-      try do
-        st = %{
-          ctx: ctx,
-          l: 0,
-          rod: [],
-          nullary: [],
-          used: MapSet.new(),
-          env: %{},
-          n: 0,
-          hi: 0,
-          out: 0,
-          cur: nil
-        }
+      case check_funs_scope(funs, ctx) do
+        {:error, _} = err ->
+          err
 
-        {texts, st} =
-          Enum.map_reduce(funs, st, fn fun, st ->
-            try do
-              emit_fun(fun, st)
-            catch
-              kind, reason ->
-                case AsmScope.scope_throw(kind, reason) do
-                  {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
-                  :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+        :ok ->
+          try do
+            st = %{
+              ctx: ctx,
+              l: 0,
+              rod: [],
+              nullary: [],
+              used: MapSet.new(),
+              env: %{},
+              n: 0,
+              hi: 0,
+              out: 0,
+              cur: nil
+            }
+
+            {texts, st} =
+              Enum.map_reduce(funs, st, fn fun, st ->
+                try do
+                  emit_fun(fun, st)
+                catch
+                  kind, reason ->
+                    case AsmScope.scope_throw(kind, reason) do
+                      {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+                      :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+                    end
                 end
-            end
-          end)
+              end)
 
-        {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st) ++ bss_text(st.used)}
-      catch
-        {:asm_named, name, thrown} ->
-          {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+            {:ok, texts ++ helper_texts(st.used) ++ rodata_text(st) ++ bss_text(st.used)}
+          catch
+            {:asm_named, name, thrown} ->
+              {:error, AsmScope.line(name, AsmScope.reason(thrown))}
 
-        {:nat_range, msg} ->
-          {:error, msg}
+            {:nat_range, msg} ->
+              {:error, msg}
+          end
       end
     end
   end
@@ -304,6 +310,33 @@ defmodule Muro.Emit.AsmProto do
   end
 
   @doc false
+  # Fast AST-only scope validation across all `funs` in book order, running
+  # before any instruction lowering, register allocation, or join resolution.
+  def check_funs_scope(funs, ctx) when is_list(funs) and is_map(ctx) do
+    try do
+      Enum.each(funs, fn fun ->
+        try do
+          check_scope!(fun, ctx)
+        catch
+          kind, reason ->
+            case AsmScope.scope_throw(kind, reason) do
+              {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+              :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+            end
+        end
+      end)
+
+      :ok
+    catch
+      {:asm_named, name, thrown} ->
+        {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+
+      {:nat_range, msg} ->
+        {:error, msg}
+    end
+  end
+
+  @doc false
   # `:ok` when `fun` is in this image. `{:error, line}` when it is not.
   # The line is `asm:scope: run NAME: REASON`. `{:ref, name}` when the
   # signature fits and the body names `name`, which has no signature in
@@ -311,21 +344,7 @@ defmodule Muro.Emit.AsmProto do
   def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
     if Map.has_key?(ctx.sigs, fun.name) do
       try do
-        st = %{
-          ctx: ctx,
-          l: 0,
-          rod: [],
-          nullary: [],
-          used: MapSet.new(),
-          env: %{},
-          n: 0,
-          hi: 0,
-          out: 0,
-          cur: nil
-        }
-
-        _ = emit_fun(fun, st)
-        :ok
+        check_scope!(fun, ctx)
       catch
         {:scope, {:call, name}} when is_binary(name) ->
           {:ref, name}
@@ -344,6 +363,779 @@ defmodule Muro.Emit.AsmProto do
       {:error, AsmScope.line(fun.name, detail)}
     end
   end
+
+  @doc false
+  def check_scope!(fun, ctx) when is_map(fun) and is_map(ctx) do
+    sig = scope_sig!(ctx, fun.name)
+    body = machine_term(fun, ctx)
+    check_callees!(body, ctx)
+    env = Map.new(sig.params)
+    cur? = sig.buf != :none
+    stream? = cur? and MapSet.member?(ctx.bcat.stream, fun.name)
+
+    cond do
+      sig.hidden ->
+        check_into!(body, sig.ret, env, cur?, ctx)
+
+      stream? ->
+        check_append!(body, env, cur?, ctx)
+
+      true ->
+        check_sc_as!(body, sig.ret, env, cur?, ctx)
+    end
+
+    :ok
+  end
+
+  defp check_callees!(body, ctx) do
+    body
+    |> callees([])
+    |> Enum.each(fn f ->
+      unless Map.has_key?(ctx.sigs, f), do: throw({:scope, {:call, f}})
+    end)
+  end
+
+  defp scope_sig!(ctx, f) do
+    case Map.fetch(ctx.sigs, f) do
+      {:ok, sig} -> sig
+      :error -> throw({:scope, {:call, f}})
+    end
+  end
+
+  defp scope_lookup!(env, x) do
+    case Map.fetch(env, x) do
+      {:ok, lay} -> lay
+      :error -> throw({:scope, "unbound variable #{x}"})
+    end
+  end
+
+  defp scope_class(lay, ctx), do: elem(shape(lay, ctx), 2)
+
+  defp scope_coerce!(lay, lay, _ctx), do: :ok
+  defp scope_coerce!(have_lay, :opaque, ctx), do: slot_ok!(have_lay, ctx)
+  defp scope_coerce!(:opaque, want_lay, ctx), do: slot_ok!(want_lay, ctx)
+  defp scope_coerce!(_have_lay, _want_lay, _ctx), do: :ok
+
+  defp check_bind!(val, lay, env, cur?, ctx) do
+    if scope_class(lay, ctx) == :mem do
+      check_into!(val, lay, env, cur?, ctx)
+    else
+      check_sc_as!(val, lay, env, cur?, ctx)
+    end
+  end
+
+  defp check_sc_as!({:match, s, arms}, want_lay, env, cur?, ctx) do
+    if scope_class(want_lay, ctx) == :mem,
+      do: throw({:scope, "match result is a memory value"})
+
+    check_match!(s, arms, {:sc, want_lay}, env, cur?, ctx)
+  end
+
+  defp check_sc_as!({:let, x, lay, _g, val, body}, want_lay, env, cur?, ctx) do
+    check_bind!(val, lay, env, cur?, ctx)
+    check_sc_as!(body, want_lay, Map.put(env, x, lay), cur?, ctx)
+  end
+
+  defp check_sc_as!({:letp, a, b, e, body}, want_lay, env, cur?, %{heap?: true} = ctx) do
+    check_letp!(a, b, e, body, {:sc, want_lay}, env, cur?, ctx)
+  end
+
+  defp check_sc_as!(tm, want_lay, env, cur?, ctx) do
+    have_lay = check_sc!(tm, env, cur?, ctx)
+    scope_coerce!(have_lay, want_lay, ctx)
+  end
+
+  defp check_sc!({:var, x}, env, _cur?, ctx) do
+    lay = scope_lookup!(env, x)
+
+    case shape(lay, ctx) do
+      {_w, _, cls} when cls in [:r1, :r2] -> lay
+      _ -> throw({:scope, "variable #{x} is a memory value"})
+    end
+  end
+
+  defp check_sc!(:ze, _env, _cur?, _ctx), do: :nat
+
+  defp check_sc!({:nat, n}, _env, _cur?, _ctx) when is_integer(n) and n >= 0 do
+    if n > NatPrim.u64_max(), do: throw({:nat_range, NatPrim.numeral_error()})
+    :nat
+  end
+
+  defp check_sc!({:su, t}, env, cur?, ctx) do
+    check_sc_as!(t, :nat, env, cur?, ctx)
+    :nat
+  end
+
+  defp check_sc!({:nchk, :compare, a, b}, env, cur?, ctx) do
+    check_sc_as!(a, :nat, env, cur?, ctx)
+    check_sc_as!(b, :nat, env, cur?, ctx)
+    _ = ctor_index(ctx, "Ordering", "lt")
+    _ = ctor_index(ctx, "Ordering", "eq")
+    _ = ctor_index(ctx, "Ordering", "gt")
+    {:data, "Ordering"}
+  end
+
+  defp check_sc!({:nchk, op, a, b}, env, cur?, ctx)
+       when op in [:plus, :times, :max, :min, :minus] do
+    check_sc_as!(a, :nat, env, cur?, ctx)
+    check_sc_as!(b, :nat, env, cur?, ctx)
+    :nat
+  end
+
+  defp check_sc!({:wrd, _, bool, []}, _env, _cur?, _ctx) when bool in [true, false], do: :wbool
+
+  defp check_sc!({:wrd, _, {:lit, k, _}, []}, _env, _cur?, _ctx)
+       when k in [:u8, :u32, :u64, :i64],
+       do: k
+
+  defp check_sc!({:wrd, k, op, [a, b]}, env, cur?, ctx)
+       when k in [:u8, :u32, :u64, :i64] and op in [:add, :sub, :mul, :and, :or, :xor] do
+    check_sc_as!(a, k, env, cur?, ctx)
+    check_sc_as!(b, k, env, cur?, ctx)
+    k
+  end
+
+  defp check_sc!({:wrd, k, op, [a, b]}, env, cur?, ctx)
+       when k in [:u8, :u32, :u64, :i64] and op in [:eq, :lt, :le] do
+    check_sc_as!(a, k, env, cur?, ctx)
+    check_sc_as!(b, k, env, cur?, ctx)
+    :wbool
+  end
+
+  defp check_sc!({:wrd, k, op, [a, b]}, env, cur?, ctx)
+       when k in [:u8, :u32] and op in [:div, :rem] do
+    check_sc_as!(a, k, env, cur?, ctx)
+    check_sc_as!(b, k, env, cur?, ctx)
+    {:opt, k}
+  end
+
+  defp check_sc!({:wrd, k, :not, [a]}, env, cur?, ctx) when k in [:u8, :u32, :u64, :i64] do
+    check_sc_as!(a, k, env, cur?, ctx)
+    k
+  end
+
+  defp check_sc!({:wrd, k, {:cast, k}, [a]}, env, cur?, ctx) when k in [:u8, :u32, :u64, :i64] do
+    src = check_sc!(a, env, cur?, ctx)
+
+    unless src in [:u8, :u32, :u64, :i64] or (src == :opaque and ctx.heap?) do
+      throw({:scope, AsmScope.cast_reason(src, k)})
+    end
+
+    k
+  end
+
+  defp check_sc!({:wrd, k, {:of, k}, [t]}, env, cur?, ctx) when k in [:u8, :u32, :u64, :i64] do
+    case Muro.Word.nat_closed(t) do
+      {:ok, _n} ->
+        k
+
+      :error ->
+        tlay = scope_lay_of!(t, env, ctx)
+
+        if k != :i64 and (tlay == :nat or (ctx.heap? and tlay == :opaque)) do
+          check_sc_as!(t, :nat, env, cur?, ctx)
+          k
+        else
+          throw({:scope, AsmScope.open_nat(k)})
+        end
+    end
+  end
+
+  defp check_sc!({:wrd, k, op, [a, amt]}, env, cur?, ctx)
+       when k in [:u8, :u32, :u64, :i64] and op in [:shl, :shr] do
+    case Muro.Word.nat_closed(amt) do
+      {:ok, _s} ->
+        check_sc_as!(a, k, env, cur?, ctx)
+        k
+
+      :error ->
+        throw({:scope, AsmScope.open_shift(k)})
+    end
+  end
+
+  defp check_sc!({:wrd, k, :ton, [t]}, env, cur?, ctx) when k in [:u8, :u32, :u64] do
+    check_sc_as!(t, k, env, cur?, ctx)
+    :nat
+  end
+
+  defp check_sc!({:wrd, k, :some, [t]}, env, cur?, ctx) do
+    play = if k == :opaque, do: scope_lay_of!(t, env, ctx), else: k
+    _ = shape({:opt, play}, ctx)
+
+    case scope_class(play, ctx) do
+      :r1 ->
+        check_sc_as!(t, play, env, cur?, ctx)
+        {:opt, k}
+
+      _ ->
+        throw({:scope, "wsome payload is not a one-word value"})
+    end
+  end
+
+  defp check_sc!({:wrd, _, :none, []}, _env, _cur?, _ctx), do: {:opt, :opaque}
+
+  defp check_sc!({:con, data, ctor, args}, env, cur?, ctx) do
+    cond do
+      heap_boxed?({:data, data}, ctx) ->
+        {_tag, placed, _total} = boxed_ctor_layout(data, ctor, ctx)
+
+        if length(args) != length(placed) do
+          throw({:scope, "constructor of #{data} has #{length(args)} arguments"})
+        end
+
+        Enum.each(Enum.zip(args, placed), fn {arg, {_f, flay, _off, _w}} ->
+          check_bind!(arg, flay, env, cur?, ctx)
+        end)
+
+        {:data, data}
+
+      args == [] ->
+        _ = ctor_index(ctx, data, ctor)
+        {:data, data}
+
+      length(args) == 1 ->
+        [arg] = args
+
+        case shape({:data, data}, ctx) do
+          {1, 4, :r1} ->
+            {[{_f, flay, 0}], 1, 4} = struct_of(data, ctx)
+            check_sc_as!(arg, flay, env, cur?, ctx)
+            {:data, data}
+
+          _ ->
+            throw({:scope, "constructor of #{data} is not a one-word value"})
+        end
+
+      true ->
+        throw({:scope, "constructor of #{data} is not a one-word value"})
+    end
+  end
+
+  defp check_sc!({:pair, a, b}, env, cur?, %{heap?: true} = ctx) do
+    la = check_sc!(a, env, cur?, ctx)
+    lb = check_sc!(b, env, cur?, ctx)
+    slot_ok!(la, ctx)
+    slot_ok!(lb, ctx)
+    {:pair, la, lb}
+  end
+
+  defp check_sc!({:letp, a, b, e, body}, env, cur?, %{heap?: true} = ctx) do
+    lay = scope_lay_of!({:letp, a, b, e, body}, env, ctx)
+    if scope_class(lay, ctx) == :mem, do: throw({:scope, "let of pair result is a memory value"})
+    check_letp!(a, b, e, body, {:sc, lay}, env, cur?, ctx)
+    lay
+  end
+
+  defp check_sc!({:call, f, args}, env, cur?, ctx) do
+    sig = scope_sig!(ctx, f)
+    if sig.hidden, do: throw({:scope, "call of #{f} returns a memory value"})
+    check_call!(f, sig, args, env, cur?, ctx)
+    sig.ret
+  end
+
+  defp check_sc!({:let, x, lay, _g, val, body}, env, cur?, ctx) do
+    check_bind!(val, lay, env, cur?, ctx)
+    check_sc!(body, Map.put(env, x, lay), cur?, ctx)
+  end
+
+  defp check_sc!({:match, s, arms} = tm, env, cur?, ctx) do
+    lay = scope_lay_of!(tm, env, ctx)
+    if scope_class(lay, ctx) == :mem, do: throw({:scope, "match result is a memory value"})
+    check_match!(s, arms, {:sc, lay}, env, cur?, ctx)
+    lay
+  end
+
+  defp check_sc!({:byt, bin}, _env, _cur?, _ctx) when is_binary(bin), do: :slice
+
+  defp check_sc!({:bcat, _, _} = tm, env, cur?, ctx) do
+    if not cur?, do: throw({:scope, AsmScope.term(tm)})
+    pieces = AsmBcat.flatten(tm)
+
+    case AsmBcat.last_non_stream(pieces, ctx.bcat) do
+      nil ->
+        Enum.each(pieces, &check_append!(&1, env, cur?, ctx))
+
+      last_ns ->
+        {prefix, suffix} = Enum.split(pieces, last_ns + 1)
+
+        Enum.each(prefix, fn
+          {:byt, _} = p -> check_append!(p, env, cur?, ctx)
+          {:var, _} = p -> check_append!(p, env, cur?, ctx)
+          p -> _ = check_sc!(p, env, cur?, ctx)
+        end)
+
+        Enum.each(suffix, &check_append!(&1, env, cur?, ctx))
+    end
+
+    :slice
+  end
+
+  defp check_sc!({:blen, s}, env, cur?, ctx) do
+    check_sc_as!(s, :slice, env, cur?, ctx)
+    :u64
+  end
+
+  defp check_sc!({:bget, s, i}, env, cur?, ctx) do
+    check_sc_as!(s, :slice, env, cur?, ctx)
+    check_sc_as!(i, :u64, env, cur?, ctx)
+    {:opt, :u8}
+  end
+
+  defp check_sc!({:bsub, s, o, n}, env, cur?, ctx) do
+    check_sc_as!(s, :slice, env, cur?, ctx)
+    check_sc_as!(o, :u64, env, cur?, ctx)
+    check_sc_as!(n, :u64, env, cur?, ctx)
+    :slice
+  end
+
+  defp check_sc!({:beq, a, b}, env, cur?, ctx) do
+    check_sc_as!(a, :slice, env, cur?, ctx)
+    check_sc_as!(b, :slice, env, cur?, ctx)
+    :wbool
+  end
+
+  defp check_sc!({tag, s, b}, env, cur?, ctx) when tag in [:btil, :baft] do
+    check_sc_as!(s, :slice, env, cur?, ctx)
+    check_sc_as!(b, :u8, env, cur?, ctx)
+    :slice
+  end
+
+  defp check_sc!({:bfold, step, caps, z, s}, env, cur?, ctx) do
+    sig = scope_sig!(ctx, step)
+
+    if scope_class(sig.ret, ctx) == :mem,
+      do: throw({:scope, "sliceFold step #{step} returns a memory value"})
+
+    check_fold!(step, sig, caps, z, s, env, cur?, ctx)
+    sig.ret
+  end
+
+  defp check_sc!(tm, _env, _cur?, _ctx), do: throw({:scope, AsmScope.term(tm)})
+
+  defp check_into!(tm, lay, env, cur?, ctx) do
+    if scope_class(lay, ctx) != :mem,
+      do: throw({:scope, "#{AsmScope.layout_name(lay)} is not returned through memory"})
+
+    check_into0!(tm, lay, env, cur?, ctx)
+  end
+
+  defp check_into0!({:var, x}, _lay, env, _cur?, _ctx) do
+    _ = scope_lookup!(env, x)
+    :ok
+  end
+
+  defp check_into0!({:con, data, _ctor, args}, {:data, data}, env, cur?, ctx) do
+    {fields, _, _} = struct_of(data, ctx)
+
+    if length(fields) != length(args),
+      do: throw({:scope, "constructor of #{data} has #{length(args)} arguments"})
+
+    Enum.each(Enum.zip(fields, args), fn {{_f, flay, _foff}, arg} ->
+      check_bind!(arg, flay, env, cur?, ctx)
+    end)
+  end
+
+  defp check_into0!({:call, f, args}, _lay, env, cur?, ctx) do
+    sig = scope_sig!(ctx, f)
+    unless sig.hidden, do: throw({:scope, "call of #{f} returns a register value"})
+    check_call!(f, sig, args, env, cur?, ctx)
+  end
+
+  defp check_into0!({:let, x, lay, _g, val, {:var, x}}, _rlay, env, cur?, ctx) do
+    check_into!(val, lay, env, cur?, ctx)
+  end
+
+  defp check_into0!({:wrd, k, op, [a, b]}, {:opt, k}, env, cur?, ctx)
+       when (k == :u64 and op in [:div, :rem]) or
+              (k == :i64 and op in [:div, :rem, :cadd, :csub, :cmul]) do
+    check_sc_as!(a, k, env, cur?, ctx)
+    check_sc_as!(b, k, env, cur?, ctx)
+  end
+
+  defp check_into0!({:wrd, _, :some, [t]}, {:opt, k}, env, cur?, ctx) when k in [:u64, :i64] do
+    check_sc_as!(t, k, env, cur?, ctx)
+  end
+
+  defp check_into0!({:wrd, _, :none, []}, {:opt, k}, _env, _cur?, _ctx) when k in [:u64, :i64],
+    do: :ok
+
+  defp check_into0!({:let, x, lay, _g, val, body}, rlay, env, cur?, ctx) do
+    check_bind!(val, lay, env, cur?, ctx)
+    check_into!(body, rlay, Map.put(env, x, lay), cur?, ctx)
+  end
+
+  defp check_into0!({:letp, a, b, e, body}, rlay, env, cur?, %{heap?: true} = ctx) do
+    check_letp!(a, b, e, body, {:into, rlay}, env, cur?, ctx)
+  end
+
+  defp check_into0!({:match, s, arms}, lay, env, cur?, ctx) do
+    check_match!(s, arms, {:into, lay}, env, cur?, ctx)
+  end
+
+  defp check_into0!({:bfold, step, caps, z, s}, _lay, env, cur?, ctx) do
+    sig = scope_sig!(ctx, step)
+
+    if scope_class(sig.ret, ctx) != :mem,
+      do: throw({:scope, "sliceFold step #{step} returns a register value"})
+
+    check_fold!(step, sig, caps, z, s, env, cur?, ctx)
+  end
+
+  defp check_into0!(tm, _lay, _env, _cur?, _ctx), do: throw({:scope, AsmScope.term(tm)})
+
+  defp check_append!({:byt, ""}, _env, _cur?, _ctx), do: :ok
+
+  defp check_append!({:bcat, a, b}, env, cur?, ctx) do
+    check_append!(a, env, cur?, ctx)
+    check_append!(b, env, cur?, ctx)
+  end
+
+  defp check_append!({:call, f, args} = tm, env, cur?, ctx) do
+    if MapSet.member?(ctx.bcat.stream, f) and
+         not Enum.any?(args, &AsmBcat.term_uses_bcat?(&1, ctx.bcat.funs)) do
+      sig = scope_sig!(ctx, f)
+      check_call!(f, sig, args, env, cur?, ctx)
+    else
+      _ = check_sc!(tm, env, cur?, ctx)
+      :ok
+    end
+  end
+
+  defp check_append!({:let, x, lay, _g, val, body} = tm, env, cur?, ctx) do
+    if not AsmBcat.term_uses_bcat?(val, ctx.bcat.funs) and
+         AsmBcat.pure_stream_tm?(body, ctx.bcat) do
+      check_bind!(val, lay, env, cur?, ctx)
+      check_append!(body, Map.put(env, x, lay), cur?, ctx)
+    else
+      _ = check_sc!(tm, env, cur?, ctx)
+      :ok
+    end
+  end
+
+  defp check_append!({:letp, a, b, e, body} = tm, env, cur?, %{heap?: true} = ctx) do
+    if not AsmBcat.term_uses_bcat?(e, ctx.bcat.funs) and
+         AsmBcat.pure_stream_tm?(body, ctx.bcat) do
+      check_letp!(a, b, e, body, :append, env, cur?, ctx)
+    else
+      _ = check_sc!(tm, env, cur?, ctx)
+      :ok
+    end
+  end
+
+  defp check_append!({:match, scrut, arms} = tm, env, cur?, ctx) do
+    if not AsmBcat.term_uses_bcat?(scrut, ctx.bcat.funs) and
+         Enum.all?(arms, fn {:arm, _, _, b} -> AsmBcat.pure_stream_tm?(b, ctx.bcat) end) do
+      check_match!(scrut, arms, :append, env, cur?, ctx)
+    else
+      _ = check_sc!(tm, env, cur?, ctx)
+      :ok
+    end
+  end
+
+  defp check_append!(tm, env, cur?, ctx) do
+    _ = check_sc!(tm, env, cur?, ctx)
+    :ok
+  end
+
+  defp check_letp!(a, b, e, body, mode, env, cur?, ctx) do
+    {la, lb} =
+      case scope_lay_of!(e, env, ctx) do
+        {:pair, x, y} -> {x, y}
+        :opaque -> {:opaque, :opaque}
+        _ -> throw({:scope, "let of a non-pair"})
+      end
+
+    check_sc_as!(e, {:pair, la, lb}, env, cur?, ctx)
+    env2 = env |> Map.put(a, la) |> Map.put(b, lb)
+    check_arm_body!(body, mode, env2, cur?, ctx)
+  end
+
+  defp check_call!(f, sig, args, env, cur?, ctx) do
+    if length(args) != length(sig.params),
+      do: throw({:scope, "call has #{length(args)} arguments"})
+
+    Enum.each(Enum.zip(args, sig.params), fn {arg, {_pname, pl}} ->
+      check_bind!(arg, pl, env, cur?, ctx)
+    end)
+
+    if sig.buf == :none and not Map.has_key?(ctx.names, f) do
+      throw({:scope, "call of #{f} has no label"})
+    end
+
+    if sig.buf != :none and not cur? do
+      throw({:scope, AsmBcat.non_bytes_reason()})
+    end
+
+    :ok
+  end
+
+  defp check_fold!(step, sig, caps, z, s, env, cur?, ctx) do
+    lay = sig.ret
+    {_aw, _, cls} = shape(lay, ctx)
+
+    Enum.each(Enum.zip(caps, sig.params), fn {c, {_name, clay}} ->
+      tm =
+        case c do
+          {_n, t} -> t
+          t -> t
+        end
+
+      check_bind!(tm, clay, env, cur?, ctx)
+    end)
+
+    if cls == :mem do
+      check_into!(z, lay, env, cur?, ctx)
+    else
+      check_sc_as!(z, lay, env, cur?, ctx)
+    end
+
+    check_sc_as!(s, :slice, env, cur?, ctx)
+
+    if sig.buf == :none and not Map.has_key?(ctx.names, step) do
+      throw({:scope, "call of #{step} has no label"})
+    end
+
+    if sig.buf != :none and not cur? do
+      throw({:scope, AsmBcat.non_bytes_reason()})
+    end
+
+    :ok
+  end
+
+  defp check_match!(_s, [], _mode, _env, _cur?, _ctx), do: throw({:scope, "match has no arms"})
+
+  defp check_match!(s, arms, mode, env, cur?, ctx) do
+    case resolve_scrut_lay(scope_lay_of!(s, env, ctx), arms, ctx) do
+      :wbool ->
+        check_sc_as!(s, :wbool, env, cur?, ctx)
+
+        Enum.each(arms, fn
+          {:arm, c, [], body} when c in ["wfalse", "wtrue"] ->
+            check_arm_body!(body, mode, env, cur?, ctx)
+
+          _ ->
+            throw({:scope, "match arm is not a constructor of the scrutinee"})
+        end)
+
+      {:opt, _} = olay ->
+        case shape(olay, ctx) do
+          {2, _, :r2} -> check_sc_as!(s, olay, env, cur?, ctx)
+          {4, 8, :mem} -> check_into!(s, olay, env, cur?, ctx)
+        end
+
+        play = opt_payload(olay)
+
+        Enum.each(arms, fn
+          {:arm, "wnone", [], body} ->
+            check_arm_body!(body, mode, env, cur?, ctx)
+
+          {:arm, "wsome", [b], body} ->
+            check_arm_body!(body, mode, Map.put(env, b, play), cur?, ctx)
+
+          _ ->
+            throw({:scope, "match arm is not a constructor of the scrutinee"})
+        end)
+
+      :nat ->
+        case arms do
+          [{:arm, "zero", [], zbody}, {:arm, "suc", [pred], sbody}] ->
+            check_sc_as!(s, :nat, env, cur?, ctx)
+            check_arm_body!(sbody, mode, Map.put(env, pred, :nat), cur?, ctx)
+            check_arm_body!(zbody, mode, env, cur?, ctx)
+
+          _ ->
+            throw({:scope, "match on Nat is not zero then suc"})
+        end
+
+      {:data, name} ->
+        case Map.get(ctx.reps, name) do
+          {:enum, _} ->
+            check_sc_as!(s, {:data, name}, env, cur?, ctx)
+
+            Enum.each(arms, fn
+              {:arm, c, [], body} ->
+                _ = ctor_index(ctx, name, c)
+                check_arm_body!(body, mode, env, cur?, ctx)
+
+              _ ->
+                throw({:scope, "match arm is not a constructor of the scrutinee"})
+            end)
+
+          {:boxed, [{ctor, _}]} when ctx.heap? ->
+            case arms do
+              [{:arm, ^ctor, bs, body}] ->
+                check_sc_as!(s, {:data, name}, env, cur?, ctx)
+                {_tag, placed, _total} = boxed_ctor_layout(name, ctor, ctx)
+
+                if length(bs) != length(placed) do
+                  throw({:scope, "match on #{name} does not bind every field"})
+                end
+
+                env2 =
+                  Enum.reduce(Enum.zip(bs, placed), env, fn {b, {_f, flay, _off, _w}}, acc ->
+                    Map.put(acc, b, flay)
+                  end)
+
+                check_arm_body!(body, mode, env2, cur?, ctx)
+
+              _ ->
+                throw({:scope, "match on #{name} is not one constructor arm"})
+            end
+
+          {:boxed, _ctors} when ctx.heap? ->
+            check_sc_as!(s, {:data, name}, env, cur?, ctx)
+
+            Enum.each(arms, fn {:arm, c, bs, body} ->
+              _ = boxed_ctor_index(ctx, name, c)
+              {_tag, placed, _total} = boxed_ctor_layout(name, c, ctx)
+
+              if length(bs) != length(placed) do
+                throw({:scope, "match on #{name} does not bind every field"})
+              end
+
+              env2 =
+                Enum.reduce(Enum.zip(bs, placed), env, fn {b, {_f, flay, _off, _w}}, acc ->
+                  Map.put(acc, b, flay)
+                end)
+
+              check_arm_body!(body, mode, env2, cur?, ctx)
+            end)
+
+          {kind, [{ctor, _}]} when kind in [:value, :boxed] ->
+            case arms do
+              [{:arm, ^ctor, bs, body}] ->
+                {fields, _, _} = struct_of(name, ctx)
+
+                if length(bs) != length(fields),
+                  do: throw({:scope, "match on #{name} does not bind every field"})
+
+                check_bind!(s, {:data, name}, env, cur?, ctx)
+
+                env2 =
+                  Enum.reduce(Enum.zip(bs, fields), env, fn {b, {_f, flay, _}}, acc ->
+                    Map.put(acc, b, flay)
+                  end)
+
+                check_arm_body!(body, mode, env2, cur?, ctx)
+
+              _ ->
+                throw({:scope, "match on #{name} is not one constructor arm"})
+            end
+
+          _ ->
+            throw({:scope, "match on #{name} has no protocol layout"})
+        end
+
+      lay ->
+        throw({:scope, "match on #{AsmScope.layout_name(lay)} has no Cortex-M0 lowering"})
+    end
+  end
+
+  defp check_arm_body!(body, {:sc, want_lay}, env, cur?, ctx),
+    do: check_sc_as!(body, want_lay, env, cur?, ctx)
+
+  defp check_arm_body!(body, {:into, lay}, env, cur?, ctx),
+    do: check_into!(body, lay, env, cur?, ctx)
+
+  defp check_arm_body!(body, :append, env, cur?, ctx),
+    do: check_append!(body, env, cur?, ctx)
+
+  defp scope_lay_of!(:ze, _env, _ctx), do: :nat
+  defp scope_lay_of!({:nat, n}, _env, _ctx) when is_integer(n) and n >= 0, do: :nat
+  defp scope_lay_of!({:su, _}, _env, _ctx), do: :nat
+  defp scope_lay_of!({:nchk, :compare, _, _}, _env, _ctx), do: {:data, "Ordering"}
+
+  defp scope_lay_of!({:nchk, op, _, _}, _env, _ctx)
+       when op in [:plus, :times, :max, :min, :minus],
+       do: :nat
+
+  defp scope_lay_of!({:wrd, _, :ton, _}, _env, _ctx), do: :nat
+  defp scope_lay_of!({:var, x}, env, _ctx), do: scope_lookup!(env, x)
+
+  defp scope_lay_of!({:wrd, _, op, _}, _env, _ctx) when op in [true, false, :eq, :lt, :le],
+    do: :wbool
+
+  defp scope_lay_of!({:wrd, _, {:lit, k, _}, []}, _env, _ctx), do: k
+  defp scope_lay_of!({:wrd, _, {:cast, k}, _}, _env, _ctx), do: k
+  defp scope_lay_of!({:wrd, _, {:of, k}, _}, _env, _ctx), do: k
+  defp scope_lay_of!({:wrd, k, :some, _}, _env, _ctx), do: {:opt, k}
+  defp scope_lay_of!({:wrd, _, :none, []}, _env, _ctx), do: {:opt, :opaque}
+
+  defp scope_lay_of!({:wrd, k, op, _}, _env, _ctx)
+       when k in [:u8, :u32, :u64] and op in [:div, :rem],
+       do: {:opt, k}
+
+  defp scope_lay_of!({:wrd, :i64, op, _}, _env, _ctx)
+       when op in [:div, :rem, :cadd, :csub, :cmul],
+       do: {:opt, :i64}
+
+  defp scope_lay_of!({:wrd, k, op, _}, _env, _ctx)
+       when op in [:add, :sub, :mul, :and, :or, :xor, :not, :shl, :shr],
+       do: k
+
+  defp scope_lay_of!({:con, d, _c, _}, _env, _ctx), do: {:data, d}
+
+  defp scope_lay_of!({:pair, a, b}, env, %{heap?: true} = ctx),
+    do: {:pair, scope_lay_of!(a, env, ctx), scope_lay_of!(b, env, ctx)}
+
+  defp scope_lay_of!({:letp, a, b, e, body}, env, %{heap?: true} = ctx) do
+    {la, lb} =
+      case scope_lay_of!(e, env, ctx) do
+        {:pair, x, y} -> {x, y}
+        :opaque -> {:opaque, :opaque}
+        _ -> throw({:scope, "let of a non-pair"})
+      end
+
+    scope_lay_of!(body, env |> Map.put(a, la) |> Map.put(b, lb), ctx)
+  end
+
+  defp scope_lay_of!({:call, f, _}, _env, ctx), do: scope_sig!(ctx, f).ret
+  defp scope_lay_of!({:bfold, step, _, _, _}, _env, ctx), do: scope_sig!(ctx, step).ret
+
+  defp scope_lay_of!({:let, x, l, _g, _v, b}, env, ctx),
+    do: scope_lay_of!(b, Map.put(env, x, l), ctx)
+
+  defp scope_lay_of!({:blen, _}, _env, _ctx), do: :u64
+  defp scope_lay_of!({:bget, _, _}, _env, _ctx), do: {:opt, :u8}
+  defp scope_lay_of!({:beq, _, _}, _env, _ctx), do: :wbool
+  defp scope_lay_of!({:byt, _}, _env, _ctx), do: :slice
+  defp scope_lay_of!({t, _, _}, _env, _ctx) when t in [:bcat, :btil, :baft], do: :slice
+  defp scope_lay_of!({:bsub, _, _, _}, _env, _ctx), do: :slice
+
+  defp scope_lay_of!({:match, s, arms}, env, ctx) do
+    slay = resolve_scrut_lay(scope_lay_of!(s, env, ctx), arms, ctx)
+
+    arms
+    |> Enum.map(fn {:arm, c, bs, body} ->
+      scope_lay_of!(body, scope_bind_arm(env, slay, c, bs, ctx), ctx)
+    end)
+    |> join_lays()
+  end
+
+  defp scope_lay_of!(tm, _env, _ctx), do: throw({:scope, AsmScope.term(tm)})
+
+  defp scope_bind_arm(env, :nat, "suc", [b], _ctx), do: Map.put(env, b, :nat)
+
+  defp scope_bind_arm(env, {:opt, _} = olay, "wsome", [b], _ctx),
+    do: Map.put(env, b, opt_payload(olay))
+
+  defp scope_bind_arm(env, {:data, name}, c, bs, ctx) when bs != [] do
+    if heap_boxed?({:data, name}, ctx) do
+      {_tag, placed, _total} = boxed_ctor_layout(name, c, ctx)
+
+      Enum.reduce(Enum.zip(bs, placed), env, fn {b, {_f, flay, _off, _w}}, acc ->
+        Map.put(acc, b, flay)
+      end)
+    else
+      {fields, _, _} = struct_of(name, ctx)
+
+      Enum.reduce(Enum.zip(bs, fields), env, fn {b, {_f, flay, _}}, acc ->
+        Map.put(acc, b, flay)
+      end)
+    end
+  end
+
+  defp scope_bind_arm(env, _lay, _c, _bs, _ctx), do: env
 
   @doc false
   # The body this image emits. The library `plus`, `times`, `max`, `min`,

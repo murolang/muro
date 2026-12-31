@@ -642,6 +642,133 @@ defmodule Muro.RlHalfcheetahSynthTest do
     assert err_sig =~ "batchRolloutPhaseHCW must have type"
   end
 
+  test "gpu_rollout forwards --fuel to Muro.emit_wgsl/2 and accepts graded erased binders in kernel signatures" do
+    dir =
+      Path.join(System.tmp_dir!(), "muro_hc_fuel_#{System.unique_integer([:positive])}")
+
+    File.rm_rf!(dir)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    src = """
+    import "std:gpu.muro"
+    import "std:wide.muro"
+
+    data JointTorqueW : Type where
+      twNeg  : JointTorqueW
+      twZero : JointTorqueW
+      twPos  : JointTorqueW
+
+    data ActionW : Type where
+      mkActW :
+        Π (+tu0 : JointTorqueW) → Π (+tu1 : JointTorqueW) → Π (+tu2 : JointTorqueW) →
+        Π (+tu3 : JointTorqueW) → Π (+tu4 : JointTorqueW) → Π (+tu5 : JointTorqueW) → ActionW
+
+    data Vec6W : Type where
+      vec6W :
+        Π (+x0 : I128) → Π (+x1 : I128) → Π (+x2 : I128) →
+        Π (+x3 : I128) → Π (+x4 : I128) → Π (+x5 : I128) → Vec6W
+
+    data Vec9W : Type where
+      vec9W :
+        Π (+x0 : I128) → Π (+x1 : I128) → Π (+x2 : I128) →
+        Π (+x3 : I128) → Π (+x4 : I128) → Π (+x5 : I128) →
+        Π (+x6 : I128) → Π (+x7 : I128) → Π (+x8 : I128) → Vec9W
+
+    data HCStateW : Type where
+      hcStateW : Π (+qpos : Vec9W) → Π (+qvel : Vec9W) → Π (+st : U32) → HCStateW
+
+    data PhasePolicyW : Type where
+      phasePolicyW :
+        Π (+period : U32) →
+        Π (+j0 : U32) → Π (+j1 : U32) → Π (+j2 : U32) →
+        Π (+j3 : U32) → Π (+j4 : U32) → Π (+j5 : U32) → PhasePolicyW
+
+    data FeedbackRuleW : Type where
+      feedbackRuleW :
+        Π (+dim0 : U32) → Π (+w0 : I64) →
+        Π (+dim1 : U32) → Π (+w1 : I64) →
+        Π (+thr : I128) →
+        Π (+phaseMask : U32) → Π (+jointIdx : U32) → Π (+overrideCode : U32) → FeedbackRuleW
+
+    data FeedbackPolicyW : Type where
+      feedbackPolicyW :
+        Π (+base : PhasePolicyW) →
+        Π (+r0 : FeedbackRuleW) → Π (+r1 : FeedbackRuleW) → FeedbackPolicyW
+
+    data PhaseRolloutInW : Type where
+      phaseRolloutInW : Π (+s0 : HCStateW) → Π (+pol : PhasePolicyW) → Π (+pitchLimit : I128) → PhaseRolloutInW
+
+    data FeedbackRolloutInW : Type where
+      feedbackRolloutInW : Π (+s0 : HCStateW) → Π (+pol : FeedbackPolicyW) → Π (+pitchLimit : I128) → FeedbackRolloutInW
+
+    data RolloutOutW : Type where
+      rolloutOutW :
+        Π (+finalState : HCStateW) →
+        Π (+totalReturn : I128) →
+        Π (+maxAbsPitch : U128) →
+        Π (+firstFailStep : U32) → RolloutOutW
+
+    def z9 : run Vec9W := vec9W i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero i128Zero
+    def initHCStateW : run HCStateW := hcStateW z9 z9 (toU32 0)
+    def stepDiscreteCodeW : run Π (+s : HCStateW) → Π (+c : U32) → HCStateW := λ (+s : HCStateW) → λ (+c : U32) → s
+    def dummyOut : run RolloutOutW := rolloutOutW initHCStateW i128Zero u128Zero (toU32 0)
+
+    def burn : run Π (n : Nat) → Nat :=
+      λ (n : Nat) →
+        match n motive (λ _ → Nat)
+          | 0 => 0
+          | suc k => burn k
+
+    def burn-ok : evidence {burn 2500 ≡ 0 : Nat} := refl
+
+    def batchRolloutPhaseHCW : run Π (ghost : (0, 0) Nat) → Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec PhaseRolloutInW n) → Vec RolloutOutW n :=
+      λ (ghost : (0, 0) Nat) → λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec PhaseRolloutInW n) →
+        gmap PhaseRolloutInW RolloutOutW n (λ (_ : PhaseRolloutInW) → dummyOut) inputs
+
+    def batchRolloutFeedbackHCW : run Π (-n : Nat) → Π (+horizon : Nat) → Π (inputs : Vec FeedbackRolloutInW n) → Vec RolloutOutW n :=
+      λ (-n : Nat) → λ (+horizon : Nat) → λ (inputs : Vec FeedbackRolloutInW n) →
+        gmap FeedbackRolloutInW RolloutOutW n (λ (_ : FeedbackRolloutInW) → dummyOut) inputs
+    """
+
+    fuel_path = Path.join(dir, "fuel_gpu.muro")
+    File.write!(fuel_path, src)
+
+    # Confirm the book genuinely requires fuel above the default (2000).
+    assert {:error, default_err} = Muro.check_file(fuel_path)
+    assert default_err =~ "out of fuel"
+    assert :ok = Muro.check_file(fuel_path, fuel: 10_000)
+
+    # Forwarding fuel: 10_000 lets Muro.emit_wgsl/2 succeed and reach worker startup.
+    assert {:error, :usage, "stopped after emit"} =
+             Muro.Synth.Numeric.GpuRollout.run(fuel_path,
+               fuel: 10_000,
+               quiet: true,
+               worker_starter: fn work_dir, crate_name, _schema, _quiet ->
+                 assert crate_name == "fuel_gpu"
+                 assert File.exists?(Path.join(work_dir, "kernels/batchRolloutPhaseHCW.wgsl"))
+                 assert File.exists?(Path.join(work_dir, "kernels/batchRolloutFeedbackHCW.wgsl"))
+                 {:error, "stopped after emit"}
+               end
+             )
+
+    # Even with a preloaded book, low fuel is forwarded to Muro.emit_wgsl/2 and fails cleanly.
+    {:ok, preloaded_book} = Muro.Load.file(fuel_path, fuel: 10_000)
+
+    assert {:error, :usage, low_err} =
+             Muro.Synth.Numeric.GpuRollout.run(fuel_path,
+               book: preloaded_book,
+               fuel: 500,
+               quiet: true,
+               worker_starter: fn _work_dir, _crate_name, _schema, _quiet ->
+                 flunk("worker_starter should not run when WGSL emission runs out of fuel")
+               end
+             )
+
+    assert low_err =~ "WGSL emission failed:"
+    assert low_err =~ "out of fuel"
+  end
+
   defp sint_to_int({:sInt, :spos, n}), do: n
   defp sint_to_int({:sInt, :sneg, n}), do: -n
 

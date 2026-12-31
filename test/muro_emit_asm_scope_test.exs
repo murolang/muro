@@ -331,6 +331,59 @@ defmodule Muro.EmitAsmScopeTest do
                  end
   end
 
+  test "scope refusal on large wide-integer book fails fast before lowering and allocation" do
+    wide_book = load!("examples/rl_halfcheetah_wide.muro")
+    expected_first = "asm:scope: run u128ShlK: U32 shift amount is not a closed numeral"
+
+    expected_explain =
+      expected_first <> "\nasm:scope: run u128ShrK: U32 shift amount is not a closed numeral"
+
+    for mode <- [:alloc, :slots] do
+      t0 = System.monotonic_time(:millisecond)
+      res = Muro.Emit.Asm.render(wide_book, "rl_halfcheetah_wide", lowering: mode)
+      elapsed = System.monotonic_time(:millisecond) - t0
+      assert res == {:error, expected_first}
+      assert elapsed < 10_000, "expected fast ASM refusal (#{mode}), took #{elapsed} ms"
+
+      t1 = System.monotonic_time(:millisecond)
+
+      res_explain =
+        Muro.Emit.Asm.render(wide_book, "rl_halfcheetah_wide", lowering: mode, explain: true)
+
+      elapsed_explain = System.monotonic_time(:millisecond) - t1
+      assert res_explain == {:error, expected_explain}
+
+      assert elapsed_explain < 10_000,
+             "expected fast ASM --explain refusal (#{mode}), took #{elapsed_explain} ms"
+    end
+  end
+
+  test "fast scope check preserves book order when an earlier body error precedes a later shift or signature error" do
+    book =
+      book!("""
+      def okFun : run Π (+ a : U64) → Π (+ b : U64) → U64 :=
+        λ (+ a : U64) → λ (+ b : U64) → addi a b
+
+      def earlyBody : run U64 := bytesLen (bytesCat b"a" b"b")
+
+      def lateShift : run Π (+ n : U32) → U32 :=
+        λ (+ n : U32) → shli n (toNat n)
+
+      def lateSig : run Unit := tt
+      """)
+
+    early = "asm:scope: run earlyBody: bytesCat requires a Bytes or Slice result"
+    shift = "asm:scope: run lateShift: U32 shift amount is not a closed numeral"
+    sig = "asm:scope: run lateSig: result has layout Unit"
+
+    for mode <- [:alloc, :slots] do
+      assert Muro.Emit.Asm.render(book, "p", lowering: mode) == {:error, early}
+
+      assert Muro.Emit.Asm.render(book, "p", lowering: mode, explain: true) ==
+               {:error, Enum.join([early, shift, sig], "\n")}
+    end
+  end
+
   defp assert_both(src, reason) do
     book = book!(src)
 

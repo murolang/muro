@@ -316,16 +316,44 @@ defmodule Muro.EmitHaskellTest do
   test "bitwise word ops in match arms preserve their word layout instead of aborting" do
     src =
       render_text!("bit_arm.muro", """
+      data Pair8 : Type where
+        p8 : Π (+ a : U8) → Π (+ b : U8) → Pair8
+
       data Pair32 : Type where
         p32 : Π (+ a : U32) → Π (+ b : U32) → Pair32
 
-      def combine : run Π (p : Pair32) → U32 :=
+      data Pair64 : Type where
+        p64 : Π (+ a : U64) → Π (+ b : U64) → Pair64
+
+      data PairI64 : Type where
+        pi64 : Π (+ a : I64) → Π (+ b : I64) → PairI64
+
+      def combine8 : run Π (p : Pair8) → U8 :=
+        λ (p : Pair8) →
+          match p motive (λ _ → U8)
+            | p8 a b => ori (andi a (noti b)) (xori a b)
+
+      def combine32 : run Π (p : Pair32) → U32 :=
         λ (p : Pair32) →
           match p motive (λ _ → U32)
             | p32 a b => ori (andi a (noti b)) (xori a b)
+
+      def combine64 : run Π (p : Pair64) → U64 :=
+        λ (p : Pair64) →
+          match p motive (λ _ → U64)
+            | p64 a b => ori (andi a (noti b)) (xori a b)
+
+      def combineI64 : run Π (p : PairI64) → I64 :=
+        λ (p : PairI64) →
+          match p motive (λ _ → I64)
+            | pi64 a b => ori (andi a (noti b)) (xori a b)
       """)
 
     refute src =~ "muro__abort"
+    assert src =~ "combine8 :: Pair8 -> MuroWord.Word8"
+    assert src =~ "combine32 :: Pair32 -> MuroWord.Word32"
+    assert src =~ "combine64 :: Pair64 -> MuroWord.Word64"
+    assert src =~ "combineI64 :: PairI64 -> MuroInt.Int64"
     assert src =~ "MuroBits..|."
     assert src =~ "MuroBits..&."
     assert src =~ "MuroBits.xor"

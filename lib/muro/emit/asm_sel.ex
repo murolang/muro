@@ -35,32 +35,38 @@ defmodule Muro.Emit.AsmSel do
     if first do
       {:error, first}
     else
-      try do
-        {texts, used, rod, nullary} =
-          Enum.reduce(Enum.with_index(funs), {[], MapSet.new(), [], []}, fn {fun, i},
-                                                                            {acc, used, rod,
-                                                                             nullary} ->
-            {text, used, rod, nullary} =
-              try do
-                compile_fun(fun, ctx, i, used, rod, nullary)
-              catch
-                kind, reason ->
-                  case AsmScope.scope_throw(kind, reason) do
-                    {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
-                    :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+      case AsmProto.check_funs_scope(funs, ctx) do
+        {:error, _} = err ->
+          err
+
+        :ok ->
+          try do
+            {texts, used, rod, nullary} =
+              Enum.reduce(Enum.with_index(funs), {[], MapSet.new(), [], []}, fn {fun, i},
+                                                                                {acc, used, rod,
+                                                                                 nullary} ->
+                {text, used, rod, nullary} =
+                  try do
+                    compile_fun(fun, ctx, i, used, rod, nullary)
+                  catch
+                    kind, reason ->
+                      case AsmScope.scope_throw(kind, reason) do
+                        {:ok, thrown} -> throw({:asm_named, fun.name, thrown})
+                        :no -> :erlang.raise(kind, reason, __STACKTRACE__)
+                      end
                   end
-              end
 
-            {acc ++ [text], used, rod, nullary}
-          end)
+                {acc ++ [text], used, rod, nullary}
+              end)
 
-        {:ok, texts ++ AsmProto.fragment(used, rod, nullary)}
-      catch
-        {:asm_named, name, thrown} ->
-          {:error, AsmScope.line(name, AsmScope.reason(thrown))}
+            {:ok, texts ++ AsmProto.fragment(used, rod, nullary)}
+          catch
+            {:asm_named, name, thrown} ->
+              {:error, AsmScope.line(name, AsmScope.reason(thrown))}
 
-        {:nat_range, msg} ->
-          {:error, msg}
+            {:nat_range, msg} ->
+              {:error, msg}
+          end
       end
     end
   end
@@ -68,27 +74,7 @@ defmodule Muro.Emit.AsmSel do
   @doc false
   # Same answer as `Muro.Emit.AsmProto.fun_status/2`, for this lowering.
   def fun_status(fun, ctx) when is_map(fun) and is_map(ctx) do
-    if Map.has_key?(ctx.sigs, fun.name) do
-      try do
-        _ = compile_fun(fun, ctx, 0, MapSet.new(), [], [])
-        :ok
-      catch
-        {:scope, {:call, name}} when is_binary(name) ->
-          {:ref, name}
-
-        :scope ->
-          {:error, AsmScope.line(fun.name, AsmScope.reason(:scope))}
-
-        {:scope, thrown} ->
-          {:error, AsmScope.line(fun.name, AsmScope.reason(thrown))}
-
-        {:nat_range, msg} ->
-          {:error, msg}
-      end
-    else
-      detail = ctx |> Map.get(:faults, %{}) |> Map.get(fun.name, AsmScope.reason(:scope))
-      {:error, AsmScope.line(fun.name, detail)}
-    end
+    AsmProto.fun_status(fun, ctx)
   end
 
   defp compile_fun(fun, ctx, i, used, rod, nullary) do

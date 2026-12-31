@@ -626,9 +626,10 @@ def u128MulU32Lo : run Π (+a : U128) → Π (+m : U32) → U128 :=
     match (u128MulU32Full a m) motive (λ _ → U128)
       | u128Carry p _ => p
 
--- Exact 15-bit-per-step unsigned 128-bit division using hardware U32 divi:
+-- Exact multi-bit unsigned 128-bit division using hardware U32 divi:
 -- dDenom = ((b << lzD).w3 >> 16) + 1 in [32769..65536] guarantees qChunk * b <= r
--- with zero overestimation and >= 15 bits eliminated per step (<= 11 iterations total).
+-- with zero overestimation and >= 14.415 bits eliminated per Case-1 step
+-- (<= 11 iterations total, within the 16-step fuel bound).
 def u128DivChunkGo : run Π (+rem : Nat) → Π (+r : U128) → Π (+q : U128) →
                          Π (+b : U128) → Π (+lzD : U32) → Π (+dDenom : U32) → U128DivRes :=
   λ (+rem : Nat) → λ (+r : U128) → λ (+q : U128) →
