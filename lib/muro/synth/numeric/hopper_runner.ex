@@ -56,10 +56,11 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   def start(%{mode: :q40} = host, opts) when is_list(opts) do
     threads = Keyword.get(opts, :threads, 2)
     verify_elixir = Keyword.get(opts, :verify_elixir, true)
+    cache_root = Keyword.get(opts, :cache_root)
     t0 = System.monotonic_time(:millisecond)
 
     with :ok <- validate_unboxed_for_rust(host),
-         {:ok, bin_path, compile_ms, cached?} <- ensure_binary(host),
+         {:ok, bin_path, compile_ms, cached?} <- ensure_binary(host, cache_root),
          {:ok, port} <- open_port(bin_path, threads) do
       runner = %{
         port: port,
@@ -111,6 +112,11 @@ defmodule Muro.Synth.Numeric.HopperRunner do
   (flat lists of `state_dims` signed integers, or `{q, v}` pairs) for up to
   `horizon` steps each on the Muro-emitted Rust worker.
   """
+  def eval_batch(%{port: port}, policies, [], horizon)
+      when is_port(port) and is_list(policies) and horizon >= 1 do
+    {:error, "eval_batch requires at least one start state"}
+  end
+
   def eval_batch(%{port: port, host: host} = runner, policies, starts, horizon)
       when is_port(port) and is_list(policies) and is_list(starts) and horizon >= 1 do
     t0 = System.monotonic_time(:millisecond)
@@ -177,6 +183,25 @@ defmodule Muro.Synth.Numeric.HopperRunner do
     axis_size(pt) + axis_size(pl) + axis_size(pf)
   end
 
+  @doc """
+  Maximum branching depth across all axes in a `PolicyProg` (0 for leaves only).
+  """
+  def policy_depth({:q40_policy, axes}) when is_list(axes) do
+    axes |> Enum.map(&axis_depth/1) |> Enum.max(fn -> 0 end)
+  end
+
+  def policy_depth({:hopper_policy, pt, pl, pf}) do
+    Enum.max([axis_depth(pt), axis_depth(pl), axis_depth(pf)])
+  end
+
+  @doc """
+  Maximum branching depth of a single `AxisProg` (0 for a leaf).
+  """
+  def axis_depth({:leaf, _}), do: 0
+
+  def axis_depth({:branch, _feat, yes, no}),
+    do: 1 + max(axis_depth(yes), axis_depth(no))
+
   defp axis_size({:leaf, _}), do: 0
 
   defp axis_size({:branch, {terms, _thr}, yes, no}),
@@ -210,7 +235,7 @@ defmodule Muro.Synth.Numeric.HopperRunner do
 
   # --- Binary build & caching -------------------------------------------------
 
-  defp ensure_binary(host) do
+  defp ensure_binary(host, cache_root) do
     erased = host.book |> Muro.Prelude.for_emit() |> Muro.Grade.erase_book()
 
     case Rust.render(erased, "muro_env", []) do
@@ -225,7 +250,8 @@ defmodule Muro.Synth.Numeric.HopperRunner do
           |> Base.encode16(case: :lower)
           |> binary_part(0, 16)
 
-        cache_dir = Path.join([System.tmp_dir!(), "muro_synth_q40_rust", hash])
+        root = cache_root || Path.join(System.tmp_dir!(), "muro_synth_q40_rust")
+        cache_dir = Path.join(root, hash)
         bin_path = Path.join(cache_dir, "q40_eval")
 
         if File.regular?(bin_path) do
@@ -238,39 +264,49 @@ defmodule Muro.Synth.Numeric.HopperRunner do
 
   defp compile_binary(cache_dir, bin_path, rs_src, driver) do
     t0 = System.monotonic_time(:millisecond)
-    env_rs_path = Path.join(cache_dir, "muro_env.rs")
-    driver_path = Path.join(cache_dir, "driver.rs")
+    rand = :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
+    build_id = "#{System.pid()}_#{System.unique_integer([:positive])}_#{rand}"
+    tmp_dir = Path.join(cache_dir, "build_#{build_id}")
+    env_rs_path = Path.join(tmp_dir, "muro_env.rs")
+    driver_path = Path.join(tmp_dir, "driver.rs")
+    tmp_bin = Path.join(tmp_dir, "q40_eval")
 
-    with :ok <- file_op(fn -> File.mkdir_p(cache_dir) end, cache_dir),
-         :ok <- file_op(fn -> File.write(env_rs_path, rs_src) end, env_rs_path),
-         :ok <- file_op(fn -> File.write(driver_path, driver) end, driver_path) do
-      case System.find_executable("rustc") do
-        nil ->
-          {:error, "rustc not found on PATH for Muro Rust synthesis runner"}
+    with :ok <- file_op(fn -> File.mkdir_p(tmp_dir) end, tmp_dir) do
+      try do
+        with :ok <- file_op(fn -> File.write(env_rs_path, rs_src) end, env_rs_path),
+             :ok <- file_op(fn -> File.write(driver_path, driver) end, driver_path) do
+          case System.find_executable("rustc") do
+            nil ->
+              {:error, "rustc not found on PATH for Muro Rust synthesis runner"}
 
-        rustc ->
-          tmp_bin = bin_path <> ".tmp.#{System.unique_integer([:positive])}"
+            rustc ->
+              {out, code} =
+                System.cmd(
+                  rustc,
+                  ["--edition=2021", "-O", driver_path, "-o", tmp_bin],
+                  stderr_to_stdout: true
+                )
 
-          {out, code} =
-            System.cmd(
-              rustc,
-              ["--edition=2021", "-O", driver_path, "-o", tmp_bin],
-              stderr_to_stdout: true
-            )
+              if code == 0 do
+                case File.rename(tmp_bin, bin_path) do
+                  :ok ->
+                    {:ok, bin_path, System.monotonic_time(:millisecond) - t0, false}
 
-          if code == 0 do
-            case File.rename(tmp_bin, bin_path) do
-              :ok ->
-                {:ok, bin_path, System.monotonic_time(:millisecond) - t0, false}
-
-              {:error, reason} ->
-                _ = File.rm(tmp_bin)
-                {:error, "could not install compiled runner at #{bin_path}: #{inspect(reason)}"}
-            end
-          else
-            _ = File.rm(tmp_bin)
-            {:error, "rustc failed on Muro-emitted muro_env.rs:\n#{out}"}
+                  {:error, reason} ->
+                    if File.regular?(bin_path) do
+                      {:ok, bin_path, System.monotonic_time(:millisecond) - t0, true}
+                    else
+                      {:error,
+                       "could not install compiled runner at #{bin_path}: #{inspect(reason)}"}
+                    end
+                end
+              else
+                {:error, "rustc failed on Muro-emitted muro_env.rs:\n#{out}"}
+              end
           end
+        end
+      after
+        _ = File.rm_rf(tmp_dir)
       end
     end
   end
@@ -731,6 +767,7 @@ defmodule Muro.Synth.Numeric.HopperRunner do
             let n_pols: usize = hdr[1].parse().unwrap();
             let n_starts: usize = hdr[2].parse().unwrap();
             let horizon: usize = hdr[3].parse().unwrap();
+            assert!(n_starts > 0, "eval_batch requires at least one start state");
 
             let mut starts: Vec<[i64; STATE_DIMS]> = Vec::with_capacity(n_starts);
             for _ in 0..n_starts {
