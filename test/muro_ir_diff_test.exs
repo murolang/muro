@@ -123,6 +123,12 @@ defmodule Muro.IRDiffTest do
   # whose Peano `times`/`quot` evaluations in `Muro.IR.Eval` exhaust the
   # single-case `@eval_fuel` budget on `divS`, `sinCos*`, `ldltSolve9`,
   # kinematics/dynamics, constraint assembly, `substepHC`, and `step*`.
+  # `rl_hopper.muro` uses unboxed Q40 `U64` arithmetic so all lower-level
+  # runs agree, while the four top-level multi-stage RK4 + Newton QP runs
+  # (`forwardAcc`, `substepHopper`, `stepCont`, `stepDiscrete`) exceed the
+  # single-case `@eval_fuel` budget; `rl_hopper_numeric.muro` and
+  # `rl_hopper_synth_policy.muro` inherit those step wrappers (`step`,
+  # `stepWithProg`, `closedLoopStep`, `closedLoopSummary`).
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},
@@ -395,6 +401,22 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_halfcheetah.muro", "stepCont"},
     {"examples/rl_halfcheetah.muro", "stepDiscrete"},
     {"examples/rl_halfcheetah.muro", "substepHC"},
+    {"examples/rl_hopper.muro", "forwardAcc"},
+    {"examples/rl_hopper.muro", "stepCont"},
+    {"examples/rl_hopper.muro", "stepDiscrete"},
+    {"examples/rl_hopper.muro", "substepHopper"},
+    {"examples/rl_hopper_numeric.muro", "step"},
+    {"examples/rl_hopper_numeric.muro", "stepCont"},
+    {"examples/rl_hopper_numeric.muro", "stepDiscrete"},
+    {"examples/rl_hopper_numeric.muro", "stepWithProg"},
+    {"examples/rl_hopper_numeric.muro", "substepHopper"},
+    {"examples/rl_hopper_synth_policy.muro", "closedLoopStep"},
+    {"examples/rl_hopper_synth_policy.muro", "closedLoopSummary"},
+    {"examples/rl_hopper_synth_policy.muro", "step"},
+    {"examples/rl_hopper_synth_policy.muro", "stepCont"},
+    {"examples/rl_hopper_synth_policy.muro", "stepDiscrete"},
+    {"examples/rl_hopper_synth_policy.muro", "stepWithProg"},
+    {"examples/rl_hopper_synth_policy.muro", "substepHopper"},
     {"examples/rl_inverted_pendulum.muro", "add32"},
     {"examples/rl_inverted_pendulum.muro", "add8"},
     {"examples/rl_inverted_pendulum.muro", "and32"},

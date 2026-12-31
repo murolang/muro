@@ -352,7 +352,7 @@ muro lower --from beam stock_ok.beam --spec stock_ok.exs --fuel 50000 --max-stat
 Passing run:
 
 ```
-Muro v0.29.54
+Muro v0.29.55
 beam stock_ok: holds in 10 reachable states, 12 transitions
 ```
 

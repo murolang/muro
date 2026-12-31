@@ -1052,10 +1052,20 @@ defmodule Muro.IR.Check do
   defp ctor_field_lays(book, dname, cname) do
     with d when d != nil <- find_data(book, dname),
          ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
-      live_field_lays(book, ctor.type)
+      bound = data_param_names(d)
+      live_field_lays(book, ctor.type, bound)
     else
       _ -> :unknown
     end
+  end
+
+  defp data_param_names(d) do
+    d
+    |> Map.get(:params, [])
+    |> Enum.reduce(MapSet.new(), fn
+      {_q, name, _ty}, acc when is_binary(name) and name != "_" -> MapSet.put(acc, name)
+      _, acc -> acc
+    end)
   end
 
   defp ctor_field_grades(nil, _d, _c), do: :unknown
@@ -1081,50 +1091,80 @@ defmodule Muro.IR.Check do
 
   defp live_field_grades(_ty, acc), do: acc
 
-  defp live_field_lays(book, ty), do: live_field_lays(book, ty, [])
+  defp live_field_lays(book, ty, bound), do: live_field_lays(book, ty, bound, [])
 
-  defp live_field_lays(book, {:pi, q, a, _n, b}, acc) do
+  defp live_field_lays(book, {:pi, q, a, n, b}, bound, acc) do
+    next_bound = if is_binary(n) and n != "_", do: MapSet.put(bound, n), else: bound
+
     if Muro.Grade.kernel_qty(q) == :erased do
-      live_field_lays(book, b, acc)
+      live_field_lays(book, b, next_bound, acc)
     else
-      live_field_lays(book, b, acc ++ [type_lay(book, a)])
+      live_field_lays(book, b, next_bound, acc ++ [type_lay(book, a, bound)])
     end
   end
 
-  defp live_field_lays(_book, _ty, acc), do: acc
+  defp live_field_lays(_book, _ty, _bound, acc), do: acc
 
-  defp type_lay(_book, :nat), do: :nat
-  defp type_lay(_book, :unit), do: :unit
-  defp type_lay(_book, :u8), do: :u8
-  defp type_lay(_book, :u32), do: :u32
-  defp type_lay(_book, :u64), do: :u64
-  defp type_lay(_book, :i64), do: :i64
-  defp type_lay(_book, :f32ty), do: :f32
-  defp type_lay(_book, :wbool), do: :wbool
-  defp type_lay(_book, :string), do: :string
-  defp type_lay(_book, :bytes), do: :slice
-  defp type_lay(_book, :slice), do: :slice
-  defp type_lay(_book, {:word, {:ty, k}, []}) when k in [:u8, :u32, :u64], do: k
-  defp type_lay(_book, {:word, :bool, []}), do: :wbool
-  defp type_lay(_book, {:word, {:optk, k}, []}) when k in [:u8, :u32, :u64, :i64], do: {:opt, k}
-  defp type_lay(book, {:word, :opt, [a]}), do: {:opt, type_lay(book, a)}
-  defp type_lay(_book, {:data, name}), do: {:data, name}
+  defp type_lay(_book, :nat, _bound), do: :nat
+  defp type_lay(_book, :unit, _bound), do: :unit
+  defp type_lay(_book, :u8, _bound), do: :u8
+  defp type_lay(_book, :u32, _bound), do: :u32
+  defp type_lay(_book, :u64, _bound), do: :u64
+  defp type_lay(_book, :i64, _bound), do: :i64
+  defp type_lay(_book, :f32ty, _bound), do: :f32
+  defp type_lay(_book, :wbool, _bound), do: :wbool
+  defp type_lay(_book, :atom, _bound), do: {:data, "Atom"}
+  defp type_lay(_book, :string, _bound), do: :string
+  defp type_lay(_book, :bytes, _bound), do: :slice
+  defp type_lay(_book, :slice, _bound), do: :slice
+  defp type_lay(_book, {:word, {:ty, k}, []}, _bound) when k in [:u8, :u32, :u64, :i64], do: k
+  defp type_lay(_book, {:word, :bool, []}, _bound), do: :wbool
 
-  defp type_lay(book, {:const, name}) do
-    case Enum.find(book, &(Map.get(&1, :name) == name)) do
-      %{kind: :data} -> {:data, name}
-      _ -> :unknown
+  defp type_lay(_book, {:word, {:optk, k}, []}, _bound) when k in [:u8, :u32, :u64, :i64],
+    do: {:opt, k}
+
+  defp type_lay(book, {:word, :opt, [a]}, bound), do: {:opt, type_lay(book, a, bound)}
+
+  defp type_lay(book, {:prod, a, b}, bound),
+    do: {:pair, type_lay(book, a, bound), type_lay(book, b, bound)}
+
+  defp type_lay(book, {:ann, e, _}, bound), do: type_lay(book, e, bound)
+  defp type_lay(book, {:rwt, _, _, _, t}, bound), do: type_lay(book, t, bound)
+  defp type_lay(book, {:rwt, _, _, t}, bound), do: type_lay(book, t, bound)
+  defp type_lay(_book, {:data, name}, _bound), do: {:data, name}
+
+  defp type_lay(book, {:app, _, _} = app, bound) do
+    case app_head(app) do
+      {:var, name} when is_binary(name) ->
+        if MapSet.member?(bound, name), do: :unknown, else: data_name_lay(book, name)
+
+      {:def, name} when is_binary(name) ->
+        data_name_lay(book, name)
+
+      _ ->
+        :unknown
     end
   end
 
-  defp type_lay(book, name) when is_binary(name) do
-    case Enum.find(book, &(Map.get(&1, :name) == name)) do
-      %{kind: :data} -> {:data, name}
-      _ -> :unknown
-    end
+  defp type_lay(book, {:var, name}, bound) when is_binary(name) do
+    if MapSet.member?(bound, name), do: :unknown, else: data_name_lay(book, name)
   end
 
-  defp type_lay(_, _), do: :unknown
+  defp type_lay(book, {:def, name}, _bound) when is_binary(name), do: data_name_lay(book, name)
+  defp type_lay(book, {:const, name}, _bound), do: data_name_lay(book, name)
+  defp type_lay(book, name, _bound) when is_binary(name), do: data_name_lay(book, name)
+  defp type_lay(_, _, _), do: :unknown
+
+  defp app_head({:app, f, _}), do: app_head(f)
+  defp app_head({:ann, e, _}), do: app_head(e)
+  defp app_head(head), do: head
+
+  defp data_name_lay(book, name) do
+    case find_data(book, name) do
+      nil -> :unknown
+      _ -> {:data, name}
+    end
+  end
 
   defp find_data(nil, _name), do: nil
 
