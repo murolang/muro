@@ -1,0 +1,211 @@
+-- quotient_algebra.muro: surface `quotient` declarations (Form A carrier / relation
+-- quotients and Form B algebraic point + equation presentations), definitional `refl`
+-- beta laws on set recursors, algebraic path induction without raw-carrier exposure,
+-- and erased quotient witnesses crossing the wall into first-order `run` code.
+
+import "std:path.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Form A: `quotient Mod2 := Nat / SameParity`
+-- ---------------------------------------------------------------------------
+
+def parity : run internal Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m =>
+          match (parity m) motive (λ _ → Nat)
+            | 0 => 1
+            | suc _ => 0
+
+def flipBit : run internal Π (b : Nat) → Nat :=
+  λ (b : Nat) →
+    match b motive (λ _ → Nat)
+      | 0 => 1
+      | suc _ => 0
+
+def parity-suc : evidence Π (n : Nat) → {parity (suc n) ≡ flipBit (parity n) : Nat} :=
+  λ (n : Nat) → refl
+
+def flipBit-invol-bit : evidence Π (n : Nat) → {flipBit (flipBit (parity n)) ≡ parity n : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ k → {flipBit (flipBit (parity k)) ≡ parity k : Nat})
+      | 0 => refl
+      | suc m =>
+          match (parity m) motive (λ b → {flipBit (flipBit (flipBit b)) ≡ flipBit b : Nat})
+            | 0 => refl
+            | suc _ => refl
+
+def SameParity : spec Π (a : Nat) → Π (b : Nat) → Type :=
+  λ (a : Nat) → λ (b : Nat) → {parity a ≡ parity b : Nat}
+
+quotient Mod2 := Nat / SameParity
+
+doc Mod2 "Natural numbers modulo 2 via Form A set-quotient sugar."
+
+def zero-eq-two : evidence {Mod2-cls 0 ≡ Mod2-cls 2 : (_ : I) → Mod2} :=
+  Mod2-eq 0 2 refl
+
+def mod2Bit : evidence Π (z : Mod2) → Nat :=
+  Mod2-rec Nat natIsSet
+    parity
+    (λ (a : Nat) → λ (b : Nat) → λ (r : SameParity a b) →
+      idToPath Nat (parity a) (parity b) r)
+
+def mod2Bit-beta : evidence {mod2Bit (Mod2-cls 5) ≡ 1 : Nat} :=
+  refl
+
+def mod2Step : evidence Π (z : Mod2) → Mod2 :=
+  Mod2-map
+    (λ (n : Nat) → suc n)
+    (λ (a : Nat) → λ (b : Nat) → λ (r : SameParity a b) →
+      cong Nat Nat flipBit (parity a) (parity b) r)
+
+def mod2Step-beta : evidence Π (n : Nat) → {mod2Step (Mod2-cls n) ≡ Mod2-cls (suc n) : Mod2} :=
+  λ (n : Nat) → refl
+
+def mod2Step-invol : evidence Π (z : Mod2) → {mod2Step (mod2Step z) ≡ z : (_ : I) → Mod2} :=
+  Mod2-indPath Mod2 Mod2-pathIsProp
+    (λ (z : Mod2) → mod2Step (mod2Step z))
+    (λ (z : Mod2) → z)
+    (λ (n : Nat) →
+      Mod2-eq (suc (suc n)) n (flipBit-invol-bit n))
+
+-- ---------------------------------------------------------------------------
+-- 2. Form B (parameterized): finite multisets `BagH (B : Type)`
+-- ---------------------------------------------------------------------------
+
+quotient BagH (B : Type) : Type where
+  nilB  : BagH B doc "empty finite multiset"
+  consB : B → BagH B → BagH B doc "insert one element"
+  swapB : Π (x : B) → Π (y : B) → Π (xs : BagH B) →
+          {consB y (consB x xs) ≡ consB x (consB y xs) : BagH B} doc "adjacent elements commute"
+
+def bagSize : evidence Π (-B : Type) → Π (b : BagH B) → Nat :=
+  λ (-B : Type) →
+    BagH-rec B Nat natIsSet
+      0
+      (λ (_ : B) → λ (n : Nat) → suc n)
+      (λ (_ : B) → λ (_ : B) → λ (n : Nat) → reflP Nat (suc (suc n)))
+
+def bagSize-beta : evidence
+  {bagSize Nat (consB Nat 10 (consB Nat 20 (consB Nat 30 (nilB Nat)))) ≡ 3 : Nat} :=
+  refl
+
+def bagSize-swap : evidence Π (-B : Type) → Π (x : B) → Π (y : B) → Π (xs : BagH B) →
+  {bagSize B (consB B y (consB B x xs)) ≡ bagSize B (consB B x (consB B y xs)) : (_ : I) → Nat} :=
+  λ (-B : Type) → λ (x : B) → λ (y : B) → λ (xs : BagH B) →
+    congP (BagH B) Nat (bagSize B)
+      (consB B y (consB B x xs))
+      (consB B x (consB B y xs))
+      (swapB B x y xs)
+
+-- ---------------------------------------------------------------------------
+-- 3. Form B (binary recursive algebra): free commutative monoid `CMon`
+-- ---------------------------------------------------------------------------
+
+def plus-zeroR-path : evidence Π (n : Nat) → {plus n 0 ≡ n : (_ : I) → Nat} :=
+  λ (n : Nat) →
+    match n motive (λ k → {plus k 0 ≡ k : (_ : I) → Nat})
+      | 0 => reflP Nat 0
+      | suc k => congP Nat Nat (λ (z : Nat) → suc z) (plus k 0) k (plus-zeroR-path k)
+
+def plus-sucR-path : evidence Π (n : Nat) → Π (+m : Nat) →
+                              {plus n (suc m) ≡ suc (plus n m) : (_ : I) → Nat} :=
+  λ (n : Nat) → λ (+m : Nat) →
+    match n motive (λ k → {plus k (suc m) ≡ suc (plus k m) : (_ : I) → Nat})
+      | 0 => reflP Nat (suc m)
+      | suc k =>
+          congP Nat Nat (λ (z : Nat) → suc z)
+            (plus k (suc m))
+            (suc (plus k m))
+            (plus-sucR-path k m)
+
+def plus-comm-path : evidence Π (n : Nat) → Π (+m : Nat) →
+                              {plus n m ≡ plus m n : (_ : I) → Nat} :=
+  λ (n : Nat) → λ (+m : Nat) →
+    match n motive (λ k → {plus k m ≡ plus m k : (_ : I) → Nat})
+      | 0 => symP Nat (plus m 0) m (plus-zeroR-path m)
+      | suc k =>
+          transP Nat (suc (plus k m)) (suc (plus m k)) (plus m (suc k))
+            (congP Nat Nat (λ (z : Nat) → suc z) (plus k m) (plus m k) (plus-comm-path k m))
+            (symP Nat (plus m (suc k)) (suc (plus m k)) (plus-sucR-path m k))
+
+def plus-assoc-path : evidence Π (a : Nat) → Π (+b : Nat) → Π (+c : Nat) →
+                               {plus (plus a b) c ≡ plus a (plus b c) : (_ : I) → Nat} :=
+  λ (a : Nat) → λ (+b : Nat) → λ (+c : Nat) →
+    match a motive (λ k → {plus (plus k b) c ≡ plus k (plus b c) : (_ : I) → Nat})
+      | 0 => reflP Nat (plus b c)
+      | suc k =>
+          congP Nat Nat (λ (z : Nat) → suc z)
+            (plus (plus k b) c)
+            (plus k (plus b c))
+            (plus-assoc-path k b c)
+
+quotient CMon : Type where
+  | zeroM      : CMon
+  | ofNat      : Nat → CMon
+  | addM       : CMon → CMon → CMon
+  | addM-zeroL : Π (x : CMon) → {addM zeroM x ≡ x : CMon}
+  | addM-comm  : Π (x : CMon) → Π (y : CMon) → {addM x y ≡ addM y x : CMon}
+  | addM-assoc : Π (x : CMon) → Π (y : CMon) → Π (z : CMon) →
+                 {addM (addM x y) z ≡ addM x (addM y z) : CMon}
+
+def evalCMon : evidence Π (m : CMon) → Nat :=
+  CMon-rec Nat natIsSet
+    0
+    (λ (n : Nat) → n)
+    plus
+    (λ (x : Nat) → reflP Nat x)
+    (λ (x : Nat) → λ (y : Nat) → plus-comm-path x y)
+    (λ (x : Nat) → λ (y : Nat) → λ (z : Nat) → plus-assoc-path x y z)
+
+def evalCMon-beta : evidence
+  {evalCMon (addM (ofNat 3) (addM zeroM (ofNat 4))) ≡ 7 : Nat} :=
+  refl
+
+-- Right unit law derived purely algebraically via `CMon-elimPath` (no `CMon-raw`).
+def addM-zeroR : evidence Π (z : CMon) → {addM z zeroM ≡ z : (_ : I) → CMon} :=
+  CMon-elimPath CMon CMon-pathIsProp
+    (λ (z : CMon) → addM z zeroM)
+    (λ (z : CMon) → z)
+    (addM-zeroL zeroM)
+    (λ (n : Nat) →
+      transP CMon (addM (ofNat n) zeroM) (addM zeroM (ofNat n)) (ofNat n)
+        (addM-comm (ofNat n) zeroM)
+        (addM-zeroL (ofNat n)))
+    (λ (x : CMon) → λ (y : CMon) →
+      λ (_ : {addM x zeroM ≡ x : (_ : I) → CMon}) →
+      λ (ihy : {addM y zeroM ≡ y : (_ : I) → CMon}) →
+        transP CMon (addM (addM x y) zeroM) (addM x (addM y zeroM)) (addM x y)
+          (addM-assoc x y zeroM)
+          (congP CMon CMon (addM x) (addM y zeroM) y ihy))
+
+def cmonReorder3 : evidence Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+  {evalCMon (addM (addM (ofNat a) (ofNat b)) (ofNat c)) ≡
+   evalCMon (addM (ofNat c) (addM (ofNat a) (ofNat b))) : (_ : I) → Nat} :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+    congP CMon Nat evalCMon
+      (addM (addM (ofNat a) (ofNat b)) (ofNat c))
+      (addM (ofNat c) (addM (ofNat a) (ofNat b)))
+      (addM-comm (addM (ofNat a) (ofNat b)) (ofNat c))
+
+-- ---------------------------------------------------------------------------
+-- 4. Crossing the wall into first-order `run` code
+-- ---------------------------------------------------------------------------
+
+def sumWithLaw : run internal Π (a : Nat) → Π (b : Nat) → Π (c : Nat) →
+  Π (-law : {evalCMon (addM (addM (ofNat a) (ofNat b)) (ofNat c)) ≡
+             evalCMon (addM (ofNat c) (addM (ofNat a) (ofNat b))) : (_ : I) → Nat}) →
+  Nat :=
+  λ (a : Nat) → λ (b : Nat) → λ (c : Nat) →
+  λ (-law : {evalCMon (addM (addM (ofNat a) (ofNat b)) (ofNat c)) ≡
+             evalCMon (addM (ofNat c) (addM (ofNat a) (ofNat b))) : (_ : I) → Nat}) →
+    plus c (plus a b)
+
+def batchSum : run Π (+a : Nat) → Π (+b : Nat) → Π (+c : Nat) → Nat :=
+  λ (+a : Nat) → λ (+b : Nat) → λ (+c : Nat) →
+    sumWithLaw a b c (cmonReorder3 a b c)
+
+def batchSum-sample : evidence {batchSum 3 4 5 ≡ 12 : Nat} :=
+  refl

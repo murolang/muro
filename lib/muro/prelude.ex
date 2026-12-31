@@ -122,6 +122,7 @@ defmodule Muro.Prelude do
   Those extras are `export: false` (`defp`).
   """
   def for_emit(user_book) when is_list(user_book) do
+    user_book = drop_unused_quotient_raw(user_book)
     visible = visible(user_book)
     used = used_runs(user_book, visible)
 
@@ -131,6 +132,26 @@ defmodule Muro.Prelude do
       end
 
     user_book ++ extras
+  end
+
+  defp drop_unused_quotient_raw(user_book) do
+    if Enum.any?(user_book, &(Map.get(&1, :quotient_raw) == true)) do
+      run_mentions =
+        user_book
+        |> Enum.filter(&(Map.get(&1, :kind, :def) != :data and Map.get(&1, :mode) == :run))
+        |> Enum.reduce(MapSet.new(), fn d, acc -> MapSet.union(acc, mentions(d)) end)
+
+      Enum.reject(user_book, fn
+        %{kind: :data, quotient_raw: true, name: name, ctors: ctors} ->
+          names = [name | Enum.map(ctors, & &1.name)]
+          not Enum.any?(names, &MapSet.member?(run_mentions, &1))
+
+        _ ->
+          false
+      end)
+    else
+      user_book
+    end
   end
 
   defp visible(user_book) do

@@ -167,6 +167,35 @@ defmodule Muro.Lsp.Analyze do
     end)
   end
 
+  defp decl_children(
+         %{quotient_ctors: ctors, quotient_params: params},
+         src,
+         {a, b},
+         parent_range,
+         enc
+       )
+       when is_list(ctors) do
+    ctor_spans(ctors, src, {a, b})
+    |> Enum.map(fn {ctor, full_span, name_span} ->
+      {ca, cb} = clamp_span(full_span, {a, b})
+      range = Position.byte_range_to_lsp(src, ca, cb, enc)
+      range = if Position.range_contains?(parent_range, range), do: range, else: parent_range
+      sel = clamped_selection_range(src, name_span, range, enc)
+
+      child = %{
+        "name" => ctor.name,
+        "kind" => @sk_constructor,
+        "range" => range,
+        "selectionRange" => sel
+      }
+
+      case print_ctor_type(params, ctor) do
+        ty when is_binary(ty) -> Map.put(child, "detail", ty)
+        _ -> child
+      end
+    end)
+  end
+
   defp decl_children(_, _, _, _, _), do: []
 
   defp rule_symbol(%{ctor: name, loc: {line, col}} = rule, src, {a, b}, parent_range, enc)
@@ -203,6 +232,7 @@ defmodule Muro.Lsp.Analyze do
   defp symbol_name(_), do: "declaration"
 
   defp symbol_kind(%{kind: :data}), do: @sk_struct
+  defp symbol_kind(%{quotient_form: _}), do: @sk_struct
   defp symbol_kind(%{kind: :axiom}), do: @sk_constant
   defp symbol_kind(%{kind: :param}), do: @sk_variable
   defp symbol_kind(%{kind: k}) when k in [:session, :choreography, :talk], do: @sk_interface
@@ -380,6 +410,28 @@ defmodule Muro.Lsp.Analyze do
         {:ctor, decl, ctor, tok_span}
 
       binder = find_data_param_binder(decl, word, tok_span, src, span) ->
+        {:binder, binder, tok_span}
+
+      true ->
+        lookup_global(word, tok_span, analysis)
+    end
+  end
+
+  defp resolve_in_decl(%{quotient_form: _} = decl, word, tok_span, analysis) do
+    src = analysis.src
+    span = decl_byte_span(decl, src)
+    name_span = find_decl_name_span(decl, src, span)
+    params = Map.get(decl, :quotient_params, [])
+    ctors = Map.get(decl, :quotient_ctors, [])
+
+    cond do
+      tok_span == name_span ->
+        {:decl, decl, tok_span}
+
+      ctor = find_ctor_at_name(%{ctors: ctors}, word, tok_span, src, span) ->
+        lookup_global(ctor.name, tok_span, analysis)
+
+      binder = find_data_param_binder(%{params: params, indices: []}, word, tok_span, src, span) ->
         {:binder, binder, tok_span}
 
       true ->
@@ -1018,9 +1070,9 @@ defmodule Muro.Lsp.Analyze do
     doc_line =
       if is_binary(name) and Map.get(decl, :file) in [nil, analysis.path] and
            Map.get(decl, :prelude) != true do
-        Map.get(analysis.local_docs, name)
+        Map.get(analysis.local_docs, name) || Map.get(decl, :doc)
       else
-        nil
+        Map.get(decl, :doc)
       end
 
     axiom_line =
@@ -1124,6 +1176,12 @@ defmodule Muro.Lsp.Analyze do
     do: "link #{name} : #{m} #{l} with #{r} in #{t}"
 
   defp format_decl_signature(%{kind: :relay, name: name}), do: "def #{name} : evidence (endpoint)"
+
+  defp format_decl_signature(%{quotient_form: _, name: name, quotient_params: params}) do
+    ps = Enum.map_join(params, " ", &format_param_binder/1)
+    ps_part = if ps == "", do: "", else: " " <> ps
+    "quotient #{name}#{ps_part} : Type"
+  end
 
   defp format_decl_signature(%{name: name, mode: mode, type: ty} = d) do
     tag = if mode == :run and Map.get(d, :export) == false, do: "run internal", else: "#{mode}"
@@ -1503,20 +1561,26 @@ defmodule Muro.Lsp.Analyze do
   defp decl_byte_span(_, _), do: nil
 
   defp find_decl_name_span(%{name: name} = decl, src, {a, b}) when is_binary(name) do
+    target = Map.get(decl, :quotient_parent, name)
     slice = binary_part(src, a, max(b - a, 0))
     tokens = slice |> Lexer.tokenize() |> Enum.reject(&(elem(&1, 0) in [:whitespace, :comment]))
     # Skip leading declaration keywords (e.g. `unboxed data`, `session %1`, `read stay`).
     skip_count = leading_keyword_count(decl, tokens, slice)
     rest = Enum.drop(tokens, skip_count)
 
-    case Enum.find(rest, fn {_k, s, e} -> binary_part(slice, s, e - s) == name end) do
+    case Enum.find(rest, fn {_k, s, e} -> binary_part(slice, s, e - s) == target end) do
       {_k, s, e} -> {a + s, a + e}
-      nil -> {a, min(a + byte_size(name), b)}
+      nil -> {a, min(a + byte_size(target), b)}
     end
   end
 
   defp find_decl_name_span(_decl, _src, {a, b}), do: {a, b}
 
+  defp leading_keyword_count(%{quotient_ctor: true}, [{_, s, e} | _], slice) do
+    if binary_part(slice, s, e - s) == "|", do: 1, else: 0
+  end
+
+  defp leading_keyword_count(%{quotient_ctor: true}, _, _), do: 0
   defp leading_keyword_count(%{kind: :data, unboxed: true}, _, _), do: 2
   defp leading_keyword_count(%{kind: :read}, _, _), do: 2
 
@@ -1824,6 +1888,7 @@ defmodule Muro.Lsp.Analyze do
 
     Enum.filter(survey.decls, fn d ->
       Map.get(d, :kind) not in [:import, :doc] and
+        not Map.get(d, :quotient_generated, false) and
         (entry == nil or Map.get(d, :file) in [nil, entry])
     end)
   end
@@ -1832,7 +1897,8 @@ defmodule Muro.Lsp.Analyze do
     entry = survey.path
 
     Enum.filter(survey.decls, fn d ->
-      entry == nil or Map.get(d, :file) in [nil, entry]
+      not Map.get(d, :quotient_generated, false) and
+        (entry == nil or Map.get(d, :file) in [nil, entry])
     end)
   end
 

@@ -405,6 +405,12 @@ defmodule Muro.Parser do
           err -> err
         end
 
+      quotient_start?(s) ->
+        case parse_quotient(s) do
+          {:ok, ds, rest} -> noted_many(ds, rest, acc)
+          err -> err
+        end
+
       session_start?(s) ->
         case parse_session(s) do
           {:ok, d, rest} -> noted(s, d, rest, acc)
@@ -577,6 +583,10 @@ defmodule Muro.Parser do
   defp noted(start, decl, rest, acc) do
     decl = Map.put(decl, :extent, {byte_off(start), byte_off(rest)})
     parse_book(rest, [decl | acc])
+  end
+
+  defp noted_many(decls, rest, acc) do
+    parse_book(rest, Enum.reverse(decls) ++ acc)
   end
 
   defp byte_off(rest) do
@@ -3161,6 +3171,7 @@ defmodule Muro.Parser do
     s = skip(s)
 
     unboxed_data?(s) or doc_clause_start?(s) or word_kw?(s, "def") or word_kw?(s, "data") or
+      word_kw?(s, "quotient") or
       word_kw?(s, "param") or word_kw?(s, "import") or word_kw?(s, "session") or
       word_kw?(s, "conform") or nu_start?(s) or place_entry?(s) or scheme_entry?(s) or
       move_entry?(s) or endpoint_entry?(s) or read_entry?(s) or meet_entry?(s) or
@@ -5194,6 +5205,111 @@ defmodule Muro.Parser do
     end
   end
 
+  defp quotient_start?(s), do: word_kw?(s, "quotient")
+
+  # Two surface quotient presentations:
+  #   Form A: `quotient Name (p1 : P1) ... := Carrier / Rel`
+  #   Form B: `quotient Name (p1 : P1) ... : Type where ...`
+  defp parse_quotient(s) do
+    loc = here(s)
+    start_off = byte_off(s)
+
+    with {:ok, rest} <- kw(s, "quotient"),
+         {:ok, name, rest} <- ident(skip(rest)),
+         {:ok, params, rest} <- parse_param_binders(skip(rest)) do
+      rest = skip(rest)
+
+      cond do
+        has_prefix?(rest, ":=") ->
+          parse_set_quotient(name, params, loc, start_off, rest)
+
+        has_prefix?(rest, ":") ->
+          parse_algebraic_quotient(name, params, loc, start_off, rest)
+
+        true ->
+          {:error, err(rest, "expected := Carrier / Rel or : Type where")}
+      end
+    end
+  end
+
+  defp parse_set_quotient(name, params, loc, start_off, s) do
+    with {:ok, rest} <- tok(s, ":="),
+         {:ok, carrier, rest} <- parse_term(skip(rest), 0),
+         {:ok, rest} <- slash_tok(skip(rest)),
+         {:ok, rel, rest} <- parse_term(skip(rest), 0) do
+      extent = {start_off, byte_off(rest)}
+
+      case Muro.Quotient.expand_set_quotient(name, params, carrier, rel, loc, extent) do
+        {:ok, decls} -> {:ok, decls, rest}
+        {:error, eloc, msg} -> {:error, "#{elem(eloc, 0)}:#{elem(eloc, 1)}: #{msg}"}
+      end
+    end
+  end
+
+  defp slash_tok("/" <> rest), do: {:ok, rest}
+  defp slash_tok(s), do: {:error, err(s, "expected / after quotient carrier")}
+
+  defp parse_algebraic_quotient(name, params, loc, start_off, s) do
+    with {:ok, rest} <- tok(s, ":"),
+         {:ok, sort, rest} <- parse_term(skip(rest), 0),
+         :ok <-
+           if(sort == :typ,
+             do: :ok,
+             else: {:error, err(rest, "a quotient sort must be Type")}
+           ),
+         {:ok, rest} <- kw(skip(rest), "where"),
+         {:ok, clauses, rest} <- parse_quotient_clauses(skip(rest), []) do
+      extent = {start_off, byte_off(rest)}
+
+      case Muro.Quotient.expand_algebraic_quotient(name, params, clauses, loc, extent) do
+        {:ok, decls} -> {:ok, decls, rest}
+        {:error, eloc, msg} -> {:error, "#{elem(eloc, 0)}:#{elem(eloc, 1)}: #{msg}"}
+      end
+    end
+  end
+
+  defp parse_quotient_clauses(s, acc) do
+    s = skip(s)
+
+    cond do
+      s == "" or choreo_boundary?(s) ->
+        {:ok, Enum.reverse(acc), s}
+
+      true ->
+        clause_start = byte_off(s)
+
+        s_after_bar =
+          if has_prefix?(s, "|") and not has_prefix?(s, "||") do
+            skip(binary_part(s, 1, byte_size(s) - 1))
+          else
+            s
+          end
+
+        cloc = here(s_after_bar)
+
+        with {:ok, cname, rest} <- ident(s_after_bar),
+             {:ok, rest} <- tok(skip(rest), ":"),
+             {:ok, ty, bounds, rest} <- parse_ctor_type(skip(rest)),
+             :ok <-
+               if(bounds == %{},
+                 do: :ok,
+                 else: {:error, err(rest, "quotient constructors do not take nat bounds")}
+               ),
+             {:ok, doc, rest} <- parse_ctor_doc(rest) do
+          clause =
+            %{
+              name: cname,
+              type: ty,
+              loc: cloc,
+              extent: {clause_start, byte_off(rest)}
+            }
+            |> put_surface_doc(doc)
+
+          parse_quotient_clauses(rest, [clause | acc])
+        end
+    end
+  end
+
   defp peel_indices(:typ), do: {:ok, []}
 
   defp peel_indices({:pi, q, a, x, b}) do
@@ -5891,7 +6007,8 @@ defmodule Muro.Parser do
   # These words end a term. They are not arguments of the term before them.
   defp term_boundary?(s) do
     word_kw?(s, "motive") or word_kw?(s, "in") or word_kw?(s, "def") or word_kw?(s, "where") or
-      word_kw?(s, "data") or word_kw?(s, "param") or doc_clause_start?(s)
+      word_kw?(s, "data") or word_kw?(s, "quotient") or word_kw?(s, "param") or
+      doc_clause_start?(s)
   end
 
   # A closer is not an operator and not an argument.
