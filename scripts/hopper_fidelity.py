@@ -1226,6 +1226,80 @@ def run_phase2_diagnostics():
     env_fd.close()
 
 
+def eval_synth_policy_q40(qpos, qvel):
+    """Exact Q40 evaluation of the Muro-synthesized PolicyProg in examples/rl_hopper_synth_policy.muro."""
+    S = 1 << 40
+    INIT_Z_U = 1374389534720
+    FOOT_THR = -73322994987
+
+    def mul_q40(a, b):
+        neg = (a < 0) != (b < 0)
+        m = (abs(a) * abs(b)) >> 40
+        return -m if neg else m
+
+    q = [round_half_away(float(x) * S) for x in qpos]
+    v = [round_half_away(float(x) * S) for x in qvel]
+    obs = [q[1] - INIT_Z_U, q[2], q[3], q[4], q[5], v[0], v[1], v[2], v[3], v[4], v[5]]
+    s_th = mul_q40(1099511627776, obs[0]) + mul_q40(-274877906944, obs[4]) + mul_q40(-549755813888, obs[8])
+    a_th = 0.0 if s_th < 0 else 1.0
+    s_lg = mul_q40(1099511627776, obs[1]) + mul_q40(1099511627776, obs[7])
+    a_lg = 1.0 if s_lg < 0 else -1.0
+    s_ft = mul_q40(893353197568, obs[0]) + mul_q40(137438953472, obs[3])
+    a_ft = -1.0 if s_ft < FOOT_THR else 1.0
+    return np.array([a_th, a_lg, a_ft], dtype=np.float64)
+
+
+def run_policy_outside_check(seeds=20, steps=1000):
+    """Outside transfer check of the Muro-synthesized policy in real MuJoCo Hopper-v5 (post-synthesis only)."""
+    env = gym.make("Hopper-v5", terminate_when_unhealthy=True)
+    d = env.unwrapped.data
+    rets, lens, dxs, vxs = [], [], [], []
+    for seed in range(seeds):
+        env.reset(seed=seed)
+        x0 = float(d.qpos[0])
+        ep_ret = 0.0
+        ep_len = 0
+        for _ in range(steps):
+            act = eval_synth_policy_q40(d.qpos, d.qvel)
+            _, r, term, trunc, _ = env.step(act)
+            ep_ret += float(r)
+            if not term:
+                ep_len += 1
+            if term or trunc:
+                break
+        dx = float(d.qpos[0]) - x0
+        rets.append(ep_ret)
+        lens.append(ep_len)
+        dxs.append(dx)
+        vxs.append(dx / (max(ep_len, 1) * 0.008))
+    env.close()
+
+    print(
+        f"Real MuJoCo {mujoco.__version__} / Gymnasium {gym.__version__} outside check "
+        f"({seeds} seeds x {steps} steps):",
+        flush=True,
+    )
+    print(
+        f"  Return:        mean={np.mean(rets):.2f}, std={np.std(rets):.2f}, "
+        f"min={np.min(rets):.2f}, max={np.max(rets):.2f}",
+        flush=True,
+    )
+    print(
+        f"  Healthy steps: mean={np.mean(lens):.2f}/{steps} "
+        f"(fraction={np.mean(lens)/steps:.4f}), min={np.min(lens)}, max={np.max(lens)}, "
+        f"full={sum(l == steps for l in lens)}/{seeds}",
+        flush=True,
+    )
+    print(
+        f"  Forward dx:    mean={np.mean(dxs):.3f} m, min={np.min(dxs):.3f} m, max={np.max(dxs):.3f} m",
+        flush=True,
+    )
+    print(
+        f"  Forward vx:    mean={np.mean(vxs):.3f} m/s, min={np.min(vxs):.3f} m/s, max={np.max(vxs):.3f} m/s",
+        flush=True,
+    )
+
+
 def run_muro_elixir_fidelity(repo_root, cont_rollouts=20, disc_rollouts=10, healthy_rollouts=20, steps=100):
     env_nt = gym.make("Hopper-v5", terminate_when_unhealthy=False)
     env_t = gym.make("Hopper-v5", terminate_when_unhealthy=True)
@@ -1339,6 +1413,7 @@ def main():
     parser.add_argument("--lyapunov", action="store_true", help="Run MuJoCo 1e-15 Lyapunov baseline (always on by default)")
     parser.add_argument("--sweep", action="store_true", help="Run float64 (10x100) and Q16..Q40 (5x100) precision sweep")
     parser.add_argument("--phase2-diagnostics", action="store_true", help="Run Phase 2 interval-arithmetic and 11x11 Jacobian diagnostics")
+    parser.add_argument("--eval-policy", action="store_true", help="Run 20-seed x 1000-step outside MuJoCo transfer check on the Muro-synthesized policy")
     parser.add_argument("--rollouts", type=int, default=20, help="Continuous random rollouts for Elixir comparison")
     parser.add_argument("--disc-rollouts", type=int, default=10, help="Discrete random rollouts for Elixir comparison")
     parser.add_argument("--healthy-rollouts", type=int, default=20, help="Healthy-terminated rollouts for Elixir comparison")
@@ -1359,6 +1434,9 @@ def main():
         if args.phase2_diagnostics:
             print("\n=== Phase 2 formal-verification diagnostics ===", flush=True)
             run_phase2_diagnostics()
+        if args.eval_policy:
+            print("\n=== Muro-synthesized Hopper policy outside check (real MuJoCo) ===", flush=True)
+            run_policy_outside_check(seeds=20, steps=1000)
         if not args.skip_elixir:
             print("\n=== Emitted Muro Elixir vs real MuJoCo Hopper-v5 ===", flush=True)
             run_muro_elixir_fidelity(

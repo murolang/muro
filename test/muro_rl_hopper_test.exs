@@ -1267,6 +1267,64 @@ defmodule Muro.RlHopperTest do
     assert {:ok, wgsl_text} = Muro.emit_wgsl(@book_path)
     assert byte_size(wgsl_text) > 0
     refute wgsl_text =~ "@compute"
+
+    assert {:ok, rs_src} = Muro.Emit.Rust.render(erased, "rl_hopper")
+    assert byte_size(rs_src) > 10_000
+  end
+
+  test "rl_hopper_numeric.muro and rl_hopper_synth_policy.muro check at default fuel with zero axioms, zero holes, and erased evidence" do
+    numeric_path = "examples/rl_hopper_numeric.muro"
+    policy_path = "examples/rl_hopper_synth_policy.muro"
+
+    assert Muro.check_file(numeric_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+    assert Muro.check_file(policy_path) == :ok
+    assert Muro.Check.axiom_lines() == []
+
+    # Numeric synthesis selector routes rl_hopper_numeric.muro automatically to Numeric procedure.
+    assert {:ok, Muro.Synth.Procedure.Numeric, book} =
+             Muro.Synth.Procedure.select_book(numeric_path, Muro.Check.default_fuel())
+
+    assert Muro.Synth.Numeric.Host.q40_numeric_book?(book)
+
+    assert {:ok, pol_parsed} = Muro.Parser.parse(File.read!(policy_path))
+    refute Enum.any?(pol_parsed, &(&1[:kind] == :axiom))
+    refute has_hole?(pol_parsed)
+
+    {:ok, pol_src} = Muro.emit_file(policy_path, RlHopperPolicyEmittedTestMod)
+    [{pmod, _}] = Code.compile_string(pol_src)
+
+    for name <- ~w(
+          policy-eq-eval closedLoop-eq-stepDiscrete closedLoop-reward-eq
+          closedLoop-healthy-eq closedLoop-step-inc closedLoopSummary-eq
+          origin-action-eq
+          policy-witness-1-eq policy-witness-2-eq policy-witness-3-eq policy-witness-4-eq
+          interiorFlex-step1-summary-eq
+        ) do
+      defn = Enum.find(pol_parsed, &(&1[:name] == name))
+      assert %{mode: :evidence, body: body} = defn, "missing evidence #{name}"
+      assert body != nil
+      refute pol_src =~ "def #{String.replace(name, "-", "_")}"
+    end
+
+    # Emitted deployed policy stays healthy for 100 steps from initHopperState with forward progress.
+    s0 = pmod.initHopperState()
+    assert pmod.policy(s0) == pmod.evalPolicy(pmod.synthPolicyProg(), s0)
+
+    {s_end, ret_sum, healthy_cnt, acts} =
+      Enum.reduce(1..100, {s0, 0.0, 0, MapSet.new()}, fn _, {st, r_acc, h_cnt, seen} ->
+        act = pmod.policy(st)
+        out = pmod.closedLoopStep(st)
+        assert out == pmod.stepDiscrete(st, act)
+        {:hopperStepOut, st2, r_s, h_b} = out
+        {st2, r_acc + sint_to_float(r_s), h_cnt + if(h_b, do: 1, else: 0), MapSet.put(seen, act)}
+      end)
+
+    assert healthy_cnt == 100
+    assert ret_sum > 120.0
+    {:hopperState, q_end, _v_end, 100} = s_end
+    assert Enum.at(vec6_to_floats(q_end), 0) > 0.2
+    assert MapSet.size(acts) >= 4
   end
 
   defp to_sint(x) do

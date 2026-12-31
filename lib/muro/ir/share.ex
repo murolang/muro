@@ -1408,7 +1408,16 @@ defmodule Muro.IR.Share do
   defp shrink_here?(callee, args, facts, ctx, seen) do
     ctx.spec and expanded_size(callee, ctx, seen) <= ctx.dup_max and
       light?(callee, args, ctx, seen) and not bare_scan?(callee.body, ctx) and
-      (map_size(facts) > 0 or Enum.any?(args, &known_arg?(&1, facts)))
+      Enum.any?(args, &has_known_or_fact?(&1, facts))
+  end
+
+  defp has_known_or_fact?(t, facts) do
+    known_arg?(t, facts) or
+      (map_size(facts) > 0 and
+         contains?(t, fn
+           {:var, x} -> Map.has_key?(facts, x)
+           _ -> false
+         end))
   end
 
   # Above `dup_max` the copy has to pay for itself in worst-path work.

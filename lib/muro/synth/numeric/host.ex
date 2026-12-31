@@ -18,13 +18,23 @@ defmodule Muro.Synth.Numeric.Host do
   @graded_defs ~w(reward-box-lo reward-box-lo-sound reward-offset target-rate-num target-rate-den)
 
   @doc false
+  def q40_numeric_book?(book) when is_list(book) do
+    names = MapSet.new(book, &Map.get(&1, :name))
+
+    Enum.all?(
+      ~w(step stepDiscrete obsAt initHopperState num-dims horizon),
+      &MapSet.member?(names, &1)
+    )
+  end
+
+  @doc false
   def numeric_book?(book) when is_list(book) do
     names = MapSet.new(book, &Map.get(&1, :name))
 
     Enum.all?(
       ~w(step step-box init-box safe-box num-dims get-dim),
       &MapSet.member?(names, &1)
-    )
+    ) or q40_numeric_book?(book)
   end
 
   @doc false
