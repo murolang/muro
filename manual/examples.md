@@ -788,6 +788,49 @@ To measure exact head-to-head correctness and scaling on real road topology with
 
 Each doubling of subgraph size roughly quadruples both runtime and C arena usage (`1.14 -> 6.76 -> 26.13 -> 104.63 -> 421.06 MiB`), confirming the `O(|V| * |E|)` cost of rebuilding `List Edge` without flat indexed buffers. At `N=2000`, Muro-emitted C is about 2,420x to 2,630x slower than hand-written CSR binary-heap C, and Muro-emitted Rust is about 18,100x to 22,200x slower than hand-written CSR `BinaryHeap` Rust (with `dijkstraRoutes` slightly faster than `dijkstra` in Rust because `routeDistOf` unpacks `RouteEntry` directly without allocating `muro__Pair` wrappers as `distEntryPair` does in `distOf`). Route reconstruction itself (`routeOf`) takes 0.014 ms in C and 0.085 ms in Rust at `N=2000`.
 
+## dijkstra_flat.muro
+
+Formally proved flat-buffer Dijkstra shortest paths and route reconstruction over CSR adjacency (`Buf U64` offsets, neighbor targets, and edge weights), flat `Buf U64` distance and predecessor arrays (`dist`, `pnode`, `pw`), a flat `Buf U8` node-state array (`0 = unseen`, `1 = open`, `2 = settled`), and a flat array-backed binary min-heap (`Buf U64` key/node arrays `hd`, `hn`), importing [`dijkstra.muro`](#dijkstramuro) and `std:word.muro`.
+
+Public `run` definitions: `dijkstraFlatCSR` (in-place single-source Dijkstra over pre-allocated CSR and scratch buffers, resetting `state` to unseen on entry and returning all buffers in `FlatResult` for reuse across queries), `flatDistOf` (distance lookup returning `FlatDistOut`), `flatRouteOf` (iterative predecessor walk returning `FlatRouteOut`), `shortestDistFlat` and `shortestRouteFlat` (pure `List Edge` wrappers that build the CSR via `withBuf` and run `dijkstraFlatCSR`), and `flatEdgeCaseGraph`. All 12 loops (`resetState`, `siftUp`, `siftDown`, `relaxRange`, `dijkstraFlatLoop`, `flatTraceRoute`, `edgeLenAcc`, `maxVertexAcc`, `csrCountDegrees`, `csrPrefixSum`, `csrCopyBuf`, and `csrScatter`) are directly tail-recursive, so both the C backend (`for (;;)` + `continue`) and the Rust backend (`'muro__tco: loop` + `continue 'muro__tco`) emit non-recursive loops with zero heap/arena allocations during Dijkstra search and zero `unsafe` in Rust.
+
+Checked evidence (zero axioms, zero holes, checking at default fuel using the evidence-only buffer laws `blaw`) formally proves:
+
+- Binary min-heap invariants (`siftUp-spec`, `heapPush-spec`, `siftDown-spec`, `heapPop-spec`): heap order, minimum-at-root, element preservation, and bounds safety under `suc (plus cap cap) <= 2^64`.
+- State initialization and cut optimality (`resetState-all-unseen`, `flat-cut-le`, `settle-is-optimal`, `relaxRange-spec`, `dijkstraFlatLoop-spec`, `dijkstraFlatCSR-spec`): every settled vertex holds its exact shortest distance and a valid predecessor link into a strictly earlier settled vertex; every reachable vertex is settled within `suc m` pops; unreachable vertices remain unseen.
+- Iterative route reconstruction and stacked shortest-route specification (`flatTraceRoute-sound`, `flatDistOf-spec`, `flatRouteOf-spec`, `FlatShortestRouteSpec`): stacks `dijkstra.muro`'s full `ShortestRouteSpec` together with exact distance agreement against both `shortestDist` and `dijkstraRoutes`, with explicit implication lemmas (`flatShortestRouteSpec-implies-ShortestRouteSpec`, `flatShortestRouteSpec-implies-dist-eq`, `flatShortestRouteSpec-route-implies-dist`, `flatShortestRouteSpec-noRoute-implies-unreach`). Among equally short paths, heap tie-breaking can select a different optimal route from `dijkstraRoutes`, so distance equality is formally proved universally while the returned route is formally proved to satisfy `ShortestRouteSpec`.
+- End-to-end CSR and pure `List Edge` theorems (`dijkstraFlatCSR-dist-eq`, `dijkstraFlatCSR-route-spec`, `dijkstraFlatCSR-satisfies-ShortestRouteSpec`, `csrBuild-spec`, `shortestDistFlatSized-eq`, `shortestRouteFlatSized-spec`, `shortestDistFlat-eq`, `shortestRouteFlat-spec`, `shortestRouteFlat-satisfies-ShortestRouteSpec`), plus 22 closed `refl` equations covering ties, unreachable targets, zero-weight edges and cycles, self-loops, parallel edges, empty graphs, and `src == target`.
+
+Explicit fixed-width bounds: `CSRValid` / `ShortestPlusEdgeFits` require `suc n <= 2^64`, `suc (plus (suc m) (suc m)) <= 2^64`, valid CSR ranges, and that every optimal reachable distance plus outgoing edge weight fits in `U64` (runtime `addc` safely skips overflowing relaxations without wrapping). `GraphFitsU64` additionally requires `suc (suc n) <= 2^64` so the CSR offset buffer length `n + 1` fits in `U64`. Running time, memory usage, C/Rust code emission, and native compilers are not formally proved.
+
+### Full DIMACS road-network benchmark (flat buffers)
+
+`scripts/dijkstra_bench.py` (default `--variant flat`) emits `examples/dijkstra_flat.muro` unmodified to Rust and C, compiles the emitted Rust with `-F unsafe_code` and the emitted C with `-std=c11 -O3 -Wall -Wextra -Werror`, and benchmarks `dijkstraFlatCSR`, `flatDistOf`, and `flatRouteOf` alongside the rerun hand-written CSR binary-heap baselines across 20 random sources x 10 targets (200 pairs verified including `src == target`, 5 repeats = 100 timed single-source runs per implementation, SplitMix64 seed `20260514`).
+
+Run command: `python3 scripts/dijkstra_bench.py --variant flat`
+
+Measurement environment and compiler flags:
+
+- Machine: Apple M4 Pro, 12 logical cores, 24 GiB RAM, macOS 15.7.4 (24G517), arm64. System load average during the run: `2.33, 2.96, 2.82` at start and `6.38, 4.12, 3.28` at end (shared workstation with concurrent CI/agent activity).
+- Toolchain: `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `Apple clang version 17.0.0 (clang-1700.6.3.2)`, `Elixir 1.20.4 (Erlang/OTP 29)`, `Python 3.13.5`.
+- Rust flags: `--edition 2021 --crate-type lib -C opt-level=3 -F unsafe_code -D warnings` (standalone library check on emitted `dijkstra_flat.rs`), and `--edition 2021 -C opt-level=3 -F unsafe_code` (benchmark binary).
+- C flags: `-std=c11 -O3 -Wall -Wextra -Werror -Dmuro__ALLOC=muro_bench_alloc -include scripts/dijkstra_bench/bench_alloc.h` (256 MiB bounded resettable bump arena for `muro__ALLOC`).
+
+Full DIMACS 9th Implementation Challenge graphs (all 4 implementations match exact distance checksums `2e813c7c455e0ac3` on `NY` and `f1de0c94cd99fcfc` on `CAL`, with 200/200 pairs matched and 200/200 valid optimal routes verified per graph):
+
+| Graph (nodes / arcs) | Implementation | Parse (ms) | Conv (ms) | Median search (ms) | Min / Max (ms) | Median route query (ms) | Peak RSS (MiB) | C arena search / route peak | Verified pairs / hops |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | --- | --- |
+| `USA-road-d.NY` (264,346 / 733,846) | Rust BinaryHeap (CSR, dist / routes) | 67.32 | - | 11.88 / 12.35 | 11.28 / 13.96 | 0.0027 | 100.95 | - | 200/200 (80,043 hops) |
+| `USA-road-d.NY` (264,346 / 733,846) | C binary heap (CSR, dist / routes) | 99.79 | - | 15.70 / 15.41 | 13.56 / 17.11 | 0.0020 | 37.98 | - | 200/200 (80,043 hops) |
+| `USA-road-d.NY` (264,346 / 733,846) | Muro flat Rust (`dijkstraFlatCSR`, `-F unsafe_code`) | 50.90 | 4.23 | 19.76 | 16.98 / 21.63 | 0.0113 | 69.22 | - | 200/200 (80,043 hops) |
+| `USA-road-d.NY` (264,346 / 733,846) | Muro flat C (`dijkstraFlatCSR`) | 86.16 | 3.16 | 19.30 | 17.20 / 25.54 | 0.0060 | 63.80 | 0 B / 49,712 B | 200/200 (80,043 hops) |
+| `USA-road-d.CAL` (1,890,815 / 4,657,742) | Rust BinaryHeap (CSR, dist / routes) | 359.60 | - | 114.80 / 120.04 | 112.54 / 136.62 | 0.0338 | 524.50 | - | 200/200 (256,892 hops) |
+| `USA-road-d.CAL` (1,890,815 / 4,657,742) | C binary heap (CSR, dist / routes) | 598.62 | - | 127.07 / 124.83 | 116.59 / 146.07 | 0.0180 | 226.53 | - | 200/200 (256,892 hops) |
+| `USA-road-d.CAL` (1,890,815 / 4,657,742) | Muro flat Rust (`dijkstraFlatCSR`, `-F unsafe_code`) | 349.01 | 26.07 | 155.40 | 143.66 / 178.21 | 0.0482 | 343.55 | - | 200/200 (256,892 hops) |
+| `USA-road-d.CAL` (1,890,815 / 4,657,742) | Muro flat C (`dijkstraFlatCSR`) | 625.13 | 14.52 | 149.16 | 139.96 / 171.92 | 0.0240 | 321.17 | 0 B / 195,984 B | 200/200 (256,892 hops) |
+
+On full `USA-road-d.CAL` (1.89M nodes, 4.66M arcs), Muro-emitted flat C runs within 1.19x of hand-written C routes (149.16 ms vs 124.83 ms) with 0 bytes of C arena allocated during Dijkstra search and 0.19 MiB peak arena during route reconstruction, and Muro-emitted flat Rust (`-F unsafe_code`) runs within 1.29x of hand-written Rust routes (155.40 ms vs 120.04 ms) at 343.55 MiB peak RSS.
+
 ## bmssp.muro
 
 Proved pieces of deterministic single-source shortest paths beyond Dijkstra, on the directed graphs with `Nat` edge weights from [`dijkstra.muro`](#dijkstramuro). The sorting-barrier algorithm is Duan, Mao, Mao, Shu and Yin (STOC 2025, arXiv:2504.17033). This book does not contain the BMSSP recursion, a top-level shortest-path run, or a complexity bound.
