@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Reproducible DIMACS 9th Implementation Challenge benchmark for examples/dijkstra.muro.
+"""Reproducible DIMACS 9th Implementation Challenge benchmark for Muro Dijkstra.
 
-Emits examples/dijkstra.muro to Rust and C using Muro's emitters, compiles the
-unmodified emitted code alongside hand-written binary-heap Dijkstra baselines
-in the same languages, downloads and caches DIMACS 9th Challenge road graphs
-outside the repository, checks exact distance agreement and returned route
-validity on deterministic random (source, target) pairs, and reports median
-timings separating parsing and input conversion from algorithm time.
+Emits examples/dijkstra_flat.muro (default --variant flat) or
+examples/dijkstra.muro (--variant list) to Rust and C using Muro's emitters,
+compiles the unmodified emitted code alongside hand-written binary-heap
+Dijkstra baselines in the same languages, reads or caches DIMACS 9th Challenge
+road graphs outside the repository, checks exact distance agreement and
+returned route validity on deterministic random (source, target) pairs, and
+reports median timings and peak RSS separating parsing and input conversion
+from algorithm time.
 """
 
 from __future__ import annotations
@@ -82,6 +84,7 @@ RUST_LIB_FLAGS = [
     "warnings",
 ]
 RUST_BIN_FLAGS = ["--edition", "2021", "-C", "opt-level=3"]
+RUST_FLAT_BIN_FLAGS = ["--edition", "2021", "-C", "opt-level=3", "-F", "unsafe_code"]
 C_FLAGS = [
     "-std=c11",
     "-O3",
@@ -103,7 +106,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd_capture(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+def run_cmd_capture(
+    cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None
+) -> str:
     proc = subprocess.run(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -119,12 +124,20 @@ def run_cmd_capture(cmd: list[str], cwd: Path | None = None, env: dict[str, str]
     return proc.stdout.strip()
 
 
+def loadavg_snapshot() -> list[float] | None:
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        return None
+
+
 def machine_info() -> dict[str, Any]:
     info: dict[str, Any] = {
         "os": platform.system(),
         "os_release": platform.release(),
         "arch": platform.machine(),
         "logical_cores": os.cpu_count(),
+        "loadavg_start": loadavg_snapshot(),
     }
     if platform.system() == "Darwin":
         try:
@@ -178,40 +191,40 @@ def machine_info() -> dict[str, Any]:
 
 def download_dataset(key: str, cache_dir: Path) -> tuple[Path, dict[str, Any]]:
     meta = DATASETS[key]
-    cache_dir.mkdir(parents=True, exist_ok=True)
     gz_path = cache_dir / meta["filename"]
     gr_path = cache_dir / meta["gr_name"]
     used_url = "cached"
 
-    if not gz_path.exists():
-        last_err: Exception | None = None
-        for url in meta["urls"]:
-            tmp_path = gz_path.with_suffix(".gz.part")
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=60) as resp, tmp_path.open("wb") as out:
-                    shutil.copyfileobj(resp, out, length=1 << 20)
-                tmp_path.replace(gz_path)
-                used_url = url
-                break
-            except Exception as err:
-                last_err = err
-                if tmp_path.exists():
-                    tmp_path.unlink()
-        else:
-            raise RuntimeError(f"failed to download {meta['name']}: {last_err}")
-
-    gz_hash = sha256_file(gz_path)
-    if meta["gz_sha256"] and gz_hash != meta["gz_sha256"]:
-        raise RuntimeError(
-            f"SHA-256 mismatch for {meta['filename']}: got {gz_hash}, expected {meta['gz_sha256']}"
-        )
-
     if not gr_path.exists():
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        if not gz_path.exists():
+            last_err: Exception | None = None
+            for url in meta["urls"]:
+                tmp_path = gz_path.with_suffix(".gz.part")
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=60) as resp, tmp_path.open("wb") as out:
+                        shutil.copyfileobj(resp, out, length=1 << 20)
+                    tmp_path.replace(gz_path)
+                    used_url = url
+                    break
+                except Exception as err:
+                    last_err = err
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+            else:
+                raise RuntimeError(f"failed to download {meta['name']}: {last_err}")
+
         tmp_gr = gr_path.with_suffix(".gr.part")
         with gzip.open(gz_path, "rb") as src, tmp_gr.open("wb") as dst:
             shutil.copyfileobj(src, dst, length=1 << 20)
         tmp_gr.replace(gr_path)
+
+    gz_hash = sha256_file(gz_path) if gz_path.exists() else None
+    if gz_hash and meta["gz_sha256"] and gz_hash != meta["gz_sha256"]:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {meta['filename']}: got {gz_hash}, expected {meta['gz_sha256']}"
+        )
 
     gr_hash = sha256_file(gr_path)
     if meta["gr_sha256"] and gr_hash != meta["gr_sha256"]:
@@ -234,7 +247,7 @@ def download_dataset(key: str, cache_dir: Path) -> tuple[Path, dict[str, Any]]:
         "name": meta["name"],
         "nodes": nodes,
         "arcs": arcs,
-        "gz_bytes": gz_path.stat().st_size,
+        "gz_bytes": gz_path.stat().st_size if gz_path.exists() else None,
         "gr_bytes": gr_path.stat().st_size,
         "gz_sha256": gz_hash,
         "gr_sha256": gr_hash,
@@ -245,11 +258,7 @@ def download_dataset(key: str, cache_dir: Path) -> tuple[Path, dict[str, Any]]:
 def extract_bfs_subgraph(
     gr_path: Path, out_path: Path, target_nodes: int, root: int = 1
 ) -> dict[str, Any]:
-    """Extract a deterministic connected BFS-ball induced subgraph of a DIMACS .gr graph.
-
-    Vertices are relabeled 1..=K in BFS discovery order, preserving every
-    original directed arc whose endpoints both lie in the discovered ball.
-    """
+    """Extract a deterministic connected BFS-ball induced subgraph of a DIMACS .gr graph."""
     adj: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
     with gr_path.open("r", encoding="utf-8") as f:
         for line in f:
@@ -303,9 +312,21 @@ def extract_bfs_subgraph(
     }
 
 
-def emit_and_build(work_dir: Path) -> tuple[Path, Path, dict[str, Any]]:
-    book_copy = work_dir / "dijkstra.muro"
-    shutil.copy2(REPO_ROOT / "examples" / "dijkstra.muro", book_copy)
+def emit_and_build(work_dir: Path, variant: str) -> tuple[Path, Path, dict[str, Any]]:
+    shutil.copy2(REPO_ROOT / "examples" / "dijkstra.muro", work_dir / "dijkstra.muro")
+    if variant == "flat":
+        book_copy = work_dir / "dijkstra_flat.muro"
+        shutil.copy2(REPO_ROOT / "examples" / "dijkstra_flat.muro", book_copy)
+        stem = "dijkstra_flat"
+        rust_harness = HARNESS_DIR / "bench_flat_rust.rs"
+        c_harness = HARNESS_DIR / "bench_flat_c.c"
+        rs_bin_flags = RUST_FLAT_BIN_FLAGS
+    else:
+        book_copy = work_dir / "dijkstra.muro"
+        stem = "dijkstra"
+        rust_harness = HARNESS_DIR / "bench_rust.rs"
+        c_harness = HARNESS_DIR / "bench_c.c"
+        rs_bin_flags = RUST_BIN_FLAGS
 
     env = os.environ.copy()
     env["MISE_TRUSTED_CONFIG_PATHS"] = str(REPO_ROOT)
@@ -332,29 +353,29 @@ def emit_and_build(work_dir: Path) -> tuple[Path, Path, dict[str, Any]]:
     )
     emit_c_ms = (time.monotonic() - t0) * 1000.0
 
-    rs_emitted = work_dir / "dijkstra.rs"
-    c_emitted = work_dir / "dijkstra.c"
-    h_emitted = work_dir / "dijkstra.h"
+    rs_emitted = work_dir / f"{stem}.rs"
+    c_emitted = work_dir / f"{stem}.c"
+    h_emitted = work_dir / f"{stem}.h"
 
     # Verify standalone emitted Rust compiles with -F unsafe_code -D warnings.
-    rlib = work_dir / "libdijkstra.rlib"
+    rlib = work_dir / f"lib{stem}.rlib"
     run_cmd_capture(["rustc", *RUST_LIB_FLAGS, str(rs_emitted), "-o", str(rlib)])
 
-    # Build Rust benchmark binary by appending bench_rust.rs to unmodified dijkstra.rs.
-    rs_combined = work_dir / "dijkstra_bench.rs"
+    # Build Rust benchmark binary by appending harness to unmodified emitted Rust.
+    rs_combined = work_dir / f"{stem}_bench.rs"
     rs_combined.write_text(
         rs_emitted.read_text(encoding="utf-8")
         + "\n"
-        + (HARNESS_DIR / "bench_rust.rs").read_text(encoding="utf-8"),
+        + rust_harness.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    rust_bin = work_dir / "bench_rust"
+    rust_bin = work_dir / f"bench_{variant}_rust"
     t0 = time.monotonic()
-    run_cmd_capture(["rustc", *RUST_BIN_FLAGS, str(rs_combined), "-o", str(rust_bin)])
+    run_cmd_capture(["rustc", *rs_bin_flags, str(rs_combined), "-o", str(rust_bin)])
     compile_rust_ms = (time.monotonic() - t0) * 1000.0
 
-    # Build C benchmark binary against unmodified dijkstra.c and dijkstra.h.
-    c_bin = work_dir / "bench_c"
+    # Build C benchmark binary against unmodified emitted C and header.
+    c_bin = work_dir / f"bench_{variant}_c"
     t0 = time.monotonic()
     run_cmd_capture(
         [
@@ -365,7 +386,7 @@ def emit_and_build(work_dir: Path) -> tuple[Path, Path, dict[str, Any]]:
             "-I",
             str(work_dir),
             str(c_emitted),
-            str(HARNESS_DIR / "bench_c.c"),
+            str(c_harness),
             "-o",
             str(c_bin),
         ]
@@ -373,12 +394,14 @@ def emit_and_build(work_dir: Path) -> tuple[Path, Path, dict[str, Any]]:
     compile_c_ms = (time.monotonic() - t0) * 1000.0
 
     build_meta = {
-        "dijkstra_muro_sha256": sha256_file(book_copy),
+        "variant": variant,
+        "book": f"examples/{stem}.muro",
+        "book_sha256": sha256_file(book_copy),
         "emitted_rs_sha256": sha256_file(rs_emitted),
         "emitted_c_sha256": sha256_file(c_emitted),
         "emitted_h_sha256": sha256_file(h_emitted),
         "rust_lib_flags": " ".join(RUST_LIB_FLAGS),
-        "rust_bin_flags": " ".join(RUST_BIN_FLAGS),
+        "rust_bin_flags": " ".join(rs_bin_flags),
         "c_flags": " ".join([*C_FLAGS, "-include", "scripts/dijkstra_bench/bench_alloc.h"]),
         "emit_rust_ms": round(emit_rust_ms, 2),
         "emit_c_ms": round(emit_c_ms, 2),
@@ -386,6 +409,44 @@ def emit_and_build(work_dir: Path) -> tuple[Path, Path, dict[str, Any]]:
         "compile_c_ms": round(compile_c_ms, 2),
     }
     return rust_bin, c_bin, build_meta
+
+
+def wait_with_rusage(
+    proc: subprocess.Popen[str], timeout_s: float
+) -> tuple[int, str, str, int | None]:
+    """Wait for a Popen child with timeout and return (returncode, stdout, stderr, peak_rss_bytes)."""
+    deadline = time.monotonic() + timeout_s
+    rusage = None
+    status = None
+
+    # Drain stdout/stderr via temporary files or communicate? Using files avoids pipe deadlock
+    # while still allowing os.wait4 to collect exact child rusage.
+    while True:
+        pid, st, ru = os.wait4(proc.pid, os.WNOHANG)
+        if pid != 0:
+            status = st
+            rusage = ru
+            break
+        if time.monotonic() >= deadline:
+            proc.kill()
+            _, st, ru = os.wait4(proc.pid, 0)
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+        time.sleep(0.01)
+
+    if os.WIFEXITED(status):
+        rc = os.WEXITSTATUS(status)
+    elif os.WIFSIGNALED(status):
+        rc = -os.WTERMSIG(status)
+    else:
+        rc = 1
+
+    peak_rss: int | None = None
+    if rusage is not None:
+        raw_rss = int(rusage.ru_maxrss)
+        peak_rss = raw_rss if platform.system() == "Darwin" else raw_rss * 1024
+
+    proc.returncode = rc
+    return rc, "", "", peak_rss
 
 
 def run_harness(
@@ -417,36 +478,42 @@ def run_harness(
         str(arena_mb),
     ]
     t0 = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "status": "timeout",
-            "timeout_s": timeout_s,
-            "wall_s": round(time.monotonic() - t0, 3),
-        }
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out_f, tempfile.TemporaryFile(
+        mode="w+", encoding="utf-8"
+    ) as err_f:
+        proc = subprocess.Popen(cmd, stdout=out_f, stderr=err_f, text=True)
+        try:
+            rc, _, _, peak_rss_bytes = wait_with_rusage(proc, timeout_s)
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "timeout",
+                "timeout_s": timeout_s,
+                "wall_s": round(time.monotonic() - t0, 3),
+            }
+        out_f.seek(0)
+        err_f.seek(0)
+        stdout = out_f.read()
+        stderr = err_f.read()
 
     wall_s = round(time.monotonic() - t0, 3)
-    if proc.returncode == 0:
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    if rc == 0:
+        data = json.loads(stdout.strip().splitlines()[-1])
         data["status"] = "ok"
         data["wall_s"] = wall_s
+        if peak_rss_bytes is not None:
+            data["peak_rss_bytes"] = peak_rss_bytes
+            data["peak_rss_mib"] = round(peak_rss_bytes / (1024 * 1024), 2)
         return data
-    if proc.returncode == 42:
+    if rc == 42:
         return {
             "status": "oom_arena",
             "arena_mb": arena_mb,
             "wall_s": wall_s,
-            "detail": proc.stderr.strip(),
+            "peak_rss_bytes": peak_rss_bytes,
+            "detail": stderr.strip(),
         }
-    if proc.returncode < 0:
-        sig_num = -proc.returncode
+    if rc < 0:
+        sig_num = -rc
         try:
             sig_name = signal.Signals(sig_num).name
         except ValueError:
@@ -454,22 +521,34 @@ def run_harness(
         return {
             "status": "signal",
             "signal": sig_name,
-            "returncode": proc.returncode,
+            "returncode": rc,
             "wall_s": wall_s,
-            "detail": proc.stderr.strip()[:400],
+            "peak_rss_bytes": peak_rss_bytes,
+            "detail": stderr.strip()[:400],
         }
     return {
         "status": "error",
-        "returncode": proc.returncode,
+        "returncode": rc,
         "wall_s": wall_s,
-        "detail": (proc.stderr.strip() or proc.stdout.strip())[:400],
+        "peak_rss_bytes": peak_rss_bytes,
+        "detail": (stderr.strip() or stdout.strip())[:400],
     }
 
 
 def format_muro_outcome(res: dict[str, Any]) -> str:
     st = res.get("status")
     if st == "ok":
-        return f"ok (dist {res['muro_dist_ms']['median']:.2f} ms, routes {res['muro_routes_ms']['median']:.2f} ms)"
+        rss = f", rss {res['peak_rss_mib']:.1f} MiB" if "peak_rss_mib" in res else ""
+        if "muro_flat_ms" in res:
+            return (
+                f"ok (flat {res['muro_flat_ms']['median']:.2f} ms, "
+                f"route query {res['muro_route_query_ms']['median']:.4f} ms, "
+                f"conv {res['muro_convert_ms']:.2f} ms{rss})"
+            )
+        return (
+            f"ok (dist {res['muro_dist_ms']['median']:.2f} ms, "
+            f"routes {res['muro_routes_ms']['median']:.2f} ms{rss})"
+        )
     if st == "timeout":
         return f"timeout (> {res['timeout_s']} s)"
     if st == "oom_arena":
@@ -482,6 +561,12 @@ def format_muro_outcome(res: dict[str, Any]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--variant",
+        choices=["flat", "list"],
+        default="flat",
+        help="Muro book variant to benchmark (default: flat = examples/dijkstra_flat.muro)",
+    )
+    parser.add_argument(
         "--graphs",
         nargs="+",
         default=["NY", "CAL"],
@@ -492,8 +577,8 @@ def main() -> int:
         "--subgraph-sizes",
         nargs="*",
         type=int,
-        default=[100, 250, 500, 1000, 2000],
-        help="BFS-induced real road subgraph node counts extracted from the first graph",
+        default=None,
+        help="Optional BFS-induced subgraph node counts extracted from the first graph",
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--full-sources", type=int, default=20)
@@ -502,9 +587,9 @@ def main() -> int:
     parser.add_argument("--sub-sources", type=int, default=10)
     parser.add_argument("--sub-targets", type=int, default=10)
     parser.add_argument("--sub-repeats", type=int, default=5)
-    parser.add_argument("--muro-full-timeout", type=float, default=30.0)
+    parser.add_argument("--muro-full-timeout", type=float, default=300.0)
     parser.add_argument("--sub-timeout", type=float, default=120.0)
-    parser.add_argument("--arena-mb", type=int, default=1024)
+    parser.add_argument("--arena-mb", type=int, default=256)
     parser.add_argument(
         "--cache-dir",
         type=Path,
@@ -514,19 +599,25 @@ def main() -> int:
     parser.add_argument("--out-json", type=Path, default=None)
     args = parser.parse_args()
 
+    if args.subgraph_sizes is None:
+        args.subgraph_sizes = [] if args.variant == "flat" else [100, 250, 500, 1000, 2000]
+
     sys_info = machine_info()
     print("=== Machine and Toolchain ===")
     print(json.dumps(sys_info, indent=2))
 
     with tempfile.TemporaryDirectory(prefix="muro-dijkstra-bench-") as tmp_str:
         work_dir = Path(tmp_str)
-        print("\n=== Emitting and Compiling examples/dijkstra.muro (Rust and C) ===")
-        rust_bin, c_bin, build_meta = emit_and_build(work_dir)
+        print(f"\n=== Emitting and Compiling ({args.variant}) (Rust and C) ===")
+        rust_bin, c_bin, build_meta = emit_and_build(work_dir, args.variant)
         print(json.dumps(build_meta, indent=2))
 
         dataset_records: dict[str, Any] = {}
         full_results: list[dict[str, Any]] = []
         gr_paths: dict[str, Path] = {}
+
+        muro_full_sources = args.full_sources if args.variant == "flat" else 1
+        muro_full_repeats = args.full_repeats if args.variant == "flat" else 1
 
         for gkey in args.graphs:
             print(f"\n=== Dataset: {DATASETS[gkey]['name']} ===")
@@ -535,7 +626,9 @@ def main() -> int:
             dataset_records[gkey] = dmeta
             print(json.dumps(dmeta, indent=2))
 
-            print(f"Running full-graph Rust baseline ({args.full_sources} sources x {args.full_targets} targets, {args.full_repeats} repeats)...")
+            print(
+                f"Running full-graph Rust baseline ({args.full_sources} sources x {args.full_targets} targets, {args.full_repeats} repeats)..."
+            )
             rust_base = run_harness(
                 rust_bin,
                 gr_path,
@@ -548,8 +641,16 @@ def main() -> int:
                 arena_mb=args.arena_mb,
             )
             assert rust_base["status"] == "ok", f"Rust full baseline failed: {rust_base}"
+            print(
+                f"  Rust baseline: dist={rust_base['baseline_dist_ms']['median']:.2f} ms, "
+                f"routes={rust_base['baseline_routes_ms']['median']:.2f} ms, "
+                f"rss={rust_base.get('peak_rss_mib', 0.0):.1f} MiB, "
+                f"checksum={rust_base['dist_checksum']}"
+            )
 
-            print(f"Running full-graph C baseline ({args.full_sources} sources x {args.full_targets} targets, {args.full_repeats} repeats)...")
+            print(
+                f"Running full-graph C baseline ({args.full_sources} sources x {args.full_targets} targets, {args.full_repeats} repeats)..."
+            )
             c_base = run_harness(
                 c_bin,
                 gr_path,
@@ -566,34 +667,54 @@ def main() -> int:
                 f"Rust vs C full baseline checksum mismatch on {gkey}: "
                 f"{rust_base['dist_checksum']} != {c_base['dist_checksum']}"
             )
+            print(
+                f"  C baseline:    dist={c_base['baseline_dist_ms']['median']:.2f} ms, "
+                f"routes={c_base['baseline_routes_ms']['median']:.2f} ms, "
+                f"rss={c_base.get('peak_rss_mib', 0.0):.1f} MiB, "
+                f"checksum={c_base['dist_checksum']}"
+            )
 
-            print(f"Running full-graph Muro-emitted Rust (1 source, timeout={args.muro_full_timeout}s)...")
+            print(
+                f"Running full-graph Muro-emitted Rust ({muro_full_sources} sources x {args.full_targets} targets, {muro_full_repeats} repeats, timeout={args.muro_full_timeout}s)..."
+            )
             rust_muro = run_harness(
                 rust_bin,
                 gr_path,
                 seed=args.seed,
-                sources=1,
+                sources=muro_full_sources,
                 targets=args.full_targets,
-                repeats=1,
+                repeats=muro_full_repeats,
                 mode="muro",
                 timeout_s=args.muro_full_timeout,
                 arena_mb=args.arena_mb,
             )
             print("  Muro Rust full-graph:", format_muro_outcome(rust_muro))
+            if args.variant == "flat" and rust_muro["status"] == "ok":
+                assert rust_muro["dist_checksum"] == rust_base["dist_checksum"], (
+                    f"Muro Rust vs baseline checksum mismatch on {gkey}: "
+                    f"{rust_muro['dist_checksum']} != {rust_base['dist_checksum']}"
+                )
 
-            print(f"Running full-graph Muro-emitted C (1 source, timeout={args.muro_full_timeout}s, arena={args.arena_mb} MiB)...")
+            print(
+                f"Running full-graph Muro-emitted C ({muro_full_sources} sources x {args.full_targets} targets, {muro_full_repeats} repeats, timeout={args.muro_full_timeout}s, arena={args.arena_mb} MiB)..."
+            )
             c_muro = run_harness(
                 c_bin,
                 gr_path,
                 seed=args.seed,
-                sources=1,
+                sources=muro_full_sources,
                 targets=args.full_targets,
-                repeats=1,
+                repeats=muro_full_repeats,
                 mode="muro",
                 timeout_s=args.muro_full_timeout,
                 arena_mb=args.arena_mb,
             )
             print("  Muro C full-graph:", format_muro_outcome(c_muro))
+            if args.variant == "flat" and c_muro["status"] == "ok":
+                assert c_muro["dist_checksum"] == c_base["dist_checksum"], (
+                    f"Muro C vs baseline checksum mismatch on {gkey}: "
+                    f"{c_muro['dist_checksum']} != {c_base['dist_checksum']}"
+                )
 
             full_results.append(
                 {
@@ -640,23 +761,8 @@ def main() -> int:
                 assert rust_res["dist_checksum"] == c_res["dist_checksum"], (
                     f"Rust vs C checksum mismatch on subgraph N={size}"
                 )
-                print(
-                    f"  Rust: base_dist={rust_res['baseline_dist_ms']['median']:.4f} ms, "
-                    f"base_routes={rust_res['baseline_routes_ms']['median']:.4f} ms, "
-                    f"muro_dist={rust_res['muro_dist_ms']['median']:.3f} ms, "
-                    f"muro_routes={rust_res['muro_routes_ms']['median']:.3f} ms, "
-                    f"matched={rust_res['muro_pairs_matched']}/{rust_res['pairs_checked']}, "
-                    f"routes_ok={rust_res['muro_routes_verified']}"
-                )
-                print(
-                    f"  C:    base_dist={c_res['baseline_dist_ms']['median']:.4f} ms, "
-                    f"base_routes={c_res['baseline_routes_ms']['median']:.4f} ms, "
-                    f"muro_dist={c_res['muro_dist_ms']['median']:.3f} ms, "
-                    f"muro_routes={c_res['muro_routes_ms']['median']:.3f} ms, "
-                    f"matched={c_res['muro_pairs_matched']}/{c_res['pairs_checked']}, "
-                    f"routes_ok={c_res['muro_routes_verified']}, "
-                    f"arena_peak={c_res['muro_peak_arena_bytes'] / (1024 * 1024):.2f} MiB"
-                )
+                print("  Rust:", format_muro_outcome(rust_res))
+                print("  C:   ", format_muro_outcome(c_res))
             else:
                 print("  Rust:", format_muro_outcome(rust_res))
                 print("  C:   ", format_muro_outcome(c_res))
@@ -669,10 +775,12 @@ def main() -> int:
                 }
             )
 
+        sys_info["loadavg_end"] = loadavg_snapshot()
         report = {
             "machine": sys_info,
             "build": build_meta,
             "config": {
+                "variant": args.variant,
                 "seed": args.seed,
                 "full_sources": args.full_sources,
                 "full_targets": args.full_targets,
