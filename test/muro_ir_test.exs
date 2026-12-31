@@ -189,6 +189,48 @@ defmodule Muro.IRTest do
     assert {:error, "c:unsupported: run bad"} = Muro.IR.elaborate(missing)
   end
 
+  test "free_names/2 respects :nu binder shadowing while keeping other and outer free names" do
+    assert Muro.IR.free_names({:nu, "x", {:prod, {:var, "x"}, {:var, "y"}}}, MapSet.new()) ==
+             ["y"]
+
+    assert Muro.IR.free_names(
+             {:pair, {:var, "x"}, {:nu, "x", {:prod, {:var, "x"}, {:var, "y"}}}},
+             MapSet.new()
+           ) == ["x", "y"]
+
+    assert Muro.IR.free_names(
+             {:pair, {:nu, "x", {:prod, {:var, "x"}, {:var, "y"}}}, {:var, "x"}},
+             MapSet.new()
+           ) == ["y", "x"]
+
+    assert Muro.IR.free_names(
+             {:pair, {:nu, "x", {:prod, {:var, "x"}, {:pair, {:var, "y"}, {:var, "z"}}}},
+              {:pair, {:var, "x"}, {:var, "z"}}},
+             MapSet.new(["z"])
+           ) == ["y", "x"]
+
+    book = [
+      %{
+        name: "mkStream",
+        mode: :run,
+        type: {:pi, :affine, :nat, "x", {:pi, :affine, :nat, "y", {:stream, :nat}}},
+        body:
+          {:lam, :affine, :nat, "x",
+           {:lam, :affine, :nat, "y",
+            {:unf, :ze,
+             {:lam, :reuse, :nat, "k",
+              {:munit, :one, "_", {:nu, "x", {:prod, {:var, "x"}, :nat}},
+               {:pair, {:var, "y"}, {:su, {:var, "k"}}}}}}}}
+      }
+    ]
+
+    assert {:ok, funs} = Muro.IR.elaborate(book)
+    mk = Enum.find(funs, &(&1.name == "mkStream"))
+    step = Enum.find(funs, &(&1.name == "step0"))
+    assert {:stream, :ze, [{"y", {:var, "y"}}], "step0"} = mk.body
+    assert step.params == [{"y", :nat, :reuse}, {"k", :nat, :reuse}]
+  end
+
   test "an atom literal is a nullary constructor of Atom" do
     book = [
       %{

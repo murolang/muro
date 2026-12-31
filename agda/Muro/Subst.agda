@@ -81,6 +81,7 @@ mutual
   ren ρ (qsquash p q r) = qsquash (ren ρ p) (ren ρ q) (ren ρ r)
   ren ρ (qind A R B h f resp e) =
     qind (ren ρ A) (ren ρ R) (ren ρ B) (ren ρ h) (ren ρ f) (ren ρ resp) (ren ρ e)
+  ren ρ (pdiscr b p) = pdiscr (ren ρ b) (ren ρ p)
 
   renList : ∀ {n m} → (Fin n → Fin m) → List (Tm n) → List (Tm m)
   renList ρ []       = []
@@ -164,6 +165,7 @@ mutual
   renM ρ (qsquash p q r) = qsquash <$> renM ρ p ⊛ renM ρ q ⊛ renM ρ r
   renM ρ (qind A R B h f resp e) =
     qind <$> renM ρ A ⊛ renM ρ R ⊛ renM ρ B ⊛ renM ρ h ⊛ renM ρ f ⊛ renM ρ resp ⊛ renM ρ e
+  renM ρ (pdiscr b p) = pdiscr <$> renM ρ b ⊛ renM ρ p
 
   renMList : ∀ {n m} → (Fin n → Result (Fin m)) → List (Tm n) → Result (List (Tm m))
   renMList ρ []       = ok []
@@ -291,6 +293,7 @@ mutual
   sub σ (qsquash p q r) = qsquash (sub σ p) (sub σ q) (sub σ r)
   sub σ (qind A R B h f resp e) =
     qind (sub σ A) (sub σ R) (sub σ B) (sub σ h) (sub σ f) (sub σ resp) (sub σ e)
+  sub σ (pdiscr b p) = pdiscr (sub σ b) (sub σ p)
 
   subList : ∀ {n m} → (Fin n → Tm m) → List (Tm n) → List (Tm m)
   subList σ []       = []

@@ -44,7 +44,7 @@ open import Data.Vec.Base as Vec using (Vec)
 open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl)
 
 open import Muro.Base using (Qty; affine; reuse; erased; Result; ok; fail; run; _<$>_; _⊛_; _>>=_)
-open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32; ivl; i0; i1; pathP; plam; papp; coe; hcom; trunc; tinc; tsquash; trec; quot; qcls; qeq; qsquash; qind)
+open import Muro.Syntax using (Tm; var; typ; pi; lam; app; nat; ze; su; unit; one; empty; dty; ctor; mData; mNat; mEmp; mUnit; idt; rfl; rwt; def; ann; prod; pair; letp; nu; unf; ucons; i64; f32ty; tensor; addi; muli; addt; toi64; packi; word; wadd; f32; ivl; i0; i1; pathP; plam; papp; coe; hcom; trunc; tinc; tsquash; trec; quot; qcls; qeq; qsquash; qind; pdiscr)
 open import Muro.Subst using (inst; closed)
 open import Muro.Env using (Sig; Def; mkSig; Ctx; ext; typOf; predQty; lookupDef)
 open import Muro.Grade using (Grade; Point; fin; inf; pt; iv; g0; g1; gω; aff; GTm; gvar; gtyp; glam; gpi; gapp; gze; gsu; gmatch; decide)
@@ -129,6 +129,7 @@ erase (qcls _) = fail "quot"
 erase (qeq _ _ _ _) = fail "quot"
 erase (qsquash _ _ _) = fail "quot"
 erase (qind _ _ _ _ _ _ _) = fail "quot"
+erase (pdiscr _ _) = fail "path"
 
 ------------------------------------------------------------------------
 -- Context- and signature-aware erasure (`eraseTyped`, `eraseIn`,
@@ -293,6 +294,7 @@ eraseTyped _ _ _ (qcls _)        = fail "quot"
 eraseTyped _ _ _ (qeq _ _ _ _)   = fail "quot"
 eraseTyped _ _ _ (qsquash _ _ _) = fail "quot"
 eraseTyped _ _ _ (qind _ _ _ _ _ _ _) = fail "quot"
+eraseTyped _ _ _ (pdiscr _ _) = fail "path"
 
 eraseIn : ℕ → Sig → ∀ {n} → Ctx n → Tm n → Result (GTm n)
 eraseIn k σ Γ t = proj₁ <$> eraseTyped k σ Γ t

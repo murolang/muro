@@ -1,8 +1,9 @@
 -- path.muro: dependent paths over the Cartesian interval I, function extensionality,
--- propositional truncation, h-level / Kraus-Hedberg set theory, and walled set-quotients.
+-- propositional truncation, h-level / Kraus-Hedberg set theory, discrete Nat path
+-- disjointness (pdiscr / natIsSet / retractIsSet), and walled set-quotients.
 -- Path, Trunc, and Quot types live in spec; interval endpoints, path abstraction, path
--- application, Kan operations, truncation terms, and set-quotient terms live in evidence
--- and spec, never in run.
+-- application, Kan operations, truncation terms, set-quotient terms, and pdiscr live in
+-- evidence and spec, never in run.
 
 def reflP : evidence Π (-A : Type) → Π (x : A) →
                      {x ≡ x : (_ : I) → A} :=
@@ -348,6 +349,17 @@ def propIsSet : evidence Π (-A : Type) →
 
 def emptyIsSet : evidence isSet Empty :=
   propIsSet Empty emptyIsProp
+
+def unitIsProp : evidence isProp Unit :=
+  λ (x : Unit) →
+    match x motive (λ u → Π (y : Unit) → {u ≡ y : (_ : I) → Unit})
+      | tt =>
+          λ (y : Unit) →
+            match y motive (λ v → {tt ≡ v : (_ : I) → Unit})
+              | tt => λ (_ : I) → tt
+
+def unitIsSet : evidence isSet Unit :=
+  propIsSet Unit unitIsProp
 
 def truncIsSet : evidence Π (-A : Type) → isSet (Trunc A) :=
   λ (-A : Type) →
@@ -831,3 +843,315 @@ def quotIndPath2 : evidence Π (-A : Type) →
           (λ (b : B) → f a b)
           eb)
       ea
+
+-- Polymorphic live-argument Kraus-Hedberg decoding and discrete isSet theorems.
+
+def applyEncode : evidence Π (-A : Type) →
+                           Π (-C : Π (_ : A) → Π (_ : A) → Type) →
+                           Π (encode : Π (x : A) → Π (y : A) →
+                                         {x ≡ y : (_ : I) → A} → C x y) →
+                           Π (x : A) → Π (y : A) →
+                           Π (p : {x ≡ y : (_ : I) → A}) →
+                           C x y :=
+  λ (-A : Type) →
+  λ (-C : Π (_ : A) → Π (_ : A) → Type) →
+  λ (encode : Π (x : A) → Π (y : A) → {x ≡ y : (_ : I) → A} → C x y) →
+  λ (x : A) → λ (y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+    encode x y p
+
+def applyCProp : evidence Π (-A : Type) →
+                          Π (-C : Π (_ : A) → Π (_ : A) → Type) →
+                          Π (cProp : Π (x : A) → Π (y : A) → isProp (C x y)) →
+                          Π (x : A) → Π (y : A) →
+                          Π (u : C x y) → Π (v : C x y) →
+                          {u ≡ v : (_ : I) → C x y} :=
+  λ (-A : Type) →
+  λ (-C : Π (_ : A) → Π (_ : A) → Type) →
+  λ (cProp : Π (x : A) → Π (y : A) → isProp (C x y)) →
+  λ (x : A) → λ (y : A) →
+  λ (u : C x y) → λ (v : C x y) →
+    cProp x y u v
+
+def applyDecode : evidence Π (-A : Type) →
+                           Π (-C : Π (_ : A) → Π (_ : A) → Type) →
+                           Π (decode : Π (x : A) → Π (y : A) →
+                                         C x y → {x ≡ y : (_ : I) → A}) →
+                           Π (x : A) → Π (y : A) →
+                           Π (c : C x y) →
+                           {x ≡ y : (_ : I) → A} :=
+  λ (-A : Type) →
+  λ (-C : Π (_ : A) → Π (_ : A) → Type) →
+  λ (decode : Π (x : A) → Π (y : A) → C x y → {x ≡ y : (_ : I) → A}) →
+  λ (x : A) → λ (y : A) →
+  λ (c : C x y) →
+    decode x y c
+
+def liveDecodeIsSet : evidence Π (-A : Type) →
+                               Π (-C : Π (_ : A) → Π (_ : A) → Type) →
+                               Π (cProp : Π (x : A) → Π (y : A) → isProp (C x y)) →
+                               Π (encode : Π (x : A) → Π (y : A) →
+                                             {x ≡ y : (_ : I) → A} → C x y) →
+                               Π (decode : Π (x : A) → Π (y : A) →
+                                             C x y → {x ≡ y : (_ : I) → A}) →
+                               isSet A :=
+  λ (-A : Type) →
+  λ (-C : Π (_ : A) → Π (_ : A) → Type) →
+  λ (cProp : Π (x : A) → Π (y : A) → isProp (C x y)) →
+  λ (encode : Π (x : A) → Π (y : A) → {x ≡ y : (_ : I) → A} → C x y) →
+  λ (decode : Π (x : A) → Π (y : A) → C x y → {x ≡ y : (_ : I) → A}) →
+  λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → shiftP_inv A a b p @ s)
+        (λ s → shiftP_inv A a b q @ s)
+        (λ r →
+          shiftP A a b
+            (hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) r
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k →
+                    applyDecode A C decode a a
+                      (applyEncode A C encode a a (reflP A a))
+                      @ k)
+                  (λ k →
+                    applyDecode A C decode a b
+                      (applyEncode A C encode a b (λ (z : I) → p @ z))
+                      @ k)
+                  (λ x →
+                    applyDecode A C decode a (shiftP A a b p @ x)
+                      (applyEncode A C encode a (shiftP A a b p @ x)
+                        (λ (z : I) →
+                          hcom i0 z (λ _ → A) x (λ _ → a) (λ w → p @ w) (λ _ → a)))
+                      @ s))
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k →
+                    applyDecode A C decode a a
+                      (applyEncode A C encode a a (reflP A a))
+                      @ k)
+                  (λ k →
+                    applyDecode A C decode a b
+                      (applyEncode A C encode a b (λ (z : I) → q @ z))
+                      @ k)
+                  (λ x →
+                    applyDecode A C decode a (shiftP A a b q @ x)
+                      (applyEncode A C encode a (shiftP A a b q @ x)
+                        (λ (z : I) →
+                          hcom i0 z (λ _ → A) x (λ _ → a) (λ w → q @ w) (λ _ → a)))
+                      @ s))
+              (λ w → λ (m : I) →
+                hcom i0 i1 (λ _ → A) m
+                  (λ k →
+                    applyDecode A C decode a a
+                      (applyEncode A C encode a a (reflP A a))
+                      @ k)
+                  (λ k →
+                    applyDecode A C decode a b
+                      (applyCProp A C cProp a b
+                        (applyEncode A C encode a b (λ (z : I) → p @ z))
+                        (applyEncode A C encode a b (λ (z : I) → q @ z))
+                        @ w)
+                      @ k)
+                  (λ _ → a))))
+
+def natZeroNeqSuc : evidence Π (-n : Nat) →
+                             Π (p : {0 ≡ suc n : (_ : I) → Nat}) →
+                             Empty :=
+  λ (-n : Nat) →
+  λ (p : {0 ≡ suc n : (_ : I) → Nat}) →
+    pdiscr n p
+
+def natSucNeqZero : evidence Π (-n : Nat) →
+                             Π (p : {suc n ≡ 0 : (_ : I) → Nat}) →
+                             Empty :=
+  λ (-n : Nat) →
+  λ (p : {suc n ≡ 0 : (_ : I) → Nat}) →
+    pdiscr n
+      (λ (j : I) →
+        hcom i1 i0 (λ _ → Nat) j (λ _ → 0) (λ k → p @ k) (λ _ → 0))
+
+def natPred : evidence Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m => m
+
+def natInjSucPath : evidence Π (-m : Nat) → Π (-n : Nat) →
+                             Π (p : {suc m ≡ suc n : (_ : I) → Nat}) →
+                             {m ≡ n : (_ : I) → Nat} :=
+  λ (-m : Nat) → λ (-n : Nat) →
+  λ (p : {suc m ≡ suc n : (_ : I) → Nat}) →
+    λ (i : I) → natPred (p @ i)
+
+def NatCode : spec Π (m : Nat) → Π (n : Nat) → Type :=
+  λ (m : Nat) →
+    match m motive (λ _ → Nat → Type)
+      | 0 =>
+          λ (n : Nat) →
+            (match n motive (λ _ → Type)
+              | 0 => Unit
+              | suc _ => Empty)
+      | suc m1 =>
+          λ (n : Nat) →
+            (match n motive (λ _ → Type)
+              | 0 => Empty
+              | suc n1 => NatCode m1 n1)
+
+def natCodeIsProp : evidence Π (m : Nat) → Π (n : Nat) →
+                             isProp (NatCode m n) :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (n : Nat) → isProp (NatCode x n))
+      | 0 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → isProp (NatCode 0 y))
+              | 0 => unitIsProp
+              | suc _ => emptyIsProp)
+      | suc m1 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → isProp (NatCode (suc m1) y))
+              | 0 => emptyIsProp
+              | suc n1 => natCodeIsProp m1 n1)
+
+def natEncode : evidence Π (m : Nat) → Π (n : Nat) →
+                         Π (p : {m ≡ n : (_ : I) → Nat}) →
+                         NatCode m n :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (n : Nat) → Π (p : {x ≡ n : (_ : I) → Nat}) → NatCode x n)
+      | 0 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → Π (p : {0 ≡ y : (_ : I) → Nat}) → NatCode 0 y)
+              | 0 => λ (_ : {0 ≡ 0 : (_ : I) → Nat}) → tt
+              | suc n1 => λ (p : {0 ≡ suc n1 : (_ : I) → Nat}) → natZeroNeqSuc n1 p)
+      | suc m1 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → Π (p : {suc m1 ≡ y : (_ : I) → Nat}) → NatCode (suc m1) y)
+              | 0 => λ (p : {suc m1 ≡ 0 : (_ : I) → Nat}) → natSucNeqZero m1 p
+              | suc n1 =>
+                  λ (p : {suc m1 ≡ suc n1 : (_ : I) → Nat}) →
+                    natEncode m1 n1 (natInjSucPath m1 n1 p))
+
+def natDecode : evidence Π (m : Nat) → Π (n : Nat) →
+                         Π (c : NatCode m n) →
+                         {m ≡ n : (_ : I) → Nat} :=
+  λ (m : Nat) →
+    match m motive (λ (x : Nat) → Π (n : Nat) → Π (c : NatCode x n) → {x ≡ n : (_ : I) → Nat})
+      | 0 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → Π (c : NatCode 0 y) → {0 ≡ y : (_ : I) → Nat})
+              | 0 => λ (_ : Unit) → λ (_ : I) → 0
+              | suc n1 =>
+                  λ (c : Empty) →
+                    matchEmpty c motive (λ _ → {0 ≡ suc n1 : (_ : I) → Nat}))
+      | suc m1 =>
+          λ (n : Nat) →
+            (match n motive (λ (y : Nat) → Π (c : NatCode (suc m1) y) → {suc m1 ≡ y : (_ : I) → Nat})
+              | 0 =>
+                  λ (c : Empty) →
+                    matchEmpty c motive (λ _ → {suc m1 ≡ 0 : (_ : I) → Nat})
+              | suc n1 =>
+                  λ (c : NatCode m1 n1) →
+                    λ (i : I) → suc (natDecode m1 n1 c @ i))
+
+def natIsSet : evidence isSet Nat :=
+  liveDecodeIsSet Nat NatCode natCodeIsProp natEncode natDecode
+
+def retractPath : evidence Π (-A : Type) → Π (-B : Type) →
+                           Π (to : A → B) →
+                           Π (from : B → A) →
+                           Π (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+                           Π (x : A) → Π (y : A) →
+                           Π (p : {x ≡ y : (_ : I) → A}) →
+                           {x ≡ y : (_ : I) → A} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (to : A → B) →
+  λ (from : B → A) →
+  λ (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+  λ (x : A) → λ (y : A) →
+  λ (p : {x ≡ y : (_ : I) → A}) →
+    λ (j : I) →
+      hcom i0 i1 (λ _ → A) j
+        (λ s → retr x @ s)
+        (λ s → retr y @ s)
+        (λ k → from (to (p @ k)))
+
+def retractPathConst : evidence Π (-A : Type) → Π (-B : Type) →
+                                Π (hB : isSet B) →
+                                Π (to : A → B) →
+                                Π (from : B → A) →
+                                Π (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+                                Π (x : A) → Π (y : A) →
+                                Π (u : {x ≡ y : (_ : I) → A}) →
+                                Π (v : {x ≡ y : (_ : I) → A}) →
+                                {retractPath A B to from retr x y u ≡
+                                 retractPath A B to from retr x y v :
+                                   (_ : I) → {x ≡ y : (_ : I) → A}} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (hB : isSet B) →
+  λ (to : A → B) →
+  λ (from : B → A) →
+  λ (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+  λ (x : A) → λ (y : A) →
+  λ (u : {x ≡ y : (_ : I) → A}) →
+  λ (v : {x ≡ y : (_ : I) → A}) →
+    λ (w : I) → λ (j : I) →
+      hcom i0 i1 (λ _ → A) j
+        (λ s → retr x @ s)
+        (λ s → retr y @ s)
+        (λ k →
+          from
+            (applyIsSet B hB (to x) (to y)
+              (λ (z : I) → to (u @ z))
+              (λ (z : I) → to (v @ z))
+              @ w @ k))
+
+def retractIsSet : evidence Π (-A : Type) → Π (-B : Type) →
+                            Π (hB : isSet B) →
+                            Π (to : A → B) →
+                            Π (from : B → A) →
+                            Π (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+                            isSet A :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (hB : isSet B) →
+  λ (to : A → B) →
+  λ (from : B → A) →
+  λ (retr : Π (z : A) → {from (to z) ≡ z : (_ : I) → A}) →
+  λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → shiftP_inv A a b p @ s)
+        (λ s → shiftP_inv A a b q @ s)
+        (λ r →
+          shiftP A a b
+            (hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) r
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → retractPath A B to from retr a a (reflP A a) @ k)
+                  (λ k → retractPath A B to from retr a b (λ (z : I) → p @ z) @ k)
+                  (λ x →
+                    retractPath A B to from retr a (shiftP A a b p @ x)
+                      (λ (z : I) →
+                        hcom i0 z (λ _ → A) x (λ _ → a) (λ w → p @ w) (λ _ → a))
+                      @ s))
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → retractPath A B to from retr a a (reflP A a) @ k)
+                  (λ k → retractPath A B to from retr a b (λ (z : I) → q @ z) @ k)
+                  (λ x →
+                    retractPath A B to from retr a (shiftP A a b q @ x)
+                      (λ (z : I) →
+                        hcom i0 z (λ _ → A) x (λ _ → a) (λ w → q @ w) (λ _ → a))
+                      @ s))
+              (λ w → λ (m : I) →
+                hcom i0 i1 (λ _ → A) m
+                  (λ k → retractPath A B to from retr a a (reflP A a) @ k)
+                  (λ k →
+                    retractPathConst A B hB to from retr a b
+                      (λ (z : I) → p @ z)
+                      (λ (z : I) → q @ z)
+                      @ w @ k)
+                  (λ _ → a))))

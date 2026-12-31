@@ -51,6 +51,7 @@ defmodule Muro.Ast do
           | {:qeq, named, named, named, named}
           | {:qsquash, named, named, named}
           | {:qind, named, named, named, named, named, named, named}
+          | {:pdiscr, named, named}
           | {:def, name}
           | {:ann, named, named}
           | {:prod, named, named}
@@ -140,6 +141,7 @@ defmodule Muro.Ast do
           | {:qeq, db, db, db, db}
           | {:qsquash, db, db, db}
           | {:qind, db, db, db, db, db, db, db}
+          | {:pdiscr, db, db}
           | {:def, name}
           | {:ann, db, db}
           | {:prod, db, db}
@@ -277,6 +279,7 @@ defmodule Muro.Ast do
       {:qeq, a, b, rel, r} -> [a, b, rel, r]
       {:qsquash, p, q, r} -> [p, q, r]
       {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
+      {:pdiscr, b, p} -> [b, p]
       {:ann, e, a} -> [e, a]
       {:mnat, e, _, p, z, _, s} -> [e, p, z, s]
       {:memp, e, _, p} -> [e, p]
@@ -349,6 +352,7 @@ defmodule Muro.Ast do
       {:qeq, a, b, rel, r} -> [a, b, rel, r]
       {:qsquash, p, q, r} -> [p, q, r]
       {:qind, a, r, b, h, f, resp, e} -> [a, r, b, h, f, resp, e]
+      {:pdiscr, b, p} -> [b, p]
       {:ann, e, a} -> [e, a]
       {:mnat, e, p, z, s} -> [e, p, z, s]
       {:memp, e, p} -> [e, p]
@@ -489,6 +493,9 @@ defmodule Muro.Ast do
          {:ok, e1} <- to_db(e, env, declared),
          do: {:ok, {:qind, a1, r1, b1, h1, f1, resp1, e1}}
   end
+
+  def to_db({:pdiscr, b, p}, env, declared),
+    do: map2(b, p, env, declared, &{:pdiscr, &1, &2})
 
   def to_db({:mdata, e, x, p, branches}, env, declared) do
     with {:ok, e1} <- to_db(e, env, declared),
@@ -1133,4 +1140,380 @@ defmodule Muro.Ast do
   defp remember_atom(acc, n) do
     if n in acc, do: acc, else: acc ++ [n]
   end
+
+  @doc """
+  Simultaneous capture-avoiding substitution on named FOAS terms.
+
+  Replaces free `{:var, name}` occurrences whose `name` is in `map`,
+  respecting binder shadowing across all named binding forms and
+  alpha-renaming any binder whose name occurs free in an active
+  replacement term.
+  """
+  def subst_named(term, map) when is_map(map) do
+    clean = Map.filter(map, fn {k, _v} -> is_binary(k) and k != "_" end)
+    if map_size(clean) == 0, do: term, else: do_subst_named(term, clean)
+  end
+
+  def subst_named(term, x, val) when is_binary(x) and x != "_",
+    do: subst_named(term, %{x => val})
+
+  def subst_named(term, _x, _val), do: term
+
+  defp do_subst_named({:var, x} = t, map) when is_binary(x), do: Map.get(map, x, t)
+  defp do_subst_named({:def, _} = t, _map), do: t
+  defp do_subst_named({:hole, _} = t, _map), do: t
+
+  defp do_subst_named({tag, q, a, x, b}, map) when tag in [:pi, :lam] do
+    {x1, b1} = subst_under_binder(x, b, map)
+    {tag, q, do_subst_named(a, map), x1, b1}
+  end
+
+  defp do_subst_named({:pathp, x, ty, l, r}, map) do
+    {x1, ty1} = subst_under_binder(x, ty, map)
+    {:pathp, x1, ty1, do_subst_named(l, map), do_subst_named(r, map)}
+  end
+
+  defp do_subst_named({:plam, x, t}, map) do
+    {x1, t1} = subst_under_binder(x, t, map)
+    {:plam, x1, t1}
+  end
+
+  defp do_subst_named({:nu, x, f}, map) do
+    {x1, f1} = subst_under_binder(x, f, map)
+    {:nu, x1, f1}
+  end
+
+  defp do_subst_named({:letp, e, a, b, t}, map) do
+    {[a1, b1], t1} = subst_under_binders([a, b], t, map)
+    {:letp, do_subst_named(e, map), a1, b1, t1}
+  end
+
+  defp do_subst_named({:rwt, eq, x, p, t}, map) do
+    {x1, p1} = subst_under_binder(x, p, map)
+    {:rwt, do_subst_named(eq, map), x1, p1, do_subst_named(t, map)}
+  end
+
+  defp do_subst_named({:munit, e, x, p, u}, map) do
+    {x1, p1} = subst_under_binder(x, p, map)
+    {:munit, do_subst_named(e, map), x1, p1, do_subst_named(u, map)}
+  end
+
+  defp do_subst_named({:mnat, e, x, p, z, y, s}, map) do
+    {x1, p1} = subst_under_binder(x, p, map)
+    {y1, s1} = subst_under_binder(y, s, map)
+    {:mnat, do_subst_named(e, map), x1, p1, do_subst_named(z, map), y1, s1}
+  end
+
+  defp do_subst_named({:memp, e, x, p}, map) do
+    {x1, p1} = subst_under_binder(x, p, map)
+    {:memp, do_subst_named(e, map), x1, p1}
+  end
+
+  defp do_subst_named({tag, e, x, p, bs}, map) when tag in [:mdata, :mwbool, :mopt] do
+    {x1, p1} = subst_under_binder(x, p, map)
+
+    bs1 =
+      Enum.map(bs, fn
+        {c, binders, body} when is_list(binders) ->
+          {binders1, body1} = subst_under_binders(binders, body, map)
+          {c, binders1, body1}
+
+        {c, ar, body} ->
+          {c, ar, do_subst_named(body, map)}
+      end)
+
+    {tag, do_subst_named(e, map), x1, p1, bs1}
+  end
+
+  defp do_subst_named({:matom, e, x, p, bs}, map) do
+    {x1, p1} = subst_under_binder(x, p, map)
+    bs1 = Enum.map(bs, fn {aname, body} -> {aname, do_subst_named(body, map)} end)
+    {:matom, do_subst_named(e, map), x1, p1, bs1}
+  end
+
+  defp do_subst_named({:coe, r, s, i, a, e}, map) do
+    {i1, a1} = subst_under_binder(i, a, map)
+    {:coe, do_subst_named(r, map), do_subst_named(s, map), i1, a1, do_subst_named(e, map)}
+  end
+
+  defp do_subst_named({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, map) do
+    {j1, a1} = subst_under_binder(j, a, map)
+    {k01, u01} = subst_under_binder(k0, u0, map)
+    {k11, u11} = subst_under_binder(k1, u1, map)
+    {jc1, c1} = subst_under_binder(jc, c, map)
+
+    {:hcom, do_subst_named(r, map), do_subst_named(s, map), j1, a1, do_subst_named(y, map), k01,
+     u01, k11, u11, jc1, c1}
+  end
+
+  defp do_subst_named({:word, op, args}, map),
+    do: {:word, op, Enum.map(args, &do_subst_named(&1, map))}
+
+  defp do_subst_named({:f32, op, args}, map),
+    do: {:f32, op, Enum.map(args, &do_subst_named(&1, map))}
+
+  defp do_subst_named(t, map) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.map(&do_subst_named(&1, map)) |> List.to_tuple()
+  end
+
+  defp do_subst_named(t, map) when is_list(t), do: Enum.map(t, &do_subst_named(&1, map))
+  defp do_subst_named(other, _map), do: other
+
+  defp subst_under_binder(x, body, map) do
+    {[x1], body1} = subst_under_binders([x], body, map)
+    {x1, body1}
+  end
+
+  defp subst_under_binders(binders, body, map) do
+    map1 =
+      Enum.reduce(binders, map, fn
+        b, acc when is_binary(b) -> Map.delete(acc, b)
+        _, acc -> acc
+      end)
+
+    if map_size(map1) == 0 do
+      {binders, body}
+    else
+      bound0 = Enum.reduce(binders, MapSet.new(), &put_named_binder(&2, &1))
+      body_fvs = named_free_vars(body, bound0)
+      active = Map.filter(map1, fn {k, _v} -> MapSet.member?(body_fvs, k) end)
+
+      if map_size(active) == 0 do
+        {binders, body}
+      else
+        fv_vals =
+          Enum.reduce(active, MapSet.new(), fn {_k, v}, acc ->
+            MapSet.union(acc, named_free_vars(v, MapSet.new()))
+          end)
+
+        avoid =
+          body
+          |> named_all_names(MapSet.new())
+          |> MapSet.union(fv_vals)
+          |> MapSet.union(bound0)
+
+        {rev_binders, _avoid, rename_map} =
+          Enum.reduce(binders, {[], avoid, %{}}, fn b, {acc_bs, acc_avoid, acc_ren} ->
+            if is_binary(b) and b != "_" and MapSet.member?(fv_vals, b) do
+              b1 = fresh_binder_name(b, acc_avoid)
+              {[b1 | acc_bs], MapSet.put(acc_avoid, b1), Map.put(acc_ren, b, {:var, b1})}
+            else
+              {[b | acc_bs], acc_avoid, acc_ren}
+            end
+          end)
+
+        next_map = Map.merge(active, rename_map)
+        {Enum.reverse(rev_binders), do_subst_named(body, next_map)}
+      end
+    end
+  end
+
+  defp put_named_binder(set, b) when is_binary(b) and b != "_", do: MapSet.put(set, b)
+  defp put_named_binder(set, _b), do: set
+
+  defp fresh_binder_name(base, avoid), do: fresh_binder_name(base, 1, avoid)
+
+  defp fresh_binder_name(base, n, avoid) do
+    cand = "#{base}#{n}"
+    if MapSet.member?(avoid, cand), do: fresh_binder_name(base, n + 1, avoid), else: cand
+  end
+
+  defp named_free_vars(term, bound), do: named_free_vars(term, bound, MapSet.new())
+
+  defp named_free_vars({:var, x}, bound, acc) when is_binary(x) do
+    if MapSet.member?(bound, x), do: acc, else: MapSet.put(acc, x)
+  end
+
+  defp named_free_vars({:def, _}, _bound, acc), do: acc
+  defp named_free_vars({:hole, _}, _bound, acc), do: acc
+
+  defp named_free_vars({tag, _q, a, x, b}, bound, acc) when tag in [:pi, :lam] do
+    acc = named_free_vars(a, bound, acc)
+    named_free_vars(b, put_named_binder(bound, x), acc)
+  end
+
+  defp named_free_vars({:pathp, x, ty, l, r}, bound, acc) do
+    acc = named_free_vars(ty, put_named_binder(bound, x), acc)
+    acc = named_free_vars(l, bound, acc)
+    named_free_vars(r, bound, acc)
+  end
+
+  defp named_free_vars({:plam, x, t}, bound, acc),
+    do: named_free_vars(t, put_named_binder(bound, x), acc)
+
+  defp named_free_vars({:nu, x, f}, bound, acc),
+    do: named_free_vars(f, put_named_binder(bound, x), acc)
+
+  defp named_free_vars({:letp, e, a, b, t}, bound, acc) do
+    acc = named_free_vars(e, bound, acc)
+    named_free_vars(t, bound |> put_named_binder(a) |> put_named_binder(b), acc)
+  end
+
+  defp named_free_vars({:rwt, eq, x, p, t}, bound, acc) do
+    acc = named_free_vars(eq, bound, acc)
+    acc = named_free_vars(p, put_named_binder(bound, x), acc)
+    named_free_vars(t, bound, acc)
+  end
+
+  defp named_free_vars({:munit, e, x, p, u}, bound, acc) do
+    acc = named_free_vars(e, bound, acc)
+    acc = named_free_vars(p, put_named_binder(bound, x), acc)
+    named_free_vars(u, bound, acc)
+  end
+
+  defp named_free_vars({:mnat, e, x, p, z, y, s}, bound, acc) do
+    acc = named_free_vars(e, bound, acc)
+    acc = named_free_vars(p, put_named_binder(bound, x), acc)
+    acc = named_free_vars(z, bound, acc)
+    named_free_vars(s, put_named_binder(bound, y), acc)
+  end
+
+  defp named_free_vars({:memp, e, x, p}, bound, acc) do
+    acc = named_free_vars(e, bound, acc)
+    named_free_vars(p, put_named_binder(bound, x), acc)
+  end
+
+  defp named_free_vars({tag, e, x, p, bs}, bound, acc) when tag in [:mdata, :mwbool, :mopt] do
+    acc = named_free_vars(e, bound, acc)
+    acc = named_free_vars(p, put_named_binder(bound, x), acc)
+
+    Enum.reduce(bs, acc, fn
+      {_c, binders, body}, a when is_list(binders) ->
+        bbound = Enum.reduce(binders, bound, &put_named_binder(&2, &1))
+        named_free_vars(body, bbound, a)
+
+      {_c, _ar, body}, a ->
+        named_free_vars(body, bound, a)
+    end)
+  end
+
+  defp named_free_vars({:matom, e, x, p, bs}, bound, acc) do
+    acc = named_free_vars(e, bound, acc)
+    acc = named_free_vars(p, put_named_binder(bound, x), acc)
+    Enum.reduce(bs, acc, fn {_aname, body}, a -> named_free_vars(body, bound, a) end)
+  end
+
+  defp named_free_vars({:coe, r, s, i, a, e}, bound, acc) do
+    acc = named_free_vars(r, bound, acc)
+    acc = named_free_vars(s, bound, acc)
+    acc = named_free_vars(a, put_named_binder(bound, i), acc)
+    named_free_vars(e, bound, acc)
+  end
+
+  defp named_free_vars({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, bound, acc) do
+    acc = named_free_vars(r, bound, acc)
+    acc = named_free_vars(s, bound, acc)
+    acc = named_free_vars(a, put_named_binder(bound, j), acc)
+    acc = named_free_vars(y, bound, acc)
+    acc = named_free_vars(u0, put_named_binder(bound, k0), acc)
+    acc = named_free_vars(u1, put_named_binder(bound, k1), acc)
+    named_free_vars(c, put_named_binder(bound, jc), acc)
+  end
+
+  defp named_free_vars({:word, _op, args}, bound, acc),
+    do: Enum.reduce(args, acc, &named_free_vars(&1, bound, &2))
+
+  defp named_free_vars({:f32, _op, args}, bound, acc),
+    do: Enum.reduce(args, acc, &named_free_vars(&1, bound, &2))
+
+  defp named_free_vars(t, bound, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &named_free_vars(&1, bound, &2))
+  end
+
+  defp named_free_vars(t, bound, acc) when is_list(t),
+    do: Enum.reduce(t, acc, &named_free_vars(&1, bound, &2))
+
+  defp named_free_vars(_other, _bound, acc), do: acc
+
+  defp named_all_names({:var, x}, acc) when is_binary(x), do: MapSet.put(acc, x)
+  defp named_all_names({:def, x}, acc) when is_binary(x), do: MapSet.put(acc, x)
+  defp named_all_names({:hole, _}, acc), do: acc
+
+  defp named_all_names({tag, _q, a, x, b}, acc) when tag in [:pi, :lam] do
+    acc = put_named_binder(acc, x)
+    named_all_names(b, named_all_names(a, acc))
+  end
+
+  defp named_all_names({:pathp, x, ty, l, r}, acc) do
+    acc = put_named_binder(acc, x)
+    named_all_names(r, named_all_names(l, named_all_names(ty, acc)))
+  end
+
+  defp named_all_names({:plam, x, t}, acc), do: named_all_names(t, put_named_binder(acc, x))
+  defp named_all_names({:nu, x, f}, acc), do: named_all_names(f, put_named_binder(acc, x))
+
+  defp named_all_names({:letp, e, a, b, t}, acc) do
+    acc = acc |> put_named_binder(a) |> put_named_binder(b)
+    named_all_names(t, named_all_names(e, acc))
+  end
+
+  defp named_all_names({:rwt, eq, x, p, t}, acc) do
+    acc = put_named_binder(acc, x)
+    named_all_names(t, named_all_names(p, named_all_names(eq, acc)))
+  end
+
+  defp named_all_names({:munit, e, x, p, u}, acc) do
+    acc = put_named_binder(acc, x)
+    named_all_names(u, named_all_names(p, named_all_names(e, acc)))
+  end
+
+  defp named_all_names({:mnat, e, x, p, z, y, s}, acc) do
+    acc = acc |> put_named_binder(x) |> put_named_binder(y)
+    named_all_names(s, named_all_names(z, named_all_names(p, named_all_names(e, acc))))
+  end
+
+  defp named_all_names({:memp, e, x, p}, acc) do
+    acc = put_named_binder(acc, x)
+    named_all_names(p, named_all_names(e, acc))
+  end
+
+  defp named_all_names({tag, e, x, p, bs}, acc) when tag in [:mdata, :mwbool, :mopt] do
+    acc = named_all_names(p, named_all_names(e, put_named_binder(acc, x)))
+
+    Enum.reduce(bs, acc, fn
+      {_c, binders, body}, a when is_list(binders) ->
+        a = Enum.reduce(binders, a, &put_named_binder(&2, &1))
+        named_all_names(body, a)
+
+      {_c, _ar, body}, a ->
+        named_all_names(body, a)
+    end)
+  end
+
+  defp named_all_names({:matom, e, x, p, bs}, acc) do
+    acc = named_all_names(p, named_all_names(e, put_named_binder(acc, x)))
+    Enum.reduce(bs, acc, fn {_aname, body}, a -> named_all_names(body, a) end)
+  end
+
+  defp named_all_names({:coe, r, s, i, a, e}, acc) do
+    acc = put_named_binder(acc, i)
+    named_all_names(e, named_all_names(a, named_all_names(s, named_all_names(r, acc))))
+  end
+
+  defp named_all_names({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, acc) do
+    acc =
+      acc
+      |> put_named_binder(j)
+      |> put_named_binder(k0)
+      |> put_named_binder(k1)
+      |> put_named_binder(jc)
+
+    acc = named_all_names(r, acc)
+    acc = named_all_names(s, acc)
+    acc = named_all_names(a, acc)
+    acc = named_all_names(y, acc)
+    acc = named_all_names(u0, acc)
+    acc = named_all_names(u1, acc)
+    named_all_names(c, acc)
+  end
+
+  defp named_all_names({:word, _op, args}, acc), do: Enum.reduce(args, acc, &named_all_names/2)
+  defp named_all_names({:f32, _op, args}, acc), do: Enum.reduce(args, acc, &named_all_names/2)
+
+  defp named_all_names(t, acc) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.reduce(acc, &named_all_names/2)
+  end
+
+  defp named_all_names(t, acc) when is_list(t), do: Enum.reduce(t, acc, &named_all_names/2)
+  defp named_all_names(_other, acc), do: acc
 end

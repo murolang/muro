@@ -207,6 +207,9 @@ defmodule Muro.Subst do
         {:qind, ren(rho, a), ren(rho, r), ren(rho, b), ren(rho, h), ren(rho, f), ren(rho, resp),
          ren(rho, e)}
 
+      {:pdiscr, b, p} ->
+        {:pdiscr, ren(rho, b), ren(rho, p)}
+
       :rfl ->
         :rfl
 
@@ -598,6 +601,9 @@ defmodule Muro.Subst do
       {:qind, a, r, b, h, f, resp, e} ->
         {:qind, sub(sigma, a), sub(sigma, r), sub(sigma, b), sub(sigma, h), sub(sigma, f),
          sub(sigma, resp), sub(sigma, e)}
+
+      {:pdiscr, b, p} ->
+        {:pdiscr, sub(sigma, b), sub(sigma, p)}
 
       :rfl ->
         :rfl

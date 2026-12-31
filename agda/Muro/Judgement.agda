@@ -492,6 +492,12 @@ data _,_⊢[_]_⇒_⊣_ σ Γ where
     → combine m hfru eu ≡ ok uses
     → σ , Γ ⊢[ m ] qind A R B h f resp e ⇒ app B e ⊣ uses
 
+  ⇒-pdiscr : ∀ {m b p ub pu}
+    → eqMode m run ≡ false
+    → σ , Γ ⊢[ spec ] b ⇐ nat ⊣ ub
+    → σ , Γ ⊢[ m ] p ⇐ pathP nat ze (su b) ⊣ pu
+    → σ , Γ ⊢[ m ] pdiscr b p ⇒ empty ⊣ pu
+
 data F32Shape σ Γ where
   f32-lit : ∀ {m b}
     → finite32 b ≡ true
@@ -913,6 +919,9 @@ data _,_⊢_≈ᵇ_ σ Γ where
     → σ , Γ ⊢ A ≈ᵇ A′ → σ , Γ ⊢ R ≈ᵇ R′ → σ , Γ ⊢ B ≈ᵇ B′
     → σ , Γ ⊢ h ≈ᵇ h′ → σ , Γ ⊢ f ≈ᵇ f′ → σ , Γ ⊢ resp ≈ᵇ resp′ → σ , Γ ⊢ e ≈ᵇ e′
     → σ , Γ ⊢ qind A R B h f resp e ≈ᵇ qind A′ R′ B′ h′ f′ resp′ e′
+  ≈ᵇ-pdiscr : ∀ {b b′ p p′}
+    → σ , Γ ⊢ b ≈ᵇ b′ → σ , Γ ⊢ p ≈ᵇ p′
+    → σ , Γ ⊢ pdiscr b p ≈ᵇ pdiscr b′ p′
 
 data _,_⊢_≈ᵇL_ σ Γ where
   ≈ᵇL-[] : σ , Γ ⊢ [] ≈ᵇL []

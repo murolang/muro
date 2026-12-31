@@ -660,6 +660,7 @@ defmodule Muro.Agree do
   defp cover_term({:qeq, a, b, rel, r}), do: cover_terms([a, b, rel, r])
   defp cover_term({:qsquash, p, q, r}), do: cover_terms([p, q, r])
   defp cover_term({:qind, a, r, b, h, f, resp, e}), do: cover_terms([a, r, b, h, f, resp, e])
+  defp cover_term({:pdiscr, b, p}), do: cover_terms([b, p])
 
   defp cover_term({:rwt, eq, x, p, t}) when is_binary(x), do: cover_terms([eq, p, t])
   defp cover_term({:rwt, eq, p, t}), do: cover_terms([eq, p, t])
@@ -853,6 +854,7 @@ defmodule Muro.Agree do
       {:qeq, a, b, rel, r} -> enc_four("qeq", a, b, rel, r, ctx)
       {:qsquash, p, q, r} -> enc_three("qsquash", p, q, r, ctx)
       {:qind, a, r, b, h, f, resp, e} -> enc_many("qind", [a, r, b, h, f, resp, e], ctx)
+      {:pdiscr, b, p} -> enc_two("pdiscr", b, p, ctx)
       {:ann, e, a} -> enc_two("ann", e, a, ctx)
       {:prod, a, b} -> enc_two("prod", a, b, ctx)
       {:pair, a, b} -> enc_two("pair", a, b, ctx)

@@ -675,6 +675,7 @@ nil-inv {ty = qcls _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = qeq _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = qsquash _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = qind _ _ _ _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = pdiscr _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- Spines. `collect` puts the first source argument at the head.

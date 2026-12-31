@@ -1287,6 +1287,54 @@ defmodule Muro.Emit.Verilog do
       ast_mentions_free_var?(body, name)
   end
 
+  defp ast_mentions_free_var?({:munit, e, mx, mot, body}, name) do
+    ast_mentions_free_var?(e, name) or
+      (mx != name and ast_mentions_free_var?(mot, name)) or
+      ast_mentions_free_var?(body, name)
+  end
+
+  defp ast_mentions_free_var?({:memp, e, mx, mot}, name) do
+    ast_mentions_free_var?(e, name) or
+      (mx != name and ast_mentions_free_var?(mot, name))
+  end
+
+  defp ast_mentions_free_var?({:matom, e, mx, mot, bs}, name) do
+    ast_mentions_free_var?(e, name) or
+      (mx != name and ast_mentions_free_var?(mot, name)) or
+      Enum.any?(bs, fn {_aname, body} -> ast_mentions_free_var?(body, name) end)
+  end
+
+  defp ast_mentions_free_var?({:nu, x, body}, name) do
+    x != name and ast_mentions_free_var?(body, name)
+  end
+
+  defp ast_mentions_free_var?({:pathp, x, ty, l, r}, name) do
+    (x != name and ast_mentions_free_var?(ty, name)) or
+      ast_mentions_free_var?(l, name) or
+      ast_mentions_free_var?(r, name)
+  end
+
+  defp ast_mentions_free_var?({:plam, x, body}, name) do
+    x != name and ast_mentions_free_var?(body, name)
+  end
+
+  defp ast_mentions_free_var?({:coe, r, s, i, a, e}, name) do
+    ast_mentions_free_var?(r, name) or
+      ast_mentions_free_var?(s, name) or
+      (i != name and ast_mentions_free_var?(a, name)) or
+      ast_mentions_free_var?(e, name)
+  end
+
+  defp ast_mentions_free_var?({:hcom, r, s, j, a, y, k0, u0, k1, u1, jc, c}, name) do
+    ast_mentions_free_var?(r, name) or
+      ast_mentions_free_var?(s, name) or
+      (j != name and ast_mentions_free_var?(a, name)) or
+      ast_mentions_free_var?(y, name) or
+      (k0 != name and ast_mentions_free_var?(u0, name)) or
+      (k1 != name and ast_mentions_free_var?(u1, name)) or
+      (jc != name and ast_mentions_free_var?(c, name))
+  end
+
   defp ast_mentions_free_var?(t, name) when is_tuple(t),
     do: t |> Tuple.to_list() |> Enum.any?(&ast_mentions_free_var?(&1, name))
 
