@@ -1,0 +1,958 @@
+-- wide.muro: exact multi-limb fixed-width integer arithmetic built from U32 limbs.
+--
+-- Provides U128 (4 x U32 unsigned, exact modulo 2^128), U256 (8 x U32 full products),
+-- I128 (4 x U32 two's-complement signed), and Q40 fixed-point helpers (i128MulQ40,
+-- i128DivQ40, i128HalfTrunc) using only U32 primitives and bounded tail recursion on Nat.
+-- Semantics are defined once in Muro so the checker, Muro.IR.Eval, Elixir, C, Rust,
+-- Zig, Go, and WGSL agree bit for bit.
+
+unboxed data U64Limbs : Type where
+  u64Limbs : Π (+lo : U32) → Π (+hi : U32) → U64Limbs
+
+unboxed data U128 : Type where
+  u128 : Π (+w0 : U32) → Π (+w1 : U32) → Π (+w2 : U32) → Π (+w3 : U32) → U128
+
+unboxed data U128DivRes : Type where
+  u128DivRes : Π (+q : U128) → Π (+r : U128) → U128DivRes
+
+unboxed data U256 : Type where
+  u256 : Π (+lo : U128) → Π (+hi : U128) → U256
+
+unboxed data I128 : Type where
+  i128 : Π (+w0 : U32) → Π (+w1 : U32) → Π (+w2 : U32) → Π (+w3 : U32) → I128
+
+unboxed data I128DivRes : Type where
+  i128DivRes : Π (+q : I128) → Π (+r : I128) → I128DivRes
+
+-- ---------------------------------------------------------------------------
+-- 1. U32 Multi-Limb Primitives
+-- ---------------------------------------------------------------------------
+
+def mkU64Limbs : run Π (+lo : U32) → Π (+hi : U32) → U64Limbs :=
+  λ (+lo : U32) → λ (+hi : U32) → u64Limbs lo hi
+
+def mkI128 : run Π (+w0 : U32) → Π (+w1 : U32) → Π (+w2 : U32) → Π (+w3 : U32) → I128 :=
+  λ (+w0 : U32) → λ (+w1 : U32) → λ (+w2 : U32) → λ (+w3 : U32) → i128 w0 w1 w2 w3
+
+def wboolToU32 : run Π (+b : WBool) → U32 :=
+  λ (+b : WBool) →
+    match b motive (λ _ → U32)
+      | wtrue => toU32 1
+      | wfalse => toU32 0
+
+def addCarry32 : run Π (+a : U32) → Π (+b : U32) → Π (+cin : U32) → U64Limbs :=
+  λ (+a : U32) → λ (+b : U32) → λ (+cin : U32) →
+    (λ (+s1 : U32) →
+      (λ (+c1 : U32) →
+        (λ (+s2 : U32) →
+          (λ (+c2 : U32) → mkU64Limbs s2 (addi c1 c2))
+          (wboolToU32 (lti s2 s1)))
+        (addi s1 cin))
+      (wboolToU32 (lti s1 a)))
+    (addi a b)
+
+def subBorrow32 : run Π (+a : U32) → Π (+b : U32) → Π (+bin : U32) → U64Limbs :=
+  λ (+a : U32) → λ (+b : U32) → λ (+bin : U32) →
+    (λ (+d1 : U32) →
+      (λ (+b1 : U32) →
+        (λ (+d2 : U32) →
+          (λ (+b2 : U32) → mkU64Limbs d2 (addi b1 b2))
+          (wboolToU32 (lti d1 bin)))
+        (subi d1 bin))
+      (wboolToU32 (lti a b)))
+    (subi a b)
+
+-- Exact 32x32 -> 64 unsigned product built solely from U32 ops (16-bit splits).
+def mul32Wide : run Π (+a : U32) → Π (+b : U32) → U64Limbs :=
+  λ (+a : U32) → λ (+b : U32) →
+    (λ (+a0 : U32) →
+    (λ (+a1 : U32) →
+    (λ (+b0 : U32) →
+    (λ (+b1 : U32) →
+      (λ (+p00 : U32) →
+      (λ (+p01 : U32) →
+      (λ (+p10 : U32) →
+      (λ (+p11 : U32) →
+        (λ (+mid1 : U32) →
+        (λ (+c1 : U32) →
+        (λ (+mid2 : U32) →
+        (λ (+c2 : U32) →
+          mkU64Limbs
+            (ori (andi p00 (toU32 65535)) (shli mid2 16))
+            (addi (addi p11 (shri mid2 16)) (shli (addi c1 c2) 16)))
+        (wboolToU32 (lti mid2 mid1)))
+        (addi mid1 (shri p00 16)))
+        (wboolToU32 (lti mid1 p01)))
+        (addi p01 p10))
+      (muli a1 b1))
+      (muli a1 b0))
+      (muli a0 b1))
+      (muli a0 b0))
+    (shri b 16))
+    (andi b (toU32 65535)))
+    (shri a 16))
+    (andi a (toU32 65535))
+
+def clz32 : run Π (+x : U32) → U32 :=
+  λ (+x : U32) →
+    match (eqi x (toU32 0)) motive (λ _ → U32)
+      | wtrue => toU32 32
+      | wfalse =>
+          (λ (+n1 : U32) →
+          (λ (+x1 : U32) →
+          (λ (+n2 : U32) →
+          (λ (+x2 : U32) →
+          (λ (+n3 : U32) →
+          (λ (+x3 : U32) →
+          (λ (+n4 : U32) →
+          (λ (+x4 : U32) →
+          (λ (+n5 : U32) → n5)
+          (match (eqi (andi x4 (toU32 2147483648)) (toU32 0)) motive (λ _ → U32) | wtrue => addi n4 (toU32 1) | wfalse => n4))
+          (match (eqi (andi x3 (toU32 3221225472)) (toU32 0)) motive (λ _ → U32) | wtrue => shli x3 2 | wfalse => x3))
+          (match (eqi (andi x3 (toU32 3221225472)) (toU32 0)) motive (λ _ → U32) | wtrue => addi n3 (toU32 2) | wfalse => n3))
+          (match (eqi (andi x2 (toU32 4026531840)) (toU32 0)) motive (λ _ → U32) | wtrue => shli x2 4 | wfalse => x2))
+          (match (eqi (andi x2 (toU32 4026531840)) (toU32 0)) motive (λ _ → U32) | wtrue => addi n2 (toU32 4) | wfalse => n2))
+          (match (eqi (andi x1 (toU32 4278190080)) (toU32 0)) motive (λ _ → U32) | wtrue => shli x1 8 | wfalse => x1))
+          (match (eqi (andi x1 (toU32 4278190080)) (toU32 0)) motive (λ _ → U32) | wtrue => addi n1 (toU32 8) | wfalse => n1))
+          (match (eqi (andi x (toU32 4294901760)) (toU32 0)) motive (λ _ → U32) | wtrue => shli x 16 | wfalse => x))
+          (match (eqi (andi x (toU32 4294901760)) (toU32 0)) motive (λ _ → U32) | wtrue => toU32 16 | wfalse => toU32 0)
+
+-- U64 <-> limb helpers
+def u64Split : run Π (+x : U64) → U64Limbs :=
+  λ (+x : U64) → u64Limbs (asU32 x) (asU32 (shri x 32))
+
+def u64Join : run Π (+lo : U32) → Π (+hi : U32) → U64 :=
+  λ (+lo : U32) → λ (+hi : U32) → ori (asU64 lo) (shli (asU64 hi) 32)
+
+-- ---------------------------------------------------------------------------
+-- 2. U128 Core Operations (Exact Modulo 2^128)
+-- ---------------------------------------------------------------------------
+
+def u128Zero : run U128 := u128 (toU32 0) (toU32 0) (toU32 0) (toU32 0)
+def u128One  : run U128 := u128 (toU32 1) (toU32 0) (toU32 0) (toU32 0)
+
+def u128FromU32 : run Π (+x : U32) → U128 :=
+  λ (+x : U32) → u128 x (toU32 0) (toU32 0) (toU32 0)
+
+def u128FromU64 : run Π (+x : U64) → U128 :=
+  λ (+x : U64) → u128 (asU32 x) (asU32 (shri x 32)) (toU32 0) (toU32 0)
+
+def u128ToU32 : run Π (+x : U128) → U32 :=
+  λ (+x : U128) → match x motive (λ _ → U32) | u128 w0 _ _ _ => w0
+
+def u128ToU64 : run Π (+x : U128) → U64 :=
+  λ (+x : U128) → match x motive (λ _ → U64) | u128 w0 w1 _ _ => u64Join w0 w1
+
+def u128IsZero : run Π (+x : U128) → WBool :=
+  λ (+x : U128) →
+    match x motive (λ _ → WBool)
+      | u128 w0 w1 w2 w3 => eqi (ori (ori w0 w1) (ori w2 w3)) (toU32 0)
+
+def u128Eq : run Π (+a : U128) → Π (+b : U128) → WBool :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → WBool)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → WBool)
+            | u128 b0 b1 b2 b3 =>
+                eqi (ori (ori (xori a0 b0) (xori a1 b1))
+                         (ori (xori a2 b2) (xori a3 b3)))
+                    (toU32 0))
+
+def u128Lt : run Π (+a : U128) → Π (+b : U128) → WBool :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → WBool)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → WBool)
+            | u128 b0 b1 b2 b3 =>
+                (match (eqi a3 b3) motive (λ _ → WBool)
+                  | wtrue =>
+                      (match (eqi a2 b2) motive (λ _ → WBool)
+                        | wtrue =>
+                            (match (eqi a1 b1) motive (λ _ → WBool)
+                              | wtrue => lti a0 b0
+                              | wfalse => lti a1 b1)
+                        | wfalse => lti a2 b2)
+                  | wfalse => lti a3 b3))
+
+def u128Le : run Π (+a : U128) → Π (+b : U128) → WBool :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128Lt b a) motive (λ _ → WBool)
+      | wtrue => wfalse
+      | wfalse => wtrue
+
+def u128Not : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 => u128 (noti a0) (noti a1) (noti a2) (noti a3)
+
+def u128And : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128)
+            | u128 b0 b1 b2 b3 => u128 (andi a0 b0) (andi a1 b1) (andi a2 b2) (andi a3 b3))
+
+def u128Or : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128)
+            | u128 b0 b1 b2 b3 => u128 (ori a0 b0) (ori a1 b1) (ori a2 b2) (ori a3 b3))
+
+def u128Xor : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128)
+            | u128 b0 b1 b2 b3 => u128 (xori a0 b0) (xori a1 b1) (xori a2 b2) (xori a3 b3))
+
+def u128Add : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128)
+            | u128 b0 b1 b2 b3 =>
+                (match (addCarry32 a0 b0 (toU32 0)) motive (λ _ → U128)
+                  | u64Limbs s0 c0 =>
+                      (match (addCarry32 a1 b1 c0) motive (λ _ → U128)
+                        | u64Limbs s1 c1 =>
+                            (match (addCarry32 a2 b2 c1) motive (λ _ → U128)
+                              | u64Limbs s2 c2 =>
+                                  u128 s0 s1 s2 (addi (addi a3 b3) c2)))))
+
+unboxed data U128Carry : Type where
+  u128Carry : Π (+val : U128) → Π (+carry : U32) → U128Carry
+
+def u128AddCarry : run Π (+a : U128) → Π (+b : U128) → U128Carry :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128Carry)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128Carry)
+            | u128 b0 b1 b2 b3 =>
+                (match (addCarry32 a0 b0 (toU32 0)) motive (λ _ → U128Carry)
+                  | u64Limbs s0 c0 =>
+                      (match (addCarry32 a1 b1 c0) motive (λ _ → U128Carry)
+                        | u64Limbs s1 c1 =>
+                            (match (addCarry32 a2 b2 c1) motive (λ _ → U128Carry)
+                              | u64Limbs s2 c2 =>
+                                  (match (addCarry32 a3 b3 c2) motive (λ _ → U128Carry)
+                                    | u64Limbs s3 c3 => u128Carry (u128 s0 s1 s2 s3) c3)))))
+
+def u128Sub : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → U128)
+            | u128 b0 b1 b2 b3 =>
+                (match (subBorrow32 a0 b0 (toU32 0)) motive (λ _ → U128)
+                  | u64Limbs d0 br0 =>
+                      (match (subBorrow32 a1 b1 br0) motive (λ _ → U128)
+                        | u64Limbs d1 br1 =>
+                            (match (subBorrow32 a2 b2 br1) motive (λ _ → U128)
+                              | u64Limbs d2 br2 =>
+                                  u128 d0 d1 d2 (subi (subi a3 b3) br2)))))
+
+def u128Or1 : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 => u128 (ori a0 (toU32 1)) a1 a2 a3
+
+def u128Shl1 : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          u128
+            (shli a0 1)
+            (ori (shli a1 1) (shri a0 31))
+            (ori (shli a2 1) (shri a1 31))
+            (ori (shli a3 1) (shri a2 31))
+
+def u128Shr1 : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          u128
+            (ori (shri a0 1) (shli a1 31))
+            (ori (shri a1 1) (shli a2 31))
+            (ori (shri a2 1) (shli a3 31))
+            (shri a3 1)
+
+def u128Shl40 : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 _ =>
+          u128
+            (toU32 0)
+            (shli a0 8)
+            (ori (shli a1 8) (shri a0 24))
+            (ori (shli a2 8) (shri a1 24))
+
+def u128Shr40 : run Π (+a : U128) → U128 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U128)
+      | u128 _ a1 a2 a3 =>
+          u128
+            (ori (shri a1 8) (shli a2 24))
+            (ori (shri a2 8) (shli a3 24))
+            (shri a3 8)
+            (toU32 0)
+
+def u128ShlWord : run Π (+a : U128) → Π (+words : U32) → U128 :=
+  λ (+a : U128) → λ (+words : U32) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match (eqi words (toU32 0)) motive (λ _ → U128)
+            | wtrue => u128 a0 a1 a2 a3
+            | wfalse =>
+                (match (eqi words (toU32 1)) motive (λ _ → U128)
+                  | wtrue => u128 (toU32 0) a0 a1 a2
+                  | wfalse =>
+                      (match (eqi words (toU32 2)) motive (λ _ → U128)
+                        | wtrue => u128 (toU32 0) (toU32 0) a0 a1
+                        | wfalse =>
+                            (match (eqi words (toU32 3)) motive (λ _ → U128)
+                              | wtrue => u128 (toU32 0) (toU32 0) (toU32 0) a0
+                              | wfalse => u128Zero))))
+
+def u128ShrWord : run Π (+a : U128) → Π (+words : U32) → U128 :=
+  λ (+a : U128) → λ (+words : U32) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match (eqi words (toU32 0)) motive (λ _ → U128)
+            | wtrue => u128 a0 a1 a2 a3
+            | wfalse =>
+                (match (eqi words (toU32 1)) motive (λ _ → U128)
+                  | wtrue => u128 a1 a2 a3 (toU32 0)
+                  | wfalse =>
+                      (match (eqi words (toU32 2)) motive (λ _ → U128)
+                        | wtrue => u128 a2 a3 (toU32 0) (toU32 0)
+                        | wfalse =>
+                            (match (eqi words (toU32 3)) motive (λ _ → U128)
+                              | wtrue => u128 a3 (toU32 0) (toU32 0) (toU32 0)
+                              | wfalse => u128Zero))))
+
+def u128ShlK : run Π (+a : U128) → Π (+k : Nat) → Π (+rk : Nat) → U128 :=
+  λ (+a : U128) → λ (+k : Nat) → λ (+rk : Nat) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          u128
+            (shli a0 k)
+            (ori (shli a1 k) (shri a0 rk))
+            (ori (shli a2 k) (shri a1 rk))
+            (ori (shli a3 k) (shri a2 rk))
+
+def u128ShrK : run Π (+a : U128) → Π (+k : Nat) → Π (+rk : Nat) → U128 :=
+  λ (+a : U128) → λ (+k : Nat) → λ (+rk : Nat) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          u128
+            (ori (shri a0 k) (shli a1 rk))
+            (ori (shri a1 k) (shli a2 rk))
+            (ori (shri a2 k) (shli a3 rk))
+            (shri a3 k)
+
+-- O(1) 5-stage barrel shift left by b in 0..31.
+def u128ShlSmall : run Π (+b : U32) → Π (+a : U128) → U128 :=
+  λ (+b : U32) → λ (+a : U128) →
+    (λ (+a1 : U128) →
+    (λ (+a2 : U128) →
+    (λ (+a3 : U128) →
+    (λ (+a4 : U128) →
+      match (eqi (andi b (toU32 1)) (toU32 0)) motive (λ _ → U128)
+        | wtrue => a4
+        | wfalse => u128ShlK a4 1 31)
+    (match (eqi (andi b (toU32 2)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a3
+      | wfalse => u128ShlK a3 2 30))
+    (match (eqi (andi b (toU32 4)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a2
+      | wfalse => u128ShlK a2 4 28))
+    (match (eqi (andi b (toU32 8)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a1
+      | wfalse => u128ShlK a1 8 24))
+    (match (eqi (andi b (toU32 16)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a
+      | wfalse => u128ShlK a 16 16)
+
+-- O(1) 5-stage barrel shift right by b in 0..31.
+def u128ShrSmall : run Π (+b : U32) → Π (+a : U128) → U128 :=
+  λ (+b : U32) → λ (+a : U128) →
+    (λ (+a1 : U128) →
+    (λ (+a2 : U128) →
+    (λ (+a3 : U128) →
+    (λ (+a4 : U128) →
+      match (eqi (andi b (toU32 1)) (toU32 0)) motive (λ _ → U128)
+        | wtrue => a4
+        | wfalse => u128ShrK a4 1 31)
+    (match (eqi (andi b (toU32 2)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a3
+      | wfalse => u128ShrK a3 2 30))
+    (match (eqi (andi b (toU32 4)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a2
+      | wfalse => u128ShrK a2 4 28))
+    (match (eqi (andi b (toU32 8)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a1
+      | wfalse => u128ShrK a1 8 24))
+    (match (eqi (andi b (toU32 16)) (toU32 0)) motive (λ _ → U128)
+      | wtrue => a
+      | wfalse => u128ShrK a 16 16)
+
+-- Guarded U128 shifts: amount >= 128 returns 0.
+def u128Shl : run Π (+a : U128) → Π (+amt : U32) → U128 :=
+  λ (+a : U128) → λ (+amt : U32) →
+    match (lei (toU32 128) amt) motive (λ _ → U128)
+      | wtrue => u128Zero
+      | wfalse =>
+          (λ (+w : U32) →
+          (λ (+b : U32) →
+            u128ShlSmall b (u128ShlWord a w))
+          (andi amt (toU32 31)))
+          (shri amt 5)
+
+def u128Shr : run Π (+a : U128) → Π (+amt : U32) → U128 :=
+  λ (+a : U128) → λ (+amt : U32) →
+    match (lei (toU32 128) amt) motive (λ _ → U128)
+      | wtrue => u128Zero
+      | wfalse =>
+          (λ (+w : U32) →
+          (λ (+b : U32) →
+            u128ShrSmall b (u128ShrWord a w))
+          (andi amt (toU32 31)))
+          (shri amt 5)
+
+def u128Clz : run Π (+a : U128) → U32 :=
+  λ (+a : U128) →
+    match a motive (λ _ → U32)
+      | u128 a0 a1 a2 a3 =>
+          (match (eqi a3 (toU32 0)) motive (λ _ → U32)
+            | wtrue =>
+                (match (eqi a2 (toU32 0)) motive (λ _ → U32)
+                  | wtrue =>
+                      (match (eqi a1 (toU32 0)) motive (λ _ → U32)
+                        | wtrue => addi (toU32 96) (clz32 a0)
+                        | wfalse => addi (toU32 64) (clz32 a1))
+                  | wfalse => addi (toU32 32) (clz32 a2))
+            | wfalse => clz32 a3)
+
+-- ---------------------------------------------------------------------------
+-- 3. U128 Multiplication (Low 128, Full 256, and Exact Q40 >> 40)
+-- ---------------------------------------------------------------------------
+
+-- Multiply U128 by a single U32 limb -> U128Carry (lo U128, carry U32).
+def u128MulU32Full : run Π (+a : U128) → Π (+m : U32) → U128Carry :=
+  λ (+a : U128) → λ (+m : U32) →
+    match a motive (λ _ → U128Carry)
+      | u128 a0 a1 a2 a3 =>
+          (match (mul32Wide a0 m) motive (λ _ → U128Carry)
+            | u64Limbs p0 c0 =>
+                (match (mul32Wide a1 m) motive (λ _ → U128Carry)
+                  | u64Limbs l1 h1 =>
+                      (match (addCarry32 l1 c0 (toU32 0)) motive (λ _ → U128Carry)
+                        | u64Limbs p1 k1 =>
+                            (λ (+c1 : U32) →
+                              (match (mul32Wide a2 m) motive (λ _ → U128Carry)
+                                | u64Limbs l2 h2 =>
+                                    (match (addCarry32 l2 c1 (toU32 0)) motive (λ _ → U128Carry)
+                                      | u64Limbs p2 k2 =>
+                                          (λ (+c2 : U32) →
+                                            (match (mul32Wide a3 m) motive (λ _ → U128Carry)
+                                              | u64Limbs l3 h3 =>
+                                                  (match (addCarry32 l3 c2 (toU32 0)) motive (λ _ → U128Carry)
+                                                    | u64Limbs p3 k3 =>
+                                                        u128Carry (u128 p0 p1 p2 p3) (addi h3 k3))))
+                                          (addi h2 k2))))
+                            (addi h1 k1))))
+
+-- Add a shifted 128-bit partial product (limb_lo, carry) into a U256 accumulator at word offset 1, 2, or 3.
+def u256AddShifted1 : run Π (+acc : U256) → Π (+p : U128) → Π (+c : U32) → U256 :=
+  λ (+acc : U256) → λ (+p : U128) → λ (+c : U32) →
+    match acc motive (λ _ → U256)
+      | u256 alo ahi =>
+          (match p motive (λ _ → U256)
+            | u128 p0 p1 p2 p3 =>
+                (match (u128AddCarry alo (u128 (toU32 0) p0 p1 p2)) motive (λ _ → U256)
+                  | u128Carry lo2 cy =>
+                      u256 lo2 (u128Add ahi (u128Add (u128 p3 c (toU32 0) (toU32 0)) (u128FromU32 cy)))))
+
+def u256AddShifted2 : run Π (+acc : U256) → Π (+p : U128) → Π (+c : U32) → U256 :=
+  λ (+acc : U256) → λ (+p : U128) → λ (+c : U32) →
+    match acc motive (λ _ → U256)
+      | u256 alo ahi =>
+          (match p motive (λ _ → U256)
+            | u128 p0 p1 p2 p3 =>
+                (match (u128AddCarry alo (u128 (toU32 0) (toU32 0) p0 p1)) motive (λ _ → U256)
+                  | u128Carry lo2 cy =>
+                      u256 lo2 (u128Add ahi (u128Add (u128 p2 p3 c (toU32 0)) (u128FromU32 cy)))))
+
+def u256AddShifted3 : run Π (+acc : U256) → Π (+p : U128) → Π (+c : U32) → U256 :=
+  λ (+acc : U256) → λ (+p : U128) → λ (+c : U32) →
+    match acc motive (λ _ → U256)
+      | u256 alo ahi =>
+          (match p motive (λ _ → U256)
+            | u128 p0 p1 p2 p3 =>
+                (match (u128AddCarry alo (u128 (toU32 0) (toU32 0) (toU32 0) p0)) motive (λ _ → U256)
+                  | u128Carry lo2 cy =>
+                      u256 lo2 (u128Add ahi (u128Add (u128 p1 p2 p3 c) (u128FromU32 cy)))))
+
+-- Exact 64x64 -> 128 unsigned product.
+def u64MulFull : run Π (+a : U64) → Π (+b : U64) → U128 :=
+  λ (+a : U64) → λ (+b : U64) →
+    match (u64Split a) motive (λ _ → U128)
+      | u64Limbs a0 a1 =>
+          (match (u64Split b) motive (λ _ → U128)
+            | u64Limbs b0 b1 =>
+                (match (mul32Wide a0 b0) motive (λ _ → U128)
+                  | u64Limbs p00l p00h =>
+                      (match (mul32Wide a0 b1) motive (λ _ → U128)
+                        | u64Limbs p01l p01h =>
+                            (match (mul32Wide a1 b0) motive (λ _ → U128)
+                              | u64Limbs p10l p10h =>
+                                  (match (mul32Wide a1 b1) motive (λ _ → U128)
+                                    | u64Limbs p11l p11h =>
+                                        (match (addCarry32 p00h p01l (toU32 0)) motive (λ _ → U128)
+                                          | u64Limbs s1a c1a =>
+                                              (match (addCarry32 s1a p10l (toU32 0)) motive (λ _ → U128)
+                                                | u64Limbs w1 c1b =>
+                                                    (match (addCarry32 p01h p10h (addi c1a c1b)) motive (λ _ → U128)
+                                                      | u64Limbs s2a c2a =>
+                                                          (match (addCarry32 s2a p11l (toU32 0)) motive (λ _ → U128)
+                                                            | u64Limbs w2 c2b =>
+                                                                u128 p00l w1 w2 (addi p11h (addi c2a c2b)))))))))))
+
+-- Exact 128x128 -> 256 unsigned full product.
+def u128MulFull : run Π (+a : U128) → Π (+b : U128) → U256 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match b motive (λ _ → U256)
+      | u128 b0 b1 b2 b3 =>
+          (match (u128MulU32Full a b0) motive (λ _ → U256)
+            | u128Carry p0 c0 =>
+                (λ (+acc0 : U256) →
+                  (λ (+acc1 : U256) →
+                    (λ (+acc2 : U256) →
+                      match (eqi b3 (toU32 0)) motive (λ _ → U256)
+                        | wtrue => acc2
+                        | wfalse =>
+                            (match (u128MulU32Full a b3) motive (λ _ → U256)
+                              | u128Carry p3 c3 => u256AddShifted3 acc2 p3 c3))
+                    (match (eqi b2 (toU32 0)) motive (λ _ → U256)
+                      | wtrue => acc1
+                      | wfalse =>
+                          (match (u128MulU32Full a b2) motive (λ _ → U256)
+                            | u128Carry p2 c2 => u256AddShifted2 acc1 p2 c2)))
+                  (match (eqi b1 (toU32 0)) motive (λ _ → U256)
+                    | wtrue => acc0
+                    | wfalse =>
+                        (match (u128MulU32Full a b1) motive (λ _ → U256)
+                          | u128Carry p1 c1 => u256AddShifted1 acc0 p1 c1)))
+                (u256 p0 (u128FromU32 c0)))
+
+def u128Mul : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128MulFull a b) motive (λ _ → U128)
+      | u256 lo _ => lo
+
+-- Extract bits [40..167] from a U256 product: exact floor((a * b) / 2^40) mod 2^128.
+def u256Shr40To128 : run Π (+p : U256) → U128 :=
+  λ (+p : U256) →
+    match p motive (λ _ → U128)
+      | u256 lo hi =>
+          (match lo motive (λ _ → U128)
+            | u128 _ l1 l2 l3 =>
+                (match hi motive (λ _ → U128)
+                  | u128 h0 h1 _ _ =>
+                      u128
+                        (ori (shri l1 8) (shli l2 24))
+                        (ori (shri l2 8) (shli l3 24))
+                        (ori (shri l3 8) (shli h0 24))
+                        (ori (shri h0 8) (shli h1 24))))
+
+-- Fast-path exact (a * b) >> 40: short-circuits on zero, uses 64x64 (4 mul32Wide)
+-- when both inputs fit in 64 bits (w2 == w3 == 0), else full 256-bit product >> 40.
+def u128MulShr40 : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match a motive (λ _ → U128)
+      | u128 a0 a1 a2 a3 =>
+          (match (eqi (ori (ori a0 a1) (ori a2 a3)) (toU32 0)) motive (λ _ → U128)
+            | wtrue => u128Zero
+            | wfalse =>
+                (match b motive (λ _ → U128)
+                  | u128 b0 b1 b2 b3 =>
+                      (match (eqi (ori (ori b0 b1) (ori b2 b3)) (toU32 0)) motive (λ _ → U128)
+                        | wtrue => u128Zero
+                        | wfalse =>
+                            (match (eqi (ori (ori a2 a3) (ori b2 b3)) (toU32 0)) motive (λ _ → U128)
+                              | wtrue =>
+                                  u128Shr40 (u64MulFull (u64Join a0 a1) (u64Join b0 b1))
+                              | wfalse =>
+                                  u256Shr40To128 (u128MulFull (u128 a0 a1 a2 a3) (u128 b0 b1 b2 b3))))))
+
+-- ---------------------------------------------------------------------------
+-- 4. U128 Exact Truncating Division, Remainder, and Q40 (a << 40) / b
+-- ---------------------------------------------------------------------------
+
+def u32DivOr0 : run Π (+a : U32) → Π (+b : U32) → U32 :=
+  λ (+a : U32) → λ (+b : U32) →
+    match (divi a b) motive (λ _ → U32)
+      | wsome q => q
+      | wnone => toU32 0
+
+def u32ShrU32 : run Π (+x : U32) → Π (+s : U32) → U32 :=
+  λ (+x : U32) → λ (+s : U32) →
+    (λ (+x1 : U32) →
+    (λ (+x2 : U32) →
+    (λ (+x3 : U32) →
+    (λ (+x4 : U32) →
+      match (eqi (andi s (toU32 1)) (toU32 0)) motive (λ _ → U32)
+        | wtrue => x4
+        | wfalse => shri x4 1)
+    (match (eqi (andi s (toU32 2)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => x3
+      | wfalse => shri x3 2))
+    (match (eqi (andi s (toU32 4)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => x2
+      | wfalse => shri x2 4))
+    (match (eqi (andi s (toU32 8)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => x1
+      | wfalse => shri x1 8))
+    (match (eqi (andi s (toU32 16)) (toU32 0)) motive (λ _ → U32)
+      | wtrue => x
+      | wfalse => shri x 16)
+
+def u128W3 : run Π (+a : U128) → U32 :=
+  λ (+a : U128) → match a motive (λ _ → U32) | u128 _ _ _ w3 => w3
+
+def u128MulU32Lo : run Π (+a : U128) → Π (+m : U32) → U128 :=
+  λ (+a : U128) → λ (+m : U32) →
+    match (u128MulU32Full a m) motive (λ _ → U128)
+      | u128Carry p _ => p
+
+-- Exact 15-bit-per-step unsigned 128-bit division using hardware U32 divi:
+-- dDenom = ((b << lzD).w3 >> 16) + 1 in [32769..65536] guarantees qChunk * b <= r
+-- with zero overestimation and >= 15 bits eliminated per step (<= 11 iterations total).
+def u128DivChunkGo : run Π (+rem : Nat) → Π (+r : U128) → Π (+q : U128) →
+                         Π (+b : U128) → Π (+lzD : U32) → Π (+dDenom : U32) → U128DivRes :=
+  λ (+rem : Nat) → λ (+r : U128) → λ (+q : U128) →
+  λ (+b : U128) → λ (+lzD : U32) → λ (+dDenom : U32) →
+    match rem motive (λ _ → U128DivRes)
+      | 0 => u128DivRes q r
+      | suc r1 =>
+          (match (u128Lt r b) motive (λ _ → U128DivRes)
+            | wtrue => u128DivRes q r
+            | wfalse =>
+                (λ (+lzR : U32) →
+                (λ (+k : U32) →
+                (λ (+rTop32 : U32) →
+                  match (lei (toU32 16) k) motive (λ _ → U128DivRes)
+                    | wtrue =>
+                        (λ (+s : U32) →
+                        (λ (+qChunk : U32) →
+                          u128DivChunkGo r1
+                            (u128Sub r (u128Shl (u128MulU32Lo b qChunk) s))
+                            (u128Add q (u128Shl (u128FromU32 qChunk) s))
+                            b lzD dDenom)
+                        (u32DivOr0 rTop32 dDenom))
+                        (subi k (toU32 16))
+                    | wfalse =>
+                        (λ (+qRaw : U32) →
+                        (λ (+qChunk : U32) →
+                          u128DivChunkGo r1
+                            (u128Sub r (u128MulU32Lo b qChunk))
+                            (u128Add q (u128FromU32 qChunk))
+                            b lzD dDenom)
+                        (match (eqi qRaw (toU32 0)) motive (λ _ → U32)
+                          | wtrue => toU32 1
+                          | wfalse => qRaw))
+                        (u32DivOr0 (u32ShrU32 rTop32 (subi (toU32 16) k)) dDenom))
+                (u128W3 (u128Shl r lzR)))
+                (subi lzD lzR))
+                (u128Clz r))
+
+-- Exact unsigned 128-bit division and remainder.
+-- Total: returns (0, 0) when divisor is 0; exact for all 0 <= a < 2^128, 1 <= b < 2^128.
+def u128DivRem : run Π (+a : U128) → Π (+b : U128) → U128DivRes :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128IsZero b) motive (λ _ → U128DivRes)
+      | wtrue => u128DivRes u128Zero u128Zero
+      | wfalse =>
+          (match (u128Lt a b) motive (λ _ → U128DivRes)
+            | wtrue => u128DivRes u128Zero a
+            | wfalse =>
+                (λ (+lzD : U32) →
+                (λ (+dDenom : U32) →
+                  u128DivChunkGo 16 a u128Zero b lzD dDenom)
+                (addi (shri (u128W3 (u128Shl b lzD)) 16) (toU32 1)))
+                (u128Clz b))
+
+def u128Div : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128DivRem a b) motive (λ _ → U128)
+      | u128DivRes q _ => q
+
+def u128Rem : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128DivRem a b) motive (λ _ → U128)
+      | u128DivRes _ r => r
+
+def u128Msb : run Π (+a : U128) → WBool :=
+  λ (+a : U128) →
+    match a motive (λ _ → WBool)
+      | u128 _ _ _ w3 => lei (toU32 2147483648) w3
+
+def u128FitsShl40 : run Π (+a : U128) → WBool :=
+  λ (+a : U128) →
+    match a motive (λ _ → WBool)
+      | u128 _ _ a2 a3 =>
+          (match (eqi a3 (toU32 0)) motive (λ _ → WBool)
+            | wtrue => lti a2 (toU32 16777216)
+            | wfalse => wfalse)
+
+-- 40-bit fractional extension for Q40 division: given 0 <= r < b,
+-- computes (q << 40) + floor((r << 40) / b) with zero intermediate overflow for all b < 2^128.
+def u128DivFracGo : run Π (+rem : Nat) → Π (+remU : U32) →
+                        Π (+r : U128) → Π (+q : U128) → Π (+b : U128) → U128 :=
+  λ (+rem : Nat) → λ (+remU : U32) →
+  λ (+r : U128) → λ (+q : U128) → λ (+b : U128) →
+    match rem motive (λ _ → U128)
+      | 0 => q
+      | suc r1 =>
+          (match (u128IsZero r) motive (λ _ → U128)
+            | wtrue => u128Shl q remU
+            | wfalse =>
+                (λ (+msb : WBool) →
+                (λ (+r2 : U128) →
+                  (match msb motive (λ _ → U128)
+                    | wtrue =>
+                        u128DivFracGo r1 (subi remU (toU32 1))
+                          (u128Sub r2 b) (u128Or1 (u128Shl1 q)) b
+                    | wfalse =>
+                        (match (u128Le b r2) motive (λ _ → U128)
+                          | wtrue =>
+                              u128DivFracGo r1 (subi remU (toU32 1))
+                                (u128Sub r2 b) (u128Or1 (u128Shl1 q)) b
+                          | wfalse =>
+                              u128DivFracGo r1 (subi remU (toU32 1))
+                                r2 (u128Shl1 q) b)))
+                (u128Shl1 r))
+                (u128Msb r))
+
+-- Exact floor((a * 2^40) / b) for all 0 <= a < 2^128, 1 <= b < 2^128 (whenever quotient < 2^128).
+-- Fast path when a < 2^88: (a << 40) fits in U128 so one chunked u128Div suffices (~3-4 steps).
+def u128DivShl40 : run Π (+a : U128) → Π (+b : U128) → U128 :=
+  λ (+a : U128) → λ (+b : U128) →
+    match (u128IsZero a) motive (λ _ → U128)
+      | wtrue => u128Zero
+      | wfalse =>
+          (match (u128IsZero b) motive (λ _ → U128)
+            | wtrue => u128Zero
+            | wfalse =>
+                (match (u128FitsShl40 a) motive (λ _ → U128)
+                  | wtrue => u128Div (u128Shl40 a) b
+                  | wfalse =>
+                      (match (u128DivRem a b) motive (λ _ → U128)
+                        | u128DivRes q0 r0 => u128DivFracGo 40 (toU32 40) r0 q0 b)))
+
+-- ---------------------------------------------------------------------------
+-- 5. I128 Two's-Complement Signed Arithmetic and Q40 Fixed-Point Ops
+-- ---------------------------------------------------------------------------
+
+def i128FromU128 : run Π (+x : U128) → I128 :=
+  λ (+x : U128) → match x motive (λ _ → I128) | u128 w0 w1 w2 w3 => i128 w0 w1 w2 w3
+
+def i128ToU128 : run Π (+x : I128) → U128 :=
+  λ (+x : I128) → match x motive (λ _ → U128) | i128 w0 w1 w2 w3 => u128 w0 w1 w2 w3
+
+def i128Zero   : run I128 := i128 (toU32 0) (toU32 0) (toU32 0) (toU32 0)
+def i128One    : run I128 := i128 (toU32 1) (toU32 0) (toU32 0) (toU32 0)
+def i128NegOne : run I128 := i128 (toU32 4294967295) (toU32 4294967295) (toU32 4294967295) (toU32 4294967295)
+
+def i128FromU32 : run Π (+x : U32) → I128 :=
+  λ (+x : U32) → i128 x (toU32 0) (toU32 0) (toU32 0)
+
+def i128FromU64 : run Π (+x : U64) → I128 :=
+  λ (+x : U64) → i128 (asU32 x) (asU32 (shri x 32)) (toU32 0) (toU32 0)
+
+def i128FromI64 : run Π (+x : I64) → I128 :=
+  λ (+x : I64) →
+    (λ (+u : U64) →
+    (λ (+lo : U32) →
+    (λ (+hi : U32) →
+    (λ (+ext : U32) → mkI128 lo hi ext ext)
+    (match (lti x (toI64 0)) motive (λ _ → U32) | wtrue => toU32 4294967295 | wfalse => toU32 0))
+    (asU32 (shri u 32)))
+    (asU32 u))
+    (asU64 x)
+
+def i128ToI64 : run Π (+x : I128) → I64 :=
+  λ (+x : I128) →
+    match x motive (λ _ → I64)
+      | i128 w0 w1 _ _ => asI64 (u64Join w0 w1)
+
+def i128IsZero : run Π (+x : I128) → WBool :=
+  λ (+x : I128) → u128IsZero (i128ToU128 x)
+
+def i128IsNeg : run Π (+x : I128) → WBool :=
+  λ (+x : I128) →
+    match x motive (λ _ → WBool)
+      | i128 _ _ _ w3 => lei (toU32 2147483648) w3
+
+def i128IsPos : run Π (+x : I128) → WBool :=
+  λ (+x : I128) →
+    match (i128IsNeg x) motive (λ _ → WBool)
+      | wtrue => wfalse
+      | wfalse =>
+          (match (i128IsZero x) motive (λ _ → WBool)
+            | wtrue => wfalse
+            | wfalse => wtrue)
+
+def i128Neg : run Π (+x : I128) → I128 :=
+  λ (+x : I128) → i128FromU128 (u128Add (u128Not (i128ToU128 x)) u128One)
+
+def i128Abs : run Π (+x : I128) → U128 :=
+  λ (+x : I128) →
+    match (i128IsNeg x) motive (λ _ → U128)
+      | wtrue => i128ToU128 (i128Neg x)
+      | wfalse => i128ToU128 x
+
+def i128Add : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) → i128FromU128 (u128Add (i128ToU128 a) (i128ToU128 b))
+
+def i128Sub : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) → i128FromU128 (u128Sub (i128ToU128 a) (i128ToU128 b))
+
+def i128Mul : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) → i128FromU128 (u128Mul (i128ToU128 a) (i128ToU128 b))
+
+def i128Eq : run Π (+a : I128) → Π (+b : I128) → WBool :=
+  λ (+a : I128) → λ (+b : I128) → u128Eq (i128ToU128 a) (i128ToU128 b)
+
+def i128Lt : run Π (+a : I128) → Π (+b : I128) → WBool :=
+  λ (+a : I128) → λ (+b : I128) →
+    match a motive (λ _ → WBool)
+      | i128 a0 a1 a2 a3 =>
+          (match b motive (λ _ → WBool)
+            | i128 b0 b1 b2 b3 =>
+                u128Lt
+                  (u128 a0 a1 a2 (xori a3 (toU32 2147483648)))
+                  (u128 b0 b1 b2 (xori b3 (toU32 2147483648))))
+
+def i128Le : run Π (+a : I128) → Π (+b : I128) → WBool :=
+  λ (+a : I128) → λ (+b : I128) →
+    match (i128Lt b a) motive (λ _ → WBool)
+      | wtrue => wfalse
+      | wfalse => wtrue
+
+def i128Shl : run Π (+a : I128) → Π (+amt : U32) → I128 :=
+  λ (+a : I128) → λ (+amt : U32) → i128FromU128 (u128Shl (i128ToU128 a) amt)
+
+-- Arithmetic right shift for I128: amt >= 128 returns -1 if negative else 0.
+def i128Shr : run Π (+a : I128) → Π (+amt : U32) → I128 :=
+  λ (+a : I128) → λ (+amt : U32) →
+    match (i128IsNeg a) motive (λ _ → I128)
+      | wtrue =>
+          (match (lei (toU32 128) amt) motive (λ _ → I128)
+            | wtrue => i128NegOne
+            | wfalse => i128FromU128 (u128Not (u128Shr (u128Not (i128ToU128 a)) amt)))
+      | wfalse => i128FromU128 (u128Shr (i128ToU128 a) amt)
+
+def wboolXor : run Π (+a : WBool) → Π (+b : WBool) → WBool :=
+  λ (+a : WBool) → λ (+b : WBool) →
+    match a motive (λ _ → WBool)
+      | wtrue => (match b motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue)
+      | wfalse => b
+
+def i128ApplySign : run Π (+neg : WBool) → Π (+mag : U128) → I128 :=
+  λ (+neg : WBool) → λ (+mag : U128) →
+    match neg motive (λ _ → I128)
+      | wtrue => i128Neg (i128FromU128 mag)
+      | wfalse => i128FromU128 mag
+
+-- Truncating-toward-zero signed 128-bit division and remainder (returns (0, 0) if b == 0).
+def i128DivRem : run Π (+a : I128) → Π (+b : I128) → I128DivRes :=
+  λ (+a : I128) → λ (+b : I128) →
+    match (i128IsZero b) motive (λ _ → I128DivRes)
+      | wtrue => i128DivRes i128Zero i128Zero
+      | wfalse =>
+          (λ (+sa : WBool) →
+          (λ (+sb : WBool) →
+            (match (u128DivRem (i128Abs a) (i128Abs b)) motive (λ _ → I128DivRes)
+              | u128DivRes q r =>
+                  i128DivRes (i128ApplySign (wboolXor sa sb) q) (i128ApplySign sa r)))
+          (i128IsNeg b))
+          (i128IsNeg a)
+
+def i128Div : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) →
+    match (i128DivRem a b) motive (λ _ → I128)
+      | i128DivRes q _ => q
+
+def i128Rem : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) →
+    match (i128DivRem a b) motive (λ _ → I128)
+      | i128DivRes _ r => r
+
+-- Q40 truncating-toward-zero fixed-point multiply, divide, half, double.
+def i128MulQ40 : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) →
+    i128ApplySign
+      (wboolXor (i128IsNeg a) (i128IsNeg b))
+      (u128MulShr40 (i128Abs a) (i128Abs b))
+
+def i128DivQ40 : run Π (+a : I128) → Π (+b : I128) → I128 :=
+  λ (+a : I128) → λ (+b : I128) →
+    match (i128IsZero b) motive (λ _ → I128)
+      | wtrue => i128Zero
+      | wfalse =>
+          i128ApplySign
+            (wboolXor (i128IsNeg a) (i128IsNeg b))
+            (u128DivShl40 (i128Abs a) (i128Abs b))
+
+def i128HalfTrunc : run Π (+a : I128) → I128 :=
+  λ (+a : I128) →
+    i128ApplySign (i128IsNeg a) (u128Shr1 (i128Abs a))
+
+def i128Dbl : run Π (+a : I128) → I128 :=
+  λ (+a : I128) → i128Add a a
+
+-- ---------------------------------------------------------------------------
+-- 6. Checked Closed Evidence (Zero Axioms, Zero Holes)
+-- ---------------------------------------------------------------------------
+
+def mul32Wide-max-eq : evidence
+    {mul32Wide (toU32 4294967295) (toU32 4294967295)
+     ≡ u64Limbs (toU32 1) (toU32 4294967294) : U64Limbs} := refl
+
+def u128Add-carry-eq : evidence
+    {u128Add (u128 (toU32 4294967295) (toU32 4294967295) (toU32 0) (toU32 0)) u128One
+     ≡ u128 (toU32 0) (toU32 0) (toU32 1) (toU32 0) : U128} := refl
+
+def u128Sub-borrow-eq : evidence
+    {u128Sub (u128 (toU32 0) (toU32 0) (toU32 1) (toU32 0)) u128One
+     ≡ u128 (toU32 4294967295) (toU32 4294967295) (toU32 0) (toU32 0) : U128} := refl
+
+def u64MulFull-eq : evidence
+    {u64MulFull (toU64 4294967296) (toU64 4294967296)
+     ≡ u128 (toU32 0) (toU32 0) (toU32 1) (toU32 0) : U128} := refl
+
+def u128DivRem-exact-eq : evidence
+    {u128DivRem (u128 (toU32 7) (toU32 0) (toU32 10) (toU32 0))
+                (u128 (toU32 0) (toU32 0) (toU32 3) (toU32 0))
+     ≡ u128DivRes (u128FromU32 (toU32 3))
+                  (u128 (toU32 7) (toU32 0) (toU32 1) (toU32 0)) : U128DivRes} := refl
+
+def i128MulQ40-unit-eq : evidence
+    {i128MulQ40 (i128 (toU32 0) (toU32 256) (toU32 0) (toU32 0))
+                (i128Neg (i128 (toU32 0) (toU32 512) (toU32 0) (toU32 0)))
+     ≡ i128Neg (i128 (toU32 0) (toU32 512) (toU32 0) (toU32 0)) : I128} := refl
+
+def i128DivQ40-half-eq : evidence
+    {i128DivQ40 (i128 (toU32 0) (toU32 256) (toU32 0) (toU32 0))
+                (i128 (toU32 0) (toU32 512) (toU32 0) (toU32 0))
+     ≡ i128 (toU32 0) (toU32 128) (toU32 0) (toU32 0) : I128} := refl
+
+def i128Div-trunc-neg-eq : evidence
+    {i128Div (i128Neg (i128FromU32 (toU32 7))) (i128FromU32 (toU32 2))
+     ≡ i128Neg (i128FromU32 (toU32 3)) : I128} := refl
+
+def i128Shr-neg-eq : evidence
+    {i128Shr (i128Neg (i128FromU32 (toU32 5))) (toU32 1)
+     ≡ i128Neg (i128FromU32 (toU32 3)) : I128} := refl

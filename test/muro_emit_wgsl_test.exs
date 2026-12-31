@@ -126,10 +126,6 @@ defmodule Muro.EmitWgslTest do
              "// refused plain: not a combinator kernel"
 
     for {op, expr} <- [
-          {"divi",
-           "(match (divi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
-          {"remi",
-           "(match (remi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"},
           {"toNat", "toU32 (toNat x)"}
         ] do
       text =
@@ -141,6 +137,23 @@ defmodule Muro.EmitWgslTest do
         """)
 
       assert text =~ "// refused bad: #{op} is outside the U32 fragment", text
+    end
+
+    # divi and remi inside gmap/gzip/ggen now lower through the structured WGSL path.
+    for expr <- [
+          "(match (divi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)",
+          "(match (remi x (toU32 2)) motive (λ _ → U32) | wsome y => y | wnone => toU32 0)"
+        ] do
+      text =
+        refuse("""
+        import "std:gpu.muro"
+        def okDiv : run Π (-n : Nat) → Π (xs : Vec U32 n) → Vec U32 n :=
+          λ (-n : Nat) → λ (xs : Vec U32 n) →
+            gmap U32 U32 n (λ (x : U32) → #{expr}) xs
+        """)
+
+      assert text =~ "// kernel okDiv\n", text
+      refute text =~ "// refused okDiv:", text
     end
 
     for op <- ["addc", "subc", "mulc"] do

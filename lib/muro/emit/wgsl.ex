@@ -174,7 +174,7 @@ defmodule Muro.Emit.Wgsl do
 
     book
     |> Muro.Emit.run_defs()
-    |> Enum.map(&classify(&1, defs))
+    |> Enum.map(&classify(&1, defs, book))
   end
 
   defp image(%{status: :refused, name: name, reason: reason}) do
@@ -196,26 +196,54 @@ defmodule Muro.Emit.Wgsl do
   # an element combinator or gfold2. That path emits gmap, gzip, ggen,
   # ggatherf, and gfold2, and spec names the greduce and gscan refusals.
   # Tensor, addt, and the other machine forms are still refused here.
-  defp classify(defn, defs) do
+  # Element combinators (gmap, gzip, ggen) using U64/I64, divi/remi,
+  # non-recursive data structs, or tail-recursive Nat loops fall through
+  # to `Muro.Emit.Wgsl.Structured`.
+  defp classify(defn, defs, book) do
     name = defn.name
     reason = forbidden(defn.type) || forbidden(defn.body)
 
     cond do
       reason == nil ->
-        finish(defn, defs)
+        finish(defn, defs, book)
 
       f32_pass?(defn, defs) ->
-        finish(defn, defs)
+        finish(defn, defs, book)
+
+      structured_candidate?(defn, defs) ->
+        case Muro.Emit.Wgsl.Structured.build(defn, book) do
+          {:ok, kernel} -> kernel
+          {:error, _} -> refused(name, reason)
+        end
 
       true ->
         refused(name, reason)
     end
   end
 
-  defp finish(defn, defs) do
+  defp finish(defn, defs, book) do
     case build(defn, defs) do
-      {:ok, kernel} -> kernel
-      {:error, reason} -> refused(defn.name, reason)
+      {:ok, kernel} ->
+        kernel
+
+      {:error, reason} ->
+        if structured_candidate?(defn, defs) do
+          case Muro.Emit.Wgsl.Structured.build(defn, book) do
+            {:ok, kernel} -> kernel
+            {:error, _} -> refused(defn.name, reason)
+          end
+        else
+          refused(defn.name, reason)
+        end
+    end
+  end
+
+  defp structured_candidate?(defn, defs) do
+    {_, body} = lams(defn.body)
+
+    case root_form(body, defs, [defn.name]) do
+      {:ok, comb, _} when comb in ~w(gmap gzip ggen) -> true
+      _ -> false
     end
   end
 

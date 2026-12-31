@@ -24,7 +24,7 @@ defmodule Muro.Synth.Numeric.Host do
     Enum.all?(
       ~w(step step-box init-box safe-box num-dims get-dim),
       &MapSet.member?(names, &1)
-    )
+    ) or Muro.Synth.Numeric.GpuRollout.gpu_rollout_book?(book)
   end
 
   @doc false

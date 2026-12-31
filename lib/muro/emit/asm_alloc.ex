@@ -259,8 +259,14 @@ defmodule Muro.Emit.AsmAlloc do
     Enum.map(chunk, &resolve_marker(&1, branch))
   end
 
+  @join_re Regex.compile!("^(\\s*)#{Regex.escape(@join_marker)}(\\s)")
+
   defp resolve_marker(line, branch) do
-    Regex.replace(~r/^(\s*)#{Regex.escape(@join_marker)}(\s)/, line, "\\1#{branch}\\2")
+    if String.contains?(line, @join_marker) do
+      Regex.replace(@join_re, line, "\\1#{branch}\\2")
+    else
+      line
+    end
   end
 
   @unknown 1_000_000
@@ -1025,12 +1031,13 @@ defmodule Muro.Emit.AsmAlloc do
       MapSet.new()
     else
       preds = block_preds(ops)
-      out = avail_fix(ops, preds, Map.new(0..(n - 1), &{&1, :uninit}), 0, n, known)
+      indexed = Enum.with_index(ops)
+      out = avail_fix(indexed, preds, Map.new(0..(n - 1), &{&1, :uninit}), 0, n, known)
 
-      ops
-      |> Enum.with_index()
+      indexed
       |> Enum.flat_map(fn {op, i} ->
-        store_skips(op, i, avail_in(i, preds, out))
+        {slots, _by_v} = avail_in(i, preds, out)
+        store_skips(op, i, slots)
       end)
       |> MapSet.new()
     end
@@ -1061,32 +1068,44 @@ defmodule Muro.Emit.AsmAlloc do
     raise "asm alloc outgoing availability did not converge"
   end
 
-  defp avail_fix(ops, preds, out, pass, n, known) do
+  defp avail_fix(indexed, preds, out, pass, n, known) do
     {out, changed} =
-      Enum.reduce(Enum.with_index(ops), {out, false}, fn {op, i}, {out, changed} ->
-        new_out = xfer_slots(op, avail_in(i, preds, out), known)
+      Enum.reduce(indexed, {out, false}, fn {op, i}, {out, changed} ->
+        {new_slots, _} = new_state = xfer_slots(op, avail_in(i, preds, out), known)
 
-        if new_out == Map.get(out, i) do
+        old_slots =
+          case Map.get(out, i) do
+            {s, _} -> s
+            other -> other
+          end
+
+        if new_slots == old_slots do
           {out, changed}
         else
-          {Map.put(out, i, new_out), true}
+          {Map.put(out, i, new_state), true}
         end
       end)
 
-    if changed, do: avail_fix(ops, preds, out, pass + 1, n, known), else: out
+    if changed, do: avail_fix(indexed, preds, out, pass + 1, n, known), else: out
   end
 
   defp avail_in(i, preds, out) do
-    maps =
+    states =
       for p <- Map.get(preds, i, []),
           m = Map.get(out, p),
           m != :uninit,
           do: m
 
-    case maps do
-      [] -> %{}
-      [one] -> one
-      [head | tail] -> Enum.reduce(tail, head, &intersect_slots/2)
+    case states do
+      [] ->
+        {%{}, %{}}
+
+      [one] ->
+        one
+
+      [{head, _} | tail] ->
+        slots = Enum.reduce(tail, head, fn {m, _}, acc -> intersect_slots(m, acc) end)
+        {slots, build_by_v(slots)}
     end
   end
 
@@ -1094,26 +1113,80 @@ defmodule Muro.Emit.AsmAlloc do
     Map.filter(acc, fn {off, v} -> Map.get(map, off) == v end)
   end
 
-  defp xfer_slots(op, map, known) do
-    map =
-      Enum.reduce(outgoing_stores(op), map, fn {v, off}, map ->
-        Map.put(map, off, v)
+  defp build_by_v(slots) when map_size(slots) == 0, do: %{}
+
+  defp build_by_v(slots) do
+    Enum.reduce(slots, %{}, fn {off, v}, acc ->
+      Map.update(acc, v, [off], &[off | &1])
+    end)
+  end
+
+  defp put_slot(slots, by_v, off, v) do
+    case Map.get(slots, off, :missing) do
+      ^v ->
+        {slots, by_v}
+
+      :missing ->
+        {Map.put(slots, off, v), Map.update(by_v, v, [off], &[off | &1])}
+
+      old_v ->
+        by_v =
+          case Map.get(by_v, old_v) do
+            nil ->
+              by_v
+
+            [^off] ->
+              Map.delete(by_v, old_v)
+
+            offs ->
+              case List.delete(offs, off) do
+                [] -> Map.delete(by_v, old_v)
+                rest -> Map.put(by_v, old_v, rest)
+              end
+          end
+
+        {Map.put(slots, off, v), Map.update(by_v, v, [off], &[off | &1])}
+    end
+  end
+
+  defp kill_var(slots, by_v, d) do
+    case Map.pop(by_v, d) do
+      {nil, by_v} -> {slots, by_v}
+      {offs, by_v} -> {Map.drop(slots, offs), by_v}
+    end
+  end
+
+  defp xfer_slots(op, {slots, by_v}, known) do
+    {slots, by_v} =
+      Enum.reduce(outgoing_stores(op), {slots, by_v}, fn {v, off}, {s, bv} ->
+        put_slot(s, bv, off, v)
       end)
 
     # A slot holds the value a virtual had when it was stored. Defining
     # the virtual again makes the slot stale for it.
-    defs = defs_of(op)
-    map = Map.reject(map, fn {_off, v} -> v in defs end)
+    {slots, by_v} =
+      if map_size(slots) == 0 do
+        {slots, by_v}
+      else
+        Enum.reduce(defs_of(op), {slots, by_v}, fn d, {s, bv} ->
+          kill_var(s, bv, d)
+        end)
+      end
 
     cond do
       match?({:call, _, _, _}, op) and not call_keeps_outgoing?(op, known) ->
-        %{}
+        {%{}, %{}}
 
       match?({:fx, _, _, _, _, _, _}, op) ->
-        fx_outgoing(elem(op, 6), map)
+        if map_size(slots) == 0 do
+          {%{}, %{}}
+        else
+          new_slots = fx_outgoing(elem(op, 6), slots)
+          if new_slots == slots, do: {slots, by_v}, else: {new_slots, build_by_v(new_slots)}
+        end
 
       true ->
-        map
+        {slots, by_v}
     end
   end
 
@@ -1673,21 +1746,22 @@ defmodule Muro.Emit.AsmAlloc do
 
   defp emit_ops(ops, assign, frame, live_in, live_out, spec) do
     indexed = Enum.with_index(ops)
+    ops_tuple = List.to_tuple(ops)
     skip = redundant_outgoing(ops, known_of(spec))
 
-    {lines, _} =
+    {rev_chunks, _} =
       Enum.reduce(
         indexed,
         {[],
          %{emerg_used: 0, evicted: [], labels: 0, prefix: spec.prefix, base: nil, skip: skip}},
         fn
           {op, i}, {acc, st} ->
-            {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops)
-            {acc ++ more, st}
+            {more, st} = emit_op(op, i, assign, frame, live_in, live_out, st, ops_tuple)
+            {[more | acc], st}
         end
       )
 
-    lines
+    rev_chunks |> Enum.reverse() |> List.flatten()
   end
 
   defp emit_op({:comment, text}, _i, _as, _fr, _li, _lo, st, _ops), do: {["  @ #{text}"], st}
@@ -1703,11 +1777,11 @@ defmodule Muro.Emit.AsmAlloc do
     {["  #{cond_op(invert(cond))} #{skip}", jump(fr, name), "#{skip}:"], st}
   end
 
-  defp emit_op({:bind, _, _}, i, assign, frame, _li, _lo, st, ops) do
-    if i > 0 and match?({:bind, _, _}, Enum.at(ops, i - 1)) do
+  defp emit_op({:bind, _, _}, i, assign, frame, _li, _lo, st, ops_tuple) do
+    if i > 0 and match?({:bind, _, _}, elem(ops_tuple, i - 1)) do
       {[], st}
     else
-      binds = Enum.take_while(Enum.drop(ops, i), &match?({:bind, _, _}, &1))
+      binds = collect_binds(ops_tuple, i, tuple_size(ops_tuple), [])
 
       pairs =
         for {:bind, v, src} <- binds,
@@ -1852,6 +1926,15 @@ defmodule Muro.Emit.AsmAlloc do
       {[], st}
     else
       move({:abs, off}, home(src, assign, frame), frame, st)
+    end
+  end
+
+  defp collect_binds(_ops, i, n, acc) when i >= n, do: Enum.reverse(acc)
+
+  defp collect_binds(ops, i, n, acc) do
+    case elem(ops, i) do
+      {:bind, _, _} = op -> collect_binds(ops, i + 1, n, [op | acc])
+      _ -> Enum.reverse(acc)
     end
   end
 

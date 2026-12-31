@@ -159,6 +159,40 @@ defmodule Muro.Synth.Numeric.Cegis do
   """
   def run(path, opts \\ []) when is_binary(path) and is_list(opts) do
     fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    book_opt = Keyword.get(opts, :book)
+
+    case resolve_gpu_rollout_book(path, book_opt, fuel) do
+      {:gpu_rollout, book} ->
+        Muro.Synth.Numeric.GpuRollout.run(path, Keyword.put(opts, :book, book))
+
+      {:error, _kind, _msg} = err ->
+        err
+
+      :standard ->
+        run_standard(path, opts)
+    end
+  end
+
+  defp resolve_gpu_rollout_book(_path, book, _fuel) when is_list(book) do
+    if Muro.Synth.Numeric.GpuRollout.gpu_rollout_book?(book),
+      do: {:gpu_rollout, book},
+      else: :standard
+  end
+
+  defp resolve_gpu_rollout_book(path, nil, fuel) do
+    case Muro.Load.file(path, fuel: fuel) do
+      {:error, msg} ->
+        {:error, :book, msg}
+
+      {:ok, book} ->
+        if Muro.Synth.Numeric.GpuRollout.gpu_rollout_book?(book),
+          do: {:gpu_rollout, book},
+          else: :standard
+    end
+  end
+
+  defp run_standard(path, opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
     depth = Keyword.get(opts, :depth, default_depth())
     max_depth = Keyword.get(opts, :max_depth, max(depth, @default_max_depth))
     max_coeff = Keyword.get(opts, :max_coeff, @default_max_coeff)

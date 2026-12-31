@@ -2,12 +2,12 @@
 title: GPU
 slug: gpu
 order: 16
-summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators except gfold2. --backend wgsl emits U32 and U8 kernels, F32 element kernels, and the F32 fold gfold2 as WGSL, and a wgpu crate; C, Rust, Zig, JavaScript, Go, and Elixir also lower gfold2 to nested CPU loops. A run outside the fragment is a comment.
+summary: std:gpu.muro is Fin, Vec, the combinators, U32 and U8 monoids, and a device session. std:kernel.muro adds spaces, ranks, and the same combinators except gfold2. --backend wgsl emits U32, U8, F32 element and gfold2 kernels, plus structured gmap/gzip/ggen kernels with U64/I64, flat data structs/enums/pairs, helper calls, and bounded tail-recursive Nat loops as WGSL and a wgpu crate; C, Rust, Zig, JavaScript, Go, and Elixir also lower gfold2 to nested CPU loops. A run outside the fragment is a comment.
 ---
 
 # GPU
 
-In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `gfold2`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again, except `gfold2`, and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits a scalar `U32` or `U8` body of the combinators it already emitted, and an `F32` body of `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2`, as a WGSL compute kernel. With `--out DIR` it writes the kernels and a wgpu crate. The C, Rust, Zig, JavaScript, Go, and Elixir backends also lower `gfold2` to plain nested loops with the same `j` order so books using `gfold2` stay portable across CPU and GPU. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
+In brief: `std:gpu.muro` defines `Fin`, `Vec`, the combinators `gmap`, `gzip`, `ggen`, `ggather`, `ggatherf`, `gfold2`, `greduce`, `gscan`, and `gscan8`, the `U32` and `U8` monoids, and the device session. `std:kernel.muro` names those combinators again, except `gfold2`, and adds `Space`, `Rank`, `Div`, and `Cell`. `--backend wgsl` emits scalar `U32` or `U8` combinator kernels, `F32` bodies of `gmap`, `gzip`, `ggen`, `ggatherf`, and `gfold2`, and structured `gmap`/`gzip`/`ggen` kernels carrying `U64`/`I64` (emulated as 4-byte-aligned `MuroU64` limb pairs), non-recursive `data` structs/enums/pairs, first-order helper functions, and bounded self-tail-recursive `Nat` countdown loops as WGSL compute kernels. With `--out DIR` it writes the kernels and a wgpu crate. The C, Rust, Zig, JavaScript, Go, and Elixir backends also lower `gfold2` to plain nested loops with the same `j` order so books using `gfold2` stay portable across CPU and GPU. A run outside the fragment is named in a comment. It is not approximated. `gscatter` is not in the library.
 
 ## The library
 
@@ -39,18 +39,28 @@ A kernel is a `run` whose body is a call of `gmap`, `gzip`, `ggen`, `ggather`, `
 
 The kernel does not check data bounds. The length guard is `muro_ix >= params.n`. The linear index is `muro_g * 64 + lid.x`. `muro_g` is `group.y * 65535 + group.x`. A group id at or past the group count returns before that multiply, so the product does not wrap in `u32`. The workgroup size is 64. A dispatch wider than 65535 workgroups uses two dimensions. The host reconstructs the same linear group id. Reduce and scan keep their cross-workgroup order under that shape, because the group id is still the tile index.
 
-Anything else is refused by name, in a comment, and is not written as a shader:
+Anything else outside both the scalar combinator fragment and the structured element-kernel fragment below is refused by name, in a comment, and is not written as a shader:
 
-- `I64 is outside the U32 fragment`
-- `U64 is outside the U32 fragment`
+- `I64 is outside the U32 fragment` (for scalar combinators outside structured `gmap`/`gzip`/`ggen`, such as `greduce`/`gscan` or standalone helpers)
+- `U64 is outside the U32 fragment` (same)
 - `F32 is outside the U32 fragment`, for a body that is not an F32 element kernel
-- `recursion is outside the U32 fragment`
+- `recursion is outside the U32 fragment` (when not a bounded self-tail-recursive `Nat` countdown loop inside structured `gmap`/`gzip`/`ggen`)
 - `non-scalar body is outside the U32 fragment`
 - `capture is outside the U32 fragment`
 - `not a combinator kernel`
-- `divi`, `remi`, `addc`, `subc`, `mulc`, `toNat`, `wlink`, and `wlaw`, each named as outside the fragment
+- `divi`, `remi`, `addc`, `subc`, `mulc`, `toNat`, `wlink`, and `wlaw`, each named as outside the scalar U32 fragment (`divi` and `remi` are supported inside structured `gmap`/`gzip`/`ggen` via `Opt`)
 
 `wlaw` and `wlink` are evidence. A checked `run` cannot contain them (`no promotion: wlaw in run mode`, `no promotion: wlink in run mode`). The emitter still names them if a body is that operator.
+
+## Structured element kernels and wide integers
+
+When a `gmap`, `gzip`, or `ggen` kernel uses non-recursive algebraic data types, pairs, `Opt`, `U64`, `I64`, `divi`, `remi`, helper functions, or bounded self-tail-recursive `Nat` countdown loops (such as multi-limb fixed-point arithmetic from `std:wide.muro` or physics rollouts like `examples/rl_halfcheetah_gpu.muro`), `--backend wgsl` lowers it through `Muro.Emit.Wgsl.Structured`:
+
+- **4-byte-aligned storage layout:** every WGSL storage struct uses `u32` (4-byte alignment) fields only. `U64` and `I64` are lowered to `struct MuroU64 { lo: u32, hi: u32 }` with exact 64-bit add, sub, mul, signed/unsigned compare, shifts, `divi`, and `remi` helpers (returning `Opt` with tag + payload, producing `wnone` on division by zero or `I64_MIN / -1`). The generated Rust wgpu host crate emits matching Rust structs (`#[derive(Clone, Copy, Debug, PartialEq, Eq)]`) and flat little-endian `u32` serialization/deserialization with zero `unsafe`.
+- **Flat algebraic data and pairs:** single-constructor structs (including `unboxed data`), nullary enums (`u32` tags), general non-recursive tagged enums (tag plus per-constructor payload fields), and pairs lower to WGSL structs. `Nat` scalar uniform parameters (such as rollout horizons) pass as `u32` uniforms.
+- **First-order helpers and bounded tail loops:** non-recursive `run` helpers emit as WGSL `fn` definitions. A self-tail-recursive `run` that structurally matches a `Nat` countdown parameter (`0 => base`, `suc k => self k ...`) lowers to a WGSL `loop` with `var` state updates and `break`. Loop-invariant parameters stay read-only `let` bindings, return-position branches write directly to a single result slot, and large structs (`>= 8` `u32` words) pass by `ptr<function, T>` whenever WGSL's root-identifier aliasing rule is satisfied, avoiding GPU per-thread private stack overflow on large state structs.
+- **Refusals:** recursive data types, mutual recursion, non-tail recursion, higher-order function arguments inside helpers, `Bytes`/`Slice`/`String`, sessions inside kernel bodies, and `greduce`/`gscan` over structured data stay refused by comment.
+- **Wide-integer standard library (`std:wide.muro`):** defines exact `U64Limbs`, `U128`, `U256`, and `I128` arithmetic and Q40 fixed-point helpers once in Muro from `U32` limbs so the checker, Elixir, C, Rust, Zig, Go, and WGSL agree bit for bit. Live GPU tests (`test/muro_wide_gpu_test.exs`, `test/muro_rl_halfcheetah_gpu_test.exs`) compare GPU readback bit-for-bit against emitted Elixir; `agda/Muro/Gpu.agda` does not model structured lowering, and there is no verified compilation of WGSL shaders.
 
 ## F32 element kernels
 

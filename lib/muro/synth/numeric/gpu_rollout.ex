@@ -1,0 +1,1754 @@
+defmodule Muro.Synth.Numeric.GpuRollout do
+  @moduledoc false
+
+  # Muro-native GPU-batched CEGIS + CEGAR policy synthesis for fixed-width
+  # Q40 numeric environments emitted through Muro's WGSL backend
+  # (e.g., examples/rl_halfcheetah_gpu.muro).
+  #
+  # Every candidate rollout executes exclusively Muro's own emitted WGSL
+  # compute kernels (`batchRolloutPhaseHCW.wgsl` and
+  # `batchRolloutFeedbackHCW.wgsl`) through a persistent Rust wgpu worker
+  # built inside the crate emitted by `Muro.emit_wgsl/2`. No outside
+  # simulator, Python code, RL library, or hand-written physics appears
+  # anywhere in the search loop.
+
+  @scale 1_099_511_627_776
+  @pitch_limit_q40 1_099_511_627_776
+  @periods [2, 4, 6, 8]
+  @max_batch_lanes 8192
+
+  @required_defs ~w(
+    HCStateW PhasePolicyW FeedbackRuleW FeedbackPolicyW
+    PhaseRolloutInW FeedbackRolloutInW RolloutOutW
+    ActionW initHCStateW stepDiscreteCodeW
+    batchRolloutPhaseHCW batchRolloutFeedbackHCW
+  )
+
+  @doc false
+  def gpu_rollout_book?(book) when is_list(book) do
+    names = MapSet.new(book, &Map.get(&1, :name))
+    Enum.all?(@required_defs, &MapSet.member?(names, &1))
+  end
+
+  @doc false
+  def run(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    fuel = Keyword.get(opts, :fuel, Muro.Check.default_fuel())
+    anchor = Keyword.get(opts, :anchor, Path.dirname(Path.expand(path)))
+    regen_cmd = Keyword.get(opts, :regen_cmd)
+    checker = Keyword.get(opts, :checker, fn file, f -> Muro.check_file(file, fuel: f) end)
+    periods = Keyword.get(opts, :periods, @periods)
+    stage1_budget = Keyword.get(opts, :stage1_budget, %{2 => 512, 4 => 1024, 6 => 768, 8 => 768})
+    stage1_horizon = Keyword.get(opts, :stage1_horizon, 60)
+    cegis_horizon = Keyword.get(opts, :cegis_horizon, 100)
+    verify_mid_horizon = Keyword.get(opts, :verify_mid_horizon, 500)
+    verify_full_horizon = Keyword.get(opts, :verify_full_horizon, 1000)
+    max_cegar_rounds = Keyword.get(opts, :max_cegar_rounds, 3)
+    max_coord_sweeps = Keyword.get(opts, :max_coord_sweeps, 5)
+    run_feedback = Keyword.get(opts, :run_feedback, true)
+    quiet = Keyword.get(opts, :quiet, false)
+
+    t0 = System.monotonic_time(:millisecond)
+
+    work_dir =
+      Path.join(System.tmp_dir!(), "muro_hc_gpu_synth_#{System.unique_integer([:positive])}")
+
+    File.rm_rf!(work_dir)
+    File.mkdir_p!(work_dir)
+
+    try do
+      log(quiet, "muro.synth (gpu-rollout): emitting WGSL crate from #{path}...")
+
+      case Muro.emit_wgsl(path, out: work_dir) do
+        {:error, reason} ->
+          {:error, :usage, "WGSL emission failed: #{inspect(reason)}"}
+
+        {:ok, _files} ->
+          case start_worker(work_dir, quiet) do
+            {:error, msg} ->
+              {:error, :usage, msg}
+
+            {:ok, worker} ->
+              try do
+                search_result =
+                  run_search(worker, work_dir, %{
+                    periods: periods,
+                    stage1_budget: stage1_budget,
+                    stage1_horizon: stage1_horizon,
+                    cegis_horizon: cegis_horizon,
+                    verify_mid_horizon: verify_mid_horizon,
+                    verify_full_horizon: verify_full_horizon,
+                    max_cegar_rounds: max_cegar_rounds,
+                    max_coord_sweeps: max_coord_sweeps,
+                    run_feedback: run_feedback,
+                    quiet: quiet,
+                    t0: t0
+                  })
+
+                finalize_result(path, anchor, regen_cmd, checker, fuel, search_result)
+              after
+                stop_worker(worker)
+              end
+          end
+      end
+    after
+      File.rm_rf!(work_dir)
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Generic Unseeded CEGIS + CEGAR Search on GPU
+  # ---------------------------------------------------------------------------
+
+  defp run_search(worker, work_dir, cfg) do
+    # Deterministic reset + 19 perturbed starts from [-0.1, 0.1]^18 (MuJoCo reset box)
+    verify_starts = build_reset_starts(20)
+    # Initial CEGAR working set: nominal reset + 3 perturbed starts
+    cex_indices = [0, 1, 2, 3]
+
+    stats = %{
+      candidates_evaluated: 0,
+      env_steps: 0,
+      gpu_ms: 0.0,
+      dispatches: 0,
+      cegar_rounds: 0
+    }
+
+    waveforms_by_p = Map.new(cfg.periods, fn p -> {p, canonical_waveforms(p)} end)
+
+    # -------------------------------------------------------------------------
+    # Stage 1: Broad unseeded exploration across P in {2, 4, 6, 8}
+    # -------------------------------------------------------------------------
+    log(
+      cfg.quiet,
+      "Stage 1: broad unseeded phase-clock sweep across P=#{inspect(cfg.periods)} (H=#{cfg.stage1_horizon})..."
+    )
+
+    stage1_starts = [Enum.at(verify_starts, 0), Enum.at(verify_starts, 1)]
+
+    {stage1_elites, stats, _rng} =
+      Enum.reduce(cfg.periods, {%{}, stats, 20_260_417}, fn p, {elites_acc, st, rng} ->
+        waves = Map.fetch!(waveforms_by_p, p)
+        n_cands = Map.get(cfg.stage1_budget, p, 2048)
+        {cands, rng2} = sample_phase_candidates(p, waves, n_cands, rng)
+
+        {scored, st2} =
+          eval_phase_batch(worker, work_dir, cands, stage1_starts, cfg.stage1_horizon, st)
+
+        top = select_diverse_elites(scored, 12, 2)
+        best = hd(top)
+
+        log(
+          cfg.quiet,
+          "  Stage 1 P=#{p}: #{length(cands)} cands -> best upright=#{best.upright_count}/#{length(stage1_starts)} " <>
+            "mean_ret=#{fmt_q40(best.mean_ret)} min_ret=#{fmt_q40(best.min_ret)} max_pitch=#{fmt_q40(best.max_pitch)}"
+        )
+
+        {Map.put(elites_acc, p, top), st2, rng2}
+      end)
+
+    # -------------------------------------------------------------------------
+    # Stage 2: GPU-batched CEGIS coordinate refinement + CEGAR feedback loop
+    # -------------------------------------------------------------------------
+    {final_elites, best_phase_verified, cex_log, final_cex_indices, stats} =
+      cegar_loop(
+        worker,
+        work_dir,
+        cfg,
+        waveforms_by_p,
+        verify_starts,
+        cex_indices,
+        stage1_elites,
+        [],
+        stats,
+        0
+      )
+
+    # -------------------------------------------------------------------------
+    # Stage 3: Small phase-indexed state-feedback family on top of winning phase policy
+    # -------------------------------------------------------------------------
+    {best_overall, feedback_summary, stats} =
+      if cfg.run_feedback and best_phase_verified != nil do
+        run_feedback_stage(
+          worker,
+          work_dir,
+          cfg,
+          best_phase_verified,
+          verify_starts,
+          final_cex_indices,
+          stats
+        )
+      else
+        {best_phase_verified, nil, stats}
+      end
+
+    elapsed_ms = System.monotonic_time(:millisecond) - cfg.t0
+    steps_per_sec = if elapsed_ms > 0, do: stats.env_steps / (elapsed_ms / 1000.0), else: 0.0
+
+    gpu_steps_per_sec =
+      if stats.gpu_ms > 0, do: stats.env_steps / (stats.gpu_ms / 1000.0), else: 0.0
+
+    log(
+      cfg.quiet,
+      "Search done in #{Float.round(elapsed_ms / 1000.0, 2)}s: " <>
+        "#{stats.candidates_evaluated} candidates, #{stats.env_steps} GPU env steps " <>
+        "(#{round(steps_per_sec)} wall steps/s, #{round(gpu_steps_per_sec)} GPU kernel steps/s)."
+    )
+
+    %{
+      best: best_overall,
+      best_phase: best_phase_verified,
+      feedback_summary: feedback_summary,
+      elites_by_p: final_elites,
+      cex_log: Enum.reverse(cex_log),
+      cex_indices: final_cex_indices,
+      verify_starts_count: length(verify_starts),
+      verify_full_horizon: cfg.verify_full_horizon,
+      stats:
+        Map.merge(stats, %{
+          elapsed_ms: elapsed_ms,
+          wall_steps_per_sec: steps_per_sec,
+          gpu_steps_per_sec: gpu_steps_per_sec
+        })
+    }
+  end
+
+  defp cegar_loop(
+         worker,
+         work_dir,
+         cfg,
+         waveforms_by_p,
+         verify_starts,
+         cex_indices,
+         elites_by_p,
+         cex_log,
+         stats,
+         round
+       ) do
+    cex_starts = Enum.map(cex_indices, &Enum.at(verify_starts, &1))
+    # Progressive horizon across CEGAR rounds: 100 -> 200 -> 250 (bounded by verify_full_horizon)
+    round_horizon =
+      case round do
+        0 -> cfg.cegis_horizon
+        1 -> min(cfg.cegis_horizon * 2, cfg.verify_full_horizon)
+        _ -> min(div(cfg.cegis_horizon * 5, 2), cfg.verify_full_horizon)
+      end
+
+    log(
+      cfg.quiet,
+      "Stage 2 CEGAR round #{round}: refining across #{length(cex_starts)} counterexample starts (H=#{round_horizon})..."
+    )
+
+    # Re-score current elites on the current cex_starts at round_horizon
+    {elites_by_p, stats} =
+      Enum.reduce(cfg.periods, {%{}, stats}, fn p, {acc, st} ->
+        cands = elites_by_p |> Map.get(p, []) |> Enum.map(& &1.cand) |> Enum.uniq()
+        {scored, st2} = eval_phase_batch(worker, work_dir, cands, cex_starts, round_horizon, st)
+        {Map.put(acc, p, select_diverse_elites(scored, 8, 2)), st2}
+      end)
+
+    # Choose active periods: all 4 periods in round 0; top 2 periods in round 1; winning period in round 2+
+    active_periods =
+      cond do
+        round == 0 ->
+          cfg.periods
+
+        round == 1 ->
+          cfg.periods
+          |> Enum.sort_by(
+            fn p ->
+              case Map.get(elites_by_p, p, []) do
+                [best | _] -> rank_key(best)
+                [] -> {0, 0, 0, -1_000_000_000_000_000}
+              end
+            end,
+            :desc
+          )
+          |> Enum.take(2)
+
+        true ->
+          cfg.periods
+          |> Enum.sort_by(
+            fn p ->
+              case Map.get(elites_by_p, p, []) do
+                [best | _] -> rank_key(best)
+                [] -> {0, 0, 0, -1_000_000_000_000_000}
+              end
+            end,
+            :desc
+          )
+          |> Enum.take(1)
+      end
+
+    # CEGIS 1-joint coordinate sweeps per active period
+    {elites_by_p, stats} =
+      Enum.reduce(active_periods, {elites_by_p, stats}, fn p, {e_acc, st} ->
+        waves = Map.fetch!(waveforms_by_p, p)
+        elites0 = Map.get(e_acc, p, [])
+
+        {elites1, st1} =
+          cegis_coord_refine(
+            worker,
+            work_dir,
+            p,
+            waves,
+            elites0,
+            cex_starts,
+            round_horizon,
+            cfg.max_coord_sweeps,
+            st,
+            cfg.quiet
+          )
+
+        # Coupled 2-joint sweep around top elite of active period in rounds 0..1
+        {elites2, st2} =
+          if elites1 != [] and round <= 1 and p in [4, 6, 8] do
+            cegis_pair_refine(
+              worker,
+              work_dir,
+              p,
+              waves,
+              elites1,
+              cex_starts,
+              round_horizon,
+              st1,
+              cfg.quiet
+            )
+          else
+            {elites1, st1}
+          end
+
+        {Map.put(e_acc, p, elites2), st2}
+      end)
+
+    # CEGAR verification on ALL 20 perturbed starts at H = verify_mid_horizon -> verify_full_horizon
+    pool =
+      cfg.periods
+      |> Enum.flat_map(fn p ->
+        elites_by_p |> Map.get(p, []) |> Enum.take(4) |> Enum.map(& &1.cand)
+      end)
+      |> Enum.uniq()
+
+    {mid_scored, stats} =
+      eval_phase_batch(worker, work_dir, pool, verify_starts, cfg.verify_mid_horizon, stats)
+
+    top_for_full =
+      mid_scored
+      |> Enum.sort_by(&rank_key/1, :desc)
+      |> Enum.take(6)
+      |> Enum.map(& &1.cand)
+
+    {full_scored, stats} =
+      eval_phase_batch(
+        worker,
+        work_dir,
+        top_for_full,
+        verify_starts,
+        cfg.verify_full_horizon,
+        stats
+      )
+
+    ranked_full = Enum.sort_by(full_scored, &rank_key/1, :desc)
+    best_full = hd(ranked_full)
+    stats = %{stats | cegar_rounds: stats.cegar_rounds + 1}
+
+    log(
+      cfg.quiet,
+      "  CEGAR round #{round} verify (20 starts x H=#{cfg.verify_full_horizon}): " <>
+        "best P=#{best_full.cand.period} upright=#{best_full.upright_count}/#{length(verify_starts)} " <>
+        "mean_ret=#{fmt_q40(best_full.mean_ret)} min_ret=#{fmt_q40(best_full.min_ret)} " <>
+        "max_pitch=#{fmt_q40(best_full.max_pitch)} mean_vx=#{fmt_vx(best_full.mean_final_x, cfg.verify_full_horizon)}"
+    )
+
+    # Find failing or worst counterexample start(s) not yet in cex_indices
+    failing_starts =
+      best_full.per_start
+      |> Enum.with_index()
+      |> Enum.filter(fn {r, idx} -> r.first_fail > 0 and idx not in cex_indices end)
+      |> Enum.sort_by(fn {r, _idx} -> {r.first_fail, r.ret} end)
+
+    worst_low_ret =
+      best_full.per_start
+      |> Enum.with_index()
+      |> Enum.reject(fn {_r, idx} -> idx in cex_indices end)
+      |> Enum.sort_by(fn {r, _idx} -> r.ret end)
+
+    new_cex =
+      cond do
+        failing_starts != [] ->
+          Enum.take(failing_starts, 2)
+
+        round == 0 and length(cex_indices) < 6 and worst_low_ret != [] ->
+          # Add the single hardest (lowest-return) start for robustness even if all upright
+          Enum.take(worst_low_ret, 2)
+
+        true ->
+          []
+      end
+
+    if new_cex == [] or round + 1 >= cfg.max_cegar_rounds do
+      {elites_by_p, best_full, cex_log, cex_indices, stats}
+    else
+      added_indices = Enum.map(new_cex, &elem(&1, 1))
+
+      new_entries =
+        Enum.map(new_cex, fn {r, idx} ->
+          %{
+            round: round,
+            start_idx: idx,
+            first_fail: r.first_fail,
+            max_pitch_q40: r.max_pitch,
+            return_q40: r.ret,
+            reason:
+              if(r.first_fail > 0,
+                do: "pitch bound exceeded at step #{r.first_fail}",
+                else: "lowest-return start (#{fmt_q40(r.ret)}) added for robustness refinement"
+              )
+          }
+        end)
+
+      log(
+        cfg.quiet,
+        "  CEGAR counterexamples fed back: starts #{inspect(added_indices, charlists: :as_lists)}"
+      )
+
+      cegar_loop(
+        worker,
+        work_dir,
+        cfg,
+        waveforms_by_p,
+        verify_starts,
+        cex_indices ++ added_indices,
+        elites_by_p,
+        Enum.reverse(new_entries) ++ cex_log,
+        stats,
+        round + 1
+      )
+    end
+  end
+
+  defp cegis_coord_refine(
+         worker,
+         work_dir,
+         p,
+         waves,
+         elites,
+         cex_starts,
+         horizon,
+         max_sweeps,
+         stats,
+         quiet
+       ) do
+    seen0 = MapSet.new(elites, & &1.cand)
+
+    {final_elites, final_stats, _seen} =
+      Enum.reduce_while(1..max_sweeps, {elites, stats, seen0}, fn sweep, {cur_elites, st, seen} ->
+        max_parents =
+          cond do
+            p <= 4 -> if sweep <= 2, do: 4, else: 3
+            p == 6 -> if sweep == 1, do: 3, else: 2
+            true -> if sweep == 1, do: 2, else: 1
+          end
+
+        parents = Enum.take(cur_elites, max_parents)
+
+        neighbors =
+          for parent <- parents,
+              j <- 0..5,
+              w <- waves,
+              cand = put_joint_wave(parent.cand, j, w),
+              not MapSet.member?(seen, cand) do
+            cand
+          end
+          |> Enum.uniq()
+
+        if neighbors == [] do
+          {:halt, {cur_elites, st, seen}}
+        else
+          {scored, st2} = eval_phase_batch(worker, work_dir, neighbors, cex_starts, horizon, st)
+          seen2 = Enum.reduce(neighbors, seen, &MapSet.put(&2, &1))
+          merged = select_diverse_elites(cur_elites ++ scored, 8, 2)
+          prev_best = hd(cur_elites)
+          new_best = hd(merged)
+
+          log(
+            quiet,
+            "  CEGIS P=#{p} sweep #{sweep}: +#{length(neighbors)} 1-joint neighbors -> " <>
+              "best upright=#{new_best.upright_count}/#{length(cex_starts)} " <>
+              "mean_ret=#{fmt_q40(new_best.mean_ret)} min_ret=#{fmt_q40(new_best.min_ret)}"
+          )
+
+          if rank_key(new_best) > rank_key(prev_best) do
+            {:cont, {merged, st2, seen2}}
+          else
+            {:halt, {merged, st2, seen2}}
+          end
+        end
+      end)
+
+    {final_elites, final_stats}
+  end
+
+  defp cegis_pair_refine(worker, work_dir, p, waves, elites, cex_starts, horizon, stats, quiet) do
+    top = hd(elites)
+    # Compact diverse waveform set (<= 24 waveforms) so each 2-joint pair is <= 576 candidates
+    cur_ws = Tuple.to_list(top.cand.joints)
+
+    sub_waves =
+      if length(waves) <= 24 do
+        waves
+      else
+        half = div(p, 2)
+        w1 = max(1, div(p, 4))
+        w3 = p - w1
+
+        preferred =
+          Enum.filter(waves, fn w ->
+            w.wid in [0, w1, half, w3] and
+              ((w.lo == -1 and w.hi == 1) or (w.lo == 0 and w.hi == 1) or
+                 (w.lo == -1 and w.hi == 0))
+          end)
+
+        (cur_ws ++ preferred ++ waves) |> Enum.uniq() |> Enum.take(24)
+      end
+
+    joint_pairs = [{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}]
+
+    Enum.reduce(joint_pairs, {elites, stats}, fn {j1, j2}, {cur_elites, st} ->
+      parent = hd(cur_elites)
+
+      neighbors =
+        for w1 <- sub_waves,
+            w2 <- sub_waves,
+            cand = parent.cand |> put_joint_wave(j1, w1) |> put_joint_wave(j2, w2),
+            cand != parent.cand do
+          cand
+        end
+        |> Enum.uniq()
+
+      {scored, st2} = eval_phase_batch(worker, work_dir, neighbors, cex_starts, horizon, st)
+      merged = select_diverse_elites(cur_elites ++ scored, 8, 2)
+      new_best = hd(merged)
+
+      if rank_key(new_best) > rank_key(parent) do
+        log(
+          quiet,
+          "  CEGIS P=#{p} 2-joint (#{j1},#{j2}): +#{length(neighbors)} cands -> " <>
+            "IMPROVED mean_ret=#{fmt_q40(new_best.mean_ret)} min_ret=#{fmt_q40(new_best.min_ret)}"
+        )
+      end
+
+      {merged, st2}
+    end)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Stage 3: Small Phase-Indexed State-Feedback Family (FeedbackPolicyW)
+  # ---------------------------------------------------------------------------
+
+  defp run_feedback_stage(worker, work_dir, cfg, best_phase, verify_starts, cex_indices, stats) do
+    cex_starts = Enum.map(cex_indices, &Enum.at(verify_starts, &1))
+    base = best_phase.cand
+    p = base.period
+    all_mask = Bitwise.bsl(1, p) - 1
+
+    noop = %{
+      dim0: 2,
+      w0: 0,
+      dim1: 0,
+      w1: 0,
+      thr: 0,
+      phase_mask: 0,
+      joint_idx: 6,
+      override_code: 1
+    }
+
+    # Generic single-dimension state-feedback override templates:
+    # dims: 1 (rootz), 2 (pitch), 9 (vx), 11 (pitch_vel), 3..8 (joint angles)
+    dims_thrs = [
+      {2,
+       [
+         round(-0.35 * @scale),
+         round(-0.15 * @scale),
+         0,
+         round(0.15 * @scale),
+         round(0.35 * @scale)
+       ]},
+      {11, [round(-2.0 * @scale), 0, round(2.0 * @scale)]},
+      {1, [round(-0.15 * @scale), 0, round(0.15 * @scale)]},
+      {9, [round(3.0 * @scale), round(6.0 * @scale)]},
+      {3, [0]},
+      {6, [0]}
+    ]
+
+    # Phase masks: all phases + individual phase bits
+    masks = [all_mask | Enum.map(0..(p - 1), &Bitwise.bsl(1, &1))]
+
+    rules_1 =
+      for {dim, thrs} <- dims_thrs,
+          w0 <- [-1, 1],
+          thr <- thrs,
+          mask <- masks,
+          j <- 0..5,
+          oc <- [0, 1, 2] do
+        %{
+          dim0: dim,
+          w0: w0,
+          dim1: 0,
+          w1: 0,
+          thr: if(w0 == -1, do: -thr, else: thr),
+          phase_mask: mask,
+          joint_idx: j,
+          override_code: oc
+        }
+      end
+
+    # Deterministic subsample to at most 800 1-rule candidates to keep GPU wall time modest
+    rules_1 =
+      if length(rules_1) > 800 do
+        step = div(length(rules_1), 800)
+        rules_1 |> Enum.take_every(max(step, 1)) |> Enum.take(800)
+      else
+        rules_1
+      end
+
+    fb_horizon = min(cfg.cegis_horizon * 2, cfg.verify_full_horizon)
+    fb_cands_1 = Enum.map(rules_1, fn r -> %{base: base, r0: r, r1: noop} end)
+    base_fb = %{base: base, r0: noop, r1: noop}
+
+    log(
+      cfg.quiet,
+      "Stage 3: GPU phase-indexed state-feedback sweep (#{length(fb_cands_1)} 1-rule candidates, H=#{fb_horizon})..."
+    )
+
+    {[base_res | scored_1], stats} =
+      eval_feedback_batch(worker, work_dir, [base_fb | fb_cands_1], cex_starts, fb_horizon, stats)
+
+    improving_1 =
+      scored_1
+      |> Enum.filter(&(rank_key(&1) > rank_key(base_res)))
+      |> Enum.sort_by(&rank_key/1, :desc)
+
+    log(
+      cfg.quiet,
+      "  Stage 3 1-rule: #{length(improving_1)} candidates beat base on CEGAR starts" <>
+        if(improving_1 != [],
+          do:
+            " (best mean_ret=#{fmt_q40(hd(improving_1).mean_ret)} vs base #{fmt_q40(base_res.mean_ret)})",
+          else: ""
+        )
+    )
+
+    # Combine top 1-rule winners into 2-rule candidates
+    top_rules = improving_1 |> Enum.take(12) |> Enum.map(& &1.cand.r0)
+
+    fb_cands_2 =
+      for {ra, i} <- Enum.with_index(top_rules),
+          {rb, j} <- Enum.with_index(top_rules),
+          i < j,
+          ra.joint_idx != rb.joint_idx or ra.phase_mask != rb.phase_mask do
+        %{base: base, r0: ra, r1: rb}
+      end
+
+    {scored_2, stats} =
+      if fb_cands_2 != [] do
+        eval_feedback_batch(worker, work_dir, fb_cands_2, cex_starts, fb_horizon, stats)
+      else
+        {[], stats}
+      end
+
+    # Verify top 6 feedback candidates on ALL 20 starts at H = verify_full_horizon
+    verify_pool =
+      (improving_1 ++ scored_2)
+      |> Enum.sort_by(&rank_key/1, :desc)
+      |> Enum.take(6)
+      |> Enum.map(& &1.cand)
+
+    if verify_pool == [] do
+      {best_phase, %{tested: length(fb_cands_1), improved: false}, stats}
+    else
+      {fb_full, stats} =
+        eval_feedback_batch(
+          worker,
+          work_dir,
+          verify_pool,
+          verify_starts,
+          cfg.verify_full_horizon,
+          stats
+        )
+
+      best_fb = fb_full |> Enum.sort_by(&rank_key/1, :desc) |> hd()
+
+      log(
+        cfg.quiet,
+        "  Stage 3 verify (20 starts x H=#{cfg.verify_full_horizon}): " <>
+          "best feedback upright=#{best_fb.upright_count}/#{length(verify_starts)} " <>
+          "mean_ret=#{fmt_q40(best_fb.mean_ret)} min_ret=#{fmt_q40(best_fb.min_ret)} " <>
+          "vs phase-only upright=#{best_phase.upright_count}/#{length(verify_starts)} " <>
+          "mean_ret=#{fmt_q40(best_phase.mean_ret)} min_ret=#{fmt_q40(best_phase.min_ret)}"
+      )
+
+      strictly_better =
+        is_integer(best_fb.upright_count) and is_integer(best_phase.upright_count) and
+          best_fb.upright_count >= best_phase.upright_count and
+          best_fb.mean_ret > best_phase.mean_ret and
+          best_fb.min_ret >= best_phase.min_ret
+
+      summary = %{
+        tested: length(fb_cands_1) + length(fb_cands_2),
+        improved: strictly_better,
+        best_feedback: best_fb
+      }
+
+      if strictly_better do
+        {best_fb, summary, stats}
+      else
+        {best_phase, summary, stats}
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Candidate Representation, Waveforms, and Scoring
+  # ---------------------------------------------------------------------------
+
+  defp canonical_waveforms(period) do
+    for off <- 0..(period - 1),
+        wid <- 0..period,
+        lo <- [-1, 0, 1],
+        hi <- [-1, 0, 1] do
+      wave =
+        for phi <- 0..(period - 1) do
+          if rem(phi + off, period) < wid, do: lo, else: hi
+        end
+
+      %{off: off, wid: wid, lo: lo, hi: hi, wave: wave}
+    end
+    |> Enum.uniq_by(& &1.wave)
+  end
+
+  defp sample_phase_candidates(period, waves, count, rng0) do
+    nw = length(waves)
+    w_tuple = List.to_tuple(waves)
+
+    # Include structured alternating full-amplitude patterns first (purely generic)
+    half = div(period, 2)
+
+    half_waves =
+      Enum.filter(waves, fn w -> w.wid == half and w.lo == -1 and w.hi == 1 end)
+
+    structured =
+      if half_waves != [] and length(half_waves) <= 4 do
+        for _ <- [1],
+            hw0 <- Enum.take(half_waves, 2),
+            hw1 <- Enum.take(half_waves, 2),
+            hw2 <- Enum.take(half_waves, 2),
+            hw3 <- Enum.take(half_waves, 2),
+            hw4 <- Enum.take(half_waves, 2),
+            hw5 <- Enum.take(half_waves, 2) do
+          %{period: period, joints: {hw0, hw1, hw2, hw3, hw4, hw5}}
+        end
+      else
+        []
+      end
+
+    need = max(count - length(structured), 0)
+
+    {rand_cands, rng_end} =
+      Enum.map_reduce(1..need//1, rng0, fn _, r ->
+        {js, r2} =
+          Enum.map_reduce(0..5, r, fn _, rr ->
+            rr2 = lcg_next(rr)
+            idx = rem(Bitwise.bsr(rr2, 16), nw)
+            {elem(w_tuple, idx), rr2}
+          end)
+
+        {%{period: period, joints: List.to_tuple(js)}, r2}
+      end)
+
+    {Enum.uniq(structured ++ rand_cands), rng_end}
+  end
+
+  defp put_joint_wave(cand, j, w) do
+    %{cand | joints: put_elem(cand.joints, j, w)}
+  end
+
+  defp select_diverse_elites(scored, limit, min_joint_diff) do
+    sorted = Enum.sort_by(scored, &rank_key/1, :desc)
+
+    {picked, _} =
+      Enum.reduce(sorted, {[], []}, fn item, {acc, rest} ->
+        cond do
+          length(acc) >= limit ->
+            {acc, rest}
+
+          acc == [] ->
+            {[item], rest}
+
+          Enum.all?(acc, fn kept -> joint_diff(kept.cand, item.cand) >= min_joint_diff end) ->
+            {[item | acc], rest}
+
+          true ->
+            {acc, [item | rest]}
+        end
+      end)
+
+    picked = Enum.reverse(picked)
+
+    if length(picked) < limit do
+      need = limit - length(picked)
+      already = MapSet.new(picked, & &1.cand)
+      fill = sorted |> Enum.reject(&MapSet.member?(already, &1.cand)) |> Enum.take(need)
+      picked ++ fill
+    else
+      picked
+    end
+  end
+
+  defp joint_diff(%{joints: a}, %{joints: b}) do
+    Enum.count(0..5, fn j -> elem(a, j).wave != elem(b, j).wave end)
+  end
+
+  defp rank_key(item) do
+    all_ok = if item.upright_count == item.num_starts, do: 1, else: 0
+    # Combined robust return: 0.4 * min + 0.6 * mean (in Q40 integers)
+    robust = div(4 * item.min_ret + 6 * item.mean_ret, 10)
+    {all_ok, item.upright_count, item.min_fail_step, robust}
+  end
+
+  # Deterministic reset state + 19 perturbed starts in [-0.1, 0.1]^18 (MuJoCo reset box)
+  defp build_reset_starts(count) do
+    zero = %{qpos: List.duplicate(0, 9), qvel: List.duplicate(0, 9)}
+
+    {perturbed, _} =
+      Enum.map_reduce(1..(count - 1)//1, 20_260_001, fn _, rng ->
+        {qs, r1} =
+          Enum.map_reduce(0..8, rng, fn _, r ->
+            r2 = lcg_next(r)
+            u = Bitwise.band(Bitwise.bsr(r2, 16), 0xFFFFFF) / 0x1000000
+            {round((2.0 * u - 1.0) * 0.1 * @scale), r2}
+          end)
+
+        {vs, r2} =
+          Enum.map_reduce(0..8, r1, fn _, r ->
+            r3 = lcg_next(r)
+            u = Bitwise.band(Bitwise.bsr(r3, 16), 0xFFFFFF) / 0x1000000
+            {round((2.0 * u - 1.0) * 0.1 * @scale), r3}
+          end)
+
+        {%{qpos: qs, qvel: vs}, r2}
+      end)
+
+    [zero | perturbed]
+  end
+
+  defp lcg_next(seed) do
+    rem(seed * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407, Bitwise.bsl(1, 64))
+  end
+
+  # ---------------------------------------------------------------------------
+  # GPU Batch Evaluation (via Persistent Rust wgpu Worker Running Muro WGSL)
+  # ---------------------------------------------------------------------------
+
+  defp eval_phase_batch(_worker, _work_dir, [], _starts, _horizon, stats), do: {[], stats}
+
+  defp eval_phase_batch(worker, work_dir, cands, starts, horizon, stats) do
+    n_starts = length(starts)
+    pairs = for c <- cands, s <- starts, do: {c, s}
+    total_lanes = length(pairs)
+
+    {all_results, stats2} =
+      pairs
+      |> Enum.chunk_every(@max_batch_lanes)
+      |> Enum.reduce({[], stats}, fn chunk, {res_acc, st} ->
+        bin = Enum.map(chunk, fn {c, s} -> encode_phase_rollout_in(s, c, @pitch_limit_q40) end)
+
+        {chunk_res, gpu_ms} =
+          dispatch_worker(worker, work_dir, :phase, horizon, length(chunk), bin)
+
+        st2 = %{
+          st
+          | env_steps: st.env_steps + length(chunk) * horizon,
+            gpu_ms: st.gpu_ms + gpu_ms,
+            dispatches: st.dispatches + 1
+        }
+
+        {res_acc ++ chunk_res, st2}
+      end)
+
+    if length(all_results) != total_lanes do
+      raise "GPU worker returned #{length(all_results)} results for #{total_lanes} lanes"
+    end
+
+    scored =
+      cands
+      |> Enum.zip(Enum.chunk_every(all_results, n_starts))
+      |> Enum.map(fn {cand, per_start} -> summarize_cand(cand, per_start, :phase) end)
+
+    {scored, %{stats2 | candidates_evaluated: stats2.candidates_evaluated + length(cands)}}
+  end
+
+  defp eval_feedback_batch(worker, work_dir, cands, starts, horizon, stats) do
+    n_starts = length(starts)
+    pairs = for c <- cands, s <- starts, do: {c, s}
+
+    {all_results, stats2} =
+      pairs
+      |> Enum.chunk_every(@max_batch_lanes)
+      |> Enum.reduce({[], stats}, fn chunk, {res_acc, st} ->
+        bin = Enum.map(chunk, fn {c, s} -> encode_feedback_rollout_in(s, c, @pitch_limit_q40) end)
+
+        {chunk_res, gpu_ms} =
+          dispatch_worker(worker, work_dir, :feedback, horizon, length(chunk), bin)
+
+        st2 = %{
+          st
+          | env_steps: st.env_steps + length(chunk) * horizon,
+            gpu_ms: st.gpu_ms + gpu_ms,
+            dispatches: st.dispatches + 1
+        }
+
+        {res_acc ++ chunk_res, st2}
+      end)
+
+    scored =
+      cands
+      |> Enum.zip(Enum.chunk_every(all_results, n_starts))
+      |> Enum.map(fn {cand, per_start} -> summarize_cand(cand, per_start, :feedback) end)
+
+    {scored, %{stats2 | candidates_evaluated: stats2.candidates_evaluated + length(cands)}}
+  end
+
+  defp summarize_cand(cand, per_start, kind) do
+    n = length(per_start)
+    rets = Enum.map(per_start, & &1.ret)
+    upright_count = Enum.count(per_start, &(&1.first_fail == 0))
+
+    min_fail =
+      per_start
+      |> Enum.map(fn r -> if r.first_fail == 0, do: 1_000_000, else: r.first_fail end)
+      |> Enum.min()
+
+    %{
+      kind: kind,
+      cand: cand,
+      num_starts: n,
+      upright_count: upright_count,
+      min_fail_step: min_fail,
+      mean_ret: div(Enum.sum(rets), n),
+      min_ret: Enum.min(rets),
+      max_pitch: per_start |> Enum.map(& &1.max_pitch) |> Enum.max(),
+      mean_final_x: div(per_start |> Enum.map(& &1.final_x) |> Enum.sum(), n),
+      per_start: per_start
+    }
+  end
+
+  # Binary encoders matching Muro's emitted WGSL struct layouts exactly
+  defp encode_i128(v) do
+    u = if v < 0, do: v + Bitwise.bsl(1, 128), else: v
+    <<u::little-unsigned-128>>
+  end
+
+  defp encode_hc_state(%{qpos: qs, qvel: vs}) do
+    [Enum.map(qs, &encode_i128/1), Enum.map(vs, &encode_i128/1), <<0::little-unsigned-32>>]
+  end
+
+  defp pack_joint_u32(%{off: off, wid: wid, lo: lo, hi: hi}) do
+    Bitwise.bor(
+      off,
+      Bitwise.bor(
+        Bitwise.bsl(wid, 4),
+        Bitwise.bor(Bitwise.bsl(lo + 1, 8), Bitwise.bsl(hi + 1, 10))
+      )
+    )
+  end
+
+  defp encode_phase_policy(%{period: p, joints: {j0, j1, j2, j3, j4, j5}}) do
+    <<p::little-unsigned-32, pack_joint_u32(j0)::little-unsigned-32,
+      pack_joint_u32(j1)::little-unsigned-32, pack_joint_u32(j2)::little-unsigned-32,
+      pack_joint_u32(j3)::little-unsigned-32, pack_joint_u32(j4)::little-unsigned-32,
+      pack_joint_u32(j5)::little-unsigned-32>>
+  end
+
+  defp encode_feedback_rule(r) do
+    [
+      <<r.dim0::little-unsigned-32, r.w0::little-signed-64, r.dim1::little-unsigned-32,
+        r.w1::little-signed-64>>,
+      encode_i128(r.thr),
+      <<r.phase_mask::little-unsigned-32, r.joint_idx::little-unsigned-32,
+        r.override_code::little-unsigned-32>>
+    ]
+  end
+
+  defp encode_phase_rollout_in(state, pol, pitch_limit) do
+    [encode_hc_state(state), encode_phase_policy(pol), encode_i128(pitch_limit)]
+  end
+
+  defp encode_feedback_rollout_in(state, %{base: base, r0: r0, r1: r1}, pitch_limit) do
+    [
+      encode_hc_state(state),
+      encode_phase_policy(base),
+      encode_feedback_rule(r0),
+      encode_feedback_rule(r1),
+      encode_i128(pitch_limit)
+    ]
+  end
+
+  defp decode_worker_results(bin) do
+    for <<ret::little-signed-128, max_pitch::little-unsigned-64, first_fail::little-unsigned-32,
+          final_x::little-signed-128, final_st::little-unsigned-32 <- bin>> do
+      %{
+        ret: ret,
+        max_pitch: max_pitch,
+        first_fail: first_fail,
+        final_x: final_x,
+        final_st: final_st
+      }
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Persistent Rust wgpu Worker Management (ZERO hand-written physics!)
+  # ---------------------------------------------------------------------------
+
+  defp start_worker(work_dir, quiet) do
+    bin_dir = Path.join(work_dir, "src/bin")
+    File.mkdir_p!(bin_dir)
+    File.write!(Path.join(bin_dir, "muro_hc_gpu_worker.rs"), worker_rust_src())
+
+    target_dir = Path.join(System.tmp_dir!(), "muro_gpu_target")
+    File.mkdir_p!(target_dir)
+    env = [{"CARGO_TARGET_DIR", target_dir}]
+
+    log(quiet, "muro.synth (gpu-rollout): building persistent wgpu worker...")
+
+    case System.cmd("cargo", ["build", "--release", "--bin", "muro_hc_gpu_worker", "-j", "2"],
+           cd: work_dir,
+           env: env,
+           stderr_to_stdout: true
+         ) do
+      {out, status} when status != 0 ->
+        {:error, "failed to build wgpu worker:\n#{out}"}
+
+      {_out, 0} ->
+        exe = Path.join([target_dir, "release", "muro_hc_gpu_worker"])
+
+        port =
+          Port.open({:spawn_executable, exe}, [
+            :binary,
+            :exit_status,
+            {:line, 65_536}
+          ])
+
+        case recv_worker_line(port, 120_000) do
+          {:ok, "READY " <> info} ->
+            log(quiet, "muro.synth (gpu-rollout): GPU worker ready (#{info})")
+            {:ok, %{port: port}}
+
+          {:ok, "NO_GPU"} ->
+            stop_worker(%{port: port})
+            {:error, "no WebGPU/Metal GPU adapter available"}
+
+          {:ok, other} ->
+            stop_worker(%{port: port})
+            {:error, "unexpected GPU worker startup line: #{other}"}
+
+          {:error, reason} ->
+            stop_worker(%{port: port})
+            {:error, "GPU worker startup failed: #{inspect(reason)}"}
+        end
+    end
+  end
+
+  defp dispatch_worker(%{port: port}, work_dir, kind, horizon, lanes, iolist) do
+    tag = System.unique_integer([:positive])
+    in_path = Path.join(work_dir, "batch_in_#{tag}.bin")
+    out_path = Path.join(work_dir, "batch_out_#{tag}.bin")
+    File.write!(in_path, iolist)
+
+    cmd =
+      case kind do
+        :phase -> "PHASE #{horizon} #{lanes} #{in_path} #{out_path}\n"
+        :feedback -> "FEEDBACK #{horizon} #{lanes} #{in_path} #{out_path}\n"
+      end
+
+    Port.command(port, cmd)
+
+    try do
+      case recv_worker_line(port, 300_000) do
+        {:ok, "OK " <> rest} ->
+          gpu_ms =
+            case String.split(rest) do
+              [ms_str | _] -> String.to_float(ms_str)
+              _ -> 0.0
+            end
+
+          bin = File.read!(out_path)
+          {decode_worker_results(bin), gpu_ms}
+
+        {:ok, other} ->
+          raise "GPU worker error: #{other}"
+
+        {:error, reason} ->
+          raise "GPU worker failed: #{inspect(reason)}"
+      end
+    after
+      File.rm(in_path)
+      File.rm(out_path)
+    end
+  end
+
+  defp recv_worker_line(port, timeout) do
+    receive do
+      {^port, {:data, {:eol, line}}} ->
+        if String.starts_with?(line, "adapter:") or
+             String.starts_with?(line, "device_type:") or
+             String.starts_with?(line, "backend:") do
+          recv_worker_line(port, timeout)
+        else
+          {:ok, line}
+        end
+
+      {^port, {:exit_status, status}} ->
+        {:error, {:exit_status, status}}
+    after
+      timeout -> {:error, :timeout}
+    end
+  end
+
+  defp stop_worker(%{port: port}) do
+    if Port.info(port) != nil do
+      try do
+        Port.command(port, "QUIT\n")
+        Port.close(port)
+      catch
+        _, _ -> :ok
+      end
+    end
+  end
+
+  defp worker_rust_src do
+    ~S"""
+    use rl_halfcheetah_gpu::{
+        FeedbackRolloutInW, Gpu, PhaseRolloutInW, RolloutOutW,
+    };
+    use std::fs;
+    use std::io::{self, BufRead, Write};
+    use std::time::Instant;
+
+    fn make_pipeline(
+        dev: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        label: &str,
+        wgsl: &str,
+    ) -> wgpu::ComputePipeline {
+        let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        });
+        let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(bgl)],
+            immediate_size: 0,
+        });
+        dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+
+    fn dispatch(
+        gpu: &Gpu,
+        bgl: &wgpu::BindGroupLayout,
+        pipe: &wgpu::ComputePipeline,
+        horizon: u32,
+        lanes: u32,
+        in_bytes: &[u8],
+    ) -> (Vec<u8>, f64) {
+        let dev = gpu.device();
+        let q = gpu.queue();
+        let u_bytes: Vec<u8> = [lanes, horizon, 0u32, 0u32]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let out_bytes_len = (lanes as u64) * (RolloutOutW::WORDS as u64) * 4;
+
+        let ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("u"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ib = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("in"),
+            size: in_bytes.len().max(4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ob = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("out"),
+            size: out_bytes_len.max(4),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let stg = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stg"),
+            size: out_bytes_len.max(4),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        q.write_buffer(&ub, 0, &u_bytes);
+        q.write_buffer(&ib, 0, in_bytes);
+
+        let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: ib.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: ob.as_entire_binding() },
+            ],
+        });
+
+        let groups = (lanes + 63) / 64;
+        let gx = groups.min(65535);
+        let gy = (groups + 65534) / 65535;
+
+        let t0 = Instant::now();
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+        enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
+        let sub = q.submit([enc.finish()]);
+        let _ = dev.poll(wgpu::PollType::Wait {
+            submission_index: sub,
+            timeout: None,
+        });
+        let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let slice = stg.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = dev.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv().expect("map recv").expect("map ok");
+        let view = slice.get_mapped_range().expect("mapped range");
+        let mut summary = Vec::with_capacity((lanes as usize) * 48);
+        let stride = RolloutOutW::WORDS * 4;
+        for i in 0..(lanes as usize) {
+            let rec = &view[i * stride..(i + 1) * stride];
+            // final_x = words[0..4] (bytes 0..16), final_st = words[72] (bytes 288..292)
+            // totalReturn = words[73..77] (bytes 292..308)
+            // maxAbsPitch low 64 = words[77..79] (bytes 308..316)
+            // firstFailStep = words[81] (bytes 324..328)
+            summary.extend_from_slice(&rec[292..308]); // ret i128 (16B)
+            summary.extend_from_slice(&rec[308..316]); // max_pitch u64 (8B)
+            summary.extend_from_slice(&rec[324..328]); // first_fail u32 (4B)
+            summary.extend_from_slice(&rec[0..16]);    // final_x i128 (16B)
+            summary.extend_from_slice(&rec[288..292]); // final_st u32 (4B)
+        }
+        drop(view);
+        stg.unmap();
+        (summary, gpu_ms)
+    }
+
+    fn main() {
+        let gpu = match Gpu::open() {
+            Some(g) => g,
+            None => {
+                println!("NO_GPU");
+                let _ = io::stdout().flush();
+                return;
+            }
+        };
+        let dev = gpu.device();
+        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hc_rollout_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let t0 = Instant::now();
+        let phase_pipe = make_pipeline(
+            dev,
+            &bgl,
+            "batchRolloutPhaseHCW",
+            include_str!("../../kernels/batchRolloutPhaseHCW.wgsl"),
+        );
+        let mut fb_pipe: Option<wgpu::ComputePipeline> = None;
+        let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "READY phase_compile_ms={:.1} in_words={}/{}",
+            compile_ms,
+            PhaseRolloutInW::WORDS,
+            FeedbackRolloutInW::WORDS
+        );
+        let _ = io::stdout().flush();
+
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let line = match line {
+                Ok(l) => l,
+                Err(_) => break,
+            };
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.is_empty() {
+                continue;
+            }
+            match parts[0] {
+                "QUIT" => break,
+                "PHASE" if parts.len() == 5 => {
+                    let horizon: u32 = parts[1].parse().expect("horizon");
+                    let lanes: u32 = parts[2].parse().expect("lanes");
+                    let in_bytes = fs::read(parts[3]).expect("read in");
+                    let (summary, ms) = dispatch(&gpu, &bgl, &phase_pipe, horizon, lanes, &in_bytes);
+                    fs::write(parts[4], &summary).expect("write out");
+                    println!("OK {:.3}", ms);
+                    let _ = io::stdout().flush();
+                }
+                "FEEDBACK" if parts.len() == 5 => {
+                    let horizon: u32 = parts[1].parse().expect("horizon");
+                    let lanes: u32 = parts[2].parse().expect("lanes");
+                    let pipe = fb_pipe.get_or_insert_with(|| {
+                        make_pipeline(
+                            dev,
+                            &bgl,
+                            "batchRolloutFeedbackHCW",
+                            include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl"),
+                        )
+                    });
+                    let in_bytes = fs::read(parts[3]).expect("read in");
+                    let (summary, ms) = dispatch(&gpu, &bgl, pipe, horizon, lanes, &in_bytes);
+                    fs::write(parts[4], &summary).expect("write out");
+                    println!("OK {:.3}", ms);
+                    let _ = io::stdout().flush();
+                }
+                _ => {
+                    println!("ERR unknown command");
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+    }
+    """
+  end
+
+  # ---------------------------------------------------------------------------
+  # PolicyProg Book Generation & Checker Gate
+  # ---------------------------------------------------------------------------
+
+  defp finalize_result(path, anchor, regen_cmd, checker, fuel, search) do
+    best = search.best
+    env_import = Path.relative_to(Path.expand(path), anchor)
+    book_src = render_policy_book(env_import, regen_cmd, search)
+
+    # Gate acceptance strictly on Muro's checker at default fuel
+    tmp_book =
+      Path.join(
+        anchor,
+        ".muro_hc_synth_check_#{System.unique_integer([:positive])}.muro"
+      )
+
+    File.write!(tmp_book, book_src)
+
+    check_res =
+      try do
+        checker.(tmp_book, fuel)
+      after
+        File.rm(tmp_book)
+      end
+
+    case check_res do
+      :ok ->
+        lines = build_report_lines(search)
+
+        {:ok,
+         %{
+           # Honest status: no CSH-RL CoindHomo optimality certificate derived yet;
+           # policy book checks at default fuel with zero axioms and zero holes.
+           status: :policy,
+           program: format_program_tag(best),
+           book: book_src,
+           versions: [search.stats.candidates_evaluated, 1],
+           cex:
+             Enum.map(search.cex_log, fn c ->
+               %{
+                 carrier: [c.start_idx],
+                 predicted: nil,
+                 oracle: nil,
+                 fed: true,
+                 pair: nil,
+                 agrees: nil,
+                 reason: c.reason
+               }
+             end),
+           certificate: nil,
+           considered: search.stats.candidates_evaluated,
+           enum_ms: search.stats.elapsed_ms,
+           gpu_search: %{
+             env_steps: search.stats.env_steps,
+             dispatches: search.stats.dispatches,
+             gpu_ms: Float.round(search.stats.gpu_ms, 1),
+             wall_steps_per_sec: Float.round(search.stats.wall_steps_per_sec, 1),
+             gpu_steps_per_sec: Float.round(search.stats.gpu_steps_per_sec, 1),
+             cegar_rounds: search.stats.cegar_rounds,
+             verify_starts: search.verify_starts_count,
+             verify_horizon: search.verify_full_horizon,
+             upright_starts: best.upright_count,
+             mean_return: Float.round(best.mean_ret / @scale, 4),
+             min_return: Float.round(best.min_ret / @scale, 4),
+             max_abs_pitch: Float.round(best.max_pitch / @scale, 4),
+             mean_vx:
+               Float.round(best.mean_final_x / @scale / (search.verify_full_horizon * 0.05), 4)
+           },
+           lines: lines
+         }}
+
+      {:error, msg} ->
+        {:error, :book, "synthesized policy book failed muro.check: #{msg}"}
+    end
+  end
+
+  defp format_program_tag(%{kind: :phase, cand: c}), do: {:hc_phase, c}
+  defp format_program_tag(%{kind: :feedback, cand: c}), do: {:hc_feedback, c}
+
+  @doc false
+  def render_program_summary({:hc_phase, %{period: p, joints: js}}) do
+    parts =
+      js
+      |> Tuple.to_list()
+      |> Enum.with_index()
+      |> Enum.map_join("; ", fn {w, j} ->
+        "j#{j}: off=#{w.off} wid=#{w.wid} lo=#{w.lo} hi=#{w.hi}"
+      end)
+
+    "phase-clock(P=#{p}) [#{parts}]"
+  end
+
+  def render_program_summary({:hc_feedback, %{base: base, r0: r0, r1: r1}}) do
+    render_program_summary({:hc_phase, base}) <>
+      " + feedback(r0: dim=#{r0.dim0} w=#{r0.w0} thr=#{fmt_q40(r0.thr)} mask=#{r0.phase_mask} j=#{r0.joint_idx}->#{r0.override_code}; " <>
+      "r1: dim=#{r1.dim0} w=#{r1.w0} thr=#{fmt_q40(r1.thr)} mask=#{r1.phase_mask} j=#{r1.joint_idx}->#{r1.override_code})"
+  end
+
+  defp build_report_lines(search) do
+    b = search.best
+    st = search.stats
+
+    [
+      "gpu-rollout CEGIS/CEGAR: found #{render_program_summary(format_program_tag(b))}",
+      "search: #{st.candidates_evaluated} candidates, #{st.env_steps} GPU env steps in #{Float.round(st.elapsed_ms / 1000.0, 2)}s " <>
+        "(#{round(st.wall_steps_per_sec)} wall steps/s, #{round(st.gpu_steps_per_sec)} GPU kernel steps/s, #{st.cegar_rounds} CEGAR rounds)",
+      "verify (#{search.verify_starts_count} starts x #{search.verify_full_horizon} steps): " <>
+        "upright=#{b.upright_count}/#{search.verify_starts_count}, " <>
+        "mean_return=#{fmt_q40(b.mean_ret)}, min_return=#{fmt_q40(b.min_ret)}, " <>
+        "max_abs_pitch=#{fmt_q40(b.max_pitch)}, mean_vx=#{fmt_vx(b.mean_final_x, search.verify_full_horizon)} m/s",
+      "certificate: CoindHomo optimality is not derivable for the 17D HalfCheetah Q40 environment; policy book checked without optimality proof"
+    ]
+  end
+
+  defp render_policy_book(env_import, regen_cmd, search) do
+    best = search.best
+    st = search.stats
+    base = if best.kind == :phase, do: best.cand, else: best.cand.base
+    p = base.period
+    js = Tuple.to_list(base.joints)
+
+    regen_line =
+      if is_binary(regen_cmd) do
+        "-- Regenerate with:\n--   #{regen_cmd}\n"
+      else
+        ""
+      end
+
+    joint_prog_terms =
+      Enum.map(js, fn w ->
+        "jointWaveProg #{w.off} #{w.wid} #{torque_ctor(w.lo)} #{torque_ctor(w.hi)}"
+      end)
+
+    packed_u32s = Enum.map(js, fn w -> "toU32 #{pack_joint_u32(w)}" end)
+
+    phase_eq_types =
+      Enum.map(0..(p - 1), fn phi ->
+        "{actionWToCode (evalPolicyPhase #{phi} synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 #{phi}) synthPhasePolicyW : U32}"
+      end)
+
+    phase_eq_ty = join_prod(phase_eq_types)
+    phase_eq_val = join_refl_pair(p)
+
+    # Compute exact 1-step action code witness for phase 0..P-1
+    feedback_section =
+      if best.kind == :feedback do
+        r0 = best.cand.r0
+        r1 = best.cand.r1
+
+        """
+        def synthFeedbackRule0 : run FeedbackRuleW :=
+          feedbackRuleW (toU32 #{r0.dim0}) (#{render_i64(r0.w0)}) (toU32 #{r0.dim1}) (#{render_i64(r0.w1)})
+            (#{render_i128(r0.thr)}) (toU32 #{r0.phase_mask}) (toU32 #{r0.joint_idx}) (toU32 #{r0.override_code})
+
+        def synthFeedbackRule1 : run FeedbackRuleW :=
+          feedbackRuleW (toU32 #{r1.dim0}) (#{render_i64(r1.w0)}) (toU32 #{r1.dim1}) (#{render_i64(r1.w1)})
+            (#{render_i128(r1.thr)}) (toU32 #{r1.phase_mask}) (toU32 #{r1.joint_idx}) (toU32 #{r1.override_code})
+
+        def synthFeedbackPolicyW : run FeedbackPolicyW :=
+          feedbackPolicyW synthPhasePolicyW synthFeedbackRule0 synthFeedbackRule1
+
+        def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
+          λ (+ phi : U32) → λ (+ s : HCStateW) →
+            evalFeedbackPolicyCodeW phi s synthFeedbackPolicyW
+
+        def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
+          λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
+            gmap HCStateW RolloutOutW n
+              (λ (s : HCStateW) →
+                rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))
+              states
+        """
+      else
+        """
+        def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
+          λ (+ phi : U32) → λ (+ s : HCStateW) →
+            evalPhasePolicyCodeW phi synthPhasePolicyW
+
+        def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
+          λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
+            gmap HCStateW RolloutOutW n
+              (λ (s : HCStateW) →
+                rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
+              states
+        """
+      end
+
+    rollout_lane_rhs =
+      if best.kind == :feedback do
+        "rolloutFeedbackPolicyW horizon (feedbackRolloutInW (vlookup HCStateW n i states) synthFeedbackPolicyW wOne)"
+      else
+        "rolloutPhasePolicyW horizon (phaseRolloutInW (vlookup HCStateW n i states) synthPhasePolicyW wOne)"
+      end
+
+    rollout_lane_fn =
+      if best.kind == :feedback do
+        "(λ (s : HCStateW) → rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))"
+      else
+        "(λ (s : HCStateW) → rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))"
+      end
+
+    """
+    -- Synthesized HalfCheetah-v5 Q40 PolicyProg book.
+    -- Method: Muro-native GPU-batched CEGIS + CEGAR search over the Muro
+    -- WGSL HalfCheetah environment (no outside simulator or RL library in the loop).
+    --
+    -- Found policy: #{render_program_summary(format_program_tag(best))}
+    -- Search summary: #{st.candidates_evaluated} candidates, #{st.env_steps} GPU env steps, #{st.cegar_rounds} CEGAR rounds.
+    -- Verified on #{search.verify_starts_count} perturbed starts x #{search.verify_full_horizon} steps (Muro Q40 model):
+    --   upright=#{best.upright_count}/#{search.verify_starts_count}, mean_return=#{fmt_q40(best.mean_ret)}, min_return=#{fmt_q40(best.min_ret)}, max_abs_pitch=#{fmt_q40(best.max_pitch)}.
+    -- Status: policy found by Muro search; global CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) CoindHomo optimality is not yet proved.
+    -- Zero axioms, zero holes.
+    #{regen_line}-- All proofs are erased evidence; only run definitions are emitted.
+
+    import "#{env_import}"
+
+    -- ---------------------------------------------------------------------------
+    -- 1. Phase-Clock PolicyProg Representation and Evaluator
+    -- ---------------------------------------------------------------------------
+
+    data JointWaveProg : Type where
+      jointWaveProg :
+        Π (+ off : Nat) → Π (+ wid : Nat) →
+        Π (+ lo : JointTorqueW) → Π (+ hi : JointTorqueW) → JointWaveProg
+
+    data PolicyProg : Type where
+      phaseClockProg :
+        Π (+ period : Nat) →
+        Π (+ j0 : JointWaveProg) → Π (+ j1 : JointWaveProg) → Π (+ j2 : JointWaveProg) →
+        Π (+ j3 : JointWaveProg) → Π (+ j4 : JointWaveProg) → Π (+ j5 : JointWaveProg) → PolicyProg
+
+    def natLtW : run Π (+ a : Nat) → Π (+ b : Nat) → WBool :=
+      λ (+ a : Nat) →
+        match a motive (λ _ → Π (+ b : Nat) → WBool)
+          | 0 => λ (+ b : Nat) →
+              match b motive (λ _ → WBool) | 0 => wfalse | suc _ => wtrue
+          | suc a1 => λ (+ b : Nat) →
+              match b motive (λ _ → WBool) | 0 => wfalse | suc b1 => natLtW a1 b1
+
+    def natSubW : run Π (+ a : Nat) → Π (+ b : Nat) → Nat :=
+      λ (+ a : Nat) →
+        match a motive (λ _ → Π (+ b : Nat) → Nat)
+          | 0 => λ (+ _ : Nat) → 0
+          | suc a1 => λ (+ b : Nat) →
+              match b motive (λ _ → Nat) | 0 => suc a1 | suc b1 => natSubW a1 b1
+
+    def evalJointWaveProg : run Π (+ phi : Nat) → Π (+ period : Nat) → Π (+ jw : JointWaveProg) → JointTorqueW :=
+      λ (+ phi : Nat) → λ (+ period : Nat) → λ (+ jw : JointWaveProg) →
+        match jw motive (λ _ → JointTorqueW)
+          | jointWaveProg off wid lo hi =>
+              (λ (+ sum : Nat) →
+              (λ (+ r : Nat) →
+                match (natLtW r wid) motive (λ _ → JointTorqueW)
+                  | wtrue => lo
+                  | wfalse => hi)
+              (match (natLtW sum period) motive (λ _ → Nat)
+                | wtrue => sum
+                | wfalse => natSubW sum period))
+              (plus phi off)
+
+    def evalPolicyPhase : run Π (+ phi : Nat) → Π (+ prog : PolicyProg) → ActionW :=
+      λ (+ phi : Nat) → λ (+ prog : PolicyProg) →
+        match prog motive (λ _ → ActionW)
+          | phaseClockProg period j0 j1 j2 j3 j4 j5 =>
+              mkActW
+                (evalJointWaveProg phi period j0)
+                (evalJointWaveProg phi period j1)
+                (evalJointWaveProg phi period j2)
+                (evalJointWaveProg phi period j3)
+                (evalJointWaveProg phi period j4)
+                (evalJointWaveProg phi period j5)
+
+    -- ---------------------------------------------------------------------------
+    -- 2. Synthesized HalfCheetah PolicyProg and Packed GPU Policy
+    -- ---------------------------------------------------------------------------
+
+    def synthPolicyPeriod : run Nat := #{p}
+
+    def synthPolicyProg : run PolicyProg :=
+      phaseClockProg #{p}
+        (#{Enum.at(joint_prog_terms, 0)})
+        (#{Enum.at(joint_prog_terms, 1)})
+        (#{Enum.at(joint_prog_terms, 2)})
+        (#{Enum.at(joint_prog_terms, 3)})
+        (#{Enum.at(joint_prog_terms, 4)})
+        (#{Enum.at(joint_prog_terms, 5)})
+
+    def synthPhasePolicyW : run PhasePolicyW :=
+      phasePolicyW (toU32 #{p})
+        (#{Enum.at(packed_u32s, 0)}) (#{Enum.at(packed_u32s, 1)}) (#{Enum.at(packed_u32s, 2)})
+        (#{Enum.at(packed_u32s, 3)}) (#{Enum.at(packed_u32s, 4)}) (#{Enum.at(packed_u32s, 5)})
+
+    #{feedback_section}
+    def batchSynthPolicyCode : run Π (- n : Nat) → Π (phis : Vec U32 n) → Vec U32 n :=
+      λ (- n : Nat) → λ (phis : Vec U32 n) →
+        gmap U32 U32 n (λ (phi : U32) → evalPhasePolicyCodeW phi synthPhasePolicyW) phis
+
+    -- ---------------------------------------------------------------------------
+    -- 3. Checked Structural Agreement Evidence (Zero Axioms, Zero Holes)
+    -- ---------------------------------------------------------------------------
+
+    def synth-policy-period-eq : evidence {synthPolicyPeriod ≡ #{p} : Nat} := refl
+
+    def synth-policy-agrees-gpu-all-phases : evidence
+        #{phase_eq_ty} :=
+      #{phase_eq_val}
+
+    def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
+        {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+      λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
+        match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+          (match k motive (λ (q : Nat) → Vec A q → Type)
+            | 0 => λ (_ : Vec A 0) → Unit
+            | suc q => λ (vs1 : Vec A (suc q)) →
+                {vs1 ≡ vcons q (vhead A q vs1) (vtail A q vs1) : Vec A (suc q)}) vs)
+          | vnil => tt
+          | vcons _ _ _ => refl
+
+    def c-gmap-lane : evidence Π (- A : Type) → Π (- B : Type) →
+        Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B) → Π (xs : Vec A n) →
+        {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+      λ (- A : Type) → λ (- B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B) →
+        match i motive (λ (k : Nat) → λ (j : Fin k) →
+          Π (xs : Vec A k) →
+          {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+          | fzero m => λ (xs : Vec A (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+              refl
+          | fsuc m j => λ (xs : Vec A (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                               f (vlookup A m j (vtail A m z)) : B}) in
+              c-gmap-lane A B m j f (vtail A m xs)
+
+    def batch-synth-policy-lane : evidence
+        Π (n : Nat) → Π (phis : Vec U32 n) → Π (i : Fin n) →
+        {vlookup U32 n i (batchSynthPolicyCode n phis) ≡
+         evalPhasePolicyCodeW (vlookup U32 n i phis) synthPhasePolicyW : U32} :=
+      λ (n : Nat) → λ (phis : Vec U32 n) → λ (i : Fin n) →
+        c-gmap-lane U32 U32 n i (λ (phi : U32) → evalPhasePolicyCodeW phi synthPhasePolicyW) phis
+
+    def batch-synth-rollout-lane : evidence
+        Π (n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Π (i : Fin n) →
+        {vlookup RolloutOutW n i (batchSynthRollout n horizon states) ≡
+         #{rollout_lane_rhs} : RolloutOutW} :=
+      λ (n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) → λ (i : Fin n) →
+        c-gmap-lane HCStateW RolloutOutW n i
+          #{rollout_lane_fn}
+          states
+    """
+  end
+
+  defp torque_ctor(-1), do: "twNeg"
+  defp torque_ctor(0), do: "twZero"
+  defp torque_ctor(1), do: "twPos"
+
+  defp render_i64(v) when v >= 0, do: "toI64 #{v}"
+  defp render_i64(v), do: "subi (toI64 0) (toI64 #{-v})"
+
+  defp render_i128(v) when v >= 0, do: "qPos (toU64 #{v})"
+  defp render_i128(v), do: "qNeg (toU64 #{-v})"
+
+  defp join_prod([single]), do: single
+  defp join_prod([head | tail]), do: "#{head} ×\n    (#{join_prod(tail)})"
+
+  defp join_refl_pair(1), do: "refl"
+  defp join_refl_pair(n), do: "(refl, #{join_refl_pair(n - 1)})"
+
+  defp fmt_q40(v), do: :io_lib.format("~.3f", [v / @scale]) |> IO.iodata_to_binary()
+
+  defp fmt_vx(final_x_q40, horizon) do
+    :io_lib.format("~.3f", [final_x_q40 / @scale / (horizon * 0.05)]) |> IO.iodata_to_binary()
+  end
+
+  defp log(true, _msg), do: :ok
+  defp log(false, msg), do: IO.puts(:stderr, msg)
+end
