@@ -63,6 +63,86 @@ defmodule Muro.Emit.BufRefuse do
   def mentions?(term, specs) when is_map(specs),
     do: walk(term, buf_spec_set(specs), MapSet.new())
 
+  @doc """
+  Set of `spec`, `data`, and constructor names in `book` that directly
+  or transitively reference a buffer form.
+  """
+  def buf_names(book) when is_list(book) do
+    specs = Muro.IR.spec_defs(book)
+
+    datas =
+      for %{kind: :data, name: name} = d <- book, into: %{} do
+        {name, d}
+      end
+
+    ctors =
+      Enum.reduce(datas, %{}, fn {dname, d}, acc ->
+        Enum.reduce(Map.get(d, :ctors, []), acc, fn
+          %{name: cname}, a when is_binary(cname) ->
+            Map.put_new(a, cname, {:data_ctor, dname})
+
+          _, a ->
+            a
+        end)
+      end)
+
+    known = ctors |> Map.merge(specs) |> Map.merge(datas)
+
+    if map_size(known) == 0 do
+      MapSet.new()
+    else
+      {seeds, rev_edges} =
+        Enum.reduce(known, {[], %{}}, fn {name, entry}, {seeds, rev} ->
+          res =
+            case entry do
+              %{kind: :data} = d -> scan_data(d, known)
+              {:data_ctor, dname} -> {:deps, MapSet.new([dname])}
+              body -> scan_spec(body, known, MapSet.new())
+            end
+
+          case res do
+            :direct ->
+              {[name | seeds], rev}
+
+            {:deps, deps} ->
+              rev1 =
+                Enum.reduce(deps, rev, fn dep, acc ->
+                  Map.update(acc, dep, [name], &[name | &1])
+                end)
+
+              {seeds, rev1}
+          end
+        end)
+
+      case seeds do
+        [] -> MapSet.new()
+        _ -> reach(seeds, MapSet.new(seeds), rev_edges)
+      end
+    end
+  end
+
+  defp scan_data(d, known) do
+    {acc, bound} = collect_params(Map.get(d, :params, []), known, MapSet.new(), MapSet.new())
+    {acc, bound} = collect_params(Map.get(d, :indices, []), known, bound, acc)
+
+    case collect_spec(Map.get(d, :ctors, []), known, bound, acc) do
+      :direct -> :direct
+      deps -> {:deps, deps}
+    end
+  end
+
+  defp collect_params(params, known, bound, acc) when is_list(params) do
+    Enum.reduce(params, {acc, bound}, fn
+      {_q, x, ty}, {a, b} ->
+        {collect_spec(ty, known, b, a), bind_name(b, x)}
+
+      other, {a, b} ->
+        {collect_spec(other, known, b, a), b}
+    end)
+  end
+
+  defp collect_params(_params, _known, bound, acc), do: {acc, bound}
+
   # Compute the set of top-level spec names that directly or transitively
   # reference a buffer form in linear time over the spec dependency graph,
   # so cyclic and branching product-DAG aliases never blow up.

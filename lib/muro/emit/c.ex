@@ -1224,11 +1224,11 @@ defmodule Muro.Emit.C do
     with {:ok, {pre, ea, la, st}} <- emit_ir(a, env, st, "void *"),
          {:ok, {pre2, eb, lb, st}} <- emit_ir(b, env, st, "void *") do
       cond do
+        buf_slot_lay?(la, st) or buf_slot_lay?(lb, st) ->
+          {:error, "c:unboxed: buffer in a pair"}
+
         Rep.value_lay?(st.book, la) or Rep.value_lay?(st.book, lb) ->
           {:error, "c:unboxed: unboxed value in a pair"}
-
-        buf_lay?(la) or buf_lay?(lb) ->
-          {:error, "c:unboxed: buffer in a pair"}
 
         true ->
           {:ok,
@@ -1283,12 +1283,13 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:letp, a, b, e, body}, env, st, expect) do
-    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, pair_ptr()) do
+    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, pair_ptr()),
+         {la, lb} = pair_halves(elay) |> then(fn {x, y} -> {slot_lay(x), slot_lay(y)} end),
+         :ok <- letp_halves_ok(la, lb, st) do
       {sname, st} = news(st)
       {ca, scope} = Name.bind(spell(a), st.scope)
       {cb, scope} = Name.bind(spell(b), scope)
       st = %{st | scope: scope}
-      {la, lb} = pair_halves(elay) |> then(fn {a, b} -> {slot_lay(a), slot_lay(b)} end)
       env1 = [{b, cb, lb}, {a, ca, la} | env]
 
       with {:ok, {pre2, ex2, blay, st}} <- emit_ir(body, env1, st, expect) do
@@ -1345,7 +1346,10 @@ defmodule Muro.Emit.C do
       pointer_lays = [seed_lay | Enum.map(slots, fn {_n, _f, _tm, lay} -> lay end)]
 
       cond do
-        Enum.any?(pointer_lays, &buf_lay?/1) ->
+        Enum.any?(
+          pointer_lays,
+          &(buf_lay?(&1) or Muro.IR.Check.contains_buf_lay?(&1, %{book: st.book}))
+        ) ->
           {:error, "c:unboxed: buffer in a stream"}
 
         Enum.any?(pointer_lays, &Rep.value_lay?(st.book, &1)) ->
@@ -2035,6 +2039,19 @@ defmodule Muro.Emit.C do
   defp bind_half_c(name, sname, field, lay, st) do
     lay = slot_lay(lay)
     "#{decl_ty(lay, st)}#{name} = #{load_slot("#{sname}->#{field}", lay, st)};"
+  end
+
+  defp letp_halves_ok(la, lb, st) do
+    cond do
+      buf_slot_lay?(la, st) or buf_slot_lay?(lb, st) ->
+        {:error, "c:unboxed: buffer in a pair"}
+
+      Rep.value_lay?(st.book, la) or Rep.value_lay?(st.book, lb) ->
+        {:error, "c:unboxed: unboxed value in a pair"}
+
+      true ->
+        :ok
+    end
   end
 
   defp slot_lay(:opaque), do: :slot
@@ -3320,12 +3337,21 @@ defmodule Muro.Emit.C do
       |> Enum.flat_map(&opt_payloads/1)
       |> Enum.uniq()
 
-    if Enum.any?(payloads, &Rep.value_opt_payload?(book, &1)) do
-      {:error, "c:unboxed: Opt of unboxed data"}
-    else
-      {:ok, Enum.map_join(payloads, "\n", &opt_typedef(&1, book, prefix))}
+    cond do
+      Enum.any?(payloads, &Rep.value_opt_payload?(book, &1)) ->
+        {:error, "c:unboxed: Opt of unboxed data"}
+
+      Enum.any?(payloads, &buf_opt_payload?/1) ->
+        {:error, "c:unboxed: Opt of buffer"}
+
+      true ->
+        {:ok, Enum.map_join(payloads, "\n", &opt_typedef(&1, book, prefix))}
     end
   end
+
+  defp buf_opt_payload?({:opt, {:buf, _}}), do: true
+  defp buf_opt_payload?({:opt, inner}), do: buf_opt_payload?(inner)
+  defp buf_opt_payload?(_), do: false
 
   defp collect_opts(tm, acc) when is_tuple(tm) do
     acc =
@@ -3367,7 +3393,7 @@ defmodule Muro.Emit.C do
     end)
   end
 
-  defp opt_payloads({:opt, p} = lay), do: [lay | opt_payloads(p)]
+  defp opt_payloads({:opt, p} = lay), do: opt_payloads(p) ++ [lay]
   defp opt_payloads({:pair, a, b}), do: opt_payloads(a) ++ opt_payloads(b)
   defp opt_payloads({:stream, a}), do: opt_payloads(a)
 

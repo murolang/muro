@@ -41,6 +41,11 @@ defmodule Muro.Emit.AsmScope do
   def layout({:stream, _}), do: "has layout stream"
   def layout({:fn, _, _}), do: "has layout function"
   def layout({:data, name}), do: "type #{name} has no protocol layout"
+
+  def layout({:data, name, args}) when is_list(args) do
+    if Enum.any?(args, &buf_lay?/1), do: "Buf", else: "type #{name} has no protocol layout"
+  end
+
   def layout({:buf, _}), do: "Buf"
   def layout(_), do: "has no protocol layout"
 
@@ -60,8 +65,22 @@ defmodule Muro.Emit.AsmScope do
   def layout_name({:stream, _}), do: "a stream"
   def layout_name({:fn, _, _}), do: "a function"
   def layout_name({:data, name}), do: name
+
+  def layout_name({:data, name, args}) when is_list(args) do
+    if Enum.any?(args, &buf_lay?/1), do: "Buf", else: name
+  end
+
+  def layout_name({:buf, _}), do: "Buf"
   def layout_name({:opt, p}), do: "Opt of #{layout_name(p)}"
   def layout_name(_), do: "a value with no protocol layout"
+
+  defp buf_lay?({:buf, _}), do: true
+  defp buf_lay?({:pair, a, b}), do: buf_lay?(a) or buf_lay?(b)
+  defp buf_lay?({:opt, a}), do: buf_lay?(a)
+  defp buf_lay?({:stream, a}), do: buf_lay?(a)
+  defp buf_lay?({:fn, a, b}), do: buf_lay?(a) or buf_lay?(b)
+  defp buf_lay?({:data, _name, args}) when is_list(args), do: Enum.any?(args, &buf_lay?/1)
+  defp buf_lay?(_), do: false
 
   def word(:u8), do: "U8"
   def word(:u32), do: "U32"

@@ -1360,6 +1360,10 @@ defmodule Muro.IR.Check do
     do: {:opt, k}
 
   defp type_lay(book, {:word, :opt, [a]}, shadow), do: {:opt, type_lay(book, a, shadow)}
+
+  defp type_lay(book, {:prod, a, b}, shadow),
+    do: {:pair, type_lay(book, a, shadow), type_lay(book, b, shadow)}
+
   defp type_lay(book, {:bufty, e}, _shadow), do: buf_elem_type_lay(book, e, MapSet.new())
   defp type_lay(book, {:ann, t, _}, shadow), do: type_lay(book, t, shadow)
   defp type_lay(_book, {:data, name}, _shadow), do: {:data, name}

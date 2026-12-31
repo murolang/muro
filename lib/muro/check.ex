@@ -6552,32 +6552,33 @@ defmodule Muro.Check do
       {{_q, _ty}, :u0}, :ok ->
         {:cont, :ok}
 
-      {{:reuse, _ty}, _u}, :ok ->
-        {:cont, :ok}
+      {{q, ty}, _u}, :ok ->
+        if Grade.kernel_qty(q) == :reuse do
+          {:cont, :ok}
+        else
+          case step_capture_data?(k, book, ty) do
+            {:ok, true} ->
+              {:cont, :ok}
 
-      {{_q, ty}, _u}, :ok ->
-        case step_capture_data?(k, book, ty) do
-          {:ok, true} ->
-            {:cont, :ok}
+            {:ok, false} ->
+              case contains_buf_ty(k, book, ty, MapSet.new()) do
+                {:ok, true} ->
+                  {:halt,
+                   {:error,
+                    "cannot capture a buffer inside a repeated step (thread it through the accumulator)"}}
 
-          {:ok, false} ->
-            case contains_buf_ty(k, book, ty, MapSet.new()) do
-              {:ok, true} ->
-                {:halt,
-                 {:error,
-                  "cannot capture a buffer inside a repeated step (thread it through the accumulator)"}}
+                {:ok, false} ->
+                  {:halt,
+                   {:error,
+                    "cannot capture a non-Data value inside a repeated step (thread it through the accumulator or pass a + reusable value)"}}
 
-              {:ok, false} ->
-                {:halt,
-                 {:error,
-                  "cannot capture a non-Data value inside a repeated step (thread it through the accumulator or pass a + reusable value)"}}
+                {:error, _} = err ->
+                  {:halt, err}
+              end
 
-              {:error, _} = err ->
-                {:halt, err}
-            end
-
-          {:error, _} = err ->
-            {:halt, err}
+            {:error, _} = err ->
+              {:halt, err}
+          end
         end
     end)
   end

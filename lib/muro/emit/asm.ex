@@ -152,7 +152,7 @@ defmodule Muro.Emit.Asm do
             cond do
               # Name `Buf` before a string refusal or another scope
               # failure. `--asm-skip-unsupported` does not take this path.
-              buf_fun = Enum.find(funs, &buf_image?/1) ->
+              buf_fun = Enum.find(funs, &buf_image?(&1, book)) ->
                 {:error, AsmScope.line(buf_fun.name, "Buf")}
 
               string_image?(funs) ->
@@ -509,16 +509,15 @@ defmodule Muro.Emit.Asm do
   defp string_tm?(tm) when is_list(tm), do: Enum.any?(tm, &string_tm?/1)
   defp string_tm?(_), do: false
 
-  defp buf_image?(fun) do
-    buf_lay?(fun.ret) or Enum.any?(fun.params, fn p -> buf_lay?(Muro.IR.param_lay(p)) end) or
+  defp buf_image?(fun, book) do
+    ctx = %{book: book}
+
+    Muro.IR.Check.contains_buf_lay?(fun.ret, ctx) or
+      Enum.any?(fun.params, fn p ->
+        Muro.IR.Check.contains_buf_lay?(Muro.IR.param_lay(p), ctx)
+      end) or
       buf_tm?(fun.body)
   end
-
-  defp buf_lay?({:buf, _}), do: true
-  defp buf_lay?({:pair, a, b}), do: buf_lay?(a) or buf_lay?(b)
-  defp buf_lay?({:opt, a}), do: buf_lay?(a)
-  defp buf_lay?({:stream, a}), do: buf_lay?(a)
-  defp buf_lay?(_), do: false
 
   defp buf_tm?({:with_buf, _, _, _, _, _, _}), do: true
   defp buf_tm?({:buf_len, _}), do: true
@@ -854,7 +853,7 @@ defmodule Muro.Emit.Asm do
 
         {kept, more, proto?, heap?} =
           funs
-          |> Enum.map(&{&1, fun_class(&1, mode, names, ctx_zero, ctx_heap)})
+          |> Enum.map(&{&1, fun_class(&1, book, mode, names, ctx_zero, ctx_heap)})
           |> choose_image()
 
         skipped =
@@ -984,8 +983,11 @@ defmodule Muro.Emit.Asm do
     walk_generated(rest, by_name, img, seen, kept, skipped)
   end
 
-  defp fun_class(fun, mode, names, ctx_zero, ctx_heap) do
+  defp fun_class(fun, book, mode, names, ctx_zero, ctx_heap) do
     cond do
+      buf_image?(fun, book) ->
+        {:skip, AsmScope.line(fun.name, "Buf")}
+
       string_image?([fun]) ->
         {:skip, string_refusal([fun])}
 

@@ -335,7 +335,7 @@ defmodule Muro.IR.Rep do
       %{kind: :data, name: name} = decl ->
         cond do
           unboxed_opt_fields?(book, decl) -> "c:unboxed: type #{name}: Opt of unboxed data"
-          buf_opt_fields?(decl) -> "c:unboxed: type #{name}: Opt of buffer"
+          buf_opt_fields?(book, decl) -> "c:unboxed: type #{name}: Opt of buffer"
           true -> nil
         end
 
@@ -359,8 +359,11 @@ defmodule Muro.IR.Rep do
     sig_lays = [fun.ret | Enum.map(fun.params, &IR.param_lay/1)]
 
     cond do
-      Enum.any?(sig_lays, &pair_with_buf?/1) ->
+      Enum.any?(sig_lays, &pair_with_buf?(&1, book, ctx)) ->
         "buffer in a pair"
+
+      Enum.any?(sig_lays, &pair_with_value?(&1, book)) ->
+        "unboxed value in a pair"
 
       Enum.any?(sig_lays, &stream_with_buf?(&1, ctx)) ->
         "buffer in a stream"
@@ -380,7 +383,7 @@ defmodule Muro.IR.Rep do
     lb = Check.infer_layout(b, env, ctx)
 
     cond do
-      buf_lay?(la) or buf_lay?(lb) ->
+      buf_pair_half?(la, book, ctx) or buf_pair_half?(lb, book, ctx) ->
         "buffer in a pair"
 
       value_lay?(book, la) or value_lay?(book, lb) ->
@@ -413,11 +416,9 @@ defmodule Muro.IR.Rep do
   end
 
   defp fault({:let, x, lay, g, v, b}, env, book, ctx) do
-    if pair_with_buf?(lay) do
-      "buffer in a pair"
-    else
-      fault(v, env, book, ctx) || fault(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
-    end
+    pair_fault(lay, book, ctx) ||
+      fault(v, env, book, ctx) ||
+      fault(b, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
   end
 
   defp fault({:letp, a, b, {:buf_len, buf}, body}, env, book, ctx) do
@@ -463,19 +464,21 @@ defmodule Muro.IR.Rep do
   defp fault({:letp, a, b, e, body}, env, book, ctx) do
     elay = Check.infer_layout(e, env, ctx)
 
-    if pair_with_buf?(elay) do
-      "buffer in a pair"
-    else
-      {la, lb} =
-        case elay do
-          {:pair, x, y} -> {x, y}
-          _ -> {:unknown, :unknown}
-        end
+    case pair_fault(elay, book, ctx) do
+      msg when is_binary(msg) ->
+        msg
 
-      env1 =
-        env |> Map.put(a, %{grade: :affine, lay: la}) |> Map.put(b, %{grade: :affine, lay: lb})
+      nil ->
+        {la, lb} =
+          case elay do
+            {:pair, x, y} -> {x, y}
+            _ -> {:unknown, :unknown}
+          end
 
-      fault(e, env, book, ctx) || fault(body, env1, book, ctx)
+        env1 =
+          env |> Map.put(a, %{grade: :affine, lay: la}) |> Map.put(b, %{grade: :affine, lay: lb})
+
+        fault(e, env, book, ctx) || fault(body, env1, book, ctx)
     end
   end
 
@@ -511,8 +514,10 @@ defmodule Muro.IR.Rep do
       fault(body, benv, book, ctx)
   end
 
-  defp fault({:lam, x, lay, g, body}, env, book, ctx) when is_binary(x),
-    do: fault(body, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+  defp fault({:lam, x, lay, g, body}, env, book, ctx) when is_binary(x) do
+    pair_fault(lay, book, ctx) ||
+      fault(body, Map.put(env, x, %{grade: g, lay: lay}), book, ctx)
+  end
 
   defp fault({:match, s, arms}, env, book, ctx) when is_list(arms),
     do: match_fault(s, Check.infer_layout(s, env, ctx), arms, env, book, ctx)
@@ -543,10 +548,13 @@ defmodule Muro.IR.Rep do
 
   defp unboxed_opt_fields?(_book, _decl), do: false
 
-  defp unboxed_opt_type?(book, {:pi, :erased, _, _, b}), do: unboxed_opt_type?(book, b)
-
-  defp unboxed_opt_type?(book, {:pi, _, a, _, b}) do
-    type_is_unboxed_opt?(book, a) or unboxed_opt_type?(book, b)
+  defp unboxed_opt_type?(book, {:pi, q, a, _, b}) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      unboxed_opt_type?(book, b)
+    else
+      type_is_unboxed_opt?(book, a) or contains_unboxed_opt?(book, type_layout(book, a)) or
+        unboxed_opt_type?(book, b)
+    end
   end
 
   defp unboxed_opt_type?(_book, _ty), do: false
@@ -594,13 +602,43 @@ defmodule Muro.IR.Rep do
   defp buf_lay?({:buf, _}), do: true
   defp buf_lay?(_), do: false
 
-  defp pair_with_buf?({:pair, a, b}),
-    do: buf_lay?(a) or buf_lay?(b) or pair_with_buf?(a) or pair_with_buf?(b)
+  defp buf_pair_half?(lay, book, ctx) do
+    buf_lay?(lay) or (value_lay?(book, lay) and Check.contains_buf_lay?(lay, ctx))
+  end
 
-  defp pair_with_buf?({:opt, a}), do: pair_with_buf?(a)
-  defp pair_with_buf?({:stream, a}), do: pair_with_buf?(a)
-  defp pair_with_buf?({:fn, a, b}), do: pair_with_buf?(a) or pair_with_buf?(b)
-  defp pair_with_buf?(_), do: false
+  defp pair_fault(lay, book, ctx) do
+    cond do
+      pair_with_buf?(lay, book, ctx) -> "buffer in a pair"
+      pair_with_value?(lay, book) -> "unboxed value in a pair"
+      true -> nil
+    end
+  end
+
+  defp pair_with_buf?({:pair, a, b}, book, ctx) do
+    buf_pair_half?(a, book, ctx) or buf_pair_half?(b, book, ctx) or
+      pair_with_buf?(a, book, ctx) or pair_with_buf?(b, book, ctx)
+  end
+
+  defp pair_with_buf?({:opt, a}, book, ctx), do: pair_with_buf?(a, book, ctx)
+  defp pair_with_buf?({:stream, a}, book, ctx), do: pair_with_buf?(a, book, ctx)
+
+  defp pair_with_buf?({:fn, a, b}, book, ctx),
+    do: pair_with_buf?(a, book, ctx) or pair_with_buf?(b, book, ctx)
+
+  defp pair_with_buf?(_, _book, _ctx), do: false
+
+  defp pair_with_value?({:pair, a, b}, book) do
+    value_lay?(book, a) or value_lay?(book, b) or
+      pair_with_value?(a, book) or pair_with_value?(b, book)
+  end
+
+  defp pair_with_value?({:opt, a}, book), do: pair_with_value?(a, book)
+  defp pair_with_value?({:stream, a}, book), do: pair_with_value?(a, book)
+
+  defp pair_with_value?({:fn, a, b}, book),
+    do: pair_with_value?(a, book) or pair_with_value?(b, book)
+
+  defp pair_with_value?(_, _book), do: false
 
   defp stream_with_buf?({:stream, a}, ctx), do: buf_lay?(a) or Check.contains_buf_lay?(a, ctx)
 
@@ -614,20 +652,21 @@ defmodule Muro.IR.Rep do
 
   defp stream_with_buf?(_, _ctx), do: false
 
-  defp buf_opt_fields?(%{kind: :data, ctors: ctors}) do
-    Enum.any?(ctors, fn ctor -> buf_opt_type?(ctor.type) end)
+  defp buf_opt_fields?(book, %{kind: :data, ctors: ctors}) do
+    Enum.any?(ctors, fn ctor -> buf_opt_type?(book, ctor.type) end)
   end
 
-  defp buf_opt_fields?(_), do: false
+  defp buf_opt_fields?(_book, _), do: false
 
-  defp buf_opt_type?({:pi, :erased, _, _, b}), do: buf_opt_type?(b)
-  defp buf_opt_type?({:pi, _, a, _, b}), do: type_is_buf_opt?(a) or buf_opt_type?(b)
-  defp buf_opt_type?(_), do: false
+  defp buf_opt_type?(book, {:pi, q, a, _, b}) do
+    if Muro.Grade.kernel_qty(q) == :erased do
+      buf_opt_type?(book, b)
+    else
+      contains_buf_opt?(type_layout(book, a)) or buf_opt_type?(book, b)
+    end
+  end
 
-  defp type_is_buf_opt?({:word, :opt, [{:bufty, _}]}), do: true
-  defp type_is_buf_opt?({:word, :opt, [a]}), do: type_is_buf_opt?(a)
-  defp type_is_buf_opt?({:ann, e, _}), do: type_is_buf_opt?(e)
-  defp type_is_buf_opt?(_), do: false
+  defp buf_opt_type?(_book, _), do: false
 
   defp contains_buf_opt?({:opt, {:buf, _}}), do: true
   defp contains_buf_opt?({:opt, pay}), do: contains_buf_opt?(pay)
