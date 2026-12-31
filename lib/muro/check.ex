@@ -2467,26 +2467,113 @@ defmodule Muro.Check do
     end
   end
 
-  # Copyable (Agda's isCopy): Data, a Π, or a product of copyable types.
+  # Copyable (Agda's isCopy): Data, a Π, a product of copyable types, or a
+  # declared data type whose parameters and live + fields are copyable and
+  # whose live affine/linear fields are Data (every + constructor field
+  # already runs `reuse_arg_uses` / `scale_omega` at construction time, so
+  # it cannot capture affine/linear resources such as Buf or Stream).
   # A + binder asks this; an argument at a + position whose type is
   # copyable and not Data has its uses scaled to ω (scale_omega).
-  defp is_copy(0, _book, _t), do: {:error, @out_of_fuel}
+  defp is_copy(k, book, t), do: is_copy(k, book, t, MapSet.new())
 
-  defp is_copy(k, book, t) do
+  defp is_copy(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp is_copy(k, book, t, seen) do
     with {:ok, t1} <- whnf(k, book, t) do
       case t1 do
         {:pi, _, _, _, _} ->
           {:ok, true}
 
         {:prod, a, b} ->
-          case is_copy(k - 1, book, a) do
-            {:ok, true} -> is_copy(k - 1, book, b)
+          case is_copy(k - 1, book, a, seen) do
+            {:ok, true} -> is_copy(k - 1, book, b, seen)
             other -> other
           end
 
         _ ->
-          is_data(k, book, t1)
+          {h, as} = apps(t1)
+
+          case h do
+            {:def, n} ->
+              case lookup_data(book, n) do
+                {:ok, d} ->
+                  np = length(d.params)
+
+                  if length(as) < np do
+                    {:ok, false}
+                  else
+                    params = Enum.take(as, np)
+
+                    with {:ok, true} <- all_copy(k - 1, book, params, seen) do
+                      if MapSet.member?(seen, n) do
+                        {:ok, true}
+                      else
+                        copy_ctors(k - 1, book, d.ctors, params, MapSet.put(seen, n))
+                      end
+                    end
+                  end
+
+                _ ->
+                  is_data(k, book, t1, seen)
+              end
+
+            _ ->
+              is_data(k, book, t1, seen)
+          end
       end
+    end
+  end
+
+  defp copy_ctors(_k, _book, [], _params, _seen), do: {:ok, true}
+
+  defp copy_ctors(k, book, [c | cs], params, seen) do
+    case inst_params(k, book, c.type, params) do
+      {:ok, rest} ->
+        with {:ok, true} <- copy_tel(k, book, rest, seen) do
+          copy_ctors(k, book, cs, params, seen)
+        end
+
+      {:error, @out_of_fuel} = err ->
+        err
+
+      {:error, _} ->
+        {:ok, false}
+    end
+  end
+
+  defp copy_tel(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp copy_tel(k, book, t, seen) do
+    with {:ok, t1} <- whnf(k, book, t) do
+      case t1 do
+        {:pi, q, a, _x, b} ->
+          case Grade.kernel_qty(q) do
+            :erased ->
+              copy_tel(k - 1, book, b, seen)
+
+            :reuse ->
+              with {:ok, true} <- is_copy(k - 1, book, a, seen) do
+                copy_tel(k - 1, book, b, seen)
+              end
+
+            _ ->
+              with {:ok, true} <- is_data(k - 1, book, a, seen) do
+                copy_tel(k - 1, book, b, seen)
+              end
+          end
+
+        _ ->
+          {:ok, true}
+      end
+    end
+  end
+
+  defp all_copy(_k, _book, [], _seen), do: {:ok, true}
+
+  defp all_copy(k, book, [a | as], seen) do
+    case is_copy(k, book, a, seen) do
+      {:ok, true} -> all_copy(k, book, as, seen)
+      other -> other
     end
   end
 

@@ -37,6 +37,44 @@ defmodule Muro.BufTest do
       assert msg =~ "+ requires a copyable type"
     end
 
+    test "allows + binder on a data type whose function field is + reusable, while still refusing affine captures and withBuf return" do
+      ok_src = """
+      data FBoxPlus : Type where
+        fboxp : Π (+ f : Nat → Nat) → FBoxPlus
+
+      def dupFBoxPlus : run Π (+ x : FBoxPlus) → FBoxPlus × FBoxPlus :=
+        λ (+ x : FBoxPlus) → (x, x)
+      """
+
+      assert :ok = check_src(ok_src)
+
+      # Constructing FBoxPlus with a closure capturing an affine Buf must still be refused.
+      bad_capture = """
+      data FBoxPlus : Type where
+        fboxp : Π (+ f : U64 → U64) → FBoxPlus
+
+      def leak : run Π (b : Buf U64) → FBoxPlus × FBoxPlus :=
+        λ (b : Buf U64) →
+          (λ (+ x : FBoxPlus) → (x, x))
+            (fboxp (λ (_ : U64) → fst (bufLen b)))
+      """
+
+      assert {:error, msg} = check_src(bad_capture)
+      assert msg =~ "affine variable used as reusable"
+
+      # FBoxPlus is copyable, not first-order Data, so withBuf still refuses returning it.
+      bad_ret = """
+      data FBoxPlus : Type where
+        fboxp : Π (+ f : Nat → Nat) → FBoxPlus
+
+      def badWith : run FBoxPlus :=
+        withBuf U64 (toU64 1) (toU64 0) FBoxPlus (λ (_ : Buf U64) → fboxp (λ (n : Nat) → n))
+      """
+
+      assert {:error, msg} = check_src(bad_ret)
+      assert msg =~ "withBuf result type must be Data"
+    end
+
     test "allows + binder on a data type whose non-Data field is erased" do
       src = """
       data ErasedStream : Type where

@@ -74,12 +74,12 @@ pages:
   - file: library.md
     slug: library
     title: Library
-    summary: The ordinary library, imported as std:. Bool, excluded middle, Le, List, Maybe, comparison, a proved priority queue, a binary successor, and unsigned word arithmetic.
+    summary: The ordinary library, imported as std:. Bool, excluded middle, branch-free compare-exchange and odd-even networks, finite vectors and GPU combinators, kernel spaces and those combinators, Le, List, Maybe, comparison, dependent paths and walled set-quotients, a proved priority queue, computable Cauchy reals and dyadic/real quotients, classical reals with completeness and an erased bridge, a binary successor, and unsigned word arithmetic.
     section: Language
   - file: reals.md
     slug: reals
     title: Reals
-    summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
+    summary: Computable Cauchy Real in run and walled QDyad/QReal set-quotients (std:real-comp.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
     section: Language
   - file: gpu.md
     slug: gpu
