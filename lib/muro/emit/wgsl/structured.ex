@@ -14,6 +14,7 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   @wg 64
   @max_groups 65_535
+  @u32_max 4_294_967_295
   @trust "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
 
   @wgsl_kw ~w(
@@ -34,7 +35,10 @@ defmodule Muro.Emit.Wgsl.Structured do
 
     case check_hard_forbidden(defn.type) || check_hard_forbidden(defn.body) do
       nil ->
-        build_kernel(Muro.Grade.erase(defn), ctx)
+        case build_kernel(Muro.Grade.erase(defn), ctx) do
+          {:error, {:nat_overflow, msg}} -> {:error, msg}
+          other -> other
+        end
 
       reason ->
         {:error, reason}
@@ -60,11 +64,22 @@ defmodule Muro.Emit.Wgsl.Structured do
         end)
       end)
 
+    # Identify standard Nat primitives by actual definition identity via Muro.Emit.NatPrim,
+    # never by bare name, so user redefinitions of pred/plus/minus/times compile as written.
+    nat_prims =
+      for name <- ~w(pred plus minus times),
+          Map.has_key?(run_map, name),
+          {:ok, op} <- [Muro.Emit.NatPrim.op_of(name, book)],
+          into: %{} do
+        {name, op}
+      end
+
     %{
       book: book,
       data: data_map,
       runs: run_map,
-      ctors: ctor_map
+      ctors: ctor_map,
+      nat_prims: nat_prims
     }
   end
 
@@ -537,6 +552,7 @@ defmodule Muro.Emit.Wgsl.Structured do
       pair_order: [],
       fns: %{},
       fn_order: [],
+      fn_wgsl_names: MapSet.new(),
       compiling: MapSet.new()
     }
 
@@ -738,6 +754,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp wgsl_ty(:u8, _st), do: "u32"
   defp wgsl_ty(:u32, _st), do: "u32"
   defp wgsl_ty(:nat, _st), do: "u32"
+  defp wgsl_ty({:nat, _}, _st), do: "u32"
   defp wgsl_ty(:unit, _st), do: "u32"
   defp wgsl_ty(:f32, _st), do: "f32"
   defp wgsl_ty(:wbool, _st), do: "bool"
@@ -823,25 +840,38 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp compile_expr({:def, name}, env, exp, st, tail),
     do: compile_def_call(name, [], env, exp, st, tail)
 
-  defp compile_expr(:ze, _env, _exp, st, _tail), do: {:ok, [], "0u", :nat, st}
+  defp compile_expr(:ze, _env, _exp, st, _tail), do: {:ok, [], "0u", {:nat, 0}, st}
   defp compile_expr(:one, _env, _exp, st, _tail), do: {:ok, [], "0u", :unit, st}
 
   defp compile_expr({:nat, n}, _env, _exp, st, _tail) when is_integer(n) and n >= 0 do
-    if n < 4_294_967_296 do
-      {:ok, [], "#{n}u", :nat, st}
+    if n <= @u32_max do
+      {:ok, [], "#{n}u", {:nat, n}, st}
     else
-      {:error, "Nat literal #{n} exceeds u32 in WGSL fragment"}
+      {:error, {:nat_overflow, "Nat literal #{n} exceeds u32 in WGSL fragment"}}
     end
   end
 
   defp compile_expr({:su, inner}, env, _exp, st, _tail) do
     case nat_closed(inner) do
-      {:ok, n} when n + 1 < 4_294_967_296 ->
-        {:ok, [], "#{n + 1}u", :nat, st}
+      {:ok, n} when n + 1 <= @u32_max ->
+        {:ok, [], "#{n + 1}u", {:nat, n + 1}, st}
 
-      _ ->
-        with {:ok, ls, ex, :nat, st} <- compile_expr(inner, env, :nat, st, nil) do
-          {:ok, ls, "(#{ex} + 1u)", :nat, st}
+      {:ok, n} ->
+        {:error, {:nat_overflow, "Nat literal #{n + 1} exceeds u32 in WGSL fragment"}}
+
+      :error ->
+        with {:ok, ls, ex, nty, st} <- compile_expr(inner, env, :nat, st, nil),
+             true <- nat_ty?(nty) do
+          b = nat_bound(nty)
+
+          if b + 1 <= @u32_max do
+            {:ok, ls, "(#{ex} + 1u)", {:nat, b + 1}, st}
+          else
+            {:error, {:nat_overflow, "unbounded Nat suc is outside the WGSL fragment"}}
+          end
+        else
+          false -> {:error, "non-Nat operand to suc in WGSL fragment"}
+          {:error, _} = err -> err
         end
     end
   end
@@ -861,12 +891,16 @@ defmodule Muro.Emit.Wgsl.Structured do
         emit_word_lit(k, v, st)
 
       :error ->
-        with {:ok, ls, ex, :nat, st} <- compile_expr(n, env, :nat, st, nil) do
+        with {:ok, ls, ex, nty, st} <- compile_expr(n, env, :nat, st, nil),
+             true <- nat_ty?(nty) do
           case k do
             :u8 -> {:ok, ls, "(#{ex} & 255u)", :u8, st}
             :u32 -> {:ok, ls, ex, :u32, st}
             k64 -> {:ok, ls, "MuroU64(#{ex}, 0u)", k64, %{st | used_u64: true}}
           end
+        else
+          false -> {:error, "non-Nat operand to word conversion in WGSL fragment"}
+          {:error, _} = err -> err
         end
     end
   end
@@ -958,8 +992,12 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp compile_expr({:word, op, [x, amt]}, env, exp, st, _tail) when op in [:shl, :shr] do
     with {:ok, l1, e1, k, st} <- compile_expr(x, env, exp, st, nil),
-         {:ok, l2, ea, :nat, st} <- compile_expr(amt, env, :nat, st, nil) do
+         {:ok, l2, ea, aty, st} <- compile_expr(amt, env, :nat, st, nil),
+         true <- nat_ty?(aty) do
       emit_word_shift(op, k, l1 ++ l2, e1, ea, st)
+    else
+      false -> {:error, "non-Nat shift amount in WGSL fragment"}
+      {:error, _} = err -> err
     end
   end
 
@@ -1006,10 +1044,12 @@ defmodule Muro.Emit.Wgsl.Structured do
 
     with {:ok, l1, e1, ta, st} <- compile_expr(a, env, ea, st, nil),
          {:ok, l2, e2, tb, st} <- compile_expr(b, env, eb, st, nil) do
-      pty = {:pair, ta, tb}
+      ta_s = strip_nat_bound(ta)
+      tb_s = strip_nat_bound(tb)
+      pty = {:pair, ta_s, tb_s}
       st = register_type(pty, st)
       pname = wgsl_ty(pty, st)
-      {:ok, l1 ++ l2, "#{pname}(#{to_store_expr(e1, ta)}, #{to_store_expr(e2, tb)})", pty, st}
+      {:ok, l1 ++ l2, "#{pname}(#{to_store_expr(e1, ta_s)}, #{to_store_expr(e2, tb_s)})", pty, st}
     end
   end
 
@@ -1054,7 +1094,7 @@ defmodule Muro.Emit.Wgsl.Structured do
       {vvar, st} = fresh_tmp(safe_ident(vname), st)
       setup = sl ++ ["let #{otmp} = #{se};"]
       env_some = Map.put(env, vname, {:val, vvar, k})
-      some_pre = ["let #{vvar}: #{wgsl_ty(k, st)} = #{otmp}.val;"]
+      some_pre = ["let #{vvar}: #{wgsl_ty(k, st)} = #{from_store_expr("#{otmp}.val", k)};"]
 
       compile_if_else_pre(
         setup,
@@ -1073,19 +1113,35 @@ defmodule Muro.Emit.Wgsl.Structured do
   end
 
   defp compile_expr({:mnat, scrut, _mv, _mot, zbody, pred_name, sbody}, env, exp, st, tail) do
-    with {:ok, sl, se, :nat, st} <- compile_expr(scrut, env, :nat, st, nil) do
+    with {:ok, sl, se, sty, st} <- compile_expr(scrut, env, :nat, st, nil),
+         true <- nat_ty?(sty) do
+      sb = nat_bound(sty)
+      pred_b = max(sb - 1, 0)
       {ntmp, st} = fresh_tmp("nat", st)
       {pvar, st} = fresh_tmp(safe_ident(pred_name), st)
       setup = sl ++ ["let #{ntmp}: u32 = #{se};"]
-      env_suc = Map.put(env, pred_name, {:val, pvar, :nat})
       suc_pre = ["let #{pvar}: u32 = (#{ntmp} - 1u);"]
 
-      # Track pred_var binding when scrutinizing the loop's rem parameter.
-      tail_suc =
+      # Track pred_var binding when scrutinizing the loop's rem parameter, and tighten
+      # step-by-1 counter bounds inside the rem >= 1 branch (c + rem <= B_c + B_rem => c <= B_c + B_rem - 1).
+      {tail_suc, env_suc_base} =
         case tail do
-          %{rem_var: rvar} when se == rvar -> Map.put(tail, :pred_var, pvar)
-          other -> other
+          %{rem_var: rvar, step_counters: sc} when se == rvar ->
+            tightened =
+              Enum.reduce(sc, env, fn {cname, {c_var, c_suc_bound}}, eacc ->
+                case Map.get(eacc, cname) do
+                  {:val, ^c_var, _} -> Map.put(eacc, cname, {:val, c_var, {:nat, c_suc_bound}})
+                  _ -> eacc
+                end
+              end)
+
+            {Map.put(tail, :pred_var, pvar), tightened}
+
+          other ->
+            {other, env}
         end
+
+      env_suc = Map.put(env_suc_base, pred_name, {:val, pvar, {:nat, pred_b}})
 
       compile_if_else_pre(
         setup,
@@ -1101,6 +1157,9 @@ defmodule Muro.Emit.Wgsl.Structured do
         tail,
         tail_suc
       )
+    else
+      false -> {:error, "non-Nat match scrutinee in WGSL fragment"}
+      {:error, _} = err -> err
     end
   end
 
@@ -1116,10 +1175,22 @@ defmodule Muro.Emit.Wgsl.Structured do
       {:ok, ref_kind, ref_expr, root_id, {:struct, _name, cname, fields}} ->
         case Enum.find(branches, fn {c, _, _} -> c == cname end) do
           {_, binders, body} ->
-            {bind_lines, env2, st} =
-              bind_struct_fields_ref(ref_kind, ref_expr, root_id, binders, fields, body, env, st)
+            %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+            live_mask = ctor_live_mask(ctor)
 
-            with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+            with {:ok, bind_lines, env2, st} <-
+                   bind_struct_fields_ref(
+                     ref_kind,
+                     ref_expr,
+                     root_id,
+                     binders,
+                     live_mask,
+                     fields,
+                     body,
+                     env,
+                     st
+                   ),
+                 {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
               {:ok, bind_lines ++ bl, be, rty, st}
             end
 
@@ -1133,23 +1204,33 @@ defmodule Muro.Emit.Wgsl.Structured do
             {:struct, _name, cname, fields} ->
               case Enum.find(branches, fn {c, _, _} -> c == cname end) do
                 {_, binders, body} ->
+                  %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+                  live_mask = ctor_live_mask(ctor)
                   {dtmp, st} = fresh_tmp("d", st)
 
                   if large_struct_ty?(sty) do
                     st = register_type(sty, st)
                     decl = "var #{dtmp}: #{wgsl_ty(sty, st)} = #{se};"
 
-                    {bind_lines, env2, st} =
-                      bind_struct_fields_ref(:var_val, dtmp, dtmp, binders, fields, body, env, st)
-
-                    with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+                    with {:ok, bind_lines, env2, st} <-
+                           bind_struct_fields_ref(
+                             :var_val,
+                             dtmp,
+                             dtmp,
+                             binders,
+                             live_mask,
+                             fields,
+                             body,
+                             env,
+                             st
+                           ),
+                         {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
                       {:ok, sl ++ [decl] ++ bind_lines ++ bl, be, rty, st}
                     end
                   else
-                    {bind_lines, env2, st} =
-                      bind_struct_fields(dtmp, binders, fields, body, env, st)
-
-                    with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+                    with {:ok, bind_lines, env2, st} <-
+                           bind_struct_fields(dtmp, binders, live_mask, fields, body, env, st),
+                         {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
                       {:ok, sl ++ ["let #{dtmp} = #{se};"] ++ bind_lines ++ bl, be, rty, st}
                     end
                   end
@@ -1185,52 +1266,55 @@ defmodule Muro.Emit.Wgsl.Structured do
       {{:lam, _, _, _, _} = lam, args} ->
         compile_applied_lams(lam, args, env, exp, st, tail)
 
-      {{:var, "fin32"}, [_n, i]} ->
-        case i do
-          {:var, name} ->
-            case Map.get(env, name) do
-              {:index, ex, :u32} -> {:ok, [], ex, :u32, st}
-              _ -> {:error, "unsupported fin32 in WGSL fragment"}
-            end
-
-          _ ->
-            {:error, "unsupported fin32 in WGSL fragment"}
-        end
-
-      {{:var, "fst"}, [arg]} ->
-        with {:ok, ls, ex, {:pair, ta, _tb}, st} <- compile_expr(arg, env, nil, st, nil) do
-          {:ok, ls, from_store_expr("(#{ex}).fst", ta), ta, st}
-        end
-
-      {{:var, "snd"}, [arg]} ->
-        with {:ok, ls, ex, {:pair, _ta, tb}, st} <- compile_expr(arg, env, nil, st, nil) do
-          {:ok, ls, from_store_expr("(#{ex}).snd", tb), tb, st}
-        end
-
-      {{:var, "pred"}, [arg]} ->
-        with {:ok, ls, ex, :nat, st} <- compile_expr(arg, env, :nat, st, nil) do
-          {:ok, ls, "select((#{ex} - 1u), 0u, (#{ex} == 0u))", :nat, st}
-        end
-
-      {{:var, "plus"}, [a, b]} ->
-        with {:ok, l1, e1, :nat, st} <- compile_expr(a, env, :nat, st, nil),
-             {:ok, l2, e2, :nat, st} <- compile_expr(b, env, :nat, st, nil) do
-          {:ok, l1 ++ l2, "(#{e1} + #{e2})", :nat, st}
-        end
-
-      {{:var, "minus"}, [a, b]} ->
-        with {:ok, l1, e1, :nat, st} <- compile_expr(a, env, :nat, st, nil),
-             {:ok, l2, e2, :nat, st} <- compile_expr(b, env, :nat, st, nil) do
-          {:ok, l1 ++ l2, "select((#{e1} - #{e2}), 0u, (#{e1} <= #{e2}))", :nat, st}
-        end
-
-      {{:var, "times"}, [a, b]} ->
-        with {:ok, l1, e1, :nat, st} <- compile_expr(a, env, :nat, st, nil),
-             {:ok, l2, e2, :nat, st} <- compile_expr(b, env, :nat, st, nil) do
-          {:ok, l1 ++ l2, "(#{e1} * #{e2})", :nat, st}
-        end
-
       {{:var, name}, args} ->
+        if Map.has_key?(env, name) do
+          {:error, "higher-order application is outside the WGSL fragment"}
+        else
+          compile_named_app(name, args, env, exp, st, tail)
+        end
+
+      {{:def, name}, args} ->
+        compile_named_app(name, args, env, exp, st, tail)
+
+      _ ->
+        {:error, "higher-order application is outside the WGSL fragment"}
+    end
+  end
+
+  defp compile_expr(_, _env, _exp, _st, _tail),
+    do: {:error, "non-scalar body is outside the U32 fragment"}
+
+  defp compile_named_app("fin32", [_n, i], env, _exp, st, _tail) do
+    case i do
+      {:var, name} ->
+        case Map.get(env, name) do
+          {:index, ex, :u32} -> {:ok, [], ex, :u32, st}
+          _ -> {:error, "unsupported fin32 in WGSL fragment"}
+        end
+
+      _ ->
+        {:error, "unsupported fin32 in WGSL fragment"}
+    end
+  end
+
+  defp compile_named_app("fst", [arg], env, _exp, st, _tail) do
+    with {:ok, ls, ex, {:pair, ta, _tb}, st} <- compile_expr(arg, env, nil, st, nil) do
+      {:ok, ls, from_store_expr("(#{ex}).fst", ta), ta, st}
+    end
+  end
+
+  defp compile_named_app("snd", [arg], env, _exp, st, _tail) do
+    with {:ok, ls, ex, {:pair, _ta, tb}, st} <- compile_expr(arg, env, nil, st, nil) do
+      {:ok, ls, from_store_expr("(#{ex}).snd", tb), tb, st}
+    end
+  end
+
+  defp compile_named_app(name, args, env, exp, st, tail) do
+    case Map.fetch(st.ctx.nat_prims, name) do
+      {:ok, op} ->
+        compile_nat_prim(op, args, env, st)
+
+      :error ->
         cond do
           Map.has_key?(st.ctx.ctors, name) ->
             compile_ctor_app(name, args, env, st)
@@ -1241,17 +1325,71 @@ defmodule Muro.Emit.Wgsl.Structured do
           true ->
             {:error, "unknown call #{name} in WGSL fragment"}
         end
-
-      {{:def, name}, args} ->
-        compile_def_call(name, args, env, exp, st, tail)
-
-      _ ->
-        {:error, "higher-order application is outside the WGSL fragment"}
     end
   end
 
-  defp compile_expr(_, _env, _exp, _st, _tail),
-    do: {:error, "non-scalar body is outside the U32 fragment"}
+  defp compile_nat_prim(:pred, [arg], env, st) do
+    with {:ok, ls, ex, nty, st} <- compile_expr(arg, env, :nat, st, nil),
+         true <- nat_ty?(nty) do
+      b = max(nat_bound(nty) - 1, 0)
+      {:ok, ls, "select((#{ex} - 1u), 0u, (#{ex} == 0u))", {:nat, b}, st}
+    else
+      false -> {:error, "non-Nat operand to pred in WGSL fragment"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp compile_nat_prim(:minus, [a, b], env, st) do
+    with {:ok, l1, e1, t1, st} <- compile_expr(a, env, :nat, st, nil),
+         true <- nat_ty?(t1),
+         {:ok, l2, e2, t2, st} <- compile_expr(b, env, :nat, st, nil),
+         true <- nat_ty?(t2) do
+      ba = nat_bound(t1)
+      {:ok, l1 ++ l2, "select((#{e1} - #{e2}), 0u, (#{e1} <= #{e2}))", {:nat, ba}, st}
+    else
+      false -> {:error, "non-Nat operand to minus in WGSL fragment"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp compile_nat_prim(:plus, [a, b], env, st) do
+    with {:ok, l1, e1, t1, st} <- compile_expr(a, env, :nat, st, nil),
+         true <- nat_ty?(t1),
+         {:ok, l2, e2, t2, st} <- compile_expr(b, env, :nat, st, nil),
+         true <- nat_ty?(t2) do
+      sum_bound = nat_bound(t1) + nat_bound(t2)
+
+      if sum_bound <= @u32_max do
+        {:ok, l1 ++ l2, "(#{e1} + #{e2})", {:nat, sum_bound}, st}
+      else
+        {:error, {:nat_overflow, "unbounded Nat plus is outside the WGSL fragment"}}
+      end
+    else
+      false -> {:error, "non-Nat operand to plus in WGSL fragment"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp compile_nat_prim(:times, [a, b], env, st) do
+    with {:ok, l1, e1, t1, st} <- compile_expr(a, env, :nat, st, nil),
+         true <- nat_ty?(t1),
+         {:ok, l2, e2, t2, st} <- compile_expr(b, env, :nat, st, nil),
+         true <- nat_ty?(t2) do
+      prod_bound = nat_bound(t1) * nat_bound(t2)
+
+      if prod_bound <= @u32_max do
+        {:ok, l1 ++ l2, "(#{e1} * #{e2})", {:nat, prod_bound}, st}
+      else
+        {:error, {:nat_overflow, "unbounded Nat times is outside the WGSL fragment"}}
+      end
+    else
+      false -> {:error, "non-Nat operand to times in WGSL fragment"}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp compile_nat_prim(op, _args, _env, _st),
+    do: {:error, "unsupported arity for Nat primitive #{op} in WGSL fragment"}
 
   defp direct_struct_ref({:ann, e, _}, env), do: direct_struct_ref(e, env)
 
@@ -1265,60 +1403,95 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp direct_struct_ref(_, _env), do: :none
 
-  defp bind_struct_fields_ref(ref_kind, ref_expr, root_id, binders, fields, body, env, st) do
-    live_binders =
-      if length(binders) == length(fields), do: binders, else: Enum.take(binders, -length(fields))
-
-    base = if ref_kind == :ptr, do: "(*#{ref_expr})", else: ref_expr
-
-    live_binders
-    |> Enum.zip(fields)
-    |> Enum.with_index()
-    |> Enum.reduce({[], env, st}, fn {{bname, {_fname, fty}}, i}, {lines, env_acc, st_acc} ->
-      if bname == "_" or not mentions_var?(bname, body) do
-        {lines, env_acc, st_acc}
-      else
-        st_acc = register_type(fty, st_acc)
-        {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
-
-        if large_struct_ty?(fty) do
-          line = "let #{v} = &(#{base}.f#{i});"
-          {lines ++ [line], Map.put(env_acc, bname, {:ptr, v, root_id, fty}), st_acc}
-        else
-          line = "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{base}.f#{i}", fty)};"
-          {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
-        end
-      end
-    end)
+  defp ctor_live_mask(ctor) do
+    ctor.type |> pi_qtys() |> Enum.map(&(&1 != :erased))
   end
 
-  defp bind_struct_fields(dtmp, binders, fields, body, env, st) do
-    live_binders =
-      if length(binders) == length(fields) do
-        binders
-      else
-        Enum.take(binders, -length(fields))
-      end
+  defp extract_live_binders(binders, live_mask, fields) do
+    cond do
+      length(binders) == length(live_mask) ->
+        live = filter_live(binders, live_mask)
 
-    live_binders
-    |> Enum.zip(fields)
-    |> Enum.with_index()
-    |> Enum.reduce({[], env, st}, fn {{bname, {_fname, fty}}, i}, {lines, env_acc, st_acc} ->
-      if bname == "_" or not mentions_var?(bname, body) do
-        {lines, env_acc, st_acc}
-      else
-        st_acc = register_type(fty, st_acc)
-        {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+        if length(live) == length(fields),
+          do: {:ok, live},
+          else: {:error, "constructor pattern arity mismatch"}
 
-        if large_struct_ty?(fty) do
-          line = "var #{v}: #{wgsl_ty(fty, st_acc)} = #{dtmp}.f#{i};"
-          {lines ++ [line], Map.put(env_acc, bname, {:var_val, v, fty}), st_acc}
-        else
-          line = "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{dtmp}.f#{i}", fty)};"
-          {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
-        end
-      end
-    end)
+      length(binders) == length(fields) and Enum.all?(live_mask, & &1) ->
+        {:ok, binders}
+
+      true ->
+        {:error, "constructor pattern arity mismatch"}
+    end
+  end
+
+  defp bind_struct_fields_ref(
+         ref_kind,
+         ref_expr,
+         root_id,
+         binders,
+         live_mask,
+         fields,
+         body,
+         env,
+         st
+       ) do
+    with {:ok, live_binders} <- extract_live_binders(binders, live_mask, fields) do
+      base = if ref_kind == :ptr, do: "(*#{ref_expr})", else: ref_expr
+
+      {lines, env2, st2} =
+        live_binders
+        |> Enum.zip(fields)
+        |> Enum.with_index()
+        |> Enum.reduce({[], env, st}, fn {{bname, {_fname, fty}}, i}, {lines, env_acc, st_acc} ->
+          if bname == "_" or not mentions_var?(bname, body) do
+            {lines, env_acc, st_acc}
+          else
+            st_acc = register_type(fty, st_acc)
+            {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+
+            if large_struct_ty?(fty) do
+              line = "let #{v} = &(#{base}.f#{i});"
+              {lines ++ [line], Map.put(env_acc, bname, {:ptr, v, root_id, fty}), st_acc}
+            else
+              line =
+                "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{base}.f#{i}", fty)};"
+
+              {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
+            end
+          end
+        end)
+
+      {:ok, lines, env2, st2}
+    end
+  end
+
+  defp bind_struct_fields(dtmp, binders, live_mask, fields, body, env, st) do
+    with {:ok, live_binders} <- extract_live_binders(binders, live_mask, fields) do
+      {lines, env2, st2} =
+        live_binders
+        |> Enum.zip(fields)
+        |> Enum.with_index()
+        |> Enum.reduce({[], env, st}, fn {{bname, {_fname, fty}}, i}, {lines, env_acc, st_acc} ->
+          if bname == "_" or not mentions_var?(bname, body) do
+            {lines, env_acc, st_acc}
+          else
+            st_acc = register_type(fty, st_acc)
+            {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+
+            if large_struct_ty?(fty) do
+              line = "var #{v}: #{wgsl_ty(fty, st_acc)} = #{dtmp}.f#{i};"
+              {lines ++ [line], Map.put(env_acc, bname, {:var_val, v, fty}), st_acc}
+            else
+              line =
+                "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{dtmp}.f#{i}", fty)};"
+
+              {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
+            end
+          end
+        end)
+
+      {:ok, lines, env2, st2}
+    end
   end
 
   defp compile_applied_lams(lam, args, env, exp, st, tail) do
@@ -1342,8 +1515,11 @@ defmodule Muro.Emit.Wgsl.Structured do
                 {:cont,
                  {:ok, lines ++ al ++ [line], vals ++ [{bname, {:var_val, v, bty}}], st_acc}}
               else
+                bound_ty = if bty == :nat, do: aty, else: bty
                 line = "let #{v}: #{wgsl_ty(bty, st_acc)} = #{ae};"
-                {:cont, {:ok, lines ++ al ++ [line], vals ++ [{bname, {:val, v, bty}}], st_acc}}
+
+                {:cont,
+                 {:ok, lines ++ al ++ [line], vals ++ [{bname, {:val, v, bound_ty}}], st_acc}}
               end
             else
               {:error, _} = err -> {:halt, err}
@@ -1458,19 +1634,19 @@ defmodule Muro.Emit.Wgsl.Structured do
     else
       with {:ok, tl, te, tty, st} <- compile_expr(tbody, t_env, exp, st, nil),
            {:ok, fl, fe, fty, st} <- compile_expr(fbody, f_env, exp || tty, st, nil),
-           :ok <- check_type_compat(tty, fty) do
-        st = register_type(tty, st)
+           {:ok, rty} <- merge_branch_ty(tty, fty) do
+        st = register_type(rty, st)
         {res_var, st} = fresh_tmp("if", st)
 
         lines =
           setup ++
-            ["var #{res_var}: #{wgsl_ty(tty, st)};", "if (#{cond_expr}) {"] ++
+            ["var #{res_var}: #{wgsl_ty(rty, st)};", "if (#{cond_expr}) {"] ++
             indent(t_pre ++ tl ++ ["#{res_var} = #{te};"]) ++
             ["} else {"] ++
             indent(f_pre ++ fl ++ ["#{res_var} = #{fe};"]) ++
             ["}"]
 
-        {:ok, lines, res_var, tty, st}
+        {:ok, lines, res_var, rty, st}
       end
     end
   end
@@ -1481,16 +1657,41 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp finish_tail_branch(lines, expr, _loop_tail),
     do: lines ++ ["_muro_ret = #{expr};", "break;"]
 
-  defp unify_branch_ty(:tail, :tail, exp) when exp != nil, do: {:ok, exp}
+  defp unify_branch_ty(:tail, :tail, _exp), do: {:ok, :tail}
   defp unify_branch_ty(:tail, ty, _exp) when ty != :tail, do: {:ok, ty}
   defp unify_branch_ty(ty, :tail, _exp) when ty != :tail, do: {:ok, ty}
-  defp unify_branch_ty(t1, t2, _exp), do: with(:ok <- check_type_compat(t1, t2), do: {:ok, t1})
+  defp unify_branch_ty(t1, t2, _exp), do: merge_branch_ty(t1, t2)
+
+  defp merge_branch_ty(t1, t2) do
+    cond do
+      nat_ty?(t1) and nat_ty?(t2) ->
+        {:ok, {:nat, max(nat_bound(t1), nat_bound(t2))}}
+
+      true ->
+        with :ok <- check_type_compat(t1, t2), do: {:ok, strip_nat_bound(t1)}
+    end
+  end
+
+  defp enum_branch_ok?(cname, binders, st) do
+    case Map.get(st.ctx.ctors, cname) do
+      %{ctor: ctor} ->
+        mask = ctor_live_mask(ctor)
+        binders == [] or (length(binders) == length(mask) and filter_live(binders, mask) == [])
+
+      nil ->
+        binders == []
+    end
+  end
 
   defp compile_enum_chain(setup, _etmp, [{cname, _idx}], branches, env, exp, st, tail) do
     case Enum.find(branches, fn {c, _, _} -> c == cname end) do
-      {_, [], body} ->
-        with {:ok, bl, be, rty, st} <- compile_expr(body, env, exp, st, tail) do
-          {:ok, setup ++ bl, be, rty, st}
+      {_, binders, body} ->
+        if enum_branch_ok?(cname, binders, st) do
+          with {:ok, bl, be, rty, st} <- compile_expr(body, env, exp, st, tail) do
+            {:ok, setup ++ bl, be, rty, st}
+          end
+        else
+          {:error, "missing enum branch #{cname}"}
         end
 
       _ ->
@@ -1500,39 +1701,43 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp compile_enum_chain(setup, etmp, [{cname, idx} | rest], branches, env, exp, st, tail) do
     case Enum.find(branches, fn {c, _, _} -> c == cname end) do
-      {_, [], tbody} ->
-        if tail != nil do
-          with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, tail),
-               {:ok, rl, re, rty, st} <-
-                 compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, tail),
-               {:ok, uty} <- unify_branch_ty(tty, rty, exp) do
-            lines =
-              setup ++
-                ["if (#{etmp} == #{idx}u) {"] ++
-                indent(finish_tail_branch(tl, te, tail)) ++
-                ["} else {"] ++
-                indent(finish_tail_branch(rl, re, tail)) ++
-                ["}"]
-
-            {:ok, lines, :tail_done, uty, st}
-          end
+      {_, binders, tbody} ->
+        if not enum_branch_ok?(cname, binders, st) do
+          {:error, "missing enum branch #{cname}"}
         else
-          with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, nil),
-               {:ok, rl, re, rty, st} <-
-                 compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, nil),
-               :ok <- check_type_compat(tty, rty) do
-            st = register_type(tty, st)
-            {res_var, st} = fresh_tmp("sw", st)
+          if tail != nil do
+            with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, tail),
+                 {:ok, rl, re, rty, st} <-
+                   compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, tail),
+                 {:ok, uty} <- unify_branch_ty(tty, rty, exp) do
+              lines =
+                setup ++
+                  ["if (#{etmp} == #{idx}u) {"] ++
+                  indent(finish_tail_branch(tl, te, tail)) ++
+                  ["} else {"] ++
+                  indent(finish_tail_branch(rl, re, tail)) ++
+                  ["}"]
 
-            lines =
-              setup ++
-                ["var #{res_var}: #{wgsl_ty(tty, st)};", "if (#{etmp} == #{idx}u) {"] ++
-                indent(tl ++ ["#{res_var} = #{te};"]) ++
-                ["} else {"] ++
-                indent(rl ++ ["#{res_var} = #{re};"]) ++
-                ["}"]
+              {:ok, lines, :tail_done, uty, st}
+            end
+          else
+            with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, nil),
+                 {:ok, rl, re, rty, st} <-
+                   compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, nil),
+                 {:ok, uty} <- merge_branch_ty(tty, rty) do
+              st = register_type(uty, st)
+              {res_var, st} = fresh_tmp("sw", st)
 
-            {:ok, lines, res_var, tty, st}
+              lines =
+                setup ++
+                  ["var #{res_var}: #{wgsl_ty(uty, st)};", "if (#{etmp} == #{idx}u) {"] ++
+                  indent(tl ++ ["#{res_var} = #{te};"]) ++
+                  ["} else {"] ++
+                  indent(rl ++ ["#{res_var} = #{re};"]) ++
+                  ["}"]
+
+              {:ok, lines, res_var, uty, st}
+            end
           end
         end
 
@@ -1560,8 +1765,12 @@ defmodule Muro.Emit.Wgsl.Structured do
           case rem_arg do
             {:var, vname} when map_size(env) > 0 ->
               case Map.get(env, vname) do
-                {:val, ^pred_var, :nat} ->
-                  emit_tail_continue(live_args, tparams, env, st)
+                {:val, ^pred_var, nty} ->
+                  if nat_ty?(nty) do
+                    emit_tail_continue(live_args, tparams, env, st)
+                  else
+                    {:error, "recursion is outside the WGSL fragment"}
+                  end
 
                 _ ->
                   {:error, "recursion is outside the WGSL fragment"}
@@ -1573,22 +1782,25 @@ defmodule Muro.Emit.Wgsl.Structured do
         end
 
       _ ->
-        with {:ok, fmeta, st} <- ensure_fn(name, st) do
-          live_args = filter_live(args, fmeta.live_mask)
+        with {:ok, sig} <- fn_sig(name, st) do
+          live_args = filter_live(args, sig.live_mask)
 
-          if length(live_args) != length(fmeta.params) do
+          if length(live_args) != length(sig.params) do
             {:error, "call #{name} arity mismatch"}
           else
             compiled =
               live_args
-              |> Enum.zip(fmeta.params)
-              |> Enum.reduce_while({:ok, [], [], MapSet.new(), st}, fn {arg, {_pn, pty}},
-                                                                       {:ok, ls, es, used_roots,
-                                                                        st_a} ->
+              |> Enum.zip(sig.params)
+              |> Enum.with_index()
+              |> Enum.reduce_while({:ok, [], [], MapSet.new(), %{}, st}, fn {{arg, {_pn, pty}},
+                                                                             idx},
+                                                                            {:ok, ls, es,
+                                                                             used_roots, nbounds,
+                                                                             st_a} ->
                 if large_struct_ty?(pty) do
                   case direct_ptr_arg(arg, pty, env, used_roots) do
                     {:ok, pexpr, used_roots2} ->
-                      {:cont, {:ok, ls, es ++ [pexpr], used_roots2, st_a}}
+                      {:cont, {:ok, ls, es ++ [pexpr], used_roots2, nbounds, st_a}}
 
                     :copy ->
                       with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, pty, st_a, nil),
@@ -1596,7 +1808,9 @@ defmodule Muro.Emit.Wgsl.Structured do
                         st_a = register_type(pty, st_a)
                         {tmp, st_a} = fresh_tmp("arg", st_a)
                         decl = "var #{tmp}: #{wgsl_ty(pty, st_a)} = #{ae};"
-                        {:cont, {:ok, ls ++ al ++ [decl], es ++ ["&#{tmp}"], used_roots, st_a}}
+
+                        {:cont,
+                         {:ok, ls ++ al ++ [decl], es ++ ["&#{tmp}"], used_roots, nbounds, st_a}}
                       else
                         {:error, _} = err -> {:halt, err}
                       end
@@ -1604,15 +1818,21 @@ defmodule Muro.Emit.Wgsl.Structured do
                 else
                   with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, pty, st_a, nil),
                        :ok <- check_type_compat(aty, pty) do
-                    {:cont, {:ok, ls ++ al, es ++ [ae], used_roots, st_a}}
+                    nbounds2 =
+                      if pty == :nat,
+                        do: Map.put(nbounds, idx, nat_bound(aty)),
+                        else: nbounds
+
+                    {:cont, {:ok, ls ++ al, es ++ [ae], used_roots, nbounds2, st_a}}
                   else
                     {:error, _} = err -> {:halt, err}
                   end
                 end
               end)
 
-            with {:ok, ls, es, _used_roots, st} <- compiled do
-              {:ok, ls, "#{fmeta.wgsl_name}(#{Enum.join(es, ", ")})", fmeta.ret_ty, st}
+            with {:ok, ls, es, _used_roots, arg_nat_bounds, st} <- compiled,
+                 {:ok, fmeta, st} <- ensure_fn(name, sig, arg_nat_bounds, st) do
+              {:ok, ls, "#{fmeta.wgsl_name}(#{Enum.join(es, ", ")})", fmeta.ret_ty_bounded, st}
             end
           end
         end
@@ -1672,11 +1892,8 @@ defmodule Muro.Emit.Wgsl.Structured do
     end
   end
 
-  defp ensure_fn(name, st) do
+  defp fn_sig(name, st) do
     cond do
-      Map.has_key?(st.fns, name) ->
-        {:ok, Map.fetch!(st.fns, name), st}
-
       MapSet.member?(st.compiling, name) ->
         {:error, "recursion is outside the U32 fragment"}
 
@@ -1688,7 +1905,26 @@ defmodule Muro.Emit.Wgsl.Structured do
 
         case check_hard_forbidden(defn.type) || check_hard_forbidden(defn.body) do
           nil ->
-            compile_def(defn, st)
+            {lam_params, body} = lams(defn.body)
+            {pi_params, ret_ast} = pis(defn.type)
+
+            if length(lam_params) != length(pi_params) do
+              {:error, "function #{name} is partially abstracted"}
+            else
+              live_mask = Enum.map(pi_params, fn {q, _, _} -> q != :erased end)
+
+              with {:ok, ret_ty} <- resolve_ty(ret_ast, st.ctx),
+                   {:ok, live_params} <- resolve_live_params(lam_params, pi_params, st.ctx) do
+                {:ok,
+                 %{
+                   defn: defn,
+                   body: body,
+                   live_mask: live_mask,
+                   params: live_params,
+                   ret_ty: ret_ty
+                 }}
+              end
+            end
 
           reason ->
             {:error, reason}
@@ -1696,56 +1932,102 @@ defmodule Muro.Emit.Wgsl.Structured do
     end
   end
 
-  defp compile_def(defn, st) do
-    name = defn.name
-    {lam_params, body} = lams(defn.body)
-    {pi_params, ret_ast} = pis(defn.type)
+  defp ensure_fn(name, sig, arg_nat_bounds, st) do
+    sorted_bounds = Enum.sort(arg_nat_bounds)
+    all_max? = Enum.all?(sorted_bounds, fn {_i, b} -> b >= @u32_max end)
+    spec_key = if all_max?, do: {name, :generic}, else: {name, sorted_bounds}
 
-    if length(lam_params) != length(pi_params) do
-      {:error, "function #{name} is partially abstracted"}
-    else
-      live_mask = Enum.map(pi_params, fn {q, _, _} -> q != :erased end)
+    cond do
+      Map.has_key?(st.fns, {name, :generic}) and
+          (sig.ret_ty != :nat or nat_bound(st.fns[{name, :generic}].ret_ty_bounded) < @u32_max or
+             all_max?) ->
+        {:ok, Map.fetch!(st.fns, {name, :generic}), st}
 
-      with {:ok, ret_ty} <- resolve_ty(ret_ast, st.ctx),
-           {:ok, live_params} <- resolve_live_params(lam_params, pi_params, st.ctx) do
-        st = register_type(ret_ty, st)
-        st = Enum.reduce(live_params, st, fn {_pn, pty}, acc -> register_type(pty, acc) end)
-        wgsl_name = "muro_f_#{safe_ident(name)}"
+      Map.has_key?(st.fns, spec_key) ->
+        {:ok, Map.fetch!(st.fns, spec_key), st}
 
-        is_self_rec = mentions_var?(name, body)
-        st_in = %{st | compiling: MapSet.put(st.compiling, name)}
+      not all_max? and sig.ret_ty != :nat ->
+        generic_bounds = Map.new(arg_nat_bounds, fn {i, _} -> {i, @u32_max} end)
 
-        result =
-          if is_self_rec do
-            compile_tail_loop_fn(name, wgsl_name, live_params, live_mask, ret_ty, body, st_in)
-          else
-            compile_plain_fn(name, wgsl_name, live_params, live_mask, ret_ty, body, st_in)
-          end
+        case compile_def(name, sig, {name, :generic}, generic_bounds, st) do
+          {:ok, meta, st_out} ->
+            {:ok, meta, st_out}
 
-        with {:ok, src, st_out} <- result do
-          meta = %{
-            name: name,
-            wgsl_name: wgsl_name,
-            params: live_params,
-            live_mask: live_mask,
-            ret_ty: ret_ty,
-            src: src
-          }
+          {:error, {:nat_overflow, _}} ->
+            compile_def(name, sig, spec_key, arg_nat_bounds, st)
 
-          st_final = %{
-            st_out
-            | compiling: MapSet.delete(st_out.compiling, name),
-              fns: Map.put(st_out.fns, name, meta),
-              fn_order: st_out.fn_order ++ [name]
-          }
-
-          {:ok, meta, st_final}
+          {:error, _} = err ->
+            err
         end
-      end
+
+      true ->
+        compile_def(name, sig, spec_key, arg_nat_bounds, st)
     end
   end
 
-  defp compile_plain_fn(_name, wgsl_name, live_params, _live_mask, ret_ty, body, st) do
+  defp alloc_fn_wgsl_name(name, st) do
+    base = "muro_f_#{safe_ident(name)}"
+    wgsl_name = fresh_ident(base, st.fn_wgsl_names)
+    {wgsl_name, %{st | fn_wgsl_names: MapSet.put(st.fn_wgsl_names, wgsl_name)}}
+  end
+
+  defp compile_def(name, sig, fn_key, param_bounds, st) do
+    %{body: body, live_mask: live_mask, params: live_params, ret_ty: ret_ty} = sig
+    st = register_type(ret_ty, st)
+    st = Enum.reduce(live_params, st, fn {_pn, pty}, acc -> register_type(pty, acc) end)
+    {wgsl_name, st} = alloc_fn_wgsl_name(name, st)
+
+    is_self_rec = mentions_var?(name, body)
+    st_in = %{st | compiling: MapSet.put(st.compiling, name)}
+
+    result =
+      if is_self_rec do
+        compile_tail_loop_fn(
+          name,
+          wgsl_name,
+          live_params,
+          live_mask,
+          ret_ty,
+          body,
+          param_bounds,
+          st_in
+        )
+      else
+        compile_plain_fn(
+          name,
+          wgsl_name,
+          live_params,
+          live_mask,
+          ret_ty,
+          body,
+          param_bounds,
+          st_in
+        )
+      end
+
+    with {:ok, src, ret_ty_bounded, st_out} <- result do
+      meta = %{
+        name: name,
+        wgsl_name: wgsl_name,
+        params: live_params,
+        live_mask: live_mask,
+        ret_ty: ret_ty,
+        ret_ty_bounded: ret_ty_bounded,
+        src: src
+      }
+
+      st_final = %{
+        st_out
+        | compiling: MapSet.delete(st_out.compiling, name),
+          fns: Map.put(st_out.fns, fn_key, meta),
+          fn_order: st_out.fn_order ++ [fn_key]
+      }
+
+      {:ok, meta, st_final}
+    end
+  end
+
+  defp compile_plain_fn(_name, wgsl_name, live_params, _live_mask, ret_ty, body, param_bounds, st) do
     {sig_parts, env} =
       live_params
       |> Enum.with_index()
@@ -1756,7 +2038,8 @@ defmodule Muro.Emit.Wgsl.Structured do
           {parts ++ ["#{v}: ptr<function, #{wgsl_ty(pty, st)}>"],
            Map.put(eacc, pname, {:ptr, v, v, pty})}
         else
-          {parts ++ ["#{v}: #{wgsl_ty(pty, st)}"], Map.put(eacc, pname, {:val, v, pty})}
+          bound_pty = if pty == :nat, do: {:nat, Map.get(param_bounds, i, @u32_max)}, else: pty
+          {parts ++ ["#{v}: #{wgsl_ty(pty, st)}"], Map.put(eacc, pname, {:val, v, bound_pty})}
         end
       end)
 
@@ -1777,20 +2060,43 @@ defmodule Muro.Emit.Wgsl.Structured do
       }
       """
 
-      {:ok, src, st}
+      ret_ty_bounded = if ret_ty == :nat and nat_ty?(bty), do: bty, else: ret_ty
+      {:ok, src, ret_ty_bounded, st}
     end
   end
 
-  defp compile_tail_loop_fn(name, wgsl_name, live_params, live_mask, ret_ty, body, st) do
+  defp compile_tail_loop_fn(
+         name,
+         wgsl_name,
+         live_params,
+         live_mask,
+         ret_ty,
+         body,
+         param_bounds,
+         st
+       ) do
     # Find the Nat parameter scrutinized by a top-level (or outer) mnat.
     case find_loop_nat_param(live_params, body) do
       {:ok, rem_idx} ->
         invariant_set = find_invariant_params(name, live_params, live_mask, rem_idx, body)
+        b_rem = Map.get(param_bounds, rem_idx, @u32_max)
 
-        {sig_parts, var_inits, tparams, env} =
+        step_counter_indices =
+          find_step_counter_params(
+            name,
+            live_params,
+            live_mask,
+            rem_idx,
+            invariant_set,
+            body,
+            st.ctx.nat_prims
+          )
+
+        {sig_parts, var_inits, tparams, env, step_counters} =
           live_params
           |> Enum.with_index()
-          |> Enum.reduce({[], [], [], %{}}, fn {{pname, pty}, i}, {sp, vi, tp, eacc} ->
+          |> Enum.reduce({[], [], [], %{}, %{}}, fn {{pname, pty}, i},
+                                                    {sp, vi, tp, eacc, sc_acc} ->
             vin = "pin#{i}_#{safe_ident(pname)}"
             vmut = "p#{i}_#{safe_ident(pname)}"
             ty_s = wgsl_ty(pty, st)
@@ -1798,23 +2104,52 @@ defmodule Muro.Emit.Wgsl.Structured do
             sig = if is_ptr, do: "#{vin}: ptr<function, #{ty_s}>", else: "#{vin}: #{ty_s}"
 
             if MapSet.member?(invariant_set, i) do
-              binding = if is_ptr, do: {:ptr, vin, vin, pty}, else: {:val, vin, pty}
+              bound_pty =
+                if pty == :nat, do: {:nat, Map.get(param_bounds, i, @u32_max)}, else: pty
+
+              binding = if is_ptr, do: {:ptr, vin, vin, pty}, else: {:val, vin, bound_pty}
 
               {
                 sp ++ [sig],
                 vi,
                 tp ++ [{:invariant, vin, pty}],
-                Map.put(eacc, pname, binding)
+                Map.put(eacc, pname, binding),
+                sc_acc
               }
             else
               init_rhs = if is_ptr, do: "(*#{vin})", else: vin
-              binding = if is_ptr, do: {:var_val, vmut, pty}, else: {:val, vmut, pty}
+
+              {bound_pty, sc_acc2} =
+                cond do
+                  i == rem_idx ->
+                    {{:nat, b_rem}, sc_acc}
+
+                  pty == :nat and MapSet.member?(step_counter_indices, i) ->
+                    b_i = Map.get(param_bounds, i, @u32_max)
+                    sum = b_i + b_rem
+
+                    if sum <= @u32_max do
+                      suc_bound = if b_rem > 0, do: sum - 1, else: b_i
+                      {{:nat, sum}, Map.put(sc_acc, pname, {vmut, suc_bound})}
+                    else
+                      {{:nat, @u32_max}, sc_acc}
+                    end
+
+                  pty == :nat ->
+                    {{:nat, @u32_max}, sc_acc}
+
+                  true ->
+                    {pty, sc_acc}
+                end
+
+              binding = if is_ptr, do: {:var_val, vmut, pty}, else: {:val, vmut, bound_pty}
 
               {
                 sp ++ [sig],
                 vi ++ ["var #{vmut}: #{ty_s} = #{init_rhs};"],
                 tp ++ [{:mut, vmut, pty}],
-                Map.put(eacc, pname, binding)
+                Map.put(eacc, pname, binding),
+                sc_acc2
               }
             end
           end)
@@ -1827,11 +2162,12 @@ defmodule Muro.Emit.Wgsl.Structured do
           rem_idx: rem_idx,
           rem_var: rem_var,
           pred_var: nil,
-          live_mask: live_mask
+          live_mask: live_mask,
+          step_counters: step_counters
         }
 
         with {:ok, bl, be, bty, st} <- compile_expr(body, env, ret_ty, st, tail),
-             {:ok, _} <- unify_branch_ty(bty, ret_ty, ret_ty) do
+             :ok <- if(bty == :tail, do: :ok, else: check_type_compat(bty, ret_ty)) do
           loop_body = finish_tail_branch(bl, be, tail)
 
           lines =
@@ -1846,13 +2182,81 @@ defmodule Muro.Emit.Wgsl.Structured do
           }
           """
 
-          {:ok, src, st}
+          ret_ty_bounded = if ret_ty == :nat and nat_ty?(bty), do: bty, else: ret_ty
+          {:ok, src, ret_ty_bounded, st}
         end
 
       :error ->
         {:error, "recursion is outside the U32 fragment"}
     end
   end
+
+  defp find_step_counter_params(
+         fn_name,
+         live_params,
+         live_mask,
+         rem_idx,
+         invariant_set,
+         body,
+         nat_prims
+       ) do
+    calls = collect_self_calls(fn_name, body, MapSet.new())
+
+    if calls == [] do
+      MapSet.new()
+    else
+      live_params
+      |> Enum.with_index()
+      |> Enum.reduce(MapSet.new(), fn {{pname, pty}, i}, acc ->
+        if pty == :nat and i != rem_idx and not MapSet.member?(invariant_set, i) and
+             Enum.all?(calls, fn {raw_args, shadowed} ->
+               not MapSet.member?(shadowed, pname) and
+                 step_by_at_most_one?(
+                   Enum.at(filter_live(raw_args, live_mask), i),
+                   pname,
+                   nat_prims
+                 )
+             end) do
+          MapSet.put(acc, i)
+        else
+          acc
+        end
+      end)
+    end
+  end
+
+  defp step_by_at_most_one?(arg, pname, nat_prims) do
+    case unwrap_ann(arg) do
+      {:var, ^pname} ->
+        true
+
+      {:su, inner} ->
+        match?({:var, ^pname}, unwrap_ann(inner))
+
+      {:app, {:app, head, a}, b} ->
+        case head do
+          {:var, hname} ->
+            Map.get(nat_prims, hname) == :plus and plus_one_of?(a, b, pname)
+
+          {:def, hname} ->
+            Map.get(nat_prims, hname) == :plus and plus_one_of?(a, b, pname)
+
+          _ ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp plus_one_of?(a, b, pname) do
+    (match?({:var, ^pname}, unwrap_ann(a)) and nat_closed(unwrap_ann(b)) in [{:ok, 0}, {:ok, 1}]) or
+      (match?({:var, ^pname}, unwrap_ann(b)) and nat_closed(unwrap_ann(a)) in [{:ok, 0}, {:ok, 1}])
+  end
+
+  defp unwrap_ann({:ann, e, _}), do: unwrap_ann(e)
+  defp unwrap_ann(e), do: e
 
   defp find_invariant_params(fn_name, live_params, live_mask, rem_idx, body) do
     calls = collect_self_calls(fn_name, body, MapSet.new())
@@ -1980,7 +2384,7 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp fn_defs(st) do
     st.fn_order
-    |> Enum.map_join("\n", fn name -> Map.fetch!(st.fns, name).src end)
+    |> Enum.map_join("\n", fn key -> Map.fetch!(st.fns, key).src end)
   end
 
   # ---------------------------------------------------------------------
@@ -2564,10 +2968,26 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp safe_ident(_), do: "v"
 
+  defp nat_ty?(:nat), do: true
+  defp nat_ty?({:nat, _}), do: true
+  defp nat_ty?(_), do: false
+
+  defp nat_bound({:nat, b}) when is_integer(b) and b >= 0, do: b
+  defp nat_bound(:nat), do: @u32_max
+
+  defp strip_nat_bound({:nat, _}), do: :nat
+  defp strip_nat_bound({:pair, a, b}), do: {:pair, strip_nat_bound(a), strip_nat_bound(b)}
+  defp strip_nat_bound(ty), do: ty
+
   defp check_type_compat(t, t), do: :ok
   defp check_type_compat(t, nil), do: if(t != nil, do: :ok, else: {:error, "type mismatch"})
   defp check_type_compat(nil, _), do: :ok
-  defp check_type_compat(t1, t2), do: {:error, "type mismatch: #{inspect(t1)} vs #{inspect(t2)}"}
+
+  defp check_type_compat(t1, t2) do
+    if strip_nat_bound(t1) == strip_nat_bound(t2),
+      do: :ok,
+      else: {:error, "type mismatch: #{inspect(t1)} vs #{inspect(t2)}"}
+  end
 
   defp indent(lines), do: Enum.map(lines, &"    #{&1}")
 

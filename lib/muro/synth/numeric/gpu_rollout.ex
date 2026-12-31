@@ -63,7 +63,9 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           {:error, :usage, "WGSL emission failed: #{inspect(reason)}"}
 
         {:ok, _files} ->
-          case start_worker(work_dir, quiet) do
+          crate_name = path |> Path.basename(".muro") |> Muro.Emit.WgslHost.package_name()
+
+          case start_worker(work_dir, crate_name, quiet) do
             {:error, msg} ->
               {:error, :usage, msg}
 
@@ -993,8 +995,9 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     ]
   end
 
-  defp decode_worker_results(bin) do
-    for <<ret::little-signed-128, max_pitch::little-unsigned-64, first_fail::little-unsigned-32,
+  @doc false
+  def decode_worker_results(bin) do
+    for <<ret::little-signed-128, max_pitch::little-unsigned-128, first_fail::little-unsigned-32,
           final_x::little-signed-128, final_st::little-unsigned-32 <- bin>> do
       %{
         ret: ret,
@@ -1010,10 +1013,10 @@ defmodule Muro.Synth.Numeric.GpuRollout do
   # Persistent Rust wgpu Worker Management (ZERO hand-written physics!)
   # ---------------------------------------------------------------------------
 
-  defp start_worker(work_dir, quiet) do
+  defp start_worker(work_dir, crate_name, quiet) do
     bin_dir = Path.join(work_dir, "src/bin")
     File.mkdir_p!(bin_dir)
-    File.write!(Path.join(bin_dir, "muro_hc_gpu_worker.rs"), worker_rust_src())
+    File.write!(Path.join(bin_dir, "muro_hc_gpu_worker.rs"), worker_rust_src(crate_name))
 
     target_dir = Path.join(System.tmp_dir!(), "muro_gpu_target")
     File.mkdir_p!(target_dir)
@@ -1126,277 +1129,289 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     end
   end
 
-  defp worker_rust_src do
-    ~S"""
-    use rl_halfcheetah_gpu::{
+  @doc false
+  def worker_rust_src(crate_name) when is_binary(crate_name) do
+    """
+    use #{crate_name}::{
         FeedbackRolloutInW, Gpu, PhaseRolloutInW, RolloutOutW,
     };
-    use std::fs;
-    use std::io::{self, BufRead, Write};
-    use std::time::Instant;
+    """ <>
+      ~S"""
+      use std::fs;
+      use std::io::{self, BufRead, Write};
+      use std::time::Instant;
 
-    fn make_pipeline(
-        dev: &wgpu::Device,
-        bgl: &wgpu::BindGroupLayout,
-        label: &str,
-        wgsl: &str,
-    ) -> wgpu::ComputePipeline {
-        let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-        });
-        let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(label),
-            bind_group_layouts: &[Some(bgl)],
-            immediate_size: 0,
-        });
-        dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    }
+      fn make_pipeline(
+          dev: &wgpu::Device,
+          bgl: &wgpu::BindGroupLayout,
+          label: &str,
+          wgsl: &str,
+      ) -> wgpu::ComputePipeline {
+          let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+              label: Some(label),
+              source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+          });
+          let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+              label: Some(label),
+              bind_group_layouts: &[Some(bgl)],
+              immediate_size: 0,
+          });
+          dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+              label: Some(label),
+              layout: Some(&pl),
+              module: &module,
+              entry_point: Some("main"),
+              compilation_options: Default::default(),
+              cache: None,
+          })
+      }
 
-    fn dispatch(
-        gpu: &Gpu,
-        bgl: &wgpu::BindGroupLayout,
-        pipe: &wgpu::ComputePipeline,
-        horizon: u32,
-        lanes: u32,
-        in_bytes: &[u8],
-    ) -> (Vec<u8>, f64) {
-        let dev = gpu.device();
-        let q = gpu.queue();
-        let u_bytes: Vec<u8> = [lanes, horizon, 0u32, 0u32]
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect();
-        let out_bytes_len = (lanes as u64) * (RolloutOutW::WORDS as u64) * 4;
+      fn dispatch(
+          gpu: &Gpu,
+          bgl: &wgpu::BindGroupLayout,
+          pipe: &wgpu::ComputePipeline,
+          horizon: u32,
+          lanes: u32,
+          in_bytes: &[u8],
+      ) -> (Vec<u8>, f64) {
+          let dev = gpu.device();
+          let q = gpu.queue();
+          let u_bytes: Vec<u8> = [lanes, horizon, 0u32, 0u32]
+              .iter()
+              .flat_map(|w| w.to_le_bytes())
+              .collect();
+          let out_bytes_len = (lanes as u64) * (RolloutOutW::WORDS as u64) * 4;
 
-        let ub = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("u"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let ib = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("in"),
-            size: in_bytes.len().max(4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let ob = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("out"),
-            size: out_bytes_len.max(4),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let stg = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stg"),
-            size: out_bytes_len.max(4),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        q.write_buffer(&ub, 0, &u_bytes);
-        q.write_buffer(&ib, 0, in_bytes);
+          let ub = dev.create_buffer(&wgpu::BufferDescriptor {
+              label: Some("u"),
+              size: 16,
+              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+              mapped_at_creation: false,
+          });
+          let ib = dev.create_buffer(&wgpu::BufferDescriptor {
+              label: Some("in"),
+              size: in_bytes.len().max(4) as u64,
+              usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+              mapped_at_creation: false,
+          });
+          let ob = dev.create_buffer(&wgpu::BufferDescriptor {
+              label: Some("out"),
+              size: out_bytes_len.max(4),
+              usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+              mapped_at_creation: false,
+          });
+          let stg = dev.create_buffer(&wgpu::BufferDescriptor {
+              label: Some("stg"),
+              size: out_bytes_len.max(4),
+              usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+              mapped_at_creation: false,
+          });
+          q.write_buffer(&ub, 0, &u_bytes);
+          q.write_buffer(&ib, 0, in_bytes);
 
-        let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: ib.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: ob.as_entire_binding() },
-            ],
-        });
+          let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+              label: None,
+              layout: bgl,
+              entries: &[
+                  wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
+                  wgpu::BindGroupEntry { binding: 1, resource: ib.as_entire_binding() },
+                  wgpu::BindGroupEntry { binding: 2, resource: ob.as_entire_binding() },
+              ],
+          });
 
-        let groups = (lanes + 63) / 64;
-        let gx = groups.min(65535);
-        let gy = (groups + 65534) / 65535;
+          let groups = (lanes + 63) / 64;
+          let gx = groups.min(65535);
+          let gy = (groups + 65534) / 65535;
 
-        let t0 = Instant::now();
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(gx, gy, 1);
-        }
-        enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
-        let sub = q.submit([enc.finish()]);
-        let _ = dev.poll(wgpu::PollType::Wait {
-            submission_index: sub,
-            timeout: None,
-        });
-        let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+          let t0 = Instant::now();
+          let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+          {
+              let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+              pass.set_pipeline(pipe);
+              pass.set_bind_group(0, &bg, &[]);
+              pass.dispatch_workgroups(gx, gy, 1);
+          }
+          enc.copy_buffer_to_buffer(&ob, 0, &stg, 0, out_bytes_len);
+          let sub = q.submit([enc.finish()]);
+          let _ = dev.poll(wgpu::PollType::Wait {
+              submission_index: sub,
+              timeout: None,
+          });
+          let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-        let slice = stg.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = dev.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-        rx.recv().expect("map recv").expect("map ok");
-        let view = slice.get_mapped_range().expect("mapped range");
-        let mut summary = Vec::with_capacity((lanes as usize) * 48);
-        let stride = RolloutOutW::WORDS * 4;
-        for i in 0..(lanes as usize) {
-            let rec = &view[i * stride..(i + 1) * stride];
-            // final_x = words[0..4] (bytes 0..16), final_st = words[72] (bytes 288..292)
-            // totalReturn = words[73..77] (bytes 292..308)
-            // maxAbsPitch low 64 = words[77..79] (bytes 308..316)
-            // firstFailStep = words[81] (bytes 324..328)
-            summary.extend_from_slice(&rec[292..308]); // ret i128 (16B)
-            summary.extend_from_slice(&rec[308..316]); // max_pitch u64 (8B)
-            summary.extend_from_slice(&rec[324..328]); // first_fail u32 (4B)
-            summary.extend_from_slice(&rec[0..16]);    // final_x i128 (16B)
-            summary.extend_from_slice(&rec[288..292]); // final_st u32 (4B)
-        }
-        drop(view);
-        stg.unmap();
-        (summary, gpu_ms)
-    }
+          let slice = stg.slice(..);
+          let (tx, rx) = std::sync::mpsc::channel();
+          slice.map_async(wgpu::MapMode::Read, move |r| {
+              let _ = tx.send(r);
+          });
+          let _ = dev.poll(wgpu::PollType::Wait {
+              submission_index: None,
+              timeout: None,
+          });
+          rx.recv().expect("map recv").expect("map ok");
+          let view = slice.get_mapped_range().expect("mapped range");
+          let mut summary = Vec::with_capacity((lanes as usize) * 56);
+          let stride = RolloutOutW::WORDS * 4;
+          for i in 0..(lanes as usize) {
+              let rec = &view[i * stride..(i + 1) * stride];
+              // final_x = words[0..4] (bytes 0..16), final_st = words[72] (bytes 288..292)
+              // totalReturn = words[73..77] (bytes 292..308)
+              // maxAbsPitch = words[77..81] (bytes 308..324)
+              // firstFailStep = words[81] (bytes 324..328)
+              summary.extend_from_slice(&rec[292..308]); // ret i128 (16B)
+              summary.extend_from_slice(&rec[308..324]); // max_pitch u128 (16B)
+              summary.extend_from_slice(&rec[324..328]); // first_fail u32 (4B)
+              summary.extend_from_slice(&rec[0..16]);    // final_x i128 (16B)
+              summary.extend_from_slice(&rec[288..292]); // final_st u32 (4B)
+          }
+          drop(view);
+          stg.unmap();
+          (summary, gpu_ms)
+      }
 
-    fn main() {
-        let gpu = match Gpu::open() {
-            Some(g) => g,
-            None => {
-                println!("NO_GPU");
-                let _ = io::stdout().flush();
-                return;
-            }
-        };
-        let dev = gpu.device();
-        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hc_rollout_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
+      fn main() {
+          let gpu = match Gpu::open() {
+              Some(g) => g,
+              None => {
+                  println!("NO_GPU");
+                  let _ = io::stdout().flush();
+                  return;
+              }
+          };
+          let dev = gpu.device();
+          let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+              label: Some("hc_rollout_bgl"),
+              entries: &[
+                  wgpu::BindGroupLayoutEntry {
+                      binding: 0,
+                      visibility: wgpu::ShaderStages::COMPUTE,
+                      ty: wgpu::BindingType::Buffer {
+                          ty: wgpu::BufferBindingType::Uniform,
+                          has_dynamic_offset: false,
+                          min_binding_size: None,
+                      },
+                      count: None,
+                  },
+                  wgpu::BindGroupLayoutEntry {
+                      binding: 1,
+                      visibility: wgpu::ShaderStages::COMPUTE,
+                      ty: wgpu::BindingType::Buffer {
+                          ty: wgpu::BufferBindingType::Storage { read_only: true },
+                          has_dynamic_offset: false,
+                          min_binding_size: None,
+                      },
+                      count: None,
+                  },
+                  wgpu::BindGroupLayoutEntry {
+                      binding: 2,
+                      visibility: wgpu::ShaderStages::COMPUTE,
+                      ty: wgpu::BindingType::Buffer {
+                          ty: wgpu::BufferBindingType::Storage { read_only: false },
+                          has_dynamic_offset: false,
+                          min_binding_size: None,
+                      },
+                      count: None,
+                  },
+              ],
+          });
 
-        let t0 = Instant::now();
-        let phase_pipe = make_pipeline(
-            dev,
-            &bgl,
-            "batchRolloutPhaseHCW",
-            include_str!("../../kernels/batchRolloutPhaseHCW.wgsl"),
-        );
-        let mut fb_pipe: Option<wgpu::ComputePipeline> = None;
-        let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        println!(
-            "READY phase_compile_ms={:.1} in_words={}/{}",
-            compile_ms,
-            PhaseRolloutInW::WORDS,
-            FeedbackRolloutInW::WORDS
-        );
-        let _ = io::stdout().flush();
+          let t0 = Instant::now();
+          let phase_pipe = make_pipeline(
+              dev,
+              &bgl,
+              "batchRolloutPhaseHCW",
+              include_str!("../../kernels/batchRolloutPhaseHCW.wgsl"),
+          );
+          let mut fb_pipe: Option<wgpu::ComputePipeline> = None;
+          let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+          println!(
+              "READY phase_compile_ms={:.1} in_words={}/{}",
+              compile_ms,
+              PhaseRolloutInW::WORDS,
+              FeedbackRolloutInW::WORDS
+          );
+          let _ = io::stdout().flush();
 
-        let stdin = io::stdin();
-        for line in stdin.lock().lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.is_empty() {
-                continue;
-            }
-            match parts[0] {
-                "QUIT" => break,
-                "PHASE" if parts.len() == 5 => {
-                    let horizon: u32 = parts[1].parse().expect("horizon");
-                    let lanes: u32 = parts[2].parse().expect("lanes");
-                    let in_bytes = fs::read(parts[3]).expect("read in");
-                    let (summary, ms) = dispatch(&gpu, &bgl, &phase_pipe, horizon, lanes, &in_bytes);
-                    fs::write(parts[4], &summary).expect("write out");
-                    println!("OK {:.3}", ms);
-                    let _ = io::stdout().flush();
-                }
-                "FEEDBACK" if parts.len() == 5 => {
-                    let horizon: u32 = parts[1].parse().expect("horizon");
-                    let lanes: u32 = parts[2].parse().expect("lanes");
-                    let pipe = fb_pipe.get_or_insert_with(|| {
-                        make_pipeline(
-                            dev,
-                            &bgl,
-                            "batchRolloutFeedbackHCW",
-                            include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl"),
-                        )
-                    });
-                    let in_bytes = fs::read(parts[3]).expect("read in");
-                    let (summary, ms) = dispatch(&gpu, &bgl, pipe, horizon, lanes, &in_bytes);
-                    fs::write(parts[4], &summary).expect("write out");
-                    println!("OK {:.3}", ms);
-                    let _ = io::stdout().flush();
-                }
-                _ => {
-                    println!("ERR unknown command");
-                    let _ = io::stdout().flush();
-                }
-            }
-        }
-    }
-    """
+          let stdin = io::stdin();
+          for line in stdin.lock().lines() {
+              let line = match line {
+                  Ok(l) => l,
+                  Err(_) => break,
+              };
+              let parts: Vec<&str> = line.split_whitespace().collect();
+              if parts.is_empty() {
+                  continue;
+              }
+              match parts[0] {
+                  "QUIT" => break,
+                  "PHASE" if parts.len() == 5 => {
+                      let horizon: u32 = parts[1].parse().expect("horizon");
+                      let lanes: u32 = parts[2].parse().expect("lanes");
+                      let in_bytes = fs::read(parts[3]).expect("read in");
+                      let (summary, ms) = dispatch(&gpu, &bgl, &phase_pipe, horizon, lanes, &in_bytes);
+                      fs::write(parts[4], &summary).expect("write out");
+                      println!("OK {:.3}", ms);
+                      let _ = io::stdout().flush();
+                  }
+                  "FEEDBACK" if parts.len() == 5 => {
+                      let horizon: u32 = parts[1].parse().expect("horizon");
+                      let lanes: u32 = parts[2].parse().expect("lanes");
+                      let pipe = fb_pipe.get_or_insert_with(|| {
+                          make_pipeline(
+                              dev,
+                              &bgl,
+                              "batchRolloutFeedbackHCW",
+                              include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl"),
+                          )
+                      });
+                      let in_bytes = fs::read(parts[3]).expect("read in");
+                      let (summary, ms) = dispatch(&gpu, &bgl, pipe, horizon, lanes, &in_bytes);
+                      fs::write(parts[4], &summary).expect("write out");
+                      println!("OK {:.3}", ms);
+                      let _ = io::stdout().flush();
+                  }
+                  _ => {
+                      println!("ERR unknown command");
+                      let _ = io::stdout().flush();
+                  }
+              }
+          }
+      }
+      """
   end
 
   # ---------------------------------------------------------------------------
   # PolicyProg Book Generation & Checker Gate
   # ---------------------------------------------------------------------------
 
-  defp finalize_result(path, anchor, regen_cmd, checker, fuel, search) do
+  @doc false
+  def finalize_result(path, anchor, regen_cmd, checker, fuel, search) do
     best = search.best
-    env_import = Path.relative_to(Path.expand(path), anchor)
+    env_import = rel_path(anchor, path)
     book_src = render_policy_book(env_import, regen_cmd, search)
 
-    # Gate acceptance strictly on Muro's checker at default fuel
-    tmp_book =
+    # Gate acceptance strictly on Muro's checker at default fuel inside a
+    # dedicated temporary directory (never touching cwd or anchor) while
+    # preserving relative imports back to the environment book.
+    hex = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+
+    check_dir =
       Path.join(
-        anchor,
-        ".muro_hc_synth_check_#{System.unique_integer([:positive])}.muro"
+        System.tmp_dir!(),
+        "muro_hc_synth_check_#{System.unique_integer([:positive])}_#{hex}"
       )
 
-    File.write!(tmp_book, book_src)
+    File.mkdir_p!(check_dir)
 
     check_res =
       try do
+        check_import = rel_path(check_dir, path)
+        check_src = render_policy_book(check_import, regen_cmd, search)
+        tmp_book = Path.join(check_dir, "policy_check.muro")
+        File.write!(tmp_book, check_src)
         checker.(tmp_book, fuel)
       after
-        File.rm(tmp_book)
+        File.rm_rf!(check_dir)
       end
 
     case check_res do
@@ -1488,7 +1503,8 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     ]
   end
 
-  defp render_policy_book(env_import, regen_cmd, search) do
+  @doc false
+  def render_policy_book(env_import, regen_cmd, search) do
     best = search.best
     st = search.stats
     base = if best.kind == :phase, do: best.cand, else: best.cand.base
@@ -1509,6 +1525,41 @@ defmodule Muro.Synth.Numeric.GpuRollout do
 
     packed_u32s = Enum.map(js, fn w -> "toU32 #{pack_joint_u32(w)}" end)
 
+    if best.kind == :feedback do
+      render_feedback_policy_book(
+        env_import,
+        regen_line,
+        search,
+        best,
+        st,
+        p,
+        joint_prog_terms,
+        packed_u32s
+      )
+    else
+      render_phase_policy_book(
+        env_import,
+        regen_line,
+        search,
+        best,
+        st,
+        p,
+        joint_prog_terms,
+        packed_u32s
+      )
+    end
+  end
+
+  defp render_phase_policy_book(
+         env_import,
+         regen_line,
+         search,
+         best,
+         st,
+         p,
+         joint_prog_terms,
+         packed_u32s
+       ) do
     phase_eq_types =
       Enum.map(0..(p - 1), fn phi ->
         "{actionWToCode (evalPolicyPhase #{phi} synthPolicyProg) ≡ evalPhasePolicyCodeW (toU32 #{phi}) synthPhasePolicyW : U32}"
@@ -1516,64 +1567,6 @@ defmodule Muro.Synth.Numeric.GpuRollout do
 
     phase_eq_ty = join_prod(phase_eq_types)
     phase_eq_val = join_refl_pair(p)
-
-    # Compute exact 1-step action code witness for phase 0..P-1
-    feedback_section =
-      if best.kind == :feedback do
-        r0 = best.cand.r0
-        r1 = best.cand.r1
-
-        """
-        def synthFeedbackRule0 : run FeedbackRuleW :=
-          feedbackRuleW (toU32 #{r0.dim0}) (#{render_i64(r0.w0)}) (toU32 #{r0.dim1}) (#{render_i64(r0.w1)})
-            (#{render_i128(r0.thr)}) (toU32 #{r0.phase_mask}) (toU32 #{r0.joint_idx}) (toU32 #{r0.override_code})
-
-        def synthFeedbackRule1 : run FeedbackRuleW :=
-          feedbackRuleW (toU32 #{r1.dim0}) (#{render_i64(r1.w0)}) (toU32 #{r1.dim1}) (#{render_i64(r1.w1)})
-            (#{render_i128(r1.thr)}) (toU32 #{r1.phase_mask}) (toU32 #{r1.joint_idx}) (toU32 #{r1.override_code})
-
-        def synthFeedbackPolicyW : run FeedbackPolicyW :=
-          feedbackPolicyW synthPhasePolicyW synthFeedbackRule0 synthFeedbackRule1
-
-        def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
-          λ (+ phi : U32) → λ (+ s : HCStateW) →
-            evalFeedbackPolicyCodeW phi s synthFeedbackPolicyW
-
-        def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
-          λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
-            gmap HCStateW RolloutOutW n
-              (λ (s : HCStateW) →
-                rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))
-              states
-        """
-      else
-        """
-        def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
-          λ (+ phi : U32) → λ (+ s : HCStateW) →
-            evalPhasePolicyCodeW phi synthPhasePolicyW
-
-        def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
-          λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
-            gmap HCStateW RolloutOutW n
-              (λ (s : HCStateW) →
-                rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
-              states
-        """
-      end
-
-    rollout_lane_rhs =
-      if best.kind == :feedback do
-        "rolloutFeedbackPolicyW horizon (feedbackRolloutInW (vlookup HCStateW n i states) synthFeedbackPolicyW wOne)"
-      else
-        "rolloutPhasePolicyW horizon (phaseRolloutInW (vlookup HCStateW n i states) synthPhasePolicyW wOne)"
-      end
-
-    rollout_lane_fn =
-      if best.kind == :feedback do
-        "(λ (s : HCStateW) → rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))"
-      else
-        "(λ (s : HCStateW) → rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))"
-      end
 
     """
     -- Synthesized HalfCheetah-v5 Q40 PolicyProg book.
@@ -1666,7 +1659,17 @@ defmodule Muro.Synth.Numeric.GpuRollout do
         (#{Enum.at(packed_u32s, 0)}) (#{Enum.at(packed_u32s, 1)}) (#{Enum.at(packed_u32s, 2)})
         (#{Enum.at(packed_u32s, 3)}) (#{Enum.at(packed_u32s, 4)}) (#{Enum.at(packed_u32s, 5)})
 
-    #{feedback_section}
+    def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
+      λ (+ phi : U32) → λ (+ s : HCStateW) →
+        evalPhasePolicyCodeW phi synthPhasePolicyW
+
+    def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
+      λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
+        gmap HCStateW RolloutOutW n
+          (λ (s : HCStateW) →
+            rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
+          states
+
     def batchSynthPolicyCode : run Π (- n : Nat) → Π (phis : Vec U32 n) → Vec U32 n :=
       λ (- n : Nat) → λ (phis : Vec U32 n) →
         gmap U32 U32 n (λ (phi : U32) → evalPhasePolicyCodeW phi synthPhasePolicyW) phis
@@ -1719,29 +1722,439 @@ defmodule Muro.Synth.Numeric.GpuRollout do
     def batch-synth-rollout-lane : evidence
         Π (n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Π (i : Fin n) →
         {vlookup RolloutOutW n i (batchSynthRollout n horizon states) ≡
-         #{rollout_lane_rhs} : RolloutOutW} :=
+         rolloutPhasePolicyW horizon (phaseRolloutInW (vlookup HCStateW n i states) synthPhasePolicyW wOne) : RolloutOutW} :=
       λ (n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) → λ (i : Fin n) →
         c-gmap-lane HCStateW RolloutOutW n i
-          #{rollout_lane_fn}
+          (λ (s : HCStateW) → rolloutPhasePolicyW horizon (phaseRolloutInW s synthPhasePolicyW wOne))
           states
     """
   end
+
+  defp render_feedback_policy_book(
+         env_import,
+         regen_line,
+         search,
+         best,
+         st,
+         p,
+         joint_prog_terms,
+         packed_u32s
+       ) do
+    r0 = best.cand.r0
+    r1 = best.cand.r1
+
+    phase_eq_types =
+      Enum.map(0..(p - 1), fn phi ->
+        "(Π (+ s : HCStateW) → {actionWToCode (evalPolicyProg #{phi} s synthPolicyProg) ≡ evalFeedbackPolicyCodeW (toU32 #{phi}) s synthFeedbackPolicyW : U32})"
+      end)
+
+    phase_eq_proofs =
+      Enum.map(0..(p - 1), fn phi ->
+        feedback_phase_proof(phi, r0, r1)
+      end)
+
+    phase_eq_ty = join_prod(phase_eq_types)
+    phase_eq_val = join_term_pair(phase_eq_proofs)
+
+    """
+    -- Synthesized HalfCheetah-v5 Q40 PolicyProg book.
+    -- Method: Muro-native GPU-batched CEGIS + CEGAR search over the Muro
+    -- WGSL HalfCheetah environment (no outside simulator or RL library in the loop).
+    --
+    -- Found policy: #{render_program_summary(format_program_tag(best))}
+    -- Search summary: #{st.candidates_evaluated} candidates, #{st.env_steps} GPU env steps, #{st.cegar_rounds} CEGAR rounds.
+    -- Verified on #{search.verify_starts_count} perturbed starts x #{search.verify_full_horizon} steps (Muro Q40 model):
+    --   upright=#{best.upright_count}/#{search.verify_starts_count}, mean_return=#{fmt_q40(best.mean_ret)}, min_return=#{fmt_q40(best.min_ret)}, max_abs_pitch=#{fmt_q40(best.max_pitch)}.
+    -- Status: policy found by Muro search; global CSH-RL (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) CoindHomo optimality is not yet proved.
+    -- Zero axioms, zero holes.
+    #{regen_line}-- All proofs are erased evidence; only run definitions are emitted.
+
+    import "#{env_import}"
+
+    -- ---------------------------------------------------------------------------
+    -- 1. Phase-Clock + State-Feedback PolicyProg Representation and Evaluator
+    -- ---------------------------------------------------------------------------
+
+    data JointWaveProg : Type where
+      jointWaveProg :
+        Π (+ off : Nat) → Π (+ wid : Nat) →
+        Π (+ lo : JointTorqueW) → Π (+ hi : JointTorqueW) → JointWaveProg
+
+    data FeedbackRuleProg : Type where
+      feedbackRuleProg :
+        Π (+ dim0 : U32) → Π (+ w0 : I64) →
+        Π (+ dim1 : U32) → Π (+ w1 : I64) →
+        Π (+ thr : I128) →
+        Π (+ phaseMask : U32) → Π (+ jointIdx : U32) →
+        Π (+ overrideTorque : JointTorqueW) → FeedbackRuleProg
+
+    data PolicyProg : Type where
+      feedbackPolicyProg :
+        Π (+ period : Nat) →
+        Π (+ j0 : JointWaveProg) → Π (+ j1 : JointWaveProg) → Π (+ j2 : JointWaveProg) →
+        Π (+ j3 : JointWaveProg) → Π (+ j4 : JointWaveProg) → Π (+ j5 : JointWaveProg) →
+        Π (+ r0 : FeedbackRuleProg) → Π (+ r1 : FeedbackRuleProg) → PolicyProg
+
+    def natLtW : run Π (+ a : Nat) → Π (+ b : Nat) → WBool :=
+      λ (+ a : Nat) →
+        match a motive (λ _ → Π (+ b : Nat) → WBool)
+          | 0 => λ (+ b : Nat) →
+              match b motive (λ _ → WBool) | 0 => wfalse | suc _ => wtrue
+          | suc a1 => λ (+ b : Nat) →
+              match b motive (λ _ → WBool) | 0 => wfalse | suc b1 => natLtW a1 b1
+
+    def natSubW : run Π (+ a : Nat) → Π (+ b : Nat) → Nat :=
+      λ (+ a : Nat) →
+        match a motive (λ _ → Π (+ b : Nat) → Nat)
+          | 0 => λ (+ _ : Nat) → 0
+          | suc a1 => λ (+ b : Nat) →
+              match b motive (λ _ → Nat) | 0 => suc a1 | suc b1 => natSubW a1 b1
+
+    def evalJointWaveProg : run Π (+ phi : Nat) → Π (+ period : Nat) → Π (+ jw : JointWaveProg) → JointTorqueW :=
+      λ (+ phi : Nat) → λ (+ period : Nat) → λ (+ jw : JointWaveProg) →
+        match jw motive (λ _ → JointTorqueW)
+          | jointWaveProg off wid lo hi =>
+              (λ (+ sum : Nat) →
+              (λ (+ r : Nat) →
+                match (natLtW r wid) motive (λ _ → JointTorqueW)
+                  | wtrue => lo
+                  | wfalse => hi)
+              (match (natLtW sum period) motive (λ _ → Nat)
+                | wtrue => sum
+                | wfalse => natSubW sum period))
+              (plus phi off)
+
+    def setJointActionW : run Π (+ a : ActionW) → Π (+ jointIdx : U32) → Π (+ val : JointTorqueW) → ActionW :=
+      λ (+ a : ActionW) → λ (+ jointIdx : U32) → λ (+ val : JointTorqueW) →
+        match a motive (λ _ → ActionW)
+          | mkActW a0 a1 a2 a3 a4 a5 =>
+              (match (eqi jointIdx (toU32 0)) motive (λ _ → ActionW)
+                | wtrue => mkActW val a1 a2 a3 a4 a5
+                | wfalse =>
+                    (match (eqi jointIdx (toU32 1)) motive (λ _ → ActionW)
+                      | wtrue => mkActW a0 val a2 a3 a4 a5
+                      | wfalse =>
+                          (match (eqi jointIdx (toU32 2)) motive (λ _ → ActionW)
+                            | wtrue => mkActW a0 a1 val a3 a4 a5
+                            | wfalse =>
+                                (match (eqi jointIdx (toU32 3)) motive (λ _ → ActionW)
+                                  | wtrue => mkActW a0 a1 a2 val a4 a5
+                                  | wfalse =>
+                                      (match (eqi jointIdx (toU32 4)) motive (λ _ → ActionW)
+                                        | wtrue => mkActW a0 a1 a2 a3 val a5
+                                        | wfalse =>
+                                            (match (eqi jointIdx (toU32 5)) motive (λ _ → ActionW)
+                                              | wtrue => mkActW a0 a1 a2 a3 a4 val
+                                              | wfalse => mkActW a0 a1 a2 a3 a4 a5))))))
+
+    def applyFeedbackRuleProg : run Π (+ a : ActionW) → Π (+ phi : U32) → Π (+ s : HCStateW) →
+                                    Π (+ rule : FeedbackRuleProg) → ActionW :=
+      λ (+ a : ActionW) → λ (+ phi : U32) → λ (+ s : HCStateW) → λ (+ rule : FeedbackRuleProg) →
+        match rule motive (λ _ → ActionW)
+          | feedbackRuleProg dim0 w0 dim1 w1 thr phaseMask jointIdx overrideTorque =>
+              (match (lti jointIdx (toU32 6)) motive (λ _ → ActionW)
+                | wtrue =>
+                    (match (phaseBitActiveW phaseMask phi) motive (λ _ → ActionW)
+                      | wtrue =>
+                          (λ (+ lhs : I128) →
+                            match (i128Lt lhs thr) motive (λ _ → ActionW)
+                              | wtrue => setJointActionW a jointIdx overrideTorque
+                              | wfalse => a)
+                          (i128Add
+                            (i128Mul (i128FromI64 w0) (hcStateDimW s dim0))
+                            (i128Mul (i128FromI64 w1) (hcStateDimW s dim1)))
+                      | wfalse => a)
+                | wfalse => a)
+
+    def evalPolicyPhase : run Π (+ phi : Nat) → Π (+ prog : PolicyProg) → ActionW :=
+      λ (+ phi : Nat) → λ (+ prog : PolicyProg) →
+        match prog motive (λ _ → ActionW)
+          | feedbackPolicyProg period j0 j1 j2 j3 j4 j5 _ _ =>
+              mkActW
+                (evalJointWaveProg phi period j0)
+                (evalJointWaveProg phi period j1)
+                (evalJointWaveProg phi period j2)
+                (evalJointWaveProg phi period j3)
+                (evalJointWaveProg phi period j4)
+                (evalJointWaveProg phi period j5)
+
+    def evalPolicyProg : run Π (+ phi : Nat) → Π (+ s : HCStateW) → Π (+ prog : PolicyProg) → ActionW :=
+      λ (+ phi : Nat) → λ (+ s : HCStateW) → λ (+ prog : PolicyProg) →
+        match prog motive (λ _ → ActionW)
+          | feedbackPolicyProg period j0 j1 j2 j3 j4 j5 r0 r1 =>
+              applyFeedbackRuleProg
+                (applyFeedbackRuleProg
+                  (mkActW
+                    (evalJointWaveProg phi period j0)
+                    (evalJointWaveProg phi period j1)
+                    (evalJointWaveProg phi period j2)
+                    (evalJointWaveProg phi period j3)
+                    (evalJointWaveProg phi period j4)
+                    (evalJointWaveProg phi period j5))
+                  (toU32 phi) s r0)
+                (toU32 phi) s r1
+
+    -- ---------------------------------------------------------------------------
+    -- 2. Synthesized HalfCheetah PolicyProg and Packed GPU Policy
+    -- ---------------------------------------------------------------------------
+
+    def synthPolicyPeriod : run Nat := #{p}
+
+    def synthFeedbackRuleProg0 : run FeedbackRuleProg :=
+      feedbackRuleProg (toU32 #{r0.dim0}) (#{render_i64(r0.w0)}) (toU32 #{r0.dim1}) (#{render_i64(r0.w1)})
+        (#{render_i128(r0.thr)}) (toU32 #{r0.phase_mask}) (toU32 #{r0.joint_idx}) #{code_to_torque_ctor(r0.override_code)}
+
+    def synthFeedbackRuleProg1 : run FeedbackRuleProg :=
+      feedbackRuleProg (toU32 #{r1.dim0}) (#{render_i64(r1.w0)}) (toU32 #{r1.dim1}) (#{render_i64(r1.w1)})
+        (#{render_i128(r1.thr)}) (toU32 #{r1.phase_mask}) (toU32 #{r1.joint_idx}) #{code_to_torque_ctor(r1.override_code)}
+
+    def synthPolicyProg : run PolicyProg :=
+      feedbackPolicyProg #{p}
+        (#{Enum.at(joint_prog_terms, 0)})
+        (#{Enum.at(joint_prog_terms, 1)})
+        (#{Enum.at(joint_prog_terms, 2)})
+        (#{Enum.at(joint_prog_terms, 3)})
+        (#{Enum.at(joint_prog_terms, 4)})
+        (#{Enum.at(joint_prog_terms, 5)})
+        synthFeedbackRuleProg0
+        synthFeedbackRuleProg1
+
+    def synthPhasePolicyW : run PhasePolicyW :=
+      phasePolicyW (toU32 #{p})
+        (#{Enum.at(packed_u32s, 0)}) (#{Enum.at(packed_u32s, 1)}) (#{Enum.at(packed_u32s, 2)})
+        (#{Enum.at(packed_u32s, 3)}) (#{Enum.at(packed_u32s, 4)}) (#{Enum.at(packed_u32s, 5)})
+
+    def synthFeedbackRule0 : run FeedbackRuleW :=
+      feedbackRuleW (toU32 #{r0.dim0}) (#{render_i64(r0.w0)}) (toU32 #{r0.dim1}) (#{render_i64(r0.w1)})
+        (#{render_i128(r0.thr)}) (toU32 #{r0.phase_mask}) (toU32 #{r0.joint_idx}) (toU32 #{r0.override_code})
+
+    def synthFeedbackRule1 : run FeedbackRuleW :=
+      feedbackRuleW (toU32 #{r1.dim0}) (#{render_i64(r1.w0)}) (toU32 #{r1.dim1}) (#{render_i64(r1.w1)})
+        (#{render_i128(r1.thr)}) (toU32 #{r1.phase_mask}) (toU32 #{r1.joint_idx}) (toU32 #{r1.override_code})
+
+    def synthFeedbackPolicyW : run FeedbackPolicyW :=
+      feedbackPolicyW synthPhasePolicyW synthFeedbackRule0 synthFeedbackRule1
+
+    def evalPolicyAt : run Π (+ phi : U32) → Π (+ s : HCStateW) → U32 :=
+      λ (+ phi : U32) → λ (+ s : HCStateW) →
+        evalFeedbackPolicyCodeW phi s synthFeedbackPolicyW
+
+    def batchSynthRollout : run Π (- n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Vec RolloutOutW n :=
+      λ (- n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) →
+        gmap HCStateW RolloutOutW n
+          (λ (s : HCStateW) →
+            rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))
+          states
+
+    def batchSynthPolicyCode : run Π (- n : Nat) → Π (phis : Vec U32 n) → Π (states : Vec HCStateW n) → Vec U32 n :=
+      λ (- n : Nat) → λ (phis : Vec U32 n) → λ (states : Vec HCStateW n) →
+        gzip U32 HCStateW U32 n phis
+          (λ (phi : U32) → λ (s : HCStateW) → evalFeedbackPolicyCodeW phi s synthFeedbackPolicyW)
+          states
+
+    -- ---------------------------------------------------------------------------
+    -- 3. Checked Structural Agreement Evidence (Zero Axioms, Zero Holes)
+    -- ---------------------------------------------------------------------------
+
+    def synth-policy-period-eq : evidence {synthPolicyPeriod ≡ #{p} : Nat} := refl
+
+    def fb-agree-1 : evidence
+        Π (+ baseA : ActionW) → Π (+ baseC : U32) →
+        Π (+ c : WBool) → Π (+ j : U32) → Π (+ t : JointTorqueW) →
+        Π (eqTrue : {actionWToCode (setJointActionW baseA j t) ≡ setJointCodeW baseC j (torqueWToCode t) : U32}) →
+        Π (eqFalse : {actionWToCode baseA ≡ baseC : U32}) →
+        {actionWToCode (match c motive (λ _ → ActionW) | wtrue => setJointActionW baseA j t | wfalse => baseA)
+         ≡ (match c motive (λ _ → U32) | wtrue => setJointCodeW baseC j (torqueWToCode t) | wfalse => baseC) : U32} :=
+      λ (+ baseA : ActionW) → λ (+ baseC : U32) →
+      λ (+ c : WBool) → λ (+ j : U32) → λ (+ t : JointTorqueW) →
+      λ (eqTrue : {actionWToCode (setJointActionW baseA j t) ≡ setJointCodeW baseC j (torqueWToCode t) : U32}) →
+      λ (eqFalse : {actionWToCode baseA ≡ baseC : U32}) →
+        match c motive (λ b →
+          {actionWToCode (match b motive (λ _ → ActionW) | wtrue => setJointActionW baseA j t | wfalse => baseA)
+           ≡ (match b motive (λ _ → U32) | wtrue => setJointCodeW baseC j (torqueWToCode t) | wfalse => baseC) : U32})
+          | wtrue => eqTrue
+          | wfalse => eqFalse
+
+    def fb-agree-2 : evidence
+        Π (+ baseA : ActionW) → Π (+ baseC : U32) →
+        Π (+ c0 : WBool) → Π (+ j0 : U32) → Π (+ t0 : JointTorqueW) →
+        Π (+ c1 : WBool) → Π (+ j1 : U32) → Π (+ t1 : JointTorqueW) →
+        Π (eqTT : {actionWToCode (setJointActionW (setJointActionW baseA j0 t0) j1 t1) ≡
+                   setJointCodeW (setJointCodeW baseC j0 (torqueWToCode t0)) j1 (torqueWToCode t1) : U32}) →
+        Π (eqTF : {actionWToCode (setJointActionW baseA j0 t0) ≡ setJointCodeW baseC j0 (torqueWToCode t0) : U32}) →
+        Π (eqFT : {actionWToCode (setJointActionW baseA j1 t1) ≡ setJointCodeW baseC j1 (torqueWToCode t1) : U32}) →
+        Π (eqFF : {actionWToCode baseA ≡ baseC : U32}) →
+        {actionWToCode
+           (match c1 motive (λ _ → ActionW)
+             | wtrue => setJointActionW (match c0 motive (λ _ → ActionW) | wtrue => setJointActionW baseA j0 t0 | wfalse => baseA) j1 t1
+             | wfalse => (match c0 motive (λ _ → ActionW) | wtrue => setJointActionW baseA j0 t0 | wfalse => baseA))
+         ≡ (match c1 motive (λ _ → U32)
+             | wtrue => setJointCodeW (match c0 motive (λ _ → U32) | wtrue => setJointCodeW baseC j0 (torqueWToCode t0) | wfalse => baseC) j1 (torqueWToCode t1)
+             | wfalse => (match c0 motive (λ _ → U32) | wtrue => setJointCodeW baseC j0 (torqueWToCode t0) | wfalse => baseC)) : U32} :=
+      λ (+ baseA : ActionW) → λ (+ baseC : U32) →
+      λ (+ c0 : WBool) → λ (+ j0 : U32) → λ (+ t0 : JointTorqueW) →
+      λ (+ c1 : WBool) → λ (+ j1 : U32) → λ (+ t1 : JointTorqueW) →
+      λ (eqTT : {actionWToCode (setJointActionW (setJointActionW baseA j0 t0) j1 t1) ≡
+                 setJointCodeW (setJointCodeW baseC j0 (torqueWToCode t0)) j1 (torqueWToCode t1) : U32}) →
+      λ (eqTF : {actionWToCode (setJointActionW baseA j0 t0) ≡ setJointCodeW baseC j0 (torqueWToCode t0) : U32}) →
+      λ (eqFT : {actionWToCode (setJointActionW baseA j1 t1) ≡ setJointCodeW baseC j1 (torqueWToCode t1) : U32}) →
+      λ (eqFF : {actionWToCode baseA ≡ baseC : U32}) →
+        match c0 motive (λ b0 →
+          {actionWToCode
+             (match c1 motive (λ _ → ActionW)
+               | wtrue => setJointActionW (match b0 motive (λ _ → ActionW) | wtrue => setJointActionW baseA j0 t0 | wfalse => baseA) j1 t1
+               | wfalse => (match b0 motive (λ _ → ActionW) | wtrue => setJointActionW baseA j0 t0 | wfalse => baseA))
+           ≡ (match c1 motive (λ _ → U32)
+               | wtrue => setJointCodeW (match b0 motive (λ _ → U32) | wtrue => setJointCodeW baseC j0 (torqueWToCode t0) | wfalse => baseC) j1 (torqueWToCode t1)
+               | wfalse => (match b0 motive (λ _ → U32) | wtrue => setJointCodeW baseC j0 (torqueWToCode t0) | wfalse => baseC)) : U32})
+          | wtrue => fb-agree-1 (setJointActionW baseA j0 t0) (setJointCodeW baseC j0 (torqueWToCode t0)) c1 j1 t1 eqTT eqTF
+          | wfalse => fb-agree-1 baseA baseC c1 j1 t1 eqFT eqFF
+
+    def synth-policy-agrees-gpu-all-phases : evidence
+        #{phase_eq_ty} :=
+      #{phase_eq_val}
+
+    def c-vec-suc-eta : evidence Π (- A : Type) → Π (- m : Nat) → Π (xs : Vec A (suc m)) →
+        {xs ≡ vcons m (vhead A m xs) (vtail A m xs) : Vec A (suc m)} :=
+      λ (- A : Type) → λ (- m : Nat) → λ (xs : Vec A (suc m)) →
+        match xs motive (λ (k : Nat) → λ (vs : Vec A k) →
+          (match k motive (λ (q : Nat) → Vec A q → Type)
+            | 0 => λ (_ : Vec A 0) → Unit
+            | suc q => λ (vs1 : Vec A (suc q)) →
+                {vs1 ≡ vcons q (vhead A q vs1) (vtail A q vs1) : Vec A (suc q)}) vs)
+          | vnil => tt
+          | vcons _ _ _ => refl
+
+    def c-gmap-lane : evidence Π (- A : Type) → Π (- B : Type) →
+        Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B) → Π (xs : Vec A n) →
+        {vlookup B n i (gmap A B n f xs) ≡ f (vlookup A n i xs) : B} :=
+      λ (- A : Type) → λ (- B : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B) →
+        match i motive (λ (k : Nat) → λ (j : Fin k) →
+          Π (xs : Vec A k) →
+          {vlookup B k j (gmap A B k f xs) ≡ f (vlookup A k j xs) : B})
+          | fzero m => λ (xs : Vec A (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ z → {vhead B m (gmap A B (suc m) f z) ≡ f (vhead A m z) : B}) in
+              refl
+          | fsuc m j => λ (xs : Vec A (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ z → {vlookup B m j (vtail B m (gmap A B (suc m) f z)) ≡
+                               f (vlookup A m j (vtail A m z)) : B}) in
+              c-gmap-lane A B m j f (vtail A m xs)
+
+    def c-gzip-lane : evidence Π (- A : Type) → Π (- B : Type) → Π (- C : Type) →
+        Π (n : Nat) → Π (i : Fin n) → Π (+ f : A → B → C) → Π (xs : Vec A n) → Π (ys : Vec B n) →
+        {vlookup C n i (gzip A B C n xs f ys) ≡ f (vlookup A n i xs) (vlookup B n i ys) : C} :=
+      λ (- A : Type) → λ (- B : Type) → λ (- C : Type) → λ (n : Nat) → λ (i : Fin n) → λ (+ f : A → B → C) →
+        match i motive (λ (k : Nat) → λ (j : Fin k) →
+          Π (xs : Vec A k) → Π (ys : Vec B k) →
+          {vlookup C k j (gzip A B C k xs f ys) ≡ f (vlookup A k j xs) (vlookup B k j ys) : C})
+          | fzero m => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ zx → {vhead C m (gzip A B C (suc m) zx f ys) ≡ f (vhead A m zx) (vhead B m ys) : C}) in
+              rewrite (c-vec-suc-eta B m ys)
+                motive (λ zy → {vhead C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy) ≡ f (vhead A m xs) (vhead B m zy) : C}) in
+              refl
+          | fsuc m j => λ (xs : Vec A (suc m)) → λ (ys : Vec B (suc m)) →
+              rewrite (c-vec-suc-eta A m xs)
+                motive (λ zx → {vlookup C m j (vtail C m (gzip A B C (suc m) zx f ys)) ≡
+                                f (vlookup A m j (vtail A m zx)) (vlookup B m j (vtail B m ys)) : C}) in
+              rewrite (c-vec-suc-eta B m ys)
+                motive (λ zy → {vlookup C m j (vtail C m (gzip A B C (suc m) (vcons m (vhead A m xs) (vtail A m xs)) f zy)) ≡
+                                f (vlookup A m j (vtail A m xs)) (vlookup B m j (vtail B m zy)) : C}) in
+              c-gzip-lane A B C m j f (vtail A m xs) (vtail B m ys)
+
+    def batch-synth-policy-lane : evidence
+        Π (n : Nat) → Π (phis : Vec U32 n) → Π (states : Vec HCStateW n) → Π (i : Fin n) →
+        {vlookup U32 n i (batchSynthPolicyCode n phis states) ≡
+         evalFeedbackPolicyCodeW (vlookup U32 n i phis) (vlookup HCStateW n i states) synthFeedbackPolicyW : U32} :=
+      λ (n : Nat) → λ (phis : Vec U32 n) → λ (states : Vec HCStateW n) → λ (i : Fin n) →
+        c-gzip-lane U32 HCStateW U32 n i
+          (λ (phi : U32) → λ (s : HCStateW) → evalFeedbackPolicyCodeW phi s synthFeedbackPolicyW)
+          phis states
+
+    def batch-synth-rollout-lane : evidence
+        Π (n : Nat) → Π (+ horizon : Nat) → Π (states : Vec HCStateW n) → Π (i : Fin n) →
+        {vlookup RolloutOutW n i (batchSynthRollout n horizon states) ≡
+         rolloutFeedbackPolicyW horizon (feedbackRolloutInW (vlookup HCStateW n i states) synthFeedbackPolicyW wOne) : RolloutOutW} :=
+      λ (n : Nat) → λ (+ horizon : Nat) → λ (states : Vec HCStateW n) → λ (i : Fin n) →
+        c-gmap-lane HCStateW RolloutOutW n i
+          (λ (s : HCStateW) → rolloutFeedbackPolicyW horizon (feedbackRolloutInW s synthFeedbackPolicyW wOne))
+          states
+    """
+  end
+
+  defp rule_active_at?(r, phi) do
+    r.joint_idx < 6 and Bitwise.band(Bitwise.bsr(r.phase_mask, phi), 1) == 1
+  end
+
+  defp feedback_cond_term(r) do
+    "(i128Lt (i128Add (i128Mul (i128FromI64 (#{render_i64(r.w0)})) (hcStateDimW s (toU32 #{r.dim0}))) " <>
+      "(i128Mul (i128FromI64 (#{render_i64(r.w1)})) (hcStateDimW s (toU32 #{r.dim1})))) (#{render_i128(r.thr)}))"
+  end
+
+  defp feedback_phase_proof(phi, r0, r1) do
+    a0 = rule_active_at?(r0, phi)
+    a1 = rule_active_at?(r1, phi)
+    base_a = "(evalPolicyPhase #{phi} synthPolicyProg)"
+    base_c = "(evalPhasePolicyCodeW (toU32 #{phi}) synthPhasePolicyW)"
+
+    case {a0, a1} do
+      {false, false} ->
+        "(λ (+ s : HCStateW) → refl)"
+
+      {true, false} ->
+        "(λ (+ s : HCStateW) → fb-agree-1 #{base_a} #{base_c} #{feedback_cond_term(r0)} (toU32 #{r0.joint_idx}) #{code_to_torque_ctor(r0.override_code)} refl refl)"
+
+      {false, true} ->
+        "(λ (+ s : HCStateW) → fb-agree-1 #{base_a} #{base_c} #{feedback_cond_term(r1)} (toU32 #{r1.joint_idx}) #{code_to_torque_ctor(r1.override_code)} refl refl)"
+
+      {true, true} ->
+        "(λ (+ s : HCStateW) → fb-agree-2 #{base_a} #{base_c} #{feedback_cond_term(r0)} (toU32 #{r0.joint_idx}) #{code_to_torque_ctor(r0.override_code)} #{feedback_cond_term(r1)} (toU32 #{r1.joint_idx}) #{code_to_torque_ctor(r1.override_code)} refl refl refl refl)"
+    end
+  end
+
+  defp rel_path(from_dir, to_file) do
+    from = from_dir |> Path.expand() |> Path.split()
+    to = to_file |> Path.expand() |> Path.split()
+    {from, to} = drop_common_prefix(from, to)
+    Path.join(List.duplicate("..", length(from)) ++ to)
+  end
+
+  defp drop_common_prefix([h | from], [h | to]), do: drop_common_prefix(from, to)
+  defp drop_common_prefix(from, to), do: {from, to}
 
   defp torque_ctor(-1), do: "twNeg"
   defp torque_ctor(0), do: "twZero"
   defp torque_ctor(1), do: "twPos"
 
+  defp code_to_torque_ctor(0), do: "twNeg"
+  defp code_to_torque_ctor(1), do: "twZero"
+  defp code_to_torque_ctor(2), do: "twPos"
+
   defp render_i64(v) when v >= 0, do: "toI64 #{v}"
   defp render_i64(v), do: "subi (toI64 0) (toI64 #{-v})"
 
-  defp render_i128(v) when v >= 0, do: "qPos (toU64 #{v})"
-  defp render_i128(v), do: "qNeg (toU64 #{-v})"
+  defp render_i128(v) when v >= 0 and v < 18_446_744_073_709_551_616, do: "qPos (toU64 #{v})"
+  defp render_i128(v) when v < 0 and -v < 18_446_744_073_709_551_616, do: "qNeg (toU64 #{-v})"
+
+  defp render_i128(v) do
+    u = if v < 0, do: v + Bitwise.bsl(1, 128), else: v
+    w0 = Bitwise.band(u, 0xFFFF_FFFF)
+    w1 = Bitwise.band(Bitwise.bsr(u, 32), 0xFFFF_FFFF)
+    w2 = Bitwise.band(Bitwise.bsr(u, 64), 0xFFFF_FFFF)
+    w3 = Bitwise.band(Bitwise.bsr(u, 96), 0xFFFF_FFFF)
+    "i128 (toU32 #{w0}) (toU32 #{w1}) (toU32 #{w2}) (toU32 #{w3})"
+  end
 
   defp join_prod([single]), do: single
   defp join_prod([head | tail]), do: "#{head} ×\n    (#{join_prod(tail)})"
 
   defp join_refl_pair(1), do: "refl"
   defp join_refl_pair(n), do: "(refl, #{join_refl_pair(n - 1)})"
+
+  defp join_term_pair([single]), do: single
+  defp join_term_pair([head | tail]), do: "(#{head},\n     #{join_term_pair(tail)})"
 
   defp fmt_q40(v), do: :io_lib.format("~.3f", [v / @scale]) |> IO.iodata_to_binary()
 

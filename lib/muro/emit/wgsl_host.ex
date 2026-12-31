@@ -967,7 +967,7 @@ defmodule Muro.Emit.WgslHost do
   end
 
   @host_reserved MapSet.new(~w(
-                   gpu muro_n muro_job run f32_word f32_words word_f32 words_f32
+                   gpu muro_n muro_job muro_v muro_item run f32_word f32_words word_f32 words_f32
                    Ok Err Some None
                    WORKGROUP MAX_GROUPS POLL_STEP_MS POLL_BUDGET_MS
                    LAST_NONZERO_FOR_TEST LAST_NONZERO_SCAN_FOR_TEST
@@ -1048,22 +1048,13 @@ defmodule Muro.Emit.WgslHost do
   defp sig_arg(%{role: :word, kind: :i64, rust: rust}), do: "#{rust}: i64"
   defp sig_arg(%{role: :word, kind: :nat, rust: rust}), do: "#{rust}: u32"
   defp sig_arg(%{role: :word, rust: rust}), do: "#{rust}: u32"
-  defp sig_arg(%{role: :vec, kind: :f32, rust: rust}), do: "#{rust}: &[f32]"
-  defp sig_arg(%{role: :vec, kind: :u64, rust: rust}), do: "#{rust}: &[u64]"
-  defp sig_arg(%{role: :vec, kind: :i64, rust: rust}), do: "#{rust}: &[i64]"
-
-  defp sig_arg(%{role: :vec, kind: {:struct, name, _, _}, rust: rust}),
-    do: "#{rust}: &[#{rstruct(name)}]"
-
+  defp sig_arg(%{role: :vec, kind: kind, rust: rust}), do: "#{rust}: &[#{host_field_ty(kind)}]"
   defp sig_arg(%{role: :vec, rust: rust}), do: "#{rust}: &[u32]"
   defp sig_arg(%{role: :nat, rust: rust}), do: "#{rust}: u64"
 
   defp rust_ret(%{out: :scalar, elem: :f32}), do: "Result<f32, GpuError>"
   defp rust_ret(%{out: :scalar}), do: "Result<u32, GpuError>"
-  defp rust_ret(%{elem: :f32}), do: "Result<Vec<f32>, GpuError>"
-  defp rust_ret(%{elem: :u64}), do: "Result<Vec<u64>, GpuError>"
-  defp rust_ret(%{elem: :i64}), do: "Result<Vec<i64>, GpuError>"
-  defp rust_ret(%{elem: {:struct, name, _, _}}), do: "Result<Vec<#{rstruct(name)}>, GpuError>"
+  defp rust_ret(%{elem: elem}), do: "Result<Vec<#{host_field_ty(elem)}>, GpuError>"
   defp rust_ret(_), do: "Result<Vec<u32>, GpuError>"
 
   defp rust_finish(%{out: :scalar, elem: :f32}), do: "    Ok(word_f32(run(gpu, muro_job)?[0]))"
@@ -1072,10 +1063,25 @@ defmodule Muro.Emit.WgslHost do
   defp rust_finish(%{elem: :u64}), do: "    run(gpu, muro_job).map(words_u64)"
   defp rust_finish(%{elem: :i64}), do: "    run(gpu, muro_job).map(words_i64)"
 
+  defp rust_finish(%{elem: :wbool}),
+    do: "    run(gpu, muro_job).map(|ws| ws.into_iter().map(|w| w != 0).collect())"
+
   defp rust_finish(%{elem: {:struct, name, _, _}}) do
     rs = rstruct(name)
 
     "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{rs}::WORDS).map(#{rs}::from_words).collect())"
+  end
+
+  defp rust_finish(%{elem: {:opt, _} = elem}) do
+    w = elem_words(elem)
+    from_expr = host_field_from_words("c", 0, elem)
+    "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{w}).map(|c| #{from_expr}).collect())"
+  end
+
+  defp rust_finish(%{elem: {:pair, _, _} = elem}) do
+    w = elem_words(elem)
+    from_expr = host_field_from_words("c", 0, elem)
+    "    run(gpu, muro_job).map(|ws| ws.chunks_exact(#{w}).map(|c| #{from_expr}).collect())"
   end
 
   defp rust_finish(_), do: "    run(gpu, muro_job)"
@@ -1114,6 +1120,7 @@ defmodule Muro.Emit.WgslHost do
 
   defp elem_words(:u64), do: 2
   defp elem_words(:i64), do: 2
+  defp elem_words({:opt, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
   defp elem_words({:struct, _, _, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
   defp elem_words({:pair, _, _} = ty), do: Muro.Emit.Wgsl.Structured.type_words(ty)
   defp elem_words(_), do: 1
@@ -1210,11 +1217,20 @@ defmodule Muro.Emit.WgslHost do
         kind == :i64 ->
           "i64_words(#{src})"
 
+        kind == :wbool ->
+          "#{src}.iter().map(|&b| u32::from(b)).collect()"
+
         match?({:struct, _, _, _}, kind) ->
           {:struct, sname, _, _} = kind
           rs = rstruct(sname)
 
           "{ let mut v = Vec::with_capacity(#{src}.len() * #{rs}::WORDS); for item in #{src} { item.to_words(&mut v); } v }"
+
+        match?({:opt, _}, kind) or match?({:pair, _, _}, kind) ->
+          w = elem_words(kind)
+          push = host_field_to_words("muro_item", kind, "muro_v", "&mut muro_v", 0)
+
+          "{ let mut muro_v = Vec::with_capacity(#{src}.len() * #{w}); for &muro_item in #{src} { #{push} } muro_v }"
 
         true ->
           "#{src}.to_vec()"
@@ -1309,6 +1325,13 @@ defmodule Muro.Emit.WgslHost do
   defp emit_host_struct(%{name: name, fields: fields, words: words}) do
     rs = rstruct(name)
 
+    derives =
+      if Enum.all?(fields, fn {_fname, fty} -> type_supports_eq?(fty) end) do
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]"
+      else
+        "#[derive(Clone, Copy, Debug, PartialEq)]"
+      end
+
     {field_decls, to_lines, from_inits, _off} =
       fields
       |> Enum.with_index()
@@ -1324,7 +1347,7 @@ defmodule Muro.Emit.WgslHost do
       end)
 
     """
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #{derives}
     pub struct #{rs} {
     #{Enum.join(field_decls, "\n")}
     }
@@ -1345,28 +1368,73 @@ defmodule Muro.Emit.WgslHost do
     """
   end
 
+  defp type_supports_eq?(:f32), do: false
+  defp type_supports_eq?({:pair, a, b}), do: type_supports_eq?(a) and type_supports_eq?(b)
+
+  defp type_supports_eq?({:struct, _, _, fields}),
+    do: Enum.all?(fields, fn {_fname, fty} -> type_supports_eq?(fty) end)
+
+  defp type_supports_eq?(_), do: true
+
   defp host_field_ty(:f32), do: "f32"
   defp host_field_ty(:u64), do: "u64"
   defp host_field_ty(:i64), do: "i64"
   defp host_field_ty(:wbool), do: "bool"
+  defp host_field_ty({:opt, k}) when k in [:u8, :u32], do: "Option<u32>"
+  defp host_field_ty({:opt, :u64}), do: "Option<u64>"
+  defp host_field_ty({:opt, :i64}), do: "Option<i64>"
+  defp host_field_ty({:pair, a, b}), do: "(#{host_field_ty(a)}, #{host_field_ty(b)})"
   defp host_field_ty({:struct, name, _, _}), do: rstruct(name)
   defp host_field_ty(_), do: "u32"
 
-  defp host_field_to_words(ex, :u8), do: "out.push(#{ex} & 255);"
-  defp host_field_to_words(ex, :f32), do: "out.push(u32::from_le_bytes(#{ex}.to_le_bytes()));"
-  defp host_field_to_words(ex, :wbool), do: "out.push(u32::from(#{ex}));"
+  defp host_field_to_words(ex, ty, vec \\ "out", vec_ref \\ "out", depth \\ 0)
 
-  defp host_field_to_words(ex, :u64) do
-    "out.push((#{ex} & 0xFFFF_FFFF) as u32); out.push((#{ex} >> 32) as u32);"
+  defp host_field_to_words(ex, :u8, vec, _vec_ref, _depth), do: "#{vec}.push(#{ex} & 255);"
+
+  defp host_field_to_words(ex, :f32, vec, _vec_ref, _depth),
+    do: "#{vec}.push(u32::from_le_bytes(#{ex}.to_le_bytes()));"
+
+  defp host_field_to_words(ex, :wbool, vec, _vec_ref, _depth),
+    do: "#{vec}.push(u32::from(#{ex}));"
+
+  defp host_field_to_words(ex, :u64, vec, _vec_ref, _depth) do
+    "#{vec}.push((#{ex} & 0xFFFF_FFFF) as u32); #{vec}.push((#{ex} >> 32) as u32);"
   end
 
-  defp host_field_to_words(ex, :i64) do
-    "{ let b = #{ex}.to_le_bytes(); out.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); out.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]])); }"
+  defp host_field_to_words(ex, :i64, vec, _vec_ref, _depth) do
+    "{ let b = #{ex}.to_le_bytes(); #{vec}.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); #{vec}.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]])); }"
   end
 
-  defp host_field_to_words(ex, {:struct, _, _, _}), do: "#{ex}.to_words(out);"
-  defp host_field_to_words(ex, _), do: "out.push(#{ex});"
+  defp host_field_to_words(ex, {:opt, :u8}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push(v & 255); } None => { #{vec}.push(0); #{vec}.push(0); } }"
+  end
 
+  defp host_field_to_words(ex, {:opt, :u32}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push(v); } None => { #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :u64}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); #{vec}.push((v & 0xFFFF_FFFF) as u32); #{vec}.push((v >> 32) as u32); } None => { #{vec}.push(0); #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:opt, :i64}, vec, _vec_ref, _depth) do
+    "match #{ex} { Some(v) => { #{vec}.push(1); let b = v.to_le_bytes(); #{vec}.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); #{vec}.push(u32::from_le_bytes([b[4], b[5], b[6], b[7]])); } None => { #{vec}.push(0); #{vec}.push(0); #{vec}.push(0); } }"
+  end
+
+  defp host_field_to_words(ex, {:pair, a, b}, vec, vec_ref, depth) do
+    va = "muro_p#{depth}_0"
+    vb = "muro_p#{depth}_1"
+    ta = host_field_to_words(va, a, vec, vec_ref, depth + 1)
+    tb = host_field_to_words(vb, b, vec, vec_ref, depth + 1)
+    "{ let (#{va}, #{vb}) = #{ex}; #{ta} #{tb} }"
+  end
+
+  defp host_field_to_words(ex, {:struct, _, _, _}, _vec, vec_ref, _depth),
+    do: "#{ex}.to_words(#{vec_ref});"
+
+  defp host_field_to_words(ex, _, vec, _vec_ref, _depth), do: "#{vec}.push(#{ex});"
+
+  defp host_field_from_words(ws, off, :u8), do: "#{ws}[#{off}] & 255"
   defp host_field_from_words(ws, off, :f32), do: "f32::from_le_bytes(#{ws}[#{off}].to_le_bytes())"
   defp host_field_from_words(ws, off, :wbool), do: "#{ws}[#{off}] != 0"
 
@@ -1376,6 +1444,27 @@ defmodule Muro.Emit.WgslHost do
 
   defp host_field_from_words(ws, off, :i64) do
     "{ let lo = #{ws}[#{off}].to_le_bytes(); let hi = #{ws}[#{off + 1}].to_le_bytes(); i64::from_le_bytes([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]) }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u8}) do
+    "if #{ws}[#{off}] != 0 { Some(#{ws}[#{off + 1}] & 255) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u32}) do
+    "if #{ws}[#{off}] != 0 { Some(#{ws}[#{off + 1}]) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :u64}) do
+    "if #{ws}[#{off}] != 0 { Some(u64::from(#{ws}[#{off + 1}]) | (u64::from(#{ws}[#{off + 2}]) << 32)) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:opt, :i64}) do
+    "if #{ws}[#{off}] != 0 { let lo = #{ws}[#{off + 1}].to_le_bytes(); let hi = #{ws}[#{off + 2}].to_le_bytes(); Some(i64::from_le_bytes([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]])) } else { None }"
+  end
+
+  defp host_field_from_words(ws, off, {:pair, a, b}) do
+    wa = Muro.Emit.Wgsl.Structured.type_words(a)
+    "(#{host_field_from_words(ws, off, a)}, #{host_field_from_words(ws, off + wa, b)})"
   end
 
   defp host_field_from_words(ws, off, {:struct, name, _, _} = ty) do
@@ -1534,6 +1623,9 @@ defmodule Muro.Emit.WgslHost do
   defp payload(:nat), do: "u64"
   defp payload(:unit), do: "()"
   defp payload(other), do: "unsupported #{inspect(other)}"
+
+  @doc false
+  def package_name(stem) when is_binary(stem), do: package(stem)
 
   defp package(stem) do
     name =

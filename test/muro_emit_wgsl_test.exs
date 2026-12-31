@@ -1731,6 +1731,489 @@ defmodule Muro.EmitWgslTest do
     assert host.linear_group(1024, 1024) == 67_108_864
   end
 
+  test "structured WGSL filters erased constructor fields by quantity in leading, middle, and trailing positions" do
+    src = """
+    import "std:gpu.muro"
+
+    data BoxTrail : Type where
+      mkBoxTrail : Π (+ x : U32) → Π (+ y : U32) → Π (- p : Unit) → BoxTrail
+
+    data BoxMid : Type where
+      mkBoxMid : Π (+ x : U32) → Π (- p : Unit) → Π (+ y : U32) → BoxMid
+
+    data BoxAll : Type where
+      mkBoxAll : Π (- p0 : Unit) → Π (+ x : U32) → Π (- p1 : Unit) → Π (+ y : U32) → Π (- p2 : Unit) → BoxAll
+
+    data BigBoxErased : Type where
+      mkBigBoxErased :
+        Π (- p0 : Unit) →
+        Π (+ f0 : U32) → Π (+ f1 : U32) → Π (- p1 : Unit) →
+        Π (+ f2 : U32) → Π (+ f3 : U32) → Π (+ f4 : U32) →
+        Π (+ f5 : U32) → Π (+ f6 : U32) → Π (+ f7 : U32) →
+        Π (- p2 : Unit) → BigBoxErased
+
+    def readTrailY : run Π (- n : Nat) → Π (xs : Vec BoxTrail n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxTrail n) →
+        gmap BoxTrail U32 n (λ (b : BoxTrail) → match b motive (λ _ → U32) | mkBoxTrail _ y _ => y) xs
+
+    def readMidY : run Π (- n : Nat) → Π (xs : Vec BoxMid n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxMid n) →
+        gmap BoxMid U32 n (λ (b : BoxMid) → match b motive (λ _ → U32) | mkBoxMid _ _ y => y) xs
+
+    def readAllSum : run Π (- n : Nat) → Π (xs : Vec BoxAll n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxAll n) →
+        gmap BoxAll U32 n (λ (b : BoxAll) → match b motive (λ _ → U32) | mkBoxAll _ x _ y _ => addi x y) xs
+
+    def bigPickHelper : run Π (+ b : BigBoxErased) → U32 :=
+      λ (+ b : BigBoxErased) →
+        match b motive (λ _ → U32)
+          | mkBigBoxErased _ _ a1 _ _ _ _ _ _ a7 _ => addi a1 a7
+
+    def readBigErased : run Π (- n : Nat) → Π (xs : Vec BigBoxErased n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BigBoxErased n) →
+        gmap BigBoxErased U32 n (λ (b : BigBoxErased) → bigPickHelper b) xs
+    """
+
+    dir = tmp("erased_fields")
+    muro_path = Path.join(dir, "erased_fields.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    trail = read!.("readTrailY")
+    assert trail =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+    refute trail =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f0;/
+
+    mid = read!.("readMidY")
+    assert mid =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+    refute mid =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f0;/
+
+    all = read!.("readAllSum")
+    assert all =~ ~r/let _t\d+_x: u32 = _t\d+_d\.f0;/
+    assert all =~ ~r/let _t\d+_y: u32 = _t\d+_d\.f1;/
+
+    big = read!.("readBigErased")
+    assert big =~ "ptr<function, MuroD_BigBoxErased>"
+    assert big =~ ~r/let _t\d+_a1: u32 = \(\*p0_b\)\.f1;/
+    assert big =~ ~r/let _t\d+_a7: u32 = \(\*p0_b\)\.f7;/
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 4
+    naga_check!(files)
+    cargo_check_crate(dir)
+  end
+
+  test "structured WGSL host matches shader layouts for Opt, Pair, WBool, and conditional Eq on F32 structs" do
+    src = """
+    import "std:gpu.muro"
+
+    data OptBox : Type where
+      mkOptBox :
+        Π (+ o : Opt U32) →
+        Π (+ o64 : Opt I64) →
+        Π (+ p : U32 × U64) →
+        Π (+ flag : WBool) →
+        Π (+ tag : U32) → OptBox
+
+    data FPair : Type where
+      mkFPair : Π (+ x : F32) → Π (+ y : F32) → FPair
+
+    data OuterF : Type where
+      mkOuterF : Π (+ fp : FPair) → Π (+ tag : U32) → OuterF
+
+    data OuterPairF : Type where
+      mkOuterPairF : Π (+ p : U32 × FPair) → OuterPairF
+
+    def divOpt32 : run Π (- n : Nat) → Π (xs : Vec U32 n) → Vec (Opt U32) n :=
+      λ (- n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 (Opt U32) n (λ (x : U32) → divi x (toU32 2)) xs
+
+    def divOpt64 : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec (Opt U64) n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 (Opt U64) n (λ (x : U64) → divi x (toU64 2)) xs
+
+    def optI64Id : run Π (- n : Nat) → Π (xs : Vec (Opt I64) n) → Vec (Opt I64) n :=
+      λ (- n : Nat) → λ (xs : Vec (Opt I64) n) →
+        gmap (Opt I64) (Opt I64) n (λ (o : Opt I64) → o) xs
+
+    def pairSwap : run Π (- n : Nat) → Π (xs : Vec (U32 × U64) n) → Vec (U64 × U32) n :=
+      λ (- n : Nat) → λ (xs : Vec (U32 × U64) n) →
+        gmap (U32 × U64) (U64 × U32) n (λ (p : U32 × U64) → let (a, b) = p in (b, a)) xs
+
+    def boolNot : run Π (- n : Nat) → Π (xs : Vec WBool n) → Vec WBool n :=
+      λ (- n : Nat) → λ (xs : Vec WBool n) →
+        gmap WBool WBool n (λ (b : WBool) → match b motive (λ _ → WBool) | wtrue => wfalse | wfalse => wtrue) xs
+
+    def optBoxId : run Π (- n : Nat) → Π (xs : Vec OptBox n) → Vec OptBox n :=
+      λ (- n : Nat) → λ (xs : Vec OptBox n) →
+        gmap OptBox OptBox n (λ (b : OptBox) → b) xs
+
+    def outerFMap : run Π (- n : Nat) → Π (xs : Vec OuterF n) → Vec OuterF n :=
+      λ (- n : Nat) → λ (xs : Vec OuterF n) →
+        gmap OuterF OuterF n (λ (o : OuterF) →
+          match o motive (λ _ → OuterF)
+            | mkOuterF fp tag =>
+                (match fp motive (λ _ → OuterF)
+                  | mkFPair x y => mkOuterF (mkFPair (fadd x y) y) (addi tag (toU32 1)))) xs
+
+    def outerPairFId : run Π (- n : Nat) → Π (xs : Vec OuterPairF n) → Vec OuterPairF n :=
+      λ (- n : Nat) → λ (xs : Vec OuterPairF n) →
+        gmap OuterPairF OuterPairF n (λ (o : OuterPairF) → o) xs
+    """
+
+    dir = tmp("host_layouts")
+    muro_path = Path.join(dir, "host_layouts.muro")
+    File.write!(muro_path, src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    lib = File.read!(Path.join(dir, "src/lib.rs"))
+
+    # Top-level Opt, Pair, and WBool signatures and word counts match WGSL.
+    assert lib =~ "pub fn divOpt32(gpu: &Gpu, xs: &[u32]) -> Result<Vec<Option<u32>>, GpuError>"
+    assert rust_fn_src(lib, "divOpt32") =~ "out_len: muro_n.checked_mul(2)"
+
+    assert lib =~ "pub fn divOpt64(gpu: &Gpu, xs: &[u64]) -> Result<Vec<Option<u64>>, GpuError>"
+    assert rust_fn_src(lib, "divOpt64") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~
+             "pub fn optI64Id(gpu: &Gpu, xs: &[Option<i64>]) -> Result<Vec<Option<i64>>, GpuError>"
+
+    assert rust_fn_src(lib, "optI64Id") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~
+             "pub fn pairSwap(gpu: &Gpu, xs: &[(u32, u64)]) -> Result<Vec<(u64, u32)>, GpuError>"
+
+    assert rust_fn_src(lib, "pairSwap") =~ "out_len: muro_n.checked_mul(3)"
+
+    assert lib =~ "pub fn boolNot(gpu: &Gpu, xs: &[bool]) -> Result<Vec<bool>, GpuError>"
+
+    # OptBox derives Eq (no f32 fields); FPair, OuterF, OuterPairF omit Eq transitively.
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OptBox {"
+    assert lib =~ "pub o: Option<u32>,"
+    assert lib =~ "pub o64: Option<i64>,"
+    assert lib =~ "pub p: (u32, u64),"
+    assert lib =~ "pub flag: bool,"
+    assert lib =~ "pub tag: u32,"
+    assert lib =~ "pub const WORDS: usize = 10;"
+
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct FPair {"
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct OuterF {"
+    assert lib =~ "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct OuterPairF {"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct FPair"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OuterF"
+    refute lib =~ "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct OuterPairF"
+
+    files = Enum.filter(paths, &String.ends_with?(&1, ".wgsl"))
+    assert length(files) == 8
+    naga_check!(files)
+    cargo_check_crate(dir)
+    cargo_clippy_crate(dir)
+    run_host_layout_roundtrip_harness!(dir, lib)
+  end
+
+  test "structured WGSL respects redefined pred/plus/minus/times and refuses unbounded or overflowing Nat" do
+    # 1a. User redefinitions of plus, minus, times must compile as written.
+    redef_src = """
+    import "std:gpu.muro"
+
+    def plus : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 42
+    def minus : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 22
+    def times : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 33
+
+    def useRedefPlus : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 1 2))) xs
+
+    def useRedefAll : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) →
+          addi x (addi (toU64 (minus 9 3)) (toU64 (times 2 3)))) xs
+    """
+
+    dir = tmp("nat_redef")
+    muro_path = Path.join(dir, "nat_redef.muro")
+    File.write!(muro_path, redef_src)
+    assert Muro.check_file(muro_path) == :ok
+    assert {:ok, paths} = Muro.emit_wgsl(muro_path, out: dir)
+    read! = fn name -> File.read!(Path.join(dir, "kernels/#{name}.wgsl")) end
+
+    redef_plus = read!.("useRedefPlus")
+    assert redef_plus =~ "fn muro_f_plus("
+    assert redef_plus =~ "return 42u;"
+    assert redef_plus =~ "MuroU64(muro_f_plus(1u, 2u), 0u)"
+    refute redef_plus =~ "(1u + 2u)"
+
+    redef_all = read!.("useRedefAll")
+    assert redef_all =~ "fn muro_f_minus("
+    assert redef_all =~ "return 22u;"
+    assert redef_all =~ "fn muro_f_times("
+    assert redef_all =~ "return 33u;"
+    refute redef_all =~ "select((9u - 3u)"
+    refute redef_all =~ "(2u * 3u)"
+
+    naga_check!(Enum.filter(paths, &String.ends_with?(&1, ".wgsl")))
+
+    # 1b. User redefinition of pred (without std:gpu.muro's own pred) compiles as written.
+    redef_pred_src = """
+    data Vec (A : Type) : Nat → Type where
+      vnil  : Vec A 0
+      vcons : Π (n : Nat) → A → Vec A n → Vec A (suc n)
+
+    def gmap : run Π (- A : Type) → Π (- B : Type) → Π (- n : Nat) → Π (+ f : A → B) → Vec A n → Vec B n :=
+      λ (- A : Type) → λ (- B : Type) → λ (- n : Nat) → λ (+ f : A → B) → λ (xs : Vec A n) →
+        match xs motive (λ (k : Nat) → λ (_ : Vec A k) → Vec B k)
+          | vnil => vnil
+          | vcons m x rest => vcons m (f x) (gmap A B m f rest)
+
+    def pred : run Π (+ n : Nat) → Nat := λ (+ n : Nat) → 11
+
+    def useRedefPred : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (pred 9))) xs
+    """
+
+    pdir = tmp("nat_redef_pred")
+    ppath = Path.join(pdir, "nat_redef_pred.muro")
+    File.write!(ppath, redef_pred_src)
+    assert Muro.check_file(ppath) == :ok
+    assert {:ok, ptext} = Muro.emit_wgsl(ppath)
+    redef_pred = kernel_src(ptext, "useRedefPred")
+    assert redef_pred =~ "fn muro_f_pred("
+    assert redef_pred =~ "return 11u;"
+    assert redef_pred =~ "MuroU64(muro_f_pred(9u), 0u)"
+    refute redef_pred =~ "select((9u - 1u)"
+
+    # 2. Standard Nat ops: statically bounded ops succeed; overflowing/unbounded ops are refused.
+    bounds_src = """
+    import "std:gpu.muro"
+    import "std:word.muro"
+
+    def addLoop : run Π (+ rem : Nat) → Π (+ acc : Nat) → Nat :=
+      λ (+ rem : Nat) → λ (+ acc : Nat) →
+        match rem motive (λ _ → Nat)
+          | 0 => acc
+          | suc r => addLoop r (suc acc)
+
+    def doubleLoop : run Π (+ rem : Nat) → Π (+ acc : Nat) → Nat :=
+      λ (+ rem : Nat) → λ (+ acc : Nat) →
+        match rem motive (λ _ → Nat)
+          | 0 => acc
+          | suc r => doubleLoop r (plus acc acc)
+
+    def okBoundedPlus : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 1 2))) xs
+
+    def okBoundedLoop : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop 9 0))) xs
+
+    def okPredScalar : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (pred h))) xs
+
+    def badPlusWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 4294967295 5))) xs
+
+    def badTimesWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (times 65536 65536))) xs
+
+    def badClosedSucWrap : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x ((λ (+ k : Nat) → toU64 k) (suc 4294967295))) xs
+
+    def badDynSuc : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (suc h))) xs
+
+    def badDynPlus : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus h 1))) xs
+
+    def badDynTimes : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (times h 2))) xs
+
+    def badLoopOverflow : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop 4294967295 5))) xs
+
+    def badLoopScalarPlus1 : run Π (- n : Nat) → Π (+ h : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (+ h : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (addLoop h 1))) xs
+
+    def badDoubleLoop : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (doubleLoop 40 1))) xs
+    """
+
+    bdir = tmp("nat_bounds")
+    bpath = Path.join(bdir, "nat_bounds.muro")
+    File.write!(bpath, bounds_src)
+    assert Muro.check_file(bpath) == :ok
+    assert {:ok, text} = Muro.emit_wgsl(bpath)
+
+    for ok_k <- ~w(okBoundedPlus okBoundedLoop okPredScalar) do
+      assert text =~ "// kernel #{ok_k}\n", "expected #{ok_k} to emit"
+      refute text =~ "// refused #{ok_k}:", "unexpected refusal of #{ok_k}"
+    end
+
+    assert kernel_src(text, "okBoundedPlus") =~ "(1u + 2u)"
+
+    for bad_k <- ~w(
+          badPlusWrap badTimesWrap badClosedSucWrap badDynSuc
+          badDynPlus badDynTimes badLoopOverflow badLoopScalarPlus1 badDoubleLoop
+        ) do
+      assert text =~ "// refused #{bad_k}:", "expected #{bad_k} to be refused"
+      refute text =~ "// kernel #{bad_k}\n", "unexpected emission of #{bad_k}"
+    end
+
+    assert {:ok, bpaths} = Muro.emit_wgsl(bpath, out: bdir)
+    naga_check!(Enum.filter(bpaths, &String.ends_with?(&1, ".wgsl")))
+  end
+
+  defp run_host_layout_roundtrip_harness!(dir, lib) do
+    case System.find_executable("rustc") || Path.join(System.user_home!(), ".cargo/bin/rustc") do
+      path when is_binary(path) ->
+        if File.exists?(path) do
+          [_, rest] = String.split(lib, "fn u64_words(", parts: 2)
+          [emitted_fns | _] = String.split(rest, "\nconst LAST_NONZERO_FOR_TEST", parts: 2)
+
+          harness = """
+          #![allow(non_snake_case, dead_code)]
+          use std::cell::RefCell;
+
+          pub struct Gpu {
+              last: RefCell<Option<(u32, u32, Vec<Vec<u32>>)>>,
+          }
+
+          impl Gpu {
+              fn mock() -> Self {
+                  Self { last: RefCell::new(None) }
+              }
+              fn last(&self) -> (u32, u32, Vec<Vec<u32>>) {
+                  self.last.borrow().clone().expect("expected run call")
+              }
+          }
+
+          #[derive(Debug)]
+          pub enum GpuError {
+              Submit,
+          }
+
+          enum Kind {
+              Element,
+              Reduce,
+              Scan,
+          }
+
+          struct Job {
+              kind: Kind,
+              shader: &'static str,
+              shader_add: Option<&'static str>,
+              n: u32,
+              out_len: u32,
+              identity: u32,
+              scalars: Vec<u32>,
+              inputs: Vec<Vec<u32>>,
+          }
+
+          fn run(gpu: &Gpu, job: Job) -> Result<Vec<u32>, GpuError> {
+              let out_len = job.out_len as usize;
+              let inp = job.inputs.clone();
+              *gpu.last.borrow_mut() = Some((job.n, job.out_len, job.inputs));
+              // Echo input words when sizes match so identity kernels test exact round-trip.
+              if inp.len() == 1 && inp[0].len() == out_len {
+                  Ok(inp[0].clone())
+              } else {
+                  Ok(vec![0; out_len])
+              }
+          }
+
+          fn u64_words(#{emitted_fns}
+
+          #[test]
+          fn opt_pair_wbool_and_f32_struct_host_layouts_roundtrip() {
+              let gpu = Gpu::mock();
+
+              // OptBox: 10 words per element, exact stride for multiple elements
+              let boxes = vec![
+                  OptBox { o: Some(0x1234_5678), o64: Some(-42), p: (7, 0x0102_0304_0506_0708), flag: true, tag: 99 },
+                  OptBox { o: None, o64: None, p: (8, 0), flag: false, tag: 100 },
+              ];
+              let mut packed = Vec::new();
+              for b in &boxes {
+                  b.to_words(&mut packed);
+              }
+              assert_eq!(packed.len(), boxes.len() * OptBox::WORDS);
+              assert_eq!(OptBox::WORDS, 10);
+              let got_boxes = optBoxId(&gpu, &boxes).unwrap();
+              assert_eq!(got_boxes, boxes);
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 20);
+
+              // Top-level Opt U32 / U64 / I64
+              let _ = divOpt32(&gpu, &[10, 20, 30]).unwrap();
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 6);
+
+              let _ = divOpt64(&gpu, &[10, 20]).unwrap();
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 6);
+
+              let opt_i64s = vec![Some(i64::MIN), None, Some(1234567890123)];
+              assert_eq!(optI64Id(&gpu, &opt_i64s).unwrap(), opt_i64s);
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 9);
+
+              // Top-level Pair (u32, u64): lane count is pairs.len(), NOT word count!
+              let pairs = vec![(1u32, 0xDEAD_BEEF_CAFE_BABEu64), (2u32, 42u64)];
+              let _ = pairSwap(&gpu, &pairs).unwrap();
+              assert_eq!(gpu.last().0, 2);
+              assert_eq!(gpu.last().1, 6);
+              assert_eq!(gpu.last().2[0].len(), 6);
+
+              // Top-level WBool
+              let flags = vec![true, false, true];
+              let _ = boolNot(&gpu, &flags).unwrap();
+              assert_eq!(gpu.last().0, 3);
+              assert_eq!(gpu.last().1, 3);
+              assert_eq!(gpu.last().2[0], vec![1, 0, 1]);
+
+              // F32-bearing structs (direct and nested, incl. inside pair)
+              let of = vec![OuterF { fp: FPair { x: 1.5, y: -2.25 }, tag: 5 }];
+              assert_eq!(outerFMap(&gpu, &of).unwrap(), of);
+
+              let opf = vec![OuterPairF { p: (7, FPair { x: 3.25, y: -0.5 }) }];
+              assert_eq!(outerPairFId(&gpu, &opf).unwrap(), opf);
+              assert_eq!(OuterPairF::WORDS, 3);
+          }
+          """
+
+          harness_path = Path.join(dir, "src/host_layout_harness.rs")
+          bin_path = Path.join(dir, "host_layout_harness")
+          File.write!(harness_path, harness)
+
+          {out, status} =
+            System.cmd(
+              path,
+              ["--edition", "2021", "--test", harness_path, "-o", bin_path],
+              stderr_to_stdout: true
+            )
+
+          assert status == 0, out
+          {run_out, run_status} = System.cmd(bin_path, ["--quiet"], stderr_to_stdout: true)
+          assert run_status == 0, run_out
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
   defp kernel_reason(kernels, name) do
     Enum.find(kernels, &(&1.name == name)).reason
   end
@@ -3033,6 +3516,36 @@ defmodule Muro.EmitWgslTest do
 
         {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
         assert status == 0, out
+    end
+  end
+
+  defp cargo_clippy_crate(dir) do
+    case System.find_executable("cargo") do
+      nil ->
+        :ok
+
+      cargo ->
+        target = Path.join(Muro.TestTmp.shared_dir(), "muro_wgsl_check_target")
+        File.mkdir_p!(target)
+        env = [{"CARGO_TARGET_DIR", target}]
+
+        case System.cmd(cargo, ["clippy", "--version"],
+               cd: dir,
+               stderr_to_stdout: true,
+               env: env
+             ) do
+          {_, 0} ->
+            args =
+              if wgpu_cached?(),
+                do: ["clippy", "--offline", "--quiet", "--all-targets", "--", "-D", "warnings"],
+                else: ["clippy", "--quiet", "--all-targets", "--", "-D", "warnings"]
+
+            {out, status} = System.cmd(cargo, args, cd: dir, stderr_to_stdout: true, env: env)
+            assert status == 0, out
+
+          _ ->
+            :ok
+        end
     end
   end
 

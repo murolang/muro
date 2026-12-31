@@ -283,6 +283,136 @@ defmodule Muro.WideGpuTest do
     end
   end
 
+  @tag :gpu
+  test "structured WGSL erased fields, Opt/Pair/WBool/F32-struct layouts, and redefined plus run bit-exact on live GPU" do
+    muro_src = """
+    import "std:gpu.muro"
+
+    def plus : run Π (+ a : Nat) → Π (+ b : Nat) → Nat := λ (+ a : Nat) → λ (+ b : Nat) → 42
+
+    data BoxMidTrail : Type where
+      mkBoxMidTrail : Π (+ x : U32) → Π (- p0 : Unit) → Π (+ y : U32) → Π (- p1 : Unit) → BoxMidTrail
+
+    data OptBox : Type where
+      mkOptBox : Π (+ o : Opt U32) → Π (+ o64 : Opt I64) → Π (+ tag : U32) → OptBox
+
+    data FPair : Type where
+      mkFPair : Π (+ x : F32) → Π (+ y : F32) → FPair
+
+    def readY : run Π (- n : Nat) → Π (xs : Vec BoxMidTrail n) → Vec U32 n :=
+      λ (- n : Nat) → λ (xs : Vec BoxMidTrail n) →
+        gmap BoxMidTrail U32 n (λ (b : BoxMidTrail) → match b motive (λ _ → U32) | mkBoxMidTrail _ _ y _ => y) xs
+
+    def divOpt32 : run Π (- n : Nat) → Π (xs : Vec U32 n) → Vec (Opt U32) n :=
+      λ (- n : Nat) → λ (xs : Vec U32 n) →
+        gmap U32 (Opt U32) n (λ (x : U32) → divi (toU32 100) x) xs
+
+    def pairSwap : run Π (- n : Nat) → Π (xs : Vec (U32 × U64) n) → Vec (U64 × U32) n :=
+      λ (- n : Nat) → λ (xs : Vec (U32 × U64) n) →
+        gmap (U32 × U64) (U64 × U32) n (λ (p : U32 × U64) → let (a, b) = p in (b, a)) xs
+
+    def optBoxInc : run Π (- n : Nat) → Π (xs : Vec OptBox n) → Vec OptBox n :=
+      λ (- n : Nat) → λ (xs : Vec OptBox n) →
+        gmap OptBox OptBox n (λ (b : OptBox) →
+          match b motive (λ _ → OptBox)
+            | mkOptBox o o64 tag => mkOptBox o o64 (addi tag (toU32 1))) xs
+
+    def fpairAdd : run Π (- n : Nat) → Π (xs : Vec FPair n) → Vec FPair n :=
+      λ (- n : Nat) → λ (xs : Vec FPair n) →
+        gmap FPair FPair n (λ (fp : FPair) →
+          match fp motive (λ _ → FPair)
+            | mkFPair x y => mkFPair (fadd x y) (fsub x y)) xs
+
+    def redefPlusK : run Π (- n : Nat) → Π (xs : Vec U64 n) → Vec U64 n :=
+      λ (- n : Nat) → λ (xs : Vec U64 n) →
+        gmap U64 U64 n (λ (x : U64) → addi x (toU64 (plus 1 2))) xs
+    """
+
+    dir = tmp_dir("structured_gpu_live")
+    book_path = Path.join(dir, "struct_k.muro")
+    File.write!(book_path, muro_src)
+    assert Muro.check_file(book_path) == :ok
+
+    out_dir = Path.join(dir, "crate")
+    assert {:ok, _} = Muro.emit_wgsl(book_path, out: out_dir)
+
+    File.mkdir_p!(Path.join(out_dir, "src/bin"))
+
+    File.write!(
+      Path.join(out_dir, "src/bin/struct_check.rs"),
+      """
+      use struct_k::{BoxMidTrail, FPair, Gpu, OptBox};
+
+      fn main() {
+          let Some(gpu) = Gpu::open() else {
+              eprintln!("skipped: no adapter found");
+              std::process::exit(2);
+          };
+
+          let bs = vec![
+              BoxMidTrail { x: 10, y: 20 },
+              BoxMidTrail { x: 100, y: 200 },
+          ];
+          assert_eq!(struct_k::readY(&gpu, &bs).unwrap(), vec![20, 200]);
+
+          assert_eq!(
+              struct_k::divOpt32(&gpu, &[0, 4, 3]).unwrap(),
+              vec![None, Some(25), Some(33)]
+          );
+
+          let ps = vec![(7u32, 0x1234_5678_9ABC_DEF0u64), (9u32, 42u64)];
+          assert_eq!(
+              struct_k::pairSwap(&gpu, &ps).unwrap(),
+              vec![(0x1234_5678_9ABC_DEF0u64, 7u32), (42u64, 9u32)]
+          );
+
+          let obs = vec![
+              OptBox { o: Some(123), o64: Some(-999_999_999_999), tag: 10 },
+              OptBox { o: None, o64: None, tag: 20 },
+          ];
+          assert_eq!(
+              struct_k::optBoxInc(&gpu, &obs).unwrap(),
+              vec![
+                  OptBox { o: Some(123), o64: Some(-999_999_999_999), tag: 11 },
+                  OptBox { o: None, o64: None, tag: 21 },
+              ]
+          );
+
+          let fps = vec![FPair { x: 3.5, y: 1.25 }, FPair { x: -2.0, y: 0.5 }];
+          assert_eq!(
+              struct_k::fpairAdd(&gpu, &fps).unwrap(),
+              vec![FPair { x: 4.75, y: 2.25 }, FPair { x: -1.5, y: -2.5 }]
+          );
+
+          assert_eq!(
+              struct_k::redefPlusK(&gpu, &[0, 100]).unwrap(),
+              vec![42, 142]
+          );
+
+          println!("STRUCTURED_GPU_BITEXACT_OK");
+      }
+      """
+    )
+
+    target = Path.join(Muro.TestTmp.shared_dir(), "muro_gpu_target")
+    File.mkdir_p!(target)
+    env = System.get_env() |> Map.put("CARGO_TARGET_DIR", target) |> Map.to_list()
+
+    {out, status} =
+      System.cmd("cargo", ["run", "--quiet", "--release", "--bin", "struct_check", "-j", "2"],
+        cd: out_dir,
+        stderr_to_stdout: true,
+        env: env
+      )
+
+    if status == 2 or String.contains?(out, "skipped: no adapter") do
+      IO.puts(:stderr, "skipped: no adapter found")
+    else
+      assert status == 0, out
+      assert out =~ "STRUCTURED_GPU_BITEXACT_OK"
+    end
+  end
+
   defp gpu_wide_runner do
     """
     use wide_k::{Gpu, I128, U128};
