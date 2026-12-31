@@ -450,6 +450,7 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | Leaving a `%1 b : Buf E` unused | `linear variable unused` (existing) |
 | Capturing `b : Buf E` in a `+` closure | `affine variable used as reusable` (existing) |
 | Capturing a `Buf`-containing variable inside a `sliceFold` / `bytesFold` / `unfold` step | `cannot capture a buffer inside a repeated step (thread it through the accumulator)` |
+| Capturing a non-`Data` affine/linear value (type variable, closure, or non-`Data` wrapper) inside a repeated `sliceFold` / `bytesFold` / stream `unfold` step | `cannot capture a non-Data value inside a repeated step (thread it through the accumulator or pass a + reusable value)` |
 | `withBuf` whose result type `R` is not `Data` (e.g. `Buf E`, `U32 × Buf E`, `Box`, `Unit → U32`, type var) | `withBuf result type must be Data (cannot contain a buffer)` |
 | `bufLen` / `bufGet` / `bufSet` / `bufSwap` applied to a non-`Buf` value | `<op> expects a Buf` |
 | `Buf E` used as a session / choreography payload | `ill-formed payload` (existing) |
@@ -461,10 +462,10 @@ All refusal messages follow Muro's existing conventions (`line:col` prefixes in 
 | --- | --- | --- |
 | `Muro.IR` (`closures: false`) | `withBuf` callback is neither a syntactic `λ` nor a named `run` def | `c:lambda: run <name>` |
 | `Muro.IR.Rep` / C | `Buf` in a stream, `Opt` of a buffer, or a buffer pair that is not fused with `let` | `c:unboxed: run <name>: buffer in a stream` / `c:unboxed: run <name>: Opt of buffer` / `c:unboxed: run <name>: buffer in a pair` |
-| C | a `Buf`, or an unboxed struct whose field holds a `Buf`, stored in a polymorphic `muro__slot` or loaded from a match on that slot | `c:unboxed: run <name>: buffer in a polymorphic slot` |
-| C | an unboxed struct with no buffer stored in a polymorphic `muro__slot` | `c:unboxed: run <name>: unboxed value in a polymorphic slot`. A match that reads that struct back out of the slot is refused while elaborating (`c:unsupported: run <name>`), so the book does not emit C |
-| Rust, Zig, JavaScript | Any buffer term in v1, before that backend lowers the book | `c:unsupported: run <name>: Buf` |
-| Go, Python, Lean, V, Elixir | Any buffer term in v1 | `<backend>: unsupported Buf in <name>` |
+| C | a `Buf`, or an unboxed struct whose field holds a `Buf`, stored in or read from a polymorphic `muro__slot` (including nested wrappers) | `c:unboxed: run <name>: buffer in a polymorphic slot` |
+| C | an unboxed struct with no buffer stored in or read from a polymorphic `muro__slot` | `c:unboxed: run <name>: unboxed value in a polymorphic slot` (or `c:unsupported: run <name>` when elaborating) |
+| Rust, Rattle, Zig, JavaScript (render and outline) | Any buffer term in v1 (including through `spec` aliases), before that backend lowers the book | `c:unsupported: run <name>: Buf` |
+| Go (render and `Go.Pure.outline`), Python, Lean, V, COBOL, Elixir (render, outline, and `mix muro.run`) | Any buffer term in v1 (including through `spec` aliases) | `<backend>: unsupported Buf in <name>` |
 | `Muro.Emit.Asm` | Any run touching `Buf` in v1 | `asm:scope: run <name>: Buf` |
 | `Muro.Emit.Haskell` | Any run touching `Buf` in v1 (under `Safe`) | `haskell: unsupported Buf in <name>` |
 | `Muro.Emit.Bend` | Any run touching `Buf` in v1 | `bend: unsupported Buf in <name>` |

@@ -209,7 +209,7 @@ defmodule Muro.Emit.C do
     tags = ~w(
       nat unit pair stream atom slot
       zero suc tt nat_new mk_pair stream_new slot_ptr slot_void
-      ALLOC tt_obj
+      ALLOC ALLOC_DEFAULT FREE tt_obj
       field_tag field_suc field_fst field_snd field_step field_seed field_env
       as unused
       envp seedp ep p n s
@@ -393,59 +393,64 @@ defmodule Muro.Emit.C do
              refuse_f32: true,
              gfold2: gfold2_plans
            ),
-         :ok <- Rep.check(funs, book) do
+         :ok <- Rep.check(funs, book),
+         :ok <- check_ir(funs, book) do
       nm = name_map(book, prefix)
 
       looped =
         funs
-        |> Muro.IR.Share.funs(Muro.IR.Share.opts(opts))
+        |> Muro.IR.Share.funs(Keyword.put_new(Muro.IR.Share.opts(opts), :book, book))
         |> Muro.IR.Loop.funs(book: book)
 
-      case compile_funs(looped, book, nm, prefix) do
-        {:ok, sigs, texts, extras} ->
-          runs =
-            book
-            |> Emit.run_defs()
-            |> Enum.reject(&Map.has_key?(gfold2_plans, &1.name))
+      with :ok <- check_ir(looped, book),
+           {:ok, sigs, texts, extras} <- compile_funs(looped, book, nm, prefix) do
+        runs =
+          book
+          |> Emit.run_defs()
+          |> Enum.reject(&Map.has_key?(gfold2_plans, &1.name))
 
-          bytes? = bytes_image?(funs) or data_field_bytes?(book)
-          strings? = strings_image?(funs) or data_field_string?(book)
-          kinds = buf_kinds(funs, book)
-          f32? = Muro.Emit.Gfold2.any_in_funs?(looped)
+        bytes? = bytes_image?(funs) or data_field_bytes?(book)
+        strings? = strings_image?(funs) or data_field_string?(book)
+        kinds = buf_kinds(funs, book)
+        f32? = Muro.Emit.Gfold2.any_in_funs?(looped)
 
-          with :ok <- Emit.refuse_may_fail(book),
-               {:ok, opt_src} <- opt_typedefs(funs, book, bytes?, prefix),
-               {:ok, sess_h, sess_c} <-
-                 Muro.Emit.C.Session.fragments(book, path, nm, sigs,
-                   c_prefix: prefix,
-                   stem: stem
-                 ) do
-            header = header(book, sigs, stem, nm, opt_src, bytes?, strings?, kinds, prefix)
+        with :ok <- Emit.refuse_may_fail(book),
+             {:ok, opt_src} <- opt_typedefs(funs, book, bytes?, prefix),
+             {:ok, sess_h, sess_c} <-
+               Muro.Emit.C.Session.fragments(book, path, nm, sigs,
+                 c_prefix: prefix,
+                 stem: stem
+               ) do
+          header = header(book, sigs, stem, nm, opt_src, bytes?, strings?, kinds, prefix)
 
-            source =
-              source(
-                book,
-                runs,
-                sigs,
-                texts,
-                extras,
-                stem,
-                nm,
-                opt_src,
-                bytes?,
-                strings?,
-                f32?,
-                prefix
-              )
+          source =
+            source(
+              book,
+              runs,
+              sigs,
+              texts,
+              extras,
+              stem,
+              nm,
+              opt_src,
+              bytes?,
+              strings?,
+              f32?,
+              prefix
+            )
 
-            {:ok, splice_session(header, sess_h), source <> sess_c, sigs}
-          end
-
-        {:error, _} = err ->
-          err
+          {:ok, splice_session(header, sess_h), source <> sess_c, sigs}
+        end
       end
     else
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp check_ir(funs, book) do
+    case Muro.IR.Check.check(funs, book: book) do
+      :ok -> :ok
+      {:error, [msg | _]} -> {:error, "c:ir: #{msg}"}
     end
   end
 
@@ -1196,16 +1201,21 @@ defmodule Muro.Emit.C do
     ty = ctype(lay, st.book, st.prefix)
     d = Map.get(st, :dest)
     saved_alias = Map.get(st, :io_alias)
+    saved_slot_inst = Map.get(st, :slot_inst, %{})
 
-    with {:ok, {pre, ex, _vlay, st}} <- emit_ir(val, env, Map.put(st, :dest, nil), ty) do
+    with {:ok, {pre, ex, vlay, st}} <- emit_ir(val, env, Map.put(st, :dest, nil), ty),
+         {:ok, fitted} <- fit_ok(ex, vlay, ty, st) do
       {local, st} = news(Map.put(st, :dest, d))
-      st = alias_let(st, name, val)
+      st = st |> alias_let(name, val) |> Map.put(:slot_inst, Map.delete(saved_slot_inst, name))
 
       with {:ok, {pre2, ex2, blay, st}} <-
              emit_ir(body, [{name, local, lay} | env], st, expect) do
         void = if uses?(body, name), do: "", else: "(void)#{local};"
-        stmt = squash([pre, "#{ty}#{local} = #{ex};", void, pre2])
-        {:ok, {stmt, ex2, blay, restore_alias(st, saved_alias)}}
+        stmt = squash([pre, "#{ty}#{local} = #{fitted};", void, pre2])
+
+        {:ok,
+         {stmt, ex2, blay,
+          st |> restore_alias(saved_alias) |> Map.put(:slot_inst, saved_slot_inst)}}
       end
     end
   end
@@ -1362,6 +1372,7 @@ defmodule Muro.Emit.C do
 
   defp emit_ir0({:match, scrut, arms} = tm, env, st, expect) do
     slay = lay_of(scrut, env, st)
+    scrut_inst = scrut_inst_lay(scrut, slay, st)
     kind = match_kind(slay, arms, st.book)
     rlay = lay_of(tm, env, st)
     # A word operation emits its operand as `void *`. The arms still
@@ -1381,10 +1392,12 @@ defmodule Muro.Emit.C do
              ex,
              arms,
              env,
-             st |> Map.put(:dest, d) |> Map.put(:scrut_lay, slay),
+             st |> Map.put(:dest, d) |> Map.put(:scrut_lay, scrut_inst),
              expect
            ) do
-      {:ok, {stmt, name, rlay, st |> restore_scrut(saved_lay) |> Map.put(:dest, d)}}
+      {:ok,
+       {stmt, name, fitted_lay(rlay, expect, st),
+        st |> restore_scrut(saved_lay) |> Map.put(:dest, d)}}
     end
   end
 
@@ -1751,8 +1764,11 @@ defmodule Muro.Emit.C do
       env1 = [{bname, bc, blay} | env]
       rty = match_expect(expect, lay_of(body, env1, st), st.book, st.prefix)
       {t_res, st} = news(st)
+      saved_slot_inst = Map.get(st, :slot_inst, %{})
+      st = Map.put(st, :slot_inst, Map.delete(saved_slot_inst, bname))
 
-      with {:ok, {pbody, ebody, out_lay, st}} <- emit_ir(body, env1, st, rty) do
+      with {:ok, {pbody, ebody, out_lay, st}} <- emit_ir(body, env1, st, rty),
+           {:ok, fitted} <- fit_ok(ebody, out_lay, rty, st) do
         void = if uses?(body, bname), do: "", else: "(void)#{bc};"
         empty = g("empty_buf_#{elem}")
 
@@ -1774,11 +1790,12 @@ defmodule Muro.Emit.C do
             "}",
             void,
             pbody,
-            "#{String.trim(rty)} #{t_res} = #{ebody};",
+            "#{String.trim(rty)} #{t_res} = #{fitted};",
             "if (#{t_raw} != 0) #{g("FREE")}(#{t_raw});"
           ])
 
-        {:ok, {stmt, t_res, out_lay, st}}
+        {:ok,
+         {stmt, t_res, fitted_lay(out_lay, rty, st), Map.put(st, :slot_inst, saved_slot_inst)}}
       end
     end
   end
@@ -1789,6 +1806,9 @@ defmodule Muro.Emit.C do
         with {:ok, {pre, ex, _, st}} <- emit_ir(buf, env, st, ctype(lay, st.book, st.prefix)) do
           {:ok, ek, pre, ex, st}
         end
+
+      lay when lay in [:slot, :opaque] ->
+        {:error, buf_slot_error()}
 
       _ ->
         {:error, "c:unboxed: buffer in a pair"}
@@ -1965,6 +1985,10 @@ defmodule Muro.Emit.C do
 
   defp slot_word("int64_t", ex), do: "(int64_t)(uint64_t)(#{ex})"
   defp slot_word(want, ex), do: "(#{want})(#{ex})"
+
+  defp fitted_lay(lay, ty, st) do
+    if String.trim(ty) == g("slot"), do: :slot, else: adapted_lay(lay, ty, st)
+  end
 
   defp adapted_lay(lay, ty, st) do
     want = String.trim(ty)
@@ -2217,10 +2241,12 @@ defmodule Muro.Emit.C do
     {tname, fresh, st} = slot(st)
     st = %{st | scope: st.base_scope}
 
-    with {:ok, {tpre, tex, _lay, st}} <- emit_ir(t, env, st, expect) do
+    with {:ok, {tpre, tex, tlay, st}} <- emit_ir(t, env, st, expect),
+         {:ok, tfit} <- fit_ok(tex, tlay, expect, st) do
       st = %{st | scope: st.base_scope}
 
-      with {:ok, {fpre, fex, _lay, st}} <- emit_ir(f, env, st, expect) do
+      with {:ok, {fpre, fex, flay, st}} <- emit_ir(f, env, st, expect),
+           {:ok, ffit} <- fit_ok(fex, flay, expect, st) do
         stmt =
           squash([
             pre,
@@ -2229,10 +2255,10 @@ defmodule Muro.Emit.C do
             "#{ctype(:wbool, st.book, st.prefix)}#{sname} = #{ex};",
             "if (#{sname}) {",
             tpre,
-            assign(tname, tex),
+            assign(tname, tfit),
             "} else {",
             fpre,
-            assign(tname, fex),
+            assign(tname, ffit),
             "}",
             "}"
           ])
@@ -2256,20 +2282,23 @@ defmodule Muro.Emit.C do
     {tname, fresh, st} = slot(st)
     st = %{st | scope: st.base_scope}
 
-    with {:ok, {npre, nex, _lay, st}} <- emit_ir(n, env, st, expect) do
+    with {:ok, {npre, nex, nlay, st}} <- emit_ir(n, env, st, expect),
+         {:ok, nfit} <- fit_ok(nex, nlay, expect, st) do
       st = %{st | scope: st.base_scope}
+      saved_slot_inst = Map.get(st, :slot_inst, %{})
 
       {bind, env1, st} =
         if uses?(s, y) do
           {yname, scope} = Name.bind(spell(y), st.scope)
-          st = %{st | scope: scope}
+          st = %{st | scope: scope} |> Map.put(:slot_inst, Map.delete(saved_slot_inst, y))
           decl = "#{ctype(pay, st.book, st.prefix)}#{yname} = #{sname}.val;"
           {decl, [{y, yname, pay} | env], st}
         else
           {"", env, st}
         end
 
-      with {:ok, {spre, sex, _lay, st}} <- emit_ir(s, env1, st, expect) do
+      with {:ok, {spre, sex, slay, st}} <- emit_ir(s, env1, st, expect),
+           {:ok, sfit} <- fit_ok(sex, slay, expect, st) do
         stmt =
           squash([
             pre,
@@ -2279,15 +2308,15 @@ defmodule Muro.Emit.C do
             "if (#{sname}.tag) {",
             bind,
             spre,
-            assign(tname, sex),
+            assign(tname, sfit),
             "} else {",
             npre,
-            assign(tname, nex),
+            assign(tname, nfit),
             "}",
             "}"
           ])
 
-        {:ok, {stmt, tname, st}}
+        {:ok, {stmt, tname, Map.put(st, :slot_inst, saved_slot_inst)}}
       end
     end
   end
@@ -2391,12 +2420,13 @@ defmodule Muro.Emit.C do
     emit_arm_list(arms, st, fn {:arm, name, _bs, body}, st ->
       st = %{st | scope: st.base_scope}
 
-      with {:ok, {pre, ex, _lay, st}} <- emit_ir(body, env, st, expect) do
+      with {:ok, {pre, ex, lay, st}} <- emit_ir(body, env, st, expect),
+           {:ok, fitted} <- fit_ok(ex, lay, expect, st) do
         text =
           squash([
             "case #{atom_c(name, st.nm)}: {",
             pre,
-            assign(tname, ex),
+            assign(tname, fitted),
             "break;",
             "}"
           ])
@@ -2437,23 +2467,36 @@ defmodule Muro.Emit.C do
         {:error, _} = err ->
           err
 
-        :ok ->
+        {:ok, inst} ->
           member = spell(cname)
+          saved_slot_inst = Map.get(st, :slot_inst, %{})
 
-          {decls, env1, scope} =
-            Enum.zip(binders, fields)
-            |> Enum.reduce({[], env, st.base_scope}, fn {bname, {ty, lay, k}},
-                                                        {decls, env, scope} ->
+          {decls, env1, scope, slot_inst1} =
+            binders
+            |> Enum.zip(fields)
+            |> Enum.zip(pad_list(inst, length(binders)))
+            |> Enum.reduce({[], env, st.base_scope, saved_slot_inst}, fn {{bname, {ty, lay, k}},
+                                                                          ilay},
+                                                                         {decls, env, scope,
+                                                                          sinst} ->
               if uses?(body, bname) do
                 {c, scope} = Name.bind(spell(bname), scope)
                 decl = "#{ty}#{c} = #{sname}#{arrow}#{g("as")}.#{member}.#{g("f", k)};"
-                {decls ++ [decl], [{bname, c, lay} | env], scope}
+
+                sinst =
+                  if slot_expect?(ty) and match?({:data, _, args} when is_list(args), ilay) do
+                    Map.put(sinst, bname, ilay)
+                  else
+                    Map.delete(sinst, bname)
+                  end
+
+                {decls ++ [decl], [{bname, c, lay} | env], scope, sinst}
               else
-                {decls, env, scope}
+                {decls, env, scope, Map.delete(sinst, bname)}
               end
             end)
 
-          st = %{st | scope: scope}
+          st = %{st | scope: scope} |> Map.put(:slot_inst, slot_inst1)
 
           with {:ok, {pre, ex, lay, st}} <- emit_ir(body, env1, st, expect),
                {:ok, fitted} <- fit_ok(ex, lay, expect, st) do
@@ -2467,7 +2510,7 @@ defmodule Muro.Emit.C do
                 "}"
               ])
 
-            {:ok, {text, st}}
+            {:ok, {text, Map.put(st, :slot_inst, saved_slot_inst)}}
           end
       end
     end
@@ -2480,7 +2523,7 @@ defmodule Muro.Emit.C do
   defp buf_slot_arm(dname, cname, binders, fields, body, st) do
     case data_match_args(Map.get(st, :scrut_lay), dname) do
       nil ->
-        :ok
+        {:ok, []}
 
       args ->
         inst =
@@ -2489,19 +2532,28 @@ defmodule Muro.Emit.C do
             _ -> []
           end
 
-        binders
-        |> Enum.zip(fields)
-        |> Enum.zip(pad_list(inst, length(binders)))
-        |> Enum.find_value(fn {{bname, {ty, _lay, _k}}, ilay} ->
-          if uses?(body, bname) and slot_expect?(ty) do
-            case slot_lay_error(ilay, st) do
-              :ok -> nil
-              {:error, _} = err -> err
+        err =
+          binders
+          |> Enum.zip(fields)
+          |> Enum.zip(pad_list(inst, length(binders)))
+          |> Enum.find_value(fn {{bname, {ty, _lay, _k}}, ilay} ->
+            if uses?(body, bname) and slot_expect?(ty) do
+              case slot_lay_error(ilay, st) do
+                :ok -> nil
+                {:error, _} = err -> err
+              end
             end
-          end
-        end) || :ok
+          end)
+
+        err || {:ok, inst}
     end
   end
+
+  defp scrut_inst_lay({:var, name}, :slot, st) do
+    Map.get(Map.get(st, :slot_inst, %{}), name, :slot)
+  end
+
+  defp scrut_inst_lay(_scrut, slay, _st), do: slay
 
   defp data_match_args({:data, name, args}, name) when is_list(args), do: args
   defp data_match_args(_, _), do: nil
@@ -2682,6 +2734,10 @@ defmodule Muro.Emit.C do
   end
 
   defp lay_of({:call, name, _}, _env, st), do: call_lay(st, name)
+  defp lay_of({:inout, name, _}, _env, st), do: call_lay(st, name)
+  defp lay_of({:bfold, _, _, z, _}, env, st), do: lay_of(z, env, st)
+  defp lay_of({:loop, _, _, _, {_, alay, _}, _, _, _, _}, _env, _st), do: alay
+  defp lay_of({:gfold2, _}, _env, _st), do: {:data, "Vec"}
   defp lay_of({:con, d, _, _}, _env, _st), do: {:data, d}
   defp lay_of(:ze, _env, _st), do: :nat
   defp lay_of({:su, _}, _env, _st), do: :nat
@@ -3473,9 +3529,17 @@ defmodule Muro.Emit.C do
   # written as `Nat`, or as a spec alias of `Nat`, is `muro__nat`.
   defp host_field_ty(a, book, prefix) do
     cond do
-      nat_field?(a, book) -> nat_ty()
-      opaque_field?(a, book, prefix) -> slot_ty()
-      true -> ctype(a, book, prefix)
+      nat_field?(a, book) ->
+        nat_ty()
+
+      match?({:buf, _}, Rep.type_layout(book, a)) ->
+        ctype(Rep.type_layout(book, a), book, prefix)
+
+      opaque_field?(a, book, prefix) ->
+        slot_ty()
+
+      true ->
+        ctype(a, book, prefix)
     end
   end
 
@@ -4281,16 +4345,20 @@ defmodule Muro.Emit.C do
 
   defp atom_c(name, nm), do: Map.fetch!(nm.atoms, name)
 
-  # A book with no buffer keeps the single `muro__ALLOC` macro. A
-  # buffer image nests `muro__FREE` inside that guard, and defines a
-  # no-op `muro__FREE` when the host already defined `muro__ALLOC`
-  # (a bump arena) and did not define `muro__FREE`.
+  # A book with no buffer defines `muro__ALLOC` and marks that default
+  # with `muro__ALLOC_DEFAULT`, without defining `muro__FREE`. A buffer
+  # header included in the same translation unit after a non-buffer
+  # header still defines `muro__FREE` as `free(p)`, while a host that
+  # defined its own `muro__ALLOC` (a bump arena) without `muro__FREE`
+  # gets the no-op `muro__FREE`.
   defp alloc_macro(false) do
     alloc = g("ALLOC")
+    def_flag = g("ALLOC_DEFAULT")
 
     """
     #ifndef #{alloc}
     #define #{alloc}(n) malloc(n)
+    #define #{def_flag} 1
     #endif
     """
     |> String.trim()
@@ -4298,17 +4366,20 @@ defmodule Muro.Emit.C do
 
   defp alloc_macro(true) do
     alloc = g("ALLOC")
+    def_flag = g("ALLOC_DEFAULT")
     free = g("FREE")
 
     """
     #ifndef #{alloc}
     #define #{alloc}(n) malloc(n)
+    #define #{def_flag} 1
+    #endif
     #ifndef #{free}
+    #ifdef #{def_flag}
     #define #{free}(p) free(p)
-    #endif
-    #endif
-    #ifndef #{free}
+    #else
     #define #{free}(p) ((void)(p))
+    #endif
     #endif
     """
     |> String.trim()
@@ -4413,6 +4484,15 @@ defmodule Muro.Emit.C do
   defp slot_expect?(ty) when is_binary(ty), do: String.trim(ty) == g("slot")
   defp slot_expect?(_), do: false
 
+  defp opaque_expect?(ty) when is_binary(ty), do: String.trim(ty) == "void *"
+  defp opaque_expect?(_), do: false
+
+  defp buf_ctype?(ty) when is_binary(ty) do
+    String.trim(ty) in [g("buf_u8"), g("buf_u32"), g("buf_u64"), g("buf_i64")]
+  end
+
+  defp buf_ctype?(_), do: false
+
   defp buf_lay?({:buf, k}) when k in [:u8, :u32, :u64, :i64], do: true
   defp buf_lay?(_), do: false
 
@@ -4420,8 +4500,9 @@ defmodule Muro.Emit.C do
   # struct (whether or not a field holds a buffer), are values.
   defp slot_guard(ty, lay, st) do
     cond do
-      slot_expect?(ty) -> slot_lay_error(lay, st)
-      lay == :slot and value_struct_ctype?(ty, st) -> value_from_slot_error(ty, st)
+      slot_expect?(ty) or opaque_expect?(ty) -> slot_lay_error(lay, st)
+      lay in [:slot, :opaque] and buf_ctype?(ty) -> {:error, buf_slot_error()}
+      lay in [:slot, :opaque] and value_struct_ctype?(ty, st) -> value_from_slot_error(ty, st)
       true -> :ok
     end
   end
@@ -4442,7 +4523,7 @@ defmodule Muro.Emit.C do
 
   # A match on a polymorphic field sees a slot. The arm may still name
   # an unboxed struct, which would initialize that struct from the slot.
-  defp value_slot_scrut({:data, name}, :slot, st) do
+  defp value_slot_scrut({:data, name}, lay, st) when lay in [:slot, :opaque] do
     if Rep.value?(st.book, name), do: slot_lay_error({:data, name}, st), else: :ok
   end
 

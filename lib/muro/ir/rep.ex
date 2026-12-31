@@ -214,7 +214,14 @@ defmodule Muro.IR.Rep do
   def type_layout(book, {:stream, a}), do: {:stream, type_layout(book, a)}
 
   def type_layout(book, {:var, name}) do
-    if data?(book, name), do: {:data, name}, else: :opaque
+    if data?(book, name) do
+      {:data, name}
+    else
+      case IR.buf_alias_layout_in(book, {:var, name}) do
+        {:ok, lay} -> lay
+        :none -> :opaque
+      end
+    end
   end
 
   def type_layout(book, {:def, name}), do: type_layout(book, {:var, name})
@@ -233,6 +240,12 @@ defmodule Muro.IR.Rep do
           {:data, name, arg_lays}
         else
           {:data, name}
+        end
+
+      :opaque ->
+        case IR.buf_alias_layout_in(book, t) do
+          {:ok, lay} -> lay
+          :none -> :opaque
         end
 
       other ->
@@ -255,28 +268,15 @@ defmodule Muro.IR.Rep do
   def type_layout(_book, {:word, {:optk, :u64}, []}), do: {:opt, :u64}
   def type_layout(_book, {:word, {:optk, :i64}, []}), do: {:opt, :i64}
   def type_layout(book, {:word, :opt, [a]}), do: {:opt, type_layout(book, a)}
-  def type_layout(book, {:bufty, e}), do: buf_elem_layout(book, e, MapSet.new())
-  def type_layout(_book, _), do: :opaque
 
-  defp buf_elem_layout(_book, :i64, _seen), do: {:buf, :i64}
-
-  defp buf_elem_layout(_book, {:word, {:ty, k}, []}, _seen) when k in [:u8, :u32, :u64],
-    do: {:buf, k}
-
-  defp buf_elem_layout(book, {:ann, e, _}, seen), do: buf_elem_layout(book, e, seen)
-
-  defp buf_elem_layout(book, {tag, name}, seen) when tag in [:var, :def] and is_binary(name) do
-    if MapSet.member?(seen, name) do
-      :opaque
-    else
-      case Enum.find(book, &(Map.get(&1, :mode) == :spec and Map.get(&1, :name) == name)) do
-        %{body: body} -> buf_elem_layout(book, body, MapSet.put(seen, name))
-        _ -> :opaque
-      end
+  def type_layout(book, {:bufty, _} = t) do
+    case IR.buf_alias_layout_in(book, t) do
+      {:ok, lay} -> lay
+      :none -> :opaque
     end
   end
 
-  defp buf_elem_layout(_book, _, _seen), do: :opaque
+  def type_layout(_book, _), do: :opaque
 
   # -- c:unboxed ------------------------------------------------------------
 

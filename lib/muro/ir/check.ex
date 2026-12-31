@@ -1213,7 +1213,15 @@ defmodule Muro.IR.Check do
   defp ctor_field_lays(book, dname, cname) do
     with d when d != nil <- find_data(book, dname),
          ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
-      live_field_lays(book, ctor.type)
+      shadow =
+        d
+        |> Map.get(:params, [])
+        |> Enum.reduce(MapSet.new(), fn
+          {_q, x, _a}, acc when is_binary(x) -> MapSet.put(acc, x)
+          _, acc -> acc
+        end)
+
+      live_field_lays(book, ctor.type, shadow)
     else
       _ -> :unknown
     end
@@ -1227,17 +1235,18 @@ defmodule Muro.IR.Check do
   def ctor_field_lays_at(book, dname, cname, args) when is_list(book) and is_list(args) do
     with d when d != nil <- find_data(book, dname),
          ctor when ctor != nil <- Enum.find(d.ctors, &(&1.name == cname)) do
-      env =
+      pnames =
         d
         |> Map.get(:params, [])
         |> Enum.flat_map(fn
           {_q, x, _a} when is_binary(x) -> [x]
           _ -> []
         end)
-        |> Enum.zip(args)
-        |> Map.new()
 
-      inst_field_lays(book, ctor.type, env)
+      env = pnames |> Enum.zip(args) |> Map.new()
+      shadow = MapSet.new(pnames)
+
+      inst_field_lays(book, ctor.type, env, shadow)
     else
       _ -> :unknown
     end
@@ -1245,28 +1254,31 @@ defmodule Muro.IR.Check do
 
   def ctor_field_lays_at(_book, _d, _c, _args), do: :unknown
 
-  defp inst_field_lays(book, {:pi, q, a, _x, b}, env) do
+  defp inst_field_lays(book, {:pi, q, a, x, b}, env, shadow) do
+    next_env = if is_binary(x), do: Map.delete(env, x), else: env
+    next_shadow = if is_binary(x), do: MapSet.put(shadow, x), else: shadow
+
     if Muro.Grade.kernel_qty(q) == :erased do
-      inst_field_lays(book, b, env)
+      inst_field_lays(book, b, next_env, next_shadow)
     else
-      [lay_at(book, a, env) | inst_field_lays(book, b, env)]
+      [lay_at(book, a, env, shadow) | inst_field_lays(book, b, next_env, next_shadow)]
     end
   end
 
-  defp inst_field_lays(_book, _ty, _env), do: []
+  defp inst_field_lays(_book, _ty, _env, _shadow), do: []
 
-  defp lay_at(_book, {:var, x}, env) when is_map_key(env, x), do: Map.fetch!(env, x)
-  defp lay_at(_book, {:def, x}, env) when is_map_key(env, x), do: Map.fetch!(env, x)
-  defp lay_at(book, {:ann, t, _}, env), do: lay_at(book, t, env)
+  defp lay_at(_book, {:var, x}, env, _shadow) when is_map_key(env, x), do: Map.fetch!(env, x)
+  defp lay_at(_book, {:def, x}, env, _shadow) when is_map_key(env, x), do: Map.fetch!(env, x)
+  defp lay_at(book, {:ann, t, _}, env, shadow), do: lay_at(book, t, env, shadow)
 
-  defp lay_at(book, {:prod, a, b}, env),
-    do: {:pair, lay_at(book, a, env), lay_at(book, b, env)}
+  defp lay_at(book, {:prod, a, b}, env, shadow),
+    do: {:pair, lay_at(book, a, env, shadow), lay_at(book, b, env, shadow)}
 
-  defp lay_at(book, {:word, :opt, [a]}, env), do: {:opt, lay_at(book, a, env)}
+  defp lay_at(book, {:word, :opt, [a]}, env, shadow), do: {:opt, lay_at(book, a, env, shadow)}
 
-  defp lay_at(book, {:app, _, _} = t, env) do
+  defp lay_at(book, {:app, _, _} = t, env, shadow) do
     {head, args} = unapp_named(t, [])
-    arg_lays = Enum.map(args, &lay_at(book, &1, env))
+    arg_lays = Enum.map(args, &lay_at(book, &1, env, shadow))
 
     case head do
       {tag, name}
@@ -1274,7 +1286,7 @@ defmodule Muro.IR.Check do
         Map.fetch!(env, name)
 
       {tag, name} when tag in [:var, :def] and is_binary(name) ->
-        case type_lay(book, name) do
+        case type_lay(book, name, shadow) do
           {:data, d} ->
             if Enum.any?(arg_lays, &contains_buf_lay?(&1, %{book: book})) do
               {:data, d, arg_lays}
@@ -1283,7 +1295,7 @@ defmodule Muro.IR.Check do
             end
 
           _ ->
-            :unknown
+            type_lay(book, t, shadow)
         end
 
       _ ->
@@ -1291,7 +1303,7 @@ defmodule Muro.IR.Check do
     end
   end
 
-  defp lay_at(book, t, _env), do: type_lay(book, t)
+  defp lay_at(book, t, _env, shadow), do: type_lay(book, t, shadow)
 
   defp ctor_field_grades(nil, _d, _c), do: :unknown
 
@@ -1316,59 +1328,80 @@ defmodule Muro.IR.Check do
 
   defp live_field_grades(_ty, acc), do: acc
 
-  defp live_field_lays(book, ty), do: live_field_lays(book, ty, [])
+  defp live_field_lays(book, ty, shadow), do: live_field_lays(book, ty, shadow, [])
 
-  defp live_field_lays(book, {:pi, q, a, _n, b}, acc) do
+  defp live_field_lays(book, {:pi, q, a, n, b}, shadow, acc) do
+    next_shadow = if is_binary(n), do: MapSet.put(shadow, n), else: shadow
+
     if Muro.Grade.kernel_qty(q) == :erased do
-      live_field_lays(book, b, acc)
+      live_field_lays(book, b, next_shadow, acc)
     else
-      live_field_lays(book, b, acc ++ [type_lay(book, a)])
+      live_field_lays(book, b, next_shadow, acc ++ [type_lay(book, a, shadow)])
     end
   end
 
-  defp live_field_lays(_book, _ty, acc), do: acc
+  defp live_field_lays(_book, _ty, _shadow, acc), do: acc
 
-  defp type_lay(_book, :nat), do: :nat
-  defp type_lay(_book, :unit), do: :unit
-  defp type_lay(_book, :u8), do: :u8
-  defp type_lay(_book, :u32), do: :u32
-  defp type_lay(_book, :u64), do: :u64
-  defp type_lay(_book, :i64), do: :i64
-  defp type_lay(_book, :f32ty), do: :f32
-  defp type_lay(_book, :wbool), do: :wbool
-  defp type_lay(_book, :string), do: :string
-  defp type_lay(_book, :bytes), do: :slice
-  defp type_lay(_book, :slice), do: :slice
-  defp type_lay(_book, {:word, {:ty, k}, []}) when k in [:u8, :u32, :u64], do: k
-  defp type_lay(_book, {:word, :bool, []}), do: :wbool
-  defp type_lay(_book, {:word, {:optk, k}, []}) when k in [:u8, :u32, :u64, :i64], do: {:opt, k}
-  defp type_lay(book, {:word, :opt, [a]}), do: {:opt, type_lay(book, a)}
-  defp type_lay(book, {:bufty, e}), do: buf_elem_type_lay(book, e, MapSet.new())
-  defp type_lay(book, {:ann, t, _}), do: type_lay(book, t)
-  defp type_lay(_book, {:data, name}), do: {:data, name}
+  defp type_lay(_book, :nat, _shadow), do: :nat
+  defp type_lay(_book, :unit, _shadow), do: :unit
+  defp type_lay(_book, :u8, _shadow), do: :u8
+  defp type_lay(_book, :u32, _shadow), do: :u32
+  defp type_lay(_book, :u64, _shadow), do: :u64
+  defp type_lay(_book, :i64, _shadow), do: :i64
+  defp type_lay(_book, :f32ty, _shadow), do: :f32
+  defp type_lay(_book, :wbool, _shadow), do: :wbool
+  defp type_lay(_book, :string, _shadow), do: :string
+  defp type_lay(_book, :bytes, _shadow), do: :slice
+  defp type_lay(_book, :slice, _shadow), do: :slice
+  defp type_lay(_book, {:word, {:ty, k}, []}, _shadow) when k in [:u8, :u32, :u64], do: k
+  defp type_lay(_book, {:word, :bool, []}, _shadow), do: :wbool
+
+  defp type_lay(_book, {:word, {:optk, k}, []}, _shadow) when k in [:u8, :u32, :u64, :i64],
+    do: {:opt, k}
+
+  defp type_lay(book, {:word, :opt, [a]}, shadow), do: {:opt, type_lay(book, a, shadow)}
+  defp type_lay(book, {:bufty, e}, _shadow), do: buf_elem_type_lay(book, e, MapSet.new())
+  defp type_lay(book, {:ann, t, _}, shadow), do: type_lay(book, t, shadow)
+  defp type_lay(_book, {:data, name}, _shadow), do: {:data, name}
 
   # An application stays `:unknown`, as before, unless the layout mentions
   # a buffer. `List Nat` does not become `{:data, "List"}` here.
-  defp type_lay(book, {:app, _, _} = t) do
+  defp type_lay(book, {:app, _, _} = t, _shadow) do
     lay = Muro.IR.Rep.type_layout(book, t)
     if contains_buf_lay?(lay, %{book: book}), do: lay, else: :unknown
   end
 
-  defp type_lay(book, {:const, name}) do
-    case Enum.find(book, &(Map.get(&1, :name) == name)) do
-      %{kind: :data} -> {:data, name}
-      _ -> :unknown
+  defp type_lay(book, {tag, name}, shadow) when tag in [:var, :def] and is_binary(name) do
+    if MapSet.member?(shadow, name) do
+      :unknown
+    else
+      case Enum.find(book, &(Map.get(&1, :name) == name)) do
+        %{kind: :data} ->
+          {:data, name}
+
+        _ ->
+          case IR.buf_alias_layout_in(book, {tag, name}) do
+            {:ok, lay} -> lay
+            :none -> :unknown
+          end
+      end
     end
   end
 
-  defp type_lay(book, name) when is_binary(name) do
-    case Enum.find(book, &(Map.get(&1, :name) == name)) do
-      %{kind: :data} -> {:data, name}
-      _ -> :unknown
+  defp type_lay(book, {:const, name}, shadow), do: type_lay(book, name, shadow)
+
+  defp type_lay(book, name, shadow) when is_binary(name) do
+    if MapSet.member?(shadow, name) do
+      :unknown
+    else
+      case Enum.find(book, &(Map.get(&1, :name) == name)) do
+        %{kind: :data} -> {:data, name}
+        _ -> :unknown
+      end
     end
   end
 
-  defp type_lay(_, _), do: :unknown
+  defp type_lay(_, _, _), do: :unknown
 
   defp buf_elem_type_lay(_book, :i64, _seen), do: {:buf, :i64}
 
@@ -1748,7 +1781,22 @@ defmodule Muro.IR.Check do
   end
 
   defp data_lay?({:data, name, args}, ctx, seen) when is_list(args) do
-    Enum.all?(args, &data_lay?(&1, ctx, seen)) and data_decl_is_data?(name, args, ctx, seen)
+    case find_data(ctx.book, name) do
+      %{params: params} when is_list(params) ->
+        np = length(params)
+
+        if length(args) >= np do
+          param_args = Enum.take(args, np)
+
+          Enum.all?(param_args, &data_lay?(&1, ctx, seen)) and
+            data_decl_is_data?(name, param_args, ctx, seen)
+        else
+          false
+        end
+
+      _ ->
+        Enum.all?(args, &data_lay?(&1, ctx, seen)) and data_decl_is_data?(name, args, ctx, seen)
+    end
   end
 
   defp data_lay?({:opt, a}, ctx, seen), do: data_lay?(a, ctx, seen)
@@ -1979,6 +2027,12 @@ defmodule Muro.IR.Check do
                   false
                 else
                   named_ty_contains_buf?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
+                end
+
+              %{body: _} ->
+                case IR.buf_alias_layout_in(ctx.book, t) do
+                  {:ok, lay} -> contains_buf_lay?(lay, ctx, seen)
+                  :none -> false
                 end
 
               _ ->

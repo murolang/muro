@@ -388,9 +388,9 @@ defmodule Muro.IR.Loop do
         {:ok, u}
 
       :no ->
-        case try_nested(t) do
+        case try_nested(t, by_name) do
           {:ok, u} -> {:ok, u}
-          :no -> try_join(t)
+          :no -> try_join(t, by_name)
         end
     end
   end
@@ -429,32 +429,60 @@ defmodule Muro.IR.Loop do
   defp abort?(t) when is_list(t), do: Enum.any?(t, &abort?/1)
   defp abort?(_), do: false
 
-  defp buf_op?({:with_buf, _, _, _, _, _, _}), do: true
-  defp buf_op?({:buf_len, _}), do: true
-  defp buf_op?({:buf_get, _, _}), do: true
-  defp buf_op?({:buf_set, _, _, _}), do: true
-  defp buf_op?({:buf_swap, _, _, _}), do: true
-  defp buf_op?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&buf_op?/1)
-  defp buf_op?(t) when is_list(t), do: Enum.any?(t, &buf_op?/1)
-  defp buf_op?(_), do: false
+  defp buf_op?(tm, by_name), do: buf_op?(tm, by_name, MapSet.new())
+
+  defp buf_op?({:with_buf, _, _, _, _, _, _}, _by_name, _seen), do: true
+  defp buf_op?({:buf_len, _}, _by_name, _seen), do: true
+  defp buf_op?({:buf_get, _, _}, _by_name, _seen), do: true
+  defp buf_op?({:buf_set, _, _, _}, _by_name, _seen), do: true
+  defp buf_op?({:buf_swap, _, _, _}, _by_name, _seen), do: true
+
+  defp buf_op?({tag, name, args}, by_name, seen) when tag in [:call, :inout] and is_list(args) do
+    Enum.any?(args, &buf_op?(&1, by_name, seen)) or call_buf_op?(name, by_name, seen)
+  end
+
+  defp buf_op?({:bfold, step, caps, z, s}, by_name, seen) do
+    buf_op?([caps, z, s], by_name, seen) or call_buf_op?(step, by_name, seen)
+  end
+
+  defp buf_op?({:gfold2, _}, _by_name, _seen), do: false
+
+  defp buf_op?(t, by_name, seen) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&buf_op?(&1, by_name, seen))
+
+  defp buf_op?(t, by_name, seen) when is_list(t),
+    do: Enum.any?(t, &buf_op?(&1, by_name, seen))
+
+  defp buf_op?(_, _by_name, _seen), do: false
+
+  defp call_buf_op?(name, by_name, seen) do
+    if MapSet.member?(seen, name) do
+      false
+    else
+      case Map.fetch(by_name, name) do
+        {:ok, fun} -> buf_op?(fun.body, by_name, MapSet.put(seen, name))
+        :error -> false
+      end
+    end
+  end
 
   # -- adjacent scalar folds ----------------------------------------------
 
-  defp try_join({:con, data, ctor, args})
+  defp try_join({:con, data, ctor, args}, by_name)
        when is_binary(data) and is_list(args) and length(args) >= 2 do
     with true <- Enum.all?(args, &join_loop?/1),
          slices <- Enum.map(args, fn {:loop, _, _, _, _, _, s, _, _} -> s end),
          true <- match?([_ | _], slices) and Enum.all?(slices, &(&1 == hd(slices))),
          true <- loops(hd(slices)) == 0,
          true <- Enum.all?(args, &caps_clean?/1),
-         true <- Enum.all?(args, &(not abort?(&1) and not buf_op?(&1))) do
+         true <- Enum.all?(args, &(not abort?(&1) and not buf_op?(&1, by_name))) do
       {:ok, join_loops(data, ctor, args)}
     else
       _ -> :no
     end
   end
 
-  defp try_join(_), do: :no
+  defp try_join(_, _by_name), do: :no
 
   defp join_loop?({:loop, caps, {_, :u8, _}, {_, :slice, _}, {_, lay, _}, _z, _s, :none, _b})
        when is_list(caps),
@@ -507,10 +535,10 @@ defmodule Muro.IR.Loop do
          true <- caps_clean?({:loop, caps1, o1, r1, a1, z0, s1, :none, b1}),
          true <- caps_clean?({:loop, caps2, o2, r2, a2, z0, s2, :none, b2}),
          true <- not (abort?(z0) or abort?(s1) or abort?(caps1) or abort?(caps2)),
-         true <- not (buf_op?(z0) or buf_op?(b1) or buf_op?(b2)),
+         true <- not (buf_op?(z0, by_name) or buf_op?(b1, by_name) or buf_op?(b2, by_name)),
          {:ok, u1} <- field_step(b1, a1, d, by_name),
          {:ok, u2} <- field_step(b2, a2, d, by_name),
-         true <- not (buf_op?(u1.args) or buf_op?(u2.args)),
+         true <- not (buf_op?(u1.args, by_name) or buf_op?(u2.args, by_name)),
          true <- u1.ctor == u2.ctor and length(u1.fields) == length(u2.fields),
          true <- disjoint_steps?(u1, u2) do
       {:ok, carried_loop(caps1, o1, r1, a1, b1, u1, caps2, o2, r2, a2, b2, u2, z0, s2, d)}
@@ -640,9 +668,10 @@ defmodule Muro.IR.Loop do
 
   defp try_nested(
          {:loop, caps, {on, :u8, _}, {rn, :slice, _}, {an, {:data, d}, ag}, {:con, d, ctor, zs},
-          s, :none, body} = outer
+          s, :none, body} = outer,
+         by_name
        ) do
-    with true <- not abort?(outer) and not buf_op?(outer),
+    with true <- not abort?(outer) and not buf_op?(outer, by_name),
          {:ok, fields, args} <- con_arm(body, an, d, ctor),
          true <- length(fields) == length(args) and length(fields) == length(zs),
          {:ok, i, inner} <- sole_loop(args),
@@ -691,7 +720,7 @@ defmodule Muro.IR.Loop do
     end
   end
 
-  defp try_nested(_), do: :no
+  defp try_nested(_, _by_name), do: :no
 
   defp sole_loop(args) do
     case Enum.filter(Enum.with_index(args), fn {a, _} ->

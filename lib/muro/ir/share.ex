@@ -2486,6 +2486,7 @@ defmodule Muro.IR.Share do
 
     %{fun | params: params}
   end
+
   defp relax_fun(fun) do
     body = relax_tm(fun.body)
 

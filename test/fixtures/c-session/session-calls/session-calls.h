@@ -4,6 +4,7 @@
 #include <stdint.h>
 #ifndef muro__ALLOC
 #define muro__ALLOC(n) malloc(n)
+#define muro__ALLOC_DEFAULT 1
 #endif
 #ifndef MURO__PRELUDE
 #define MURO__PRELUDE

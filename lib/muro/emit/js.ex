@@ -141,6 +141,7 @@ defmodule Muro.Emit.JS do
 
   defp render_f32(book, stem, opts) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :js) do
       {:error, msg} ->
         {:error, msg}
@@ -167,14 +168,20 @@ defmodule Muro.Emit.JS do
   writes. No source is written. Session exports are `export const` names.
   """
   def outline(book, stem) when is_list(book) and is_binary(stem) do
-    gfold2_plans = Muro.Emit.Gfold2.plans(book)
-
-    case Muro.Emit.F32Refuse.prepare(book, :js) do
+    case Muro.Emit.BufRefuse.prepare(book, :js) do
       {:error, msg} ->
         {:error, msg}
 
-      {:ok, book, _notes} ->
-        outline_kept(book, stem, gfold2_plans)
+      :ok ->
+        gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
+        case Muro.Emit.F32Refuse.prepare(book, :js) do
+          {:error, msg} ->
+            {:error, msg}
+
+          {:ok, book, _notes} ->
+            outline_kept(book, stem, gfold2_plans)
+        end
     end
   end
 

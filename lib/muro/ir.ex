@@ -83,6 +83,7 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
+      has_buf?: book_has_bufty?(book),
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
@@ -119,6 +120,7 @@ defmodule Muro.IR do
       book: book,
       atoms: Ast.atoms(book),
       all_specs: spec_defs(book),
+      has_buf?: book_has_bufty?(book),
       spec_env: %{},
       closures: Keyword.get(opts, :closures, false),
       refuse_f32: Keyword.get(opts, :refuse_f32, false),
@@ -1826,7 +1828,11 @@ defmodule Muro.IR do
   defp buf_lay_elem(_), do: {:error, "c:unsupported"}
 
   defp buf_elem_kind(st, t) do
-    case whnf_spec(t, st.spec_env, st.all_specs) do
+    buf_elem_kind_in(t, st.spec_env, st.all_specs, MapSet.new(), @spec_whnf_fuel)
+  end
+
+  defp buf_elem_kind_in(t, env, all_specs, seen, fuel) do
+    case whnf_spec(t, env, all_specs, seen, fuel) do
       {:head, :i64, _env, [], _seen, _fuel} ->
         {:ok, :i64}
 
@@ -1839,6 +1845,194 @@ defmodule Muro.IR do
       _ ->
         {:error, "c:unsupported"}
     end
+  end
+
+  @buf_alias_budget 8192
+
+  defp book_has_bufty?(book) when is_list(book) do
+    Enum.any?(book, fn
+      %{kind: :data, ctors: cs} ->
+        Enum.any?(cs, &term_has_bufty?(&1.type))
+
+      d ->
+        term_has_bufty?(Map.get(d, :type)) or term_has_bufty?(Map.get(d, :body))
+    end)
+  end
+
+  defp term_has_bufty?({:bufty, _}), do: true
+  defp term_has_bufty?(t) when is_tuple(t), do: term_has_bufty_tuple?(t, tuple_size(t))
+  defp term_has_bufty?(t) when is_list(t), do: Enum.any?(t, &term_has_bufty?/1)
+  defp term_has_bufty?(_), do: false
+
+  defp term_has_bufty_tuple?(_t, 0), do: false
+
+  defp term_has_bufty_tuple?(t, i) do
+    term_has_bufty?(elem(t, i - 1)) or term_has_bufty_tuple?(t, i - 1)
+  end
+
+  @doc false
+  # Resolve a spec type alias that unfolds to a `Buf`, or to a data/pair/Opt
+  # type carrying a `Buf`, capture-avoidingly with cycle detection and
+  # shared-budget DAG memoization. Returns `:none` for non-buffer spec
+  # aliases so unrelated wrappers stay `:opaque` across backends.
+  def buf_alias_layout_in(book, term) when is_list(book) do
+    if not book_has_bufty?(book) do
+      :none
+    else
+      st = %{
+        book: book,
+        all_specs: spec_defs(book),
+        has_buf?: true,
+        spec_env: %{},
+        closures: false,
+        refuse_f32: false,
+        type_params: false,
+        gfold2: %{}
+      }
+
+      buf_alias_layout(st, term, %{})
+    end
+  end
+
+  defp buf_alias_layout(%{has_buf?: false}, _t, _env), do: :none
+
+  defp buf_alias_layout(st, t, env) do
+    case buf_alias_in(st, t, env, MapSet.new(), @buf_alias_budget, MapSet.new()) do
+      {:ok, lay, _budget, _memo} -> {:ok, lay}
+      {:none, _budget, _memo, _cyc} -> :none
+    end
+  end
+
+  defp buf_alias_in(_st, _t, _env, _seen, budget, memo) when budget <= 0,
+    do: {:none, 0, memo, true}
+
+  defp buf_alias_in(st, t, env, seen, budget, memo) do
+    key = f32_dom_key(t, env)
+
+    if MapSet.member?(memo, key) do
+      {:none, budget - 1, memo, false}
+    else
+      case whnf_spec(t, env, st.all_specs, seen, budget - 1) do
+        :out_of_fuel ->
+          {:none, 0, memo, true}
+
+        {:head, {:bufty, e}, head_env, [], head_seen, rem} ->
+          case buf_elem_kind_in(e, head_env, st.all_specs, head_seen, rem) do
+            {:ok, ek} -> {:ok, {:buf, ek}, rem, memo}
+            _ -> {:none, rem, MapSet.put(memo, key), false}
+          end
+
+        {:head, {:word, :opt, [a]}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay, rem1, memo1} -> {:ok, {:opt, lay}, rem1, memo1}
+            {:none, rem1, memo1, false} -> {:none, rem1, MapSet.put(memo1, key), false}
+            {:none, rem1, memo1, true} -> {:none, rem1, memo1, true}
+          end
+
+        {:head, {:prod, a, b}, head_env, [], head_seen, rem} ->
+          case buf_alias_in(st, a, head_env, head_seen, rem, memo) do
+            {:ok, lay_a, rem1, memo1} ->
+              case buf_alias_in(st, b, head_env, head_seen, rem1, memo1) do
+                {:ok, lay_b, rem2, memo2} ->
+                  {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+
+                {:none, rem2, memo2, _cyc} ->
+                  case layout_of(%{st | spec_env: head_env}, b) do
+                    {:ok, lay_b} -> {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+                    _ -> {:none, rem2, memo2, true}
+                  end
+              end
+
+            {:none, rem1, memo1, c1} ->
+              case buf_alias_in(st, b, head_env, head_seen, rem1, memo1) do
+                {:ok, lay_b, rem2, memo2} ->
+                  case layout_of(%{st | spec_env: head_env}, a) do
+                    {:ok, lay_a} -> {:ok, {:pair, lay_a, lay_b}, rem2, memo2}
+                    _ -> {:none, rem2, memo2, true}
+                  end
+
+                {:none, rem2, memo2, c2} ->
+                  cyc = c1 or c2
+                  memo3 = if cyc, do: memo2, else: MapSet.put(memo2, key)
+                  {:none, rem2, memo3, cyc}
+              end
+          end
+
+        {:free, name, args, head_seen, rem} when is_binary(name) ->
+          cycle? = MapSet.member?(head_seen, name) and Map.has_key?(st.all_specs, name)
+
+          if data?(st.book, name) do
+            {arg_res, rem1, memo1, arg_cyc} = buf_alias_args(st, args, rem, memo)
+            any_buf_arg? = Enum.any?(arg_res, &match?({:ok, _}, &1))
+
+            cond do
+              any_buf_arg? ->
+                arg_lays = resolve_buf_arg_lays(st, args, arg_res)
+                {:ok, {:data, name, arg_lays}, rem1, memo1}
+
+              Muro.IR.Check.contains_buf_lay?({:data, name}, %{book: st.book}) ->
+                if st.closures and args != [] do
+                  arg_lays = resolve_buf_arg_lays(st, args, arg_res)
+                  {:ok, {:data, name, arg_lays}, rem1, memo1}
+                else
+                  {:ok, {:data, name}, rem1, memo1}
+                end
+
+              true ->
+                cyc = cycle? or arg_cyc
+                memo2 = if cyc, do: memo1, else: MapSet.put(memo1, key)
+                {:none, rem1, memo2, cyc}
+            end
+          else
+            memo1 = if cycle?, do: memo, else: MapSet.put(memo, key)
+            {:none, rem, memo1, cycle?}
+          end
+
+        {:bound_lay, lay, [], _head_seen, rem} ->
+          if Muro.IR.Check.contains_buf_lay?(lay, %{book: st.book}) do
+            {:ok, lay, rem, memo}
+          else
+            {:none, rem, MapSet.put(memo, key), false}
+          end
+
+        {:bound_lay, _lay, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+
+        {:bound_opaque, _name, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+
+        {:head, _other, _head_env, _args, _head_seen, rem} ->
+          {:none, rem, MapSet.put(memo, key), false}
+      end
+    end
+  end
+
+  defp buf_alias_args(_st, [], budget, memo), do: {[], budget, memo, false}
+
+  defp buf_alias_args(st, [{arg_t, arg_env, arg_seen} | rest], budget, memo) do
+    {res, b1, m1, c1} =
+      case buf_alias_in(st, arg_t, arg_env, arg_seen, budget, memo) do
+        {:ok, lay, rem1, memo1} -> {{:ok, lay}, rem1, memo1, false}
+        {:none, rem1, memo1, cyc1} -> {:none, rem1, memo1, cyc1}
+      end
+
+    {more, b2, m2, c2} = buf_alias_args(st, rest, b1, m1)
+    {[res | more], b2, m2, c1 or c2}
+  end
+
+  defp resolve_buf_arg_lays(st, args, arg_res) do
+    args
+    |> Enum.zip(arg_res)
+    |> Enum.map(fn
+      {_arg, {:ok, lay}} ->
+        lay
+
+      {{arg_t, arg_env, _arg_seen}, :none} ->
+        case arg_lay(%{st | spec_env: arg_env}, arg_t) do
+          {:ok, lay} -> lay
+          _ -> :opaque
+        end
+    end)
   end
 
   defp elab_arms(_st, _data, [], [], _ctx, k, _subst), do: {:ok, {[], [], k}}
@@ -2189,27 +2383,35 @@ defmodule Muro.IR do
 
   # Restrict spec alias unfolding to the exact non-F32 scalar and Vec F32
   # subset that gfold2 parameters use (while refusing F32-bearing aliases
-  # under refuse_f32: true), so unrelated data wrappers (Opt32, PolyId,
-  # etc.) stay opaque and in agreement across all backends.
+  # under refuse_f32: true) and to Buf-bearing spec aliases, so unrelated
+  # data wrappers (Opt32, PolyId, etc.) stay opaque and in agreement across
+  # all backends.
   defp layout_of_spec_expr(st, t) do
-    cond do
-      st.refuse_f32 and f32_dom?(st, t) ->
-        {:error, "c:machine"}
+    if st.refuse_f32 and f32_dom?(st, t) do
+      {:error, "c:machine"}
+    else
+      case buf_alias_layout(st, t, st.spec_env) do
+        {:ok, lay} ->
+          {:ok, lay}
 
-      map_size(st.gfold2) > 0 ->
-        case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
-        end
+        :none ->
+          cond do
+            map_size(st.gfold2) > 0 ->
+              case gfold2_alias_layout(t, st.book, st.all_specs, st.spec_env, st.closures) do
+                {:ok, lay} -> {:ok, lay}
+                :none -> {:ok, :opaque}
+              end
 
-      not st.refuse_f32 ->
-        case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
-          {:ok, lay} -> {:ok, lay}
-          :none -> {:ok, :opaque}
-        end
+            not st.refuse_f32 ->
+              case eval_scalar_alias_layout(t, st.all_specs, st.spec_env) do
+                {:ok, lay} -> {:ok, lay}
+                :none -> {:ok, :opaque}
+              end
 
-      true ->
-        {:ok, :opaque}
+            true ->
+              {:ok, :opaque}
+          end
+      end
     end
   end
 

@@ -4562,7 +4562,7 @@ defmodule Muro.Check do
              {:ok, iu} <- check(k, book, rs, gamma, m, init, ety),
              :ok <- check_ty(k, book, rs, gamma, r),
              :ok <- guard_withbuf_result(k, book, r),
-             fq = withbuf_fun_qty(k, book, f),
+             {:ok, fq} <- withbuf_fun_qty(k, book, rs, gamma, m, f),
              {:ok, fu} <-
                check(k, book, rs, gamma, m, f, {:pi, fq, {:bufty, ety}, "_", Subst.wk(r)}),
              {:ok, uses} <- combine(m, lu, iu),
@@ -5113,8 +5113,13 @@ defmodule Muro.Check do
       {m, {:unf, seed, f}} ->
         with {:ok, {s_ty, seed_u}} <- infer(k, book, rs, gamma, m, seed),
              {:ok, {ft, fu}} <- infer(k, book, rs, gamma, m, f),
-             {:ok, {_q, s1, body}} <- view_pi(k, book, ft, names_of(rs, gamma)),
+             {:ok, {q, s1, body}} <- view_pi(k, book, ft, names_of(rs, gamma)),
              :ok <- conv(k, book, names_of(rs, gamma), s1, s_ty),
+             {:ok, seed_u} <-
+               if(m != :spec and Grade.kernel_qty(q) == :reuse,
+                 do: reuse_arg_uses(k, book, s_ty, seed_u),
+                 else: {:ok, seed_u}
+               ),
              {:ok, {a, s2}} <- view_prod(k, book, Subst.inst(body, seed), names_of(rs, gamma)),
              :ok <- conv(k, book, names_of(rs, gamma), s2, s_ty),
              :ok <- check_unfold(k, book, m, rs, f),
@@ -5788,6 +5793,11 @@ defmodule Muro.Check do
                  :ok <- bare_stream(k, book, fam, a),
                  :ok <-
                    if(Grade.kernel_qty(q) == :reuse, do: guard_copy(k, book, s_ty), else: :ok),
+                 {:ok, seed_u} <-
+                   if(mode != :spec and Grade.kernel_qty(q) == :reuse,
+                     do: reuse_arg_uses(k, book, s_ty, seed_u),
+                     else: {:ok, seed_u}
+                   ),
                  {:ok, [u0 | us]} <-
                    check(
                      k,
@@ -5810,6 +5820,11 @@ defmodule Muro.Check do
                  :ok <- bare_stream(k, book, fam, a),
                  :ok <-
                    if(Grade.kernel_qty(q) == :reuse, do: guard_copy(k, book, a_ann), else: :ok),
+                 {:ok, seed_u} <-
+                   if(mode != :spec and Grade.kernel_qty(q) == :reuse,
+                     do: reuse_arg_uses(k, book, a_ann, seed_u),
+                     else: {:ok, seed_u}
+                   ),
                  {:ok, [u0 | us]} <-
                    check(
                      k,
@@ -5838,7 +5853,7 @@ defmodule Muro.Check do
                  :ok <- bare_stream(k, book, fam, a),
                  {:ok, fu} <- check_unf_step(k, book, rs, gamma, mode, f, s_ty, goal, fam),
                  :ok <- check_unfold(k, book, mode, rs, f),
-                 :ok <- check_step_captures(k, book, gamma, mode, fu),
+                 :ok <- if(fam, do: :ok, else: check_step_captures(k, book, gamma, mode, fu)),
                  do: combine(mode, seed_u, fu)
 
           {:error, infer_err} ->
@@ -5850,7 +5865,6 @@ defmodule Muro.Check do
                      {:ok, fu} <-
                        check_unf_step(k, book, rs, gamma, mode, f, head_ty, goal, true),
                      :ok <- check_unfold(k, book, mode, rs, f),
-                     :ok <- check_step_captures(k, book, gamma, mode, fu),
                      do: combine(mode, seed_u, fu)
 
               _ ->
@@ -6451,29 +6465,44 @@ defmodule Muro.Check do
     end
   end
 
-  defp withbuf_fun_qty(_k, _book, {:lam, q, _, _, _}) do
-    if Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine
+  defp withbuf_fun_qty(_k, _book, _rs, _gamma, _m, {:lam, q, _, _, _}) do
+    {:ok, if(Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine)}
   end
 
-  defp withbuf_fun_qty(k, book, {:ann, t, _}), do: withbuf_fun_qty(k, book, t)
+  defp withbuf_fun_qty(k, book, rs, gamma, m, {:ann, t, a}) do
+    case whnf(k, book, a) do
+      {:ok, {:pi, q, _, _, _}} ->
+        {:ok, if(Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine)}
 
-  defp withbuf_fun_qty(k, book, {:def, name}) do
-    case lookup_def(book, name) do
-      {:ok, %{type: ty}} ->
-        case whnf(k, book, ty) do
-          {:ok, {:pi, q, _, _, _}} ->
-            if Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine
-
-          _ ->
-            :affine
-        end
+      {:error, @out_of_fuel} = err ->
+        err
 
       _ ->
-        :affine
+        withbuf_fun_qty(k, book, rs, gamma, m, t)
     end
   end
 
-  defp withbuf_fun_qty(_k, _book, _), do: :affine
+  defp withbuf_fun_qty(k, book, rs, gamma, m, f) do
+    case infer(k, book, rs, gamma, m, f) do
+      {:ok, {fty, _fu}} ->
+        case whnf(k, book, fty) do
+          {:ok, {:pi, q, _, _, _}} ->
+            {:ok, if(Grade.kernel_qty(q) in [:affine, :linear], do: q, else: :affine)}
+
+          {:error, @out_of_fuel} = err ->
+            err
+
+          _ ->
+            {:ok, :affine}
+        end
+
+      {:error, @out_of_fuel} = err ->
+        err
+
+      {:error, _} ->
+        {:ok, :affine}
+    end
+  end
 
   defp check_step_captures(_k, _book, _gamma, :spec, _uses), do: :ok
 
@@ -6483,20 +6512,51 @@ defmodule Muro.Check do
       {{_q, _ty}, :u0}, :ok ->
         {:cont, :ok}
 
+      {{:reuse, _ty}, _u}, :ok ->
+        {:cont, :ok}
+
       {{_q, ty}, _u}, :ok ->
-        case contains_buf_ty(k, book, ty, MapSet.new()) do
+        case step_capture_data?(k, book, ty) do
           {:ok, true} ->
-            {:halt,
-             {:error,
-              "cannot capture a buffer inside a repeated step (thread it through the accumulator)"}}
+            {:cont, :ok}
 
           {:ok, false} ->
-            {:cont, :ok}
+            case contains_buf_ty(k, book, ty, MapSet.new()) do
+              {:ok, true} ->
+                {:halt,
+                 {:error,
+                  "cannot capture a buffer inside a repeated step (thread it through the accumulator)"}}
+
+              {:ok, false} ->
+                {:halt,
+                 {:error,
+                  "cannot capture a non-Data value inside a repeated step (thread it through the accumulator or pass a + reusable value)"}}
+
+              {:error, _} = err ->
+                {:halt, err}
+            end
 
           {:error, _} = err ->
             {:halt, err}
         end
     end)
+  end
+
+  defp step_capture_data?(k, book, ty) do
+    case is_data(k, book, ty) do
+      {:ok, true} ->
+        {:ok, true}
+
+      {:ok, false} ->
+        case whnf(k, book, ty) do
+          {:ok, :atom} -> {:ok, true}
+          {:ok, _} -> {:ok, false}
+          err -> err
+        end
+
+      err ->
+        err
+    end
   end
 
   defp contains_buf_ty(0, _book, _ty, _seen), do: {:error, @out_of_fuel}

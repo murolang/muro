@@ -125,6 +125,16 @@ defmodule Muro.Emit.Rattle do
     `grow_max:`, `cost:`, `spec:`, `dup_max:`, `inline_small:`)
   """
   def render(book, stem, opts \\ []) when is_list(book) and is_binary(stem) and is_list(opts) do
+    case Muro.Emit.BufRefuse.prepare(book, :rattle) do
+      {:error, msg} ->
+        {:error, msg}
+
+      :ok ->
+        render_f32(book, stem, opts)
+    end
+  end
+
+  defp render_f32(book, stem, opts) do
     case Muro.Emit.F32Refuse.prepare(book, :rattle) do
       {:error, msg} ->
         {:error, msg}
@@ -167,12 +177,18 @@ defmodule Muro.Emit.Rattle do
   `render/2` writes.
   """
   def outline(book, stem) when is_list(book) do
-    case Muro.Emit.F32Refuse.prepare(book, :rattle) do
+    case Muro.Emit.BufRefuse.prepare(book, :rattle) do
       {:error, msg} ->
         {:error, msg}
 
-      {:ok, book, _notes} ->
-        outline_kept(book, stem)
+      :ok ->
+        case Muro.Emit.F32Refuse.prepare(book, :rattle) do
+          {:error, msg} ->
+            {:error, msg}
+
+          {:ok, book, _notes} ->
+            outline_kept(book, stem)
+        end
     end
   end
 

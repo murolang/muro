@@ -347,16 +347,22 @@ defmodule Muro.Emit.Mbi do
   defp entry?(%{mode: :run, type: _, body: _}), do: true
   defp entry?(_), do: false
 
-  defp classify(book, defs_db, fuel, %{name: name, body: body}) do
-    case Ast.to_db(body, [], Ast.book_scope(book)) do
-      {:ok, db} ->
-        case Muro.Emit.F32Refuse.operator(db) do
-          nil -> classify_db(book, defs_db, fuel, name, db)
-          op -> {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
-        end
+  defp classify(book, defs_db, fuel, %{name: name, type: type, body: body}) do
+    specs = Muro.IR.spec_defs(book)
 
-      {:error, _} ->
-        {:error, name, "term"}
+    if Muro.Emit.BufRefuse.mentions?(type, specs) or Muro.Emit.BufRefuse.mentions?(body, specs) do
+      {:error, name, "buf"}
+    else
+      case Ast.to_db(body, [], Ast.book_scope(book)) do
+        {:ok, db} ->
+          case Muro.Emit.F32Refuse.operator(db) do
+            nil -> classify_db(book, defs_db, fuel, name, db)
+            op -> {:error, name, {:line, Muro.Emit.F32Refuse.line(:mbi, {name, op})}}
+          end
+
+        {:error, _} ->
+          {:error, name, "term"}
+      end
     end
   end
 

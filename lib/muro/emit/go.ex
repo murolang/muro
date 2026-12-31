@@ -38,6 +38,7 @@ defmodule Muro.Emit.Go do
 
   defp render_f32(book, path, opts) do
     gfold2_plans = Muro.Emit.Gfold2.plans(book)
+
     case Muro.Emit.F32Refuse.prepare(book, :go) do
       {:error, msg} ->
         {:error, msg}

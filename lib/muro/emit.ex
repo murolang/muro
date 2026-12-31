@@ -219,7 +219,8 @@ defmodule Muro.Emit do
   def outline(:python, book, stem), do: Muro.Emit.Python.outline(book, stem)
 
   def outline(:elixir, book, path) when is_list(book) and is_binary(path) do
-    with :ok <- refuse_elixir_may_fail(book, path) do
+    with :ok <- refuse_elixir_may_fail(book, path),
+         :ok <- Muro.Emit.BufRefuse.prepare(book, :elixir) do
       erased = Muro.Grade.erase_book(book)
 
       case Muro.Emit.F32Refuse.prepare(erased, :elixir) do

@@ -1333,6 +1333,7 @@ defmodule Muro.BufTest do
 
       assert {:error, "elixir: unsupported Buf in touch"} = Muro.emit_file(path, Touch)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_rust(path)
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_rattle(path)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_zig(path)
       assert {:error, "c:unsupported: run touch: Buf"} = Muro.emit_js(path)
       assert {:error, "go: unsupported Buf in touch"} = Muro.emit_go(path)
@@ -1341,8 +1342,10 @@ defmodule Muro.BufTest do
       assert {:error, "v: unsupported Buf in touch"} = Muro.emit_v(path)
       assert {:error, "haskell: unsupported Buf in touch"} = Muro.emit_haskell(path)
       assert {:error, "bend: unsupported Buf in touch"} = Muro.emit_bend(path)
+      assert {:error, "cobol: unsupported Buf in touch"} = Muro.emit_cobol(path)
       assert {:error, "asm:scope: run touch: Buf"} = Muro.emit_asm(path)
       assert {:error, "mbi:buf in touch"} = Muro.emit_mbi(path)
+      assert {:error, "elixir: unsupported Buf in touch"} = Muro.Run.eval(path, "touch", [])
 
       assert {:ok, wgsl} = Muro.emit_wgsl(path)
       assert wgsl =~ "Buf is outside the U32 fragment"
@@ -1356,11 +1359,50 @@ defmodule Muro.BufTest do
       assert {:ok, [_otp]} = Muro.emit_otp(path)
       assert {:ok, [_node]} = Muro.emit_node(path, :a)
 
-      # The standalone fsm backend is gone. The order planner still does
-      # not name a buffer: a book with no session is the old refusal.
+      # Backend outline entry points refuse Buf identically to render.
       {:ok, loaded} = Muro.Load.file(path)
       book = Muro.Prelude.for_emit(loaded)
 
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Rust.outline(book, "touch")
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Rattle.outline(book, "touch")
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.Zig.outline(book, "touch")
+      assert {:error, "c:unsupported: run touch: Buf"} = Muro.Emit.JS.outline(book, "touch")
+      assert {:error, "go: unsupported Buf in touch"} = Muro.Emit.Go.Pure.outline(book)
+
+      assert {:error, "elixir: unsupported Buf in touch"} =
+               Muro.Emit.outline(:elixir, book, path)
+
+      # Levenshtein book with Buf-bearing data types also refuses without crashing.
+      lev_path = Path.expand("../examples/levenshtein_buf.muro", __DIR__)
+      assert {:error, "c:unsupported: run InitState: Buf"} = Muro.emit_rattle(lev_path)
+      assert {:error, "cobol: unsupported Buf in InitState"} = Muro.emit_cobol(lev_path)
+
+      assert {:error, "elixir: unsupported Buf in InitState"} =
+               Muro.Run.eval(lev_path, "levenshtein", [~s|b"a"|, ~s|b"b"|])
+
+      {:ok, lev_loaded} = Muro.Load.file(lev_path)
+      lev_book = Muro.Prelude.for_emit(lev_loaded)
+
+      assert {:error, "c:unsupported: run InitState: Buf"} =
+               Muro.Emit.Rust.outline(lev_book, "lev")
+
+      assert {:error, "c:unsupported: run InitState: Buf"} =
+               Muro.Emit.Rattle.outline(lev_book, "lev")
+
+      assert {:error, "c:unsupported: run InitState: Buf"} =
+               Muro.Emit.Zig.outline(lev_book, "lev")
+
+      assert {:error, "c:unsupported: run InitState: Buf"} =
+               Muro.Emit.JS.outline(lev_book, "lev")
+
+      assert {:error, "go: unsupported Buf in InitState"} =
+               Muro.Emit.Go.Pure.outline(lev_book)
+
+      assert {:error, "elixir: unsupported Buf in InitState"} =
+               Muro.Emit.outline(:elixir, lev_book, lev_path)
+
+      # The standalone fsm backend is gone. The order planner still does
+      # not name a buffer: a book with no session is the old refusal.
       assert {:error, fsm} = Muro.Emit.Fsm.prepare(book, path, [])
       assert fsm =~ "has no session to emit"
       refute fsm =~ "Buf"
@@ -1379,6 +1421,882 @@ defmodule Muro.BufTest do
       text = File.read!(s)
       assert text =~ "plain"
       assert text =~ "Buf"
+    end
+
+    test "refuses polymorphic, closure, data-wrapped closure, and reusable-seed Buf captures" do
+      # Counterexample: polymorphic unfold aliasing a boxed Buf U32.
+      unfold_alias = """
+      data Box : Type where
+        mkBox : Π (b : Buf U32) → Box
+
+      def unbox-box : run internal Π (x : Box) → Buf U32 :=
+        λ (x : Box) →
+          match x motive (λ _ → Buf U32)
+            | mkBox b => b
+
+      def dup-via-unfold : run Π (-A : Type) → Π (x : A) → Stream A :=
+        λ (-A : Type) → λ (x : A) →
+          unfold tt (λ (_u : Unit) → (x, tt))
+
+      def alias-unfold : run U32 :=
+        withBuf U32 (toU64 1) (toU32 0) U32 (λ (b : Buf U32) →
+          let (h1, t1) = uncons (dup-via-unfold Box (mkBox b)) in
+          let (h2, _t2) = uncons t1 in
+          let (old1, _b1_after) = bufSwap (unbox-box h1) (toU64 0) (toU32 99) in
+          let (val2, _b2_after) = bufGet (unbox-box h2) (toU64 0) in
+          match old1 motive (λ _ → U32)
+            | wsome _ =>
+                (match val2 motive (λ _ → U32)
+                  | wsome v => v
+                  | wnone => toU32 102)
+            | wnone => toU32 103)
+
+      def alias-unfold-proof : evidence {alias-unfold ≡ toU32 0 : U32} := refl
+      """
+
+      assert {:error, msg} = check_src(unfold_alias)
+      assert msg =~ "dup-via-unfold body: cannot capture a non-Data value inside a repeated step"
+
+      # Defense in depth: C emission gates on Muro.IR.Check even when called
+      # directly on an unchecked book.
+      {:ok, raw_book} = Parser.parse(unfold_alias)
+      emit_book = Muro.Prelude.for_emit(raw_book)
+      assert {:error, ir_msg} = Muro.Emit.C.prepare(emit_book, "alias_unfold")
+      assert ir_msg =~ "c:ir:"
+      assert ir_msg =~ "uses x as reusable"
+
+      # Closure capturing Buf inside sliceFold and bytesFold.
+      clo_slice = """
+      def clo-slicefold : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          withBuf U32 (toU64 1) (toU32 0) U32 (λ (b : Buf U32) →
+            (λ (g : Π (c : U8) → U32) →
+              sliceFold U32 (toU32 0)
+                (λ (c : U8) → λ (_r : Slice) → λ (acc : U32) → addi acc (g c))
+                s)
+              (λ (c : U8) →
+                let (old, _b1) = bufSwap b (toU64 0) (asU32 c) in
+                match old motive (λ _ → U32)
+                  | wsome v => v
+                  | wnone => toU32 0))
+      """
+
+      assert {:error, msg} = check_src(clo_slice)
+      assert msg =~ "cannot capture a non-Data value inside a repeated step"
+
+      clo_bytes =
+        clo_slice
+        |> String.replace("Π (+ s : Slice)", "Π (+ s : Bytes)")
+        |> String.replace("λ (+ s : Slice)", "λ (+ s : Bytes)")
+        |> String.replace("sliceFold", "bytesFold")
+
+      assert {:error, msg} = check_src(clo_bytes)
+      assert msg =~ "cannot capture a non-Data value inside a repeated step"
+
+      # Data wrapping a closure captured in sliceFold.
+      clo_data = """
+      data Clo : Type where
+        mkClo : Π (f : Π (u : Unit) → U32) → Clo
+
+      def clo-data-fold : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          withBuf U32 (toU64 1) (toU32 0) U32 (λ (b : Buf U32) →
+            (λ (c : Clo) →
+              sliceFold U32 (toU32 0)
+                (λ (_ch : U8) → λ (_r : Slice) → λ (acc : U32) →
+                  match c motive (λ _ → U32)
+                    | mkClo f => addi acc (f tt))
+                s)
+              (mkClo (λ (_u : Unit) →
+                let (old, _b1) = bufSwap b (toU64 0) (toU32 55) in
+                match old motive (λ _ → U32)
+                  | wsome v => v
+                  | wnone => toU32 0)))
+      """
+
+      assert {:error, msg} = check_src(clo_data)
+      assert msg =~ "cannot capture a non-Data value inside a repeated step"
+
+      # Reusable + closure seed in unfold capturing Buf.
+      seed_clo = """
+      def alias-seed : run U32 :=
+        withBuf U32 (toU64 1) (toU32 0) U32 (λ (b : Buf U32) →
+          let (h1, t1) = uncons (unfold
+            (λ (_u : Unit) →
+              let (old, _b1) = bufSwap b (toU64 0) (toU32 99) in
+              match old motive (λ _ → U32)
+                | wsome v => v
+                | wnone => toU32 0)
+            (λ (+ f : Π (_u : Unit) → U32) → (f tt, f))) in
+          let (h2, _t2) = uncons t1 in
+          addi h1 h2)
+      """
+
+      assert {:error, msg} = check_src(seed_clo)
+      assert msg =~ "affine variable used as reusable"
+
+      # Parameterized module capturing abstract param T inside sliceFold.
+      dir = tmp_dir("param_cap")
+
+      write_muro!(dir, "duplib.muro", """
+      param T : spec Type
+
+      data ListT : Type where
+        nilT : ListT
+        consT : Π (h : T) → Π (t : ListT) → ListT
+
+      def dup-slice : run Π (x : T) → Π (+ s : Slice) → ListT :=
+        λ (x : T) → λ (+ s : Slice) →
+          sliceFold ListT nilT
+            (λ (_c : U8) → λ (_rest : Slice) → λ (acc : ListT) → consT x acc)
+            s
+      """)
+
+      use_path =
+        write_muro!(dir, "use_dup.muro", """
+        import "duplib.muro"
+
+        data T : Type where
+          mkBox : Π (b : Buf U32) → T
+        """)
+
+      assert {:error, msg} = Muro.check_file(use_path)
+      assert msg =~ "cannot capture a buffer inside a repeated step"
+
+      # Valid plain Data, Atom, and + reusable function captures still check.
+      valid_caps = """
+      def data-and-atom-fold : run Π (n : U32) → Π (a : Atom) → Π (+ s : Slice) → U32 :=
+        λ (n : U32) → λ (a : Atom) → λ (+ s : Slice) →
+          sliceFold U32 (toU32 0)
+            (λ (_c : U8) → λ (_r : Slice) → λ (acc : U32) →
+              match a motive (λ _ → U32)
+                | :add => addi acc n
+                | :keep => acc)
+            s
+
+      def reuse-fn-unfold : run Π (+ f : Π (n : Nat) → Nat) → Stream Nat :=
+        λ (+ f : Π (n : Nat) → Nat) →
+          unfold 0 (λ (+ k : Nat) → (f k, suc k))
+      """
+
+      assert :ok = check_src(valid_caps)
+    end
+
+    test "C polymorphic-slot guards cover let, WBool, Opt, Atom, withBuf, and nested Box (Box (Buf U32))" do
+      dir = tmp_dir("slot_holes")
+
+      unboxed_cases = [
+        {"let_unpack",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (b : Box PairU) → U32 :=
+           λ (b : Box PairU) →
+             match b motive (λ _ → U32)
+               | mkBox p =>
+                   (λ (q : PairU) →
+                     match q motive (λ _ → U32)
+                       | mkP x y => addi x y) p
+         """},
+        {"wbool_unpack",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (+ flg : WBool) → Π (b : Box PairU) → PairU :=
+           λ (+ flg : WBool) → λ (b : Box PairU) →
+             match b motive (λ _ → PairU)
+               | mkBox p =>
+                   match flg motive (λ _ → PairU)
+                     | wtrue => p
+                     | wfalse => mkP (toU32 1) (toU32 2)
+         """},
+        {"wbool_pack_mixed",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (+ flg : WBool) → Π (b : Box PairU) → Box PairU :=
+           λ (+ flg : WBool) → λ (b : Box PairU) →
+             match b motive (λ _ → Box PairU)
+               | mkBox p =>
+                   mkBox (match flg motive (λ _ → PairU)
+                     | wtrue => p
+                     | wfalse => mkP (toU32 1) (toU32 2))
+         """},
+        {"opt_unpack",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (+ o : Opt U32) → Π (b : Box PairU) → PairU :=
+           λ (+ o : Opt U32) → λ (b : Box PairU) →
+             match b motive (λ _ → PairU)
+               | mkBox p =>
+                   match o motive (λ _ → PairU)
+                     | wsome _ => p
+                     | wnone => mkP (toU32 1) (toU32 2)
+         """},
+        {"opt_pack_mixed",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (+ o : Opt U32) → Π (b : Box PairU) → Box PairU :=
+           λ (+ o : Opt U32) → λ (b : Box PairU) →
+             match b motive (λ _ → Box PairU)
+               | mkBox p =>
+                   mkBox (match o motive (λ _ → PairU)
+                     | wsome _ => p
+                     | wnone => mkP (toU32 1) (toU32 2))
+         """},
+        {"atom_unpack",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (a : Atom) → Π (b : Box PairU) → PairU :=
+           λ (a : Atom) → λ (b : Box PairU) →
+             match b motive (λ _ → PairU)
+               | mkBox p =>
+                   match a motive (λ _ → PairU)
+                     | :ok => p
+                     | :err => mkP (toU32 1) (toU32 2)
+         """},
+        {"atom_pack_mixed",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (a : Atom) → Π (b : Box PairU) → Box PairU :=
+           λ (a : Atom) → λ (b : Box PairU) →
+             match b motive (λ _ → Box PairU)
+               | mkBox p =>
+                   mkBox (match a motive (λ _ → PairU)
+                     | :ok => p
+                     | :err => mkP (toU32 1) (toU32 2))
+         """},
+        {"withbuf_tail_slot",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (b : Box PairU) → PairU :=
+           λ (b : Box PairU) →
+             match b motive (λ _ → PairU)
+               | mkBox p =>
+                   withBuf U32 (toU64 1) (toU32 0) PairU (λ (_r : Buf U32) → p)
+         """},
+        {"withbuf_match_slot",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         data Box (A : Type) : Type where
+           mkBox : Π (v : A) → Box A
+         def go : run Π (b : Box PairU) → U32 :=
+           λ (b : Box PairU) →
+             match b motive (λ _ → U32)
+               | mkBox p =>
+                   match (withBuf U32 (toU64 1) (toU32 0) PairU (λ (_r : Buf U32) → p)) motive (λ _ → U32)
+                     | mkP x y => addi x y
+         """},
+        {"poly_fn_unboxed",
+         """
+         unboxed data PairU : Type where
+           mkP : Π (+ x : U32) → Π (+ y : U32) → PairU
+         def id-poly : run Π (-A : Type) → Π (x : A) → A :=
+           λ (-A : Type) → λ (x : A) → x
+         def go : run PairU := id-poly PairU (mkP (toU32 3) (toU32 4))
+         """}
+      ]
+
+      for {tag, src} <- unboxed_cases do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+
+        assert {:error, "c:unboxed: run go: unboxed value in a polymorphic slot"} =
+                 Muro.emit_c(p, nif: false)
+      end
+
+      nested_buf_cases = [
+        {"nested_buflen",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def go : run Π (x : Box (Box (Buf U32))) → U64 :=
+           λ (x : Box (Box (Buf U32))) →
+             match x motive (λ _ → U64)
+               | box inner =>
+                   match inner motive (λ _ → U64)
+                     | box b => let (n, _b1) = bufLen b in n
+         """},
+        {"nested_bufset",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def go : run Π (x : Box (Box (Buf U32))) → Buf U32 :=
+           λ (x : Box (Box (Buf U32))) →
+             match x motive (λ _ → Buf U32)
+               | box inner =>
+                   match inner motive (λ _ → Buf U32)
+                     | box b => bufSet b (toU64 0) (toU32 1)
+         """},
+        {"nested_call",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def get-len : run internal Π (b : Buf U32) → U64 :=
+           λ (b : Buf U32) → let (n, _b1) = bufLen b in n
+         def go : run Π (x : Box (Box (Buf U32))) → U64 :=
+           λ (x : Box (Box (Buf U32))) →
+             match x motive (λ _ → U64)
+               | box inner =>
+                   match inner motive (λ _ → U64)
+                     | box b => get-len b
+         """},
+        {"nested_ret",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         def go : run Π (x : Box (Box (Buf U32))) → Buf U32 :=
+           λ (x : Box (Box (Buf U32))) →
+             match x motive (λ _ → Buf U32)
+               | box inner =>
+                   match inner motive (λ _ → Buf U32)
+                     | box b => b
+         """},
+        {"nested_unboxed_row",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+         unboxed data RowU : Type where
+           mkR : Π (b : Buf U32) → RowU
+         def go : run Π (x : Box (Box RowU)) → RowU :=
+           λ (x : Box (Box RowU)) →
+             match x motive (λ _ → RowU)
+               | box inner =>
+                   match inner motive (λ _ → RowU)
+                     | box r => r
+         """},
+        {"poly_fn_buf",
+         """
+         def id-poly : run Π (-A : Type) → Π (x : A) → A :=
+           λ (-A : Type) → λ (x : A) → x
+         def go : run Π (b : Buf U32) → Buf U32 :=
+           λ (b : Buf U32) → id-poly (Buf U32) b
+         """}
+      ]
+
+      for {tag, src} <- nested_buf_cases do
+        p = write_muro!(dir, "#{tag}.muro", src)
+        assert :ok = Muro.check_file(p)
+
+        assert {:error, "c:unboxed: run go: buffer in a polymorphic slot"} =
+                 Muro.emit_c(p, nif: false)
+      end
+
+      # Valid boxed/scalar slot unpacking and packing across let, WBool, Opt,
+      # Atom, and withBuf compile cleanly with -Wall -Wextra -Werror and run.
+      valid_path =
+        write_muro!(dir, "valid_slots.muro", """
+        data Box (A : Type) : Type where
+          mkBox : A → Box A
+
+        data Tok : Type where
+          tok : Nat → Tok
+
+        def tokNat : run Π (t : Tok) → Nat :=
+          λ (t : Tok) → match t motive (λ _ → Nat) | tok n => n
+
+        def let-tok : run Π (b : Box Tok) → Nat :=
+          λ (b : Box Tok) →
+            match b motive (λ _ → Nat)
+              | mkBox p => (λ (q : Tok) → tokNat q) p
+
+        def wbool-tok : run Π (+ flg : WBool) → Π (b : Box Tok) → Nat :=
+          λ (+ flg : WBool) → λ (b : Box Tok) →
+            match b motive (λ _ → Nat)
+              | mkBox p =>
+                  tokNat (match flg motive (λ _ → Tok)
+                    | wtrue => p
+                    | wfalse => tok 7)
+
+        def opt-tok : run Π (+ o : Opt U32) → Π (b : Box Tok) → Nat :=
+          λ (+ o : Opt U32) → λ (b : Box Tok) →
+            match b motive (λ _ → Nat)
+              | mkBox p =>
+                  tokNat (match o motive (λ _ → Tok)
+                    | wsome _ => p
+                    | wnone => tok 8)
+
+        def atom-tok : run Π (a : Atom) → Π (b : Box Tok) → Nat :=
+          λ (a : Atom) → λ (b : Box Tok) →
+            match b motive (λ _ → Nat)
+              | mkBox p =>
+                  tokNat (match a motive (λ _ → Tok)
+                    | :ok => p
+                    | :err => tok 9)
+
+        def pack-wbool-tok : run Π (+ flg : WBool) → Π (b : Box Tok) → Box Tok :=
+          λ (+ flg : WBool) → λ (b : Box Tok) →
+            match b motive (λ _ → Box Tok)
+              | mkBox p =>
+                  mkBox (match flg motive (λ _ → Tok)
+                    | wtrue => p
+                    | wfalse => tok 11)
+
+        def withbuf-slot-u32 : run Π (b : Box U32) → U32 :=
+          λ (b : Box U32) →
+            match b motive (λ _ → U32)
+              | mkBox p =>
+                  withBuf U32 (toU64 2) (toU32 0) U32 (λ (_r : Buf U32) → p)
+
+        def nested-unused-buf : run Π (x : Box (Box (Buf U32))) → U64 :=
+          λ (x : Box (Box (Buf U32))) →
+            match x motive (λ _ → U64)
+              | mkBox inner =>
+                  match inner motive (λ _ → U64)
+                    | mkBox _b => toU64 77
+
+        def mk-tok-box : run Π (n : Nat) → Box Tok := λ (n : Nat) → mkBox (tok n)
+        def mk-u32-box : run Π (n : U32) → Box U32 := λ (n : U32) → mkBox n
+        def atom-ok : run Atom := :ok
+        def atom-err : run Atom := :err
+        """)
+
+      assert :ok = Muro.check_file(valid_path)
+      assert {:ok, [_vh, vc]} = Muro.emit_c(valid_path, nif: false)
+
+      File.write!(Path.join(dir, "valid_main.c"), """
+      #include <stdint.h>
+      #include "valid_slots.h"
+      int main(void) {
+        if (letzdtok(mkzdtokzdbox(42)) != 42) return 1;
+        if (wboolzdtok(1, mkzdtokzdbox(5)) != 5) return 2;
+        if (wboolzdtok(0, mkzdtokzdbox(5)) != 7) return 3;
+        muro__opt_u32 some = {1, 0};
+        muro__opt_u32 none = {0, 0};
+        if (optzdtok(some, mkzdtokzdbox(6)) != 6) return 4;
+        if (optzdtok(none, mkzdtokzdbox(6)) != 8) return 5;
+        if (atomzdtok(atomzdok(), mkzdtokzdbox(12)) != 12) return 6;
+        if (atomzdtok(atomzderr(), mkzdtokzdbox(12)) != 9) return 7;
+        if (letzdtok(packzdwboolzdtok(1, mkzdtokzdbox(13))) != 13) return 8;
+        if (letzdtok(packzdwboolzdtok(0, mkzdtokzdbox(13))) != 11) return 9;
+        if (withbufzdslotzdu32(mkzdu32zdbox(55)) != 55) return 10;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(vc), "valid_main.c"], "valid_bin")
+      assert run_bin!(dir, "valid_bin") == ""
+    end
+
+    test "spec aliases to Buf refuse across non-C backends, compile in C, respect shadowing, and detect cycles" do
+      dir = tmp_dir("spec_alias")
+
+      alias_path =
+        write_muro!(dir, "alias_buf.muro", """
+        def MyBuf : spec Type := Buf U32
+
+        def id-buf : run Π (b : MyBuf) → MyBuf :=
+          λ (b : MyBuf) → b
+        """)
+
+      assert :ok = Muro.check_file(alias_path)
+      assert {:error, "elixir: unsupported Buf in id-buf"} = Muro.emit_file(alias_path, AliasBuf)
+      assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_rust(alias_path)
+      assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_rattle(alias_path)
+      assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_zig(alias_path)
+      assert {:error, "c:unsupported: run id-buf: Buf"} = Muro.emit_js(alias_path)
+      assert {:error, "go: unsupported Buf in id-buf"} = Muro.emit_go(alias_path)
+      assert {:error, "python: unsupported Buf in id-buf"} = Muro.emit_python(alias_path)
+      assert {:error, "lean: unsupported Buf in id-buf"} = Muro.emit_lean(alias_path)
+      assert {:error, "v: unsupported Buf in id-buf"} = Muro.emit_v(alias_path)
+      assert {:error, "haskell: unsupported Buf in id-buf"} = Muro.emit_haskell(alias_path)
+      assert {:error, "bend: unsupported Buf in id-buf"} = Muro.emit_bend(alias_path)
+      assert {:error, "cobol: unsupported Buf in id-buf"} = Muro.emit_cobol(alias_path)
+      assert {:error, "asm:scope: run id-buf: Buf"} = Muro.emit_asm(alias_path)
+      assert {:error, "mbi:buf in id-buf"} = Muro.emit_mbi(alias_path)
+
+      assert {:error, "elixir: unsupported Buf in id-buf"} =
+               Muro.Run.eval(alias_path, "id-buf", [])
+
+      assert {:ok, [ah, ac]} = Muro.emit_c(alias_path, nif: false)
+      assert File.read!(ah) =~ "muro__buf_u32 idzdbuf(muro__buf_u32 b);"
+      assert :ok = cc!(dir, ["-c", Path.basename(ac)], "alias_buf.o")
+
+      # Spec alias inside a constructor field compiles and runs in C.
+      field_path =
+        write_muro!(dir, "alias_field.muro", """
+        def MyBuf : spec Type := Buf U32
+
+        data Wrap : Type where
+          mkW : Π (b : MyBuf) → Wrap
+
+        def wrap-buf : run internal Π (b : Buf U32) → Wrap :=
+          λ (b : Buf U32) → mkW b
+
+        def go : run U64 :=
+          withBuf U32 (toU64 3) (toU32 0) U64 (λ (b : Buf U32) →
+            match (wrap-buf b) motive (λ _ → U64)
+              | mkW b2 => let (n, _b3) = bufLen b2 in n)
+        """)
+
+      assert :ok = Muro.check_file(field_path)
+      assert {:ok, [_fh, fc]} = Muro.emit_c(field_path, nif: false)
+
+      File.write!(Path.join(dir, "field_main.c"), """
+      #include <stdint.h>
+      #include "alias_field.h"
+      int main(void) {
+        if (go() != 3) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(fc), "field_main.c"], "field_bin")
+      assert run_bin!(dir, "field_bin") == ""
+
+      # Local type parameter shadowing an unused Buf spec alias is not refused.
+      shadow_path =
+        write_muro!(dir, "shadow_alias.muro", """
+        def MyBuf : spec Type := Buf U32
+        def id : run Π (-MyBuf : Type) → Π (x : MyBuf) → MyBuf :=
+          λ (-MyBuf : Type) → λ (x : MyBuf) → x
+        def ok : run Nat := id Nat 0
+        """)
+
+      assert :ok = Muro.check_file(shadow_path)
+      assert {:ok, _} = Muro.emit_rust(shadow_path)
+      assert {:ok, _} = Muro.emit_file(shadow_path, ShadowAlias)
+
+      # Cyclic spec aliases terminate cleanly without looping.
+      {:ok, cyc_book} =
+        Parser.parse("""
+        def Loop : spec Type := Loop
+        def ok : run Nat := 0
+        """)
+
+      assert :ok = Muro.Emit.BufRefuse.prepare(cyc_book, :rust)
+      assert :opaque = Muro.IR.Rep.type_layout(cyc_book, {:var, "Loop"})
+    end
+
+    test "withBuf accepts local-variable, partially applied, and spec-aliased %1 linear callbacks" do
+      dir = tmp_dir("lin_cb")
+
+      local_cb = """
+      def apply-with : run Π (cb : Π (%1 b : Buf U32) → U64) → U64 :=
+        λ (cb : Π (%1 b : Buf U32) → U64) →
+          withBuf U32 (toU64 3) (toU32 0) U64 cb
+      """
+
+      assert :ok = check_src(local_cb)
+      {:ok, lbook} = Parser.parse(local_cb)
+      lemit = Muro.Prelude.for_emit(lbook)
+      assert {:ok, cfuns} = Muro.IR.elaborate(lemit, closures: true)
+      assert :ok = Muro.IR.Check.check(cfuns, book: lemit, closures: true)
+
+      spec_cb = """
+      def LinCb : spec Type := Π (%1 b : Buf U32) → U64
+
+      def my-cb : run LinCb :=
+        λ (%1 b : Buf U32) → let (n, _b1) = bufLen b in n
+
+      def go : run U64 :=
+        withBuf U32 (toU64 3) (toU32 0) U64 my-cb
+      """
+
+      assert :ok = check_src(spec_cb)
+
+      # Erased callback parameter is still refused.
+      erased_cb = """
+      def bad : run Π (cb : Π (-b : Buf U32) → U64) → U64 :=
+        λ (cb : Π (-b : Buf U32) → U64) →
+          withBuf U32 (toU64 3) (toU32 0) U64 cb
+      """
+
+      assert {:error, _} = check_src(erased_cb)
+
+      partial_path =
+        write_muro!(dir, "partial_lin.muro", """
+        def lin-cb : run internal Π (+ x : U32) → Π (%1 b : Buf U32) → U32 :=
+          λ (+ x : U32) → λ (%1 b : Buf U32) →
+            let (n, _b1) = bufLen b in addi x (asU32 n)
+
+        def go : run U32 :=
+          withBuf U32 (toU64 3) (toU32 0) U32 (lin-cb (toU32 5))
+
+        def go-ok : evidence {go ≡ toU32 8 : U32} := refl
+        """)
+
+      assert :ok = Muro.check_file(partial_path)
+      assert {:ok, [_ph, pc]} = Muro.emit_c(partial_path, nif: false)
+
+      File.write!(Path.join(dir, "partial_main.c"), """
+      #include <stdint.h>
+      #include "partial_lin.h"
+      int main(void) {
+        if (go() != 8) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(pc), "partial_main.c"], "partial_bin")
+      assert run_bin!(dir, "partial_bin") == ""
+    end
+
+    test "C runtime covers multi-header ALLOC/FREE, bump arena, c_prefix, NIF, recursive Nat loop, boundary cases, and Loop helper buf_op?" do
+      dir = tmp_dir("c_runtime")
+
+      # 1. Including plain.h before buf.h keeps muro__FREE mapped to free(p).
+      plain_p =
+        write_muro!(dir, "plain.muro", "def id : run Π (+ n : U32) → U32 := λ (+ n : U32) → n\n")
+
+      buf_p = write_muro!(dir, "buf.muro", @touch_src)
+      assert {:ok, [ph, _pc]} = Muro.emit_c(plain_p, nif: false)
+      assert {:ok, [bh, _bc]} = Muro.emit_c(buf_p, nif: false)
+
+      File.write!(Path.join(dir, "macro_check.c"), """
+      #include <stdio.h>
+      #include <stdlib.h>
+      #include "#{Path.basename(ph)}"
+      #include "#{Path.basename(bh)}"
+      #define STR1(x) #x
+      #define STR(x) STR1(x)
+      int main(void) {
+        printf("ALLOC=%s FREE=%s\\n", STR(muro__ALLOC(16)), STR(muro__FREE(ptr)));
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, ["macro_check.c"], "macro_bin")
+      assert run_bin!(dir, "macro_bin") == "ALLOC=malloc(16) FREE=free(ptr)\n"
+
+      # 2. Custom bump-arena muro__ALLOC (without defining muro__FREE) gets no-op free.
+      lev_p =
+        write_muro!(
+          dir,
+          "lev.muro",
+          File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__))
+        )
+
+      assert {:ok, [_lh, lc]} = Muro.emit_c(lev_p, nif: false)
+
+      File.write!(Path.join(dir, "arena_driver.c"), """
+      #include <stdint.h>
+      #include <stdlib.h>
+      #include <string.h>
+      static uint8_t arena[4096];
+      static size_t arena_pos = 0;
+      static void *my_alloc(size_t n) {
+        size_t aligned = (n + 7) & ~(size_t)7;
+        if (arena_pos + aligned > sizeof(arena)) abort();
+        void *p = arena + arena_pos;
+        arena_pos += aligned;
+        return p;
+      }
+      #define muro__ALLOC(n) my_alloc(n)
+      #include "#{Path.basename(lc)}"
+      static muro__slice of(const char *s) {
+        return muro__slice_of((const uint8_t *)s, strlen(s));
+      }
+      int main(void) {
+        if (levenshtein(of("kitten"), of("sitting")) != 3) return 1;
+        if (arena_pos == 0) return 2;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, ["arena_driver.c"], "arena_bin")
+      assert run_bin!(dir, "arena_bin") == ""
+
+      # 3. c_prefix option on levenshtein_buf.
+      lev_pref_p =
+        write_muro!(
+          dir,
+          "lev_pref.muro",
+          File.read!(Path.expand("../examples/levenshtein_buf.muro", __DIR__))
+        )
+
+      assert {:ok, [_lph, lpc]} = Muro.emit_c(lev_pref_p, nif: false, c_prefix: "my_")
+
+      File.write!(Path.join(dir, "pref_main.c"), """
+      #include <stdint.h>
+      #include <string.h>
+      #include "lev_pref.h"
+      static muro__slice of(const char *s) {
+        return muro__slice_of((const uint8_t *)s, strlen(s));
+      }
+      int main(void) {
+        if (my_levenshtein(of("kitten"), of("sitting")) != 3) return 1;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(lpc), "pref_main.c"], "pref_bin")
+      assert run_bin!(dir, "pref_bin") == ""
+
+      # 4. Default nif: true emit on a Nat run using withBuf.
+      nat_buf_p =
+        write_muro!(dir, "natbuf.muro", """
+        def nat-buf : run Nat :=
+          withBuf U32 (toU64 3) (toU32 4) Nat (λ (b : Buf U32) →
+            let (v, _b1) = bufGet (bufSet b (toU64 1) (toU32 9)) (toU64 1) in
+            match v motive (λ _ → Nat)
+              | wsome x => toNat x
+              | wnone => 0)
+        """)
+
+      assert {:ok, files} = Muro.emit_c(nat_buf_p)
+      assert Enum.any?(files, &String.ends_with?(&1, "natbuf.h"))
+      assert Enum.any?(files, &String.ends_with?(&1, "natbuf.c"))
+
+      # 5. Recursive Nat loop threading Buf + nested withBuf + n=0 / UINT64_MAX / negative I64.
+      edge_p =
+        write_muro!(dir, "edge_rec.muro", """
+        def max-u64 : run internal U64 := subi (toU64 0) (toU64 1)
+
+        def edge-cases : run U64 :=
+          withBuf U8 (toU64 0) (toU8 9) U64 (λ (b : Buf U8) →
+            let (n0, b) = bufLen (bufSet b (toU64 0) (toU8 1)) in
+            let (s0, _b) = bufSwap b (toU64 0) (toU8 2) in
+            match s0 motive (λ _ → U64)
+              | wsome _ => toU64 999
+              | wnone =>
+                  withBuf I64 (toU64 2) (subi (toI64 0) (toI64 1)) U64 (λ (bi : Buf I64) →
+                    let (oob, bi1) = bufGet (bufSet bi max-u64 (toI64 42)) max-u64 in
+                    match oob motive (λ _ → U64)
+                      | wsome _ => toU64 888
+                      | wnone =>
+                          let (_, bi2) = bufSwap bi1 (toU64 1) (subi (toI64 0) (toI64 7)) in
+                          let (okv, _bi3) = bufGet bi2 (toU64 1) in
+                          match okv motive (λ _ → U64)
+                            | wsome v => addi n0 (asU64 v)
+                            | wnone => toU64 777))
+
+        def fill-rev : run internal Π (rem : Nat) → Π (+ j : U64) → Π (b : Buf U32) → Buf U32 :=
+          λ (rem : Nat) → λ (+ j : U64) → λ (b : Buf U32) →
+            match rem motive (λ _ → Buf U32)
+              | 0 => b
+              | suc rem1 => fill-rev rem1 (addi j (toU64 1)) (bufSet b j (asU32 (addi j (toU64 10))))
+
+        def sum-rev : run internal Π (rem : Nat) → Π (+ j : U64) → Π (+ acc : U32) → Π (b : Buf U32) → U32 :=
+          λ (rem : Nat) → λ (+ j : U64) → λ (+ acc : U32) → λ (b : Buf U32) →
+            match rem motive (λ _ → U32)
+              | 0 => acc
+              | suc rem1 =>
+                  let (v, b1) = bufGet b j in
+                  match v motive (λ _ → U32)
+                    | wsome x => sum-rev rem1 (addi j (toU64 1)) (addi acc x) b1
+                    | wnone => acc
+
+        def rec-sum : run U32 :=
+          withBuf U32 (toU64 5) (toU32 0) U32 (λ (b : Buf U32) →
+            sum-rev 5 (toU64 0) (toU32 0) (fill-rev 5 (toU64 0) b))
+
+        def edge-ok : evidence {edge-cases ≡ asU64 (subi (toI64 0) (toI64 7)) : U64} := refl
+        def rec-ok : evidence {rec-sum ≡ toU32 60 : U32} := refl
+        """)
+
+      assert :ok = Muro.check_file(edge_p)
+      assert {:ok, [_eh, ec]} = Muro.emit_c(edge_p, nif: false)
+
+      File.write!(Path.join(dir, "edge_main.c"), """
+      #include <stdint.h>
+      #include "edge_rec.h"
+      int main(void) {
+        if (edgezdcases() != (uint64_t)(int64_t)(-7)) return 1;
+        if (reczdsum() != 60) return 2;
+        return 0;
+      }
+      """)
+
+      assert :ok = cc!(dir, [Path.basename(ec), "edge_main.c"], "edge_bin")
+      assert run_bin!(dir, "edge_bin") == ""
+
+      # 6. Muro.IR.Loop declines joining loops whose helpers touch Buf.
+      loop_src = """
+      data PairU32 : Type where
+        mkP2 : Π (+ a : U32) → Π (+ b : U32) → PairU32
+
+      def bump : run internal Π (+ c : U8) → Π (+ acc : U32) → U32 :=
+        λ (+ c : U8) → λ (+ acc : U32) →
+          withBuf U32 (toU64 1) acc U32 (λ (b : Buf U32) →
+            let (v, _b1) = bufGet (bufSet b (toU64 0) (addi acc (asU32 c))) (toU64 0) in
+            match v motive (λ _ → U32)
+              | wsome x => x
+              | wnone => toU32 0)
+
+      def two-loops : run Π (+ s : Slice) → PairU32 :=
+        λ (+ s : Slice) →
+          mkP2
+            (sliceFold U32 (toU32 0) (λ (c : U8) → λ (_ : Slice) → λ (acc : U32) → bump c acc) s)
+            (sliceFold U32 (toU32 1) (λ (c : U8) → λ (_ : Slice) → λ (acc : U32) → bump c acc) s)
+      """
+
+      {lbook, {:ok, lfuns}} = check_and_elab(loop_src)
+      looped = Muro.IR.Loop.funs(Muro.IR.Share.funs(lfuns, book: lbook), book: lbook)
+      assert :ok = Muro.IR.Check.check(looped, book: lbook)
+      two = Enum.find(looped, &(&1.name == "two-loops"))
+
+      assert {:con, "PairU32", "mkP2",
+              [{:loop, _, _, _, _, _, _, _, _}, {:loop, _, _, _, _, _, _, _, _}]} =
+               two.body
+    end
+
+    test "branching product spec-alias DAGs stay bounded and Data ctor fields pass C IR check" do
+      dag_non_buf =
+        ["def D0 : spec Type := Nat"] ++
+          for(i <- 1..30, do: "def D#{i} : spec Type := D#{i - 1} × D#{i - 1}") ++
+          [
+            "def B0 : spec Type := Buf U32",
+            "def use-dag : run Π (_x : D30) → Nat := λ (_x : D30) → 0"
+          ]
+
+      dag_non_buf_src = Enum.join(dag_non_buf, "\n") <> "\n"
+      {:ok, b1} = Parser.parse(dag_non_buf_src)
+      book1 = Muro.Prelude.for_emit(b1)
+      assert :ok == Muro.Emit.BufRefuse.prepare(book1, :go)
+      assert {:ok, funs1} = Muro.IR.elaborate(book1)
+      assert :none == Muro.IR.buf_alias_layout_in(book1, {:var, "D30"})
+      assert {:ok, {:buf, :u32}} == Muro.IR.buf_alias_layout_in(book1, {:var, "B0"})
+      assert Enum.find(funs1, &(&1.name == "use-dag")).params == [{"_x", :opaque, :affine}]
+
+      dag_buf =
+        ["def BD0 : spec Type := Buf U32"] ++
+          for(i <- 1..30, do: "def BD#{i} : spec Type := BD#{i - 1} × BD#{i - 1}") ++
+          ["def use-bdag : run Π (x : BD30) → Nat := λ (_x : BD30) → 0"]
+
+      dag_buf_src = Enum.join(dag_buf, "\n") <> "\n"
+      {:ok, b2} = Parser.parse(dag_buf_src)
+      book2 = Muro.Prelude.for_emit(b2)
+      assert {:error, "go: unsupported Buf in use-bdag"} = Muro.Emit.BufRefuse.prepare(book2, :go)
+
+      data_ctor_src = """
+      data Sign : Type where
+        spos : Sign
+        sneg : Sign
+
+      data SInt : Type where
+        sInt : Π (+ sg : Sign) → Π (+ mg : Nat) → SInt
+
+      def mkS : run Π (sg : Sign) → Π (+ mg : Nat) → SInt :=
+        λ (sg : Sign) → λ (+ mg : Nat) → sInt sg mg
+      """
+
+      assert :ok == check_src(data_ctor_src)
+      {:ok, b3} = Parser.parse(data_ctor_src)
+      book3 = Muro.Prelude.for_emit(b3)
+      assert {:ok, {_h, _c}} = Muro.Emit.C.render(book3, "sign_ctor")
     end
   end
 end
