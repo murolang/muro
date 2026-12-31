@@ -1155,3 +1155,280 @@ def retractIsSet : evidence Π (-A : Type) → Π (-B : Type) →
                       (λ (z : I) → q @ z)
                       @ w @ k)
                   (λ _ → a))))
+
+-- Walled quotient-tower combinators: functoriality of quotMap, iterated
+-- step commutation, and cross-implementation observable agreement through
+-- a shared Quot A R specification.
+
+def quotIdMap : evidence Π (-A : Type) →
+                         Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                         Π (q : Quot A R) →
+                         {quotMap A R A R
+                            (λ (a : A) → a)
+                            (λ (a : A) → λ (b : A) → λ (r : R a b) → r)
+                            q ≡ q : (_ : I) → Quot A R} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (q : Quot A R) →
+    quotIndPath A R (Quot A R) (quotPathIsProp A R)
+      (quotMap A R A R
+        (λ (a : A) → a)
+        (λ (a : A) → λ (b : A) → λ (r : R a b) → r))
+      (λ (z : Quot A R) → z)
+      (λ (a : A) → reflP (Quot A R) (qcls a))
+      q
+
+def quotComposeMap : evidence Π (-A : Type) →
+                              Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                              Π (-B : Type) →
+                              Π (-S : Π (_ : B) → Π (_ : B) → Type) →
+                              Π (-C : Type) →
+                              Π (-T : Π (_ : C) → Π (_ : C) → Type) →
+                              Π (+f : A → B) →
+                              Π (+fStep : Π (a1 : A) → Π (a2 : A) → Π (_ : R a1 a2) →
+                                            S (f a1) (f a2)) →
+                              Π (+g : B → C) →
+                              Π (+gStep : Π (b1 : B) → Π (b2 : B) → Π (_ : S b1 b2) →
+                                            T (g b1) (g b2)) →
+                              Π (+fgStep : Π (a1 : A) → Π (a2 : A) → Π (_ : R a1 a2) →
+                                             T (g (f a1)) (g (f a2))) →
+                              Π (q : Quot A R) →
+                              {quotMap B S C T g gStep (quotMap A R B S f fStep q) ≡
+                               quotMap A R C T (λ (a : A) → g (f a)) fgStep q :
+                                 (_ : I) → Quot C T} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-B : Type) →
+  λ (-S : Π (_ : B) → Π (_ : B) → Type) →
+  λ (-C : Type) →
+  λ (-T : Π (_ : C) → Π (_ : C) → Type) →
+  λ (+f : A → B) →
+  λ (+fStep : Π (a1 : A) → Π (a2 : A) → Π (_ : R a1 a2) → S (f a1) (f a2)) →
+  λ (+g : B → C) →
+  λ (+gStep : Π (b1 : B) → Π (b2 : B) → Π (_ : S b1 b2) → T (g b1) (g b2)) →
+  λ (+fgStep : Π (a1 : A) → Π (a2 : A) → Π (_ : R a1 a2) → T (g (f a1)) (g (f a2))) →
+  λ (q : Quot A R) →
+    quotIndPath A R (Quot C T) (quotPathIsProp C T)
+      (λ (z : Quot A R) → quotMap B S C T g gStep (quotMap A R B S f fStep z))
+      (quotMap A R C T (λ (a : A) → g (f a)) fgStep)
+      (λ (a : A) → reflP (Quot C T) (qcls (g (f a))))
+      q
+
+def quotActionMap : evidence Π (-Act : Type) →
+                             Π (-A : Type) →
+                             Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                             Π (+step : Act → A → A) →
+                             Π (+stepCong : Π (act : Act) → Π (a1 : A) → Π (a2 : A) →
+                                              Π (_ : R a1 a2) →
+                                              R (step act a1) (step act a2)) →
+                             Π (act : Act) →
+                             Π (q : Quot A R) → Quot A R :=
+  λ (-Act : Type) →
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (+step : Act → A → A) →
+  λ (+stepCong : Π (act : Act) → Π (a1 : A) → Π (a2 : A) →
+                   Π (_ : R a1 a2) → R (step act a1) (step act a2)) →
+  λ (act : Act) →
+  λ (q : Quot A R) →
+    quotMap A R A R (step act) (stepCong act) q
+
+def iterStep : evidence Π (-S : Type) →
+                        Π (+step : S → S) →
+                        Π (n : Nat) →
+                        Π (s : S) → S :=
+  λ (-S : Type) →
+  λ (+step : S → S) →
+  λ (n : Nat) →
+    match n motive (λ _ → S → S)
+      | 0 => λ (s : S) → s
+      | suc k => λ (s : S) → iterStep S step k (step s)
+
+def quotIterComm : evidence Π (-A : Type) →
+                            Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                            Π (+step : A → A) →
+                            Π (+stepCong : Π (a1 : A) → Π (a2 : A) →
+                                             Π (_ : R a1 a2) → R (step a1) (step a2)) →
+                            Π (n : Nat) →
+                            Π (a : A) →
+                            {qcls (iterStep A step n a) ≡
+                             iterStep (Quot A R) (quotMap A R A R step stepCong) n (qcls a) :
+                               (_ : I) → Quot A R} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (+step : A → A) →
+  λ (+stepCong : Π (a1 : A) → Π (a2 : A) → Π (_ : R a1 a2) → R (step a1) (step a2)) →
+  λ (n : Nat) →
+    match n motive (λ (m : Nat) →
+      Π (a : A) →
+      {qcls (iterStep A step m a) ≡
+       iterStep (Quot A R) (quotMap A R A R step stepCong) m (qcls a) :
+         (_ : I) → Quot A R})
+      | 0 => λ (a : A) → reflP (Quot A R) (qcls a)
+      | suc k => λ (a : A) → quotIterComm A R step stepCong k (step a)
+
+def quotSpanIterStep : evidence Π (-C : Type) →
+                                Π (-A : Type) →
+                                Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                                Π (+cStep : C → C) →
+                                Π (+qStep : Quot A R → Quot A R) →
+                                Π (+toQ : C → Quot A R) →
+                                Π (+comm : Π (c : C) →
+                                             {toQ (cStep c) ≡ qStep (toQ c) :
+                                               (_ : I) → Quot A R}) →
+                                Π (n : Nat) →
+                                Π (c : C) →
+                                {toQ (iterStep C cStep n c) ≡
+                                 iterStep (Quot A R) qStep n (toQ c) :
+                                   (_ : I) → Quot A R} :=
+  λ (-C : Type) →
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (+cStep : C → C) →
+  λ (+qStep : Quot A R → Quot A R) →
+  λ (+toQ : C → Quot A R) →
+  λ (+comm : Π (c : C) → {toQ (cStep c) ≡ qStep (toQ c) : (_ : I) → Quot A R}) →
+  λ (n : Nat) →
+    match n motive (λ (m : Nat) →
+      Π (c : C) →
+      {toQ (iterStep C cStep m c) ≡
+       iterStep (Quot A R) qStep m (toQ c) :
+         (_ : I) → Quot A R})
+      | 0 => λ (c : C) → reflP (Quot A R) (toQ c)
+      | suc k =>
+          λ (c : C) →
+            transP (Quot A R)
+              (toQ (iterStep C cStep k (cStep c)))
+              (iterStep (Quot A R) qStep k (toQ (cStep c)))
+              (iterStep (Quot A R) qStep k (qStep (toQ c)))
+              (quotSpanIterStep C A R cStep qStep toQ comm k (cStep c))
+              (congP (Quot A R) (Quot A R)
+                (iterStep (Quot A R) qStep k)
+                (toQ (cStep c))
+                (qStep (toQ c))
+                (comm c))
+
+def quotSpanIterAgree : evidence Π (-C1 : Type) →
+                                 Π (-C2 : Type) →
+                                 Π (-A : Type) →
+                                 Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                                 Π (+step1 : C1 → C1) →
+                                 Π (+step2 : C2 → C2) →
+                                 Π (+qStep : Quot A R → Quot A R) →
+                                 Π (+toQ1 : C1 → Quot A R) →
+                                 Π (+toQ2 : C2 → Quot A R) →
+                                 Π (+comm1 : Π (c1 : C1) →
+                                               {toQ1 (step1 c1) ≡ qStep (toQ1 c1) :
+                                                 (_ : I) → Quot A R}) →
+                                 Π (+comm2 : Π (c2 : C2) →
+                                               {toQ2 (step2 c2) ≡ qStep (toQ2 c2) :
+                                                 (_ : I) → Quot A R}) →
+                                 Π (n : Nat) →
+                                 Π (c1 : C1) →
+                                 Π (c2 : C2) →
+                                 Π (initEq : {toQ1 c1 ≡ toQ2 c2 : (_ : I) → Quot A R}) →
+                                 {toQ1 (iterStep C1 step1 n c1) ≡
+                                  toQ2 (iterStep C2 step2 n c2) :
+                                    (_ : I) → Quot A R} :=
+  λ (-C1 : Type) →
+  λ (-C2 : Type) →
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (+step1 : C1 → C1) →
+  λ (+step2 : C2 → C2) →
+  λ (+qStep : Quot A R → Quot A R) →
+  λ (+toQ1 : C1 → Quot A R) →
+  λ (+toQ2 : C2 → Quot A R) →
+  λ (+comm1 : Π (c1 : C1) → {toQ1 (step1 c1) ≡ qStep (toQ1 c1) : (_ : I) → Quot A R}) →
+  λ (+comm2 : Π (c2 : C2) → {toQ2 (step2 c2) ≡ qStep (toQ2 c2) : (_ : I) → Quot A R}) →
+  λ (n : Nat) →
+  λ (c1 : C1) →
+  λ (c2 : C2) →
+  λ (initEq : {toQ1 c1 ≡ toQ2 c2 : (_ : I) → Quot A R}) →
+    transP (Quot A R)
+      (toQ1 (iterStep C1 step1 n c1))
+      (iterStep (Quot A R) qStep n (toQ1 c1))
+      (toQ2 (iterStep C2 step2 n c2))
+      (quotSpanIterStep C1 A R step1 qStep toQ1 comm1 n c1)
+      (transP (Quot A R)
+        (iterStep (Quot A R) qStep n (toQ1 c1))
+        (iterStep (Quot A R) qStep n (toQ2 c2))
+        (toQ2 (iterStep C2 step2 n c2))
+        (congP (Quot A R) (Quot A R)
+          (iterStep (Quot A R) qStep n)
+          (toQ1 c1)
+          (toQ2 c2)
+          initEq)
+        (symP (Quot A R)
+          (toQ2 (iterStep C2 step2 n c2))
+          (iterStep (Quot A R) qStep n (toQ2 c2))
+          (quotSpanIterStep C2 A R step2 qStep toQ2 comm2 n c2)))
+
+def quotSpanObsAgree : evidence Π (-C1 : Type) →
+                                Π (-C2 : Type) →
+                                Π (-A : Type) →
+                                Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                                Π (-O : Type) →
+                                Π (+step1 : C1 → C1) →
+                                Π (+step2 : C2 → C2) →
+                                Π (+qStep : Quot A R → Quot A R) →
+                                Π (+toQ1 : C1 → Quot A R) →
+                                Π (+toQ2 : C2 → Quot A R) →
+                                Π (+comm1 : Π (c1 : C1) →
+                                              {toQ1 (step1 c1) ≡ qStep (toQ1 c1) :
+                                                (_ : I) → Quot A R}) →
+                                Π (+comm2 : Π (c2 : C2) →
+                                              {toQ2 (step2 c2) ≡ qStep (toQ2 c2) :
+                                                (_ : I) → Quot A R}) →
+                                Π (+obs1 : C1 → O) →
+                                Π (+obs2 : C2 → O) →
+                                Π (+qObs : Quot A R → O) →
+                                Π (+obsEq1 : Π (c1 : C1) →
+                                               {obs1 c1 ≡ qObs (toQ1 c1) : (_ : I) → O}) →
+                                Π (+obsEq2 : Π (c2 : C2) →
+                                               {obs2 c2 ≡ qObs (toQ2 c2) : (_ : I) → O}) →
+                                Π (n : Nat) →
+                                Π (c1 : C1) →
+                                Π (c2 : C2) →
+                                Π (initEq : {toQ1 c1 ≡ toQ2 c2 : (_ : I) → Quot A R}) →
+                                {obs1 (iterStep C1 step1 n c1) ≡
+                                 obs2 (iterStep C2 step2 n c2) :
+                                   (_ : I) → O} :=
+  λ (-C1 : Type) →
+  λ (-C2 : Type) →
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-O : Type) →
+  λ (+step1 : C1 → C1) →
+  λ (+step2 : C2 → C2) →
+  λ (+qStep : Quot A R → Quot A R) →
+  λ (+toQ1 : C1 → Quot A R) →
+  λ (+toQ2 : C2 → Quot A R) →
+  λ (+comm1 : Π (c1 : C1) → {toQ1 (step1 c1) ≡ qStep (toQ1 c1) : (_ : I) → Quot A R}) →
+  λ (+comm2 : Π (c2 : C2) → {toQ2 (step2 c2) ≡ qStep (toQ2 c2) : (_ : I) → Quot A R}) →
+  λ (+obs1 : C1 → O) →
+  λ (+obs2 : C2 → O) →
+  λ (+qObs : Quot A R → O) →
+  λ (+obsEq1 : Π (c1 : C1) → {obs1 c1 ≡ qObs (toQ1 c1) : (_ : I) → O}) →
+  λ (+obsEq2 : Π (c2 : C2) → {obs2 c2 ≡ qObs (toQ2 c2) : (_ : I) → O}) →
+  λ (n : Nat) →
+  λ (c1 : C1) →
+  λ (c2 : C2) →
+  λ (initEq : {toQ1 c1 ≡ toQ2 c2 : (_ : I) → Quot A R}) →
+    transP O
+      (obs1 (iterStep C1 step1 n c1))
+      (qObs (toQ1 (iterStep C1 step1 n c1)))
+      (obs2 (iterStep C2 step2 n c2))
+      (obsEq1 (iterStep C1 step1 n c1))
+      (transP O
+        (qObs (toQ1 (iterStep C1 step1 n c1)))
+        (qObs (toQ2 (iterStep C2 step2 n c2)))
+        (obs2 (iterStep C2 step2 n c2))
+        (congP (Quot A R) O qObs
+          (toQ1 (iterStep C1 step1 n c1))
+          (toQ2 (iterStep C2 step2 n c2))
+          (quotSpanIterAgree C1 C2 A R step1 step2 qStep toQ1 toQ2 comm1 comm2 n c1 c2 initEq))
+        (symP O
+          (obs2 (iterStep C2 step2 n c2))
+          (qObs (toQ2 (iterStep C2 step2 n c2)))
+          (obsEq2 (iterStep C2 step2 n c2))))
