@@ -49,7 +49,7 @@ def sub : run Π (+ x : Real) → Π (+ y : Real) → Real
 def doubleReal : run Π (+ x : Real) → Real
 ```
 
-`mul` stores a modulus built from `boundExp`, a binary ceiling of `floor(|seq (mod 0)|) + 1` for each factor. That is the usual product estimate. `mul-cauchy` is not proved. `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, and `sub-cauchy` are. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
+`mul` stores a modulus built from `boundExp`, a strict power-of-two upper-bound exponent above `floor(|seq (mod 0)|) + 1` for each factor (so `2^B ≥ floor(|seq (mod 0)|) + 2`). That is the usual product estimate. `mul-cauchy` is not proved. `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, and `sub-cauchy` are. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
 
 ```
 data Near : Type where

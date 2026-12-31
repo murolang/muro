@@ -30,19 +30,17 @@
 {-# OPTIONS --safe --without-K #-}
 module Muro.RealBridge where
 
-open import Data.Empty using (⊥)
 open import Data.Nat.Base as ℕ using (ℕ; zero; suc; _⊔_)
 open import Data.Nat.Properties as ℕP using (m≤m⊔n; m≤n⊔m; ⊔-comm)
 open import Data.Rational.Base as ℚ
   using (ℚ; 0ℚ; 1ℚ; ½; -_; _+_; _*_; _-_; _≤_; ∣_∣)
 open import Data.Rational.Properties as ℚP
-  using ( +-assoc; +-comm; +-identityˡ; +-identityʳ; +-inverseʳ
+  using ( +-assoc; +-comm
         ; +-mono-≤; neg-distrib-+; *-distribʳ-+
-        ; ≤-refl; ≤-trans; ≤ᵇ⇒≤
+        ; ≤-trans
         ; ∣-p∣≡∣p∣; ∣p+q∣≤∣p∣+∣q∣
         )
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Data.Unit.Base using (tt)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; subst)
 open import Relation.Nullary.Negation.Core using (¬_)
 import Relation.Binary.PropositionalEquality.Properties as ≡P
