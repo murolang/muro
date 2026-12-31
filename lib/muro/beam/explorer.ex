@@ -29,7 +29,7 @@ defmodule Muro.Beam.Explorer do
     in the explored transition graph.
   """
 
-  alias Muro.Beam.{Lower, Reader, Spec, World}
+  alias Muro.Beam.{Lower, Reader, Reduction, Spec, World}
 
   @default_max_states 100_000
 
@@ -110,6 +110,9 @@ defmodule Muro.Beam.Explorer do
     Enum.any?(clauses, fn {_, _, steps} -> steps_world?(steps) end)
   end
 
+  defp step_world?({:repeat, body}), do: steps_world?(body)
+  defp step_world?({:loop, body}), do: steps_world?(body)
+
   defp step_world?(_), do: false
 
   defp steps_world?(steps), do: Enum.any?(steps, &step_world?/1)
@@ -125,7 +128,8 @@ defmodule Muro.Beam.Explorer do
     upgrade_cfg = Map.get(spec, :upgrade) || @default_upgrade
     upgrade_mod = if is_nil(upgrade_to), do: nil, else: upgrade_to.module
 
-    with :ok <- check_module_match(lowered, spec),
+    with {:ok, reduction_mode} <- Reduction.parse_mode(Keyword.get(opts, :reduction, :auto)),
+         :ok <- check_module_match(lowered, spec),
          :ok <- check_upgrade_target(upgrade_to, upgrade_cfg, Map.get(spec, :file, lowered.file)),
          {:ok, init_res} <- Lower.eval_init(lowered, spec.init, fuel) do
       eval_cache = %{{:init, spec.init} => init_res}
@@ -170,7 +174,8 @@ defmodule Muro.Beam.Explorer do
                 init_step,
                 eval_cache,
                 fuel,
-                max_states
+                max_states,
+                reduction_mode
               )
 
             {:fail, reason} ->
@@ -198,7 +203,9 @@ defmodule Muro.Beam.Explorer do
   Format a passing exploration report.
   """
   def format_ok(report) when is_map(report) do
-    "beam #{format_target_label(report)}: holds in #{report.states} reachable states, #{report.transitions} transitions"
+    suffix = Reduction.format_suffix(Map.get(report, :reduction, :none))
+
+    "beam #{format_target_label(report)}: holds in #{report.states} reachable states, #{report.transitions} transitions#{suffix}"
   end
 
   @doc """
@@ -264,7 +271,8 @@ defmodule Muro.Beam.Explorer do
          init_step,
          eval_cache,
          fuel,
-         max_states
+         max_states,
+         reduction_mode
        ) do
     client_names = spec.clients |> Enum.map(& &1.name) |> List.to_tuple()
     upgrade_mod = if is_nil(upgrade_to), do: nil, else: upgrade_to.module
@@ -275,6 +283,15 @@ defmodule Muro.Beam.Explorer do
       |> Enum.map(fn %{steps: steps} -> client_ready_or_done(steps, :none) end)
       |> List.to_tuple()
 
+    sym_info =
+      if Reduction.use_symmetry?(reduction_mode) do
+        Reduction.client_symmetry_groups(spec, [lowered, upgrade_to])
+      else
+        %{groups: [], active?: false, fallback: nil}
+      end
+
+    por? = Reduction.use_por?(reduction_mode) and is_nil(upgrade_to)
+
     ctx = %{
       lowered: lowered,
       upgrade_to: upgrade_to,
@@ -284,7 +301,9 @@ defmodule Muro.Beam.Explorer do
       client_names: client_names,
       init_step: init_step,
       fuel: fuel,
-      max_states: max_states
+      max_states: max_states,
+      sym_groups: sym_info.groups,
+      por?: por?
     }
 
     init_conf = {init_phase, init_state, [], clients}
@@ -311,17 +330,20 @@ defmodule Muro.Beam.Explorer do
              upgrade_module: nil,
              states: 1,
              transitions: 0,
-             evaluated: eval_cache
+             evaluated: eval_cache,
+             reduction: :none
            }}
         else
+          {init_key, _} = Reduction.canon_explorer(init_conf, ctx.sym_groups)
           queue = :queue.in({init_conf, []}, :queue.new())
-          visited = MapSet.new([init_conf])
-          bfs(ctx, queue, visited, 0, eval_cache)
+          visited = MapSet.new([init_key])
+          stats = %{sym_used?: false, por_used?: false}
+          bfs(ctx, queue, visited, 0, eval_cache, stats)
         end
     end
   end
 
-  defp bfs(ctx, queue, visited, transitions, eval_cache) do
+  defp bfs(ctx, queue, visited, transitions, eval_cache, stats) do
     case :queue.out(queue) do
       {:empty, _} ->
         {:ok,
@@ -330,15 +352,16 @@ defmodule Muro.Beam.Explorer do
            upgrade_module: ctx.upgrade_mod,
            states: MapSet.size(visited),
            transitions: transitions,
-           evaluated: eval_cache
+           evaluated: eval_cache,
+           reduction: Reduction.report_tag(stats.sym_used?, stats.por_used?)
          }}
 
       {{:value, {conf, rev_trace}}, queue1} ->
-        case expand(ctx, conf, rev_trace, eval_cache) do
+        case expand(ctx, conf, visited, eval_cache, stats) do
           {:error, msg} ->
             {:error, msg}
 
-          {:violation, reason, bad_step, bad_state, eval_cache1} ->
+          {:violation, reason, bad_step, bad_state, eval_cache1, stats1} ->
             full_trace = [ctx.init_step | Enum.reverse([bad_step | rev_trace])]
 
             {:violation,
@@ -350,17 +373,27 @@ defmodule Muro.Beam.Explorer do
                bad_state,
                MapSet.size(visited),
                transitions + 1,
-               eval_cache1
+               eval_cache1,
+               Reduction.report_tag(stats1.sym_used?, stats1.por_used?)
              )}
 
-          {:ok, nexts, eval_cache1} ->
-            enqueue_nexts(ctx, nexts, rev_trace, queue1, visited, transitions, eval_cache1)
+          {:ok, nexts, eval_cache1, stats1} ->
+            enqueue_nexts(
+              ctx,
+              nexts,
+              rev_trace,
+              queue1,
+              visited,
+              transitions,
+              eval_cache1,
+              stats1
+            )
         end
     end
   end
 
-  defp enqueue_nexts(ctx, [], _rev_trace, queue, visited, transitions, eval_cache) do
-    bfs(ctx, queue, visited, transitions, eval_cache)
+  defp enqueue_nexts(ctx, [], _rev_trace, queue, visited, transitions, eval_cache, stats) do
+    bfs(ctx, queue, visited, transitions, eval_cache, stats)
   end
 
   defp enqueue_nexts(
@@ -370,7 +403,8 @@ defmodule Muro.Beam.Explorer do
          queue,
          visited,
          transitions,
-         eval_cache
+         eval_cache,
+         stats
        ) do
     transitions1 = transitions + 1
     next_rev = [event | rev_trace]
@@ -386,11 +420,13 @@ defmodule Muro.Beam.Explorer do
           queue,
           visited,
           transitions1,
-          eval_cache
+          eval_cache,
+          stats
         )
 
       {:fail, reason} ->
         {_, st, _, _} = next_conf
+        {canon_key, _} = Reduction.canon_explorer(next_conf, ctx.sym_groups)
         full_trace = [ctx.init_step | Enum.reverse(next_rev)]
 
         {:violation,
@@ -400,9 +436,10 @@ defmodule Muro.Beam.Explorer do
            full_trace,
            reason,
            st,
-           MapSet.size(visited) + if(MapSet.member?(visited, next_conf), do: 0, else: 1),
+           MapSet.size(visited) + if(MapSet.member?(visited, canon_key), do: 0, else: 1),
            transitions1,
-           eval_cache
+           eval_cache,
+           Reduction.report_tag(stats.sym_used?, stats.por_used?)
          )}
     end
   end
@@ -416,63 +453,151 @@ defmodule Muro.Beam.Explorer do
          queue,
          visited,
          transitions,
-         eval_cache
+         eval_cache,
+         stats
        ) do
-    if MapSet.member?(visited, next_conf) do
-      enqueue_nexts(ctx, rest, rev_trace, queue, visited, transitions, eval_cache)
+    {canon_key, permuted?} = Reduction.canon_explorer(next_conf, ctx.sym_groups)
+
+    if MapSet.member?(visited, canon_key) do
+      stats1 = if permuted?, do: %{stats | sym_used?: true}, else: stats
+      enqueue_nexts(ctx, rest, rev_trace, queue, visited, transitions, eval_cache, stats1)
     else
       if MapSet.size(visited) >= ctx.max_states do
         {:error,
          "beam #{format_ctx_label(ctx)}: more than #{ctx.max_states} reachable states (raise --max-states; this is not acceptance)"}
       else
-        visited1 = MapSet.put(visited, next_conf)
+        visited1 = MapSet.put(visited, canon_key)
         queue1 = :queue.in({next_conf, next_rev}, queue)
-        enqueue_nexts(ctx, rest, rev_trace, queue1, visited1, transitions, eval_cache)
+        enqueue_nexts(ctx, rest, rev_trace, queue1, visited1, transitions, eval_cache, stats)
       end
     end
   end
 
   # -- Private: transition generation -----------------------------------------
 
-  defp expand(ctx, {phase, server_state, mailbox, clients}, _rev_trace, eval_cache) do
-    with {:ok, client_nexts} <-
-           expand_clients(ctx, phase, server_state, mailbox, clients, eval_cache),
-         {:ok, server_nexts, eval_cache1} <-
-           expand_server(ctx, phase, server_state, mailbox, clients, eval_cache),
-         {:ok, upgrade_nexts, eval_cache2} <-
-           expand_upgrade(ctx, phase, server_state, mailbox, clients, eval_cache1) do
-      {:ok, client_nexts ++ server_nexts ++ upgrade_nexts, eval_cache2}
+  # In non-upgrade single-server mode (`phase == :single`), immediate server
+  # dispatch when `mailbox != []` is a sound partial-order reduction: every
+  # finite unreduced execution can be serialized so each message is dispatched
+  # immediately after being enqueued, preserving all reachable server states,
+  # callback violations, expect failures, client errors, and complete runs.
+  defp expand(
+         ctx,
+         {:single, server_state, [_ | _] = mailbox, clients},
+         _visited,
+         eval_cache,
+         stats
+       )
+       when ctx.por? do
+    stats1 =
+      if any_client_ready?(clients), do: %{stats | por_used?: true}, else: stats
+
+    case expand_server(ctx, :single, server_state, mailbox, clients, eval_cache) do
+      {:ok, server_nexts, eval_cache1} ->
+        {:ok, server_nexts, eval_cache1, stats1}
+
+      {:violation, reason, bad_step, bad_state, eval_cache1} ->
+        {:violation, reason, bad_step, bad_state, eval_cache1, stats1}
+
+      {:error, _} = err ->
+        err
     end
   end
 
-  defp expand_clients(ctx, phase, server_state, mailbox, clients, eval_cache) do
+  defp expand(ctx, {phase, server_state, mailbox, clients} = conf, visited, eval_cache, stats) do
+    case try_por_loop_unfold(ctx, conf, visited, stats) do
+      {:ample, nexts, stats1} ->
+        {:ok, nexts, eval_cache, stats1}
+
+      :full ->
+        with {:ok, client_nexts, stats1} <-
+               expand_clients(ctx, conf, eval_cache, stats),
+             {:ok, server_nexts, eval_cache1} <-
+               expand_server(ctx, phase, server_state, mailbox, clients, eval_cache),
+             {:ok, upgrade_nexts, eval_cache2} <-
+               expand_upgrade(ctx, phase, server_state, mailbox, clients, eval_cache1) do
+          {:ok, client_nexts ++ server_nexts ++ upgrade_nexts, eval_cache2, stats1}
+        else
+          {:violation, reason, bad_step, bad_state, eval_cache1} ->
+            {:violation, reason, bad_step, bad_state, eval_cache1, stats}
+
+          {:violation, reason, bad_step, bad_state, eval_cache1, stats1} ->
+            {:violation, reason, bad_step, bad_state, eval_cache1, stats1}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  defp try_por_loop_unfold(
+         %{por?: true} = ctx,
+         {:single, server_state, [], clients} = conf,
+         visited,
+         stats
+       ) do
+    {indices, pruned?} = Reduction.expandable_clients_explorer(conf, ctx.sym_groups)
+
+    case Enum.find(indices, fn idx ->
+           match?({:ready, [{:loop, _} | _], _}, elem(clients, idx))
+         end) do
+      nil ->
+        :full
+
+      idx ->
+        {:ready, [{:loop, body} | _rest], last_reply} = elem(clients, idx)
+        cname = elem(ctx.client_names, idx)
+        c_cont = client_ready_or_done(body ++ [{:loop, body}], last_reply)
+        next_conf = {:single, server_state, [], put_elem(clients, idx, c_cont)}
+        {next_key, _} = Reduction.canon_explorer(next_conf, ctx.sym_groups)
+
+        # BFS cycle proviso (C3): only reduce when the singleton successor is fresh.
+        if MapSet.member?(visited, next_key) do
+          :full
+        else
+          stats1 =
+            stats
+            |> then(fn s -> if pruned?, do: %{s | sym_used?: true}, else: s end)
+            |> then(fn s -> if length(indices) > 1, do: %{s | por_used?: true}, else: s end)
+
+          {:ample, [{next_conf, %{kind: :loop, client: cname}}], stats1}
+        end
+    end
+  end
+
+  defp try_por_loop_unfold(_ctx, _conf, _visited, _stats), do: :full
+
+  defp any_client_ready?(clients) do
     count = tuple_size(clients)
 
-    Enum.reduce_while(0..(count - 1)//1, {:ok, []}, fn idx, {:ok, acc} ->
-      case elem(clients, idx) do
-        {:ready, [step | rest], last_reply} ->
-          cname = elem(ctx.client_names, idx)
+    Enum.any?(0..(count - 1)//1, fn idx ->
+      match?({:ready, [_ | _], _}, elem(clients, idx))
+    end)
+  end
 
-          case step_client(
-                 phase,
-                 idx,
-                 cname,
-                 step,
-                 rest,
-                 last_reply,
-                 server_state,
-                 mailbox,
-                 clients
-               ) do
-            {:ok, nexts} ->
-              {:cont, {:ok, acc ++ nexts}}
+  defp expand_clients(ctx, {phase, server_state, mailbox, clients} = conf, eval_cache, stats) do
+    {indices, pruned?} = Reduction.expandable_clients_explorer(conf, ctx.sym_groups)
+    stats1 = if pruned?, do: %{stats | sym_used?: true}, else: stats
 
-            {:violation, reason, bad_step, bad_state} ->
-              {:halt, {:violation, reason, bad_step, bad_state, eval_cache}}
-          end
+    Enum.reduce_while(indices, {:ok, [], stats1}, fn idx, {:ok, acc, st} ->
+      {:ready, [step | rest], last_reply} = elem(clients, idx)
+      cname = elem(ctx.client_names, idx)
 
-        _ ->
-          {:cont, {:ok, acc}}
+      case step_client(
+             phase,
+             idx,
+             cname,
+             step,
+             rest,
+             last_reply,
+             server_state,
+             mailbox,
+             clients
+           ) do
+        {:ok, nexts} ->
+          {:cont, {:ok, acc ++ nexts, st}}
+
+        {:violation, reason, bad_step, bad_state} ->
+          {:halt, {:violation, reason, bad_step, bad_state, eval_cache, st}}
       end
     end)
   end
@@ -563,6 +688,47 @@ defmodule Muro.Beam.Explorer do
         next_conf = {phase, server_state, mailbox, put_elem(clients, idx, c_next)}
         {:ok, [{next_conf, %{kind: :local}}]}
     end
+  end
+
+  defp step_client(
+         phase,
+         idx,
+         cname,
+         {:repeat, body},
+         rest,
+         last_reply,
+         server_state,
+         mailbox,
+         clients
+       ) do
+    c_cont = client_ready_or_done(body ++ [{:repeat, body} | rest], last_reply)
+    c_stop = client_ready_or_done(rest, last_reply)
+
+    next_cont =
+      {{phase, server_state, mailbox, put_elem(clients, idx, c_cont)},
+       %{kind: :repeat, client: cname, choice: :continue}}
+
+    next_stop =
+      {{phase, server_state, mailbox, put_elem(clients, idx, c_stop)},
+       %{kind: :repeat, client: cname, choice: :stop}}
+
+    {:ok, [next_cont, next_stop]}
+  end
+
+  defp step_client(
+         phase,
+         idx,
+         cname,
+         {:loop, body},
+         _rest,
+         last_reply,
+         server_state,
+         mailbox,
+         clients
+       ) do
+    c_cont = client_ready_or_done(body ++ [{:loop, body}], last_reply)
+    next_conf = {phase, server_state, mailbox, put_elem(clients, idx, c_cont)}
+    {:ok, [{next_conf, %{kind: :loop, client: cname}}]}
   end
 
   defp step_client(
@@ -835,6 +1001,12 @@ defmodule Muro.Beam.Explorer do
   defp needs_reply?([{:branch, l, r} | rest]),
     do: needs_reply?(l) or needs_reply?(r) or needs_reply?(rest)
 
+  defp needs_reply?([{:repeat, body} | rest]),
+    do: needs_reply?(body) or needs_reply?(rest)
+
+  defp needs_reply?([{:loop, body} | _rest]),
+    do: needs_reply?(body)
+
   defp needs_reply?([_ | rest]), do: needs_reply?(rest)
 
   defp all_quiet?({_phase, _state, [], clients}) do
@@ -924,7 +1096,8 @@ defmodule Muro.Beam.Explorer do
          final_state,
          states,
          transitions,
-         eval_cache
+         eval_cache,
+         reduction \\ :none
        ) do
     %{
       module: mod,
@@ -934,7 +1107,8 @@ defmodule Muro.Beam.Explorer do
       final_state: final_state,
       states: states,
       transitions: transitions,
-      evaluated: eval_cache
+      evaluated: eval_cache,
+      reduction: reduction
     }
   end
 

@@ -1,7 +1,92 @@
 -- BEAM term universe and pure runtime operations for lowered gen_server modules.
 
+-- Pinned library Nat primitives matching Muro.Emit.NatPrim so Muro.Check
+-- reduces closed arithmetic and comparisons in host arbitrary-precision
+-- integer arithmetic rather than unary Peano recursion.
+
+data Ordering : Type where
+  lt : Ordering
+  eq : Ordering
+  gt : Ordering
+
+def pred : run internal Π (n : Nat) → Nat :=
+  λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => 0
+      | suc m => m
+
+def plus : run internal Π (n : Nat) → Π (m : Nat) → Nat :=
+  λ (n : Nat) → λ (m : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => m
+      | suc np => suc(plus np m)
+
+def minus : run internal Π (m : Nat) → Π (n : Nat) → Nat :=
+  λ (m : Nat) → λ (n : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => m
+      | suc q =>
+          (match m motive (λ _ → Nat)
+            | 0 => 0
+            | suc p => minus p q)
+
+def compare : run internal Π (m : Nat) → Π (n : Nat) → Ordering :=
+  λ (m : Nat) → λ (n : Nat) →
+    match m motive (λ _ → Ordering)
+      | 0 =>
+          (match n motive (λ _ → Ordering)
+            | 0 => eq
+            | suc _ => lt)
+      | suc p =>
+          (match n motive (λ _ → Ordering)
+            | 0 => gt
+            | suc q => compare p q)
+
+def times : run internal Π (+n : Nat) → Π (m : Nat) → Nat :=
+  λ (+n : Nat) → λ (m : Nat) →
+    match m motive (λ _ → Nat)
+      | 0 => 0
+      | suc mp => plus n (times n mp)
+
+def quotGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+  λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => k
+      | suc n1 =>
+          (match j motive (λ _ → Nat)
+            | 0 => quotGo (suc k) m n1 m
+            | suc j1 => quotGo k m n1 j1)
+
+def remGo : run internal Π (k : Nat) → Π (+m : Nat) → Π (n : Nat) → Π (j : Nat) → Nat :=
+  λ (k : Nat) → λ (+m : Nat) → λ (n : Nat) → λ (j : Nat) →
+    match n motive (λ _ → Nat)
+      | 0 => k
+      | suc n1 =>
+          (match j motive (λ _ → Nat)
+            | 0 => remGo 0 m n1 m
+            | suc j1 => remGo (suc k) m n1 j1)
+
+def quot : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+  λ (n : Nat) → λ (+d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => 0
+      | suc d1 => quotGo 0 d1 n d1
+
+def rem : run internal Π (n : Nat) → Π (+d : Nat) → Nat :=
+  λ (n : Nat) → λ (+d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => 0
+      | suc d1 => remGo 0 d1 n d1
+
+-- Arbitrary-precision signed integers.
+-- Canonical form: zero and positive integers use bi_pos n; strictly negative
+-- integers use bi_neg n with n >= 1 (maintained by bi_mk_neg).
+data BInt : Type where
+  bi_pos : Π (+ n : Nat) → BInt
+  bi_neg : Π (+ n : Nat) → BInt
+
 data BVal : Type where
-  b_int   : Π (+ n : I64) → BVal
+  b_int   : Π (+ n : BInt) → BVal
   b_atom  : Π (+ s : String) → BVal
   b_ref   : Π (+ id : I64) → BVal
   b_pid   : Π (+ kind : String) → Π (+ id : String) → BVal
@@ -28,7 +113,144 @@ data BGuard : Type where
   b_abort : Π (+ msg : String) → BGuard
 
 data StrCmpSt : Type where
-  sc_st : Π (+ idx : U64) → Π (+ ord : I64) → StrCmpSt
+  sc_st : Π (+ idx : U64) → Π (+ ord : Ordering) → StrCmpSt
+
+def bi_mk_neg : run Π (+ n : Nat) → BInt :=
+  λ (+ n : Nat) →
+    match n motive (λ _ → BInt)
+      | 0 => bi_pos 0
+      | suc _ => bi_neg n
+
+def bi_nat_eq : run Π (+ a : Nat) → Π (+ b : Nat) → WBool :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    match compare a b motive (λ _ → WBool)
+      | lt => wfalse
+      | eq => wtrue
+      | gt => wfalse
+
+def bi_eq : run Π (+ a : BInt) → Π (+ b : BInt) → WBool :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match a motive (λ _ → WBool)
+      | bi_pos x =>
+        (match b motive (λ _ → WBool)
+          | bi_pos y => bi_nat_eq x y
+          | bi_neg _ => wfalse)
+      | bi_neg x =>
+        (match b motive (λ _ → WBool)
+          | bi_pos _ => wfalse
+          | bi_neg y => bi_nat_eq x y)
+
+def bi_cmp : run Π (+ a : BInt) → Π (+ b : BInt) → Ordering :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match a motive (λ _ → Ordering)
+      | bi_pos x =>
+        (match b motive (λ _ → Ordering)
+          | bi_pos y => compare x y
+          | bi_neg _ => gt)
+      | bi_neg x =>
+        (match b motive (λ _ → Ordering)
+          | bi_pos _ => lt
+          | bi_neg y => compare y x)
+
+def bi_neg_op : run Π (+ a : BInt) → BInt :=
+  λ (+ a : BInt) →
+    match a motive (λ _ → BInt)
+      | bi_pos n => bi_mk_neg n
+      | bi_neg n => bi_pos n
+
+def bi_abs_op : run Π (+ a : BInt) → BInt :=
+  λ (+ a : BInt) →
+    match a motive (λ _ → BInt)
+      | bi_pos n => bi_pos n
+      | bi_neg n => bi_pos n
+
+def bi_add : run Π (+ a : BInt) → Π (+ b : BInt) → BInt :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match a motive (λ _ → BInt)
+      | bi_pos x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y => bi_pos (plus x y)
+          | bi_neg y =>
+            (match compare x y motive (λ _ → BInt)
+              | lt => bi_neg (minus y x)
+              | eq => bi_pos 0
+              | gt => bi_pos (minus x y)))
+      | bi_neg x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y =>
+            (match compare y x motive (λ _ → BInt)
+              | lt => bi_neg (minus x y)
+              | eq => bi_pos 0
+              | gt => bi_pos (minus y x))
+          | bi_neg y => bi_mk_neg (plus x y))
+
+def bi_sub : run Π (+ a : BInt) → Π (+ b : BInt) → BInt :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match a motive (λ _ → BInt)
+      | bi_pos x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y =>
+            (match compare x y motive (λ _ → BInt)
+              | lt => bi_neg (minus y x)
+              | eq => bi_pos 0
+              | gt => bi_pos (minus x y))
+          | bi_neg y => bi_pos (plus x y))
+      | bi_neg x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y => bi_mk_neg (plus x y)
+          | bi_neg y =>
+            (match compare y x motive (λ _ → BInt)
+              | lt => bi_neg (minus x y)
+              | eq => bi_pos 0
+              | gt => bi_pos (minus y x)))
+
+def bi_mul : run Π (+ a : BInt) → Π (+ b : BInt) → BInt :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match a motive (λ _ → BInt)
+      | bi_pos x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y => bi_pos (times x y)
+          | bi_neg y => bi_mk_neg (times x y))
+      | bi_neg x =>
+        (match b motive (λ _ → BInt)
+          | bi_pos y => bi_mk_neg (times x y)
+          | bi_neg y => bi_pos (times x y))
+
+def bi_div_val : run Π (+ a : BInt) → Π (+ b : BInt) → BVal :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match b motive (λ _ → BVal)
+      | bi_pos d =>
+        (match d motive (λ _ → BVal)
+          | 0 => b_err "badarith"
+          | suc _ =>
+            (match a motive (λ _ → BVal)
+              | bi_pos x => b_int (bi_pos (quot x d))
+              | bi_neg x => b_int (bi_mk_neg (quot x d))))
+      | bi_neg d =>
+        (match d motive (λ _ → BVal)
+          | 0 => b_err "badarith"
+          | suc _ =>
+            (match a motive (λ _ → BVal)
+              | bi_pos x => b_int (bi_mk_neg (quot x d))
+              | bi_neg x => b_int (bi_pos (quot x d))))
+
+def bi_rem_val : run Π (+ a : BInt) → Π (+ b : BInt) → BVal :=
+  λ (+ a : BInt) → λ (+ b : BInt) →
+    match b motive (λ _ → BVal)
+      | bi_pos d =>
+        (match d motive (λ _ → BVal)
+          | 0 => b_err "badarith"
+          | suc _ =>
+            (match a motive (λ _ → BVal)
+              | bi_pos x => b_int (bi_pos (rem x d))
+              | bi_neg x => b_int (bi_mk_neg (rem x d))))
+      | bi_neg d =>
+        (match d motive (λ _ → BVal)
+          | 0 => b_err "badarith"
+          | suc _ =>
+            (match a motive (λ _ → BVal)
+              | bi_pos x => b_int (bi_pos (rem x d))
+              | bi_neg x => b_int (bi_mk_neg (rem x d))))
 
 def b_id : run Π (+ v : BVal) → BVal :=
   λ (+ v : BVal) → v
@@ -65,13 +287,9 @@ def b_bool : run Π (+ b : WBool) → BVal :=
       | wtrue => b_atom "true"
       | wfalse => b_atom "false"
 
--- A guard exception fails that clause. Signed overflow does not: it propagates,
--- so a later clause cannot answer in place of the overflow.
-def b_guard_err : run Π (+ e : String) → BVal :=
-  λ (+ e : String) →
-    match strEq e "overflow" motive (λ _ → BVal)
-      | wtrue => b_err e
-      | wfalse => b_atom "false"
+-- A guard exception fails that clause (matching BEAM and ELTE semantics).
+def b_guard_err : run Π (+ _e : String) → BVal :=
+  λ (+ _e : String) → b_atom "false"
 
 def b_is_true : run Π (+ v : BVal) → BGuard :=
   λ (+ v : BVal) →
@@ -88,10 +306,7 @@ def b_is_true : run Π (+ v : BVal) → BGuard :=
       | b_tuple _ => b_fail
       | b_map _ => b_fail
       | b_kv _ _ _ => b_fail
-      | b_err e =>
-        (match strEq e "overflow" motive (λ _ → BGuard)
-          | wtrue => b_abort e
-          | wfalse => b_fail)
+      | b_err _ => b_fail
 
 def b_catch_false : run Π (+ v : BVal) → BVal :=
   λ (+ v : BVal) →
@@ -107,89 +322,74 @@ def b_catch_false : run Π (+ v : BVal) → BVal :=
       | b_kv _ _ _ => v
       | b_err e => b_guard_err e
 
-def b_neg1 : run I64 :=
-  subi (toI64 0) (toI64 1)
-
-def b_u8_cmp : run Π (+ a : U8) → Π (+ b : U8) → I64 :=
+def b_u8_cmp : run Π (+ a : U8) → Π (+ b : U8) → Ordering :=
   λ (+ a : U8) → λ (+ b : U8) →
-    match lti a b motive (λ _ → I64)
-      | wtrue => b_neg1
+    match lti a b motive (λ _ → Ordering)
+      | wtrue => lt
       | wfalse =>
-        (match eqi a b motive (λ _ → I64)
-          | wtrue => toI64 0
-          | wfalse => toI64 1)
+        (match eqi a b motive (λ _ → Ordering)
+          | wtrue => eq
+          | wfalse => gt)
 
 def b_str_cmp_step : run Π (+ ba : U8) → Π (+ bb : Bytes) → Π (+ st : StrCmpSt) → StrCmpSt :=
   λ (+ ba : U8) → λ (+ bb : Bytes) → λ (+ st : StrCmpSt) →
     match st motive (λ _ → StrCmpSt)
       | sc_st idx ord =>
-        (match eqi ord (toI64 0) motive (λ _ → StrCmpSt)
-          | wtrue =>
+        (match ord motive (λ _ → StrCmpSt)
+          | lt => sc_st idx lt
+          | eq =>
             (match bytesGet bb idx motive (λ _ → StrCmpSt)
               | wsome b2 => sc_st (addi idx (toU64 1)) (b_u8_cmp ba b2)
-              | wnone => sc_st (addi idx (toU64 1)) (toI64 1))
-          | wfalse => sc_st idx ord)
+              | wnone => sc_st (addi idx (toU64 1)) gt)
+          | gt => sc_st idx gt)
 
-def b_str_cmp : run Π (+ a : String) → Π (+ b : String) → I64 :=
+def b_str_cmp : run Π (+ a : String) → Π (+ b : String) → Ordering :=
   λ (+ a : String) → λ (+ b : String) →
-    match strEq a b motive (λ _ → I64)
-      | wtrue => toI64 0
+    match strEq a b motive (λ _ → Ordering)
+      | wtrue => eq
       | wfalse =>
-        (match (bytesFold StrCmpSt (sc_st (toU64 0) (toI64 0))
+        (match (bytesFold StrCmpSt (sc_st (toU64 0) eq)
                   (λ (ba : U8) → λ (_rest : Slice) → λ (st : StrCmpSt) →
                     b_str_cmp_step ba (strBytes b) st)
-                  (strBytes a)) motive (λ _ → I64)
+                  (strBytes a)) motive (λ _ → Ordering)
           | sc_st _ ord =>
-            (match eqi ord (toI64 0) motive (λ _ → I64)
-              | wtrue =>
-                (match lti (bytesLen (strBytes a)) (bytesLen (strBytes b)) motive (λ _ → I64)
-                  | wtrue => b_neg1
-                  | wfalse => toI64 0)
-              | wfalse => ord))
+            (match ord motive (λ _ → Ordering)
+              | lt => lt
+              | eq =>
+                (match lti (bytesLen (strBytes a)) (bytesLen (strBytes b)) motive (λ _ → Ordering)
+                  | wtrue => lt
+                  | wfalse => eq)
+              | gt => gt))
 
-def b_i64_cmp : run Π (+ a : I64) → Π (+ b : I64) → I64 :=
+def b_i64_cmp : run Π (+ a : I64) → Π (+ b : I64) → Ordering :=
   λ (+ a : I64) → λ (+ b : I64) →
-    match lti a b motive (λ _ → I64)
-      | wtrue => b_neg1
+    match lti a b motive (λ _ → Ordering)
+      | wtrue => lt
       | wfalse =>
-        (match eqi a b motive (λ _ → I64)
-          | wtrue => toI64 0
-          | wfalse => toI64 1)
+        (match eqi a b motive (λ _ → Ordering)
+          | wtrue => eq
+          | wfalse => gt)
 
-def b_rank : run Π (+ v : BVal) → I64 :=
-  λ (+ v : BVal) →
-    match v motive (λ _ → I64)
-      | b_int _ => toI64 0
-      | b_atom _ => toI64 1
-      | b_ref _ => toI64 2
-      | b_pid _ _ => toI64 3
-      | b_nil => toI64 6
-      | b_cons _ _ => toI64 7
-      | b_tuple _ => toI64 4
-      | b_map _ => toI64 5
-      | b_kv _ _ _ => toI64 8
-      | b_err _ => toI64 9
-
-def b_seq_len : run Π (+ xs : BVal) → I64 :=
+def b_seq_len : run Π (+ xs : BVal) → Nat :=
   λ (+ xs : BVal) →
-    match xs motive (λ _ → I64)
-      | b_int _ => toI64 0
-      | b_atom _ => toI64 0
-      | b_ref _ => toI64 0
-      | b_pid _ _ => toI64 0
-      | b_nil => toI64 0
-      | b_cons _ t => addi (toI64 1) (b_seq_len t)
-      | b_tuple _ => toI64 0
-      | b_map _ => toI64 0
-      | b_kv _ _ r => addi (toI64 1) (b_seq_len r)
-      | b_err _ => toI64 0
+    match xs motive (λ _ → Nat)
+      | b_int _ => 0
+      | b_atom _ => 0
+      | b_ref _ => 0
+      | b_pid _ _ => 0
+      | b_nil => 0
+      | b_cons _ t => plus 1 (b_seq_len t)
+      | b_tuple _ => 0
+      | b_map _ => 0
+      | b_kv _ _ r => plus 1 (b_seq_len r)
+      | b_err _ => 0
 
 def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     match a motive (λ _ → WBool)
       | b_int x =>
         (match b motive (λ _ → WBool)
-          | b_int y => eqi x y
+          | b_int y => bi_eq x y
           | b_atom _ => wfalse
           | b_ref _ => wfalse
           | b_pid _ _ => wfalse
@@ -311,197 +511,207 @@ def b_eq : run Π (+ a : BVal) → Π (+ b : BVal) → WBool :=
 
 -- Erlang term comparison: number < atom < reference < pid < tuple < map < nil < list.
 -- For maps of equal size, keys are compared first, then values (matching OTP).
-def b_cmp_keys : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
+def b_cmp_keys : run Π (+ es : BVal) → Π (+ fs : BVal) → Ordering :=
   λ (+ es : BVal) → λ (+ fs : BVal) →
-    match es motive (λ _ → I64)
-      | b_int _ => toI64 0
-      | b_atom _ => toI64 0
-      | b_ref _ => toI64 0
-      | b_pid _ _ => toI64 0
-      | b_nil => toI64 0
-      | b_cons _ _ => toI64 0
-      | b_tuple _ => toI64 0
-      | b_map _ => toI64 0
+    match es motive (λ _ → Ordering)
+      | b_int _ => eq
+      | b_atom _ => eq
+      | b_ref _ => eq
+      | b_pid _ _ => eq
+      | b_nil => eq
+      | b_cons _ _ => eq
+      | b_tuple _ => eq
+      | b_map _ => eq
       | b_kv k1 _ r1 =>
-        (match fs motive (λ _ → I64)
-          | b_int _ => toI64 0
-          | b_atom _ => toI64 0
-          | b_ref _ => toI64 0
-          | b_pid _ _ => toI64 0
-          | b_nil => toI64 1
-          | b_cons _ _ => toI64 0
-          | b_tuple _ => toI64 0
-          | b_map _ => toI64 0
+        (match fs motive (λ _ → Ordering)
+          | b_int _ => eq
+          | b_atom _ => eq
+          | b_ref _ => eq
+          | b_pid _ _ => eq
+          | b_nil => gt
+          | b_cons _ _ => eq
+          | b_tuple _ => eq
+          | b_map _ => eq
           | b_kv k2 _ r2 =>
-            (match eqi (b_cmp k1 k2) (toI64 0) motive (λ _ → I64)
-              | wtrue => b_cmp_keys r1 r2
-              | wfalse => b_cmp k1 k2)
-          | b_err _ => toI64 0)
-      | b_err _ => toI64 0
+            (match b_cmp k1 k2 motive (λ _ → Ordering)
+              | lt => lt
+              | eq => b_cmp_keys r1 r2
+              | gt => gt)
+          | b_err _ => eq)
+      | b_err _ => eq
 
-def b_cmp_vals : run Π (+ es : BVal) → Π (+ fs : BVal) → I64 :=
+def b_cmp_vals : run Π (+ es : BVal) → Π (+ fs : BVal) → Ordering :=
   λ (+ es : BVal) → λ (+ fs : BVal) →
-    match es motive (λ _ → I64)
-      | b_int _ => toI64 0
-      | b_atom _ => toI64 0
-      | b_ref _ => toI64 0
-      | b_pid _ _ => toI64 0
-      | b_nil => toI64 0
-      | b_cons _ _ => toI64 0
-      | b_tuple _ => toI64 0
-      | b_map _ => toI64 0
+    match es motive (λ _ → Ordering)
+      | b_int _ => eq
+      | b_atom _ => eq
+      | b_ref _ => eq
+      | b_pid _ _ => eq
+      | b_nil => eq
+      | b_cons _ _ => eq
+      | b_tuple _ => eq
+      | b_map _ => eq
       | b_kv _ v1 r1 =>
-        (match fs motive (λ _ → I64)
-          | b_int _ => toI64 0
-          | b_atom _ => toI64 0
-          | b_ref _ => toI64 0
-          | b_pid _ _ => toI64 0
-          | b_nil => toI64 1
-          | b_cons _ _ => toI64 0
-          | b_tuple _ => toI64 0
-          | b_map _ => toI64 0
+        (match fs motive (λ _ → Ordering)
+          | b_int _ => eq
+          | b_atom _ => eq
+          | b_ref _ => eq
+          | b_pid _ _ => eq
+          | b_nil => gt
+          | b_cons _ _ => eq
+          | b_tuple _ => eq
+          | b_map _ => eq
           | b_kv _ v2 r2 =>
-            (match eqi (b_cmp v1 v2) (toI64 0) motive (λ _ → I64)
-              | wtrue => b_cmp_vals r1 r2
-              | wfalse => b_cmp v1 v2)
-          | b_err _ => toI64 0)
-      | b_err _ => toI64 0
+            (match b_cmp v1 v2 motive (λ _ → Ordering)
+              | lt => lt
+              | eq => b_cmp_vals r1 r2
+              | gt => gt)
+          | b_err _ => eq)
+      | b_err _ => eq
 
-def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → I64 :=
+def b_cmp : run Π (+ a : BVal) → Π (+ b : BVal) → Ordering :=
   λ (+ a : BVal) → λ (+ b : BVal) →
-    match a motive (λ _ → I64)
+    match a motive (λ _ → Ordering)
       | b_int x =>
-        (match b motive (λ _ → I64)
-          | b_int y => b_i64_cmp x y
-          | b_atom _ => b_neg1
-          | b_ref _ => b_neg1
-          | b_pid _ _ => b_neg1
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => b_neg1
-          | b_map _ => b_neg1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+        (match b motive (λ _ → Ordering)
+          | b_int y => bi_cmp x y
+          | b_atom _ => lt
+          | b_ref _ => lt
+          | b_pid _ _ => lt
+          | b_nil => lt
+          | b_cons _ _ => lt
+          | b_tuple _ => lt
+          | b_map _ => lt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_atom x =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
           | b_atom y => b_str_cmp x y
-          | b_ref _ => b_neg1
-          | b_pid _ _ => b_neg1
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => b_neg1
-          | b_map _ => b_neg1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+          | b_ref _ => lt
+          | b_pid _ _ => lt
+          | b_nil => lt
+          | b_cons _ _ => lt
+          | b_tuple _ => lt
+          | b_map _ => lt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_ref r1 =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
           | b_ref r2 => b_i64_cmp r1 r2
-          | b_pid _ _ => b_neg1
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => b_neg1
-          | b_map _ => b_neg1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+          | b_pid _ _ => lt
+          | b_nil => lt
+          | b_cons _ _ => lt
+          | b_tuple _ => lt
+          | b_map _ => lt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_pid k1 n1 =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
           | b_pid k2 n2 =>
-            (match eqi (b_str_cmp k1 k2) (toI64 0) motive (λ _ → I64)
-              | wtrue => b_str_cmp n1 n2
-              | wfalse => b_str_cmp k1 k2)
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => b_neg1
-          | b_map _ => b_neg1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+            (match b_str_cmp k1 k2 motive (λ _ → Ordering)
+              | lt => lt
+              | eq => b_str_cmp n1 n2
+              | gt => gt)
+          | b_nil => lt
+          | b_cons _ _ => lt
+          | b_tuple _ => lt
+          | b_map _ => lt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_nil =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
-          | b_pid _ _ => toI64 1
-          | b_nil => toI64 0
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => toI64 1
-          | b_map _ => toI64 1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
+          | b_pid _ _ => gt
+          | b_nil => eq
+          | b_cons _ _ => lt
+          | b_tuple _ => gt
+          | b_map _ => gt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_cons h1 t1 =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
-          | b_pid _ _ => toI64 1
-          | b_nil => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
+          | b_pid _ _ => gt
+          | b_nil => gt
           | b_cons h2 t2 =>
-            (match eqi (b_cmp h1 h2) (toI64 0) motive (λ _ → I64)
-              | wtrue => b_cmp t1 t2
-              | wfalse => b_cmp h1 h2)
-          | b_tuple _ => toI64 1
-          | b_map _ => toI64 1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+            (match b_cmp h1 h2 motive (λ _ → Ordering)
+              | lt => lt
+              | eq => b_cmp t1 t2
+              | gt => gt)
+          | b_tuple _ => gt
+          | b_map _ => gt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_tuple xs =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
-          | b_pid _ _ => toI64 1
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
+          | b_pid _ _ => gt
+          | b_nil => lt
+          | b_cons _ _ => lt
           | b_tuple ys =>
-            (match eqi (b_seq_len xs) (b_seq_len ys) motive (λ _ → I64)
-              | wtrue => b_cmp xs ys
-              | wfalse => b_i64_cmp (b_seq_len xs) (b_seq_len ys))
-          | b_map _ => b_neg1
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+            (match compare (b_seq_len xs) (b_seq_len ys) motive (λ _ → Ordering)
+              | lt => lt
+              | eq => b_cmp xs ys
+              | gt => gt)
+          | b_map _ => lt
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_map es =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
-          | b_pid _ _ => toI64 1
-          | b_nil => b_neg1
-          | b_cons _ _ => b_neg1
-          | b_tuple _ => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
+          | b_pid _ _ => gt
+          | b_nil => lt
+          | b_cons _ _ => lt
+          | b_tuple _ => gt
           | b_map fs =>
-            (match eqi (b_seq_len es) (b_seq_len fs) motive (λ _ → I64)
-              | wtrue =>
-                (match eqi (b_cmp_keys es fs) (toI64 0) motive (λ _ → I64)
-                  | wtrue => b_cmp_vals es fs
-                  | wfalse => b_cmp_keys es fs)
-              | wfalse => b_i64_cmp (b_seq_len es) (b_seq_len fs))
-          | b_kv _ _ _ => b_neg1
-          | b_err _ => b_neg1)
+            (match compare (b_seq_len es) (b_seq_len fs) motive (λ _ → Ordering)
+              | lt => lt
+              | eq =>
+                (match b_cmp_keys es fs motive (λ _ → Ordering)
+                  | lt => lt
+                  | eq => b_cmp_vals es fs
+                  | gt => gt)
+              | gt => gt)
+          | b_kv _ _ _ => lt
+          | b_err _ => lt)
       | b_kv k1 v1 r1 =>
-        (match b motive (λ _ → I64)
-          | b_int _ => toI64 1
-          | b_atom _ => toI64 1
-          | b_ref _ => toI64 1
-          | b_pid _ _ => toI64 1
-          | b_nil => toI64 1
-          | b_cons _ _ => toI64 1
-          | b_tuple _ => toI64 1
-          | b_map _ => toI64 1
+        (match b motive (λ _ → Ordering)
+          | b_int _ => gt
+          | b_atom _ => gt
+          | b_ref _ => gt
+          | b_pid _ _ => gt
+          | b_nil => gt
+          | b_cons _ _ => gt
+          | b_tuple _ => gt
+          | b_map _ => gt
           | b_kv k2 v2 r2 =>
-            (match eqi (b_cmp k1 k2) (toI64 0) motive (λ _ → I64)
-              | wtrue =>
-                (match eqi (b_cmp v1 v2) (toI64 0) motive (λ _ → I64)
-                  | wtrue => b_cmp r1 r2
-                  | wfalse => b_cmp v1 v2)
-              | wfalse => b_cmp k1 k2)
-          | b_err _ => b_neg1)
-      | b_err _ => toI64 0
+            (match b_cmp k1 k2 motive (λ _ → Ordering)
+              | lt => lt
+              | eq =>
+                (match b_cmp v1 v2 motive (λ _ → Ordering)
+                  | lt => lt
+                  | eq => b_cmp r1 r2
+                  | gt => gt)
+              | gt => gt)
+          | b_err _ => lt)
+      | b_err _ => eq
 
--- Arithmetic (checked 64-bit signed integers; overflow yields b_err "overflow")
+-- Arithmetic (arbitrary-precision integers matching BEAM and ELTE Z semantics;
+-- division or remainder by zero yields b_err "badarith").
 
 def b_pos : run Π (+ a : BVal) → BVal :=
   λ (+ a : BVal) →
@@ -520,10 +730,7 @@ def b_pos : run Π (+ a : BVal) → BVal :=
 def b_neg : run Π (+ a : BVal) → BVal :=
   λ (+ a : BVal) →
     match a motive (λ _ → BVal)
-      | b_int n =>
-        (match subc (toI64 0) n motive (λ _ → BVal)
-          | wsome r => b_int r
-          | wnone => b_err "overflow")
+      | b_int n => b_int (bi_neg_op n)
       | b_atom _ => b_err "badarith"
       | b_ref _ => b_err "badarith"
       | b_pid _ _ => b_err "badarith"
@@ -537,10 +744,7 @@ def b_neg : run Π (+ a : BVal) → BVal :=
 def b_abs : run Π (+ a : BVal) → BVal :=
   λ (+ a : BVal) →
     match a motive (λ _ → BVal)
-      | b_int n =>
-        (match lti n (toI64 0) motive (λ _ → BVal)
-          | wtrue => b_neg (b_int n)
-          | wfalse => b_int n)
+      | b_int n => b_int (bi_abs_op n)
       | b_atom _ => b_err "badarg"
       | b_ref _ => b_err "badarg"
       | b_pid _ _ => b_err "badarg"
@@ -558,10 +762,7 @@ def b_add : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
         match a1 motive (λ _ → BVal)
           | b_int x =>
             (match b1 motive (λ _ → BVal)
-              | b_int y =>
-                (match addc x y motive (λ _ → BVal)
-                  | wsome r => b_int r
-                  | wnone => b_err "overflow")
+              | b_int y => b_int (bi_add x y)
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
@@ -588,10 +789,7 @@ def b_sub : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
         match a1 motive (λ _ → BVal)
           | b_int x =>
             (match b1 motive (λ _ → BVal)
-              | b_int y =>
-                (match subc x y motive (λ _ → BVal)
-                  | wsome r => b_int r
-                  | wnone => b_err "overflow")
+              | b_int y => b_int (bi_sub x y)
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
@@ -618,10 +816,7 @@ def b_mul : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
         match a1 motive (λ _ → BVal)
           | b_int x =>
             (match b1 motive (λ _ → BVal)
-              | b_int y =>
-                (match mulc x y motive (λ _ → BVal)
-                  | wsome r => b_int r
-                  | wnone => b_err "overflow")
+              | b_int y => b_int (bi_mul x y)
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
@@ -648,10 +843,7 @@ def b_div : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
         match a1 motive (λ _ → BVal)
           | b_int x =>
             (match b1 motive (λ _ → BVal)
-              | b_int y =>
-                (match divi x y motive (λ _ → BVal)
-                  | wsome r => b_int r
-                  | wnone => b_err "badarith")
+              | b_int y => bi_div_val x y
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
@@ -678,10 +870,7 @@ def b_rem : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
         match a1 motive (λ _ → BVal)
           | b_int x =>
             (match b1 motive (λ _ → BVal)
-              | b_int y =>
-                (match remi x y motive (λ _ → BVal)
-                  | wsome r => b_int r
-                  | wnone => b_err "badarith")
+              | b_int y => bi_rem_val x y
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
@@ -718,38 +907,56 @@ def b_op_neq : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
 def b_op_lt : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
-      b_bind b (λ (+ b1 : BVal) → b_bool (lti (b_cmp a1 b1) (toI64 0))))
+      b_bind b (λ (+ b1 : BVal) →
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => b_atom "true"
+          | eq => b_atom "false"
+          | gt => b_atom "false"))
 
 def b_op_le : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
-      b_bind b (λ (+ b1 : BVal) → b_bool (lei (b_cmp a1 b1) (toI64 0))))
+      b_bind b (λ (+ b1 : BVal) →
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => b_atom "true"
+          | eq => b_atom "true"
+          | gt => b_atom "false"))
 
 def b_op_gt : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
-      b_bind b (λ (+ b1 : BVal) → b_bool (lti (toI64 0) (b_cmp a1 b1))))
+      b_bind b (λ (+ b1 : BVal) →
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => b_atom "false"
+          | eq => b_atom "false"
+          | gt => b_atom "true"))
 
 def b_op_ge : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
-      b_bind b (λ (+ b1 : BVal) → b_bool (lei (toI64 0) (b_cmp a1 b1))))
+      b_bind b (λ (+ b1 : BVal) →
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => b_atom "false"
+          | eq => b_atom "true"
+          | gt => b_atom "true"))
 
 def b_min : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
       b_bind b (λ (+ b1 : BVal) →
-        match lei (b_cmp a1 b1) (toI64 0) motive (λ _ → BVal)
-          | wtrue => a1
-          | wfalse => b1))
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => a1
+          | eq => a1
+          | gt => b1))
 
 def b_max : run Π (+ a : BVal) → Π (+ b : BVal) → BVal :=
   λ (+ a : BVal) → λ (+ b : BVal) →
     b_bind a (λ (+ a1 : BVal) →
       b_bind b (λ (+ b1 : BVal) →
-        match lei (toI64 0) (b_cmp a1 b1) motive (λ _ → BVal)
-          | wtrue => a1
-          | wfalse => b1))
+        match b_cmp a1 b1 motive (λ _ → BVal)
+          | lt => b1
+          | eq => a1
+          | gt => a1))
 
 -- Booleans
 
@@ -1028,22 +1235,22 @@ def b_is_map : run Π (+ v : BVal) → BVal :=
 
 -- Lists
 
-def b_length_aux : run Π (+ xs : BVal) → Π (+ acc : I64) → BVal :=
-  λ (+ xs : BVal) → λ (+ acc : I64) →
+def b_length_aux : run Π (+ xs : BVal) → Π (+ acc : Nat) → BVal :=
+  λ (+ xs : BVal) → λ (+ acc : Nat) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
       | b_ref _ => b_err "badarg"
       | b_pid _ _ => b_err "badarg"
-      | b_nil => b_int acc
-      | b_cons _ t => b_length_aux t (addi acc (toI64 1))
+      | b_nil => b_int (bi_pos acc)
+      | b_cons _ t => b_length_aux t (plus acc 1)
       | b_tuple _ => b_err "badarg"
       | b_map _ => b_err "badarg"
       | b_kv _ _ _ => b_err "badarg"
       | b_err e => b_err e
 
 def b_length : run Π (+ xs : BVal) → BVal :=
-  λ (+ xs : BVal) → b_length_aux xs (toI64 0)
+  λ (+ xs : BVal) → b_length_aux xs 0
 
 def b_hd : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) →
@@ -1258,7 +1465,7 @@ def b_lists_sum_aux : run Π (+ xs : BVal) → Π (+ acc : BVal) → BVal :=
 
 def b_lists_sum : run Π (+ xs : BVal) → BVal :=
   λ (+ xs : BVal) →
-    b_bind xs (λ (+ xs1 : BVal) → b_lists_sum_aux xs1 (b_int (toI64 0)))
+    b_bind xs (λ (+ xs1 : BVal) → b_lists_sum_aux xs1 (b_int (bi_pos 0)))
 
 def b_lists_last_go : run Π (+ prev : BVal) → Π (+ xs : BVal) → BVal :=
   λ (+ prev : BVal) → λ (+ xs : BVal) →
@@ -1288,8 +1495,8 @@ def b_lists_last : run Π (+ xs : BVal) → BVal :=
       | b_kv _ _ _ => b_err "function_clause"
       | b_err e => b_err e
 
-def b_lists_nth_go : run Π (+ xs : BVal) → Π (+ i : I64) → BVal :=
-  λ (+ xs : BVal) → λ (+ i : I64) →
+def b_lists_nth_go : run Π (+ xs : BVal) → Π (+ i0 : Nat) → BVal :=
+  λ (+ xs : BVal) → λ (+ i0 : Nat) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "function_clause"
       | b_atom _ => b_err "function_clause"
@@ -1297,9 +1504,9 @@ def b_lists_nth_go : run Π (+ xs : BVal) → Π (+ i : I64) → BVal :=
       | b_pid _ _ => b_err "function_clause"
       | b_nil => b_err "function_clause"
       | b_cons h t =>
-        (match eqi i (toI64 1) motive (λ _ → BVal)
-          | wtrue => h
-          | wfalse => b_lists_nth_go t (subi i (toI64 1)))
+        (match i0 motive (λ _ → BVal)
+          | 0 => h
+          | suc j => b_lists_nth_go t j)
       | b_tuple _ => b_err "function_clause"
       | b_map _ => b_err "function_clause"
       | b_kv _ _ _ => b_err "function_clause"
@@ -1310,10 +1517,13 @@ def b_lists_nth : run Π (+ idx : BVal) → Π (+ xs : BVal) → BVal :=
     b_bind idx (λ (+ i1 : BVal) →
       b_bind xs (λ (+ xs1 : BVal) →
         match i1 motive (λ _ → BVal)
-          | b_int i =>
-            (match lti i (toI64 1) motive (λ _ → BVal)
-              | wtrue => b_err "function_clause"
-              | wfalse => b_lists_nth_go xs1 i)
+          | b_int z =>
+            (match z motive (λ _ → BVal)
+              | bi_pos i =>
+                (match i motive (λ _ → BVal)
+                  | 0 => b_err "function_clause"
+                  | suc i0 => b_lists_nth_go xs1 i0)
+              | bi_neg _ => b_err "function_clause")
           | b_atom _ => b_err "function_clause"
           | b_ref _ => b_err "function_clause"
           | b_pid _ _ => b_err "function_clause"
@@ -1333,9 +1543,10 @@ def b_lists_max_go : run Π (+ cur : BVal) → Π (+ xs : BVal) → BVal :=
       | b_pid _ _ => b_err "function_clause"
       | b_nil => cur
       | b_cons h t =>
-        (match lti (toI64 0) (b_cmp h cur) motive (λ _ → BVal)
-          | wtrue => b_lists_max_go h t
-          | wfalse => b_lists_max_go cur t)
+        (match b_cmp h cur motive (λ _ → BVal)
+          | lt => b_lists_max_go cur t
+          | eq => b_lists_max_go cur t
+          | gt => b_lists_max_go h t)
       | b_tuple _ => b_err "function_clause"
       | b_map _ => b_err "function_clause"
       | b_kv _ _ _ => b_err "function_clause"
@@ -1364,9 +1575,10 @@ def b_lists_min_go : run Π (+ cur : BVal) → Π (+ xs : BVal) → BVal :=
       | b_pid _ _ => b_err "function_clause"
       | b_nil => cur
       | b_cons h t =>
-        (match lti (b_cmp h cur) (toI64 0) motive (λ _ → BVal)
-          | wtrue => b_lists_min_go h t
-          | wfalse => b_lists_min_go cur t)
+        (match b_cmp h cur motive (λ _ → BVal)
+          | lt => b_lists_min_go h t
+          | eq => b_lists_min_go cur t
+          | gt => b_lists_min_go cur t)
       | b_tuple _ => b_err "function_clause"
       | b_map _ => b_err "function_clause"
       | b_kv _ _ _ => b_err "function_clause"
@@ -1735,9 +1947,9 @@ def b_enum_sum : run Π (+ xs : BVal) → BVal :=
       | b_atom _ => b_err "protocol_not_implemented"
       | b_ref _ => b_err "protocol_not_implemented"
       | b_pid _ _ => b_err "protocol_not_implemented"
-      | b_nil => b_int (toI64 0)
+      | b_nil => b_int (bi_pos 0)
       | b_cons h t =>
-        b_bind (b_add (b_int (toI64 0)) h) (λ (+ acc1 : BVal) → b_lists_sum_aux t acc1)
+        b_bind (b_add (b_int (bi_pos 0)) h) (λ (+ acc1 : BVal) → b_lists_sum_aux t acc1)
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
         (match b_is_struct_map es motive (λ _ → BVal)
@@ -1748,7 +1960,7 @@ def b_enum_sum : run Π (+ xs : BVal) → BVal :=
               | b_atom _ => b_err "badarith"
               | b_ref _ => b_err "badarith"
               | b_pid _ _ => b_err "badarith"
-              | b_nil => b_int (toI64 0)
+              | b_nil => b_int (bi_pos 0)
               | b_cons _ _ => b_err "badarith"
               | b_tuple _ => b_err "badarith"
               | b_map _ => b_err "badarith"
@@ -1916,13 +2128,13 @@ def b_enum_count1 : run Π (+ xs : BVal) → BVal :=
       | b_atom _ => b_err "protocol_not_implemented"
       | b_ref _ => b_err "protocol_not_implemented"
       | b_pid _ _ => b_err "protocol_not_implemented"
-      | b_nil => b_int (toI64 0)
-      | b_cons _ t => b_length_aux t (toI64 1)
+      | b_nil => b_int (bi_pos 0)
+      | b_cons _ t => b_length_aux t 1
       | b_tuple _ => b_err "protocol_not_implemented"
       | b_map es =>
         (match b_is_struct_map es motive (λ _ → BVal)
           | wtrue => b_err "unsupported_enumerable"
-          | wfalse => b_int (b_seq_len es))
+          | wfalse => b_int (bi_pos (b_seq_len es)))
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
@@ -2010,8 +2222,8 @@ def b_enum_max : run Π (+ xs : BVal) → BVal :=
       | b_kv _ _ _ => b_err "protocol_not_implemented"
       | b_err e => b_err e
 
-def b_enum_at_pos : run Π (+ xs : BVal) → Π (+ i : I64) → Π (+ defv : BVal) → BVal :=
-  λ (+ xs : BVal) → λ (+ i : I64) → λ (+ defv : BVal) →
+def b_enum_at_pos : run Π (+ xs : BVal) → Π (+ i : Nat) → Π (+ defv : BVal) → BVal :=
+  λ (+ xs : BVal) → λ (+ i : Nat) → λ (+ defv : BVal) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "function_clause"
       | b_atom _ => b_err "function_clause"
@@ -2019,19 +2231,35 @@ def b_enum_at_pos : run Π (+ xs : BVal) → Π (+ i : I64) → Π (+ defv : BVa
       | b_pid _ _ => b_err "function_clause"
       | b_nil => defv
       | b_cons h t =>
-        (match eqi i (toI64 0) motive (λ _ → BVal)
-          | wtrue => h
-          | wfalse => b_enum_at_pos t (subi i (toI64 1)) defv)
+        (match i motive (λ _ → BVal)
+          | 0 => h
+          | suc j => b_enum_at_pos t j defv)
       | b_tuple _ => b_err "function_clause"
       | b_map _ => b_err "function_clause"
       | b_kv _ _ _ => b_err "function_clause"
       | b_err e => b_err e
 
-def b_enum_at_neg : run Π (+ xs : BVal) → Π (+ pos : I64) → Π (+ defv : BVal) → BVal :=
-  λ (+ xs : BVal) → λ (+ pos : I64) → λ (+ defv : BVal) →
-    match lti pos (toI64 0) motive (λ _ → BVal)
-      | wtrue => defv
-      | wfalse => b_enum_at_pos xs pos defv
+def b_enum_at_neg : run Π (+ xs : BVal) → Π (+ m : Nat) → Π (+ defv : BVal) → BVal :=
+  λ (+ xs : BVal) → λ (+ m : Nat) → λ (+ defv : BVal) →
+    b_bind (b_length xs) (λ (+ len_v : BVal) →
+      match len_v motive (λ _ → BVal)
+        | b_int z =>
+          (match z motive (λ _ → BVal)
+            | bi_pos len =>
+              (match compare len m motive (λ _ → BVal)
+                | lt => defv
+                | eq => b_enum_at_pos xs 0 defv
+                | gt => b_enum_at_pos xs (minus len m) defv)
+            | bi_neg _ => defv)
+        | b_atom _ => b_err "badarg"
+        | b_ref _ => b_err "badarg"
+        | b_pid _ _ => b_err "badarg"
+        | b_nil => b_err "badarg"
+        | b_cons _ _ => b_err "badarg"
+        | b_tuple _ => b_err "badarg"
+        | b_map _ => b_err "badarg"
+        | b_kv _ _ _ => b_err "badarg"
+        | b_err e => b_err e)
 
 def b_enum_at3 : run Π (+ xs : BVal) → Π (+ idx : BVal) → Π (+ defv : BVal) → BVal :=
   λ (+ xs : BVal) → λ (+ idx : BVal) → λ (+ defv : BVal) →
@@ -2039,26 +2267,11 @@ def b_enum_at3 : run Π (+ xs : BVal) → Π (+ idx : BVal) → Π (+ defv : BVa
       b_bind idx (λ (+ idx1 : BVal) →
         b_bind defv (λ (+ def1 : BVal) →
           match idx1 motive (λ _ → BVal)
-            | b_int i =>
+            | b_int z =>
               b_bind (b_enum_norm_list xs1) (λ (+ xs2 : BVal) →
-                match lti i (toI64 0) motive (λ _ → BVal)
-                  | wtrue =>
-                    b_bind (b_length xs2) (λ (+ len_v : BVal) →
-                      match len_v motive (λ _ → BVal)
-                        | b_int len =>
-                          (match addc len i motive (λ _ → BVal)
-                            | wsome pos => b_enum_at_neg xs2 pos def1
-                            | wnone => def1)
-                        | b_atom _ => b_err "badarg"
-                        | b_ref _ => b_err "badarg"
-                        | b_pid _ _ => b_err "badarg"
-                        | b_nil => b_err "badarg"
-                        | b_cons _ _ => b_err "badarg"
-                        | b_tuple _ => b_err "badarg"
-                        | b_map _ => b_err "badarg"
-                        | b_kv _ _ _ => b_err "badarg"
-                        | b_err e => b_err e)
-                  | wfalse => b_enum_at_pos xs2 i def1)
+                match z motive (λ _ → BVal)
+                  | bi_pos i => b_enum_at_pos xs2 i def1
+                  | bi_neg m => b_enum_at_neg xs2 m def1)
             | b_atom _ => b_err "function_clause"
             | b_ref _ => b_err "function_clause"
             | b_pid _ _ => b_err "function_clause"
@@ -2246,18 +2459,18 @@ def b_enum_all2 : run Π (+ xs : BVal) → Π (+ f : Π (+ x : BVal) → BVal) �
   λ (+ xs : BVal) → λ (+ f : Π (+ x : BVal) → BVal) →
     b_bind (b_enum_norm_list xs) (λ (+ xs1 : BVal) → b_enum_all2_tail f xs1)
 
-def b_enum_count2_aux : run Π (+ f : Π (+ x : BVal) → BVal) → Π (+ xs : BVal) → Π (+ acc : I64) → BVal :=
-  λ (+ f : Π (+ x : BVal) → BVal) → λ (+ xs : BVal) → λ (+ acc : I64) →
+def b_enum_count2_aux : run Π (+ f : Π (+ x : BVal) → BVal) → Π (+ xs : BVal) → Π (+ acc : Nat) → BVal :=
+  λ (+ f : Π (+ x : BVal) → BVal) → λ (+ xs : BVal) → λ (+ acc : Nat) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "function_clause"
       | b_atom _ => b_err "function_clause"
       | b_ref _ => b_err "function_clause"
       | b_pid _ _ => b_err "function_clause"
-      | b_nil => b_int acc
+      | b_nil => b_int (bi_pos acc)
       | b_cons h t =>
         b_bind (f h) (λ (+ res : BVal) →
           match b_truthy res motive (λ _ → BVal)
-            | wtrue => b_enum_count2_aux f t (addi acc (toI64 1))
+            | wtrue => b_enum_count2_aux f t (plus acc 1)
             | wfalse => b_enum_count2_aux f t acc)
       | b_tuple _ => b_err "function_clause"
       | b_map _ => b_err "function_clause"
@@ -2266,7 +2479,7 @@ def b_enum_count2_aux : run Π (+ f : Π (+ x : BVal) → BVal) → Π (+ xs : B
 
 def b_enum_count2 : run Π (+ xs : BVal) → Π (+ f : Π (+ x : BVal) → BVal) → BVal :=
   λ (+ xs : BVal) → λ (+ f : Π (+ x : BVal) → BVal) →
-    b_bind (b_enum_norm_list xs) (λ (+ xs1 : BVal) → b_enum_count2_aux f xs1 (toI64 0))
+    b_bind (b_enum_norm_list xs) (λ (+ xs1 : BVal) → b_enum_count2_aux f xs1 0)
 
 def b_enum_find_tail : run Π (+ f : Π (+ x : BVal) → BVal) → Π (+ xs : BVal) → Π (+ defv : BVal) → BVal :=
   λ (+ f : Π (+ x : BVal) → BVal) → λ (+ xs : BVal) → λ (+ defv : BVal) →
@@ -2307,13 +2520,13 @@ def b_tuple_size : run Π (+ t : BVal) → BVal :=
       | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons _ _ => b_err "badarg"
-      | b_tuple xs => b_int (b_seq_len xs)
+      | b_tuple xs => b_int (bi_pos (b_seq_len xs))
       | b_map _ => b_err "badarg"
       | b_kv _ _ _ => b_err "badarg"
       | b_err e => b_err e
 
-def b_nth : run Π (+ xs : BVal) → Π (+ i : I64) → BVal :=
-  λ (+ xs : BVal) → λ (+ i : I64) →
+def b_nth : run Π (+ xs : BVal) → Π (+ i0 : Nat) → BVal :=
+  λ (+ xs : BVal) → λ (+ i0 : Nat) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
@@ -2321,9 +2534,9 @@ def b_nth : run Π (+ xs : BVal) → Π (+ i : I64) → BVal :=
       | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons h t =>
-        (match eqi i (toI64 1) motive (λ _ → BVal)
-          | wtrue => h
-          | wfalse => b_nth t (subi i (toI64 1)))
+        (match i0 motive (λ _ → BVal)
+          | 0 => h
+          | suc j => b_nth t j)
       | b_tuple _ => b_err "badarg"
       | b_map _ => b_err "badarg"
       | b_kv _ _ _ => b_err "badarg"
@@ -2334,21 +2547,24 @@ def b_element : run Π (+ idx : BVal) → Π (+ tup : BVal) → BVal :=
     b_bind idx (λ (+ i1 : BVal) →
       b_bind tup (λ (+ t1 : BVal) →
         match i1 motive (λ _ → BVal)
-          | b_int i =>
-            (match lti i (toI64 1) motive (λ _ → BVal)
-              | wtrue => b_err "badarg"
-              | wfalse =>
-                (match t1 motive (λ _ → BVal)
-                  | b_int _ => b_err "badarg"
-                  | b_atom _ => b_err "badarg"
-                  | b_ref _ => b_err "badarg"
-                  | b_pid _ _ => b_err "badarg"
-                  | b_nil => b_err "badarg"
-                  | b_cons _ _ => b_err "badarg"
-                  | b_tuple xs => b_nth xs i
-                  | b_map _ => b_err "badarg"
-                  | b_kv _ _ _ => b_err "badarg"
-                  | b_err e => b_err e))
+          | b_int z =>
+            (match z motive (λ _ → BVal)
+              | bi_pos i =>
+                (match i motive (λ _ → BVal)
+                  | 0 => b_err "badarg"
+                  | suc i0 =>
+                    (match t1 motive (λ _ → BVal)
+                      | b_int _ => b_err "badarg"
+                      | b_atom _ => b_err "badarg"
+                      | b_ref _ => b_err "badarg"
+                      | b_pid _ _ => b_err "badarg"
+                      | b_nil => b_err "badarg"
+                      | b_cons _ _ => b_err "badarg"
+                      | b_tuple xs => b_nth xs i0
+                      | b_map _ => b_err "badarg"
+                      | b_kv _ _ _ => b_err "badarg"
+                      | b_err e => b_err e))
+              | bi_neg _ => b_err "badarg")
           | b_atom _ => b_err "badarg"
           | b_ref _ => b_err "badarg"
           | b_pid _ _ => b_err "badarg"
@@ -2359,8 +2575,8 @@ def b_element : run Π (+ idx : BVal) → Π (+ tup : BVal) → BVal :=
           | b_kv _ _ _ => b_err "badarg"
           | b_err e => b_err e))
 
-def b_set_nth : run Π (+ xs : BVal) → Π (+ i : I64) → Π (+ v : BVal) → BVal :=
-  λ (+ xs : BVal) → λ (+ i : I64) → λ (+ v : BVal) →
+def b_set_nth : run Π (+ xs : BVal) → Π (+ i0 : Nat) → Π (+ v : BVal) → BVal :=
+  λ (+ xs : BVal) → λ (+ i0 : Nat) → λ (+ v : BVal) →
     match xs motive (λ _ → BVal)
       | b_int _ => b_err "badarg"
       | b_atom _ => b_err "badarg"
@@ -2368,9 +2584,9 @@ def b_set_nth : run Π (+ xs : BVal) → Π (+ i : I64) → Π (+ v : BVal) → 
       | b_pid _ _ => b_err "badarg"
       | b_nil => b_err "badarg"
       | b_cons h t =>
-        (match eqi i (toI64 1) motive (λ _ → BVal)
-          | wtrue => b_cons v t
-          | wfalse => b_bind (b_set_nth t (subi i (toI64 1)) v) (λ (+ t2 : BVal) → b_cons h t2))
+        (match i0 motive (λ _ → BVal)
+          | 0 => b_cons v t
+          | suc j => b_bind (b_set_nth t j v) (λ (+ t2 : BVal) → b_cons h t2))
       | b_tuple _ => b_err "badarg"
       | b_map _ => b_err "badarg"
       | b_kv _ _ _ => b_err "badarg"
@@ -2382,21 +2598,24 @@ def b_setelement : run Π (+ idx : BVal) → Π (+ tup : BVal) → Π (+ val : B
       b_bind tup (λ (+ t1 : BVal) →
         b_bind val (λ (+ v1 : BVal) →
           match i1 motive (λ _ → BVal)
-            | b_int i =>
-              (match lti i (toI64 1) motive (λ _ → BVal)
-                | wtrue => b_err "badarg"
-                | wfalse =>
-                  (match t1 motive (λ _ → BVal)
-                    | b_int _ => b_err "badarg"
-                    | b_atom _ => b_err "badarg"
-                    | b_ref _ => b_err "badarg"
-                    | b_pid _ _ => b_err "badarg"
-                    | b_nil => b_err "badarg"
-                    | b_cons _ _ => b_err "badarg"
-                    | b_tuple xs => b_bind (b_set_nth xs i v1) (λ (+ xs2 : BVal) → b_tuple xs2)
-                    | b_map _ => b_err "badarg"
-                    | b_kv _ _ _ => b_err "badarg"
-                    | b_err e => b_err e))
+            | b_int z =>
+              (match z motive (λ _ → BVal)
+                | bi_pos i =>
+                  (match i motive (λ _ → BVal)
+                    | 0 => b_err "badarg"
+                    | suc i0 =>
+                      (match t1 motive (λ _ → BVal)
+                        | b_int _ => b_err "badarg"
+                        | b_atom _ => b_err "badarg"
+                        | b_ref _ => b_err "badarg"
+                        | b_pid _ _ => b_err "badarg"
+                        | b_nil => b_err "badarg"
+                        | b_cons _ _ => b_err "badarg"
+                        | b_tuple xs => b_bind (b_set_nth xs i0 v1) (λ (+ xs2 : BVal) → b_tuple xs2)
+                        | b_map _ => b_err "badarg"
+                        | b_kv _ _ _ => b_err "badarg"
+                        | b_err e => b_err e))
+                | bi_neg _ => b_err "badarg")
             | b_atom _ => b_err "badarg"
             | b_ref _ => b_err "badarg"
             | b_pid _ _ => b_err "badarg"
@@ -2417,7 +2636,7 @@ def b_setelement : run Π (+ idx : BVal) → Π (+ tup : BVal) → Π (+ val : B
 
 def b_record_tag_is : run Π (+ xs : BVal) → Π (+ tag : String) → BVal :=
   λ (+ xs : BVal) → λ (+ tag : String) →
-    b_bind (b_nth xs (toI64 1)) (λ (+ hd : BVal) →
+    b_bind (b_nth xs 0) (λ (+ hd : BVal) →
       match hd motive (λ _ → BVal)
         | b_int _ => b_atom "false"
         | b_atom s => b_bool (strEq s tag)
@@ -2430,25 +2649,29 @@ def b_record_tag_is : run Π (+ xs : BVal) → Π (+ tag : String) → BVal :=
         | b_kv _ _ _ => b_atom "false"
         | b_err e => b_err e)
 
-def b_tuple_record : run Π (+ term : BVal) → Π (+ tag : String) → Π (+ size : I64) → BVal :=
-  λ (+ term : BVal) → λ (+ tag : String) → λ (+ size : I64) →
-    match term motive (λ _ → BVal)
-      | b_int _ => b_atom "false"
-      | b_atom _ => b_atom "false"
-      | b_ref _ => b_atom "false"
-      | b_pid _ _ => b_atom "false"
-      | b_nil => b_atom "false"
-      | b_cons _ _ => b_atom "false"
-      | b_tuple xs =>
-        (match eqi (b_seq_len xs) size motive (λ _ → BVal)
-          | wtrue =>
-            (match lti size (toI64 1) motive (λ _ → BVal)
-              | wtrue => b_atom "false"
-              | wfalse => b_record_tag_is xs tag)
-          | wfalse => b_atom "false")
-      | b_map _ => b_atom "false"
-      | b_kv _ _ _ => b_atom "false"
-      | b_err e => b_err e
+def b_tuple_record : run Π (+ term : BVal) → Π (+ tag : String) → Π (+ size : BInt) → BVal :=
+  λ (+ term : BVal) → λ (+ tag : String) → λ (+ size : BInt) →
+    match size motive (λ _ → BVal)
+      | bi_pos n =>
+        (match n motive (λ _ → BVal)
+          | 0 => b_atom "false"
+          | suc _ =>
+            (match term motive (λ _ → BVal)
+              | b_int _ => b_atom "false"
+              | b_atom _ => b_atom "false"
+              | b_ref _ => b_atom "false"
+              | b_pid _ _ => b_atom "false"
+              | b_nil => b_atom "false"
+              | b_cons _ _ => b_atom "false"
+              | b_tuple xs =>
+                (match compare (b_seq_len xs) n motive (λ _ → BVal)
+                  | lt => b_atom "false"
+                  | eq => b_record_tag_is xs tag
+                  | gt => b_atom "false")
+              | b_map _ => b_atom "false"
+              | b_kv _ _ _ => b_atom "false"
+              | b_err e => b_err e))
+      | bi_neg _ => b_atom "false"
 
 def b_is_record2 : run Π (+ term : BVal) → Π (+ tag : BVal) → BVal :=
   λ (+ term : BVal) → λ (+ tag : BVal) →
@@ -2465,9 +2688,9 @@ def b_is_record2 : run Π (+ term : BVal) → Π (+ tag : BVal) → BVal :=
               | b_nil => b_atom "false"
               | b_cons _ _ => b_atom "false"
               | b_tuple xs =>
-                (match lti (b_seq_len xs) (toI64 1) motive (λ _ → BVal)
-                  | wtrue => b_atom "false"
-                  | wfalse => b_record_tag_is xs g)
+                (match b_seq_len xs motive (λ _ → BVal)
+                  | 0 => b_atom "false"
+                  | suc _ => b_record_tag_is xs g)
               | b_map _ => b_atom "false"
               | b_kv _ _ _ => b_atom "false"
               | b_err e => b_err e)
@@ -2522,12 +2745,10 @@ def b_kv_put : run Π (+ es : BVal) → Π (+ k : BVal) → Π (+ v : BVal) → 
       | b_tuple _ => b_err "badmap"
       | b_map _ => b_err "badmap"
       | b_kv k1 v1 r =>
-        (match lti (b_cmp k k1) (toI64 0) motive (λ _ → BVal)
-          | wtrue => b_kv k v (b_kv k1 v1 r)
-          | wfalse =>
-            (match eqi (b_cmp k k1) (toI64 0) motive (λ _ → BVal)
-              | wtrue => b_kv k v r
-              | wfalse => b_kv k1 v1 (b_kv_put r k v)))
+        (match b_cmp k k1 motive (λ _ → BVal)
+          | lt => b_kv k v (b_kv k1 v1 r)
+          | eq => b_kv k v r
+          | gt => b_kv k1 v1 (b_kv_put r k v))
       | b_err e => b_err e
 
 def b_kv_update_exact : run Π (+ es : BVal) → Π (+ k : BVal) → Π (+ v : BVal) → BVal :=
@@ -2574,7 +2795,7 @@ def b_map_size : run Π (+ m : BVal) → BVal :=
       | b_nil => b_err "badmap"
       | b_cons _ _ => b_err "badmap"
       | b_tuple _ => b_err "badmap"
-      | b_map es => b_int (b_seq_len es)
+      | b_map es => b_int (bi_pos (b_seq_len es))
       | b_kv _ _ _ => b_err "badmap"
       | b_err e => b_err e
 

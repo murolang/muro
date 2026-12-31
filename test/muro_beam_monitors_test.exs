@@ -1258,7 +1258,7 @@ defmodule Muro.BeamMonitorsTest do
 
   # -- 5. Server callback crashes (may_crash: false vs true) & blocked callers -
 
-  test "callback errors stay violations by default, become observable crash exits under may_crash: true, and overflow stays a violation",
+  test "callback errors stay violations by default, become observable crash exits under may_crash: true, and arbitrary-precision arithmetic succeeds",
        %{tmp: tmp} do
     mods =
       compile_ex(
@@ -1280,6 +1280,10 @@ defmodule Muro.BeamMonitorsTest do
           def handle_call({:overflow, n}, _from, s) do
             x = n + 1
             {:reply, x, s}
+          end
+
+          def handle_call({:bad_enum, m}, _from, s) do
+            {:reply, Enum.map(m, fn x -> x end), s}
           end
 
           def handle_call({:call_peer, peer, msg}, _from, s) do
@@ -1428,21 +1432,40 @@ defmodule Muro.BeamMonitorsTest do
     assert v_mismatch.reason =~
              "call exit mismatch for client c1: expected :other_reason, got :badarith"
 
-    # D. Integer overflow stays a violation EVEN when may_crash: true!
-    assert {:violation, v_ovf} =
+    # D. Arbitrary-precision arithmetic past signed 64-bit max succeeds rather than crashing,
+    #    while unsupported_enumerable stays a violation EVEN when may_crash: true!
+    assert {:ok, _} =
              check_src(
                [wk_beam],
                """
                %{
                  init: %{},
                  may_crash: true,
-                 clients: [c1: [{:call, {:overflow, 9_223_372_036_854_775_807}, expect_exit: :overflow}]]
+                 clients: [
+                   c1: [
+                     {:call, {:overflow, 9_223_372_036_854_775_807},
+                      expect: 9_223_372_036_854_775_808}
+                   ]
+                 ]
                }
                """,
-               "overflow_still_viol.exs"
+               "bigint_no_overflow.exs"
              )
 
-    assert v_ovf.reason =~ "raised overflow"
+    assert {:violation, v_enum} =
+             check_src(
+               [wk_beam],
+               """
+               %{
+                 init: %{},
+                 may_crash: true,
+                 clients: [c1: [{:call, {:bad_enum, %{a: 1}}, expect_exit: :unsupported_enumerable}]]
+               }
+               """,
+               "unsupported_enum_still_viol.exs"
+             )
+
+    assert v_enum.reason =~ "raised unsupported_enumerable"
 
     # E. Server A (may_crash: true) calling crashing Server B (may_crash: true) causes A to exit
     #    and Server C monitoring A sees A go down!

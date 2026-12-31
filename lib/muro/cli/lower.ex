@@ -2,9 +2,9 @@ defmodule Muro.CLI.Lower do
   @moduledoc false
 
   alias Muro.Beam
-  alias Muro.Beam.Explorer
+  alias Muro.Beam.{Explorer, Reduction}
 
-  @beam_only_opts [:spec, :to, :check, :print_muro, :fuel, :max_states]
+  @beam_only_opts [:spec, :to, :check, :print_muro, :fuel, :max_states, :reduction]
   @rust_only_opts [:laws]
 
   @doc false
@@ -86,6 +86,14 @@ defmodule Muro.CLI.Lower do
         default: Integer.to_string(Beam.default_max_states()),
         doc:
           "For --from beam: maximum reachable states explored in check mode. Exceeding N exits 1 and is not acceptance."
+      },
+      %{
+        name: :reduction,
+        type: :string,
+        value: "auto|symmetry|por|none",
+        default: "auto",
+        doc:
+          "For --from beam: state-space reduction in check mode. auto (default) enables sound client symmetry reduction and sound partial-order reduction where applicable, falling back to full exploration whenever client identity may be observable. none runs the full unreduced search for comparison."
       }
     ]
   end
@@ -100,14 +108,14 @@ defmodule Muro.CLI.Lower do
       With --from rust it translates a pure Rust source module into a Muro book so laws stated about the lowered definitions can be checked by muro check and optionally emitted back as host tests. Integer arithmetic uses explicit wrapping or checked methods (wrapping_add, wrapping_sub, wrapping_mul, wrapping_neg, checked_add, checked_sub, checked_mul, checked_div, checked_rem); bare +, -, *, /, %, shifts, and as casts are refused so debug and release semantics cannot diverge. Anything outside the subset is refused with a line:col message naming the construct.
       """),
       Muro.CLI.Text.prose("""
-      With --from beam it reads compiled .beam files as Core Erlang through the core_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the supported subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either writes the lowered Muro (--print-muro or -o PATH) or checks every bounded interleaving of --spec (and optional --to hot upgrade via code_change/3) under OTP per-sender FIFO semantics. The check covers handle_info/2, terminate/2, send_after timers, callback timeouts, several named servers (including call cycles reported as deadlock), caller PIDs from handle_call/3 From, monitors and :DOWN delivery, links, trap_exit, explicit exit/1 and exit/2, client exits and crashes, and opt-in server crash propagation. Effects and process primitives are data returned by the callback and applied by the explorer. The explorer is a finite model check over the lowered terms for the stated client scripts and bounds; it is not a proof for unbounded clients or turns, and the lowering itself is not proved.
+      With --from beam it reads compiled .beam files as Core Erlang through the core_v1 debug_info backend (covering Erlang gen_server and Elixir GenServer modules), refuses any construct outside the supported subset with module, function/arity, and file:line, type-checks the lowered Muro book, and either writes the lowered Muro (--print-muro or -o PATH) or checks every interleaving of --spec (including unbounded {:repeat, ...} and {:loop, ...} client turns, and optional --to hot upgrade via code_change/3) under OTP per-sender FIFO semantics within --max-states and --fuel. The check covers arbitrary-precision integers, handle_info/2, terminate/2, send_after timers, callback timeouts, several named servers (including call cycles reported as deadlock), caller PIDs from handle_call/3 From, monitors and :DOWN delivery, links, trap_exit, explicit exit/1 and exit/2, client exits and crashes, and opt-in server crash propagation. Effects and process primitives are data returned by the callback and applied by the explorer. Sound client symmetry reduction and partial-order reduction are enabled by default (--reduction auto) and fall back to full exploration whenever client identity may be observable; pass --reduction none for the full unreduced search. The explorer is finite model checking in Elixir over the lowered terms for the stated client scripts and bounds; hitting --max-states or --fuel is never acceptance, and the lowering itself is not formally proved.
       """),
       Muro.CLI.Text.section(
         "USAGE",
         Muro.CLI.Text.pre([
           "muro lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]",
           "muro lower --from beam FILE.beam ... --spec SPEC.exs [--check]",
-          "    [--fuel N] [--max-states N]",
+          "    [--fuel N] [--max-states N] [--reduction auto|symmetry|por|none]",
           "muro lower --from beam V1.beam --to V2.beam --spec SPEC.exs",
           "muro lower --from beam FILE.beam ... --print-muro [--spec SPEC.exs]",
           "    [--fuel N] [-o OUT.muro]",
@@ -189,8 +197,9 @@ defmodule Muro.CLI.Lower do
   defp dispatch("beam", paths, opts) do
     with :ok <- check_disallowed(opts, @rust_only_opts, "rust"),
          :ok <- check_positive(opts, :fuel, Beam.default_fuel()),
-         :ok <- check_positive(opts, :max_states, Beam.default_max_states()) do
-      run_beam(paths, opts)
+         :ok <- check_positive(opts, :max_states, Beam.default_max_states()),
+         {:ok, reduction} <- Reduction.parse_mode(opts[:reduction]) do
+      run_beam(paths, Keyword.put(opts, :reduction, reduction))
     else
       {:error, message} -> {:raise, "", message}
     end
@@ -244,7 +253,8 @@ defmodule Muro.CLI.Lower do
         case Beam.check(paths, spec,
                to: opts[:to],
                fuel: fuel,
-               max_states: max_states
+               max_states: max_states,
+               reduction: Keyword.get(opts, :reduction, :auto)
              ) do
           {:ok, report} ->
             {:ok, version <> Explorer.format_ok(report) <> "\n", ""}
