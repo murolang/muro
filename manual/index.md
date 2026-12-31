@@ -27,7 +27,7 @@ Order tests for a session, a choreography, or a keyed family, in the pytest modu
 
 Lower a pure subset of Rust into Muro so laws about the lowered terms can be checked and emitted back as Rust tests: [Lowering Rust](lower-rust.md).
 
-A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. A design memo for reals is [Reals](reals.md). The checked example is `examples/real_proj.muro`. The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`. `std:kernel.muro` and `examples/gpu_kernel_logic.muro` are the memory spaces and the showcase on that fragment. The verified Rust-subset syntax-tree translator is [Verified Rust lowering core](lower-rust-verified.md), checked in `examples/lower-rust-verified/rust-core.muro`.
+A fact about a file you already write: [Grammar](grammar.md) and [Examples](examples.md). The ordinary library is [Library](library.md), imported as `std:`. Computable and classical reals are [Reals](reals.md) (`std:real-comp.muro`, `std:real-class.muro`, `examples/real_hybrid.muro`, and the projection and enclosure examples `examples/real_proj.muro`, `examples/exact_reals.muro`, and `examples/ramanujan.muro`). The U32 GPU fragment is [GPU](gpu.md). The checked kernels are `examples/gpu_kernels.muro`. `std:kernel.muro` and `examples/gpu_kernel_logic.muro` are the memory spaces and the showcase on that fragment. The verified Rust-subset syntax-tree translator is [Verified Rust lowering core](lower-rust-verified.md), checked in `examples/lower-rust-verified/rust-core.muro`.
 
 To change the calculus, stop. That is [Extending the kernel](extending.md).
 

@@ -2181,14 +2181,59 @@ defmodule Muro.IR.Check do
   end
 
   defp ctor_fields_data?({:pi, q, a, _x, b}, p_env, ctx, seen) do
-    if Muro.Grade.kernel_qty(q) == :erased do
-      ctor_fields_data?(b, p_env, ctx, seen)
-    else
-      named_ty_is_data?(a, p_env, ctx, seen) and ctor_fields_data?(b, p_env, ctx, seen)
+    case Muro.Grade.kernel_qty(q) do
+      :erased ->
+        ctor_fields_data?(b, p_env, ctx, seen)
+
+      :reuse ->
+        named_ty_is_copy?(a, p_env, ctx, seen) and ctor_fields_data?(b, p_env, ctx, seen)
+
+      _ ->
+        named_ty_is_data?(a, p_env, ctx, seen) and ctor_fields_data?(b, p_env, ctx, seen)
     end
   end
 
   defp ctor_fields_data?(_ret, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_is_copy?({:pi, _, _, _, _}, _p_env, _ctx, _seen), do: true
+
+  defp named_ty_is_copy?({:prod, a, b}, p_env, ctx, seen),
+    do: named_ty_is_copy?(a, p_env, ctx, seen) and named_ty_is_copy?(b, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:ann, t, _}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:rwt, _, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({:rwt, _, _, t}, p_env, ctx, seen),
+    do: named_ty_is_copy?(t, p_env, ctx, seen)
+
+  defp named_ty_is_copy?({tag, name} = t, p_env, ctx, seen)
+       when tag in [:var, :def] and is_binary(name) do
+    cond do
+      Map.has_key?(p_env, name) ->
+        named_ty_is_data?(t, p_env, ctx, seen)
+
+      find_data(ctx.book, name) != nil ->
+        named_ty_is_data?(t, p_env, ctx, seen)
+
+      true ->
+        case find_spec_def(ctx.book, name) do
+          %{body: body} when body != nil ->
+            if MapSet.member?(seen, {:alias, name}) do
+              false
+            else
+              named_ty_is_copy?(body, %{}, ctx, MapSet.put(seen, {:alias, name}))
+            end
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp named_ty_is_copy?(t, p_env, ctx, seen), do: named_ty_is_data?(t, p_env, ctx, seen)
 
   defp named_ty_is_data?(:nat, _p_env, _ctx, _seen), do: true
   defp named_ty_is_data?(:unit, _p_env, _ctx, _seen), do: true

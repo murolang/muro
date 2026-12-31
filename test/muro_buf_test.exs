@@ -37,6 +37,60 @@ defmodule Muro.BufTest do
       assert msg =~ "+ requires a copyable type"
     end
 
+    test "allows + binder on a data type with + reusable function fields while refusing affine Buf captures" do
+      ok_src = """
+      data ReuseFn : Type where
+        rf : Π (+ f : Nat → Nat) → ReuseFn
+
+      def dupReuseFn : run Π (+ x : ReuseFn) → ReuseFn × ReuseFn :=
+        λ (+ x : ReuseFn) → (x, x)
+
+      def useReuseFn : run ReuseFn × ReuseFn :=
+        dupReuseFn (rf (λ (n : Nat) → suc n))
+      """
+
+      assert :ok = check_src(ok_src)
+
+      {:ok, book} = Parser.parse(ok_src)
+      erased = Muro.Grade.erase_book(Muro.Prelude.for_emit(book))
+      assert {:ok, funs} = Muro.IR.elaborate(erased, closures: true)
+      assert :ok = IRCheck.check(funs, book: erased, closures: true)
+
+      bad_capture_src = """
+      data ReuseFn : Type where
+        rf : Π (+ f : Nat → Nat) → ReuseFn
+
+      def badEscape : run ReuseFn :=
+        withBuf U32 (toU64 2) (toU32 0) ReuseFn (λ (b : Buf U32) →
+          rf (λ (_n : Nat) →
+            let (len, _b1) = bufLen b in
+            toNat len))
+      """
+
+      assert {:error, msg} = check_src(bad_capture_src)
+      assert msg =~ "affine variable used as reusable"
+
+      # Muro.IR.Check also refuses capturing an affine buffer inside rf's + function field.
+      {:ok, rf_book} =
+        Parser.parse("""
+        data ReuseFn : Type where
+          rf : Π (+ f : Nat → Nat) → ReuseFn
+        """)
+
+      bad_ir = %{
+        name: "badRf",
+        export: true,
+        params: [{"b", {:buf, :u32}, :affine}],
+        ret: {:data, "ReuseFn"},
+        body:
+          {:con, "ReuseFn", "rf",
+           [{:lam, "_n", :nat, :affine, {:letp, "len", "_b1", {:buf_len, {:var, "b"}}, :ze}}]}
+      }
+
+      assert {:error, errs} = IRCheck.check([bad_ir], book: rf_book, closures: true)
+      assert Enum.any?(errs, &(&1 =~ "field of rf uses b as reusable"))
+    end
+
     test "allows + binder on a data type whose non-Data field is erased" do
       src = """
       data ErasedStream : Type where

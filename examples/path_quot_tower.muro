@@ -170,6 +170,22 @@ def qStep-comp-law : evidence Π (q : LoadQuot) →
       reorderStep2-cong
       q
 
+-- Action-indexed lifting and iterated commutation witnesses via quotActionMap
+-- and quotIterComm.
+def qActionStep : evidence Π (_ : Unit) → Π (q : LoadQuot) → LoadQuot :=
+  quotActionMap Unit (List Nat) SameLoad
+    (λ (_ : Unit) → reorderStep)
+    (λ (_ : Unit) → reorderStep-cong)
+
+def qActionStep-beta : evidence Π (xs : List Nat) →
+                                {qActionStep tt (qcls xs) ≡ qStep (qcls xs) : (_ : I) → LoadQuot} :=
+  λ (xs : List Nat) → reflP LoadQuot (qcls (reorderStep xs))
+
+def qStep-iter-comm : evidence Π (n : Nat) → Π (xs : List Nat) →
+                               {qcls (iterStep (List Nat) reorderStep n xs) ≡
+                                iterStep LoadQuot qStep n (qcls xs) : (_ : I) → LoadQuot} :=
+  quotIterComm (List Nat) SameLoad reorderStep reorderStep-cong
+
 -- Quotient tower projections for Hypo 1 (List Nat) and Hypo 2 (Nat).
 def toLoadQuot : evidence List Nat → LoadQuot :=
   λ (xs : List Nat) → qcls xs

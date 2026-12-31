@@ -2453,12 +2453,19 @@ defmodule Muro.Check do
     with {:ok, t1} <- whnf(k, book, t) do
       case t1 do
         {:pi, q, a, _x, b} ->
-          if Grade.kernel_qty(q) == :erased do
-            data_tel(k - 1, book, b, seen)
-          else
-            with {:ok, true} <- is_data(k - 1, book, a, seen) do
+          case Grade.kernel_qty(q) do
+            :erased ->
               data_tel(k - 1, book, b, seen)
-            end
+
+            :reuse ->
+              with {:ok, true} <- is_copy(k - 1, book, a, seen) do
+                data_tel(k - 1, book, b, seen)
+              end
+
+            _ ->
+              with {:ok, true} <- is_data(k - 1, book, a, seen) do
+                data_tel(k - 1, book, b, seen)
+              end
           end
 
         _ ->
@@ -2470,22 +2477,24 @@ defmodule Muro.Check do
   # Copyable (Agda's isCopy): Data, a Π, or a product of copyable types.
   # A + binder asks this; an argument at a + position whose type is
   # copyable and not Data has its uses scaled to ω (scale_omega).
-  defp is_copy(0, _book, _t), do: {:error, @out_of_fuel}
+  defp is_copy(k, book, t), do: is_copy(k, book, t, MapSet.new())
 
-  defp is_copy(k, book, t) do
+  defp is_copy(0, _book, _t, _seen), do: {:error, @out_of_fuel}
+
+  defp is_copy(k, book, t, seen) do
     with {:ok, t1} <- whnf(k, book, t) do
       case t1 do
         {:pi, _, _, _, _} ->
           {:ok, true}
 
         {:prod, a, b} ->
-          case is_copy(k - 1, book, a) do
-            {:ok, true} -> is_copy(k - 1, book, b)
+          case is_copy(k - 1, book, a, seen) do
+            {:ok, true} -> is_copy(k - 1, book, b, seen)
             other -> other
           end
 
         _ ->
-          is_data(k, book, t1)
+          is_data(k, book, t1, seen)
       end
     end
   end

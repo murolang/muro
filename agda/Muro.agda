@@ -22,6 +22,7 @@ import Muro.DescentWF
 import Muro.String
 import Muro.Bytes
 import Muro.Reals
+import Muro.RealBridge
 import Muro.Exact
 import Muro.Gpu
 import Muro.WordElim
