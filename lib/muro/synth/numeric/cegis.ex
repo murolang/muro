@@ -1051,9 +1051,10 @@ defmodule Muro.Synth.Numeric.Cegis do
 
             gpu_line =
               case {state.gpu_eval, state.gpu_batches} do
-                {%{adapter: adapter}, n} when n > 0 ->
+                {%{adapter: adapter, env_kernels: env_ks, eval_kernels: eval_ks}, n}
+                when n > 0 ->
                   [
-                    "batched GPU search: #{adapter} (Muro WGSL emitter, #{state.gpu_lanes} lanes in #{n} batches)"
+                    "batched GPU search: #{adapter} (all-Muro WGSL via Muro.Emit.Wgsl.write/3: #{length(env_ks)} env + #{length(eval_ks)} rollout kernels, #{state.gpu_lanes} lanes in #{n} batches)"
                   ]
 
                 _ ->

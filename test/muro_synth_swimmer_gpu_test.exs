@@ -13,9 +13,12 @@ defmodule Muro.SynthSwimmerGpuTest do
 
   use ExUnit.Case, async: false
 
+  alias Muro.Synth.Numeric.{Cegar, Features, GpuEval, Host}
+
   @moduletag :gpu
   @moduletag timeout: 1_200_000
 
+  @env_path "examples/rl_swimmer_numeric.muro"
   @policy_path "examples/rl_swimmer_synth_policy.muro"
 
   test "synthesized Swimmer WGSL kernels run 4096-lane 1000-step rollout bit-exact on GPU" do
@@ -93,6 +96,185 @@ defmodule Muro.SynthSwimmerGpuTest do
         "SWIMMER_ORIGIN_LANE0=x:#{ex_x},y:#{ex_y},tb:#{ex_tb},q1:#{ex_q1},q2:#{ex_q2},dq1:#{ex_dq1},dq2:#{ex_dq2},step:#{ex_step},phi:#{ex_phi},ret:#{ex_ret}"
 
       assert out =~ expected_lane0
+    end
+  end
+
+  test "GpuEval all-Muro-emitted WGSL evaluator matches exact CPU rollout bit-for-bit on Swimmer" do
+    assert {:ok, host} = Host.open(@env_path)
+
+    case GpuEval.open(host) do
+      :unavailable ->
+        IO.puts(:stderr, "skipped: no adapter found")
+
+      {:ok, gpu} ->
+        assert length(gpu.env_kernels) == 14
+        assert length(gpu.eval_kernels) == 8
+
+        center = Enum.map(host.init_box, fn {lo, hi} -> div(lo + hi, 2) end)
+        pol_zero = {:action, "(mkAct tZero tZero)"}
+        pol_push = {:action, "(mkAct tPos tPos)"}
+
+        edge_jobs = [
+          {pol_zero, center, 0},
+          {pol_zero, center, 1},
+          {pol_zero, center, 100},
+          # Out-of-bounds initial q1 (dim 0) and thBar (dim 4).
+          {pol_zero, [1_040_000, 1_048_576, 1_048_576, 1_048_576, 1_048_576], 10},
+          {pol_zero, [1_048_576, 1_048_576, 1_048_576, 1_048_576, 1_049_000], 10},
+          # Mid-rollout safe-box exit from safe-corner-exit-witness under (mkAct tPos tPos).
+          {pol_push, [1_044_480, 1_052_672, 1_020_576, 1_076_576, 1_048_371], 50}
+        ]
+
+        osc_jobs =
+          for off <- [0, 6, 12, 18],
+              off2 <- [0, 6, 12, 18],
+              per <- [12, 30] do
+            pol =
+              {:factored, "mkAct",
+               [
+                 {:branch, {:feat, Features.osc(off, div(per, 2), per)}, {:action, "tNeg"},
+                  {:action, "tPos"}},
+                 {:branch, {:feat, Features.osc(off2, div(per, 2), per)}, {:action, "tNeg"},
+                  {:action, "tPos"}}
+               ], per}
+
+            {pol, center, 160}
+          end
+
+        jobs = edge_jobs ++ osc_jobs
+        assert {:ok, gpu_res} = GpuEval.eval_graded_batch(gpu, jobs)
+
+        cpu_res =
+          Enum.map(jobs, fn {pol, c, steps} ->
+            case Cegar.simulate_graded(host, pol, c, steps, 0) do
+              {:ok, tot, tr, tn} -> {:ok, tot, tr, tn}
+              {:fail_safe, s, _} -> {:fail_safe, s}
+              {:fail_rate, tr, tn, _} -> {:fail_rate, tr, tn}
+            end
+          end)
+
+        assert gpu_res == cpu_res
+        assert Enum.at(gpu_res, 3) == {:fail_safe, 0}
+        assert Enum.at(gpu_res, 4) == {:fail_safe, 0}
+        assert {:fail_safe, fail_step} = Enum.at(gpu_res, 5)
+        assert fail_step > 0
+    end
+  end
+
+  test "GpuEval generalizes to a 2D GPU book and widens reward sums past 2^32 without wrapping" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "muro_synth_gpu_eval_2d_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    book_path = Path.join(dir, "wide_2d.muro")
+    File.write!(book_path, Muro.Test.GpuEvalFixture.wide_2d_book())
+    assert Muro.check_file(book_path) == :ok
+    assert {:ok, host} = Host.open(book_path)
+
+    case GpuEval.open(host) do
+      :unavailable ->
+        IO.puts(:stderr, "skipped: no adapter found")
+
+      {:ok, gpu} ->
+        assert gpu.plan.num_dims == 2
+
+        pol_a = {:action, "actA"}
+        pol_b = {:action, "actB"}
+
+        pol_alt =
+          {:periodic,
+           {:branch, {:feat, Features.osc(0, 1, 4)}, {:action, "actB"}, {:action, "actA"}}, 4}
+
+        jobs = [
+          # 8 steps alternating (actB, actA, actA, actA): 4.5e9/4 steps -> 9_000_000_000 total (> 2^32)
+          {pol_alt, [100, 100], 8},
+          # 20 steps of actA (period 1, tail_len = 5): tail_rew = 5_000_000_000 (> 2^32), fail_rate (< 1.1e9/step)
+          {pol_a, [100, 100], 20},
+          # actB exits safe-box on dim 1 at step 5 (100 -> 105 -> 110 -> 115 -> 120 -> 125)
+          {pol_b, [100, 100], 10},
+          # Initial out-of-bounds on dim 0 and dim 1
+          {pol_a, [79, 100], 5},
+          {pol_a, [100, 121], 5}
+        ]
+
+        assert {:ok, gpu_res} = GpuEval.eval_graded_batch(gpu, jobs)
+
+        cpu_res =
+          Enum.map(jobs, fn {pol, c, steps} ->
+            case Cegar.simulate_graded(host, pol, c, steps, 0) do
+              {:ok, tot, tr, tn} -> {:ok, tot, tr, tn}
+              {:fail_safe, s, _} -> {:fail_safe, s}
+              {:fail_rate, tr, tn, _} -> {:fail_rate, tr, tn}
+            end
+          end)
+
+        assert gpu_res == cpu_res
+
+        assert [
+                 {:ok, tot0, tail0, 8},
+                 {:fail_rate, tail1, 5},
+                 {:fail_safe, 5},
+                 {:fail_safe, 0},
+                 {:fail_safe, 0}
+               ] = gpu_res
+
+        assert tot0 == 9_000_000_000
+        assert tail0 == 9_000_000_000
+        assert tail1 == 5_000_000_000
+        assert tot0 > 0xFFFF_FFFF
+        assert tail0 > 0xFFFF_FFFF
+        assert tail1 > 0xFFFF_FFFF
+    end
+  end
+
+  test "GPU-batched Swimmer synthesis reproduces examples/rl_swimmer_synth_policy.muro through all-Muro WGSL" do
+    assert {:ok, host} = Host.open(@env_path)
+
+    case GpuEval.open(host) do
+      :unavailable ->
+        IO.puts(:stderr, "skipped: no adapter found")
+
+      {:ok, _gpu} ->
+        dir =
+          Path.join(
+            System.tmp_dir!(),
+            "muro_synth_swimmer_gpu_synth_#{System.unique_integer([:positive])}"
+          )
+
+        File.mkdir_p!(dir)
+        on_exit(fn -> File.rm_rf!(dir) end)
+
+        out = Path.join(dir, "rl_swimmer_synth_policy.muro")
+
+        assert {:exit, 0, "", lines} =
+                 Muro.CLI.Synth.run([@env_path, "--on", "numeric", "--out", out], gpu: true)
+
+        report_text = Enum.join(lines, "\n")
+        assert report_text =~ "batched GPU search:"
+
+        assert report_text =~
+                 "all-Muro WGSL via Muro.Emit.Wgsl.write/3: 14 env + 8 rollout kernels"
+
+        assert report_text =~ "8181 lanes in 2 batches"
+
+        strip = fn text ->
+          text
+          |> String.split("\n")
+          |> Enum.reject(fn line ->
+            line == "-- Regenerate with:" or
+              line == "--" or
+              String.starts_with?(line, "--   mix muro.synth ") or
+              String.starts_with?(line, "import \"")
+          end)
+          |> Enum.join("\n")
+        end
+
+        assert strip.(File.read!(out)) == strip.(File.read!(@policy_path))
     end
   end
 

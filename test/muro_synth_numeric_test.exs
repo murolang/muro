@@ -1,7 +1,7 @@
 defmodule Muro.SynthNumericTest do
   use ExUnit.Case, async: false
 
-  alias Muro.Synth.Numeric.{Book, BookGradedFaithful, Cegar, Cegis, Features, Host}
+  alias Muro.Synth.Numeric.{Book, BookGradedFaithful, Cegar, Cegis, Features, GpuEval, Host}
   alias Muro.Synth.Procedure
   alias Muro.Synth.Procedure.Numeric
 
@@ -861,11 +861,15 @@ defmodule Muro.SynthNumericTest do
     refute committed =~ "c-action-eq"
 
     # Regenerate from scratch using the general synthesizer (zero seeding).
+    # CPU-only mode keeps this non-:gpu test deterministic and independent of cold wgpu builds;
+    # live GPU-batched Swimmer synthesis and bit-exact GPU-vs-CPU parity run in the :gpu suite.
     dir = tmp("swimmer_regen")
     out = Path.join(dir, "rl_swimmer_synth_policy.muro")
 
     assert {:exit, 0, "", report} =
-             Muro.CLI.Synth.run([@swimmer_env, "--on", "numeric", "--out", out, "--json"])
+             Muro.CLI.Synth.run([@swimmer_env, "--on", "numeric", "--out", out, "--json"],
+               gpu: false
+             )
 
     payload = report |> Enum.join("\n") |> JSON.decode!()
     assert payload["status"] == "certified"
@@ -1022,45 +1026,122 @@ defmodule Muro.SynthNumericTest do
   end
 
   @tag timeout: 60_000
-  test "GpuEval batched evaluator matches exact CPU rollout bit-for-bit when an adapter is available" do
-    assert {:ok, host} = Host.open(@swimmer_env)
+  test "GpuEval checks Muro rollout kernels via naga, extracts generic DAGs, probes cold cache safely, and locks crate staging" do
+    # 1. Checked Muro rollout kernels (zero axioms, zero holes) emit naga-valid WGSL,
+    #    and zero hand-written WGSL strings remain in lib/muro/synth/numeric/gpu_eval.ex.
+    eval_path = GpuEval.eval_kernels_path()
+    assert Muro.check_file(eval_path) == :ok
+    assert Muro.Check.axiom_lines() == []
 
-    case Muro.Synth.Numeric.GpuEval.open(host) do
-      :unavailable ->
-        :ok
+    assert {:ok, parsed_eval} = Muro.Parser.parse(File.read!(eval_path))
+    refute Enum.any?(parsed_eval, &(&1[:kind] == :axiom))
+    refute has_hole?(parsed_eval)
 
-      {:ok, gpu} ->
-        center = Enum.map(host.init_box, fn {lo, hi} -> div(lo + hi, 2) end)
+    eval_wgsl_dir = tmp("gpu_eval_kernels_wgsl")
+    assert {:ok, eval_paths} = Muro.emit_wgsl(eval_path, out: eval_wgsl_dir)
+    eval_wgsls = Enum.filter(eval_paths, &String.ends_with?(&1, ".wgsl"))
+    eval_basenames = Enum.map(eval_wgsls, &Path.basename(&1, ".wgsl")) |> Enum.sort()
+    assert eval_basenames == Enum.sort(GpuEval.eval_kernel_names())
+    naga_validate!(eval_wgsls)
 
-        jobs =
-          for off <- [0, 6, 12, 18],
-              off2 <- [0, 6, 12, 18],
-              per <- [12, 30] do
-            pol =
-              {:factored, "mkAct",
-               [
-                 {:branch, {:feat, Features.osc(off, div(per, 2), per)}, {:action, "tNeg"},
-                  {:action, "tPos"}},
-                 {:branch, {:feat, Features.osc(off2, div(per, 2), per)}, {:action, "tNeg"},
-                  {:action, "tPos"}}
-               ], per}
+    gpu_eval_src = File.read!("lib/muro/synth/numeric/gpu_eval.ex")
+    refute gpu_eval_src =~ "@compute"
+    refute gpu_eval_src =~ "@workgroup_size"
+    refute gpu_eval_src =~ "var<storage"
+    refute gpu_eval_src =~ "SHADER_"
 
-            {pol, center, 160}
-          end
+    # 2. Generic DAG extraction on 5D Swimmer (zero hardcoded kernel names or omitted dims).
+    assert {:ok, sw_host} = Host.open(@swimmer_env)
+    assert {:ok, sw_plan} = GpuEval.extract_plan(sw_host)
+    assert sw_plan.num_dims == 5
+    assert sw_plan.num_state_fields == 5
+    assert length(sw_plan.dim_to_state) == 5
+    assert length(Enum.uniq(sw_plan.dim_to_state)) == 5
+    assert length(sw_plan.env_kernels) == 14
+    assert length(sw_plan.ops) == 22
 
-        assert {:ok, gpu_res} = Muro.Synth.Numeric.GpuEval.eval_graded_batch(gpu, jobs)
+    # 3. Generic DAG extraction on an independent 2D wide-reward GPU book (proving no Swimmer hardcoding).
+    dir = tmp("gpu_eval_2d")
+    book_2d = Path.join(dir, "wide_2d.muro")
+    File.write!(book_2d, Muro.Test.GpuEvalFixture.wide_2d_book())
+    assert Muro.check_file(book_2d) == :ok
+    assert Muro.Check.axiom_lines() == []
 
-        cpu_res =
-          Enum.map(jobs, fn {pol, c, steps} ->
-            case Cegar.simulate_graded(host, pol, c, steps, 0) do
-              {:ok, tot, tr, tn} -> {:ok, tot, tr, tn}
-              {:fail_safe, s, _} -> {:fail_safe, s}
-              {:fail_rate, tr, tn, _} -> {:fail_rate, tr, tn}
-            end
-          end)
+    assert {:ok, host_2d} = Host.open(book_2d)
+    assert {:ok, plan_2d} = GpuEval.extract_plan(host_2d)
+    assert plan_2d.num_dims == 2
+    assert plan_2d.num_state_fields == 2
+    assert plan_2d.dim_to_state == [0, 1]
 
-        assert gpu_res == cpu_res
+    assert Enum.sort(Enum.map(plan_2d.env_kernels, &elem(&1, 0))) ==
+             ["batchNextX0", "batchNextX1", "batchRew"]
+
+    wgsl_2d_dir = Path.join(dir, "wgsl_2d")
+    assert {:ok, paths_2d} = Muro.emit_wgsl(book_2d, out: wgsl_2d_dir)
+    naga_validate!(Enum.filter(paths_2d, &String.ends_with?(&1, ".wgsl")))
+
+    # 4. Cold-cache pre-probe skips cargo build cleanly without blocking or timing out.
+    cold_dir = tmp("gpu_eval_cold")
+    prev_shared = System.get_env("MURO_TEST_SHARED_TMP")
+
+    try do
+      System.put_env("MURO_TEST_SHARED_TMP", cold_dir)
+      t0 = System.monotonic_time(:millisecond)
+      assert :unavailable = GpuEval.open(sw_host, driver_probe: fn -> false end)
+      assert :unavailable = GpuEval.open(sw_host, build_runner: false)
+      assert :unavailable = GpuEval.open(sw_host, gpu: false)
+      elapsed_ms = System.monotonic_time(:millisecond) - t0
+      assert elapsed_ms < 5_000
+      refute File.exists?(Path.join(cold_dir, "muro_gpu_target"))
+    after
+      if prev_shared,
+        do: System.put_env("MURO_TEST_SHARED_TMP", prev_shared),
+        else: System.delete_env("MURO_TEST_SHARED_TMP")
     end
+
+    assert {:ok, osc_host} = Host.open(@oscillator)
+    assert :unavailable = GpuEval.open(osc_host)
+
+    # 5. Concurrent crate/cache locking and atomic directory publish.
+    lock_base = Path.join(dir, "shared_crate")
+    counter = :counters.new(2, [:atomics])
+
+    tasks =
+      for _ <- 1..2 do
+        Task.async(fn ->
+          GpuEval.with_file_lock(lock_base, fn ->
+            :counters.add(counter, 1, 1)
+            active = :counters.get(counter, 1)
+            if active > :counters.get(counter, 2), do: :counters.put(counter, 2, active)
+            Process.sleep(40)
+            :counters.sub(counter, 1, 1)
+            :locked_ok
+          end)
+        end)
+      end
+
+    assert Enum.map(tasks, &Task.await(&1, 10_000)) == [:locked_ok, :locked_ok]
+    assert :counters.get(counter, 2) == 1
+
+    # Stale lock held by a dead PID is recovered automatically.
+    stale_lock = lock_base <> ".lock"
+    File.mkdir_p!(stale_lock)
+    File.write!(Path.join(stale_lock, "pid"), "99999999")
+    assert :recovered = GpuEval.with_file_lock(lock_base, fn -> :recovered end, 5_000)
+
+    # Atomic publish replaces existing target directory cleanly.
+    stage_a = Path.join(dir, "stage_a")
+    stage_b = Path.join(dir, "stage_b")
+    target = Path.join(dir, "published")
+    File.mkdir_p!(stage_a)
+    File.write!(Path.join(stage_a, "v.txt"), "v1")
+    assert :ok = GpuEval.publish_dir(stage_a, target)
+    assert File.read!(Path.join(target, "v.txt")) == "v1"
+
+    File.mkdir_p!(stage_b)
+    File.write!(Path.join(stage_b, "v.txt"), "v2")
+    assert :ok = GpuEval.publish_dir(stage_b, target)
+    assert File.read!(Path.join(target, "v.txt")) == "v2"
   end
 
   @tag timeout: 180_000
