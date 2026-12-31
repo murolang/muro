@@ -107,9 +107,7 @@ defmodule Muro.Synth.Numeric.Host do
               end
           end
 
-        has_reward_box_hi =
-          mode == :graded and MapSet.member?(names, "reward-box-hi") and
-            MapSet.member?(names, "reward-box-hi-sound")
+        has_reward_box_hi = detect_reward_box_hi(book, mode)
 
         reward_box_hi_fn =
           if has_reward_box_hi do
@@ -310,6 +308,37 @@ defmodule Muro.Synth.Numeric.Host do
 
     %{enabled: has_gpu, has_act_to_u32: has_action_u32, action_u32: action_u32}
   end
+
+  # Detects whether a graded environment exports a public `reward-box-hi`
+  # run (`Box -> Action -> Nat`) paired with an `evidence` proof
+  # `reward-box-hi-sound`. Non-public (`run internal`) or `evidence`
+  # definitions are erased or private in the emitted module, so they are
+  # treated as absent rather than called at runtime.
+  defp detect_reward_box_hi(book, :graded) do
+    has_hi_run =
+      case Enum.find(book, &(Map.get(&1, :name) == "reward-box-hi")) do
+        %{
+          mode: :run,
+          body: _,
+          type: {:pi, q1, {:var, "Box"}, _, {:pi, q2, {:var, "Action"}, _, :nat}}
+        } = d
+        when q1 != :erased and q2 != :erased ->
+          Map.get(d, :export, true)
+
+        _ ->
+          false
+      end
+
+    has_hi_sound =
+      case Enum.find(book, &(Map.get(&1, :name) == "reward-box-hi-sound")) do
+        %{mode: :evidence} = d -> Map.get(d, :kind) in [nil, :axiom]
+        _ -> false
+      end
+
+    has_hi_run and has_hi_sound
+  end
+
+  defp detect_reward_box_hi(_book, _mode), do: false
 
   defp find_data(book, name) do
     Enum.find(book, &(Map.get(&1, :kind) == :data and Map.get(&1, :name) == name))

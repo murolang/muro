@@ -5115,6 +5115,7 @@ def abs-safe-action-reward-lo : evidence
     Π (+ a : Action) → Π (+ s : State) → Π (_ : InBox safe-box s) →
     Le (reward-box-lo safe-box a) (snd (step s a)) :=
   abs-shell-action-reward-lo-4
+
 def abs-phase-action-reward-hi : evidence
     Π (+ phi : Nat) → Π (+ a : Action) → Π (+ s : State) →
     Π (_ : InTree (inv-tree-at phi) s) →
