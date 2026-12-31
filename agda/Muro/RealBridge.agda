@@ -13,9 +13,10 @@
 --      the runtime data Real in std:real-comp.muro, without storing a
 --      Cauchy proof inside the run value).
 --   2. Cauchy and EqReal are external predicates on CompReal; ofRat,
---      neg, add, sub, and doubleReal preserve Cauchy and satisfy
---      reflexivity, symmetry, double-negation, and commutativity under
---      EqReal.
+--      neg, add, and sub have explicit Cauchy proofs (doubleReal x is
+--      definitionally add x x, so add-cauchy cx cx supplies its Cauchy
+--      proof), and EqReal satisfies reflexivity, symmetry,
+--      double-negation, and add commutativity.
 --   3. ClassicalReals and LEM are explicit record/function parameters
 --      (not postulates), and irrational-power proves the elimination-form
 --      IrrationalPower theorem by the classical case split on whether

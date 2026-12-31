@@ -129,6 +129,18 @@ defmodule Muro.IRDiffTest do
   # single-case `@eval_fuel` budget; `rl_hopper_numeric.muro` and
   # `rl_hopper_synth_policy.muro` inherit those step wrappers (`step`,
   # `stepWithProg`, `closedLoopStep`, `closedLoopSummary`).
+  # `lib/muro/std/real-comp.muro` defines `Real` with constructor `mk` storing
+  # function fields (`seq` and `mod`). Runs taking a `Real` (`seqOf`, `modOf`,
+  # `approxAt`, `regReal`, `neg`, `add`, `sub`, `doubleReal`, `boundExp`,
+  # `mul`, `compare`, `sqrt`, `regAdd`, and `verifiedSumSample` in
+  # `examples/real_hybrid.muro`) are skipped by the input generator
+  # (`:pi_field`), while runs returning a `Real` (`ofDyadic`, `zeroR`, `oneR`,
+  # `twoR`, `sqrtTwoR`, and `twoReal`, `rootTwo`, `rootTwoPlusOne` in
+  # `examples/real_hybrid.muro`) normalize to closure-bearing `mk` values
+  # rather than first-order values. `lib/muro/std/real-class.muro` and
+  # `examples/real_hybrid.muro` import `real-comp.muro` and carry those same
+  # `Real` runs; `bracketRootTwo` in `examples/real_hybrid.muro` evaluates
+  # `sqrt` and `compare` at precision `1/32` and exceeds `@eval_fuel`.
   @untied [
     {"examples/gpu_kernels.muro", "add32"},
     {"examples/gpu_kernels.muro", "add8"},

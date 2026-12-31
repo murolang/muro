@@ -93,6 +93,19 @@ defmodule Muro.RealsTest do
     assert {:error, msg_embed} = Muro.check_file(bad_embed)
     assert msg_embed =~ "leakAgree: a run depends on"
     assert msg_embed =~ "real-class.embed"
+
+    bad_lub = Path.join(dir, "bad_lub.muro")
+
+    File.write!(bad_lub, """
+    import "std:real-class.muro"
+
+    def leakLub : run Π (- eq : EqCReal (lub Sqrt2Set sqrt2_inh sqrt2_bnd) csqrt2) → Real :=
+      λ (- _ : EqCReal (lub Sqrt2Set sqrt2_inh sqrt2_bnd) csqrt2) → zeroR
+    """)
+
+    assert {:error, msg_lub} = Muro.check_file(bad_lub)
+    assert msg_lub =~ "leakLub: a run depends on"
+    assert msg_lub =~ "real-class.lub"
   end
 
   test "computable Real arithmetic, compare, sqrt, and QReal/QDyad quotients check and run" do
@@ -104,6 +117,7 @@ defmodule Muro.RealsTest do
 
     def halfR : run Real := ofDyadic (dHalf 1)
     def negThreeQuartersR : run Real := ofDyadic (dyadNeg 3 2)
+    def twoComp : run Real := ofDyadic (dyadPos 2 0)
 
     def sumSelf : run Real := doubleReal halfR
     def prodSample : run Real := mul (ofDyadic (dyadPos 3 1)) (ofDyadic (dyadNeg 5 2))
@@ -111,9 +125,69 @@ defmodule Muro.RealsTest do
     def rootNineQuarters : run Real :=
       sqrt nineQuartersR (ofDyadic-nonneg (dyadPos 9 2) tt)
 
+    -- Non-constant varying Cauchy reals, including negative early approximants
+    -- permitted by Nonneg.
+    def rootTwoComp : run Real :=
+      sqrt twoComp (ofDyadic-nonneg (dyadPos 2 0) tt)
+
+    def rootZero : run Real :=
+      sqrt zeroR (ofDyadic-nonneg dZero tt)
+
+    def negZeroSeq : run Real :=
+      mk (λ (+ n : Nat) → dNeg (dHalf n)) (λ (+ k : Nat) → k)
+
+    def negZeroSeq-nonneg : evidence Nonneg negZeroSeq :=
+      λ (k : Nat) → leDyad-refl (dNeg (dHalf k))
+
+    def rootNegZero : run Real :=
+      sqrt negZeroSeq negZeroSeq-nonneg
+
+    def nearFourAt : run Π (+ n : Nat) → Dyadic :=
+      λ (+ n : Nat) →
+        match n motive (λ _ → Dyadic)
+          | 0 => dyadNeg 1 1
+          | suc m => dyadPos (plus (times 4 (pow2 (suc m))) 1) (suc m)
+
+    def nearFourSeq : run Real :=
+      mk nearFourAt (λ (+ k : Nat) → suc k)
+
+    def nearFourSeq-nonneg : evidence Nonneg nearFourSeq :=
+      λ (k : Nat) → leDyad-trans (dNeg (dHalf k)) dZero (nearFourAt (suc k)) tt tt
+
+    def rootNearFour : run Real :=
+      sqrt nearFourSeq nearFourSeq-nonneg
+
+    def rootTwoSq : run Real := mul rootTwoComp rootTwoComp
+    def rootTwoRoundTrip : run Real := sub (add rootTwoComp oneR) oneR
+    def doubleRootTwo : run Real := doubleReal rootTwoComp
+    def twoTimesRootTwo : run Real := mul twoComp rootTwoComp
+    def nearFourTimesRootTwo : run Real := mul nearFourSeq rootTwoComp
+
     def cmpNegLt : run Near := compare (dHalf 2) negThreeQuartersR halfR
     def cmpPosGt : run Near := compare (dHalf 2) halfR negThreeQuartersR
     def cmpSelfClose : run Near := compare (dHalf 3) sumSelf oneR
+
+    -- compare with eps <= 0: dZero, negative eps, and unnormalized zero/negative dyadic.
+    def cmpZeroEps : run Near := compare dZero negThreeQuartersR halfR
+    def cmpNegEps : run Near := compare (dyadNeg 1 2) negThreeQuartersR halfR
+    def cmpUnnormZeroEps : run Near := compare (dyadic (mkInt 3 3) 2) negThreeQuartersR halfR
+    def cmpUnnormNegEps : run Near := compare (dyadic (mkInt 2 5) 1) halfR negThreeQuartersR
+
+    -- compare on non-constant varying Cauchy sequences (mul, sub, doubleReal, sqrt).
+    def cmpRootTwoSqClose : run Near := compare (dHalf 4) rootTwoSq twoComp
+    def cmpRootTwoSqLtThree : run Near := compare (dHalf 3) rootTwoSq (ofDyadic (dyadPos 3 0))
+    def cmpRootTwoSqGtOne : run Near := compare (dHalf 3) rootTwoSq oneR
+    def cmpSubRoundTrip : run Near := compare (dHalf 4) rootTwoRoundTrip rootTwoComp
+    def cmpDoubleRootTwoClose : run Near := compare (dHalf 4) doubleRootTwo twoTimesRootTwo
+    def cmpDoubleRootTwoGt : run Near := compare (dHalf 3) doubleRootTwo (ofDyadic (dyadPos 5 1))
+    def cmpDoubleRootTwoLt : run Near := compare (dHalf 4) doubleRootTwo (ofDyadic (dyadPos 3 0))
+    def cmpRootZeroClose : run Near := compare (dHalf 4) rootZero zeroR
+    def cmpRootNegZeroClose : run Near := compare (dHalf 4) rootNegZero zeroR
+    def cmpRootNearFourClose : run Near := compare (dHalf 3) rootNearFour twoComp
+    def cmpRootNearFourGt : run Near := compare (dHalf 3) rootNearFour (ofDyadic (dyadPos 3 1))
+    def cmpRootNearFourLt : run Near := compare (dHalf 3) rootNearFour (ofDyadic (dyadPos 5 1))
+    def cmpVaryingProdClose : run Near :=
+      compare (dHalf 3) nearFourTimesRootTwo (mul (ofDyadic (dyadPos 4 0)) rootTwoComp)
 
     -- Constructive walled quotient equations on QDyad and QReal (zero axioms).
     def qdyad-ring-check : evidence
@@ -157,6 +231,52 @@ defmodule Muro.RealsTest do
     assert apply(mod, :cmpNegLt, []) == :lt
     assert apply(mod, :cmpPosGt, []) == :gt
     assert apply(mod, :cmpSelfClose, []) == :close
+
+    # compare with eps <= 0 always returns :close (including unnormalized zero)
+    assert apply(mod, :cmpZeroEps, []) == :close
+    assert apply(mod, :cmpNegEps, []) == :close
+    assert apply(mod, :cmpUnnormZeroEps, []) == :close
+    assert apply(mod, :cmpUnnormNegEps, []) == :close
+
+    # Non-constant varying Cauchy reals: mul, sub, doubleReal, and compare
+    root_two_sq = apply(mod, :rootTwoSq, [])
+    {:dyadic, {:mkInt, qp, qn}, qe} = apply(mod, :approxAt, [root_two_sq, 2])
+    assert abs(qp - qn - 2 * Bitwise.bsl(1, qe)) <= Bitwise.bsl(1, qe - 2)
+
+    assert apply(mod, :cmpRootTwoSqClose, []) == :close
+    assert apply(mod, :cmpRootTwoSqLtThree, []) == :lt
+    assert apply(mod, :cmpRootTwoSqGtOne, []) == :gt
+    assert apply(mod, :cmpSubRoundTrip, []) == :close
+    assert apply(mod, :cmpDoubleRootTwoClose, []) == :close
+    assert apply(mod, :cmpDoubleRootTwoGt, []) == :gt
+    assert apply(mod, :cmpDoubleRootTwoLt, []) == :lt
+    assert apply(mod, :cmpVaryingProdClose, []) == :close
+
+    # sqrt on zeroR and on Nonneg sequences with negative samples, plus sqrt modulus
+    root_zero = apply(mod, :rootZero, [])
+    {:dyadic, {:mkInt, zp, zn}, _ze} = apply(mod, :approxAt, [root_zero, 2])
+    assert zp - zn == 0
+    assert apply(mod, :modOf, [root_zero, 2]) == 5
+    assert apply(mod, :cmpRootZeroClose, []) == :close
+
+    root_neg_zero = apply(mod, :rootNegZero, [])
+    {:dyadic, {:mkInt, nzp, nzn}, _nze} = apply(mod, :approxAt, [root_neg_zero, 2])
+    assert nzp - nzn == 0
+    assert apply(mod, :modOf, [root_neg_zero, 0]) == 4
+    assert apply(mod, :modOf, [root_neg_zero, 2]) == 8
+    assert apply(mod, :cmpRootNegZeroClose, []) == :close
+
+    near_four = apply(mod, :nearFourSeq, [])
+    assert apply(mod, :seqOf, [near_four, 0]) == {:dyadic, {:mkInt, 0, 1}, 1}
+
+    root_near_four = apply(mod, :rootNearFour, [])
+    assert apply(mod, :modOf, [root_near_four, 0]) == 5
+    assert apply(mod, :modOf, [root_near_four, 2]) == 9
+    {:dyadic, {:mkInt, nfp, nfn}, nfe} = apply(mod, :approxAt, [root_near_four, 2])
+    assert abs(nfp - nfn - 2 * Bitwise.bsl(1, nfe)) <= Bitwise.bsl(1, nfe - 2)
+    assert apply(mod, :cmpRootNearFourClose, []) == :close
+    assert apply(mod, :cmpRootNearFourGt, []) == :gt
+    assert apply(mod, :cmpRootNearFourLt, []) == :lt
   end
 
   test "examples/real_hybrid.muro checks, reports classical evidence, and emits clean runs" do
@@ -190,8 +310,19 @@ defmodule Muro.RealsTest do
       assert {:ok, [_ | _]} = res, "#{backend} failed on real_hybrid.muro: #{inspect(res)}"
     end
 
-    assert {:error, go_err} = Muro.emit_go(tmp_path)
-    assert go_err =~ "go: lambda"
+    for {backend, res, expected} <- [
+          {:c, Muro.emit_c(tmp_path, nif: false), "c:lambda"},
+          {:rust, Muro.emit_rust(tmp_path), "c:lambda"},
+          {:zig, Muro.emit_zig(tmp_path), "c:lambda"},
+          {:go, Muro.emit_go(tmp_path), "go: lambda"},
+          {:v, Muro.emit_v(tmp_path), "v: lambda"},
+          {:asm, Muro.emit_asm(tmp_path), "c:lambda"}
+        ] do
+      assert {:error, err} = res,
+             "#{backend} unexpectedly accepted real_hybrid.muro: #{inspect(res)}"
+
+      assert err =~ expected, "#{backend} returned unexpected refusal: #{inspect(err)}"
+    end
   end
 
   test "existing interval and projection reals examples continue to check unchanged" do
