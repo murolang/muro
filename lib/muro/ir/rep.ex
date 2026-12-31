@@ -403,7 +403,7 @@ defmodule Muro.IR.Rep do
 
   defp fault({:stream, seed, caps, step} = t, env, book, ctx) do
     cap_lays =
-      case Map.fetch(ctx.by_name, step) do
+      case Map.fetch(ctx.steps_by_name, step) do
         {:ok, f} -> f.params |> Enum.take(length(caps)) |> Enum.map(&IR.param_lay/1)
         :error -> []
       end

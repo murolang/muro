@@ -4568,5 +4568,493 @@ defmodule Muro.BufTest do
       assert {:error, errs} = IRCheck.check(buf_escape_arm2)
       assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
     end
+
+    test "step0 collision, monomorphic Opt aliases, C loop fit_ok, fold layout join, and direct wnone-only match scrutinees" do
+      dir = tmp_dir("fix7_regressions")
+
+      # Bug 1 + Bug 2 + Bug 4 + Nit 2 positive C compile-and-run regressions (plain and prefixed).
+      pos_src = """
+      def Word32 : spec Type := U32
+      def AliasW : spec Type := Word32
+      def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+      def ConstU32 : spec Π (_ : Nat) → Type := λ (_ : Nat) → U32
+      def State : spec Type := U32
+      def A32 : spec Type := U32
+      def B32 : spec Type := U32
+      def MyElem : spec Type := U32
+      def MyU32 : spec Type := U32
+      def AliasU32 : spec Type := MyU32
+
+      data Box (A : Type) : Type where
+        box : A → Box A
+
+      data Tok : Type where
+        tok : Nat → Tok
+
+      data Out : Type where
+        out : U64 → Out
+
+      data WrapOptW : Type where
+        wrapOptW : Opt Word32 → WrapOptW
+
+      data WrapOptAlias : Type where
+        wrapOptAlias : Opt AliasW → WrapOptAlias
+
+      data WrapOptIdW : Type where
+        wrapOptIdW : Opt (IdTy Word32) → WrapOptIdW
+
+      data WrapOptConst : Type where
+        wrapOptConst : Opt (ConstU32 0) → WrapOptConst
+
+      def PairW : spec Type := U32 × U32
+      data WrapOptPairW : Type where
+        wrapOptPairW : Opt PairW → WrapOptPairW
+
+      data ChainOpt : Type where
+        chainOpt : Π (-MyU32 : Nat) → Opt AliasU32 → ChainOpt
+
+      def mkWrapOptW : run Π (x : Opt Word32) → WrapOptW := λ (x : Opt Word32) → wrapOptW x
+      def unWrapOptW : run Π (w : WrapOptW) → Opt Word32 :=
+        λ (w : WrapOptW) → match w motive (λ _ → Opt Word32) | wrapOptW x => x
+
+      def mkWrapOptAlias : run Π (x : Opt AliasW) → WrapOptAlias := λ (x : Opt AliasW) → wrapOptAlias x
+      def mkWrapOptIdW : run Π (x : Opt (IdTy Word32)) → WrapOptIdW := λ (x : Opt (IdTy Word32)) → wrapOptIdW x
+      def mkWrapOptConst : run Π (x : Opt (ConstU32 0)) → WrapOptConst := λ (x : Opt (ConstU32 0)) → wrapOptConst x
+      def mkWrapOptPairW : run Π (x : Opt PairW) → WrapOptPairW := λ (x : Opt PairW) → wrapOptPairW x
+      def mkChainOpt : run Π (x : Opt AliasU32) → ChainOpt := λ (x : Opt AliasU32) → chainOpt 0 x
+
+      -- Non-Opt Box (Opt A) in a book that also has monomorphic Opt Word32 must remain accepted.
+      def ignoreBoxOpt : run Π (-A : Type) → Π (_b : Box (Opt A)) → Nat :=
+        λ (-A : Type) → λ (_b : Box (Opt A)) → 0
+
+      def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+        λ (-A : Type) → λ (b : Box A) →
+          match b motive (λ _ → A)
+            | box x => x
+
+      -- Bug 1: source run named step0 alongside sliceFold generating step0.
+      def countBytes : run Π (+ s : Slice) → U64 :=
+        λ (+ s : Slice) →
+          sliceFold U64 (toU64 0)
+            (λ (_c : U8) → λ (_r : Slice) → λ (acc : U64) → addi acc (toU64 1))
+            s
+
+      def step0 : run Π (+ s : Slice) → Out :=
+        λ (+ s : Slice) → out (countBytes s)
+
+      def readOut : run Π (o : Out) → U64 :=
+        λ (o : Out) → match o motive (λ _ → U64) | out n => n
+
+      -- Bug 3 positive: unpack String in fold start and body, unpack Tok in match scrutinee,
+      -- unpack Pair in letp, unpack U64/I64 in buffer ops.
+      def foldUnpackStr : run Π (b : Box String) → Π (+ s : Slice) → Nat :=
+        λ (b : Box String) → λ (+ s : Slice) →
+          strLen (sliceFold String (unpack String b) (λ (_c : U8) → λ (_r : Slice) → λ (acc : String) → acc) s)
+
+      def foldUnpackStrBody : run Π (+ b : Box String) → Π (+ s : Slice) → Nat :=
+        λ (+ b : Box String) → λ (+ s : Slice) →
+          strLen (sliceFold String "" (λ (_c : U8) → λ (_r : Slice) → λ (_acc : String) → unpack String b) s)
+
+      def matchUnpackTok : run Π (b : Box Tok) → Nat :=
+        λ (b : Box Tok) →
+          (λ (t : Tok) →
+            match t motive (λ _ → Nat)
+              | tok n => n) (unpack Tok b)
+
+      def matchUnpackWBool : run Π (b : Box WBool) → Nat :=
+        λ (b : Box WBool) →
+          match (unpack WBool b) motive (λ _ → Nat)
+            | wtrue => 1
+            | wfalse => 0
+
+      def matchUnpackNat : run Π (b : Box Nat) → Nat :=
+        λ (b : Box Nat) →
+          match (unpack Nat b) motive (λ _ → Nat)
+            | 0 => 0
+            | suc k => k
+
+      def letpUnpackPair : run Π (b : Box (U32 × U32)) → U32 :=
+        λ (b : Box (U32 × U32)) →
+          let (x, y) = unpack (U32 × U32) b in
+          (λ (a : U32) → λ (c : U32) → addi a c) x y
+
+      def bufUnpackArgs : run Π (blen : Box U64) → Π (bval : Box I64) → I64 :=
+        λ (blen : Box U64) → λ (bval : Box I64) →
+          withBuf I64 (unpack U64 blen) (unpack I64 bval) I64
+            (λ (buf : Buf I64) →
+              let (o, _b1) = bufGet buf (toU64 0) in
+              match o motive (λ _ → I64)
+                | wsome v => v
+                | wnone => toI64 0)
+
+      -- Bug 4: recursive layout join on sliceFold/bytesFold with spec aliases and inline type match.
+      def foldPairSpec : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          let (x, y) =
+            sliceFold (U32 × State) (toU32 1, toU32 2)
+              (λ (c : U8) → λ (_r : Slice) → λ (acc : U32 × State) →
+                let (a, b) = acc in
+                (addi a (asU32 c), addi b (toU32 1)))
+              s
+          in
+          addi x y
+
+      def foldPairBothSpec : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          let (x, y) =
+            sliceFold (A32 × B32) (toU32 10, toU32 20)
+              (λ (_c : U8) → λ (_r : Slice) → λ (acc : A32 × B32) →
+                let (a, b) = acc in
+                (addi a (toU32 1), addi b (toU32 2)))
+              s
+          in
+          addi x y
+
+      def foldOptSpecSome : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          match
+            (sliceFold (Opt MyElem) (wsome (toU32 5))
+              (λ (_c : U8) → λ (_r : Slice) → λ (acc : Opt MyElem) → acc)
+              s) motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 0
+
+      def foldInlineMatchTy : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          sliceFold (match wtrue motive (λ _ → Type) | wtrue => U32 | wfalse => U64)
+            (toU32 3)
+            (λ (_c : U8) → λ (_r : Slice) → λ (acc : U32) → addi acc (toU32 1))
+            s
+
+      -- Nit 2: direct match scrutinee over wnone-only withBuf and wnone-only match.
+      def matchDirectWbNone : run U32 :=
+        match (withBuf U32 (toU64 2) (toU32 0) (Opt U32) (λ (_b : Buf U32) → wnone))
+          motive (λ _ → U32)
+          | wsome v => v
+          | wnone => toU32 77
+
+      def matchDirectWbLetpNone : run U32 :=
+        match (withBuf U32 (toU64 3) (toU32 9) (Opt U32)
+          (λ (b : Buf U32) → let (_n, _b1) = bufLen b in wnone))
+          motive (λ _ → U32)
+          | wsome v => v
+          | wnone => toU32 88
+
+      def matchDirectWbNestedOptNone : run U32 :=
+        match (withBuf U32 (toU64 2) (toU32 0) (Opt (Opt U32)) (λ (_b : Buf U32) → wnone))
+          motive (λ _ → U32)
+          | wsome inner =>
+            (match inner motive (λ _ → U32)
+              | wsome v => v
+              | wnone => toU32 1)
+          | wnone => toU32 99
+
+      def matchDirectMatchNone : run Π (flg : WBool) → U32 :=
+        λ (flg : WBool) →
+          match (match flg motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wnone) motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 66
+
+      def mkBoxStr : run Π (s : String) → Box String := λ (s : String) → box s
+      def mkBoxTok : run Π (n : Nat) → Box Tok := λ (n : Nat) → box (tok n)
+      def mkBoxWBool : run Π (b : WBool) → Box WBool := λ (b : WBool) → box b
+      def mkBoxNat : run Π (n : Nat) → Box Nat := λ (n : Nat) → box n
+      def mkBoxPair : run Π (a : U32) → Π (b : U32) → Box (U32 × U32) :=
+        λ (a : U32) → λ (b : U32) → box (a, b)
+      def mkBoxU64 : run Π (n : U64) → Box U64 := λ (n : U64) → box n
+      def mkBoxI64 : run Π (n : I64) → Box I64 := λ (n : I64) → box n
+      """
+
+      pos_path = write_muro!(dir, "fix7_pos.muro", pos_src)
+      assert :ok = Muro.check_file(pos_path)
+
+      for {tag, opts, pref} <- [
+            {"plain", [nif: false], ""},
+            {"pref", [nif: false, c_prefix: "p_"], "p_"}
+          ] do
+        sub = Path.join(dir, tag)
+        File.mkdir_p!(sub)
+        sp = Path.join(sub, "fix7_pos.muro")
+        File.write!(sp, pos_src)
+        assert {:ok, [hp, cp]} = Muro.emit_c(sp, opts)
+
+        main_path = Path.join(sub, "main.c")
+
+        File.write!(
+          main_path,
+          """
+          #include <assert.h>
+          #include <stdint.h>
+          #include "#{Path.basename(hp)}"
+
+          int main(void) {
+            const uint8_t raw[3] = {1, 2, 3};
+            muro__slice s = muro__slice_of(raw, 3);
+            assert(#{pref}readOut(#{pref}step0(s)) == 3);
+
+            const uint8_t txt[4] = {'m', 'u', 'r', 'o'};
+            muro__str st = {txt, 4};
+            assert(#{pref}foldUnpackStr(#{pref}mkBoxStr(st), s) == 4);
+            assert(#{pref}foldUnpackStrBody(#{pref}mkBoxStr(st), s) == 4);
+            assert(#{pref}matchUnpackTok(#{pref}mkBoxTok(42)) == 42);
+            assert(#{pref}matchUnpackWBool(#{pref}mkBoxWBool(1)) == 1);
+            assert(#{pref}matchUnpackWBool(#{pref}mkBoxWBool(0)) == 0);
+            assert(#{pref}matchUnpackNat(#{pref}mkBoxNat(10)) == 9);
+            assert(#{pref}letpUnpackPair(#{pref}mkBoxPair(11, 31)) == 42);
+            assert(#{pref}bufUnpackArgs(#{pref}mkBoxU64(2), #{pref}mkBoxI64(-7)) == -7);
+
+            assert(#{pref}foldPairSpec(s) == 12);
+            assert(#{pref}foldPairBothSpec(s) == 39);
+            assert(#{pref}foldOptSpecSome(s) == 5);
+            assert(#{pref}foldInlineMatchTy(s) == 6);
+
+            assert(#{pref}matchDirectWbNone() == 77);
+            assert(#{pref}matchDirectWbLetpNone() == 88);
+            assert(#{pref}matchDirectWbNestedOptNone() == 99);
+            assert(#{pref}matchDirectMatchNone(1) == 66);
+            assert(#{pref}matchDirectMatchNone(0) == 66);
+            return 0;
+          }
+          """
+        )
+
+        bin = Path.join(sub, "bin")
+        assert :ok = cc!(sub, [Path.basename(cp), "main.c"], bin)
+        assert {"", 0} = System.cmd(bin, [], stderr_to_stdout: true)
+      end
+
+      # Bug 4 + Nit 2 cross-backend check (non-Buf book across C, Rust, Zig, JS, and Go).
+      xback_src = """
+      def State : spec Type := U32
+      def A32 : spec Type := U32
+      def B32 : spec Type := U32
+      def MyElem : spec Type := U32
+
+      def a6 : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          let (x, y) =
+            sliceFold (U32 × State) (toU32 1, toU32 2)
+              (λ (c : U8) → λ (_r : Slice) → λ (acc : U32 × State) →
+                let (a, b) = acc in
+                (addi a (asU32 c), addi b (toU32 1)))
+              s
+          in
+          addi x y
+
+      def e2 : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          let (x, y) =
+            sliceFold (A32 × B32) (toU32 1, toU32 2)
+              (λ (_c : U8) → λ (_r : Slice) → λ (acc : A32 × B32) →
+                let (a, b) = acc in
+                (addi a (toU32 1), addi b (toU32 1)))
+              s
+          in
+          addi x y
+
+      def a8 : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          match
+            (sliceFold (Opt MyElem) (wsome (toU32 1))
+              (λ (_c : U8) → λ (_r : Slice) → λ (acc : Opt MyElem) → acc)
+              s) motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 0
+
+      def e1 : run Π (+ s : Slice) → U32 :=
+        λ (+ s : Slice) →
+          sliceFold (match wtrue motive (λ _ → Type) | wtrue => U32 | wfalse => U64)
+            (toU32 0)
+            (λ (_c : U8) → λ (_r : Slice) → λ (acc : U32) → addi acc (toU32 1))
+            s
+
+      def nit2_match_none : run Π (flg : WBool) → U32 :=
+        λ (flg : WBool) →
+          match (match flg motive (λ _ → Opt U32)
+            | wtrue => wnone
+            | wfalse => wnone) motive (λ _ → U32)
+            | wsome v => v
+            | wnone => toU32 77
+      """
+
+      xback_path = write_muro!(dir, "fix7_xback.muro", xback_src)
+      assert :ok = Muro.check_file(xback_path)
+      assert {:ok, [_xh, _xc]} = Muro.emit_c(xback_path, nif: false)
+      assert {:ok, [_xrs]} = Muro.emit_rust(xback_path)
+      assert {:ok, [_xzig]} = Muro.emit_zig(xback_path)
+      assert {:ok, _xjs} = Muro.emit_js(xback_path)
+      assert {:ok, [_xgo]} = Muro.emit_go(xback_path)
+
+      # Bug 2 + Bug 3 negative refusal regressions (plain and prefixed C).
+      # Never emit uncompilable C; every invalid slot/Opt/alias crossing is refused cleanly.
+      neg_cases = [
+        {"l1_box_pairu_z", "c:unboxed: run go: unboxed value in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         unboxed data PairU : Type where
+           mkP : U32 → U32 → PairU
+
+         def go : run Π (b : Box PairU) → Π (+ s : Slice) → PairU :=
+           λ (b : Box PairU) → λ (+ s : Slice) →
+             match b motive (λ _ → PairU)
+               | box p => sliceFold PairU p (λ (_c : U8) → λ (_r : Slice) → λ (acc : PairU) → acc) s
+         """},
+        {"l8_box_pairu_z_bytesfold", "c:unboxed: run go: unboxed value in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         unboxed data PairU : Type where
+           mkP : U32 → U32 → PairU
+
+         def go : run Π (b : Box PairU) → Π (+ s : Bytes) → PairU :=
+           λ (b : Box PairU) → λ (+ s : Bytes) →
+             match b motive (λ _ → PairU)
+               | box p => bytesFold PairU p (λ (_c : U8) → λ (_r : Slice) → λ (acc : PairU) → acc) s
+         """},
+        {"l4_box_opt_z", "c:unsupported: run go: Opt in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         def go : run Π (b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
+           λ (b : Box (Opt U32)) → λ (+ s : Slice) →
+             match b motive (λ _ → Opt U32)
+               | box o => sliceFold (Opt U32) o (λ (_c : U8) → λ (_r : Slice) → λ (acc : Opt U32) → acc) s
+         """},
+        {"u3_loop_body_unpack_opt", "c:unsupported: run go: Opt in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+           λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
+
+         def go : run Π (+ b : Box (Opt U32)) → Π (+ s : Slice) → Opt U32 :=
+           λ (+ b : Box (Opt U32)) → λ (+ s : Slice) →
+             sliceFold (Opt U32) wnone
+               (λ (_c : U8) → λ (_r : Slice) → λ (_acc : Opt U32) → unpack (Opt U32) b) s
+         """},
+        {"u4_loop_z_unpack_buf", "c:unboxed: run go: buffer in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+           λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
+
+         def go : run Π (bb : Box (Buf U32)) → Π (+ s : Slice) → Buf U32 :=
+           λ (bb : Box (Buf U32)) → λ (+ s : Slice) →
+             sliceFold (Buf U32) (unpack (Buf U32) bb)
+               (λ (_c : U8) → λ (_r : Slice) → λ (acc : Buf U32) → acc) s
+         """},
+        {"u1_loop_body_unpack_pairu", "c:unboxed: run go: unboxed value in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         unboxed data PairU : Type where
+           mkP : U32 → U32 → PairU
+
+         def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+           λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
+
+         def go : run Π (+ b : Box PairU) → Π (+ s : Slice) → PairU :=
+           λ (+ b : Box PairU) → λ (+ s : Slice) →
+             sliceFold PairU (mkP (toU32 1) (toU32 2))
+               (λ (_c : U8) → λ (_r : Slice) → λ (_acc : PairU) → unpack PairU b) s
+         """},
+        {"u2_loop_let_unpack_pairu", "c:unboxed: run go: unboxed value in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         unboxed data PairU : Type where
+           mkP : U32 → U32 → PairU
+
+         def unpack : run Π (-A : Type) → Π (b : Box A) → A :=
+           λ (-A : Type) → λ (b : Box A) → match b motive (λ _ → A) | box x => x
+
+         def go : run Π (+ b : Box PairU) → Π (+ s : Slice) → PairU :=
+           λ (+ b : Box PairU) → λ (+ s : Slice) →
+             sliceFold PairU (mkP (toU32 1) (toU32 2))
+               (λ (_c : U8) → λ (_r : Slice) → λ (_acc : PairU) →
+                 (λ (q : PairU) → q) (unpack PairU b)) s
+         """},
+        {"bug2_poly_alias_data", "c:unsupported: type WrapIdA: Opt of polymorphic payload",
+         """
+         def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+
+         data WrapIdA (A : Type) : Type where
+           mk : Opt (IdTy A) → WrapIdA A
+
+         def ok : run Nat := 0
+         """},
+        {"bug2_shadow_alias_data", "c:unsupported: type ShadowOpt: Opt of polymorphic payload",
+         """
+         def Word32 : spec Type := U32
+
+         data ShadowOpt (Word32 : Type) : Type where
+           mk : Opt Word32 → ShadowOpt Word32
+
+         def ok : run Nat := 0
+         """},
+        {"bug2_shadow_alias_run", "c:unsupported: run shadowRun: Opt of polymorphic payload",
+         """
+         def Word32 : spec Type := U32
+
+         def shadowRun : run Π (-Word32 : Type) → Π (o : Opt Word32) → Opt Word32 :=
+           λ (-Word32 : Type) → λ (o : Opt Word32) → o
+         """},
+        {"bug2_poly_alias_run", "c:unsupported: run idOptId: Opt of polymorphic payload",
+         """
+         def IdTy : spec Π (A : Type) → Type := λ (A : Type) → A
+
+         def idOptId : run Π (-A : Type) → Π (o : Opt (IdTy A)) → Opt (IdTy A) :=
+           λ (-A : Type) → λ (o : Opt (IdTy A)) → o
+         """},
+        {"bug2_body_slot_poly_opt", "c:unsupported: run bodyPoly: Opt in a polymorphic slot",
+         """
+         data Box (A : Type) : Type where
+           box : A → Box A
+
+         def bodyPoly : run Π (-A : Type) → Π (b : Box (Opt A)) → U32 :=
+           λ (-A : Type) → λ (b : Box (Opt A)) →
+             match b motive (λ _ → U32)
+               | box o => (λ (_x : Opt A) → toU32 0) o
+         """},
+        {"bug2_match_opt_word32", "c:unsupported: run badMatch: Opt of polymorphic payload",
+         """
+         def Word32 : spec Type := U32
+
+         def badMatch : run Π (o : Opt Word32) → U32 :=
+           λ (o : Opt Word32) →
+             match o motive (λ _ → U32)
+               | wsome v => v
+               | wnone => toU32 0
+         """},
+        {"bug2_direct_wb_opt_word32", "c:unsupported: run badWb: Opt of polymorphic payload",
+         """
+         def Word32 : spec Type := U32
+
+         def badWb : run U32 :=
+           match (withBuf U32 (toU64 2) (toU32 0) (Opt Word32) (λ (_b : Buf U32) → wnone))
+             motive (λ _ → U32)
+             | wsome v => v
+             | wnone => toU32 77
+         """}
+      ]
+
+      for {name, expected, src} <- neg_cases do
+        p = write_muro!(dir, "#{name}.muro", src)
+        assert :ok = Muro.check_file(p)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false)
+        assert {:error, ^expected} = Muro.emit_c(p, nif: false, c_prefix: "p_")
+      end
+    end
   end
 end

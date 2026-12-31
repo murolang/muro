@@ -563,6 +563,19 @@ defmodule Muro.IR do
     apply(st, f, [{a, ctx} | args], ctx, k)
   end
 
+  defp apply(st, {:ann, e, ty}, [], ctx, k) do
+    with {:ok, ee} <- apply(st, e, [], ctx, k) do
+      if opt_lay_has_opaque?(ee.lay) do
+        case fold_acc_layout(st_for_ctx(st, ctx), ty, ee.lay) do
+          {:ok, lay} -> {:ok, %{ee | lay: lay}}
+          {:error, _} -> {:ok, ee}
+        end
+      else
+        {:ok, ee}
+      end
+    end
+  end
+
   defp apply(st, {:ann, e, _}, args, ctx, k), do: apply(st, e, args, ctx, k)
   defp apply(st, {:rwt, _, _, _, t}, args, ctx, k), do: apply(st, t, args, ctx, k)
   defp apply(st, {:rwt, _, _, t}, args, ctx, k), do: apply(st, t, args, ctx, k)
@@ -1499,7 +1512,8 @@ defmodule Muro.IR do
          pay = opt_payload_lay(ee.lay),
          {:ok, {arms, steps, k1}} <- elab_opt_arms(st, bs, pay, ctx, ee.k),
          {:ok, rlay} <- motive_lay(st_for_ctx(st, ctx), mot, ee.lay, mx) do
-      ok(match_tm(st, ee.tm, {:opt, pay}, arms), rlay, ee.steps ++ steps, k1)
+      tm = opt_match_tm(st, ee.tm, pay, arms, ctx)
+      ok(tm, rlay, ee.steps ++ steps, k1)
     end
   end
 
@@ -1678,8 +1692,7 @@ defmodule Muro.IR do
       {:ok, bname, bq, rname, rq, aname, aq, body} ->
         with {:ok, ez} <- elab(st, z, ctx, k),
              {:ok, es} <- elab(st, s, ctx, ez.k),
-             {:ok, tlay} <- layout_of(st_for_ctx(st, ctx), ty) do
-          alay = bind_layout(tlay, ez.lay)
+             {:ok, alay} <- fold_acc_layout(st_for_ctx(st, ctx), ty, ez.lay) do
           caps = fold_captures(body, [bname, rname, aname], ctx)
           id = es.k
 
@@ -1733,12 +1746,12 @@ defmodule Muro.IR do
     with {:ok, ek} <- buf_elem_kind(st_ctx, elem_ty),
          {:ok, elen} <- elab(st, len, ctx, k),
          {:ok, einit} <- elab(st, init, ctx, elen.k),
-         {:ok, rlay} <- layout_of(st_ctx, res_ty),
          {:ok, {bname, bgrade, ebody}} <-
-           elab_withbuf_cb(st, strip_wraps(f), ek, elem_ty, ctx, einit.k) do
+           elab_withbuf_cb(st, strip_wraps(f), ek, elem_ty, ctx, einit.k),
+         {:ok, out_lay} <- fold_acc_layout(st_ctx, res_ty, ebody.lay) do
       ok(
         {:with_buf, ek, elen.tm, einit.tm, bname, bgrade, ebody.tm},
-        bind_layout(rlay, ebody.lay),
+        out_lay,
         elen.steps ++ einit.steps ++ ebody.steps,
         ebody.k
       )
@@ -1799,6 +1812,63 @@ defmodule Muro.IR do
       reason -> {:error, reason}
     end
   end
+
+  defp opt_match_tm(st, scrut, pay, arms, ctx) do
+    if not st.closures and not opt_lay_has_opaque?(pay) and none_only_opt_scrut?(scrut) do
+      tmp = fresh(ctx)
+      {:let, tmp, {:opt, pay}, :affine, scrut, match_tm(st, {:var, tmp}, {:opt, pay}, arms)}
+    else
+      match_tm(st, scrut, {:opt, pay}, arms)
+    end
+  end
+
+  defp opt_lay_has_opaque?(:opaque), do: true
+  defp opt_lay_has_opaque?({:opt, p}), do: opt_lay_has_opaque?(p)
+  defp opt_lay_has_opaque?({:pair, a, b}), do: opt_lay_has_opaque?(a) or opt_lay_has_opaque?(b)
+  defp opt_lay_has_opaque?({:stream, a}), do: opt_lay_has_opaque?(a)
+  defp opt_lay_has_opaque?(_), do: false
+
+  defp none_only_opt_scrut?({:wrd, _, :none, _}), do: true
+  defp none_only_opt_scrut?({:with_buf, _, _, _, _, _, body}), do: none_only_opt_scrut?(body)
+  defp none_only_opt_scrut?({:let, _, _, _, _, body}), do: none_only_opt_scrut?(body)
+  defp none_only_opt_scrut?({:letp, _, _, _, body}), do: none_only_opt_scrut?(body)
+
+  defp none_only_opt_scrut?({:match, _, arms}) when is_list(arms),
+    do: arms != [] and Enum.all?(arms, fn {:arm, _, _, b} -> none_only_opt_scrut?(b) end)
+
+  defp none_only_opt_scrut?({:match, _, _, arms}) when is_list(arms),
+    do: arms != [] and Enum.all?(arms, fn {:arm, _, _, b} -> none_only_opt_scrut?(b) end)
+
+  defp none_only_opt_scrut?(_), do: false
+
+  defp fold_acc_layout(st, ty, zlay) do
+    case layout_of(st, ty) do
+      {:ok, tlay} -> {:ok, join_layout(zlay, tlay)}
+      {:error, "c:unsupported"} -> {:ok, zlay}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp join_layout(:opaque, b), do: b
+  defp join_layout(a, :opaque), do: a
+  defp join_layout({:opt, a}, {:opt, b}), do: {:opt, join_layout(a, b)}
+
+  defp join_layout({:pair, a1, b1}, {:pair, a2, b2}),
+    do: {:pair, join_layout(a1, a2), join_layout(b1, b2)}
+
+  defp join_layout({:stream, a}, {:stream, b}), do: {:stream, join_layout(a, b)}
+
+  defp join_layout({:fn, a1, b1}, {:fn, a2, b2}),
+    do: {:fn, join_layout(a1, a2), join_layout(b1, b2)}
+
+  defp join_layout({:data, n}, {:data, n, args}) when is_list(args), do: {:data, n, args}
+  defp join_layout({:data, n, args}, {:data, n}) when is_list(args), do: {:data, n, args}
+
+  defp join_layout({:data, n, as}, {:data, n, bs})
+       when is_list(as) and is_list(bs) and length(as) == length(bs),
+       do: {:data, n, Enum.zip_with(as, bs, &join_layout/2)}
+
+  defp join_layout(a, _b), do: a
 
   defp strip_wraps({:ann, t, _}), do: strip_wraps(t)
   defp strip_wraps({:rwt, _, _, _, t}), do: strip_wraps(t)

@@ -75,8 +75,11 @@ defmodule Muro.IR.Check do
     funs = Enum.map(funs, &IR.normalize_fun/1)
     closures? = Keyword.get(opts, :closures, closures_image?(funs))
 
+    {by_name, steps_by_name} = fun_maps(funs)
+
     ctx = %{
-      by_name: Map.new(funs, &{&1.name, &1}),
+      by_name: by_name,
+      steps_by_name: steps_by_name,
       book: Keyword.get(opts, :book),
       closures: closures?
     }
@@ -101,12 +104,25 @@ defmodule Muro.IR.Check do
   # name, the book, and whether the image is the closures image.
   def layout_ctx(funs, opts \\ []) when is_list(funs) do
     funs = Enum.map(funs, &IR.normalize_fun/1)
+    {by_name, steps_by_name} = fun_maps(funs)
 
     %{
-      by_name: Map.new(funs, &{&1.name, &1}),
+      by_name: by_name,
+      steps_by_name: steps_by_name,
       book: Keyword.get(opts, :book),
       closures: Keyword.get(opts, :closures, closures_image?(funs))
     }
+  end
+
+  # Keep source runs (`by_name`) and generated stream/fold steps
+  # (`steps_by_name`) separate so a source run named `step0` never
+  # shadows a generated `step0` fold step, while still falling back to
+  # any matching function in hand-built IR unit tests.
+  defp fun_maps(funs) do
+    all = Map.new(funs, &{&1.name, &1})
+    source = for f <- funs, not Map.get(f, :generated, false), into: %{}, do: {f.name, f}
+    generated = for f <- funs, Map.get(f, :generated, false), into: %{}, do: {f.name, f}
+    {Map.merge(all, source), Map.merge(all, generated)}
   end
 
   @doc false
@@ -616,7 +632,7 @@ defmodule Muro.IR.Check do
     {ps, es} = check_seq(tms, env, fun, ctx)
 
     step_err =
-      if Map.has_key?(ctx.by_name, step),
+      if Map.has_key?(ctx.steps_by_name, step),
         do: [],
         else: ["#{fun.name}: unknown stream step #{step}"]
 
@@ -628,7 +644,7 @@ defmodule Muro.IR.Check do
     {ps, es} = check_seq(tms, env, fun, ctx)
 
     step_err =
-      if Map.has_key?(ctx.by_name, step),
+      if Map.has_key?(ctx.steps_by_name, step),
         do: [],
         else: ["#{fun.name}: unknown fold step #{step}"]
 
@@ -1082,7 +1098,7 @@ defmodule Muro.IR.Check do
   # generated step. A non-Data capture that mentions a linear or affine
   # variable would be copied, as in a `:reuse` call argument.
   defp cap_errors(fun, caps, step, env, ctx) do
-    case Map.fetch(ctx.by_name, step) do
+    case Map.fetch(ctx.steps_by_name, step) do
       :error ->
         []
 
@@ -1598,7 +1614,7 @@ defmodule Muro.IR.Check do
   end
 
   defp infer({:bfold, step, _, z, _}, env, ctx),
-    do: join_lay(call_ret(ctx, step), infer(z, env, ctx))
+    do: join_lay(step_ret(ctx, step), infer(z, env, ctx))
 
   defp infer({:loop, _, _, _, {_, lay, _}, _, _, _, _}, _env, _ctx), do: lay
   defp infer({:inout, name, _}, _env, ctx), do: call_ret(ctx, name)
@@ -1731,11 +1747,13 @@ defmodule Muro.IR.Check do
     infer(tm, env1, ctx)
   end
 
-  defp check_withbuf_ret({:let, x, lay, _g, _v, b}, env, fun, ctx) when is_binary(x) do
-    check_withbuf_ret(b, Map.put(env, x, %{grade: :reuse, lay: lay}), fun, ctx)
+  defp check_withbuf_ret(tm, env, fun, ctx), do: check_withbuf_ret(tm, env, fun, ctx, true)
+
+  defp check_withbuf_ret({:let, x, lay, _g, _v, b}, env, fun, ctx, top?) when is_binary(x) do
+    check_withbuf_ret(b, Map.put(env, x, %{grade: :reuse, lay: lay}), fun, ctx, top?)
   end
 
-  defp check_withbuf_ret({:letp, a, b, e, body}, env, fun, ctx) do
+  defp check_withbuf_ret({:letp, a, b, e, body}, env, fun, ctx, top?) do
     {alay, blay} =
       case infer(e, env, ctx) do
         {:pair, x, y} -> {x, y}
@@ -1747,33 +1765,54 @@ defmodule Muro.IR.Check do
       |> Map.put(a, %{grade: :reuse, lay: alay})
       |> Map.put(b, %{grade: :reuse, lay: blay})
 
-    check_withbuf_ret(body, env1, fun, ctx)
+    check_withbuf_ret(body, env1, fun, ctx, top?)
   end
 
-  defp check_withbuf_ret({:match, s, arms}, env, fun, ctx) when is_list(arms) and arms != [] do
-    check_withbuf_arms(arms, infer(s, env, ctx), env, fun, ctx)
-  end
-
-  defp check_withbuf_ret({:match, s, lay, arms}, env, fun, ctx)
+  defp check_withbuf_ret({:match, s, arms}, env, fun, ctx, top?)
        when is_list(arms) and arms != [] do
-    check_withbuf_arms(arms, join_lay(infer(s, env, ctx), lay), env, fun, ctx)
+    check_withbuf_arms(arms, infer(s, env, ctx), env, fun, ctx, top?)
   end
 
-  defp check_withbuf_ret({:with_buf, elem, _len, _init, bname, bgrade, body}, env, fun, ctx)
+  defp check_withbuf_ret({:match, s, lay, arms}, env, fun, ctx, top?)
+       when is_list(arms) and arms != [] do
+    check_withbuf_arms(arms, join_lay(infer(s, env, ctx), lay), env, fun, ctx, top?)
+  end
+
+  defp check_withbuf_ret({:with_buf, elem, _len, _init, bname, bgrade, body}, env, fun, ctx, top?)
        when is_binary(bname) do
-    check_withbuf_ret(body, Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}), fun, ctx)
+    check_withbuf_ret(
+      body,
+      Map.put(env, bname, %{grade: bgrade, lay: {:buf, elem}}),
+      fun,
+      ctx,
+      top?
+    )
   end
 
-  defp check_withbuf_ret({:wrd, _, :none, _}, _env, _fun, _ctx), do: []
+  defp check_withbuf_ret({:wrd, _, :none, _}, _env, _fun, _ctx, _top?), do: []
 
-  defp check_withbuf_ret(tm, env, fun, ctx) do
+  defp check_withbuf_ret({:pair, a, b}, env, fun, ctx, _top?) do
+    check_withbuf_ret(a, env, fun, ctx, false) ++ check_withbuf_ret(b, env, fun, ctx, false)
+  end
+
+  defp check_withbuf_ret({:wrd, _, :some, [x]}, env, fun, ctx, _top?) do
+    check_withbuf_ret(x, env, fun, ctx, false)
+  end
+
+  defp check_withbuf_ret(tm, env, fun, ctx, top?) do
     ret_lay = infer(tm, env, ctx)
 
     cond do
       contains_buf_lay?(ret_lay, ctx) ->
         ["#{fun.name}: withBuf result contains a buffer"]
 
-      ret_lay not in [:unknown, :opaque] and not data_lay?(ret_lay, ctx) ->
+      ret_lay == :unknown ->
+        []
+
+      ret_lay == :opaque and top? ->
+        []
+
+      not data_lay?(ret_lay, ctx) ->
         ["#{fun.name}: withBuf result layout #{inspect(ret_lay)} is not Data"]
 
       true ->
@@ -1781,7 +1820,7 @@ defmodule Muro.IR.Check do
     end
   end
 
-  defp check_withbuf_arms(arms, scrut_lay, env, fun, ctx) do
+  defp check_withbuf_arms(arms, scrut_lay, env, fun, ctx, top?) do
     Enum.flat_map(arms, fn {:arm, tag, names, tm} ->
       lays = arm_field_lays(scrut_lay, tag, names, ctx)
 
@@ -1791,7 +1830,7 @@ defmodule Muro.IR.Check do
           Map.put(env, n, %{grade: :reuse, lay: lay})
         end)
 
-      check_withbuf_ret(tm, env1, fun, ctx)
+      check_withbuf_ret(tm, env1, fun, ctx, top?)
     end)
   end
 
@@ -1820,6 +1859,13 @@ defmodule Muro.IR.Check do
 
   defp call_ret(ctx, name) do
     case Map.fetch(ctx.by_name, name) do
+      {:ok, fun} -> fun.ret
+      :error -> :unknown
+    end
+  end
+
+  defp step_ret(ctx, name) do
+    case Map.fetch(ctx.steps_by_name, name) do
       {:ok, fun} -> fun.ret
       :error -> :unknown
     end

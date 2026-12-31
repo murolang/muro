@@ -794,6 +794,137 @@ defmodule Muro.IRCheckTest do
     assert :ok = Check.check([ok, step], closures: true)
   end
 
+  test "source run named step0 does not collide with generated fold or stream step0" do
+    src = """
+    data Out : Type where
+      out : U64 → Out
+
+    def count : run Π (+ s : Slice) → U64 :=
+      λ (+ s : Slice) →
+        sliceFold U64 (toU64 0)
+          (λ (_b : U8) → λ (_r : Slice) → λ (acc : U64) → addi acc (toU64 1))
+          s
+
+    def nats : run Π (n : Nat) → Stream Nat :=
+      λ (n : Nat) → unfold n (λ (+ k : Nat) → (k, suc k))
+
+    def step0 : run Π (+ s : Slice) → Out :=
+      λ (+ s : Slice) → out (count s)
+    """
+
+    {:ok, book} = load_source(src)
+    erased = Muro.Grade.erase_book(book)
+
+    for closures? <- [false, true] do
+      assert {:ok, funs} = Muro.IR.elaborate(erased, closures: closures?)
+      assert Enum.any?(funs, &(&1.name == "step0" and Map.get(&1, :generated, false)))
+      assert Enum.any?(funs, &(&1.name == "step0" and not Map.get(&1, :generated, false)))
+      assert :ok == Check.check(funs, book: erased, closures: closures?)
+      assert :ok == Muro.IR.Rep.check(funs, erased)
+    end
+  end
+
+  test "withBuf result check accepts nested wnone in pairs and wsome while rejecting opaque or buffer escapes" do
+    src = """
+    def pairNone : run Opt U32 × U32 :=
+      withBuf U32 (toU64 2) (toU32 0) (Opt U32 × U32)
+        (λ (_b : Buf U32) → (wnone, toU32 1))
+
+    def pairMatchNone : run Π (flg : WBool) → Opt U32 × U32 :=
+      λ (flg : WBool) →
+        withBuf U32 (toU64 2) (toU32 0) (Opt U32 × U32)
+          (λ (_b : Buf U32) →
+            (match flg motive (λ _ → Opt U32)
+              | wtrue => wnone
+              | wfalse => wsome (toU32 5), toU32 1))
+    """
+
+    {:ok, book} = load_source(src)
+    erased = Muro.Grade.erase_book(book)
+
+    for closures? <- [false, true] do
+      assert {:ok, funs} = Muro.IR.elaborate(erased, closures: closures?)
+      assert :ok == Check.check(funs, book: erased, closures: closures?)
+    end
+
+    {:ok, eval_funs} = Muro.IR.elaborate(erased, closures: false)
+
+    assert {:ok, {:pair, :none, {:word, :u32, 1}}} =
+             Muro.IR.Eval.call(eval_funs, "pairNone", [])
+
+    # Nested wsome wnone inside withBuf is also accepted by Check.check.
+    nested_some_none = [
+      fun(
+        "nested_some_none",
+        [],
+        {:opt, {:opt, :u32}},
+        {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []}, {:wrd, :u32, {:lit, :u32, 0}, []},
+         "b", :affine, {:wrd, {:opt, :opaque}, :some, [{:wrd, :u8, :none, []}]}}
+      )
+    ]
+
+    assert :ok == Check.check(nested_some_none)
+
+    # Negative: buffer escape in pair component 2 after wnone.
+    bad_buf_pair = [
+      fun(
+        "bad_buf_pair",
+        [],
+        {:pair, {:opt, :u32}, {:buf, :u32}},
+        {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []}, {:wrd, :u32, {:lit, :u32, 0}, []},
+         "b", :affine, {:pair, {:wrd, :u8, :none, []}, {:var, "b"}}}
+      )
+    ]
+
+    assert {:error, errs} = Check.check(bad_buf_pair)
+    assert Enum.any?(errs, &String.contains?(&1, "withBuf result contains a buffer"))
+
+    # Negative: polymorphic {:opt, :opaque} variable in a pair.
+    bad_poly_pair = [
+      fun(
+        "bad_poly_pair",
+        [{"o", {:opt, :opaque}, :affine}],
+        {:pair, {:opt, :opaque}, :u32},
+        {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []}, {:wrd, :u32, {:lit, :u32, 0}, []},
+         "b", :affine, {:pair, {:var, "o"}, {:wrd, :u32, {:lit, :u32, 1}, []}}}
+      )
+    ]
+
+    assert {:error, errs} = Check.check(bad_poly_pair)
+
+    assert Enum.any?(
+             errs,
+             &String.contains?(&1, "withBuf result layout {:opt, :opaque} is not Data")
+           )
+
+    # Negative: opaque variable inside a pair or wsome.
+    bad_opaque_pair = [
+      fun(
+        "bad_opaque_pair",
+        [{"a", :opaque, :affine}],
+        {:pair, :opaque, :u32},
+        {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []}, {:wrd, :u32, {:lit, :u32, 0}, []},
+         "b", :affine, {:pair, {:var, "a"}, {:wrd, :u32, {:lit, :u32, 1}, []}}}
+      )
+    ]
+
+    assert {:error, errs} = Check.check(bad_opaque_pair)
+    assert Enum.any?(errs, &String.contains?(&1, "withBuf result layout :opaque is not Data"))
+
+    bad_opaque_some = [
+      fun(
+        "bad_opaque_some",
+        [{"a", :opaque, :affine}],
+        {:opt, :opaque},
+        {:with_buf, :u32, {:wrd, :u64, {:lit, :u64, 2}, []}, {:wrd, :u32, {:lit, :u32, 0}, []},
+         "b", :affine, {:wrd, :opaque, :some, [{:var, "a"}]}}
+      )
+    ]
+
+    assert {:error, errs} = Check.check(bad_opaque_some)
+    assert Enum.any?(errs, &String.contains?(&1, "withBuf result layout :opaque is not Data"))
+  end
+
   # Isolated, this test is about 10s. In a parallel mix test it can exceed
   # 60s while loading the corpus, even after the tokeniser is linear.
   @tag timeout: 180_000

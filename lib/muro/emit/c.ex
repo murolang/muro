@@ -1047,7 +1047,9 @@ defmodule Muro.Emit.C do
       |> Map.put(:io_alias, MapSet.new([target]))
       |> Map.put(:f32_def, fun.name)
 
-    with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, ret) do
+    with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, ret),
+         {:ok, expr} <-
+           if(expr == "(*#{ptr})", do: {:ok, expr}, else: fit_ok(expr, lay, ret, st)) do
       expr = as_ret(expr, lay, fun.ret)
 
       discards =
@@ -1279,21 +1281,26 @@ defmodule Muro.Emit.C do
 
   defp emit_ir0({:letp, a, b, {:buf_get, buf, idx}, body}, env, st, expect) do
     with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st),
-         {:ok, {pi, ei, _, st}} <- emit_ir(idx, env, st, "uint64_t ") do
+         {:ok, {pi, ei, ilay, st}} <- emit_ir(idx, env, st, "uint64_t "),
+         {:ok, ei} <- fit_ok(ei, ilay, "uint64_t ", st) do
       fuse_buf_read(a, b, ek, pb, eb, pi, ei, nil, nil, body, env, st, expect)
     end
   end
 
   defp emit_ir0({:letp, a, b, {:buf_swap, buf, idx, val}, body}, env, st, expect) do
     with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st),
-         {:ok, {pi, ei, _, st}} <- emit_ir(idx, env, st, "uint64_t "),
-         {:ok, {pv, ev, _, st}} <- emit_ir(val, env, st, ctype(ek, st.book, st.prefix)) do
+         ety = ctype(ek, st.book, st.prefix),
+         {:ok, {pi, ei, ilay, st}} <- emit_ir(idx, env, st, "uint64_t "),
+         {:ok, ei} <- fit_ok(ei, ilay, "uint64_t ", st),
+         {:ok, {pv, ev, vlay, st}} <- emit_ir(val, env, st, ety),
+         {:ok, ev} <- fit_ok(ev, vlay, ety, st) do
       fuse_buf_read(a, b, ek, pb, eb, pi, ei, pv, ev, body, env, st, expect)
     end
   end
 
   defp emit_ir0({:letp, a, b, e, body}, env, st, expect) do
     with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, pair_ptr()),
+         {:ok, ex} <- fit_ok(ex, elay, pair_ptr(), st),
          {la, lb} = pair_halves(elay) |> then(fn {x, y} -> {slot_lay(x), slot_lay(y)} end),
          :ok <- letp_halves_ok(la, lb, st) do
       {sname, st} = news(st)
@@ -1324,7 +1331,8 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:uncons, e}, env, st, _expect) do
-    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, stream_ptr()) do
+    with {:ok, {pre, ex, elay, st}} <- emit_ir(e, env, st, stream_ptr()),
+         {:ok, ex} <- fit_ok(ex, elay, stream_ptr(), st) do
       {sname, st} = news(st)
       {pname, st} = news(st)
       {hname, st} = news(st)
@@ -1399,9 +1407,12 @@ defmodule Muro.Emit.C do
     d = Map.get(st, :dest)
     saved_lay = Map.get(st, :scrut_lay)
 
+    sty = scrut_ty(kind, st.book, st.prefix)
+
     with :ok <- value_slot_scrut(kind, slay, st),
-         {:ok, {pre, ex, _lay, st}} <-
-           emit_ir(scrut, env, Map.put(st, :dest, nil), scrut_ty(kind, st.book, st.prefix)),
+         {:ok, {pre, ex, elay, st}} <-
+           emit_ir(scrut, env, Map.put(st, :dest, nil), sty),
+         {:ok, ex} <- fit_ok(ex, elay, sty, st),
          {:ok, {stmt, name, st}} <-
            emit_switch(
              kind,
@@ -1599,20 +1610,22 @@ defmodule Muro.Emit.C do
   end
 
   defp emit_ir0({:bfold, step, caps, z, s}, env, st, _expect) do
+    ret_lay = fold_ret(st, step)
+    cty = ctype(ret_lay, st.book, st.prefix)
+
     with {:ok, st} <- ensure_fold_step(step, st),
-         {:ok, {cpre, cexs, st}} <- emit_cap_list(caps, env, st),
-         {:ok, {pz, ez, lay, st}} <-
-           emit_ir(z, env, st, ctype(fold_ret(st, step), st.book, st.prefix)),
+         {:ok, {cpre, cexs, st}} <- emit_cap_list(step, caps, env, st),
+         {:ok, {pz, ez, zlay, st}} <- emit_ir(z, env, st, cty),
+         {:ok, ez} <- fit_ok(ez, zlay, cty, st),
          {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()) do
       {acc, st} = news(st)
       {cur, st} = news(st)
       {b, st} = news(st)
       {rest, st} = news(st)
-      cty = ctype(lay, st.book, st.prefix)
       sl = g("slice")
       call = Enum.join(cexs ++ [b, rest, acc], ", ")
 
-      with {:ok, {stop, st}} <- fold_stop(step, acc, lay, env, st) do
+      with {:ok, {stop, st}} <- fold_stop(step, acc, ret_lay, env, st) do
         loop = """
         #{cty}#{acc} = #{ez};
         #{sl} #{cur} = #{es};
@@ -1624,7 +1637,7 @@ defmodule Muro.Emit.C do
         }
         """
 
-        {:ok, {squash([cpre, pz, ps, loop]), acc, lay, st}}
+        {:ok, {squash([cpre, pz, ps, loop]), acc, ret_lay, st}}
       end
     end
   end
@@ -1681,10 +1694,12 @@ defmodule Muro.Emit.C do
 
   defp emit_ir0({:buf_set, buf, idx, val}, env, st, _expect) do
     with {:ok, ek, pb, eb, st} <- emit_buf_operand(buf, env, st),
-         {:ok, {pi, ei, _, st}} <- emit_ir(idx, env, st, "uint64_t "),
-         {:ok, {pv, ev, _, st}} <- emit_ir(val, env, st, ctype(ek, st.book, st.prefix)) do
+         ety = ctype(ek, st.book, st.prefix),
+         {:ok, {pi, ei, ilay, st}} <- emit_ir(idx, env, st, "uint64_t "),
+         {:ok, ei} <- fit_ok(ei, ilay, "uint64_t ", st),
+         {:ok, {pv, ev, vlay, st}} <- emit_ir(val, env, st, ety),
+         {:ok, ev} <- fit_ok(ev, vlay, ety, st) do
       bty = ctype({:buf, ek}, st.book, st.prefix)
-      ety = ctype(ek, st.book, st.prefix)
       {tb, st} = news(st)
       {ti, st} = news(st)
       {tv, st} = news(st)
@@ -1770,8 +1785,10 @@ defmodule Muro.Emit.C do
     ety = ctype(elem, st.book, st.prefix)
     cel = cty(elem)
 
-    with {:ok, {plen, elen, _, st}} <- emit_ir(len, env, st, "uint64_t "),
-         {:ok, {pinit, einit, _, st}} <- emit_ir(init, env, st, ety) do
+    with {:ok, {plen, elen, llay, st}} <- emit_ir(len, env, st, "uint64_t "),
+         {:ok, elen} <- fit_ok(elen, llay, "uint64_t ", st),
+         {:ok, {pinit, einit, ilay, st}} <- emit_ir(init, env, st, ety),
+         {:ok, einit} <- fit_ok(einit, ilay, ety, st) do
       {t_len, st} = news(st)
       {t_init, st} = news(st)
       {t_raw, st} = news(st)
@@ -1820,7 +1837,10 @@ defmodule Muro.Emit.C do
   defp emit_buf_operand(buf, env, st) do
     case lay_of(buf, env, st) do
       {:buf, ek} = lay when ek in [:u8, :u32, :u64, :i64] ->
-        with {:ok, {pre, ex, _, st}} <- emit_ir(buf, env, st, ctype(lay, st.book, st.prefix)) do
+        bty = ctype(lay, st.book, st.prefix)
+
+        with {:ok, {pre, ex, elay, st}} <- emit_ir(buf, env, st, bty),
+             {:ok, ex} <- fit_ok(ex, elay, bty, st) do
           {:ok, ek, pre, ex, st}
         end
 
@@ -1860,7 +1880,8 @@ defmodule Muro.Emit.C do
     cap_tys = Enum.map(caps, fn {_n, lay, _g, _tm} -> ctype(lay, st.book, st.prefix) end)
 
     with {:ok, {cpres, cexs, st}} <- emit_args(Enum.map(caps, &elem(&1, 3)), cap_tys, env, st),
-         {:ok, {pz, ez, _zlay, st}} <- emit_ir(z, env, st, cty),
+         {:ok, {pz, ez, zlay, st}} <- emit_ir(z, env, st, cty),
+         {:ok, ez} <- fit_ok(ez, zlay, cty, st),
          {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()) do
       {accv, st} = news(st)
       {cur, st} = news(st)
@@ -2669,10 +2690,12 @@ defmodule Muro.Emit.C do
     Enum.reduce_while(slots, {:ok, [], [], st}, fn {_n, _f, tm, _lay}, {:ok, pres, exprs, st} ->
       case emit_ir(tm, env, st, "void *") do
         {:ok, {pre, ex, lay, st}} ->
-          if buf_lay?(lay) do
-            {:halt, {:error, buf_slot_error()}}
-          else
-            {:cont, {:ok, pres ++ [pre], exprs ++ [slot_store(ex, lay, st)], st}}
+          case slot_lay_error(lay, st) do
+            :ok ->
+              {:cont, {:ok, pres ++ [pre], exprs ++ [slot_store(ex, lay, st)], st}}
+
+            {:error, _} = err ->
+              {:halt, err}
           end
 
         {:error, _} = err ->
@@ -2749,10 +2772,12 @@ defmodule Muro.Emit.C do
         "  #{env_ty} *#{ep} = #{envp};"
       end
 
-    st = %{st | scope: step_base, base_scope: step_base}
+    saved_dest = Map.get(st, :dest)
+    st = %{st | scope: step_base, base_scope: step_base, dest: nil}
 
-    with {:ok, {pre, expr, _lay, st}} <- emit_ir(step.body, env, st, pair_ptr()) do
-      st = %{st | base_scope: saved_base, scope: saved_base}
+    with {:ok, {pre, expr, lay, st}} <- emit_ir(step.body, env, st, pair_ptr()),
+         {:ok, expr} <- fit_ok(expr, lay, pair_ptr(), st) do
+      st = %{st | base_scope: saved_base, scope: saved_base, dest: saved_dest}
       {:ok, {step_text(id, env_line <> "\n" <> seed_line, pre, expr), st}}
     end
   end
@@ -3473,43 +3498,322 @@ defmodule Muro.Emit.C do
 
   defp opaque_opt_fault(funs, book, emit_payloads) do
     if Enum.any?(emit_payloads, &opaque_opt_payload?/1) do
+      all_specs = IR.spec_defs(book)
+
       run_hit =
         Enum.find_value(funs, fn fun ->
-          lays =
-            [fun.ret | Enum.map(fun.params, &Muro.IR.param_lay/1)] ++ collect_opts(fun.body, [])
+          if Map.get(fun, :generated, false) do
+            nil
+          else
+            d = find_def(book, fun.name)
 
-          if lays |> Enum.flat_map(&opt_emit_payloads/1) |> Enum.any?(&opaque_opt_payload?/1) do
-            "c:unsupported: run #{fun.name}: Opt of polymorphic payload"
+            if d != nil and
+                 (poly_opt_in_sig?(d.type, %{}, all_specs, book) or
+                    poly_opt_in_term?(d.body, %{}, all_specs, book)) do
+              "c:unsupported: run #{fun.name}: Opt of polymorphic payload"
+            end
           end
         end)
 
       data_hit =
         run_hit ||
           Enum.find_value(data_defs(book), fn d ->
+            param_env =
+              for {_q, x, _a} <- Map.get(d, :params, []),
+                  is_binary(x) and x != "_",
+                  into: %{},
+                  do: {x, :opaque}
+
             hit? =
               Enum.any?(d.ctors, fn ctor ->
-                {pis, _} = telescope(ctor.type)
-
-                Enum.any?(pis, fn
-                  {:erased, _, _} ->
-                    false
-
-                  {_, a, _} ->
-                    book
-                    |> Rep.type_layout(a)
-                    |> opt_emit_payloads()
-                    |> Enum.any?(&opaque_opt_payload?/1)
-                end)
+                poly_opt_in_ctor?(ctor.type, param_env, all_specs, book)
               end)
 
             if hit?, do: "c:unsupported: type #{d.name}: Opt of polymorphic payload"
           end)
 
-      data_hit || "c:unsupported: Opt of polymorphic payload"
+      data_hit
     else
       nil
     end
   end
+
+  defp poly_opt_in_ctor?({:pi, q, a, x, b}, env, all_specs, book) do
+    hit? =
+      if Muro.Grade.kernel_qty(q) == :erased do
+        false
+      else
+        book
+        |> Rep.type_layout(a)
+        |> opt_emit_payloads()
+        |> Enum.any?(&opaque_opt_payload?/1) and
+          poly_opt_head?(a, env, all_specs, book)
+      end
+
+    hit? or poly_opt_in_ctor?(b, bind_opaque_env(env, x), all_specs, book)
+  end
+
+  defp poly_opt_in_ctor?(_ret, _env, _all_specs, _book), do: false
+
+  defp poly_opt_in_sig?({:pi, q, a, x, b}, env, all_specs, book) do
+    hit? =
+      if Muro.Grade.kernel_qty(q) == :erased do
+        false
+      else
+        poly_opt_head?(a, env, all_specs, book)
+      end
+
+    hit? or poly_opt_in_sig?(b, bind_opaque_env(env, x), all_specs, book)
+  end
+
+  defp poly_opt_in_sig?(ret, env, all_specs, book) do
+    poly_opt_head?(ret, env, all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:lam, q, dom, x, body}, env, all_specs, book) do
+    hit? =
+      if Muro.Grade.kernel_qty(q) == :erased do
+        false
+      else
+        poly_opt_head?(dom, env, all_specs, book)
+      end
+
+    hit? or poly_opt_in_term?(body, bind_opaque_env(env, x), all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:pi, q, a, x, b}, env, all_specs, book) do
+    hit? =
+      if Muro.Grade.kernel_qty(q) == :erased do
+        false
+      else
+        poly_opt_head?(a, env, all_specs, book)
+      end
+
+    hit? or poly_opt_in_term?(b, bind_opaque_env(env, x), all_specs, book)
+  end
+
+  defp poly_opt_in_term?({tag, ty, z, f, s}, env, all_specs, book)
+       when tag in [:bfold, :afold] do
+    poly_opt_head?(ty, env, all_specs, book) or
+      poly_opt_in_term?(z, env, all_specs, book) or
+      poly_opt_in_term?(f, env, all_specs, book) or
+      poly_opt_in_term?(s, env, all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:withbuf, _elem_ty, len, init, res_ty, f}, env, all_specs, book) do
+    poly_opt_head?(res_ty, env, all_specs, book) or
+      poly_opt_in_term?(len, env, all_specs, book) or
+      poly_opt_in_term?(init, env, all_specs, book) or
+      poly_opt_in_term?(f, env, all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:letp, e, a, b, body}, env, all_specs, book) do
+    poly_opt_in_term?(e, env, all_specs, book) or
+      poly_opt_in_term?(body, env |> bind_opaque_env(a) |> bind_opaque_env(b), all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:mnat, e, mx, mot, z, y, s}, env, all_specs, book) do
+    poly_opt_in_term?(e, env, all_specs, book) or
+      poly_opt_head?(mot, bind_opaque_env(env, mx), all_specs, book) or
+      poly_opt_in_term?(z, env, all_specs, book) or
+      poly_opt_in_term?(s, bind_opaque_env(env, y), all_specs, book)
+  end
+
+  defp poly_opt_in_term?({tag, e, mx, mot, bs}, env, all_specs, book)
+       when tag in [:mdata, :mopt, :matom, :mwbool] and is_list(bs) do
+    poly_opt_in_term?(e, env, all_specs, book) or
+      poly_opt_head?(mot, bind_opaque_env(env, mx), all_specs, book) or
+      Enum.any?(bs, fn
+        {_c, names, body} when is_list(names) ->
+          env1 = Enum.reduce(names, env, &bind_opaque_env(&2, &1))
+          poly_opt_in_term?(body, env1, all_specs, book)
+
+        {_n, body} ->
+          poly_opt_in_term?(body, env, all_specs, book)
+
+        other ->
+          poly_opt_in_term?(other, env, all_specs, book)
+      end)
+  end
+
+  defp poly_opt_in_term?({:memp, e, mx, mot}, env, all_specs, book) do
+    poly_opt_in_term?(e, env, all_specs, book) or
+      poly_opt_head?(mot, bind_opaque_env(env, mx), all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:munit, e, mx, mot, u}, env, all_specs, book) do
+    poly_opt_in_term?(e, env, all_specs, book) or
+      poly_opt_head?(mot, bind_opaque_env(env, mx), all_specs, book) or
+      poly_opt_in_term?(u, env, all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:ann, e, ty}, env, all_specs, book) do
+    poly_opt_head?(ty, env, all_specs, book) or poly_opt_in_term?(e, env, all_specs, book)
+  end
+
+  defp poly_opt_in_term?({:rwt, _, _, _, t}, env, all_specs, book),
+    do: poly_opt_in_term?(t, env, all_specs, book)
+
+  defp poly_opt_in_term?({:rwt, _, _, t}, env, all_specs, book),
+    do: poly_opt_in_term?(t, env, all_specs, book)
+
+  defp poly_opt_in_term?(t, env, all_specs, book) when is_tuple(t) do
+    t |> Tuple.to_list() |> Enum.any?(&poly_opt_in_term?(&1, env, all_specs, book))
+  end
+
+  defp poly_opt_in_term?(t, env, all_specs, book) when is_list(t) do
+    Enum.any?(t, &poly_opt_in_term?(&1, env, all_specs, book))
+  end
+
+  defp poly_opt_in_term?(_t, _env, _all_specs, _book), do: false
+
+  defp poly_opt_head?({:ann, t, _}, env, all_specs, book),
+    do: poly_opt_head?(t, env, all_specs, book)
+
+  defp poly_opt_head?({:rwt, _, _, _, t}, env, all_specs, book),
+    do: poly_opt_head?(t, env, all_specs, book)
+
+  defp poly_opt_head?({:rwt, _, _, t}, env, all_specs, book),
+    do: poly_opt_head?(t, env, all_specs, book)
+
+  defp poly_opt_head?({:word, :opt, [pay]}, env, all_specs, book) do
+    poly_opt_payload?(pay, env, all_specs, book, MapSet.new(), 512)
+  end
+
+  defp poly_opt_head?(t, env, all_specs, book) do
+    case book |> Rep.type_layout(t) |> opt_emit_payloads() |> Enum.any?(&opaque_opt_payload?/1) do
+      true ->
+        case IR.whnf_spec(t, env, all_specs, MapSet.new(), 512) do
+          {:head, {:word, :opt, [pay]}, head_env, [], head_seen, rem} ->
+            poly_opt_payload?(pay, head_env, all_specs, book, head_seen, rem)
+
+          _ ->
+            false
+        end
+
+      false ->
+        false
+    end
+  end
+
+  defp poly_opt_payload?(term, env, all_specs, book, seen, fuel) do
+    case IR.whnf_spec(term, env, all_specs, seen, fuel) do
+      :out_of_fuel ->
+        true
+
+      {:bound_opaque, _name, _args, _head_seen, _rem} ->
+        true
+
+      {:bound_lay, lay, [], _head_seen, _rem} ->
+        opaque_lay?(lay)
+
+      {:bound_lay, _lay, _args, _head_seen, _rem} ->
+        true
+
+      {:head, {:word, :opt, [a]}, head_env, [], head_seen, rem} ->
+        poly_opt_payload?(a, head_env, all_specs, book, head_seen, rem)
+
+      {:head, {:prod, a, b}, head_env, [], head_seen, rem} ->
+        poly_opt_payload?(a, head_env, all_specs, book, head_seen, rem) or
+          poly_opt_payload?(b, head_env, all_specs, book, head_seen, rem)
+
+      {:head, {:stream, a}, head_env, [], head_seen, rem} ->
+        poly_opt_payload?(a, head_env, all_specs, book, head_seen, rem)
+
+      {:head, {:nu, x, {:prod, a, {:var, x}}}, head_env, [], head_seen, rem} ->
+        poly_opt_payload?(a, drop_opaque_env(head_env, x), all_specs, book, head_seen, rem)
+
+      {:head, head, _head_env, [], _head_seen, _rem}
+      when head in [:nat, :unit, :atom, :bytes, :slice, :string, :i64, :f32ty, :empty] ->
+        false
+
+      {:head, {:word, _, _}, _head_env, [], _head_seen, _rem} ->
+        false
+
+      {:head, {:bufty, _}, _head_env, [], _head_seen, _rem} ->
+        false
+
+      {:free, name, _args, head_seen, _rem} when is_binary(name) ->
+        cond do
+          MapSet.member?(head_seen, name) -> true
+          data?(book, name) -> false
+          true -> true
+        end
+
+      {:head, other, head_env, args, _head_seen, _rem} ->
+        mentions_opaque_var?(other, head_env) or
+          Enum.any?(args, fn {a, ae, _} -> mentions_opaque_var?(a, ae) end)
+    end
+  end
+
+  defp bind_opaque_env(env, x) when is_binary(x) and x != "_", do: Map.put(env, x, :opaque)
+  defp bind_opaque_env(env, _), do: env
+
+  defp drop_opaque_env(env, x) when is_binary(x), do: Map.delete(env, x)
+  defp drop_opaque_env(env, _), do: env
+
+  defp mentions_opaque_var?(_term, env) when map_size(env) == 0, do: false
+
+  defp mentions_opaque_var?({tag, name}, env) when tag in [:var, :def] and is_binary(name) do
+    case Map.fetch(env, name) do
+      {:ok, :opaque} -> true
+      {:ok, {:val, vt, venv, _}} -> mentions_opaque_var?(vt, venv)
+      _ -> false
+    end
+  end
+
+  defp mentions_opaque_var?({tag, _q, a, x, b}, env) when tag in [:pi, :lam] do
+    mentions_opaque_var?(a, env) or mentions_opaque_var?(b, drop_opaque_env(env, x))
+  end
+
+  defp mentions_opaque_var?({:nu, x, b}, env),
+    do: mentions_opaque_var?(b, drop_opaque_env(env, x))
+
+  defp mentions_opaque_var?({:letp, e, a, b, body}, env) do
+    mentions_opaque_var?(e, env) or
+      mentions_opaque_var?(body, env |> drop_opaque_env(a) |> drop_opaque_env(b))
+  end
+
+  defp mentions_opaque_var?({:mnat, e, mx, mot, z, y, s}, env) do
+    mentions_opaque_var?(e, env) or
+      mentions_opaque_var?(mot, drop_opaque_env(env, mx)) or
+      mentions_opaque_var?(z, env) or
+      mentions_opaque_var?(s, drop_opaque_env(env, y))
+  end
+
+  defp mentions_opaque_var?({tag, e, mx, mot, bs}, env)
+       when tag in [:mdata, :mopt, :matom, :mwbool] and is_list(bs) do
+    mentions_opaque_var?(e, env) or
+      mentions_opaque_var?(mot, drop_opaque_env(env, mx)) or
+      Enum.any?(bs, fn
+        {_c, names, body} when is_list(names) ->
+          env1 = Enum.reduce(names, env, &drop_opaque_env(&2, &1))
+          mentions_opaque_var?(body, env1)
+
+        {_n, body} ->
+          mentions_opaque_var?(body, env)
+
+        other ->
+          mentions_opaque_var?(other, env)
+      end)
+  end
+
+  defp mentions_opaque_var?({:memp, e, mx, mot}, env),
+    do: mentions_opaque_var?(e, env) or mentions_opaque_var?(mot, drop_opaque_env(env, mx))
+
+  defp mentions_opaque_var?({:munit, e, mx, mot, u}, env) do
+    mentions_opaque_var?(e, env) or
+      mentions_opaque_var?(mot, drop_opaque_env(env, mx)) or
+      mentions_opaque_var?(u, env)
+  end
+
+  defp mentions_opaque_var?(t, env) when is_tuple(t),
+    do: t |> Tuple.to_list() |> Enum.any?(&mentions_opaque_var?(&1, env))
+
+  defp mentions_opaque_var?(t, env) when is_list(t),
+    do: Enum.any?(t, &mentions_opaque_var?(&1, env))
+
+  defp mentions_opaque_var?(_t, _env), do: false
 
   # Deduplicate option structs by emitted C type name while verifying that
   # colliding payloads produce the exact same typedef and that shared
@@ -5369,16 +5673,20 @@ defmodule Muro.Emit.C do
     |> String.trim()
   end
 
-  defp emit_cap_list(caps, env, st) do
-    Enum.reduce_while(caps, {:ok, [], [], st}, fn {_name, tm}, {:ok, pres, exprs, st} ->
-      case emit_ir(tm, env, st, "void *") do
-        {:ok, {pre, ex, _lay, st}} -> {:cont, {:ok, pres ++ [pre], exprs ++ [ex], st}}
-        {:error, _} = err -> {:halt, err}
+  defp emit_cap_list(step, caps, env, st) do
+    cap_tys =
+      case Map.get(st.steps_by_name, step) do
+        %{params: params} ->
+          params
+          |> Enum.take(length(caps))
+          |> Enum.map(&ctype(IR.param_lay(&1), st.book, st.prefix))
+
+        _ ->
+          List.duplicate("void *", length(caps))
       end
-    end)
-    |> case do
-      {:ok, pres, exprs, st} -> {:ok, {squash(pres), exprs, st}}
-      err -> err
+
+    with {:ok, {pres, exprs, st}} <- emit_args(Enum.map(caps, &elem(&1, 1)), cap_tys, env, st) do
+      {:ok, {squash(pres), exprs, st}}
     end
   end
 
@@ -5389,9 +5697,11 @@ defmodule Muro.Emit.C do
   defp fold_stop(step, acc, lay, env, st) do
     with %{} = fun <- Map.get(st.steps_by_name, step),
          {:ok, v, test} <- Muro.IR.Share.stop(fun, st.funs),
-         {:ok, {pre, ex, _lay, st}} <- emit_ir(test, [{v, acc, lay} | env], st, "uint64_t ") do
+         {:ok, {pre, ex, tlay, st}} <- emit_ir(test, [{v, acc, lay} | env], st, "uint64_t "),
+         {:ok, ex} <- fit_ok(ex, tlay, "uint64_t ", st) do
       {:ok, {indent(squash([pre, "if (#{ex}) break;"]), 2) <> "\n", st}}
     else
+      {:error, _} = err -> err
       _ -> {:ok, {"", st}}
     end
   end
@@ -5422,6 +5732,7 @@ defmodule Muro.Emit.C do
     cname = fold_cname(fun.name)
     saved_base = st.base_scope
     saved_scope = st.scope
+    saved_dest = Map.get(st, :dest)
     visible = Name.see(st.file_scope, cname)
 
     {bound, scope} =
@@ -5433,9 +5744,10 @@ defmodule Muro.Emit.C do
     params = for {_n, c, lay} <- bound, do: {ctype(lay, st.book, st.prefix), c}
     ret = ctype(fun.ret, st.book, st.prefix)
     env = Enum.reduce(bound, [], fn {n, c, lay}, env -> [{n, c, lay} | env] end)
-    st = Map.put(%{st | scope: scope, base_scope: scope}, :f32_def, fun.name)
+    st = Map.put(%{st | scope: scope, base_scope: scope, dest: nil}, :f32_def, fun.name)
 
-    with {:ok, {pre, expr, _lay, st}} <- emit_ir(fun.body, env, st, ret) do
+    with {:ok, {pre, expr, lay, st}} <- emit_ir(fun.body, env, st, ret),
+         {:ok, expr} <- fit_ok(expr, lay, ret, st) do
       discards =
         bound
         |> Enum.reject(fn {n, _c, _lay} -> uses?(fun.body, n) end)
@@ -5463,7 +5775,7 @@ defmodule Muro.Emit.C do
         end
 
       text = "static #{ret}#{cname}(#{args}) {\n#{body}\n}"
-      {:ok, text, %{st | base_scope: saved_base, scope: saved_scope}}
+      {:ok, text, %{st | base_scope: saved_base, scope: saved_scope, dest: saved_dest}}
     end
   end
 
@@ -5473,7 +5785,8 @@ defmodule Muro.Emit.C do
   defp loop_stop(:none, _acc, _lay, st), do: {:ok, {"", st}}
 
   defp loop_stop({v, test}, acc, lay, st) do
-    with {:ok, {pre, ex, _lay, st}} <- emit_ir(test, [{v, acc, lay}], st, "uint64_t ") do
+    with {:ok, {pre, ex, tlay, st}} <- emit_ir(test, [{v, acc, lay}], st, "uint64_t "),
+         {:ok, ex} <- fit_ok(ex, tlay, "uint64_t ", st) do
       {:ok, {squash([pre, "if (#{ex}) break;"]), st}}
     end
   end
@@ -5495,13 +5808,20 @@ defmodule Muro.Emit.C do
   defp loop_body({:let, x, lay, _g, val, body}, an, acc, env, cty, st)
        when lay != :erased and body != :abort and x != an do
     ty = ctype(lay, st.book, st.prefix)
+    d = Map.get(st, :dest)
+    saved_slot_inst = Map.get(st, :slot_inst, %{})
 
-    with {:ok, {pre, ex, _vlay, st}} <- emit_ir(val, env, st, ty) do
-      {local, st} = news(st)
+    with {:ok, {pre, ex, vlay, st}} <- emit_ir(val, env, Map.put(st, :dest, nil), ty),
+         {:ok, fitted} <- fit_ok(ex, vlay, ty, st) do
+      {local, st} = news(Map.put(st, :dest, d))
+      st = Map.put(st, :slot_inst, Map.delete(saved_slot_inst, x))
 
       with {:ok, {pre2, step, st}} <- loop_body(body, an, acc, [{x, local, lay} | env], cty, st) do
         void = if uses?(body, x), do: "", else: "(void)#{local};"
-        {:ok, {squash([pre, "#{ty}#{local} = #{ex};", void, pre2]), step, st}}
+
+        {:ok,
+         {squash([pre, "#{ty}#{local} = #{fitted};", void, pre2]), step,
+          Map.put(st, :slot_inst, saved_slot_inst)}}
       end
     end
   end
@@ -5509,8 +5829,9 @@ defmodule Muro.Emit.C do
   defp loop_body(body, _an, acc, env, cty, st) do
     d = Map.get(st, :dest)
 
-    with {:ok, {pre, ex, _lay, st}} <- emit_ir(body, env, Map.put(st, :dest, acc), cty) do
-      {:ok, {pre, assign(acc, ex), Map.put(st, :dest, d)}}
+    with {:ok, {pre, ex, lay, st}} <- emit_ir(body, env, Map.put(st, :dest, acc), cty),
+         {:ok, fitted} <- if(ex == acc, do: {:ok, acc}, else: fit_ok(ex, lay, cty, st)) do
+      {:ok, {pre, assign(acc, fitted), Map.put(st, :dest, d)}}
     end
   end
 
@@ -5534,7 +5855,8 @@ defmodule Muro.Emit.C do
       cty = ctype(:u64, st.book, st.prefix)
       sl = g("slice")
 
-      with {:ok, {pz, ez, _, st}} <- emit_ir(z, env, st, cty),
+      with {:ok, {pz, ez, zlay, st}} <- emit_ir(z, env, st, cty),
+           {:ok, ez} <- fit_ok(ez, zlay, cty, st),
            {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()) do
         {accv, st} = news(st)
         {cur, st} = news(st)
@@ -5573,7 +5895,8 @@ defmodule Muro.Emit.C do
       cty = ctype(:u64, st.book, st.prefix)
       sl = g("slice")
 
-      with {:ok, {pz, ez, _, st}} <- emit_ir(z, env, st, cty),
+      with {:ok, {pz, ez, zlay, st}} <- emit_ir(z, env, st, cty),
+           {:ok, ez} <- fit_ok(ez, zlay, cty, st),
            {:ok, {ps, es, _, st}} <- emit_ir(s, env, st, slice_ty()) do
         {accv, st} = news(st)
         {cur, st} = news(st)
@@ -5796,7 +6119,8 @@ defmodule Muro.Emit.C do
   defp emit_lit_table(op, table, width, z, bin, env, st) do
     cty = ctype(width, st.book, st.prefix)
 
-    with {:ok, {pz, ez, _, st}} <- emit_ir(z, env, st, cty) do
+    with {:ok, {pz, ez, zlay, st}} <- emit_ir(z, env, st, cty),
+         {:ok, ez} <- fit_ok(ez, zlay, cty, st) do
       {accv, st} = news(st)
       {tab, st} = news(st)
 
