@@ -390,6 +390,10 @@ data _,_⊨⁰[_]_∶_ σ Γ where
     → σ , Γ ⊨[ m ] resp ∶ qindRespTy A R B f
     → σ , Γ ⊨[ m ] e ∶ quot A R
     → σ , Γ ⊨⁰[ m ] qind A R B h f resp e ∶ app B e
+  t-pdiscr : ∀ {m b p}
+    → σ , Γ ⊨[ spec ] b ∶ nat
+    → σ , Γ ⊨[ m ] p ∶ pathP nat ze (su b)
+    → σ , Γ ⊨⁰[ m ] pdiscr b p ∶ empty
 
 data _,_⊨[_]_kan σ Γ where
   kan⊨-base : ∀ {m A}
@@ -517,6 +521,9 @@ data _,_⊢_≈ᵇ⊨_ σ Γ where
     → σ , Γ ⊢ A ≈ᵇ⊨ A′ → σ , Γ ⊢ R ≈ᵇ⊨ R′ → σ , Γ ⊢ B ≈ᵇ⊨ B′
     → σ , Γ ⊢ h ≈ᵇ⊨ h′ → σ , Γ ⊢ f ≈ᵇ⊨ f′ → σ , Γ ⊢ resp ≈ᵇ⊨ resp′ → σ , Γ ⊢ e ≈ᵇ⊨ e′
     → σ , Γ ⊢ qind A R B h f resp e ≈ᵇ⊨ qind A′ R′ B′ h′ f′ resp′ e′
+  ≈ᵇ⊨-pdiscr : ∀ {b b′ p p′}
+    → σ , Γ ⊢ b ≈ᵇ⊨ b′ → σ , Γ ⊢ p ≈ᵇ⊨ p′
+    → σ , Γ ⊢ pdiscr b p ≈ᵇ⊨ pdiscr b′ p′
 
 data _,_⊢_≈ᵇ⊨L_ σ Γ where
   ≈ᵇ⊨L-[] : σ , Γ ⊢ [] ≈ᵇ⊨L []
@@ -706,6 +713,7 @@ fieldMode-mono reuse  h = h
   t-qsquash (⊨-mode h Dp) (⊨-mode h Dq) (⊨-mode h Dr)
 ⊨⁰-mode h (t-qind DA DR DB Dh Df Dresp De) =
   t-qind DA DR DB (⊨-mode h Dh) (⊨-mode h Df) (⊨-mode h Dresp) (⊨-mode h De)
+⊨⁰-mode h (t-pdiscr Db Dp) = t-pdiscr Db (⊨-mode h Dp)
 
 f32⊨-mode h (fs-lit p) = fs-lit p
 f32⊨-mode h (fs-un k D) = fs-un k (⊨-mode h D)
@@ -821,6 +829,8 @@ applyFam-ren ρ (qeq a b rel r) (i ∷ is) = applyFam-ren ρ (app (qeq a b rel r
 applyFam-ren ρ (qsquash p q r) (i ∷ is) = applyFam-ren ρ (app (qsquash p q r) i) is
 applyFam-ren ρ (qind A R B h f resp e) (i ∷ is) =
   applyFam-ren ρ (app (qind A R B h f resp e) i) is
+applyFam-ren ρ (pdiscr b p) (i ∷ is) =
+  applyFam-ren ρ (app (pdiscr b p) i) is
 
 unfFam-ren : ∀ {n m} (ρ : Fin n → Fin m) S F is {G fam}
   → unfFam S F is ≡ ok (G , fam)
@@ -885,6 +895,7 @@ unfFam-ren ρ S (qcls _) (_ ∷ _) ()
 unfFam-ren ρ S (qeq _ _ _ _) (_ ∷ _) ()
 unfFam-ren ρ S (qsquash _ _ _) (_ ∷ _) ()
 unfFam-ren ρ S (qind _ _ _ _ _ _ _) (_ ∷ _) ()
+unfFam-ren ρ S (pdiscr _ _) (_ ∷ _) ()
 
 unfStepOf-ren : ∀ {n m} (ρ : Fin n → Fin m) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -950,6 +961,7 @@ unfStepOf-ren ρ S (app f a) eq = go f (a ∷ []) eq
   go (qeq _ _ _ _) _ ()
   go (qsquash _ _ _) _ ()
   go (qind _ _ _ _ _ _ _) _ ()
+  go (pdiscr _ _) _ ()
 unfStepOf-ren ρ S (var _) ()
 unfStepOf-ren ρ S typ ()
 unfStepOf-ren ρ S (pi _ _ _) ()
@@ -1003,6 +1015,7 @@ unfStepOf-ren ρ S (qcls _) ()
 unfStepOf-ren ρ S (qeq _ _ _ _) ()
 unfStepOf-ren ρ S (qsquash _ _ _) ()
 unfStepOf-ren ρ S (qind _ _ _ _ _ _ _) ()
+unfStepOf-ren ρ S (pdiscr _ _) ()
 
 Ren : ∀ {n k} → (Fin n → Fin k) → Ctx n → Ctx k → Set
 Ren ρ Γ Δ = ∀ x → (qtyOf Δ (ρ x) ≡ qtyOf Γ x) × (typOf Δ (ρ x) ≡ ren ρ (typOf Γ x))
@@ -1122,6 +1135,7 @@ ren-notIvl _ {qcls _} _ ()
 ren-notIvl _ {qeq _ _ _ _} _ ()
 ren-notIvl _ {qsquash _ _ _} _ ()
 ren-notIvl _ {qind _ _ _ _ _ _ _} _ ()
+ren-notIvl _ {pdiscr _ _} _ ()
 
 ⊨-ren {ρ = ρ} r (conv D c) = conv (⊨⁰-ren r D) (≈-ren ρ c)
 
@@ -1281,6 +1295,7 @@ ren-notIvl _ {qind _ _ _ _ _ _ _} _ ()
     (⊨-≡ (ren-qindClsTy ρ A B) (⊨-ren r Df))
     (⊨-≡ (ren-qindRespTy ρ A R B f) (⊨-ren r Dresp))
     (⊨-ren r De)
+⊨⁰-ren r (t-pdiscr Db Dp) = t-pdiscr (⊨-ren r Db) (⊨-ren r Dp)
 
 ≈ᵇ⊨-ren {ρ = ρ} r (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-ren ρ c)
 ≈ᵇ⊨-ren r (≈ᵇ⊨-sym b) = ≈ᵇ⊨-sym (≈ᵇ⊨-ren r b)
@@ -1339,6 +1354,7 @@ ren-notIvl _ {qind _ _ _ _ _ _ _} _ ()
 ≈ᵇ⊨-ren r (≈ᵇ⊨-qind bA bR bB bh bf bresp be) =
   ≈ᵇ⊨-qind (≈ᵇ⊨-ren r bA) (≈ᵇ⊨-ren r bR) (≈ᵇ⊨-ren r bB)
            (≈ᵇ⊨-ren r bh) (≈ᵇ⊨-ren r bf) (≈ᵇ⊨-ren r bresp) (≈ᵇ⊨-ren r be)
+≈ᵇ⊨-ren r (≈ᵇ⊨-pdiscr bb bp) = ≈ᵇ⊨-pdiscr (≈ᵇ⊨-ren r bb) (≈ᵇ⊨-ren r bp)
 
 ≈ᵇ⊨L-ren r ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
 ≈ᵇ⊨L-ren r (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-ren r bu) (≈ᵇ⊨L-ren r bus)
@@ -1464,6 +1480,8 @@ applyFam-apps (qeq a b rel r) (i ∷ is) = applyFam-apps (app (qeq a b rel r) i)
 applyFam-apps (qsquash p q r) (i ∷ is) = applyFam-apps (app (qsquash p q r) i) is
 applyFam-apps (qind A R B h f resp e) (i ∷ is) =
   applyFam-apps (app (qind A R B h f resp e) i) is
+applyFam-apps (pdiscr b p) (i ∷ is) =
+  applyFam-apps (app (pdiscr b p) i) is
 
 applyFam-sub≈ : ∀ {σ n k} (τ : Fin n → Tm k) (t : Tm n) (is : List (Tm n))
   → σ ⊢[ spec ] sub τ (applyFam t is) ≈ applyFam (sub τ t) (subList τ is)
@@ -1540,6 +1558,7 @@ unfFam-sub τ S (qcls _) (_ ∷ _) ()
 unfFam-sub τ S (qeq _ _ _ _) (_ ∷ _) ()
 unfFam-sub τ S (qsquash _ _ _) (_ ∷ _) ()
 unfFam-sub τ S (qind _ _ _ _ _ _ _) (_ ∷ _) ()
+unfFam-sub τ S (pdiscr _ _) (_ ∷ _) ()
 
 unfStepOf-sub : ∀ {σ n k} (τ : Fin n → Tm k) (S T : Tm n) {G fam}
   → unfStepOf S T ≡ ok (G , fam)
@@ -1608,6 +1627,7 @@ unfStepOf-sub {σ = σ} τ S (app f a) eq = go f (a ∷ []) eq
   go (qeq _ _ _ _) _ ()
   go (qsquash _ _ _) _ ()
   go (qind _ _ _ _ _ _ _) _ ()
+  go (pdiscr _ _) _ ()
 unfStepOf-sub τ S (var _) ()
 unfStepOf-sub τ S typ ()
 unfStepOf-sub τ S (pi _ _ _) ()
@@ -1661,6 +1681,7 @@ unfStepOf-sub τ S (qcls _) ()
 unfStepOf-sub τ S (qeq _ _ _ _) ()
 unfStepOf-sub τ S (qsquash _ _ _) ()
 unfStepOf-sub τ S (qind _ _ _ _ _ _ _) ()
+unfStepOf-sub τ S (pdiscr _ _) ()
 
 -- Substitution. τ maps Γ into Δ when each τ x has the (substituted)
 -- type of x, in mode m₀ if x is usable computationally and in spec if
@@ -1807,6 +1828,7 @@ sub-notIvl _ {qcls _} _ ()
 sub-notIvl _ {qeq _ _ _ _} _ ()
 sub-notIvl _ {qsquash _ _ _} _ ()
 sub-notIvl _ {qind _ _ _ _ _ _ _} _ ()
+sub-notIvl _ {pdiscr _ _} _ ()
 
 lifts-notIvl : ∀ {n k} {τ : Fin n → Tm k}
   → (∀ x → τ x ≡ ivl → ⊥) → ∀ x → lifts τ x ≡ ivl → ⊥
@@ -1996,6 +2018,8 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
       (⊨-≡ (sub-qindRespTy τ A R B f) (⊨-sub lm s Dresp))
       (⊨-sub lm s De))
     ≈-refl
+⊨⁰-sub lm s (t-pdiscr Db Dp) =
+  conv (t-pdiscr (⊨-sub ≤ᵐ-spec-top s Db) (⊨-sub lm s Dp)) ≈-refl
 
 ≈ᵇ⊨-sub {τ = τ} s (≈ᵇ⊨-conv c) = ≈ᵇ⊨-conv (≈-sub τ c)
 ≈ᵇ⊨-sub s (≈ᵇ⊨-sym b) = ≈ᵇ⊨-sym (≈ᵇ⊨-sub s b)
@@ -2054,6 +2078,7 @@ inst-notIvl {σ = σ} {Γ = Γ} {m = m} {s = s} {A = A} Ds = sub-notIvl go
 ≈ᵇ⊨-sub s (≈ᵇ⊨-qind bA bR bB bh bf bresp be) =
   ≈ᵇ⊨-qind (≈ᵇ⊨-sub s bA) (≈ᵇ⊨-sub s bR) (≈ᵇ⊨-sub s bB)
            (≈ᵇ⊨-sub s bh) (≈ᵇ⊨-sub s bf) (≈ᵇ⊨-sub s bresp) (≈ᵇ⊨-sub s be)
+≈ᵇ⊨-sub s (≈ᵇ⊨-pdiscr bb bp) = ≈ᵇ⊨-pdiscr (≈ᵇ⊨-sub s bb) (≈ᵇ⊨-sub s bp)
 
 ≈ᵇ⊨L-sub s ≈ᵇ⊨L-[] = ≈ᵇ⊨L-[]
 ≈ᵇ⊨L-sub s (≈ᵇ⊨L-∷ bu bus) = ≈ᵇ⊨L-∷ (≈ᵇ⊨-sub s bu) (≈ᵇ⊨L-sub s bus)
@@ -2241,6 +2266,8 @@ forget-⇒ (⇒-qind _ DA DR DB Dh Df Dresp De _ _) =
   conv (t-qind (forget-⇐ DA) (forget-⇐ DR) (forget-⇐ DB)
                (forget-⇐ Dh) (forget-⇐ Df) (forget-⇐ Dresp) (forget-⇐ De))
        ≈-refl
+forget-⇒ (⇒-pdiscr _ Db Dp) =
+  conv (t-pdiscr (forget-⇐ Db) (forget-⇐ Dp)) ≈-refl
 
 forget-⇐ (⇐-conv D c) = conv-≈ (forget-⇒ D) c
 forget-⇐ (⇐-lam W cT c rok ni D _) =
@@ -2349,6 +2376,7 @@ forget-≈ᵇ (≈ᵇ-qsquash bp bq br) =
 forget-≈ᵇ (≈ᵇ-qind bA bR bB bh bf bresp be) =
   ≈ᵇ⊨-qind (forget-≈ᵇ bA) (forget-≈ᵇ bR) (forget-≈ᵇ bB)
            (forget-≈ᵇ bh) (forget-≈ᵇ bf) (forget-≈ᵇ bresp) (forget-≈ᵇ be)
+forget-≈ᵇ (≈ᵇ-pdiscr bb bp) = ≈ᵇ⊨-pdiscr (forget-≈ᵇ bb) (forget-≈ᵇ bp)
 
 forget-≈ᵇL ≈ᵇL-[] = ≈ᵇ⊨L-[]
 forget-≈ᵇL (≈ᵇL-∷ bu bus) = ≈ᵇ⊨L-∷ (forget-≈ᵇ bu) (forget-≈ᵇL bus)
@@ -2459,6 +2487,7 @@ ctor-inv () (t-qcls _)
 ctor-inv () (t-qeq _ _ _ _)
 ctor-inv () (t-qsquash _ _ _)
 ctor-inv () (t-qind _ _ _ _ _ _ _)
+ctor-inv () (t-pdiscr _ _)
 
 ------------------------------------------------------------------------
 -- Branches: the branch for constructor k.
@@ -2711,6 +2740,7 @@ nu-app-body {σ = σ} {T = T} {G = G} {fam = fam} eq c with ≈→join c
     go (qeq _ _ _ _) _ _ () _
     go (qsquash _ _ _) _ _ () _
     go (qind _ _ _ _ _ _ _) _ _ () _
+    go (pdiscr _ _) _ _ () _
 
 -- An inferred unfold's uncons goal is the element paired with the
 -- stream. The λ's tail is the next seed; wrapping it in the same λ
@@ -2783,6 +2813,7 @@ stream-goal {σ = σ} {Eh = Eh} {T = T} {G = G} {fam = fam} cU cT st = go _ st (
   go (qeq _ _ _ _) () _
   go (qsquash _ _ _) () _
   go (qind _ _ _ _ _ _ _) () _
+  go (pdiscr _ _) () _
 
 pres-ι-unf : ∀ {σ n} {Γ : Ctx n} {m q q′ A S Eh s h t T T′ G fam}
   → σ , Γ ⊨[ m ] s ∶ S
@@ -2920,6 +2951,8 @@ apps-apply (qeq a b rel r) (i ∷ is) = apps-apply (app (qeq a b rel r) i) is
 apps-apply (qsquash p q r) (i ∷ is) = apps-apply (app (qsquash p q r) i) is
 apps-apply (qind A R B h f resp e) (i ∷ is) =
   apps-apply (app (qind A R B h f resp e) i) is
+apps-apply (pdiscr b p) (i ∷ is) =
+  apps-apply (app (pdiscr b p) i) is
 
 head-nu : ∀ {n} {F : Tm (suc n)} → Head (nu F)
 head-nu _ = refl
@@ -3025,6 +3058,7 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (nu (qeq _ _ _ _)) _ _ _ ()
   go (nu (qsquash _ _ _)) _ _ _ ()
   go (nu (qind _ _ _ _ _ _ _)) _ _ _ ()
+  go (nu (pdiscr _ _)) _ _ _ ()
   go (var _) _ _ _ ()
   go typ _ _ _ ()
   go (pi _ _ _) _ _ _ ()
@@ -3078,6 +3112,7 @@ fam-of {n = n} {S = S} {f = f} {a = a} {G = G} {fam = fam} eq = go f a [] refl e
   go (qeq _ _ _ _) _ _ _ ()
   go (qsquash _ _ _) _ _ _ ()
   go (qind _ _ _ _ _ _ _) _ _ _ ()
+  go (pdiscr _ _) _ _ _ ()
 
 -- Two ν spines that join have the same instantiated family goal.
 -- The λ lives under the ν binder: its domain is a term one level up.
@@ -3202,6 +3237,7 @@ fam-goal {T0 = app _ _} {T′ = qcls _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = qeq _ _ _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = qsquash _ _ _} _ _ _ ()
 fam-goal {T0 = app _ _} {T′ = qind _ _ _ _ _ _ _} _ _ _ ()
+fam-goal {T0 = app _ _} {T′ = pdiscr _ _} _ _ _ ()
 fam-goal {T0 = nu _} st0 _ _ _ = ⊥-elim (false≢true (proj₂ (×2 (ok-inj st0))))
 fam-goal {T0 = var _} ()
 fam-goal {T0 = typ} ()
@@ -3256,6 +3292,7 @@ fam-goal {T0 = qcls _} ()
 fam-goal {T0 = qeq _ _ _ _} ()
 fam-goal {T0 = qsquash _ _ _} ()
 fam-goal {T0 = qind _ _ _ _ _ _ _} ()
+fam-goal {T0 = pdiscr _ _} ()
 
 -- uncons of a family unfold reads the pair. The components are already
 -- the head obligation and the tail proof, so the reduct is that pair.
@@ -3839,6 +3876,8 @@ pres⁰ wf (t-qind {B = B} _ _ _ _ Df _ (conv (t-qcls {a = a} Da) c)) ι-qind =
 pres⁰ wf (t-qind _ _ _ _ _ _ (conv (t-ctor () _) _)) ι-qind
 pres⁰ wf (t-qind {B = B} DA DR DB Dh Df Dresp De) (qind-e st) =
   conv (t-qind DA DR DB Dh Df Dresp (pres wf De st)) (≈-appc ≈-refl (step-≈ st))
+pres⁰ wf (t-pdiscr Db Dp) (pdiscr-p st) =
+  conv (t-pdiscr Db (pres wf Dp st)) ≈-refl
 pres⁰ wf (t-unf _ _) ()
 pres⁰ wf (t-unfG _ _ _ _ _) ()
 pres⁰ wf (t-unfR _ _ _ _ _) ()

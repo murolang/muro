@@ -27,6 +27,48 @@ defmodule Muro.IREvalTest do
       assert ev(t) == {:ok, {:pair, {:nat, 2}, {:nat, 1}}}
     end
 
+    test "six-tuple letp with layout evaluates and agrees across IR elaboration flags" do
+      t =
+        {:letp, "a", "b", {:pair, :nat, :nat}, {:pair, {:nat, 1}, {:nat, 2}},
+         {:pair, {:var, "b"}, {:var, "a"}}}
+
+      assert ev(t) == {:ok, {:pair, {:nat, 2}, {:nat, 1}}}
+
+      assert ev({:letp, "a", "b", {:pair, :nat, :nat}, :ze, :ze}) ==
+               {:error, {:type, :pair, {:nat, 0}}}
+
+      dir = Path.join(System.tmp_dir!(), "muro_ir_letp_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      path = Path.join(dir, "letp_layout.muro")
+
+      File.write!(path, """
+      def swapNat : run Π (p : Nat × Nat) → (Nat × Nat) :=
+        λ (p : Nat × Nat) →
+          let (a, b) = p in (b, a)
+      """)
+
+      {:ok, book} = Muro.Load.file(path)
+      book = Muro.Prelude.for_emit(book)
+
+      for opts <- [
+            [],
+            [type_params: true],
+            [match_args: true],
+            [closures: true, type_params: true]
+          ] do
+        assert {:ok, funs} = IR.elaborate(book, opts)
+
+        if Keyword.get(opts, :type_params, false) or Keyword.get(opts, :match_args, false) do
+          swap_fun = Enum.find(funs, &(&1.name == "swapNat"))
+          assert match?({:letp, _, _, _, _, _}, swap_fun.body)
+        end
+
+        assert Eval.call(funs, "swapNat", [{:pair, {:nat, 3}, {:nat, 7}}]) ==
+                 {:ok, {:pair, {:nat, 7}, {:nat, 3}}}
+      end
+    end
+
     test "an erased let binds :erased and a five-field let is accepted" do
       assert ev({:let, "x", :erased, :affine, :ze, {:var, "x"}}) == {:ok, :erased}
       assert ev({:let, "x", :nat, {:nat, 4}, {:var, "x"}}) == {:ok, {:nat, 4}}

@@ -110,6 +110,7 @@ data Ne σ m where
   ne-qeq     : ∀ {a b rel r} → Ne σ m r → Ne σ m (qeq a b rel r)
   ne-qsquash : ∀ {p q r} → Ne σ m r → Ne σ m (qsquash p q r)
   ne-qind    : ∀ {A R B h f resp e} → Ne σ m e → Ne σ m (qind A R B h f resp e)
+  ne-pdiscr  : ∀ {b p} → Ne σ m p → Ne σ m (pdiscr b p)
   ne-foreign : ∀ {t} → Foreign t → Ne σ m t
 
 data Nf σ m where
@@ -358,6 +359,10 @@ data _⊢[_]_⟶_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
     → σ ⊢[ m ] e ⟶ e′
     → σ ⊢[ m ] qind A R B h f resp e ⟶ qind A R B h f resp e′
 
+  pdiscr-p : ∀ {b p p′}
+    → σ ⊢[ m ] p ⟶ p′
+    → σ ⊢[ m ] pdiscr b p ⟶ pdiscr b p′
+
 ------------------------------------------------------------------------
 -- Normal forms do not step.
 ------------------------------------------------------------------------
@@ -405,6 +410,7 @@ ne-Spine (ne-trec _) ()
 ne-Spine (ne-qeq _) ()
 ne-Spine (ne-qsquash _) ()
 ne-Spine (ne-qind _) ()
+ne-Spine (ne-pdiscr _) ()
 
 ne-no-step ne-var ()
 ne-no-step (ne-def stuck) (δ lk al) = stuck lk al
@@ -504,6 +510,7 @@ ne-no-step (ne-qsquash (ne-foreign ())) ι-qsquash1
 ne-no-step (ne-qsquash ne) (qsquash-r s) = ne-no-step ne s
 ne-no-step (ne-qind (ne-foreign ())) ι-qind
 ne-no-step (ne-qind ne) (qind-e s) = ne-no-step ne s
+ne-no-step (ne-pdiscr ne) (pdiscr-p s) = ne-no-step ne s
 ne-no-step (ne-foreign f) s = foreign-no-step f s
 
 nf-no-step (nf-ne ne) s = ne-no-step ne s
@@ -743,6 +750,7 @@ det ι-qind ι-qind = refl
 det ι-qind (qind-e ())
 det (qind-e ()) ι-qind
 det (qind-e s) (qind-e s′) = cong (qind _ _ _ _ _ _) (det s s′)
+det (pdiscr-p s) (pdiscr-p s′) = cong (pdiscr _) (det s s′)
 
 ------------------------------------------------------------------------
 -- Reflexive-transitive closure.
@@ -871,6 +879,8 @@ data _⊢[_]_≈_ (σ : Sig) (m : Mode) {n} : Tm n → Tm n → Set where
   ≈-map (qind _ _ _ _ _ _)
     (λ d → ⇛-qind (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) (⇛-refl _) d)
     (⟶→≈ s)
+⟶→≈ (pdiscr-p s) =
+  ≈-map (pdiscr _) (λ d → ⇛-pdiscr (⇛-refl _) d) (⟶→≈ s)
 
 ⟶*→≈ : ∀ {σ m n} {t u : Tm n} → σ ⊢[ m ] t ⟶* u → σ ⊢[ m ] t ≈ u
 ⟶*→≈ ⟶*-refl = ≈-refl

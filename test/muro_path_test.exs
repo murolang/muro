@@ -134,6 +134,8 @@ defmodule Muro.PathTest do
     assert sexpr =~ "(qeq "
     assert sexpr =~ "(qsquash "
     assert sexpr =~ "(qind "
+    assert sexpr =~ "(pdiscr "
+    assert sexpr =~ "(munit "
 
     checker = "agda/_build/agree/Main"
 
@@ -196,7 +198,15 @@ defmodule Muro.PathTest do
         {"muro_qsquash_nat_#{uid}.muro",
          "def bad : evidence {0 ≡ 0 : (_ : I) → Nat} := qsquash (λ (_ : I) → 0) (λ (_ : I) → 0) i0\n"},
         {"muro_quot_pos_#{uid}.muro",
-         "data Bad : Type where\n  mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad\n"}
+         "data Bad : Type where\n  mkBad : Quot Nat (λ (_ : Nat) → λ (_ : Nat) → Bad) → Bad\n"},
+        {"muro_pdiscr_run_#{uid}.muro",
+         "def bad : run Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty := λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p\n"},
+        {"muro_pdiscr_same_#{uid}.muro",
+         "def bad : evidence Empty := pdiscr 0 (λ (_ : I) → 1)\n"},
+        {"muro_pdiscr_nonnat_#{uid}.muro",
+         "def bad : evidence Empty := pdiscr tt (λ (_ : I) → 0)\n"},
+        {"muro_pdiscr_dup_#{uid}.muro",
+         "def bad : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty × {0 ≡ 1 : (_ : I) → Nat} := λ (p : {0 ≡ 1 : (_ : I) → Nat}) → (pdiscr 0 p, p)\n"}
       ]
 
       try do
@@ -216,7 +226,7 @@ defmodule Muro.PathTest do
           assert refuse_text =~ "refuse #{name}\n"
         end
 
-        assert refuse_text =~ "22 books: 0 accept, 22 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
+        assert refuse_text =~ "26 books: 0 accept, 26 refuse, 0 not-covered, 0 mismatch, 0 bad\n"
 
         qsquash_reducible = "muro_qsquash_reducible_#{uid}.muro"
 
@@ -3477,6 +3487,771 @@ defmodule Muro.PathTest do
 
       hover_q = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 5})
       assert hover_q["contents"]["value"] =~ "Quot Nat R0"
+    end
+  end
+
+  describe "walled discrete isSet and pdiscr (pdiscr, unitIsSet, natIsSet, retractIsSet)" do
+    test "discrete isSet theorems and untruncated Bag Nat eliminators check and erase cleanly" do
+      assert Muro.check_file("lib/muro/std/path.muro") == :ok
+      assert Muro.check_file("examples/path_quot_bag.muro") == :ok
+
+      assert {:ok, elixir_src} =
+               Muro.emit_file("examples/path_quot_bag.muro", Muro.PathQuotBagDiscreteOut)
+
+      assert elixir_src =~ "def mergeWithBagComm("
+      assert elixir_src =~ "def sampleBagMerge do"
+      refute elixir_src =~ "pdiscr"
+      refute elixir_src =~ "natIsSet"
+      refute elixir_src =~ "bagLength"
+      refute elixir_src =~ "bagCountKey"
+      refute elixir_src =~ "boolIsSet"
+      refute elixir_src =~ "listNatIsSet"
+      refute elixir_src =~ "boolToNat"
+      refute elixir_src =~ "natToBool"
+      refute elixir_src =~ "listHeadOr"
+      refute elixir_src =~ "listTail"
+    end
+
+    test "pdiscr and Unit match round-trip Print.term, preserve multi-arm tt data match, and project bdry" do
+      for {ty_s, body_s} <- [
+            {"Empty", "pdiscr (suc 0) p"},
+            {"Unit", "match u motive (λ _ → Unit) | tt => tt"}
+          ] do
+        {:ok, [d]} = Parser.parse("def sample : spec #{ty_s} := #{body_s}\n")
+        {:ok, db_body} = Ast.to_db(d.body, [], Ast.book_scope([d]))
+        printed = Muro.Print.term(db_body, [])
+        {:ok, [d2]} = Parser.parse("def sample : spec #{ty_s} := " <> printed <> "\n")
+        {:ok, db_body2} = Ast.to_db(d2.body, [], Ast.book_scope([d2]))
+        assert db_body2 == db_body
+      end
+
+      # Multi-arm data match starting with `| tt =>` stays a data match.
+      multi_tt_src = """
+      data TwoVal : Type where
+        tt : TwoVal
+        ff : TwoVal
+
+      def checkTwo : run Π (v : TwoVal) → Nat :=
+        λ (v : TwoVal) →
+          match v motive (λ _ → Nat)
+            | tt => 0
+            | ff => 1
+      """
+
+      assert check_src(multi_tt_src) == :ok
+
+      # Single-arm `| tt x => ...` with field binders stays a data match.
+      one_arg_tt_src = """
+      data OneArg : Type where
+        tt : Nat → OneArg
+
+      def checkOneArg : run Π (v : OneArg) → Nat :=
+        λ (v : OneArg) →
+          match v motive (λ _ → Nat)
+            | tt n => n
+      """
+
+      assert check_src(one_arg_tt_src) == :ok
+
+      # Single-arm nullary `| tt => ...` always parses as a Unit match, so a
+      # single-constructor data type with sole nullary constructor `tt` is
+      # refused against Unit (documented in manual/grammar.md).
+      one_val_tt_src = """
+      data OneVal : Type where
+        tt : OneVal
+
+      def checkOneVal : run Π (v : OneVal) → Nat :=
+        λ (v : OneVal) →
+          match v motive (λ _ → Nat)
+            | tt => 0
+      """
+
+      assert {:error, one_val_msg} = check_src(one_val_tt_src)
+      assert one_val_msg =~ "cannot convert OneVal"
+      assert one_val_msg =~ "Unit"
+
+      # Boundary projection walks under pdiscr cleanly.
+      bdry_src = """
+      def pdiscr-bdry : evidence
+        Π (-b : Nat) →
+        Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+        {matchEmpty (pdiscr b p) motive (λ _ → Nat) ≡
+         matchEmpty (pdiscr b p) motive (λ _ → Nat) : (_ : I) → Nat} :=
+        λ (-b : Nat) →
+        λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+          matchEmpty (pdiscr b p) motive (λ _ →
+            {matchEmpty (pdiscr b p) motive (λ _ → Nat) ≡
+             matchEmpty (pdiscr b p) motive (λ _ → Nat) : (_ : I) → Nat})
+      """
+
+      assert check_src(bdry_src) == :ok
+    end
+
+    test "pdiscr enforces mode wall, path endpoints, spec-mode b, grades, linearity, descent, and tooling" do
+      assert {:error, msg} =
+               check_src("""
+               def bad : run Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+                 λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p
+               """)
+
+      assert msg =~ "no promotion: pdiscr in run mode"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr 0 (λ (_ : I) → 0)
+               """)
+
+      assert msg =~ "cannot convert 0"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr 0 (λ (_ : I) → 1)
+               """)
+
+      assert msg =~ "cannot convert suc(0)"
+
+      assert {:error, msg} =
+               check_src("""
+               def bad : evidence Empty :=
+                 pdiscr tt (λ (_ : I) → 0)
+               """)
+
+      assert msg =~ "cannot convert Unit"
+
+      # First argument b of pdiscr b p is checked in spec, so an erased binder `-b` is allowed,
+      # and grade pairs charge type grade on b and computational grade on p.
+      assert check_src("""
+             def pdiscrErasedB : evidence
+               Π (-b : Nat) →
+               Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+               Empty :=
+               λ (-b : Nat) →
+               λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                 pdiscr b p
+
+             def pdiscrGradeOk : evidence
+               Π (b : (0, [1, 2]) Nat) →
+               Π (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+               Empty :=
+               λ (b : (0, [1, 2]) Nat) →
+               λ (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                 pdiscr b p
+             """) == :ok
+
+      assert {:error, msg} =
+               check_src("""
+               def badTypeGradePdiscr : evidence
+                 Π (b : (0, 0) Nat) →
+                 Π (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (b : (0, 0) Nat) →
+                 λ (p : (1, 0) {0 ≡ suc b : (_ : I) → Nat}) →
+                   pdiscr b p
+               """)
+
+      assert msg =~ "type grade 0 does not allow"
+
+      assert {:error, msg} =
+               check_src("""
+               def dropLinearPdiscr : evidence
+                 Π (%1 q : {0 ≡ 1 : (_ : I) → Nat}) →
+                 Π (p : {0 ≡ 1 : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (%1 q : {0 ≡ 1 : (_ : I) → Nat}) →
+                 λ (p : {0 ≡ 1 : (_ : I) → Nat}) →
+                   pdiscr 0 p
+               """)
+
+      assert msg =~ "linear variable unused"
+
+      assert {:error, msg} =
+               check_src("""
+               def nonCopyPathGrade : evidence
+                 Π (p : (2, 0) {0 ≡ 1 : (_ : I) → Nat}) →
+                 Empty :=
+                 λ (p : (2, 0) {0 ≡ 1 : (_ : I) → Nat}) →
+                   pdiscr 0 p
+               """)
+
+      assert msg =~ "+ requires a copyable type"
+
+      assert {:error, msg} =
+               check_src("""
+               def dupGradePdiscr : evidence
+                 Π (f : (2, 0) (Unit → {0 ≡ 1 : (_ : I) → Nat})) →
+                 Empty :=
+                 λ (f : (2, 0) (Unit → {0 ≡ 1 : (_ : I) → Nat})) →
+                   pdiscr 0 (f tt)
+               """)
+
+      assert msg =~ "grade 2 does not allow 1 uses"
+
+      assert {:error, _} =
+               check_src("""
+               def loopPdiscr : evidence Π (n : Nat) → {0 ≡ 1 : (_ : I) → Nat} :=
+                 λ (n : Nat) →
+                   matchEmpty (pdiscr 0 (loopPdiscr n)) motive (λ _ → {0 ≡ 1 : (_ : I) → Nat})
+               """)
+
+      assert Muro.Emit.Mbi.erase({:pdiscr, :ze, :ze}) == {:error, "path"}
+
+      explore_src = """
+      def b0 : run Nat := 0
+      def use-pdiscr : evidence Π (p : {0 ≡ suc b0 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ suc b0 : (_ : I) → Nat}) → pdiscr b0 p
+      """
+
+      assert {:ok, explore_book} = Parser.parse(explore_src)
+      graph = Muro.Explore.graph(explore_book)
+      use_id = Enum.find(graph.nodes, &(&1.name == "use-pdiscr")).id
+      b0_id = Enum.find(graph.nodes, &(&1.name == "b0")).id
+      assert Enum.any?(graph.edges, &(&1.from == use_id and &1.to == b0_id))
+
+      mut_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_pdiscr_mut_#{System.unique_integer([:positive])}.muro"
+        )
+
+      mut_src = """
+      def keep-pdiscr : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ 1 : (_ : I) → Nat}) → pdiscr 0 p
+      """
+
+      try do
+        File.write!(mut_tmp, mut_src)
+        assert {:ok, mut_report} = Muro.Mutate.report(mut_tmp)
+        assert is_list(mut_report.mutants)
+      after
+        File.rm(mut_tmp)
+      end
+
+      lsp_src = """
+      def absurd-pdiscr : evidence Π (p : {0 ≡ 1 : (_ : I) → Nat}) → Empty :=
+        λ (p : {0 ≡ 1 : (_ : I) → Nat}) →
+          pdiscr 0 p
+      """
+
+      lsp_path = Path.join(System.tmp_dir!(), "muro_pdiscr_lsp.muro")
+      analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src)
+      assert analysis.diagnostics == []
+
+      hover_def = Muro.Lsp.Analyze.hover(analysis, %{"line" => 0, "character" => 5})
+      assert hover_def["contents"]["value"] =~ "Empty"
+
+      hover_p = Muro.Lsp.Analyze.hover(analysis, %{"line" => 2, "character" => 13})
+      assert hover_p["contents"]["value"] =~ "Nat"
+    end
+
+    test "Unit match (:munit) works across Mutate, Fill, Run, Emit.Js, and Repr" do
+      # Fill.show, Fill.refers?, and Fill.Enum.subst handle :munit with motive binder shadowing.
+      munit_term = {:munit, {:var, "u"}, "x", {:var, "x"}, {:su, {:var, "x"}}}
+      assert Muro.Fill.show(munit_term) == "match u motive (λ x → x) | tt => suc(x)"
+
+      nested = {:munit, {:var, "u"}, "_", :nat, {:munit, {:var, "v"}, "_", :nat, :ze}}
+
+      assert Muro.Fill.show(nested) ==
+               "match u motive (λ _ → Nat) | tt => (match v motive (λ _ → Nat) | tt => 0)"
+
+      assert Muro.Fill.refers?(munit_term, "x")
+      refute Muro.Fill.refers?({:munit, {:var, "u"}, "x", {:var, "x"}, :ze}, "x")
+      assert Muro.Fill.refers?({:munit, {:var, "u"}, "y", {:var, "x"}, :ze}, "x")
+
+      assert Muro.Fill.Enum.subst(munit_term, "x", :ze) ==
+               {:munit, {:var, "u"}, "x", {:var, "x"}, {:su, :ze}}
+
+      assert Muro.Fill.Enum.subst({:munit, {:var, "u"}, "y", {:var, "x"}, :ze}, "x", :nat) ==
+               {:munit, {:var, "u"}, "y", :nat, :ze}
+
+      # Mutate skips the motive of :munit and does not mutate types inside it.
+      munit_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_munit_tools_#{System.unique_integer([:positive])}.muro"
+        )
+
+      munit_src = """
+      def unitVal : run Π (u : Unit) → Nat :=
+        λ (u : Unit) →
+          match u motive (λ _ → Nat)
+            | tt => suc 0
+
+      def unitDep : run match tt motive (λ _ → Type) | tt => Nat :=
+        suc 0
+      """
+
+      try do
+        File.write!(munit_tmp, munit_src)
+        assert {:ok, mut_report} = Muro.Mutate.report(munit_tmp)
+        assert is_list(mut_report.mutants)
+        assert Enum.all?(mut_report.mutants, &(&1.before != "Nat" and &1.after != "Type"))
+
+        # Run evaluates a Unit match and unfolds a dependent Unit-match codomain.
+        assert {:ok, "1"} = Muro.Run.eval(munit_tmp, "unitVal", ["tt"])
+        assert {:ok, "1"} = Muro.Run.eval(munit_tmp, "unitDep", [])
+      after
+        File.rm(munit_tmp)
+      end
+
+      # Emit.JS handles :munit with a motive binder that shares a session name.
+      js_src = """
+      session S := end
+
+      def f : run Π (u : Unit) → Nat :=
+        λ (u : Unit) →
+          match u motive (λ S → Nat)
+            | tt => 0
+      """
+
+      assert {:ok, js_book} = Parser.parse(js_src)
+      assert check_src(js_src) == :ok
+      assert {:ok, js_out, js_dts} = Muro.Emit.JS.render(js_book, "unit_js")
+      assert is_binary(js_out)
+      assert is_binary(js_dts)
+
+      # Repr refuses a :munit constraint as an unsupported match evidence field.
+      repr_munit_src = """
+      def UnitOk : spec Π (u : Unit) → Type :=
+        λ (u : Unit) →
+          match u motive (λ _ → Type)
+            | tt => Unit
+
+      data UnitRow : Type where
+        mkUnitRow : Π (x : Nat) → Π (u : Unit) → Π (ok : UnitOk u) → UnitRow
+
+      repr UnitRow := map open { "x" => integer, "u" => null }
+      """
+
+      assert {:error, msg} = check_src(repr_munit_src)
+      assert msg =~ "constructor mkUnitRow field ok: a match evidence field is not supported"
+      refute msg =~ "fields but the shape binds"
+    end
+
+    test "erased pdiscr argument checks, erases across runtime backends, and refuses axioms, non-positivity, and unused linear b" do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "muro_pdiscr_edges_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        # 1. A run passing pdiscr b p as an erased argument checks and emits with zero pdiscr leakage.
+        erased_src = """
+        def keep : run Π (x : Nat) → Π (-e : Empty) → Nat :=
+          λ (x : Nat) → λ (-e : Empty) → x
+
+        def erasedProof : run Π (n : Nat) → Π (-p : {0 ≡ suc n : (_ : I) → Nat}) → Nat :=
+          λ (n : Nat) → λ (-p : {0 ≡ suc n : (_ : I) → Nat}) →
+            keep n (pdiscr n p)
+        """
+
+        erased_path = Path.join(dir, "erased_proof.muro")
+        File.write!(erased_path, erased_src)
+        assert Muro.check_file(erased_path) == :ok
+
+        assert {:ok, ex_src} = Muro.emit_file(erased_path, Muro.ErasedProofOut)
+        assert ex_src =~ "def erasedProof("
+        refute ex_src =~ "pdiscr"
+
+        for {backend, res} <- [
+              {:c, elem(ExUnit.CaptureIO.with_io(fn -> Muro.emit_c(erased_path) end), 0)},
+              {:rust, Muro.emit_rust(erased_path)},
+              {:zig, Muro.emit_zig(erased_path)},
+              {:go, Muro.emit_go(erased_path)},
+              {:js, Muro.emit_js(erased_path)},
+              {:python, Muro.emit_python(erased_path)},
+              {:haskell, Muro.emit_haskell(erased_path)},
+              {:v, Muro.emit_v(erased_path)},
+              {:bend, Muro.emit_bend(erased_path)},
+              {:cobol, Muro.emit_cobol(erased_path)},
+              {:rattle, Muro.emit_rattle(erased_path)},
+              {:lean, Muro.emit_lean(erased_path)},
+              {:asm, Muro.emit_asm(erased_path)}
+            ] do
+          assert {:ok, paths} = res, "#{backend} failed: #{inspect(res)}"
+
+          for out_path <- paths do
+            refute File.read!(out_path) =~ "pdiscr",
+                   "#{backend} leaked pdiscr in #{Path.basename(out_path)}"
+          end
+        end
+
+        # 2. A run reaching an axiom through b of pdiscr b p is refused.
+        ax_src = """
+        axiom axNat : evidence Nat
+
+        def keep : run Π (x : Nat) → Π (-e : Empty) → Nat :=
+          λ (x : Nat) → λ (-e : Empty) → x
+
+        def badAxRun : run Π (-p : {0 ≡ suc axNat : (_ : I) → Nat}) → Nat :=
+          λ (-p : {0 ≡ suc axNat : (_ : I) → Nat}) →
+            keep 0 (pdiscr axNat p)
+        """
+
+        ax_path = Path.join(dir, "ax_run.muro")
+        File.write!(ax_path, ax_src)
+        assert {:error, ax_msg} = Muro.check_file(ax_path)
+        assert ax_msg =~ "a run depends on"
+        assert ax_msg =~ "axNat"
+
+        # 3. Strict-positivity refusal when declared data type appears stuck in b or p of pdiscr b p.
+        assert {:error, pos_b_msg} =
+                 check_src("""
+                 data BadPdiscrB : Type where
+                   mk : Π (f : Π (-T : Type) → Nat) →
+                        Π (p : {0 ≡ suc (f BadPdiscrB) : (_ : I) → Nat}) →
+                        Π (q : {pdiscr (f BadPdiscrB) p ≡ pdiscr (f BadPdiscrB) p : (_ : I) → Empty}) →
+                        BadPdiscrB
+                 """)
+
+        assert pos_b_msg =~ "strictly positive"
+
+        assert {:error, pos_p_msg} =
+                 check_src("""
+                 data BadPdiscrP : Type where
+                   mk : Π (f : Π (-T : Type) → {0 ≡ 1 : (_ : I) → Nat}) →
+                        Π (q : {pdiscr 0 (f BadPdiscrP) ≡ pdiscr 0 (f BadPdiscrP) : (_ : I) → Empty}) →
+                        BadPdiscrP
+                 """)
+
+        assert pos_p_msg =~ "strictly positive"
+
+        # 4. Linear %1 b used only in the spec argument of pdiscr is refused, while affine b reused
+        # in both pdiscr b p and a computational result is accepted.
+        assert {:error, lin_b_msg} =
+                 check_src("""
+                 def badLinB : evidence
+                   Π (%1 b : Nat) →
+                   Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                   Empty :=
+                   λ (%1 b : Nat) →
+                   λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                     pdiscr b p
+                 """)
+
+        assert lin_b_msg =~ "linear variable unused"
+
+        assert check_src("""
+               def okAffineB : evidence
+                 Π (b : Nat) →
+                 Π (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                 Empty × Nat :=
+                 λ (b : Nat) →
+                 λ (p : {0 ≡ suc b : (_ : I) → Nat}) →
+                   (pdiscr b p, b)
+               """) == :ok
+
+        # 5. Run-mode Unit match (:munit) checks and emits across backends, including JS motive-binder
+        # shadowing of a session name and linear Haskell mode.
+        unit_src = """
+        def useUnit : run Π (u : Unit) → Nat :=
+          λ (u : Unit) → match u motive (λ _ → Nat) | tt => 7
+
+        def useUnitLin : run Π (%1 u : Unit) → Nat :=
+          λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+        """
+
+        unit_path = Path.join(dir, "unit_match.muro")
+        File.write!(unit_path, unit_src)
+        assert Muro.check_file(unit_path) == :ok
+        assert {:ok, unit_ex} = Muro.emit_file(unit_path, Muro.UnitMatchOut)
+        assert unit_ex =~ "def useUnit("
+
+        for {backend, res} <- [
+              {:c, elem(ExUnit.CaptureIO.with_io(fn -> Muro.emit_c(unit_path) end), 0)},
+              {:rust, Muro.emit_rust(unit_path)},
+              {:zig, Muro.emit_zig(unit_path)},
+              {:go, Muro.emit_go(unit_path)},
+              {:js, Muro.emit_js(unit_path)},
+              {:python, Muro.emit_python(unit_path)},
+              {:haskell, Muro.emit_haskell(unit_path)},
+              {:haskell_linear, Muro.emit_haskell(unit_path, linear: true)},
+              {:v, Muro.emit_v(unit_path)},
+              {:bend, Muro.emit_bend(unit_path)},
+              {:cobol, Muro.emit_cobol(unit_path)},
+              {:rattle, Muro.emit_rattle(unit_path)},
+              {:lean, Muro.emit_lean(unit_path)}
+            ] do
+          assert {:ok, [_ | _]} = res, "#{backend} failed on run-mode Unit match: #{inspect(res)}"
+        end
+
+        shadow_src = """
+        session ping := send Nat end
+        def idTy : spec Π (_ : Unit) → Type := λ (_ : Unit) → Nat
+        def useUnit : run Π (u : Unit) → Nat :=
+          λ (u : Unit) → match u motive (λ ping → idTy ping) | tt => 7
+        """
+
+        shadow_path = Path.join(dir, "unit_shadow.muro")
+        File.write!(shadow_path, shadow_src)
+        assert Muro.check_file(shadow_path) == :ok
+        assert {:ok, [mjs_path | _]} = Muro.emit_js(shadow_path)
+        assert File.read!(mjs_path) =~ "export function useUnit("
+
+        js_alpha_src = """
+        def Choose : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => U32
+              | suc _ => T
+
+        def KeepOuter : spec Type → Type :=
+          λ (T : Type) → Π (-A : Type) → T → A
+
+        data Box (A : Type) : Type where
+          mkShadow : ((λ (_ : Type) → match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose String A) A) → Box A
+          mkRenamed : ((λ (_ : Type) → match suc 0 motive (λ n → Type) | 0 => A | suc n => Choose String n) A) → Box A
+          mkBareMatch : (match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose String A) → Box A
+          mkBareUnit : (match tt motive (λ _ → Type) | tt => U32) → Box A
+          mkShadowPi : (Π (-A : Type) → U32 → A) → Box A
+          mkShadowValPi : (Π (A : Type) → U32 → A) → Box A
+          mkKeepOuter : KeepOuter A → Box A
+
+        def z : run Box String → Nat := λ (_ : Box String) → 0
+        """
+
+        js_alpha_path = Path.join(dir, "js_alpha_shadow.muro")
+        File.write!(js_alpha_path, js_alpha_src)
+        assert Muro.check_file(js_alpha_path) == :ok
+        assert {:ok, [alpha_mjs, alpha_dts | _]} = Muro.emit_js(js_alpha_path)
+        dts_text = File.read!(alpha_dts)
+        mjs_text = File.read!(alpha_mjs)
+        assert dts_text =~ ~s(tag: "mkShadow"; readonly fields: readonly [U32])
+        assert dts_text =~ ~s(tag: "mkRenamed"; readonly fields: readonly [U32])
+        assert dts_text =~ ~s(tag: "mkBareMatch"; readonly fields: readonly [U32])
+        assert dts_text =~ ~s(tag: "mkBareUnit"; readonly fields: readonly [U32])
+
+        assert dts_text =~
+                 ~s{tag: "mkShadowPi"; readonly fields: readonly [(arg: U32) => unknown]}
+
+        assert dts_text =~
+                 ~s{tag: "mkShadowValPi"; readonly fields: readonly [(arg: unknown) => ((arg: U32) => unknown)]}
+
+        assert dts_text =~
+                 ~s{tag: "mkKeepOuter"; readonly fields: readonly [(arg: A) => unknown]}
+
+        assert length(Regex.scan(~r/BigInt\.asUintN\(32,/, mjs_text)) >= 4
+
+        js_cap_alias_src = """
+        data Inner : Type where
+          mkI : U32 → Inner
+
+        def Id : spec Type → Type := λ (T : Type) → T
+
+        def AliasPair : spec Type → Type :=
+          λ (T : Type) → U32 × (match tt motive (λ _ → Type) | tt => T)
+
+        data CapBox (A : Type) : Type where
+          mkDirect : (U32 × (match tt motive (λ _ → Type) | tt => U32)) → CapBox A
+          mkAlias : AliasPair U32 → CapBox A
+          mkAliasParam : AliasPair A → CapBox A
+          mkCapDirect : (Π (-Inner : Type) → A) → CapBox A
+          mkCapRedex : ((λ (_ : Type) → Π (-Inner : Type) → A) A) → CapBox A
+          mkShadowGlobal : (Π (-Inner : Type) → Inner) → CapBox A
+          mkShadowGlobalFn : (Π (-Inner : Type) → U32 → Inner) → CapBox A
+          mkShadowGlobalAlias : (Π (-Inner : Type) → Id Inner) → CapBox A
+
+        data StreamBox (A : Type) : Type where
+          mkDirectStream : ((λ (_ : Type) → Stream U32) Nat) → StreamBox A
+          mkParamStream : ((λ (_ : Type) → A) Nat) → StreamBox A
+
+        def useCap : run CapBox Inner → Nat := λ (_ : CapBox Inner) → 0
+        def useShadowFn : run (Π (-Inner : Type) → U32 → Inner) → Nat := λ (_ : Π (-Inner : Type) → U32 → Inner) → 0
+        def polyShadow : run Π (-Inner : Type) → Inner → Inner := λ (-Inner : Type) → λ (x : Inner) → x
+        def shadowVal : run Π (-A : Type) → Π (x : A) → Π (A : Nat) → Nat := λ (-A : Type) → λ (_ : A) → λ (_ : Nat) → 0
+        def shadowTwice : run Π (-A : Type) → Π (x : A) → Π (-A : Type) → Π (y : A) → A := λ (-A : Type) → λ (_ : A) → λ (-A : Type) → λ (y : A) → y
+        def useStreamBox : run StreamBox (Stream U32) → Nat := λ (_ : StreamBox (Stream U32)) → 0
+        """
+
+        js_cap_alias_path = Path.join(dir, "js_cap_alias.muro")
+        File.write!(js_cap_alias_path, js_cap_alias_src)
+        assert Muro.check_file(js_cap_alias_path) == :ok
+        assert {:ok, [cap_mjs, cap_dts | _]} = Muro.emit_js(js_cap_alias_path)
+        cap_dts_text = File.read!(cap_dts)
+        cap_mjs_text = File.read!(cap_mjs)
+        assert cap_dts_text =~ ~s(tag: "mkDirect"; readonly fields: readonly [Pair<U32, U32>])
+        assert cap_dts_text =~ ~s(tag: "mkAlias"; readonly fields: readonly [Pair<U32, U32>])
+        assert cap_dts_text =~ ~s(tag: "mkAliasParam"; readonly fields: readonly [Pair<U32, A>])
+        assert cap_dts_text =~ ~s(tag: "mkCapDirect"; readonly fields: readonly [A])
+        assert cap_dts_text =~ ~s(tag: "mkCapRedex"; readonly fields: readonly [A])
+        assert cap_dts_text =~ ~s(tag: "mkShadowGlobal"; readonly fields: readonly [unknown])
+
+        assert cap_dts_text =~
+                 ~s{tag: "mkShadowGlobalFn"; readonly fields: readonly [(arg: U32) => unknown]}
+
+        assert cap_dts_text =~ ~s(tag: "mkShadowGlobalAlias"; readonly fields: readonly [unknown])
+        assert cap_dts_text =~ ~s(tag: "mkDirectStream"; readonly fields: readonly [Stream<U32>])
+        assert cap_dts_text =~ ~s(tag: "mkParamStream"; readonly fields: readonly [A])
+
+        assert cap_dts_text =~
+                 ~r/export function useShadowFn\([^)]*: \(arg: U32\) => unknown\): Nat;/
+
+        assert cap_dts_text =~ ~r/export function polyShadow<Inner_2>\(x: Inner_2\): Inner_2;/
+        assert cap_dts_text =~ ~r/export function shadowVal<A>\(_: A, _2: Nat\): Nat;/
+        assert cap_dts_text =~ ~r/export function shadowTwice<A, A_2>\(_: A, y: A_2\): A_2;/
+        assert cap_dts_text =~ ~r/export function shadowTwice__js<A, A_2>\(_: A, y: A_2\): A_2;/
+
+        assert cap_dts_text =~
+                 ~r/export function useStreamBox\([^)]*: StreamBox<Stream<U32>>\): Nat;/
+
+        assert cap_mjs_text =~ ~r/case "mkAlias":.*asUintN\(32,.*asUintN\(32,/
+        assert cap_mjs_text =~ ~r/case "mkAliasParam":.*asUintN\(32,.*muro__in_1\(/
+        assert cap_mjs_text =~ ~r/case "mkCapDirect":.*muro__in_1\(v\.fields\[0\]\)/
+        assert cap_mjs_text =~ ~r/case "mkCapRedex":.*muro__in_1\(v\.fields\[0\]\)/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobal":/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobalAlias":/
+        refute cap_mjs_text =~ ~r/case "mkShadowGlobalFn":[^\n]*muro__in_1\(/
+
+        [use_shadow_fn_js] =
+          Regex.run(~r/export function useShadowFn[\s\S]*?(?=\nexport |\z)/, cap_mjs_text)
+
+        refute use_shadow_fn_js =~ "muro__in_"
+
+        [poly_shadow_js] =
+          Regex.run(~r/export function polyShadow[\s\S]*?(?=\nexport |\z)/, cap_mjs_text)
+
+        refute poly_shadow_js =~ "muro__in_"
+        refute poly_shadow_js =~ "muro__out_"
+        assert cap_mjs_text =~ ~r/case "mkDirectStream":[^\n]*BigInt\.asUintN\(32,/
+        assert cap_mjs_text =~ ~r/case "mkParamStream":[^\n]*BigInt\.asUintN\(32,/
+      after
+        File.rm_rf!(dir)
+      end
+    end
+
+    test "LSP hover, Mutate, and Ast.subst_named avoid variable capture and respect binder shadowing" do
+      # Direct unit checks for capture-avoiding simultaneous substitution.
+      assert Muro.Ast.subst_named(
+               {:pi, :affine, :typ, "B", {:prod, {:var, "A"}, {:var, "B"}}},
+               %{"A" => {:var, "B"}, "B" => {:var, "A"}}
+             ) == {:pi, :affine, :typ, "B1", {:prod, {:var, "B"}, {:var, "B1"}}}
+
+      assert Muro.Ast.subst_named(
+               {:letp, {:var, "p"}, "x", "x", {:pair, {:var, "x"}, {:var, "y"}}},
+               %{"y" => {:var, "x"}}
+             ) == {:letp, {:var, "p"}, "x1", "x2", {:pair, {:var, "x2"}, {:var, "x"}}}
+
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "muro-binder-shadow-tools-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      try do
+        lsp_src = """
+        def idUnit : spec Π (_ : Unit) → Type := λ (_ : Unit) → Unit
+
+        def Pick : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => T
+              | suc _ => Unit
+
+        data SwapBox (A : Type) (B : Type) : Type where
+          mkSwap : (match (match tt motive (λ A → idUnit A) | tt => tt) motive (λ _ → Type) | tt => A) → (match 0 motive (λ B → Type) | 0 => B | suc B => Pick Unit B) → (Π (B : Type) → A) → SwapBox A B
+
+        def usePoly : spec Π (A : Type) → Π (B : Type) → Π (s : SwapBox B A) → Unit :=
+          λ (A : Type) → λ (B : Type) → λ (s : SwapBox B A) →
+            match s motive (λ _ → Unit)
+              | mkSwap u n f => tt
+        """
+
+        lsp_path = Path.join(dir, "lsp_shadow.muro")
+        File.write!(lsp_path, lsp_src)
+        assert Muro.check_file(lsp_path) == :ok
+
+        analysis = Muro.Lsp.Analyze.analyze(lsp_path, lsp_src, workspace_root: dir)
+
+        u_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 15})
+        assert is_map(u_hover)
+        u_val = u_hover["contents"]["value"]
+        assert u_val =~ "| tt => B"
+        refute u_val =~ "idUnit B"
+
+        n_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 17})
+        assert is_map(n_hover)
+        n_val = n_hover["contents"]["value"]
+        assert n_val =~ "| 0 => A"
+        refute n_val =~ "Pick Unit A"
+
+        f_hover = Muro.Lsp.Analyze.hover(analysis, %{"line" => 14, "character" => 19})
+        assert is_map(f_hover)
+        f_val = f_hover["contents"]["value"]
+        assert f_val =~ "Π (B1 : Type) → B"
+        refute f_val =~ "Π (B : Type) → B"
+
+        mut_src = """
+        def Choose : spec Type → Nat → Type :=
+          λ (T : Type) → λ (n : Nat) →
+            match n motive (λ _ → Type)
+              | 0 => Nat
+              | suc _ => T
+
+        data Box (A : Type) : Type where
+          mk : (match suc 0 motive (λ A → Type) | 0 => A | suc A => Choose Unit A) → Box A
+
+        def get : run Π (b : Box Unit) → Π (y : Nat) → Nat :=
+          λ (b : Box Unit) → λ (y : Nat) →
+            match b motive (λ _ → Nat)
+              | mk x => y
+
+        data CaptureBox (A : Type) (B : Type) : Type where
+          mkCap : (Π (B : Type) → A) → CaptureBox A B
+
+        def pickConst : run
+          Π (-B : Type) →
+          Π (box : CaptureBox B Nat) →
+          Π (idFn : Π (T : Type) → T) →
+          Π (constFn : Π (T : Type) → B) →
+          Π (T : Type) → B :=
+          λ (-B : Type) →
+          λ (box : CaptureBox B Nat) →
+          λ (idFn : Π (T : Type) → T) →
+          λ (constFn : Π (T : Type) → B) →
+            match box motive (λ _ → Π (T : Type) → B)
+              | mkCap f => constFn
+
+        def pickId : run
+          Π (-B : Type) →
+          Π (box : CaptureBox B Nat) →
+          Π (idFn : Π (T : Type) → T) →
+          Π (constFn : Π (T : Type) → B) →
+          Π (T : Type) → T :=
+          λ (-B : Type) →
+          λ (box : CaptureBox B Nat) →
+          λ (idFn : Π (T : Type) → T) →
+          λ (constFn : Π (T : Type) → B) →
+            match box motive (λ _ → Π (T : Type) → T)
+              | mkCap f => idFn
+        """
+
+        mut_path = Path.join(dir, "mut_shadow.muro")
+        File.write!(mut_path, mut_src)
+        assert Muro.check_file(mut_path) == :ok
+        assert {:ok, rep} = Muro.Mutate.report(mut_path)
+
+        assert Enum.any?(rep.mutants, fn m ->
+                 m.operator == "replace_var" and m.before == "y" and m.after == "x"
+               end)
+
+        assert Enum.any?(rep.mutants, fn m ->
+                 m.def == "pickConst" and m.operator == "replace_var" and m.before == "constFn" and
+                   m.after == "f"
+               end)
+
+        refute Enum.any?(rep.mutants, fn m ->
+                 m.def == "pickId" and m.operator == "replace_var" and m.before == "idFn" and
+                   m.after == "f"
+               end)
+      after
+        File.rm_rf!(dir)
+      end
     end
   end
 end

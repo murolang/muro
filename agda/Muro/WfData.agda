@@ -384,6 +384,7 @@ module _ (k : ℕ) (σ : Sig) where
     skip-sound _ _ _ (suc _) (qeq _ _ _ _) ()
     skip-sound _ _ _ (suc _) (qsquash _ _ _) ()
     skip-sound _ _ _ (suc _) (qind _ _ _ _ _ _ _) ()
+    skip-sound _ _ _ (suc _) (pdiscr _ _) ()
     skip-sound i np ni zero t eq = telPos i np ni t eq
 
   ctor-rest : ∀ i np ni (t : Tm 0)

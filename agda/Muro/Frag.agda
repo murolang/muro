@@ -93,6 +93,7 @@ data Frag where
   f-qind    : ∀ {A R B h f resp e}
     → Frag A → Frag R → Frag B → Frag h → Frag f → Frag resp → Frag e
     → Frag (qind A R B h f resp e)
+  f-pdiscr  : ∀ {b p} → Frag b → Frag p → Frag (pdiscr b p)
 
 data FragL where
   fl-[] : FragL []
@@ -190,6 +191,7 @@ Frag-ren ρ (f-qsquash p q r) =
 Frag-ren ρ (f-qind A R B h f resp e) =
   f-qind (Frag-ren ρ A) (Frag-ren ρ R) (Frag-ren ρ B) (Frag-ren ρ h)
          (Frag-ren ρ f) (Frag-ren ρ resp) (Frag-ren ρ e)
+Frag-ren ρ (f-pdiscr b p) = f-pdiscr (Frag-ren ρ b) (Frag-ren ρ p)
 
 FragL-ren ρ fl-[] = fl-[]
 FragL-ren ρ (fl-∷ t ts) = fl-∷ (Frag-ren ρ t) (FragL-ren ρ ts)
@@ -265,6 +267,8 @@ Frag-unren ρ (qsquash p q r) (f-qsquash Fp Fq Fr) =
 Frag-unren ρ (qind A R B h f resp e) (f-qind FA FR FB Fh Ff Fresp Fe) =
   f-qind (Frag-unren ρ A FA) (Frag-unren ρ R FR) (Frag-unren ρ B FB) (Frag-unren ρ h Fh)
          (Frag-unren ρ f Ff) (Frag-unren ρ resp Fresp) (Frag-unren ρ e Fe)
+Frag-unren ρ (pdiscr b p) (f-pdiscr Fb Fp) =
+  f-pdiscr (Frag-unren ρ b Fb) (Frag-unren ρ p Fp)
 FragL-unren ρ [] fl-[] = fl-[]
 FragL-unren ρ (t ∷ ts) (fl-∷ Ft Fts) = fl-∷ (Frag-unren ρ t Ft) (FragL-unren ρ ts Fts)
 
@@ -338,6 +342,7 @@ Frag-sub s (f-qsquash p q r) =
 Frag-sub s (f-qind A R B h f resp e) =
   f-qind (Frag-sub s A) (Frag-sub s R) (Frag-sub s B) (Frag-sub s h)
          (Frag-sub s f) (Frag-sub s resp) (Frag-sub s e)
+Frag-sub s (f-pdiscr b p) = f-pdiscr (Frag-sub s b) (Frag-sub s p)
 
 FragL-sub s fl-[] = fl-[]
 FragL-sub s (fl-∷ t ts) = fl-∷ (Frag-sub s t) (FragL-sub s ts)
