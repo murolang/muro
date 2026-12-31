@@ -2,86 +2,78 @@
 title: Reals
 slug: reals
 order: 16
-summary: A computable Real in run, a classical CReal in evidence and spec, and an erased bridge. The library books are not written yet. examples/real_proj.muro is an evidence Cauchy real and an absolute projection onto F32.
+summary: Computable Cauchy Real in run and walled QDyad/QReal set-quotients (std:real-comp.muro), classical CReal with completeness and an erased bridge (std:real-class.muro), hybrid example examples/real_hybrid.muro, and evidence Cauchy projections and interval enclosures (examples/real_proj.muro, examples/exact_reals.muro, examples/ramanujan.muro).
 ---
 
 # Reals
 
-In brief: a computable `Real` may appear in a `run` and is emitted. A classical `CReal` lives only in `evidence` and `spec`. The map between them is evidence and is erased. This page is a design memo. `std:real-comp.muro` and `std:real-class.muro` are not in the library yet. Snippets in the computable layer, the classical layer, and the bridge are proposals. A proposed `def` includes `:= ?`: it parses, and the checker refuses it as an unsolved hole until a later stage fills it. An axiom has no body. The checked book is [Evidence Cauchy real](#evidence-cauchy-real).
+In brief: a computable `Real` (`std:real-comp.muro`) appears in `run` definitions and is emitted. A classical `CReal` (`std:real-class.muro`) lives only in `evidence` and `spec`. The embedding `embed` between them is `evidence` and is erased before code generation. Both layers coexist with the evidence Cauchy projection onto `F32` ([Evidence Cauchy real](#evidence-cauchy-real)) and the rational interval enclosures ([Exact enclosures](#exact-enclosures) and [Refinable enclosures](#refinable-enclosures)).
 
 ## The hybrid
 
-The wall is unchanged. A `run` that reaches a classical axiom is refused, and it is not emitted. One refusal the checker emits is:
+The wall is unchanged. A `run` that reaches a classical axiom, directly or through an erased argument whose type mentions `CReal`, `lub`, `IrrationalPower`, or `embed`, is refused and is not emitted. One refusal the checker emits is:
 
 ```
 bad: a run depends on hidden.LEM
 ```
 
-See [The wall](wall.md#axioms). Completeness and the ordered-field axioms for `CReal` will be the same kind of evidence axiom as `LEM` in [Library](library.md#classicalmuro). A computable operation does not call them.
+See [The wall](wall.md#axioms). Completeness, the ordered-field axioms for `CReal`, and `embed` in `std:real-class.muro` are evidence axioms of the same kind as `LEM` in [Library](library.md#classicalmuro). Constructive evidence from `std:real-comp.muro` (`Nonneg x`, or a `QReal` path equation) has zero axioms and may pass across the wall as an erased argument of a `run`.
 
 ## Computable layer
 
-The future book is `std:real-comp.muro`.
+`std:real-comp.muro` imports `std:le.muro` and `std:path.muro` and declares zero axioms. `mix muro.check lib/muro/std/real-comp.muro` prints no `depends on` line, and `make agda-agree` checks the entire book with the compiled Agda `--safe --without-K` reference checker.
 
-Muro already has coinduction: `Stream` is primitive, and a declared `ν` family is a greatest fixed point ([Streams](streams.md)). A stream of approximations could be a real. This design does not use that. A stream is not copyable, so a seed of type `Stream` is affine, and `(+ t : Stream Nat)` is refused. Addition needs both arguments more than once (`x` in `x + x`). A function is copyable by closure. The representation is therefore ordinary data: a sequence and a modulus, not a `ν` type.
-
-The ordinary library has no rational and no dyadic type. Stage 2 defines a signed dyadic type first (`Dyadic`: an integer numerator and a power-of-two denominator). Machine `I64` is a residue and is not that type.
-
-A constructor that binds `seq` and `mod` affinely refuses a `run` that reads the sequence twice (`affine variable used twice`). Reusable fields let an operation read a sequence more than once. That is not enough for `add x x`: the caller's `x` must be reusable, and `add`, `mul`, and `neg` take reusable `Real` arguments so a body may use an argument more than once. A scratch book with a stand-in `Dyadic` checks `λ (+ x : Real) → add x x`.
+Muro has coinductive `Stream` and declared `ν` families ([Streams](streams.md)), which are affine and cannot be marked `+`. Because addition and multiplication read an argument more than once (`x` in `add x x`), `Real` is ordinary inductive data storing two copyable functions, a sequence of signed dyadics and a Cauchy modulus:
 
 ```
--- proposed
+data Int : Type where
+  mkInt : Π (+ pos : Nat) → Π (+ neg : Nat) → Int
+
+data Dyadic : Type where
+  dyadic : Π (+ num : Int) → Π (+ exp : Nat) → Dyadic
+
 data Real : Type where
   mk : Π (+ seq : Π (+ n : Nat) → Dyadic) → Π (+ mod : Π (+ k : Nat) → Nat) → Real
 ```
 
-`seq n` is the approximation at index `n`. `mod k` is a point after which two approximations differ by at most `2^{-k}`: if `m` and `n` are at least `mod k`, then `|seq m - seq n| ≤ 2^{-k}`. That inequality is a `spec` on the representation, not a `run` test.
+`mkInt pos neg` denotes `pos - neg`, and `dyadic num exp` denotes `num / 2^exp`. Arithmetic on `Int` (`iZero`, `iOne`, `intOfNat`, `intNegOfNat`, `iNorm`, `iNeg`, `iAdd`, `iSub`, `iMul`, `iScale`, `iAbs`) and `Dyadic` (`pow2`, `dyadPos`, `dyadNeg`, `dZero`, `dOne`, `dHalf`, `twoHalf`, `dNeg`, `dAbs`, `dAdd`, `dSub`, `dMul`, `dAbsDiff`) is first-order `run` code. `EqDyad`, `LeDyad`, and `LtDyad` are `spec` relations with constructive equivalence, ring, triangle-inequality (`dAbsDiff-tri`, `dAbsDiff-add`), and discrete Archimedean squeeze (`leDyad-from-slack`) proofs. `QDyad := Quot Dyadic EqDyad` is the walled set-quotient of dyadics, equipped with `qdNeg`, `qdAdd`, `qdMul`, and zero-axiom `PathP` commutative-ring theorems (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-one-l`).
 
-Addition, multiplication, and negation are `run`. They act on the sequences pointwise and compute a new modulus. They are total. Their `Real` arguments are reusable:
-
-```
--- proposed
-def add : run Π (+ x : Real) → Π (+ y : Real) → Real := ?
-def mul : run Π (+ x : Real) → Π (+ y : Real) → Real := ?
-def neg : run Π (+ x : Real) → Real := ?
-```
-
-Comparison is a `run` that takes a precision, not a decision of equality. `Ordering` in `std:ord.muro` is `lt`, `eq`, and `gt`. Close is not equality, so comparison uses its own type:
+On `Real`, `seq n` is the dyadic approximation at index `n`, and `mod k` is an index from which any two approximations differ by at most `2^{-k}` (`Cauchy x`). Constant injection (`ofDyadic`, `zeroR`, `oneR`), canonical shift (`regReal`), negation, addition, subtraction, doubling, and multiplication are total `run` definitions taking reusable `Real` arguments:
 
 ```
--- proposed
+def ofDyadic : run Π (+ d : Dyadic) → Real
+def add : run Π (+ x : Real) → Π (+ y : Real) → Real
+def mul : run Π (+ x : Real) → Π (+ y : Real) → Real
+def neg : run Π (+ x : Real) → Real
+def sub : run Π (+ x : Real) → Π (+ y : Real) → Real
+def doubleReal : run Π (+ x : Real) → Real
+```
+
+`mul` computes a rigorous Cauchy modulus from the binary ceiling exponent `boundExp` of each factor's `0`-th modulated sample plus `1`. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
+
+```
 data Near : Type where
   lt : Near
   gt : Near
   close : Near
 
-def compare : run Π (eps : Dyadic) → Π (x : Real) → Π (y : Real) → Near := ?
+def compare : run Π (eps : Dyadic) → Π (x : Real) → Π (y : Real) → Near
 ```
 
-`lt` means `x` is less than `y` by more than `eps`, and `gt` means `x` is greater than `y` by more than `eps`, the same polarity as `compare` on `Nat` in `std:ord.muro` (`lt` is `suc m ≤ n`). Otherwise the result is `close`. A binder named `ε` does not parse; the precision in source is `eps`. Equality of reals is a `spec` relation. It is not decidable, and it is not a `run`.
+`lt` and `gt` witness strict separation at precision `e + 2` (`compare-lt-sound`, `compare-gt-sound`), and `close` is returned otherwise (including when `eps <= 0`). Observational equality `EqReal` is an undecidable `spec` relation proved reflexive, symmetric, and transitive (`eqReal-refl`, `eqReal-sym`, `eqReal-trans`). Square root is a `run` taking an erased constructive `Nonneg x` witness and computing its own Cauchy modulus inside the returned `Real`:
 
 ```
--- proposed
-def EqReal : spec Π (x : Real) → Π (y : Real) → Type := ?
+def EqReal : spec Π (x : Real) → Π (y : Real) → Type
+def sqrt : run Π (x : Real) → Π (- nn : Nonneg x) → Real
 ```
 
-`EqReal x y` says the sequences agree in the limit, using the two moduli. A square root is a `run`. Non-negativity is constructive evidence, not a classical axiom, so it may be an erased argument of that run:
-
-```
--- proposed
-def sqrt : run Π (x : Real) → Π (- nn : Nonneg x) → Real := ?
-```
-
-The result is a `Real`, so its modulus is part of that value and is computed from `x`. The type does not take a separate precision. A numeric backend that emits floating-point or arbitrary-precision arithmetic is out of scope. The representation stores a function. The kernel allows a Π in a run type. Elixir can emit it. A function argument is outside the closed run image that C, Rust, and assembly emit ([Library](library.md)).
+`QReal := Quot Real EqReal` is the walled set-quotient of computable reals. `qrOfDyadic`, `qrFromQDyad`, `qrNeg`, and `qrAdd` (lifted via `regAdd` and `quotMap2`) come with zero-axiom cubical path theorems `qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree` (`{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` on Cauchy reals), and `qrAdd-cong-cls`. Because `Real` stores closures, Elixir, Python, JavaScript, Go, Lean, and Haskell emit it; first-order backends (`c`, `rust`, `zig`, `asm`) refuse higher-order runs ([Library](library.md)).
 
 ## Classical layer
 
-The future book is `std:real-class.muro`. It imports `std:classical.muro`. Every postulate is an evidence axiom. No `run` may depend on any of them.
-
-Proposed axioms include a type of classical reals, the ordered-field operations and their laws, and completeness:
+`std:real-class.muro` imports `std:classical.muro` and `std:real-comp.muro`. Every postulate is an `evidence` axiom, and no `run` may depend on any of them:
 
 ```
--- proposed
 axiom CReal : evidence Type
 axiom czero : evidence CReal
 axiom cone : evidence CReal
@@ -92,45 +84,44 @@ axiom cinv : evidence Π (x : CReal) → Π (- nz : Neq x czero) → CReal
 axiom cle : evidence Π (x : CReal) → Π (y : CReal) → Type
 ```
 
-Plus the usual field and order laws as evidence axioms, and a least-upper-bound axiom: an inhabited, bounded-above family of `CReal` has a least upper bound. None of these is a `run`.
+Ordered-field laws and least-upper-bound completeness (`UpperBound`, `InhabitedSet`, `BoundedAbove`, `lub`, `lub_upper`, `lub_least`) are declared as `evidence` axioms. Existence is written in elimination form because a predicate family `Π (_ : A) → Type` is not a valid data parameter (the same discipline as [the drinker example](examples.md#drinkermuro)). `lub` takes `S : CReal → Type`, `InhabitedSet S`, and `BoundedAbove S` in erased (`-`) binders so concrete suprema such as `csqrt2 := lub Sqrt2Set sqrt2_inh sqrt2_bnd` are defined terms rather than separate constants.
 
-Existence is written in elimination form. A predicate family `Π (_ : A) → Type` is not a valid data parameter, so a polymorphic dependent pair over an arbitrary predicate cannot be declared. The checker refuses `data Sigma (A : Type) (P : A → Type)` with `Sigma pack type: cannot convert Π (_ : A) → Type ≁ Type`. A witness type on a closed domain does check, as in [the drinker example](examples.md#drinkermuro). General `Σ` over a family would be a kernel change. It is out of scope. The theorems keep the elimination form so they quantify over an arbitrary predicate.
-
-The irrational-power theorem: there are irrationals `a` and `b` such that `a^b` is rational. Every consequence of such a pair holds:
+`no_sqrt2_nat` proves constructively by 2-adic parity descent on `Nat` that `p * p = 2 * ((suc d) * (suc d))` has no natural solution, deriving `csqrt2_irrational : evidence Irrational csqrt2` from `csqrt2_sq : evidence EqCReal (cmul csqrt2 csqrt2) ctwo` without postulating the irrationality of `sqrt(2)`. Together with `cpow` (`cpow_two`, `cpow_mul`) and `RatProp` (`rat_to`, `rat_from`, reflecting `spec` `Rational` across `LEM`'s non-erased binder), the book proves the classical irrational-power theorem:
 
 ```
--- proposed
 def IrrationalPower : spec Type :=
   Π (Q : Type) →
   (Π (a : CReal) → Π (b : CReal) →
     Irrational a → Irrational b → Rational (cpow a b) → Q) →
   Q
 
-def irrational_power : evidence IrrationalPower := ?
+def irrational_power : evidence IrrationalPower
 ```
 
-The proof may use `LEM` (the usual case split on whether `√2^{√2}` is rational). `Irrational`, `Rational`, and `cpow` are defined in the same book from the field structure. An intermediate-value statement has the same shape: every consequence of a root in the interval holds.
+by matching `LEM (RatProp (cpow csqrt2 csqrt2))`.
 
 ## The bridge
 
-The future embedding and the agreement theorems are evidence. They are erased. They never appear in emitted code.
+`std:real-class.muro` also provides the erased embedding from computable `Real` (and its walled quotient `QReal`) into classical `CReal`, together with the homomorphic agreement theorems:
 
 ```
--- proposed
-def embed : evidence Π (x : Real) → CReal := ?
+axiom embed : evidence Π (x : Real) → CReal
 
-def add-agree : evidence
-  Π (x : Real) → Π (y : Real) →
-  EqCReal (embed (add x y)) (cadd (embed x) (embed y)) := ?
+axiom add-agree : evidence
+  Π (+ x : Real) → Π (+ y : Real) →
+  Cauchy x → Cauchy y →
+  EqCReal (embed (add x y)) (cadd (embed x) (embed y))
 ```
 
-The direction of the cut is this way only. `add`, `mul`, `neg`, `compare`, and `sqrt` are `run`s in the computable book. They do not mention `CReal` or its axioms. The agreement theorems are evidence *about* those runs, through `embed`. They may depend on the classical axioms. The runs themselves must not. If a `run` reached `lub` or `CReal`, the checker would refuse it with `bad: a run depends on <File.axiom>`, the same refusal as for `LEM`.
+alongside `embed_ofDyadic_zero`, `embed_ofDyadic_one`, `mul-agree`, `neg-agree`, `embed_eqReal`, and `cRealHasPropPaths`, from which `cRealIsSet`, `sub-agree`, `double-agree`, and the walled quotient lift `embedQReal : evidence Π (q : QReal) → CReal` (`embedQReal-beta` by `refl`, `embedQReal-neg` via `quotIndPath`) are derived.
+
+The direction of the cut is strictly one-way. `add`, `mul`, `neg`, `sub`, `compare`, and `sqrt` are `run` definitions in `std:real-comp.muro` and do not mention `CReal`. The agreement theorems live in `std:real-class.muro` as `evidence` about those `run`s through `embed` and are erased on emit. `examples/real_hybrid.muro` imports both books: it computes `rootTwo` (`sqrt` of `2`), `rootTwoPlusOne`, `bracketRootTwo` (`compare` at `1/32` returning `(lt, gt)` for `(45/32, 46/32)`), and `verifiedSumSample` (consuming an erased constructive `QReal` path equation across the wall), while pairing them with erased classical bridge theorems (`rootTwoPlusOne-agree`, `double-rootTwo-agree`, `qreal-neg-rootTwo-agree`, and `classical-irrational-power`).
 
 ## Agda
 
-The Agda tree is checked under `--safe --without-K`. `--safe` forbids postulates. Today's development does not postulate `LEM`: [Library](library.md#classicalmuro) records that Agda does not postulate it. Completeness and the `CReal` axioms cannot be added to that tree as postulates.
+The Agda tree is checked under `--safe --without-K`, which forbids postulates (`LEM`, completeness, and `CReal` are never postulated in `agda/`).
 
-The computable layer and the bridge statements (the types of `embed` and of agreement, not a construction of `embed` from completeness) get `--safe --without-K` mirrors. `CReal` lives outside that tree: either a module that is not part of `make agda-safe`, or a module parameterized over the axioms, so the body has no postulates. That is the same discipline as `LEM`. `agda/Muro/Reals.agda` is on `make agda-safe`. It is the evidence sequence and the absolute projection, and it has no postulate.
+`agda/Muro/RealBridge.agda` is on `make agda-safe` with zero postulates: it defines `CompReal` (`seq : ℕ → ℚ` and `mod : ℕ → ℕ`), `Cauchy`, `EqReal`, and computable `ofRat`, `neg`, `add`, `sub`, and `doubleReal` with their Cauchy and `EqReal` soundness proofs, parameterizes `ClassicalReals` and `LEM` as explicit arguments to prove `irrational-power`, and packages `Bridge` (`embed`, `add-agree`, `mul-agree`, `neg-agree`, `embed-eqReal`) to derive `sub-agree` and `double-agree`. In addition, `make agda-agree` runs the compiled `--safe --without-K` checker `Muro.Check.checkSig` directly on `lib/muro/std/real-comp.muro`. `agda/Muro/Reals.agda`, `agda/Muro/Exact.agda`, and `agda/Muro/ExampleReals.agda` remain unchanged on `make agda-safe` for the `F32` projection and rational enclosure books below.
 
 ## Evidence Cauchy real
 
@@ -138,7 +129,7 @@ The computable layer and the bridge statements (the types of `embed` and of agre
 
 A run that uses an `EvReal` is refused by the run-type check already in the checker. After reduction the telescope ends in an identity, and an identity is not a run type. A used argument is `no promotion: variable has a spec type`. A run result is `no promotion: a run definition has a spec type`. A field of run data is refused at a use of that field, with the same variable message. A session payload `send EvReal` is `ill-formed payload`, because a payload is a declared data type. An evidence definition may inhabit `EvReal`. An erased argument of a run may mention it. A live parameter that the body never uses is accepted: the check of a function type looks at the codomain.
 
-`EvReal` carries no completeness axiom and no `LEM`. The classical `CReal`, its field axioms, and `embed` stay the proposals above. The computable `Real` as a `run` type stays that proposal too. This book defines no run-side real. The names `Real`, `CReal`, `Dyadic`, `EqReal`, and `embed` stay reserved for those books. `Q` is the dyadic of this example. `Near` here is the absolute-error witness in this file. The proposed `data Near` of `lt`, `gt`, and `close` stays the name of the later comparison.
+`EvReal` carries no completeness axiom and no `LEM`. The classical `CReal`, its field axioms, and `embed` live in `std:real-class.muro`, and the computable `Real` as a `run` type lives in `std:real-comp.muro`. This book defines no run-side real and keeps its own self-contained names: `Q` is the non-negative dyadic of this example, and `Near` here is the absolute-error witness in this file, distinct from `data Near` (`lt`, `gt`, `close`) in `std:real-comp.muro`.
 
 The book defines no `toRat`, and the checker does not evaluate a float. `qf : Q` is a hypothesis beside an erased `F32` in the evidence. The scalar operators are uninterpreted constants in the kernel (`⇒-f32`, `⇒-f32ty`). They are not a reading of this projection. See [Machine numbers](machine.md#f32-and-tensor).
 
@@ -192,14 +183,8 @@ A positive precision encloses `sqrtE n d` by `sqrtAt`. `sqrtScale p n d` is the 
 
 `examples/ramanujan.muro` defines `ramanujanAt`. The body is `expBox steps (mulIv (piAt piT) (sqrtAt sqrtP 163 0))`. `ramSqrtPrec` is `120`, `ramPiPairs` is `16`, and `ramExpSteps` is `160`. Those three definitions are the counts. `ramanujanAt` takes them as arguments. The test emits the book and evaluates `ramanujanAt 120 16 160`, and `muro run examples/ramanujan.muro ramanujanAt 120 16 160 --decimal 40` prints both bounds rounded outward to 40 decimal places. A stored `rq posS n d` denotes `n / (suc d)`. Both ends of that evaluated interval begin `262537412640768743.99999999999925`. The low end begins `262537412640768743.9999999999992500720049825225599919528261`. The high end begins `262537412640768743.9999999999992500726254822511329652764644`. The integer part of the high end is `262537412640768743`, so the high end is strictly below `262537412640768744`. The low end's expansion is before the high end's. Those three facts are arithmetic on the emitted integers, and the test pins the four stored naturals by their sha256. The book has no closed evidence equation whose two sides are that call and a rational interval. `sqrt-sand` is the square sandwich for `sqrtAt`. `piAt` is the Machin bracket of partial sums above. `expBox` contributes the partial sum of the low argument and the loose upper of the high argument, each at `expCount` for that end. `denote` of `sqrtE`, `expE`, and `piE` stays `zeroR`.
 
-## Stages
+## Scope
 
-This page remains the design for the stages below. `std:real-comp.muro` and `std:real-class.muro` are not written. The example and the two Agda modules leave the checker, the emitters, and the library as they are.
-
-**Stage 1.** `std:real-class.muro` with the axioms, the irrational-power theorem (or IVT) as evidence, and a manual section that explains the cut. `mix muro.check` prints the depends-lines and refuses a `run` that reaches those axioms.
-
-**Stage 2.** A dyadic (or rational) type, then `std:real-comp.muro`: the representation, `run` arithmetic with reusable `Real` arguments, `compare`, `EqReal`, and `sqrt` whose modulus is inside the returned `Real`. Evidence that the operations are correct for the representation, with no dependence on the classical axioms.
-
-**Stage 3.** The erased embedding, the agreement theorems, and one book that uses both layers: a computable algorithm together with a classical existence proof that is erased.
+`std:real-class.muro` (classical `CReal`, ordered-field and `lub` axioms, `csqrt2_irrational`, `irrational_power`, and the erased `embed` bridge), `std:real-comp.muro` (`Int`, `Dyadic`, `QDyad`, computable `Real`, `compare`, `EqReal`, `sqrt`, and `QReal` with zero axioms), `examples/real_hybrid.muro` (combining computable `Real` runs and erased `QReal` paths with erased classical agreement and existence theorems), and `agda/Muro/RealBridge.agda` (`--safe --without-K`) leave the kernel `Tm`, the mode wall, and the existing `F32` projection and rational enclosure books unchanged.
 
 Out of scope: a full constructive analysis library; transcendentals beyond the examples; a numeric backend; changing the kernel so equality of reals is decidable, or so a general `Σ` over a predicate family can be declared.

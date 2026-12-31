@@ -1,0 +1,70 @@
+-- real_hybrid.muro - computable Real runs paired with constructive walled
+-- QReal quotient evidence and erased classical CReal bridge and existence
+-- theorems.
+--
+-- The cut is one-way: every run below depends only on std:real-comp.muro
+-- (including erased constructive Nonneg and QReal path witnesses) and emits
+-- cleanly. Classical theorems (irrational_power, add-agree, double-agree,
+-- embedQReal-neg) stay in evidence, are reported by muro check as axiom
+-- dependencies, and are erased on emit.
+
+import "std:real-comp.muro"
+import "std:real-class.muro"
+
+def twoReal : run Real := ofDyadic (dyadPos 2 0)
+
+def rootTwo : run Real :=
+  sqrt twoReal (ofDyadic-nonneg (dyadPos 2 0) tt)
+
+def rootTwoPlusOne : run Real :=
+  add rootTwo oneR
+
+-- Erased constructive quotient-agreement path across the wall (zero axioms).
+def verifiedSumSample : run
+    Π (+ x : Real) → Π (+ y : Real) →
+    Π (- qok : {qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}) →
+    Π (+ k : Nat) → Dyadic :=
+  λ (+ x : Real) → λ (+ y : Real) →
+  λ (- _ : {qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}) →
+  λ (+ k : Nat) →
+    approxAt (add x y) k
+
+def twoPlusOneAt2 : run Dyadic :=
+  verifiedSumSample twoReal oneR
+    (qrAdd-agree twoReal oneR
+      (ofDyadic-cauchy (dyadPos 2 0))
+      (ofDyadic-cauchy dOne))
+    2
+
+-- Bracketing sqrt(2) between 5/4 = 1.25 and 3/2 = 1.5 at tolerance 1/32.
+def bracketRootTwo : run Near × Near :=
+  (compare (dHalf 5) (ofDyadic (dyadPos 5 2)) rootTwo,
+   compare (dHalf 5) (ofDyadic (dyadPos 3 1)) rootTwo)
+
+-- Constructive evidence (zero axioms).
+def rootTwo-at-2 : evidence {approxAt rootTwo 2 ≡ dyadPos 45 5 : Dyadic} := refl
+
+def bracketRootTwo-eq : evidence {bracketRootTwo ≡ (lt, gt) : Near × Near} := refl
+
+def two-plus-one-qreal : evidence
+    {qrAdd (qcls twoReal) (qcls oneR) ≡ qcls (add twoReal oneR) : (_ : I) → QReal} :=
+  qrAdd-agree twoReal oneR
+    (ofDyadic-cauchy (dyadPos 2 0))
+    (ofDyadic-cauchy dOne)
+
+-- Classical evidence across the erased bridge (depends on classical axioms;
+-- never reached by any run).
+def rootTwoPlusOne-agree : evidence
+    EqCReal (embed rootTwoPlusOne) (cadd (embed rootTwo) (embed oneR)) :=
+  add-agree rootTwo oneR
+
+def double-rootTwo-agree : evidence
+    EqCReal (embed (doubleReal rootTwo)) (cadd (embed rootTwo) (embed rootTwo)) :=
+  double-agree rootTwo
+
+def qreal-neg-rootTwo-agree : evidence
+    {embedQReal (qrNeg (qcls rootTwo)) ≡ cneg (embed rootTwo) : (_ : I) → CReal} :=
+  embedQReal-neg (qcls rootTwo)
+
+def classical-irrational-power : evidence IrrationalPower :=
+  irrational_power

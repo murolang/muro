@@ -873,6 +873,12 @@ The method and the path of one request line, as `Slice` views. `method` is the p
 
 See [Machine numbers](machine.md).
 
+## real_hybrid.muro
+
+Imports `std:real-comp.muro` and `std:real-class.muro`. `twoReal` is `2`, `rootTwo` is `sqrt twoReal` with an erased constructive `Nonneg` witness, `rootTwoPlusOne` is `add rootTwo oneR`, `bracketRootTwo` calls `compare` at precision `1/32` to bracket `rootTwo` in `(45/32, 46/32)` as `(lt, gt)`, and `verifiedSumSample` consumes an erased constructive `QReal` path equation `{qrAdd (qcls x) (qcls y) ≡ qcls (add x y) : (_ : I) → QReal}` across the wall and evaluates `approxAt (add x y) n`. Constructive `evidence` checks `rootTwo-at-2` (`45/32`), `bracketRootTwo-eq`, and `two-plus-one-qreal` with zero axioms. Classical `evidence` proves `rootTwoPlusOne-agree`, `double-rootTwo-agree`, `qreal-neg-rootTwo-agree` (lifting negation agreement to `QReal` via `embedQReal`), and `classical-irrational-power`. Emit writes only the computable `run` definitions and omits `CReal`, `LEM`, `embed`, and `QReal`.
+
+See [Reals](reals.md#the-bridge) and [Library](library.md#real-compmuro).
+
 ## real_proj.muro
 
 `EvReal` is an evidence Cauchy real: a sequence of non-negative dyadics, a modulus, and the Cauchy property, written as a spec telescope. `proj_ok` derives an absolute error from a checkable witness. The residual `hold` returns its `F32`, and the evidence is erased. The triangle step `triBound` is proved in the book from natural-number lemmas. There is no axiom. Checking the file prints no axiom dependency.
