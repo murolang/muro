@@ -155,6 +155,7 @@ defmodule Muro.EmitBendLiveTest do
     "examples/v_contracts.muro" => "bend: unsupported U8 in bump",
     "examples/value-protocols.muro" => "bend: session in server",
     "examples/vec.muro" => "bend: unsupported indexed match in vhead",
+    "examples/verilog_alu.muro" => "bend: unsupported U8 in TaggedWord",
     "examples/window-trace.muro" => "bend: session in window",
     "examples/word_kind.muro" => "bend: unsupported bytes in nested",
     "examples/word_match.muro" => "bend: unsupported U64 in unwrap",

@@ -605,6 +605,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_numeric.muro", "stepVyExact"},
     {"examples/rl_swimmer_numeric.muro", "sw-reward-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-reward-clamped-raw"},
+    {"examples/rl_swimmer_numeric.muro", "sw-reward-hi-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-step-clamped"},
     {"examples/rl_swimmer_numeric.muro", "sw-step-clamped-raw"},
     {"examples/rl_swimmer_numeric.muro", "vecSync"},
@@ -650,6 +651,7 @@ defmodule Muro.IRDiffTest do
     {"examples/rl_swimmer_synth_policy.muro", "stepVxExact"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-reward-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-reward-clamped-raw"},
+    {"examples/rl_swimmer_synth_policy.muro", "sw-reward-hi-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-step-clamped"},
     {"examples/rl_swimmer_synth_policy.muro", "sw-step-clamped-raw"},
     {"examples/rl_swimmer_synth_policy.muro", "xor32"},
@@ -707,7 +709,23 @@ defmodule Muro.IRDiffTest do
     {"test/fixtures/f32_greduce.muro", "or8"},
     {"test/fixtures/f32_greduce.muro", "sumf"},
     {"test/fixtures/f32_greduce.muro", "xor32"},
-    {"test/fixtures/f32_greduce.muro", "xor8"}
+    {"test/fixtures/f32_greduce.muro", "xor8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "add32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "add8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "and32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "and8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2-acc"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gfold2-row"},
+    {"test/fixtures/verilog/gpu_fold.muro", "greduce"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gscan"},
+    {"test/fixtures/verilog/gpu_fold.muro", "gscan8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "mul32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "mul8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "or32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "or8"},
+    {"test/fixtures/verilog/gpu_fold.muro", "xor32"},
+    {"test/fixtures/verilog/gpu_fold.muro", "xor8"}
   ]
 
   @cases 4
