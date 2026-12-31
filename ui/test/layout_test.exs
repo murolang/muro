@@ -5,24 +5,37 @@ defmodule MuroVisor.LayoutTest do
 
   test "every book that checks has a stable layered layout" do
     root = Path.expand("../../examples", __DIR__)
+    concurrency = min(System.schedulers_online(), 4)
 
     loaded =
       root
       |> Path.join("**/*.muro")
       |> Path.wildcard()
       |> Enum.sort()
-      |> Enum.flat_map(fn path ->
-        case Muro.Load.file(path) do
-          {:ok, book} -> [{Path.relative_to(path, root), book}]
-          {:error, _} -> []
-        end
-      end)
+      |> Task.async_stream(
+        fn path ->
+          case Muro.Load.file(path) do
+            {:ok, book} -> [{Path.relative_to(path, root), book}]
+            {:error, _} -> []
+          end
+        end,
+        max_concurrency: concurrency,
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn {:ok, items} -> items end)
 
     assert loaded != []
 
-    for {name, book} <- loaded do
-      assert_layout(Muro.Explore.graph(book), name)
-    end
+    loaded
+    |> Enum.sort_by(fn {_name, book} -> -length(book) end)
+    |> Task.async_stream(
+      fn {name, book} -> assert_layout(Muro.Explore.graph(book), name) end,
+      max_concurrency: concurrency,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.each(fn {:ok, _} -> :ok end)
   end
 
   test "small graphs keep nodes apart and edges on their own paths" do
@@ -146,8 +159,15 @@ defmodule MuroVisor.LayoutTest do
   end
 
   defp assert_layout(graph, label) do
-    once = MuroVisor.Draw.layout(graph)
-    assert once == MuroVisor.Draw.layout(graph), "#{label} is not stable"
+    {once, twice} =
+      if length(graph.edges) > 1000 do
+        t = Task.async(fn -> MuroVisor.Draw.layout(graph) end)
+        {MuroVisor.Draw.layout(graph), Task.await(t, :infinity)}
+      else
+        {MuroVisor.Draw.layout(graph), MuroVisor.Draw.layout(graph)}
+      end
+
+    assert once == twice, "#{label} is not stable"
     assert once.width >= 32
     assert once.height >= 32
     assert_no_overlap(once.nodes, label)
@@ -158,6 +178,16 @@ defmodule MuroVisor.LayoutTest do
       assert_endpoints(edge.d, Map.fetch!(by_id, edge.from), Map.fetch!(by_id, edge.to), label)
       assert_label(edge, once, label)
     end
+
+    trans_edges =
+      for node <- once.nodes, meet <- node.meetings, trans <- meet.transitions do
+        kids = Map.new(meet.children, &{&1.id, &1})
+        assert_endpoints(trans.d, Map.fetch!(kids, trans.from), Map.fetch!(kids, trans.to), label)
+        assert_label(trans, once, label)
+        trans
+      end
+
+    all_edges = once.edges ++ trans_edges
 
     assert_within_layers(once, label)
 
@@ -174,18 +204,7 @@ defmodule MuroVisor.LayoutTest do
       end
     end
 
-    trans_edges =
-      for node <- once.nodes, meet <- node.meetings, trans <- meet.transitions do
-        kids = Map.new(meet.children, &{&1.id, &1})
-        assert_endpoints(trans.d, Map.fetch!(kids, trans.from), Map.fetch!(kids, trans.to), label)
-        assert_label(trans, once, label)
-        trans
-      end
-
-    paths = Enum.map(once.edges, & &1.d) ++ Enum.map(trans_edges, & &1.d)
-    assert_distinct_paths(paths, label)
-    assert_no_collinear_overlap(once.edges ++ trans_edges, label)
-    assert_track_spacing(once.edges ++ trans_edges, layout_boxes(once), label)
+    assert_segment_invariants(all_edges, layout_boxes(once), label)
     assert_distinct_ports(once.nodes, once.edges, label)
     assert_badges_clear(once, label)
 
@@ -216,9 +235,25 @@ defmodule MuroVisor.LayoutTest do
     do: %{box | x: box.x - n, y: box.y - n, w: box.w + 2 * n, h: box.h + 2 * n}
 
   defp assert_no_overlap(boxes, label) do
-    for {a, i} <- Enum.with_index(boxes), {b, j} <- Enum.with_index(boxes), i < j do
-      refute overlap?(a, b), "#{label} overlaps #{a.id} and #{b.id}"
-    end
+    boxes
+    |> Enum.sort_by(& &1.x)
+    |> sweep_no_overlap(label)
+  end
+
+  defp sweep_no_overlap([], _label), do: :ok
+
+  defp sweep_no_overlap([a | rest], label) do
+    a_right = a.x + a.w
+    check_overlap_ahead(a, a_right, rest, label)
+    sweep_no_overlap(rest, label)
+  end
+
+  defp check_overlap_ahead(_a, _a_right, [], _label), do: :ok
+  defp check_overlap_ahead(_a, a_right, [b | _rest], _label) when b.x >= a_right, do: :ok
+
+  defp check_overlap_ahead(a, a_right, [b | rest], label) do
+    refute overlap?(a, b), "#{label} overlaps #{a.id} and #{b.id}"
+    check_overlap_ahead(a, a_right, rest, label)
   end
 
   defp overlap?(a, b) do
@@ -238,8 +273,8 @@ defmodule MuroVisor.LayoutTest do
   end
 
   defp endpoints(d) do
-    pairs = numbers(d)
-    [List.first(pairs), List.last(pairs)]
+    {p1, p2} = MuroVisor.Draw.path_endpoints(d)
+    [p1, p2]
   end
 
   defp on_boundary?(x, y, rect) do
@@ -260,10 +295,33 @@ defmodule MuroVisor.LayoutTest do
 
   defp assert_within_layers(%{nodes: nodes, edges: edges}, label) when nodes != [] do
     layers = layers_of(nodes)
+    layer_tuple = List.to_tuple(layers)
 
     index =
       Map.new(nodes, fn node ->
         {node.id, layer_index(layers, node)}
+      end)
+
+    range_boxes =
+      edges
+      |> Enum.reduce(MapSet.new(), fn edge, acc ->
+        if edge.from != edge.to and Map.has_key?(index, edge.from) and
+             Map.has_key?(index, edge.to) do
+          lo = min(index[edge.from], index[edge.to])
+          hi = max(index[edge.from], index[edge.to])
+          MapSet.put(acc, {lo, hi})
+        else
+          acc
+        end
+      end)
+      |> Map.new(fn {lo, hi} ->
+        box =
+          lo..hi
+          |> Enum.map(&elem(layer_tuple, &1))
+          |> union_boxes()
+          |> expand_box(160)
+
+        {{lo, hi}, box}
       end)
 
     for edge <- edges,
@@ -272,7 +330,7 @@ defmodule MuroVisor.LayoutTest do
         Map.has_key?(index, edge.to) do
       lo = min(index[edge.from], index[edge.to])
       hi = max(index[edge.from], index[edge.to])
-      box = layers |> Enum.slice(lo..hi) |> union_boxes() |> expand_box(160)
+      box = Map.fetch!(range_boxes, {lo, hi})
 
       for {{x1, y1}, {x2, y2}} <- segments(edge.d) do
         assert in_box?(x1, y1, box),
@@ -337,31 +395,6 @@ defmodule MuroVisor.LayoutTest do
     |> to_string()
   end
 
-  defp assert_distinct_paths(paths, label) do
-    assert length(paths) == length(Enum.uniq(paths)), "#{label} reuses a path"
-
-    tagged =
-      paths
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {d, i} ->
-        for seg <- segments(d), do: {i, seg}
-      end)
-
-    for {_line, spans} <- axis_spans(tagged, fn {i, _} -> i end) do
-      refute_shared_span(spans, label, fn _a, _b -> "#{label} edges share a line" end)
-    end
-  end
-
-  defp assert_no_collinear_overlap(edges, label) do
-    tagged = for edge <- edges, seg <- segments(edge.d), do: {edge, seg}
-
-    for {_line, spans} <- axis_spans(tagged, fn {edge, _} -> edge end) do
-      refute_shared_span(spans, label, fn e1, e2 ->
-        if shares_node?(e1, e2), do: nil, else: "#{label} #{e1.id} overlaps #{e2.id}"
-      end)
-    end
-  end
-
   defp layout_boxes(picture) do
     Enum.flat_map(picture.nodes, fn node ->
       kids = Enum.flat_map(node.meetings, & &1.children)
@@ -369,104 +402,147 @@ defmodule MuroVisor.LayoutTest do
     end)
   end
 
-  # Channel tracks and stubs that leave different nodes stay a few pixels apart.
-  # Stubs that share one node are the ports on that side.
-  defp assert_track_spacing(edges, nodes, label) do
-    indexed = for edge <- edges, seg <- segments(edge.d), do: {edge.id, seg}
+  # Single sorted sweep checks distinct paths, collinear overlap, and
+  # channel track spacing without building giant intermediate maps.
+  defp assert_segment_invariants(edges, nodes, label) do
+    paths = Enum.map(edges, & &1.d)
+    assert length(paths) == length(Enum.uniq(paths)), "#{label} reuses a path"
 
-    indexed
-    |> axis_groups()
-    |> Enum.each(fn groups -> refute_close_tracks(groups, nodes, label) end)
+    edges_t = List.to_tuple(edges)
+    {h, v} = collect_axis_segments(edges, 0, [], [])
+
+    check_axis_segments(:lists.sort(h), :h, nodes, edges_t, label)
+    check_axis_segments(:lists.sort(v), :v, nodes, edges_t, label)
   end
 
-  # Segments that can share a line, grouped by that line. The owner is
-  # whatever `owner` reads off the tagged pair. A sweep on one line
-  # replaces the pairs of every edge.
-  defp axis_spans(tagged, owner) do
-    {horiz, vert} = split_axes(tagged)
+  defp collect_axis_segments([], _i, h, v), do: {h, v}
 
-    Enum.concat(
-      group_line(horiz, owner, fn {{x1, _y1}, {x2, _y2}} -> {min(x1, x2), max(x1, x2)} end),
-      group_line(vert, owner, fn {{_x1, y1}, {_x2, y2}} -> {min(y1, y2), max(y1, y2)} end)
-    )
+  defp collect_axis_segments([edge | rest], i, h, v) do
+    {h, v} = walk_axis_bin(edge.d, nil, i, h, v)
+    collect_axis_segments(rest, i + 1, h, v)
   end
 
-  defp axis_groups(tagged) do
-    {horiz, vert} = split_axes(tagged)
+  defp walk_axis_bin(<<>>, _cur, _i, h, v), do: {h, v}
 
-    [
-      group_tracks(horiz, fn {{x1, y}, {x2, _}} -> {y, min(x1, x2), max(x1, x2)} end),
-      group_tracks(vert, fn {{x, y1}, {_, y2}} -> {x, min(y1, y2), max(y1, y2)} end)
-    ]
+  defp walk_axis_bin(<<?M, rest::binary>>, _cur, i, h, v) do
+    with {:ok, x, r1} <- scan_int(rest),
+         {:ok, y, r2} <- scan_int(r1) do
+      walk_axis_bin(r2, {x, y}, i, h, v)
+    else
+      _ -> {h, v}
+    end
   end
 
-  defp split_axes(tagged) do
-    Enum.reduce(tagged, {[], []}, fn {_owner, {{x1, y1}, {x2, y2}}} = item, {h, v} ->
-      cond do
-        y1 == y2 and x1 != x2 -> {[item | h], v}
-        x1 == x2 and y1 != y2 -> {h, [item | v]}
-        true -> {h, v}
-      end
-    end)
-  end
-
-  defp group_line(items, owner, span) do
-    items
-    |> Enum.group_by(
-      fn {_tag, {{x1, y1}, {_x2, y2}}} -> if y1 == y2, do: y1, else: x1 end,
-      fn item ->
-        {lo, hi} = span.(elem(item, 1))
-        {owner.(item), lo, hi}
-      end
-    )
-  end
-
-  defp group_tracks(items, pack) do
-    Enum.group_by(items, fn {_id, seg} -> elem(pack.(seg), 0) end, fn {id, seg} ->
-      {_line, lo, hi} = pack.(seg)
-      {id, lo, hi, seg}
-    end)
-  end
-
-  defp refute_shared_span(spans, _label, message) do
-    spans
-    |> Enum.sort_by(fn {_owner, lo, _hi} -> lo end)
-    |> Enum.reduce([], fn {owner, lo, hi}, active ->
-      active = Enum.reject(active, fn {_owner, end_} -> end_ <= lo end)
-
-      Enum.each(active, fn {other, _end} ->
-        if owner != other do
-          case message.(owner, other) do
-            nil -> :ok
-            text -> flunk(text)
-          end
+  defp walk_axis_bin(<<?L, rest::binary>>, {px, py}, i, h, v) do
+    with {:ok, x, r1} <- scan_int(rest),
+         {:ok, y, r2} <- scan_int(r1) do
+      {h, v} =
+        cond do
+          py == y and px != x -> {[{y, min(px, x), max(px, x), i} | h], v}
+          px == x and py != y -> {h, [{x, min(py, y), max(py, y), i} | v]}
+          true -> {h, v}
         end
-      end)
 
-      [{owner, hi} | active]
-    end)
+      walk_axis_bin(r2, {x, y}, i, h, v)
+    else
+      _ -> {h, v}
+    end
   end
 
-  defp refute_close_tracks(groups, nodes, label) do
-    groups
-    |> Enum.sort_by(fn {line, _spans} -> line end)
-    |> Enum.reduce([], fn {line, spans}, earlier ->
-      window = Enum.filter(earlier, fn {prev, _} -> line - prev < 6 end)
+  defp walk_axis_bin(<<?C, rest::binary>>, _cur, i, h, v) do
+    with {:ok, _, r1} <- scan_int(rest),
+         {:ok, _, r2} <- scan_int(r1),
+         {:ok, _, r3} <- scan_int(r2),
+         {:ok, _, r4} <- scan_int(r3),
+         {:ok, x, r5} <- scan_int(r4),
+         {:ok, y, r6} <- scan_int(r5) do
+      walk_axis_bin(r6, {x, y}, i, h, v)
+    else
+      _ -> {h, v}
+    end
+  end
 
-      for {prev, old} <- window,
-          gap = line - prev,
-          gap > 0,
-          {id1, lo1, hi1, s1} <- spans,
-          {id2, lo2, hi2, s2} <- old,
-          id1 != id2,
-          ranges_overlap?(lo1, hi1, lo2, hi2),
-          not same_node_stubs?(s1, s2, nodes) do
-        flunk("#{label} #{id1} and #{id2} run #{gap}px apart")
+  defp walk_axis_bin(<<_, rest::binary>>, cur, i, h, v),
+    do: walk_axis_bin(rest, cur, i, h, v)
+
+  defp check_axis_segments([], _axis, _nodes, _edges_t, _label), do: :ok
+
+  defp check_axis_segments(sorted, axis, nodes, edges_t, label) do
+    scan_axis_lines(sorted, [], axis, nodes, edges_t, label)
+  end
+
+  defp scan_axis_lines([], _window, _axis, _nodes, _edges_t, _label), do: :ok
+
+  defp scan_axis_lines([{line, _, _, _} | _] = list, earlier, axis, nodes, edges_t, label) do
+    {spans, rest} = take_line(list, line, [])
+    check_line_shared(spans, [], label)
+
+    window = Enum.filter(earlier, fn {prev, _} -> line - prev < 6 end)
+
+    for {prev, old} <- window do
+      sweep_close(spans, old, [], [], line, prev, axis, nodes, edges_t, label)
+    end
+
+    scan_axis_lines(rest, [{line, spans} | window], axis, nodes, edges_t, label)
+  end
+
+  defp take_line([{line, lo, hi, i} | rest], line, acc) do
+    take_line(rest, line, [{lo, hi, i} | acc])
+  end
+
+  defp take_line(rest, _line, acc), do: {Enum.reverse(acc), rest}
+
+  defp check_line_shared([], _active, _label), do: :ok
+
+  defp check_line_shared([{lo, hi, i} | rest], active, label) do
+    active = Enum.reject(active, fn {end_, _} -> end_ <= lo end)
+
+    for {_end, other} <- active, other != i do
+      flunk("#{label} edges share a line")
+    end
+
+    check_line_shared(rest, [{hi, i} | active], label)
+  end
+
+  defp sweep_close([], [], _a1, _a2, _line, _prev, _axis, _nodes, _edges_t, _label), do: :ok
+
+  defp sweep_close([{lo1, hi1, i1} | t1], old, a1, a2, line, prev, axis, nodes, edges_t, label)
+       when old == [] or lo1 <= elem(hd(old), 0) do
+    a2 = Enum.reject(a2, fn {hi2, _} -> hi2 <= lo1 end)
+
+    for {hi2, {lo2, i2}} <- a2, i1 != i2 do
+      check_close_hit(lo1, hi1, i1, lo2, hi2, i2, line, prev, axis, nodes, edges_t, label)
+    end
+
+    sweep_close(t1, old, [{hi1, {lo1, i1}} | a1], a2, line, prev, axis, nodes, edges_t, label)
+  end
+
+  defp sweep_close(cur, [{lo2, hi2, i2} | t2], a1, a2, line, prev, axis, nodes, edges_t, label) do
+    a1 = Enum.reject(a1, fn {hi1, _} -> hi1 <= lo2 end)
+
+    for {hi1, {lo1, i1}} <- a1, i1 != i2 do
+      check_close_hit(lo1, hi1, i1, lo2, hi2, i2, line, prev, axis, nodes, edges_t, label)
+    end
+
+    sweep_close(cur, t2, a1, [{hi2, {lo2, i2}} | a2], line, prev, axis, nodes, edges_t, label)
+  end
+
+  defp check_close_hit(lo1, hi1, i1, lo2, hi2, i2, line, prev, axis, nodes, edges_t, label) do
+    e1 = elem(edges_t, i1)
+    e2 = elem(edges_t, i2)
+
+    if e1.id != e2.id do
+      s1 = axis_seg(axis, line, lo1, hi1)
+      s2 = axis_seg(axis, prev, lo2, hi2)
+
+      unless same_node_stubs?(s1, s2, nodes) do
+        flunk("#{label} #{e1.id} and #{e2.id} run #{line - prev}px apart")
       end
-
-      [{line, spans} | window]
-    end)
+    end
   end
+
+  defp axis_seg(:h, y, lo, hi), do: {{lo, y}, {hi, y}}
+  defp axis_seg(:v, x, lo, hi), do: {{x, lo}, {x, hi}}
 
   defp same_node_stubs?(s1, s2, nodes) do
     case {stub_node(s1, nodes), stub_node(s2, nodes)} do
@@ -482,17 +558,13 @@ defmodule MuroVisor.LayoutTest do
     end
   end
 
-  defp shares_node?(a, b) do
-    MapSet.size(MapSet.intersection(MapSet.new([a.from, a.to]), MapSet.new([b.from, b.to]))) > 0
-  end
-
   defp assert_distinct_ports(nodes, edges, label) do
     by_id = Map.new(nodes, &{&1.id, &1})
 
     groups =
       for edge <- edges,
-          pts = numbers(edge.d),
-          {nid, {x, y}} <- [{edge.from, List.first(pts)}, {edge.to, List.last(pts)}],
+          [p1, p2] = endpoints(edge.d),
+          {nid, {x, y}} <- [{edge.from, p1}, {edge.to, p2}],
           node = Map.get(by_id, nid),
           side = port_side(x, y, node),
           side != nil do
@@ -516,34 +588,55 @@ defmodule MuroVisor.LayoutTest do
     end
   end
 
-  defp segments(d) do
-    tokens = Regex.scan(~r/[MLC]|-?\d+/, d) |> Enum.map(&hd/1)
-    walk(tokens, nil, [])
+  defp segments(d) when is_binary(d), do: walk_bin(d, nil, [])
+
+  defp walk_bin(<<>>, _cur, acc), do: acc
+
+  defp walk_bin(<<?M, rest::binary>>, _cur, acc) do
+    with {:ok, x, r1} <- scan_int(rest),
+         {:ok, y, r2} <- scan_int(r1) do
+      walk_bin(r2, {x, y}, acc)
+    else
+      _ -> acc
+    end
   end
 
-  defp walk([], _cur, acc), do: acc
-  defp walk(["M", x, y | rest], _cur, acc), do: walk(rest, {int(x), int(y)}, acc)
-
-  defp walk(["L", x, y | rest], {px, py}, acc) do
-    nxt = {int(x), int(y)}
-    acc = if nxt == {px, py}, do: acc, else: [{{px, py}, nxt} | acc]
-    walk(rest, nxt, acc)
+  defp walk_bin(<<?L, rest::binary>>, {px, py}, acc) do
+    with {:ok, x, r1} <- scan_int(rest),
+         {:ok, y, r2} <- scan_int(r1) do
+      nxt = {x, y}
+      acc = if nxt == {px, py}, do: acc, else: [{{px, py}, nxt} | acc]
+      walk_bin(r2, nxt, acc)
+    else
+      _ -> acc
+    end
   end
 
-  defp walk(["C", _a, _b, _c, _d, x, y | rest], _cur, acc) do
-    walk(rest, {int(x), int(y)}, acc)
+  defp walk_bin(<<?C, rest::binary>>, _cur, acc) do
+    with {:ok, _, r1} <- scan_int(rest),
+         {:ok, _, r2} <- scan_int(r1),
+         {:ok, _, r3} <- scan_int(r2),
+         {:ok, _, r4} <- scan_int(r3),
+         {:ok, x, r5} <- scan_int(r4),
+         {:ok, y, r6} <- scan_int(r5) do
+      walk_bin(r6, {x, y}, acc)
+    else
+      _ -> acc
+    end
   end
 
-  defp ranges_overlap?(a1, a2, b1, b2), do: max(a1, b1) < min(a2, b2)
+  defp walk_bin(<<_, rest::binary>>, cur, acc), do: walk_bin(rest, cur, acc)
 
-  defp numbers(d) do
-    Regex.scan(~r/-?\d+/, d)
-    |> Enum.map(fn [n] -> String.to_integer(n) end)
-    |> Enum.chunk_every(2)
-    |> Enum.map(fn [x, y] -> {x, y} end)
+  defp scan_int(<<c, rest::binary>>) when c in ?0..?9, do: scan_uint(rest, c - ?0, 1)
+  defp scan_int(<<?-, c, rest::binary>>) when c in ?0..?9, do: scan_uint(rest, c - ?0, -1)
+  defp scan_int(<<_, rest::binary>>), do: scan_int(rest)
+  defp scan_int(<<>>), do: :done
+
+  defp scan_uint(<<c, rest::binary>>, acc, sign) when c in ?0..?9 do
+    scan_uint(rest, acc * 10 + (c - ?0), sign)
   end
 
-  defp int(n), do: String.to_integer(n)
+  defp scan_uint(rest, acc, sign), do: {:ok, acc * sign, rest}
 
   defp edge_path(html, id) do
     html

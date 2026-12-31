@@ -247,6 +247,8 @@ agda-safe:
 	$(AGDA) $(AFLAGS) --safe agda/Muro/WordElim.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Check.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree/Deriv.agda
+	$(AGDA) $(AFLAGS) --safe agda/Muro/Agree/DerivRec.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/Descent.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentAccept.agda
 	$(AGDA) $(AFLAGS) --safe agda/Muro/DescentWF.agda
@@ -273,7 +275,7 @@ agda-check:
 
 # Compare check_sig with the compiled checkSig. Not a prerequisite of
 # `make agda`: that run typechecks the proof, and this one does not.
-# CI passes `--jobs 2`, so two books are judged at a time.
+# CI passes `--jobs 3`, so three books are judged at a time.
 STDLIB_SRC ?= vendor/agda-stdlib/src
 AGREE_BIN := agda/_build/agree/Main
 AGREE_STAMP := agda/_build/agree/stamp
@@ -287,7 +289,8 @@ agda-agree:
 	  $(AGDA) --no-libraries -i agda -i $(STDLIB_SRC) -i scripts/agda-agree --warning=noUnsupportedIndexedMatch --without-K --compile --compile-dir=agda/_build/agree scripts/agda-agree/Main.agda && \
 	  printf '%s\n' "$$stamp" > $(AGREE_STAMP); \
 	fi
-	mix muro.agree --checker $(AGREE_BIN) --jobs 2
+	mix muro.agree --checker $(AGREE_BIN) --jobs 3
+	mix muro.agree --deriv --checker $(AGREE_BIN)
 
 elixir:
 	mix test

@@ -31,9 +31,9 @@ open import Muro.Reduction
 open import Muro.Convert
 open import Muro.Data hiding (subst₂)
 open import Muro.Check
-  using (whnf; apps; viewPi; viewId; viewPath; viewProd; viewData; splitData; isData; isDataN; allData; isCopy; isCopyN; CopyView; cv-pi; cv-prod; cv-other; copyView;
+  using (whnf; apps; viewPi; viewId; viewPath; viewTrunc; viewQuot; viewProd; viewData; splitData; isData; isDataN; allData; isCopy; isCopyN; CopyView; cv-pi; cv-prod; cv-other; copyView;
          dataParamsData; instParams; clashes; clashIdx; clashIdxN; clashIdxV; clashIdxs; NatView; nv-su; nv-ze; nv-other; natView; nparamsOf; firstMotLam;
-         PiView; piv-pi; piv-no; piView; IdView; idv-id; idv-no; idView; PathView; pv-path; pv-no; pathView; ProdView; prv-prod; prv-no; prodView;
+         PiView; piv-pi; piv-no; piView; IdView; idv-id; idv-no; idView; PathView; pv-path; pv-no; pathView; TruncView; tv-trunc; tv-no; truncView; QuotView; qv-quot; qv-no; quotView; ProdView; prv-prod; prv-no; prodView;
          DataN; dataN; dn-nat; dn-unit; dn-empty; dn-i64; dn-f32; dn-tensor; dn-word; dn-dty; dn-prod; dn-other)
 open import Muro.Typing using (typ-ext-suc)
 open import Muro.Soundness.Conv
@@ -106,6 +106,24 @@ viewPath-sound k σ {T = T} eq with whnf k σ T
 viewPath-sound k σ eq | ok .(pathP A a0 a1) | pv-path A a0 a1 with ok-inj eq
 ... | refl = refl
 viewPath-sound k σ eq | ok t | pv-no .t = ⊥-elim (fail≢ok eq)
+
+viewTrunc-sound : ∀ k σ {n} {T : Tm n} {A}
+  → viewTrunc k σ T ≡ ok A → whnf k σ T ≡ ok (trunc A)
+viewTrunc-sound k σ {T = T} eq with whnf k σ T
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok t with truncView t
+viewTrunc-sound k σ eq | ok .(trunc A) | tv-trunc A with ok-inj eq
+... | refl = refl
+viewTrunc-sound k σ eq | ok t | tv-no .t = ⊥-elim (fail≢ok eq)
+
+viewQuot-sound : ∀ k σ {n} {T : Tm n} {A R}
+  → viewQuot k σ T ≡ ok (A , R) → whnf k σ T ≡ ok (quot A R)
+viewQuot-sound k σ {T = T} eq with whnf k σ T
+... | fail _ = ⊥-elim (fail≢ok eq)
+... | ok t with quotView t
+viewQuot-sound k σ eq | ok .(quot A R) | qv-quot A R with ok-inj eq
+... | refl = refl
+viewQuot-sound k σ eq | ok t | qv-no .t = ⊥-elim (fail≢ok eq)
 
 viewData-sound : ∀ k σ {n} {T : Tm n} {di ps idxs}
   → viewData k σ T ≡ ok (di , ps , idxs)

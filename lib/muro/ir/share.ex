@@ -555,6 +555,7 @@ defmodule Muro.IR.Share do
   defp node_work({:bfold, _, _, _, _}), do: 1
   defp node_work({:stream, _, _, _}), do: 1
   defp node_work({:uncons, _}), do: 1
+  defp node_work({:gfold2, _}), do: 1
   defp node_work(t), do: if(slice_scan?(t), do: 1, else: 0)
 
   # `sliceUntil`, `sliceAfter`, and `sliceEq` (`bytesEq` is the same
@@ -1207,6 +1208,7 @@ defmodule Muro.IR.Share do
       {:bfold, _, _, _, _} -> true
       {:stream, _, _, _} -> true
       {:uncons, _} -> true
+      {:gfold2, _} -> true
       {:let, _, :erased, _, _, _} -> true
       {:with_buf, _, _, _, _, _, _} -> true
       {:buf_len, _} -> true
@@ -2456,6 +2458,34 @@ defmodule Muro.IR.Share do
   # Check then agrees with a valid Share rewrite. A body Share does not
   # fully know is still walked: `map_children/2` leaves an unknown node
   # as it is, which is the same walk a book without buffers took.
+  defp relax_fun(%{body: {:gfold2, plan}} = fun) do
+    used = Muro.Emit.Gfold2.used_param_ids(plan)
+
+    params =
+      if length(fun.params) == length(plan.params) do
+        fun.params
+        |> Enum.zip(plan.params)
+        |> Enum.map(fn
+          {{n, lay, :linear}, p} ->
+            {n, lay, if(MapSet.member?(used, p.id), do: :linear, else: :affine)}
+
+          {param, _p} ->
+            param
+        end)
+      else
+        used_names = Muro.Emit.Gfold2.used_param_names(plan)
+
+        Enum.map(fun.params, fn
+          {n, lay, :linear} ->
+            {n, lay, if(MapSet.member?(used_names, n), do: :linear, else: :affine)}
+
+          p ->
+            p
+        end)
+      end
+
+    %{fun | params: params}
+  end
   defp relax_fun(fun) do
     body = relax_tm(fun.body)
 
@@ -2662,6 +2692,9 @@ defmodule Muro.IR.Share do
       {:data, _, args} when is_list(args) ->
         args
 
+      {:gfold2, _} ->
+        []
+
       _ ->
         throw(:unknown)
     end
@@ -2843,6 +2876,9 @@ defmodule Muro.IR.Share do
     |> MapSet.union(fv(init, bound))
     |> MapSet.union(fv(body, MapSet.put(bound, bname)))
   end
+
+  defp fv({:gfold2, plan}, bound),
+    do: MapSet.difference(Muro.Emit.Gfold2.used_param_names(plan), bound)
 
   defp fv(t, bound), do: Enum.reduce(children(t), MapSet.new(), &MapSet.union(&2, fv(&1, bound)))
 

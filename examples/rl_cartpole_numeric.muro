@@ -1,0 +1,2272 @@
+-- rl_cartpole_numeric.muro: numeric CEGAR/CEGIS synthesis wrapper for the
+-- fixed-point Q11 CartPole dynamics in examples/rl_cartpole.muro.
+--
+-- Imports examples/rl_cartpole.muro verbatim (stepExact, ExactState, Action)
+-- and exposes the generic numeric box-abstraction interface required by
+-- `mix muro.synth --on numeric`
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1).
+--
+-- Scope of the formal numeric state space:
+--   - Active numeric coordinates: dim 0 = biased pole angle theta (sVal (esTh s)),
+--     dim 1 = biased pole angular velocity theta_dot (sVal (esThd s)), at
+--     Q11 scale S = 2048 and BIAS_N = 1048576.
+--   - Normal reset range (init-box): theta in [-102, 102] (~= [-0.05, 0.05] rad)
+--     and theta_dot in [-102, 102] (~= [-0.05, 0.05] rad/s), matching Gymnasium
+--     CartPole-v1's uniform reset interval on the pole subsystem.
+--   - Safe target box (safe-box): |theta| <= 429/2048 (~= 12 deg) and
+--     |theta_dot| <= 2200/2048 (~= 1.074 rad/s).
+--   - Cart position x and cart velocity x_dot evolve untouched inside ExactState
+--     under stepExact, but are NOT bounded by this 2D pole certificate: the
+--     formal survival and optimality proofs cover pole angle safety and
+--     pole-survival reward (+1 when |theta| <= 429/2048, 0 otherwise) across
+--     all cart positions/velocities, and do not formally prove |x| <= 4915/2048.
+--   - Contains no hand-crafted policy and does not import rl_cartpole_policy.muro.
+
+import "rl_cartpole.muro"
+import "std:ord.muro"
+
+-- ---------------------------------------------------------------------------
+-- 1. Generic Numeric Environment Interface Types and Constants
+-- ---------------------------------------------------------------------------
+
+def State : spec Type := ExactState
+
+data Box : Type where
+  bnil  : Box
+  bcons : Π (+ lo : Nat) → Π (+ hi : Nat) → Π (+ rest : Box) → Box
+
+data NList : Type where
+  nnil  : NList
+  ncons : Π (+ w : Nat) → Π (+ rest : NList) → NList
+
+data StayOrMove (A : Type) (B : Type) : Type where
+  moved  : A → StayOrMove A B
+  stayed : B → StayOrMove A B
+
+def num-dims   : run Nat := 2
+def state-bias : run Nat := 1048576
+def horizon    : run Nat := 500
+def reward-max : run Nat := 1
+
+-- Strict Nat evaluation continuation so closed step-box queries reduce in O(1).
+def cp-with-nat : run Π (- A : Type) → Π (n : Nat) → Π (+ f : Π (+ v : Nat) → A) → A :=
+  λ (- A : Type) → λ (n : Nat) → λ (+ f : Π (+ v : Nat) → A) →
+    match n motive (λ _ → A)
+      | 0 => f 0
+      | suc m => f (suc m)
+
+def cp-with-nat-eq : evidence
+    Π (- A : Type) → Π (n : Nat) → Π (+ f : Π (+ v : Nat) → A) →
+    {cp-with-nat A n f ≡ f n : A} :=
+  λ (- A : Type) → λ (n : Nat) → λ (+ f : Π (+ v : Nat) → A) →
+    match n motive (λ (k : Nat) → {cp-with-nat A k f ≡ f k : A})
+      | 0 => refl
+      | suc _ => refl
+
+def cp-with-nat-box : evidence
+    Π (- P : Box → Type) → Π (+ n : Nat) → Π (+ f : Π (+ v : Nat) → Box) →
+    Π (_ : P (f n)) → P (cp-with-nat Box n f) :=
+  λ (- P : Box → Type) → λ (+ n : Nat) → λ (+ f : Π (+ v : Nat) → Box) →
+  λ (h : P (f n)) →
+    rewrite (cp-with-nat-eq Box n f)
+      motive (λ z → P z) in h
+
+def cp-min : run Π (+ a : Nat) → Π (+ b : Nat) → Nat :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    match (compare a b) motive (λ _ → Nat)
+      | lt => a
+      | eq => a
+      | gt => b
+
+def cp-max : run Π (+ a : Nat) → Π (+ b : Nat) → Nat :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    match (compare a b) motive (λ _ → Nat)
+      | lt => b
+      | eq => a
+      | gt => a
+
+-- Biased Nat embedding of SInt at BIAS_N = 1048576.
+def sVal : run Π (v : SInt) → Nat :=
+  λ (v : SInt) →
+    match v motive (λ _ → Nat)
+      | sInt sg mg =>
+          (match sg motive (λ _ → Nat)
+            | spos => plus mg 1048576
+            | sneg => minus 1048576 mg)
+
+def fromBiased : run Π (+ u : Nat) → SInt :=
+  λ (+ u : Nat) →
+    match (compare u 1048576) motive (λ _ → SInt)
+      | lt => mkS sneg (minus 1048576 u)
+      | eq => sZero
+      | gt => mkS spos (minus u 1048576)
+
+def get-dim : run Π (+ s : State) → Π (+ d : Nat) → Nat :=
+  λ (+ s : State) → λ (+ d : Nat) →
+    match d motive (λ _ → Nat)
+      | 0 => sVal (esTh s)
+      | suc d1 =>
+          (match d1 motive (λ _ → Nat)
+            | 0 => sVal (esThd s)
+            | suc _ => 0)
+
+def mk-state : run Π (+ coords : NList) → State :=
+  λ (+ coords : NList) →
+    match coords motive (λ _ → State)
+      | nnil => exactState sZero sZero sZero sZero 0 0
+      | ncons u0 r0 =>
+          (match r0 motive (λ _ → State)
+            | nnil => exactState sZero sZero (fromBiased u0) sZero 0 0
+            | ncons u1 _ => exactState sZero sZero (fromBiased u0) (fromBiased u1) 0 0)
+
+-- Normal Gymnasium reset box on pole subsystem: [-102, 102]^2 (~= [-0.05, 0.05]^2).
+def init-box : run Box :=
+  bcons 1048474 1048678 (bcons 1048474 1048678 bnil)
+
+-- Safe pole target box: |theta| <= 429/2048 (~= 12 deg), |theta_dot| <= 2200/2048.
+def safe-box : run Box :=
+  bcons 1048147 1049005 (bcons 1046376 1050776 bnil)
+
+def InBoxAt : spec Π (d : Nat) → Π (b : Box) → Π (+ s : State) → Type :=
+  λ (d : Nat) → λ (b : Box) → λ (+ s : State) →
+    match b motive (λ _ → Type)
+      | bnil => Unit
+      | bcons lo hi rest =>
+          (Le lo (get-dim s d) × Le (get-dim s d) hi) × InBoxAt (suc d) rest s
+
+def InBox : spec Π (b : Box) → Π (+ s : State) → Type :=
+  λ (b : Box) → λ (+ s : State) → InBoxAt 0 b s
+
+-- Pole-angle survival reward: +1 whenever |theta| <= TH_TH_N (429/2048), else 0.
+def poleRewardExact : run Π (+ s : State) → Nat :=
+  λ (+ s : State) →
+    match (compare (sMag (esTh s)) 429) motive (λ _ → Nat)
+      | lt => 1
+      | eq => 1
+      | gt => 0
+
+-- Concrete MDP step using rl_cartpole.muro's stepExact verbatim.
+def step : run Π (+ s : State) → Π (a : Action) → State × Nat :=
+  λ (+ s : State) → λ (a : Action) →
+    (stepExact s a, poleRewardExact s)
+
+-- ---------------------------------------------------------------------------
+-- 2. Modular O(1) Box Transformer for Q11 CartPole Pole Dynamics
+-- ---------------------------------------------------------------------------
+
+def scale-biased : run Π (+ u : Nat) → Π (+ k : Nat) → Nat :=
+  λ (+ u : Nat) → λ (+ k : Nat) →
+    match (compare u 1048576) motive (λ _ → Nat)
+      | lt => minus 1048576 (quot (times (minus 1048576 u) k) 2048)
+      | eq => 1048576
+      | gt => plus (quot (times (minus u 1048576) k) 2048) 1048576
+
+def abs-min-biased : run Π (+ lo : Nat) → Π (+ hi : Nat) → Nat :=
+  λ (+ lo : Nat) → λ (+ hi : Nat) →
+    match (compare lo 1048576) motive (λ _ → Nat)
+      | lt =>
+          (match (compare hi 1048576) motive (λ _ → Nat)
+            | lt => minus 1048576 hi
+            | eq => 0
+            | gt => 0)
+      | eq => 0
+      | gt => minus lo 1048576
+
+def force-val : run Π (a : Action) → Nat :=
+  λ (a : Action) →
+    match a motive (λ _ → Nat)
+      | actLeft => 1028096
+      | actRight => 1069056
+
+def scale-box-lo : run Π (+ vlo : Nat) → Π (+ clo : Nat) → Π (+ chi : Nat) → Nat :=
+  λ (+ vlo : Nat) → λ (+ clo : Nat) → λ (+ chi : Nat) →
+    cp-with-nat Nat (scale-biased vlo clo) (λ (+ a : Nat) →
+    cp-with-nat Nat (scale-biased vlo chi) (λ (+ b : Nat) →
+      cp-min a b))
+
+def scale-box-hi : run Π (+ vhi : Nat) → Π (+ clo : Nat) → Π (+ chi : Nat) → Nat :=
+  λ (+ vhi : Nat) → λ (+ clo : Nat) → λ (+ chi : Nat) →
+    cp-with-nat Nat (scale-biased vhi clo) (λ (+ a : Nat) →
+    cp-with-nat Nat (scale-biased vhi chi) (λ (+ b : Nat) →
+      cp-max a b))
+
+def cent-max-fn : run Π (+ thm : Nat) → Π (+ thdm : Nat) → Nat :=
+  λ (+ thm : Nat) → λ (+ thdm : Nat) →
+    quot (times (quot (times 102 (quot (times thdm thdm) 2048)) 2048) thm) 2048
+
+def sin-corr-fn : run Π (+ thm : Nat) → Nat :=
+  λ (+ thm : Nat) →
+    quot (times (quot (times (quot (times thm thm) 2048) thm) 2048) 341) 2048
+
+def cos-mag-fn : run Π (+ m : Nat) → Nat :=
+  λ (+ m : Nat) →
+    minus 2048 (quot (quot (times m m) 2048) 2)
+
+-- Stage 6: final box construction from next th and thd intervals.
+def sb-fin : run
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ taLo : Nat) → Π (+ taHi : Nat) → Box :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ taLo : Nat) → λ (+ taHi : Nat) →
+    cp-with-nat Box (scale-biased taLo 41) (λ (+ dthdLo : Nat) →
+    cp-with-nat Box (scale-biased taHi 41) (λ (+ dthdHi : Nat) →
+      bcons thLo thHi
+        (bcons (minus (plus lo1 dthdLo) 1048576)
+               (minus (plus hi1 dthdHi) 1048576)
+               bnil)))
+
+-- Stage 5: thetaAcc interval from (gs - ct) interval via invDenom in [3287, 3297].
+def sb-ta : run
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ diffLo : Nat) → Π (+ diffHi : Nat) → Box :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ diffLo : Nat) → λ (+ diffHi : Nat) →
+    cp-with-nat Box (scale-box-lo diffLo 3287 3297) (λ (+ taLo : Nat) →
+    cp-with-nat Box (scale-box-hi diffHi 3287 3297) (λ (+ taHi : Nat) →
+      sb-fin thLo thHi lo1 hi1 taLo taHi))
+
+-- Stage 4: gs - ct interval from gs bounds and ct bounds.
+def sb-diff : run
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ ctLo : Nat) → Π (+ ctHi : Nat) → Box :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ ctLo : Nat) → λ (+ ctHi : Nat) →
+    cp-with-nat Box (sin-corr-fn thMax) (λ (+ sc : Nat) →
+    cp-with-nat Box (suc (quot (times 20070 sc) 2048)) (λ (+ gsErr : Nat) →
+    cp-with-nat Box (scale-biased lo0 20070) (λ (+ gsRawLo : Nat) →
+    cp-with-nat Box (scale-biased hi0 20070) (λ (+ gsRawHi : Nat) →
+      sb-ta thLo thHi lo1 hi1
+        (minus (plus (minus gsRawLo gsErr) 1048576) ctHi)
+        (minus (plus (plus gsRawHi gsErr) 1048576) ctLo)))))
+
+-- Stage 3: ct = temp * cos interval.
+def sb-ct : run
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ thMin : Nat) →
+    Π (+ tempLo : Nat) → Π (+ tempHi : Nat) → Box :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ thMin : Nat) →
+  λ (+ tempLo : Nat) → λ (+ tempHi : Nat) →
+    cp-with-nat Box (cos-mag-fn thMax) (λ (+ cosLo : Nat) →
+    cp-with-nat Box (cos-mag-fn thMin) (λ (+ cosHi : Nat) →
+    cp-with-nat Box (scale-box-lo tempLo cosLo cosHi) (λ (+ ctLo : Nat) →
+    cp-with-nat Box (scale-box-hi tempHi cosLo cosHi) (λ (+ ctHi : Nat) →
+      sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax ctLo ctHi))))
+
+-- Stage 2: centrifugal bound and temp = (f + cent) * 1862 / 2048 interval.
+def sb-temp : run
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ thMin : Nat) → Π (+ thdMax : Nat) →
+    Π (+ a : Action) → Box :=
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ thMin : Nat) → λ (+ thdMax : Nat) →
+  λ (+ a : Action) →
+    cp-with-nat Box (scale-biased lo1 41) (λ (+ dthLo : Nat) →
+    cp-with-nat Box (scale-biased hi1 41) (λ (+ dthHi : Nat) →
+    cp-with-nat Box (cent-max-fn thMax thdMax) (λ (+ centMax : Nat) →
+    cp-with-nat Box (force-val a) (λ (+ fVal : Nat) →
+    cp-with-nat Box (scale-biased (minus fVal centMax) 1862) (λ (+ tempLo : Nat) →
+    cp-with-nat Box (scale-biased (plus fVal centMax) 1862) (λ (+ tempHi : Nat) →
+      sb-ct
+        (minus (plus lo0 dthLo) 1048576)
+        (minus (plus hi0 dthHi) 1048576)
+        lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi))))))
+
+-- Stage 1: magnitude bounds on clamped box.
+def sb-mags : run
+    Π (+ cLo0 : Nat) → Π (+ cHi0 : Nat) →
+    Π (+ cLo1 : Nat) → Π (+ cHi1 : Nat) → Π (+ a : Action) → Box :=
+  λ (+ cLo0 : Nat) → λ (+ cHi0 : Nat) →
+  λ (+ cLo1 : Nat) → λ (+ cHi1 : Nat) → λ (+ a : Action) →
+    cp-with-nat Box (cp-max (minus 1048576 cLo0) (minus cHi0 1048576)) (λ (+ thMax : Nat) →
+    cp-with-nat Box (abs-min-biased cLo0 cHi0) (λ (+ thMin : Nat) →
+    cp-with-nat Box (cp-max (minus 1048576 cLo1) (minus cHi1 1048576)) (λ (+ thdMax : Nat) →
+      sb-temp cLo0 cHi0 cLo1 cHi1 thMax thMin thdMax a)))
+
+def step-box : run Π (+ b : Box) → Π (+ a : Action) → Box :=
+  λ (+ b : Box) → λ (+ a : Action) →
+    match b motive (λ _ → Box)
+      | bnil => bnil
+      | bcons lo0 hi0 r0 =>
+          (match r0 motive (λ _ → Box)
+            | bnil => bnil
+            | bcons lo1 hi1 _ =>
+                cp-with-nat Box (cp-max lo0 1048147) (λ (+ cLo0 : Nat) →
+                cp-with-nat Box (cp-min hi0 1049005) (λ (+ cHi0 : Nat) →
+                cp-with-nat Box (cp-max lo1 1046376) (λ (+ cLo1 : Nat) →
+                cp-with-nat Box (cp-min hi1 1050776) (λ (+ cHi1 : Nat) →
+                  sb-mags cLo0 cHi0 cLo1 cHi1 a)))))
+
+-- ---------------------------------------------------------------------------
+-- 3. Arithmetic and SInt Lemmas for Formal Soundness
+-- ---------------------------------------------------------------------------
+
+def cp-plus-cancel-left : evidence Π (c : Nat) → Π (a : Nat) → Π (b : Nat) →
+    Π (_ : {plus c a ≡ plus c b : Nat}) → {a ≡ b : Nat} :=
+  λ (c : Nat) →
+    match c motive (λ (k : Nat) → Π (a : Nat) → Π (b : Nat) →
+      Π (_ : {plus k a ≡ plus k b : Nat}) → {a ≡ b : Nat})
+      | 0 => λ (a : Nat) → λ (b : Nat) → λ (h : {a ≡ b : Nat}) → h
+      | suc c1 => λ (a : Nat) → λ (b : Nat) → λ (h : {suc (plus c1 a) ≡ suc (plus c1 b) : Nat}) →
+          cp-plus-cancel-left c1 a b (inj-suc (plus c1 a) (plus c1 b) h)
+
+def cp-plus-cancel-le-right : evidence Π (+ c : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+    Π (_ : Le (plus a c) (plus b c)) → Le a b :=
+  λ (+ c : Nat) → λ (+ a : Nat) → λ (+ b : Nat) → λ (h : Le (plus a c) (plus b c)) →
+    plus-cancel-le-left c a b
+      (rewrite (plus-comm c a) motive (λ z → Le z (plus c b)) in
+       rewrite (plus-comm c b) motive (λ z → Le (plus a c) z) in h)
+
+def cp-plus-swap-right : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) →
+    {plus (plus a b) c ≡ plus (plus a c) b : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ c : Nat) →
+    eq-trans Nat (plus (plus a b) c) (plus a (plus b c)) (plus (plus a c) b)
+      (plus-assoc a b c)
+      (eq-trans Nat (plus a (plus b c)) (plus a (plus c b)) (plus (plus a c) b)
+        (cong Nat Nat (λ (z : Nat) → plus a z) (plus b c) (plus c b) (plus-comm b c))
+        (sym Nat (plus (plus a c) b) (plus a (plus c b)) (plus-assoc a c b)))
+
+def cp-times-suc-left : evidence Π (a : Nat) → Π (b : Nat) →
+    {times (suc a) b ≡ plus b (times a b) : Nat} :=
+  λ (a : Nat) → λ (b : Nat) →
+    match b motive (λ (m : Nat) → {times (suc a) m ≡ plus m (times a m) : Nat})
+      | 0 => refl
+      | suc m =>
+          cong Nat Nat (λ (z : Nat) → suc z)
+            (plus a (times (suc a) m)) (plus m (plus a (times a m)))
+            (eq-trans Nat
+              (plus a (times (suc a) m))
+              (plus a (plus m (times a m)))
+              (plus m (plus a (times a m)))
+              (cong Nat Nat (λ (z : Nat) → plus a z)
+                (times (suc a) m) (plus m (times a m)) (cp-times-suc-left a m))
+              (eq-trans Nat
+                (plus a (plus m (times a m)))
+                (plus (plus a m) (times a m))
+                (plus m (plus a (times a m)))
+                (sym Nat (plus (plus a m) (times a m)) (plus a (plus m (times a m)))
+                  (plus-assoc a m (times a m)))
+                (eq-trans Nat
+                  (plus (plus a m) (times a m))
+                  (plus (plus m a) (times a m))
+                  (plus m (plus a (times a m)))
+                  (cong Nat Nat (λ (z : Nat) → plus z (times a m))
+                    (plus a m) (plus m a) (plus-comm a m))
+                  (plus-assoc m a (times a m)))))
+
+def cp-times-comm : evidence Π (a : Nat) → Π (b : Nat) → {times a b ≡ times b a : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → {times x b ≡ times b x : Nat})
+      | 0 => λ (b : Nat) → times-zero-left b
+      | suc a1 => λ (b : Nat) →
+          eq-trans Nat (times (suc a1) b) (plus b (times a1 b)) (plus b (times b a1))
+            (cp-times-suc-left a1 b)
+            (cong Nat Nat (λ (z : Nat) → plus b z) (times a1 b) (times b a1) (cp-times-comm a1 b))
+
+def cp-minus-add-cancel-right : evidence Π (+ a : Nat) → Π (+ b : Nat) →
+    {minus (plus a b) b ≡ a : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    rewrite (plus-comm a b) motive (λ z → {minus z b ≡ a : Nat}) in
+    minus-add-cancel b a
+
+def cp-minus-minus-cancel : evidence Π (+ n : Nat) → Π (+ m : Nat) →
+    Π (_ : Le m n) → {minus n (minus n m) ≡ m : Nat} :=
+  λ (+ n : Nat) → λ (+ m : Nat) → λ (hmn : Le m n) →
+    rewrite (sym Nat (plus m (minus n m)) n (minus-plus-cancel m n hmn))
+      motive (λ z → {minus z (minus n m) ≡ m : Nat}) in
+    cp-minus-add-cancel-right m (minus n m)
+
+def cp-le-minus-plus : evidence Π (+ m : Nat) → Π (+ k : Nat) →
+    Le m (plus (minus m k) k) :=
+  λ (+ m : Nat) → λ (+ k : Nat) →
+    match (le-total k m) motive (λ _ → Le m (plus (minus m k) k))
+      | inl hkm =>
+          rewrite (plus-comm (minus m k) k) motive (λ z → Le m z) in
+          rewrite (minus-plus-cancel k m hkm) motive (λ z → Le m z) in
+          le-refl m
+      | inr hmk =>
+          le-trans m (suc m) (plus (minus m k) k) (le-suc-step m)
+            (le-trans (suc m) k (plus (minus m k) k) hmk (le-plus-right (minus m k) k))
+
+def cp-le-of-minus-le : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ e : Nat) →
+    Π (_ : Le a (plus b e)) → Le (minus a e) b :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ e : Nat) → λ (h : Le a (plus b e)) →
+    rewrite (sym Nat (minus (plus b e) e) b (cp-minus-add-cancel-right b e))
+      motive (λ z → Le (minus a e) z) in
+    minus-mono-left e a (plus b e) h
+
+def cp-minus-sub-upper : evidence Π (+ n : Nat) → Π (+ a : Nat) → Π (+ b : Nat) → Π (+ e : Nat) →
+    Π (_ : Le b (plus a e)) → Π (_ : Le b n) →
+    Le (minus n a) (plus (minus n b) e) :=
+  λ (+ n : Nat) → λ (+ a : Nat) → λ (+ b : Nat) → λ (+ e : Nat) →
+  λ (hbae : Le b (plus a e)) → λ (hbn : Le b n) →
+    match (le-total a n) motive (λ _ → Le (minus n a) (plus (minus n b) e))
+      | inl han =>
+          plus-cancel-le-left a (minus n a) (plus (minus n b) e)
+            (rewrite (minus-plus-cancel a n han)
+               motive (λ z → Le z (plus a (plus (minus n b) e))) in
+             rewrite (sym Nat (plus (plus a (minus n b)) e) (plus a (plus (minus n b) e))
+                        (plus-assoc a (minus n b) e))
+               motive (λ z → Le n z) in
+             rewrite (cp-plus-swap-right a (minus n b) e)
+               motive (λ z → Le n z) in
+             rewrite (sym Nat (plus b (minus n b)) n (minus-plus-cancel b n hbn))
+               motive (λ z → Le z (plus (plus a e) (minus n b))) in
+             plus-mono-left b (plus a e) (minus n b) hbae)
+      | inr hna =>
+          rewrite
+            (le-zero-eq (minus n a)
+              (rewrite (sym Nat (minus a a) 0 (minus-self a))
+                 motive (λ z → Le (minus n a) z) in
+               minus-mono-left a n a (le-trans n (suc n) a (le-suc-step n) hna)))
+            motive (λ z → Le z (plus (minus n b) e)) in tt
+
+def cp-plus-minus-shift : evidence Π (+ f : Nat) → Π (+ c : Nat) → Π (+ b : Nat) →
+    Π (_ : Le c f) → Π (_ : Le c b) →
+    {minus (plus f (minus b c)) b ≡ minus f c : Nat} :=
+  λ (+ f : Nat) → λ (+ c : Nat) → λ (+ b : Nat) →
+  λ (hcf : Le c f) → λ (hcb : Le c b) →
+    rewrite (sym Nat (plus c (minus f c)) f (minus-plus-cancel c f hcf))
+      motive (λ z → {minus (plus z (minus b c)) b ≡ minus f c : Nat}) in
+    rewrite (plus-comm c (minus f c))
+      motive (λ z → {minus (plus z (minus b c)) b ≡ minus f c : Nat}) in
+    rewrite (plus-assoc (minus f c) c (minus b c))
+      motive (λ z → {minus z b ≡ minus f c : Nat}) in
+    rewrite (minus-plus-cancel c b hcb)
+      motive (λ z → {minus (plus (minus f c) z) b ≡ minus f c : Nat}) in
+    cp-minus-add-cancel-right (minus f c) b
+
+def cp-plus-plus-shift : evidence Π (+ f : Nat) → Π (+ c : Nat) → Π (+ b : Nat) →
+    {minus (plus f (plus c b)) b ≡ plus f c : Nat} :=
+  λ (+ f : Nat) → λ (+ c : Nat) → λ (+ b : Nat) →
+    rewrite (sym Nat (plus (plus f c) b) (plus f (plus c b)) (plus-assoc f c b))
+      motive (λ z → {minus z b ≡ plus f c : Nat}) in
+    cp-minus-add-cancel-right (plus f c) b
+
+-- Min/Max lemmas.
+def cp-min-le-left : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le (cp-min a b) a :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Le (match o motive (λ _ → Nat) | lt => a | eq => a | gt => b) a)
+      | lt => λ (_ : Le (suc a) b) → le-refl a
+      | eq => λ (_ : {a ≡ b : Nat}) → le-refl a
+      | gt => λ (hgt : Le (suc b) a) → le-trans b (suc b) a (le-suc-step b) hgt) (compare-sound a b)
+
+def cp-min-le-right : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le (cp-min a b) b :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Le (match o motive (λ _ → Nat) | lt => a | eq => a | gt => b) b)
+      | lt => λ (hlt : Le (suc a) b) → le-trans a (suc a) b (le-suc-step a) hlt
+      | eq => λ (heq : {a ≡ b : Nat}) → rewrite heq motive (λ z → Le z b) in le-refl b
+      | gt => λ (_ : Le (suc b) a) → le-refl b) (compare-sound a b)
+
+def cp-le-min : evidence Π (+ x : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+    Π (_ : Le x a) → Π (_ : Le x b) → Le x (cp-min a b) :=
+  λ (+ x : Nat) → λ (+ a : Nat) → λ (+ b : Nat) →
+  λ (ha : Le x a) → λ (hb : Le x b) →
+    match (compare a b) motive (λ (o : Ordering) →
+      Le x (match o motive (λ _ → Nat) | lt => a | eq => a | gt => b))
+      | lt => ha
+      | eq => ha
+      | gt => hb
+
+def cp-max-ge-left : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le a (cp-max a b) :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Le a (match o motive (λ _ → Nat) | lt => b | eq => a | gt => a))
+      | lt => λ (hlt : Le (suc a) b) → le-trans a (suc a) b (le-suc-step a) hlt
+      | eq => λ (_ : {a ≡ b : Nat}) → le-refl a
+      | gt => λ (_ : Le (suc b) a) → le-refl a) (compare-sound a b)
+
+def cp-max-ge-right : evidence Π (+ a : Nat) → Π (+ b : Nat) → Le b (cp-max a b) :=
+  λ (+ a : Nat) → λ (+ b : Nat) →
+    (match (compare a b) motive (λ (o : Ordering) →
+       Π (_ : CompareAt a b o) →
+       Le b (match o motive (λ _ → Nat) | lt => b | eq => a | gt => a))
+      | lt => λ (_ : Le (suc a) b) → le-refl b
+      | eq => λ (heq : {a ≡ b : Nat}) → rewrite (sym Nat a b heq) motive (λ z → Le z a) in le-refl a
+      | gt => λ (hgt : Le (suc b) a) → le-trans b (suc b) a (le-suc-step b) hgt) (compare-sound a b)
+
+def cp-max-le : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ x : Nat) →
+    Π (_ : Le a x) → Π (_ : Le b x) → Le (cp-max a b) x :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ x : Nat) →
+  λ (ha : Le a x) → λ (hb : Le b x) →
+    match (compare a b) motive (λ (o : Ordering) →
+      Le (match o motive (λ _ → Nat) | lt => b | eq => a | gt => a) x)
+      | lt => hb
+      | eq => ha
+      | gt => ha
+
+-- sVal identities (self-contained, without importing rl_cartpole_policy.muro).
+def cp-sVal-mkS : evidence Π (sg : Sign) → Π (mg : Nat) → {sVal (mkS sg mg) ≡ sVal (sInt sg mg) : Nat} :=
+  λ (sg : Sign) → λ (mg : Nat) →
+    match mg motive (λ (m : Nat) → {sVal (mkS sg m) ≡ sVal (sInt sg m) : Nat})
+      | 0 =>
+          (match sg motive (λ (s : Sign) → {1048576 ≡ sVal (sInt s 0) : Nat})
+            | spos => refl
+            | sneg => refl)
+      | suc _ => refl
+
+def cp-sVal-negS : evidence Π (+ a : SInt) → Π (_ : Le (sMag a) 1048576) →
+    {plus (sVal (negS a)) (sVal a) ≡ plus 1048576 1048576 : Nat} :=
+  λ (+ a : SInt) →
+    match a motive (λ (x : SInt) → Π (_ : Le (sMag x) 1048576) →
+      {plus (sVal (negS x)) (sVal x) ≡ plus 1048576 1048576 : Nat})
+      | sInt sg mg =>
+          (match mg motive (λ (m : Nat) → Π (_ : Le m 1048576) →
+             {plus (sVal (negS (sInt sg m))) (sVal (sInt sg m)) ≡ plus 1048576 1048576 : Nat})
+            | 0 => λ (_ : Le 0 1048576) →
+                (match sg motive (λ (s : Sign) → {plus 1048576 (sVal (sInt s 0)) ≡ plus 1048576 1048576 : Nat})
+                  | spos => refl
+                  | sneg => refl)
+            | suc m1 =>
+                (match sg motive (λ (s : Sign) → Π (_ : Le (suc m1) 1048576) →
+                   {plus (sVal (sInt (flipSign s) (suc m1))) (sVal (sInt s (suc m1)))
+                    ≡ plus 1048576 1048576 : Nat})
+                  | spos => λ (hm : Le (suc m1) 1048576) →
+                      eq-trans Nat
+                        (plus (minus 1048576 (suc m1)) (plus (suc m1) 1048576))
+                        (plus (plus (suc m1) (minus 1048576 (suc m1))) 1048576)
+                        (plus 1048576 1048576)
+                        (eq-trans Nat
+                          (plus (minus 1048576 (suc m1)) (plus (suc m1) 1048576))
+                          (plus (plus (minus 1048576 (suc m1)) (suc m1)) 1048576)
+                          (plus (plus (suc m1) (minus 1048576 (suc m1))) 1048576)
+                          (sym Nat
+                            (plus (plus (minus 1048576 (suc m1)) (suc m1)) 1048576)
+                            (plus (minus 1048576 (suc m1)) (plus (suc m1) 1048576))
+                            (plus-assoc (minus 1048576 (suc m1)) (suc m1) 1048576))
+                          (cong Nat Nat (λ (z : Nat) → plus z 1048576)
+                            (plus (minus 1048576 (suc m1)) (suc m1))
+                            (plus (suc m1) (minus 1048576 (suc m1)))
+                            (plus-comm (minus 1048576 (suc m1)) (suc m1))))
+                        (cong Nat Nat (λ (z : Nat) → plus z 1048576)
+                          (plus (suc m1) (minus 1048576 (suc m1))) 1048576
+                          (minus-plus-cancel (suc m1) 1048576 hm))
+                  | sneg => λ (hm : Le (suc m1) 1048576) →
+                      eq-trans Nat
+                        (plus (plus (suc m1) 1048576) (minus 1048576 (suc m1)))
+                        (plus (plus (suc m1) (minus 1048576 (suc m1))) 1048576)
+                        (plus 1048576 1048576)
+                        (cp-plus-swap-right (suc m1) 1048576 (minus 1048576 (suc m1)))
+                        (cong Nat Nat (λ (z : Nat) → plus z 1048576)
+                          (plus (suc m1) (minus 1048576 (suc m1))) 1048576
+                          (minus-plus-cancel (suc m1) 1048576 hm))))
+
+def cp-sVal-addS-pos-neg-rhs : evidence
+    Π (+ ma : Nat) → Π (+ mb : Nat) → Π (_ : Le mb 1048576) →
+    {plus mb (plus (plus ma 1048576) (minus 1048576 mb)) ≡ plus (plus ma 1048576) 1048576 : Nat} :=
+  λ (+ ma : Nat) → λ (+ mb : Nat) → λ (hmb : Le mb 1048576) →
+    eq-trans Nat
+      (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+      (plus (plus ma 1048576) (plus mb (minus 1048576 mb)))
+      (plus (plus ma 1048576) 1048576)
+      (eq-trans Nat
+        (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+        (plus (plus mb (plus ma 1048576)) (minus 1048576 mb))
+        (plus (plus ma 1048576) (plus mb (minus 1048576 mb)))
+        (sym Nat (plus (plus mb (plus ma 1048576)) (minus 1048576 mb))
+                 (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+                 (plus-assoc mb (plus ma 1048576) (minus 1048576 mb)))
+        (eq-trans Nat
+          (plus (plus mb (plus ma 1048576)) (minus 1048576 mb))
+          (plus (plus (plus ma 1048576) mb) (minus 1048576 mb))
+          (plus (plus ma 1048576) (plus mb (minus 1048576 mb)))
+          (cong Nat Nat (λ (z : Nat) → plus z (minus 1048576 mb))
+            (plus mb (plus ma 1048576)) (plus (plus ma 1048576) mb)
+            (plus-comm mb (plus ma 1048576)))
+          (plus-assoc (plus ma 1048576) mb (minus 1048576 mb))))
+      (cong Nat Nat (λ (z : Nat) → plus (plus ma 1048576) z)
+        (plus mb (minus 1048576 mb)) 1048576
+        (minus-plus-cancel mb 1048576 hmb))
+
+def cp-sVal-addS-pos-neg : evidence
+    Π (+ ma : Nat) → Π (+ mb : Nat) → Π (_ : Le mb 1048576) →
+    {plus (sVal (match (leNatBool mb ma) motive (λ _ → SInt)
+                   | wtrue => mkS spos (minus ma mb)
+                   | wfalse => mkS sneg (minus mb ma))) 1048576
+     ≡ plus (plus ma 1048576) (minus 1048576 mb) : Nat} :=
+  λ (+ ma : Nat) → λ (+ mb : Nat) → λ (hmb : Le mb 1048576) →
+    (match (leNatBool mb ma) motive (λ (wb : WBool) →
+       Π (_ : {leNatBool mb ma ≡ wb : WBool}) →
+       {plus (sVal (match wb motive (λ _ → SInt)
+                      | wtrue => mkS spos (minus ma mb)
+                      | wfalse => mkS sneg (minus mb ma))) 1048576
+        ≡ plus (plus ma 1048576) (minus 1048576 mb) : Nat})
+      | wtrue => λ (ht : {leNatBool mb ma ≡ wtrue : WBool}) →
+          rewrite (cp-sVal-mkS spos (minus ma mb))
+            motive (λ z → {plus z 1048576 ≡ plus (plus ma 1048576) (minus 1048576 mb) : Nat}) in
+          cp-plus-cancel-left mb
+            (plus (plus (minus ma mb) 1048576) 1048576)
+            (plus (plus ma 1048576) (minus 1048576 mb))
+            (eq-trans Nat
+              (plus mb (plus (plus (minus ma mb) 1048576) 1048576))
+              (plus (plus ma 1048576) 1048576)
+              (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+              (eq-trans Nat
+                (plus mb (plus (plus (minus ma mb) 1048576) 1048576))
+                (plus (plus (plus mb (minus ma mb)) 1048576) 1048576)
+                (plus (plus ma 1048576) 1048576)
+                (eq-trans Nat
+                  (plus mb (plus (plus (minus ma mb) 1048576) 1048576))
+                  (plus (plus mb (plus (minus ma mb) 1048576)) 1048576)
+                  (plus (plus (plus mb (minus ma mb)) 1048576) 1048576)
+                  (sym Nat (plus (plus mb (plus (minus ma mb) 1048576)) 1048576)
+                           (plus mb (plus (plus (minus ma mb) 1048576) 1048576))
+                           (plus-assoc mb (plus (minus ma mb) 1048576) 1048576))
+                  (cong Nat Nat (λ (z : Nat) → plus z 1048576)
+                    (plus mb (plus (minus ma mb) 1048576))
+                    (plus (plus mb (minus ma mb)) 1048576)
+                    (sym Nat (plus (plus mb (minus ma mb)) 1048576)
+                             (plus mb (plus (minus ma mb) 1048576))
+                             (plus-assoc mb (minus ma mb) 1048576))))
+                (cong Nat Nat (λ (z : Nat) → plus (plus z 1048576) 1048576)
+                  (plus mb (minus ma mb)) ma
+                  (minus-plus-cancel mb ma (leNatBool-true-le mb ma ht))))
+              (sym Nat
+                (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+                (plus (plus ma 1048576) 1048576)
+                (cp-sVal-addS-pos-neg-rhs ma mb hmb)))
+      | wfalse => λ (hf : {leNatBool mb ma ≡ wfalse : WBool}) →
+          let (hmb1, hmb2) = le-copy mb 1048576 hmb in
+          rewrite (cp-sVal-mkS sneg (minus mb ma))
+            motive (λ z → {plus z 1048576 ≡ plus (plus ma 1048576) (minus 1048576 mb) : Nat}) in
+          cp-plus-cancel-left mb
+            (plus (minus 1048576 (minus mb ma)) 1048576)
+            (plus (plus ma 1048576) (minus 1048576 mb))
+            (eq-trans Nat
+              (plus mb (plus (minus 1048576 (minus mb ma)) 1048576))
+              (plus (plus ma 1048576) 1048576)
+              (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+              (eq-trans Nat
+                (plus mb (plus (minus 1048576 (minus mb ma)) 1048576))
+                (plus ma (plus 1048576 1048576))
+                (plus (plus ma 1048576) 1048576)
+                (eq-trans Nat
+                  (plus mb (plus (minus 1048576 (minus mb ma)) 1048576))
+                  (plus (plus ma (minus mb ma)) (plus (minus 1048576 (minus mb ma)) 1048576))
+                  (plus ma (plus 1048576 1048576))
+                  (cong Nat Nat (λ (z : Nat) → plus z (plus (minus 1048576 (minus mb ma)) 1048576))
+                    mb (plus ma (minus mb ma))
+                    (sym Nat (plus ma (minus mb ma)) mb
+                      (minus-plus-cancel ma mb
+                        (le-trans ma (suc ma) mb (le-suc-step ma) (leNatBool-false-gt mb ma hf)))))
+                  (eq-trans Nat
+                    (plus (plus ma (minus mb ma)) (plus (minus 1048576 (minus mb ma)) 1048576))
+                    (plus ma (plus (plus (minus mb ma) (minus 1048576 (minus mb ma))) 1048576))
+                    (plus ma (plus 1048576 1048576))
+                    (eq-trans Nat
+                      (plus (plus ma (minus mb ma)) (plus (minus 1048576 (minus mb ma)) 1048576))
+                      (plus ma (plus (minus mb ma) (plus (minus 1048576 (minus mb ma)) 1048576)))
+                      (plus ma (plus (plus (minus mb ma) (minus 1048576 (minus mb ma))) 1048576))
+                      (plus-assoc ma (minus mb ma) (plus (minus 1048576 (minus mb ma)) 1048576))
+                      (cong Nat Nat (λ (z : Nat) → plus ma z)
+                        (plus (minus mb ma) (plus (minus 1048576 (minus mb ma)) 1048576))
+                        (plus (plus (minus mb ma) (minus 1048576 (minus mb ma))) 1048576)
+                        (sym Nat (plus (plus (minus mb ma) (minus 1048576 (minus mb ma))) 1048576)
+                                 (plus (minus mb ma) (plus (minus 1048576 (minus mb ma)) 1048576))
+                                 (plus-assoc (minus mb ma) (minus 1048576 (minus mb ma)) 1048576))))
+                    (cong Nat Nat (λ (z : Nat) → plus ma (plus z 1048576))
+                      (plus (minus mb ma) (minus 1048576 (minus mb ma))) 1048576
+                      (minus-plus-cancel (minus mb ma) 1048576
+                        (le-trans (minus mb ma) mb 1048576 (minus-le-self mb ma) hmb1)))))
+                (sym Nat (plus (plus ma 1048576) 1048576) (plus ma (plus 1048576 1048576))
+                  (plus-assoc ma 1048576 1048576)))
+              (sym Nat
+                (plus mb (plus (plus ma 1048576) (minus 1048576 mb)))
+                (plus (plus ma 1048576) 1048576)
+                (cp-sVal-addS-pos-neg-rhs ma mb hmb2)))) refl
+
+def cp-plus-four-swap : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (+ c : Nat) → Π (+ d : Nat) →
+    {plus (plus a b) (plus c d) ≡ plus (plus a c) (plus b d) : Nat} :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (+ c : Nat) → λ (+ d : Nat) →
+    eq-trans Nat (plus (plus a b) (plus c d)) (plus a (plus b (plus c d))) (plus (plus a c) (plus b d))
+      (plus-assoc a b (plus c d))
+      (eq-trans Nat
+        (plus a (plus b (plus c d)))
+        (plus a (plus c (plus b d)))
+        (plus (plus a c) (plus b d))
+        (cong Nat Nat (λ (z : Nat) → plus a z)
+          (plus b (plus c d)) (plus c (plus b d))
+          (eq-trans Nat (plus b (plus c d)) (plus (plus b c) d) (plus c (plus b d))
+            (sym Nat (plus (plus b c) d) (plus b (plus c d)) (plus-assoc b c d))
+            (eq-trans Nat (plus (plus b c) d) (plus (plus c b) d) (plus c (plus b d))
+              (cong Nat Nat (λ (z : Nat) → plus z d) (plus b c) (plus c b) (plus-comm b c))
+              (plus-assoc c b d))))
+        (sym Nat (plus (plus a c) (plus b d)) (plus a (plus c (plus b d)))
+          (plus-assoc a c (plus b d))))
+
+def cp-sVal-addS-neg-neg : evidence
+    Π (+ ma : Nat) → Π (+ mb : Nat) → Π (_ : Le ma 524288) → Π (_ : Le mb 524288) →
+    {plus (minus 1048576 (plus ma mb)) 1048576 ≡ plus (minus 1048576 ma) (minus 1048576 mb) : Nat} :=
+  λ (+ ma : Nat) → λ (+ mb : Nat) → λ (hma : Le ma 524288) → λ (hmb : Le mb 524288) →
+    let (hma1, hma2) = le-copy ma 524288 hma in
+    let (hmb1, hmb2) = le-copy mb 524288 hmb in
+    cp-plus-cancel-left (plus ma mb)
+      (plus (minus 1048576 (plus ma mb)) 1048576)
+      (plus (minus 1048576 ma) (minus 1048576 mb))
+      (eq-trans Nat
+        (plus (plus ma mb) (plus (minus 1048576 (plus ma mb)) 1048576))
+        (plus 1048576 1048576)
+        (plus (plus ma mb) (plus (minus 1048576 ma) (minus 1048576 mb)))
+        (eq-trans Nat
+          (plus (plus ma mb) (plus (minus 1048576 (plus ma mb)) 1048576))
+          (plus (plus (plus ma mb) (minus 1048576 (plus ma mb))) 1048576)
+          (plus 1048576 1048576)
+          (sym Nat (plus (plus (plus ma mb) (minus 1048576 (plus ma mb))) 1048576)
+                   (plus (plus ma mb) (plus (minus 1048576 (plus ma mb)) 1048576))
+                   (plus-assoc (plus ma mb) (minus 1048576 (plus ma mb)) 1048576))
+          (cong Nat Nat (λ (z : Nat) → plus z 1048576)
+            (plus (plus ma mb) (minus 1048576 (plus ma mb))) 1048576
+            (minus-plus-cancel (plus ma mb) 1048576 (plus-mono ma 524288 mb 524288 hma1 hmb1))))
+        (sym Nat
+          (plus (plus ma mb) (plus (minus 1048576 ma) (minus 1048576 mb)))
+          (plus 1048576 1048576)
+          (eq-trans Nat
+            (plus (plus ma mb) (plus (minus 1048576 ma) (minus 1048576 mb)))
+            (plus (plus ma (minus 1048576 ma)) (plus mb (minus 1048576 mb)))
+            (plus 1048576 1048576)
+            (cp-plus-four-swap ma mb (minus 1048576 ma) (minus 1048576 mb))
+            (eq-trans Nat
+              (plus (plus ma (minus 1048576 ma)) (plus mb (minus 1048576 mb)))
+              (plus 1048576 (plus mb (minus 1048576 mb)))
+              (plus 1048576 1048576)
+              (cong Nat Nat (λ (z : Nat) → plus z (plus mb (minus 1048576 mb)))
+                (plus ma (minus 1048576 ma)) 1048576
+                (minus-plus-cancel ma 1048576
+                  (le-trans ma 524288 1048576 hma2 (le-const-u32 (toU32 524288) (toU32 1048576) (toU32 524288) refl))))
+              (cong Nat Nat (λ (z : Nat) → plus 1048576 z)
+                (plus mb (minus 1048576 mb)) 1048576
+                (minus-plus-cancel mb 1048576
+                  (le-trans mb 524288 1048576 hmb2 (le-const-u32 (toU32 524288) (toU32 1048576) (toU32 524288) refl))))))))
+
+def cp-sVal-addS : evidence
+    Π (+ a : SInt) → Π (+ b : SInt) →
+    Π (_ : Le (sMag a) 524288) → Π (_ : Le (sMag b) 524288) →
+    {plus (sVal (addS a b)) 1048576 ≡ plus (sVal a) (sVal b) : Nat} :=
+  λ (+ a : SInt) → λ (+ b : SInt) →
+    match a motive (λ (x : SInt) → Π (_ : Le (sMag x) 524288) → Π (_ : Le (sMag b) 524288) →
+      {plus (sVal (addS x b)) 1048576 ≡ plus (sVal x) (sVal b) : Nat})
+      | sInt sa ma =>
+          (match b motive (λ (y : SInt) → Π (_ : Le ma 524288) → Π (_ : Le (sMag y) 524288) →
+             {plus (sVal (addS (sInt sa ma) y)) 1048576 ≡ plus (sVal (sInt sa ma)) (sVal y) : Nat})
+            | sInt sb mb =>
+                (match sa motive (λ (s1 : Sign) → Π (_ : Le ma 524288) → Π (_ : Le mb 524288) →
+                   {plus (sVal (addS (sInt s1 ma) (sInt sb mb))) 1048576
+                    ≡ plus (sVal (sInt s1 ma)) (sVal (sInt sb mb)) : Nat})
+                  | spos =>
+                      (match sb motive (λ (s2 : Sign) → Π (_ : Le ma 524288) → Π (_ : Le mb 524288) →
+                         {plus (sVal (addS (sInt spos ma) (sInt s2 mb))) 1048576
+                          ≡ plus (plus ma 1048576) (sVal (sInt s2 mb)) : Nat})
+                        | spos => λ (_ : Le ma 524288) → λ (_ : Le mb 524288) →
+                            rewrite (cp-sVal-mkS spos (plus ma mb))
+                              motive (λ z → {plus z 1048576 ≡ plus (plus ma 1048576) (plus mb 1048576) : Nat}) in
+                            eq-trans Nat
+                              (plus (plus (plus ma mb) 1048576) 1048576)
+                              (plus (plus ma mb) (plus 1048576 1048576))
+                              (plus (plus ma 1048576) (plus mb 1048576))
+                              (plus-assoc (plus ma mb) 1048576 1048576)
+                              (cp-plus-four-swap ma mb 1048576 1048576)
+                        | sneg => λ (_ : Le ma 524288) → λ (hmb : Le mb 524288) →
+                            cp-sVal-addS-pos-neg ma mb
+                              (le-trans mb 524288 1048576 hmb (le-const-u32 (toU32 524288) (toU32 1048576) (toU32 524288) refl)))
+                  | sneg =>
+                      (match sb motive (λ (s2 : Sign) → Π (_ : Le ma 524288) → Π (_ : Le mb 524288) →
+                         {plus (sVal (addS (sInt sneg ma) (sInt s2 mb))) 1048576
+                          ≡ plus (minus 1048576 ma) (sVal (sInt s2 mb)) : Nat})
+                        | spos => λ (hma : Le ma 524288) → λ (_ : Le mb 524288) →
+                            eq-trans Nat
+                              (plus (sVal (match (leNatBool ma mb) motive (λ _ → SInt)
+                                             | wtrue => mkS spos (minus mb ma)
+                                             | wfalse => mkS sneg (minus ma mb))) 1048576)
+                              (plus (plus mb 1048576) (minus 1048576 ma))
+                              (plus (minus 1048576 ma) (plus mb 1048576))
+                              (cp-sVal-addS-pos-neg mb ma
+                                (le-trans ma 524288 1048576 hma (le-const-u32 (toU32 524288) (toU32 1048576) (toU32 524288) refl)))
+                              (plus-comm (plus mb 1048576) (minus 1048576 ma))
+                        | sneg => λ (hma : Le ma 524288) → λ (hmb : Le mb 524288) →
+                            rewrite (cp-sVal-mkS sneg (plus ma mb))
+                              motive (λ z → {plus z 1048576 ≡ plus (minus 1048576 ma) (minus 1048576 mb) : Nat}) in
+                            cp-sVal-addS-neg-neg ma mb hma hmb)))
+
+def cp-sVal-addS-eq : evidence
+    Π (+ a : SInt) → Π (+ b : SInt) →
+    Π (_ : Le (sMag a) 524288) → Π (_ : Le (sMag b) 524288) →
+    {sVal (addS a b) ≡ minus (plus (sVal a) (sVal b)) 1048576 : Nat} :=
+  λ (+ a : SInt) → λ (+ b : SInt) → λ (ha : Le (sMag a) 524288) → λ (hb : Le (sMag b) 524288) →
+    eq-trans Nat
+      (sVal (addS a b))
+      (minus (plus (sVal (addS a b)) 1048576) 1048576)
+      (minus (plus (sVal a) (sVal b)) 1048576)
+      (sym Nat (minus (plus (sVal (addS a b)) 1048576) 1048576) (sVal (addS a b))
+        (cp-minus-add-cancel-right (sVal (addS a b)) 1048576))
+      (cong Nat Nat (λ (z : Nat) → minus z 1048576)
+        (plus (sVal (addS a b)) 1048576) (plus (sVal a) (sVal b))
+        (cp-sVal-addS a b ha hb))
+
+def cp-sVal-subS-sum : evidence
+    Π (+ a : SInt) → Π (+ b : SInt) →
+    Π (_ : Le (sMag a) 524288) → Π (_ : Le (sMag b) 524288) →
+    {plus (sVal (subS a b)) (sVal b) ≡ plus (sVal a) 1048576 : Nat} :=
+  λ (+ a : SInt) → λ (+ b : SInt) → λ (ha : Le (sMag a) 524288) → λ (hb : Le (sMag b) 524288) →
+    let (hb1, hb2) = le-copy (sMag b) 524288 hb in
+    cp-plus-cancel-left 1048576
+      (plus (sVal (subS a b)) (sVal b))
+      (plus (sVal a) 1048576)
+      (eq-trans Nat
+        (plus 1048576 (plus (sVal (subS a b)) (sVal b)))
+        (plus (plus (sVal (subS a b)) 1048576) (sVal b))
+        (plus 1048576 (plus (sVal a) 1048576))
+        (eq-trans Nat
+          (plus 1048576 (plus (sVal (subS a b)) (sVal b)))
+          (plus (plus 1048576 (sVal (subS a b))) (sVal b))
+          (plus (plus (sVal (subS a b)) 1048576) (sVal b))
+          (sym Nat (plus (plus 1048576 (sVal (subS a b))) (sVal b))
+                   (plus 1048576 (plus (sVal (subS a b)) (sVal b)))
+                   (plus-assoc 1048576 (sVal (subS a b)) (sVal b)))
+          (cong Nat Nat (λ (z : Nat) → plus z (sVal b))
+            (plus 1048576 (sVal (subS a b))) (plus (sVal (subS a b)) 1048576)
+            (plus-comm 1048576 (sVal (subS a b)))))
+        (eq-trans Nat
+          (plus (plus (sVal (subS a b)) 1048576) (sVal b))
+          (plus (sVal a) (plus 1048576 1048576))
+          (plus 1048576 (plus (sVal a) 1048576))
+          (eq-trans Nat
+            (plus (plus (sVal (subS a b)) 1048576) (sVal b))
+            (plus (plus (sVal a) (sVal (negS b))) (sVal b))
+            (plus (sVal a) (plus 1048576 1048576))
+            (cong Nat Nat (λ (z : Nat) → plus z (sVal b))
+              (plus (sVal (subS a b)) 1048576) (plus (sVal a) (sVal (negS b)))
+              (cp-sVal-addS a (negS b) ha
+                (rewrite (sMag-negS b) motive (λ z → Le z 524288) in hb1)))
+            (eq-trans Nat
+              (plus (plus (sVal a) (sVal (negS b))) (sVal b))
+              (plus (sVal a) (plus (sVal (negS b)) (sVal b)))
+              (plus (sVal a) (plus 1048576 1048576))
+              (plus-assoc (sVal a) (sVal (negS b)) (sVal b))
+              (cong Nat Nat (λ (z : Nat) → plus (sVal a) z)
+                (plus (sVal (negS b)) (sVal b)) (plus 1048576 1048576)
+                (cp-sVal-negS b
+                  (le-trans (sMag b) 524288 1048576 hb2 (le-const-u32 (toU32 524288) (toU32 1048576) (toU32 524288) refl))))))
+          (eq-trans Nat
+            (plus (sVal a) (plus 1048576 1048576))
+            (plus (plus (sVal a) 1048576) 1048576)
+            (plus 1048576 (plus (sVal a) 1048576))
+            (sym Nat (plus (plus (sVal a) 1048576) 1048576) (plus (sVal a) (plus 1048576 1048576))
+              (plus-assoc (sVal a) 1048576 1048576))
+            (plus-comm (plus (sVal a) 1048576) 1048576))))
+
+def cp-sVal-subS-eq : evidence
+    Π (+ a : SInt) → Π (+ b : SInt) →
+    Π (_ : Le (sMag a) 524288) → Π (_ : Le (sMag b) 524288) →
+    {sVal (subS a b) ≡ minus (plus (sVal a) 1048576) (sVal b) : Nat} :=
+  λ (+ a : SInt) → λ (+ b : SInt) → λ (ha : Le (sMag a) 524288) → λ (hb : Le (sMag b) 524288) →
+    eq-trans Nat
+      (sVal (subS a b))
+      (minus (plus (sVal (subS a b)) (sVal b)) (sVal b))
+      (minus (plus (sVal a) 1048576) (sVal b))
+      (sym Nat (minus (plus (sVal (subS a b)) (sVal b)) (sVal b)) (sVal (subS a b))
+        (cp-minus-add-cancel-right (sVal (subS a b)) (sVal b)))
+      (cong Nat Nat (λ (z : Nat) → minus z (sVal b))
+        (plus (sVal (subS a b)) (sVal b)) (plus (sVal a) 1048576)
+        (cp-sVal-subS-sum a b ha hb))
+
+-- Exact identity: sVal (mulPosS v k) ≡ scale-biased (sVal v) k for |v| <= 1048576.
+def cp-sVal-mulPosS : evidence Π (+ v : SInt) → Π (+ k : Nat) →
+    Π (_ : Le (sMag v) 1048576) →
+    {sVal (mulPosS v k) ≡ scale-biased (sVal v) k : Nat} :=
+  λ (+ v : SInt) → λ (+ k : Nat) →
+    match v motive (λ (x : SInt) → Π (_ : Le (sMag x) 1048576) →
+      {sVal (mulPosS x k) ≡ scale-biased (sVal x) k : Nat})
+      | sInt sg mg =>
+          (match sg motive (λ (s : Sign) → Π (_ : Le mg 1048576) →
+             {sVal (mulPosS (sInt s mg) k) ≡ scale-biased (sVal (sInt s mg)) k : Nat})
+            | spos => λ (_ : Le mg 1048576) →
+                rewrite (cp-sVal-mkS spos (div2048 (times mg k)))
+                  motive (λ z → {z ≡ scale-biased (plus mg 1048576) k : Nat}) in
+                (match mg motive (λ (m : Nat) →
+                   {plus (div2048 (times m k)) 1048576 ≡ scale-biased (plus m 1048576) k : Nat})
+                  | 0 =>
+                      rewrite (times-zero-left k) motive (λ z → {plus (div2048 z) 1048576 ≡ 1048576 : Nat}) in
+                      refl
+                  | suc m1 =>
+                      (match (compare (plus (suc m1) 1048576) 1048576) motive (λ (o : Ordering) →
+                         Π (_ : CompareAt (plus (suc m1) 1048576) 1048576 o) →
+                         {plus (div2048 (times (suc m1) k)) 1048576
+                          ≡ (match o motive (λ _ → Nat)
+                              | lt => minus 1048576 (quot (times (minus 1048576 (plus (suc m1) 1048576)) k) 2048)
+                              | eq => 1048576
+                              | gt => plus (quot (times (minus (plus (suc m1) 1048576) 1048576) k) 2048) 1048576) : Nat})
+                        | lt => λ (hlt : Le (suc (plus (suc m1) 1048576)) 1048576) →
+                            matchEmpty
+                              (le-not-gt 1048576 (plus (suc m1) 1048576) (le-plus-right (suc m1) 1048576) hlt)
+                              motive (λ _ → {plus (div2048 (times (suc m1) k)) 1048576
+                                             ≡ minus 1048576 (quot (times (minus 1048576 (plus (suc m1) 1048576)) k) 2048) : Nat})
+                        | eq => λ (heq : {plus (suc m1) 1048576 ≡ 1048576 : Nat}) →
+                            matchEmpty
+                              (le-not-gt 1048576 1048576 (le-refl 1048576)
+                                (rewrite (sym Nat (plus (suc m1) 1048576) 1048576 heq) motive (λ z → Le (suc 1048576) z) in
+                                 le-plus-right m1 1048576))
+                              motive (λ _ → {plus (div2048 (times (suc m1) k)) 1048576 ≡ 1048576 : Nat})
+                        | gt => λ (_ : Le (suc 1048576) (plus (suc m1) 1048576)) →
+                            rewrite (cp-minus-add-cancel-right (suc m1) 1048576)
+                              motive (λ z → {plus (quot (times (suc m1) k) 2048) 1048576
+                                             ≡ plus (quot (times z k) 2048) 1048576 : Nat}) in
+                            refl)
+                        (compare-sound (plus (suc m1) 1048576) 1048576))
+            | sneg => λ (hm : Le mg 1048576) →
+                rewrite (cp-sVal-mkS sneg (div2048 (times mg k)))
+                  motive (λ z → {z ≡ scale-biased (minus 1048576 mg) k : Nat}) in
+                (match mg motive (λ (m : Nat) → Π (_ : Le m 1048576) →
+                   {minus 1048576 (div2048 (times m k)) ≡ scale-biased (minus 1048576 m) k : Nat})
+                  | 0 => λ (_ : Le 0 1048576) →
+                      rewrite (times-zero-left k) motive (λ z → {minus 1048576 (div2048 z) ≡ 1048576 : Nat}) in
+                      refl
+                  | suc m1 => λ (hm1 : Le (suc m1) 1048576) →
+                      let (hm1a, hm1b) = le-copy (suc m1) 1048576 hm1 in
+                      (match (compare (minus 1048576 (suc m1)) 1048576) motive (λ (o : Ordering) →
+                         Π (_ : CompareAt (minus 1048576 (suc m1)) 1048576 o) →
+                         {minus 1048576 (div2048 (times (suc m1) k))
+                          ≡ (match o motive (λ _ → Nat)
+                              | lt => minus 1048576 (quot (times (minus 1048576 (minus 1048576 (suc m1))) k) 2048)
+                              | eq => 1048576
+                              | gt => plus (quot (times (minus (minus 1048576 (suc m1)) 1048576) k) 2048) 1048576) : Nat})
+                        | lt => λ (_ : Le (suc (minus 1048576 (suc m1))) 1048576) →
+                            rewrite (cp-minus-minus-cancel 1048576 (suc m1) hm1b)
+                              motive (λ z → {minus 1048576 (quot (times (suc m1) k) 2048)
+                                             ≡ minus 1048576 (quot (times z k) 2048) : Nat}) in
+                            refl
+                        | eq => λ (heq : {minus 1048576 (suc m1) ≡ 1048576 : Nat}) →
+                            matchEmpty
+                              (le-not-gt 1048576 1048576 (le-refl 1048576)
+                                (rewrite (sym Nat (minus 1048576 (suc m1)) 1048576 heq) motive (λ z → Le (suc z) 1048576) in
+                                 rewrite (sym Nat (plus (suc m1) (minus 1048576 (suc m1))) 1048576
+                                            (minus-plus-cancel (suc m1) 1048576 hm1a))
+                                   motive (λ z → Le (suc (minus 1048576 (suc m1))) z) in
+                                 le-plus-right m1 (minus 1048576 (suc m1))))
+                              motive (λ _ → {minus 1048576 (div2048 (times (suc m1) k)) ≡ 1048576 : Nat})
+                        | gt => λ (hgt : Le (suc 1048576) (minus 1048576 (suc m1))) →
+                            matchEmpty
+                              (le-not-gt (minus 1048576 (suc m1)) 1048576
+                                (minus-le-self 1048576 (suc m1)) hgt)
+                              motive (λ _ → {minus 1048576 (div2048 (times (suc m1) k))
+                                             ≡ plus (quot (times (minus (minus 1048576 (suc m1)) 1048576) k) 2048) 1048576 : Nat}))
+                        (compare-sound (minus 1048576 (suc m1)) 1048576)) hm)
+
+def cp-scale-biased-mono-u : evidence Π (+ u1 : Nat) → Π (+ u2 : Nat) → Π (+ k : Nat) →
+    Π (_ : Le u1 u2) → Le (scale-biased u1 k) (scale-biased u2 k) :=
+  λ (+ u1 : Nat) → λ (+ u2 : Nat) → λ (+ k : Nat) → λ (hu : Le u1 u2) →
+    (match (compare u1 1048576) motive (λ (o1 : Ordering) →
+       Π (_ : CompareAt u1 1048576 o1) →
+       Le (match o1 motive (λ _ → Nat)
+             | lt => minus 1048576 (quot (times (minus 1048576 u1) k) 2048)
+             | eq => 1048576
+             | gt => plus (quot (times (minus u1 1048576) k) 2048) 1048576)
+          (scale-biased u2 k))
+      | lt => λ (_ : Le (suc u1) 1048576) →
+          (match (compare u2 1048576) motive (λ (o2 : Ordering) →
+             Π (_ : CompareAt u2 1048576 o2) →
+             Le (minus 1048576 (quot (times (minus 1048576 u1) k) 2048))
+                (match o2 motive (λ _ → Nat)
+                  | lt => minus 1048576 (quot (times (minus 1048576 u2) k) 2048)
+                  | eq => 1048576
+                  | gt => plus (quot (times (minus u2 1048576) k) 2048) 1048576))
+            | lt => λ (_ : Le (suc u2) 1048576) →
+                minus-antitone-right 1048576
+                  (quot (times (minus 1048576 u2) k) 2048)
+                  (quot (times (minus 1048576 u1) k) 2048)
+                  (div2048-mono (times (minus 1048576 u2) k) (times (minus 1048576 u1) k)
+                    (times-mono-left (minus 1048576 u2) (minus 1048576 u1) k
+                      (minus-antitone-right 1048576 u1 u2 hu)))
+            | eq => λ (_ : {u2 ≡ 1048576 : Nat}) →
+                minus-le-self 1048576 (quot (times (minus 1048576 u1) k) 2048)
+            | gt => λ (_ : Le (suc 1048576) u2) →
+                le-trans (minus 1048576 (quot (times (minus 1048576 u1) k) 2048))
+                  1048576
+                  (plus (quot (times (minus u2 1048576) k) 2048) 1048576)
+                  (minus-le-self 1048576 (quot (times (minus 1048576 u1) k) 2048))
+                  (le-plus-right (quot (times (minus u2 1048576) k) 2048) 1048576))
+            (compare-sound u2 1048576)
+      | eq => λ (heq1 : {u1 ≡ 1048576 : Nat}) →
+          (match (compare u2 1048576) motive (λ (o2 : Ordering) →
+             Π (_ : CompareAt u2 1048576 o2) →
+             Le 1048576
+                (match o2 motive (λ _ → Nat)
+                  | lt => minus 1048576 (quot (times (minus 1048576 u2) k) 2048)
+                  | eq => 1048576
+                  | gt => plus (quot (times (minus u2 1048576) k) 2048) 1048576))
+            | lt => λ (hlt2 : Le (suc u2) 1048576) →
+                matchEmpty
+                  (le-not-gt u1 u2 hu
+                    (rewrite heq1 motive (λ z → Le (suc u2) z) in hlt2))
+                  motive (λ _ → Le 1048576 (minus 1048576 (quot (times (minus 1048576 u2) k) 2048)))
+            | eq => λ (_ : {u2 ≡ 1048576 : Nat}) → le-refl 1048576
+            | gt => λ (_ : Le (suc 1048576) u2) →
+                le-plus-right (quot (times (minus u2 1048576) k) 2048) 1048576)
+            (compare-sound u2 1048576)
+      | gt => λ (hgt1 : Le (suc 1048576) u1) →
+          (match (compare u2 1048576) motive (λ (o2 : Ordering) →
+             Π (_ : CompareAt u2 1048576 o2) →
+             Le (plus (quot (times (minus u1 1048576) k) 2048) 1048576)
+                (match o2 motive (λ _ → Nat)
+                  | lt => minus 1048576 (quot (times (minus 1048576 u2) k) 2048)
+                  | eq => 1048576
+                  | gt => plus (quot (times (minus u2 1048576) k) 2048) 1048576))
+            | lt => λ (hlt2 : Le (suc u2) 1048576) →
+                matchEmpty
+                  (le-not-gt u1 u2 hu
+                    (le-trans (suc u2) 1048576 u1 hlt2 (le-trans 1048576 (suc 1048576) u1 (le-suc-step 1048576) hgt1)))
+                  motive (λ _ → Le (plus (quot (times (minus u1 1048576) k) 2048) 1048576)
+                                   (minus 1048576 (quot (times (minus 1048576 u2) k) 2048)))
+            | eq => λ (heq2 : {u2 ≡ 1048576 : Nat}) →
+                matchEmpty
+                  (le-not-gt u1 u2 hu
+                    (rewrite heq2 motive (λ z → Le (suc z) u1) in hgt1))
+                  motive (λ _ → Le (plus (quot (times (minus u1 1048576) k) 2048) 1048576) 1048576)
+            | gt => λ (_ : Le (suc 1048576) u2) →
+                plus-mono-left
+                  (quot (times (minus u1 1048576) k) 2048)
+                  (quot (times (minus u2 1048576) k) 2048)
+                  1048576
+                  (div2048-mono (times (minus u1 1048576) k) (times (minus u2 1048576) k)
+                    (times-mono-left (minus u1 1048576) (minus u2 1048576) k
+                      (minus-mono-left 1048576 u1 u2 hu))))
+            (compare-sound u2 1048576))
+      (compare-sound u1 1048576)
+
+def cp-scale-box-lo-eq : evidence Π (+ v : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+    {scale-box-lo v a b ≡ cp-min (scale-biased v a) (scale-biased v b) : Nat} :=
+  λ (+ v : Nat) → λ (+ a : Nat) → λ (+ b : Nat) →
+    rewrite (cp-with-nat-eq Nat (scale-biased v a) (λ (+ x : Nat) →
+               cp-with-nat Nat (scale-biased v b) (λ (+ y : Nat) → cp-min x y)))
+      motive (λ z → {z ≡ cp-min (scale-biased v a) (scale-biased v b) : Nat}) in
+    cp-with-nat-eq Nat (scale-biased v b) (λ (+ y : Nat) → cp-min (scale-biased v a) y)
+
+def cp-scale-box-hi-eq : evidence Π (+ v : Nat) → Π (+ a : Nat) → Π (+ b : Nat) →
+    {scale-box-hi v a b ≡ cp-max (scale-biased v a) (scale-biased v b) : Nat} :=
+  λ (+ v : Nat) → λ (+ a : Nat) → λ (+ b : Nat) →
+    rewrite (cp-with-nat-eq Nat (scale-biased v a) (λ (+ x : Nat) →
+               cp-with-nat Nat (scale-biased v b) (λ (+ y : Nat) → cp-max x y)))
+      motive (λ z → {z ≡ cp-max (scale-biased v a) (scale-biased v b) : Nat}) in
+    cp-with-nat-eq Nat (scale-biased v b) (λ (+ y : Nat) → cp-max (scale-biased v a) y)
+
+def cp-scale-biased-k-lo : evidence Π (+ u : Nat) → Π (+ cLo : Nat) → Π (+ c : Nat) → Π (+ cHi : Nat) →
+    Π (_ : Le cLo c) → Π (_ : Le c cHi) →
+    Le (cp-min (scale-biased u cLo) (scale-biased u cHi)) (scale-biased u c) :=
+  λ (+ u : Nat) → λ (+ cLo : Nat) → λ (+ c : Nat) → λ (+ cHi : Nat) →
+  λ (hl : Le cLo c) → λ (hh : Le c cHi) →
+    match (compare u 1048576) motive (λ (o : Ordering) →
+      Le (cp-min
+            (match o motive (λ _ → Nat)
+              | lt => minus 1048576 (quot (times (minus 1048576 u) cLo) 2048)
+              | eq => 1048576
+              | gt => plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+            (match o motive (λ _ → Nat)
+              | lt => minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)
+              | eq => 1048576
+              | gt => plus (quot (times (minus u 1048576) cHi) 2048) 1048576))
+         (match o motive (λ _ → Nat)
+            | lt => minus 1048576 (quot (times (minus 1048576 u) c) 2048)
+            | eq => 1048576
+            | gt => plus (quot (times (minus u 1048576) c) 2048) 1048576))
+      | lt =>
+          le-trans
+            (cp-min (minus 1048576 (quot (times (minus 1048576 u) cLo) 2048))
+                    (minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)))
+            (minus 1048576 (quot (times (minus 1048576 u) cHi) 2048))
+            (minus 1048576 (quot (times (minus 1048576 u) c) 2048))
+            (cp-min-le-right (minus 1048576 (quot (times (minus 1048576 u) cLo) 2048))
+                             (minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)))
+            (minus-antitone-right 1048576
+              (quot (times (minus 1048576 u) c) 2048)
+              (quot (times (minus 1048576 u) cHi) 2048)
+              (div2048-mono (times (minus 1048576 u) c) (times (minus 1048576 u) cHi)
+                (times-mono-right (minus 1048576 u) c cHi hh)))
+      | eq => cp-min-le-left 1048576 1048576
+      | gt =>
+          le-trans
+            (cp-min (plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+                    (plus (quot (times (minus u 1048576) cHi) 2048) 1048576))
+            (plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+            (plus (quot (times (minus u 1048576) c) 2048) 1048576)
+            (cp-min-le-left (plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+                            (plus (quot (times (minus u 1048576) cHi) 2048) 1048576))
+            (plus-mono-left
+              (quot (times (minus u 1048576) cLo) 2048)
+              (quot (times (minus u 1048576) c) 2048)
+              1048576
+              (div2048-mono (times (minus u 1048576) cLo) (times (minus u 1048576) c)
+                (times-mono-right (minus u 1048576) cLo c hl)))
+
+def cp-scale-biased-k-hi : evidence Π (+ u : Nat) → Π (+ cLo : Nat) → Π (+ c : Nat) → Π (+ cHi : Nat) →
+    Π (_ : Le cLo c) → Π (_ : Le c cHi) →
+    Le (scale-biased u c) (cp-max (scale-biased u cLo) (scale-biased u cHi)) :=
+  λ (+ u : Nat) → λ (+ cLo : Nat) → λ (+ c : Nat) → λ (+ cHi : Nat) →
+  λ (hl : Le cLo c) → λ (hh : Le c cHi) →
+    match (compare u 1048576) motive (λ (o : Ordering) →
+      Le (match o motive (λ _ → Nat)
+            | lt => minus 1048576 (quot (times (minus 1048576 u) c) 2048)
+            | eq => 1048576
+            | gt => plus (quot (times (minus u 1048576) c) 2048) 1048576)
+         (cp-max
+            (match o motive (λ _ → Nat)
+              | lt => minus 1048576 (quot (times (minus 1048576 u) cLo) 2048)
+              | eq => 1048576
+              | gt => plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+            (match o motive (λ _ → Nat)
+              | lt => minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)
+              | eq => 1048576
+              | gt => plus (quot (times (minus u 1048576) cHi) 2048) 1048576)))
+      | lt =>
+          le-trans
+            (minus 1048576 (quot (times (minus 1048576 u) c) 2048))
+            (minus 1048576 (quot (times (minus 1048576 u) cLo) 2048))
+            (cp-max (minus 1048576 (quot (times (minus 1048576 u) cLo) 2048))
+                    (minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)))
+            (minus-antitone-right 1048576
+              (quot (times (minus 1048576 u) cLo) 2048)
+              (quot (times (minus 1048576 u) c) 2048)
+              (div2048-mono (times (minus 1048576 u) cLo) (times (minus 1048576 u) c)
+                (times-mono-right (minus 1048576 u) cLo c hl)))
+            (cp-max-ge-left (minus 1048576 (quot (times (minus 1048576 u) cLo) 2048))
+                            (minus 1048576 (quot (times (minus 1048576 u) cHi) 2048)))
+      | eq => cp-max-ge-left 1048576 1048576
+      | gt =>
+          le-trans
+            (plus (quot (times (minus u 1048576) c) 2048) 1048576)
+            (plus (quot (times (minus u 1048576) cHi) 2048) 1048576)
+            (cp-max (plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+                    (plus (quot (times (minus u 1048576) cHi) 2048) 1048576))
+            (plus-mono-left
+              (quot (times (minus u 1048576) c) 2048)
+              (quot (times (minus u 1048576) cHi) 2048)
+              1048576
+              (div2048-mono (times (minus u 1048576) c) (times (minus u 1048576) cHi)
+                (times-mono-right (minus u 1048576) c cHi hh)))
+            (cp-max-ge-right (plus (quot (times (minus u 1048576) cLo) 2048) 1048576)
+                             (plus (quot (times (minus u 1048576) cHi) 2048) 1048576))
+
+def cp-scale-box-bounds : evidence
+    Π (+ v : SInt) → Π (+ vLo : Nat) → Π (+ vHi : Nat) →
+    Π (+ c : Nat) → Π (+ cLo : Nat) → Π (+ cHi : Nat) →
+    Π (_ : Le (sMag v) 1048576) →
+    Π (_ : Le vLo (sVal v)) → Π (_ : Le (sVal v) vHi) →
+    Π (_ : Le cLo c) → Π (_ : Le c cHi) →
+    Le (scale-box-lo vLo cLo cHi) (sVal (mulPosS v c)) ×
+    Le (sVal (mulPosS v c)) (scale-box-hi vHi cLo cHi) :=
+  λ (+ v : SInt) → λ (+ vLo : Nat) → λ (+ vHi : Nat) →
+  λ (+ c : Nat) → λ (+ cLo : Nat) → λ (+ cHi : Nat) →
+  λ (hm : Le (sMag v) 1048576) →
+  λ (hvl : Le vLo (sVal v)) → λ (hvh : Le (sVal v) vHi) →
+  λ (hcl : Le cLo c) → λ (hch : Le c cHi) →
+    let (hcl1, hcl2) = le-copy cLo c hcl in
+    let (hch1, hch2) = le-copy c cHi hch in
+    rewrite (cp-scale-box-lo-eq vLo cLo cHi)
+      motive (λ zlo → Le zlo (sVal (mulPosS v c)) × Le (sVal (mulPosS v c)) (scale-box-hi vHi cLo cHi)) in
+    rewrite (cp-scale-box-hi-eq vHi cLo cHi)
+      motive (λ zhi → Le (cp-min (scale-biased vLo cLo) (scale-biased vLo cHi)) (sVal (mulPosS v c)) ×
+                      Le (sVal (mulPosS v c)) zhi) in
+    rewrite (cp-sVal-mulPosS v c hm)
+      motive (λ z →
+        Le (cp-min (scale-biased vLo cLo) (scale-biased vLo cHi)) z ×
+        Le z (cp-max (scale-biased vHi cLo) (scale-biased vHi cHi))) in
+    (le-trans (cp-min (scale-biased vLo cLo) (scale-biased vLo cHi))
+       (scale-biased vLo c) (scale-biased (sVal v) c)
+       (cp-scale-biased-k-lo vLo cLo c cHi hcl1 hch1)
+       (cp-scale-biased-mono-u vLo (sVal v) c hvl),
+     le-trans (scale-biased (sVal v) c)
+       (scale-biased vHi c) (cp-max (scale-biased vHi cLo) (scale-biased vHi cHi))
+       (cp-scale-biased-mono-u (sVal v) vHi c hvh)
+       (cp-scale-biased-k-hi vHi cLo c cHi hcl2 hch2))
+
+def cp-sMag-le-of-sVal : evidence
+    Π (+ v : SInt) → Π (+ b : Nat) → Π (_ : Le b 1048575) →
+    Π (_ : Le (minus 1048576 b) (sVal v)) → Π (_ : Le (sVal v) (plus b 1048576)) →
+    Le (sMag v) b :=
+  λ (+ v : SInt) → λ (+ b : Nat) → λ (hb : Le b 1048575) →
+    match v motive (λ (x : SInt) →
+      Π (_ : Le (minus 1048576 b) (sVal x)) → Π (_ : Le (sVal x) (plus b 1048576)) →
+      Le (sMag x) b)
+      | sInt sg mg =>
+          (match sg motive (λ (s : Sign) →
+             Π (_ : Le (minus 1048576 b) (sVal (sInt s mg))) →
+             Π (_ : Le (sVal (sInt s mg)) (plus b 1048576)) →
+             Le mg b)
+            | spos => λ (_ : Le (minus 1048576 b) (plus mg 1048576)) →
+                λ (hhi : Le (plus mg 1048576) (plus b 1048576)) →
+                  cp-plus-cancel-le-right 1048576 mg b hhi
+            | sneg => λ (hlo : Le (minus 1048576 b) (minus 1048576 mg)) →
+                λ (_ : Le (minus 1048576 mg) (plus b 1048576)) →
+                  match (le-total mg b) motive (λ _ → Le mg b)
+                    | inl hle => hle
+                    | inr hgt =>
+                        matchEmpty
+                          (le-not-gt (minus 1048576 mg) (minus 1048576 (suc b))
+                            (minus-antitone-right 1048576 (suc b) mg hgt)
+                            (rewrite (sym Nat (minus 1048576 b) (suc (minus 1048576 (suc b)))
+                                        (minus-suc-suc-le 1048576 b hb))
+                               motive (λ z → Le z (minus 1048576 mg)) in hlo))
+                          motive (λ _ → Le mg b))
+
+def cp-sMag-le-box : evidence
+    Π (+ v : SInt) → Π (+ lo : Nat) → Π (+ hi : Nat) →
+    Π (_ : Le (sMag v) 1048576) →
+    Π (_ : Le lo (sVal v)) → Π (_ : Le (sVal v) hi) →
+    Le (sMag v) (cp-max (minus 1048576 lo) (minus hi 1048576)) :=
+  λ (+ v : SInt) → λ (+ lo : Nat) → λ (+ hi : Nat) →
+    match v motive (λ (x : SInt) →
+      Π (_ : Le (sMag x) 1048576) →
+      Π (_ : Le lo (sVal x)) → Π (_ : Le (sVal x) hi) →
+      Le (sMag x) (cp-max (minus 1048576 lo) (minus hi 1048576)))
+      | sInt sg mg =>
+          (match sg motive (λ (s : Sign) →
+             Π (_ : Le mg 1048576) →
+             Π (_ : Le lo (sVal (sInt s mg))) → Π (_ : Le (sVal (sInt s mg)) hi) →
+             Le mg (cp-max (minus 1048576 lo) (minus hi 1048576)))
+            | spos => λ (_ : Le mg 1048576) → λ (_ : Le lo (plus mg 1048576)) →
+                λ (hhi : Le (plus mg 1048576) hi) →
+                  le-trans mg (minus hi 1048576) (cp-max (minus 1048576 lo) (minus hi 1048576))
+                    (rewrite (sym Nat (minus (plus mg 1048576) 1048576) mg (cp-minus-add-cancel-right mg 1048576))
+                       motive (λ z → Le z (minus hi 1048576)) in
+                     minus-mono-left 1048576 (plus mg 1048576) hi hhi)
+                    (cp-max-ge-right (minus 1048576 lo) (minus hi 1048576))
+            | sneg => λ (hm : Le mg 1048576) → λ (hlo : Le lo (minus 1048576 mg)) →
+                λ (_ : Le (minus 1048576 mg) hi) →
+                  le-trans mg (minus 1048576 lo) (cp-max (minus 1048576 lo) (minus hi 1048576))
+                    (rewrite (sym Nat (minus 1048576 (minus 1048576 mg)) mg (cp-minus-minus-cancel 1048576 mg hm))
+                       motive (λ z → Le z (minus 1048576 lo)) in
+                     minus-antitone-right 1048576 lo (minus 1048576 mg) hlo)
+                    (cp-max-ge-left (minus 1048576 lo) (minus hi 1048576)))
+
+def cp-sMag-ge-box : evidence
+    Π (+ v : SInt) → Π (+ lo : Nat) → Π (+ hi : Nat) →
+    Π (_ : Le (sMag v) 1048576) →
+    Π (_ : Le lo (sVal v)) → Π (_ : Le (sVal v) hi) →
+    Le (abs-min-biased lo hi) (sMag v) :=
+  λ (+ v : SInt) → λ (+ lo : Nat) → λ (+ hi : Nat) →
+  λ (hm : Le (sMag v) 1048576) → λ (hlo : Le lo (sVal v)) → λ (hhi : Le (sVal v) hi) →
+    (match (compare lo 1048576) motive (λ (o1 : Ordering) →
+       Π (_ : CompareAt lo 1048576 o1) →
+       Le (match o1 motive (λ _ → Nat)
+             | lt => (match (compare hi 1048576) motive (λ _ → Nat) | lt => minus 1048576 hi | eq => 0 | gt => 0)
+             | eq => 0
+             | gt => minus lo 1048576)
+          (sMag v))
+      | lt => λ (_ : Le (suc lo) 1048576) →
+          (match (compare hi 1048576) motive (λ (o2 : Ordering) →
+             Π (_ : CompareAt hi 1048576 o2) →
+             Le (match o2 motive (λ _ → Nat) | lt => minus 1048576 hi | eq => 0 | gt => 0) (sMag v))
+            | lt => λ (hhi_lt : Le (suc hi) 1048576) →
+                (match v motive (λ (x : SInt) →
+                   Π (_ : Le (sMag x) 1048576) → Π (_ : Le (sVal x) hi) →
+                   Le (minus 1048576 hi) (sMag x))
+                  | sInt sg mg =>
+                      (match sg motive (λ (s : Sign) →
+                         Π (_ : Le mg 1048576) → Π (_ : Le (sVal (sInt s mg)) hi) →
+                         Le (minus 1048576 hi) mg)
+                        | spos => λ (_ : Le mg 1048576) → λ (h1 : Le (plus mg 1048576) hi) →
+                            matchEmpty
+                              (le-not-gt 1048576 hi
+                                (le-trans 1048576 (plus mg 1048576) hi (le-plus-right mg 1048576) h1)
+                                hhi_lt)
+                              motive (λ _ → Le (minus 1048576 hi) mg)
+                        | sneg => λ (hm2 : Le mg 1048576) → λ (h1 : Le (minus 1048576 mg) hi) →
+                            rewrite (sym Nat (minus 1048576 (minus 1048576 mg)) mg (cp-minus-minus-cancel 1048576 mg hm2))
+                              motive (λ z → Le (minus 1048576 hi) z) in
+                            minus-antitone-right 1048576 (minus 1048576 mg) hi h1)) hm hhi
+            | eq => λ (_ : {hi ≡ 1048576 : Nat}) → tt
+            | gt => λ (_ : Le (suc 1048576) hi) → tt) (compare-sound hi 1048576)
+      | eq => λ (_ : {lo ≡ 1048576 : Nat}) → tt
+      | gt => λ (hlo_gt : Le (suc 1048576) lo) →
+          (match v motive (λ (x : SInt) →
+             Π (_ : Le lo (sVal x)) → Le (minus lo 1048576) (sMag x))
+            | sInt sg mg =>
+                (match sg motive (λ (s : Sign) →
+                   Π (_ : Le lo (sVal (sInt s mg))) → Le (minus lo 1048576) mg)
+                  | spos => λ (h1 : Le lo (plus mg 1048576)) →
+                      rewrite (sym Nat (minus (plus mg 1048576) 1048576) mg (cp-minus-add-cancel-right mg 1048576))
+                        motive (λ z → Le (minus lo 1048576) z) in
+                      minus-mono-left 1048576 lo (plus mg 1048576) h1
+                  | sneg => λ (h1 : Le lo (minus 1048576 mg)) →
+                      matchEmpty
+                        (le-not-gt lo 1048576
+                          (le-trans lo (minus 1048576 mg) 1048576 h1 (minus-le-self 1048576 mg))
+                          hlo_gt)
+                        motive (λ _ → Le (minus lo 1048576) mg))) hlo)
+      (compare-sound lo 1048576)
+
+def cp-cent-le : evidence Π (+ th : SInt) → Π (+ thd : SInt) →
+    Π (+ thm : Nat) → Π (+ thdm : Nat) →
+    Π (_ : Le (sMag th) thm) → Π (_ : Le (sMag thd) thdm) →
+    Le (sMag (centrifugalExact th thd)) (cent-max-fn thm thdm) :=
+  λ (+ th : SInt) → λ (+ thd : SInt) → λ (+ thm : Nat) → λ (+ thdm : Nat) →
+  λ (hth : Le (sMag th) thm) → λ (hthd : Le (sMag thd) thdm) →
+    let (hthd1, hthd2) = le-copy (sMag thd) thdm hthd in
+    rewrite (sMag-mkS (sSign th)
+               (div2048 (times (div2048 (times 102 (div2048 (times (sMag thd) (sMag thd)))))
+                               (sinMagExact (sMag th)))))
+      motive (λ z → Le z (cent-max-fn thm thdm)) in
+    div2048-mono
+      (times (div2048 (times 102 (div2048 (times (sMag thd) (sMag thd))))) (sinMagExact (sMag th)))
+      (times (div2048 (times 102 (div2048 (times thdm thdm)))) thm)
+      (times-mono
+        (div2048 (times 102 (div2048 (times (sMag thd) (sMag thd)))))
+        (div2048 (times 102 (div2048 (times thdm thdm))))
+        (sinMagExact (sMag th)) thm
+        (div2048-mono (times 102 (div2048 (times (sMag thd) (sMag thd))))
+                      (times 102 (div2048 (times thdm thdm)))
+          (times-mono-right 102 (div2048 (times (sMag thd) (sMag thd))) (div2048 (times thdm thdm))
+            (div2048-mono (times (sMag thd) (sMag thd)) (times thdm thdm)
+              (times-mono (sMag thd) thdm (sMag thd) thdm hthd1 hthd2))))
+        (le-trans (sinMagExact (sMag th)) (sMag th) thm (sin-mag-le-id (sMag th)) hth))
+
+def cp-cent-max-mono : evidence Π (+ a1 : Nat) → Π (+ a2 : Nat) → Π (+ b1 : Nat) → Π (+ b2 : Nat) →
+    Π (_ : Le a1 a2) → Π (_ : Le b1 b2) →
+    Le (cent-max-fn a1 b1) (cent-max-fn a2 b2) :=
+  λ (+ a1 : Nat) → λ (+ a2 : Nat) → λ (+ b1 : Nat) → λ (+ b2 : Nat) →
+  λ (ha : Le a1 a2) → λ (hb : Le b1 b2) →
+    let (hb1, hb2) = le-copy b1 b2 hb in
+    div2048-mono
+      (times (div2048 (times 102 (div2048 (times b1 b1)))) a1)
+      (times (div2048 (times 102 (div2048 (times b2 b2)))) a2)
+      (times-mono
+        (div2048 (times 102 (div2048 (times b1 b1))))
+        (div2048 (times 102 (div2048 (times b2 b2))))
+        a1 a2
+        (div2048-mono (times 102 (div2048 (times b1 b1))) (times 102 (div2048 (times b2 b2)))
+          (times-mono-right 102 (div2048 (times b1 b1)) (div2048 (times b2 b2))
+            (div2048-mono (times b1 b1) (times b2 b2) (times-mono b1 b2 b1 b2 hb1 hb2))))
+        ha)
+
+def cp-sin-corr-mono : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (_ : Le a b) →
+    Le (sin-corr-fn a) (sin-corr-fn b) :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+    let (h1, h23) = le-copy a b hab in
+    let (h2, h3) = le-copy a b h23 in
+    div2048-mono
+      (times (div2048 (times (div2048 (times a a)) a)) 341)
+      (times (div2048 (times (div2048 (times b b)) b)) 341)
+      (times-mono-left (div2048 (times (div2048 (times a a)) a))
+                       (div2048 (times (div2048 (times b b)) b)) 341
+        (div2048-mono (times (div2048 (times a a)) a) (times (div2048 (times b b)) b)
+          (times-mono (div2048 (times a a)) (div2048 (times b b)) a b
+            (div2048-mono (times a a) (times b b) (times-mono a b a b h1 h2)) h3)))
+
+def cp-cos-antitone : evidence Π (+ a : Nat) → Π (+ b : Nat) → Π (_ : Le a b) →
+    Le (cos-mag-fn b) (cos-mag-fn a) :=
+  λ (+ a : Nat) → λ (+ b : Nat) → λ (hab : Le a b) →
+    let (h1, h2) = le-copy a b hab in
+    minus-antitone-right 2048
+      (quot (div2048 (times a a)) 2)
+      (quot (div2048 (times b b)) 2)
+      (quot-mono 1 (div2048 (times a a)) (div2048 (times b b))
+        (div2048-mono (times a a) (times b b) (times-mono a b a b h1 h2)))
+
+def cp-sVal-cent-bounds : evidence Π (+ v : SInt) → Π (+ b : Nat) →
+    Π (_ : Le (sMag v) b) → Π (_ : Le b 1048576) →
+    Le (minus 1048576 b) (sVal v) × Le (sVal v) (plus b 1048576) :=
+  λ (+ v : SInt) → λ (+ b : Nat) →
+    match v motive (λ (x : SInt) → Π (_ : Le (sMag x) b) → Π (_ : Le b 1048576) →
+      Le (minus 1048576 b) (sVal x) × Le (sVal x) (plus b 1048576))
+      | sInt sg mg =>
+          (match sg motive (λ (s : Sign) → Π (_ : Le mg b) → Π (_ : Le b 1048576) →
+             Le (minus 1048576 b) (sVal (sInt s mg)) × Le (sVal (sInt s mg)) (plus b 1048576))
+            | spos => λ (hmb : Le mg b) → λ (_ : Le b 1048576) →
+                (le-trans (minus 1048576 b) 1048576 (plus mg 1048576)
+                   (minus-le-self 1048576 b) (le-plus-right mg 1048576),
+                 plus-mono-left mg b 1048576 hmb)
+            | sneg => λ (hmb : Le mg b) → λ (_ : Le b 1048576) →
+                (minus-antitone-right 1048576 mg b hmb,
+                 le-trans (minus 1048576 mg) 1048576 (plus b 1048576)
+                   (minus-le-self 1048576 mg) (le-plus-right b 1048576)))
+
+def cp-force-sVal : evidence Π (a : Action) → {sVal (forceExact a) ≡ force-val a : Nat} :=
+  λ (a : Action) →
+    match a motive (λ (act : Action) → {sVal (forceExact act) ≡ force-val act : Nat})
+      | actLeft => refl
+      | actRight => refl
+
+def cp-force-sMag : evidence Π (a : Action) → Le (sMag (forceExact a)) 20480 :=
+  λ (a : Action) →
+    match a motive (λ (act : Action) → Le (sMag (forceExact act)) 20480)
+      | actLeft => le-refl 20480
+      | actRight => le-refl 20480
+
+def cp-force-val-ge : evidence Π (a : Action) → Le 1028096 (force-val a) :=
+  λ (a : Action) →
+    match a motive (λ (act : Action) → Le 1028096 (force-val act))
+      | actLeft => le-refl 1028096
+      | actRight => le-const-u32 (toU32 1028096) (toU32 1069056) (toU32 40960) refl
+
+def cp-gs-div-gap : evidence Π (+ m : Nat) → Π (+ sc : Nat) →
+    Π (_ : Le (sin-corr-fn m) sc) →
+    Le (div2048 (times 20070 m))
+       (plus (div2048 (times 20070 (sinMagExact m))) (suc (div2048 (times 20070 sc)))) :=
+  λ (+ m : Nat) → λ (+ sc : Nat) → λ (hsc : Le (sin-corr-fn m) sc) →
+    le-trans
+      (div2048 (times 20070 m))
+      (div2048 (plus (times 20070 (sinMagExact m)) (times 20070 sc)))
+      (plus (div2048 (times 20070 (sinMagExact m))) (suc (div2048 (times 20070 sc))))
+      (div2048-mono (times 20070 m) (plus (times 20070 (sinMagExact m)) (times 20070 sc))
+        (rewrite (sym Nat (times 20070 (plus (sinMagExact m) sc))
+                          (plus (times 20070 (sinMagExact m)) (times 20070 sc))
+                          (times-plus-right 20070 (sinMagExact m) sc))
+           motive (λ z → Le (times 20070 m) z) in
+         times-mono-right 20070 m (plus (sinMagExact m) sc)
+           (le-trans m (plus (sinMagExact m) (sin-corr-fn m)) (plus (sinMagExact m) sc)
+             (cp-le-minus-plus m (sin-corr-fn m))
+             (plus-mono-right (sin-corr-fn m) sc (sinMagExact m) hsc))))
+      (rewrite (plus_suc (div2048 (times 20070 (sinMagExact m))) (div2048 (times 20070 sc)))
+         motive (λ z → Le (div2048 (plus (times 20070 (sinMagExact m)) (times 20070 sc))) z) in
+       quot-add-ub 2047 (times 20070 (sinMagExact m)) (times 20070 sc))
+
+def cp-gs-sVal-bounds : evidence
+    Π (+ th : SInt) → Π (+ sc : Nat) →
+    Π (_ : Le (sMag th) 429) → Π (_ : Le (sin-corr-fn (sMag th)) sc) →
+    Le (minus (scale-biased (sVal th) 20070) (suc (div2048 (times 20070 sc))))
+       (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) ×
+    Le (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+       (plus (scale-biased (sVal th) 20070) (suc (div2048 (times 20070 sc)))) :=
+  λ (+ th : SInt) → λ (+ sc : Nat) → λ (hth : Le (sMag th) 429) → λ (hsc : Le (sin-corr-fn (sMag th)) sc) →
+    let (hth1, hth2) = le-copy (sMag th) 429 hth in
+    rewrite (sym Nat (sVal (mulPosS th 20070)) (scale-biased (sVal th) 20070)
+               (cp-sVal-mulPosS th 20070
+                 (le-trans (sMag th) 429 1048576 hth2
+                   (le-const-u32 (toU32 429) (toU32 1048576) (toU32 1048147) refl))))
+      motive (λ z →
+        Le (minus z (suc (div2048 (times 20070 sc))))
+           (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) ×
+        Le (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+           (plus z (suc (div2048 (times 20070 sc))))) in
+    (match th motive (λ (x : SInt) →
+       Π (_ : Le (sMag x) 429) → Π (_ : Le (sin-corr-fn (sMag x)) sc) →
+       Le (minus (sVal (mulPosS x 20070)) (suc (div2048 (times 20070 sc))))
+          (sVal (mkS (sSign x) (div2048 (times 20070 (sinMagExact (sMag x)))))) ×
+       Le (sVal (mkS (sSign x) (div2048 (times 20070 (sinMagExact (sMag x))))))
+          (plus (sVal (mulPosS x 20070)) (suc (div2048 (times 20070 sc)))))
+      | sInt sg mg =>
+          (match sg motive (λ (s : Sign) →
+             Π (_ : Le mg 429) → Π (_ : Le (sin-corr-fn mg) sc) →
+             Le (minus (sVal (mkS s (div2048 (times mg 20070)))) (suc (div2048 (times 20070 sc))))
+                (sVal (mkS s (div2048 (times 20070 (sinMagExact mg))))) ×
+             Le (sVal (mkS s (div2048 (times 20070 (sinMagExact mg)))))
+                (plus (sVal (mkS s (div2048 (times mg 20070)))) (suc (div2048 (times 20070 sc)))))
+            | spos => λ (_ : Le mg 429) → λ (hsc1 : Le (sin-corr-fn mg) sc) →
+                rewrite (cp-sVal-mkS spos (div2048 (times mg 20070)))
+                  motive (λ z1 →
+                    Le (minus z1 (suc (div2048 (times 20070 sc))))
+                       (sVal (mkS spos (div2048 (times 20070 (sinMagExact mg))))) ×
+                    Le (sVal (mkS spos (div2048 (times 20070 (sinMagExact mg)))))
+                       (plus z1 (suc (div2048 (times 20070 sc))))) in
+                rewrite (cp-sVal-mkS spos (div2048 (times 20070 (sinMagExact mg))))
+                  motive (λ z2 →
+                    Le (minus (plus (div2048 (times mg 20070)) 1048576) (suc (div2048 (times 20070 sc)))) z2 ×
+                    Le z2 (plus (plus (div2048 (times mg 20070)) 1048576) (suc (div2048 (times 20070 sc))))) in
+                rewrite (cp-times-comm mg 20070)
+                  motive (λ z3 →
+                    Le (minus (plus (div2048 z3) 1048576) (suc (div2048 (times 20070 sc))))
+                       (plus (div2048 (times 20070 (sinMagExact mg))) 1048576) ×
+                    Le (plus (div2048 (times 20070 (sinMagExact mg))) 1048576)
+                       (plus (plus (div2048 z3) 1048576) (suc (div2048 (times 20070 sc))))) in
+                (cp-le-of-minus-le
+                   (plus (div2048 (times 20070 mg)) 1048576)
+                   (plus (div2048 (times 20070 (sinMagExact mg))) 1048576)
+                   (suc (div2048 (times 20070 sc)))
+                   (rewrite (cp-plus-swap-right (div2048 (times 20070 (sinMagExact mg))) 1048576 (suc (div2048 (times 20070 sc))))
+                      motive (λ z → Le (plus (div2048 (times 20070 mg)) 1048576) z) in
+                    plus-mono-left
+                      (div2048 (times 20070 mg))
+                      (plus (div2048 (times 20070 (sinMagExact mg))) (suc (div2048 (times 20070 sc))))
+                      1048576
+                      (cp-gs-div-gap mg sc hsc1)),
+                 le-trans
+                   (plus (div2048 (times 20070 (sinMagExact mg))) 1048576)
+                   (plus (div2048 (times 20070 mg)) 1048576)
+                   (plus (plus (div2048 (times 20070 mg)) 1048576) (suc (div2048 (times 20070 sc))))
+                   (plus-mono-left (div2048 (times 20070 (sinMagExact mg))) (div2048 (times 20070 mg)) 1048576
+                     (div2048-mono (times 20070 (sinMagExact mg)) (times 20070 mg)
+                       (times-mono-right 20070 (sinMagExact mg) mg (sin-mag-le-id mg))))
+                   (le-plus-left (plus (div2048 (times 20070 mg)) 1048576) (suc (div2048 (times 20070 sc)))))
+            | sneg => λ (hm429 : Le mg 429) → λ (hsc1 : Le (sin-corr-fn mg) sc) →
+                rewrite (cp-sVal-mkS sneg (div2048 (times mg 20070)))
+                  motive (λ z1 →
+                    Le (minus z1 (suc (div2048 (times 20070 sc))))
+                       (sVal (mkS sneg (div2048 (times 20070 (sinMagExact mg))))) ×
+                    Le (sVal (mkS sneg (div2048 (times 20070 (sinMagExact mg)))))
+                       (plus z1 (suc (div2048 (times 20070 sc))))) in
+                rewrite (cp-sVal-mkS sneg (div2048 (times 20070 (sinMagExact mg))))
+                  motive (λ z2 →
+                    Le (minus (minus 1048576 (div2048 (times mg 20070))) (suc (div2048 (times 20070 sc)))) z2 ×
+                    Le z2 (plus (minus 1048576 (div2048 (times mg 20070))) (suc (div2048 (times 20070 sc))))) in
+                rewrite (cp-times-comm mg 20070)
+                  motive (λ z3 →
+                    Le (minus (minus 1048576 (div2048 z3)) (suc (div2048 (times 20070 sc))))
+                       (minus 1048576 (div2048 (times 20070 (sinMagExact mg)))) ×
+                    Le (minus 1048576 (div2048 (times 20070 (sinMagExact mg))))
+                       (plus (minus 1048576 (div2048 z3)) (suc (div2048 (times 20070 sc))))) in
+                (le-trans
+                   (minus (minus 1048576 (div2048 (times 20070 mg))) (suc (div2048 (times 20070 sc))))
+                   (minus 1048576 (div2048 (times 20070 mg)))
+                   (minus 1048576 (div2048 (times 20070 (sinMagExact mg))))
+                   (minus-le-self (minus 1048576 (div2048 (times 20070 mg))) (suc (div2048 (times 20070 sc))))
+                   (minus-antitone-right 1048576
+                     (div2048 (times 20070 (sinMagExact mg)))
+                     (div2048 (times 20070 mg))
+                     (div2048-mono (times 20070 (sinMagExact mg)) (times 20070 mg)
+                       (times-mono-right 20070 (sinMagExact mg) mg (sin-mag-le-id mg)))),
+                 cp-minus-sub-upper 1048576
+                   (div2048 (times 20070 (sinMagExact mg)))
+                   (div2048 (times 20070 mg))
+                   (suc (div2048 (times 20070 sc)))
+                   (cp-gs-div-gap mg sc hsc1)
+                   (le-trans (div2048 (times 20070 mg)) 4204 1048576
+                     (scaled-mul-ub 20070 mg (toU32 20070) (toU32 429) (toU32 8610030)
+                       (toU32 4204) (toU32 8611840) (toU32 1809) (le-refl 20070) hm429 refl refl refl refl refl)
+                     (le-const-u32 (toU32 4204) (toU32 1048576) (toU32 1044372) refl))))) hth1 hsc
+
+-- ---------------------------------------------------------------------------
+-- 4. Stage-by-Stage Formal Soundness Proof of step-box
+-- ---------------------------------------------------------------------------
+
+def cp-sb-fin-sound : evidence
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ taLo : Nat) → Π (+ taHi : Nat) →
+    Π (+ sNext : State) → Π (+ thd : SInt) → Π (+ ta : SInt) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact ta) : SInt}) →
+    Π (_ : Le thLo (sVal (esTh sNext))) → Π (_ : Le (sVal (esTh sNext)) thHi) →
+    Π (_ : Le lo1 (sVal thd)) → Π (_ : Le (sVal thd) hi1) →
+    Π (_ : Le (sMag thd) 524288) →
+    Π (_ : Le (sMag ta) 51877) →
+    Π (_ : Le taLo (sVal ta)) → Π (_ : Le (sVal ta) taHi) →
+    InBox (sb-fin thLo thHi lo1 hi1 taLo taHi) sNext :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ taLo : Nat) → λ (+ taHi : Nat) →
+  λ (+ sNext : State) → λ (+ thd : SInt) → λ (+ ta : SInt) →
+  λ (heq : {esThd sNext ≡ addS thd (mulTauExact ta) : SInt}) →
+  λ (hthLo : Le thLo (sVal (esTh sNext))) → λ (hthHi : Le (sVal (esTh sNext)) thHi) →
+  λ (hlo1 : Le lo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) hi1) →
+  λ (hthd524 : Le (sMag thd) 524288) →
+  λ (hta51 : Le (sMag ta) 51877) →
+  λ (htaLo : Le taLo (sVal ta)) → λ (htaHi : Le (sVal ta) taHi) →
+    let (hta51a, hta51b) = le-copy (sMag ta) 51877 hta51 in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased taLo 41)
+      (λ (+ dthdLo : Nat) →
+         cp-with-nat Box (scale-biased taHi 41) (λ (+ dthdHi : Nat) →
+           bcons thLo thHi
+             (bcons (minus (plus lo1 dthdLo) 1048576)
+                    (minus (plus hi1 dthdHi) 1048576)
+                    bnil)))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased taHi 41)
+        (λ (+ dthdHi : Nat) →
+           bcons thLo thHi
+             (bcons (minus (plus lo1 (scale-biased taLo 41)) 1048576)
+                    (minus (plus hi1 dthdHi) 1048576)
+                    bnil))
+        ((hthLo, hthHi),
+         (rewrite heq
+            motive (λ z →
+              (Le (minus (plus lo1 (scale-biased taLo 41)) 1048576) (sVal z) ×
+               Le (sVal z) (minus (plus hi1 (scale-biased taHi 41)) 1048576)) × Unit) in
+          rewrite (cp-sVal-addS-eq thd (mulTauExact ta) hthd524
+                    (rewrite (sMag-mulPosS ta 41) motive (λ z → Le z 524288) in
+                     le-trans (div2048 (times (sMag ta) 41)) 1038 524288
+                       (scaled-mul-ub (sMag ta) 41 (toU32 51877) (toU32 41) (toU32 2126957)
+                         (toU32 1038) (toU32 2127872) (toU32 914) hta51a (le-refl 41) refl refl refl refl refl)
+                       (le-const-u32 (toU32 1038) (toU32 524288) (toU32 523250) refl)))
+            motive (λ z →
+              (Le (minus (plus lo1 (scale-biased taLo 41)) 1048576) z ×
+               Le z (minus (plus hi1 (scale-biased taHi 41)) 1048576)) × Unit) in
+          rewrite (cp-sVal-mulPosS ta 41
+                    (le-trans (sMag ta) 51877 1048576 hta51b
+                      (le-const-u32 (toU32 51877) (toU32 1048576) (toU32 996699) refl)))
+            motive (λ z →
+              (Le (minus (plus lo1 (scale-biased taLo 41)) 1048576) (minus (plus (sVal thd) z) 1048576) ×
+               Le (minus (plus (sVal thd) z) 1048576) (minus (plus hi1 (scale-biased taHi 41)) 1048576)) × Unit) in
+          ((minus-mono-left 1048576 (plus lo1 (scale-biased taLo 41)) (plus (sVal thd) (scale-biased (sVal ta) 41))
+              (plus-mono lo1 (sVal thd) (scale-biased taLo 41) (scale-biased (sVal ta) 41)
+                hlo1 (cp-scale-biased-mono-u taLo (sVal ta) 41 htaLo)),
+            minus-mono-left 1048576 (plus (sVal thd) (scale-biased (sVal ta) 41)) (plus hi1 (scale-biased taHi 41))
+              (plus-mono (sVal thd) hi1 (scale-biased (sVal ta) 41) (scale-biased taHi 41)
+                hhi1 (cp-scale-biased-mono-u (sVal ta) taHi 41 htaHi))),
+           tt))))
+
+def cp-sb-ta-sound : evidence
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ diffLo : Nat) → Π (+ diffHi : Nat) →
+    Π (+ sNext : State) → Π (+ th : SInt) → Π (+ thd : SInt) → Π (+ temp : SInt) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+    Π (_ : Le thLo (sVal (esTh sNext))) → Π (_ : Le (sVal (esTh sNext)) thHi) →
+    Π (_ : Le lo1 (sVal thd)) → Π (_ : Le (sVal thd) hi1) →
+    Π (_ : Le (sMag th) 429) →
+    Π (_ : Le (sMag thd) 524288) →
+    Π (_ : Le (sMag temp) 28021) →
+    Π (_ : Le diffLo (sVal (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th)))))) →
+    Π (_ : Le (sVal (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th))))) diffHi) →
+    InBox (sb-ta thLo thHi lo1 hi1 diffLo diffHi) sNext :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ diffLo : Nat) → λ (+ diffHi : Nat) →
+  λ (+ sNext : State) → λ (+ th : SInt) → λ (+ thd : SInt) → λ (+ temp : SInt) →
+  λ (heq : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+  λ (hthLo : Le thLo (sVal (esTh sNext))) → λ (hthHi : Le (sVal (esTh sNext)) thHi) →
+  λ (hlo1 : Le lo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) hi1) →
+  λ (hth429 : Le (sMag th) 429) →
+  λ (hthd524 : Le (sMag thd) 524288) →
+  λ (htemp28 : Le (sMag temp) 28021) →
+  λ (hdiffLo : Le diffLo (sVal (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th)))))) →
+  λ (hdiffHi : Le (sVal (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th))))) diffHi) →
+    let (hth1, hth23) = le-copy (sMag th) 429 hth429 in
+    let (hth2, hth3) = le-copy (sMag th) 429 hth23 in
+    let (htemp1, htemp2) = le-copy (sMag temp) 28021 htemp28 in
+    let (hinvLo, hinvHi) = inv-denom-bounded (sMag th) hth1 in
+    let (htaLo, htaHi) =
+      cp-scale-box-bounds
+        (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th))))
+        diffLo diffHi
+        (invDenomMagExact (cosMagExact (sMag th))) 3287 3297
+        (le-trans
+          (sMag (subS (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th)))))
+          (plus (sMag (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) (sMag (mulPosS temp (cosMagExact (sMag th)))))
+          1048576
+          (sMag-subS-le (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))) (mulPosS temp (cosMagExact (sMag th))))
+          (le-trans
+            (plus (sMag (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) (sMag (mulPosS temp (cosMagExact (sMag th)))))
+            32225 1048576
+            (sum-ub (sMag (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+                    (sMag (mulPosS temp (cosMagExact (sMag th))))
+              (toU32 4204) (toU32 28021) (toU32 32225)
+              (gs-bound-429 th hth2) (ct-bound-28021 th temp htemp1) refl)
+            (le-const-u32 (toU32 32225) (toU32 1048576) (toU32 1016351) refl)))
+        hdiffLo hdiffHi hinvLo hinvHi in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-box-lo diffLo 3287 3297)
+      (λ (+ taLo : Nat) →
+         cp-with-nat Box (scale-box-hi diffHi 3287 3297) (λ (+ taHi : Nat) →
+           sb-fin thLo thHi lo1 hi1 taLo taHi))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-box-hi diffHi 3287 3297)
+        (λ (+ taHi : Nat) → sb-fin thLo thHi lo1 hi1 (scale-box-lo diffLo 3287 3297) taHi)
+        (cp-sb-fin-sound thLo thHi lo1 hi1
+          (scale-box-lo diffLo 3287 3297) (scale-box-hi diffHi 3287 3297)
+          sNext thd (thetaAccExact th temp)
+          heq hthLo hthHi hlo1 hhi1 hthd524
+          (thetaAcc-bound th temp hth3 htemp2)
+          htaLo htaHi))
+
+def cp-sb-diff-sound : evidence
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ ctLo : Nat) → Π (+ ctHi : Nat) →
+    Π (+ sNext : State) → Π (+ th : SInt) → Π (+ thd : SInt) → Π (+ temp : SInt) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+    Π (_ : Le thLo (sVal (esTh sNext))) → Π (_ : Le (sVal (esTh sNext)) thHi) →
+    Π (_ : Le lo0 (sVal th)) → Π (_ : Le (sVal th) hi0) →
+    Π (_ : Le lo1 (sVal thd)) → Π (_ : Le (sVal thd) hi1) →
+    Π (_ : Le (sMag th) thMax) →
+    Π (_ : Le (sMag th) 429) →
+    Π (_ : Le (sMag thd) 524288) →
+    Π (_ : Le (sMag temp) 28021) →
+    Π (_ : Le ctLo (sVal (mulPosS temp (cosMagExact (sMag th))))) →
+    Π (_ : Le (sVal (mulPosS temp (cosMagExact (sMag th)))) ctHi) →
+    InBox (sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax ctLo ctHi) sNext :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ ctLo : Nat) → λ (+ ctHi : Nat) →
+  λ (+ sNext : State) → λ (+ th : SInt) → λ (+ thd : SInt) → λ (+ temp : SInt) →
+  λ (heq : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+  λ (hthLo : Le thLo (sVal (esTh sNext))) → λ (hthHi : Le (sVal (esTh sNext)) thHi) →
+  λ (hlo0 : Le lo0 (sVal th)) → λ (hhi0 : Le (sVal th) hi0) →
+  λ (hlo1 : Le lo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) hi1) →
+  λ (hthm : Le (sMag th) thMax) →
+  λ (hth429 : Le (sMag th) 429) →
+  λ (hthd524 : Le (sMag thd) 524288) →
+  λ (htemp28 : Le (sMag temp) 28021) →
+  λ (hctLo : Le ctLo (sVal (mulPosS temp (cosMagExact (sMag th))))) →
+  λ (hctHi : Le (sVal (mulPosS temp (cosMagExact (sMag th)))) ctHi) →
+    let (hth1, hth23) = le-copy (sMag th) 429 hth429 in
+    let (hth2, hth3) = le-copy (sMag th) 429 hth23 in
+    let (htemp1, htemp2) = le-copy (sMag temp) 28021 htemp28 in
+    let (hgsLo0, hgsHi0) = cp-gs-sVal-bounds th (sin-corr-fn thMax) hth1 (cp-sin-corr-mono (sMag th) thMax hthm) in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (sin-corr-fn thMax)
+      (λ (+ sc : Nat) →
+         cp-with-nat Box (suc (quot (times 20070 sc) 2048)) (λ (+ gsErr : Nat) →
+         cp-with-nat Box (scale-biased lo0 20070) (λ (+ gsRawLo : Nat) →
+         cp-with-nat Box (scale-biased hi0 20070) (λ (+ gsRawHi : Nat) →
+           sb-ta thLo thHi lo1 hi1
+             (minus (plus (minus gsRawLo gsErr) 1048576) ctHi)
+             (minus (plus (plus gsRawHi gsErr) 1048576) ctLo)))))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))
+        (λ (+ gsErr : Nat) →
+           cp-with-nat Box (scale-biased lo0 20070) (λ (+ gsRawLo : Nat) →
+           cp-with-nat Box (scale-biased hi0 20070) (λ (+ gsRawHi : Nat) →
+             sb-ta thLo thHi lo1 hi1
+               (minus (plus (minus gsRawLo gsErr) 1048576) ctHi)
+               (minus (plus (plus gsRawHi gsErr) 1048576) ctLo))))
+        (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased lo0 20070)
+          (λ (+ gsRawLo : Nat) →
+             cp-with-nat Box (scale-biased hi0 20070) (λ (+ gsRawHi : Nat) →
+               sb-ta thLo thHi lo1 hi1
+                 (minus (plus (minus gsRawLo (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctHi)
+                 (minus (plus (plus gsRawHi (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctLo)))
+          (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased hi0 20070)
+            (λ (+ gsRawHi : Nat) →
+               sb-ta thLo thHi lo1 hi1
+                 (minus (plus (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctHi)
+                 (minus (plus (plus gsRawHi (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctLo))
+            (cp-sb-ta-sound thLo thHi lo1 hi1
+              (minus (plus (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctHi)
+              (minus (plus (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctLo)
+              sNext th thd temp heq hthLo hthHi hlo1 hhi1 hth3 hthd524 htemp2
+              (rewrite (cp-sVal-subS-eq
+                         (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))
+                         (mulPosS temp (cosMagExact (sMag th)))
+                         (le-trans (sMag (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 4204 524288
+                           (gs-bound-429 th hth2) (le-const-u32 (toU32 4204) (toU32 524288) (toU32 520084) refl))
+                         (le-trans (sMag (mulPosS temp (cosMagExact (sMag th)))) 28021 524288
+                           (ct-bound-28021 th temp htemp1) (le-const-u32 (toU32 28021) (toU32 524288) (toU32 496267) refl)))
+                 motive (λ z →
+                   Le (minus (plus (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctHi) z) in
+               le-trans
+                 (minus (plus (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctHi)
+                 (minus (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576) ctHi)
+                 (minus (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576) (sVal (mulPosS temp (cosMagExact (sMag th)))))
+                 (minus-mono-left ctHi
+                   (plus (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576)
+                   (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576)
+                   (plus-mono-left
+                     (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                     (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+                     1048576
+                     (le-trans
+                       (minus (scale-biased lo0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                       (minus (scale-biased (sVal th) 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                       (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+                       (minus-mono-left (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))
+                         (scale-biased lo0 20070) (scale-biased (sVal th) 20070)
+                         (cp-scale-biased-mono-u lo0 (sVal th) 20070 hlo0))
+                       hgsLo0)))
+                 (minus-antitone-right (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576)
+                   (sVal (mulPosS temp (cosMagExact (sMag th)))) ctHi hctHi))
+              (rewrite (cp-sVal-subS-eq
+                         (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))
+                         (mulPosS temp (cosMagExact (sMag th)))
+                         (le-trans (sMag (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 4204 524288
+                           (gs-bound-429 th hth2) (le-const-u32 (toU32 4204) (toU32 524288) (toU32 520084) refl))
+                         (le-trans (sMag (mulPosS temp (cosMagExact (sMag th)))) 28021 524288
+                           (ct-bound-28021 th temp htemp1) (le-const-u32 (toU32 28021) (toU32 524288) (toU32 496267) refl)))
+                 motive (λ z →
+                   Le z (minus (plus (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctLo)) in
+               le-trans
+                 (minus (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576) (sVal (mulPosS temp (cosMagExact (sMag th)))))
+                 (minus (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576) ctLo)
+                 (minus (plus (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576) ctLo)
+                 (minus-antitone-right (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576)
+                   ctLo (sVal (mulPosS temp (cosMagExact (sMag th)))) hctLo)
+                 (minus-mono-left ctLo
+                   (plus (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th)))))) 1048576)
+                   (plus (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))) 1048576)
+                   (plus-mono-left
+                     (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+                     (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                     1048576
+                     (le-trans
+                       (sVal (mkS (sSign th) (div2048 (times 20070 (sinMagExact (sMag th))))))
+                       (plus (scale-biased (sVal th) 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                       (plus (scale-biased hi0 20070) (suc (quot (times 20070 (sin-corr-fn thMax)) 2048)))
+                       hgsHi0
+                       (plus-mono-left (scale-biased (sVal th) 20070) (scale-biased hi0 20070)
+                         (suc (quot (times 20070 (sin-corr-fn thMax)) 2048))
+                         (cp-scale-biased-mono-u (sVal th) hi0 20070 hhi0))))))))))
+
+def cp-sb-ct-sound : evidence
+    Π (+ thLo : Nat) → Π (+ thHi : Nat) →
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ thMin : Nat) →
+    Π (+ tempLo : Nat) → Π (+ tempHi : Nat) →
+    Π (+ sNext : State) → Π (+ th : SInt) → Π (+ thd : SInt) → Π (+ temp : SInt) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+    Π (_ : Le thLo (sVal (esTh sNext))) → Π (_ : Le (sVal (esTh sNext)) thHi) →
+    Π (_ : Le lo0 (sVal th)) → Π (_ : Le (sVal th) hi0) →
+    Π (_ : Le lo1 (sVal thd)) → Π (_ : Le (sVal thd) hi1) →
+    Π (_ : Le (sMag th) thMax) → Π (_ : Le thMin (sMag th)) →
+    Π (_ : Le (sMag th) 429) →
+    Π (_ : Le (sMag thd) 524288) →
+    Π (_ : Le (sMag temp) 28021) →
+    Π (_ : Le tempLo (sVal temp)) → Π (_ : Le (sVal temp) tempHi) →
+    InBox (sb-ct thLo thHi lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi) sNext :=
+  λ (+ thLo : Nat) → λ (+ thHi : Nat) →
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ thMin : Nat) →
+  λ (+ tempLo : Nat) → λ (+ tempHi : Nat) →
+  λ (+ sNext : State) → λ (+ th : SInt) → λ (+ thd : SInt) → λ (+ temp : SInt) →
+  λ (heq : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th temp)) : SInt}) →
+  λ (hthLo : Le thLo (sVal (esTh sNext))) → λ (hthHi : Le (sVal (esTh sNext)) thHi) →
+  λ (hlo0 : Le lo0 (sVal th)) → λ (hhi0 : Le (sVal th) hi0) →
+  λ (hlo1 : Le lo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) hi1) →
+  λ (hthm : Le (sMag th) thMax) → λ (hthmin : Le thMin (sMag th)) →
+  λ (hth429 : Le (sMag th) 429) →
+  λ (hthd524 : Le (sMag thd) 524288) →
+  λ (htemp28 : Le (sMag temp) 28021) →
+  λ (htempLo : Le tempLo (sVal temp)) → λ (htempHi : Le (sVal temp) tempHi) →
+    let (hthm1, hthm2) = le-copy (sMag th) thMax hthm in
+    let (htemp1, htemp2) = le-copy (sMag temp) 28021 htemp28 in
+    let (hctLo, hctHi) =
+      cp-scale-box-bounds temp tempLo tempHi
+        (cosMagExact (sMag th)) (cos-mag-fn thMax) (cos-mag-fn thMin)
+        (le-trans (sMag temp) 28021 1048576 htemp1 (le-const-u32 (toU32 28021) (toU32 1048576) (toU32 1020555) refl))
+        htempLo htempHi
+        (cp-cos-antitone (sMag th) thMax hthm1)
+        (cp-cos-antitone thMin (sMag th) hthmin) in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (cos-mag-fn thMax)
+      (λ (+ cosLo : Nat) →
+         cp-with-nat Box (cos-mag-fn thMin) (λ (+ cosHi : Nat) →
+         cp-with-nat Box (scale-box-lo tempLo cosLo cosHi) (λ (+ ctLo : Nat) →
+         cp-with-nat Box (scale-box-hi tempHi cosLo cosHi) (λ (+ ctHi : Nat) →
+           sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax ctLo ctHi))))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (cos-mag-fn thMin)
+        (λ (+ cosHi : Nat) →
+           cp-with-nat Box (scale-box-lo tempLo (cos-mag-fn thMax) cosHi) (λ (+ ctLo : Nat) →
+           cp-with-nat Box (scale-box-hi tempHi (cos-mag-fn thMax) cosHi) (λ (+ ctHi : Nat) →
+             sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax ctLo ctHi)))
+        (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-box-lo tempLo (cos-mag-fn thMax) (cos-mag-fn thMin))
+          (λ (+ ctLo : Nat) →
+             cp-with-nat Box (scale-box-hi tempHi (cos-mag-fn thMax) (cos-mag-fn thMin)) (λ (+ ctHi : Nat) →
+               sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax ctLo ctHi))
+          (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-box-hi tempHi (cos-mag-fn thMax) (cos-mag-fn thMin))
+            (λ (+ ctHi : Nat) →
+               sb-diff thLo thHi lo0 hi0 lo1 hi1 thMax
+                 (scale-box-lo tempLo (cos-mag-fn thMax) (cos-mag-fn thMin)) ctHi)
+            (cp-sb-diff-sound thLo thHi lo0 hi0 lo1 hi1 thMax
+              (scale-box-lo tempLo (cos-mag-fn thMax) (cos-mag-fn thMin))
+              (scale-box-hi tempHi (cos-mag-fn thMax) (cos-mag-fn thMin))
+              sNext th thd temp heq hthLo hthHi hlo0 hhi0 hlo1 hhi1
+              hthm2 hth429 hthd524 htemp2 hctLo hctHi))))
+
+def cp-sb-temp-sound : evidence
+    Π (+ lo0 : Nat) → Π (+ hi0 : Nat) →
+    Π (+ lo1 : Nat) → Π (+ hi1 : Nat) →
+    Π (+ thMax : Nat) → Π (+ thMin : Nat) → Π (+ thdMax : Nat) →
+    Π (+ a : Action) → Π (+ sNext : State) → Π (+ th : SInt) → Π (+ thd : SInt) →
+    Π (_ : {esTh sNext ≡ addS th (mulTauExact thd) : SInt}) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th (tempExact (forceExact a) (centrifugalExact th thd)))) : SInt}) →
+    Π (_ : Le lo0 (sVal th)) → Π (_ : Le (sVal th) hi0) →
+    Π (_ : Le lo1 (sVal thd)) → Π (_ : Le (sVal thd) hi1) →
+    Π (_ : Le (sMag th) thMax) → Π (_ : Le thMin (sMag th)) →
+    Π (_ : Le (sMag thd) thdMax) →
+    Π (_ : Le thMax 429) → Π (_ : Le thdMax 2200) →
+    InBox (sb-temp lo0 hi0 lo1 hi1 thMax thMin thdMax a) sNext :=
+  λ (+ lo0 : Nat) → λ (+ hi0 : Nat) →
+  λ (+ lo1 : Nat) → λ (+ hi1 : Nat) →
+  λ (+ thMax : Nat) → λ (+ thMin : Nat) → λ (+ thdMax : Nat) →
+  λ (+ a : Action) → λ (+ sNext : State) → λ (+ th : SInt) → λ (+ thd : SInt) →
+  λ (heqTh : {esTh sNext ≡ addS th (mulTauExact thd) : SInt}) →
+  λ (heqThd : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th (tempExact (forceExact a) (centrifugalExact th thd)))) : SInt}) →
+  λ (hlo0 : Le lo0 (sVal th)) → λ (hhi0 : Le (sVal th) hi0) →
+  λ (hlo1 : Le lo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) hi1) →
+  λ (hthm : Le (sMag th) thMax) → λ (hthmin : Le thMin (sMag th)) →
+  λ (hthdm : Le (sMag thd) thdMax) →
+  λ (hthm429 : Le thMax 429) → λ (hthdm2200 : Le thdMax 2200) →
+    let (hlo0a, hlo0b) = le-copy lo0 (sVal th) hlo0 in
+    let (hhi0a, hhi0b) = le-copy (sVal th) hi0 hhi0 in
+    let (hlo1a, hlo1b) = le-copy lo1 (sVal thd) hlo1 in
+    let (hhi1a, hhi1b) = le-copy (sVal thd) hi1 hhi1 in
+    let (hthm1, hthm23) = le-copy (sMag th) thMax hthm in
+    let (hthm2, hthm3) = le-copy (sMag th) thMax hthm23 in
+    let (hthdm1, hthdm2) = le-copy (sMag thd) thdMax hthdm in
+    let (hthm429a, hthm429b) = le-copy thMax 429 hthm429 in
+    let (hthdm2200a, hthdm2200b) = le-copy thdMax 2200 hthdm2200 in
+    let (hth429a, hth429bc) = le-copy (sMag th) 429 (le-trans (sMag th) thMax 429 hthm1 hthm429a) in
+    let (hth429b, hth429c) = le-copy (sMag th) 429 hth429bc in
+    let (hthd2200a, hthd2200bc) = le-copy (sMag thd) 2200 (le-trans (sMag thd) thdMax 2200 hthdm1 hthdm2200a) in
+    let (hthd2200b, hthd2200c) = le-copy (sMag thd) 2200 hthd2200bc in
+    let (hthd45a, hthd45b) = le-copy (sMag thd) 45056
+          (le-trans (sMag thd) 2200 45056 hthd2200a (le-const-u32 (toU32 2200) (toU32 45056) (toU32 42856) refl)) in
+    let (hcentMax24a, hcentMax24b) = le-copy (cent-max-fn thMax thdMax) 24
+          (cp-cent-max-mono thMax 429 thdMax 2200 hthm429b hthdm2200b) in
+    let (hcentLo, hcentHi) =
+      cp-sVal-cent-bounds (centrifugalExact th thd) (cent-max-fn thMax thdMax)
+        (cp-cent-le th thd thMax thdMax hthm2 hthdm2)
+        (le-trans (cent-max-fn thMax thdMax) 24 1048576 hcentMax24a
+          (le-const-u32 (toU32 24) (toU32 1048576) (toU32 1048552) refl)) in
+    let (hfcLo, hfcHi) =
+      (rewrite (cp-sVal-addS-eq (forceExact a) (centrifugalExact th thd)
+                  (le-trans (sMag (forceExact a)) 20480 524288 (cp-force-sMag a)
+                    (le-const-u32 (toU32 20480) (toU32 524288) (toU32 503808) refl))
+                  (le-trans (sMag (centrifugalExact th thd)) 10341 524288
+                    (cent-bound th thd hth429a hthd45a)
+                    (le-const-u32 (toU32 10341) (toU32 524288) (toU32 513947) refl)))
+         motive (λ z → Le (minus (force-val a) (cent-max-fn thMax thdMax)) z) in
+       rewrite (cp-force-sVal a)
+         motive (λ z → Le (minus (force-val a) (cent-max-fn thMax thdMax)) (minus (plus z (sVal (centrifugalExact th thd))) 1048576)) in
+       rewrite (sym Nat
+                 (minus (plus (force-val a) (minus 1048576 (cent-max-fn thMax thdMax))) 1048576)
+                 (minus (force-val a) (cent-max-fn thMax thdMax))
+                 (cp-plus-minus-shift (force-val a) (cent-max-fn thMax thdMax) 1048576
+                   (le-trans (cent-max-fn thMax thdMax) 1028096 (force-val a)
+                     (le-trans (cent-max-fn thMax thdMax) 24 1028096 hcentMax24b
+                       (le-const-u32 (toU32 24) (toU32 1028096) (toU32 1028072) refl))
+                     (cp-force-val-ge a))
+                   (le-trans (cent-max-fn thMax thdMax) 24 1048576 hcentMax24b
+                     (le-const-u32 (toU32 24) (toU32 1048576) (toU32 1048552) refl))))
+         motive (λ z → Le z (minus (plus (force-val a) (sVal (centrifugalExact th thd))) 1048576)) in
+       minus-mono-left 1048576
+         (plus (force-val a) (minus 1048576 (cent-max-fn thMax thdMax)))
+         (plus (force-val a) (sVal (centrifugalExact th thd)))
+         (plus-mono-right (minus 1048576 (cent-max-fn thMax thdMax)) (sVal (centrifugalExact th thd)) (force-val a) hcentLo),
+       rewrite (cp-sVal-addS-eq (forceExact a) (centrifugalExact th thd)
+                  (le-trans (sMag (forceExact a)) 20480 524288 (cp-force-sMag a)
+                    (le-const-u32 (toU32 20480) (toU32 524288) (toU32 503808) refl))
+                  (le-trans (sMag (centrifugalExact th thd)) 10341 524288
+                    (cent-bound th thd hth429a hthd45a)
+                    (le-const-u32 (toU32 10341) (toU32 524288) (toU32 513947) refl)))
+         motive (λ z → Le z (plus (force-val a) (cent-max-fn thMax thdMax))) in
+       rewrite (cp-force-sVal a)
+         motive (λ z → Le (minus (plus z (sVal (centrifugalExact th thd))) 1048576) (plus (force-val a) (cent-max-fn thMax thdMax))) in
+       rewrite (sym Nat
+                 (minus (plus (force-val a) (plus (cent-max-fn thMax thdMax) 1048576)) 1048576)
+                 (plus (force-val a) (cent-max-fn thMax thdMax))
+                 (cp-plus-plus-shift (force-val a) (cent-max-fn thMax thdMax) 1048576))
+         motive (λ z → Le (minus (plus (force-val a) (sVal (centrifugalExact th thd))) 1048576) z) in
+       minus-mono-left 1048576
+         (plus (force-val a) (sVal (centrifugalExact th thd)))
+         (plus (force-val a) (plus (cent-max-fn thMax thdMax) 1048576))
+         (plus-mono-right (sVal (centrifugalExact th thd)) (plus (cent-max-fn thMax thdMax) 1048576) (force-val a) hcentHi)) in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased lo1 41)
+      (λ (+ dthLo : Nat) →
+         cp-with-nat Box (scale-biased hi1 41) (λ (+ dthHi : Nat) →
+         cp-with-nat Box (cent-max-fn thMax thdMax) (λ (+ centMax : Nat) →
+         cp-with-nat Box (force-val a) (λ (+ fVal : Nat) →
+         cp-with-nat Box (scale-biased (minus fVal centMax) 1862) (λ (+ tempLo : Nat) →
+         cp-with-nat Box (scale-biased (plus fVal centMax) 1862) (λ (+ tempHi : Nat) →
+           sb-ct (minus (plus lo0 dthLo) 1048576) (minus (plus hi0 dthHi) 1048576)
+             lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi))))))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased hi1 41)
+        (λ (+ dthHi : Nat) →
+           cp-with-nat Box (cent-max-fn thMax thdMax) (λ (+ centMax : Nat) →
+           cp-with-nat Box (force-val a) (λ (+ fVal : Nat) →
+           cp-with-nat Box (scale-biased (minus fVal centMax) 1862) (λ (+ tempLo : Nat) →
+           cp-with-nat Box (scale-biased (plus fVal centMax) 1862) (λ (+ tempHi : Nat) →
+             sb-ct (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus hi0 dthHi) 1048576)
+               lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi)))))
+        (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (cent-max-fn thMax thdMax)
+          (λ (+ centMax : Nat) →
+             cp-with-nat Box (force-val a) (λ (+ fVal : Nat) →
+             cp-with-nat Box (scale-biased (minus fVal centMax) 1862) (λ (+ tempLo : Nat) →
+             cp-with-nat Box (scale-biased (plus fVal centMax) 1862) (λ (+ tempHi : Nat) →
+               sb-ct (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus hi0 (scale-biased hi1 41)) 1048576)
+                 lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi))))
+          (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (force-val a)
+            (λ (+ fVal : Nat) →
+               cp-with-nat Box (scale-biased (minus fVal (cent-max-fn thMax thdMax)) 1862) (λ (+ tempLo : Nat) →
+               cp-with-nat Box (scale-biased (plus fVal (cent-max-fn thMax thdMax)) 1862) (λ (+ tempHi : Nat) →
+                 sb-ct (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus hi0 (scale-biased hi1 41)) 1048576)
+                   lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi)))
+            (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased (minus (force-val a) (cent-max-fn thMax thdMax)) 1862)
+              (λ (+ tempLo : Nat) →
+                 cp-with-nat Box (scale-biased (plus (force-val a) (cent-max-fn thMax thdMax)) 1862) (λ (+ tempHi : Nat) →
+                   sb-ct (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus hi0 (scale-biased hi1 41)) 1048576)
+                     lo0 hi0 lo1 hi1 thMax thMin tempLo tempHi))
+              (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (scale-biased (plus (force-val a) (cent-max-fn thMax thdMax)) 1862)
+                (λ (+ tempHi : Nat) →
+                   sb-ct (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus hi0 (scale-biased hi1 41)) 1048576)
+                     lo0 hi0 lo1 hi1 thMax thMin
+                     (scale-biased (minus (force-val a) (cent-max-fn thMax thdMax)) 1862) tempHi)
+                (cp-sb-ct-sound
+                  (minus (plus lo0 (scale-biased lo1 41)) 1048576)
+                  (minus (plus hi0 (scale-biased hi1 41)) 1048576)
+                  lo0 hi0 lo1 hi1 thMax thMin
+                  (scale-biased (minus (force-val a) (cent-max-fn thMax thdMax)) 1862)
+                  (scale-biased (plus (force-val a) (cent-max-fn thMax thdMax)) 1862)
+                  sNext th thd (tempExact (forceExact a) (centrifugalExact th thd))
+                  heqThd
+                  (rewrite heqTh motive (λ z → Le (minus (plus lo0 (scale-biased lo1 41)) 1048576) (sVal z)) in
+                   rewrite (cp-sVal-addS-eq th (mulTauExact thd)
+                             (le-trans (sMag th) 429 524288 hth429b (le-const-u32 (toU32 429) (toU32 524288) (toU32 523859) refl))
+                             (rewrite (sMag-mulPosS thd 41) motive (λ z → Le z 524288) in
+                              le-trans (div2048 (times (sMag thd) 41)) 44 524288
+                                (scaled-mul-ub (sMag thd) 41 (toU32 2200) (toU32 41) (toU32 90200)
+                                  (toU32 44) (toU32 92160) (toU32 1959) hthd2200b (le-refl 41) refl refl refl refl refl)
+                                (le-const-u32 (toU32 44) (toU32 524288) (toU32 524244) refl)))
+                     motive (λ z → Le (minus (plus lo0 (scale-biased lo1 41)) 1048576) z) in
+                   rewrite (cp-sVal-mulPosS thd 41
+                             (le-trans (sMag thd) 2200 1048576 hthd2200b (le-const-u32 (toU32 2200) (toU32 1048576) (toU32 1046376) refl)))
+                     motive (λ z → Le (minus (plus lo0 (scale-biased lo1 41)) 1048576) (minus (plus (sVal th) z) 1048576)) in
+                   minus-mono-left 1048576 (plus lo0 (scale-biased lo1 41)) (plus (sVal th) (scale-biased (sVal thd) 41))
+                     (plus-mono lo0 (sVal th) (scale-biased lo1 41) (scale-biased (sVal thd) 41)
+                       hlo0a (cp-scale-biased-mono-u lo1 (sVal thd) 41 hlo1a)))
+                  (rewrite heqTh motive (λ z → Le (sVal z) (minus (plus hi0 (scale-biased hi1 41)) 1048576)) in
+                   rewrite (cp-sVal-addS-eq th (mulTauExact thd)
+                             (le-trans (sMag th) 429 524288 hth429b (le-const-u32 (toU32 429) (toU32 524288) (toU32 523859) refl))
+                             (rewrite (sMag-mulPosS thd 41) motive (λ z → Le z 524288) in
+                              le-trans (div2048 (times (sMag thd) 41)) 44 524288
+                                (scaled-mul-ub (sMag thd) 41 (toU32 2200) (toU32 41) (toU32 90200)
+                                  (toU32 44) (toU32 92160) (toU32 1959) hthd2200b (le-refl 41) refl refl refl refl refl)
+                                (le-const-u32 (toU32 44) (toU32 524288) (toU32 524244) refl)))
+                     motive (λ z → Le z (minus (plus hi0 (scale-biased hi1 41)) 1048576)) in
+                   rewrite (cp-sVal-mulPosS thd 41
+                             (le-trans (sMag thd) 2200 1048576 hthd2200b (le-const-u32 (toU32 2200) (toU32 1048576) (toU32 1046376) refl)))
+                     motive (λ z → Le (minus (plus (sVal th) z) 1048576) (minus (plus hi0 (scale-biased hi1 41)) 1048576)) in
+                   minus-mono-left 1048576 (plus (sVal th) (scale-biased (sVal thd) 41)) (plus hi0 (scale-biased hi1 41))
+                     (plus-mono (sVal th) hi0 (scale-biased (sVal thd) 41) (scale-biased hi1 41)
+                       hhi0a (cp-scale-biased-mono-u (sVal thd) hi1 41 hhi1a)))
+                  hlo0b hhi0b hlo1b hhi1b hthm3 hthmin hth429c
+                  (le-trans (sMag thd) 2200 524288 hthd2200c (le-const-u32 (toU32 2200) (toU32 524288) (toU32 522088) refl))
+                  (temp-bound (forceExact a) th thd (cp-force-sMag a) hth429b hthd45b)
+                  (rewrite (cp-sVal-mulPosS (addS (forceExact a) (centrifugalExact th thd)) 1862
+                             (le-trans (sMag (addS (forceExact a) (centrifugalExact th thd)))
+                               (plus (sMag (forceExact a)) (sMag (centrifugalExact th thd))) 1048576
+                               (sMag-addS-le (forceExact a) (centrifugalExact th thd))
+                               (le-trans (plus (sMag (forceExact a)) (sMag (centrifugalExact th thd))) 30821 1048576
+                                 (sum-ub (sMag (forceExact a)) (sMag (centrifugalExact th thd))
+                                   (toU32 20480) (toU32 10341) (toU32 30821)
+                                   (cp-force-sMag a) (cent-bound th thd hth429b hthd45b) refl)
+                                 (le-const-u32 (toU32 30821) (toU32 1048576) (toU32 1017755) refl))))
+                     motive (λ z → Le (scale-biased (minus (force-val a) (cent-max-fn thMax thdMax)) 1862) z) in
+                   cp-scale-biased-mono-u (minus (force-val a) (cent-max-fn thMax thdMax))
+                     (sVal (addS (forceExact a) (centrifugalExact th thd))) 1862 hfcLo)
+                  (rewrite (cp-sVal-mulPosS (addS (forceExact a) (centrifugalExact th thd)) 1862
+                             (le-trans (sMag (addS (forceExact a) (centrifugalExact th thd)))
+                               (plus (sMag (forceExact a)) (sMag (centrifugalExact th thd))) 1048576
+                               (sMag-addS-le (forceExact a) (centrifugalExact th thd))
+                               (le-trans (plus (sMag (forceExact a)) (sMag (centrifugalExact th thd))) 30821 1048576
+                                 (sum-ub (sMag (forceExact a)) (sMag (centrifugalExact th thd))
+                                   (toU32 20480) (toU32 10341) (toU32 30821)
+                                   (cp-force-sMag a) (cent-bound th thd hth429b hthd45b) refl)
+                                 (le-const-u32 (toU32 30821) (toU32 1048576) (toU32 1017755) refl))))
+                     motive (λ z → Le z (scale-biased (plus (force-val a) (cent-max-fn thMax thdMax)) 1862)) in
+                   cp-scale-biased-mono-u
+                     (sVal (addS (forceExact a) (centrifugalExact th thd)))
+                     (plus (force-val a) (cent-max-fn thMax thdMax)) 1862 hfcHi)))))))
+
+def cp-sb-mags-sound : evidence
+    Π (+ cLo0 : Nat) → Π (+ cHi0 : Nat) →
+    Π (+ cLo1 : Nat) → Π (+ cHi1 : Nat) →
+    Π (+ a : Action) → Π (+ sNext : State) → Π (+ th : SInt) → Π (+ thd : SInt) →
+    Π (_ : {esTh sNext ≡ addS th (mulTauExact thd) : SInt}) →
+    Π (_ : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th (tempExact (forceExact a) (centrifugalExact th thd)))) : SInt}) →
+    Π (_ : Le 1048147 cLo0) → Π (_ : Le cHi0 1049005) →
+    Π (_ : Le 1046376 cLo1) → Π (_ : Le cHi1 1050776) →
+    Π (_ : Le cLo0 (sVal th)) → Π (_ : Le (sVal th) cHi0) →
+    Π (_ : Le cLo1 (sVal thd)) → Π (_ : Le (sVal thd) cHi1) →
+    InBox (sb-mags cLo0 cHi0 cLo1 cHi1 a) sNext :=
+  λ (+ cLo0 : Nat) → λ (+ cHi0 : Nat) →
+  λ (+ cLo1 : Nat) → λ (+ cHi1 : Nat) →
+  λ (+ a : Action) → λ (+ sNext : State) → λ (+ th : SInt) → λ (+ thd : SInt) →
+  λ (heqTh : {esTh sNext ≡ addS th (mulTauExact thd) : SInt}) →
+  λ (heqThd : {esThd sNext ≡ addS thd (mulTauExact (thetaAccExact th (tempExact (forceExact a) (centrifugalExact th thd)))) : SInt}) →
+  λ (hcLo0 : Le 1048147 cLo0) → λ (hcHi0 : Le cHi0 1049005) →
+  λ (hcLo1 : Le 1046376 cLo1) → λ (hcHi1 : Le cHi1 1050776) →
+  λ (hlo0 : Le cLo0 (sVal th)) → λ (hhi0 : Le (sVal th) cHi0) →
+  λ (hlo1 : Le cLo1 (sVal thd)) → λ (hhi1 : Le (sVal thd) cHi1) →
+    let (hcLo0a, hcLo0b) = le-copy 1048147 cLo0 hcLo0 in
+    let (hcHi0a, hcHi0b) = le-copy cHi0 1049005 hcHi0 in
+    let (hcLo1a, hcLo1b) = le-copy 1046376 cLo1 hcLo1 in
+    let (hcHi1a, hcHi1b) = le-copy cHi1 1050776 hcHi1 in
+    let (hlo0a, hlo0bc) = le-copy cLo0 (sVal th) hlo0 in
+    let (hlo0b, hlo0c) = le-copy cLo0 (sVal th) hlo0bc in
+    let (hhi0a, hhi0bc) = le-copy (sVal th) cHi0 hhi0 in
+    let (hhi0b, hhi0c) = le-copy (sVal th) cHi0 hhi0bc in
+    let (hlo1a, hlo1b) = le-copy cLo1 (sVal thd) hlo1 in
+    let (hhi1a, hhi1b) = le-copy (sVal thd) cHi1 hhi1 in
+    let (hthBias1, hthBias2) = le-copy (sMag th) 1048576
+          (le-trans (sMag th) 429 1048576
+            (cp-sMag-le-of-sVal th 429 (le-const-u32 (toU32 429) (toU32 1048575) (toU32 1048146) refl)
+              (le-trans 1048147 cLo0 (sVal th) hcLo0a hlo0a)
+              (le-trans (sVal th) cHi0 1049005 hhi0a hcHi0a))
+            (le-const-u32 (toU32 429) (toU32 1048576) (toU32 1048147) refl)) in
+    let (hthdBias1, _) = le-copy (sMag thd) 1048576
+          (le-trans (sMag thd) 2200 1048576
+            (cp-sMag-le-of-sVal thd 2200 (le-const-u32 (toU32 2200) (toU32 1048575) (toU32 1046375) refl)
+              (le-trans 1046376 cLo1 (sVal thd) hcLo1a hlo1a)
+              (le-trans (sVal thd) cHi1 1050776 hhi1a hcHi1a))
+            (le-const-u32 (toU32 2200) (toU32 1048576) (toU32 1046376) refl)) in
+    cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (cp-max (minus 1048576 cLo0) (minus cHi0 1048576))
+      (λ (+ thMax : Nat) →
+         cp-with-nat Box (abs-min-biased cLo0 cHi0) (λ (+ thMin : Nat) →
+         cp-with-nat Box (cp-max (minus 1048576 cLo1) (minus cHi1 1048576)) (λ (+ thdMax : Nat) →
+           sb-temp cLo0 cHi0 cLo1 cHi1 thMax thMin thdMax a)))
+      (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (abs-min-biased cLo0 cHi0)
+        (λ (+ thMin : Nat) →
+           cp-with-nat Box (cp-max (minus 1048576 cLo1) (minus cHi1 1048576)) (λ (+ thdMax : Nat) →
+             sb-temp cLo0 cHi0 cLo1 cHi1
+               (cp-max (minus 1048576 cLo0) (minus cHi0 1048576)) thMin thdMax a))
+        (cp-with-nat-box (λ (bx : Box) → InBox bx sNext) (cp-max (minus 1048576 cLo1) (minus cHi1 1048576))
+          (λ (+ thdMax : Nat) →
+             sb-temp cLo0 cHi0 cLo1 cHi1
+               (cp-max (minus 1048576 cLo0) (minus cHi0 1048576))
+               (abs-min-biased cLo0 cHi0) thdMax a)
+          (cp-sb-temp-sound cLo0 cHi0 cLo1 cHi1
+            (cp-max (minus 1048576 cLo0) (minus cHi0 1048576))
+            (abs-min-biased cLo0 cHi0)
+            (cp-max (minus 1048576 cLo1) (minus cHi1 1048576))
+            a sNext th thd heqTh heqThd
+            hlo0b hhi0b hlo1b hhi1b
+            (cp-sMag-le-box th cLo0 cHi0 hthBias1 hlo0c hhi0c)
+            (cp-sMag-ge-box th cLo0 cHi0 hthBias2 hlo0c hhi0c)
+            (cp-sMag-le-box thd cLo1 cHi1 hthdBias1 hlo1b hhi1b)
+            (cp-max-le (minus 1048576 cLo0) (minus cHi0 1048576) 429
+              (minus-antitone-right 1048576 1048147 cLo0 hcLo0b)
+              (minus-mono-left 1048576 cHi0 1049005 hcHi0b))
+            (cp-max-le (minus 1048576 cLo1) (minus cHi1 1048576) 2200
+              (minus-antitone-right 1048576 1046376 cLo1 hcLo1b)
+              (minus-mono-left 1048576 cHi1 1050776 hcHi1b)))))
+
+def step-box-sound : evidence
+    Π (+ b : Box) → Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox b s) → Π (_ : InBox safe-box s) →
+    StayOrMove (InBox (step-box b a) (fst (step s a))) (InBox b (fst (step s a))) :=
+  λ (+ b : Box) →
+    match b motive (λ (bx : Box) → Π (+ s : State) → Π (+ a : Action) →
+      Π (_ : InBox bx s) → Π (_ : InBox safe-box s) →
+      StayOrMove (InBox (step-box bx a) (fst (step s a))) (InBox bx (fst (step s a))))
+      | bnil => λ (+ s : State) → λ (+ a : Action) → λ (_ : Unit) → λ (_ : InBox safe-box s) →
+          moved tt
+      | bcons lo0 hi0 r0 =>
+          (match r0 motive (λ (bx1 : Box) → Π (+ s : State) → Π (+ a : Action) →
+             Π (_ : InBox (bcons lo0 hi0 bx1) s) → Π (_ : InBox safe-box s) →
+             StayOrMove
+               (InBox (step-box (bcons lo0 hi0 bx1) a) (fst (step s a)))
+               (InBox (bcons lo0 hi0 bx1) (fst (step s a))))
+            | bnil => λ (+ s : State) → λ (+ a : Action) →
+                λ (_ : (Le lo0 (sVal (esTh s)) × Le (sVal (esTh s)) hi0) × Unit) →
+                λ (_ : InBox safe-box s) →
+                  moved tt
+            | bcons lo1 hi1 rest => λ (+ s : State) → λ (+ a : Action) →
+                (match s motive (λ (st0 : ExactState) →
+                   Π (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 rest)) st0) →
+                   Π (_ : InBox safe-box st0) →
+                   StayOrMove
+                     (InBox (step-box (bcons lo0 hi0 (bcons lo1 hi1 rest)) a) (stepExact st0 a))
+                     (InBox (bcons lo0 hi0 (bcons lo1 hi1 rest)) (stepExact st0 a)))
+                  | exactState x xd th thd st dn =>
+                      (match dn motive (λ (dn0 : Nat) →
+                         Π (_ : InBox (bcons lo0 hi0 (bcons lo1 hi1 rest)) (exactState x xd th thd st dn0)) →
+                         Π (_ : InBox safe-box (exactState x xd th thd st dn0)) →
+                         StayOrMove
+                           (InBox (step-box (bcons lo0 hi0 (bcons lo1 hi1 rest)) a)
+                                  (stepExact (exactState x xd th thd st dn0) a))
+                           (InBox (bcons lo0 hi0 (bcons lo1 hi1 rest))
+                                  (stepExact (exactState x xd th thd st dn0) a)))
+                        | 0 =>
+                            λ (hb : (Le lo0 (sVal th) × Le (sVal th) hi0) ×
+                                    ((Le lo1 (sVal thd) × Le (sVal thd) hi1) × InBoxAt 2 rest (exactState x xd th thd st 0))) →
+                            λ (hs : (Le 1048147 (sVal th) × Le (sVal th) 1049005) ×
+                                    ((Le 1046376 (sVal thd) × Le (sVal thd) 1050776) × Unit)) →
+                              let (hb0, hb1r) = hb in
+                              let (hlo0, hhi0) = hb0 in
+                              let (hb1, _) = hb1r in
+                              let (hlo1, hhi1) = hb1 in
+                              let (hs0, hs1r) = hs in
+                              let (hsLo0, hsHi0) = hs0 in
+                              let (hs1, _) = hs1r in
+                              let (hsLo1, hsHi1) = hs1 in
+                              moved
+                                (cp-with-nat-box (λ (bx : Box) → InBox bx (stepExact (exactState x xd th thd st 0) a))
+                                  (cp-max lo0 1048147)
+                                  (λ (+ cLo0 : Nat) →
+                                     cp-with-nat Box (cp-min hi0 1049005) (λ (+ cHi0 : Nat) →
+                                     cp-with-nat Box (cp-max lo1 1046376) (λ (+ cLo1 : Nat) →
+                                     cp-with-nat Box (cp-min hi1 1050776) (λ (+ cHi1 : Nat) →
+                                       sb-mags cLo0 cHi0 cLo1 cHi1 a))))
+                                  (cp-with-nat-box (λ (bx : Box) → InBox bx (stepExact (exactState x xd th thd st 0) a))
+                                    (cp-min hi0 1049005)
+                                    (λ (+ cHi0 : Nat) →
+                                       cp-with-nat Box (cp-max lo1 1046376) (λ (+ cLo1 : Nat) →
+                                       cp-with-nat Box (cp-min hi1 1050776) (λ (+ cHi1 : Nat) →
+                                         sb-mags (cp-max lo0 1048147) cHi0 cLo1 cHi1 a)))
+                                    (cp-with-nat-box (λ (bx : Box) → InBox bx (stepExact (exactState x xd th thd st 0) a))
+                                      (cp-max lo1 1046376)
+                                      (λ (+ cLo1 : Nat) →
+                                         cp-with-nat Box (cp-min hi1 1050776) (λ (+ cHi1 : Nat) →
+                                           sb-mags (cp-max lo0 1048147) (cp-min hi0 1049005) cLo1 cHi1 a))
+                                      (cp-with-nat-box (λ (bx : Box) → InBox bx (stepExact (exactState x xd th thd st 0) a))
+                                        (cp-min hi1 1050776)
+                                        (λ (+ cHi1 : Nat) →
+                                           sb-mags (cp-max lo0 1048147) (cp-min hi0 1049005) (cp-max lo1 1046376) cHi1 a)
+                                        (cp-sb-mags-sound
+                                          (cp-max lo0 1048147) (cp-min hi0 1049005)
+                                          (cp-max lo1 1046376) (cp-min hi1 1050776)
+                                          a (stepExact (exactState x xd th thd st 0) a) th thd
+                                          refl refl
+                                          (cp-max-ge-right lo0 1048147) (cp-min-le-right hi0 1049005)
+                                          (cp-max-ge-right lo1 1046376) (cp-min-le-right hi1 1050776)
+                                          (cp-max-le lo0 1048147 (sVal th) hlo0 hsLo0)
+                                          (cp-le-min (sVal th) hi0 1049005 hhi0 hsHi0)
+                                          (cp-max-le lo1 1046376 (sVal thd) hlo1 hsLo1)
+                                          (cp-le-min (sVal thd) hi1 1050776 hhi1 hsHi1))))))
+                        | suc dn1 =>
+                            λ (hb : (Le lo0 (sVal th) × Le (sVal th) hi0) ×
+                                    ((Le lo1 (sVal thd) × Le (sVal thd) hi1) × InBoxAt 2 rest (exactState x xd th thd st (suc dn1)))) →
+                            λ (_ : InBox safe-box (exactState x xd th thd st (suc dn1))) →
+                              let (hb0, hb1r) = hb in
+                              let (hb1, hrest) = hb1r in
+                              stayed (hb0, (hb1, cp-in-box-at-ge2-irrel 0 rest (exactState x xd th thd st (suc dn1)) (exactState x xd th thd st 1) hrest)))))
+
+def cp-in-box-at-ge2-irrel : evidence
+    Π (d : Nat) → Π (b : Box) → Π (+ s1 : State) → Π (+ s2 : State) →
+    Π (_ : InBoxAt (suc (suc d)) b s1) → InBoxAt (suc (suc d)) b s2 :=
+  λ (d : Nat) → λ (b : Box) →
+    match b motive (λ (bx : Box) → Π (+ s1 : State) → Π (+ s2 : State) →
+      Π (_ : InBoxAt (suc (suc d)) bx s1) → InBoxAt (suc (suc d)) bx s2)
+      | bnil => λ (+ s1 : State) → λ (+ s2 : State) → λ (_ : Unit) → tt
+      | bcons lo hi rest => λ (+ s1 : State) → λ (+ s2 : State) →
+          λ (hb : (Le lo 0 × Le 0 hi) × InBoxAt (suc (suc (suc d))) rest s1) →
+            let (hcur, hrest) = hb in
+            (hcur, cp-in-box-at-ge2-irrel (suc d) rest s1 s2 hrest)
+
+-- ---------------------------------------------------------------------------
+-- 5. Reward Bounds for CSH-RL Optimality and Dominance
+--    (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1)
+-- ---------------------------------------------------------------------------
+
+def safe-reward : evidence Π (+ s : State) → Π (+ a : Action) →
+    Π (_ : InBox safe-box s) → {snd (step s a) ≡ reward-max : Nat} :=
+  λ (+ s : State) → λ (+ a : Action) →
+  λ (hs : (Le 1048147 (sVal (esTh s)) × Le (sVal (esTh s)) 1049005) ×
+          ((Le 1046376 (sVal (esThd s)) × Le (sVal (esThd s)) 1050776) × Unit)) →
+    let (hs0, _) = hs in
+    let (hlo0, hhi0) = hs0 in
+    (match (compare (sMag (esTh s)) 429) motive (λ (o : Ordering) →
+       Π (_ : CompareAt (sMag (esTh s)) 429 o) →
+       {(match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) ≡ 1 : Nat})
+      | lt => λ (_ : Le (suc (sMag (esTh s))) 429) → refl
+      | eq => λ (_ : {sMag (esTh s) ≡ 429 : Nat}) → refl
+      | gt => λ (hgt : Le 430 (sMag (esTh s))) →
+          matchEmpty
+            (le-not-gt (sMag (esTh s)) 429
+              (cp-sMag-le-of-sVal (esTh s) 429
+                (le-const-u32 (toU32 429) (toU32 1048575) (toU32 1048146) refl)
+                hlo0 hhi0)
+              hgt)
+            motive (λ _ → {0 ≡ 1 : Nat})) (compare-sound (sMag (esTh s)) 429)
+
+def reward-le-max : evidence Π (+ s : State) → Π (+ a : Action) →
+    Le (snd (step s a)) reward-max :=
+  λ (+ s : State) → λ (+ a : Action) →
+    match (compare (sMag (esTh s)) 429) motive (λ (o : Ordering) →
+      Le (match o motive (λ _ → Nat) | lt => 1 | eq => 1 | gt => 0) 1)
+      | lt => tt
+      | eq => tt
+      | gt => tt

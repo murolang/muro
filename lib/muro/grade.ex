@@ -95,7 +95,9 @@ defmodule Muro.Grade do
 
   # gamma is the nearest binder first. :absent carries no grade.
   # A count is a non-negative integer or :w.
-  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence], do: {:ok, %{x => {1, 0}}}
+  defp walk(mode, _gamma, {:var, x}) when mode in [:run, :evidence, :kan],
+    do: {:ok, %{x => {1, 0}}}
+
   defp walk(:spec, _gamma, {:var, x}), do: {:ok, %{x => {0, 1}}}
 
   defp walk(mode, gamma, {:lam, q, a, _x, t}) do
@@ -200,8 +202,9 @@ defmodule Muro.Grade do
 
   defp walk(mode, gamma, {:coe, r, s, _, a, e}) do
     with {:ok, au} <- under(:spec, gamma, a, 1),
+         {:ok, ku} <- under_kan(mode, gamma, a),
          {:ok, rseu} <- walk_add(mode, gamma, [r, s, e]) do
-      {:ok, add(au, rseu)}
+      {:ok, add(add(au, ku), rseu)}
     end
   end
 
@@ -212,6 +215,54 @@ defmodule Muro.Grade do
          {:ok, u1u} <- under(mode, gamma, u1, 1),
          {:ok, cu} <- under(mode, gamma, c, 1) do
       {:ok, add(add(au, rsxu), max_uses(max_uses(u0u, u1u), cu))}
+    end
+  end
+
+  defp walk(_mode, gamma, {:trunc, a}), do: walk(:spec, gamma, a)
+  defp walk(mode, gamma, {:tinc, a}), do: walk(mode, gamma, a)
+
+  defp walk(mode, gamma, {:tsquash, x, y, r}) do
+    with {:ok, xu} <- walk(mode, gamma, x),
+         {:ok, yu} <- walk(mode, gamma, y),
+         {:ok, ru} <- walk(mode, gamma, r) do
+      {:ok, add(max_uses(xu, yu), ru)}
+    end
+  end
+
+  defp walk(mode, gamma, {:trec, a, b, h, f, e}) do
+    with {:ok, abu} <- walk_add(:spec, gamma, [a, b]),
+         {:ok, hfeu} <- walk_add(mode, gamma, [h, f, e]) do
+      {:ok, add(abu, hfeu)}
+    end
+  end
+
+  defp walk(_mode, gamma, {:quot, a, r}), do: walk_add(:spec, gamma, [a, r])
+  defp walk(mode, gamma, {:qcls, a}), do: walk(mode, gamma, a)
+
+  defp walk(mode, gamma, {:qeq, a, b, rel, r}) do
+    with {:ok, au} <- walk(mode, gamma, a),
+         {:ok, bu} <- walk(mode, gamma, b),
+         {:ok, relu} <- walk(mode, gamma, rel),
+         {:ok, ru} <- walk(mode, gamma, r) do
+      {:ok, add(max_uses(max_uses(au, bu), relu), ru)}
+    end
+  end
+
+  defp walk(mode, gamma, {:qsquash, p, q, r}) do
+    with {:ok, pu} <- walk(mode, gamma, p),
+         {:ok, qu} <- walk(mode, gamma, q),
+         {:ok, ru} <- walk(mode, gamma, r) do
+      {:ok, add(max_uses(pu, qu), ru)}
+    end
+  end
+
+  defp walk(mode, gamma, {:qind, a, r, b, h, f, resp, e}) do
+    with {:ok, arbu} <- walk_add(:spec, gamma, [a, r, b]),
+         {:ok, hu} <- walk(mode, gamma, h),
+         {:ok, fu} <- walk(mode, gamma, f),
+         {:ok, respu} <- walk(mode, gamma, resp),
+         {:ok, eu} <- walk(mode, gamma, e) do
+      {:ok, add(arbu, add(add(hu, max_uses(fu, respu)), eu))}
     end
   end
 
@@ -347,11 +398,14 @@ defmodule Muro.Grade do
     end
   end
 
-  # The predecessor of a variable inherits that grade. Any other
-  # scrutinee is the affine interval, and its type grade is ω.
+  # The predecessor of a variable inherits that grade. Reusable and linear
+  # kernel binders inherit ω and 1. Any other scrutinee is the affine
+  # interval, and its type grade is ω.
   defp pred_grade(gamma, {:var, x}) do
     case Enum.at(gamma, x) do
       {:grade, _, _} = q -> q
+      :reuse -> {:grade, :w, :w}
+      :linear -> {:grade, 1, :w}
       _ -> {:grade, {:iv, 0, 1}, :w}
     end
   end
@@ -362,6 +416,103 @@ defmodule Muro.Grade do
     with {:ok, uses} <- walk(mode, push_absent(gamma, n), term) do
       pop_n(uses, n)
     end
+  end
+
+  defp under_kan(:spec, _gamma, _a), do: {:ok, %{}}
+
+  defp under_kan(mode, gamma, a) when mode in [:run, :evidence, :kan] do
+    with {:ok, uses} <- walk_kan([:absent | gamma], a) do
+      pop_n(uses, 1)
+    end
+  end
+
+  # Mirrors check_kan in Muro.Check: counts computational uses in PathP
+  # endpoints inside coe's family; type mentions are already counted by
+  # the :spec walk of that family.
+  defp walk_kan(gamma, {:prod, b, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc} <- walk_kan(gamma, c) do
+      {:ok, add(ub, uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pi, q, b, _x, c}) do
+    with {:ok, ub} <- walk_kan(gamma, b),
+         {:ok, uc_raw} <- walk_kan([kan_pi_grade(q) | gamma], c),
+         {spent, uc} = pop(uc_raw),
+         :ok <- constrain_kan_pi(q, spent) do
+      {:ok, add(scale_kan_pi_dom(q, spent, ub), uc)}
+    end
+  end
+
+  defp walk_kan(gamma, {:pathp, _, b, a0, a1}) do
+    with {:ok, bu} <- walk_kan([:absent | gamma], b),
+         {_spent, ub} = pop(bu),
+         {:ok, u0} <- walk(:kan, gamma, a0),
+         {:ok, u1} <- walk(:kan, gamma, a1) do
+      {:ok, add(ub, max_uses(comp_only(u0), comp_only(u1)))}
+    end
+  end
+
+  defp walk_kan(gamma, {:trunc, b}), do: walk_kan(gamma, b)
+  defp walk_kan(_gamma, _other), do: {:ok, %{}}
+
+  defp kan_pi_grade({:grade, _, _} = q), do: q
+  defp kan_pi_grade(:reuse), do: :reuse
+  defp kan_pi_grade(:linear), do: :linear
+  defp kan_pi_grade(_q), do: :absent
+
+  # Under coePi, `f (coe s r B x)` can already spend up to the upper bound of
+  # `x`'s computational grade. Any additional computational use of `x` in the
+  # codomain's PathP endpoints can therefore exceed any finite upper bound.
+  defp constrain_kan_pi({:grade, c, _t}, {comp, _typ}) when comp != 0 do
+    case grade_upper(c) do
+      :w -> :ok
+      hi -> {:error, refuse(c, add_count(hi, comp))}
+    end
+  end
+
+  defp constrain_kan_pi(_q, _spent), do: :ok
+
+  # When coercing across Π (q x : B) → C, a reusable binder (`kernel_qty(q) == :reuse`,
+  # including `+`, `(ω, _)`, `([lo, ω], _)`, and finite grades with upper bound >= 2)
+  # passes the closure `coe s r B x` to `f` and substitutes `coeFillDom s B` for
+  # computational uses of `x` in `C`. Scaling non-zero domain uses to `:w` mirrors
+  # `Muro.Check.coe_pi_dom_uses/2`, closing both upper-bound duplication and
+  # lower-bound drops on finite reusable outer variables while leaving `Data`
+  # domains (`ub == %{}`) and unbounded outer grades unaffected. For non-reusable `q`,
+  # multiplying by `1 + comp` accounts for `arg` plus any `coeFillDom` copies.
+  defp scale_kan_pi_dom(_q, _spent, ub) when map_size(ub) == 0, do: ub
+
+  defp scale_kan_pi_dom(q, {comp, _typ}, ub) do
+    factor =
+      if kernel_qty(q) == :reuse do
+        :w
+      else
+        add_count(1, comp)
+      end
+
+    scale_comp(ub, factor)
+  end
+
+  defp scale_comp(uses, 1), do: uses
+
+  defp scale_comp(uses, factor) do
+    Map.new(uses, fn {i, {c, t}} -> {i, {mul_count(factor, c), t}} end)
+  end
+
+  defp mul_count(0, _), do: 0
+  defp mul_count(_, 0), do: 0
+  defp mul_count(:w, _), do: :w
+  defp mul_count(_, :w), do: :w
+  defp mul_count(a, b), do: a * b
+
+  defp grade_upper(:w), do: :w
+  defp grade_upper({:iv, _lo, hi}), do: hi
+  defp grade_upper(n) when is_integer(n), do: n
+
+  defp comp_only(uses) do
+    for {i, {c, _t}} <- uses, c != 0, into: %{}, do: {i, {c, 0}}
   end
 
   defp push_absent(gamma, 0), do: gamma
@@ -457,6 +608,7 @@ defmodule Muro.Grade do
   # Spec forgets the computational grade. A quantity that is not a grade
   # is the kernel's, and the kernel already accepted it.
   defp constrain(:spec, {:grade, _c, t}, {_comp, typ}), do: satisfy_type(t, typ)
+  defp constrain(:kan, {:grade, c, _t}, {comp, _typ}), do: satisfy(c, comp)
 
   defp constrain(mode, {:grade, c, t}, {comp, typ}) when mode in [:run, :evidence] do
     with :ok <- satisfy(c, comp), do: satisfy_type(t, typ)

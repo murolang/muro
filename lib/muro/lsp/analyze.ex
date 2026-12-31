@@ -1365,6 +1365,11 @@ defmodule Muro.Lsp.Analyze do
   defp infer_simple_type({:hcom, _r, _s, j, a, x, _k0, _u0, _k1, _u1, _jc, _c}, _env, _analysis),
     do: subst_named(a, j, x)
 
+  defp infer_simple_type({:trunc, _a}, _env, _analysis), do: :typ
+  defp infer_simple_type({:trec, _a, b, _h, _f, _e}, _env, _analysis), do: b
+  defp infer_simple_type({:quot, _a, _r}, _env, _analysis), do: :typ
+  defp infer_simple_type({:qind, _a, _r, b, _h, _f, _resp, e}, _env, _analysis), do: {:app, b, e}
+
   defp infer_simple_type(:i0, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type(:i1, _env, _analysis), do: {:var, "I"}
   defp infer_simple_type({:ann, _e, ty}, _env, _analysis), do: ty
@@ -1500,6 +1505,36 @@ defmodule Muro.Lsp.Analyze do
 
     {:hcom, subst_named(r, x, val), subst_named(s, x, val), j, a1, subst_named(y, x, val), k0,
      u01, k1, u11, jc, c1}
+  end
+
+  defp subst_named({:trunc, a}, x, val), do: {:trunc, subst_named(a, x, val)}
+  defp subst_named({:tinc, a}, x, val), do: {:tinc, subst_named(a, x, val)}
+
+  defp subst_named({:tsquash, a, b, r}, x, val),
+    do: {:tsquash, subst_named(a, x, val), subst_named(b, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:trec, a, b, h, f, e}, x, val) do
+    {:trec, subst_named(a, x, val), subst_named(b, x, val), subst_named(h, x, val),
+     subst_named(f, x, val), subst_named(e, x, val)}
+  end
+
+  defp subst_named({:quot, a, r}, x, val),
+    do: {:quot, subst_named(a, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:qcls, a}, x, val), do: {:qcls, subst_named(a, x, val)}
+
+  defp subst_named({:qeq, a, b, rel, r}, x, val) do
+    {:qeq, subst_named(a, x, val), subst_named(b, x, val), subst_named(rel, x, val),
+     subst_named(r, x, val)}
+  end
+
+  defp subst_named({:qsquash, p, q, r}, x, val),
+    do: {:qsquash, subst_named(p, x, val), subst_named(q, x, val), subst_named(r, x, val)}
+
+  defp subst_named({:qind, a, r, b, h, f, resp, e}, x, val) do
+    {:qind, subst_named(a, x, val), subst_named(r, x, val), subst_named(b, x, val),
+     subst_named(h, x, val), subst_named(f, x, val), subst_named(resp, x, val),
+     subst_named(e, x, val)}
   end
 
   defp subst_named({:stream, a}, x, val), do: {:stream, subst_named(a, x, val)}

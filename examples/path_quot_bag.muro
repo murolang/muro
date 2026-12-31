@@ -1,0 +1,252 @@
+-- path_quot_bag.muro -- finite multisets (Bag B := Quot (List B) (Perm B)) and
+-- axiom-free priority-queue multiset homomorphisms via walled set-quotients.
+
+import "std:pq.muro"
+import "std:path.muro"
+
+-- Finite multisets as the set-quotient of lists by permutation equivalence.
+def Bag : spec Π (B : Type) → Type :=
+  λ (B : Type) → Quot (List B) (Perm B)
+
+def bagOf : evidence Π (-B : Type) → Π (xs : List B) → Bag B :=
+  λ (-B : Type) → λ (xs : List B) → qcls xs
+
+def bagNil : evidence Π (-B : Type) → Bag B :=
+  λ (-B : Type) → qcls nil
+
+def bagCons : evidence Π (-B : Type) → Π (x : B) → Π (b : Bag B) → Bag B :=
+  λ (-B : Type) → λ (x : B) → λ (b : Bag B) →
+    quotMap (List B) (Perm B) (List B) (Perm B)
+      (λ (xs : List B) → cons x xs)
+      (λ (xs : List B) → λ (ys : List B) → λ (p : Perm B xs ys) →
+        perm-skip B x xs ys p)
+      b
+
+def bagCons-beta : evidence Π (-B : Type) → Π (x : B) → Π (xs : List B) →
+                            {bagCons B x (qcls xs) ≡ qcls (cons x xs) : Bag B} :=
+  λ (-B : Type) → λ (x : B) → λ (xs : List B) → refl
+
+def bagPermPath : evidence Π (-B : Type) →
+                           Π (xs : List B) → Π (ys : List B) →
+                           Π (p : Perm B xs ys) →
+                           {bagOf B xs ≡ bagOf B ys : (_ : I) → Bag B} :=
+  λ (-B : Type) → λ (xs : List B) → λ (ys : List B) → λ (p : Perm B xs ys) →
+    quotEqPath (List B) (Perm B) xs ys p
+
+def bagSwapPath : evidence Π (-B : Type) →
+                           Π (x : B) → Π (y : B) → Π (xs : List B) →
+                           {qcls (cons y (cons x xs)) ≡ qcls (cons x (cons y xs)) :
+                             (_ : I) → Bag B} :=
+  λ (-B : Type) → λ (x : B) → λ (y : B) → λ (xs : List B) →
+    quotEqPath (List B) (Perm B)
+      (cons y (cons x xs))
+      (cons x (cons y xs))
+      (perm-swap B x y xs)
+
+-- Lifting permutation-invariant list length into the set Trunc Nat via qrec.
+def bagTruncLength : evidence Π (-B : Type) → Π (b : Bag B) → Trunc Nat :=
+  λ (-B : Type) → λ (b : Bag B) →
+    qrec (List B) (Perm B) (Trunc Nat)
+      (truncIsSet Nat)
+      (λ (xs : List B) → tinc (length B xs))
+      (λ (xs : List B) → λ (ys : List B) → λ (p : Perm B xs ys) →
+        congP Nat (Trunc Nat)
+          (λ (n : Nat) → tinc n)
+          (length B xs)
+          (length B ys)
+          (idToPath Nat (length B xs) (length B ys) (perm-length B xs ys p)))
+      b
+
+def bagTruncLength-beta : evidence
+  {bagTruncLength Nat (qcls (cons 7 (cons 9 nil))) ≡ tinc 2 : Trunc Nat} :=
+  refl
+
+-- Multiset union on Bag (Entry A), lifted from pq-append via quotMap2.
+def bagAppend : evidence Π (-A : Type) →
+                         Π (b1 : Bag (Entry A)) →
+                         Π (b2 : Bag (Entry A)) →
+                         Bag (Entry A) :=
+  λ (-A : Type) → λ (b1 : Bag (Entry A)) → λ (b2 : Bag (Entry A)) →
+    quotMap2
+      (List (Entry A)) (Perm (Entry A))
+      (List (Entry A)) (Perm (Entry A))
+      (List (Entry A)) (Perm (Entry A))
+      (pq-append A)
+      (λ (xs1 : List (Entry A)) → λ (xs2 : List (Entry A)) → λ (ys : List (Entry A)) →
+        λ (p : Perm (Entry A) xs1 xs2) →
+          perm-append-right A xs1 xs2 ys p)
+      (λ (xs : List (Entry A)) → λ (ys1 : List (Entry A)) → λ (ys2 : List (Entry A)) →
+        λ (p : Perm (Entry A) ys1 ys2) →
+          perm-append-left A xs ys1 ys2 p)
+      b1
+      b2
+
+def bagAppend-beta : evidence Π (-A : Type) →
+                              Π (xs : List (Entry A)) →
+                              Π (ys : List (Entry A)) →
+                              {bagAppend A (qcls xs) (qcls ys) ≡
+                               qcls (pq-append A xs ys) : Bag (Entry A)} :=
+  λ (-A : Type) → λ (xs : List (Entry A)) → λ (ys : List (Entry A)) → refl
+
+-- Dependent qind laws on Bag (Entry A): right identity, associativity, and commutativity.
+def bagAppend-nil-r : evidence Π (-A : Type) →
+                               Π (b : Bag (Entry A)) →
+                               {bagAppend A b (bagNil (Entry A)) ≡ b :
+                                 (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) → λ (b : Bag (Entry A)) →
+    quotIndPath
+      (List (Entry A)) (Perm (Entry A))
+      (Bag (Entry A))
+      (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+      (λ (z : Bag (Entry A)) → bagAppend A z (bagNil (Entry A)))
+      (λ (z : Bag (Entry A)) → z)
+      (λ (xs : List (Entry A)) →
+        quotEqPath (List (Entry A)) (Perm (Entry A))
+          (pq-append A xs nil)
+          xs
+          (rewrite pq-append-nil A xs
+            motive (λ w → Perm (Entry A) w xs) in
+            perm-refl (Entry A) xs))
+      b
+
+def bagAppend-assoc : evidence Π (-A : Type) →
+                               Π (b1 : Bag (Entry A)) →
+                               Π (b2 : Bag (Entry A)) →
+                               Π (b3 : Bag (Entry A)) →
+                               {bagAppend A (bagAppend A b1 b2) b3 ≡
+                                bagAppend A b1 (bagAppend A b2 b3) :
+                                  (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) → λ (b1 : Bag (Entry A)) → λ (b2 : Bag (Entry A)) → λ (b3 : Bag (Entry A)) →
+    quotIndPath
+      (List (Entry A)) (Perm (Entry A))
+      (Bag (Entry A))
+      (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+      (λ (z1 : Bag (Entry A)) → bagAppend A (bagAppend A z1 b2) b3)
+      (λ (z1 : Bag (Entry A)) → bagAppend A z1 (bagAppend A b2 b3))
+      (λ (xs : List (Entry A)) →
+        quotIndPath2
+          (List (Entry A)) (Perm (Entry A))
+          (List (Entry A)) (Perm (Entry A))
+          (Bag (Entry A))
+          (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+          (λ (z2 : Bag (Entry A)) → λ (z3 : Bag (Entry A)) →
+            bagAppend A (bagAppend A (qcls xs) z2) z3)
+          (λ (z2 : Bag (Entry A)) → λ (z3 : Bag (Entry A)) →
+            bagAppend A (qcls xs) (bagAppend A z2 z3))
+          (λ (ys : List (Entry A)) → λ (zs : List (Entry A)) →
+            quotEqPath (List (Entry A)) (Perm (Entry A))
+              (pq-append A (pq-append A xs ys) zs)
+              (pq-append A xs (pq-append A ys zs))
+              (rewrite pq-append-assoc A xs ys zs
+                motive (λ w → Perm (Entry A) w (pq-append A xs (pq-append A ys zs))) in
+                perm-refl (Entry A) (pq-append A xs (pq-append A ys zs))))
+          b2
+          b3)
+      b1
+
+def bagAppend-comm : evidence Π (-A : Type) →
+                              Π (b1 : Bag (Entry A)) →
+                              Π (b2 : Bag (Entry A)) →
+                              {bagAppend A b1 b2 ≡ bagAppend A b2 b1 :
+                                (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) → λ (b1 : Bag (Entry A)) → λ (b2 : Bag (Entry A)) →
+    quotIndPath2
+      (List (Entry A)) (Perm (Entry A))
+      (List (Entry A)) (Perm (Entry A))
+      (Bag (Entry A))
+      (quotPathIsProp (List (Entry A)) (Perm (Entry A)))
+      (bagAppend A)
+      (λ (x : Bag (Entry A)) → λ (y : Bag (Entry A)) → bagAppend A y x)
+      (λ (xs : List (Entry A)) → λ (ys : List (Entry A)) →
+        quotEqPath (List (Entry A)) (Perm (Entry A))
+          (pq-append A xs ys)
+          (pq-append A ys xs)
+          (perm-append-comm A xs ys))
+      b1
+      b2
+
+-- Priority queue quotient denotation: toBag maps a pairing heap to its multiset of entries,
+-- turning insert-perm and merge-perm into genuine equations (paths) in Bag (Entry A).
+def toBag : evidence Π (-A : Type) → Π (q : PQ A) → Bag (Entry A) :=
+  λ (-A : Type) → λ (q : PQ A) → qcls (toList A q)
+
+def pq-insert-bag : evidence Π (-A : Type) →
+                             Π (+k : Nat) → Π (v : A) → Π (q : PQ A) →
+                             Π (iq : PQInv A q) →
+                             {toBag A (insert A k v q) ≡
+                              bagCons (Entry A) (entry k v) (toBag A q) :
+                                (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) →
+  λ (+k : Nat) → λ (v : A) → λ (q : PQ A) →
+  λ (iq : PQInv A q) →
+    quotEqPath (List (Entry A)) (Perm (Entry A))
+      (toList A (insert A k v q))
+      (cons (entry k v) (toList A q))
+      (insert-perm A k v q iq)
+
+def pq-merge-bag : evidence Π (-A : Type) →
+                            Π (q1 : PQ A) → Π (q2 : PQ A) →
+                            Π (i1 : PQInv A q1) → Π (i2 : PQInv A q2) →
+                            {toBag A (merge A q1 q2) ≡
+                             bagAppend A (toBag A q1) (toBag A q2) :
+                               (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) →
+  λ (q1 : PQ A) → λ (q2 : PQ A) →
+  λ (i1 : PQInv A q1) → λ (i2 : PQInv A q2) →
+    quotEqPath (List (Entry A)) (Perm (Entry A))
+      (toList A (merge A q1 q2))
+      (pq-append A (toList A q1) (toList A q2))
+      (merge-perm A q1 q2 i1 i2)
+
+def pq-merge-bag-comm : evidence Π (-A : Type) →
+                                 Π (q1 : PQ A) → Π (q2 : PQ A) →
+                                 Π (i1 : PQInv A q1) → Π (i2 : PQInv A q2) →
+                                 {toBag A (merge A q1 q2) ≡
+                                  toBag A (merge A q2 q1) :
+                                    (_ : I) → Bag (Entry A)} :=
+  λ (-A : Type) →
+  λ (q1 : PQ A) → λ (q2 : PQ A) →
+  λ (i1 : PQInv A q1) → λ (i2 : PQInv A q2) →
+    transP (Bag (Entry A))
+      (toBag A (merge A q1 q2))
+      (bagAppend A (toBag A q1) (toBag A q2))
+      (toBag A (merge A q2 q1))
+      (pq-merge-bag A q1 q2 i1 i2)
+      (transP (Bag (Entry A))
+        (bagAppend A (toBag A q1) (toBag A q2))
+        (bagAppend A (toBag A q2) (toBag A q1))
+        (toBag A (merge A q2 q1))
+        (bagAppend-comm A (toBag A q1) (toBag A q2))
+        (symP (Bag (Entry A))
+          (toBag A (merge A q2 q1))
+          (bagAppend A (toBag A q2) (toBag A q1))
+          (pq-merge-bag A q2 q1 i2 i1)))
+
+-- Erased quotient proof passed across the wall into a live run operation.
+def mergeWithBagComm : run Π (-A : Type) →
+                           Π (q1 : PQ A) → Π (q2 : PQ A) →
+                           Π (-eq : {toBag A (merge A q1 q2) ≡
+                                     toBag A (merge A q2 q1) :
+                                       (_ : I) → Bag (Entry A)}) →
+                           PQ A :=
+  λ (-A : Type) →
+  λ (q1 : PQ A) → λ (q2 : PQ A) →
+  λ (-eq : {toBag A (merge A q1 q2) ≡
+            toBag A (merge A q2 q1) :
+              (_ : I) → Bag (Entry A)}) →
+    merge A q1 q2
+
+def sampleBagMerge : run Maybe (Entry Nat) :=
+  findMin Nat
+    (mergeWithBagComm Nat
+      (insert Nat 4 40 (empty Nat))
+      (insert Nat 1 10 (empty Nat))
+      (pq-merge-bag-comm Nat
+        (insert Nat 4 40 (empty Nat))
+        (insert Nat 1 10 (empty Nat))
+        (insert-inv Nat 4 40 (empty Nat) (empty-inv Nat))
+        (insert-inv Nat 1 10 (empty Nat) (empty-inv Nat))))
+
+def sampleBagMerge-ok : evidence
+  {sampleBagMerge ≡ just (entry 1 10) : Maybe (Entry Nat)} :=
+  refl

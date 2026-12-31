@@ -150,6 +150,15 @@ unspine→Spine (plam _) acc refl = [] , refl , sp-[]
 unspine→Spine (papp _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (coe _ _ _ _) acc refl = [] , refl , sp-[]
 unspine→Spine (hcom _ _ _ _ _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (trunc _) acc refl = [] , refl , sp-[]
+unspine→Spine (tinc _) acc refl = [] , refl , sp-[]
+unspine→Spine (tsquash _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (trec _ _ _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (quot _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (qcls _) acc refl = [] , refl , sp-[]
+unspine→Spine (qeq _ _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (qsquash _ _ _) acc refl = [] , refl , sp-[]
+unspine→Spine (qind _ _ _ _ _ _ _) acc refl = [] , refl , sp-[]
 
 unspine→Spine′ : ∀ {n} {e h : Tm n} {as} → unspine e ≡ (h , as) → Spine h as e
 unspine→Spine′ {e = e} eq with unspine→Spine e [] eq
@@ -299,6 +308,15 @@ ctorSpine-just () | ((plam _) , _)
 ctorSpine-just () | ((papp _ _) , _)
 ctorSpine-just () | ((coe _ _ _ _) , _)
 ctorSpine-just () | ((hcom _ _ _ _ _ _ _) , _)
+ctorSpine-just () | ((trunc _) , _)
+ctorSpine-just () | ((tinc _) , _)
+ctorSpine-just () | ((tsquash _ _ _) , _)
+ctorSpine-just () | ((trec _ _ _ _ _) , _)
+ctorSpine-just () | ((quot _ _) , _)
+ctorSpine-just () | ((qcls _) , _)
+ctorSpine-just () | ((qeq _ _ _ _) , _)
+ctorSpine-just () | ((qsquash _ _ _) , _)
+ctorSpine-just () | ((qind _ _ _ _ _ _ _) , _)
 
 -- Data types dty i p₁ … pₙ.
 dtyArgs : ∀ {n} → Tm n → Maybe (ℕ × List (Tm n))
@@ -355,6 +373,15 @@ dtyArgs-just () | ((plam _) , _)
 dtyArgs-just () | ((papp _ _) , _)
 dtyArgs-just () | ((coe _ _ _ _) , _)
 dtyArgs-just () | ((hcom _ _ _ _ _ _ _) , _)
+dtyArgs-just () | ((trunc _) , _)
+dtyArgs-just () | ((tinc _) , _)
+dtyArgs-just () | ((tsquash _ _ _) , _)
+dtyArgs-just () | ((trec _ _ _ _ _) , _)
+dtyArgs-just () | ((quot _ _) , _)
+dtyArgs-just () | ((qcls _) , _)
+dtyArgs-just () | ((qeq _ _ _ _) , _)
+dtyArgs-just () | ((qsquash _ _ _) , _)
+dtyArgs-just () | ((qind _ _ _ _ _ _ _) , _)
 
 -- `def i` applied to at least one argument.
 defArgs : ∀ {n} → Tm n → Maybe (ℕ × Tm n × List (Tm n))
@@ -412,3 +439,12 @@ defArgs-just () | ((plam _) , _)
 defArgs-just () | ((papp _ _) , _)
 defArgs-just () | ((coe _ _ _ _) , _)
 defArgs-just () | ((hcom _ _ _ _ _ _ _) , _)
+defArgs-just () | ((trunc _) , _)
+defArgs-just () | ((tinc _) , _)
+defArgs-just () | ((tsquash _ _ _) , _)
+defArgs-just () | ((trec _ _ _ _ _) , _)
+defArgs-just () | ((quot _ _) , _)
+defArgs-just () | ((qcls _) , _)
+defArgs-just () | ((qeq _ _ _ _) , _)
+defArgs-just () | ((qsquash _ _ _) , _)
+defArgs-just () | ((qind _ _ _ _ _ _ _) , _)

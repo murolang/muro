@@ -1,6 +1,8 @@
--- path.muro — dependent paths over the Cartesian interval I, and function extensionality.
--- Path types live in spec; interval endpoints, path abstraction, and path
--- application live in evidence and spec, never in run.
+-- path.muro: dependent paths over the Cartesian interval I, function extensionality,
+-- propositional truncation, h-level / Kraus-Hedberg set theory, and walled set-quotients.
+-- Path, Trunc, and Quot types live in spec; interval endpoints, path abstraction, path
+-- application, Kan operations, truncation terms, and set-quotient terms live in evidence
+-- and spec, never in run.
 
 def reflP : evidence Π (-A : Type) → Π (x : A) →
                      {x ≡ x : (_ : I) → A} :=
@@ -122,6 +124,81 @@ def transP_refl_r : evidence Π (-A : Type) → Π (a : A) → Π (b : A) →
   λ (p : {a ≡ b : (_ : I) → A}) →
     λ (y : I) → λ (x : I) → hcom i0 y (λ _ → A) x (λ _ → a) (λ _ → b) (λ k → p @ k)
 
+def transP_sym_r : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+                            Π (p : {a ≡ b : (_ : I) → A}) →
+                            {transP A a b a p (symP A a b p) ≡ reflP A a :
+                              (_ : I) → {a ≡ a : (_ : I) → A}} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (m : I) → λ (j : I) →
+      hcom m i1 (λ _ → A) j
+        (λ _ → a)
+        (λ k → symP A a b p @ k)
+        (λ x → hcom i0 x (λ _ → A) m (λ z → p @ z) (λ _ → a) (λ _ → a))
+
+def shiftP : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+                      Π (p : {a ≡ b : (_ : I) → A}) →
+                      {a ≡ b : (_ : I) → A} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (j : I) → hcom i0 i1 (λ _ → A) j (λ _ → a) (λ k → p @ k) (λ _ → a)
+
+def singlPath : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+                         Π (p : {a ≡ b : (_ : I) → A}) →
+                         {reflP A a ≡ (λ (z : I) → p @ z) :
+                           (m : I) → {a ≡ shiftP A a b p @ m : (_ : I) → A}} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (m : I) → λ (z : I) →
+      hcom i0 z (λ _ → A) m (λ _ → a) (λ k → p @ k) (λ _ → a)
+
+def shiftP_inv : evidence Π (-A : Type) → Π (a : A) → Π (-b : A) →
+                          Π (p : {a ≡ b : (_ : I) → A}) →
+                          {shiftP A a b (shiftP A a b p) ≡ (λ (j : I) → p @ j) :
+                            (_ : I) → {a ≡ b : (_ : I) → A}} :=
+  λ (-A : Type) → λ (a : A) → λ (-b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+    λ (m : I) → λ (j : I) →
+      hcom m i1 (λ _ → A) j
+        (λ _ → a)
+        (λ k → hcom i0 i1 (λ _ → A) k (λ _ → a) (λ z → p @ z) (λ _ → a))
+        (λ x → hcom i0 x (λ _ → A) m (λ _ → a) (λ z → p @ z) (λ _ → a))
+
+def pairPath : evidence Π (-A : Type) → Π (-B : Type) →
+                        Π (-a0 : A) → Π (-a1 : A) →
+                        Π (-b0 : B) → Π (-b1 : B) →
+                        Π (p : {a0 ≡ a1 : (_ : I) → A}) →
+                        Π (q : {b0 ≡ b1 : (_ : I) → B}) →
+                        {(a0, b0) ≡ (a1, b1) : (_ : I) → A × B} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (-a0 : A) → λ (-a1 : A) →
+  λ (-b0 : B) → λ (-b1 : B) →
+  λ (p : {a0 ≡ a1 : (_ : I) → A}) →
+  λ (q : {b0 ≡ b1 : (_ : I) → B}) →
+    λ (i : I) → (p @ i, q @ i)
+
+def pairPath2 : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (-a0 : A) → Π (-a1 : A) →
+                         Π (-b0 : B) → Π (-b1 : B) →
+                         Π (-p0 : {a0 ≡ a1 : (_ : I) → A}) →
+                         Π (-p1 : {a0 ≡ a1 : (_ : I) → A}) →
+                         Π (-q0 : {b0 ≡ b1 : (_ : I) → B}) →
+                         Π (-q1 : {b0 ≡ b1 : (_ : I) → B}) →
+                         Π (sp : {p0 ≡ p1 : (_ : I) → {a0 ≡ a1 : (_ : I) → A}}) →
+                         Π (sq : {q0 ≡ q1 : (_ : I) → {b0 ≡ b1 : (_ : I) → B}}) →
+                         {pairPath A B a0 a1 b0 b1 p0 q0 ≡ pairPath A B a0 a1 b0 b1 p1 q1 :
+                           (_ : I) → {(a0, b0) ≡ (a1, b1) : (_ : I) → A × B}} :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (-a0 : A) → λ (-a1 : A) →
+  λ (-b0 : B) → λ (-b1 : B) →
+  λ (-p0 : {a0 ≡ a1 : (_ : I) → A}) →
+  λ (-p1 : {a0 ≡ a1 : (_ : I) → A}) →
+  λ (-q0 : {b0 ≡ b1 : (_ : I) → B}) →
+  λ (-q1 : {b0 ≡ b1 : (_ : I) → B}) →
+  λ (sp : {p0 ≡ p1 : (_ : I) → {a0 ≡ a1 : (_ : I) → A}}) →
+  λ (sq : {q0 ≡ q1 : (_ : I) → {b0 ≡ b1 : (_ : I) → B}}) →
+    λ (i : I) → λ (j : I) → (sp @ i @ j, sq @ i @ j)
+
 def symP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
                      Π (p : {x ≡ y : (_ : I) → A}) →
                      Π (-q : {x ≡ y : (_ : I) → A}) →
@@ -147,3 +224,610 @@ def transP2 : evidence Π (-A : Type) → Π (-x : A) → Π (-y : A) →
   λ (s1 : {p ≡ q : (_ : I) → {x ≡ y : (_ : I) → A}}) →
   λ (s2 : {q ≡ r : (_ : I) → {x ≡ y : (_ : I) → A}}) →
     transP {x ≡ y : (_ : I) → A} p q r s1 s2
+
+def isProp : spec Π (B : Type) → Type :=
+  λ (B : Type) →
+    Π (x : B) → Π (y : B) → {x ≡ y : (_ : I) → B}
+
+def emptyIsProp : evidence isProp Empty :=
+  λ (x : Empty) →
+    matchEmpty x motive (λ u → Π (y : Empty) → {u ≡ y : (_ : I) → Empty})
+
+def truncEmpty : evidence Π (e : Trunc Empty) → Empty :=
+  λ (e : Trunc Empty) →
+    trec Empty Empty emptyIsProp (λ (x : Empty) → x) e
+
+def truncIsProp : evidence Π (-A : Type) → isProp (Trunc A) :=
+  λ (-A : Type) →
+  λ (x : Trunc A) → λ (y : Trunc A) →
+    λ (i : I) → tsquash x y i
+
+def truncMap : evidence Π (-A : Type) → Π (-B : Type) →
+                        Π (f : A → B) →
+                        Π (e : Trunc A) → Trunc B :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → B) →
+  λ (e : Trunc A) →
+    trec A (Trunc B) (truncIsProp B) (λ (a : A) → tinc (f a)) e
+
+def truncBind : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (f : A → Trunc B) →
+                         Π (e : Trunc A) → Trunc B :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (f : A → Trunc B) →
+  λ (e : Trunc A) →
+    trec A (Trunc B) (truncIsProp B) f e
+
+def truncJoin : evidence Π (-A : Type) →
+                         Π (e : Trunc (Trunc A)) → Trunc A :=
+  λ (-A : Type) →
+  λ (e : Trunc (Trunc A)) →
+    trec (Trunc A) (Trunc A) (truncIsProp A) (λ (x : Trunc A) → x) e
+
+def truncPair : evidence Π (-A : Type) → Π (-B : Type) →
+                         Π (ea : Trunc A) → Π (eb : Trunc B) →
+                         Trunc (A × B) :=
+  λ (-A : Type) → λ (-B : Type) →
+  λ (ea : Trunc A) → λ (eb : Trunc B) →
+    trec A (Trunc (A × B)) (truncIsProp (A × B))
+      (λ (a : A) →
+        trec B (Trunc (A × B)) (truncIsProp (A × B))
+          (λ (b : B) → tinc (a, b))
+          eb)
+      ea
+
+def isContr : spec Π (B : Type) → Type :=
+  λ (B : Type) →
+    B × isProp B
+
+def isSet : spec Π (B : Type) → Type :=
+  λ (B : Type) →
+    Π (x : B) → Π (y : B) →
+    Π (p : {x ≡ y : (_ : I) → B}) →
+    Π (q : {x ≡ y : (_ : I) → B}) →
+    {(λ (i : I) → p @ i) ≡ (λ (i : I) → q @ i) :
+      (_ : I) → {x ≡ y : (_ : I) → B}}
+
+def propIsSet : evidence Π (-A : Type) →
+                         Π (h : isProp A) →
+                         isSet A :=
+  λ (-A : Type) →
+  λ (h : isProp A) →
+  λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → λ (m : I) →
+          hcom s i1 (λ _ → A) m
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (p @ i0) a @ z)
+                (λ z → h a (p @ i0) @ z))
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (q @ i0) b @ z)
+                (λ z → h a (q @ i0) @ z))
+            (λ x →
+              hcom i0 i1 (λ _ → A) s
+                (λ _ → a)
+                (λ z → h (q @ i0) (p @ x) @ z)
+                (λ z → h a (q @ i0) @ z)))
+        (λ s → λ (m : I) →
+          hcom s i1 (λ _ → A) m
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (q @ i0) a @ z)
+                (λ z → h a (q @ i0) @ z))
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (p @ i0) b @ z)
+                (λ z → h a (p @ i0) @ z))
+            (λ x →
+              hcom i0 i1 (λ _ → A) s
+                (λ _ → a)
+                (λ z → h (p @ i0) (q @ x) @ z)
+                (λ z → h a (p @ i0) @ z)))
+        (λ _ → λ (m : I) →
+          hcom i0 i1 (λ _ → A) m
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (p @ i0) a @ z)
+                (λ z → h a (p @ i0) @ z))
+            (λ k →
+              hcom i0 i1 (λ _ → A) k
+                (λ _ → a)
+                (λ z → h (q @ i0) b @ z)
+                (λ z → h a (q @ i0) @ z))
+            (λ _ → a))
+
+def emptyIsSet : evidence isSet Empty :=
+  propIsSet Empty emptyIsProp
+
+def truncIsSet : evidence Π (-A : Type) → isSet (Trunc A) :=
+  λ (-A : Type) →
+    propIsSet (Trunc A) (truncIsProp A)
+
+def constPathAt : evidence Π (-A : Type) →
+                           Π (a : A) → Π (-b : A) →
+                           Π (f : Π (-y : A) → {a ≡ y : (_ : I) → A} → {a ≡ y : (_ : I) → A}) →
+                           Π (p : {a ≡ b : (_ : I) → A}) →
+                           Π (q : {a ≡ b : (_ : I) → A}) →
+                           Π (c : {f b (λ (z : I) → p @ z) ≡ f b (λ (z : I) → q @ z) :
+                                    (_ : I) → {a ≡ b : (_ : I) → A}}) →
+                           {(λ (j : I) → p @ j) ≡ (λ (j : I) → q @ j) :
+                             (_ : I) → {a ≡ b : (_ : I) → A}} :=
+  λ (-A : Type) →
+  λ (a : A) → λ (-b : A) →
+  λ (f : Π (-y : A) → {a ≡ y : (_ : I) → A} → {a ≡ y : (_ : I) → A}) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+  λ (c : {f b (λ (z : I) → p @ z) ≡ f b (λ (z : I) → q @ z) :
+           (_ : I) → {a ≡ b : (_ : I) → A}}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → shiftP_inv A a b p @ s)
+        (λ s → shiftP_inv A a b q @ s)
+        (λ r →
+          shiftP A a b
+            (hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) r
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → f a (reflP A a) @ k)
+                  (λ k → f b (λ (z : I) → p @ z) @ k)
+                  (λ x →
+                    f (shiftP A a b p @ x)
+                      (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → p @ w) (λ _ → a))
+                      @ s))
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → f a (reflP A a) @ k)
+                  (λ k → f b (λ (z : I) → q @ z) @ k)
+                  (λ x →
+                    f (shiftP A a b q @ x)
+                      (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → q @ w) (λ _ → a))
+                      @ s))
+              (λ w → λ (m : I) →
+                hcom i0 i1 (λ _ → A) m
+                  (λ k → f a (reflP A a) @ k)
+                  (λ k → c @ w @ k)
+                  (λ _ → a))))
+
+def constPathIsSet : evidence Π (-A : Type) →
+                              Π (f : Π (-x : A) → Π (-y : A) →
+                                       {x ≡ y : (_ : I) → A} → {x ≡ y : (_ : I) → A}) →
+                              Π (kf : Π (-x : A) → Π (-y : A) →
+                                        Π (u : {x ≡ y : (_ : I) → A}) →
+                                        Π (v : {x ≡ y : (_ : I) → A}) →
+                                        {f x y u ≡ f x y v :
+                                          (_ : I) → {x ≡ y : (_ : I) → A}}) →
+                              isSet A :=
+  λ (-A : Type) →
+  λ (f : Π (-x : A) → Π (-y : A) →
+           {x ≡ y : (_ : I) → A} → {x ≡ y : (_ : I) → A}) →
+  λ (kf : Π (-x : A) → Π (-y : A) →
+            Π (u : {x ≡ y : (_ : I) → A}) →
+            Π (v : {x ≡ y : (_ : I) → A}) →
+            {f x y u ≡ f x y v :
+              (_ : I) → {x ≡ y : (_ : I) → A}}) →
+  λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → shiftP_inv A a b p @ s)
+        (λ s → shiftP_inv A a b q @ s)
+        (λ r →
+          shiftP A a b
+            (hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) r
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → f a a (reflP A a) @ k)
+                  (λ k → f a b (λ (z : I) → p @ z) @ k)
+                  (λ x →
+                    f a (shiftP A a b p @ x)
+                      (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → p @ w) (λ _ → a))
+                      @ s))
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → f a a (reflP A a) @ k)
+                  (λ k → f a b (λ (z : I) → q @ z) @ k)
+                  (λ x →
+                    f a (shiftP A a b q @ x)
+                      (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → q @ w) (λ _ → a))
+                      @ s))
+              (λ w → λ (m : I) →
+                hcom i0 i1 (λ _ → A) m
+                  (λ k → f a a (reflP A a) @ k)
+                  (λ k → kf a b (λ (z : I) → p @ z) (λ (z : I) → q @ z) @ w @ k)
+                  (λ _ → a))))
+
+def truncPathIsSet : evidence Π (-A : Type) →
+                              Π (decode : Π (-x : A) → Π (-y : A) →
+                                            Trunc {x ≡ y : (_ : I) → A} →
+                                            {x ≡ y : (_ : I) → A}) →
+                              isSet A :=
+  λ (-A : Type) →
+  λ (decode : Π (-x : A) → Π (-y : A) →
+                Trunc {x ≡ y : (_ : I) → A} →
+                {x ≡ y : (_ : I) → A}) →
+  λ (a : A) → λ (b : A) →
+  λ (p : {a ≡ b : (_ : I) → A}) →
+  λ (q : {a ≡ b : (_ : I) → A}) →
+    λ (t : I) →
+      hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) t
+        (λ s → shiftP_inv A a b p @ s)
+        (λ s → shiftP_inv A a b q @ s)
+        (λ r →
+          shiftP A a b
+            (hcom i0 i1 (λ _ → {a ≡ b : (_ : I) → A}) r
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → decode a a (tinc (reflP A a)) @ k)
+                  (λ k → decode a b (tinc (λ (z : I) → p @ z)) @ k)
+                  (λ x →
+                    decode a (shiftP A a b p @ x)
+                      (tinc (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → p @ w) (λ _ → a)))
+                      @ s))
+              (λ s → λ (m : I) →
+                hcom s i1 (λ _ → A) m
+                  (λ k → decode a a (tinc (reflP A a)) @ k)
+                  (λ k → decode a b (tinc (λ (z : I) → q @ z)) @ k)
+                  (λ x →
+                    decode a (shiftP A a b q @ x)
+                      (tinc (λ (z : I) → hcom i0 z (λ _ → A) x (λ _ → a) (λ w → q @ w) (λ _ → a)))
+                      @ s))
+              (λ w → λ (m : I) →
+                hcom i0 i1 (λ _ → A) m
+                  (λ k → decode a a (tinc (reflP A a)) @ k)
+                  (λ k →
+                    decode a b
+                      (tsquash (tinc (λ (z : I) → p @ z)) (tinc (λ (z : I) → q @ z)) w)
+                      @ k)
+                  (λ _ → a))))
+
+def hasPropPaths : spec Π (D : Type) → Type :=
+  λ (D : Type) →
+    Π (-x : D) → Π (-y : D) → isProp {x ≡ y : (_ : I) → D}
+
+def propPathsIsSet : evidence Π (-D : Type) →
+                              Π (hp : hasPropPaths D) →
+                              isSet D :=
+  λ (-D : Type) →
+  λ (hp : hasPropPaths D) →
+  λ (x : D) → λ (y : D) →
+  λ (p : {x ≡ y : (_ : I) → D}) →
+  λ (q : {x ≡ y : (_ : I) → D}) →
+    hp x y (λ (i : I) → p @ i) (λ (i : I) → q @ i)
+
+def propPathsPathIsSet : evidence Π (-D : Type) →
+                                  Π (hp : hasPropPaths D) →
+                                  Π (-x : D) → Π (-y : D) →
+                                  isSet {x ≡ y : (_ : I) → D} :=
+  λ (-D : Type) →
+  λ (hp : hasPropPaths D) →
+  λ (-x : D) → λ (-y : D) →
+    propIsSet {x ≡ y : (_ : I) → D} (hp x y)
+
+def applyIsSet : evidence Π (-C : Type) →
+                          Π (h : isSet C) →
+                          Π (x : C) → Π (y : C) →
+                          Π (p : {x ≡ y : (_ : I) → C}) →
+                          Π (q : {x ≡ y : (_ : I) → C}) →
+                          {(λ (i : I) → p @ i) ≡ (λ (i : I) → q @ i) :
+                            (_ : I) → {x ≡ y : (_ : I) → C}} :=
+  λ (-C : Type) →
+  λ (h : isSet C) →
+  λ (x : C) → λ (y : C) →
+  λ (p : {x ≡ y : (_ : I) → C}) →
+  λ (q : {x ≡ y : (_ : I) → C}) →
+    h x y p q
+
+def quotEqPath : evidence Π (-A : Type) →
+                          Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                          Π (a : A) → Π (b : A) →
+                          Π (rel : R a b) →
+                          {qcls a ≡ qcls b : (_ : I) → Quot A R} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (a : A) → λ (b : A) →
+  λ (rel : R a b) →
+    λ (i : I) → qeq a b rel i
+
+def quotPathIsProp : evidence Π (-A : Type) →
+                              Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                              Π (-x : Quot A R) → Π (-y : Quot A R) →
+                              isProp {x ≡ y : (_ : I) → Quot A R} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-x : Quot A R) → λ (-y : Quot A R) →
+  λ (p : {x ≡ y : (_ : I) → Quot A R}) →
+  λ (q : {x ≡ y : (_ : I) → Quot A R}) →
+    λ (i : I) → qsquash p q i
+
+def quotIsSet : evidence Π (-A : Type) →
+                         Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                         isSet (Quot A R) :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (x : Quot A R) → λ (y : Quot A R) →
+  λ (p : {x ≡ y : (_ : I) → Quot A R}) →
+  λ (q : {x ≡ y : (_ : I) → Quot A R}) →
+    λ (i : I) → qsquash (λ (j : I) → p @ j) (λ (j : I) → q @ j) i
+
+def qrec : evidence Π (-A : Type) →
+                    Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                    Π (-C : Type) →
+                    Π (h : isSet C) →
+                    Π (f : A → C) →
+                    Π (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+                                {f a ≡ f b : (_ : I) → C}) →
+                    Π (e : Quot A R) → C :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-C : Type) →
+  λ (h : isSet C) →
+  λ (f : A → C) →
+  λ (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+              {f a ≡ f b : (_ : I) → C}) →
+  λ (e : Quot A R) →
+    qind A R (λ (_ : Quot A R) → C)
+      (λ (_ : Quot A R) → h)
+      f
+      (λ (a : A) → λ (b : A) → λ (rel : R a b) →
+        λ (i : I) → resp a b rel @ i)
+      e
+
+def qrec_path : evidence Π (-A : Type) →
+                         Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                         Π (-C : Type) →
+                         Π (h : isSet C) →
+                         Π (f : A → C) →
+                         Π (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+                                     {f a ≡ f b : (_ : I) → C}) →
+                         Π (a : A) → Π (b : A) →
+                         Π (rel : R a b) →
+                         {f a ≡ f b : (_ : I) → C} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-C : Type) →
+  λ (h : isSet C) →
+  λ (f : A → C) →
+  λ (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+              {f a ≡ f b : (_ : I) → C}) →
+  λ (a : A) → λ (b : A) →
+  λ (rel : R a b) →
+    λ (i : I) → qrec A R C h f resp (qeq a b rel i)
+
+def qrec_qeq : evidence Π (-A : Type) →
+                        Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                        Π (-C : Type) →
+                        Π (h : isSet C) →
+                        Π (f : A → C) →
+                        Π (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+                                    {f a ≡ f b : (_ : I) → C}) →
+                        Π (a : A) → Π (b : A) →
+                        Π (rel : R a b) →
+                        {(λ (i : I) → qrec A R C h f resp (qeq a b rel i)) ≡
+                         (λ (i : I) → resp a b rel @ i) :
+                           (_ : I) → {f a ≡ f b : (_ : I) → C}} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-C : Type) →
+  λ (h : isSet C) →
+  λ (f : A → C) →
+  λ (resp : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+              {f a ≡ f b : (_ : I) → C}) →
+  λ (a : A) → λ (b : A) →
+  λ (rel : R a b) →
+    applyIsSet C h (f a) (f b)
+      (qrec_path A R C h f resp a b rel)
+      (resp a b rel)
+
+def quotMap : evidence Π (-A : Type) →
+                       Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                       Π (-B : Type) →
+                       Π (-S : Π (_ : B) → Π (_ : B) → Type) →
+                       Π (f : A → B) →
+                       Π (step : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+                                   S (f a) (f b)) →
+                       Π (e : Quot A R) → Quot B S :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-B : Type) →
+  λ (-S : Π (_ : B) → Π (_ : B) → Type) →
+  λ (f : A → B) →
+  λ (step : Π (a : A) → Π (b : A) → Π (rel : R a b) →
+              S (f a) (f b)) →
+  λ (e : Quot A R) →
+    qrec A R (Quot B S)
+      (quotIsSet B S)
+      (λ (a : A) → qcls (f a))
+      (λ (a : A) → λ (b : A) → λ (rel : R a b) →
+        quotEqPath B S (f a) (f b) (step a b rel))
+      e
+
+def wrapHcomP : evidence Π (-D : Type) →
+                         Π (x : D) → Π (y : D) →
+                         Π (p : {x ≡ y : (_ : I) → D}) →
+                         {x ≡ y : (_ : I) → D} :=
+  λ (-D : Type) →
+  λ (x : D) → λ (y : D) →
+  λ (p : {x ≡ y : (_ : I) → D}) →
+    λ (j : I) → hcom i1 i0 (λ _ → D) j (λ _ → x) (λ _ → y) (λ m → p @ m)
+
+def quotFill1 : evidence Π (-A : Type) →
+                         Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                         Π (-D : Type) →
+                         Π (g : Quot A R → D) →
+                         Π (k : Quot A R → D) →
+                         Π (a : A) → Π (b : A) →
+                         Π (rel : R a b) →
+                         Π (fa : {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+                         {g (qcls b) ≡ k (qcls b) : (_ : I) → D} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-D : Type) →
+  λ (g : Quot A R → D) →
+  λ (k : Quot A R → D) →
+  λ (a : A) → λ (b : A) →
+  λ (rel : R a b) →
+  λ (fa : {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+    λ (j : I) →
+      hcom i0 i1 (λ _ → D) j
+        (λ s → g (qeq a b rel s))
+        (λ s → k (qeq a b rel s))
+        (λ m → fa @ m)
+
+def quotRespSquare : evidence Π (-A : Type) →
+                              Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                              Π (-D : Type) →
+                              Π (hp : hasPropPaths D) →
+                              Π (g : Quot A R → D) →
+                              Π (k : Quot A R → D) →
+                              Π (a : A) → Π (b : A) →
+                              Π (rel : R a b) →
+                              Π (fa : {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+                              Π (fb : {g (qcls b) ≡ k (qcls b) : (_ : I) → D}) →
+                              {wrapHcomP D (g (qcls a)) (k (qcls a)) fa ≡
+                               wrapHcomP D (g (qcls b)) (k (qcls b)) fb :
+                                 (i : I) → {g (qeq a b rel i) ≡ k (qeq a b rel i) : (_ : I) → D}} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-D : Type) →
+  λ (hp : hasPropPaths D) →
+  λ (g : Quot A R → D) →
+  λ (k : Quot A R → D) →
+  λ (a : A) → λ (b : A) →
+  λ (rel : R a b) →
+  λ (fa : {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+  λ (fb : {g (qcls b) ≡ k (qcls b) : (_ : I) → D}) →
+    λ (i : I) → λ (j : I) →
+      hcom i1 i0 (λ _ → D) j
+        (λ r →
+          hcom i0 r (λ _ → D) i
+            (λ _ → g (qcls a))
+            (λ _ → g (qcls b))
+            (λ s → g (qeq a b rel s)))
+        (λ r →
+          hcom i0 r (λ _ → D) i
+            (λ _ → k (qcls a))
+            (λ _ → k (qcls b))
+            (λ s → k (qeq a b rel s)))
+        (λ m →
+          hcom i0 i1 (λ _ → D) i
+            (λ _ → fa @ m)
+            (λ t →
+              hp (g (qcls b)) (k (qcls b))
+                (quotFill1 A R D g k a b rel fa)
+                (λ (z : I) → fb @ z)
+                @ t @ m)
+            (λ s →
+              hcom i0 s (λ _ → D) m
+                (λ w → g (qeq a b rel w))
+                (λ w → k (qeq a b rel w))
+                (λ u → fa @ u)))
+
+def quotIndPath : evidence Π (-A : Type) →
+                           Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                           Π (-D : Type) →
+                           Π (hp : hasPropPaths D) →
+                           Π (g : Quot A R → D) →
+                           Π (k : Quot A R → D) →
+                           Π (f : Π (a : A) → {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+                           Π (e : Quot A R) →
+                           {g e ≡ k e : (_ : I) → D} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-D : Type) →
+  λ (hp : hasPropPaths D) →
+  λ (g : Quot A R → D) →
+  λ (k : Quot A R → D) →
+  λ (f : Π (a : A) → {g (qcls a) ≡ k (qcls a) : (_ : I) → D}) →
+  λ (e : Quot A R) →
+    qind A R (λ (z : Quot A R) → {g z ≡ k z : (_ : I) → D})
+      (λ (z : Quot A R) → propPathsPathIsSet D hp (g z) (k z))
+      (λ (a : A) → wrapHcomP D (g (qcls a)) (k (qcls a)) (f a))
+      (λ (a : A) → λ (b : A) → λ (rel : R a b) →
+        quotRespSquare A R D hp g k a b rel (f a) (f b))
+      e
+
+def quotMap2 : evidence Π (-A : Type) →
+                        Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                        Π (-B : Type) →
+                        Π (-S : Π (_ : B) → Π (_ : B) → Type) →
+                        Π (-C : Type) →
+                        Π (-T : Π (_ : C) → Π (_ : C) → Type) →
+                        Π (op : A → B → C) →
+                        Π (stepL : Π (a1 : A) → Π (a2 : A) → Π (b : B) →
+                                     Π (_ : R a1 a2) → T (op a1 b) (op a2 b)) →
+                        Π (stepR : Π (a : A) → Π (b1 : B) → Π (b2 : B) →
+                                     Π (_ : S b1 b2) → T (op a b1) (op a b2)) →
+                        Π (ea : Quot A R) →
+                        Π (eb : Quot B S) →
+                        Quot C T :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-B : Type) →
+  λ (-S : Π (_ : B) → Π (_ : B) → Type) →
+  λ (-C : Type) →
+  λ (-T : Π (_ : C) → Π (_ : C) → Type) →
+  λ (op : A → B → C) →
+  λ (stepL : Π (a1 : A) → Π (a2 : A) → Π (b : B) →
+               Π (_ : R a1 a2) → T (op a1 b) (op a2 b)) →
+  λ (stepR : Π (a : A) → Π (b1 : B) → Π (b2 : B) →
+               Π (_ : S b1 b2) → T (op a b1) (op a b2)) →
+  λ (ea : Quot A R) →
+  λ (eb : Quot B S) →
+    qrec A R (Quot C T)
+      (quotIsSet C T)
+      (λ (a : A) → quotMap B S C T (op a) (stepR a) eb)
+      (λ (a1 : A) → λ (a2 : A) → λ (ra : R a1 a2) →
+        quotIndPath B S (Quot C T)
+          (quotPathIsProp C T)
+          (λ (zb : Quot B S) → quotMap B S C T (op a1) (stepR a1) zb)
+          (λ (zb : Quot B S) → quotMap B S C T (op a2) (stepR a2) zb)
+          (λ (b : B) → quotEqPath C T (op a1 b) (op a2 b) (stepL a1 a2 b ra))
+          eb)
+      ea
+
+def quotIndPath2 : evidence Π (-A : Type) →
+                            Π (-R : Π (_ : A) → Π (_ : A) → Type) →
+                            Π (-B : Type) →
+                            Π (-S : Π (_ : B) → Π (_ : B) → Type) →
+                            Π (-D : Type) →
+                            Π (hp : hasPropPaths D) →
+                            Π (g : Quot A R → Quot B S → D) →
+                            Π (k : Quot A R → Quot B S → D) →
+                            Π (f : Π (a : A) → Π (b : B) →
+                                     {g (qcls a) (qcls b) ≡ k (qcls a) (qcls b) : (_ : I) → D}) →
+                            Π (ea : Quot A R) →
+                            Π (eb : Quot B S) →
+                            {g ea eb ≡ k ea eb : (_ : I) → D} :=
+  λ (-A : Type) →
+  λ (-R : Π (_ : A) → Π (_ : A) → Type) →
+  λ (-B : Type) →
+  λ (-S : Π (_ : B) → Π (_ : B) → Type) →
+  λ (-D : Type) →
+  λ (hp : hasPropPaths D) →
+  λ (g : Quot A R → Quot B S → D) →
+  λ (k : Quot A R → Quot B S → D) →
+  λ (f : Π (a : A) → Π (b : B) →
+           {g (qcls a) (qcls b) ≡ k (qcls a) (qcls b) : (_ : I) → D}) →
+  λ (ea : Quot A R) →
+  λ (eb : Quot B S) →
+    quotIndPath A R D hp
+      (λ (za : Quot A R) → g za eb)
+      (λ (za : Quot A R) → k za eb)
+      (λ (a : A) →
+        quotIndPath B S D hp
+          (λ (zb : Quot B S) → g (qcls a) zb)
+          (λ (zb : Quot B S) → k (qcls a) zb)
+          (λ (b : B) → f a b)
+          eb)
+      ea

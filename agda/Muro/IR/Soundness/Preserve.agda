@@ -666,6 +666,15 @@ nil-inv {ty = plam _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = papp _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = coe _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 nil-inv {ty = hcom _ _ _ _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = ty@(trunc _)} rec σ eq = nil-goal (ok-inj eq)
+nil-inv {ty = tinc _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = tsquash _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = trec _ _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = ty@(quot _ _)} rec σ eq = nil-goal (ok-inj eq)
+nil-inv {ty = qcls _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = qeq _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = qsquash _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
+nil-inv {ty = qind _ _ _ _ _ _ _} rec σ eq = ⊥-elim (fail≢ok eq)
 
 ------------------------------------------------------------------------
 -- Spines. `collect` puts the first source argument at the head.

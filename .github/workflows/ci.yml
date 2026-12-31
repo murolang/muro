@@ -526,12 +526,14 @@ jobs:
 
   agda:
     name: Agda 2.8.0
-    # Agda waits for Elixir, so Elixir (and the Hex publish on main) gets
-    # a runner first instead of queueing behind an hours-long Agda check.
-    # Runs unless the changes job decided `false`. If that job fails, its
-    # output is empty and Agda still runs rather than being skipped. A
-    # failed Elixir job does not skip Agda.
-    needs: [changes, elixir]
+    # Agda waits for Elixir and for Hex and tag (publish) on main, so
+    # Elixir and the publish get the runner first instead of queueing
+    # behind an hours-long Agda check. Runs unless the changes job decided
+    # `false`. If that job fails, its output is empty and Agda still runs
+    # rather than being skipped. A failed Elixir or publish job, or a
+    # skipped publish job (on pull requests and manual runs), does not
+    # skip Agda.
+    needs: [changes, elixir, publish]
     if: ${{ !cancelled() && needs.changes.outputs.agda != 'false' }}
     runs-on: ${{ vars.CI_RUNNER }}
     # Muro.Soundness typechecks one large mutual block. On a 16 GB runner
@@ -655,7 +657,7 @@ jobs:
     # workflows other than .github/workflows/ci.yml. Pushes to main and
     # manual runs always set agree=true. If the changes job fails, its
     # output is empty and this job still runs. `make agda-agree` passes
-    # `--jobs 2`.
+    # `--jobs 3`.
     needs: [changes, elixir, agda]
     if: >-
       ${{ !cancelled() && needs.changes.outputs.elixir != 'false' &&
@@ -663,7 +665,7 @@ jobs:
       (needs.elixir.result == 'success' || needs.elixir.result == 'skipped') &&
       (needs.agda.result == 'success' || needs.agda.result == 'skipped') }}
     runs-on: ${{ vars.CI_RUNNER }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -851,13 +853,15 @@ jobs:
 
       # The emit digest is raw bytes where the bytes agree, and a parsed
       # image, comments kept, for the state machine and the OTP image.
+      # BEAM compiler shape tests also compile fixtures on this Elixir
+      # and OTP pair and compare against recorded Core Erlang fixtures.
       # This matrix is Elixir 1.18 and 1.20. The Elixir job runs the same
-      # test on 1.20.
-      - name: Emit digest on this Elixir
+      # tests on 1.20 / OTP 29.
+      - name: Emit digest and BEAM compiler shapes on this Elixir
         working-directory: ${{ github.workspace }}
         run: |
           mix deps.get
-          mix test --warnings-as-errors test/muro_emit_examples_test.exs
+          mix test --warnings-as-errors test/muro_emit_examples_test.exs test/muro_beam_compiler_shapes_test.exs
 
   # Runs only when a pull request touches nothing but documentation, so
   # the Elixir and muro_visor jobs are skipped. Several tests read the

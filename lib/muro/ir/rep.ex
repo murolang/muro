@@ -520,6 +520,7 @@ defmodule Muro.IR.Rep do
   defp fault({:match, s, lay, arms}, env, book, ctx) when is_list(arms),
     do: match_fault(s, lay, arms, env, book, ctx)
 
+  defp fault({:gfold2, _}, _env, _book, _ctx), do: nil
   defp fault(t, env, book, ctx) when is_tuple(t), do: children_fault(t, env, book, ctx)
   defp fault(_t, _env, _book, _ctx), do: nil
 
@@ -573,6 +574,8 @@ defmodule Muro.IR.Rep do
   defp contains_unboxed_opt?(book, {:opt, pay}) do
     unboxed_payload?(book, pay) or contains_unboxed_opt?(book, pay)
   end
+
+  defp contains_unboxed_opt?(_book, {:gfold2, _}), do: false
 
   defp contains_unboxed_opt?(book, t) when is_tuple(t) do
     Enum.any?(Tuple.to_list(t), &contains_unboxed_opt?(book, &1))

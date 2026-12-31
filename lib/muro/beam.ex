@@ -5,7 +5,7 @@ defmodule Muro.Beam do
   `code_change/3`) under OTP semantics.
   """
 
-  alias Muro.Beam.{Explorer, Lower, Reader, Spec}
+  alias Muro.Beam.{Explorer, Lower, Reader, Spec, World}
 
   @doc "Default checker and normalization fuel for BEAM lowering."
   def default_fuel, do: Lower.default_fuel()
@@ -53,8 +53,20 @@ defmodule Muro.Beam do
   """
   def check_spec(beam_paths, spec, opts \\ [])
       when is_list(beam_paths) and beam_paths != [] and is_map(spec) do
-    with {:ok, lowered, upgrade_to} <- load_targets(beam_paths, spec, opts) do
-      Explorer.check(lowered, spec, Keyword.put(opts, :upgrade_to, upgrade_to))
+    if is_list(Map.get(spec, :servers)) do
+      file = Map.get(spec, :file, "spec")
+
+      if not is_nil(opts[:to]) or not is_nil(Map.get(spec, :upgrade)) do
+        {:error, "#{file}: hot upgrade with several servers is not supported"}
+      else
+        with {:ok, books} <- load_server_books(beam_paths, spec, opts) do
+          World.check_multi(books, spec, opts)
+        end
+      end
+    else
+      with {:ok, lowered, upgrade_to} <- load_targets(beam_paths, spec, opts) do
+        Explorer.check(lowered, spec, Keyword.put(opts, :upgrade_to, upgrade_to))
+      end
     end
   end
 
@@ -94,6 +106,31 @@ defmodule Muro.Beam do
 
         {:error,
          "#{file}: spec declares :upgrade, but no upgrade target was given (pass --to FILE.beam, or pass multiple .beam files with upgrade: %{module: ...})"}
+    end
+  end
+
+  defp load_server_books(paths, spec, opts) do
+    file = Map.get(spec, :file, "spec")
+
+    with {:ok, irs} <- read_all(paths) do
+      mods = spec.servers |> Enum.map(& &1.module) |> Enum.uniq()
+
+      Enum.reduce_while(mods, {:ok, %{}}, fn mod, {:ok, acc} ->
+        case Enum.find(irs, &(&1.module == mod)) do
+          nil ->
+            names = Enum.map_join(irs, ", ", &Reader.format_module(&1.module))
+
+            {:halt,
+             {:error,
+              "#{file}: spec names module #{Reader.format_module(mod)}, not found among loaded BEAM files (#{names})"}}
+
+          ir ->
+            case Lower.lower(ir, opts) do
+              {:ok, lowered} -> {:cont, {:ok, Map.put(acc, mod, lowered)}}
+              {:error, _} = err -> {:halt, err}
+            end
+        end
+      end)
     end
   end
 

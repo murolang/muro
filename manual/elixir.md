@@ -29,7 +29,7 @@ For committed modules in a Mix project, declare your books in `muro.exs` (or und
 
 ```elixir
 [
-  muro: "0.29.17",
+  muro: "0.29.50",
   modules: [
     {"priv/muro/rounding.muro", MyApp.Billing.Rounding, "lib/my_app/billing/rounding.ex"},
     {"priv/muro/ping.muro", MyApp.PingOtp, "lib/my_app/ping_otp.ex", [kind: :otp]}
@@ -52,7 +52,7 @@ iex -S mix
 IO.puts(src)
 ```
 
-`Muro.emit_file/2` parses, checks (with the prelude in scope), then emits. If the book does not check, you get the error and no module. A prelude `run` the file calls is emitted as `defp`. One the file does not call is left out. The file's own `run` definitions are unchanged. A book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Word` from the emitted module. Compiling that module needs a muro dependency. The archive does not supply it. See [Machine numbers](machine.md).
+`Muro.emit_file/2` parses, checks (with the prelude in scope), then emits. If the book does not check, you get the error and no module. A prelude `run` the file calls is emitted as `defp`. One the file does not call is left out. A book that uses `U8`, `U32`, `U64`, or `I64` calls `Muro.Word` from the emitted module. A `gfold2` run from `std:gpu.muro` lowers to nested loops calling `Muro.F32` in `j = 0..n - 1` order (while other `F32` operator runs stay commented out). Compiling a module that calls `Muro.Word` or `Muro.F32` needs a muro dependency. The archive does not supply it. See [Machine numbers](machine.md).
 
 The generated file starts with:
 
@@ -100,6 +100,8 @@ mix muro.emit examples/located.muro --backend otp
 ```
 
 That writes `examples/located_otp.ex`. The module is `LocatedOtp`. `read stay pong : ping-home at home` is `LocatedOtp.Pong.start/1`, and `read cross pong-away : ping-home at away` is `LocatedOtp.PongAway.start/1`. Both take the peer pid. Both receive a nat and send `1`, then stop with `:normal` at local finish. `start/1` on the child calls `start/2` and is not paired. `pong-poly`, `pong-poly-away`, and `pong-done` are that same exchange, as `PongPoly`, `PongPolyAway`, and `PongDone`. `left-open` is `LeftOpen`. It sends `0` and stops with `{:shutdown, :abandon}`. `Pong` stays at `home` and `PongAway` crosses at `away`. A process name whose function spelling is plain snake case (lowercase words of letters and digits joined by single underscores) camelizes, so `pong` is `Pong`, `foo_bar` is `FooBar`, and `pong-away` is `PongAway`. Any other name is `M` plus the function spelling. Two aliases that camelize to one name take `_2`. The server talks to one peer either way. The boundary is the call `--node` writes.
+
+A book with a choreography, a place, and a process also gives each process `open/0`, and the parent `introduce/2` and `go/1`. `open/0` starts the process with no peer. `introduce/2` names the peer pid, which may be a pid on another node. `go/1` monitors the process and sends it `:muro_go`. Both roles are introduced before either runs. `examples/two-nodes.muro` is that book. The walkthrough is [Two nodes, one choreography](two-nodes.md).
 
 A meeting starts the two processes it names as each other's peer. Both are running before either takes its first action. Both are paired. A nil buffer keeps the 3-tuple wire and leaves the mailbox unbounded. Completion still waits for the settled handshake. An integer buffer uses the 4-tuple wire and the credit bound.
 

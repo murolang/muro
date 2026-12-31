@@ -16,9 +16,9 @@ defmodule Muro.CLI.Synth do
         name: :on,
         type: :string,
         value: "NAME",
-        default: "traces, when the book defines step",
+        default: "selected from the book (numeric or traces)",
         doc:
-          "The procedure. traces searches the version space of predicate programs on the book's step and the observations that step supports. A book that defines step selects traces when this flag is omitted. A book with no step has no observations to synthesize against. The command refuses it, and the message does not name a flag. The only accepted value is traces. An unknown value is refused, and the message lists the accepted values.",
+          "The procedure. traces searches the version space of predicate programs on the book's step and the observations that step supports. numeric runs CEGAR/CEGIS synthesis for environments with numeric states (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1). A book that defines step selects numeric when it provides the numeric box interface and traces otherwise. A book with no step has no observations to synthesize against. The command refuses it, and the message does not name a flag. An unknown value is refused, and the message lists the accepted values.",
         lines: Muro.Synth.Procedure.accepted()
       },
       %{
@@ -71,7 +71,7 @@ defmodule Muro.CLI.Synth do
       muro synth reads one checked environment and searches a version space of predicate programs. The search calls that book's emitted step. A program that misses an observation is dropped. The smallest program that matches every observation is the policy the result book deploys, and eval runs it. A score does not decide who survives. The checker sees that policy and, when the environment defines it, the homomorphism of the ranking that reads the policy. It does not see the search. Exit 0 is that checked homomorphism.
       """),
       Muro.CLI.Text.prose("""
-      --on names the procedure. traces is the version-space search. It is the only accepted value. A book that defines step selects traces when --on is omitted. The observations are the ones that step supports. A book with no step has no observations to synthesize against. The command refuses it, and the message does not name a flag. An unknown value is refused, and the message lists the accepted values.
+      --on names the procedure. Accepted values are numeric and traces. traces is the version-space search on finite observations. numeric runs CEGAR/CEGIS synthesis over linear features for numeric environments (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1). When --on is omitted, a numeric environment selects numeric and any other book defining step selects traces. A book with no step has no observations to synthesize against. The command refuses it, and the message does not name a flag. An unknown value is refused, and the message lists the accepted values.
       """),
       Muro.CLI.Text.section(
         "USAGE",
@@ -155,23 +155,37 @@ defmodule Muro.CLI.Synth do
         {:exit, 2, "", ["#{out} already exists"]}
 
       true ->
-        case Muro.Synth.Procedure.select(path, fuel) do
+        case resolve_procedure(on, path, fuel) do
           {:error, :book, message} ->
             {:exit, 2, "", [message, "refusing to synthesize from a book that does not check"]}
 
           {:error, :usage, message} ->
             {:exit, 2, "", [message]}
 
-          {:ok, Muro.Synth.Procedure.Traces} ->
-            search(path, out, oracle, depth, fuel, opts, hooks)
+          {:ok, Muro.Synth.Procedure.Traces, _book} ->
+            search_traces(path, out, oracle, depth, fuel, opts, hooks)
+
+          {:ok, Muro.Synth.Procedure.Numeric, book} ->
+            search_numeric(path, book, out, depth, fuel, opts, hooks)
         end
+    end
+  end
+
+  defp resolve_procedure(nil, path, fuel) do
+    Muro.Synth.Procedure.select_book(path, fuel)
+  end
+
+  defp resolve_procedure(name, path, fuel) when is_binary(name) do
+    with {:ok, mod} <- Muro.Synth.Procedure.fetch(name),
+         {:ok, _auto, book} <- Muro.Synth.Procedure.select_book(path, fuel) do
+      {:ok, mod, book}
     end
   end
 
   defp accepted_on?(nil), do: true
   defp accepted_on?(name) when is_binary(name), do: name in Muro.Synth.Procedure.accepted()
 
-  defp search(path, out, oracle, depth, fuel, opts, hooks) do
+  defp search_traces(path, out, oracle, depth, fuel, opts, hooks) do
     # Printed on standard output, the book is saved in the current
     # directory, so the import is relative to that directory. `--out`
     # is relative to the file that was written.
@@ -181,6 +195,41 @@ defmodule Muro.CLI.Synth do
         else: File.cwd!()
 
     case Muro.Synth.Procedure.Traces.run(path, loop_opts(oracle, depth, fuel, anchor, hooks)) do
+      {:error, :book, message} ->
+        {:exit, 2, "", [message, "refusing to synthesize from a book that does not check"]}
+
+      {:error, :usage, message} ->
+        {:exit, 2, "", [message]}
+
+      {:error, :storage, message} ->
+        {:exit, 2, "", [message]}
+
+      {:ok, result} ->
+        present(result, out, Keyword.get(opts, :json, false), hooks)
+    end
+  end
+
+  defp search_numeric(path, book, out, depth, fuel, opts, hooks) do
+    anchor =
+      if is_binary(out),
+        do: Path.dirname(Path.expand(out)),
+        else: File.cwd!()
+
+    regen_cmd =
+      if is_binary(out) and Path.type(path) == :relative and Path.type(out) == :relative do
+        "mix muro.synth #{path} --on numeric --out #{out}"
+      else
+        nil
+      end
+
+    numeric_opts =
+      [depth: depth, fuel: fuel, book: book, anchor: anchor, regen_cmd: regen_cmd]
+      |> put_hook(:max_coeff, hooks)
+      |> put_hook(:max_splits, hooks)
+      |> put_hook(:max_rounds, hooks)
+      |> put_hook(:max_depth, hooks)
+
+    case Muro.Synth.Procedure.Numeric.run(path, numeric_opts) do
       {:error, :book, message} ->
         {:exit, 2, "", [message, "refusing to synthesize from a book that does not check"]}
 
@@ -245,22 +294,22 @@ defmodule Muro.CLI.Synth do
   # a path created after that check is the same refusal, and it is not
   # truncated. `before_write` lets a test create the path in between.
   defp write_new(path, contents, hooks) do
-    File.mkdir_p!(Path.dirname(path))
+    with :ok <- File.mkdir_p(Path.dirname(path)) do
+      case Keyword.get(hooks, :before_write) do
+        fun when is_function(fun, 1) -> fun.(path)
+        _ -> :ok
+      end
 
-    case Keyword.get(hooks, :before_write) do
-      fun when is_function(fun, 1) -> fun.(path)
-      _ -> :ok
-    end
+      case File.open(path, [:write, :exclusive]) do
+        {:ok, io} ->
+          # The policy book is UTF-8. `IO.write` would refuse Π and λ.
+          # A failed write or close removes the partial file. A retry is
+          # not then refused because the path already exists.
+          Muro.Synth.Book.write_bytes(path, io, contents, hooks)
 
-    case File.open(path, [:write, :exclusive]) do
-      {:ok, io} ->
-        # The policy book is UTF-8. `IO.write` would refuse Π and λ.
-        # A failed write or close removes the partial file. A retry is
-        # not then refused because the path already exists.
-        Muro.Synth.Book.write_bytes(path, io, contents, hooks)
-
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
@@ -291,6 +340,7 @@ defmodule Muro.CLI.Synth do
       |> put_present(:truncated, Map.get(result, :truncated))
       |> put_present(:size, Map.get(result, :size))
       |> put_present(:stop, Map.get(result, :stop))
+      |> put_present(:cegar, Map.get(result, :cegar))
 
     JSON.encode!(payload) <> "\n"
   end
@@ -300,14 +350,31 @@ defmodule Muro.CLI.Synth do
 
   defp program_json(nil), do: nil
 
+  defp program_json({:action, _} = pol), do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:branch, _, _, _} = pol),
+    do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:periodic, _, _} = pol),
+    do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
+  defp program_json({:factored, _, _, _} = pol),
+    do: Muro.Synth.Numeric.Book.render_policy_comment(pol)
+
   defp program_json(programs) when is_list(programs),
     do: Enum.map(programs, &Muro.Synth.render/1)
 
   defp program_json(program), do: Muro.Synth.render(program)
 
   defp cex_json(cex) do
+    carrier = Map.get(cex, :carrier)
+
     %{
-      carrier: Muro.Synth.Term.spell(Map.get(cex, :carrier)),
+      carrier:
+        if(is_list(carrier),
+          do: inspect(carrier, charlists: :as_lists),
+          else: Muro.Synth.Term.spell(carrier)
+        ),
       predicted: Map.get(cex, :predicted),
       oracle: Map.get(cex, :oracle),
       fed: Map.get(cex, :fed),

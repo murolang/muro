@@ -191,6 +191,8 @@ defmodule Muro.IR.Check do
   defp has_closure_form?({:data, _, args}) when is_list(args), do: true
   defp has_closure_form?({:match, _, lay, arms}) when not is_list(lay) and is_list(arms), do: true
 
+  defp has_closure_form?({:gfold2, _}), do: false
+
   defp has_closure_form?(t) when is_tuple(t),
     do: t |> Tuple.to_list() |> Enum.any?(&has_closure_form?/1)
 
@@ -769,6 +771,17 @@ defmodule Muro.IR.Check do
         layout_agree(fun, "bufSwap index", infer(i, env, ctx), :u64) ++ val_err
 
     {ps, es ++ err}
+  end
+
+  defp check_tm({:gfold2, plan}, env, _fun, _ctx) do
+    used = Muro.Emit.Gfold2.used_param_names(plan)
+
+    counts =
+      Enum.reduce(used, %{}, fn name, acc ->
+        if Map.has_key?(env, name), do: Map.put(acc, name, 1), else: acc
+      end)
+
+    {[{:live, counts}], []}
   end
 
   defp check_tm(:abort, _env, _fun, _ctx), do: {[{:dead, %{}}], []}
@@ -1540,6 +1553,10 @@ defmodule Muro.IR.Check do
     end
   end
 
+  defp infer({:gfold2, _plan}, _env, ctx) do
+    if ctx.closures, do: {:data, "Vec", [:f32, :opaque]}, else: {:data, "Vec"}
+  end
+
   defp infer(_, _, _), do: :unknown
 
   defp con_inst_layout(ctx, dname, cname, lays) do
@@ -2049,6 +2066,8 @@ defmodule Muro.IR.Check do
     ["#{fun}: λ #{name} is missing a grade"] ++ ungraded_tm(fun, body)
   end
 
+  defp ungraded_tm(_fun, {:gfold2, _}), do: []
+
   defp ungraded_tm(fun, t) when is_tuple(t) do
     t |> Tuple.to_list() |> Enum.flat_map(&ungraded_tm(fun, &1))
   end
@@ -2162,6 +2181,9 @@ defmodule Muro.IR.Check do
         [a, b]
 
       {:js, _} ->
+        []
+
+      {:gfold2, _} ->
         []
 
       other ->

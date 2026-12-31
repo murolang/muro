@@ -131,6 +131,11 @@ pages:
     title: Elixir
     summary: Elixir modules, order checks (sessions, choreographies, and keyed families), OTP GenServer processes, Mix integration via muro.exs, repr codecs, and C NIFs via elixir_make.
     section: Backends
+  - file: two-nodes.md
+    slug: two-nodes
+    title: Two nodes, one choreography
+    summary: Two BEAM nodes run one buyer and one seller from the same generated GenServer, and the choreography monitor checks the trace.
+    section: Backends
   - file: rust.md
     slug: rust
     title: Rust
@@ -274,7 +279,7 @@ pages:
   - file: mutate.md
     slug: mutate
     title: Mutation
-    summary: mix muro.mutate reports which evidence fails when a run definition changes.
+    summary: mix muro.mutate reports which evidence fails or still checks when run or model evidence definitions change.
     section: Tools
   - file: explorer.md
     slug: explorer
@@ -300,6 +305,11 @@ pages:
     slug: cshrl
     title: CSHRL
     summary: Coinductive symmetric homomorphisms for RL, as a library on params, with environments, their agents, and evidence for a predicate program.
+    section: Tools
+  - file: lower-rust-verified.md
+    slug: lower-rust-verified
+    title: Verified Rust lowering core
+    summary: Syntax-tree to Muro-term translation for the integer and Option Rust subset, written in Muro, proved semantics-preserving against written big-step models, and emitted to Elixir.
     section: Tools
   - file: proofs.md
     slug: proofs

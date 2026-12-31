@@ -236,18 +236,33 @@ defmodule Muro.Emit do
     reset_produce()
     ctx = elixir_emit_context(module, book, path: path)
 
-    %{names: names, codec: codec, extras: extras, class_block: class_block, emitted: emitted} =
-      ctx
+    %{
+      names: names,
+      gfold2_plans: gfold2_plans,
+      codec: codec,
+      extras: extras,
+      class_block: class_block,
+      emitted: emitted,
+      fsm: fsm
+    } = ctx
 
     run_sigs =
       Enum.map(emitted, fn {d, _src} ->
-        {:ok, ty_db} = Ast.to_db(d.type)
-        {erased, arity} = telescope(ty_db, 0, [])
-
         params =
-          0..(arity - 1)//1
-          |> Enum.reject(&(&1 in erased))
-          |> Enum.map(&"x#{&1}")
+          case Map.fetch(gfold2_plans, d.name) do
+            {:ok, gf_plan} ->
+              gf_plan.params
+              |> Enum.with_index()
+              |> Enum.map(fn {_p, i} -> "x#{i}" end)
+
+            :error ->
+              {:ok, ty_db} = Ast.to_db(d.type)
+              {erased, arity} = telescope(ty_db, 0, [])
+
+              0..(arity - 1)//1
+              |> Enum.reject(&(&1 in erased))
+              |> Enum.map(&"x#{&1}")
+          end
 
         %{
           source: d.name,
@@ -272,26 +287,22 @@ defmodule Muro.Emit do
       |> Enum.filter(&String.starts_with?(&1, "def "))
 
     order =
-      if has_protocol?(book) do
-        case Muro.Emit.Fsm.prepare(book, path, []) do
-          {:ok, st} ->
-            used =
-              names
-              |> Map.values()
-              |> MapSet.new()
-              |> MapSet.union(Muro.Emit.Helpers.runs())
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
-              |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+      case fsm do
+        {:ok, st} ->
+          used =
+            names
+            |> Map.values()
+            |> MapSet.new()
+            |> MapSet.union(Muro.Emit.Helpers.runs())
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
 
-            api = Muro.Emit.Fsm.order_api(book, st, used)
-            Muro.Emit.Fsm.order_outline(module, book, st, api)
+          api = Muro.Emit.Fsm.order_api(book, st, used)
+          Muro.Emit.Fsm.order_outline(module, book, st, api)
 
-          {:error, _reason} ->
-            nil
-        end
-      else
-        nil
+        _ ->
+          nil
       end
 
     base_names = [inspect(module) | Enum.map(run_sigs, & &1.name)]
@@ -416,10 +427,20 @@ defmodule Muro.Emit do
   defp elixir_emit_context(module, book, opts) do
     names = elixir_names(book)
     plans = Muro.Emit.FoldFast.plans(book, names)
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
+    drop_internal = Muro.Emit.Gfold2.internal_only_helpers(book, gfold2_plans)
+    book = Muro.Emit.Gfold2.unfold_plan_types(book, gfold2_plans)
     reset_extras()
     put_plans(plans)
-    runs = book |> run_defs() |> called_runs(book, names, plans)
-    emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans)})
+    fsm = prepare_protocol(module, book, opts)
+
+    runs =
+      book
+      |> run_defs()
+      |> Enum.reject(&MapSet.member?(drop_internal, &1.name))
+      |> called_runs(book, names, plans, gfold2_plans, fsm)
+
+    emitted = Enum.map(runs, &{&1, emit_def(&1, book, names, plans, gfold2_plans)})
     class_plans = active_class_plans(plans, runs)
 
     class_block =
@@ -438,18 +459,21 @@ defmodule Muro.Emit do
 
     clashes = kernel_clashes(runs, names)
     codec = Muro.Repr.elixir(book, names)
-    checks = order_checks(module, book, names, clashes, codec, extras, class_block, opts)
+    checks = order_checks(module, book, fsm, names, clashes, codec, extras, class_block)
     emitted = drop_folded_internals(emitted, names, extras_raw, codec, checks)
 
     %{
       names: names,
       plans: plans,
+      gfold2_plans: gfold2_plans,
+      book: book,
       clashes: clashes,
       class_block: class_block,
       extras: extras,
       codec: codec,
       checks: checks,
-      emitted: emitted
+      emitted: emitted,
+      fsm: fsm
     }
   end
 
@@ -465,7 +489,7 @@ defmodule Muro.Emit do
       end
 
     funs = emitted |> Enum.map(&elem(&1, 1)) |> Enum.join("\n\n")
-    inline = inline_attr(emitted, book, names, plans)
+    inline = inline_attr(emitted, ctx.book, names, plans)
 
     source = """
     defmodule #{inspect(module)} do
@@ -495,31 +519,34 @@ defmodule Muro.Emit do
     end
   end
 
-  defp order_checks(module, book, names, clashes, codec, extras, class_block, opts) do
+  defp prepare_protocol(module, book, opts) do
     if has_protocol?(book) do
       path = Keyword.get(opts, :path) || default_book_path(module)
-
-      case Muro.Emit.Fsm.prepare(book, path, Keyword.take(opts, [:root, :book])) do
-        {:ok, st} ->
-          used =
-            names
-            |> Map.values()
-            |> MapSet.new()
-            |> MapSet.union(Muro.Emit.Helpers.runs())
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
-            |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
-
-          Muro.Emit.Fsm.order_checks(module, book, st, names,
-            used: used,
-            kernel_clashes: clashes
-          )
-
-        {:error, _reason} ->
-          ""
-      end
+      Muro.Emit.Fsm.prepare(book, path, Keyword.take(opts, [:root, :book]))
     else
-      ""
+      :none
+    end
+  end
+
+  defp order_checks(module, book, fsm, names, clashes, codec, extras, class_block) do
+    case fsm do
+      {:ok, st} ->
+        used =
+          names
+          |> Map.values()
+          |> MapSet.new()
+          |> MapSet.union(Muro.Emit.Helpers.runs())
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(codec))
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(extras))
+          |> MapSet.union(Muro.Emit.Helpers.Scan.names_in(class_block))
+
+        Muro.Emit.Fsm.order_checks(module, book, st, names,
+          used: used,
+          kernel_clashes: clashes
+        )
+
+      _ ->
+        ""
     end
   end
 
@@ -528,28 +555,36 @@ defmodule Muro.Emit do
   end
 
   # Elixir warns on a private function nothing calls, so an internal run
-  # is written only when the text of an exported run, or of an internal
-  # run already kept, names it. The emitted text decides, not the Muro
-  # body: `rem` written as a host operation no longer calls `remGo`. The
-  # order checks of a session or choreography call runs by name, so that
-  # book keeps every run.
-  defp called_runs(runs, book, names, plans) do
-    {exported, internal} = Enum.split_with(runs, &Map.get(&1, :export, true))
+  # is written only when the text of an exported run, a run called by
+  # the order checks of a session or choreography, or an internal run
+  # already kept names it. The emitted text decides, not the Muro body:
+  # `rem` written as a host operation no longer calls `remGo`.
+  defp called_runs(runs, book, names, plans, gfold2_plans, fsm) do
+    proto_calls =
+      case fsm do
+        {:ok, %{results: results}} -> results
+        _ -> %{}
+      end
 
-    if internal == [] or has_protocol?(book) do
+    {roots, internal} =
+      Enum.split_with(runs, fn r ->
+        Map.get(r, :export, true) or Map.has_key?(proto_calls, r.name)
+      end)
+
+    if internal == [] do
       runs
     else
-      texts = Map.new(runs, &{&1.name, run_text(&1, book, names, plans)})
+      texts = Map.new(runs, &{&1.name, run_text(&1, book, names, plans, gfold2_plans)})
       reset_extras()
-      called = exported |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
+      called = roots |> grow_called(internal, texts, names) |> MapSet.new(& &1.name)
       Enum.filter(runs, &MapSet.member?(called, &1.name))
     end
   end
 
   # The run and the module helpers it brings, such as a fold loop.
-  defp run_text(d, book, names, plans) do
+  defp run_text(d, book, names, plans, gfold2_plans) do
     reset_extras()
-    emit_def(d, book, names, plans) <> "\n" <> extras_source()
+    emit_def(d, book, names, plans, gfold2_plans) <> "\n" <> extras_source()
   end
 
   defp grow_called(called, waiting, texts, names) do
@@ -577,22 +612,228 @@ defmodule Muro.Emit do
     Macro.underscore(raw) <> ".muro"
   end
 
-  defp emit_def(%{name: name} = d, book, names, plans) do
-    case Muro.Emit.F32Refuse.note(d) do
-      {_name, op} ->
-        "# " <> Muro.Emit.F32Refuse.line(:elixir, {name, op})
+  defp emit_def(%{name: name} = d, book, names, plans, gfold2_plans) do
+    case Map.fetch(gfold2_plans, name) do
+      {:ok, gf_plan} ->
+        emit_gfold2_elixir(d, Map.fetch!(names, name), gf_plan)
 
-      nil ->
-        Process.put({__MODULE__, :f32_def}, name)
+      :error ->
+        case Muro.Emit.F32Refuse.note(d) do
+          {_name, op} ->
+            "# " <> Muro.Emit.F32Refuse.line(:elixir, {name, op})
 
-        try do
-          case Muro.Emit.NatPrim.body(d, book) do
-            {:ok, params, src} -> host_def(d, Map.fetch!(names, name), params, src)
-            :error -> checked_def(d, book, names, plans)
-          end
-        after
-          Process.delete({__MODULE__, :f32_def})
+          nil ->
+            Process.put({__MODULE__, :f32_def}, name)
+
+            try do
+              case Muro.Emit.NatPrim.body(d, book) do
+                {:ok, params, src} -> host_def(d, Map.fetch!(names, name), params, src)
+                :error -> checked_def(d, book, names, plans)
+              end
+            after
+              Process.delete({__MODULE__, :f32_def})
+            end
         end
+    end
+  end
+
+  defp emit_gfold2_elixir(d, fun, plan) do
+    note_gfold2()
+    kw = if Map.get(d, :export, true), do: "def", else: "defp"
+
+    used_params = Muro.Emit.Gfold2.used_param_ids(plan)
+
+    param_names =
+      plan.params
+      |> Enum.with_index()
+      |> Enum.map(fn {_p, idx} ->
+        if MapSet.member?(used_params, idx), do: "x#{idx}", else: "_x#{idx}"
+      end)
+
+    param_vars =
+      param_names
+      |> Enum.with_index()
+      |> Map.new(fn {nm, idx} -> {idx, nm} end)
+
+    xs_v = Map.fetch!(param_vars, plan.xs_idx)
+    ys_v = Map.fetch!(param_vars, plan.ys_idx)
+    same_vec? = plan.xs_idx == plan.ys_idx
+
+    step_used = Muro.Emit.Gfold2.used_ids(plan.step)
+    xi_p = elixir_gf_binder(plan.xi_id, step_used)
+    yi_p = elixir_gf_binder(plan.yi_id, step_used)
+    xj_p = elixir_gf_binder(plan.xj_id, step_used)
+    yj_p = elixir_gf_binder(plan.yj_id, step_used)
+    acc_p = elixir_gf_binder(plan.acc_id, step_used)
+
+    zero_src = elixir_gf_expr(plan.zero, param_vars)
+    step_src = elixir_gf_expr(plan.step, param_vars)
+
+    pairs_lines =
+      if same_vec? do
+        [
+          "muro__xs = muro_gfold2_vec(#{xs_v}, [])",
+          "muro__pairs = Enum.map(muro__xs, &{&1, &1})"
+        ]
+      else
+        [
+          "muro__xs = muro_gfold2_vec(#{xs_v}, [])",
+          "muro__ys = muro_gfold2_vec(#{ys_v}, [])",
+          "muro__pairs = Enum.zip(muro__xs, muro__ys)"
+        ]
+      end
+
+    body =
+      (pairs_lines ++
+         [
+           "muro__out =",
+           "  for {#{xi_p}, #{yi_p}} <- muro__pairs do",
+           "    muro__z = #{zero_src}",
+           "    Enum.reduce(muro__pairs, muro__z, fn {#{xj_p}, #{yj_p}}, #{acc_p} ->",
+           "      #{step_src}",
+           "    end)",
+           "  end",
+           "muro_gfold2_build(Enum.reverse(muro__out), 0, :vnil)"
+         ])
+      |> Enum.join("\n")
+
+    "#{kw} #{fun}(#{Enum.join(param_names, ", ")}) do\n#{indent(body, 2)}\nend"
+  end
+
+  defp elixir_gf_binder(id, used) do
+    if MapSet.member?(used, id), do: "muro__gf_#{id}", else: "_muro__gf_#{id}"
+  end
+
+  defp elixir_gf_var(id, pv) do
+    case Map.fetch(pv, id) do
+      {:ok, v} -> v
+      :error -> "muro__gf_#{id}"
+    end
+  end
+
+  defp elixir_gf_expr({:var, id, _ty}, pv), do: elixir_gf_var(id, pv)
+
+  defp elixir_gf_expr({:flit, bits}, _pv) do
+    "0x" <> (bits |> Integer.to_string(16) |> String.pad_leading(8, "0"))
+  end
+
+  defp elixir_gf_expr({:fop1, :fneg, a}, pv), do: "Muro.F32.neg(#{elixir_gf_expr(a, pv)})"
+  defp elixir_gf_expr({:fop1, :frsqrt, a}, pv), do: "Muro.F32.rsqrt(#{elixir_gf_expr(a, pv)})"
+
+  defp elixir_gf_expr({:fop2, op, a, b}, pv) do
+    fn_name =
+      case op do
+        :fadd -> "Muro.F32.add"
+        :fsub -> "Muro.F32.sub"
+        :fmul -> "Muro.F32.mul"
+        :fdiv -> "Muro.F32.div"
+        :fmin -> "Muro.F32.min"
+        :fmax -> "Muro.F32.max"
+      end
+
+    "#{fn_name}(#{elixir_gf_expr(a, pv)}, #{elixir_gf_expr(b, pv)})"
+  end
+
+  defp elixir_gf_expr({:fcmp, :flt, a, b}, pv),
+    do: "Muro.F32.lt(#{elixir_gf_expr(a, pv)}, #{elixir_gf_expr(b, pv)})"
+
+  defp elixir_gf_expr({:fcmp, :fle, a, b}, pv),
+    do: "Muro.F32.le(#{elixir_gf_expr(a, pv)}, #{elixir_gf_expr(b, pv)})"
+
+  defp elixir_gf_expr({:wbool, true}, _pv), do: "true"
+  defp elixir_gf_expr({:wbool, false}, _pv), do: "false"
+  defp elixir_gf_expr({:wlit, _k, n}, _pv), do: Integer.to_string(n)
+
+  defp elixir_gf_expr({:wop1, k, :not, a}, pv) do
+    "Bitwise.band(Bitwise.bnot(#{elixir_gf_expr(a, pv)}), #{elixir_gf_mask(k)})"
+  end
+
+  defp elixir_gf_expr({:wop2, k, op, a, b}, pv) when op in [:add, :sub, :mul] do
+    sym = %{add: "+", sub: "-", mul: "*"}[op]
+
+    "Bitwise.band((#{elixir_gf_expr(a, pv)}) #{sym} (#{elixir_gf_expr(b, pv)}), #{elixir_gf_mask(k)})"
+  end
+
+  defp elixir_gf_expr({:wop2, k, op, a, b}, pv) when op in [:and, :or, :xor] do
+    fun = %{and: "band", or: "bor", xor: "bxor"}[op]
+
+    "Bitwise.band(Bitwise.#{fun}(#{elixir_gf_expr(a, pv)}, #{elixir_gf_expr(b, pv)}), #{elixir_gf_mask(k)})"
+  end
+
+  defp elixir_gf_expr({:wcmp, k, op, a, b}, pv) do
+    ea = elixir_gf_expr(a, pv)
+    eb = elixir_gf_expr(b, pv)
+
+    case {k, op} do
+      {_, :eq} ->
+        "((#{ea}) == (#{eb}))"
+
+      {:i64, :lt} ->
+        "(#{elixir_gf_signed64(ea)} < #{elixir_gf_signed64(eb)})"
+
+      {:i64, :le} ->
+        "(#{elixir_gf_signed64(ea)} <= #{elixir_gf_signed64(eb)})"
+
+      {_, :lt} ->
+        "((#{ea}) < (#{eb}))"
+
+      {_, :le} ->
+        "((#{ea}) <= (#{eb}))"
+    end
+  end
+
+  defp elixir_gf_expr({:wshift, k, op, a, amt}, pv) do
+    w = Muro.Emit.Gfold2.word_width(k)
+
+    if amt >= w and not (op == :shr and k == :i64) do
+      "0"
+    else
+      ea = elixir_gf_expr(a, pv)
+      m = elixir_gf_mask(k)
+
+      cond do
+        amt == 0 ->
+          "(#{ea})"
+
+        amt < w and op == :shl ->
+          "Bitwise.band(Bitwise.bsl(#{ea}, #{amt}), #{m})"
+
+        amt < w and op == :shr and k == :i64 ->
+          "Bitwise.band(Bitwise.bsr(#{elixir_gf_signed64(ea)}, #{amt}), #{m})"
+
+        amt < w and op == :shr ->
+          "Bitwise.bsr(#{ea}, #{amt})"
+
+        true ->
+          "(if (#{ea}) >= 9223372036854775808, do: #{m}, else: 0)"
+      end
+    end
+  end
+
+  defp elixir_gf_expr({:if, c, t, f, _ty}, pv) do
+    "(if #{elixir_gf_expr(c, pv)}, do: #{elixir_gf_expr(t, pv)}, else: #{elixir_gf_expr(f, pv)})"
+  end
+
+  defp elixir_gf_expr({:let, id, _ty, rhs, body}, pv) do
+    if MapSet.member?(Muro.Emit.Gfold2.used_ids(body), id) do
+      "(muro__gf_#{id} = #{elixir_gf_expr(rhs, pv)}; #{elixir_gf_expr(body, pv)})"
+    else
+      elixir_gf_expr(body, pv)
+    end
+  end
+
+  defp elixir_gf_signed64(expr) do
+    "(case (#{expr}) do muro__s when muro__s >= 9223372036854775808 -> muro__s - 18446744073709551616; muro__s -> muro__s end)"
+  end
+
+  defp elixir_gf_mask(:u8), do: "255"
+  defp elixir_gf_mask(:u32), do: "4294967295"
+  defp elixir_gf_mask(_), do: "18446744073709551615"
+
+  defp note_gfold2 do
+    case Process.get({Muro.Emit, :extras}) do
+      %{} = ex -> Process.put({Muro.Emit, :extras}, %{ex | gfold2: true})
+      _ -> :ok
     end
   end
 
@@ -827,7 +1068,7 @@ defmodule Muro.Emit do
       |> Enum.join("\n")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
     #{clauses}
     end)
     """
@@ -860,7 +1101,7 @@ defmodule Muro.Emit do
       |> Enum.join("\n")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
     #{clauses}
     end)
     """
@@ -872,7 +1113,7 @@ defmodule Muro.Emit do
     f = word_arm(bs, "wfalse")
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
       true -> #{emit_db(t, d, book, names)}
       false -> #{emit_db(f, d, book, names)}
     end)
@@ -899,7 +1140,7 @@ defmodule Muro.Emit do
       end)
 
     """
-    (case #{emit_db(e, d, book, names)} do
+    (case #{emit_scrut(e, d, book, names)} do
       {:some, #{bound_name(s, 0, d, book)}} -> #{some}
       :none -> #{emit_db(n, d, book, names)}
     end)
@@ -922,7 +1163,7 @@ defmodule Muro.Emit do
       end
 
     """
-    case #{emit_db(e, d, book, names)} do
+    case #{emit_scrut(e, d, book, names)} do
       0 -> #{emit_db(z, d, book, names)}
       #{arm}
     end
@@ -1067,6 +1308,13 @@ defmodule Muro.Emit do
   end
 
   defp emit_db(_, _, _book, _names), do: "raise \"erased term\""
+
+  # A match on zero and suc is the one match printed without parentheses,
+  # and Elixir does not parse `case case … end do`.
+  defp emit_scrut(e, d, book, names), do: paren_scrut(emit_db(e, d, book, names))
+
+  defp paren_scrut("case " <> _ = src), do: "(#{src})"
+  defp paren_scrut(src), do: src
 
   defp closed_numeral(:ze), do: {:ok, 0}
   defp closed_numeral({:nat, n}), do: {:ok, n}
@@ -1251,7 +1499,7 @@ defmodule Muro.Emit do
       end
 
     """
-    (case #{expr} do
+    (case #{paren_scrut(expr)} do
       #{head} -> true
       _ -> false
     end)
@@ -3309,6 +3557,7 @@ defmodule Muro.Emit do
   defp reset_extras do
     Process.put({Muro.Emit, :extras}, %{
       u64: false,
+      gfold2: false,
       bytes: MapSet.new(),
       folds: [],
       pats: %{},
@@ -3508,7 +3757,26 @@ defmodule Muro.Emit do
       nil ->
         ""
 
-      %{u64: u64, bytes: bytes, folds: folds, pats: pats, needles: needles} ->
+      %{u64: u64, gfold2: gfold2, bytes: bytes, folds: folds, pats: pats, needles: needles} ->
+        gfold2_src =
+          if gfold2 do
+            [
+              """
+              defp muro_gfold2_vec(:vnil, muro__acc), do: Enum.reverse(muro__acc)
+
+              defp muro_gfold2_vec({:vcons, _muro__m, muro__v, muro__rest}, muro__acc),
+                do: muro_gfold2_vec(muro__rest, [muro__v | muro__acc])
+
+              defp muro_gfold2_build([], _muro__k, muro__acc), do: muro__acc
+
+              defp muro_gfold2_build([muro__v | muro__rest], muro__k, muro__acc),
+                do: muro_gfold2_build(muro__rest, muro__k + 1, {:vcons, muro__k, muro__v, muro__acc})
+              """
+            ]
+          else
+            []
+          end
+
         u64_src =
           if u64 do
             [
@@ -3580,6 +3848,7 @@ defmodule Muro.Emit do
           end
 
         (u64_src ++
+           gfold2_src ++
            bytes_source(bytes) ++ Enum.reverse(folds) ++ needle_src ++ pat_src ++ init_src)
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.join("\n\n")
@@ -3867,7 +4136,7 @@ defmodule Muro.Emit do
     f = word_arm(bs, "wfalse")
 
     """
-    case #{emit_db(e, d, ctx.book, ctx.names)} do
+    case #{emit_scrut(e, d, ctx.book, ctx.names)} do
       true -> #{indent_tail(emit_unboxed_tail(t, d, ctx), 2)}
       false -> #{indent_tail(emit_unboxed_tail(f, d, ctx), 2)}
     end
@@ -3893,7 +4162,7 @@ defmodule Muro.Emit do
       end)
 
     """
-    case #{emit_db(e, d, ctx.book, ctx.names)} do
+    case #{emit_scrut(e, d, ctx.book, ctx.names)} do
     #{clauses}
     end
     """

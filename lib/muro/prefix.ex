@@ -1,25 +1,33 @@
 defmodule Muro.Prefix do
   @moduledoc false
 
-  # The Elixir checker for a legal prefix. The Agda derivation of the
-  # finite protocol, including a dependent payload, an evidence bound,
-  # an indexed bit, and `pcase`, is `Muro.Prefix` and `Muro.Deriv`.
-  # An immediate `pcase (byVal y)` resolves to the arm named by the
-  # exchanged constructor, bit, or bounded numeral when `y` is the
-  # binder just exchanged and that label appears in the arm list. Any
-  # other `pcase` continuation (`byRun`, `bySplit`, another name, or a
-  # missing arm) is a resting protocol: the empty tail stops there, and
-  # no further move steps a `pcase` head. This module does not compute
-  # that derivative. A name used as an evidence bound is refused here,
-  # including a name received earlier in the same prefix. The Agda
-  # derivative instantiates that name. Recursion, a named continuation,
-  # a `case` on a run, and the numeric `at` of the C stepper are
-  # decided here. A `case` on a run is refused when a move remains.
-  # The derivative of a guarded `rec` on `end`, `send`, `recv`,
-  # `choose`, and `branch` is `Muro.DerivRec`. This checker does not
-  # compute that derivative either.
+  # The Elixir checker for a legal prefix.
+  #
+  # Prefix evidence is decided by computing the Brzozowski derivative in
+  # `Muro.Deriv`:
+  #
+  # - Finite protocols (`end`, `send`, `recv`, `choose`, `branch`,
+  #   dependent payloads, evidence bounds, indexed bits, and `case`) run
+  #   `Muro.Deriv.delta/3`, mirroring `agda/Muro/Prefix.agda` and
+  #   `agda/Muro/Deriv.agda`. A dependent `Nat` instantiates later vector
+  #   lengths and evidence bounds with lexical shadowing; an immediate
+  #   `case` on the exchanged constructor, bit, or bounded numeral
+  #   resolves to its arm; any other `case` (`byRun`, `bySplit`, another
+  #   name, or a missing arm) rests as a `case` protocol and allows no
+  #   further move.
+  # - Closed guarded recursive protocols in the `LiveC` fragment (`end`,
+  #   `send`, `recv`, `choose`, `branch`, `rec`, and `svar`) compile to a
+  #   finite node table via `Muro.Deriv.load_s/1` and step via
+  #   `Muro.Deriv.delta_rec/4`, mirroring `agda/Muro/DerivRec.agda` and
+  #   `agda/Muro/DerivAdeq.agda`.
+  # - Surface extensions outside those two Agda fragments (named
+  #   continuations, numeric positions of the C stepper, and guarded
+  #   recursion combined with dependent, evidence, indexed, or `case`
+  #   heads) use `Muro.Deriv.expose_ext/6` (lexical mu-frame restoration)
+  #   and `Muro.Deriv.delta_ext/4` (delegating each exposed head to
+  #   `Muro.Deriv.delta/3`).
 
-  alias Muro.{Check, Print, Session}
+  alias Muro.{Check, Deriv, Print, Session}
   alias Muro.Emit.C.Session, as: Stepper
 
   @doc false
@@ -100,8 +108,12 @@ defmodule Muro.Prefix do
   defp judge_session(book, name, use, at, moves, loc) do
     with {:ok, opened, source} <- open_prefix(book, use),
          {:ok, proto, recs, origin} <- position(book, use, opened, source, at) do
-      walk(proto, recs, moves, %{
+      proto = bare(proto)
+      recs = bare_recs(recs)
+
+      st = %{
         book: book,
+        decls: Deriv.decls(book),
         name: name,
         session: show_use(use),
         origin: origin,
@@ -109,12 +121,217 @@ defmodule Muro.Prefix do
         n: 1,
         decl_loc: loc,
         move_loc: loc,
-        ctx: %{}
-      })
+        last_binder: nil,
+        last_label: nil
+      }
+
+      dispatch(proto, recs, at, moves, st)
     else
       {:error, msg} -> {:error, blamed(loc, name, msg)}
     end
   end
+
+  defp dispatch(proto, recs, at, moves, st) do
+    cond do
+      recs == %{} and Deriv.finite?(proto) ->
+        walk_finite(proto, moves, st)
+
+      recs == %{} and Deriv.rec_table_fragment?(proto) ->
+        case Deriv.elab_c([], proto) do
+          {:good, cexp} ->
+            {:ok, {table, entry}} = Deriv.load(cexp)
+            walk_rec_table(table, entry, moves, st)
+
+          :bad_unguarded ->
+            {:error, blamed(st.decl_loc, st.name, "unguarded rec")}
+
+          {:bad_free, x} ->
+            if at in [:start, {:name, "start"}] do
+              {:error, blamed(st.decl_loc, st.name, "unknown continuation #{x}")}
+            else
+              walk_ext(proto, [], %{}, moves, st)
+            end
+        end
+
+      true ->
+        walk_ext(proto, [], recs, moves, st)
+    end
+  end
+
+  defp walk_finite(_proto, [], _st), do: :ok
+
+  defp walk_finite(proto, [move | rest], st) do
+    st = %{st | move_loc: move_loc(move)}
+
+    case Deriv.delta(move, proto, st.decls) do
+      {:ok, residual} ->
+        st1 = record_resting(proto, move, residual, st)
+        walk_finite(residual, rest, %{st1 | n: st.n + 1})
+
+      :none ->
+        diagnose_refusal(proto, move, st)
+    end
+  end
+
+  defp walk_rec_table(table, idx, [], st) do
+    case Deriv.land(table, idx) do
+      {:ok, _} -> :ok
+      :none -> {:error, blamed(st.decl_loc, st.name, "invalid protocol state")}
+    end
+  end
+
+  defp walk_rec_table(table, idx, [move | rest], st) do
+    st = %{st | move_loc: move_loc(move)}
+
+    case Deriv.delta_rec(table, move, idx, st.decls) do
+      {:ok, next_idx} ->
+        walk_rec_table(table, next_idx, rest, %{st | n: st.n + 1})
+
+      :none ->
+        head =
+          case Deriv.lookup_slot(table, idx) do
+            {:ok, slot} -> slot_to_head(slot)
+            :none -> :end
+          end
+
+        diagnose_refusal(head, move, st)
+    end
+  end
+
+  defp walk_ext(proto, frames, fallback_recs, moves, st) do
+    opener = fn target, args -> open_jump(st.book, target, args) end
+
+    case Deriv.expose_ext(proto, frames, fallback_recs, [], opener, 10_000) do
+      {:error, msg} ->
+        {:error, blamed(st.decl_loc, st.name, msg)}
+
+      {:ok, head, frames1} ->
+        case moves do
+          [] ->
+            :ok
+
+          [move | rest] ->
+            st = %{st | move_loc: move_loc(move)}
+
+            case Deriv.delta_ext(move, head, frames1, st.decls) do
+              {:ok, residual, frames2} ->
+                st1 = record_resting(head, move, residual, st)
+                walk_ext(residual, frames2, fallback_recs, rest, %{st1 | n: st.n + 1})
+
+              :none ->
+                diagnose_refusal(head, move, st)
+            end
+        end
+    end
+  end
+
+  defp slot_to_head(:s_end), do: :end
+  defp slot_to_head({:s_send, ty, _}), do: {:send, ty, :end}
+  defp slot_to_head({:s_recv, ty, _}), do: {:recv, ty, :end}
+  defp slot_to_head({:s_choose, _, _}), do: {:choose, :end, :end}
+  defp slot_to_head({:s_branch, _, _}), do: {:branch, :end, :end}
+  defp slot_to_head(:s_inert), do: :end
+
+  # When a dependent or evidence move leaves a resting `pcase`, keep the
+  # binder and label solely to format the diagnostic if another move follows.
+  defp record_resting(head, {_, :data, val, _}, {:case, _, _}, st) do
+    case head do
+      {:dsend, name, ty, _} ->
+        label = if ty == :nat, do: nil, else: label_of(val)
+        %{st | last_binder: name, last_label: label}
+
+      {:drecv, name, ty, _} ->
+        label = if ty == :nat, do: nil, else: label_of(val)
+        %{st | last_binder: name, last_label: label}
+
+      {:esend, name, _, _} ->
+        %{st | last_binder: name, last_label: nat_label(val)}
+
+      {:erecv, name, _, _} ->
+        %{st | last_binder: name, last_label: nat_label(val)}
+
+      _ ->
+        %{st | last_binder: nil, last_label: nil}
+    end
+  end
+
+  defp record_resting(_head, _move, _residual, st) do
+    %{st | last_binder: nil, last_label: nil}
+  end
+
+  defp label_of(val) do
+    case Deriv.val_ctor(val) do
+      {:ok, label} -> label
+      :none -> nil
+    end
+  end
+
+  defp nat_label({:nat, n}) when is_integer(n) and n >= 0, do: Integer.to_string(n)
+  defp nat_label(_), do: nil
+
+  # ------------------------------------------------------------------------
+  # Refusal diagnostics (only reached after `Muro.Deriv` returns `:none`)
+  # ------------------------------------------------------------------------
+
+  defp diagnose_refusal(head, {mdir, mshape, val, _} = move, st) do
+    cond do
+      dir_of(head) != nil and dir_of(head) != mdir ->
+        blame(st, wrong_dir(st, head, move))
+
+      dir_of(head) != nil and shape_of(head) != mshape ->
+        blame(st, not_enabled(st, head, move))
+
+      true ->
+        diagnose_head(head, val, move, st)
+    end
+  end
+
+  defp diagnose_head({:case, {:run, fname, arg}, _}, _val, _move, st) do
+    blame(st, "case (#{fname} #{arg}) is not a prefix step")
+  end
+
+  defp diagnose_head({:case, {:run, fname, arg, earlier}, _}, _val, _move, st)
+       when is_list(earlier) do
+    args = Enum.map_join(earlier ++ [arg], " ", &to_string/1)
+    blame(st, "case (#{fname} #{args}) is not a prefix step")
+  end
+
+  defp diagnose_head({:case, {:name, scrut}, _arms}, _val, _move, st) do
+    if st.last_binder != nil and to_string(scrut) == to_string(st.last_binder) and
+         st.last_label != nil do
+      blame(st, "#{st.last_label} does not select an arm")
+    else
+      blame(st, "case #{scrut} is not a prefix step")
+    end
+  end
+
+  defp diagnose_head({tag, _, {:var, _} = bound, _}, _val, _move, st)
+       when tag in [:esend, :erecv] do
+    blame(st, "bound #{show_bound(bound)} is not known at #{st.here}")
+  end
+
+  defp diagnose_head({tag, ty, _} = head, val, move, st) when tag in [:send, :recv] do
+    diagnose_payload(val, ty, head, move, st)
+  end
+
+  defp diagnose_head({tag, _name, ty, _} = head, val, move, st) when tag in [:dsend, :drecv] do
+    diagnose_payload(val, ty, head, move, st)
+  end
+
+  defp diagnose_head(head, _val, move, st) do
+    blame(st, not_enabled(st, head, move))
+  end
+
+  defp diagnose_payload(val, ty, head, move, st) do
+    case unknown_ctor(val, ty, st.book) do
+      {:error, msg} -> blame(st, msg)
+      :ok -> blame(st, not_enabled(st, head, move))
+    end
+  end
+
+  # ------------------------------------------------------------------------
+  # Session opening and position resolution
+  # ------------------------------------------------------------------------
 
   defp open_prefix(book, use) do
     with {:ok, session} <- open_use(book, use),
@@ -221,190 +438,25 @@ defmodule Muro.Prefix do
   defp owner_of({:sess, name, _}) when is_binary(name), do: name
   defp owner_of(_), do: nil
 
-  defp walk(proto, recs, moves, st) do
-    case expose(bare(proto), bare_recs(recs), [], st.book, 10_000) do
-      {:error, msg} ->
-        {:error, blamed(st.decl_loc, st.name, msg)}
-
-      {:ok, head, recs} ->
-        case moves do
-          [] ->
-            :ok
-
-          [move | rest] ->
-            take(head, recs, move, rest, %{st | move_loc: move_loc(move)})
-        end
+  defp open_jump(book, {:dual, target}, args) do
+    with {:ok, proto} <- open_jump(book, target, args) do
+      {:ok, Session.dual(proto)}
     end
   end
 
-  defp take(head, recs, move, rest, st) do
-    {mdir, mshape, _, _} = move
+  defp open_jump(book, target, args) do
+    name = to_string(target)
+    ref = if args == [], do: name, else: {:sess, name, args}
 
-    cond do
-      dir_of(head) != nil and dir_of(head) != mdir ->
-        blame(st, wrong_dir(st, head, move))
-
-      dir_of(head) != nil and shape_of(head) != mshape ->
-        blame(st, not_enabled(st, head, move))
-
-      true ->
-        step_head(head, recs, move, rest, st)
+    case Check.open_session(book, ref) do
+      {:ok, %{proto: proto}} -> {:ok, bare(proto)}
+      {:error, _} = err -> err
     end
   end
 
-  defp step_head({:choose, left, _}, recs, {:send, :pick, :b0, _}, rest, st),
-    do: continue(left, recs, rest, st.ctx, st)
-
-  defp step_head({:choose, _, right}, recs, {:send, :pick, :b1, _}, rest, st),
-    do: continue(right, recs, rest, st.ctx, st)
-
-  defp step_head({:branch, left, _}, recs, {:recv, :pick, :b0, _}, rest, st),
-    do: continue(left, recs, rest, st.ctx, st)
-
-  defp step_head({:branch, _, right}, recs, {:recv, :pick, :b1, _}, rest, st),
-    do: continue(right, recs, rest, st.ctx, st)
-
-  defp step_head({:isend, _, left, _}, recs, {:send, :data, :b0, _}, rest, st),
-    do: continue(left, recs, rest, st.ctx, st)
-
-  defp step_head({:isend, _, _, right}, recs, {:send, :data, :b1, _}, rest, st),
-    do: continue(right, recs, rest, st.ctx, st)
-
-  defp step_head({:isend, _, _, _} = head, _recs, move, _rest, st),
-    do: blame(st, not_enabled(st, head, move))
-
-  defp step_head({:irecv, name, left, _}, recs, {:recv, :data, :b0, _}, rest, st),
-    do: continue(left, recs, rest, bind(st.ctx, name, :bit), st)
-
-  defp step_head({:irecv, name, _, right}, recs, {:recv, :data, :b1, _}, rest, st),
-    do: continue(right, recs, rest, bind(st.ctx, name, :bit), st)
-
-  defp step_head({:irecv, _, _, _} = head, _recs, move, _rest, st),
-    do: blame(st, not_enabled(st, head, move))
-
-  defp step_head({:send, ty, cont}, recs, {:send, :data, val, _} = move, rest, st) do
-    payload(ty, val, nil, cont, recs, rest, move, {:send, ty, :end}, st)
-  end
-
-  defp step_head({:recv, ty, cont}, recs, {:recv, :data, val, _} = move, rest, st) do
-    payload(ty, val, nil, cont, recs, rest, move, {:recv, ty, :end}, st)
-  end
-
-  defp step_head({:dsend, name, ty, cont}, recs, {:send, :data, val, _} = move, rest, st) do
-    payload(ty, val, name, cont, recs, rest, move, {:dsend, name, ty, :end}, st)
-  end
-
-  defp step_head({:drecv, name, ty, cont}, recs, {:recv, :data, val, _} = move, rest, st) do
-    payload(ty, val, name, cont, recs, rest, move, {:drecv, name, ty, :end}, st)
-  end
-
-  defp step_head(
-         {:esend, name, bound, cont} = head,
-         recs,
-         {:send, :data, val, _} = move,
-         rest,
-         st
-       ) do
-    evidence(head, name, bound, cont, val, recs, rest, move, st)
-  end
-
-  defp step_head(
-         {:erecv, name, bound, cont} = head,
-         recs,
-         {:recv, :data, val, _} = move,
-         rest,
-         st
-       ) do
-    evidence(head, name, bound, cont, val, recs, rest, move, st)
-  end
-
-  defp step_head(head, _recs, move, _rest, st), do: blame(st, not_enabled(st, head, move))
-
-  defp payload(ty, val, name, cont, recs, rest, move, shown, st) do
-    case unknown_ctor(val, ty, st.book) do
-      {:error, msg} ->
-        blame(st, msg)
-
-      :ok ->
-        if Session.inhabits?(val, ty, st.ctx, st.book) do
-          after_payload(cont, name, val, ty, recs, rest, %{st | ctx: bind(st.ctx, name, ty)})
-        else
-          blame(st, not_enabled(st, shown, move))
-        end
-    end
-  end
-
-  defp evidence(head, name, bound, cont, val, recs, rest, move, st) do
-    case bound_ok(bound, val) do
-      :ok ->
-        after_payload(cont, name, val, :nat, recs, rest, %{st | ctx: bind(st.ctx, name, :nat)})
-
-      :miss ->
-        blame(st, not_enabled(st, head, move))
-
-      {:unknown, spell} ->
-        blame(st, "bound #{spell} is not known at #{st.here}")
-    end
-  end
-
-  defp after_payload(_cont, _name, _val, _ty, _recs, [], _st), do: :ok
-
-  defp after_payload(cont, name, val, _ty, recs, rest, st) do
-    case bare(cont) do
-      {:case, {:run, fname, arg}, _} ->
-        blame(next_st(st, rest), "case (#{fname} #{arg}) is not a prefix step")
-
-      {:case, {:run, fname, arg, earlier}, _} when is_list(earlier) ->
-        args = Enum.map_join(earlier ++ [arg], " ", &to_string/1)
-        blame(next_st(st, rest), "case (#{fname} #{args}) is not a prefix step")
-
-      {:case, {:name, scrut}, arms} ->
-        if scrut == name do
-          select_arm(arms, val, recs, rest, st)
-        else
-          blame(next_st(st, rest), "case #{scrut} is not a prefix step")
-        end
-
-      _ ->
-        continue(cont, recs, rest, st.ctx, st)
-    end
-  end
-
-  defp select_arm(arms, val, recs, rest, st) do
-    label = ctor_spell(val)
-
-    case Enum.find(arms, fn {ctor, _} -> ctor == label end) do
-      {_, body} -> continue(body, recs, rest, st.ctx, st)
-      nil -> blame(next_st(st, rest), "#{label} does not select an arm")
-    end
-  end
-
-  defp continue(proto, recs, moves, ctx, st) do
-    walk(proto, recs, moves, %{st | n: st.n + 1, ctx: ctx})
-  end
-
-  defp next_st(st, [move | _]) do
-    %{st | n: st.n + 1, move_loc: move_loc(move)}
-  end
-
-  defp bind(ctx, name, ty) when is_atom(name), do: Map.put(ctx, name, ty)
-  defp bind(ctx, _name, _ty), do: ctx
-
-  defp bound_ok(bound, val) do
-    case numeral(bound) do
-      {:ok, w} ->
-        case val do
-          {:nat, n} when is_integer(n) and n >= 0 and n <= w -> :ok
-          _ -> :miss
-        end
-
-      :no ->
-        {:unknown, show_bound(bound)}
-    end
-  end
-
-  defp numeral({:lit, n}) when is_integer(n) and n >= 0, do: {:ok, n}
-  defp numeral(_), do: :no
+  # ------------------------------------------------------------------------
+  # Formatting and error helpers
+  # ------------------------------------------------------------------------
 
   defp show_bound({:var, name}), do: to_string(name)
   defp show_bound({:lit, n}), do: to_string(n)
@@ -512,71 +564,9 @@ defmodule Muro.Prefix do
   defp show_use({:dual, ref}), do: "dual #{show_use(ref)}"
   defp show_use(other), do: inspect(other)
 
-  # -- head exposure: rec, svar, and a session jump are not moves ------
-
-  defp expose(_proto, _recs, _seen, _book, n) when n <= 0, do: {:error, "out of fuel"}
-
-  defp expose(proto, recs, seen, book, n) do
-    case bare(proto) do
-      {:rec, name, body} ->
-        mark = {:rec, name}
-
-        if mark in seen do
-          {:error, "unguarded rec"}
-        else
-          expose(body, Map.put(recs, name, body), [mark | seen], book, n - 1)
-        end
-
-      {:svar, name} ->
-        mark = {:svar, name}
-
-        cond do
-          mark in seen ->
-            {:error, "unguarded rec"}
-
-          true ->
-            case Map.get(recs, name) do
-              nil ->
-                {:error, "unknown continuation #{name}"}
-
-              body ->
-                expose(body, recs, [mark | seen], book, n - 1)
-            end
-        end
-
-      {:sjump, target, args} ->
-        jump(book, target, args, seen, n)
-
-      {:sess, target, args} ->
-        jump(book, target, args, seen, n)
-
-      head ->
-        {:ok, head, recs}
-    end
-  end
-
-  defp jump(book, target, args, seen, n) do
-    mark = {:jump, target, args}
-
-    if mark in seen do
-      {:error, "unguarded rec"}
-    else
-      case open_jump(book, target, args) do
-        {:ok, proto} -> expose(proto, %{}, [mark | seen], book, n - 1)
-        {:error, _} = err -> err
-      end
-    end
-  end
-
-  defp open_jump(book, target, args) do
-    name = to_string(target)
-    ref = if args == [], do: name, else: {:sess, name, args}
-
-    case Check.open_session(book, ref) do
-      {:ok, %{proto: proto}} -> {:ok, proto}
-      {:error, _} = err -> err
-    end
-  end
+  # ------------------------------------------------------------------------
+  # Position search and step-string stripping
+  # ------------------------------------------------------------------------
 
   defp find_call_pos(book, {:dual, ref}, name, seen) do
     case reveal(book, ref, seen, 1) do

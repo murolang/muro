@@ -619,6 +619,28 @@ defmodule Muro.EmitFsmTest do
     refute output =~ "warning:", output
   end
 
+  test "a protocol book keeps internal runs called by a session and drops uncalled internals" do
+    {parent, src} =
+      emit_text!("proto_internal.muro", """
+      data Bool : Type where
+        true : Bool
+        false : Bool
+      def helper : run internal Π (b : Bool) → Bool :=
+        λ (b : Bool) → b
+      def check : run internal Π (b : Bool) → Bool :=
+        λ (b : Bool) → helper b
+      def dead : run internal Nat := 7
+      session s := recv (b : Bool) (case (check b) | true => end | false => end)
+      """)
+
+    assert src =~ "defp check("
+    assert src =~ "defp helper("
+    refute src =~ "defp dead"
+    sess = child(parent, "s")
+    assert {:ok, st} = sess.recv(sess.init(), true)
+    assert sess.done?(st)
+  end
+
   defp emit!(path) do
     parent = parent_mod()
     {:ok, src} = Muro.emit_file(path, parent)

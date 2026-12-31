@@ -75,7 +75,8 @@ defmodule Muro.CliHelpTest do
     "https://muro-lang.dev/docs/packages",
     "https://muro-lang.dev/docs/library",
     "https://muro-lang.dev/docs/examples",
-    "https://muro-lang.dev/llms.txt"
+    "https://muro-lang.dev/llms.txt",
+    "https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1"
   ]
 
   # A run, so the run backends emit, and one session, so --backend go does.
@@ -338,6 +339,9 @@ defmodule Muro.CliHelpTest do
     mutate = Muro.CLI.Mutate.help()
     assert mutate =~ "https://muro-lang.dev/docs/mutate"
     assert mutate =~ "surviv"
+    assert mutate =~ "--evidence"
+    assert mutate =~ "--max-mutants"
+    assert mutate =~ "--timeout-ms"
     assert mutate =~ "Default: #{Muro.Mutate.default_max_mutants()}."
     assert mutate =~ "Default: #{Muro.Check.default_fuel()}."
 

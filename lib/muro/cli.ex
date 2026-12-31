@@ -77,7 +77,7 @@ defmodule Muro.CLI do
            ], "Search a version space. Exit 0 is a checked homomorphism."},
           {"fill path.muro --def NAME [--bound N]",
            "Fill one definition body by search. The checker decides."},
-          {"trace SPEC.muro TRACE.ndjson", "Check a trace, or --generate."},
+          {"trace SPEC.muro TRACE.ndjson", "Check a trace, --live, or --generate."},
           {[
              "lower --from rust FILE.rs [--laws LAWS] [-o OUT.muro]",
              "    | --from beam FILE.beam ... [--spec SPEC.exs] [--print-muro] [-o OUT]"
@@ -308,6 +308,7 @@ defmodule Muro.CLI do
 
   @doc false
   def skip_update_check?(["lsp" | _]), do: true
+  def skip_update_check?(["trace" | rest]), do: "--live" in rest or "--json" in rest
   def skip_update_check?(args) when is_list(args), do: "--json" in args
 
   defp present({:ok, stdout, stderr}) do

@@ -1,0 +1,1501 @@
+-- rl_grid_policy.muro: CSH-RL optimal policy for the 4x4 GPU gridworld.
+--
+-- Computes the optimal policy table in Muro using Dijkstra shortest paths
+-- (examples/dijkstra.muro), emits the batched GPU policy kernel batchPolicy
+-- to WGSL, and proves full CSH-RL optimality with zero axioms, postulates,
+-- or holes:
+--
+--   1. Streams, coinductive dominance Dom, and the dominance equivalence
+--      between coinductive Dom and pointwise dominance (dom-to-pointwise,
+--      pointwise-to-dom), mirroring CSHRL.Core.
+--   2. Concrete gridworld MDP (mdpStep, solve, value, actionValue,
+--      successorValue, CoindHomo, CoinductiveHomomorphism, partialSum),
+--      mirroring CSHRL.Core, CSHRL.Core.CoinductiveHomomorphism, and
+--      appendix/Arithmetic.agda.
+--   3. Quotient MDP on distance-to-goal (QState = Nat, QAction = qCloser |
+--      qStay | qFarther, qStep, qSolve, qValue, qActionValue, qRank), with
+--      QCoindHomo proved directly on the quotient (q-coindHomo) and exact
+--      value = negative distance (q-value-is-neg-dist).
+--   4. MDP homomorphism (projState, projAction) from the concrete gridworld
+--      to the quotient MDP, satisfying transition preservation (homo-trans),
+--      reward preservation (homo-reward), value-stream bisimulation
+--      (homo-value-bisim), action-value bisimulation (homo-actionValue-bisim),
+--      and grid value = negative distance (grid-value-is-neg-dist).
+--   5. Full CSH-RL optimality lifted through the homomorphism to the concrete
+--      gridworld:
+--      - grid-coindHomo : CoindHomo gridRank
+--      - grid-coinductiveHomomorphism : CoinductiveHomomorphism gridRank
+--      - policy-is-top : every action is ranked at or below policyCell
+--      - policy-cshrl-optimal : actionValue c a <=_s actionValue c (policyCell c)
+--      - policy-subsumes-partial-sum : finite-horizon argmax subsumption
+--      - policy-dominates-all-policies : closed-loop coinductive trajectory
+--        dominance over every policy other : Cell -> Action
+--   6. Shortest-path optimality via examples/dijkstra.muro:
+--      - dijkstra-agrees : cellDist matches dijkstra gridRevGraph 15
+--      - policy-computed-by-dijkstra : policyCell equals Dijkstra policy lookup
+--      - policy-u32-is-dijkstra : GPU kernel policyU32 matches Dijkstra policy
+--      - policy-reaches-goal : reaches goal in exactly cellDist c steps
+--      - no-shorter-action-seq / no-faster-policy : via dijkstra-optimal-le,
+--        no policy reaches the goal in fewer steps from any start cell.
+
+import "rl_grid.muro"
+import "dijkstra.muro"
+
+-- std:gpu.muro redefines pred, which hides prelude's inj-suc; restore it so
+-- std:pq.muro (imported via dijkstra.muro) and this book both see it.
+def inj-suc : evidence Π (-m : Nat) → Π (-p : Nat) →
+                       Π (e : {suc(m) ≡ suc(p) : Nat}) → {m ≡ p : Nat} :=
+  λ (-m : Nat) → λ (-p : Nat) → λ (e : {suc(m) ≡ suc(p) : Nat}) →
+    rewrite e motive (λ z → {pred z ≡ p : Nat}) in refl
+
+def suc-not-zero : evidence Π (n : Nat) → Π (_ : {suc n ≡ 0 : Nat}) → Empty :=
+  λ (n : Nat) → λ (h : {suc n ≡ 0 : Nat}) →
+    rewrite h motive (λ q → match q motive (λ _ → Type) | 0 => Unit | suc _ => Empty) in tt
+
+def le-suc-step : evidence Π (n : Nat) → Le n (suc n) :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → Le x (suc x))
+      | 0 => tt
+      | suc m => le-suc-step m
+
+def minus-zero-left : evidence Π (n : Nat) → {minus 0 n ≡ 0 : Nat} :=
+  λ (n : Nat) →
+    match n motive (λ (x : Nat) → {minus 0 x ≡ 0 : Nat})
+      | 0 => refl
+      | suc _ => refl
+
+-- ---------------------------------------------------------------------------
+-- 1. Coinductive streams, dominance, and dominance equivalence (CSHRL.Core)
+-- ---------------------------------------------------------------------------
+
+ν Stream (A : Type) : Type where
+  uncons : Stream A → A × Stream A
+
+ν Dom (R : Type) (le : R → R → Type) (x : Stream R) (y : Stream R) : Type where
+  uncons : Dom R le x y → le (head x) (head y) × Dom R le (tail x) (tail y)
+
+def tabulate : run Π (-R : Type) → Π (+f : Nat → R) → Π (k : Nat) → Stream R :=
+  λ (-R : Type) → λ (+f : Nat → R) → λ (k : Nat) →
+    unfold k (λ (+j : Nat) → (f j, suc j))
+
+def streamAt : spec Π (R : Type) → Π (n : Nat) → Π (s : Stream R) → R :=
+  λ (R : Type) → λ (n : Nat) → λ (s : Stream R) →
+    match n motive (λ _ → R)
+      | 0 => head s
+      | suc m => streamAt R m (tail s)
+
+def PointwiseDominance : spec Π (R : Type) → Π (le : R → R → Type) →
+                              Π (x : Stream R) → Π (y : Stream R) → Type :=
+  λ (R : Type) → λ (le : R → R → Type) → λ (x : Stream R) → λ (y : Stream R) →
+    Π (n : Nat) → le (streamAt R n x) (streamAt R n y)
+
+def dom-at : evidence Π (-R : Type) → Π (-le : R → R → Type) → Π (n : Nat) →
+                      Π (-x : Stream R) → Π (-y : Stream R) → Π (d : Dom R le x y) →
+                      le (streamAt R n x) (streamAt R n y) :=
+  λ (-R : Type) → λ (-le : R → R → Type) → λ (n : Nat) →
+    match n motive (λ (k : Nat) →
+      Π (-x : Stream R) → Π (-y : Stream R) → Π (d : Dom R le x y) →
+      le (streamAt R k x) (streamAt R k y))
+      | 0 => λ (-x : Stream R) → λ (-y : Stream R) → λ (d : Dom R le x y) → head d
+      | suc m => λ (-x : Stream R) → λ (-y : Stream R) → λ (d : Dom R le x y) →
+          dom-at R le m (tail x) (tail y) (tail d)
+
+-- Dominance equivalence, direction 1: coinductive Dom -> pointwise dominance.
+def dom-to-pointwise : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                                Π (-x : Stream R) → Π (-y : Stream R) →
+                                Π (d : Dom R le x y) → PointwiseDominance R le x y :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (-x : Stream R) → λ (-y : Stream R) → λ (d : Dom R le x y) →
+    λ (n : Nat) → dom-at R le n x y d
+
+-- Dominance equivalence, direction 2: pointwise dominance -> coinductive Dom.
+def pointwise-to-dom : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                                Π (-x : Stream R) → Π (-y : Stream R) →
+                                Π (+pw : PointwiseDominance R le x y) → Dom R le x y :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (-x : Stream R) → λ (-y : Stream R) → λ (+pw : PointwiseDominance R le x y) →
+    unfold tt (pw 0, pointwise-to-dom R le (tail x) (tail y) (λ (n : Nat) → pw (suc n)))
+
+def tabulate-dom : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                            Π (-f : Nat → R) → Π (-g : Nat → R) →
+                            Π (+pw : Π (n : Nat) → le (f n) (g n)) → Π (k : Nat) →
+                            Dom R le (tabulate R f k) (tabulate R g k) :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (-f : Nat → R) → λ (-g : Nat → R) →
+  λ (+pw : Π (n : Nat) → le (f n) (g n)) → λ (k : Nat) →
+    unfold tt (pw k, tabulate-dom R le f g pw (suc k))
+
+def tabulate-bisim : evidence Π (-R : Type) →
+                              Π (-f : Nat → R) → Π (-g : Nat → R) →
+                              Π (+pw : Π (n : Nat) → {f n ≡ g n : R}) → Π (k : Nat) →
+                              (tabulate R f k) ~ (tabulate R g k) :=
+  λ (-R : Type) → λ (-f : Nat → R) → λ (-g : Nat → R) →
+  λ (+pw : Π (n : Nat) → {f n ≡ g n : R}) → λ (k : Nat) →
+    unfold tt (pw k, tabulate-bisim R f g pw (suc k))
+
+def dom-shift : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                         Π (-f : Nat → R) → Π (-g : Nat → R) → Π (-k : Nat) →
+                         Π (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
+                         Dom R le (tabulate R (λ (j : Nat) → f (suc j)) k)
+                                  (tabulate R (λ (j : Nat) → g (suc j)) k) :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (-f : Nat → R) → λ (-g : Nat → R) → λ (-k : Nat) →
+  λ (d : Dom R le (tabulate R f (suc k)) (tabulate R g (suc k))) →
+    unfold tt (head d, dom-shift R le f g (suc k) (tail d))
+
+def bisim-at : evidence Π (-R : Type) → Π (n : Nat) →
+                        Π (x : Stream R) → Π (y : Stream R) → Π (b : x ~ y) →
+                        {streamAt R n x ≡ streamAt R n y : R} :=
+  λ (-R : Type) → λ (n : Nat) →
+    match n motive (λ (k : Nat) → Π (x : Stream R) → Π (y : Stream R) → Π (b : x ~ y) →
+      {streamAt R k x ≡ streamAt R k y : R})
+      | 0 => λ (x : Stream R) → λ (y : Stream R) → λ (b : x ~ y) → head b
+      | suc m => λ (x : Stream R) → λ (y : Stream R) → λ (b : x ~ y) →
+          bisim-at R m (tail x) (tail y) (tail b)
+
+def bisim-dom-left : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                              Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
+                              Π (b : x ~ y) → Π (d : Dom R le y z) → Dom R le x z :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
+  λ (b : x ~ y) → λ (d : Dom R le y z) →
+    unfold tt (rewrite (head b) motive (λ w → le w (head z)) in head d,
+               bisim-dom-left R le (tail x) (tail y) (tail z) (tail b) (tail d))
+
+def bisim-dom-right : evidence Π (-R : Type) → Π (-le : R → R → Type) →
+                               Π (x : Stream R) → Π (y : Stream R) → Π (z : Stream R) →
+                               Π (b : y ~ z) → Π (d : Dom R le x y) → Dom R le x z :=
+  λ (-R : Type) → λ (-le : R → R → Type) →
+  λ (x : Stream R) → λ (y : Stream R) → λ (z : Stream R) →
+  λ (b : y ~ z) → λ (d : Dom R le x y) →
+    unfold tt (rewrite (sym R (head y) (head z) (head b)) motive (λ w → le (head x) w) in head d,
+               bisim-dom-right R le (tail x) (tail y) (tail z) (tail b) (tail d))
+
+-- ---------------------------------------------------------------------------
+-- 2. Reverse graph, Dijkstra distances, and GPU policy kernel
+-- ---------------------------------------------------------------------------
+
+-- Reverse transition graph of the 4x4 gridworld (23 unit-weight directed edges
+-- for all non-self transitions between adjacent valid cells; goal 15 is
+-- absorbing so there is no forward 15 -> 14 edge and no reverse 14 -> 15 edge).
+-- A shortest path in gridRevGraph from goal (15) to cell c corresponds to a
+-- shortest action sequence from c to goal (15).
+def gridRevGraph : run List Edge :=
+  cons (edge 2 3 1)
+    (cons (edge 3 2 1)
+      (cons (edge 6 7 1)
+        (cons (edge 7 6 1)
+          (cons (edge 8 9 1)
+            (cons (edge 9 8 1)
+              (cons (edge 9 10 1)
+                (cons (edge 10 9 1)
+                  (cons (edge 15 14 1)
+                    (cons (edge 0 4 1)
+                      (cons (edge 4 0 1)
+                        (cons (edge 4 8 1)
+                          (cons (edge 8 4 1)
+                            (cons (edge 8 12 1)
+                              (cons (edge 12 8 1)
+                                (cons (edge 2 6 1)
+                                  (cons (edge 6 2 1)
+                                    (cons (edge 6 10 1)
+                                      (cons (edge 10 6 1)
+                                        (cons (edge 10 14 1)
+                                          (cons (edge 14 10 1)
+                                            (cons (edge 3 7 1)
+                                              (cons (edge 7 3 1) nil))))))))))))))))))))))
+
+def gridDists : run List DistEntry := dijkstra gridRevGraph 15
+
+-- Exact shortest-path distance from each valid cell to goal c15.
+def cellDist : run Π (c : Cell) → Nat :=
+  λ (c : Cell) →
+    match c motive (λ _ → Nat)
+      | c0 => 6
+      | c2 => 4
+      | c3 => 5
+      | c4 => 5
+      | c6 => 3
+      | c7 => 4
+      | c8 => 4
+      | c9 => 3
+      | c10 => 2
+      | c12 => 5
+      | c14 => 1
+      | c15 => 0
+
+-- Dijkstra computes cellDist exactly on every valid cell.
+def dijkstra-agrees : evidence Π (+c : Cell) →
+                               {distOf (cellToNat c) gridDists ≡ just (cellDist c) : Maybe Nat} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {distOf (cellToNat x) gridDists ≡ just (cellDist x) : Maybe Nat})
+      | c0 => refl
+      | c2 => refl
+      | c3 => refl
+      | c4 => refl
+      | c6 => refl
+      | c7 => refl
+      | c8 => refl
+      | c9 => refl
+      | c10 => refl
+      | c12 => refl
+      | c14 => refl
+      | c15 => refl
+
+-- Compute the optimal policy table directly from a Dijkstra distance table.
+def distOrInf : run Π (+v : Nat) → Π (+ds : List DistEntry) → Nat :=
+  λ (+v : Nat) → λ (+ds : List DistEntry) →
+    match (distOf v ds) motive (λ _ → Nat)
+      | nothing => 100
+      | just d => d
+
+def betterAct : run Π (+ds : List DistEntry) → Π (+c : Cell) →
+                    Π (+best : Action) → Π (+cand : Action) → Action :=
+  λ (+ds : List DistEntry) → λ (+c : Cell) → λ (+best : Action) → λ (+cand : Action) →
+    match (compare (distOrInf (cellToNat (moveCell c cand)) ds)
+                   (distOrInf (cellToNat (moveCell c best)) ds)) motive (λ _ → Action)
+      | lt => cand
+      | eq => best
+      | gt => best
+
+def pickPolicyFromDists : run Π (+ds : List DistEntry) → Π (+c : Cell) → Action :=
+  λ (+ds : List DistEntry) → λ (+c : Cell) →
+    betterAct ds c (betterAct ds c (betterAct ds c up down) left) right
+
+def policyFromDijkstra : run Π (+c : Cell) → Action :=
+  λ (+c : Cell) → pickPolicyFromDists gridDists c
+
+-- Materialized algebraic policy table (proved equal to policyFromDijkstra).
+def policyCell : run Π (c : Cell) → Action :=
+  λ (c : Cell) →
+    match c motive (λ _ → Action)
+      | c0 => down
+      | c2 => down
+      | c3 => down
+      | c4 => down
+      | c6 => down
+      | c7 => left
+      | c8 => right
+      | c9 => right
+      | c10 => down
+      | c12 => up
+      | c14 => right
+      | c15 => up
+
+def policy-computed-by-dijkstra : evidence Π (+c : Cell) →
+                                           {policyFromDijkstra c ≡ policyCell c : Action} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {policyFromDijkstra x ≡ policyCell x : Action})
+      | c0 => refl
+      | c2 => refl
+      | c3 => refl
+      | c4 => refl
+      | c6 => refl
+      | c7 => refl
+      | c8 => refl
+      | c9 => refl
+      | c10 => refl
+      | c12 => refl
+      | c14 => refl
+      | c15 => refl
+
+-- Scalar GPU policy lookup in the U32 WGSL fragment:
+--   7 -> 2 (Left); 8, 9, 14 -> 3 (Right); 12, 15 -> 0 (Up); 0, 2, 3, 4, 6, 10 -> 1 (Down).
+def policyU32 : run Π (+s : U32) → U32 :=
+  λ (+s : U32) →
+    match (eqi s (toU32 7)) motive (λ _ → U32)
+      | wtrue => toU32 2
+      | wfalse =>
+          (match (eqi s (toU32 8)) motive (λ _ → U32)
+            | wtrue => toU32 3
+            | wfalse =>
+                (match (eqi s (toU32 9)) motive (λ _ → U32)
+                  | wtrue => toU32 3
+                  | wfalse =>
+                      (match (eqi s (toU32 14)) motive (λ _ → U32)
+                        | wtrue => toU32 3
+                        | wfalse =>
+                            (match (eqi s (toU32 12)) motive (λ _ → U32)
+                              | wtrue => toU32 0
+                              | wfalse =>
+                                  (match (eqi s (toU32 15)) motive (λ _ → U32)
+                                    | wtrue => toU32 0
+                                    | wfalse => toU32 1)))))
+
+-- Batched GPU policy kernel: maps each lane's state to its optimal action.
+def batchPolicy : run Π (-n : Nat) → Π (states : Vec U32 n) → Vec U32 n :=
+  λ (-n : Nat) → λ (states : Vec U32 n) →
+    gmap U32 U32 n (λ (s : U32) → policyU32 s) states
+
+def policy-u32-agrees : evidence Π (+c : Cell) →
+                                 {policyU32 (cellToU32 c) ≡ actToU32 (policyCell c) : U32} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {policyU32 (cellToU32 x) ≡ actToU32 (policyCell x) : U32})
+      | c0 => refl
+      | c2 => refl
+      | c3 => refl
+      | c4 => refl
+      | c6 => refl
+      | c7 => refl
+      | c8 => refl
+      | c9 => refl
+      | c10 => refl
+      | c12 => refl
+      | c14 => refl
+      | c15 => refl
+
+def policy-u32-is-dijkstra : evidence Π (+c : Cell) →
+                                      {policyU32 (cellToU32 c) ≡ actToU32 (policyFromDijkstra c) : U32} :=
+  λ (+c : Cell) →
+    rewrite (policy-computed-by-dijkstra c)
+      motive (λ a → {policyU32 (cellToU32 c) ≡ actToU32 a : U32}) in
+    policy-u32-agrees c
+
+def batch-policy-lane : evidence Π (n : Nat) → Π (i : Fin n) → Π (states : Vec U32 n) →
+                                 {vlookup U32 n i (batchPolicy n states) ≡
+                                  policyU32 (vlookup U32 n i states) : U32} :=
+  λ (n : Nat) → λ (i : Fin n) → λ (states : Vec U32 n) →
+    gmap-lane U32 U32 n i (λ (s : U32) → policyU32 s) states
+
+-- ---------------------------------------------------------------------------
+-- 3. Concrete Gridworld MDP in CSHRL.Core form
+-- ---------------------------------------------------------------------------
+
+def allActions : run List Action :=
+  cons up (cons down (cons left (cons right nil)))
+
+def mdpStep : run Π (+c : Cell) → Π (+a : Action) → Cell × Reward :=
+  λ (+c : Cell) → λ (+a : Action) → (moveCell c a, cellReward c)
+
+def mapList : run Π (-A : Type) → Π (-B : Type) → Π (+f : A → B) → Π (xs : List A) → List B :=
+  λ (-A : Type) → λ (-B : Type) → λ (+f : A → B) → λ (xs : List A) →
+    match xs motive (λ _ → List B)
+      | nil => nil
+      | cons x rest => cons (f x) (mapList A B f rest)
+
+def maxList : run Π (rs : List Reward) → Reward :=
+  λ (rs : List Reward) →
+    match rs motive (λ _ → Reward)
+      | nil => rMinus1
+      | cons r rest => maxR r (maxList rest)
+
+-- Optimal reward at depth n from cell c (CSHRL.Core.solve).
+def solve : run Π (+c : Cell) → Π (+n : Nat) → Reward :=
+  λ (+c : Cell) → λ (+n : Nat) →
+    match n motive (λ _ → Reward)
+      | 0 => maxList (mapList Action Reward (λ (a : Action) → snd (mdpStep c a)) allActions)
+      | suc m => maxList (mapList Action Reward (λ (a : Action) → solve (fst (mdpStep c a)) m) allActions)
+
+-- Infinite optimal value stream from c (CSHRL.Core.value).
+def value : run Π (+c : Cell) → Stream Reward :=
+  λ (+c : Cell) → tabulate Reward (λ (n : Nat) → solve c n) 0
+
+def actionAt : run Π (+c : Cell) → Π (+a : Action) → Π (n : Nat) → Reward :=
+  λ (+c : Cell) → λ (+a : Action) → λ (n : Nat) →
+    match n motive (λ _ → Reward)
+      | 0 => snd (mdpStep c a)
+      | suc m => solve (fst (mdpStep c a)) m
+
+-- Action-value stream: take a now, then act optimally forever (CSHRL.Core.action-value).
+def actionValue : run Π (+c : Cell) → Π (+a : Action) → Stream Reward :=
+  λ (+c : Cell) → λ (+a : Action) → tabulate Reward (λ (n : Nat) → actionAt c a n) 0
+
+-- Successor value stream (CSHRL.Core.CoinductiveHomomorphism.successor-value).
+def successorValue : run Π (+c : Cell) → Π (+a : Action) → Stream Reward :=
+  λ (+c : Cell) → λ (+a : Action) → value (moveCell c a)
+
+-- CSHRL.Core.CoindHomo: structure preservation from action ranking to
+-- coinductive dominance on infinite action-value streams.
+def CoindHomo : spec Π (rank : Cell → Action → Action → Type) → Type :=
+  λ (rank : Cell → Action → Action → Type) →
+    Π (+a : Action) → Π (+b : Action) → Π (+c : Cell) → Π (_ : rank c a b) →
+      Dom Reward LeR (actionValue c a) (actionValue c b)
+
+-- CSHRL.Core.CoinductiveHomomorphism: successor-state quality preservation.
+def CoinductiveHomomorphism : spec Π (rank : Cell → Action → Action → Type) → Type :=
+  λ (rank : Cell → Action → Action → Type) →
+    Π (+a : Action) → Π (+b : Action) → Π (+c : Cell) → Π (_ : rank c a b) →
+      Dom Reward LeR (successorValue c a) (successorValue c b)
+
+def coindHomo-to-successor : evidence Π (-rank : Cell → Action → Action → Type) →
+                                      Π (h : CoindHomo rank) → CoinductiveHomomorphism rank :=
+  λ (-rank : Cell → Action → Action → Type) → λ (h : CoindHomo rank) →
+  λ (+a : Action) → λ (+b : Action) → λ (+c : Cell) → λ (r : rank c a b) →
+    dom-shift Reward LeR (λ (n : Nat) → actionAt c a n) (λ (n : Nat) → actionAt c b n) 0
+      (tail (h a b c r))
+
+-- Partial sum of first N rewards of a stream (appendix/Arithmetic.agda).
+def partialSum : evidence Π (N : Nat) → Π (s : Stream Reward) → Reward :=
+  λ (N : Nat) →
+    match N motive (λ _ → Stream Reward → Reward)
+      | 0 => λ (_ : Stream Reward) → rZero
+      | suc n => λ (s : Stream Reward) →
+          addR (head s) (partialSum n (tail s))
+
+def addR-mono : evidence Π (+a : Reward) → Π (+b : Reward) →
+                         Π (+c : Reward) → Π (+d : Reward) →
+                         Π (ab : LeR a b) → Π (cd : LeR c d) →
+                         LeR (addR a c) (addR b d) :=
+  λ (+a : Reward) → λ (+b : Reward) → λ (+c : Reward) → λ (+d : Reward) →
+    (match a motive (λ (x : Reward) → Π (+y : Reward) → Π (+u : Reward) → Π (+v : Reward) →
+       Π (_ : LeR x y) → Π (_ : LeR u v) → LeR (addR x u) (addR y v))
+      | negNat ka => λ (+y : Reward) →
+          (match y motive (λ (y0 : Reward) → Π (+u : Reward) → Π (+v : Reward) →
+             Π (_ : LeR (negNat ka) y0) → Π (_ : LeR u v) → LeR (addR (negNat ka) u) (addR y0 v))
+            | negNat kb => λ (+u : Reward) →
+                (match u motive (λ (u0 : Reward) → Π (+v : Reward) →
+                   Π (_ : LeR (negNat ka) (negNat kb)) → Π (_ : LeR u0 v) →
+                   LeR (addR (negNat ka) u0) (addR (negNat kb) v))
+                  | negNat kc => λ (+v : Reward) →
+                      (match v motive (λ (v0 : Reward) →
+                         Π (_ : LeR (negNat ka) (negNat kb)) → Π (_ : LeR (negNat kc) v0) →
+                         LeR (addR (negNat ka) (negNat kc)) (addR (negNat kb) v0))
+                        | negNat kd => λ (ab : Le kb ka) → λ (cd : Le kd kc) →
+                            le-trans (plus kb kd) (plus ka kd) (plus ka kc)
+                              (plus-mono-left kb ka kd ab)
+                              (plus-mono-right kd kc ka cd))))) b c d
+
+def partialSum-mono : evidence Π (N : Nat) → Π (x : Stream Reward) → Π (y : Stream Reward) →
+                               Π (+pw : PointwiseDominance Reward LeR x y) →
+                               LeR (partialSum N x) (partialSum N y) :=
+  λ (N : Nat) →
+    match N motive (λ (k : Nat) → Π (x : Stream Reward) → Π (y : Stream Reward) →
+      Π (+pw : PointwiseDominance Reward LeR x y) → LeR (partialSum k x) (partialSum k y))
+      | 0 => λ (x : Stream Reward) → λ (y : Stream Reward) →
+          λ (+pw : PointwiseDominance Reward LeR x y) → tt
+      | suc n => λ (x : Stream Reward) → λ (y : Stream Reward) →
+          λ (+pw : PointwiseDominance Reward LeR x y) →
+            addR-mono (head x) (head y) (partialSum n (tail x)) (partialSum n (tail y))
+              (pw 0)
+              (partialSum-mono n (tail x) (tail y) (λ (m : Nat) → pw (suc m)))
+
+def bisim-partialSum : evidence Π (N : Nat) → Π (x : Stream Reward) → Π (y : Stream Reward) →
+                                Π (b : x ~ y) → {partialSum N x ≡ partialSum N y : Reward} :=
+  λ (N : Nat) →
+    match N motive (λ (k : Nat) → Π (x : Stream Reward) → Π (y : Stream Reward) →
+      Π (b : x ~ y) → {partialSum k x ≡ partialSum k y : Reward})
+      | 0 => λ (x : Stream Reward) → λ (y : Stream Reward) → λ (_ : x ~ y) → refl
+      | suc n => λ (x : Stream Reward) → λ (y : Stream Reward) → λ (b : x ~ y) →
+          rewrite (head b) motive (λ w → {addR w (partialSum n (tail x)) ≡ addR (head y) (partialSum n (tail y)) : Reward}) in
+          rewrite (bisim-partialSum n (tail x) (tail y) (tail b))
+            motive (λ w → {addR (head y) w ≡ addR (head y) (partialSum n (tail y)) : Reward}) in
+          refl
+
+def subsumes-partial-sum : evidence Π (-rank : Cell → Action → Action → Type) →
+                                    Π (h : CoindHomo rank) →
+                                    Π (+c : Cell) → Π (+a : Action) → Π (+b : Action) → Π (N : Nat) →
+                                    Π (_ : rank c a b) →
+                                    LeR (partialSum N (actionValue c a)) (partialSum N (actionValue c b)) :=
+  λ (-rank : Cell → Action → Action → Type) → λ (h : CoindHomo rank) →
+  λ (+c : Cell) → λ (+a : Action) → λ (+b : Action) → λ (N : Nat) → λ (r : rank c a b) →
+    partialSum-mono N (actionValue c a) (actionValue c b)
+      (dom-to-pointwise Reward LeR (actionValue c a) (actionValue c b) (h a b c r))
+
+-- ---------------------------------------------------------------------------
+-- 4. Quotient MDP (distance-to-goal chain) and its CoindHomo
+-- ---------------------------------------------------------------------------
+
+-- Abstract state is shortest-path distance k : Nat to goal (0 = goal).
+def QState : spec Type := Nat
+
+data QAction : Type where
+  qCloser  : QAction
+  qStay    : QAction
+  qFarther : QAction
+
+def qAllActions : run List QAction :=
+  cons qCloser (cons qStay (cons qFarther nil))
+
+def qMove : run Π (+k : Nat) → Π (qa : QAction) → Nat :=
+  λ (+k : Nat) → λ (qa : QAction) →
+    match k motive (λ _ → Nat)
+      | 0 => 0
+      | suc k1 =>
+          (match qa motive (λ _ → Nat)
+            | qCloser => k1
+            | qStay => suc k1
+            | qFarther => suc (suc k1))
+
+def qReward : run Π (k : Nat) → Reward :=
+  λ (k : Nat) →
+    match k motive (λ _ → Reward)
+      | 0 => rZero
+      | suc _ => rMinus1
+
+def qStep : run Π (+k : Nat) → Π (+qa : QAction) → Nat × Reward :=
+  λ (+k : Nat) → λ (+qa : QAction) → (qMove k qa, qReward k)
+
+def qSolve : run Π (+k : Nat) → Π (+n : Nat) → Reward :=
+  λ (+k : Nat) → λ (+n : Nat) →
+    match n motive (λ _ → Reward)
+      | 0 => maxList (mapList QAction Reward (λ (qa : QAction) → snd (qStep k qa)) qAllActions)
+      | suc m => maxList (mapList QAction Reward (λ (qa : QAction) → qSolve (fst (qStep k qa)) m) qAllActions)
+
+def qValue : run Π (+k : Nat) → Stream Reward :=
+  λ (+k : Nat) → tabulate Reward (λ (n : Nat) → qSolve k n) 0
+
+def qActionAt : run Π (+k : Nat) → Π (+qa : QAction) → Π (n : Nat) → Reward :=
+  λ (+k : Nat) → λ (+qa : QAction) → λ (n : Nat) →
+    match n motive (λ _ → Reward)
+      | 0 => snd (qStep k qa)
+      | suc m => qSolve (fst (qStep k qa)) m
+
+def qActionValue : run Π (+k : Nat) → Π (+qa : QAction) → Stream Reward :=
+  λ (+k : Nat) → λ (+qa : QAction) → tabulate Reward (λ (n : Nat) → qActionAt k qa n) 0
+
+def QCoindHomo : spec Π (rank : Nat → QAction → QAction → Type) → Type :=
+  λ (rank : Nat → QAction → QAction → Type) →
+    Π (+qa : QAction) → Π (+qb : QAction) → Π (+k : Nat) → Π (_ : rank k qa qb) →
+      Dom Reward LeR (qActionValue k qa) (qActionValue k qb)
+
+-- Quotient ranking: qb is at least as good as qa iff qb leads to <= distance.
+def qRank : spec Π (k : Nat) → Π (qa : QAction) → Π (qb : QAction) → Type :=
+  λ (k : Nat) → λ (qa : QAction) → λ (qb : QAction) →
+    Le (qMove k qb) (qMove k qa)
+
+-- Closed-form optimal reward at depth n from distance k: 0 if k <= n, else -1.
+def thresholdReward : run Π (k : Nat) → Π (n : Nat) → Reward :=
+  λ (k : Nat) → λ (n : Nat) →
+    match (minus k n) motive (λ _ → Reward)
+      | 0 => rZero
+      | suc _ => rMinus1
+
+def minus-suc-zero : evidence Π (k : Nat) → Π (n : Nat) →
+                              Π (_ : {minus (suc k) n ≡ 0 : Nat}) →
+                              {minus k n ≡ 0 : Nat} :=
+  λ (k : Nat) → λ (n : Nat) →
+    (match n motive (λ (m : Nat) → Π (+x : Nat) → Π (_ : {minus (suc x) m ≡ 0 : Nat}) → {minus x m ≡ 0 : Nat})
+      | 0 => λ (+x : Nat) → λ (h : {suc x ≡ 0 : Nat}) →
+          matchEmpty (suc-not-zero x h) motive (λ _ → {x ≡ 0 : Nat})
+      | suc m1 => λ (+x : Nat) → λ (h : {minus x m1 ≡ 0 : Nat}) →
+          (match x motive (λ (z : Nat) → Π (_ : {minus z m1 ≡ 0 : Nat}) → {minus z (suc m1) ≡ 0 : Nat})
+            | 0 => λ (_ : {minus 0 m1 ≡ 0 : Nat}) → refl
+            | suc x1 => λ (h1 : {minus (suc x1) m1 ≡ 0 : Nat}) → minus-suc-zero x1 m1 h1) h) k
+
+def minus-zero-le : evidence Π (k : Nat) → Π (n : Nat) →
+                             Π (_ : {minus k n ≡ 0 : Nat}) → Le k n :=
+  λ (k : Nat) →
+    match k motive (λ (x : Nat) → Π (n : Nat) → Π (_ : {minus x n ≡ 0 : Nat}) → Le x n)
+      | 0 => λ (n : Nat) → λ (_ : {minus 0 n ≡ 0 : Nat}) → tt
+      | suc k1 => λ (n : Nat) →
+          match n motive (λ (y : Nat) → Π (_ : {minus (suc k1) y ≡ 0 : Nat}) → Le (suc k1) y)
+            | 0 => λ (h : {suc k1 ≡ 0 : Nat}) → suc-not-zero k1 h
+            | suc n1 => λ (h : {minus k1 n1 ≡ 0 : Nat}) → minus-zero-le k1 n1 h
+
+def thresh-step-max : evidence Π (+k : Nat) → Π (+n : Nat) →
+                               {maxR (thresholdReward k n)
+                                  (maxR (thresholdReward (suc k) n)
+                                    (maxR (thresholdReward (suc (suc k)) n) rMinus1))
+                                ≡ thresholdReward k n : Reward} :=
+  λ (+k : Nat) → λ (+n : Nat) →
+    (match (minus k n) motive (λ (d0 : Nat) →
+       Π (_ : {minus k n ≡ d0 : Nat}) →
+       {maxR (match d0 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+          (maxR (thresholdReward (suc k) n)
+            (maxR (thresholdReward (suc (suc k)) n) rMinus1))
+        ≡ (match d0 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) : Reward})
+      | 0 => λ (_ : {minus k n ≡ 0 : Nat}) →
+          (match (minus (suc k) n) motive (λ (d1 : Nat) →
+             {maxR rZero
+                (maxR (match d1 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+                  (maxR (thresholdReward (suc (suc k)) n) rMinus1))
+              ≡ rZero : Reward})
+            | 0 =>
+                (match (minus (suc (suc k)) n) motive (λ (d2 : Nat) →
+                   {maxR rZero
+                      (maxR rZero
+                        (maxR (match d2 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) rMinus1))
+                    ≡ rZero : Reward})
+                  | 0 => refl
+                  | suc _ => refl)
+            | suc _ =>
+                (match (minus (suc (suc k)) n) motive (λ (d2 : Nat) →
+                   {maxR rZero
+                      (maxR rMinus1
+                        (maxR (match d2 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) rMinus1))
+                    ≡ rZero : Reward})
+                  | 0 => refl
+                  | suc _ => refl))
+      | suc d0' => λ (h0 : {minus k n ≡ suc d0' : Nat}) →
+          (match (minus (suc k) n) motive (λ (d1 : Nat) →
+             Π (_ : {minus (suc k) n ≡ d1 : Nat}) →
+             {maxR rMinus1
+                (maxR (match d1 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+                  (maxR (thresholdReward (suc (suc k)) n) rMinus1))
+              ≡ rMinus1 : Reward})
+            | 0 => λ (h1 : {minus (suc k) n ≡ 0 : Nat}) →
+                matchEmpty
+                  (suc-not-zero d0'
+                    (eq-trans Nat (suc d0') (minus k n) 0
+                      (sym Nat (minus k n) (suc d0') h0)
+                      (minus-suc-zero k n h1)))
+                  motive (λ _ → {maxR rMinus1 (maxR rZero (maxR (thresholdReward (suc (suc k)) n) rMinus1)) ≡ rMinus1 : Reward})
+            | suc d1' => λ (h1 : {minus (suc k) n ≡ suc d1' : Nat}) →
+                (match (minus (suc (suc k)) n) motive (λ (d2 : Nat) →
+                   Π (_ : {minus (suc (suc k)) n ≡ d2 : Nat}) →
+                   {maxR rMinus1
+                      (maxR rMinus1
+                        (maxR (match d2 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) rMinus1))
+                    ≡ rMinus1 : Reward})
+                  | 0 => λ (h2 : {minus (suc (suc k)) n ≡ 0 : Nat}) →
+                      matchEmpty
+                        (suc-not-zero d1'
+                          (eq-trans Nat (suc d1') (minus (suc k) n) 0
+                            (sym Nat (minus (suc k) n) (suc d1') h1)
+                            (minus-suc-zero (suc k) n h2)))
+                        motive (λ _ → {maxR rMinus1 (maxR rMinus1 (maxR rZero rMinus1)) ≡ rMinus1 : Reward})
+                  | suc _ => λ (_ : {minus (suc (suc k)) n ≡ suc _ : Nat}) → refl) refl) refl)
+      refl
+
+-- Closed-form solution of the Quotient MDP at every distance k and depth n.
+def qSolve-closed : evidence Π (+n : Nat) → Π (+k : Nat) →
+                             {qSolve k n ≡ thresholdReward k n : Reward} :=
+  λ (+n : Nat) →
+    match n motive (λ (m : Nat) → Π (+k : Nat) → {qSolve k m ≡ thresholdReward k m : Reward})
+      | 0 => λ (+k : Nat) →
+          match k motive (λ (x : Nat) → {qSolve x 0 ≡ thresholdReward x 0 : Reward})
+            | 0 => refl
+            | suc _ => refl
+      | suc m => λ (+k : Nat) →
+          match k motive (λ (x : Nat) → {qSolve x (suc m) ≡ thresholdReward x (suc m) : Reward})
+            | 0 =>
+                rewrite (qSolve-closed m 0)
+                  motive (λ z → {maxR z (maxR z (maxR z rMinus1)) ≡ thresholdReward 0 (suc m) : Reward}) in
+                rewrite (minus-zero-left m)
+                  motive (λ d → {maxR (match d motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+                                   (maxR (match d motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+                                     (maxR (match d motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) rMinus1))
+                                 ≡ rZero : Reward}) in
+                refl
+            | suc k1 =>
+                rewrite (qSolve-closed m k1)
+                  motive (λ z0 → {maxR z0 (maxR (qSolve (suc k1) m) (maxR (qSolve (suc (suc k1)) m) rMinus1))
+                                  ≡ thresholdReward k1 m : Reward}) in
+                rewrite (qSolve-closed m (suc k1))
+                  motive (λ z1 → {maxR (thresholdReward k1 m) (maxR z1 (maxR (qSolve (suc (suc k1)) m) rMinus1))
+                                  ≡ thresholdReward k1 m : Reward}) in
+                rewrite (qSolve-closed m (suc (suc k1)))
+                  motive (λ z2 → {maxR (thresholdReward k1 m) (maxR (thresholdReward (suc k1) m) (maxR z2 rMinus1))
+                                  ≡ thresholdReward k1 m : Reward}) in
+                thresh-step-max k1 m
+
+-- Threshold reward is antitone in distance k: smaller distance yields >= reward.
+def threshold-antitone : evidence Π (+k1 : Nat) → Π (+k2 : Nat) → Π (+n : Nat) →
+                                  Π (_ : Le k2 k1) →
+                                  LeR (thresholdReward k1 n) (thresholdReward k2 n) :=
+  λ (+k1 : Nat) → λ (+k2 : Nat) → λ (+n : Nat) → λ (k2le1 : Le k2 k1) →
+    (match (minus k1 n) motive (λ (d1 : Nat) →
+       Π (_ : {minus k1 n ≡ d1 : Nat}) →
+       LeR (match d1 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1) (thresholdReward k2 n))
+      | 0 => λ (h1 : {minus k1 n ≡ 0 : Nat}) →
+          rewrite (minus-le-zero k2 n (le-trans k2 k1 n k2le1 (minus-zero-le k1 n h1)))
+            motive (λ d2 → LeR rZero (match d2 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)) in
+          tt
+      | suc _ => λ (_ : {minus k1 n ≡ suc _ : Nat}) →
+          match (minus k2 n) motive (λ (d2 : Nat) →
+            LeR rMinus1 (match d2 motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1))
+            | 0 => tt
+            | suc _ => tt) refl
+
+def qSolve-antitone : evidence Π (+k1 : Nat) → Π (+k2 : Nat) → Π (+n : Nat) →
+                               Π (h : Le k2 k1) → LeR (qSolve k1 n) (qSolve k2 n) :=
+  λ (+k1 : Nat) → λ (+k2 : Nat) → λ (+n : Nat) → λ (h : Le k2 k1) →
+    rewrite (qSolve-closed n k1) motive (λ z → LeR z (qSolve k2 n)) in
+    rewrite (qSolve-closed n k2) motive (λ z → LeR (thresholdReward k1 n) z) in
+    threshold-antitone k1 k2 n h
+
+def qValue-antitone : evidence Π (+k1 : Nat) → Π (+k2 : Nat) →
+                               Π (h : Le k2 k1) → Dom Reward LeR (qValue k1) (qValue k2) :=
+  λ (+k1 : Nat) → λ (+k2 : Nat) → λ (h : Le k2 k1) →
+    tabulate-dom Reward LeR (λ (n : Nat) → qSolve k1 n) (λ (n : Nat) → qSolve k2 n)
+      (λ (n : Nat) → qSolve-antitone k1 k2 n h) 0
+
+-- Full CoindHomo on the Quotient MDP!
+def q-coindHomo : evidence QCoindHomo qRank :=
+  λ (+qa : QAction) → λ (+qb : QAction) → λ (+k : Nat) → λ (r : qRank k qa qb) →
+    tabulate-dom Reward LeR (λ (n : Nat) → qActionAt k qa n) (λ (n : Nat) → qActionAt k qb n)
+      (λ (n : Nat) →
+        match n motive (λ (m : Nat) → LeR (qActionAt k qa m) (qActionAt k qb m))
+          | 0 => leR-refl (qReward k)
+          | suc m => qSolve-antitone (qMove k qa) (qMove k qb) m r)
+      0
+
+def minus-suc-right : evidence Π (k : Nat) → Π (j : Nat) → Π (d : Nat) →
+                               Π (_ : {minus k j ≡ suc d : Nat}) →
+                               {minus k (suc j) ≡ d : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (x : Nat) → Π (j : Nat) → Π (d : Nat) →
+      Π (_ : {minus x j ≡ suc d : Nat}) → {minus x (suc j) ≡ d : Nat})
+      | 0 => λ (j : Nat) → λ (d : Nat) → λ (h : {minus 0 j ≡ suc d : Nat}) →
+          matchEmpty
+            (suc-not-zero d (eq-trans Nat (suc d) (minus 0 j) 0
+                               (sym Nat (minus 0 j) (suc d) h) (minus-zero-left j)))
+            motive (λ _ → {minus 0 (suc j) ≡ d : Nat})
+      | suc k1 => λ (j : Nat) → λ (d : Nat) →
+          match j motive (λ (y : Nat) → Π (_ : {minus (suc k1) y ≡ suc d : Nat}) → {minus (suc k1) (suc y) ≡ d : Nat})
+            | 0 => λ (h0 : {suc k1 ≡ suc d : Nat}) → inj-suc k1 d h0
+            | suc j1 => λ (h1 : {minus k1 j1 ≡ suc d : Nat}) → minus-suc-right k1 j1 d h1
+
+-- Helper: partial sum of a tabulated stream from offset j when f equals thresholdReward k.
+def partialSum-thresh : evidence Π (+N : Nat) → Π (+k : Nat) → Π (+j : Nat) →
+                                 Π (_ : Le k (plus j N)) →
+                                 {partialSum N (tabulate Reward (λ (m : Nat) → thresholdReward k m) j)
+                                  ≡ negNat (minus k j) : Reward} :=
+  λ (+N : Nat) →
+    match N motive (λ (n0 : Nat) → Π (+k : Nat) → Π (+j : Nat) → Π (_ : Le k (plus j n0)) →
+      {partialSum n0 (tabulate Reward (λ (m : Nat) → thresholdReward k m) j)
+       ≡ negNat (minus k j) : Reward})
+      | 0 => λ (+k : Nat) → λ (+j : Nat) → λ (h : Le k (plus j 0)) →
+          rewrite (minus-le-zero k j
+                     (rewrite (sym Nat (plus j 0) j (plus-zero j))
+                        motive (λ z → Le k z) in h))
+            motive (λ z → {rZero ≡ negNat z : Reward}) in
+          refl
+      | suc n1 => λ (+k : Nat) → λ (+j : Nat) → λ (h : Le k (plus j (suc n1))) →
+          rewrite (partialSum-thresh n1 k (suc j)
+                     (rewrite (sym Nat (plus j (suc n1)) (suc (plus j n1)) (plus_suc j n1))
+                        motive (λ z → Le k z) in h))
+            motive (λ z → {addR (thresholdReward k j) z ≡ negNat (minus k j) : Reward}) in
+          (match (minus k j) motive (λ (d : Nat) →
+             Π (_ : {minus k j ≡ d : Nat}) →
+             {addR (match d motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1)
+                   (negNat (minus k (suc j)))
+              ≡ negNat d : Reward})
+            | 0 => λ (h0 : {minus k j ≡ 0 : Nat}) →
+                rewrite (minus-le-zero k (suc j)
+                           (le-trans k j (suc j) (minus-zero-le k j h0) (le-suc-step j)))
+                  motive (λ z → {addR rZero (negNat z) ≡ rZero : Reward}) in
+                refl
+            | suc d1 => λ (hd : {minus k j ≡ suc d1 : Nat}) →
+                rewrite (minus-suc-right k j d1 hd)
+                  motive (λ z → {addR rMinus1 (negNat z) ≡ negNat (suc d1) : Reward}) in
+                refl) refl
+
+-- Quotient MDP value equals negative distance to the goal for every horizon N >= k.
+def q-value-is-neg-dist : evidence Π (+k : Nat) → Π (+N : Nat) → Π (h : Le k N) →
+                                   {partialSum N (qValue k) ≡ negNat k : Reward} :=
+  λ (+k : Nat) → λ (+N : Nat) → λ (h : Le k N) →
+    eq-trans Reward
+      (partialSum N (qValue k))
+      (partialSum N (tabulate Reward (λ (m : Nat) → thresholdReward k m) 0))
+      (negNat k)
+      (bisim-partialSum N (qValue k) (tabulate Reward (λ (m : Nat) → thresholdReward k m) 0)
+        (tabulate-bisim Reward (λ (m : Nat) → qSolve k m) (λ (m : Nat) → thresholdReward k m)
+          (λ (m : Nat) → qSolve-closed m k) 0))
+      (partialSum-thresh N k 0 h)
+
+-- ---------------------------------------------------------------------------
+-- 5. MDP Homomorphism from Concrete Gridworld to Quotient MDP
+-- ---------------------------------------------------------------------------
+
+-- MDP homomorphism (projState, projAction) from the 4x4 gridworld to the
+-- distance-to-goal Quotient MDP.
+def projState : run Π (c : Cell) → Nat := cellDist
+
+def projAction : run Π (+c : Cell) → Π (+a : Action) → QAction :=
+  λ (+c : Cell) → λ (+a : Action) →
+    match c motive (λ _ → QAction)
+      | c0 => (match (compare (cellDist (moveCell c0 a)) (cellDist c0)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c2 => (match (compare (cellDist (moveCell c2 a)) (cellDist c2)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c3 => (match (compare (cellDist (moveCell c3 a)) (cellDist c3)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c4 => (match (compare (cellDist (moveCell c4 a)) (cellDist c4)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c6 => (match (compare (cellDist (moveCell c6 a)) (cellDist c6)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c7 => (match (compare (cellDist (moveCell c7 a)) (cellDist c7)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c8 => (match (compare (cellDist (moveCell c8 a)) (cellDist c8)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c9 => (match (compare (cellDist (moveCell c9 a)) (cellDist c9)) motive (λ _ → QAction)
+                 | lt => qCloser | eq => qStay | gt => qFarther)
+      | c10 => (match (compare (cellDist (moveCell c10 a)) (cellDist c10)) motive (λ _ → QAction)
+                  | lt => qCloser | eq => qStay | gt => qFarther)
+      | c12 => (match (compare (cellDist (moveCell c12 a)) (cellDist c12)) motive (λ _ → QAction)
+                  | lt => qCloser | eq => qStay | gt => qFarther)
+      | c14 => (match (compare (cellDist (moveCell c14 a)) (cellDist c14)) motive (λ _ → QAction)
+                  | lt => qCloser | eq => qStay | gt => qFarther)
+      | c15 => qCloser
+
+-- Homomorphism Law 1: transition preservation (commuting square).
+def homo-trans : evidence Π (+c : Cell) → Π (+a : Action) →
+                          {projState (moveCell c a) ≡ qMove (projState c) (projAction c a) : Nat} :=
+  λ (+c : Cell) → λ (+a : Action) →
+    match c motive (λ (x : Cell) → {projState (moveCell x a) ≡ qMove (projState x) (projAction x a) : Nat})
+      | c0 => (match a motive (λ (y : Action) → {projState (moveCell c0 y) ≡ qMove (projState c0) (projAction c0 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c2 => (match a motive (λ (y : Action) → {projState (moveCell c2 y) ≡ qMove (projState c2) (projAction c2 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c3 => (match a motive (λ (y : Action) → {projState (moveCell c3 y) ≡ qMove (projState c3) (projAction c3 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c4 => (match a motive (λ (y : Action) → {projState (moveCell c4 y) ≡ qMove (projState c4) (projAction c4 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c6 => (match a motive (λ (y : Action) → {projState (moveCell c6 y) ≡ qMove (projState c6) (projAction c6 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c7 => (match a motive (λ (y : Action) → {projState (moveCell c7 y) ≡ qMove (projState c7) (projAction c7 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c8 => (match a motive (λ (y : Action) → {projState (moveCell c8 y) ≡ qMove (projState c8) (projAction c8 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c9 => (match a motive (λ (y : Action) → {projState (moveCell c9 y) ≡ qMove (projState c9) (projAction c9 y) : Nat})
+                | up => refl | down => refl | left => refl | right => refl)
+      | c10 => (match a motive (λ (y : Action) → {projState (moveCell c10 y) ≡ qMove (projState c10) (projAction c10 y) : Nat})
+                 | up => refl | down => refl | left => refl | right => refl)
+      | c12 => (match a motive (λ (y : Action) → {projState (moveCell c12 y) ≡ qMove (projState c12) (projAction c12 y) : Nat})
+                 | up => refl | down => refl | left => refl | right => refl)
+      | c14 => (match a motive (λ (y : Action) → {projState (moveCell c14 y) ≡ qMove (projState c14) (projAction c14 y) : Nat})
+                 | up => refl | down => refl | left => refl | right => refl)
+      | c15 => (match a motive (λ (y : Action) → {projState (moveCell c15 y) ≡ qMove (projState c15) (projAction c15 y) : Nat})
+                 | up => refl | down => refl | left => refl | right => refl)
+
+-- Homomorphism Law 2: reward preservation.
+def homo-reward : evidence Π (+c : Cell) → {cellReward c ≡ qReward (projState c) : Reward} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {cellReward x ≡ qReward (projState x) : Reward})
+      | c0 => refl | c2 => refl | c3 => refl | c4 => refl | c6 => refl | c7 => refl
+      | c8 => refl | c9 => refl | c10 => refl | c12 => refl | c14 => refl | c15 => refl
+
+-- Homomorphism Law 3: policyCell realizes the optimal quotient action qCloser
+-- at every valid cell.
+def homo-policy-closer : evidence Π (+c : Cell) → {projAction c (policyCell c) ≡ qCloser : QAction} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {projAction x (policyCell x) ≡ qCloser : QAction})
+      | c0 => refl | c2 => refl | c3 => refl | c4 => refl | c6 => refl | c7 => refl
+      | c8 => refl | c9 => refl | c10 => refl | c12 => refl | c14 => refl | c15 => refl
+
+-- Antisymmetry of LeR (needed to conclude max equality from <= in both directions).
+def le-antisym : evidence Π (a : Nat) → Π (b : Nat) →
+                          Π (_ : Le a b) → Π (_ : Le b a) → {a ≡ b : Nat} :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Π (_ : Le b x) → {x ≡ b : Nat})
+      | 0 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le 0 y) → Π (_ : Le y 0) → {0 ≡ y : Nat})
+            | 0 => λ (_ : Unit) → λ (_ : Unit) → refl
+            | suc b1 => λ (_ : Unit) → λ (h : Empty) → matchEmpty h motive (λ _ → {0 ≡ suc b1 : Nat})
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Π (_ : Le y (suc a1)) → {suc a1 ≡ y : Nat})
+            | 0 => λ (h : Empty) → λ (_ : Unit) → matchEmpty h motive (λ _ → {suc a1 ≡ 0 : Nat})
+            | suc b1 => λ (h1 : Le a1 b1) → λ (h2 : Le b1 a1) →
+                cong Nat Nat (λ (z : Nat) → suc z) a1 b1 (le-antisym a1 b1 h1 h2)
+
+def leR-antisym : evidence Π (+r1 : Reward) → Π (+r2 : Reward) →
+                           Π (_ : LeR r1 r2) → Π (_ : LeR r2 r1) → {r1 ≡ r2 : Reward} :=
+  λ (+r1 : Reward) → λ (+r2 : Reward) →
+    (match r1 motive (λ (x : Reward) → Π (+y : Reward) → Π (_ : LeR x y) → Π (_ : LeR y x) → {x ≡ y : Reward})
+      | negNat a => λ (+y : Reward) →
+          (match y motive (λ (y0 : Reward) → Π (_ : LeR (negNat a) y0) → Π (_ : LeR y0 (negNat a)) → {negNat a ≡ y0 : Reward})
+            | negNat b => λ (h1 : Le b a) → λ (h2 : Le a b) →
+                cong Nat Reward (λ (z : Nat) → negNat z) a b (le-antisym a b h2 h1))) r2
+
+def leR-maxR-left : evidence Π (+r1 : Reward) → Π (+r2 : Reward) → LeR r1 (maxR r1 r2) :=
+  λ (+r1 : Reward) → λ (+r2 : Reward) →
+    (match r1 motive (λ (x : Reward) → Π (+y : Reward) → LeR x (maxR x y))
+      | negNat a => λ (+y : Reward) →
+          match y motive (λ (y0 : Reward) → LeR (negNat a) (maxR (negNat a) y0))
+            | negNat b => le-min-left a b) r2
+
+def leR-maxR-right : evidence Π (+r1 : Reward) → Π (+r2 : Reward) → LeR r2 (maxR r1 r2) :=
+  λ (+r1 : Reward) → λ (+r2 : Reward) →
+    (match r1 motive (λ (x : Reward) → Π (+y : Reward) → LeR y (maxR x y))
+      | negNat a => λ (+y : Reward) →
+          match y motive (λ (y0 : Reward) → LeR y0 (maxR (negNat a) y0))
+            | negNat b => le-min-right a b) r2
+
+def le-min-lub : evidence Π (z : Nat) → Π (a : Nat) → Π (b : Nat) →
+                          Π (_ : Le z a) → Π (_ : Le z b) → Le z (min a b) :=
+  λ (z : Nat) →
+    match z motive (λ (z0 : Nat) → Π (a : Nat) → Π (b : Nat) →
+      Π (_ : Le z0 a) → Π (_ : Le z0 b) → Le z0 (min a b))
+      | 0 => λ (a : Nat) → λ (b : Nat) → λ (_ : Unit) → λ (_ : Unit) → tt
+      | suc z1 => λ (a : Nat) →
+          match a motive (λ (a0 : Nat) → Π (b : Nat) →
+            Π (_ : Le (suc z1) a0) → Π (_ : Le (suc z1) b) → Le (suc z1) (min a0 b))
+            | 0 => λ (b : Nat) → λ (ha : Empty) → λ (_ : Le (suc z1) b) →
+                matchEmpty ha motive (λ _ → Le (suc z1) 0)
+            | suc a1 => λ (b : Nat) →
+                match b motive (λ (b0 : Nat) →
+                  Π (_ : Le z1 a1) → Π (_ : Le (suc z1) b0) → Le (suc z1) (min (suc a1) b0))
+                  | 0 => λ (_ : Le z1 a1) → λ (hb : Empty) →
+                      matchEmpty hb motive (λ _ → Le (suc z1) 0)
+                  | suc b1 => λ (ha : Le z1 a1) → λ (hb : Le z1 b1) → le-min-lub z1 a1 b1 ha hb
+
+def maxR-lub : evidence Π (+a : Reward) → Π (+b : Reward) → Π (+u : Reward) →
+                        Π (_ : LeR a u) → Π (_ : LeR b u) → LeR (maxR a b) u :=
+  λ (+a : Reward) → λ (+b : Reward) → λ (+u : Reward) →
+    (match a motive (λ (x : Reward) → Π (+y : Reward) → Π (+z : Reward) →
+       Π (_ : LeR x z) → Π (_ : LeR y z) → LeR (maxR x y) z)
+      | negNat ka => λ (+y : Reward) →
+          (match y motive (λ (y0 : Reward) → Π (+z : Reward) →
+             Π (_ : LeR (negNat ka) z) → Π (_ : LeR y0 z) → LeR (maxR (negNat ka) y0) z)
+            | negNat kb => λ (+z : Reward) →
+                (match z motive (λ (z0 : Reward) →
+                   Π (_ : Le (rewardNeg z0) ka) → Π (_ : Le (rewardNeg z0) kb) →
+                   Le (rewardNeg z0) (min ka kb))
+                  | negNat kz => λ (ha : Le kz ka) → λ (hb : Le kz kb) →
+                      le-min-lub kz ka kb ha hb))) b u
+
+def rMinus1-le-thresh : evidence Π (+k : Nat) → Π (+n : Nat) → LeR rMinus1 (thresholdReward k n) :=
+  λ (+k : Nat) → λ (+n : Nat) →
+    match (minus k n) motive (λ (d : Nat) →
+      LeR rMinus1 (match d motive (λ _ → Reward) | 0 => rZero | suc _ => rMinus1))
+      | 0 => tt
+      | suc _ => tt
+
+def rMinus1-le-qSolve : evidence Π (+k : Nat) → Π (+n : Nat) → LeR rMinus1 (qSolve k n) :=
+  λ (+k : Nat) → λ (+n : Nat) →
+    rewrite (qSolve-closed n k) motive (λ z → LeR rMinus1 z) in
+    rMinus1-le-thresh k n
+
+def qMove-closer-min : evidence Π (+k : Nat) → Π (+qa : QAction) →
+                                Le (qMove k qCloser) (qMove k qa) :=
+  λ (+k : Nat) → λ (+qa : QAction) →
+    match k motive (λ (x : Nat) → Le (qMove x qCloser) (qMove x qa))
+      | 0 => tt
+      | suc k1 =>
+          (match qa motive (λ (q : QAction) → Le k1 (qMove (suc k1) q))
+            | qCloser => le-refl k1
+            | qStay => le-suc-step k1
+            | qFarther => le-trans k1 (suc k1) (suc (suc k1)) (le-suc-step k1) (le-suc-step (suc k1)))
+
+def qSolve-suc-is-closer : evidence Π (+k : Nat) → Π (+m : Nat) →
+                                    {qSolve k (suc m) ≡ qSolve (qMove k qCloser) m : Reward} :=
+  λ (+k : Nat) → λ (+m : Nat) →
+    leR-antisym (qSolve k (suc m)) (qSolve (qMove k qCloser) m)
+      (maxR-lub (qSolve (qMove k qCloser) m)
+        (maxR (qSolve (qMove k qStay) m) (maxR (qSolve (qMove k qFarther) m) rMinus1))
+        (qSolve (qMove k qCloser) m)
+        (leR-refl (qSolve (qMove k qCloser) m))
+        (maxR-lub (qSolve (qMove k qStay) m)
+          (maxR (qSolve (qMove k qFarther) m) rMinus1)
+          (qSolve (qMove k qCloser) m)
+          (qSolve-antitone (qMove k qStay) (qMove k qCloser) m (qMove-closer-min k qStay))
+          (maxR-lub (qSolve (qMove k qFarther) m) rMinus1 (qSolve (qMove k qCloser) m)
+            (qSolve-antitone (qMove k qFarther) (qMove k qCloser) m (qMove-closer-min k qFarther))
+            (rMinus1-le-qSolve (qMove k qCloser) m))))
+      (leR-maxR-left (qSolve (qMove k qCloser) m)
+        (maxR (qSolve (qMove k qStay) m) (maxR (qSolve (qMove k qFarther) m) rMinus1)))
+
+def solve-act-le-max : evidence Π (+c : Cell) → Π (+a : Action) → Π (+m : Nat) →
+                                LeR (solve (moveCell c a) m) (solve c (suc m)) :=
+  λ (+c : Cell) → λ (+a : Action) → λ (+m : Nat) →
+    match a motive (λ (y : Action) → LeR (solve (moveCell c y) m) (solve c (suc m)))
+      | up =>
+          leR-maxR-left (solve (moveCell c up) m)
+            (maxR (solve (moveCell c down) m)
+              (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+      | down =>
+          leR-trans (solve (moveCell c down) m)
+            (maxR (solve (moveCell c down) m)
+              (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+            (solve c (suc m))
+            (leR-maxR-left (solve (moveCell c down) m)
+              (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+            (leR-maxR-right (solve (moveCell c up) m)
+              (maxR (solve (moveCell c down) m)
+                (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))))
+      | left =>
+          leR-trans (solve (moveCell c left) m)
+            (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+            (solve c (suc m))
+            (leR-maxR-left (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+            (leR-trans
+              (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+              (maxR (solve (moveCell c down) m)
+                (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+              (solve c (suc m))
+              (leR-maxR-right (solve (moveCell c down) m)
+                (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+              (leR-maxR-right (solve (moveCell c up) m)
+                (maxR (solve (moveCell c down) m)
+                  (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))))
+      | right =>
+          leR-trans (solve (moveCell c right) m)
+            (maxR (solve (moveCell c right) m) rMinus1)
+            (solve c (suc m))
+            (leR-maxR-left (solve (moveCell c right) m) rMinus1)
+            (leR-trans
+              (maxR (solve (moveCell c right) m) rMinus1)
+              (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+              (solve c (suc m))
+              (leR-maxR-right (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+              (leR-trans
+                (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+                (maxR (solve (moveCell c down) m)
+                  (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+                (solve c (suc m))
+                (leR-maxR-right (solve (moveCell c down) m)
+                  (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+                (leR-maxR-right (solve (moveCell c up) m)
+                  (maxR (solve (moveCell c down) m)
+                    (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))))))
+
+-- Value preservation under the homomorphism: solve c n = qSolve (projState c) n
+-- for all depths n and all valid cells c.
+def homo-solve-eq : evidence Π (+n : Nat) → Π (+c : Cell) →
+                             {solve c n ≡ qSolve (projState c) n : Reward} :=
+  λ (+n : Nat) →
+    match n motive (λ (m : Nat) → Π (+c : Cell) → {solve c m ≡ qSolve (projState c) m : Reward})
+      | 0 => λ (+c : Cell) →
+          (match c motive (λ (x : Cell) → {solve x 0 ≡ qSolve (projState x) 0 : Reward})
+            | c0 => refl | c2 => refl | c3 => refl | c4 => refl | c6 => refl | c7 => refl
+            | c8 => refl | c9 => refl | c10 => refl | c12 => refl | c14 => refl | c15 => refl)
+      | suc m => λ (+c : Cell) →
+          eq-trans Reward
+            (solve c (suc m))
+            (qSolve (qMove (projState c) qCloser) m)
+            (qSolve (projState c) (suc m))
+            (leR-antisym (solve c (suc m)) (qSolve (qMove (projState c) qCloser) m)
+              (maxR-lub (solve (moveCell c up) m)
+                (maxR (solve (moveCell c down) m)
+                  (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1)))
+                (qSolve (qMove (projState c) qCloser) m)
+                (rewrite (homo-solve-eq m (moveCell c up)) motive (λ z → LeR z (qSolve (qMove (projState c) qCloser) m)) in
+                 rewrite (homo-trans c up) motive (λ z → LeR (qSolve z m) (qSolve (qMove (projState c) qCloser) m)) in
+                 qSolve-antitone (qMove (projState c) (projAction c up)) (qMove (projState c) qCloser) m
+                   (qMove-closer-min (projState c) (projAction c up)))
+                (maxR-lub (solve (moveCell c down) m)
+                  (maxR (solve (moveCell c left) m) (maxR (solve (moveCell c right) m) rMinus1))
+                  (qSolve (qMove (projState c) qCloser) m)
+                  (rewrite (homo-solve-eq m (moveCell c down)) motive (λ z → LeR z (qSolve (qMove (projState c) qCloser) m)) in
+                   rewrite (homo-trans c down) motive (λ z → LeR (qSolve z m) (qSolve (qMove (projState c) qCloser) m)) in
+                   qSolve-antitone (qMove (projState c) (projAction c down)) (qMove (projState c) qCloser) m
+                     (qMove-closer-min (projState c) (projAction c down)))
+                  (maxR-lub (solve (moveCell c left) m)
+                    (maxR (solve (moveCell c right) m) rMinus1)
+                    (qSolve (qMove (projState c) qCloser) m)
+                    (rewrite (homo-solve-eq m (moveCell c left)) motive (λ z → LeR z (qSolve (qMove (projState c) qCloser) m)) in
+                     rewrite (homo-trans c left) motive (λ z → LeR (qSolve z m) (qSolve (qMove (projState c) qCloser) m)) in
+                     qSolve-antitone (qMove (projState c) (projAction c left)) (qMove (projState c) qCloser) m
+                       (qMove-closer-min (projState c) (projAction c left)))
+                    (maxR-lub (solve (moveCell c right) m) rMinus1 (qSolve (qMove (projState c) qCloser) m)
+                      (rewrite (homo-solve-eq m (moveCell c right)) motive (λ z → LeR z (qSolve (qMove (projState c) qCloser) m)) in
+                       rewrite (homo-trans c right) motive (λ z → LeR (qSolve z m) (qSolve (qMove (projState c) qCloser) m)) in
+                       qSolve-antitone (qMove (projState c) (projAction c right)) (qMove (projState c) qCloser) m
+                         (qMove-closer-min (projState c) (projAction c right)))
+                      (rMinus1-le-qSolve (qMove (projState c) qCloser) m)))))
+              (rewrite (sym Reward (solve (moveCell c (policyCell c)) m) (qSolve (qMove (projState c) qCloser) m)
+                          (eq-trans Reward
+                            (solve (moveCell c (policyCell c)) m)
+                            (qSolve (projState (moveCell c (policyCell c))) m)
+                            (qSolve (qMove (projState c) qCloser) m)
+                            (homo-solve-eq m (moveCell c (policyCell c)))
+                            (rewrite (homo-trans c (policyCell c))
+                               motive (λ z → {qSolve z m ≡ qSolve (qMove (projState c) qCloser) m : Reward}) in
+                             rewrite (homo-policy-closer c)
+                               motive (λ qa → {qSolve (qMove (projState c) qa) m ≡ qSolve (qMove (projState c) qCloser) m : Reward}) in
+                             refl)))
+                 motive (λ z → LeR z (solve c (suc m))) in
+               solve-act-le-max c (policyCell c) m))
+            (sym Reward (qSolve (projState c) (suc m)) (qSolve (qMove (projState c) qCloser) m)
+              (qSolve-suc-is-closer (projState c) m))
+
+-- Infinite value-stream bisimulation through the MDP homomorphism.
+def homo-value-bisim : evidence Π (+c : Cell) → (value c) ~ (qValue (projState c)) :=
+  λ (+c : Cell) →
+    tabulate-bisim Reward (λ (n : Nat) → solve c n) (λ (n : Nat) → qSolve (projState c) n)
+      (λ (n : Nat) → homo-solve-eq n c) 0
+
+-- Infinite action-value stream bisimulation through the MDP homomorphism.
+def homo-actionAt-eq : evidence Π (+c : Cell) → Π (+a : Action) → Π (n : Nat) →
+                                {actionAt c a n ≡ qActionAt (projState c) (projAction c a) n : Reward} :=
+  λ (+c : Cell) → λ (+a : Action) → λ (n : Nat) →
+    match n motive (λ (m : Nat) → {actionAt c a m ≡ qActionAt (projState c) (projAction c a) m : Reward})
+      | 0 => homo-reward c
+      | suc m =>
+          eq-trans Reward
+            (solve (moveCell c a) m)
+            (qSolve (projState (moveCell c a)) m)
+            (qSolve (qMove (projState c) (projAction c a)) m)
+            (homo-solve-eq m (moveCell c a))
+            (cong Nat Reward (λ (k : Nat) → qSolve k m)
+              (projState (moveCell c a)) (qMove (projState c) (projAction c a))
+              (homo-trans c a))
+
+def homo-actionValue-bisim : evidence Π (+c : Cell) → Π (+a : Action) →
+                                      (actionValue c a) ~ (qActionValue (projState c) (projAction c a)) :=
+  λ (+c : Cell) → λ (+a : Action) →
+    tabulate-bisim Reward
+      (λ (n : Nat) → actionAt c a n)
+      (λ (n : Nat) → qActionAt (projState c) (projAction c a) n)
+      (λ (n : Nat) → homo-actionAt-eq c a n) 0
+
+-- Concrete gridworld value equals negative shortest-path distance to the goal.
+def grid-value-is-neg-dist : evidence Π (+c : Cell) → Π (+N : Nat) → Π (h : Le (projState c) N) →
+                                      {partialSum N (value c) ≡ negNat (projState c) : Reward} :=
+  λ (+c : Cell) → λ (+N : Nat) → λ (h : Le (projState c) N) →
+    eq-trans Reward
+      (partialSum N (value c))
+      (partialSum N (qValue (projState c)))
+      (negNat (projState c))
+      (bisim-partialSum N (value c) (qValue (projState c)) (homo-value-bisim c))
+      (q-value-is-neg-dist (projState c) N h)
+
+-- ---------------------------------------------------------------------------
+-- 6. CSH-RL Optimality Lifting Theorem (Quotient -> Concrete Gridworld)
+-- ---------------------------------------------------------------------------
+
+-- Concrete action ranking lifted through the homomorphism (projState, projAction).
+def gridRank : spec Π (c : Cell) → Π (a : Action) → Π (b : Action) → Type :=
+  λ (c : Cell) → λ (a : Action) → λ (b : Action) →
+    qRank (projState c) (projAction c a) (projAction c b)
+
+-- CSH-RL Lifting Theorem (mirroring CSHRL.Core.Abstraction.abstract-lift):
+-- any QCoindHomo on the quotient MDP lifts through the MDP homomorphism
+-- (projState, projAction) to a CoindHomo on the concrete gridworld.
+def lift-quotient-coindHomo : evidence
+    Π (-qr : Nat → QAction → QAction → Type) →
+    Π (_ : QCoindHomo qr) →
+    CoindHomo (λ (c : Cell) → λ (a : Action) → λ (b : Action) →
+      qr (projState c) (projAction c a) (projAction c b)) :=
+  λ (-qr : Nat → QAction → QAction → Type) → λ (qh : QCoindHomo qr) →
+  λ (+a : Action) → λ (+b : Action) → λ (+c : Cell) →
+  λ (r : qr (projState c) (projAction c a) (projAction c b)) →
+    bisim-dom-left Reward LeR
+      (actionValue c a)
+      (qActionValue (projState c) (projAction c a))
+      (actionValue c b)
+      (homo-actionValue-bisim c a)
+      (bisim-dom-right Reward LeR
+        (qActionValue (projState c) (projAction c a))
+        (qActionValue (projState c) (projAction c b))
+        (actionValue c b)
+        (tabulate-bisim Reward
+          (λ (n : Nat) → qActionAt (projState c) (projAction c b) n)
+          (λ (n : Nat) → actionAt c b n)
+          (λ (n : Nat) → sym Reward (actionAt c b n) (qActionAt (projState c) (projAction c b) n)
+                           (homo-actionAt-eq c b n))
+          0)
+        (qh (projAction c a) (projAction c b) (projState c) r))
+
+-- Main CSH-RL Theorem 1: structure preservation (CoindHomo) lifted from the
+-- quotient MDP through the MDP homomorphism.
+def grid-coindHomo : evidence CoindHomo gridRank :=
+  lift-quotient-coindHomo qRank q-coindHomo
+
+-- Restricted preservation (instant adaptation when actions become unavailable):
+-- restricting gridRank to any availability predicate preserves CoindHomo.
+def restricted-coindHomo : evidence
+    Π (-avail : Cell → Action → Type) →
+    CoindHomo (λ (c : Cell) → λ (a : Action) → λ (b : Action) →
+      avail c a × (avail c b × gridRank c a b)) :=
+  λ (-avail : Cell → Action → Type) →
+  λ (+a : Action) → λ (+b : Action) → λ (+c : Cell) →
+  λ (p : avail c a × (avail c b × gridRank c a b)) →
+    let (_, rest) = p in
+    let (_, r) = rest in
+    grid-coindHomo a b c r
+
+-- Main CSH-RL Theorem 2: CoinductiveHomomorphism (successor quality preservation).
+def grid-coinductiveHomomorphism : evidence CoinductiveHomomorphism gridRank :=
+  coindHomo-to-successor gridRank grid-coindHomo
+
+-- Main CSH-RL Theorem 3: policyCell is top-ranked at every valid cell.
+def policy-is-top : evidence Π (+c : Cell) → Π (+a : Action) → gridRank c a (policyCell c) :=
+  λ (+c : Cell) → λ (+a : Action) →
+    rewrite (homo-policy-closer c)
+      motive (λ qa → qRank (projState c) (projAction c a) qa) in
+    qMove-closer-min (projState c) (projAction c a)
+
+-- Main CSH-RL Theorem 4: policyCell's action-value stream dominates every action
+-- coinductively at every timestep.
+def policy-cshrl-optimal : evidence Π (+c : Cell) → Π (+a : Action) →
+                                    Dom Reward LeR (actionValue c a) (actionValue c (policyCell c)) :=
+  λ (+c : Cell) → λ (+a : Action) →
+    grid-coindHomo a (policyCell c) c (policy-is-top c a)
+
+-- Main CSH-RL Theorem 5: classical finite-horizon argmax subsumption.
+def policy-subsumes-partial-sum : evidence Π (+c : Cell) → Π (+a : Action) → Π (N : Nat) →
+                                           LeR (partialSum N (actionValue c a))
+                                               (partialSum N (actionValue c (policyCell c))) :=
+  λ (+c : Cell) → λ (+a : Action) → λ (N : Nat) →
+    subsumes-partial-sum gridRank grid-coindHomo c a (policyCell c) N (policy-is-top c a)
+
+-- ---------------------------------------------------------------------------
+-- 7. Closed-loop coinductive trajectory dominance over every policy
+-- ---------------------------------------------------------------------------
+
+def returns : run Π (+pol : Cell → Action) → Π (c : Cell) → Stream Reward :=
+  λ (+pol : Cell → Action) → λ (c : Cell) →
+    unfold c (λ (+x : Cell) → (cellReward x, moveCell x (pol x)))
+
+def reward-antitone : evidence Π (+c1 : Cell) → Π (+c2 : Cell) →
+                               Π (h : Le (projState c2) (projState c1)) →
+                               LeR (cellReward c1) (cellReward c2) :=
+  λ (+c1 : Cell) → λ (+c2 : Cell) → λ (h : Le (projState c2) (projState c1)) →
+    rewrite (homo-reward c1) motive (λ z → LeR z (cellReward c2)) in
+    rewrite (homo-reward c2) motive (λ z → LeR (qReward (projState c1)) z) in
+    (match (projState c1) motive (λ (k1 : Nat) → Π (+k2 : Nat) → Π (_ : Le k2 k1) → LeR (qReward k1) (qReward k2))
+      | 0 => λ (+k2 : Nat) → λ (h0 : Le k2 0) →
+          rewrite (le-zero-eq k2 h0) motive (λ z → LeR rZero (qReward z)) in tt
+      | suc _ => λ (+k2 : Nat) → λ (_ : Le k2 (suc _)) →
+          match k2 motive (λ (z : Nat) → LeR rMinus1 (qReward z))
+            | 0 => tt
+            | suc _ => tt) (projState c2) h
+
+def pred-mono : evidence Π (a : Nat) → Π (b : Nat) → Π (_ : Le a b) → Le (pred a) (pred b) :=
+  λ (a : Nat) →
+    match a motive (λ (x : Nat) → Π (b : Nat) → Π (_ : Le x b) → Le (pred x) (pred b))
+      | 0 => λ (b : Nat) → λ (_ : Unit) → tt
+      | suc a1 => λ (b : Nat) →
+          match b motive (λ (y : Nat) → Π (_ : Le (suc a1) y) → Le a1 (pred y))
+            | 0 => λ (h : Empty) → matchEmpty h motive (λ _ → Le a1 0)
+            | suc b1 => λ (h : Le a1 b1) → h
+
+def qMove-closer-is-pred : evidence Π (k : Nat) → {qMove k qCloser ≡ pred k : Nat} :=
+  λ (k : Nat) →
+    match k motive (λ (x : Nat) → {qMove x qCloser ≡ pred x : Nat})
+      | 0 => refl
+      | suc _ => refl
+
+def policy-step-dist : evidence Π (+c : Cell) →
+                                {projState (moveCell c (policyCell c)) ≡ pred (projState c) : Nat} :=
+  λ (+c : Cell) →
+    eq-trans Nat
+      (projState (moveCell c (policyCell c)))
+      (qMove (projState c) qCloser)
+      (pred (projState c))
+      (rewrite (sym QAction (projAction c (policyCell c)) qCloser (homo-policy-closer c))
+         motive (λ qa → {projState (moveCell c (policyCell c)) ≡ qMove (projState c) qa : Nat}) in
+       homo-trans c (policyCell c))
+      (qMove-closer-is-pred (projState c))
+
+def any-step-dist-lb : evidence Π (+c : Cell) → Π (+a : Action) →
+                                Le (pred (projState c)) (projState (moveCell c a)) :=
+  λ (+c : Cell) → λ (+a : Action) →
+    rewrite (sym Nat (qMove (projState c) qCloser) (pred (projState c))
+               (qMove-closer-is-pred (projState c)))
+      motive (λ z → Le z (projState (moveCell c a))) in
+    rewrite (homo-trans c a) motive (λ z → Le (qMove (projState c) qCloser) z) in
+    qMove-closer-min (projState c) (projAction c a)
+
+def dominates-from : evidence Π (+other : Cell → Action) → Π (+s : Cell) → Π (+t : Cell) →
+                              Π (h : Le (projState t) (projState s)) →
+                              Dom Reward LeR (returns other s) (returns policyCell t) :=
+  λ (+other : Cell → Action) → λ (+s : Cell) → λ (+t : Cell) →
+  λ (h : Le (projState t) (projState s)) →
+    unfold tt
+      (reward-antitone s t h,
+       dominates-from other (moveCell s (other s)) (moveCell t (policyCell t))
+         (rewrite (policy-step-dist t)
+            motive (λ z → Le z (projState (moveCell s (other s)))) in
+          le-trans (pred (projState t)) (pred (projState s)) (projState (moveCell s (other s)))
+            (pred-mono (projState t) (projState s) h)
+            (any-step-dist-lb s (other s))))
+
+-- Main CSH-RL Theorem 6: closed-loop coinductive trajectory dominance over
+-- EVERY policy other : Cell -> Action from EVERY valid start cell.
+def policy-dominates-all-policies : evidence Π (+other : Cell → Action) → Π (+c : Cell) →
+                                             Dom Reward LeR (returns other c) (returns policyCell c) :=
+  λ (+other : Cell → Action) → λ (+c : Cell) →
+    dominates-from other c c (le-refl (projState c))
+
+def policy-dominates-returns-sum : evidence Π (+other : Cell → Action) → Π (+c : Cell) → Π (N : Nat) →
+                                            LeR (partialSum N (returns other c))
+                                                (partialSum N (returns policyCell c)) :=
+  λ (+other : Cell → Action) → λ (+c : Cell) → λ (N : Nat) →
+    partialSum-mono N (returns other c) (returns policyCell c)
+      (dom-to-pointwise Reward LeR (returns other c) (returns policyCell c)
+        (policy-dominates-all-policies other c))
+
+-- ---------------------------------------------------------------------------
+-- 8. Shortest-path optimality via examples/dijkstra.muro (dijkstra-optimal-le)
+-- ---------------------------------------------------------------------------
+
+def rolloutCell : run Π (+pol : Cell → Action) → Π (k : Nat) → Π (+c : Cell) → Cell :=
+  λ (+pol : Cell → Action) → λ (k : Nat) →
+    match k motive (λ _ → Π (+c : Cell) → Cell)
+      | 0 => λ (+c : Cell) → c
+      | suc k1 => λ (+c : Cell) → rolloutCell pol k1 (moveCell c (pol c))
+
+def followActions : run Π (as : List Action) → Π (+c : Cell) → Cell :=
+  λ (as : List Action) →
+    match as motive (λ _ → Π (+c : Cell) → Cell)
+      | nil => λ (+c : Cell) → c
+      | cons a rest => λ (+c : Cell) → followActions rest (moveCell c a)
+
+-- policyCell reaches the goal c15 in exactly cellDist c steps from every valid cell.
+def policy-reaches-goal : evidence Π (+c : Cell) →
+                                   {rolloutCell policyCell (cellDist c) c ≡ c15 : Cell} :=
+  λ (+c : Cell) →
+    match c motive (λ (x : Cell) → {rolloutCell policyCell (cellDist x) x ≡ c15 : Cell})
+      | c0 => refl | c2 => refl | c3 => refl | c4 => refl | c6 => refl | c7 => refl
+      | c8 => refl | c9 => refl | c10 => refl | c12 => refl | c14 => refl | c15 => refl
+
+-- Every valid transition (c -> moveCell c a) either stays put or has its unit
+-- reverse edge in gridRevGraph.
+def StepRevWitness : spec Π (c : Cell) → Π (a : Action) → Type :=
+  λ (c : Cell) → λ (a : Action) →
+    Or {cellToNat (moveCell c a) ≡ cellToNat c : Nat}
+       (Elem Edge (edge (cellToNat (moveCell c a)) (cellToNat c) 1) gridRevGraph)
+
+def step-rev-witness : evidence Π (+c : Cell) → Π (+a : Action) → StepRevWitness c a :=
+  λ (+c : Cell) → λ (+a : Action) →
+    match c motive (λ (x : Cell) → StepRevWitness x a)
+      | c0 => (match a motive (λ (y : Action) → StepRevWitness c0 y)
+                | up => yes refl
+                | down => no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))
+                | left => yes refl
+                | right => yes refl)
+      | c2 => (match a motive (λ (y : Action) → StepRevWitness c2 y)
+                | up => yes refl
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))
+                | left => yes refl
+                | right => no (no (yes refl)))
+      | c3 => (match a motive (λ (y : Action) → StepRevWitness c3 y)
+                | up => yes refl
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))))
+                | left => no (yes refl)
+                | right => yes refl)
+      | c4 => (match a motive (λ (y : Action) → StepRevWitness c4 y)
+                | up => no (no (no (no (no (no (no (no (no (no (yes refl))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))
+                | left => yes refl
+                | right => yes refl)
+      | c6 => (match a motive (λ (y : Action) → StepRevWitness c6 y)
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))
+                | left => yes refl
+                | right => no (no (no (no (yes refl)))))
+      | c7 => (match a motive (λ (y : Action) → StepRevWitness c7 y)
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))))
+                | down => yes refl
+                | left => no (no (no (yes refl)))
+                | right => yes refl)
+      | c8 => (match a motive (λ (y : Action) → StepRevWitness c8 y)
+                | up => no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))
+                | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))
+                | left => yes refl
+                | right => no (no (no (no (no (no (yes refl)))))))
+      | c9 => (match a motive (λ (y : Action) → StepRevWitness c9 y)
+                | up => yes refl
+                | down => yes refl
+                | left => no (no (no (no (no (yes refl)))))
+                | right => no (no (no (no (no (no (no (no (yes refl)))))))))
+      | c10 => (match a motive (λ (y : Action) → StepRevWitness c10 y)
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))
+                 | down => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl)))))))))))))))))))))
+                 | left => no (no (no (no (no (no (no (yes refl)))))))
+                 | right => yes refl)
+      | c12 => (match a motive (λ (y : Action) → StepRevWitness c12 y)
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))
+                 | down => yes refl
+                 | left => yes refl
+                 | right => yes refl)
+      | c14 => (match a motive (λ (y : Action) → StepRevWitness c14 y)
+                 | up => no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (no (yes refl))))))))))))))))))))
+                 | down => yes refl
+                 | left => yes refl
+                 | right => no (no (no (no (no (no (no (no (no (yes refl))))))))))
+      | c15 => yes refl
+
+-- Constructive witness of a reverse path in gridRevGraph of weight <= bound.
+def HasPathLe : spec Π (src : Nat) → Π (dst : Nat) → Π (bound : Nat) → Type :=
+  λ (src : Nat) → λ (dst : Nat) → λ (bound : Nat) →
+    Π (-R : Type) →
+    (Π (p : List Edge) → Π (_ : IsPath gridRevGraph src dst p) → Π (_ : Le (pathWeight p) bound) → R) →
+    R
+
+def actions-to-rev-path : evidence Π (as : List Action) → Π (+c : Cell) →
+                                   Π (_ : {followActions as c ≡ c15 : Cell}) →
+                                   HasPathLe 15 (cellToNat c) (length Action as) :=
+  λ (as : List Action) →
+    match as motive (λ (xs : List Action) →
+      Π (+c : Cell) → Π (_ : {followActions xs c ≡ c15 : Cell}) →
+      HasPathLe 15 (cellToNat c) (length Action xs))
+      | nil => λ (+c : Cell) → λ (h : {c ≡ c15 : Cell}) →
+          λ (-R : Type) →
+          λ (k : Π (p : List Edge) → Π (_ : IsPath gridRevGraph 15 (cellToNat c) p) → Π (_ : Le (pathWeight p) 0) → R) →
+            k nil
+              (rewrite (cong Cell Nat cellToNat c c15 h) motive (λ z → {15 ≡ z : Nat}) in refl)
+              tt
+      | cons a rest => λ (+c : Cell) → λ (h : {followActions rest (moveCell c a) ≡ c15 : Cell}) →
+          λ (-R : Type) →
+          λ (k : Π (p : List Edge) → Π (_ : IsPath gridRevGraph 15 (cellToNat c) p) →
+                 Π (_ : Le (pathWeight p) (suc (length Action rest))) → R) →
+            (actions-to-rev-path rest (moveCell c a) h) R
+              (λ (p : List Edge) → λ (ip : IsPath gridRevGraph 15 (cellToNat (moveCell c a)) p) →
+               λ (wp : Le (pathWeight p) (length Action rest)) →
+                 match (step-rev-witness c a) motive (λ _ → R)
+                   | yes same =>
+                       k p
+                         (rewrite (sym Nat (cellToNat (moveCell c a)) (cellToNat c) same)
+                            motive (λ z → IsPath gridRevGraph 15 z p) in ip)
+                         (le-trans (pathWeight p) (length Action rest) (suc (length Action rest)) wp
+                            (le-suc-step (length Action rest)))
+                   | no inG =>
+                       k (snocEdge p (edge (cellToNat (moveCell c a)) (cellToNat c) 1))
+                         (isPath-snoc gridRevGraph 15 (cellToNat (moveCell c a)) (cellToNat c) 1 p ip inG)
+                         (rewrite (pathWeight-snoc p (cellToNat (moveCell c a)) (cellToNat c) 1)
+                            motive (λ z → Le z (suc (length Action rest))) in
+                          rewrite (plus_suc (pathWeight p) 0)
+                            motive (λ z → Le z (suc (length Action rest))) in
+                          rewrite (plus-zero (pathWeight p))
+                            motive (λ z → Le (suc z) (suc (length Action rest))) in
+                          wp))
+
+-- Shortest-path optimality via dijkstra-optimal-le (examples/dijkstra.muro):
+-- no action sequence reaches goal c15 from c in fewer than cellDist c steps.
+def no-shorter-action-seq : evidence Π (as : List Action) → Π (+c : Cell) →
+                                     Π (h : {followActions as c ≡ c15 : Cell}) →
+                                     Le (cellDist c) (length Action as) :=
+  λ (as : List Action) → λ (+c : Cell) → λ (h : {followActions as c ≡ c15 : Cell}) →
+    (actions-to-rev-path as c h)
+      (Le (cellDist c) (length Action as))
+      (λ (p : List Edge) → λ (ip : IsPath gridRevGraph 15 (cellToNat c) p) →
+       λ (wp : Le (pathWeight p) (length Action as)) →
+         le-trans (cellDist c) (pathWeight p) (length Action as)
+           (dijkstra-optimal-le gridRevGraph 15 (cellToNat c) (cellDist c) (dijkstra-agrees c) p ip)
+           wp)
+
+def rolloutActions : run Π (+pol : Cell → Action) → Π (k : Nat) → Π (+c : Cell) → List Action :=
+  λ (+pol : Cell → Action) → λ (k : Nat) →
+    match k motive (λ _ → Π (+c : Cell) → List Action)
+      | 0 => λ (+c : Cell) → nil
+      | suc k1 => λ (+c : Cell) → cons (pol c) (rolloutActions pol k1 (moveCell c (pol c)))
+
+def rolloutActions-len : evidence Π (+pol : Cell → Action) → Π (k : Nat) → Π (+c : Cell) →
+                                  {length Action (rolloutActions pol k c) ≡ k : Nat} :=
+  λ (+pol : Cell → Action) → λ (k : Nat) →
+    match k motive (λ (m : Nat) → Π (+c : Cell) → {length Action (rolloutActions pol m c) ≡ m : Nat})
+      | 0 => λ (+c : Cell) → refl
+      | suc k1 => λ (+c : Cell) →
+          cong Nat Nat (λ (z : Nat) → suc z)
+            (length Action (rolloutActions pol k1 (moveCell c (pol c)))) k1
+            (rolloutActions-len pol k1 (moveCell c (pol c)))
+
+def rolloutActions-follow : evidence Π (+pol : Cell → Action) → Π (k : Nat) → Π (+c : Cell) →
+                                     {followActions (rolloutActions pol k c) c ≡ rolloutCell pol k c : Cell} :=
+  λ (+pol : Cell → Action) → λ (k : Nat) →
+    match k motive (λ (m : Nat) → Π (+c : Cell) →
+      {followActions (rolloutActions pol m c) c ≡ rolloutCell pol m c : Cell})
+      | 0 => λ (+c : Cell) → refl
+      | suc k1 => λ (+c : Cell) → rolloutActions-follow pol k1 (moveCell c (pol c))
+
+-- No other policy reaches the goal in fewer steps than policyCell from any valid start.
+def no-faster-policy : evidence Π (+other : Cell → Action) → Π (k : Nat) → Π (+c : Cell) →
+                                Π (h : {rolloutCell other k c ≡ c15 : Cell}) →
+                                Le (cellDist c) k :=
+  λ (+other : Cell → Action) → λ (k : Nat) → λ (+c : Cell) →
+  λ (h : {rolloutCell other k c ≡ c15 : Cell}) →
+    rewrite (sym Nat (length Action (rolloutActions other k c)) k (rolloutActions-len other k c))
+      motive (λ z → Le (cellDist c) z) in
+    no-shorter-action-seq (rolloutActions other k c) c
+      (eq-trans Cell
+        (followActions (rolloutActions other k c) c)
+        (rolloutCell other k c)
+        c15
+        (rolloutActions-follow other k c)
+        h)
+
+-- Closed sanity checks on the GPU batched policy and one full batched rollout step.
+def sample-policy-batch-4 : evidence
+  {batchPolicy 4
+     (vcons 3 (toU32 0) (vcons 2 (toU32 7) (vcons 1 (toU32 12) (vcons 0 (toU32 14) vnil))))
+   ≡ vcons 3 actDown (vcons 2 actLeft (vcons 1 actUp (vcons 0 actRight vnil))) : Vec U32 4} := refl
+
+def sample-rollout-step-4 : evidence
+  {batchNextStates 4
+     (vcons 3 (toU32 0) (vcons 2 (toU32 7) (vcons 1 (toU32 12) (vcons 0 (toU32 14) vnil))))
+     (batchPolicy 4 (vcons 3 (toU32 0) (vcons 2 (toU32 7) (vcons 1 (toU32 12) (vcons 0 (toU32 14) vnil)))))
+   ≡ vcons 3 (toU32 4) (vcons 2 (toU32 6) (vcons 1 (toU32 8) (vcons 0 (toU32 15) vnil))) : Vec U32 4} := refl

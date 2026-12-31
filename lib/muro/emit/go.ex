@@ -37,29 +37,31 @@ defmodule Muro.Emit.Go do
   end
 
   defp render_f32(book, path, opts) do
+    gfold2_plans = Muro.Emit.Gfold2.plans(book)
     case Muro.Emit.F32Refuse.prepare(book, :go) do
       {:error, msg} ->
         {:error, msg}
 
       {:ok, book, notes} ->
-        case render_book(book, path, opts) do
+        case render_book(book, path, opts, gfold2_plans) do
           {:ok, src} -> {:ok, Muro.Emit.F32Refuse.banner(:go, notes) <> src}
           other -> other
         end
     end
   end
 
-  defp render_book(book, path, opts) when is_list(book) and is_binary(path) and is_list(opts) do
+  defp render_book(book, path, opts, gfold2_plans)
+       when is_list(book) and is_binary(path) and is_list(opts) do
     package = Keyword.get(opts, :package)
 
     with :ok <- check_package(package) do
       case Fsm.prepare(book, path, Keyword.take(opts, [:root, :fuel])) do
         {:ok, plan} ->
-          build(book, path, plan, package)
+          build(book, path, plan, package, gfold2_plans)
 
         {:error, msg} ->
           if no_session?(msg) and has_run?(book) do
-            build_runs(book, path, package)
+            build_runs(book, path, package, gfold2_plans)
           else
             {:error, msg}
           end
@@ -125,7 +127,7 @@ defmodule Muro.Emit.Go do
 
   def check_package(_), do: {:error, "go: package name"}
 
-  defp build(book, path, plan, package) do
+  defp build(book, path, plan, package, gfold2_plans) do
     package = package || package_of(Path.basename(path, ".muro"))
     marked = Enum.any?(book, &Muro.Fail.marked?/1)
     decls = Muro.Session.payload_decls(book)
@@ -148,7 +150,7 @@ defmodule Muro.Emit.Go do
       {sessions, families, globals, cfams, ctx, used} =
         claim_file(sessions, families, globals, cfams, ctx, preambles)
 
-      case maybe_wires(book, sessions, used) do
+      case maybe_wires(book, sessions, used, gfold2_plans) do
         {:error, msg} ->
           {:error, msg}
 
@@ -165,7 +167,8 @@ defmodule Muro.Emit.Go do
             preambles,
             runs,
             wire_src,
-            wire_needs
+            wire_needs,
+            gfold2_plans
           )
       end
     end
@@ -183,7 +186,8 @@ defmodule Muro.Emit.Go do
          preambles,
          runs,
          wire_src,
-         wire_needs
+         wire_needs,
+         gfold2_plans
        ) do
     {session_src, needs} = render_sessions(sessions, used, runs)
     {global_src, gneeds} = render_globals(globals, preambles)
@@ -205,7 +209,7 @@ defmodule Muro.Emit.Go do
       |> maybe(:sort, families != [] or cfams != [])
       |> maybe(:nat, String.contains?(match_src, "muroNat("))
 
-    case Pure.compile(book, used) do
+    case Pure.compile(book, used, gfold2_plans) do
       {:error, msg} ->
         {:error, msg}
 
@@ -244,10 +248,10 @@ defmodule Muro.Emit.Go do
     end
   end
 
-  defp build_runs(book, path, package) do
+  defp build_runs(book, path, package, gfold2_plans) do
     package = package || package_of(Path.basename(path, ".muro"))
 
-    case Pure.compile(book, initial_used(false)) do
+    case Pure.compile(book, initial_used(false), gfold2_plans) do
       {:ok, src, needs} ->
         {:ok, tighten(pure_header(package) <> "\n" <> pure_imports(needs) <> "\n" <> src)}
 
@@ -452,11 +456,11 @@ defmodule Muro.Emit.Go do
     end
   end
 
-  defp maybe_wires(book, sessions, used) do
+  defp maybe_wires(book, sessions, used, gfold2_plans) do
     images = Enum.map(sessions, fn {image, _} -> image end)
 
     if Enum.any?(images, &image_run_case?/1) do
-      case Pure.bind(book, used) do
+      case Pure.bind(book, used, gfold2_plans) do
         {:ok, env} ->
           build_wires(env, images)
 
