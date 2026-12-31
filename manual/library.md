@@ -30,7 +30,7 @@ These books are not the prelude. The prelude stays `pred`, `plus`, `inj-suc`, `p
 
 Agda does not model `import` or file loading. What it checks is the book after the imports have been joined. See [Limits](limits.md).
 
-A `run` in this library, other than `std:gpu.muro`, `std:kernel.muro`, `std:real-comp.muro`, and `std:real-class.muro`, is first-order. A function argument or a constructor storing a function is outside the closed run image that C, Rust, Zig, Go, V, and assembly emit. `std:gpu.muro` and `std:kernel.muro` pass functions to combinators emitted by WGSL, and `Real` in `std:real-comp.muro` stores its approximation sequence and Cauchy modulus as functions emitted by Elixir, Python, JavaScript, Lean, and Haskell.
+A `run` in this library, other than `std:gpu.muro`, `std:kernel.muro`, and `std:real-comp.muro`, is first-order. `std:real-class.muro` has no `run` definitions. A function argument or a constructor storing a function is outside the closed run image that C, Rust, Zig, Go, V, and assembly emit. `std:gpu.muro` and `std:kernel.muro` pass functions to combinators emitted by WGSL, and `Real` in `std:real-comp.muro` stores its approximation sequence and modulus as functions emitted by Elixir, Python, JavaScript, Lean, and Haskell.
 
 ## bool.muro
 
@@ -210,7 +210,7 @@ The computable `Real` and classical `CReal` books are [`real-comp.muro`](#real-c
 
 Signed integers `Int` (`mkInt pos neg`), signed dyadics `Dyadic` (`dyadic num exp`, denoting `(pos - neg) / 2^exp`), computable Cauchy reals `Real` (`mk seq mod`), precision-parameterized comparison `compare` returning `Near` (`lt`, `gt`, `close`), total `sqrt` taking an erased constructive `Nonneg` witness, and the walled set-quotients `QDyad := Quot Dyadic EqDyad` and `QReal := Quot Real EqReal`. It imports `le.muro` and `path.muro` and has zero axioms.
 
-`ofDyadic`, `zeroR`, `oneR`, `regReal`, `neg`, `add`, `sub`, `doubleReal`, `boundExp`, `mul`, `compare`, and `sqrt` are `run`. `Cauchy`, `EqReal`, and `Nonneg` are `spec`. Constructive `evidence` proves `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, `sub-cauchy`, `eqReal-refl`, `eqReal-sym`, `eqReal-trans` (via `dAbsDiff-tri` and `leDyad-from-slack`), `compare-lt-sound`, `compare-gt-sound`, the commutative-ring path laws on `QDyad` (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-one-l`), and the quotient laws on `QReal` (`qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree`, `qrAdd-cong-cls`).
+`ofDyadic`, `zeroR`, `oneR`, `regReal`, `neg`, `add`, `sub`, `doubleReal`, `boundExp`, `mul`, `compare`, and `sqrt` are `run`. `Cauchy`, `EqReal`, and `Nonneg` are `spec`. Constructive `evidence` proves `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, `sub-cauchy`, `eqReal-refl`, `eqReal-sym`, `eqReal-trans` (via `dAbsDiff-tri` and `leDyad-from-slack`), `compare-lt-sound`, `compare-gt-sound` (sample separation at index `e + 2`, not a limit theorem), the commutative-ring path laws on `QDyad` (`qdNeg-invol`, `qdAdd-comm`, `qdAdd-assoc`, `qdAdd-zero-l`, `qdAdd-neg-l`, `qdMul-comm`, `qdMul-one-l`), and the quotient laws on `QReal` (`qrReg-eq`, `qrNeg-invol`, `qrAdd-comm`, `qrAdd-neg-l`, `qrAdd-agree`, `qrAdd-cong-cls`). `mul` and `sqrt` store moduli. `mul-cauchy` and `sqrt-cauchy` are not proved.
 
 Check on disk with `mix muro.check lib/muro/std/real-comp.muro`. Import it with `import "std:real-comp.muro"`. See [Reals](reals.md#computable-layer).
 

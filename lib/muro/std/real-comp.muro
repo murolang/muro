@@ -3606,8 +3606,8 @@ def sub : run Π (+ x : Real) → Π (+ y : Real) → Real :=
 def doubleReal : run Π (+ x : Real) → Real :=
   λ (+ x : Real) → add x x
 
--- Power-of-two upper bound exponent for |seq (mod 0)| + 1, used by mul's
--- Cauchy modulus.
+-- Power-of-two ceiling of floor(|seq (mod 0)|) + 1. mul stores a modulus
+-- from this estimate. mul-cauchy is not proved.
 def dyadCeilExp : run internal Π (d : Dyadic) → Nat :=
   λ (d : Dyadic) →
     match d motive (λ _ → Nat)

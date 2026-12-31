@@ -49,7 +49,7 @@ def sub : run Π (+ x : Real) → Π (+ y : Real) → Real
 def doubleReal : run Π (+ x : Real) → Real
 ```
 
-`mul` computes a rigorous Cauchy modulus from the binary ceiling exponent `boundExp` of each factor's `0`-th modulated sample plus `1`. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
+`mul` stores a modulus built from `boundExp`, a binary ceiling of `floor(|seq (mod 0)|) + 1` for each factor. That is the usual product estimate. `mul-cauchy` is not proved. `ofDyadic-cauchy`, `neg-cauchy`, `add-cauchy`, and `sub-cauchy` are. Comparison takes a positive dyadic precision `eps` rather than deciding equality:
 
 ```
 data Near : Type where
@@ -60,7 +60,7 @@ data Near : Type where
 def compare : run Π (eps : Dyadic) → Π (x : Real) → Π (y : Real) → Near
 ```
 
-`lt` and `gt` witness strict separation at precision `e + 2` (`compare-lt-sound`, `compare-gt-sound`), and `close` is returned otherwise (including when `eps <= 0`). Observational equality `EqReal` is an undecidable `spec` relation proved reflexive, symmetric, and transitive (`eqReal-refl`, `eqReal-sym`, `eqReal-trans`). Square root is a `run` taking an erased constructive `Nonneg x` witness and computing its own Cauchy modulus inside the returned `Real`:
+`lt` and `gt` witness strict separation of the modulated samples at index `e + 2` (`compare-lt-sound`, `compare-gt-sound`), not a theorem about the limits. `close` is returned otherwise, including when `eps <= 0`. Observational equality `EqReal` is an undecidable `spec` relation proved reflexive, symmetric, and transitive (`eqReal-refl`, `eqReal-sym`, `eqReal-trans`). Square root is a `run` taking an erased constructive `Nonneg x` witness. It stores a modulus computed from the input modulus. `sqrt-cauchy` is not proved:
 
 ```
 def EqReal : spec Π (x : Real) → Π (y : Real) → Type
@@ -121,7 +121,7 @@ The direction of the cut is strictly one-way. `add`, `mul`, `neg`, `sub`, `compa
 
 The Agda tree is checked under `--safe --without-K`, which forbids postulates (`LEM`, completeness, and `CReal` are never postulated in `agda/`).
 
-`agda/Muro/RealBridge.agda` is on `make agda-safe` with zero postulates: it defines `CompReal` (`seq : ℕ → ℚ` and `mod : ℕ → ℕ`), `Cauchy`, `EqReal`, and computable `ofRat`, `neg`, `add`, `sub`, and `doubleReal` with their Cauchy and `EqReal` soundness proofs, parameterizes `ClassicalReals` and `LEM` as explicit arguments to prove `irrational-power`, and packages `Bridge` (`embed`, `embed-zero`, `embed-one`, `add-agree`, `mul-agree`, `neg-agree`, `embed-eqReal`) to derive `sub-agree` and `double-agree`. In addition, `make agda-agree` runs the compiled `--safe --without-K` checker `Muro.Check.checkSig` directly on `lib/muro/std/real-comp.muro`. `agda/Muro/Reals.agda`, `agda/Muro/Exact.agda`, and `agda/Muro/ExampleReals.agda` remain unchanged on `make agda-safe` for the `F32` projection and rational enclosure books below.
+`agda/Muro/RealBridge.agda` is on `make agda-safe` with zero postulates. It is not a proof of the Muro book. It defines `CompReal` (`seq : ℕ → ℚ` and `mod : ℕ → ℕ`), `Cauchy`, `EqReal`, and `ofRat`, `neg`, `add`, `sub`, and `doubleReal` with their Cauchy and `EqReal` proofs. It does not contain `mul`, `sqrt`, `compare`, or the quotients. `ClassicalReals` takes `csqrt2-sq` and `csqrt2-irrat` as fields, so the Muro proofs of those facts are not rechecked here. `irrational-power` is the `LEM` case split on those fields. `Bridge` packages `embed`, `embed-zero`, `embed-one`, `add-agree`, `mul-agree`, `neg-agree`, and `embed-eqReal`, and derives `sub-agree` and `double-agree`. In addition, `make agda-agree` runs the compiled `--safe --without-K` checker `Muro.Check.checkSig` directly on `lib/muro/std/real-comp.muro`. `agda/Muro/Reals.agda`, `agda/Muro/Exact.agda`, and `agda/Muro/ExampleReals.agda` remain unchanged on `make agda-safe` for the `F32` projection and rational enclosure books below.
 
 ## Evidence Cauchy real
 

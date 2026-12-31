@@ -1,8 +1,11 @@
 ------------------------------------------------------------------------
--- Safe Agda mirror of the computable Cauchy Real representation,
--- parameterized classical CReal axioms and irrational-power proof,
--- and the erased bridge statements (std:real-comp.muro and
--- std:real-class.muro).
+-- Safe Agda model of part of the computable Cauchy representation,
+-- parameterized classical CReal axioms and the irrational-power case split,
+-- and the erased bridge statements.
+--
+-- Not a proof of std:real-comp.muro. mul, sqrt, compare, and the quotients
+-- are absent. csqrt2-sq and csqrt2-irrat are record fields, not the Muro
+-- proofs of those facts.
 --
 -- Everything in this module checks under --safe --without-K with zero
 -- postulates:
