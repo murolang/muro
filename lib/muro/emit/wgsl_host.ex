@@ -194,7 +194,10 @@ defmodule Muro.Emit.WgslHost do
         async fn open_async() -> Option<Self> {
             let instance = wgpu::Instance::default();
             let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..wgpu::RequestAdapterOptions::default()
+                })
                 .await
                 .ok()?;
             let (device, queue) = adapter
@@ -272,6 +275,7 @@ defmodule Muro.Emit.WgslHost do
         shader_add: Option<&'static str>,
         n: u32,
         out_len: u32,
+        arena_words: u32,
         identity: u32,
         scalars: Vec<u32>,
         inputs: Vec<Vec<u32>>,
@@ -387,7 +391,7 @@ defmodule Muro.Emit.WgslHost do
         }
     }
 
-    fn plan(job: &Job) -> (Vec<Pass>, Vec<u32>) {
+    fn plan(job: &Job) -> (Vec<Pass>, Vec<u64>) {
         match job.kind {
             Kind::Element => {
                 let mut slots = vec![Slot::Uniform(0)];
@@ -395,20 +399,25 @@ defmodule Muro.Emit.WgslHost do
                     slots.push(Slot::Input(i));
                 }
                 slots.push(Slot::Output);
+                let mut sizes = Vec::new();
+                if job.arena_words > 0 {
+                    slots.push(Slot::Scratch(0));
+                    sizes.push(u64::from(job.n) * u64::from(job.arena_words));
+                }
                 let pass = Pass {
                     add: false,
                     n: job.n,
                     groups: div_ceil(job.n),
                     slots,
                 };
-                (vec![pass], Vec::new())
+                (vec![pass], sizes)
             }
             Kind::Reduce => plan_reduce(job.n),
             Kind::Scan => plan_scan(job.n),
         }
     }
 
-    fn plan_reduce(n: u32) -> (Vec<Pass>, Vec<u32>) {
+    fn plan_reduce(n: u32) -> (Vec<Pass>, Vec<u64>) {
         let mut count = n;
         let mut src = Slot::Input(0);
         let mut passes = Vec::new();
@@ -419,7 +428,7 @@ defmodule Muro.Emit.WgslHost do
                 Slot::Output
             } else {
                 let i = sizes.len();
-                sizes.push(groups);
+                sizes.push(u64::from(groups));
                 Slot::Scratch(i)
             };
             let idx = passes.len();
@@ -438,7 +447,7 @@ defmodule Muro.Emit.WgslHost do
         (passes, sizes)
     }
 
-    fn plan_scan(n: u32) -> (Vec<Pass>, Vec<u32>) {
+    fn plan_scan(n: u32) -> (Vec<Pass>, Vec<u64>) {
         let mut passes = Vec::new();
         let mut sizes = Vec::new();
         scan_into(n, Slot::Input(0), Slot::Output, &mut passes, &mut sizes);
@@ -450,11 +459,11 @@ defmodule Muro.Emit.WgslHost do
         src: Slot,
         dst: Slot,
         passes: &mut Vec<Pass>,
-        sizes: &mut Vec<u32>,
+        sizes: &mut Vec<u64>,
     ) {
         let groups = div_ceil(n);
         let sums_at = sizes.len();
-        sizes.push(groups);
+        sizes.push(u64::from(groups));
         let sums = Slot::Scratch(sums_at);
         let idx = passes.len();
         passes.push(Pass {
@@ -465,7 +474,7 @@ defmodule Muro.Emit.WgslHost do
         });
         if groups > 1 {
             let scanned_at = sizes.len();
-            sizes.push(groups);
+            sizes.push(u64::from(groups));
             let scanned = Slot::Scratch(scanned_at);
             scan_into(groups, sums, scanned, passes, sizes);
             let idx = passes.len();
@@ -498,10 +507,10 @@ defmodule Muro.Emit.WgslHost do
         out
     }
 
-    fn buffer(device: &wgpu::Device, label: &str, elems: u32, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn buffer(device: &wgpu::Device, label: &str, elems: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: u64::from(elems.max(1)) * 4,
+            size: elems.max(1) * 4,
             usage,
             mapped_at_creation: false,
         })
@@ -517,12 +526,13 @@ defmodule Muro.Emit.WgslHost do
         entry: &str,
         kind: Kind,
         slots: usize,
+        has_arena: bool,
     ) -> wgpu::ComputePipeline {
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..slots)
             .map(|index| wgpu::BindGroupLayoutEntry {
                 binding: u32::try_from(index).expect("binding index"),
                 visibility: wgpu::ShaderStages::COMPUTE,
-                ty: binding_ty(kind, index, slots),
+                ty: binding_ty(kind, index, slots, has_arena),
                 count: None,
             })
             .collect();
@@ -549,7 +559,7 @@ defmodule Muro.Emit.WgslHost do
         })
     }
 
-    fn binding_ty(kind: Kind, index: usize, slots: usize) -> wgpu::BindingType {
+    fn binding_ty(kind: Kind, index: usize, slots: usize, has_arena: bool) -> wgpu::BindingType {
         if index == 0 {
             wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
@@ -557,10 +567,16 @@ defmodule Muro.Emit.WgslHost do
                 min_binding_size: None,
             }
         } else {
-            // Element kernels: every input is read, and the last slot is the output.
+            // Element kernels: every input is read; output (and optional arena) are written.
             // Reduce and both scan shaders: binding 1 is read, and the rest are written.
             let read_only = match kind {
-                Kind::Element => index + 1 != slots,
+                Kind::Element => {
+                    if has_arena {
+                        index + 2 < slots
+                    } else {
+                        index + 1 != slots
+                    }
+                }
                 Kind::Reduce | Kind::Scan => index == 1,
             };
             wgpu::BindingType::Buffer {
@@ -579,20 +595,20 @@ defmodule Muro.Emit.WgslHost do
                 .inputs
                 .iter()
                 .map(|data| {
-                    let elems = u32::try_from(data.len()).expect("input length fits in u32");
+                    let elems = u64::try_from(data.len()).expect("input length fits in u64");
                     buffer(device, "input", elems, storage | wgpu::BufferUsages::COPY_DST)
                 })
                 .collect();
             let output = buffer(
                 device,
                 "output",
-                job.out_len,
+                u64::from(job.out_len),
                 storage | wgpu::BufferUsages::COPY_SRC,
             );
             let staging = buffer(
                 device,
                 "staging",
-                job.out_len,
+                u64::from(job.out_len),
                 wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             );
             let scratch = sizes
@@ -611,15 +627,16 @@ defmodule Muro.Emit.WgslHost do
                     })
                 })
                 .collect();
+            let has_arena = matches!(job.kind, Kind::Element) && job.arena_words > 0;
             let (entry, slots) = match job.kind {
-                Kind::Element => ("main", 2 + job.inputs.len()),
+                Kind::Element => ("main", 2 + job.inputs.len() + usize::from(has_arena)),
                 Kind::Reduce => ("reduce_tile", 3),
                 Kind::Scan => ("scan_tile", 4),
             };
-            let pipe = pipeline(device, job.shader, entry, job.kind, slots);
+            let pipe = pipeline(device, job.shader, entry, job.kind, slots, has_arena);
             let pipeline_add = job
                 .shader_add
-                .map(|src| pipeline(device, src, "scan_add", Kind::Scan, 3));
+                .map(|src| pipeline(device, src, "scan_add", Kind::Scan, 3, false));
             Self {
                 uniforms,
                 inputs,
@@ -1023,6 +1040,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: #{add},
             n: muro_n,
             out_len: #{out_len(k)},
+            arena_words: #{Map.get(k, :arena_words, 0)},
             identity: #{k.identity || 0},
             scalars: vec![#{scalars}],
             inputs: vec![#{entry_inputs}],
@@ -1588,6 +1606,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: None,
             n,
             out_len: 1,
+            arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],
@@ -1607,6 +1626,7 @@ defmodule Muro.Emit.WgslHost do
             shader_add: Some(LAST_NONZERO_SCAN_ADD_FOR_TEST),
             n,
             out_len: n,
+            arena_words: 0,
             identity: 0,
             scalars: Vec::new(),
             inputs: vec![xs.to_vec()],

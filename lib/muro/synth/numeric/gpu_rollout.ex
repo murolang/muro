@@ -1576,10 +1576,76 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           })
       }
 
+      fn parse_arena_words(src: &str) -> u32 {
+          for line in src.lines() {
+              let t = line.trim();
+              if let Some(rest) = t.strip_prefix("const MURO_ARENA_WORDS: u32 = ") {
+                  if let Some(num) = rest.strip_suffix("u;") {
+                      if let Ok(v) = num.parse::<u32>() {
+                          return v;
+                      }
+                  }
+              }
+          }
+          0
+      }
+
+      fn make_bgl(dev: &wgpu::Device, has_arena: bool) -> wgpu::BindGroupLayout {
+          let mut entries = vec![
+              wgpu::BindGroupLayoutEntry {
+                  binding: 0,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Uniform,
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              },
+              wgpu::BindGroupLayoutEntry {
+                  binding: 1,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Storage { read_only: true },
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              },
+              wgpu::BindGroupLayoutEntry {
+                  binding: 2,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Storage { read_only: false },
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              },
+          ];
+          if has_arena {
+              entries.push(wgpu::BindGroupLayoutEntry {
+                  binding: 3,
+                  visibility: wgpu::ShaderStages::COMPUTE,
+                  ty: wgpu::BindingType::Buffer {
+                      ty: wgpu::BufferBindingType::Storage { read_only: false },
+                      has_dynamic_offset: false,
+                      min_binding_size: None,
+                  },
+                  count: None,
+              });
+          }
+          dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+              label: Some("hc_rollout_bgl"),
+              entries: &entries,
+          })
+      }
+
       fn dispatch(
           gpu: &Gpu,
           bgl: &wgpu::BindGroupLayout,
           pipe: &wgpu::ComputePipeline,
+          arena_words: u32,
           horizon: u32,
           lanes: u32,
           in_bytes: &[u8],
@@ -1610,6 +1676,16 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
               mapped_at_creation: false,
           });
+          let ab = if arena_words > 0 {
+              Some(dev.create_buffer(&wgpu::BufferDescriptor {
+                  label: Some("arena"),
+                  size: ((lanes as u64) * (arena_words as u64) * 4).max(4),
+                  usage: wgpu::BufferUsages::STORAGE,
+                  mapped_at_creation: false,
+              }))
+          } else {
+              None
+          };
           let stg = dev.create_buffer(&wgpu::BufferDescriptor {
               label: Some("stg"),
               size: out_bytes_len.max(4),
@@ -1619,14 +1695,21 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           q.write_buffer(&ub, 0, &u_bytes);
           q.write_buffer(&ib, 0, in_bytes);
 
+          let mut bg_entries = vec![
+              wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
+              wgpu::BindGroupEntry { binding: 1, resource: ib.as_entire_binding() },
+              wgpu::BindGroupEntry { binding: 2, resource: ob.as_entire_binding() },
+          ];
+          if let Some(ref arena_buf) = ab {
+              bg_entries.push(wgpu::BindGroupEntry {
+                  binding: 3,
+                  resource: arena_buf.as_entire_binding(),
+              });
+          }
           let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
               label: None,
               layout: bgl,
-              entries: &[
-                  wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
-                  wgpu::BindGroupEntry { binding: 1, resource: ib.as_entire_binding() },
-                  wgpu::BindGroupEntry { binding: 2, resource: ob.as_entire_binding() },
-              ],
+              entries: &bg_entries,
           });
 
           let groups = (lanes + 63) / 64;
@@ -1690,48 +1773,19 @@ defmodule Muro.Synth.Numeric.GpuRollout do
               }
           };
           let dev = gpu.wgpu_device();
-          let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-              label: Some("hc_rollout_bgl"),
-              entries: &[
-                  wgpu::BindGroupLayoutEntry {
-                      binding: 0,
-                      visibility: wgpu::ShaderStages::COMPUTE,
-                      ty: wgpu::BindingType::Buffer {
-                          ty: wgpu::BufferBindingType::Uniform,
-                          has_dynamic_offset: false,
-                          min_binding_size: None,
-                      },
-                      count: None,
-                  },
-                  wgpu::BindGroupLayoutEntry {
-                      binding: 1,
-                      visibility: wgpu::ShaderStages::COMPUTE,
-                      ty: wgpu::BindingType::Buffer {
-                          ty: wgpu::BufferBindingType::Storage { read_only: true },
-                          has_dynamic_offset: false,
-                          min_binding_size: None,
-                      },
-                      count: None,
-                  },
-                  wgpu::BindGroupLayoutEntry {
-                      binding: 2,
-                      visibility: wgpu::ShaderStages::COMPUTE,
-                      ty: wgpu::BindingType::Buffer {
-                          ty: wgpu::BufferBindingType::Storage { read_only: false },
-                          has_dynamic_offset: false,
-                          min_binding_size: None,
-                      },
-                      count: None,
-                  },
-              ],
-          });
+          let phase_wgsl = include_str!("../../kernels/batchRolloutPhaseHCW.wgsl");
+          let phase_arena = parse_arena_words(phase_wgsl);
+          let phase_bgl = make_bgl(dev, phase_arena > 0);
+          let fb_wgsl = include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl");
+          let fb_arena = parse_arena_words(fb_wgsl);
+          let fb_bgl = make_bgl(dev, fb_arena > 0);
 
           let t0 = Instant::now();
           let phase_pipe = make_pipeline(
               dev,
-              &bgl,
+              &phase_bgl,
               "batchRolloutPhaseHCW",
-              include_str!("../../kernels/batchRolloutPhaseHCW.wgsl"),
+              phase_wgsl,
           );
           let mut fb_pipe: Option<wgpu::ComputePipeline> = None;
           let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1759,7 +1813,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                       let horizon: u32 = parts[1].parse().expect("horizon");
                       let lanes: u32 = parts[2].parse().expect("lanes");
                       let in_bytes = fs::read(parts[3]).expect("read in");
-                      let (summary, ms) = dispatch(&gpu, &bgl, &phase_pipe, horizon, lanes, &in_bytes);
+                      let (summary, ms) = dispatch(&gpu, &phase_bgl, &phase_pipe, phase_arena, horizon, lanes, &in_bytes);
                       fs::write(parts[4], &summary).expect("write out");
                       println!("OK {:.3}", ms);
                       let _ = io::stdout().flush();
@@ -1770,13 +1824,13 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                       let pipe = fb_pipe.get_or_insert_with(|| {
                           make_pipeline(
                               dev,
-                              &bgl,
+                              &fb_bgl,
                               "batchRolloutFeedbackHCW",
-                              include_str!("../../kernels/batchRolloutFeedbackHCW.wgsl"),
+                              fb_wgsl,
                           )
                       });
                       let in_bytes = fs::read(parts[3]).expect("read in");
-                      let (summary, ms) = dispatch(&gpu, &bgl, pipe, horizon, lanes, &in_bytes);
+                      let (summary, ms) = dispatch(&gpu, &fb_bgl, pipe, fb_arena, horizon, lanes, &in_bytes);
                       fs::write(parts[4], &summary).expect("write out");
                       println!("OK {:.3}", ms);
                       let _ = io::stdout().flush();

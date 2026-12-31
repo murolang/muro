@@ -2352,6 +2352,7 @@ defmodule Muro.EmitWgslTest do
               shader_add: Option<&'static str>,
               n: u32,
               out_len: u32,
+              arena_words: u32,
               identity: u32,
               scalars: Vec<u32>,
               inputs: Vec<Vec<u32>>,
@@ -2616,6 +2617,7 @@ defmodule Muro.EmitWgslTest do
         shader_add: Option<&'static str>,
         n: u32,
         out_len: u32,
+        arena_words: u32,
         identity: u32,
         scalars: Vec<u32>,
         inputs: Vec<Vec<u32>>,
@@ -2760,8 +2762,127 @@ defmodule Muro.EmitWgslTest do
     lib = File.read!(Path.join(dir, "src/lib.rs"))
     assert lib =~ "pub fn wgpu_device(&self) -> &wgpu::Device"
     assert lib =~ "pub fn wgpu_queue(&self) -> &wgpu::Queue"
+    assert lib =~ "wgpu::PowerPreference::HighPerformance"
     refute lib =~ "pub fn device("
     refute lib =~ "pub fn queue("
+  end
+
+  test "structured WGSL lowers large structs to a per-thread storage arena with in-place updates and loop-safe Nat dispatch" do
+    src = """
+    import "std:gpu.muro"
+
+    data Quad4 : Type where
+      quad4 : Π (+a : U32) → Π (+b : U32) → Π (+c : U32) → Π (+d : U32) → Quad4
+
+    data Big7 : Type where
+      big7 :
+        Π (+x0 : Quad4) → Π (+x1 : Quad4) → Π (+x2 : Quad4) → Π (+x3 : Quad4) →
+        Π (+x4 : Quad4) → Π (+x5 : Quad4) → Π (+x6 : Quad4) → Big7
+
+    def qZero : run Quad4 := quad4 (toU32 0) (toU32 0) (toU32 0) (toU32 0)
+    def bigZero : run Big7 := big7 qZero qZero qZero qZero qZero qZero qZero
+
+    def bigGet : run Π (+v : Big7) → Π (+i : Nat) → Quad4 :=
+      λ (+v : Big7) → λ (+i : Nat) →
+        match v motive (λ _ → Quad4)
+          | big7 x0 x1 x2 x3 x4 x5 x6 =>
+              (match i motive (λ _ → Quad4)
+                | 0 => x0
+                | suc i1 => (match i1 motive (λ _ → Quad4)
+                  | 0 => x1
+                  | suc i2 => (match i2 motive (λ _ → Quad4)
+                    | 0 => x2
+                    | suc i3 => (match i3 motive (λ _ → Quad4)
+                      | 0 => x3
+                      | suc i4 => (match i4 motive (λ _ → Quad4)
+                        | 0 => x4
+                        | suc i5 => (match i5 motive (λ _ → Quad4)
+                          | 0 => x5
+                          | suc _ => x6))))))
+
+    def bigSet : run Π (+v : Big7) → Π (+i : Nat) → Π (+q : Quad4) → Big7 :=
+      λ (+v : Big7) → λ (+i : Nat) → λ (+q : Quad4) →
+        match v motive (λ _ → Big7)
+          | big7 x0 x1 x2 x3 x4 x5 x6 =>
+              (match i motive (λ _ → Big7)
+                | 0 => big7 q x1 x2 x3 x4 x5 x6
+                | suc i1 => (match i1 motive (λ _ → Big7)
+                  | 0 => big7 x0 q x2 x3 x4 x5 x6
+                  | suc i2 => (match i2 motive (λ _ → Big7)
+                    | 0 => big7 x0 x1 q x3 x4 x5 x6
+                    | suc i3 => (match i3 motive (λ _ → Big7)
+                      | 0 => big7 x0 x1 x2 q x4 x5 x6
+                      | suc i4 => (match i4 motive (λ _ → Big7)
+                        | 0 => big7 x0 x1 x2 x3 q x5 x6
+                        | suc i5 => (match i5 motive (λ _ → Big7)
+                          | 0 => big7 x0 x1 x2 x3 x4 q x6
+                          | suc _ => big7 x0 x1 x2 x3 x4 x5 q))))))
+
+    def qAdd : run Π (+p : Quad4) → Π (+q : Quad4) → Quad4 :=
+      λ (+p : Quad4) → λ (+q : Quad4) →
+        match p motive (λ _ → Quad4)
+          | quad4 a0 a1 a2 a3 =>
+              (match q motive (λ _ → Quad4)
+                | quad4 b0 b1 b2 b3 =>
+                    quad4 (addi a0 b0) (addi a1 b1) (addi a2 b2) (addi a3 b3))
+
+    def bigAddGo : run Π (+rem : Nat) → Π (+acc : Big7) → Π (+rhs : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+acc : Big7) → λ (+rhs : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => acc
+          | suc i =>
+              bigAddGo i (bigSet acc i (qAdd (bigGet acc i) (bigGet rhs i))) rhs
+
+    def phaseLoop : run Π (+rem : Nat) → Π (+phase : Nat) → Π (+acc : Big7) → Big7 :=
+      λ (+rem : Nat) → λ (+phase : Nat) → λ (+acc : Big7) →
+        match rem motive (λ _ → Big7)
+          | 0 => acc
+          | suc r =>
+              (match phase motive (λ _ → Big7)
+                | 0 => phaseLoop r 1 (bigAddGo 7 acc acc)
+                | suc p1 =>
+                    (match p1 motive (λ _ → Big7)
+                      | 0 => phaseLoop r 2 (bigSet acc 0 (quad4 (toU32 1) (toU32 2) (toU32 3) (toU32 4)))
+                      | suc _ => acc))
+
+    def runArena : run Π (-n : Nat) → Π (xs : Vec Big7 n) → Vec Big7 n :=
+      λ (-n : Nat) → λ (xs : Vec Big7 n) →
+        gmap Big7 Big7 n (λ (x : Big7) → phaseLoop 4 0 (bigAddGo 7 bigZero x)) xs
+    """
+
+    dir = tmp("arena_lowering")
+    muro_path = Path.join(dir, "arena_test.muro")
+    File.write!(muro_path, src)
+    assert :ok = Muro.check_file(muro_path)
+
+    crate_dir = Path.join(dir, "crate")
+    assert {:ok, _paths} = Muro.emit_wgsl(muro_path, out: crate_dir)
+
+    wgsl_path = Path.join([crate_dir, "kernels", "runArena.wgsl"])
+    wgsl = File.read!(wgsl_path)
+    lib = File.read!(Path.join(crate_dir, "src/lib.rs"))
+
+    # Per-thread storage arena is emitted for >= 24-word structs (Big7 = 28 words)
+    assert wgsl =~ ~r/const MURO_ARENA_WORDS: u32 = \d+u;/
+    assert wgsl =~ "@group(0) @binding(3) var<storage, read_write> muro_arena: array<u32>;"
+    assert wgsl =~ "return muro_a_zero(28u);"
+    # Linear-stride arithmetic replaces multi-arm switches for uniform field indexing
+    assert wgsl =~ "min(p1_i, 6u) * 4u"
+    # In-place accumulator lowering eliminates return type and whole-struct copies on bigAddGo
+    assert wgsl =~ ~r/fn muro_f_bigAddGo\([^)]*\)\s*\{/
+    assert wgsl =~ ~r/muro_a_store_MuroD_Quad4\(\(pin1_acc \+ \(min\([^,]+, 6u\) \* 4u\)\)/
+    # Tail-position Nat chain inside phaseLoop must not emit break inside a WGSL switch
+    [phase_fn] = Regex.run(~r/fn muro_f_phaseLoop\b.*?\n\}/s, wgsl)
+    refute phase_fn =~ "switch ("
+    assert phase_fn =~ "break;"
+    # Aliased call bigAddGo 7 acc acc must copy before mutating instead of aliasing pin2_acc
+    assert phase_fn =~ "muro_a_copy("
+    # Host passes non-zero arena_words for the scratch buffer
+    assert lib =~ ~r/arena_words: [1-9]\d*,/
+
+    naga_check!([wgsl_path])
+    cargo_check_crate!(crate_dir)
+    cargo_clippy_crate(crate_dir)
   end
 
   defp kernel_reason(kernels, name) do
@@ -3782,6 +3903,7 @@ defmodule Muro.EmitWgslTest do
               shader_add: Option<&'static str>,
               n: u32,
               out_len: u32,
+              arena_words: u32,
               identity: u32,
               scalars: Vec<u32>,
               inputs: Vec<Vec<u32>>,
@@ -3933,6 +4055,7 @@ defmodule Muro.EmitWgslTest do
               shader_add: Option<&'static str>,
               n: u32,
               out_len: u32,
+              arena_words: u32,
               identity: u32,
               scalars: Vec<u32>,
               inputs: Vec<Vec<u32>>,

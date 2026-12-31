@@ -15,6 +15,8 @@ defmodule Muro.Emit.Wgsl.Structured do
   @wg 64
   @max_groups 65_535
   @u32_max 4_294_967_295
+  @arena_word_threshold 24
+  @loop_sp_reset_marker "__MURO_LOOP_SP_RESET__"
   @trust "// The WGSL backend is trusted generated code, covered by emit tests. There is no verified compilation."
 
   @wgsl_kw ~w(
@@ -26,6 +28,7 @@ defmodule Muro.Emit.Wgsl.Structured do
     function private workgroup uniform storage min max select bitcast abs clamp
     countLeadingZeros countOneBits countTrailingZeros reverseBits inverseSqrt
     params out main group lid muro_g muro_ix muro_groups Params
+    muro_arena muro_sp MURO_ARENA_WORDS muro_a_alloc muro_a_copy muro_a_zero
   )
 
   @doc false
@@ -128,7 +131,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp assemble(name, params, comb, args, ctx) do
     with {:ok, spec} <- parse_spec(comb, args, ctx),
          {:ok, host} <- parse_host_params(params, spec, ctx),
-         {:ok, wgsl, host_structs} <- emit_shader(name, spec, host, ctx) do
+         {:ok, wgsl, host_structs, arena_words} <- emit_shader(name, spec, host, ctx) do
       {:ok,
        Map.merge(host, %{
          status: :ok,
@@ -138,7 +141,8 @@ defmodule Muro.Emit.Wgsl.Structured do
          wgsl_add: nil,
          spec: spec,
          structured: true,
-         host_structs: host_structs
+         host_structs: host_structs,
+         arena_words: arena_words
        })}
     end
   end
@@ -360,6 +364,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   def type_words(:u32), do: 1
   def type_words(:f32), do: 1
   def type_words(:nat), do: 1
+  def type_words({:nat, _}), do: 1
   def type_words(:unit), do: 1
   def type_words(:wbool), do: 1
   def type_words(:u64), do: 2
@@ -591,7 +596,18 @@ defmodule Muro.Emit.Wgsl.Structured do
       fns: %{},
       fn_order: [],
       fn_wgsl_names: MapSet.new(),
-      compiling: MapSet.new()
+      compiling: MapSet.new(),
+      arena_used: false,
+      arena_cur: 0,
+      arena_peak: 0,
+      arena_loads: %{},
+      arena_load_order: [],
+      arena_stores: %{},
+      arena_store_order: [],
+      arena_buf_loads: %{},
+      arena_buf_load_order: [],
+      arena_buf_stores: %{},
+      arena_buf_store_order: []
     }
 
     # Register input/output/scalar types upfront.
@@ -611,33 +627,48 @@ defmodule Muro.Emit.Wgsl.Structured do
 
     env0 = bind_dispatch_nat(scalar_env_map, host)
 
-    {env, init_lines, body_ast, ret_ty} =
+    {env, init_lines, body_ast, ret_ty, st} =
       case spec.fun do
         {:map, pname, ta, body} ->
           [{x, _}] = spec.inputs
           bx = Map.fetch!(buf_map, x)
           vname = "_muro_in0"
-          {load_line, env1} = bind_loaded(vname, "#{bx}[muro_ix]", ta, pname, env0)
-          {env1, [load_line], body, spec.elem}
+          {load_lines, env1, st1} = bind_loaded(vname, "#{bx}[muro_ix]", ta, pname, env0, st)
+          {env1, load_lines, body, spec.elem, st1}
 
         {:zip, px, ta, py, tb, body} ->
           [{x, _}, {y, _}] = spec.inputs
           bx = Map.fetch!(buf_map, x)
           by = Map.fetch!(buf_map, y)
-          {l1, env1} = bind_loaded("_muro_in0", "#{bx}[muro_ix]", ta, px, env0)
-          {l2, env2} = bind_loaded("_muro_in1", "#{by}[muro_ix]", tb, py, env1)
-          {env2, [l1, l2], body, spec.elem}
+          {l1, env1, st1} = bind_loaded("_muro_in0", "#{bx}[muro_ix]", ta, px, env0, st)
+          {l2, env2, st2} = bind_loaded("_muro_in1", "#{by}[muro_ix]", tb, py, env1, st1)
+          {env2, l1 ++ l2, body, spec.elem, st2}
 
         {:gen, pname, body} ->
-          {Map.put(env0, pname, {:index, "muro_ix", :u32}), [], body, spec.elem}
+          {Map.put(env0, pname, {:index, "muro_ix", :u32}), [], body, spec.elem, st}
       end
 
     with {:ok, body_lines, body_expr, body_ty, st} <-
            compile_expr(body_ast, env, ret_ty, st, nil),
          :ok <- check_type_compat(body_ty, ret_ty) do
       st = register_type(ret_ty, st)
-      store_expr = to_store_expr(body_expr, ret_ty)
+
+      {store_expr, st} =
+        if arena_ty?(ret_ty) do
+          {fn_name, st} = ensure_arena_buf_load(ret_ty, st)
+          {"#{fn_name}(#{body_expr})", %{st | arena_used: true}}
+        else
+          {to_store_expr(body_expr, ret_ty), st}
+        end
+
       out_at = 1 + length(unique_inputs)
+
+      arena_words =
+        if st.arena_used do
+          max(16, div(st.arena_peak + 15, 16) * 16)
+        else
+          0
+        end
 
       input_decls =
         unique_inputs
@@ -654,6 +685,7 @@ defmodule Muro.Emit.Wgsl.Structured do
           "// #{name}: structured kernel. Workgroup #{@wg}. Guard: muro_ix >= n.",
           runtime_helpers(st),
           struct_defs(st),
+          arena_decls_and_helpers(st, out_at + 1, arena_words),
           fn_defs(st),
           groups_fn(),
           "struct Params {\n#{params_rows}\n};",
@@ -664,8 +696,10 @@ defmodule Muro.Emit.Wgsl.Structured do
         |> Enum.reject(&(&1 == ""))
         |> Enum.join("\n\n")
 
+      sp_init = if arena_words > 0, do: ["muro_sp = muro_ix * MURO_ARENA_WORDS;"], else: []
+
       body_block =
-        (init_lines ++ body_lines ++ ["out[muro_ix] = #{store_expr};"])
+        (sp_init ++ init_lines ++ body_lines ++ ["out[muro_ix] = #{store_expr};"])
         |> Enum.map_join("\n", &"    #{&1}")
 
       main_fn = """
@@ -683,28 +717,488 @@ defmodule Muro.Emit.Wgsl.Structured do
       """
 
       host_structs = collect_host_structs([spec.elem | Enum.map(host.inputs, &elem(&1, 1))])
-      {:ok, preamble <> "\n\n" <> main_fn, host_structs}
+      {:ok, preamble <> "\n\n" <> main_fn, host_structs, arena_words}
     end
   end
 
-  defp bind_loaded(vname, load_expr, :u8, pname, env) do
-    {"let #{vname}: u32 = (#{load_expr} & 255u);", Map.put(env, pname, {:val, vname, :u8})}
+  defp bind_loaded(vname, load_expr, :u8, pname, env, st) do
+    {["let #{vname}: u32 = (#{load_expr} & 255u);"], Map.put(env, pname, {:val, vname, :u8}), st}
   end
 
-  defp bind_loaded(vname, load_expr, :wbool, pname, env) do
-    {"let #{vname}: bool = (#{load_expr} != 0u);", Map.put(env, pname, {:val, vname, :wbool})}
+  defp bind_loaded(vname, load_expr, :wbool, pname, env, st) do
+    {["let #{vname}: bool = (#{load_expr} != 0u);"], Map.put(env, pname, {:val, vname, :wbool}),
+     st}
   end
 
-  defp bind_loaded(vname, load_expr, ty, pname, env) do
-    if large_struct_ty?(ty) do
-      {"var #{vname} = #{load_expr};", Map.put(env, pname, {:var_val, vname, ty})}
-    else
-      {"let #{vname} = #{load_expr};", Map.put(env, pname, {:val, vname, ty})}
+  defp bind_loaded(vname, load_expr, ty, pname, env, st) do
+    cond do
+      arena_ty?(ty) ->
+        w = type_words(ty)
+        {fn_name, st} = ensure_arena_buf_store(ty, st)
+        st = arena_note_alloc(st, w)
+
+        lines = [
+          "let #{vname}: u32 = muro_a_alloc(#{w}u);",
+          "#{fn_name}(#{vname}, #{load_expr});"
+        ]
+
+        {lines, Map.put(env, pname, {:val, vname, ty}), st}
+
+      large_struct_ty?(ty) ->
+        {["var #{vname} = #{load_expr};"], Map.put(env, pname, {:var_val, vname, ty}), st}
+
+      true ->
+        {["let #{vname} = #{load_expr};"], Map.put(env, pname, {:val, vname, ty}), st}
     end
   end
 
-  defp large_struct_ty?({:struct, _, _, [_ | _]} = ty), do: type_words(ty) >= 8
+  defp arena_ty?({:struct, _, _, [_ | _]} = ty), do: type_words(ty) >= @arena_word_threshold
+  defp arena_ty?({:pair, _, _} = ty), do: type_words(ty) >= @arena_word_threshold
+  defp arena_ty?(_), do: false
+
+  defp large_struct_ty?({:struct, _, _, [_ | _]} = ty) do
+    w = type_words(ty)
+    w >= 8 and w < @arena_word_threshold
+  end
+
   defp large_struct_ty?(_), do: false
+
+  defp arena_note_alloc(st, words) when words > 0 do
+    cur = st.arena_cur + words
+    %{st | arena_used: true, arena_cur: cur, arena_peak: max(st.arena_peak, cur)}
+  end
+
+  defp arena_note_alloc(st, _words), do: st
+
+  defp arena_note_call(st, callee_peak, ret_keep) when callee_peak > 0 do
+    peak = max(st.arena_peak, st.arena_cur + callee_peak)
+    cur = st.arena_cur + ret_keep
+    %{st | arena_used: true, arena_cur: cur, arena_peak: max(peak, cur)}
+  end
+
+  defp arena_note_call(st, _callee_peak, _ret_keep), do: st
+
+  defp arena_addr(base, 0), do: base
+  defp arena_addr(base, off), do: "(#{base} + #{off}u)"
+
+  defp struct_field_offsets(fields) do
+    {rev, _} =
+      Enum.reduce(Enum.with_index(fields), {[], 0}, fn {{fname, fty}, idx}, {acc, off} ->
+        {[{idx, fname, fty, off} | acc], off + type_words(fty)}
+      end)
+
+    Enum.reverse(rev)
+  end
+
+  defp val_wgsl_ty(ty, st) do
+    if arena_ty?(ty), do: "u32", else: wgsl_ty(ty, st)
+  end
+
+  defp arena_decls_and_helpers(_st, _binding_idx, 0), do: ""
+
+  defp arena_decls_and_helpers(st, binding_idx, arena_words) do
+    base = """
+    const MURO_ARENA_WORDS: u32 = #{arena_words}u;
+    @group(0) @binding(#{binding_idx}) var<storage, read_write> muro_arena: array<u32>;
+    var<private> muro_sp: u32;
+
+    fn muro_a_alloc(words: u32) -> u32 {
+        let p = muro_sp;
+        muro_sp = muro_sp + words;
+        return p;
+    }
+
+    fn muro_a_copy(dst: u32, src: u32, words: u32) {
+        if (dst != src) {
+            for (var k: u32 = 0u; k < words; k = k + 1u) {
+                muro_arena[dst + k] = muro_arena[src + k];
+            }
+        }
+    }
+
+    fn muro_a_zero(words: u32) -> u32 {
+        let p = muro_sp;
+        muro_sp = muro_sp + words;
+        for (var k: u32 = 0u; k < words; k = k + 1u) {
+            muro_arena[p + k] = 0u;
+        }
+        return p;
+    }
+    """
+
+    loads = Enum.map(st.arena_load_order, fn k -> elem(Map.fetch!(st.arena_loads, k), 1) end)
+    stores = Enum.map(st.arena_store_order, fn k -> elem(Map.fetch!(st.arena_stores, k), 1) end)
+
+    buf_loads =
+      Enum.map(st.arena_buf_load_order, fn k -> elem(Map.fetch!(st.arena_buf_loads, k), 1) end)
+
+    buf_stores =
+      Enum.map(st.arena_buf_store_order, fn k -> elem(Map.fetch!(st.arena_buf_stores, k), 1) end)
+
+    ([String.trim_trailing(base)] ++ loads ++ stores ++ buf_loads ++ buf_stores)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+  end
+
+  defp emit_arena_load_expr(ptr_expr, ty, st) do
+    st = %{st | arena_used: true}
+
+    cond do
+      arena_ty?(ty) ->
+        {ptr_expr, st}
+
+      ty in [:u32, :nat, :unit] or match?({:nat, _}, ty) or match?({:enum, _, _}, ty) or
+          match?({:struct, _, _, []}, ty) ->
+        {"muro_arena[#{ptr_expr}]", st}
+
+      ty == :u8 ->
+        {"(muro_arena[#{ptr_expr}] & 255u)", st}
+
+      ty == :wbool ->
+        {"(muro_arena[#{ptr_expr}] != 0u)", st}
+
+      ty == :f32 ->
+        {"bitcast<f32>(muro_arena[#{ptr_expr}])", st}
+
+      true ->
+        {fn_name, st} = ensure_arena_load(ty, st)
+        {"#{fn_name}(#{ptr_expr})", st}
+    end
+  end
+
+  defp emit_arena_store_lines(ptr_expr, val_expr, ty, st) do
+    st = %{st | arena_used: true}
+
+    cond do
+      arena_ty?(ty) ->
+        {["muro_a_copy(#{ptr_expr}, #{val_expr}, #{type_words(ty)}u);"], st}
+
+      ty in [:u32, :nat, :unit] or match?({:nat, _}, ty) or match?({:enum, _, _}, ty) or
+          match?({:struct, _, _, []}, ty) ->
+        {["muro_arena[#{ptr_expr}] = #{val_expr};"], st}
+
+      ty == :u8 ->
+        {["muro_arena[#{ptr_expr}] = (#{val_expr} & 255u);"], st}
+
+      ty == :wbool ->
+        {["muro_arena[#{ptr_expr}] = select(0u, 1u, #{val_expr});"], st}
+
+      ty == :f32 ->
+        {["muro_arena[#{ptr_expr}] = bitcast<u32>(#{val_expr});"], st}
+
+      true ->
+        {fn_name, st} = ensure_arena_store(ty, st)
+        {["#{fn_name}(#{ptr_expr}, #{val_expr});"], st}
+    end
+  end
+
+  defp arena_helper_key(:u64, _st), do: {:u64, "u64"}
+  defp arena_helper_key(:i64, _st), do: {:u64, "u64"}
+  defp arena_helper_key({:opt, k}, _st) when k in [:u8, :u32], do: {:opt_u32, "opt_u32"}
+  defp arena_helper_key({:opt, k}, _st) when k in [:u64, :i64], do: {:opt_u64, "opt_u64"}
+
+  defp arena_helper_key({:struct, name, _, _}, st) do
+    {wname, _} = Map.fetch!(st.structs, name)
+    {{:struct, name}, wname}
+  end
+
+  defp arena_helper_key({:pair, a, b}, st) do
+    {pname, _} = Map.fetch!(st.pairs, pair_key(a, b))
+    {{:pair, a, b}, pname}
+  end
+
+  defp ensure_arena_load(ty, st) do
+    st = register_type(ty, st)
+    {key, tag} = arena_helper_key(ty, st)
+
+    case Map.get(st.arena_loads, key) do
+      {fn_name, _src} ->
+        {fn_name, st}
+
+      nil ->
+        fn_name = "muro_a_load_#{tag}"
+
+        {src, st} =
+          case ty do
+            k when k in [:u64, :i64] ->
+              {"""
+               fn #{fn_name}(p: u32) -> MuroU64 {
+                   return MuroU64(muro_arena[p], muro_arena[p + 1u]);
+               }\
+               """, st}
+
+            {:opt, k} when k in [:u8, :u32] ->
+              {"""
+               fn #{fn_name}(p: u32) -> MuroOptU32 {
+                   return MuroOptU32(muro_arena[p], muro_arena[p + 1u]);
+               }\
+               """, st}
+
+            {:opt, k} when k in [:u64, :i64] ->
+              {"""
+               fn #{fn_name}(p: u32) -> MuroOptU64 {
+                   return MuroOptU64(muro_arena[p], MuroU64(muro_arena[p + 1u], muro_arena[p + 2u]));
+               }\
+               """, st}
+
+            {:struct, _name, _ctor, fields} ->
+              wname = wgsl_ty(ty, st)
+
+              {exprs, st} =
+                Enum.map_reduce(struct_field_offsets(fields), st, fn {_i, _fn, fty, off}, acc ->
+                  load_field_for_struct(arena_addr("p", off), fty, acc, false)
+                end)
+
+              {"""
+               fn #{fn_name}(p: u32) -> #{wname} {
+                   return #{wname}(#{Enum.join(exprs, ", ")});
+               }\
+               """, st}
+
+            {:pair, ta, tb} ->
+              pname = wgsl_ty(ty, st)
+              {e1, st} = load_field_for_struct("p", ta, st, false)
+              {e2, st} = load_field_for_struct(arena_addr("p", type_words(ta)), tb, st, false)
+
+              {"""
+               fn #{fn_name}(p: u32) -> #{pname} {
+                   return #{pname}(#{e1}, #{e2});
+               }\
+               """, st}
+          end
+
+        st = %{
+          st
+          | arena_used: true,
+            arena_loads: Map.put(st.arena_loads, key, {fn_name, src}),
+            arena_load_order: st.arena_load_order ++ [key]
+        }
+
+        {fn_name, st}
+    end
+  end
+
+  defp ensure_arena_store(ty, st) do
+    st = register_type(ty, st)
+    {key, tag} = arena_helper_key(ty, st)
+
+    case Map.get(st.arena_stores, key) do
+      {fn_name, _src} ->
+        {fn_name, st}
+
+      nil ->
+        fn_name = "muro_a_store_#{tag}"
+
+        {src, st} =
+          case ty do
+            k when k in [:u64, :i64] ->
+              {"""
+               fn #{fn_name}(p: u32, v: MuroU64) {
+                   muro_arena[p] = v.lo;
+                   muro_arena[p + 1u] = v.hi;
+               }\
+               """, st}
+
+            {:opt, k} when k in [:u8, :u32] ->
+              {"""
+               fn #{fn_name}(p: u32, v: MuroOptU32) {
+                   muro_arena[p] = v.tag;
+                   muro_arena[p + 1u] = v.val;
+               }\
+               """, st}
+
+            {:opt, k} when k in [:u64, :i64] ->
+              {"""
+               fn #{fn_name}(p: u32, v: MuroOptU64) {
+                   muro_arena[p] = v.tag;
+                   muro_arena[p + 1u] = v.val.lo;
+                   muro_arena[p + 2u] = v.val.hi;
+               }\
+               """, st}
+
+            {:struct, _name, _ctor, fields} ->
+              wname = wgsl_ty(ty, st)
+
+              {lines_list, st} =
+                Enum.map_reduce(struct_field_offsets(fields), st, fn {i, _fn, fty, off}, acc ->
+                  store_field_from_struct(arena_addr("p", off), "v.f#{i}", fty, acc, false)
+                end)
+
+              body = lines_list |> List.flatten() |> Enum.map_join("\n", &"    #{&1}")
+
+              {"""
+               fn #{fn_name}(p: u32, v: #{wname}) {
+               #{body}
+               }\
+               """, st}
+
+            {:pair, ta, tb} ->
+              pname = wgsl_ty(ty, st)
+              {l1, st} = store_field_from_struct("p", "v.fst", ta, st, false)
+
+              {l2, st} =
+                store_field_from_struct(arena_addr("p", type_words(ta)), "v.snd", tb, st, false)
+
+              body = (l1 ++ l2) |> Enum.map_join("\n", &"    #{&1}")
+
+              {"""
+               fn #{fn_name}(p: u32, v: #{pname}) {
+               #{body}
+               }\
+               """, st}
+          end
+
+        st = %{
+          st
+          | arena_used: true,
+            arena_stores: Map.put(st.arena_stores, key, {fn_name, src}),
+            arena_store_order: st.arena_store_order ++ [key]
+        }
+
+        {fn_name, st}
+    end
+  end
+
+  defp ensure_arena_buf_load(ty, st) do
+    st = register_type(ty, st)
+    {key, tag} = arena_helper_key(ty, st)
+
+    case Map.get(st.arena_buf_loads, key) do
+      {fn_name, _src} ->
+        {fn_name, st}
+
+      nil ->
+        fn_name = "muro_a_bload_#{tag}"
+
+        {src, st} =
+          case ty do
+            {:struct, _name, _ctor, fields} ->
+              wname = wgsl_ty(ty, st)
+
+              {exprs, st} =
+                Enum.map_reduce(struct_field_offsets(fields), st, fn {_i, _fn, fty, off}, acc ->
+                  load_field_for_struct(arena_addr("p", off), fty, acc, true)
+                end)
+
+              {"""
+               fn #{fn_name}(p: u32) -> #{wname} {
+                   return #{wname}(#{Enum.join(exprs, ", ")});
+               }\
+               """, st}
+
+            {:pair, ta, tb} ->
+              pname = wgsl_ty(ty, st)
+              {e1, st} = load_field_for_struct("p", ta, st, true)
+              {e2, st} = load_field_for_struct(arena_addr("p", type_words(ta)), tb, st, true)
+
+              {"""
+               fn #{fn_name}(p: u32) -> #{pname} {
+                   return #{pname}(#{e1}, #{e2});
+               }\
+               """, st}
+          end
+
+        st = %{
+          st
+          | arena_used: true,
+            arena_buf_loads: Map.put(st.arena_buf_loads, key, {fn_name, src}),
+            arena_buf_load_order: st.arena_buf_load_order ++ [key]
+        }
+
+        {fn_name, st}
+    end
+  end
+
+  defp ensure_arena_buf_store(ty, st) do
+    st = register_type(ty, st)
+    {key, tag} = arena_helper_key(ty, st)
+
+    case Map.get(st.arena_buf_stores, key) do
+      {fn_name, _src} ->
+        {fn_name, st}
+
+      nil ->
+        fn_name = "muro_a_bstore_#{tag}"
+
+        {src, st} =
+          case ty do
+            {:struct, _name, _ctor, fields} ->
+              wname = wgsl_ty(ty, st)
+
+              {lines_list, st} =
+                Enum.map_reduce(struct_field_offsets(fields), st, fn {i, _fn, fty, off}, acc ->
+                  store_field_from_struct(arena_addr("p", off), "v.f#{i}", fty, acc, true)
+                end)
+
+              body = lines_list |> List.flatten() |> Enum.map_join("\n", &"    #{&1}")
+
+              {"""
+               fn #{fn_name}(p: u32, v: #{wname}) {
+               #{body}
+               }\
+               """, st}
+
+            {:pair, ta, tb} ->
+              pname = wgsl_ty(ty, st)
+              {l1, st} = store_field_from_struct("p", "v.fst", ta, st, true)
+
+              {l2, st} =
+                store_field_from_struct(arena_addr("p", type_words(ta)), "v.snd", tb, st, true)
+
+              body = (l1 ++ l2) |> Enum.map_join("\n", &"    #{&1}")
+
+              {"""
+               fn #{fn_name}(p: u32, v: #{pname}) {
+               #{body}
+               }\
+               """, st}
+          end
+
+        st = %{
+          st
+          | arena_used: true,
+            arena_buf_stores: Map.put(st.arena_buf_stores, key, {fn_name, src}),
+            arena_buf_store_order: st.arena_buf_store_order ++ [key]
+        }
+
+        {fn_name, st}
+    end
+  end
+
+  defp load_field_for_struct(addr, :wbool, st, _buf?),
+    do: {"muro_arena[#{addr}]", %{st | arena_used: true}}
+
+  defp load_field_for_struct(addr, :u8, st, _buf?),
+    do: {"(muro_arena[#{addr}] & 255u)", %{st | arena_used: true}}
+
+  defp load_field_for_struct(addr, fty, st, true) do
+    if arena_ty?(fty) do
+      {fn_name, st} = ensure_arena_buf_load(fty, st)
+      {"#{fn_name}(#{addr})", st}
+    else
+      emit_arena_load_expr(addr, fty, st)
+    end
+  end
+
+  defp load_field_for_struct(addr, fty, st, false), do: emit_arena_load_expr(addr, fty, st)
+
+  defp store_field_from_struct(addr, val_expr, :wbool, st, _buf?),
+    do: {["muro_arena[#{addr}] = #{val_expr};"], %{st | arena_used: true}}
+
+  defp store_field_from_struct(addr, val_expr, :u8, st, _buf?),
+    do: {["muro_arena[#{addr}] = (#{val_expr} & 255u);"], %{st | arena_used: true}}
+
+  defp store_field_from_struct(addr, val_expr, fty, st, true) do
+    if arena_ty?(fty) do
+      {fn_name, st} = ensure_arena_buf_store(fty, st)
+      {["#{fn_name}(#{addr}, #{val_expr});"], st}
+    else
+      emit_arena_store_lines(addr, val_expr, fty, st)
+    end
+  end
+
+  defp store_field_from_struct(addr, val_expr, fty, st, false),
+    do: emit_arena_store_lines(addr, val_expr, fty, st)
 
   defp to_store_expr(expr, :u8), do: "(#{expr} & 255u)"
   defp to_store_expr(expr, :wbool), do: "select(0u, 1u, #{expr})"
@@ -862,10 +1356,24 @@ defmodule Muro.Emit.Wgsl.Structured do
     cond do
       Map.has_key?(env, name) ->
         case Map.fetch!(env, name) do
-          {:val, expr, ty} -> {:ok, [], expr, ty, st}
-          {:var_val, expr, ty} -> {:ok, [], expr, ty, st}
-          {:ptr, expr, _root, ty} -> {:ok, [], "(*#{expr})", ty, st}
-          {:index, expr, ty} -> {:ok, [], expr, ty, st}
+          {:val, expr, ty} ->
+            {:ok, [], expr, ty, st}
+
+          {:var_val, expr, ty} ->
+            {:ok, [], expr, ty, st}
+
+          {:ptr, expr, _root, ty} ->
+            {:ok, [], "(*#{expr})", ty, st}
+
+          {:ptr_ref, expr, _root, ty} ->
+            {:ok, [], expr, ty, st}
+
+          {:arena_field, base, off, ty} ->
+            {expr, st} = emit_arena_load_expr(arena_addr(base, off), ty, st)
+            {:ok, [], expr, ty, st}
+
+          {:index, expr, ty} ->
+            {:ok, [], expr, ty, st}
         end
 
       Map.has_key?(st.ctx.ctors, name) ->
@@ -1043,13 +1551,20 @@ defmodule Muro.Emit.Wgsl.Structured do
   end
 
   defp compile_expr({:word, op, [x, amt]}, env, exp, st, _tail) when op in [:shl, :shr] do
-    with {:ok, l1, e1, k, st} <- compile_expr(x, env, exp, st, nil),
-         {:ok, l2, ea, aty, st} <- compile_expr(amt, env, :nat, st, nil),
-         true <- nat_ty?(aty) do
-      emit_word_shift(op, k, l1 ++ l2, e1, ea, st)
-    else
-      false -> {:error, "non-Nat shift amount in WGSL fragment"}
-      {:error, _} = err -> err
+    with {:ok, l1, e1, k, st} <- compile_expr(x, env, exp, st, nil) do
+      case nat_closed(amt) do
+        {:ok, c} ->
+          emit_word_const_shift(op, k, l1, e1, c, st)
+
+        :error ->
+          with {:ok, l2, ea, aty, st} <- compile_expr(amt, env, :nat, st, nil),
+               true <- nat_ty?(aty) do
+            emit_word_shift(op, k, l1 ++ l2, e1, ea, st)
+          else
+            false -> {:error, "non-Nat shift amount in WGSL fragment"}
+            {:error, _} = err -> err
+          end
+      end
     end
   end
 
@@ -1100,28 +1615,54 @@ defmodule Muro.Emit.Wgsl.Structured do
       tb_s = strip_nat_bound(tb)
       pty = {:pair, ta_s, tb_s}
       st = register_type(pty, st)
-      pname = wgsl_ty(pty, st)
-      {:ok, l1 ++ l2, "#{pname}(#{to_store_expr(e1, ta_s)}, #{to_store_expr(e2, tb_s)})", pty, st}
+
+      if arena_ty?(pty) do
+        w = type_words(pty)
+        {dst, st} = fresh_tmp("ar", st)
+        st = arena_note_alloc(st, w)
+        {s1, st} = emit_arena_store_lines(dst, e1, ta_s, st)
+        {s2, st} = emit_arena_store_lines(arena_addr(dst, type_words(ta_s)), e2, tb_s, st)
+        {:ok, l1 ++ l2 ++ ["let #{dst}: u32 = muro_a_alloc(#{w}u);"] ++ s1 ++ s2, dst, pty, st}
+      else
+        pname = wgsl_ty(pty, st)
+
+        {:ok, l1 ++ l2, "#{pname}(#{to_store_expr(e1, ta_s)}, #{to_store_expr(e2, tb_s)})", pty,
+         st}
+      end
     end
   end
 
   defp compile_expr({:letp, scrut, a, b, body}, env, exp, st, tail) do
-    with {:ok, ls, se, {:pair, ta, tb}, st} <- compile_expr(scrut, env, nil, st, nil) do
-      {tmp, st} = fresh_tmp("p", st)
-      {va, st} = fresh_tmp(safe_ident(a), st)
-      {vb, st} = fresh_tmp(safe_ident(b), st)
-      st = register_type({:pair, ta, tb}, st)
+    with {:ok, ls, se, {:pair, ta, tb} = pty, st} <- compile_expr(scrut, env, nil, st, nil) do
+      st = register_type(pty, st)
 
-      bind_lines = [
-        "let #{tmp} = #{se};",
-        "let #{va}: #{wgsl_ty(ta, st)} = #{from_store_expr("#{tmp}.fst", ta)};",
-        "let #{vb}: #{wgsl_ty(tb, st)} = #{from_store_expr("#{tmp}.snd", tb)};"
-      ]
+      if arena_ty?(pty) do
+        {tmp, st} = fresh_tmp("p", st)
 
-      env2 = env |> Map.put(a, {:val, va, ta}) |> Map.put(b, {:val, vb, tb})
+        env2 =
+          env
+          |> maybe_put_arena_field(a, tmp, 0, ta)
+          |> maybe_put_arena_field(b, tmp, type_words(ta), tb)
 
-      with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
-        {:ok, ls ++ bind_lines ++ bl, be, rty, st}
+        with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+          {:ok, ls ++ ["let #{tmp}: u32 = #{se};"] ++ bl, be, rty, st}
+        end
+      else
+        {tmp, st} = fresh_tmp("p", st)
+        {va, st} = fresh_tmp(safe_ident(a), st)
+        {vb, st} = fresh_tmp(safe_ident(b), st)
+
+        bind_lines = [
+          "let #{tmp} = #{se};",
+          "let #{va}: #{val_wgsl_ty(ta, st)} = #{from_store_expr("#{tmp}.fst", ta)};",
+          "let #{vb}: #{val_wgsl_ty(tb, st)} = #{from_store_expr("#{tmp}.snd", tb)};"
+        ]
+
+        env2 = env |> Map.put(a, {:val, va, ta}) |> Map.put(b, {:val, vb, tb})
+
+        with {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+          {:ok, ls ++ bind_lines ++ bl, be, rty, st}
+        end
       end
     end
   end
@@ -1146,7 +1687,7 @@ defmodule Muro.Emit.Wgsl.Structured do
       {vvar, st} = fresh_tmp(safe_ident(vname), st)
       setup = sl ++ ["let #{otmp} = #{se};"]
       env_some = Map.put(env, vname, {:val, vvar, k})
-      some_pre = ["let #{vvar}: #{wgsl_ty(k, st)} = #{from_store_expr("#{otmp}.val", k)};"]
+      some_pre = ["let #{vvar}: #{val_wgsl_ty(k, st)} = #{from_store_expr("#{otmp}.val", k)};"]
 
       compile_if_else_pre(
         setup,
@@ -1167,48 +1708,63 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp compile_expr({:mnat, scrut, _mv, _mot, zbody, pred_name, sbody}, env, exp, st, tail) do
     with {:ok, sl, se, sty, st} <- compile_expr(scrut, env, :nat, st, nil),
          true <- nat_ty?(sty) do
-      sb = nat_bound(sty)
-      pred_b = max(sb - 1, 0)
-      {ntmp, st} = fresh_tmp("nat", st)
-      {pvar, st} = fresh_tmp(safe_ident(pred_name), st)
-      setup = sl ++ ["let #{ntmp}: u32 = #{se};"]
-      suc_pre = ["let #{pvar}: u32 = (#{ntmp} - 1u);"]
+      # WGSL `break` inside `switch` exits the `switch`, not an enclosing `loop`,
+      # so tail-position `mnat` chains inside a loop lower to `if/else` instead.
+      skip_switch? = is_map(tail)
 
-      # Track pred_var binding when scrutinizing the loop's rem parameter, and tighten
-      # step-by-1 counter bounds inside the rem >= 1 branch (c + rem <= B_c + B_rem => c <= B_c + B_rem - 1).
-      {tail_suc, env_suc_base} =
-        case tail do
-          %{rem_var: rvar, step_counters: sc} when se == rvar ->
-            tightened =
-              Enum.reduce(sc, env, fn {cname, {c_var, c_suc_bound}}, eacc ->
-                case Map.get(eacc, cname) do
-                  {:val, ^c_var, _} -> Map.put(eacc, cname, {:val, c_var, {:nat, c_suc_bound}})
-                  _ -> eacc
-                end
-              end)
+      case if(skip_switch?, do: :no, else: collect_mnat_chain(zbody, pred_name, sbody, 0, [])) do
+        {:ok, cases, default_body} ->
+          {ntmp, st} = fresh_tmp("nat", st)
+          setup = sl ++ ["let #{ntmp}: u32 = #{se};"]
+          compile_mnat_switch(setup, ntmp, cases, default_body, env, exp, st, tail)
 
-            {Map.put(tail, :pred_var, pvar), tightened}
+        :no ->
+          sb = nat_bound(sty)
+          pred_b = max(sb - 1, 0)
+          {ntmp, st} = fresh_tmp("nat", st)
+          {pvar, st} = fresh_tmp(safe_ident(pred_name), st)
+          setup = sl ++ ["let #{ntmp}: u32 = #{se};"]
+          suc_pre = ["let #{pvar}: u32 = (#{ntmp} - 1u);"]
 
-          other ->
-            {other, env}
-        end
+          # Track pred_var binding when scrutinizing the loop's rem parameter, and tighten
+          # step-by-1 counter bounds inside the rem >= 1 branch (c + rem <= B_c + B_rem => c <= B_c + B_rem - 1).
+          {tail_suc, env_suc_base} =
+            case tail do
+              %{rem_var: rvar, step_counters: sc} when se == rvar ->
+                tightened =
+                  Enum.reduce(sc, env, fn {cname, {c_var, c_suc_bound}}, eacc ->
+                    case Map.get(eacc, cname) do
+                      {:val, ^c_var, _} ->
+                        Map.put(eacc, cname, {:val, c_var, {:nat, c_suc_bound}})
 
-      env_suc = Map.put(env_suc_base, pred_name, {:val, pvar, {:nat, pred_b}})
+                      _ ->
+                        eacc
+                    end
+                  end)
 
-      compile_if_else_pre(
-        setup,
-        "(#{ntmp} == 0u)",
-        [],
-        zbody,
-        env,
-        suc_pre,
-        sbody,
-        env_suc,
-        exp,
-        st,
-        tail,
-        tail_suc
-      )
+                {Map.put(tail, :pred_var, pvar), tightened}
+
+              other ->
+                {other, env}
+            end
+
+          env_suc = Map.put(env_suc_base, pred_name, {:val, pvar, {:nat, pred_b}})
+
+          compile_if_else_pre(
+            setup,
+            "(#{ntmp} == 0u)",
+            [],
+            zbody,
+            env,
+            suc_pre,
+            sbody,
+            env_suc,
+            exp,
+            st,
+            tail,
+            tail_suc
+          )
+      end
     else
       false -> {:error, "non-Nat match scrutinee in WGSL fragment"}
       {:error, _} = err -> err
@@ -1258,33 +1814,61 @@ defmodule Muro.Emit.Wgsl.Structured do
                 {_, binders, body} ->
                   %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
                   live_mask = ctor_live_mask(ctor)
-                  {dtmp, st} = fresh_tmp("d", st)
 
-                  if large_struct_ty?(sty) do
-                    st = register_type(sty, st)
-                    decl = "var #{dtmp}: #{wgsl_ty(sty, st)} = #{se};"
+                  cond do
+                    arena_ty?(sty) ->
+                      {dtmp, decl_lines, st} =
+                        if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, se) do
+                          {se, [], st}
+                        else
+                          {v, st} = fresh_tmp("d", st)
+                          {v, ["let #{v}: u32 = #{se};"], st}
+                        end
 
-                    with {:ok, bind_lines, env2, st} <-
-                           bind_struct_fields_ref(
-                             :var_val,
-                             dtmp,
-                             dtmp,
-                             binders,
-                             live_mask,
-                             fields,
-                             body,
-                             env,
-                             st
-                           ),
-                         {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
-                      {:ok, sl ++ [decl] ++ bind_lines ++ bl, be, rty, st}
-                    end
-                  else
-                    with {:ok, bind_lines, env2, st} <-
-                           bind_struct_fields(dtmp, binders, live_mask, fields, body, env, st),
-                         {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
-                      {:ok, sl ++ ["let #{dtmp} = #{se};"] ++ bind_lines ++ bl, be, rty, st}
-                    end
+                      compile_arena_mdata(
+                        sl ++ decl_lines,
+                        dtmp,
+                        sty,
+                        cname,
+                        binders,
+                        live_mask,
+                        fields,
+                        body,
+                        env,
+                        exp,
+                        st,
+                        tail
+                      )
+
+                    large_struct_ty?(sty) ->
+                      {dtmp, st} = fresh_tmp("d", st)
+                      st = register_type(sty, st)
+                      decl = "var #{dtmp}: #{wgsl_ty(sty, st)} = #{se};"
+
+                      with {:ok, bind_lines, env2, st} <-
+                             bind_struct_fields_ref(
+                               :var_val,
+                               dtmp,
+                               dtmp,
+                               binders,
+                               live_mask,
+                               fields,
+                               body,
+                               env,
+                               st
+                             ),
+                           {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+                        {:ok, sl ++ [decl] ++ bind_lines ++ bl, be, rty, st}
+                      end
+
+                    true ->
+                      {dtmp, st} = fresh_tmp("d", st)
+
+                      with {:ok, bind_lines, env2, st} <-
+                             bind_struct_fields(dtmp, binders, live_mask, fields, body, env, st),
+                           {:ok, bl, be, rty, st} <- compile_expr(body, env2, exp, st, tail) do
+                        {:ok, sl ++ ["let #{dtmp} = #{se};"] ++ bind_lines ++ bl, be, rty, st}
+                      end
                   end
 
                 nil ->
@@ -1350,14 +1934,24 @@ defmodule Muro.Emit.Wgsl.Structured do
   end
 
   defp compile_named_app("fst", [arg], env, _exp, st, _tail) do
-    with {:ok, ls, ex, {:pair, ta, _tb}, st} <- compile_expr(arg, env, nil, st, nil) do
-      {:ok, ls, from_store_expr("(#{ex}).fst", ta), ta, st}
+    with {:ok, ls, ex, {:pair, ta, _tb} = pty, st} <- compile_expr(arg, env, nil, st, nil) do
+      if arena_ty?(pty) do
+        {val_expr, st} = emit_arena_load_expr(ex, ta, st)
+        {:ok, ls, val_expr, ta, st}
+      else
+        {:ok, ls, from_store_expr("(#{ex}).fst", ta), ta, st}
+      end
     end
   end
 
   defp compile_named_app("snd", [arg], env, _exp, st, _tail) do
-    with {:ok, ls, ex, {:pair, _ta, tb}, st} <- compile_expr(arg, env, nil, st, nil) do
-      {:ok, ls, from_store_expr("(#{ex}).snd", tb), tb, st}
+    with {:ok, ls, ex, {:pair, ta, tb} = pty, st} <- compile_expr(arg, env, nil, st, nil) do
+      if arena_ty?(pty) do
+        {val_expr, st} = emit_arena_load_expr(arena_addr(ex, type_words(ta)), tb, st)
+        {:ok, ls, val_expr, tb, st}
+      else
+        {:ok, ls, from_store_expr("(#{ex}).snd", tb), tb, st}
+      end
     end
   end
 
@@ -1448,6 +2042,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp direct_struct_ref({:var, vname}, env) do
     case Map.get(env, vname) do
       {:ptr, expr, root, {:struct, _, _, [_ | _]} = ty} -> {:ok, :ptr, expr, root, ty}
+      {:ptr_ref, expr, root, {:struct, _, _, [_ | _]} = ty} -> {:ok, :ptr_ref, expr, root, ty}
       {:var_val, expr, {:struct, _, _, [_ | _]} = ty} -> {:ok, :var_val, expr, expr, ty}
       _ -> :none
     end
@@ -1479,7 +2074,7 @@ defmodule Muro.Emit.Wgsl.Structured do
   defp bind_struct_fields_ref(
          ref_kind,
          ref_expr,
-         _root_id,
+         root_id,
          binders,
          live_mask,
          fields,
@@ -1499,16 +2094,25 @@ defmodule Muro.Emit.Wgsl.Structured do
             {lines, env_acc, st_acc}
           else
             st_acc = register_type(fty, st_acc)
-            {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
 
-            if large_struct_ty?(fty) do
-              line = "var #{v}: #{wgsl_ty(fty, st_acc)} = #{base}.f#{i};"
-              {lines ++ [line], Map.put(env_acc, bname, {:var_val, v, fty}), st_acc}
-            else
-              line =
-                "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{base}.f#{i}", fty)};"
+            cond do
+              large_struct_ty?(fty) and ref_kind in [:ptr, :ptr_ref] ->
+                # Immutable pointer parameter: project lazily without copying every field.
+                {lines, Map.put(env_acc, bname, {:ptr_ref, "#{base}.f#{i}", root_id, fty}),
+                 st_acc}
 
-              {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
+              large_struct_ty?(fty) ->
+                {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+                line = "var #{v}: #{wgsl_ty(fty, st_acc)} = #{base}.f#{i};"
+                {lines ++ [line], Map.put(env_acc, bname, {:var_val, v, fty}), st_acc}
+
+              true ->
+                {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+
+                line =
+                  "let #{v}: #{wgsl_ty(fty, st_acc)} = #{from_store_expr("#{base}.f#{i}", fty)};"
+
+                {lines ++ [line], Map.put(env_acc, bname, {:val, v, fty}), st_acc}
             end
           end
         end)
@@ -1546,6 +2150,593 @@ defmodule Muro.Emit.Wgsl.Structured do
     end
   end
 
+  defp maybe_put_arena_field(env, "_", _base, _off, _ty), do: env
+
+  defp maybe_put_arena_field(env, name, base, off, ty),
+    do: Map.put(env, name, {:arena_field, base, off, ty})
+
+  defp compile_arena_mdata(
+         setup,
+         dtmp,
+         sty,
+         cname,
+         binders,
+         live_mask,
+         fields,
+         body,
+         env,
+         exp,
+         st,
+         tail
+       ) do
+    with {:ok, live_binders} <- extract_live_binders(binders, live_mask, fields) do
+      offsets = struct_field_offsets(fields)
+
+      binder_info =
+        Enum.zip(live_binders, offsets)
+        |> Enum.reduce(%{}, fn {bname, {idx, _fn, fty, off}}, acc ->
+          if bname == "_", do: acc, else: Map.put(acc, bname, {idx, fty, off})
+        end)
+
+      env_fields =
+        Enum.zip(live_binders, offsets)
+        |> Enum.reduce(env, fn {bname, {_idx, _fn, fty, off}}, acc ->
+          if bname == "_" or not mentions_var?(bname, body) do
+            acc
+          else
+            Map.put(acc, bname, {:arena_field, dtmp, off, fty})
+          end
+        end)
+
+      case try_arena_field_select_switch(setup, dtmp, binder_info, body, env_fields, st) do
+        {:ok, lines, res_expr, fty, st2} ->
+          {:ok, lines, res_expr, fty, st2}
+
+        :no ->
+          case try_arena_struct_update_switch(
+                 setup,
+                 dtmp,
+                 sty,
+                 cname,
+                 live_binders,
+                 offsets,
+                 body,
+                 env,
+                 st
+               ) do
+            {:ok, lines, res_expr, rty, st2} ->
+              {:ok, lines, res_expr, rty, st2}
+
+            :no ->
+              with {:ok, bl, be, rty, st2} <- compile_expr(body, env_fields, exp, st, tail) do
+                {:ok, setup ++ bl, be, rty, st2}
+              end
+          end
+      end
+    end
+  end
+
+  defp arena_offset_lines_and_expr(ie, cases, case_offs, def_off, st) do
+    case linear_offset_stride(cases, case_offs, def_off) do
+      {:ok, max_idx, 1} ->
+        {[], "min(#{ie}, #{max_idx}u)", st}
+
+      {:ok, max_idx, stride} ->
+        {[], "(min(#{ie}, #{max_idx}u) * #{stride}u)", st}
+
+      :no ->
+        {off_var, st} = fresh_tmp("off", st)
+
+        sw_lines =
+          Enum.zip(cases, case_offs)
+          |> Enum.map(fn {{k, _}, off} -> "    case #{k}u: { #{off_var} = #{off}u; }" end)
+
+        lines =
+          ["var #{off_var}: u32;", "switch (#{ie}) {"] ++
+            sw_lines ++
+            ["    default: { #{off_var} = #{def_off}u; }", "}"]
+
+        {lines, off_var, st}
+    end
+  end
+
+  defp linear_offset_stride(cases, case_offs, def_off) do
+    n = length(cases)
+
+    if n >= 1 and List.first(case_offs) == 0 do
+      stride =
+        if n >= 2,
+          do: Enum.at(case_offs, 1),
+          else: def_off
+
+      if stride > 0 and def_off == n * stride and
+           Enum.all?(Enum.zip(cases, case_offs), fn {{k, _}, off} -> off == k * stride end) do
+        {:ok, n, stride}
+      else
+        :no
+      end
+    else
+      :no
+    end
+  end
+
+  defp try_arena_field_select_switch(setup, dtmp, binder_info, body, env, st) do
+    case unwrap_ann(body) do
+      {:mnat, idx_scrut, _mv, _mot, zbody, pred_name, sbody} ->
+        case collect_mnat_chain(zbody, pred_name, sbody, 0, []) do
+          {:ok, cases, default_body} ->
+            all_arms = Enum.map(cases, &elem(&1, 1)) ++ [default_body]
+
+            matched =
+              Enum.reduce_while(all_arms, {:ok, [], nil}, fn arm_body, {:ok, acc, fty_acc} ->
+                case unwrap_ann(arm_body) do
+                  {:var, bname} ->
+                    case Map.get(binder_info, bname) do
+                      {_idx, fty, off} ->
+                        if fty_acc == nil or fty_acc == fty do
+                          {:cont, {:ok, acc ++ [off], fty}}
+                        else
+                          {:halt, :no}
+                        end
+
+                      nil ->
+                        {:halt, :no}
+                    end
+
+                  _ ->
+                    {:halt, :no}
+                end
+              end)
+
+            case matched do
+              {:ok, arm_offs, fty} when fty != nil ->
+                with {:ok, il, ie, ity, st} <- compile_expr(idx_scrut, env, :nat, st, nil),
+                     true <- nat_ty?(ity) do
+                  st = register_type(fty, st)
+                  {case_offs, [def_off]} = Enum.split(arm_offs, length(cases))
+
+                  {off_lines, off_expr, st} =
+                    arena_offset_lines_and_expr(ie, cases, case_offs, def_off, st)
+
+                  lines = setup ++ il ++ off_lines
+                  {res_expr, st} = emit_arena_load_expr("(#{dtmp} + #{off_expr})", fty, st)
+                  {:ok, lines, res_expr, fty, st}
+                else
+                  _ -> :no
+                end
+
+              _ ->
+                :no
+            end
+
+          :no ->
+            :no
+        end
+
+      _ ->
+        :no
+    end
+  end
+
+  defp try_arena_struct_update_switch(
+         setup,
+         dtmp,
+         sty,
+         cname,
+         live_binders,
+         offsets,
+         body,
+         outer_env,
+         st
+       ) do
+    case unwrap_ann(body) do
+      {:mnat, idx_scrut, _mv, _mot, zbody, pred_name, sbody} ->
+        case collect_mnat_chain(zbody, pred_name, sbody, 0, []) do
+          {:ok, cases, default_body} ->
+            %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+            qtys = pi_qtys(ctor.type)
+            binder_set = MapSet.new(Enum.reject(live_binders, &(&1 == "_")))
+            all_arms = Enum.map(cases, &elem(&1, 1)) ++ [default_body]
+
+            matched =
+              Enum.reduce_while(all_arms, {:ok, [], nil, nil}, fn arm_body,
+                                                                  {:ok, acc, fty_acc, val_acc} ->
+                case extract_single_field_update(arm_body, cname, qtys, live_binders, offsets) do
+                  {:ok, fty, off, val_ast} ->
+                    val_u = unwrap_ann(val_ast)
+
+                    if (fty_acc == nil or fty_acc == fty) and
+                         (val_acc == nil or val_acc == val_u) and
+                         not Enum.any?(binder_set, &mentions_var?(&1, val_u)) do
+                      {:cont, {:ok, acc ++ [off], fty, val_u}}
+                    else
+                      {:halt, :no}
+                    end
+
+                  :no ->
+                    {:halt, :no}
+                end
+              end)
+
+            case matched do
+              {:ok, arm_offs, fty, val_ast} when fty != nil and val_ast != nil ->
+                with {:ok, il, ie, ity, st} <- compile_expr(idx_scrut, outer_env, :nat, st, nil),
+                     true <- nat_ty?(ity),
+                     {:ok, vl, ve, vty, st} <- compile_expr(val_ast, outer_env, fty, st, nil),
+                     :ok <- check_type_compat(vty, fty) do
+                  st = register_type(sty, st)
+                  st = register_type(fty, st)
+                  w = type_words(sty)
+                  {dst, st} = fresh_tmp("ar", st)
+                  st = arena_note_alloc(st, w)
+                  {case_offs, [def_off]} = Enum.split(arm_offs, length(cases))
+
+                  {off_lines, off_expr, st} =
+                    arena_offset_lines_and_expr(ie, cases, case_offs, def_off, st)
+
+                  {store_lines, st} =
+                    emit_arena_store_lines("(#{dst} + #{off_expr})", ve, fty, st)
+
+                  lines =
+                    setup ++
+                      il ++
+                      vl ++
+                      [
+                        "let #{dst}: u32 = muro_a_alloc(#{w}u);",
+                        "muro_a_copy(#{dst}, #{dtmp}, #{w}u);"
+                      ] ++
+                      off_lines ++
+                      store_lines
+
+                  {:ok, lines, dst, sty, st}
+                else
+                  _ -> :no
+                end
+
+              _ ->
+                :no
+            end
+
+          :no ->
+            :no
+        end
+
+      _ ->
+        :no
+    end
+  end
+
+  defp detect_arena_get_fn(name, st) do
+    with {:ok, sig} <- fn_sig(name, st),
+         {:mdata, scrut, _mv, _mot, [{cname, binders, mbody}]} <- unwrap_ann(sig.body),
+         {:var, tname} <- unwrap_ann(scrut),
+         t_idx when is_integer(t_idx) <-
+           Enum.find_index(sig.params, fn {pn, pty} -> pn == tname and arena_ty?(pty) end),
+         {_pn, {:struct, _dn, ^cname, fields} = sty} <- Enum.at(sig.params, t_idx),
+         %{ctor: ctor} <- Map.get(st.ctx.ctors, cname),
+         {:ok, live_binders} <- extract_live_binders(binders, ctor_live_mask(ctor), fields),
+         {:mnat, idx_scrut, _mv2, _mot2, zbody, pred_name, sbody} <- unwrap_ann(mbody),
+         {:var, iname} <- unwrap_ann(idx_scrut),
+         i_idx when is_integer(i_idx) <-
+           Enum.find_index(sig.params, fn {pn, pty} -> pn == iname and pty == :nat end),
+         true <- i_idx != t_idx,
+         {:ok, cases, default_body} <- collect_mnat_chain(zbody, pred_name, sbody, 0, []) do
+      offsets = struct_field_offsets(fields)
+
+      binder_info =
+        Enum.zip(live_binders, offsets)
+        |> Enum.reduce(%{}, fn {bname, {idx, _fn, fty, off}}, acc ->
+          if bname == "_", do: acc, else: Map.put(acc, bname, {idx, fty, off})
+        end)
+
+      all_arms = Enum.map(cases, &elem(&1, 1)) ++ [default_body]
+
+      matched =
+        Enum.reduce_while(all_arms, {:ok, [], nil}, fn arm_body, {:ok, acc, fty_acc} ->
+          case unwrap_ann(arm_body) do
+            {:var, bname} ->
+              case Map.get(binder_info, bname) do
+                {_idx, fty, off} when fty_acc == nil or fty_acc == fty ->
+                  {:cont, {:ok, acc ++ [off], fty}}
+
+                _ ->
+                  {:halt, :no}
+              end
+
+            _ ->
+              {:halt, :no}
+          end
+        end)
+
+      case matched do
+        {:ok, arm_offs, fty} when fty == sig.ret_ty ->
+          {case_offs, [def_off]} = Enum.split(arm_offs, length(cases))
+
+          {:ok,
+           %{
+             live_mask: sig.live_mask,
+             arity: length(sig.params),
+             t_idx: t_idx,
+             i_idx: i_idx,
+             struct_ty: sty,
+             elem_ty: fty,
+             cases: cases,
+             case_offs: case_offs,
+             def_off: def_off
+           }}
+
+        _ ->
+          :no
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp detect_ctor_wrapper(name, st) do
+    with {:ok, sig} <- fn_sig(name, st),
+         {{hk, cname}, raw_args} when hk in [:var, :def] <- collect_apps(unwrap_ann(sig.body), []),
+         false <- hk == :var and MapSet.member?(sig.all_param_names, cname),
+         %{ctor: ctor} <- Map.get(st.ctx.ctors, cname),
+         qtys <- pi_qtys(ctor.type),
+         true <- length(raw_args) == length(qtys),
+         live_args <- filter_live(raw_args, Enum.map(qtys, &(not erased_qty?(&1)))),
+         true <- length(live_args) == length(sig.params),
+         true <-
+           Enum.zip(live_args, sig.params)
+           |> Enum.all?(fn {arg, {pn, _pty}} -> unwrap_ann(arg) == {:var, pn} end) do
+      {:ok, cname, sig.live_mask}
+    else
+      _ -> :no
+    end
+  end
+
+  defp detect_arena_update_fn(name, st) do
+    with {:ok, sig} <- fn_sig(name, st),
+         true <- arena_ty?(sig.ret_ty),
+         {:mdata, scrut, _mv, _mot, [{cname, binders, mbody}]} <- unwrap_ann(sig.body),
+         {:var, tname} <- unwrap_ann(scrut),
+         t_idx when is_integer(t_idx) <-
+           Enum.find_index(sig.params, fn {pn, pty} -> pn == tname and pty == sig.ret_ty end),
+         {:struct, _dn, ^cname, fields} <- sig.ret_ty,
+         %{ctor: ctor} <- Map.get(st.ctx.ctors, cname),
+         {:ok, live_binders} <- extract_live_binders(binders, ctor_live_mask(ctor), fields),
+         {:mnat, idx_scrut, _mv2, _mot2, zbody, pred_name, sbody} <- unwrap_ann(mbody),
+         {:var, iname} <- unwrap_ann(idx_scrut),
+         i_idx when is_integer(i_idx) <-
+           Enum.find_index(sig.params, fn {pn, pty} -> pn == iname and pty == :nat end),
+         true <- i_idx != t_idx,
+         {:ok, cases, default_body} <- collect_mnat_chain(zbody, pred_name, sbody, 0, []) do
+      offsets = struct_field_offsets(fields)
+      qtys = pi_qtys(ctor.type)
+      binder_set = MapSet.new(Enum.reject(live_binders, &(&1 == "_")))
+      all_arms = Enum.map(cases, &elem(&1, 1)) ++ [default_body]
+
+      matched =
+        Enum.reduce_while(all_arms, {:ok, [], nil, nil}, fn arm_body,
+                                                            {:ok, acc, fty_acc, val_acc} ->
+          case extract_single_field_update(arm_body, cname, qtys, live_binders, offsets) do
+            {:ok, fty, off, val_ast} ->
+              val_u = unwrap_ann(val_ast)
+
+              if (fty_acc == nil or fty_acc == fty) and
+                   (val_acc == nil or val_acc == val_u) and
+                   not Enum.any?(binder_set, &mentions_var?(&1, val_u)) do
+                {:cont, {:ok, acc ++ [off], fty, val_u}}
+              else
+                {:halt, :no}
+              end
+
+            :no ->
+              {:halt, :no}
+          end
+        end)
+
+      case matched do
+        {:ok, arm_offs, fty, {:var, vname}} when fty != nil ->
+          case Enum.find_index(sig.params, fn {pn, pty} -> pn == vname and pty == fty end) do
+            v_idx when is_integer(v_idx) and v_idx != t_idx and v_idx != i_idx ->
+              {case_offs, [def_off]} = Enum.split(arm_offs, length(cases))
+
+              {:ok,
+               %{
+                 live_mask: sig.live_mask,
+                 arity: length(sig.params),
+                 t_idx: t_idx,
+                 i_idx: i_idx,
+                 v_idx: v_idx,
+                 struct_ty: sig.ret_ty,
+                 elem_ty: fty,
+                 cases: cases,
+                 case_offs: case_offs,
+                 def_off: def_off
+               }}
+
+            _ ->
+              :no
+          end
+
+        _ ->
+          :no
+      end
+    else
+      _ -> :no
+    end
+  end
+
+  defp all_zero_const?(term, env, st, seen) do
+    case unwrap_ann(term) do
+      :ze ->
+        true
+
+      :one ->
+        true
+
+      {:nat, 0} ->
+        true
+
+      {:word, false, []} ->
+        true
+
+      {:word, {:lit, _, 0}, []} ->
+        true
+
+      {:word, {:of, _}, [arg]} ->
+        nat_closed(arg) == {:ok, 0}
+
+      {:toi64, arg} ->
+        nat_closed(arg) == {:ok, 0}
+
+      {:var, name} ->
+        cond do
+          Map.has_key?(env, name) ->
+            false
+
+          Map.has_key?(st.ctx.ctors, name) ->
+            %{index: idx} = Map.fetch!(st.ctx.ctors, name)
+            idx == 0
+
+          Map.has_key?(st.ctx.runs, name) and not MapSet.member?(seen, name) ->
+            defn = Map.fetch!(st.ctx.runs, name)
+            {lparams, body} = lams(defn.body)
+            {pparams, _} = pis(defn.type)
+
+            if length(lparams) == length(pparams) and
+                 Enum.all?(pparams, fn {q, _, _} -> erased_qty?(q) end) do
+              all_zero_const?(body, %{}, st, MapSet.put(seen, name))
+            else
+              false
+            end
+
+          true ->
+            false
+        end
+
+      {:def, name} ->
+        if Map.has_key?(st.ctx.runs, name) and not MapSet.member?(seen, name) do
+          defn = Map.fetch!(st.ctx.runs, name)
+          {lparams, body} = lams(defn.body)
+          {pparams, _} = pis(defn.type)
+
+          if length(lparams) == length(pparams) and
+               Enum.all?(pparams, fn {q, _, _} -> erased_qty?(q) end) do
+            all_zero_const?(body, %{}, st, MapSet.put(seen, name))
+          else
+            false
+          end
+        else
+          false
+        end
+
+      {:app, _, _} = app ->
+        case collect_apps(app, []) do
+          {{hk, cname}, args} when hk in [:var, :def] ->
+            cond do
+              hk == :var and Map.has_key?(env, cname) ->
+                false
+
+              Map.has_key?(st.ctx.ctors, cname) ->
+                %{ctor: ctor, index: idx} = Map.fetch!(st.ctx.ctors, cname)
+                qtys = pi_qtys(ctor.type)
+
+                if idx == 0 and length(args) == length(qtys) do
+                  live_args = filter_live(args, Enum.map(qtys, &(not erased_qty?(&1))))
+                  Enum.all?(live_args, &all_zero_const?(&1, env, st, seen))
+                else
+                  false
+                end
+
+              Map.has_key?(st.ctx.runs, cname) and not MapSet.member?(seen, cname) ->
+                # Recognize trivial zero-const wrappers like mkEpConW / mkLimitConW applied to all-zero args.
+                defn = Map.fetch!(st.ctx.runs, cname)
+                {lparams, body} = lams(defn.body)
+                {pparams, _} = pis(defn.type)
+
+                if length(lparams) == length(pparams) and length(args) == length(lparams) do
+                  live_mask = Enum.map(pparams, fn {q, _, _} -> not erased_qty?(q) end)
+                  live_args = filter_live(args, live_mask)
+                  live_names = lparams |> filter_live(live_mask) |> Enum.map(&elem(&1, 2))
+
+                  if Enum.all?(live_args, &all_zero_const?(&1, env, st, seen)) do
+                    # Check if body is directly a zero-const constructor of those params
+                    case collect_apps(unwrap_ann(body), []) do
+                      {{chk, c2}, cargs} when chk in [:var, :def] ->
+                        case Map.get(st.ctx.ctors, c2) do
+                          %{ctor: ctor2, index: 0} ->
+                            cqtys = pi_qtys(ctor2.type)
+
+                            if length(cargs) == length(cqtys) do
+                              clive = filter_live(cargs, Enum.map(cqtys, &(not erased_qty?(&1))))
+                              pset = MapSet.new(live_names)
+
+                              Enum.all?(clive, fn ca ->
+                                case unwrap_ann(ca) do
+                                  {:var, vn} -> MapSet.member?(pset, vn)
+                                  _ -> all_zero_const?(ca, %{}, st, MapSet.put(seen, cname))
+                                end
+                              end)
+                            else
+                              false
+                            end
+
+                          _ ->
+                            false
+                        end
+
+                      _ ->
+                        false
+                    end
+                  else
+                    false
+                  end
+                else
+                  false
+                end
+
+              true ->
+                false
+            end
+
+          _ ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp extract_single_field_update(arm_body, cname, qtys, live_binders, offsets) do
+    case collect_apps(unwrap_ann(arm_body), []) do
+      {{head_kind, ^cname}, args} when head_kind in [:var, :def] ->
+        live_args =
+          args
+          |> Enum.zip(qtys)
+          |> Enum.flat_map(fn {a, q} -> if erased_qty?(q), do: [], else: [a] end)
+
+        if length(live_args) == length(live_binders) do
+          diffs =
+            Enum.zip([live_args, live_binders, offsets])
+            |> Enum.flat_map(fn {arg, bname, {_idx, _fn, fty, off}} ->
+              case unwrap_ann(arg) do
+                {:var, ^bname} when bname != "_" -> []
+                _ -> [{fty, off, arg}]
+              end
+            end)
+
+          case diffs do
+            [{fty, off, val_ast}] -> {:ok, fty, off, val_ast}
+            _ -> :no
+          end
+        else
+          :no
+        end
+
+      _ ->
+        :no
+    end
+  end
+
   defp compile_applied_lams(lam, args, env, exp, st, tail) do
     with {:ok, binds, body} <- peel_lams(lam, args, []) do
       # Evaluate every argument in the outer environment, then bind in order.
@@ -1568,7 +2759,7 @@ defmodule Muro.Emit.Wgsl.Structured do
                  {:ok, lines ++ al ++ [line], vals ++ [{bname, {:var_val, v, bty}}], st_acc}}
               else
                 bound_ty = if bty == :nat, do: aty, else: bty
-                line = "let #{v}: #{wgsl_ty(bty, st_acc)} = #{ae};"
+                line = "let #{v}: #{val_wgsl_ty(bty, st_acc)} = #{ae};"
 
                 {:cont,
                  {:ok, lines ++ al ++ [line], vals ++ [{bname, {:val, v, bound_ty}}], st_acc}}
@@ -1624,21 +2815,61 @@ defmodule Muro.Emit.Wgsl.Structured do
           if length(live_args) != length(fields) do
             {:error, "constructor #{cname} arity mismatch"}
           else
-            compiled =
-              live_args
-              |> Enum.zip(fields)
-              |> Enum.reduce_while({:ok, [], [], st}, fn {arg, {_fn, fty}}, {:ok, ls, es, st_a} ->
-                with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, fty, st_a, nil),
-                     :ok <- check_type_compat(aty, fty) do
-                  {:cont, {:ok, ls ++ al, es ++ [to_store_expr(ae, fty)], st_a}}
-                else
-                  {:error, _} = err -> {:halt, err}
-                end
-              end)
+            if arena_ty?(dty) do
+              if Enum.all?(live_args, &all_zero_const?(&1, env, st, MapSet.new())) do
+                w = type_words(dty)
+                st = arena_note_alloc(st, w)
+                {:ok, [], "muro_a_zero(#{w}u)", dty, st}
+              else
+                compiled =
+                  live_args
+                  |> Enum.zip(fields)
+                  |> Enum.reduce_while({:ok, [], [], st}, fn {arg, {_fn, fty}},
+                                                             {:ok, ls, es, st_a} ->
+                    with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, fty, st_a, nil),
+                         :ok <- check_type_compat(aty, fty) do
+                      {:cont, {:ok, ls ++ al, es ++ [{ae, fty}], st_a}}
+                    else
+                      {:error, _} = err -> {:halt, err}
+                    end
+                  end)
 
-            with {:ok, ls, es, st} <- compiled do
-              sname = wgsl_ty(dty, st)
-              {:ok, ls, "#{sname}(#{Enum.join(es, ", ")})", dty, st}
+                with {:ok, ls, aes, st} <- compiled do
+                  w = type_words(dty)
+                  {dst, st} = fresh_tmp("ar", st)
+                  st = arena_note_alloc(st, w)
+                  offsets = struct_field_offsets(fields)
+
+                  {store_lines, st} =
+                    Enum.zip(aes, offsets)
+                    |> Enum.reduce({[], st}, fn {{ae, fty}, {_idx, _fn, _fty2, off}},
+                                                {lacc, sacc} ->
+                      {sl, sacc} = emit_arena_store_lines(arena_addr(dst, off), ae, fty, sacc)
+                      {lacc ++ sl, sacc}
+                    end)
+
+                  {:ok, ls ++ ["let #{dst}: u32 = muro_a_alloc(#{w}u);"] ++ store_lines, dst, dty,
+                   st}
+                end
+              end
+            else
+              compiled =
+                live_args
+                |> Enum.zip(fields)
+                |> Enum.reduce_while({:ok, [], [], st}, fn {arg, {_fn, fty}},
+                                                           {:ok, ls, es, st_a} ->
+                  with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, fty, st_a, nil),
+                       :ok <- check_type_compat(aty, fty) do
+                    {:cont, {:ok, ls ++ al, es ++ [to_store_expr(ae, fty)], st_a}}
+                  else
+                    {:error, _} = err -> {:halt, err}
+                  end
+                end)
+
+              with {:ok, ls, es, st} <- compiled do
+                sname = wgsl_ty(dty, st)
+                {:ok, ls, "#{sname}(#{Enum.join(es, ", ")})", dty, st}
+              end
             end
           end
       end
@@ -1664,46 +2895,176 @@ defmodule Muro.Emit.Wgsl.Structured do
          f_tail \\ :same
        ) do
     ft = if f_tail == :same, do: tail, else: f_tail
+    cur0 = st.arena_cur
 
     if tail != nil do
-      with {:ok, tl, te, tty, st} <- compile_expr(tbody, t_env, exp, st, tail),
-           {:ok, fl, fe, fty, st} <- compile_expr(fbody, f_env, exp || tty, st, ft),
+      with {:ok, tl, te, tty, st_t} <- compile_expr(tbody, t_env, exp, st, tail),
+           {:ok, fl, fe, fty, st_f} <-
+             compile_expr(fbody, f_env, exp || tty, %{st_t | arena_cur: cur0}, ft),
            {:ok, rty} <- unify_branch_ty(tty, fty, exp) do
-        t_block = finish_tail_branch(t_pre ++ tl, te, tail)
-        f_block = finish_tail_branch(f_pre ++ fl, fe, ft)
+        st = %{st_f | arena_cur: max(st_t.arena_cur, st_f.arena_cur)}
 
-        lines =
-          setup ++
-            ["if (#{cond_expr}) {"] ++
-            indent(t_block) ++
-            ["} else {"] ++
-            indent(f_block) ++
-            ["}"]
+        if tail == :ret_var and t_pre == [] and f_pre == [] and tl == [] and fl == [] and
+             te != :tail_done and fe != :tail_done and
+             select_safe_ty?(rty) and select_pure_expr?(te) and select_pure_expr?(fe) do
+          {:ok, setup, emit_select_expr(cond_expr, te, fe, rty), rty, st}
+        else
+          t_block = finish_tail_branch(t_pre ++ tl, te, tail)
+          f_block = finish_tail_branch(f_pre ++ fl, fe, ft)
 
-        {:ok, lines, :tail_done, rty, st}
+          lines =
+            setup ++
+              ["if (#{cond_expr}) {"] ++
+              indent(t_block) ++
+              ["} else {"] ++
+              indent(f_block) ++
+              ["}"]
+
+          {:ok, lines, :tail_done, rty, st}
+        end
       end
     else
-      with {:ok, tl, te, tty, st} <- compile_expr(tbody, t_env, exp, st, nil),
-           {:ok, fl, fe, fty, st} <- compile_expr(fbody, f_env, exp || tty, st, nil),
+      with {:ok, tl, te, tty, st_t} <- compile_expr(tbody, t_env, exp, st, nil),
+           {:ok, fl, fe, fty, st_f} <-
+             compile_expr(fbody, f_env, exp || tty, %{st_t | arena_cur: cur0}, nil),
            {:ok, rty} <- merge_branch_ty(tty, fty) do
-        st = register_type(rty, st)
-        {res_var, st} = fresh_tmp("if", st)
+        st = %{st_f | arena_cur: max(st_t.arena_cur, st_f.arena_cur)}
+
+        if t_pre == [] and f_pre == [] and tl == [] and fl == [] and
+             select_safe_ty?(rty) and select_pure_expr?(te) and select_pure_expr?(fe) do
+          {:ok, setup, emit_select_expr(cond_expr, te, fe, rty), rty, st}
+        else
+          st = register_type(rty, st)
+          {res_var, st} = fresh_tmp("if", st)
+
+          lines =
+            setup ++
+              ["var #{res_var}: #{val_wgsl_ty(rty, st)};", "if (#{cond_expr}) {"] ++
+              indent(t_pre ++ tl ++ ["#{res_var} = #{te};"]) ++
+              ["} else {"] ++
+              indent(f_pre ++ fl ++ ["#{res_var} = #{fe};"]) ++
+              ["}"]
+
+          {:ok, lines, res_var, rty, st}
+        end
+      end
+    end
+  end
+
+  defp select_safe_ty?(ty) when ty in [:u8, :u32, :nat, :unit, :f32, :wbool], do: true
+  defp select_safe_ty?({:nat, _}), do: true
+  defp select_safe_ty?({:enum, _, _}), do: true
+  defp select_safe_ty?({:struct, _, _, []}), do: true
+  defp select_safe_ty?(ty), do: arena_ty?(ty)
+
+  defp select_pure_expr?(expr) when is_binary(expr) do
+    byte_size(expr) <= 256 and
+      not String.contains?(expr, ["/", "%", "["]) and
+      not Regex.match?(~r/\b(?!select\b)[A-Za-z_][A-Za-z0-9_]*\s*\(/, expr)
+  end
+
+  defp emit_select_expr(cond_expr, "true", "false", :wbool), do: cond_expr
+  defp emit_select_expr(cond_expr, "false", "true", :wbool), do: "(!(#{cond_expr}))"
+  defp emit_select_expr(cond_expr, te, fe, _rty), do: "select(#{fe}, #{te}, #{cond_expr})"
+
+  defp collect_mnat_chain(zbody, pred_name, sbody, idx, acc) do
+    case unwrap_ann(sbody) do
+      {:mnat, next_scrut, _mv, _mot, next_z, next_pred, next_s} ->
+        case unwrap_ann(next_scrut) do
+          {:var, ^pred_name} ->
+            if pred_name != "_" and
+                 (mentions_var?(pred_name, next_z) or
+                    (pred_name != next_pred and mentions_var?(pred_name, next_s))) do
+              :no
+            else
+              collect_mnat_chain(next_z, next_pred, next_s, idx + 1, [{idx, zbody} | acc])
+            end
+
+          _ ->
+            :no
+        end
+
+      _ ->
+        if idx >= 1 and (pred_name == "_" or not mentions_var?(pred_name, sbody)) do
+          {:ok, Enum.reverse([{idx, zbody} | acc]), sbody}
+        else
+          :no
+        end
+    end
+  end
+
+  defp compile_mnat_switch(setup, ntmp, cases, default_body, env, exp, st, tail) do
+    cur0 = st.arena_cur
+
+    if tail != nil do
+      compiled_cases =
+        Enum.reduce_while(cases, {:ok, [], nil, cur0, st}, fn {k, cbody},
+                                                              {:ok, acc, acc_ty, max_c, st_a} ->
+          with {:ok, cl, ce, cty, st_a} <-
+                 compile_expr(cbody, env, exp || acc_ty, %{st_a | arena_cur: cur0}, tail),
+               {:ok, uty} <-
+                 if(acc_ty == nil, do: {:ok, cty}, else: unify_branch_ty(acc_ty, cty, exp)) do
+            block = finish_tail_branch(cl, ce, tail)
+            {:cont, {:ok, acc ++ [{k, block}], uty, max(max_c, st_a.arena_cur), st_a}}
+          else
+            {:error, _} = err -> {:halt, err}
+          end
+        end)
+
+      with {:ok, cblocks, acc_ty, max_c, st} <- compiled_cases,
+           {:ok, dl, de, dty, st} <-
+             compile_expr(default_body, env, exp || acc_ty, %{st | arena_cur: cur0}, tail),
+           {:ok, uty} <- unify_branch_ty(acc_ty, dty, exp) do
+        st = %{st | arena_cur: max(max_c, st.arena_cur)}
+        dblock = finish_tail_branch(dl, de, tail)
+
+        case_lines =
+          Enum.flat_map(cblocks, fn {k, blk} ->
+            ["case #{k}u: {"] ++ indent(blk) ++ ["}"]
+          end) ++ ["default: {"] ++ indent(dblock) ++ ["}"]
+
+        lines = setup ++ ["switch (#{ntmp}) {"] ++ indent(case_lines) ++ ["}"]
+        {:ok, lines, :tail_done, uty, st}
+      end
+    else
+      compiled_cases =
+        Enum.reduce_while(cases, {:ok, [], nil, cur0, st}, fn {k, cbody},
+                                                              {:ok, acc, acc_ty, max_c, st_a} ->
+          with {:ok, cl, ce, cty, st_a} <-
+                 compile_expr(cbody, env, exp || acc_ty, %{st_a | arena_cur: cur0}, nil),
+               {:ok, uty} <- if(acc_ty == nil, do: {:ok, cty}, else: merge_branch_ty(acc_ty, cty)) do
+            {:cont, {:ok, acc ++ [{k, cl, ce}], uty, max(max_c, st_a.arena_cur), st_a}}
+          else
+            {:error, _} = err -> {:halt, err}
+          end
+        end)
+
+      with {:ok, cblocks, acc_ty, max_c, st} <- compiled_cases,
+           {:ok, dl, de, dty, st} <-
+             compile_expr(default_body, env, exp || acc_ty, %{st | arena_cur: cur0}, nil),
+           {:ok, uty} <- merge_branch_ty(acc_ty, dty) do
+        st = %{st | arena_cur: max(max_c, st.arena_cur)}
+        st = register_type(uty, st)
+        {res_var, st} = fresh_tmp("sw", st)
+
+        case_lines =
+          Enum.flat_map(cblocks, fn {k, cl, ce} ->
+            ["case #{k}u: {"] ++ indent(cl ++ ["#{res_var} = #{ce};"]) ++ ["}"]
+          end) ++ ["default: {"] ++ indent(dl ++ ["#{res_var} = #{de};"]) ++ ["}"]
 
         lines =
           setup ++
-            ["var #{res_var}: #{wgsl_ty(rty, st)};", "if (#{cond_expr}) {"] ++
-            indent(t_pre ++ tl ++ ["#{res_var} = #{te};"]) ++
-            ["} else {"] ++
-            indent(f_pre ++ fl ++ ["#{res_var} = #{fe};"]) ++
-            ["}"]
+            ["var #{res_var}: #{val_wgsl_ty(uty, st)};", "switch (#{ntmp}) {"] ++
+            indent(case_lines) ++ ["}"]
 
-        {:ok, lines, res_var, rty, st}
+        {:ok, lines, res_var, uty, st}
       end
     end
   end
 
   defp finish_tail_branch(lines, :tail_done, _tail), do: lines
   defp finish_tail_branch(lines, expr, :ret_var), do: lines ++ ["_muro_ret = #{expr};"]
+  defp finish_tail_branch(lines, _expr, %{mut_target: true}), do: lines ++ ["break;"]
 
   defp finish_tail_branch(lines, expr, _loop_tail),
     do: lines ++ ["_muro_ret = #{expr};", "break;"]
@@ -1756,11 +3117,24 @@ defmodule Muro.Emit.Wgsl.Structured do
         if not enum_branch_ok?(cname, binders, st) do
           {:error, "missing enum branch #{cname}"}
         else
+          cur0 = st.arena_cur
+
           if tail != nil do
-            with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, tail),
-                 {:ok, rl, re, rty, st} <-
-                   compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, tail),
+            with {:ok, tl, te, tty, st_t} <- compile_expr(tbody, env, exp, st, tail),
+                 {:ok, rl, re, rty, st_r} <-
+                   compile_enum_chain(
+                     [],
+                     etmp,
+                     rest,
+                     branches,
+                     env,
+                     exp || tty,
+                     %{st_t | arena_cur: cur0},
+                     tail
+                   ),
                  {:ok, uty} <- unify_branch_ty(tty, rty, exp) do
+              st = %{st_r | arena_cur: max(st_t.arena_cur, st_r.arena_cur)}
+
               lines =
                 setup ++
                   ["if (#{etmp} == #{idx}u) {"] ++
@@ -1772,16 +3146,26 @@ defmodule Muro.Emit.Wgsl.Structured do
               {:ok, lines, :tail_done, uty, st}
             end
           else
-            with {:ok, tl, te, tty, st} <- compile_expr(tbody, env, exp, st, nil),
-                 {:ok, rl, re, rty, st} <-
-                   compile_enum_chain([], etmp, rest, branches, env, exp || tty, st, nil),
+            with {:ok, tl, te, tty, st_t} <- compile_expr(tbody, env, exp, st, nil),
+                 {:ok, rl, re, rty, st_r} <-
+                   compile_enum_chain(
+                     [],
+                     etmp,
+                     rest,
+                     branches,
+                     env,
+                     exp || tty,
+                     %{st_t | arena_cur: cur0},
+                     nil
+                   ),
                  {:ok, uty} <- merge_branch_ty(tty, rty) do
+              st = %{st_r | arena_cur: max(st_t.arena_cur, st_r.arena_cur)}
               st = register_type(uty, st)
               {res_var, st} = fresh_tmp("sw", st)
 
               lines =
                 setup ++
-                  ["var #{res_var}: #{wgsl_ty(uty, st)};", "if (#{etmp} == #{idx}u) {"] ++
+                  ["var #{res_var}: #{val_wgsl_ty(uty, st)};", "if (#{etmp} == #{idx}u) {"] ++
                   indent(tl ++ ["#{res_var} = #{te};"]) ++
                   ["} else {"] ++
                   indent(rl ++ ["#{res_var} = #{re};"]) ++
@@ -1883,7 +3267,52 @@ defmodule Muro.Emit.Wgsl.Structured do
 
             with {:ok, ls, es, _used_roots, arg_nat_bounds, st} <- compiled,
                  {:ok, fmeta, st} <- ensure_fn(name, sig, arg_nat_bounds, st) do
-              {:ok, ls, "#{fmeta.wgsl_name}(#{Enum.join(es, ", ")})", fmeta.ret_ty_bounded, st}
+              case fmeta.mut_param do
+                nil ->
+                  ret_keep =
+                    if arena_ty?(fmeta.ret_ty) and fmeta.arena_peak > 0,
+                      do: type_words(fmeta.ret_ty),
+                      else: 0
+
+                  st = arena_note_call(st, fmeta.arena_peak, ret_keep)
+
+                  {:ok, ls, "#{fmeta.wgsl_name}(#{Enum.join(es, ", ")})", fmeta.ret_ty_bounded,
+                   st}
+
+                mut_idx ->
+                  arg_k = Enum.at(live_args, mut_idx)
+                  es_k = Enum.at(es, mut_idx)
+
+                  if fresh_arena_expr?(arg_k, env, st) do
+                    {dst, bind_lines, st} =
+                      if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, es_k) do
+                        {es_k, [], st}
+                      else
+                        {v, st} = fresh_tmp("mut", st)
+                        {v, ["let #{v}: u32 = #{es_k};"], st}
+                      end
+
+                    es2 = List.replace_at(es, mut_idx, dst)
+                    st = arena_note_call(st, fmeta.arena_peak, 0)
+
+                    {:ok, ls ++ bind_lines ++ ["#{fmeta.wgsl_name}(#{Enum.join(es2, ", ")});"],
+                     dst, fmeta.ret_ty_bounded, st}
+                  else
+                    w = type_words(fmeta.ret_ty)
+                    {dst, st} = fresh_tmp("mut", st)
+                    st = arena_note_alloc(st, w)
+                    es2 = List.replace_at(es, mut_idx, dst)
+                    st = arena_note_call(st, fmeta.arena_peak, 0)
+
+                    {:ok,
+                     ls ++
+                       [
+                         "let #{dst}: u32 = muro_a_alloc(#{w}u);",
+                         "muro_a_copy(#{dst}, #{es_k}, #{w}u);",
+                         "#{fmeta.wgsl_name}(#{Enum.join(es2, ", ")});"
+                       ], dst, fmeta.ret_ty_bounded, st}
+                  end
+              end
             end
           end
         end
@@ -1912,35 +3341,407 @@ defmodule Muro.Emit.Wgsl.Structured do
 
   defp direct_ptr_arg(_, _pty, _env, _used_roots), do: :copy
 
+  defp fresh_arena_expr?(ast, env, st) do
+    case unwrap_ann(ast) do
+      {:pair, _, _} ->
+        true
+
+      {:var, name} ->
+        not Map.has_key?(env, name) and Map.has_key?(st.ctx.runs, name) and
+          all_zero_const?(ast, env, st, MapSet.new())
+
+      {:def, name} ->
+        Map.has_key?(st.ctx.runs, name) and all_zero_const?(ast, env, st, MapSet.new())
+
+      {:app, _, _} = app ->
+        case collect_apps(app, []) do
+          {{hk, fname}, _args} when hk in [:var, :def] ->
+            cond do
+              hk == :var and Map.has_key?(env, fname) ->
+                false
+
+              Map.has_key?(st.ctx.ctors, fname) ->
+                true
+
+              Map.has_key?(st.ctx.runs, fname) ->
+                detect_ctor_wrapper(fname, st) != :no or
+                  all_zero_const?(app, env, st, MapSet.new()) or
+                  fn_compiled_as_mut?(fname, st)
+
+              true ->
+                false
+            end
+
+          _ ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp fn_compiled_as_mut?(fname, st) do
+    Enum.any?(st.fns, fn
+      {{^fname, _}, %{mut_param: mp}} when is_integer(mp) -> true
+      _ -> false
+    end)
+  end
+
+  defp try_match_inplace_arena_update(arg, pname, vslot, pty, env, st) do
+    with {:val, ^vslot, ^pty} <- Map.get(env, pname),
+         {{hk, fname}, raw_args} when hk in [:var, :def] <- collect_apps(unwrap_ann(arg), []),
+         false <- hk == :var and Map.has_key?(env, fname),
+         {:ok, spec} <- detect_arena_update_fn(fname, st),
+         true <- spec.struct_ty == pty,
+         true <- length(raw_args) == length(spec.live_mask),
+         live_args <- filter_live(raw_args, spec.live_mask),
+         true <- length(live_args) == spec.arity,
+         {:var, ^pname} <- unwrap_ann(Enum.at(live_args, spec.t_idx)) do
+      {:ok, spec, Enum.at(live_args, spec.i_idx), Enum.at(live_args, spec.v_idx)}
+    else
+      _ -> :no
+    end
+  end
+
+  defp same_offset_layout?(s1, s2) do
+    s1.struct_ty == s2.struct_ty and
+      s1.elem_ty == s2.elem_ty and
+      s1.case_offs == s2.case_offs and
+      s1.def_off == s2.def_off and
+      Enum.map(s1.cases, &elem(&1, 0)) == Enum.map(s2.cases, &elem(&1, 0))
+  end
+
+  defp match_arena_get_call(ast, pname, spec, idx_ast, env, st) do
+    with {{hk, gname}, raw_args} when hk in [:var, :def] <- collect_apps(unwrap_ann(ast), []),
+         false <- hk == :var and Map.has_key?(env, gname),
+         {:ok, gspec} <- detect_arena_get_fn(gname, st),
+         true <- same_offset_layout?(spec, gspec),
+         true <- length(raw_args) == length(gspec.live_mask),
+         live_args <- filter_live(raw_args, gspec.live_mask),
+         true <- length(live_args) == gspec.arity,
+         {:var, ^pname} <- unwrap_ann(Enum.at(live_args, gspec.t_idx)),
+         true <- unwrap_ann(Enum.at(live_args, gspec.i_idx)) == unwrap_ann(idx_ast) do
+      :ok
+    else
+      _ -> :no
+    end
+  end
+
+  defp try_compile_mut_call_on_target(
+         call_ast,
+         target_match_fn,
+         target_ptr_expr,
+         target_ty,
+         forbidden_arena_vars,
+         env,
+         st
+       ) do
+    with {{hk, fname}, raw_args} when hk in [:var, :def] <- collect_apps(unwrap_ann(call_ast), []),
+         false <- hk == :var and Map.has_key?(env, fname),
+         true <- Map.has_key?(st.ctx.runs, fname),
+         {:ok, sig} <- fn_sig(fname, st),
+         true <- sig.ret_ty == target_ty,
+         true <- length(raw_args) == length(sig.live_mask),
+         live_args <- filter_live(raw_args, sig.live_mask),
+         true <- length(live_args) == length(sig.params),
+         cand_idx when is_integer(cand_idx) <-
+           Enum.find_index(Enum.zip(live_args, sig.params), fn {a, {_pn, pty}} ->
+             pty == target_ty and target_match_fn.(a)
+           end),
+         true <-
+           live_args
+           |> Enum.zip(sig.params)
+           |> Enum.with_index()
+           |> Enum.all?(fn {{a, {_pn, pty}}, i} ->
+             i == cand_idx or not arena_ty?(pty) or
+               not Enum.any?(forbidden_arena_vars, &mentions_var?(&1, a))
+           end) do
+      compiled_other =
+        live_args
+        |> Enum.zip(sig.params)
+        |> Enum.with_index()
+        |> Enum.reduce_while({:ok, [], [], MapSet.new(), %{}, st}, fn {{a, {_pn, pty}}, idx},
+                                                                      {:ok, ls, es, used_roots,
+                                                                       nbounds, st_a} ->
+          cond do
+            idx == cand_idx ->
+              {:cont, {:ok, ls, es ++ [:target_slot], used_roots, nbounds, st_a}}
+
+            large_struct_ty?(pty) ->
+              case direct_ptr_arg(a, pty, env, used_roots) do
+                {:ok, pexpr, used_roots2} ->
+                  {:cont, {:ok, ls, es ++ [pexpr], used_roots2, nbounds, st_a}}
+
+                :copy ->
+                  with {:ok, al, ae, aty, st_a} <- compile_expr(a, env, pty, st_a, nil),
+                       :ok <- check_type_compat(aty, pty) do
+                    st_a = register_type(pty, st_a)
+                    {tmp, st_a} = fresh_tmp("arg", st_a)
+                    decl = "var #{tmp}: #{wgsl_ty(pty, st_a)} = #{ae};"
+
+                    {:cont,
+                     {:ok, ls ++ al ++ [decl], es ++ ["&#{tmp}"], used_roots, nbounds, st_a}}
+                  else
+                    {:error, _} = err -> {:halt, err}
+                  end
+              end
+
+            true ->
+              with {:ok, al, ae, aty, st_a} <- compile_expr(a, env, pty, st_a, nil),
+                   :ok <- check_type_compat(aty, pty) do
+                nbounds2 =
+                  if pty == :nat, do: Map.put(nbounds, idx, nat_bound(aty)), else: nbounds
+
+                {arg_lines, arg_expr, st_a} =
+                  if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, ae) or
+                       Regex.match?(~r/\A[0-9]+u\z/, ae) or ae in ["true", "false"] do
+                    {al, ae, st_a}
+                  else
+                    st_a = register_type(pty, st_a)
+                    {tv, st_a} = fresh_tmp("ma", st_a)
+                    {al ++ ["let #{tv}: #{val_wgsl_ty(pty, st_a)} = #{ae};"], tv, st_a}
+                  end
+
+                {:cont, {:ok, ls ++ arg_lines, es ++ [arg_expr], used_roots, nbounds2, st_a}}
+              else
+                {:error, _} = err -> {:halt, err}
+              end
+          end
+        end)
+
+      with {:ok, ls, es, _used_roots, arg_nat_bounds, st_c} <- compiled_other,
+           {:ok, fmeta, st_c} <- ensure_fn(fname, sig, arg_nat_bounds, st_c),
+           ^cand_idx <- fmeta.mut_param do
+        es_final =
+          Enum.map(es, fn
+            :target_slot -> target_ptr_expr
+            other -> other
+          end)
+
+        st_c = arena_note_call(st_c, fmeta.arena_peak, 0)
+        {:ok, ls, "#{fmeta.wgsl_name}(#{Enum.join(es_final, ", ")});", st_c}
+      else
+        _ -> :no
+      end
+    else
+      _ -> :no
+    end
+  end
+
   defp emit_tail_continue(live_args, tparams, env, st) do
+    other_mut_mentions? = fn my_idx, pname ->
+      live_args
+      |> Enum.zip(tparams)
+      |> Enum.with_index()
+      |> Enum.any?(fn
+        {{_a, {:invariant, _, _}}, _idx} -> false
+        {{_a, _}, ^my_idx} -> false
+        {{other_arg, _}, _idx} -> mentions_var?(pname, other_arg)
+      end)
+    end
+
     res =
       live_args
       |> Enum.zip(tparams)
-      |> Enum.reduce_while({:ok, [], [], st}, fn
-        {_arg, {:invariant, _pvar, _pty}}, {:ok, ls, assigns, st_a} ->
-          {:cont, {:ok, ls, assigns, st_a}}
+      |> Enum.with_index()
+      |> Enum.reduce_while({:ok, [], [], [], st}, fn
+        {{_arg, {:invariant, _pvar, _pty}}, _my_idx}, {:ok, ls, assigns, arena_muts, st_a} ->
+          {:cont, {:ok, ls, assigns, arena_muts, st_a}}
 
-        {arg, {:mut, pvar, pty}}, {:ok, ls, assigns, st_a} ->
+        {{arg, {:mut_arena, pname, vslot, pty}}, my_idx}, {:ok, ls, assigns, arena_muts, st_a} ->
+          slot_isolated? = not other_mut_mentions?.(my_idx, pname)
+
+          case try_match_inplace_arena_update(arg, pname, vslot, pty, env, st_a) do
+            {:ok, spec, idx_arg, val_arg} ->
+              with {:ok, il, ie, ity, st_a} <- compile_expr(idx_arg, env, :nat, st_a, nil),
+                   true <- nat_ty?(ity) do
+                {iv, st_a} = fresh_tmp("ui", st_a)
+                idx_eval = il ++ ["let #{iv}: u32 = #{ie};"]
+
+                {off_lines, off_expr, st_off} =
+                  arena_offset_lines_and_expr(iv, spec.cases, spec.case_offs, spec.def_off, st_a)
+
+                sub_ptr = "(#{vslot} + #{off_expr})"
+
+                mut_field_res =
+                  if slot_isolated? and arena_ty?(spec.elem_ty) do
+                    try_compile_mut_call_on_target(
+                      val_arg,
+                      fn a ->
+                        match_arena_get_call(a, pname, spec, idx_arg, env, st_off) == :ok
+                      end,
+                      sub_ptr,
+                      spec.elem_ty,
+                      MapSet.new([pname]),
+                      env,
+                      st_off
+                    )
+                  else
+                    :no
+                  end
+
+                case mut_field_res do
+                  {:ok, mls, mcall, st_m} ->
+                    {:cont,
+                     {:ok, ls ++ idx_eval ++ mls, assigns,
+                      arena_muts ++ [{:mut_stmt, off_lines ++ [mcall]}], st_m}}
+
+                  :no ->
+                    with {:ok, vl, ve, vty, st_a} <-
+                           compile_expr(val_arg, env, spec.elem_ty, st_a, nil),
+                         :ok <- check_type_compat(vty, spec.elem_ty) do
+                      st_a = register_type(spec.elem_ty, st_a)
+                      {vv, st_a} = fresh_tmp("uv", st_a)
+
+                      eval_lines =
+                        idx_eval ++
+                          vl ++
+                          ["let #{vv}: #{val_wgsl_ty(spec.elem_ty, st_a)} = #{ve};"]
+
+                      {:cont,
+                       {:ok, ls ++ eval_lines, assigns,
+                        arena_muts ++ [{:inplace, vslot, spec, iv, vv}], st_a}}
+                    else
+                      {:error, _} = err -> {:halt, err}
+                    end
+                end
+              else
+                false -> {:halt, {:error, "non-Nat index in arena update"}}
+                {:error, _} = err -> {:halt, err}
+              end
+
+            :no ->
+              mut_direct_res =
+                if slot_isolated? do
+                  try_compile_mut_call_on_target(
+                    arg,
+                    fn a -> unwrap_ann(a) == {:var, pname} end,
+                    vslot,
+                    pty,
+                    MapSet.new([pname]),
+                    env,
+                    st_a
+                  )
+                else
+                  :no
+                end
+
+              case mut_direct_res do
+                {:ok, mls, mcall, st_m} ->
+                  {:cont, {:ok, ls ++ mls, assigns, arena_muts ++ [{:mut_stmt, [mcall]}], st_m}}
+
+                :no ->
+                  with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, pty, st_a, nil),
+                       :ok <- check_type_compat(aty, pty) do
+                    if al == [] and ae == vslot do
+                      {:cont, {:ok, ls, assigns, arena_muts, st_a}}
+                    else
+                      {nv, st_a} = fresh_tmp("nx", st_a)
+                      st_a = register_type(pty, st_a)
+
+                      {:cont,
+                       {:ok, ls ++ al ++ ["let #{nv}: u32 = #{ae};"], assigns,
+                        arena_muts ++ [{:full_copy, vslot, nv, type_words(pty)}], st_a}}
+                    end
+                  else
+                    {:error, _} = err -> {:halt, err}
+                  end
+              end
+          end
+
+        {{arg, {:mut, pvar, pty}}, _my_idx}, {:ok, ls, assigns, arena_muts, st_a} ->
           with {:ok, al, ae, aty, st_a} <- compile_expr(arg, env, pty, st_a, nil),
                :ok <- check_type_compat(aty, pty) do
             if al == [] and ae == pvar do
-              {:cont, {:ok, ls, assigns, st_a}}
+              {:cont, {:ok, ls, assigns, arena_muts, st_a}}
             else
               {nv, st_a} = fresh_tmp("nx", st_a)
               st_a = register_type(pty, st_a)
 
               {:cont,
-               {:ok, ls ++ al ++ ["let #{nv}: #{wgsl_ty(pty, st_a)} = #{ae};"],
-                assigns ++ ["#{pvar} = #{nv};"], st_a}}
+               {:ok, ls ++ al ++ ["let #{nv}: #{val_wgsl_ty(pty, st_a)} = #{ae};"],
+                assigns ++ ["#{pvar} = #{nv};"], arena_muts, st_a}}
             end
           else
             {:error, _} = err -> {:halt, err}
           end
       end)
 
-    with {:ok, ls, assigns, st} <- res do
-      {:ok, ls ++ assigns ++ ["continue;"], :tail_done, :tail, st}
+    with {:ok, ls, assigns, arena_muts, st} <- res do
+      {arena_src_muts, reg_src_muts} =
+        Enum.split_with(arena_muts, fn
+          {:full_copy, _, _, _} -> true
+          {:inplace, _, spec, _, _} -> arena_ty?(spec.elem_ty)
+          {:mut_stmt, _} -> false
+        end)
+
+      {arena_src_lines, st} =
+        case arena_src_muts do
+          [] ->
+            {[], st}
+
+          [single] ->
+            emit_single_arena_mut(single, st)
+
+          many ->
+            {stage_lines, staged, st} =
+              Enum.reduce(many, {[], [], st}, fn
+                {:full_copy, vslot, nv, w}, {lacc, sacc, st_a} ->
+                  {stg, st_a} = fresh_tmp("stg", st_a)
+                  st_a = arena_note_alloc(st_a, w)
+
+                  {lacc ++
+                     [
+                       "let #{stg}: u32 = muro_a_alloc(#{w}u);",
+                       "muro_a_copy(#{stg}, #{nv}, #{w}u);"
+                     ], sacc ++ [{:full_copy, vslot, stg, w}], st_a}
+
+                {:inplace, vslot, spec, iv, vv}, {lacc, sacc, st_a} ->
+                  w = type_words(spec.elem_ty)
+                  {stg, st_a} = fresh_tmp("stg", st_a)
+                  st_a = arena_note_alloc(st_a, w)
+
+                  {lacc ++
+                     [
+                       "let #{stg}: u32 = muro_a_alloc(#{w}u);",
+                       "muro_a_copy(#{stg}, #{vv}, #{w}u);"
+                     ], sacc ++ [{:inplace, vslot, spec, iv, stg}], st_a}
+              end)
+
+            {copy_back, st} =
+              Enum.reduce(staged, {[], st}, fn item, {lacc, st_a} ->
+                {il, st_a} = emit_single_arena_mut(item, st_a)
+                {lacc ++ il, st_a}
+              end)
+
+            {stage_lines ++ copy_back, st}
+        end
+
+      {reg_src_lines, st} =
+        Enum.reduce(reg_src_muts, {[], st}, fn item, {lacc, st_a} ->
+          {il, st_a} = emit_single_arena_mut(item, st_a)
+          {lacc ++ il, st_a}
+        end)
+
+      {:ok,
+       ls ++ arena_src_lines ++ reg_src_lines ++ assigns ++ [@loop_sp_reset_marker, "continue;"],
+       :tail_done, :tail, st}
     end
+  end
+
+  defp emit_single_arena_mut({:mut_stmt, lines}, st), do: {lines, %{st | arena_used: true}}
+
+  defp emit_single_arena_mut({:full_copy, vslot, nv, w}, st) do
+    {["muro_a_copy(#{vslot}, #{nv}, #{w}u);"], %{st | arena_used: true}}
+  end
+
+  defp emit_single_arena_mut({:inplace, vslot, spec, iv, vv}, st) do
+    {off_lines, off_expr, st} =
+      arena_offset_lines_and_expr(iv, spec.cases, spec.case_offs, spec.def_off, st)
+
+    {store_lines, st} = emit_arena_store_lines("(#{vslot} + #{off_expr})", vv, spec.elem_ty, st)
+    {off_lines ++ store_lines, st}
   end
 
   defp fn_sig(name, st) do
@@ -2030,34 +3831,78 @@ defmodule Muro.Emit.Wgsl.Structured do
     {wgsl_name, st} = alloc_fn_wgsl_name(name, st)
 
     is_self_rec = not MapSet.member?(sig.all_param_names, name) and mentions_var?(name, body)
-    st_in = %{st | compiling: MapSet.put(st.compiling, name)}
+    saved_cur = st.arena_cur
+    saved_peak = st.arena_peak
+    st_in = %{st | compiling: MapSet.put(st.compiling, name), arena_cur: 0, arena_peak: 0}
 
     result =
       if is_self_rec do
-        compile_tail_loop_fn(
-          name,
-          wgsl_name,
-          live_params,
-          live_mask,
-          ret_ty,
-          body,
-          param_bounds,
-          st_in
-        )
+        case find_mut_loop_param(name, live_params, live_mask, ret_ty, body) do
+          {:ok, mut_idx} ->
+            with {:ok, src, rtb, peak, st_o} <-
+                   compile_mut_tail_loop_fn(
+                     name,
+                     wgsl_name,
+                     live_params,
+                     live_mask,
+                     ret_ty,
+                     mut_idx,
+                     body,
+                     param_bounds,
+                     st_in
+                   ) do
+              {:ok, src, rtb, peak, mut_idx, st_o}
+            end
+
+          :none ->
+            with {:ok, src, rtb, peak, st_o} <-
+                   compile_tail_loop_fn(
+                     name,
+                     wgsl_name,
+                     live_params,
+                     live_mask,
+                     ret_ty,
+                     body,
+                     param_bounds,
+                     st_in
+                   ) do
+              {:ok, src, rtb, peak, nil, st_o}
+            end
+        end
       else
-        compile_plain_fn(
-          name,
-          wgsl_name,
-          live_params,
-          live_mask,
-          ret_ty,
-          body,
-          param_bounds,
-          st_in
-        )
+        case try_compile_mut_plain_fn(
+               name,
+               wgsl_name,
+               live_params,
+               ret_ty,
+               body,
+               param_bounds,
+               st_in
+             ) do
+          {:ok, src, rtb, peak, mut_idx, st_o} ->
+            {:ok, src, rtb, peak, mut_idx, st_o}
+
+          :not_mut ->
+            with {:ok, src, rtb, peak, st_o} <-
+                   compile_plain_fn(
+                     name,
+                     wgsl_name,
+                     live_params,
+                     live_mask,
+                     ret_ty,
+                     body,
+                     param_bounds,
+                     st_in
+                   ) do
+              {:ok, src, rtb, peak, nil, st_o}
+            end
+
+          {:error, _} = err ->
+            err
+        end
       end
 
-    with {:ok, src, ret_ty_bounded, st_out} <- result do
+    with {:ok, src, ret_ty_bounded, fn_arena_peak, mut_param, st_out} <- result do
       meta = %{
         name: name,
         wgsl_name: wgsl_name,
@@ -2065,17 +3910,950 @@ defmodule Muro.Emit.Wgsl.Structured do
         live_mask: live_mask,
         ret_ty: ret_ty,
         ret_ty_bounded: ret_ty_bounded,
+        arena_peak: fn_arena_peak,
+        mut_param: mut_param,
         src: src
       }
 
       st_final = %{
         st_out
         | compiling: MapSet.delete(st_out.compiling, name),
+          arena_cur: saved_cur,
+          arena_peak: saved_peak,
           fns: Map.put(st_out.fns, fn_key, meta),
           fn_order: st_out.fn_order ++ [fn_key]
       }
 
       {:ok, meta, st_final}
+    end
+  end
+
+  defp find_mut_loop_param(name, live_params, live_mask, ret_ty, body) do
+    if arena_ty?(ret_ty) do
+      case find_loop_nat_param(live_params, body) do
+        {:ok, rem_idx} ->
+          inv = find_invariant_params(name, live_params, live_mask, rem_idx, body)
+
+          live_params
+          |> Enum.with_index()
+          |> Enum.find_value(:none, fn {{pname, pty}, idx} ->
+            if idx != rem_idx and not MapSet.member?(inv, idx) and pty == ret_ty and
+                 all_exit_leaves_are_var?(body, name, pname) do
+              {:ok, idx}
+            else
+              nil
+            end
+          end)
+
+        :error ->
+          :none
+      end
+    else
+      :none
+    end
+  end
+
+  defp all_exit_leaves_are_var?(term, fn_name, target_var) do
+    case unwrap_ann(term) do
+      {:var, ^target_var} ->
+        true
+
+      {:mwbool, _s, _mv, _mot, branches} ->
+        Enum.all?(branches, fn {_c, _bs, b} ->
+          all_exit_leaves_are_var?(b, fn_name, target_var)
+        end)
+
+      {:mnat, _s, _mv, _mot, zb, pn, sb} ->
+        all_exit_leaves_are_var?(zb, fn_name, target_var) and
+          pn != target_var and all_exit_leaves_are_var?(sb, fn_name, target_var)
+
+      {:mopt, _s, _mv, _mot, branches} ->
+        Enum.all?(branches, fn {_c, bs, b} ->
+          target_var not in bs and all_exit_leaves_are_var?(b, fn_name, target_var)
+        end)
+
+      {:munit, _s, _mv, _mot, ub} ->
+        all_exit_leaves_are_var?(ub, fn_name, target_var)
+
+      {:mdata, _s, _mv, _mot, branches} ->
+        Enum.all?(branches, fn {_c, bs, b} ->
+          target_var not in bs and all_exit_leaves_are_var?(b, fn_name, target_var)
+        end)
+
+      {:letp, _s, a, b, body} ->
+        target_var != a and target_var != b and
+          all_exit_leaves_are_var?(body, fn_name, target_var)
+
+      {:app, _, _} = app ->
+        case collect_apps(app, []) do
+          {{:lam, _, _, _, _} = lam, args} ->
+            case peel_lams(lam, args, []) do
+              {:ok, binds, body} ->
+                not Enum.any?(binds, fn {_q, _ty, bn, _arg} -> bn == target_var end) and
+                  all_exit_leaves_are_var?(body, fn_name, target_var)
+
+              _ ->
+                false
+            end
+
+          {{hk, ^fn_name}, _args} when hk in [:var, :def] ->
+            true
+
+          _ ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp try_compile_mut_plain_fn(name, wgsl_name, live_params, ret_ty, body, param_bounds, st) do
+    if not arena_ty?(ret_ty) do
+      :not_mut
+    else
+      case detect_arena_update_fn(name, %{st | compiling: MapSet.delete(st.compiling, name)}) do
+        {:ok, spec} ->
+          {sig_parts, env} = build_plain_fn_env(live_params, param_bounds, st)
+          {t_name, _} = Enum.at(live_params, spec.t_idx)
+          {i_name, _} = Enum.at(live_params, spec.i_idx)
+          {v_name, _} = Enum.at(live_params, spec.v_idx)
+          {:val, t_var, _} = Map.fetch!(env, t_name)
+          {:val, i_var, _} = Map.fetch!(env, i_name)
+          {:val, v_var, _} = Map.fetch!(env, v_name)
+          st = register_type(spec.elem_ty, st)
+
+          {off_lines, off_expr, st} =
+            arena_offset_lines_and_expr(i_var, spec.cases, spec.case_offs, spec.def_off, st)
+
+          {store_lines, st} =
+            emit_arena_store_lines("(#{t_var} + #{off_expr})", v_var, spec.elem_ty, st)
+
+          lines = off_lines ++ store_lines
+
+          src = """
+          fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) {
+          #{Enum.map_join(lines, "\n", &"    #{&1}")}
+          }
+          """
+
+          {:ok, src, ret_ty, 0, spec.t_idx, %{st | arena_used: true}}
+
+        :no ->
+          cands =
+            live_params
+            |> Enum.with_index()
+            |> Enum.filter(fn {{_pn, pty}, _i} -> pty == ret_ty end)
+
+          Enum.reduce_while(cands, :not_mut, fn {{pname, _pty}, mut_idx}, _acc ->
+            {sig_parts, env} = build_plain_fn_env(live_params, param_bounds, st)
+            {:val, dst_var, _} = Map.fetch!(env, pname)
+
+            case compile_mut_expr(body, pname, dst_var, ret_ty, MapSet.new(), env, nil, st) do
+              {:ok, bl, st_o} ->
+                lines =
+                  if st_o.arena_peak > 0 do
+                    ["let _muro_fn_sp: u32 = muro_sp;"] ++ bl ++ ["muro_sp = _muro_fn_sp;"]
+                  else
+                    bl
+                  end
+
+                src = """
+                fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) {
+                #{Enum.map_join(lines, "\n", &"    #{&1}")}
+                }
+                """
+
+                {:halt, {:ok, src, ret_ty, st_o.arena_peak, mut_idx, %{st_o | arena_used: true}}}
+
+              :not_mut ->
+                {:cont, :not_mut}
+
+              {:error, _} = err ->
+                {:halt, err}
+            end
+          end)
+      end
+    end
+  end
+
+  defp build_plain_fn_env(live_params, param_bounds, st) do
+    live_params
+    |> Enum.with_index()
+    |> Enum.reduce({[], %{}}, fn {{pname, pty}, i}, {parts, eacc} ->
+      v = "p#{i}_#{safe_ident(pname)}"
+
+      if large_struct_ty?(pty) do
+        {parts ++ ["#{v}: ptr<function, #{wgsl_ty(pty, st)}>"],
+         Map.put(eacc, pname, {:ptr, v, v, pty})}
+      else
+        bound_pty = if pty == :nat, do: {:nat, Map.get(param_bounds, i, @u32_max)}, else: pty
+        {parts ++ ["#{v}: #{val_wgsl_ty(pty, st)}"], Map.put(eacc, pname, {:val, v, bound_pty})}
+      end
+    end)
+  end
+
+  defp compile_mut_expr(term, target_var, dst_expr, target_ty, forbidden, env, destr, st) do
+    case unwrap_ann(term) do
+      {:var, ^target_var} ->
+        {:ok, [], st}
+
+      {:mwbool, scrut, _mv, _mot, branches} ->
+        with {:ok, sl, se, :wbool, st} <- compile_expr(scrut, env, :wbool, st, nil),
+             {_, [], tbody} <- Enum.find(branches, fn {c, _, _} -> c == "wtrue" end) || :not_mut,
+             {_, [], fbody} <- Enum.find(branches, fn {c, _, _} -> c == "wfalse" end) || :not_mut do
+          cur0 = st.arena_cur
+
+          with {:ok, tl, st_t} <-
+                 compile_mut_expr(
+                   tbody,
+                   target_var,
+                   dst_expr,
+                   target_ty,
+                   forbidden,
+                   env,
+                   destr,
+                   st
+                 ),
+               {:ok, fl, st_f} <-
+                 compile_mut_expr(
+                   fbody,
+                   target_var,
+                   dst_expr,
+                   target_ty,
+                   forbidden,
+                   env,
+                   destr,
+                   %{st_t | arena_cur: cur0}
+                 ) do
+            st2 = %{st_f | arena_cur: max(st_t.arena_cur, st_f.arena_cur)}
+
+            lines =
+              case {tl, fl} do
+                {[], []} ->
+                  sl
+
+                {_, []} ->
+                  sl ++ ["if (#{se}) {"] ++ indent(tl) ++ ["}"]
+
+                {[], _} ->
+                  sl ++ ["if (!(#{se})) {"] ++ indent(fl) ++ ["}"]
+
+                {_, _} ->
+                  sl ++ ["if (#{se}) {"] ++ indent(tl) ++ ["} else {"] ++ indent(fl) ++ ["}"]
+              end
+
+            {:ok, lines, st2}
+          end
+        else
+          _ -> :not_mut
+        end
+
+      {:mnat, scrut, _mv, _mot, zbody, pred_name, sbody} ->
+        with {:ok, sl, se, sty, st} <- compile_expr(scrut, env, :nat, st, nil),
+             true <- nat_ty?(sty) do
+          cur0 = st.arena_cur
+
+          case collect_mnat_chain(zbody, pred_name, sbody, 0, []) do
+            {:ok, cases, default_body} ->
+              compiled_cases =
+                Enum.reduce_while(cases, {:ok, [], cur0, st}, fn {k, cbody},
+                                                                 {:ok, acc, max_c, st_a} ->
+                  case compile_mut_expr(
+                         cbody,
+                         target_var,
+                         dst_expr,
+                         target_ty,
+                         forbidden,
+                         env,
+                         destr,
+                         %{st_a | arena_cur: cur0}
+                       ) do
+                    {:ok, cl, st_a} ->
+                      {:cont, {:ok, acc ++ [{k, cl}], max(max_c, st_a.arena_cur), st_a}}
+
+                    other ->
+                      {:halt, other}
+                  end
+                end)
+
+              with {:ok, cblocks, max_c, st} <- compiled_cases,
+                   {:ok, dl, st} <-
+                     compile_mut_expr(
+                       default_body,
+                       target_var,
+                       dst_expr,
+                       target_ty,
+                       forbidden,
+                       env,
+                       destr,
+                       %{st | arena_cur: cur0}
+                     ) do
+                {ntmp, st} = fresh_tmp("nat", st)
+                st = %{st | arena_cur: max(max_c, st.arena_cur)}
+
+                case_lines =
+                  Enum.flat_map(cblocks, fn {k, blk} ->
+                    ["case #{k}u: {"] ++ indent(blk) ++ ["}"]
+                  end) ++ ["default: {"] ++ indent(dl) ++ ["}"]
+
+                {:ok,
+                 sl ++
+                   ["let #{ntmp}: u32 = #{se};", "switch (#{ntmp}) {"] ++
+                   indent(case_lines) ++ ["}"], st}
+              end
+
+            :no ->
+              if pred_name == target_var or MapSet.member?(forbidden, pred_name) do
+                :not_mut
+              else
+                sb = nat_bound(sty)
+                pred_b = max(sb - 1, 0)
+                {ntmp, st} = fresh_tmp("nat", st)
+                {pvar, st} = fresh_tmp(safe_ident(pred_name), st)
+                env_suc = Map.put(env, pred_name, {:val, pvar, {:nat, pred_b}})
+
+                with {:ok, zl, st_z} <-
+                       compile_mut_expr(
+                         zbody,
+                         target_var,
+                         dst_expr,
+                         target_ty,
+                         forbidden,
+                         env,
+                         destr,
+                         st
+                       ),
+                     {:ok, sl2, st_s} <-
+                       compile_mut_expr(
+                         sbody,
+                         target_var,
+                         dst_expr,
+                         target_ty,
+                         forbidden,
+                         env_suc,
+                         destr,
+                         %{st_z | arena_cur: cur0}
+                       ) do
+                  st2 = %{st_s | arena_cur: max(st_z.arena_cur, st_s.arena_cur)}
+
+                  lines =
+                    sl ++
+                      ["let #{ntmp}: u32 = #{se};", "if ((#{ntmp} == 0u)) {"] ++
+                      indent(zl) ++
+                      ["} else {"] ++
+                      indent(["let #{pvar}: u32 = (#{ntmp} - 1u);"] ++ sl2) ++
+                      ["}"]
+
+                  {:ok, lines, st2}
+                end
+              end
+          end
+        else
+          _ -> :not_mut
+        end
+
+      {:mdata, scrut, _mv, _mot, branches} ->
+        if unwrap_ann(scrut) == {:var, target_var} and destr == nil do
+          case {target_ty, branches} do
+            {{:struct, _dn, cname, fields}, [{cname, binders, mbody}]} ->
+              %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+
+              with {:ok, live_binders} <-
+                     extract_live_binders(binders, ctor_live_mask(ctor), fields),
+                   false <- mentions_var?(target_var, mbody) do
+                offsets = struct_field_offsets(fields)
+
+                env2 =
+                  Enum.zip(live_binders, offsets)
+                  |> Enum.reduce(env, fn {bname, {_idx, _fn, fty, off}}, acc ->
+                    if bname == "_" or not mentions_var?(bname, mbody),
+                      do: acc,
+                      else: Map.put(acc, bname, {:arena_field, dst_expr, off, fty})
+                  end)
+
+                new_destr = %{
+                  cname: cname,
+                  fields: fields,
+                  offsets: offsets,
+                  binders: live_binders
+                }
+
+                compile_mut_expr(
+                  mbody,
+                  target_var,
+                  dst_expr,
+                  target_ty,
+                  MapSet.put(forbidden, target_var),
+                  env2,
+                  new_destr,
+                  st
+                )
+              else
+                _ -> :not_mut
+              end
+
+            _ ->
+              :not_mut
+          end
+        else
+          # Matching a different scrutinee (e.g., ep, lim, pointJacW result)
+          with {:ok, sl, se, sty, st} <- compile_expr(scrut, env, nil, st, nil) do
+            case sty do
+              {:struct, _dn, cname, fields} ->
+                case Enum.find(branches, fn {c, _, _} -> c == cname end) do
+                  {_, binders, mbody} ->
+                    %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+                    live_mask = ctor_live_mask(ctor)
+
+                    with {:ok, live_binders} <- extract_live_binders(binders, live_mask, fields),
+                         false <- target_var in live_binders,
+                         false <- Enum.any?(live_binders, &MapSet.member?(forbidden, &1)) do
+                      cond do
+                        arena_ty?(sty) ->
+                          {dtmp, decl_lines, st} =
+                            if Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, se) do
+                              {se, [], st}
+                            else
+                              {v, st} = fresh_tmp("d", st)
+                              {v, ["let #{v}: u32 = #{se};"], st}
+                            end
+
+                          offsets = struct_field_offsets(fields)
+
+                          env2 =
+                            Enum.zip(live_binders, offsets)
+                            |> Enum.reduce(env, fn {bname, {_idx, _fn, fty, off}}, acc ->
+                              if bname == "_" or not mentions_var?(bname, mbody),
+                                do: acc,
+                                else: Map.put(acc, bname, {:arena_field, dtmp, off, fty})
+                            end)
+
+                          with {:ok, bl, st} <-
+                                 compile_mut_expr(
+                                   mbody,
+                                   target_var,
+                                   dst_expr,
+                                   target_ty,
+                                   forbidden,
+                                   env2,
+                                   destr,
+                                   st
+                                 ) do
+                            {:ok, sl ++ decl_lines ++ bl, st}
+                          end
+
+                        large_struct_ty?(sty) ->
+                          {dtmp, st} = fresh_tmp("d", st)
+                          st = register_type(sty, st)
+                          decl = "var #{dtmp}: #{wgsl_ty(sty, st)} = #{se};"
+
+                          with {:ok, bind_lines, env2, st} <-
+                                 bind_struct_fields_ref(
+                                   :var_val,
+                                   dtmp,
+                                   dtmp,
+                                   binders,
+                                   live_mask,
+                                   fields,
+                                   mbody,
+                                   env,
+                                   st
+                                 ),
+                               {:ok, bl, st} <-
+                                 compile_mut_expr(
+                                   mbody,
+                                   target_var,
+                                   dst_expr,
+                                   target_ty,
+                                   forbidden,
+                                   env2,
+                                   destr,
+                                   st
+                                 ) do
+                            {:ok, sl ++ [decl] ++ bind_lines ++ bl, st}
+                          end
+
+                        true ->
+                          {dtmp, st} = fresh_tmp("d", st)
+
+                          with {:ok, bind_lines, env2, st} <-
+                                 bind_struct_fields(
+                                   dtmp,
+                                   binders,
+                                   live_mask,
+                                   fields,
+                                   mbody,
+                                   env,
+                                   st
+                                 ),
+                               {:ok, bl, st} <-
+                                 compile_mut_expr(
+                                   mbody,
+                                   target_var,
+                                   dst_expr,
+                                   target_ty,
+                                   forbidden,
+                                   env2,
+                                   destr,
+                                   st
+                                 ) do
+                            {:ok, sl ++ ["let #{dtmp} = #{se};"] ++ bind_lines ++ bl, st}
+                          end
+                      end
+                    else
+                      _ -> :not_mut
+                    end
+
+                  nil ->
+                    :not_mut
+                end
+
+              _ ->
+                :not_mut
+            end
+          else
+            _ -> :not_mut
+          end
+        end
+
+      {:app, _, _} = app ->
+        case collect_apps(app, []) do
+          {{:lam, _, _, _, _} = lam, args} ->
+            with {:ok, binds, body} <- peel_lams(lam, args, []),
+                 false <-
+                   Enum.any?(binds, fn {_q, _ty, bn, _a} ->
+                     bn == target_var or MapSet.member?(forbidden, bn)
+                   end) do
+              eval_res =
+                Enum.reduce_while(binds, {:ok, [], [], st}, fn {qty, ty_ast, bname, arg_ast},
+                                                               {:ok, lines, vals, st_acc} ->
+                  if erased_qty?(qty) do
+                    {:cont, {:ok, lines, vals, st_acc}}
+                  else
+                    with {:ok, bty} <- resolve_ty(ty_ast, st_acc.ctx),
+                         {:ok, al, ae, aty, st_acc} <-
+                           compile_expr(arg_ast, env, bty, st_acc, nil),
+                         :ok <- check_type_compat(aty, bty) do
+                      st_acc = register_type(bty, st_acc)
+                      {v, st_acc} = fresh_tmp(safe_ident(bname), st_acc)
+
+                      if large_struct_ty?(bty) do
+                        line = "var #{v}: #{wgsl_ty(bty, st_acc)} = #{ae};"
+
+                        {:cont,
+                         {:ok, lines ++ al ++ [line], vals ++ [{bname, {:var_val, v, bty}}],
+                          st_acc}}
+                      else
+                        bound_ty = if bty == :nat, do: aty, else: bty
+                        line = "let #{v}: #{val_wgsl_ty(bty, st_acc)} = #{ae};"
+
+                        {:cont,
+                         {:ok, lines ++ al ++ [line], vals ++ [{bname, {:val, v, bound_ty}}],
+                          st_acc}}
+                      end
+                    else
+                      _ -> {:halt, :not_mut}
+                    end
+                  end
+                end)
+
+              with {:ok, arg_lines, bound, st} <- eval_res do
+                env2 =
+                  Enum.reduce(bound, env, fn {bname, binding}, acc ->
+                    if bname == "_", do: acc, else: Map.put(acc, bname, binding)
+                  end)
+
+                with {:ok, bl, st} <-
+                       compile_mut_expr(
+                         body,
+                         target_var,
+                         dst_expr,
+                         target_ty,
+                         forbidden,
+                         env2,
+                         destr,
+                         st
+                       ) do
+                  {:ok, arg_lines ++ bl, st}
+                end
+              end
+            else
+              _ -> :not_mut
+            end
+
+          {{hk, fname}, raw_args} when hk in [:var, :def] ->
+            cond do
+              hk == :var and Map.has_key?(env, fname) ->
+                :not_mut
+
+              destr != nil and match_destr_ctor(fname, raw_args, destr.cname, st) != :no ->
+                {:ok, live_args} = match_destr_ctor(fname, raw_args, destr.cname, st)
+
+                if length(live_args) != length(destr.binders) do
+                  :not_mut
+                else
+                  all_binders = Enum.reject(destr.binders, &(&1 == "_"))
+
+                  Enum.zip([live_args, destr.binders, destr.offsets])
+                  |> Enum.reduce_while({:ok, [], st}, fn {farg, bname, {_idx, _fn, fty, off}},
+                                                         {:ok, lacc, st_a} ->
+                    siblings =
+                      all_binders
+                      |> Enum.reject(&(&1 == bname))
+                      |> MapSet.new()
+                      |> MapSet.union(forbidden)
+
+                    if Enum.any?(siblings, &mentions_var?(&1, farg)) do
+                      {:halt, :not_mut}
+                    else
+                      fdst = arena_addr(dst_expr, off)
+
+                      cond do
+                        bname != "_" and unwrap_ann(farg) == {:var, bname} ->
+                          {:cont, {:ok, lacc, st_a}}
+
+                        arena_ty?(fty) ->
+                          if bname == "_" do
+                            {:halt, :not_mut}
+                          else
+                            case compile_mut_expr(
+                                   farg,
+                                   bname,
+                                   fdst,
+                                   fty,
+                                   siblings,
+                                   env,
+                                   nil,
+                                   st_a
+                                 ) do
+                              {:ok, fl, st_b} -> {:cont, {:ok, lacc ++ fl, st_b}}
+                              other -> {:halt, other}
+                            end
+                          end
+
+                        true ->
+                          with {:ok, al, ae, aty, st_b} <- compile_expr(farg, env, fty, st_a, nil),
+                               :ok <- check_type_compat(aty, fty) do
+                            {sl, st_b} = emit_arena_store_lines(fdst, ae, fty, st_b)
+                            {:cont, {:ok, lacc ++ al ++ sl, st_b}}
+                          else
+                            _ -> {:halt, :not_mut}
+                          end
+                      end
+                    end
+                  end)
+                end
+
+              true ->
+                # 1) Try nested setFn(target, idx, mutFn(getFn(target, idx), ...))
+                nested_res =
+                  with {:ok, spec} <- detect_arena_update_fn(fname, st),
+                       true <- spec.struct_ty == target_ty,
+                       true <- length(raw_args) == length(spec.live_mask),
+                       live_args <- filter_live(raw_args, spec.live_mask),
+                       true <- length(live_args) == spec.arity,
+                       {:var, ^target_var} <- unwrap_ann(Enum.at(live_args, spec.t_idx)),
+                       idx_arg <- Enum.at(live_args, spec.i_idx),
+                       val_arg <- Enum.at(live_args, spec.v_idx),
+                       true <- arena_ty?(spec.elem_ty),
+                       {:ok, il, ie, ity, st1} <- compile_expr(idx_arg, env, :nat, st, nil),
+                       true <- nat_ty?(ity) do
+                    {iv, st1} = fresh_tmp("ui", st1)
+                    idx_eval = il ++ ["let #{iv}: u32 = #{ie};"]
+
+                    {off_lines, off_expr, st1} =
+                      arena_offset_lines_and_expr(
+                        iv,
+                        spec.cases,
+                        spec.case_offs,
+                        spec.def_off,
+                        st1
+                      )
+
+                    sub_ptr = "(#{dst_expr} + #{off_expr})"
+                    forb = MapSet.put(forbidden, target_var)
+
+                    case try_compile_mut_call_on_target(
+                           val_arg,
+                           fn a ->
+                             match_arena_get_call(a, target_var, spec, idx_arg, env, st1) == :ok
+                           end,
+                           sub_ptr,
+                           spec.elem_ty,
+                           forb,
+                           env,
+                           st1
+                         ) do
+                      {:ok, mls, mcall, st2} ->
+                        {:ok, idx_eval ++ mls ++ off_lines ++ [mcall], st2}
+
+                      :no ->
+                        :no
+                    end
+                  else
+                    _ -> :no
+                  end
+
+                case nested_res do
+                  {:ok, lines, st2} ->
+                    {:ok, lines, st2}
+
+                  :no ->
+                    # 2) Direct call to a mut function on target_var
+                    forb = MapSet.put(forbidden, target_var)
+
+                    case try_compile_mut_call_on_target(
+                           app,
+                           fn a -> unwrap_ann(a) == {:var, target_var} end,
+                           dst_expr,
+                           target_ty,
+                           forb,
+                           env,
+                           st
+                         ) do
+                      {:ok, mls, mcall, st2} -> {:ok, mls ++ [mcall], st2}
+                      :no -> :not_mut
+                    end
+                end
+            end
+
+          _ ->
+            :not_mut
+        end
+
+      _ ->
+        :not_mut
+    end
+  end
+
+  defp match_destr_ctor(fname, raw_args, cname, st) do
+    cond do
+      fname == cname ->
+        %{ctor: ctor} = Map.fetch!(st.ctx.ctors, cname)
+        qtys = pi_qtys(ctor.type)
+
+        if length(raw_args) == length(qtys) do
+          {:ok, filter_live(raw_args, Enum.map(qtys, &(not erased_qty?(&1))))}
+        else
+          :no
+        end
+
+      Map.has_key?(st.ctx.runs, fname) ->
+        case detect_ctor_wrapper(fname, st) do
+          {:ok, ^cname, live_mask} when length(raw_args) == length(live_mask) ->
+            {:ok, filter_live(raw_args, live_mask)}
+
+          _ ->
+            :no
+        end
+
+      true ->
+        :no
+    end
+  end
+
+  defp compile_mut_tail_loop_fn(
+         name,
+         wgsl_name,
+         live_params,
+         live_mask,
+         ret_ty,
+         mut_idx,
+         body,
+         param_bounds,
+         st
+       ) do
+    case find_loop_nat_param(live_params, body) do
+      {:ok, rem_idx} ->
+        invariant_set = find_invariant_params(name, live_params, live_mask, rem_idx, body)
+        b_rem = Map.get(param_bounds, rem_idx, @u32_max)
+
+        step_counter_indices =
+          find_step_counter_params(
+            name,
+            live_params,
+            live_mask,
+            rem_idx,
+            invariant_set,
+            body,
+            st.ctx.nat_prims
+          )
+
+        {sig_parts, var_inits, tparams, env, step_counters, st} =
+          live_params
+          |> Enum.with_index()
+          |> Enum.reduce({[], [], [], %{}, %{}, st}, fn {{pname, pty}, i},
+                                                        {sp, vi, tp, eacc, sc_acc, st_a} ->
+            vin = "pin#{i}_#{safe_ident(pname)}"
+            vmut = "p#{i}_#{safe_ident(pname)}"
+            is_arena = arena_ty?(pty)
+            is_ptr = large_struct_ty?(pty)
+            ty_s = val_wgsl_ty(pty, st_a)
+            sig = if is_ptr, do: "#{vin}: ptr<function, #{ty_s}>", else: "#{vin}: #{ty_s}"
+
+            cond do
+              i == mut_idx ->
+                {
+                  sp ++ [sig],
+                  vi,
+                  tp ++ [{:mut_arena, pname, vin, pty}],
+                  Map.put(eacc, pname, {:val, vin, pty}),
+                  sc_acc,
+                  st_a
+                }
+
+              MapSet.member?(invariant_set, i) ->
+                bound_pty =
+                  if pty == :nat, do: {:nat, Map.get(param_bounds, i, @u32_max)}, else: pty
+
+                binding = if is_ptr, do: {:ptr, vin, vin, pty}, else: {:val, vin, bound_pty}
+
+                {
+                  sp ++ [sig],
+                  vi,
+                  tp ++ [{:invariant, vin, pty}],
+                  Map.put(eacc, pname, binding),
+                  sc_acc,
+                  st_a
+                }
+
+              is_arena ->
+                w = type_words(pty)
+                st_a = arena_note_alloc(st_a, w)
+
+                slot_inits = [
+                  "let #{vmut}: u32 = muro_a_alloc(#{w}u);",
+                  "muro_a_copy(#{vmut}, #{vin}, #{w}u);"
+                ]
+
+                {
+                  sp ++ [sig],
+                  vi ++ slot_inits,
+                  tp ++ [{:mut_arena, pname, vmut, pty}],
+                  Map.put(eacc, pname, {:val, vmut, pty}),
+                  sc_acc,
+                  st_a
+                }
+
+              true ->
+                init_rhs = if is_ptr, do: "(*#{vin})", else: vin
+
+                {bound_pty, sc_acc2} =
+                  cond do
+                    i == rem_idx ->
+                      {{:nat, b_rem}, sc_acc}
+
+                    pty == :nat and MapSet.member?(step_counter_indices, i) ->
+                      b_i = Map.get(param_bounds, i, @u32_max)
+                      sum = b_i + b_rem
+
+                      if sum <= @u32_max do
+                        suc_bound = if b_rem > 0, do: sum - 1, else: b_i
+                        {{:nat, sum}, Map.put(sc_acc, pname, {vmut, suc_bound})}
+                      else
+                        {{:nat, @u32_max}, sc_acc}
+                      end
+
+                    pty == :nat ->
+                      {{:nat, @u32_max}, sc_acc}
+
+                    true ->
+                      {pty, sc_acc}
+                  end
+
+                binding = if is_ptr, do: {:var_val, vmut, pty}, else: {:val, vmut, bound_pty}
+
+                {
+                  sp ++ [sig],
+                  vi ++ ["var #{vmut}: #{ty_s} = #{init_rhs};"],
+                  tp ++ [{:mut, vmut, pty}],
+                  Map.put(eacc, pname, binding),
+                  sc_acc2,
+                  st_a
+                }
+            end
+          end)
+
+        slot_words = st.arena_cur
+        {:mut, rem_var, :nat} = Enum.at(tparams, rem_idx)
+
+        tail = %{
+          name: name,
+          params: tparams,
+          rem_idx: rem_idx,
+          rem_var: rem_var,
+          pred_var: nil,
+          live_mask: live_mask,
+          step_counters: step_counters,
+          mut_target: true
+        }
+
+        with {:ok, bl, be, bty, st} <- compile_expr(body, env, ret_ty, st, tail),
+             :ok <- if(bty == :tail, do: :ok, else: check_type_compat(bty, ret_ty)) do
+          fn_arena_peak = st.arena_peak
+          needs_fn_sp = fn_arena_peak > 0
+          needs_loop_sp = fn_arena_peak > slot_words
+          raw_loop_body = finish_tail_branch(bl, be, tail)
+
+          loop_body =
+            if needs_loop_sp do
+              Enum.map(
+                raw_loop_body,
+                &String.replace(&1, @loop_sp_reset_marker, "muro_sp = _muro_loop_sp;")
+              )
+            else
+              Enum.reject(raw_loop_body, &String.contains?(&1, @loop_sp_reset_marker))
+            end
+
+          sp_save = if needs_fn_sp, do: ["let _muro_fn_sp: u32 = muro_sp;"], else: []
+          loop_sp_save = if needs_loop_sp, do: ["let _muro_loop_sp: u32 = muro_sp;"], else: []
+          sp_restore = if needs_fn_sp, do: ["muro_sp = _muro_fn_sp;"], else: []
+
+          lines =
+            sp_save ++
+              var_inits ++
+              loop_sp_save ++
+              ["loop {"] ++
+              indent(loop_body) ++
+              ["}"] ++
+              sp_restore
+
+          src = """
+          fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) {
+          #{Enum.map_join(lines, "\n", &"    #{&1}")}
+          }
+          """
+
+          {:ok, src, ret_ty, fn_arena_peak, %{st | arena_used: true}}
+        end
+
+      :error ->
+        {:error, "recursion is outside the U32 fragment"}
+    end
+  end
+
+  defp arena_fn_exit_lines(ret_ty, fn_arena_peak, ret_expr) do
+    cond do
+      fn_arena_peak == 0 ->
+        ["return #{ret_expr};"]
+
+      arena_ty?(ret_ty) ->
+        w = type_words(ret_ty)
+
+        [
+          "if (#{ret_expr} < _muro_fn_sp) {",
+          "    muro_sp = _muro_fn_sp;",
+          "    return #{ret_expr};",
+          "} else {",
+          "    muro_a_copy(_muro_fn_sp, #{ret_expr}, #{w}u);",
+          "    muro_sp = _muro_fn_sp + #{w}u;",
+          "    return _muro_fn_sp;",
+          "}"
+        ]
+
+      true ->
+        ["muro_sp = _muro_fn_sp;", "return #{ret_expr};"]
     end
   end
 
@@ -2091,29 +4869,55 @@ defmodule Muro.Emit.Wgsl.Structured do
            Map.put(eacc, pname, {:ptr, v, v, pty})}
         else
           bound_pty = if pty == :nat, do: {:nat, Map.get(param_bounds, i, @u32_max)}, else: pty
-          {parts ++ ["#{v}: #{wgsl_ty(pty, st)}"], Map.put(eacc, pname, {:val, v, bound_pty})}
+          {parts ++ ["#{v}: #{val_wgsl_ty(pty, st)}"], Map.put(eacc, pname, {:val, v, bound_pty})}
         end
       end)
 
     with {:ok, bl, be, bty, st} <- compile_expr(body, env, ret_ty, st, :ret_var),
          :ok <- check_type_compat(bty, ret_ty) do
+      fn_arena_peak =
+        if st.arena_peak > 0 and arena_ty?(ret_ty) do
+          max(st.arena_peak, type_words(ret_ty))
+        else
+          st.arena_peak
+        end
+
+      needs_fn_compact =
+        fn_arena_peak > 0 and
+          not (arena_ty?(ret_ty) and fn_arena_peak == type_words(ret_ty))
+
+      sp_save = if needs_fn_compact, do: ["let _muro_fn_sp: u32 = muro_sp;"], else: []
+
       lines =
         case be do
           :tail_done ->
-            ["var _muro_ret: #{wgsl_ty(ret_ty, st)};"] ++ bl ++ ["return _muro_ret;"]
+            sp_save ++
+              ["var _muro_ret: #{val_wgsl_ty(ret_ty, st)};"] ++
+              bl ++
+              arena_fn_exit_lines(
+                ret_ty,
+                if(needs_fn_compact, do: fn_arena_peak, else: 0),
+                "_muro_ret"
+              )
+
+          _ when needs_fn_compact ->
+            sp_save ++
+              bl ++
+              ["let _muro_ret: #{val_wgsl_ty(ret_ty, st)} = #{be};"] ++
+              arena_fn_exit_lines(ret_ty, fn_arena_peak, "_muro_ret")
 
           _ ->
             bl ++ ["return #{be};"]
         end
 
       src = """
-      fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) -> #{wgsl_ty(ret_ty, st)} {
+      fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) -> #{val_wgsl_ty(ret_ty, st)} {
       #{Enum.map_join(lines, "\n", &"    #{&1}")}
       }
       """
 
       ret_ty_bounded = if ret_ty == :nat and nat_ty?(bty), do: bty, else: ret_ty
-      {:ok, src, ret_ty_bounded, st}
+      {:ok, src, ret_ty_bounded, fn_arena_peak, st}
     end
   end
 
@@ -2144,15 +4948,16 @@ defmodule Muro.Emit.Wgsl.Structured do
             st.ctx.nat_prims
           )
 
-        {sig_parts, var_inits, tparams, env, step_counters} =
+        {sig_parts, var_inits, tparams, env, step_counters, st} =
           live_params
           |> Enum.with_index()
-          |> Enum.reduce({[], [], [], %{}, %{}}, fn {{pname, pty}, i},
-                                                    {sp, vi, tp, eacc, sc_acc} ->
+          |> Enum.reduce({[], [], [], %{}, %{}, st}, fn {{pname, pty}, i},
+                                                        {sp, vi, tp, eacc, sc_acc, st_a} ->
             vin = "pin#{i}_#{safe_ident(pname)}"
             vmut = "p#{i}_#{safe_ident(pname)}"
-            ty_s = wgsl_ty(pty, st)
+            is_arena = arena_ty?(pty)
             is_ptr = large_struct_ty?(pty)
+            ty_s = val_wgsl_ty(pty, st_a)
             sig = if is_ptr, do: "#{vin}: ptr<function, #{ty_s}>", else: "#{vin}: #{ty_s}"
 
             if MapSet.member?(invariant_set, i) do
@@ -2166,46 +4971,68 @@ defmodule Muro.Emit.Wgsl.Structured do
                 vi,
                 tp ++ [{:invariant, vin, pty}],
                 Map.put(eacc, pname, binding),
-                sc_acc
+                sc_acc,
+                st_a
               }
             else
-              init_rhs = if is_ptr, do: "(*#{vin})", else: vin
+              if is_arena do
+                w = type_words(pty)
+                st_a = arena_note_alloc(st_a, w)
 
-              {bound_pty, sc_acc2} =
-                cond do
-                  i == rem_idx ->
-                    {{:nat, b_rem}, sc_acc}
+                slot_inits = [
+                  "let #{vmut}: u32 = muro_a_alloc(#{w}u);",
+                  "muro_a_copy(#{vmut}, #{vin}, #{w}u);"
+                ]
 
-                  pty == :nat and MapSet.member?(step_counter_indices, i) ->
-                    b_i = Map.get(param_bounds, i, @u32_max)
-                    sum = b_i + b_rem
+                {
+                  sp ++ [sig],
+                  vi ++ slot_inits,
+                  tp ++ [{:mut_arena, pname, vmut, pty}],
+                  Map.put(eacc, pname, {:val, vmut, pty}),
+                  sc_acc,
+                  st_a
+                }
+              else
+                init_rhs = if is_ptr, do: "(*#{vin})", else: vin
 
-                    if sum <= @u32_max do
-                      suc_bound = if b_rem > 0, do: sum - 1, else: b_i
-                      {{:nat, sum}, Map.put(sc_acc, pname, {vmut, suc_bound})}
-                    else
+                {bound_pty, sc_acc2} =
+                  cond do
+                    i == rem_idx ->
+                      {{:nat, b_rem}, sc_acc}
+
+                    pty == :nat and MapSet.member?(step_counter_indices, i) ->
+                      b_i = Map.get(param_bounds, i, @u32_max)
+                      sum = b_i + b_rem
+
+                      if sum <= @u32_max do
+                        suc_bound = if b_rem > 0, do: sum - 1, else: b_i
+                        {{:nat, sum}, Map.put(sc_acc, pname, {vmut, suc_bound})}
+                      else
+                        {{:nat, @u32_max}, sc_acc}
+                      end
+
+                    pty == :nat ->
                       {{:nat, @u32_max}, sc_acc}
-                    end
 
-                  pty == :nat ->
-                    {{:nat, @u32_max}, sc_acc}
+                    true ->
+                      {pty, sc_acc}
+                  end
 
-                  true ->
-                    {pty, sc_acc}
-                end
+                binding = if is_ptr, do: {:var_val, vmut, pty}, else: {:val, vmut, bound_pty}
 
-              binding = if is_ptr, do: {:var_val, vmut, pty}, else: {:val, vmut, bound_pty}
-
-              {
-                sp ++ [sig],
-                vi ++ ["var #{vmut}: #{ty_s} = #{init_rhs};"],
-                tp ++ [{:mut, vmut, pty}],
-                Map.put(eacc, pname, binding),
-                sc_acc2
-              }
+                {
+                  sp ++ [sig],
+                  vi ++ ["var #{vmut}: #{ty_s} = #{init_rhs};"],
+                  tp ++ [{:mut, vmut, pty}],
+                  Map.put(eacc, pname, binding),
+                  sc_acc2,
+                  st_a
+                }
+              end
             end
           end)
 
+        slot_words = st.arena_cur
         {:mut, rem_var, :nat} = Enum.at(tparams, rem_idx)
 
         tail = %{
@@ -2220,22 +5047,55 @@ defmodule Muro.Emit.Wgsl.Structured do
 
         with {:ok, bl, be, bty, st} <- compile_expr(body, env, ret_ty, st, tail),
              :ok <- if(bty == :tail, do: :ok, else: check_type_compat(bty, ret_ty)) do
-          loop_body = finish_tail_branch(bl, be, tail)
+          fn_arena_peak =
+            if st.arena_peak > 0 and arena_ty?(ret_ty) do
+              max(st.arena_peak, type_words(ret_ty))
+            else
+              st.arena_peak
+            end
+
+          needs_fn_compact =
+            fn_arena_peak > 0 and
+              not (arena_ty?(ret_ty) and fn_arena_peak == type_words(ret_ty))
+
+          needs_loop_sp = st.arena_peak > slot_words
+
+          raw_loop_body = finish_tail_branch(bl, be, tail)
+
+          loop_body =
+            if needs_loop_sp do
+              Enum.map(
+                raw_loop_body,
+                &String.replace(&1, @loop_sp_reset_marker, "muro_sp = _muro_loop_sp;")
+              )
+            else
+              Enum.reject(raw_loop_body, &String.contains?(&1, @loop_sp_reset_marker))
+            end
+
+          sp_save = if needs_fn_compact, do: ["let _muro_fn_sp: u32 = muro_sp;"], else: []
+          loop_sp_save = if needs_loop_sp, do: ["let _muro_loop_sp: u32 = muro_sp;"], else: []
 
           lines =
-            var_inits ++
-              ["var _muro_ret: #{wgsl_ty(ret_ty, st)};", "loop {"] ++
+            sp_save ++
+              var_inits ++
+              loop_sp_save ++
+              ["var _muro_ret: #{val_wgsl_ty(ret_ty, st)};", "loop {"] ++
               indent(loop_body) ++
-              ["}", "return _muro_ret;"]
+              ["}"] ++
+              arena_fn_exit_lines(
+                ret_ty,
+                if(needs_fn_compact, do: fn_arena_peak, else: 0),
+                "_muro_ret"
+              )
 
           src = """
-          fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) -> #{wgsl_ty(ret_ty, st)} {
+          fn #{wgsl_name}(#{Enum.join(sig_parts, ", ")}) -> #{val_wgsl_ty(ret_ty, st)} {
           #{Enum.map_join(lines, "\n", &"    #{&1}")}
           }
           """
 
           ret_ty_bounded = if ret_ty == :nat and nat_ty?(bty), do: bty, else: ret_ty
-          {:ok, src, ret_ty_bounded, st}
+          {:ok, src, ret_ty_bounded, fn_arena_peak, st}
         end
 
       :error ->
@@ -2573,6 +5433,48 @@ defmodule Muro.Emit.Wgsl.Structured do
     {:ok, ls, "muro_i64_rem(#{e1}, #{e2})", {:opt, :i64}, st}
   end
 
+  defp emit_word_const_shift(_op, :u8, ls, e1, 0, st), do: {:ok, ls, "(#{e1} & 255u)", :u8, st}
+
+  defp emit_word_const_shift(:shl, :u8, ls, e1, c, st) when c > 0 and c < 8,
+    do: {:ok, ls, "((#{e1} << #{c}u) & 255u)", :u8, st}
+
+  defp emit_word_const_shift(:shr, :u8, ls, e1, c, st) when c > 0 and c < 8,
+    do: {:ok, ls, "((#{e1} & 255u) >> #{c}u)", :u8, st}
+
+  defp emit_word_const_shift(_op, :u8, ls, _e1, c, st) when c >= 8,
+    do: {:ok, ls, "0u", :u8, st}
+
+  defp emit_word_const_shift(_op, :u32, ls, e1, 0, st), do: {:ok, ls, e1, :u32, st}
+
+  defp emit_word_const_shift(:shl, :u32, ls, e1, c, st) when c > 0 and c < 32,
+    do: {:ok, ls, "(#{e1} << #{c}u)", :u32, st}
+
+  defp emit_word_const_shift(:shr, :u32, ls, e1, c, st) when c > 0 and c < 32,
+    do: {:ok, ls, "(#{e1} >> #{c}u)", :u32, st}
+
+  defp emit_word_const_shift(_op, :u32, ls, _e1, c, st) when c >= 32,
+    do: {:ok, ls, "0u", :u32, st}
+
+  defp emit_word_const_shift(_op, k, ls, e1, 0, st) when k in [:u64, :i64],
+    do: {:ok, ls, e1, k, %{st | used_u64: true}}
+
+  defp emit_word_const_shift(:shl, k, ls, e1, 32, st) when k in [:u64, :i64],
+    do: {:ok, ls, "MuroU64(0u, (#{e1}).lo)", k, %{st | used_u64: true}}
+
+  defp emit_word_const_shift(:shl, k, ls, _e1, c, st) when k in [:u64, :i64] and c >= 64,
+    do: {:ok, ls, "MuroU64(0u, 0u)", k, %{st | used_u64: true}}
+
+  defp emit_word_const_shift(:shr, :u64, ls, e1, 32, st),
+    do: {:ok, ls, "MuroU64((#{e1}).hi, 0u)", :u64, %{st | used_u64: true}}
+
+  defp emit_word_const_shift(:shr, :u64, ls, _e1, c, st) when c >= 64,
+    do: {:ok, ls, "MuroU64(0u, 0u)", :u64, %{st | used_u64: true}}
+
+  defp emit_word_const_shift(op, k, ls, e1, c, st) do
+    amt = min(c, 64)
+    emit_word_shift(op, k, ls, e1, "#{amt}u", st)
+  end
+
   defp emit_word_shift(:shl, :u8, ls, e1, ea, st) do
     {:ok, ls, "(muro_shl_8(#{e1}, #{ea}) & 255u)", :u8, %{st | used_shl_8: true}}
   end
@@ -2649,26 +5551,22 @@ defmodule Muro.Emit.Wgsl.Structured do
       parts
       |> maybe_add(st.used_shl_8, """
       fn muro_shl_8(x: u32, amount: u32) -> u32 {
-          if (amount >= 8u) { return 0u; }
-          return (x << amount) & 255u;
+          return select(0u, (x << (amount & 7u)) & 255u, amount < 8u);
       }
       """)
       |> maybe_add(st.used_shr_8, """
       fn muro_shr_8(x: u32, amount: u32) -> u32 {
-          if (amount >= 8u) { return 0u; }
-          return (x & 255u) >> amount;
+          return select(0u, (x & 255u) >> (amount & 7u), amount < 8u);
       }
       """)
       |> maybe_add(st.used_shl_32, """
       fn muro_shl_32(x: u32, amount: u32) -> u32 {
-          if (amount >= 32u) { return 0u; }
-          return x << amount;
+          return select(0u, x << (amount & 31u), amount < 32u);
       }
       """)
       |> maybe_add(st.used_shr_32, """
       fn muro_shr_32(x: u32, amount: u32) -> u32 {
-          if (amount >= 32u) { return 0u; }
-          return x >> amount;
+          return select(0u, x >> (amount & 31u), amount < 32u);
       }
       """)
       |> maybe_add(st.used_u8_div, """
