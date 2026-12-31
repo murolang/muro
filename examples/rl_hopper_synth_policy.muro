@@ -1,0 +1,155 @@
+-- Synthesized state-feedback policy for MuJoCo-faithful Q40 Gymnasium Hopper-v5.
+-- Method: Muro-only two-phase CEGIS with counterexample feedback over generic
+-- CSH-RL Feature Template Language linear half-space decision trees
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1),
+-- executed strictly on Muro-emitted Rust (`rl_hopper.rs`, verified 0 ULP vs Elixir).
+--
+-- Synthesized PolicyProg:
+--   thigh=(if 1.0000*z_rel + -0.2500*q_foot + -0.5000*v_thigh < 0.0000 then tZero else tPos), leg=(if 1.0000*rooty + 1.0000*w_rooty < 0.0000 then tPos else tNeg), foot=(if 0.8125*z_rel + 0.1250*q_leg < -0.0667 then tNeg else tPos)
+-- Muro-only CEGIS verification (32 starts in [-0.005, 0.005]^12, H=1000):
+--   min_steps=583, mean_steps=963.28, min_return=1569.39, mean_return=2063.04, mean_dx=8.818 m
+-- Search throughput: 1193289 Muro env steps in 405.31 s (2954 steps/sec on 2 threads, 1325 candidates, 8 CEGIS starts).
+-- Honest certification scope: global 11D box-CEGAR invariants and global
+-- CSH-RL CoindHomo optimality over all 27 actions
+-- (https://link.springer.com/chapter/10.1007/978-3-032-44179-9_1) on the
+-- unsimplified contact-QP dynamics are NOT formally proved here. All stated
+-- theorems below are formally proved at default fuel with zero axioms and zero
+-- holes.
+-- Regenerate with:
+--   mix muro.synth examples/rl_hopper_numeric.muro --on numeric --out examples/rl_hopper_synth_policy.muro
+--
+-- All proofs are erased evidence; only run definitions are emitted.
+
+import "rl_hopper_numeric.muro"
+
+def synthThighProg : run AxisProg :=
+  (aBranch (linFeat (ltcons 0 (sInt wfalse (toU64 1099511627776)) (ltcons 4 (sInt wtrue (toU64 274877906944)) (ltcons 8 (sInt wtrue (toU64 549755813888)) ltnil))) sZero) (aLeaf tZero) (aLeaf tPos))
+
+def synthLegProg : run AxisProg :=
+  (aBranch (linFeat (ltcons 1 (sInt wfalse (toU64 1099511627776)) (ltcons 7 (sInt wfalse (toU64 1099511627776)) ltnil)) sZero) (aLeaf tPos) (aLeaf tNeg))
+
+def synthFootProg : run AxisProg :=
+  (aBranch (linFeat (ltcons 0 (sInt wfalse (toU64 893353197568)) (ltcons 3 (sInt wfalse (toU64 137438953472)) ltnil)) (sInt wtrue (toU64 73322994987))) (aLeaf tNeg) (aLeaf tPos))
+
+def synthPolicyProg : run PolicyProg :=
+  mkPolicyProg synthThighProg synthLegProg synthFootProg
+
+-- Deployed policy: literally evaluates the synthesized PolicyProg term.
+def policy : run Π (+s : HopperState) → Action :=
+  λ (+s : HopperState) → evalPolicy synthPolicyProg s
+
+-- Deployed closed-loop Hopper transition under the synthesized policy.
+def closedLoopStep : run Π (+s : HopperState) → HopperStepOut :=
+  λ (+s : HopperState) → stepWithProg synthPolicyProg s
+
+data StepSummary : Type where
+  mkStepSummary : Π (+h : WBool) → Π (+r : SInt) → StepSummary
+
+def summaryHealthy : run Π (+x : StepSummary) → WBool :=
+  λ (+x : StepSummary) →
+    match x motive (λ _ → WBool)
+    | mkStepSummary h _ => h
+
+def summaryReward : run Π (+x : StepSummary) → SInt :=
+  λ (+x : StepSummary) →
+    match x motive (λ _ → SInt)
+    | mkStepSummary _ r => r
+
+def closedLoopSummary : run Π (+s : HopperState) → StepSummary :=
+  λ (+s : HopperState) →
+    match closedLoopStep s motive (λ _ → StepSummary)
+    | hopperStepOut _ rew h => mkStepSummary h rew
+
+-- -------------------------------------------------------------------------
+-- Checked Formal Evidence (Zero Axioms, Zero Holes, Default Fuel)
+-- -------------------------------------------------------------------------
+
+def policy-eq-eval : evidence Π (+s : HopperState) →
+                              {policy s ≡ evalPolicy synthPolicyProg s : Action} :=
+  λ (+s : HopperState) → refl
+
+def closedLoop-eq-stepDiscrete : evidence Π (+s : HopperState) →
+                                          {closedLoopStep s ≡ stepDiscrete s (policy s) : HopperStepOut} :=
+  λ (+s : HopperState) → refl
+
+def closedLoop-reward-eq : evidence
+    Π (+s : HopperState) →
+    {stepOutReward (closedLoopStep s)
+     ≡ subS (addS (forwardRewardFromX (v6Get (hopperQpos s) 0)
+                                      (v6Get (hopperQpos (stepOutState (closedLoopStep s))) 0))
+                  (healthyRewardOf (stepOutHealthy (closedLoopStep s))))
+            (ctrlCostVec3 (actionToVec3 (policy s))) : SInt} :=
+  λ (+s : HopperState) → stepWithProg-reward-eq synthPolicyProg s
+
+def closedLoop-healthy-eq : evidence
+    Π (+s : HopperState) →
+    {stepOutHealthy (closedLoopStep s)
+     ≡ isHealthyHopper (hopperQpos (stepOutState (closedLoopStep s)))
+                       (hopperQvel (stepOutState (closedLoopStep s))) : WBool} :=
+  λ (+s : HopperState) → stepWithProg-healthy-eq synthPolicyProg s
+
+def closedLoop-step-inc : evidence
+    Π (+s : HopperState) →
+    {hopperStep (stepOutState (closedLoopStep s)) ≡ addi (hopperStep s) (toU64 1) : U64} :=
+  λ (+s : HopperState) → stepWithProg-step-inc synthPolicyProg s
+
+def closedLoopSummary-eq : evidence
+    Π (+s : HopperState) →
+    {closedLoopSummary s
+     ≡ mkStepSummary (stepOutHealthy (closedLoopStep s)) (stepOutReward (closedLoopStep s)) : StepSummary} :=
+  λ (+s : HopperState) →
+    match closedLoopStep s
+      motive (λ out →
+        {match out motive (λ _ → StepSummary)
+         | hopperStepOut _ rew h => mkStepSummary h rew
+         ≡ mkStepSummary (stepOutHealthy out) (stepOutReward out) : StepSummary})
+    | hopperStepOut _ _ _ => refl
+
+-- Direct Muro-kernel-checked policy evaluation witnesses (checked at default fuel):
+-- `origin-action-eq` and `policy-witness-1..4-eq` depend only on `policy`.
+def origin-action-eq : evidence {policy initHopperState ≡ (mkAct tPos tNeg tPos) : Action} := refl
+
+def policyWitnessState1 : run HopperState :=
+  hopperState
+    (vec6 sZero (sInt wfalse (toU64 1374389534720)) sZero sZero (sInt wtrue (toU64 1099511627776)) sZero)
+    (vec6 sZero sZero sZero sZero sZero sZero)
+    (toU64 0)
+
+def policy-witness-1-eq : evidence {policy policyWitnessState1 ≡ (mkAct tPos tNeg tNeg) : Action} := refl
+
+def policyWitnessState2 : run HopperState :=
+  hopperState
+    (vec6 (sInt wtrue (toU64 409463304)) (sInt wfalse (toU64 1366995966544)) (sInt wtrue (toU64 8897910576)) (sInt wfalse (toU64 1408942966)) (sInt wtrue (toU64 28506918622)) (sInt wfalse (toU64 101595131939)))
+    (vec6 (sInt wfalse (toU64 94115684290)) (sInt wtrue (toU64 474370240402)) (sInt wtrue (toU64 90989049639)) (sInt wtrue (toU64 168624276163)) (sInt wtrue (toU64 281008624911)) (sInt wfalse (toU64 6238524626239)))
+    (toU64 0)
+
+def policy-witness-2-eq : evidence {policy policyWitnessState2 ≡ (mkAct tPos tPos tPos) : Action} := refl
+
+def policyWitnessState3 : run HopperState :=
+  hopperState
+    (vec6 sZero (sInt wfalse (toU64 274877906944)) sZero sZero sZero sZero)
+    (vec6 sZero sZero sZero sZero sZero sZero)
+    (toU64 0)
+
+def policy-witness-3-eq : evidence {policy policyWitnessState3 ≡ (mkAct tZero tNeg tNeg) : Action} := refl
+
+def policyWitnessState4 : run HopperState :=
+  hopperState
+    (vec6 (sInt wtrue (toU64 546696414)) (sInt wfalse (toU64 1372599025359)) (sInt wtrue (toU64 3430331468)) (sInt wfalse (toU64 2206040918)) (sInt wtrue (toU64 13187757408)) (sInt wfalse (toU64 25838567554)))
+    (vec6 (sInt wfalse (toU64 53340242037)) (sInt wtrue (toU64 237446436596)) (sInt wfalse (toU64 40999911408)) (sInt wfalse (toU64 14483679599)) (sInt wtrue (toU64 154315142714)) (sInt wfalse (toU64 3141903629548)))
+    (toU64 0)
+
+def policy-witness-4-eq : evidence {policy policyWitnessState4 ≡ (mkAct tZero tNeg tPos) : Action} := refl
+
+-- Interior flexed healthy state (z = 1.25, q_thigh = -0.05, q_leg = -0.05, strictly
+-- interior to joint stops and above floor so step 1 has zero active QP constraints).
+-- `interiorFlex-step1-summary-eq` depends directly on both `policy` and `stepDiscrete`.
+def interiorFlexState : run HopperState :=
+  hopperState
+    (vec6 sZero (sInt wfalse (toU64 1374389534720)) sZero
+          (sInt wtrue (toU64 54975581389)) (sInt wtrue (toU64 54975581389)) sZero)
+    v6Zero
+    (toU64 0)
+
+def interiorFlex-step1-summary-eq : evidence
+    {closedLoopSummary interiorFlexState ≡ mkStepSummary wtrue (sInt wfalse (toU64 1081844706767)) : StepSummary} := refl

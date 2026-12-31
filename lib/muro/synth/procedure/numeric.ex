@@ -18,7 +18,7 @@ defmodule Muro.Synth.Procedure.Numeric do
 
   @behaviour Muro.Synth.Procedure
 
-  alias Muro.Synth.Numeric.{Cegar, Cegis, Features}
+  alias Muro.Synth.Numeric.{Cegar, Cegis, Features, HopperRunner}
 
   @doc """
   Run numeric CEGAR/CEGIS synthesis and certification on `path`.
@@ -171,6 +171,92 @@ defmodule Muro.Synth.Procedure.Numeric do
 
   defp eval_with_host(candidate, context, fuel, score_fn) do
     host = Map.fetch!(context, :host)
+
+    if host.mode == :q40 do
+      eval_with_q40_host(candidate, host, context, fuel, score_fn)
+    else
+      eval_with_box_host(candidate, host, context, fuel, score_fn)
+    end
+  end
+
+  defp eval_with_q40_host(candidate, host, context, fuel, score_fn) do
+    starts = Map.get(context, :starts, [host.init_coords])
+    horizon = Map.get(context, :horizon, host.horizon)
+    pol_term = host.encode_policy.(candidate)
+
+    case q40_walk_budget(host, pol_term, starts, horizon, fuel) do
+      :out_of_fuel ->
+        {:out_of_fuel, %{candidate: candidate}}
+
+      {:fail, cex, left} ->
+        {:ok,
+         %{
+           candidate: candidate,
+           agrees: false,
+           certified: false,
+           cex: cex,
+           score: score_fn.(candidate),
+           fuel_left: left
+         }}
+
+      {:ok, total_reward, left} ->
+        {:ok,
+         %{
+           candidate: candidate,
+           agrees: true,
+           certified: false,
+           concrete_reward: total_reward,
+           score: score_fn.(candidate),
+           fuel_left: left
+         }}
+    end
+  end
+
+  defp q40_walk_budget(_host, _pol_term, [], _horizon, fuel), do: {:ok, 0, fuel}
+
+  defp q40_walk_budget(host, pol_term, starts, horizon, fuel) do
+    Enum.reduce_while(starts, {:ok, 0, fuel}, fn start, {:ok, rew_acc, left} ->
+      if left <= 0 do
+        {:halt, :out_of_fuel}
+      else
+        case simulate_q40_budget(host, pol_term, start, horizon, left) do
+          :out_of_fuel ->
+            {:halt, :out_of_fuel}
+
+          {:fail, step, coords, rest} ->
+            {:halt, {:fail, %{start: start, fail_step: step, fail_coords: coords}, rest}}
+
+          {:ok, rew, rest} ->
+            {:cont, {:ok, rew_acc + rew, rest}}
+        end
+      end
+    end)
+  end
+
+  defp simulate_q40_budget(host, pol_term, start_coords, horizon, fuel) do
+    s0 = host.mk_state.(start_coords)
+    sim_q40_loop(host, pol_term, s0, 0, horizon, 0, fuel)
+  end
+
+  defp sim_q40_loop(_host, _pol_term, _s, step, horizon, rew, fuel) when step >= horizon do
+    {:ok, rew, fuel}
+  end
+
+  defp sim_q40_loop(_host, _pol_term, _s, _step, _horizon, _rew, 0), do: :out_of_fuel
+
+  defp sim_q40_loop(host, pol_term, s, step, horizon, rew, fuel) do
+    act = host.eval_policy_term.(pol_term, s)
+    out = host.step_raw.(s, act)
+    {s_next, r_q40, healthy} = host.unpack_step_out.(out)
+
+    if healthy do
+      sim_q40_loop(host, pol_term, s_next, step + 1, horizon, rew + r_q40, fuel - 1)
+    else
+      {:fail, step, host.get_coords.(s_next), fuel - 1}
+    end
+  end
+
+  defp eval_with_box_host(candidate, host, context, fuel, score_fn) do
     pol = to_policy_prog(candidate, host.actions)
     starts = Map.get(context, :starts, Cegar.sample_box_points(host.init_box, 9))
     verify_cegar = Map.get(context, :verify_cegar, true)
@@ -341,6 +427,8 @@ defmodule Muro.Synth.Procedure.Numeric do
   defp candidate_size({:branch, _, _, _} = pol), do: Cegis.policy_size(pol)
   defp candidate_size({:periodic, _, _} = pol), do: Cegis.policy_size(pol)
   defp candidate_size({:factored, _, _, _} = pol), do: Cegis.policy_size(pol)
+  defp candidate_size({:q40_policy, _} = pol), do: HopperRunner.policy_size(pol)
+  defp candidate_size({:hopper_policy, _, _, _} = pol), do: HopperRunner.policy_size(pol)
   defp candidate_size(pred), do: Cegis.pred_size(pred)
 
   defp number_score(%{score: score}) when is_number(score), do: score
