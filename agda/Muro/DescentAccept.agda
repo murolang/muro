@@ -322,6 +322,7 @@ instParams-Frag k σ {T = T} fs FT (fl-∷ Fp Fps) eq with whnf k σ T in weq
 ...   | f-qeq _ _ _ _ = ⊥-elim (fail≢ok eq)
 ...   | f-qsquash _ _ _ = ⊥-elim (fail≢ok eq)
 ...   | f-qind _ _ _ _ _ _ _ = ⊥-elim (fail≢ok eq)
+...   | f-pdiscr _ _ = ⊥-elim (fail≢ok eq)
 
 -- Under a constructor telescope, whnf is the identity (Tel-whnf), so
 -- instParams agrees with instTel and preserves Frag and Tel.
@@ -1130,6 +1131,7 @@ ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-qcls _ = �
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-qeq _ _ _ _ = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-qsquash _ _ _ = ⊥-elim (fail≢ok eq)
 ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-qind _ _ _ _ _ _ _ = ⊥-elim (fail≢ok eq)
+ctorApp-pi k σ rs Γ m di params f a ty fu fs feq Fty eq | ok _ | f-pdiscr _ _ = ⊥-elim (fail≢ok eq)
 
 -- check′ on any non-check-form is checkAgainst on viewData and ctorSpine:
 -- either a matching constructor spine checked by inferCtorSpine, or inferConv.

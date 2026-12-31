@@ -28,12 +28,13 @@
 --   Empty-nf         no closed normal evidence term has type Empty,
 --                    for ⊢ and for the declarative ⊨ of Muro.Typing.
 --                    A normal term has no unfolding def head;
---   progress-⇐       a closed well-typed evidence term is normal or
---                    takes a ⟶ step. A constructor checked at its data
---                    type is normal. A match on data progresses because
---                    a normal closed evidence scrutinee steps, or it is
---                    a bare nullary ground constructor and the match
---                    steps by ι-data, or its type is not a dty spine;
+--   progress-raw⇐    a closed well-typed evidence term is normal, takes
+--                    a ⟶ step, or exposes a closed Nat clash path
+--                    plam t : {0 ≡ suc b : (_ : I) → Nat} (NatClash σ);
+--   progress-⇐       progress under ClashFree σ (no NatClash σ).
+--                    Empty⊨→NatClash⊨ constructs a NatClash⊨ σ from any
+--                    closed evidence of Empty, so refuting NatClash⊨ σ
+--                    without hypothesis is equivalent to Empty-evid;
 --   preservation-σ   a ⟶ step keeps closed evidence at Empty (⊨) for
 --                    any WfSig, a corollary of Muro.Typing.pres.
 --                    preservation is the σ-empty case;
@@ -57,15 +58,17 @@ module Muro.Consistency where
 open import Data.Bool.Base using (true)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Fin.Base using (Fin)
+import Data.Fin.Base as Fin
 open import Data.List.Base using (List; []; _∷_; _++_)
 open import Data.Nat.Base using (ℕ; zero; suc)
 open import Data.Product.Base using (_×_; _,_; ∃; Σ; proj₁)
 open import Data.Sum.Base using (_⊎_; inj₁; inj₂)
-open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans)
+open import Relation.Binary.PropositionalEquality.Core using (_≡_; refl; sym; trans; subst)
 
 open import Muro.Base
 open import Muro.Syntax
-open import Muro.Subst using (appsFrom)
+open import Muro.Subst using (appsFrom; wk)
+open import Muro.SubstLemmas using (inst-wk)
 open import Muro.Env
 open import Muro.Spine
 open import Muro.Reduction
@@ -287,6 +290,7 @@ ne-untyped-⇒ (ne-hcom-s1 ne) (⇒-hcom _ _ Ds _ _ _ _ _ _ _ _ _ _ _ _ _) = ne-
 ne-untyped-⇒ (ne-hcom-x _ ne) (⇒-hcom _ _ _ _ Dx _ _ _ _ _ _ _ _ _ _ _) = ne-untyped-⇐ ne Dx
 ne-untyped-⇒ (ne-trec ne) (⇒-trec _ _ _ _ _ De _ _) = ne-untyped-⇐ ne De
 ne-untyped-⇒ (ne-qind ne) (⇒-qind _ _ _ _ _ _ _ De _ _) = ne-untyped-⇐ ne De
+ne-untyped-⇒ (ne-pdiscr ne) (⇒-pdiscr _ _ Dp) = ne-untyped-⇐ ne Dp
 ne-untyped-⇒ (ne-foreign f-i64) ()
 
 ne-untyped-⇒ (ne-foreign f-tensor) ()
@@ -379,6 +383,7 @@ ok-nu-app {S = S} {G = G} {fam = fam} {f = f} {a = a} eq = go f a [] eq
   go (qeq _ _ _ _) _ _ ()
   go (qsquash _ _ _) _ _ ()
   go (qind _ _ _ _ _ _ _) _ _ ()
+  go (pdiscr _ _) _ _ ()
 
 -- An application is not a shaped term. A bare ν is.
 shape-app : ∀ {n s} {t : Tm n}
@@ -455,6 +460,7 @@ rigid-spine {σ = σ} {S = S} {G = G} {fam = fam} {s = s} hs diff eq c with ≈�
   side {qeq _ _ _ _} () _ _
   side {qsquash _ _ _} () _ _
   side {qind _ _ _ _ _ _ _} () _ _
+  side {pdiscr _ _} () _ _
 
 -- The result of an F32 operator is f32ty or nullary WBool. Neither is
 -- Empty, a Π, a Nat, a product, or an identity. No equation is used.
@@ -602,6 +608,7 @@ dty-no-unf {σ = σ} {i = i} {S = S} {G = G} {fam = fam} eq c with ≈→join c
   side {qeq _ _ _ _} () _ _
   side {qsquash _ _ _} () _ _
   side {qind _ _ _ _ _ _ _} () _ _
+  side {pdiscr _ _} () _ _
 
 -- uncons reads a ν. A bare constructor is inferred at a dty, and an
 -- applied constructor spine is not inferred.
@@ -1273,135 +1280,285 @@ qind-canon nf-tinc (⇐-tinc c _ _) with ≈-shape h-quot h-trunc c
 ... | ()
 qind-canon nf-quot (⇐-conv () _)
 
-progress-⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
-progress-⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
+-- A closed path lambda connecting 0 to suc b in Nat.
+-- In an inconsistent or non-terminating signature (such as def 0 := def 0
+-- at {0 ≡ 1 : (_ : I) → Nat}), such a path lambda exists, leaving closed
+-- evidence of pdiscr b (plam t) stuck outside Nf. Conversely, any closed
+-- evidence of Empty yields a NatClash⊨ via mEmp and boundary projection.
+NatClash : Sig → Set
+NatClash σ = ∃ λ b → ∃ λ t → ∃ λ u →
+  σ , ε ⊢[ evid ] plam t ⇐ pathP nat ze (su b) ⊣ u
 
-progress-⇐ (⇐-conv D _) = progress-⇒ D
-progress-⇐ (⇐-ctor sp _ _ _ _ _ _ _ _) = inj₁ (nf-ctor sp)
-progress-⇐ (⇐-lam _ _ _ _ _ _ _) = inj₁ nf-lam
-progress-⇐ (⇐-refl _ _ _) = inj₁ nf-rfl
-progress-⇐ (⇐-plam _ _ _ _ _ _) = inj₁ nf-plam
-progress-⇐ (⇐-tinc _ _ _) = inj₁ nf-tinc
-progress-⇐ (⇐-tsquash _ _ _ _ Dr _) with progress-⇐ Dr
-... | inj₂ (_ , sr) = inj₂ (_ , tsquash-r sr)
-... | inj₁ nfr with nf-ivl-end nfr Dr
-...   | inj₁ refl = inj₂ (_ , ι-tsquash0)
-...   | inj₂ refl = inj₂ (_ , ι-tsquash1)
-progress-⇐ (⇐-qcls _ _ _) = inj₁ nf-qcls
-progress-⇐ (⇐-qeq _ _ _ _ _ Dr _) with progress-⇐ Dr
-... | inj₂ (_ , sr) = inj₂ (_ , qeq-r sr)
-... | inj₁ nfr with nf-ivl-end nfr Dr
-...   | inj₁ refl = inj₂ (_ , ι-qeq0)
-...   | inj₂ refl = inj₂ (_ , ι-qeq1)
-progress-⇐ (⇐-qsquash _ _ _ _ Dr _) with progress-⇐ Dr
-... | inj₂ (_ , sr) = inj₂ (_ , qsquash-r sr)
-... | inj₁ nfr with nf-ivl-end nfr Dr
-...   | inj₁ refl = inj₂ (_ , ι-qsquash0)
-...   | inj₂ refl = inj₂ (_ , ι-qsquash1)
-progress-⇐ (⇐-pair _ _ _ _ _ _) = inj₁ nf-pair
-progress-⇐ (⇐-letp De c _ _ _ _) with progress-⇒ De
-... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
-... | inj₁ nf = nf-prod-prog nf De c
-progress-⇐ (⇐-unf _ _ _ _ _ _ _ _) = inj₁ nf-unf
-progress-⇐ (⇐-unfR _ _ _ _ _ _ _ _) = inj₁ nf-unf
-progress-⇐ (⇐-unfA _ _ _ _ _ _ _) = inj₁ nf-unf
-progress-⇐ (⇐-unfRA _ _ _ _ _ _ _) = inj₁ nf-unf
-progress-⇐ (⇐-unfS _ _ _ _ _) = inj₁ nf-unf
-progress-⇐ (⇐-unfC _ _ _ _ _ _) = inj₁ nf-unf
+ClashFree : Sig → Set
+ClashFree σ = NatClash σ → ⊥
 
-progress-⇒ (⇒-var-evid {x = ()} _)
-progress-⇒ ⇒-ze = inj₁ nf-ze
-progress-⇒ (⇒-su D) = inj₁ nf-su
-progress-⇒ ⇒-one = inj₁ nf-one
-progress-⇒ (⇒-lam _ _ _ _ _) = inj₁ nf-lam
-progress-⇒ (⇒-app-aff Df c _ _) with progress-⇒ Df
-... | inj₂ (_ , s) = inj₂ (_ , app-f s)
-... | inj₁ nf with nf-fun nf Df c
-...   | is-lam = inj₂ (_ , β)
-progress-⇒ (⇒-app-era Df c _) with progress-⇒ Df
-... | inj₂ (_ , s) = inj₂ (_ , app-f s)
-... | inj₁ nf with nf-fun nf Df c
-...   | is-lam = inj₂ (_ , β)
-progress-⇒ (⇒-app-reuse Df c _ _ _) with progress-⇒ Df
-... | inj₂ (_ , s) = inj₂ (_ , app-f s)
-... | inj₁ nf with nf-fun nf Df c
-...   | is-lam = inj₂ (_ , β)
-progress-⇒ (⇒-app-copy Df c _ _ _) with progress-⇒ Df
-... | inj₂ (_ , s) = inj₂ (_ , app-f s)
-... | inj₁ nf with nf-fun nf Df c
-...   | is-lam = inj₂ (_ , β)
-progress-⇒ (⇒-rwt Deq c _ _) with progress-⇒ Deq
-... | inj₂ (_ , s) = inj₂ (_ , rwt-e s)
-... | inj₁ nf = nf-eq-prog nf Deq c
-progress-⇒ (⇒-mNat De _ _ _ _ _) with progress-⇐ De
-... | inj₁ nf = nf-nat-prog nf De
-... | inj₂ (_ , s) = inj₂ (_ , mNat-e s)
-progress-⇒ (⇒-mEmp De _) with progress-⇐ De
-... | inj₁ nf = ⊥-elim (Empty-nf nf De)
-... | inj₂ (_ , s) = inj₂ (_ , mEmp-e s)
-progress-⇒ (⇒-mUnit De _ _ _) with progress-⇐ De
-... | inj₁ nf = nf-unit-prog nf De
-... | inj₂ (_ , s) = inj₂ (_ , mUnit-e s)
-progress-⇒ (⇒-ctor _ _ _ _ _) = inj₁ (nf-ctor sp-[])
-progress-⇒ (⇒-mData De c lk _ _ _ _ Bs _) with progress-⇒ De
-... | inj₁ nf = mdata-canon nf De c lk Bs
-... | inj₂ (_ , s) = inj₂ (_ , mData-e s)
-progress-⇒ (⇒-def lk al) = inj₂ (_ , δ lk al)
-progress-⇒ (⇒-ann _ _) = inj₂ (_ , ann-e)
-progress-⇒ (⇒-pair _ _ _ _ _) = inj₁ nf-pair
-progress-⇒ (⇒-letp De c _ _ _ _ _) with progress-⇒ De
-... | inj₂ (_ , s) = inj₂ (_ , letp-e s)
-... | inj₁ nf = nf-prod-prog nf De c
-progress-⇒ (⇒-unf _ _ _ _ _) = inj₁ nf-unf
-progress-⇒ (⇒-ucons D c st) with progress-⇒ D
-... | inj₂ (_ , s) = inj₂ (_ , ucons-e s)
-... | inj₁ nf = ucons-canon nf D c st
-progress-⇒ (⇒-f32 _) = inj₁ nf-f32
-progress-⇒ (⇒-i0 _) = inj₁ nf-i0
-progress-⇒ (⇒-i1 _) = inj₁ nf-i1
-progress-⇒ (⇒-papp _ Dp c _ _) with progress-⇒ Dp
-... | inj₂ (_ , s) = inj₂ (_ , papp-p s)
-... | inj₁ nf = nf-path-prog nf Dp c
-progress-⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) with progress-⇐ Dr
-... | inj₂ (_ , sr) = inj₂ (_ , coe-r sr)
-... | inj₁ nfr with nf-ivl-end nfr Dr
-...   | inj₁ refl with progress-⇐ Ds
-...     | inj₂ (_ , ss) = inj₂ (_ , coe-s0 ss)
-...     | inj₁ nfs with nf-ivl-end nfs Ds
-...       | inj₁ refl = inj₂ (_ , ι-coe00)
-...       | inj₂ refl = coe-opp-prog opp-01 (kan⊢→Kan kanA)
-progress-⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
-...     | inj₂ (_ , ss) = inj₂ (_ , coe-s1 ss)
-...     | inj₁ nfs with nf-ivl-end nfs Ds
-...       | inj₂ refl = inj₂ (_ , ι-coe11)
-...       | inj₁ refl = coe-opp-prog opp-10 (kan⊢→Kan kanA)
-progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) with progress-⇐ Dr
-... | inj₂ (_ , sr) = inj₂ (_ , hcom-r sr)
-... | inj₁ nfr with nf-ivl-end nfr Dr
-...   | inj₁ refl with progress-⇐ Ds
-...     | inj₂ (_ , ss) = inj₂ (_ , hcom-s0 ss)
-...     | inj₁ nfs with nf-ivl-end nfs Ds
-...       | inj₁ refl = inj₂ (_ , ι-hcom00)
-...       | inj₂ refl with progress-⇐ Dx
-...         | inj₂ (_ , sx) = inj₂ (_ , hcom-x opp-01 sx)
-...         | inj₁ nfx with nf-ivl-end nfx Dx
-...           | inj₁ refl = inj₂ (_ , ι-hcom01-0)
-...           | inj₂ refl = inj₂ (_ , ι-hcom01-1)
-progress-⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) | inj₁ nfr | inj₂ refl with progress-⇐ Ds
-...     | inj₂ (_ , ss) = inj₂ (_ , hcom-s1 ss)
-...     | inj₁ nfs with nf-ivl-end nfs Ds
-...       | inj₂ refl = inj₂ (_ , ι-hcom11)
-...       | inj₁ refl with progress-⇐ Dx
-...         | inj₂ (_ , sx) = inj₂ (_ , hcom-x opp-10 sx)
-...         | inj₁ nfx with nf-ivl-end nfx Dx
-...           | inj₁ refl = inj₂ (_ , ι-hcom10-0)
-...           | inj₂ refl = inj₂ (_ , ι-hcom10-1)
-progress-⇒ (⇒-trec _ _ _ _ _ De _ _) with progress-⇐ De
-... | inj₂ (_ , se) = inj₂ (_ , trec-e se)
-... | inj₁ nf = trec-canon nf De
-progress-⇒ (⇒-qind _ _ _ _ _ _ _ De _ _) with progress-⇐ De
-... | inj₂ (_ , se) = inj₂ (_ , qind-e se)
-... | inj₁ nf = qind-canon nf De
+NatClash⊨ : Sig → Set
+NatClash⊨ σ = ∃ λ b → ∃ λ t →
+  σ , ε ⊨[ evid ] plam t ∶ pathP nat ze (su b)
+
+ClashFree⊨ : Sig → Set
+ClashFree⊨ σ = NatClash⊨ σ → ⊥
+
+NatClash→NatClash⊨ : ∀ {σ} → NatClash σ → NatClash⊨ σ
+NatClash→NatClash⊨ (b , t , _ , D) = b , t , forget-⇐ D
+
+Empty⊨→NatClash⊨ : ∀ {σ e} → σ , ε ⊨[ evid ] e ∶ empty → NatClash⊨ σ
+Empty⊨→NatClash⊨ {σ = σ} {e = e} De =
+  let P    = pathP nat ze (su ze)
+      WP   = wf-el (conv (t-pathP (conv t-nat ≈-refl)
+                           (conv t-ze ≈-refl)
+                           (conv (t-su (conv t-ze ≈-refl)) ≈-refl)) ≈-refl)
+      p₀   = mEmp e P
+      Dp₀  = conv (t-mEmp De WP) ≈-refl
+      Dp₀s = ⊨-mode ≤ᵐ-evsp Dp₀
+      Dp₀w = ⊨-ren (Ren-wk ε reuse ivl) Dp₀
+      Dv₀  = conv (t-var (v-evid (λ ()))) ≈-refl
+      Dt   = conv (t-papp Dp₀w Dv₀) ≈-refl
+      b0   = subst (λ fn → σ , ε ⊢ papp fn i0 ≈ᵇ⊨ ze)
+               (sym (inst-wk p₀ i0)) (≈ᵇ⊨-p0 Dp₀s)
+      b1   = subst (λ fn → σ , ε ⊢ papp fn i1 ≈ᵇ⊨ su ze)
+               (sym (inst-wk p₀ i1)) (≈ᵇ⊨-p1 Dp₀s)
+  in ze , papp (wk p₀) (var Fin.zero) , conv (t-plam Dt b0 b1) ≈-refl
+
+Empty-evid-from-ClashFree⊨ : ∀ {σ} → ClashFree⊨ σ →
+  ∀ {e u} → σ , ε ⊢[ evid ] e ⇐ empty ⊣ u → ⊥
+Empty-evid-from-ClashFree⊨ cf D = cf (Empty⊨→NatClash⊨ (forget-⇐ D))
+
+pdiscr-canon : ∀ {σ b p u} →
+  Nf σ evid p → σ , ε ⊢[ evid ] p ⇐ pathP nat ze (su b) ⊣ u →
+  Prog {σ} (pdiscr b p) ⊎ NatClash σ
+pdiscr-canon _ D@(⇐-ctor sp _ _ _ _ _ _ _ _) = ⊥-elim (ctor-no-⇐ sp h-pathP D)
+pdiscr-canon (nf-ne ne) D = ⊥-elim (ne-untyped-⇐ ne D)
+pdiscr-canon (nf-ctor sp) D = ⊥-elim (ctor-no-⇐ sp h-pathP D)
+pdiscr-canon (nf-dty sp) D = ⊥-elim (dty-no-⇐ sp D)
+pdiscr-canon nf-plam D = inj₂ (_ , _ , _ , D)
+pdiscr-canon nf-ze (⇐-conv ⇒-ze c) with ≈-shape h-nat h-pathP c
+... | ()
+pdiscr-canon nf-su (⇐-conv (⇒-su _) c) with ≈-shape h-nat h-pathP c
+... | ()
+pdiscr-canon nf-one (⇐-conv ⇒-one c) with ≈-shape h-unit h-pathP c
+... | ()
+pdiscr-canon nf-lam (⇐-conv (⇒-lam _ _ _ _ _) c) with ≈-shape h-pi h-pathP c
+... | ()
+pdiscr-canon nf-lam (⇐-lam _ c _ _ _ _ _) with ≈-shape h-pathP h-pi c
+... | ()
+pdiscr-canon nf-rfl (⇐-refl c _ _) with ≈-shape h-pathP h-idt c
+... | ()
+pdiscr-canon nf-rfl (⇐-conv () _)
+pdiscr-canon nf-typ (⇐-conv () _)
+pdiscr-canon nf-pi (⇐-conv () _)
+pdiscr-canon nf-nat (⇐-conv () _)
+pdiscr-canon nf-unit (⇐-conv () _)
+pdiscr-canon nf-empty (⇐-conv () _)
+pdiscr-canon nf-idt (⇐-conv () _)
+pdiscr-canon nf-prod (⇐-conv () _)
+pdiscr-canon nf-pair (⇐-conv (⇒-pair _ _ _ _ _) c) with ≈-shape h-prod h-pathP c
+... | ()
+pdiscr-canon nf-pair (⇐-pair c _ _ _ _ _) with ≈-shape h-pathP h-prod c
+... | ()
+pdiscr-canon nf-nu (⇐-conv () _)
+pdiscr-canon nf-unf (⇐-conv (⇒-unf _ _ _ _ _) c) with ≈-shape h-nu h-pathP c
+... | ()
+pdiscr-canon nf-unf (⇐-unf _ _ c _ refl _ _ _) with ≈-shape h-pathP h-nu c
+... | ()
+pdiscr-canon nf-unf (⇐-unfR _ _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-pathP (λ ()) st cT)
+pdiscr-canon nf-unf (⇐-unfA _ c _ refl _ _ _) with ≈-shape h-pathP h-nu c
+... | ()
+pdiscr-canon nf-unf (⇐-unfRA _ cT st _ _ _ _) =
+  ⊥-elim (rigid-spine h-pathP (λ ()) st cT)
+pdiscr-canon nf-unf (⇐-unfS _ cT st _ _) =
+  ⊥-elim (rigid-spine h-pathP (λ ()) st cT)
+pdiscr-canon nf-unf (⇐-unfC _ cT st _ _ _) =
+  ⊥-elim (rigid-spine h-pathP (λ ()) st cT)
+pdiscr-canon nf-f32ty (⇐-conv () _)
+pdiscr-canon nf-wbool (⇐-conv () _)
+pdiscr-canon nf-f32 (⇐-conv (⇒-f32 sh) c) =
+  ⊥-elim (F32-≠shape sh h-pathP (λ ()) (λ ()) c)
+pdiscr-canon nf-ivl (⇐-conv () _)
+pdiscr-canon nf-i0 (⇐-conv (⇒-i0 _) c) with ≈-shape h-ivl h-pathP c
+... | ()
+pdiscr-canon nf-i1 (⇐-conv (⇒-i1 _) c) with ≈-shape h-ivl h-pathP c
+... | ()
+pdiscr-canon nf-pathP (⇐-conv () _)
+pdiscr-canon nf-trunc (⇐-conv () _)
+pdiscr-canon nf-tinc (⇐-conv () _)
+pdiscr-canon nf-tinc (⇐-tinc c _ _) with ≈-shape h-pathP h-trunc c
+... | ()
+pdiscr-canon nf-quot (⇐-conv () _)
+pdiscr-canon nf-qcls (⇐-conv () _)
+pdiscr-canon nf-qcls (⇐-qcls c _ _) with ≈-shape h-pathP h-quot c
+... | ()
+
+progress-raw⇒ : ∀ {σ e B u} → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e ⊎ NatClash σ
+progress-raw⇐ : ∀ {σ e A u} → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e ⊎ NatClash σ
+
+progress-raw⇐ (⇐-conv D _) = progress-raw⇒ D
+progress-raw⇐ (⇐-ctor sp _ _ _ _ _ _ _ _) = inj₁ (inj₁ (nf-ctor sp))
+progress-raw⇐ (⇐-lam _ _ _ _ _ _ _) = inj₁ (inj₁ nf-lam)
+progress-raw⇐ (⇐-refl _ _ _) = inj₁ (inj₁ nf-rfl)
+progress-raw⇐ (⇐-plam _ _ _ _ _ _) = inj₁ (inj₁ nf-plam)
+progress-raw⇐ (⇐-tinc _ _ _) = inj₁ (inj₁ nf-tinc)
+progress-raw⇐ (⇐-tsquash _ _ _ _ Dr _) with progress-raw⇐ Dr
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sr)) = inj₁ (inj₂ (_ , tsquash-r sr))
+... | inj₁ (inj₁ nfr) with nf-ivl-end nfr Dr
+...   | inj₁ refl = inj₁ (inj₂ (_ , ι-tsquash0))
+...   | inj₂ refl = inj₁ (inj₂ (_ , ι-tsquash1))
+progress-raw⇐ (⇐-qcls _ _ _) = inj₁ (inj₁ nf-qcls)
+progress-raw⇐ (⇐-qeq _ _ _ _ _ Dr _) with progress-raw⇐ Dr
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sr)) = inj₁ (inj₂ (_ , qeq-r sr))
+... | inj₁ (inj₁ nfr) with nf-ivl-end nfr Dr
+...   | inj₁ refl = inj₁ (inj₂ (_ , ι-qeq0))
+...   | inj₂ refl = inj₁ (inj₂ (_ , ι-qeq1))
+progress-raw⇐ (⇐-qsquash _ _ _ _ Dr _) with progress-raw⇐ Dr
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sr)) = inj₁ (inj₂ (_ , qsquash-r sr))
+... | inj₁ (inj₁ nfr) with nf-ivl-end nfr Dr
+...   | inj₁ refl = inj₁ (inj₂ (_ , ι-qsquash0))
+...   | inj₂ refl = inj₁ (inj₂ (_ , ι-qsquash1))
+progress-raw⇐ (⇐-pair _ _ _ _ _ _) = inj₁ (inj₁ nf-pair)
+progress-raw⇐ (⇐-letp De c _ _ _ _) with progress-raw⇒ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , letp-e s))
+... | inj₁ (inj₁ nf) = inj₁ (nf-prod-prog nf De c)
+progress-raw⇐ (⇐-unf _ _ _ _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇐ (⇐-unfR _ _ _ _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇐ (⇐-unfA _ _ _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇐ (⇐-unfRA _ _ _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇐ (⇐-unfS _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇐ (⇐-unfC _ _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+
+progress-raw⇒ (⇒-var-evid {x = ()} _)
+progress-raw⇒ ⇒-ze = inj₁ (inj₁ nf-ze)
+progress-raw⇒ (⇒-su D) = inj₁ (inj₁ nf-su)
+progress-raw⇒ ⇒-one = inj₁ (inj₁ nf-one)
+progress-raw⇒ (⇒-lam _ _ _ _ _) = inj₁ (inj₁ nf-lam)
+progress-raw⇒ (⇒-app-aff Df c _ _) with progress-raw⇒ Df
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , app-f s))
+... | inj₁ (inj₁ nf) with nf-fun nf Df c
+...   | is-lam = inj₁ (inj₂ (_ , β))
+progress-raw⇒ (⇒-app-era Df c _) with progress-raw⇒ Df
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , app-f s))
+... | inj₁ (inj₁ nf) with nf-fun nf Df c
+...   | is-lam = inj₁ (inj₂ (_ , β))
+progress-raw⇒ (⇒-app-reuse Df c _ _ _) with progress-raw⇒ Df
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , app-f s))
+... | inj₁ (inj₁ nf) with nf-fun nf Df c
+...   | is-lam = inj₁ (inj₂ (_ , β))
+progress-raw⇒ (⇒-app-copy Df c _ _ _) with progress-raw⇒ Df
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , app-f s))
+... | inj₁ (inj₁ nf) with nf-fun nf Df c
+...   | is-lam = inj₁ (inj₂ (_ , β))
+progress-raw⇒ (⇒-rwt Deq c _ _) with progress-raw⇒ Deq
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , rwt-e s))
+... | inj₁ (inj₁ nf) = inj₁ (nf-eq-prog nf Deq c)
+progress-raw⇒ (⇒-mNat De _ _ _ _ _) with progress-raw⇐ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₁ nf) = inj₁ (nf-nat-prog nf De)
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , mNat-e s))
+progress-raw⇒ (⇒-mEmp De _) with progress-raw⇐ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₁ nf) = ⊥-elim (Empty-nf nf De)
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , mEmp-e s))
+progress-raw⇒ (⇒-mUnit De _ _ _) with progress-raw⇐ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₁ nf) = inj₁ (nf-unit-prog nf De)
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , mUnit-e s))
+progress-raw⇒ (⇒-ctor _ _ _ _ _) = inj₁ (inj₁ (nf-ctor sp-[]))
+progress-raw⇒ (⇒-mData De c lk _ _ _ _ Bs _) with progress-raw⇒ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₁ nf) = inj₁ (mdata-canon nf De c lk Bs)
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , mData-e s))
+progress-raw⇒ (⇒-def lk al) = inj₁ (inj₂ (_ , δ lk al))
+progress-raw⇒ (⇒-ann _ _) = inj₁ (inj₂ (_ , ann-e))
+progress-raw⇒ (⇒-pair _ _ _ _ _) = inj₁ (inj₁ nf-pair)
+progress-raw⇒ (⇒-letp De c _ _ _ _ _) with progress-raw⇒ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , letp-e s))
+... | inj₁ (inj₁ nf) = inj₁ (nf-prod-prog nf De c)
+progress-raw⇒ (⇒-unf _ _ _ _ _) = inj₁ (inj₁ nf-unf)
+progress-raw⇒ (⇒-ucons D c st) with progress-raw⇒ D
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , ucons-e s))
+... | inj₁ (inj₁ nf) = inj₁ (ucons-canon nf D c st)
+progress-raw⇒ (⇒-f32 _) = inj₁ (inj₁ nf-f32)
+progress-raw⇒ (⇒-i0 _) = inj₁ (inj₁ nf-i0)
+progress-raw⇒ (⇒-i1 _) = inj₁ (inj₁ nf-i1)
+progress-raw⇒ (⇒-papp _ Dp c _ _) with progress-raw⇒ Dp
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , s)) = inj₁ (inj₂ (_ , papp-p s))
+... | inj₁ (inj₁ nf) = inj₁ (nf-path-prog nf Dp c)
+progress-raw⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) with progress-raw⇐ Dr
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sr)) = inj₁ (inj₂ (_ , coe-r sr))
+... | inj₁ (inj₁ nfr) with nf-ivl-end nfr Dr
+...   | inj₁ refl with progress-raw⇐ Ds
+...     | inj₂ cl = inj₂ cl
+...     | inj₁ (inj₂ (_ , ss)) = inj₁ (inj₂ (_ , coe-s0 ss))
+...     | inj₁ (inj₁ nfs) with nf-ivl-end nfs Ds
+...       | inj₁ refl = inj₁ (inj₂ (_ , ι-coe00))
+...       | inj₂ refl = inj₁ (coe-opp-prog opp-01 (kan⊢→Kan kanA))
+progress-raw⇒ (⇒-coe _ kanA _ Dr Ds _ _ _ _ _) | inj₁ (inj₁ nfr) | inj₂ refl with progress-raw⇐ Ds
+...     | inj₂ cl = inj₂ cl
+...     | inj₁ (inj₂ (_ , ss)) = inj₁ (inj₂ (_ , coe-s1 ss))
+...     | inj₁ (inj₁ nfs) with nf-ivl-end nfs Ds
+...       | inj₂ refl = inj₁ (inj₂ (_ , ι-coe11))
+...       | inj₁ refl = inj₁ (coe-opp-prog opp-10 (kan⊢→Kan kanA))
+progress-raw⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) with progress-raw⇐ Dr
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sr)) = inj₁ (inj₂ (_ , hcom-r sr))
+... | inj₁ (inj₁ nfr) with nf-ivl-end nfr Dr
+...   | inj₁ refl with progress-raw⇐ Ds
+...     | inj₂ cl = inj₂ cl
+...     | inj₁ (inj₂ (_ , ss)) = inj₁ (inj₂ (_ , hcom-s0 ss))
+...     | inj₁ (inj₁ nfs) with nf-ivl-end nfs Ds
+...       | inj₁ refl = inj₁ (inj₂ (_ , ι-hcom00))
+...       | inj₂ refl with progress-raw⇐ Dx
+...         | inj₂ cl = inj₂ cl
+...         | inj₁ (inj₂ (_ , sx)) = inj₁ (inj₂ (_ , hcom-x opp-01 sx))
+...         | inj₁ (inj₁ nfx) with nf-ivl-end nfx Dx
+...           | inj₁ refl = inj₁ (inj₂ (_ , ι-hcom01-0))
+...           | inj₂ refl = inj₁ (inj₂ (_ , ι-hcom01-1))
+progress-raw⇒ (⇒-hcom _ Dr Ds _ Dx _ _ _ _ _ _ _ _ _ _ _) | inj₁ (inj₁ nfr) | inj₂ refl with progress-raw⇐ Ds
+...     | inj₂ cl = inj₂ cl
+...     | inj₁ (inj₂ (_ , ss)) = inj₁ (inj₂ (_ , hcom-s1 ss))
+...     | inj₁ (inj₁ nfs) with nf-ivl-end nfs Ds
+...       | inj₂ refl = inj₁ (inj₂ (_ , ι-hcom11))
+...       | inj₁ refl with progress-raw⇐ Dx
+...         | inj₂ cl = inj₂ cl
+...         | inj₁ (inj₂ (_ , sx)) = inj₁ (inj₂ (_ , hcom-x opp-10 sx))
+...         | inj₁ (inj₁ nfx) with nf-ivl-end nfx Dx
+...           | inj₁ refl = inj₁ (inj₂ (_ , ι-hcom10-0))
+...           | inj₂ refl = inj₁ (inj₂ (_ , ι-hcom10-1))
+progress-raw⇒ (⇒-trec _ _ _ _ _ De _ _) with progress-raw⇐ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , se)) = inj₁ (inj₂ (_ , trec-e se))
+... | inj₁ (inj₁ nf) = inj₁ (trec-canon nf De)
+progress-raw⇒ (⇒-qind _ _ _ _ _ _ _ De _ _) with progress-raw⇐ De
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , se)) = inj₁ (inj₂ (_ , qind-e se))
+... | inj₁ (inj₁ nf) = inj₁ (qind-canon nf De)
+progress-raw⇒ (⇒-pdiscr _ _ Dp) with progress-raw⇐ Dp
+... | inj₂ cl = inj₂ cl
+... | inj₁ (inj₂ (_ , sp)) = inj₁ (inj₂ (_ , pdiscr-p sp))
+... | inj₁ (inj₁ nf) = pdiscr-canon nf Dp
+
+progress-⇒ : ∀ {σ e B u} → ClashFree σ → σ , ε ⊢[ evid ] e ⇒ B ⊣ u → Prog {σ} e
+progress-⇒ cf D with progress-raw⇒ D
+... | inj₁ pr = pr
+... | inj₂ cl = ⊥-elim (cf cl)
+
+progress-⇐ : ∀ {σ e A u} → ClashFree σ → σ , ε ⊢[ evid ] e ⇐ A ⊣ u → Prog {σ} e
+progress-⇐ cf D with progress-raw⇐ D
+... | inj₁ pr = pr
+... | inj₂ cl = ⊥-elim (cf cl)
 
 ------------------------------------------------------------------------
 -- The same canonical-forms argument for the declarative judgment ⊨,
@@ -1439,6 +1596,7 @@ ne-untyped⁰ (ne-trec ne) (t-trec _ _ _ _ De) = ne-untyped⊨ ne De
 ne-untyped⁰ (ne-qeq ne) (t-qeq _ _ _ Dr) = ne-untyped⊨ ne Dr
 ne-untyped⁰ (ne-qsquash ne) (t-qsquash _ _ Dr) = ne-untyped⊨ ne Dr
 ne-untyped⁰ (ne-qind ne) (t-qind _ _ _ _ _ _ De) = ne-untyped⊨ ne De
+ne-untyped⁰ (ne-pdiscr ne) (t-pdiscr _ Dp) = ne-untyped⊨ ne Dp
 ne-untyped⁰ (ne-foreign ()) (t-unf _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfG _ _ _ _ _)
 ne-untyped⁰ (ne-foreign ()) (t-unfR _ _ _ _ _)
