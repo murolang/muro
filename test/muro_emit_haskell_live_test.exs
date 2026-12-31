@@ -517,6 +517,21 @@ defmodule Muro.EmitHaskellLiveTest do
 
     write_hs!(dir, "Drop", fall)
     ghc!(dir, ["-Wall", "-Werror", "-O0", "-c", "Drop.hs"])
+
+    unit_src = """
+    def consumeUnit : run Π (%1 u : Unit) → Nat :=
+      λ (%1 u : Unit) → match u motive (λ _ → Nat) | tt => 7
+
+    def consumeUnitAffine : run Π (u : Unit) → Nat :=
+      λ (u : Unit) → match u motive (λ _ → Nat) | tt => 7
+    """
+
+    unit_path = write_muro!(dir, "unit_lin.muro", unit_src)
+    assert Muro.check_file(unit_path) == :ok
+    unit_hs = render_linear!(unit_path)
+    assert unit_hs =~ "consumeUnit :: () %1 -> MuroNat.Natural"
+    write_hs!(dir, "UnitLin", unit_hs)
+    ghc!(dir, ["-Wall", "-Werror", "-O0", "-c", "UnitLin.hs"])
   end
 
   test "a string literal that mentions qualifiers compiles under -Wall" do

@@ -313,6 +313,13 @@ defmodule Muro.Run do
     end
   end
 
+  defp unfold_type({:munit, scrut, _p, u} = term, env, fuel) do
+    case unfold_type(scrut, env, fuel - 1) do
+      :one -> unfold_type(u, env, fuel - 1)
+      _ -> term
+    end
+  end
+
   defp unfold_type({:mdata, scrut, _p, arms} = term, env, fuel) do
     {head, args} = spine(scrut, [])
 
@@ -432,6 +439,7 @@ defmodule Muro.Run do
       {:pi, _, _, _, cod} -> dependent_codomain?(cod, env)
       {:mdata, _, _, _} -> true
       {:mnat, _, _, _, _} -> true
+      {:munit, _, _, _} -> true
       {:mwbool, _, _, _} -> true
       {:mopt, _, _, _} -> true
       {:app, _, _} -> true

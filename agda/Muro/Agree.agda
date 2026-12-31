@@ -35,7 +35,7 @@ open import Muro.Syntax
         ; addi; muli; addt; toi64; packi; word; f32
         ; ivl; i0; i1; pathP; plam; papp; coe; hcom
         ; trunc; tinc; tsquash; trec
-        ; quot; qcls; qeq; qsquash; qind
+        ; quot; qcls; qeq; qsquash; qind; pdiscr
         )
 
 ------------------------------------------------------------------------
@@ -364,6 +364,7 @@ mutual
     else if eqStr s "unf" then seq2 (term x n) (term y n) unf
     else if eqStr s "papp" then seq2 (term x n) (term y n) papp
     else if eqStr s "quot" then seq2 (term x n) (term y n) quot
+    else if eqStr s "pdiscr" then seq2 (term x n) (term y n) pdiscr
     else if eqStr s "memp" then seq2 (term x n) (term y (suc n)) mEmp
     else if eqStr s "letp" then seq2 (term x n) (term y (suc (suc n))) letp
     else if eqStr s "ctor" then seq2 (numOf x) (numOf y) ctor

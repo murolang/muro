@@ -107,6 +107,7 @@ mutual
   ren-ext h (qind A R B hp f resp e)
     rewrite ren-ext h A | ren-ext h R | ren-ext h B | ren-ext h hp
           | ren-ext h f | ren-ext h resp | ren-ext h e = refl
+  ren-ext h (pdiscr b p) rewrite ren-ext h b | ren-ext h p = refl
 
   renList-ext : ∀ {n m} {ρ ρ′ : Fin n → Fin m} → ρ ≗ ρ′ → (ts : List (Tm n))
     → renList ρ ts ≡ renList ρ′ ts
@@ -184,6 +185,7 @@ mutual
   sub-ext h (qind A R B hp f resp e)
     rewrite sub-ext h A | sub-ext h R | sub-ext h B | sub-ext h hp
           | sub-ext h f | sub-ext h resp | sub-ext h e = refl
+  sub-ext h (pdiscr b p) rewrite sub-ext h b | sub-ext h p = refl
 
   subList-ext : ∀ {n m} {σ σ′ : Fin n → Tm m} → σ ≗ σ′ → (ts : List (Tm n))
     → subList σ ts ≡ subList σ′ ts
@@ -270,6 +272,7 @@ mutual
   ren-id (qind A R B h f resp e)
     rewrite ren-id A | ren-id R | ren-id B | ren-id h
           | ren-id f | ren-id resp | ren-id e = refl
+  ren-id (pdiscr b p) rewrite ren-id b | ren-id p = refl
 
   renList-id : ∀ {n} (ts : List (Tm n)) → renList (λ x → x) ts ≡ ts
   renList-id [] = refl
@@ -374,6 +377,7 @@ mutual
   ren-ren ρ ρ′ (qind A R B h f resp e)
     rewrite ren-ren ρ ρ′ A | ren-ren ρ ρ′ R | ren-ren ρ ρ′ B | ren-ren ρ ρ′ h
           | ren-ren ρ ρ′ f | ren-ren ρ ρ′ resp | ren-ren ρ ρ′ e = refl
+  ren-ren ρ ρ′ (pdiscr b p) rewrite ren-ren ρ ρ′ b | ren-ren ρ ρ′ p = refl
 
   renList-ren : ∀ {n m k} (ρ : Fin m → Fin k) (ρ′ : Fin n → Fin m)
     (ts : List (Tm n)) → renList ρ (renList ρ′ ts) ≡ renList (λ x → ρ (ρ′ x)) ts
@@ -479,6 +483,7 @@ mutual
   sub-ren σ ρ (qind A R B h f resp e)
     rewrite sub-ren σ ρ A | sub-ren σ ρ R | sub-ren σ ρ B | sub-ren σ ρ h
           | sub-ren σ ρ f | sub-ren σ ρ resp | sub-ren σ ρ e = refl
+  sub-ren σ ρ (pdiscr b p) rewrite sub-ren σ ρ b | sub-ren σ ρ p = refl
 
   subList-ren : ∀ {n m k} (σ : Fin m → Tm k) (ρ : Fin n → Fin m)
     (ts : List (Tm n)) → subList σ (renList ρ ts) ≡ subList (λ x → σ (ρ x)) ts
@@ -585,6 +590,7 @@ mutual
   ren-sub ρ σ (qind A R B h f resp e)
     rewrite ren-sub ρ σ A | ren-sub ρ σ R | ren-sub ρ σ B | ren-sub ρ σ h
           | ren-sub ρ σ f | ren-sub ρ σ resp | ren-sub ρ σ e = refl
+  ren-sub ρ σ (pdiscr b p) rewrite ren-sub ρ σ b | ren-sub ρ σ p = refl
 
   renList-sub : ∀ {n m k} (ρ : Fin m → Fin k) (σ : Fin n → Tm m)
     (ts : List (Tm n)) → renList ρ (subList σ ts) ≡ subList (λ x → ren ρ (σ x)) ts
@@ -691,6 +697,7 @@ mutual
   sub-sub σ τ (qind A R B h f resp e)
     rewrite sub-sub σ τ A | sub-sub σ τ R | sub-sub σ τ B | sub-sub σ τ h
           | sub-sub σ τ f | sub-sub σ τ resp | sub-sub σ τ e = refl
+  sub-sub σ τ (pdiscr b p) rewrite sub-sub σ τ b | sub-sub σ τ p = refl
 
   subList-sub : ∀ {n m k} (σ : Fin m → Tm k) (τ : Fin n → Tm m)
     (ts : List (Tm n)) → subList σ (subList τ ts) ≡ subList (λ x → sub σ (τ x)) ts
@@ -797,6 +804,7 @@ mutual
   ren-is-sub ρ (qind A R B h f resp e)
     rewrite ren-is-sub ρ A | ren-is-sub ρ R | ren-is-sub ρ B | ren-is-sub ρ h
           | ren-is-sub ρ f | ren-is-sub ρ resp | ren-is-sub ρ e = refl
+  ren-is-sub ρ (pdiscr b p) rewrite ren-is-sub ρ b | ren-is-sub ρ p = refl
 
   renList-is-sub : ∀ {n m} (ρ : Fin n → Fin m) (ts : List (Tm n))
     → renList ρ ts ≡ subList (λ x → var (ρ x)) ts
@@ -1047,6 +1055,9 @@ mutual
     rewrite renM-sound ρ? ρ h A eA | renM-sound ρ? ρ h R eR | renM-sound ρ? ρ h B eB
           | renM-sound ρ? ρ h hp eh | renM-sound ρ? ρ h f ef
           | renM-sound ρ? ρ h resp eresp | renM-sound ρ? ρ h e ee = refl
+  renM-sound ρ? ρ h (pdiscr b p) eq with renM ρ? b in eb | renM ρ? p in ep
+  renM-sound ρ? ρ h (pdiscr b p) refl | ok b′ | ok p′ =
+    cong₂ pdiscr (renM-sound ρ? ρ h b eb) (renM-sound ρ? ρ h p ep)
 
   renMList-sound : ∀ {n m} (ρ? : Fin n → Result (Fin m)) (ρ : Fin m → Fin n) → Inv ρ? ρ
     → (ts : List (Tm n)) {us : List (Tm m)} → renMList ρ? ts ≡ ok us → renList ρ us ≡ ts
