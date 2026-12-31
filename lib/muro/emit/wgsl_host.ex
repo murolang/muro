@@ -227,12 +227,12 @@ defmodule Muro.Emit.WgslHost do
         }
 
         /// Borrow the underlying wgpu device for persistent batched dispatches.
-        pub fn device(&self) -> &wgpu::Device {
+        pub fn wgpu_device(&self) -> &wgpu::Device {
             &self.device
         }
 
         /// Borrow the underlying wgpu queue for persistent batched dispatches.
-        pub fn queue(&self) -> &wgpu::Queue {
+        pub fn wgpu_queue(&self) -> &wgpu::Queue {
             &self.queue
         }
     }

@@ -3069,7 +3069,7 @@ defmodule Muro.Emit.Haskell do
   defp wrd_lay(_k, false), do: :wbool
   defp wrd_lay(k, :some), do: {:opt, word_kind(k)}
   defp wrd_lay(_k, :none), do: {:opt, :opaque}
-  defp wrd_lay(_k, op) when op in [:eq, :lt, :le, :and, :or, :xor, :not], do: :wbool
+  defp wrd_lay(_k, op) when op in [:eq, :lt, :le], do: :wbool
   defp wrd_lay(k, op) when op in [:cadd, :csub, :cmul, :div, :rem], do: {:opt, word_kind(k)}
   defp wrd_lay(k, _), do: word_kind(k)
 

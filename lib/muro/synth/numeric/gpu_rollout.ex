@@ -1577,8 +1577,8 @@ defmodule Muro.Synth.Numeric.GpuRollout do
           lanes: u32,
           in_bytes: &[u8],
       ) -> (Vec<u8>, f64) {
-          let dev = gpu.device();
-          let q = gpu.queue();
+          let dev = gpu.wgpu_device();
+          let q = gpu.wgpu_queue();
           let u_bytes: Vec<u8> = [lanes, horizon, 0u32, 0u32]
               .iter()
               .flat_map(|w| w.to_le_bytes())
@@ -1682,7 +1682,7 @@ defmodule Muro.Synth.Numeric.GpuRollout do
                   return;
               }
           };
-          let dev = gpu.device();
+          let dev = gpu.wgpu_device();
           let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
               label: Some("hc_rollout_bgl"),
               entries: &[

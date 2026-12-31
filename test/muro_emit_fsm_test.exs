@@ -543,10 +543,18 @@ defmodule Muro.EmitFsmTest do
   # the way that gate does, so the test writes a temporary Mix project.
   @tag timeout: 600_000
   test "every example state machine compiles with --warnings-as-errors" do
+    # GPU kernel books inherit `session device` from `std:gpu.muro` while
+    # emitting `Muro.Word` calls that live outside this zero-dep FSM project.
+    gpu_word_examples = [
+      "examples/gpu_kernels.muro",
+      "examples/rl_halfcheetah_gpu.muro",
+      "examples/rl_halfcheetah_synth_policy.muro"
+    ]
+
     paths =
       "examples/**/*.muro"
       |> Path.wildcard()
-      |> Enum.reject(&(&1 == "examples/gpu_kernels.muro"))
+      |> Enum.reject(&(&1 in gpu_word_examples))
       |> Enum.sort()
 
     {emitted, refused} =

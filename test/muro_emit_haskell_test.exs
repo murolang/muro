@@ -313,6 +313,25 @@ defmodule Muro.EmitHaskellTest do
     assert src =~ "MuroP.+"
   end
 
+  test "bitwise word ops in match arms preserve their word layout instead of aborting" do
+    src =
+      render_text!("bit_arm.muro", """
+      data Pair32 : Type where
+        p32 : Π (+ a : U32) → Π (+ b : U32) → Pair32
+
+      def combine : run Π (p : Pair32) → U32 :=
+        λ (p : Pair32) →
+          match p motive (λ _ → U32)
+            | p32 a b => ori (andi a (noti b)) (xori a b)
+      """)
+
+    refute src =~ "muro__abort"
+    assert src =~ "MuroBits..|."
+    assert src =~ "MuroBits..&."
+    assert src =~ "MuroBits.xor"
+    assert src =~ "MuroBits.complement"
+  end
+
   test "generated binders sit outside every mangled source name" do
     # `encode/1` writes no underscore. A value spelling then adds `_k`
     # (keyword), `_c` (uppercase), or nothing. A claim adds `_` and a
