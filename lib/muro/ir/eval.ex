@@ -229,6 +229,9 @@ defmodule Muro.IR.Eval do
     {{:pair, va, vb}, fuel}
   end
 
+  defp ev(prog, {:letp, a, b, _lay, e, body}, env, fuel),
+    do: ev(prog, {:letp, a, b, e, body}, env, fuel)
+
   defp ev(prog, {:letp, a, b, e, body}, env, fuel) do
     case ev(prog, e, env, fuel) do
       {{:pair, va, vb}, fuel} -> ev(prog, body, env |> Map.put(a, va) |> Map.put(b, vb), fuel)
